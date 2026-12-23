@@ -1,12 +1,12 @@
 # Surface Pro 13 英寸第 12 版 X2 Elite · M2 原生 EL2
 
-**内部开发验证。** [measured] [M0 和三轮 M1](surface-probe.md) 已在目标机运行。QEMU 中完整 k27 内核通过原生 EL2 单核、控制台和定时器验收，独立的内核集合测试已注册 AMFI 并运行 PID 1 的用户态 `dyld`。Surface 实机 M2 仍待冷启动验收。保留 Windows、Linux 和 M1 的恢复入口，虚拟机载荷严禁写入实机启动盘。
+**内部开发验证。** [measured] [M0 和三轮 M1](surface-probe.md) 已在目标机运行。QEMU 中完整 k27 内核通过原生 EL2 单核、控制台和定时器验收，独立的内核集合测试已注册 AMFI 并运行 PID 1 的用户态 `dyld`。M2 已在 Surface 实机通过冷启动验收。保留 Windows、Linux 和 M1 的恢复入口，虚拟机载荷严禁写入实机启动盘。
 
 ## 硬件证据和启动条件
 
 - [measured] 三次固件入口均为 EL2，亲和性为 0。GOP 为 BGRX8，2880 × 1920，行距 11520 字节。最大常规内存段为 13 GiB。设备树只发布启动核及其 GICR 的 RD 和 SGI 两帧。保留其余 11 核的测量值，不启动副核。
 - [measured] Windows 报告虚拟机监控程序存在。[处理器注册表映射](https://github.com/Dr-Noob/cpufetch/blob/master/src/arm/midr.c)中的 `CP 4039` 在 12 核上都给出 VH=0，`CP 4038` 与固件的 MMFR0 不同。v1.2 没有读取 MMFR1。v1.3 实机读数为 EL2、`VH=1`、`GIC=3`、`HCR_EL2=0x88000010`，即 E2H=0、TGE=1、VM=0。可用 `--require-vhe` 核对 `--m0`、`--m1` 输入中的原始字段与解码。加载器仍会现场检查入口状态。
-- [measured] Windows 读取并校验的 [GTDT](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) 给出非安全物理、虚拟、非安全 EL2、虚拟 EL2 定时器中断号 30、27、26、0。EL2 使用 CNTHP 和 PPI 26。EL1 对照使用 CNTV 和 PPI 27。实际 GIC 访问和中断递送仍需实机验证。
+- [measured] Windows 读取并校验的 [GTDT](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) 给出非安全物理、虚拟、非安全 EL2、虚拟 EL2 定时器中断号 30、27、26、0。EL2 使用 CNTHP 和 PPI 26。EL1 对照使用 CNTV 和 PPI 27。实机已收到 13 次 IRQ 26。
 
 ## 交接和观察点
 
@@ -113,7 +113,7 @@ python3 tools/surface-m2/tests/vhe_switch.py --cpu max --cpu max-v8 --cpu cortex
 
 [measured] `root-mount` 使用 BSD 内存设备。在没有父设备、没有注册 IOMedia 类且使用内存盘根设备的情况下，IOKit 没有待发布的介质。该处理只在测试构建中启用。阶段 1 确认设备名，2 表示 `vfs_mountroot` 成功，3 确认根节点、只读标志和文件系统类型，4 表示通过 VFS 从 `/probe.bin` 偏移 4092 读完 8 字节。宿主机将其与本次生成的随机值比对。QEMU 通过私有 Unix 套接字设置执行断点，在 `bsd_utaskbootstrap` 入口核对 PC、EL2t 及无 panic。三个反例分别验证损坏的镜像、残留的 RAMDisk 地址和使用默认加载器时均在退出固件服务前拒绝。
 
-[measured] 数据盘不含可执行的用户空间。单独的延长运行中，首个进程初始化时 `amfi` 为空，在 `IOCurrentTaskHasEntitlement` 发生数据中止。挂载验收不包括 APFS、系统卷或用户态启动。另一项独立测试从 MMU 已关闭、`HCR_EL2=0x88000010` 开始，运行加载器原有的 `DarwinEnter` 汇编。四种 QEMU CPU 均切至 E2H=1、TGE=1、VM=0，保持 EL2h 和 x0。实机退出 UEFI 和切换地址转换环境仍待验证。
+[measured] 数据盘不含可执行的用户空间。单独的延长运行中，首个进程初始化时 `amfi` 为空，在 `IOCurrentTaskHasEntitlement` 发生数据中止。挂载验收不包括 APFS、系统卷或用户态启动。另一项独立测试从 MMU 已关闭、`HCR_EL2=0x88000010` 开始，运行加载器原有的 `DarwinEnter` 汇编。四种 QEMU CPU 均切至 E2H=1、TGE=1、VM=0，保持 EL2h 和 x0。实机诊断确认交接后运行在原生 EL2。
 
 ## M2 独立屏幕诊断
 
@@ -136,7 +136,7 @@ python3 tools/surface-m2/checkpoint.py --m0 "$M0" --m1 "$M1_V13" --gtdt "$GTDT"
 (cd build/surface-m2/checkpoint && shasum -a 256 -c SHA256SUMS)
 ```
 
-[inference] 实机验收应在有人值守时单独进行。记录退出 UEFI 前的画面、绿色条和洋红色块，最后拍摄 `SURFACE M2 PASS`、EL2、E2H/TGE、单核、4096 字节页、阶段 3、GIC、IRQ 26 正计数和 19.2 MHz。关机后移除外置介质，确认 Windows 正常启动。仅见色条、无输出或停在 M1 都不能判为通过。
+**实机冷启动 [measured]**　Surface 2076 的终屏显示 `SURFACE M2 PASS`、`CurrentEL=2 E2H=1 TGE=1 CPU=1 page=4096`、`arm_vm_init stage=3 crypto=4 GIC=1` 和 `CNTHP IRQ 26 count=13 CNTFRQ=19200000 Hz`。内核按设计停在查找根设备之前。关机拔掉外置盘后，机主确认 Windows 正常启动。实机 M2 至此通过，后续的挂载和 EL0 结果仍属独立的 QEMU 测试。
 
 ## 原生 AMFI 和 PID 1 的 EL0 验证
 

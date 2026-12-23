@@ -1,12 +1,12 @@
 # Surface Pro 13-inch 12th Edition X2 Elite · M2 native EL2
 
-**Internal development tests.** [measured] [M0 and three M1 runs](surface-probe.md) completed on the Surface. In QEMU the full k27 kernel passed single-CPU native EL2, console and timer checks. A separate kernel collection registered AMFI and ran PID 1's `dyld` at EL0. M2 still needs a cold boot on the Surface. Preserve the Windows, Linux and M1 recovery paths. Keep VM payloads off physical boot media.
+**Internal development tests.** [measured] [M0 and three M1 runs](surface-probe.md) completed on the Surface. In QEMU the full k27 kernel passed single-CPU native EL2, console and timer checks. A separate kernel collection registered AMFI and ran PID 1's `dyld` at EL0. The Surface passed its M2 cold boot. Preserve the Windows, Linux and M1 recovery paths. Keep VM payloads off physical boot media.
 
 ## Evidence and entry requirements
 
 - [measured] All three boots reported EL2, affinity 0, BGRX8 console GOP at 2880 × 1920 with 11520 bytes per row and a largest conventional range of 13 GiB. Publish only the boot CPU and its GICR RD and SGI frames. Keep the remaining 11 measurements offline and leave secondary CPUs parked.
 - [measured] Windows detected a hypervisor. In the [processor registry mapping](https://github.com/Dr-Noob/cpufetch/blob/master/src/arm/midr.c), `CP 4039` indicated VH=0 on all 12 CPUs. `CP 4038` differed from the firmware MMFR0. M1 v1.2 did not read MMFR1. The v1.3 hardware run reported EL2, `VH=1`, `GIC=3` and `HCR_EL2=0x88000010` (E2H=0, TGE=1, VM=0). Pass `--require-vhe` with `--m0` and `--m1` to check the raw and decoded fields. The loader still checks the live CPU state.
-- [measured] The Windows [GTDT](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) passed checksum validation. Non-secure physical, virtual, non-secure EL2 and virtual EL2 timer GSIVs were 30, 27, 26 and 0. EL2 uses CNTHP and PPI 26. The EL1 control uses CNTV and PPI 27. GIC access and interrupt delivery on the device remain untested.
+- [measured] The Windows [GTDT](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) passed checksum validation. Non-secure physical, virtual, non-secure EL2 and virtual EL2 timer GSIVs were 30, 27, 26 and 0. EL2 uses CNTHP and PPI 26. The EL1 control uses CNTV and PPI 27. The Surface received 13 IRQ 26 interrupts.
 
 ## Handoff and observations
 
@@ -113,7 +113,7 @@ python3 tools/surface-m2/tests/vhe_switch.py --cpu max --cpu max-v8 --cpu cortex
 
 [measured] `root-mount` uses a BSD memory device. With a RAM root, no parent and no registered IOMedia class, there are no media to publish. This case is handled only in the test build. Stage 1 checks the device name. Stage 2 follows successful `vfs_mountroot`. Stage 3 confirms the root vnode, read-only flags and filesystem type. Stage 4 follows an eight-byte VFS read from offset 4092 in `/probe.bin`. The host compares it with the per-run random sample. A QEMU execution breakpoint on a private Unix socket stops the guest at `bsd_utaskbootstrap`. QMP checks the PC, EL2t and absence of a panic. The three rejection cases check a damaged image, a stale RAMDisk address and the default loader's refusal before exiting boot services.
 
-[measured] The image contains no userspace executable. In a separate extended run, the first process encountered a data abort in `IOCurrentTaskHasEntitlement` with a null `amfi` interface. The mount check does not establish APFS, system volume or userspace support. A separate test starts with the MMU off and `HCR_EL2=0x88000010`, then executes the loader's actual `DarwinEnter` assembly. Four emulated CPUs switched to E2H=1, TGE=1, VM=0 while preserving EL2h and x0. Firmware exit and the translation regime change on real hardware remain unverified.
+[measured] The image contains no userspace executable. In a separate extended run, the first process encountered a data abort in `IOCurrentTaskHasEntitlement` with a null `amfi` interface. The mount check does not establish APFS, system volume or userspace support. A separate test starts with the MMU off and `HCR_EL2=0x88000010`, then executes the loader's actual `DarwinEnter` assembly. Four emulated CPUs switched to E2H=1, TGE=1, VM=0 while preserving EL2h and x0. The hardware diagnostic confirmed native EL2 execution after handoff.
 
 ## Standalone M2 console diagnostic
 
@@ -136,7 +136,7 @@ python3 tools/surface-m2/checkpoint.py --m0 "$M0" --m1 "$M1_V13" --gtdt "$GTDT"
 (cd build/surface-m2/checkpoint && shasum -a 256 -c SHA256SUMS)
 ```
 
-[inference] Run a supervised hardware trial separately. Record the pre-UEFI-exit screen, green stripe and magenta block. Photograph `SURFACE M2 PASS`, EL2, E2H/TGE, one CPU, 4096-byte pages, stage 3, GIC, a positive IRQ 26 count and 19.2 MHz. After shutdown, remove external media and confirm Windows boots normally. Color bars alone, a blank screen or a return to M1 are insufficient.
+**Hardware cold boot [measured]** The Surface 2076 console displayed `SURFACE M2 PASS`, `CurrentEL=2 E2H=1 TGE=1 CPU=1 page=4096`, `arm_vm_init stage=3 crypto=4 GIC=1` and `CNTHP IRQ 26 count=13 CNTFRQ=19200000 Hz`. The kernel stopped before root discovery as designed. The owner confirmed that Windows booted normally after shutdown and removal of the external drive. This completes M2 hardware acceptance. The mount and EL0 results below are from separate QEMU tests.
 
 ## Native AMFI and PID 1 at EL0
 

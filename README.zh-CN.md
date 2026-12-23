@@ -16,9 +16,9 @@
 本项目的目标是让 Surface 从 UEFI 直接启动 XNU，并最终进入可操作的 macOS 桌面。`surface-pro-x2e` 只适配搭载 Snapdragon X2 Elite 的 Surface Pro 13 英寸第 12 版。XNU 采用原生 VHE EL2 启动路径，保留 EL1 路径作对照。`main` 保留上游代码，方便后续同步。
 
 > [!IMPORTANT]
-> **当前进度 · M2 实机冷启动待验收**
+> **当前进度 · M2 实机通过，M3 开发中**
 >
-> M0、M1 已在 Surface 上完成。单核 XNU 已在 QEMU 中通过控制台和定时器测试。外置诊断盘已就绪，默认启动 M1 v1.3，按 `2` 进入 M2。当前尚无可安装的 macOS 桌面版本。
+> Surface 已从外置盘冷启动原生 EL2 XNU，显示 `SURFACE M2 PASS`。关机拔盘后 Windows 正常启动。当前目标是从内存盘运行第一个测试进程和子进程，尚无可安装的 macOS 桌面版本。
 
 ## 八个开发阶段
 
@@ -26,7 +26,7 @@
 | --- | --- | --- |
 | **M0** · 机器确认 | **已完成** · 已采集 Windows 硬件清单和 ACPI 摘要。 | 核对完整 SKU、CPU、内存、磁盘扇区、UEFI 版本和安全启动状态。 |
 | **M1** · 固件探针 | **实机通过** · 三轮冷启动均处于 EL2，v1.3 确认支持 VHE。 | 复测启动核、时钟、显示缓冲区和内存图，确认可返回 Windows。 |
-| **M2** · 首次内核输出 | **实机待验收** · QEMU 已跑通 EFI 交接、`arm_vm_init` 和 IRQ 26。 | 在 Surface 上看到 `SURFACE M2 PASS`，确认单核、4 KiB 页、定时器中断计数大于零，并能返回 Windows。 |
+| **M2** · 首次内核输出 | **实机通过** · 单核、4 KiB 页、IRQ 26 计数 13，已正常返回 Windows。 | 在 Surface 上看到 `SURFACE M2 PASS`，确认单核、4 KiB 页、定时器中断计数大于零，并能返回 Windows。 |
 | **M3** · RAMDisk | **QEMU 预研** · 只读 `md0` 已挂载，PID 1 的 `dyld` 已在 EL0 运行。 | PID 1 启动 `probe.bin`，`wait4` 回收同一子进程，退出码 42、信号 0。实机连续三次冷启动通过，拔掉外置介质后能回到 Windows。 |
 | **M4** · 多核与可用内存 | **待开发** · 已核对 12 核拓扑，当前只启动一个核。 | 从同簇双核扩展到跨簇全 12 核。逐核验证 IPI 和定时器，扩展可用内存时避开保留区。 |
 | **M5** · 可操作桌面 | **待开发** | 从外置 SSD 启动 APFS 系统卷，使用软件渲染。验证 WindowServer、USB 键鼠、文件读回、30 分钟轻载和三次冷启动。 |
@@ -36,7 +36,7 @@
 ## 实机与模拟器分别验证了什么
 
 - **Surface 实机 [measured]**　完整 SKU 为 `Surface_Pro_13in_12th_Ed_Snapdragon_2076`，UEFI 版本为 `7.4560.155`。M1 测到 19.2 MHz 计数器和 2880 × 1920 的 BGRX8 显示缓冲区。固件入口为 `HCR_EL2=0x88000010`，支持 VHE，入口时 `E2H=0`。
-- **M2 诊断 [measured]**　QEMU 复现了上述 HCR 初值，完成 VHE 切换。独立的屏幕诊断内核在查找根设备前主动停止，方便拍摄结果。绿色条和洋红色方块只标记交接进度。
+- **M2 实机 [measured]**　诊断屏显示 `CurrentEL=2 E2H=1 TGE=1 CPU=1 page=4096`、`arm_vm_init stage=3 crypto=4 GIC=1`。19.2 MHz 计时器触发了 13 次 IRQ 26，内核按设计停在根设备查找前。
 - **M3 预研 [measured]**　另一套 QEMU 测试注册了 AMFI，验证了签名页和从 EL0 发起的系统调用往返。内存盘缺少 dyld 共享缓存，尚未确认进入 `launchd` 主函数或完成子进程回收。
 - **回归测试 [measured]**　2026-12-24 的 [M2 测试套件](tools/surface-m2/tests/)通过了 25 项主机单元测试和 25 项 QEMU 用例。
 

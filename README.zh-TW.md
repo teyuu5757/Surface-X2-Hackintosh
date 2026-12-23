@@ -16,9 +16,9 @@
 本專案的目標是讓 Surface 從 UEFI 直接啟動 XNU，最終進入可操作的 macOS 桌面。`surface-pro-x2e` 僅針對搭載 Snapdragon X2 Elite 的 Surface Pro 13 吋第 12 版。XNU 採用原生 VHE EL2 開機路徑，保留 EL1 路徑作對照。`main` 保留上游程式碼，方便後續同步。
 
 > [!IMPORTANT]
-> **目前進度 · M2 實機冷開機待驗收**
+> **目前進度 · M2 實機通過，M3 開發中**
 >
-> M0、M1 已在 Surface 上完成。單核 XNU 已在 QEMU 中通過主控台和計時器測試。外接診斷碟已備妥，預設啟動 M1 v1.3，按 `2` 進入 M2。目前尚無可安裝的 macOS 桌面版本。
+> Surface 已從外接碟冷開機啟動原生 EL2 XNU，顯示 `SURFACE M2 PASS`。關機拔除外接碟後 Windows 正常啟動。目前目標是從記憶體磁碟執行第一個測試行程和子行程，尚無可安裝的 macOS 桌面版本。
 
 ## 八個開發階段
 
@@ -26,7 +26,7 @@
 | --- | --- | --- |
 | **M0** · 機型確認 | **已完成** · 已蒐集 Windows 硬體清單和 ACPI 摘要。 | 核對完整 SKU、CPU、記憶體、磁碟磁區大小、UEFI 版本和安全開機狀態。 |
 | **M1** · 韌體探針 | **實機通過** · 三輪冷開機均處於 EL2，v1.3 確認支援 VHE。 | 複測開機核心、時脈、顯示緩衝區和記憶體配置，確認能回到 Windows。 |
-| **M2** · 首次核心輸出 | **實機待驗收** · QEMU 已通過 EFI 交接、`arm_vm_init` 和 IRQ 26 測試。 | 在 Surface 上看到 `SURFACE M2 PASS`，確認單核、4 KiB 分頁、計時器中斷次數大於零，並能回到 Windows。 |
+| **M2** · 首次核心輸出 | **實機通過** · 單核、4 KiB 分頁、IRQ 26 計數 13，已正常回到 Windows。 | 在 Surface 上看到 `SURFACE M2 PASS`，確認單核、4 KiB 分頁、計時器中斷次數大於零，並能回到 Windows。 |
 | **M3** · RAMDisk | **QEMU 先期驗證** · 已掛載唯讀 `md0`，PID 1 的 `dyld` 已在 EL0 執行。 | PID 1 啟動 `probe.bin`，`wait4` 回收同一個子行程，結束碼 42、訊號 0。實機連續三次冷開機通過，移除外接媒體後能回到 Windows。 |
 | **M4** · 多核與可用記憶體 | **待開發** · 已核對 12 核拓撲，目前只啟動一個核心。 | 從同叢集雙核擴展到跨叢集全 12 核。逐核驗證 IPI 與計時器，擴展可用記憶體時避開保留區。 |
 | **M5** · 可操作桌面 | **待開發** | 從外接 SSD 啟動 APFS 系統卷，使用軟體繪圖。驗證 WindowServer、USB 鍵盤滑鼠、檔案讀回、30 分鐘輕負載和三次冷開機。 |
@@ -36,7 +36,7 @@
 ## 實機與模擬器各自驗證了什麼
 
 - **Surface 實機 [measured]**　完整 SKU 為 `Surface_Pro_13in_12th_Ed_Snapdragon_2076`，UEFI 版本為 `7.4560.155`。M1 測得 19.2 MHz 計數器和 2880 × 1920 的 BGRX8 顯示緩衝區。韌體入口為 `HCR_EL2=0x88000010`，支援 VHE，進入時 `E2H=0`。
-- **M2 診斷 [measured]**　QEMU 重現了上述 HCR 初值並完成 VHE 切換。獨立的螢幕診斷核心會在搜尋根裝置前主動停止，方便拍攝結果。綠條和洋紅色方塊只標示交接進度。
+- **M2 實機 [measured]**　診斷畫面顯示 `CurrentEL=2 E2H=1 TGE=1 CPU=1 page=4096`、`arm_vm_init stage=3 crypto=4 GIC=1`。19.2 MHz 計時器觸發了 13 次 IRQ 26，核心依設計停在搜尋根裝置前。
 - **M3 先期驗證 [measured]**　另一套 QEMU 測試註冊了 AMFI，驗證了簽章頁面和從 EL0 發出的系統呼叫往返。記憶體磁碟缺少 dyld 共享快取，尚未確認進入 `launchd` 主函式或完成子行程回收。
 - **迴歸測試 [measured]**　2026-12-24 的 [M2 測試套件](tools/surface-m2/tests/)通過了 25 項主機單元測試和 25 項 QEMU 測試案例。
 

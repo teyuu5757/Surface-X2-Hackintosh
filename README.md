@@ -16,9 +16,9 @@
 The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desktop. The `surface-pro-x2e` branch targets only the 13-inch Surface Pro, 12th Edition with Snapdragon X2 Elite. XNU uses native VHE at EL2. We keep the EL1 path for comparison and reserve `main` for upstream updates.
 
 > [!IMPORTANT]
-> **Current milestone · M2 awaits a cold boot on the Surface**
+> **M2 passed on hardware · M3 in development**
 >
-> M0 and M1 passed on the device. Single-core XNU passed console and timer tests in QEMU. The external diagnostic drive defaults to M1 v1.3. Press `2` for M2. There is no installable macOS desktop release yet.
+> The Surface cold-booted native EL2 XNU from external media and displayed `SURFACE M2 PASS`. Windows booted normally after shutdown and drive removal. The next goal is to run a test init and its child from a RAM disk. There is no installable macOS desktop release yet.
 
 ## Eight development milestones
 
@@ -26,7 +26,7 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 | --- | --- | --- |
 | **M0** · Device inventory | **Complete** · Windows hardware inventory and ACPI summary collected. | Confirm the full SKU, CPU, memory, sector sizes, UEFI version and Secure Boot state. |
 | **M1** · Firmware probe | **Passed on hardware** · Three cold boots entered EL2. Probe v1.3 confirmed VHE support. | Recheck the boot CPU, counter, framebuffer and memory map. Verify that Windows boots again. |
-| **M2** · First kernel output | **Hardware check pending** · QEMU passed EFI handoff, `arm_vm_init` and IRQ 26. | Observe `SURFACE M2 PASS` on the Surface with one CPU, 4 KiB pages and a positive timer interrupt count. Boot Windows again. |
+| **M2** · First kernel output | **Passed on hardware** · One CPU, 4 KiB pages, 13 IRQ 26 interrupts and a normal return to Windows. | Observe `SURFACE M2 PASS` on the Surface with one CPU, 4 KiB pages and a positive timer interrupt count. Boot Windows again. |
 | **M3** · RAM disk | **QEMU prototype** · Mounted read-only `md0` and ran PID 1’s `dyld` at EL0. | PID 1 starts `probe.bin`. `wait4` returns the same child PID with exit code 42 and signal 0. Repeat on three consecutive cold boots on the Surface, then remove the external drive and boot Windows. |
 | **M4** · SMP and usable memory | **Planned** · The 12-core topology is known. The current build starts one CPU. | Bring up two cores in one cluster, then span clusters and reach all 12 cores. Verify per-core IPIs and timers. Keep reserved ranges out of usable memory. |
 | **M5** · Usable desktop | **Planned** | Boot an APFS system volume on an external SSD with software rendering. Check WindowServer, USB input and file readback under 30 minutes of light use and across three cold boots. |
@@ -36,7 +36,7 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 ## Hardware and emulator evidence
 
 - **Surface hardware [measured]** The test unit reports SKU `Surface_Pro_13in_12th_Ed_Snapdragon_2076` and UEFI `7.4560.155`. M1 measured a 19.2 MHz counter and a 2880 × 1920 BGRX8 framebuffer. Firmware entered with `HCR_EL2=0x88000010`. The CPU supports VHE and starts with `E2H=0`.
-- **M2 diagnostics [measured]** QEMU reproduced that HCR value and completed the VHE transition. The standalone diagnostic kernel stops before root device discovery so the result stays on screen. The green stripe and magenta square mark early handoff steps only.
+- **M2 hardware [measured]** The diagnostic screen reported `CurrentEL=2 E2H=1 TGE=1 CPU=1 page=4096` and `arm_vm_init stage=3 crypto=4 GIC=1`. The 19.2 MHz timer delivered 13 IRQ 26 interrupts. The kernel stopped before root discovery as designed.
 - **M3 prototype [measured]** A separate QEMU test registered AMFI, checked signed pages and observed system calls from EL0 returning to the caller. The RAM disk lacks the dyld shared cache. Entry to `launchd` main and child reaping remain unverified.
 - **Regression tests [measured]** The [M2 test suite](tools/surface-m2/tests/) passed 25 host unit tests and 25 QEMU cases on 2026-12-24.
 
