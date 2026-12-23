@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Build the standalone AArch64 EFI probe and package only its public files."""
+import argparse
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BUILD = ROOT / "build/surface-probe"
 EFI = "EFI/BOOT/BOOTAA64.EFI"
-PACKAGE = BUILD / "SurfaceProbe-M0-M1-arm64.zip"
+PACKAGE = "SurfaceProbe-M0-M1-arm64.zip"
 
 
 def linker():
@@ -60,7 +61,7 @@ def check_pe(data):
         raise ValueError("Missing executable entry point or relocation directory")
 
 
-def compile_efi(tmp):
+def compile_efi(tmp, vhe=False):
     cc = os.getenv("CLANG", "clang")
     objects = []
     for name in ("main", "facts"):
@@ -68,6 +69,7 @@ def compile_efi(tmp):
         subprocess.run([cc, "--target=aarch64-pc-windows-msvc", "-std=c11", "-ffreestanding",
                         "-fno-stack-protector", "-mno-stack-arg-probe", "-mgeneral-regs-only",
                         "-mstrict-align", "-O2", "-Wall", "-Wextra", "-Werror", "-c",
+                        *(["-DSURFACE_VHE_PROBE"] if vhe else []),
                         HERE / "efi" / (name + ".c"), "-o", obj], check=True)
         objects.append(obj)
     dest = tmp / "BOOTAA64.EFI"
@@ -80,10 +82,15 @@ def compile_efi(tmp):
 
 
 def main():
-    BUILD.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--vhe", action="store_true", help="separate read-only M1 v1.3 CPU feature probe")
+    args = parser.parse_args()
+    build = BUILD / "v1.3" if args.vhe else BUILD
+    package = build / PACKAGE
+    build.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=build) as tmp:
         files = {
-            EFI: compile_efi(Path(tmp)),
+            EFI: compile_efi(Path(tmp), args.vhe),
             "Collect-Surface.ps1": (HERE / "Collect-Surface.ps1").read_bytes(),
             "LICENSE.txt": (ROOT / "LICENSE").read_bytes(),
         }
@@ -91,17 +98,17 @@ def main():
         files[f"README.{lang}.md"] = (ROOT / "docs" / lang / "surface-probe.md").read_bytes()
     files["SHA256SUMS.txt"] = "".join(f"{sha256(data).hexdigest()}  {name}\n"
                                        for name, data in files.items()).encode("ascii")
-    with ZipFile(PACKAGE, "w") as archive:
+    with ZipFile(package, "w") as archive:
         for name, data in files.items():
-            dest = BUILD / "usb" / name
+            dest = build / "usb" / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(data)
             archive.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED)
-    with ZipFile(PACKAGE) as archive:
+    with ZipFile(package) as archive:
         if archive.namelist() != list(files) or any(archive.read(k) != v for k, v in files.items()):
             raise ValueError("Archive verification failed")
     print(f"{EFI}  ARM64 EFI application, unsigned, {len(files[EFI])} bytes")
-    print(f"{sha256(PACKAGE.read_bytes()).hexdigest()}  {PACKAGE.relative_to(ROOT)}")
+    print(f"{sha256(package.read_bytes()).hexdigest()}  {package.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

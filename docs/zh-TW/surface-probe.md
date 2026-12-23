@@ -51,7 +51,9 @@ v1.2 的第 3、4 頁共用一次 ACPI 解析結果。若 `rejected` 非零，�
 
 **[measured] 首次實機測試**　v1.1 顯示全部四頁，機主確認已正常返回 Windows。開機核心位於 EL2，親和性為 0，計數器頻率為 19.2 MHz。GOP 為 2880 × 1920、行距 2880 像素、BGRX8。最大單段一般記憶體為 13 GiB。12 對 MPIDR / GICR 和 8 個 MCFG 區段均與 M0 相符。XSDT 共 18 項，拒絕 1 項，v1.1 未記錄原因。
 
-**PENDING_USER**　第二次冷開機時保留版本號碼、四頁照片、所用 USB 連接埠、鍵盤保護蓋型號（如有）及返回 Windows 的結果。比對兩次開機的關鍵欄位，允許記憶體配置圖變動。v1.2 尚未經實機驗證。未測試直接寫入畫面緩衝區、配置記憶體視窗或進入 XNU。
+**[measured] 第二輪實機**　v1.2 四頁照片確認 EL2、開機核心、計時器、分頁粒度、GOP、最大的六段一般記憶體、全部 12 對 MPIDR / GICR 與 8 段 MCFG 和首輪相同。記憶體描述符總數從 319 變成 315。之後 Windows SSH 可用。第 3、4 頁均為 `first #2 RGRT length`。Windows 讀到 [RGRT 法規圖形資源表](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) 長 2,343,266 位元組，總和檢查碼為零，超過探針的 1 MiB 上限。保留限制。[M2](surface-m2.md) 不使用該表。
+
+**[measured] 選用唯讀探針**　預設建置保留 v1.2。用 `python3 tools/surface-probe/build.py --vhe` 將 v1.3 另外輸出至 `build/surface-probe/v1.3/`。第 1 頁增加 `ID_AA64MMFR1_EL1` 的 `VH`、GIC 介面欄位，僅在 EL2 讀取 `HCR_EL2`。請拍全第 1 頁。QEMU 已驗證 EL1、EL2 有 VHE 和 EL2 無 VHE 時的輸出與退出。v1.3 實機結果待確認。
 
 從存放庫根目錄執行。建置需要 Python 3.9+、Clang 和 `lld-link`（也支援 Rust 工具鏈附帶版本，或設定 `CLANG` 和 `LLD_LINK`）。產物位於 `build/surface-probe/`。無需 `machine.env`。測試另需 PowerShell、支援 ASan / UBSan 的 Clang 和 `qemu-system-aarch64`。將 `EDK2_CODE` 指向 QEMU 隨附的 `edk2-aarch64-code.fd`。
 

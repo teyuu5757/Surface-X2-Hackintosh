@@ -18,7 +18,7 @@ EFI = Path("EFI/BOOT/BOOTAA64.EFI")
 def run(args, level, media):
     machine = "virt,gic-version=3,virtualization=" + ("on" if level == 2 else "off")
     cmd = [args.qemu, "-L", str(args.firmware.parent), "-bios", str(args.firmware),
-           "-M", machine, "-cpu", "max", "-smp", "4", "-m", "1024", "-accel", "tcg",
+           "-M", machine, "-cpu", "cortex-a57" if args.novhe else "max", "-smp", "4", "-m", "1024", "-accel", "tcg",
            "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio",
            "-monitor", "none", "-nic", "none", "-drive",
            f"if=none,id=media,format=raw,readonly=on,file=fat:ro:{media}",
@@ -52,9 +52,15 @@ def run(args, level, media):
             except subprocess.TimeoutExpired:
                 proc.kill()
             log = re.sub(rb"\033\[[0-9;=?]*[a-zA-Z]", b"", raw).replace(b"\r", b"")
-            path = BUILD / f"qemu-el{level}{'-auto' if args.automatic else ''}.log"
+            path = args.build / f"qemu-el{level}{'-novhe' if args.novhe else ''}{'-auto' if args.automatic else ''}.log"
             path.write_bytes(log)
-    pages = re.findall(rb"Surface Probe M1 v1\.2 +([1-4])/4", log)
+    version = b"1.3" if args.vhe else b"1.2"
+    pages = re.findall(rb"Surface Probe M1 v" + re.escape(version) + rb" +([1-4])/4", log)
+    if args.vhe:
+        expected_vh = b"VH=0" if args.novhe else b"VH=1"
+        hcr = b"HCR_EL2 0x" if level == 2 else b"HCR_EL2 unavailable outside EL2"
+        if not all(t in log for t in (b"ID_AA64MMFR1_EL1", expected_vh, hcr, b"GIC=")):
+            raise SystemExit(f"unexpected VHE or HCR report, see {path}")
     expected = b"12341234" if args.automatic else b"12343"
     if b"".join(pages) != expected:
         raise SystemExit(f"unexpected pages {pages}, see {path}")
@@ -74,10 +80,15 @@ if __name__ == "__main__":
     parser.add_argument("--qemu", default="qemu-system-aarch64")
     parser.add_argument("--el", type=int, choices=[1, 2])
     parser.add_argument("--automatic", action="store_true", help="send no keys, wait for timeout")
+    parser.add_argument("--vhe", action="store_true", help="test the separate M1 v1.3 build")
+    parser.add_argument("--novhe", action="store_true", help="use Cortex-A57 with --vhe")
     args = parser.parse_args()
+    if args.novhe and not args.vhe:
+        parser.error("--novhe needs --vhe")
+    args.build = BUILD / "v1.3" if args.vhe else BUILD
     with tempfile.TemporaryDirectory() as directory:
         target = Path(directory) / EFI
         target.parent.mkdir(parents=True)
-        shutil.copyfile(BUILD / "usb" / EFI, target)
+        shutil.copyfile(args.build / "usb" / EFI, target)
         for level in ([args.el] if args.el else [1, 2]):
             run(args, level, directory)

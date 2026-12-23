@@ -51,7 +51,9 @@ Pages 3 and 4 share one ACPI snapshot. In v1.2, photograph the full line if `rej
 
 **[measured] First device run**  v1.1 displayed all four pages and the owner confirmed a normal return to Windows. The boot CPU reported EL2, affinity 0 and a 19.2 MHz counter. GOP reported 2880 × 1920, a stride of 2880 pixels and BGRX8. The largest single conventional descriptor covered 13 GiB. All 12 MPIDR / GICR pairs and eight MCFG segments matched M0. One of 18 XSDT entries was rejected. v1.1 did not record why.
 
-**PENDING_USER**  Record the version, four photos, USB port, keyboard cover model if present and return to Windows on the second cold boot. Compare the key fields across runs, allowing for memory map changes. v1.2 still needs a device test. Direct framebuffer writes, memory window allocation and entry into XNU remain untested.
+**[measured] Second device run**  All four v1.2 photos agree with run one on EL2, boot CPU, counter, page granules, GOP, six largest conventional ranges, all 12 MPIDR / GICR pairs and eight MCFG segments. The descriptor count changed from 319 to 315. Windows SSH was available afterwards. Both ACPI pages report `first #2 RGRT length`. Windows read a 2,343,266-byte [Regulatory Graphics Resource Table](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) with checksum zero. This exceeds the probe’s 1 MiB limit. Keep that limit. [M2](surface-m2.md) does not consume RGRT.
+
+**[measured] Optional read-only probe**  The default build remains v1.2. Run `python3 tools/surface-probe/build.py --vhe` for v1.3 in `build/surface-probe/v1.3/`. Photograph all of page 1. It adds `ID_AA64MMFR1_EL1.VH` and the GIC interface field, and reads `HCR_EL2` only at EL2. QEMU verified output and exit at EL1 and at EL2 with and without VHE. Hardware results for v1.3 are pending.
 
 Run from the repository root with Python 3.9+, Clang and `lld-link` (including the Rust toolchain copy, or set `CLANG` and `LLD_LINK`). Output goes to `build/surface-probe/` without `machine.env`. Tests also require PowerShell, Clang with ASan / UBSan and `qemu-system-aarch64`. Set `EDK2_CODE` to QEMU's `edk2-aarch64-code.fd`.
 

@@ -130,6 +130,24 @@ static void cpu_page(void)
     add("Affinity "); hex(mpidr & 0xff00ffffffULL); add("  MIDR "); hex(midr); line("");
     add("CNTFRQ_EL0 "); dec(freq); line(" Hz");
     add("ID_AA64MMFR0_EL1 "); hex(mmfr); line("");
+#ifdef SURFACE_VHE_PROBE
+    uint64_t mmfr1, pfr0;
+    READ_SYS(ID_AA64MMFR1_EL1, mmfr1);
+    READ_SYS(ID_AA64PFR0_EL1, pfr0);
+    add("ID_AA64MMFR1_EL1 "); hex(mmfr1);
+    add("  VH="); dec((mmfr1 >> 8) & 15);
+    add("  GIC="); dec((pfr0 >> 24) & 15); line("");
+    if (el == 8) {
+        uint64_t hcr;
+        READ_SYS(HCR_EL2, hcr);
+        add("HCR_EL2 "); hex(hcr);
+        add("  E2H="); dec((hcr >> 34) & 1);
+        add(" TGE="); dec((hcr >> 27) & 1);
+        add(" VM="); dec(hcr & 1); line("");
+    } else {
+        line("HCR_EL2 unavailable outside EL2");
+    }
+#endif
     static const unsigned bits[] = {32,36,40,42,44,48,52,56};
     add("PA bits ");
     if ((mmfr & 15) < sizeof(bits)/sizeof(*bits)) dec(bits[mmfr & 15]);
@@ -240,7 +258,12 @@ static void draw(unsigned page)
 {
     out->clear(out);
     out->color(out, 11);
-    add("Surface Probe M1 v1.2   "); dec(page+1); put('/'); dec(PAGES);
+#ifdef SURFACE_VHE_PROBE
+    add("Surface Probe M1 v1.3   ");
+#else
+    add("Surface Probe M1 v1.2   ");
+#endif
+    dec(page+1); put('/'); dec(PAGES);
     add("   "); line(pages[page].name);
     out->color(out, 15);
     line("");
