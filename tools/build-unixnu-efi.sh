@@ -5,6 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_ROOT="$ROOT_DIR/build/edk2-env"
 OUT_EFI="$ROOT_DIR/build/efi"
 ROOT_TEST=0
+PID1_TEST=0
+HCR_SUFFIX=""
 case "${1:-}" in
   "") ;;
   --surface-m2)
@@ -13,8 +15,13 @@ case "${1:-}" in
     if [[ "$#" == 2 && "$2" == --root-test ]]; then
       ROOT_TEST=1
       OUT_EFI="$OUT_EFI-root"
+    elif [[ "$#" == 2 && ( "$2" == --pid1-test || "$2" == --pid1-hcr-test ) ]]; then
+      ROOT_TEST=1
+      PID1_TEST=1
+      if [[ "$2" == --pid1-hcr-test ]]; then HCR_SUFFIX="-hcr"; fi
+      OUT_EFI="$OUT_EFI-pid1$HCR_SUFFIX"
     elif [[ "$#" != 1 ]]; then
-      echo "usage: $0 --surface-m2 [--root-test]" >&2
+      echo "usage: $0 --surface-m2 [--root-test|--pid1-test|--pid1-hcr-test]" >&2
       exit 2
     fi
     ;;
@@ -23,7 +30,10 @@ esac
 EDK2_DIR="$BUILD_ROOT/mu_basecore"
 SRC_STAGE="$BUILD_ROOT/src"
 WORK_DIR="$BUILD_ROOT/work"
-if [ "$ROOT_TEST" = 1 ]; then
+if [ "$PID1_TEST" = 1 ]; then
+  SRC_STAGE="$BUILD_ROOT/src-pid1$HCR_SUFFIX"
+  WORK_DIR="$BUILD_ROOT/work-pid1$HCR_SUFFIX"
+elif [ "$ROOT_TEST" = 1 ]; then
   SRC_STAGE="$BUILD_ROOT/src-root"
   WORK_DIR="$BUILD_ROOT/work-root"
 fi
@@ -79,6 +89,13 @@ if [ "${1:-}" = --surface-m2 ]; then
   patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m2/0001-single-cpu-handoff.patch"
   if [ "$ROOT_TEST" = 1 ]; then
     patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m2/0002-qemu-root-fixture.patch"
+    if [ "$PID1_TEST" = 1 ]; then
+      patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m2/0003-qemu-pid1.patch"
+      if [ -n "$HCR_SUFFIX" ]; then
+        patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m2/0004-qemu-hcr-replay.patch"
+      fi
+      cp "$ROOT_DIR/build/surface-m2/kc-test/SurfacePid1.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
+    fi
   fi
   cp "$ROOT_DIR/tools/surface-m2/SurfaceWindow.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
 fi

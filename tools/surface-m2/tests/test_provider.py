@@ -72,6 +72,22 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             provider_state(self.read, "unknown")
 
+    def test_stopped_before_root(self):
+        self.values.update(_surface_m2_checkpoint=1, _debugger_panic_str=0)
+        self.assertTrue(provider_state(self.read, "checkpoint")[0])
+        for name in ("_rootvnode", "__ZZ13IOFindBSDRootE13mountAttempts"):
+            self.values[name] = 1
+            self.assertFalse(provider_state(self.read, "checkpoint")[0])
+            self.values[name] = 0
+        self.values["_surface_m2_checkpoint"] = 0
+        self.assertFalse(provider_state(self.read, "checkpoint")[0])
+        self.values["_surface_m2_checkpoint"] = 2
+        with self.assertRaises(ValueError):
+            provider_state(self.read, "checkpoint")
+        self.values.update(_surface_m2_checkpoint=1, _debugger_panic_str=1)
+        with self.assertRaises(ValueError):
+            provider_state(self.read, "checkpoint")
+
     def test_data_only_ramdisk(self):
         sample = 0x917348a6d13b25cf
         disk = build_test_disk(sample)

@@ -22,16 +22,34 @@ case "${1:-}" in
   "") source "$ROOT/tools/stage1-kernel/x1e-profile.sh" ;;
   --surface-m2)
     X1E_SOURCE="$ROOT/build/surface-m2/kernel-el2"
-    ROOT_TEST=0
-    if [[ "$#" == 6 && "$6" == --root-test ]]; then
-      ROOT_TEST=1
-      X1E_SOURCE="$X1E_SOURCE-root"
+    TEST_PROFILE=""
+    unset XNU_NATIVE_TRUST_CACHE
+    if [[ "${2:-}" != --kc-test ]]; then unset XNU_KC_SEGADDRS; fi
+    if [[ "$#" == 6 ]]; then
+      case "$6" in
+        --root-test) TEST_PROFILE=root ;;
+        --checkpoint-test) TEST_PROFILE=checkpoint ;;
+        *) echo "Unknown Surface verification profile" >&2; exit 2 ;;
+      esac
+      X1E_SOURCE="$X1E_SOURCE-$TEST_PROFILE"
     fi
     WORK="$X1E_SOURCE"
     OUT_EFI="$ROOT/build/surface-m2"
     KERNEL_OUT="$OUT_EFI/kernel-surface.macho"
-    if [[ "${2:-}" == --verify-corecrypto && -n "${3:-}" ]] &&
-       { [[ "$#" == 3 ]] || [[ ( "$#" == 5 || "$ROOT_TEST" == 1 ) && "$4" == --with-pthread && -n "$5" ]]; }; then
+    if [[ "$#" == 2 && "$2" == --kc-test ]]; then
+      # The fileset supplies corecrypto, pthread, Image4 and AMFI through
+      # XNU's own kext startup. Never mix these with the standalone archives.
+      X1E_SOURCE="$X1E_SOURCE-kc"
+      WORK="$X1E_SOURCE"
+      cmp "$ROOT/tools/surface-m2/root_test.inc" "$WORK/xnu/bsd/kern/root_test.inc"
+      KERNEL_OUT="$OUT_EFI/kernel-surface-kc.macho"
+      export XNU_NATIVE_TRUST_CACHE=1
+      [[ -n "${XNU_KC_SEGADDRS:-}" && "${KERNEL_CONFIG:-DEVELOPMENT}" == DEVELOPMENT ]] || {
+        echo "KC test requires DEVELOPMENT and the computed XNU_KC_SEGADDRS" >&2
+        exit 2
+      }
+    elif [[ "${2:-}" == --verify-corecrypto && -n "${3:-}" ]] &&
+       { [[ "$#" == 3 ]] || [[ ( "$#" == 5 || -n "$TEST_PROFILE" ) && "$4" == --with-pthread && -n "$5" ]]; }; then
       if [[ "${KERNEL_CONFIG:-DEVELOPMENT}" != DEVELOPMENT ]]; then
         echo "Provider verification requires the DEVELOPMENT profile" >&2
         exit 2
@@ -45,14 +63,18 @@ case "${1:-}" in
         PROVIDER_OPTIONS=(--pthread "$5")
         CHECK_OPTIONS+=(--require-pthread)
         KERNEL_OUT="$OUT_EFI/kernel-surface-pthread.macho"
-        if [[ "$ROOT_TEST" == 1 ]]; then
+        if [[ "$TEST_PROFILE" == checkpoint ]]; then
+          cmp "$ROOT/tools/surface-m2/checkpoint.inc" "$WORK/xnu/bsd/kern/checkpoint.inc"
+          KERNEL_OUT="$OUT_EFI/kernel-surface-checkpoint.macho"
+          CHECK_OPTIONS+=(--require-checkpoint)
+        elif [[ "$TEST_PROFILE" == root ]]; then
           cmp "$ROOT/tools/surface-m2/root_test.inc" "$WORK/xnu/bsd/kern/root_test.inc"
           KERNEL_OUT="$OUT_EFI/kernel-surface-root.macho"
           CHECK_OPTIONS+=(--require-root)
         fi
       fi
     elif [ "$#" -ne 1 ]; then
-      echo "usage: $0 --surface-m2 [--verify-corecrypto /path/to/apple-corecrypto [--with-pthread /path/to/libpthread [--root-test]]]" >&2
+      echo "usage: $0 --surface-m2 [--kc-test | --verify-corecrypto /path/to/apple-corecrypto [--with-pthread /path/to/libpthread [--root-test|--checkpoint-test]]]" >&2
       exit 2
     fi
     DARWIN_VERSION=25.5.0

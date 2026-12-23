@@ -193,7 +193,7 @@ def main():
                "patches/libpthread/explicit-kernel-address.patch")
         if args.finish:
             if args.output.name not in ("kernel-surface-crypto.macho", "kernel-surface-pthread.macho",
-                                        "kernel-surface-root.macho"):
+                                        "kernel-surface-root.macho", "kernel-surface-checkpoint.macho"):
                 parser.error("unexpected verification kernel name")
             # The pinned UniXNU build step supplies the source kernel's POST
             # integrity field. The runtime POST must still run and succeed.

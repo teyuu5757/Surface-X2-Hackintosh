@@ -1,0 +1,33 @@
+--- a/DarwinBootPkg/Driver/Entry.S
++++ b/DarwinBootPkg/Driver/Entry.S
+@@ -100,6 +100,30 @@
+   isb
+   msr spsel, #1
+   mov sp, x5
++  // QEMU virt only. EDK2 enabled VHE already. Reproduce the Surface's
++  // measured HCR after EBS with translation and caches off, then execute
++  // the normal host transition and the same unmodified k27 fileset.
++  mrs x6, sctlr_el2
++  tbnz x6, #0, 7f
++  tbnz x6, #2, 7f
++  tbnz x6, #12, 7f
++  mov x6, #0x10
++  movk x6, #0x8800, lsl #16
++  msr hcr_el2, x6
++  isb
++  mrs x7, hcr_el2
++  cmp x7, x6
++  b.ne 7f
++  mov x6, #0x09000000         // virt PL011, never use on a device
++  adr x7, 9f
++8:
++  ldrb w8, [x7], #1
++  cbz w8, 10f
++  str w8, [x6]
++  b 8b
++9: .asciz "M2-QEMU after EBS MMU off HCR=0x88000010 read back\n"
++  .balign 4
++10:
+   mov x6, #(1 << 31)          // RW
+   orr x6, x6, #(1 << 34)      // E2H: EL1 system register names alias host EL2
+   orr x6, x6, #(1 << 27)      // TGE: route EL0 exceptions to the host

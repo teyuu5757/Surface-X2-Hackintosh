@@ -1,0 +1,13 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1339,3 +1339,4 @@
+ #include <sys/disklabel.h>  /* for MAXPARTITIONS */
++#include "checkpoint.inc"
+
+ static void
+@@ -1345,4 +1346,5 @@
+ 	kern_return_t   err;
+
++	surface_m2_show_result();
+ 	err = IOFindBSDRoot(rootdevice, sizeof(rootdevice), &rootdev, &flags);
+ 	if (err) {
