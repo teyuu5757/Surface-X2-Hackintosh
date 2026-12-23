@@ -130,6 +130,9 @@ static int snapshot(__unused struct sysctl_oid *oidp, __unused void *arg1,
     s.observed = stream.observed;
     s.restored = stream.restored;
     s.tcr2 = stream.tcr2;
+    s.vmid = stream.vmid;
+    s.asid = stream.asid;
+    if (stream.cb) s.liveCtl = stream.read(stream.cb);
     if (stream.cb && s.fault) s.syndrome = stream.read(stream.cb+0x68/4);
     if (stream.bank) s.liveRoute = stream.read(stream.route);
     if (state.stage==5) {

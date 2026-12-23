@@ -1,17 +1,19 @@
 # SPDX-License-Identifier: MIT
 import copy
+import hashlib
 import json
 from pathlib import Path
 import subprocess as sp
 import sys
 import tempfile
 import unittest
+import zipfile
 from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0]=[str(HERE.parent),str(HERE)]
 from board import port,profile,PORTS
-from fixture import make_disk
+from fixture import captured_layout, make_disk, restore_capture
 import package
 
 
@@ -34,6 +36,14 @@ class Topology(unittest.TestCase):
                     "-fsanitize=address,undefined","-fno-sanitize-recover=all",
                     HERE/"dma.cpp","-o",exe],check=True)
             sp.run([exe],check=True)
+            disk=Path(tmp)/"data.raw"
+            root=make_disk(disk,package.marker())
+            result=sp.run([exe,disk],check=True,capture_output=True)
+            self.assertIn(b"8192 bytes, no live mappings",result.stdout)
+            with disk.open("r+b") as f:
+                f.seek((root+31)*512+511)
+                f.write(b"\x00")
+            self.assertEqual(sp.run([exe,disk],capture_output=True).returncode,1)
 
     def test_either_measured_port(self):
         for i,(model,*_) in enumerate(PORTS):
@@ -109,6 +119,32 @@ class Reader(unittest.TestCase):
 
     def test_fragmented_file(self):
         self.check(0)
+
+    def test_backup_layout(self):
+        with self.file.open("rb") as f:
+            a=f.read(34*512)
+            f.seek(-33*512,2)
+            b=f.read()
+        self.assertEqual(captured_layout(a,b), self.file.stat().st_size)
+        for i in (450,510,512,528,544,1040):
+            bad=bytearray(a)
+            bad[i]^=1
+            with self.assertRaises(ValueError): captured_layout(bad,b)
+        with self.assertRaises(ValueError): captured_layout(a, b[:-1])
+        with self.assertRaises(ValueError): captured_layout(a, b[:-432]+bytes(432))
+
+    def test_reject_incomplete_capture(self):
+        folder=Path(self.temp.name)
+        archive=folder/"bad.zip"
+        out=folder/"restored.raw"
+        with zipfile.ZipFile(archive,"w") as z:
+            z.writestr("primary.bin",bytes(34*512))
+            z.writestr("secondary.bin",bytes(33*512))
+            z.writestr("esp.bin",bytes(512))
+        for digest in ("00"*32,hashlib.sha256(archive.read_bytes()).hexdigest()):
+            archive.with_suffix(".hash").write_text(digest)
+            with self.assertRaises(ValueError): restore_capture(out,archive)
+            self.assertFalse(out.exists())
 
     def test_corrupt(self):
         for lba,idx in [(1,0),(1,16),(2,160),(34-1,400),(32768,13),(32768,36),

@@ -2,9 +2,11 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
 #include <initializer_list>
 #include "../Dma.h"
 #include "../Stream.h"
+#include "../Media.h"
 
 static M5Domain domain;
 static uint64_t tables[M5Domain::tables * 512];
@@ -13,6 +15,7 @@ static unsigned registers[0x100000/4],original[0x100000/4];
 static unsigned writes,block;
 static unsigned target,forceTcr2;
 static bool aliasTtbr;
+static unsigned clearControl, conflict, initialSync, updates;
 static bool halt=true,timeout=false,change=false;
 
 struct Fixture {
@@ -33,7 +36,13 @@ struct Fixture {
                (n>=cb && n<cb+1024));
         writes++;
         // Invalidate and sync registers are commands, not retained state.
-        if (n==cb+0x610/4 || n==cb+0x7f0/4) return;
+        if (n==cb+0x618/4) { assert(!v); ++initialSync; return; }
+        if (n==cb+0x610/4) { assert(v==128+target); ++updates; return; }
+        if (n==cb+0x7f0/4) return;
+        if (n==cb && (v&1)) v&=~clearControl;
+        // Simulate a second owner changing its VMID during activation.
+        if (conflict && n==cb+4 && v==0x38001)
+            registers[0x1000/4+2]=conflict;
         if (n==cb+4 && v==0x38001) v|=forceTcr2;
         if (aliasTtbr && n==cb+9 && (v&0xffff)==8) registers[cb+8]^=4096;
         if (n!=block) registers[n]=v;
@@ -60,6 +69,7 @@ static M5Report sample()
     memcpy(original,registers,sizeof(original));
     writes=block=0;
     target=109;
+    clearControl=conflict=initialSync=updates=0;
     forceTcr2=0;
     aliasTtbr=false;
     timeout=change=false;
@@ -225,6 +235,7 @@ static void v32_readback()
         registers[b]=0x25b56112;
         registers[b+4]=0x20060;
         forceTcr2=0x60;
+        clearControl=0x1000;
         if (i==1) forceTcr2|=0x10; // AS
         if (i==2) forceTcr2|=2; // PASize
         if (i==3) forceTcr2=0x20; // not the observed pair
@@ -238,6 +249,7 @@ static void v32_readback()
         if (!i) {
             assert(st.tcr2==0x38061 && st.step==0x30 && registers[771]==0x0300006a);
             assert(registers[b+12]==0x809c351c && registers[b+9]==0xea0008);
+            assert(registers[b]==0x27);
         } else {
             assert(st.step==(i<4?0x14:i==4?0x15:i==5?0x46:0x22));
             assert(st.restored==1 && !memcmp(registers,original,sizeof(original)));
@@ -251,6 +263,35 @@ static void v32_readback()
     }
     s.id2=0x5f22;
     assert(!Stream::compatible(s,4,0x38001,0x38061));
+}
+
+static void v33_control()
+{
+    constexpr unsigned b=237*1024;
+    for (unsigned mask : {0x1000u, 1u, 2u, 4u, 32u}) {
+        M5Report s=sample();
+        forceTcr2=0x60;
+        clearControl=mask;
+        registers[0x1000/4+3]=0x1f3fe;
+        registers[0x1000/4+10]=0x1f3fd;
+        Stream st{};
+        bool ok=mask==0x1000;
+        assert(st.activate(s,table)==ok);
+        assert(st.vmid==0xfc && initialSync==1 && !updates);
+        if (ok) {
+            assert(st.step==0x30 && registers[b]==0x27 && st.sync());
+            assert(registers[0x1000/4+109]==0x1f3fc && updates==1);
+            registers[0x1000/4+109]=0;
+            assert(!st.sync() && updates==1);
+        } else {
+            assert(st.step==0x21 && st.restored && registers[771]==s.s2cr);
+        }
+    }
+    M5Report s=sample();
+    conflict=0xfe;
+    Stream st{};
+    assert(!st.activate(s,table) && st.step==0x20 && st.restored);
+    assert(!initialSync && registers[771]==s.s2cr && !registers[b]);
 }
 
 static void mapping()
@@ -281,4 +322,63 @@ static void mapping()
     assert(domain.unmap(a,domain.end-domain.start));
     assert(!domain.translate(domain.end) && !domain.translate(domain.start-1));
 }
-int main() { routes(); disabled(); v31_counts(); rollback(); v32_readback(); mapping(); }
+// Exercise the disk verifier through the same bank-selection and mapping
+// code as URS0. The memory-backed registers and transfer below are a model.
+// A separate QEMU run supplies the real xHCI, SCSI and PID 1 code paths.
+struct Replay {
+    Stream stream{};
+    FILE *disk=nullptr;
+    unsigned transfers=0;
+    static int read(void *arg, unsigned lba, unsigned char *buffer)
+    {
+        auto *self=static_cast<Replay *>(arg);
+        auto &st=self->stream;
+        assert(++self->transfers<256 && lba<32768+1048576);
+        assert(st.step==0x30 && registers[771]==0x0300006a && registers[st.cb]==0x27);
+        constexpr uint64_t pa=ram+0x500000;
+        uint64_t a=domain.map(0,512,64,32,true,[](unsigned index) {
+            assert(index==0);
+            return pa;
+        });
+        assert(a && st.sync() && !st.fault() && domain.translate(a)==pa);
+        assert(domain.translate(a+511)==pa+511 && !domain.translate(a+4096));
+        int ok=std::fseek(self->disk,512L*lba,SEEK_SET)==0 && std::fread(buffer,1,512,self->disk)==512;
+        assert(domain.unmap(a,512) && st.sync() && !domain.translate(a));
+        return ok;
+    }
+    bool run(const char *path)
+    {
+        M5Report s=sample();
+        target=106;
+        registers[517]=0x80001900;
+        registers[773]=109;
+        registers[518]=0x80001901;
+        registers[774]=108;
+        registers[(128+107)*1024+8]=0x1000;
+        registers[(128+106)*1024]=0x25b56112;
+        forceTcr2=0x60;
+        clearControl=0x1000;
+        assert(domain.init(tables,table,ram,size));
+        assert(stream.activate(s,table) && stream.vmid && stream.bank==106);
+        disk=std::fopen(path,"rb");
+        if (!disk) return false;
+        M5Reader reader{};
+        reader.read=read;
+        reader.ctx=this;
+        bool ok=m5verify(&reader);
+        std::fclose(disk);
+        assert(updates==2*transfers && initialSync==1);
+        assert(!memcmp(registers+131*1024,original+131*1024,4096));
+        for (unsigned j=1024;j<M5Domain::tables*512;++j) assert(!tables[j]);
+        if (ok) std::printf("PASS modeled URS0, %u sectors, 8192 bytes, no live mappings\n",transfers);
+        return ok;
+    }
+};
+
+int main(int argc, char **argv)
+{
+    routes(); disabled(); v31_counts(); rollback(); v32_readback(); v33_control(); mapping();
+    if (argc==1) return 0;
+    Replay replay;
+    return argc==2 && replay.run(argv[1]) ? 0 : 1;
+}

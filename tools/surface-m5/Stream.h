@@ -22,7 +22,7 @@ template<class IO>
 class M5Stream {
 public:
     IO io;
-    unsigned bank=0, cb=0, asid=0;
+    unsigned bank=0, cb=0, asid=0, vmid=0;
     unsigned step=0, used=0, enabled=0, tables=0, faults=0, ctl=0;
     unsigned expected=0, observed=0, restored=0, tcr2=0;
     static constexpr unsigned route = 0xc00/4 + 3;
@@ -80,10 +80,36 @@ public:
         return true;
     }
 
-    bool sync()
+    // This SMMU reports 8-bit VMIDs. Reserve every observed CBAR tag,
+    // even on disabled banks. Keep zero for firmware. Context banks can
+    // share cached translations when their VMID and ASID are identical.
+    unsigned availableVMID(const M5Report &s) const
     {
-        if (!bank) return false;
-        io.write(cb+0x610/4, asid);
+        unsigned occupied[8]={1};
+        for (unsigned i=0; i<(s.id1&255); ++i) {
+            unsigned id=read(0x1000/4+i)&255;
+            occupied[id>>5]|=1u<<(id&31);
+        }
+        for (unsigned id=254; id; --id)
+            if (!(occupied[id>>5]&(1u<<(id&31)))) return id;
+        return 0;
+    }
+
+    bool privateVMID(const M5Report &s) const
+    {
+        for (unsigned i=0; i<(s.id1&255); ++i) {
+            if (i!=bank && (read(0x1000/4+i)&255)==vmid) return false;
+        }
+        return vmid!=0 && read(0x1000/4+bank)==(0x1f300u|vmid);
+    }
+
+    bool sync(bool initial=false)
+    {
+        if (!bank || !vmid || read(0x1000/4+bank)!=(0x1f300u|vmid)) return false;
+        // CB TLBIALL targets the selected VMID, including stale global
+        // entries. Subsequent non-global mappings only need TLBIASID.
+        if (initial) io.write(cb+0x618/4, 0);
+        else io.write(cb+0x610/4, asid);
         io.write(cb+0x7f0/4, 0);
         for (unsigned j=0; j<1000; ++j) {
             if (!(read(cb+0x7f4/4)&1)) return true;
@@ -117,11 +143,13 @@ public:
         step=3;
         cb=(128+bank)*1024;
         asid=128+bank;
+        vmid=availableVMID(s);
+        if (!vmid) return false;
         // Snapshot *before* changing the address format. TTBR1 is disabled
         // by EPD1, but initialise it explicitly for this address space.
         const unsigned reg[] = {0x1800/4+bank, 0x1000/4+bank, cb+0x38/4, cb+0x3c/4,
             cb+0x10/4, cb+0x30/4, cb+0x20/4, cb+0x24/4, cb+0x28/4, cb+0x2c/4};
-        const unsigned val[] = {1, 0x1f300u, 0xff, 0,
+        const unsigned val[] = {1, 0x1f300u|vmid, 0xff, 0,
             tcr2Value, tcrValue, static_cast<unsigned>(table),
             static_cast<unsigned>(table>>32) | (asid<<16), 0, asid<<16};
         constexpr unsigned count=sizeof(reg)/sizeof(reg[0]);
@@ -157,17 +185,22 @@ public:
                 if (observed!=expected) {step=0x40+i; break;}
             }
         }
-        if (step==0x20 && sync() && unchanged(s) && !fault()) {
+        if (step==0x20 && privateVMID(s) && unchanged(s) && !fault() && sync(true)) {
             step=0x21;
-            expected=0x1027;
+            // ASIDPNE is an optional broadcast-invalidation hint. The v3.3
+            // readback was 0x27. Request exactly M, TRE, AFE and CFRE.
+            expected=0x27;
             io.write(cb,expected);
             observed=read(cb);
-            if ((observed&0x11ff)==expected && !fault() && unchanged(s)) {
+            if (observed==expected && !fault() && privateVMID(s) && unchanged(s)) {
                 step=0x22;
                 expected = (s.s2cr & ~255u) | bank;
                 io.write(route, expected);
                 observed=read(route);
-                if (observed==expected) {step=0x30; return true;}
+                if (observed==expected && !fault() && read(cb)==0x27 && privateVMID(s)) {
+                    step=0x30;
+                    return true;
+                }
                 // No controller publication after a failed readback.
                 io.write(route,s.s2cr);
                 if (read(route)!=s.s2cr) return false;

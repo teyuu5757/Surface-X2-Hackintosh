@@ -1,8 +1,66 @@
 # SPDX-License-Identifier: MIT
 """Sparse test-only USB GPT disk. No host devices, identities or system files."""
+import hashlib
+import shutil
 import struct
 import uuid
+import zipfile
 import zlib
+
+
+def captured_layout(primary, secondary):
+    """Admit only the two-partition T5 GPT captured before installation."""
+    if (len(primary) != 34*512 or len(secondary) != 33*512 or primary[450] != 0xee or
+            primary[510:512] != b"\x55\xaa" or primary[1024:] != secondary[:-512]):
+        raise ValueError("bad GPT copies")
+    last, = struct.unpack_from("<Q", primary, 512+32)
+    entries = primary[1024:]
+    if (not 32768+1048576+33 <= last < 1 << 32 or any(entries[256:]) or
+            struct.unpack_from("<QQ", entries, 32) != (34,32767) or
+            struct.unpack_from("<QQ", entries, 160) != (32768,32768+1048576-1)):
+        raise ValueError("unexpected backup geometry")
+    head, tail = primary[512:1024], secondary[-512:]
+    if head[40:72] != tail[40:72]:
+        raise ValueError("inconsistent GPT metadata")
+    for h,here,other,table in ((head,1,last,2),(tail,last,1,last-32)):
+        crc, = struct.unpack_from("<I", h, 16)
+        if (h[:8] != b"EFI PART" or struct.unpack_from("<II",h,8) != (65536,92) or
+                struct.unpack_from("<QQQQ",h,24) != (here,other,34,last-33) or
+                struct.unpack_from("<QIII",h,72) != (table,128,128,zlib.crc32(entries)) or
+                zlib.crc32(h[:16]+bytes(4)+h[20:92]) != crc):
+            raise ValueError("damaged GPT header")
+    return (last+1)*512
+
+
+def restore_capture(path, archive):
+    """Reconstruct a sparse disk inside the test directory. No extraction to named paths."""
+    checksum = archive.with_suffix(".hash")
+    if (archive.suffix != ".zip" or archive.is_symlink() or not archive.is_file() or
+            archive.stat().st_size > 540*1024**2 or checksum.is_symlink() or
+            not checksum.is_file() or checksum.stat().st_size > 68):
+        raise ValueError("expected a local capture with a SHA-256 sidecar")
+    with archive.open("rb") as f:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: f.read(1024**2), b""):
+            digest.update(chunk)
+        if digest.hexdigest() != checksum.read_text(encoding="ascii").strip().lower():
+            raise ValueError("capture digest mismatch")
+        f.seek(0)
+        with zipfile.ZipFile(f) as z:
+            if sorted((i.filename,i.file_size) for i in z.infolist()) != [
+                    ("esp.bin",512*1024**2), ("primary.bin",34*512), ("secondary.bin",33*512)]:
+                raise ValueError("unexpected capture contents")
+            head, tail = z.read("primary.bin"), z.read("secondary.bin")
+            size = captured_layout(head, tail)
+            with path.open("xb") as disk:
+                disk.write(head)
+                disk.seek(32768*512)
+                with z.open("esp.bin") as esp:
+                    shutil.copyfileobj(esp, disk, 1024**2)
+                if disk.tell() != (32768+1048576)*512:
+                    raise ValueError("short FAT32 backup")
+                disk.seek(size-len(tail))
+                disk.write(tail)
 
 
 def make_disk(path, marker):

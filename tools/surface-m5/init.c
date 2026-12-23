@@ -73,7 +73,7 @@ __attribute__((used,noreturn)) static void init(void)
         (fs.f_flags & (MNT_ROOTFS|MNT_RDONLY))==(MNT_ROOTFS|MNT_RDONLY);
     int received=0, data=0;
 #if M5_PORT == 3
-    fd_puts(tty,"\nSURFACE M5  URS0 STORAGE v3.3  EL2 / 12 CPU / md0\n");
+    fd_puts(tty,"\nSURFACE M5  URS0 STORAGE v3.4  EL2 / 12 CPU / md0\n");
 #else
     fd_puts(tty,"\nSURFACE M5  USB v2  EL2 / 12 CPU / md0\n");
 #endif
@@ -97,12 +97,14 @@ __attribute__((used,noreturn)) static void init(void)
     ok &= QUERY("debug.surface_m5",report) && report.version==2 && report.stage==5 &&
           report.host==0x0a600000 && report.sid==0x1420 && report.maps && report.bank &&
           report.bank!=3 && report.step==0x30 && report.liveRoute==(0x03000000u|report.bank) &&
+          report.vmid && report.asid==128+report.bank && report.liveCtl==0x27 &&
           !report.fault && !report.rejects && report.disks==1 && data;
     hex("\nCB=",report.bank); hex(" maps=",report.maps); hex(" rejected=",report.rejects);
     hex("\nstep=",report.step); hex(" SCTLR=",report.ctl); hex(" inuse=",report.used);
     hex("\nenabled=",report.enabled); hex(" TTBR=",report.tables); hex(" faults=",report.faults);
     hex("\nwant=",report.expected); hex(" got=",report.observed); hex(" restored=",report.restored);
     hex("\nTCR2=",report.tcr2); hex(" route=",report.liveRoute); hex(" syn=",report.syndrome);
+    hex("\nVMID=",report.vmid); hex(" ASID=",report.asid); hex(" live=",report.liveCtl);
     hex("\nCMD=",report.liveCmd); hex(" STS=",report.liveSts); hex(" PORT2=",report.livePort);
     hex("\nFSR=",report.fault); hex(" block=",report.block); hex(" file=",data);
     hex("\nUSB=",report.devices); hex(" IRQ=",report.interrupts); hex(" disks=",report.disks);

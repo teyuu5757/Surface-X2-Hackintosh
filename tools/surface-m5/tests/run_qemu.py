@@ -12,7 +12,7 @@ import subprocess as sp
 import sys
 import tempfile
 import time
-from fixture import make_disk
+from fixture import make_disk, restore_capture
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(HERE))
@@ -115,9 +115,19 @@ def run(cfg,case,pc,symbols,sample):
                 h.seek(-1,2)
                 h.write(bytes([v^1]))
         disk=root/"usb.raw"
-        data=bytearray((esp/"M5CHECK.BIN").read_bytes())
-        if case=="corrupt": data[-1]^=1
-        make_disk(disk,data)
+        if cfg.t5_backup and case=="usb":
+            restore_capture(disk,cfg.t5_backup)
+            # First replay the Surface register observations and each
+            # transfer. Then pass the same disk, read-only, to XNU in TCG.
+            replay=root/"replay"
+            sp.run(["clang++","-std=c++17","-Wall","-Wextra","-Werror",
+                    "-fsanitize=address,undefined","-fno-sanitize-recover=all",
+                    HERE/"tests/dma.cpp","-o",replay],check=True)
+            sp.run([replay,disk],check=True)
+        else:
+            data=bytearray((esp/"M5CHECK.BIN").read_bytes())
+            if case=="corrupt": data[-1]^=1
+            make_disk(disk,data)
         qmp,dbg=root/"qmp",root/"dbg"
         cmd=command(cfg,esp,disk,qmp,case)
         if not reject: cmd+=["-S","-gdb",f"unix:{dbg},server=on,wait=off"]
@@ -157,8 +167,12 @@ if __name__=="__main__":
     ap.add_argument("firmware",type=Path)
     ap.add_argument("--qemu",default="qemu-system-aarch64")
     ap.add_argument("--case",choices=CASES,action="append")
+    ap.add_argument("--t5-backup",type=Path,help="Replay a local GPT/ESP .zip with its .hash in the usb case")
     ap.add_argument("--timeout",type=int,default=130)
     cfg=ap.parse_args()
+    if cfg.t5_backup and cfg.case and "usb" not in cfg.case:
+        ap.error("--t5-backup requires the usb case")
+    os.umask(0o077)
     LOGS.mkdir(exist_ok=True)
     files,sample,symbols=pkg.sources(BASE,2)
     pkg.verify(BASE/"diagnostic",files,2)
