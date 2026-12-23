@@ -1,0 +1,93 @@
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -18,7 +18,6 @@
+ #include "BootVideo.h"
+ #include "SurfaceRanges.h"
+ #include "SurfaceM5.h"
+-#include "PackedRamdisk.h"
+ #include "WindowSize.h"
+ #include "MemoryWindow.h"
+ #include "LoaderInputs.h"
+@@ -786,8 +785,6 @@
+   UINT64                          RamdiskAddress;
+   UINTN                           RamdiskOffset;
+   UINTN                           RamdiskBytes;
+-  UINTN                           RamdiskExpandedSize;
+-  BOOLEAN                         RamdiskPacked;
+   BOOLEAN                         KeepPacked;
+   UINTN                           TrustCacheOffset;
+   UINT64                          TrustCacheAddress;
+@@ -838,18 +835,13 @@
+   // This binary accepts exactly one profile and one set of matched files.
+   if ((Request->KextCount != 0) || (Request->DeviceTree != NULL) || (Request->DeviceTreeSize != 0) ||
+       (StrCmp (Request->BootArgs, SurfaceM5Args) != 0) ||
+-      (Request->Ramdisk == NULL) || (Request->RamdiskSize != sizeof (SurfaceM5Disk) - 1) ||
+-      (CompareMem (Request->Ramdisk, SurfaceM5Disk, Request->RamdiskSize) != 0) ||
++      (Request->Ramdisk != NULL) || (Request->RamdiskSize != 0) ||
+       (El != 8) || (READ_SYSREG (mpidr_el1) & 0xff00ffffffULL) ||
+       (((Granules >> 28) & 15) > 1) || ((Granules & 15) < 2) || ((Granules & 15) > 6) ||
+       ((Gic != 1) && (Gic != 3)) ||
+       ((El == 8) && ((Vh != 1) || (Hcr & BIT0)))) {
+     Print (L"DARWINBOOT: unsupported inputs or exception level; firmware retained\n");
+     return EFI_UNSUPPORTED;
+-  }
+-  if (!RamdiskLayout (Request->Ramdisk, Request->RamdiskSize, &RamdiskExpandedSize, &RamdiskPacked)) {
+-    Print (L"DARWINBOOT: ramdisk layout rejected, %lu bytes\n", (UINT64)Request->RamdiskSize);
+-    return EFI_BAD_BUFFER_SIZE;
+   }
+   ZeroMem (CommandLine, sizeof (CommandLine));
+   if (Request->BootArgs != NULL) {
+@@ -924,9 +916,8 @@
+   OutsideCapacity = 0;
+   if (!FindOutsideTable (Tree, TreeSize, &OutsideOffset, &OutsideCapacity)) { OutsideOffset = MAX_UINTN; }
+   if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &WindowSize, &KeepPacked, &ExcludedOffset, &ExcludedCapacity, &InputsOffset, &DramBase, &DramSize) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+-  if (KeepPacked && (!RamdiskPacked || (RamdiskOffset == MAX_UINTN))) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+   // Require both disk inputs together. The M2 checkpoint has neither slot.
+-  if (DramBase == MAX_UINTN || DramSize == MAX_UINTN || (RamdiskOffset == MAX_UINTN) || KeepPacked ||
++  if (DramBase == MAX_UINTN || DramSize == MAX_UINTN || (RamdiskOffset != MAX_UINTN) || KeepPacked ||
+       (WindowSize != (12ULL << 30)) || (ExcludedOffset != MAX_UINTN) ||
+       (OutsideOffset != MAX_UINTN) || (InputsOffset != MAX_UINTN) ||
+       (TrustCacheOffset == MAX_UINTN) || (AddonOffset != MAX_UINTN) || (PolicyOffset != MAX_UINTN)) {
+@@ -996,7 +987,15 @@
+   }
+   Status = ReadBootVideo (Video, &FrameBytes);
+   if (EFI_ERROR (Status)) { goto Fail; }
+-  RamdiskBytes = ALIGN_VALUE (KeepPacked ? Request->RamdiskSize : RamdiskExpandedSize, EFI_PAGE_SIZE);
++  // No initrd in this profile. Use the otherwise empty, page-aligned
++  // payload area for the unmodified Preboot isys signed manifest.
++  if ((TreeSize < 16) || (SURFACE_M5_MANIFEST_SLOT > TreeSize - 16) ||
++      (U64 ((UINT8 *)Tree + SURFACE_M5_MANIFEST_SLOT) != 0) ||
++      (U64 ((UINT8 *)Tree + SURFACE_M5_MANIFEST_SLOT + 8) != 0)) {
++    Status = EFI_COMPROMISED_DATA;
++    goto Fail;
++  }
++  RamdiskBytes = ALIGN_VALUE (sizeof (SurfaceM5Manifest) - 1, EFI_PAGE_SIZE);
+   if (ExcludedOffset == MAX_UINTN) {
+     Status = AllocateWindow (&Kernel, Video[0], FrameBytes, WindowSize, &Address);
+     Allocated = WindowSize + (Address & (SURFACE_BLOCK - 1));
+@@ -1042,13 +1041,9 @@
+   WriteUnaligned64 ((UINT64 *)((UINT8 *)Tree + DramBase), Address);
+   WriteUnaligned64 ((UINT64 *)((UINT8 *)Tree + DramSize), WindowSize);
+   CopyMem ((VOID *)(UINTN)TreeAddress, Tree, TreeSize);
+-  if (Request->Ramdisk != NULL) {
+-    Print (L"SURFACE-M5 read-only md0 pa=0x%lx bytes=%lu\n", RamdiskAddress, (UINT64)RamdiskBytes);
+-    if (KeepPacked) { CopyMem ((VOID *)(UINTN)RamdiskAddress, Request->Ramdisk, Request->RamdiskSize); }
+-    else { CopyRamdisk ((VOID *)(UINTN)RamdiskAddress, Request->Ramdisk, Request->RamdiskSize, RamdiskPacked); }
+-    WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + RamdiskOffset), RamdiskAddress);
+-    WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + RamdiskOffset + 8), KeepPacked ? Request->RamdiskSize : RamdiskBytes);
+-  }
++  CopyMem ((VOID *)(UINTN)RamdiskAddress, SurfaceM5Manifest, sizeof (SurfaceM5Manifest) - 1);
++  WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + SURFACE_M5_MANIFEST_SLOT), RamdiskAddress);
++  WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + SURFACE_M5_MANIFEST_SLOT + 8), sizeof (SurfaceM5Manifest) - 1);
+   if (TrustCaches != NULL) {
+     CopyMem ((VOID *)(UINTN)TrustCacheAddress, TrustCaches, TrustCacheSize);
+     WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + TrustCacheOffset), TrustCacheAddress);
+@@ -1147,7 +1142,7 @@
+           READ_SYSREG (id_aa64mmfr0_el1) & 0xF, (((READ_SYSREG (id_aa64mmfr0_el1) >> 28) & 0xF) == 0xF) ? "NOT supported" : "supported"));
+   DEBUG ((DEBUG_ERROR, "ID_AA64PFR0_EL1  0x%lx\n", READ_SYSREG (id_aa64pfr0_el1)));
+   DEBUG ((DEBUG_ERROR, "\nExiting boot services. A green bar across the top\nmarks the loader handoff before the kernel branch.\n"));
+-  Print (L"SURFACE-M5 before EBS EL%u window=0x%lx bytes=0x%lx row=%lu\n",
++  Print (L"SURFACE-M5 VIRT APFS before EBS EL%u window=0x%lx bytes=0x%lx row=%lu\n",
+          (UINT32)(El >> 2), Address, WindowSize, Video[2]);
+   for (Attempt = 0; Attempt < 3; Attempt++) {
+     MapSize = Capacity;

@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Separate QEMU-only profile. Boot the matching offline macOS disk over USB."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import zlib
+
+import package as pkg
+import system_image as system
+from board import WORK
+from collection import KERNEL, BUNDLE, ROOTS, inputs, kc
+from package import m3, profiles, F
+
+BASE = WORK / "virt-apfs"
+VIRT = WORK / "virt"
+ARGS = F.args.replace(" rd=md0", "") + " surface-m5=5"
+
+
+def boot_tree(record, report, auth, seed=None):
+    root = system.guid(report["root"])
+    group = system.guid(report["boot"])
+    if root == group:
+        raise ValueError("root and volume group must be distinct")
+    name = report["snapshot"]
+    if hashlib.sha256(auth).hexdigest() != report["auth"]:
+        raise ValueError("wrong root hash image")
+    body, digest, _ = system.root_parts(auth, name, report["manifest"])
+    manifest = bytes.fromhex(report["manifest"])
+    if len(manifest) != 48:
+        raise ValueError("wrong boot manifest size")
+    tree = profiles.parse_adt(profiles.tree(F, record, virt=True, seed=seed))
+    node = tree["children"]["chosen"]
+    memory = node["children"]["memory-map"]["props"]
+    if memory.pop("RAMDisk") != bytes(16) or memory.get("TrustCache") != bytes(16):
+        raise ValueError("unexpected ADT memory map")
+    node["props"].update({
+        "root-matching": profiles.cstr(
+            "<dict><key>IOProviderClass</key><string>IOMedia</string>"
+            "<key>IOPropertyMatch</key><dict><key>UUID</key>"
+            f"<string>{root}</string></dict></dict>"),
+        "boot-uuid": profiles.cstr(group),
+        "apfs-preboot-uuid": profiles.cstr(group),
+        "root-snapshot-name": profiles.cstr(name),
+        "boot-manifest-hash": manifest,
+        "system-volume-auth-blob": body,
+    })
+    node["children"]["secure-boot-hashes"] = profiles.parse_adt(profiles.adt_node(
+        "secure-boot-hashes", [("system-volume-auth-blob", body), ("isys", digest)]))
+    node["children"]["boot-object-manifests"] = profiles.parse_adt(profiles.adt_node(
+        "boot-object-manifests", [("isys", bytes(16))]))
+
+    def encode(n):
+        props = n["props"].copy()
+        name = props.pop("name").rstrip(b"\0").decode("ascii")
+        return profiles.adt_node(name, props.items(), [encode(ch) for ch in n["children"].values()])
+    return encode(tree)
+
+
+def config():
+    return (pkg.menu(2).replace(b"VIRT ONLY - USB readback", b"VIRT ONLY - macOS 27.3 USB APFS")
+            .replace(b'initrd = "m5.img"\n', b"")
+            .replace(pkg.args(2).encode(), ARGS.encode()))
+
+
+def evidence(image, directory):
+    record = (VIRT / "record.json").read_bytes()
+    r = json.loads(record)
+    if (r["source"] != kc.PIN or r["kernel"] != kc.digest(KERNEL) or r["port"] != 2 or
+            kc.digest(VIRT / "m5.kc") != r["fileset"] or r["inputs"] != inputs(2) or
+            set(ROOTS + [BUNDLE]) - set(r["members"])):
+        raise ValueError("unmatched virtual KC")
+    report = json.loads((directory / "volumes.json").read_text())
+    layout = system.inspect(image)
+    if (layout["sector"] != 512 or any(report[k] != v for k, v in layout.items()) or
+            report["build"] not in ("26C60", "26C62")):
+        raise ValueError("unexpected system media")
+    cache = directory / "system.trustcache"
+    if system.check_cache(cache) != (report["cache"], report["entries"]):
+        raise ValueError("unexpected trust cache")
+    return record, report, cache.read_bytes()
+
+
+def header(tree, cache, manifest):
+    checksum = zlib.crc32((VIRT / "m5.kc").read_bytes())
+    prop = b"isys".ljust(32, b"\0") + (16).to_bytes(4, "little") + bytes(16)
+    if tree.count(prop) != 1:
+        raise ValueError("ambiguous manifest slot")
+    slot = tree.index(prop) + 36
+    return (m3.array("SurfaceM5Trust", cache) +
+            m3.array("SurfaceM5Manifest", manifest) +
+            f'#define SURFACE_M5_MANIFEST_SLOT {slot}U\n' +
+            f'STATIC CONST CHAR16 SurfaceM5Args[] = L"{ARGS}";\n' +
+            f'#define SURFACE_M5_KERNEL_CRC {checksum}U\n#define SURFACE_M5_TREE_CRC {zlib.crc32(tree)}U\n')
+
+
+def build(image, directory):
+    record, report, cache = evidence(image, directory)
+    auth = (directory / "root_hash.img4").read_bytes()
+    tree = boot_tree(record, report, auth)
+    manifest = system.root_parts(auth,report["snapshot"],report["manifest"])[2]
+    BASE.mkdir(mode=0o700, exist_ok=True)
+    (BASE / "m5.kc.adt").write_bytes(tree)
+    (BASE / "SurfaceM5.h").write_text(header(tree, cache, manifest))
+
+
+def stage(esp, image, directory):
+    record, report, cache = evidence(image, directory)
+    tree = (BASE / "m5.kc.adt").read_bytes()
+    seed = profiles.parse_adt(tree)["children"]["chosen"]["props"]["random-seed"]
+    auth = (directory / "root_hash.img4").read_bytes()
+    manifest = system.root_parts(auth,report["snapshot"],report["manifest"])[2]
+    if tree != boot_tree(record, report, auth, seed) or (BASE/"SurfaceM5.h").read_text() != header(tree, cache, manifest):
+        raise ValueError("rebuild the APFS boot files")
+    loader = (BASE / "efi/DarwinBoot.efi").read_bytes()
+    if (loader.count(cache) != 1 or loader.count(manifest) != 1 or (ARGS + "\0").encode("utf-16-le") not in loader or
+            "SURFACE-M5 VIRT APFS before EBS".encode("utf-16-le") not in loader):
+        raise ValueError("wrong APFS EFI")
+    boot = esp / "EFI/BOOT"
+    menu = esp / pkg.MENU
+    boot.mkdir(parents=True)
+    menu.mkdir()
+    shutil.copyfile(BASE / "efi/UniXNU.efi", boot / "BOOTAA64.EFI")
+    (menu / "DarwinBoot.efi").write_bytes(loader)
+    (menu / "unixnu.toml").write_bytes(config())
+    shutil.copyfile(VIRT / "m5.kc", menu / "m5.kc")
+    (menu / "m5.kc.adt").write_bytes(tree)
+    (menu / "m5.kc.trustcache").write_bytes(cache)
+    shutil.copyfile(kc.BUILD / "License-corecrypto.txt", esp / "License-corecrypto.txt")
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("image", type=Path)
+    ap.add_argument("--metadata", type=Path, default=WORK / "system")
+    ap.add_argument("--verify", action="store_true")
+    cfg = ap.parse_args()
+    os.umask(0o077)
+    if not cfg.verify:
+        build(cfg.image, cfg.metadata)
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            stage(Path(tmp) / "esp", cfg.image, cfg.metadata)
+    print("Verified APFS inputs" if cfg.verify else "Generated private virt-apfs header")

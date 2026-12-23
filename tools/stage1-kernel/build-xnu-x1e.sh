@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SURFACE_KC=""
-if [[ "$#" == 1 && ( "$1" == --surface-m3 || "$1" == --surface-m4 ) ]]; then
+if [[ "$#" == 1 && ( "$1" == --surface-m3 || "$1" == --surface-m4 || "$1" == --surface-m5 ) ]]; then
   SURFACE_KC="${1#--surface-}"
   set -- --surface-m2 --kc-test
 fi
@@ -53,7 +53,7 @@ case "${1:-}" in
       if [[ "$SURFACE_KC" == m3 ]]; then
         grep -q 'surface_m3_wait_pid = retval' "$X1E_SOURCE/xnu/bsd/kern/kern_exit.c"
       fi
-      if [[ "$SURFACE_KC" == m4 ]]; then
+      if [[ "$SURFACE_KC" == m4 || "$SURFACE_KC" == m5 ]]; then
         cmp "$ROOT/tools/surface-m4/secondary.inc" "$X1E_SOURCE/xnu/osfmk/arm64/secondary.inc"
         cmp "$ROOT/tools/surface-m4/surface_m4.inc" "$X1E_SOURCE/xnu/bsd/kern/surface_m4.inc"
       fi
@@ -125,7 +125,7 @@ case "${1:-}" in
       exit 1
     fi
     ;;
-  *) echo "usage: $0 [--surface-m2|--surface-m3|--surface-m4]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--surface-m2|--surface-m3|--surface-m4|--surface-m5]" >&2; exit 2 ;;
 esac
 T="$X1E_SOURCE/xnu"
 OBJ="$WORK/obj"

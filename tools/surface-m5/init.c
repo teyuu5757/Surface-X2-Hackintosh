@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: MIT
+// Static PID 1 for the M5 diagnostic. There is no persistent write syscall
+// in the test. The two route builds have no block I/O code at all.
+#define DARWIN_SYSCALL_USE_SDK_TYPES
+#include "../surface-m3/userspace/common.h"
+#include <sys/mount.h>
+#include <stdbool.h>
+#include "SurfaceUSB.h"
+#ifndef M5_PORT
+#error missing M5_PORT
+#endif
+
+static int tty;
+static struct M5Report report;
+
+static void hex(const char *name, unsigned n)
+{
+    static char buf[8];
+    fd_puts(tty,name);
+    for (int j=7;j>=0;--j) { buf[j]="0123456789abcdef"[n&15]; n>>=4; }
+    sys_write(tty,buf,8);
+}
+
+static int query(const char *name, size_t n, void *out, size_t size)
+{
+    size_t actual = size;
+    return !darwin_syscall6(274,(uint64_t)name,n,(uint64_t)out,(uint64_t)&actual,0,0,0) && actual==size;
+}
+#define QUERY(name,v) query(name,sizeof(name)-1,&(v),sizeof(v))
+
+#if M5_PORT >= 2
+#include "Media.h"
+static M5Reader reader;
+static int read_sector(void *ctx, unsigned lba, unsigned char *sector)
+{
+    return darwin_syscall6(153,*(int *)ctx,(uint64_t)sector,512,(uint64_t)lba*512,0,0,0) == 512;
+}
+
+static int verify_media(void)
+{
+    if (report.disks != 1 || report.disk > 99 || report.block != 512 ||
+        report.stage != 5 || report.errors || !report.interrupts) return 0;
+    static char path[16] = "/dev/rdisk";
+    int i=10;
+    if (report.disk >= 10) path[i++] = '0'+report.disk/10;
+    path[i++] = '0'+report.disk%10;
+    int fd = sys_open(path,O_RDONLY,0);
+    if (fd < 0) return 0;
+    reader.read = read_sector;
+    reader.ctx = &fd;
+    int ok = m5verify(&reader);
+    sys_close(fd);
+    return ok;
+}
+#endif
+
+__attribute__((noreturn, used, noinline, aligned(16384), section("__TEXT,__result")))
+void finish(int pass, unsigned stage, unsigned disks, unsigned data, unsigned kb, unsigned mouse, unsigned irq)
+{
+    __asm__ volatile("" :: "r"(pass), "r"(stage), "r"(disks), "r"(data),
+                     "r"(kb), "r"(mouse), "r"(irq) : "memory");
+    for (;;) sys_sleep_seconds(60);
+}
+
+__attribute__((used,noreturn)) static void init(void)
+{
+    tty = sys_open("/dev/console",O_WRONLY,0);
+    static struct statfs fs;
+    uint32_t m4 = 0;
+    int ok = tty>=0 && sys_getpid()==1 && hardware(HW_NCPU)==12 && hardware(HW_PAGESIZE)==4096 &&
+        QUERY("kern.surface_m4",m4) && m4==3145740 &&
+        !darwin_syscall6(345,(uint64_t)"/",(uint64_t)&fs,0,0,0,0,0) &&
+        (fs.f_flags & (MNT_ROOTFS|MNT_RDONLY))==(MNT_ROOTFS|MNT_RDONLY);
+    int received=0, data=0;
+#if M5_PORT == 3
+    fd_puts(tty,"\nSURFACE M5  URS0 STORAGE v3  EL2 / 12 CPU / md0\n");
+#else
+    fd_puts(tty,"\nSURFACE M5  USB v2  EL2 / 12 CPU / md0\n");
+#endif
+    for (int retry=0; retry<30; ++retry) {
+        received = QUERY("debug.surface_m5",report);
+        if (received && (report.errors || report.stage==4 ||
+            (report.disks && (M5_PORT==3 || (report.keyboards && report.pointers))))) break;
+        sys_sleep_seconds(1);
+    }
+    ok &= received && report.version==2 && report.errors==0;
+    hex("host=",report.host); hex(" sid=",report.sid); hex(" cap=",report.cap);
+    hex("\nports=",report.ports); hex(" attached=",report.connected); hex(" stage=",report.stage);
+#if M5_PORT >= 2
+    data = ok && verify_media();
+#if M5_PORT == 3
+    ok &= QUERY("debug.surface_m5",report) && report.version==2 && report.stage==5 &&
+          report.host==0x0a600000 && report.sid==0x1420 && report.maps && report.bank &&
+          report.bank!=3 && !report.fault && !report.rejects && report.disks==1 && data;
+    hex("\nCB=",report.bank); hex(" maps=",report.maps); hex(" rejected=",report.rejects);
+    hex("\nFSR=",report.fault); hex(" block=",report.block); hex(" file=",data);
+    hex("\nUSB=",report.devices); hex(" IRQ=",report.interrupts); hex(" disks=",report.disks);
+    fd_puts(tty,ok?"\nM5 T5 READ 8192 PASS\n":"\nM5 T5 READ INCOMPLETE\n");
+#else
+    hex("\nUSB=",report.devices); hex(" IRQ=",report.interrupts); hex(" disks=",report.disks);
+    hex("\nkeyboard=",report.keyboards); hex(" mouse=",report.pointers); hex(" file=",data);
+    ok &= data && report.devices>=3 && report.keyboards && report.pointers;
+    fd_puts(tty,ok?"\nM5 VIRT USB + HID + 8192 BYTES PASS\n":"\nM5 VIRT FAIL\n");
+#endif
+#else
+    hex("\nHCS=",report.hcs); hex(" HCC=",report.hcc); hex(" page=",report.page);
+    hex("\nCMD=",report.cmd); hex(" STS=",report.sts); hex(" runtime=",report.runtime);
+    hex("\nPORT1=",report.portsc[0]); hex(" PORT2=",report.portsc[1]);
+    hex("\nSMMU ID0=",report.id0); hex(" ID1=",report.id1); hex(" ID2=",report.id2);
+    hex("\nCR0=",report.cr0); hex(" groups=",report.groups); hex(" valid=",report.valid);
+    hex("\nfree=",report.freeSlots); hex(" first=",report.freeSlot); hex(" slot=",report.slot);
+    hex("\nmatched=",report.matches); hex(" SMR=",report.smr); hex(" S2CR=",report.s2cr);
+    hex("\nshared=",report.shared); hex(" type=",(report.s2cr>>16)&3);
+    ok &= report.stage==4 && m5_found(&report) &&
+        report.host==(M5_PORT?0xa800000:0xa600000) && report.sid==(M5_PORT?0x1460:0x1420);
+    fd_puts(tty,"\nRead-only sample. No host reset or DMA setup.\n");
+    fd_puts(tty,ok?"M5 ROUTE PASS\n":"M5 ROUTE INCOMPLETE\n");
+#endif
+    finish(ok,report.stage,report.disks,data,report.keyboards,report.pointers,report.interrupts);
+}
+START(init);

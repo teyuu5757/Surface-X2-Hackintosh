@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: MIT
+import copy
+import json
+from pathlib import Path
+import subprocess as sp
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0]=[str(HERE.parent),str(HERE)]
+from board import port,profile,PORTS
+from fixture import make_disk
+import package
+
+
+def device():
+    result = {"controllers":[],"external":[{"device":"T5","sector":512,"controller":"QCOM0F8B"}],
+              "schema":"surface-2076-usb/v1","iort":[{"type":3,"base":"0x15000000","offset":48}]}
+    for model,path,base,sid in PORTS:
+        result["controllers"].append({"model":model,"acpi":path,"errorCode":0,
+            "memory":[{"start":hex(base),"end":hex(base+0xffffe)}]})
+        result["iort"].append({"path":path,"type":1,"coherent":0,"bits":40,
+            "ids":[{"span":0,"flags":0,"output":hex(sid),"target":48}]})
+    return result
+
+
+class Topology(unittest.TestCase):
+    def test_dma_isolation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe=Path(tmp)/"dma"
+            sp.run(["clang++","-std=c++17","-Wall","-Wextra","-Werror",
+                    "-fsanitize=address,undefined","-fno-sanitize-recover=all",
+                    HERE/"dma.cpp","-o",exe],check=True)
+            sp.run([exe],check=True)
+
+    def test_either_measured_port(self):
+        for i,(model,*_) in enumerate(PORTS):
+            d=device()
+            d["external"][0]["controller"]=model
+            self.assertEqual(port(d),i)
+
+    def test_wrong_or_ambiguous_routes(self):
+        for section,path,bad in [
+            ("controls",("memory",0,"start"),"0xA000000"),("controls",("errorCode",),10),
+            ("node",("bits",),32),("node",("ids",0,"output"),"0x1460"),("node",("ids",0,"target"),49),
+            ("node",("ids",0,"span"),1),("disk",("controller",),"QCOM0FEE"),("disk",("sector",),4096)]:
+            d=device()
+            entry={"node":d["iort"][1],"controls":d["controllers"][0],"disk":d["external"][0]}[section]
+            for key in path[:-1]: entry=entry[key]
+            entry[path[-1]]=bad
+            with self.subTest(path=path),self.assertRaises(ValueError): port(d)
+        for name in ("iort","controllers","external"):
+            d=device()
+            d[name].append(copy.deepcopy(d[name][0]))
+            with self.assertRaises(ValueError): port(d)
+
+    def test_single_entry(self):
+        for i in (0,1,2,3):
+            self.assertIn(b'default = "m5"',package.menu(i))
+            self.assertEqual(package.menu(i).count(b"[[entry]]"),1)
+            self.assertIn(b'id = "m5"',package.menu(i))
+            self.assertNotIn(b'[0]',package.menu(i))
+        self.assertEqual(len({package.args(i) for i in range(4)}),4)
+        self.assertIn(b"active USB",package.menu(3))
+        self.assertNotIn(b"active USB",package.menu(0))
+
+    def test_storage_needs_exact_host_and_aperture(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"input.json"
+            options=SimpleNamespace(virt=False,storage=p)
+            data=device()
+            for length in ("0","0x1000","0x200000","0x100000"):
+                data["iort"][0]["length"]=length
+                p.write_text(json.dumps(data))
+                if length=="0x100000":
+                    self.assertEqual(profile(options)[0],3)
+                else:
+                    with self.assertRaises(ValueError):profile(options)
+            data["external"][0]["controller"]="QCOM0F8C"
+            p.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):profile(options)
+
+
+class Reader(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp=tempfile.TemporaryDirectory()
+        cls.exe=Path(cls.temp.name)/"reader"
+        sp.run(["clang","-std=c11","-Wall","-Wextra","-Werror","-g","-fsanitize=address,undefined",
+                "-fno-sanitize-recover=all",HERE/"readback.c","-o",cls.exe],check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def setUp(self):
+        self.file=Path(self.temp.name)/"test.raw"
+        self.root=make_disk(self.file,package.marker())
+
+    def tearDown(self):
+        self.file.unlink()
+
+    def check(self,code):
+        r=sp.run([self.exe,self.file],capture_output=True)
+        self.assertEqual(r.stderr,b"")
+        self.assertEqual(r.returncode,code)
+
+    def test_fragmented_file(self):
+        self.check(0)
+
+    def test_corrupt(self):
+        for lba,idx in [(1,0),(1,16),(2,160),(34-1,400),(32768,13),(32768,36),
+                        (32768+32,12),(32768+32+1024,20),(self.root,0),(self.root,28),
+                        (self.root+8,0),(self.root+31,511)]:
+            with self.subTest(sector=lba,offset=idx),self.file.open("r+b",buffering=0) as fd:
+                pos=lba*512+idx
+                fd.seek(pos)
+                orig=fd.read(1)
+                fd.seek(pos)
+                fd.write(bytes([orig[0]^1]))
+                self.check(1)
+                fd.seek(pos)
+                fd.write(orig)
+
+    def test_truncation(self):
+        with self.file.open("r+b") as fd: fd.truncate((self.root+31)*512+511)
+        self.check(1)

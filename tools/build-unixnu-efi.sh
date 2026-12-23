@@ -9,18 +9,26 @@ PID1_TEST=0
 HCR_SUFFIX=""
 M3=0
 M4=0
+M5=""
 HEADER="$ROOT_DIR/build/surface-m2/kc-test/SurfacePid1.h"
 case "${1:-}" in
   "") ;;
-  --surface-m3|--surface-m4)
+  --surface-m3|--surface-m4|--surface-m5|--surface-m5-virt|--surface-m5-virt-apfs|--surface-m5-storage)
     [[ "$#" == 1 ]] || exit 2
     M3=1
     BUILD_ROOT="$ROOT_DIR/build/surface-m2/edk2-env"
     OUT_EFI="$ROOT_DIR/build/surface-m3/efi"
     HEADER="$ROOT_DIR/build/surface-m3/SurfacePid1.h"
-    if [[ "$1" == --surface-m4 ]]; then
+    if [[ "$1" != --surface-m3 ]]; then
       M4=1
       OUT_EFI="$ROOT_DIR/build/surface-m4/efi"
+      if [[ "$1" == --surface-m5* ]]; then
+        M5=surface
+        if [[ "$1" == --surface-m5-virt ]]; then M5=virt; fi
+        if [[ "$1" == --surface-m5-virt-apfs ]]; then M5=virt-apfs; fi
+        if [[ "$1" == --surface-m5-storage ]]; then M5=storage; fi
+        OUT_EFI="$ROOT_DIR/build/surface-m5/$M5/efi"
+      fi
     fi
     ROOT_TEST=1
     PID1_TEST=1
@@ -41,12 +49,15 @@ case "${1:-}" in
       exit 2
     fi
     ;;
-  *) echo "usage: $0 [--surface-m2|--surface-m3|--surface-m4]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--surface-m2|--surface-m3|--surface-m4|--surface-m5|--surface-m5-virt|--surface-m5-virt-apfs|--surface-m5-storage]" >&2; exit 2 ;;
 esac
 EDK2_DIR="$BUILD_ROOT/mu_basecore"
 SRC_STAGE="$BUILD_ROOT/src"
 WORK_DIR="$BUILD_ROOT/work"
-if [ "$M4" = 1 ]; then
+if [ -n "$M5" ]; then
+  SRC_STAGE="$BUILD_ROOT/src-m5-$M5"
+  WORK_DIR="$BUILD_ROOT/work-m5-$M5"
+elif [ "$M4" = 1 ]; then
   SRC_STAGE="$BUILD_ROOT/src-m4"
   WORK_DIR="$BUILD_ROOT/work-m4"
 elif [ "$M3" = 1 ]; then
@@ -117,12 +128,21 @@ if [ "${1:-}" = --surface-m2 ] || [ "$M3" = 1 ]; then
         patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m3/0001-diagnostic-menu.patch"
         if [ "$M4" = 1 ]; then
           patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m4/0001-profiles.patch"
-          cp "$ROOT_DIR/build/surface-m4/SurfaceM4.h" "$ROOT_DIR/tools/surface-m4/SurfaceRanges.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
+          cp "$ROOT_DIR/tools/surface-m4/SurfaceRanges.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
+          if [ -n "$M5" ]; then
+            patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m5/0001-m5-boot.patch"
+            if [ "$M5" = virt-apfs ]; then
+              patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m5/0002-virt-apfs.patch"
+            fi
+            cp "$ROOT_DIR/build/surface-m5/$M5/SurfaceM5.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
+          else
+            cp "$ROOT_DIR/build/surface-m4/SurfaceM4.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
+          fi
         fi
       elif [ -n "$HCR_SUFFIX" ]; then
         patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m2/0004-qemu-hcr-replay.patch"
       fi
-      cp "$HEADER" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
+      if [ -z "$M5" ]; then cp "$HEADER" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"; fi
     fi
   fi
   cp "$ROOT_DIR/tools/surface-m2/SurfaceWindow.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"

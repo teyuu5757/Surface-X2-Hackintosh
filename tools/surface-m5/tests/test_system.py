@@ -1,0 +1,123 @@
+# SPDX-License-Identifier: MIT
+import copy
+import hashlib
+import io
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+from uuid import uuid4
+import zlib
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import system_image as image
+import virt_apfs
+
+
+def tlv(tag, payload):
+    n=len(payload)
+    size=bytes([n]) if n<128 else (bytes([129,n]) if n<256 else bytes([130])+n.to_bytes(2,"big"))
+    return bytes([tag])+size+payload
+
+
+def fixture():
+    value=bytes(range(32))
+    auth=value+bytes(176)
+    payload=tlv(48,tlv(22,b"IM4P")+tlv(22,b"isys")+tlv(22,b"1")+tlv(4,auth))
+    manifest=tlv(48,tlv(22,b"IM4M")+tlv(4,hashlib.sha384(payload).digest()))
+    blob=tlv(48,tlv(22,b"IMG4")+payload+tlv(160,manifest))
+    report=dict(snapshot="com.apple.os.update-"+value.hex().upper(),manifest=hashlib.sha384(manifest).hexdigest(),
+                auth=hashlib.sha256(blob).hexdigest(),boot=str(uuid4()),root=str(uuid4()))
+    return report,blob,auth,manifest
+
+
+def gpt(sector):
+    disk=bytearray(512*sector)
+    entries=bytearray(128*128)
+    identifier=uuid4()
+    for i,(kind,first) in enumerate([(image.ISC,64),(image.APFS,192)]):
+        struct.pack_into("<16s16sQQ",entries,128*i,kind.bytes_le,uuid4().bytes_le,first,first+95)
+        struct.pack_into("<4sIQ",disk,sector*first+32,b"NXSB",4096,10)
+        disk[sector*first+72:sector*first+88]=uuid4().bytes
+    for pos,other,t in ((1,511,2),(511,1,511-len(entries)//sector)):
+        h=bytearray(struct.pack("<8sIIII4Q16sQIII",b"EFI PART",65536,92,0,0,pos,other,
+            48,460,identifier.bytes_le,t,128,128,zlib.crc32(entries)))
+        struct.pack_into("<I",h,16,zlib.crc32(h))
+        disk[pos*sector:pos*sector+92]=h
+        disk[t*sector:t*sector+len(entries)]=entries
+    return disk
+
+
+class SystemImage(unittest.TestCase):
+    def test_snapshot(self):
+        report,_,_,_=fixture()
+        good=dict(SnapshotName=report["snapshot"],Purgeable=False)
+        self.assertEqual(image.snapshot_name({"Sealed":"Yes"},[good]),good["SnapshotName"])
+        for flag,rows in [(False,[good]),(True,[good,good]),(True,[]),(True,[dict(good,Purgeable=True)])]:
+            with self.assertRaises(ValueError): image.snapshot_name({"Sealed":flag},rows)
+
+    def test_root_hash_and_ticket(self):
+        report,blob,auth,manifest=fixture()
+        def parts(raw):
+            return image.root_parts(raw,report["snapshot"],report["manifest"])
+        data,_,ticket=parts(blob)
+        self.assertEqual((data,ticket),(auth,manifest))
+        for i in range(len(blob)):
+            with self.subTest(length=i),self.assertRaises(ValueError): parts(blob[:i])
+        for wrong in (blob.replace(b"isys",b"csys"),blob+bytes(1),blob.replace(b"IM4M",b"XXXX"),
+                      blob.replace(auth,bytes(208)),blob.replace(b"IM4P",b"IMG4")):
+            with self.assertRaises(ValueError):parts(wrong)
+
+    def test_no_md0(self):
+        report,blob,auth,_=fixture()
+        tree=virt_apfs.boot_tree(b"fixture",report,blob)
+        chosen=virt_apfs.profiles.parse_adt(tree)["children"]["chosen"]
+        self.assertEqual(chosen["props"]["system-volume-auth-blob"],auth)
+        self.assertEqual(chosen["children"]["boot-object-manifests"]["props"]["isys"],bytes(16))
+        self.assertNotIn("RAMDisk",chosen["children"]["memory-map"]["props"])
+        self.assertNotIn(b"rd=md0",virt_apfs.config())
+        self.assertNotIn(b"initrd",virt_apfs.config())
+        self.assertEqual(virt_apfs.config().count(b"[[entry]]"),1)
+        for bad in (dict(report,root=report["boot"]), dict(report,manifest="00"*48),dict(report,auth="")):
+            with self.assertRaises(ValueError):virt_apfs.boot_tree(b"fixture",bad,blob)
+
+    def test_primary_and_backup(self):
+        for sector in (512,4096):
+            ok=gpt(sector)
+            parts=image.layout(io.BytesIO(ok),len(ok),sector)
+            self.assertEqual(parts["system"]["offset"],192*sector)
+            for i in (sector+12,2*sector+49,511*sector+16,64*sector+32,192*sector+37):
+                with self.subTest(sector=sector,byte=i):
+                    bad=ok.copy()
+                    bad[i]^=1
+                    with self.assertRaises(ValueError):image.layout(io.BytesIO(bad),len(bad),sector)
+
+    def test_unique_group(self):
+        group=str(uuid4())
+        volumes=[dict(Roles=[r],APFSVolumeUUID=str(uuid4()),VolumeGroupUUID=group)
+                 for r in ("System","Data","Preboot")]
+        c=dict(APFSContainerUUID=str(uuid4()),PhysicalStores=[{"DeviceIdentifier":"disk77s2"}],
+               Volumes=volumes)
+        def check(candidate):
+            return image.volume_group([candidate],c["APFSContainerUUID"].upper(),"disk77s2")
+        self.assertEqual(check(c)[1],group.upper())
+        for case in ("duplicate","locked","data","other","missing"):
+            bad=copy.deepcopy(c)
+            v=bad["Volumes"]
+            if case=="duplicate": v.append(v[0])
+            if case=="locked": v[1]["Locked"]=True
+            if case=="data": v[1]["VolumeGroupUUID"]=str(uuid4())
+            if case=="other": bad["PhysicalStores"][0]["DeviceIdentifier"]="disk0s1"
+            if case=="missing": v.pop()
+            with self.subTest(case=case),self.assertRaises(ValueError):check(bad)
+
+    def test_cache(self):
+        with tempfile.TemporaryDirectory() as t:
+            p=Path(t)/"cache"
+            module=struct.pack("<I16sI24s",2,uuid4().bytes,1,bytes(24))
+            cache=struct.pack("<IIII",3,16,64,112)+module*3
+            p.write_bytes(cache)
+            self.assertEqual(image.check_cache(p)[1],3)
+            for bad in (cache[:-1],cache[:6],cache[:8]+bytes(4)+cache[12:]):
+                p.write_bytes(bad)
+                with self.assertRaises(ValueError): image.check_cache(p)

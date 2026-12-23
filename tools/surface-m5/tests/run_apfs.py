@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Observe root discovery in TCG with the offline system image exposed read-only."""
+import argparse
+import os
+from pathlib import Path
+import re
+import select
+import subprocess as sp
+import tempfile
+import time
+
+from run_qemu import command, console, observe
+from virt_apfs import BASE, KERNEL, WORK, kc, stage
+
+
+class Root:
+    def __init__(self, seconds):
+        self.seconds = seconds
+
+    def observe(self, request, monitor, read, log, symbols, deadline, sample):
+        end = 0
+        while time.monotonic() < deadline:
+            if read("_debugger_panic_str", 8):
+                break
+            if read("_rootvnode", 8):
+                if not end:
+                    end = time.monotonic() + self.seconds
+                if time.monotonic() > end:
+                    break
+            time.sleep(0.4)
+        request("stop")
+        request("screendump", filename=str(BASE / "boot.ppm"))
+        device = read("_rootdevice", 8).to_bytes(8, "little").split(b"\0")[0]
+        if not re.fullmatch(rb"[a-z0-9]*", device):
+            device = b"unknown"
+        panic = bool(read("_debugger_panic_str", 8))
+        mounted = bool(read("_rootvnode", 8))
+        bootlog = console(read, monitor)
+        for line in bootlog.splitlines():
+            if re.search(rb"(?i)apfs|waiting for root|USB|SCSI|BSD root|mountroot|panic\(|launchd|trust cache|Rooting|disk\d|libignition|dyld|WindowServer|AMFI|initproc|cryptex", line):
+                log.extend(b"\n" + re.sub(rb"(?i)[0-9a-f]{8}-[0-9a-f-]{27,}", b"[volume]", line[:250]))
+        summary = f"root={device.decode()} mounted={mounted} panic={panic} cpus={read('_processor_avail_count')}"
+        log.extend(b"\n" + summary.encode() + b"\n")
+        print(summary)
+        return (end and time.monotonic() >= end and not panic and mounted and device.startswith(b"disk") and
+                read("_processor_avail_count") == 12 and read("_cs_validate_page_bad_hash", 8) == 0 and
+                b"successfully validated on-disk root hash" in bootlog and
+                b"Rooting from snapshot" in bootlog and b"apfs mounted RO" in bootlog and
+                b"BSD root: " + device in bootlog and b"1(launchd)" in bootlog)
+
+
+def run(cfg):
+    symbols = kc.check_surface_kernel(KERNEL)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        esp = root / "esp"
+        stage(esp, cfg.image, cfg.metadata)
+        qmp = root / "qmp"
+        cmd = command(cfg, esp, cfg.image.resolve(), qmp, "apfs")
+        if cfg.clone:
+            disk = root / "disposable.img"
+            sp.run(["/bin/cp", "-c", cfg.image.resolve(), disk], check=True)
+            if disk.samefile(cfg.image) or disk.is_symlink() or not disk.is_file():
+                raise ValueError("missing disposable clone")
+            original = f"if=none,id=data,format=raw,readonly=on,file={cfg.image.resolve()}"
+            cmd[cmd.index(original)] = f"if=none,id=data,format=raw,file={disk}"
+        log = bytearray()
+        deadline = time.monotonic() + cfg.timeout
+        with sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT) as p:
+            try:
+                sent = False
+                while time.monotonic() < deadline:
+                    if not select.select([p.stdout], [], [], 0.5)[0]:
+                        continue
+                    data = os.read(p.stdout.fileno(), 65536)
+                    if not data:
+                        break
+                    log.extend(data)
+                    if not sent and b"menu: shown 1 entries" in log:
+                        p.stdin.write(b"1")
+                        p.stdin.flush()
+                        sent = True
+                    if b"before EBS EL2" in log or b"firmware retained" in log:
+                        break
+                if (b"SURFACE-M5 VIRT APFS before EBS EL2" not in log or b"rd=md0" in log or
+                        b"boot: entry 'm5'" not in log):
+                    raise ValueError("unexpected handoff")
+                return observe(qmp, log, symbols, deadline, kc_test=Root(cfg.seconds))
+            finally:
+                p.terminate()
+                try:
+                    p.wait(5)
+                except sp.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+                (BASE / "boot.log").write_bytes(re.sub(rb"\033\[[0-9;=?]*[a-zA-Z]", b"", log).replace(b"\r", b""))
+
+
+if __name__ == "__main__":
+    cfg = argparse.ArgumentParser(description=__doc__)
+    cfg.add_argument("firmware", type=Path)
+    cfg.add_argument("image", type=Path)
+    cfg.add_argument("--metadata", type=Path, default=WORK / "system")
+    cfg.add_argument("--qemu", default="qemu-system-aarch64")
+    cfg.add_argument("--timeout", type=int, default=90)
+    cfg.add_argument("--seconds", type=int, default=8, choices=range(1, 301), metavar="SEC")
+    cfg.add_argument("--clone", action="store_true", help="Allow guest writes only to a temporary APFS clone")
+    os.umask(0o077)
+    if not run(cfg.parse_args()):
+        raise SystemExit("APFS boot not confirmed")
+    print("APFS root detected in TCG")
