@@ -33,7 +33,7 @@ def args(port):
 def menu(port):
     title = "VIRT ONLY - USB readback" if port == 2 else f"Surface URS{port} - read-only route v2"
     if port == 3:
-        title = "Surface URS0 - active USB - T5 read v3.2"
+        title = "Surface URS0 - active USB - T5 read v3.3"
     return f'''version = 1
 [boot]
 timeout = 10

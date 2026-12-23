@@ -10,6 +10,7 @@ struct M5Report {
     unsigned bank, maps, rejects, fault;
     unsigned step, used, enabled, tables, faults, ctl;
     unsigned expected, observed, restored, liveCmd, liveSts, livePort;
+    unsigned tcr2, liveRoute, syndrome;
 };
 
 static inline bool m5_xhci(struct M5Report *s, unsigned params1, unsigned hcc,

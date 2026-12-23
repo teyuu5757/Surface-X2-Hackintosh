@@ -73,7 +73,7 @@ __attribute__((used,noreturn)) static void init(void)
         (fs.f_flags & (MNT_ROOTFS|MNT_RDONLY))==(MNT_ROOTFS|MNT_RDONLY);
     int received=0, data=0;
 #if M5_PORT == 3
-    fd_puts(tty,"\nSURFACE M5  URS0 STORAGE v3.2  EL2 / 12 CPU / md0\n");
+    fd_puts(tty,"\nSURFACE M5  URS0 STORAGE v3.3  EL2 / 12 CPU / md0\n");
 #else
     fd_puts(tty,"\nSURFACE M5  USB v2  EL2 / 12 CPU / md0\n");
 #endif
@@ -86,16 +86,23 @@ __attribute__((used,noreturn)) static void init(void)
     ok &= received && report.version==2 && report.errors==0;
     hex("host=",report.host); hex(" sid=",report.sid); hex(" cap=",report.cap);
     hex("\nports=",report.ports); hex(" attached=",report.connected); hex(" stage=",report.stage);
+#if M5_PORT == 3
+    if (ok && report.disks) {
+        hex("\nReading USB media  unit=",report.disk); hex(" maps=",report.maps); hex(" IRQ=",report.interrupts);
+    }
+#endif
 #if M5_PORT >= 2
     data = ok && verify_media();
 #if M5_PORT == 3
     ok &= QUERY("debug.surface_m5",report) && report.version==2 && report.stage==5 &&
           report.host==0x0a600000 && report.sid==0x1420 && report.maps && report.bank &&
-          report.bank!=3 && report.step==0x30 && !report.fault && !report.rejects && report.disks==1 && data;
+          report.bank!=3 && report.step==0x30 && report.liveRoute==(0x03000000u|report.bank) &&
+          !report.fault && !report.rejects && report.disks==1 && data;
     hex("\nCB=",report.bank); hex(" maps=",report.maps); hex(" rejected=",report.rejects);
     hex("\nstep=",report.step); hex(" SCTLR=",report.ctl); hex(" inuse=",report.used);
     hex("\nenabled=",report.enabled); hex(" TTBR=",report.tables); hex(" faults=",report.faults);
     hex("\nwant=",report.expected); hex(" got=",report.observed); hex(" restored=",report.restored);
+    hex("\nTCR2=",report.tcr2); hex(" route=",report.liveRoute); hex(" syn=",report.syndrome);
     hex("\nCMD=",report.liveCmd); hex(" STS=",report.liveSts); hex(" PORT2=",report.livePort);
     hex("\nFSR=",report.fault); hex(" block=",report.block); hex(" file=",data);
     hex("\nUSB=",report.devices); hex(" IRQ=",report.interrupts); hex(" disks=",report.disks);

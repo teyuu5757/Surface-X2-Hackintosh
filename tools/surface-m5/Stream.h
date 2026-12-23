@@ -24,13 +24,26 @@ public:
     IO io;
     unsigned bank=0, cb=0, asid=0;
     unsigned step=0, used=0, enabled=0, tables=0, faults=0, ctl=0;
-    unsigned expected=0, observed=0, restored=0;
+    unsigned expected=0, observed=0, restored=0, tcr2=0;
     static constexpr unsigned route = 0xc00/4 + 3;
     static constexpr unsigned words = 0x100000/4;
     unsigned read(unsigned i) const { return io.read(i); }
     // FORMAT describes an existing fault, it does not indicate one.
     static constexpr unsigned fsrMask=0xc00001fe;
     unsigned fault() const { return cb ? read(cb+0x58/4)&fsrMask : 0; }
+
+    // Arm IHI 0062D.c pp. 333-338. Use a defined 4 KiB TG1 even with the
+    // upper walk disabled. Both TnSZ values describe 36-bit ranges.
+    static constexpr unsigned tcrValue=(2u<<30) | (1u<<23) | (28u<<16) | 0x351c;
+    static constexpr unsigned tcr2Value=(7u<<15) | 1u;
+    static bool compatible(const M5Report &s, unsigned index, unsigned want, unsigned got)
+    {
+        // Surface 2076 v3.2: TBI1 and TBI0 both read back set. They apply
+        // to full 64-bit tagged inputs only. IDR2.UBS=2 is the measured
+        // 40-bit upstream bus. Neither AS, PASize nor SEP may differ.
+        return got==want || (index==4 && s.id2==0x5222 && want==tcr2Value &&
+                             got==(tcr2Value|0x60));
+    }
 
     static bool unusedBase(unsigned lo, unsigned hi)
     {
@@ -109,7 +122,7 @@ public:
         const unsigned reg[] = {0x1800/4+bank, 0x1000/4+bank, cb+0x38/4, cb+0x3c/4,
             cb+0x10/4, cb+0x30/4, cb+0x20/4, cb+0x24/4, cb+0x28/4, cb+0x2c/4};
         const unsigned val[] = {1, 0x1f300u, 0xff, 0,
-            0x38001, 0x80351c, static_cast<unsigned>(table),
+            tcr2Value, tcrValue, static_cast<unsigned>(table),
             static_cast<unsigned>(table>>32) | (asid<<16), 0, asid<<16};
         constexpr unsigned count=sizeof(reg)/sizeof(reg[0]);
         unsigned saved[count];
@@ -131,8 +144,18 @@ public:
             io.write(reg[i],expected);
             ++written;
             observed=read(reg[i]);
-            if (observed!=expected) break;
+            if (i==4) tcr2=observed;
+            if (!compatible(s,i,expected,observed)) break;
             if (written==count) step=0x20;
+        }
+        // Check for aliasing or changes after both halves of each TTBR
+        // have been programmed, while the host and translation are off.
+        if (step==0x20) {
+            for (unsigned i=0; i<count; ++i) {
+                expected=i==4 ? tcr2 : val[i];
+                observed=read(reg[i]);
+                if (observed!=expected) {step=0x40+i; break;}
+            }
         }
         if (step==0x20 && sync() && unchanged(s) && !fault()) {
             step=0x21;

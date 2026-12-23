@@ -11,6 +11,8 @@ static uint64_t tables[M5Domain::tables * 512];
 static constexpr uint64_t ram=0x8c0004000, table=ram+0x100000, size=12ull<<30;
 static unsigned registers[0x100000/4],original[0x100000/4];
 static unsigned writes,block;
+static unsigned target,forceTcr2;
+static bool aliasTtbr;
 static bool halt=true,timeout=false,change=false;
 
 struct Fixture {
@@ -25,13 +27,15 @@ struct Fixture {
     }
     void write(unsigned n,unsigned v)
     {
-        // No global operations. Slot 3 is the only permitted route. Bank
-        // 110 is busy, bank 109 is free, and the firmware shares bank 3.
-        assert(n==0x1000/4+109 || n==0x1800/4+109 || n==0xc00/4+3 ||
-               (n>=237*1024 && n<238*1024));
+        // No global operations. Only slot 3 and the expected bank.
+        unsigned cb=(128+target)*1024;
+        assert(n==0x1000/4+target || n==0x1800/4+target || n==0xc00/4+3 ||
+               (n>=cb && n<cb+1024));
         writes++;
         // Invalidate and sync registers are commands, not retained state.
-        if (n==237*1024+0x610/4 || n==237*1024+0x7f0/4) return;
+        if (n==cb+0x610/4 || n==cb+0x7f0/4) return;
+        if (n==cb+4 && v==0x38001) v|=forceTcr2;
+        if (aliasTtbr && n==cb+9 && (v&0xffff)==8) registers[cb+8]^=4096;
         if (n!=block) registers[n]=v;
     }
 };
@@ -55,6 +59,9 @@ static M5Report sample()
     assert(m5_scan(&s,registers,4096) && m5_storage_route(s));
     memcpy(original,registers,sizeof(original));
     writes=block=0;
+    target=109;
+    forceTcr2=0;
+    aliasTtbr=false;
     timeout=change=false;
     halt=true;
     return s;
@@ -203,6 +210,49 @@ static void rollback()
     }
 }
 
+static void v32_readback()
+{
+    static_assert(Stream::tcrValue==0x809c351c && Stream::tcr2Value==0x38001);
+    for (unsigned i=0;i<7;++i) {
+        M5Report s=sample();
+        target=106;
+        unsigned b=(128+target)*1024;
+        registers[512+5]=0x80001900;
+        registers[768+5]=109;
+        registers[512+6]=0x80001901;
+        registers[768+6]=108;
+        registers[(128+107)*1024+8]=0x1000;
+        registers[b]=0x25b56112;
+        registers[b+4]=0x20060;
+        forceTcr2=0x60;
+        if (i==1) forceTcr2|=0x10; // AS
+        if (i==2) forceTcr2|=2; // PASize
+        if (i==3) forceTcr2=0x20; // not the observed pair
+        if (i==4) block=b+12;
+        if (i==5) aliasTtbr=true;
+        if (i==6) block=768+3;
+        memcpy(original,registers,sizeof(original));
+        Stream st{};
+        assert(st.activate(s,table)==(i==0));
+        assert(st.used==3 && st.tables==1 && st.bank==106 && st.ctl==0x25b56112);
+        if (!i) {
+            assert(st.tcr2==0x38061 && st.step==0x30 && registers[771]==0x0300006a);
+            assert(registers[b+12]==0x809c351c && registers[b+9]==0xea0008);
+        } else {
+            assert(st.step==(i<4?0x14:i==4?0x15:i==5?0x46:0x22));
+            assert(st.restored==1 && !memcmp(registers,original,sizeof(original)));
+        }
+    }
+    M5Report s=sample();
+    for (unsigned i=0;i<32;++i) {
+        unsigned wrong=0x38001^(1u<<i);
+        assert(!Stream::compatible(s,4,0x38001,wrong));
+        assert(!Stream::compatible(s,5,0x38001,0x38061));
+    }
+    s.id2=0x5f22;
+    assert(!Stream::compatible(s,4,0x38001,0x38061));
+}
+
 static void mapping()
 {
     assert(!domain.init(tables,table+1,ram,size));
@@ -231,4 +281,4 @@ static void mapping()
     assert(domain.unmap(a,domain.end-domain.start));
     assert(!domain.translate(domain.end) && !domain.translate(domain.start-1));
 }
-int main() { routes(); disabled(); v31_counts(); rollback(); mapping(); }
+int main() { routes(); disabled(); v31_counts(); rollback(); v32_readback(); mapping(); }

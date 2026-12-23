@@ -4,6 +4,7 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include "Dma.h"
 #include "Stream.h"
+static_assert(M5Domain::end <= (1ull << 31), "URS0 requires untagged low IOVAs");
 
 extern "C" {
 extern uint64_t gPhysBase;
