@@ -8,15 +8,20 @@ ROOT_TEST=0
 PID1_TEST=0
 HCR_SUFFIX=""
 M3=0
+M4=0
 HEADER="$ROOT_DIR/build/surface-m2/kc-test/SurfacePid1.h"
 case "${1:-}" in
   "") ;;
-  --surface-m3)
+  --surface-m3|--surface-m4)
     [[ "$#" == 1 ]] || exit 2
     M3=1
     BUILD_ROOT="$ROOT_DIR/build/surface-m2/edk2-env"
     OUT_EFI="$ROOT_DIR/build/surface-m3/efi"
     HEADER="$ROOT_DIR/build/surface-m3/SurfacePid1.h"
+    if [[ "$1" == --surface-m4 ]]; then
+      M4=1
+      OUT_EFI="$ROOT_DIR/build/surface-m4/efi"
+    fi
     ROOT_TEST=1
     PID1_TEST=1
     ;;
@@ -36,12 +41,15 @@ case "${1:-}" in
       exit 2
     fi
     ;;
-  *) echo "usage: $0 [--surface-m2|--surface-m3]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--surface-m2|--surface-m3|--surface-m4]" >&2; exit 2 ;;
 esac
 EDK2_DIR="$BUILD_ROOT/mu_basecore"
 SRC_STAGE="$BUILD_ROOT/src"
 WORK_DIR="$BUILD_ROOT/work"
-if [ "$M3" = 1 ]; then
+if [ "$M4" = 1 ]; then
+  SRC_STAGE="$BUILD_ROOT/src-m4"
+  WORK_DIR="$BUILD_ROOT/work-m4"
+elif [ "$M3" = 1 ]; then
   SRC_STAGE="$BUILD_ROOT/src-m3"
   WORK_DIR="$BUILD_ROOT/work-m3"
 elif [ "$PID1_TEST" = 1 ]; then
@@ -107,6 +115,10 @@ if [ "${1:-}" = --surface-m2 ] || [ "$M3" = 1 ]; then
       patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m2/0003-qemu-pid1.patch"
       if [ "$M3" = 1 ]; then
         patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m3/0001-diagnostic-menu.patch"
+        if [ "$M4" = 1 ]; then
+          patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m4/0001-profiles.patch"
+          cp "$ROOT_DIR/build/surface-m4/SurfaceM4.h" "$ROOT_DIR/tools/surface-m4/SurfaceRanges.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
+        fi
       elif [ -n "$HCR_SUFFIX" ]; then
         patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m2/0004-qemu-hcr-replay.patch"
       fi

@@ -88,7 +88,7 @@ NATIVE_MESSAGES = (b"Surface M2 EL2t arm_vm_init returned, stage 3", b"kernel_bo
                    b"BSD root: md0")
 
 
-def check_native_state(read, bounds, sample, modules):
+def check_native_state(read, bounds, sample, modules, cpus=1):
     for sym, member in (("_amfi", kc.AMFI), ("_libCoreEntitlements", kc.AMFI),
                         ("_img4if", "com.apple.security.AppleImage4"), ("_coretrust", "com.apple.kext.CoreTrust"),
                         ("_pthread_functions", "com.apple.kec.pthread")):
@@ -96,7 +96,7 @@ def check_native_state(read, bounds, sample, modules):
         if not lo <= read(sym, 8) < hi:
             raise ValueError(f"{sym} does not point into {member}")
     for sym, width, expected in (
-            ("_surface_m2_stage", 4, 3), ("_real_ncpus", 4, 1), ("_page_size", 4, 4096),
+            ("_surface_m2_stage", 4, 3), ("_real_ncpus", 4, cpus), ("_page_size", 4, 4096),
             ("_crypto_init", 1, 1), ("_prng_ready", 4, 1), ("_armcpu_gic_ready", 4, 1),
             ("_trust_cache_static_init", 1, 1), ("_num_static_trust_caches", 4, modules),
             ("_rootdevice", 4, int.from_bytes(b"md0\0", "little")),

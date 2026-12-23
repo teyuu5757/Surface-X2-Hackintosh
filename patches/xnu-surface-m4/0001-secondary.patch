@@ -1,0 +1,46 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -223 +223,4 @@ surface_m2_host_ready(const boot_args *args)
+-	return args->Version == 2 && args->Revision == 2 && args->memSize == (4ULL << 30) &&
++	return args->Version == 2 && args->Revision == 2 &&
++	       (args->memSize == (4ULL << 30) || args->memSize == (8ULL << 30) ||
++	       args->memSize == (12ULL << 30)) &&
++	       args->physBase <= (1ULL << 39) - args->memSize &&
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -129 +129,2 @@
+-LEXT(reset_vector)
++LEXT(reset_vector)
++#include "secondary.inc"
+--- a/pexpert/pexpert/arm64/board_config.h
++++ b/pexpert/pexpert/arm64/board_config.h
+@@ -309,7 +309,7 @@
+
+ #define MAX_L2_CLINE                   6
+-#define MAX_CPUS                       16 /* Snapdragon X Elite (12 cores across 3 clusters) */
+-/* M2 exposes one boot CPU with no inferred performance class. */
+-#define MAX_CPU_CLUSTERS               1
++#define MAX_CPUS                       16 /* capacity, not the advertised CPU count */
++/* Surface 2076: two six-core groups. No inferred performance classes. */
++#define MAX_CPU_CLUSTERS               2
+
+ #define NO_XNU_PLATFORM_ERROR_HANDLER  1
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -1269,3 +1269,3 @@
+ #else
+-		uint32_t phys_cluster_id = (cpu->cluster_type == CLUSTER_TYPE_P);
++		uint32_t phys_cluster_id = (uint32_t)ml_readprop(child, "die-cluster-id", ML_READPROP_MANDATORY);
+ #endif
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -470,4 +470,5 @@
+
+ #include "root_test.inc"
++#include "surface_m4.inc"
+
+ /*
+@@ -1174 +1175,2 @@
+-	surface_m2_check_root();
++	surface_m2_check_root();
++	surface_m4_check();

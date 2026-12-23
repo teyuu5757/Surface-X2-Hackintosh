@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Local fileset for Surface M2 (QEMU) or Surface M3. Use the pinned macOS VM providers."""
+"""Local fileset for Surface M2 (QEMU) or M3/M4 diagnostics. Use the pinned macOS VM providers."""
 import argparse
 import hashlib
 import json
@@ -25,6 +25,9 @@ COLLECTION = WORK / "surface.kc"
 M3_BUILD = ROOT / "build/surface-m3"
 M3_KERNEL = M3_BUILD / "kernel-surface-m3.macho"
 M3_COLLECTION = M3_BUILD / "kc/surface.kc"
+M4_BUILD = ROOT / "build/surface-m4"
+M4_KERNEL = M4_BUILD / "kernel-surface-m4.macho"
+M4_COLLECTION = M4_BUILD / "kc/surface.kc"
 AMFI = "com.apple.driver.AppleMobileFileIntegrity"
 ROOTS = [AMFI, "com.apple.kec.pthread", "com.apple.iokit.IOStorageFamily",
          "com.apple.security.sandbox", "com.apple.security.quarantine",
@@ -122,24 +125,36 @@ def matches(segments, flags):
         segments.get(name) == value for name, value in expected.items())
 
 
-def build(tmp, source, m3=False):
-    kernel = M3_KERNEL if m3 else KERNEL
-    flags = ["--surface-m3"] if m3 else ["--surface-m2", "--kc-test"]
+def profile(m3, m4):
+    if m3 and m4:
+        raise ValueError("select only one kernel profile")
+    if m4:
+        return M4_KERNEL, M4_COLLECTION, ["--surface-m4"]
+    if m3:
+        return M3_KERNEL, M3_COLLECTION, ["--surface-m3"]
+    return KERNEL, COLLECTION, ["--surface-m2", "--kc-test"]
+
+
+def build(tmp, source, m3=False, m4=False):
+    kernel, _, flags = profile(m3, m4)
     # Bootstrapping from the standalone kernel can change segment lengths.
     # Recalculate once from the first KC link, then require convergence.
-    layout(tmp, source, BUILD / "kernel-surface.macho")
+    hint = BUILD / "kernel-surface.macho"
+    if m4 and M3_KERNEL.is_file():
+        hint = kernel if kernel.is_file() else M3_KERNEL
+    layout(tmp, source, hint)
     for _ in range(2):
         env = dict(os.environ, XNU_KC_SEGADDRS=linker_args(tmp))
         sp.run(["bash", "tools/stage1-kernel/build-xnu-x1e.sh", *flags],
                check=True, cwd=ROOT, env=env)
         placement = layout(tmp, source, kernel)
         if matches(addresses(kernel), linker_args(tmp)):
-            return link(tmp, source, placement, m3)
+            return link(tmp, source, placement, m3, m4)
     raise ValueError("kernel segment addresses did not converge after two links")
 
 
-def link(tmp, source, placement=None, m3=False):
-    kernel, collection = (M3_KERNEL, M3_COLLECTION) if m3 else (KERNEL, COLLECTION)
+def link(tmp, source, placement=None, m3=False, m4=False):
+    kernel, collection, _ = profile(m3, m4)
     if placement is None:
         placement = layout(tmp, source, kernel)
     if not matches(addresses(kernel), linker_args(tmp)):
@@ -174,8 +189,8 @@ def link(tmp, source, placement=None, m3=False):
     print(f"Verified {len(new.entries)} fileset members in {collection.name}")
 
 
-def verify(m3=False):
-    kernel, collection = (M3_KERNEL, M3_COLLECTION) if m3 else (KERNEL, COLLECTION)
+def verify(m3=False, m4=False):
+    kernel, collection, _ = profile(m3, m4)
     record = (collection.parent / "record.json").read_bytes()
     rec = json.loads(record)
     if (rec["source"] != PIN or rec["kernel"] != digest(kernel) or
@@ -184,10 +199,17 @@ def verify(m3=False):
     symbols = check_surface_kernel(kernel)
     expected = {"_load_init_program", "_amfi_interface_register", "_amfi_core_entitlements_register",
                 "_trust_cache_runtime_init", "_surface_m2_root_stage", "_initproc", "_cs_native4k_page_checks"}
+    if m4:
+        expected.update({"_surface_m4_stage", "_surface_m4_result", "_surface_m4_work",
+                         "_surface_m4_ipi", "_surface_m4_ticks", "_surface_m4_sgi",
+                         "_armcpu_core_timer", "_armcpu_core_sgi", "_armcpu_smp_seen_mpidr",
+                         "_armcpu_smp_step", "_armcpu_smp_fail", "_armcpu_smp_psci_rc"})
+    elif "_surface_m4_stage" in symbols:
+        raise ValueError("unexpected M4 kernel")
     if m3:
         expected.update({"_surface_m3_wait_pid", "_surface_m3_wait_status"})
     elif "_surface_m3_wait_pid" in symbols:
-        raise ValueError("unexpected M3 kernel in M2")
+        raise ValueError("unexpected M3 kernel")
     if not expected.issubset(symbols) or {"_source_corecrypto14_bootstrap", "_source_pthread_bootstrap"} & symbols.keys():
         raise ValueError("expected the native provider kernel")
     return symbols, rec["const"], record
@@ -196,9 +218,11 @@ def verify(m3=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("fetch", "build", "link", "verify"))
-    parser.add_argument("--m3", action="store_true", help="use the separate Surface M3 kernel and output")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--m4", action="store_true", help="build the Surface SMP diagnostic")
+    group.add_argument("--m3", action="store_true", help="use the separate Surface M3 kernel and output")
     args = parser.parse_args()
-    work = M3_COLLECTION.parent if args.m3 else WORK
+    work = profile(args.m3, args.m4)[1].parent
     work.mkdir(parents=True, mode=0o700, exist_ok=True)
     WORK.mkdir(parents=True, mode=0o700, exist_ok=True)
     source = WORK / "kc27.bin"
@@ -209,13 +233,13 @@ def main():
         if digest(source) != PIN:
             raise ValueError("expected the pinned 26B123 vma2 collection")
         if args.action == "build":
-            build(tmp, source, args.m3)
+            build(tmp, source, args.m3, args.m4)
         elif args.action == "verify":
-            verify(args.m3)
+            verify(args.m3, args.m4)
             print("Verified matching Surface kernel and fileset")
         elif args.action == "link":
-            link(tmp, source, m3=args.m3)
-            verify(args.m3)
+            link(tmp, source, m3=args.m3, m4=args.m4)
+            verify(args.m3, args.m4)
 
 
 if __name__ == "__main__":

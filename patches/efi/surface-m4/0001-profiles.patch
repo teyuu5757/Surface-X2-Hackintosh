@@ -1,0 +1,183 @@
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -17,5 +17,6 @@
+ #include "BootArgs.h"
+ #include "BootVideo.h"
+-#include "SurfaceWindow.h"
++#include "SurfaceRanges.h"
++#include "SurfaceM4.h"
+ #include "PackedRamdisk.h"
+ #include "WindowSize.h"
+@@ -488,16 +489,18 @@
+ // Require one owned loader descriptor in the final map, including retries.
+ STATIC BOOLEAN
+-SurfaceOwned (EFI_MEMORY_DESCRIPTOR *Map, UINTN Size, UINTN Stride, UINT64 Base)
++SurfaceRangeOwnedBy (EFI_MEMORY_DESCRIPTOR *Map, UINTN Size, UINTN Stride, UINT64 Base,
++                     UINT64 Window, UINT64 Video, UINT64 Bytes, EFI_MEMORY_TYPE Owner)
+ {
+   UINTN Offset;
+   EFI_MEMORY_DESCRIPTOR *D;
+-  if (Stride < sizeof (*D) || Size % Stride != 0) { return FALSE; }
++  SURFACE_RANGES Ledger;
++  if (Stride < sizeof (*D) || Size % Stride != 0 ||
++      !SurfaceRangeBegin (&Ledger, Base, Window, Video, Bytes)) { return FALSE; }
+   for (Offset = 0; Offset < Size; Offset += Stride) {
+     D = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + Offset);
+-    if ((D->Type == EfiLoaderCode) && !(D->Attribute & EFI_MEMORY_RUNTIME) &&
+-        (D->PhysicalStart <= (Base & ~(SURFACE_BLOCK - 1))) && (D->NumberOfPages <= (SURFACE_LIMIT - D->PhysicalStart) / EFI_PAGE_SIZE) &&
+-        (Base + SURFACE_WINDOW <= D->PhysicalStart + EFI_PAGES_TO_SIZE (D->NumberOfPages))) { return TRUE; }
+-  }
+-  return FALSE;
++    if (!SurfaceRangeAdd (&Ledger, D->PhysicalStart, D->NumberOfPages,
++                          D->Type == Owner && !(D->Attribute & EFI_MEMORY_RUNTIME))) { return FALSE; }
++  }
++  return Ledger.Owners == 1;
+ }
+
+@@ -553,5 +556,5 @@
+ STATIC
+ EFI_STATUS
+-AllocateWindow (KERNEL *Kernel, UINT64 Video, UINT64 Bytes, EFI_PHYSICAL_ADDRESS *Address)
++AllocateWindow (KERNEL *Kernel, UINT64 Video, UINT64 Bytes, UINT64 Window, EFI_PHYSICAL_ADDRESS *Address)
+ {
+   EFI_MEMORY_DESCRIPTOR *Map = NULL;
+@@ -569,11 +572,15 @@
+     D = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + Offset);
+     if (D->Type != EfiConventionalMemory || (D->Attribute & EFI_MEMORY_RUNTIME)) { continue; }
+-    Candidate = SurfaceCandidate (D->PhysicalStart, D->NumberOfPages, Kernel->Base, Video, Bytes);
++    Candidate = SurfaceCandidateForSize (D->PhysicalStart, D->NumberOfPages, Kernel->Base, Video, Bytes, Window);
+     if (!Candidate) { continue; }
++    if (!SurfaceRangeOwnedBy (Map, Size, Stride, Candidate, Window, Video, Bytes, EfiConventionalMemory)) {
++      Status = EFI_COMPROMISED_DATA;
++      continue;
++    }
+     // The early L2 block maps the prefix below the Mach-O bias too. Own it
+-    // until reset, but only expose the following 4 GiB to arm_init.
++    // until reset, but only expose the selected window to arm_init.
+     Candidate &= ~(SURFACE_BLOCK - 1);
+     Status = gBS->AllocatePages (AllocateAddress, EfiLoaderCode,
+-                               EFI_SIZE_TO_PAGES (SURFACE_WINDOW + (Kernel->Base & (SURFACE_BLOCK - 1))), &Candidate);
++                               EFI_SIZE_TO_PAGES (Window + (Kernel->Base & (SURFACE_BLOCK - 1))), &Candidate);
+     if (!EFI_ERROR (Status)) { *Address = Candidate + (Kernel->Base & (SURFACE_BLOCK - 1)); break; }
+   }
+@@ -828,5 +835,6 @@
+   DARWIN_LOADER_INPUT             Inputs[DARWIN_INPUT_COUNT];
+
+-  BOOLEAN M3;
++  CONST M4_PROFILE *Profile = NULL;
++  BOOLEAN HasDisk;
+   UINT64  El = DarwinCurrentEl ();
+   UINT64  FrameBytes = 0;
+@@ -840,10 +848,19 @@
+   (VOID)This;
+   if ((Request == NULL) || (Request->Volume == NULL) || (Request->KernelPath == NULL)) { return EFI_INVALID_PARAMETER; }
+-  M3 = (Request->Ramdisk != NULL);
++  if (Request->BootArgs == NULL) { return EFI_INVALID_PARAMETER; }
++  for (Index = 0; Index < ARRAY_SIZE (mProfiles); ++Index) {
++    if (StrCmp (Request->BootArgs, mProfiles[Index].Args) == 0) {
++      Profile = &mProfiles[Index];
++      break;
++    }
++  }
++  HasDisk = (Request->Ramdisk != NULL);
+   if ((Request->KextCount != 0) || (Request->DeviceTree != NULL) || (Request->DeviceTreeSize != 0) ||
+-      (M3 ? !SurfaceTestDisk (Request->Ramdisk, Request->RamdiskSize) : (Request->RamdiskSize != 0)) ||
+-      (Request->BootArgs == NULL) ||
+-      (StrCmp (Request->BootArgs, M3 ? L"-v cpus=1 sheng-smp=0 surface-m2=2 rd=md0" :
+-                                     L"-v cpus=1 sheng-smp=0 surface-m2=2") != 0) ||
++      (Profile != NULL ?
++        (!HasDisk || Request->RamdiskSize != sizeof (SurfaceM4Disk) - 1 ||
++         CompareMem (Request->Ramdisk, SurfaceM4Disk, Request->RamdiskSize) != 0) :
++        ((HasDisk ? !SurfaceTestDisk (Request->Ramdisk, Request->RamdiskSize) : (Request->RamdiskSize != 0)) ||
++         StrCmp (Request->BootArgs, HasDisk ? L"-v cpus=1 sheng-smp=0 surface-m2=2 rd=md0" :
++                                       L"-v cpus=1 sheng-smp=0 surface-m2=2") != 0)) ||
+       (El != 8) || (READ_SYSREG (mpidr_el1) & 0xff00ffffffULL) ||
+       (((Granules >> 28) & 15) > 1) || ((Granules & 15) < 2) || ((Granules & 15) > 6) ||
+@@ -889,15 +906,31 @@
+   Status = ReadFile (Root, Request->KernelPath, KERNEL_LIMIT, &Image, &ImageSize);
+   if (EFI_ERROR (Status)) { goto Fail; }
++  if (Profile != NULL) {
++    // Match the local build before handoff. CRCs detect stale files, not authenticity.
++    UINT32 Crc;
++    if (EFI_ERROR (gBS->CalculateCrc32 (Image, ImageSize, &Crc)) || Crc != Profile->KernelCrc) {
++      Status = EFI_CRC_ERROR;
++      goto Fail;
++    }
++  }
+   Status = ParseKernel (Image, ImageSize, &Kernel);
+   if (EFI_ERROR (Status)) { goto Fail; }
+-  // Only the M3 fileset can receive the matching disk and trust module.
+-  if (U32 ((CONST UINT8 *)Image + 12) != (M3 ? 12U : 2U)) { Status = EFI_UNSUPPORTED; goto Fail; }
++  // Only a matching fileset can receive the matching disk and trust module.
++  if (U32 ((CONST UINT8 *)Image + 12) != (HasDisk ? 12U : 2U)) { Status = EFI_UNSUPPORTED; goto Fail; }
+   Length = StrSize (Request->KernelPath);
+   TreePath = AllocatePool (Length + 11 * sizeof (CHAR16));
+   if (TreePath == NULL) { Status = EFI_OUT_OF_RESOURCES; goto Fail; }
+   CopyMem (TreePath, Request->KernelPath, Length);
+-  StrCatS (TreePath, Length / sizeof (CHAR16) + 11, L".adt");
++  StrCatS (TreePath, Length / sizeof (CHAR16) + 11, Profile != NULL ? Profile->Tree : L".adt");
+   Status = ReadFile (Root, TreePath, SIZE_16MB, &Tree, &TreeSize);
+   if (EFI_ERROR (Status)) { goto Fail; }
++  if (Profile != NULL) {
++    UINT32 Crc;
++    if (EFI_ERROR (gBS->CalculateCrc32 (Tree, TreeSize, &Crc)) ||
++        (Crc != Profile->TreeCrc && Crc != Profile->VirtCrc)) {
++      Status = EFI_CRC_ERROR;
++      goto Fail;
++    }
++  }
+   Offset = 0;
+   RamdiskOffset = MAX_UINTN;
+@@ -915,9 +948,9 @@
+   if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &WindowSize, &KeepPacked, &ExcludedOffset, &ExcludedCapacity, &InputsOffset, &DramBase, &DramSize) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+   if (KeepPacked && (!RamdiskPacked || (RamdiskOffset == MAX_UINTN))) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+-  // Require both M3 inputs together. The M2 checkpoint has neither slot.
+-  if (DramBase == MAX_UINTN || DramSize == MAX_UINTN || ((RamdiskOffset != MAX_UINTN) != M3) || KeepPacked ||
+-      (WindowSize != SURFACE_WINDOW) || (ExcludedOffset != MAX_UINTN) ||
++  // Require both disk inputs together. The M2 checkpoint has neither slot.
++  if (DramBase == MAX_UINTN || DramSize == MAX_UINTN || ((RamdiskOffset != MAX_UINTN) != HasDisk) || KeepPacked ||
++      (WindowSize != (Profile != NULL ? Profile->Size : SURFACE_WINDOW)) || (ExcludedOffset != MAX_UINTN) ||
+       (OutsideOffset != MAX_UINTN) || (InputsOffset != MAX_UINTN) ||
+-      ((TrustCacheOffset != MAX_UINTN) != M3) || (AddonOffset != MAX_UINTN) || (PolicyOffset != MAX_UINTN)) {
++      ((TrustCacheOffset != MAX_UINTN) != HasDisk) || (AddonOffset != MAX_UINTN) || (PolicyOffset != MAX_UINTN)) {
+     Status = EFI_UNSUPPORTED;
+     goto Fail;
+@@ -936,6 +969,6 @@
+   if (EFI_ERROR (Status) && (Status != EFI_NOT_FOUND)) { goto Fail; }
+   if (TrustCaches != NULL) {
+-    if ((TrustCacheSize != sizeof (SurfacePid1Trust) - 1) ||
+-        (CompareMem (TrustCaches, SurfacePid1Trust, TrustCacheSize) != 0) ||
++    if ((TrustCacheSize != (Profile != NULL ? sizeof (SurfaceM4Trust) : sizeof (SurfacePid1Trust)) - 1) ||
++        (CompareMem (TrustCaches, Profile != NULL ? SurfaceM4Trust : SurfacePid1Trust, TrustCacheSize) != 0) ||
+         (TrustCacheOffset == MAX_UINTN) || (U64 ((UINT8 *)Tree + TrustCacheOffset) != 0) ||
+         (U64 ((UINT8 *)Tree + TrustCacheOffset + 8) != 0) || !ValidTrustCaches (TrustCaches, TrustCacheSize)) {
+@@ -988,5 +1021,5 @@
+   RamdiskBytes = ALIGN_VALUE (KeepPacked ? Request->RamdiskSize : RamdiskExpandedSize, EFI_PAGE_SIZE);
+   if (ExcludedOffset == MAX_UINTN) {
+-    Status = AllocateWindow (&Kernel, Video[0], FrameBytes, &Address);
++    Status = AllocateWindow (&Kernel, Video[0], FrameBytes, WindowSize, &Address);
+     Allocated = WindowSize + (Address & (SURFACE_BLOCK - 1));
+   } else {
+@@ -1033,5 +1066,6 @@
+   CopyMem ((VOID *)(UINTN)TreeAddress, Tree, TreeSize);
+   if (Request->Ramdisk != NULL) {
+-    Print (L"SURFACE-M3 read-only md0 pa=0x%lx bytes=%lu\n", RamdiskAddress, (UINT64)RamdiskBytes);
++    Print (Profile != NULL ? L"SURFACE-M4 read-only md0 pa=0x%lx bytes=%lu\n" :
++           L"SURFACE-M3 read-only md0 pa=0x%lx bytes=%lu\n", RamdiskAddress, (UINT64)RamdiskBytes);
+     if (KeepPacked) { CopyMem ((VOID *)(UINTN)RamdiskAddress, Request->Ramdisk, Request->RamdiskSize); }
+     else { CopyRamdisk ((VOID *)(UINTN)RamdiskAddress, Request->Ramdisk, Request->RamdiskSize, RamdiskPacked); }
+@@ -1137,5 +1171,6 @@
+   DEBUG ((DEBUG_ERROR, "ID_AA64PFR0_EL1  0x%lx\n", READ_SYSREG (id_aa64pfr0_el1)));
+   DEBUG ((DEBUG_ERROR, "\nExiting boot services. A green bar across the top\nmarks the loader handoff before the kernel branch.\n"));
+-  Print (M3 ? L"SURFACE-M3 before EBS EL%u window=0x%lx bytes=0x%lx row=%lu\n" :
++  Print (Profile != NULL ? L"SURFACE-M4 before EBS EL%u window=0x%lx bytes=0x%lx row=%lu\n" :
++         HasDisk ? L"SURFACE-M3 before EBS EL%u window=0x%lx bytes=0x%lx row=%lu\n" :
+               L"SURFACE-M2 before EBS EL%u window=0x%lx bytes=0x%lx row=%lu\n",
+          (UINT32)(El >> 2), Address, WindowSize, Video[2]);
+@@ -1162,5 +1197,5 @@
+       CpuDeadLoop ();
+     }
+-    if (!SurfaceOwned (Map, MapSize, Stride, Address)) {
++    if (!SurfaceRangeOwnedBy (Map, MapSize, Stride, Address, WindowSize, Video[0], FrameBytes, EfiLoaderCode)) {
+       if (Attempt == 0) { Status = EFI_LOAD_ERROR; goto Fail; }
+       CpuDeadLoop ();

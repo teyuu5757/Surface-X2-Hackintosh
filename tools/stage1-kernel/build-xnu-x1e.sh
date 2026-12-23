@@ -4,9 +4,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-SURFACE_M3=0
-if [[ "$#" == 1 && "$1" == --surface-m3 ]]; then
-  SURFACE_M3=1
+SURFACE_KC=""
+if [[ "$#" == 1 && ( "$1" == --surface-m3 || "$1" == --surface-m4 ) ]]; then
+  SURFACE_KC="${1#--surface-}"
   set -- --surface-m2 --kc-test
 fi
 DVM="${DVM_DIR:-$HOME/Documents/Github/xnulinux-dvm}"
@@ -46,10 +46,16 @@ case "${1:-}" in
       # XNU's own kext startup. Never mix these with the standalone archives.
       X1E_SOURCE="$X1E_SOURCE-kc"
       KERNEL_OUT="$OUT_EFI/kernel-surface-kc.macho"
-      if [[ "$SURFACE_M3" == 1 ]]; then
-        X1E_SOURCE="$ROOT/build/surface-m3/kernel-el2"
-        KERNEL_OUT="$ROOT/build/surface-m3/kernel-surface-m3.macho"
+      if [[ -n "$SURFACE_KC" ]]; then
+        X1E_SOURCE="$ROOT/build/surface-$SURFACE_KC/kernel-el2"
+        KERNEL_OUT="$ROOT/build/surface-$SURFACE_KC/kernel-surface-$SURFACE_KC.macho"
+      fi
+      if [[ "$SURFACE_KC" == m3 ]]; then
         grep -q 'surface_m3_wait_pid = retval' "$X1E_SOURCE/xnu/bsd/kern/kern_exit.c"
+      fi
+      if [[ "$SURFACE_KC" == m4 ]]; then
+        cmp "$ROOT/tools/surface-m4/secondary.inc" "$X1E_SOURCE/xnu/osfmk/arm64/secondary.inc"
+        cmp "$ROOT/tools/surface-m4/surface_m4.inc" "$X1E_SOURCE/xnu/bsd/kern/surface_m4.inc"
       fi
       WORK="$X1E_SOURCE"
       cmp "$ROOT/tools/surface-m2/root_test.inc" "$WORK/xnu/bsd/kern/root_test.inc"
@@ -119,7 +125,7 @@ case "${1:-}" in
       exit 1
     fi
     ;;
-  *) echo "usage: $0 [--surface-m2|--surface-m3]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--surface-m2|--surface-m3|--surface-m4]" >&2; exit 2 ;;
 esac
 T="$X1E_SOURCE/xnu"
 OBJ="$WORK/obj"

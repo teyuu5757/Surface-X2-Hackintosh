@@ -21,11 +21,12 @@ SurfaceVideoFits (unsigned long long Base, unsigned long long RowBytes,
 }
 
 static inline unsigned long long
-SurfaceCandidate (unsigned long long Start, unsigned long long Pages,
+SurfaceCandidateForSize (unsigned long long Start, unsigned long long Pages,
                   unsigned long long KernelBase, unsigned long long Video,
-                  unsigned long long VideoBytes)
+                  unsigned long long VideoBytes, unsigned long long Size)
 {
   unsigned long long End, Candidate;
+  if (Size != SURFACE_WINDOW && Size != (8ULL << 30) && Size != (12ULL << 30)) return 0;
   if ((Start & 4095) || Start >= SURFACE_LIMIT || !Pages ||
       Pages > (SURFACE_LIMIT - Start) / 4096 || (KernelBase & 4095) ||
       !Video || !VideoBytes || Video >= SURFACE_LIMIT || VideoBytes > SURFACE_LIMIT - Video) {
@@ -36,7 +37,15 @@ SurfaceCandidate (unsigned long long Start, unsigned long long Pages,
   if (Start < SURFACE_WINDOW) { Start = SURFACE_WINDOW; } // keep all low 4 GiB out
   Candidate = ((Start + SURFACE_BLOCK - 1) & ~(SURFACE_BLOCK - 1)) +
               (KernelBase & (SURFACE_BLOCK - 1));
-  if (Candidate >= End || End - Candidate < SURFACE_WINDOW) { return 0; }
+  if (Candidate >= End || End - Candidate < Size) { return 0; }
   return Candidate;
+}
+
+static inline unsigned long long
+SurfaceCandidate (unsigned long long Start, unsigned long long Pages,
+                  unsigned long long KernelBase, unsigned long long Video,
+                  unsigned long long VideoBytes)
+{
+  return SurfaceCandidateForSize (Start, Pages, KernelBase, Video, VideoBytes, SURFACE_WINDOW);
 }
 #endif
