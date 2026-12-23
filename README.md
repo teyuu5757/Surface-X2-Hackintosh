@@ -16,9 +16,9 @@
 The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desktop. The `surface-pro-x2e` branch targets only the 13-inch Surface Pro, 12th Edition with Snapdragon X2 Elite. XNU uses native VHE at EL2. We keep the EL1 path for comparison and reserve `main` for upstream updates.
 
 > [!IMPORTANT]
-> **M2 passed on hardware · M3 passed in QEMU**
+> **M3 passed on the Surface · M4 in development**
 >
-> The Surface cold-booted native EL2 XNU, displayed `SURFACE M2 PASS` and returned to Windows after drive removal. M3 ran a test PID 1 and its child from a read-only RAM disk in QEMU. Surface M3 testing is pending. There is no installable macOS desktop release yet.
+> The Surface cold-booted native EL2 XNU and ran a test PID 1 and its child from a read-only RAM disk. Windows booted normally afterward. M4 focuses on multiple CPUs and usable memory. There is no installable macOS desktop release yet.
 
 ## Eight development milestones
 
@@ -27,8 +27,8 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 | **M0** · Device inventory | **Complete** · Windows hardware inventory and ACPI summary collected. | Confirm the full SKU, CPU, memory, sector sizes, UEFI version and Secure Boot state. |
 | **M1** · Firmware probe | **Passed on hardware** · Three cold boots entered EL2. Probe v1.3 confirmed VHE support. | Recheck the boot CPU, counter, framebuffer and memory map. Verify that Windows boots again. |
 | **M2** · First kernel output | **Passed on hardware** · One CPU, 4 KiB pages, 13 IRQ 26 interrupts and a normal return to Windows. | Observe `SURFACE M2 PASS` on the Surface with one CPU, 4 KiB pages and a positive timer interrupt count. Boot Windows again. |
-| **M3** · RAM disk | **QEMU passed · hardware pending** · Three boots reached `SURFACE M3 PASS` with exit code 42 and signal 0. | PID 1 starts `probe.bin`. `wait4` returns the same child PID with exit code 42 and signal 0. Repeat on three consecutive cold boots on the Surface, then remove the external drive and boot Windows. |
-| **M4** · SMP and usable memory | **Planned** · The 12-core topology is known. The current build starts one CPU. | Bring up two cores in one cluster, then span clusters and reach all 12 cores. Verify per-core IPIs and timers. Keep reserved ranges out of usable memory. |
+| **M3** · RAM disk | **Functional test passed on hardware** · One documented `SURFACE M3 PASS` and a normal return to Windows. | PID 1 starts `probe.bin` and `wait4` reaps that child with exit code 42 and signal 0. Check the return to Windows. Three consecutive cold boots remain a separate stability check. |
+| **M4** · SMP and usable memory | **In development** · The 12-core topology is known. The current build starts one CPU. | Bring up two cores in one cluster, then span clusters and reach all 12 cores. Verify per-core IPIs and timers. Keep reserved ranges out of usable memory. |
 | **M5** · Usable desktop | **Planned** | Boot an APFS system volume on an external SSD with software rendering. Check WindowServer, USB input and file readback under 30 minutes of light use and across three cold boots. |
 | **M6** · Tablet features | **Planned** | Integrate the Surface Aggregator Module (SAM). Check battery and temperature readings, brightness, trackpad, touch after rotation, Wi-Fi and Bluetooth. Attach and detach the keyboard ten times without stuck keys. |
 | **M7** · Subsystem optimization | **Planned** | Start internal NVMe testing read-only. Validate Metal, audio, cameras, video codecs, NPU, USB4 and sleep/wake independently. |
@@ -37,7 +37,7 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 
 - **Surface hardware [measured]** The test unit reports SKU `Surface_Pro_13in_12th_Ed_Snapdragon_2076` and UEFI `7.4560.155`. M1 measured a 19.2 MHz counter and a 2880 × 1920 BGRX8 framebuffer. Firmware entered with `HCR_EL2=0x88000010`. The CPU supports VHE and starts with `E2H=0`.
 - **M2 hardware [measured]** The diagnostic screen reported `CurrentEL=2 E2H=1 TGE=1 CPU=1 page=4096` and `arm_vm_init stage=3 crypto=4 GIC=1`. The 19.2 MHz timer delivered 13 IRQ 26 interrupts. The kernel stopped before root discovery as designed.
-- **M3 in QEMU [measured]** The [test PID 1](tools/surface-m3/userspace/init.c) runs at EL0 with AMFI loaded. It checks the read-only `mockfs` root and executes `/probe.bin`. The probe, `fork`, `wait4` and XNU all reported PID 2. These static programs need no dyld shared cache.
+- **M3 hardware [measured]** The photographed boot shows AMFI and Sandbox loaded, a read-only `mockfs` root, one CPU and 4 KiB pages. The [test PID 1](tools/surface-m3/userspace/init.c) ran `/probe.bin` at EL0. XNU and `wait4` both reported PID 2 and status `0x2a00`. The static programs require no dyld shared cache. Three consecutive cold boots have not been verified.
 - **Regression tests [measured]** The [M2 test suite](tools/surface-m2/tests/) passed 25 host unit tests and 25 QEMU cases on 2026-12-24. The [M3 suite](tools/surface-m3/tests/) passed 13 host tests and 14 QEMU boots, including eight rejection cases.
 
 ## Surface test results

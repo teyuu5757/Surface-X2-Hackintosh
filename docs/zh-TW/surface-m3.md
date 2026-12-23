@@ -1,6 +1,8 @@
 # M3 · 從唯讀記憶體磁碟啟動 PID 1
 
-**[measured] 2026-12-24，QEMU 通過，Surface 實機待驗收。** [M2](surface-m2.md) 在 Surface 上停在搜尋根裝置之前。M3 繼續啟動至 EL0，驗證實際的 `fork`、`execve`、行程間通訊和 `wait4`。範圍為 Surface 2076、原生 EL2、單核、4 KiB 分頁與 4 GiB 記憶體視窗。未包含內建 NVMe 驅動程式、APFS 系統卷宗或桌面。
+**[measured] 2026-12-24 · M3 實機功能和 QEMU 驗證均通過。** [M2](surface-m2.md) 在 Surface 上停在搜尋根裝置之前。M3 繼續啟動至 EL0，驗證實際的 `fork`、`execve`、行程間通訊和 `wait4`。範圍為 Surface 2076、原生 EL2、單核、4 KiB 分頁與 4 GiB 記憶體視窗。未包含內建 NVMe 驅動程式、APFS 系統卷宗或桌面。
+
+[measured] 已記錄一次實機結果畫面，顯示 `SURFACE M3 PASS`、唯讀根磁碟、PID 1 回收 PID 2、結束碼 42、訊號 0。機主確認隨後正常進入 Windows。連續三次實機冷開機尚未驗證。下文三次 QEMU 開機另外計數。
 
 ## 結果畫面與實機驗收
 

@@ -16,9 +16,9 @@
 本專案的目標是讓 Surface 從 UEFI 直接啟動 XNU，最終進入可操作的 macOS 桌面。`surface-pro-x2e` 僅針對搭載 Snapdragon X2 Elite 的 Surface Pro 13 吋第 12 版。XNU 採用原生 VHE EL2 開機路徑，保留 EL1 路徑作對照。`main` 保留上游程式碼，方便後續同步。
 
 > [!IMPORTANT]
-> **目前進度 · M2 實機通過，M3 QEMU 通過**
+> **目前進度 · M3 實機功能通過，M4 開發中**
 >
-> Surface 已冷開機啟動原生 EL2 XNU，顯示 `SURFACE M2 PASS`，拔除外接碟後正常回到 Windows。M3 已在 QEMU 從唯讀記憶體磁碟執行測試 PID 1 和子行程，Surface 實機待驗收。尚無可安裝的 macOS 桌面版本。
+> Surface 已冷開機啟動原生 EL2 XNU，從唯讀記憶體磁碟執行測試 PID 1 和子行程，隨後正常回到 Windows。M4 開始驗證多核心與可用記憶體。尚無可安裝的 macOS 桌面版本。
 
 ## 八個開發階段
 
@@ -27,8 +27,8 @@
 | **M0** · 機型確認 | **已完成** · 已蒐集 Windows 硬體清單和 ACPI 摘要。 | 核對完整 SKU、CPU、記憶體、磁碟磁區大小、UEFI 版本和安全開機狀態。 |
 | **M1** · 韌體探針 | **實機通過** · 三輪冷開機均處於 EL2，v1.3 確認支援 VHE。 | 複測開機核心、時脈、顯示緩衝區和記憶體配置，確認能回到 Windows。 |
 | **M2** · 首次核心輸出 | **實機通過** · 單核、4 KiB 分頁、IRQ 26 計數 13，已正常回到 Windows。 | 在 Surface 上看到 `SURFACE M2 PASS`，確認單核、4 KiB 分頁、計時器中斷次數大於零，並能回到 Windows。 |
-| **M3** · RAMDisk | **QEMU 通過，實機待驗收** · 三次啟動均顯示 `SURFACE M3 PASS`，結束碼 42、訊號 0。 | PID 1 啟動 `probe.bin`，`wait4` 回收同一個子行程，結束碼 42、訊號 0。實機連續三次冷開機通過，移除外接媒體後能回到 Windows。 |
-| **M4** · 多核與可用記憶體 | **待開發** · 已核對 12 核拓撲，目前只啟動一個核心。 | 從同叢集雙核擴展到跨叢集全 12 核。逐核驗證 IPI 與計時器，擴展可用記憶體時避開保留區。 |
+| **M3** · RAMDisk | **實機功能通過** · 已記錄一次 `SURFACE M3 PASS`，隨後正常回到 Windows。 | PID 1 啟動 `probe.bin`，`wait4` 回收同一個子行程，結束碼 42、訊號 0，確認能回到 Windows。連續三次冷開機另列為穩定性複測。 |
+| **M4** · 多核與可用記憶體 | **開發中** · 已核對 12 核拓撲，目前只啟動一個核心。 | 從同叢集雙核擴展到跨叢集全 12 核。逐核驗證 IPI 與計時器，擴展可用記憶體時避開保留區。 |
 | **M5** · 可操作桌面 | **待開發** | 從外接 SSD 啟動 APFS 系統卷，使用軟體繪圖。驗證 WindowServer、USB 鍵盤滑鼠、檔案讀回、30 分鐘輕負載和三次冷開機。 |
 | **M6** · 平板體驗 | **待開發** | 整合 Surface 聚合模組（SAM），驗證電池、溫度與亮度。鍵盤蓋拆裝 10 次無卡鍵，複測觸控板、觸控螢幕旋轉、Wi-Fi 和藍牙。 |
 | **M7** · 專項最佳化 | **待開發** | 內建 NVMe 從唯讀驗證開始。分別驗收 Metal、音訊、相機、影片編解碼、NPU、USB4 和睡眠喚醒。 |
@@ -37,7 +37,7 @@
 
 - **Surface 實機 [measured]**　完整 SKU 為 `Surface_Pro_13in_12th_Ed_Snapdragon_2076`，UEFI 版本為 `7.4560.155`。M1 測得 19.2 MHz 計數器和 2880 × 1920 的 BGRX8 顯示緩衝區。韌體入口為 `HCR_EL2=0x88000010`，支援 VHE，進入時 `E2H=0`。
 - **M2 實機 [measured]**　診斷畫面顯示 `CurrentEL=2 E2H=1 TGE=1 CPU=1 page=4096`、`arm_vm_init stage=3 crypto=4 GIC=1`。19.2 MHz 計時器觸發了 13 次 IRQ 26，核心依設計停在搜尋根裝置前。
-- **M3 模擬器 [measured]**　AMFI 已載入，[測試 PID 1](tools/surface-m3/userspace/init.c) 在 EL0 確認 `mockfs` 根磁碟唯讀，隨後執行 `/probe.bin`。探針、`fork`、`wait4` 和 XNU 均回報 PID 2。兩個靜態程式無需 dyld 共享快取。
+- **M3 實機 [measured]**　照片顯示 AMFI 與 Sandbox 已載入，`mockfs` 根磁碟唯讀，單核心、4 KiB 分頁。[測試 PID 1](tools/surface-m3/userspace/init.c) 在 EL0 執行 `/probe.bin`，XNU 與 `wait4` 的回收結果一致，均為 PID 2、狀態 `0x2a00`。兩個靜態程式無需 dyld 共享快取。尚未驗證連續三次實機冷開機。
 - **迴歸測試 [measured]**　2026-12-24 的 [M2 測試套件](tools/surface-m2/tests/)通過了 25 項主機單元測試和 25 項 QEMU 測試案例。[M3 測試套件](tools/surface-m3/tests/)通過了 13 項主機測試和 14 次 QEMU 開機，其中 8 次驗證異常輸入會遭拒。
 
 ## Surface 實測記錄

@@ -1,6 +1,8 @@
 # M3 · Boot PID 1 from a read-only RAM disk
 
-**[measured] 2026-12-24 · QEMU passed. Surface hardware acceptance is pending.** [M2](surface-m2.md) stopped before root discovery on the Surface. M3 reaches EL0 and exercises `fork`, `execve`, a pipe and `wait4`. It targets Surface 2076 with native EL2, one CPU, 4 KiB pages and a 4 GiB memory window. The build has no internal NVMe driver, APFS system volume or desktop.
+**[measured] 2026-12-24 · M3 functional test passed on the Surface and in QEMU.** [M2](surface-m2.md) stopped before root discovery on the Surface. M3 reaches EL0 and exercises `fork`, `execve`, a pipe and `wait4`. It targets Surface 2076 with native EL2, one CPU, 4 KiB pages and a 4 GiB memory window. The build has no internal NVMe driver, APFS system volume or desktop.
+
+[measured] One hardware photo shows `SURFACE M3 PASS`, a read-only root, PID 2 reaped by PID 1, exit code 42 and signal 0. The owner confirmed a normal return to Windows. Three consecutive hardware cold boots remain unverified. The three QEMU boots below are independent of this count.
 
 ## Console and hardware acceptance
 
