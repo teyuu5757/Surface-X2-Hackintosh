@@ -73,7 +73,7 @@ __attribute__((used,noreturn)) static void init(void)
         (fs.f_flags & (MNT_ROOTFS|MNT_RDONLY))==(MNT_ROOTFS|MNT_RDONLY);
     int received=0, data=0;
 #if M5_PORT == 3
-    fd_puts(tty,"\nSURFACE M5  URS0 STORAGE v3.1  EL2 / 12 CPU / md0\n");
+    fd_puts(tty,"\nSURFACE M5  URS0 STORAGE v3.2  EL2 / 12 CPU / md0\n");
 #else
     fd_puts(tty,"\nSURFACE M5  USB v2  EL2 / 12 CPU / md0\n");
 #endif
@@ -91,10 +91,12 @@ __attribute__((used,noreturn)) static void init(void)
 #if M5_PORT == 3
     ok &= QUERY("debug.surface_m5",report) && report.version==2 && report.stage==5 &&
           report.host==0x0a600000 && report.sid==0x1420 && report.maps && report.bank &&
-          report.bank!=3 && !report.fault && !report.rejects && report.disks==1 && data;
+          report.bank!=3 && report.step==0x30 && !report.fault && !report.rejects && report.disks==1 && data;
     hex("\nCB=",report.bank); hex(" maps=",report.maps); hex(" rejected=",report.rejects);
     hex("\nstep=",report.step); hex(" SCTLR=",report.ctl); hex(" inuse=",report.used);
     hex("\nenabled=",report.enabled); hex(" TTBR=",report.tables); hex(" faults=",report.faults);
+    hex("\nwant=",report.expected); hex(" got=",report.observed); hex(" restored=",report.restored);
+    hex("\nCMD=",report.liveCmd); hex(" STS=",report.liveSts); hex(" PORT2=",report.livePort);
     hex("\nFSR=",report.fault); hex(" block=",report.block); hex(" file=",data);
     hex("\nUSB=",report.devices); hex(" IRQ=",report.interrupts); hex(" disks=",report.disks);
     fd_puts(tty,ok?"\nM5 T5 READ 8192 PASS\n":"\nM5 T5 READ INCOMPLETE\n");

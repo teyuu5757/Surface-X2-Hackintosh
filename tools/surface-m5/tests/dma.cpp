@@ -11,7 +11,7 @@ static uint64_t tables[M5Domain::tables * 512];
 static constexpr uint64_t ram=0x8c0004000, table=ram+0x100000, size=12ull<<30;
 static unsigned registers[0x100000/4],original[0x100000/4];
 static unsigned writes,block;
-static bool halt=true;
+static bool halt=true,timeout=false,change=false;
 
 struct Fixture {
     bool halted() const { return halt; }
@@ -19,6 +19,8 @@ struct Fixture {
     unsigned read(unsigned n) const
     {
         assert(n<0x100000/4);
+        if (timeout && writes && n==237*1024+0x7f4/4) return 1;
+        if (change && n==237*1024+8) return ++registers[n];
         return registers[n];
     }
     void write(unsigned n,unsigned v)
@@ -28,6 +30,8 @@ struct Fixture {
         assert(n==0x1000/4+109 || n==0x1800/4+109 || n==0xc00/4+3 ||
                (n>=237*1024 && n<238*1024));
         writes++;
+        // Invalidate and sync registers are commands, not retained state.
+        if (n==237*1024+0x610/4 || n==237*1024+0x7f0/4) return;
         if (n!=block) registers[n]=v;
     }
 };
@@ -51,6 +55,7 @@ static M5Report sample()
     assert(m5_scan(&s,registers,4096) && m5_storage_route(s));
     memcpy(original,registers,sizeof(original));
     writes=block=0;
+    timeout=change=false;
     halt=true;
     return s;
 }
@@ -93,11 +98,108 @@ static void routes()
         if (i==0) block=0x1000/4+109;
         if (i==1) block=237*1024;
         if (i==2) block=768+3;
-        if (i==3) registers[237*1024+0x7f4/4]=1;
+        if (i==3) timeout=true;
         registers[237*1024]=0x60;
         assert(!failed.activate(s,table));
+        assert(failed.restored && failed.step==(i==0?0x11:i==1?0x21:i==2?0x22:0x20));
         assert(registers[768+3]==s.s2cr && registers[237*1024]==0x60);
         assert(!registers[237*1024+0x20/4] && !registers[237*1024+0x24/4]);
+    }
+}
+
+static void disabled()
+{
+    constexpr unsigned cb=237*1024;
+    for (unsigned i=0;i<7;++i) {
+        M5Report s=sample();
+        Stream st{};
+        for (unsigned n=1;n<=109;++n) {
+            unsigned b=(128+n)*1024;
+            registers[b]=0x3575c306;
+            registers[b+8]=0xabcd0000;
+            registers[b+9]=0x875000ca;
+            registers[b+10]=0x55440000;
+            registers[b+11]=0x8250001c;
+            registers[b+0x58/4]=0x600; // FORMAT only
+            if (i==1) registers[b+11]=0x37000008; // plausible RAM
+            if (i==2) registers[b+0x58/4]|=1u<<30;
+            if (i==3) registers[b+0x7f4/4]=1;
+            if (i==4) registers[b+9]=~0u;
+        }
+        if (i==5) change=true;
+        if (i==6) block=768+3;
+        memcpy(original,registers,sizeof(original));
+        assert(st.activate(s,table)==(i==0));
+        if (i==0) {
+            assert(st.step==0x30 && st.bank==109 && !st.fault());
+            assert(registers[cb+8]==static_cast<unsigned>(table));
+            assert(registers[cb+9]==(st.asid<<16 | 8));
+            assert(!registers[cb+10] && registers[cb+11]==st.asid<<16);
+        } else if (i==6) {
+            assert(st.restored && st.step==0x22);
+            assert(!memcmp(registers+cb,original+cb,4096));
+            assert(registers[771]==s.s2cr);
+        } else assert(!writes);
+    }
+}
+
+// The v3.1 terminal reported six referenced and 0x68 nonzero-TTBR
+// banks. It did not report the TTBR contents. Replay both possibilities
+// using synthetic values: preserve real RAM, admit only an unused bank.
+static void v31_counts()
+{
+    for (unsigned candidate=0;candidate<2;++candidate) {
+        M5Report s=sample();
+        for (unsigned i=0;i<4;++i) {
+            registers[512+5+i]=0x80001900+i;
+            registers[768+5+i]=4+i;
+        }
+        for (unsigned i=0;i<7;++i) {
+            registers[512+9+i]=0x80001a00+i;
+            registers[768+9+i]=4;
+        }
+        assert(m5_scan(&s,registers,4096) && s.valid==17 && s.shared==4);
+        unsigned used=0, nonzero=0;
+        for (unsigned i=1;i<=110;++i) {
+            unsigned b=(128+i)*1024;
+            if (i==110 || (i>=3 && i<=7)) { ++used; continue; }
+            registers[b]=0x3575c306;
+            registers[b+8]=0x40000000;
+            registers[b+9]=(candidate && i==109) ? 0x70 : 8;
+            registers[b+10]=0x18000000;
+            registers[b+11]=(candidate && i==109) ? 0x80 : 9;
+            ++nonzero;
+        }
+        assert(used==6 && nonzero==0x68);
+        memcpy(original,registers,sizeof(original));
+        Stream st{};
+        assert(st.activate(s,table)==bool(candidate));
+        if (candidate) {
+            assert(st.bank==109 && st.step==0x30 && registers[771]==0x0300006d);
+        } else {
+            assert(st.step==2 && st.tables==0x68 && st.used==6 && writes==0);
+        }
+        assert(!memcmp(registers+131*1024,original+131*1024,4096));
+        for (unsigned i=0;i<186;++i) {
+            assert(registers[512+i]==original[512+i]);
+            if (i!=3) assert(registers[768+i]==original[768+i]);
+        }
+    }
+}
+
+static void rollback()
+{
+    constexpr unsigned b=237*1024;
+    const unsigned targets[]={0x1800/4+109,0x1000/4+109,b+14,b+15,b+4,b+12,b+8,b+9,b+10,b+11};
+    for (unsigned i=0;i<10;++i) {
+        M5Report s=sample();
+        for (unsigned n:targets) registers[n]=0x10000070;
+        registers[b]=0x3575c306;
+        memcpy(original,registers,sizeof(original));
+        block=targets[i];
+        Stream st{};
+        assert(!st.activate(s,table) && st.step==0x10+i && st.restored==1);
+        assert(!memcmp(registers,original,sizeof(original)));
     }
 }
 
@@ -129,4 +231,4 @@ static void mapping()
     assert(domain.unmap(a,domain.end-domain.start));
     assert(!domain.translate(domain.end) && !domain.translate(domain.start-1));
 }
-int main() { routes(); mapping(); }
+int main() { routes(); disabled(); v31_counts(); rollback(); mapping(); }

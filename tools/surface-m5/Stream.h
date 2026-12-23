@@ -24,10 +24,22 @@ public:
     IO io;
     unsigned bank=0, cb=0, asid=0;
     unsigned step=0, used=0, enabled=0, tables=0, faults=0, ctl=0;
+    unsigned expected=0, observed=0, restored=0;
     static constexpr unsigned route = 0xc00/4 + 3;
     static constexpr unsigned words = 0x100000/4;
     unsigned read(unsigned i) const { return io.read(i); }
-    unsigned fault() const { return cb ? read(cb+0x58/4) : 0; }
+    // FORMAT describes an existing fault, it does not indicate one.
+    static constexpr unsigned fsrMask=0xc00001fe;
+    unsigned fault() const { return cb ? read(cb+0x58/4)&fsrMask : 0; }
+
+    static bool unusedBase(unsigned lo, unsigned hi)
+    {
+        // A disabled bank can have indeterminate TTBR fields. Reserve any
+        // plausible table in the board's entire low 64 GiB, including RAM
+        // outside our allocation. Ignore ASID and bits above the 40-bit OAS.
+        if (lo==~0u || hi==~0u) return false;
+        return (!lo && !hi) || (hi&0xf0);
+    }
 
     bool idle(const M5Report &s, unsigned i)
     {
@@ -41,15 +53,17 @@ public:
         }
         unsigned b=(128+i)*1024;
         if (b+1024>words) return false;
-        // SCTLR.M controls translation. A disabled bank can have nonzero
-        // reset attributes. Still require both TTBRs and FSR to be empty.
         ctl=read(b);
         if (ctl&1) { ++enabled; return false; }
-        if (read(b+0x20/4) || read(b+0x24/4) || read(b+0x28/4) || read(b+0x2c/4)) {
+        if ((read(b+0x58/4)&fsrMask) || (read(b+0x7f4/4)&1)) {
+            ++faults;
+            return false;
+        }
+        if (!unusedBase(read(b+0x20/4),read(b+0x24/4)) ||
+            !unusedBase(read(b+0x28/4),read(b+0x2c/4))) {
             ++tables;
             return false;
         }
-        if (read(b+0x58/4)) { ++faults; return false; }
         return true;
     }
 
@@ -88,44 +102,62 @@ public:
         }
         if (!bank) return false;
         step=3;
-        if (!unchanged(s) || !idle(s,bank)) return false;
         cb=(128+bank)*1024;
         asid=128+bank;
+        // Snapshot *before* changing the address format. TTBR1 is disabled
+        // by EPD1, but initialise it explicitly for this address space.
         const unsigned reg[] = {0x1800/4+bank, 0x1000/4+bank, cb+0x38/4, cb+0x3c/4,
-            cb+0x10/4, cb+0x30/4, cb+0x20/4, cb+0x24/4};
-        const unsigned val[] = {1, 0x1f300u | bank, 0xff, 0,
+            cb+0x10/4, cb+0x30/4, cb+0x20/4, cb+0x24/4, cb+0x28/4, cb+0x2c/4};
+        const unsigned val[] = {1, 0x1f300u, 0xff, 0,
             0x38001, 0x80351c, static_cast<unsigned>(table),
-            static_cast<unsigned>(table>>32) | (asid<<16)};
-        unsigned saved[8];
-        unsigned written=0;
-        for (unsigned i=0; i<8; ++i) {
-            step=0x10+i;
+            static_cast<unsigned>(table>>32) | (asid<<16), 0, asid<<16};
+        constexpr unsigned count=sizeof(reg)/sizeof(reg[0]);
+        unsigned saved[count];
+        unsigned before=ctl;
+        for (unsigned i=0; i<count; ++i) {
             saved[i]=read(reg[i]);
-            if (saved[i]==~0u) break;
-            io.write(reg[i],val[i]);
-            ++written;
-            if (read(reg[i])!=val[i]) break;
+            if (saved[i]==~0u) return false;
         }
-        if (written==8 && read(reg[7])==val[7]) step=0x20;
-        if (step==0x20 && sync() && unchanged(s)) {
+        if (!unchanged(s) || !idle(s,bank) || ctl!=before) return false;
+        for (unsigned i=0; i<count; ++i) if (saved[i]!=read(reg[i])) return false;
+        step=4;
+        io.write(cb,0);
+        observed=read(cb);
+        if (observed&1) return false;
+        unsigned written=0;
+        for (unsigned i=0; i<count; ++i) {
+            step=0x10+i;
+            expected=val[i];
+            io.write(reg[i],expected);
+            ++written;
+            observed=read(reg[i]);
+            if (observed!=expected) break;
+            if (written==count) step=0x20;
+        }
+        if (step==0x20 && sync() && unchanged(s) && !fault()) {
             step=0x21;
-            io.write(cb,0x1027);
-            if ((read(cb)&0x1027)==0x1027 && !fault() && unchanged(s)) {
+            expected=0x1027;
+            io.write(cb,expected);
+            observed=read(cb);
+            if ((observed&0x11ff)==expected && !fault() && unchanged(s)) {
                 step=0x22;
-                unsigned value = (s.s2cr & ~255u) | bank;
-                io.write(route, value);
-                if (read(route)==value) {step=0x30; return true;}
+                expected = (s.s2cr & ~255u) | bank;
+                io.write(route, expected);
+                observed=read(route);
+                if (observed==expected) {step=0x30; return true;}
                 // No controller publication after a failed readback.
                 io.write(route,s.s2cr);
                 if (read(route)!=s.s2cr) return false;
             }
-            io.write(cb,ctl);
+            io.write(cb,0);
             if (read(cb)&1) return false;
         }
-        while (written) {
-            --written;
-            io.write(reg[written],saved[written]);
-        }
+        // Restore format before TTBRs and restore the disabled SCTLR last.
+        for (unsigned i=0; i<written; ++i) io.write(reg[i],saved[i]);
+        io.write(cb,ctl);
+        if (read(cb)!=ctl || read(route)!=s.s2cr) return false;
+        for (unsigned i=0; i<count; ++i) if (read(reg[i])!=saved[i]) return false;
+        restored=1;
         return false;
     }
 };

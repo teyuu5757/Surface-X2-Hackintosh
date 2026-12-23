@@ -126,6 +126,14 @@ static int snapshot(__unused struct sysctl_oid *oidp, __unused void *arg1,
     s.tables = stream.tables;
     s.faults = stream.faults;
     s.ctl = stream.ctl;
+    s.expected = stream.expected;
+    s.observed = stream.observed;
+    s.restored = stream.restored;
+    if (state.stage==5) {
+        s.liveCmd = regs[0x30/4];
+        s.liveSts = regs[0x34/4];
+        s.livePort = regs[0x440/4];
+    }
 #endif
     return SYSCTL_OUT(req, &s, sizeof(s));
 }
