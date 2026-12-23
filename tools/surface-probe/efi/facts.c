@@ -94,19 +94,21 @@ static bool signature(const uint8_t *p, const char *s)
     return true;
 }
 
-static size_t length(const Memory *m, const uint8_t *p)
+// Return a short diagnostic on failure, NULL on success. Never relax the
+// one-descriptor bounds check just to identify a rejected entry.
+static const char *table_length(const Memory *m, const uint8_t *p, size_t *n)
 {
-    if (!readable(m, p, 36))
-        return 0;
-    uint32_t n = u32(p + 4);
-    if (n < 36 || n > 1024 * 1024 || !readable(m, p, n))
-        return 0;
-    return n;
+    if (!p) return "null pointer";
+    if (!readable(m, p, 36)) return "header range";
+    *n = u32(p + 4);
+    if (*n < 36 || *n > 1024 * 1024) return "length";
+    if (!readable(m, p, *n)) return "body range";
+    return NULL;
 }
 
 static bool madt(Acpi *a, const uint8_t *p, size_t n)
 {
-    if (n < 44 || a->madt)
+    if (n < 44)
         return false;
     // Validate first so truncation cannot yield a plausible partial topology.
     for (size_t i = 44; i < n; ) {
@@ -143,27 +145,32 @@ static bool madt(Acpi *a, const uint8_t *p, size_t n)
     return true;
 }
 
-static bool record(Acpi *a, const Memory *m, const uint8_t *p)
+static const char *record(Acpi *a, const Memory *m, const uint8_t *p)
 {
-    size_t n = length(m, p);
-    if (!n) return false;
+    size_t n;
+    const char *error = table_length(m, p, &n);
+    if (error) return error;
     if (!signature(p,"APIC") && !signature(p,"FACP") && !signature(p,"PPTT") &&
         !signature(p,"IORT") && !signature(p,"GTDT") && !signature(p,"MCFG"))
-        return true;
-    if (!checksum(p, n)) return false;
-    if (signature(p,"APIC")) return madt(a, p, n);
+        return NULL;
+    if (!checksum(p, n)) return "checksum";
+    if (signature(p,"APIC")) {
+        if (a->madt) return "duplicate";
+        return madt(a, p, n) ? NULL : "layout";
+    }
     if (signature(p,"FACP")) {
-        if (n < 131) return false;
+        if (n < 131) return "layout";
         a->fadt = true;
         a->arm_flags = p[129] | ((unsigned)p[130] << 8);
         a->dsdt = u32(p + 40) || (n >= 148 && u64(p + 140));
     } else if (signature(p,"GTDT")) {
-        if (n < 68) return false;
+        if (n < 68) return "layout";
         a->gtdt = true;
         a->phys_irq = u32(p + 56);
         a->virt_irq = u32(p + 64);
     } else if (signature(p,"MCFG")) {
-        if (n < 44 || (n - 44) % 16 || a->mcfg) return false;
+        if (a->mcfg) return "duplicate";
+        if (n < 44 || (n - 44) % 16) return "layout";
         a->mcfg = true;
         for (size_t i = 44; i < n; i += 16) {
             if (a->segments < SEGMENTS) {
@@ -177,7 +184,23 @@ static bool record(Acpi *a, const Memory *m, const uint8_t *p)
         }
     } else if (signature(p,"PPTT")) a->pptt = true;
     else if (signature(p,"IORT")) a->iort = true;
-    return true;
+    return NULL;
+}
+
+static void reject(Acpi *a, const Memory *m, const uint8_t *p, const char *reason)
+{
+    a->rejected++;
+    if (a->rejected != 1) return;
+    Rejection *r = &a->first_rejected;
+    r->index = a->entries;
+    r->reason = reason;
+    if (!readable(m, p, 36)) return;
+    // Untrusted signatures must not inject control characters into the console.
+    for (unsigned i = 0; i < 4; i++) {
+        uint8_t c = p[i];
+        r->signature[i] = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ? (char)c : '?';
+    }
+    r->signature[4] = 0;
 }
 
 void acpi_parse(Acpi *a, const Memory *m, const void *rsdp)
@@ -196,15 +219,15 @@ void acpi_parse(Acpi *a, const Memory *m, const void *rsdp)
         }
     }
     const uint8_t *root = (const uint8_t *)(uintptr_t)addr;
-    size_t n = length(m, root), step = a->xsdt ? 8 : 4;
-    if (!n || !signature(root, a->xsdt ? "XSDT" : "RSDT") ||
+    size_t n, step = a->xsdt ? 8 : 4;
+    if (table_length(m, root, &n) || !signature(root, a->xsdt ? "XSDT" : "RSDT") ||
         (n-36) % step || (n-36)/step > 512 || !checksum(root, n))
         return;
     a->root = true;
     for (size_t i = 36; i < n; i += step) {
-        uint64_t ptr = a->xsdt ? u64(root+i) : u32(root+i);
+        const uint8_t *child = (const uint8_t *)(uintptr_t)(a->xsdt ? u64(root+i) : u32(root+i));
         a->entries++;
-        if (!record(a, m, (const uint8_t *)(uintptr_t)ptr))
-            a->rejected++;
+        const char *reason = record(a, m, child);
+        if (reason) reject(a, m, child, reason);
     }
 }

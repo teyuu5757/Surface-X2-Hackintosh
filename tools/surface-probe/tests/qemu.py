@@ -54,7 +54,7 @@ def run(args, level, media):
             log = re.sub(rb"\033\[[0-9;=?]*[a-zA-Z]", b"", raw).replace(b"\r", b"")
             path = BUILD / f"qemu-el{level}{'-auto' if args.automatic else ''}.log"
             path.write_bytes(log)
-    pages = re.findall(rb"Surface Probe M1 v1\.1 +([1-4])/4", log)
+    pages = re.findall(rb"Surface Probe M1 v1\.2 +([1-4])/4", log)
     expected = b"12341234" if args.automatic else b"12343"
     if b"".join(pages) != expected:
         raise SystemExit(f"unexpected pages {pages}, see {path}")

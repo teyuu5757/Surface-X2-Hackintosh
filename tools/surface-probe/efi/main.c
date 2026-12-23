@@ -173,7 +173,14 @@ static bool show_root(void)
         return false;
     }
     add(acpi.xsdt ? "XSDT" : "RSDT"); add("  entries "); dec(acpi.entries);
-    add("  rejected "); dec(acpi.rejected); line("");
+    add("  rejected "); dec(acpi.rejected);
+    if (acpi.rejected) {
+        const Rejection *r = &acpi.first_rejected;
+        add("  first #"); dec(r->index); put(' ');
+        add(r->signature[0] ? r->signature : "----"); put(' ');
+        add(r->reason);
+    }
+    line("");
     return true;
 }
 
@@ -233,7 +240,7 @@ static void draw(unsigned page)
 {
     out->clear(out);
     out->color(out, 11);
-    add("Surface Probe M1 v1.1   "); dec(page+1); put('/'); dec(PAGES);
+    add("Surface Probe M1 v1.2   "); dec(page+1); put('/'); dec(PAGES);
     add("   "); line(pages[page].name);
     out->color(out, 15);
     line("");

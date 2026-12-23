@@ -1,13 +1,13 @@
 # Surface Pro 13 吋第 12 版 X2 Elite · M0 與 M1
 
-兩項工具獨立執行，僅供調查硬體，不會啟動 macOS。請勿將 Yoga 的安裝、部署、NVMe 探測或記錄指令碼用於 Surface。此階段無需外接 SSD。
+兩項工具獨立執行，僅供調查硬體，不會啟動 macOS。請勿將 Yoga 的安裝、部署、NVMe 探測或記錄指令碼用於 Surface。只連接本次使用的 USB 開機媒體。
 
 **[measured] 目標機基準**　機主提供的 Windows 輸出顯示 SKU 為 `Surface_Pro_13in_12th_Ed_Snapdragon_2076`，X2 Elite @ 4.03 GHz，12 核心 12 執行緒，UEFI `7.4560.155`，Adreno X2-85 驅動程式 `32.0.147.10`。三星 `MZ9L8512HFLU-00BMV-SAMSUNG` 的邏輯磁區為 512 B，實體磁區為 4096 B。機主確認 16 GB、512 GB、OLED。韌體與驅動程式版本是對照值，更新後可能不同。
 
 | 公開資料 [upstream] | 本機對照與待測項目 |
 |---|---|
 | [微軟 SKU 表](https://learn.microsoft.com/en-us/surface/surface-system-sku-reference)顯示第 11 版和第 12 版消費機均可能以 2076 結尾 | 完整 SKU 確認為第 12 版，無法只依尾碼識別 |
-| [同代商務版規格](https://learn.microsoft.com/en-us/surface/tech-specs/surface-pro-13inch-12thedition-snapdragon)列出 12 核心 X2 Elite、16 GB 和 512 GB 選項，以及 2880 × 1920 OLED | 設定與這些選項相符。SSD 磁區來自實機，GOP 解析度、行距和開機例外層級留給 M1 實測 |
+| [同代商務版規格](https://learn.microsoft.com/en-us/surface/tech-specs/surface-pro-13inch-12thedition-snapdragon)列出 12 核心 X2 Elite、16 GB 和 512 GB 選項，以及 2880 × 1920 OLED | 設定與這些選項相符。SSD 磁區由 Windows 回報，GOP 模式由 M1 實測 |
 
 ## M0 · 在 Windows 收集資料
 
@@ -43,11 +43,15 @@ Get-Content .\SHA256SUMS.txt
 | 3 | ACPI 根表、拒絕數、GICD、首個 GICR 區間（如有）、ITS 數量及最多 16 個已啟用核心各自的 MPIDR 與 GICR 位址 | 與 M0 的 APIC 交叉核對，無法單憑核心數推斷叢集編號 |
 | 4 | FADT 的 PSCI 旗標、GTDT 中斷、IORT / PPTT、DSDT 指標及最多八個 MCFG 區段 | 核對中斷與匯流排線索。表格存在無法證明裝置可用 |
 
+v1.2 的第 3、4 頁共用一次 ACPI 解析結果。若 `rejected` 非零，請拍下整行。`first #` 是首個被拒項目在根表中的序號，從 1 開始。接著顯示資料表簽章與原因。無法安全讀取表頭時顯示 `----`，異常字元顯示 `?`。`null pointer` 表示空指標，`header range` / `body range` 表示表頭或整張表無法落在單一允許讀取的記憶體描述元內。`length` 表示長度超出 36 B 至 1 MiB，`checksum`、`layout` 和 `duplicate` 分別表示檢查碼錯誤、表格結構異常和 APIC 或 MCFG 重複。無法單憑計數判定韌體損壞。
+
 [upstream] 程式透過 [UEFI](https://uefi.org/specs/UEFI/2.11/04_EFI_System_Table.html) 主控台顯示，只解析記憶體描述元允許範圍內的 [ACPI](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) 摘要。記憶體配置圖緩衝區為 256 KiB。超限、異常或缺少的資料可能顯示為無法使用。程式不執行 AML、不掃描裝置暫存器、不寫入磁碟或韌體變數、不切換顯示模式，也不呼叫 `ExitBootServices`。
 
 ## 驗收與重新建置
 
-**PENDING_USER**　在目標 Surface 核對 M0 JSON、兩次冷開機各四頁照片、所用 USB 連接埠、鍵盤保護蓋型號（如有）及能否返回 Windows。首次失敗先保留現象。QEMU 結果無法證明 Surface 能載入 EFI 或進入 XNU。
+**[measured] 首次實機測試**　v1.1 顯示全部四頁，機主確認已正常返回 Windows。開機核心位於 EL2，親和性為 0，計數器頻率為 19.2 MHz。GOP 為 2880 × 1920、行距 2880 像素、BGRX8。最大單段一般記憶體為 13 GiB。12 對 MPIDR / GICR 和 8 個 MCFG 區段均與 M0 相符。XSDT 共 18 項，拒絕 1 項，v1.1 未記錄原因。
+
+**PENDING_USER**　第二次冷開機時保留版本號碼、四頁照片、所用 USB 連接埠、鍵盤保護蓋型號（如有）及返回 Windows 的結果。比對兩次開機的關鍵欄位，允許記憶體配置圖變動。v1.2 尚未經實機驗證。未測試直接寫入畫面緩衝區、配置記憶體視窗或進入 XNU。
 
 從存放庫根目錄執行。建置需要 Python 3.9+、Clang 和 `lld-link`（也支援 Rust 工具鏈附帶版本，或設定 `CLANG` 和 `LLD_LINK`）。產物位於 `build/surface-probe/`。無需 `machine.env`。測試另需 PowerShell、支援 ASan / UBSan 的 Clang 和 `qemu-system-aarch64`。將 `EDK2_CODE` 指向 QEMU 隨附的 `edk2-aarch64-code.fd`。
 

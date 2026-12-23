@@ -76,6 +76,61 @@ static Acpi parse(const Memory *m)
     return a;
 }
 
+static void first_rejection(const Acpi *a, unsigned index, const char *sig, const char *reason)
+{
+    assert(a->first_rejected.index == index);
+    assert(!strcmp(a->first_rejected.signature, sig));
+    assert(a->first_rejected.reason && !strcmp(a->first_rejected.reason, reason));
+}
+
+static void check_rejections(const Memory *m, uint8_t *root, uint8_t *madt, uint8_t *mcfg)
+{
+    // A complete four-table root has no rejection. Extend with a fifth entry
+    // and make sure later errors never mask the first, even for a bad pointer.
+    table(root, "XSDT", 68);
+    Acpi a = parse(m);
+    assert(a.root && a.entries == 4 && !a.rejected);
+    assert(!a.first_rejected.index && !a.first_rejected.reason);
+    put64(root+68, 0);
+    table(root, "XSDT", 92);
+    a = parse(m);
+    first_rejection(&a, 5, "", "null pointer");
+    assert(a.rejected == 3);
+    put64(root+68, (uintptr_t)madt);
+    table(root, "XSDT", 76);
+    a = parse(m);
+    first_rejection(&a, 5, "APIC", "duplicate");
+    assert(a.rejected == 1 && a.enabled == 12);
+    put64(root+68, (uintptr_t)mcfg);
+    fix(root, 76, 9);
+    a = parse(m);
+    first_rejection(&a, 5, "MCFG", "duplicate");
+    assert(a.rejected == 1 && a.segments == 1);
+    uint8_t *child = ram + sizeof(ram) - 36;
+    put64(root+68, (uintptr_t)child);
+    fix(root, 76, 9);
+    memcpy(child, "A\033\n_", 4);
+    put32(child+4, 35);
+    a = parse(m);
+    first_rejection(&a, 5, "A??_", "length");
+    memcpy(child, "SSDT", 4);
+    put32(child+4, 1024*1024+1);
+    a = parse(m);
+    first_rejection(&a, 5, "SSDT", "length");
+    put32(child+4, 37);
+    a = parse(m);
+    first_rejection(&a, 5, "SSDT", "body range");
+    put32(child+4, 36);
+    a = parse(m);
+    assert(a.entries == 5 && !a.rejected); // valid span, unparsed signature
+    put64(root+68, (uintptr_t)(child+1));
+    fix(root, 76, 9);
+    a = parse(m);
+    first_rejection(&a, 5, "", "header range");
+    put64(root+68, 0x8000000);
+    table(root, "XSDT", 92);
+}
+
 static void check_acpi(const Memory *m)
 {
     uint8_t *root = ram + 64, *madt = ram + 256, *fadt = ram + 1536;
@@ -119,11 +174,13 @@ static void check_acpi(const Memory *m)
     table(madt, "APIC", n);
     Acpi a = parse(m);
     assert(a.root && a.xsdt && a.entries == 7 && a.rejected == 3);
+    first_rejection(&a, 5, "", "header range"); // MMIO
     assert(a.madt && a.enabled == 12 && a.mpidr[5] == 0x500 && a.mpidr[11] == 0x10500);
     assert(a.gicd == 0x8000000 && a.gic_version == 3 && a.its == 1);
     assert(a.gicr == 0x8100000 && a.gicr_size == 0x480000);
     assert(a.fadt && a.arm_flags == 3 && a.dsdt && a.gtdt && a.phys_irq == 30 && a.virt_irq == 27);
     assert(a.segments == 1 && a.pci[0].base == 0x4000000000 && a.pci[0].last == 255);
+    check_rejections(m, root, madt, mcfg);
     // The Surface describes eight ECAM segments and per-CPU GICR addresses.
     for (unsigned i = 0; i < 8; i++) {
         uint8_t *s = mcfg+44+16*i;
@@ -143,11 +200,14 @@ static void check_acpi(const Memory *m)
     a = parse(m);
     assert(a.segments == 9 && a.pci[SEGMENTS-1].group == 7);
     madt[9]++;
-    assert(!parse(m).madt);
+    a = parse(m);
+    assert(!a.madt && a.rejected == 4 && a.mcfg);
+    first_rejection(&a, 1, "APIC", "checksum");
     p[1] = 0;
     fix(madt, n, 9);
     a = parse(m);
     assert(!a.madt && a.enabled == 0 && a.rejected == 4 && a.gtdt);
+    first_rejection(&a, 1, "APIC", "layout");
     p[1] = 21;
     fix(madt, n, 9);
     assert(!parse(m).madt);

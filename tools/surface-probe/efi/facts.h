@@ -16,7 +16,13 @@ typedef struct {
 } Memory;
 typedef struct { uint64_t base; unsigned group, first, last; } Segment;
 typedef struct {
+    unsigned index; // one-based position in the root table, zero if none
+    char signature[5];
+    const char *reason;
+} Rejection;
+typedef struct {
     unsigned entries, rejected, enabled, segments, its;
+    Rejection first_rejected;
     bool root, xsdt, madt, pptt, iort, dsdt, mcfg, fadt, gtdt;
     unsigned arm_flags, phys_irq, virt_irq, gic_version;
     uint64_t mpidr[CPUS], cpu_gicr[CPUS], gicd, gicr, gicr_size;

@@ -1,13 +1,13 @@
 # Surface Pro 13-inch 12th Edition X2 Elite · M0 and M1
 
-These independent diagnostics inspect hardware. Neither boots macOS. Keep the Yoga setup, deployment, NVMe probing and logging scripts off the Surface. Leave external SSDs disconnected for this stage.
+These independent diagnostics inspect hardware. Neither boots macOS. Keep the Yoga setup, deployment, NVMe probing and logging scripts off the Surface. Connect only the USB boot medium for this test.
 
 **[measured] Target baseline**  Windows output supplied by the owner shows SKU `Surface_Pro_13in_12th_Ed_Snapdragon_2076`, X2 Elite @ 4.03 GHz, 12 cores and 12 logical processors, UEFI `7.4560.155` and Adreno X2-85 driver `32.0.147.10`. The Samsung `MZ9L8512HFLU-00BMV-SAMSUNG` reports 512 B logical and 4096 B physical sectors. The owner reports 16 GB RAM, 512 GB storage and OLED. Firmware and driver versions may change with updates.
 
 | Reference [upstream] | Target comparison and pending checks |
 |---|---|
 | [Microsoft's SKU list](https://learn.microsoft.com/en-us/surface/surface-system-sku-reference) shows both 11th and 12th Edition consumer models ending in 2076 | The complete SKU confirms the 12th Edition. The suffix alone is ambiguous |
-| [Business specifications for the same generation](https://learn.microsoft.com/en-us/surface/tech-specs/surface-pro-13inch-12thedition-snapdragon) list 12-core X2 Elite, 16 GB and 512 GB options and a 2880 × 1920 OLED display | The reported configuration matches those options. Sector sizes came from the device. GOP resolution, stride and entry exception level await M1 |
+| [Business specifications for the same generation](https://learn.microsoft.com/en-us/surface/tech-specs/surface-pro-13inch-12thedition-snapdragon) list 12-core X2 Elite, 16 GB and 512 GB options and a 2880 × 1920 OLED display | The reported configuration matches those options. Windows reported the sector sizes and M1 measured the GOP mode |
 
 ## M0 · Collect a Windows inventory
 
@@ -43,11 +43,15 @@ Proceed only if device policy permits the test, recovery is ready and M0 matches
 | 3 | ACPI root, rejected count, GICD, first GICR range if present, ITS count, MPIDR and GICR address for up to 16 enabled CPUs | Cross-check M0 APIC. Core count alone cannot identify clusters |
 | 4 | FADT PSCI flags, GTDT interrupts, IORT / PPTT, DSDT pointer and up to eight MCFG segments | Check interrupts and bus information. Table presence cannot prove device usability |
 
+Pages 3 and 4 share one ACPI snapshot. In v1.2, photograph the full line if `rejected` is nonzero. `first #` gives the one-based position of the first rejected root entry, followed by its signature and reason. `----` means the header was unsafe to read. `?` replaces unexpected characters. `null pointer` indicates a zero address. `header range` or `body range` means the header or entire table did not fit in one accepted descriptor. `length` falls outside 36 B to 1 MiB. `checksum`, `layout` and `duplicate` indicate a failed checksum, malformed structure or repeated APIC or MCFG table. The count alone cannot establish firmware damage.
+
 [upstream] The app uses the [UEFI](https://uefi.org/specs/UEFI/2.11/04_EFI_System_Table.html) console and summarizes [ACPI](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) within accepted memory descriptors. Its map buffer holds 256 KiB. Oversize, malformed or missing data may appear unavailable. It never evaluates AML, scans device registers, writes disks or firmware variables, changes video mode or calls `ExitBootServices`.
 
 ## Acceptance and build
 
-**PENDING_USER**  Check the M0 JSON on the target Surface, four photos per cold boot for two boots, USB port, keyboard cover model if present and return to Windows. Record any first failure before proceeding. QEMU cannot establish bootability on Surface or entry into XNU.
+**[measured] First device run**  v1.1 displayed all four pages and the owner confirmed a normal return to Windows. The boot CPU reported EL2, affinity 0 and a 19.2 MHz counter. GOP reported 2880 × 1920, a stride of 2880 pixels and BGRX8. The largest single conventional descriptor covered 13 GiB. All 12 MPIDR / GICR pairs and eight MCFG segments matched M0. One of 18 XSDT entries was rejected. v1.1 did not record why.
+
+**PENDING_USER**  Record the version, four photos, USB port, keyboard cover model if present and return to Windows on the second cold boot. Compare the key fields across runs, allowing for memory map changes. v1.2 still needs a device test. Direct framebuffer writes, memory window allocation and entry into XNU remain untested.
 
 Run from the repository root with Python 3.9+, Clang and `lld-link` (including the Rust toolchain copy, or set `CLANG` and `LLD_LINK`). Output goes to `build/surface-probe/` without `machine.env`. Tests also require PowerShell, Clang with ASan / UBSan and `qemu-system-aarch64`. Set `EDK2_CODE` to QEMU's `edk2-aarch64-code.fd`.
 
