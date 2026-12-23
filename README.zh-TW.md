@@ -1,12 +1,8 @@
-<p align="center">
-  <img src="docs/assets/elite-circuit.webp" alt="Snapdragon X Elite" width="100%">
-</p>
-
-<h1 align="center">Snapdragon Hackintosh</h1>
+<h1 align="center">Snapdragon SurfaceDarwin</h1>
 
 <p align="center">
-  <b>在驍龍 X Elite 筆電上，從 UEFI 直接開機進入 macOS 27</b><br>
-  Lenovo Yoga Slim 7x · X1E-78-100 · 12 核 Oryon · Adreno X1-85 · macOS 27.3（26C60）
+  <b>Surface Pro 13 吋第 12 版 · Darwin / macOS 27 原生開機移植</b><br>
+  Snapdragon X2 Elite · Adreno X2-85 · 16 GB RAM · 512 GB NVMe · OLED 2880 × 1920
 </p>
 
 <p align="center">
@@ -14,108 +10,111 @@
 </p>
 
 <p align="center">
-  <a href="https://apple.sqlsec.com/">官網</a> ·
-  <a href="docs/zh-TW/install.md">安裝教學</a> ·
-  <a href="docs/zh-TW/benchmarks.md">跑分與最佳化</a> ·
-  <a href="docs/zh-TW/architecture.md">運作原理</a> ·
-  <a href="docs/zh-TW/bringup-pitfalls.md">踩坑記錄</a> ·
-  <a href="CONTRIBUTING.zh-TW.md">參與貢獻</a>
+  <a href="docs/zh-TW/surface-probe.md">M0 / M1 實機診斷</a> · <a href="docs/zh-TW/surface-m2.md">M2 建置與驗證</a> · <a href="CONTRIBUTING.zh-TW.md">參與貢獻</a>
 </p>
 
-> **Surface Pro 13 吋第 12 版 X2 Elite** 已完成 [M0 蒐集與三輪 M1 實機診斷](docs/zh-TW/surface-probe.md)。[M2 原生 EL2](docs/zh-TW/surface-m2.md) 在 QEMU 中通過核心主控台、計時器和 AMFI 測試，已進入 PID 1 的使用者態 `dyld`。M2 尚未在實機驗收。請勿在 Surface 上執行下方 Yoga 的安裝或部署指令碼。
-
----
-
-> [!WARNING]
-> 這是實驗性軟體，依現狀提供。安裝可能導致裝置無法開機或資料遺失，請先備份，只在備用機上嘗試。本專案由社群獨立進行，開源、非營利，與 Apple、高通、聯想皆無隸屬關係。專案**不散布**任何 Apple 系統檔案及高通、聯想韌體。
-
-## 這是什麼
-
-Snapdragon Hackintosh 讓 macOS 27 **直接在驍龍 X Elite 筆電上執行**：不用虛擬機，也不借助 Linux 宿主。開機鏈為：
-
-```
-原廠 Insyde UEFI → UniXNU 開機選單 → DarwinBoot → XNU（EL1，Gunyah 位於 EL2）+ 原生驅動程式
-```
-
-核心以 Apple 開源的 XNU 12377.121.6 為基礎。預設 `legacy` 使用 27.2（26B123）vma2 驅動程式搭配 27.3 系統碟。實驗設定 `26C60` 使用同版 27.3 驅動程式，`26C60-control` 用 27.2 驅動程式作對照。見 [12 月 19 日實機進度](docs/zh-TW/benchmarks.md#dec19)（[12 月 18 日](docs/zh-TW/benchmarks.md#dec18)、[12 月 16 日](docs/zh-TW/benchmarks.md#dec16)）。
-
-## 跑分（Geekbench 7 歷史最高，同一台 Yoga Slim 7x 32 GB）
-
-| 項目 | macOS 27.3（本專案） | Windows 11（同機） | 對比 |
-| --- | ---: | ---: | ---: |
-| CPU 單核 | **2,219** | 2,119 | +4.7% |
-| CPU 多核 | **16,025** | 14,967 | +7.1% |
-| GPU Metal（純 GPU，不含 NPU） | **20,999** | — | 約為同機 Win11 GPU 分數的 1.3 倍 |
-| GPU Metal（Hexagon NPU 協同，`NM_V2_NPU_OFFLOAD=1`） | **22,418** | — | 較基線 `20,931` 提升 +7.10%（選用開關） |
-| GPU OpenCL（純 GPU） | **15,984** | 15,910 | 100.5% |
-
-流暢度：在 Safari 起始頁拖曳帶毛玻璃效果的視窗，平均 **90.02 FPS**，1% low 87.58 FPS，0% 的影格超過 16 ms。同時啟動地圖與照片時拖曳視窗平均 **86.35 FPS**。GPU 顯示記憶體頻寬 **97 GB/s**，CPU 記憶體頻寬 **115 GB/s**（與 Win11 持平）。測試方法與逐版最佳化見[跑分與最佳化](docs/zh-TW/benchmarks.md)。
-
-## 硬體支援
-
-| 功能 | 狀態 | 說明 |
-| --- | :---: | --- |
-| Oryon CPU（3 叢集 12 核） | ✅ | 全核 SMP，依叢集調頻，TSENS 溫控 |
-| Adreno X1-85 GPU | ✅ | 原生 Metal 桌面合成，OpenCL 運算，選用 [Photos XR / Color LCD 相容修補](tools/stage4-native-metal/photos/README.zh-TW.md)（`X1E_PHOTOS_XR=1`，預設關閉；已修復「所有照片/月/年」三視圖縮圖） |
-| 內建 OLED 2944×1840 | ✅ | 60 / 90 Hz，9 段 HiDPI，自動亮度，原彩顯示，[靈動島按需顯示](docs/zh-TW/install.md#dynamic-island)（選配），[壓低選單列、保留靈動島](docs/zh-TW/install.md#compact-menubar)（選配） |
-| NVMe SSD / APFS | ✅ | 從內建 SSD 開機，APFS 讀寫，附 LBA 寫入保護白名單 |
-| 鍵盤 / 觸控板 / 觸控螢幕 | ✅ | 原生多指手勢，觸控螢幕綁定內建顯示器 |
-| USB（xHCI） | ✅ | USB 2/3 周邊 |
-| Wi-Fi（WCN7850） | ✅ | WPA2 / WPA3，選單列選擇網路，開機自動連線 |
-| 藍牙 | ✅ | 耳機、滑鼠等周邊 |
-| AirDrop | ✅ | 與 Mac 雙向高速傳輸 |
-| 揚聲器 / 麥克風 | ✅ | 四揚聲器外放，內建麥克風錄音 |
-| 電池 | ✅ | 電量、循環、健康度、最大容量與 PowerLog 紀錄。冷開機後恢復 80% 充電上限 |
-| OV02C10 前置相機 | ✅ | 選配驅動程式和 CMIO 延伸功能，Photo Booth 與 FaceTime 可接收影像，實體開關控制感測器供電 |
-| [Hexagon NPU](docs/zh-TW/npu.md) | 🔧 | 原況文字 K1B `630 ms`、Super Resolution 整圖卸載快 `2.4x`、Face Tracking VTCM 分塊 `21.6 ms`，開啟 `NM_V2_NPU_OFFLOAD=1` 時 Geekbench 7 Metal 達 **22,418** |
-| 4K 影片硬體加速 | ✅ | H.264 / HEVC 硬體編解碼，VP9 / AV1 硬體解碼 |
-| 外接顯示器（USB-C DP） | ✅ | 三個連接埠均實測 3840×2400 60 Hz 延伸桌面，內建螢幕維持 90 Hz。左上連接埠另外實測了 **3840×2400 120 Hz**。2560×1600 螢幕支援鏡像與延伸、60 / 120 / 144 Hz 切換和 10 種 HiDPI 縮放比例。 |
-| 一線通觸控顯示器 | ✅ | 一條 USB-C 線同時傳輸畫面、觸控與 USB，觸控綁定外接螢幕，最多 10 指（實測 CYS 2560×1600 觸控螢幕） |
-| Thunderbolt / USB4 | 🔧 | 26C60 選用建置。三埠均實測 **40 Gb/s** NVMe 外接盒（PCIe Gen3 x4），支援熱插拔與同埠換接螢幕。ThunderboltIP 直連 MacBook Pro，單一串流實測 **17.1 Gb/s**。 [安裝](docs/zh-TW/install.md#usb4) · [實測](docs/zh-TW/benchmarks.md#dec23) |
-| 睡眠與喚醒 | ⏳ | 待驗證 |
-| iPhone 鏡像輸出 / 並行 / 接力 | ⏳ | 待驗證 |
-| App Store iOS / iPadOS 應用 | ⏳ | 社群實測可下載安裝，啟動階段因 FairPlay `-42004` 失敗（尚未驗證可用，追蹤於 [#19](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/19)） |
-
-✅ 已在實機驗證 · 🔧 除錯中 · ⏳ 待驗證。表中結果來自 Yoga Slim 7x（83ED，X1E-78-100，32 GB）。選配設定 `X1E_SOC=x1p-64-100-16g` 適用於 10 核 X1P-64-100，社群實測使用了另含本機修正的建置版本。[安裝教學](docs/zh-TW/install.md) · [社群實測 #59](https://github.com/sqlsec/Snapdragon-Hackintosh/pull/59)
-
-## 快速開始
-
-完整步驟見 **[安裝教學](docs/zh-TW/install.md)**。大致流程如下：
-
-1. 在 Yoga 上保留 Windows，安裝一套 aarch64 Linux，用來建置與部署。
-2. 備份 ESP 與分割表：`sudo tools/backup-boot.sh`。
-3. 騰出約 100 GB 空間，新增 APFS 分割區與 iSC 分割區。
-4. 用 [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM) 從你自行下載的 macOS 27.3 IPSW 產生核心快取與系統碟，再寫入新分割區。
-5. 為本機產生**獨立的**序號與磁碟設定：`tools/gen-identity.py`、`sudo tools/detect-disk-layout.py --write`。
-6. 建置開機程式與核心：`tools/build-unixnu-efi.sh`、`tools/stage1-kc/build-kc-x1e.sh`。
-7. 部署到 ESP，並設定一次性開機項目：`sudo tools/deploy-esp.sh`，然後重新開機。
+本專案的目標是讓 Surface 從 UEFI 直接啟動 XNU，最終進入可操作的 macOS 桌面。`surface-pro-x2e` 僅針對搭載 Snapdragon X2 Elite 的 Surface Pro 13 吋第 12 版。XNU 採用原生 VHE EL2 開機路徑，保留 EL1 路徑作對照。`main` 保留上游程式碼，方便後續同步。
 
 > [!IMPORTANT]
-> 每台機器都必須用 `tools/gen-identity.py` 產生自己的序號、MLB 與 MAC。不要複製別人的 `config/machine.env`，也不要把自己的提交到儲存庫（`.gitignore` 已排除這個檔案）。
+> **目前進度 · M2 實機冷開機待驗收**
+>
+> M0、M1 已在 Surface 上完成。單核 XNU 已在 QEMU 中通過主控台和計時器測試。外接診斷碟已備妥，預設啟動 M1 v1.3，按 `2` 進入 M2。目前尚無可安裝的 macOS 桌面版本。
 
-## 儲存庫結構
+## 八個開發階段
 
-| 路徑 | 內容 |
+| 階段 | 目前進度 [measured] | 驗收目標 [inference] |
+| --- | --- | --- |
+| **M0** · 機型確認 | **已完成** · 已蒐集 Windows 硬體清單和 ACPI 摘要。 | 核對完整 SKU、CPU、記憶體、磁碟磁區大小、UEFI 版本和安全開機狀態。 |
+| **M1** · 韌體探針 | **實機通過** · 三輪冷開機均處於 EL2，v1.3 確認支援 VHE。 | 複測開機核心、時脈、顯示緩衝區和記憶體配置，確認能回到 Windows。 |
+| **M2** · 首次核心輸出 | **實機待驗收** · QEMU 已通過 EFI 交接、`arm_vm_init` 和 IRQ 26 測試。 | 在 Surface 上看到 `SURFACE M2 PASS`，確認單核、4 KiB 分頁、計時器中斷次數大於零，並能回到 Windows。 |
+| **M3** · RAMDisk | **QEMU 先期驗證** · 已掛載唯讀 `md0`，PID 1 的 `dyld` 已在 EL0 執行。 | PID 1 啟動 `probe.bin`，`wait4` 回收同一個子行程，結束碼 42、訊號 0。實機連續三次冷開機通過，移除外接媒體後能回到 Windows。 |
+| **M4** · 多核與可用記憶體 | **待開發** · 已核對 12 核拓撲，目前只啟動一個核心。 | 從同叢集雙核擴展到跨叢集全 12 核。逐核驗證 IPI 與計時器，擴展可用記憶體時避開保留區。 |
+| **M5** · 可操作桌面 | **待開發** | 從外接 SSD 啟動 APFS 系統卷，使用軟體繪圖。驗證 WindowServer、USB 鍵盤滑鼠、檔案讀回、30 分鐘輕負載和三次冷開機。 |
+| **M6** · 平板體驗 | **待開發** | 整合 Surface 聚合模組（SAM），驗證電池、溫度與亮度。鍵盤蓋拆裝 10 次無卡鍵，複測觸控板、觸控螢幕旋轉、Wi-Fi 和藍牙。 |
+| **M7** · 專項最佳化 | **待開發** | 內建 NVMe 從唯讀驗證開始。分別驗收 Metal、音訊、相機、影片編解碼、NPU、USB4 和睡眠喚醒。 |
+
+## 實機與模擬器各自驗證了什麼
+
+- **Surface 實機 [measured]**　完整 SKU 為 `Surface_Pro_13in_12th_Ed_Snapdragon_2076`，UEFI 版本為 `7.4560.155`。M1 測得 19.2 MHz 計數器和 2880 × 1920 的 BGRX8 顯示緩衝區。韌體入口為 `HCR_EL2=0x88000010`，支援 VHE，進入時 `E2H=0`。
+- **M2 診斷 [measured]**　QEMU 重現了上述 HCR 初值並完成 VHE 切換。獨立的螢幕診斷核心會在搜尋根裝置前主動停止，方便拍攝結果。綠條和洋紅色方塊只標示交接進度。
+- **M3 先期驗證 [measured]**　另一套 QEMU 測試註冊了 AMFI，驗證了簽章頁面和從 EL0 發出的系統呼叫往返。記憶體磁碟缺少 dyld 共享快取，尚未確認進入 `launchd` 主函式或完成子行程回收。
+- **迴歸測試 [measured]**　2026-12-24 的 [M2 測試套件](tools/surface-m2/tests/)通過了 25 項主機單元測試和 25 項 QEMU 測試案例。
+
+## Surface 實測記錄
+
+下表只填寫這台 Surface 的實測結果。空白表示尚未驗收。韌體識別到的硬體和 QEMU 測試結果不計入 macOS 驅動程式支援。
+
+<details>
+<summary><b>硬體與系統功能</b></summary>
+
+| 項目 | 實機狀態 | 測試版本與備註 |
+| --- | --- | --- |
+| CPU 多核與時脈調整 |  |  |
+| 記憶體與穩定性 |  |  |
+| Adreno X2-85 · Metal / OpenCL |  |  |
+| 內建 OLED · 亮度與更新率 |  |  |
+| 內建 NVMe / APFS |  |  |
+| 外接 SSD / APFS |  |  |
+| 鍵盤蓋與觸控板 |  |  |
+| 觸控螢幕與手寫筆 |  |  |
+| USB 周邊與儲存裝置 |  |  |
+| Wi-Fi |  |  |
+| 藍牙 |  |  |
+| AirDrop |  |  |
+| 揚聲器與麥克風 |  |  |
+| 電池、充電與溫控 |  |  |
+| 前後相機 |  |  |
+| Hexagon NPU |  |  |
+| 影片硬體編解碼 |  |  |
+| 外接顯示器與觸控 |  |  |
+| Thunderbolt / USB4 |  |  |
+| 睡眠與喚醒 |  |  |
+| iPhone 鏡像輸出、並行與接力 |  |  |
+| App Store 的 iOS / iPadOS App |  |  |
+
+</details>
+
+<details>
+<summary><b>效能與流暢度</b></summary>
+
+| 測試項目 | macOS | 同機 Windows | 比較與測試條件 |
+| --- | --- | --- | --- |
+| Geekbench 7 · CPU 單核 |  |  |  |
+| Geekbench 7 · CPU 多核 |  |  |  |
+| Geekbench 7 · Metal 純 GPU |  |  |  |
+| Geekbench 7 · Metal 與 NPU 協作 |  |  |  |
+| Geekbench 7 · OpenCL |  |  |  |
+| 拖曳視窗 · 平均 FPS |  |  |  |
+| 拖曳視窗 · 1% low FPS |  |  |  |
+| 單幀超過 16 ms 的比例 |  |  |  |
+| 多個 App 啟動時拖曳視窗 · 平均 FPS |  |  |  |
+| GPU 顯示記憶體頻寬（GB/s） |  |  |  |
+| CPU 記憶體頻寬（GB/s） |  |  |  |
+
+</details>
+
+## 開發入口
+
+| 路徑 | 用途 |
 | --- | --- |
-| [patches/xnu-x1e/](patches/xnu-x1e/) | xnu-12377 核心修補程式（SMP、主控台、PSCI、記憶體配置、macOS 27 適配、睡眠等） |
-| [patches/efi/](patches/efi/) | DarwinBoot 修補程式（8 GiB 記憶體視窗、EBS 診斷） |
-| [patches/drivers/](patches/drivers/) | 上游驅動程式修補（16 CPU、RTC 時鐘、Ath12kWifi 完整改動） |
-| [tools/stage1-kc/](tools/stage1-kc/) | **原生 kext 原始碼**與 Kernel Collection 建置腳本 |
-| [tools/stage1-kernel/](tools/stage1-kernel/) | XNU 核心建置、Apple 裝置樹（ADT）產生 |
-| [tools/stage4-native-metal/](tools/stage4-native-metal/) | Adreno X1-85 原生 Metal 外掛（`v59`）的完整修補與建置腳本 |
-| [tools/stage5-wifi/](tools/stage5-wifi/)、[tools/stage5-bt/](tools/stage5-bt/) | Wi-Fi / 藍牙使用者空間元件 |
-| [tools/perf-suite/](tools/perf-suite/)、[tools/frame-pacing/](tools/frame-pacing/) | 跑分與流暢度測試套件（提交 PR 時必須使用） |
-| [config/](config/) | 開機選單範本、本機設定範本 |
-| [docs/](docs/) | 三語文件 |
+| [`tools/surface-probe/`](tools/surface-probe/) | Windows 蒐集工具和唯讀 EFI 探針 |
+| [`tools/stage1-kernel/surface_m2.py`](tools/stage1-kernel/surface_m2.py) | 單核 Apple 裝置樹（ADT）產生與驗證 |
+| [`patches/efi/surface-m2/`](patches/efi/surface-m2/) | DarwinBoot 交接、記憶體視窗和虛擬機測試修補檔 |
+| [`patches/xnu-surface-m2/`](patches/xnu-surface-m2/) | XNU 原生 EL2、開機階段標記和中斷處理 |
+| [`tools/surface-m2/`](tools/surface-m2/) | 核心建置、螢幕診斷打包和虛擬機核心集合 |
+| [`tools/surface-m2/tests/`](tools/surface-m2/tests/) | 主機單元測試、VHE 切換和 QEMU 迴歸測試 |
 
-## 參與貢獻
+在儲存庫根目錄以 Python 3.9 或更新版本執行主機單元測試。完整建置相依項目和模擬器測試案例見 [M2 驗證指南](docs/zh-TW/surface-m2.md)。
 
-歡迎提交 PR。**每個 PR 都必須附上跑分與最佳化前後的對比資料**，否則不會被合併。詳見 [CONTRIBUTING.zh-TW.md](CONTRIBUTING.zh-TW.md)。
+```sh
+python3 -m unittest discover -s tools/surface-m2/tests
+```
 
-## 致謝
+> [!WARNING]
+> 僅使用外接媒體並在有人在場時進行診斷，保留原有系統和復原入口。請勿在 Surface 上執行上游機型的分割或部署指令碼。虛擬機專用 EFI、核心集合、信任快取和測試映像僅供本機驗證，不得寫入實機開機碟。
 
-本專案建立在這些社群專案之上（依字母排序）：[UniXNU](https://github.com/UniXNU)（開機、DarwinBoot、驅動框架）、[Snapintosh](https://github.com/Snapintosh)（X2 Elite、SnapI2CHID）、[macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)（k27 核心與 KC 工具鏈）、[xnulinux](https://github.com/AFK-surf/xnulinux)、[lenzhang/UniXNU-xiaomipad8pro](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[yzddmr6](https://github.com/yzddmr6)、[CyberK1911](https://github.com/CyberK1911)、[mccding](https://github.com/mccding)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa)，以及 Apple 開源的 [XNU](https://github.com/apple-oss-distributions/xnu)。完整清單見 [tools/fetch-refs.sh](tools/fetch-refs.sh)。
+## 上游與授權
 
-## 授權
+本分支源自國光（sqlsec）的 [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh)。感謝 [UniXNU](https://github.com/UniXNU)、[macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)、[Snapintosh](https://github.com/Snapintosh)、[xnulinux](https://github.com/AFK-surf/xnulinux)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa) 和 [Apple XNU](https://github.com/apple-oss-distributions/xnu) 等上游專案。也感謝 [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[yzddmr6](https://github.com/yzddmr6)、[CyberK1911](https://github.com/CyberK1911) 和 [mccding](https://github.com/mccding) 的貢獻。更多來源見[相依項目清單](tools/fetch-refs.sh)。
 
-本專案原創程式碼以 [MIT 授權](LICENSE) 釋出，第三方程式碼說明見 [NOTICE](NOTICE)。各原始檔以檔頭標註的授權為準。改寫自第三方的程式碼保留原作者版權聲明（MIT / BSD / APSL）。GPL 元件（如 Ath12k Wi-Fi）以獨立元件建置，維持原授權。本儲存庫不含任何 Apple、高通或聯想的二進位檔案。
+原創程式碼採用 [MIT 授權條款](LICENSE)。第三方程式碼保留各自的授權條款與著作權聲明，詳見 [NOTICE](NOTICE)。本儲存庫不散布 Apple 系統檔案或廠商韌體。
