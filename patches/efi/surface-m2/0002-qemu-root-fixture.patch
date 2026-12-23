@@ -1,0 +1,59 @@
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -746,4 +746,28 @@
+       (CompareMem (Sector, (CONST VOID *)(UINTN)(Start + Size - sizeof (Sector)), sizeof (Sector)) != 0)) { return; }
+   Inputs[DARWIN_INPUT_PAYLOAD_DISK].State |= DARWIN_INPUT_VERIFIED;
++}
++
++// QEMU-only data fixture. Reject packed, executable and arbitrary disk images.
++// One zero byte in the first file. Only the cross-page sample may vary.
++STATIC
++BOOLEAN
++SurfaceTestDisk (CONST UINT8 *Data, UINTN Size)
++{
++  UINTN Index;
++
++  if ((Data == NULL) || (Size != 16384) ||
++      (CompareMem (Data, "N4KROOT", 8) != 0) ||
++      (U32 (Data + 8) != 1) || (U32 (Data + 12) != 2) ||
++      (U64 (Data + 16) != 4096) || (U64 (Data + 24) != 1) ||
++      (U64 (Data + 32) != 8192) || (U64 (Data + 40) != 4100) ||
++      (U64 (Data + 12284) == 0)) {
++    return FALSE;
++  }
++  for (Index = 48; Index < Size; ++Index) {
++    if (((Index < 12284) || (Index >= 12292)) && (Data[Index] != 0)) {
++      return FALSE;
++    }
++  }
++  return TRUE;
+ }
+
+@@ -829,9 +853,8 @@
+   if ((Request == NULL) || (Request->Volume == NULL) || (Request->KernelPath == NULL)) { return EFI_INVALID_PARAMETER; }
+   if ((Request->KextCount != 0) || (Request->DeviceTree != NULL) || (Request->DeviceTreeSize != 0) ||
+-      (Request->Ramdisk != NULL) || (Request->RamdiskSize != 0) ||
++      !SurfaceTestDisk (Request->Ramdisk, Request->RamdiskSize) ||
+       (Request->BootArgs == NULL) ||
+-      (StrCmp (Request->BootArgs, El == 8 ? L"-v cpus=1 sheng-smp=0 surface-m2=2" :
+-                                         L"-v cpus=1 sheng-smp=0 surface-m2=1") != 0) ||
+-      ((El != 4) && (El != 8)) || (READ_SYSREG (mpidr_el1) & 0xff00ffffffULL) ||
++      (StrCmp (Request->BootArgs, L"-v cpus=1 sheng-smp=0 surface-m2=2 rd=md0") != 0) ||
++      (El != 8) || (READ_SYSREG (mpidr_el1) & 0xff00ffffffULL) ||
+       (((Granules >> 28) & 15) > 1) || ((Granules & 15) < 2) || ((Granules & 15) > 6) ||
+       ((Gic != 1) && (Gic != 3)) ||
+@@ -900,6 +923,6 @@
+   if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &WindowSize, &KeepPacked, &ExcludedOffset, &ExcludedCapacity, &InputsOffset, &DramBase, &DramSize) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+   if (KeepPacked && (!RamdiskPacked || (RamdiskOffset == MAX_UINTN))) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+-  // M2 is always single-window, without any sidecar or outside-memory adoption.
+-  if (DramBase == MAX_UINTN || DramSize == MAX_UINTN || RamdiskOffset != MAX_UINTN ||
++  // Only the root-test loader consumes the zero-initialized RAMDisk slot.
++  if (DramBase == MAX_UINTN || DramSize == MAX_UINTN || RamdiskOffset == MAX_UINTN || KeepPacked ||
+       (WindowSize != SURFACE_WINDOW) || (ExcludedOffset != MAX_UINTN) ||
+       (OutsideOffset != MAX_UINTN) || (InputsOffset != MAX_UINTN) ||
+@@ -1016,4 +1039,5 @@
+   CopyMem ((VOID *)(UINTN)TreeAddress, Tree, TreeSize);
+   if (Request->Ramdisk != NULL) {
++    Print (L"SURFACE-M2 root fixture md0 pa=0x%lx bytes=%lu\n", RamdiskAddress, (UINT64)RamdiskBytes);
+     if (KeepPacked) { CopyMem ((VOID *)(UINTN)RamdiskAddress, Request->Ramdisk, Request->RamdiskSize); }
+     else { CopyRamdisk ((VOID *)(UINTN)RamdiskAddress, Request->Ramdisk, Request->RamdiskSize, RamdiskPacked); }

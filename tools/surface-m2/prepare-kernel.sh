@@ -4,11 +4,17 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DVM="${DVM_DIR:-$ROOT/refs/Droid-VM_macOS-DroidVM}"
-XNU="${1:-$DVM/out/k27/xnu}"
 OUT="$ROOT/build/surface-m2/kernel-el2"
+ROOT_TEST=0
+if [ "${1:-}" = --root-test ]; then
+  ROOT_TEST=1
+  OUT="$OUT-root"
+  shift
+fi
+XNU="${1:-$DVM/out/k27/xnu}"
 PATCH="$ROOT/patches/xnu-surface-m2"
 K27_TREE=e023dd3da56fbd707c3fd179b029482ee0741be3
-[ "$#" -le 1 ] || { echo "usage: $0 [k27-git-tree]" >&2; exit 2; }
+[ "$#" -le 1 ] || { echo "usage: $0 [--root-test] [k27-git-tree]" >&2; exit 2; }
 [ ! -e "$OUT" ] && [ ! -L "$OUT" ] || { echo "Keep or move existing $OUT before staging a new copy." >&2; exit 1; }
 [ -d "$XNU/osfmk" ] && [ "$(git -C "$XNU" rev-parse 'HEAD^{tree}')" = "$K27_TREE" ] || {
   echo "Expected macOS-DroidVM k27 tree $K27_TREE in $XNU" >&2
@@ -38,6 +44,14 @@ patch -F 0 -s -p1 -d "$STAGE/platform/ArmCpu" < "$PATCH/0002-armcpu-el2.patch"
 patch -F 0 -s -p1 -d "$STAGE/xnu" < "$PATCH/0003-arm-init-checkpoints.patch"
 patch -F 0 -s -p1 -d "$STAGE/xnu" < "$PATCH/0004-crypto-checkpoints.patch"
 patch -F 0 -s -p1 -d "$STAGE/platform/ArmCpu" < "$PATCH/0005-armcpu-boot-irq.patch"
+if [ "$ROOT_TEST" -eq 1 ]; then
+  for patch in 0009-x1e-mockfs-n4kroot-for-stage1-ramdisk 0044-x1e-mockfs-small-typenum; do
+    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/patches/xnu-x1e/$patch.patch"
+  done
+  patch -F 0 -s -p1 -d "$STAGE/xnu" < "$PATCH/0006-readonly-root-test.patch"
+  patch -F 0 -s -p1 -d "$STAGE/xnu" < "$PATCH/0007-md0-no-iomedia.patch"
+  cp "$ROOT/tools/surface-m2/root_test.inc" "$STAGE/xnu/bsd/kern/"
+fi
 cp "$ROOT/tools/surface-m2/surface_el2_entry.inc" "$STAGE/xnu/osfmk/arm64/"
 printf '%s\n' "$K27_TREE" > "$STAGE/k27.tree"
 mv "$STAGE" "$OUT"

@@ -110,7 +110,8 @@ def check_symbols(macho_path: Path):
     print(f"[OK] Symbols: required={required} present, forbidden={forbidden} absent")
 
 
-def check_surface_kernel(macho_path: Path, require_corecrypto=False, require_pthread=False):
+def check_surface_kernel(macho_path: Path, require_corecrypto=False, require_pthread=False, require_root=False):
+    require_pthread = require_pthread or require_root
     entry = check_macho(macho_path)
     nm = shutil.which("llvm-nm") or shutil.which("llvm-nm-21") or shutil.which("nm")
     if not nm:
@@ -145,6 +146,11 @@ def check_surface_kernel(macho_path: Path, require_corecrypto=False, require_pth
                              "_pthread_kext_register", "_pthread_functions", "_surface_pt_pthread_kern",
                              "_pthread_init", "__pthread_init", "_pth_glob_hashtbl", "_psynch_thcall",
                              "_IOFindBSDRoot", "__ZZ13IOFindBSDRootE13mountAttempts", "_rootvnode"})
+        if require_root:
+            required.update({"_mdevadd", "_mdevlookup", "_rootdevice", "_vfs_mountroot",
+                             "_bsd_utaskbootstrap", "_debugger_panic_str",
+                             "_mockfs_mountroot", "_mockfs_read", "_vn_rdwr", "_surface_m2_root_stage",
+                             "_surface_m2_root_error", "_surface_m2_root_sample"})
         if not required.issubset(symbols):
             raise ValueError(f"missing provider definitions: {sorted(required.difference(symbols))}")
         record = json.loads(Path(str(macho_path) + ".crypto-hmac.json").read_text())
@@ -201,13 +207,15 @@ def main():
                         help="require the Surface verification kernel and its POST build record")
     parser.add_argument("--require-pthread", action="store_true",
                         help="also require the registered BSD pthread test component")
+    parser.add_argument("--require-root", action="store_true",
+                        help="require the isolated md0, mockfs and VFS read test kernel")
     parser.add_argument("--adt", type=Path)
     args = parser.parse_args()
     if not __debug__:
         parser.error("checks require Python assertions enabled")
     if args.adt_only and args.macho:
         parser.error("--adt-only cannot be combined with --macho")
-    if (args.require_corecrypto or args.require_pthread) and (args.board != "surface-pro-x2e" or args.adt_only):
+    if (args.require_corecrypto or args.require_pthread or args.require_root) and (args.board != "surface-pro-x2e" or args.adt_only):
         parser.error("provider checks require a Surface kernel")
     if args.board == "surface-pro-x2e":
         from surface_m2 import OUTPUT, check_surface_adt
@@ -217,7 +225,9 @@ def main():
             kernel = OUTPUT.with_name("kernel-surface-crypto.macho") if args.require_corecrypto else OUTPUT.with_suffix("")
             if args.require_pthread:
                 kernel = OUTPUT.with_name("kernel-surface-pthread.macho")
-            check_surface_kernel(args.macho or kernel, args.require_corecrypto, args.require_pthread)
+            if args.require_root:
+                kernel = OUTPUT.with_name("kernel-surface-root.macho")
+            check_surface_kernel(args.macho or kernel, args.require_corecrypto, args.require_pthread, args.require_root)
         return
     if not args.adt_only:
         check_macho(args.macho or root / "build/efi/kernel-x1e.macho")

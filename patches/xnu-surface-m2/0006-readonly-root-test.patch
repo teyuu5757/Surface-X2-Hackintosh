@@ -1,0 +1,30 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -469,4 +469,6 @@
+ }
+
++#include "root_test.inc"
++
+ /*
+  * This function is called very early on in the Mach startup, from the
+@@ -1017,4 +1019,5 @@
+ 		bsd_init_kprintf("calling setconf\n");
+ 		setconf();
++		surface_m2_root_stage = !strcmp(rootdevice, "md0") ? 1 : 0;
+ #if CONFIG_NETBOOT
+ 		netboot = (mountroot == netboot_mountroot);
+@@ -1024,4 +1027,7 @@
+ 		boot_progress_stage("vfs_mountroot enter");
+ 		if (0 == (err = vfs_mountroot())) {
++			if (surface_m2_root_stage == 1) {
++				surface_m2_root_stage = 2;
++			}
+ 			boot_progress_stage("vfs_mountroot mounted; authentication pending");
+ 			break;
+@@ -1166,4 +1172,6 @@
+ #endif /* CONFIG_IMAGEBOOT */
+
++	surface_m2_check_root();
++
+ 	/* set initial time; all other resource data is  already zero'ed */
+ 	microtime_with_abstime(&kernproc->p_start, &kernproc->p_stats->ps_start);

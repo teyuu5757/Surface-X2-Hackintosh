@@ -1,11 +1,11 @@
 # Surface Pro 13 吋第 12 版 X2 Elite · M2 原生 EL2
 
-**僅供開發與 QEMU 使用。** [measured] [M0 與兩輪 M1](surface-probe.md) 已在目標機執行。完整 k27 核心已連結，QEMU 中的實際 `arm_vm_init` 已在 EL2t 返回。選用驗證版本已進入 BSD 根裝置搜尋。尚未在 Surface 上執行 M2。請勿把測試程式或 M2 複製到開機碟。保留 Windows、Linux 與 M1 的復原入口。
+**僅供開發與 QEMU 使用。** [measured] [M0 與三輪 M1](surface-probe.md) 已在目標機執行。完整 k27 核心已連結，QEMU 中的實際 `arm_vm_init` 已在 EL2t 返回。獨立測試版已掛載唯讀根檔案系統並跨頁讀回檔案。尚未在 Surface 上執行 M2。請勿把測試程式或 M2 複製到開機碟。保留 Windows、Linux 與 M1 的復原入口。
 
 ## 硬體證據與開機條件
 
-- [measured] 兩次韌體入口均為 EL2，親和性為 0。GOP 為 BGRX8，2880 × 1920，行距 11520 位元組。最大一般記憶體區段為 13 GiB。裝置樹只發布開機核心及其 GICR 的 RD 與 SGI 兩個頁框。保留其餘 11 核的量測值，不啟動其他核心。
-- [measured] Windows 報告有虛擬機器監視器。[處理器登錄對應](https://github.com/Dr-Noob/cpufetch/blob/master/src/arm/midr.c)中的 `CP 4039` 在 12 核上都給出 VH=0，`CP 4038` 與韌體的 MMFR0 不同。v1.2 沒有讀取 MMFR1。[inference] 下次用唯讀 v1.3 第 1 頁確認裸機的 VH。若為 0，停止這條 VHE 路徑。請勿強制寫入 HCR。
+- [measured] 三次韌體入口均為 EL2，親和性為 0。GOP 為 BGRX8，2880 × 1920，行距 11520 位元組。最大一般記憶體區段為 13 GiB。裝置樹只發布開機核心及其 GICR 的 RD 與 SGI 兩個頁框。保留其餘 11 核的量測值，不啟動其他核心。
+- [measured] Windows 報告有虛擬機器監視器。[處理器登錄對應](https://github.com/Dr-Noob/cpufetch/blob/master/src/arm/midr.c)中的 `CP 4039` 在 12 核上都給出 VH=0，`CP 4038` 與韌體的 MMFR0 不同。v1.2 沒有讀取 MMFR1。v1.3 實機讀數為 EL2、`VH=1`、`GIC=3`、`HCR_EL2=0x88000010`，即 E2H=0、TGE=1、VM=0。可用 `--require-vhe` 核對 `--m0`、`--m1` 輸入中的原始欄位和解碼。載入器仍會現場檢查入口狀態。
 - [measured] Windows 讀取並驗證的 [GTDT](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) 給出非安全實體、虛擬、非安全 EL2、虛擬 EL2 計時器中斷號 30、27、26、0。EL2 使用 CNTHP 和 PPI 26。EL1 對照使用 CNTV 和 PPI 27。實際 GIC 存取與中斷傳遞仍需實機驗證。
 
 ## 交接與觀察點
@@ -14,7 +14,7 @@
 
 1. [measured] Surface 版 DarwinBoot 僅接受主控台 GOP，從單一高位址一般記憶體描述符申請 4 GiB 與第一個 2 MiB 區塊的前綴。前綴由載入器持有。實際實體基址與 4 GiB 長度寫入 `boot_args` 和 `/chosen/dram-*`。最後一次記憶體配置圖必須確認整個配置屬於載入器。禁止重用 Yoga 的顯示記憶體位址。
 2. [measured] 退出開機服務後，綠色橫條表示載入器開始交接。載入器關閉快取和 MMU，設定並讀回 E2H/TGE，直接跳至 EL2h。洋紅色方塊表示通過 `start_first_cpu` 入口檢查。兩者都不能證明 C 初始化成功。核心沿用 VHE 的暫存器別名，切至 SP0，例外返回使用 EL2 狀態。
-3. [measured] QEMU 11.2 通過 EL1 和 EL2 交接、缺少參數、層級不符、無 VHE、舊 DRAM 位址和記憶體不足七項測試。另一項測試由 Xcode 組譯真實 k27 的 `__start`、`start_first_cpu`、頁表程式碼和 `set_mmu_ttb`。在替代 `arm_init` 的測試樁裡檢查高虛擬位址、4 KiB 分頁、TTBR1、SP0 和開機參數，並透過測試向量接收 IRQ 26、執行 ERET。QEMU 韌體已設 E2H=1。完整核心的早期虛擬記憶體測試見下文。完整驅動程式的中斷測試見下文，系統開機仍待驗證。
+3. [measured] QEMU 11.2 通過 EL1 和 EL2 交接、缺少參數、層級不符、無 VHE、舊 DRAM 位址和記憶體不足七項測試。另一項測試由 Xcode 組譯真實 k27 的 `__start`、`start_first_cpu`、頁表程式碼和 `set_mmu_ttb`。在替代 `arm_init` 的測試樁裡檢查高虛擬位址、4 KiB 分頁、TTBR1、SP0 和開機參數，並透過測試向量接收 IRQ 26、執行 ERET。QEMU 韌體已設 E2H=1。下文分別驗證完整核心的虛擬記憶體、驅動程式中斷和唯讀掛載。
 
 [measured] 第八項測試也執行了從核心修補程式編譯的 C 函式 `surface_m2_host_ready`，用 k27 的 `boot_args` 定義驗證交接。[inference] 完整核心偵錯時可讀取 `surface_m2_stage`。1 表示 C 入口檢查通過，2 表示 DRAM 與開機參數一致，即將進入 `arm_vm_init`，3 表示該函式返回後仍在 EL2。測試樁不會設定這些階段值。
 
@@ -93,3 +93,24 @@ python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case root-search
 | `root-search` | `IOFindBSDRoot` 已開始尋找裝置，實測 `root_searches=1`、`root_vnode=0`。測試環境尚未掛載根檔案系統，也未進入使用者空間。 |
 
 這些結果只涵蓋單一模擬 CPU 的功能驗證。它們不代表安全認證、作業系統開機成功或 Surface 實機通過。
+
+## 唯讀記憶體磁碟掛載與 VHE 切換
+
+[measured] 預設載入器拒絕記憶體磁碟，`root-search` 保留原本沒有根裝置的對照。獨立的 `--root-test` 建置沿用 0009、0044 和 k27 的 `mockfs`。它只接受一個 16 KiB 的 N4KROOT v1 資料磁碟、空的 16 位元組 `/chosen/memory-map/RAMDisk` 欄位和固定 EL2 開機參數，額外指定 `rd=md0`。原版 EFI、裝置樹及 EL1 輸出保持獨立。測試版不會引入 USB 或 NVMe 驅動程式。
+
+先完成上文的基準版本及選用建置，遵守相同的內部驗證授權。用新的 `kernel-el2-root` 目錄準備原始碼。EFI 輸出到 `efi-root`，核心為 `kernel-surface-root.macho`，保留建置紀錄及授權。以下前四步在 Linux 上執行，完整迴歸測試使用上文的 Mac 環境。獨立的 VHE 測試只需要 Clang、LLD、QEMU 和鎖定版本的 DarwinBoot 原始碼。
+
+```sh
+bash tools/surface-m2/prepare-kernel.sh --root-test build/surface-m2/k27
+CLANG_BIN=/usr/lib/llvm-21/bin/ bash tools/build-unixnu-efi.sh --surface-m2 --root-test
+JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 \
+  --verify-corecrypto refs/apple-corecrypto --with-pthread refs/apple-libpthread --root-test
+python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-root
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case root-mount
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --with-k27 --with-root
+python3 tools/surface-m2/tests/vhe_switch.py --cpu max --cpu max-v8 --cpu cortex-a76 --cpu neoverse-v1
+```
+
+[measured] `root-mount` 使用 BSD 記憶體裝置。當沒有父裝置、沒有註冊 IOMedia 類別且以記憶體磁碟作為根裝置時，IOKit 沒有待發布的媒體。此處理只在測試建置啟用。階段 1 確認裝置名稱，2 表示 `vfs_mountroot` 成功，3 確認根節點、唯讀旗標及檔案系統類型，4 表示透過 VFS 從 `/probe.bin` 位移 4092 讀完 8 位元組。主機將其與本次產生的亂數比對。QEMU 透過私有 Unix 通訊端設定執行中斷點，在 `bsd_utaskbootstrap` 入口核對 PC、EL2t 及無 panic。三個反例分別驗證損壞的映像檔、殘留的 RAMDisk 位址及使用預設載入器時都在退出韌體服務前拒絕。
+
+[measured] 資料磁碟不含可執行的使用者空間。獨立的延長執行中，首個行程初始化時 `amfi` 為空，在 `IOCurrentTaskHasEntitlement` 發生資料中止。掛載驗收不包含 APFS、系統卷宗或使用者空間啟動。另一項獨立測試從 MMU 已關閉、`HCR_EL2=0x88000010` 開始，執行載入器原有的 `DarwinEnter` 組合語言程式。四種 QEMU CPU 均切至 E2H=1、TGE=1、VM=0，維持 EL2h 和 x0。實機退出 UEFI 和切換位址轉譯環境仍待驗證。

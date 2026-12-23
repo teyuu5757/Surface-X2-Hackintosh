@@ -1,0 +1,20 @@
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -5390,4 +5390,6 @@
+ }
+
++extern "C" bool IORamDiskBSDRoot(void);
++
+ // publish to user space any hidden IOMedia under the 'parent' object, or all
+ // if 'parent' is NULL
+@@ -5400,5 +5402,10 @@
+
+ 	iomediaClass = OSMetaClass::getMetaClassWithName(gIOMediaKey);
++	// The QEMU md0 test links BSD memory devices without IOStorageFamily.
++	// A null parent and no registered class means there are no media to publish.
++	if (!parent && !iomediaClass && IORamDiskBSDRoot()) {
++		return;
++	}
+ 	assert(iomediaClass);
+
+ 	LOCKWRITENOTIFY();

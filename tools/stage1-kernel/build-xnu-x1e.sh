@@ -22,11 +22,16 @@ case "${1:-}" in
   "") source "$ROOT/tools/stage1-kernel/x1e-profile.sh" ;;
   --surface-m2)
     X1E_SOURCE="$ROOT/build/surface-m2/kernel-el2"
+    ROOT_TEST=0
+    if [[ "$#" == 6 && "$6" == --root-test ]]; then
+      ROOT_TEST=1
+      X1E_SOURCE="$X1E_SOURCE-root"
+    fi
     WORK="$X1E_SOURCE"
     OUT_EFI="$ROOT/build/surface-m2"
     KERNEL_OUT="$OUT_EFI/kernel-surface.macho"
     if [[ "${2:-}" == --verify-corecrypto && -n "${3:-}" ]] &&
-       { [[ "$#" == 3 ]] || [[ "$#" == 5 && "$4" == --with-pthread && -n "$5" ]]; }; then
+       { [[ "$#" == 3 ]] || [[ ( "$#" == 5 || "$ROOT_TEST" == 1 ) && "$4" == --with-pthread && -n "$5" ]]; }; then
       if [[ "${KERNEL_CONFIG:-DEVELOPMENT}" != DEVELOPMENT ]]; then
         echo "Provider verification requires the DEVELOPMENT profile" >&2
         exit 2
@@ -35,14 +40,19 @@ case "${1:-}" in
       PROVIDER="$WORK/verification/provider.a"
       KERNEL_OUT="$OUT_EFI/kernel-surface-crypto.macho"
       CHECK_OPTIONS=(--require-corecrypto)
-      if [[ "$#" == 5 ]]; then
+      if [[ "$#" -ge 5 ]]; then
         PTHREAD_LIB="$WORK/verification/pthread.a"
         PROVIDER_OPTIONS=(--pthread "$5")
         CHECK_OPTIONS+=(--require-pthread)
         KERNEL_OUT="$OUT_EFI/kernel-surface-pthread.macho"
+        if [[ "$ROOT_TEST" == 1 ]]; then
+          cmp "$ROOT/tools/surface-m2/root_test.inc" "$WORK/xnu/bsd/kern/root_test.inc"
+          KERNEL_OUT="$OUT_EFI/kernel-surface-root.macho"
+          CHECK_OPTIONS+=(--require-root)
+        fi
       fi
     elif [ "$#" -ne 1 ]; then
-      echo "usage: $0 --surface-m2 [--verify-corecrypto /path/to/apple-corecrypto [--with-pthread /path/to/libpthread]]" >&2
+      echo "usage: $0 --surface-m2 [--verify-corecrypto /path/to/apple-corecrypto [--with-pthread /path/to/libpthread [--root-test]]]" >&2
       exit 2
     fi
     DARWIN_VERSION=25.5.0

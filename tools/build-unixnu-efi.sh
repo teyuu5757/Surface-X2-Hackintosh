@@ -4,17 +4,29 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_ROOT="$ROOT_DIR/build/edk2-env"
 OUT_EFI="$ROOT_DIR/build/efi"
+ROOT_TEST=0
 case "${1:-}" in
   "") ;;
   --surface-m2)
     BUILD_ROOT="$ROOT_DIR/build/surface-m2/edk2-env"
     OUT_EFI="$ROOT_DIR/build/surface-m2/efi"
+    if [[ "$#" == 2 && "$2" == --root-test ]]; then
+      ROOT_TEST=1
+      OUT_EFI="$OUT_EFI-root"
+    elif [[ "$#" != 1 ]]; then
+      echo "usage: $0 --surface-m2 [--root-test]" >&2
+      exit 2
+    fi
     ;;
   *) echo "usage: $0 [--surface-m2]" >&2; exit 2 ;;
 esac
 EDK2_DIR="$BUILD_ROOT/mu_basecore"
 SRC_STAGE="$BUILD_ROOT/src"
 WORK_DIR="$BUILD_ROOT/work"
+if [ "$ROOT_TEST" = 1 ]; then
+  SRC_STAGE="$BUILD_ROOT/src-root"
+  WORK_DIR="$BUILD_ROOT/work-root"
+fi
 JOBS="$(nproc 2>/dev/null || echo 8)"
 
 mkdir -p "$BUILD_ROOT" "$SRC_STAGE" "$WORK_DIR" "$OUT_EFI"
@@ -65,6 +77,9 @@ for p in "$ROOT_DIR"/patches/efi/darwinboot-*.patch; do
 done
 if [ "${1:-}" = --surface-m2 ]; then
   patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m2/0001-single-cpu-handoff.patch"
+  if [ "$ROOT_TEST" = 1 ]; then
+    patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m2/0002-qemu-root-fixture.patch"
+  fi
   cp "$ROOT_DIR/tools/surface-m2/SurfaceWindow.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
 fi
 
@@ -73,7 +88,7 @@ export PACKAGES_PATH="$SRC_STAGE/package:$SRC_STAGE/DarwinBoot:$EDK2_DIR"
 export EDK_TOOLS_PATH="$EDK2_DIR/BaseTools"
 export CONF_PATH="$WORK_DIR/Conf"
 export PYTHON_COMMAND="python3"
-export CLANG_BIN="/usr/bin/"
+export CLANG_BIN="${CLANG_BIN:-/usr/bin/}"
 export PATH="$EDK_TOOLS_PATH/BinWrappers/PosixLike:$EDK_TOOLS_PATH/Source/C/bin:$PATH"
 
 mkdir -p "$CONF_PATH"

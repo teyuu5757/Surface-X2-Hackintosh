@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: MIT
 """Negative cases for the host observer. Only QEMU can establish runtime success."""
 from pathlib import Path
+import struct
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "stage1-kernel"))
-from k27_full import provider_state
+from k27_full import build_test_disk, provider_state
 
 
 class ProviderTests(unittest.TestCase):
@@ -70,6 +71,42 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(provider_state(self.read, "root-search")[0])
         with self.assertRaises(ValueError):
             provider_state(self.read, "unknown")
+
+    def test_data_only_ramdisk(self):
+        sample = 0x917348a6d13b25cf
+        disk = build_test_disk(sample)
+        self.assertEqual(len(disk), 16384)
+        self.assertEqual(struct.unpack_from("<8sII4Q", disk),
+                         (b"N4KROOT\0", 1, 2, 4096, 1, 8192, 4100))
+        self.assertFalse(any(disk[48:12284] + disk[12292:]))
+        self.assertEqual(disk[12284:12292], sample.to_bytes(8, "little"))
+        for bad in (-1, 0, 1 << 64):
+            with self.assertRaises(ValueError):
+                build_test_disk(bad)
+
+    def test_mount_needs_matching_file_and_vnode(self):
+        sample = 0xf0123456abbccdef
+        self.values.update({
+            "__ZZ13IOFindBSDRootE13mountAttempts": 1, "_rootvnode": 0x100000000,
+            "_rootdevice": int.from_bytes(b"md0\0", "little"),
+            "_surface_m2_root_stage": 4, "_surface_m2_root_error": 0, "_surface_m2_root_sample": sample,
+        })
+        ok, report = provider_state(self.read, "root-mount", sample)
+        self.assertTrue(ok)
+        self.assertIn("file_match=1", report)
+        self.assertNotIn(str(sample), report)
+        self.assertFalse(provider_state(self.read, "root-mount", sample ^ (1 << 48))[0])
+        self.assertFalse(provider_state(self.read, "root-mount")[0])
+        for name, bad in (("_surface_m2_root_stage", 3), ("_rootvnode", 0),
+                          ("_rootdevice", int.from_bytes(b"md1\0", "little")),
+                          ("_surface_m2_root_error", 5), ("_surface_m2_root_sample", 0),
+                          ("_prng_ready", 0), ("_psynch_thcall", 0), ("_armcpu_irq_phase", 3),
+                          ("__ZZ13IOFindBSDRootE13mountAttempts", 0)):
+            with self.subTest(field=name):
+                saved = self.values[name]
+                self.values[name] = bad
+                self.assertFalse(provider_state(self.read, "root-mount", sample)[0])
+                self.values[name] = saved
 
 
 if __name__ == "__main__":

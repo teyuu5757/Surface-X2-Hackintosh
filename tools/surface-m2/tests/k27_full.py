@@ -10,9 +10,52 @@ from build_x1e_adt import adt_node, u64
 from verify_stage1 import parse_adt
 
 
-def virt_adt(data):
-    """Replace only the GIC geometry in a previously verified, temporary ADT."""
+def stop_before_userspace(client, path, address, proc, deadline):
+    """Set a QEMU execution breakpoint on bsd_utaskbootstrap before starting TCG.
+
+    Use a private Unix socket and GDB's Z1 packet. No instruction bytes in
+    the guest are changed. QMP independently checks the stopped PC and state.
+    """
+    client.settimeout(3)
+    while True:
+        try:
+            client.connect(str(path))
+            break
+        except (FileNotFoundError, ConnectionRefusedError):
+            if proc.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("QEMU did not open the local debug socket")
+            time.sleep(0.01)
+
+    def send(packet):
+        client.sendall(b"$" + packet + b"#%02x" % (sum(packet) & 255))
+        if client.recv(1) != b"+":
+            raise RuntimeError("QEMU did not acknowledge the debugger request")
+
+    send(f"Z1,{address:x},4".encode())
+    if client.recv(6, socket.MSG_WAITALL) != b"$OK#9a":
+        raise RuntimeError("QEMU rejected the pre-userspace breakpoint")
+    client.sendall(b"+")
+    send(b"c")
+
+
+def build_test_disk(sample):
+    """N4KROOT v1 with one inert byte and an eight-byte cross-page read."""
+    if not 0 < sample < 1 << 64:
+        raise ValueError("expected a nonzero 64-bit sample")
+    disk = bytearray(16384)
+    struct.pack_into("<8sII4Q", disk, 0, b"N4KROOT", 1, 2, 4096, 1, 8192, 4100)
+    struct.pack_into("<Q", disk, 8192 + 4092, sample)
+    return bytes(disk)
+
+
+def virt_adt(data, ramdisk=False):
+    """Replace GIC geometry and optionally reserve one empty slot for md0."""
     root = parse_adt(data)
+    if ramdisk:
+        memory = root["children"]["chosen"]["children"]["memory-map"]["props"]
+        if set(memory) != {"name"}:
+            raise ValueError("expected an empty memory-map")
+        memory["RAMDisk"] = bytes(16)
     bus = root["children"]["arm-io"]
     intc = bus["children"]["intc"]["props"]
     # virt GICv3, one CPU, just its RD + SGI frames. Match the test in virt-gic.inc.
@@ -28,9 +71,9 @@ def virt_adt(data):
     return encode(root)
 
 
-def provider_state(read, goal):
+def provider_state(read, goal, sample=None):
     """Read only milestone counters and presence flags. Never read PRNG state."""
-    if goal not in ("crypto", "timer", "pthread", "root-search"):
+    if goal not in ("crypto", "timer", "pthread", "root-search", "root-mount"):
         raise ValueError(f"unknown provider test {goal}")
     stage = read("_surface_m2_crypto_stage")
     if stage != 4:
@@ -48,7 +91,7 @@ def provider_state(read, goal):
         phase = read("_armcpu_irq_phase")
         ok = ok and gic == 1 and ticks > 0 and phase == 0
         report += f" gic_ready={gic} timer_irqs={ticks} irq_phase={phase}"
-    if goal in ("pthread", "root-search"):
+    if goal in ("pthread", "root-search", "root-mount"):
         # EARLY_BOOT publishes both callback tables. BSD's pthread_init then
         # allocates the global hash table and a synchronization cleanup call.
         registered = (read("_source_pthread_status") == 0 and bool(read("_pthread_functions", 8))
@@ -56,16 +99,24 @@ def provider_state(read, goal):
         initialized = bool(read("_pth_glob_hashtbl", 8)) and bool(read("_psynch_thcall", 8))
         ok = ok and registered and initialized
         report += f" pthread_registered={int(registered)} pthread_initialized={int(initialized)}"
-    if goal == "root-search":
+    if goal in ("root-search", "root-mount"):
         # The function-local static counts entries after the IOBSD wait.
         attempts = read("__ZZ13IOFindBSDRootE13mountAttempts")
         vnode = bool(read("_rootvnode", 8))
         ok = ok and attempts > 0
         report += f" root_searches={attempts} root_vnode={int(vnode)}"
+    if goal == "root-mount":
+        phase = read("_surface_m2_root_stage")
+        error = read("_surface_m2_root_error")
+        md0 = read("_rootdevice") == int.from_bytes(b"md0\0", "little")
+        match = phase == 4 and bool(sample) and read("_surface_m2_root_sample", 8) == sample
+        ok = ok and vnode and md0 and not error and match
+        report += (f" md0={int(md0)} root_stage={phase} root_errno={error}"
+                   f" readonly_mockfs={int(phase in (3, 4))} file_match={int(match)}")
     return ok, report
 
 
-def observe(sock, log, symbols, deadline, goal="full"):
+def observe(sock, log, symbols, deadline, goal="full", sample=None):
     # Use the actual relocation from DarwinBoot, not an assumed physical base.
     mapping = re.search(rb"DARWINBOOT: ARM64 va=(0x[0-9a-f]+) pa=(0x[0-9a-f]+) args=(0x[0-9a-f]+)", log, re.I)
     if not mapping:
@@ -105,15 +156,28 @@ def observe(sock, log, symbols, deadline, goal="full"):
                 value = read("_surface_m2_stage")
                 ok, detail = True, ""
                 if value == 3 and goal != "full":
-                    ok, detail = provider_state(read, goal)
+                    ok, detail = provider_state(read, goal, sample)
                 state = f"QMP surface_m2_stage={value} {detail}".rstrip()
                 if state != last:
                     log.extend(f"\n{state}\n".encode())
                     last = state
+                if goal == "root-mount":
+                    status = request("query-status")
+                    if status["running"]:
+                        time.sleep(0.05)
+                        continue
+                    if status["status"] == "shutdown":
+                        raise RuntimeError("guest shut down before the BSD breakpoint")
                 if value == 3 and ok:
                     regs = monitor("info registers")
                     pc = re.search(r"PC=([0-9a-f]+)", regs, re.I)
                     if pc and "EL2t" in regs and va <= int(pc[1], 16) < va + args - pa:
+                        if goal == "root-mount":
+                            if int(pc[1], 16) != symbols["_bsd_utaskbootstrap"]:
+                                raise RuntimeError("guest did not stop at bsd_utaskbootstrap")
+                            if read("_debugger_panic_str", 8):
+                                raise RuntimeError("guest panic before BSD user bootstrap")
+                            log.extend(b"QMP stopped before bsd_utaskbootstrap, no kernel panic\n")
                         log.extend(f"QMP EL2t PC={pc[1]} arm_vm_init returned, scope={goal}\n".encode())
                         return True
                 if goal != "full" and request("query-status")["status"] == "shutdown":

@@ -6,7 +6,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools/stage1-kernel"))
-from surface_m2 import build_surface_adt, check_surface_adt, GICD, WINDOW, CPUS
+from surface_m2 import build_surface_adt, check_surface_adt, verify_vhe, GICD, WINDOW, CPUS
 from verify_stage1 import parse_adt
 from k27_full import virt_adt
 
@@ -48,6 +48,29 @@ class TreeTests(unittest.TestCase):
             self.assertNotEqual(data, self.data)
             with self.assertRaises(ValueError):
                 check_surface_adt(data, parse_adt)
+
+    def test_md0_slot_is_ephemeral(self):
+        guest = virt_adt(self.data, ramdisk=True)
+        tree = parse_adt(guest)
+        mmap = tree["children"]["chosen"]["children"]["memory-map"]["props"]
+        self.assertEqual(mmap.pop("RAMDisk"), bytes(16))
+        self.assertEqual(tree, parse_adt(virt_adt(self.data)))
+        with self.assertRaises(ValueError):
+            virt_adt(guest, ramdisk=True)
+        with self.assertRaises(ValueError):
+            check_surface_adt(guest, parse_adt)
+
+    def test_v13_entry(self):
+        cpu = dict(currentEL=2, idAa64Mmfr1El1="0x1000110111312122", vh=1, gic=3,
+                   hcrEl2="0x88000010", e2h=0, tge=1, vm=0)
+        verify_vhe(cpu)
+        verify_vhe(dict(cpu, hcrEl2="0x488000010", e2h=1))
+        for change in ({"vh": 0}, {"currentEL": 1}, {"gic": 0}, {"idAa64Mmfr1El1": "0x0"},
+                       {"e2h": 1}, {"tge": 0}, {"hcrEl2": "0x88000011", "vm": 1}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                verify_vhe(dict(cpu, **change))
+        with self.assertRaises(ValueError):
+            verify_vhe({"currentEL": 2})
 
     def test_seed(self):
         self.assertNotEqual(build_surface_adt(), build_surface_adt())

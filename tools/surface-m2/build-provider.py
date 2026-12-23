@@ -82,7 +82,7 @@ def build_pthread(args, work, cc, framework, kernel):
     sp.run([LLVM / "llvm-objcopy", "--redefine-sym", "_pthread_kern=_surface_pt_pthread_kern",
             "--redefine-sym", "_current_uthread=_surface_pt_current_uthread", plain, lib], check=True)
     # Use the same KERNEL_PRIVATE ABI and startup sections as the kernel itself.
-    stage = BUILD / "kernel-el2"
+    stage = args.output.resolve().parent.parent
     recipe = stage / "obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/prng_random.o.json"
     record = json.JSONDecoder().raw_decode(recipe.read_text())[0]
     bootstrap = work / "source_pthread_bootstrap.c"
@@ -192,12 +192,16 @@ def main():
                "scripts/seal-source-crypto-kernel.py", "scripts/kernel_target.py",
                "patches/libpthread/explicit-kernel-address.patch")
         if args.finish:
-            if args.output.name not in ("kernel-surface-crypto.macho", "kernel-surface-pthread.macho"):
+            if args.output.name not in ("kernel-surface-crypto.macho", "kernel-surface-pthread.macho",
+                                        "kernel-surface-root.macho"):
                 parser.error("unexpected verification kernel name")
             # The pinned UniXNU build step supplies the source kernel's POST
             # integrity field. The runtime POST must still run and succeed.
+            boot_args = "-v cpus=1 sheng-smp=0 surface-m2=2"
+            if args.output.name == "kernel-surface-root.macho":
+                boot_args += " rd=md0"
             sp.run(["python3", work / "upstream/scripts/seal-source-crypto-kernel.py", args.output,
-                    "--kernel-args", "-v cpus=1 sheng-smp=0 surface-m2=2"],
+                    "--kernel-args", boot_args],
                    env=dict(os.environ, UNIXNU_XNU_ARCH="arm64e", UNIXNU_IOS_VERSION="26.0"), check=True)
         else:
             if not args.source or not args.dvm:

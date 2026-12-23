@@ -1,11 +1,11 @@
 # Surface Pro 13-inch 12th Edition X2 Elite · M2 native EL2
 
-**Development and QEMU only.** [measured] [M0 and two M1 runs](surface-probe.md) completed on the Surface. The linked k27 kernel returned from the real `arm_vm_init` at EL2t in QEMU. The optional verification build reached BSD root device discovery. M2 has not run on the Surface. Keep M2 and test payloads off boot media. Preserve Windows, Linux and M1 recovery paths.
+**Development and QEMU only.** [measured] [M0 and three M1 runs](surface-probe.md) completed on the Surface. The linked k27 kernel returned from the real `arm_vm_init` at EL2t in QEMU. The isolated test build mounted a read-only root and read a file across a page boundary. M2 has not run on the Surface. Keep M2 and test payloads off boot media. Preserve Windows, Linux and M1 recovery paths.
 
 ## Evidence and entry requirements
 
-- [measured] Both boots reported EL2, affinity 0, BGRX8 console GOP at 2880 × 1920 with 11520 bytes per row and a largest conventional range of 13 GiB. Publish only the boot CPU and its GICR RD and SGI frames. Keep the remaining 11 measurements offline and leave secondary CPUs parked.
-- [measured] Windows detected a hypervisor. In the [processor registry mapping](https://github.com/Dr-Noob/cpufetch/blob/master/src/arm/midr.c), `CP 4039` indicated VH=0 on all 12 CPUs. `CP 4038` differed from the firmware MMFR0. M1 v1.2 did not read MMFR1. [inference] Confirm bare-metal VH on page 1 of the read-only v1.3 build. Stop the VHE path on VH=0. Never force HCR.
+- [measured] All three boots reported EL2, affinity 0, BGRX8 console GOP at 2880 × 1920 with 11520 bytes per row and a largest conventional range of 13 GiB. Publish only the boot CPU and its GICR RD and SGI frames. Keep the remaining 11 measurements offline and leave secondary CPUs parked.
+- [measured] Windows detected a hypervisor. In the [processor registry mapping](https://github.com/Dr-Noob/cpufetch/blob/master/src/arm/midr.c), `CP 4039` indicated VH=0 on all 12 CPUs. `CP 4038` differed from the firmware MMFR0. M1 v1.2 did not read MMFR1. The v1.3 hardware run reported EL2, `VH=1`, `GIC=3` and `HCR_EL2=0x88000010` (E2H=0, TGE=1, VM=0). Pass `--require-vhe` with `--m0` and `--m1` to check the raw and decoded fields. The loader still checks the live CPU state.
 - [measured] The Windows [GTDT](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) passed checksum validation. Non-secure physical, virtual, non-secure EL2 and virtual EL2 timer GSIVs were 30, 27, 26 and 0. EL2 uses CNTHP and PPI 26. The EL1 control uses CNTV and PPI 27. GIC access and interrupt delivery on the device remain untested.
 
 ## Handoff and observations
@@ -14,7 +14,7 @@
 
 1. [measured] Surface DarwinBoot requires console GOP. Allocate 4 GiB plus the leading part of the first 2 MiB block from a single high conventional descriptor. The loader owns the prefix. Write the actual physical base and 4 GiB size into `boot_args` and `/chosen/dram-*`. Recheck ownership of the entire allocation on the final memory map. Never reuse the Yoga framebuffer address.
 2. [measured] A green stripe marks the start of the handoff after ExitBootServices. The loader disables caches and translation, sets and reads back E2H/TGE, then branches directly into EL2h. A magenta square marks the `start_first_cpu` guard passing. Neither marker proves C initialization. The kernel uses VHE register aliases, switches to SP0 and uses EL2 exception return state.
-3. [measured] QEMU 11.2 passed EL1 and EL2 handoff plus refusals for missing arguments, mismatched level, absent VHE, stale DRAM address and insufficient memory. An eighth test uses Xcode to assemble k27’s actual `__start`, `start_first_cpu`, page tables and `set_mmu_ttb`. A test stub at `arm_init` checks high virtual addresses, 4 KiB pages, TTBR1, SP0 and boot arguments. A test vector takes IRQ 26 and executes ERET. QEMU firmware already set E2H=1. See the full kernel test below for early VM initialization. See below for the ArmCpu interrupt test. OS boot remains unverified.
+3. [measured] QEMU 11.2 passed EL1 and EL2 handoff plus refusals for missing arguments, mismatched level, absent VHE, stale DRAM address and insufficient memory. An eighth test uses Xcode to assemble k27’s actual `__start`, `start_first_cpu`, page tables and `set_mmu_ttb`. A test stub at `arm_init` checks high virtual addresses, 4 KiB pages, TTBR1, SP0 and boot arguments. A test vector takes IRQ 26 and executes ERET. QEMU firmware already set E2H=1. See below for early VM initialization, driver interrupts and read-only root tests.
 
 [measured] The eighth test also runs the patched kernel C function `surface_m2_host_ready` against the k27 `boot_args` definition. [inference] In the full kernel, inspect `surface_m2_stage` in a debugger. Stage 1 marks the C handoff check, 2 marks agreement between DRAM properties and boot arguments just before `arm_vm_init`, and 3 confirms EL2 after it returns. The test stub never sets these stage values.
 
@@ -93,3 +93,24 @@ python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case root-search
 | `root-search` | `IOFindBSDRoot` begins looking for a device. Observed `root_searches=1` and `root_vnode=0`. The fixture has no mounted root filesystem or userspace. |
 
 These checks establish functional behavior on one emulated CPU. They do not establish certification, OS boot or Surface hardware support.
+
+## Read-only RAM disk and VHE transition
+
+[measured] The default loader rejects RAM disks. The `root-search` case retains the original control without a root device. The isolated `--root-test` build uses patches 0009 and 0044 and k27's `mockfs`. It accepts one 16 KiB N4KROOT v1 data image, a zeroed 16-byte `/chosen/memory-map/RAMDisk` slot and the fixed EL2 arguments with `rd=md0` appended. The usual EFI, ADT and EL1 outputs stay separate. The test needs no USB or NVMe drivers.
+
+Complete the baseline and optional builds above under the same internal verification license. Stage a fresh `kernel-el2-root` tree. Keep `efi-root` and `kernel-surface-root.macho` with the build record and license. Run the first four commands on Linux. The full suite uses the Mac setup above. The separate VHE test needs Clang, LLD, QEMU and the pinned DarwinBoot source.
+
+```sh
+bash tools/surface-m2/prepare-kernel.sh --root-test build/surface-m2/k27
+CLANG_BIN=/usr/lib/llvm-21/bin/ bash tools/build-unixnu-efi.sh --surface-m2 --root-test
+JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 \
+  --verify-corecrypto refs/apple-corecrypto --with-pthread refs/apple-libpthread --root-test
+python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-root
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case root-mount
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --with-k27 --with-root
+python3 tools/surface-m2/tests/vhe_switch.py --cpu max --cpu max-v8 --cpu cortex-a76 --cpu neoverse-v1
+```
+
+[measured] `root-mount` uses a BSD memory device. With a RAM root, no parent and no registered IOMedia class, there are no media to publish. This case is handled only in the test build. Stage 1 checks the device name. Stage 2 follows successful `vfs_mountroot`. Stage 3 confirms the root vnode, read-only flags and filesystem type. Stage 4 follows an eight-byte VFS read from offset 4092 in `/probe.bin`. The host compares it with the per-run random sample. A QEMU execution breakpoint on a private Unix socket stops the guest at `bsd_utaskbootstrap`. QMP checks the PC, EL2t and absence of a panic. The three rejection cases check a damaged image, a stale RAMDisk address and the default loader's refusal before exiting boot services.
+
+[measured] The image contains no userspace executable. In a separate extended run, the first process encountered a data abort in `IOCurrentTaskHasEntitlement` with a null `amfi` interface. The mount check does not establish APFS, system volume or userspace support. A separate test starts with the MMU off and `HCR_EL2=0x88000010`, then executes the loader's actual `DarwinEnter` assembly. Four emulated CPUs switched to E2H=1, TGE=1, VM=0 while preserving EL2h and x0. Firmware exit and the translation regime change on real hardware remain unverified.
