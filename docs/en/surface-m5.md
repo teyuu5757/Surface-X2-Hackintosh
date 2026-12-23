@@ -83,7 +83,7 @@ python3 -B tools/surface-m5/package.py stage --storage build/surface-m5/windows.
 python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160
 ```
 
-[measured] Twenty-one host tests exercise mapping, rollback, topology, corrupt media and snapshots. Nine QEMU boots cover normal readback, corrupt data, missing disk, missing mouse, missing controller and four mismatched inputs. QMP injects F12 and relative pointer motion. These checks cover USB reports. Desktop event delivery is still untested.
+[measured] Twenty-seven host tests exercise mapping, rollback, topology, corrupt media, snapshots, clone isolation and readback. Nine QEMU boots cover normal readback, corrupt data, missing disk, missing mouse, missing controller and four mismatched inputs. QMP injects F12 and relative pointer motion. These checks cover USB reports. Desktop event delivery is still untested.
 
 [measured] Test file readback in a single hardware run. First replay the T5 backup locally. Supply a ZIP and a matching `.hash` file containing its hexadecimal SHA-256 digest. The ZIP holds only `primary.bin` (first 34 sectors), `secondary.bin` (last 33 sectors) and `esp.bin` (512 MiB). The command creates a temporary sparse disk and leaves the backup read-only. The v3.4 model read 62 sectors and released every mapping. QEMU separately read 8192 bytes from the same backup over virtual xHCI. The updated v3.5 backup required 63 sectors for the same 8192-byte check. The Surface matched the v3.5 backup replay for sector count and file verification.
 
@@ -120,6 +120,23 @@ python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --c
 
 [measured] The earlier 70-member collection stalled at `libignition`. AMFI waited for `AKSKernelServices` and `AppleCredentialManager`. The current 78-member collection adds the original `AppleVPKeyStore`, `AppleVPCredentialManager`, `AppleS8000AES` and their dependencies. QEMU logged a ready `AppleCredentialManager` and `AMFI: finished: 1 1`. At 42 seconds after mount, PID 1 still waited in an AppleImage4 `sysctl`. Both AppleImage4 and AppleVirtualPlatform awaited `IOAESAccelerator`. The original AES driver requires `aes,s8000`, absent from the QEMU device tree.
 
+### Writable Data on a disposable QEMU disk
+
+Use a stopped 27.3 VM and the 78-member `virt-apfs` collection. Generate a dedicated EFI header on the Mac.
+
+```bash
+python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --data-clone
+```
+
+Copy `virt-data/SurfaceM5.h` to the same path on Linux, build with `bash tools/build-unixnu-efi.sh --surface-m5-virt-data` and copy `virt-data/efi/` back. Use `--data-clone` on its own. The runner checks the image and volume group, opens a private copy for QEMU and keeps the original out of the guest. Both the preflight and offline readback mount only the copy’s Data volume read-only. The copy is discarded when the test ends.
+
+```bash
+python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --data-clone --verify
+python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --data-clone --seconds 42 --timeout 150
+```
+
+[measured] The 27.3 (26C60) guest kept the sealed System snapshot and Preboot read-only. The Data role first mounted read-only. A kernel `MNT_UPDATE` on the same volume succeeded. The kernel exclusively created a new 4096-byte file, flushed, closed and reopened it, then compared every byte (`data_stage=4`). After QEMU exited, macOS read the same bytes from the copy in both runs (12 and 42 seconds after root mount). The source image retained its file identity, size and modification time. All 12 CPUs were online. Only PID 1 was present at 42 seconds, with no panic. This test covers one kernel write in QEMU. The T5 has only been tested for reads on the Surface.
+
 ### AppleImage4 control boots
 
 [measured] The early 71-member probe reported `encryption failed` in AppleImage4. The current 79-member probe includes `SurfaceVirtualAES` alongside the original virtual platform drivers. XNU corecrypto passed AES-CBC known-answer and decryption tests at 128, 192 and 256 bits across the 4096-byte buffer boundary. Only caller-supplied keys are supported. A hardware key request returned `kIOReturnUnsupported`. This boot stopped before mounting root when `AppleVirtualPlatformXART` reported `Failed to derive xART key`. The runner logged `aes=hardware-key-unsupported` and exited nonzero. No substitute device keys were supplied or signature checks changed.
@@ -138,4 +155,4 @@ codesign --force -s - --entitlements "$T/virtualization.plist" "$B/control"
 "$B/control" "$B/vm-26C60" "$B/control-results"
 ```
 
-Writable Data, WindowServer, software rendering, hardware keyboard and mouse input, a 30-minute light workload and three cold boots remain unverified.
+Data writes on the Surface, WindowServer, software rendering, hardware keyboard and mouse input, a 30-minute light workload and three cold boots remain unverified.

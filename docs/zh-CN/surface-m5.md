@@ -83,7 +83,7 @@ python3 -B tools/surface-m5/package.py stage --storage build/surface-m5/windows.
 python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160
 ```
 
-[measured] 21 项主机测试覆盖地址转换和失败回滚、拓扑、损坏介质与快照。9 次 QEMU 启动覆盖正常读回、损坏文件、缺盘、缺鼠标、缺控制器和四种错误启动输入。F12 和鼠标移动由 QMP 注入，只验证 USB 报告。未验证桌面事件分发。
+[measured] 27 项主机测试覆盖地址转换和失败回滚、拓扑、损坏介质、快照、副本隔离与文件读回。9 次 QEMU 启动覆盖正常读回、损坏文件、缺盘、缺鼠标、缺控制器和四种错误启动输入。F12 和鼠标移动由 QMP 注入，只验证 USB 报告。未验证桌面事件分发。
 
 [measured] 将实机验证合并成一次完整的文件读回。本地可先用 T5 备份复测。输入是本地 ZIP 及同名 `.hash` 文件，后者保存 ZIP 的 SHA-256 十六进制摘要。ZIP 仅包含 `primary.bin`（前 34 个扇区）、`secondary.bin`（末 33 个扇区）和 `esp.bin`（512 MiB）。命令在临时目录重建稀疏盘，原备份只读。v3.4 模型读取了 62 个扇区并释放了所有映射。QEMU 另用虚拟 xHCI 从同一备份读回 8192 字节。v3.5 更新后的备份读取了 63 个扇区，校验了相同的 8192 字节。实机结果与 v3.5 备份的读取次数和文件内容校验一致。
 
@@ -120,6 +120,23 @@ python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --c
 
 [measured] 早期 70 成员集合在 `libignition` 处停住，AMFI 等待 `AKSKernelServices` 和 `AppleCredentialManager`。现在的 78 成员集合加入原版 `AppleVPKeyStore`、`AppleVPCredentialManager`、`AppleS8000AES` 及其依赖。QEMU 日志显示 `AppleCredentialManager` 就绪和 `AMFI: finished: 1 1`。挂载后观察 42 秒，PID 1 仍在 AppleImage4 的 `sysctl` 中等待。AppleImage4 与 AppleVirtualPlatform 都在等待 `IOAESAccelerator`。原版 AES 驱动需要 `aes,s8000`，当前 QEMU 设备树中没有该设备。
 
+### 在 QEMU 临时副本上验证 Data 写入
+
+先停止 27.3 虚拟机，沿用上面的 78 成员 `virt-apfs` 内核集合。在 Mac 上生成独立的 EFI 头文件。
+
+```bash
+python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --data-clone
+```
+
+将 `virt-data/SurfaceM5.h` 同步到 Linux 的相同路径，运行 `bash tools/build-unixnu-efi.sh --surface-m5-virt-data`，取回 `virt-data/efi/`。单独使用 `--data-clone`。脚本核对镜像与卷组，只把临时副本交给 QEMU。启动前检查和关机后读回均在主机上只读挂载副本的 Data 卷。测试结束后删除副本。
+
+```bash
+python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --data-clone --verify
+python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --data-clone --seconds 42 --timeout 150
+```
+
+[measured] 27.3（26C60）虚拟机中，System 封印快照和 Preboot 保持只读。Data 按卷角色挂载后起初也是只读，内核对同一卷发起 `MNT_UPDATE` 后可写。内核以独占方式新建文件，写入 4096 字节，刷盘、关闭并重新打开，逐字节校验通过（`data_stage=4`）。两次分别在根卷挂载后观察 12 秒和 42 秒，退出 QEMU 后，Mac 都从副本读回相同内容。源镜像的文件标识、大小和修改时间未变。42 秒时 12 核在线，只有 PID 1，未见 panic。该测试只覆盖虚拟机内核单文件写入，Surface 上的 T5 仅验证过读取。
+
 ### AppleImage4 对照测试
 
 [measured] 早期 71 成员探针在 AppleImage4 报 `encryption failed`。当前 79 成员探针在原版虚拟平台驱动之外加入 `SurfaceVirtualAES`。XNU 的 corecrypto 通过 AES-CBC 128、192、256 位已知答案测试及跨 4096 字节边界的解密测试。该驱动只处理调用方提供的密钥。硬件密钥请求返回 `kIOReturnUnsupported`，本次在挂载前停于 `AppleVirtualPlatformXART` 的 `Failed to derive xART key`。测试程序输出 `aes=hardware-key-unsupported` 并以非零状态退出。未提供替代设备密钥，未修改签名验证。
@@ -138,4 +155,4 @@ codesign --force -s - --entitlements "$T/virtualization.plist" "$B/control"
 "$B/control" "$B/vm-26C60" "$B/control-results"
 ```
 
-可写 Data、WindowServer、软件渲染、实机键鼠、30 分钟轻载与三次冷启动仍待验证。
+实机 Data 写入、WindowServer、软件渲染、实机键鼠、30 分钟轻载与三次冷启动仍待验证。
