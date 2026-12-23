@@ -221,28 +221,32 @@ def readonly(path,sector):
         sp.run(["hdiutil","detach",whole],check=True,stdout=sp.DEVNULL)
 
 
+def attached_group(whole,report):
+    containers=plist("diskutil","apfs","list","-plist")["Containers"]
+    def stores(key):
+        return whole+"s"+str(report[key]["index"])
+    isc=unique(c for c in containers if guid(c["APFSContainerUUID"])==report["isc"]["container"])
+    if unique(isc["PhysicalStores"])["DeviceIdentifier"] != stores("isc"):
+        raise ValueError("unrelated iSC")
+    names={v["Name"] for v in isc["Volumes"]}
+    if not {"iSCPreboot","xART","Hardware"}<=names:
+        raise ValueError("incomplete iSC")
+    candidate=unique(c for c in containers if guid(c["APFSContainerUUID"])==report["system"]["container"])
+    if unique(candidate["PhysicalStores"])["DeviceIdentifier"]!=stores("system"):
+        raise ValueError("unexpected system store")
+    for v in candidate["Volumes"]:
+        if not {"System","Data"}.intersection(v.get("Roles",[])):
+            continue
+        meta=plist("diskutil","info","-plist",v["DeviceIdentifier"])
+        if guid(meta["VolumeUUID"])!=guid(v["APFSVolumeUUID"]):
+            raise ValueError("volume changed during enumeration")
+        v["VolumeGroupUUID"]=meta["APFSVolumeGroupID"]
+    return volume_group(containers,report["system"]["container"],stores("system"))
+
+
 def resolve(path,report):
     with readonly(path,report["sector"]) as whole:
-        containers=plist("diskutil","apfs","list","-plist")["Containers"]
-        def stores(key):
-            return whole+"s"+str(report[key]["index"])
-        isc=unique(c for c in containers if guid(c["APFSContainerUUID"])==report["isc"]["container"])
-        if unique(isc["PhysicalStores"])["DeviceIdentifier"] != stores("isc"):
-            raise ValueError("unrelated iSC")
-        names={v["Name"] for v in isc["Volumes"]}
-        if not {"iSCPreboot","xART","Hardware"}<=names:
-            raise ValueError("incomplete iSC")
-        candidate=unique(c for c in containers if guid(c["APFSContainerUUID"])==report["system"]["container"])
-        if unique(candidate["PhysicalStores"])["DeviceIdentifier"]!=stores("system"):
-            raise ValueError("unexpected system store")
-        for v in candidate["Volumes"]:
-            if not {"System","Data"}.intersection(v.get("Roles",[])):
-                continue
-            meta=plist("diskutil","info","-plist",v["DeviceIdentifier"])
-            if guid(meta["VolumeUUID"])!=guid(v["APFSVolumeUUID"]):
-                raise ValueError("volume changed during enumeration")
-            v["VolumeGroupUUID"]=meta["APFSVolumeGroupID"]
-        root,boot,roles=volume_group(containers,report["system"]["container"],stores("system"))
+        root,boot,roles=attached_group(whole,report)
         report.update(root=root,boot=boot)
         for role in ("System","Preboot"):
             dev=roles[role]["DeviceIdentifier"]

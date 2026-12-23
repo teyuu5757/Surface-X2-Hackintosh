@@ -58,6 +58,8 @@ case "${1:-}" in
         cmp "$ROOT/tools/surface-m4/surface_m4.inc" "$X1E_SOURCE/xnu/bsd/kern/surface_m4.inc"
         if [[ "$SURFACE_KC" == m5 ]]; then
           cmp "$ROOT/tools/surface-m5/surface_m5.inc" "$X1E_SOURCE/xnu/bsd/kern/surface_m5.inc"
+          patch --dry-run -s -R -f -F 0 -p1 -d "$X1E_SOURCE/xnu" \
+            < "$ROOT/patches/xnu-surface-m5/0003-kernel-data-update.patch"
         fi
       fi
       WORK="$X1E_SOURCE"

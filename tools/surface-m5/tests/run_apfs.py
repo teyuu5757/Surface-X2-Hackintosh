@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Observe root discovery in TCG with the offline system image exposed read-only."""
+"""Boot an offline image in TCG. Only disposable clones may be writable."""
 import argparse
 import os
 from pathlib import Path
@@ -11,7 +11,8 @@ import tempfile
 import time
 
 from run_qemu import command, console, observe
-from virt_apfs import BASE, PROBE, KERNEL, WORK, kc, stage
+from virt_apfs import KERNEL, WORK, kc, stage, variant
+from data_clone import check_data, clone_drive, fingerprint
 
 
 def aes_status(bootlog):
@@ -27,32 +28,40 @@ def confirmed_services(bootlog):
             re.search(rb"AMFI: finished: 1 1\b", bootlog) is not None)
 
 
-def confirmed_group(device, root_stage, roles, bootlog):
+def confirmed_group(device, root_stage, roles, bootlog, data_clone=False, data_stage=0):
     if not re.fullmatch(rb"disk[0-9]+s[0-9]+", device) or root_stage != 2 or roles != 3:
         return False
+    if data_clone:
+        if (data_stage != 4 or b"Surface M5 APFS clone I/O stage=4 error=0" not in bootlog or
+                b"/Data read-only" in bootlog):
+            return False
+    elif data_stage or b"Surface M5 APFS clone I/O" in bootlog or b"/Data clone-rw" in bootlog:
+        return False
+    data = b"clone-rw" if data_clone else b"read-only"
     markers = (
         b"Surface M5 APFS read-only root stage=2",
         b"Surface M5 APFS volume roles=3",
         b"Surface M5 APFS /System/Volumes/Preboot read-only error=0",
-        b"Surface M5 APFS /System/Volumes/Data read-only error=0",
+        b"Surface M5 APFS /System/Volumes/Data " + data + b" error=0",
         device + b" successfully validated on-disk root hash",
         device + b" Rooting from snapshot",
         device + b" ROSV: apfs mounted RO",
-        b"1(launchd)",
     )
     # IOMedia can log another disk between the root name and ", major".
     # Permit that observed interleaving while keeping disk3s1 distinct
     # from disk3s10. Require APFS to identify the same device above.
     root = rb"BSD root: " + device + rb"(?=\b|identified disk[0-9]+s[0-9]+\b)"
     return (all(marker in bootlog for marker in markers) and b"M4 incomplete startup" not in bootlog and
+            re.search(rb"(?<![0-9])1\(launchd\)", bootlog) is not None and
             re.search(root, bootlog) is not None)
 
 
 class Root:
-    def __init__(self, seconds, probe):
+    def __init__(self, seconds, probe, data_clone):
         self.seconds = seconds
         self.probe = probe
-        self.base = PROBE if probe else BASE
+        self.data_clone = data_clone
+        self.base, _, _ = variant(probe, data_clone)
 
     def observe(self, request, monitor, read, log, symbols, deadline, sample):
         end = 0
@@ -82,9 +91,11 @@ class Root:
                 log.extend(b"\n" + re.sub(rb"(?i)[0-9a-f]{8}-[0-9a-f-]{27,}", b"[volume]", line[:250]))
         root_stage = read("_surface_m5_apfs_stage")
         roles = read("_surface_m5_mounts")
+        data_stage = read("_surface_m5_data_stage")
         ready = confirmed_services(bootlog)
         summary = (f"root={device.decode()} mounted={mounted} stage={root_stage} roles={roles} services={ready} "
-                   f"panic={panic} cpus={read('_processor_avail_count')} procs={read('_nprocs')}")
+                   f"panic={panic} cpus={read('_processor_avail_count')} procs={read('_nprocs')} "
+                   f"data_stage={data_stage}")
         if self.probe:
             summary += " aes=" + aes_status(bootlog)
         log.extend(b"\n" + summary.encode() + b"\n")
@@ -92,25 +103,23 @@ class Root:
         return (end and time.monotonic() >= end and not panic and mounted and ready and
                 (not self.probe or aes_status(bootlog) == "self-tested") and
                 read("_processor_avail_count") == 12 and read("_cs_validate_page_bad_hash", 8) == 0 and
-                confirmed_group(device, root_stage, roles, bootlog))
+                confirmed_group(device, root_stage, roles, bootlog, self.data_clone, data_stage))
 
 
 def run(cfg):
-    base = PROBE if cfg.aes_probe else BASE
+    base, _, _ = variant(cfg.aes_probe, cfg.data_clone)
     symbols = kc.check_surface_kernel(KERNEL)
+    identity = fingerprint(cfg.image)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         esp = root / "esp"
-        stage(esp, cfg.image, cfg.metadata, cfg.aes_probe)
+        stage(esp, cfg.image, cfg.metadata, cfg.aes_probe, cfg.data_clone)
         qmp = root / "qmp"
         cmd = command(cfg, esp, cfg.image.resolve(), qmp, "apfs")
-        if cfg.clone:
-            disk = root / "disposable.img"
-            sp.run(["/bin/cp", "-c", cfg.image.resolve(), disk], check=True)
-            if disk.samefile(cfg.image) or disk.is_symlink() or not disk.is_file():
-                raise ValueError("missing disposable clone")
-            original = f"if=none,id=data,format=raw,readonly=on,file={cfg.image.resolve()}"
-            cmd[cmd.index(original)] = f"if=none,id=data,format=raw,file={disk}"
+        if cfg.clone or cfg.data_clone:
+            disk = clone_drive(cmd, cfg.image, root)
+            if cfg.data_clone:
+                check_data(disk, cfg.metadata, written=False)
         log = bytearray()
         deadline = time.monotonic() + cfg.timeout
         with sp.Popen(cmd, stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT) as p:
@@ -132,7 +141,8 @@ def run(cfg):
                 if (b"SURFACE-M5 VIRT APFS before EBS EL2" not in log or b"rd=md0" in log or
                         b"boot: entry 'm5'" not in log):
                     raise ValueError("unexpected handoff")
-                return observe(qmp, log, symbols, deadline, kc_test=Root(cfg.seconds, cfg.aes_probe))
+                success = observe(qmp, log, symbols, deadline,
+                                  kc_test=Root(cfg.seconds, cfg.aes_probe, cfg.data_clone))
             finally:
                 p.terminate()
                 try:
@@ -141,6 +151,15 @@ def run(cfg):
                     p.kill()
                     p.wait()
                 (base / "boot.log").write_bytes(re.sub(rb"\033\[[0-9;=?]*[a-zA-Z]", b"", log).replace(b"\r", b""))
+        if identity != fingerprint(cfg.image):
+            raise ValueError("original system image changed")
+        if success and cfg.data_clone:
+            check_data(disk, cfg.metadata, written=True)
+            message = "PASS offline Data readback, 4096 bytes on disposable clone"
+            print(message)
+            with (base / "boot.log").open("ab") as f:
+                f.write(message.encode() + b"\n")
+        return success
 
 
 if __name__ == "__main__":
@@ -151,9 +170,15 @@ if __name__ == "__main__":
     cfg.add_argument("--qemu", default="qemu-system-aarch64")
     cfg.add_argument("--timeout", type=int, default=90)
     cfg.add_argument("--seconds", type=int, default=8, choices=range(1, 301), metavar="SEC")
-    cfg.add_argument("--clone", action="store_true", help="Allow guest writes only to a temporary APFS clone")
-    cfg.add_argument("--aes-probe", action="store_true", help="QEMU-only software AES probe, may panic")
+    cfg.add_argument("--clone", action="store_true",
+                     help="Expose a writable temporary disk and keep the APFS mounts read-only")
+    guest = cfg.add_mutually_exclusive_group()
+    guest.add_argument("--aes-probe", action="store_true", help="QEMU-only software AES probe, may panic")
+    guest.add_argument("--data-clone", action="store_true", help="Exercise Data writes on a temporary clone only")
     os.umask(0o077)
-    if not run(cfg.parse_args()):
+    options = cfg.parse_args()
+    if options.clone and options.data_clone:
+        cfg.error("--data-clone already creates a temporary disk. Omit --clone")
+    if not run(options):
         raise SystemExit("APFS boot not confirmed")
     print("APFS root detected in TCG")

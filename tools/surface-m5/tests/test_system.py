@@ -2,17 +2,21 @@
 import copy
 import hashlib
 import io
+import json
+import os
 from pathlib import Path
 import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 import zlib
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import system_image as image
 import virt_apfs
 from run_apfs import confirmed_group, confirmed_services, aes_status
+import data_clone
 import collection
 
 
@@ -112,6 +116,143 @@ class SystemImage(unittest.TestCase):
                     log.replace(b"disk3s1 successfully", b"disk3s2 successfully"),
                     log.replace(b", major", b"unknown, major")):
             self.assertFalse(confirmed_group(b"disk3s1", 2, 3, bad))
+
+        rw = log.replace(b"/Data read-only", b"/Data clone-rw")
+        passed = rw + b"\nSurface M5 APFS clone I/O stage=4 error=0\n"
+        self.assertTrue(confirmed_group(b"disk3s1", 2, 3, passed, True, 4))
+        for fail in (log, rw, passed.replace(b"stage=4", b"stage=2"),
+                     passed.replace(b"error=0", b"error=30"), passed + log):
+            self.assertFalse(confirmed_group(b"disk3s1", 2, 3, fail, True, 4))
+        for stage in range(4):
+            self.assertFalse(confirmed_group(b"disk3s1", 2, 3, passed, True, stage))
+        self.assertFalse(confirmed_group(b"disk3s1", 2, 3, passed))
+        self.assertFalse(confirmed_group(b"disk3s1", 2, 3, log, False, 4))
+
+    def test_clone_profile(self):
+        efi, kernel, args = virt_apfs.variant(data_clone=True)
+        self.assertNotEqual(efi, kernel)
+        self.assertEqual(kernel, virt_apfs.BASE)
+        self.assertIn("surface-m5=6", args.split())
+        self.assertNotIn("surface-m5=5", args.split())
+        menu = virt_apfs.config(data_clone=True)
+        self.assertEqual(menu.count(b"[[entry]]"), 1)
+        self.assertIn(args.encode(), menu)
+        self.assertIn(b"disposable Data clone", menu)
+        self.assertNotIn(b"surface-m5=6", virt_apfs.config())
+        with self.assertRaises(ValueError):
+            virt_apfs.variant(probe=True, data_clone=True)
+
+    def test_clone_drive(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d).resolve()
+            src = folder / "original.img"
+            src.write_bytes(gpt(512))
+            spec = f"if=none,id=data,format=raw,readonly=on,file={src}"
+            cmd = ["qemu", "-drive", spec]
+            def copy_file(args, check):
+                self.assertEqual(args[:3], ["/bin/cp", "-c", src])
+                self.assertTrue(check)
+                args[-1].write_bytes(src.read_bytes())
+            with patch.object(data_clone.sp, "run", side_effect=copy_file):
+                disk = data_clone.clone_drive(cmd, src, folder)
+            self.assertFalse(src.samefile(disk))
+            self.assertEqual(cmd[-1], f"if=none,id=data,format=raw,file={disk}")
+            self.assertNotIn(str(src), " ".join(cmd))
+            with self.assertRaises(ValueError):
+                data_clone.clone_drive([spec], src, folder)
+
+    def test_clone_conflicts(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d).resolve()
+            src = folder / "original.img"
+            src.write_bytes(gpt(512))
+            spec = f"if=none,id=data,format=raw,readonly=on,file={src}"
+            link = folder / "link"
+            link.symlink_to(src)
+            with patch.object(data_clone.sp, "run") as cp:
+                for wrong in ([], [spec, spec], [spec, str(src)], [spec.replace("on,", "off,")]):
+                    with self.assertRaises(ValueError):
+                        data_clone.clone_drive(wrong, src, folder)
+                with self.assertRaises(ValueError):
+                    data_clone.clone_drive([spec], link, folder)
+                cp.assert_not_called()
+            for copy in (lambda path: os.link(src, path), lambda path: path.symlink_to(src),
+                         lambda path: path.write_bytes(b""), lambda path: path.write_bytes(gpt(512))):
+                cmd = [spec]
+                with patch.object(data_clone.sp, "run", side_effect=lambda args, check: copy(args[-1])):
+                    with self.assertRaises(ValueError):
+                        data_clone.clone_drive(cmd, src, folder)
+                self.assertEqual(cmd, [spec])
+                (folder / "disposable.img").unlink()
+
+    def test_clone_marker(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / data_clone.MARKER
+            block = bytes((37*i + (i >> 8) + 11) % 256 for i in range(4096))
+            for bad in (block[:-1], block + b"x", bytes(4096)):
+                path.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    data_clone.verify_marker(path)
+            path.write_bytes(block)
+            data_clone.verify_marker(path)
+            link = Path(d) / "link"
+            link.symlink_to(path)
+            with self.assertRaises(ValueError):
+                data_clone.verify_marker(link)
+            os.link(path, Path(d) / "alias")
+            with self.assertRaises(ValueError):
+                data_clone.verify_marker(path)
+
+    def test_clone_wrong_volume(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            disk = folder / "disposable.img"
+            disk.write_bytes(gpt(512))
+            report = dict(image.inspect(disk), root=str(uuid4()), boot=str(uuid4()))
+            path = folder / "volumes.json"
+            path.write_text(json.dumps(dict(report, sector=4096)))
+            with patch.object(image, "readonly") as attach:
+                with self.assertRaises(ValueError):
+                    data_clone.check_data(disk, folder, written=False)
+                attach.assert_not_called()
+            path.write_text(json.dumps(report))
+            with patch.object(image, "readonly"), patch.object(image, "attached_group") as group, \
+                    patch.object(data_clone.sp, "run") as mount:
+                for root, boot, dev in ((str(uuid4()), report["boot"], "disk77s5"),
+                                        (report["root"], str(uuid4()), "disk77s5"),
+                                        (report["root"], report["boot"], "disk77")):
+                    group.return_value = root, boot, {"Data": {"DeviceIdentifier": dev}}
+                    with self.assertRaises(ValueError):
+                        data_clone.check_data(disk, folder, written=False)
+                mount.assert_not_called()
+
+    def test_clone_offline_mount(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            disk = folder / "disposable.img"
+            disk.write_bytes(gpt(512))
+            group, root, volume = (str(uuid4()) for _ in range(3))
+            roles = {"Data": dict(DeviceIdentifier="disk77s5", APFSVolumeUUID=volume)}
+            report = dict(image.inspect(disk), root=root, boot=group)
+            (folder / "volumes.json").write_text(json.dumps(report))
+            with patch.object(image, "readonly"), patch.object(image, "attached_group", return_value=(root, group, roles)), \
+                    patch.object(data_clone.sp, "run") as run, patch.object(image, "plist") as info, \
+                    patch.object(os, "statvfs") as fs:
+                def metadata(*args):
+                    cmd = run.call_args.args[0]
+                    self.assertEqual(cmd[:4], ["diskutil", "mount", "readOnly", "-mountPoint"])
+                    self.assertEqual(cmd[-1], "disk77s5")
+                    return dict(MountPoint=cmd[4], VolumeUUID=volume)
+                info.side_effect = metadata
+                fs.return_value.f_flag = 0
+                with self.assertRaises(ValueError):
+                    data_clone.check_data(disk, folder, written=False)
+                self.assertEqual(run.call_args.args[0], ["diskutil", "unmount", "disk77s5"])
+                fs.return_value.f_flag = os.ST_RDONLY
+                data_clone.check_data(disk, folder, written=False)
+                with self.assertRaises(FileNotFoundError):
+                    data_clone.check_data(disk, folder, written=True)
+                self.assertEqual(run.call_args.args[0], ["diskutil", "unmount", "disk77s5"])
 
     def test_snapshot(self):
         report,_,_,_=fixture()

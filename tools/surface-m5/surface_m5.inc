@@ -3,6 +3,8 @@
 // M4's CPU-work test requires mockfs and cannot validate the APFS root.
 volatile unsigned int surface_m5_apfs_stage;
 volatile unsigned int surface_m5_mounts;
+volatile unsigned int surface_m5_data_stage;
+static bool surface_m5_clone;
 
 static bool
 surface_m5_check_apfs(void)
@@ -12,9 +14,14 @@ surface_m5_check_apfs(void)
     mount_t mp;
     char name[MFSTYPENAMELEN] = {0};
 
-    if (!PE_parse_boot_argn("surface-m5", &mode, sizeof(mode)) || mode != 5) {
+    if (!PE_parse_boot_argn("surface-m5", &mode, sizeof(mode)) || (mode != 5 && mode != 6)) {
         return false;
     }
+    // Only the dedicated virt-data loader requests mode 6. Its 12 GiB
+    // window must fit entirely inside the QEMU virt 16 GiB RAM aperture.
+    // The measured tablet allocation starts above the end of this range.
+    surface_m5_clone = mode == 6 && gPhysBase >= 0x40000000ULL &&
+        real_avail_end <= 0x440000000ULL && real_avail_end - gPhysBase == (12ULL << 30);
     surface_m5_apfs_stage = 1;
     if (rootvnode && vnode_isvroot(rootvnode) && (mp = vnode_mount(rootvnode))) {
         vfs_name(mp, name);
@@ -30,16 +37,21 @@ surface_m5_check_apfs(void)
 // Use the filesystem's volume-group lookup. No disk units, local volume
 // identifiers or paths taken from boot arguments are accepted here.
 static mount_t
-surface_m5_mount_role(const char *path, uint32_t role, mount_t origin)
+surface_m5_mount_role(const char *path, uint32_t role, mount_t origin, bool writable)
 {
     vfs_context_t ctx = vfs_context_kernel();
     mount_t mp = NULL;
     vnode_t vp = NULLVP;
     char name[MFSTYPENAMELEN] = {0};
+    if (writable && (!surface_m5_clone || role != KERNEL_MOUNT_DATAVOL)) {
+        return NULL;
+    }
+    const int flags = writable ? 0 : MNT_RDONLY;
     int error = kernel_mount("apfs", NULLVP, NULLVP, path, origin, 0,
-        MNT_RDONLY | MNT_NOFOLLOW, role, ctx);
+        flags | MNT_NOFOLLOW, role, ctx);
+    printf("Surface M5 APFS mount role=%x error=%d\n", role, error);
     if (!error) {
-        error = vnode_lookup(path, 0, &vp, ctx);
+        error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
     }
     if (!error) {
         mp = vnode_mount(vp);
@@ -47,14 +59,72 @@ surface_m5_mount_role(const char *path, uint32_t role, mount_t origin)
             vfs_name(mp, name);
         }
         if (!mp || mp == origin || !vnode_isvroot(vp) || strcmp(name, "apfs") ||
-            (vfs_flags(mp) & (MNT_ROOTFS | MNT_RDONLY)) != MNT_RDONLY) {
+            (vfs_flags(mp) & MNT_ROOTFS) || strcmp(vfs_statfs(mp)->f_mntonname, path)) {
             mp = NULL;
             error = EINVAL;
         }
         vnode_put(vp);
     }
-    printf("Surface M5 APFS %s read-only error=%d\n", path, error);
-    return mp;
+    if (mp && writable && vfs_isrdonly(mp) && !(vfs_flags(mp) & MNT_SNAPSHOT)) {
+        // Mount-by-role may inherit the sealed root's read-only state.
+        // Ask VFS to update only this Data volume. Do not alter mp flags.
+        const int keep = (int)vfs_flags(mp) & ~(MNT_RDONLY | MNT_CMDFLAGS);
+        printf("Surface M5 APFS Data initial flags=%x\n", (int)vfs_flags(mp));
+        error = kernel_mount("apfs", NULLVP, NULLVP, path, NULL, 0,
+            keep | MNT_UPDATE | MNT_NOFOLLOW, 0, ctx);
+        printf("Surface M5 APFS Data update error=%d flags=%x\n", error, (int)vfs_flags(mp));
+    }
+    if (mp && !error && (vfs_flags(mp) & (MNT_ROOTFS | MNT_RDONLY)) != flags) {
+        error = EROFS;
+    }
+    printf("Surface M5 APFS %s %s error=%d\n", path, writable ? "clone-rw" : "read-only", error);
+    return error ? NULL : mp;
+}
+
+// One new file at the root of the disposable Data volume. Refuse existing
+// entries and symlinks. Close, flush and reopen to test the VFS path. The
+// host independently verifies the file after QEMU exits, then drops the clone.
+static int
+surface_m5_clone_io(mount_t data, bool writing)
+{
+    static const char path[] = "/System/Volumes/Data/.surface-m5-clone-check";
+    static unsigned char block[4096];
+    vfs_context_t ctx = vfs_context_kernel();
+    vnode_t vp = NULLVP;
+    // VNODE_LOOKUP_NOFOLLOW_ANY covers the entire path. XNU rejects an
+    // additional O_NOFOLLOW on the final component with EINVAL.
+    const int flags = writing ? (FWRITE | O_CREAT | O_EXCL) : FREAD;
+    int error = vnode_open(path, flags, 0644, VNODE_LOOKUP_NOFOLLOW_ANY, &vp, ctx);
+    if (error) {
+        printf("Surface M5 APFS clone open writing=%d error=%d\n", writing, error);
+        return error;
+    }
+    if (vnode_mount(vp) != data || !vnode_isreg(vp)) {
+        error = EINVAL;
+    } else {
+        int resid = 0;
+        for (unsigned int i = 0; i < sizeof(block); i++) {
+            block[i] = writing ? (unsigned char)(i * 37 + i / 256 + 11) : 0;
+        }
+        error = vn_rdwr(writing ? UIO_WRITE : UIO_READ, vp, (caddr_t)block, sizeof(block),
+            0, UIO_SYSSPACE, writing ? IO_SYNC : 0, vfs_context_ucred(ctx), &resid,
+            vfs_context_proc(ctx));
+        if (!error && resid) {
+            error = EIO;
+        }
+        if (!error && writing) {
+            error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
+        } else if (!error) {
+            for (unsigned int i = 0; i < sizeof(block); i++) {
+                if (block[i] != (unsigned char)(i * 37 + i / 256 + 11)) {
+                    error = EIO;
+                    break;
+                }
+            }
+        }
+    }
+    int close_error = vnode_close(vp, flags, ctx);
+    return error ? error : close_error;
 }
 
 static void
@@ -65,14 +135,34 @@ surface_m5_mount_group(void)
     }
     mount_t origin = vnode_mount(rootvnode);
     mount_t preboot = surface_m5_mount_role("/System/Volumes/Preboot",
-        KERNEL_MOUNT_PREBOOTVOL, origin);
+        KERNEL_MOUNT_PREBOOTVOL, origin, false);
     if (preboot) {
         surface_m5_mounts |= 1;
     }
+    if (!preboot) {
+        return;
+    }
     mount_t data = surface_m5_mount_role("/System/Volumes/Data",
-        KERNEL_MOUNT_DATAVOL, origin);
+        KERNEL_MOUNT_DATAVOL, origin, surface_m5_clone);
     if (data && data != preboot) {
         surface_m5_mounts |= 2;
     }
     printf("Surface M5 APFS volume roles=%u\n", surface_m5_mounts);
+    if (surface_m5_clone && surface_m5_mounts == 3 &&
+        (vfs_flags(origin) & MNT_RDONLY) && (vfs_flags(preboot) & MNT_RDONLY)) {
+        surface_m5_data_stage = 1;
+        int error = surface_m5_clone_io(data, true);
+        if (!error) {
+            surface_m5_data_stage = 2;
+            error = VFS_SYNC(data, MNT_WAIT, vfs_context_kernel());
+        }
+        if (!error) {
+            surface_m5_data_stage = 3;
+            error = surface_m5_clone_io(data, false);
+        }
+        if (!error) {
+            surface_m5_data_stage = 4;
+        }
+        printf("Surface M5 APFS clone I/O stage=%u error=%d\n", surface_m5_data_stage, error);
+    }
 }

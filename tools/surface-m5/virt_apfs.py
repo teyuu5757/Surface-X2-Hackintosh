@@ -18,7 +18,17 @@ from package import m3, profiles, F
 
 BASE = WORK / "virt-apfs"
 PROBE = WORK / "virt-aes-probe"
+DATA = WORK / "virt-data"
 ARGS = F.args.replace(" rd=md0", "") + " surface-m5=5"
+
+
+def variant(probe=False, data_clone=False):
+    """Return the EFI directory, KC directory and fixed guest arguments."""
+    if probe and data_clone:
+        raise ValueError("the AES probe and Data clone are separate guests")
+    if data_clone:
+        return DATA, BASE, ARGS.replace("surface-m5=5", "surface-m5=6")
+    return (PROBE, PROBE, ARGS) if probe else (BASE, BASE, ARGS)
 
 
 def boot_tree(record, report, auth, seed=None):
@@ -61,11 +71,14 @@ def boot_tree(record, report, auth, seed=None):
     return encode(tree)
 
 
-def config(probe=False):
+def config(probe=False, data_clone=False):
+    _, _, args = variant(probe, data_clone)
     title = b"VIRT ONLY - AES probe (may panic)" if probe else b"VIRT ONLY - macOS 27.3 USB APFS"
+    if data_clone:
+        title = b"VIRT ONLY - disposable Data clone"
     return (pkg.menu(2).replace(b"VIRT ONLY - USB readback", title)
             .replace(b'initrd = "m5.img"\n', b"")
-            .replace(pkg.args(2).encode(), ARGS.encode()))
+            .replace(pkg.args(2).encode(), args.encode()))
 
 
 def check_members(members, probe):
@@ -92,8 +105,8 @@ def evidence(image, directory, probe):
     return record, report, cache.read_bytes()
 
 
-def header(tree, cache, manifest, probe):
-    source = PROBE if probe else BASE
+def header(tree, cache, manifest, probe, data_clone):
+    _, source, args = variant(probe, data_clone)
     checksum = zlib.crc32((source / "m5.kc").read_bytes())
     prop = b"isys".ljust(32, b"\0") + (16).to_bytes(4, "little") + bytes(16)
     if tree.count(prop) != 1:
@@ -102,32 +115,33 @@ def header(tree, cache, manifest, probe):
     return (m3.array("SurfaceM5Trust", cache) +
             m3.array("SurfaceM5Manifest", manifest) +
             f'#define SURFACE_M5_MANIFEST_SLOT {slot}U\n' +
-            f'STATIC CONST CHAR16 SurfaceM5Args[] = L"{ARGS}";\n' +
+            f'STATIC CONST CHAR16 SurfaceM5Args[] = L"{args}";\n' +
             f'#define SURFACE_M5_KERNEL_CRC {checksum}U\n#define SURFACE_M5_TREE_CRC {zlib.crc32(tree)}U\n')
 
 
-def build(image, directory, probe=False):
-    base = PROBE if probe else BASE
+def build(image, directory, probe=False, data_clone=False):
+    base, _, _ = variant(probe, data_clone)
     record, report, cache = evidence(image, directory, probe)
     auth = (directory / "root_hash.img4").read_bytes()
     tree = boot_tree(record, report, auth)
     manifest = system.root_parts(auth,report["snapshot"],report["manifest"])[2]
     base.mkdir(mode=0o700, exist_ok=True)
     (base / "m5.kc.adt").write_bytes(tree)
-    (base / "SurfaceM5.h").write_text(header(tree, cache, manifest, probe))
+    (base / "SurfaceM5.h").write_text(header(tree, cache, manifest, probe, data_clone))
 
 
-def stage(esp, image, directory, probe=False):
-    base = PROBE if probe else BASE
+def stage(esp, image, directory, probe=False, data_clone=False):
+    base, source, args = variant(probe, data_clone)
     record, report, cache = evidence(image, directory, probe)
     tree = (base / "m5.kc.adt").read_bytes()
     seed = profiles.parse_adt(tree)["children"]["chosen"]["props"]["random-seed"]
     auth = (directory / "root_hash.img4").read_bytes()
     manifest = system.root_parts(auth,report["snapshot"],report["manifest"])[2]
-    if tree != boot_tree(record, report, auth, seed) or (base/"SurfaceM5.h").read_text() != header(tree, cache, manifest, probe):
+    if (tree != boot_tree(record, report, auth, seed) or
+            (base/"SurfaceM5.h").read_text() != header(tree, cache, manifest, probe, data_clone)):
         raise ValueError("rebuild the APFS boot files")
     loader = (base / "efi/DarwinBoot.efi").read_bytes()
-    if (loader.count(cache) != 1 or loader.count(manifest) != 1 or (ARGS + "\0").encode("utf-16-le") not in loader or
+    if (loader.count(cache) != 1 or loader.count(manifest) != 1 or (args + "\0").encode("utf-16-le") not in loader or
             "SURFACE-M5 VIRT APFS before EBS".encode("utf-16-le") not in loader):
         raise ValueError("wrong APFS EFI")
     boot = esp / "EFI/BOOT"
@@ -136,8 +150,8 @@ def stage(esp, image, directory, probe=False):
     menu.mkdir()
     shutil.copyfile(base / "efi/UniXNU.efi", boot / "BOOTAA64.EFI")
     (menu / "DarwinBoot.efi").write_bytes(loader)
-    (menu / "unixnu.toml").write_bytes(config(probe))
-    shutil.copyfile(base / "m5.kc", menu / "m5.kc")
+    (menu / "unixnu.toml").write_bytes(config(probe, data_clone))
+    shutil.copyfile(source / "m5.kc", menu / "m5.kc")
     (menu / "m5.kc.adt").write_bytes(tree)
     (menu / "m5.kc.trustcache").write_bytes(cache)
     shutil.copyfile(kc.BUILD / "License-corecrypto.txt", esp / "License-corecrypto.txt")
@@ -148,12 +162,14 @@ if __name__ == "__main__":
     ap.add_argument("image", type=Path)
     ap.add_argument("--metadata", type=Path, default=WORK / "system")
     ap.add_argument("--verify", action="store_true")
-    ap.add_argument("--aes-probe", action="store_true", help="Separate QEMU probe. Hardware key requests can panic")
+    guest = ap.add_mutually_exclusive_group()
+    guest.add_argument("--aes-probe", action="store_true", help="Separate QEMU probe. Hardware key requests can panic")
+    guest.add_argument("--data-clone", action="store_true", help="QEMU disposable Data volume test only")
     cfg = ap.parse_args()
     os.umask(0o077)
     if not cfg.verify:
-        build(cfg.image, cfg.metadata, cfg.aes_probe)
+        build(cfg.image, cfg.metadata, cfg.aes_probe, cfg.data_clone)
     else:
         with tempfile.TemporaryDirectory() as tmp:
-            stage(Path(tmp) / "esp", cfg.image, cfg.metadata, cfg.aes_probe)
+            stage(Path(tmp) / "esp", cfg.image, cfg.metadata, cfg.aes_probe, cfg.data_clone)
     print("Verified APFS inputs" if cfg.verify else "Generated private QEMU APFS header")
