@@ -110,9 +110,11 @@ def check_symbols(macho_path: Path):
 
 def check_surface_kernel(macho_path: Path):
     entry = check_macho(macho_path)
-    nm = shutil.which("llvm-nm") or shutil.which("nm")
+    nm = shutil.which("llvm-nm") or shutil.which("llvm-nm-21") or shutil.which("nm")
     if not nm:
         raise RuntimeError("Install llvm-nm or Xcode nm for Surface kernel checks")
+    if subprocess.check_output([nm, "-u", str(macho_path)], text=True).strip():
+        raise ValueError("undefined symbols in standalone Surface kernel")
     out = subprocess.check_output([nm, str(macho_path)], text=True)
     symbols = {}
     for line in out.splitlines():
@@ -130,7 +132,8 @@ def check_surface_kernel(macho_path: Path):
     if any(s in out for s in ("linux64_host", "pl030")) or not all(
             name in out for name in ("ArmDTPlatform", "ArmCpu")):
         raise ValueError("unexpected Surface platform symbols")
-    print("[OK] k27 first CPU, EL2 guard, VM and platform symbols")
+    print("[OK] k27 first CPU, EL2 guard, VM and platform symbols, no undefined symbols")
+    return {name: int(address, 16) for name, address in symbols.items()}
 
 
 def check_adt(adt_path: Path):

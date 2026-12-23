@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools/stage1-kernel"))
 from surface_m2 import build_surface_adt, check_surface_adt, GICD, WINDOW, CPUS
 from verify_stage1 import parse_adt
+from k27_full import virt_adt
 
 
 class TreeTests(unittest.TestCase):
@@ -23,6 +24,19 @@ class TreeTests(unittest.TestCase):
         self.assertEqual(chosen["dram-size"], bytes(8))
         self.assertEqual(chosen["darwinboot-memory-size"], struct.pack("<Q", WINDOW))
         self.assertEqual([mpidr for mpidr, _ in CPUS if mpidr >> 16 == 1][0], 0x10000)
+
+    def test_virt_isolation(self):
+        guest = virt_adt(self.data)
+        with self.assertRaises(ValueError):
+            check_surface_adt(guest, parse_adt)
+        check_surface_adt(self.data, parse_adt)
+        expected = parse_adt(self.data)
+        bus = expected["children"]["arm-io"]
+        bus["props"]["ranges"] = struct.pack("<3Q", 0, 0x08000000, 0xC0000)
+        intc = bus["children"]["intc"]["props"]
+        intc["reg"] = struct.pack("<4Q", 0, 0x10000, 0xA0000, 0x20000)
+        intc["redistributor-stride"] = struct.pack("<Q", 0x20000)
+        self.assertEqual(parse_adt(guest), expected)
 
     def test_corruption(self):
         slot = self.data.index(b"dram-base".ljust(32, b"\0")) + 36

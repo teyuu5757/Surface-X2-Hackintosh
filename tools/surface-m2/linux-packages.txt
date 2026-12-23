@@ -1,0 +1,5 @@
+git ca-certificates build-essential autoconf automake libtool libtool-bin pkg-config
+python3 python3-mako python3-yaml python3-packaging ninja-build cmake bison flex m4
+unifdef tcsh pax libbsd-dev uuid-dev libssl-dev zlib1g-dev cpio xz-utils zstd ccache
+7zip libxml2-dev libtinfo-dev libzstd-dev patch rsync file bzip2 xxd perl
+llvm-21-dev clang-21 lld-21

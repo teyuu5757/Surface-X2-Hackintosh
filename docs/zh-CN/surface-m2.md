@@ -1,6 +1,6 @@
 # Surface Pro 13 英寸第 12 版 X2 Elite · M2 原生 EL2
 
-**仅限开发和 QEMU。** [measured] [M0 和两轮 M1](surface-probe.md) 已在目标机运行。M2 在 QEMU 执行了 k27 的冷启动汇编。完整内核尚未链接，尚未在 Surface 上退出 UEFI 启动服务。不要把测试载荷或 M2 复制到启动盘。保留 Windows、Linux 和 M1 的恢复入口。
+**仅限开发和 QEMU。** [measured] [M0 和两轮 M1](surface-probe.md) 已在目标机运行。完整 k27 内核已链接，QEMU 中的真实 `arm_vm_init` 已在 EL2t 返回。尚未在 Surface 上运行 M2。不要把测试载荷或 M2 复制到启动盘。保留 Windows、Linux 和 M1 的恢复入口。
 
 ## 硬件证据和启动条件
 
@@ -14,7 +14,7 @@
 
 1. [measured] Surface 版 DarwinBoot 只接受控制台 GOP，从单个高地址常规内存描述符申请 4 GiB 和首个 2 MiB 块的前缀。前缀由加载器持有。实际物理基址和 4 GiB 长度写入 `boot_args` 和 `/chosen/dram-*`。最后一次内存图必须确认整个分配属于加载器。禁止复用 Yoga 的显存地址。
 2. [measured] 退出启动服务后，绿色条表示加载器开始交接。加载器关闭缓存和 MMU，设置并回读 E2H/TGE，直接跳到 EL2h。洋红色方块表示通过 `start_first_cpu` 入口检查。两者都不能证明 C 初始化成功。内核沿用 VHE 的寄存器别名，切至 SP0，异常返回使用 EL2 状态。
-3. [measured] QEMU 11.2 通过 EL1 和 EL2 交接、缺少参数、级别不符、无 VHE、旧 DRAM 地址和内存不足七项测试。另一个测试由 Xcode 汇编真实 k27 的 `__start`、`start_first_cpu`、页表代码和 `set_mmu_ttb`。在替代 `arm_init` 的测试桩里检查高虚拟地址、4 KiB 页、TTBR1、SP0 和启动参数，并通过测试向量接收 IRQ 26、执行 ERET。QEMU 固件已设 E2H=1。真实 C 初始化、完整 locore、ArmCpu 驱动和系统启动仍未验证。
+3. [measured] QEMU 11.2 通过 EL1 和 EL2 交接、缺少参数、级别不符、无 VHE、旧 DRAM 地址和内存不足七项测试。另一个测试由 Xcode 汇编真实 k27 的 `__start`、`start_first_cpu`、页表代码和 `set_mmu_ttb`。在替代 `arm_init` 的测试桩里检查高虚拟地址、4 KiB 页、TTBR1、SP0 和启动参数，并通过测试向量接收 IRQ 26、执行 ERET。QEMU 固件已设 E2H=1。完整内核的早期虚拟内存测试见下文。驱动中断与系统启动仍待验证。
 
 [measured] 第八项测试还运行了从内核补丁编译的 C 函数 `surface_m2_host_ready`，用 k27 的 `boot_args` 定义验证交接。[inference] 完整内核调试时可读取 `surface_m2_stage`。1 表示 C 入口检查通过，2 表示 DRAM 与启动参数一致，即将进入 `arm_vm_init`，3 表示该函数返回后仍在 EL2。测试桩不会设置这些阶段值。
 
@@ -45,9 +45,20 @@ python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE"
 python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case k27
 ```
 
-完整链接需要 Linux 上已准备好的 `DVM_DIR`，包括 bin26 的 target-clang、target-clang++、gunyah-linux.mk、fakeroot、KDK 头文件、libfirehose_kernel.a 和 IIG 输出。此入口仍在开发，依赖齐备后才能检验链接。完整检查要求实际 VM 和平台符号，会拒绝上述测试桩。
+## 完整内核和虚拟内存测试
+
+[measured] 在 ARM64 Ubuntu 24.04 中使用 Python 3.12 和 [LLVM 21](https://apt.llvm.org/) 构建。使用不含空格的 Linux 路径，先完成上面的源码和 ADT 准备。配置 LLVM 软件源后在专用环境安装所列软件包。默认工具链保存在 `build/surface-m2/linux-dvm`。也可以指定准备好的 `DVM_DIR` 并跳过准备脚本。
+
+[upstream] 这套 k27 工具链使用锁定的第三方镜像中的 `iPhoneOS26.5.sdk` 提供头文件和 arm64e 目标配置，编译时指定 `XNU_TARGET_OS_OSX`。脚本仅检出该版 SDK，按锁文件核对提交和 SDKSettings。它从 CLTools 包提取内核运行库，从 KDK 提取头文件，并生成 bin26、fakeroot 和 libfirehose_kernel.a。无需 IPSW、Darling 或手机驱动。所有下载和内核产物留在本地。
 
 ```sh
-bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2
+xargs -a tools/surface-m2/linux-packages.txt sudo apt-get install --no-install-recommends
+python3 tools/surface-m2/prepare-linux.py --jobs 8
+JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2
 python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case full
 ```
+
+[measured] 完整链接产物为 22.85 MiB 的 arm64e Mach-O，未定义符号为 0。检查器会拒绝第八项测试的替代内核。第九项测试加载同一份内核，仅在临时 ADT 中替换 QEMU virt 的 GIC 地址和步长，计数器设为 19.2 MHz。通过私有 QMP 套接字读取实际装载地址对应的 `surface_m2_stage`，确认值为 3、PC 在高地址且状态为 EL2t 后结束测试。日志为 `build/surface-m2/qemu-full.log`。
+
+[measured] 在独立的延长运行中，`vm_map_store_crypto_init` 调用 `crypto_random_kmem_ctx_size` 时发生数据中止，FAR 为 `0x150`，`g_crypto_funcs` 为空，`armcpu_gic_ready` 为 0。[inference] 继续启动前需解决 corecrypto 在 EARLY_BOOT 前的注册依赖。第九项通过只证明早期虚拟内存初始化完成。

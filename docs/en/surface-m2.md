@@ -1,6 +1,6 @@
 # Surface Pro 13-inch 12th Edition X2 Elite · M2 native EL2
 
-**Development and QEMU only.** [measured] [M0 and two M1 runs](surface-probe.md) completed on the Surface. M2 executed the k27 cold boot assembly in QEMU. The full kernel link and ExitBootServices on the Surface are pending. Keep M2 and test payloads off boot media. Preserve Windows, Linux and M1 recovery paths.
+**Development and QEMU only.** [measured] [M0 and two M1 runs](surface-probe.md) completed on the Surface. The linked k27 kernel returned from the real `arm_vm_init` at EL2t in QEMU. M2 has not run on the Surface. Keep M2 and test payloads off boot media. Preserve Windows, Linux and M1 recovery paths.
 
 ## Evidence and entry requirements
 
@@ -14,7 +14,7 @@
 
 1. [measured] Surface DarwinBoot requires console GOP. Allocate 4 GiB plus the leading part of the first 2 MiB block from a single high conventional descriptor. The loader owns the prefix. Write the actual physical base and 4 GiB size into `boot_args` and `/chosen/dram-*`. Recheck ownership of the entire allocation on the final memory map. Never reuse the Yoga framebuffer address.
 2. [measured] A green stripe marks the start of the handoff after ExitBootServices. The loader disables caches and translation, sets and reads back E2H/TGE, then branches directly into EL2h. A magenta square marks the `start_first_cpu` guard passing. Neither marker proves C initialization. The kernel uses VHE register aliases, switches to SP0 and uses EL2 exception return state.
-3. [measured] QEMU 11.2 passed EL1 and EL2 handoff plus refusals for missing arguments, mismatched level, absent VHE, stale DRAM address and insufficient memory. An eighth test uses Xcode to assemble k27’s actual `__start`, `start_first_cpu`, page tables and `set_mmu_ttb`. A test stub at `arm_init` checks high virtual addresses, 4 KiB pages, TTBR1, SP0 and boot arguments. A test vector takes IRQ 26 and executes ERET. QEMU firmware already set E2H=1. Real C initialization, full locore, ArmCpu and OS boot remain untested.
+3. [measured] QEMU 11.2 passed EL1 and EL2 handoff plus refusals for missing arguments, mismatched level, absent VHE, stale DRAM address and insufficient memory. An eighth test uses Xcode to assemble k27’s actual `__start`, `start_first_cpu`, page tables and `set_mmu_ttb`. A test stub at `arm_init` checks high virtual addresses, 4 KiB pages, TTBR1, SP0 and boot arguments. A test vector takes IRQ 26 and executes ERET. QEMU firmware already set E2H=1. See the full kernel test below for early VM initialization. Driver interrupt delivery and OS boot remain unverified.
 
 [measured] The eighth test also runs the patched kernel C function `surface_m2_host_ready` against the k27 `boot_args` definition. [inference] In the full kernel, inspect `surface_m2_stage` in a debugger. Stage 1 marks the C handoff check, 2 marks agreement between DRAM properties and boot arguments just before `arm_vm_init`, and 3 confirms EL2 after it returns. The test stub never sets these stage values.
 
@@ -45,9 +45,20 @@ Use the same EFI directory and staged source on a Mac with Xcode for the eighth 
 python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case k27
 ```
 
-The full link requires a prepared Linux `DVM_DIR` including bin26 target-clang and target-clang++, gunyah-linux.mk, fakeroot, KDK headers, libfirehose_kernel.a and IIG outputs. This build path is experimental and still needs a full link. The full validator requires VM and platform symbols and rejects the cold test stub.
+## Full kernel and virtual memory test
+
+[measured] Built on ARM64 Ubuntu 24.04 using Python 3.12 and [LLVM 21](https://apt.llvm.org/). Use a Linux path without spaces and prepare the sources and ADT above. Enable the LLVM repository and install the listed packages in a dedicated environment. The toolchain defaults to `build/surface-m2/linux-dvm`. Alternatively set `DVM_DIR` to a prepared toolchain and skip the preparation script.
+
+[upstream] This k27 toolchain uses the headers and arm64e target settings from `iPhoneOS26.5.sdk` with `XNU_TARGET_OS_OSX`. The script checks out just this SDK from the pinned third-party mirror and checks the commit and SDKSettings against the lock. It extracts the kernel runtime from CLTools and headers from the KDK, then prepares bin26, fakeroot and libfirehose_kernel.a. It needs no IPSW, Darling or phone drivers. Keep downloads and kernel outputs local.
 
 ```sh
-bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2
+xargs -a tools/surface-m2/linux-packages.txt sudo apt-get install --no-install-recommends
+python3 tools/surface-m2/prepare-linux.py --jobs 8
+JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2
 python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case full
 ```
+
+[measured] The linked 22.85 MiB arm64e Mach-O has zero undefined symbols. Validation rejects the stub from test eight. Test nine runs the same linked kernel with a temporary ADT that changes only the GIC geometry for QEMU virt. The counter runs at 19.2 MHz. A private QMP socket reads `surface_m2_stage` using the actual load address. The test ends when it observes stage 3, a high PC and EL2t. See `build/surface-m2/qemu-full.log`.
+
+[measured] A separate longer run hit a data abort in `crypto_random_kmem_ctx_size` called by `vm_map_store_crypto_init`. FAR was `0x150`, `g_crypto_funcs` was null and `armcpu_gic_ready` was zero. [inference] Further boot progress requires corecrypto registration before this EARLY_BOOT consumer. Test nine covers only early VM initialization.

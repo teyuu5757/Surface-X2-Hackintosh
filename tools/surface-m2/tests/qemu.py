@@ -17,8 +17,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BUILD = ROOT / "build/surface-m2"
 sys.path.insert(0, str(ROOT / "tools/stage1-kernel"))
-from surface_m2 import OUTPUT, check_surface_adt
-from verify_stage1 import parse_adt
+from surface_m2 import COUNTER, OUTPUT, check_surface_adt
+from verify_stage1 import check_surface_kernel, parse_adt
 
 
 def macho(work, el, data):
@@ -64,11 +64,18 @@ def run(args, case):
         shutil.copyfile(args.efi / "DarwinBoot.efi", menu / "DarwinBoot.efi")
         data = OUTPUT.read_bytes()
         check_surface_adt(data, parse_adt)
+        if case == "full":
+            from k27_full import observe, virt_adt
+            kernel = OUTPUT.with_suffix("")
+            symbols = check_surface_kernel(kernel)
+            data = virt_adt(data)
         if case == "stale":
             offset = data.index(b"dram-base".ljust(32, b"\0")) + 36
             data = data[:offset] + struct.pack("<Q", 1 << 32) + data[offset+8:]
         (menu / "test.macho.adt").write_bytes(data)
-        if case == "k27":
+        if case == "full":
+            shutil.copyfile(kernel, menu / "test.macho")
+        elif case == "k27":
             from k27_cold import build
             from verify_stage1 import check_macho
             cold = build(work, BUILD / "kernel-el2/xnu")
@@ -100,7 +107,10 @@ args = "{option}"
 enabled = true
 ''')
         machine = "virt,gic-version=3,virtualization=" + ("on" if el == 2 else "off")
-        cmd = [args.qemu, "-M", machine, "-cpu", "cortex-a57" if case == "novhe" else "max", "-smp", "1", "-accel", "tcg",
+        cpu = "cortex-a57" if case == "novhe" else "max"
+        if case == "full":
+            cpu += f",cntfrq={COUNTER}"
+        cmd = [args.qemu, "-M", machine, "-cpu", cpu, "-smp", "1", "-accel", "tcg",
                "-m", "4096" if case == "small" else "8192", "-L", str(args.firmware.parent), "-bios", str(args.firmware),
                "-nodefaults", "-no-reboot", "-display", "none", "-serial", "stdio", "-monitor", "none",
                "-nic", "none", "-device", "ramfb", "-drive", f"if=none,id=test,format=raw,readonly=on,file=fat:ro:{media}",
@@ -114,6 +124,11 @@ enabled = true
         if case == "k27":
             wanted = [b"SURFACE-M2 before EBS EL2",
                       b"M2-K27 EL2t MMU ON 4K TTBR1 high VA boot_args SP0 IRQ26 ERET PASS (arm_init stub)"]
+        if case == "full":
+            sock = work / "qmp.sock"
+            cmd.extend(["-qmp", f"unix:{sock},server=on,wait=off"])
+            wanted = [b"SURFACE-M2 before EBS EL2"]
+        observed = False
         start = time.monotonic()
         log = bytearray()
         with sp.Popen(cmd, stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.STDOUT) as proc:
@@ -127,6 +142,8 @@ enabled = true
                     log.extend(chunk)
                     if wanted[-1] in log or b"M2-TEST FAIL" in log or b"returned Unsupported" in log:
                         break
+                if case == "full" and wanted[-1] in log:
+                    observed = observe(sock, log, symbols, start + args.timeout)
             finally:
                 proc.terminate()
                 try:
@@ -140,9 +157,12 @@ enabled = true
         ok = all(t in clean for t in wanted) and b"M2-TEST FAIL" not in clean
         if negative:
             ok = ok and b"before EBS" not in clean and b"M2-TEST" not in clean
+        if case == "full":
+            ok = ok and observed
         if not ok:
             raise SystemExit(f"FAIL, see {path}\n{clean[-800:].decode(errors='replace')}")
-        print(f"PASS {path.name} in {time.monotonic()-start:.1f}s", flush=True)
+        scope = " (EL2t through arm_vm_init only)" if case == "full" else ""
+        print(f"PASS {path.name}{scope} in {time.monotonic()-start:.1f}s", flush=True)
 
 
 if __name__ == "__main__":
@@ -152,7 +172,8 @@ if __name__ == "__main__":
     parser.add_argument("--qemu", default="qemu-system-aarch64")
     parser.add_argument("--timeout", type=int, default=90)
     cases = ("el2", "el1", *REFUSALS)
-    parser.add_argument("--case", choices=(*cases, "k27", "all"), default="all")
+    parser.add_argument("--case", choices=(*cases, "k27", "full", "all"), default="all",
+                        help="full checks the linked kernel through arm_vm_init, then terminates QEMU")
     parser.add_argument("--with-k27", action="store_true",
                         help="also build and execute the staged k27 cold assembly (Xcode)")
     args = parser.parse_args()

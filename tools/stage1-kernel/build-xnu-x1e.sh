@@ -5,6 +5,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DVM="${DVM_DIR:-$HOME/Documents/Github/xnulinux-dvm}"
+if [[ "${1:-}" == --surface-m2 ]]; then
+  DVM="${DVM_DIR:-$ROOT/build/surface-m2/linux-dvm}"
+fi
 X="$DVM/out/x12377"
 TC="$DVM/toolchains/linux"
 FR="$X/fakeroot"
@@ -19,6 +22,13 @@ case "${1:-}" in
     KERNEL_OUT="$OUT_EFI/kernel-surface.macho"
     DARWIN_VERSION=25.5.0
     X1E_KC_PROFILE=legacy
+    export GUNYAH_LINUX_BIN="$TC/bin26"
+    export PATH="/usr/lib/llvm-21/bin:$PATH"
+    export SURFACE_LLVM_AR="$(command -v llvm-ar || true)"
+    if [ ! -x "$SURFACE_LLVM_AR" ]; then
+      echo "Missing llvm-ar for Surface platform archives" >&2
+      exit 1
+    fi
     if [ ! -f "$WORK/k27.tree" ] || ! grep -qx e023dd3da56fbd707c3fd179b029482ee0741be3 "$WORK/k27.tree"; then
       echo "Run tools/surface-m2/prepare-kernel.sh first" >&2
       exit 1
@@ -32,7 +42,10 @@ case "${1:-}" in
         missing=1
       fi
     done
-    [ "$missing" -eq 0 ] || exit 1
+    if [ "$missing" -ne 0 ]; then
+      echo "Prepare a Surface toolchain with python3 tools/surface-m2/prepare-linux.py" >&2
+      exit 1
+    fi
     ;;
   *) echo "usage: $0 [--surface-m2]" >&2; exit 2 ;;
 esac
@@ -194,7 +207,8 @@ for name in ("ArmDTPlatform", "ArmCpu"):
     compile_cpp(name, src, obj)
     if lib.exists():
         lib.unlink()
-    subprocess.run(["/usr/bin/llvm-ar", "rcs", str(lib), str(obj)], check=True)
+    ar = os.environ.get("SURFACE_LLVM_AR", "/usr/bin/llvm-ar")
+    subprocess.run([ar, "rcs", str(lib), str(obj)], check=True)
 PY
 
 DT_LIB="$WORK/platform/ArmDTPlatform/libArmDTPlatform.a"
