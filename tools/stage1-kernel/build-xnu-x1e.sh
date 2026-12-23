@@ -4,6 +4,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+SURFACE_M3=0
+if [[ "$#" == 1 && "$1" == --surface-m3 ]]; then
+  SURFACE_M3=1
+  set -- --surface-m2 --kc-test
+fi
 DVM="${DVM_DIR:-$HOME/Documents/Github/xnulinux-dvm}"
 if [[ "${1:-}" == --surface-m2 ]]; then
   DVM="${DVM_DIR:-$ROOT/build/surface-m2/linux-dvm}"
@@ -40,9 +45,14 @@ case "${1:-}" in
       # The fileset supplies corecrypto, pthread, Image4 and AMFI through
       # XNU's own kext startup. Never mix these with the standalone archives.
       X1E_SOURCE="$X1E_SOURCE-kc"
+      KERNEL_OUT="$OUT_EFI/kernel-surface-kc.macho"
+      if [[ "$SURFACE_M3" == 1 ]]; then
+        X1E_SOURCE="$ROOT/build/surface-m3/kernel-el2"
+        KERNEL_OUT="$ROOT/build/surface-m3/kernel-surface-m3.macho"
+        grep -q 'surface_m3_wait_pid = retval' "$X1E_SOURCE/xnu/bsd/kern/kern_exit.c"
+      fi
       WORK="$X1E_SOURCE"
       cmp "$ROOT/tools/surface-m2/root_test.inc" "$WORK/xnu/bsd/kern/root_test.inc"
-      KERNEL_OUT="$OUT_EFI/kernel-surface-kc.macho"
       export XNU_NATIVE_TRUST_CACHE=1
       [[ -n "${XNU_KC_SEGADDRS:-}" && "${KERNEL_CONFIG:-DEVELOPMENT}" == DEVELOPMENT ]] || {
         echo "KC test requires DEVELOPMENT and the computed XNU_KC_SEGADDRS" >&2
@@ -109,7 +119,7 @@ case "${1:-}" in
       exit 1
     fi
     ;;
-  *) echo "usage: $0 [--surface-m2]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--surface-m2|--surface-m3]" >&2; exit 2 ;;
 esac
 T="$X1E_SOURCE/xnu"
 OBJ="$WORK/obj"

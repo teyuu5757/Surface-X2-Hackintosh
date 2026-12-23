@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Local QEMU fileset for Surface M2. Use the pinned macOS VM providers."""
+"""Local fileset for Surface M2 (QEMU) or Surface M3. Use the pinned macOS VM providers."""
 import argparse
 import hashlib
 import json
@@ -22,6 +22,9 @@ MEMBER = "1f686b08df055e0685c53a91712e34697edc43d3043b22ef15e34f1852d29b8fa7737b
 PROFILE = "configs/macos-27.2-26B123.json"
 KERNEL = BUILD / "kernel-surface-kc.macho"
 COLLECTION = WORK / "surface.kc"
+M3_BUILD = ROOT / "build/surface-m3"
+M3_KERNEL = M3_BUILD / "kernel-surface-m3.macho"
+M3_COLLECTION = M3_BUILD / "kc/surface.kc"
 AMFI = "com.apple.driver.AppleMobileFileIntegrity"
 ROOTS = [AMFI, "com.apple.kec.pthread", "com.apple.iokit.IOStorageFamily",
          "com.apple.security.sandbox", "com.apple.security.quarantine",
@@ -119,24 +122,27 @@ def matches(segments, flags):
         segments.get(name) == value for name, value in expected.items())
 
 
-def build(tmp, source):
+def build(tmp, source, m3=False):
+    kernel = M3_KERNEL if m3 else KERNEL
+    flags = ["--surface-m3"] if m3 else ["--surface-m2", "--kc-test"]
     # Bootstrapping from the standalone kernel can change segment lengths.
     # Recalculate once from the first KC link, then require convergence.
     layout(tmp, source, BUILD / "kernel-surface.macho")
     for _ in range(2):
         env = dict(os.environ, XNU_KC_SEGADDRS=linker_args(tmp))
-        sp.run(["bash", "tools/stage1-kernel/build-xnu-x1e.sh", "--surface-m2", "--kc-test"],
+        sp.run(["bash", "tools/stage1-kernel/build-xnu-x1e.sh", *flags],
                check=True, cwd=ROOT, env=env)
-        placement = layout(tmp, source, KERNEL)
-        if matches(addresses(KERNEL), linker_args(tmp)):
-            return link(tmp, source, placement)
+        placement = layout(tmp, source, kernel)
+        if matches(addresses(kernel), linker_args(tmp)):
+            return link(tmp, source, placement, m3)
     raise ValueError("kernel segment addresses did not converge after two links")
 
 
-def link(tmp, source, placement=None):
+def link(tmp, source, placement=None, m3=False):
+    kernel, collection = (M3_KERNEL, M3_COLLECTION) if m3 else (KERNEL, COLLECTION)
     if placement is None:
-        placement = layout(tmp, source, KERNEL)
-    if not matches(addresses(KERNEL), linker_args(tmp)):
+        placement = layout(tmp, source, kernel)
+    if not matches(addresses(kernel), linker_args(tmp)):
         raise ValueError("stale kernel layout, use kc.py build")
     pinned(tmp, "scripts/kc-build.py", "scripts/kc_native.py", "scripts/kc_reloc.py")
     builder = tmp / "scripts/kc-build.py"
@@ -149,7 +155,7 @@ def link(tmp, source, placement=None):
     if module["KEPT_POINTER_REBINDS"]:
         raise ValueError("unexpected kext pointer overrides")
     output = tmp / "kernel.kc"
-    module["build"](SimpleNamespace(kc=source, kernel=KERNEL, output=output, keep=ROOTS, native=[]))
+    module["build"](SimpleNamespace(kc=source, kernel=kernel, output=output, keep=ROOTS, native=[]))
     sp.run([sys.executable, ROOT / "tools/stage1-kc/kc_fix_subtype.py", output], check=True)
     parse = module["fileset_kc"].Kernelcache
     old, new = parse(source.read_bytes()), parse(output.read_bytes())
@@ -161,22 +167,27 @@ def link(tmp, source, placement=None):
     for name in [AMFI, "com.apple.kext.CoreTrust", "com.apple.security.AppleImage4", "com.apple.kec.pthread"]:
         const = next(s for s in new.macho(name)["segments"] if s["name"] == "__DATA_CONST")
         bounds[name] = [const["va"], const["va"] + const["size"]]
-    record = {"source": PIN, "const": bounds, "kernel": digest(KERNEL), "fileset": digest(output),
+    record = {"source": PIN, "const": bounds, "kernel": digest(kernel), "fileset": digest(output),
               "members": sorted(new.entries)}
-    output.replace(COLLECTION)
-    (WORK / "record.json").write_text(json.dumps(record, indent=2) + "\n")
-    print(f"Verified {len(new.entries)} fileset members in {COLLECTION.name}")
+    output.replace(collection)
+    (collection.parent / "record.json").write_text(json.dumps(record, indent=2) + "\n")
+    print(f"Verified {len(new.entries)} fileset members in {collection.name}")
 
 
-def verify():
-    record = (WORK / "record.json").read_bytes()
+def verify(m3=False):
+    kernel, collection = (M3_KERNEL, M3_COLLECTION) if m3 else (KERNEL, COLLECTION)
+    record = (collection.parent / "record.json").read_bytes()
     rec = json.loads(record)
-    if (rec["source"] != PIN or rec["kernel"] != digest(KERNEL) or
-            rec["fileset"] != digest(COLLECTION) or rec["members"] != sorted(MEMBERS)):
+    if (rec["source"] != PIN or rec["kernel"] != digest(kernel) or
+            rec["fileset"] != digest(collection) or rec["members"] != sorted(MEMBERS)):
         raise ValueError("rebuild the matched KC kernel and fileset")
-    symbols = check_surface_kernel(KERNEL)
+    symbols = check_surface_kernel(kernel)
     expected = {"_load_init_program", "_amfi_interface_register", "_amfi_core_entitlements_register",
                 "_trust_cache_runtime_init", "_surface_m2_root_stage", "_initproc", "_cs_native4k_page_checks"}
+    if m3:
+        expected.update({"_surface_m3_wait_pid", "_surface_m3_wait_status"})
+    elif "_surface_m3_wait_pid" in symbols:
+        raise ValueError("unexpected M3 kernel in M2")
     if not expected.issubset(symbols) or {"_source_corecrypto14_bootstrap", "_source_pthread_bootstrap"} & symbols.keys():
         raise ValueError("expected the native provider kernel")
     return symbols, rec["const"], record
@@ -185,22 +196,26 @@ def verify():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("fetch", "build", "link", "verify"))
+    parser.add_argument("--m3", action="store_true", help="use the separate Surface M3 kernel and output")
     args = parser.parse_args()
+    work = M3_COLLECTION.parent if args.m3 else WORK
+    work.mkdir(parents=True, mode=0o700, exist_ok=True)
     WORK.mkdir(parents=True, mode=0o700, exist_ok=True)
     source = WORK / "kc27.bin"
-    with tempfile.TemporaryDirectory(dir=WORK) as tmpdir:
+    with tempfile.TemporaryDirectory(dir=work) as tmpdir:
         tmp = Path(tmpdir)
         if args.action == "fetch" and not source.exists():
             fetch(tmp, source)
         if digest(source) != PIN:
             raise ValueError("expected the pinned 26B123 vma2 collection")
         if args.action == "build":
-            build(tmp, source)
+            build(tmp, source, args.m3)
         elif args.action == "verify":
-            verify()
+            verify(args.m3)
             print("Verified matching Surface kernel and fileset")
         elif args.action == "link":
-            link(tmp, source)
+            link(tmp, source, m3=args.m3)
+            verify(args.m3)
 
 
 if __name__ == "__main__":

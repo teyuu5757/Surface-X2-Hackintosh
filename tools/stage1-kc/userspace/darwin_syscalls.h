@@ -1,6 +1,10 @@
 // Clean-room freestanding Darwin ARM64/ARM64e EL0 syscall helpers for Stage 1.3 verification.
 #pragma once
 
+#ifdef DARWIN_SYSCALL_USE_SDK_TYPES
+#include <stdint.h>
+#include <sys/types.h>
+#else
 typedef unsigned char uint8_t;
 typedef unsigned int uint32_t;
 typedef int int32_t;
@@ -8,6 +12,7 @@ typedef unsigned long uint64_t;
 typedef long int64_t;
 typedef unsigned long size_t;
 typedef long ssize_t;
+#endif
 
 enum {
     SYS_exit   = 1,

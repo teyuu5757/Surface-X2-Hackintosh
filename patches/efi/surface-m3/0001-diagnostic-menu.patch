@@ -1,0 +1,61 @@
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -828,4 +828,5 @@
+   DARWIN_LOADER_INPUT             Inputs[DARWIN_INPUT_COUNT];
+
++  BOOLEAN M3;
+   UINT64  El = DarwinCurrentEl ();
+   UINT64  FrameBytes = 0;
+@@ -835,12 +836,14 @@
+   UINT64  Hcr = (El == 8) ? READ_SYSREG (hcr_el2) : 0;
+
+-  Print (L"SURFACE-M2 entry EL%u VH=%u HCR=0x%lx MPIDR=0x%lx\n", (UINT32)(El >> 2), (UINT32)Vh, Hcr, READ_SYSREG (mpidr_el1));
++  Print (L"SURFACE entry EL%u VH=%u HCR=0x%lx MPIDR=0x%lx\n", (UINT32)(El >> 2), (UINT32)Vh, Hcr, READ_SYSREG (mpidr_el1));
+
+   (VOID)This;
+   if ((Request == NULL) || (Request->Volume == NULL) || (Request->KernelPath == NULL)) { return EFI_INVALID_PARAMETER; }
++  M3 = (Request->Ramdisk != NULL);
+   if ((Request->KextCount != 0) || (Request->DeviceTree != NULL) || (Request->DeviceTreeSize != 0) ||
+-      !SurfaceTestDisk (Request->Ramdisk, Request->RamdiskSize) ||
++      (M3 ? !SurfaceTestDisk (Request->Ramdisk, Request->RamdiskSize) : (Request->RamdiskSize != 0)) ||
+       (Request->BootArgs == NULL) ||
+-      (StrCmp (Request->BootArgs, L"-v cpus=1 sheng-smp=0 surface-m2=2 rd=md0") != 0) ||
++      (StrCmp (Request->BootArgs, M3 ? L"-v cpus=1 sheng-smp=0 surface-m2=2 rd=md0" :
++                                     L"-v cpus=1 sheng-smp=0 surface-m2=2") != 0) ||
+       (El != 8) || (READ_SYSREG (mpidr_el1) & 0xff00ffffffULL) ||
+       (((Granules >> 28) & 15) > 1) || ((Granules & 15) < 2) || ((Granules & 15) > 6) ||
+@@ -888,4 +891,6 @@
+   Status = ParseKernel (Image, ImageSize, &Kernel);
+   if (EFI_ERROR (Status)) { goto Fail; }
++  // Only the M3 fileset can receive the matching disk and trust module.
++  if (U32 ((CONST UINT8 *)Image + 12) != (M3 ? 12U : 2U)) { Status = EFI_UNSUPPORTED; goto Fail; }
+   Length = StrSize (Request->KernelPath);
+   TreePath = AllocatePool (Length + 11 * sizeof (CHAR16));
+@@ -910,9 +915,9 @@
+   if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &WindowSize, &KeepPacked, &ExcludedOffset, &ExcludedCapacity, &InputsOffset, &DramBase, &DramSize) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+   if (KeepPacked && (!RamdiskPacked || (RamdiskOffset == MAX_UINTN))) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+-  // Only the root-test loader consumes the zero-initialized RAMDisk slot.
+-  if (DramBase == MAX_UINTN || DramSize == MAX_UINTN || RamdiskOffset == MAX_UINTN || KeepPacked ||
++  // Require both M3 inputs together. The M2 checkpoint has neither slot.
++  if (DramBase == MAX_UINTN || DramSize == MAX_UINTN || ((RamdiskOffset != MAX_UINTN) != M3) || KeepPacked ||
+       (WindowSize != SURFACE_WINDOW) || (ExcludedOffset != MAX_UINTN) ||
+       (OutsideOffset != MAX_UINTN) || (InputsOffset != MAX_UINTN) ||
+-      (TrustCacheOffset == MAX_UINTN) || (AddonOffset != MAX_UINTN) || (PolicyOffset != MAX_UINTN)) {
++      ((TrustCacheOffset != MAX_UINTN) != M3) || (AddonOffset != MAX_UINTN) || (PolicyOffset != MAX_UINTN)) {
+     Status = EFI_UNSUPPORTED;
+     goto Fail;
+@@ -1028,5 +1033,5 @@
+   CopyMem ((VOID *)(UINTN)TreeAddress, Tree, TreeSize);
+   if (Request->Ramdisk != NULL) {
+-    Print (L"SURFACE-M2 root fixture md0 pa=0x%lx bytes=%lu\n", RamdiskAddress, (UINT64)RamdiskBytes);
++    Print (L"SURFACE-M3 read-only md0 pa=0x%lx bytes=%lu\n", RamdiskAddress, (UINT64)RamdiskBytes);
+     if (KeepPacked) { CopyMem ((VOID *)(UINTN)RamdiskAddress, Request->Ramdisk, Request->RamdiskSize); }
+     else { CopyRamdisk ((VOID *)(UINTN)RamdiskAddress, Request->Ramdisk, Request->RamdiskSize, RamdiskPacked); }
+@@ -1132,5 +1137,6 @@
+   DEBUG ((DEBUG_ERROR, "ID_AA64PFR0_EL1  0x%lx\n", READ_SYSREG (id_aa64pfr0_el1)));
+   DEBUG ((DEBUG_ERROR, "\nExiting boot services. A green bar across the top\nmarks the loader handoff before the kernel branch.\n"));
+-  Print (L"SURFACE-M2 before EBS EL%u window=0x%lx bytes=0x%lx row=%lu\n",
++  Print (M3 ? L"SURFACE-M3 before EBS EL%u window=0x%lx bytes=0x%lx row=%lu\n" :
++              L"SURFACE-M2 before EBS EL%u window=0x%lx bytes=0x%lx row=%lu\n",
+          (UINT32)(El >> 2), Address, WindowSize, Video[2]);
+   for (Attempt = 0; Attempt < 3; Attempt++) {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Compiled only into the data-only QEMU root test. No access to raw disk memory.
+// Read-only M2/M3 mount diagnostics. No access to raw disk memory.
 volatile unsigned int surface_m2_root_stage;
 volatile int surface_m2_root_error;
 volatile uint64_t surface_m2_root_sample;

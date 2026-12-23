@@ -81,7 +81,14 @@ def console(read, monitor):
     return raw[cursor:] + raw[:cursor]
 
 
-def check_state(read, bounds, sample, pid1):
+NATIVE_MESSAGES = (b"Surface M2 EL2t arm_vm_init returned, stage 3", b"kernel_bootstrap: console_init",
+                   b"FIPSPOST_KEXT", b"fipspost_post_integrity", b"all tests PASSED",
+                   b"Security policy loaded: Apple Mobile File Integrity (AMFI)",
+                   b"Security policy loaded: Seatbelt sandbox policy (Sandbox)",
+                   b"BSD root: md0")
+
+
+def check_native_state(read, bounds, sample, modules):
     for sym, member in (("_amfi", kc.AMFI), ("_libCoreEntitlements", kc.AMFI),
                         ("_img4if", "com.apple.security.AppleImage4"), ("_coretrust", "com.apple.kext.CoreTrust"),
                         ("_pthread_functions", "com.apple.kec.pthread")):
@@ -91,7 +98,7 @@ def check_state(read, bounds, sample, pid1):
     for sym, width, expected in (
             ("_surface_m2_stage", 4, 3), ("_real_ncpus", 4, 1), ("_page_size", 4, 4096),
             ("_crypto_init", 1, 1), ("_prng_ready", 4, 1), ("_armcpu_gic_ready", 4, 1),
-            ("_trust_cache_static_init", 1, 1), ("_num_static_trust_caches", 4, int(pid1)),
+            ("_trust_cache_static_init", 1, 1), ("_num_static_trust_caches", 4, modules),
             ("_rootdevice", 4, int.from_bytes(b"md0\0", "little")),
             ("_surface_m2_root_stage", 4, 4), ("_surface_m2_root_error", 4, 0),
             ("_surface_m2_root_sample", 8, sample), ("_virt_mac_amfi_launch_permissive", 1, 0),
@@ -101,6 +108,11 @@ def check_state(read, bounds, sample, pid1):
     for sym in ("_initproc", "_rootvnode", "_armcpu_timer_interrupts", "_g_crypto_funcs"):
         if not read(sym, 8):
             raise ValueError(f"missing {sym}")
+
+
+def check_state(read, bounds, sample, pid1):
+    check_native_state(read, bounds, sample, int(pid1))
+    # The M2 dyld fixture has 16 KiB signatures split into 4 KiB pages.
     if pid1 and (read("_cs_native4k_ready_blobs", 8) < 2 or not read("_cs_native4k_page_checks", 8)):
         raise ValueError("missing signature page checks")
 
@@ -137,11 +149,7 @@ class KCTest:
             raise RuntimeError("wrong QEMU stop point")
         check_state(read, self.bounds, sample, pid1)
         buf = console(read, monitor)
-        expected = [b"Surface M2 EL2t arm_vm_init returned, stage 3", b"kernel_bootstrap: console_init",
-                    b"FIPSPOST_KEXT", b"fipspost_post_integrity", b"all tests PASSED",
-                    b"Security policy loaded: Apple Mobile File Integrity (AMFI)",
-                    b"Security policy loaded: Seatbelt sandbox policy (Sandbox)",
-                    b"BSD root: md0"]
+        expected = list(NATIVE_MESSAGES)
         if pid1:
             expected += [b"loaded external trust cache module: 0", b"attempting to load /sbin/launchd", b"[1(launchd)]"]
         for message in expected:

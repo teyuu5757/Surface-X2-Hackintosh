@@ -7,8 +7,19 @@ OUT_EFI="$ROOT_DIR/build/efi"
 ROOT_TEST=0
 PID1_TEST=0
 HCR_SUFFIX=""
+M3=0
+HEADER="$ROOT_DIR/build/surface-m2/kc-test/SurfacePid1.h"
 case "${1:-}" in
   "") ;;
+  --surface-m3)
+    [[ "$#" == 1 ]] || exit 2
+    M3=1
+    BUILD_ROOT="$ROOT_DIR/build/surface-m2/edk2-env"
+    OUT_EFI="$ROOT_DIR/build/surface-m3/efi"
+    HEADER="$ROOT_DIR/build/surface-m3/SurfacePid1.h"
+    ROOT_TEST=1
+    PID1_TEST=1
+    ;;
   --surface-m2)
     BUILD_ROOT="$ROOT_DIR/build/surface-m2/edk2-env"
     OUT_EFI="$ROOT_DIR/build/surface-m2/efi"
@@ -25,12 +36,15 @@ case "${1:-}" in
       exit 2
     fi
     ;;
-  *) echo "usage: $0 [--surface-m2]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--surface-m2|--surface-m3]" >&2; exit 2 ;;
 esac
 EDK2_DIR="$BUILD_ROOT/mu_basecore"
 SRC_STAGE="$BUILD_ROOT/src"
 WORK_DIR="$BUILD_ROOT/work"
-if [ "$PID1_TEST" = 1 ]; then
+if [ "$M3" = 1 ]; then
+  SRC_STAGE="$BUILD_ROOT/src-m3"
+  WORK_DIR="$BUILD_ROOT/work-m3"
+elif [ "$PID1_TEST" = 1 ]; then
   SRC_STAGE="$BUILD_ROOT/src-pid1$HCR_SUFFIX"
   WORK_DIR="$BUILD_ROOT/work-pid1$HCR_SUFFIX"
 elif [ "$ROOT_TEST" = 1 ]; then
@@ -50,7 +64,7 @@ if [ ! -f "$EDK2_DIR/MdePkg/MdePkg.dec" ]; then
   git -C "$EDK2_DIR" fetch -q --depth 1 origin "$MU_BASECORE_COMMIT"
   git -C "$EDK2_DIR" checkout -q --detach FETCH_HEAD
 elif [ "$(git -C "$EDK2_DIR" rev-parse HEAD 2>/dev/null)" != "$MU_BASECORE_COMMIT" ]; then
-  if [ "${1:-}" = --surface-m2 ]; then
+  if [ "${1:-}" = --surface-m2 ] || [ "$M3" = 1 ]; then
     echo "Surface M2 requires mu_basecore $MU_BASECORE_COMMIT" >&2
     exit 1
   fi
@@ -85,16 +99,18 @@ cp -a "$ROOT_DIR/refs/UniXNU_DarwinBoot" "$SRC_STAGE/DarwinBoot"
 for p in "$ROOT_DIR"/patches/efi/darwinboot-*.patch; do
   [ -f "$p" ] && patch -p1 -d "$SRC_STAGE/DarwinBoot" -i "$p"
 done
-if [ "${1:-}" = --surface-m2 ]; then
+if [ "${1:-}" = --surface-m2 ] || [ "$M3" = 1 ]; then
   patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m2/0001-single-cpu-handoff.patch"
   if [ "$ROOT_TEST" = 1 ]; then
     patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m2/0002-qemu-root-fixture.patch"
     if [ "$PID1_TEST" = 1 ]; then
       patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m2/0003-qemu-pid1.patch"
-      if [ -n "$HCR_SUFFIX" ]; then
+      if [ "$M3" = 1 ]; then
+        patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m3/0001-diagnostic-menu.patch"
+      elif [ -n "$HCR_SUFFIX" ]; then
         patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m2/0004-qemu-hcr-replay.patch"
       fi
-      cp "$ROOT_DIR/build/surface-m2/kc-test/SurfacePid1.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
+      cp "$HEADER" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
     fi
   fi
   cp "$ROOT_DIR/tools/surface-m2/SurfaceWindow.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"

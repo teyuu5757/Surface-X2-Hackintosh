@@ -143,7 +143,7 @@ def provider_state(read, goal, sample=None):
     return ok, report
 
 
-def observe(sock, log, symbols, deadline, goal="full", sample=None, kc_test=None):
+def observe(sock, log, symbols, deadline, goal="full", sample=None, kc_test=None, screenshot=None):
     # Use the actual relocation from DarwinBoot, not an assumed physical base.
     mapping = re.search(rb"DARWINBOOT: ARM64 va=(0x[0-9a-f]+) pa=(0x[0-9a-f]+) args=(0x[0-9a-f]+)", log, re.I)
     if not mapping:
@@ -208,7 +208,8 @@ def observe(sock, log, symbols, deadline, goal="full", sample=None, kc_test=None
                             if b"SURFACE M2 PASS" not in buf or b"stopped before root search" not in buf:
                                 raise ValueError("missing final checkpoint on the console")
                             request("screendump", filename=str(sock.parent / "checkpoint.ppm"))
-                            OUTPUT.with_name("checkpoint.ppm").write_bytes((sock.parent / "checkpoint.ppm").read_bytes())
+                            target = screenshot or OUTPUT.with_name("checkpoint.ppm")
+                            target.write_bytes((sock.parent / "checkpoint.ppm").read_bytes())
                             log.extend(b"QMP SURFACE M2 PASS console=1 root_searches=0 root_vnode=0 panic=0\n")
                         if goal == "root-mount":
                             if int(pc[1], 16) != symbols["_bsd_utaskbootstrap"]:

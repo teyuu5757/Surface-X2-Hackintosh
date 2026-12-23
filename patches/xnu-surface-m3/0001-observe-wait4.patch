@@ -1,0 +1,30 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -3064,4 +3064,8 @@
+ }
+
++/* Surface M3: observe a completed PID 1 wait. No policy or return changes. */
++volatile int surface_m3_wait_pid;
++volatile int surface_m3_wait_status;
++
+ int
+ wait4_nocancel(proc_t q, struct wait4_nocancel_args *uap, int32_t *retval)
+@@ -3072,4 +3076,4 @@ wait4_nocancel
+-	int status, error;
+-	uthread_t uth;
+-	struct _wait4_data *wait4_data;
++	int status = -1, error;
++	uthread_t uth;
++	struct _wait4_data *wait4_data;
+
+@@ -3190,2 +3194,7 @@ wait4_nocancel
+-			(void)reap_child_locked(q, p, reap_flags);
++			(void)reap_child_locked(q, p, reap_flags);
++			if (proc_getpid(q) == 1 && uap->status) {
++				surface_m3_wait_status = status;
++				surface_m3_wait_pid = retval[0];
++				printf("Surface M3: PID 1 reaped pid=%d status=%#x\n", retval[0], status);
++			}
+
+--
+Base tree: e023dd3da56fbd707c3fd179b029482ee0741be3 (k27)
