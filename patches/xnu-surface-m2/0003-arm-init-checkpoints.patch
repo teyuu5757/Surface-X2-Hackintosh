@@ -1,0 +1,64 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -203,4 +203,30 @@
+ void arm_init(boot_args * args);
+
++/* Surface M2: observable in a debugger without mapping a UART or framebuffer. */
++volatile unsigned int surface_m2_stage;
++int surface_m2_host_ready(const boot_args *args);
++
++__attribute__((noinline)) int
++surface_m2_host_ready(const boot_args *args)
++{
++	if (__builtin_arm_rsr64("CurrentEL") != 8 || __builtin_arm_rsr64("SPSel") != 0) {
++		return 0;
++	}
++	const uint64_t hcr = __builtin_arm_rsr64("HCR_EL2");
++	const uint64_t host = (1ULL << 34) | (1ULL << 27);
++	if ((hcr & (host | 1)) != host || !(__builtin_arm_rsr64("SCTLR_EL2") & 1)) {
++		return 0;
++	}
++	if (args == NULL) {
++		return 1;
++	}
++	return args->Version == 2 && args->Revision == 2 && args->memSize == (4ULL << 30) &&
++	       args->memSizeActual == args->memSize && args->physBase >= (1ULL << 32) &&
++	       ((args->physBase ^ args->virtBase) & 0x1fffff) == 0 &&
++	       args->topOfKernelData > args->physBase &&
++	       args->topOfKernelData - args->physBase <= args->memSize;
++}
++/* End Surface M2 host validation. */
++
+ #if __arm64__
+ unsigned int page_shift_user32; /* for page_size as seen by a 32-bit task */
+@@ -368,4 +394,8 @@
+ 	arm_static_if_init(args);
+ 	port_crumb = 102;
++	if (!surface_m2_host_ready(args)) {
++		panic("Surface M2 invalid EL2 boot handoff");
++	}
++	surface_m2_stage = 1;
+
+ 	/* If kernel integrity is supported, use a constant copy of the boot args. */
+@@ -589,7 +619,15 @@
+ 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
+
++	if (gDramBase != args->physBase || gDramSize != args->memSize) {
++		panic("Surface M2 DRAM properties disagree with boot_args");
++	}
++	surface_m2_stage = 2;
+ 	boot_progress_stage("arm_vm_init enter");
+ 	port_crumb = 1;
+ 	arm_vm_init(xmaxmem, args);
++	if (!surface_m2_host_ready(NULL)) {
++		panic("Surface M2 lost host state during arm_vm_init");
++	}
++	surface_m2_stage = 3;
+ 	boot_progress_stage("arm_vm_init returned");
+ 	port_crumb = 2;
+@@ -611,4 +649,5 @@
+ 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
+ 	kprintf("kprintf initialized\n");
++	kprintf("Surface M2 EL2t arm_vm_init returned, stage %u\n", surface_m2_stage);
+
+ 	serialmode = 0;

@@ -1,0 +1,28 @@
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -87,6 +87,7 @@
+ OSDefineMetaClassAndStructors (ArmCpu, IOCPU)
+
+-// Redistributor ISENABLER0: SGIs 0..15 (only SGI 0 is used by the kernel; the others let the self-SGI probe tell which INTIDs the GIC accepts) and PPI 27.
+-static const uint32_t kSgiPpiEnable = 0xffffU | (1U << 27);
++// Redistributor ISENABLER0: SGIs 0..15 (only SGI 0 is used by the kernel; the others let the self-SGI probe tell which INTIDs the GIC accepts) and the EL2 physical timer PPI.
++static const uint32_t kHostTimerPpi = 26; // Surface 2076 GTDT Non-secure EL2 Timer GSIV
++static const uint32_t kSgiPpiEnable = 0xffffU | (1U << kHostTimerPpi);
+
+ static const uint32_t kIpiSpiBase = 1008;   // INTIDs 1008..1015 stand for 'IPI to logical core 0..7'
+@@ -247,5 +248,7 @@
+   }
+   dist = static_cast<uintptr_t> (distributor->getVirtualAddress ());
+-  if (((read32 (dist, 0xffe8) >> 4) & 15) != 3) {
++  // MADT reports GICv4. Accept either architectural revision at runtime.
++  const unsigned arch = (read32 (dist, 0xffe8) >> 4) & 15;
++  if (arch != 3 && arch != 4) {
+     return false;
+   }
+@@ -566,5 +569,5 @@
+     if ((id & 0xffffff) >= 1020) { armcpu_irq_phase=0;break; }
+     if(diagnosePower && ++drained>128)panic("ArmCpu: IRQ drain exceeds 128 id=%llx timer=%llu IPI=%llu",id,armcpu_timer_interrupts,armcpu_ipi_interrupts);
+-    if ((id & 0xffffff) == 27) {
++    if ((id & 0xffffff) == kHostTimerPpi) {
+       armcpu_timer_interrupts = armcpu_timer_interrupts + 1;
+       armcpu_core_timer[logicalId & 7] = armcpu_core_timer[logicalId & 7] + 1;

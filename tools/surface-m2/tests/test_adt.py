@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: MIT
+from pathlib import Path
+import struct
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tools/stage1-kernel"))
+from surface_m2 import build_surface_adt, check_surface_adt, GICD, WINDOW, CPUS
+from verify_stage1 import parse_adt
+
+
+class TreeTests(unittest.TestCase):
+    def setUp(self):
+        self.data = build_surface_adt(bytes(range(256)))
+
+    def test_single_cpu(self):
+        check_surface_adt(self.data, parse_adt)
+        nodes = parse_adt(self.data)["children"]
+        self.assertEqual(list(nodes["cpus"]["children"]), ["cpu0"])
+        chosen = nodes["chosen"]["props"]
+        self.assertEqual(chosen["dram-base"], bytes(8))
+        self.assertEqual(chosen["dram-size"], bytes(8))
+        self.assertEqual(chosen["darwinboot-memory-size"], struct.pack("<Q", WINDOW))
+        self.assertEqual([mpidr for mpidr, _ in CPUS if mpidr >> 16 == 1][0], 0x10000)
+
+    def test_corruption(self):
+        slot = self.data.index(b"dram-base".ljust(32, b"\0")) + 36
+        for data in (self.data[:-1], self.data + b"\0", self.data.replace(b"cpu0", b"cpu1"),
+                     self.data.replace(b"dram-base", b"dram-size"),
+                     self.data[:slot] + b"\1" + self.data[slot+1:],
+                     self.data.replace(struct.pack("<Q", GICD), struct.pack("<Q", GICD + 65536)),
+                     self.data.replace(b"smc\0", b"hvc\0")):
+            self.assertNotEqual(data, self.data)
+            with self.assertRaises(ValueError):
+                check_surface_adt(data, parse_adt)
+
+    def test_seed(self):
+        self.assertNotEqual(build_surface_adt(), build_surface_adt())
+        for bad in (bytes(256), bytes(255)):
+            with self.assertRaises(ValueError):
+                build_surface_adt(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

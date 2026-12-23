@@ -22,7 +22,7 @@
   <a href="CONTRIBUTING.md">参与贡献</a>
 </p>
 
-> **Surface Pro 13 英寸第 12 版 X2 Elite** 目前仅支持 [M0 Windows 硬件清单和 M1 EFI 诊断](docs/zh-CN/surface-probe.md)，实机验证待完成。请勿在 Surface 上运行下方 Yoga 的安装或部署脚本。
+> **Surface Pro 13 英寸第 12 版 X2 Elite** 已完成 [M0 采集和两轮 M1 实机诊断](docs/zh-CN/surface-probe.md)。[M2 原生 EL2](docs/zh-CN/surface-m2.md) 已在 QEMU 验证内核早期汇编。请勿在 Surface 上运行下方 Yoga 的安装或部署脚本。
 
 ---
 

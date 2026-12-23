@@ -1,0 +1,468 @@
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -16,6 +16,7 @@
+ #include <Protocol/SimpleFileSystem.h>
+ #include "BootArgs.h"
+ #include "BootVideo.h"
++#include "SurfaceWindow.h"
+ #include "PackedRamdisk.h"
+ #include "WindowSize.h"
+ #include "MemoryWindow.h"
+@@ -67,19 +68,20 @@
+
+ STATIC
+ EFI_STATUS
+-ReadBootVideo (UINT64 Video[6])
++ReadBootVideo (UINT64 Video[6], UINT64 *Bytes)
+ {
+   EFI_GRAPHICS_OUTPUT_PROTOCOL           *Gop;
+   EFI_STATUS                            Status;
+
+   ZeroMem (Video, 6 * sizeof (*Video));
+   Status = gBS->HandleProtocol (gST->ConsoleOutHandle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop);
+-  if (EFI_ERROR (Status)) {
+-    Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop);
+-  }
+-  if (Status == EFI_NOT_FOUND) { return EFI_SUCCESS; }
++  // Use only the console GOP. A random handle may point at another panel.
+   if (EFI_ERROR (Status)) { return Status; }
+-  return DarwinBootVideoFromGop (Gop, Video);
++  Status = DarwinBootVideoFromGop (Gop, Video);
++  if (EFI_ERROR (Status)) { return Status; }
++  *Bytes = Gop->Mode->FrameBufferSize;
++  if (!SurfaceVideoFits (Video[0], Video[2], Video[3], Video[4], *Bytes)) { return EFI_UNSUPPORTED; }
++  return EFI_SUCCESS;
+ }
+
+ STATIC
+@@ -286,7 +288,7 @@
+
+ STATIC
+ BOOLEAN
+-AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN ParentPath, UINTN *RamdiskOffset, UINTN *TrustCacheOffset, UINTN *AddonOffset, UINTN *PolicyOffset, UINT64 *WindowSize, BOOLEAN *KeepPacked, UINTN *ExcludedOffset, UINTN *ExcludedCapacity, UINTN *InputsOffset)
++AdtNode (CONST UINT8 *Data, UINTN Size, UINTN *Offset, UINTN Depth, UINTN ParentPath, UINTN *RamdiskOffset, UINTN *TrustCacheOffset, UINTN *AddonOffset, UINTN *PolicyOffset, UINT64 *WindowSize, BOOLEAN *KeepPacked, UINTN *ExcludedOffset, UINTN *ExcludedCapacity, UINTN *InputsOffset, UINTN *DramBase, UINTN *DramSize)
+ {
+   UINT32 Properties;
+   UINT32 Children;
+@@ -301,8 +303,11 @@
+   UINTN  ExcludedCandidate;
+   UINTN  ExcludedLength;
+   UINTN  InputsCandidate;
++  UINTN  BaseSlot = MAX_UINTN, SizeSlot = MAX_UINTN;
+   CONST UINT8 *Name;
+   UINTN  NameLength;
++  BOOLEAN Surface = FALSE;
++  CONST CHAR8 Board[] = "microsoft,surface-pro-13-12-snapdragon";
+
+   Name = NULL;
+   NameLength = 0;
+@@ -325,6 +330,10 @@
+     Length = U32 (Data + *Offset + 32);
+     *Offset += 36;
+     if (Length > Size - *Offset) { return FALSE; }
++    if ((Depth == 0) && (AsciiStrCmp ((CONST CHAR8 *)(Data + *Offset - 36), "compatible") == 0)) {
++      if (Surface || Length != sizeof (Board) || CompareMem (Data + *Offset, Board, Length) != 0) { return FALSE; }
++      Surface = TRUE;
++    }
+     if (AsciiStrCmp ((CONST CHAR8 *)(Data + *Offset - 36), "name") == 0) {
+       if (Name != NULL) { return FALSE; }
+       Name = Data + *Offset;
+@@ -351,6 +360,14 @@
+       if ((PolicyCandidate != MAX_UINTN) || (Length != 16)) { return FALSE; }
+       PolicyCandidate = *Offset;
+     }
++    if (AsciiStrCmp ((CONST CHAR8 *)(Data + *Offset - 36), "dram-base") == 0) {
++      if (BaseSlot != MAX_UINTN || Length != 8 || U64 (Data + *Offset)) { return FALSE; }
++      BaseSlot = *Offset;
++    }
++    if (AsciiStrCmp ((CONST CHAR8 *)(Data + *Offset - 36), "dram-size") == 0) {
++      if (SizeSlot != MAX_UINTN || Length != 8 || U64 (Data + *Offset)) { return FALSE; }
++      SizeSlot = *Offset;
++    }
+     if (AsciiStrCmp ((CONST CHAR8 *)(Data + *Offset - 36), "darwinboot-memory-size") == 0) {
+       if ((MemoryCandidate != MAX_UINTN) || (Length != 8)) { return FALSE; }
+       MemoryCandidate = *Offset;
+@@ -373,7 +390,7 @@
+     *Offset = ALIGN_VALUE (*Offset, 4);
+   }
+   Path = 3;
+-  if (Depth == 0) { Path = 0; }
++  if (Depth == 0) { if (!Surface) { return FALSE; } Path = 0; }
+   if ((Depth == 1) && (ParentPath == 0) && (NameLength == 7) && (CompareMem (Name, "chosen", 7) == 0)) { Path = 1; }
+   if ((Depth == 2) && (ParentPath == 1) && (NameLength == 11) && (CompareMem (Name, "memory-map", 11) == 0)) { Path = 2; }
+   if ((Path == 2) && (Candidate != MAX_UINTN)) {
+@@ -392,6 +409,11 @@
+     if ((Path != 2) || (*PolicyOffset != MAX_UINTN)) { return FALSE; }
+     *PolicyOffset = PolicyCandidate;
+   }
++  if ((BaseSlot != MAX_UINTN) || (SizeSlot != MAX_UINTN) || (Path == 1)) {
++    if (Path != 1 || BaseSlot == MAX_UINTN || SizeSlot == MAX_UINTN || *DramBase != MAX_UINTN) { return FALSE; }
++    *DramBase = BaseSlot;
++    *DramSize = SizeSlot;
++  }
+   if (MemoryCandidate != MAX_UINTN) {
+     if ((Path != 1) || (*WindowSize != 0)) { return FALSE; }
+     *WindowSize = U64 (Data + MemoryCandidate);
+@@ -408,7 +430,7 @@
+   }
+   if (Children > (Size - *Offset) / 8) { return FALSE; }
+   for (Index = 0; Index < Children; Index++) {
+-    if (!AdtNode (Data, Size, Offset, Depth + 1, Path, RamdiskOffset, TrustCacheOffset, AddonOffset, PolicyOffset, WindowSize, KeepPacked, ExcludedOffset, ExcludedCapacity, InputsOffset)) { return FALSE; }
++    if (!AdtNode (Data, Size, Offset, Depth + 1, Path, RamdiskOffset, TrustCacheOffset, AddonOffset, PolicyOffset, WindowSize, KeepPacked, ExcludedOffset, ExcludedCapacity, InputsOffset, DramBase, DramSize)) { return FALSE; }
+   }
+   return TRUE;
+ }
+@@ -463,29 +485,20 @@
+   return EFI_OUT_OF_RESOURCES;
+ }
+
+-// End of the run of EfiConventionalMemory that begins at Start: the UEFI map often lists physically
+-// adjacent free ranges as separate descriptors, so extend over every descriptor that continues the run.
+-STATIC
+-UINT64
+-RunEnd (EFI_MEMORY_DESCRIPTOR *Map, UINTN Size, UINTN Stride, UINT64 Start, UINT64 End)
+-{
+-  EFI_MEMORY_DESCRIPTOR *Descriptor;
+-  UINTN                 Offset;
+-  BOOLEAN               Extended;
+-
+-  do {
+-    Extended = FALSE;
+-    for (Offset = 0; Offset + Stride <= Size; Offset += Stride) {
+-      Descriptor = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + Offset);
+-      if ((Descriptor->Type == EfiConventionalMemory) && (Descriptor->PhysicalStart == End) &&
+-          (Descriptor->NumberOfPages != 0) && (Descriptor->NumberOfPages < (MAX_UINT64 - End) / EFI_PAGE_SIZE)) {
+-        End += EFI_PAGES_TO_SIZE (Descriptor->NumberOfPages);
+-        Extended = TRUE;
+-      }
+-    }
+-  } while (Extended);
+-  (VOID)Start;
+-  return End;
++// Require one owned loader descriptor in the final map, including retries.
++STATIC BOOLEAN
++SurfaceOwned (EFI_MEMORY_DESCRIPTOR *Map, UINTN Size, UINTN Stride, UINT64 Base)
++{
++  UINTN Offset;
++  EFI_MEMORY_DESCRIPTOR *D;
++  if (Stride < sizeof (*D) || Size % Stride != 0) { return FALSE; }
++  for (Offset = 0; Offset < Size; Offset += Stride) {
++    D = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + Offset);
++    if ((D->Type == EfiLoaderCode) && !(D->Attribute & EFI_MEMORY_RUNTIME) &&
++        (D->PhysicalStart <= (Base & ~(SURFACE_BLOCK - 1))) && (D->NumberOfPages <= (SURFACE_LIMIT - D->PhysicalStart) / EFI_PAGE_SIZE) &&
++        (Base + SURFACE_WINDOW <= D->PhysicalStart + EFI_PAGES_TO_SIZE (D->NumberOfPages))) { return TRUE; }
++  }
++  return FALSE;
+ }
+
+ // Large diagnostic text straight into the GOP framebuffer: the UEFI text console font is too small to
+@@ -539,97 +552,30 @@
+
+ STATIC
+ EFI_STATUS
+-AllocateWindow (KERNEL *Kernel, UINT64 *WindowSizeInOut, EFI_PHYSICAL_ADDRESS *Address)
+-{
+-  EFI_MEMORY_DESCRIPTOR *Map;
+-  EFI_MEMORY_DESCRIPTOR *Descriptor;
++AllocateWindow (KERNEL *Kernel, UINT64 Video, UINT64 Bytes, EFI_PHYSICAL_ADDRESS *Address)
++{
++  EFI_MEMORY_DESCRIPTOR *Map = NULL;
++  EFI_MEMORY_DESCRIPTOR *D;
++  EFI_PHYSICAL_ADDRESS  Candidate;
+   EFI_STATUS            Status;
+-  UINTN                 Capacity;
+-  UINTN                 Size;
+-  UINTN                 Key;
+-  UINTN                 Stride;
+-  UINTN                 Offset;
+-  UINT64                End;
+-  UINT64                Candidate;
+-  UINT64                BestStart;
+-  UINT64                BestBytes;
+-  UINT64                RunBytes;
+-  UINT64                WindowSize;
+-  UINT64                Fit;
+-  UINT64                FitBytes;
+-  UINT64                FitStart;
+-
+-  WindowSize = *WindowSizeInOut;
++  UINTN                 Capacity = 0, Size, Key, Stride, Offset;
++
+   *Address = 0;
+-  Map = NULL;
+-  Capacity = 0;
+-  BestStart = 0;
+-  BestBytes = 0;
+   Status = GetMap (&Map, &Capacity, &Size, &Key, &Stride);
+   if (EFI_ERROR (Status)) { if (Map != NULL) { FreePool (Map); } return Status; }
++  if ((Stride < sizeof (*D)) || (Size % Stride != 0)) { FreePool (Map); return EFI_COMPROMISED_DATA; }
+   Status = EFI_OUT_OF_RESOURCES;
+-  for (Offset = 0; Offset + Stride <= Size; Offset += Stride) {
+-    Descriptor = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + Offset);
+-    if ((Descriptor->Type != EfiConventionalMemory) || (Descriptor->NumberOfPages == 0)) { continue; }
+-    End = RunEnd (Map, Size, Stride, Descriptor->PhysicalStart,
+-                  Descriptor->PhysicalStart + EFI_PAGES_TO_SIZE (Descriptor->NumberOfPages));
+-    RunBytes = End - Descriptor->PhysicalStart;
+-    if (RunBytes > BestBytes) { BestBytes = RunBytes; BestStart = Descriptor->PhysicalStart; }
+-    Candidate = ALIGN_VALUE (Descriptor->PhysicalStart, BLOCK_SIZE) + (Kernel->Base & (BLOCK_SIZE - 1));
+-    if ((Candidate < Descriptor->PhysicalStart) || (End < Candidate) || (End - Candidate < WindowSize)) { continue; }
+-    // XNU 0035 adopts memory below gPhysBase. Leave 256 MiB for DXE and
+-    // retain the kernel's in-block offset when aligning the window down.
+-    if ((WindowSize == DARWIN_WINDOW_FLOOR) && (RunBytes >= WindowSize + 0x20000000ULL)) {
+-      UINT64 Bias = Kernel->Base & (BLOCK_SIZE - 1);
+-      UINT64 Limit = End - 0x10000000ULL - WindowSize;
+-      UINT64 High = ((Limit - Bias) & ~((UINT64)BLOCK_SIZE - 1)) + Bias;
+-      if (High > Candidate) {
+-        Status = gBS->AllocatePages (AllocateAddress, EfiLoaderCode, EFI_SIZE_TO_PAGES (WindowSize), &High);
+-        if (!EFI_ERROR (Status)) {
+-          *Address = High;
+-          break;
+-        }
+-      }
+-    }
+-    Status = gBS->AllocatePages (AllocateAddress, EfiLoaderCode, EFI_SIZE_TO_PAGES (WindowSize), &Candidate);
+-    if (!EFI_ERROR (Status)) { *Address = Candidate; break; }
+-  }
+-  if (EFI_ERROR (Status) && (WindowSize > DARWIN_WINDOW_FLOOR)) {
+-    FitBytes = 0;
+-    FitStart = 0;
+-    for (Offset = 0; Offset + Stride <= Size; Offset += Stride) {
+-      Descriptor = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + Offset);
+-      if ((Descriptor->Type != EfiConventionalMemory) || (Descriptor->NumberOfPages == 0)) { continue; }
+-      End = RunEnd (Map, Size, Stride, Descriptor->PhysicalStart,
+-                    Descriptor->PhysicalStart + EFI_PAGES_TO_SIZE (Descriptor->NumberOfPages));
+-      Candidate = ALIGN_VALUE (Descriptor->PhysicalStart, BLOCK_SIZE) + (Kernel->Base & (BLOCK_SIZE - 1));
+-      if ((Candidate < Descriptor->PhysicalStart) || (End < Candidate)) { continue; }
+-      Fit = DarwinWindowFit (WindowSize, End - Candidate);
+-      if (Fit > FitBytes) { FitBytes = Fit; FitStart = Candidate; }
+-    }
+-    if (FitBytes != 0) {
+-      Candidate = FitStart;
+-      Status = gBS->AllocatePages (AllocateAddress, EfiLoaderCode, EFI_SIZE_TO_PAGES (FitBytes), &Candidate);
+-      if (!EFI_ERROR (Status)) {
+-        Print (L"DARWINBOOT: window 0x%lx requested, 0x%lx taken (largest run) at 0x%lx\n", WindowSize, FitBytes, Candidate);
+-        *Address = Candidate;
+-        *WindowSizeInOut = FitBytes;
+-      }
+-    }
+-  }
+-  if (EFI_ERROR (Status)) {
+-    CHAR16 Line[96];
+-    UINTN  Row = 1;
+-    UnicodeSPrint (Line, sizeof (Line), L"NO WINDOW %lx BIG RUN %lx @ %lx", WindowSize, BestBytes, BestStart);
+-    DiagDraw (Line, 0);
+-    for (Offset = 0; Offset + Stride <= Size; Offset += Stride) {
+-      Descriptor = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + Offset);
+-      if ((Descriptor->Type == EfiConventionalMemory) && (Descriptor->NumberOfPages >= 0x400) && (Row < 8)) {
+-        UnicodeSPrint (Line, sizeof (Line), L"FREE %lx + %lx", Descriptor->PhysicalStart, EFI_PAGES_TO_SIZE (Descriptor->NumberOfPages));
+-        DiagDraw (Line, Row++);
+-      }
+-    }
+-
++  for (Offset = 0; Offset < Size; Offset += Stride) {
++    D = (EFI_MEMORY_DESCRIPTOR *)((UINT8 *)Map + Offset);
++    if (D->Type != EfiConventionalMemory || (D->Attribute & EFI_MEMORY_RUNTIME)) { continue; }
++    Candidate = SurfaceCandidate (D->PhysicalStart, D->NumberOfPages, Kernel->Base, Video, Bytes);
++    if (!Candidate) { continue; }
++    // The early L2 block maps the prefix below the Mach-O bias too. Own it
++    // until reset, but only expose the following 4 GiB to arm_init.
++    Candidate &= ~(SURFACE_BLOCK - 1);
++    Status = gBS->AllocatePages (AllocateAddress, EfiLoaderCode,
++                               EFI_SIZE_TO_PAGES (SURFACE_WINDOW + (Kernel->Base & (SURFACE_BLOCK - 1))), &Candidate);
++    if (!EFI_ERROR (Status)) { *Address = Candidate + (Kernel->Base & (SURFACE_BLOCK - 1)); break; }
+   }
+   FreePool (Map);
+   return Status;
+@@ -863,16 +809,33 @@
+   UINT64                          Allocated;
+   UINT64                          Cursor;
+   UINTN                           InputsOffset;
++  UINTN                           DramBase = MAX_UINTN, DramSize = MAX_UINTN;
+   UINTN                           OutsideOffset;
+   UINTN                           OutsideCapacity;
+   UINTN                           OutsideCount;
+   UINT64                          OutsideBytes;
+   DARWIN_LOADER_INPUT             Inputs[DARWIN_INPUT_COUNT];
+
++  UINT64  El = DarwinCurrentEl ();
++  UINT64  FrameBytes = 0;
++  UINT64  Granules = READ_SYSREG (id_aa64mmfr0_el1);
++  UINT64  Gic = (READ_SYSREG (id_aa64pfr0_el1) >> 24) & 15;
++  UINT64  Vh = (READ_SYSREG (id_aa64mmfr1_el1) >> 8) & 15;
++  UINT64  Hcr = (El == 8) ? READ_SYSREG (hcr_el2) : 0;
++
++  Print (L"SURFACE-M2 entry EL%u VH=%u HCR=0x%lx MPIDR=0x%lx\n", (UINT32)(El >> 2), (UINT32)Vh, Hcr, READ_SYSREG (mpidr_el1));
++
+   (VOID)This;
+   if ((Request == NULL) || (Request->Volume == NULL) || (Request->KernelPath == NULL)) { return EFI_INVALID_PARAMETER; }
+   if ((Request->KextCount != 0) || (Request->DeviceTree != NULL) || (Request->DeviceTreeSize != 0) ||
+-      (DarwinCurrentEl () != 4)) {
++      (Request->Ramdisk != NULL) || (Request->RamdiskSize != 0) ||
++      (Request->BootArgs == NULL) ||
++      (StrCmp (Request->BootArgs, El == 8 ? L"-v cpus=1 sheng-smp=0 surface-m2=2" :
++                                         L"-v cpus=1 sheng-smp=0 surface-m2=1") != 0) ||
++      ((El != 4) && (El != 8)) || (READ_SYSREG (mpidr_el1) & 0xff00ffffffULL) ||
++      (((Granules >> 28) & 15) > 1) || ((Granules & 15) < 2) || ((Granules & 15) > 6) ||
++      ((Gic != 1) && (Gic != 3)) ||
++      ((El == 8) && ((Vh != 1) || (Hcr & BIT0)))) {
+     Print (L"DARWINBOOT: unsupported inputs or exception level; firmware retained\n");
+     return EFI_UNSUPPORTED;
+   }
+@@ -934,9 +897,16 @@
+   OutsideOffset = MAX_UINTN;
+   OutsideCapacity = 0;
+   if (!FindOutsideTable (Tree, TreeSize, &OutsideOffset, &OutsideCapacity)) { OutsideOffset = MAX_UINTN; }
+-  if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &WindowSize, &KeepPacked, &ExcludedOffset, &ExcludedCapacity, &InputsOffset) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
++  if (!AdtNode (Tree, TreeSize, &Offset, 0, 3, &RamdiskOffset, &TrustCacheOffset, &AddonOffset, &PolicyOffset, &WindowSize, &KeepPacked, &ExcludedOffset, &ExcludedCapacity, &InputsOffset, &DramBase, &DramSize) || (Offset != TreeSize)) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+   if (KeepPacked && (!RamdiskPacked || (RamdiskOffset == MAX_UINTN))) { Status = EFI_COMPROMISED_DATA; goto Fail; }
+-  if (WindowSize == 0) { WindowSize = WINDOW_SIZE; }
++  // M2 is always single-window, without any sidecar or outside-memory adoption.
++  if (DramBase == MAX_UINTN || DramSize == MAX_UINTN || RamdiskOffset != MAX_UINTN ||
++      (WindowSize != SURFACE_WINDOW) || (ExcludedOffset != MAX_UINTN) ||
++      (OutsideOffset != MAX_UINTN) || (InputsOffset != MAX_UINTN) ||
++      (TrustCacheOffset != MAX_UINTN) || (AddonOffset != MAX_UINTN) || (PolicyOffset != MAX_UINTN)) {
++    Status = EFI_UNSUPPORTED;
++    goto Fail;
++  }
+   if (Kernel.Base > MAX_UINT64 - WindowSize) { Status = EFI_LOAD_ERROR; goto Fail; }
+   if (Request->Ramdisk != NULL) {
+     if ((RamdiskOffset == MAX_UINTN) || (U64 ((UINT8 *)Tree + RamdiskOffset) != 0) ||
+@@ -996,12 +966,12 @@
+     Status = EFI_COMPROMISED_DATA;
+     goto Fail;
+   }
+-  Status = ReadBootVideo (Video);
++  Status = ReadBootVideo (Video, &FrameBytes);
+   if (EFI_ERROR (Status)) { goto Fail; }
+   RamdiskBytes = ALIGN_VALUE (KeepPacked ? Request->RamdiskSize : RamdiskExpandedSize, EFI_PAGE_SIZE);
+   if (ExcludedOffset == MAX_UINTN) {
+-    Status = AllocateWindow (&Kernel, &WindowSize, &Address);
+-    Allocated = WindowSize;
++    Status = AllocateWindow (&Kernel, Video[0], FrameBytes, &Address);
++    Allocated = WindowSize + (Address & (SURFACE_BLOCK - 1));
+   } else {
+     PlaceImage (BLOCK_SIZE + (Kernel.Base & (BLOCK_SIZE - 1)), &Kernel, TreeSize, RamdiskBytes, TrustCacheSize, AddonSize, PolicySize, &Layout);
+     HeadSize = ALIGN_VALUE (Layout.Used + DARWIN_WINDOW_RESERVE (WindowSize), EFI_PAGE_SIZE);
+@@ -1039,6 +1009,10 @@
+   Args->DeviceTree = Kernel.Base + TreeAddress - Address;
+   Args->DeviceTreeLength = (UINT32)TreeSize;
+   CopyMem (Args->CommandLine, CommandLine, sizeof (CommandLine));
++  // The on-disk ADT has zero placeholders. arm_init consumes the allocated
++  // physical window, never a guessed start or memory beyond the allocation.
++  WriteUnaligned64 ((UINT64 *)((UINT8 *)Tree + DramBase), Address);
++  WriteUnaligned64 ((UINT64 *)((UINT8 *)Tree + DramSize), WindowSize);
+   CopyMem ((VOID *)(UINTN)TreeAddress, Tree, TreeSize);
+   if (Request->Ramdisk != NULL) {
+     if (KeepPacked) { CopyMem ((VOID *)(UINTN)RamdiskAddress, Request->Ramdisk, Request->RamdiskSize); }
+@@ -1144,12 +1118,13 @@
+           READ_SYSREG (id_aa64mmfr0_el1) & 0xF, (((READ_SYSREG (id_aa64mmfr0_el1) >> 28) & 0xF) == 0xF) ? "NOT supported" : "supported"));
+   DEBUG ((DEBUG_ERROR, "ID_AA64PFR0_EL1  0x%lx\n", READ_SYSREG (id_aa64pfr0_el1)));
+   DEBUG ((DEBUG_ERROR, "\nExiting boot services. A green bar across the top\nmarks the loader handoff before the kernel branch.\n"));
++  Print (L"SURFACE-M2 before EBS EL%u window=0x%lx bytes=0x%lx row=%lu\n",
++         (UINT32)(El >> 2), Address, WindowSize, Video[2]);
+   for (Attempt = 0; Attempt < 3; Attempt++) {
+     MapSize = Capacity;
+     Status = gBS->GetMemoryMap (&MapSize, Map, &Key, &Stride, &Version);
+     if (EFI_ERROR (Status)) {
+       if (Attempt == 0) { goto Fail; }
+-      DEBUG ((DEBUG_ERROR, "EBS FAIL(GetMap): status=0x%lx attempt=%lu map=0x%lx cap=0x%lx\n", (UINT64)Status, (UINT64)Attempt, (UINT64)MapSize, (UINT64)Capacity));
+       CpuDeadLoop ();
+     }
+     // No boot service runs between this map and ExitBootServices, so the records and the tables describe the
+@@ -1165,7 +1140,10 @@
+     if ((Excluded != NULL) &&
+         !DescribeWindow (Map, MapSize, Stride, Address, WindowSize, HeadSize, Excluded, ExcludedCapacity, Args, &ExcludedCount)) {
+       if (Attempt == 0) { Status = EFI_LOAD_ERROR; goto Fail; }
+-      DEBUG ((DEBUG_ERROR, "EBS FAIL(DescribeWindow): status=0x%lx attempt=%lu map=0x%lx cap=0x%lx\n", (UINT64)Status, (UINT64)Attempt, (UINT64)MapSize, (UINT64)Capacity));
++      CpuDeadLoop ();
++    }
++    if (!SurfaceOwned (Map, MapSize, Stride, Address)) {
++      if (Attempt == 0) { Status = EFI_LOAD_ERROR; goto Fail; }
+       CpuDeadLoop ();
+     }
+     Status = gBS->ExitBootServices (mImage, Key);
+@@ -1186,11 +1164,9 @@
+       CpuDeadLoop ();
+     }
+     if (Status != EFI_INVALID_PARAMETER) {
+-      DEBUG ((DEBUG_ERROR, "EBS FAIL(ExitBootServices): status=0x%lx attempt=%lu map=0x%lx cap=0x%lx\n", (UINT64)Status, (UINT64)Attempt, (UINT64)MapSize, (UINT64)Capacity));
+       CpuDeadLoop ();
+     }
+   }
+-  DEBUG ((DEBUG_ERROR, "EBS FAIL(Exhausted): status=0x%lx attempt=%lu map=0x%lx cap=0x%lx\n", (UINT64)Status, (UINT64)Attempt, (UINT64)MapSize, (UINT64)Capacity));
+   CpuDeadLoop ();
+   return EFI_ABORTED;
+ Fail:
+@@ -1202,7 +1178,7 @@
+   if (Policies != NULL) { FreePool (Policies); }
+   if (TreePath != NULL) { FreePool (TreePath); }
+   if (Map != NULL) { FreePool (Map); }
+-  if (Address != 0) { gBS->FreePages (Address, EFI_SIZE_TO_PAGES (Allocated)); }
++  if (Address != 0) { gBS->FreePages (Address & ~(SURFACE_BLOCK - 1), EFI_SIZE_TO_PAGES (Allocated)); }
+   Print (L"DARWINBOOT: boot refused: %r; firmware retained\n", Status);
+   return Status;
+ }
+--- a/DarwinBootPkg/Driver/Entry.S
++++ b/DarwinBootPkg/Driver/Entry.S
+@@ -25,7 +25,7 @@
+   ret
+
+ // x0=boot_args PA, x1=entry PA, x2=owned PA, x3=owned size, x4=frame buffer
+-// PA (0 for none), x5=its size in bytes. EL1 only.
++// PA (0 for none), x5=its size in bytes. EL1 control or native VHE EL2.
+ ASM_FUNC(DarwinEnter)
+   msr daifset, #15
+   // Paint the top 1/16 of the framebuffer green (BGRA 0xFF00FF00)
+@@ -73,6 +73,10 @@
+   ic iallu
+   dsb sy
+   isb
++  // x0 = boot_args PA, x1 = entry PA. This code runs only after EBS.
++  mrs x4, CurrentEL
++  cmp x4, #8
++  b.eq 5f
+   mrs x4, sctlr_el1
+   bic x4, x4, #1
+   bic x4, x4, #4
+@@ -83,3 +87,41 @@
+   dsb sy
+   isb
+   br x1
++
++5:
++  // Native EL2h, never ERET to EL1. Only change the translation regime
++  // after EBS and disabling the identity-mapped firmware MMU and caches.
++  mrs x6, sctlr_el2
++  bic x6, x6, #1
++  bic x6, x6, #4
++  bic x6, x6, #0x1000
++  msr sctlr_el2, x6
++  isb
++  tlbi alle2
++  dsb sy
++  isb
++  msr spsel, #1
++  mov sp, x5
++  mov x6, #(1 << 31)          // RW
++  orr x6, x6, #(1 << 34)      // E2H: EL1 system register names alias host EL2
++  orr x6, x6, #(1 << 27)      // TGE: route EL0 exceptions to the host
++  msr hcr_el2, x6
++  isb
++  mrs x7, hcr_el2
++  tbz x7, #34, 7f
++  tbz x7, #27, 7f
++  msr cntv_ctl_el0, xzr       // VHE host virtual timer
++  msr cntp_ctl_el0, xzr
++  mrs x6, icc_sre_el2
++  orr x6, x6, #1
++  msr icc_sre_el2, x6
++  isb
++  mrs x6, icc_sre_el2
++  tbz x6, #0, 7f
++  tlbi alle2
++  dsb sy
++  isb
++  br x1
++7:
++  wfe
++  b 7b

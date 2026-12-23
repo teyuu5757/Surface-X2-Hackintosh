@@ -3,10 +3,18 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_ROOT="$ROOT_DIR/build/edk2-env"
+OUT_EFI="$ROOT_DIR/build/efi"
+case "${1:-}" in
+  "") ;;
+  --surface-m2)
+    BUILD_ROOT="$ROOT_DIR/build/surface-m2/edk2-env"
+    OUT_EFI="$ROOT_DIR/build/surface-m2/efi"
+    ;;
+  *) echo "usage: $0 [--surface-m2]" >&2; exit 2 ;;
+esac
 EDK2_DIR="$BUILD_ROOT/mu_basecore"
 SRC_STAGE="$BUILD_ROOT/src"
 WORK_DIR="$BUILD_ROOT/work"
-OUT_EFI="$ROOT_DIR/build/efi"
 JOBS="$(nproc 2>/dev/null || echo 8)"
 
 mkdir -p "$BUILD_ROOT" "$SRC_STAGE" "$WORK_DIR" "$OUT_EFI"
@@ -20,6 +28,10 @@ if [ ! -f "$EDK2_DIR/MdePkg/MdePkg.dec" ]; then
   git -C "$EDK2_DIR" fetch -q --depth 1 origin "$MU_BASECORE_COMMIT"
   git -C "$EDK2_DIR" checkout -q --detach FETCH_HEAD
 elif [ "$(git -C "$EDK2_DIR" rev-parse HEAD 2>/dev/null)" != "$MU_BASECORE_COMMIT" ]; then
+  if [ "${1:-}" = --surface-m2 ]; then
+    echo "Surface M2 requires mu_basecore $MU_BASECORE_COMMIT" >&2
+    exit 1
+  fi
   echo "WARNING: $EDK2_DIR is not at mu_basecore ${MU_BASECORE_COMMIT:0:7}; delete it to re-fetch the pinned commit" >&2
 fi
 
@@ -51,6 +63,10 @@ cp -a "$ROOT_DIR/refs/UniXNU_DarwinBoot" "$SRC_STAGE/DarwinBoot"
 for p in "$ROOT_DIR"/patches/efi/darwinboot-*.patch; do
   [ -f "$p" ] && patch -p1 -d "$SRC_STAGE/DarwinBoot" -i "$p"
 done
+if [ "${1:-}" = --surface-m2 ]; then
+  patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m2/0001-single-cpu-handoff.patch"
+  cp "$ROOT_DIR/tools/surface-m2/SurfaceWindow.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
+fi
 
 export WORKSPACE="$WORK_DIR"
 export PACKAGES_PATH="$SRC_STAGE/package:$SRC_STAGE/DarwinBoot:$EDK2_DIR"

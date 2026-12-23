@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Stage from immutable Git objects. Never patch a reference or the EL1 tree.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+DVM="${DVM_DIR:-$ROOT/refs/Droid-VM_macOS-DroidVM}"
+XNU="${1:-$DVM/out/k27/xnu}"
+OUT="$ROOT/build/surface-m2/kernel-el2"
+PATCH="$ROOT/patches/xnu-surface-m2"
+K27_TREE=e023dd3da56fbd707c3fd179b029482ee0741be3
+[ "$#" -le 1 ] || { echo "usage: $0 [k27-git-tree]" >&2; exit 2; }
+[ ! -e "$OUT" ] && [ ! -L "$OUT" ] || { echo "Keep or move existing $OUT before staging a new copy." >&2; exit 1; }
+[ -d "$XNU/osfmk" ] && [ "$(git -C "$XNU" rev-parse 'HEAD^{tree}')" = "$K27_TREE" ] || {
+  echo "Expected macOS-DroidVM k27 tree $K27_TREE in $XNU" >&2
+  exit 1
+}
+mkdir -p "$(dirname "$OUT")"
+STAGE="$(mktemp -d "$OUT.tmp.XXXXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
+mkdir "$STAGE/xnu" "$STAGE/platform"
+git -C "$XNU" archive "$K27_TREE" | tar -xf - -C "$STAGE/xnu"
+for ref in ArmCpu:1951cc8444b340d7d8879e9418220cf29eb711d7 ArmDTPlatform:0d544705c2e89725caabc0542bb96bc8febd8c70; do
+  name="${ref%%:*}"
+  src="$ROOT/refs/UniXNU_$name"
+  if ! git -C "$src" cat-file -e "${ref#*:}^{commit}" 2>/dev/null; then
+    src="$DVM/out/x12377/un/drivers/$name"
+  fi
+  mkdir "$STAGE/platform/$name"
+  git -C "$src" archive "${ref#*:}" | tar -xf - -C "$STAGE/platform/$name"
+done
+# Only the early boot subset. No X1E fixed display addresses or peripheral patches.
+for patch in 0001-x1e-bcm2837-16cpus-aff2-bootstrap 0002-x1e-psci-halt-and-reset-after \
+             0005-x1e-4k-small-layout-va-budget 0031-x1e-ccidx-cache-geometry; do
+  patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/patches/xnu-x1e/$patch.patch"
+done
+patch -F 0 -s -p1 -d "$STAGE/xnu" < "$PATCH/0001-native-el2.patch"
+patch -F 0 -s -p1 -d "$STAGE/platform/ArmCpu" < "$PATCH/0002-armcpu-el2.patch"
+patch -F 0 -s -p1 -d "$STAGE/xnu" < "$PATCH/0003-arm-init-checkpoints.patch"
+cp "$ROOT/tools/surface-m2/surface_el2_entry.inc" "$STAGE/xnu/osfmk/arm64/"
+printf '%s\n' "$K27_TREE" > "$STAGE/k27.tree"
+mv "$STAGE" "$OUT"
+echo "Staged k27 + Surface EL2 in $OUT"

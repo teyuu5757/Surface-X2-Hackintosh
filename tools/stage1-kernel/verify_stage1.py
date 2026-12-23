@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline validator for Stage 1 X1E80100 kernel-x1e.macho and kernel-x1e.macho.adt.
+"""Offline validator for the Stage 1 X1E80100 and Surface M2 kernel and ADT pairs.
 
 Checks:
   1. Mach-O header & segments against DarwinBoot's ParseKernelHeader constraints.
@@ -93,6 +93,7 @@ def check_macho(macho_path: Path):
     assert exec_ok, f"Entry {hex(entry)} not inside executable segment"
     span_mib = (vmax - vmin) / (1024 * 1024)
     print(f"[OK] Mach-O: {size / (1024*1024):.2f} MiB, arm64e MH_EXECUTE, entry={hex(entry)}, span={span_mib:.2f} MiB ({len(segs)} segs)")
+    return entry
 
 
 def check_symbols(macho_path: Path):
@@ -105,6 +106,31 @@ def check_symbols(macho_path: Path):
     for sym in forbidden:
         assert sym not in out, f"Forbidden symbol found in bare-metal kernel: {sym}"
     print(f"[OK] Symbols: required={required} present, forbidden={forbidden} absent")
+
+
+def check_surface_kernel(macho_path: Path):
+    entry = check_macho(macho_path)
+    nm = shutil.which("llvm-nm") or shutil.which("nm")
+    if not nm:
+        raise RuntimeError("Install llvm-nm or Xcode nm for Surface kernel checks")
+    out = subprocess.check_output([nm, str(macho_path)], text=True)
+    symbols = {}
+    for line in out.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[1].upper() != "U":
+            symbols[fields[2]] = fields[0]
+    for sym in ("__start", "_start_first_cpu", "_surface_m2_el2_start", "_arm_init",
+                "_arm_vm_init", "_surface_m2_stage", "_surface_m2_host_ready", "_armcpu_timer_interrupts", "_x1e_halt_restart"):
+        if sym not in symbols:
+            raise ValueError(f"missing Surface EL2 XNU definition {sym}")
+    if int(symbols["__start"], 16) != entry:
+        raise ValueError("unexpected Surface kernel entry point")
+    if symbols["_start_first_cpu"] != symbols["_surface_m2_el2_start"]:
+        raise ValueError("Surface EL2 guard must be at start_first_cpu")
+    if any(s in out for s in ("linux64_host", "pl030")) or not all(
+            name in out for name in ("ArmDTPlatform", "ArmCpu")):
+        raise ValueError("unexpected Surface platform symbols")
+    print("[OK] k27 first CPU, EL2 guard, VM and platform symbols")
 
 
 def check_adt(adt_path: Path):
@@ -146,12 +172,28 @@ def check_adt(adt_path: Path):
 def main():
     root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--macho", type=Path, default=root / "build/efi/kernel-x1e.macho")
-    parser.add_argument("--adt", type=Path, default=root / "build/efi/kernel-x1e.macho.adt")
+    parser.add_argument("--board", choices=("x1e", "surface-pro-x2e"), default="x1e")
+    parser.add_argument("--adt-only", action="store_true", help="Validate the tree without a kernel")
+    parser.add_argument("--macho", type=Path)
+    parser.add_argument("--adt", type=Path)
     args = parser.parse_args()
-    check_macho(args.macho)
-    check_symbols(args.macho)
-    check_adt(args.adt)
+    if not __debug__:
+        parser.error("checks require Python assertions enabled")
+    if args.adt_only and args.macho:
+        parser.error("--adt-only cannot be combined with --macho")
+    if args.board == "surface-pro-x2e":
+        from surface_m2 import OUTPUT, check_surface_adt
+        check_surface_adt((args.adt or OUTPUT).read_bytes(), parse_adt)
+        print("[OK] Surface M2 ADT, boot CPU, SMC and bounded GIC")
+        if not args.adt_only:
+            check_surface_kernel(args.macho or OUTPUT.with_suffix(""))
+        return
+    if not args.adt_only:
+        check_macho(args.macho or root / "build/efi/kernel-x1e.macho")
+        check_symbols(args.macho or root / "build/efi/kernel-x1e.macho")
+    check_adt(args.adt or root / "build/efi/kernel-x1e.macho.adt")
+    if args.adt_only:
+        return
     print("ALL STAGE 1 OFFLINE CHECKS PASSED.")
 
 

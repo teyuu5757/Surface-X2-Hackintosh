@@ -10,14 +10,39 @@ TC="$DVM/toolchains/linux"
 FR="$X/fakeroot"
 FH="$FR/usr/local/lib/kernel-arm64e"
 
-source "$ROOT/tools/stage1-kernel/x1e-profile.sh"
+case "${1:-}" in
+  "") source "$ROOT/tools/stage1-kernel/x1e-profile.sh" ;;
+  --surface-m2)
+    X1E_SOURCE="$ROOT/build/surface-m2/kernel-el2"
+    WORK="$X1E_SOURCE"
+    OUT_EFI="$ROOT/build/surface-m2"
+    KERNEL_OUT="$OUT_EFI/kernel-surface.macho"
+    DARWIN_VERSION=25.5.0
+    X1E_KC_PROFILE=legacy
+    if [ ! -f "$WORK/k27.tree" ] || ! grep -qx e023dd3da56fbd707c3fd179b029482ee0741be3 "$WORK/k27.tree"; then
+      echo "Run tools/surface-m2/prepare-kernel.sh first" >&2
+      exit 1
+    fi
+    cmp "$ROOT/tools/surface-m2/surface_el2_entry.inc" "$WORK/xnu/osfmk/arm64/surface_el2_entry.inc"
+    missing=0
+    for input in "$TC/bin26/target-clang" "$TC/bin26/target-clang++" "$X/gunyah-linux.mk" \
+                 "$X/kdk" "$FR" "$FH/libfirehose_kernel.a" "$DVM/k27/iig/DEVELOPMENT_ARM64_BCM2837"; do
+      if [ ! -e "$input" ]; then
+        echo "Missing DroidVM build input $input" >&2
+        missing=1
+      fi
+    done
+    [ "$missing" -eq 0 ] || exit 1
+    ;;
+  *) echo "usage: $0 [--surface-m2]" >&2; exit 2 ;;
+esac
 T="$X1E_SOURCE/xnu"
 OBJ="$WORK/obj"
 SYM="$WORK/sym"
 DST="$WORK/dst"
 PLAT="$X1E_SOURCE/platform"
 KCONF="${KERNEL_CONFIG:-DEVELOPMENT}"
-KCONF_LC="${KCONF,,}"
+KCONF_LC="$(printf '%s' "$KCONF" | tr '[:upper:]' '[:lower:]')"
 if [[ "$DARWIN_VERSION" == 27.3.0 ]]; then
   export KERNEL_BUILD_OBJROOT="xnu-12377.121.6-X1E-compat-26C60/${KCONF}_ARM64_BCM2837"
 fi
@@ -175,7 +200,7 @@ PY
 DT_LIB="$WORK/platform/ArmDTPlatform/libArmDTPlatform.a"
 CPU_LIB="$WORK/platform/ArmCpu/libArmCpu.a"
 
-echo "==> [Phase 3/3] Linking standalone X1E80100 kernel-x1e.macho..."
+echo "==> [Phase 3/3] Linking ${KERNEL_OUT:-$OUT_EFI/kernel-x1e.macho}..."
 set +e
 run_kbuild "$LDX -L$FH -lfirehose_kernel -Wl,-force_load,$DT_LIB -Wl,-force_load,$CPU_LIB" "$DT_LIB $CPU_LIB" > "$WORK/build-${KCONF_LC}.log" 2>&1
 rc=$?
@@ -194,5 +219,8 @@ grep -aqF "Darwin Kernel Version $DARWIN_VERSION:" "$MACH_OUT" || {
 }
 KERNEL_OUT="${KERNEL_OUT:-$OUT_EFI/kernel-x1e.macho}"
 mkdir -p "$(dirname "$KERNEL_OUT")"
+if [[ "${1:-}" == --surface-m2 ]]; then
+  python3 "$ROOT/tools/stage1-kernel/verify_stage1.py" --board surface-pro-x2e --macho "$MACH_OUT"
+fi
 cp -f "$MACH_OUT" "$KERNEL_OUT"
 ls -lh "$KERNEL_OUT"
