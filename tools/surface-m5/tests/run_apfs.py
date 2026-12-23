@@ -23,6 +23,18 @@ def aes_status(bootlog):
     return "self-tested"
 
 
+def aes_compat_status(bootlog):
+    # Registration does not establish correct keys, nonce completion or
+    # userspace progress. Record known failure signatures separately.
+    if b"Failed to derive xART key" in bootlog:
+        return "xart-failed"
+    if re.search(rb"AppleImage4[^\n]*encryption failed", bootlog, re.I):
+        return "image4-failed"
+    if b"[x1e-aes] X1ESoftwareAES registered (AES-CBC + selector 2212)" in bootlog:
+        return "registered-synthetic"
+    return "unconfirmed"
+
+
 def confirmed_services(bootlog):
     return (b"AppleCredentialManager: start: started KE[1] (ready=YES) -> true." in bootlog and
             re.search(rb"AMFI: finished: 1 1\b", bootlog) is not None)
@@ -57,11 +69,12 @@ def confirmed_group(device, root_stage, roles, bootlog, data_clone=False, data_s
 
 
 class Root:
-    def __init__(self, seconds, probe, data_clone):
+    def __init__(self, seconds, probe, data_clone, compat=False):
         self.seconds = seconds
         self.probe = probe
         self.data_clone = data_clone
-        self.base, _, _ = variant(probe, data_clone)
+        self.compat = compat
+        self.base, _, _ = variant(probe, data_clone, compat)
 
     def observe(self, request, monitor, read, log, symbols, deadline, sample):
         end = 0
@@ -87,7 +100,7 @@ class Root:
         for line in bootlog.splitlines():
             if b"sc: launchd " in line:
                 line = line.split(b" a0 ", 1)[0]
-            if re.search(rb"(?i)apfs|waiting for root|USB|SCSI|BSD root|mountroot|panic\(|launchd|trust cache|Rooting|disk\d|libignition|dyld|WindowServer|AMFI|initproc|cryptex|Surface M5 AES|AppleImage4|IOAES|AKSKernelServices|AppleCredentialManager", line):
+            if re.search(rb"(?i)apfs|waiting for root|USB|SCSI|BSD root|mountroot|panic\(|launchd|trust cache|Rooting|disk\d|libignition|dyld|WindowServer|AMFI|initproc|cryptex|Surface M5 AES|x1e-aes|xART|AppleImage4|IOAES|AKSKernelServices|AppleCredentialManager", line):
                 log.extend(b"\n" + re.sub(rb"(?i)[0-9a-f]{8}-[0-9a-f-]{27,}", b"[volume]", line[:250]))
         root_stage = read("_surface_m5_apfs_stage")
         roles = read("_surface_m5_mounts")
@@ -98,22 +111,27 @@ class Root:
                    f"data_stage={data_stage}")
         if self.probe:
             summary += " aes=" + aes_status(bootlog)
+        elif self.compat:
+            summary += " aes_compat=" + aes_compat_status(bootlog)
         log.extend(b"\n" + summary.encode() + b"\n")
         print(summary)
         return (end and time.monotonic() >= end and not panic and mounted and ready and
                 (not self.probe or aes_status(bootlog) == "self-tested") and
+                (not self.compat or aes_compat_status(bootlog) == "registered-synthetic") and
                 read("_processor_avail_count") == 12 and read("_cs_validate_page_bad_hash", 8) == 0 and
                 confirmed_group(device, root_stage, roles, bootlog, self.data_clone, data_stage))
 
 
 def run(cfg):
-    base, _, _ = variant(cfg.aes_probe, cfg.data_clone)
+    base, _, _ = variant(cfg.aes_probe, cfg.data_clone, cfg.aes_compat)
+    if cfg.aes_compat and cfg.clone:
+        raise ValueError("AES compatibility profile requires a read-only image")
     symbols = kc.check_surface_kernel(KERNEL)
     identity = fingerprint(cfg.image)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         esp = root / "esp"
-        stage(esp, cfg.image, cfg.metadata, cfg.aes_probe, cfg.data_clone)
+        stage(esp, cfg.image, cfg.metadata, cfg.aes_probe, cfg.data_clone, cfg.aes_compat)
         qmp = root / "qmp"
         cmd = command(cfg, esp, cfg.image.resolve(), qmp, "apfs")
         if cfg.clone or cfg.data_clone:
@@ -142,7 +160,7 @@ def run(cfg):
                         b"boot: entry 'm5'" not in log):
                     raise ValueError("unexpected handoff")
                 success = observe(qmp, log, symbols, deadline,
-                                  kc_test=Root(cfg.seconds, cfg.aes_probe, cfg.data_clone))
+                                  kc_test=Root(cfg.seconds, cfg.aes_probe, cfg.data_clone, cfg.aes_compat))
             finally:
                 p.terminate()
                 try:
@@ -175,10 +193,13 @@ if __name__ == "__main__":
     guest = cfg.add_mutually_exclusive_group()
     guest.add_argument("--aes-probe", action="store_true", help="QEMU-only software AES probe, may panic")
     guest.add_argument("--data-clone", action="store_true", help="Exercise Data writes on a temporary clone only")
+    guest.add_argument("--aes-compat", action="store_true", help="QEMU-only upstream AES; read-only test image")
     os.umask(0o077)
     options = cfg.parse_args()
     if options.clone and options.data_clone:
         cfg.error("--data-clone already creates a temporary disk. Omit --clone")
+    if options.clone and options.aes_compat:
+        cfg.error("--aes-compat requires a read-only image. Omit --clone")
     if not run(options):
         raise SystemExit("APFS boot not confirmed")
     print("APFS root detected in TCG")

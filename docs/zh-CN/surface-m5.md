@@ -155,4 +155,37 @@ codesign --force -s - --entitlements "$T/virtualization.plist" "$B/control"
 "$B/control" "$B/vm-26C60" "$B/control-results"
 ```
 
+### 上游软件 AES 兼容性实验
+
+[upstream] 仓库已有 X Elite 的软件 `IOAESAccelerator` 实现（`tools/stage1-kc/native-aes/`）。独立的 `virt-aes-compat` 集合原样复用 `X1ESoftwareAES.cpp`、`IOAESAcceleratorABI.h` 和 `X1EBlockModes.hpp`，沿用原 kext personality 和 ABI。非零设备密钥 selector 使用合成软件密钥，并非 Apple 硬件密钥。这不是安全密钥存储或 SEP 实现；仅限不含个人数据的离线、可丢弃测试安装。不引入 `X1EEAN`，不改变根哈希、签名清单、信任缓存或原版 kext 代码检查。
+
+[inference] 用独立 provider 验证能否越过之前的 xART 错误。严格的 `virt-aes-probe` 与普通 `virt-apfs` 保留为独立对照；RAM/Surface 打包器拒绝新成员。禁止在 Surface 实机或真实外置 SSD 上部署此实验，且拒绝 `--clone`（即使是可丢弃的可写镜像）；`--data-clone` 与 `--aes-compat` 互斥。三个 AES 源文件全部纳入构建指纹。由于公共集合脚本变化，旧 M5 集合在打包前需要重建，不要沿用旧记录。
+
+Linux 构建 KC：
+
+```bash
+python3 -B tools/surface-m5/collection.py --virt-aes-compat
+```
+
+将 `virt-aes-compat/m5.kc` 和 `virt-aes-compat/record.json` 返回 Mac 的相同路径，使用已验证的测试镜像：
+
+```bash
+python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --aes-compat
+```
+
+将 `virt-aes-compat/SurfaceM5.h` 返回 Linux，构建独立 EFI：
+
+```bash
+bash tools/build-unixnu-efi.sh --surface-m5-virt-aes-compat
+```
+
+将其 `efi/` 目录返回 Mac，再验证与观察：
+
+```bash
+python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --aes-compat --verify
+python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --aes-compat --seconds 42 --timeout 150
+```
+
+[measured] 主机端 APFS 与配置测试 合并后 25 项通过（原有 17 项、AES 兼容性测试 8 项）。`aes_compat=registered-synthetic` 仅表示合成密钥 provider 已注册；xART 与 Image4 的失败标记分别报告，不将注册视为 nonce 派生成功或加密正确。根卷级通过仍要求原有的 APFS 只读卷组、凭据与 AMFI 检查、12 核、无 panic 和无代码签名坏页哈希。此配置尚未实际构建原生 KC/EFI 或在 QEMU 启动；解决 AppleImage4 与进入 WindowServer 仍待验证。
+
 实机 Data 写入、WindowServer、软件渲染、实机键鼠、30 分钟轻载与三次冷启动仍待验证。
