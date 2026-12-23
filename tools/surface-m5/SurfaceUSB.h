@@ -8,6 +8,7 @@ struct M5Report {
     unsigned cr0, groups, valid, freeSlots, slot, freeSlot, shared;
     unsigned cmd, sts, hcs, hcc, page, portsc[2];
     unsigned bank, maps, rejects, fault;
+    unsigned step, used, enabled, tables, faults, ctl;
 };
 
 static inline bool m5_xhci(struct M5Report *s, unsigned params1, unsigned hcc,

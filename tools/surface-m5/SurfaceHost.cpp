@@ -120,6 +120,12 @@ static int snapshot(__unused struct sysctl_oid *oidp, __unused void *arg1,
     s.maps = __atomic_load_n(&maps,__ATOMIC_RELAXED);
     s.rejects = __atomic_load_n(&rejects,__ATOMIC_RELAXED);
     s.fault = stream.fault();
+    s.step = stream.step;
+    s.used = stream.used;
+    s.enabled = stream.enabled;
+    s.tables = stream.tables;
+    s.faults = stream.faults;
+    s.ctl = stream.ctl;
 #endif
     return SYSCTL_OUT(req, &s, sizeof(s));
 }

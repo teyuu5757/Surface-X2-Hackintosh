@@ -59,7 +59,9 @@ static void routes()
 {
     M5Report s=sample();
     Stream good{};
+    registers[237*1024]=0x60;
     assert(good.activate(s,table) && good.bank==109);
+    assert(good.step==0x30 && good.ctl==0x60 && good.used==1);
     assert(registers[768+3]==0x0300006d);
     assert(!good.activate(s,table));
     for (unsigned i=0; i<186; ++i) {
@@ -67,7 +69,7 @@ static void routes()
         if (i!=3) assert(registers[768+i]==original[768+i]);
     }
     assert(!memcmp(registers+131*1024,original+131*1024,4096));
-    for (unsigned f=0; f<9; ++f) {
+    for (unsigned f=0; f<11; ++f) {
         Stream rejected{};
         s=sample();
         if (f==0) halt=false;
@@ -79,7 +81,11 @@ static void routes()
         if (f==6) for (unsigned i=1;i<=110;i++) registers[(128+i)*1024]=1;
         if (f==7) s.hcs=0;
         if (f==8) s.slot=184;
+        if (f==9) for (unsigned i=1;i<=110;i++) registers[(128+i)*1024+8]=0x8000;
+        if (f==10) for (unsigned i=1;i<=110;i++) registers[(128+i)*1024+0x58/4]=2;
         assert(!rejected.activate(s,table) && !writes);
+        if (f==6 || f>=9) assert(rejected.step==2 && rejected.used==2 &&
+            rejected.enabled+rejected.tables+rejected.faults==108);
     }
     for (unsigned i=0; i<4; ++i) {
         s=sample();
@@ -88,8 +94,9 @@ static void routes()
         if (i==1) block=237*1024;
         if (i==2) block=768+3;
         if (i==3) registers[237*1024+0x7f4/4]=1;
+        registers[237*1024]=0x60;
         assert(!failed.activate(s,table));
-        assert(registers[768+3]==s.s2cr && !registers[237*1024]);
+        assert(registers[768+3]==s.s2cr && registers[237*1024]==0x60);
         assert(!registers[237*1024+0x20/4] && !registers[237*1024+0x24/4]);
     }
 }

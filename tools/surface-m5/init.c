@@ -73,7 +73,7 @@ __attribute__((used,noreturn)) static void init(void)
         (fs.f_flags & (MNT_ROOTFS|MNT_RDONLY))==(MNT_ROOTFS|MNT_RDONLY);
     int received=0, data=0;
 #if M5_PORT == 3
-    fd_puts(tty,"\nSURFACE M5  URS0 STORAGE v3  EL2 / 12 CPU / md0\n");
+    fd_puts(tty,"\nSURFACE M5  URS0 STORAGE v3.1  EL2 / 12 CPU / md0\n");
 #else
     fd_puts(tty,"\nSURFACE M5  USB v2  EL2 / 12 CPU / md0\n");
 #endif
@@ -93,6 +93,8 @@ __attribute__((used,noreturn)) static void init(void)
           report.host==0x0a600000 && report.sid==0x1420 && report.maps && report.bank &&
           report.bank!=3 && !report.fault && !report.rejects && report.disks==1 && data;
     hex("\nCB=",report.bank); hex(" maps=",report.maps); hex(" rejected=",report.rejects);
+    hex("\nstep=",report.step); hex(" SCTLR=",report.ctl); hex(" inuse=",report.used);
+    hex("\nenabled=",report.enabled); hex(" TTBR=",report.tables); hex(" faults=",report.faults);
     hex("\nFSR=",report.fault); hex(" block=",report.block); hex(" file=",data);
     hex("\nUSB=",report.devices); hex(" IRQ=",report.interrupts); hex(" disks=",report.disks);
     fd_puts(tty,ok?"\nM5 T5 READ 8192 PASS\n":"\nM5 T5 READ INCOMPLETE\n");
