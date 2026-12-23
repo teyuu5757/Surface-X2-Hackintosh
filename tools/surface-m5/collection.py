@@ -19,6 +19,10 @@ import kc
 BUNDLE = "org.surfacedarwin.driver.SurfaceHost"
 AES = "org.surfacedarwin.driver.SurfaceVirtualAES"
 ROOTS = kc.ROOTS + (HERE / "keep.txt").read_text().split()
+# Original providers for the installed macOS guest only. Include their
+# unmodified dependencies, without declaring devices the board lacks.
+VM_SERVICES = ["com.apple.driver." + name for name in
+               ("AppleVPKeyStore", "AppleVPCredentialManager", "AppleS8000AES")]
 SOURCE = kc.WORK / "kc27.bin"
 KERNEL = WORK / "kernel-surface-m5.macho"
 
@@ -154,7 +158,10 @@ def compile_bridge(path, port):
     return spec
 
 
-def link(tmp, target, port, build=False, aes_probe=False):
+def link(tmp, target, port, build=False, aes_probe=False, apfs=False):
+    if (apfs or aes_probe) and port != 2:
+        raise ValueError("APFS providers require the QEMU controller")
+    roots = ROOTS + VM_SERVICES if apfs or aes_probe else ROOTS
     sources = inputs(port, aes_probe)
     kc.verify(m4=True)
     if kc.digest(SOURCE) != kc.PIN:
@@ -162,7 +169,7 @@ def link(tmp, target, port, build=False, aes_probe=False):
     kc.pinned(tmp, "k27/kc27-layout.py", "scripts/fileset_kc.py", "scripts/kc-build.py",
               "scripts/kc_native.py", "scripts/kc_reloc.py")
     (tmp / "configs").mkdir()
-    (tmp / "configs/kc-keep.txt").write_text("\n".join(ROOTS) + "\n")
+    (tmp / "configs/kc-keep.txt").write_text("\n".join(roots) + "\n")
     def layout(kernel):
         sp.run([sys.executable, "-I", tmp / "k27/kc27-layout.py", SOURCE, kernel,
                 "--write", tmp / "seg.sh"], check=True)
@@ -197,11 +204,11 @@ def link(tmp, target, port, build=False, aes_probe=False):
     at = info["fileoff"]
     payload = original.data[at:at + info["size"]].split(b"\0")[0]
     entries = plistlib.loads(payload)["_PrelinkInfoDictionary"]
-    required = mod["dependency_closure"](entries, ROOTS) & set(original.entries)
-    if set(ROOTS) - required:
-        raise ValueError("missing providers: " + repr(set(ROOTS) - required))
+    required = mod["dependency_closure"](entries, roots) & set(original.entries)
+    if set(roots) - required:
+        raise ValueError("missing providers: " + repr(set(roots) - required))
     out = tmp / "m5.kc"
-    mod["build"](SimpleNamespace(kc=SOURCE, kernel=KERNEL, output=out, keep=ROOTS, native=specs))
+    mod["build"](SimpleNamespace(kc=SOURCE, kernel=KERNEL, output=out, keep=roots, native=specs))
     sp.run([sys.executable, ROOT / "tools/stage1-kc/kc_fix_subtype.py", out], check=True)
     new = parse(out.read_bytes())
     if set(new.entries) != required | {"com.apple.kernel"} | native:
@@ -222,9 +229,13 @@ if __name__ == "__main__":
     group.add_argument("--usb", type=Path)
     group.add_argument("--storage", type=Path, help="opt in to active URS0 with measured IORT aperture")
     group.add_argument("--virt", action="store_true")
+    group.add_argument("--virt-apfs", action="store_true", help="QEMU macOS guest with Apple VM services")
     group.add_argument("--virt-aes-probe", action="store_true", help="QEMU only, test software AES. Current guests panic on hardware key requests")
     args = ap.parse_args()
-    port, dest = (2, WORK / "virt-aes-probe") if args.virt_aes_probe else profile(args)
+    if args.virt_apfs or args.virt_aes_probe:
+        port, dest = 2, WORK / ("virt-aes-probe" if args.virt_aes_probe else "virt-apfs")
+    else:
+        port, dest = profile(args)
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
-        link(Path(tmp), dest, port, args.build_kernel, args.virt_aes_probe)
+        link(Path(tmp), dest, port, args.build_kernel, aes_probe=args.virt_aes_probe, apfs=args.virt_apfs)

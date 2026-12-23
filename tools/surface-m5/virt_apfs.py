@@ -13,12 +13,11 @@ import zlib
 import package as pkg
 import system_image as system
 from board import WORK
-from collection import KERNEL, AES, BUNDLE, ROOTS, inputs, kc
+from collection import KERNEL, AES, BUNDLE, ROOTS, VM_SERVICES, inputs, kc
 from package import m3, profiles, F
 
 BASE = WORK / "virt-apfs"
 PROBE = WORK / "virt-aes-probe"
-VIRT = WORK / "virt"
 ARGS = F.args.replace(" rd=md0", "") + " surface-m5=5"
 
 
@@ -69,13 +68,18 @@ def config(probe=False):
             .replace(pkg.args(2).encode(), ARGS.encode()))
 
 
+def check_members(members, probe):
+    required = set(ROOTS + VM_SERVICES + [BUNDLE])
+    return required.issubset(members) and (AES in members) == probe
+
+
 def evidence(image, directory, probe):
-    source = PROBE if probe else VIRT
+    source = PROBE if probe else BASE
     record = (source / "record.json").read_bytes()
     r = json.loads(record)
     if (r["source"] != kc.PIN or r["kernel"] != kc.digest(KERNEL) or r["port"] != 2 or
             kc.digest(source / "m5.kc") != r["fileset"] or r["inputs"] != inputs(2, probe) or
-            (AES in r["members"]) != probe or set(ROOTS + [BUNDLE]) - set(r["members"])):
+            not check_members(r["members"], probe)):
         raise ValueError("unmatched virtual KC")
     report = json.loads((directory / "volumes.json").read_text())
     layout = system.inspect(image)
@@ -89,7 +93,7 @@ def evidence(image, directory, probe):
 
 
 def header(tree, cache, manifest, probe):
-    source = PROBE if probe else VIRT
+    source = PROBE if probe else BASE
     checksum = zlib.crc32((source / "m5.kc").read_bytes())
     prop = b"isys".ljust(32, b"\0") + (16).to_bytes(4, "little") + bytes(16)
     if tree.count(prop) != 1:
@@ -115,7 +119,6 @@ def build(image, directory, probe=False):
 
 def stage(esp, image, directory, probe=False):
     base = PROBE if probe else BASE
-    source = PROBE if probe else VIRT
     record, report, cache = evidence(image, directory, probe)
     tree = (base / "m5.kc.adt").read_bytes()
     seed = profiles.parse_adt(tree)["children"]["chosen"]["props"]["random-seed"]
@@ -134,7 +137,7 @@ def stage(esp, image, directory, probe=False):
     shutil.copyfile(base / "efi/UniXNU.efi", boot / "BOOTAA64.EFI")
     (menu / "DarwinBoot.efi").write_bytes(loader)
     (menu / "unixnu.toml").write_bytes(config(probe))
-    shutil.copyfile(source / "m5.kc", menu / "m5.kc")
+    shutil.copyfile(base / "m5.kc", menu / "m5.kc")
     (menu / "m5.kc.adt").write_bytes(tree)
     (menu / "m5.kc.trustcache").write_bytes(cache)
     shutil.copyfile(kc.BUILD / "License-corecrypto.txt", esp / "License-corecrypto.txt")

@@ -22,6 +22,11 @@ def aes_status(bootlog):
     return "self-tested"
 
 
+def confirmed_services(bootlog):
+    return (b"AppleCredentialManager: start: started KE[1] (ready=YES) -> true." in bootlog and
+            re.search(rb"AMFI: finished: 1 1\b", bootlog) is not None)
+
+
 def confirmed_group(device, root_stage, roles, bootlog):
     if not re.fullmatch(rb"disk[0-9]+s[0-9]+", device) or root_stage != 2 or roles != 3:
         return False
@@ -77,13 +82,14 @@ class Root:
                 log.extend(b"\n" + re.sub(rb"(?i)[0-9a-f]{8}-[0-9a-f-]{27,}", b"[volume]", line[:250]))
         root_stage = read("_surface_m5_apfs_stage")
         roles = read("_surface_m5_mounts")
-        summary = (f"root={device.decode()} mounted={mounted} stage={root_stage} roles={roles} "
+        ready = confirmed_services(bootlog)
+        summary = (f"root={device.decode()} mounted={mounted} stage={root_stage} roles={roles} services={ready} "
                    f"panic={panic} cpus={read('_processor_avail_count')} procs={read('_nprocs')}")
         if self.probe:
             summary += " aes=" + aes_status(bootlog)
         log.extend(b"\n" + summary.encode() + b"\n")
         print(summary)
-        return (end and time.monotonic() >= end and not panic and mounted and
+        return (end and time.monotonic() >= end and not panic and mounted and ready and
                 (not self.probe or aes_status(bootlog) == "self-tested") and
                 read("_processor_avail_count") == 12 and read("_cs_validate_page_bad_hash", 8) == 0 and
                 confirmed_group(device, root_stage, roles, bootlog))

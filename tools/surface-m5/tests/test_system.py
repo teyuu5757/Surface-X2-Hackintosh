@@ -12,7 +12,7 @@ import zlib
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import system_image as image
 import virt_apfs
-from run_apfs import confirmed_group, aes_status
+from run_apfs import confirmed_group, confirmed_services, aes_status
 import collection
 
 
@@ -51,9 +51,17 @@ def gpt(sector):
 
 
 class SystemImage(unittest.TestCase):
+    def test_services_require_ready_and_finished(self):
+        acm = b"AppleCredentialManager: start: started KE[1] (ready=YES) -> true."
+        amfi = b"AMFI: finished: 1 1"
+        self.assertTrue(confirmed_services(amfi + b"\n" + acm))
+        for line in (amfi, acm, acm + amfi + b"2", acm.replace(b"YES", b"NO") + amfi,
+                     acm + amfi[:-1] + b"0", acm.replace(b"true", b"false") + amfi):
+            self.assertFalse(confirmed_services(line))
+
     def test_probe_is_separate(self):
         self.assertNotEqual(virt_apfs.BASE, virt_apfs.PROBE)
-        self.assertNotEqual(virt_apfs.VIRT, virt_apfs.PROBE)
+        self.assertNotIn(virt_apfs.WORK / "virt", [virt_apfs.BASE, virt_apfs.PROBE])
         self.assertNotIn(b"AES probe", virt_apfs.config())
         self.assertIn(b"AES probe", virt_apfs.config(True))
         self.assertNotIn(b"rd=md0", virt_apfs.config(True))
@@ -63,6 +71,18 @@ class SystemImage(unittest.TestCase):
             if port != 2:
                 with self.assertRaises(ValueError):
                     collection.inputs(port, True)
+
+    def test_virtual_platform_members(self):
+        ram = set(collection.ROOTS + [collection.BUNDLE])
+        normal = ram.union(collection.VM_SERVICES)
+        aes = normal.union([collection.AES])
+        self.assertTrue(virt_apfs.check_members(normal, False))
+        self.assertTrue(virt_apfs.check_members(aes, True))
+        self.assertFalse(virt_apfs.check_members(normal, True))
+        self.assertFalse(virt_apfs.check_members(aes, False))
+        self.assertFalse(virt_apfs.check_members(ram, False))
+        for service in collection.VM_SERVICES:
+            self.assertFalse(virt_apfs.check_members(normal - {service}, False))
 
     def test_probe_failure_is_not_success(self):
         kat = b"Surface M5 AES-CBC 128/192/256 self-test passed"
