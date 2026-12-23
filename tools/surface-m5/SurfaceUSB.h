@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 // All offsets are byte offsets into the one advertised host window.
+#define M5_REPORT_VERSION 3
 struct M5Report {
     unsigned version, stage, host, sid, cap, ports, connected, runtime;
     unsigned id0, id1, id2, matches, smr, s2cr, interrupts, devices;
@@ -12,7 +13,15 @@ struct M5Report {
     unsigned expected, observed, restored, liveCmd, liveSts, livePort;
     unsigned tcr2, liveRoute, syndrome;
     unsigned vmid, asid, liveCtl;
+    unsigned links, wakes, resumed, interfaces, storage, scsi, blocks;
 };
+
+static inline bool m5_disk_ready(const struct M5Report *s)
+{
+    return s->version == M5_REPORT_VERSION && !s->errors && s->stage == 5 &&
+           s->disks == 1 && s->disk <= 99 && s->block == 512 && s->interrupts &&
+           !s->fault && !s->rejects;
+}
 
 static inline bool m5_xhci(struct M5Report *s, unsigned params1, unsigned hcc,
                            unsigned dboff, unsigned rtsoff, unsigned bytes)

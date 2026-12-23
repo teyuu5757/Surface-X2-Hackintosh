@@ -28,7 +28,7 @@ def inputs(port, aes_probe=False):
     if port == 2:
         names.append("VirtInput.inc")
     if port == 3:
-        names.extend(["StorageMapper.inc","Stream.h","Dma.h"])
+        names.extend(["StorageMapper.inc","Stream.h","Dma.h","Resume.h"])
     if aes_probe:
         if port != 2:
             raise ValueError("AES probe requires QEMU")

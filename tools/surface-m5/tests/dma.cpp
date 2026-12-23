@@ -6,6 +6,7 @@
 #include <initializer_list>
 #include "../Dma.h"
 #include "../Stream.h"
+#include "../Resume.h"
 #include "../Media.h"
 
 static M5Domain domain;
@@ -375,9 +376,76 @@ struct Replay {
     }
 };
 
+struct PortFixture {
+    unsigned cmd=0x40d, sts=0x18, sc=0x0e001663, issued=0;
+    bool ours=true, unplug=false;
+    unsigned read(unsigned offset) const {
+        if (offset==M5Resume::command) return cmd;
+        if (offset==M5Resume::status) return sts;
+        assert(offset==M5Resume::port);
+        return sc;
+    }
+    bool owned() {
+        if (unplug) sc=0x2a0;
+        return ours;
+    }
+    void write(unsigned offset,unsigned value) {
+        assert(offset==0x440 && value==0x0e010200);
+        ++issued;
+    }
+};
+
+static void v34_resume()
+{
+    PortFixture io;
+    M5Resume w;
+    for (int i=0;i<4;i++) w.poll(io);
+    assert(!io.issued);
+    w.poll(io);
+    assert(io.issued==1 && w.attempts==1 && !w.resumed && w.states==8);
+    io.sc=0x0e401603;
+    for (int i=0;i<10;i++) w.poll(io);
+    assert(w.resumed==1 && w.states==9);
+    io.sc=0x0e401663;
+    for (int i=0;i<200;i++) w.poll(io);
+    assert(io.issued==1);
+    for (unsigned i=0;i<2*M5Resume::limit;i++) w.poll(io);
+    assert(io.issued==M5Resume::maxAttempts && w.polls==M5Resume::limit);
+    for (unsigned i=0;i<32;i++) {
+        M5Resume blocked;
+        PortFixture bad;
+        if (i==0) bad.ours=false;
+        if (i==1) bad.unplug=true;
+        if (i==2) bad.cmd=0;
+        if (i==3) bad.cmd|=2;
+        if (i>=4 && i<=8) bad.sts|=1u<<(i==4 ? 0 : i==5 ? 2 : i+4);
+        if (i>=9 && i<16) bad.sc^=1u<<(i==14 ? 9 : i==15 ? 12 : i-9);
+        if (i>=16) {
+            bad.sc=(bad.sc&~0x1e0u)|((i-16)<<5);
+            if (i==19) bad.sc|=1u<<17;
+        }
+        for (unsigned j=0;j<300;j++) blocked.poll(bad);
+        assert(!bad.issued && !blocked.resumed);
+    }
+    M5Report r={};
+    r.version=M5_REPORT_VERSION; r.stage=5; r.disks=1; r.block=512; r.interrupts=89;
+    assert(m5_disk_ready(&r));
+    for (unsigned i=0;i<7;i++) {
+        auto bad=r;
+        if (i==0) bad.block=0;
+        if (i==1) bad.disk=~0u;
+        if (i==2) bad.disks=2;
+        if (i==3) bad.fault=1;
+        if (i==4) bad.rejects=1;
+        if (i==5) bad.version=2;
+        if (i==6) bad.interrupts=0;
+        assert(!m5_disk_ready(&bad));
+    }
+}
+
 int main(int argc, char **argv)
 {
-    routes(); disabled(); v31_counts(); rollback(); v32_readback(); v33_control(); mapping();
+    routes(); disabled(); v31_counts(); rollback(); v32_readback(); v33_control(); v34_resume(); mapping();
     if (argc==1) return 0;
     Replay replay;
     return argc==2 && replay.run(argv[1]) ? 0 : 1;

@@ -31,15 +31,23 @@ static int query(const char *name, size_t n, void *out, size_t size)
 #if M5_PORT >= 2
 #include "Media.h"
 static M5Reader reader;
+#if M5_PORT == 3
+static unsigned reads, lastSector, readErrors;
+#endif
 static int read_sector(void *ctx, unsigned lba, unsigned char *sector)
 {
-    return darwin_syscall6(153,*(int *)ctx,(uint64_t)sector,512,(uint64_t)lba*512,0,0,0) == 512;
+    int ok = darwin_syscall6(153,*(int *)ctx,(uint64_t)sector,512,(uint64_t)lba*512,0,0,0) == 512;
+#if M5_PORT == 3
+    ++reads;
+    lastSector = lba;
+    if (!ok) ++readErrors;
+#endif
+    return ok;
 }
 
 static int verify_media(void)
 {
-    if (report.disks != 1 || report.disk > 99 || report.block != 512 ||
-        report.stage != 5 || report.errors || !report.interrupts) return 0;
+    if (!m5_disk_ready(&report)) return 0;
     static char path[16] = "/dev/rdisk";
     int i=10;
     if (report.disk >= 10) path[i++] = '0'+report.disk/10;
@@ -73,32 +81,33 @@ __attribute__((used,noreturn)) static void init(void)
         (fs.f_flags & (MNT_ROOTFS|MNT_RDONLY))==(MNT_ROOTFS|MNT_RDONLY);
     int received=0, data=0;
 #if M5_PORT == 3
-    fd_puts(tty,"\nSURFACE M5  URS0 STORAGE v3.4  EL2 / 12 CPU / md0\n");
+    fd_puts(tty,"\nSURFACE M5  URS0 STORAGE v3.5  EL2 / 12 CPU / md0\n");
 #else
     fd_puts(tty,"\nSURFACE M5  USB v2  EL2 / 12 CPU / md0\n");
 #endif
     for (int retry=0; retry<30; ++retry) {
         received = QUERY("debug.surface_m5",report);
-        if (received && (report.errors || report.stage==4 ||
-            (report.disks && (M5_PORT==3 || (report.keyboards && report.pointers))))) break;
+        if (received && (report.errors || report.stage==4 || report.fault || report.rejects ||
+            (m5_disk_ready(&report) && (M5_PORT==3 || (report.keyboards && report.pointers))))) break;
         sys_sleep_seconds(1);
     }
-    ok &= received && report.version==2 && report.errors==0;
+    ok &= received && report.version==M5_REPORT_VERSION && report.errors==0;
     hex("host=",report.host); hex(" sid=",report.sid); hex(" cap=",report.cap);
     hex("\nports=",report.ports); hex(" attached=",report.connected); hex(" stage=",report.stage);
 #if M5_PORT == 3
-    if (ok && report.disks) {
+    if (ok && m5_disk_ready(&report)) {
         hex("\nReading USB media  unit=",report.disk); hex(" maps=",report.maps); hex(" IRQ=",report.interrupts);
     }
 #endif
 #if M5_PORT >= 2
     data = ok && verify_media();
 #if M5_PORT == 3
-    ok &= QUERY("debug.surface_m5",report) && report.version==2 && report.stage==5 &&
+    unsigned originalDisk = report.disk;
+    ok &= QUERY("debug.surface_m5",report) && m5_disk_ready(&report) && report.disk==originalDisk &&
           report.host==0x0a600000 && report.sid==0x1420 && report.maps && report.bank &&
           report.bank!=3 && report.step==0x30 && report.liveRoute==(0x03000000u|report.bank) &&
           report.vmid && report.asid==128+report.bank && report.liveCtl==0x27 &&
-          !report.fault && !report.rejects && report.disks==1 && data;
+          reads && !readErrors && data;
     hex("\nCB=",report.bank); hex(" maps=",report.maps); hex(" rejected=",report.rejects);
     hex("\nstep=",report.step); hex(" SCTLR=",report.ctl); hex(" inuse=",report.used);
     hex("\nenabled=",report.enabled); hex(" TTBR=",report.tables); hex(" faults=",report.faults);
@@ -106,6 +115,10 @@ __attribute__((used,noreturn)) static void init(void)
     hex("\nTCR2=",report.tcr2); hex(" route=",report.liveRoute); hex(" syn=",report.syndrome);
     hex("\nVMID=",report.vmid); hex(" ASID=",report.asid); hex(" live=",report.liveCtl);
     hex("\nCMD=",report.liveCmd); hex(" STS=",report.liveSts); hex(" PORT2=",report.livePort);
+    hex("\nPLSmask=",report.links); hex(" wakes=",report.wakes); hex(" U0=",report.resumed);
+    hex("\nifaces=",report.interfaces); hex(" mass=",report.storage); hex(" SCSI=",report.scsi);
+    hex("\nblocks=",report.blocks); hex(" reads=",reads); hex(" lastLBA=",lastSector);
+    hex("\nreadErrors=",readErrors); hex(" unit=",report.disk);
     hex("\nFSR=",report.fault); hex(" block=",report.block); hex(" file=",data);
     hex("\nUSB=",report.devices); hex(" IRQ=",report.interrupts); hex(" disks=",report.disks);
     fd_puts(tty,ok?"\nM5 T5 READ 8192 PASS\n":"\nM5 T5 READ INCOMPLETE\n");
