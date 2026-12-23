@@ -14,6 +14,23 @@ from run_qemu import command, console, observe
 from virt_apfs import BASE, KERNEL, WORK, kc, stage
 
 
+def confirmed_group(device, root_stage, roles, bootlog):
+    if not re.fullmatch(rb"disk[0-9]+s[0-9]+", device) or root_stage != 2 or roles != 3:
+        return False
+    markers = (
+        b"Surface M5 APFS read-only root stage=2",
+        b"Surface M5 APFS volume roles=3",
+        b"Surface M5 APFS /System/Volumes/Preboot read-only error=0",
+        b"Surface M5 APFS /System/Volumes/Data read-only error=0",
+        b"successfully validated on-disk root hash",
+        b"Rooting from snapshot",
+        b"apfs mounted RO",
+        b"1(launchd)",
+    )
+    return (all(marker in bootlog for marker in markers) and b"M4 incomplete startup" not in bootlog and
+            re.search(rb"BSD root: " + device + rb"\b", bootlog) is not None)
+
+
 class Root:
     def __init__(self, seconds):
         self.seconds = seconds
@@ -38,16 +55,19 @@ class Root:
         mounted = bool(read("_rootvnode", 8))
         bootlog = console(read, monitor)
         for line in bootlog.splitlines():
+            if b"sc: launchd " in line:
+                line = line.split(b" a0 ", 1)[0]
             if re.search(rb"(?i)apfs|waiting for root|USB|SCSI|BSD root|mountroot|panic\(|launchd|trust cache|Rooting|disk\d|libignition|dyld|WindowServer|AMFI|initproc|cryptex", line):
                 log.extend(b"\n" + re.sub(rb"(?i)[0-9a-f]{8}-[0-9a-f-]{27,}", b"[volume]", line[:250]))
-        summary = f"root={device.decode()} mounted={mounted} panic={panic} cpus={read('_processor_avail_count')}"
+        root_stage = read("_surface_m5_apfs_stage")
+        roles = read("_surface_m5_mounts")
+        summary = (f"root={device.decode()} mounted={mounted} stage={root_stage} roles={roles} "
+                   f"panic={panic} cpus={read('_processor_avail_count')}")
         log.extend(b"\n" + summary.encode() + b"\n")
         print(summary)
-        return (end and time.monotonic() >= end and not panic and mounted and device.startswith(b"disk") and
+        return (end and time.monotonic() >= end and not panic and mounted and
                 read("_processor_avail_count") == 12 and read("_cs_validate_page_bad_hash", 8) == 0 and
-                b"successfully validated on-disk root hash" in bootlog and
-                b"Rooting from snapshot" in bootlog and b"apfs mounted RO" in bootlog and
-                b"BSD root: " + device in bootlog and b"1(launchd)" in bootlog)
+                confirmed_group(device, root_stage, roles, bootlog))
 
 
 def run(cfg):

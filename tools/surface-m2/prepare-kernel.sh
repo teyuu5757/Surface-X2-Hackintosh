@@ -75,6 +75,9 @@ fi
 if [ "$M5" -eq 1 ]; then
   # The graphics dependency closure imports two RTBuddy logging symbols.
   patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/patches/xnu-x1e/0010-x1e-rtbuddy-coprocessor-log-stubs.patch"
+  patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/patches/xnu-surface-m5/0001-apfs-root-observation.patch"
+  patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/patches/xnu-surface-m5/0002-apfs-volume-roles.patch"
+  cp "$ROOT/tools/surface-m5/surface_m5.inc" "$STAGE/xnu/bsd/kern/"
 fi
 cp "$ROOT/tools/surface-m2/surface_el2_entry.inc" "$STAGE/xnu/osfmk/arm64/"
 printf '%s\n' "$K27_TREE" > "$STAGE/k27.tree"

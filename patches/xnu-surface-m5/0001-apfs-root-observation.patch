@@ -1,0 +1,13 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -472 +472,2 @@
+-#include "surface_m4.inc"
++#include "surface_m4.inc"
++#include "surface_m5.inc"
+@@ -1175,2 +1176,4 @@
+-	surface_m2_check_root();
+-	surface_m4_check();
++	if (!surface_m5_check_apfs()) {
++		surface_m2_check_root();
++		surface_m4_check();
++	}

@@ -56,6 +56,9 @@ case "${1:-}" in
       if [[ "$SURFACE_KC" == m4 || "$SURFACE_KC" == m5 ]]; then
         cmp "$ROOT/tools/surface-m4/secondary.inc" "$X1E_SOURCE/xnu/osfmk/arm64/secondary.inc"
         cmp "$ROOT/tools/surface-m4/surface_m4.inc" "$X1E_SOURCE/xnu/bsd/kern/surface_m4.inc"
+        if [[ "$SURFACE_KC" == m5 ]]; then
+          cmp "$ROOT/tools/surface-m5/surface_m5.inc" "$X1E_SOURCE/xnu/bsd/kern/surface_m5.inc"
+        fi
       fi
       WORK="$X1E_SOURCE"
       cmp "$ROOT/tools/surface-m2/root_test.inc" "$WORK/xnu/bsd/kern/root_test.inc"

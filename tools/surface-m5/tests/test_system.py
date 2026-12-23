@@ -12,6 +12,7 @@ import zlib
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import system_image as image
 import virt_apfs
+from run_apfs import confirmed_group
 
 
 def tlv(tag, payload):
@@ -49,6 +50,23 @@ def gpt(sector):
 
 
 class SystemImage(unittest.TestCase):
+    def test_observed_group(self):
+        log = (b"BSD root: disk3s1, major 1\nRooting from snapshot\napfs mounted RO\n"
+               b"successfully validated on-disk root hash\nSurface M5 APFS read-only root stage=2\n"
+               b"Surface M5 APFS /System/Volumes/Preboot read-only error=0\n"
+               b"Surface M5 APFS /System/Volumes/Data read-only error=0\n"
+               b"Surface M5 APFS volume roles=3\n[1(launchd)]")
+        self.assertTrue(confirmed_group(b"disk3s1", 2, 3, log))
+        for marker in log.splitlines():
+            with self.subTest(missing=marker):
+                self.assertFalse(confirmed_group(b"disk3s1", 2, 3, log.replace(marker, b"")))
+        for stage, roles in ((0, 3), (1, 3), (2, 0), (2, 1), (2, 2)):
+            self.assertFalse(confirmed_group(b"disk3s1", stage, roles, log))
+        for device in (b"md0", b"disk", b"disk3s10", b"disk3s2"):
+            self.assertFalse(confirmed_group(device, 2, 3, log))
+        for bad in (log.replace(b"disk3s1", b"disk3s10"), log + b"M4 incomplete startup"):
+            self.assertFalse(confirmed_group(b"disk3s1", 2, 3, bad))
+
     def test_snapshot(self):
         report,_,_,_=fixture()
         good=dict(SnapshotName=report["snapshot"],Purgeable=False)
