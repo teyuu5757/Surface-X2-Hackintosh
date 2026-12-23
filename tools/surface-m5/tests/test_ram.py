@@ -93,6 +93,16 @@ class Topology(unittest.TestCase):
             with self.assertRaises(ValueError):profile(options)
 
 
+class Display(unittest.TestCase):
+    def test_bgra_cursor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "scanout"
+            sp.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                    HERE / "scanout.cpp", "-o", exe], check=True)
+            sp.run([exe], check=True)
+
+
 class Reader(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

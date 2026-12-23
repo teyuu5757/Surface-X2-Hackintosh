@@ -13,6 +13,7 @@ import zlib
 import package as pkg
 import system_image as system
 from board import WORK
+from collection import DISPLAY
 from collection import KERNEL, AES, AES_COMPAT, AES_EAN, BUNDLE, ROOTS, VM_SERVICES, inputs, kc
 from package import m3, profiles, F
 
@@ -47,6 +48,11 @@ def boot_tree(record, report, auth, seed=None):
     if len(manifest) != 48:
         raise ValueError("wrong boot manifest size")
     tree = profiles.parse_adt(profiles.tree(F, record, virt=True, seed=seed))
+    if DISPLAY.encode() in record:
+        bus = tree["children"]["arm-io"]["children"]
+        bus["gpu"] = {"props": {"name": profiles.cstr("gpu"),
+                                "compatible": profiles.cstr("paravirtualizedgraphics,gpu"),
+                                "surface-gop": profiles.u32(1)}, "children": {}}
     node = tree["children"]["chosen"]
     memory = node["children"]["memory-map"]["props"]
     if memory.pop("RAMDisk") != bytes(16) or memory.get("TrustCache") != bytes(16):
@@ -98,7 +104,9 @@ def evidence(image, directory, probe=False, compat=False):
     record = (source / "record.json").read_bytes()
     r = json.loads(record)
     if (r["source"] != kc.PIN or r["kernel"] != kc.digest(KERNEL) or r["port"] != 2 or
-            kc.digest(source / "m5.kc") != r["fileset"] or r["inputs"] != inputs(2, probe, compat) or
+            kc.digest(source / "m5.kc") != r["fileset"] or
+            (DISPLAY in r["members"]) != (source == BASE) or
+            r["inputs"] != inputs(2, probe, compat, display=source == BASE) or
             not check_members(r["members"], probe, compat)):
         raise ValueError("unmatched virtual KC")
     report = json.loads((directory / "volumes.json").read_text())

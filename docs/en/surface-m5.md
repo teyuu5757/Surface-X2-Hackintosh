@@ -118,11 +118,17 @@ python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --c
 
 [measured] The image is read-only by default. With `--clone`, only the disposable block device permits writes. The 78-member collection validated the root hash in QEMU. The kernel confirmed that the sealed System snapshot was the read-only root (`stage=2`) and mounted separate Preboot and Data volumes read-only by role from the same volume group (`roles=3`). Apple's `launchd` ran as PID 1. No panic appeared for 42 seconds after mount.
 
-[measured] The earlier 70-member collection stalled at `libignition`. AMFI waited for `AKSKernelServices` and `AppleCredentialManager`. The current 78-member collection adds the original `AppleVPKeyStore`, `AppleVPCredentialManager`, `AppleS8000AES` and their dependencies. QEMU logged a ready `AppleCredentialManager` and `AMFI: finished: 1 1`. At 42 seconds after mount, PID 1 still waited in an AppleImage4 `sysctl`. Both AppleImage4 and AppleVirtualPlatform awaited `IOAESAccelerator`. The original AES driver requires `aes,s8000`, absent from the QEMU device tree.
+[measured] The earlier 70-member collection stalled at `libignition`. AMFI waited for `AKSKernelServices` and `AppleCredentialManager`. The earlier 78-member collection added the original `AppleVPKeyStore`, `AppleVPCredentialManager`, `AppleS8000AES` and their dependencies. QEMU logged a ready `AppleCredentialManager` and `AMFI: finished: 1 1`. At 42 seconds after mount, PID 1 still waited in an AppleImage4 `sysctl`. Both AppleImage4 and AppleVirtualPlatform awaited `IOAESAccelerator`. The original AES driver requires `aes,s8000`, absent from the QEMU device tree.
+
+### QEMU display
+
+The standard `--virt-apfs` collection now includes a 79th member, `SurfaceDisplay`. It registers a single `IOMobileFramebufferLegacy` using the console reported by EFI. The 26B123 driver ABI is pinned independently of macOS 27.3 on disk. Only linear, full-size BGRA frames and premultiplied BGRA cursors are supported. The driver leaves the physical panel and display registers alone.
+
+[measured] QEMU reported 800 × 600, 32 bits per pixel, 3200 bytes per row. The first 60 software refresh callbacks completed with `registered=1 frames=0`. The nominal cadence is 60 Hz. The host compositor exercised pointer movement, clipping and background restoration. At the end of the APFS run only PID 1 was present. No WindowServer frame or physical scanout has been observed.
 
 ### Writable Data on a disposable QEMU disk
 
-Use a stopped 27.3 VM and the 78-member `virt-apfs` collection. Generate a dedicated EFI header on the Mac.
+Use a stopped 27.3 VM and the 79-member `virt-apfs` collection. Generate a dedicated EFI header on the Mac.
 
 ```bash
 python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --data-clone

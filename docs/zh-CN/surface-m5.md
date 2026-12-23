@@ -118,11 +118,17 @@ python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --c
 
 [measured] 默认只读，`--clone` 只向临时副本开放块设备写入。QEMU 中 78 个成员的内核集合通过根哈希验证。内核确认 System 封印快照为只读根卷（`stage=2`），又从同一卷组按角色分别只读挂载 Preboot 和 Data（`roles=3`）。PID 1 进入系统自带的 `launchd`，挂载后观察 42 秒，未见 panic。
 
-[measured] 早期 70 成员集合在 `libignition` 处停住，AMFI 等待 `AKSKernelServices` 和 `AppleCredentialManager`。现在的 78 成员集合加入原版 `AppleVPKeyStore`、`AppleVPCredentialManager`、`AppleS8000AES` 及其依赖。QEMU 日志显示 `AppleCredentialManager` 就绪和 `AMFI: finished: 1 1`。挂载后观察 42 秒，PID 1 仍在 AppleImage4 的 `sysctl` 中等待。AppleImage4 与 AppleVirtualPlatform 都在等待 `IOAESAccelerator`。原版 AES 驱动需要 `aes,s8000`，当前 QEMU 设备树中没有该设备。
+[measured] 早期 70 成员集合在 `libignition` 处停住，AMFI 等待 `AKSKernelServices` 和 `AppleCredentialManager`。此前的 78 成员集合加入了原版 `AppleVPKeyStore`、`AppleVPCredentialManager`、`AppleS8000AES` 及其依赖。QEMU 日志显示 `AppleCredentialManager` 就绪和 `AMFI: finished: 1 1`。挂载后观察 42 秒，PID 1 仍在 AppleImage4 的 `sysctl` 中等待。AppleImage4 与 AppleVirtualPlatform 都在等待 `IOAESAccelerator`。原版 AES 驱动需要 `aes,s8000`，当前 QEMU 设备树中没有该设备。
+
+### QEMU 显示
+
+标准 `--virt-apfs` 内核集合新增第 79 个成员 `SurfaceDisplay`。它读取 EFI 留下的控制台信息，注册单屏 `IOMobileFramebufferLegacy`。显示接口固定为 26B123 驱动版本，系统盘使用 macOS 27.3。当前支持全分辨率线性 BGRA 主画面和预乘透明度的 BGRA 光标，未操作实机面板或显示寄存器。
+
+[measured] QEMU 报告 800 × 600、32 位像素、每行 3200 字节。软件定时器目标为 60 Hz，前 60 次刷新回调完成时为 `registered=1 frames=0`。主机已验证光标移动、边缘裁剪和背景恢复。APFS 启动结束时仍只有 PID 1，未观察到 WindowServer 提交画面，也未验证实机显示输出。
 
 ### 在 QEMU 临时副本上验证 Data 写入
 
-先停止 27.3 虚拟机，沿用上面的 78 成员 `virt-apfs` 内核集合。在 Mac 上生成独立的 EFI 头文件。
+先停止 27.3 虚拟机，沿用上面的 79 成员 `virt-apfs` 内核集合。在 Mac 上生成独立的 EFI 头文件。
 
 ```bash
 python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --data-clone

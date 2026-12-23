@@ -100,7 +100,7 @@ class Root:
         for line in bootlog.splitlines():
             if b"sc: launchd " in line:
                 line = line.split(b" a0 ", 1)[0]
-            if re.search(rb"(?i)apfs|waiting for root|USB|SCSI|BSD root|mountroot|panic\(|launchd|trust cache|Rooting|disk\d|libignition|dyld|WindowServer|AMFI|initproc|cryptex|Surface M5 AES|x1e-aes|xART|AppleImage4|IOAES|AKSKernelServices|AppleCredentialManager", line):
+            if re.search(rb"(?i)apfs|waiting for root|USB|SCSI|BSD root|mountroot|panic\(|launchd|trust cache|Rooting|disk\d|libignition|dyld|WindowServer|Surface M5 GOP|IOMobileFramebuffer|AMFI|initproc|cryptex|Surface M5 AES|x1e-aes|xART|AppleImage4|IOAES|AKSKernelServices|AppleCredentialManager", line):
                 log.extend(b"\n" + re.sub(rb"(?i)[0-9a-f]{8}-[0-9a-f-]{27,}", b"[volume]", line[:250]))
         root_stage = read("_surface_m5_apfs_stage")
         roles = read("_surface_m5_mounts")

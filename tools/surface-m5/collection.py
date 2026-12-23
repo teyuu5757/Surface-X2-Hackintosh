@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE.parent / "surface-m2"))
 import kc
 
 BUNDLE = "org.surfacedarwin.driver.SurfaceHost"
+DISPLAY = "org.surfacedarwin.driver.SurfaceDisplay"
 AES = "org.surfacedarwin.driver.SurfaceVirtualAES"
 AES_COMPAT = "com.x1e.driver.SoftwareAES"
 AES_EAN = "com.x1e.driver.EAN"
@@ -30,7 +31,7 @@ SOURCE = kc.WORK / "kc27.bin"
 KERNEL = WORK / "kernel-surface-m5.macho"
 
 
-def inputs(port, aes_probe=False, aes_compat=False):
+def inputs(port, aes_probe=False, aes_compat=False, *, display=False):
     if aes_probe and aes_compat:
         raise ValueError("choose one AES profile")
     if (aes_probe or aes_compat) and port != 2:
@@ -38,6 +39,11 @@ def inputs(port, aes_probe=False, aes_compat=False):
     names = ["SurfaceHost.cpp", "SurfaceUSB.h", "keep.txt", "collection.py", "board.py"]
     if port == 2:
         names.append("VirtInput.inc")
+    if display:
+        if port != 2 or aes_probe or aes_compat:
+            raise ValueError("GOP display requires the standard virtual APFS guest")
+        names.extend(["SurfaceDisplay.cpp", "SurfaceScanout.h",
+                      "../stage1-kc/native-display/IOMobileFramebufferABI.h"])
     if port == 3:
         names.extend(["StorageMapper.inc","Stream.h","Dma.h","Resume.h"])
     if aes_probe:
@@ -143,6 +149,30 @@ def compile_aes(path, compat=False):
     return spec
 
 
+def compile_display(path):
+    path.mkdir()
+    compile_object(path, 2, "SurfaceDisplay")
+    family = "com.apple.iokit.IOMobileGraphicsFamily"
+    libraries = {"com.apple.kpi." + name: "18.0.0" for name in
+                 ("bsd", "iokit", "libkern", "mach", "private", "unsupported")}
+    libraries.update({family: "1.0.0", "com.apple.iokit.IOAVFamily": "1.0.0",
+                      "com.apple.iokit.IOSurface": "1.0"})
+    spec = path / "display.json"
+    spec.write_text(json.dumps({
+        "name": "SurfaceDisplay", "bundle": DISPLAY, "version": "1.0.0",
+        "objects": str(path / "objects.json"), "libraries": libraries,
+        "start": "_surface_display_start", "stop": "_surface_display_stop",
+        "personalities": {
+            "SurfaceGOP": {"CFBundleIdentifier": DISPLAY, "IOClass": "AppleParavirtGPU",
+                           "IOProviderClass": "IOPlatformDevice",
+                           "IONameMatch": "paravirtualizedgraphics,gpu"},
+            "SurfaceDisplay": {"CFBundleIdentifier": DISPLAY, "IOClass": "AppleParavirtDisplay",
+                               "IOProviderClass": "AppleParavirtGPU"}},
+        "vtable": {"class": "SurfaceDisplay", "base": "IOMobileFramebufferLegacy",
+                   "base_kext": family, "slots": 483, "ignore_slots": [16]}}))
+    return spec
+
+
 def compile_bridge(path, port):
     compile_object(path, port, "SurfaceHost")
     personalities = {"SurfaceHost": {
@@ -185,7 +215,7 @@ def compile_bridge(path, port):
 def link(tmp, target, port, build=False, aes_probe=False, apfs=False, aes_compat=False):
     if (apfs or aes_probe or aes_compat) and port != 2:
         raise ValueError("APFS providers require the QEMU controller")
-    sources = inputs(port, aes_probe, aes_compat)
+    sources = inputs(port, aes_probe, aes_compat, display=apfs)
     roots = ROOTS + VM_SERVICES if apfs or aes_probe or aes_compat else ROOTS
     kc.verify(m4=True)
     if kc.digest(SOURCE) != kc.PIN:
@@ -212,6 +242,9 @@ def link(tmp, target, port, build=False, aes_probe=False, apfs=False, aes_compat
         raise ValueError("M5 kernel layout mismatch")
     specs = [compile_bridge(tmp, port)]
     native = {BUNDLE}
+    if apfs:
+        specs.append(compile_display(tmp / "display"))
+        native.add(DISPLAY)
     if aes_probe:
         specs.append(compile_aes(tmp / "aes"))
         native.add(AES)
