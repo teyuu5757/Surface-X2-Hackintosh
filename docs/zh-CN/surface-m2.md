@@ -1,6 +1,6 @@
 # Surface Pro 13 英寸第 12 版 X2 Elite · M2 原生 EL2
 
-**仅限开发和 QEMU。** [measured] [M0 和三轮 M1](surface-probe.md) 已在目标机运行。完整 k27 内核已链接，QEMU 中的真实 `arm_vm_init` 已在 EL2t 返回。独立测试版已挂载只读根文件系统并跨页读回文件。尚未在 Surface 上运行 M2。不要把测试载荷或 M2 复制到启动盘。保留 Windows、Linux 和 M1 的恢复入口。
+**内部开发验证。** [measured] [M0 和三轮 M1](surface-probe.md) 已在目标机运行。QEMU 中完整 k27 内核通过原生 EL2 单核、控制台和定时器验收，独立的内核集合测试已注册 AMFI 并运行 PID 1 的用户态 `dyld`。Surface 实机 M2 仍待冷启动验收。保留 Windows、Linux 和 M1 的恢复入口，虚拟机载荷严禁写入实机启动盘。
 
 ## 硬件证据和启动条件
 
@@ -114,3 +114,60 @@ python3 tools/surface-m2/tests/vhe_switch.py --cpu max --cpu max-v8 --cpu cortex
 [measured] `root-mount` 使用 BSD 内存设备。在没有父设备、没有注册 IOMedia 类且使用内存盘根设备的情况下，IOKit 没有待发布的介质。该处理只在测试构建中启用。阶段 1 确认设备名，2 表示 `vfs_mountroot` 成功，3 确认根节点、只读标志和文件系统类型，4 表示通过 VFS 从 `/probe.bin` 偏移 4092 读完 8 字节。宿主机将其与本次生成的随机值比对。QEMU 通过私有 Unix 套接字设置执行断点，在 `bsd_utaskbootstrap` 入口核对 PC、EL2t 及无 panic。三个反例分别验证损坏的镜像、残留的 RAMDisk 地址和使用默认加载器时均在退出固件服务前拒绝。
 
 [measured] 数据盘不含可执行的用户空间。单独的延长运行中，首个进程初始化时 `amfi` 为空，在 `IOCurrentTaskHasEntitlement` 发生数据中止。挂载验收不包括 APFS、系统卷或用户态启动。另一项独立测试从 MMU 已关闭、`HCR_EL2=0x88000010` 开始，运行加载器原有的 `DarwinEnter` 汇编。四种 QEMU CPU 均切至 E2H=1、TGE=1、VM=0，保持 EL2h 和 x0。实机退出 UEFI 和切换地址转换环境仍待验证。
+
+## M2 独立屏幕诊断
+
+[measured] `--checkpoint-test` 单独链接内部验证版 corecrypto 和 pthread，在 `setconf` 调用 `IOFindBSDRoot` 前同步打印结果并停机等待人工关机。它不装载根盘、KC 或用户态文件。使用原生 EL2 EFI，菜单默认进入 v1.3 探针，倒计时 10 秒。按 `2` 选择 M2。QEMU 中分别验证了超时回退和显式选择，保存屏幕到 `build/surface-m2/checkpoint.ppm`。观察器检查 EL2t、无 panic、根查找次数为零和控制台结论。
+
+先构建上面的默认 EFI 和内部验证依赖。将 Linux 的 `kernel-surface-checkpoint.macho`、同名 `.crypto-hmac.json`、`License-corecrypto.txt` 和 `efi/` 按原目录放入 Mac 的 `build/surface-m2/`。使用实测 v1.3 版本的 M1。将 `M0`、`M1_V13`、`GTDT` 指向本机的三份 JSON。打包程序只在本地新建 `build/surface-m2/checkpoint/`，不覆盖旧目录，不部署到磁盘。前述内部使用许可同样适用。
+
+```sh
+# Linux
+bash tools/surface-m2/prepare-kernel.sh --checkpoint-test build/surface-m2/k27
+JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 \
+  --verify-corecrypto refs/apple-corecrypto --with-pthread refs/apple-libpthread --checkpoint-test
+
+# macOS
+python3 tools/surface-probe/build.py --vhe
+python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-checkpoint
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case fallback
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case checkpoint
+python3 tools/surface-m2/checkpoint.py --m0 "$M0" --m1 "$M1_V13" --gtdt "$GTDT"
+(cd build/surface-m2/checkpoint && shasum -a 256 -c SHA256SUMS)
+```
+
+[inference] 实机验收应在有人值守时单独进行。记录退出 UEFI 前的画面、绿色条和洋红色块，最后拍摄 `SURFACE M2 PASS`、EL2、E2H/TGE、单核、4096 字节页、阶段 3、GIC、IRQ 26 正计数和 19.2 MHz。关机后移除外置介质，确认 Windows 正常启动。仅见色条、无输出或停在 M1 都不能判为通过。
+
+## 原生 AMFI 和 PID 1 的 EL0 验证
+
+[measured] 数据盘对照缺少 AMFI。独立的 `--kc-test` 使用 k27 自身的扩展启动流程和静态信任缓存初始化，未链接前述验证库。保留 AMFI 依赖以及 Sandbox、Quarantine、EndpointSecurity、AppleSystemPolicy 等安全扩展后，内核注册了 AMFI 和 CoreEntitlements。观察器核对回调表地址所属的扩展、策略加载日志、corecrypto 启动自检和只读 md0 跨页读取。`amfi` 在 `load_init_program` 入口暂停，无外部信任缓存。
+
+[upstream] `kc.py` 从上文锁定的 DroidVM 提交读取脚本，用分段请求获取 macOS 27.2 26B123 的清单及未加密 vma2 内核缓存。核对成员和解压摘要，最多链接两次并检查实际段地址。集合包含自编 XNU 和 14 个扩展，每个扩展的 `__TEXT_EXEC` 与来源逐字节一致。仅在临时 QEMU 设备树加入虚拟机身份和本地构建记录的摘要。
+
+[measured] PID 1 测试额外要求 Mac 本机 26B131 的 `launchd`、`dyld` 和对应系统静态信任缓存。核对两个 arm64e 切片的 Apple 签名、标识符、摘要、清单和缓存成员关系，原样使用一个缓存模块。EFI 比较完整镜像与缓存，拒绝镜像损坏、缓存被改动及缓存缺失。未添加信任条目，未开启宽松启动。生成的头文件、两种 PID 1 EFI、内核集合、镜像和缓存仅供本地虚拟机测试，禁止提交、分发或写入 T5。
+
+沿用上文基线及 `--root-test` 构建。将 Mac 的 `kc-test/kc27.bin` 和 `kc-test/SurfacePid1.h` 同步到 Linux 的 `build/surface-m2/` 下对应路径。再将 Linux 的 `kernel-surface-kc.macho`、`kc-test/{surface.kc,record.json}`、`efi-pid1/` 和 `efi-pid1-hcr/` 同步回 Mac。仅运行 `amfi` 时可省略 26B131 输入和两种 PID 1 EFI。
+
+```sh
+# macOS
+python3 tools/surface-m2/kc.py fetch
+python3 tools/surface-m2/tests/pid1.py
+
+# Linux
+bash tools/surface-m2/prepare-kernel.sh --kc-test build/surface-m2/k27
+JOBS=8 python3 tools/surface-m2/kc.py build
+bash tools/build-unixnu-efi.sh --surface-m2 --pid1-test
+bash tools/build-unixnu-efi.sh --surface-m2 --pid1-hcr-test
+
+# macOS
+python3 tools/surface-m2/kc.py verify
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case amfi
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case pid1
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case pid1-hcr
+python3 -m unittest discover -s tools/surface-m2/tests
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --with-k27 --with-root --with-kc --with-checkpoint
+```
+
+[measured] QEMU 11.2 三次独立启动均记录了 PID 1、104 次签名页检查，以及 18 至 19 个不同位置的 51 至 52 次系统调用往返。观察器用首个 EL0 返回地址和 `dyld` 入口确定加载基址，匹配 `svc #0x80` 指令、EL0 到 EL2 的异常和返回同一 ELR 的 ERET。`pid1-hcr` 另在退出 UEFI、关闭 MMU 和缓存后设置并回读 `0x88000010`，再执行正常的 VHE 切换并达到相同验收点。该测试只重现 HCR 初值，未模拟 Surface 固件或 GICv4。
+
+[measured] 观测终点是签名的 `dyld` 在 EL0 运行。内核报告 `vm_shared_region_start_address() returned 0x1`。这张只读盘没有 dyld 共享缓存和完整系统卷，尚未证实进入 `launchd` 主函数或完成子进程回收，不能据此宣称 M3、桌面或实机通过。

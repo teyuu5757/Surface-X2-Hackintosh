@@ -1,6 +1,6 @@
 # Surface Pro 13-inch 12th Edition X2 Elite · M2 native EL2
 
-**Development and QEMU only.** [measured] [M0 and three M1 runs](surface-probe.md) completed on the Surface. The linked k27 kernel returned from the real `arm_vm_init` at EL2t in QEMU. The isolated test build mounted a read-only root and read a file across a page boundary. M2 has not run on the Surface. Keep M2 and test payloads off boot media. Preserve Windows, Linux and M1 recovery paths.
+**Internal development tests.** [measured] [M0 and three M1 runs](surface-probe.md) completed on the Surface. In QEMU the full k27 kernel passed single-CPU native EL2, console and timer checks. A separate kernel collection registered AMFI and ran PID 1's `dyld` at EL0. M2 still needs a cold boot on the Surface. Preserve the Windows, Linux and M1 recovery paths. Keep VM payloads off physical boot media.
 
 ## Evidence and entry requirements
 
@@ -114,3 +114,60 @@ python3 tools/surface-m2/tests/vhe_switch.py --cpu max --cpu max-v8 --cpu cortex
 [measured] `root-mount` uses a BSD memory device. With a RAM root, no parent and no registered IOMedia class, there are no media to publish. This case is handled only in the test build. Stage 1 checks the device name. Stage 2 follows successful `vfs_mountroot`. Stage 3 confirms the root vnode, read-only flags and filesystem type. Stage 4 follows an eight-byte VFS read from offset 4092 in `/probe.bin`. The host compares it with the per-run random sample. A QEMU execution breakpoint on a private Unix socket stops the guest at `bsd_utaskbootstrap`. QMP checks the PC, EL2t and absence of a panic. The three rejection cases check a damaged image, a stale RAMDisk address and the default loader's refusal before exiting boot services.
 
 [measured] The image contains no userspace executable. In a separate extended run, the first process encountered a data abort in `IOCurrentTaskHasEntitlement` with a null `amfi` interface. The mount check does not establish APFS, system volume or userspace support. A separate test starts with the MMU off and `HCR_EL2=0x88000010`, then executes the loader's actual `DarwinEnter` assembly. Four emulated CPUs switched to E2H=1, TGE=1, VM=0 while preserving EL2h and x0. Firmware exit and the translation regime change on real hardware remain unverified.
+
+## Standalone M2 console diagnostic
+
+[measured] `--checkpoint-test` links the internal corecrypto and pthread verification libraries separately. It prints a synchronous result from `setconf` and parks before calling `IOFindBSDRoot`. It loads no root disk, KC or user files. The native EL2 EFI menu defaults to the v1.3 probe after 10 seconds. Press `2` for M2. QEMU exercised both timeout and manual selection. The observer verifies EL2t, no panic, zero root searches and the final console message. It saves the screen to `build/surface-m2/checkpoint.ppm`.
+
+Build the default EFI and internal verification dependencies above first. Preserve the relative paths under `build/surface-m2/` when copying `kernel-surface-checkpoint.macho`, its `.crypto-hmac.json`, `License-corecrypto.txt` and `efi/` from Linux to the Mac. Use the measured M1 v1.3 binary. Set `M0`, `M1_V13` and `GTDT` to the three local JSON files. Staging creates a fresh `build/surface-m2/checkpoint/` locally, refuses to overwrite an existing directory and never deploys to a device. The same internal-use terms apply.
+
+```sh
+# Linux
+bash tools/surface-m2/prepare-kernel.sh --checkpoint-test build/surface-m2/k27
+JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 \
+  --verify-corecrypto refs/apple-corecrypto --with-pthread refs/apple-libpthread --checkpoint-test
+
+# macOS
+python3 tools/surface-probe/build.py --vhe
+python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-checkpoint
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case fallback
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case checkpoint
+python3 tools/surface-m2/checkpoint.py --m0 "$M0" --m1 "$M1_V13" --gtdt "$GTDT"
+(cd build/surface-m2/checkpoint && shasum -a 256 -c SHA256SUMS)
+```
+
+[inference] Run a supervised hardware trial separately. Record the pre-UEFI-exit screen, green stripe and magenta block. Photograph `SURFACE M2 PASS`, EL2, E2H/TGE, one CPU, 4096-byte pages, stage 3, GIC, a positive IRQ 26 count and 19.2 MHz. After shutdown, remove external media and confirm Windows boots normally. Color bars alone, a blank screen or a return to M1 are insufficient.
+
+## Native AMFI and PID 1 at EL0
+
+[measured] The data-only control lacked AMFI. The isolated `--kc-test` uses k27's own kext startup and static trust cache initialization, without the verification archives above. Keeping AMFI dependencies and the security extensions including Sandbox, Quarantine, EndpointSecurity and AppleSystemPolicy produced AMFI and CoreEntitlements registration. The observer verifies callback addresses against their owning extensions, policy logs, corecrypto power-on self-tests and a cross-page read from read-only md0. The `amfi` case stops at `load_init_program` with zero external trust cache modules.
+
+[upstream] `kc.py` uses scripts from the pinned DroidVM commit above to fetch the macOS 27.2 26B123 manifest and unencrypted vma2 kernelcache with range requests. It checks the member and decompressed digests, links up to twice and verifies actual segment addresses. The collection contains our XNU and 14 extensions. Each extension's `__TEXT_EXEC` matches its source byte for byte. Only the temporary QEMU tree gets the VM identity and a digest of the local build record.
+
+[measured] PID 1 tests also require the Mac's local 26B131 `launchd`, `dyld` and matching OS static trust cache. The test checks the Apple signatures, identifiers, digests, manifest and cache membership for both arm64e slices and uses one original cache module unchanged. EFI compares the entire image and cache, refusing a damaged image or a changed or missing cache. No trust entries are added and permissive launch is off. Keep the generated header, both PID 1 EFI variants, collection, image and cache local to VM testing. Never commit, redistribute or stage them on the T5.
+
+Use the baseline and `--root-test` builds above. Copy `kc-test/kc27.bin` and `kc-test/SurfacePid1.h` from the Mac under the same paths in `build/surface-m2/` on Linux. Copy back `kernel-surface-kc.macho`, `kc-test/{surface.kc,record.json}`, `efi-pid1/` and `efi-pid1-hcr/`. For the `amfi` case alone, omit the 26B131 inputs and both PID 1 EFI builds.
+
+```sh
+# macOS
+python3 tools/surface-m2/kc.py fetch
+python3 tools/surface-m2/tests/pid1.py
+
+# Linux
+bash tools/surface-m2/prepare-kernel.sh --kc-test build/surface-m2/k27
+JOBS=8 python3 tools/surface-m2/kc.py build
+bash tools/build-unixnu-efi.sh --surface-m2 --pid1-test
+bash tools/build-unixnu-efi.sh --surface-m2 --pid1-hcr-test
+
+# macOS
+python3 tools/surface-m2/kc.py verify
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case amfi
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case pid1
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case pid1-hcr
+python3 -m unittest discover -s tools/surface-m2/tests
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --with-k27 --with-root --with-kc --with-checkpoint
+```
+
+[measured] Three independent QEMU 11.2 boots recorded PID 1, 104 signed page checks each and 51–52 completed system calls at 18–19 distinct sites. The observer derives the load address from the first EL0 return and the `dyld` entry. It matches the `svc #0x80` instruction, the EL0-to-EL2 exception and ERET to the same ELR. After UEFI exit with translation and caches off, `pid1-hcr` sets and reads back `0x88000010`, executes the normal VHE transition and reaches the same checkpoint. This reproduces only the HCR input. QEMU does not emulate the Surface firmware or GICv4 here.
+
+[measured] Observation ends in signed `dyld` at EL0. The kernel reported `vm_shared_region_start_address() returned 0x1`. This read-only fixture lacks the dyld shared cache and a full system volume. It does not establish entry to `launchd` main, child reaping, M3, desktop startup or hardware acceptance.

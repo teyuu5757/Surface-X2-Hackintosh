@@ -22,7 +22,7 @@
   <a href="CONTRIBUTING.en.md">Contributing</a>
 </p>
 
-> **Surface Pro 13-inch 12th Edition X2 Elite** completed [M0 inventory and two M1 hardware runs](docs/en/surface-probe.md). [Native EL2 in M2](docs/en/surface-m2.md) reached early kernel assembly in QEMU. Keep the Yoga installation and deployment scripts below off the Surface.
+> **Surface Pro 13-inch 12th Edition X2 Elite** completed [M0 inventory and three M1 hardware runs](docs/en/surface-probe.md). [Native EL2 in M2](docs/en/surface-m2.md) passed kernel console, timer and AMFI tests and reached PID 1's `dyld` at EL0 in QEMU. Hardware acceptance is pending. Keep the Yoga installation and deployment scripts below off the Surface.
 
 ---
 

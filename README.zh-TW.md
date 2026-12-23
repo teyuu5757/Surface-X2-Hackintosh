@@ -22,7 +22,7 @@
   <a href="CONTRIBUTING.zh-TW.md">參與貢獻</a>
 </p>
 
-> **Surface Pro 13 吋第 12 版 X2 Elite** 已完成 [M0 蒐集與兩輪 M1 實機診斷](docs/zh-TW/surface-probe.md)。[M2 原生 EL2](docs/zh-TW/surface-m2.md) 已在 QEMU 驗證核心早期組合語言程式碼。請勿在 Surface 上執行下方 Yoga 的安裝或部署指令碼。
+> **Surface Pro 13 吋第 12 版 X2 Elite** 已完成 [M0 蒐集與三輪 M1 實機診斷](docs/zh-TW/surface-probe.md)。[M2 原生 EL2](docs/zh-TW/surface-m2.md) 在 QEMU 中通過核心主控台、計時器和 AMFI 測試，已進入 PID 1 的使用者態 `dyld`。M2 尚未在實機驗收。請勿在 Surface 上執行下方 Yoga 的安裝或部署指令碼。
 
 ---
 
