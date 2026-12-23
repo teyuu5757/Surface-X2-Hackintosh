@@ -13,11 +13,12 @@ import zlib
 import package as pkg
 import system_image as system
 from board import WORK
-from collection import KERNEL, AES, BUNDLE, ROOTS, VM_SERVICES, inputs, kc
+from collection import KERNEL, AES, AES_COMPAT, AES_EAN, BUNDLE, ROOTS, VM_SERVICES, inputs, kc
 from package import m3, profiles, F
 
 BASE = WORK / "virt-apfs"
 PROBE = WORK / "virt-aes-probe"
+COMPAT = WORK / "virt-aes-compat"
 ARGS = F.args.replace(" rd=md0", "") + " surface-m5=5"
 
 
@@ -61,25 +62,35 @@ def boot_tree(record, report, auth, seed=None):
     return encode(tree)
 
 
-def config(probe=False):
-    title = b"VIRT ONLY - AES probe (may panic)" if probe else b"VIRT ONLY - macOS 27.3 USB APFS"
+def profile_dir(probe=False, compat=False):
+    if probe and compat:
+        raise ValueError("choose one AES profile")
+    return COMPAT if compat else PROBE if probe else BASE
+
+
+def config(probe=False, compat=False):
+    profile_dir(probe, compat)
+    title = (b"VIRT ONLY - AES compat (synthetic keys, may panic)" if compat else
+             b"VIRT ONLY - AES probe (may panic)" if probe else b"VIRT ONLY - macOS 27.3 USB APFS")
     return (pkg.menu(2).replace(b"VIRT ONLY - USB readback", title)
             .replace(b'initrd = "m5.img"\n', b"")
             .replace(pkg.args(2).encode(), ARGS.encode()))
 
 
-def check_members(members, probe):
+def check_members(members, probe=False, compat=False):
+    profile_dir(probe, compat)
     required = set(ROOTS + VM_SERVICES + [BUNDLE])
-    return required.issubset(members) and (AES in members) == probe
+    return (required.issubset(members) and (AES in members) == probe and
+            (AES_COMPAT in members) == compat and AES_EAN not in members)
 
 
-def evidence(image, directory, probe):
-    source = PROBE if probe else BASE
+def evidence(image, directory, probe=False, compat=False):
+    source = profile_dir(probe, compat)
     record = (source / "record.json").read_bytes()
     r = json.loads(record)
     if (r["source"] != kc.PIN or r["kernel"] != kc.digest(KERNEL) or r["port"] != 2 or
-            kc.digest(source / "m5.kc") != r["fileset"] or r["inputs"] != inputs(2, probe) or
-            not check_members(r["members"], probe)):
+            kc.digest(source / "m5.kc") != r["fileset"] or r["inputs"] != inputs(2, probe, compat) or
+            not check_members(r["members"], probe, compat)):
         raise ValueError("unmatched virtual KC")
     report = json.loads((directory / "volumes.json").read_text())
     layout = system.inspect(image)
@@ -92,8 +103,8 @@ def evidence(image, directory, probe):
     return record, report, cache.read_bytes()
 
 
-def header(tree, cache, manifest, probe):
-    source = PROBE if probe else BASE
+def header(tree, cache, manifest, probe=False, compat=False):
+    source = profile_dir(probe, compat)
     checksum = zlib.crc32((source / "m5.kc").read_bytes())
     prop = b"isys".ljust(32, b"\0") + (16).to_bytes(4, "little") + bytes(16)
     if tree.count(prop) != 1:
@@ -106,25 +117,25 @@ def header(tree, cache, manifest, probe):
             f'#define SURFACE_M5_KERNEL_CRC {checksum}U\n#define SURFACE_M5_TREE_CRC {zlib.crc32(tree)}U\n')
 
 
-def build(image, directory, probe=False):
-    base = PROBE if probe else BASE
-    record, report, cache = evidence(image, directory, probe)
+def build(image, directory, probe=False, compat=False):
+    base = profile_dir(probe, compat)
+    record, report, cache = evidence(image, directory, probe, compat)
     auth = (directory / "root_hash.img4").read_bytes()
     tree = boot_tree(record, report, auth)
     manifest = system.root_parts(auth,report["snapshot"],report["manifest"])[2]
     base.mkdir(mode=0o700, exist_ok=True)
     (base / "m5.kc.adt").write_bytes(tree)
-    (base / "SurfaceM5.h").write_text(header(tree, cache, manifest, probe))
+    (base / "SurfaceM5.h").write_text(header(tree, cache, manifest, probe, compat))
 
 
-def stage(esp, image, directory, probe=False):
-    base = PROBE if probe else BASE
-    record, report, cache = evidence(image, directory, probe)
+def stage(esp, image, directory, probe=False, compat=False):
+    base = profile_dir(probe, compat)
+    record, report, cache = evidence(image, directory, probe, compat)
     tree = (base / "m5.kc.adt").read_bytes()
     seed = profiles.parse_adt(tree)["children"]["chosen"]["props"]["random-seed"]
     auth = (directory / "root_hash.img4").read_bytes()
     manifest = system.root_parts(auth,report["snapshot"],report["manifest"])[2]
-    if tree != boot_tree(record, report, auth, seed) or (base/"SurfaceM5.h").read_text() != header(tree, cache, manifest, probe):
+    if tree != boot_tree(record, report, auth, seed) or (base/"SurfaceM5.h").read_text() != header(tree, cache, manifest, probe, compat):
         raise ValueError("rebuild the APFS boot files")
     loader = (base / "efi/DarwinBoot.efi").read_bytes()
     if (loader.count(cache) != 1 or loader.count(manifest) != 1 or (ARGS + "\0").encode("utf-16-le") not in loader or
@@ -136,7 +147,7 @@ def stage(esp, image, directory, probe=False):
     menu.mkdir()
     shutil.copyfile(base / "efi/UniXNU.efi", boot / "BOOTAA64.EFI")
     (menu / "DarwinBoot.efi").write_bytes(loader)
-    (menu / "unixnu.toml").write_bytes(config(probe))
+    (menu / "unixnu.toml").write_bytes(config(probe, compat))
     shutil.copyfile(base / "m5.kc", menu / "m5.kc")
     (menu / "m5.kc.adt").write_bytes(tree)
     (menu / "m5.kc.trustcache").write_bytes(cache)
@@ -148,12 +159,14 @@ if __name__ == "__main__":
     ap.add_argument("image", type=Path)
     ap.add_argument("--metadata", type=Path, default=WORK / "system")
     ap.add_argument("--verify", action="store_true")
-    ap.add_argument("--aes-probe", action="store_true", help="Separate QEMU probe. Hardware key requests can panic")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--aes-probe", action="store_true", help="Separate QEMU probe. Hardware key requests can panic")
+    group.add_argument("--aes-compat", action="store_true", help="Separate QEMU profile with synthetic keys")
     cfg = ap.parse_args()
     os.umask(0o077)
     if not cfg.verify:
-        build(cfg.image, cfg.metadata, cfg.aes_probe)
+        build(cfg.image, cfg.metadata, cfg.aes_probe, cfg.aes_compat)
     else:
         with tempfile.TemporaryDirectory() as tmp:
-            stage(Path(tmp) / "esp", cfg.image, cfg.metadata, cfg.aes_probe)
+            stage(Path(tmp) / "esp", cfg.image, cfg.metadata, cfg.aes_probe, cfg.aes_compat)
     print("Verified APFS inputs" if cfg.verify else "Generated private QEMU APFS header")

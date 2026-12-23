@@ -138,4 +138,37 @@ codesign --force -s - --entitlements "$T/virtualization.plist" "$B/control"
 "$B/control" "$B/vm-26C60" "$B/control-results"
 ```
 
+### Upstream software AES compatibility experiment
+
+[upstream] The repository already contains the X Elite software `IOAESAccelerator` implementation in `tools/stage1-kc/native-aes/`. The separate `virt-aes-compat` collection reuses `X1ESoftwareAES.cpp`, `IOAESAcceleratorABI.h` and `X1EBlockModes.hpp` unchanged, including the original kext personality and ABI. Nonzero device-key selectors use synthetic software keys, not Apple hardware-backed secrets. This is not a secure key store or an implementation of SEP; use only a disposable, offline test installation with no personal data. The experiment includes no `X1EEAN` and does not change the root hash, signed manifest, trust cache or original kernel-extension code checks.
+
+[inference] Test whether this independent provider can progress beyond the earlier xART error. The strict `virt-aes-probe` and ordinary `virt-apfs` remain separate controls, and the RAM/Surface packaging refuses the new member. Do not deploy the experiment on the Surface or a real external SSD. `--clone` is rejected even for a disposable writable image. All three AES source files participate in the build fingerprint. Because the common collection script changed, rebuild older M5 collections before staging them; do not reuse their stale records.
+
+On Linux, build the KC with:
+
+```bash
+python3 -B tools/surface-m5/collection.py --virt-aes-compat
+```
+
+Copy `virt-aes-compat/m5.kc` and `virt-aes-compat/record.json` to the same paths on the Mac and use the existing verified test image:
+
+```bash
+python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --aes-compat
+```
+
+Return `virt-aes-compat/SurfaceM5.h` to Linux and build its separate EFI:
+
+```bash
+bash tools/build-unixnu-efi.sh --surface-m5-virt-aes-compat
+```
+
+Return its `efi/` directory to the Mac, then verify and observe:
+
+```bash
+python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --aes-compat --verify
+python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --aes-compat --seconds 42 --timeout 150
+```
+
+[measured] Host-side APFS and profile tests: 19 passed (11 existing, 8 new). The synthetic provider's registration is reported as `aes_compat=registered-synthetic`; xART and Image4 failure markers produce distinct failure statuses. Registration alone does not prove nonce derivation or cryptographic correctness. The root-level acceptance requires the existing read-only APFS/group, credential and AMFI checks, 12 CPUs, no panic and no bad code-signing page hash. The native KC/EFI build and QEMU boot have not been performed for this profile; resolving AppleImage4 and reaching WindowServer remain unverified.
+
 Writable Data, WindowServer, software rendering, hardware keyboard and mouse input, a 30-minute light workload and three cold boots remain unverified.

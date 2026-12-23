@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from run_qemu import command, console, observe
-from virt_apfs import BASE, PROBE, KERNEL, WORK, kc, stage
+from virt_apfs import KERNEL, WORK, kc, stage, profile_dir
 
 
 def aes_status(bootlog):
@@ -20,6 +20,18 @@ def aes_status(bootlog):
     if b"Surface M5 AES hardware-key request unsupported" in bootlog:
         return "hardware-key-unsupported"
     return "self-tested"
+
+
+def aes_compat_status(bootlog):
+    # Registration does not establish correct keys, nonce completion or
+    # userspace progress. Record known failure signatures separately.
+    if b"Failed to derive xART key" in bootlog:
+        return "xart-failed"
+    if re.search(rb"AppleImage4[^\n]*encryption failed", bootlog, re.I):
+        return "image4-failed"
+    if b"[x1e-aes] X1ESoftwareAES registered (AES-CBC + selector 2212)" in bootlog:
+        return "registered-synthetic"
+    return "unconfirmed"
 
 
 def confirmed_services(bootlog):
@@ -49,10 +61,11 @@ def confirmed_group(device, root_stage, roles, bootlog):
 
 
 class Root:
-    def __init__(self, seconds, probe):
+    def __init__(self, seconds, probe, compat=False):
         self.seconds = seconds
         self.probe = probe
-        self.base = PROBE if probe else BASE
+        self.compat = compat
+        self.base = profile_dir(probe, compat)
 
     def observe(self, request, monitor, read, log, symbols, deadline, sample):
         end = 0
@@ -78,7 +91,7 @@ class Root:
         for line in bootlog.splitlines():
             if b"sc: launchd " in line:
                 line = line.split(b" a0 ", 1)[0]
-            if re.search(rb"(?i)apfs|waiting for root|USB|SCSI|BSD root|mountroot|panic\(|launchd|trust cache|Rooting|disk\d|libignition|dyld|WindowServer|AMFI|initproc|cryptex|Surface M5 AES|AppleImage4|IOAES|AKSKernelServices|AppleCredentialManager", line):
+            if re.search(rb"(?i)apfs|waiting for root|USB|SCSI|BSD root|mountroot|panic\(|launchd|trust cache|Rooting|disk\d|libignition|dyld|WindowServer|AMFI|initproc|cryptex|Surface M5 AES|x1e-aes|xART|AppleImage4|IOAES|AKSKernelServices|AppleCredentialManager", line):
                 log.extend(b"\n" + re.sub(rb"(?i)[0-9a-f]{8}-[0-9a-f-]{27,}", b"[volume]", line[:250]))
         root_stage = read("_surface_m5_apfs_stage")
         roles = read("_surface_m5_mounts")
@@ -87,21 +100,26 @@ class Root:
                    f"panic={panic} cpus={read('_processor_avail_count')} procs={read('_nprocs')}")
         if self.probe:
             summary += " aes=" + aes_status(bootlog)
+        elif self.compat:
+            summary += " aes_compat=" + aes_compat_status(bootlog)
         log.extend(b"\n" + summary.encode() + b"\n")
         print(summary)
         return (end and time.monotonic() >= end and not panic and mounted and ready and
                 (not self.probe or aes_status(bootlog) == "self-tested") and
+                (not self.compat or aes_compat_status(bootlog) == "registered-synthetic") and
                 read("_processor_avail_count") == 12 and read("_cs_validate_page_bad_hash", 8) == 0 and
                 confirmed_group(device, root_stage, roles, bootlog))
 
 
 def run(cfg):
-    base = PROBE if cfg.aes_probe else BASE
+    base = profile_dir(cfg.aes_probe, cfg.aes_compat)
+    if cfg.aes_compat and cfg.clone:
+        raise ValueError("AES compatibility profile requires a read-only image")
     symbols = kc.check_surface_kernel(KERNEL)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         esp = root / "esp"
-        stage(esp, cfg.image, cfg.metadata, cfg.aes_probe)
+        stage(esp, cfg.image, cfg.metadata, cfg.aes_probe, cfg.aes_compat)
         qmp = root / "qmp"
         cmd = command(cfg, esp, cfg.image.resolve(), qmp, "apfs")
         if cfg.clone:
@@ -132,7 +150,7 @@ def run(cfg):
                 if (b"SURFACE-M5 VIRT APFS before EBS EL2" not in log or b"rd=md0" in log or
                         b"boot: entry 'm5'" not in log):
                     raise ValueError("unexpected handoff")
-                return observe(qmp, log, symbols, deadline, kc_test=Root(cfg.seconds, cfg.aes_probe))
+                return observe(qmp, log, symbols, deadline, kc_test=Root(cfg.seconds, cfg.aes_probe, cfg.aes_compat))
             finally:
                 p.terminate()
                 try:
@@ -152,7 +170,9 @@ if __name__ == "__main__":
     cfg.add_argument("--timeout", type=int, default=90)
     cfg.add_argument("--seconds", type=int, default=8, choices=range(1, 301), metavar="SEC")
     cfg.add_argument("--clone", action="store_true", help="Allow guest writes only to a temporary APFS clone")
-    cfg.add_argument("--aes-probe", action="store_true", help="QEMU-only software AES probe, may panic")
+    group = cfg.add_mutually_exclusive_group()
+    group.add_argument("--aes-probe", action="store_true", help="QEMU-only software AES probe, may panic")
+    group.add_argument("--aes-compat", action="store_true", help="QEMU-only upstream AES; read-only test image")
     os.umask(0o077)
     if not run(cfg.parse_args()):
         raise SystemExit("APFS boot not confirmed")

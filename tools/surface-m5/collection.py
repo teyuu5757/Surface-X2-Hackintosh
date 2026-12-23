@@ -18,6 +18,9 @@ import kc
 
 BUNDLE = "org.surfacedarwin.driver.SurfaceHost"
 AES = "org.surfacedarwin.driver.SurfaceVirtualAES"
+AES_COMPAT = "com.x1e.driver.SoftwareAES"
+AES_EAN = "com.x1e.driver.EAN"
+AES_SOURCE = HERE.parent / "stage1-kc/native-aes/X1ESoftwareAES.cpp"
 ROOTS = kc.ROOTS + (HERE / "keep.txt").read_text().split()
 # Original providers for the installed macOS guest only. Include their
 # unmodified dependencies, without declaring devices the board lacks.
@@ -27,16 +30,21 @@ SOURCE = kc.WORK / "kc27.bin"
 KERNEL = WORK / "kernel-surface-m5.macho"
 
 
-def inputs(port, aes_probe=False):
+def inputs(port, aes_probe=False, aes_compat=False):
+    if aes_probe and aes_compat:
+        raise ValueError("choose one AES profile")
+    if (aes_probe or aes_compat) and port != 2:
+        raise ValueError("AES profiles require QEMU")
     names = ["SurfaceHost.cpp", "SurfaceUSB.h", "keep.txt", "collection.py", "board.py"]
     if port == 2:
         names.append("VirtInput.inc")
     if port == 3:
         names.extend(["StorageMapper.inc","Stream.h","Dma.h","Resume.h"])
     if aes_probe:
-        if port != 2:
-            raise ValueError("AES probe requires QEMU")
         names.extend(["SurfaceVirtualAES.cpp", "../stage1-kc/native-aes/IOAESAcceleratorABI.h"])
+    if aes_compat:
+        names.extend(["../stage1-kc/native-aes/" + name for name in
+                      ("X1ESoftwareAES.cpp", "IOAESAcceleratorABI.h", "X1EBlockModes.hpp")])
     return {name: kc.digest(HERE / name) for name in names}
 
 
@@ -75,7 +83,9 @@ def resolve_slots(obj, slots):
     sp.run(["llvm-objcopy","--redefine-syms="+str(pairs),obj],check=True)
 
 
-def compile_object(path, port, unit):
+def compile_object(path, port, unit, source=None):
+    if source is not None and (port != 2 or source != AES_SOURCE or unit != "X1ESoftwareAES"):
+        raise ValueError("upstream AES source is for the QEMU compatibility profile only")
     # Use the flags from this precise k27 build, not a host SDK or a saved argv.
     recipe = KERNEL.parent / "kernel-el2/obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"
     record = json.JSONDecoder().raw_decode(recipe.read_text())[0]
@@ -90,7 +100,7 @@ def compile_object(path, port, unit):
             if not value.startswith("-W"):
                 cmd.extend([arg, value])
         elif arg == record["file"]:
-            cmd.append(str(HERE / (unit+".cpp")))
+            cmd.append(str(source if source is not None else HERE / (unit+".cpp")))
         elif not (arg in ("-MD", "-MMD", "-MP", "-g") or arg.startswith("-W")):
             cmd.append(arg)
     cmd.extend(["-o", str(obj), "-Wall", "-Werror", "-Wno-unused-parameter",
@@ -106,20 +116,25 @@ def compile_object(path, port, unit):
     (path / "objects.json").write_text(json.dumps([str(obj)]))
 
 
-def compile_aes(path):
+def compile_aes(path, compat=False):
     path.mkdir()
-    compile_object(path, 2, "SurfaceVirtualAES")
+    if compat:
+        # Reuse the repository's upstream source and metadata, without EAN.
+        name, bundle, entry = "X1ESoftwareAES", AES_COMPAT, "_x1e_native_aes"
+        compile_object(path, 2, name, source=AES_SOURCE)
+    else:
+        name, bundle, entry = "SurfaceVirtualAES", AES, "_surface_aes"
+        compile_object(path, 2, name)
     libraries = {"com.apple.kpi." + k: "18.0.0" for k in
                  ("bsd", "iokit", "libkern", "mach", "private", "unsupported")}
     family = "com.apple.iokit.IOCryptoAcceleratorFamily"
     libraries[family] = "1.0.0"
-    name = "SurfaceVirtualAES"
     spec = path / "aes.json"
     spec.write_text(json.dumps({
-        "name": name, "bundle": AES, "version": "1.0.0",
+        "name": name, "bundle": bundle, "version": "1.0.0",
         "objects": str(path / "objects.json"), "libraries": libraries,
-        "start": "_surface_aes_start", "stop": "_surface_aes_stop",
-        "personalities": {name: {"CFBundleIdentifier": AES, "IOClass": name,
+        "start": entry + "_start", "stop": entry + "_stop",
+        "personalities": {name: {"CFBundleIdentifier": bundle, "IOClass": name,
             "IOProviderClass": "IOResources", "IOResourceMatch": "IOBSD",
             "IOMatchCategory": name, "IOProbeScore": 1000}},
         "vtable": {"class": name, "base": "IOAESAccelerator", "base_kext": family,
@@ -158,11 +173,11 @@ def compile_bridge(path, port):
     return spec
 
 
-def link(tmp, target, port, build=False, aes_probe=False, apfs=False):
-    if (apfs or aes_probe) and port != 2:
+def link(tmp, target, port, build=False, aes_probe=False, apfs=False, aes_compat=False):
+    if (apfs or aes_probe or aes_compat) and port != 2:
         raise ValueError("APFS providers require the QEMU controller")
-    roots = ROOTS + VM_SERVICES if apfs or aes_probe else ROOTS
-    sources = inputs(port, aes_probe)
+    sources = inputs(port, aes_probe, aes_compat)
+    roots = ROOTS + VM_SERVICES if apfs or aes_probe or aes_compat else ROOTS
     kc.verify(m4=True)
     if kc.digest(SOURCE) != kc.PIN:
         raise ValueError("unknown 26B123 vma2")
@@ -191,6 +206,9 @@ def link(tmp, target, port, build=False, aes_probe=False, apfs=False):
     if aes_probe:
         specs.append(compile_aes(tmp / "aes"))
         native.add(AES)
+    elif aes_compat:
+        specs.append(compile_aes(tmp / "aes", compat=True))
+        native.add(AES_COMPAT)
     builder = tmp / "scripts/kc-build.py"
     mod = {"__name__": "surface_link", "__file__": str(builder)}
     exec(compile(builder.read_text().rsplit("\nmain()", 1)[0], builder, "exec"), mod)
@@ -231,11 +249,14 @@ if __name__ == "__main__":
     group.add_argument("--virt", action="store_true")
     group.add_argument("--virt-apfs", action="store_true", help="QEMU macOS guest with Apple VM services")
     group.add_argument("--virt-aes-probe", action="store_true", help="QEMU only, test software AES. Current guests panic on hardware key requests")
+    group.add_argument("--virt-aes-compat", action="store_true", help="QEMU only, upstream software AES with synthetic keys")
     args = ap.parse_args()
-    if args.virt_apfs or args.virt_aes_probe:
-        port, dest = 2, WORK / ("virt-aes-probe" if args.virt_aes_probe else "virt-apfs")
+    if args.virt_apfs or args.virt_aes_probe or args.virt_aes_compat:
+        port, dest = 2, WORK / ("virt-aes-compat" if args.virt_aes_compat else
+                                "virt-aes-probe" if args.virt_aes_probe else "virt-apfs")
     else:
         port, dest = profile(args)
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
-        link(Path(tmp), dest, port, args.build_kernel, aes_probe=args.virt_aes_probe, apfs=args.virt_apfs)
+        link(Path(tmp), dest, port, args.build_kernel, aes_probe=args.virt_aes_probe,
+             apfs=args.virt_apfs, aes_compat=args.virt_aes_compat)

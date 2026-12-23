@@ -13,7 +13,7 @@ import tempfile
 import zlib
 
 from board import HERE, ROOT, profile
-from collection import AES, BUNDLE, KERNEL, ROOTS, VM_SERVICES, inputs as bridge_inputs
+from collection import AES, AES_COMPAT, AES_EAN, BUNDLE, KERNEL, ROOTS, VM_SERVICES, inputs as bridge_inputs
 sys.path.insert(0, str(HERE.parent / "surface-m4"))
 import diagnostic as m4
 import profiles
@@ -67,7 +67,7 @@ def inputs(base, port):
     if (obj["source"] != kc.PIN or obj["kernel"] != kc.digest(KERNEL) or
             obj["port"] != port or kc.digest(base / "m5.kc") != obj["fileset"] or
             set(ROOTS + [BUNDLE]) - set(obj["members"]) or
-            set(VM_SERVICES + [AES]).intersection(obj["members"]) or
+            set(VM_SERVICES + [AES, AES_COMPAT, AES_EAN]).intersection(obj["members"]) or
             obj["inputs"] != bridge_inputs(port)):
         raise ValueError("unmatched profile or stale M5 kernel collection")
     symbols = kc.check_surface_kernel(KERNEL)

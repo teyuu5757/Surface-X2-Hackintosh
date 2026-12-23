@@ -2,17 +2,21 @@
 import copy
 import hashlib
 import io
+import json
 from pathlib import Path
 import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 from uuid import uuid4
 import zlib
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import system_image as image
 import virt_apfs
-from run_apfs import confirmed_group, confirmed_services, aes_status
+from run_apfs import confirmed_group, confirmed_services, aes_status, aes_compat_status, run
+from run_qemu import command
 import collection
 
 
@@ -71,6 +75,150 @@ class SystemImage(unittest.TestCase):
             if port != 2:
                 with self.assertRaises(ValueError):
                     collection.inputs(port, True)
+
+    def test_compat_is_separate(self):
+        self.assertEqual(len({virt_apfs.BASE, virt_apfs.PROBE, virt_apfs.COMPAT}), 3)
+        self.assertEqual(virt_apfs.profile_dir(compat=True), virt_apfs.COMPAT)
+        menu = virt_apfs.config(compat=True)
+        self.assertIn(b"AES compat", menu)
+        self.assertIn(b"synthetic", menu)
+        self.assertNotIn(b"initrd", menu)
+        self.assertNotIn(b"rd=md0", menu)
+        for fn in (virt_apfs.config, virt_apfs.profile_dir):
+            with self.assertRaises(ValueError):
+                fn(True, True)
+        with self.assertRaises(ValueError):
+            collection.inputs(2, True, True)
+        with self.assertRaises(ValueError):
+            collection.link(None, None, 2, aes_probe=True, aes_compat=True)
+        files = {"../stage1-kc/native-aes/" + name for name in
+                 ("X1ESoftwareAES.cpp", "IOAESAcceleratorABI.h", "X1EBlockModes.hpp")}
+        hashes = collection.inputs(2, aes_compat=True)
+        self.assertTrue(files.issubset(hashes))
+        self.assertNotIn("SurfaceVirtualAES.cpp", hashes)
+        for name in files:
+            self.assertEqual(hashes[name], collection.kc.digest(collection.HERE / name))
+        for port in range(4):
+            self.assertNotIn("../stage1-kc/native-aes/X1ESoftwareAES.cpp", collection.inputs(port))
+            if port != 2:
+                with self.assertRaises(ValueError):
+                    collection.inputs(port, aes_compat=True)
+                with self.assertRaises(ValueError):
+                    collection.link(None, None, port, aes_compat=True)
+
+    def test_compat_native_spec(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(collection, "compile_object") as compile_obj:
+            for compat, name, bundle, prefix in (
+                (False, "SurfaceVirtualAES", collection.AES, "_surface_aes"),
+                (True, "X1ESoftwareAES", collection.AES_COMPAT, "_x1e_native_aes")
+            ):
+                spec = json.loads(collection.compile_aes(Path(tmp) / name, compat=compat).read_text())
+                self.assertEqual(spec["bundle"], bundle)
+                self.assertEqual(spec["start"], prefix + "_start")
+                self.assertEqual(spec["stop"], prefix + "_stop")
+                self.assertEqual(set(spec["personalities"]), {name})
+                self.assertEqual(spec["personalities"][name]["IOClass"], name)
+                self.assertEqual(spec["personalities"][name]["IOResourceMatch"], "IOBSD")
+                self.assertEqual(spec["vtable"]["slots"], 285)
+                self.assertEqual(spec["vtable"]["base"], "IOAESAccelerator")
+                if compat:
+                    self.assertEqual(compile_obj.call_args.kwargs["source"],
+                                     collection.HERE.parent / "stage1-kc/native-aes/X1ESoftwareAES.cpp")
+
+    def test_compat_uses_m5_compile_recipe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            recipe = work / "kernel-el2/obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"
+            recipe.parent.mkdir(parents=True)
+            recipe.write_text(json.dumps({"directory": str(work), "file": "original.cpp",
+                                         "arguments": ["clang++", "-target", "arm64-apple-darwin",
+                                                       "-c", "original.cpp", "-o", "original.o"]}))
+            out = work / "aes"
+            out.mkdir()
+            with patch.object(collection,"KERNEL",work / "kernel.macho"), \
+                    patch.object(collection.sp,"run") as compile_cmd:
+                collection.compile_object(out, 2, "X1ESoftwareAES", source=collection.AES_SOURCE)
+                cmd = compile_cmd.call_args.args[0]
+                self.assertIn(str(collection.AES_SOURCE), cmd)
+                self.assertIn("arm64-apple-darwin", cmd)
+                self.assertIn("-DM5_PORT=2", cmd)
+                self.assertNotIn("original.cpp", cmd)
+                self.assertNotIn("original.o", cmd)
+                self.assertEqual(json.loads((out / "objects.json").read_text()),
+                                 [str(out / "X1ESoftwareAES.o")])
+                compile_cmd.reset_mock()
+                with self.assertRaises(ValueError):
+                    collection.compile_object(out, 3, "X1ESoftwareAES", source=collection.AES_SOURCE)
+                compile_cmd.assert_not_called()
+
+    def test_compat_rejects_stale_or_mixed_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "m5.kc").write_bytes(b"test")
+            normal = collection.ROOTS + collection.VM_SERVICES + [collection.BUNDLE]
+            expected = collection.inputs(2, aes_compat=True)
+            record = dict(source=collection.kc.PIN, kernel="test", port=2,
+                          fileset="test", members=normal + [collection.AES_COMPAT],
+                          inputs=expected)
+            wrong = [
+                dict(record, inputs=collection.inputs(2, aes_probe=True)),
+                dict(record, inputs=dict(expected, **{"../stage1-kc/native-aes/X1EBlockModes.hpp": "stale"})),
+                dict(record, members=normal + [collection.AES, collection.AES_COMPAT]),
+                dict(record, members=normal + [collection.AES_COMPAT, collection.AES_EAN]),
+                dict(record, port=3),
+            ]
+            with patch.object(virt_apfs, "COMPAT", base), \
+                    patch.object(collection.kc, "digest", return_value="test"), \
+                    patch.object(virt_apfs, "inputs", return_value=expected), \
+                    patch.object(virt_apfs.system, "inspect") as inspect:
+                for obj in wrong:
+                    (base / "record.json").write_text(json.dumps(obj))
+                    with self.assertRaisesRegex(ValueError, "unmatched virtual KC"):
+                        virt_apfs.evidence(base / "disk", base, compat=True)
+                inspect.assert_not_called()
+
+    def test_compat_members(self):
+        normal = set(collection.ROOTS + collection.VM_SERVICES + [collection.BUNDLE])
+        compat = normal | {collection.AES_COMPAT}
+        probe = normal | {collection.AES}
+        self.assertTrue(virt_apfs.check_members(compat, False, True))
+        for wrong in (normal, probe, compat | {collection.AES}, compat | {"com.x1e.driver.EAN"}):
+            self.assertFalse(virt_apfs.check_members(wrong, False, True))
+        self.assertFalse(virt_apfs.check_members(compat, False))
+        self.assertFalse(virt_apfs.check_members(compat, True))
+
+    def test_compat_registration_not_crypto_success(self):
+        marker = b"[x1e-aes] X1ESoftwareAES registered (AES-CBC + selector 2212)"
+        self.assertEqual(aes_compat_status(b""), "unconfirmed")
+        self.assertEqual(aes_compat_status(marker), "registered-synthetic")
+        self.assertEqual(aes_compat_status(marker + b"\nFailed to derive xART key"), "xart-failed")
+        self.assertEqual(aes_compat_status(marker + b"\nAppleImage4: encryption failed"), "image4-failed")
+        self.assertEqual(aes_compat_status(b"[x1e-aes] corecrypto CBC callbacks not ready"), "unconfirmed")
+
+    def test_compat_offline_read_only(self):
+        cfg = SimpleNamespace(aes_probe=False, aes_compat=True, clone=True)
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            run(cfg)
+        boot = Path("/test/esp")
+        disk = Path("/test/disk.img")
+        cfg = SimpleNamespace(qemu="qemu-system-aarch64", firmware=Path("/test/edk2.fd"))
+        cmd = command(cfg, boot, disk, Path("/test/qmp"), "apfs")
+        self.assertEqual(cmd[cmd.index("-nic") + 1], "none")
+        self.assertIn(f"if=none,id=data,format=raw,readonly=on,file={disk}", cmd)
+
+    def test_ram_rejects_compat(self):
+        pkg = virt_apfs.pkg
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pkg.kc, "digest", return_value="test"), \
+                patch.object(pkg.kc, "check_surface_kernel") as check:
+            base = Path(tmp)
+            for port in range(4):
+                record = dict(source=pkg.kc.PIN, kernel="test", port=port, fileset="test",
+                              members=collection.ROOTS + [collection.BUNDLE, collection.AES_COMPAT],
+                              inputs=pkg.bridge_inputs(port))
+                (base / "record.json").write_text(json.dumps(record))
+                with self.assertRaises(ValueError):
+                    pkg.inputs(base, port)
+            check.assert_not_called()
 
     def test_virtual_platform_members(self):
         ram = set(collection.ROOTS + [collection.BUNDLE])
