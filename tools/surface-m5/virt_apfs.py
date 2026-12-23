@@ -13,10 +13,11 @@ import zlib
 import package as pkg
 import system_image as system
 from board import WORK
-from collection import KERNEL, BUNDLE, ROOTS, inputs, kc
+from collection import KERNEL, AES, BUNDLE, ROOTS, inputs, kc
 from package import m3, profiles, F
 
 BASE = WORK / "virt-apfs"
+PROBE = WORK / "virt-aes-probe"
 VIRT = WORK / "virt"
 ARGS = F.args.replace(" rd=md0", "") + " surface-m5=5"
 
@@ -61,18 +62,20 @@ def boot_tree(record, report, auth, seed=None):
     return encode(tree)
 
 
-def config():
-    return (pkg.menu(2).replace(b"VIRT ONLY - USB readback", b"VIRT ONLY - macOS 27.3 USB APFS")
+def config(probe=False):
+    title = b"VIRT ONLY - AES probe (may panic)" if probe else b"VIRT ONLY - macOS 27.3 USB APFS"
+    return (pkg.menu(2).replace(b"VIRT ONLY - USB readback", title)
             .replace(b'initrd = "m5.img"\n', b"")
             .replace(pkg.args(2).encode(), ARGS.encode()))
 
 
-def evidence(image, directory):
-    record = (VIRT / "record.json").read_bytes()
+def evidence(image, directory, probe):
+    source = PROBE if probe else VIRT
+    record = (source / "record.json").read_bytes()
     r = json.loads(record)
     if (r["source"] != kc.PIN or r["kernel"] != kc.digest(KERNEL) or r["port"] != 2 or
-            kc.digest(VIRT / "m5.kc") != r["fileset"] or r["inputs"] != inputs(2) or
-            set(ROOTS + [BUNDLE]) - set(r["members"])):
+            kc.digest(source / "m5.kc") != r["fileset"] or r["inputs"] != inputs(2, probe) or
+            (AES in r["members"]) != probe or set(ROOTS + [BUNDLE]) - set(r["members"])):
         raise ValueError("unmatched virtual KC")
     report = json.loads((directory / "volumes.json").read_text())
     layout = system.inspect(image)
@@ -85,8 +88,9 @@ def evidence(image, directory):
     return record, report, cache.read_bytes()
 
 
-def header(tree, cache, manifest):
-    checksum = zlib.crc32((VIRT / "m5.kc").read_bytes())
+def header(tree, cache, manifest, probe):
+    source = PROBE if probe else VIRT
+    checksum = zlib.crc32((source / "m5.kc").read_bytes())
     prop = b"isys".ljust(32, b"\0") + (16).to_bytes(4, "little") + bytes(16)
     if tree.count(prop) != 1:
         raise ValueError("ambiguous manifest slot")
@@ -98,25 +102,28 @@ def header(tree, cache, manifest):
             f'#define SURFACE_M5_KERNEL_CRC {checksum}U\n#define SURFACE_M5_TREE_CRC {zlib.crc32(tree)}U\n')
 
 
-def build(image, directory):
-    record, report, cache = evidence(image, directory)
+def build(image, directory, probe=False):
+    base = PROBE if probe else BASE
+    record, report, cache = evidence(image, directory, probe)
     auth = (directory / "root_hash.img4").read_bytes()
     tree = boot_tree(record, report, auth)
     manifest = system.root_parts(auth,report["snapshot"],report["manifest"])[2]
-    BASE.mkdir(mode=0o700, exist_ok=True)
-    (BASE / "m5.kc.adt").write_bytes(tree)
-    (BASE / "SurfaceM5.h").write_text(header(tree, cache, manifest))
+    base.mkdir(mode=0o700, exist_ok=True)
+    (base / "m5.kc.adt").write_bytes(tree)
+    (base / "SurfaceM5.h").write_text(header(tree, cache, manifest, probe))
 
 
-def stage(esp, image, directory):
-    record, report, cache = evidence(image, directory)
-    tree = (BASE / "m5.kc.adt").read_bytes()
+def stage(esp, image, directory, probe=False):
+    base = PROBE if probe else BASE
+    source = PROBE if probe else VIRT
+    record, report, cache = evidence(image, directory, probe)
+    tree = (base / "m5.kc.adt").read_bytes()
     seed = profiles.parse_adt(tree)["children"]["chosen"]["props"]["random-seed"]
     auth = (directory / "root_hash.img4").read_bytes()
     manifest = system.root_parts(auth,report["snapshot"],report["manifest"])[2]
-    if tree != boot_tree(record, report, auth, seed) or (BASE/"SurfaceM5.h").read_text() != header(tree, cache, manifest):
+    if tree != boot_tree(record, report, auth, seed) or (base/"SurfaceM5.h").read_text() != header(tree, cache, manifest, probe):
         raise ValueError("rebuild the APFS boot files")
-    loader = (BASE / "efi/DarwinBoot.efi").read_bytes()
+    loader = (base / "efi/DarwinBoot.efi").read_bytes()
     if (loader.count(cache) != 1 or loader.count(manifest) != 1 or (ARGS + "\0").encode("utf-16-le") not in loader or
             "SURFACE-M5 VIRT APFS before EBS".encode("utf-16-le") not in loader):
         raise ValueError("wrong APFS EFI")
@@ -124,10 +131,10 @@ def stage(esp, image, directory):
     menu = esp / pkg.MENU
     boot.mkdir(parents=True)
     menu.mkdir()
-    shutil.copyfile(BASE / "efi/UniXNU.efi", boot / "BOOTAA64.EFI")
+    shutil.copyfile(base / "efi/UniXNU.efi", boot / "BOOTAA64.EFI")
     (menu / "DarwinBoot.efi").write_bytes(loader)
-    (menu / "unixnu.toml").write_bytes(config())
-    shutil.copyfile(VIRT / "m5.kc", menu / "m5.kc")
+    (menu / "unixnu.toml").write_bytes(config(probe))
+    shutil.copyfile(source / "m5.kc", menu / "m5.kc")
     (menu / "m5.kc.adt").write_bytes(tree)
     (menu / "m5.kc.trustcache").write_bytes(cache)
     shutil.copyfile(kc.BUILD / "License-corecrypto.txt", esp / "License-corecrypto.txt")
@@ -138,11 +145,12 @@ if __name__ == "__main__":
     ap.add_argument("image", type=Path)
     ap.add_argument("--metadata", type=Path, default=WORK / "system")
     ap.add_argument("--verify", action="store_true")
+    ap.add_argument("--aes-probe", action="store_true", help="Separate QEMU probe. Hardware key requests can panic")
     cfg = ap.parse_args()
     os.umask(0o077)
     if not cfg.verify:
-        build(cfg.image, cfg.metadata)
+        build(cfg.image, cfg.metadata, cfg.aes_probe)
     else:
         with tempfile.TemporaryDirectory() as tmp:
-            stage(Path(tmp) / "esp", cfg.image, cfg.metadata)
-    print("Verified APFS inputs" if cfg.verify else "Generated private virt-apfs header")
+            stage(Path(tmp) / "esp", cfg.image, cfg.metadata, cfg.aes_probe)
+    print("Verified APFS inputs" if cfg.verify else "Generated private QEMU APFS header")

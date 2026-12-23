@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Build separate M5 RAM diagnostics from the M4 EL2 kernel and pinned providers."""
+"""Build the separate M5 RAM diagnostics and QEMU-only APFS collection."""
 import argparse
 import json
 from pathlib import Path
@@ -17,17 +17,22 @@ sys.path.insert(0, str(HERE.parent / "surface-m2"))
 import kc
 
 BUNDLE = "org.surfacedarwin.driver.SurfaceHost"
+AES = "org.surfacedarwin.driver.SurfaceVirtualAES"
 ROOTS = kc.ROOTS + (HERE / "keep.txt").read_text().split()
 SOURCE = kc.WORK / "kc27.bin"
 KERNEL = WORK / "kernel-surface-m5.macho"
 
 
-def inputs(port):
+def inputs(port, aes_probe=False):
     names = ["SurfaceHost.cpp", "SurfaceUSB.h", "keep.txt", "collection.py", "board.py"]
     if port == 2:
         names.append("VirtInput.inc")
     if port == 3:
         names.extend(["StorageMapper.inc","Stream.h","Dma.h"])
+    if aes_probe:
+        if port != 2:
+            raise ValueError("AES probe requires QEMU")
+        names.extend(["SurfaceVirtualAES.cpp", "../stage1-kc/native-aes/IOAESAcceleratorABI.h"])
     return {name: kc.digest(HERE / name) for name in names}
 
 
@@ -66,13 +71,13 @@ def resolve_slots(obj, slots):
     sp.run(["llvm-objcopy","--redefine-syms="+str(pairs),obj],check=True)
 
 
-def compile_bridge(path, port):
+def compile_object(path, port, unit):
     # Use the flags from this precise k27 build, not a host SDK or a saved argv.
     recipe = KERNEL.parent / "kernel-el2/obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"
     record = json.JSONDecoder().raw_decode(recipe.read_text())[0]
     cmd = []
     it = iter(record["arguments"])
-    obj = path / "SurfaceHost.o"
+    obj = path / (unit+".o")
     for arg in it:
         if arg in ("-o", "-MF", "-MJ", "-MT", "-MQ"):
             next(it)
@@ -81,20 +86,46 @@ def compile_bridge(path, port):
             if not value.startswith("-W"):
                 cmd.extend([arg, value])
         elif arg == record["file"]:
-            cmd.append(str(HERE / "SurfaceHost.cpp"))
+            cmd.append(str(HERE / (unit+".cpp")))
         elif not (arg in ("-MD", "-MMD", "-MP", "-g") or arg.startswith("-W")):
             cmd.append(arg)
     cmd.extend(["-o", str(obj), "-Wall", "-Werror", "-Wno-unused-parameter",
                 "-Wno-deprecated-declarations", "-Wno-missing-designated-field-initializers",
                 "-Wno-c99-designator", "-Wno-reorder-init-list", "-Wno-deprecated-enum-enum-conversion",
                 "-Wno-unused-private-field", "-Wno-deprecated-volatile", f"-DM5_PORT={port}"])
-    if port >= 2:
+    if unit == "SurfaceHost" and port >= 2:
         slots = xhci_header(path)
         cmd.extend(["-I",str(path),"-isystem",str(WORK/"headers")])
     sp.run(cmd, cwd=record["directory"], check=True)
-    if port >= 2:
+    if unit == "SurfaceHost" and port >= 2:
         resolve_slots(obj,slots)
     (path / "objects.json").write_text(json.dumps([str(obj)]))
+
+
+def compile_aes(path):
+    path.mkdir()
+    compile_object(path, 2, "SurfaceVirtualAES")
+    libraries = {"com.apple.kpi." + k: "18.0.0" for k in
+                 ("bsd", "iokit", "libkern", "mach", "private", "unsupported")}
+    family = "com.apple.iokit.IOCryptoAcceleratorFamily"
+    libraries[family] = "1.0.0"
+    name = "SurfaceVirtualAES"
+    spec = path / "aes.json"
+    spec.write_text(json.dumps({
+        "name": name, "bundle": AES, "version": "1.0.0",
+        "objects": str(path / "objects.json"), "libraries": libraries,
+        "start": "_surface_aes_start", "stop": "_surface_aes_stop",
+        "personalities": {name: {"CFBundleIdentifier": AES, "IOClass": name,
+            "IOProviderClass": "IOResources", "IOResourceMatch": "IOBSD",
+            "IOMatchCategory": name, "IOProbeScore": 1000}},
+        "vtable": {"class": name, "base": "IOAESAccelerator", "base_kext": family,
+                   "slots": 285, "ignore_slots": [16]},
+    }))
+    return spec
+
+
+def compile_bridge(path, port):
+    compile_object(path, port, "SurfaceHost")
     personalities = {"SurfaceHost": {
         "IOClass": "SurfaceHost", "CFBundleIdentifier": BUNDLE,
         "IOResourceMatch": "IOBSD", "IOMatchCategory": "SurfaceHost", "IOProviderClass": "IOResources"}}
@@ -123,7 +154,8 @@ def compile_bridge(path, port):
     return spec
 
 
-def link(tmp, target, port, build=False):
+def link(tmp, target, port, build=False, aes_probe=False):
+    sources = inputs(port, aes_probe)
     kc.verify(m4=True)
     if kc.digest(SOURCE) != kc.PIN:
         raise ValueError("unknown 26B123 vma2")
@@ -147,7 +179,11 @@ def link(tmp, target, port, build=False):
         layout(KERNEL)
     if not kc.matches(kc.addresses(KERNEL), kc.linker_args(tmp)):
         raise ValueError("M5 kernel layout mismatch")
-    spec = compile_bridge(tmp, port)
+    specs = [compile_bridge(tmp, port)]
+    native = {BUNDLE}
+    if aes_probe:
+        specs.append(compile_aes(tmp / "aes"))
+        native.add(AES)
     builder = tmp / "scripts/kc-build.py"
     mod = {"__name__": "surface_link", "__file__": str(builder)}
     exec(compile(builder.read_text().rsplit("\nmain()", 1)[0], builder, "exec"), mod)
@@ -165,15 +201,15 @@ def link(tmp, target, port, build=False):
     if set(ROOTS) - required:
         raise ValueError("missing providers: " + repr(set(ROOTS) - required))
     out = tmp / "m5.kc"
-    mod["build"](SimpleNamespace(kc=SOURCE, kernel=KERNEL, output=out, keep=ROOTS, native=[spec]))
+    mod["build"](SimpleNamespace(kc=SOURCE, kernel=KERNEL, output=out, keep=ROOTS, native=specs))
     sp.run([sys.executable, ROOT / "tools/stage1-kc/kc_fix_subtype.py", out], check=True)
     new = parse(out.read_bytes())
-    if set(new.entries) != required | {"com.apple.kernel", BUNDLE}:
+    if set(new.entries) != required | {"com.apple.kernel"} | native:
         raise ValueError("wrong member set")
     for name in required:
         kc.check_code(kc.code(original, name), kc.code(new, name))
     record = dict(kernel=kc.digest(KERNEL), source=kc.PIN, fileset=kc.digest(out),
-                  port=port, members=sorted(new.entries), inputs=inputs(port))
+                  port=port, members=sorted(new.entries), inputs=sources)
     out.replace(target / "m5.kc")
     (target / "record.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")
     print("Verified", len(new.entries), "members for", target.name)
@@ -186,8 +222,9 @@ if __name__ == "__main__":
     group.add_argument("--usb", type=Path)
     group.add_argument("--storage", type=Path, help="opt in to active URS0 with measured IORT aperture")
     group.add_argument("--virt", action="store_true")
+    group.add_argument("--virt-aes-probe", action="store_true", help="QEMU only, test software AES. Current guests panic on hardware key requests")
     args = ap.parse_args()
-    port, dest = profile(args)
+    port, dest = (2, WORK / "virt-aes-probe") if args.virt_aes_probe else profile(args)
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
-        link(Path(tmp), dest, port, args.build_kernel)
+        link(Path(tmp), dest, port, args.build_kernel, args.virt_aes_probe)

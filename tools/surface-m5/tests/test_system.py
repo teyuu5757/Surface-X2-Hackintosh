@@ -12,7 +12,8 @@ import zlib
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import system_image as image
 import virt_apfs
-from run_apfs import confirmed_group
+from run_apfs import confirmed_group, aes_status
+import collection
 
 
 def tlv(tag, payload):
@@ -50,6 +51,27 @@ def gpt(sector):
 
 
 class SystemImage(unittest.TestCase):
+    def test_probe_is_separate(self):
+        self.assertNotEqual(virt_apfs.BASE, virt_apfs.PROBE)
+        self.assertNotEqual(virt_apfs.VIRT, virt_apfs.PROBE)
+        self.assertNotIn(b"AES probe", virt_apfs.config())
+        self.assertIn(b"AES probe", virt_apfs.config(True))
+        self.assertNotIn(b"rd=md0", virt_apfs.config(True))
+        self.assertIn("SurfaceVirtualAES.cpp", collection.inputs(2, True))
+        for port in range(4):
+            self.assertNotIn("SurfaceVirtualAES.cpp", collection.inputs(port))
+            if port != 2:
+                with self.assertRaises(ValueError):
+                    collection.inputs(port, True)
+
+    def test_probe_failure_is_not_success(self):
+        kat = b"Surface M5 AES-CBC 128/192/256 self-test passed"
+        reject = b"Surface M5 AES hardware-key request unsupported"
+        self.assertEqual(aes_status(b""), "unconfirmed")
+        self.assertEqual(aes_status(reject), "unconfirmed")
+        self.assertEqual(aes_status(kat), "self-tested")
+        self.assertEqual(aes_status(kat + b"\n" + reject), "hardware-key-unsupported")
+
     def test_observed_group(self):
         log = (b"BSD root: disk3s1, major 1\ndisk3s1 Rooting from snapshot\ndisk3s1 ROSV: apfs mounted RO\n"
                b"disk3s1 successfully validated on-disk root hash\nSurface M5 APFS read-only root stage=2\n"
