@@ -1,6 +1,12 @@
 # M4 · 多核与可用内存
 
-**[measured] 2026-12-24 · 六档配置均已在 QEMU 中通过，Surface 2076 实机待测。** [M3](surface-m3.md) 已记录一次单核实机启动和正常回到 Windows。M4 继续使用原生 EL2、4 KiB 页和只读 RAM 盘。未启用调频、内置 NVMe、APFS 系统卷或桌面。
+**[measured] 2026-12-24 · Surface 2076 的 4、5、9 档实机通过，六档均在 QEMU 中通过。** [M3](surface-m3.md) 已记录一次单核实机启动和正常回到 Windows。M4 继续使用原生 EL2、4 KiB 页和只读 RAM 盘。未启用调频、内置 NVMe、APFS 系统卷或桌面。
+
+## 实机验收
+
+[measured] 按终屏照片各记录一次。4、5 档使用 4 GiB，第二核的亲和编号分别为 `000100`、`010000`，内核和用户态均通过 2/2。9 档显示 `registered=12 available=12`，两簇的亲和编号与设备树逐项一致。用户确认测试后正常回到 Windows。6、7、8 档仅有模拟结果。
+
+[measured] 三档均显示 `SURFACE M4 PASS`。12 核均收到定时器中断和跨核回调，完成绑定任务。PID 1 读到 12,288 MiB，全部 12 个子进程退出码为 42、信号为 0。
 
 ## 外置介质上的测试顺序
 
@@ -31,7 +37,7 @@ SURFACE M4 PASS
 - [measured] [配置表](../../tools/surface-m4/profiles.py)使用 M0、M1 和 GTDT 的测量值。两组各六颗核，Aff2 分组，Aff1 区分组内核，Aff0 为 0。GICD 在 `0x17000000`，首个 GICR 在 `0x17080000`，步长 `0x40000`。B 档会跨过未启动核的重分发器帧。两组共用 SMP 调度策略，未假设性能等级。
 - [upstream] k27 在 `ml_processor_register` 内启动处理器。[从核入口](../../tools/surface-m4/secondary.inc)经 PSCI SMC64 CPU_ON 进入，确认 EL2 和 VHE 后设置 E2H、TGE，保持 VM=0。[驱动补丁](../../patches/xnu-surface-m4/)为每核配置本地 GIC、物理定时器 IRQ 26 和 SGI 0。[内核检查](../../tools/surface-m4/surface_m4.inc)等待所有核注册、进入调度器并收到初始 SGI，随后逐核绑定任务，环形发送跨核调用，检查实际接收核、Aff2 到 Aff0、定时器增量和只读根挂载。
 - [measured] [EFI](../../patches/efi/surface-m4/)在分配前和退出固件服务前分别检查[半开区间](../../tools/surface-m4/SurfaceRanges.h)。整段窗口连同首个 2 MiB 块的前缀，必须先由一个普通内存描述符覆盖，再由一个非运行时加载器代码描述符覆盖。拒绝保留区、重复映射、GOP 重叠、地址溢出或窗口不足。内核只接管窗口，不拼接碎片。CRC 用于检测内核和设备树混装。RAM 盘和仅含两个自建程序标识的模块逐字节核对。
-- [measured] 4 KiB 小地址空间布局下，12 GiB 档的默认压缩池会耗尽内核虚拟地址空间。M4 通过 `vm_compression_limit=1048576` 将该池限制为 4 GiB。D、E、F 在最终版本首次通过时，XNU 管理页数依次为 1,010,659、2,043,137、3,074,348。页数包含空闲页，随启动变化。12 GiB 是验证窗口上限，其余内存没有验收。
+- [measured] 4 KiB 小地址空间布局下，12 GiB 档的默认压缩池会耗尽内核虚拟地址空间。M4 通过 `vm_compression_limit=1048576` 将该池限制为 4 GiB。D、E、F 在最终版本在 QEMU 中首次通过时，XNU 管理页数依次为 1,010,659、2,043,137、3,074,348。页数包含空闲页，随启动变化。12 GiB 是验证窗口上限，其余内存没有验收。
 - [measured] 成功后只读 `kern.surface_m4` 的值为 `(MiB << 8) | CPU数`，失败为零。[测试 PID 1](../../tools/surface-m4/init.c)核对页大小、核数、内存、只读挂载和内核结果。每颗核对应一个子进程，每个子进程写读 512 个私有页，执行 M3 探针并通过管道回报。父进程检查所有 PID、退出码 42、信号 0 和写时复制隔离。逐核执行由绑定的内核任务验证，用户进程由调度器分配。
 
 ## 本地复现

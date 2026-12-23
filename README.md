@@ -16,9 +16,9 @@
 The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desktop. The `surface-pro-x2e` branch targets only the 13-inch Surface Pro, 12th Edition with Snapdragon X2 Elite. XNU uses native VHE at EL2. We keep the EL1 path for comparison and reserve `main` for upstream updates.
 
 > [!IMPORTANT]
-> **M3 passed on the Surface · M4 passed in QEMU**
+> **M4 passed on the Surface**
 >
-> One Surface cold boot reached a test PID 1 and its child at EL0, then returned to Windows. M4 now runs 2, 8 and 12 CPUs in QEMU. Hardware testing is pending. There is no installable macOS desktop release yet.
+> Native EL2 VHE XNU started all 12 CPUs with a contiguous 12 GiB memory window. Per-CPU checks and child reaping both passed 12/12. Windows started normally afterwards. There is no installable macOS desktop release yet.
 
 ## Eight development milestones
 
@@ -28,7 +28,7 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 | **M1** · Firmware probe | **Passed on hardware** · Three cold boots entered EL2. Probe v1.3 confirmed VHE support. | Recheck the boot CPU, counter, framebuffer and memory map. Verify that Windows boots again. |
 | **M2** · First kernel output | **Passed on hardware** · One CPU, 4 KiB pages, 13 IRQ 26 interrupts and a normal return to Windows. | Observe `SURFACE M2 PASS` on the Surface with one CPU, 4 KiB pages and a positive timer interrupt count. Boot Windows again. |
 | **M3** · RAM disk | **Functional test passed on hardware** · One documented `SURFACE M3 PASS` and a normal return to Windows. | PID 1 starts `probe.bin` and `wait4` reaps that child with exit code 42 and signal 0. Check the return to Windows. Three consecutive cold boots remain a separate stability check. |
-| **M4** · SMP and usable memory | **QEMU passed · hardware pending** · Six profiles cover 2, 8 and 12 CPUs with 4, 8 and 12 GiB windows. | Bring up two cores in one cluster, then span clusters and reach all 12 cores. Verify per-core IPIs and timers. Keep reserved ranges out of usable memory. |
+| **M4** · SMP and usable memory | **Hardware passed** · Keys 4, 5 and 9 passed with two cores in one cluster, two across clusters and all 12 cores respectively. | Bring up two cores in one cluster, then span clusters and reach all 12 cores. Verify per-core IPIs and timers. Keep reserved ranges out of usable memory. |
 | **M5** · Usable desktop | **Planned** | Boot an APFS system volume on an external SSD with software rendering. Check WindowServer, USB input and file readback under 30 minutes of light use and across three cold boots. |
 | **M6** · Tablet features | **Planned** | Integrate the Surface Aggregator Module (SAM). Check battery and temperature readings, brightness, trackpad, touch after rotation, Wi-Fi and Bluetooth. Attach and detach the keyboard ten times without stuck keys. |
 | **M7** · Subsystem optimization | **Planned** | Start internal NVMe testing read-only. Validate Metal, audio, cameras, video codecs, NPU, USB4 and sleep/wake independently. |
@@ -38,7 +38,8 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 - **Surface hardware [measured]** The test unit reports SKU `Surface_Pro_13in_12th_Ed_Snapdragon_2076` and UEFI `7.4560.155`. M1 measured a 19.2 MHz counter and a 2880 × 1920 BGRX8 framebuffer. Firmware entered with `HCR_EL2=0x88000010`. The CPU supports VHE and starts with `E2H=0`.
 - **M2 hardware [measured]** The diagnostic screen reported `CurrentEL=2 E2H=1 TGE=1 CPU=1 page=4096` and `arm_vm_init stage=3 crypto=4 GIC=1`. The 19.2 MHz timer delivered 13 IRQ 26 interrupts. The kernel stopped before root discovery as designed.
 - **M3 hardware [measured]** The photographed boot shows AMFI and Sandbox loaded, a read-only `mockfs` root, one CPU and 4 KiB pages. The [test PID 1](tools/surface-m3/userspace/init.c) ran `/probe.bin` at EL0. XNU and `wait4` both reported PID 2 and status `0x2a00`. The static programs require no dyld shared cache. Three consecutive cold boots have not been verified.
-- **M4 simulation [measured]** All six [SMP profiles](tools/surface-m4/profiles.py) passed in QEMU. Every CPU took timer interrupts, ran a bound worker and received a cross-call. The 12-CPU profile reached PID 1 with 12,288 MiB. Surface CPU affinities and contiguous memory availability remain untested on hardware.
+- **M4 hardware [measured]** All three profiles tested on the Surface showed `SURFACE M4 PASS`. All 12 cores took timer interrupts, received cross-calls and ran bound workers. PID 1 reported 12,288 MiB and reaped 12 children with exit code 42 and signal 0.
+- **M4 simulation [measured]** All six [SMP profiles](tools/surface-m4/profiles.py) passed in QEMU. Keys 6, 7 and 8 have simulator results only.
 - **M4 regression [measured]** The [M4 suite](tools/surface-m4/tests/) passed 14 host tests and 31 simulated boots, including nine refusals, six extra 12 GiB runs and a 68-second observation without a debugger.
 - **Regression tests [measured]** The [M2 test suite](tools/surface-m2/tests/) passed 25 host unit tests and 25 QEMU cases on 2026-12-24. The [M3 suite](tools/surface-m3/tests/) passed 13 host tests and 14 QEMU boots, including eight rejection cases.
 
@@ -51,8 +52,8 @@ These tables are reserved for measurements on the target Surface. Blank cells me
 
 | Feature | Device result | Test build and notes |
 | --- | --- | --- |
-| CPU cores and frequency scaling |  |  |
-| Memory and stability |  |  |
+| CPU cores and frequency scaling | 12 cores passed | M4 · Six cores per cluster. Frequency scaling remains untested. |
+| Memory and stability | 12 GiB window passed | M4 · 4 KiB pages. Full capacity and sustained load remain untested. |
 | Adreno X2-85 · Metal / OpenCL |  |  |
 | Internal OLED · brightness and refresh rates |  |  |
 | Internal NVMe / APFS |  |  |

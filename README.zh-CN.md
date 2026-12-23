@@ -16,9 +16,9 @@
 本项目的目标是让 Surface 从 UEFI 直接启动 XNU，并最终进入可操作的 macOS 桌面。`surface-pro-x2e` 只适配搭载 Snapdragon X2 Elite 的 Surface Pro 13 英寸第 12 版。XNU 采用原生 VHE EL2 启动路径，保留 EL1 路径作对照。`main` 保留上游代码，方便后续同步。
 
 > [!IMPORTANT]
-> **当前进度 · M3 实机功能通过，M4 模拟验证通过**
+> **M4 实机功能通过**
 >
-> Surface 已完成一次原生 EL2 XNU 冷启动，从只读内存盘运行测试 PID 1 和子进程，随后正常回到 Windows。M4 已在 QEMU 中启动 2、8 和 12 核，等待实机验证。尚无可安装的 macOS 桌面版本。
+> Surface 在原生 EL2 VHE 下启动全部 12 核，使用 12 GiB 连续内存窗口。内核逐核检查与用户态子进程回收均为 12/12，测试后正常回到 Windows。尚无可安装的 macOS 桌面版本。
 
 ## 八个开发阶段
 
@@ -28,7 +28,7 @@
 | **M1** · 固件探针 | **实机通过** · 三轮冷启动均处于 EL2，v1.3 确认支持 VHE。 | 复测启动核、时钟、显示缓冲区和内存图，确认可返回 Windows。 |
 | **M2** · 首次内核输出 | **实机通过** · 单核、4 KiB 页、IRQ 26 计数 13，已正常返回 Windows。 | 在 Surface 上看到 `SURFACE M2 PASS`，确认单核、4 KiB 页、定时器中断计数大于零，并能返回 Windows。 |
 | **M3** · RAMDisk | **实机功能通过** · 已记录一次 `SURFACE M3 PASS`，随后正常回到 Windows。 | PID 1 启动 `probe.bin`，`wait4` 回收同一子进程，退出码 42、信号 0，确认能回到 Windows。连续三次冷启动单列为稳定性复测。 |
-| **M4** · 多核与可用内存 | **模拟通过，待实机** · 六档配置覆盖 2、8、12 核和 4、8、12 GiB 内存窗口。 | 从同簇双核扩展到跨簇全 12 核。逐核验证 IPI 和定时器，扩展可用内存时避开保留区。 |
+| **M4** · 多核与可用内存 | **实机功能通过** · 同簇双核、跨簇双核和双簇 12 核分别通过 4、5、9 档。 | 从同簇双核扩展到跨簇全 12 核。逐核验证 IPI 和定时器，扩展可用内存时避开保留区。 |
 | **M5** · 可操作桌面 | **待开发** | 从外置 SSD 启动 APFS 系统卷，使用软件渲染。验证 WindowServer、USB 键鼠、文件读回、30 分钟轻载和三次冷启动。 |
 | **M6** · 平板体验 | **待开发** | 接入 Surface 聚合模块（SAM），验证电池、温度和亮度。键盘盖拆装 10 次无卡键，复测触控板、触屏旋转、Wi-Fi 和蓝牙。 |
 | **M7** · 专项优化 | **待开发** | 内置 NVMe 从只读验证开始。分别验收 Metal、音频、相机、视频编解码、NPU、USB4 和睡眠唤醒。 |
@@ -38,7 +38,8 @@
 - **Surface 实机 [measured]**　完整 SKU 为 `Surface_Pro_13in_12th_Ed_Snapdragon_2076`，UEFI 版本为 `7.4560.155`。M1 测到 19.2 MHz 计数器和 2880 × 1920 的 BGRX8 显示缓冲区。固件入口为 `HCR_EL2=0x88000010`，支持 VHE，入口时 `E2H=0`。
 - **M2 实机 [measured]**　诊断屏显示 `CurrentEL=2 E2H=1 TGE=1 CPU=1 page=4096`、`arm_vm_init stage=3 crypto=4 GIC=1`。19.2 MHz 计时器触发了 13 次 IRQ 26，内核按设计停在根设备查找前。
 - **M3 实机 [measured]**　照片显示 AMFI 和 Sandbox 已加载，`mockfs` 根盘只读，单核、4 KiB 页。[测试 PID 1](tools/surface-m3/userspace/init.c) 在 EL0 执行 `/probe.bin`，XNU 与 `wait4` 的回收结果一致，均为 PID 2、状态 `0x2a00`。两个静态程序无需 dyld 共享缓存。尚未验证连续三次实机冷启动。
-- **M4 模拟 [measured]**　QEMU 已通过[六档多核测试](tools/surface-m4/profiles.py)。每颗核均收到定时器中断和跨核回调，完成绑定任务。12 核最高档的 PID 1 读到 12,288 MiB。Surface 实际的核间路由与连续可用内存仍待验证。
+- **M4 实机 [measured]** 三档均显示 `SURFACE M4 PASS`。12 核均收到定时器中断和跨核回调，完成绑定任务。PID 1 读到 12,288 MiB，全部 12 个子进程退出码为 42、信号为 0。
+- **M4 模拟 [measured]** QEMU 已通过[六档多核测试](tools/surface-m4/profiles.py)。6、7、8 档仅在模拟器中验证。
 - **M4 回归 [measured]**　[M4 测试套件](tools/surface-m4/tests/)通过 14 项主机测试和 31 次模拟启动，其中包含 9 次拒绝异常输入、6 次额外的 12 GiB 复测和 1 次无调试器的 68 秒观察。
 - **回归测试 [measured]**　2026-12-24 的 [M2 测试套件](tools/surface-m2/tests/)通过了 25 项主机单元测试和 25 项 QEMU 用例。[M3 测试套件](tools/surface-m3/tests/)通过了 13 项主机测试和 14 次 QEMU 启动，其中 8 次验证异常输入会被拒绝。
 
@@ -51,8 +52,8 @@
 
 | 项目 | 实机状态 | 测试版本与备注 |
 | --- | --- | --- |
-| CPU 多核与调频 |  |  |
-| 内存与稳定性 |  |  |
+| CPU 多核与调频 | 12 核通过 | M4 · 两簇各 6 核，调频待测 |
+| 内存与稳定性 | 12 GiB 窗口通过 | M4 · 4 KiB 页，全容量和长期稳定性待测 |
 | Adreno X2-85 · Metal / OpenCL |  |  |
 | 内置 OLED · 亮度与刷新率 |  |  |
 | 内置 NVMe / APFS |  |  |
