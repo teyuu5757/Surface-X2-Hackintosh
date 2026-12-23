@@ -24,7 +24,8 @@ from kc_guest import console
 
 BASE = WORK/"virt"
 LOGS = BASE/"logs"
-CASES = ("usb","corrupt","no-disk","no-mouse","no-controller","wrong-kc","wrong-tree","wrong-ramdisk","wrong-module")
+CASES = ("usb","corrupt","no-disk","no-mouse","no-keyboard","other-input","first-only",
+         "no-controller","wrong-kc","wrong-tree","wrong-ramdisk","wrong-module")
 
 
 def values(registers):
@@ -39,8 +40,26 @@ def result(regs,pc,case):
     ok,stage,disks,data,kb,mouse,irq = (r[f"X0{i}"] for i in range(7))
     if case=="no-controller":
         return not ok and stage==1 and not any((disks,data,kb,mouse,irq))
+    # 1 = native event service, 3 = first action, 7 = both actions in order.
+    expected = {"no-mouse": (7, 0), "no-keyboard": (0, 7),
+                "other-input": (1, 1), "first-only": (3, 3)}.get(case, (7, 7))
     return (ok==int(case=="usb") and stage==5 and disks==int(case!="no-disk") and
-            data==int(case in ("usb","no-mouse")) and kb and bool(mouse)==(case!="no-mouse") and irq>0)
+            data==int(case not in ("no-disk","corrupt")) and (kb, mouse)==expected and irq>0)
+
+
+def input_events(case, first):
+    if case == "no-controller":
+        return []
+    events = []
+    if case != "no-keyboard" and (first or case != "first-only"):
+        key = {"type":"qcode", "data":"f11" if case == "other-input" else "f12"}
+        events.append({"type":"key", "data":{"down":first, "key":key}})
+    if case != "no-mouse":
+        dx = 7 if first or case == "first-only" else -5
+        if case == "other-input":
+            dx = 2 if first else -2
+        events.append({"type":"rel", "data":{"axis":"x","value":dx}})
+    return events
 
 
 class Check:
@@ -49,16 +68,15 @@ class Check:
 
     def observe(self,request,monitor,read,log,symbols,deadline,sample):
         next_event = time.monotonic()
+        first = True
         while request("query-status")["running"] and time.monotonic()<deadline:
             if read("_debugger_panic_str",8): break
-            if self.case != "no-controller" and time.monotonic()>=next_event:
-                key={"type":"qcode","data":"f12"}
-                events=[{"type":"key","data":{"down":True,"key":key}}]
-                if self.case != "no-mouse":
-                    events.append({"type":"rel","data":{"axis":"x","value":7}})
-                request("input-send-event", events=events)
-                request("input-send-event", events=[{"type":"key","data":{"down":False,"key":key}}])
-                next_event=time.monotonic()+0.6
+            if time.monotonic()>=next_event:
+                events = input_events(self.case, first)
+                if events:
+                    request("input-send-event", events=events)
+                first = not first
+                next_event=time.monotonic()+0.5
             time.sleep(0.1)
         stopped=request("query-status")["status"]=="debug"
         if not stopped: request("stop")
@@ -89,7 +107,8 @@ def command(cfg,esp,disk,qmp,case):
          "-drive",f"if=none,id=boot,format=raw,readonly=on,file=fat:ro:{esp}",
          "-device","virtio-blk-pci,addr=1,drive=boot,bootindex=1","-qmp",f"unix:{qmp},server=on,wait=off"]
     if case!="no-controller":
-        cmd+=["-device","qemu-xhci,id=usb,addr=2","-device","usb-kbd,bus=usb.0"]
+        cmd+=["-device","qemu-xhci,id=usb,addr=2"]
+        if case!="no-keyboard": cmd+=["-device","usb-kbd,bus=usb.0"]
         if case!="no-mouse": cmd+=["-device","usb-mouse,bus=usb.0"]
         if case!="no-disk":
             cmd+=["-drive",f"if=none,id=data,format=raw,readonly=on,file={disk}",

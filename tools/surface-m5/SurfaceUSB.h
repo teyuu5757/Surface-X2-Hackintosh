@@ -1,7 +1,45 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 // All offsets are byte offsets into the one advertised host window.
+#if defined(M5_PORT) && M5_PORT == 2
+#define M5_REPORT_VERSION 4
+// QEMU fixture only. The sampler exposes two fixed test transitions and
+// the lifetime of their event driver, never a key code or report payload.
+enum { M5_IDLE, M5_FIRST, M5_SECOND };
+enum { M5_ATTACHED = 1, M5_STARTED = 3, M5_COMPLETE = 7 };
+struct M5InputSample {
+    unsigned long long driver, stamp;
+    unsigned action;
+};
+struct M5InputTest {
+    unsigned long long driver, stamp;
+    unsigned progress;
+};
+
+static inline unsigned m5_input_step(struct M5InputTest *state, unsigned count,
+                                     const struct M5InputSample *sample)
+{
+    if (count != 1 || !sample->driver) {
+        state->driver = state->stamp = state->progress = 0;
+        return 0;
+    }
+    if (state->driver != sample->driver) {
+        state->driver = sample->driver;
+        state->stamp = 0;
+        state->progress = M5_ATTACHED;
+    }
+    if (sample->stamp > state->stamp) {
+        state->stamp = sample->stamp;
+        if (state->progress == M5_ATTACHED && sample->action == M5_FIRST)
+            state->progress = M5_STARTED;
+        else if (state->progress == M5_STARTED && sample->action == M5_SECOND)
+            state->progress = M5_COMPLETE;
+    }
+    return state->progress;
+}
+#else
 #define M5_REPORT_VERSION 3
+#endif
 struct M5Report {
     unsigned version, stage, host, sid, cap, ports, connected, runtime;
     unsigned id0, id1, id2, matches, smr, s2cr, interrupts, devices;
@@ -14,6 +52,9 @@ struct M5Report {
     unsigned tcr2, liveRoute, syndrome;
     unsigned vmid, asid, liveCtl;
     unsigned links, wakes, resumed, interfaces, storage, scsi, blocks;
+#if defined(M5_PORT) && M5_PORT == 2
+    struct M5InputSample key, motion;
+#endif
 };
 
 static inline bool m5_disk_ready(const struct M5Report *s)

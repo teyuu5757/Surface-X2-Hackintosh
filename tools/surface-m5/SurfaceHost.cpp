@@ -32,9 +32,7 @@ static bool published;
 
 #if M5_PORT >= 2
 #include "OriginalUsbXhciABI.h"
-#if M5_PORT == 2
-static unsigned keyEvent, pointerEvent;
-#else
+#if M5_PORT == 3
 #include "StorageMapper.inc"
 #include "Resume.h"
 static M5Resume wake;
@@ -123,6 +121,9 @@ static int snapshot(__unused struct sysctl_oid *oidp, __unused void *arg1,
     if (it) {
         while (auto *item = it->getNextObject()) {
             if (item->metaCast("IOUSBHostDevice")) s.devices++;
+#if M5_PORT == 2
+            scanInput(item, s);
+#endif
 #if M5_PORT == 3
             if (item->metaCast("IOUSBHostInterface")) {
                 ++s.interfaces;
@@ -141,10 +142,7 @@ static int snapshot(__unused struct sysctl_oid *oidp, __unused void *arg1,
         it->release();
         if (!valid) return EAGAIN;
     }
-#if M5_PORT == 2
-    s.keyboards = __atomic_load_n(&keyEvent, __ATOMIC_ACQUIRE);
-    s.pointers = __atomic_load_n(&pointerEvent, __ATOMIC_ACQUIRE);
-#elif M5_PORT == 3
+#if M5_PORT == 3
     if (s.disks) __atomic_store_n(&enumerated,true,__ATOMIC_RELEASE);
     s.links = __atomic_load_n(&wake.states,__ATOMIC_RELAXED);
     s.wakes = __atomic_load_n(&wake.attempts,__ATOMIC_RELAXED);

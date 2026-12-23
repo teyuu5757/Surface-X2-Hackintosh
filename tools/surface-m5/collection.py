@@ -153,11 +153,20 @@ def compile_bridge(path, port):
         personalities["SurfaceXHCI"] = {
             "IOClass": "SurfaceXHCI", "IOProviderClass": "SurfaceHost",
             "CFBundleIdentifier": BUNDLE, "IOProbeScore": 1000}
-        for protocol in ((1, 2) if port == 2 else ()):
-            personalities[f"SurfaceInput{protocol}"] = {
-                "IOClass":"SurfaceInput", "IOProviderClass":"IOUSBHostInterface",
-                "bInterfaceClass":3, "bInterfaceSubClass":1, "bInterfaceProtocol":protocol,
-                "IOProbeScore":10000, "CFBundleIdentifier":BUNDLE}
+        if port == 2:
+            for protocol in (1, 2):
+                personalities[f"SurfaceBootHID{protocol}"] = {
+                    "IOClass": "IOUSBHostHIDDevice", "IOProviderClass": "IOUSBHostInterface",
+                    "CFBundleIdentifier": "com.apple.driver.usb.IOUSBHostHIDDevice",
+                    "bInterfaceClass": 3, "bInterfaceSubClass": 1, "bInterfaceProtocol": protocol,
+                    "HIDDefaultBehavior": "", "IOProbeScore": 10000}
+                usage = 6 if protocol == 1 else 2
+                personalities[f"SurfaceHIDEvent{protocol}"] = {
+                    "IOClass": "IOHIDEventDriver", "IOProviderClass": "IOHIDInterface",
+                    "CFBundleIdentifier": "com.apple.iokit.IOHIDFamily",
+                    "IOParentMatch": {"IOProviderClass": "IOUSBHostHIDDevice"},
+                    "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": usage}],
+                    "HIDDefaultBehavior": "", "IOProbeScore": 1000}
         overrides.append({"class":"SurfaceXHCI","base":"AppleUSBXHCI",
              "base_kext":"com.apple.driver.usb.AppleUSBXHCI","slots":427,"ignore_slots":[16]})
     deps = {"com.apple.kpi." + name: "18.0.0" for name in

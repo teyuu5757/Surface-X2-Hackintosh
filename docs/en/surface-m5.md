@@ -83,7 +83,7 @@ python3 -B tools/surface-m5/package.py stage --storage build/surface-m5/windows.
 python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160
 ```
 
-[measured] Twenty-seven host tests exercise mapping, rollback, topology, corrupt media, snapshots, clone isolation and readback. Nine QEMU boots cover normal readback, corrupt data, missing disk, missing mouse, missing controller and four mismatched inputs. QMP injects F12 and relative pointer motion. These checks cover USB reports. Desktop event delivery is still untested.
+[measured] QEMU now uses `IOUSBHostHIDDevice`, `IOHIDInterface` and `IOHIDEventDriver` for the keyboard and mouse. The RAM disk diagnostic observes the parsed HID elements without opening either USB interface. It saw F12 press and release, relative mouse movement in both directions and an 8192-byte file read in the same boot. All 12 USB cases passed, including missing devices, unrelated or incomplete input, corrupt media and four mismatched boot files. Desktop delivery and physical input remain untested.
 
 [measured] Test file readback in a single hardware run. First replay the T5 backup locally. Supply a ZIP and a matching `.hash` file containing its hexadecimal SHA-256 digest. The ZIP holds only `primary.bin` (first 34 sectors), `secondary.bin` (last 33 sectors) and `esp.bin` (512 MiB). The command creates a temporary sparse disk and leaves the backup read-only. The v3.4 model read 62 sectors and released every mapping. QEMU separately read 8192 bytes from the same backup over virtual xHCI. The updated v3.5 backup required 63 sectors for the same 8192-byte check. The Surface matched the v3.5 backup replay for sector count and file verification.
 

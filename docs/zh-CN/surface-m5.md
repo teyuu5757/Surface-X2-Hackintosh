@@ -83,7 +83,7 @@ python3 -B tools/surface-m5/package.py stage --storage build/surface-m5/windows.
 python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160
 ```
 
-[measured] 27 项主机测试覆盖地址转换和失败回滚、拓扑、损坏介质、快照、副本隔离与文件读回。9 次 QEMU 启动覆盖正常读回、损坏文件、缺盘、缺鼠标、缺控制器和四种错误启动输入。F12 和鼠标移动由 QMP 注入，只验证 USB 报告。未验证桌面事件分发。
+[measured] QEMU 的键鼠已由 `IOUSBHostHIDDevice`、`IOHIDInterface` 和 `IOHIDEventDriver` 驱动。内存盘程序观察系统解析后的 HID 元素，不占用 USB 接口。一次启动中确认了 F12 按下和松开、鼠标双向位移及 8192 字节文件读回。12 个 USB 用例均通过，覆盖缺设备、无关或不完整输入、损坏介质和四种启动文件不匹配。桌面事件分发和实机输入仍待验证。
 
 [measured] 将实机验证合并成一次完整的文件读回。本地可先用 T5 备份复测。输入是本地 ZIP 及同名 `.hash` 文件，后者保存 ZIP 的 SHA-256 十六进制摘要。ZIP 仅包含 `primary.bin`（前 34 个扇区）、`secondary.bin`（末 33 个扇区）和 `esp.bin`（512 MiB）。命令在临时目录重建稀疏盘，原备份只读。v3.4 模型读取了 62 个扇区并释放了所有映射。QEMU 另用虚拟 xHCI 从同一备份读回 8192 字节。v3.5 更新后的备份读取了 63 个扇区，校验了相同的 8192 字节。实机结果与 v3.5 备份的读取次数和文件内容校验一致。
 

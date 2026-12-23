@@ -82,14 +82,28 @@ __attribute__((used,noreturn)) static void init(void)
     int received=0, data=0;
 #if M5_PORT == 3
     fd_puts(tty,"\nSURFACE M5  URS0 STORAGE v3.5  EL2 / 12 CPU / md0\n");
+#elif M5_PORT == 2
+    fd_puts(tty,"\nSURFACE M5  QEMU USB + NATIVE HID  EL2 / 12 CPU / md0\n");
+    struct M5InputTest keyboard = {0}, pointer = {0};
 #else
     fd_puts(tty,"\nSURFACE M5  USB v2  EL2 / 12 CPU / md0\n");
 #endif
-    for (int retry=0; retry<30; ++retry) {
+    for (int retry=0; retry<(M5_PORT == 2 ? 128 : 30); ++retry) {
         received = QUERY("debug.surface_m5",report);
-        if (received && (report.errors || report.stage==4 || report.fault || report.rejects ||
-            (m5_disk_ready(&report) && (M5_PORT==3 || (report.keyboards && report.pointers))))) break;
+        if (received && (report.errors || report.stage==4 || report.fault || report.rejects)) break;
+#if M5_PORT == 2
+        if (received && report.version == M5_REPORT_VERSION) {
+            m5_input_step(&keyboard, report.keyboards, &report.key);
+            m5_input_step(&pointer, report.pointers, &report.motion);
+            if (m5_disk_ready(&report) && keyboard.progress == M5_COMPLETE &&
+                pointer.progress == M5_COMPLETE) break;
+        }
+        struct darwin_timeval tick = { .tv_usec = 125000 };
+        (void)darwin_syscall6(SYS_select,0,0,0,0,(uint64_t)&tick,0,0);
+#else
+        if (received && m5_disk_ready(&report)) break;
         sys_sleep_seconds(1);
+#endif
     }
     ok &= received && report.version==M5_REPORT_VERSION && report.errors==0;
     hex("host=",report.host); hex(" sid=",report.sid); hex(" cap=",report.cap);
@@ -124,9 +138,9 @@ __attribute__((used,noreturn)) static void init(void)
     fd_puts(tty,ok?"\nM5 T5 READ 8192 PASS\n":"\nM5 T5 READ INCOMPLETE\n");
 #else
     hex("\nUSB=",report.devices); hex(" IRQ=",report.interrupts); hex(" disks=",report.disks);
-    hex("\nkeyboard=",report.keyboards); hex(" mouse=",report.pointers); hex(" file=",data);
-    ok &= data && report.devices>=3 && report.keyboards && report.pointers;
-    fd_puts(tty,ok?"\nM5 VIRT USB + HID + 8192 BYTES PASS\n":"\nM5 VIRT FAIL\n");
+    hex("\nkeyboard=",keyboard.progress); hex(" mouse=",pointer.progress); hex(" file=",data);
+    ok &= data && report.devices>=3 && keyboard.progress==M5_COMPLETE && pointer.progress==M5_COMPLETE;
+    fd_puts(tty,ok?"\nM5 VIRT USB + NATIVE HID + 8192 BYTES PASS\n":"\nM5 VIRT FAIL\n");
 #endif
 #else
     hex("\nHCS=",report.hcs); hex(" HCC=",report.hcc); hex(" page=",report.page);
@@ -142,6 +156,10 @@ __attribute__((used,noreturn)) static void init(void)
     fd_puts(tty,"\nRead-only sample. No host reset or DMA setup.\n");
     fd_puts(tty,ok?"M5 ROUTE PASS\n":"M5 ROUTE INCOMPLETE\n");
 #endif
+#if M5_PORT == 2
+    finish(ok,report.stage,report.disks,data,keyboard.progress,pointer.progress,report.interrupts);
+#else
     finish(ok,report.stage,report.disks,data,report.keyboards,report.pointers,report.interrupts);
+#endif
 }
 START(init);
