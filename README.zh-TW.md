@@ -22,6 +22,8 @@
   <a href="CONTRIBUTING.zh-TW.md">參與貢獻</a>
 </p>
 
+> **Surface Pro 13 吋第 12 版 X2 Elite** 目前僅提供 [M0 Windows 硬體清單與 M1 EFI 診斷](docs/zh-TW/surface-probe.md)，實機驗證尚待完成。請勿在 Surface 上執行下方 Yoga 的安裝或部署指令碼。
+
 ---
 
 > [!WARNING]

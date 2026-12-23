@@ -22,6 +22,8 @@
   <a href="CONTRIBUTING.en.md">Contributing</a>
 </p>
 
+> **Surface Pro 13-inch 12th Edition X2 Elite** has [M0 Windows inventory and M1 EFI diagnostics](docs/en/surface-probe.md) only. Hardware validation is pending. Keep the Yoga installation and deployment scripts below off the Surface.
+
 ---
 
 > [!WARNING]

@@ -1,11 +1,13 @@
 # per-machine identity and disk layout: never commit
 config/machine.env
+surface-m0-*.json
 # build outputs, ESP backups, local tool caches
 build/
 out/
 *.img
 *.bin
 *.efi
+*.EFI
 *.macho
 *.trustcache
 *.gpuaddon
