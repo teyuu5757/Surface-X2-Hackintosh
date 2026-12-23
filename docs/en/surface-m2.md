@@ -1,6 +1,6 @@
 # Surface Pro 13-inch 12th Edition X2 Elite · M2 native EL2
 
-**Development and QEMU only.** [measured] [M0 and two M1 runs](surface-probe.md) completed on the Surface. The linked k27 kernel returned from the real `arm_vm_init` at EL2t in QEMU. M2 has not run on the Surface. Keep M2 and test payloads off boot media. Preserve Windows, Linux and M1 recovery paths.
+**Development and QEMU only.** [measured] [M0 and two M1 runs](surface-probe.md) completed on the Surface. The linked k27 kernel returned from the real `arm_vm_init` at EL2t in QEMU. The optional verification build reached BSD root device discovery. M2 has not run on the Surface. Keep M2 and test payloads off boot media. Preserve Windows, Linux and M1 recovery paths.
 
 ## Evidence and entry requirements
 
@@ -14,7 +14,7 @@
 
 1. [measured] Surface DarwinBoot requires console GOP. Allocate 4 GiB plus the leading part of the first 2 MiB block from a single high conventional descriptor. The loader owns the prefix. Write the actual physical base and 4 GiB size into `boot_args` and `/chosen/dram-*`. Recheck ownership of the entire allocation on the final memory map. Never reuse the Yoga framebuffer address.
 2. [measured] A green stripe marks the start of the handoff after ExitBootServices. The loader disables caches and translation, sets and reads back E2H/TGE, then branches directly into EL2h. A magenta square marks the `start_first_cpu` guard passing. Neither marker proves C initialization. The kernel uses VHE register aliases, switches to SP0 and uses EL2 exception return state.
-3. [measured] QEMU 11.2 passed EL1 and EL2 handoff plus refusals for missing arguments, mismatched level, absent VHE, stale DRAM address and insufficient memory. An eighth test uses Xcode to assemble k27’s actual `__start`, `start_first_cpu`, page tables and `set_mmu_ttb`. A test stub at `arm_init` checks high virtual addresses, 4 KiB pages, TTBR1, SP0 and boot arguments. A test vector takes IRQ 26 and executes ERET. QEMU firmware already set E2H=1. See the full kernel test below for early VM initialization. Driver interrupt delivery and OS boot remain unverified.
+3. [measured] QEMU 11.2 passed EL1 and EL2 handoff plus refusals for missing arguments, mismatched level, absent VHE, stale DRAM address and insufficient memory. An eighth test uses Xcode to assemble k27’s actual `__start`, `start_first_cpu`, page tables and `set_mmu_ttb`. A test stub at `arm_init` checks high virtual addresses, 4 KiB pages, TTBR1, SP0 and boot arguments. A test vector takes IRQ 26 and executes ERET. QEMU firmware already set E2H=1. See the full kernel test below for early VM initialization. See below for the ArmCpu interrupt test. OS boot remains unverified.
 
 [measured] The eighth test also runs the patched kernel C function `surface_m2_host_ready` against the k27 `boot_args` definition. [inference] In the full kernel, inspect `surface_m2_stage` in a debugger. Stage 1 marks the C handoff check, 2 marks agreement between DRAM properties and boot arguments just before `arm_vm_init`, and 3 confirms EL2 after it returns. The test stub never sets these stage values.
 
@@ -61,4 +61,35 @@ python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case full
 
 [measured] The linked 22.85 MiB arm64e Mach-O has zero undefined symbols. Validation rejects the stub from test eight. Test nine runs the same linked kernel with a temporary ADT that changes only the GIC geometry for QEMU virt. The counter runs at 19.2 MHz. A private QMP socket reads `surface_m2_stage` using the actual load address. The test ends when it observes stage 3, a high PC and EL2t. See `build/surface-m2/qemu-full.log`.
 
-[measured] A separate longer run hit a data abort in `crypto_random_kmem_ctx_size` called by `vm_map_store_crypto_init`. FAR was `0x150`, `g_crypto_funcs` was null and `armcpu_gic_ready` was zero. [inference] Further boot progress requires corecrypto registration before this EARLY_BOOT consumer. Test nine covers only early VM initialization.
+## Verify corecrypto registration and BSD initialization in QEMU
+
+[measured] A longer run of the original baseline aborted at FAR `0x150` in `crypto_random_kmem_ctx_size`. The VM map code reached a null `g_crypto_funcs` before the GIC was ready. The baseline still tests only early VM. The Surface patch now reports a missing provider explicitly before using its callbacks.
+
+[upstream] The optional check uses a separate local checkout of [Apple corecrypto](https://github.com/apple/corecrypto/tree/9612a959abb6eac0aac3ee6a7245c46365c9d81b) in `refs/apple-corecrypto`. The [internal use license](https://github.com/apple/corecrypto/blob/9612a959abb6eac0aac3ee6a7245c46365c9d81b/License.txt) limits use to internal security and correctness verification for 90 days from download on controlled equipment. Retain the notice. Do not distribute the source, archives or linked test kernels. The BSD check additionally uses [libpthread-539.100.4](https://github.com/apple-oss-distributions/libpthread/tree/1f4f5265b319111142f1bf3a27d4484ef5a98314) in `refs/apple-libpthread`. Neither input is downloaded by these scripts.
+
+Keep any previous `kernel-el2` directory elsewhere before staging updated patches. Build the DEVELOPMENT baseline above first. The test builds use separate `kernel-surface-crypto.macho` and `kernel-surface-pthread.macho` files under `build/surface-m2`. Keep each with its `.crypto-hmac.json` build record and `License-corecrypto.txt`. The file check alone cannot establish runtime success.
+
+```sh
+python3 tools/surface-m2/tests/test_provider.py
+JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 --verify-corecrypto refs/apple-corecrypto
+python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-corecrypto
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case crypto
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case timer
+
+JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 \
+  --verify-corecrypto refs/apple-corecrypto --with-pthread refs/apple-libpthread
+python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-pthread
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case pthread
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case root-search
+```
+
+[measured] Each run uses a fresh temporary ADT seed and a private QMP socket. The observer logs flags and counters without PRNG contents. Each row includes the previous checks.
+
+| Case | Last observation |
+| --- | --- |
+| `crypto` | The provider starts between `InitIOKit` and `ConfigureIOKit`. Its default POST, XNU registration, PRNG, digest and HMAC checks pass. The VM map code initializes its per-CPU random context and reaches `crypto_stage=4`. |
+| `timer` | The boot CPU installs a handler before enabling the GIC if the controller is absent. ArmCpu handles CNTHP interrupt 26 and returns to `irq_phase=0`. |
+| `pthread` | The crypto-only kernel later panics at the missing pthread table. The second build registers both callback tables and allocates the global hash table and cleanup call in BSD initialization. |
+| `root-search` | `IOFindBSDRoot` begins looking for a device. Observed `root_searches=1` and `root_vnode=0`. The fixture has no mounted root filesystem or userspace. |
+
+These checks establish functional behavior on one emulated CPU. They do not establish certification, OS boot or Surface hardware support.

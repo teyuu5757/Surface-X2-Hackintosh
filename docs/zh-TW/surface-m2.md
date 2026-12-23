@@ -1,6 +1,6 @@
 # Surface Pro 13 吋第 12 版 X2 Elite · M2 原生 EL2
 
-**僅供開發與 QEMU 使用。** [measured] [M0 與兩輪 M1](surface-probe.md) 已在目標機執行。完整 k27 核心已連結，QEMU 中的實際 `arm_vm_init` 已在 EL2t 返回。尚未在 Surface 上執行 M2。請勿把測試程式或 M2 複製到開機碟。保留 Windows、Linux 與 M1 的復原入口。
+**僅供開發與 QEMU 使用。** [measured] [M0 與兩輪 M1](surface-probe.md) 已在目標機執行。完整 k27 核心已連結，QEMU 中的實際 `arm_vm_init` 已在 EL2t 返回。選用驗證版本已進入 BSD 根裝置搜尋。尚未在 Surface 上執行 M2。請勿把測試程式或 M2 複製到開機碟。保留 Windows、Linux 與 M1 的復原入口。
 
 ## 硬體證據與開機條件
 
@@ -14,7 +14,7 @@
 
 1. [measured] Surface 版 DarwinBoot 僅接受主控台 GOP，從單一高位址一般記憶體描述符申請 4 GiB 與第一個 2 MiB 區塊的前綴。前綴由載入器持有。實際實體基址與 4 GiB 長度寫入 `boot_args` 和 `/chosen/dram-*`。最後一次記憶體配置圖必須確認整個配置屬於載入器。禁止重用 Yoga 的顯示記憶體位址。
 2. [measured] 退出開機服務後，綠色橫條表示載入器開始交接。載入器關閉快取和 MMU，設定並讀回 E2H/TGE，直接跳至 EL2h。洋紅色方塊表示通過 `start_first_cpu` 入口檢查。兩者都不能證明 C 初始化成功。核心沿用 VHE 的暫存器別名，切至 SP0，例外返回使用 EL2 狀態。
-3. [measured] QEMU 11.2 通過 EL1 和 EL2 交接、缺少參數、層級不符、無 VHE、舊 DRAM 位址和記憶體不足七項測試。另一項測試由 Xcode 組譯真實 k27 的 `__start`、`start_first_cpu`、頁表程式碼和 `set_mmu_ttb`。在替代 `arm_init` 的測試樁裡檢查高虛擬位址、4 KiB 分頁、TTBR1、SP0 和開機參數，並透過測試向量接收 IRQ 26、執行 ERET。QEMU 韌體已設 E2H=1。完整核心的早期虛擬記憶體測試見下文。驅動程式中斷與系統開機仍待驗證。
+3. [measured] QEMU 11.2 通過 EL1 和 EL2 交接、缺少參數、層級不符、無 VHE、舊 DRAM 位址和記憶體不足七項測試。另一項測試由 Xcode 組譯真實 k27 的 `__start`、`start_first_cpu`、頁表程式碼和 `set_mmu_ttb`。在替代 `arm_init` 的測試樁裡檢查高虛擬位址、4 KiB 分頁、TTBR1、SP0 和開機參數，並透過測試向量接收 IRQ 26、執行 ERET。QEMU 韌體已設 E2H=1。完整核心的早期虛擬記憶體測試見下文。完整驅動程式的中斷測試見下文，系統開機仍待驗證。
 
 [measured] 第八項測試也執行了從核心修補程式編譯的 C 函式 `surface_m2_host_ready`，用 k27 的 `boot_args` 定義驗證交接。[inference] 完整核心偵錯時可讀取 `surface_m2_stage`。1 表示 C 入口檢查通過，2 表示 DRAM 與開機參數一致，即將進入 `arm_vm_init`，3 表示該函式返回後仍在 EL2。測試樁不會設定這些階段值。
 
@@ -61,4 +61,35 @@ python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case full
 
 [measured] 完整連結產物是 22.85 MiB 的 arm64e Mach-O，未定義符號為 0。驗證器會拒絕第八項測試的替代核心。第九項測試載入同一份核心，僅在暫存 ADT 中替換 QEMU virt 的 GIC 位址和步幅，計數器設為 19.2 MHz。透過私有 QMP 通訊端讀取實際載入位址對應的 `surface_m2_stage`，確認數值為 3、PC 在高位址且狀態為 EL2t 後結束測試。記錄為 `build/surface-m2/qemu-full.log`。
 
-[measured] 在獨立的延長執行中，`vm_map_store_crypto_init` 呼叫 `crypto_random_kmem_ctx_size` 時發生資料中止，FAR 為 `0x150`，`g_crypto_funcs` 為空，`armcpu_gic_ready` 為 0。[inference] 繼續開機前需要解決 corecrypto 在 EARLY_BOOT 前的註冊相依性。第九項通過僅證明早期虛擬記憶體初始化完成。
+## 在 QEMU 驗證 corecrypto 註冊和 BSD 初始化
+
+[measured] 原基準版本延長執行時，虛擬記憶體對映程式碼在 GIC 就緒前呼叫了空的 `g_crypto_funcs`，在 `crypto_random_kmem_ctx_size` 發生資料中止，FAR 為 `0x150`。預設基準版本仍只驗證早期記憶體初始化。Surface 修補程式現在會在呼叫前明確指出缺少提供者。
+
+[upstream] 選用測試使用單獨放在 `refs/apple-corecrypto` 的 [Apple corecrypto 原始碼](https://github.com/apple/corecrypto/tree/9612a959abb6eac0aac3ee6a7245c46365c9d81b)。依[內部使用授權](https://github.com/apple/corecrypto/blob/9612a959abb6eac0aac3ee6a7245c46365c9d81b/License.txt)，僅限下載後 90 天內在自有或受控裝置上做內部安全和功能驗證。保留授權聲明，不散布原始碼、靜態函式庫或含該元件的測試核心。BSD 測試另需將 [libpthread-539.100.4](https://github.com/apple-oss-distributions/libpthread/tree/1f4f5265b319111142f1bf3a27d4484ef5a98314) 放在 `refs/apple-libpthread`。指令稿不會自動下載這兩個元件。
+
+若已有舊的 `kernel-el2`，先另存，再依上文準備更新後的原始碼和 DEVELOPMENT 基準版本。兩次測試建置分別在 `build/surface-m2` 下產生 `kernel-surface-crypto.macho` 和 `kernel-surface-pthread.macho`。請同時保留各自的 `.crypto-hmac.json` 建置紀錄及 `License-corecrypto.txt`。靜態檢查通過後仍需執行 QEMU。
+
+```sh
+python3 tools/surface-m2/tests/test_provider.py
+JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 --verify-corecrypto refs/apple-corecrypto
+python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-corecrypto
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case crypto
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case timer
+
+JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 \
+  --verify-corecrypto refs/apple-corecrypto --with-pthread refs/apple-libpthread
+python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-pthread
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case pthread
+python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case root-search
+```
+
+[measured] 每次驗證使用新產生的暫存裝置樹亂數種子和私有 QMP 通訊端。觀察程式僅記錄狀態和計數，不記錄亂數產生器的內容。下表每列包含上一列的檢查。
+
+| 測試 | 觀察到的進度 |
+| --- | --- |
+| `crypto` | 在 `InitIOKit` 與 `ConfigureIOKit` 之間啟動提供者。預設開機自我測試、XNU 註冊、PRNG、摘要和 HMAC 驗證通過。虛擬記憶體對映程式碼完成每個 CPU 的亂數環境初始化，達到 `crypto_stage=4`。 |
+| `timer` | 開機核心在中斷控制器尚未就緒時先安裝處理函式，再啟用 GIC。ArmCpu 收到 CNTHP 中斷 26，分派完成後 `irq_phase=0`。 |
+| `pthread` | 僅含 corecrypto 的版本會在後續 BSD 初始化時因缺少 pthread 表而 panic。第二個版本完成雙向回呼註冊，建立全域雜湊表和清理回呼。 |
+| `root-search` | `IOFindBSDRoot` 已開始尋找裝置，實測 `root_searches=1`、`root_vnode=0`。測試環境尚未掛載根檔案系統，也未進入使用者空間。 |
+
+這些結果只涵蓋單一模擬 CPU 的功能驗證。它們不代表安全認證、作業系統開機成功或 Surface 實機通過。
