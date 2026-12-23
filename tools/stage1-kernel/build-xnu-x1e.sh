@@ -14,6 +14,9 @@ FR="$X/fakeroot"
 FH="$FR/usr/local/lib/kernel-arm64e"
 SOURCE_CRYPTO=0
 PROVIDER=""
+PTHREAD_LIB=""
+PROVIDER_OPTIONS=()
+CHECK_OPTIONS=()
 
 case "${1:-}" in
   "") source "$ROOT/tools/stage1-kernel/x1e-profile.sh" ;;
@@ -22,12 +25,24 @@ case "${1:-}" in
     WORK="$X1E_SOURCE"
     OUT_EFI="$ROOT/build/surface-m2"
     KERNEL_OUT="$OUT_EFI/kernel-surface.macho"
-    if [ "$#" -eq 3 ] && [ "$2" = --verify-corecrypto ]; then
+    if [[ "${2:-}" == --verify-corecrypto && -n "${3:-}" ]] &&
+       { [[ "$#" == 3 ]] || [[ "$#" == 5 && "$4" == --with-pthread && -n "$5" ]]; }; then
+      if [[ "${KERNEL_CONFIG:-DEVELOPMENT}" != DEVELOPMENT ]]; then
+        echo "Provider verification requires the DEVELOPMENT profile" >&2
+        exit 2
+      fi
       SOURCE_CRYPTO=1
       PROVIDER="$WORK/verification/provider.a"
       KERNEL_OUT="$OUT_EFI/kernel-surface-crypto.macho"
+      CHECK_OPTIONS=(--require-corecrypto)
+      if [[ "$#" == 5 ]]; then
+        PTHREAD_LIB="$WORK/verification/pthread.a"
+        PROVIDER_OPTIONS=(--pthread "$5")
+        CHECK_OPTIONS+=(--require-pthread)
+        KERNEL_OUT="$OUT_EFI/kernel-surface-pthread.macho"
+      fi
     elif [ "$#" -ne 1 ]; then
-      echo "usage: $0 --surface-m2 [--verify-corecrypto /path/to/apple-corecrypto]" >&2
+      echo "usage: $0 --surface-m2 [--verify-corecrypto /path/to/apple-corecrypto [--with-pthread /path/to/libpthread]]" >&2
       exit 2
     fi
     DARWIN_VERSION=25.5.0
@@ -230,13 +245,13 @@ DT_LIB="$WORK/platform/ArmDTPlatform/libArmDTPlatform.a"
 CPU_LIB="$WORK/platform/ArmCpu/libArmCpu.a"
 if [ -n "$PROVIDER" ]; then
   python3 "$ROOT/tools/surface-m2/build-provider.py" --source "$3" --dvm "$DVM" \
-    --jobs "$JOBS" --output "$PROVIDER"
+    --jobs "$JOBS" --output "$PROVIDER" "${PROVIDER_OPTIONS[@]}"
 fi
 
 echo "==> [Phase 3/3] Linking ${KERNEL_OUT:-$OUT_EFI/kernel-x1e.macho}..."
 set +e
-run_kbuild "$LDX -L$FH -lfirehose_kernel -Wl,-force_load,$DT_LIB -Wl,-force_load,$CPU_LIB${PROVIDER:+ $PROVIDER}" \
-  "$DT_LIB $CPU_LIB${PROVIDER:+ $PROVIDER}" > "$WORK/build-${KCONF_LC}.log" 2>&1
+run_kbuild "$LDX -L$FH -lfirehose_kernel -Wl,-force_load,$DT_LIB -Wl,-force_load,$CPU_LIB${PROVIDER:+ $PROVIDER}${PTHREAD_LIB:+ -Wl,-force_load,$PTHREAD_LIB}" \
+  "$DT_LIB $CPU_LIB${PROVIDER:+ $PROVIDER}${PTHREAD_LIB:+ $PTHREAD_LIB}" > "$WORK/build-${KCONF_LC}.log" 2>&1
 rc=$?
 set -e
 
@@ -260,10 +275,10 @@ if [ -n "$PROVIDER" ]; then
   # Only the local test kernel acquires an integrity record. Preserve the baseline.
   publish="$(mktemp -d "$OUT_EFI/verify.XXXXXXXX")"
   trap 'rm -rf "$publish"' EXIT
-  candidate="$publish/kernel-surface-crypto.macho"
+  candidate="$publish/${KERNEL_OUT##*/}"
   cp "$MACH_OUT" "$candidate"
   python3 "$ROOT/tools/surface-m2/build-provider.py" --finish --output "$candidate"
-  python3 "$ROOT/tools/stage1-kernel/verify_stage1.py" --board surface-pro-x2e --macho "$candidate" --require-corecrypto
+  python3 "$ROOT/tools/stage1-kernel/verify_stage1.py" --board surface-pro-x2e --macho "$candidate" "${CHECK_OPTIONS[@]}"
   cp "$WORK/verification/License.txt" "$OUT_EFI/License-corecrypto.txt"
   mv "$candidate.crypto-hmac.json" "$KERNEL_OUT.crypto-hmac.json"
   mv "$candidate" "$KERNEL_OUT"

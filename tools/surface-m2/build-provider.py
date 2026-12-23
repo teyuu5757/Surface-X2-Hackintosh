@@ -7,6 +7,7 @@ the C sources of the upstream kernel target against the same SDK as k27.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path
 import runpy
@@ -17,6 +18,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / "build/surface-m2"
 APPLE = "9612a959abb6eac0aac3ee6a7245c46365c9d81b"
+PTHREAD = "1f4f5265b319111142f1bf3a27d4484ef5a98314"
 UNIXNU = "60f73051caf28c05c8833412d10a07d5dab2943e"
 LLVM = Path("/usr/lib/llvm-21/bin")
 
@@ -57,6 +59,52 @@ def symbols(path, undefined=False):
     return {s for s in out.splitlines() if s.startswith("_")}
 
 
+def build_pthread(args, work, cc, framework, kernel):
+    """Exercise the registered provider in BSD init using real kernel callbacks."""
+    src = work / "pthread"
+    unpack(args.pthread, PTHREAD, src, "kern", "private", "include")
+    with (work / "upstream/patches/libpthread/explicit-kernel-address.patch").open("rb") as patch:
+        sp.run(["patch", "-s", "-F", "0", "-p1"], cwd=src, stdin=patch, check=True)
+    flags = [*cc, "-DXNU_KERNEL_PRIVATE=1", "-DMACH_KERNEL_PRIVATE=1", "-DMACH_ASSERT=1",
+             "-DDEBUG=1", "-D__PTHREAD_EXPOSE_INTERNALS__=1", "-DABSOLUTETIME_SCALAR_TYPE=1",
+             "-DNEEDS_SCHED_CALL_T=1"]
+    flags += ["-I" + str(d) for d in (src / "private", src / "include", src,
+                                     framework / "PrivateHeaders", framework / "Headers")]
+    objects = []
+    for name in ("kern_init", "kern_support", "kern_synch"):
+        obj = work / (name + ".o")
+        sp.run([*flags, "-c", src / "kern" / (name + ".c"), "-o", obj], check=True)
+        objects.append(obj)
+    plain = work / "pthread-plain.a"
+    lib = work / "pthread.a"
+    sp.run([LLVM / "llvm-ar", "rcs", plain, *objects], check=True)
+    # Keep both the k27 shims and libpthread's internal callback storage private.
+    sp.run([LLVM / "llvm-objcopy", "--redefine-sym", "_pthread_kern=_surface_pt_pthread_kern",
+            "--redefine-sym", "_current_uthread=_surface_pt_current_uthread", plain, lib], check=True)
+    # Use the same KERNEL_PRIVATE ABI and startup sections as the kernel itself.
+    stage = BUILD / "kernel-el2"
+    recipe = stage / "obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/prng_random.o.json"
+    record = json.JSONDecoder().raw_decode(recipe.read_text())[0]
+    bootstrap = work / "source_pthread_bootstrap.c"
+    text = (stage / "xnu/bsd/kern" / bootstrap.name).read_text()
+    if text.count('"519.120.4"') != 1:
+        raise ValueError("Unexpected k27 source pthread metadata")
+    bootstrap.write_text(text.replace('"519.120.4"', '"539.100.4"'))
+    obj = bootstrap.with_suffix(".o")
+    cmd = record["arguments"]
+    cmd[cmd.index(record["file"])] = str(bootstrap)
+    cmd[cmd.index("-o") + 1] = str(obj)
+    sp.run(cmd, cwd=record["directory"], check=True)
+    sp.run([LLVM / "llvm-ar", "rcs", lib, obj], check=True)
+    defined = symbols(lib)
+    missing = symbols(lib, undefined=True) - defined - kernel - {"___dso_handle"}
+    if missing or defined & kernel or not {"_pthread_start", "_source_pthread_status",
+                                           "_surface_pt_pthread_kern", "_surface_pt_current_uthread"} <= defined:
+        raise ValueError(f"Invalid pthread symbols: {sorted(missing | (defined & kernel))}")
+    lib.replace(args.output.parent / "pthread.a")
+    print("BSD test component ready (libpthread-539.100.4 and k27 bootstrap)")
+
+
 def build(args, work):
     # Require an actual standalone baseline for the exact set of exported symbols.
     baseline = BUILD / "kernel-surface.macho"
@@ -78,10 +126,13 @@ def build(args, work):
     cc = [LLVM / "clang", "-target", "arm64e-apple-ios26.0", "-isysroot", sdk,
           "-mkernel", "-ffreestanding", "-fno-builtin", "-fno-stack-check", "-fstack-protector-strong",
           "-std=gnu11", "-fblocks", "-O2", "-fno-vectorize", "-fno-slp-vectorize", "-mno-implicit-float",
-          "-DKERNEL=1", "-DKERNEL_PRIVATE=1", "-DBUILDKERNEL=1", "-DCC_USE_ASM=0", "-DCC_DISABLE_RSAKEYGEN=1",
+          "-DKERNEL=1", "-DKERNEL_PRIVATE=1",
           "-D__PTRAUTH_INTRINSICS__=1", "-fptrauth-function-pointer-type-discrimination",
           "-Wno-deprecated-declarations", "-Wno-incompatible-library-redeclaration", "-Wno-reserved-identifier",
           "-Wno-framework-include-private-from-public", "-fno-caret-diagnostics", "-fno-diagnostics-show-note-include-stack"]
+    if args.pthread:
+        build_pthread(args, work, cc, framework, kernel)
+    cc += ["-DBUILDKERNEL=1", "-DCC_USE_ASM=0", "-DCC_DISABLE_RSAKEYGEN=1"]
     dirs = sorted({h.parent for h in src.rglob("*.h") if "test" not in str(h.relative_to(src)).lower()})
     cc += ["-I" + str(d) for d in (include.parent, framework / "PrivateHeaders", framework / "Headers", *dirs)]
 
@@ -125,6 +176,7 @@ def main():
     os.environ.pop("CCC_OVERRIDE_OPTIONS", None)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path)
+    parser.add_argument("--pthread", type=Path, help="also build the BSD initialization test component")
     parser.add_argument("--dvm", type=Path)
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--output", type=Path, required=True)
@@ -137,9 +189,10 @@ def main():
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         work = Path(tmp)
         unpack(ROOT / "refs/UniXNU_UniXNU", UNIXNU, work / "upstream", "scripts/pbxproj.py",
-               "scripts/seal-source-crypto-kernel.py", "scripts/kernel_target.py")
+               "scripts/seal-source-crypto-kernel.py", "scripts/kernel_target.py",
+               "patches/libpthread/explicit-kernel-address.patch")
         if args.finish:
-            if args.output.name != "kernel-surface-crypto.macho":
+            if args.output.name not in ("kernel-surface-crypto.macho", "kernel-surface-pthread.macho"):
                 parser.error("unexpected verification kernel name")
             # The pinned UniXNU build step supplies the source kernel's POST
             # integrity field. The runtime POST must still run and succeed.

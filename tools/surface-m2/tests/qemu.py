@@ -53,6 +53,8 @@ LINKED = {
     "full": "EL2t through arm_vm_init only",
     "crypto": "POST, provider, PRNG and VM random contexts only",
     "timer": "provider plus ArmCpu timer IRQ and end of dispatch only",
+    "pthread": "provider, timer dispatch and BSD pthread initialization only",
+    "root-search": "through IOFindBSDRoot device search only, no mount required",
 }
 
 
@@ -74,7 +76,10 @@ def run(args, case):
             from k27_full import observe, virt_adt
             provider = case != "full"
             kernel = BUILD / "kernel-surface-crypto.macho" if provider else OUTPUT.with_suffix("")
-            symbols = check_surface_kernel(kernel, require_corecrypto=provider)
+            pthread = case in ("pthread", "root-search")
+            if pthread:
+                kernel = BUILD / "kernel-surface-pthread.macho"
+            symbols = check_surface_kernel(kernel, require_corecrypto=provider, require_pthread=pthread)
             # Generate a fresh seed for each verification boot. The original
             # canonical tree is checked above and never modified on disk.
             data = virt_adt(build_surface_adt() if provider else data)
@@ -185,7 +190,7 @@ if __name__ == "__main__":
     parser.add_argument("--timeout", type=int, default=90)
     cases = ("el2", "el1", *REFUSALS)
     parser.add_argument("--case", choices=(*cases, "k27", *LINKED, "all"), default="all",
-                        help="full checks early VM. crypto and timer verify additional milestones separately.")
+                        help="full checks early VM. crypto, timer, pthread and root-search verify additional milestones.")
     parser.add_argument("--with-k27", action="store_true",
                         help="also build and execute the staged k27 cold assembly (Xcode)")
     args = parser.parse_args()

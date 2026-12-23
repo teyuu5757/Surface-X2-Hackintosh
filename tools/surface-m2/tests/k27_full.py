@@ -28,8 +28,10 @@ def virt_adt(data):
     return encode(root)
 
 
-def provider_state(read, timer):
+def provider_state(read, goal):
     """Read only milestone counters and presence flags. Never read PRNG state."""
+    if goal not in ("crypto", "timer", "pthread", "root-search"):
+        raise ValueError(f"unknown provider test {goal}")
     stage = read("_surface_m2_crypto_stage")
     if stage != 4:
         return False, f"crypto_stage={stage}"
@@ -40,12 +42,26 @@ def provider_state(read, timer):
     ok = status == 0 and published and ready and kmem
     report = (f"crypto_stage={stage} provider_status={status} registered={int(published)} "
               f"prng_ready={int(ready)} kmem_ready={int(kmem)}")
-    if timer:
+    if goal != "crypto":
         gic = read("_armcpu_gic_ready")
         ticks = read("_armcpu_timer_interrupts", 8)
         phase = read("_armcpu_irq_phase")
         ok = ok and gic == 1 and ticks > 0 and phase == 0
         report += f" gic_ready={gic} timer_irqs={ticks} irq_phase={phase}"
+    if goal in ("pthread", "root-search"):
+        # EARLY_BOOT publishes both callback tables. BSD's pthread_init then
+        # allocates the global hash table and a synchronization cleanup call.
+        registered = (read("_source_pthread_status") == 0 and bool(read("_pthread_functions", 8))
+                      and bool(read("_surface_pt_pthread_kern", 8)))
+        initialized = bool(read("_pth_glob_hashtbl", 8)) and bool(read("_psynch_thcall", 8))
+        ok = ok and registered and initialized
+        report += f" pthread_registered={int(registered)} pthread_initialized={int(initialized)}"
+    if goal == "root-search":
+        # The function-local static counts entries after the IOBSD wait.
+        attempts = read("__ZZ13IOFindBSDRootE13mountAttempts")
+        vnode = bool(read("_rootvnode", 8))
+        ok = ok and attempts > 0
+        report += f" root_searches={attempts} root_vnode={int(vnode)}"
     return ok, report
 
 
@@ -89,7 +105,7 @@ def observe(sock, log, symbols, deadline, goal="full"):
                 value = read("_surface_m2_stage")
                 ok, detail = True, ""
                 if value == 3 and goal != "full":
-                    ok, detail = provider_state(read, goal == "timer")
+                    ok, detail = provider_state(read, goal)
                 state = f"QMP surface_m2_stage={value} {detail}".rstrip()
                 if state != last:
                     log.extend(f"\n{state}\n".encode())

@@ -15,13 +15,16 @@ class ProviderTests(unittest.TestCase):
             "_crypto_init": 1, "_g_crypto_funcs": 0x1234567800000000,
             "_prng_ready": 1, "_ks_rng_ctx": 0x1122334400000000,
             "_armcpu_gic_ready": 1, "_armcpu_timer_interrupts": 2, "_armcpu_irq_phase": 0,
+            "_source_pthread_status": 0, "_pthread_functions": 1, "_surface_pt_pthread_kern": 1,
+            "_pth_glob_hashtbl": 1, "_psynch_thcall": 1,
+            "__ZZ13IOFindBSDRootE13mountAttempts": 0, "_rootvnode": 0,
         }
 
     def read(self, name, size=4):
         return self.values[name] & ((1 << (8 * size)) - 1)
 
     def test_complete(self):
-        ok, report = provider_state(self.read, True)
+        ok, report = provider_state(self.read, "timer")
         self.assertTrue(ok)
         self.assertNotIn("12345678", report)
         self.assertNotIn("11223344", report)
@@ -33,8 +36,8 @@ class ProviderTests(unittest.TestCase):
             with self.subTest(field=name):
                 saved = self.values[name]
                 self.values[name] = bad
-                self.assertFalse(provider_state(self.read, False)[0])
-                self.assertFalse(provider_state(self.read, True)[0])
+                self.assertFalse(provider_state(self.read, "crypto")[0])
+                self.assertFalse(provider_state(self.read, "timer")[0])
                 self.values[name] = saved
 
     def test_irq_needs_completed_dispatch(self):
@@ -42,9 +45,31 @@ class ProviderTests(unittest.TestCase):
             with self.subTest(field=name):
                 saved = self.values[name]
                 self.values[name] = bad
-                self.assertTrue(provider_state(self.read, False)[0])
-                self.assertFalse(provider_state(self.read, True)[0])
+                self.assertTrue(provider_state(self.read, "crypto")[0])
+                self.assertFalse(provider_state(self.read, "timer")[0])
+                self.assertFalse(provider_state(self.read, "pthread")[0])
                 self.values[name] = saved
+
+    def test_pthread_requires_both_registration_and_init(self):
+        self.assertTrue(provider_state(self.read, "pthread")[0])
+        for name in ("_source_pthread_status", "_pthread_functions", "_surface_pt_pthread_kern",
+                     "_pth_glob_hashtbl", "_psynch_thcall"):
+            with self.subTest(field=name):
+                self.values[name] ^= 1
+                self.assertTrue(provider_state(self.read, "timer")[0])
+                self.assertFalse(provider_state(self.read, "pthread")[0])
+                self.values[name] ^= 1
+
+    def test_root_search_is_distinct_from_mount(self):
+        self.assertFalse(provider_state(self.read, "root-search")[0])
+        self.values["__ZZ13IOFindBSDRootE13mountAttempts"] = 1
+        ok, report = provider_state(self.read, "root-search")
+        self.assertTrue(ok)
+        self.assertIn("root_vnode=0", report)
+        self.values["_psynch_thcall"] = 0
+        self.assertFalse(provider_state(self.read, "root-search")[0])
+        with self.assertRaises(ValueError):
+            provider_state(self.read, "unknown")
 
 
 if __name__ == "__main__":
