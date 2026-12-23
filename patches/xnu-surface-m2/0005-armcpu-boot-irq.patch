@@ -1,0 +1,14 @@
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -545,6 +545,11 @@
+     // interrupt source. CPU registration still happens; the timer is left off.
+     setCPUState (kIOCPUStateRunning);
+     return;
++  }
++  // The boot CPU can enter initCPU before the controller has installed
++  // its vector. Publish a typed handler before enabling the GIC and CNTHP.
++  if (!gController) {
++    ml_install_interrupt_handler (this, static_cast<int> (logicalId), this, &ArmCpu::dispatch, nullptr);
+   }
+   enableGic ();
+   if (gSpiIpi) { spiIpiConfigure (gDist, logicalId, affinity); }

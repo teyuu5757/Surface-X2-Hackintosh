@@ -12,6 +12,8 @@ X="$DVM/out/x12377"
 TC="$DVM/toolchains/linux"
 FR="$X/fakeroot"
 FH="$FR/usr/local/lib/kernel-arm64e"
+SOURCE_CRYPTO=0
+PROVIDER=""
 
 case "${1:-}" in
   "") source "$ROOT/tools/stage1-kernel/x1e-profile.sh" ;;
@@ -20,6 +22,14 @@ case "${1:-}" in
     WORK="$X1E_SOURCE"
     OUT_EFI="$ROOT/build/surface-m2"
     KERNEL_OUT="$OUT_EFI/kernel-surface.macho"
+    if [ "$#" -eq 3 ] && [ "$2" = --verify-corecrypto ]; then
+      SOURCE_CRYPTO=1
+      PROVIDER="$WORK/verification/provider.a"
+      KERNEL_OUT="$OUT_EFI/kernel-surface-crypto.macho"
+    elif [ "$#" -ne 1 ]; then
+      echo "usage: $0 --surface-m2 [--verify-corecrypto /path/to/apple-corecrypto]" >&2
+      exit 2
+    fi
     DARWIN_VERSION=25.5.0
     X1E_KC_PROFILE=legacy
     export GUNYAH_LINUX_BIN="$TC/bin26"
@@ -34,6 +44,11 @@ case "${1:-}" in
       exit 1
     fi
     cmp "$ROOT/tools/surface-m2/surface_el2_entry.inc" "$WORK/xnu/osfmk/arm64/surface_el2_entry.inc"
+    if ! grep -q 'surface_m2_crypto_stage = 4' "$WORK/xnu/osfmk/vm/vm_map_store.c" ||
+       ! grep -q 'if (!gController)' "$WORK/platform/ArmCpu/ArmCpu.cpp"; then
+      echo "Preserve the old staging directory and run prepare-kernel.sh again." >&2
+      exit 1
+    fi
     missing=0
     for input in "$TC/bin26/target-clang" "$TC/bin26/target-clang++" "$X/gunyah-linux.mk" \
                  "$X/kdk" "$FR" "$FH/libfirehose_kernel.a" "$DVM/k27/iig/DEVELOPMENT_ARM64_BCM2837"; do
@@ -114,7 +129,7 @@ if [ -e "$OBJDIR/bsd/${KCONF}/Makefile" ] && ! grep -q -- "-DCONFIG_VOLFS" "$OBJ
 fi
 
 ARM64E_FLAGS="-D__PTRAUTH_INTRINSICS__=1 -fptrauth-function-pointer-type-discrimination"
-X_CFLAGS="$ARM64E_FLAGS -DXNU_SOURCE_CORECRYPTO14=0 -DXNU_SOURCE_PTHREAD=0 -DXNU_NATIVE_PAN=1 -DXNU_ARM_DT_PLATFORM=1 -DXNU_ARMCPU=1 -DXNU_NATIVE_CS_HASH_CACHE=1 -Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding"
+X_CFLAGS="$ARM64E_FLAGS -DXNU_SOURCE_CORECRYPTO14=$SOURCE_CRYPTO -DXNU_SOURCE_PTHREAD=0 -DXNU_NATIVE_PAN=1 -DXNU_ARM_DT_PLATFORM=1 -DXNU_ARMCPU=1 -DXNU_NATIVE_CS_HASH_CACHE=1 -Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding"
 if [[ "$DARWIN_VERSION" == 27.3.0 ]]; then
   X_CFLAGS+=" -DX1E_ANE_COMPAT=1"
 fi
@@ -213,10 +228,15 @@ PY
 
 DT_LIB="$WORK/platform/ArmDTPlatform/libArmDTPlatform.a"
 CPU_LIB="$WORK/platform/ArmCpu/libArmCpu.a"
+if [ -n "$PROVIDER" ]; then
+  python3 "$ROOT/tools/surface-m2/build-provider.py" --source "$3" --dvm "$DVM" \
+    --jobs "$JOBS" --output "$PROVIDER"
+fi
 
 echo "==> [Phase 3/3] Linking ${KERNEL_OUT:-$OUT_EFI/kernel-x1e.macho}..."
 set +e
-run_kbuild "$LDX -L$FH -lfirehose_kernel -Wl,-force_load,$DT_LIB -Wl,-force_load,$CPU_LIB" "$DT_LIB $CPU_LIB" > "$WORK/build-${KCONF_LC}.log" 2>&1
+run_kbuild "$LDX -L$FH -lfirehose_kernel -Wl,-force_load,$DT_LIB -Wl,-force_load,$CPU_LIB${PROVIDER:+ $PROVIDER}" \
+  "$DT_LIB $CPU_LIB${PROVIDER:+ $PROVIDER}" > "$WORK/build-${KCONF_LC}.log" 2>&1
 rc=$?
 set -e
 
@@ -236,5 +256,18 @@ mkdir -p "$(dirname "$KERNEL_OUT")"
 if [[ "${1:-}" == --surface-m2 ]]; then
   python3 "$ROOT/tools/stage1-kernel/verify_stage1.py" --board surface-pro-x2e --macho "$MACH_OUT"
 fi
-cp -f "$MACH_OUT" "$KERNEL_OUT"
+if [ -n "$PROVIDER" ]; then
+  # Only the local test kernel acquires an integrity record. Preserve the baseline.
+  publish="$(mktemp -d "$OUT_EFI/verify.XXXXXXXX")"
+  trap 'rm -rf "$publish"' EXIT
+  candidate="$publish/kernel-surface-crypto.macho"
+  cp "$MACH_OUT" "$candidate"
+  python3 "$ROOT/tools/surface-m2/build-provider.py" --finish --output "$candidate"
+  python3 "$ROOT/tools/stage1-kernel/verify_stage1.py" --board surface-pro-x2e --macho "$candidate" --require-corecrypto
+  cp "$WORK/verification/License.txt" "$OUT_EFI/License-corecrypto.txt"
+  mv "$candidate.crypto-hmac.json" "$KERNEL_OUT.crypto-hmac.json"
+  mv "$candidate" "$KERNEL_OUT"
+else
+  cp -f "$MACH_OUT" "$KERNEL_OUT"
+fi
 ls -lh "$KERNEL_OUT"

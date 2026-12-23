@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 BUILD = ROOT / "build/surface-m2"
 sys.path.insert(0, str(ROOT / "tools/stage1-kernel"))
-from surface_m2 import COUNTER, OUTPUT, check_surface_adt
+from surface_m2 import COUNTER, OUTPUT, build_surface_adt, check_surface_adt
 from verify_stage1 import check_surface_kernel, parse_adt
 
 
@@ -49,6 +49,12 @@ REFUSALS = {
     "small": b"boot refused: Out of Resources",
 }
 
+LINKED = {
+    "full": "EL2t through arm_vm_init only",
+    "crypto": "POST, provider, PRNG and VM random contexts only",
+    "timer": "provider plus ArmCpu timer IRQ and end of dispatch only",
+}
+
 
 def run(args, case):
     el = 1 if case == "el1" else 2
@@ -64,16 +70,19 @@ def run(args, case):
         shutil.copyfile(args.efi / "DarwinBoot.efi", menu / "DarwinBoot.efi")
         data = OUTPUT.read_bytes()
         check_surface_adt(data, parse_adt)
-        if case == "full":
+        if case in LINKED:
             from k27_full import observe, virt_adt
-            kernel = OUTPUT.with_suffix("")
-            symbols = check_surface_kernel(kernel)
-            data = virt_adt(data)
+            provider = case != "full"
+            kernel = BUILD / "kernel-surface-crypto.macho" if provider else OUTPUT.with_suffix("")
+            symbols = check_surface_kernel(kernel, require_corecrypto=provider)
+            # Generate a fresh seed for each verification boot. The original
+            # canonical tree is checked above and never modified on disk.
+            data = virt_adt(build_surface_adt() if provider else data)
         if case == "stale":
             offset = data.index(b"dram-base".ljust(32, b"\0")) + 36
             data = data[:offset] + struct.pack("<Q", 1 << 32) + data[offset+8:]
         (menu / "test.macho.adt").write_bytes(data)
-        if case == "full":
+        if case in LINKED:
             shutil.copyfile(kernel, menu / "test.macho")
         elif case == "k27":
             from k27_cold import build
@@ -108,7 +117,7 @@ enabled = true
 ''')
         machine = "virt,gic-version=3,virtualization=" + ("on" if el == 2 else "off")
         cpu = "cortex-a57" if case == "novhe" else "max"
-        if case == "full":
+        if case in LINKED:
             cpu += f",cntfrq={COUNTER}"
         cmd = [args.qemu, "-M", machine, "-cpu", cpu, "-smp", "1", "-accel", "tcg",
                "-m", "4096" if case == "small" else "8192", "-L", str(args.firmware.parent), "-bios", str(args.firmware),
@@ -124,9 +133,12 @@ enabled = true
         if case == "k27":
             wanted = [b"SURFACE-M2 before EBS EL2",
                       b"M2-K27 EL2t MMU ON 4K TTBR1 high VA boot_args SP0 IRQ26 ERET PASS (arm_init stub)"]
-        if case == "full":
+        if case in LINKED:
             sock = work / "qmp.sock"
             cmd.extend(["-qmp", f"unix:{sock},server=on,wait=off"])
+            if provider:
+                # Preserve counters even if a later subsystem requests shutdown.
+                cmd.append("-no-shutdown")
             wanted = [b"SURFACE-M2 before EBS EL2"]
         observed = False
         start = time.monotonic()
@@ -142,8 +154,8 @@ enabled = true
                     log.extend(chunk)
                     if wanted[-1] in log or b"M2-TEST FAIL" in log or b"returned Unsupported" in log:
                         break
-                if case == "full" and wanted[-1] in log:
-                    observed = observe(sock, log, symbols, start + args.timeout)
+                if case in LINKED and wanted[-1] in log:
+                    observed = observe(sock, log, symbols, start + args.timeout, case)
             finally:
                 proc.terminate()
                 try:
@@ -157,11 +169,11 @@ enabled = true
         ok = all(t in clean for t in wanted) and b"M2-TEST FAIL" not in clean
         if negative:
             ok = ok and b"before EBS" not in clean and b"M2-TEST" not in clean
-        if case == "full":
+        if case in LINKED:
             ok = ok and observed
         if not ok:
             raise SystemExit(f"FAIL, see {path}\n{clean[-800:].decode(errors='replace')}")
-        scope = " (EL2t through arm_vm_init only)" if case == "full" else ""
+        scope = f" ({LINKED[case]})" if case in LINKED else ""
         print(f"PASS {path.name}{scope} in {time.monotonic()-start:.1f}s", flush=True)
 
 
@@ -172,8 +184,8 @@ if __name__ == "__main__":
     parser.add_argument("--qemu", default="qemu-system-aarch64")
     parser.add_argument("--timeout", type=int, default=90)
     cases = ("el2", "el1", *REFUSALS)
-    parser.add_argument("--case", choices=(*cases, "k27", "full", "all"), default="all",
-                        help="full checks the linked kernel through arm_vm_init, then terminates QEMU")
+    parser.add_argument("--case", choices=(*cases, "k27", *LINKED, "all"), default="all",
+                        help="full checks early VM. crypto and timer verify additional milestones separately.")
     parser.add_argument("--with-k27", action="store_true",
                         help="also build and execute the staged k27 cold assembly (Xcode)")
     args = parser.parse_args()

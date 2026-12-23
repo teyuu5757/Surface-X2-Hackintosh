@@ -36,6 +36,8 @@ done
 patch -F 0 -s -p1 -d "$STAGE/xnu" < "$PATCH/0001-native-el2.patch"
 patch -F 0 -s -p1 -d "$STAGE/platform/ArmCpu" < "$PATCH/0002-armcpu-el2.patch"
 patch -F 0 -s -p1 -d "$STAGE/xnu" < "$PATCH/0003-arm-init-checkpoints.patch"
+patch -F 0 -s -p1 -d "$STAGE/xnu" < "$PATCH/0004-crypto-checkpoints.patch"
+patch -F 0 -s -p1 -d "$STAGE/platform/ArmCpu" < "$PATCH/0005-armcpu-boot-irq.patch"
 cp "$ROOT/tools/surface-m2/surface_el2_entry.inc" "$STAGE/xnu/osfmk/arm64/"
 printf '%s\n' "$K27_TREE" > "$STAGE/k27.tree"
 mv "$STAGE" "$OUT"

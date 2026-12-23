@@ -1,0 +1,63 @@
+--- a/osfmk/prng/prng_random.c
++++ b/osfmk/prng/prng_random.c
+@@ -509,4 +509,7 @@
+ }
+
++/* Surface M2: expose milestones only, never PRNG data. */
++volatile unsigned int surface_m2_crypto_stage;
++
+ /* A built-in source provider must precede platform UUID hashing. */
+ #if defined(XNU_SOURCE_CORECRYPTO14) && XNU_SOURCE_CORECRYPTO14
+@@ -540,8 +543,17 @@
+     }
+     info.address = (vm_address_t)&_mh_execute_header;
++    if (g_crypto_funcs || prng_ready) {
++        panic("Surface M2 provider already installed");
++    }
++    surface_m2_crypto_stage = 1;
+     source_corecrypto14_status = corecrypto_kext_start(&info, NULL);
+     if (source_corecrypto14_status != KERN_SUCCESS || g_crypto_funcs == NULL) {
+         panic("source crypto initialization failed: %d", source_corecrypto14_status);
+     }
++    if (!prng_ready || !g_crypto_funcs->digest_fn ||
++        !g_crypto_funcs->hmac_generate_fn || !g_crypto_funcs->hmac_verify_fn) {
++        panic("Surface M2 incomplete crypto registration");
++    }
++    surface_m2_crypto_stage = 2;
+     /* Exercise the new KPI suffix through the kernel's actual table layout. */
+     g_crypto_funcs->digest_fn(CRYPTO_DIGEST_ALG_SHA1, "abc", 3, digest, sizeof(sha1_abc));
+@@ -564,4 +576,5 @@
+     cc_clear(sizeof(digest), digest);
+     cc_clear(sizeof(key), key);
++    surface_m2_crypto_stage = 3;
+ }
+ #endif
+--- a/osfmk/vm/vm_map_store.c
++++ b/osfmk/vm/vm_map_store.c
+@@ -37,4 +37,5 @@
+ #include <vm/vm_map_lock_internal.h>
+ #include <libkern/crypto/rand.h>
++#include <libkern/crypto/crypto_internal.h>
+ #if __arm64__
+ #include <arm_neon.h>
+@@ -716,9 +717,20 @@
+ vm_map_store_crypto_init(void)
+ {
++	extern volatile unsigned int surface_m2_crypto_stage;
++	if (!g_crypto_funcs || !g_crypto_funcs->random_kmem_ctx_size_fn ||
++	    !g_crypto_funcs->random_kmem_init_fn || !g_crypto_funcs->random_uniform_fn) {
++		panic("Surface M2 requires a registered crypto provider before VM map startup");
++	}
+ 	vm_size_t ctx_size = crypto_random_kmem_ctx_size();
++	if (!ctx_size || ctx_size > CRYPTO_RANDOM_MAX_CTX_SIZE) {
++		panic("Surface M2 invalid kmem RNG context size");
++	}
+
+ 	ks_rng_ctx = zalloc_percpu_permanent(ctx_size, ZALIGN_PTR);
+ 	zpercpu_foreach(ctx, ks_rng_ctx) {
+ 		crypto_random_kmem_init(ctx);
++	}
++	if (surface_m2_crypto_stage == 3) {
++		surface_m2_crypto_stage = 4;
+ 	}
+ }

@@ -8,6 +8,8 @@ Checks:
   3. ADT full recursive parse + DarwinBoot, ArmDTPlatform::configure, and ArmCpu::mapGic checks.
 """
 import argparse
+import hashlib
+import json
 import shutil
 import struct
 import subprocess
@@ -108,7 +110,7 @@ def check_symbols(macho_path: Path):
     print(f"[OK] Symbols: required={required} present, forbidden={forbidden} absent")
 
 
-def check_surface_kernel(macho_path: Path):
+def check_surface_kernel(macho_path: Path, require_corecrypto=False):
     entry = check_macho(macho_path)
     nm = shutil.which("llvm-nm") or shutil.which("llvm-nm-21") or shutil.which("nm")
     if not nm:
@@ -132,6 +134,18 @@ def check_surface_kernel(macho_path: Path):
     if any(s in out for s in ("linux64_host", "pl030")) or not all(
             name in out for name in ("ArmDTPlatform", "ArmCpu")):
         raise ValueError("unexpected Surface platform symbols")
+    if require_corecrypto:
+        required = {"_source_corecrypto14_bootstrap", "_source_corecrypto14_status", "_corecrypto_kext_start",
+                    "_fipspost_post", "_surface_m2_register_provider", "_register_crypto_functions",
+                    "_register_and_init_prng", "_prng_ready", "_crypto_init", "_g_crypto_funcs",
+                    "_vm_map_store_crypto_init", "_ks_rng_ctx", "_surface_m2_crypto_stage",
+                    "_armcpu_gic_ready", "_armcpu_irq_phase"}
+        if not required.issubset(symbols):
+            raise ValueError(f"missing provider definitions: {sorted(required.difference(symbols))}")
+        record = json.loads(Path(str(macho_path) + ".crypto-hmac.json").read_text())
+        if record["kernel_sha256"] != hashlib.sha256(macho_path.read_bytes()).hexdigest():
+            raise ValueError("verification kernel differs from its POST build record")
+        print("[OK] local provider and build record (runtime POST still required)")
     print("[OK] k27 first CPU, EL2 guard, VM and platform symbols, no undefined symbols")
     return {name: int(address, 16) for name, address in symbols.items()}
 
@@ -178,18 +192,23 @@ def main():
     parser.add_argument("--board", choices=("x1e", "surface-pro-x2e"), default="x1e")
     parser.add_argument("--adt-only", action="store_true", help="Validate the tree without a kernel")
     parser.add_argument("--macho", type=Path)
+    parser.add_argument("--require-corecrypto", action="store_true",
+                        help="require the Surface verification kernel and its POST build record")
     parser.add_argument("--adt", type=Path)
     args = parser.parse_args()
     if not __debug__:
         parser.error("checks require Python assertions enabled")
     if args.adt_only and args.macho:
         parser.error("--adt-only cannot be combined with --macho")
+    if args.require_corecrypto and (args.board != "surface-pro-x2e" or args.adt_only):
+        parser.error("--require-corecrypto requires a Surface kernel")
     if args.board == "surface-pro-x2e":
         from surface_m2 import OUTPUT, check_surface_adt
         check_surface_adt((args.adt or OUTPUT).read_bytes(), parse_adt)
         print("[OK] Surface M2 ADT, boot CPU, SMC and bounded GIC")
         if not args.adt_only:
-            check_surface_kernel(args.macho or OUTPUT.with_suffix(""))
+            kernel = OUTPUT.with_name("kernel-surface-crypto.macho") if args.require_corecrypto else OUTPUT.with_suffix("")
+            check_surface_kernel(args.macho or kernel, args.require_corecrypto)
         return
     if not args.adt_only:
         check_macho(args.macho or root / "build/efi/kernel-x1e.macho")
