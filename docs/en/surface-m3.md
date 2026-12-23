@@ -17,7 +17,7 @@ wait4 pid=2  exit_code=42  sig=0
 SURFACE M3 PASS
 ```
 
-[inference] Use verified external media for a supervised one-time boot. Keep Windows, recovery entries and a backup of the original media. The menu defaults to M1 v1.3 after 10 seconds. Press `2` for M2 or `3` for M3. PID 1 sleeps after printing the result so it remains visible. Photograph the full result on three consecutive cold boots, then power off, remove the external drive and verify that Windows starts normally. If the test reports `FAIL`, restarts unexpectedly or stalls, record the final screen and stop the series. Leave BootOrder and the internal disk untouched.
+[inference] Use verified external media for a supervised one-time boot. Keep Windows, recovery entries and a backup of the original media. The menu defaults to M1 v1.3 after 10 seconds. Press `2` for M2 or `3` for M3. PID 1 sleeps after printing the result so it remains visible. Capture the full result, power off, remove the external drive and verify that Windows starts normally. For an optional stability check, keep a separate record of three consecutive cold boots. If the test reports `FAIL`, restarts unexpectedly or stalls, record the final screen and stop the series. Leave BootOrder and the internal disk untouched.
 
 | Last visible output | What to check [inference] |
 | --- | --- |
