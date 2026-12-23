@@ -107,6 +107,7 @@ static void check_acpi(const Memory *m)
     uint8_t *p = madt+44;
     for (unsigned i = 0; i < 13; i++, p += 80) {
         p[0] = 11; p[1] = 80; p[12] = i != 12;
+        put64(p+60, 0x17080000 + i * 0x40000);
         put64(p+68, ((i/6)<<16) | ((i%6)<<8));
     }
     p[0] = 12; p[1] = 24; p[20] = 3;
@@ -123,6 +124,24 @@ static void check_acpi(const Memory *m)
     assert(a.gicr == 0x8100000 && a.gicr_size == 0x480000);
     assert(a.fadt && a.arm_flags == 3 && a.dsdt && a.gtdt && a.phys_irq == 30 && a.virt_irq == 27);
     assert(a.segments == 1 && a.pci[0].base == 0x4000000000 && a.pci[0].last == 255);
+    // The Surface describes eight ECAM segments and per-CPU GICR addresses.
+    for (unsigned i = 0; i < 8; i++) {
+        uint8_t *s = mcfg+44+16*i;
+        put64(s, 0x400000000ULL + i * 0x10000000);
+        s[8] = i;
+        s[11] = i < 4 ? 255 : 1;
+    }
+    table(mcfg, "MCFG", 44+8*16);
+    (p-16)[0] = 0x80; // unknown record instead of global GICR range
+    fix(madt, n, 9);
+    a = parse(m);
+    assert(a.segments == 8 && a.segments <= SEGMENTS);
+    assert(a.pci[a.segments-1].group == 7 && a.pci[a.segments-1].base == 0x470000000ULL);
+    assert(a.gicr_size == 0 && a.cpu_gicr[0] == 0x17080000 && a.cpu_gicr[11] == 0x17340000);
+    assert(a.cpu_gicr[12] == 0); // disabled CPU
+    table(mcfg, "MCFG", 44+9*16);
+    a = parse(m);
+    assert(a.segments == 9 && a.pci[SEGMENTS-1].group == 7);
     madt[9]++;
     assert(!parse(m).madt);
     p[1] = 0;

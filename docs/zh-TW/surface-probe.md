@@ -27,9 +27,9 @@ Get-Content .\SHA256SUMS.txt
 
 ## M1 · 從 USB 隨身碟單次開機
 
-**此 EFI 未簽署。** [upstream] [Surface UEFI 安全開機原則](https://learn.microsoft.com/zh-tw/surface/manage-surface-uefi-settings)可能阻擋載入。啟用安全開機、狀態不明、原則不允許或看到簽章錯誤時，先停在 M0。請勿關閉保護、清除 TPM 或變更開機順序。先備份重要資料，從另一台裝置確認能取回適用的 [BitLocker 修復金鑰](https://support.microsoft.com/zh-tw/windows/security/encryption/find-your-bitlocker-recovery-key)，金鑰僅由機主保管。保留原有 Windows 和 Linux 開機項目。
+**此 EFI 未簽署。** [upstream] [Surface UEFI 安全開機原則](https://learn.microsoft.com/zh-tw/surface/manage-surface-uefi-settings)可能阻擋載入。製作開機媒體時無需變更安全開機。安全開機啟用時，這個未簽署的版本通常無法執行。變更設定可能觸發 BitLocker 修復。先備份重要資料，從另一台裝置確認能取回適用的 [BitLocker 修復金鑰](https://support.microsoft.com/zh-tw/windows/security/encryption/find-your-bitlocker-recovery-key)，金鑰僅由機主保管。保留原有 Windows 和 Linux 開機項目。
 
-僅在現有原則允許、修復條件已確認且 M0 相符時進行以下測試。
+僅在裝置原則允許、修復條件已確認且 M0 相符時進行以下測試。保持安全開機啟用時需使用韌體信任的簽署版本。若機主選擇暫時關閉安全開機，應在 Surface UEFI 手動操作，記下原本的設定並在測試後立即還原。請勿清除 TPM、刪除金鑰或變更開機順序。原則受限、狀態不明或出現簽章錯誤時停止。
 
 1. 把解壓縮後的 `EFI` 資料夾複製到**空白 FAT32 隨身碟根目錄**，確認路徑為 `\EFI\BOOT\BOOTAA64.EFI`。請勿覆寫修復磁碟機、內建 EFI 系統分割區或原有開機程式。拔除其他 USB 裝置。
 2. [upstream] 依[微軟的 USB 單次開機說明](https://support.microsoft.com/zh-tw/surface/drivers-firmware/boot-surface-from-a-usb-device)關機後插入隨身碟，按住降低音量按鈕，按下並放開電源按鈕，看到標誌下方出現旋轉的點後放開降低音量按鈕。
@@ -40,8 +40,8 @@ Get-Content .\SHA256SUMS.txt
 |---|---|---|
 | 1 | CurrentEL、開機核心 MPIDR、CNTFRQ、分頁粒度欄位、GOP 模式、行距及畫面緩衝區 | 選擇 EL1 / EL2 交接路徑。`first handle` 未確認對應內建螢幕，`BltOnly` 無法證明有線性畫面緩衝區 |
 | 2 | 記憶體配置圖版本、各類容量、最大的六段一般記憶體，不含結束位址 | 比較兩次冷開機的配置。每段為獨立描述元，未嘗試配置 |
-| 3 | ACPI 根表、拒絕數、GICD、首個 GICR 區間、ITS 數量及最多 16 個已啟用核心的 MPIDR | 與 M0 的 APIC 交叉核對，無法單憑核心數推斷叢集編號 |
-| 4 | FADT 的 PSCI 旗標、GTDT 中斷、IORT / PPTT、DSDT 指標及最多六個 MCFG 區段 | 核對中斷與匯流排線索。表格存在無法證明裝置可用 |
+| 3 | ACPI 根表、拒絕數、GICD、首個 GICR 區間（如有）、ITS 數量及最多 16 個已啟用核心各自的 MPIDR 與 GICR 位址 | 與 M0 的 APIC 交叉核對，無法單憑核心數推斷叢集編號 |
+| 4 | FADT 的 PSCI 旗標、GTDT 中斷、IORT / PPTT、DSDT 指標及最多八個 MCFG 區段 | 核對中斷與匯流排線索。表格存在無法證明裝置可用 |
 
 [upstream] 程式透過 [UEFI](https://uefi.org/specs/UEFI/2.11/04_EFI_System_Table.html) 主控台顯示，只解析記憶體描述元允許範圍內的 [ACPI](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) 摘要。記憶體配置圖緩衝區為 256 KiB。超限、異常或缺少的資料可能顯示為無法使用。程式不執行 AML、不掃描裝置暫存器、不寫入磁碟或韌體變數、不切換顯示模式，也不呼叫 `ExitBootServices`。
 

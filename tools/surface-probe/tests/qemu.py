@@ -54,14 +54,14 @@ def run(args, level, media):
             log = re.sub(rb"\033\[[0-9;=?]*[a-zA-Z]", b"", raw).replace(b"\r", b"")
             path = BUILD / f"qemu-el{level}{'-auto' if args.automatic else ''}.log"
             path.write_bytes(log)
-    pages = re.findall(rb"Surface Probe M1 v1 +([1-4])/4", log)
+    pages = re.findall(rb"Surface Probe M1 v1\.1 +([1-4])/4", log)
     expected = b"12341234" if args.automatic else b"12343"
     if b"".join(pages) != expected:
         raise SystemExit(f"unexpected pages {pages}, see {path}")
     for token in (f"CurrentEL = EL{level}".encode(), b"CNTFRQ_EL0 ",
                   b"32-bit geometry fits" if level == 2 else b"GOP mode unavailable",
                   b"1  0x", b"XSDT", b"rejected 0", b"Enabled GICC MPIDRs  count 4",
-                  b"GTDT GSIV", b"MCFG segments 1", b"Returning to firmware",
+                  b"GICR per CPU", b"GTDT GSIV", b"MCFG segments 1", b"Returning to firmware",
                   b"Please select boot device"):
         if token not in log:
             raise SystemExit(f"missing {token!r}, see {path}")

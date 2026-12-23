@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { RUNS = 6, CPUS = 16, SEGMENTS = 6 };
+enum { RUNS = 6, CPUS = 16, SEGMENTS = 8 };
 typedef struct { uint64_t start, end; } Run;   // exclusive end
 typedef struct {
     const uint8_t *data;
@@ -19,7 +19,7 @@ typedef struct {
     unsigned entries, rejected, enabled, segments, its;
     bool root, xsdt, madt, pptt, iort, dsdt, mcfg, fadt, gtdt;
     unsigned arm_flags, phys_irq, virt_irq, gic_version;
-    uint64_t mpidr[CPUS], gicd, gicr, gicr_size, first_cpu_gicr;
+    uint64_t mpidr[CPUS], cpu_gicr[CPUS], gicd, gicr, gicr_size;
     Segment pci[SEGMENTS];
 } Acpi;
 

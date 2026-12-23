@@ -123,8 +123,10 @@ static bool madt(Acpi *a, const uint8_t *p, size_t n)
         switch (*d) {
         case 11: // enabled GICC
             if (!(u32(d + 12) & 1)) break;
-            if (!a->enabled) a->first_cpu_gicr = u64(d + 60);
-            if (a->enabled < CPUS) a->mpidr[a->enabled] = u64(d + 68);
+            if (a->enabled < CPUS) {
+                a->cpu_gicr[a->enabled] = u64(d + 60);
+                a->mpidr[a->enabled] = u64(d + 68);
+            }
             a->enabled++;
             break;
         case 12: a->gicd = u64(d + 8); a->gic_version = d[20]; break;

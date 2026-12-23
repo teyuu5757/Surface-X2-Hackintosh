@@ -27,9 +27,9 @@ The collector outputs selected fields including device model IDs, error codes an
 
 ## M1 · One-time USB boot
 
-**This EFI application is unsigned.** [upstream] [Surface UEFI Secure Boot policy](https://learn.microsoft.com/en-us/surface/manage-surface-uefi-settings) may block loading. Stop at M0 if Secure Boot is enabled or unknown, policy forbids loading, or you see a signature error. Leave protection enabled, keep the TPM intact and preserve boot order. Back up important data and confirm access to any applicable [BitLocker recovery key](https://support.microsoft.com/en-us/windows/security/encryption/find-your-bitlocker-recovery-key) from another device. Keep the key private. Preserve the Windows and Linux boot entries.
+**This EFI application is unsigned.** [upstream] [Surface UEFI Secure Boot policy](https://learn.microsoft.com/en-us/surface/manage-surface-uefi-settings) may block loading. Preparing media requires no change to Secure Boot. Secure Boot normally blocks this unsigned build. Changing this setting can trigger BitLocker recovery. Back up important data and confirm access to any applicable [BitLocker recovery key](https://support.microsoft.com/en-us/windows/security/encryption/find-your-bitlocker-recovery-key) from another device. Keep the key private. Preserve the Windows and Linux boot entries.
 
-Proceed only if existing policy allows loading, recovery is ready and M0 matches.
+Proceed only if device policy permits the test, recovery is ready and M0 matches. Keeping Secure Boot enabled requires a build signed by a trusted signer. If the owner chooses to temporarily turn off Secure Boot, record the original configuration, make the change manually in Surface UEFI and restore it immediately after the test. Keep the TPM, keys and boot order intact. Stop if policy restricts access, the state is unclear or a signature error appears.
 
 1. Copy the extracted `EFI` folder to the root of an **empty FAT32 USB stick**. Check for `\EFI\BOOT\BOOTAA64.EFI`. Leave recovery media, the internal EFI system partition and existing loaders untouched. Disconnect other USB devices.
 2. [upstream] Follow [Microsoft's one-time USB boot instructions](https://support.microsoft.com/en-us/surface/drivers-firmware/boot-surface-from-a-usb-device). Shut down, insert the stick, hold volume down, press and release power, then release volume down when spinning dots appear under the logo.
@@ -40,8 +40,8 @@ Proceed only if existing policy allows loading, recovery is ready and M0 matches
 |---|---|---|
 | 1 | CurrentEL, boot MPIDR, CNTFRQ, granule fields, GOP mode, stride and framebuffer | Select EL1 / EL2 handoff. `first handle` might describe another display. `BltOnly` does not establish linear access |
 | 2 | Map version, memory totals and six largest conventional regions with exclusive ends | Compare cold boots. Each is a separate descriptor. No allocation was attempted |
-| 3 | ACPI root, rejected count, GICD, first GICR range, ITS count and up to 16 enabled MPIDRs | Cross-check M0 APIC. Core count alone cannot identify clusters |
-| 4 | FADT PSCI flags, GTDT interrupts, IORT / PPTT, DSDT pointer and up to six MCFG segments | Check interrupts and bus information. Table presence cannot prove device usability |
+| 3 | ACPI root, rejected count, GICD, first GICR range if present, ITS count, MPIDR and GICR address for up to 16 enabled CPUs | Cross-check M0 APIC. Core count alone cannot identify clusters |
+| 4 | FADT PSCI flags, GTDT interrupts, IORT / PPTT, DSDT pointer and up to eight MCFG segments | Check interrupts and bus information. Table presence cannot prove device usability |
 
 [upstream] The app uses the [UEFI](https://uefi.org/specs/UEFI/2.11/04_EFI_System_Table.html) console and summarizes [ACPI](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) within accepted memory descriptors. Its map buffer holds 256 KiB. Oversize, malformed or missing data may appear unavailable. It never evaluates AML, scans device registers, writes disks or firmware variables, changes video mode or calls `ExitBootServices`.
 

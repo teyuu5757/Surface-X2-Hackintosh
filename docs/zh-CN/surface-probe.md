@@ -27,9 +27,9 @@ Get-Content .\SHA256SUMS.txt
 
 ## M1 · 一次性从 U 盘运行
 
-**该 EFI 未签名。** [upstream] [Surface UEFI 安全启动策略](https://learn.microsoft.com/zh-cn/surface/manage-surface-uefi-settings)可能阻止加载。启用安全启动、状态不明、策略不允许或看到签名错误时，先停在 M0。不要关闭保护、清空 TPM 或更改启动顺序。先备份重要数据，在另一台设备确认能取回适用的 [BitLocker 恢复密钥](https://support.microsoft.com/zh-cn/windows/security/encryption/find-your-bitlocker-recovery-key)，密钥只由机主保管。保留现有 Windows 和 Linux 启动入口。
+**该 EFI 未签名。** [upstream] [Surface UEFI 安全启动策略](https://learn.microsoft.com/zh-cn/surface/manage-surface-uefi-settings)可能阻止加载。制盘时无需更改安全启动。安全启动开启时，这个未签名版本通常无法运行。变更设置可能触发 BitLocker 恢复。先备份重要数据，在另一台设备确认能取回适用的 [BitLocker 恢复密钥](https://support.microsoft.com/zh-cn/windows/security/encryption/find-your-bitlocker-recovery-key)，密钥只由机主保管。保留现有 Windows 和 Linux 启动入口。
 
-仅在现有策略允许、恢复条件已确认且 M0 匹配时进行以下测试。
+仅在设备策略允许、恢复条件已确认且 M0 匹配时进行以下测试。保持安全启动开启时需使用固件信任的签名版本。若机主选择临时关闭安全启动，应在 Surface UEFI 手动操作，记录原配置并在测试后立即恢复。不要清空 TPM、删除密钥或更改启动顺序。策略受限、状态不明或出现签名错误时停止。
 
 1. 把解压后的 `EFI` 文件夹复制到**空白 FAT32 U 盘根目录**，确认路径为 `\EFI\BOOT\BOOTAA64.EFI`。不要覆盖恢复盘、内置 EFI 系统分区或已有引导器。断开其他 USB 设备。
 2. [upstream] 按[微软的一次性 USB 启动说明](https://support.microsoft.com/zh-cn/surface/drivers-firmware/boot-surface-from-a-usb-device)关机后插入 U 盘，按住音量减，按下并松开电源键，见到标志下方转圈后松开音量减。
@@ -40,8 +40,8 @@ Get-Content .\SHA256SUMS.txt
 |---|---|---|
 | 1 | CurrentEL、启动核 MPIDR、CNTFRQ、页粒度字段、GOP 模式、行距和帧缓冲 | 选择 EL1 / EL2 交接路径。`first handle` 未确认对应内屏，`BltOnly` 不能证明有线性帧缓冲 |
 | 2 | 内存图版本、各类容量、最大的六段常规内存，结束地址不包含在内 | 比较两次冷启动的布局。每段为独立描述符，未试分配 |
-| 3 | ACPI 根表、拒绝数、GICD、首个 GICR 区间、ITS 数量和最多 16 个已启用核的 MPIDR | 与 M0 的 APIC 交叉检查，不能凭核数推断簇编号 |
-| 4 | FADT 的 PSCI 标志、GTDT 中断、IORT / PPTT、DSDT 指针及最多六个 MCFG 段 | 复核中断及总线线索。表存在不能证明设备可用 |
+| 3 | ACPI 根表、拒绝数、GICD、首个 GICR 区间（如有）、ITS 数量和最多 16 个已启用核各自的 MPIDR 与 GICR 地址 | 与 M0 的 APIC 交叉检查，不能凭核数推断簇编号 |
+| 4 | FADT 的 PSCI 标志、GTDT 中断、IORT / PPTT、DSDT 指针及最多八个 MCFG 段 | 复核中断及总线线索。表存在不能证明设备可用 |
 
 [upstream] 程序通过 [UEFI](https://uefi.org/specs/UEFI/2.11/04_EFI_System_Table.html) 控制台显示，只解析内存描述符允许范围内的 [ACPI](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) 摘要。内存图缓冲区为 256 KiB。超限、异常或缺失的数据可能显示为不可用。程序不执行 AML、不扫描设备寄存器、不写磁盘或固件变量、不切换显示模式，也不调用 `ExitBootServices`。
 

@@ -183,15 +183,17 @@ static void interrupt_page(void)
     if (!acpi.madt) { line("MADT unavailable"); return; }
     add("GICD "); hex(acpi.gicd); add("  version "); dec(acpi.gic_version);
     add("  ITS count "); dec(acpi.its); line("");
-    add("First GICR range "); hex(acpi.gicr); add(" + "); hex(acpi.gicr_size); line("");
-    add("First enabled GICC GICR "); hex(acpi.first_cpu_gicr); line("");
+    if (acpi.gicr_size) {
+        add("First GICR range "); hex(acpi.gicr); add(" + "); hex(acpi.gicr_size); line("");
+    } else line("No separate GICR range in MADT");
     add("Enabled GICC MPIDRs  count "); dec(acpi.enabled);
-    line(acpi.enabled > CPUS ? "  (truncated)" : "");
-    for (unsigned i = 0; i < acpi.enabled && i < CPUS; i += 2) {
-        dec(i); add("  "); hex(acpi.mpidr[i]);
-        if (i + 1 < acpi.enabled) {
-            add("        "); dec(i + 1); add("  "); hex(acpi.mpidr[i+1]);
-        }
+    if (acpi.enabled > CPUS) add("  (truncated)");
+    line("   GICR per CPU (- = unspecified)");
+    for (unsigned i = 0; i < acpi.enabled && i < CPUS; i++) {
+        dec(i); while (used < 5) put(' ');
+        hex(acpi.mpidr[i]); while (used < 27) put(' ');
+        if (acpi.cpu_gicr[i]) hex(acpi.cpu_gicr[i]);
+        else put('-');
         line("");
     }
 }
@@ -231,7 +233,7 @@ static void draw(unsigned page)
 {
     out->clear(out);
     out->color(out, 11);
-    add("Surface Probe M1 v1   "); dec(page+1); put('/'); dec(PAGES);
+    add("Surface Probe M1 v1.1   "); dec(page+1); put('/'); dec(PAGES);
     add("   "); line(pages[page].name);
     out->color(out, 15);
     line("");
