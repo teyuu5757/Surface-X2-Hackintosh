@@ -16,9 +16,9 @@
 The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desktop. The `surface-pro-x2e` branch targets only the 13-inch Surface Pro, 12th Edition with Snapdragon X2 Elite. XNU uses native VHE at EL2. We keep the EL1 path for comparison and reserve `main` for upstream updates.
 
 > [!IMPORTANT]
-> **M4 passed on the Surface**
+> **M5 · T5 readback passed on the Surface**
 >
-> Native EL2 VHE XNU started all 12 CPUs with a contiguous 12 GiB memory window. Per-CPU checks and child reaping both passed 12/12. Windows started normally afterwards. There is no installable macOS desktop release yet.
+> XNU runs on all 12 CPUs at EL2 with VHE. After booting from a read-only RAM disk, v3.5 started the USB controller and verified 8192 bytes from a Samsung T5. The Surface has yet to boot from an APFS root or reach the macOS desktop.
 >
 > [M5 USB and APFS](docs/en/surface-m5.md) · The current T5 has only the M5 entry. M1–M4 key numbers below apply to the archived packages.
 
@@ -31,7 +31,7 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 | **M2** · First kernel output | **Passed on hardware** · One CPU, 4 KiB pages, 13 IRQ 26 interrupts and a normal return to Windows. | Observe `SURFACE M2 PASS` on the Surface with one CPU, 4 KiB pages and a positive timer interrupt count. Boot Windows again. |
 | **M3** · RAM disk | **Functional test passed on hardware** · One documented `SURFACE M3 PASS` and a normal return to Windows. | PID 1 starts `probe.bin` and `wait4` reaps that child with exit code 42 and signal 0. Check the return to Windows. Three consecutive cold boots remain a separate stability check. |
 | **M4** · SMP and usable memory | **Hardware passed** · Keys 4, 5 and 9 passed with two cores in one cluster, two across clusters and all 12 cores respectively. | Bring up two cores in one cluster, then span clusters and reach all 12 cores. Verify per-core IPIs and timers. Keep reserved ranges out of usable memory. |
-| **M5** · Usable desktop | **In progress** · The Surface passed USB route detection. T5 readback is pending. QEMU mounted three 27.3 volumes read-only. PID 1 waits for AppleImage4. | Boot an APFS system volume on an external SSD with software rendering. Check WindowServer, USB input and file readback under 30 minutes of light use and across three cold boots. |
+| **M5** · Usable desktop | **In progress** · T5 file readback passed on hardware. QEMU mounted three 27.3 volumes read-only. AppleImage4 still waits for AES. | Boot an APFS system volume on an external SSD with software rendering. Check WindowServer, USB input and file readback under 30 minutes of light use and across three cold boots. |
 | **M6** · Tablet features | **Planned** | Integrate the Surface Aggregator Module (SAM). Check battery and temperature readings, brightness, trackpad, touch after rotation, Wi-Fi and Bluetooth. Attach and detach the keyboard ten times without stuck keys. |
 | **M7** · Subsystem optimization | **Planned** | Start internal NVMe testing read-only. Validate Metal, audio, cameras, video codecs, NPU, USB4 and sleep/wake independently. |
 
@@ -62,7 +62,7 @@ These tables are reserved for measurements on the target Surface. Blank cells me
 | External SSD / APFS |  |  |
 | Keyboard cover and trackpad |  |  |
 | Touchscreen and pen |  |  |
-| USB peripherals and storage |  |  |
+| USB peripherals and storage | T5 readback passed | M5 v3.5 · URS0, 8192 bytes. Keyboard and mouse untested |
 | Wi-Fi |  |  |
 | Bluetooth |  |  |
 | AirDrop |  |  |

@@ -1,6 +1,6 @@
 # M5 · USB 儲存與 macOS 27.3 開機
 
-**[measured] 2026-12-24 · Surface 2076 已通過 USB 路由採樣。QEMU 已掛載封印的系統快照並進入系統自帶的 `launchd`。桌面尚未通過。** 本階段延續 [M4](surface-m4.md) 的原生 EL2 VHE、12 核、12 GiB 記憶體視窗和 4 KiB 頁。
+**[measured] 2026-12-24 · Surface 2076 已從 T5 讀回測試檔案。QEMU 已掛載封印的系統快照並進入系統自帶的 `launchd`。桌面尚未通過。** 本階段延續 [M4](surface-m4.md) 的原生 EL2 VHE、12 核、12 GiB 記憶體視窗和 4 KiB 頁。
 
 ## 實機結果與操作
 
@@ -14,7 +14,14 @@
 | v3.1 | [measured] `stage=7 step=2`。6 個轉換環境已有路由，另 104 個已停用，因 TTBR 非零而跳過。未切換路由，未發起讀取。使用者確認正常回到 Windows。 |
 | v3.2 | [measured] 選中 CB106。`step=0x14` 時 TCR2 寫入 `0x38001`、讀回 `0x38061`。原值已還原。 |
 | v3.3 | [measured] CB106 通過 TCR2 和分頁表複查。`step=0x21` 時 SCTLR 寫入 `0x1027`、讀回 `0x27`。`restored=1`，路由仍指向 CB3。之後 Windows SSH 可用。 |
-| v3.4 | [measured] 已部署唯一的 T5 入口，10 個檔案讀回一致，主備 GPT 未變。實機讀取尚未確認。 |
+| v3.4 | [measured] 實機 `stage=5 step=0x30`，URS0 切至 CB106。35 次對應，89 次輪詢投遞，無拒絕或 SMMU 故障。`PORT2=0x0e001663`，`USB=0 disks=0`。未讀到檔案，之後正常回到 Windows。 |
+| v3.5 | [measured] 實機 `M5 T5 READ 8192 PASS`。一次喚醒後觀測到 U0，`PORT2=0x0e001603`。USB、儲存介面、SCSI、區塊裝置與整顆磁碟各 1 個。63 次磁區讀取，`lastLBA=0x9e07`，`file=1`。讀取錯誤、對應拒絕與 SMMU 故障皆為零。 |
+
+[measured] 實機使用提交 `2d6d21f` 的儲存診斷套件，根磁碟仍為 `md0`。僅驗證了一次冷開機的唯讀路徑，未涵蓋實機 APFS、寫入或鍵盤滑鼠驗收。
+
+[upstream] [xHCI 4.19.1.1.12](https://www.intel.cn/content/dam/www/public/us/en/documents/technical-specifications/extensible-host-controler-interface-usb-xhci.pdf#page=318) 定義 USB 3 連接埠的 U3 休眠及主機發起的恢復。[inference] v3.4 最後畫面顯示連接埠已連接且處於 U3，單張照片無法確認它何時進入休眠。
+
+[measured] v3.5 僅對已接管的 URS0 第二連接埠檢查速度 ID 5 和連續 5 次 U3 取樣。重新核對控制器、路由和故障狀態後請求 U0，保留電源和喚醒位元。兩次請求至少間隔 250 個輪詢週期，最多 8 次。偵測到整顆磁碟後停止干預。`PLSmask` 按位元記錄鏈路狀態，`wakes` 是請求數，`U0` 是請求後觀測到 U0 的次數。`ifaces`、`mass`、`SCSI`、`blocks` 記錄驅動層次，`reads`、`lastLBA`、`readErrors` 記錄磁區讀取。所有數字均為十六進位。
 
 [measured] v3.1 結果畫面使用十六進位，`TTBR=00000068` 是排除計數。該版本先判斷 TTBR，再檢查故障。因此 `faults=0` 無法證明這些轉換環境沒有故障。Windows 回報的 20 段實體記憶體最高到 48 GiB 邊界。
 
@@ -76,9 +83,9 @@ python3 -B tools/surface-m5/package.py stage --storage build/surface-m5/windows.
 python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160
 ```
 
-[measured] 17 項主機測試覆蓋位址轉換和失敗回復、拓撲、損壞媒體與快照。9 次 QEMU 開機覆蓋正常讀回、損壞檔案、缺盤、缺滑鼠、缺控制器和四種錯誤開機輸入。F12 和滑鼠移動由 QMP 注入，只驗證 USB 報告。未驗證桌面事件傳遞。
+[measured] 21 項主機測試覆蓋位址轉換和失敗回復、拓撲、損壞媒體與快照。9 次 QEMU 開機覆蓋正常讀回、損壞檔案、缺盤、缺滑鼠、缺控制器和四種錯誤開機輸入。F12 和滑鼠移動由 QMP 注入，只驗證 USB 報告。未驗證桌面事件傳遞。
 
-[measured] 將實機驗證合併成一次完整的檔案讀回。本機可先用 T5 備份複測。輸入是本機 ZIP 及同名 `.hash` 檔案，後者保存 ZIP 的 SHA-256 十六進位摘要。ZIP 僅包含 `primary.bin`（前 34 個磁區）、`secondary.bin`（末 33 個磁區）和 `esp.bin`（512 MiB）。命令在暫存目錄重建稀疏磁碟，原備份唯讀。v3.4 模型讀取了 62 個磁區並釋放所有對應。QEMU 另用虛擬 xHCI 從同一備份讀回 8192 位元組。實機 DWC3 和 SMMU 仍需獨立確認。
+[measured] 將實機驗證合併成一次完整的檔案讀回。本機可先用 T5 備份複測。輸入是本機 ZIP 及同名 `.hash` 檔案，後者保存 ZIP 的 SHA-256 十六進位摘要。ZIP 僅包含 `primary.bin`（前 34 個磁區）、`secondary.bin`（末 33 個磁區）和 `esp.bin`（512 MiB）。命令在暫存目錄重建稀疏磁碟，原備份唯讀。v3.4 模型讀取了 62 個磁區並釋放所有對應。QEMU 另用虛擬 xHCI 從同一備份讀回 8192 位元組。v3.5 更新後的備份讀取了 63 個磁區，驗證了相同的 8192 位元組。實機結果與 v3.5 備份的讀取次數及檔案內容驗證一致。
 
 ```bash
 python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160 --t5-backup "$T5_ZIP"
@@ -87,6 +94,8 @@ python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160 --t5-ba
 ## 系統磁碟驗證
 
 [measured] 使用 Apple 芯片 Mac、自備的 26C60 IPSW 和新的輸出目錄。安裝器創建 96 GiB 稀疏映像檔。唯讀檢查兩份 GPT、iSC、System、Data、Preboot、卷組、封印快照、啟用的簽名清單及信任快取。僅在虛擬機器停止時使用映像檔。
+
+在 Linux 另執行 `python3 -B tools/surface-m5/collection.py --virt-apfs`，將 `virt-apfs/m5.kc` 和 `virt-apfs/record.json` 按原路徑複製回 Mac。此設定與 `virt/` 的 USB 記憶體磁碟診斷分開。
 
 ```bash
 B=build/surface-m5
@@ -107,8 +116,26 @@ python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified"
 python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --clone --seconds 42 --timeout 150
 ```
 
-[measured] 預設唯讀，`--clone` 只向暫存副本開放區塊裝置寫入。QEMU 中 70 個成員的核心集合通過根雜湊驗證。核心確認 System 封印快照為唯讀根卷（`stage=2`），又從同一卷組按角色分別唯讀掛載 Preboot 和 Data（`roles=3`）。PID 1 進入系統原有的 `launchd`，掛載後觀察 42 秒，未見 panic。
+[measured] 預設唯讀，`--clone` 只向暫存副本開放區塊裝置寫入。QEMU 中 78 個成員的核心集合通過根雜湊驗證。核心確認 System 封印快照為唯讀根卷（`stage=2`），又從同一卷組按角色分別唯讀掛載 Preboot 和 Data（`roles=3`）。PID 1 進入系統原有的 `launchd`，掛載後觀察 42 秒，未見 panic。
 
-[measured] 畫面停在 `libignition`，多次暫停取樣顯示 PID 1 執行緒在 AppleImage4 的 `sysctl` 呼叫中等待。AppleImage4 的啟動執行緒正在等待 `IOAESAccelerator`，AMFI 的執行緒還在等待 `AKSKernelServices` 和 `AppleCredentialManager`。作為建置來源的 VM 驅動集合中的 Apple AES 驅動匹配 `aes,s8000`，Surface 裝置樹未宣告此硬體。實機診斷仍在 `md0` 上，無法據此推斷實機系統卷會有相同的等待狀態。
+[measured] 早期 70 成員集合在 `libignition` 處停住，AMFI 等待 `AKSKernelServices` 和 `AppleCredentialManager`。現在的 78 成員集合加入原版 `AppleVPKeyStore`、`AppleVPCredentialManager`、`AppleS8000AES` 及其相依項目。QEMU 記錄顯示 `AppleCredentialManager` 就緒和 `AMFI: finished: 1 1`。掛載後觀察 42 秒，PID 1 仍在 AppleImage4 的 `sysctl` 中等待。AppleImage4 與 AppleVirtualPlatform 都在等待 `IOAESAccelerator`。原版 AES 驅動程式需要 `aes,s8000`，目前 QEMU 裝置樹中沒有該裝置。
+
+### AppleImage4 對照測試
+
+[measured] 早期 71 成員探針在 AppleImage4 回報 `encryption failed`。目前 79 成員探針在原版虛擬平台驅動程式之外加入 `SurfaceVirtualAES`。XNU 的 corecrypto 通過 AES-CBC 128、192、256 位元已知答案測試及跨 4096 位元組邊界的解密測試。此驅動程式僅處理呼叫端提供的金鑰。硬體金鑰請求回傳 `kIOReturnUnsupported`，本次在掛載前停於 `AppleVirtualPlatformXART` 的 `Failed to derive xART key`。測試程式輸出 `aes=hardware-key-unsupported` 並以非零狀態結束。未提供替代裝置金鑰，未修改簽章驗證。
+
+測試套件僅用於 QEMU，可能發生 panic。Linux 執行 `collection.py --virt-aes-probe`，把 `virt-aes-probe/` 下的 `m5.kc` 和 `record.json` 複製回 Mac。在 Mac 給上述 `virt_apfs.py` 命令加上 `--aes-probe`。將新目錄下的標頭檔同步至 Linux，建置 `--surface-m5-virt-aes-probe`，再取回該目錄的 `efi/`。兩條路徑的輸出分開儲存。
+
+```bash
+python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --aes-probe
+```
+
+[measured] 用同一套 26C60 安裝檔案做原生虛擬機對照。以下命令在支援 Virtualization.framework 的 Apple 晶片 Mac 上複製磁碟及輔助儲存，不連接網路，只擷取本行程的虛擬顯示視窗。第 30 秒出現圖形歡迎畫面，第 90 秒仍在設定輔助程式，未建立帳號。這項結果使用 Apple 原生韌體、核心與顯示裝置，無法作為 Surface 自編核心通過桌面驗收的依據。
+
+```bash
+xcrun swiftc "$T/tests/control.swift" -o "$B/control"
+codesign --force -s - --entitlements "$T/virtualization.plist" "$B/control"
+"$B/control" "$B/vm-26C60" "$B/control-results"
+```
 
 可寫入 Data、WindowServer、軟體繪圖、實機鍵盤滑鼠、30 分鐘輕負載與三次冷開機仍待驗證。

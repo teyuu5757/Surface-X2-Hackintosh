@@ -329,11 +329,12 @@ static void mapping()
 struct Replay {
     Stream stream{};
     FILE *disk=nullptr;
-    unsigned transfers=0;
+    unsigned transfers=0, lastSector=0;
     static int read(void *arg, unsigned lba, unsigned char *buffer)
     {
         auto *self=static_cast<Replay *>(arg);
         auto &st=self->stream;
+        self->lastSector=lba;
         assert(++self->transfers<256 && lba<32768+1048576);
         assert(st.step==0x30 && registers[771]==0x0300006a && registers[st.cb]==0x27);
         constexpr uint64_t pa=ram+0x500000;
@@ -371,7 +372,8 @@ struct Replay {
         assert(updates==2*transfers && initialSync==1);
         assert(!memcmp(registers+131*1024,original+131*1024,4096));
         for (unsigned j=1024;j<M5Domain::tables*512;++j) assert(!tables[j]);
-        if (ok) std::printf("PASS modeled URS0, %u sectors, 8192 bytes, no live mappings\n",transfers);
+        if (ok) std::printf("PASS modeled URS0, %u sectors, 8192 bytes, no live mappings, lastLBA=%#x\n",
+                            transfers,lastSector);
         return ok;
     }
 };
@@ -403,29 +405,51 @@ static void v34_resume()
     assert(!io.issued);
     w.poll(io);
     assert(io.issued==1 && w.attempts==1 && !w.resumed && w.states==8);
-    io.sc=0x0e401603;
+    io.sc=0x0e001603; // v3.5 final PORTSC, U0 with PLC already acknowledged
     for (int i=0;i<10;i++) w.poll(io);
     assert(w.resumed==1 && w.states==9);
+    // PLSmask is a set, not a trace. Sample its other two states in both
+    // orders and check that neither triggers another resume.
+    for (unsigned pls: {5u,7u,7u,5u}) {
+        io.sc=0x0e000200|(pls<<5);
+        w.poll(io);
+    }
+    assert(io.issued==1 && w.resumed==1 && w.states==0xa9);
     io.sc=0x0e401663;
     for (int i=0;i<200;i++) w.poll(io);
     assert(io.issued==1);
     for (unsigned i=0;i<2*M5Resume::limit;i++) w.poll(io);
     assert(io.issued==M5Resume::maxAttempts && w.polls==M5Resume::limit);
-    for (unsigned i=0;i<32;i++) {
+    auto refuse=[](PortFixture bad) {
         M5Resume blocked;
-        PortFixture bad;
-        if (i==0) bad.ours=false;
-        if (i==1) bad.unplug=true;
-        if (i==2) bad.cmd=0;
-        if (i==3) bad.cmd|=2;
-        if (i>=4 && i<=8) bad.sts|=1u<<(i==4 ? 0 : i==5 ? 2 : i+4);
-        if (i>=9 && i<16) bad.sc^=1u<<(i==14 ? 9 : i==15 ? 12 : i-9);
-        if (i>=16) {
-            bad.sc=(bad.sc&~0x1e0u)|((i-16)<<5);
-            if (i==19) bad.sc|=1u<<17;
-        }
         for (unsigned j=0;j<300;j++) blocked.poll(bad);
         assert(!bad.issued && !blocked.resumed);
+    };
+    PortFixture moved, unplugged;
+    moved.ours=false;
+    unplugged.unplug=true;
+    refuse(moved);
+    refuse(unplugged);
+    for (unsigned bit: {0,1,7,8,9}) {
+        PortFixture bad;
+        bad.cmd^=1u<<bit;
+        refuse(bad);
+    }
+    for (unsigned bit: {0,2,8,9,10,11,12}) {
+        PortFixture bad;
+        bad.sts|=1u<<bit;
+        refuse(bad);
+    }
+    for (unsigned bit: {0,1,2,3,4,9,10,11,12,13,17,19,20,21,23,31}) {
+        PortFixture bad;
+        bad.sc^=1u<<bit;
+        refuse(bad);
+    }
+    for (unsigned pls=0;pls<16;pls++) {
+        if (pls==3) continue;
+        PortFixture bad;
+        bad.sc=(bad.sc&~0x1e0u)|(pls<<5);
+        refuse(bad);
     }
     M5Report r={};
     r.version=M5_REPORT_VERSION; r.stage=5; r.disks=1; r.block=512; r.interrupts=89;
