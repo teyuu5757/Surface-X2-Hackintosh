@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/zh-TW/surface-probe.md">M0 / M1 實機診斷</a> · <a href="docs/zh-TW/surface-m2.md">M2 建置與驗證</a> · <a href="docs/zh-TW/surface-m3.md">M3 記憶體磁碟</a> · <a href="docs/zh-TW/surface-m4.md">M4 多核心與記憶體</a> · <a href="CONTRIBUTING.zh-TW.md">參與貢獻</a>
+  <a href="docs/zh-TW/surface-probe.md">M0 / M1 實機診斷</a> · <a href="docs/zh-TW/surface-m2.md">M2 建置與驗證</a> · <a href="docs/zh-TW/surface-m3.md">M3 記憶體磁碟</a> · <a href="docs/zh-TW/surface-m4.md">M4 多核心與記憶體</a> · <a href="docs/zh-TW/surface-m5.md">M5 USB 與 APFS</a> · <a href="CONTRIBUTING.zh-TW.md">參與貢獻</a>
 </p>
 
 本專案的目標是讓 Surface 從 UEFI 直接啟動 XNU，最終進入可操作的 macOS 桌面。`surface-pro-x2e` 僅針對搭載 Snapdragon X2 Elite 的 Surface Pro 13 吋第 12 版。XNU 採用原生 VHE EL2 開機路徑，保留 EL1 路徑作對照。`main` 保留上游程式碼，方便後續同步。
@@ -19,6 +19,8 @@
 > **M4 實機功能通過**
 >
 > Surface 在原生 EL2 VHE 下啟動全部 12 核心，使用 12 GiB 連續記憶體範圍。逐核心檢查與使用者空間子行程回收均為 12/12，測試後正常回到 Windows。尚無可安裝的 macOS 桌面版本。
+>
+> [M5 USB 與 APFS](docs/zh-TW/surface-m5.md) · 目前 T5 只保留 M5 一項。下文 M1–M4 的按鍵編號僅適用於各階段的舊版診斷套件。
 
 ## 八個開發階段
 
@@ -29,7 +31,7 @@
 | **M2** · 首次核心輸出 | **實機通過** · 單核、4 KiB 分頁、IRQ 26 計數 13，已正常回到 Windows。 | 在 Surface 上看到 `SURFACE M2 PASS`，確認單核、4 KiB 分頁、計時器中斷次數大於零，並能回到 Windows。 |
 | **M3** · RAMDisk | **實機功能通過** · 已記錄一次 `SURFACE M3 PASS`，隨後正常回到 Windows。 | PID 1 啟動 `probe.bin`，`wait4` 回收同一個子行程，結束碼 42、訊號 0，確認能回到 Windows。連續三次冷開機另列為穩定性複測。 |
 | **M4** · 多核與可用記憶體 | **實機功能通過** · 同叢集雙核、跨叢集雙核及雙叢集 12 核心分別通過按鍵 4、5、9 的測試。 | 從同叢集雙核擴展到跨叢集全 12 核。逐核驗證 IPI 與計時器，擴展可用記憶體時避開保留區。 |
-| **M5** · 可操作桌面 | **待開發** | 從外接 SSD 啟動 APFS 系統卷，使用軟體繪圖。驗證 WindowServer、USB 鍵盤滑鼠、檔案讀回、30 分鐘輕負載和三次冷開機。 |
+| **M5** · 可操作桌面 | **開發中** · 實機 USB 路由通過，T5 讀回待驗證。QEMU 唯讀掛載 27.3 三卷，launchd 等待 AppleImage4。 | 從外接 SSD 啟動 APFS 系統卷，使用軟體繪圖。驗證 WindowServer、USB 鍵盤滑鼠、檔案讀回、30 分鐘輕負載和三次冷開機。 |
 | **M6** · 平板體驗 | **待開發** | 整合 Surface 聚合模組（SAM），驗證電池、溫度與亮度。鍵盤蓋拆裝 10 次無卡鍵，複測觸控板、觸控螢幕旋轉、Wi-Fi 和藍牙。 |
 | **M7** · 專項最佳化 | **待開發** | 內建 NVMe 從唯讀驗證開始。分別驗收 Metal、音訊、相機、影片編解碼、NPU、USB4 和睡眠喚醒。 |
 
@@ -108,6 +110,7 @@
 | [`tools/surface-m2/tests/`](tools/surface-m2/tests/) | 主機單元測試、VHE 切換和 QEMU 迴歸測試 |
 | [`tools/surface-m3/`](tools/surface-m3/) | 測試 PID 1、探針、唯讀記憶體磁碟與三個開機選項的診斷套件 |
 | [`tools/surface-m4/`](tools/surface-m4/) | 核心群組設定、記憶體範圍檢查、九個開機選項的診斷套件與模擬測試 |
+| [`tools/surface-m5/`](tools/surface-m5/) | 單一選項診斷套件、URS0、QEMU USB 與 APFS 系統開機驗證 |
 
 在儲存庫根目錄以 Python 3.9 或更新版本執行主機單元測試。完整建置相依項目和模擬器測試案例見 [M2 驗證指南](docs/zh-TW/surface-m2.md)。結果畫面範例與實機驗收步驟見 [M3 指南](docs/zh-TW/surface-m3.md)。[M4 指南](docs/zh-TW/surface-m4.md)列出按鍵 4–9 對應的設定與逐核心驗收方法。
 
@@ -115,6 +118,7 @@
 python3 -m unittest discover -s tools/surface-m2/tests
 python3 -m unittest discover -s tools/surface-m3/tests
 python3 -m unittest discover -s tools/surface-m4/tests
+python3 -m unittest discover -s tools/surface-m5/tests
 ```
 
 > [!WARNING]

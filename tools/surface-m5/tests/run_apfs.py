@@ -22,13 +22,17 @@ def confirmed_group(device, root_stage, roles, bootlog):
         b"Surface M5 APFS volume roles=3",
         b"Surface M5 APFS /System/Volumes/Preboot read-only error=0",
         b"Surface M5 APFS /System/Volumes/Data read-only error=0",
-        b"successfully validated on-disk root hash",
-        b"Rooting from snapshot",
-        b"apfs mounted RO",
+        device + b" successfully validated on-disk root hash",
+        device + b" Rooting from snapshot",
+        device + b" ROSV: apfs mounted RO",
         b"1(launchd)",
     )
+    # IOMedia can log another disk between the root name and ", major".
+    # Permit that observed interleaving while keeping disk3s1 distinct
+    # from disk3s10. Require APFS to identify the same device above.
+    root = rb"BSD root: " + device + rb"(?=\b|identified disk[0-9]+s[0-9]+\b)"
     return (all(marker in bootlog for marker in markers) and b"M4 incomplete startup" not in bootlog and
-            re.search(rb"BSD root: " + device + rb"\b", bootlog) is not None)
+            re.search(root, bootlog) is not None)
 
 
 class Root:

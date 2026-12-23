@@ -1,0 +1,114 @@
+# M5 · USB 儲存與 macOS 27.3 開機
+
+**[measured] 2026-12-24 · Surface 2076 已通過 USB 路由採樣。QEMU 已掛載封印的系統快照並進入系統自帶的 `launchd`。桌面尚未通過。** 本階段延續 [M4](surface-m4.md) 的原生 EL2 VHE、12 核、12 GiB 記憶體視窗和 4 KiB 頁。
+
+## 實機結果與操作
+
+[measured] T5 只保留一個 M5 選項，按 `1`、Enter 或等待 10 秒。舊九項及其專用檔案已從磁碟移除，儲存庫仍保留歷史建置工具。打包器只生成本機目錄。部署前備份外接磁碟的主備 GPT 與整個 FAT32 開機分割區，核對裝置型號、容量和分割區。不要改內部磁碟、韌體分割區或 BootOrder。
+
+| 版本 | 結果與邊界 |
+| --- | --- |
+| v1 | [measured] `stage=3`。程式錯誤地限制為 128 項，在讀取路由前退出。 |
+| v2 | [measured] `M5 ROUTE PASS`。URS0 的主機位址為 `0x0a600000`，連接掩碼為 2。186 個表項中有 17 個有效。SID `0x1420` 唯一命中槽 3，`SMR=80001420`、`S2CR=03000003`。另外 4 條路由共用 CB3。根磁碟仍為 `md0`。 |
+| v3 | [measured] 結果畫面顯示 `M5 T5 READ INCOMPLETE`。第 7 步沒有選到獨立的轉換環境，對應次數為零。 |
+| v3.1 | [measured] `stage=7 step=2`。6 個轉換環境已有路由，另 104 個已停用，因 TTBR 非零而跳過。未切換路由，未發起讀取。使用者確認正常回到 Windows。 |
+| v3.2 | [measured] 選中 CB106。`step=0x14` 時 TCR2 寫入 `0x38001`、讀回 `0x38061`。原值已還原。 |
+| v3.3 | [measured] CB106 通過 TCR2 和分頁表複查。`step=0x21` 時 SCTLR 寫入 `0x1027`、讀回 `0x27`。`restored=1`，路由仍指向 CB3。之後 Windows SSH 可用。 |
+| v3.4 | [measured] 已部署唯一的 T5 入口，10 個檔案讀回一致，主備 GPT 未變。實機讀取尚未確認。 |
+
+[measured] v3.1 結果畫面使用十六進位，`TTBR=00000068` 是排除計數。該版本先判斷 TTBR，再檢查故障。因此 `faults=0` 無法證明這些轉換環境沒有故障。Windows 回報的 20 段實體記憶體最高到 48 GiB 邊界。
+
+[measured] v3.2 先排除已佔用、啟用、有故障或正在同步的轉換環境，再保留可能指向低 64 GiB 記憶體的非零 TTBR。寫入前複查狀態，逐項讀回。失敗時檢查 `want`、`got` 和 `restored`。主機測試使用兩組模擬位址重現相同計數，並對十處寫入逐項注入故障。v3.2 實機最終選中了 CB106。
+
+[upstream] [Arm SMMUv2 第 16 章](https://kib.kiev.ua/x86docs/ARM/SMMU/IHI0062D_c_system_mmu_architecture_specification.pdf#page=338)定義 TBI0 和 TBI1 的適用範圍。[ASIDPNE](https://kib.kiev.ua/x86docs/ARM/SMMU/IHI0062D_c_system_mmu_architecture_specification.pdf#page=318) 是針對廣播失效的提示。v3.4 在實測 40 位元輸入匯流排上只接受上述兩種 TCR2 值，使用 4 KiB 粒度。選用其他轉換環境未佔用的非零 VMID，要求 SCTLR 精確讀回 `0x27`，然後才能切換 URS0。
+
+[upstream] [SMMUv2 暫存器定義](https://codebrowser.dev/linux/linux/drivers/iommu/arm/arm-smmu/arm-smmu.h.html)中 NUMSMRG 佔 ID0 的低 8 位。v2 按表長檢查兩個數組的邊界。v3 只允許實測的 URS0、停止狀態和精確匹配的路由。它保留 CB3，尋找未使用的轉換環境，僅將這一條流切到專用 IOMapper。32 MiB 是設備虛擬位址視窗，初始沒有有效資料頁。控制器只獲得已提交的緩衝區頁。沒有可用上下文或參數不符時停止。
+
+[inference] v3 系列會臨時接管控制器，可能卡住。只接 T5，使用收集時的連接埠。完全關機，按住音量減再按電源，出現 Surface 標誌後松開。看到 `URS0 STORAGE` 後等約 30 秒。拍下從 `host` 到最後一行的全部字段。90 秒無進展則拍最後一屏，關機後拔盤再進 Windows。只有 `M5 T5 READ 8192 PASS` 表示從 USB 分支下的整顆磁碟設備唯讀打開，驗證 GPT 和兩份 FAT 後讀回全部 `M5CHECK.BIN`。此測試不會安裝系統。請確認 Windows 恢復情況。
+
+## 建置與測試
+
+[measured] 先完成 [M2](surface-m2.md)、[M3](surface-m3.md)、[M4](surface-m4.md) 的建置。核心集合沿用固定的 27.2 26B123 vma2 驅動程式，系統與三個信任快取來自 27.3 26C60。所有設備記錄、映像檔、廠商檔案和生成物均留在本機 `build/`。Windows 使用管理員 PowerShell 收集拓撲。
+
+```powershell
+powershell.exe -NoProfile -File .\tools\surface-m5\Collect-Usb.ps1 | Out-File -Encoding utf8 .\windows.json
+```
+
+將結果放入 Mac 的 `build/surface-m5/windows.json`。在 Mac 上運行以下命令。
+
+```bash
+bash tools/surface-m5/export-headers.sh
+python3 -B tools/surface-m5/board.py build/surface-m5/windows.json
+python3 -B -m unittest discover -s tools/surface-m5/tests
+```
+
+Linux 建置環境需有相同的 `headers/`、`windows.json` 和已固定的參考儲存庫。保留現有產物後建置新核心和三組互斥的核心集合。
+
+```bash
+bash tools/surface-m2/prepare-kernel.sh --m5
+python3 -B tools/surface-m5/collection.py --virt --build-kernel
+python3 -B tools/surface-m5/collection.py --usb build/surface-m5/windows.json
+python3 -B tools/surface-m5/collection.py --storage build/surface-m5/windows.json
+```
+
+將 `kernel-surface-m5.macho` 以及 `virt/`、`surface/`、`storage/` 下的 `m5.kc` 和 `record.json` 按原路徑複製回 Mac，生成唯讀記憶體磁碟和頭檔案。
+
+```bash
+python3 -B tools/surface-m5/package.py build --virt
+python3 -B tools/surface-m5/package.py build --usb build/surface-m5/windows.json
+python3 -B tools/surface-m5/package.py build --storage build/surface-m5/windows.json
+```
+
+將各自的 `SurfaceM5.h` 放回 Linux 原路徑，分別建置 EFI。
+
+```bash
+bash tools/build-unixnu-efi.sh --surface-m5-virt
+bash tools/build-unixnu-efi.sh --surface-m5
+bash tools/build-unixnu-efi.sh --surface-m5-storage
+```
+
+將各自的 `efi/` 複製回 Mac。先保留原有 `diagnostic/`。已有目錄可將 `stage` 換成 `verify`。僅將匹配硬體的目錄用於實機，`virt*` 專供 QEMU。
+
+```bash
+python3 -B tools/surface-m5/package.py stage --virt
+python3 -B tools/surface-m5/package.py stage --usb build/surface-m5/windows.json
+python3 -B tools/surface-m5/package.py stage --storage build/surface-m5/windows.json
+python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160
+```
+
+[measured] 17 項主機測試覆蓋位址轉換和失敗回復、拓撲、損壞媒體與快照。9 次 QEMU 開機覆蓋正常讀回、損壞檔案、缺盤、缺滑鼠、缺控制器和四種錯誤開機輸入。F12 和滑鼠移動由 QMP 注入，只驗證 USB 報告。未驗證桌面事件傳遞。
+
+[measured] 將實機驗證合併成一次完整的檔案讀回。本機可先用 T5 備份複測。輸入是本機 ZIP 及同名 `.hash` 檔案，後者保存 ZIP 的 SHA-256 十六進位摘要。ZIP 僅包含 `primary.bin`（前 34 個磁區）、`secondary.bin`（末 33 個磁區）和 `esp.bin`（512 MiB）。命令在暫存目錄重建稀疏磁碟，原備份唯讀。v3.4 模型讀取了 62 個磁區並釋放所有對應。QEMU 另用虛擬 xHCI 從同一備份讀回 8192 位元組。實機 DWC3 和 SMMU 仍需獨立確認。
+
+```bash
+python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160 --t5-backup "$T5_ZIP"
+```
+
+## 系統磁碟驗證
+
+[measured] 使用 Apple 芯片 Mac、自備的 26C60 IPSW 和新的輸出目錄。安裝器創建 96 GiB 稀疏映像檔。唯讀檢查兩份 GPT、iSC、System、Data、Preboot、卷組、封印快照、啟用的簽名清單及信任快取。僅在虛擬機器停止時使用映像檔。
+
+```bash
+B=build/surface-m5
+T=tools/surface-m5
+xcrun swiftc "$T/install.swift" -o "$B/install"
+codesign --force -s - --entitlements "$T/virtualization.plist" "$B/install"
+"$B/install" "$IPSW" "$B/vm-26C60"
+D="$B/vm-26C60/disk.img"
+python3 -B "$T/system_image.py" "$D" "$IPSW" "$B/verified"
+python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified"
+```
+
+[upstream] [已安裝系統的開機屬性](https://github.com/Snapintosh/Snapintosh/blob/main/docs/FULL-INSTALL.md)區分系統卷、卷組和根快照。此路徑移除記憶體磁碟，將安裝器生成的簽名資料交給 APFS。將 `virt-apfs/SurfaceM5.h` 同步至 Linux，運行 `bash tools/build-unixnu-efi.sh --surface-m5-virt-apfs`，再取回對應的 `efi/`。
+
+```bash
+python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --verify
+python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified"
+python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --clone --seconds 42 --timeout 150
+```
+
+[measured] 預設唯讀，`--clone` 只向暫存副本開放區塊裝置寫入。QEMU 中 70 個成員的核心集合通過根雜湊驗證。核心確認 System 封印快照為唯讀根卷（`stage=2`），又從同一卷組按角色分別唯讀掛載 Preboot 和 Data（`roles=3`）。PID 1 進入系統原有的 `launchd`，掛載後觀察 42 秒，未見 panic。
+
+[measured] 畫面停在 `libignition`，多次暫停取樣顯示 PID 1 執行緒在 AppleImage4 的 `sysctl` 呼叫中等待。AppleImage4 的啟動執行緒正在等待 `IOAESAccelerator`，AMFI 的執行緒還在等待 `AKSKernelServices` 和 `AppleCredentialManager`。作為建置來源的 VM 驅動集合中的 Apple AES 驅動匹配 `aes,s8000`，Surface 裝置樹未宣告此硬體。實機診斷仍在 `md0` 上，無法據此推斷實機系統卷會有相同的等待狀態。
+
+可寫入 Data、WindowServer、軟體繪圖、實機鍵盤滑鼠、30 分鐘輕負載與三次冷開機仍待驗證。

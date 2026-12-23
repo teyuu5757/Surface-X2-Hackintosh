@@ -51,12 +51,14 @@ def gpt(sector):
 
 class SystemImage(unittest.TestCase):
     def test_observed_group(self):
-        log = (b"BSD root: disk3s1, major 1\nRooting from snapshot\napfs mounted RO\n"
-               b"successfully validated on-disk root hash\nSurface M5 APFS read-only root stage=2\n"
+        log = (b"BSD root: disk3s1, major 1\ndisk3s1 Rooting from snapshot\ndisk3s1 ROSV: apfs mounted RO\n"
+               b"disk3s1 successfully validated on-disk root hash\nSurface M5 APFS read-only root stage=2\n"
                b"Surface M5 APFS /System/Volumes/Preboot read-only error=0\n"
                b"Surface M5 APFS /System/Volumes/Data read-only error=0\n"
                b"Surface M5 APFS volume roles=3\n[1(launchd)]")
         self.assertTrue(confirmed_group(b"disk3s1", 2, 3, log))
+        concurrent = log.replace(b", major", b"identified disk3s4 (unit) as removable, major")
+        self.assertTrue(confirmed_group(b"disk3s1", 2, 3, concurrent))
         for marker in log.splitlines():
             with self.subTest(missing=marker):
                 self.assertFalse(confirmed_group(b"disk3s1", 2, 3, log.replace(marker, b"")))
@@ -64,7 +66,9 @@ class SystemImage(unittest.TestCase):
             self.assertFalse(confirmed_group(b"disk3s1", stage, roles, log))
         for device in (b"md0", b"disk", b"disk3s10", b"disk3s2"):
             self.assertFalse(confirmed_group(device, 2, 3, log))
-        for bad in (log.replace(b"disk3s1", b"disk3s10"), log + b"M4 incomplete startup"):
+        for bad in (log.replace(b"disk3s1", b"disk3s10", 1), log + b"M4 incomplete startup",
+                    log.replace(b"disk3s1 successfully", b"disk3s2 successfully"),
+                    log.replace(b", major", b"unknown, major")):
             self.assertFalse(confirmed_group(b"disk3s1", 2, 3, bad))
 
     def test_snapshot(self):

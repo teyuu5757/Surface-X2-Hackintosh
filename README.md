@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/en/surface-probe.md">M0 / M1 hardware diagnostics</a> · <a href="docs/en/surface-m2.md">M2 build and tests</a> · <a href="docs/en/surface-m3.md">M3 RAM disk</a> · <a href="docs/en/surface-m4.md">M4 SMP and memory</a> · <a href="CONTRIBUTING.en.md">Contributing</a>
+  <a href="docs/en/surface-probe.md">M0 / M1 hardware diagnostics</a> · <a href="docs/en/surface-m2.md">M2 build and tests</a> · <a href="docs/en/surface-m3.md">M3 RAM disk</a> · <a href="docs/en/surface-m4.md">M4 SMP and memory</a> · <a href="docs/en/surface-m5.md">M5 USB and APFS</a> · <a href="CONTRIBUTING.en.md">Contributing</a>
 </p>
 
 The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desktop. The `surface-pro-x2e` branch targets only the 13-inch Surface Pro, 12th Edition with Snapdragon X2 Elite. XNU uses native VHE at EL2. We keep the EL1 path for comparison and reserve `main` for upstream updates.
@@ -19,6 +19,8 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 > **M4 passed on the Surface**
 >
 > Native EL2 VHE XNU started all 12 CPUs with a contiguous 12 GiB memory window. Per-CPU checks and child reaping both passed 12/12. Windows started normally afterwards. There is no installable macOS desktop release yet.
+>
+> [M5 USB and APFS](docs/en/surface-m5.md) · The current T5 has only the M5 entry. M1–M4 key numbers below apply to the archived packages.
 
 ## Eight development milestones
 
@@ -29,7 +31,7 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 | **M2** · First kernel output | **Passed on hardware** · One CPU, 4 KiB pages, 13 IRQ 26 interrupts and a normal return to Windows. | Observe `SURFACE M2 PASS` on the Surface with one CPU, 4 KiB pages and a positive timer interrupt count. Boot Windows again. |
 | **M3** · RAM disk | **Functional test passed on hardware** · One documented `SURFACE M3 PASS` and a normal return to Windows. | PID 1 starts `probe.bin` and `wait4` reaps that child with exit code 42 and signal 0. Check the return to Windows. Three consecutive cold boots remain a separate stability check. |
 | **M4** · SMP and usable memory | **Hardware passed** · Keys 4, 5 and 9 passed with two cores in one cluster, two across clusters and all 12 cores respectively. | Bring up two cores in one cluster, then span clusters and reach all 12 cores. Verify per-core IPIs and timers. Keep reserved ranges out of usable memory. |
-| **M5** · Usable desktop | **Planned** | Boot an APFS system volume on an external SSD with software rendering. Check WindowServer, USB input and file readback under 30 minutes of light use and across three cold boots. |
+| **M5** · Usable desktop | **In progress** · The Surface passed USB route detection. T5 readback is pending. QEMU mounted three 27.3 volumes read-only. PID 1 waits for AppleImage4. | Boot an APFS system volume on an external SSD with software rendering. Check WindowServer, USB input and file readback under 30 minutes of light use and across three cold boots. |
 | **M6** · Tablet features | **Planned** | Integrate the Surface Aggregator Module (SAM). Check battery and temperature readings, brightness, trackpad, touch after rotation, Wi-Fi and Bluetooth. Attach and detach the keyboard ten times without stuck keys. |
 | **M7** · Subsystem optimization | **Planned** | Start internal NVMe testing read-only. Validate Metal, audio, cameras, video codecs, NPU, USB4 and sleep/wake independently. |
 
@@ -108,6 +110,7 @@ These tables are reserved for measurements on the target Surface. Blank cells me
 | [`tools/surface-m2/tests/`](tools/surface-m2/tests/) | Host unit tests, VHE transition and QEMU regression suite |
 | [`tools/surface-m3/`](tools/surface-m3/) | Test PID 1, probe, read-only RAM disk and three-entry diagnostics |
 | [`tools/surface-m4/`](tools/surface-m4/) | CPU groups, memory checks, nine-entry diagnostic and emulator tests |
+| [`tools/surface-m5/`](tools/surface-m5/) | Single-entry boot package, URS0, QEMU USB and signed APFS boot tests |
 
 Run the host unit tests with Python 3.9 or later from the repository root. The [M2 test guide](docs/en/surface-m2.md) lists build dependencies and emulator cases. See the [M3 guide](docs/en/surface-m3.md) for the boot screen and hardware acceptance steps. The [M4 guide](docs/en/surface-m4.md) maps keys 4–9 to test profiles and explains the per-CPU report.
 
@@ -115,6 +118,7 @@ Run the host unit tests with Python 3.9 or later from the repository root. The [
 python3 -m unittest discover -s tools/surface-m2/tests
 python3 -m unittest discover -s tools/surface-m3/tests
 python3 -m unittest discover -s tools/surface-m4/tests
+python3 -m unittest discover -s tools/surface-m5/tests
 ```
 
 > [!WARNING]

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/zh-CN/surface-probe.md">M0 / M1 实机诊断</a> · <a href="docs/zh-CN/surface-m2.md">M2 构建与验证</a> · <a href="docs/zh-CN/surface-m3.md">M3 内存盘</a> · <a href="docs/zh-CN/surface-m4.md">M4 多核与内存</a> · <a href="CONTRIBUTING.md">参与贡献</a>
+  <a href="docs/zh-CN/surface-probe.md">M0 / M1 实机诊断</a> · <a href="docs/zh-CN/surface-m2.md">M2 构建与验证</a> · <a href="docs/zh-CN/surface-m3.md">M3 内存盘</a> · <a href="docs/zh-CN/surface-m4.md">M4 多核与内存</a> · <a href="docs/zh-CN/surface-m5.md">M5 USB 与 APFS</a> · <a href="CONTRIBUTING.md">参与贡献</a>
 </p>
 
 本项目的目标是让 Surface 从 UEFI 直接启动 XNU，并最终进入可操作的 macOS 桌面。`surface-pro-x2e` 只适配搭载 Snapdragon X2 Elite 的 Surface Pro 13 英寸第 12 版。XNU 采用原生 VHE EL2 启动路径，保留 EL1 路径作对照。`main` 保留上游代码，方便后续同步。
@@ -19,6 +19,8 @@
 > **M4 实机功能通过**
 >
 > Surface 在原生 EL2 VHE 下启动全部 12 核，使用 12 GiB 连续内存窗口。内核逐核检查与用户态子进程回收均为 12/12，测试后正常回到 Windows。尚无可安装的 macOS 桌面版本。
+>
+> [M5 USB 与 APFS](docs/zh-CN/surface-m5.md) · 当前 T5 只保留 M5 一项。下文 M1–M4 的按键编号仅适用于各阶段历史诊断包。
 
 ## 八个开发阶段
 
@@ -29,7 +31,7 @@
 | **M2** · 首次内核输出 | **实机通过** · 单核、4 KiB 页、IRQ 26 计数 13，已正常返回 Windows。 | 在 Surface 上看到 `SURFACE M2 PASS`，确认单核、4 KiB 页、定时器中断计数大于零，并能返回 Windows。 |
 | **M3** · RAMDisk | **实机功能通过** · 已记录一次 `SURFACE M3 PASS`，随后正常回到 Windows。 | PID 1 启动 `probe.bin`，`wait4` 回收同一子进程，退出码 42、信号 0，确认能回到 Windows。连续三次冷启动单列为稳定性复测。 |
 | **M4** · 多核与可用内存 | **实机功能通过** · 同簇双核、跨簇双核和双簇 12 核分别通过 4、5、9 档。 | 从同簇双核扩展到跨簇全 12 核。逐核验证 IPI 和定时器，扩展可用内存时避开保留区。 |
-| **M5** · 可操作桌面 | **待开发** | 从外置 SSD 启动 APFS 系统卷，使用软件渲染。验证 WindowServer、USB 键鼠、文件读回、30 分钟轻载和三次冷启动。 |
+| **M5** · 可操作桌面 | **开发中** · 实机 USB 路由通过，T5 读回待验证。QEMU 只读挂载 27.3 三卷，launchd 等待 AppleImage4。 | 从外置 SSD 启动 APFS 系统卷，使用软件渲染。验证 WindowServer、USB 键鼠、文件读回、30 分钟轻载和三次冷启动。 |
 | **M6** · 平板体验 | **待开发** | 接入 Surface 聚合模块（SAM），验证电池、温度和亮度。键盘盖拆装 10 次无卡键，复测触控板、触屏旋转、Wi-Fi 和蓝牙。 |
 | **M7** · 专项优化 | **待开发** | 内置 NVMe 从只读验证开始。分别验收 Metal、音频、相机、视频编解码、NPU、USB4 和睡眠唤醒。 |
 
@@ -108,6 +110,7 @@
 | [`tools/surface-m2/tests/`](tools/surface-m2/tests/) | 主机单元测试、VHE 切换和 QEMU 回归 |
 | [`tools/surface-m3/`](tools/surface-m3/) | 测试 PID 1、探针、只读内存盘和三入口诊断包 |
 | [`tools/surface-m4/`](tools/surface-m4/) | 核组配置、内存区间检查、九入口诊断包和模拟测试 |
+| [`tools/surface-m5/`](tools/surface-m5/) | 单入口诊断包、URS0、QEMU USB 与 APFS 系统启动验证 |
 
 在仓库根目录用 Python 3.9 或更高版本运行主机单元测试。完整的构建依赖和模拟器用例见 [M2 验证指南](docs/zh-CN/surface-m2.md)。终屏示例和实机验收步骤见 [M3 指南](docs/zh-CN/surface-m3.md)。[M4 指南](docs/zh-CN/surface-m4.md)列出了按键 4–9 对应的配置和逐核验收方法。
 
@@ -115,6 +118,7 @@
 python3 -m unittest discover -s tools/surface-m2/tests
 python3 -m unittest discover -s tools/surface-m3/tests
 python3 -m unittest discover -s tools/surface-m4/tests
+python3 -m unittest discover -s tools/surface-m5/tests
 ```
 
 > [!WARNING]
