@@ -171,3 +171,5 @@ python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --with-k27 --with-root --wit
 [measured] QEMU 11.2 三次独立启动均记录了 PID 1、104 次签名页检查，以及 18 至 19 个不同位置的 51 至 52 次系统调用往返。观察器用首个 EL0 返回地址和 `dyld` 入口确定加载基址，匹配 `svc #0x80` 指令、EL0 到 EL2 的异常和返回同一 ELR 的 ERET。`pid1-hcr` 另在退出 UEFI、关闭 MMU 和缓存后设置并回读 `0x88000010`，再执行正常的 VHE 切换并达到相同验收点。该测试只重现 HCR 初值，未模拟 Surface 固件或 GICv4。
 
 [measured] 观测终点是签名的 `dyld` 在 EL0 运行。内核报告 `vm_shared_region_start_address() returned 0x1`。这张只读盘没有 dyld 共享缓存和完整系统卷，尚未证实进入 `launchd` 主函数或完成子进程回收，不能据此宣称 M3、桌面或实机通过。
+
+此结论仅适用于 M2 的 Apple dyld 测试盘。[M3](surface-m3.md) 使用两个独立的静态测试程序，单独验证子进程的回收状态。

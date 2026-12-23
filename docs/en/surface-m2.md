@@ -171,3 +171,5 @@ python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --with-k27 --with-root --wit
 [measured] Three independent QEMU 11.2 boots recorded PID 1, 104 signed page checks each and 51–52 completed system calls at 18–19 distinct sites. The observer derives the load address from the first EL0 return and the `dyld` entry. It matches the `svc #0x80` instruction, the EL0-to-EL2 exception and ERET to the same ELR. After UEFI exit with translation and caches off, `pid1-hcr` sets and reads back `0x88000010`, executes the normal VHE transition and reaches the same checkpoint. This reproduces only the HCR input. QEMU does not emulate the Surface firmware or GICv4 here.
 
 [measured] Observation ends in signed `dyld` at EL0. The kernel reported `vm_shared_region_start_address() returned 0x1`. This read-only fixture lacks the dyld shared cache and a full system volume. It does not establish entry to `launchd` main, child reaping, M3, desktop startup or hardware acceptance.
+
+This result describes the M2 Apple dyld fixture. [M3](surface-m3.md) runs two separate static test programs and checks the child status independently.
