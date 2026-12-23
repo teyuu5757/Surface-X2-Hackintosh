@@ -40,7 +40,20 @@ def require(ok, why):
         raise ValueError(why)
 
 
-def verify_measurements(m0, m1, gtdt=None):
+def verify_vhe(cpu):
+    """Check v1.3's raw EL2 registers against its decoded display fields."""
+    fields = {"idAa64Mmfr1El1", "vh", "gic", "hcrEl2", "e2h", "tge", "vm"}
+    require(cpu.get("currentEL") == 2 and fields <= cpu.keys(), "need an EL2 v1.3 snapshot")
+    mmfr1, hcr = int(cpu["idAa64Mmfr1El1"], 0), int(cpu["hcrEl2"], 0)
+    require(0 <= mmfr1 < 1 << 64 and 0 <= hcr < 1 << 64, "invalid 64-bit register")
+    require((mmfr1 >> 8) & 15 == cpu["vh"] == 1 and cpu["gic"] in (1, 3),
+            "missing VHE or unsupported GIC system-register interface")
+    require(tuple((hcr >> bit) & 1 for bit in (34, 27, 0)) == (cpu["e2h"], cpu["tge"], cpu["vm"]),
+            "HCR_EL2 decode mismatch")
+    require(cpu["vm"] == 0, "firmware left stage 2 enabled")
+
+
+def verify_measurements(m0, m1, gtdt=None, require_vhe=False):
     """Check the Windows inventory and an independently transcribed EFI run."""
     require(m0["system"]["sku"] == SKU, "wrong model or generation")
     expected = [p for p, _ in CPUS]
@@ -48,6 +61,9 @@ def verify_measurements(m0, m1, gtdt=None):
     require(len(apic) == 1 and [int(v, 0) for v in apic[0]["enabledMpidrs"]] == expected,
             "Windows MADT differs")
     c, a, g = m1["cpu"], m1["acpi"], m1["gop"]
+    if require_vhe:
+        verify_vhe(c)
+        print(f'[OK] EL2 VH=1 E2H={c["e2h"]} TGE={c["tge"]} VM=0 GIC={c["gic"]}')
     require(c["currentEL"] in (1, 2) and c["cntfrqHz"] == COUNTER, "entry EL or CNTFRQ")
     require((int(c["bootMpidr"], 0) & 0xff00ffffff) == int(c["affinity"], 0) == BOOT, "boot MPIDR")
     mmfr = int(c["idAa64Mmfr0El1"], 0)
@@ -148,12 +164,14 @@ if __name__ == "__main__":
     ap.add_argument("--m0", type=Path)
     ap.add_argument("--m1", type=Path)
     ap.add_argument("--gtdt", type=Path, help="optional Surface M2 decoded GTDT JSON")
+    ap.add_argument("--require-vhe", action="store_true", help="require an eligible EL2 v1.3 snapshot")
     ap.add_argument("--output", type=Path, default=OUTPUT)
     args = ap.parse_args()
-    if bool(args.m0) != bool(args.m1) or (args.gtdt and not args.m0):
+    if bool(args.m0) != bool(args.m1) or ((args.gtdt or args.require_vhe) and not args.m0):
         ap.error("supply both --m0 and --m1, or neither for an offline build")
     if args.m0:
-        verify_measurements(*(json.loads(p.read_text(encoding="utf-8-sig")) for p in (args.m0, args.m1, args.gtdt) if p))
+        verify_measurements(*(json.loads(p.read_text(encoding="utf-8-sig")) for p in (args.m0, args.m1, args.gtdt) if p),
+                            require_vhe=args.require_vhe)
         print("[OK] Surface 2076 M0/M1, 12 MPIDR and GICR pairs, timer, GOP and high memory")
     from verify_stage1 import parse_adt
     data = build_surface_adt()
