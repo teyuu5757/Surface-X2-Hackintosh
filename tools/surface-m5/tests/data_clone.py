@@ -11,6 +11,8 @@ import tempfile
 import system_image as system
 
 MARKER = ".surface-m5-clone-check"
+GUI_MARKER = "Users/xnu/m5-gui.txt"
+GUI_CONTENT = b"surface-m5-desktop\n"
 
 
 def fingerprint(path):
@@ -47,7 +49,7 @@ def verify_marker(path):
             raise ValueError("Data marker contents do not match")
 
 
-def check_data(disk, directory, *, written):
+def check_data(disk, directory, *, written, gui=False):
     # QEMU must be stopped. Only mount the volume whose physical store belongs
     # to this disk image, even when other APFS containers exist on the host.
     report = json.loads((directory / "volumes.json").read_text())
@@ -76,6 +78,15 @@ def check_data(disk, directory, *, written):
                     verify_marker(base / MARKER)
                 elif os.path.lexists(base / MARKER):
                     raise ValueError("Data marker already exists")
+                if gui:
+                    path = base / GUI_MARKER
+                    if written:
+                        if (path.is_symlink() or not path.is_file() or
+                                base.resolve() not in path.resolve().parents or
+                                path.stat().st_size != len(GUI_CONTENT) or path.read_bytes() != GUI_CONTENT):
+                            raise ValueError("GUI-created Data file does not match")
+                    elif os.path.lexists(path):
+                        raise ValueError("GUI Data test file already exists")
             finally:
                 sp.run(["diskutil", "unmount", dev], stdout=sp.DEVNULL, check=True)
         finally:

@@ -7,8 +7,10 @@
 #include <IOKit/IODeviceMemory.h>
 #include <libkern/c++/OSArray.h>
 #include <libkern/c++/OSData.h>
+#include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSString.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
 #include <sys/sysctl.h>
@@ -32,6 +34,9 @@ static bool published;
 
 #if M5_PORT >= 2
 #include "OriginalUsbXhciABI.h"
+#include <IOKit/storage/IOMedia.h>
+#include <IOKit/storage/IOStorageProtocolCharacteristics.h>
+#include <pexpert/pexpert.h>
 #if M5_PORT == 3
 #include "StorageMapper.inc"
 #include "Resume.h"
@@ -196,8 +201,72 @@ private:
     IOSimpleLock *lock = nullptr;
     static void service(void *, wait_result_t);
     bool probeHost();
+#if M5_PORT >= 2
+    char bootStore[37] = {}, bootISC[37] = {};
+    IONotifier *bootMediaNotifier = nullptr;
+    bool configureBootMedia();
+    static bool bootMediaPublished(void *, void *, IOService *, IONotifier *);
+#endif
 };
 OSDefineMetaClassAndStructors(SurfaceHost, IOService)
+
+#if M5_PORT >= 2
+// The upstream X1ENVMeBlock presents the macOS disk as a virtual internal
+// interface. Apply that same protocol to the two identified APFS stores
+// below this controller before their filesystem drivers are probed.
+bool SurfaceHost::bootMediaPublished(void *target, void *, IOService *media, IONotifier *)
+{
+    auto *self = static_cast<SurfaceHost *>(target);
+    auto *uuid = OSDynamicCast(OSString, media->getProperty(kIOMediaUUIDKey));
+    if (!uuid || (!uuid->isEqualTo(self->bootStore) && !uuid->isEqualTo(self->bootISC))) {
+        return true;
+    }
+    IOService *parent = media->getProvider();
+    while (parent && parent != self) {
+        parent = parent->getProvider();
+    }
+    if (parent != self) {
+        return true;
+    }
+    auto *existing = media->copyProperty(kIOPropertyProtocolCharacteristicsKey, gIOServicePlane);
+    auto *dictionary = OSDynamicCast(OSDictionary, existing);
+    auto *protocol = dictionary ? OSDictionary::withDictionary(dictionary) :
+        OSDictionary::withCapacity(2);
+    auto *bus = OSString::withCString(kIOPropertyPhysicalInterconnectTypeVirtual);
+    auto *location = OSString::withCString(kIOPropertyInternalKey);
+    const bool published = protocol && bus && location &&
+        protocol->setObject(kIOPropertyPhysicalInterconnectTypeKey, bus) &&
+        protocol->setObject(kIOPropertyPhysicalInterconnectLocationKey, location) &&
+        media->setProperty(kIOPropertyProtocolCharacteristicsKey, protocol);
+    OSSafeReleaseNULL(existing);
+    OSSafeReleaseNULL(protocol);
+    OSSafeReleaseNULL(bus);
+    OSSafeReleaseNULL(location);
+    IOLog("Surface M5 desktop boot store virtual interface=%u\n", published);
+    return true;
+}
+
+bool SurfaceHost::configureBootMedia()
+{
+    const bool system = PE_parse_boot_arg_str("surface-m5-root-media", bootStore, sizeof(bootStore));
+    const bool isc = PE_parse_boot_arg_str("surface-m5-isc-media", bootISC, sizeof(bootISC));
+    if (!system && !isc) {
+        return true;
+    }
+    if (!system || !isc || strnlen(bootStore, sizeof(bootStore)) != 36 ||
+        strnlen(bootISC, sizeof(bootISC)) != 36 || !strcmp(bootStore, bootISC)) {
+        return false;
+    }
+    auto *match = IOService::serviceMatching(kIOMediaClass);
+    if (!match) {
+        return false;
+    }
+    bootMediaNotifier = IOService::addMatchingNotification(gIOFirstPublishNotification,
+        match, bootMediaPublished, this, nullptr);
+    match->release();
+    return bootMediaNotifier != nullptr;
+}
+#endif
 
 IOReturn SurfaceHost::getInterruptType(int i, int *out)
 {
@@ -350,6 +419,11 @@ bool SurfaceHost::start(IOService *p)
 {
     if (!IOService::start(p)) return false;
     bool ok = probeHost();
+#if M5_PORT >= 2
+    if (ok && active) {
+        ok = configureBootMedia();
+    }
+#endif
     state.errors = !ok;
     IOLog("Surface M5 host=%x sid=%x cap=%x ports=%u active=%x stage=%u error=%u\n",
           state.host, state.sid, state.cap, state.ports, state.connected, state.stage, state.errors);

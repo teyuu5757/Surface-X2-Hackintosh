@@ -6,6 +6,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 DVM="${DVM_DIR:-$ROOT/refs/Droid-VM_macOS-DroidVM}"
 OUT="$ROOT/build/surface-m2/kernel-el2"
 M5=0
+DESKTOP=0
 M4=0
 M3=0
 ROOT_TEST=0
@@ -18,6 +19,10 @@ case "${1:-}" in
   --kc-test) ROOT_TEST=1; OUT="$OUT-kc"; shift ;;
   --root-test) ROOT_TEST=1; OUT="$OUT-root"; shift ;;
 esac
+if [ "$M5" -eq 1 ] && [ "${X1E_KC_PROFILE:-legacy}" = 26C60 ]; then
+  DESKTOP=1
+  OUT="$ROOT/build/surface-m5/26C60/kernel-el2"
+fi
 XNU="${1:-$DVM/out/k27/xnu}"
 PATCH="$ROOT/patches/xnu-surface-m2"
 K27_TREE=e023dd3da56fbd707c3fd179b029482ee0741be3
@@ -75,9 +80,31 @@ fi
 if [ "$M5" -eq 1 ]; then
   # The graphics dependency closure imports two RTBuddy logging symbols.
   patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/patches/xnu-x1e/0010-x1e-rtbuddy-coprocessor-log-stubs.patch"
+  if [ "$DESKTOP" -eq 1 ]; then
+    # Use the original X1E macOS compatibility patches on the Surface EL2 tree.
+    for patch in 0015-x1e-aks-and-scrd-standin 0016-x1e-preboot-mount-sip-and-vnodes \
+                 0017-x1e-macos27-syscalls-and-amfi-bypass 0020-x1e-platform-serial-string \
+                 0022-x1e-deny-exec-stand-in 0027-x1e-user-16k-va-alignment \
+                 0033-x1e-commpage-crypto-from-isar0 0039-x1e-necp-signing-id-without-appid \
+                 0040-x1e-ane-user-chip-id 0041-x1e-26c60-launch-constraints \
+                 0042-x1e-enable-config-volfs 0043-x1e-dev-no-assertions; do
+      patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/patches/xnu-x1e/$patch.patch"
+    done
+    # Reproduce the upstream platform RTC/power preparation before its X1E patches.
+    for patch in ArmDTPlatform-pl030-rtc ArmDTPlatform-power-hierarchy; do
+      git -C "$ROOT/refs/Droid-VM_macOS-DroidVM" show "68afa90f8a39b41d1dfbfc30572a0a3b71986007:patches/drivers/$patch.patch" |
+        patch -F 0 -s -p1 -d "$STAGE/platform/ArmDTPlatform"
+    done
+    for patch in ArmDTPlatform-x1e-rtc-clock ArmDTPlatform-x1e-services; do
+      patch -F 0 -s -p1 -d "$STAGE/platform" < "$ROOT/patches/drivers/$patch.patch"
+    done
+  fi
   patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/patches/xnu-surface-m5/0001-apfs-root-observation.patch"
   patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/patches/xnu-surface-m5/0002-apfs-volume-roles.patch"
   patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/patches/xnu-surface-m5/0003-kernel-data-update.patch"
+  if [ "$DESKTOP" -eq 1 ]; then
+    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/patches/xnu-surface-m5/0004-desktop-preboot.patch"
+  fi
   cp "$ROOT/tools/surface-m5/surface_m5.inc" "$STAGE/xnu/bsd/kern/"
 fi
 cp "$ROOT/tools/surface-m2/surface_el2_entry.inc" "$STAGE/xnu/osfmk/arm64/"

@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Stage the upstream 26C60 live APFS boot for QEMU or the measured Surface."""
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import runpy
+import shutil
+import subprocess as sp
+import tempfile
+import zlib
+
+import collection as col
+import package as pkg
+import system_image as system
+from board import ROOT, WORK, profile
+from build_x1e_adt import adt_node, build_adt, cstr, u32
+from desktop_disk import fingerprint
+from package import F, profiles
+
+WORKSPACE_JOB = "Library/LaunchDaemons/org.droidvm.run.0.plist"
+
+
+def workspace_job():
+    # DroidVM TODO.md at the collection's pinned revision documents this
+    # first-login recovery. Its stage-gpu-plugin.py --run job waits for the
+    # GUI domain, allows loginwindow another 120 seconds and starts missing
+    # workspace agents. The prepared xnulinux account has UID 501.
+    command = """sleep 60
+until /bin/launchctl print gui/501 >/dev/null 2>&1 && [ "$(/usr/bin/stat -f %u /dev/console)" = 501 ]; do sleep 5; done
+sleep 120
+[ "$(/usr/bin/stat -f %u /dev/console)" = 501 ] || exit 0
+for pair in Dock:com.apple.Dock.agent Finder:com.apple.Finder SystemUIServer:com.apple.SystemUIServer.agent; do
+    process=${pair%%:*}
+    label=${pair#*:}
+    if ! /usr/bin/pgrep -u 501 -x "$process" >/dev/null 2>&1; then
+        echo "DroidVM workspace: starting $label"
+        /bin/launchctl kickstart "gui/501/$label"
+    fi
+done
+"""
+    return plistlib.dumps({"Label": "org.droidvm.run.0", "RunAtLoad": True,
+                           "ProgramArguments": ["/bin/sh", "-c", command]}, fmt=plistlib.FMT_XML)
+
+
+def workspace_copy(image, destination, report, layout):
+    """Install the upstream one-shot job on a separate local prepared image."""
+    if (os.path.lexists(destination) or
+            not destination.resolve().is_relative_to(WORK.resolve())):
+        raise ValueError("choose a new local M5 workspace-copy directory")
+    source = fingerprint(image)
+    staged = Path(tempfile.mkdtemp(prefix="workspace-", dir=destination.parent))
+    disk = staged / "mac.img"
+    attached = False
+    try:
+        sp.run(["/bin/cp", "-c", image, disk], check=True)
+        if disk.samefile(image) or disk.stat().st_nlink != 1 or system.inspect(disk, partition_ids=True) != layout:
+            raise ValueError("invalid writable image copy")
+        for name in ("mac.conf", "trustcache.bin"):
+            shutil.copyfile(image.parent / name, staged / name)
+        info = system.plist("hdiutil", "attach", "-nomount", "-noverify", "-plist", "-imagekey",
+                            "diskimage-class=CRawDiskImage", "-blocksize", str(layout["sector"]), str(disk.resolve()))
+        attached = True
+        whole = system.unique(e["dev-entry"] for e in info["system-entities"]
+                              if e.get("content-hint") == "GUID_partition_scheme")
+        if not re.fullmatch(r"/dev/disk[0-9]+", whole):
+            raise ValueError("unexpected image attachment")
+        try:
+            root, boot, roles = system.attached_group(whole[5:], layout)
+            if (root, boot) != (report["root"], report["boot"]):
+                raise ValueError("unexpected image volume group")
+            dev = roles["Data"]["DeviceIdentifier"]
+            base = Path(tempfile.mkdtemp())
+            mounted = False
+            try:
+                sp.run(["diskutil", "mount", "-mountPoint", base, dev], check=True, stdout=sp.DEVNULL)
+                mounted = True
+                meta = system.plist("diskutil", "info", "-plist", dev)
+                if (not base.samefile(meta["MountPoint"]) or os.statvfs(base).f_flag & os.ST_RDONLY or
+                        system.guid(meta["VolumeUUID"]) != system.guid(roles["Data"]["APFSVolumeUUID"]) or
+                        not (base / "Users/xnu/.skipbuddy").is_file()):
+                    raise ValueError("wrong Data mount or missing upstream test account")
+                job = base / WORKSPACE_JOB
+                if (os.path.lexists(job) or not job.parent.is_dir() or job.parent.is_symlink() or
+                        base.resolve() not in job.parent.resolve().parents):
+                    raise ValueError("unsafe workspace job destination")
+                with tempfile.NamedTemporaryFile() as plist:
+                    plist.write(workspace_job())
+                    plist.flush()
+                    sp.run(["sudo", "-n", "install", "-o", "0", "-g", "0", "-m", "0644", plist.name, job], check=True)
+                if job.stat().st_uid != 0 or job.read_bytes() != workspace_job():
+                    raise ValueError("workspace job readback failed")
+            finally:
+                if mounted:
+                    sp.run(["diskutil", "unmount", dev], check=True, stdout=sp.DEVNULL)
+                base.rmdir()
+        finally:
+            sp.run(["hdiutil", "detach", whole], check=True, stdout=sp.DEVNULL)
+            attached = False
+        if fingerprint(image) != source or system.inspect(disk, partition_ids=True) != layout:
+            raise ValueError("prepared source or GPT changed")
+        staged.rename(destination)
+    finally:
+        if staged.exists() and not attached:
+            shutil.rmtree(staged)
+
+
+def image_metadata(image, metadata):
+    """Confirm the disk prepared by xnulinux still has the installer volume group."""
+    report = json.loads((metadata / "volumes.json").read_text())
+    layout = system.inspect(image, partition_ids=True)
+    if report["build"] != "26C60" or layout["sector"] != 512:
+        raise ValueError("26C60 desktop requires the matching 512-byte macOS disk")
+    for role in ("isc", "system"):
+        if layout[role]["container"] != report[role]["container"]:
+            raise ValueError("prepared disk container differs from the installed source")
+    conf = dict(line.split("=", 1) for line in (image.parent / "mac.conf").read_text().splitlines())
+    if (system.guid(conf["ROOT_UUID"]) != report["root"] or
+            system.guid(conf["BOOT_UUID"]) != report["boot"] or conf["MACOS"] != "27.3"):
+        raise ValueError("xnulinux mac.conf does not match the installed volume group")
+    cache = metadata / "system.trustcache"
+    if system.check_cache(cache) != (report["cache"], report["entries"]):
+        raise ValueError("trust cache differs from the installed build")
+    return report, layout, cache.read_bytes()
+
+
+def check_prepared(image, report, layout):
+    with system.readonly(image, layout["sector"]) as whole:
+        root, boot, roles = system.attached_group(whole, layout)
+        if (root, boot) != (report["root"], report["boot"]):
+            raise ValueError("wrong System/Data volume group")
+        required = {
+            "System": ("usr/lib/dyld", "usr/lib/libLaunchServicesSupport.dylib"),
+            "Preboot": ("Cryptexes/OS/System/Library/dyld/dyld_shared_cache_arm64e", "Cryptexes/App"),
+            "Data": ("Library/GPUBundles/XnuCpuMetal.bundle/Contents/MacOS/XnuCpuMetal",
+                     "Library/LaunchDaemons/xnulinux.preboot.plist"),
+        }
+        for role, paths in required.items():
+            dev = roles[role]["DeviceIdentifier"]
+            with tempfile.TemporaryDirectory() as mp:
+                sp.run(["diskutil", "mount", "readOnly", "-mountPoint", mp, dev],
+                       check=True, stdout=sp.DEVNULL)
+                try:
+                    base = Path(mp)
+                    if not all((base / path).exists() for path in paths):
+                        raise ValueError("incomplete upstream " + role + " preparation")
+                    if role == "System":
+                        version = plistlib.loads((base / "System/Library/CoreServices/SystemVersion.plist").read_bytes())
+                        if version["ProductBuildVersion"] != report["build"]:
+                            raise ValueError("prepared disk is the wrong macOS build")
+                finally:
+                    sp.run(["diskutil", "unmount", dev], check=True, stdout=sp.DEVNULL)
+
+
+def identity(report):
+    path = col.DESKTOP / "machine.env"
+    if not path.exists():
+        fields = runpy.run_path(str(ROOT / "tools/gen-identity.py"))["new_identity"]()
+        fields.update(X1E_ROOT_UUID=report["root"], X1E_BOOT_UUID=report["boot"])
+        with path.open("x") as stream:
+            stream.writelines(f"{key}={value}\n" for key, value in fields.items())
+        path.chmod(0o600)
+    stored = dict(line.split("=", 1) for line in path.read_text().splitlines())
+    if (stored["X1E_ROOT_UUID"], stored["X1E_BOOT_UUID"]) != (report["root"], report["boot"]):
+        raise ValueError("desktop identity belongs to a different installed volume group")
+    return path
+
+
+def boot_tree(record, report, port, seed=None):
+    path = identity(report)
+    fields = dict(line.split("=", 1) for line in path.read_text().splitlines())
+    fields["X1E_MACHINE_ENV"] = str(path)
+    previous = {key: os.environ.get(key) for key in fields}
+    try:
+        os.environ.update(fields)
+        source = profiles.parse_adt(build_adt(window_gib=F.gib, for_kc=True, lp_sip0=0x802,
+            include_ramdisk=False, identity="Mac17,11", display_gamut="sRGB"))
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    # The same upstream chosen/product properties on the measured Surface or
+    # the existing QEMU Surface controller. No X1E peripheral register nodes.
+    hardware = profiles.parse_adt(profiles.tree(F, record, virt=port == 2, seed=seed))
+    chosen = source["children"]["chosen"]["props"]
+    for name in ("random-seed", "dram-base", "dram-size", "darwinboot-memory-size"):
+        chosen[name] = hardware["children"]["chosen"]["props"][name]
+    chosen.pop("darwinboot-memory-outside", None)
+    source["props"]["compatible"] = hardware["props"]["compatible"]
+    for name in ("cpus", "psci", "arm-io"):
+        source["children"][name] = hardware["children"][name]
+    source["children"]["arm-io"]["children"]["gpu"] = profiles.parse_adt(
+        adt_node("gpu", [("compatible", cstr("paravirtualizedgraphics,gpu")), ("surface-gop", u32(1))]))
+
+    def encode(node):
+        props = node["props"].copy()
+        name = props.pop("name").rstrip(b"\0").decode("ascii")
+        return adt_node(name, props.items(), [encode(child) for child in node["children"].values()])
+
+    return encode(source)
+
+
+def boot_args(layout, port):
+    # The upstream compatibility arguments, with the Surface counter frequency
+    # and UUIDs of the two prepared APFS physical stores.
+    # DroidVM's host-scheduled vCPUs use longer lock and debugger IPI timeouts.
+    # QEMU TCG needs the same allowance; Surface runs directly on its CPUs.
+    timeouts = " ml-timeout-lock-scale=40 ml-timeout-debug-ack-scale=100" if port == 2 else ""
+    return (F.args.replace(" rd=md0", "") + " surface-m5=6 vc-text=1 rootauth=0"
+            " amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60"
+            f" droidvm-timebase-hz=19200000{timeouts}"
+            " k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond"
+            f" surface-m5-root-media={layout['system']['partition']}"
+            f" surface-m5-isc-media={layout['isc']['partition']}")
+
+
+def evidence(base, port):
+    raw = (base / "record.json").read_bytes()
+    record = json.loads(raw)
+    required = {col.BUNDLE, col.DISPLAY, col.AES_COMPAT, col.AES_EAN, col.CPU_METAL, col.ETHERNET}
+    if (record["source"] != col.DESKTOP_PIN or record["kernel"] != col.kc.digest(col.DESKTOP_KERNEL) or
+            record["port"] != port or not required.issubset(record["members"]) or
+            record["fileset"] != col.kc.digest(base / "m5.kc") or
+            record["inputs"] != col.inputs(port, display=True, desktop=True)):
+        raise ValueError("unmatched 26C60 desktop collection")
+    return raw
+
+
+def header(base, tree, cache, args):
+    return (pkg.m3.array("SurfaceM5Trust", cache) + "#define SURFACE_M5_DESKTOP 1\n" +
+            f'STATIC CONST CHAR16 SurfaceM5Args[] = L"{args}";\n' +
+            f'#define SURFACE_M5_KERNEL_CRC {zlib.crc32((base / "m5.kc").read_bytes())}U\n' +
+            f'#define SURFACE_M5_TREE_CRC {zlib.crc32(tree)}U\n')
+
+
+def stage(esp, base, port, tree, cache, args):
+    if (esp.exists() or esp.is_symlink() or
+            not esp.resolve().is_relative_to(col.DESKTOP.resolve())):
+        raise ValueError("Stage into a new local 26C60 build directory")
+    loader = (base / "efi/DarwinBoot.efi").read_bytes()
+    if (loader.count(cache) != 1 or (args + "\0").encode("utf-16-le") not in loader or
+            "SURFACE-M5 APFS before EBS".encode("utf-16-le") not in loader):
+        raise ValueError("wrong desktop EFI")
+    config = pkg.menu(port).replace(b'initrd = "m5.img"\n', b"").replace(pkg.args(port).encode(), args.encode())
+    config = re.sub(rb'(?m)^title = "M5 [^"]+"$', b'title = "M5 macOS 27.3 (26C60)"', config)
+    with tempfile.TemporaryDirectory(dir=esp.parent) as tmp:
+        folder = Path(tmp) / "esp"
+        boot = folder / "EFI/BOOT"
+        menu = folder / pkg.MENU
+        boot.mkdir(parents=True)
+        menu.mkdir(parents=True)
+        shutil.copyfile(base / "efi/UniXNU.efi", boot / "BOOTAA64.EFI")
+        (menu / "DarwinBoot.efi").write_bytes(loader)
+        (menu / "unixnu.toml").write_bytes(config)
+        shutil.copyfile(base / "m5.kc", menu / "m5.kc")
+        (menu / "m5.kc.adt").write_bytes(tree)
+        (menu / "m5.kc.trustcache").write_bytes(cache)
+        shutil.copyfile(col.kc.BUILD / "License-corecrypto.txt", folder / "License-corecrypto.txt")
+        files = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file()}
+        (folder / "SHA256SUMS").write_text(pkg.sums(folder, files))
+        folder.rename(esp)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", type=Path, help="mac.img produced by upstream mk-macvm-disk.sh")
+    parser.add_argument("--metadata", type=Path, default=WORK / "verified")
+    devices = parser.add_mutually_exclusive_group()
+    devices.add_argument("--virt", action="store_true")
+    devices.add_argument("--storage", type=Path, help="measured URS0 Windows report")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--verify", action="store_true")
+    actions.add_argument("--stage", type=Path, help="new local ESP directory, no device writes")
+    actions.add_argument("--identity-only", action="store_true", help="prepare the private identity before compiling the KC")
+    actions.add_argument("--workspace-copy", type=Path, help="new local prepared image with the upstream first-login workspace job")
+    options = parser.parse_args()
+    os.umask(0o077)
+    report, layout, cache = image_metadata(options.image, options.metadata)
+    check_prepared(options.image, report, layout)
+    if options.workspace_copy:
+        workspace_copy(options.image, options.workspace_copy, report, layout)
+        print("Verified upstream workspace job on a separate prepared disk")
+        raise SystemExit(0)
+    if options.identity_only:
+        col.DESKTOP.mkdir(mode=0o700, exist_ok=True)
+        identity(report)
+        print("Verified private desktop identity")
+        raise SystemExit(0)
+    if not (options.virt or options.storage):
+        parser.error("choose --virt or --storage")
+    port, _ = profile(options)
+    base = col.DESKTOP / ("virt-apfs" if port == 2 else "storage")
+    record = evidence(base, port)
+    args = boot_args(layout, port)
+    if options.verify or options.stage:
+        tree = (base / "m5.kc.adt").read_bytes()
+        seed = profiles.parse_adt(tree)["children"]["chosen"]["props"]["random-seed"]
+        if tree != boot_tree(record, report, port, seed) or (base / "SurfaceM5.h").read_text() != header(base, tree, cache, args):
+            raise ValueError("rebuild the desktop boot inputs")
+    else:
+        tree = boot_tree(record, report, port)
+        (base / "m5.kc.adt").write_bytes(tree)
+        (base / "SurfaceM5.h").write_text(header(base, tree, cache, args))
+    if options.stage:
+        stage(options.stage, base, port, tree, cache, args)
+    print("Verified original 26C60 desktop inputs for", base.name)

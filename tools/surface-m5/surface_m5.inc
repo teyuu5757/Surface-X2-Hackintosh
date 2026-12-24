@@ -5,6 +5,7 @@ volatile unsigned int surface_m5_apfs_stage;
 volatile unsigned int surface_m5_mounts;
 volatile unsigned int surface_m5_data_stage;
 static bool surface_m5_clone;
+static bool surface_m5_desktop;
 
 static bool
 surface_m5_check_apfs(void)
@@ -22,6 +23,16 @@ surface_m5_check_apfs(void)
     // The measured tablet allocation starts above the end of this range.
     surface_m5_clone = mode == 6 && gPhysBase >= 0x40000000ULL &&
         real_avail_end <= 0x440000000ULL && real_avail_end - gPhysBase == (12ULL << 30);
+    // Both desktop builds name the prepared APFS stores. On the tablet,
+    // permit this only in the same measured window as the URS0 mapper.
+    char store[37] = {0}, isc[37] = {0};
+    surface_m5_desktop = mode == 6 &&
+        (surface_m5_clone || (gPhysBase == 0x8c0004000ULL &&
+        real_avail_end - gPhysBase == (12ULL << 30))) &&
+        PE_parse_boot_arg_str("surface-m5-root-media", store, sizeof(store)) &&
+        PE_parse_boot_arg_str("surface-m5-isc-media", isc, sizeof(isc)) &&
+        strnlen(store, sizeof(store)) == 36 && strnlen(isc, sizeof(isc)) == 36 &&
+        strcmp(store, isc);
     surface_m5_apfs_stage = 1;
     if (rootvnode && vnode_isvroot(rootvnode) && (mp = vnode_mount(rootvnode))) {
         vfs_name(mp, name);
@@ -43,7 +54,9 @@ surface_m5_mount_role(const char *path, uint32_t role, mount_t origin, bool writ
     mount_t mp = NULL;
     vnode_t vp = NULLVP;
     char name[MFSTYPENAMELEN] = {0};
-    if (writable && (!surface_m5_clone || role != KERNEL_MOUNT_DATAVOL)) {
+    if (writable &&
+        !(role == KERNEL_MOUNT_DATAVOL && (surface_m5_clone || surface_m5_desktop)) &&
+        !(role == KERNEL_MOUNT_PREBOOTVOL && surface_m5_desktop)) {
         return NULL;
     }
     const int flags = writable ? 0 : MNT_RDONLY;
@@ -67,17 +80,18 @@ surface_m5_mount_role(const char *path, uint32_t role, mount_t origin, bool writ
     }
     if (mp && writable && vfs_isrdonly(mp) && !(vfs_flags(mp) & MNT_SNAPSHOT)) {
         // Mount-by-role may inherit the sealed root's read-only state.
-        // Ask VFS to update only this Data volume. Do not alter mp flags.
+        // Ask VFS to update the same volume through its normal mount path.
         const int keep = (int)vfs_flags(mp) & ~(MNT_RDONLY | MNT_CMDFLAGS);
-        printf("Surface M5 APFS Data initial flags=%x\n", (int)vfs_flags(mp));
+        printf("Surface M5 APFS %s initial flags=%x\n", path, (int)vfs_flags(mp));
         error = kernel_mount("apfs", NULLVP, NULLVP, path, NULL, 0,
             keep | MNT_UPDATE | MNT_NOFOLLOW, 0, ctx);
-        printf("Surface M5 APFS Data update error=%d flags=%x\n", error, (int)vfs_flags(mp));
+        printf("Surface M5 APFS %s update error=%d flags=%x\n", path, error, (int)vfs_flags(mp));
     }
     if (mp && !error && (vfs_flags(mp) & (MNT_ROOTFS | MNT_RDONLY)) != flags) {
         error = EROFS;
     }
-    printf("Surface M5 APFS %s %s error=%d\n", path, writable ? "clone-rw" : "read-only", error);
+    printf("Surface M5 APFS %s %s error=%d\n", path,
+        writable ? (surface_m5_clone ? "clone-rw" : "rw") : "read-only", error);
     return error ? NULL : mp;
 }
 
@@ -135,7 +149,7 @@ surface_m5_mount_group(void)
     }
     mount_t origin = vnode_mount(rootvnode);
     mount_t preboot = surface_m5_mount_role("/System/Volumes/Preboot",
-        KERNEL_MOUNT_PREBOOTVOL, origin, false);
+        KERNEL_MOUNT_PREBOOTVOL, origin, surface_m5_desktop);
     if (preboot) {
         surface_m5_mounts |= 1;
     }
@@ -143,13 +157,14 @@ surface_m5_mount_group(void)
         return;
     }
     mount_t data = surface_m5_mount_role("/System/Volumes/Data",
-        KERNEL_MOUNT_DATAVOL, origin, surface_m5_clone);
+        KERNEL_MOUNT_DATAVOL, origin, surface_m5_clone || surface_m5_desktop);
     if (data && data != preboot) {
         surface_m5_mounts |= 2;
     }
     printf("Surface M5 APFS volume roles=%u\n", surface_m5_mounts);
     if (surface_m5_clone && surface_m5_mounts == 3 &&
-        (vfs_flags(origin) & MNT_RDONLY) && (vfs_flags(preboot) & MNT_RDONLY)) {
+        (vfs_flags(origin) & MNT_RDONLY) &&
+        (surface_m5_desktop || (vfs_flags(preboot) & MNT_RDONLY))) {
         surface_m5_data_stage = 1;
         int error = surface_m5_clone_io(data, true);
         if (!error) {

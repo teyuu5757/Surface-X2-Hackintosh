@@ -5,8 +5,12 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SURFACE_KC=""
+SURFACE_DESKTOP=0
 if [[ "$#" == 1 && ( "$1" == --surface-m3 || "$1" == --surface-m4 || "$1" == --surface-m5 ) ]]; then
   SURFACE_KC="${1#--surface-}"
+  if [[ "$SURFACE_KC" == m5 && "${X1E_KC_PROFILE:-legacy}" == 26C60 ]]; then
+    SURFACE_DESKTOP=1
+  fi
   set -- --surface-m2 --kc-test
 fi
 DVM="${DVM_DIR:-$HOME/Documents/Github/xnulinux-dvm}"
@@ -49,6 +53,11 @@ case "${1:-}" in
       if [[ -n "$SURFACE_KC" ]]; then
         X1E_SOURCE="$ROOT/build/surface-$SURFACE_KC/kernel-el2"
         KERNEL_OUT="$ROOT/build/surface-$SURFACE_KC/kernel-surface-$SURFACE_KC.macho"
+        if [[ "$SURFACE_DESKTOP" == 1 ]]; then
+          OUT_EFI="$ROOT/build/surface-m5/26C60"
+          X1E_SOURCE="$OUT_EFI/kernel-el2"
+          KERNEL_OUT="$OUT_EFI/kernel-surface-m5.macho"
+        fi
       fi
       if [[ "$SURFACE_KC" == m3 ]]; then
         grep -q 'surface_m3_wait_pid = retval' "$X1E_SOURCE/xnu/bsd/kern/kern_exit.c"
@@ -98,8 +107,13 @@ case "${1:-}" in
       echo "usage: $0 --surface-m2 [--kc-test | --verify-corecrypto /path/to/apple-corecrypto [--with-pthread /path/to/libpthread [--root-test|--checkpoint-test]]]" >&2
       exit 2
     fi
-    DARWIN_VERSION=25.5.0
-    X1E_KC_PROFILE=legacy
+    if [[ "$SURFACE_DESKTOP" == 1 ]]; then
+      DARWIN_VERSION=27.3.0
+      X1E_KC_PROFILE=26C60
+    else
+      DARWIN_VERSION=25.5.0
+      X1E_KC_PROFILE=legacy
+    fi
     export GUNYAH_LINUX_BIN="$TC/bin26"
     export PATH="/usr/lib/llvm-21/bin:$PATH"
     export SURFACE_LLVM_AR="$(command -v llvm-ar || true)"

@@ -225,6 +225,7 @@ hid_out = Path(sys.argv[21]).resolve()
 usb_src = Path(sys.argv[22]).resolve()
 usb_out = Path(sys.argv[23]).resolve()
 
+desktop_specs = json.loads((aes_src.parent.parent / "desktop-drivers.json").read_text())
 record = json.JSONDecoder().raw_decode(recipe_path.read_text())[0]
 
 def compile_obj(src_path: Path, obj_path: Path, extra_flags=None, is_c: bool = False):
@@ -274,40 +275,8 @@ def compile_obj(src_path: Path, obj_path: Path, extra_flags=None, is_c: bool = F
 aes_obj = aes_out / "X1ESoftwareAES.o"
 compile_obj(aes_src, aes_obj)
 (aes_out / "objects.json").write_text(json.dumps([str(aes_obj)], indent=2) + "\n")
-(aes_out / "X1ESoftwareAES.json").write_text(json.dumps({
-    "name": "X1ESoftwareAES",
-    "bundle": "com.x1e.driver.SoftwareAES",
-    "version": "1.0.0",
-    "objects": str(aes_out / "objects.json"),
-    "start": "_x1e_native_aes_start",
-    "stop": "_x1e_native_aes_stop",
-    "libraries": {
-        "com.apple.iokit.IOCryptoAcceleratorFamily": "1.0.0",
-        "com.apple.kpi.bsd": "18.0.0",
-        "com.apple.kpi.iokit": "18.0.0",
-        "com.apple.kpi.libkern": "18.0.0",
-        "com.apple.kpi.mach": "18.0.0",
-        "com.apple.kpi.private": "18.0.0",
-        "com.apple.kpi.unsupported": "18.0.0"
-    },
-    "personalities": {
-        "X1ESoftwareAES": {
-            "CFBundleIdentifier": "com.x1e.driver.SoftwareAES",
-            "IOClass": "X1ESoftwareAES",
-            "IOProviderClass": "IOResources",
-            "IOResourceMatch": "IOBSD",
-            "IOProbeScore": 1000,
-            "IOMatchCategory": "X1ESoftwareAES"
-        }
-    },
-    "vtable": {
-        "class": "X1ESoftwareAES",
-        "base": "IOAESAccelerator",
-        "base_kext": "com.apple.iokit.IOCryptoAcceleratorFamily",
-        "slots": 285,
-        "ignore_slots": [16]
-    }
-}, indent=2) + "\n")
+(aes_out / "X1ESoftwareAES.json").write_text(json.dumps(dict(desktop_specs["X1ESoftwareAES"],
+    objects=str(aes_out / "objects.json")), indent=2) + "\n")
 
 standin_obj = standin_out / "X1EPlatformStandIn.o"
 compile_obj(standin_src, standin_obj)
@@ -449,126 +418,20 @@ for c_name in ("X1EVpu33Hfi.c",):
 metal_obj = metal_out / "X1ECpuMetal.o"
 compile_obj(metal_src, metal_obj)
 (metal_out / "objects.json").write_text(json.dumps([str(metal_obj)], indent=2) + "\n")
-(metal_out / "X1ECpuMetal.json").write_text(json.dumps({
-    "name": "X1ECpuMetal",
-    "bundle": "com.x1e.driver.CpuMetal",
-    "version": "1.0.0",
-    "objects": str(metal_out / "objects.json"),
-    "start": "_x1e_cpumetal_start",
-    "stop": "_x1e_cpumetal_stop",
-    "libraries": {
-        "com.apple.iokit.IOGraphicsFamily": "1.0.0b1",
-        "com.apple.kpi.iokit": "18.0.0",
-        "com.apple.kpi.libkern": "18.0.0",
-        "com.apple.kpi.mach": "18.0.0"
-    },
-    "personalities": {
-        "X1ECpuMetal": {
-            "CFBundleIdentifier": "com.x1e.driver.CpuMetal",
-            "IOClass": "XnuCpuMetalAccelerator",
-            "IOProviderClass": "IOResources",
-            "IOResourceMatch": "IOKit",
-            "IOMatchCategory": "IOAccelerator",
-            "MetalPluginName": "XnuCpuMetal",
-            "MetalPluginClassName": "XnuCpuMetalDevice"
-        }
-    },
-    "vtable": {
-        "class": "XnuCpuMetalAccelerator",
-        "base": "IOAccelerator",
-        "base_kext": "com.apple.iokit.IOGraphicsFamily",
-        "slots": 272,
-        "ignore_slots": [16]
-    }
-}, indent=2) + "\n")
+(metal_out / "X1ECpuMetal.json").write_text(json.dumps(dict(desktop_specs["X1ECpuMetal"],
+    objects=str(metal_out / "objects.json")), indent=2) + "\n")
 
 ean_obj = ean_out / "X1EEAN.o"
 compile_obj(ean_src, ean_obj)
 (ean_out / "objects.json").write_text(json.dumps([str(ean_obj)], indent=2) + "\n")
-(ean_out / "X1EEAN.json").write_text(json.dumps({
-    "name": "X1EEAN",
-    "bundle": "com.x1e.driver.EAN",
-    "version": "1.0.0",
-    "objects": str(ean_out / "objects.json"),
-    "start": "_x1e_ean_start",
-    "stop": "_x1e_ean_stop",
-    "libraries": {
-        "com.apple.iokit.AppleVirtIOStorage": "1.0.0",
-        "com.apple.driver.AppleVirtualPlatform": "1.0.0",
-        "com.apple.kpi.bsd": "18.0.0",
-        "com.apple.kpi.iokit": "18.0.0",
-        "com.apple.kpi.libkern": "18.0.0",
-        "com.apple.kpi.mach": "18.0.0",
-        "com.apple.kpi.private": "18.0.0",
-        "com.apple.kpi.unsupported": "18.0.0"
-    },
-    "personalities": {
-        "X1E ReadOnly SysCfg": {
-            "CFBundleIdentifier": "com.x1e.driver.EAN",
-            "IOClass": "AppleDiagnosticDataAccessReadOnly",
-            "IOProviderClass": "IOResources",
-            "IOResourceMatch": "IOKit",
-            "IOMatchCategory": "AppleDiagnosticDataAccessReadOnly"
-        },
-        "X1EEAN": {
-            "CFBundleIdentifier": "com.x1e.driver.EAN",
-            "IOClass": "X1EEAN",
-            "IOProviderClass": "IOResources",
-            "IOResourceMatch": "IOKit",
-            "IOMatchCategory": "X1EEAN"
-        }
-    }
-}, indent=2) + "\n")
+(ean_out / "X1EEAN.json").write_text(json.dumps(dict(desktop_specs["X1EEAN"],
+    objects=str(ean_out / "objects.json")), indent=2) + "\n")
 
 net_obj = net_out / "X1EEthernet.o"
 compile_obj(net_src, net_obj)
 (net_out / "objects.json").write_text(json.dumps([str(net_obj)], indent=2) + "\n")
-(net_out / "X1EEthernet.json").write_text(json.dumps({
-    "name": "X1EEthernet",
-    "bundle": "com.x1e.driver.Ethernet",
-    "version": "1.0.0",
-    "objects": str(net_out / "objects.json"),
-    "start": "_x1e_ethernet_start",
-    "stop": "_x1e_ethernet_stop",
-    "libraries": {
-        "com.apple.iokit.IONetworkingFamily": "1.0.0b1",
-        "com.apple.kpi.bsd": "18.0.0",
-        "com.apple.kpi.iokit": "18.0.0",
-        "com.apple.kpi.libkern": "18.0.0",
-        "com.apple.kpi.mach": "18.0.0",
-        "com.apple.kpi.private": "18.0.0",
-        "com.apple.kpi.unsupported": "18.0.0"
-    },
-    "personalities": {
-        "X1EEthernet": {
-            "CFBundleIdentifier": "com.x1e.driver.Ethernet",
-            "IOClass": "X1EEthernet",
-            "IOProviderClass": "IOResources",
-            "IOResourceMatch": "IOBSD",
-            "IOMatchCategory": "X1EEthernet"
-        }
-    },
-    "patch_personalities": {
-        "com.apple.iokit.IOTimeSyncFamily": {
-            "IOTimeSyncRootService": {
-                "IOResourceMatch": "X1EEthernet"
-            }
-        }
-    },
-    "vtable": [{
-        "class": "X1EEthernet",
-        "base": "IOEthernetController",
-        "base_kext": "com.apple.iokit.IONetworkingFamily",
-        "slots": 400,
-        "ignore_slots": [16]
-    }, {
-        "class": "X1EWifiInterface",
-        "base": "IOEthernetInterface",
-        "base_kext": "com.apple.iokit.IONetworkingFamily",
-        "slots": 346,
-        "ignore_slots": [16]
-    }]
-}, indent=2) + "\n")
+(net_out / "X1EEthernet.json").write_text(json.dumps(dict(desktop_specs["X1EEthernet"],
+    objects=str(net_out / "objects.json")), indent=2) + "\n")
 
 # stage 3.2: GENI I2C HID keyboard + Precision Touchpad / Apple Multitouch driver (MIT, adapted from SnapI2CHID)
 hid_flags = ["-I", str(hid_dir), "-I", str(hid_dir / "include"), "-Wno-sign-compare", "-Wno-missing-field-initializers"]

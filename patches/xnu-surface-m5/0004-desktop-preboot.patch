@@ -1,0 +1,8 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1194,4 +1194,4 @@
+ #if defined(__arm64__)
+-	if (rootvnode && strcmp(rootvnode->v_mount->mnt_vfsstat.f_fstypename, "apfs") == 0) {
++	if (!(surface_m5_mounts & 1) && rootvnode && strcmp(rootvnode->v_mount->mnt_vfsstat.f_fstypename, "apfs") == 0) {
+ 		char prebootpath[] = "/System/Volumes/Preboot";
+ 		int perr = kernel_mount("apfs", NULLVP, NULLVP, prebootpath, rootvnode->v_mount, 0, 0,

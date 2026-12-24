@@ -10,6 +10,8 @@ HCR_SUFFIX=""
 M3=0
 M4=0
 M5=""
+M5_ROOT="$ROOT_DIR/build/surface-m5"
+M5_DESKTOP=0
 HEADER="$ROOT_DIR/build/surface-m2/kc-test/SurfacePid1.h"
 case "${1:-}" in
   "") ;;
@@ -54,10 +56,22 @@ case "${1:-}" in
     ;;
   *) echo "usage: $0 [--surface-m2|--surface-m3|--surface-m4|--surface-m5|--surface-m5-virt|--surface-m5-virt-apfs|--surface-m5-virt-data|--surface-m5-virt-aes-probe|--surface-m5-virt-aes-compat|--surface-m5-storage]" >&2; exit 2 ;;
 esac
+if [[ -n "$M5" && "${X1E_KC_PROFILE:-legacy}" == 26C60 ]]; then
+  [[ "$M5" == virt-apfs || "$M5" == storage ]] || {
+    echo "26C60 desktop requires --surface-m5-virt-apfs or --surface-m5-storage" >&2
+    exit 2
+  }
+  M5_DESKTOP=1
+  M5_ROOT="$M5_ROOT/26C60"
+  OUT_EFI="$M5_ROOT/$M5/efi"
+fi
 EDK2_DIR="$BUILD_ROOT/mu_basecore"
 SRC_STAGE="$BUILD_ROOT/src"
 WORK_DIR="$BUILD_ROOT/work"
-if [ -n "$M5" ]; then
+if [ "$M5_DESKTOP" = 1 ]; then
+  SRC_STAGE="$BUILD_ROOT/src-m5-26C60-$M5"
+  WORK_DIR="$BUILD_ROOT/work-m5-26C60-$M5"
+elif [ -n "$M5" ]; then
   SRC_STAGE="$BUILD_ROOT/src-m5-$M5"
   WORK_DIR="$BUILD_ROOT/work-m5-$M5"
 elif [ "$M4" = 1 ]; then
@@ -134,10 +148,10 @@ if [ "${1:-}" = --surface-m2 ] || [ "$M3" = 1 ]; then
           cp "$ROOT_DIR/tools/surface-m4/SurfaceRanges.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
           if [ -n "$M5" ]; then
             patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m5/0001-m5-boot.patch"
-            if [[ "$M5" == virt-apfs || "$M5" == virt-data || "$M5" == virt-aes-probe || "$M5" == virt-aes-compat ]]; then
+            if [[ "$M5_DESKTOP" == 1 || "$M5" == virt-apfs || "$M5" == virt-data || "$M5" == virt-aes-probe || "$M5" == virt-aes-compat ]]; then
               patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m5/0002-virt-apfs.patch"
             fi
-            cp "$ROOT_DIR/build/surface-m5/$M5/SurfaceM5.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
+            cp "$M5_ROOT/$M5/SurfaceM5.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
           else
             cp "$ROOT_DIR/build/surface-m4/SurfaceM4.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
           fi

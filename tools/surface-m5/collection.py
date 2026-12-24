@@ -3,6 +3,7 @@
 """Build the separate M5 RAM diagnostics and QEMU-only APFS collection."""
 import argparse
 import json
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -22,6 +23,15 @@ AES = "org.surfacedarwin.driver.SurfaceVirtualAES"
 AES_COMPAT = "com.x1e.driver.SoftwareAES"
 AES_EAN = "com.x1e.driver.EAN"
 AES_SOURCE = HERE.parent / "stage1-kc/native-aes/X1ESoftwareAES.cpp"
+CPU_METAL = "com.x1e.driver.CpuMetal"
+ETHERNET = "com.x1e.driver.Ethernet"
+UPSTREAM = HERE.parent / "stage1-kc"
+DESKTOP_DRIVERS = {
+    "X1ESoftwareAES": AES_SOURCE,
+    "X1EEAN": UPSTREAM / "native-aes/X1EEAN.cpp",
+    "X1ECpuMetal": UPSTREAM / "native-display/X1ECpuMetal.cpp",
+    "X1EEthernet": UPSTREAM / "native-display/X1EEthernet.cpp",
+}
 ROOTS = kc.ROOTS + (HERE / "keep.txt").read_text().split()
 # Original providers for the installed macOS guest only. Include their
 # unmodified dependencies, without declaring devices the board lacks.
@@ -29,9 +39,15 @@ VM_SERVICES = ["com.apple.driver." + name for name in
                ("AppleVPKeyStore", "AppleVPCredentialManager", "AppleS8000AES")]
 SOURCE = kc.WORK / "kc27.bin"
 KERNEL = WORK / "kernel-surface-m5.macho"
+DESKTOP = WORK / "26C60"
+DESKTOP_KERNEL = DESKTOP / KERNEL.name
+DESKTOP_SOURCE = ROOT / "build/26C60/kc-26C60-vma2.bin"
+DESKTOP_PIN = "96d4d0ca6f528aebf92d6ed4cd6c0abce454d044f85d0c89cb117187ff771c3c"
+NET_HEADERS = ROOT / "build/IONetworkingFamily-188"
+NET_PIN = "bb910e2b458939f6b1f53c0fa6907f258b431ea4"
 
 
-def inputs(port, aes_probe=False, aes_compat=False, *, display=False):
+def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=False):
     if aes_probe and aes_compat:
         raise ValueError("choose one AES profile")
     if (aes_probe or aes_compat) and port != 2:
@@ -40,10 +56,25 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False):
     if port == 2:
         names.append("VirtInput.inc")
     if display:
-        if port != 2 or aes_probe or aes_compat:
+        if (port != 2 and not (desktop and port == 3)) or aes_probe or aes_compat:
             raise ValueError("GOP display requires the standard virtual APFS guest")
         names.extend(["SurfaceDisplay.cpp", "SurfaceScanout.h",
-                      "../stage1-kc/native-display/IOMobileFramebufferABI.h"])
+                      "../stage1-kc/native-display/IOMobileFramebufferABI.h",
+                      "../surface-m2/SurfaceWindow.h"])
+    if desktop:
+        if port not in (2, 3) or not display or aes_probe or aes_compat:
+            raise ValueError("26C60 desktop requires a boot storage controller and GOP")
+        names.extend(["../stage1-kc/desktop-drivers.json", "../stage1-kc/kc-keep-x1e.txt",
+                      "../stage1-kc/kc_build_x1e.py", "../stage1-kc/kc_layout_x1e.py",
+                      "../stage1-kc/native-aes/X1ESoftwareAES.cpp",
+                      "../stage1-kc/native-aes/IOAESAcceleratorABI.h",
+                      "../stage1-kc/native-aes/X1EBlockModes.hpp",
+                      "../stage1-kc/native-aes/X1EEAN.cpp",
+                      "../stage1-kc/native-display/X1ECpuMetal.cpp",
+                      "../stage1-kc/native-display/X1EEthernet.cpp",
+                      "../stage1-kc/native-wifi/X1EWifiEthernet.h",
+                      "../stage1-kc/native-wifi/X1EWifiQuality.h",
+                      "../stage1-kc/native-wifi/WifiAwdlIoucRing.h"])
     if port == 3:
         names.extend(["StorageMapper.inc","Stream.h","Dma.h","Resume.h"])
     if aes_probe:
@@ -51,7 +82,11 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False):
     if aes_compat:
         names.extend(["../stage1-kc/native-aes/" + name for name in
                       ("X1ESoftwareAES.cpp", "IOAESAcceleratorABI.h", "X1EBlockModes.hpp")])
-    return {name: kc.digest(HERE / name) for name in names}
+    result = {name: kc.digest(HERE / name) for name in names}
+    if desktop:
+        result["desktop-identity"] = kc.digest(DESKTOP / "machine.env")
+        result["network-headers"] = NET_PIN
+    return result
 
 
 def xhci_header(tmp):
@@ -89,11 +124,16 @@ def resolve_slots(obj, slots):
     sp.run(["llvm-objcopy","--redefine-syms="+str(pairs),obj],check=True)
 
 
-def compile_object(path, port, unit, source=None):
-    if source is not None and (port != 2 or source != AES_SOURCE or unit != "X1ESoftwareAES"):
-        raise ValueError("upstream AES source is for the QEMU compatibility profile only")
+def compile_object(path, port, unit, source=None, *, desktop=False):
+    if source is not None:
+        if desktop:
+            if port not in (2, 3) or DESKTOP_DRIVERS.get(unit) != source:
+                raise ValueError("unexpected upstream desktop source")
+        elif port != 2 or source != AES_SOURCE or unit != "X1ESoftwareAES":
+            raise ValueError("upstream AES source is for the QEMU compatibility profile only")
     # Use the flags from this precise k27 build, not a host SDK or a saved argv.
-    recipe = KERNEL.parent / "kernel-el2/obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"
+    kernel = DESKTOP_KERNEL if desktop else KERNEL
+    recipe = kernel.parent / "kernel-el2/obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"
     record = json.JSONDecoder().raw_decode(recipe.read_text())[0]
     cmd = []
     it = iter(record["arguments"])
@@ -116,6 +156,22 @@ def compile_object(path, port, unit, source=None):
     if unit == "SurfaceHost" and port >= 2:
         slots = xhci_header(path)
         cmd.extend(["-I",str(path),"-isystem",str(WORK/"headers")])
+    if unit == "SurfaceDisplay" and desktop:
+        cmd.append("-DX1E_IOMFB_26C60=1")
+    if unit == "X1EEthernet":
+        # Reuse the original pre-radio en0 and its per-installation MAC.
+        # Its packets are dropped until the original Wi-Fi driver attaches.
+        fields = dict(line.split("=", 1) for line in (DESKTOP / "machine.env").read_text().splitlines())
+        prefix = bytes.fromhex(fields["X1E_MAC_PREFIX"].replace(":", ""))
+        if len(prefix) != 4 or prefix[0] & 3 != 2:
+            raise ValueError("invalid locally administered MAC prefix")
+        if sp.check_output(["git", "-C", NET_HEADERS, "rev-parse", "HEAD"], text=True).strip() != NET_PIN:
+            raise ValueError("expected IONetworkingFamily-188 headers")
+        include = path / "inc-net/IOKit"
+        include.mkdir(parents=True)
+        (include / "network").symlink_to(NET_HEADERS, target_is_directory=True)
+        cmd.extend(["-I", str(include.parent), "-isystem", str(WORK / "headers"),
+                    "-DX1E_LAA_PREFIX=" + ",".join(f"0x{value:02x}" for value in prefix)])
     sp.run(cmd, cwd=record["directory"], check=True)
     if unit == "SurfaceHost" and port >= 2:
         resolve_slots(obj,slots)
@@ -149,9 +205,9 @@ def compile_aes(path, compat=False):
     return spec
 
 
-def compile_display(path):
+def compile_display(path, port=2, *, desktop=False):
     path.mkdir()
-    compile_object(path, 2, "SurfaceDisplay")
+    compile_object(path, port, "SurfaceDisplay", desktop=desktop)
     family = "com.apple.iokit.IOMobileGraphicsFamily"
     libraries = {"com.apple.kpi." + name: "18.0.0" for name in
                  ("bsd", "iokit", "libkern", "mach", "private", "unsupported")}
@@ -173,8 +229,8 @@ def compile_display(path):
     return spec
 
 
-def compile_bridge(path, port):
-    compile_object(path, port, "SurfaceHost")
+def compile_bridge(path, port, *, desktop=False):
+    compile_object(path, port, "SurfaceHost", desktop=desktop)
     personalities = {"SurfaceHost": {
         "IOClass": "SurfaceHost", "CFBundleIdentifier": BUNDLE,
         "IOResourceMatch": "IOBSD", "IOMatchCategory": "SurfaceHost", "IOProviderClass": "IOResources"}}
@@ -183,7 +239,7 @@ def compile_bridge(path, port):
         personalities["SurfaceXHCI"] = {
             "IOClass": "SurfaceXHCI", "IOProviderClass": "SurfaceHost",
             "CFBundleIdentifier": BUNDLE, "IOProbeScore": 1000}
-        if port == 2:
+        if port == 2 or desktop:
             for protocol in (1, 2):
                 personalities[f"SurfaceBootHID{protocol}"] = {
                     "IOClass": "IOUSBHostHIDDevice", "IOProviderClass": "IOUSBHostInterface",
@@ -282,6 +338,87 @@ def link(tmp, target, port, build=False, aes_probe=False, apfs=False, aes_compat
     print("Verified", len(new.entries), "members for", target.name)
 
 
+def compile_desktop_driver(path, unit, port):
+    path.mkdir()
+    compile_object(path, port, unit, DESKTOP_DRIVERS[unit], desktop=True)
+    original = json.loads((UPSTREAM / "desktop-drivers.json").read_text())[unit]
+    spec = path / (unit + ".json")
+    spec.write_text(json.dumps(dict(original, objects=str(path / "objects.json")), indent=2) + "\n")
+    return spec
+
+
+def link_desktop(tmp, target, port, build=False):
+    """Use the original 26C60 collection with the Surface storage and GOP drivers."""
+    if port not in (2, 3) or kc.digest(DESKTOP_SOURCE) != DESKTOP_PIN:
+        raise ValueError("Desktop requires the original 26C60 vma2 KC and boot storage controller")
+    kc.pinned(tmp, "configs/kc-keep.txt", "k27/kc27-layout.py", "scripts/fileset_kc.py",
+              "scripts/kc-build.py", "scripts/kc_native.py", "scripts/kc_reloc.py")
+
+    def layout(kernel):
+        sp.run([sys.executable, UPSTREAM / "kc_layout_x1e.py", tmp, DESKTOP_SOURCE,
+                kernel, "--write", tmp / "seg.sh"], check=True)
+
+    if build:
+        initial = DESKTOP_KERNEL if DESKTOP_KERNEL.is_file() else kc.M4_KERNEL
+        layout(initial)
+        for _ in range(2):
+            sp.run(["bash", "tools/stage1-kernel/build-xnu-x1e.sh", "--surface-m5"], cwd=ROOT,
+                   env=dict(os.environ, X1E_KC_PROFILE="26C60",
+                            XNU_KC_SEGADDRS=kc.linker_args(tmp)), check=True)
+            layout(DESKTOP_KERNEL)
+            if kc.matches(kc.addresses(DESKTOP_KERNEL), kc.linker_args(tmp)):
+                break
+    else:
+        layout(DESKTOP_KERNEL)
+    if not kc.matches(kc.addresses(DESKTOP_KERNEL), kc.linker_args(tmp)):
+        raise ValueError("Rebuild the 26C60 Surface kernel with its computed segment layout")
+    kc.check_surface_kernel(DESKTOP_KERNEL)
+
+    specs = [compile_bridge(tmp, port, desktop=True),
+             compile_display(tmp / "display", port, desktop=True)]
+    specs.extend(compile_desktop_driver(tmp / unit, unit, port) for unit in DESKTOP_DRIVERS)
+    roots = [line for line in (UPSTREAM / "kc-keep-x1e.txt").read_text().splitlines()
+             if line and not line.startswith("#")]
+    roots += ["com.apple.driver.DiskImages" + suffix for suffix in
+              ("", ".FileBackingStore", ".KernelBacked", ".RAMBackingStore",
+               ".ReadWriteDiskImage", ".UDIFDiskImage")]
+    out = tmp / "m5.kc"
+    with (target / "kc-build.log").open("wb") as log:
+        sp.run([sys.executable, UPSTREAM / "kc_build_x1e.py", DESKTOP_SOURCE, DESKTOP_KERNEL, out,
+                "--keep", *roots, "--native", *specs],
+               env=dict(os.environ, X1E_KC_PROFILE="26C60", DVM_DIR=str(tmp),
+                        SEGADDRS_JSON=str(tmp / "seg.json")), stdout=log, stderr=sp.STDOUT, check=True)
+    if re.search(rb": [1-9][0-9]* problem slots", (target / "kc-build.log").read_bytes()):
+        raise ValueError("Incompatible 26C60 kext vtable")
+    sp.run([sys.executable, UPSTREAM / "kc_fix_subtype.py", out], check=True)
+
+    builder = tmp / "scripts/kc-build.py"
+    mod = {"__name__": "surface_desktop_link", "__file__": str(builder)}
+    sys.path.insert(0, str(builder.parent))
+    try:
+        exec(compile(builder.read_text().rsplit("\nmain()", 1)[0], builder, "exec"), mod)
+    finally:
+        sys.path.pop(0)
+    parse = mod["fileset_kc"].Kernelcache
+    original = parse(DESKTOP_SOURCE.read_bytes())
+    info = next(s for s in original.segments if s["name"] == "__PRELINK_INFO")["sections"][0]
+    at = info["fileoff"]
+    entries = plistlib.loads(original.data[at:at + info["size"]].split(b"\0")[0])["_PrelinkInfoDictionary"]
+    roots += [lib for spec in specs for lib in json.loads(spec.read_text())["libraries"]]
+    required = mod["dependency_closure"](entries, roots) & set(original.entries)
+    native = {BUNDLE, DISPLAY, AES_COMPAT, AES_EAN, CPU_METAL, ETHERNET}
+    new = parse(out.read_bytes())
+    if set(new.entries) != required | native | {"com.apple.kernel"}:
+        raise ValueError("Wrong 26C60 desktop member set")
+    for name in required:
+        kc.check_code(kc.code(original, name), kc.code(new, name))
+    record = dict(kernel=kc.digest(DESKTOP_KERNEL), source=DESKTOP_PIN, fileset=kc.digest(out),
+                  port=port, members=sorted(new.entries), inputs=inputs(port, display=True, desktop=True))
+    out.replace(target / "m5.kc")
+    (target / "record.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")
+    print("Verified", len(new.entries), "26C60 desktop members for", target.name)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--build-kernel", action="store_true")
@@ -298,7 +435,15 @@ if __name__ == "__main__":
                                 "virt-aes-probe" if args.virt_aes_probe else "virt-apfs")
     else:
         port, dest = profile(args)
+    desktop = os.environ.get("X1E_KC_PROFILE") == "26C60"
+    if desktop:
+        if not (args.virt_apfs or args.storage):
+            ap.error("26C60 is the desktop boot for --virt-apfs or --storage")
+        dest = DESKTOP / dest.name
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
-        link(Path(tmp), dest, port, args.build_kernel, aes_probe=args.virt_aes_probe,
-             apfs=args.virt_apfs, aes_compat=args.virt_aes_compat)
+        if desktop:
+            link_desktop(Path(tmp), dest, port, args.build_kernel)
+        else:
+            link(Path(tmp), dest, port, args.build_kernel, aes_probe=args.virt_aes_probe,
+                 apfs=args.virt_apfs, aes_compat=args.virt_aes_compat)

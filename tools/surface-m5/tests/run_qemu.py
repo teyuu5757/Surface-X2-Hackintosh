@@ -97,22 +97,24 @@ class Check:
                 result(regs,self.pc,self.case))
 
 
-def command(cfg,esp,disk,qmp,case):
+def command(cfg,esp,disk,qmp,case,*,boot_disk=False):
     if any("," in str(p) for p in (disk,esp,qmp)):
         raise ValueError("comma in QEMU argument")
     cmd=[cfg.qemu,"-M","virt,gic-version=4,virtualization=on,highmem-ecam=off,highmem-mmio=off",
          "-cpu","max,cntfrq=19200000","-smp","12","-accel","tcg","-m","16384",
          "-L",cfg.firmware.parent,"-bios",cfg.firmware,"-nodefaults","-no-reboot","-no-shutdown",
-         "-display","none","-serial","stdio","-monitor","none","-nic","none","-device","ramfb",
-         "-drive",f"if=none,id=boot,format=raw,readonly=on,file=fat:ro:{esp}",
-         "-device","virtio-blk-pci,addr=1,drive=boot,bootindex=1","-qmp",f"unix:{qmp},server=on,wait=off"]
+         "-display","none","-serial","stdio","-monitor","none","-nic","none","-device","ramfb"]
+    if not boot_disk:
+        cmd+=["-drive",f"if=none,id=boot,format=raw,readonly=on,file=fat:ro:{esp}",
+              "-device","virtio-blk-pci,addr=1,drive=boot,bootindex=1"]
+    cmd+=["-qmp",f"unix:{qmp},server=on,wait=off"]
     if case!="no-controller":
         cmd+=["-device","qemu-xhci,id=usb,addr=2"]
         if case!="no-keyboard": cmd+=["-device","usb-kbd,bus=usb.0"]
         if case!="no-mouse": cmd+=["-device","usb-mouse,bus=usb.0"]
         if case!="no-disk":
             cmd+=["-drive",f"if=none,id=data,format=raw,readonly=on,file={disk}",
-                  "-device","usb-storage,bus=usb.0,drive=data"]
+                  "-device","usb-storage,bus=usb.0,drive=data"+(",bootindex=1" if boot_disk else "")]
     return cmd
 
 

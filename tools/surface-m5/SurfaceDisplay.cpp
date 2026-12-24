@@ -3,6 +3,7 @@
 // (xnulinux XnuDisplay and Droid-VM/macOS-DroidVM, BSD-2-Clause-Patent).
 // Single linear BGRA scanout. No Qualcomm DPU, panel or power MMIO.
 #include "../stage1-kc/native-display/IOMobileFramebufferABI.h"
+#include "../surface-m2/SurfaceWindow.h"
 #include "SurfaceScanout.h"
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -15,22 +16,39 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSString.h>
 #include <mach/kmod.h>
+#include <pexpert/pexpert.h>
 
-#if M5_PORT != 2
-#error "The display is only linked into the virtual APFS guest"
+#if M5_PORT != 2 && M5_PORT != 3
+#error "GOP display requires the virtual or measured Surface storage boot"
 #endif
 
-// The layout below is for the pinned 26B123 driver set, independent of
-// the version of the guest's filesystem. See IOMobileFramebufferABI.h.
+// The 26C60 display layout is the one used by X1EGopDisplay.cpp.
+// Preserve the earlier ABI for the existing 26B123 diagnostic guest.
 static constexpr uint32_t kColorID = 100, kTimingID = 1000;
 static constexpr uint32_t kHz = 60;
+static constexpr uint32_t kFormatBGRA = 0x42475241, kFormatLosslessBGRA = 0x26424741;
+static constexpr unsigned kSwapLayerCount = 4;
 static constexpr size_t kHardwareStarted = 140;
+#ifdef X1E_IOMFB_26C60
+static constexpr size_t kDisplayWidth = 8624, kDisplayHeight = 8628;
+static constexpr size_t kSystemPower = 8652, kClientPower = 8656, kPowered = 8660;
+static constexpr size_t kCurrentSwap = 8192, kQueueFirst = 8200, kQueueLast = 8208;
+static constexpr size_t kOnScreenSwapID = 8636, kSwapInfoHeld = 9114;
+static constexpr size_t kSwapLayers = 1144, kSwapDrop = 1164, kMainSurface = 3336;
+static constexpr size_t kNext = 4040, kPrevious = 4048;
+static constexpr size_t kSwapInfoA = 1072, kSwapInfoB = 1136;
+static_assert(kIomfbLegacySize == 0x23a0, "26C60 display ABI required");
+#else
 static constexpr size_t kDisplayWidth = 7152, kDisplayHeight = 7156;
 static constexpr size_t kSystemPower = 7180, kClientPower = 7184, kPowered = 7188;
 static constexpr size_t kCurrentSwap = 6720, kQueueFirst = 6728, kQueueLast = 6736;
+static constexpr size_t kOnScreenSwapID = 7164, kSwapInfoHeld = 7634;
 static constexpr size_t kSwapLayers = 984, kSwapDrop = 1004, kMainSurface = 2944;
 static constexpr size_t kNext = 3384, kPrevious = 3392;
+static constexpr size_t kSwapInfoA = 912, kSwapInfoB = 976;
 static_assert(kIomfbLegacySize == 0x1de0, "26B123 display ABI required");
+#endif
+static constexpr size_t kSwapInfoTime = 264;
 
 template <typename T> static T &at(void *base, size_t offset) {return *reinterpret_cast<T *>(static_cast<uint8_t *>(base) + offset);}
 
@@ -53,6 +71,10 @@ uint64_t ioSurfaceBytesPerRow(const IOSurface *) __asm("__ZNK9IOSurface14getByte
 uint64_t ioSurfaceBaseOffset(const IOSurface *) __asm("__ZNK9IOSurface13getBaseOffsetEv");
 uint32_t ioSurfacePixelFormat(const IOSurface *) __asm("__ZNK9IOSurface14getPixelFormatEv");
 IOMemoryDescriptor *ioSurfaceMemory(const IOSurface *) __asm("__ZNK9IOSurface19getMemoryDescriptorEv");
+uint32_t ioSurfacePlaneCount(const IOSurface *) __asm("__ZNK9IOSurface13getPlaneCountEv");
+uint64_t ioSurfacePlaneOffset(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface14getPlaneOffsetEj");
+uint64_t ioSurfacePlaneBytesPerRow(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface19getPlaneBytesPerRowEj");
+uint64_t ioSurfacePlaneBytesPerElement(const IOSurface *, uint32_t) __asm("__ZNK9IOSurface23getPlaneBytesPerElementEj");
 // IOAVVideoTimingData: per axis (horizontal, vertical) 32 bytes of which total +4, active +8, sync width +12, back porch +16,
 // front porch +20, sync rate +24, sync polarity +28, then the pixel clock at +68 (IOAVVideoTimingElement's getters; the element keeps
 // the data at +32).
@@ -111,15 +133,32 @@ public:
 };
 OSDefineMetaClassAndStructors(AppleParavirtGPU, IOService)
 
+struct FrameInfo {
+    uint32_t swapID;
+    uint64_t words[5];
+};
+static_assert(sizeof(FrameInfo) == 48, "IOMFB frame notification");
+
 class SurfaceDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(SurfaceDisplay)
     PE_Video video = {};
     IOMemoryMap *mapping = nullptr;
     IOTimerEventSource *timer = nullptr;
     bool pumping = false;
+    bool displayOn = false;
+    bool submitted = false;
+    bool skipped = false;
+    bool waitReleased = false;
+    uint32_t seenLayerMasks = 0;
     unsigned frames = 0, ticks = 0;
+    DisplayColorRemapMode colorRemap = static_cast<DisplayColorRemapMode>(0);
+    static constexpr unsigned kSwapInfoRing = 6;
+    FrameInfo swapInfo[kSwapInfoRing] = {};
+    unsigned swapInfoRead = 0, swapInfoWrite = 0;
 
     bool publishMode();
+    bool clean_queue_gated();
+    void flushSwapInfo_gated();
     SurfaceScanout scan = {};
     bool blit(IOMFBSwapIORequest *);
     static void refresh(OSObject *, IOTimerEventSource *);
@@ -129,17 +168,53 @@ public:
     bool start_hardware() override;
     IOReturn stop_hardware_gated() override;
     IOReturn swap_begin_gated() override;
+    IOReturn swap_wait(IOMobileFramebufferUserClient *, unsigned, unsigned, unsigned) override;
     IOReturn do_power_state_change_gated() override;
     IOReturn get_timing_attributes_gated(IOMFB::RefreshTimingAttributes *, bool) const override;
     IOReturn set_digital_out_mode(unsigned, unsigned) override;
     IOReturn get_dot_pitch(unsigned *pitch) override
     {
         if (!pitch) return kIOReturnBadArgument;
-        *pitch = 96; // virtual screen
+        *pitch = M5_PORT == 2 ? 96 : 267;
         return kIOReturnSuccess;
     }
     IOReturn set_display_device(unsigned) override { return kIOReturnSuccess; }
-    IOReturn verify_swap(IOMFBSwapIORequest *req) override { return req != nullptr; }
+    IOReturn verify_swap(IOMFBSwapIORequest *req) override
+    {
+        if (!req) return 0;
+        if (!submitted) {
+            submitted = true;
+            IOLog("Surface M5 GOP first swap submitted\n");
+        }
+        return 1;
+    }
+    IOReturn get_gamma_table(IOMFBGammaTable *) override { return kIOReturnUnsupported; }
+    IOReturn set_gamma_table(IOMFBGammaTable *) override { return kIOReturnSuccess; }
+    IOReturn set_color_remap_mode(DisplayColorRemapMode mode) override
+    {
+        colorRemap = mode;
+        return kIOReturnSuccess;
+    }
+    IOReturn get_color_remap_mode(DisplayColorRemapMode *mode) const override
+    {
+        if (!mode) return kIOReturnBadArgument;
+        *mode = colorRemap;
+        return kIOReturnSuccess;
+    }
+    IOReturn swap_set_color_matrix(IOMFBColorFixedMatrix *, IOMFBColorMatrixFunction, unsigned) override
+    {
+        return kIOReturnSuccess;
+    }
+    // Upstream XnuDisplay's cursor-position and visibility parameter.
+    IOReturn set_parameter(IOMFBParameterName name, const unsigned long long *values, unsigned count) override
+    {
+        if (static_cast<uint32_t>(name) != UINT32_MAX)
+            return IOMobileFramebufferLegacy::set_parameter(name, values, count);
+        if (!values || count != 4) return kIOReturnBadArgument;
+        scan.moveCursor(static_cast<uint16_t>(values[1]), static_cast<uint16_t>(values[2]), !!values[3]);
+        __asm__ volatile("dsb oshst" ::: "memory");
+        return kIOReturnSuccess;
+    }
     IOReturn swap_layer_map(IOMFBSwapIORequest *, unsigned) override { return kIOReturnSuccess; }
     IOReturn surface_layer_map(IOMFB::AP::DisplayedData *, unsigned, IOSurface *) override { return kIOReturnSuccess; }
     IOReturn surface_layer_unmap(IOMFB::AP::DisplayedData *, unsigned) override { return kIOReturnSuccess; }
@@ -150,7 +225,7 @@ public:
     IOReturn set_frame_info_notification_state_gated(IOMFBNotifyRequest *, bool) override { return kIOReturnSuccess; }
     IOReturn do_swap_info_notify_gated(IOMFBNotifyRequest *, const SwapInfoBlob *) override;
     IOReturn notify_swap_done_gated(unsigned, ::SwapInfoBlob *, unsigned *, unsigned) override;
-    IOReturn notify_crc_ready_gated(unsigned) override { return kIOReturnUnsupported; }
+    IOReturn notify_crc_ready_gated(unsigned) override { return kIOReturnSuccess; }
     bool are_timings_enabled() const override { return false; }
 };
 
@@ -164,7 +239,9 @@ OSDefineDefaultStructors(SurfaceDisplay, IOMobileFramebufferLegacy)
 bool SurfaceDisplay::publishMode()
 {
     const uint32_t w = video.v_width, h = video.v_height;
-    // Fixed virtual timing. Pixel clock, active area and porches describe
+    const uint32_t dpi = M5_PORT == 2 ? 96 : 267;
+    const uint32_t displaySerial = (w << 16) | h;
+    // Fixed timing. Pixel clock, active area and porches describe
     // a single mode, without changing the firmware scanout.
     const uint32_t timingData[20] = {
         0, w + 160, w, 32, 80, 48, 0, 1,
@@ -174,61 +251,78 @@ bool SurfaceDisplay::publishMode()
     auto *timing = ioavTimingWithData(timingData, 2, 4);
     auto *color = ioavColorWithCapabilities(2, 8, 0, 0, 0, 16, false, nullptr, nullptr, nullptr, nullptr);
     auto *colors = OSArray::withCapacity(1);
+    auto *timingColors = OSArray::withCapacity(1);
     auto *modes = OSArray::withCapacity(1);
-    auto *attrs = OSDictionary::withCapacity(12);
-    auto *product = OSDictionary::withCapacity(4);
+    auto *attrs = OSDictionary::withCapacity(16);
+    auto *product = OSDictionary::withCapacity(8);
     auto *transport = OSDictionary::withCapacity(2);
     auto *limits = OSDictionary::withCapacity(5);
+    auto *scaling = OSDictionary::withCapacity(2);
     auto *rgb = OSDictionary::withCapacity(3);
+    auto *white = point(20493, 21561);
     auto *prefs = OSDictionary::withCapacity(1);
     bool ok = false;
     do {
-        if (!timing || !color || !colors || !modes || !attrs || !product || !transport ||
-            !limits || !rgb || !prefs) break;
+        if (!timing || !color || !colors || !timingColors || !modes || !attrs || !product || !transport ||
+            !limits || !scaling || !rgb || !white || !prefs) break;
         at<uint64_t>(timing, 16) = kTimingID;
         at<uint32_t>(timing, 24) = 2000;
         at<uint64_t>(color, 16) = kColorID;
         at<uint32_t>(color, 24) = kColorID;
-        if (!colors->setObject(color) || !modes->setObject(timing)) break;
-        ioavTimingSetColorElements(timing, colors);
-        // Standard sRGB primaries and D65, in 16.16 fixed point.
+        if (!colors->setObject(color) || !timingColors->setObject(color) || !modes->setObject(timing)) break;
+        ioavTimingSetColorElements(timing, timingColors);
+        // Upstream XnuDisplay's single GOP mode, with this panel's size.
         if (!(appendDictionary(rgb, "Red", point(41943, 21627)) &&
               appendDictionary(rgb, "Green", point(19661, 39322)) &&
               appendDictionary(rgb, "Blue", point(9830, 3932)) &&
-              appendDictionary(attrs, "DefaultWhitePoint", point(20493, 21561)) &&
+              appendNumber(white, "Gamma", 144179) &&
+              attrs->setObject("DefaultWhitePoint", white) &&
               attrs->setObject("Chromaticity", rgb) &&
-              attrs->setObject("DefaultColorSpaceIsSRGB", kOSBooleanTrue) &&
+              attrs->setObject("DefaultColorSpaceIsSRGB", kOSBooleanFalse) &&
+              attrs->setObject("SupportsPQEOTF", kOSBooleanFalse) &&
+              attrs->setObject("SupportsStandby", kOSBooleanTrue) &&
+              appendNumber(attrs, "ContinuousFrequencySupport", 3) &&
               appendString(product, "ManufacturerID", "SFD") &&
               appendNumber(product, "ProductID", 1) &&
-              appendString(product, "ProductName", "Surface Darwin Virtual Display") &&
+              appendNumber(product, "SerialNumber", displaySerial) &&
+              appendString(product, "ProductName", M5_PORT == 2 ?
+                       "Surface Darwin Virtual Display" : "Surface Pro Display") &&
               attrs->setObject("ProductAttributes", product) &&
               appendNumber(attrs, "NativeFormatHorizontalPixels", w) &&
               appendNumber(attrs, "NativeFormatVerticalPixels", h) &&
-              appendNumber(attrs, "MaxHorizontalImageSize", (w * 254 + 4800) / 9600) &&
-              appendNumber(attrs, "MaxVerticalImageSize", (h * 254 + 4800) / 9600) &&
+              appendNumber(attrs, "MaxHorizontalImageSize", (w * 254 + 50 * dpi) / (100 * dpi)) &&
+              appendNumber(attrs, "MaxVerticalImageSize", (h * 254 + 50 * dpi) / (100 * dpi)) &&
               appendNumber(attrs, "PreciseAspectRatio", (w << 16) / h) &&
               appendString(transport, "Upstream", "Other") &&
               appendString(transport, "Downstream", "Other") &&
-              appendNumber(limits, "MaxSrcBufferWidth", w) &&
-              appendNumber(limits, "MaxSrcBufferHeight", h) &&
-              appendNumber(limits, "MaxSrcRectWidth", w) &&
-              appendNumber(limits, "MaxSrcRectHeight", h) &&
-              appendNumber(limits, "IOMFBMaxCompressedSizeInBytes", 0))) break;
+              appendNumber(limits, "MaxSrcBufferWidth", 16384) &&
+              appendNumber(limits, "MaxSrcBufferHeight", 16384) &&
+              appendNumber(limits, "MaxSrcRectWidth", 8192) &&
+              appendNumber(limits, "MaxSrcRectTotal", 0) &&
+              appendNumber(limits, "IOMFBMaxCompressedSizeInBytes", 0) &&
+              appendNumber(scaling, "RGBLayer_MinScaleFraction", 1) &&
+              appendNumber(scaling, "RGBLayer_MaxScale", 1))) break;
+        char uuid[40];
+        snprintf(uuid, sizeof(uuid), "44726F69-6456-4D00-0000-%012x", displaySerial);
         ok = setProperty("DisplayAttributes", attrs) && setProperty("Transport", transport) &&
              setProperty("ColorElements", colors) && setProperty("TimingElements", modes) &&
-             setProperty("IOMFBMaxSrcPixels", limits) && setProperty("ParavirtDisplayPrefs", prefs) &&
+             setProperty("IOMFBMaxSrcPixels", limits) && setProperty("IOMFBScalingLimits", scaling) &&
+             setProperty("IOMFBUUID", uuid) && setProperty("ParavirtDisplayPrefs", prefs) &&
              setProperty("IOMFBSupportsICC", kOSBooleanFalse) && setProperty("external", true) &&
              setProperty("primary", 0ULL, 32);
     } while (false);
     OSSafeReleaseNULL(timing);
     OSSafeReleaseNULL(color);
     OSSafeReleaseNULL(colors);
+    OSSafeReleaseNULL(timingColors);
     OSSafeReleaseNULL(modes);
     OSSafeReleaseNULL(attrs);
     OSSafeReleaseNULL(product);
     OSSafeReleaseNULL(transport);
     OSSafeReleaseNULL(limits);
+    OSSafeReleaseNULL(scaling);
     OSSafeReleaseNULL(rgb);
+    OSSafeReleaseNULL(white);
     OSSafeReleaseNULL(prefs);
     return ok && set_digital_out_mode(kColorID, kTimingID) == kIOReturnSuccess &&
            iomfbSetDisplayRefreshProperties(this);
@@ -264,11 +358,15 @@ bool SurfaceDisplay::start(IOService *provider)
     const uint64_t w = video.v_width, h = video.v_height, stride = video.v_rowBytes;
     IOLog("Surface M5 GOP console %lux%lu depth=%lu stride=%lu\n",
           video.v_width, video.v_height, video.v_depth, video.v_rowBytes);
-    // QEMU virt RAM only. The boot loader already excludes console memory
-    // from the XNU allocation. Never use a device-specific framebuffer PA.
+    // The boot loader validates the console GOP and excludes its framebuffer
+    // from the kernel allocation. Both builds use that handed-off address.
     if (video.v_depth != 32 || !w || !h || w > 8192 || h > 4320 ||
-        stride < 4 * w || (stride & 3) || stride > 65536 ||
-        base < 0x40000000ULL || base > 0x440000000ULL - stride * h) return false;
+        stride > 65536 || !SurfaceVideoFits(base, stride, w, h, stride * h)) return false;
+#if M5_PORT == 2
+    if (base < 0x40000000ULL || base > 0x440000000ULL - stride * h) return false;
+#else
+    if (w != 2880 || h != 1920 || stride != 11520) return false;
+#endif
     auto *memory = IOMemoryDescriptor::withPhysicalAddress(base, stride * h, kIODirectionOut);
     if (!memory) return false;
     mapping = memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapWriteCombineCache);
@@ -335,8 +433,10 @@ IOReturn SurfaceDisplay::stop_hardware_gated()
 IOReturn SurfaceDisplay::do_power_state_change_gated()
 {
     const bool enabled = at<uint32_t>(this, kSystemPower) && at<uint32_t>(this, kClientPower);
-    if (enabled != (at<uint32_t>(this, kPowered) != 0)) {
+    if (enabled != displayOn) {
+        displayOn = enabled;
         at<uint32_t>(this, kPowered) = enabled;
+        IOLog("Surface M5 GOP display %s\n", enabled ? "on" : "off");
         powerstate_notify(true, enabled);
     }
     return kIOReturnSuccess;
@@ -347,6 +447,7 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
     auto *self = static_cast<SurfaceDisplay *>(owner);
     if (!source || source != self->timer) return;
     iomfbNoteVBL(self, 1000000000 / kHz);
+    if (!at<uint16_t>(self, kSwapInfoHeld)) self->flushSwapInfo_gated();
     self->swap_begin_gated();
     if (++self->ticks == kHz) {
         IOLog("Surface M5 GOP vbl=%u registered=%u frames=%u\n", self->ticks,
@@ -364,11 +465,25 @@ struct SurfaceLayer {
 
     bool open(IOSurface *src, uint32_t maxWidth, uint32_t maxHeight)
     {
-        if (!src || ioSurfacePixelFormat(src) != 0x42475241) return false; // BGRA
+        if (!src) return false;
+        const uint32_t format = ioSurfacePixelFormat(src);
         uint64_t w = ioSurfaceWidth(src), h = ioSurfaceHeight(src);
         uint64_t base = ioSurfaceBaseOffset(src), stride = ioSurfaceBytesPerRow(src);
+        if (!w || !h || w > maxWidth || h > maxHeight) return false;
+        // Same as X1EGopDisplay: CPU Metal writes uncompressed BGRA pixels
+        // into plane 0 of the '&BGA' IOSurface.
+        if (format == kFormatLosslessBGRA) {
+            if (ioSurfacePlaneCount(src) < 1 ||
+                !SurfaceScanout::losslessValidBpe(ioSurfacePlaneBytesPerElement(src, 0))) return false;
+            const uint64_t offset = ioSurfacePlaneOffset(src, 0);
+            if (offset > UINT64_MAX - base) return false;
+            base += offset;
+            stride = SurfaceScanout::losslessLinearRowBytes(ioSurfacePlaneBytesPerRow(src, 0), w);
+        } else if (format != kFormatBGRA) {
+            return false;
+        }
         auto *mem = ioSurfaceMemory(src);
-        if (!mem || !w || !h || w > maxWidth || h > maxHeight || stride < w * 4 ||
+        if (!mem || stride < w * 4 ||
             base > mem->getLength() || h > (mem->getLength() - base) / stride ||
             mem->prepare() != kIOReturnSuccess) return false;
         memory = mem;
@@ -388,66 +503,129 @@ struct SurfaceLayer {
 bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
 {
     const uint8_t layers = at<uint8_t>(request, kSwapLayers);
-    if (!(layers & 3u) || (layers & ~3u)) return false;
+    // As in the upstream GOP driver, record each new layer combination.
+    const uint32_t mask = 1u << (layers & 15u);
+    if (!(seenLayerMasks & mask)) {
+        seenLayerMasks |= mask;
+        IOLog("Surface M5 GOP swap layers %#x:", layers);
+        for (unsigned layer = 0; layer < kSwapLayerCount; ++layer) {
+            auto *image = (layers & (1u << layer)) ?
+                at<IOSurface *>(request, kMainSurface + layer * sizeof(IOSurface *)) : nullptr;
+            if (image) {
+                IOLog(" %u: %llux%llu %#x", layer, ioSurfaceWidth(image),
+                      ioSurfaceHeight(image), ioSurfacePixelFormat(image));
+                if (ioSurfacePixelFormat(image) == kFormatLosslessBGRA && ioSurfacePlaneCount(image))
+                    IOLog(" plane 0 offset %llu row %llu element %llu", ioSurfacePlaneOffset(image, 0),
+                          ioSurfacePlaneBytesPerRow(image, 0), ioSurfacePlaneBytesPerElement(image, 0));
+            }
+        }
+        IOLog("\n");
+    }
     SurfaceLayer main, cursor;
     int32_t x = 0, y = 0;
-    if (layers & 1u) {
-        if (!main.open(at<IOSurface *>(request, kMainSurface), scan.width, scan.height) ||
-            main.pixels.w != scan.width || main.pixels.h != scan.height) return false;
+    // The upstream driver selects the desktop by surface size. With the
+    // GOP's 1:1 scaling limits the main surface must match the scanout.
+    IOSurface *desktop = nullptr;
+    for (unsigned layer = 0; layer < kSwapLayerCount; ++layer) {
+        if (layer == 1 || !(layers & (1u << layer))) continue;
+        auto *image = at<IOSurface *>(request, kMainSurface + layer * sizeof(IOSurface *));
+        if (image && ioSurfaceWidth(image) == scan.width && ioSurfaceHeight(image) == scan.height &&
+            (ioSurfacePixelFormat(image) == kFormatBGRA || ioSurfacePixelFormat(image) == kFormatLosslessBGRA)) {
+            desktop = image;
+            break;
+        }
     }
+    const bool mainReady = desktop && main.open(desktop, scan.width, scan.height);
+    bool cursorReady = false;
     if (layers & 2u) {
         auto *image = at<IOSurface *>(request, kMainSurface + 8);
-        if (image && !cursor.open(image, scan.cursorMax, scan.cursorMax)) return false;
+        cursorReady = !image || cursor.open(image, scan.cursorMax, scan.cursorMax);
         // Cursor coordinates are unaligned in the pinned swap layout.
         const auto *p = reinterpret_cast<const uint8_t *>(request);
         memcpy(&x, p + 97, sizeof(x));
         memcpy(&y, p + 101, sizeof(y));
     }
+    if (!mainReady && !cursorReady) return false;
     if (!scan.desktop) scan.desktop = static_cast<uint8_t *>(IOMalloc(scan.width * scan.height * 4));
     if (!scan.cursor) scan.cursor = static_cast<uint8_t *>(IOMalloc(scan.cursorBytes));
     if (!scan.desktop || !scan.cursor) return false;
-    scan.present((layers & 1u) ? &main.pixels : nullptr, (layers & 2u) ? &cursor.pixels : nullptr, x, y);
+    // Match the upstream GOP handoff when WindowServer supplies its first
+    // desktop frame. Avoid painting kernel console text over the scanout.
+    if (mainReady && !frames) {
+        IOLog("Surface M5 GOP presenting main %ux%u\n", scan.width, scan.height);
+        PE_initialize_console(nullptr, kPEDisableScreen);
+    }
+    scan.present(mainReady ? &main.pixels : nullptr, cursorReady ? &cursor.pixels : nullptr, x, y);
     __asm__ volatile("dsb oshst" ::: "memory");
-    if ((layers & 1u) && ++frames == 1) IOLog("Surface M5 GOP first BGRA frame\n");
+    if (mainReady && ++frames == 1) IOLog("Surface M5 GOP first BGRA frame\n");
     return true;
+}
+
+bool SurfaceDisplay::clean_queue_gated()
+{
+    using Request = IOMFBSwapIORequest;
+    if (at<Request *>(this, kCurrentSwap) || !at<Request *>(this, kQueueFirst) ||
+        dropObsoleteSwaps_gated()) return false;
+    dropNoOpSwaps_gated();
+    dropAbortedSwaps_gated(false);
+    dropDummySwaps_gated();
+    return at<Request *>(this, kQueueFirst) != nullptr;
 }
 
 IOReturn SurfaceDisplay::swap_begin_gated()
 {
     using Request = IOMFBSwapIORequest;
     if (!timer) return kIOReturnNotReady;
-    auto &current = at<Request *>(this, kCurrentSwap);
-    auto &first = at<Request *>(this, kQueueFirst);
-    if (pumping || current || !first || dropObsoleteSwaps_gated()) return kIOReturnSuccess;
-    dropNoOpSwaps_gated();
-    dropAbortedSwaps_gated(false);
-    dropDummySwaps_gated();
-    auto *request = first;
-    if (!request) return kIOReturnSuccess;
-    // Dequeue one family-owned TAILQ entry under the work loop gate.
-    auto *next = at<Request *>(request, kNext);
-    auto **previous = at<Request **>(request, kPrevious);
-    if (previous != &first) return kIOReturnError;
+    if (pumping) return kIOReturnSuccess;
     pumping = true;
-    current = request;
-    iomfbUpdateSwapInfoState(this, request, 2);
-    if (next) at<Request **>(next, kPrevious) = previous;
-    else at<Request **>(this, kQueueLast) = previous;
-    first = next;
-    if (!(at<uint32_t>(request, kSwapDrop) & ~8u) && blit(request)) {
-        swap_complete_gated();
-    } else {
-        dropSwap_gated(request, false);
+    while (clean_queue_gated()) {
+        auto &first = at<Request *>(this, kQueueFirst);
+        auto *request = first;
+        // As in XnuDisplay, detach the current family-owned TAILQ entry.
+        auto *next = at<Request *>(request, kNext);
+        auto **previous = at<Request **>(request, kPrevious);
+        if (previous != &first) {
+            pumping = false;
+            return kIOReturnError;
+        }
+        at<Request *>(this, kCurrentSwap) = request;
+        iomfbUpdateSwapInfoState(this, request, 2);
+        if (next) at<Request **>(next, kPrevious) = previous;
+        else at<Request **>(this, kQueueLast) = previous;
+        first = next;
+        if (!(at<uint32_t>(request, kSwapDrop) & ~8u)) {
+            // Upstream completes even a swap with no desktop or cursor
+            // surface. Only drop requests the family marked as dropped.
+            if (!blit(request) && !skipped) {
+                skipped = true;
+                IOLog("Surface M5 GOP swap without displayable surfaces\n");
+            }
+            swap_complete_gated();
+        } else {
+            dropSwap_gated(request, false);
+        }
     }
     pumping = false;
     return kIOReturnSuccess;
 }
 
-struct FrameInfo {
-    uint32_t swapID;
-    uint64_t words[5];
-};
-static_assert(sizeof(FrameInfo) == 48, "IOMFB frame notification");
+// Upstream XnuDisplay's swap_wait contract for a copied GOP scanout:
+// a completed surface is immediately reusable by CoreAnimation.
+IOReturn SurfaceDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsigned swapID,
+                                  unsigned options, unsigned timeout)
+{
+    IOReturn result = IOMobileFramebufferLegacy::swap_wait(client, swapID, options, timeout);
+    if (result == kIOReturnBusy && timeout == 0 &&
+        (swapID == at<uint32_t>(this, kOnScreenSwapID) ||
+         (!at<IOMFBSwapIORequest *>(this, kCurrentSwap) && !at<IOMFBSwapIORequest *>(this, kQueueFirst)))) {
+        if (!waitReleased) {
+            waitReleased = true;
+            IOLog("Surface M5 GOP completed swap available for reuse\n");
+        }
+        return kIOReturnSuccess;
+    }
+    return result;
+}
 
 IOReturn SurfaceDisplay::set_notify_tag_mask_gated(IOMFB_NotificationType type,
                                                     IOMFBNotifyRequest *request, unsigned mask)
@@ -461,9 +639,27 @@ IOReturn SurfaceDisplay::notify_swap_done_gated(unsigned id, ::SwapInfoBlob *, u
 {
     auto *req = at<IOMFBSwapIORequest *>(this, kCurrentSwap);
     if (!req || at<uint32_t>(req, kSwapDrop)) return kIOReturnUnsupported;
-    FrameInfo info = {id, {mach_absolute_time(), 0, at<uint64_t>(req, 912), at<uint32_t>(req, 976), 0}};
+    FrameInfo info = {id, {at<uint64_t>(this, kSwapInfoTime), 0,
+                          at<uint64_t>(req, kSwapInfoA), at<uint32_t>(req, kSwapInfoB), 0}};
+    if (at<uint16_t>(this, kSwapInfoHeld)) {
+        const unsigned next = (swapInfoWrite + 1) % kSwapInfoRing;
+        if (next != swapInfoRead) {
+            swapInfo[swapInfoWrite] = info;
+            swapInfoWrite = next;
+        }
+        return kIOReturnSuccess;
+    }
+    flushSwapInfo_gated();
     iomfbSwapInfoDispatch(this, &info);
     return kIOReturnSuccess;
+}
+
+void SurfaceDisplay::flushSwapInfo_gated()
+{
+    while (swapInfoRead != swapInfoWrite) {
+        iomfbSwapInfoDispatch(this, &swapInfo[swapInfoRead]);
+        swapInfoRead = (swapInfoRead + 1) % kSwapInfoRing;
+    }
 }
 
 IOReturn SurfaceDisplay::do_swap_info_notify_gated(IOMFBNotifyRequest *req, const SwapInfoBlob *blob)

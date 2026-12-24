@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 import zlib
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import system_image as image
@@ -20,6 +20,7 @@ from run_apfs import confirmed_group, confirmed_services, aes_status, aes_compat
 from run_qemu import command
 import data_clone
 import collection
+from desktop import boot_args
 
 
 def tlv(tag, payload):
@@ -57,6 +58,17 @@ def gpt(sector):
 
 
 class SystemImage(unittest.TestCase):
+    def test_desktop_qemu_host_lock_timeouts(self):
+        layout = {role: {"partition": str(uuid4())} for role in ("isc", "system")}
+        virt = boot_args(layout, 2).split()
+        surface = boot_args(layout, 3).split()
+        for arg in ("ml-timeout-lock-scale=40", "ml-timeout-debug-ack-scale=100"):
+            self.assertIn(arg, virt)
+            self.assertNotIn(arg, surface)
+        self.assertIn("surface-m5-root-media=" + layout["system"]["partition"], virt)
+        self.assertIn("surface-m5-isc-media=" + layout["isc"]["partition"], virt)
+        self.assertNotIn("rd=md0", virt)
+
     def test_services_require_ready_and_finished(self):
         acm = b"AppleCredentialManager: start: started KE[1] (ready=YES) -> true."
         amfi = b"AMFI: finished: 1 1"
@@ -440,6 +452,11 @@ class SystemImage(unittest.TestCase):
             ok=gpt(sector)
             parts=image.layout(io.BytesIO(ok),len(ok),sector)
             self.assertEqual(parts["system"]["offset"],192*sector)
+            self.assertNotIn("partition", parts["system"])
+            identified=image.layout(io.BytesIO(ok),len(ok),sector,partition_ids=True)
+            for role,slot in (("isc",0),("system",1)):
+                start=2*sector+slot*128+16
+                self.assertEqual(identified[role]["partition"],image.guid(UUID(bytes_le=bytes(ok[start:start+16]))))
             for i in (sector+12,2*sector+49,511*sector+16,64*sector+32,192*sector+37):
                 with self.subTest(sector=sector,byte=i):
                     bad=ok.copy()

@@ -7,11 +7,28 @@
 struct SurfaceScanout {
     static constexpr uint32_t cursorMax = 256;
     static constexpr uint32_t cursorBytes = cursorMax * cursorMax * 4;
+    // X1EGopDisplay's interpretation of CPU Metal's linear '&BGA' plane.
+    // Some IOSurfaces describe a 16-line tile row instead of a pixel row.
+    static constexpr bool losslessValidBpe(uint64_t bpe)
+    {
+        return bpe == 4u || bpe == 1u || bpe == 1024u;
+    }
+
+    static constexpr uint64_t losslessLinearRowBytes(uint64_t planeRowBytes, uint64_t width)
+    {
+        const uint64_t linear = planeRowBytes / 16u;
+        if (width && (planeRowBytes % 16u) == 0 && linear >= width * 4u &&
+            linear < ((width + 15u) & ~15ULL) * 4u + 64u)
+            return linear;
+        return planeRowBytes;
+    }
+
     uint32_t width, height, row;
     uint8_t *output, *desktop, *cursor;
     bool ready;
     int32_t x, y;
     uint32_t cw, ch;
+    bool cursorVisible = true;
 
     struct Pixels {
         const uint8_t *bytes;
@@ -21,7 +38,7 @@ struct SurfaceScanout {
 
     void drawCursor(bool restore)
     {
-        if (!ready || !cw || !ch) return;
+        if (!ready || !cw || !ch || (!restore && !cursorVisible)) return;
         for (uint32_t j = 0; j < ch; ++j) {
             const int64_t dy = (int64_t)y + j;
             if (dy < 0 || dy >= height) continue;
@@ -43,6 +60,15 @@ struct SurfaceScanout {
                 out[3] = 255;
             }
         }
+    }
+
+    void moveCursor(int32_t px, int32_t py, bool visible)
+    {
+        if (cursorVisible) drawCursor(true);
+        x = px;
+        y = py;
+        cursorVisible = visible;
+        drawCursor(false);
     }
 
     // Null layer leaves its old contents intact. An explicit empty

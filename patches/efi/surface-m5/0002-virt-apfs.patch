@@ -48,11 +48,12 @@
        (WindowSize != (12ULL << 30)) || (ExcludedOffset != MAX_UINTN) ||
        (OutsideOffset != MAX_UINTN) || (InputsOffset != MAX_UINTN) ||
        (TrustCacheOffset == MAX_UINTN) || (AddonOffset != MAX_UINTN) || (PolicyOffset != MAX_UINTN)) {
-@@ -996,7 +987,15 @@
+@@ -996,7 +987,19 @@
    }
    Status = ReadBootVideo (Video, &FrameBytes);
    if (EFI_ERROR (Status)) { goto Fail; }
 -  RamdiskBytes = ALIGN_VALUE (KeepPacked ? Request->RamdiskSize : RamdiskExpandedSize, EFI_PAGE_SIZE);
++#ifdef SURFACE_M5_MANIFEST_SLOT
 +  // No initrd in this profile. Use the otherwise empty, page-aligned
 +  // payload area for the unmodified Preboot isys signed manifest.
 +  if ((TreeSize < 16) || (SURFACE_M5_MANIFEST_SLOT > TreeSize - 16) ||
@@ -62,10 +63,13 @@
 +    goto Fail;
 +  }
 +  RamdiskBytes = ALIGN_VALUE (sizeof (SurfaceM5Manifest) - 1, EFI_PAGE_SIZE);
++#else
++  RamdiskBytes = 0;
++#endif
    if (ExcludedOffset == MAX_UINTN) {
      Status = AllocateWindow (&Kernel, Video[0], FrameBytes, WindowSize, &Address);
      Allocated = WindowSize + (Address & (SURFACE_BLOCK - 1));
-@@ -1042,13 +1041,9 @@
+@@ -1042,13 +1045,13 @@
    WriteUnaligned64 ((UINT64 *)((UINT8 *)Tree + DramBase), Address);
    WriteUnaligned64 ((UINT64 *)((UINT8 *)Tree + DramSize), WindowSize);
    CopyMem ((VOID *)(UINTN)TreeAddress, Tree, TreeSize);
@@ -76,18 +80,26 @@
 -    WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + RamdiskOffset), RamdiskAddress);
 -    WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + RamdiskOffset + 8), KeepPacked ? Request->RamdiskSize : RamdiskBytes);
 -  }
++#ifdef SURFACE_M5_MANIFEST_SLOT
 +  CopyMem ((VOID *)(UINTN)RamdiskAddress, SurfaceM5Manifest, sizeof (SurfaceM5Manifest) - 1);
 +  WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + SURFACE_M5_MANIFEST_SLOT), RamdiskAddress);
 +  WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + SURFACE_M5_MANIFEST_SLOT + 8), sizeof (SurfaceM5Manifest) - 1);
++#else
++  (VOID)RamdiskAddress;
++#endif
    if (TrustCaches != NULL) {
      CopyMem ((VOID *)(UINTN)TrustCacheAddress, TrustCaches, TrustCacheSize);
      WriteUnaligned64 ((UINT64 *)(UINTN)(TreeAddress + TrustCacheOffset), TrustCacheAddress);
-@@ -1147,7 +1142,7 @@
+@@ -1147,7 +1150,11 @@
            READ_SYSREG (id_aa64mmfr0_el1) & 0xF, (((READ_SYSREG (id_aa64mmfr0_el1) >> 28) & 0xF) == 0xF) ? "NOT supported" : "supported"));
    DEBUG ((DEBUG_ERROR, "ID_AA64PFR0_EL1  0x%lx\n", READ_SYSREG (id_aa64pfr0_el1)));
    DEBUG ((DEBUG_ERROR, "\nExiting boot services. A green bar across the top\nmarks the loader handoff before the kernel branch.\n"));
 -  Print (L"SURFACE-M5 before EBS EL%u window=0x%lx bytes=0x%lx row=%lu\n",
++#ifdef SURFACE_M5_DESKTOP
++  Print (L"SURFACE-M5 APFS before EBS EL%u window=0x%lx bytes=0x%lx row=%lu\n",
++#else
 +  Print (L"SURFACE-M5 VIRT APFS before EBS EL%u window=0x%lx bytes=0x%lx row=%lu\n",
++#endif
           (UINT32)(El >> 2), Address, WindowSize, Video[2]);
    for (Attempt = 0; Attempt < 3; Attempt++) {
      MapSize = Capacity;

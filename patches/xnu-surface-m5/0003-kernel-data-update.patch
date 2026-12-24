@@ -1,16 +1,18 @@
 --- a/bsd/vfs/vfs_syscalls.c
 +++ b/bsd/vfs/vfs_syscalls.c
-@@ -1492 +1492,12 @@
+@@ -1492 +1492,14 @@
 -		boolean_t do_copyin_devpath = true;
 +		boolean_t do_copyin_devpath = true;
 +#if CONFIG_ROSV_STARTUP
-+		/* The early Data mount update has no userspace device string.
-+		 * Reuse the role mount's device through the normal update path. */
++		/* The early Data or Preboot mount update has no userspace device
++		 * string. Reuse the volume's device through the normal update path. */
 +		if (kernelmount && ctx == vfs_context_kernel() && fsmountargs == USER_ADDR_NULL &&
-+		    (flags & MNT_CMDFLAGS) == MNT_UPDATE && (mp->mnt_kern_flag & MNTK_SYSTEM) &&
++		    (flags & MNT_CMDFLAGS) == MNT_UPDATE &&
 +		    (mp->mnt_flag & (MNT_ROOTFS | MNT_SNAPSHOT | MNT_RDONLY)) == MNT_RDONLY &&
 +		    mp->mnt_devvp && !strcmp(vfsp->vfc_name, "apfs") &&
-+		    !strcmp(mp->mnt_vfsstat.f_mntonname, "/System/Volumes/Data")) {
++		    (((mp->mnt_kern_flag & MNTK_SYSTEM) &&
++		    !strcmp(mp->mnt_vfsstat.f_mntonname, "/System/Volumes/Data")) ||
++		    !strcmp(mp->mnt_vfsstat.f_mntonname, "/System/Volumes/Preboot"))) {
 +			do_copyin_devpath = false;
 +		}
 +#endif

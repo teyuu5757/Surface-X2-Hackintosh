@@ -109,7 +109,7 @@ def root_parts(blob, name, active):
     return auth, digest, manifest
 
 
-def layout(f, size, sector):
+def layout(f, size, sector, *, partition_ids=False):
     if size % sector or size < 68 * sector:
         raise ValueError("invalid image length")
     end = size // sector - 1
@@ -154,10 +154,10 @@ def layout(f, size, sector):
                 lo<=r[2] and hi>=r[1] for r in parts):
             raise ValueError("unsafe GPT partition layout")
         identities.add(part)
-        parts.append((UUID(bytes_le=kind),lo,hi,offset//128+1))
+        parts.append((UUID(bytes_le=kind),lo,hi,offset//128+1,UUID(bytes_le=part)))
     result={}
     for role,kind in [("isc",ISC),("system",APFS)]:
-        _,a,b,index=unique(r for r in parts if r[0]==kind)
+        _,a,b,index,partition=unique(r for r in parts if r[0]==kind)
         block=get(a,4096//sector)
         blocksize,blocks=struct.unpack_from("<IQ",block,36)
         if (block[32:36]!=b"NXSB" or blocksize!=4096 or not blocks or
@@ -165,12 +165,14 @@ def layout(f, size, sector):
             raise ValueError("bad APFS container")
         result[role]=dict(offset=a*sector, size=(b-a+1)*sector,index=index,
             container=guid(UUID(bytes=block[72:88])))
+        if partition_ids:
+            result[role]["partition"]=guid(partition)
     if result["isc"]["container"]==result["system"]["container"]:
         raise ValueError("duplicate containers")
     return result
 
 
-def inspect(path):
+def inspect(path, *, partition_ids=False):
     if path.is_symlink() or not stat.S_ISREG(path.stat().st_mode):
         raise ValueError("only plain files")
     with path.open("rb") as f:
@@ -181,7 +183,7 @@ def inspect(path):
             if f.read(8)==b"EFI PART":
                 sectors.append(sector)
         sector=unique(sectors)
-        return {"sector":sector, **layout(f,size,sector)}
+        return {"sector":sector, **layout(f,size,sector,partition_ids=partition_ids)}
 
 
 def plist(*args):

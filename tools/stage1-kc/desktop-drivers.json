@@ -1,0 +1,159 @@
+{
+  "X1ESoftwareAES": {
+    "name": "X1ESoftwareAES",
+    "bundle": "com.x1e.driver.SoftwareAES",
+    "version": "1.0.0",
+    "objects": null,
+    "start": "_x1e_native_aes_start",
+    "stop": "_x1e_native_aes_stop",
+    "libraries": {
+      "com.apple.iokit.IOCryptoAcceleratorFamily": "1.0.0",
+      "com.apple.kpi.bsd": "18.0.0",
+      "com.apple.kpi.iokit": "18.0.0",
+      "com.apple.kpi.libkern": "18.0.0",
+      "com.apple.kpi.mach": "18.0.0",
+      "com.apple.kpi.private": "18.0.0",
+      "com.apple.kpi.unsupported": "18.0.0"
+    },
+    "personalities": {
+      "X1ESoftwareAES": {
+        "CFBundleIdentifier": "com.x1e.driver.SoftwareAES",
+        "IOClass": "X1ESoftwareAES",
+        "IOProviderClass": "IOResources",
+        "IOResourceMatch": "IOBSD",
+        "IOProbeScore": 1000,
+        "IOMatchCategory": "X1ESoftwareAES"
+      }
+    },
+    "vtable": {
+      "class": "X1ESoftwareAES",
+      "base": "IOAESAccelerator",
+      "base_kext": "com.apple.iokit.IOCryptoAcceleratorFamily",
+      "slots": 285,
+      "ignore_slots": [
+        16
+      ]
+    }
+  },
+  "X1ECpuMetal": {
+    "name": "X1ECpuMetal",
+    "bundle": "com.x1e.driver.CpuMetal",
+    "version": "1.0.0",
+    "objects": null,
+    "start": "_x1e_cpumetal_start",
+    "stop": "_x1e_cpumetal_stop",
+    "libraries": {
+      "com.apple.iokit.IOGraphicsFamily": "1.0.0b1",
+      "com.apple.kpi.iokit": "18.0.0",
+      "com.apple.kpi.libkern": "18.0.0",
+      "com.apple.kpi.mach": "18.0.0"
+    },
+    "personalities": {
+      "X1ECpuMetal": {
+        "CFBundleIdentifier": "com.x1e.driver.CpuMetal",
+        "IOClass": "XnuCpuMetalAccelerator",
+        "IOProviderClass": "IOResources",
+        "IOResourceMatch": "IOKit",
+        "IOMatchCategory": "IOAccelerator",
+        "MetalPluginName": "XnuCpuMetal",
+        "MetalPluginClassName": "XnuCpuMetalDevice"
+      }
+    },
+    "vtable": {
+      "class": "XnuCpuMetalAccelerator",
+      "base": "IOAccelerator",
+      "base_kext": "com.apple.iokit.IOGraphicsFamily",
+      "slots": 272,
+      "ignore_slots": [
+        16
+      ]
+    }
+  },
+  "X1EEAN": {
+    "name": "X1EEAN",
+    "bundle": "com.x1e.driver.EAN",
+    "version": "1.0.0",
+    "objects": null,
+    "start": "_x1e_ean_start",
+    "stop": "_x1e_ean_stop",
+    "libraries": {
+      "com.apple.iokit.AppleVirtIOStorage": "1.0.0",
+      "com.apple.driver.AppleVirtualPlatform": "1.0.0",
+      "com.apple.kpi.bsd": "18.0.0",
+      "com.apple.kpi.iokit": "18.0.0",
+      "com.apple.kpi.libkern": "18.0.0",
+      "com.apple.kpi.mach": "18.0.0",
+      "com.apple.kpi.private": "18.0.0",
+      "com.apple.kpi.unsupported": "18.0.0"
+    },
+    "personalities": {
+      "X1E ReadOnly SysCfg": {
+        "CFBundleIdentifier": "com.x1e.driver.EAN",
+        "IOClass": "AppleDiagnosticDataAccessReadOnly",
+        "IOProviderClass": "IOResources",
+        "IOResourceMatch": "IOKit",
+        "IOMatchCategory": "AppleDiagnosticDataAccessReadOnly"
+      },
+      "X1EEAN": {
+        "CFBundleIdentifier": "com.x1e.driver.EAN",
+        "IOClass": "X1EEAN",
+        "IOProviderClass": "IOResources",
+        "IOResourceMatch": "IOKit",
+        "IOMatchCategory": "X1EEAN"
+      }
+    }
+  },
+  "X1EEthernet": {
+    "name": "X1EEthernet",
+    "bundle": "com.x1e.driver.Ethernet",
+    "version": "1.0.0",
+    "objects": null,
+    "start": "_x1e_ethernet_start",
+    "stop": "_x1e_ethernet_stop",
+    "libraries": {
+      "com.apple.iokit.IONetworkingFamily": "1.0.0b1",
+      "com.apple.kpi.bsd": "18.0.0",
+      "com.apple.kpi.iokit": "18.0.0",
+      "com.apple.kpi.libkern": "18.0.0",
+      "com.apple.kpi.mach": "18.0.0",
+      "com.apple.kpi.private": "18.0.0",
+      "com.apple.kpi.unsupported": "18.0.0"
+    },
+    "personalities": {
+      "X1EEthernet": {
+        "CFBundleIdentifier": "com.x1e.driver.Ethernet",
+        "IOClass": "X1EEthernet",
+        "IOProviderClass": "IOResources",
+        "IOResourceMatch": "IOBSD",
+        "IOMatchCategory": "X1EEthernet"
+      }
+    },
+    "patch_personalities": {
+      "com.apple.iokit.IOTimeSyncFamily": {
+        "IOTimeSyncRootService": {
+          "IOResourceMatch": "X1EEthernet"
+        }
+      }
+    },
+    "vtable": [
+      {
+        "class": "X1EEthernet",
+        "base": "IOEthernetController",
+        "base_kext": "com.apple.iokit.IONetworkingFamily",
+        "slots": 400,
+        "ignore_slots": [
+          16
+        ]
+      },
+      {
+        "class": "X1EWifiInterface",
+        "base": "IOEthernetInterface",
+        "base_kext": "com.apple.iokit.IONetworkingFamily",
+        "slots": 346,
+        "ignore_slots": [
+          16
+        ]
+      }
+    ]
+  }
+}
