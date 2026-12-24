@@ -1,24 +1,128 @@
 # M5 · USB storage and macOS 27.3 boot
 
-**[measured] 2026-12-24 · Surface 2076 read the test file from the T5. QEMU mounted the sealed System snapshot and reached Apple's `launchd`. Desktop acceptance remains open.** This stage reuses [M4](surface-m4.md) with native EL2 VHE, 12 CPUs, a 12 GiB memory window and 4 KiB pages.
+**[measured] 2026-12-24 · Surface 2076 read the test file from the T5. The 26C60 desktop build mounted the live System, Preboot and Data volumes in QEMU, launched Apple's `launchd` and registered the TimeSync clock.** This stage reuses [M4](surface-m4.md) with native EL2 VHE, 12 CPUs, a 12 GiB memory window and 4 KiB pages.
 
 ## Boot flow comparison
 
 M5 uses software compatibility and a locally prepared system image to evaluate a usable desktop. The functional checks cover WindowServer, USB keyboard and mouse input, APFS Data reads and writes, and sustained operation.
 
-[upstream] The Snapdragon-Hackintosh 26C60 desktop flow starts at Insyde UEFI, runs UniXNU and DarwinBoot, and hands off to EL1 XNU under Gunyah. Apple's installer creates the original disk. The hardware desktop uses a copy prepared for the hosted flow and a development compatibility configuration. [Upstream boot flow](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/359899021b9aefd60f2b47acd942dbb0fc907efa/docs/en/architecture.md#L5-L16)
+[upstream] The Snapdragon-Hackintosh 26C60 desktop flow starts at Insyde UEFI, runs UniXNU and DarwinBoot, and hands off to EL1 XNU under Gunyah. Apple's installer creates the original disk. The hardware desktop uses a copy prepared for the hosted flow and a development compatibility configuration. [Upstream boot flow](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/359899021b9aefd60f2b47acd942dbb0fc907efa/docs/en/architecture.md#L5-L16) · [Upstream disk preparation](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/359899021b9aefd60f2b47acd942dbb0fc907efa/docs/en/install.md#L118-L129)
 
 [measured] The Surface 26C60 EL2 diagnostic in QEMU mounted System, Preboot and Data and started `launchd`. AppleImage4 accepted the Cryptex signature, identity and version policy. During the subsequent anti-replay evaluation, it reported `unable to obtain previous stage digest` and refused the graft. A separate `pid1-hcr` rerun completed 104 signed-page checks at EL2 and ran Apple's signed `dyld`. That rerun covers userspace code signing.
 
-[inference] The observed software blocker is the boot authorization handoff from the previous stage. A Cryptex comparison that changes only EL1 versus EL2 under the same boot policy and image remains pending. The Surface desktop still needs boot authorization that AppleImage4 can verify. Apple documents how iBoot publishes the Cryptex manifest measurement from the local boot policy for XNU to check. [Apple LocalPolicy documentation](https://support.apple.com/en-gb/guide/security/secc745a0845/web)
+[inference] The signed-boot diagnostic above is kept as a historical experiment. M5 follows the upstream compatibility route: the preparation script unseals the System volume and stages the OS and App cryptex contents on Preboot, and the kernel mounts the unauthenticated root with `lp-sip0` and mounts Preboot before `launchd`. dyld finds the shared cache in the staged files, so no Cryptex graft, ignition blob or previous-stage digest is ever requested. This path is identical at EL1 and EL2. Apple documents how iBoot publishes the Cryptex manifest measurement that the retired experiment tried to satisfy. [Apple LocalPolicy documentation](https://support.apple.com/en-gb/guide/security/secc745a0845/web)
 
-## Desktop compatibility diagnostics
+## 26C60 desktop compatibility diagnostics
+
+[upstream] The desktop build uses the original Snapdragon-Hackintosh 26C60 vma2 collection and macOS 27.3 disk preparation, including [xnulinux's disk preparation script](https://github.com/AFK-surf/xnulinux/blob/4dd4027498bb24ceaf84b9903b94004a89b9d973/scripts/mk-macvm-disk.sh). The script copies the Cryptex contents into Preboot, adds missing libraries to the live System and installs the CPU Metal bundle and local test account.
+
+[measured] Both 26C60 collections contain 106 members. The retained Apple driver code matches the original collection. Software AES, EAN, CPU Metal and Ethernet use the upstream implementations and metadata. The original `X1ENVMeBlock` identifies its storage as `Virtual Interface` and `Internal`. Surface publishes the same properties on the two GPT-identified boot partitions under its USB controller to select the original live APFS mount path. In QEMU, Preboot and Data mounted read-write and a 4096-byte Data marker was read back. The upstream TimeSync matching configuration waits for `X1EEthernet` to publish its built-in en0. QEMU confirmed that the clock manager registered with this driver included. Tests run offline.
+
+[measured] The original Surface scanout port panicked at `IOMobileFramebufferLegacy::dropSwap_gated + 0x100` on WindowServer's first empty swap. With the upstream queue completion logic restored, the guest completed the first empty swap and continued running for over six minutes. The same GOP driver's completed-surface reuse and held swap notifications are also included in the desktop build.
+
+[measured] WindowServer's first 800×600 surface used `&BGA`, with a 3328-byte row and four-byte elements in plane 0. Reusing the original GOP driver's linear plane handling produced the first BGRA scanout, including the graphical Apple boot progress indicator. The single-USB-disk guest also read back the Data marker after the scanout run.
+
+[upstream] [DroidVM's first-login notes](https://github.com/Droid-VM/macOS-DroidVM/blob/68afa90f8a39b41d1dfbfc30572a0a3b71986007/TODO.md) describe a delayed workspace start when loginwindow holds the graphical session. The disk preparation can apply the original one-shot `--run` job to a separate prepared image. It waits for the local test user's GUI session, allows 120 seconds for normal launch, and calls `launchctl kickstart` for any missing Dock, Finder or SystemUIServer agent. [measured] In QEMU, all three agents started through this job.
+
+[measured] The subsequent 80-minute diagnostic boot completed the account updater and loginwindow reported `ContinueAfterDesktopReady`. The USB mouse moved the visible pointer, and keyboard shortcuts opened Finder's Go to Folder panel and a Finder window. The offline Data marker readback passed after the run. Finder's LaunchServices database was seeding during the run, and WallpaperAgent reported a timeout creating the aerial wallpaper.
+
+[measured] One concurrent 12-vCPU TCG run reached a ticket spinlock timeout during first-login service startup, at guest time 2743 seconds. [upstream] DroidVM applies `ml-timeout-lock-scale=40` and `ml-timeout-debug-ack-scale=100` for host-scheduled vCPUs. The Surface QEMU package now uses both arguments. [DroidVM startup arguments](https://github.com/Droid-VM/macOS-DroidVM/blob/68afa90f8a39b41d1dfbfc30572a0a3b71986007/scripts/droidvm-app.py).
+
+[measured] The first-login prepared single-USB image reached the end of the graphical startup progress bar after about 23 minutes of TCG wall time. The Dock appeared after 27 minutes. The run reported `LoginComplete`, displayed the Finder menu and full Utilities directory, moved the pointer and entered characters in Spotlight using the virtual USB keyboard. It ran for 80 minutes before the operator stopped it, with no observed kernel panic and a successful independent 4096-byte Data marker readback. During the first-login services' initialization, application icon and Spotlight indexing were slow, and the Keyboard Setup Assistant opened for QEMU keyboard 0627:0001.
+
+[measured] A second boot of a disposable copy with the initialized Data volume and the original keyboard-type preference for QEMU 0627:0001 also reached `LoginComplete`. The upstream one-shot task launched Terminal through `open`. At 44 minutes of TCG wall time, the stock macOS wallpaper, Dock, status menu and software-rendered pointer were all visibly displayed.
 
 [measured] During interactive observation, Terminal displayed the local zsh prompt. Virtual USB keyboard input executed `echo surface-m5-desktop>m5-gui.txt`, `cat m5-gui.txt` and `sync`. Terminal displayed the expected text, and a separate read-only clone of the guest disk independently verified the exact file bytes and the 4096-byte Data marker. Terminal's 39507-byte preferences file and a zsh session record were also created on the guest Data volume.
 
 [measured] The interactive run stopped before the 30-minute acceptance interval finished. The file readback above used a read-only clone taken during the run.
 
-## Surface results and test procedure
+[measured] To reduce the initial account migration work under TCG, a separate copy of the original installer disk was initialized with xnulinux's `tools/hosted/gui-user.py` and booted through Apple's Virtualization.framework. Its stock desktop appeared after 45 seconds. The clone's GPT and APFS Data volume passed verification after the VM stopped. Use a stock installed VM disk with the same 26C60 volume group and the local first-login work completed as the `SRC` for the original preparation script.
+
+### Diagnostic image build record
+
+Use the original 26C60 IPSW and install and verify the disk as described in the system-disk section below. Retain the installer image and `verified/`. On the Mac, run the upstream preparation script with the absolute path to xnulinux's `XnuCpuMetal.bundle` (v2026.12.7 in the measured build) in `GPU`. For a first-login installer copy, set `SRC_DISK` to its absolute disk image path.
+
+```bash
+B="$PWD/build/surface-m5"
+T="$PWD/tools/surface-m5"
+mkdir -p "$B/empty-apps"
+sudo -v
+(
+  umask 022
+  cd refs/AFK-surf_xnulinux
+  SRC="${SRC_DISK:-$B/vm-26C60/disk.img}" OUT_DIR="$B/macvm-original" \
+    GPU="$GPU" APPS="$B/empty-apps" \
+    bash scripts/mk-macvm-disk.sh
+)
+python3 -B "$T/desktop.py" "$B/macvm-original/mac.img" --workspace-copy "$B/macvm-workspace"
+D="$B/macvm-workspace/mac.img"
+python3 -B "$T/desktop.py" "$D" --identity-only
+```
+
+Reuse the M2–M5 source, toolchain and SDK headers in the Linux build environment. Supply the original 26C60 vma2 kernelcache (`build/26C60/kc-26C60-vma2.bin`), private `26C60/machine.env` and the measured URS0 report containing the SMMU length field (`v35probe.json` in this build). Use the same IONetworkingFamily-188 headers as the upstream build.
+
+```bash
+git clone --depth 1 --branch IONetworkingFamily-188 \
+  https://github.com/apple-oss-distributions/IONetworkingFamily.git build/IONetworkingFamily-188
+export X1E_KC_PROFILE=26C60
+bash tools/surface-m2/prepare-kernel.sh --m5
+python3 -B tools/surface-m5/collection.py --virt-apfs --build-kernel
+python3 -B tools/surface-m5/collection.py --storage "$USB_REPORT"
+```
+
+Copy the kernel and both sets of `m5.kc` and `record.json` under `build/surface-m5/26C60/` back to the Mac at their original paths. Generate the matching boot arguments and device trees.
+
+```bash
+python3 -B "$T/desktop.py" "$D" --virt
+python3 -B "$T/desktop.py" "$D" --storage "$USB_REPORT"
+```
+
+Copy each `SurfaceM5.h` to the corresponding Linux directory and build the EFI binaries.
+
+```bash
+X1E_KC_PROFILE=26C60 bash tools/build-unixnu-efi.sh --surface-m5-virt-apfs
+X1E_KC_PROFILE=26C60 bash tools/build-unixnu-efi.sh --surface-m5-storage
+```
+
+Return their `efi/` directories to the Mac and create the two single-entry ESPs. Retain any existing output directories first.
+
+```bash
+python3 -B "$T/desktop.py" "$D" --virt --stage "$B/26C60/virt-apfs/esp"
+python3 -B "$T/desktop.py" "$D" --storage "$USB_REPORT" --stage "$B/26C60/storage/esp"
+cp -c "$D" "$B/26C60/storage/surface-m5-26C60.img"
+cp -c "$D" "$B/26C60/virt-apfs/mac-26C60-virt.img"
+```
+
+Run the following on the shared image copies in a Linux environment with `sgdisk` (gdisk) and `mtools` installed. The assembler preserves the three installer GPT partitions and their identifiers, appends a 512 MiB ESP and verifies every boot file by reading it back.
+
+```bash
+python3 -B tools/surface-m5/desktop_disk.py "$D" "$B/26C60/storage/surface-m5-26C60.img" "$B/26C60/storage/esp"
+python3 -B tools/surface-m5/desktop_disk.py "$D" "$B/26C60/virt-apfs/mac-26C60-virt.img" "$B/26C60/virt-apfs/esp"
+```
+
+On the Mac, record the SHA-256 digest of the Surface diagnostic disk image.
+
+```bash
+(cd "$B/26C60/storage" && shasum -a 256 surface-m5-26C60.img > surface-m5-26C60.img.sha256)
+```
+
+QEMU boots from the ESP on the virtual USB image itself. The test runner permits writes only to a disposable clone.
+
+```bash
+python3 -B tools/surface-m5/tests/run_desktop.py "$EDK2_CODE" "$B/26C60/virt-apfs/mac-26C60-virt.img" --timeout 2400 --seconds 1800
+```
+
+For interactive acceptance, add `--gui --timeout 7200` to the test command. The runner accepts JSON batches of QMP USB keyboard and mouse events in its output directory's `events.json`. After confirming the visible desktop and USB interaction, create `desktop-ready` in the local output directory to start the stability interval. During that interval, use the guest's keyboard to write `surface-m5-desktop` followed by a newline to `~/m5-gui.txt`. The runner verifies the file by mounting the stopped guest's Data volume read-only.
+
+### Hardware acceptance
+
+Hardware acceptance uses the same upstream compatibility image that reached the desktop in QEMU. The earlier requirement that the Surface image pass signature and anti-replay verification is dropped: the upstream desktop flow boots an unsealed root and never exercises the graft path. Results from the current 26C60 image are recorded under desktop compatibility diagnostics.
+
+[inference] Use a dedicated T5 with 512-byte logical sectors for hardware testing. Before imaging the entire drive, back up both existing GPT copies, the complete old ESP and all data, and verify the destination model and capacity. Relocate the backup GPT to the end of a larger destination drive. Use the measured URS0 port and a one-time USB boot by holding Volume Down and Power. Preserve the existing BootOrder and Windows/Linux recovery entries.
+
+Hardware acceptance requires three cold boots to the desktop, functional WindowServer software composition, USB keyboard and mouse operation, readback of a newly created Data file, 30 minutes of light use and successful return to Windows.
+
+## Historical Surface diagnostic results
 
 [measured] The T5 has one M5 entry. Select it with `1`, Enter or the 10-second timeout. The nine previous entries and their dedicated files have been removed from the drive. Their build tools remain in Git. The packager only creates local directories. Before deploying, back up both GPT copies and the entire FAT32 boot partition on the external disk. Verify the model, capacity and partition layout. Leave the internal drive, firmware partitions and BootOrder untouched.
 

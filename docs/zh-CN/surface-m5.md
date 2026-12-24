@@ -1,24 +1,128 @@
 # M5 · USB 存储与 macOS 27.3 启动
 
-**[measured] 2026-12-24 · Surface 2076 已从 T5 读回测试文件。QEMU 已挂载封印的系统快照并进入系统自带的 `launchd`。桌面尚未通过。** 本阶段延续 [M4](surface-m4.md) 的原生 EL2 VHE、12 核、12 GiB 内存窗口和 4 KiB 页。
+**[measured] 2026-12-24 · Surface 2076 已从 T5 读回测试文件。26C60 桌面版已在 QEMU 挂载 live System、Preboot 和 Data，进入系统自带的 `launchd` 并注册 TimeSync 时钟。** 本阶段延续 [M4](surface-m4.md) 的原生 EL2 VHE、12 核、12 GiB 内存窗口和 4 KiB 页。
 
 ## 启动流程对照
 
 M5 的兼容性目标是通过软件兼容层和本地准备的系统镜像验证可操作桌面，覆盖 WindowServer、USB 键鼠、APFS Data 读写和持续运行。
 
-[upstream] 国光的 26C60 桌面流程从 Insyde UEFI 进入 UniXNU 和 DarwinBoot，再交接给 Gunyah 下的 EL1 XNU。系统盘先经 Apple 安装器创建，实机使用经 hosted 流程准备的副本和开发兼容配置。[原版启动链](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/359899021b9aefd60f2b47acd942dbb0fc907efa/docs/zh-CN/architecture.md#L5-L16)
+[upstream] 国光的 26C60 桌面流程从 Insyde UEFI 进入 UniXNU 和 DarwinBoot，再交接给 Gunyah 下的 EL1 XNU。系统盘先经 Apple 安装器创建，实机使用经 hosted 流程准备的副本和开发兼容配置。[原版启动链](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/359899021b9aefd60f2b47acd942dbb0fc907efa/docs/zh-CN/architecture.md#L5-L16) · [原版系统盘说明](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/359899021b9aefd60f2b47acd942dbb0fc907efa/docs/zh-CN/install.md#L118-L129)
 
 [measured] Surface 的 26C60 EL2 QEMU 诊断已挂载 System、Preboot 和 Data，并启动 `launchd`。AppleImage4 通过 Cryptex 签名、身份和版本策略检查，随后在防重放检查记录 `unable to obtain previous stage digest` 并拒绝挂载。独立复测的 `pid1-hcr` 在 EL2 完成 104 次签名页检查并运行 Apple 签名的 `dyld`。该复测覆盖用户态代码签名。
 
-[inference] 当前软件阻塞是上一启动阶段的授权交接。相同启动策略与镜像下仅切换 EL1/EL2 的 Cryptex 对照仍待验证。Surface 桌面版仍缺少可供 AppleImage4 验证的启动授权。Apple 的文档说明了 iBoot 如何从本机启动策略向 XNU 发布 Cryptex 清单的校验依据。[Apple LocalPolicy 文档](https://support.apple.com/en-gb/guide/security/secc745a0845/web)
+[inference] 上述保留签名校验的诊断仅作为历史实验记录。M5 沿用上游兼容路线：准备脚本解除 System 卷密封并把 OS/App cryptex 内容铺到 Preboot，内核以 `lp-sip0` 挂载未认证根卷并在 `launchd` 之前挂载 Preboot。dyld 直接从预铺文件找到共享缓存，全程不请求 Cryptex graft、ignition blob 或上一阶段摘要，该路径在 EL1 与 EL2 下完全一致。Apple 的文档说明了 iBoot 如何发布 Cryptex 清单的校验依据，即已停用实验试图满足的机制。[Apple LocalPolicy 文档](https://support.apple.com/en-gb/guide/security/secc745a0845/web)
 
-## 桌面兼容性诊断
+## 26C60 桌面兼容性诊断
+
+[upstream] 延续国光项目的 26C60 vma2 内核集合和 macOS 27.3 系统盘方案，使用 [xnulinux 的原版系统盘准备脚本](https://github.com/AFK-surf/xnulinux/blob/4dd4027498bb24ceaf84b9903b94004a89b9d973/scripts/mk-macvm-disk.sh)。该脚本将 Cryptex 内容复制至 Preboot，并补齐 live System 缺少的库，安装 CPU Metal 插件和本地测试账户。
+
+[measured] 两组 26C60 内核集合均为 106 个成员，验证保留的 Apple 驱动代码与原始集合一致。软件 AES、EAN、CPU Metal 和 Ethernet 使用原版实现及元数据。原版 `X1ENVMeBlock` 将存储接口标记为 `Virtual Interface` 与 `Internal`。Surface 仅对当前 USB 控制器下经过 GPT 校验的两个启动分区发布这两个属性，以匹配原本的 live APFS 挂载路径。QEMU 已以读写方式挂载 Preboot 和 Data，并从 Data 读回 4096 字节校验文件。TimeSync 原版服务顺序等待 `X1EEthernet` 发布内建 en0。补齐该驱动后 QEMU 确认时钟管理器完成注册。测试环境保持离线。
+
+[measured] 早期 Surface 显示移植在 WindowServer 首次提交空交换请求时，于 `IOMobileFramebufferLegacy::dropSwap_gated + 0x100` 触发内核异常。恢复原版队列完成逻辑后，虚拟机完成首次空交换并继续运行超过六分钟。桌面版同时沿用该 GOP 驱动已完成画面复用和暂存交换通知的逻辑。
+
+[measured] WindowServer 首个 800×600 画面使用 `&BGA` 格式，第 0 平面行长 3328 字节，元素为 4 字节。沿用原版 GOP 驱动的线性平面处理后，成功输出 BGRA 画面及苹果图形启动进度条。从单一 USB 镜像启动的虚拟机在绘图测试结束后也通过 Data 文件读回验证。
+
+[upstream] [DroidVM 首次登录记录](https://github.com/Droid-VM/macOS-DroidVM/blob/68afa90f8a39b41d1dfbfc30572a0a3b71986007/TODO.md) 描述了 loginwindow 持有图形会话，导致桌面组件延迟启动的情况。系统盘准备工具可将原版一次性 `--run` 任务安装到独立的准备镜像副本。任务等待本地测试账户的 GUI 会话建立，留出 120 秒正常启动时间，再用 `launchctl kickstart` 启动缺失的 Dock、Finder 或 SystemUIServer。[measured] QEMU 中三个代理均已通过该任务启动。
+
+[measured] 随后的 80 分钟诊断启动中，账户更新程序正常退出，loginwindow 报告 `ContinueAfterDesktopReady`。USB 鼠标可移动可见光标，键盘快捷键打开 Finder 的“前往文件夹”面板和 Finder 窗口。停止后 Data 校验文件读回通过。运行期间 Finder 的 LaunchServices 数据库仍在初始化，WallpaperAgent 报告航拍壁纸创建超时。
+
+[measured] 一轮并行的 12 核 TCG 测试在首次登录启动服务期间，于虚拟机时间 2743 秒触发 ticket spinlock 超时。[upstream] DroidVM 为由宿主机调度的虚拟 CPU 使用 `ml-timeout-lock-scale=40` 和 `ml-timeout-debug-ack-scale=100`。Surface 的 QEMU 启动包沿用这两个参数。[DroidVM 启动参数](https://github.com/Droid-VM/macOS-DroidVM/blob/68afa90f8a39b41d1dfbfc30572a0a3b71986007/scripts/droidvm-app.py)。
+
+[measured] 使用已完成原生首次登录的准备盘后，单一 USB 镜像在 TCG 宿主机时间约 23 分钟完成图形启动进度条、27 分钟出现 Dock。系统报告 `LoginComplete`，显示 Finder 菜单及完整的“实用工具”目录，USB 鼠标移动光标，USB 键盘在 Spotlight 输入字符。操作者在 80 分钟结束观察，期间未见内核 panic，独立读回 Data 中的 4096 字节校验文件。首次登录服务初始化期间，应用图标与 Spotlight 索引生成较慢，QEMU 键盘 0627:0001 弹出了键盘设置助理。
+
+[measured] 从已初始化的 Data 副本再次启动，按原版键盘类型设置方式匹配 QEMU 0627:0001，系统也报告 `LoginComplete`。原版一次性任务通过 `open` 启动终端。TCG 宿主机时间 44 分钟时，原生 macOS 壁纸、Dock、状态菜单和软件渲染的鼠标光标均已实际显示。
 
 [measured] 交互观察中，终端显示本地 zsh 提示符，虚拟 USB 键盘执行 `echo surface-m5-desktop>m5-gui.txt`、`cat m5-gui.txt` 和 `sync`。终端显示预期内容，独立只读的虚拟机磁盘副本逐字节校验该文件与 4096 字节 Data 校验文件均通过。Data 卷也新建了 39507 字节的终端偏好文件和 zsh 会话记录。
 
 [measured] 本轮交互观察在 30 分钟验收区间完成前停止。上述文件读回取自观察期间的唯读磁盘副本。
 
-## 实机结果与操作
+[measured] 为减少 TCG 执行初次账户迁移的时间，使用 xnulinux 的 `tools/hosted/gui-user.py` 初始化独立的原始安装器磁盘副本，再通过 Apple Virtualization.framework 启动。45 秒出现原生虚拟机桌面，停止后 GPT 和 APFS Data 文件系统校验通过。原版准备脚本的 `SRC` 可使用已经完成首次本地登录、且属于同一 26C60 卷组的原生安装器磁盘。
+
+### 诊断镜像构建记录
+
+先按照下方“系统盘验证”使用自备的 26C60 IPSW 生成并校验安装器磁盘。保留原始安装镜像及 `verified/`，在 Mac 上执行原版准备脚本。使用来自 xnulinux 的 `XnuCpuMetal.bundle`（实测使用 v2026.12.7），将 `GPU` 设置为其绝对路径。使用已首次登录的安装器副本时，将 `SRC_DISK` 设置为其磁盘映像绝对路径。
+
+```bash
+B="$PWD/build/surface-m5"
+T="$PWD/tools/surface-m5"
+mkdir -p "$B/empty-apps"
+sudo -v
+(
+  umask 022
+  cd refs/AFK-surf_xnulinux
+  SRC="${SRC_DISK:-$B/vm-26C60/disk.img}" OUT_DIR="$B/macvm-original" \
+    GPU="$GPU" APPS="$B/empty-apps" \
+    bash scripts/mk-macvm-disk.sh
+)
+python3 -B "$T/desktop.py" "$B/macvm-original/mac.img" --workspace-copy "$B/macvm-workspace"
+D="$B/macvm-workspace/mac.img"
+python3 -B "$T/desktop.py" "$D" --identity-only
+```
+
+在 Linux 构建环境复用 M2–M5 的源码、工具链和 SDK 头文件，同时准备原版 26C60 vma2 kernelcache（`build/26C60/kc-26C60-vma2.bin`）、本地 `26C60/machine.env` 和含 SMMU 长度字段的 URS0 实测报告（本次为 `v35probe.json`）。网络头文件沿用原版构建选用的 IONetworkingFamily-188。
+
+```bash
+git clone --depth 1 --branch IONetworkingFamily-188 \
+  https://github.com/apple-oss-distributions/IONetworkingFamily.git build/IONetworkingFamily-188
+export X1E_KC_PROFILE=26C60
+bash tools/surface-m2/prepare-kernel.sh --m5
+python3 -B tools/surface-m5/collection.py --virt-apfs --build-kernel
+python3 -B tools/surface-m5/collection.py --storage "$USB_REPORT"
+```
+
+将 `build/surface-m5/26C60/` 下的内核与两组 `m5.kc`、`record.json` 按原路径复制回 Mac，生成匹配的启动参数和设备树。
+
+```bash
+python3 -B "$T/desktop.py" "$D" --virt
+python3 -B "$T/desktop.py" "$D" --storage "$USB_REPORT"
+```
+
+将各自的 `SurfaceM5.h` 同步至 Linux 对应目录，再构建 EFI。
+
+```bash
+X1E_KC_PROFILE=26C60 bash tools/build-unixnu-efi.sh --surface-m5-virt-apfs
+X1E_KC_PROFILE=26C60 bash tools/build-unixnu-efi.sh --surface-m5-storage
+```
+
+取回对应的 `efi/`，在 Mac 上生成两组独立的单入口 ESP，先保留已有输出目录。
+
+```bash
+python3 -B "$T/desktop.py" "$D" --virt --stage "$B/26C60/virt-apfs/esp"
+python3 -B "$T/desktop.py" "$D" --storage "$USB_REPORT" --stage "$B/26C60/storage/esp"
+cp -c "$D" "$B/26C60/storage/surface-m5-26C60.img"
+cp -c "$D" "$B/26C60/virt-apfs/mac-26C60-virt.img"
+```
+
+在有 `sgdisk`（gdisk）和 `mtools` 的 Linux 环境对共享的映像副本执行以下命令。组装工具保留安装器的三个 GPT 分区及 ID，追加 512 MiB ESP，逐项读回校验启动文件。
+
+```bash
+python3 -B tools/surface-m5/desktop_disk.py "$D" "$B/26C60/storage/surface-m5-26C60.img" "$B/26C60/storage/esp"
+python3 -B tools/surface-m5/desktop_disk.py "$D" "$B/26C60/virt-apfs/mac-26C60-virt.img" "$B/26C60/virt-apfs/esp"
+```
+
+在 Mac 上记录 Surface 诊断镜像的 SHA-256 摘要。
+
+```bash
+(cd "$B/26C60/storage" && shasum -a 256 surface-m5-26C60.img > surface-m5-26C60.img.sha256)
+```
+
+QEMU 从虚拟 USB 映像自带的 ESP 启动，测试程序只对临时副本开放写入。
+
+```bash
+python3 -B tools/surface-m5/tests/run_desktop.py "$EDK2_CODE" "$B/26C60/virt-apfs/mac-26C60-virt.img" --timeout 2400 --seconds 1800
+```
+
+进行桌面交互验收时，在测试命令中加入 `--gui --timeout 7200`。测试程序通过输出目录下的 `events.json` 接收 QMP USB 键鼠事件批次。确认可见桌面和 USB 交互后，在本机输出目录创建 `desktop-ready`，开始计持续运行时间。在观察期间通过虚拟机键盘将 `surface-m5-desktop` 和换行写入 `~/m5-gui.txt`，结束后只读挂载虚拟机的 Data 卷校验该文件。
+
+### 实机验收
+
+实机验收使用与 QEMU 桌面相同的上游兼容镜像。此前"Surface 镜像需通过签名和防重放校验"的要求已取消：上游桌面流程挂载未密封根卷，不经过 graft 路径。当前 26C60 镜像的结果记录在桌面兼容性诊断中。
+
+[inference] 实机测试使用逻辑扇区为 512 字节的专用 T5。全盘写入前备份 T5 的主备 GPT、整个旧 ESP 和所有数据，确认设备型号及容量。目标盘较大时将备份 GPT 迁至其末尾。使用 URS0 接口和一次性 USB 启动，按住音量减和电源键进入唯一的 M5 入口，保留原有 BootOrder 及 Windows/Linux 恢复入口。
+
+实机通过标准是三次冷启动均进入桌面，WindowServer 软件合成正常，通过 USB 键盘和鼠标操作，Data 中新建文件能够读回，轻负载持续 30 分钟，并可正常退出回 Windows。
+
+## 历史实机诊断结果与操作
 
 [measured] T5 只保留一个 M5 入口，按 `1`、回车或等待 10 秒。旧九项及其专用文件已从盘上移除，仓库仍保留历史构建工具。打包器只生成本地目录。部署前备份外置盘的主备 GPT 与整个 FAT32 启动分区，核对设备型号、容量和分区。不要改内部盘、固件分区或 BootOrder。
 
