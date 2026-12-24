@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 // All offsets are byte offsets into the one advertised host window.
-#if defined(M5_PORT) && M5_PORT == 2
+#if defined(M5_PORT) && M5_PORT == 3
+#define M5_REPORT_VERSION 6
+enum { M5_USB_SAMPLES = 4 };
+struct M5USBDevice {
+    unsigned vendor, product, deviceClass, protocol, speed;
+};
+#elif defined(M5_PORT) && M5_PORT == 2
 #define M5_REPORT_VERSION 4
-// QEMU fixture only. The sampler exposes two fixed test transitions and
+#else
+#define M5_REPORT_VERSION 3
+#endif
+#if defined(M5_PORT) && M5_PORT >= 2
+// The sampler exposes two test transitions and
 // the lifetime of their event driver, never a key code or report payload.
 enum { M5_IDLE, M5_FIRST, M5_SECOND };
 enum { M5_ATTACHED = 1, M5_STARTED = 3, M5_COMPLETE = 7 };
@@ -19,7 +29,12 @@ struct M5InputTest {
 static inline unsigned m5_input_step(struct M5InputTest *state, unsigned count,
                                      const struct M5InputSample *sample)
 {
-    if (count != 1 || !sample->driver) {
+#if M5_PORT == 2
+    const bool attached = count == 1;
+#else
+    const bool attached = count != 0;
+#endif
+    if (!attached || !sample->driver) {
         state->driver = state->stamp = state->progress = 0;
         return 0;
     }
@@ -37,8 +52,6 @@ static inline unsigned m5_input_step(struct M5InputTest *state, unsigned count,
     }
     return state->progress;
 }
-#else
-#define M5_REPORT_VERSION 3
 #endif
 struct M5Report {
     unsigned version, stage, host, sid, cap, ports, connected, runtime;
@@ -52,8 +65,12 @@ struct M5Report {
     unsigned tcr2, liveRoute, syndrome;
     unsigned vmid, asid, liveCtl;
     unsigned links, wakes, resumed, interfaces, storage, scsi, blocks;
-#if defined(M5_PORT) && M5_PORT == 2
+#if defined(M5_PORT) && M5_PORT >= 2
     struct M5InputSample key, motion;
+#endif
+#if defined(M5_PORT) && M5_PORT == 3
+    unsigned hubs, hubPorts, hidInterfaces, livePort1;
+    struct M5USBDevice usb[M5_USB_SAMPLES];
 #endif
 };
 

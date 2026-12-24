@@ -939,7 +939,8 @@ public:
         if (client == this && buffer && request.bmRequestType == 0x80 &&
             request.bRequest == 6 && request.wValue == 0x100 && !request.wIndex &&
             (request.wLength == 8 || request.wLength == 18) && !isInactive() &&
-            !getProperty("idVendor")) X1EHubResume::wake(getProvider());
+            !getProperty("idVendor"))
+            X1EHubResume::wake(getProvider(), [](IOService *hub) { return !displayHub(hub); });
         if (mode && client == this && buffer && request.bmRequestType == 0x80 &&
             request.bRequest == 6 && request.wValue == 0x100 && !request.wIndex &&
             request.wLength == 8 && isMonitorPort()) {

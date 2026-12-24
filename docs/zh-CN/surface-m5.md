@@ -1,6 +1,6 @@
 # M5 · USB 存储与 macOS 27.3 启动
 
-**[measured] 2026-12-24 · Surface 2076 已从 T5 读回测试文件。26C60 桌面版已在 QEMU 挂载 live System、Preboot 和 Data，进入系统自带的 `launchd` 并注册 TimeSync 时钟。** 本阶段延续 [M4](surface-m4.md) 的原生 EL2 VHE、12 核、12 GiB 内存窗口和 4 KiB 页。
+**[measured] 2026-12-24 · Surface 2076 已从直连的 T5 进入 26C60 桌面，通过另一个 USB-C 口的拓展坞可以移动鼠标指针。** 本阶段延续 [M4](surface-m4.md) 的原生 EL2 VHE、12 核、12 GiB 内存窗口和 4 KiB 页。
 
 ## 启动流程对照
 
@@ -35,6 +35,8 @@ M5 的兼容性目标是通过软件兼容层和本地准备的系统镜像验�
 [measured] 交互观察中，终端显示本地 zsh 提示符，虚拟 USB 键盘执行 `echo surface-m5-desktop>m5-gui.txt`、`cat m5-gui.txt` 和 `sync`。终端显示预期内容，独立只读的虚拟机磁盘副本逐字节校验该文件与 4096 字节 Data 校验文件均通过。Data 卷也新建了 39507 字节的终端偏好文件和 zsh 会话记录。
 
 [measured] 本轮交互观察在 30 分钟验收区间完成前停止。上述文件读回取自观察期间的唯读磁盘副本。
+
+[measured] 2026-12-24，在 Apple M4 Pro 上以 QEMU 11.2.0 和 12 个 TCG 虚拟 CPU 启动。确认 Finder、Dock 和 USB 输入可用后，连续观察桌面 30 分 3 秒。51 次 APFS 采样均符合预期的卷挂载和 Data I/O 状态，期间未见内核 panic。停机后只读校验 4096 字节 Data 标记通过。启动应用期间 Dock 曾将终端标为无响应，最终 `m5-gui.txt` 校验失败，交互验收脚本以状态 1 退出。
 
 [measured] 为减少 TCG 执行初次账户迁移的时间，使用 xnulinux 的 `tools/hosted/gui-user.py` 初始化独立的原始安装器磁盘副本，再通过 Apple Virtualization.framework 启动。45 秒出现原生虚拟机桌面，停止后 GPT 和 APFS Data 文件系统校验通过。原版准备脚本的 `SRC` 可使用已经完成首次本地登录、且属于同一 26C60 卷组的原生安装器磁盘。
 
@@ -115,6 +117,64 @@ python3 -B tools/surface-m5/tests/run_desktop.py "$EDK2_CODE" "$B/26C60/virt-apf
 进行桌面交互验收时，在测试命令中加入 `--gui --timeout 7200`。测试程序通过输出目录下的 `events.json` 接收 QMP USB 键鼠事件批次。确认可见桌面和 USB 交互后，在本机输出目录创建 `desktop-ready`，开始计持续运行时间。在观察期间通过虚拟机键盘将 `surface-m5-desktop` 和换行写入 `~/m5-gui.txt`，结束后只读挂载虚拟机的 Data 卷校验该文件。
 
 ### 实机验收
+
+[measured] 2026-12-24，Surface 2076 从直连的 T5 启动 26C60，内屏显示 Finder 菜单和 macOS 壁纸。同一次启动的后续照片显示了 Dock、状态栏图标和桌面小组件。键鼠通过另一个 USB-C 口上的 Type-C 拓展坞连接，无法使用。
+
+[inference] 首次进入桌面的构建只接管 URS0 USB 控制器。开机时仅接受已实测的 SuperSpeed 连接状态，T5 和键鼠共用一个拓展坞的接法需单独验证启动。[控制器选择](../../tools/surface-m5/SurfaceHost.cpp) · [启动连接检查](../../tools/surface-m5/Stream.h)
+
+[measured] T5 直连，键鼠拓展坞接另一个口。只读探针输出 `M5 ROUTE PASS`。URS1 地址为 `0x0a800000`，连接掩码为 `1`。Stream ID `0x1460` 唯一匹配槽 4，`SMR=80001460`、`S2CR=03000003`，另外四条路由共享 CB3。xHCI 命令和状态寄存器分别为 `0x00000000` 与 `0x00001019`，状态位 12 表示主控制器内部错误。[xHCI 5.4.2](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=363)
+
+[measured] 主机模拟测试中，两个控制器使用独立的 DMA 上下文。URS1 路由切换失败时，主控制器的上下文和路由保持原值。
+
+[measured] 独立输入诊断恢复并接管了 URS1，终屏为 `stage=5`、`step=0x30`。URS0 使用 CB106，URS1 使用 CB105。URS1 状态为 `0x18`，47 次映射、146 次中断投递、上下文故障位为零，枚举到一个 USB 设备。GPT 检查返回零，键鼠均未识别。同一个拓展坞接到 Mac 后识别为 `05e3:0608` USB 2.0 集线器，下面有键盘、鼠标和 HDMI Billboard 接口。鼠标还会报告启动键盘接口。
+
+[measured] 随后的实机测试经 URS0 一次读回并验证了 T5 的 GPT 头，读错误和映射拒绝均为零。URS1 仍报告零个集线器端口和零个 HID 接口，唯一的 USB 设备条目尚无 VID 和 PID 属性。`PORT1=0x0e000e63` 表示已连接并启用的高速 USB 2.0 端口处于 U3。[xHCI 4.15.2.2](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=256)
+
+[measured] 主机寄存器模拟重放了上述端口状态，验证驱动发出至少 20 毫秒的 Resume 信号，并仅在端口仍处于 Resume 时请求 U0。启动阶段的重试次数有限。USB 2.0 唤醒和键鼠输入仍待实机确认。
+
+[measured] 首个 26C60 双口桌面版保留 106 个成员。与首次进入桌面的版本相比，内核和 99 个 Apple 组件的可执行代码、设备树、信任缓存及启动参数一致。QEMU 中新包到达 EFI 交接点，混入旧内核集合后被拒绝。另行测试的虚拟 USB 控制器通过了键鼠和读盘测试，以及缺少键盘、缺少鼠标和数据损坏三种反例。
+
+在 26C60 桌面构建中，给 `collection.py` 和 `desktop.py` 的 `--storage` 命令加上 `--urs1`，EFI 使用 `--surface-m5-storage-urs1`。双口版目录为 `26C60/storage-urs1`。仅在 URS0 注册启动介质通知后，驱动才会启动 URS1。构建前用 `export-headers.sh` 导出同一套 SDK 中的 `USBDriverKit` 和 `IOKit` 头文件。
+
+[measured] 首次双口桌面实测中，根端口唤醒逻辑已启用，拓展坞键鼠仍无响应。该次测试没有采集端口状态，无法确定设备识别停在哪一步。
+
+[upstream] Yoga 使用 [I²C HID](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/docs/zh-CN/architecture.md#L43-L44) 连接内置键盘和触控板。对外接 USB 设备，[主机驱动](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage1-kc/native-usb/X1EUsbXhci.cpp#L1298-L1318) 通过 `regWrite32` 尝试阻止根端口进入 U3，并运行[唤醒线程](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage1-kc/native-usb/X1EUsbXhci.cpp#L324-L328)。[PR #27](https://github.com/sqlsec/Snapdragon-Hackintosh/pull/27) 还处理了根端口已恢复但下游仍挂起的情况。该项目在 Yoga 上用网卡和硬盘验证了下游修复。
+
+[inferred] Surface 可能也存在下游挂起。备用唤醒逻辑最多观察 URS1 高速 USB 2.0 根端口 10 秒，主动唤醒最多三次。键盘和鼠标事件驱动出现在两个不同的下游端口后提前停止。确认断开再接入可重新启动这段流程。对直接连接的 `05e3:0608`，在首次读取子设备描述符前检查对应端口，仅在连接、供电、使能、挂起且无待处理变化时请求恢复。
+
+[measured] 主机模拟覆盖了复合鼠标、两个独立端口、断开再接入、URS0 隔离，以及共享驱动的 262,142 组状态和变化位。QEMU 使用独立虚拟 USB 控制器。
+
+[measured] 下游修复版在 Surface 冷启动及重插拓展坞后，键鼠仍无响应。从 T5 只读提取的该次启动日志显示，URS1 进入 `stage=5`。系统在 `02100000` 首次读取拓展坞设备描述符时请求 18 字节，实际收到 0 字节，报 `0xe00002ed`。该次记录有 23 次控制器命令失败。两次唤醒结束状态均为 `PORTSC=0x0e440e03`、`wakes=1`、`U0=0`。链路状态掩码分别为 `0x8089` 和 `0x8009`。
+
+[measured] 重放以上状态后复现了提前退出。端口已经启用并处于 U0，PEC 仍记录先前的禁用事件。修复后两组重放均通过。驱动仅在观察恢复结果时允许该组合，保留端口写入检查。[xHCI 端口变化位](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=291)
+
+[inferred] 时序测试版在读取根端口设备描述符前等待 10 毫秒稳定期，最多等待 100 毫秒。仅当 URS1 已停机、独占路由成立、识别为主机模式的 DWC3.1 或 3.2 且只有 USB 2.0 端口连接时，才尝试清除 USB 2.0 PHY 的 SUSPHY 和 ENBLSLPM。[USB 恢复时间](https://www.intel.com/content/www/us/en/developer/articles/technical/usb-resume-optimization-spec-minimum-delays.html) · [上游 PHY 设置](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage1-kc/native-usb/X1EUsbXhci.cpp#L1764-L1774)
+
+[measured] 时序测试版在 Surface 冷启动和重插后均记录到 `wakes=3 U0=3`。PHY 寄存器保持 `0x102400`。对拓展坞的 24 次设备描述符请求均为请求 18 字节、收到 0 字节。7 次报事务错误，其中 1 次发生在断开时，另有 17 次请求超时。前三次请求前均观察到稳定 U0，且都在第一次控制器命令超时前失败。
+
+[measured] 26C60 的端口对象通过 `setPortSC` 直接写寄存器。跟踪确认，分配地址后的 U3 写入绕过了控制器的 `regWrite32`。桌面候选版在 URS1 根端口 1 的高速设备启动前调用 `AppleUSBHostPort::setPowerFloor(3)`。启动失败、描述符缺失或不匹配、设备脱离时均释放请求。识别后只为单事务转换器的 USB 2.0 拓展坞 `05e3:0608` 保持端口工作。
+
+[measured] 独立 QEMU 10.0.13 模型模拟 480 Mb/s 单事务转换器拓展坞，配置时保留 [xHCI 的 Hub 字段](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=84)。在冷启动和重插两轮中，首次读描述符前进入 U3 的次数从 2 降为 0。对照版和候选版均在系统 HID 层收到 F12 按下、松开和鼠标右移、左移。另一次在候选版中注入单次事务错误，复现 `0xe00002ed`，系统自动重试成功。
+
+[inferred] QEMU 在 U3 仍可传输数据。实验确认了上一版漏掉暂停请求的原因，尚不能确定 Surface 返回 0 字节的根因。
+
+[measured] 只读扫描 T5 的 23 个跟踪文件，找回了时序测试中已知的全部 108 条 AppleUSBXHCI 记录，没有对应的 EP0 原始传输事件。在 26C60 的九组 QEMU 测试中，将完成码 4 注入 SETUP 或 DATA IN 阶段，系统原生传输计数均为 0 字节。注入 STATUS 阶段时，原生计数为 18 字节。三种情况下外层描述符长度均为 0。模拟环境可通过请求链起点与事件指针的相对位置识别出错的 TRB。
+
+[inferred] 实机现有记录无法区分 SETUP 和 DATA IN。USB 2.0 总线事务错误可能来自超时、无效包标识或 CRC 校验失败。[xHCI 表 4-5](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=178)
+
+**一次启动采集 USB 日志**
+
+在 `desktop.py --storage <报告> --urs1` 生成、验证和暂存桌面启动文件时都加上 `--usb-trace`。它只为本次构建增加 `IOUSBHostFamily-debug=0x4`，会记录两个控制器的传输，包括启动盘。日志量大，常规版省略该选项并重建 EFI。双口桌面驱动另为 URS1 根端口的前 32 次设备描述符读取保留摘要，约 60 秒后补写已完成的早期记录。摘要不含地址、按键或传输内容。
+
+[measured] 在 26C60 QEMU 中，三次注入错误的原生事件和 URS1 摘要逐一吻合。冷启动和重连后，系统均收到键盘和鼠标的两次状态变化。另一次在独立 APFS 副本上启用原生调试，停止虚拟机后只读挂载，读回三台虚拟设备的首次 18 字节请求和完成事件。
+
+[measured] 2026-12-24，Surface 2076 使用同时启用端口电源修复和原生 USB 跟踪的 26C60 双口桌面版。此前拓展坞上的鼠标没有响应，本轮测试者确认能移动光标，鼠标响应基本正常。整机运行仍有明显卡顿。本轮没有测量帧率或输入延迟，卡顿原因待查。尚未核对本次启动的实机传输日志。
+
+选择 `M5 macOS 27.3 (26C60) + URS1 USB`。开机前将 T5 直连原来的口，带键鼠的拓展坞接另一个口。进入桌面后移动鼠标，点击打开文本编辑，输入测试文字。如果可以，保存并重新打开文件。即使键鼠均无响应，也让桌面运行约两分钟供日志落盘，无需重插拓展坞或拍照。关机后再将 T5 接回 Mac。
+
+只读挂载这次测试的 Data 卷，运行 `python3 tools/surface-m5/ep0_report.py <Data挂载点>/private/var/db/diagnostics`。不同启动分开编号。`xHCI` 行来自两个控制器，仅在能匹配请求链时标注阶段。`URS1` 行来自位置 `02100000` 的原生完成记录。结合 `Surface M5 URS1 EP0` 摘要的请求编号和时间核对。只有 `verified` 非零时才采用 `phase`，1、2、3 依次表示 SETUP、DATA IN、STATUS。`status` 高 8 位是完成码，低 24 位是剩余字节数。缺少事件时无法判定阶段。
+
+独立输入诊断在内核集合构建和打包时使用 `--storage <报告> --urs1`，在 EFI 构建时使用 `--surface-m5-storage-urs1`。测试经 URS0 读回 T5 主 GPT 头，经 URS1 检查 F12 按下和松开以及鼠标向右、向左移动。两项检查都通过后显示 `M5 URS1 INPUT + URS0 GPT PASS`。
 
 实机验收使用与 QEMU 桌面相同的上游兼容镜像。此前"Surface 镜像需通过签名和防重放校验"的要求已取消：上游桌面流程挂载未密封根卷，不经过 graft 路径。当前 26C60 镜像的结果记录在桌面兼容性诊断中。
 
@@ -314,4 +374,4 @@ python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --a
 
 [measured] 主机端 APFS 与配置测试 合并后 25 项通过（原有 17 项、AES 兼容性测试 8 项）。`aes_compat=registered-synthetic` 仅表示合成密钥 provider 已注册；xART 与 Image4 的失败标记分别报告，不将注册视为 nonce 派生成功或加密正确。根卷级通过仍要求原有的 APFS 只读卷组、凭据与 AMFI 检查、12 核、无 panic 和无代码签名坏页哈希。此配置尚未实际构建原生 KC/EFI 或在 QEMU 启动；解决 AppleImage4 与进入 WindowServer 仍待验证。
 
-实机 Data 写入、WindowServer、软件渲染、实机键鼠、30 分钟轻载与三次冷启动仍待验证。
+实机鼠标移动已确认。键盘输入、Data 文件写入和读回、30 分钟轻载与三次冷启动仍待验收。

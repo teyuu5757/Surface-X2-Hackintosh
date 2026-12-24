@@ -48,16 +48,23 @@ static unsigned m5next(M5Reader *d, unsigned cluster)
     return a & 0x0fffffff;
 }
 
-static int m5layout(M5Reader *d)
+static int m5_primary_header(M5Reader *d)
 {
     M5Byte *b = d->block;
     if (!m5get(d,1) || !m5equal(b,"EFI PART",8) || m5le(b+8)!=65536 || m5le(b+12)!=92 ||
-        m5le(b+24)!=1 || m5le(b+28) || m5le(b+72)!=2 || m5le(b+76) ||
+        m5le(b+24)!=1 || m5le(b+28)) return 0;
+    const unsigned crc = m5le(b+16);
+    b[16] = b[17] = b[18] = b[19] = 0;
+    return ~m5crc(~0u, b, 92) == crc;
+}
+
+static int m5layout(M5Reader *d)
+{
+    M5Byte *b = d->block;
+    if (!m5_primary_header(d) || m5le(b+72)!=2 || m5le(b+76) ||
         m5le(b+80)!=128 || m5le(b+84)!=128 || m5le(b+40)!=34 || m5le(b+44) ||
         m5le(b+52) || m5le(b+48)<32768+1048576-1) return 0;
-    unsigned hdr = m5le(b+16), table = m5le(b+88), c = ~0u;
-    b[16] = b[17] = b[18] = b[19] = 0;
-    if (~m5crc(c,b,92) != hdr) return 0;
+    unsigned table = m5le(b+88), c = ~0u;
     for (unsigned i=0; i<32; ++i) {
         if (!m5get(d,2+i)) return 0;
         // Microsoft reserved partition followed by the removable ESP.
@@ -85,7 +92,7 @@ static int m5layout(M5Reader *d)
     return d->max < d->sectors*128 && d->max >= 65526;
 }
 
-static int m5verify(M5Reader *d)
+static inline int m5verify(M5Reader *d)
 {
     if (!m5layout(d)) return 0;
     unsigned file = 0, root = 2, visited[16], dirs=0;

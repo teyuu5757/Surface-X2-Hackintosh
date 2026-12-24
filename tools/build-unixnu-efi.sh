@@ -15,7 +15,7 @@ M5_DESKTOP=0
 HEADER="$ROOT_DIR/build/surface-m2/kc-test/SurfacePid1.h"
 case "${1:-}" in
   "") ;;
-  --surface-m3|--surface-m4|--surface-m5|--surface-m5-virt|--surface-m5-virt-apfs|--surface-m5-virt-data|--surface-m5-virt-aes-probe|--surface-m5-virt-aes-compat|--surface-m5-storage)
+  --surface-m3|--surface-m4|--surface-m5|--surface-m5-virt|--surface-m5-virt-apfs|--surface-m5-virt-data|--surface-m5-virt-aes-probe|--surface-m5-virt-aes-compat|--surface-m5-storage|--surface-m5-storage-urs1)
     [[ "$#" == 1 ]] || exit 2
     M3=1
     BUILD_ROOT="$ROOT_DIR/build/surface-m2/edk2-env"
@@ -32,6 +32,7 @@ case "${1:-}" in
         if [[ "$1" == --surface-m5-virt-aes-probe ]]; then M5=virt-aes-probe; fi
         if [[ "$1" == --surface-m5-virt-aes-compat ]]; then M5=virt-aes-compat; fi
         if [[ "$1" == --surface-m5-storage ]]; then M5=storage; fi
+        if [[ "$1" == --surface-m5-storage-urs1 ]]; then M5=storage-urs1; fi
         OUT_EFI="$ROOT_DIR/build/surface-m5/$M5/efi"
       fi
     fi
@@ -54,11 +55,11 @@ case "${1:-}" in
       exit 2
     fi
     ;;
-  *) echo "usage: $0 [--surface-m2|--surface-m3|--surface-m4|--surface-m5|--surface-m5-virt|--surface-m5-virt-apfs|--surface-m5-virt-data|--surface-m5-virt-aes-probe|--surface-m5-virt-aes-compat|--surface-m5-storage]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--surface-m2|--surface-m3|--surface-m4|--surface-m5|--surface-m5-virt|--surface-m5-virt-apfs|--surface-m5-virt-data|--surface-m5-virt-aes-probe|--surface-m5-virt-aes-compat|--surface-m5-storage|--surface-m5-storage-urs1]" >&2; exit 2 ;;
 esac
 if [[ -n "$M5" && "${X1E_KC_PROFILE:-legacy}" == 26C60 ]]; then
-  [[ "$M5" == virt-apfs || "$M5" == storage ]] || {
-    echo "26C60 desktop requires --surface-m5-virt-apfs or --surface-m5-storage" >&2
+  [[ "$M5" == virt-apfs || "$M5" == storage || "$M5" == storage-urs1 ]] || {
+    echo "26C60 desktop requires --surface-m5-virt-apfs, --surface-m5-storage or --surface-m5-storage-urs1" >&2
     exit 2
   }
   M5_DESKTOP=1

@@ -1,20 +1,97 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Context register layout from Arm SMMUv2. Register sequencing is based on
-// X1EUsbXhci (Leo Zhang, BSD-2-Clause-Patent), limited to the measured URS0.
+// X1EUsbXhci (Leo Zhang, BSD-2-Clause-Patent), limited to Surface 2076.
 // No global/SMR writes. No other context's registers are modified.
 #pragma once
 #include "SurfaceUSB.h"
+
+static constexpr unsigned m5Halted = 1u << 0;
+static constexpr unsigned m5SystemError = 1u << 2;
+static constexpr unsigned m5NotReady = 1u << 11;
+static constexpr unsigned m5ControllerError = 1u << 12;
+static constexpr unsigned m5StatusMask = m5Halted | m5SystemError | m5NotReady | m5ControllerError;
+
+// The desktop opts in through its own prelinked personality and must have
+// installed the URS0 boot-media notifier. The RAM test has no boot stores.
+static inline bool m5_input_enabled(unsigned mode, bool desktopInput, bool bootMedia, unsigned diagnostic)
+{
+    return desktopInput ? mode == 6 && bootMedia : mode == 4 && !bootMedia && diagnostic == 1;
+}
 
 static inline bool m5_storage_route(const M5Report &s)
 {
     return m5_found(&s) && s.host == 0x0a600000 && s.sid == 0x1420 &&
         s.cap == 0x01200030 && s.hcs == 0x02000340 && s.hcc == 0x0118ffc5 &&
         s.runtime == 0x1000 && s.page == 1 && s.ports == 2 && s.connected == 2 &&
-        (s.portsc[1] & 3) == 3 && !s.cmd && (s.sts & 0x1805) == 1 &&
+        (s.portsc[1] & 3) == 3 && !s.cmd && (s.sts & m5StatusMask) == m5Halted &&
         s.id0 == 0x7c017eba && s.id1 == 0x6000006f && s.id2 == 0x5222 &&
         s.groups == 186 && s.cr0 == 0x00250406 && s.slot == 3 && s.smr == 0x80001420 &&
         s.s2cr == 0x03000003 && s.shared == 4;
 }
+
+static inline bool m5_urs1_identity(const M5Report &s)
+{
+    // Slot 4 and the original context were observed with the input hub attached.
+    return s.matches == 1 && s.host == 0x0a800000 && s.sid == 0x1460 &&
+        s.cap == 0x01200030 && s.hcs == 0x02000340 && s.hcc == 0x0118ffc5 &&
+        s.runtime == 0x1000 && s.page == 1 && s.ports == 2 && !(s.connected & ~3u) &&
+        s.id0 == 0x7c017eba && s.id1 == 0x6000006f && s.id2 == 0x5222 &&
+        s.groups == 186 && s.cr0 == 0x00250406 && s.slot == 4 &&
+        s.smr == 0x80001460 && s.s2cr == 0x03000003;
+}
+
+static inline bool m5_urs1_route(const M5Report &s)
+{
+    return m5_urs1_identity(s) && !s.cmd && (s.sts & m5StatusMask) == m5Halted;
+}
+
+// USB2 part of the X1EUsbXhci DWC3 PHY workaround (Leo Zhang,
+// BSD-2-Clause-Patent). Check the live IP and host mode independently of
+// xHCI. Do not switch roles, change the SuperSpeed PHY or touch URS0.
+struct M5InputPhy {
+    static constexpr unsigned gctl = 0xc110, id = 0xc120, phy = 0xc200;
+    static constexpr unsigned suspend = (1u << 6) | (1u << 8); // SUSPHY, ENBLSLPM
+    unsigned ip = 0, before = 0, after = 0;
+    enum Result { Skipped, AlreadyAwake, Applied, Unconfirmed };
+    template<class Host> Result prepare(const M5Report &s, Host &io)
+    {
+        auto stopped = [&] {
+            return !io.read(0x30) && (io.read(0x34) & m5StatusMask) == m5Halted &&
+                   io.read(0) == s.cap && io.owned();
+        };
+        if (!m5_urs1_route(s) || s.connected != 1 || !stopped()) return Skipped;
+        ip = io.read(id);
+        if ((ip >> 16) != 0x3331 && (ip >> 16) != 0x3332) return Skipped;
+        const unsigned mode = io.read(gctl);
+        if ((mode & 0x3800u) != 0x1000u) return Skipped; // host, no core reset
+        before = after = io.read(phy);
+        if (!before || before & (1u << 31)) return Skipped; // no PHY reset
+        if (!(before & suspend)) return AlreadyAwake;
+        if (io.read(id) != ip || io.read(gctl) != mode || io.read(phy) != before || !stopped())
+            return Skipped;
+        io.write(phy, before & ~suspend);
+        after = io.read(phy);
+        return after == (before & ~suspend) ? Applied : Unconfirmed;
+    }
+};
+
+// xHCI 5.4.1 and 5.4.2 allow HCRST on a halted controller. Recheck the
+// live state, then wait for both reset completion and readiness.
+template<class IO>
+static bool m5_reset_urs1(const M5Report &s, IO &io)
+{
+    constexpr unsigned haltedWithError = m5Halted | m5ControllerError;
+    if (!m5_urs1_identity(s) || !s.connected || s.cmd || (s.sts & m5StatusMask) != haltedWithError ||
+        io.command() || (io.status() & m5StatusMask) != haltedWithError) return false;
+    io.resetHost();
+    for (unsigned attempt = 0; attempt < 1000; ++attempt) {
+        if (!io.command() && (io.status() & m5StatusMask) == m5Halted) return true;
+        io.waitForReset();
+    }
+    return false;
+}
+
+enum class M5Route { Storage, Input };
 
 // All indices are word offsets inside the measured one MiB aperture.
 // In the host tests IO is a traceable array, never a real device.
@@ -25,7 +102,7 @@ public:
     unsigned bank=0, cb=0, asid=0, vmid=0;
     unsigned step=0, used=0, enabled=0, tables=0, faults=0, ctl=0;
     unsigned expected=0, observed=0, restored=0, tcr2=0;
-    static constexpr unsigned route = 0xc00/4 + 3;
+    unsigned route = 0;
     static constexpr unsigned words = 0x100000/4;
     unsigned read(unsigned i) const { return io.read(i); }
     // FORMAT describes an existing fault, it does not indicate one.
@@ -130,11 +207,14 @@ public:
         return io.halted();
     }
 
-    bool activate(const M5Report &s, uint64_t table)
+    bool activate(const M5Report &s, uint64_t table, M5Route role = M5Route::Storage)
     {
         step=1;
-        if (bank || !m5_storage_route(s) || !unchanged(s) || !table ||
+        const bool allowed = role == M5Route::Storage ? m5_storage_route(s) : m5_urs1_route(s);
+        if (bank || !allowed || !table ||
             table >= (1ull<<36) || table%4096) return false;
+        route=0xc00/4+s.slot;
+        if (!unchanged(s)) return false;
         step=2;
         for (unsigned i=(s.id1&255)-1; i; --i) {
             if (idle(s,i)) {bank=i; break;}

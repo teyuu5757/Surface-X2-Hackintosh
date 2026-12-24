@@ -16,9 +16,11 @@
 The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desktop. The `surface-pro-x2e` branch targets only the 13-inch Surface Pro, 12th Edition with Snapdragon X2 Elite. XNU uses native VHE at EL2. We keep the EL1 path for comparison and reserve `main` for upstream updates.
 
 > [!IMPORTANT]
-> **M5 · 26C60 desktop passed in QEMU; Surface acceptance pending**
+> **M5 · Surface boots 26C60 from the T5 and accepts mouse movement on the second USB-C port**
 >
-> XNU runs on all 12 CPUs at EL2 with VHE. After booting from a read-only RAM disk, v3.5 started the USB controller and verified 8192 bytes from a Samsung T5. The desktop build follows the upstream compatibility route: the preparation script unseals the System volume and stages the cryptex contents on Preboot, and the kernel mounts the unauthenticated root with `lp-sip0` and mounts Preboot before `launchd`, so no Cryptex graft or previous-stage digest is involved. In QEMU this build reached the desktop, accepted USB keyboard and mouse input and passed offline Data readback over an 80-minute run. Desktop acceptance on the Surface remains pending.
+> [measured] XNU runs on all 12 CPUs at EL2 with VHE. The Surface booted from a Samsung T5 to the 26C60 desktop and displayed Finder, the Dock and the wallpaper on the internal screen. A mouse connected through the hub on the other USB-C port now moves the pointer normally. The tester reported noticeable system-wide stutter.
+>
+> [measured] QEMU passed USB keyboard and mouse checks and offline Data readback after an 80-minute run. Keyboard input, Data writes and readback, and stability still need verification on the Surface.
 >
 > [M5 USB and APFS](docs/en/surface-m5.md) · The current T5 has only the M5 entry. M1–M4 key numbers below apply to the archived packages.
 
@@ -31,7 +33,7 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 | **M2** · First kernel output | **Passed on hardware** · One CPU, 4 KiB pages, 13 IRQ 26 interrupts and a normal return to Windows. | Observe `SURFACE M2 PASS` on the Surface with one CPU, 4 KiB pages and a positive timer interrupt count. Boot Windows again. |
 | **M3** · RAM disk | **Functional test passed on hardware** · One documented `SURFACE M3 PASS` and a normal return to Windows. | PID 1 starts `probe.bin` and `wait4` reaps that child with exit code 42 and signal 0. Check the return to Windows. Three consecutive cold boots remain a separate stability check. |
 | **M4** · SMP and usable memory | **Hardware passed** · Keys 4, 5 and 9 passed with two cores in one cluster, two across clusters and all 12 cores respectively. | Bring up two cores in one cluster, then span clusters and reach all 12 cores. Verify per-core IPIs and timers. Keep reserved ranges out of usable memory. |
-| **M5** · Usable desktop | **QEMU desktop passed** · T5 file readback passed on hardware. The 26C60 desktop build reached the desktop in QEMU on the upstream compatibility route. Surface acceptance pending. | Boot an external APFS system volume prepared with the upstream hosted flow (unsealed root, `lp-sip0`, staged cryptex contents). Verify WindowServer software composition, USB input and file readback during 30 minutes of light use and across three cold boots. |
+| **M5** · Usable desktop | **Pointer movement confirmed on Surface** · The desktop still stutters. Keyboard, Data and stability tests are pending. | Boot an external APFS system volume prepared with the upstream hosted flow (unsealed root, `lp-sip0`, staged cryptex contents). Verify WindowServer software composition, USB input and file readback during 30 minutes of light use and across three cold boots. |
 | **M6** · Tablet features | **Planned** | Integrate the Surface Aggregator Module (SAM). Check battery and temperature readings, brightness, trackpad, touch after rotation, Wi-Fi and Bluetooth. Attach and detach the keyboard ten times without stuck keys. |
 | **M7** · Subsystem optimization | **Planned** | Start internal NVMe testing read-only. Validate Metal, audio, cameras, video codecs, NPU, USB4 and sleep/wake independently. |
 
@@ -57,12 +59,12 @@ These tables are reserved for measurements on the target Surface. Blank cells me
 | CPU cores and frequency scaling | 12 cores passed | M4 · Six cores per cluster. Frequency scaling remains untested. |
 | Memory and stability | 12 GiB window passed | M4 · 4 KiB pages. Full capacity and sustained load remain untested. |
 | Adreno X2-85 · Metal / OpenCL |  |  |
-| Internal OLED · brightness and refresh rates |  |  |
+| Internal OLED · brightness and refresh rates | Desktop visible | M5 · 26C60. Brightness and refresh-rate tests pending. |
 | Internal NVMe / APFS |  |  |
-| External SSD / APFS |  |  |
+| External SSD / APFS | Booted to desktop | M5 · 26C60 on the T5. Data write and readback pending. |
 | Keyboard cover and trackpad |  |  |
 | Touchscreen and pen |  |  |
-| USB peripherals and storage | T5 readback passed | M5 v3.5 · URS0, 8192 bytes. Keyboard and mouse untested |
+| USB peripherals and storage | T5 readback and pointer movement confirmed | URS0 read back 8192 bytes. The mouse works through the URS1 hub. Keyboard input awaits a hardware test. |
 | Wi-Fi |  |  |
 | Bluetooth |  |  |
 | AirDrop |  |  |
@@ -110,7 +112,7 @@ These tables are reserved for measurements on the target Surface. Blank cells me
 | [`tools/surface-m2/tests/`](tools/surface-m2/tests/) | Host unit tests, VHE transition and QEMU regression suite |
 | [`tools/surface-m3/`](tools/surface-m3/) | Test PID 1, probe, read-only RAM disk and three-entry diagnostics |
 | [`tools/surface-m4/`](tools/surface-m4/) | CPU groups, memory checks, nine-entry diagnostic and emulator tests |
-| [`tools/surface-m5/`](tools/surface-m5/) | Single-entry boot package, URS0, QEMU USB and signed APFS boot tests |
+| [`tools/surface-m5/`](tools/surface-m5/) | Dual-controller USB desktop, APFS boot, endpoint zero log analysis and QEMU tests |
 
 Run the host unit tests with Python 3.9 or later from the repository root. The [M2 test guide](docs/en/surface-m2.md) lists build dependencies and emulator cases. See the [M3 guide](docs/en/surface-m3.md) for the boot screen and hardware acceptance steps. The [M4 guide](docs/en/surface-m4.md) maps keys 4–9 to test profiles and explains the per-CPU report.
 

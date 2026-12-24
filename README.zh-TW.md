@@ -16,9 +16,11 @@
 本專案的目標是讓 Surface 從 UEFI 直接啟動 XNU，最終進入可操作的 macOS 桌面。`surface-pro-x2e` 僅針對搭載 Snapdragon X2 Elite 的 Surface Pro 13 吋第 12 版。XNU 採用原生 VHE EL2 開機路徑，保留 EL1 路徑作對照。`main` 保留上游程式碼，方便後續同步。
 
 > [!IMPORTANT]
-> **M5 · 26C60 桌面已在 QEMU 通過，實機驗收待進行**
+> **M5 · Surface 從 T5 啟動 26C60，第二個 USB-C 連接埠已支援滑鼠移動**
 >
-> Surface 在原生 EL2 VHE 下執行 12 核 XNU。v3.5 從唯讀記憶體磁碟啟動後接管 USB 控制器，從三星 T5 完整讀回 8192 位元組。桌面版沿用上游相容路線：準備腳本解除 System 卷封印並把 cryptex 內容鋪到 Preboot，核心以 `lp-sip0` 掛載未認證根卷並在 `launchd` 之前掛載 Preboot，全程不涉及 Cryptex graft 或上一階段摘要。該構建在 QEMU 進入桌面，USB 鍵盤滑鼠可用，80 分鐘運作後 Data 離線讀回通過。實機桌面驗收待進行。
+> [measured] Surface 在原生 EL2 VHE 下執行 12 核心 XNU。實機從三星 T5 進入 26C60 桌面，內建螢幕顯示 Finder、Dock 和桌布。接在另一個 USB-C 連接埠擴充座上的滑鼠已能正常移動游標。測試者回報整體系統仍有明顯卡頓，流暢度有待改善。
+>
+> [measured] QEMU 中的 USB 鍵盤滑鼠互動和 80 分鐘執行後的 Data 離線讀回已通過。實機鍵盤輸入、Data 讀寫和穩定性仍待驗收。
 >
 > [M5 USB 與 APFS](docs/zh-TW/surface-m5.md) · 目前 T5 只保留 M5 一項。下文 M1–M4 的按鍵編號僅適用於各階段的舊版診斷套件。
 
@@ -31,7 +33,7 @@
 | **M2** · 首次核心輸出 | **實機通過** · 單核、4 KiB 分頁、IRQ 26 計數 13，已正常回到 Windows。 | 在 Surface 上看到 `SURFACE M2 PASS`，確認單核、4 KiB 分頁、計時器中斷次數大於零，並能回到 Windows。 |
 | **M3** · RAMDisk | **實機功能通過** · 已記錄一次 `SURFACE M3 PASS`，隨後正常回到 Windows。 | PID 1 啟動 `probe.bin`，`wait4` 回收同一個子行程，結束碼 42、訊號 0，確認能回到 Windows。連續三次冷開機另列為穩定性複測。 |
 | **M4** · 多核與可用記憶體 | **實機功能通過** · 同叢集雙核、跨叢集雙核及雙叢集 12 核心分別通過按鍵 4、5、9 的測試。 | 從同叢集雙核擴展到跨叢集全 12 核。逐核驗證 IPI 與計時器，擴展可用記憶體時避開保留區。 |
-| **M5** · 可操作桌面 | **QEMU 桌面通過** · T5 檔案讀回實機通過。26C60 桌面版沿上游相容路線在 QEMU 進入桌面。實機驗收待進行。 | 從外接 SSD 啟動以上游 hosted 流程準備的 APFS 系統卷（未封印根、`lp-sip0`、預鋪 cryptex 內容）。驗證 WindowServer 軟體繪圖、USB 鍵盤滑鼠、檔案讀回、30 分鐘輕負載和三次冷開機。 |
+| **M5** · 可操作桌面 | **實機可移動游標** · 桌面已顯示，整體系統流暢度待改善。鍵盤、Data 讀寫和穩定性待驗收。 | 從外接 SSD 啟動以上游 hosted 流程準備的 APFS 系統卷（未封印根、`lp-sip0`、預鋪 cryptex 內容）。驗證 WindowServer 軟體繪圖、USB 鍵盤滑鼠、檔案讀回、30 分鐘輕負載和三次冷開機。 |
 | **M6** · 平板體驗 | **待開發** | 整合 Surface 聚合模組（SAM），驗證電池、溫度與亮度。鍵盤蓋拆裝 10 次無卡鍵，複測觸控板、觸控螢幕旋轉、Wi-Fi 和藍牙。 |
 | **M7** · 專項最佳化 | **待開發** | 內建 NVMe 從唯讀驗證開始。分別驗收 Metal、音訊、相機、影片編解碼、NPU、USB4 和睡眠喚醒。 |
 
@@ -57,12 +59,12 @@
 | CPU 多核與時脈調整 | 12 核心通過 | M4 · 兩叢集各 6 核心，時脈調整待測 |
 | 記憶體與穩定性 | 12 GiB 範圍通過 | M4 · 4 KiB 分頁，全容量與長期穩定性待測 |
 | Adreno X2-85 · Metal / OpenCL |  |  |
-| 內建 OLED · 亮度與更新率 |  |  |
+| 內建 OLED · 亮度與更新率 | 已顯示桌面 | M5 · 26C60，亮度與更新率待測 |
 | 內建 NVMe / APFS |  |  |
-| 外接 SSD / APFS |  |  |
+| 外接 SSD / APFS | 已進入桌面 | M5 · T5 上的 26C60，Data 寫入和讀回待測 |
 | 鍵盤蓋與觸控板 |  |  |
 | 觸控螢幕與手寫筆 |  |  |
-| USB 周邊與儲存裝置 | T5 唯讀通過 | M5 v3.5 · URS0，8192 位元組。鍵盤滑鼠待測 |
+| USB 周邊與儲存裝置 | T5 讀回通過，滑鼠可移動 | URS0 讀回 8192 位元組。URS1 透過擴充座接入滑鼠，鍵盤待實機驗證 |
 | Wi-Fi |  |  |
 | 藍牙 |  |  |
 | AirDrop |  |  |
@@ -110,7 +112,7 @@
 | [`tools/surface-m2/tests/`](tools/surface-m2/tests/) | 主機單元測試、VHE 切換和 QEMU 迴歸測試 |
 | [`tools/surface-m3/`](tools/surface-m3/) | 測試 PID 1、探針、唯讀記憶體磁碟與三個開機選項的診斷套件 |
 | [`tools/surface-m4/`](tools/surface-m4/) | 核心群組設定、記憶體範圍檢查、九個開機選項的診斷套件與模擬測試 |
-| [`tools/surface-m5/`](tools/surface-m5/) | 單一選項診斷套件、URS0、QEMU USB 與 APFS 系統開機驗證 |
+| [`tools/surface-m5/`](tools/surface-m5/) | 雙埠 USB 桌面、APFS 開機、端點 0 記錄分析和 QEMU 測試 |
 
 在儲存庫根目錄以 Python 3.9 或更新版本執行主機單元測試。完整建置相依項目和模擬器測試案例見 [M2 驗證指南](docs/zh-TW/surface-m2.md)。結果畫面範例與實機驗收步驟見 [M3 指南](docs/zh-TW/surface-m3.md)。[M4 指南](docs/zh-TW/surface-m4.md)列出按鍵 4–9 對應的設定與逐核心驗收方法。
 

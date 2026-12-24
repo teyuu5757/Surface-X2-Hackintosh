@@ -1,34 +1,25 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// A private IOMapper for the observed, stopped URS0 host. No system mapper.
+// Private IOMapper for an admitted, stopped Surface controller.
 #include <IOKit/IOMapper.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include "Dma.h"
-#include "Stream.h"
-static_assert(M5Domain::end <= (1ull << 31), "URS0 requires untagged low IOVAs");
+#ifdef M5_INPUT_EP0
+#include "EndpointZero.h"
+class SurfaceMapper;
+static SurfaceMapper *inputMapper;
+static M5EndpointZero ep0;
+static unsigned watchingEP0;
+#endif
+static_assert(M5Domain::end <= (1ull << 31), "Surface USB requires untagged low IOVAs");
 
 extern "C" {
 extern uint64_t gPhysBase;
 extern uint64_t gPhysSize;
 }
-static unsigned maps, rejects;
-struct SurfaceMMIO {
-    volatile unsigned *p;
-    unsigned read(unsigned n) const { return p[n]; }
-    void write(unsigned n, unsigned v) const
-    {
-        p[n]=v;
-        __asm__ volatile("dsb oshst" ::: "memory");
-    }
-    void pause() const { IODelay(1); }
-    bool halted() const
-    {
-        return regs[0x30/4]==0 && (regs[0x34/4]&0x1805)==1;
-    }
-};
-static M5Stream<SurfaceMMIO> stream;
-
 class SurfaceMapper : public IOMapper {
     OSDeclareDefaultStructors(SurfaceMapper)
+    SurfaceController *controller = nullptr;
+    M5Route role = M5Route::Storage;
     IOSimpleLock *guard = nullptr;
     IOBufferMemoryDescriptor *table = nullptr;
     M5Domain *domain = nullptr;
@@ -43,6 +34,7 @@ class SurfaceMapper : public IOMapper {
     }
     bool update(uint64_t addr, uint64_t len)
     {
+        auto &stream = controller->stream;
         unsigned idx=(addr-M5Domain::start)>>12;
         unsigned n=((addr&4095)+len+4095)>>12;
         clean(&domain->pt[1024+idx],n*8);
@@ -50,10 +42,44 @@ class SurfaceMapper : public IOMapper {
         return !broken;
     }
 public:
+#ifdef M5_INPUT_EP0
+    unsigned beginEP0()
+    {
+        auto flags = IOSimpleLockLockDisableInterrupt(guard);
+        auto *ir = controller->regs + (controller->state.runtime + 0x20) / 4;
+        const unsigned n = broken ? 0 : ep0.begin(ir);
+        if (n) __atomic_store_n(&watchingEP0, n, __ATOMIC_RELEASE);
+        IOSimpleLockUnlockEnableInterrupt(guard, flags);
+        return n;
+    }
+    void observeEP0(unsigned i, const volatile uint32_t *ir)
+    {
+        auto flags = IOSimpleLockLockDisableInterrupt(guard);
+        if (!broken) ep0.observe(i, ir);
+        IOSimpleLockUnlockEnableInterrupt(guard, flags);
+    }
+    M5EndpointZero::Result endEP0(unsigned n)
+    {
+        auto flags = IOSimpleLockLockDisableInterrupt(guard);
+        auto result = ep0.finish(n);
+        if (result.number) __atomic_store_n(&watchingEP0, 0u, __ATOMIC_RELEASE);
+        IOSimpleLockUnlockEnableInterrupt(guard, flags);
+        return result;
+    }
+#endif
+    void setController(SurfaceController &value, M5Route route)
+    {
+        controller = &value;
+        role = route;
+    }
     bool initHardware(IOService *) override
     {
         fIsSystem=false;
-        if (!m5_storage_route(state) || gPhysBase!=0x8c0004000ull ||
+        if (!controller) return false;
+        auto &state = controller->state;
+        auto &stream = controller->stream;
+        const bool allowed = role == M5Route::Storage ? m5_storage_route(state) : m5_urs1_route(state);
+        if (!allowed || gPhysBase!=0x8c0004000ull ||
             gPhysSize!=(12ull<<30)) return false;
         state.stage=6;
         guard=IOSimpleLockAlloc();
@@ -69,7 +95,7 @@ public:
                                      gPhysBase,gPhysSize)) return false;
         clean(domain->pt,bytes);
         state.stage=7;
-        bool ok=stream.activate(state,pa);
+        bool ok=stream.activate(state,pa,role);
         state.bank=stream.bank;
         return ok;
     }
@@ -81,7 +107,7 @@ public:
         if (!md || !spec || !address || !size || !len || off>md->getLength() ||
             len>md->getLength()-off || !(options & (kIODMAMapReadAccess|kIODMAMapWriteAccess)) ||
             (options & (kIODMAMapIdentityMap|kIODMAMapFixedAddress|kIODMAMapDeviceMemory))) {
-            __atomic_add_fetch(&rejects,1u,__ATOMIC_RELAXED);
+            __atomic_add_fetch(&controller->rejects,1u,__ATOMIC_RELAXED);
             return kIOReturnBadArgument;
         }
         IOByteCount available=0;
@@ -95,31 +121,46 @@ public:
             if (!pa || (pa&4095)!=expected || (span<len-pos && span<4096-expected)) return 0;
             return pa-expected;
         };
+#ifdef M5_INPUT_EP0
+        // Only wired kernel buffers belonging to the secondary controller.
+        // Do not create mappings, retain descriptors or change DMA permissions.
+        const void *view = nullptr;
+        if (role == M5Route::Input && len >= 16 && !(skip & 15)) {
+            auto *buf = OSDynamicCast(IOBufferMemoryDescriptor, md);
+            if (buf) view = buf->getBytesNoCopy(off, len);
+        }
+#endif
         auto flags=IOSimpleLockLockDisableInterrupt(guard);
         uint64_t a=broken ? 0 : domain->map(skip,len,spec->alignment,spec->numAddressBits,
                                            options&kIODMAMapWriteAccess,page);
         if (a && !update(a,len)) a=0;
+#ifdef M5_INPUT_EP0
+        if (a && (uintptr_t(view) >> 63)) ep0.add(a, len, view);
+#endif
         IOSimpleLockUnlockEnableInterrupt(guard,flags);
         if (!a) {
-            __atomic_add_fetch(&rejects,1u,__ATOMIC_RELAXED);
+            __atomic_add_fetch(&controller->rejects,1u,__ATOMIC_RELAXED);
             return kIOReturnNoSpace;
         }
         *address=a;
         *size=len;
-        __atomic_add_fetch(&maps,1u,__ATOMIC_RELAXED);
+        __atomic_add_fetch(&controller->maps,1u,__ATOMIC_RELAXED);
         return kIOReturnSuccess;
     }
     IOReturn iovmUnmapMemory(IOMemoryDescriptor *, IODMACommand *,uint64_t a,uint64_t len) override
     {
         auto flags=IOSimpleLockLockDisableInterrupt(guard);
+#ifdef M5_INPUT_EP0
+        if (role == M5Route::Input) ep0.remove(a);
+#endif
         bool ok=domain->unmap(a,len) && update(a,len);
         IOSimpleLockUnlockEnableInterrupt(guard,flags);
-        if (!ok) __atomic_add_fetch(&rejects,1u,__ATOMIC_RELAXED);
+        if (!ok) __atomic_add_fetch(&controller->rejects,1u,__ATOMIC_RELAXED);
         return ok ? kIOReturnSuccess : kIOReturnError;
     }
     IOReturn iovmInsert(uint32_t,uint64_t,uint64_t,uint64_t,uint64_t) override
     {
-        __atomic_add_fetch(&rejects,1u,__ATOMIC_RELAXED);
+        __atomic_add_fetch(&controller->rejects,1u,__ATOMIC_RELAXED);
         return kIOReturnUnsupported;
     }
     uint64_t mapToPhysicalAddress(uint64_t a) override

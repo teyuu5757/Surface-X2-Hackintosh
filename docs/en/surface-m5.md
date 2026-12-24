@@ -1,6 +1,6 @@
 # M5 · USB storage and macOS 27.3 boot
 
-**[measured] 2026-12-24 · Surface 2076 read the test file from the T5. The 26C60 desktop build mounted the live System, Preboot and Data volumes in QEMU, launched Apple's `launchd` and registered the TimeSync clock.** This stage reuses [M4](surface-m4.md) with native EL2 VHE, 12 CPUs, a 12 GiB memory window and 4 KiB pages.
+**[measured] 2026-12-24 · Surface 2076 booted the 26C60 desktop from a directly connected T5. A mouse on the hub attached to the other USB-C port moved the pointer.** This stage reuses [M4](surface-m4.md) with native EL2 VHE, 12 CPUs, a 12 GiB memory window and 4 KiB pages.
 
 ## Boot flow comparison
 
@@ -35,6 +35,8 @@ M5 uses software compatibility and a locally prepared system image to evaluate a
 [measured] During interactive observation, Terminal displayed the local zsh prompt. Virtual USB keyboard input executed `echo surface-m5-desktop>m5-gui.txt`, `cat m5-gui.txt` and `sync`. Terminal displayed the expected text, and a separate read-only clone of the guest disk independently verified the exact file bytes and the 4096-byte Data marker. Terminal's 39507-byte preferences file and a zsh session record were also created on the guest Data volume.
 
 [measured] The interactive run stopped before the 30-minute acceptance interval finished. The file readback above used a read-only clone taken during the run.
+
+[measured] On 2026-12-24, QEMU 11.2.0 with 12 TCG vCPUs on an Apple M4 Pro completed 30 minutes and 3 seconds of desktop observation after Finder, Dock and USB input were visible. All 51 APFS samples showed the expected mounts and Data I/O state, with no observed kernel panic. The stopped guest's 4096-byte Data marker passed read-only verification. Dock reported Terminal as unresponsive during startup, and the final `m5-gui.txt` check failed. The interactive acceptance runner exited with status 1.
 
 [measured] To reduce the initial account migration work under TCG, a separate copy of the original installer disk was initialized with xnulinux's `tools/hosted/gui-user.py` and booted through Apple's Virtualization.framework. Its stock desktop appeared after 45 seconds. The clone's GPT and APFS Data volume passed verification after the VM stopped. Use a stock installed VM disk with the same 26C60 volume group and the local first-login work completed as the `SRC` for the original preparation script.
 
@@ -115,6 +117,64 @@ python3 -B tools/surface-m5/tests/run_desktop.py "$EDK2_CODE" "$B/26C60/virt-apf
 For interactive acceptance, add `--gui --timeout 7200` to the test command. The runner accepts JSON batches of QMP USB keyboard and mouse events in its output directory's `events.json`. After confirming the visible desktop and USB interaction, create `desktop-ready` in the local output directory to start the stability interval. During that interval, use the guest's keyboard to write `surface-m5-desktop` followed by a newline to `~/m5-gui.txt`. The runner verifies the file by mounting the stopped guest's Data volume read-only.
 
 ### Hardware acceptance
+
+[measured] On 2026-12-24, Surface 2076 booted the 26C60 image from a directly connected T5 and displayed the Finder menu and macOS wallpaper on its internal display. A later photo from the same boot showed the Dock, status icons and desktop widgets. The keyboard and mouse were connected through a Type-C hub on the other port and did not work.
+
+[inference] The first desktop build attached only the URS0 USB controller. It admits the measured SuperSpeed-only connection at boot, so moving both T5 and input devices to the same hub requires a separate boot test. [Controller selection](../../tools/surface-m5/SurfaceHost.cpp) · [Boot connection check](../../tools/surface-m5/Stream.h)
+
+[measured] With the T5 connected directly and the input hub in the other port, the read-only test printed `M5 ROUTE PASS`. URS1 at `0x0a800000` reported connection mask `1`. Stream ID `0x1460` matched only slot 4, with `SMR=80001460`, `S2CR=03000003` and four other routes sharing CB3. Its xHCI command and status registers read `0x00000000` and `0x00001019`. Bit 12 indicates a Host Controller Error. [xHCI 5.4.2](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=363)
+
+[measured] In the host simulation, each controller uses its own DMA context. A failed URS1 route change preserves the primary context and route.
+
+[measured] The independent input diagnostic recovered URS1 and reached `stage=5` and `step=0x30`. URS0 used CB106 and URS1 used CB105. URS1 reported status `0x18`, 47 maps, 146 interrupt deliveries, zero context fault bits and one USB device. The GPT check returned zero and neither keyboard nor mouse was reported. Connecting the same hub to the Mac showed the `05e3:0608` USB 2.0 hub, with the keyboard, mouse and HDMI Billboard interface below it. The mouse also exposes boot-keyboard interfaces.
+
+[measured] The next tablet run read and verified the T5 GPT header through URS0 in one read with zero read errors or rejected maps. URS1 still reported zero hub ports and zero HID interfaces. Its sole USB device entry lacked VID and PID properties. `PORT1=0x0e000e63` identifies a connected, enabled high-speed USB2 port in U3. [xHCI 4.15.2.2](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=256)
+
+[measured] The host register fixture replays the observed port state. It checks that the driver signals Resume for at least 20 ms, requests U0 only while the port is still in Resume, and bounds retries during startup. USB2 resume and HID input are pending hardware confirmation.
+
+[measured] The first dual-port 26C60 desktop collection retained 106 members. Executable code for the kernel and 99 Apple components, the device tree, the trust cache and boot arguments match the first desktop build. In QEMU the new package reached EFI handoff and rejected the previous kernel collection. A separate virtual USB controller test passed input and storage readback and correctly detected a missing keyboard, missing mouse and corrupt data.
+
+For the 26C60 desktop, add `--urs1` to the `--storage` commands for both `collection.py` and `desktop.py`. Build EFI with `--surface-m5-storage-urs1`. This variant uses `26C60/storage-urs1`. The driver starts URS1 only after URS0 registers for boot media notifications. Before building, use `export-headers.sh` to export the `USBDriverKit` and `IOKit` headers from the same SDK.
+
+[measured] On the first dual-port desktop run, the keyboard and mouse remained unresponsive with root resume enabled. That run provided no port snapshot to identify where enumeration stalled.
+
+[upstream] Yoga uses [I²C HID](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/docs/zh-CN/architecture.md#L43-L44) for its built-in keyboard and trackpad. For external USB devices, the [host driver](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage1-kc/native-usb/X1EUsbXhci.cpp#L1298-L1318) attempts to prevent U3 through `regWrite32` and runs a [resume thread](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage1-kc/native-usb/X1EUsbXhci.cpp#L324-L328). [PR #27](https://github.com/sqlsec/Snapdragon-Hackintosh/pull/27) also covers a suspended downstream port after the root link has resumed. The project tested that change with a network adapter and a disk on Yoga.
+
+[inferred] A downstream port on Surface could also remain suspended. The fallback observes the URS1 high-speed USB2 link for up to 10 seconds, with at most three active wake attempts. It stops early once keyboard and mouse event drivers appear on separate downstream ports. A confirmed disconnect and reconnect allows a new attempt. On a directly attached `05e3:0608`, the driver checks the selected port before the child's initial descriptor reads. It requests resume only for a connected, powered, enabled and suspended port with no pending changes.
+
+[measured] Host fixtures cover a composite mouse, separate input ports, disconnect and reconnect, URS0 isolation and 262,142 status and change combinations in the shared driver. QEMU uses a separate virtual USB controller.
+
+[measured] With downstream recovery enabled, the keyboard and mouse remained unresponsive on cold boot and hub reconnection. Read-only logs from that T5 boot show URS1 reached `stage=5`. The first 18-byte device descriptor request at `02100000` returned zero bytes and `0xe00002ed` for the hub itself. The log contains 23 controller command failures. Both wake attempts ended with `PORTSC=0x0e440e03`, `wakes=1` and `U0=0`. The link state masks were `0x8089` and `0x8009`.
+
+[measured] Replaying these observations reproduced an early exit. The port was enabled and in U0 with PEC still set from a previous disable. Both replays now pass. Only the read-only resume observation accepts this combination. Port write checks remain in force. [xHCI port changes](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=291)
+
+[inferred] The timing test build waits for 10 ms of stable U0 before the first root device descriptor read, bounded at 100 ms. It attempts to clear USB2 PHY SUSPHY and ENBLSLPM only on a stopped, privately routed URS1 with a recognized DWC3.1 or 3.2 host and only USB2 connected. [USB recovery timing](https://www.intel.com/content/www/us/en/developer/articles/technical/usb-resume-optimization-spec-minimum-delays.html) · [Upstream PHY settings](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage1-kc/native-usb/X1EUsbXhci.cpp#L1764-L1774)
+
+[measured] On Surface, the timing test build recorded `wakes=3 U0=3` both at boot and after reconnection. The PHY register stayed at `0x102400`. All 24 requests for the hub's 18-byte device descriptor returned zero bytes. Seven logged transaction errors (one at disconnect) and 17 timed out. The first three errors followed stable U0 readings and preceded the first command timeout.
+
+[measured] On 26C60 the port's `setPortSC` writes directly. Tracing the controller override confirmed that it missed the U3 write after address assignment. The desktop candidate requests `AppleUSBHostPort::setPowerFloor(3)` before starting a high-speed device on URS1 port 1. It releases the request on failed startup, a missing or mismatched descriptor, or detach. Only the USB2 single-TT hub `05e3:0608` keeps it after identification.
+
+[measured] An isolated QEMU 10.0.13 model used a synthetic 480 Mb/s single-TT hub and preserved the [xHCI hub fields](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=84) on configuration. During boot and reattachment, the two U3 transitions before the first descriptor reads fell to zero. Both variants delivered F12 down/up and right/left motion to the guest HID stack. With the power floor enabled, a separate injected transaction error produced `0xe00002ed` and the native retry succeeded.
+
+[inferred] QEMU transferred data even in U3. This confirms the missed suspend request, but does not establish why the Surface controller returned zero bytes.
+
+[measured] A read-only scan of 23 T5 trace files recovered all 108 known AppleUSBXHCI records from the timing test but no matching EP0 transfer event. In nine 26C60 QEMU tests, injecting completion code 4 on SETUP or DATA IN reproduced the native zero-byte count. A STATUS fault reported 18 bytes transferred. The outer descriptor length was zero in all three cases. On this fixture, comparing the request chain start with the event pointer identified the failing TRB.
+
+[inferred] The tablet log cannot distinguish SETUP from DATA IN. Even a USB transaction error can indicate a timeout, bad packet identifier or CRC error on USB2. [xHCI table 4-5](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=178)
+
+**Collect USB logs in one boot**
+
+Pass `--usb-trace` to `desktop.py --storage <report> --urs1` when generating, verifying and staging the desktop boot files. It adds `IOUSBHostFamily-debug=0x4` to this build and traces both controllers, including the boot disk. This produces high log volume. Omit the flag and rebuild EFI for routine use. The dual-controller desktop driver also keeps summaries of the first 32 device descriptor reads on the URS1 root port. It repeats completed early records after about 60 seconds. The summaries contain no addresses, keystrokes or transfer payloads.
+
+[measured] On 26C60 under QEMU the URS1 summaries matched the native events for all three injected errors. Both keyboard and mouse transitions reached the OS on cold boot and after reconnecting. In a separate run with native tracing on a disposable APFS clone, a read-only mount after VM shutdown recovered the first 18-byte request and completion for each of three virtual devices.
+
+[measured] On 2026-12-24 the Surface 2076 ran the dual-controller 26C60 desktop with the port power fix and native USB tracing enabled. The hub-connected mouse had previously been unresponsive. The tester confirmed that the pointer moved and the mouse felt responsive. The system as a whole still stuttered. Frame rate and input latency were not measured, and the cause of the stutter remains unknown. The transfer logs from this boot have yet to be reviewed.
+
+Select `M5 macOS 27.3 (26C60) + URS1 USB`. Before boot, connect the T5 directly to its original port and the hub with both input devices to the other port. On the desktop, move the pointer, click to open TextEdit and type some test text. Save and reopen the file if possible. Even if neither device responds, leave the desktop running for about two minutes to allow log writes. No hub reconnect or photo is needed. Shut down before returning the T5 to the Mac.
+
+Mount the tested Data volume read-only and run `python3 tools/surface-m5/ep0_report.py <Data-mount>/private/var/db/diagnostics`. Boots are numbered separately. Rows labeled `xHCI` cover both controllers and give a stage only for a matching request chain. Rows labeled `URS1` come from native completions at location `02100000`. Cross-check with the request numbers and timestamps of the `Surface M5 URS1 EP0` summaries. Use `phase` only with nonzero `verified`. Values 1, 2 and 3 denote SETUP, DATA IN and STATUS. The top 8 bits of `status` hold the completion code and the low 24 bits hold the residual length. A missing event leaves the stage unknown.
+
+The independent input diagnostic uses `--storage <report> --urs1` during kernel collection and package creation, and `--surface-m5-storage-urs1` for the EFI build. It reads the T5 primary GPT header through URS0 and checks F12 press and release and right and left mouse movement through URS1. The result is `M5 URS1 INPUT + URS0 GPT PASS` when both checks pass.
 
 Hardware acceptance uses the same upstream compatibility image that reached the desktop in QEMU. The earlier requirement that the Surface image pass signature and anti-replay verification is dropped: the upstream desktop flow boots an unsealed root and never exercises the graft path. Results from the current 26C60 image are recorded under desktop compatibility diagnostics.
 
@@ -314,4 +374,4 @@ python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --a
 
 [measured] Host-side APFS and profile tests: 25 passed after integration (17 existing, 8 AES compatibility tests). The synthetic provider's registration is reported as `aes_compat=registered-synthetic`; xART and Image4 failure markers produce distinct failure statuses. Registration alone does not prove nonce derivation or cryptographic correctness. The root-level acceptance requires the existing read-only APFS/group, credential and AMFI checks, 12 CPUs, no panic and no bad code-signing page hash. The native KC/EFI build and QEMU boot have not been performed for this profile; resolving AppleImage4 and reaching WindowServer remain unverified.
 
-Data writes on the Surface, WindowServer, software rendering, hardware keyboard and mouse input, a 30-minute light workload and three cold boots remain unverified.
+Pointer movement is confirmed on the Surface. Keyboard input, Data writes and readback, a 30-minute light workload and three cold boots remain pending.

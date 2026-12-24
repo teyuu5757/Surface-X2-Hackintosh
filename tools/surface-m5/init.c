@@ -5,6 +5,9 @@
 #include "../surface-m3/userspace/common.h"
 #include <sys/mount.h>
 #include <stdbool.h>
+#ifdef M5_URS1_TEST
+#include <sys/syscall.h>
+#endif
 #include "SurfaceUSB.h"
 #ifndef M5_PORT
 #error missing M5_PORT
@@ -56,9 +59,21 @@ static int verify_media(void)
     if (fd < 0) return 0;
     reader.read = read_sector;
     reader.ctx = &fd;
+#ifdef M5_URS1_TEST
+    int ok = m5_primary_header(&reader);
+#else
     int ok = m5verify(&reader);
+#endif
     sys_close(fd);
     return ok;
+}
+#endif
+
+#if M5_PORT == 2 || defined(M5_URS1_TEST)
+static void wait_tick(void)
+{
+    struct darwin_timeval tick = { .tv_usec = 125000 };
+    (void)darwin_syscall6(SYS_select,0,0,0,0,(uint64_t)&tick,0,0);
 }
 #endif
 
@@ -70,6 +85,78 @@ void finish(int pass, unsigned stage, unsigned disks, unsigned data, unsigned kb
     for (;;) sys_sleep_seconds(60);
 }
 
+#ifdef M5_URS1_TEST
+static unsigned count_log(const char *log, size_t size, const char *pattern, size_t length)
+{
+    unsigned matches = 0;
+    for (size_t i = 0; i + length <= size; ++i) {
+        if (m5equal((const M5Byte *)log + i, pattern, length)) ++matches;
+    }
+    return matches;
+}
+
+static void report_hub_errors(void)
+{
+    static char log[64 * 1024];
+    enum { kernmsgbuf = 4 }; // XNU PROC_INFO_CALL_KERNMSGBUF, as used by dmesg.
+    const long size = darwin_syscall6(SYS_proc_info,kernmsgbuf,0,0,0,(uint64_t)log,sizeof(log),0);
+    if (size <= 0 || (size_t)size > sizeof(log)) return;
+    const char notHub[] = "is not a hub";
+    const char failed[] = "failed to create device";
+    hex("\nparentHubErrors=",count_log(log,size,notHub,sizeof(notHub)-1));
+    hex(" createErrors=",count_log(log,size,failed,sizeof(failed)-1));
+}
+
+__attribute__((noreturn)) static void verify_urs1(int ok)
+{
+    struct M5Report input = {0};
+    struct M5InputTest keyboard = {0}, mouse = {0};
+    int data = 0, prompted = 0;
+    fd_puts(tty,"\nSURFACE M5  URS1 INPUT / URS0 STORAGE  EL2 / md0\n");
+    for (unsigned tick = 0; ok && tick < 720; ++tick) {
+        if (QUERY("debug.surface_m5",report) && m5_disk_ready(&report) && !data && tick%8 == 0) {
+            data = verify_media();
+        }
+        if (QUERY("debug.surface_m5_urs1",input) && input.version == M5_REPORT_VERSION) {
+            if (input.errors || input.fault || input.rejects) break;
+            if (!prompted && input.keyboards && input.pointers) {
+                fd_puts(tty,"\nPress and release F12, then move the mouse RIGHT and LEFT.\n");
+                prompted = 1;
+            }
+            m5_input_step(&keyboard, input.keyboards, &input.key);
+            m5_input_step(&mouse, input.pointers, &input.motion);
+            if (data && keyboard.progress == M5_COMPLETE && mouse.progress == M5_COMPLETE) break;
+        }
+        wait_tick();
+    }
+    ok &= data == 1 && m5_disk_ready(&report) && report.host == 0x0a600000 && report.step == 0x30 &&
+          input.version == M5_REPORT_VERSION && !input.errors && !input.fault && !input.rejects &&
+          input.host == 0x0a800000 && input.sid == 0x1460 && input.stage == 5 && input.step == 0x30 &&
+          input.devices && input.interrupts && input.maps && input.bank && input.bank != report.bank &&
+          input.vmid && input.vmid != report.vmid && input.liveRoute == (0x03000000u | input.bank) &&
+          keyboard.progress == M5_COMPLETE && mouse.progress == M5_COMPLETE;
+    hex("\nURS0 GPT=",data == 1); hex(" CB=",report.bank); hex(" maps=",report.maps);
+    hex("\ndisks=",report.disks); hex(" unit=",report.disk); hex(" block=",report.block);
+    hex("\nreads=",reads); hex(" readErrors=",readErrors); hex(" mapRejects=",report.rejects);
+    hex("\nURS1 stage=",input.stage); hex(" step=",input.step); hex(" STS=",input.liveSts);
+    hex("\nroute=",input.liveRoute); hex(" CB=",input.bank); hex(" FSR=",input.fault);
+    hex("\nPORT1=",input.livePort1); hex(" PORT2=",input.livePort);
+    hex("\nPLSmask=",input.links); hex(" wakes=",input.wakes); hex(" U0=",input.resumed);
+    hex("\nUSB=",input.devices); hex(" maps=",input.maps); hex(" rejects=",input.rejects); hex(" IRQ=",input.interrupts);
+    hex("\nhubs=",input.hubs); hex(" hubPorts=",input.hubPorts); hex(" hidInterfaces=",input.hidInterfaces);
+    for (unsigned i = 0; i < input.devices && i < M5_USB_SAMPLES; ++i) {
+        const struct M5USBDevice *dev = &input.usb[i];
+        hex("\nVID=",dev->vendor); hex(" PID=",dev->product); hex(" class=",dev->deviceClass);
+        hex(" proto=",dev->protocol); hex(" speed=",dev->speed);
+    }
+    report_hub_errors();
+    hex("\nkeyboards=",input.keyboards); hex(" mice=",input.pointers);
+    hex("\nF12=",keyboard.progress); hex(" mouse=",mouse.progress);
+    fd_puts(tty,ok?"\nM5 URS1 INPUT + URS0 GPT PASS\n":"\nM5 URS1 INPUT INCOMPLETE\n");
+    finish(ok,input.stage,report.disks,data == 1,keyboard.progress,mouse.progress,input.interrupts);
+}
+#endif
+
 __attribute__((used,noreturn)) static void init(void)
 {
     tty = sys_open("/dev/console",O_WRONLY,0);
@@ -79,6 +166,9 @@ __attribute__((used,noreturn)) static void init(void)
         QUERY("kern.surface_m4",m4) && m4==3145740 &&
         !darwin_syscall6(345,(uint64_t)"/",(uint64_t)&fs,0,0,0,0,0) &&
         (fs.f_flags & (MNT_ROOTFS|MNT_RDONLY))==(MNT_ROOTFS|MNT_RDONLY);
+#ifdef M5_URS1_TEST
+    verify_urs1(ok);
+#endif
     int received=0, data=0;
 #if M5_PORT == 3
     fd_puts(tty,"\nSURFACE M5  URS0 STORAGE v3.5  EL2 / 12 CPU / md0\n");
@@ -98,8 +188,7 @@ __attribute__((used,noreturn)) static void init(void)
             if (m5_disk_ready(&report) && keyboard.progress == M5_COMPLETE &&
                 pointer.progress == M5_COMPLETE) break;
         }
-        struct darwin_timeval tick = { .tv_usec = 125000 };
-        (void)darwin_syscall6(SYS_select,0,0,0,0,(uint64_t)&tick,0,0);
+        wait_tick();
 #else
         if (received && m5_disk_ready(&report)) break;
         sys_sleep_seconds(1);

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Build the separate M5 RAM diagnostics and QEMU-only APFS collection."""
+"""Build the separate M5 RAM diagnostics and APFS desktop collections."""
 import argparse
 import json
 import os
@@ -53,7 +53,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if (aes_probe or aes_compat) and port != 2:
         raise ValueError("AES profiles require QEMU")
     names = ["SurfaceHost.cpp", "SurfaceUSB.h", "keep.txt", "collection.py", "board.py"]
-    if port == 2:
+    if port >= 2:
         names.append("VirtInput.inc")
     if display:
         if (port != 2 and not (desktop and port == 3)) or aes_probe or aes_compat:
@@ -76,7 +76,8 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
                       "../stage1-kc/native-wifi/X1EWifiQuality.h",
                       "../stage1-kc/native-wifi/WifiAwdlIoucRing.h"])
     if port == 3:
-        names.extend(["StorageMapper.inc","Stream.h","Dma.h","Resume.h"])
+        names.extend(["StorageMapper.inc","Stream.h","Dma.h","Resume.h","InputHub.inc","EndpointZero.h",
+                      "../stage1-kc/native-usb/X1EHubResume.hpp"])
     if aes_probe:
         names.extend(["SurfaceVirtualAES.cpp", "../stage1-kc/native-aes/IOAESAcceleratorABI.h"])
     if aes_compat:
@@ -89,7 +90,16 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     return result
 
 
-def xhci_header(tmp):
+def input_device_slot(header, slots):
+    # Use the same host-device factory declaration as the native X1E bridge.
+    opaque = "virtual void opaque299_340410();"
+    factory = "__ZN22AppleUSBHostController21createIOUSBHostDeviceE31tInternalUSBHostConnectionSpeedtj"
+    if slots[299][2] != factory or header.count(opaque) != 1:
+        raise ValueError("unexpected xHCI host-device factory")
+    return header.replace(opaque, "virtual IOUSBHostDevice *opaque299_226219(unsigned int, unsigned short, unsigned int);")
+
+
+def xhci_header(tmp, *, input_hub=False):
     repo = ROOT / "refs/lenzhang_UniXNU-xiaomipad8pro"
     revision = "223b22cc92e5acff648c715b906cb41df5c450a1"
     generator, abi = tmp/"xhci-abi.py", tmp/"abi.json"
@@ -100,6 +110,9 @@ def xhci_header(tmp):
     slots = json.loads(abi.read_text())["slots"]
     if len(slots) != 427:
         raise ValueError("wrong xHCI ABI")
+    if input_hub:
+        header = tmp/"OriginalUsbXhciABI.h"
+        header.write_text(input_device_slot(header.read_text(), slots))
     return slots
 
 
@@ -124,7 +137,7 @@ def resolve_slots(obj, slots):
     sp.run(["llvm-objcopy","--redefine-syms="+str(pairs),obj],check=True)
 
 
-def compile_object(path, port, unit, source=None, *, desktop=False):
+def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=False):
     if source is not None:
         if desktop:
             if port not in (2, 3) or DESKTOP_DRIVERS.get(unit) != source:
@@ -154,7 +167,15 @@ def compile_object(path, port, unit, source=None, *, desktop=False):
                 "-Wno-c99-designator", "-Wno-reorder-init-list", "-Wno-deprecated-enum-enum-conversion",
                 "-Wno-unused-private-field", "-Wno-deprecated-volatile", f"-DM5_PORT={port}"])
     if unit == "SurfaceHost" and port >= 2:
-        slots = xhci_header(path)
+        slots = xhci_header(path, input_hub=input_hub)
+        if input_hub:
+            # Without USBDriverKit the SDK silently inherits IOService::Dispatch
+            # instead of IOUSBHostDevice::Dispatch (slot 12 on 26C60).
+            if not (WORK / "headers/USBDriverKit/IOUSBHostDevice.h").is_file():
+                raise ValueError("refresh the local kernel SDK using export-headers.sh")
+            cmd.append("-DM5_INPUT_HUB=1")
+            if desktop:
+                cmd.extend(["-DM5_INPUT_FLOOR=1", "-DM5_INPUT_EP0=1"])
         cmd.extend(["-I",str(path),"-isystem",str(WORK/"headers")])
     if unit == "SurfaceDisplay" and desktop:
         cmd.append("-DX1E_IOMFB_26C60=1")
@@ -229,32 +250,44 @@ def compile_display(path, port=2, *, desktop=False):
     return spec
 
 
-def compile_bridge(path, port, *, desktop=False):
-    compile_object(path, port, "SurfaceHost", desktop=desktop)
+def compile_bridge(path, port, *, desktop=False, desktop_input=False):
+    if desktop_input and (not desktop or port != 3):
+        raise ValueError("desktop input requires Surface boot storage")
+    input_hub = port == 3 and (not desktop or desktop_input)
+    compile_object(path, port, "SurfaceHost", desktop=desktop, input_hub=input_hub)
     personalities = {"SurfaceHost": {
         "IOClass": "SurfaceHost", "CFBundleIdentifier": BUNDLE,
         "IOResourceMatch": "IOBSD", "IOMatchCategory": "SurfaceHost", "IOProviderClass": "IOResources"}}
+    if input_hub:
+        personalities["SurfaceInputHost"] = {
+            "IOClass": "SurfaceHost", "CFBundleIdentifier": BUNDLE,
+            "IOResourceMatch": "SurfaceM5URS0", "IOMatchCategory": "SurfaceInputHost",
+            "IOProviderClass": "IOResources", "SurfaceUSBPort": 1}
+        if desktop_input:
+            personalities["SurfaceInputHost"]["SurfaceDesktopInput"] = True
     overrides = []
     if port >= 2:
         personalities["SurfaceXHCI"] = {
             "IOClass": "SurfaceXHCI", "IOProviderClass": "SurfaceHost",
             "CFBundleIdentifier": BUNDLE, "IOProbeScore": 1000}
-        if port == 2 or desktop:
-            for protocol in (1, 2):
-                personalities[f"SurfaceBootHID{protocol}"] = {
-                    "IOClass": "IOUSBHostHIDDevice", "IOProviderClass": "IOUSBHostInterface",
-                    "CFBundleIdentifier": "com.apple.driver.usb.IOUSBHostHIDDevice",
-                    "bInterfaceClass": 3, "bInterfaceSubClass": 1, "bInterfaceProtocol": protocol,
-                    "HIDDefaultBehavior": "", "IOProbeScore": 10000}
-                usage = 6 if protocol == 1 else 2
-                personalities[f"SurfaceHIDEvent{protocol}"] = {
-                    "IOClass": "IOHIDEventDriver", "IOProviderClass": "IOHIDInterface",
-                    "CFBundleIdentifier": "com.apple.iokit.IOHIDFamily",
-                    "IOParentMatch": {"IOProviderClass": "IOUSBHostHIDDevice"},
-                    "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": usage}],
-                    "HIDDefaultBehavior": "", "IOProbeScore": 1000}
+        for protocol in (1, 2):
+            personalities[f"SurfaceBootHID{protocol}"] = {
+                "IOClass": "IOUSBHostHIDDevice", "IOProviderClass": "IOUSBHostInterface",
+                "CFBundleIdentifier": "com.apple.driver.usb.IOUSBHostHIDDevice",
+                "bInterfaceClass": 3, "bInterfaceSubClass": 1, "bInterfaceProtocol": protocol,
+                "HIDDefaultBehavior": "", "IOProbeScore": 10000}
+            usage = 6 if protocol == 1 else 2
+            personalities[f"SurfaceHIDEvent{protocol}"] = {
+                "IOClass": "IOHIDEventDriver", "IOProviderClass": "IOHIDInterface",
+                "CFBundleIdentifier": "com.apple.iokit.IOHIDFamily",
+                "IOParentMatch": {"IOProviderClass": "IOUSBHostHIDDevice"},
+                "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": usage}],
+                "HIDDefaultBehavior": "", "IOProbeScore": 1000}
         overrides.append({"class":"SurfaceXHCI","base":"AppleUSBXHCI",
              "base_kext":"com.apple.driver.usb.AppleUSBXHCI","slots":427,"ignore_slots":[16]})
+        if input_hub:
+            overrides.append({"class":"SurfaceHubDevice","base":"IOUSBHostDevice",
+                 "base_kext":"com.apple.iokit.IOUSBHostFamily","slots":420,"ignore_slots":[16]})
     deps = {"com.apple.kpi." + name: "18.0.0" for name in
             ("bsd", "iokit", "libkern", "mach", "private", "unsupported")}
     deps["com.apple.driver.usb.AppleUSBXHCI"] = "1.2"
@@ -347,8 +380,10 @@ def compile_desktop_driver(path, unit, port):
     return spec
 
 
-def link_desktop(tmp, target, port, build=False):
+def link_desktop(tmp, target, port, build=False, *, urs1=False):
     """Use the original 26C60 collection with the Surface storage and GOP drivers."""
+    if urs1 and port != 3:
+        raise ValueError("URS1 requires Surface boot storage")
     if port not in (2, 3) or kc.digest(DESKTOP_SOURCE) != DESKTOP_PIN:
         raise ValueError("Desktop requires the original 26C60 vma2 KC and boot storage controller")
     kc.pinned(tmp, "configs/kc-keep.txt", "k27/kc27-layout.py", "scripts/fileset_kc.py",
@@ -374,7 +409,7 @@ def link_desktop(tmp, target, port, build=False):
         raise ValueError("Rebuild the 26C60 Surface kernel with its computed segment layout")
     kc.check_surface_kernel(DESKTOP_KERNEL)
 
-    specs = [compile_bridge(tmp, port, desktop=True),
+    specs = [compile_bridge(tmp, port, desktop=True, desktop_input=urs1),
              compile_display(tmp / "display", port, desktop=True)]
     specs.extend(compile_desktop_driver(tmp / unit, unit, port) for unit in DESKTOP_DRIVERS)
     roots = [line for line in (UPSTREAM / "kc-keep-x1e.txt").read_text().splitlines()
@@ -410,10 +445,18 @@ def link_desktop(tmp, target, port, build=False):
     new = parse(out.read_bytes())
     if set(new.entries) != required | native | {"com.apple.kernel"}:
         raise ValueError("Wrong 26C60 desktop member set")
+    info = next(s for s in new.segments if s["name"] == "__PRELINK_INFO")["sections"][0]
+    at = info["fileoff"]
+    linked = plistlib.loads(new.data[at:at + info["size"]].split(b"\0")[0])["_PrelinkInfoDictionary"]
+    host, = (entry for entry in linked if entry.get("CFBundleIdentifier") == BUNDLE)
+    personalities = host["IOKitPersonalities"]
+    if (("SurfaceInputHost" in personalities) != urs1 or
+            personalities != json.loads(specs[0].read_text())["personalities"]):
+        raise ValueError("26C60 USB personalities differ from the selected Surface profile")
     for name in required:
         kc.check_code(kc.code(original, name), kc.code(new, name))
     record = dict(kernel=kc.digest(DESKTOP_KERNEL), source=DESKTOP_PIN, fileset=kc.digest(out),
-                  port=port, members=sorted(new.entries), inputs=inputs(port, display=True, desktop=True))
+                  port=port, urs1=urs1, members=sorted(new.entries), inputs=inputs(port, display=True, desktop=True))
     out.replace(target / "m5.kc")
     (target / "record.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")
     print("Verified", len(new.entries), "26C60 desktop members for", target.name)
@@ -422,6 +465,7 @@ def link_desktop(tmp, target, port, build=False):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--build-kernel", action="store_true")
+    ap.add_argument("--urs1", action="store_true", help="add the measured URS1 input host alongside URS0")
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument("--usb", type=Path)
     group.add_argument("--storage", type=Path, help="opt in to active URS0 with measured IORT aperture")
@@ -430,12 +474,14 @@ if __name__ == "__main__":
     group.add_argument("--virt-aes-probe", action="store_true", help="QEMU only, test software AES. Current guests panic on hardware key requests")
     group.add_argument("--virt-aes-compat", action="store_true", help="QEMU only, upstream software AES with synthetic keys")
     args = ap.parse_args()
+    desktop = os.environ.get("X1E_KC_PROFILE") == "26C60"
+    if args.urs1 and not args.storage:
+        ap.error("--urs1 requires --storage")
     if args.virt_apfs or args.virt_aes_probe or args.virt_aes_compat:
         port, dest = 2, WORK / ("virt-aes-compat" if args.virt_aes_compat else
                                 "virt-aes-probe" if args.virt_aes_probe else "virt-apfs")
     else:
         port, dest = profile(args)
-    desktop = os.environ.get("X1E_KC_PROFILE") == "26C60"
     if desktop:
         if not (args.virt_apfs or args.storage):
             ap.error("26C60 is the desktop boot for --virt-apfs or --storage")
@@ -443,7 +489,7 @@ if __name__ == "__main__":
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
         if desktop:
-            link_desktop(Path(tmp), dest, port, args.build_kernel)
+            link_desktop(Path(tmp), dest, port, args.build_kernel, urs1=args.urs1)
         else:
             link(Path(tmp), dest, port, args.build_kernel, aes_probe=args.virt_aes_probe,
                  apfs=args.virt_apfs, aes_compat=args.virt_aes_compat)

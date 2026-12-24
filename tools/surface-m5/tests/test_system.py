@@ -20,6 +20,7 @@ from run_apfs import confirmed_group, confirmed_services, aes_status, aes_compat
 from run_qemu import command
 import data_clone
 import collection
+import desktop
 from desktop import boot_args
 
 
@@ -58,6 +59,76 @@ def gpt(sector):
 
 
 class SystemImage(unittest.TestCase):
+    def test_urs1_uses_device_factory_without_controller_register_override(self):
+        header = "virtual void opaque299_340410();\nvirtual void opaque420_269576();"
+        slots = [(0, 0, "")] * 427
+        slots[299] = (0, 0, "__ZN22AppleUSBHostController21createIOUSBHostDeviceE31tInternalUSBHostConnectionSpeedtj")
+        slots[420] = (0, 0, "__ZN12AppleUSBXHCI10regWrite32Eyjj")
+        adapted = collection.input_device_slot(header, slots)
+        self.assertIn("IOUSBHostDevice *opaque299_226219", adapted)
+        self.assertNotIn("regWrite32", adapted)
+        self.assertIn("opaque420_269576", adapted)
+        wrong = slots.copy()
+        wrong[299] = (0, 0, "unexpected")
+        with self.assertRaises(ValueError):
+            collection.input_device_slot(header, wrong)
+        for wrong in (header + header, header.splitlines()[1]):
+            with self.assertRaises(ValueError):
+                collection.input_device_slot(wrong, slots)
+
+    def test_desktop_urs1_is_an_explicit_second_host(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(collection, "compile_object"):
+            def match(port, gui, second):
+                spec = collection.compile_bridge(Path(tmp), port, desktop=gui, desktop_input=second)
+                manifest = json.loads(spec.read_text())
+                hub = [v for v in manifest["vtable"] if v["class"] == "SurfaceHubDevice"]
+                self.assertEqual(bool(hub), port == 3 and (not gui or second))
+                if hub:
+                    self.assertEqual(hub[0]["base"], "IOUSBHostDevice")
+                    self.assertEqual(hub[0]["slots"], 420)
+                return manifest["personalities"]
+
+            one = match(3, True, False)
+            self.assertNotIn("SurfaceInputHost", one)
+            self.assertNotIn("SurfaceInputHost", match(2, True, False))
+            dual = match(3, True, True)
+            secondary = dual.pop("SurfaceInputHost")
+            self.assertEqual(one, dual)
+            self.assertEqual(secondary["IOResourceMatch"], "SurfaceM5URS0")
+            self.assertEqual(secondary["SurfaceUSBPort"], 1)
+            self.assertIs(secondary["SurfaceDesktopInput"], True)
+            self.assertNotEqual(secondary["IOMatchCategory"], one["SurfaceHost"]["IOMatchCategory"])
+            self.assertNotIn("SurfaceDesktopInput", match(3, False, False)["SurfaceInputHost"])
+            for port, gui in ((2, True), (0, False), (1, False), (3, False)):
+                with self.assertRaises(ValueError):
+                    match(port, gui, True)
+
+    def test_desktop_urs1_rejects_mixed_or_missing_drivers(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(collection.kc, "digest", return_value="test"), \
+                patch.object(collection, "inputs", return_value={}):
+            base = Path(tmp)
+            components = [collection.BUNDLE, collection.DISPLAY, collection.AES_COMPAT, collection.AES_EAN,
+                          collection.CPU_METAL, collection.ETHERNET]
+            drivers = ["com.apple.driver.usb.AppleUSBHub", "com.apple.driver.usb.IOUSBHostHIDDevice",
+                       "com.apple.driver.usb.AppleUSBHostCompositeDevice", "com.apple.iokit.IOHIDFamily"]
+            rec = dict(source=collection.DESKTOP_PIN, kernel="test", port=3, fileset="test", inputs={},
+                       members=components + drivers, urs1=True)
+            path = base / "record.json"
+            path.write_text(json.dumps(rec))
+            self.assertEqual(desktop.evidence(base, 3, urs1=True), path.read_bytes())
+            with self.assertRaises(ValueError):
+                desktop.evidence(base, 3)
+            with self.assertRaises(ValueError):
+                desktop.evidence(base, 2, urs1=True)
+            for member in drivers:
+                path.write_text(json.dumps(dict(rec, members=[x for x in rec["members"] if x != member])))
+                with self.assertRaises(ValueError):
+                    desktop.evidence(base, 3, urs1=True)
+            rec.pop("urs1")
+            path.write_text(json.dumps(rec))
+            with self.assertRaises(ValueError):
+                desktop.evidence(base, 3, urs1=True)
+
     def test_desktop_qemu_host_lock_timeouts(self):
         layout = {role: {"partition": str(uuid4())} for role in ("isc", "system")}
         virt = boot_args(layout, 2).split()
@@ -68,6 +139,17 @@ class SystemImage(unittest.TestCase):
         self.assertIn("surface-m5-root-media=" + layout["system"]["partition"], virt)
         self.assertIn("surface-m5-isc-media=" + layout["isc"]["partition"], virt)
         self.assertNotIn("rd=md0", virt)
+
+    def test_ep0_trace_is_an_explicit_dual_desktop_option(self):
+        layout = {role: {"partition": str(uuid4())} for role in ("isc", "system")}
+        default = boot_args(layout, 3)
+        self.assertNotIn("IOUSBHostFamily-debug", default)
+        traced = boot_args(layout, 3, usb_trace=True)
+        self.assertEqual(traced, default + " IOUSBHostFamily-debug=0x4")
+        with self.assertRaises(ValueError):
+            boot_args(layout, 2, usb_trace=True)
+        with self.assertRaisesRegex(ValueError, "dual-controller"):
+            desktop.stage(None, None, 3, None, None, traced)
 
     def test_services_require_ready_and_finished(self):
         acm = b"AppleCredentialManager: start: started KE[1] (ready=YES) -> true."

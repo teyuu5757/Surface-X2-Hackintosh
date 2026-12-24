@@ -61,7 +61,7 @@ def profile(options):
         smmu = one(data["iort"],"base","0x15000000")
         if int(smmu.get("length","0"),16) != 0x100000:
             raise ValueError("wrong SMMU aperture")
-        return 3, WORK/"storage"
+        return 3, WORK/("storage-urs1" if getattr(options, "urs1", False) else "storage")
     return read(options.usb), WORK/"surface"
 
 

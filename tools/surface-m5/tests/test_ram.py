@@ -29,6 +29,15 @@ def device():
 
 
 class Topology(unittest.TestCase):
+    def test_usb_hub_resume(self):
+        for src in (HERE/"hub.cpp", HERE/"ep0.cpp", HERE.parent.parent/"stage1-kc/native-usb/test_hub_resume.cpp"):
+            with self.subTest(source=src.name), tempfile.TemporaryDirectory() as tmp:
+                exe = Path(tmp)/"hub"
+                sp.run(["clang++","-std=c++17","-Wall","-Wextra","-Werror",
+                        "-fsanitize=address,undefined","-fno-sanitize-recover=all",
+                        src,"-o",exe],check=True)
+                sp.run([exe],check=True)
+
     def test_dma_isolation(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe=Path(tmp)/"dma"
@@ -75,6 +84,11 @@ class Topology(unittest.TestCase):
         self.assertEqual(len({package.args(i) for i in range(4)}),4)
         self.assertIn(b"active USB",package.menu(3))
         self.assertNotIn(b"active USB",package.menu(0))
+        self.assertNotIn("surface-m5-urs1=1",package.args(3).split())
+        self.assertIn(b"surface-m5-urs1=1",package.menu(3,urs1=True))
+        for port_number in (0,1,2):
+            with self.assertRaises(ValueError):
+                package.args(port_number,urs1=True)
 
     def test_storage_needs_exact_host_and_aperture(self):
         with tempfile.TemporaryDirectory() as tmp:

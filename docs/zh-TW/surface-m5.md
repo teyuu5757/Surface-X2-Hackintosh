@@ -1,6 +1,6 @@
 # M5 · USB 儲存與 macOS 27.3 開機
 
-**[measured] 2026-12-24 · Surface 2076 已從 T5 讀回測試檔案。26C60 桌面版已在 QEMU 掛載 live System、Preboot 和 Data，進入系統原有的 `launchd` 並註冊 TimeSync 時鐘。** 本階段延續 [M4](surface-m4.md) 的原生 EL2 VHE、12 核、12 GiB 記憶體視窗和 4 KiB 頁。
+**[measured] 2026-12-24 · Surface 2076 已從直連的 T5 進入 26C60 桌面，透過另一個 USB-C 連接埠的擴充座可以移動滑鼠游標。** 本階段延續 [M4](surface-m4.md) 的原生 EL2 VHE、12 核、12 GiB 記憶體視窗和 4 KiB 頁。
 
 ## 開機流程對照
 
@@ -35,6 +35,8 @@ M5 的相容性目標是透過軟體相容層和本機準備的系統映像檔�
 [measured] 互動觀察中，終端機顯示本地 zsh 提示符號，虛擬 USB 鍵盤執行 `echo surface-m5-desktop>m5-gui.txt`、`cat m5-gui.txt` 和 `sync`。終端機顯示預期內容，獨立唯讀的虛擬機器磁碟副本逐位元組驗證該檔案與 4096 位元組 Data 驗證檔案均通過。Data 卷也新建了 39507 位元組的終端機偏好檔案和 zsh 工作階段紀錄。
 
 [measured] 本輪互動觀察在 30 分鐘驗收區間完成前停止。上述檔案讀回取自觀察期間的唯讀磁碟副本。
+
+[measured] 2026-12-24，在 Apple M4 Pro 上以 QEMU 11.2.0 和 12 個 TCG 虛擬 CPU 啟動。確認 Finder、Dock 和 USB 輸入可用後，持續觀察桌面 30 分 3 秒。51 次 APFS 採樣均符合預期的卷掛載和 Data I/O 狀態，期間未見核心 panic。停止虛擬機器後，唯讀驗證 4096 位元組 Data 標記通過。啟動應用程式期間 Dock 曾將終端機標示為無回應，最終 `m5-gui.txt` 驗證失敗，互動驗收指令碼以狀態 1 結束。
 
 [measured] 為減少 TCG 執行初次帳戶遷移的時間，使用 xnulinux 的 `tools/hosted/gui-user.py` 初始化獨立的原始安裝器磁碟副本，再透過 Apple Virtualization.framework 啟動。45 秒出現原生虛擬機器桌面，停止後 GPT 和 APFS Data 檔案系統驗證通過。原版準備腳本的 `SRC` 可使用已完成首次本地登入、且屬於同一 26C60 卷組的原生安裝器磁碟。
 
@@ -115,6 +117,64 @@ python3 -B tools/surface-m5/tests/run_desktop.py "$EDK2_CODE" "$B/26C60/virt-apf
 進行桌面互動驗收時，在測試命令中加入 `--gui --timeout 7200`。測試程式透過輸出目錄下的 `events.json` 接收 QMP USB 鍵盤及滑鼠事件批次。確認可見桌面與 USB 互動後，在本機輸出目錄建立 `desktop-ready`，開始計持續運作時間。在觀察期間透過虛擬機鍵盤將 `surface-m5-desktop` 和換行寫入 `~/m5-gui.txt`，結束後唯讀掛載虛擬機的 Data 卷驗證該檔案。
 
 ### 實機驗收
+
+[measured] 2026-12-24，Surface 2076 從直接連接的 T5 啟動 26C60，內建螢幕顯示 Finder 選單和 macOS 桌布。同一次開機的後續照片顯示了 Dock、狀態列圖示和桌面小工具。鍵盤和滑鼠透過另一個 USB-C 連接埠上的 Type-C 擴充座連接，無法使用。
+
+[inference] 首次進入桌面的版本僅接管 URS0 USB 控制器。開機時僅接受已實測的 SuperSpeed 連接狀態，T5 和鍵盤滑鼠共用同一個擴充座的接法需另行驗證開機。[控制器選擇](../../tools/surface-m5/SurfaceHost.cpp) · [開機連接檢查](../../tools/surface-m5/Stream.h)
+
+[measured] T5 直接連接，鍵盤和滑鼠擴充座接在另一個連接埠。唯讀探針輸出 `M5 ROUTE PASS`。URS1 位址為 `0x0a800000`，連接遮罩為 `1`。Stream ID `0x1460` 唯一符合槽 4，`SMR=80001460`、`S2CR=03000003`，另外四條路由共用 CB3。xHCI 命令與狀態暫存器分別為 `0x00000000` 與 `0x00001019`，狀態位元 12 表示主控制器內部錯誤。[xHCI 5.4.2](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=363)
+
+[measured] 主機模擬測試中，兩個控制器使用獨立的 DMA 上下文。URS1 路由切換失敗時，主控制器的上下文和路由維持原值。
+
+[measured] 獨立輸入診斷復原並接管了 URS1，最終畫面為 `stage=5`、`step=0x30`。URS0 使用 CB106，URS1 使用 CB105。URS1 狀態為 `0x18`，共 47 次映射、146 次中斷投遞，上下文錯誤位元為零，列舉到一個 USB 裝置。GPT 檢查傳回零，鍵盤和滑鼠均未辨識。同一個擴充座接到 Mac 後辨識為 `05e3:0608` USB 2.0 集線器，其下有鍵盤、滑鼠和 HDMI Billboard 介面。滑鼠也會回報開機鍵盤介面。
+
+[measured] 後續實機測試經 URS0 一次讀回並驗證了 T5 的 GPT 標頭，讀取錯誤與映射拒絕均為零。URS1 仍回報零個集線器連接埠和零個 HID 介面，唯一的 USB 裝置項目尚無 VID 和 PID 屬性。`PORT1=0x0e000e63` 表示已連接並啟用的高速 USB 2.0 連接埠處於 U3。[xHCI 4.15.2.2](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=256)
+
+[measured] 主機暫存器模擬重播上述連接埠狀態，驗證驅動送出至少 20 毫秒的 Resume 訊號，並僅在連接埠仍處於 Resume 時請求 U0。開機階段的重試次數有限。USB 2.0 喚醒及鍵盤滑鼠輸入仍待實機確認。
+
+[measured] 首個 26C60 雙埠桌面版保留 106 個成員。與首次進入桌面的版本相比，核心和 99 個 Apple 元件的可執行程式碼、裝置樹、信任快取及開機參數一致。在 QEMU 中新套件到達 EFI 交接點，混入舊核心集合後遭到拒絕。另行測試的虛擬 USB 控制器通過鍵盤滑鼠和磁碟讀取測試，以及缺少鍵盤、缺少滑鼠和資料損毀三種反例。
+
+在 26C60 桌面建置中，為 `collection.py` 和 `desktop.py` 的 `--storage` 命令加上 `--urs1`，EFI 使用 `--surface-m5-storage-urs1`。雙埠版目錄為 `26C60/storage-urs1`。驅動程式等 URS0 註冊開機媒體通知後才啟動 URS1。建置前用 `export-headers.sh` 匯出同一套 SDK 內的 `USBDriverKit` 和 `IOKit` 標頭檔。
+
+[measured] 首次雙埠桌面實測時已啟用根連接埠喚醒功能，擴充座上的鍵盤和滑鼠仍無反應。該次測試沒有擷取連接埠狀態，無法確定裝置辨識停在哪一步。
+
+[upstream] Yoga 使用 [I²C HID](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/docs/zh-CN/architecture.md#L43-L44) 連接內建鍵盤和觸控板。針對外接 USB 裝置，[主機驅動程式](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage1-kc/native-usb/X1EUsbXhci.cpp#L1298-L1318) 透過 `regWrite32` 嘗試阻止根連接埠進入 U3，並執行[喚醒執行緒](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage1-kc/native-usb/X1EUsbXhci.cpp#L324-L328)。[PR #27](https://github.com/sqlsec/Snapdragon-Hackintosh/pull/27) 另處理了根連接埠已恢復而下游仍暫停的情況。該專案在 Yoga 上用網路卡和硬碟驗證下游修正。
+
+[inferred] Surface 的下游連接埠也可能暫停。備用喚醒邏輯最多觀察 URS1 高速 USB 2.0 根連接埠 10 秒，主動喚醒最多三次。鍵盤和滑鼠事件驅動程式出現在兩個不同的下游連接埠後提早停止。確認中斷連線再接上即可重新啟動此流程。對直接連接的 `05e3:0608`，在首次讀取子裝置描述元前檢查對應連接埠，僅在連接、供電、啟用、暫停且沒有待處理的變更時要求恢復。
+
+[measured] 主機模擬涵蓋複合滑鼠、兩個獨立連接埠、中斷後重新連線、URS0 隔離，以及共用驅動程式的 262,142 組狀態與變更位元。QEMU 使用獨立虛擬 USB 控制器。
+
+[measured] 下游修正版在 Surface 冷開機和重新插入擴充座後，鍵盤與滑鼠仍無反應。從 T5 唯讀擷取的該次開機記錄顯示，URS1 進入 `stage=5`。系統在 `02100000` 首次讀取擴充座裝置描述元時要求 18 位元組，實際收到 0 位元組，錯誤為 `0xe00002ed`。該次記錄有 23 次控制器命令失敗。兩次喚醒結束狀態均為 `PORTSC=0x0e440e03`、`wakes=1`、`U0=0`。連結狀態遮罩分別為 `0x8089` 和 `0x8009`。
+
+[measured] 重播上述狀態後重現提早退出。連接埠已啟用並處於 U0，PEC 仍記錄先前的停用事件。修正後兩組重播均通過。驅動程式僅在觀察恢復結果時接受此組合，保留連接埠寫入檢查。[xHCI 連接埠變更位元](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=291)
+
+[inferred] 時序測試版在讀取根連接埠裝置描述元前等待 10 毫秒穩定期，最多等候 100 毫秒。僅當 URS1 已停止、確認獨佔路由、辨識為主機模式的 DWC3.1 或 3.2 且只有 USB 2.0 連接埠接上裝置時，才嘗試清除 USB 2.0 PHY 的 SUSPHY 和 ENBLSLPM。[USB 恢復時間](https://www.intel.com/content/www/us/en/developer/articles/technical/usb-resume-optimization-spec-minimum-delays.html) · [上游 PHY 設定](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage1-kc/native-usb/X1EUsbXhci.cpp#L1764-L1774)
+
+[measured] 時序測試版在 Surface 冷開機和重新插入後均記錄到 `wakes=3 U0=3`。PHY 暫存器維持 `0x102400`。讀取擴充座裝置描述元的 24 次要求均為要求 18 位元組、收到 0 位元組。7 次回報交易錯誤，其中 1 次發生在中斷連線時，另有 17 次逾時。前三次要求前均觀察到穩定 U0，且都在第一次控制器命令逾時前失敗。
+
+[measured] 26C60 的連接埠物件透過 `setPortSC` 直接寫入暫存器。追蹤確認，指派位址後的 U3 寫入略過了控制器的 `regWrite32`。桌面候選版在 URS1 根連接埠 1 的高速裝置啟動前呼叫 `AppleUSBHostPort::setPowerFloor(3)`。啟動失敗、描述元缺失或不符、裝置移除時均釋放要求。辨識後僅為單一交易轉換器的 USB 2.0 擴充座 `05e3:0608` 保持連接埠運作。
+
+[measured] 獨立 QEMU 10.0.13 模型模擬 480 Mb/s 單一交易轉換器擴充座，設定時保留 [xHCI 的 Hub 欄位](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=84)。在冷開機和重新插入兩輪中，首次讀取描述元前進入 U3 的次數從 2 降為 0。對照版和候選版均在系統 HID 層收到 F12 按下、放開和滑鼠右移、左移。另一次在候選版中注入單次交易錯誤，重現 `0xe00002ed`，系統自動重試成功。
+
+[inferred] QEMU 在 U3 仍可傳輸資料。實驗確認了上一版漏掉暫停要求的原因，尚無法確定 Surface 回傳 0 位元組的根因。
+
+[measured] 唯讀掃描 T5 的 23 個追蹤檔，找回時序測試中已知的全部 108 筆 AppleUSBXHCI 記錄，沒有對應的 EP0 原始傳輸事件。在 26C60 的九組 QEMU 測試中，將完成碼 4 注入 SETUP 或 DATA IN 階段，系統原生傳輸計數均為 0 位元組。注入 STATUS 階段時，原生計數為 18 位元組。三種情況下外層描述元長度均為 0。模擬環境可透過要求鏈起點與事件指標的相對位置識別出錯的 TRB。
+
+[inferred] 實機現有記錄無法區分 SETUP 和 DATA IN。USB 2.0 匯流排交易錯誤可能來自逾時、無效封包識別碼或 CRC 檢查失敗。[xHCI 表 4-5](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=178)
+
+**一次開機收集 USB 記錄**
+
+以 `desktop.py --storage <報告> --urs1` 產生、驗證和暫存桌面開機檔案時都加上 `--usb-trace`。這只會為本次建置增加 `IOUSBHostFamily-debug=0x4`，記錄兩個控制器的傳輸，包括開機磁碟。記錄量大，常規版省略該選項並重新建置 EFI。雙埠桌面驅動程式另為 URS1 根連接埠的前 32 次裝置描述元讀取保留摘要，約 60 秒後補寫已完成的早期記錄。摘要不含位址、按鍵或傳輸內容。
+
+[measured] 在 26C60 QEMU 中，三次注入錯誤的原生事件和 URS1 摘要逐一吻合。冷開機和重連後，系統均收到鍵盤和滑鼠的兩次狀態變化。另一次在獨立 APFS 副本上啟用原生偵錯，停止虛擬機後唯讀掛載，讀回三部虛擬裝置的首次 18 位元組請求和完成事件。
+
+[measured] 2026-12-24，Surface 2076 使用同時啟用連接埠電源修正和原生 USB 追蹤的 26C60 雙埠桌面版。先前擴充座上的滑鼠沒有反應，本次測試者確認能移動游標，滑鼠反應大致正常。整體系統仍有明顯卡頓。本次沒有測量影格率或輸入延遲，卡頓原因待查。尚未核對本次開機的實機傳輸記錄。
+
+選擇 `M5 macOS 27.3 (26C60) + URS1 USB`。開機前將 T5 直連原本的連接埠，接有鍵盤和滑鼠的擴充座連接另一個埠。進入桌面後移動滑鼠，點選開啟文字編輯，輸入測試文字。如果可以，儲存並重新開啟檔案。即使鍵盤和滑鼠均無反應，也讓桌面執行約兩分鐘以便寫入記錄，無需重插擴充座或拍照。關機後再將 T5 接回 Mac。
+
+唯讀掛載這次測試的 Data 卷，執行 `python3 tools/surface-m5/ep0_report.py <Data掛載點>/private/var/db/diagnostics`。不同開機工作階段分開編號。`xHCI` 列來自兩個控制器，僅在能比對請求鏈時標註階段。`URS1` 列來自位置 `02100000` 的原生完成記錄。結合 `Surface M5 URS1 EP0` 摘要的請求編號和時間核對。只有 `verified` 非零時才採用 `phase`，1、2、3 依序表示 SETUP、DATA IN、STATUS。`status` 高 8 位元是完成碼，低 24 位元是剩餘位元組數。缺少事件時無法判定階段。
+
+獨立輸入診斷在建置核心集合和封裝時使用 `--storage <報告> --urs1`，在建置 EFI 時使用 `--surface-m5-storage-urs1`。測試經 URS0 讀回 T5 主 GPT 標頭，經 URS1 檢查按下及放開 F12，以及滑鼠向右、向左移動。兩項檢查都通過後顯示 `M5 URS1 INPUT + URS0 GPT PASS`。
 
 實機驗收使用與 QEMU 桌面相同的上游相容映像檔。此前「Surface 映像檔需通過簽章與防重播驗證」的要求已取消：上游桌面流程掛載未封印根卷，不經過 graft 路徑。目前 26C60 映像檔的結果記錄在桌面相容性診斷中。
 
@@ -314,4 +374,4 @@ python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --a
 
 [measured] 主機端 APFS 與設定測試 合併後 25 項通過（原有 17 項、AES 相容性測試 8 項）。`aes_compat=registered-synthetic` 僅表示合成金鑰 provider 已註冊；xART 與 Image4 的失敗標記分別回報，不將註冊視為 nonce 衍生成功或加密正確。根卷層級通過仍要求原有的 APFS 唯讀卷組、認證與 AMFI 檢查、12 核心、無 panic 和無程式碼簽章壞頁雜湊。此設定尚未實際建置原生 KC/EFI 或在 QEMU 開機；解決 AppleImage4 與進入 WindowServer 仍待驗證。
 
-實機 Data 寫入、WindowServer、軟體繪圖、實機鍵盤滑鼠、30 分鐘輕負載與三次冷開機仍待驗證。
+實機滑鼠移動已確認。鍵盤輸入、Data 檔案寫入和讀回、30 分鐘輕負載與三次冷開機仍待驗收。

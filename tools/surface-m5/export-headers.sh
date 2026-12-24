@@ -14,7 +14,7 @@ mkdir -p "$(dirname "$out")"
 tmp="$(mktemp -d "$out.tmp.XXXXXXXX")"
 (
     cd "$sdk/System/Library/Frameworks/Kernel.framework/Headers"
-    for sub in IOKit HIDDriverKit; do
+    for sub in IOKit HIDDriverKit USBDriverKit; do
         if [ -d "$sub" ]; then cp -RL "$sub" "$tmp/"; fi
     done
 )
@@ -24,5 +24,6 @@ for file in TargetConditionals.h Availability.h AvailabilityInternal.h Availabil
 done
 test -f "$tmp/IOKit/usb/IOUSBHostInterface.h"
 test -f "$tmp/IOKit/usb/IOUSBHostPipe.h"
+test -f "$tmp/USBDriverKit/IOUSBHostDevice.h"
 mv "$tmp" "$out"
 echo "Staged local SDK headers under build/surface-m5/headers"

@@ -23,7 +23,7 @@ unsigned usbProperty(IOService *s,const char *k){
  if(!strcmp(k,"bcdUSB"))return ss?0x320:0x210;
  return s->loc;
 }
-bool displayHub(IOService*){return false;}
+
 struct IOUSBHostDevice:IOService {
  unsigned calls=0,writes=0,st=0,ch=0,nret=4;bool fail=false,stuck=false;
  int deviceRequest(IOService*sender,StandardUSB::DeviceRequest r,void *b,uint32_t&n,uint32_t timeout){
@@ -36,23 +36,24 @@ struct IOUSBHostDevice:IOService {
  }
 };
 #include "X1EHubResume.hpp"
+static void wake(IOService *port){ X1EHubResume::wake(port, [](IOService *) {return true;}); }
 int main(){
  unsigned tests=0;
  for(unsigned sup=0;sup<2;sup++){
   ss=sup;IOUSBHostDevice h;IOService d,p;
   d.up=&h;p.up=&d;h.loc=ss?0x01200000:0x01100000;p.loc=h.loc+0x40000;
   for(unsigned i=0;i<65536;i++){
-   h.st=i;h.calls=h.writes=0;X1EHubResume::wake(&p);
+   h.st=i;h.calls=h.writes=0;wake(&p);
    bool hit=ss?(i%1024==0x263):((i&0x11f)==0x107);
    assert(h.writes==hit&&h.calls==(hit?3:1)&&h.refs==1&&p.refs==1&&d.refs==1);tests++;
   }
   h.st=ss?0x263:0x107;h.writes=0;
-  for(unsigned i=1;i<65536;i++){h.ch=i;X1EHubResume::wake(&p);assert(!h.writes);tests++;}
-  h.ch=0;h.fail=true;X1EHubResume::wake(&p);h.fail=false;h.nret=3;X1EHubResume::wake(&p);h.nret=4;
-  p.gone=true;X1EHubResume::wake(&p);p.gone=false;p.p.p=5;X1EHubResume::wake(&p);p.p.p=4;
-  p.loc++;X1EHubResume::wake(&p);p.loc--;assert(h.writes==0);
-  h.stuck=true;h.calls=0;X1EHubResume::wake(&p);assert(h.calls==6&&h.writes==1);
-  X1EHubResume::wake(nullptr);X1EHubResume::wake(&d);
+  for(unsigned i=1;i<65536;i++){h.ch=i;wake(&p);assert(!h.writes);tests++;}
+  h.ch=0;h.fail=true;wake(&p);h.fail=false;h.nret=3;wake(&p);h.nret=4;
+  p.gone=true;wake(&p);p.gone=false;p.p.p=5;wake(&p);p.p.p=4;
+  p.loc++;wake(&p);p.loc--;assert(h.writes==0);
+  h.stuck=true;h.calls=0;wake(&p);assert(h.calls==6&&h.writes==1);
+  wake(nullptr);wake(&d);
  }
  printf("PASS %u status and change cases, both protocols, timeout/short/unrelated/detached and bounded stuck paths\n",tests);
 }

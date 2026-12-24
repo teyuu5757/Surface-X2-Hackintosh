@@ -205,25 +205,39 @@ def boot_tree(record, report, port, seed=None):
     return encode(source)
 
 
-def boot_args(layout, port):
+USB_TRACE_ARG = "IOUSBHostFamily-debug=0x4"
+
+
+def boot_args(layout, port, *, usb_trace=False):
     # The upstream compatibility arguments, with the Surface counter frequency
     # and UUIDs of the two prepared APFS physical stores.
     # DroidVM's host-scheduled vCPUs use longer lock and debugger IPI timeouts.
     # QEMU TCG needs the same allowance; Surface runs directly on its CPUs.
     timeouts = " ml-timeout-lock-scale=40 ml-timeout-debug-ack-scale=100" if port == 2 else ""
-    return (F.args.replace(" rd=md0", "") + " surface-m5=6 vc-text=1 rootauth=0"
+    if usb_trace and port != 3:
+        raise ValueError("USB trace requires Surface boot storage")
+    args = (F.args.replace(" rd=md0", "") + " surface-m5=6 vc-text=1 rootauth=0"
             " amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60"
             f" droidvm-timebase-hz=19200000{timeouts}"
             " k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond"
             f" surface-m5-root-media={layout['system']['partition']}"
             f" surface-m5-isc-media={layout['isc']['partition']}")
+    # On 26C60 this emits the prepared TRBs and transfer events for every
+    # controller, including the boot disk. Only enable for a collection run.
+    return args + (" " + USB_TRACE_ARG if usb_trace else "")
 
 
-def evidence(base, port):
+def evidence(base, port, *, urs1=False):
+    if urs1 and port != 3:
+        raise ValueError("URS1 requires Surface boot storage")
     raw = (base / "record.json").read_bytes()
     record = json.loads(raw)
     required = {col.BUNDLE, col.DISPLAY, col.AES_COMPAT, col.AES_EAN, col.CPU_METAL, col.ETHERNET}
+    if urs1:
+        required.update({"com.apple.driver.usb.AppleUSBHub", "com.apple.driver.usb.IOUSBHostHIDDevice",
+                         "com.apple.driver.usb.AppleUSBHostCompositeDevice", "com.apple.iokit.IOHIDFamily"})
     if (record["source"] != col.DESKTOP_PIN or record["kernel"] != col.kc.digest(col.DESKTOP_KERNEL) or
+            record.get("urs1", False) is not urs1 or
             record["port"] != port or not required.issubset(record["members"]) or
             record["fileset"] != col.kc.digest(base / "m5.kc") or
             record["inputs"] != col.inputs(port, display=True, desktop=True)):
@@ -238,7 +252,11 @@ def header(base, tree, cache, args):
             f'#define SURFACE_M5_TREE_CRC {zlib.crc32(tree)}U\n')
 
 
-def stage(esp, base, port, tree, cache, args):
+def stage(esp, base, port, tree, cache, args, *, urs1=False):
+    if urs1 and port != 3:
+        raise ValueError("URS1 requires Surface boot storage")
+    if USB_TRACE_ARG in args.split() and not urs1:
+        raise ValueError("USB trace requires the dual-controller desktop")
     if (esp.exists() or esp.is_symlink() or
             not esp.resolve().is_relative_to(col.DESKTOP.resolve())):
         raise ValueError("Stage into a new local 26C60 build directory")
@@ -247,7 +265,8 @@ def stage(esp, base, port, tree, cache, args):
             "SURFACE-M5 APFS before EBS".encode("utf-16-le") not in loader):
         raise ValueError("wrong desktop EFI")
     config = pkg.menu(port).replace(b'initrd = "m5.img"\n', b"").replace(pkg.args(port).encode(), args.encode())
-    config = re.sub(rb'(?m)^title = "M5 [^"]+"$', b'title = "M5 macOS 27.3 (26C60)"', config)
+    title = b'M5 macOS 27.3 (26C60)' + (b' + URS1 USB' if urs1 else b'')
+    config = re.sub(rb'(?m)^title = "M5 [^"]+"$', b'title = "' + title + b'"', config)
     with tempfile.TemporaryDirectory(dir=esp.parent) as tmp:
         folder = Path(tmp) / "esp"
         boot = folder / "EFI/BOOT"
@@ -273,12 +292,18 @@ if __name__ == "__main__":
     devices = parser.add_mutually_exclusive_group()
     devices.add_argument("--virt", action="store_true")
     devices.add_argument("--storage", type=Path, help="measured URS0 Windows report")
+    parser.add_argument("--urs1", action="store_true", help="use the dual-controller Surface desktop collection")
+    parser.add_argument("--usb-trace", action="store_true", help="record verbose native 26C60 USB transfers for a diagnostic boot")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--verify", action="store_true")
     actions.add_argument("--stage", type=Path, help="new local ESP directory, no device writes")
     actions.add_argument("--identity-only", action="store_true", help="prepare the private identity before compiling the KC")
     actions.add_argument("--workspace-copy", type=Path, help="new local prepared image with the upstream first-login workspace job")
     options = parser.parse_args()
+    if options.urs1 and (not options.storage or options.workspace_copy or options.identity_only):
+        parser.error("--urs1 requires a --storage desktop build")
+    if options.usb_trace and not options.urs1:
+        parser.error("--usb-trace requires --storage and --urs1")
     os.umask(0o077)
     report, layout, cache = image_metadata(options.image, options.metadata)
     check_prepared(options.image, report, layout)
@@ -293,10 +318,10 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if not (options.virt or options.storage):
         parser.error("choose --virt or --storage")
-    port, _ = profile(options)
-    base = col.DESKTOP / ("virt-apfs" if port == 2 else "storage")
-    record = evidence(base, port)
-    args = boot_args(layout, port)
+    port, target = profile(options)
+    base = col.DESKTOP / ("virt-apfs" if port == 2 else target.name)
+    record = evidence(base, port, urs1=options.urs1)
+    args = boot_args(layout, port, usb_trace=options.usb_trace)
     if options.verify or options.stage:
         tree = (base / "m5.kc.adt").read_bytes()
         seed = profiles.parse_adt(tree)["children"]["chosen"]["props"]["random-seed"]
@@ -307,5 +332,5 @@ if __name__ == "__main__":
         (base / "m5.kc.adt").write_bytes(tree)
         (base / "SurfaceM5.h").write_text(header(base, tree, cache, args))
     if options.stage:
-        stage(options.stage, base, port, tree, cache, args)
+        stage(options.stage, base, port, tree, cache, args, urs1=options.urs1)
     print("Verified original 26C60 desktop inputs for", base.name)

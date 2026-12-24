@@ -4,6 +4,7 @@
 #include <cstring>
 #include <cstdio>
 #include <initializer_list>
+#define M5_PORT 3
 #include "../Dma.h"
 #include "../Stream.h"
 #include "../Resume.h"
@@ -14,7 +15,7 @@ static uint64_t tables[M5Domain::tables * 512];
 static constexpr uint64_t ram=0x8c0004000, table=ram+0x100000, size=12ull<<30;
 static unsigned registers[0x100000/4],original[0x100000/4];
 static unsigned writes,block;
-static unsigned target,forceTcr2;
+static unsigned target,targetRoute,forceTcr2;
 static bool aliasTtbr;
 static unsigned clearControl, conflict, initialSync, updates;
 static bool halt=true,timeout=false,change=false;
@@ -31,9 +32,9 @@ struct Fixture {
     }
     void write(unsigned n,unsigned v)
     {
-        // No global operations. Only slot 3 and the expected bank.
+        // No global operations. Only the selected slot and its bank.
         unsigned cb=(128+target)*1024;
-        assert(n==0x1000/4+target || n==0x1800/4+target || n==0xc00/4+3 ||
+        assert(n==0x1000/4+target || n==0x1800/4+target || n==0xc00/4+targetRoute ||
                (n>=cb && n<cb+1024));
         writes++;
         // Invalidate and sync registers are commands, not retained state.
@@ -70,6 +71,7 @@ static M5Report sample()
     memcpy(original,registers,sizeof(original));
     writes=block=0;
     target=109;
+    targetRoute=3;
     clearControl=conflict=initialSync=updates=0;
     forceTcr2=0;
     aliasTtbr=false;
@@ -159,6 +161,152 @@ static void disabled()
             assert(registers[771]==s.s2cr);
         } else assert(!writes);
     }
+}
+
+static void independent_urs1_route()
+{
+    constexpr unsigned primaryBank=(128+109)*1024;
+    constexpr unsigned inputSlot=4;
+    for (bool fail : {false, true}) {
+        auto storage=sample();
+        // Replace one of the original firmware aliases with an exact URS1 match.
+        registers[0x800/4+inputSlot]=0x80001460;
+        assert(m5_scan(&storage,registers,4096));
+        Stream first{};
+        assert(first.activate(storage,table));
+
+        auto input=storage;
+        input.host=0x0a800000;
+        input.sid=0x1460;
+        input.connected=3;
+        assert(m5_scan(&input,registers,4096) && m5_urs1_route(input));
+        assert(!m5_storage_route(input));
+        memcpy(original,registers,sizeof(original));
+        writes=0;
+        target=108;
+        targetRoute=inputSlot;
+
+        const uint64_t secondTable=table+0x100000;
+        auto wrong=input;
+        wrong.smr|=1u<<16;
+        Stream rejected{};
+        assert(!rejected.activate(wrong,secondTable,M5Route::Input) && !writes);
+        assert(!rejected.activate(storage,secondTable,M5Route::Input) && !writes);
+        if (fail) block=0xc00/4+inputSlot;
+        Stream second{};
+        assert(second.activate(input,secondTable,M5Route::Input)==!fail);
+        assert(second.bank==108 && second.vmid!=first.vmid && second.asid!=first.asid);
+        if (fail) assert(second.restored);
+        assert(registers[0xc00/4+inputSlot]==(fail ? input.s2cr : (0x03000000u|second.bank)));
+        assert(!memcmp(registers+primaryBank,original+primaryBank,4096));
+        for (unsigned slot=0; slot<storage.groups; ++slot) {
+            assert(registers[0x800/4+slot]==original[0x800/4+slot]);
+            if (slot!=inputSlot) assert(registers[0xc00/4+slot]==original[0xc00/4+slot]);
+        }
+    }
+}
+
+static void input_phy(const M5Report &input)
+{
+    struct Host {
+        unsigned id=0x33323030u, phy=0x40802540u, mode=0x1000, cmd=0, sts=0x11;
+        unsigned writes=0, reads=0, changes=0;
+        bool owner=true, stuck=false;
+        bool owned() const { return owner; }
+        unsigned read(unsigned offset) {
+            switch (offset) {
+                case 0: return 0x01200030;
+                case 0x30: return cmd;
+                case 0x34: return sts;
+                case 0xc120: return id;
+                case 0xc110: return mode;
+                case 0xc200: return phy ^ (reads++ ? changes : 0);
+                default: assert(false); return 0;
+            }
+        }
+        void write(unsigned offset, unsigned v) {
+            assert(offset==0xc200 && v==(phy & ~0x140u) && owner && !cmd);
+            ++writes;
+            if (!stuck) phy=v;
+        }
+    };
+    M5InputPhy config;
+    for (unsigned id : {0x33323030u,0x33313130u}) {
+        Host good;
+        good.id=id;
+        assert(config.prepare(input, good)==M5InputPhy::Applied && good.writes==1);
+        assert(good.phy==0x40802400);
+        assert(config.prepare(input, good)==M5InputPhy::AlreadyAwake && good.writes==1);
+    }
+    auto refuse = [&](Host h) {
+        assert(config.prepare(input,h)==M5InputPhy::Skipped && !h.writes);
+    };
+    Host bad;
+    bad.id=~0u; refuse(bad);
+    bad={}; bad.mode=0x3000; refuse(bad);
+    bad={}; bad.mode=0x1800; refuse(bad);
+    bad={}; bad.phy|=0x80000000u; refuse(bad);
+    bad={}; bad.cmd=1; refuse(bad);
+    bad={}; bad.sts=0x1019; refuse(bad);
+    bad={}; bad.owner=false; refuse(bad);
+    bad={}; bad.changes=1; refuse(bad);
+    bad={}; bad.stuck=true;
+    assert(config.prepare(input,bad)==M5InputPhy::Unconfirmed && bad.writes==1);
+    Host clean;
+    auto other=input;
+    other.host=0x0a600000;
+    assert(config.prepare(other,clean)==M5InputPhy::Skipped && !clean.reads && !clean.writes);
+    other=input; other.connected=2;
+    assert(config.prepare(other,clean)==M5InputPhy::Skipped && !clean.reads && !clean.writes);
+}
+
+static void urs1_reset()
+{
+    auto input = sample();
+    input.host = 0x0a800000;
+    input.sid = 0x1460;
+    input.connected = 1;
+    input.sts = 0x1019;
+    registers[0x800/4+4] = 0x80001460;
+    assert(m5_scan(&input, registers, 4096) && m5_urs1_identity(input));
+    assert(!m5_urs1_route(input));
+
+    struct Host {
+        unsigned cmd = 0, sts = 0x1019;
+        unsigned resets = 0, waits = 0;
+        bool stuck = false;
+        unsigned command() const { return cmd; }
+        unsigned status() const { return sts; }
+        void resetHost()
+        {
+            assert(!cmd && (sts & m5StatusMask) == (m5Halted | m5ControllerError));
+            ++resets;
+            cmd = 2;
+        }
+        void waitForReset()
+        {
+            if (++waits == 2) { cmd = 0; sts = m5Halted | m5NotReady; }
+            if (waits == 3 && !stuck) sts = m5Halted;
+        }
+    };
+
+    Host host;
+    auto wrong = input;
+    wrong.slot = 3;
+    assert(!m5_reset_urs1(wrong, host) && !host.resets);
+    host.sts |= m5NotReady;
+    assert(!m5_reset_urs1(input, host) && !host.resets);
+    host = {};
+    assert(m5_reset_urs1(input, host) && host.resets == 1 && host.waits == 3);
+    input.sts = host.status();
+    assert(m5_urs1_route(input));
+    input_phy(input);
+    assert(!m5_reset_urs1(input, host) && host.resets == 1);
+
+    input.sts = 0x1019;
+    Host timedOut;
+    timedOut.stuck = true;
+    assert(!m5_reset_urs1(input, timedOut) && timedOut.resets == 1 && timedOut.waits == 1000);
 }
 
 // The v3.1 terminal reported six referenced and 0x68 nonzero-TTBR
@@ -467,9 +615,231 @@ static void v34_resume()
     }
 }
 
+static void composite_input()
+{
+    assert(m5_input_enabled(6, true, true, 0));
+    assert(m5_input_enabled(4, false, false, 1));
+    assert(!m5_input_enabled(6, false, true, 1));
+    assert(!m5_input_enabled(6, true, false, 0));
+    assert(!m5_input_enabled(4, true, true, 1));
+    assert(!m5_input_enabled(4, false, true, 1));
+    assert(!m5_input_enabled(4, false, false, 0));
+    assert(!m5_input_enabled(4, false, false, 2));
+    assert(!m5_input_enabled(5, true, true, 0));
+    M5InputTest state{};
+    M5InputSample sample{47, 0, M5_IDLE};
+    assert(m5_input_step(&state, 3, &sample) == M5_ATTACHED);
+    sample.stamp = 1;
+    sample.action = M5_FIRST;
+    assert(m5_input_step(&state, 3, &sample) == M5_STARTED);
+    sample.stamp = 2;
+    sample.action = M5_SECOND;
+    assert(m5_input_step(&state, 3, &sample) == M5_COMPLETE);
+    assert(m5_input_step(&state, 0, &sample) == M5_IDLE);
+}
+
+struct USB2PortFixture {
+    unsigned sc = 0x0e000e63, cmd = 1, sts = 0x18;
+    unsigned requests = 0, completions = 0;
+    bool routed = true, inputReady = false;
+    uint64_t time = 0, started = 0;
+
+    unsigned read(unsigned offset) const
+    {
+        if (offset == M5Resume::command) return cmd;
+        if (offset == M5Resume::status) return sts;
+        assert(offset == M5USB2Resume::port);
+        return sc;
+    }
+    bool owned() const { return routed; }
+    bool enumerated() const { return inputReady; }
+    void clearInputs() { inputReady = false; }
+    uint64_t now() const { return time; }
+    void write(unsigned offset, unsigned value)
+    {
+        assert(offset == M5USB2Resume::port && routed);
+        assert((value & ~M5USB2Resume::linkMask) == ((sc & M5USB2Resume::preserve) | M5USB2Resume::linkStrobe));
+        const unsigned link = (value & M5USB2Resume::linkMask) >> 5;
+        if (link == M5USB2Resume::resume) {
+            assert((sc & M5USB2Resume::linkMask) == (M5USB2Resume::u3 << 5));
+            ++requests;
+            time += 2 * M5USB2Resume::ms; // A slow MMIO write must not shorten signaling.
+            started = time;
+            sc = (sc & ~M5USB2Resume::linkMask) | (link << 5);
+        } else {
+            assert(link == M5USB2Resume::u0 && time - started >= 20 * M5USB2Resume::ms);
+            assert((sc & M5USB2Resume::linkMask) == (M5USB2Resume::resume << 5));
+            ++completions;
+        }
+    }
+};
+
+static void usb2_startup()
+{
+    // One composite mouse exposes a boot pointer and two boot keyboards.
+    const unsigned mouse = m5_input_port(0x02120000, 2, 2);
+    const unsigned extra = m5_input_port(0x02120000, 6, 1);
+    const unsigned keyboard = m5_input_port(0x02140000, 6, 1);
+    assert(mouse && keyboard && extra && !m5_input_pair(mouse | extra | extra));
+    assert(!m5_input_pair(keyboard | extra) && !m5_input_pair(mouse));
+    assert(m5_input_pair(mouse | keyboard) && m5_input_pair(mouse | extra | keyboard));
+    assert(!m5_input_port(0x01120000, 6, 1) && !m5_input_port(0x02100000, 6, 1));
+    assert(!m5_input_port(0x02121000, 2, 2) && !m5_input_port(0x02120000, 6, 2));
+}
+
+// Both cold attach and replug reached this U0 snapshot on the 2076.
+// PEC is a latched error indication. It must never authorize a port write.
+static void captured_usb2_resume()
+{
+    constexpr auto ms = M5USB2Resume::ms;
+    USB2PortFixture settle;
+    auto sleep = [&] {
+        settle.time += ms;
+        // A short return to U3 must restart the recovery interval.
+        settle.sc = settle.time == 9 * ms ? 0x0e000e63 : 0x0e440e03;
+    };
+    assert(M5USB2Resume::settle(settle, sleep));
+    assert(settle.time == 20 * ms && !settle.requests);
+    settle.sc = 0x0e000e63;
+    unsigned loops = 0;
+    assert(!M5USB2Resume::settle(settle, [&] { ++loops; }));
+    assert(loops == 100 && !settle.requests);
+    settle.routed = false;
+    assert(!M5USB2Resume::settle(settle, [] { assert(false); }));
+    for (unsigned initial : {0x0e000ee3u, 0x0e000e03u}) {
+        USB2PortFixture io;
+        M5USB2Resume wake;
+        io.sc = initial;
+        wake.poll(io);
+        io.sc = 0x0e000e03;
+        wake.poll(io);
+        io.sc = 0x0e000e63;
+        for (int i=0; i<5; i++) { io.time += ms; wake.poll(io); }
+        io.time = io.started + 20 * ms;
+        wake.poll(io);
+        assert(io.requests == 1 && io.completions == 1);
+        io.sc = 0x0e440e03;
+        io.time += ms;
+        wake.poll(io);
+        assert(wake.states == (initial == 0x0e000ee3u ? 0x8089u : 0x8009u));
+        assert(wake.phase != M5USB2Resume::Phase::Done && wake.resumed == 1);
+        io.sc = 0x0e440e63;
+        io.time += 300 * ms;
+        for (int i=0; i<12; i++) wake.poll(io);
+        assert(io.requests == 1 && io.completions == 1);
+        io.sc = 0x0e000e63;
+        for (int i=0; i<5; i++) wake.poll(io);
+        assert(io.requests == 2);
+    }
+}
+
+static void usb2_resume()
+{
+    constexpr auto ms = M5USB2Resume::ms;
+    USB2PortFixture io;
+    M5USB2Resume wake;
+    for (unsigned i=0; i<5; ++i) {
+        io.time = i * ms;
+        wake.poll(io);
+        assert(io.requests == (i==4 ? 1u : 0u));
+    }
+    io.time = io.started + 20 * ms - 1;
+    io.inputReady = true;
+    wake.poll(io);
+    assert(io.completions == 0);
+    io.time += 1;
+    wake.poll(io);
+    assert(io.completions == 1 && wake.resumed == 0);
+    io.sc = 0x0e400e03; // U0 with Port Link Change still pending.
+    wake.poll(io);
+    assert(wake.resumed == 1);
+    io.sc = 0x0e000e63;
+    io.time += 1000 * ms;
+    for (unsigned i=0; i<12; ++i) wake.poll(io);
+    assert(io.requests == 1 && io.completions == 1);
+
+    auto refuse = [](USB2PortFixture fixture) {
+        M5USB2Resume guard;
+        for (unsigned i=0; i<20; ++i) {
+            fixture.time = i * ms;
+            guard.poll(fixture);
+        }
+        assert(fixture.requests == 0 && fixture.completions == 0);
+    };
+    USB2PortFixture bad;
+    bad.routed = false;
+    refuse(bad);
+    bad = {};
+    bad.sts |= 1u << 12;
+    refuse(bad);
+    bad = {};
+    bad.sc = 0x0e001663; // URS0 SuperSpeed photo.
+    refuse(bad);
+    bad = {};
+    bad.sc |= 1u << 17; // connect status changed
+    refuse(bad);
+    bad = {};
+    bad.sc = (bad.sc & ~M5USB2Resume::linkMask) | (M5USB2Resume::resume << 5);
+    refuse(bad); // The native driver is already doing its own resume.
+
+    USB2PortFixture lost;
+    M5USB2Resume disconnected;
+    for (unsigned i=0; i<5; ++i) disconnected.poll(lost);
+    assert(lost.requests == 1);
+    lost.sc &= ~1u;
+    lost.time = lost.started + 25 * ms;
+    disconnected.poll(lost);
+    assert(lost.completions == 0);
+
+    USB2PortFixture stalled;
+    M5USB2Resume bounded;
+    for (unsigned i=0; i<1200; ++i) {
+        stalled.time += ms;
+        bounded.poll(stalled);
+        if (stalled.requests == stalled.completions) stalled.sc = 0x0e000e63;
+    }
+    assert(stalled.requests == M5USB2Resume::maxAttempts &&
+           stalled.completions == stalled.requests && bounded.resumed == 0);
+
+    USB2PortFixture hotplug;
+    M5USB2Resume expired;
+    hotplug.sc = 0x0e0002a0;
+    expired.poll(hotplug);
+    hotplug.sc = 0x0e000e63;
+    hotplug.time = 10001 * ms;
+    for (unsigned i=0; i<10; ++i) expired.poll(hotplug);
+    assert(hotplug.requests == 0);
+
+    // A single disconnect sample or a lingering U3 cannot renew the budget.
+    hotplug.inputReady = true;
+    auto sample = [&](unsigned sc) {
+        hotplug.time += 50 * ms;
+        hotplug.sc = sc;
+        expired.watchAttach(hotplug);
+    };
+    sample(0x0e0002a0);
+    sample(0x0e000e63);
+    assert(hotplug.inputReady && expired.phase == M5USB2Resume::Phase::Done);
+    sample(0x0e0002a0);
+    expired.watchAttach(hotplug);
+    assert(hotplug.inputReady);
+    sample(0x0e0002a0);
+    assert(!hotplug.inputReady);
+    sample(0x0e001663);
+    hotplug.routed = false;
+    sample(0x0e000e63);
+    assert(expired.phase == M5USB2Resume::Phase::Done);
+    hotplug.routed = true;
+    sample(0x0e000e63);
+    assert(expired.phase == M5USB2Resume::Phase::Observing);
+    for (unsigned i=0; i<5; ++i) expired.poll(hotplug);
+    assert(hotplug.requests == 1);
+}
+
 int main(int argc, char **argv)
 {
-    routes(); disabled(); v31_counts(); rollback(); v32_readback(); v33_control(); v34_resume(); mapping();
+    routes(); disabled(); independent_urs1_route(); urs1_reset(); v31_counts(); rollback(); v32_readback();
+    v33_control(); v34_resume(); usb2_startup(); captured_usb2_resume(); usb2_resume(); mapping(); composite_input();
     if (argc==1) return 0;
     Replay replay;
     return argc==2 && replay.run(argv[1]) ? 0 : 1;

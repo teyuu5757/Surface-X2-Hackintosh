@@ -19,14 +19,15 @@ static constexpr bool child(uint32_t root, uint32_t loc, uint32_t p, bool ss)
 }
 static uint32_t reports;
 
-static void wake(IOService *port)
+template<class Eligible>
+static void wake(IOService *port, Eligible eligible)
 {
     if (!port || port->isInactive()) return;
     auto *driver = port->getProvider();
     if (!driver || driver->isInactive()) return;
     auto *hub = OSDynamicCast(IOUSBHostDevice, driver->getProvider());
     if (!hub || hub->isInactive() || usbProperty(hub, "bDeviceClass") != 9u ||
-        usbProperty(hub, "kUSBCurrentConfiguration") != 1u || displayHub(hub)) return;
+        usbProperty(hub, "kUSBCurrentConfiguration") != 1u || !eligible(hub)) return;
     struct Hold {
         IOService *node;
         explicit Hold(IOService *s) : node(s) { node->retain(); }
@@ -52,8 +53,8 @@ static void wake(IOService *port)
     const uint16_t before = bytes[0] | (uint16_t(bytes[1]) << 8);
     const uint16_t change = bytes[2] | (uint16_t(bytes[3]) << 8);
     const bool attempt = !rc && n == 4 && suspended(ss, before, change) &&
-        !port->isInactive() && !hub->isInactive() && port->getProvider() == driver &&
-        driver->getProvider() == hub;
+        !port->isInactive() && !driver->isInactive() && !hub->isInactive() &&
+        port->getProvider() == driver && driver->getProvider() == hub && eligible(hub);
     uint16_t after = before;
     if (attempt) {
         // USB 3 SET_FEATURE(PORT_LINK_STATE, U0), USB 2 CLEAR_FEATURE(PORT_SUSPEND).
