@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: MIT
+// Surface Serial Hub, one request in flight. See docs/en/surface-m6.md.
+// Deliberately no general command API, event subscription or EC policy writes.
+#pragma once
+#include <stdint.h>
+#include "../stage1-kc/native-display/X1EBatteryPolicy.h"
+
+namespace sam {
+
+inline uint16_t le16(const uint8_t *p) { return p[0] | (p[1] << 8); }
+inline uint32_t le32(const uint8_t *p) { return le16(p) | (uint32_t(le16(p + 2)) << 16); }
+inline void put16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
+
+inline uint16_t crc(const uint8_t *p, unsigned n)
+{
+    uint16_t v = 0xffff;
+    while (n--) {
+        v ^= uint16_t(*p++) << 8;
+        for (unsigned i = 0; i < 8; ++i)
+            v = (v << 1) ^ ((v & 0x8000) ? 0x1021 : 0);
+    }
+    return v;
+}
+
+enum Query : uint8_t { Version, Presence, Info, Status, Adapter, ThermalMask, Temperature };
+struct Command { uint8_t category, instance, id, size; };
+static constexpr Command commands[] = {
+    {1, 0, 0x13, 4}, {2, 1, 1, 4}, {2, 1, 2, 119}, {2, 1, 3, 16}, {2, 1, 13, 4},
+    {3, 0, 4, 2}, {3, 0, 1, 2}
+};
+
+inline void seal(uint8_t *p, uint8_t type, uint8_t seq, unsigned size)
+{
+    p[0] = 0xaa; p[1] = 0x55; p[2] = type;
+    put16(p + 3, size);
+    p[5] = seq;
+    put16(p + 6, crc(p + 2, 4));
+    put16(p + 8 + size, crc(p + 8, size));
+}
+
+struct Counters {
+    unsigned tx, rx, ack, nak, badHeader, badPayload, other, mismatch, timeout, retries, shortReply;
+};
+
+struct Receiver {
+    uint8_t frame[266];  // 256-byte payload limit, plus framing. Longest reply here is 137 bytes.
+    unsigned length;
+    enum Result { More, Complete, BadPayload };
+
+    Result push(uint8_t b, Counters &counts)
+    {
+        ++counts.rx;
+        if (!length && b != 0xaa) return More;
+        if (length == 1 && b != 0x55) {
+            length = b == 0xaa ? 1 : 0;
+            return More;
+        }
+        frame[length++] = b;
+        if (length < 8) return More;
+        unsigned n = le16(frame + 3);
+        if (length == 8 && (n > sizeof(frame) - 10 || le16(frame + 6) != crc(frame + 2, 4))) {
+            ++counts.badHeader;
+            // Retain a possible sync marker swallowed by a truncated header.
+            unsigned i = 1;
+            while (i < 8 && !(frame[i] == 0xaa && (i == 7 || frame[i + 1] == 0x55))) ++i;
+            length = 8 - i;
+            for (unsigned k = 0; k < length; ++k) frame[k] = frame[k + i];
+            return More;
+        }
+        if (length != n + 10) return More;
+        length = 0;
+        if (le16(frame + n + 8) == crc(frame + 8, n)) return Complete;
+        ++counts.badPayload;
+        return BadPayload;
+    }
+};
+
+// Only the numeric prefix is retained. Model, serial and OEM strings are never logged.
+struct Reply { uint8_t bytes[33]; };
+enum Error : unsigned {
+    Ok, TxFailed, NoReply, Rejected, BadSize, BadVersion, Absent, BadInfo,
+    BadAdapter, BadCapacity, BadState, Unstable, RxFailed
+};
+
+template<class Port>
+struct Link {
+    Port &port;
+    Receiver receiver{};
+    Counters counts{};
+    unsigned lastQuery = 0, lastSize = 0;
+    uint16_t request = 0x100;
+    uint8_t sequence = 0;
+
+    explicit Link(Port &p) : port(p) {}
+
+    Error query(Query q, Reply &out, unsigned sensor = 0)
+    {
+        if (q > Temperature || (q == Temperature ? (!sensor || sensor > 16) : sensor != 0))
+            return Rejected;
+        Command c = commands[q];
+        if (sensor) c.instance = uint8_t(sensor);
+        lastQuery = c.id;
+        lastSize = 0;
+        if (++request < 0x100) request = 0x100;
+        const uint8_t seq = sequence++;
+        uint8_t packet[18] = {0xaa, 0x55, 0, 0, 0, 0, 0, 0, 0x80, c.category, 1, 0, c.instance};
+        put16(packet + 13, request);
+        packet[15] = c.id;
+        seal(packet, 0x80, seq, 8);
+        Error result = NoReply;
+        // Optional temperature queries must never starve the power path.
+        for (unsigned attempt = 0; attempt < (q >= ThermalMask ? 1u : 3u); ++attempt) {
+            if (attempt) ++counts.retries;
+            receiver.length = 0;
+            if (!port.send(packet, sizeof(packet))) return TxFailed;
+            ++counts.tx;
+            const uint64_t start = port.us();
+            result = NoReply;
+            // Bound both elapsed time and work even on a wedged or noisy UART.
+            for (unsigned i = 0; i < 12000 && port.us() - start < 75000; ++i) {
+                uint8_t b;
+                int ready = port.read(b);
+                if (ready < 0) return RxFailed;
+                if (!ready) {
+                    port.wait(port.us() - start);
+                    continue;
+                }
+                const auto got = receiver.push(b, counts);
+                if (got == Receiver::More) continue;
+                const auto *f = receiver.frame;
+                const unsigned n = le16(f + 3);
+                uint8_t control[10];
+                if (got == Receiver::BadPayload) {
+                    if (f[2] == 0x80) {
+                        seal(control, 4, 0, 0);
+                        if (!port.send(control, sizeof(control))) return TxFailed;
+                    }
+                    continue;
+                }
+                if (!n && f[2] == 4) { ++counts.nak; result = Rejected; break; }
+                if (!n && f[2] == 0x40 && f[5] == seq) { ++counts.ack; continue; }
+                if (f[2] == 0x80) {
+                    seal(control, 0x40, f[5], 0);
+                    if (!port.send(control, sizeof(control))) return TxFailed;
+                } else if (f[2] != 0) {
+                    ++counts.other;
+                    continue;
+                }
+                if (n < 8 || f[8] != 0x80 || le16(f + 13) != request) {
+                    ++counts.other;
+                    continue;
+                }
+                if (f[9] != c.category || f[10] != 0 || f[11] != 1 ||
+                    f[12] != c.instance || f[15] != c.id) {
+                    ++counts.mismatch;
+                    continue;
+                }
+                lastSize = n - 8;
+                if (lastSize != c.size) {
+                    ++counts.shortReply;
+                    return BadSize;
+                }
+                out = {};
+                for (unsigned j = 0; j < sizeof(out.bytes) && j < lastSize; ++j)
+                    out.bytes[j] = f[16 + j];
+                if (q == Info) __builtin_memset(receiver.frame, 0, sizeof(receiver.frame));
+                return Ok;
+            }
+            if (result == NoReply) ++counts.timeout;
+        }
+        return result;
+    }
+};
+
+// Temperature is reported in tenths of kelvins. Channel numbers are SAM
+// instances. No inference about the CPU, cell or skin is made from an index.
+struct Thermal {
+    unsigned mask = 0, cursor = 0, scans = 0, valid = 0, failed = 0;
+    int deciC[16]{};
+    unsigned errors = 0;
+
+    template<class Transport, class Emit>
+    void poll(Transport &link, Emit emit)
+    {
+        Reply r{};
+        if (!cursor) {
+            ++scans;
+            const Error e = link.query(ThermalMask, r);
+            mask = e ? 0 : le16(r.bytes);
+            valid = failed = 0;
+            emit(0, mask, 0, e);
+            if (!mask) { ++errors; return; }
+            errors = 0;
+        }
+        // At most two channels per power poll, even on timeout.
+        unsigned budget = 2;
+        while (cursor < 16 && budget) {
+            unsigned bit = 1u << cursor++;
+            if (!(mask & bit)) continue;
+            --budget;
+            const Error e = link.query(Temperature, r, cursor);
+            const unsigned raw = e ? 0 : le16(r.bytes);
+            const bool good = !e && raw >= 2331 && raw <= 4231;
+            if (good) {
+                deciC[cursor - 1] = int(raw) - 2731;
+                valid |= bit;
+            } else failed |= bit;
+            emit(cursor, raw, good ? deciC[cursor - 1] : 0, good ? 0u : (e ? unsigned(e) : 13u));
+        }
+        if (!(mask >> cursor)) cursor = 0;
+    }
+};
+
+struct Pack {
+    uint32_t unit, design, full, nominalMv, cycles;
+    bool valid;
+
+    Error parse(const Reply &r)
+    {
+        const uint8_t *b = r.bytes;
+        unit = le32(b + 1); design = le32(b + 5); full = le32(b + 9);
+        nominalMv = le32(b + 17); cycles = le32(b + 29);
+        valid = b[0] <= 1 && unit <= 1 && full && full != UINT32_MAX;
+        return valid ? Ok : BadInfo;
+    }
+};
+
+struct Sample {
+    uint32_t state, rate, remaining, mv, percent;
+    bool external;
+    x1e_batt_policy::RateSample current;
+
+    Error parse(const Pack &pack, const Reply &r, uint32_t ac)
+    {
+        state = le32(r.bytes); rate = le32(r.bytes + 4);
+        remaining = le32(r.bytes + 8); mv = le32(r.bytes + 12);
+        if (ac > 1) return BadAdapter;
+        if (!pack.valid || remaining > pack.full) return BadCapacity;
+        if ((state & ~7u) || (state & 3) == 3) return BadState;
+        percent = (uint64_t(remaining) * 100 + pack.full / 2) / pack.full;
+        external = ac != 0;
+        current = rate <= INT32_MAX ? x1e_batt_policy::decodeRate(rate, pack.unit, mv, state & 1)
+                                   : x1e_batt_policy::RateSample{};
+        return Ok;
+    }
+};
+
+// Bracket each live read with _PSR. Never combine observations from opposite sides of a plug event.
+template<class Transport>
+Error sample(Transport &link, Pack &pack, Sample &out, bool refresh)
+{
+    Reply r{}, live{};
+    Error e;
+    if (!pack.valid || refresh) {
+        pack.valid = false;
+        if ((e = link.query(Presence, r))) return e;
+        if ((le32(r.bytes) & 0x1f) != 0x1f || le32(r.bytes) == UINT32_MAX) return Absent;
+        if ((e = link.query(Info, r))) return e;
+        if ((e = pack.parse(r))) return e;
+    }
+    for (unsigned i = 0; i < 2; ++i) {
+        if ((e = link.query(Adapter, r))) return e;
+        uint32_t before = le32(r.bytes);
+        if ((e = link.query(Status, live))) return e;
+        if ((e = link.query(Adapter, r))) return e;
+        if (before == le32(r.bytes)) return out.parse(pack, live, before);
+    }
+    return Unstable;
+}
+
+} // namespace sam

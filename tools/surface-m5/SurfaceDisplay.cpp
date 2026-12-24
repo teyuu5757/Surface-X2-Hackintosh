@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Surface Darwin. Adapted from tools/stage1-kc/native-display/X1EGopDisplay.cpp
 // (xnulinux XnuDisplay and Droid-VM/macOS-DroidVM, BSD-2-Clause-Patent).
-// Single linear BGRA scanout. No Qualcomm DPU, panel or power MMIO.
+// Single linear BGRA scanout. Only the M6 profile adds a gated panel service.
 #include "../stage1-kc/native-display/IOMobileFramebufferABI.h"
 #include "../surface-m2/SurfaceWindow.h"
 #include "SurfaceScanout.h"
@@ -17,6 +17,9 @@
 #include <libkern/c++/OSString.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
+#ifdef M6_TABLET
+#include "../surface-m6/PanelDriver.h"
+#endif
 
 #if M5_PORT != 2 && M5_PORT != 3
 #error "GOP display requires the virtual or measured Surface storage boot"
@@ -156,6 +159,13 @@ class SurfaceDisplay : public IOMobileFramebufferLegacy {
     FrameInfo swapInfo[kSwapInfoRing] = {};
     unsigned swapInfoRead = 0, swapInfoWrite = 0;
 
+#ifdef M6_TABLET
+    bool panelVerified = false;
+    bool panelChecked = false;
+    unsigned lastEdge = 0;
+    IOReturn set_brightness_gated(int) override;
+    IOReturn swap_submit(IOMFBSwapRec *, IOUserClient *, unsigned *) override;
+#endif
     bool publishMode();
     bool clean_queue_gated();
     void flushSwapInfo_gated();
@@ -304,11 +314,15 @@ bool SurfaceDisplay::publishMode()
               appendNumber(scaling, "RGBLayer_MaxScale", 1))) break;
         char uuid[40];
         snprintf(uuid, sizeof(uuid), "44726F69-6456-4D00-0000-%012x", displaySerial);
+        bool external = true;
+#ifdef M6_TABLET
+        external = !panelVerified;
+#endif
         ok = setProperty("DisplayAttributes", attrs) && setProperty("Transport", transport) &&
              setProperty("ColorElements", colors) && setProperty("TimingElements", modes) &&
              setProperty("IOMFBMaxSrcPixels", limits) && setProperty("IOMFBScalingLimits", scaling) &&
              setProperty("IOMFBUUID", uuid) && setProperty("ParavirtDisplayPrefs", prefs) &&
-             setProperty("IOMFBSupportsICC", kOSBooleanFalse) && setProperty("external", true) &&
+             setProperty("IOMFBSupportsICC", kOSBooleanFalse) && setProperty("external", external) &&
              setProperty("primary", 0ULL, 32);
     } while (false);
     OSSafeReleaseNULL(timing);
@@ -384,8 +398,40 @@ bool SurfaceDisplay::start(IOService *provider)
     return true;
 }
 
+#ifdef M6_TABLET
+IOReturn SurfaceDisplay::set_brightness_gated(int value)
+{
+    auto *b = __atomic_load_n(&surface6::oled.control, __ATOMIC_ACQUIRE);
+    if (!b) return kIOReturnUnsupported;
+    if (value <= 0) return kIOReturnBadArgument;
+    return b->requestNits(unsigned(value), X1EBacklight::kSourceIOMFB);
+}
+
+IOReturn SurfaceDisplay::swap_submit(IOMFBSwapRec *rec, IOUserClient *client, unsigned *out)
+{
+    // 26C60 swap record offsets from the upstream IOMFB adapter.
+    const uint8_t *r = reinterpret_cast<const uint8_t *>(rec);
+    uint64_t bits = 0, q16 = 0;
+    if (r && __atomic_load_n(&surface6::oled.control, __ATOMIC_ACQUIRE) &&
+        r[x1e_bl::kSwapBrightnessPresent + 96]) {
+        __builtin_memcpy(&bits, r + x1e_bl::kSwapBrightnessNits + 96, sizeof(bits));
+        if (x1e_bl::doubleBitsToQ16(bits, uint64_t(x1e_bl::kMaxNitsDefault) << 16, &q16))
+            q16 = 0;
+    }
+    IOReturn result = IOMobileFramebufferLegacy::swap_submit(rec, client, out);
+    if (result == kIOReturnSuccess && q16)
+        __atomic_store_n(&surface6::oled.pending, q16, __ATOMIC_RELEASE);
+    return result;
+}
+#endif
+
 void SurfaceDisplay::free()
 {
+#ifdef M6_TABLET
+    auto *b = __atomic_exchange_n(&surface6::oled.control, (X1EBacklight *)nullptr, __ATOMIC_ACQ_REL);
+    if (b) { b->stop(this); b->detach(this); b->release(); }
+    surface6::oled.close();
+#endif
     if (scan.desktop) IOFree(scan.desktop, scan.width * scan.height * 4);
     if (scan.cursor) IOFree(scan.cursor, scan.cursorBytes);
     OSSafeReleaseNULL(mapping);
@@ -399,6 +445,19 @@ static IOPMPowerState powerStates[] = {
 
 bool SurfaceDisplay::start_hardware()
 {
+#ifdef M6_TABLET
+    // Publish the identity before WindowServer enumerates the framebuffer.
+    // AUX probing is bounded, reads capabilities only and never changes a level.
+    auto &panel = surface6::oled;
+    if (!panelChecked) {
+        unsigned board = 0;
+        panelChecked = true;
+        if (PE_parse_boot_argn("m6-board", &board, sizeof(board)) && M6Has(board, M6_DISPLAY))
+            panelVerified = panel.probe();
+        if (!panelVerified) panel.close();
+        panel.snapshot();
+    }
+#endif
     if (!publishMode()) {
         IOLog("Surface M5 GOP cannot publish timing\n");
         return false;
@@ -413,6 +472,15 @@ bool SurfaceDisplay::start_hardware()
     getPlatform()->PMRegisterDevice(getProvider(), this);
     registerPowerDriver(this, powerStates, 2);
     hotPlug_notify(1);
+#ifdef M6_TABLET
+    if (panelVerified && !__atomic_load_n(&panel.control, __ATOMIC_ACQUIRE)) {
+        if (auto *b = X1EBacklight::create(this)) {
+            panel.panel.stage = surface6::Published;
+            __atomic_store_n(&panel.control, b, __ATOMIC_RELEASE);
+        }
+        panel.snapshot();
+    }
+#endif
     timer->enable();
     timer->setTimeoutUS(1000000 / kHz);
     return true;
@@ -446,6 +514,39 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
 {
     auto *self = static_cast<SurfaceDisplay *>(owner);
     if (!source || source != self->timer) return;
+#ifdef M6_TABLET
+    if (self->ticks % 12 == 0 && self->scan.ready && !self->pumping) {
+        auto *r = IOService::getResourceService();
+        OSObject *obj = r ? r->copyProperty("SurfaceRotationRequest") : nullptr;
+        auto *number = OSDynamicCast(OSNumber, obj);
+        if (number && number->unsigned32BitValue() != self->scan.turns &&
+            self->scan.rotate(number->unsigned32BitValue()))
+            r->setProperty("SurfaceRotationApplied", self->scan.turns, 32);
+        OSSafeReleaseNULL(obj);
+    }
+    if (auto *b = __atomic_load_n(&surface6::oled.control, __ATOMIC_ACQUIRE)) {
+        uint64_t request = __atomic_exchange_n(&surface6::oled.pending, 0, __ATOMIC_ACQ_REL);
+        if (request) b->requestNits(request, X1EBacklight::kSourceSwap);
+        if (auto *r = IOService::getResourceService()) {
+            if (!(self->ticks % 6)) {
+                OSObject *v = r->copyProperty("SurfaceEdgeLevel");
+                auto *n = OSDynamicCast(OSNumber, v);
+                const unsigned pct = n ? n->unsigned32BitValue() : 0;
+                if (pct >= 15 && pct <= 90 && pct != self->lastEdge) {
+                    const uint64_t q = (uint64_t(pct) * x1e_bl::kMaxNitsDefault << 16) / 100;
+                    if (b->requestNits(q, X1EBacklight::kSourceNits) == kIOReturnSuccess)
+                        self->lastEdge = pct;
+                }
+                OSSafeReleaseNULL(v);
+            }
+            if (!(self->ticks % kHz)) {
+                OSObject *diag = b->copyProperty("X1EBacklightDiag");
+                if (diag) r->setProperty("SurfacePanelRequests", diag);
+                OSSafeReleaseNULL(diag);
+            }
+        }
+    }
+#endif
     iomfbNoteVBL(self, 1000000000 / kHz);
     if (!at<uint16_t>(self, kSwapInfoHeld)) self->flushSwapInfo_gated();
     self->swap_begin_gated();

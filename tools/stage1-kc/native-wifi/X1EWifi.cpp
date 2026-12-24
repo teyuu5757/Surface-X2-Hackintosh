@@ -37,6 +37,13 @@
 #include <pexpert/pexpert.h>
 
 extern "C" {
+#ifdef SURFACE_2076
+#include <sys/vnode.h>
+#include <sys/fcntl.h>
+#include <libkern/crypto/sha2.h>
+#include "../../surface-m6/WifiRange.h"
+#include "../../surface-m6/WifiRam.h"
+#endif
 #include "nw_abi.h"
 #include "nw_control_endpoint.h"
 }
@@ -130,6 +137,10 @@ IOLock *gTraceLock = nullptr;
 void xlog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void xlog(const char *fmt, ...)
 {
+#ifdef SURFACE_2076
+    // Network names and addresses must never reach the Surface journal.
+    (void)fmt;
+#else
     char b[320];
     va_list ap;
     va_start(ap, fmt);
@@ -150,6 +161,7 @@ void xlog(const char *fmt, ...)
         x1e_klog_putc(*p);
     x1e_klog_flush_now();
     IOLockUnlock(gTraceLock);
+#endif
 }
 uint64_t nowNs()
 {
@@ -325,6 +337,7 @@ void *pDmaAlloc(size_t n, uint64_t *bus)
 {
     if (!n)
         n = 1;
+    if (n>gPoolLen) { ++gPoolFails; return nullptr; }
     unsigned order = kMinOrder;
     while ((size_t(1) << order) < n)
         order++;
@@ -364,6 +377,9 @@ void *pDmaAlloc(size_t n, uint64_t *bus)
 void pDmaFree(size_t, void *p, uint64_t)
 {
     auto *u8 = static_cast<uint8_t *>(p);
+#ifdef SURFACE_2076
+    if (!M6WifiPayload(uintptr_t(p),1,uintptr_t(gPoolVa),gPoolLen)) return;
+#endif
     if (!p || u8 < gPoolVa || u8 >= gPoolVa + gPoolLen)
         return;
     IOSimpleLockLock(gPoolLock);
@@ -399,14 +415,22 @@ void pDmaFree(size_t, void *p, uint64_t)
 uint64_t pDmaMap(void *p, size_t n, int)
 {
     auto *u8 = static_cast<uint8_t *>(p);
+#ifdef SURFACE_2076
+    if (!M6WifiPayload(uintptr_t(p),n,uintptr_t(gPoolVa),gPoolLen)) return 0;
+#else
     if (u8 < gPoolVa || u8 + n > gPoolVa + gPoolLen)
         return 0;
+#endif
     return gPoolPa + uint64_t(u8 - gPoolVa);
 }
 
 void pDmaSync(uint64_t bus, size_t n, int)
 {
+#ifdef SURFACE_2076
+    if (gDmaFlush && M6WifiPayload(bus,n,gPoolPa,gPoolLen)) {
+#else
     if (gDmaFlush && bus >= gPoolPa && bus + n <= gPoolPa + gPoolLen) {
+#endif
         uintptr_t va = reinterpret_cast<uintptr_t>(gPoolVa) + uintptr_t(bus - gPoolPa);
         for (uintptr_t a = va & ~uintptr_t(63); a < va + n; a += 64)
             __asm__ volatile("dc civac, %0" ::"r"(a) : "memory");
@@ -606,6 +630,9 @@ void msiIrq(void *)
 
 void msiAttach()
 {
+#ifdef SURFACE_2076
+    nw_wifi_irq_mode(0);
+#else
     if (!gWantIrq) {
         __atomic_store_n(&gMsiAttached, false, __ATOMIC_RELEASE);
         nw_wifi_irq_mode(0);
@@ -628,10 +655,14 @@ void msiAttach()
         nw_wifi_irq_mode(0);
         xlog("MSI IRQ attach failed rc=%#x, falling back to 1 ms polling\n", rc);
     }
+#endif
 }
 
 void pPoll()
 {
+#ifdef SURFACE_2076
+    nw_wifi_irq_mode(0);
+#else
     linkWatch("poll");
     const bool attached = __atomic_load_n(&gMsiAttached, __ATOMIC_ACQUIRE);
     nw_wifi_irq_mode(attached ? 1 : 0);
@@ -649,11 +680,16 @@ void pPoll()
             nw_wifi_irq_pending(sts & 0xffffu);
         }
     }
+#endif
     nw_wifi_poll();
 }
 
 lx_platform gPlat;
 nw_board gBoard;
+#ifdef SURFACE_2076
+#include "../../surface-m6/WifiSmmu.h"
+#include "../../surface-m6/WifiBoard.h"
+#endif
 
 bool hwSetup()
 {
@@ -793,13 +829,24 @@ extern "C" void nw_board_bhie(const void *vec, unsigned long long vecDma, unsign
     unsigned outside = 0;
     uint64_t total = 0;
     for (unsigned i = 0; i < n; i++) {
+#ifdef SURFACE_2076
+        bool in = M6WifiPayload(e[i].addr,e[i].size,gPoolPa,gPoolLen);
+#else
         bool in = e[i].addr >= gPoolPa && e[i].addr + e[i].size <= gPoolPa + gPoolLen;
+#endif
         if (!in)
             outside++;
         total += e[i].size;
         if (!in || (gDebug && (i < 3 || i + 2 >= n)))
             xlog("  seg %2u: %#llx + %#llx%s\n", i, e[i].addr, e[i].size, in ? "" : "  <-- OUTSIDE POOL");
     }
+#ifdef SURFACE_2076
+    if (auto *res=IOService::getResourceService()) {
+        unsigned valid=M6WifiPayload(vecDma,len,gPoolPa,gPoolLen) && len && !(len%sizeof(Ent));
+        res->setProperty("SurfaceWifiImage",uint64_t(n&65535) | uint64_t(outside&65535)<<16 |
+                         ((total>>10)&0x7fffffff)<<32 | uint64_t(valid)<<63,64);
+    }
+#endif
     if (outside || gDebug || gTrace)
         xlog("BHIe: %llu bytes in %u segments @ bus %#llx, %u outside pool\n", total, n, vecDma, outside);
 }
@@ -1378,6 +1425,9 @@ void bsdServicesStart()
     OSSafeReleaseNULL(match);
     OSSafeReleaseNULL(bsd);
     int c = controlSocketStart();
+#ifdef SURFACE_2076
+    surfaceRadio.server = c==0;
+#endif
     xlog("ctl socket %s registered -> %d (bsd %s)\n", NW_CONTROL_NAME, c, bsd ? "up" : "timeout");
     sysctl_register_oid(&sysctl__debug_x1e_wifi_install);
     sysctl_register_oid(&sysctl__debug_x1e_wifi_supplicant);
@@ -1408,7 +1458,18 @@ void worker(void *, wait_result_t)
     if (gDebug)
         ath12k_debug_mask = 0x20u | 0x40u | 0x1000u | 0x4u | 0x10u | 0x200u; // BOOT QMI PCI HTC MAC REG
     uint64_t t0 = pNowMs();
+#ifdef SURFACE_2076
+    if (t || !gStatsLock || !gControlLock) {
+        surfaceRadio.stop(13,t ? unsigned(t) : ENOMEM);
+        return;
+    }
+    surfaceRadio.progress(14);
+#endif
     int r = nw_wifi_start(&gPlat, &gBoard);
+#ifdef SURFACE_2076
+    surfaceRadio.snapshot(nw_wifi_stats.stage,nw_wifi_stats.last_err,0,0,0,0,0);
+    if (r) surfaceRadio.stop(15,unsigned(r));
+#endif
     xlog("nw_wifi_start -> %d after %llu ms (stage=%u err=%d)\n", r, pNowMs() - t0,
           nw_wifi_stats.stage, nw_wifi_stats.last_err);
     if (r)
@@ -1425,6 +1486,11 @@ void worker(void *, wait_result_t)
     bsdServicesStart();
     x1e_a80211_init();
     ethAttach();
+#ifdef SURFACE_2076
+    surfaceRadio.progress(16);
+    sysctl_register_oid(&sysctl__debug_surface_wifi_ready);
+    __atomic_store_n(&surfaceRadio.running,unsigned(surfaceRadio.server && gEthAttached),__ATOMIC_RELEASE);
+#endif
     {
         // 与 ethAttach() 同步提前挂载 awdl0（此时约开机 4 s，远早于 wifip2pd 启动），
         // 避免 wifip2pd ~29.5 s 绑定时 gAwdlKernelRequest 仍为空；X1EWifiAwdl 会立即以 awdl0 LAA MAC 覆盖占位种子。
@@ -1482,6 +1548,14 @@ void worker(void *, wait_result_t)
             x1e_wifi_awdl_radio_power(1);
         }
         const bool supplicant = supplicantOnSocket();
+#ifdef SURFACE_2076
+        static uint64_t nextSurface=0;
+        if (now>=nextSurface) {
+            nextSurface=now+1000;
+            surfaceRadio.snapshot(nw_wifi_stats.stage,nw_wifi_stats.last_err,nw_wifi_stats.scans,
+                                  nw_wifi_stats.bss_seen,st.state,supplicant,gEthAttached);
+        }
+#endif
         if (supplicant != sawSupplicant) {
             xlog("supplicant %s the control socket\n", supplicant ? "is on" : "left");
             sawSupplicant = supplicant;
@@ -1636,10 +1710,16 @@ bool X1EWifi::start(IOService *provider)
     registerService();
     if (!enable)
         return true;
+#ifdef SURFACE_2076
+    gBhieBme=1; gBhieQuietMs=0; gWantIrq=0; gLinkWatch=0;
+    gTrace=0; gDebug=0; gSelfScan=0;
+    if (!surfaceRadio.prepare()) return true;
+#else
     if (!addonInit() || !poolInit(mib) || !hwSetup()) {
         xlog("setup failed\n");
         return true;
     }
+#endif
     gPlat.now_ms = pNowMs;
     gPlat.sleep_ms = pSleepMs;
     gPlat.poll = pPoll;
@@ -1677,6 +1757,9 @@ bool X1EWifi::start(IOService *provider)
     if (kernel_thread_start(worker, nullptr, &th) == KERN_SUCCESS) {
         thread_deallocate(th);
     } else {
+#ifdef SURFACE_2076
+        surfaceRadio.stop(13,1);
+#endif
         xlog("worker thread start failed\n");
     }
     return true;

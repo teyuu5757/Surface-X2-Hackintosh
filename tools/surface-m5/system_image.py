@@ -227,6 +227,11 @@ def attached_group(whole,report):
     containers=plist("diskutil","apfs","list","-plist")["Containers"]
     def stores(key):
         return whole+"s"+str(report[key]["index"])
+    # The physical T5 and its source image share container IDs. Scope all
+    # lookups to the two stores on the image that hdiutil just attached.
+    targets = {stores("isc"), stores("system")}
+    containers = [c for c in containers if any(
+        s["DeviceIdentifier"] in targets for s in c.get("PhysicalStores", []))]
     isc=unique(c for c in containers if guid(c["APFSContainerUUID"])==report["isc"]["container"])
     if unique(isc["PhysicalStores"])["DeviceIdentifier"] != stores("isc"):
         raise ValueError("unrelated iSC")

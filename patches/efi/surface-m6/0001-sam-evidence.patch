@@ -1,0 +1,70 @@
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -21,6 +21,8 @@
+ #include "WindowSize.h"
+ #include "MemoryWindow.h"
+ #include "LoaderInputs.h"
++#include "SamBoot.h"
++#include "ProbeEfi.h"
+
+ #define WINDOW_SIZE  SIZE_256MB
+ #define BLOCK_SIZE   SIZE_2MB
+@@ -853,6 +855,29 @@
+       CommandLine[Index] = (CHAR8)Request->BootArgs[Index];
+     }
+   }
++  // Appended only after exact profile matching. Zero evidence keeps SAM offline.
++  M66Record Snapshot = {0};
++  M61Serial Serial = {0};
++  UINT32 Board = 0, Fabric = 0, Net = 0, WifiWindow = 0;
++  UINT32 SamEvidence = M61Evidence (&Serial, &Board, &Fabric, Snapshot.v);
++  if (!(SamEvidence & M61_DSDT)) Board = 0;
++  M6ReserveTrace Trace = {0};
++  UINT32 Pci = M6PciSurvey (Board, Fabric, &Net, &WifiWindow, &Trace, Snapshot.v);
++  M66Capture (&Snapshot, Trace.Handoff, Board, Fabric, Pci, WifiWindow, Net);
++  UINTN SamAt = AsciiStrLen (CommandLine);
++  if (SamAt + 352 < sizeof (CommandLine)) {
++    AsciiSPrint (CommandLine + SamAt, sizeof (CommandLine) - SamAt,
++      " m61-acpi=0x%x m61-raw=0x%x m61-fmt=0x%x m61-fifo=0x%x"
++      " m61-meta=0x%x m61-sub=0x%x m61-proof=0x%x m61-bad=0x%x"
++      " m6-board=0x%x m6-pci=0x%x m6-map=0x%x m6-net=0x%x m6-win=0x%x"
++      " m6-dma=0x%x m6-desc=0x%x m6-skip=0x%x",
++      SamEvidence, Serial.raw, Serial.format, Serial.fifo, Serial.meta,
++      Serial.subr, Serial.proof, Serial.reject, Board, Pci, Fabric, Net, WifiWindow,
++      M6ReserveCode (&Trace), M6ReserveCounts (&Trace), M6ReserveSkips (&Trace));
++  }
++  Print (L"SURFACE-M6 tablet board=%x pci=%x\n", Board, Pci);
++  Print (L"SURFACE-M6.1 SAM evidence=%x raw=%u subr=%u proof=%x reject=%x\n",
++         SamEvidence, Serial.raw, Serial.subr, Serial.proof, Serial.reject);
+   Root = NULL;
+   Image = NULL;
+   Tree = NULL;
+@@ -900,10 +925,11 @@
+         (Crc != SURFACE_M5_TREE_CRC)) {
+       Status = EFI_CRC_ERROR;
+       goto Fail;
+     }
+   }
++  M66Finish (Request->Volume, Root, &Snapshot, Trace.Handoff, CommandLine, sizeof (CommandLine));
+   Offset = 0;
+   RamdiskOffset = MAX_UINTN;
+   TrustCacheOffset = MAX_UINTN;
+   AddonOffset = MAX_UINTN;
+   PolicyOffset = MAX_UINTN;
+@@ -1163,6 +1189,7 @@
+       if (Attempt == 0) { goto Fail; }
+       CpuDeadLoop ();
+     }
++    M6SealWifi (Trace.Handoff, Map, MapSize, Stride, Version);
+     // No boot service runs between this map and ExitBootServices, so the records and the tables describe the
+     // memory XNU gets and the free memory outside it.
+     if (OutsideOffset != MAX_UINTN) {
+@@ -1183,6 +1210,8 @@
+       CpuDeadLoop ();
+     }
++    M6ExitEdge (Trace.Handoff, M6Before);
+     Status = gBS->ExitBootServices (mImage, Key);
++    M6ExitEdge (Trace.Handoff, !EFI_ERROR (Status) ? M6Exited : (Status == EFI_INVALID_PARAMETER ? M6Retry : M6Failed));
+     if (!EFI_ERROR (Status)) {
+       if (Excluded == NULL) {
+         DarwinEnter (ArgsAddress, Address + Kernel.Entry - Kernel.Base, Address, WindowSize, Video[0], Video[2] * Video[4]);

@@ -1,0 +1,849 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Read numeric Surface M6 tablet and power records. Keep boots separate and omit raw identifiers."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+
+
+STAGES = ("acpi", "mapping", "clocks", "qup", "uart", "busy", "pinmux", "baud", "rx", "running")
+ERRORS = ("ok", "tx", "no-response", "nak", "length", "version", "battery-absent",
+          "info", "adapter", "capacity", "state", "power-changed", "rx")
+PANEL = ("no-panel", "clock-map", "clock-off", "aux-map", "aux-busy", "caps", "mode", "width",
+         "level", "no-publisher", "readback-failed", "published")
+TOUCH = ("not-started", "map", "pins-or-power", "clocks", "controller", "bus", "descriptor", "layout",
+         "pointer", "running", "transport-failed")
+WIFI = ("not-powered-or-unknown", "clock-map", "power-domain", "clocks", "root-port", "link",
+        "config-window", "endpoint", "endpoint-verified")
+BT = ("not-attempted", "tx-failed", "timeout", "rx-failed", "invalid-reply", "version-reply")
+QCA = BT[:5] + ("ok", "rejected")
+SENSOR = ("not-eligible", "smem-map", "directory", "partition", "header", "items", "read")
+MOTION = ("not-started", "matching", "no-accelerometer", "layout", "buffer", "read-error", "sampling")
+FINGER = ("ok", "length", "truncated", "stack", "collection", "report-id", "field-count",
+          "mixed-report", "no-finger", "no-tip", "axes", "report-length")
+EDL = ("none", "framing", "event-limit", "rejected", "no-credit", "length", "subcommand", "rom", "empty-id")
+BOARD = ("GPU0", "I2C9", "ITCH", "UR15", "BTH0", "PCI4", "SEN2", "SEN3")
+FIELDS = {
+    "revision": "build",
+    "handover": "policy attempts mask usec",
+    "binding": "gate state guards passes streams reason phase role refusal dirty tagged",
+    "aliases": "detail l1 l2 span offset rounded shared unique duplicates peer first low width cloned moved",
+    "cmdq": "sampled producer consumer cerror gerror",
+    "capture": "token efi fat fatus mirror kernel usec saved writeus atos",
+    "stage2": "method error direct tg sl t0 ps caps oas first",
+    "walk": "level s2ap af attr passes okmib tables tried hits bestpages holes denials",
+    "ranges": "sealed early final divided probes nc readonly blocked",
+    "access": "role write kind rights pieces rootcheck queuecheck rootkind rootrights queuekind queuerights",
+    "reserve": "state attempts order error stride descriptors runs attrs candidates protected checked nonwb dropped",
+    "transfer": "segments outside kib vector peak failures",
+    "domain": "handoff rejected leaves contexts reassigned verified",
+    "btair": "general cancel mode filters active policy visible named hid requests completed cmderr",
+    "btsecurity": "outgoing incoming requests responses rejected security smperr pinreq confirms declined",
+    "smmu": "step fmt width split span qlog prior flags syncs undo blocks cause fresh live model",
+    "btscan": "inquiries completed classic legacy extended connectable replies names converted bad adjusted masks vendor scanerr",
+    "btpair": "starts links prompts replies auth ssp secure disconnected failed last reason",
+    "tablet": "board pci fabric",
+    "backlight": "ready nits slider iomfb swaps applied unchanged errors edge",
+    "finger": "why item forms parsed tipbits expected lastid length rejected",
+    "hid": "countat countbits polls wrong oversized",
+    "btos": "queries granted listening scripts ok failed restarted refused",
+    "wlan": "window aperture stage fault files gate sidbits mmu mhi",
+    "network": "driver code scans bss connection auth attached server",
+    "wcn": "boot current",
+    "bridge": "route bases id klass header buses cap ltssm reason slot",
+    "receive": "identity step result adverts stopped reset",
+    "transport": "state node opened opens writes reads outbound inbound events drops errors",
+    "sources": "devices sensors builtin missing invalid kind",
+    "queues": "valid desc txlen rxlen txpending rxpending",
+    "pcie": "cfgstatus confirm enabled config msi vectors bar",
+    "edl": "event length code subcode why credit frames ibs",
+    "hci": "features le buffers mtu packets",
+    "motion": "stage scans found samples flat errors turns direction target rc",
+    "directory": "cache cached",
+    "dpcd": "depth bytes",
+    "layout": "report tip xpos xbits xmax ypos ybits ymax timeouts skips resets unknown ignored",
+    "sensor": "stage items",
+    "qca": "ver bidresult rom patch bid",
+    "panel": "stage clocks caps mode level maximum writes intr",
+    "touchpower": "known before raised",
+    "touch": "stage clocks fw cfg scl pads gpio result state failure dlen maxin reports errors nacks",
+    "input": "contacts lifts sent refused lost zones turns target applied",
+    "temp": "scan mask channel raw decic error",
+    "radio": "known levels",
+    "wifi": "stage gdsc clocks lnk mapped match cmd pm",
+    "bt": "stage wrap fw busy pins div cfg dfs tx rx result hci status txerr rxerr",
+    "uart": "raw subr effective source proof reject flags parity lines rxsize txsize rev type general index",
+    "probe": "acpi stage wrap fw busy pins txfifo rxfifo div cfg dfs",
+    "link": "version error cid len tx rx ack nak hcrc pcrc other mismatch timeout retry size txerr rxerr",
+    "power": "n ac state pct rem full unit rate mv validma ma changes history published",
+}
+HEX = set(("token attrs cmderr last scanerr window fault files mmu mhi boot bases id klass buses cap forms cfgstatus confirm enabled config msi bar event code subcode rc cached "
+           "items rom patch bid before raised board pci fabric clocks caps mode intr scl pads gpio zones mask known levels gdsc lnk cmd "
+           "acpi wrap fw busy pins cfg dfs version txerr rxerr proof reject flags lines general").split())
+RAM_REASONS = ("none", "outside-ram", "kernel-overlap", "pool-overlap", "outside-efi-ranges",
+               "descriptor-unavailable", "mapping-failed", "final-map-gap", "ineligible-final-type",
+               "efi-owner-changed", "read-protected", "permission-unknown", "write-to-read-only",
+               "cache-policy-change")
+PROOF = {1: "SBUF", 2: "BAUD-field", 4: "SUBR-4M", 8: "_INI", 16: "_CRS"}
+REJECT = {1: "rate", 2: "format", 4: "parity", 8: "flow", 16: "multiple-routes", 32: "handoff"}
+FLAGS = {1: "MSHW0084", 2: "UR23-route", 4: "4M-8N1", 8: "UART-window", 64: "DSDT", 128: "UR23"}
+COMMANDS = {19: "version", 1: "presence", 2: "pack", 3: "status", 13: "adapter"}
+
+
+def decode(message):
+    match = re.search(r"\bSurface M61 (loaded|worker failed|" + "|".join(FIELDS) + r")\b(.*)$", message.strip())
+    if not match:
+        return None
+    tag, payload = match.groups()
+    row = {}
+    keys, items = FIELDS.get(tag, "").split(), payload.split()
+    if len(keys) != len(items):
+        return None
+    try:
+        for key, item in zip(keys, items):
+            name, value = item.split("=", 1)
+            if name != key or not re.fullmatch(r"-?[0-9a-fA-F]{1,10}", value):
+                return None
+            number = int(value, 16 if name in HEX else 10)
+            if not (-(1 << 31) if name in ("ma", "decic") else 0) <= number <= 0xffffffff:
+                return None
+            row[name] = number
+    except ValueError:
+        return None
+    if tag == "tablet":
+        pci = row["pci"]
+        if (row["fabric"] > 255 or row["board"] & ~0x0101ffff or pci & ~0x7fffff07 or
+                (pci & 255) > 4 or (pci > 255 and (pci & 255) != 4) or
+                (pci > 4095 and not pci & 2048)):
+            return None
+        row["resources"] = [k for i, k in enumerate(BOARD) if row["board"] & (257 << i) == (1 << i)]
+        row["conflicts"] = [k for i, k in enumerate(BOARD) if row["board"] & (256 << i)]
+        row["pcie_routes"] = [label for mask, label in ((3, "SMMU"), (7, "ITS"), (24, "ECAM"))
+                              if row["fabric"] & mask == mask]
+        row["power_sequence"] = row["board"] & 0x01010000 == 0x10000
+        row["efi_endpoint"] = (row["pci"] & 255) == 4
+        if pci & 2048:
+            row["efi_device"] = dict(bar=bool(pci & 4096), pm=(pci >> 14) & 3 if pci & 8192 else None,
+                                     msi_vectors=1 << ((pci >> 17) & 7) if pci & 65536 else 0,
+                                     msi64=bool(pci & 0x100000), speed=(pci >> 21) & 15, lanes=pci >> 25)
+        row["smem_reserved"] = bool(row["fabric"] & 32)
+    elif tag == "backlight":
+        if row["ready"] > 1:
+            return None
+        row["requests"] = sum(row[k] for k in ("nits", "slider", "iomfb", "swaps"))
+    elif tag == "finger":
+        if (row["why"] >= len(FINGER) or row["item"] >= 4096 or row["forms"] > 31 or
+                row["parsed"] >= 4096 or row["tipbits"] > 16 or row["lastid"] > 255 or
+                max(row["expected"], row["length"]) > 65534):
+            return None
+        row["reason"] = FINGER[row["why"]] if row["expected"] or row["why"] else "not-attempted"
+        row["using_count"] = bool(row["forms"] & 16)
+    elif tag == "hid":
+        if row["countbits"] > 16 or row["countat"] > 65533*8:
+            return None
+    elif tag == "revision":
+        if row["build"] not in (5,6,7,8,9,10,11):
+            return None
+    elif tag == "handover":
+        if row["policy"]>4 or row["attempts"]>3 or row["mask"]>=(1<<(2*row["attempts"])):
+            return None
+        row["complete"]=bool(row["attempts"] and row["mask"]==(1<<(2*row["attempts"]))-1)
+    elif tag == "cmdq":
+        if (row["sampled"]>1 or max(row["producer"],row["consumer"])>=1<<20 or
+                row["cerror"]>127 or row["gerror"]>511):
+            return None
+        row["idle"]=bool(row["sampled"] and row["producer"]==row["consumer"] and
+                         not row["cerror"] and not row["gerror"])
+    elif tag == "aliases":
+        details=("none","invalid-span","invalid-address-bits","null-leaf","directory-overlap",
+                 "queue-overlap","pool-overlap","peer-root-in-pool","directory-unreadable",
+                 "leaf-unreadable","audit-limit","invalid-ste","directory-changed","stream-changed",
+                 "parent-not-writable","entry-not-writable","clone-mismatch","pointer-changed",
+                 "queue-not-writable","vmid-exhausted","command-failed")
+        if (row["detail"]>=len(details) or row["span"]>31 or row["width"]>9 or row["l2"]>256 or
+                max(row[k] for k in ("l1","peer","first","rounded","shared"))>2048 or
+                row["unique"]+row["duplicates"]>2048 or max(row["low"],row["offset"])>16320 or
+                (row["low"]|row["offset"])&63 or row["moved"]>row["cloned"] or row["cloned"]>1 or
+                (row["rounded"] and (row["first"]>=2048 or not 0<row["low"]<32<<row["width"])) or
+                (row["shared"] and row["peer"]>=2048)):
+            return None
+        row["result"]=details[row["detail"]]
+        row["path"]="private-copy" if row["moved"] else "copy-prepared" if row["cloned"] else "original"
+    elif tag == "binding":
+        states=("unused","invalid-handoff","route-or-rmr","exit-mismatch","unrecognized-layout",
+                "unsafe-root","control-ram","directory","alias","busy","no-free-vmid",
+                "changed","readback","published","restored","restore-unconfirmed")
+        if (row["state"]>=len(states) or row["reason"]>=13 or row["gate"]>4 or
+                row["guards"]>127 or row["passes"]>2 or row["streams"]>32768 or row["phase"]>4 or
+                row["role"]>8 or row["refusal"]>=len(RAM_REASONS) or max(row["dirty"],row["tagged"])>1):
+            return None
+        row["result"]=states[row["state"]]
+        row["failure"]=states[row["reason"]] if row["reason"] else None
+        row["private_ram"]=RAM_REASONS[row["refusal"]]
+    elif tag == "capture":
+        if (row["efi"]>20 or row["kernel"]>20 or row["fat"]>9 or row["mirror"]>1 or row["atos"]>2):
+            return None
+    elif tag == "reserve":
+        states = ("not-attempted", "no-low-pages", "get-memory-map", "descriptor-layout",
+                  "range-limit", "no-eligible-memory", "pool-not-covered", "ready",
+                  "address-mismatch", "free-pages")
+        if (row["state"] >= len(states) or row["order"]>3 or row["attrs"]>63 or
+                row["nonwb"]>127 or row["descriptors"]>65535 or row["runs"]>1023 or
+                row["dropped"]>1 or (row["runs"] and not row["descriptors"]) or
+                max(row[k] for k in ("attempts","error","stride","candidates","protected","checked"))>255 or
+                (row["state"]==7 and not (row["order"] and row["attempts"] and row["runs"] and
+                                         row["stride"]>=40 and not row["error"]))):
+            return None
+        row.update(phase=states[row["state"]], retained_mib=(16 << row["order"]) if row["state"]==7 else 0,
+                   protocol=bool(row["attrs"]&8), page_checks=bool(row["attrs"]&16),
+                   page_check_passed=bool(row["attrs"]&32))
+    elif tag == "transfer":
+        if row["segments"]>65535 or row["outside"]>row["segments"] or row["vector"]>1:
+            return None
+        row["image_in_pool"]=bool(row["segments"] and row["vector"] and not row["outside"])
+    elif tag == "domain":
+        reasons=RAM_REASONS
+        if (row["handoff"]>2 or row["rejected"]>=len(reasons) or
+                max(row["leaves"],row["contexts"])>4097 or max(row["verified"],row["reassigned"])>1):
+            return None
+        row.update(reason=reasons[row["rejected"]])
+    elif tag == "ranges":
+        if (row["sealed"]>1 or row["early"]>1023 or row["final"]>768 or
+                row["divided"]>8192 or row["probes"]>262144 or row["nc"]>row["probes"] or
+                row["readonly"]+row["blocked"]>(1<<28) or
+                (row["sealed"] and (not row["early"] or not row["final"]))):
+            return None
+    elif tag == "access":
+        roles=("none","stream-table","command-queue","directory-slot","target-leaf",
+               "target-entry","leaf-inspection","context-inspection","stage-2-table")
+        if (row["role"]>=len(roles) or row["write"]>1 or row["pieces"]>1791 or
+                max(row["kind"],row["rootkind"],row["queuekind"])>255 or
+                any(row[k] not in (0,1,2,5,6,8,16) for k in ("rights","rootrights","queuerights")) or
+                max(row["rootcheck"],row["queuecheck"])>=len(RAM_REASONS)):
+            return None
+        row.update(operation=roles[row["role"]], root_reason=RAM_REASONS[row["rootcheck"]],
+                   queue_reason=RAM_REASONS[row["queuecheck"]])
+    elif tag == "stage2":
+        methods=("none","identity","translated")
+        errors=("none","unsupported-capabilities","descriptor-format","stream-policy",
+                "table-geometry","root-address","unsafe-table-address","table-inaccessible",
+                "invalid-descriptor","unmapped","read-write-permissions","access-flag",
+                "memory-type","physical-mismatch","alignment","search-limit","attributes-changed",
+                "stream-changed","address-window")
+        if (row["method"]>=len(methods) or max(row["error"],row["direct"])>=len(errors) or
+                max(row["tg"],row["sl"],row["first"])>3 or row["t0"]>63 or
+                row["ps"]>7 or row["caps"]>255 or row["oas"] not in (0,32,36,40,42,44,48,52) or
+                (row["method"]==1 and row["direct"]) or (row["method"]==2 and not row["direct"])):
+            return None
+        row.update(selection=methods[row["method"]], reason=errors[row["error"]],
+                   identity_result=errors[row["direct"]] if row["direct"] or row["method"] else "not-tried",
+                   granule_kib=(4,64,16,0)[row["tg"]] if row["oas"] else 0)
+    elif tag == "walk":
+        if (max(row["level"],row["s2ap"])>3 or row["af"]>1 or row["attr"]>15 or
+                row["passes"]>255 or row["okmib"] not in (0,30,62,126) or
+                row["hits"]>row["tried"] or row["tried"]>2048 or row["tables"]>65535 or
+                row["bestpages"]>32256 or row["okmib"]*256>row["bestpages"] or
+                (row["okmib"] and not row["passes"])):
+            return None
+    elif tag == "btair":
+        if row["cmderr"]>0xffffff or max(row["mode"],row["policy"])>255:
+            return None
+    elif tag == "btsecurity":
+        if row["smperr"]>255:
+            return None
+    elif tag == "smmu":
+        phases = ("waiting", "capabilities", "layout", "queue", "directory", "ownership",
+                  "translations", "invalidate", "publish", "synchronize", "mapped")
+        if (row["step"] >= len(phases) or max(row["fmt"],row["model"]) > 3 or
+                max(row["split"],row["span"],row["qlog"]) > 31 or row["width"] > 63 or
+                max(row["prior"],row["flags"]) > 15 or row["undo"] > 2 or
+                max(row["fresh"],row["live"]) > 1 or row["cause"] > 255 or
+                row["blocks"] not in (0,15,31,63) or (row["live"] and
+                (row["step"] != 10 or not row["blocks"] or row["undo"] or
+                 (row["prior"]==13 and (row["syncs"] not in (0,3) or row["fresh"] or row["cause"])) or
+                 (row["prior"]!=13 and not row["syncs"])))):
+            return None
+        row.update(phase=phases[row["step"]], mapped_mib=2*row["blocks"] if row["live"] else 0,
+                   rollback=("none","restored","not-confirmed")[row["undo"]])
+    elif tag == "btscan":
+        if (row["converted"] > row["extended"] or row["scanerr"] > 0xffffff or
+                max(row["connectable"],row["replies"],row["names"]) > row["legacy"]+row["extended"]):
+            return None
+    elif tag == "btpair":
+        if row["last"] > 65535 or row["reason"] > 255:
+            return None
+    elif tag == "btos":
+        if row["granted"] > row["queries"]:
+            return None
+        row["ready_seen"] = bool(row["granted"])
+    elif tag == "wlan":
+        stages = ("waiting-for-pcie", "checking-handoff", "efi-bar-or-mhi",
+                  "firmware-read", "firmware-hash", "endpoint-recheck", "bar-map",
+                  "dma-reservation", "smmu", "dma-pool", "route-changed", "mhi",
+                  "hardware-ready", "worker", "starting-ath12k", "ath12k-error", "running")
+        w = row["window"]
+        order, base, slot = w >> 24, (w >> 16) & 255, w & 511
+        if (row["stage"] >= len(stages) or row["files"] not in (0,1,3,7) or
+                row["gate"] > 3 or row["sidbits"] > 63 or row["mmu"] > 127 or row["mhi"] & ~0xff05 or
+                any(not (s <= 16 or 129 <= s <= 256) for s in (slot, row["aperture"])) or
+                order > 3 or (not order and base) or
+                (order and (base < 144 or base % (1<<order) or base+(1<<order)>255))):
+            return None
+        row.update(step=stages[row["stage"]], dma_mib=(16 << order) if order else 0,
+                   bar_assigned=bool(w & 16384), mhi_confirmed=bool(w & 32768),
+                   same_aperture=bool(slot and slot==row["aperture"]),
+                   dma_gate=("not-blocked","unstable-or-invalid","translation-active","abort-or-updating")[row["gate"]])
+    elif tag == "network":
+        if any(row[k]>1 for k in ("auth","attached","server")):
+            return None
+    elif tag == "bridge":
+        reasons = ("none", "parf-map", "unverified-aperture", "power-changed", "dbi-map",
+                   "root-or-efi-identity", "class", "bus-number", "capability-list",
+                   "link-down-or-training", "ecam-changed", "atu-map", "cfg0-ambiguous-or-absent",
+                   "unstable-link", "endpoint-id")
+        if (row["reason"] >= len(reasons) or row["route"] > 2 or row["bases"] > 63 or
+                row["klass"] > 65535 or row["header"] > 127 or row["buses"] > 0xffffff or
+                row["cap"] > 236 or row["cap"] % 4 or row["ltssm"] > 1 or row["slot"] > 4):
+            return None
+        row["path"] = ("none", "dbi-atu", "ecam-64")[row["route"]]
+        row["stop"] = reasons[row["reason"]]
+    elif tag == "wcn":
+        value = row["boot"]
+        step = value & 15
+        restored = (value >> 20) & 3
+        if (value & ~0xf3fff57 or step > 7 or restored == 3 or row["current"] > 15 or
+                (step < 3 and restored) or (step >= 4 and not restored) or
+                (step < 6 and value & 0xff50) or (step < 7 and value & 0xf0000) or
+                (step < 2 and value >> 24)):
+            return None
+        row["phase"] = ("not-probed", "header", "resource", "decode", "registers",
+                        "mhi-version", "mhi-state", "bhi-environment")[step]
+        row["mem_restore"] = ("unchanged", "verified", "failed")[restored]
+        row["same_bar"] = bool(row["current"] and row["current"] == value >> 24)
+        if step >= 6:
+            row.update(mhi_state=(value>>8)&255, ready=bool(value&16), system_error=bool(value&64))
+        if step == 7:
+            row["execution_environment"] = (value>>16)&15
+    elif tag == "receive":
+        if (row["identity"] > 2 or row["step"] > 6 or row["result"] > 260 or
+                max(row["stopped"],row["reset"]) > 261 or
+                (row["step"] > 1 and (row["identity"] != 1 or not row["reset"])) or
+                (row["step"] < 5 and row["stopped"]) or
+                (row["step"] < 2 and row["reset"])):
+            return None
+        row["phase"] = ("controller-not-ready", "local-identity", "event-mask", "le-mask",
+                        "passive-parameters", "timed-enable", "listening")[row["step"]]
+        row["h4_eligible"] = row["reset"] == 1
+    elif tag == "transport":
+        if (not 1 <= row["state"] <= 4 or max(row["node"],row["opened"]) > 1 or
+                (row["opened"] and not row["node"]) or (row["events"] and not row["inbound"])):
+            return None
+        row["phase"] = ("", "worker-failed", "tty-only", "io-service", "stopped")[row["state"]]
+    elif tag == "sources":
+        if (not row["devices"] >= row["sensors"] >= row["builtin"] >= row["missing"]+row["invalid"] or
+                row["kind"] > 3 or (row["kind"] and not row["builtin"])):
+            return None
+        row["source"] = ("none", "acceleration", "gravity", "simple-orientation")[row["kind"]]
+    elif tag == "queues":
+        if row["valid"] > 3 or max(row["desc"],row["txlen"],row["rxlen"]) > 0x200000:
+            return None
+        for bit, prefix in ((1,"tx"), (2,"rx")):
+            n, pending = row[prefix+"len"], row[prefix+"pending"]
+            if row["valid"] & bit:
+                if row["desc"] < 16 or n < 16 or (n|pending)&7 or pending >= n:
+                    return None
+            elif pending:
+                return None
+    elif tag == "pcie":
+        if (row["enabled"] > 15 or row["config"] & ~row["enabled"] or row["msi"] > 7 or
+                row["vectors"] not in (0, 1, 2, 4, 8, 16, 32, 64, 128) or row["bar"] > 7):
+            return None
+        row["power_complete"] = all(row[k] & 0x18000 == 0x10000 for k in ("cfgstatus", "confirm"))
+    elif tag == "edl":
+        if (row["why"] >= len(EDL) or row["credit"] > 1 or row["frames"] > 11 or row["ibs"] > 7 or
+                max(row[k] for k in ("event", "length", "code", "subcode")) > 255):
+            return None
+        row["reason"] = EDL[row["why"]]
+    elif tag == "hci":
+        if (max(row["features"],row["buffers"]) > 5 or row["le"] > 1 or
+                max(row["mtu"],row["packets"]) > 65535 or (row["features"] != 5 and (row["le"] or row["buffers"])) or
+                (row["buffers"] != 5 and (row["mtu"] or row["packets"]))):
+            return None
+    elif tag == "directory":
+        if row["cache"] > 3 or row["cached"] > 31 or (row["cached"] and row["cache"] != 3):
+            return None
+    elif tag == "motion":
+        if (row["stage"] >= len(MOTION) or max(row["direction"],row["target"]) > 4 or
+                row["flat"] > row["samples"] or bool(row["turns"]) != (row["target"] < 4) or
+                5*row["turns"] > row["samples"]):
+            return None
+        row["step"] = MOTION[row["stage"]]
+    elif tag == "dpcd":
+        if row["depth"] > 31 or row["bytes"] > 2:
+            return None
+    elif tag == "layout":
+        if (row["report"] > 255 or row["tip"] > 65535 or
+                any(row[k+"bits"] > 16 or row[k+"pos"] + row[k+"bits"] > 65536 or
+                    row[k+"max"] >= 1 << row[k+"bits"] for k in ("x", "y"))):
+            return None
+    elif tag == "sensor":
+        if row["stage"] >= len(SENSOR) or row["items"] > 31 or (row["items"] and row["stage"] != 6):
+            return None
+        row["step"] = SENSOR[row["stage"]]
+        names = ("smp2p-in", "smp2p-out", "glink-desc", "glink-tx", "glink-rx")
+        row["entries"] = [label for i, label in enumerate(names) if row["items"] & (1 << i)]
+    elif tag == "qca":
+        if (row["ver"] >= len(QCA) or row["bidresult"] >= len(QCA) or
+                row["bid"] >= 65535 or row["rom"] >= 65535 or row["patch"] > 65535 or
+                bool(row["rom"]) != (row["ver"] == 5) or (row["patch"] and not row["rom"]) or
+                bool(row["bidresult"]) != bool(row["rom"]) or bool(row["bid"]) != (row["bidresult"] == 5)):
+            return None
+        row["version_reply"] = QCA[row["ver"]]
+        row["board_reply"] = QCA[row["bidresult"]]
+    elif tag == "temp":
+        ch, mask, err = row["channel"], row["mask"], row["error"]
+        if not row["scan"] or ch > 16 or mask > 65535 or err > 13 or row["raw"] > 65535:
+            return None
+        if not ch:
+            if mask != row["raw"] or (err and mask) or row["decic"]:
+                return None
+        elif not mask & (1 << (ch - 1)):
+            return None
+        elif not err:
+            if not 2331 <= row["raw"] <= 4231 or row["decic"] != row["raw"] - 2731:
+                return None
+            row["celsius"] = row["decic"] / 10
+        elif row["decic"]:
+            return None
+    elif tag == "panel":
+        if row["stage"] >= len(PANEL) or row["clocks"] > 15 or row["maximum"] > 65535:
+            return None
+        if row["stage"] == 11 and not 0 < row["level"] <= row["maximum"]:
+            return None
+        row["step"] = PANEL[row["stage"]]
+        row["change_verified"] = row["stage"] == 11 and row["writes"] > 0
+    elif tag == "touchpower":
+        if row["known"] > 3 or (row["before"] | row["raised"]) & ~row["known"]:
+            return None
+    elif tag == "touch":
+        if (row["stage"] >= len(TOUCH) or row["dlen"] > 4096 or row["state"] > 9 or
+                row["gpio"] > 7 or row["clocks"] > 31 or row["failure"] > 7):
+            return None
+        row["step"] = TOUCH[row["stage"]]
+    elif tag == "input":
+        if (row["applied"] > 3 or row["target"] > 3 or row["zones"] > 15 or
+                row["lifts"] > row["contacts"] or row["contacts"] > row["sent"]):
+            return None
+        row["corners"] = [k for i,k in enumerate(("TL", "TR", "BL", "BR")) if row["zones"] & (1 << i)]
+        row["degrees"] = row["applied"] * 90
+    elif tag == "radio":
+        if row["known"] > 7 or row["levels"] & ~row["known"]:
+            return None
+    elif tag == "wifi":
+        if (row["stage"] >= len(WIFI) or row["match"] != int(row["stage"] == 8) or
+                row["pm"] > 4 or row["cmd"] > 7):
+            return None
+        row["step"] = WIFI[row["stage"]]
+    elif tag == "bt":
+        if row["stage"] >= len(STAGES) or row["result"] >= len(BT) or row["rx"] > 258:
+            return None
+        if row["result"] == 5 and (row["stage"] != 9 or row["tx"] != 4 or row["rx"] != 15 or
+                                   row["status"] or not 0 < row["hci"] < 255):
+            return None
+        row["step"] = STAGES[row["stage"]]
+        row["response"] = BT[row["result"]]
+    if tag == "uart":
+        if (row["source"] > 2 or row["proof"] > 31 or row["reject"] > 63 or
+                any(row[k] > 0xffff for k in ("flags", "rxsize", "txsize")) or
+                any(row[k] > 255 for k in ("parity", "lines", "rev", "type", "general", "index"))):
+            return None
+        row["origin"] = ("unresolved", "descriptor", "SUBR/_INI")[row["source"]]
+        row["verified"] = [name for bit, name in PROOF.items() if row["proof"] & bit]
+        row["reasons"] = [name for bit, name in REJECT.items() if row["reject"] & bit]
+        flags = row["flags"]
+        row["flow"] = ("none", "rts-cts", "xon-xoff", "reserved")[flags & 3] if row["rev"] else "unknown"
+        row["data_bits"] = (5, 6, 7, 8, 9, None, None, None)[(flags >> 4) & 7] if row["rev"] else None
+        row["stop_bits"] = (None, 1, 1.5, 2)[(flags >> 2) & 3]
+        direct = row["source"] == 1 and row["raw"] == 4000000
+        dynamic = row["source"] == 2 and not row["raw"] and row["subr"] == 4000000 and row["proof"] == 31
+        row["accepted"] = bool((direct or dynamic) and not row["reject"] and row["effective"] == 4000000
+                               and flags in (0x34, 0x35) and not row["parity"] and row["rev"] in (1, 2))
+    if tag == "probe":
+        if row["stage"] >= len(STAGES):
+            return None
+        row["step"] = STAGES[row["stage"]]
+        row["missing"] = [name for bit, name in FLAGS.items() if not row["acpi"] & bit]
+        row["conflict"] = bool(row["acpi"] & 32)
+        row["flow"] = ("rts-cts" if row["acpi"] & 16 else "none") if row["acpi"] & 4 else "unknown"
+    if tag == "link":
+        if row["error"] >= len(ERRORS):
+            return None
+        row["result"] = ERRORS[row["error"]]
+        if not any(row[k] for k in ("error", "cid", "tx", "rx", "version")):
+            row["result"] = "not-attempted"
+        row["query"] = COMMANDS.get(row["cid"], "none")
+    if tag == "power":
+        if (not row["n"] or not 0 < row["full"] < 0xffffffff or row["rem"] > row["full"] or
+                row["pct"] != (row["rem"] * 100 + row["full"] // 2) // row["full"] or
+                row["state"] > 7 or row["state"] & 3 == 3 or
+                any(row[k] > 1 for k in ("ac", "unit", "validma", "published")) or
+                row["changes"] >= row["n"] or row["history"] > 7 or row["history"] & 1 != row["ac"]):
+            return None
+        row["capacity_unit"] = "mAh" if row["unit"] else "mWh"
+        row["charging"] = bool(row["state"] & 2)
+        row["discharging"] = bool(row["state"] & 1)
+        if not row["validma"]:
+            row["ma"] = None
+        for key in ("mv", "rate"):
+            if row[key] == 0xffffffff:
+                row[key] = None
+    return tag, row
+
+
+def summaries(rows):
+    boots = {}
+    for raw in rows:
+        boot = raw.get("bootUUID")
+        event = decode(raw.get("eventMessage") or "")
+        if not boot or not event:
+            continue
+        tag, values = event
+        record = boots.setdefault(boot, {"boot": len(boots) + 1, "samples": [], "errors": [],
+                                         "result": "incomplete"})
+        if tag == "temp":
+            # Start each mask with a fresh set. Missing readings never carry over.
+            if not values["channel"]:
+                record["thermal"] = dict(scan=values["scan"], mask=values["mask"], error=values["error"],
+                                         readings={}, failed={})
+            elif "thermal" in record:
+                t = record["thermal"]
+                if values["scan"] == t["scan"] and values["mask"] == t["mask"]:
+                    key = str(values["channel"])
+                    if values["error"]:
+                        t["failed"][key] = values["error"]
+                        t["readings"].pop(key, None)
+                    else:
+                        t["readings"][key] = values["celsius"]
+                        t["failed"].pop(key, None)
+        elif tag in FIELDS and tag not in ("power", "uart", "probe", "link"):
+            record[tag] = values
+        elif tag == "power":
+            # Never combine a stale link or a previous boot's edge with this reading.
+            if record["samples"] and record["samples"][-1]["n"] >= values["n"]:
+                continue
+            record["samples"].append(values)
+            record["result"] = "reading"
+        elif tag == "worker failed":
+            record["result"] = "worker-failed"
+        elif tag == "uart":
+            record["uart"] = values
+        elif tag == "probe":
+            record["probe"] = values
+            if values["step"] != "running":
+                record["result"] = "blocked-" + values["step"]
+        elif tag == "link":
+            record["link"] = values
+            if values["error"]:
+                record["errors"].append(values)
+                record["result"] = "query-" + values["result"]
+    for record in boots.values():
+        probe = record.get("probe", {})
+        link = record.get("link", {})
+        uart = record.get("uart")
+        if (uart and record["result"] == "reading" and
+                (not uart["accepted"] or uart["flow"] != probe.get("flow"))):
+            record["result"] = "inconsistent-uart"
+        if (record["result"] == "reading" and probe.get("step") == "running" and
+                not probe["missing"] and not probe["conflict"] and link.get("version") and
+                link["version"] != 0xffffffff and not link["error"]):
+            last = record["samples"][-1]
+            if not last["published"]:
+                record["result"] = "read-only-no-publisher"
+            elif last["changes"] >= 2 and last["history"] in (2, 5):
+                record["result"] = "ac-cycle-recorded"
+            else:
+                record["result"] = "awaiting-ac-cycle"
+        if "tablet" in record:
+            # These findings concern one boot. An endpoint or version reply is
+            # evidence of transport only, never of association or pairing.
+            thermal, inputs = record.get("thermal", {}), record.get("input", {})
+            observed = record.get("touch", {}).get("step") == "running" and bool(inputs.get("lifts"))
+            record["checks"] = {
+                "temperature_channels": len(thermal.get("readings", {})),
+                "brightness_readback": record.get("panel", {}).get("change_verified", False),
+                "pointer_press_and_release": observed,
+                "four_corners": observed and inputs.get("zones") == 15,
+                "manual_turn": bool(inputs.get("turns")) and inputs.get("target") == inputs.get("applied"),
+                "wifi_endpoint": record["tablet"]["efi_endpoint"] or bool(record.get("wifi", {}).get("match")),
+                "bt_controller": record.get("bt", {}).get("response") == "version-reply" or
+                    record.get("qca", {}).get("version_reply") == "ok",
+            }
+            if "motion" in record:
+                m = record["motion"]
+                record["checks"].update(
+                    auto_turn=bool(m["turns"]) and m["target"] == inputs.get("applied"),
+                    wifi_after_handoff=record.get("wifi", {}).get("step") == "endpoint-verified",
+                    standard_hci=record.get("bt", {}).get("response") == "version-reply")
+            checks = record["checks"]
+            if "wcn" in record:
+                w = record["wcn"]
+                checks.update(wifi_mhi="mhi_state" in w and not w["system_error"] and
+                              w["mem_restore"] == "verified",
+                              wifi_same_bar=bool(record.get("wifi",{}).get("match")) and w["same_bar"])
+            if "receive" in record:
+                scan = record["receive"]
+                tty = record.get("transport", {})
+                checks.update(bt_receive=scan["step"] == 6 and bool(scan["adverts"]),
+                              bt_host_open=bool(tty.get("opens")),
+                              bt_host_io=all(tty.get(k,0) for k in ("opens","reads","writes","outbound","events"))
+                              and not tty["errors"] and not tty["drops"])
+            if "queues" in record:
+                f = record["tablet"]["fabric"]
+                checks.update(adsp_reserved=(f&0xc0)==0xc0, adsp_receive_queue=bool(record["queues"]["valid"]&2),
+                              motion_samples=bool(record.get("motion",{}).get("samples")))
+            if "reserve" in record:
+                res=record["reserve"]
+                checks["wifi_dma_reserved"]=bool(res["retained_mib"] and
+                    res["retained_mib"]==record.get("wlan",{}).get("dma_mib"))
+                checks["wifi_table_readback"]=bool(record.get("domain",{}).get("verified"))
+            if "ranges" in record:
+                checks["wifi_final_map"]=bool(record["ranges"]["sealed"] and
+                    record.get("domain",{}).get("handoff")==2)
+            if "btair" in record:
+                checks.update(bt_named_connectable_seen=bool(record["btair"]["named"]),
+                              bt_discoverable_seen=bool(record["btair"]["visible"]))
+            if "btsecurity" in record:
+                sec=record["btsecurity"]
+                checks.update(bt_smp_started=bool(sec["requests"]),bt_smp_rejected=bool(sec["rejected"]))
+            if "smmu" in record:
+                d=record["smmu"]
+                checks["wifi_translated"]=bool(d["prior"]!=13 and d["live"] and d["step"]==10 and d["syncs"])
+                if checks["wifi_translated"] and "wlan" in record:
+                    record["wlan"]["dma_gate"]="private-stage-1"
+                if "stage2" in record:
+                    s=record["stage2"]
+                    walk=record.get("walk",{})
+                    wlan=record.get("wlan",{})
+                    reused=bool(d["prior"]==13 and d["live"] and d["step"]==10 and not d["syncs"] and
+                                not d["cause"] and not d["undo"] and not d["fresh"] and
+                                s["method"] and not s["error"] and s["oas"] and s["granule_kib"] and
+                                walk.get("passes",0) and walk.get("s2ap")==3 and
+                                walk.get("okmib")==2*d["blocks"]==wlan.get("dma_mib",0)-2 and
+                                checks.get("wifi_final_map") and checks.get("wifi_table_readback") and
+                                not record.get("domain",{}).get("rejected") and wlan.get("gate")==2)
+                    checks["wifi_stage2_reused"]=reused
+                    if reused:
+                        checks["wifi_translated"]=True
+                        wlan["dma_gate"]="existing-stage-2-"+s["selection"]
+                    if "binding" in record:
+                        p=record["binding"]
+                        edge=record.get("handover",{})
+                        revision=record.get("revision",{}).get("build")
+                        a=record.get("aliases",{})
+                        audited=bool(a and not a["detail"] and a["unique"] and
+                                     bool(a["shared"])==bool(a["cloned"])==bool(a["moved"]))
+                        private=bool((revision==10 or (revision==11 and audited)) and
+                            edge.get("policy")==1 and edge.get("complete") and p["gate"]==4 and
+                            record.get("cmdq",{}).get("idle") and
+                            p["state"]==13 and not p["reason"] and not p["refusal"] and
+                            p["phase"]==3 and p["guards"]==127 and p["passes"]==2 and
+                            p["streams"] and p["tagged"] and p["dirty"] and d["prior"]==13 and
+                            d["live"] and d["step"]==10 and d["syncs"]==3 and not d["undo"] and
+                            not d["cause"] and not s["method"] and s["error"] in (7,9,13) and
+                            2*d["blocks"]==wlan.get("dma_mib",0)-2 and wlan.get("gate")==2 and
+                            checks.get("wifi_table_readback") and checks.get("wifi_final_map"))
+                        checks["wifi_private_stage2"]=private
+                        if revision==11:
+                            checks["wifi_private_leaf"]=bool(private and a["moved"])
+                        if private:
+                            checks["wifi_translated"]=True
+                            wlan["dma_gate"]="private-stage-2"
+            if "btscan" in record:
+                scan=record["btscan"]
+                checks.update(bt_inquiry_seen=bool(scan["classic"]),
+                              bt_connectable_seen=bool(scan["connectable"]), bt_name_seen=bool(scan["names"]))
+            if "btpair" in record:
+                pair=record["btpair"]
+                checks.update(bt_connection_seen=bool(pair["links"]), bt_ssp_complete=bool(pair["ssp"]),
+                              bt_encryption_seen=bool(pair["secure"]))
+            if "btos" in record:
+                btos=record["btos"]
+                checks.update(bluetool_ready=bool(btos["listening"] and btos["granted"]),
+                              bluetool_script=bool(btos["ok"]))
+            if "wlan" in record:
+                w=record["wlan"]
+                net=record.get("network",{})
+                record["auto_rotation"]="pending"
+                checks.pop("auto_turn",None)
+                checks.update(wifi_same_bar=w["same_aperture"], wifi_firmware_files=w["files"]==7,
+                              wifi_started=w["stage"]==16, wifi_scan=bool(net.get("scans")),
+                              wifi_bss_seen=bool(net.get("bss")),
+                              wifi_client=bool(net.get("auth") and net.get("server") and net.get("attached")))
+        yield record
+
+
+def picker_summary(events):
+    """Group only numeric events from the optional native picker, never raw addresses."""
+    groups = {}
+    names = ("unused", "central-state", "inquiry-start", "scan-finished", "classic-found",
+             "inquiry-end", "le-found", "pair-request", "le-connect", "le-timeout",
+             "pair-result", "le-result", "le-disconnect", "app-start", "inquiry-running",
+             "le-updated", "classic-stage", "ssp-status", "gatt-services", "gatt-characteristics",
+             "gatt-read", "gatt-result", "inquiry-stop", "pair-timeout", "scan-status", "app-closed",
+             "pair-prompt", "pair-decision", "le-probe-timeout", "inquiry-retry")
+    for event in events:
+        boot = event.get("bootUUID")
+        if not boot or event.get("subsystem") != "org.surfacedarwin.bluetooth":
+            continue
+        match = re.fullmatch(r"Surface M65 finder event=([0-9]{1,2}) result=(-?[0-9]{1,10}) count=([0-9]{1,3})",
+                             event.get("eventMessage") or "")
+        if not match:
+            continue
+        tag, result, count = map(int, match.groups())
+        if not 0 < tag < len(names) or not -(1<<31) <= result < 1<<31 or count > 256:
+            continue
+        if tag in (6, 10, 11) and (result not in (0, 1) if tag==6 else count>1):
+            continue
+        values = groups.setdefault(boot, dict(boot=len(groups)+1, events={}, classic_paired=False,
+                                               le_link_seen=False, connectable_reports=0))
+        totals = values["events"].setdefault(names[tag], dict(times=0))
+        totals.update(times=totals["times"]+1, last_result=result, last_count=count)
+        if tag in (6,15) and result==1:
+            values["connectable_reports"]+=1
+        if tag==10 and not result and count==1:
+            values["classic_paired"]=True
+        if tag==11 and not result and count==1:
+            values["le_link_seen"]=True
+    return list(groups.values())
+
+
+def picker_files(data):
+    """Read only regular files from the per-login numeric picker journal."""
+    data=Path(data)
+    users=data/"Users"
+    if users.is_symlink() or not users.is_dir():
+        return
+    dev=data.stat().st_dev
+    if users.stat().st_dev!=dev:
+        return
+    session=0
+    for home in sorted(users.iterdir()):
+        try:
+            directory=home/"Library"/"Logs"
+            if any(d.is_symlink() or not d.is_dir() or d.stat().st_dev!=dev
+                   for d in (home,home/"Library",directory)):
+                continue
+            for path in sorted(directory.glob("SurfaceBluetooth-r6-[0-9][0-9].log")):
+                if not stat.S_ISREG(path.lstat().st_mode):
+                    continue
+                fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+                with os.fdopen(fd,"rb") as stream:
+                    meta=os.fstat(fd)
+                    if (not stat.S_ISREG(meta.st_mode) or meta.st_dev!=dev or meta.st_nlink!=1 or
+                            meta.st_size>2048*96 or meta.st_mode&0o077):
+                        continue
+                    body=stream.read(2048*96)
+                    if not body.startswith(b"Surface M65 finder event=13 result=6 count=0\n"):
+                        continue
+                    session+=1
+                    for line in body.splitlines(keepends=True)[:2048]:
+                        if line.endswith(b"\n"):
+                            yield {"bootUUID":str(session),"subsystem":"org.surfacedarwin.bluetooth",
+                                   "eventMessage":line[:-1].decode("ascii","replace")}
+        except (PermissionError,FileNotFoundError):
+            continue
+
+
+def picker_logs(directory):
+    cmd = ["/usr/bin/log","show","--directory",str(directory),"--style","ndjson",
+           "--no-pager","--predicate",'subsystem == "org.surfacedarwin.bluetooth" AND category == "discovery"']
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+        for line in proc.stdout:
+            if line.startswith(b"{") and b'"bootUUID"' in line:
+                yield json.loads(line)
+        if proc.wait():
+            raise RuntimeError("Cannot read the picker event log")
+
+
+def read_logs(directory):
+    cmd = ["/usr/bin/log", "show", "--directory", str(directory), "--style", "ndjson",
+           "--info", "--debug", "--no-pager", "--predicate", 'eventMessage CONTAINS "Surface M61 "']
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+        for line in proc.stdout:
+            if line.startswith(b"{") and b'"bootUUID"' in line:
+                yield json.loads(line)
+        if proc.wait():
+            raise RuntimeError("Cannot read the desktop unified log")
+
+
+def journals(data):
+    """Read only regular, capped numeric journals. Ignore incomplete final lines."""
+    directory = data
+    for name in ("private", "var", "log"):
+        directory /= name
+        if directory.is_symlink() or not directory.is_dir():
+            return
+    for file in sorted(directory.glob("surface-m61-[0-9][0-9].log")):
+        if not stat.S_ISREG(file.lstat().st_mode):
+            continue
+        fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            meta = os.fstat(fd)
+            if not stat.S_ISREG(meta.st_mode) or meta.st_size > 512*1024:
+                continue
+            data=stream.read(512*1024)
+            if len(data)>65536 and not data.startswith((b"Surface M61 loaded\nSurface M61 revision build=5\n",
+                                                   b"Surface M61 loaded\nSurface M61 revision build=6\n",
+                                                   b"Surface M61 loaded\nSurface M61 revision build=7\n",
+                                                   b"Surface M61 loaded\nSurface M61 revision build=8\n",
+                                                   b"Surface M61 loaded\nSurface M61 revision build=9\n",
+                                                   b"Surface M61 loaded\nSurface M61 revision build=10\n",
+                                                   b"Surface M61 loaded\nSurface M61 revision build=11\n")):
+                continue
+            for raw in data.splitlines(keepends=True):
+                if raw.startswith(b"Surface M61 ") and raw.endswith(b"\n"):
+                    yield {"bootUUID": file.name, "eventMessage": raw.decode("ascii", "replace")}
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("directory", type=Path, help="read-only Data mount or its private/var/db/diagnostics")
+    p.add_argument("--firmware", type=Path, help="compare each boot with an extracted 2076 release offline")
+    p.add_argument("--picker", action="store_true", help="show only foreground Bluetooth picker counters")
+    args = p.parse_args()
+    path = args.directory
+    if args.picker:
+        volume=path.parents[3] if path.name=="diagnostics" and len(path.parents)>=4 else path
+        sessions=picker_summary(picker_files(volume))
+        if sessions:
+            for entry in sessions:
+                entry["session"]=entry.pop("boot")
+            print(json.dumps(sessions,indent=2))
+            p.exit(0)
+        if path.name != "diagnostics":
+            path /= "private/var/db/diagnostics"
+        if not path.is_dir():
+            p.error("Specify the Data volume or the diagnostics directory")
+        print(json.dumps(picker_summary(picker_logs(path)), indent=2))
+        p.exit(0)
+    results = list(summaries(journals(path))) if path.name != "diagnostics" else []
+    if not results or results[-1]["result"] == "incomplete":
+        if (path / "private/var/db/diagnostics").is_dir():
+            path /= "private/var/db/diagnostics"
+        if path.is_dir() and path.name == "diagnostics":
+            results = list(summaries(read_logs(path))) or results
+        elif not results:
+            p.error("Expected the Data volume or its diagnostics directory")
+    if not results:
+        p.exit(2, "No complete M6 records found. Battery state remains unknown.\n")
+    if args.firmware:
+        import firmware
+        inventory = firmware.inventory(args.firmware)
+        for boot in results:
+            if "tablet" in boot:
+                boot["bt_firmware"] = firmware.match(inventory, boot)
+    print(json.dumps(results, indent=2))

@@ -239,6 +239,12 @@ static bool cmd_requires_random_addr(uint16_t opcode, uint8_t plen, const uint8_
         return true;
     if (opcode == HCI_OP_LE_CREATE_CONN && plen == 25u && frame[16] == 0x01u)
         return true;
+#ifdef SURFACE_2076
+    // The extended initiator encodes Own_Address_Type immediately after
+    // Initiator_Filter_Policy. Never let it race the initial random address.
+    if (opcode == 0x2043u && plen >= 26u && (plen - 10u) % 16u == 0u && frame[5] == 1u)
+        return true;
+#endif
     if (opcode == HCI_OP_LE_SET_EXT_SCAN_PARAMS && plen >= 3u && frame[4] == 0x01u)
         return true;
     return false;
@@ -594,6 +600,10 @@ static void handle_rx_frame(struct x1e_bt_h4 *h4, uint8_t *frame, size_t len)
             }
             return;
         }
+#ifdef SURFACE_2076
+        if (evt == 0x0Eu && plen >= 4u && get_le16(frame + 4) == HCI_OP_LE_SET_RANDOM_ADDR)
+            h4->random_addr_set = (frame[6] == 0u);
+#endif
         // Internal single-credit coex scan reconfiguration state machine
         if (evt == 0x0Eu && plen >= 4u && h4->coex_fsm != COEX_FSM_IDLE &&
             get_le16(frame + 4) == h4->coex_wait_opcode) {

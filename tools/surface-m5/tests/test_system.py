@@ -545,6 +545,32 @@ class SystemImage(unittest.TestCase):
                     bad[i]^=1
                     with self.assertRaises(ValueError):image.layout(io.BytesIO(bad),len(bad),sector)
 
+    def test_attached_image_with_matching_physical_clone(self):
+        # The live T5 can be present when the desktop source is checked.
+        isc, system, group = (str(uuid4()).upper() for _ in range(3))
+        layout = {"isc": {"index": 1, "container": isc}, "system": {"index": 2, "container": system}}
+        volumes = [dict(Roles=[r], APFSVolumeUUID=str(uuid4()), DeviceIdentifier=f"disk88s{i}")
+                   for i, r in enumerate(("System", "Data", "Preboot"), 1)]
+        containers = []
+        for whole in ("disk22", "disk77"):
+            containers.extend([
+                dict(APFSContainerUUID=isc, PhysicalStores=[dict(DeviceIdentifier=whole+"s1")],
+                     Volumes=[dict(Name=n) for n in ("xART", "iSCPreboot", "Hardware")]),
+                dict(APFSContainerUUID=system, PhysicalStores=[dict(DeviceIdentifier=whole+"s2")],
+                     Volumes=volumes if whole == "disk77" else [])])
+
+        def info(*args):
+            if args[1] == "apfs":
+                return {"Containers": containers}
+            v, = (v for v in volumes if v["DeviceIdentifier"] == args[-1])
+            return dict(VolumeUUID=v["APFSVolumeUUID"], APFSVolumeGroupID=group)
+
+        with patch.object(image, "plist", side_effect=info):
+            self.assertEqual(image.attached_group("disk77", layout)[1], group)
+            self.assertRaises(ValueError, image.attached_group, "disk99", layout)
+            containers.append(containers[-1])
+            self.assertRaises(ValueError, image.attached_group, "disk77", layout)
+
     def test_unique_group(self):
         group=str(uuid4())
         volumes=[dict(Roles=[r],APFSVolumeUUID=str(uuid4()),VolumeGroupUUID=group)

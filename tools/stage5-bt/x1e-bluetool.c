@@ -21,6 +21,19 @@ extern char **environ;
 static os_log_t g_log;
 static volatile int g_handled_scripts = 0;
 
+// The Surface profile starts before the boot volume has settled. Record
+// numeric events only and allow the desktop driver to finish its H4 survey.
+#ifdef SURFACE_2076
+#define READY_TIMEOUT 180000
+static void service_event(unsigned event)
+{
+    (void)sysctlbyname("debug.surface_bt_event", NULL, NULL, &event, sizeof(event));
+}
+#else
+#define READY_TIMEOUT 20000
+static void service_event(unsigned event) { (void)event; }
+#endif
+
 static bool query_bt_ready_once(char *fw_out, size_t fw_sz)
 {
     char stats[2048];
@@ -85,11 +98,12 @@ static bool query_tty_open(void)
 static void kick_bluetoothd_if_missed(void)
 {
     char fw[96] = "BTFW.HAMILTON.2.0.1";
-    if (!wait_bt_ready(fw, sizeof(fw), 20000)) {
-        os_log_error(g_log, "boot watchdog: kernel BT not ready after 20s");
+    if (!wait_bt_ready(fw, sizeof(fw), READY_TIMEOUT)) {
+        os_log_error(g_log, "boot watchdog: kernel BT readiness timed out");
         return;
     }
 
+    service_event(1);
     sleep(3);
     if (__atomic_load_n(&g_handled_scripts, __ATOMIC_ACQUIRE) > 0 || query_tty_open())
         return;
@@ -99,9 +113,11 @@ static void kick_bluetoothd_if_missed(void)
     int rc = posix_spawn(&pid, "/bin/launchctl", NULL, NULL, argv, environ);
     if (rc == 0 && pid > 0) {
         int st = 0;
-        (void)waitpid(pid, &st, 0);
+        pid_t waited = waitpid(pid, &st, 0);
+        service_event(waited == pid && WIFEXITED(st) && WEXITSTATUS(st)==0 ? 5 : 6);
         os_log(g_log, "boot watchdog: kicked system/com.apple.bluetoothd (pid=%d status=%d)", pid, st);
     } else {
+        service_event(6);
         os_log_error(g_log, "boot watchdog: posix_spawn launchctl failed rc=%d", rc);
     }
 }
@@ -120,13 +136,15 @@ static void handle_message(xpc_object_t msg)
     int res_code = 0;
 
     if (msg_id && strcmp(msg_id, "RunBuiltinScript") == 0) {
-        __atomic_add_fetch(&g_handled_scripts, 1, __ATOMIC_RELEASE);
+        service_event(2);
         xpc_object_t args = xpc_dictionary_get_value(msg, "kMsgArgs");
         const char *script = NULL;
         if (args && xpc_get_type(args) == XPC_TYPE_DICTIONARY)
             script = xpc_dictionary_get_string(args, "script");
 
         bool ready = wait_bt_ready(fw, sizeof(fw), 15000);
+        if (ready) __atomic_add_fetch(&g_handled_scripts, 1, __ATOMIC_RELEASE);
+        service_event(ready ? 3 : 4);
         res_code = ready ? 0 : 1;
         os_log(g_log, "RunBuiltinScript script=%{public}s ready=%d fw=%{public}s -> result=%d",
                script ? script : "(null)", ready ? 1 : 0, fw, res_code);

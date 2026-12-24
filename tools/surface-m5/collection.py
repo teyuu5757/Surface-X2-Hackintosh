@@ -18,6 +18,7 @@ sys.path.insert(0, str(HERE.parent / "surface-m2"))
 import kc
 
 BUNDLE = "org.surfacedarwin.driver.SurfaceHost"
+SAM = "org.surfacedarwin.driver.SurfaceSAM"
 DISPLAY = "org.surfacedarwin.driver.SurfaceDisplay"
 AES = "org.surfacedarwin.driver.SurfaceVirtualAES"
 AES_COMPAT = "com.x1e.driver.SoftwareAES"
@@ -25,6 +26,8 @@ AES_EAN = "com.x1e.driver.EAN"
 AES_SOURCE = HERE.parent / "stage1-kc/native-aes/X1ESoftwareAES.cpp"
 CPU_METAL = "com.x1e.driver.CpuMetal"
 ETHERNET = "com.x1e.driver.Ethernet"
+WIFI = "com.x1e.driver.Wifi"
+ATH_PIN = "61c3fac122ccfdc54c4adc70eae93c545918928c"
 UPSTREAM = HERE.parent / "stage1-kc"
 DESKTOP_DRIVERS = {
     "X1ESoftwareAES": AES_SOURCE,
@@ -47,7 +50,7 @@ NET_HEADERS = ROOT / "build/IONetworkingFamily-188"
 NET_PIN = "bb910e2b458939f6b1f53c0fa6907f258b431ea4"
 
 
-def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=False):
+def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=False, sam=False):
     if aes_probe and aes_compat:
         raise ValueError("choose one AES profile")
     if (aes_probe or aes_compat) and port != 2:
@@ -78,12 +81,41 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if port == 3:
         names.extend(["StorageMapper.inc","Stream.h","Dma.h","Resume.h","InputHub.inc","EndpointZero.h",
                       "../stage1-kc/native-usb/X1EHubResume.hpp"])
+    if sam:
+        if not desktop or port != 3:
+            raise ValueError("SAM is only for the physical desktop")
+        names.extend("../surface-m6/" + name for name in
+                     ("SurfaceSAM.cpp", "Journal.h", "Sam.h", "Uart.h", "SamAcpi.h", "SamBoot.h",
+                      "TabletAcpi.h", "Panel.h", "PanelDriver.h", "Window.h",
+                      "Touch.h", "TouchPower.h", "Rotation.h", "TouchDriver.h", "Radio.h", "Sensor.h",
+                      "Motion.h", "MotionDriver.h", "Bluetooth.h", "BluetoothDriver.h", "BluetoothService.h", "WifiBoot.h", "WifiRange.h", "WifiBoard.h",
+                      "ProbeRecord.h", "ProbePath.h", "ProbeFile.h", "ProbeEfi.h", "ProbeKernel.h",
+                      "WifiRam.h", "WifiReserve.h", "WifiStage2.h", "WifiSmmu.h", "WifiHandoff.h",
+                      "WifiPrivate.h", "BluetoothDiscovery.h"))
+        names.extend("../stage1-kc/native-bt/" + name + ext for name in
+                     ("X1EBtTty", "X1EBtH4") for ext in (".c", ".h"))
+        names.extend("../stage1-kc/native-wifi/" + name for name in
+                     ("X1EWifi.cpp", "X1EApple80211.cpp", "X1EWifiAwdl.cpp", "X1EWifiAwdl.h",
+                      "WifiScan.h", "WifiScanPolicy.h", "WifiScanResult.h"))
+        names.extend("../../patches/drivers/" + name + ".patch" for name in
+                     ("Ath12kWifi-x1e-overlay", "Ath12kWifi-awdl-ba-deadline", "Ath12kWifi-awdl-ba-session"))
+        names.append("../stage1-kc/native-input/include/IOKit/hid/IOHIDPrivateKeys.h")
+        names.extend("../stage1-kc/native-input/" + name + ext for name in
+                     ("geni-i2c", "hid-rdesc", "i2c-hid") for ext in (".c", ".h"))
+        names.extend(["../stage1-kc/native-display/X1EPlatformShared.h",
+                      "../stage1-kc/native-display/X1EAdspSurvey.h",
+                      "../stage1-kc/native-display/X1EBacklight.h",
+                      "../stage1-kc/native-display/X1EEdpAux.h"])
+        names.extend(["../stage1-kc/native-display/X1EBatteryPolicy.h",
+                      "../../patches/efi/surface-m6/0001-sam-evidence.patch"])
     if aes_probe:
         names.extend(["SurfaceVirtualAES.cpp", "../stage1-kc/native-aes/IOAESAcceleratorABI.h"])
     if aes_compat:
         names.extend(["../stage1-kc/native-aes/" + name for name in
                       ("X1ESoftwareAES.cpp", "IOAESAcceleratorABI.h", "X1EBlockModes.hpp")])
     result = {name: kc.digest(HERE / name) for name in names}
+    if sam:
+        result["Ath12kWifi"] = ATH_PIN
     if desktop:
         result["desktop-identity"] = kc.digest(DESKTOP / "machine.env")
         result["network-headers"] = NET_PIN
@@ -137,8 +169,12 @@ def resolve_slots(obj, slots):
     sp.run(["llvm-objcopy","--redefine-syms="+str(pairs),obj],check=True)
 
 
-def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=False):
-    if source is not None:
+def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=False, tablet=False):
+    if unit == "SurfaceSAM":
+        if not desktop or port != 3 or source is not None:
+            raise ValueError("invalid SAM build")
+        source = HERE.parent / "surface-m6/SurfaceSAM.cpp"
+    elif source is not None:
         if desktop:
             if port not in (2, 3) or DESKTOP_DRIVERS.get(unit) != source:
                 raise ValueError("unexpected upstream desktop source")
@@ -147,21 +183,8 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
     # Use the flags from this precise k27 build, not a host SDK or a saved argv.
     kernel = DESKTOP_KERNEL if desktop else KERNEL
     recipe = kernel.parent / "kernel-el2/obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"
-    record = json.JSONDecoder().raw_decode(recipe.read_text())[0]
-    cmd = []
-    it = iter(record["arguments"])
     obj = path / (unit+".o")
-    for arg in it:
-        if arg in ("-o", "-MF", "-MJ", "-MT", "-MQ"):
-            next(it)
-        elif arg == "-Xclang":
-            value = next(it)
-            if not value.startswith("-W"):
-                cmd.extend([arg, value])
-        elif arg == record["file"]:
-            cmd.append(str(source if source is not None else HERE / (unit+".cpp")))
-        elif not (arg in ("-MD", "-MMD", "-MP", "-g") or arg.startswith("-W")):
-            cmd.append(arg)
+    record, cmd = object_recipe(recipe, source if source is not None else HERE / (unit+".cpp"))
     cmd.extend(["-o", str(obj), "-Wall", "-Werror", "-Wno-unused-parameter",
                 "-Wno-deprecated-declarations", "-Wno-missing-designated-field-initializers",
                 "-Wno-c99-designator", "-Wno-reorder-init-list", "-Wno-deprecated-enum-enum-conversion",
@@ -177,6 +200,13 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
             if desktop:
                 cmd.extend(["-DM5_INPUT_FLOOR=1", "-DM5_INPUT_EP0=1"])
         cmd.extend(["-I",str(path),"-isystem",str(WORK/"headers")])
+    if unit == "SurfaceSAM":
+        cmd.extend(["-I", str(HERE.parent / "stage1-kc/native-input/include"),
+                    "-isystem", str(WORK / "headers")])
+    if tablet:
+        if unit != "SurfaceDisplay" or not desktop or port != 3:
+            raise ValueError("tablet panel on unsupported profile")
+        cmd.append("-DM6_TABLET=1")
     if unit == "SurfaceDisplay" and desktop:
         cmd.append("-DX1E_IOMFB_26C60=1")
     if unit == "X1EEthernet":
@@ -196,7 +226,37 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
     sp.run(cmd, cwd=record["directory"], check=True)
     if unit == "SurfaceHost" and port >= 2:
         resolve_slots(obj,slots)
-    (path / "objects.json").write_text(json.dumps([str(obj)]))
+    objects = [str(obj)]
+    if unit == "SurfaceSAM":
+        c_recipe = recipe.parents[2] / "bsd/DEVELOPMENT/tty.o.json"
+        for front in ("X1EBtTty", "X1EBtH4"):
+            src = HERE.parent / "stage1-kc/native-bt" / (front + ".c")
+            rec, args = object_recipe(c_recipe, src)
+            dest = str(path / (front + ".o"))
+            sp.run(args + ["-o", dest, "-DSURFACE_2076=1", "-Wall", "-Werror", "-Wno-unused-parameter"],
+                   cwd=rec["directory"], check=True)
+            objects.append(dest)
+    (path / "objects.json").write_text(json.dumps(objects))
+
+
+def object_recipe(recipe, source):
+    record = json.JSONDecoder().raw_decode(recipe.read_text())[0]
+    cmd = []
+    it = iter(record["arguments"])
+    for arg in it:
+        if arg in ("-o", "-MF", "-MJ", "-MT", "-MQ"):
+            next(it)
+        elif arg == "-Xclang":
+            value = next(it)
+            if not value.startswith("-W"):
+                cmd.extend([arg, value])
+        elif arg == record["file"]:
+            cmd.append(str(source))
+        elif not (arg in ("-MD", "-MMD", "-MP", "-g") or arg.startswith("-W")):
+            cmd.append(arg)
+    if cmd.count(str(source)) != 1:
+        raise ValueError("unexpected kernel compile recipe")
+    return record, cmd
 
 
 def compile_aes(path, compat=False):
@@ -226,9 +286,9 @@ def compile_aes(path, compat=False):
     return spec
 
 
-def compile_display(path, port=2, *, desktop=False):
+def compile_display(path, port=2, *, desktop=False, tablet=False):
     path.mkdir()
-    compile_object(path, port, "SurfaceDisplay", desktop=desktop)
+    compile_object(path, port, "SurfaceDisplay", desktop=desktop, tablet=tablet)
     family = "com.apple.iokit.IOMobileGraphicsFamily"
     libraries = {"com.apple.kpi." + name: "18.0.0" for name in
                  ("bsd", "iokit", "libkern", "mach", "private", "unsupported")}
@@ -380,8 +440,65 @@ def compile_desktop_driver(path, unit, port):
     return spec
 
 
-def link_desktop(tmp, target, port, build=False, *, urs1=False):
+def compile_wifi(path):
+    """Keep the independently built Ath12kWifi component out of SurfaceSAM."""
+    path.mkdir()
+    base = ROOT / "build/ath12k"
+    if (base / "src/.ref-revision").read_text().strip() != ATH_PIN:
+        raise ValueError("unexpected Ath12kWifi revision")
+    ath = json.loads((base / "obj/objects.json").read_text())
+    if len(ath) != 128 or len(set(ath)) != len(ath) or any(
+            (base / "obj") not in Path(x).resolve().parents or not Path(x).is_file() for x in ath):
+        raise ValueError("build the pinned Ath12kWifi objects before the radio profile")
+    recipe = DESKTOP_KERNEL.parent / "kernel-el2/obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"
+    objects = []
+    for unit in ("X1EWifi", "X1EApple80211", "X1EWifiAwdl"):
+        src = UPSTREAM / "native-wifi" / (unit + ".cpp")
+        rec, args = object_recipe(recipe, src)
+        obj = str(path / (unit + ".o"))
+        sp.run(args + ["-DSURFACE_2076=1", "-I", str(base / "src/include"),
+                       "-isystem", str(WORK / "headers"), "-o", obj], cwd=rec["directory"], check=True)
+        objects.append(obj)
+    (path / "objects.json").write_text(json.dumps(objects + ath))
+    deps = {"com.apple.kpi." + name: "18.0.0" for name in
+            ("bsd", "iokit", "libkern", "mach", "private", "unsupported")}
+    spec = path / "wifi.json"
+    spec.write_text(json.dumps({
+        "name": "X1EWifi", "bundle": WIFI, "version": "1.0.0",
+        "objects": str(path / "objects.json"), "libraries": deps,
+        "start": "_x1e_wifi_start", "stop": "_x1e_wifi_stop",
+        "personalities": {"X1EWifi": {"CFBundleIdentifier": WIFI, "IOClass": "X1EWifi",
+            "IOProviderClass": "IOResources", "IOResourceMatch": "SurfaceWifiReady",
+            "IOMatchCategory": "X1EWifi"}}}))
+    return spec
+
+
+def compile_sam(path):
+    path.mkdir()
+    compile_object(path, 3, "SurfaceSAM", desktop=True)
+    spec = path / "sam.json"
+    deps = {"com.apple.kpi." + name: "18.0.0" for name in
+            ("bsd", "iokit", "libkern", "mach", "private", "unsupported")}
+    deps["com.apple.iokit.IOHIDFamily"] = "2.0.0"
+    spec.write_text(json.dumps({
+        "name": "SurfaceSAM", "bundle": SAM, "version": "1.0.0",
+        "objects": str(path / "objects.json"), "libraries": deps,
+        "start": "_surface_sam_start", "stop": "_surface_sam_stop",
+        "personalities": {"SurfaceSAM": {"CFBundleIdentifier": SAM, "IOClass": "SurfaceSAM",
+            "IOProviderClass": "IOResources", "IOResourceMatch": "SurfaceM5URS0",
+            "IOMatchCategory": "SurfaceSAM"},
+            "SurfaceTouchEvent": {"IOClass": "IOHIDEventDriver", "IOProviderClass": "IOHIDInterface",
+                "CFBundleIdentifier": "com.apple.iokit.IOHIDFamily",
+                "IOParentMatch": {"IOProviderClass": "SurfaceTouchPointer"},
+                "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": 2}],
+                "HIDDefaultBehavior": "", "IOProbeScore": 1000}}}))
+    return spec
+
+
+def link_desktop(tmp, target, port, build=False, *, urs1=False, sam=False):
     """Use the original 26C60 collection with the Surface storage and GOP drivers."""
+    if sam and not urs1:
+        raise ValueError("SAM requires the dual-port desktop")
     if urs1 and port != 3:
         raise ValueError("URS1 requires Surface boot storage")
     if port not in (2, 3) or kc.digest(DESKTOP_SOURCE) != DESKTOP_PIN:
@@ -410,8 +527,11 @@ def link_desktop(tmp, target, port, build=False, *, urs1=False):
     kc.check_surface_kernel(DESKTOP_KERNEL)
 
     specs = [compile_bridge(tmp, port, desktop=True, desktop_input=urs1),
-             compile_display(tmp / "display", port, desktop=True)]
+             compile_display(tmp / "display", port, desktop=True, tablet=sam)]
     specs.extend(compile_desktop_driver(tmp / unit, unit, port) for unit in DESKTOP_DRIVERS)
+    if sam:
+        specs.append(compile_sam(tmp / "sam"))
+        specs.append(compile_wifi(tmp / "wifi"))
     roots = [line for line in (UPSTREAM / "kc-keep-x1e.txt").read_text().splitlines()
              if line and not line.startswith("#")]
     roots += ["com.apple.driver.DiskImages" + suffix for suffix in
@@ -442,6 +562,8 @@ def link_desktop(tmp, target, port, build=False, *, urs1=False):
     roots += [lib for spec in specs for lib in json.loads(spec.read_text())["libraries"]]
     required = mod["dependency_closure"](entries, roots) & set(original.entries)
     native = {BUNDLE, DISPLAY, AES_COMPAT, AES_EAN, CPU_METAL, ETHERNET}
+    if sam:
+        native.update((SAM, WIFI))
     new = parse(out.read_bytes())
     if set(new.entries) != required | native | {"com.apple.kernel"}:
         raise ValueError("Wrong 26C60 desktop member set")
@@ -450,13 +572,21 @@ def link_desktop(tmp, target, port, build=False, *, urs1=False):
     linked = plistlib.loads(new.data[at:at + info["size"]].split(b"\0")[0])["_PrelinkInfoDictionary"]
     host, = (entry for entry in linked if entry.get("CFBundleIdentifier") == BUNDLE)
     personalities = host["IOKitPersonalities"]
+    if sam:
+        for bundle, spec in zip((SAM, WIFI), specs[-2:]):
+            driver, = (entry for entry in linked if entry.get("CFBundleIdentifier") == bundle)
+            if driver["IOKitPersonalities"] != json.loads(spec.read_text())["personalities"]:
+                raise ValueError("wrong Surface radio or SAM binding")
     if (("SurfaceInputHost" in personalities) != urs1 or
             personalities != json.loads(specs[0].read_text())["personalities"]):
         raise ValueError("26C60 USB personalities differ from the selected Surface profile")
     for name in required:
         kc.check_code(kc.code(original, name), kc.code(new, name))
     record = dict(kernel=kc.digest(DESKTOP_KERNEL), source=DESKTOP_PIN, fileset=kc.digest(out),
-                  port=port, urs1=urs1, members=sorted(new.entries), inputs=inputs(port, display=True, desktop=True))
+                  port=port, urs1=urs1, members=sorted(new.entries),
+                  inputs=inputs(port, display=True, desktop=True, sam=sam))
+    if sam:
+        record["sam"] = True
     out.replace(target / "m5.kc")
     (target / "record.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")
     print("Verified", len(new.entries), "26C60 desktop members for", target.name)
@@ -466,6 +596,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--build-kernel", action="store_true")
     ap.add_argument("--urs1", action="store_true", help="add the measured URS1 input host alongside URS0")
+    ap.add_argument("--sam", action="store_true", help="M6 tablet support on the dual-port 26C60 desktop")
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument("--usb", type=Path)
     group.add_argument("--storage", type=Path, help="opt in to active URS0 with measured IORT aperture")
@@ -475,6 +606,8 @@ if __name__ == "__main__":
     group.add_argument("--virt-aes-compat", action="store_true", help="QEMU only, upstream software AES with synthetic keys")
     args = ap.parse_args()
     desktop = os.environ.get("X1E_KC_PROFILE") == "26C60"
+    if args.sam and not (args.storage and args.urs1 and desktop):
+        ap.error("--sam requires 26C60 --storage and --urs1")
     if args.urs1 and not args.storage:
         ap.error("--urs1 requires --storage")
     if args.virt_apfs or args.virt_aes_probe or args.virt_aes_compat:
@@ -489,7 +622,7 @@ if __name__ == "__main__":
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
         if desktop:
-            link_desktop(Path(tmp), dest, port, args.build_kernel, urs1=args.urs1)
+            link_desktop(Path(tmp), dest, port, args.build_kernel, urs1=args.urs1, sam=args.sam)
         else:
             link(Path(tmp), dest, port, args.build_kernel, aes_probe=args.virt_aes_probe,
                  apfs=args.virt_apfs, aes_compat=args.virt_aes_compat)

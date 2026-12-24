@@ -36,6 +36,40 @@ struct SurfaceScanout {
         uint32_t w, h;
     };
 
+#ifdef M6_TABLET
+    unsigned turns = 0;
+    void rotatedFrame()
+    {
+        // 3:2 panel. In portrait sample two of every three source pixels
+        // on both axes. Write complete contiguous rows to the GOP mapping.
+        const auto *src = reinterpret_cast<const uint32_t *>(desktop);
+        for (unsigned j = 0; j < height; ++j) {
+            auto *dst = reinterpret_cast<uint32_t *>(output + j * row);
+            if (turns == 2) {
+                for (unsigned i = 0; i < width; ++i)
+                    dst[i] = src[(height - 1 - j) * width + width - 1 - i];
+            } else {
+                const unsigned x0 = turns == 1 ? j : height - 1 - j;
+                for (unsigned i = 0; i < 1280; ++i) {
+                    unsigned y0 = turns == 1 ? 1279 - i : i;
+                    dst[800 + i] = src[(y0 * 3 / 2) * width + x0 * 3 / 2];
+                }
+            }
+        }
+    }
+    bool rotate(unsigned next)
+    {
+        if (!ready || next > 3 || width != 2880 || height != 1920 || row != width * 4) return false;
+        if (turns == next) return true;
+        turns = next;
+        if (turns & 1) __builtin_memset(output, 0, row * height);
+        if (turns) rotatedFrame();
+        else __builtin_memcpy(output, desktop, row * height);
+        drawCursor(false);
+        return true;
+    }
+#endif
+
     void drawCursor(bool restore)
     {
         if (!ready || !cw || !ch || (!restore && !cursorVisible)) return;
@@ -47,6 +81,15 @@ struct SurfaceScanout {
                 if (dx < 0 || dx >= width) continue;
                 const auto *bg = desktop + (dy * width + dx) * 4;
                 auto *out = output + dy * row + dx * 4;
+#ifdef M6_TABLET
+                if (turns == 2) out = output + (height - 1 - dy) * row + (width - 1 - dx) * 4;
+                if (turns & 1) {
+                    if (dx % 3 == 2 || dy % 3 == 2) continue;
+                    const unsigned sx = (dx * 2 + 1) / 3, sy = (dy * 2 + 1) / 3;
+                    out = output + (turns == 1 ? sx : 1919 - sx) * row +
+                          (800 + (turns == 1 ? 1279 - sy : sy)) * 4;
+                }
+#endif
                 const auto *fg = cursor + (j * cw + i) * 4;
                 if (restore || !fg[3]) {
                     __builtin_memcpy(out, bg, 4);
@@ -80,8 +123,14 @@ struct SurfaceScanout {
             for (unsigned j = 0; j < height; ++j) {
                 uint8_t *dst = desktop + j * bytes;
                 __builtin_memcpy(dst, frame->bytes + j * frame->stride, bytes);
+#ifdef M6_TABLET
+                if (turns) continue;
+#endif
                 __builtin_memcpy(output + j * row, dst, bytes);
             }
+#ifdef M6_TABLET
+            if (turns) rotatedFrame();
+#endif
             ready = true;
         } else if (pointer) {
             drawCursor(true);

@@ -169,7 +169,7 @@ def identity(report):
     return path
 
 
-def boot_tree(record, report, port, seed=None):
+def boot_tree(record, report, port, seed=None, *, radios=False):
     path = identity(report)
     fields = dict(line.split("=", 1) for line in path.read_text().splitlines())
     fields["X1E_MACHINE_ENV"] = str(path)
@@ -197,6 +197,16 @@ def boot_tree(record, report, port, seed=None):
     source["children"]["arm-io"]["children"]["gpu"] = profiles.parse_adt(
         adt_node("gpu", [("compatible", cstr("paravirtualizedgraphics,gpu")), ("surface-gop", u32(1))]))
 
+    if radios:
+        if port != 3 or len(chosen.get("mac-address-bluetooth0", b"")) != 6:
+            raise ValueError("missing physical Bluetooth identity")
+        # The UART worker updates this initial identity with HCI Read BD_ADDR.
+        source["children"]["arm-io"]["children"]["bluetooth"] = profiles.parse_adt(
+            adt_node("bluetooth", [("device_type", cstr("bluetooth")),
+                                   ("compatible", cstr("qcom,wcn7850-bt")),
+                                   ("transport-encoding", u32(1)), ("transport-speed", u32(115200)),
+                                   ("local-mac-address", chosen["mac-address-bluetooth0"])]))
+
     def encode(node):
         props = node["props"].copy()
         name = props.pop("name").rstrip(b"\0").decode("ascii")
@@ -206,9 +216,10 @@ def boot_tree(record, report, port, seed=None):
 
 
 USB_TRACE_ARG = "IOUSBHostFamily-debug=0x4"
+SAM_ARG = "surface-m61=1"
 
 
-def boot_args(layout, port, *, usb_trace=False):
+def boot_args(layout, port, *, usb_trace=False, sam=False):
     # The upstream compatibility arguments, with the Surface counter frequency
     # and UUIDs of the two prepared APFS physical stores.
     # DroidVM's host-scheduled vCPUs use longer lock and debugger IPI timeouts.
@@ -224,10 +235,16 @@ def boot_args(layout, port, *, usb_trace=False):
             f" surface-m5-isc-media={layout['isc']['partition']}")
     # On 26C60 this emits the prepared TRBs and transfer events for every
     # controller, including the boot disk. Only enable for a collection run.
+    if sam:
+        if port != 3 or usb_trace:
+            raise ValueError("SAM requires physical storage with USB trace off")
+        return args + " " + SAM_ARG
     return args + (" " + USB_TRACE_ARG if usb_trace else "")
 
 
-def evidence(base, port, *, urs1=False):
+def evidence(base, port, *, urs1=False, sam=False):
+    if sam and not urs1:
+        raise ValueError("SAM requires the dual-port desktop")
     if urs1 and port != 3:
         raise ValueError("URS1 requires Surface boot storage")
     raw = (base / "record.json").read_bytes()
@@ -236,11 +253,14 @@ def evidence(base, port, *, urs1=False):
     if urs1:
         required.update({"com.apple.driver.usb.AppleUSBHub", "com.apple.driver.usb.IOUSBHostHIDDevice",
                          "com.apple.driver.usb.AppleUSBHostCompositeDevice", "com.apple.iokit.IOHIDFamily"})
+    if sam:
+        required.add(col.WIFI)
     if (record["source"] != col.DESKTOP_PIN or record["kernel"] != col.kc.digest(col.DESKTOP_KERNEL) or
+            record.get("sam", False) is not sam or (col.SAM in record["members"]) != sam or
             record.get("urs1", False) is not urs1 or
             record["port"] != port or not required.issubset(record["members"]) or
             record["fileset"] != col.kc.digest(base / "m5.kc") or
-            record["inputs"] != col.inputs(port, display=True, desktop=True)):
+            record["inputs"] != col.inputs(port, display=True, desktop=True, sam=sam)):
         raise ValueError("unmatched 26C60 desktop collection")
     return raw
 
@@ -252,7 +272,9 @@ def header(base, tree, cache, args):
             f'#define SURFACE_M5_TREE_CRC {zlib.crc32(tree)}U\n')
 
 
-def stage(esp, base, port, tree, cache, args, *, urs1=False):
+def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
+    if sam != (SAM_ARG in args.split()) or (sam and (not urs1 or USB_TRACE_ARG in args.split())):
+        raise ValueError("unmatched SAM desktop arguments")
     if urs1 and port != 3:
         raise ValueError("URS1 requires Surface boot storage")
     if USB_TRACE_ARG in args.split() and not urs1:
@@ -261,11 +283,17 @@ def stage(esp, base, port, tree, cache, args, *, urs1=False):
             not esp.resolve().is_relative_to(col.DESKTOP.resolve())):
         raise ValueError("Stage into a new local 26C60 build directory")
     loader = (base / "efi/DarwinBoot.efi").read_bytes()
+    for marker in (b" m61-acpi=0x%x", b" m61-raw=0x%x", b" m61-bad=0x%x", b" m6-board=0x%x", b" m6-pci=0x%x", b" m6-map=0x%x", b" m6-net=0x%x", b" m6-win=0x%x", b" m6-dma=0x%x", b" m6-desc=0x%x", b" m6-skip=0x%x", b" m66-crc=0x%x"):
+        if (marker in loader) != sam:
+            raise ValueError("wrong SAM loader")
     if (loader.count(cache) != 1 or (args + "\0").encode("utf-16-le") not in loader or
             "SURFACE-M5 APFS before EBS".encode("utf-16-le") not in loader):
         raise ValueError("wrong desktop EFI")
     config = pkg.menu(port).replace(b'initrd = "m5.img"\n', b"").replace(pkg.args(port).encode(), args.encode())
     title = b'M5 macOS 27.3 (26C60)' + (b' + URS1 USB' if urs1 else b'')
+    if sam:
+        title = b'M6 macOS 27.3 (26C60) + USB + Tablet r11'
+        config = config.replace(b'Surface Pro 2076 - M5', b'Surface Pro 2076 - M6')
     config = re.sub(rb'(?m)^title = "M5 [^"]+"$', b'title = "' + title + b'"', config)
     with tempfile.TemporaryDirectory(dir=esp.parent) as tmp:
         folder = Path(tmp) / "esp"
@@ -293,6 +321,7 @@ if __name__ == "__main__":
     devices.add_argument("--virt", action="store_true")
     devices.add_argument("--storage", type=Path, help="measured URS0 Windows report")
     parser.add_argument("--urs1", action="store_true", help="use the dual-controller Surface desktop collection")
+    parser.add_argument("--sam", action="store_true", help="M6 tablet desktop including SAM battery and external power")
     parser.add_argument("--usb-trace", action="store_true", help="record verbose native 26C60 USB transfers for a diagnostic boot")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--verify", action="store_true")
@@ -300,6 +329,8 @@ if __name__ == "__main__":
     actions.add_argument("--identity-only", action="store_true", help="prepare the private identity before compiling the KC")
     actions.add_argument("--workspace-copy", type=Path, help="new local prepared image with the upstream first-login workspace job")
     options = parser.parse_args()
+    if options.sam and (not options.urs1 or options.usb_trace):
+        parser.error("--sam requires --storage and --urs1 without --usb-trace")
     if options.urs1 and (not options.storage or options.workspace_copy or options.identity_only):
         parser.error("--urs1 requires a --storage desktop build")
     if options.usb_trace and not options.urs1:
@@ -320,17 +351,17 @@ if __name__ == "__main__":
         parser.error("choose --virt or --storage")
     port, target = profile(options)
     base = col.DESKTOP / ("virt-apfs" if port == 2 else target.name)
-    record = evidence(base, port, urs1=options.urs1)
-    args = boot_args(layout, port, usb_trace=options.usb_trace)
+    record = evidence(base, port, urs1=options.urs1, sam=options.sam)
+    args = boot_args(layout, port, usb_trace=options.usb_trace, sam=options.sam)
     if options.verify or options.stage:
         tree = (base / "m5.kc.adt").read_bytes()
         seed = profiles.parse_adt(tree)["children"]["chosen"]["props"]["random-seed"]
-        if tree != boot_tree(record, report, port, seed) or (base / "SurfaceM5.h").read_text() != header(base, tree, cache, args):
+        if tree != boot_tree(record, report, port, seed, radios=options.sam) or (base / "SurfaceM5.h").read_text() != header(base, tree, cache, args):
             raise ValueError("rebuild the desktop boot inputs")
     else:
-        tree = boot_tree(record, report, port)
+        tree = boot_tree(record, report, port, radios=options.sam)
         (base / "m5.kc.adt").write_bytes(tree)
         (base / "SurfaceM5.h").write_text(header(base, tree, cache, args))
     if options.stage:
-        stage(options.stage, base, port, tree, cache, args, urs1=options.urs1)
+        stage(options.stage, base, port, tree, cache, args, urs1=options.urs1, sam=options.sam)
     print("Verified original 26C60 desktop inputs for", base.name)

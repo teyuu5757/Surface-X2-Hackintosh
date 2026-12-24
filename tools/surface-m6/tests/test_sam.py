@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: MIT
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE.parents[1] / "surface-m5"))
+import report
+import collection
+import desktop
+
+
+UART = ("uart raw=0 subr=4000000 effective=4000000 source=2 proof=1f reject=0 flags=35 parity=0 "
+        "lines=c0 rxsize=64 txsize=64 rev=1 type=1 general=2 index=0")
+PROBE = "probe acpi=1cf stage=9 wrap=300a0000 fw=201 busy=0 pins=1100 txfifo=16 rxfifo=16 div=1 cfg=2601 dfs=0"
+LINK = ("link version=120103 error=0 cid=13 len=4 tx=6 rx=240 ack=6 nak=0 hcrc=0 pcrc=0 "
+        "other=0 mismatch=0 timeout=0 retry=0 size=0 txerr=0 rxerr=0")
+POWER = ("power n=3 ac=1 state=0 pct=60 rem=30000 full=50000 unit=0 rate=0 mv=12000 "
+         "validma=1 ma=0 changes=2 history=5 published=1")
+
+
+def session(*lines, boot="hidden"):
+    return [{"bootUUID": boot, "eventMessage": "kernel: Surface M61 " + line} for line in lines]
+
+
+class Host(unittest.TestCase):
+    def test_transport_and_resource_guards(self):
+        with tempfile.TemporaryDirectory() as work:
+            exe = Path(work) / "test"
+            for name in ("acpi.c", "tablet_acpi.c", "wifi_boot.c", "wifi_reserve.c", "uart_aml.c", "uart.cpp", "sam.cpp", "tablet.cpp", "wifi_smmu.cpp"):
+                with self.subTest(source=name):
+                    cmd = ["clang", "-std=c11"] if name.endswith(".c") else ["clang++", "-std=c++17"]
+                    subprocess.run([*cmd, "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                                    HERE / name, "-o", exe], check=True)
+                    subprocess.run([exe], timeout=15, check=True)
+
+    def test_only_physical_dual_port_desktop(self):
+        layout = {"system": {"partition": "test"}, "isc": {"partition": "test"}}
+        self.assertIn(desktop.SAM_ARG, desktop.boot_args(layout, 3, sam=True).split())
+        self.assertNotIn(desktop.SAM_ARG, desktop.boot_args(layout, 3).split())
+        self.assertRaises(ValueError, desktop.boot_args, layout, 2, sam=True)
+        self.assertRaises(ValueError, desktop.boot_args, layout, 3, sam=True, usb_trace=True)
+        self.assertRaises(ValueError, collection.inputs, 2, sam=True)
+        self.assertRaises(ValueError, desktop.evidence, HERE, 3, sam=True)
+        with tempfile.TemporaryDirectory() as folder, patch.object(collection.kc, "digest", return_value="test"), \
+                patch.object(collection, "inputs", return_value={}):
+            root = Path(folder)
+            rec = dict(source=collection.DESKTOP_PIN, kernel="test", port=3, fileset="test", inputs={},
+                       members=[collection.BUNDLE, collection.DISPLAY, collection.AES_COMPAT, collection.AES_EAN,
+                                collection.CPU_METAL, collection.ETHERNET, "com.apple.driver.usb.AppleUSBHub",
+                                "com.apple.driver.usb.IOUSBHostHIDDevice", "com.apple.driver.usb.AppleUSBHostCompositeDevice",
+                                "com.apple.iokit.IOHIDFamily", collection.SAM, collection.WIFI], urs1=True, sam=True)
+            path = root / "record.json"
+            path.write_text(json.dumps(rec))
+            self.assertEqual(desktop.evidence(root, 3, urs1=True, sam=True), path.read_bytes())
+            self.assertRaises(ValueError, desktop.evidence, root, 3, urs1=True)
+            rec["members"].remove(collection.SAM)
+            path.write_text(json.dumps(rec))
+            self.assertRaises(ValueError, desktop.evidence, root, 3, urs1=True, sam=True)
+
+
+class Logs(unittest.TestCase):
+    def test_uart_diagnostics(self):
+        probe = PROBE.replace("acpi=1cf", "acpi=1df")
+        good, = report.summaries(session(UART, probe, LINK, POWER))
+        self.assertEqual(good["result"], "ac-cycle-recorded")
+        uart = good["uart"]
+        self.assertEqual((uart["raw"], uart["effective"], uart["origin"]), (0, 4000000, "SUBR/_INI"))
+        self.assertEqual((uart["data_bits"], uart["stop_bits"], uart["flow"]), (8, 1, "rts-cts"))
+        self.assertEqual(uart["lines"], 192)
+        for changed in (UART.replace("proof=1f", "proof=17"), UART.replace("source=2", "source=1"),
+                        UART.replace("reject=0", "reject=20"), UART.replace("flags=35", "flags=34")):
+            failed, = report.summaries(session(changed, probe, LINK, POWER))
+            self.assertEqual(failed["result"], "inconsistent-uart")
+        self.assertIsNone(report.decode("Surface M61 " + UART.replace("lines=c0", "lines=100")))
+        self.assertIsNone(report.decode("Surface M61 " + UART[:-2]))
+
+    def test_blocked_before_first_query(self):
+        probe = PROBE.replace("acpi=1cf stage=9", "acpi=1eb stage=0")
+        idle = "link " + " ".join(k + "=0" for k in report.FIELDS["link"].split())
+        old, = report.summaries(session(probe, idle))
+        self.assertEqual(old["probe"]["flow"], "unknown")
+        self.assertEqual(old["link"]["result"], "not-attempted")
+        bad = UART.replace("effective=4000000 source=2 proof=1f reject=0", "effective=0 source=0 proof=17 reject=1")
+        blocked, = report.summaries(session(bad, probe, idle))
+        self.assertEqual(blocked["result"], "blocked-acpi")
+        self.assertEqual(blocked["uart"]["reasons"], ["rate"])
+        self.assertNotIn("_INI", blocked["uart"]["verified"])
+
+    def test_independent_files_and_incomplete_shutdown(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp)
+            folder = data / "private/var/log"
+            folder.mkdir(parents=True)
+            valid = folder / "surface-m61-00.log"
+            content = "".join("Surface M61 " + line + "\n" for line in (PROBE, LINK, POWER))
+            valid.write_text(content)
+            (folder / "surface-m61-01.log").write_text(content[:-1])
+            (folder / "surface-m61-02.log").symlink_to(valid)
+            (folder / "surface-m61-03.log").write_text(content + "X" * 65536)
+            a, b = report.summaries(report.journals(data))
+            self.assertEqual(a["result"], "ac-cycle-recorded")
+            self.assertEqual(b["result"], "incomplete")
+
+    def test_cycles_from_one_boot_only(self):
+        rows = session(PROBE, LINK, POWER.replace("changes=2 history=5", "changes=0 history=1"))
+        rows += session(POWER, boot="second")
+        rows += session(PROBE, LINK, POWER, boot="third")
+        a, b, c = report.summaries(rows)
+        self.assertEqual(a["result"], "awaiting-ac-cycle")
+        self.assertEqual(b["result"], "reading")
+        self.assertEqual(c["result"], "ac-cycle-recorded")
+        self.assertFalse(c["samples"][-1]["charging"])
+        self.assertNotIn("third", json.dumps(c))
+
+    def test_failures_do_not_pass(self):
+        for changes in ("pct=0", "full=0", "unit=3", "n=0", "state=3", "ac=0", "history=99"):
+            key = changes.split("=")[0]
+            bad = " ".join(changes if x.startswith(key + "=") else x for x in POWER.split())
+            self.assertEqual(list(report.summaries(session(bad))), [])
+        self.assertEqual(list(report.summaries(session(POWER + " unknown=1", POWER[:-5]))), [])
+        failed, = report.summaries(session(PROBE, LINK, POWER, LINK.replace("error=0", "error=2")))
+        self.assertEqual(failed["result"], "query-no-response")
+        unbound, = report.summaries(session(PROBE, LINK, POWER.replace("published=1", "published=0")))
+        self.assertEqual(unbound["result"], "read-only-no-publisher")
+        blocked, = report.summaries(session(PROBE.replace("acpi=1cf stage=9", "acpi=40 stage=0")))
+        self.assertEqual(blocked["result"], "blocked-acpi")
+        self.assertIn("UR23-route", blocked["probe"]["missing"])
+
+    def test_private_input_is_discarded(self):
+        rows = session(PROBE, LINK, POWER.replace("validma=1", "validma=0"))
+        rows += session("unrelated-user-data", "link version=private error=0")
+        result, = report.summaries(rows)
+        self.assertIsNone(result["samples"][0]["ma"])
+        self.assertNotIn("hidden", json.dumps(result))
+        self.assertNotIn("unrelated", json.dumps(result))
