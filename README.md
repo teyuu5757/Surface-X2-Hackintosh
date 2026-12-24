@@ -16,9 +16,9 @@
 The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desktop. The `surface-pro-x2e` branch targets only the 13-inch Surface Pro, 12th Edition with Snapdragon X2 Elite. XNU uses native VHE at EL2. We keep the EL1 path for comparison and reserve `main` for upstream updates.
 
 > [!IMPORTANT]
-> **M5 · T5 readback passed on the Surface**
+> **M5 · 26C60 boot authorization pending**
 >
-> XNU runs on all 12 CPUs at EL2 with VHE. After booting from a read-only RAM disk, v3.5 started the USB controller and verified 8192 bytes from a Samsung T5. The Surface has yet to boot from an APFS root or reach the macOS desktop.
+> XNU runs on all 12 CPUs at EL2 with VHE. After booting from a read-only RAM disk, v3.5 started the USB controller and verified 8192 bytes from a Samsung T5. A QEMU diagnostic run with Cryptex signature and anti-replay checks enabled stopped because the trusted digest from the previous boot stage was unavailable. Desktop acceptance on the Surface remains pending.
 >
 > [M5 USB and APFS](docs/en/surface-m5.md) · The current T5 has only the M5 entry. M1–M4 key numbers below apply to the archived packages.
 
@@ -31,7 +31,7 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 | **M2** · First kernel output | **Passed on hardware** · One CPU, 4 KiB pages, 13 IRQ 26 interrupts and a normal return to Windows. | Observe `SURFACE M2 PASS` on the Surface with one CPU, 4 KiB pages and a positive timer interrupt count. Boot Windows again. |
 | **M3** · RAM disk | **Functional test passed on hardware** · One documented `SURFACE M3 PASS` and a normal return to Windows. | PID 1 starts `probe.bin` and `wait4` reaps that child with exit code 42 and signal 0. Check the return to Windows. Three consecutive cold boots remain a separate stability check. |
 | **M4** · SMP and usable memory | **Hardware passed** · Keys 4, 5 and 9 passed with two cores in one cluster, two across clusters and all 12 cores respectively. | Bring up two cores in one cluster, then span clusters and reach all 12 cores. Verify per-core IPIs and timers. Keep reserved ranges out of usable memory. |
-| **M5** · Usable desktop | **In progress** · T5 file readback passed on hardware. QEMU verified 27.3 Data writes, native USB input and display registration. Startup still stops at PID 1. | Boot an APFS system volume on an external SSD with software rendering. Check WindowServer, USB input and file readback under 30 minutes of light use and across three cold boots. |
+| **M5** · Usable desktop | **Boot authorization pending** · T5 file readback passed on hardware. QEMU mounted the 27.3 APFS volumes. Cryptex anti-replay validation still blocks boot. | Boot an external APFS system volume with signature and anti-replay checks enabled. Verify WindowServer software composition, USB input and file readback during 30 minutes of light use and across three cold boots. |
 | **M6** · Tablet features | **Planned** | Integrate the Surface Aggregator Module (SAM). Check battery and temperature readings, brightness, trackpad, touch after rotation, Wi-Fi and Bluetooth. Attach and detach the keyboard ten times without stuck keys. |
 | **M7** · Subsystem optimization | **Planned** | Start internal NVMe testing read-only. Validate Metal, audio, cameras, video codecs, NPU, USB4 and sleep/wake independently. |
 

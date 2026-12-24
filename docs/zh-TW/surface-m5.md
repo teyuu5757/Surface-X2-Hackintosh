@@ -2,6 +2,22 @@
 
 **[measured] 2026-12-24 · Surface 2076 已從 T5 讀回測試檔案。QEMU 已掛載封印的系統快照並進入系統自帶的 `launchd`。桌面尚未通過。** 本階段延續 [M4](surface-m4.md) 的原生 EL2 VHE、12 核、12 GiB 記憶體視窗和 4 KiB 頁。
 
+## 開機流程對照
+
+M5 的相容性目標是透過軟體相容層和本機準備的系統映像檔驗證可操作桌面，涵蓋 WindowServer、USB 鍵盤滑鼠、APFS Data 讀寫與持續運作。
+
+[upstream] 國光的 26C60 桌面流程從 Insyde UEFI 進入 UniXNU 和 DarwinBoot，再交接給 Gunyah 下的 EL1 XNU。系統磁碟先經 Apple 安裝程式建立，實機使用經 hosted 流程準備的副本和開發相容設定。[原版開機鏈](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/359899021b9aefd60f2b47acd942dbb0fc907efa/docs/zh-TW/architecture.md#L5-L16)
+
+[measured] Surface 的 26C60 EL2 QEMU 診斷已掛載 System、Preboot 和 Data，並啟動 `launchd`。AppleImage4 通過 Cryptex 簽章、身分與版本策略驗證，隨後在防重播驗證記錄 `unable to obtain previous stage digest` 並拒絕掛載。獨立複測的 `pid1-hcr` 在 EL2 完成 104 次簽章頁面檢查並執行 Apple 簽署的 `dyld`。該複測涵蓋使用者空間的程式碼簽章。
+
+[inference] 目前軟體阻塞是上一開機階段的授權交接。相同開機策略與映像檔下僅切換 EL1/EL2 的 Cryptex 對照仍待驗證。Surface 桌面版仍缺少可供 AppleImage4 驗證的開機授權。Apple 的文件說明了 iBoot 如何從本機開機策略向 XNU 發布 Cryptex 清單的驗證依據。[Apple LocalPolicy 文件](https://support.apple.com/en-gb/guide/security/secc745a0845/web)
+
+## 桌面相容性診斷
+
+[measured] 互動觀察中，終端機顯示本地 zsh 提示符號，虛擬 USB 鍵盤執行 `echo surface-m5-desktop>m5-gui.txt`、`cat m5-gui.txt` 和 `sync`。終端機顯示預期內容，獨立唯讀的虛擬機器磁碟副本逐位元組驗證該檔案與 4096 位元組 Data 驗證檔案均通過。Data 卷也新建了 39507 位元組的終端機偏好檔案和 zsh 工作階段紀錄。
+
+[measured] 本輪互動觀察在 30 分鐘驗收區間完成前停止。上述檔案讀回取自觀察期間的唯讀磁碟副本。
+
 ## 實機結果與操作
 
 [measured] T5 只保留一個 M5 選項，按 `1`、Enter 或等待 10 秒。舊九項及其專用檔案已從磁碟移除，儲存庫仍保留歷史建置工具。打包器只生成本機目錄。部署前備份外接磁碟的主備 GPT 與整個 FAT32 開機分割區，核對裝置型號、容量和分割區。不要改內部磁碟、韌體分割區或 BootOrder。

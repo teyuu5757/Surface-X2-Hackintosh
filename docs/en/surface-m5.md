@@ -2,6 +2,22 @@
 
 **[measured] 2026-12-24 · Surface 2076 read the test file from the T5. QEMU mounted the sealed System snapshot and reached Apple's `launchd`. Desktop acceptance remains open.** This stage reuses [M4](surface-m4.md) with native EL2 VHE, 12 CPUs, a 12 GiB memory window and 4 KiB pages.
 
+## Boot flow comparison
+
+M5 uses software compatibility and a locally prepared system image to evaluate a usable desktop. The functional checks cover WindowServer, USB keyboard and mouse input, APFS Data reads and writes, and sustained operation.
+
+[upstream] The Snapdragon-Hackintosh 26C60 desktop flow starts at Insyde UEFI, runs UniXNU and DarwinBoot, and hands off to EL1 XNU under Gunyah. Apple's installer creates the original disk. The hardware desktop uses a copy prepared for the hosted flow and a development compatibility configuration. [Upstream boot flow](https://github.com/sqlsec/Snapdragon-Hackintosh/blob/359899021b9aefd60f2b47acd942dbb0fc907efa/docs/en/architecture.md#L5-L16)
+
+[measured] The Surface 26C60 EL2 diagnostic in QEMU mounted System, Preboot and Data and started `launchd`. AppleImage4 accepted the Cryptex signature, identity and version policy. During the subsequent anti-replay evaluation, it reported `unable to obtain previous stage digest` and refused the graft. A separate `pid1-hcr` rerun completed 104 signed-page checks at EL2 and ran Apple's signed `dyld`. That rerun covers userspace code signing.
+
+[inference] The observed software blocker is the boot authorization handoff from the previous stage. A Cryptex comparison that changes only EL1 versus EL2 under the same boot policy and image remains pending. The Surface desktop still needs boot authorization that AppleImage4 can verify. Apple documents how iBoot publishes the Cryptex manifest measurement from the local boot policy for XNU to check. [Apple LocalPolicy documentation](https://support.apple.com/en-gb/guide/security/secc745a0845/web)
+
+## Desktop compatibility diagnostics
+
+[measured] During interactive observation, Terminal displayed the local zsh prompt. Virtual USB keyboard input executed `echo surface-m5-desktop>m5-gui.txt`, `cat m5-gui.txt` and `sync`. Terminal displayed the expected text, and a separate read-only clone of the guest disk independently verified the exact file bytes and the 4096-byte Data marker. Terminal's 39507-byte preferences file and a zsh session record were also created on the guest Data volume.
+
+[measured] The interactive run stopped before the 30-minute acceptance interval finished. The file readback above used a read-only clone taken during the run.
+
 ## Surface results and test procedure
 
 [measured] The T5 has one M5 entry. Select it with `1`, Enter or the 10-second timeout. The nine previous entries and their dedicated files have been removed from the drive. Their build tools remain in Git. The packager only creates local directories. Before deploying, back up both GPT copies and the entire FAT32 boot partition on the external disk. Verify the model, capacity and partition layout. Leave the internal drive, firmware partitions and BootOrder untouched.
