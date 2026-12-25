@@ -173,9 +173,13 @@ STATIC VOID M66Capture (M66Record *Record, M6Ram *Ram, UINT32 Board,
   V[M66_magic]=M66_SIGNATURE; V[M66_phase]=1;
   V[M66_revision]=gST->FirmwareRevision;
   V[M66_session]=(UINT32)M66Ticks() | 1U;
-  V[M66_board]=Board; V[M66_fabric]=Fabric; V[M66_pci]=Pci; V[M66_window]=Window;
+  V[M66_board]=(V[M66_board]&0xffffffff00000000ULL)|Board;
+  V[M66_fabric]=Fabric; V[M66_pci]=Pci; V[M66_window]=Window;
   if (Ram) { V[M66_pool]=Ram->pool; V[M66_pool_bytes]=Ram->bytes; V[M66_pool_kind]=M6BootData; }
   M66Cpu(V);
+#ifdef M7_TAG
+  V[M66_board] |= (M66Word)M7Platform(Board, (UINT32)V[M66_el]) << 32;
+#endif
   V[M66_result]=M66_NoRoute;
   if (M6Has(Board,M6_PCI) && (Fabric&31)==31 && V[M66_smmu]==M66_MMIO && V[M66_sid]==M66_SID &&
       V[M66_ecam]==0x780000000ULL && V[M66_el]==2 && V[M66_frequency]) {
@@ -203,6 +207,12 @@ STATIC VOID M66Finish (EFI_HANDLE Volume, EFI_FILE_PROTOCOL *Root, M66Record *R,
       (UINT32)R->v[M66_session],Status,Us,(UINT32)R->v[127],(UINT32)R->v[M66_result]);
   Print(L"SURFACE-M6.6 EFI result=%u capture_us=%u file=%u file_us=%u\n",
         (UINT32)R->v[M66_result],(UINT32)R->v[M66_elapsed_us],Status,Us);
+#ifdef M7_TAG
+  At=AsciiStrLen(Args);
+  if (At+24<Capacity)
+    AsciiSPrint(Args+At,Capacity-At," m7-gpu=0x%x",(UINT32)(R->v[M66_board]>>32));
+  Print(L"SURFACE-M7 GPU evidence=%x\n",(UINT32)(R->v[M66_board]>>32));
+#endif
 }
 
 #include "WifiHandoff.h"

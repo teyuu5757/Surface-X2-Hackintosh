@@ -3,6 +3,9 @@
 #include <Guid/Acpi.h>
 #include "SamAcpi.h"
 #include "TabletAcpi.h"
+#if __has_include("GpuBoot.h")
+#include "GpuBoot.h"
+#endif
 #include <Protocol/PciIo.h>
 #include <IndustryStandard/Acpi.h>
 #include "WifiBoot.h"
@@ -129,6 +132,9 @@ M61Evidence (M61Serial *Serial, UINT32 *Board, UINT32 *Fabric, M66Word *V)
   UINTN Key;
   UINT32 Version;
   UINT32 Flags = 0;
+#ifdef M7_TAG
+  UINT32 Gpu = M7_TAG;
+#endif
   Memory.Map = AllocatePool (Memory.Size);
   if (!Memory.Map) return 0;
   EFI_STATUS Status = gBS->GetMemoryMap (&Memory.Size, Memory.Map, &Key, &Memory.Step, &Version);
@@ -145,6 +151,10 @@ M61Evidence (M61Serial *Serial, UINT32 *Board, UINT32 *Fabric, M66Word *V)
     if (D->Type == EfiReservedMemoryType && !(D->Attribute & (EFI_MEMORY_RP | EFI_MEMORY_RUNTIME)) &&
         D->NumberOfPages <= MAX_UINTN / EFI_PAGE_SIZE) {
       UINT64 Span = D->NumberOfPages * EFI_PAGE_SIZE;
+#ifdef M7_TAG
+      if (D->PhysicalStart <= 0x81c60000 && Span >= 0x81c80000 - D->PhysicalStart)
+        Gpu |= M7_CMDDB;
+#endif
       if (D->PhysicalStart <= 0x89e00000 && Span >= 0x8d800000 - D->PhysicalStart) *Fabric |= 64;
       if (D->PhysicalStart <= 0x8d800000 && Span >= 0x8d880000 - D->PhysicalStart) *Fabric |= 128;
     }
@@ -159,6 +169,9 @@ M61Evidence (M61Serial *Serial, UINT32 *Board, UINT32 *Fabric, M66Word *V)
         UINT64 Dsdt = M61U32 (F + 4) >= 148 ? ReadUnaligned64 ((CONST UINT64 *)(F + 140)) : 0;
         Aml = M61Table (&Memory, Dsdt ? Dsdt : M61U32 (F + 40), "DSDT", 36);
         if (Aml) Flags |= M61_DSDT;
+#ifdef M7_TAG
+        if (Aml) Gpu = M7BootTable (Gpu, Aml, M61U32 (Aml + 4), 1);
+#endif
       } else {
         Aml = M61Table (&Memory, Entry, "SSDT", 36);
       }
@@ -166,6 +179,9 @@ M61Evidence (M61Serial *Serial, UINT32 *Board, UINT32 *Fabric, M66Word *V)
         CONST UINT8 *Iort = M61Table (&Memory, Entry, "IORT", 48);
         CONST UINT8 *Mcfg = M61Table (&Memory, Entry, "MCFG", 44);
         if (Iort) *Fabric |= 1 | (M6IortTrace (Iort, M61U32 (Iort + 4), V) << 1);
+#ifdef M7_TAG
+        if (Iort) Gpu = M7BootTable (Gpu, Iort, M61U32 (Iort + 4), 0);
+#endif
         if (Mcfg) *Fabric |= 8 | (M6EcamTrace (Mcfg, M61U32 (Mcfg + 4), V) << 4);
         continue;
       }
@@ -174,6 +190,9 @@ M61Evidence (M61Serial *Serial, UINT32 *Board, UINT32 *Fabric, M66Word *V)
     }
   }
 Done:
+#ifdef M7_TAG
+  V[M66_board] = (M66Word)Gpu << 32;
+#endif
   FreePool (Memory.Map);
   return Flags;
 }

@@ -159,6 +159,9 @@ if [ "${1:-}" = --surface-m2 ] || [ "$M3" = 1 ]; then
             if [[ "$M5" == storage-urs1-sam ]]; then
               patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/patches/efi/surface-m6/0001-sam-evidence.patch"
               cp "$ROOT_DIR"/tools/surface-m6/{SamAcpi,SamBoot,TabletAcpi,WifiBoot,WifiRange,WifiRam,WifiReserve,WifiHandoff,ProbeRecord,ProbePath,ProbeFile,ProbeEfi}.h "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
+              if [[ -n "${SURFACE_M7_FIRMWARE:-}" ]]; then
+                cp "$ROOT_DIR"/tools/surface-m7/{AdrenoProbe,GpuBoot}.h "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
+              fi
             fi
             cp "$M5_ROOT/$M5/SurfaceM5.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
           else

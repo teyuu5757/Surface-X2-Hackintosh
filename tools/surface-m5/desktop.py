@@ -283,6 +283,9 @@ def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
             not esp.resolve().is_relative_to(col.DESKTOP.resolve())):
         raise ValueError("Stage into a new local 26C60 build directory")
     loader = (base / "efi/DarwinBoot.efi").read_bytes()
+    gpu = sam and bool(col.gpu_firmware())
+    if (b" m7-gpu=0x%x" in loader) != gpu:
+        raise ValueError("M7 evidence and desktop collection disagree")
     for marker in (b" m61-acpi=0x%x", b" m61-raw=0x%x", b" m61-bad=0x%x", b" m6-board=0x%x", b" m6-pci=0x%x", b" m6-map=0x%x", b" m6-net=0x%x", b" m6-win=0x%x", b" m6-dma=0x%x", b" m6-desc=0x%x", b" m6-skip=0x%x", b" m66-crc=0x%x"):
         if (marker in loader) != sam:
             raise ValueError("wrong SAM loader")
@@ -291,7 +294,10 @@ def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
         raise ValueError("wrong desktop EFI")
     config = pkg.menu(port).replace(b'initrd = "m5.img"\n', b"").replace(pkg.args(port).encode(), args.encode())
     title = b'M5 macOS 27.3 (26C60)' + (b' + URS1 USB' if urs1 else b'')
-    if sam:
+    if gpu:
+        title = b'M7 macOS 27.3 (26C60) + Tablet + GPU trial 6'
+        config = config.replace(b'Surface Pro 2076 - M5', b'Surface Pro 2076 - M7')
+    elif sam:
         title = b'M6 macOS 27.3 (26C60) + USB + Tablet r15'
         config = config.replace(b'Surface Pro 2076 - M5', b'Surface Pro 2076 - M6')
     config = re.sub(rb'(?m)^title = "M5 [^"]+"$', b'title = "' + title + b'"', config)

@@ -35,7 +35,7 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 | **M4** · SMP and usable memory | **Hardware passed** · Keys 4, 5 and 9 passed with two cores in one cluster, two across clusters and all 12 cores respectively. | Bring up two cores in one cluster, then span clusters and reach all 12 cores. Verify per-core IPIs and timers. Keep reserved ranges out of usable memory. |
 | **M5** · Usable desktop | **Complete for now** · Hardware tests confirmed T5 boot, the desktop on the internal screen and mouse input on the second USB-C port. | Boot an external APFS system volume prepared with the upstream hosted flow (unsealed root, `lp-sip0`, staged cryptex contents). Verify WindowServer software composition, USB input and file readback during 30 minutes of light use and across three cold boots. |
 | **M6** · Tablet features | [**Current round complete**](docs/en/surface-m6.md) · Power, touch, brightness and Wi-Fi work on hardware. Bluetooth LE reception is confirmed. | Automatic rotation remains unimplemented. Bluetooth pairing, Wi-Fi reconnection and sustained transfers await testing. Type Cover and trackpad work is deferred. |
-| **M7** · Subsystem optimization | **Planned** | Start internal NVMe testing read-only. Validate Metal, audio, cameras, video codecs, NPU, USB4 and sleep/wake independently. |
+| **M7** · Subsystem optimization | [**M7.1–M7.3 · Combined GPU trial r6**](docs/en/surface-m7.md) · The r6 Surface run passed GPU startup, the 256-pixel offscreen write, shutdown and resource restoration. The desktop still uses CPU rendering. | Validate Adreno X2-85 rendering and integrate Metal. Validate internal NVMe (read-only first), audio, cameras, video codecs, NPU, USB4 and sleep/wake separately. |
 
 ## Hardware and emulator evidence
 
@@ -114,6 +114,7 @@ These tables are reserved for measurements on the target Surface. Blank cells me
 | [`tools/surface-m4/`](tools/surface-m4/) | CPU groups, memory checks, nine-entry diagnostic and emulator tests |
 | [`tools/surface-m5/`](tools/surface-m5/) | Dual-controller USB desktop, APFS boot, endpoint zero log analysis and QEMU tests |
 | [`tools/surface-m6/`](tools/surface-m6/) | Tablet drivers, Wi-Fi initialization and scanning, Bluetooth and hardware log analysis |
+| [`tools/surface-m7/`](tools/surface-m7/) | Adreno X2-85 identification, GMU startup, offscreen test and log decoder |
 
 Run the host unit tests with Python 3.9 or later from the repository root. The [M2 test guide](docs/en/surface-m2.md) lists build dependencies and emulator cases. See the [M3 guide](docs/en/surface-m3.md) for the boot screen and hardware acceptance steps. The [M4 guide](docs/en/surface-m4.md) maps keys 4–9 to test profiles and explains the per-CPU report.
 
@@ -123,6 +124,7 @@ python3 -m unittest discover -s tools/surface-m3/tests
 python3 -m unittest discover -s tools/surface-m4/tests
 python3 -m unittest discover -s tools/surface-m5/tests
 python3 -m unittest discover -s tools/surface-m6/tests
+python3 -m unittest discover -s tools/surface-m7/tests
 ```
 
 > [!WARNING]

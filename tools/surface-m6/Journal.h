@@ -17,6 +17,9 @@ struct Journal {
     uint64_t fileID = 0;
     unsigned used = 0, offset = 0;
     int previousError = 0;
+#ifdef SURFACE_M7
+    bool gpuTrial = false;
+#endif
 
     void line(const char *format, ...) __attribute__((format(printf, 2, 3)))
     {
@@ -57,6 +60,13 @@ struct Journal {
         }
         const int flags = FWRITE | (prior ? 0 : O_CREAT | O_EXCL);
         if (!prior) {
+#ifdef SURFACE_M7
+            if (gpuTrial && !pair) {
+                // The durable first checkpoint also guards the next boot.
+                snprintf(name, sizeof(path), "%s/private/var/log/surface-m7-r6.log", mount);
+                err = vnode_open(name, flags, 0600, lookup, &vp, ctx);
+            } else
+#endif
             for (unsigned i = 0; i < 64; ++i) {
                 if (pair) snprintf(name, sizeof(local), "%s/private/var/log/surface-m66-%02u.bin", mount, i);
                 else snprintf(name, sizeof(path), "%s/private/var/log/surface-m61-%02u.log", mount, i);

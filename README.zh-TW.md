@@ -35,7 +35,7 @@
 | **M4** · 多核與可用記憶體 | **實機功能通過** · 同叢集雙核、跨叢集雙核及雙叢集 12 核心分別通過按鍵 4、5、9 的測試。 | 從同叢集雙核擴展到跨叢集全 12 核。逐核驗證 IPI 與計時器，擴展可用記憶體時避開保留區。 |
 | **M5** · 可操作桌面 | **暫時完成** · T5 開機、內建螢幕桌面和第二個 USB-C 連接埠的滑鼠輸入已通過實機測試。 | 從外接 SSD 啟動以上游 hosted 流程準備的 APFS 系統卷（未封印根、`lp-sip0`、預鋪 cryptex 內容）。驗證 WindowServer 軟體繪圖、USB 鍵盤滑鼠、檔案讀回、30 分鐘輕負載和三次冷開機。 |
 | **M6** · 平板體驗 | [**本輪收尾**](docs/zh-TW/surface-m6.md) · 電源、觸控、亮度及 Wi-Fi 實機可用，已收到藍牙低功耗廣播。 | 自動旋轉待實作。藍牙配對、Wi-Fi 自動重新連線與持續傳輸留待複測。鍵盤蓋及其觸控板延期。 |
-| **M7** · 專項最佳化 | **待開發** | 內建 NVMe 從唯讀驗證開始。分別驗收 Metal、音訊、相機、影片編解碼、NPU、USB4 和睡眠喚醒。 |
+| **M7** · 專項最佳化 | [**M7.1–M7.3 · GPU 整合試驗 r6**](docs/zh-TW/surface-m7.md) · r6 實機通過 GPU 啟動、256 個像素離屏寫入與讀回、停機及資源復原。桌面仍以 CPU 算繪。 | 下一步驗證 Adreno X2-85 圖形算繪，再接入 Metal。後續分別驗收內建 NVMe（先唯讀）、音訊、相機、影片編解碼、NPU、USB4 和睡眠喚醒。 |
 
 ## 實機與模擬器各自驗證了什麼
 
@@ -114,6 +114,7 @@
 | [`tools/surface-m4/`](tools/surface-m4/) | 核心群組設定、記憶體範圍檢查、九個開機選項的診斷套件與模擬測試 |
 | [`tools/surface-m5/`](tools/surface-m5/) | 雙埠 USB 桌面、APFS 開機、端點 0 記錄分析和 QEMU 測試 |
 | [`tools/surface-m6/`](tools/surface-m6/) | 平板驅動程式、Wi-Fi 啟動與掃描、藍牙及實機記錄分析 |
+| [`tools/surface-m7/`](tools/surface-m7/) | Adreno X2-85 識別、GMU 啟動、離屏測試與日誌解析 |
 
 在儲存庫根目錄以 Python 3.9 或更新版本執行主機單元測試。完整建置相依項目和模擬器測試案例見 [M2 驗證指南](docs/zh-TW/surface-m2.md)。結果畫面範例與實機驗收步驟見 [M3 指南](docs/zh-TW/surface-m3.md)。[M4 指南](docs/zh-TW/surface-m4.md)列出按鍵 4–9 對應的設定與逐核心驗收方法。
 
@@ -123,6 +124,7 @@ python3 -m unittest discover -s tools/surface-m3/tests
 python3 -m unittest discover -s tools/surface-m4/tests
 python3 -m unittest discover -s tools/surface-m5/tests
 python3 -m unittest discover -s tools/surface-m6/tests
+python3 -m unittest discover -s tools/surface-m7/tests
 ```
 
 > [!WARNING]

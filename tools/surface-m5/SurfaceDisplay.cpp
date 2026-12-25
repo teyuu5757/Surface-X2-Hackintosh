@@ -154,6 +154,10 @@ class SurfaceDisplay : public IOMobileFramebufferLegacy {
     bool waitReleased = false;
     uint32_t seenLayerMasks = 0;
     unsigned frames = 0, ticks = 0;
+#ifdef SURFACE_M7
+    uint64_t copyTime = 0;
+    unsigned slowCopies = 0, peakCopy = 0;
+#endif
     DisplayColorRemapMode colorRemap = static_cast<DisplayColorRemapMode>(0);
     static constexpr unsigned kSwapInfoRing = 6;
     FrameInfo swapInfo[kSwapInfoRing] = {};
@@ -656,8 +660,31 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
         IOLog("Surface M5 GOP presenting main %ux%u\n", scan.width, scan.height);
         PE_initialize_console(nullptr, kPEDisableScreen);
     }
+#ifdef SURFACE_M7
+    uint64_t before = 0;
+    if (mainReady) clock_get_uptime(&before);
+#endif
     scan.present(mainReady ? &main.pixels : nullptr, cursorReady ? &cursor.pixels : nullptr, x, y);
     __asm__ volatile("dsb oshst" ::: "memory");
+#ifdef SURFACE_M7
+    if (mainReady) {
+        uint64_t now, ns;
+        clock_get_uptime(&now);
+        absolutetime_to_nanoseconds(now-before, &ns);
+        unsigned us = unsigned(ns/1000);
+        copyTime += us;
+        slowCopies += us >= 16667;
+        if (us>peakCopy) peakCopy=us;
+        if (frames<2 || (frames&31)==0) {
+            if (auto *r = IOService::getResourceService()) {
+                r->setProperty("SurfaceM7MeanUS",copyTime/(frames+1),64);
+                r->setProperty("SurfaceM7MaxUS",peakCopy,32);
+                r->setProperty("SurfaceM7Slow",slowCopies,32);
+                r->setProperty("SurfaceM7Frames",frames+1,32);
+            }
+        }
+    }
+#endif
     if (mainReady && ++frames == 1) IOLog("Surface M5 GOP first BGRA frame\n");
     return true;
 }

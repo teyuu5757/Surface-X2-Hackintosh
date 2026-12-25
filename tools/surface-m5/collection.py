@@ -18,6 +18,14 @@ from board import HERE, ROOT, WORK, profile
 sys.path.insert(0, str(HERE.parent / "surface-m2"))
 import kc
 
+
+def gpu_firmware(header=None):
+    directory = os.environ.get("SURFACE_M7_FIRMWARE")
+    if not directory:
+        return {}
+    prepare = runpy.run_path(str(HERE.parent / "surface-m7/firmware.py"))["prepare"]
+    return prepare(directory, header)
+
 BUNDLE = "org.surfacedarwin.driver.SurfaceHost"
 SAM = "org.surfacedarwin.driver.SurfaceSAM"
 DISPLAY = "org.surfacedarwin.driver.SurfaceDisplay"
@@ -119,6 +127,12 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     result = {name: kc.digest(HERE / name) for name in names}
     if sam:
         result["Ath12kWifi"] = ATH_PIN
+        firmware = gpu_firmware()
+        if firmware:
+            result.update(firmware)
+            for name in ("AdrenoProbe.h", "GpuBoot.h", "GpuMemory.h", "GpuProtocol.h",
+                         "GpuTrial.h", "GpuDriver.h", "firmware.py"):
+                result["../surface-m7/" + name] = kc.digest(HERE.parent / "surface-m7" / name)
     if desktop:
         result["desktop-identity"] = kc.digest(DESKTOP / "machine.env")
         result["network-headers"] = NET_PIN
@@ -206,10 +220,14 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
     if unit == "SurfaceSAM":
         cmd.extend(["-I", str(HERE.parent / "stage1-kc/native-input/include"),
                     "-isystem", str(WORK / "headers")])
+        if gpu_firmware(path / "GpuImages.h"):
+            cmd.extend(["-DSURFACE_M7=1", "-I", str(path)])
     if tablet:
         if unit not in ("SurfaceDisplay", "X1EEthernet") or not desktop or port != 3:
             raise ValueError("tablet driver on unsupported profile")
         cmd.append("-DM6_TABLET=1" if unit == "SurfaceDisplay" else "-DSURFACE_2076=1")
+        if unit == "SurfaceDisplay" and os.environ.get("SURFACE_M7_FIRMWARE"):
+            cmd.append("-DSURFACE_M7=1")
     if unit == "SurfaceDisplay" and desktop:
         cmd.append("-DX1E_IOMFB_26C60=1")
     if unit == "X1EEthernet":
