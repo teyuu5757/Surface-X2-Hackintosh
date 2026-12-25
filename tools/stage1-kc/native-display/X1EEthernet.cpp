@@ -86,6 +86,9 @@ static_assert(sizeof(sheng_awdl_iouc_ring_state) == 8u, "IO80211 event pipe ring
 
 // The Wi-Fi port's request handlers (X1EApple80211.cpp), set when X1EWifi attaches.
 int (*volatile gWifiRequest)(unsigned long, void *) = nullptr;
+#ifdef SURFACE_2076
+surface6::WifiScanBridge *gWifiScans = nullptr;
+#endif
 int (*volatile gWifiKernelRequest)(unsigned long, void *, void *, uint32_t) = nullptr;
 // The AWDL port's request handlers (X1EWifiAwdl.cpp), set when X1EWifi attaches to awdl0.
 int (*volatile gAwdlRequest)(unsigned long, void *) = nullptr;
@@ -138,6 +141,10 @@ class X1EWifiUserClient : public IOUserClient {
         kInputSizeLarge = 0x3c030, kRequestAtLarge = 0x3c008, kDataMaxLarge = 0x3c000,
         kDataAt = 8
     };
+#ifdef SURFACE_2076
+    surface6::WifiScanCursor fScan{};
+    IOLock *fScanLock = nullptr;
+#endif
     bool fAdministrator = false;
     bool fIsAwdl = false;
     IOBufferMemoryDescriptor *fEventRingBuffer = nullptr;
@@ -156,6 +163,10 @@ public:
     {
         if (!IOUserClient::initWithTask(owningTask, securityID, type))
             return false;
+#ifdef SURFACE_2076
+        fScanLock = IOLockAlloc();
+        if (!fScanLock) return false;
+#endif
         fAdministrator = clientHasPrivilege(securityID, kIOClientPrivilegeAdministrator) == kIOReturnSuccess;
         return true;
     }
@@ -315,6 +326,9 @@ public:
         haltEventPipe();
         OSSafeReleaseNULL(fEventRingBuffer);
         OSSafeReleaseNULL(fEventRingState);
+#ifdef SURFACE_2076
+        if (fScanLock) IOLockFree(fScanLock);
+#endif
         IOUserClient::free();
     }
     static IOReturn answerByte(IOExternalMethodArguments *args, uint8_t value)
@@ -323,6 +337,22 @@ public:
             return kIOReturnBadArgument;
         *static_cast<uint8_t *>(args->structureOutput) = value;
         args->structureOutputSize = 1;
+        return kIOReturnSuccess;
+    }
+    static IOReturn copyReply(IOExternalMethodArguments *args, const void *from, uint32_t bytes)
+    {
+        if (IOMemoryDescriptor *out = args->structureOutputDescriptor) {
+            const uint32_t n = bytes < args->structureOutputDescriptorSize ? bytes : args->structureOutputDescriptorSize;
+            if (out->prepare() != kIOReturnSuccess) return kIOReturnVMError;
+            const bool ok = out->writeBytes(0, from, n) == n;
+            const IOReturn status = out->complete();
+            if (!ok || status != kIOReturnSuccess) return kIOReturnVMError;
+            args->structureOutputDescriptorSize = n;
+        } else if (args->structureOutput) {
+            const uint32_t n = bytes < args->structureOutputSize ? bytes : args->structureOutputSize;
+            memcpy(args->structureOutput, from, n);
+            args->structureOutputSize = n;
+        }
         return kIOReturnSuccess;
     }
     IOReturn request(IOExternalMethodArguments *args)
@@ -380,6 +410,25 @@ public:
                         memset(input + kDataAt + sent, 0, length - sent);
                     int32_t reqType = 0;
                     memcpy(&reqType, input + requestAt + 16, 4);
+#ifdef SURFACE_2076
+                    if (!fIsAwdl && gWifiScans) {
+                        auto &b = *gWifiScans;
+                        b.add(b.dispatched);
+                        if (!set && reqType == 11) {
+                            const unsigned available = (args->structureOutputDescriptor || args->structureOutput) ? room : 0;
+                            IOLockLock(fScanLock);
+                            result = fScan.deliver(b, input + kDataAt, length, available,
+                                [args](const void *data, unsigned bytes) { return copyReply(args, data, bytes); });
+                            IOLockUnlock(fScanLock);
+                            if (result) {
+                                args->structureOutputSize = 0;
+                                args->structureOutputDescriptorSize = 0;
+                            }
+                            IOFreeData(input, inputSize);
+                            return result; // preserve the raw list terminator across the IOUserClient boundary
+                        }
+                    }
+#endif
                     if (!fIsAwdl && gAwdlEnabled && set && reqType == static_cast<int32_t>(kA80211VirtualIfCreate)) {
                         uint32_t role = 0;
                         if (length >= 16)
@@ -393,6 +442,13 @@ public:
                         result = 0;
                     } else {
                         result = static_cast<IOReturn>(handler(code, input + requestAt, input + kDataAt, length));
+#ifdef SURFACE_2076
+                        if (!result && !fIsAwdl && set && (reqType == 10 || reqType == 86 || reqType == 90)) {
+                            IOLockLock(fScanLock);
+                            fScan.reset();
+                            IOLockUnlock(fScanLock);
+                        }
+#endif
                         if (!result && !set && !fIsAwdl && gAwdlEnabled && reqType == static_cast<int32_t>(kA80211CardCaps)) {
                             uint32_t capsLen = 0;
                             memcpy(&capsLen, input + requestAt + 24, 4);
@@ -417,22 +473,7 @@ public:
                             length = dataMax;
                         const void *from = length ? static_cast<const void *>(input + kDataAt) : &value;
                         const uint32_t bytes = length ? length : 4;
-                        if (IOMemoryDescriptor *out = args->structureOutputDescriptor) {
-                            const uint32_t n = bytes < args->structureOutputDescriptorSize ? bytes : args->structureOutputDescriptorSize;
-                            if (out->prepare() != kIOReturnSuccess) {
-                                result = kIOReturnVMError;
-                            } else {
-                                if (out->writeBytes(0, from, n) != n)
-                                    result = kIOReturnVMError;
-                                else
-                                    args->structureOutputDescriptorSize = n;
-                                out->complete();
-                            }
-                        } else if (args->structureOutput) {
-                            const uint32_t n = bytes < args->structureOutputSize ? bytes : args->structureOutputSize;
-                            memcpy(args->structureOutput, from, n);
-                            args->structureOutputSize = n;
-                        }
+                        result = copyReply(args, from, bytes);
                     }
                 }
             }
@@ -445,8 +486,24 @@ public:
     {
         switch (selector) {
         case 0:
-        case 6: return request(args);
-        case 1: return answerByte(args, 1);
+        case 6: {
+            const IOReturn rc = request(args);
+#ifdef SURFACE_2076
+            // Positive BSD errno (including end-of-list 5) belongs to the radio.
+            if (!fIsAwdl && gWifiScans && (uint32_t(rc) & 0x80000000u)) gWifiScans->reject(rc);
+#endif
+            return rc;
+        }
+        case 1: {
+            const IOReturn rc = answerByte(args, 1);
+#ifdef SURFACE_2076
+            if (!fIsAwdl && gWifiScans) {
+                if (!rc) gWifiScans->add(gWifiScans->selected);
+                else gWifiScans->reject(rc);
+            }
+#endif
+            return rc;
+        }
         case 2: return registerEventAsync(args);
         case 3: return initEventPipe();
         case 4:
@@ -538,6 +595,9 @@ public:
         static unsigned opened;
         if (opened++ < 16)
             IOLog("[x1e-net] %s: Apple80211 user client opened\n", fIsAwdl ? "awdl0" : "en0");
+#ifdef SURFACE_2076
+        if (!fIsAwdl && gWifiScans) gWifiScans->add(gWifiScans->opened);
+#endif
         *handler = client;
         return kIOReturnSuccess;
     }
@@ -695,9 +755,16 @@ bool X1EEthernet::start(IOService *provider)
     } else {
         fInterface->setProperty("IO80211InterfaceRole", "Infrastructure");
     }
+#ifdef SURFACE_2076
+    // Surface k27 matches the entire property. Only the infrastructure
+    // interface has a system Wi-Fi owner. Leave AWDL at the system default.
+    if (!fIsAwdl && !fInterface->setProperty("NativeSandboxGrantProcess", surface6::wifiOwner))
+        return false;
+#else
     fInterface->setProperty(
         "NativeSandboxGrantProcess",
         "airportd,sharingd,wifivelocityd,wifip2pd,rapportd,ControlCenter,SystemUIServer,WiFiAgent,System Settings,configd,symptomsd,nesessionmanager,UserEventAgent");
+#endif
     fInterface->registerService(kIOServiceSynchronous);
 
     const uint8_t *m = fAddress.bytes;
@@ -749,6 +816,9 @@ void X1EEthernet::stop(IOService *provider)
         gWifiOutput = nullptr;
         gWifiRequest = nullptr;
         gWifiKernelRequest = nullptr;
+#ifdef SURFACE_2076
+        gWifiScans = nullptr;
+#endif
         gWifiAttached = false;
         gWifiLink = false;
         if (gEth == this)
@@ -1027,6 +1097,10 @@ IOReturn X1EEthernet::callPlatformFunction(const OSSymbol *name, bool waitForFun
         ops->link = wifiLink;
         ops->address = wifiAddress;
         ops->quality = wifiQuality;
+#ifdef SURFACE_2076
+        if (!ops->scans || !ops->scans->read) return kIOReturnBadArgument;
+        gWifiScans = ops->scans;
+#endif
         gWifiRequest = ops->request;
         gWifiKernelRequest = ops->kernelRequest;
         gWifiOutput = ops->output;

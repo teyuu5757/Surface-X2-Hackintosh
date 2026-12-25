@@ -33,7 +33,9 @@ STATIC UINT32 M6PciSurvey (UINT32 Board, UINT32 Fabric, UINT32 *Net, UINT32 *Win
           V[M66_bridge]=Bridge[0]; V[M66_buses]=Bridge[6];
           V[M66_mem]=Bridge[8]; V[M66_prefetch]=Bridge[9];
           V[M66_prefetch_base_hi]=Bridge[10]; V[M66_prefetch_limit_hi]=Bridge[11];
-          V[M66_bridge_read]=1;
+          // Read-only. Mark the command sample present separately from the
+          // original "header read" bit so old records remain unambiguous.
+          V[M66_bridge_read]=17 | ((Bridge[1]&7)<<1);
         }
         continue;
       }

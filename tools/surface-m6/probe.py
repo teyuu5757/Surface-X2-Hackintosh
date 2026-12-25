@@ -106,6 +106,11 @@ def describe(r, raw=False):
         facts["firmware_revision_raw"]=hex(r["revision"])
         facts["route_policy"]={0:"unknown",1:"unique",2:"rmr",3:"ambiguous",4:"duplicate"}.get(
             r["iort_policy"],"invalid")
+    if r["bridge_read"]&16:
+        facts["root_command"]=(r["bridge_read"]>>1)&7
+    if r["phase"]==1 and r["mmio_checked"]==3:
+        facts.update(event_page=1, event_producer=r["cursors"]&0xffffffff,
+                     event_consumer=r["cursors"]>>32)
     if r["phase"]==2 and r["exit_info"]:
         edges=[]
         for i in range(6):

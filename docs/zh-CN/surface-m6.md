@@ -1,6 +1,75 @@
 # M6 · Surface 2076 驱动复用评估
 
+**M6 · 本轮收尾** · 自动旋转待实现。蓝牙配对、Wi-Fi 自动重连与持续传输留待复测。键盘盖及其触控板延期。
+
 **[measured] M6.1 r2 电池图标与供电切换通过实机验收。** 2026-12-24，Surface 2076 的 26C60 桌面显示电池图标，拔下和接回充电器时状态均正常更新。回读 T5 日志确认，同一次启动中第 44 次采样断电，第 46 次恢复，末次记录为第 56 次。SAM 原始波特率为 0，按 `SUBR/_INI` 选定 4 Mbps、RTS/CTS。末次记录的超时、重试和 CRC 错误均为 0。电量精度与续航估算仍待验证。
+
+## M6.5 · r15 蓝牙设备发现
+
+[measured] r15 收到 1,915 条低功耗广播报告。独立工具本次列出 38 项，经典蓝牙查询结果为 0，驱动未在广播中识别到 HID 服务，也没有配对请求。此前两次系统设置的搜索记录包含 `Pairing`、`BLEHID` 和 `ClassicScan`。独立工具按不限服务类型的条件扫描，两处的计数不能直接比较。
+
+[measured] [安装工具][manual-bt]已停止创建登录项。现有 T5 的旧登录项已备份并移出登录目录。只读回读确认应用签名、蓝牙与 Wi-Fi 服务文件保持不变。需要查看低功耗广播时，从“应用程序”手动打开 [Surface Bluetooth][r5-app]。
+
+[inferred] 本次没有特意让配件进入配对模式，系统设置的空列表不足以判定发现功能故障。后续可按 [Apple 的连接说明][bt-pairing-help]让已知配件进入可发现状态，再单独验证系统设置中的显示和配对。
+
+[manual-bt]: ../../tools/surface-m6/picker.py
+[bt-pairing-help]: https://support.apple.com/zh-cn/guide/mac-help/blth1004/mac
+
+## M6.6 · Tablet r15 的 Wi-Fi 列表与连接
+
+[measured] 测试者在 Surface 2076 上确认 r15 的 Wi-Fi 已可用。T5 上的 5 个启动文件均通过只读回读校验，GPT 保持不变。此次记录只覆盖基本使用。
+
+[measured] r15 实机日志记录了 4,204 条成功交付的扫描记录、123 次非空列表正常结束和 1 次成功关联。读取扫描结果时没有回退到 IOCTL，也没有复制错误。记录数包含重复扫描。关闭蓝牙工具自动启动后，M5 的 46 项和 M6 的 44 项主机测试全部通过。
+
+[measured] r14 实机固件进入运行态，扫描计数达到 25，缓存峰值为 45 条 BSS。一个网络名可能对应多个 BSS。系统识别了 en0，系统设置中的列表为空。此次启动中，`airportd` 打开用户客户端被拒 6 次，回退后有 67 次 GET 11 返回 −1，均紧接着出现扫描失败。23 个采样点均未观察到已连接状态。
+
+[measured] r15 为 Surface 的 en0 指定单一进程名 `airportd`，与现有内核的匹配规则一致。每个用户客户端独立读列表，复制成功后才推进位置。列表结束返回 5，读取失败另记。新缓存先发送 BSD 事件 15，再发送 10。[参考项目的接口权限][r15-owner]和[事件定义][r15-events]说明了这两个约定。46 项 M5 和 43 项 M6 主机测试通过，包含 ASan 和 UBSan 下的两种请求格式、并行读者交错访问、空列表、短写和重试。QEMU 从 USB 启动到 EL2 交接点。
+
+[inferred] 复测时打开系统设置的 Wi-Fi，选择一个已知网络并打开网页。保留桌面约 30 秒再关机。[日志报告][r14-log]里的 `wifiuc` 记录用户客户端和回退路径，`wifilist` 区分记录复制、非空列表结束、空列表和错误，`wifijoin` 记录加入请求、连接与掉线。计数只反映驱动边界，列表显示和互联网访问需要分别验证。
+
+[r15-owner]: https://github.com/lenzhang/UniXNU-xiaomipad8pro/blob/223b22cc92e5acff648c715b906cb41df5c450a1/package/PianoWifi/PianoWifi80211.h#L1299-L1309
+[r15-events]: https://github.com/lenzhang/UniXNU-xiaomipad8pro/blob/223b22cc92e5acff648c715b906cb41df5c450a1/package/PianoWifi/WifiApple80211.h#L112-L125
+
+## M6.6 · Tablet r14 的 Wi-Fi 启动和 PCIe 转发
+
+[measured] r13 在提交 512 KiB 后收到 BHI 状态 3、错误码 0xef128100。CPU 回读与固件一致。根端口新增状态位 0x0B，包含不支持的请求，网卡端为零。r13 没有记录根端口的总线主控位，也无法把错误归因到某一笔读取。
+
+[upstream] [Linux DesignWare][r14-root] 启用根端口转发，并提供[按包类型计数][r14-ras]的接口。[同机型支持包][r14-board]和[设备树][r14-tree]分别记录了板级配置、链路省电及硬件无线开关问题。
+
+[measured] r14 在驱动启动前核对独占链路和隔离映射。根端口缺少总线主控位时才补开，启动失败时检查恢复结果。上下文内存仍提前同步，运行期寄存器延至 READY 才写。保留软件无线开关，跳过错误的硬件输入，限制网卡链路进入 ASPM L1。先匹配实际板号，指定通用型号匹配失败时才尝试 3378 记录。现有文件内的参考记录为 88,872 字节，摘要与上游一致。
+
+[measured] 46 项 M5 和 41 项 M6 测试通过，15 份历史启动摘要一致。两条模拟加载路径进入运行态，三种注入故障均被识别。QEMU 从 USB 启动到 EL2 交接前，成功回读 FAT 日志。临时副本通过更新中断、回退和旧日志保留检查。
+
+[inferred] 关机后用[报告工具][r14-log]对照 forwarding、milestones、aer、traffic、eventq 和 boarddata。仅在确认[计数能力][r14-trace]后解读数据。计数包含采样窗口内的其他事务。缺失计数、队列溢出或无法读取队列时，故障归因保持未知。
+
+[r14-root]: https://github.com/torvalds/linux/blob/v7.3/drivers/pci/controller/dwc/pcie-designware-host.c#L1143-L1147
+[r14-ras]: https://github.com/torvalds/linux/blob/v7.3/drivers/pci/controller/dwc/pcie-designware-debugfs.c#L208-L226
+[r14-board]: https://github.com/omacom/omarchy-pkgs/blob/f3c8595a41062a67f6a9e1df1b4928bff9f721bf/pkgbuilds/microsoft-surface-pro-12th-edition-support/README.package.md#L9-L20
+[r14-tree]: https://github.com/birkskyum/arewearmyet/blob/eb029a809b28045293e084e2befa51b7edb4f383/device-trees/microsoft-surface-pro-12th-edition/mahua-microsoft-surface-pro-12th-edition.dts#L689-L719
+[r14-trace]: ../../tools/surface-m6/WifiTrace.h
+[r14-log]: ../../tools/surface-m6/report.py
+
+## M6.6 · Tablet r13 的 Wi-Fi 首段传输
+
+[measured] r12 的第 4 组 EFI 与内核快照和桌面日志匹配。独立映射切换成功，驱动提交了 512 KiB 首段。网卡在 BHI 应答时报告状态 3、错误码 `0xef128100`。内层返回 `-5`，外层返回 `-110`，没有 BHIe 提交或硬件扫描。三份固件文件校验通过，原流表恢复成功。
+
+[upstream] [Linux MHI](https://codebrowser.dev/linux/linux/drivers/bus/mhi/host/boot.c.html#292) 将状态 3 归为传输错误。[UniXNU 的另一款平板](https://unixnu.com/devices/gts7xlwifi)报告过通过缓存维护消除同一错误码的案例。[inferred] Surface 的具体原因仍未确认。
+
+[measured] r13 优先复用验证通过的已有映射。[独立 Stage 2](../../tools/surface-m6/WifiPrivate.h) 让设备地址与预留的低地址内存一致，仍只映射数据区。首个 2 MiB 控制区保持隔离。[传输检查](../../tools/surface-m6/WifiMhi.h)同步三组 MHI 上下文，写回并使缓存失效后重新比对固件和向量，核对首段地址与长度寄存器后才通知网卡。
+
+[measured] 46 项 M5 和 39 项 M6 测试通过。独立页表遍历验证了 95 种内存位置与容量组合。两条模拟加载路径都进入运行态，三种注入故障均被识别。14 次历史启动的解析结果一致。QEMU 到达 EL2 交接前，T5 的 5 个启动文件通过只读回读。实机扫描与联网待验证。
+
+用默认桌面入口测试。查看 `report.py` 的 `delivery`。当 `contexts=7`、`reread=1` 或 `3`、`txmatch=7` 时，三组上下文已同步、首段通过 CPU 回读、地址和长度寄存器相符。另查 `download.bhi`、`download.bhie`、`network` 确认设备应答和实际联网。`evtalias=0` 表示无法确定事件队列是否变化。
+
+## M6.6 · Tablet r12 的 Wi-Fi 固件启动
+
+[measured] r11 实机的 EFI、内核和桌面日志来自同一次启动。其余 2,047 个目录项共用 Wi-Fi 所在的二级流表。驱动切换到独立副本，映射 63 个 2 MiB 块，随后恢复原表。未再出现 `Alias`。ath12k 初始化返回 `-110`，未记录 BHIe 提交或硬件扫描。旧记录无法判断网卡是否收到 BHI 首段。
+
+[measured] [r12 启动检查](../../tools/surface-m6/WifiMhi.h)在原有 200 毫秒等待后复核复位和引导状态，最多再轮询 500 毫秒。驱动检查上下文初始化结果，把 MHI 可用地址限定在 DMA 数据区。提交前逐段比对固件并写回缓存，保留开头 2 MiB 控制区。[独立构建的 MHI 组件](../../tools/stage5-wifi/surface_mhi.py)在恢复映射前记录首个错误。
+
+[measured] 46 项 M5、38 项 M6 主机测试通过，13 次历史启动的解析结果一致。实机固件离线校验覆盖 512 KiB 首段及整包 12 段。模拟网卡用两种加载路径均进入运行态。注入首段拒绝、整包拒绝、首段超时后，外层均返回 `-110`，内层分别记录 `bhi-reply/-5`、`bhie-reply/-5`、`bhi-reply/-110`。QEMU 写入测试 FAT 日志并到达 EL2 交接前。T5 更新了 5 个启动文件，只读回读确认 GPT、旧日志和 4 组回退文件未变。
+
+[inferred] r11 的首个故障点仍未确认。r12 实机启动后打开 Wi-Fi，看到热点时试连，随后正常关机。用 `report.py` 检查 `preflight`、`startup.first_error`、`download` 和 `network`，分别确认映射、首次失败、固件应答和联网情况。
 
 ## M6.6 · Tablet r11 的 Wi-Fi 流表共享与对齐
 
@@ -10,7 +79,7 @@
 
 [measured] [r11 驱动][r10-domain]按硬件使用的基址检查范围，保留原始描述符供复核和恢复。若其他目录项也引用 Wi-Fi 所在的表，驱动会在设备无法访问的控制区复制 16 KiB，复核其余 255 项，再[切换 Wi-Fi 所在的一级目录项][r11-switch]。原表保持只读。目录、队列、DMA 池发生真实重叠，或复核发现其他项变化时，驱动停止启用 DMA。
 
-[measured] 46 项 M5 和 37 项 M6 主机测试通过。用 r10 实机记录搭配模拟目录、内存和队列，基准、共享和低位偏移三种场景均通过安装与恢复，另五种危险情况均在提交命令前被拦截。QEMU 将日志写入测试 FAT 卷并到达 EL2 交接前。r11 实机映射、扫描和联网均待验证。
+[measured] 46 项 M5 和 37 项 M6 主机测试通过。用 r10 实机记录搭配模拟目录、内存和队列，基准、共享和低位偏移三种场景均通过安装与恢复，另五种危险情况均在提交命令前被拦截。QEMU 将日志写入测试 FAT 卷并到达 EL2 交接前。r11 实机结果见上节。
 
 实测时用默认桌面入口。运行 `report.py` 查看 `aliases` 下的 `result`、`l1`、`l2`、`rounded`、`shared` 和 `moved`。`wifi_private_leaf` 仅说明独立副本切换成功。另查 `transfer` 和 `network` 确认固件传输、扫描与联网。
 
@@ -97,7 +166,7 @@ python3 -B tools/surface-m6/report.py "$DATA"
 
 [measured] [r6 启动程序][r6-loader]在已预留的空间内读取内存表，检查可写的数据区间，交接前清空临时副本。[驱动][r5-dma]检查表项归属，选取未占用的地址空间标识符并回读页表。首 2 MiB 仅供 CPU 使用，无法验证映射时保持 DMA 关闭。[日志工具][r5-reader]分别记录内存预留 `reserve`、交接和页表校验 `domain`、同步与回退 `smmu`、固件传输缓冲区 `transfer` 和网络活动 `network`。
 
-[measured] [Surface Bluetooth][r5-app]在登录桌面后自动打开，先查询经典蓝牙，再不限服务类型地搜索低功耗设备，合并后续收到的名称和可连接标志。选中设备并点击按钮后才会请求经典配对或低功耗连接。低功耗连接后只尝试读取标准设备信息或电量，安全提示由 macOS 管理。建立连接不能单独证明配对成功。关闭应用即停止应用搜索。`btair` 和 `btsecurity` 分别统计发现和配对事件。`report.py --picker <Data>` 读取有大小上限的数字日志，找不到时回查统一日志。应用不记录设备名、地址、PIN 或密钥。
+[measured] r6 的 [Surface Bluetooth][r5-app]在登录桌面后自动打开，先查询经典蓝牙，再不限服务类型地搜索低功耗设备，合并后续收到的名称和可连接标志。选中设备并点击按钮后才会请求经典配对或低功耗连接。低功耗连接后只尝试读取标准设备信息或电量，安全提示由 macOS 管理。建立连接不能单独证明配对成功。关闭应用即停止应用搜索。`btair` 和 `btsecurity` 分别统计发现和配对事件。`report.py --picker <Data>` 读取有大小上限的数字日志，找不到时回查统一日志。应用不记录设备名、地址、PIN 或密钥。
 
 [measured] 46 项 M5 和 30 项 M6 主机测试通过，覆盖 14 个预留场景、25 种 SMMU 异常及蓝牙事件解析。重放 7 份历史日志，结果一致。QEMU 到达 EFI 交接点并拒绝旧内核。应用签名、离线界面和副本中断回退验证通过。联网和配对待实机验证。T5 的 5 个启动文件、签名应用和登录项已只读复核，主备 GPT 和 4 套回退包均保留。
 

@@ -10,19 +10,19 @@
 </p>
 
 <p align="center">
-  <a href="docs/zh-TW/surface-probe.md">M0 / M1 實機診斷</a> · <a href="docs/zh-TW/surface-m2.md">M2 建置與驗證</a> · <a href="docs/zh-TW/surface-m3.md">M3 記憶體磁碟</a> · <a href="docs/zh-TW/surface-m4.md">M4 多核心與記憶體</a> · <a href="docs/zh-TW/surface-m5.md">M5 USB 與 APFS</a> · <a href="CONTRIBUTING.zh-TW.md">參與貢獻</a>
+  <a href="docs/zh-TW/surface-probe.md">M0 / M1 實機診斷</a> · <a href="docs/zh-TW/surface-m2.md">M2 建置與驗證</a> · <a href="docs/zh-TW/surface-m3.md">M3 記憶體磁碟</a> · <a href="docs/zh-TW/surface-m4.md">M4 多核心與記憶體</a> · <a href="docs/zh-TW/surface-m5.md">M5 USB 與 APFS</a> · <a href="docs/zh-TW/surface-m6.md">M6 平板體驗</a> · <a href="CONTRIBUTING.zh-TW.md">參與貢獻</a>
 </p>
 
 本專案的目標是讓 Surface 從 UEFI 直接啟動 XNU，最終進入可操作的 macOS 桌面。`surface-pro-x2e` 僅針對搭載 Snapdragon X2 Elite 的 Surface Pro 13 吋第 12 版。XNU 採用原生 VHE EL2 開機路徑，保留 EL1 路徑作對照。`main` 保留上游程式碼，方便後續同步。
 
 > [!IMPORTANT]
-> **M5 · Surface 從 T5 啟動 26C60，第二個 USB-C 連接埠已支援滑鼠移動**
+> **M5 暫時完成 · 目前測試版 Tablet r15**
 >
-> [measured] Surface 在原生 EL2 VHE 下執行 12 核心 XNU。實機從三星 T5 進入 26C60 桌面，內建螢幕顯示 Finder、Dock 和桌布。接在另一個 USB-C 連接埠擴充座上的滑鼠已能正常移動游標。測試者回報整體系統仍有明顯卡頓，流暢度有待改善。
+> [measured] Surface 已從三星 T5 啟動 26C60 桌面。XNU 在原生 EL2 VHE 下執行 12 核心，內建螢幕顯示 Finder 和 Dock。另一個 USB-C 連接埠可透過擴充座接入滑鼠。實機已驗證電池與外接電源切換、觸控、亮度調整及 Wi-Fi 連線。
 >
-> [measured] QEMU 中的 USB 鍵盤滑鼠互動和 80 分鐘執行後的 Data 離線讀回已通過。實機鍵盤輸入、Data 讀寫和穩定性仍待驗收。
+> [measured] QEMU 已通過 USB 鍵鼠互動、30 分鐘桌面觀察和執行 80 分鐘後的 Data 離線讀回。實機仍有明顯卡頓，專項複測留待後續進行。
 >
-> [M5 USB 與 APFS](docs/zh-TW/surface-m5.md) · 目前 T5 只保留 M5 一項。下文 M1–M4 的按鍵編號僅適用於各階段的舊版診斷套件。
+> [M5 USB 與 APFS](docs/zh-TW/surface-m5.md) · [M6 平板體驗](docs/zh-TW/surface-m6.md) · T5 目前只有一個桌面開機選項。下文 M1–M4 的按鍵編號僅適用於舊版診斷套件。
 
 ## 八個開發階段
 
@@ -33,8 +33,8 @@
 | **M2** · 首次核心輸出 | **實機通過** · 單核、4 KiB 分頁、IRQ 26 計數 13，已正常回到 Windows。 | 在 Surface 上看到 `SURFACE M2 PASS`，確認單核、4 KiB 分頁、計時器中斷次數大於零，並能回到 Windows。 |
 | **M3** · RAMDisk | **實機功能通過** · 已記錄一次 `SURFACE M3 PASS`，隨後正常回到 Windows。 | PID 1 啟動 `probe.bin`，`wait4` 回收同一個子行程，結束碼 42、訊號 0，確認能回到 Windows。連續三次冷開機另列為穩定性複測。 |
 | **M4** · 多核與可用記憶體 | **實機功能通過** · 同叢集雙核、跨叢集雙核及雙叢集 12 核心分別通過按鍵 4、5、9 的測試。 | 從同叢集雙核擴展到跨叢集全 12 核。逐核驗證 IPI 與計時器，擴展可用記憶體時避開保留區。 |
-| **M5** · 可操作桌面 | **實機可移動游標** · 桌面已顯示，整體系統流暢度待改善。鍵盤、Data 讀寫和穩定性待驗收。 | 從外接 SSD 啟動以上游 hosted 流程準備的 APFS 系統卷（未封印根、`lp-sip0`、預鋪 cryptex 內容）。驗證 WindowServer 軟體繪圖、USB 鍵盤滑鼠、檔案讀回、30 分鐘輕負載和三次冷開機。 |
-| **M6** · 平板體驗 | [**電源、觸控、亮度實機通過**](docs/zh-TW/surface-m6.md) · [measured] Tablet r11 已通過離線重播與 QEMU 開機檢查。 | r6 已驗證 Wi-Fi 記憶體預留和低功耗藍牙探索。Wi-Fi 掃描、連網及藍牙配對待實機驗證。自動旋轉待實作，鍵盤蓋及其觸控板延期。 |
+| **M5** · 可操作桌面 | **暫時完成** · T5 開機、內建螢幕桌面和第二個 USB-C 連接埠的滑鼠輸入已通過實機測試。 | 從外接 SSD 啟動以上游 hosted 流程準備的 APFS 系統卷（未封印根、`lp-sip0`、預鋪 cryptex 內容）。驗證 WindowServer 軟體繪圖、USB 鍵盤滑鼠、檔案讀回、30 分鐘輕負載和三次冷開機。 |
+| **M6** · 平板體驗 | [**本輪收尾**](docs/zh-TW/surface-m6.md) · 電源、觸控、亮度及 Wi-Fi 實機可用，已收到藍牙低功耗廣播。 | 自動旋轉待實作。藍牙配對、Wi-Fi 自動重新連線與持續傳輸留待複測。鍵盤蓋及其觸控板延期。 |
 | **M7** · 專項最佳化 | **待開發** | 內建 NVMe 從唯讀驗證開始。分別驗收 Metal、音訊、相機、影片編解碼、NPU、USB4 和睡眠喚醒。 |
 
 ## 實機與模擬器各自驗證了什麼
@@ -59,17 +59,17 @@
 | CPU 多核與時脈調整 | 12 核心通過 | M4 · 兩叢集各 6 核心，時脈調整待測 |
 | 記憶體與穩定性 | 12 GiB 範圍通過 | M4 · 4 KiB 分頁，全容量與長期穩定性待測 |
 | Adreno X2-85 · Metal / OpenCL |  |  |
-| 內建 OLED · 亮度與更新率 | 已顯示桌面 | M5 · 26C60，亮度與更新率待測 |
+| 內建 OLED · 亮度與更新率 | 亮度調整通過 | M6 · 內建螢幕已顯示桌面，更新率待測 |
 | 內建 NVMe / APFS |  |  |
-| 外接 SSD / APFS | 已進入桌面 | M5 · T5 上的 26C60，Data 寫入和讀回待測 |
+| 外接 SSD / APFS | 從 T5 進入桌面 | 26C60 · 已讀回 Data 上的診斷記錄，使用者檔案讀寫待複測 |
 | 鍵盤蓋與觸控板 |  |  |
-| 觸控螢幕與手寫筆 |  |  |
+| 觸控螢幕與手寫筆 | 觸控通過 | M6 · 手寫筆待測 |
 | USB 周邊與儲存裝置 | T5 讀回通過，滑鼠可移動 | URS0 讀回 8192 位元組。URS1 透過擴充座接入滑鼠，鍵盤待實機驗證 |
-| Wi-Fi |  |  |
-| 藍牙 |  |  |
+| Wi-Fi | 實機可用（測試者回報） | M6.6 · Tablet r15 · 26C60 · 自動重新連線與持續傳輸待測 |
+| 藍牙 | 低功耗掃描可用 | M6.5 · r15 · 系統配對待驗證，診斷工具改為手動開啟 |
 | AirDrop |  |  |
 | 揚聲器與麥克風 |  |  |
-| 電池、充電與溫控 |  |  |
+| 電池、充電與溫控 | 電池圖示和外接電源切換通過 | M6 · 已擷取溫度，溫控策略與續航待測 |
 | 前後相機 |  |  |
 | Hexagon NPU |  |  |
 | 影片硬體編解碼 |  |  |
@@ -113,6 +113,7 @@
 | [`tools/surface-m3/`](tools/surface-m3/) | 測試 PID 1、探針、唯讀記憶體磁碟與三個開機選項的診斷套件 |
 | [`tools/surface-m4/`](tools/surface-m4/) | 核心群組設定、記憶體範圍檢查、九個開機選項的診斷套件與模擬測試 |
 | [`tools/surface-m5/`](tools/surface-m5/) | 雙埠 USB 桌面、APFS 開機、端點 0 記錄分析和 QEMU 測試 |
+| [`tools/surface-m6/`](tools/surface-m6/) | 平板驅動程式、Wi-Fi 啟動與掃描、藍牙及實機記錄分析 |
 
 在儲存庫根目錄以 Python 3.9 或更新版本執行主機單元測試。完整建置相依項目和模擬器測試案例見 [M2 驗證指南](docs/zh-TW/surface-m2.md)。結果畫面範例與實機驗收步驟見 [M3 指南](docs/zh-TW/surface-m3.md)。[M4 指南](docs/zh-TW/surface-m4.md)列出按鍵 4–9 對應的設定與逐核心驗收方法。
 
@@ -121,6 +122,7 @@ python3 -m unittest discover -s tools/surface-m2/tests
 python3 -m unittest discover -s tools/surface-m3/tests
 python3 -m unittest discover -s tools/surface-m4/tests
 python3 -m unittest discover -s tools/surface-m5/tests
+python3 -m unittest discover -s tools/surface-m6/tests
 ```
 
 > [!WARNING]

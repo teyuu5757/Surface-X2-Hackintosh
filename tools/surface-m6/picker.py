@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Stage the Bluetooth picker on a verified offline Data volume."""
+"""Stage the optional, manually launched Bluetooth picker on offline Data."""
 import hashlib
 import os
 from pathlib import Path
@@ -108,24 +108,24 @@ class AddPicker:
         self.prepare()
 
 
-# LaunchServices runs this foreground application once per graphical login.
-# No background scans after it closes, and no automatic pairing.
+# Legacy r6 login item. This byte pattern identifies our old copy during
+# migration. New and upgraded installations never register a login item.
 LABEL = "org.surfacedarwin.bluetooth.desktop"
 
 
-def agent_content():
+def legacy_agent_content():
     import plistlib
     return plistlib.dumps(dict(Label=LABEL, RunAtLoad=True, LimitLoadToSessionType="Aqua",
                                ProgramArguments=["/usr/bin/open", "-W", "/Applications/" + NAME]))
 
 
-def exchange(left, right):
-    """Atomically exchange two signed bundles on the same offline APFS volume."""
+def rename_exclusive(left, right, *, swap=False):
+    """Atomic APFS rename. A parked login item must never replace another file."""
     import ctypes
     rename = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).renamex_np
     rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
     rename.restype = ctypes.c_int
-    if rename(os.fsencode(left), os.fsencode(right), 2):  # RENAME_SWAP
+    if rename(os.fsencode(left), os.fsencode(right), 2 if swap else 4):  # RENAME_SWAP / RENAME_EXCL
         err = ctypes.get_errno()
         raise OSError(err, os.strerror(err))
 
@@ -137,7 +137,8 @@ class UpgradePicker:
         self.data = self.new.data
         self.target = self.new.target
         self.agent = self.data / "Library/LaunchAgents" / (LABEL + ".plist")
-        self.installed = self.added = False
+        self.parked = self.data / "Library" / ("." + LABEL + ".disabled")
+        self.installed = self.moved = False
 
     def directories(self):
         for folder in (self.new.apps, self.data/"Library", self.agent.parent):
@@ -148,20 +149,54 @@ class UpgradePicker:
                                          folder != self.new.apps and s.st_mode & 0o020)):
                 raise ValueError("Unexpected offline installation directory")
 
+    def legacy(self, path):
+        self.directories()
+        try:
+            s = path.lstat()
+        except FileNotFoundError:
+            return False
+        if (not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or s.st_dev != self.data.stat().st_dev
+                or s.st_uid != os.geteuid() or stat.S_IMODE(s.st_mode) != 0o644
+                or (not os.geteuid() and s.st_gid != 0) or s.st_size != len(legacy_agent_content())
+                or path.read_bytes() != legacy_agent_content()):
+            raise FileExistsError("Refusing to alter an unknown login item")
+        return True
+
     def prepare(self):
         self.directories()
         self.old.check()
-        if self.agent.exists() or self.agent.is_symlink():
-            raise FileExistsError("Refusing to replace an existing launch agent")
+        if self.legacy(self.agent) and self.legacy(self.parked):
+            raise FileExistsError("Existing login item backup")
 
     def check(self):
         self.directories()
         self.new.check()
-        s = self.agent.lstat()
-        if (not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or s.st_dev != self.data.stat().st_dev or
-                s.st_uid != os.geteuid() or stat.S_IMODE(s.st_mode) != 0o644 or
-                not os.geteuid() and s.st_gid != 0 or self.agent.read_bytes() != agent_content()):
-            raise ValueError("Launch agent readback failed")
+        if self.legacy(self.agent) or (self.moved and not self.legacy(self.parked)):
+            raise ValueError("Manual launch check failed")
+
+    def disable_login(self):
+        # Move only the validated r6 plist outside LaunchAgents. Preserve its
+        # metadata, the signed app and every system and radio daemon.
+        self.directories()
+        self.new.check()
+        if not self.legacy(self.agent):
+            return
+        rename_exclusive(self.agent, self.parked)
+        self.moved = True
+        try:
+            self.check()
+        except BaseException:
+            self.restore_login()
+            raise
+
+    def restore_login(self):
+        if self.moved:
+            if not self.legacy(self.parked):
+                raise ValueError("Missing login item backup")
+            rename_exclusive(self.parked, self.agent)
+            self.moved = False
+            if not self.legacy(self.agent):
+                raise ValueError("Login item restore failed")
 
     def backup(self, directory):
         import shutil
@@ -178,7 +213,7 @@ class UpgradePicker:
             staged = Path(tmp)/NAME
             replacement.stage(staged)
             current.check()
-            exchange(staged, self.target)
+            rename_exclusive(staged, self.target, swap=True)
             self.installed = replacement is self.new
             replacement.check()
 
@@ -186,16 +221,7 @@ class UpgradePicker:
         self.prepare()
         try:
             self.switch(self.old, self.new)
-            with self.agent.open("xb") as f:
-                self.added = True
-                if not os.geteuid():
-                    os.fchown(f.fileno(), 0, 0)
-                os.fchmod(f.fileno(), 0o644)
-                content = agent_content()
-                if f.write(content) != len(content):
-                    raise IOError("Short launch agent write")
-                f.flush()
-                os.fsync(f.fileno())
+            self.disable_login()
             self.check()
         except BaseException:
             self.restore()
@@ -203,11 +229,7 @@ class UpgradePicker:
 
     def restore(self):
         self.directories()
-        if self.added:
-            if self.agent.is_symlink() or self.agent.lstat().st_nlink != 1:
-                raise ValueError("Unexpected launch agent during rollback")
-            self.agent.unlink()
-            self.added = False
+        self.restore_login()
         if self.installed:
             self.switch(self.new, self.old)
         self.prepare()

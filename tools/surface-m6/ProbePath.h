@@ -14,7 +14,6 @@ typedef struct {
     M66Word start;
 } M66Io;
 #define M66_BUDGET_US 20000u
-#define M66_MMIO 0x15480000u
 #define M66_SID 0x40100u
 
 #if defined(__aarch64__) && !defined(M66_HOST)

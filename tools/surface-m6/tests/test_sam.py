@@ -32,7 +32,7 @@ class Host(unittest.TestCase):
     def test_transport_and_resource_guards(self):
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work) / "test"
-            for name in ("acpi.c", "tablet_acpi.c", "wifi_boot.c", "wifi_reserve.c", "uart_aml.c", "uart.cpp", "sam.cpp", "tablet.cpp", "wifi_smmu.cpp"):
+            for name in ("acpi.c", "tablet_acpi.c", "wifi_boot.c", "wifi_reserve.c", "uart_aml.c", "uart.cpp", "sam.cpp", "tablet.cpp", "wifi_smmu.cpp", "wifi_mhi.cpp"):
                 with self.subTest(source=name):
                     cmd = ["clang", "-std=c11"] if name.endswith(".c") else ["clang++", "-std=c++17"]
                     subprocess.run([*cmd, "-O1", "-g", "-Wall", "-Wextra", "-Werror",

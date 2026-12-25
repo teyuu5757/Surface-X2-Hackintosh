@@ -3,12 +3,240 @@
 // Require the exact measured ECAM, a verified EFI BAR and a private low
 // allocation. Keep the global SMMU policy and the interrupt controller intact.
 #pragma once
+#include "WifiMhi.h"
+#include "WifiTrace.h"
 struct SurfaceRadio {
     unsigned window = 0, proof = 0, status = 0, files = 0, gate = 0, mhi = 0;
     unsigned mmu = 0, idbits = 0, cap = 0;
     unsigned running = 0, server = 0;
     Map iommu{};
     M6Smmu domain{};
+    M6Mhi boot{};
+    unsigned initialSync=0, initialBlocks=0, initialCopy=0;
+    unsigned pendingCerror=0, pendingGerror=0;
+    unsigned dmaMode=0, pciBefore=0, pciRaised=0, evtState=0, evtStart=0;
+    // Sticky status only. Never clear PCIe errors or consume firmware events.
+    unsigned pciErrors() const {
+        return ((gDbi.r32(0x78)>>16)&15) | (((gCfg.r32(kPcieCap+8)>>16)&15)<<4);
+    }
+    M6Trace trace{};
+    unsigned rootMsi=0,rootSubmit=0,cardSubmit=0;
+    Map pageOne{};
+    IOMemoryMap *eventsView=nullptr;
+    unsigned l1Saved=0,linkSaved=0,boardEvents=0,selection=0,failPoint=0,boardError=0;
+    uint32_t targetChip=0,targetBoard=0;
+    void publishPath(IOService *r) const {
+        const auto &t=trace;
+        const auto &q=t.events;
+        const auto &f=t.forward;
+        const unsigned raw=unsigned(ranges.probe.v[M66_bridge_read]);
+        r->setProperty("SurfaceWifiForward",uint64_t((raw&16) ? (raw>>1)&7 : 8) |
+                       (uint64_t(f.prior&7)<<8) | (uint64_t(f.current&7)<<16) |
+                       (uint64_t(f.action)<<24) | (uint64_t(f.undo)<<32) |
+                       (uint64_t(rootMsi)<<40) | (uint64_t(rootSubmit)<<48) |
+                       (uint64_t(cardSubmit)<<56),64);
+        r->setProperty("SurfaceWifiStages",uint64_t(t.seen) | (uint64_t(t.phase)<<12) |
+                       (uint64_t(t.ur)<<16) | (uint64_t(t.first)<<24) | (uint64_t(t.before)<<32) |
+                       (uint64_t(t.after)<<40) | (uint64_t(t.msiSeen)<<48) | (uint64_t(t.msiCheck)<<56),64);
+        r->setProperty("SurfaceWifiAer",uint64_t(t.root.unc) | (uint64_t(t.ep.unc)<<32),64);
+        r->setProperty("SurfaceWifiCorrected",uint64_t(t.root.cor) | (uint64_t(t.ep.cor)<<32),64);
+        const unsigned have=!!t.root.caps.aer | (!!t.ep.caps.aer<<1) |
+                            (!!t.root.caps.ras<<2) | (!!t.ep.caps.ras<<3);
+        r->setProperty("SurfaceWifiHeader",uint64_t(t.root.at) | (uint64_t(t.ep.at)<<8) |
+                       (uint64_t(t.root.header)<<16) | (uint64_t(t.ep.header)<<24) |
+                       (uint64_t(have)<<32) | (uint64_t(t.root.traffic.valid)<<40) |
+                       (uint64_t(t.ep.traffic.valid)<<48) | (uint64_t(t.aspm)<<56),64);
+        const auto *a=t.root.traffic.delta,*b=t.ep.traffic.delta;
+        r->setProperty("SurfaceWifiReads",uint64_t(a[0]) | (uint64_t(b[0])<<32),64);
+        r->setProperty("SurfaceWifiData",uint64_t(a[1]) | (uint64_t(b[1])<<32),64);
+        r->setProperty("SurfaceWifiEmpty",uint64_t(a[2]) | (uint64_t(b[2])<<32),64);
+        r->setProperty("SurfaceWifiEvents",uint64_t(q.state) | (uint64_t(q.log)<<8) |
+                       (uint64_t(q.point)<<16) | (uint64_t(q.kind)<<24) | (uint64_t(q.flags)<<32) |
+                       (uint64_t(q.where)<<40) | (uint64_t(q.matched)<<48),64);
+        r->setProperty("SurfaceWifiChanges",uint64_t(q.changes) | (uint64_t(t.sub)<<32),64);
+    }
+    void boardEvent(unsigned event,unsigned chip,unsigned board,int rc) {
+        if (event<1 || event>M6BoardLegacy) return;
+        boardEvents|=1u<<(event-1);
+        // The QMI transaction may report a positive decoded byte count.
+        // Keep the target IDs and record only negative errno as a failure.
+        if (event==M6Target && rc>=0) { targetChip=chip; targetBoard=board; }
+        if ((event>=M6BoardExact && event<=M6BoardMissing) || event==M6BoardLegacy) selection=event;
+        if (rc<0 && !failPoint) { failPoint=event; boardError=unsigned(rc); }
+        auto *r=IOService::getResourceService();
+        if (!r) return;
+        r->setProperty("SurfaceWifiTarget",uint64_t(targetChip) | (uint64_t(targetBoard)<<32),64);
+        r->setProperty("SurfaceWifiBoardState",uint64_t(boardEvents) | (uint64_t(selection)<<16) |
+                       (uint64_t(failPoint)<<24) | (uint64_t(boardError)<<32),64);
+    }
+    // The firmware validated this separate, identity-mapped device page.
+    // When normal RAM cannot be proven readable, keep just the cursors.
+    void prepareEvents() {
+        auto &q=trace.events;
+        const auto &e=ranges.probe;
+        if (!M66Valid(&e,1) || e.v[M66_mmio_checked]!=3 || !e.v[M66_stable] ||
+            e.v[M66_smmu]!=M66_MMIO || e.v[M66_sid]!=domain.sid || e.v[M66_idr0]!=r32(0) ||
+            r32(0x20)!=13 || r32(0x24)!=13 || !q.layout(r64(0xa0)) ||
+            !pageOne.open(M66_MMIO+0x10000,4096)) return;
+        q.state=M6Trace::Events::Proven;
+        const uint64_t addr=q.config&0x000fffffffffffe0ULL;
+        const uint64_t low=addr&~16383ULL,bytes=((addr+(32u<<q.log)+16383)&~16383ULL)-low;
+        M6Access a=M6CheckRam(&ranges,low,bytes,ramBase,ramSize,0);
+        if (a.reason || a.nc || a.kind!=M6BootData) return;
+        auto *desc=IOMemoryDescriptor::withPhysicalAddress(low,bytes,kIODirectionOut);
+        if (!desc) return;
+        eventsView=desc->createMappingInTask(kernel_task,0,kIOMapAnywhere|kIOMapCopybackCache|kIOMapReadOnly);
+        desc->release();
+        if (!eventsView || !eventsView->getVirtualAddress() || eventsView->getLength()<bytes) return;
+        q.ring=reinterpret_cast<volatile const uint64_t *>(eventsView->getVirtualAddress()+addr-low);
+    }
+    void samplePath(unsigned point) {
+        if (!owned || !domain.live || !link() || !point || point>M6Shutdown ||
+            (trace.seen&(1u<<(point-1)))) return;
+        auto &t=trace;
+        if (point==M6Armed) {
+            t.status(point,pciErrors());
+            t.root.prepare(gDbi); t.ep.prepare(gCfg);
+            t.sub=gCfg.r32(0x2c);
+            linkSaved=gCfg.r32(kPcieCap+16)&3;
+            // On this dedicated endpoint only. PCI-PM L1 bits are preserved.
+            if (t.ep.caps.l1) {
+                const unsigned off=t.ep.caps.l1+8,original=gCfg.r32(off);
+                if (original!=~0u) {
+                    t.aspm|=1;
+                    l1Saved=original&12;
+                    if (l1Saved) gCfg.w32(off,original&~12u);
+                    if (!(gCfg.r32(off)&12)) t.aspm|=2;
+                }
+            }
+        }
+        if (point==M6MsiOn) {
+            rootMsi=gDbi.r32(4)&7;
+            if (!(gCfg.r32(kPcieCap+16)&3)) t.aspm|=4;
+            const unsigned ctl=gCfg.r32(kMsiCap)>>16;
+            t.msiCheck=(ctl&1) | ((gCfg.r32(kMsiCap+4)==gMsiAddr)<<1) |
+                        ((!(gCfg.r32(kMsiCap+8)&65535))<<2) | (((ctl&128)==0)<<3);
+        }
+        if (point==M6Doorbell) {
+            rootSubmit=gDbi.r32(4)&7;
+            cardSubmit=gCfg.r32(4)&7;
+            t.root.traffic.begin(gDbi,t.root.caps.ras,true);
+            t.ep.traffic.begin(gCfg,t.ep.caps.ras,false);
+        }
+        const unsigned now=pciErrors();
+        if (point!=M6Armed) t.status(point,now);
+        t.root.sample(gDbi,point,boot.firstBus,gMsiAddr);
+        t.ep.sample(gCfg,point,boot.firstBus,gMsiAddr);
+        if (point==M6Response || point==M6Shutdown) {
+            t.ep.traffic.end(gCfg,false,point==M6Response);
+            t.root.traffic.end(gDbi,true,point==M6Response);
+        }
+        if (t.events.state && t.events.state<M6Trace::Events::Lost) {
+            if (r64(0xa0)!=t.events.config || r32(0x24)!=13)
+                t.events.state=M6Trace::Events::Unstable;
+            else t.events.observe(pageOne,point,boot.firstBus,gMsiAddr);
+        }
+        // Observe only the dedicated MSI destination. Never interpret an
+        // untouched sentinel as a delivered vector (vector 0 is valid).
+        if (!t.msiSeen && gMsiAddr && mapped(gMsiAddr,4096)) {
+            auto *p=reinterpret_cast<volatile uint32_t *>(address(gMsiAddr));
+            __asm__ volatile("dc ivac, %0\n dsb sy" :: "r"(p) : "memory");
+            if (*p<32) t.msiSeen=point;
+        }
+    }
+    void publishBoot()
+    {
+        auto *r=IOService::getResourceService();
+        if (!r) return;
+        const auto &b=boot;
+        r->setProperty("SurfaceMhiStatus",uint64_t(b.bhi) | (uint64_t(b.bhie)<<8) |
+            (uint64_t(b.ee)<<16) | (uint64_t(b.state)<<24) | (uint64_t(b.pm)<<32) |
+            (uint64_t(b.rejected)<<48) | (uint64_t(b.repaired)<<56),64);
+        r->setProperty("SurfaceMhiLoad",uint64_t(b.first) | (uint64_t(b.image)<<16) |
+            (uint64_t(b.polls)<<24) | (uint64_t(b.bootError)<<32),64);
+        r->setProperty("SurfaceMhiRom",uint64_t(b.initial) | (uint64_t(b.final)<<32),64);
+        r->setProperty("SurfaceMhiClock",uint64_t(b.elapsed) | (uint64_t(b.resets)<<32) |
+            (uint64_t(initialSync)<<40) | (uint64_t(initialBlocks)<<48) | (uint64_t(initialCopy)<<56),64);
+        r->setProperty("SurfaceMhiQueue",uint64_t(pendingCerror) | (uint64_t(pendingGerror)<<16),64);
+        r->setProperty("SurfaceMhiDelivery",uint64_t(dmaMode) | (uint64_t(b.contexts)<<8) |
+            (uint64_t(b.readback)<<16) | (uint64_t(b.tx)<<24) | (uint64_t(b.debug)<<32) |
+            (uint64_t(pciBefore)<<40) | (uint64_t(pciRaised)<<48) | (uint64_t(evtState)<<56),64);
+        r->setProperty("SurfaceMhiDetail",uint64_t(b.detail),64);
+        publishPath(r);
+        r->setProperty("SurfaceMhiTrace",uint64_t(b.seen) | (uint64_t(b.failed)<<16) |
+            (uint64_t(b.error)<<32),64);
+    }
+    void recordBoot(unsigned event,int ret,unsigned ee,unsigned state,unsigned pm,unsigned status,unsigned code)
+    {
+        if (event==M6BootRom && !ret) samplePath(M6RomStable);
+        if (event==M6BhiSubmit && !ret) samplePath(M6Submitted);
+        if (event==M6BhiReply) samplePath(M6Response);
+        if (iommu.va && domain.live) {
+            pendingCerror|=(r32(0x9c)>>24)&127;
+            pendingGerror|=(r32(0x60)^r32(0x64))&511;
+            if (link()) pciRaised|=pciErrors()&~pciBefore;
+            // PAGE_0 alias is optional. All-zero samples are inconclusive.
+            const unsigned cursor=r32(0xa8);
+            if (cursor!=evtStart) evtState=2;
+            else if (cursor && !evtState) evtState=1;
+        }
+        boot.mark(event,ret,ee,state,pm,status,code,pNowMs());
+        // No IOKit allocations between the doorbell and its response.
+        if (event!=M6BhiSubmit || ret) publishBoot();
+    }
+    uint64_t base() const { return gPoolPa; }
+    uint64_t size() const { return gPoolLen; }
+    unsigned span() const { return kBarLen; }
+    void delay() const { IOSleep(5); }
+    unsigned reg(unsigned off) const { return gBar.r32(off); }
+    uint8_t *address(uint64_t bus) const { return gPoolVa+(bus-gPoolPa); }
+    bool online() const {
+        return owned && domain.live && domain.checked && gBar.va && link() &&
+               (gDbi.r32(4)&6)==6 && (gCfg.r32(4)&7)==6 && !(gCfg.r32(cap+4)&3) && domain.fixed(*this);
+    }
+    bool mapped(uint64_t bus,uint64_t len) const {
+        if (!domain.live || !domain.checked || base()!=domain.dmaBase() ||
+            !M6WifiPayload(bus,len,base(),size())) return false;
+        if (dmaMode!=2) return true;
+        const auto &m=domain.managed;
+        return m.state==M6Private::Published && m.phase==3 && m.base==ranges.pool &&
+               m.size==size() && domain.parent && domain.entry &&
+               *domain.parent==(m.redirected ? domain.replacement : domain.origin) &&
+               domain.same(domain.next) && domain.next[3]==m.base && m.covers(bus,len);
+    }
+    bool matches(uint64_t bus,unsigned offset,unsigned length) const {
+        const uint8_t *data=nullptr;
+        size_t count=0;
+        return !pFwGet("amss.bin",&data,&count) && count==M6Mhi::bytes &&
+               offset<=count && length<=count-offset && !memcmp(address(bus),data+offset,length);
+    }
+    void cleanData(uint64_t bus,unsigned n) const {
+        // Host-owned, cache-line aligned buddy allocations. Drop the old
+        // cache lines before readback and again before handing ownership off.
+        const auto va=reinterpret_cast<uintptr_t>(address(bus));
+        for (uintptr_t i=va;i<va+n;i+=64)
+            __asm__ volatile("dc civac, %0" ::"r"(i) : "memory");
+        __builtin_arm_dsb(0xf);
+    }
+    int limits(unsigned long long *low,unsigned long long *high)
+    {
+        if (!low || !high || !M6Mhi::window(base(),size())) return boot.reject(M6Mhi::Bounds);
+        if (!owned || !link() || !gBar.va || !iommu.va || !domain.live ||
+            (gCfg.r32(cap+4)&3) || M6WifiSlot(gCfg.r32(0x10),gCfg.r32(0x14))!=(window&511))
+            return boot.reject(M6Mhi::Offline);
+        // A controller reset can drop the endpoint command bits. Recheck
+        // the installed domain while the requester is idle before rearming.
+        if ((gCfg.r32(4)&7)!=6) {
+            if ((gCfg.r32(4)&5) || !quiet() || !route()) return boot.reject(M6Mhi::Command);
+            command(previous|6);
+            boot.repaired=1;
+        }
+        if (!online() || !M6Mhi::validOffset(reg(0x28),span()) ||
+            !M6Mhi::validOffset(reg(0x2c),span())) return boot.reject(M6Mhi::Command);
+        *low=base()+M6_WIFI_CONTROL_BYTES;
+        *high=base()+size()-1;
+        return 0;
+    }
     M6Ram ranges{};
     uint64_t ramBase=0, ramSize=0;
     IOMemoryMap *persistent[5]{},*views[4]{};
@@ -170,6 +398,7 @@ struct SurfaceRadio {
         if (!installed) { stop(8,0x100|domain.step); return false; }
         // pDmaAlloc, pDmaMap, MHI vectors and the MSI sink share this bus base.
         gPoolPa=domain.dmaBase();
+        dmaMode=domain.existing.mode ? 1 : domain.managed.state==M6Private::Published ? 2 : 3;
         if (domain.existing.mode && domain.existing.attribute!=15) gDmaFlush=1;
         return true;
     }
@@ -313,6 +542,9 @@ struct SurfaceRadio {
             stop(9,4); return false;
         }
         gMsiAddr=uint32_t(bus);
+        *reinterpret_cast<uint32_t *>(address(bus))=~0u;
+        cleanData(bus,64);
+        prepareEvents();
         return true;
     }
     void command(uint16_t bits)
@@ -325,10 +557,28 @@ struct SurfaceRadio {
     void stop(unsigned step,unsigned error)
     {
         if (owned && gCfg.va && gCfg.r32(0)==0x110717cb) {
+            if (trace.seen && link()) {
+                samplePath(M6Shutdown);
+                pciRaised|=trace.raised;
+                publishBoot();
+                if (l1Saved && trace.ep.caps.l1) {
+                    const unsigned off=trace.ep.caps.l1+8,v=gCfg.r32(off);
+                    if (v!=~0u) gCfg.w32(off,(v&~12u)|l1Saved);
+                }
+                unsigned l=gCfg.r32(kPcieCap+16);
+                if (l!=~0u && (l&3)!=linkSaved)
+                    bCfgWrite(kPcieCap+16,2,(l&~3u)|linkSaved);
+            }
             command(previous);
             if (uint16_t(gCfg.r32(4))!=previous) error|=0x80000000;
         }
         owned=false;
+        if (!trace.forward.restore(gDbi)) error|=0x20000000;
+        if (trace.forward.action) publishBoot();
+        trace.events.ring=nullptr;
+        OSSafeReleaseNULL(eventsView);
+        OSSafeReleaseNULL(pageOne.map);
+        pageOne.va=nullptr;
         if ((domain.dirty || domain.existing.mode) && !domain.restore(*this)) error|=0x40000000;
         progress(step,error);
     }
@@ -368,8 +618,22 @@ struct SurfaceRadio {
         if (len<0x4c || len>kBarLen || !ver || ver==UINT32_MAX || (sts&4) || !route()) {
             stop(11,2); return false;
         }
+        M6Trace::Caps functions{};
+        const bool dedicated=domain.live && domain.checked && quiet() && (gCfg.r32(4)&7)==2 &&
+            ((gCfg.r32(12)>>16)&255)==0 && (gCfg.r32(8)>>24)==2 &&
+            functions.discover(gCfg) && !functions.virtualFunctions && privateGate==4;
+        if (!trace.forward.enable(gDbi,dedicated) || !link() || !route() || !quiet()) {
+            stop(11,4); return false;
+        }
         command(previous|6);
         if (uint16_t(gCfg.r32(4))!=(previous|6)) { stop(11,3); return false; }
+        pciBefore=pciErrors();
+        evtStart=r32(0xa8);
+        samplePath(M6Armed);
+        initialSync=domain.synced;
+        initialBlocks=domain.blocks;
+        initialCopy=domain.managed.redirected;
+        publishBoot();
         progress(12);
         return true;
     }
@@ -379,6 +643,18 @@ struct SurfaceRadio {
         auto *r=IOService::getResourceService();
         if (!r) return;
         r->setProperty("SurfaceWifiUsage",uint64_t(gPoolPeak>>10) | (uint64_t(gPoolFails)<<32),64);
+        const auto &s=gSurfaceScans;
+        r->setProperty("SurfaceWlanOpen",s.pair(s.opened,s.selected),64);
+        r->setProperty("SurfaceWlanPath",s.pair(s.dispatched,s.fallback),64);
+        r->setProperty("SurfaceWlanReject",s.pair(s.rejected,s.lastError),64);
+        r->setProperty("SurfaceWlanList",s.pair(s.records,s.lists),64);
+        r->setProperty("SurfaceWlanMax",s.pair(s.longest,s.empty),64);
+        r->setProperty("SurfaceWlanSkip",s.pair(s.skipped,s.requests),64);
+        r->setProperty("SurfaceWlanFault",s.pair(s.faults,s.lastFault),64);
+        r->setProperty("SurfaceWlanNotify",s.pair(s.updates,s.done),64);
+        r->setProperty("SurfaceWlanAssoc",s.pair(s.joins,s.accepted),64);
+        r->setProperty("SurfaceWlanLink",s.pair(s.linked,s.lost),64);
+        r->setProperty("SurfaceWlanResult",s.pair(s.outcome,s.eventError),64);
         r->setProperty("SurfaceWlanRun",uint64_t(phase)|uint64_t(code)<<32,64);
         r->setProperty("SurfaceWlanScan",uint64_t(scans)|uint64_t(bss)<<32,64);
         r->setProperty("SurfaceWlanClient",uint64_t(connection)|(uint64_t(connected)<<32)|

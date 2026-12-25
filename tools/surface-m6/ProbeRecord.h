@@ -5,8 +5,13 @@
 typedef unsigned long long M66Word;
 typedef struct { M66Word v[128]; } M66Record;
 #define M66_SIGNATURE 0x31474f4c363653ULL
+#define M66_MMIO 0x15480000u
 #define M66_SLOTS 16
 #define M66_MARKER "SURFACE-2076-M66-V1"
+// Bit 0 validates the original SMMU aperture. Bit 1 in an EFI record
+// qualifies Page 1 and its producer/consumer sample in the phase-local word
+// M66_cursors. Kernel/exit records still use that word for command cursors.
+#define M66_PAGE1_CHECKED 2U
 enum M66Field {
     M66_magic, M66_phase, M66_session, M66_sequence, M66_elapsed_us, M66_result,
     M66_el, M66_frequency, M66_hcr, M66_sctlr, M66_tcr, M66_mair,

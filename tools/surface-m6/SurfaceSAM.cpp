@@ -317,12 +317,80 @@ void SurfaceSAM::tabletLog(sam::Journal &journal)
     journal.line("Surface M61 network driver=%u code=%x scans=%u bss=%u connection=%u auth=%u attached=%u server=%u\n",
                  unsigned(run),unsigned(run>>32),unsigned(scan),unsigned(scan>>32),unsigned(client),
                  unsigned((client>>32)&1),unsigned((client>>33)&1),unsigned((client>>34)&1));
+    {
+        const auto vOpen=numberResource("SurfaceWlanOpen");
+        const auto vPath=numberResource("SurfaceWlanPath");
+        const auto vReject=numberResource("SurfaceWlanReject");
+        journal.line("Surface M61 wifiuc opened=%u selected=%u dispatched=%u fallback=%u rejected=%u lasterror=%u\n",
+                     unsigned(vOpen),unsigned(vOpen>>32),unsigned(vPath),unsigned(vPath>>32),
+                     unsigned(vReject),unsigned(vReject>>32));
+    }
+    {
+        const auto vList=numberResource("SurfaceWlanList");
+        const auto vMax=numberResource("SurfaceWlanMax");
+        const auto vSkip=numberResource("SurfaceWlanSkip");
+        const auto vFault=numberResource("SurfaceWlanFault");
+        const auto vNotify=numberResource("SurfaceWlanNotify");
+        journal.line("Surface M61 wifilist records=%u lists=%u longest=%u empty=%u skipped=%u requests=%u faults=%u lastfault=%u updates=%u done=%u\n",
+                     unsigned(vList),unsigned(vList>>32),unsigned(vMax),unsigned(vMax>>32),
+                     unsigned(vSkip),unsigned(vSkip>>32),unsigned(vFault),unsigned(vFault>>32),
+                     unsigned(vNotify),unsigned(vNotify>>32));
+    }
+    {
+        const auto vAssoc=numberResource("SurfaceWlanAssoc");
+        const auto vLink=numberResource("SurfaceWlanLink");
+        const auto vResult=numberResource("SurfaceWlanResult");
+        journal.line("Surface M61 wifijoin joins=%u accepted=%u linked=%u lost=%u outcome=%u eventerror=%u\n",
+                     unsigned(vAssoc),unsigned(vAssoc>>32),unsigned(vLink),unsigned(vLink>>32),
+                     unsigned(vResult),unsigned(vResult>>32));
+    }
     const auto image=numberResource("SurfaceWifiImage"), usage=numberResource("SurfaceWifiUsage");
     journal.line("Surface M61 transfer segments=%u outside=%u kib=%u vector=%u peak=%u failures=%u\n",
                  unsigned(image&65535),unsigned((image>>16)&65535),unsigned((image>>32)&0x7fffffff),
                  unsigned(image>>63),unsigned(usage),unsigned(usage>>32));
     const auto domain=numberResource("SurfaceWifiDomain"), sync=numberResource("SurfaceWifiSync");
     auto lane=[](uint64_t v,unsigned index) { return unsigned((v>>(8*index))&255); };
+    const auto phase=numberResource("SurfaceMhiTrace"), status=numberResource("SurfaceMhiStatus");
+    const auto load=numberResource("SurfaceMhiLoad"), rom=numberResource("SurfaceMhiRom");
+    const auto clock=numberResource("SurfaceMhiClock"), errors=numberResource("SurfaceMhiQueue");
+    journal.line("Surface M61 startup seen=%u failed=%u rc=%x ee=%u dev=%u powerstate=%u elapsed=%u refused=%u repaired=%u\n",
+                 unsigned(phase&65535),lane(phase,2),unsigned(phase>>32),lane(status,2),lane(status,3),
+                 unsigned((status>>32)&65535),unsigned(clock),lane(status,6),lane(status,7));
+    journal.line("Surface M61 download polls=%u resets=%u initial=%u final=%u firstkib=%u chunks=%u bhi=%u bhie=%u booterr=%u\n",
+                 lane(load,3),lane(clock,4),unsigned(rom),unsigned(rom>>32),unsigned(load&65535),
+                 lane(load,2),lane(status,0),lane(status,1),unsigned(load>>32));
+    journal.line("Surface M61 preflight syncs=%u blocks=%u moved=%u cerror=%u gerror=%u\n",
+                 lane(clock,5),lane(clock,6),lane(clock,7),unsigned(errors&65535),unsigned(errors>>16));
+    const auto delivery=numberResource("SurfaceMhiDelivery");
+    journal.line("Surface M61 delivery mode=%x contexts=%u reread=%u txmatch=%u debugmatch=%u detail=%u priorpci=%u newpci=%u evtalias=%u\n",
+                 lane(delivery,0),lane(delivery,1),lane(delivery,2),lane(delivery,3),lane(delivery,4),
+                 unsigned(numberResource("SurfaceMhiDetail")),lane(delivery,5),lane(delivery,6),lane(delivery,7));
+    journal.flush();
+    const auto forward=numberResource("SurfaceWifiForward");
+    journal.line("Surface M61 forwarding efiroot=%u oldroot=%u newroot=%u action=%u restored=%u msiroot=%u txroot=%u txcard=%u\n",
+                 lane(forward,0),lane(forward,1),lane(forward,2),lane(forward,3),lane(forward,4),
+                 lane(forward,5),lane(forward,6),lane(forward,7));
+    const auto seq=numberResource("SurfaceWifiStages"),hdr=numberResource("SurfaceWifiHeader");
+    const auto unc=numberResource("SurfaceWifiAer"),cor=numberResource("SurfaceWifiCorrected");
+    const auto req=numberResource("SurfaceWifiReads"),cpl=numberResource("SurfaceWifiData");
+    const auto empty=numberResource("SurfaceWifiEmpty"),delta=numberResource("SurfaceWifiChanges");
+    const auto evt=numberResource("SurfaceWifiEvents"),target=numberResource("SurfaceWifiTarget");
+    const auto qmi=numberResource("SurfaceWifiBoardState");
+    journal.line("Surface M61 milestones sampled=%u firstat=%u urat=%u added=%u predb=%u reply=%u msiseen=%u msitest=%u aspm=%u\n",
+                 unsigned(seq&1023),unsigned((seq>>12)&15),lane(seq,2),lane(seq,3),lane(seq,4),lane(seq,5),
+                 lane(seq,6),lane(seq,7),lane(hdr,7));
+    journal.line("Surface M61 aer available=%u rootat=%u cardat=%u rootunc=%u cardunc=%u rootcor=%u cardcor=%u roothead=%u cardhead=%u\n",
+                 lane(hdr,4),lane(hdr,0),lane(hdr,1),unsigned(unc),unsigned(unc>>32),unsigned(cor),
+                 unsigned(cor>>32),lane(hdr,2),lane(hdr,3));
+    journal.line("Surface M61 traffic rootvalid=%u cardvalid=%u rootreads=%u cardreads=%u rootdata=%u carddata=%u rootempty=%u cardempty=%u\n",
+                 lane(hdr,5),lane(hdr,6),unsigned(req),unsigned(req>>32),unsigned(cpl),unsigned(cpl>>32),
+                 unsigned(empty),unsigned(empty>>32));
+    journal.line("Surface M61 eventq quality=%u exponent=%u changed=%u matched=%u foundat=%u evtype=%u detailbits=%u area=%u\n",
+                 lane(evt,0),lane(evt,1),unsigned(delta),unsigned(evt>>48),lane(evt,2),lane(evt,3),lane(evt,4),lane(evt,5));
+    journal.line("Surface M61 boarddata subsystem=%u chipid=%u boardid=%u events=%u picked=%u failure=%u result=%u\n",
+                 unsigned(delta>>32),unsigned(target),unsigned(target>>32),unsigned(qmi&65535),
+                 lane(qmi,2),lane(qmi,3),unsigned(qmi>>32));
+    journal.flush();
     const auto check=numberResource("SurfaceWifiCheck");
     journal.line("Surface M61 reserve state=%u attempts=%u order=%u error=%u stride=%u descriptors=%u runs=%u attrs=%x candidates=%u protected=%u checked=%u nonwb=%u dropped=%u\n",
                  dmaEvidence&15,(dmaEvidence>>4)&255,(dmaEvidence>>12)&15,lane(dmaEvidence,2),lane(dmaEvidence,3),
@@ -545,7 +613,7 @@ void SurfaceSAM::monitor()
     IOSleep(10000);
     sam::Journal journal{};
     journal.line("Surface M61 loaded\n");
-    journal.line("Surface M61 revision build=11\n");
+    journal.line("Surface M61 revision build=15\n");
     logSerial(journal, evidence, serial);
     journal.flush();
     journal.line("Surface M61 tablet board=%x pci=%x fabric=%x\n", board, pci, fabric);

@@ -40,6 +40,16 @@ FIELDS = {
     "access": "role write kind rights pieces rootcheck queuecheck rootkind rootrights queuekind queuerights",
     "reserve": "state attempts order error stride descriptors runs attrs candidates protected checked nonwb dropped",
     "transfer": "segments outside kib vector peak failures",
+    "startup": "seen failed rc ee dev powerstate elapsed refused repaired",
+    "download": "polls resets initial final firstkib chunks bhi bhie booterr",
+    "preflight": "syncs blocks moved cerror gerror",
+    "delivery": "mode contexts reread txmatch debugmatch detail priorpci newpci evtalias",
+    "forwarding": "efiroot oldroot newroot action restored msiroot txroot txcard",
+    "milestones": "sampled firstat urat added predb reply msiseen msitest aspm",
+    "aer": "available rootat cardat rootunc cardunc rootcor cardcor roothead cardhead",
+    "traffic": "rootvalid cardvalid rootreads cardreads rootdata carddata rootempty cardempty",
+    "eventq": "quality exponent changed matched foundat evtype detailbits area",
+    "boarddata": "subsystem chipid boardid events picked failure result",
     "domain": "handoff rejected leaves contexts reassigned verified",
     "btair": "general cancel mode filters active policy visible named hid requests completed cmderr",
     "btsecurity": "outgoing incoming requests responses rejected security smperr pinreq confirms declined",
@@ -52,6 +62,9 @@ FIELDS = {
     "hid": "countat countbits polls wrong oversized",
     "btos": "queries granted listening scripts ok failed restarted refused",
     "wlan": "window aperture stage fault files gate sidbits mmu mhi",
+    "wifiuc": "opened selected dispatched fallback rejected lasterror",
+    "wifilist": "records lists longest empty skipped requests faults lastfault updates done",
+    "wifijoin": "joins accepted linked lost outcome eventerror",
     "network": "driver code scans bss connection auth attached server",
     "wcn": "boot current",
     "bridge": "route bases id klass header buses cap ltssm reason slot",
@@ -92,6 +105,13 @@ PROOF = {1: "SBUF", 2: "BAUD-field", 4: "SUBR-4M", 8: "_INI", 16: "_CRS"}
 REJECT = {1: "rate", 2: "format", 4: "parity", 8: "flow", 16: "multiple-routes", 32: "handoff"}
 FLAGS = {1: "MSHW0084", 2: "UR23-route", 4: "4M-8N1", 8: "UART-window", 64: "DSDT", 128: "UR23"}
 COMMANDS = {19: "version", 1: "presence", 2: "pack", 3: "status", 13: "adapter"}
+
+
+PCI_POINTS = ("unknown", "armed", "before-reset", "after-reset", "msi-on", "rom-stable",
+              "before-doorbell", "submitted", "reply", "ready-mmio", "cleanup")
+AREAS = ("unknown", "first-page", "first-segment-tail", "msi-page", "other")
+BOARD_POINTS = ("pending", "target", "exact", "default", "reference-3378", "missing",
+                "regulatory", "upload", "rfkill-quirk", "legacy")
 
 
 def decode(message):
@@ -146,7 +166,7 @@ def decode(message):
         if row["countbits"] > 16 or row["countat"] > 65533*8:
             return None
     elif tag == "revision":
-        if row["build"] not in (5,6,7,8,9,10,11):
+        if row["build"] not in (5,6,7,8,9,10,11,12,13,14,15):
             return None
     elif tag == "handover":
         if row["policy"]>4 or row["attempts"]>3 or row["mask"]>=(1<<(2*row["attempts"])):
@@ -158,6 +178,93 @@ def decode(message):
             return None
         row["idle"]=bool(row["sampled"] and row["producer"]==row["consumer"] and
                          not row["cerror"] and not row["gerror"])
+    elif tag == "startup":
+        points=("none","power-on","reset","boot-rom","contexts","firmware-file","first-buffer",
+                "bhi-submit","bhi-reply","ready","image-vector","bhie-submit","bhie-reply","mission")
+        faults=("none","window","dma-address","image-shape","image-data","offline",
+                "unstable-boot-rom","pci-command","context","mapping","data-visibility","bhi-registers")
+        seen,failed,rc=row["seen"],row["failed"],row["rc"]
+        if (seen>=1<<(len(points)-1) or failed>=len(points) or bool(failed)!=bool(rc) or
+                (failed and not (seen & (1<<(failed-1)))) or row["repaired"]>1 or
+                row["refused"]>=len(faults) or row["powerstate"]>65535 or max(row["ee"],row["dev"])>255):
+            return None
+        row.update(first_error=points[failed],guard=faults[row["refused"]],
+                   errno=rc-(1<<32) if rc&0x80000000 else rc,
+                   milestones=[p for i,p in enumerate(points[1:]) if seen&(1<<i)])
+    elif tag == "download":
+        if (row["polls"]>101 or row["resets"]>row["polls"] or
+                (row["initial"]|row["final"])&~0xffff07 or row["firstkib"] not in (0,512) or
+                row["chunks"] not in (0,12) or max(row["bhi"],row["bhie"])>3):
+            return None
+    elif tag == "delivery":
+        if (row["mode"]>3 or row["contexts"] not in (0,1,3,7) or row["reread"]>3 or
+                row["txmatch"] not in (0,1,3,5,7) or row["debugmatch"] not in (0,1,3,5,7,9,17) or
+                row["detail"]>524288 or max(row["priorpci"],row["newpci"])>255 or
+                row["evtalias"]>2):
+            return None
+        row.update(addressing=("pending","reused","private-identity","private-remap")[row["mode"]],
+                   event_alias=("unknown","unchanged","changed")[row["evtalias"]])
+    elif tag == "forwarding":
+        if (row["efiroot"]>8 or row["action"]>4 or row["restored"]>2
+                or max(row[k] for k in ("oldroot","newroot","msiroot","txroot","txcard"))>7
+                or (row["action"]==2 and (row["oldroot"]&4 or row["newroot"]!=row["oldroot"]|4))):
+            return None
+        row["path"]=("pending","already-enabled","enabled","denied","readback-failed")[row["action"]]
+    elif tag == "milestones":
+        points = (row["firstat"], row["urat"], row["msiseen"])
+        if (row["sampled"] > 1023 or any(i and (i >= len(PCI_POINTS) or
+                not row["sampled"] & (1 << (i-1))) for i in points)
+                or max(row["added"], row["predb"], row["reply"]) > 255
+                or row["msitest"] > 15 or row["aspm"] > 7
+                or bool(row["added"]) != bool(row["firstat"])):
+            return None
+        row.update(first_error=PCI_POINTS[points[0]], first_ur=PCI_POINTS[points[1]],
+                   first_msi=PCI_POINTS[points[2]],
+                   runtime_registers=bool(row["sampled"] & 256))
+    elif tag == "aer":
+        if row["available"] > 15:
+            return None
+        for end, bit in (("root", 1), ("card", 2)):
+            point, h = row[end+"at"], row[end+"head"]
+            if (point >= len(PCI_POINTS) or h > 31 or (h and (not point or (h&7) not in range(1,5))) or
+                    bool(point) != bool(row[end+"unc"]) or
+                    (not row["available"] & bit and (point or row[end+"cor"]))):
+                return None
+            if h:
+                row[end+"_request"] = dict(step=PCI_POINTS[point], wlan=bool(h&8),
+                                           write=bool(h&16), area=AREAS[h&7])
+    elif tag == "traffic":
+        for end in ("root","card"):
+            valid = row[end+"valid"]
+            if valid>7:
+                return None
+            for i, field in enumerate(("reads", "data", "empty")):
+                if not valid & (1<<i):
+                    if row[end+field]:
+                        return None
+                    row[end+field]=None
+    elif tag == "eventq":
+        quality = ("unknown", "mapped", "cursors-only", "readable", "overflow-or-gap", "unstable")
+        if (row["quality"] >= len(quality) or row["exponent"]>31 or row["matched"]>row["changed"]
+                or row["foundat"]>=len(PCI_POINTS) or row["evtype"]>255 or row["detailbits"]>3
+                or row["area"]>=len(AREAS) or bool(row["foundat"])!=bool(row["matched"])
+                or (row["quality"]<3 and row["matched"])):
+            return None
+        row.update(source=quality[row["quality"]], step=PCI_POINTS[row["foundat"]],
+                   region=AREAS[row["area"]])
+    elif tag == "boarddata":
+        picked, failure = row["picked"], row["failure"]
+        if (row["events"]>511 or picked not in (0,2,3,4,5,9) or failure>=len(BOARD_POINTS)
+                or bool(failure)!=bool(row["result"])
+                or any(i and not row["events"]&(1<<(i-1)) for i in (picked, failure))):
+            return None
+        row.update(selection=BOARD_POINTS[picked], failed_at=BOARD_POINTS[failure] if failure else None,
+                   rfkill_quirk=bool(row["events"]&128))
+    elif tag == "preflight":
+        if (row["syncs"]>3 or row["moved"]>1 or row["blocks"] not in (0,15,31,63) or
+                row["cerror"]>127 or row["gerror"]>511 or
+                (row["moved"] and (row["syncs"]!=3 or not row["blocks"]))):
+            return None
     elif tag == "aliases":
         details=("none","invalid-span","invalid-address-bits","null-leaf","directory-overlap",
                  "queue-overlap","pool-overlap","peer-root-in-pool","directory-unreadable",
@@ -297,6 +404,10 @@ def decode(message):
                    bar_assigned=bool(w & 16384), mhi_confirmed=bool(w & 32768),
                    same_aperture=bool(slot and slot==row["aperture"]),
                    dma_gate=("not-blocked","unstable-or-invalid","translation-active","abort-or-updating")[row["gate"]])
+    elif tag == "wifilist":
+        if (row["longest"] > 128 or bool(row["lists"]) != bool(row["longest"]) or
+                row["longest"] > row["records"] or row["lists"] > row["records"]):
+            return None
     elif tag == "network":
         if any(row[k]>1 for k in ("auth","attached","server")):
             return None
@@ -646,7 +757,7 @@ def summaries(rows):
                         a=record.get("aliases",{})
                         audited=bool(a and not a["detail"] and a["unique"] and
                                      bool(a["shared"])==bool(a["cloned"])==bool(a["moved"]))
-                        private=bool((revision==10 or (revision==11 and audited)) and
+                        private=bool((revision==10 or (revision in (11,12,13,14,15) and audited)) and
                             edge.get("policy")==1 and edge.get("complete") and p["gate"]==4 and
                             record.get("cmdq",{}).get("idle") and
                             p["state"]==13 and not p["reason"] and not p["refusal"] and
@@ -657,7 +768,7 @@ def summaries(rows):
                             2*d["blocks"]==wlan.get("dma_mib",0)-2 and wlan.get("gate")==2 and
                             checks.get("wifi_table_readback") and checks.get("wifi_final_map"))
                         checks["wifi_private_stage2"]=private
-                        if revision==11:
+                        if revision in (11,12,13,14,15):
                             checks["wifi_private_leaf"]=bool(private and a["moved"])
                         if private:
                             checks["wifi_translated"]=True
@@ -683,6 +794,56 @@ def summaries(rows):
                               wifi_started=w["stage"]==16, wifi_scan=bool(net.get("scans")),
                               wifi_bss_seen=bool(net.get("bss")),
                               wifi_client=bool(net.get("auth") and net.get("server") and net.get("attached")))
+                if record.get("revision",{}).get("build") == 15:
+                    uc = record.get("wifiuc")
+                    results = record.get("wifilist")
+                    join = record.get("wifijoin")
+                    if uc:
+                        checks.update(wifi_client_opened=bool(uc["opened"]),
+                                      wifi_client_used=bool(uc["dispatched"]),
+                                      wifi_ioctl_results=bool(uc["fallback"]))
+                    if results:
+                        checks.update(wifi_records_copied=bool(results["records"]),
+                                      wifi_list_ended=bool(results["lists"]),
+                                      wifi_list_complete=bool(uc and uc["dispatched"] and results["lists"]
+                                                              and results["records"] and not results["faults"]),
+                                      wifi_cache_notified=bool(results["updates"]))
+                    if join:
+                        checks.update(wifi_join_requested=bool(join["joins"]),
+                                      wifi_link_seen=bool(join["linked"] or net.get("connection")==6))
+                if record.get("revision",{}).get("build") in (12,13,14,15) and "startup" in record:
+                    start=record["startup"]
+                    load=record.get("download",{})
+                    pre=record.get("preflight",{})
+                    path=record.get("smmu",{})
+                    steps=start["milestones"]
+                    checks["wifi_mapping_restored"]=bool(
+                        pre.get("moved")==1 and pre["syncs"]==3 and pre["blocks"]==path.get("blocks")
+                        and record.get("binding",{}).get("state")==14 and path.get("undo")==1
+                        and path.get("syncs")==5 and not path.get("live"))
+                    if record["revision"]["build"] in (13,14) and "delivery" in record:
+                        delivery=record["delivery"]
+                        checks["wifi_contexts_synced"]=delivery["contexts"]==7
+                        checks["wifi_first_readback"]=bool(delivery["reread"]&1)
+                        checks["wifi_first_programmed"]=delivery["txmatch"]==7 and "bhi-submit" in steps
+                        checks["wifi_image_readback"]=bool(delivery["reread"]&2)
+                    if record["revision"]["build"] in (14,15):
+                        if "eventq" in record:
+                            q=record["eventq"]
+                            checks["wifi_smmu_fault_seen"]=True if q["matched"] else (
+                                False if q["quality"]==3 and "bhi-reply" in steps else None)
+                        if "traffic" in record:
+                            t=record["traffic"]
+                            for key in ("cardreads","carddata","rootreads","rootdata"):
+                                checks["wifi_"+key]=bool(t[key]) if t[key] is not None else None
+                    checks["wifi_bhi_complete"]=bool(load.get("firstkib")==512 and
+                        load.get("bhi")==2 and "bhi-submit" in steps and "bhi-reply" in steps
+                        and start["first_error"]!="bhi-reply")
+                    checks["wifi_bhie_complete"]=bool(load.get("chunks")==12 and
+                        load.get("bhie")==2 and "bhie-submit" in steps and "bhie-reply" in steps
+                        and start["first_error"]!="bhie-reply")
+                    checks["wifi_mission"]=bool("mission" in steps and not start["failed"]
+                                                and w["stage"]==16)
         yield record
 
 
@@ -802,7 +963,11 @@ def journals(data):
                                                    b"Surface M61 loaded\nSurface M61 revision build=8\n",
                                                    b"Surface M61 loaded\nSurface M61 revision build=9\n",
                                                    b"Surface M61 loaded\nSurface M61 revision build=10\n",
-                                                   b"Surface M61 loaded\nSurface M61 revision build=11\n")):
+                                                   b"Surface M61 loaded\nSurface M61 revision build=11\n",
+                                                   b"Surface M61 loaded\nSurface M61 revision build=12\n",
+                                                   b"Surface M61 loaded\nSurface M61 revision build=13\n",
+                                                   b"Surface M61 loaded\nSurface M61 revision build=14\n",
+                                                   b"Surface M61 loaded\nSurface M61 revision build=15\n")):
                 continue
             for raw in data.splitlines(keepends=True):
                 if raw.startswith(b"Surface M61 ") and raw.endswith(b"\n"):

@@ -137,6 +137,28 @@ STATIC unsigned M66InspectEfi (M66Efi *E, M66Io *Io)
     V[M66_mmio_status]=2; return M66_NoMmio;
   }
   unsigned Result=M66Sample(V,Io,(CONST volatile unsigned *)(UINTN)M66_MMIO);
+  // Page 0's EVENTQ mirrors are optional. Qualify the real register page
+  // independently. No queue memory or consumer index is modified here.
+  if (V[M66_stable] && V[M66_mmio_checked]==1 && V[M66_iort_policy]==1 &&
+      V[M66_idr0]==0x080e723b && V[M66_idr1]==0x0e739814 &&
+      V[M66_cr0]==13 && V[M66_ack]==13) {
+    CONST UINTN Page=M66_MMIO+0x10000;
+    D=M66Descriptor(M,Page,16384,&Overlap);
+    BOOLEAN Safe=!Overlap || (D && D->Type==EfiMemoryMappedIO &&
+                             !(D->Attribute&(EFI_MEMORY_RP|EFI_MEMORY_RUNTIME)));
+    for (UINTN A=Page; Safe && A<Page+16384; A+=4096) {
+      R=M6Translation(A,FALSE);
+      Safe=!(R&1) && (R&0x000ffffffffff000ULL)==A && !((R>>56)&0xf3);
+    }
+    if (Safe) {
+      CONST volatile UINT32 *Q=(CONST volatile UINT32 *)Page;
+      UINT32 P=Q[0xa8/4], C=Q[0xac/4];
+      if (P!=MAX_UINT32 && C!=MAX_UINT32) {
+        V[M66_cursors]=(M66Word)P | ((M66Word)C<<32);
+        V[M66_mmio_checked]|=M66_PAGE1_CHECKED;
+      }
+    }
+  }
   M66RootInfo(E);
   return Result;
 }

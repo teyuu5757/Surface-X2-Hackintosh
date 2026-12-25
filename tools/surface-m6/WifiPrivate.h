@@ -13,7 +13,7 @@ struct M6Private {
     uint64_t base=0;
     unsigned size=0;
     static constexpr uint64_t attributes=0x00400000000007fdULL; // XN, AF, ISH, RW, normal WB, block
-    static constexpr unsigned unit=M6_WIFI_CONTROL_BYTES, iova=1u<<30;
+    static constexpr unsigned unit=M6_WIFI_CONTROL_BYTES;
     bool deny(unsigned why) { reason=state=why; return false; }
     static bool controlRam(const M6Ram *ram,uint64_t addr,unsigned bytes)
     {
@@ -209,14 +209,36 @@ struct M6Private {
         return true;
     }
 
+    // Keep the device address inside the reserved low DRAM aperture. S2
+    // remains enabled and the first block is never accessible to the device.
+    bool geometry() const
+    {
+        return (size==32u<<20 || size==64u<<20 || size==128u<<20) &&
+               base>=0x90000000ULL && base<=0xff000000ULL-size &&
+               !(base&(size-1)) && (base>>30)==((base+size-1)>>30);
+    }
+    unsigned startSlot() const { return unsigned((base>>21)&511); }
+    bool covers(uint64_t bus,uint64_t length) const
+    {
+        if (!table || !geometry() || !M6WifiPayload(bus,length,base,size)) return false;
+        const volatile uint64_t *p=table;
+        if (p[bus>>30]!=((base+8192)|3)) return false;
+        const auto last=bus+length-1;
+        for (uint64_t at=bus&~uint64_t(unit-1); at<=last; at+=unit)
+            if (p[1024+((at>>21)&511)]!=(at|attributes)) return false;
+        return true;
+    }
     bool verify() const
     {
-        if (!table || !size) return false;
+        if (!table || !geometry()) return false;
         const volatile uint64_t *p=table;
         for (unsigned i=0;i<1024;++i)
-            if (p[i]!=(i==(iova>>30) ? (base+8192)|3 : 0)) return false;
-        for (unsigned i=0;i<512;++i)
-            if (p[1024+i]!=(i && i<size/unit ? (base+uint64_t(i)*unit)|attributes : 0)) return false;
+            if (p[i]!=(i==(base>>30) ? (base+8192)|3 : 0)) return false;
+        const auto start=startSlot();
+        for (unsigned i=0;i<512;++i) {
+            const bool valid=i>start && i<start+size/unit;
+            if (p[1024+i]!=(valid ? (base+uint64_t(i-start)*unit)|attributes : 0)) return false;
+        }
         return true;
     }
 
@@ -263,9 +285,10 @@ struct M6Private {
         }
         if (!d.unchanged(io)) return stopAt(Changed,PointerChanged);
         d.step=6;
-        p[iova>>30]=(base+8192)|3;
+        if (!geometry() || base!=ram->pool || size!=ram->bytes) return deny(Control);
+        p[base>>30]=(base+8192)|3;
         d.blocks=size/unit-1;
-        for (unsigned i=1;i<=d.blocks;++i) p[1024+i]=(base+uint64_t(i)*unit)|attributes;
+        for (unsigned i=1;i<=d.blocks;++i) p[1024+startSlot()+i]=(base+uint64_t(i)*unit)|attributes;
         io.clean(p,12288);
         if (!verify()) return deny(Readback);
         if (!reserve(d,io)) return false;

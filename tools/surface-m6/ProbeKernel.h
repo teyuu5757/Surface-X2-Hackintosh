@@ -128,7 +128,7 @@ struct Probe {
                 v[M66_bridge]=root.get(0); v[M66_buses]=root.get(0x18);
                 v[M66_mem]=root.get(0x20); v[M66_prefetch]=root.get(0x24);
                 v[M66_prefetch_base_hi]=root.get(0x28); v[M66_prefetch_limit_hi]=root.get(0x2c);
-                v[M66_bridge_read]=1; v[M66_link]=wifi.lnk;
+                v[M66_bridge_read]=17 | ((root.get(4)&7)<<1); v[M66_link]=wifi.lnk;
                 v[M66_device]=ep.get(0); v[M66_class]=ep.get(8); v[M66_pm]=wifi.pm;
                 v[M66_command]=ep.get(4)&65535;
                 v[M66_bar_lo]=ep.get(0x10); v[M66_bar_hi]=ep.get(0x14);

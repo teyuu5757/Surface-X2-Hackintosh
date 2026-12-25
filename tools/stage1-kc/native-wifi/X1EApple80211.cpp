@@ -45,6 +45,12 @@ extern "C" {
 
 static_assert(SHENG_WIFI_SCAN_FREQUENCIES == NW_WIFI_SCAN_FREQUENCIES_MAX, "the frequencies a scan request carries");
 
+#ifdef SURFACE_2076
+surface6::WifiScanBridge gSurfaceScans{};
+static_assert(surface6::scanRecordBytes == SHENG_WIFI_SCAN_RESULT_BYTES &&
+              surface6::scanHeaderBytes == SHENG_WIFI_SCAN_ELEMENTS, "GET 11 size");
+#endif
+
 // X1EWifi.cpp
 extern "C" void x1e_wifi_wake(void);
 extern "C" void x1e_wifi_log(const char *line);
@@ -213,6 +219,12 @@ int ring_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 void log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void log(const char *fmt, ...)
 {
+#ifdef SURFACE_2076
+    // The generic debug ring can contain scan names and association data.
+    // Surface exports only numeric counters through the SAM worker.
+    (void)fmt;
+    return;
+#endif
     char line[200];
     va_list ap;
     va_start(ap, fmt);
@@ -240,6 +252,15 @@ int post_event(uint32_t code, const void *payload, size_t length)
     if (code != kEvScanDone || error)
         log("a80211: event %u (%u bytes) -> %d\n", code, static_cast<unsigned>(length), error);
     return error;
+}
+void scan_notification(bool fresh)
+{
+#ifdef SURFACE_2076
+    gSurfaceScans.notify(fresh, [](unsigned event) { return post_event(event, nullptr, 0); });
+#else
+    (void)fresh;
+    post_event(kEvScanDone, nullptr, 0);
+#endif
 }
 void post_link(bool up)
 {
@@ -335,7 +356,7 @@ void cached_scan_done(thread_call_param_t, thread_call_param_t)
 {
     __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE);
     gScanCursor = 0;
-    post_event(kEvScanDone, nullptr, 0);
+    scan_notification(false);
 }
 
 // ---- Apple80211 structures
@@ -892,7 +913,7 @@ int associate(apple80211req &rq)
     return r ? EINVAL : 0;
 }
 
-int apple80211(bool set, apple80211req &rq)
+int apple80211(bool set, apple80211req &rq, unsigned &cursor)
 {
     nw_wifi_status st;
     visible_status(st);
@@ -1073,18 +1094,27 @@ int apple80211(bool set, apple80211req &rq)
     case kScanResult: {
         nw_bss_info b;
         const int count = nw_wifi_bss_count();
+#ifdef SURFACE_2076
+        if (!gPower) return ENETDOWN;
+        const int rc = gSurfaceScans.next(cursor, count,
+            [&](unsigned index) { return nw_wifi_bss_get(static_cast<int>(index), &b); },
+            [&]() { return sheng_wifi_held_stale(b.age_ms); });
+        if (rc) return rc;
+        if (b.ssid_len > sizeof b.ssid || b.ie_len > sizeof b.ie) return EINVAL;
+#else
         do {
-            if (gScanCursor >= static_cast<unsigned>(count) || nw_wifi_bss_get(static_cast<int>(gScanCursor), &b)) {
-                gScanCursor = 0;
+            if (cursor >= static_cast<unsigned>(count) || nw_wifi_bss_get(static_cast<int>(cursor), &b)) {
+                cursor = 0;
                 return EIO;   // past the last record
             }
-            gScanCursor++;
+            cursor++;
         } while (sheng_wifi_held_stale(b.age_ms));
+#endif
         const int chan_cnt = nw_wifi_channels_get(out.hw_chans, NW_WIFI_CHANNELS_MAX, nullptr);
         fill_result(out.res, b, rq.req_len, out.hw_chans, chan_cnt);
         if (gResultsShown < 24) {
             ++gResultsShown;
-            log("a80211: scan result %u: %u MHz %d dBm \"%.*s\"\n", gScanCursor, b.freq_mhz, b.signal_dbm, b.ssid_len,
+            log("a80211: scan result %u: %u MHz %d dBm \"%.*s\"\n", cursor, b.freq_mhz, b.signal_dbm, b.ssid_len,
                 reinterpret_cast<const char *>(b.ssid));
         }
         return copy_out(rq, &out.res, sizeof out.res);
@@ -1106,14 +1136,22 @@ int apple80211(bool set, apple80211req &rq)
     }
 }
 
-int handle(unsigned long cmd, apple80211req &rq, bool viaClient)
+int handle(unsigned long cmd, apple80211req &rq, bool viaClient, unsigned &cursor = gScanCursor)
 {
     if (cmd != X1E_SIOCGA80211 && cmd != X1E_SIOCSA80211)
         return EOPNOTSUPP;
     const uint32_t len = rq.req_len;
     const int32_t val = rq.req_val;
     const bool set = cmd == X1E_SIOCSA80211;
-    const int e = apple80211(set, rq);
+    const int e = apple80211(set, rq, cursor);
+#ifdef SURFACE_2076
+    if (!viaClient && !set && rq.req_type == kScanResult) gSurfaceScans.add(gSurfaceScans.fallback);
+    if (set && (rq.req_type == kScanReq || rq.req_type == kScanReqMultiple)) gSurfaceScans.add(gSurfaceScans.requests);
+    if (set && rq.req_type == kAssociate) {
+        gSurfaceScans.add(gSurfaceScans.joins);
+        if (!e) gSurfaceScans.add(gSurfaceScans.accepted);
+    }
+#endif
     // Every request with its answer for the first 120, after that the first of each type, the first error of each type, every
     // set except scans (unknown sets included: they are accepted, see apple80211) and every association result.
     const int type = rq.req_type;
@@ -1155,9 +1193,20 @@ extern "C" void x1e_a80211_driver_available(void)
 
 extern "C" void x1e_a80211_init(void)
 {
+#ifdef SURFACE_2076
+    gSurfaceScans.read = [](unsigned &position, void *data, unsigned length) -> int {
+        apple80211req rq{};
+        rq.req_type = kScanResult;
+        rq.req_kernel = 1;
+        rq.req_len = length;
+        rq.req_data = reinterpret_cast<user_addr_t>(data);
+        return handle(X1E_SIOCGA80211, rq, true, position);
+    };
+#else
     gRing = static_cast<char *>(IOMallocData(kRingBytes));
     gRingLock = IOSimpleLockAlloc();
     sysctl_register_oid(&sysctl__debug_x1e_wifi_a80211_log);
+#endif
     PE_parse_boot_argn("x1e-wifi-aj", &gMode, sizeof gMode);
     log("a80211: Apple80211 requests served on en0; board join mode x1e-wifi-aj=%u\n", gMode);
 }
@@ -1208,7 +1257,7 @@ extern "C" void x1e_a80211_scan_done(void)
 {
     __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE);
     gScanCursor = 0;
-    post_event(kEvScanDone, nullptr, 0);
+    scan_notification(true);
 }
 
 extern "C" void x1e_a80211_connect_done(int result)
@@ -1225,6 +1274,10 @@ extern "C" void x1e_a80211_connect_done(int result)
     }
     gAssocResult = result == NW_RES_OK ? kAssocOk : result == NW_RES_BAD_KEY ? kAssocBadKey : result == NW_RES_TIMEOUT ? kAssocTimeout : kAssocFailed;
     const bool pending = __atomic_exchange_n(&gJoinPending, false, __ATOMIC_ACQ_REL);
+#ifdef SURFACE_2076
+    gSurfaceScans.put(gSurfaceScans.outcome, unsigned(result));
+    if (result == NW_RES_OK) gSurfaceScans.add(gSurfaceScans.linked);
+#endif
     post_link(result == NW_RES_OK);
     if (pending)
         post_association_result();
@@ -1241,6 +1294,9 @@ extern "C" void x1e_a80211_link_lost(int reason)
     gBoardJoin = false;
     gAuthUpper = 0;
     gUsedPassphrase = false;
+#ifdef SURFACE_2076
+    gSurfaceScans.add(gSurfaceScans.lost);
+#endif
     post_link_down(true, reason);
 }
 

@@ -292,7 +292,7 @@ def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
     config = pkg.menu(port).replace(b'initrd = "m5.img"\n', b"").replace(pkg.args(port).encode(), args.encode())
     title = b'M5 macOS 27.3 (26C60)' + (b' + URS1 USB' if urs1 else b'')
     if sam:
-        title = b'M6 macOS 27.3 (26C60) + USB + Tablet r11'
+        title = b'M6 macOS 27.3 (26C60) + USB + Tablet r15'
         config = config.replace(b'Surface Pro 2076 - M5', b'Surface Pro 2076 - M6')
     config = re.sub(rb'(?m)^title = "M5 [^"]+"$', b'title = "' + title + b'"', config)
     with tempfile.TemporaryDirectory(dir=esp.parent) as tmp:

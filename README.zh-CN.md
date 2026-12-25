@@ -10,19 +10,19 @@
 </p>
 
 <p align="center">
-  <a href="docs/zh-CN/surface-probe.md">M0 / M1 实机诊断</a> · <a href="docs/zh-CN/surface-m2.md">M2 构建与验证</a> · <a href="docs/zh-CN/surface-m3.md">M3 内存盘</a> · <a href="docs/zh-CN/surface-m4.md">M4 多核与内存</a> · <a href="docs/zh-CN/surface-m5.md">M5 USB 与 APFS</a> · <a href="CONTRIBUTING.md">参与贡献</a>
+  <a href="docs/zh-CN/surface-probe.md">M0 / M1 实机诊断</a> · <a href="docs/zh-CN/surface-m2.md">M2 构建与验证</a> · <a href="docs/zh-CN/surface-m3.md">M3 内存盘</a> · <a href="docs/zh-CN/surface-m4.md">M4 多核与内存</a> · <a href="docs/zh-CN/surface-m5.md">M5 USB 与 APFS</a> · <a href="docs/zh-CN/surface-m6.md">M6 平板体验</a> · <a href="CONTRIBUTING.md">参与贡献</a>
 </p>
 
 本项目的目标是让 Surface 从 UEFI 直接启动 XNU，并最终进入可操作的 macOS 桌面。`surface-pro-x2e` 只适配搭载 Snapdragon X2 Elite 的 Surface Pro 13 英寸第 12 版。XNU 采用原生 VHE EL2 启动路径，保留 EL1 路径作对照。`main` 保留上游代码，方便后续同步。
 
 > [!IMPORTANT]
-> **M5 · Surface 从 T5 启动 26C60，第二个 USB-C 口已支持鼠标移动**
+> **M5 暂时完成 · 当前测试版 Tablet r15**
 >
-> [measured] Surface 在原生 EL2 VHE 下运行 12 核 XNU。实机从三星 T5 进入 26C60 桌面，内屏显示 Finder、Dock 和壁纸。接在另一个 USB-C 口拓展坞上的鼠标已能正常移动光标。测试者反馈整机运行仍有明显卡顿，流畅度有待优化。
+> [measured] Surface 已从三星 T5 启动 26C60 桌面。XNU 在原生 EL2 VHE 下运行 12 核，内屏显示 Finder 和 Dock。另一个 USB-C 口可通过拓展坞接入鼠标。实机已验证电池与外接电源切换、触控、亮度调节和 Wi-Fi 连接。
 >
-> [measured] QEMU 中的 USB 键鼠交互和 80 分钟运行后的 Data 离线读回已通过。实机键盘输入、Data 读写和稳定性仍待验收。
+> [measured] QEMU 已通过 USB 键鼠交互、30 分钟桌面观察和 80 分钟运行后的 Data 离线读回。实机仍有明显卡顿，专项复测留到后续。
 >
-> [M5 USB 与 APFS](docs/zh-CN/surface-m5.md) · 当前 T5 只保留 M5 一项。下文 M1–M4 的按键编号仅适用于各阶段历史诊断包。
+> [M5 USB 与 APFS](docs/zh-CN/surface-m5.md) · [M6 平板体验](docs/zh-CN/surface-m6.md) · T5 当前只有一个桌面启动项。下文 M1–M4 的按键编号仅适用于历史诊断包。
 
 ## 八个开发阶段
 
@@ -33,8 +33,8 @@
 | **M2** · 首次内核输出 | **实机通过** · 单核、4 KiB 页、IRQ 26 计数 13，已正常返回 Windows。 | 在 Surface 上看到 `SURFACE M2 PASS`，确认单核、4 KiB 页、定时器中断计数大于零，并能返回 Windows。 |
 | **M3** · RAMDisk | **实机功能通过** · 已记录一次 `SURFACE M3 PASS`，随后正常回到 Windows。 | PID 1 启动 `probe.bin`，`wait4` 回收同一子进程，退出码 42、信号 0，确认能回到 Windows。连续三次冷启动单列为稳定性复测。 |
 | **M4** · 多核与可用内存 | **实机功能通过** · 同簇双核、跨簇双核和双簇 12 核分别通过 4、5、9 档。 | 从同簇双核扩展到跨簇全 12 核。逐核验证 IPI 和定时器，扩展可用内存时避开保留区。 |
-| **M5** · 可操作桌面 | **实机可移动光标** · 桌面已显示，整机流畅度待优化。键盘、Data 读写和稳定性待验收。 | 从外置 SSD 启动以上游 hosted 流程准备的 APFS 系统卷（未密封根、`lp-sip0`、预铺 cryptex 内容）。验证 WindowServer 软件渲染、USB 键鼠、文件读回、30 分钟轻载和三次冷启动。 |
-| **M6** · 平板体验 | [**电源、触控、亮度实机通过**](docs/zh-CN/surface-m6.md) · [measured] Tablet r11 已通过离线回放和 QEMU 启动检查。 | r6 已验证 Wi-Fi 内存预留和低功耗蓝牙发现。Wi-Fi 扫描、联网及蓝牙配对待实机验证。自动旋转待实现，键盘盖及其触控板延期。 |
+| **M5** · 可操作桌面 | **暂时完成** · T5 启动、内屏桌面和第二个 USB-C 口的鼠标输入已实机通过。 | 从外置 SSD 启动以上游 hosted 流程准备的 APFS 系统卷（未密封根、`lp-sip0`、预铺 cryptex 内容）。验证 WindowServer 软件渲染、USB 键鼠、文件读回、30 分钟轻载和三次冷启动。 |
+| **M6** · 平板体验 | [**本轮收尾**](docs/zh-CN/surface-m6.md) · 电源、触控、亮度和 Wi-Fi 实机可用，已收到蓝牙低功耗广播。 | 自动旋转待实现。蓝牙配对、Wi-Fi 自动重连与持续传输留待复测。键盘盖及其触控板延期。 |
 | **M7** · 专项优化 | **待开发** | 内置 NVMe 从只读验证开始。分别验收 Metal、音频、相机、视频编解码、NPU、USB4 和睡眠唤醒。 |
 
 ## 实机与模拟器分别验证了什么
@@ -59,17 +59,17 @@
 | CPU 多核与调频 | 12 核通过 | M4 · 两簇各 6 核，调频待测 |
 | 内存与稳定性 | 12 GiB 窗口通过 | M4 · 4 KiB 页，全容量和长期稳定性待测 |
 | Adreno X2-85 · Metal / OpenCL |  |  |
-| 内置 OLED · 亮度与刷新率 | 桌面已出图 | M5 · 26C60，亮度与刷新率待测 |
+| 内置 OLED · 亮度与刷新率 | 亮度调节通过 | M6 · 内屏已显示桌面，刷新率待测 |
 | 内置 NVMe / APFS |  |  |
-| 外置 SSD / APFS | 已进入桌面 | M5 · T5 上的 26C60，Data 写入和读回待测 |
+| 外置 SSD / APFS | 从 T5 进入桌面 | 26C60 · 已读回 Data 上的诊断日志，用户文件读写待复测 |
 | 键盘盖与触控板 |  |  |
-| 触摸屏与手写笔 |  |  |
+| 触摸屏与手写笔 | 触控通过 | M6 · 手写笔待测 |
 | USB 外设与存储 | T5 读回通过，鼠标可移动 | URS0 读回 8192 字节。URS1 通过拓展坞接入鼠标，键盘待实机验证 |
-| Wi-Fi |  |  |
-| 蓝牙 |  |  |
+| Wi-Fi | 实机可用（测试者反馈） | M6.6 · Tablet r15 · 26C60 · 自动重连和持续传输待测 |
+| 蓝牙 | 低功耗扫描可用 | M6.5 · r15 · 系统配对待验证，诊断工具改为手动打开 |
 | 隔空投送 |  |  |
 | 扬声器与麦克风 |  |  |
-| 电池、充电与温控 |  |  |
+| 电池、充电与温控 | 电池图标和外接电源切换通过 | M6 · 已采集温度，温控策略和续航待测 |
 | 前后摄像头 |  |  |
 | Hexagon NPU |  |  |
 | 视频硬件编解码 |  |  |
@@ -113,6 +113,7 @@
 | [`tools/surface-m3/`](tools/surface-m3/) | 测试 PID 1、探针、只读内存盘和三入口诊断包 |
 | [`tools/surface-m4/`](tools/surface-m4/) | 核组配置、内存区间检查、九入口诊断包和模拟测试 |
 | [`tools/surface-m5/`](tools/surface-m5/) | 双口 USB 桌面、APFS 启动、端点 0 日志分析和 QEMU 测试 |
+| [`tools/surface-m6/`](tools/surface-m6/) | 平板驱动、Wi-Fi 启动与扫描、蓝牙和实机日志分析 |
 
 在仓库根目录用 Python 3.9 或更高版本运行主机单元测试。完整的构建依赖和模拟器用例见 [M2 验证指南](docs/zh-CN/surface-m2.md)。终屏示例和实机验收步骤见 [M3 指南](docs/zh-CN/surface-m3.md)。[M4 指南](docs/zh-CN/surface-m4.md)列出了按键 4–9 对应的配置和逐核验收方法。
 
@@ -121,6 +122,7 @@ python3 -m unittest discover -s tools/surface-m2/tests
 python3 -m unittest discover -s tools/surface-m3/tests
 python3 -m unittest discover -s tools/surface-m4/tests
 python3 -m unittest discover -s tools/surface-m5/tests
+python3 -m unittest discover -s tools/surface-m6/tests
 ```
 
 > [!WARNING]

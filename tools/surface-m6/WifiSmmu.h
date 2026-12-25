@@ -18,7 +18,10 @@ struct M6Smmu {
     unsigned visited=0, contexts=0, role=0;
     M6Stage2 existing{};
     M6Private managed{};
-    uint64_t dmaBase() const { return existing.mode ? existing.base : bus; }
+    uint64_t dmaBase() const {
+        if (existing.mode) return existing.base;
+        return managed.state==M6Private::Published ? managed.base : bus;
+    }
     // Mapping readback is independent of controller traffic. Never grant
     // the device access to the first (table-bearing) block or the tail.
     bool verify(const volatile uint64_t *p,uint64_t pa,unsigned size) const {

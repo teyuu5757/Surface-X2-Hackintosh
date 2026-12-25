@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT
+// Numeric board ABI shared with the separately built MHI transport.
+#pragma once
+enum M6BootEvent {
+    M6PowerOn=1, M6Reset, M6BootRom, M6Contexts, M6File, M6BhiBuffer,
+    M6BhiSubmit, M6BhiReply, M6Ready, M6Vector, M6BhieSubmit, M6BhieReply, M6Mission
+};
+enum M6PciPoint {
+    M6Armed=1, M6BeforeReset, M6AfterReset, M6MsiOn, M6RomStable,
+    M6Doorbell, M6Submitted, M6Response, M6ReadyMmio, M6Shutdown
+};
+enum M6RadioPoint {
+    M6Target=1, M6BoardExact, M6BoardDefault, M6BoardReference,
+    M6BoardMissing, M6Regulatory, M6BoardSent, M6RadioSwitch, M6BoardLegacy
+};
+#ifdef __cplusplus
+extern "C" {
+#endif
+int surface_mhi_window(unsigned long long *start, unsigned long long *last);
+void surface_wifi_pci(unsigned phase);
+void surface_wifi_board(unsigned phase, unsigned chip, unsigned board, int result);
+int surface_mhi_settle(void);
+int surface_mhi_context(const void *ptr, unsigned long long bus, unsigned long long len, unsigned index);
+int surface_mhi_programmed(unsigned low, unsigned high, unsigned size);
+void surface_mhi_debug(unsigned low, unsigned high, unsigned detail);
+int surface_mhi_sync(const void *ptr, unsigned long long bus, unsigned long long len, int vector);
+void surface_mhi_mark(unsigned event, int result, unsigned ee, unsigned state, unsigned pm,
+                      unsigned status, unsigned error);
+#ifdef __cplusplus
+}
+#endif

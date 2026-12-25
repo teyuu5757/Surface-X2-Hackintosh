@@ -282,7 +282,48 @@ static void aliasTests() {
         assert(m.root==directory && m.leaf==leaf);
     }
 }
+// Independently walk the published S2 descriptors as a 40-bit input table.
+// Exercise every aligned placement, including pools at 1 GiB boundaries.
+static void identityTests() {
+    struct Tables {
+        uint64_t base;
+        uint64_t *words;
+        uint64_t *view(uint64_t pa,unsigned n,unsigned) {
+            assert((pa==base && n==8192) || (pa==base+8192 && n==4096));
+            return words+(pa-base)/8;
+        }
+    };
+    for (unsigned size:{32u<<20,64u<<20,128u<<20}) {
+        for (uint64_t pa=0x90000000;pa+size<=0xff000000;pa+=size) {
+            Binding m;
+            M6Smmu d{};
+            auto &h=m.hand;
+            h.pool=h.probe.v[M66_pool]=h.exitProof.v[M66_pool]=pa;
+            h.bytes=h.probe.v[M66_pool_bytes]=h.exitProof.v[M66_pool_bytes]=size;
+            h.runs[2].base=h.finalMap[3].base=pa;
+            h.runs[2].bytes=h.finalMap[3].bytes=size;
+            m.seal();
+            assert(d.install(m,m.cpu.data(),pa,size,&h) && d.dmaBase()==pa);
+            Tables tables{pa,m.cpu.data()};
+            M6Stage2 walk{};
+            M6Stage2::Cache cache{};
+            assert(!walk.parse(m.ste(),m.r32(0),m.r32(20)));
+            for (uint64_t bus=0;bus<1ULL<<32;bus+=2u<<20) {
+                M6Stage2::Span span{};
+                auto result=walk.lookup(tables,cache,bus,span);
+                if (bus>=pa+(2u<<20) && bus<pa+size) {
+                    assert(!result && span.pa==bus && span.length==2u<<20 && span.attr==15);
+                    assert(d.managed.covers(bus,span.length));
+                } else {
+                    assert(result==M6Stage2::Absent && !d.managed.covers(bus,1));
+                }
+            }
+            assert(d.restore(m) && d.undo==1);
+        }
+    }
+}
 static void privateTests() {
+    identityTests();
     for (unsigned i=0;i<26;++i) {
         Binding m;
         M6Smmu d{};
@@ -324,11 +365,17 @@ static void privateTests() {
             assert(m.pubs==3 && m.wr==2 && m.rootRequests==1 && !d.existing.mode);
             assert(d.managed.state==M6Private::Published && d.managed.passes==2 &&
                    d.managed.flags==127 && d.managed.tag==0xfffd && d.managed.links==2);
-            assert(d.dmaBase()==(1u<<30) && m.ste()[3]==PA && (m.ste()[2]&65535)==0xfffd);
-            for (unsigned j=0;j<1024;++j) assert(m.cpu[j]==(j==1 ? PA+8192+3 : 0));
+            assert(d.dmaBase()==PA && m.ste()[3]==PA && (m.ste()[2]&65535)==0xfffd);
+            for (unsigned j=0;j<1024;++j) assert(m.cpu[j]==(j==(PA>>30) ? PA+8192+3 : 0));
             for (unsigned j=0;j<512;++j)
-                assert(m.cpu[1024+j]==(j && j<64 ? (PA+(j<<21))|0x00400000000007fdULL : 0));
-            m.cpu[1024]=1; assert(!d.valid(m)); m.cpu[1024]=0;
+                assert(m.cpu[1024+j]==(j>384 && j<448 ? (PA+((j-384)<<21))|0x00400000000007fdULL : 0));
+            assert(d.managed.covers(PA+(2<<20),pool-(2<<20)));
+            assert(!d.managed.covers(PA,1) && !d.managed.covers(PA+pool-1,2));
+            assert(!d.managed.covers(0x40200000,512u<<10));
+            m.cpu[1024+384]=1; assert(!d.valid(m)); m.cpu[1024+384]=0;
+            m.cpu[1024+386]^=1;
+            assert(!d.managed.covers(PA+(4<<20)-32,64) && !d.valid(m));
+            m.cpu[1024+386]^=1;
             m.liveDevice=true; assert(!d.restore(m)); m.liveDevice=false;
             assert(d.restore(m) && d.undo==1 && m.pubs==6 && !d.dirty && !d.live);
         } else if (i==18 || i==19) {

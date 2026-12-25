@@ -14,6 +14,33 @@ import services as svc
 
 
 class Radio(unittest.TestCase):
+    def test_trace(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            test=Path(scratch)/"wifi-trace"
+            subprocess.run(["clang++","-std=c++17","-O1","-Wall","-Wextra","-Werror",
+                            "-fsanitize=address,undefined","-fno-sanitize-recover=all",
+                            Path(__file__).with_name("wifi_trace.cpp"),"-o",test],check=True)
+            subprocess.run([test],check=True,timeout=15)
+
+    def test_trace_reports(self):
+        lines = [
+            "milestones sampled=255 firstat=7 urat=7 added=11 predb=0 reply=11 msiseen=0 msitest=15 aspm=7",
+            "aer available=5 rootat=7 cardat=0 rootunc=1048576 cardunc=0 rootcor=0 cardcor=0 roothead=9 cardhead=0",
+            "traffic rootvalid=7 cardvalid=0 rootreads=1 cardreads=0 rootdata=0 carddata=0 rootempty=1 cardempty=0",
+            "eventq quality=3 exponent=8 changed=1 matched=1 foundat=8 evtype=17 detailbits=3 area=1",
+            "boarddata subsystem=0 chipid=2 boardid=255 events=237 picked=4 failure=0 result=0"]
+        pts,aer,tlp,q,board=[report.decode("Surface M61 "+s)[1] for s in lines]
+        self.assertEqual(pts["first_ur"],"submitted")
+        self.assertEqual(aer["root_request"],dict(step="submitted",wlan=True,write=False,area="first-page"))
+        self.assertIsNone(tlp["carddata"])
+        self.assertEqual(tlp["rootdata"],0)
+        self.assertEqual(q["region"],"first-page")
+        self.assertEqual(board["selection"],"reference-3378")
+        for i,(k,v) in enumerate((("urat=7","urat=10"),("roothead=9","roothead=8"),
+                                  ("cardreads=0","cardreads=1"),("quality=3","quality=2"),
+                                  ("events=237","events=1"))):
+            self.assertIsNone(report.decode("Surface M61 "+lines[i].replace(k,v)))
+
     def test_discovery_h4(self):
         with tempfile.TemporaryDirectory() as scratch:
             here = Path(__file__).resolve().parent
@@ -42,6 +69,58 @@ class Radio(unittest.TestCase):
         self.assertFalse(b["le_link_seen"])
         self.assertEqual(b["events"]["pair-result"]["times"],1)
         self.assertEqual(b["connectable_reports"],0)
+
+    def test_mhi_startup(self):
+        fail=("startup seen=4351 failed=8 rc=fffffffb ee=0 dev=0 powerstate=1 elapsed=215 "
+              "refused=0 repaired=0")
+        early=("download polls=3 resets=0 initial=0 final=0 firstkib=512 chunks=0 "
+               "bhi=3 bhie=0 booterr=47")
+        w="wlan window=3f0c801 aperture=1 stage=15 fault=ffffff92 files=7 gate=2 sidbits=20 mmu=2d mhi=0"
+        smmu=("smmu step=10 fmt=1 width=19 split=8 span=9 qlog=8 prior=13 flags=f syncs=5 "
+              "undo=1 blocks=63 cause=0 fresh=0 live=0 model=0")
+        def collect(*extras):
+            lines=["loaded","revision build=12","tablet board=100ff pci=46b3804 fabric=ff",
+                   "preflight syncs=3 blocks=63 moved=1 cerror=0 gerror=0",*extras]
+            result,=report.summaries({"bootUUID":"A","eventMessage":"Surface M61 "+s} for s in lines)
+            return result
+        binding="binding gate=4 state=14 guards=127 passes=2 streams=256 reason=0 phase=0 role=0 refusal=0 dirty=0 tagged=1"
+        r=collect(fail,early,w,smmu,binding)
+        self.assertEqual(r["startup"]["first_error"],"bhi-reply")
+        self.assertEqual(r["startup"]["errno"],-5)
+        self.assertTrue(r["checks"]["wifi_mapping_restored"])
+        self.assertFalse(r["checks"]["wifi_bhi_complete"] or r["checks"]["wifi_mission"])
+        complete="startup seen=8191 failed=0 rc=0 ee=2 dev=2 powerstate=4 elapsed=403 refused=0 repaired=1"
+        both=early.replace("chunks=0 bhi=3 bhie=0 booterr=47","chunks=12 bhi=2 bhie=2 booterr=0")
+        r=collect(complete,both,w.replace("stage=15 fault=ffffff92","stage=16 fault=0"))
+        for flag in ("wifi_bhi_complete","wifi_bhie_complete","wifi_mission"):
+            self.assertTrue(r["checks"][flag])
+        self.assertFalse(r["checks"]["wifi_scan"])
+        for bad in (fail.replace("seen=4351","seen=8"),fail.replace("failed=8","failed=0"),
+                    early.replace("resets=0","resets=4"),both.replace("chunks=12","chunks=13"),
+                    "preflight syncs=0 blocks=63 moved=1 cerror=0 gerror=0"):
+            self.assertIsNone(report.decode("Surface M61 "+bad))
+
+    def test_delivery(self):
+        text=("delivery mode=2 contexts=7 reread=1 txmatch=7 debugmatch=3 detail=6536 "
+              "priorpci=0 newpci=0 evtalias=0")
+        startup=("startup seen=4351 failed=8 rc=fffffffb ee=0 dev=0 powerstate=2 elapsed=208 "
+                 "refused=0 repaired=0")
+        wlan="wlan window=3f0c801 aperture=1 stage=15 fault=ffffff92 files=7 gate=2 sidbits=20 mmu=2d mhi=0"
+        lines=["loaded","revision build=13","tablet board=100ff pci=46b3804 fabric=ff",wlan,
+               startup,text,"download polls=2 resets=0 initial=0 final=0 firstkib=512 chunks=0 "
+               "bhi=3 bhie=0 booterr=4010967296"]
+        r,=report.summaries({"bootUUID":"A","eventMessage":"Surface M61 "+v} for v in lines)
+        self.assertEqual(r["delivery"]["addressing"],"private-identity")
+        self.assertEqual(r["delivery"]["event_alias"],"unknown")
+        self.assertTrue(r["checks"]["wifi_contexts_synced"])
+        self.assertTrue(r["checks"]["wifi_first_readback"] and r["checks"]["wifi_first_programmed"])
+        self.assertFalse(r["checks"]["wifi_bhi_complete"] or r["checks"]["wifi_image_readback"])
+        for k,v in (("contexts=7","contexts=8"),("reread=1","reread=4"),("txmatch=7","txmatch=6"),
+                    ("detail=6536","detail=4294967295"),("evtalias=0","evtalias=3")):
+            self.assertIsNone(report.decode("Surface M61 "+text.replace(k,v)))
+        for i,name in enumerate(("mapping","data-visibility","bhi-registers"),9):
+            _,state=report.decode("Surface M61 "+startup.replace("refused=0","refused="+str(i)))
+            self.assertEqual(state["guard"],name)
 
     def test_stage2_evidence(self):
         stage="stage2 method=1 error=0 direct=0 tg=0 sl=1 t0=32 ps=2 caps=3 oas=40 first=1"
@@ -204,14 +283,54 @@ class Radio(unittest.TestCase):
             self.assertFalse(job.installed)
             job.apply()
             self.assertEqual(picker.payload(job.target),new)
-            cfg=plistlib.loads(job.agent.read_bytes())
-            self.assertTrue(cfg["RunAtLoad"])
-            self.assertFalse(cfg.get("KeepAlive",False))
-            self.assertEqual(cfg["LimitLoadToSessionType"],"Aqua")
-            self.assertEqual(cfg["ProgramArguments"][-1], "/Applications/"+picker.NAME)
+            self.assertFalse(job.agent.exists())
+            self.assertFalse(job.parked.exists())
             job.restore()
             job.prepare()
             self.assertEqual(picker.payload(job.target),old)
+
+    def test_picker_manual_migration(self):
+        import picker
+        with tempfile.TemporaryDirectory() as d, patch.object(picker, "signed"):
+            root = Path(d)
+            (root/"Applications").mkdir()
+            (root/"Library/LaunchAgents").mkdir(parents=True)
+            app = {name:b"fixture" for name in picker.FILES}
+            picker.AddPicker(root, app).apply()
+            job = picker.UpgradePicker(root, app, app)
+            job.agent.write_bytes(picker.legacy_agent_content())
+            job.agent.chmod(0o644)
+            inode = job.agent.stat().st_ino
+            with patch.object(job, "check", side_effect=IOError("verify")), self.assertRaises(IOError):
+                job.disable_login()
+            self.assertEqual(job.agent.stat().st_ino, inode)
+            job.disable_login()
+            job.disable_login()
+            job.check()
+            self.assertFalse(job.agent.exists())
+            self.assertEqual(job.parked.stat().st_ino, inode)
+            self.assertEqual(picker.payload(job.target), app)
+            job.restore_login()
+            job.parked.write_bytes(b"unrelated")
+            with self.assertRaises(FileExistsError):
+                job.disable_login()
+            self.assertEqual(job.parked.read_bytes(), b"unrelated")
+            job.parked.unlink()
+            os.link(job.agent, job.parked)
+            with self.assertRaises(FileExistsError):
+                job.disable_login()
+            job.parked.unlink()
+            job.agent.rename(job.parked)
+            job.agent.symlink_to(job.parked)
+            with self.assertRaises(FileExistsError):
+                job.disable_login()
+            self.assertEqual(job.parked.read_bytes(), picker.legacy_agent_content())
+            job.agent.unlink()
+            job.parked.rename(job.agent)
+            job.apply()
+            self.assertFalse(job.agent.exists())
+            job.restore()
+            self.assertEqual(job.agent.stat().st_ino, inode)
 
     def test_r5_journal(self):
         smmu = ("smmu step=10 fmt=1 width=20 split=8 span=9 qlog=8 prior=1 flags=f syncs=2 "

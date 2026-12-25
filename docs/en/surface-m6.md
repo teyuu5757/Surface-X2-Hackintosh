@@ -1,6 +1,75 @@
 # M6 · Driver reuse on Surface 2076
 
+**M6 · Current round complete** · Automatic rotation remains unimplemented. Bluetooth pairing, Wi-Fi reconnection and sustained transfers await testing. Type Cover and trackpad work is deferred.
+
 **[measured] M6.1 r2 passed the battery icon and external power checks on hardware.** On 2026-12-24 the Surface 2076 running 26C60 showed the battery icon and both charger transitions. The T5 journal confirmed loss of AC at sample 44 and reconnection at sample 46 in the same boot. The last recorded sample was 56. The raw SAM baud rate was zero. `SUBR/_INI` selected 4 Mbps with RTS/CTS. The last diagnostic reported zero timeouts, retries and CRC errors. Percentage accuracy and remaining runtime still need validation.
+
+## M6.5 · Bluetooth discovery on r15
+
+[measured] r15 received 1,915 LE advertising reports. The diagnostic app listed 38 entries. Classic inquiry returned no results, the driver identified no HID service in the advertising data, and no pairing started. Two earlier Settings sessions requested `Pairing`, `BLEHID` and `ClassicScan`. The diagnostic app scans without a service filter. The two lists have different selection criteria.
+
+[measured] The [installer][manual-bt] no longer creates a login item. The existing T5 login item was backed up and moved out of LaunchAgents. Read-only verification confirmed the signed app and the Bluetooth and Wi-Fi service files remained intact. Open [Surface Bluetooth][r5-app] manually from Applications to inspect nearby LE broadcasts.
+
+[inferred] No accessory was deliberately put into pairing mode during this test. An empty list therefore leaves discovery in Settings inconclusive. For a separate discovery and pairing test, make a known accessory discoverable as described in [Apple's connection guide][bt-pairing-help].
+
+[manual-bt]: ../../tools/surface-m6/picker.py
+[bt-pairing-help]: https://support.apple.com/en-us/guide/mac-help/blth1004/mac
+
+## M6.6 · Tablet r15 Wi-Fi list delivery and association
+
+[measured] The tester confirmed that Wi-Fi works on the Surface 2076 running r15. All five boot files on the T5 passed read-only verification after remount. The GPT was unchanged. This result covers basic use only.
+
+[measured] The r15 hardware journal recorded 4,204 delivered scan records across repeated scans, 123 normal ends of nonempty lists and one successful association. Scan result reads had no IOCTL fallback or copy errors. All 46 M5 and 44 M6 host tests passed after the change to manual Bluetooth app launch.
+
+[measured] On r14 hardware the firmware reached mission mode. The scan counter reached 25 and the cache peaked at 45 BSS entries. Several entries can share one network name. macOS recognized en0, but Settings showed an empty list. In this boot `airportd` saw six denied user client opens. After fallback all 67 GET 11 returns of −1 immediately preceded scan errors. None of the 23 samples showed an active connection.
+
+[measured] The Surface en0 interface in r15 specifies `airportd` alone to match the kernel's single-name check. Each client advances its own cursor after a successful copy. List end returns 5. Read failures are tracked separately. A fresh cache posts BSD event 15 before 10. See the reference project's [interface policy][r15-owner] and [event definitions][r15-events]. All 46 M5 and 43 M6 host tests passed. ASan and UBSan coverage includes both request sizes, interleaved readers, empty results, short writes and retries. QEMU reached the USB EL2 handoff.
+
+[inferred] For a repeat test, open Wi-Fi in Settings, join a known network and load a web page. Leave the desktop up for about 30 seconds before shutting down. In the [report][r14-log], `wifiuc` tracks client and fallback traffic, `wifilist` counts copies, nonempty list ends, empty lists and errors, and `wifijoin` tracks join requests, connections and link loss. Verify visible networks and internet access separately from the driver counters.
+
+[r15-owner]: https://github.com/lenzhang/UniXNU-xiaomipad8pro/blob/223b22cc92e5acff648c715b906cb41df5c450a1/package/PianoWifi/PianoWifi80211.h#L1299-L1309
+[r15-events]: https://github.com/lenzhang/UniXNU-xiaomipad8pro/blob/223b22cc92e5acff648c715b906cb41df5c450a1/package/PianoWifi/WifiApple80211.h#L112-L125
+
+## M6.6 · Tablet r14 Wi-Fi startup and PCIe forwarding
+
+[measured] On r13, the 512 KiB transfer returned BHI status 3 and error 0xef128100. The CPU readback matched the firmware. The root port gained status bits 0x0B including Unsupported Request. The endpoint gained none. r13 did not capture the bridge master bit or identify the failing request.
+
+[upstream] [Linux DesignWare][r14-root] enables root port forwarding and exposes [packet counters][r14-ras]. The [Surface support package][r14-board] and [device tree][r14-tree] document board selection, link power management and a stuck hardware radio input.
+
+[measured] r14 checks the dedicated link and isolated DMA mapping before enabling a missing bridge master bit and checks restoration on startup failure. Host contexts are synced early. The runtime registers wait for READY. The driver retains software radio control, skips the faulty hardware input and limits endpoint ASPM L1. A missing match for the known generic board tuple permits a fallback to the 3378 record. The local 88,872-byte reference record matches the upstream digest.
+
+[measured] 46 M5 and 41 M6 tests passed. All 15 historical boot summaries matched. Both simulated firmware paths reached mission mode and all three injected failures were identified. QEMU reached the EL2 handoff checkpoint over USB. The FAT record passed readback. An interrupted update, rollback and log retention passed on a disposable copy.
+
+[inferred] After shutdown, compare forwarding, milestones, aer, traffic, eventq and boarddata in the [report][r14-log]. Check [counter validity][r14-trace] first. Counts include other transactions in the sampling interval. Missing counters, queue overflow or inaccessible records leave attribution open.
+
+[r14-root]: https://github.com/torvalds/linux/blob/v7.3/drivers/pci/controller/dwc/pcie-designware-host.c#L1143-L1147
+[r14-ras]: https://github.com/torvalds/linux/blob/v7.3/drivers/pci/controller/dwc/pcie-designware-debugfs.c#L208-L226
+[r14-board]: https://github.com/omacom/omarchy-pkgs/blob/f3c8595a41062a67f6a9e1df1b4928bff9f721bf/pkgbuilds/microsoft-surface-pro-12th-edition-support/README.package.md#L9-L20
+[r14-tree]: https://github.com/birkskyum/arewearmyet/blob/eb029a809b28045293e084e2befa51b7edb4f383/device-trees/microsoft-surface-pro-12th-edition/mahua-microsoft-surface-pro-12th-edition.dts#L689-L719
+[r14-trace]: ../../tools/surface-m6/WifiTrace.h
+[r14-log]: ../../tools/surface-m6/report.py
+
+## M6.6 · Tablet r13 Wi-Fi first segment
+
+[measured] The fourth pair of EFI and kernel snapshots matches the r12 desktop journal. The private mapping was active when the driver submitted the 512 KiB first segment. The BHI reply reported status 3 and error `0xef128100`. The inner result was `-5`, the outer result was `-110`, and there was no BHIe submission or hardware scan. All three firmware files matched. The driver restored the original stream table.
+
+[upstream] [Linux MHI](https://codebrowser.dev/linux/linux/drivers/bus/mhi/host/boot.c.html#292) treats status 3 as a transfer error. [Another UniXNU tablet](https://unixnu.com/devices/gts7xlwifi) resolved the same error code with cache maintenance. [inferred] The specific cause on Surface remains unconfirmed.
+
+[measured] r13 still prefers a verified existing mapping. [Private Stage 2](../../tools/surface-m6/WifiPrivate.h) now maps the payload at the same numeric address as its reserved low RAM, keeping the first 2 MiB of control memory inaccessible to the device. The [transfer checks](../../tools/surface-m6/WifiMhi.h) synchronize three MHI context arrays, clean and invalidate cache lines, compare the firmware and vector again, and check the first address and size registers before ringing the doorbell.
+
+[measured] All 46 M5 and 39 M6 tests passed. A separate page table walker checked 95 combinations of reserved base and size. Both simulated loading paths reached mission mode and the tests identified three injected faults. The summaries of 14 prior boots were unchanged. QEMU reached the point before EL2 handoff. All five updated T5 boot files passed read-only verification. Scanning and connectivity on hardware remain unverified.
+
+Boot the default desktop. In the `delivery` record from `report.py`, `contexts=7`, `reread=1` or `3`, and `txmatch=7` mean all three contexts were synchronized, the CPU read back the first segment, and the address and size registers matched. Check `download.bhi`, `download.bhie` and `network` separately for device replies and connectivity. An `evtalias` of zero is inconclusive about event queue activity.
+
+## M6.6 · Tablet r12 Wi-Fi firmware startup
+
+[measured] The r11 EFI, kernel and desktop records match a single hardware boot. The other 2,047 directory entries shared the Wi-Fi level-two stream table. The driver switched to a private copy, mapped 63 blocks of 2 MiB each and restored the original table. The `Alias` check passed. ath12k initialization returned `-110` with no recorded BHIe submission or hardware scan. The journal cannot establish whether the device received the first BHI segment.
+
+[measured] The [r12 startup checks](../../tools/surface-m6/WifiMhi.h) poll reset and boot ROM state for up to 500 ms after the existing 200 ms delay. The driver checks context initialization and confines MHI addresses to the DMA payload area. It compares the firmware segments and cleans the cache before submission, excluding the first 2 MiB of control memory. The [separately built MHI component](../../tools/stage5-wifi/surface_mhi.py) records the first error before mapping recovery.
+
+[measured] All 46 M5 and 38 M6 host tests passed. The summaries of 13 prior boots were unchanged. Offline checks covered the 512 KiB first segment and all 12 segments of the device firmware. Both loading paths reached mission mode on a simulated controller. Rejection of the first segment, rejection of the full image and a first-segment timeout all returned `-110` externally. The inner results were `bhi-reply/-5`, `bhie-reply/-5` and `bhi-reply/-110`, respectively. QEMU wrote the test FAT log and reached the point before EL2 handoff. The T5 update changed five boot files. Read-only verification confirmed the GPT, existing logs and four fallback packages were unchanged.
+
+[inferred] The first failure on r11 remains unknown. Boot r12 on hardware, open Wi-Fi, try joining a visible network and shut down normally. Use `report.py` to inspect `preflight`, `startup.first_error`, `download` and `network` for mapping, the earliest failure, firmware replies and connectivity, respectively.
 
 ## M6.6 · Tablet r11 Wi-Fi stream table sharing and alignment
 
@@ -10,7 +79,7 @@
 
 [measured] The [r11 driver][r10-domain] checks effective ranges and keeps the raw descriptor for comparison and recovery. If another directory entry references the Wi-Fi array, the driver copies 16 KiB into the CPU-only control region, checks the other 255 entries and [switches the Wi-Fi directory entry][r11-switch]. The shared original stays read-only. Overlap with the directory, queue or DMA pool, or a change to a peer during validation, keeps DMA disabled.
 
-[measured] All 46 M5 and 37 M6 host tests passed. Replay used r10 hardware records with simulated directory entries, memory and queue. The baseline, shared array and low-bit offset cases passed installation and restoration. Five unsafe cases stopped before command submission. QEMU wrote the test FAT log and reached the point before EL2 handoff. Mapping, scanning and network access on r11 still need hardware validation.
+[measured] All 46 M5 and 37 M6 host tests passed. Replay used r10 hardware records with simulated directory entries, memory and queue. The baseline, shared array and low-bit offset cases passed installation and restoration. Five unsafe cases stopped before command submission. QEMU wrote the test FAT log and reached the point before EL2 handoff. See the section above for r11 hardware results.
 
 Boot the default desktop. In the `report.py` output, inspect `result`, `l1`, `l2`, `rounded`, `shared` and `moved` under `aliases`. The `wifi_private_leaf` check confirms only the switch to a private copy. Check `transfer` and `network` separately for firmware transfer, scans and connectivity.
 
@@ -97,7 +166,7 @@ python3 -B tools/surface-m6/report.py "$DATA"
 
 [measured] The [r6 loader][r6-loader] uses part of its allocation for map scratch space. It checks writable data ranges and clears the scratch space before handoff. The [driver][r5-dma] checks ownership, selects an unused address space identifier and verifies its page tables. The first 2 MiB stay private to the CPU. DMA remains disabled on an unverified route. The [reader][r5-reader] distinguishes reservation (`reserve`), handoff and table checks (`domain`), synchronization and rollback (`smmu`), firmware buffers (`transfer`) and network activity (`network`).
 
-[measured] [Surface Bluetooth][r5-app] opens at graphical login and starts with a classic inquiry, then scans for LE devices without a service filter. It merges later names and connectability flags. Only selecting a device and clicking the button initiates a classic pairing or LE connection. After the latter, the app tries read-only access to standard device information or battery level. macOS handles any security prompt. A link alone does not establish pairing. Closing the app stops its scan. `btair` and `btsecurity` record discovery and pairing counters. `report.py --picker <Data>` reads bounded numeric session logs or falls back to the unified log. No names, addresses, PINs or keys are recorded by the app.
+[measured] On r6, [Surface Bluetooth][r5-app] opened at graphical login and started with a classic inquiry, then scanned for LE devices without a service filter. It merges later names and connectability flags. Only selecting a device and clicking the button initiates a classic pairing or LE connection. After the latter, the app tries read-only access to standard device information or battery level. macOS handles any security prompt. A link alone does not establish pairing. Closing the app stops its scan. `btair` and `btsecurity` record discovery and pairing counters. `report.py --picker <Data>` reads bounded numeric session logs or falls back to the unified log. No names, addresses, PINs or keys are recorded by the app.
 
 [measured] 46 M5 and 30 M6 host tests passed, including 14 reservation scenarios, 25 SMMU failure cases and the Bluetooth event parser. Seven prior logs replayed unchanged. QEMU reached the EFI handoff and rejected a stale kernel. App signing, local UI checks and an interrupted installation on a copy passed. Wi-Fi connectivity and Bluetooth pairing still require hardware validation. The five T5 boot files, signed application and login agent passed read-only verification. Both GPT copies and four fallback packages were preserved.
 

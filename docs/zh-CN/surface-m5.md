@@ -1,5 +1,11 @@
 # M5 · USB 存储与 macOS 27.3 启动
 
+**M5 · 暂时完成**
+
+[measured] 实机已从外置 SSD 启动 26C60 桌面，并通过第二个 USB-C 口使用鼠标。当前单一桌面包为 [Tablet r15](surface-m6.md)。
+
+[inference] 后续单独复测实机 USB 键盘输入、APFS Data 用户文件写入与读回、30 分钟轻载和连续三次冷启动。整机流畅度仍待优化，自动旋转归入 M6。
+
 **[measured] 2026-12-24 · Surface 2076 已从直连的 T5 进入 26C60 桌面，通过另一个 USB-C 口的拓展坞可以移动鼠标指针。** 本阶段延续 [M4](surface-m4.md) 的原生 EL2 VHE、12 核、12 GiB 内存窗口和 4 KiB 页。
 
 ## 启动流程对照

@@ -1,5 +1,11 @@
 # M5 · USB storage and macOS 27.3 boot
 
+**M5 · Complete for now**
+
+[measured] The Surface boots the 26C60 desktop from external storage and accepts mouse input on the second USB-C port. The current single-entry desktop package is [Tablet r15](surface-m6.md).
+
+[inference] Follow-up hardware tests cover USB keyboard input, APFS Data user file writes and readback, 30 minutes of light use and three consecutive cold boots. Desktop performance still needs work. Automatic rotation belongs to M6.
+
 **[measured] 2026-12-24 · Surface 2076 booted the 26C60 desktop from a directly connected T5. A mouse on the hub attached to the other USB-C port moved the pointer.** This stage reuses [M4](surface-m4.md) with native EL2 VHE, 12 CPUs, a 12 GiB memory window and 4 KiB pages.
 
 ## Boot flow comparison

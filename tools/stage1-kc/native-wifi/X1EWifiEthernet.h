@@ -15,6 +15,9 @@
 #include <stdint.h>
 #include <sys/kpi_mbuf.h>
 #include <net/kpi_interface.h>
+#ifdef SURFACE_2076
+#include "../../surface-m6/WifiScanBridge.h"
+#endif
 
 #define kX1EWifiAttachFunction "x1e-wifi-attach"
 #define kX1EAwdlAttachFunction "x1e-awdl-attach"
@@ -33,6 +36,9 @@ struct X1EWifiEthernetOps {
     // from en0's user client, its data in a kernel buffer of `capacity` bytes. Both return an errno. Either may be null.
     int (*request)(unsigned long cmd, void *req);
     int (*kernelRequest)(unsigned long cmd, void *req, void *buffer, uint32_t capacity);
+#ifdef SURFACE_2076
+    surface6::WifiScanBridge *scans; // private to en0 in the matched Surface collection
+#endif
     // Filled by X1EEthernet during the call. All are called from the Wi-Fi worker thread only.
     void (*input)(const uint8_t *eth, size_t length);   // one received frame; copied before return
     void (*inputPacket)(void *context, size_t length, x1e_wifi_packet_reader reader); // zero-linearize RX with 2-byte IP alignment

@@ -53,6 +53,9 @@ extern "C" {
 #include <sys/sysctl.h>
 #include <libkern/c++/OSString.h>
 #include "X1EWifiEthernet.h"
+#ifdef SURFACE_2076
+extern surface6::WifiScanBridge gSurfaceScans;
+#endif
 #include "X1EWifiAwdl.h"
 
 // W6: the Apple80211 side (X1EApple80211.cpp, same kext).
@@ -117,6 +120,12 @@ struct Map {
         return va != nullptr;
     }
     uint32_t r32(uint32_t o) const { uint32_t v = *reinterpret_cast<volatile uint32_t *>(va + o); __builtin_arm_dsb(0xf); return v; }
+#ifdef SURFACE_2076
+    void writeCommand(unsigned bits) const {
+        *reinterpret_cast<volatile uint16_t *>(va+4)=uint16_t(bits);
+        __builtin_arm_dsb(0xf);
+    }
+#endif
     void w32(uint32_t o, uint32_t v) const { *reinterpret_cast<volatile uint32_t *>(va + o) = v; __builtin_arm_dsb(0xf); }
 };
 
@@ -821,6 +830,49 @@ extern "C" { unsigned int nw_board_debug_mask_sink; }
 // x1e-wifi-bhie-quiet ms (default 2000) while only the root port / PARF are watched.
 uint32_t gBhieQuietMs = 0;
 } // namespace
+#ifdef SURFACE_2076
+extern "C" void surface_wifi_pci(unsigned phase)
+{
+    surfaceRadio.samplePath(phase);
+}
+extern "C" void surface_wifi_board(unsigned phase,unsigned chip,unsigned board,int result)
+{
+    surfaceRadio.boardEvent(phase,chip,board,result);
+}
+extern "C" int surface_mhi_window(unsigned long long *low,unsigned long long *high)
+{
+    return surfaceRadio.limits(low,high);
+}
+extern "C" int surface_mhi_settle(void)
+{
+    // Retain the controller's settling interval and then check live registers.
+    IOSleep(200);
+    return surfaceRadio.boot.settle(surfaceRadio);
+}
+extern "C" int surface_mhi_context(const void *ptr,unsigned long long bus,unsigned long long len,unsigned index)
+{
+    return surfaceRadio.boot.context(surfaceRadio,ptr,bus,len,index);
+}
+extern "C" int surface_mhi_programmed(unsigned low,unsigned high,unsigned size)
+{
+    int rc=surfaceRadio.boot.programmed(low,high,size);
+    if (!rc) surfaceRadio.samplePath(M6Doorbell);
+    return rc;
+}
+extern "C" void surface_mhi_debug(unsigned low,unsigned high,unsigned detail)
+{
+    surfaceRadio.boot.feedback(low,high,detail);
+}
+extern "C" int surface_mhi_sync(const void *ptr,unsigned long long bus,unsigned long long len,int vector)
+{
+    return surfaceRadio.boot.sync(surfaceRadio,ptr,bus,len,vector!=0);
+}
+extern "C" void surface_mhi_mark(unsigned event,int ret,unsigned ee,unsigned state,unsigned pm,
+                                 unsigned status,unsigned error)
+{
+    surfaceRadio.recordBoot(event,ret,ee,state,pm,status,error);
+}
+#endif
 extern "C" void nw_board_bhie(const void *vec, unsigned long long vecDma, unsigned long len)
 {
     struct Ent { uint64_t addr, size; };
@@ -1229,6 +1281,9 @@ void ethAttach()
     gEth.output = ethOutput;
     gEth.request = x1e_a80211_ioctl;
     gEth.kernelRequest = x1e_a80211_kernel;
+#ifdef SURFACE_2076
+    gEth.scans = &gSurfaceScans;
+#endif
     const OSSymbol *fn = OSSymbol::withCString(kX1EWifiAttachFunction);
     IOReturn r = svc->callPlatformFunction(fn, false, &gEth, nullptr, nullptr, nullptr);
     OSSafeReleaseNULL(fn);

@@ -121,7 +121,7 @@ class Tablet(unittest.TestCase):
     def test_contract(self):
         source = (SRC / "SurfaceSAM.cpp").read_text()
         version, = re.findall(r'journal\.line\("(Surface M61 revision build=\d+)\\n"\);', source)
-        self.assertEqual(report.decode(version), ("revision", {"build": 11}))
+        self.assertEqual(report.decode(version), ("revision", {"build": 15}))
         found = {"revision"}
         for literal in re.findall(r'journal\.line\(("Surface M61 [^;]*?")\s*,', source, re.S):
             if ";" in literal:

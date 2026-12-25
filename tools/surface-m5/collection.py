@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import runpy
 import subprocess as sp
 import sys
 import tempfile
@@ -91,7 +92,9 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
                       "Motion.h", "MotionDriver.h", "Bluetooth.h", "BluetoothDriver.h", "BluetoothService.h", "WifiBoot.h", "WifiRange.h", "WifiBoard.h",
                       "ProbeRecord.h", "ProbePath.h", "ProbeFile.h", "ProbeEfi.h", "ProbeKernel.h",
                       "WifiRam.h", "WifiReserve.h", "WifiStage2.h", "WifiSmmu.h", "WifiHandoff.h",
-                      "WifiPrivate.h", "BluetoothDiscovery.h"))
+                      "WifiPrivate.h", "BluetoothDiscovery.h", "WifiMhi.h", "MhiPort.h", "WifiTrace.h", "WifiScanBridge.h"))
+        names.extend("../stage5-wifi/" + name for name in
+                     ("build-ath12k-objs.py", "surface_mhi.py", "surface_mhi_port.h"))
         names.extend("../stage1-kc/native-bt/" + name + ext for name in
                      ("X1EBtTty", "X1EBtH4") for ext in (".c", ".h"))
         names.extend("../stage1-kc/native-wifi/" + name for name in
@@ -204,9 +207,9 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
         cmd.extend(["-I", str(HERE.parent / "stage1-kc/native-input/include"),
                     "-isystem", str(WORK / "headers")])
     if tablet:
-        if unit != "SurfaceDisplay" or not desktop or port != 3:
-            raise ValueError("tablet panel on unsupported profile")
-        cmd.append("-DM6_TABLET=1")
+        if unit not in ("SurfaceDisplay", "X1EEthernet") or not desktop or port != 3:
+            raise ValueError("tablet driver on unsupported profile")
+        cmd.append("-DM6_TABLET=1" if unit == "SurfaceDisplay" else "-DSURFACE_2076=1")
     if unit == "SurfaceDisplay" and desktop:
         cmd.append("-DX1E_IOMFB_26C60=1")
     if unit == "X1EEthernet":
@@ -431,9 +434,10 @@ def link(tmp, target, port, build=False, aes_probe=False, apfs=False, aes_compat
     print("Verified", len(new.entries), "members for", target.name)
 
 
-def compile_desktop_driver(path, unit, port):
+def compile_desktop_driver(path, unit, port, *, sam=False):
     path.mkdir()
-    compile_object(path, port, unit, DESKTOP_DRIVERS[unit], desktop=True)
+    compile_object(path, port, unit, DESKTOP_DRIVERS[unit], desktop=True,
+                   tablet=sam and unit == "X1EEthernet")
     original = json.loads((UPSTREAM / "desktop-drivers.json").read_text())[unit]
     spec = path / (unit + ".json")
     spec.write_text(json.dumps(dict(original, objects=str(path / "objects.json")), indent=2) + "\n")
@@ -450,6 +454,8 @@ def compile_wifi(path):
     if len(ath) != 128 or len(set(ath)) != len(ath) or any(
             (base / "obj") not in Path(x).resolve().parents or not Path(x).is_file() for x in ath):
         raise ValueError("build the pinned Ath12kWifi objects before the radio profile")
+    mhi = runpy.run_path(str(HERE.parent / "stage5-wifi/surface_mhi.py"))
+    ath = mhi["build"](path, ath)
     recipe = DESKTOP_KERNEL.parent / "kernel-el2/obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json"
     objects = []
     for unit in ("X1EWifi", "X1EApple80211", "X1EWifiAwdl"):
@@ -528,7 +534,7 @@ def link_desktop(tmp, target, port, build=False, *, urs1=False, sam=False):
 
     specs = [compile_bridge(tmp, port, desktop=True, desktop_input=urs1),
              compile_display(tmp / "display", port, desktop=True, tablet=sam)]
-    specs.extend(compile_desktop_driver(tmp / unit, unit, port) for unit in DESKTOP_DRIVERS)
+    specs.extend(compile_desktop_driver(tmp / unit, unit, port, sam=sam) for unit in DESKTOP_DRIVERS)
     if sam:
         specs.append(compile_sam(tmp / "sam"))
         specs.append(compile_wifi(tmp / "wifi"))
