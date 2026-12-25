@@ -207,7 +207,7 @@ STATIC VOID M6SealWifi (M6Ram *Ram, CONST EFI_MEMORY_DESCRIPTOR *Map, UINTN Size
 #endif
 }
 
-STATIC BOOLEAN M6WifiRamMap (M6Ram *Ram, UINT64 Base, UINTN Bytes,
+STATIC BOOLEAN M6WifiRamMap (M6Ram *Ram, UINT64 Base, UINTN Bytes, UINT64 Scan, UINTN ScanBytes,
                              EFI_MEMORY_ATTRIBUTE_PROTOCOL *Protocol, M6ReserveTrace *T)
 {
   // Separate map scratch by 64 KiB. This avoids a second pool allocation
@@ -234,7 +234,8 @@ STATIC BOOLEAN M6WifiRamMap (M6Ram *Ram, UINT64 Base, UINTN Bytes,
     for (UINTN I=0; I<Size; I+=Step) {
       EFI_MEMORY_DESCRIPTOR *D=(EFI_MEMORY_DESCRIPTOR *)(Map+I);
       if (D->NumberOfPages>(1ULL<<28)) { if (Pass) ++T->Drops; continue; }
-      BOOLEAN Own=(BOOLEAN)M6Inside(Base,Bytes,D->PhysicalStart,D->NumberOfPages<<12);
+      BOOLEAN Own=(BOOLEAN)(M6Inside(Base,Bytes,D->PhysicalStart,D->NumberOfPages<<12) ||
+        (ScanBytes && M6Inside(Scan,ScanBytes,D->PhysicalStart,D->NumberOfPages<<12)));
       if ((Pass==0)!=Own) continue;
       if (!M6Describe(Ram,D,Protocol,T)) { T->State=4; return FALSE; }
     }
@@ -276,9 +277,45 @@ STATIC UINT32 M6ReserveWifi (M6ReserveTrace *T)
       if (Address!=((UINT64)Base<<24)) { T->State=8; }
       else {
         M6Ram *Ram=M6_RESERVE_POINTER(Address);
-        BOOLEAN Ok=M6WifiRamMap(Ram,Address,(UINTN)Units<<24,Protocol,T);
+        EFI_PHYSICAL_ADDRESS Disp=0;
+        UINT32 Length=0;
+#ifdef M7_DISPLAY_OWNED
+        // Separate low, boot-lifetime allocation. Never borrow Wi-Fi pages.
+        // Try a cursor-only allocation if two scanout slots cannot fit.
+        for (UINT32 I=0; !Length && I<2; ++I) {
+          UINT32 N=I ? M7_CURSOR_STORE : M7_DISPLAY_STORE;
+          for (UINT32 A=0xf8000000u; A>=0x90000000u; A-=0x1000000u) {
+            Disp=A;
+            if (!EFI_ERROR(gBS->AllocatePages(AllocateAddress,EfiBootServicesData,N>>12,&Disp))) {
+              if (Disp==A) Length=N;
+              else gBS->FreePages(Disp,N>>12);
+              break;
+            }
+          }
+        }
+#endif
+        BOOLEAN Ok=M6WifiRamMap(Ram,Address,(UINTN)Units<<24,Disp,Length,Protocol,T);
         // Do not hand off a copy of the firmware map.
         ZeroMem(((UINT8 *)Ram)+65536,1024*1024);
+#ifdef M7_DISPLAY_OWNED
+        if (Length) {
+          if (Ok) {
+            Ram->displayBase=(UINT32)Disp;
+            Ram->displayBytes=Length;
+            Ram->displayTag=M7_TAG;
+            // Check only translations. No EFI display or SMMU register writes.
+            // GPU0 display inputs 0x30000/1 map to the same APPS MMU-500
+            // as URS0/1. A CPU identity translation alone cannot prove that.
+            Ram->displayProof=M7DisplayRoutes<<3;
+            CONST UINT32 Check[3]={0x15000000,0x0ae00000,0x0ae3a000};
+            for (UINT32 I=0;I<3;++I) {
+              UINT64 P=M6Translation(Check[I],FALSE);
+              if (!(P&1) && (P&0x000ffffffffff000ULL)==Check[I] && !((P>>56)&0xf3))
+                Ram->displayProof|=1u<<I;
+            }
+          } else gBS->FreePages(Disp,Length>>12);
+        }
+#endif
         if (Ok) return (Order<<24)|(Base<<16);
         ZeroMem(Ram,sizeof(*Ram));
       }

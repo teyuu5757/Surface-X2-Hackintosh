@@ -19,11 +19,12 @@ struct Journal {
     int previousError = 0;
 #ifdef SURFACE_M7
     bool gpuTrial = false;
+    unsigned slot = 0;
 #endif
 
     void line(const char *format, ...) __attribute__((format(printf, 2, 3)))
     {
-        char buf[384];
+        char buf[512]; // Room for the r8 raster record even with full-width fault words.
         va_list ap;
         va_start(ap, format);
         int n = vsnprintf(buf, sizeof(buf), format, ap);
@@ -62,9 +63,14 @@ struct Journal {
         if (!prior) {
 #ifdef SURFACE_M7
             if (gpuTrial && !pair) {
-                // The durable first checkpoint also guards the next boot.
-                snprintf(name, sizeof(path), "%s/private/var/log/surface-m7-r6.log", mount);
-                err = vnode_open(name, flags, 0600, lookup, &vp, ctx);
+                // One bounded journal per hardware lease. Never truncate an
+                // earlier session, including an interrupted recovery.
+                err=EEXIST;
+                for (;slot<2048 && err==EEXIST;slot++) {
+                    if (!slot) snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-r20.log",mount);
+                    else snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-r20-%04u.log",mount,slot);
+                    err=vnode_open(name,flags,0600,lookup,&vp,ctx);
+                }
             } else
 #endif
             for (unsigned i = 0; i < 64; ++i) {

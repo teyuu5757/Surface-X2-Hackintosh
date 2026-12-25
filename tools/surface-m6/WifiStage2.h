@@ -74,7 +74,7 @@ struct M6Stage2 {
         unsigned maps=0, steps=0;
     };
     struct Span { uint64_t pa=0, length=0; unsigned attr=0; };
-    template<class Io> unsigned lookup(Io &io, Cache &c, uint64_t bus, Span &s)
+    template<class Io> unsigned lookup(Io &io, Cache &c, uint64_t bus, Span &s, bool readOnly=false)
     {
         if (bus>=bound) return ShortWindow;
         if (++c.steps>1200000) return Limit;
@@ -113,7 +113,7 @@ struct M6Stage2 {
             s.attr=(v>>2)&15;
             permissions=(v>>6)&3;
             af=(v>>10)&1;
-            if (permissions!=3) { ++denied; return Permission; }
+            if (permissions!=3 && !(readOnly && permissions==1)) { ++denied; return Permission; }
             if (!af && !ignoreAF) { ++denied; return AccessFlag; }
             // Normal memory only. A device encoding is not a DMA pool.
             if (s.attr<5 || !(s.attr&3) || ((v>>8)&3)==1) return Attribute;

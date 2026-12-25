@@ -2,6 +2,7 @@
 from pathlib import Path
 import runpy
 import struct
+import tempfile
 import unittest
 import zlib
 
@@ -106,7 +107,508 @@ def r6log(entry=1):
     return ("\n".join(out)+"\n").encode()
 
 
+def r7log(layers=1, *, r8=False, r9=False, retry=False, r11=False):
+    r9 = r9 or r11
+    r8 = r8 or r9
+    rev = 11 if r11 else 9 if r9 else 8 if r8 else 7
+    raw = r6log().decode().replace("rev=6", f"rev={rev}").replace("2705235f", f"270{rev-1:x}235f")
+    if r9:
+        raw = raw.replace("path=1", "path=3")
+    raw = raw.replace("shared=72", "shared=79").replace("pages=1103", "pages=1110")
+    out = []
+    tail = 277
+    for line in raw.splitlines():
+        if line.startswith("M7 engine stage=20 event=7"):
+            jobs = [(1, 0)] + ([(5, 0)] if retry else []) + [(2, 0), (3, 0)]
+            if r11:
+                jobs.append((7, 0))
+            for op, index in jobs + [(4, i+1) for i in range(layers)] + ([(6, 0)] if r9 else []):
+                end = tail + ((117, 90, 90, 90, 123, 90, 47)[op-1] if r8 else (96 if op == 1 else 69))
+                token = 0x51000ace ^ (op << 16) ^ index
+                for done in (0, 1):
+                    ptr = end if done else tail
+                    failed = retry and op == 1 and done
+                    probe = op == 6 and done
+                    out.append(f"M7 raster{'8' if r8 else ''} stage=20 op={op} index={index} done={done} why={7 if failed or probe else 0} begin={tail} "
+                               f"end={end} token={token:x} seen={token*done:x} mark={3*done} us={done} "
+                               f"rp={ptr} wp={ptr} busy=1 irq=0 global=0 pipe=0 hw=0 sqe=ab "
+                               f"checked={4096*done} errors={4096 if failed else int(probe)} guards=0 changed=0 at=0 "
+                               f"want={'ff1b2345' if failed or probe else '0'} got={'ff13c8b2' if probe else '0'}")
+                    if r8:
+                        pattern = int(done and not failed and op != 4)
+                        out[-1] += (f" rb={token*done:x} zero={4096 if failed else 0} poison=0 opaque={4096*pattern} "
+                                    f"mid={0xff497acd*pattern:x} endpx={0xff1b2345*pattern:x} limit=fc00000")
+                    if op == 7:
+                        if done:
+                            out[-1] = out[-1].replace("ff497acd", "ffff4020").replace("ff1b2345", "ff4080bf")
+                        out.append(f"M7 triangle done={done} abi=1 compile=44070031 build=1e80bb6e vs=768 fs=256 "
+                                   f"ib=1080 reloc=13 attrs=ec3 br={token*done:x} bv={token*done:x} "
+                                   f"covered={1152*done} background={2944*done}")
+                tail = end
+        if line.startswith("M7 fault"):
+            out.append(f"M7 layer attempts={layers} presented={layers} stale=0 skipped={0 if layers else 2} ccu=cc900db0")
+            if r9:
+                out.append(f"M7 pointer plane=1 swaps=1 mapped=1 clears=0 failures=0 moves=3 captures={layers} shown={layers} cpu=4 waited=900")
+                out.append("M7 recovery op=6 planned=1 confirmed=1 path=3")
+        out.append(line.replace("=277", f"={tail}") if tail > 277 else line)
+        if r11 and line.startswith("M7 boot"):
+            out.append("M7 gate initial=2 frames=14 seconds=17 updates=2 enabled=1")
+        if r8 and line.startswith("M7 render"):
+            bound = "fc00000" if tail > 277 else "0"
+            error = 7 if r9 and tail > 277 else 0
+            out.append(f"M7 cache8 uche=80080000 cche=1000 ways=800 aperture=0 prior=0 limit={bound} rejected=0 raster_error={error}")
+    return ("\n".join(out)+"\n").encode()
+
+
+def r12log(frames=2, connected=True):
+    raw = (r7log(0, r11=True).decode().replace("rev=11", "rev=12").replace("270a235f", "270b235f")
+           .replace("shared=79", "shared=10879").replace("pages=1110", "pages=11910")
+           .replace("plane=1", "plane=0").replace("skipped=2", "skipped=1"))
+    head, tail = raw.split("M7 raster8 stage=20 op=6", 1)
+    rows = []
+    panel = 2880*1920*4
+    for event in (0, 1, 3, 2):
+        ready, ws = int(event != 0), int(connected and event >= 2)
+        shown = frames if event == 2 else 0
+        count = ready+ws+shown
+        ptr, wraps = 621, 0
+        for _ in range(count):
+            if ptr+238 > 8192:
+                ptr, wraps = 0, wraps+1
+            ptr += 90
+        token = (0x3d120ace ^ count) if count else 0
+        rows.append(f"M7 stream event={event} begin=621 tail={ptr} count={count} ready={ready} opened={ws} "
+                    f"ws={ws} probe={ws} returned={ws} uploads=0 frames={shown} busy=12 "
+                    f"bytes={(ready+shown)*panel+ws*16384} dirty={shown*panel} us={count} peak={ready} "
+                    f"job={4 if shown else 3 if ws else ready} err=0 bad=0 rp={ptr*ready} wp={ptr*ready} "
+                    f"marker={token:x} rb={token:x} seen={token:x} wraps={wraps} cpu=3")
+    tail = tail.replace("=711", f"={ptr+90}").replace("=621", f"={ptr}")
+    return (head+"\n".join(rows)+"\nM7 raster8 stage=20 op=6"+tail).encode()
+
+
+def r13log(frames=2, connected=True, pointer=True):
+    original = r12log(frames, connected).decode().replace("rev=12", "rev=13").replace("270b235f", "270c235f")
+    out = []
+    for line in original.splitlines():
+        if line.startswith("M7 stream "):
+            event = int(line.split()[2].split("=")[1])
+            connected_now = int(connected and event >= 2)
+            cursor = int(event == 2 and pointer)*frames
+            if not connected:
+                line = line.replace("opened=0 ws=0", "opened=69 ws=69")
+            out.append(f"M7 access event={event} hello={connected_now} wshello={connected_now} "
+                       f"polls={connected_now} live={connected_now} closes=0 requests={connected_now} "
+                       f"replies={connected_now} checks={connected_now} errors=0 rc=0 cursor={cursor} "
+                       f"cold=3 conflict=0 invalid=0 rotated=0 failed=0")
+        out.append(line)
+    return ("\n".join(out)+"\n").encode()
+
+
 class Journal(unittest.TestCase):
+    def r19_presentation(self):
+        r = {k+"_history":[dict.fromkeys(GPU["FIELDS"][k].split(),0)]
+             for k in ("backing","flip","blit","panel")}
+        r["backing_history"][0].update(tile=3,eligible=3,linear=2,other=1,promoted=1,render=3,indices=2,six=1)
+        r["flip_history"][0].update(posted=2,latched=1,pending=1)
+        r["blit_history"][0].update(attempt=2,mask=3,status=4)
+        r["panel_history"][0].update(cmdack=1)
+        def validate():
+            GPU["validate_presentation"](r,0,dict(event=0,frames=3),dict(targets=2,flips=1),
+                dict(imported=3),dict(stores=3),dict(draws=3),dict(unchanged=0,publishus=10,wallus=20))
+        validate()
+        return r,validate
+
+    def test_r19_confirmed_flips(self):
+        for key in ("latched","pending","posted","abandoned","postus","waitus"):
+            r,validate=self.r19_presentation()
+            r["flip_history"][0][key]+=25
+            with self.assertRaises(ValueError):
+                validate()
+
+    def test_r19_store_receipts(self):
+        for key in ("eligible","render","indices","six","nomatch","nomap","promoted","tile","bgra"):
+            r,validate=self.r19_presentation()
+            r["backing_history"][0][key]+=4
+            with self.assertRaises(ValueError):
+                validate()
+
+    def test_r19_wake_blit(self):
+        for key,value in (("mask",1),("attempt",4),("status",3),("mismatch",1)):
+            r,validate=self.r19_presentation()
+            r["blit_history"][0][key]=value
+            with self.assertRaises(ValueError):
+                validate()
+
+    def test_r18_nested_context(self):
+        row = dict(event=3, cr=0x250406, id0=0x7c017eba, id1=0x6000006f, id2=0x5222)
+        second = dict(event=3)
+        for i in range(2):
+            route = dict(hits=1,slot=2,smr=0x80021de0,route=0x3000002,cbar=0x36b03,
+                         aux=1,ctl=0,fsr=0,leaves=0,error=0)
+            cb = dict(cb=107,attr=3,aux=1,ctl=1,tcr=0x20060,fault=0,bytes=66486272,
+                      level=1,walk=2,why=0,denied=0)
+            row.update({k+str(i): v for k,v in route.items()})
+            second.update({k+str(i): v for k,v in cb.items()})
+        d = dict(route=2, room=2, proof=31, sids=0x44)
+        verify=GPU["validate_apps"]
+        verify(row,d,3,second)
+        for k,v in (("attr1",2),("cb0",3),("fault0",2),("event",2),("walk1",1),
+                    ("bytes0",22118400),("denied1",1),("why0",7)):
+            with self.assertRaises(ValueError):
+                verify(row,d,3,{**second,k:v})
+        with self.assertRaises(ValueError):
+            verify(row,d,3)
+
+    def test_r18_v12_mixer_selection(self):
+        v=GPU["validate_mixer"]
+        m=dict(event=2,active=3,bg0=0xc0c0,bg1=0xc0c0,src0=0x4140,src1=0x4140,
+               used0=16,used1=16,mode=1,stage=5,pipes=0x30000)
+        d=dict(route=2)
+        v(m,d,2)
+        for k,val in (("active",1),("pipes",0x30001),("src0",0xc000),("bg0",0),("mode",2),
+                      ("stage",4),("used0",24),("used1",1)):
+            with self.assertRaises(ValueError):
+                v({**m,k:val},d,2)
+        v(dict(m,mode=2,stage=1,used0=1,used1=1,bg0=0xc040,bg1=0xc041,
+               src0=0xc040,src1=0xc041),d,2)
+
+    def test_r17_apps_requires_both_display_streams(self):
+        row = dict(event=3, cr=0x250406, id0=0x7c017eba, id1=0x6000006f, id2=0x5222)
+        for i in range(2):
+            route = dict(hits=1, slot=184+i, smr=0x80001de0+2*i, route=3, cbar=0x1f300,
+                         aux=1, ctl=0, fsr=0x200, leaves=0, error=0)
+            row.update({k+str(i): v for k, v in route.items()})
+        path = dict(route=2, proof=31, sids=0x22)
+        verify = GPU["validate_apps"]
+        verify(row, path, 3)
+        for key, value in (("event", 1), ("smr0", 0x80001420), ("hits1", 2), ("slot0", 186),
+                           ("route1", 0x20000), ("ctl0", 1), ("fsr0", 2), ("cbar1", 0)):
+            with self.assertRaises(ValueError):
+                verify({**row,key:value}, path, 3)
+        with self.assertRaises(ValueError):
+            verify(row, dict(path, proof=7), 3)
+        verify(dict(row,ctl1=1,leaves1=2),dict(path,sids=0x32),3)
+        with self.assertRaises(ValueError):
+            verify(dict(row,ctl1=1,leaves1=1),dict(path,sids=0x32),3)
+
+    def test_r15_distinguishes_dpu_render_and_shutdown(self):
+        rows = []
+        raw = r13log().decode().replace("rev=13", "rev=15").replace("270c235f", "270e235f")
+        for line in raw.replace("pages=11910", "pages=28110").replace("job=4 ", "job=11 ").splitlines():
+            if line.startswith("M7 access "):
+                event = int(line.split()[2].split("=")[1])
+                n = 2 if event == 2 else 0
+                rows.extend([
+                    f"M7 dpu event={event} revision={0xc0020000} proof=7 room=2 sids=221 walk=0 "
+                    f"layout=196608 fmt=145407 route=2 reason=0 moves={n} hidden=0 restored=0 lost=0 "
+                    f"targets={n} flips={n} latchus=0",
+                    f"M7 native event={event} draws=0 clears=0 drawtest=0 drawack=0 nativeus=0 "
+                    "fetchus=0 diffus=0 packus=0",
+                    f"M7 panel event={event} mapped=1 published=0 erases=0 traffic=0 panelus=0 "
+                    "checkfill=0 checkcopy=0 cmdack=0",
+                    f"M7 work event={event} round=0 partial=0 unchanged=0 framebytes={n*2880*1920*4} "
+                    "blends=0 blendbytes=0 softcursor=0 copies=0 fills=0 blitus=0 legacyrender=8 "
+                    "legacycompute=1 legacyblit=0 stageus=0 frameus=0 blendus=0 publishus=0 wallus=0 peakus=0"])
+            rows.append(line)
+        data = ("\n".join(rows)+"\n").encode()
+        fat = ring(43, evidence=0x270e235f)
+        r = decode(data, fat)
+        self.assertTrue(r["dpu_latch_verified"] and r["hardware_cursor_verified"])
+        self.assertFalse(r["full_metal_rendering_verified"] or r["native_draw_probe_verified"])
+        live = decode(data[:data.index(b"M7 dpu event=2")], fat)
+        self.assertEqual(live["live_checkpoint"]["jobs"], 2)
+        self.assertFalse(live["controlled_recovery_verified"])
+        for a,b in ((b"flips=2",b"flips=3"), (b"route=2",b"route=1"),
+                    (b"drawack=0",b"drawack=1"), (b"diffus=0",b"diffus=5"),
+                    (b"pages=28110",b"pages=11910")):
+            with self.assertRaises(ValueError):
+                decode(data.replace(a,b),fat)
+
+    def test_r14_separates_frame_copy_from_gpu_output(self):
+        lines = []
+        for row in r13log().decode().replace("rev=13", "rev=14").replace("270c235f", "270d235f").splitlines():
+            if row.startswith("M7 access "):
+                event = int(row.split()[2].split("=")[1])
+                frames = 2 if event == 2 else 0
+                lines.append(f"M7 panel event={event} mapped=0 published=0 erases=0 traffic=0 panelus=0 "
+                             "checkfill=0 checkcopy=0 cmdack=0")
+                lines.append(f"M7 work event={event} round=0 partial=0 unchanged={frames} "
+                             f"framebytes={frames*2880*1920*4} blends=0 blendbytes=0 softcursor=0 "
+                             "copies=0 fills=0 blitus=0 legacyrender=8 legacycompute=1 legacyblit=0 "
+                             "stageus=0 frameus=0 blendus=0 publishus=0 wallus=0 peakus=0")
+            lines.append(row)
+        raw = ("\n".join(lines)+"\n").encode()
+        result = decode(raw, ring(43, evidence=0x270d235f))
+        self.assertTrue(result["windowserver_transfer_verified"])
+        self.assertTrue(result["cursor_compatible_frame_verified"])
+        self.assertEqual((result["gpu_main_frames"], result["skipped_unchanged"]), (2, 2))
+        self.assertFalse(any(result[k] for k in ("gpu_panel_fence_verified", "gpu_cursor_composition_verified",
+                                                "metal_buffer_blit_verified", "metal_command_probe_verified",
+                                                "full_metal_rendering_verified", "metal")))
+        with tempfile.TemporaryDirectory() as temp:
+            d = Path(temp)
+            (d / "surface-m7-r14.log").write_bytes(raw.replace(b"session=2b", b"session=2a"))
+            (d / "surface-m7-r14-0001.log").write_bytes(raw)
+            last = d / "surface-m7-r14-0002.log"
+            last.write_bytes(raw.replace(b" round=0", b" round=1"))
+            fat = ring(42, 43, evidence=0x270d235f)
+            batch = GPU["latest_desktop"](d, fat)
+            self.assertTrue(batch["complete"])
+            self.assertFalse(batch["gpu_restart_verified"])
+            self.assertEqual(batch["completed_totals"]["gpu_main_frames"], 4)
+            last.write_bytes(raw[:raw.index(b"M7 drain")].replace(b" round=0", b" round=1"))
+            batch = GPU["latest_desktop"](d, fat)
+            self.assertFalse(batch["complete"])
+            self.assertEqual(batch["completed_totals"]["gpu_main_frames"], 2)
+            with self.assertRaises(ValueError):
+                GPU["latest_desktop"](d, ring(44, evidence=0x270d235f))
+        for old, new in ((b"mapped=0", b"mapped=1"), (b"published=0", b"published=2"),
+                         (b"blends=0", b"blends=1"), (b"partial=0", b"partial=1"),
+                         (b"framebytes=44236800", b"framebytes=0"), (b"cmdack=0", b"cmdack=1"),
+                         (b"wallus=0", b"wallus=1"), (b"checkcopy=0", b"checkcopy=1")):
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                decode(raw.replace(old, new, 1))
+        for label in (b"M7 work", b"M7 panel"):
+            self.assertEqual(decode(raw[:raw.index(label)])["status"], "incomplete")
+            with self.assertRaises(ValueError):
+                decode(b"".join(row for row in raw.splitlines(True) if not row.startswith(label)))
+
+    def test_authorized_client_and_cursor(self):
+        for frames in (0, 2, 275):
+            for connected in (False, True):
+                for pointer in (False, True):
+                    raw = r13log(frames, connected, pointer)
+                    result = decode(raw, ring(43, evidence=0x270c235f))
+                    self.assertEqual(result["ws_handshake_verified"], connected)
+                    self.assertEqual(result["plugin_connected"], connected)
+                    self.assertEqual(result["windowserver_transfer_verified"], bool(frames))
+                    self.assertEqual(result["cursor_compatible_frame_verified"], bool(frames and pointer))
+                    self.assertEqual(result["hybrid_acceleration_verified"], bool(frames and connected))
+                    self.assertEqual(result["status"] == "hybrid-transfer-verified", bool(frames and connected))
+                    self.assertFalse(result["metal"])
+                    self.assertEqual(result["metal_connection"], "verified" if connected else "no-windowserver-handshake")
+        denied = r12log(0, False).replace(b"opened=0 ws=0", b"opened=86 ws=69")
+        self.assertFalse(decode(denied)["plugin_connected"])
+
+    def test_access_rejects_missing_receipts(self):
+        raw = r13log()
+        for a, b in ((b"wshello=1", b"wshello=0"), (b"cursor=2", b"cursor=3"),
+                     (b"replies=1", b"replies=0"), (b"checks=1", b"checks=0"),
+                     (b"polls=1", b"polls=0"), (b"access event=3", b"access event=0")):
+            self.assertIn(a, raw)
+            with self.subTest(field=a), self.assertRaises(ValueError):
+                decode(raw.replace(a, b))
+        with self.assertRaises(ValueError):
+            decode(b"".join(line for line in raw.splitlines(True) if not line.startswith(b"M7 access")))
+        self.assertFalse(decode(raw.split(b"M7 stream event=2")[0])["hybrid_acceleration_verified"])
+        self.assertFalse(decode(raw, ring(43, evidence=0x270b235f))["hybrid_acceleration_verified"])
+
+    def test_stream_receipts(self):
+        for n in (0, 1, 2, 275, 2048):
+            for connected in (False, True):
+                raw = r12log(n, connected)
+                r = decode(raw, ring(43, evidence=0x270b235f))
+                self.assertEqual(r["stream_history"][-1]["busy"], 12)
+                self.assertEqual(r["system_metal_upload_verified"], connected)
+                self.assertEqual(r["windowserver_transfer_verified"], bool(n))
+                self.assertEqual(r["hybrid_acceleration_verified"], bool(n and connected))
+                self.assertTrue(r["controlled_recovery_verified"])
+                self.assertFalse(r["metal"])
+        self.assertFalse(decode(r12log().replace(b"returned=1", b"returned=2"))["system_metal_upload_verified"])
+        self.assertFalse(decode(r12log(), ring(43, evidence=0x270a235f))["hybrid_acceleration_verified"])
+
+    def test_stream_no_false_success(self):
+        raw = r12log()
+        for a, b in ((b"marker=3d12", b"marker=3d13"), (b"event=3 begin", b"event=2 begin"),
+                     (b"probe=1", b"probe=0"), (b"ws=1", b"ws=0"), (b"dirty=44236800", b"dirty=1"),
+                     (b"wraps=0", b"wraps=1"), (b"shared=10879", b"shared=79"),
+                     (b"job=4 err=0", b"job=4 err=4"), (b"ready=1", b"ready=0")):
+            self.assertIn(a, raw)
+            with self.subTest(field=a), self.assertRaises(ValueError):
+                decode(raw.replace(a, b))
+        self.assertFalse(decode(raw.split(b"M7 stream event=2")[0])["hybrid_acceleration_verified"])
+        with self.assertRaises(ValueError):
+            decode(b"".join(x for x in raw.splitlines(True) if not x.startswith(b"M7 stream")))
+
+    def test_r11_triangle(self):
+        for retry in (True, False):
+            raw = r7log(0, retry=retry, r11=True)
+            report = decode(raw, ring(43, evidence=0x270a235f))
+            self.assertEqual(report["status"], "snapmetal-offscreen-verified")
+            self.assertTrue(report["metal_offscreen_verified"] and report["controlled_recovery_verified"])
+            self.assertFalse(report["metal"] or report["desktop_layer_verified"])
+            self.assertEqual(report["result"]["wptr"], 711 + retry*123)
+            self.assertFalse(decode(raw.split(b"M7 triangle", 1)[0])["metal_offscreen_verified"])
+            self.assertEqual(decode(raw, ring(43, evidence=0x2709235f))["status"], "efi-mismatch")
+            for before, after in ((b"covered=1152", b"covered=1151"), (b"attrs=ec3", b"attrs=e43"),
+                                  (b"44070031", b"44070041"), (b"build=1e80bb6e", b"build=0"),
+                                  (b"ib=1080", b"ib=1079"), (b"mid=ffff4020", b"mid=ff497acd"),
+                                  (b"op=7", b"op=4"), (b"bv=0", b"bv=1")):
+                with self.subTest(before=before), self.assertRaises(ValueError):
+                    decode(raw.replace(before, after))
+            with self.assertRaises(ValueError):
+                decode(b"".join(line for line in raw.splitlines(True) if not line.startswith(b"M7 triangle")))
+
+    def test_r10_gate(self):
+        raw = r7log(0, r9=True).replace(b"rev=9", b"rev=10").replace(b"2708235f", b"2709235f")
+        boot, tail = raw.split(b"\n", 1)
+        boot += b"\n"
+        self.assertEqual(decode(boot)["status"], "incomplete")
+        cpu = boot+b"M7 gate initial=2 frames=2 seconds=75 updates=0 enabled=0\n"
+        report = decode(cpu, ring(43, evidence=0x2709235f))
+        self.assertEqual(report["status"], "cpu-only")
+        self.assertFalse(report["controlled_recovery_verified"] or report["hardware_2d_verified"])
+        gate = b"M7 gate initial=2 frames=14 seconds=17 updates=2 enabled=1\n"
+        self.assertTrue(decode(boot+gate+tail)["controlled_recovery_verified"])
+        for invalid in (raw, cpu+tail, cpu.replace(b"enabled=0", b"enabled=1"),
+                        boot+gate.replace(b"frames=14", b"frames=11")+tail,
+                        boot+gate.replace(b"seconds=17", b"seconds=16")+tail,
+                        boot+gate.replace(b"updates=2", b"updates=1")+tail):
+            with self.assertRaises(ValueError):
+                decode(invalid)
+
+    def test_r9_recovery(self):
+        for retry in (False, True):
+            for jobs in (0, 1, 8):
+                raw = r7log(jobs, r9=True, retry=retry)
+                report = decode(raw, ring(43, evidence=0x2708235f))
+                self.assertTrue(report["controlled_recovery_verified"] and report["pixel_error_recovered"])
+                self.assertTrue(report["hardware_2d_verified"])
+                self.assertEqual(report["desktop_layer_verified"], bool(jobs))
+                self.assertEqual(report["raster_history"][-1]["operation"], "recovery-copy")
+                self.assertFalse(decode(raw[:raw.index(b"M7 recovery")])["controlled_recovery_verified"])
+
+    def test_r9_preserve_cpu(self):
+        raw = r7log(0, r9=True).replace(b"plane=1", b"plane=0").replace(b"skipped=2", b"skipped=1")
+        raw = raw.replace(b"swaps=1 mapped=1", b"swaps=0 mapped=0").replace(b"waited=900", b"waited=0")
+        self.assertFalse(decode(raw)["desktop_layer_verified"])
+        for tail in (b"stale=1 skipped=0", b"stale=0 skipped=3"):
+            raw = r7log(1, r9=True).replace(b"presented=1 stale=0 skipped=0", b"presented=0 "+tail)
+            report = decode(raw.replace(b"shown=1", b"shown=0"))
+            self.assertFalse(report["desktop_layer_verified"])
+            self.assertTrue(report["controlled_recovery_verified"])
+
+    def test_r9_reject_false_recovery_or_pointer(self):
+        raw = r7log(r9=True)
+        for old, new in ((b"shown=1", b"shown=0"), (b"plane=1", b"plane=0"), (b"mapped=1", b"mapped=0"),
+                         (b"captures=1", b"captures=0"), (b"confirmed=1", b"confirmed=0"),
+                         (b"planned=1", b"planned=0"), (b"path=3", b"path=1"), (b"event=3 path=3", b"event=3 path=2"),
+                         (b"op=6", b"op=4"), (b"got=ff13c8b2", b"got=ff13c8b3"), (b"errors=1", b"errors=2"),
+                         (b"at=0 want=ff", b"at=1 want=ff"), (b"rb=51060ace", b"rb=0"), (b"raster_error=7", b"raster_error=0"),
+                         (b"released=1", b"released=0"), (b"routes=7", b"routes=3"), (b"rejected=0", b"rejected=100")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.assertIn(old, raw)
+                decode(raw.replace(old, new))
+
+    def test_r8_paths(self):
+        for retry in (False, True):
+            for layers in (0, 8):
+                raw = r7log(layers, r8=True, retry=retry)
+                report = decode(raw, ring(43, evidence=0x2707235f))
+                self.assertEqual(report["rectangle_path"], "textured" if retry else "solid")
+                self.assertTrue(report["hardware_2d_verified"] and not report["metal"])
+                self.assertEqual(report["desktop_layer_verified"], bool(layers))
+                self.assertEqual(decode(raw, ring(43, evidence=0x2706235f))["status"], "efi-mismatch")
+                self.assertEqual(decode(raw[:raw.index(b"M7 raster8")])["status"], "incomplete")
+
+    def test_r8_reject_unsafe_retry(self):
+        raw = r7log(r8=True, retry=True)
+        for old, new in ((b"guards=0", b"guards=1"), (b"rb=51010ace", b"rb=0"),
+                         (b"changed=0", b"changed=1"), (b"errors=4096", b"errors=0"),
+                         (b"op=5", b"op=1"), (b"why=7", b"why=4"), (b"end=517", b"end=516"),
+                         (b"rb=51050ace", b"rb=0"), (b"rp=394 wp=394", b"rp=393 wp=394")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.assertIn(old, raw)
+                decode(raw.replace(old, new))
+
+    def test_r8_reject_incomplete_cache_evidence(self):
+        raw = r7log(r8=True)
+        for old, new in ((b"uche=80080000", b"uche=0"), (b"limit=fc00000", b"limit=0"),
+                         (b"ways=800", b"ways=0"), (b"aperture=0", b"aperture=1000"),
+                         (b"rb=51020ace", b"rb=51010ace"), (b"mid=ff497acd", b"mid=0"),
+                         (b"opaque=4096", b"opaque=4095"), (b"rb=51040acf zero=0", b"rb=51040acf zero=1"),
+                         (b"path=1", b"path=3"), (b"raster8", b"raster")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.assertIn(old, raw)
+                decode(raw.replace(old, new))
+
+    def test_r8_pixel_failure_shutdown(self):
+        raw = r7log(r8=True, retry=True)
+        start = raw.index(b"M7 raster8 stage=20 op=5 index=0 done=1")
+        stop = raw.index(b"M7 engine stage=20 event=7")
+        failed = raw[start:raw.index(b"\n", start)].replace(b"why=0", b"why=7").replace(b"errors=0", b"errors=1")
+        failed = failed.replace(b"want=0 got=0", b"want=ff1b2345 got=ff000000")
+        end = raw[stop:].replace(b"=787", b"=517").replace(b"stage=22", b"stage=21").replace(b"pass=1", b"pass=0")
+        end = end.replace(b"path=1", b"path=3").replace(b"raster_error=0", b"raster_error=7")
+        end = end.replace(b"attempts=1 presented=1", b"attempts=0 presented=0")
+        data = raw[:start]+failed+b"\n"+end
+        d = decode(data)
+        self.assertTrue(d["pixel_error_recovered"] and d["pixel_readback_verified"])
+        self.assertFalse(d["hardware_2d_verified"] or d["desktop_layer_verified"] or d["offscreen"])
+        for old, new in ((b"released=1", b"released=0"), (b"sync=3", b"sync=1"), (b"rb=51050ace", b"rb=0")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                decode(data.replace(old, new))
+
+    def test_r8_configuration_failure_cleanup(self):
+        raw = r7log(0, r8=True)
+        end = raw[raw.index(b"M7 engine stage=20 event=7"):].replace(b"=574", b"=277")
+        end = end.replace(b"stage=22", b"stage=21").replace(b"pass=1", b"pass=0")
+        end = end.replace(b"limit=fc00000", b"limit=0").replace(b"raster_error=0", b"raster_error=8")
+        data = raw[:raw.index(b"M7 raster8")] + end.replace(b"path=1", b"path=4")
+        report = decode(data)
+        self.assertTrue(report["setup_error_recovered"] and report["pixel_readback_verified"])
+        self.assertFalse(report["offscreen"] or report["hardware_2d_verified"] or report["desktop_layer_verified"])
+        for old, new in ((b"path=4", b"path=3"), (b"reset=1", b"reset=0"), (b"raster_error=8", b"raster_error=0")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                decode(data.replace(old, new))
+
+    def test_r7_passes(self):
+        for n in (0, 1, 8):
+            raw = r7log(n)
+            report = decode(raw, ring(43, evidence=0x2706235f))
+            self.assertEqual(report["status"], "2d-render-verified")
+            self.assertTrue(report["hardware_2d_verified"] and report["offscreen"])
+            self.assertEqual(report["desktop_layer_verified"], bool(n))
+            self.assertEqual(report["boot"]["sqe"], 119828)
+            self.assertEqual(report["raster_history"][-1]["sqe"], 0xab)
+            self.assertFalse(report["metal"])
+            self.assertEqual(decode(raw, ring(43, evidence=0x2705235f))["status"], "efi-mismatch")
+
+    def test_r7_reject_bad_evidence(self):
+        raw = r7log()
+        for old, new in ((b"op=1", b"op=2"), (b"index=1 done", b"index=2 done"),
+                         (b"begin=277", b"begin=278"), (b"end=373", b"end=371"),
+                         (b"mark=3", b"mark=0"), (b"pipe=0", b"pipe=10"), (b"hw=0", b"hw=2"),
+                         (b"guards=0", b"guards=2"), (b"errors=0", b"errors=1"),
+                         (b"changed=0", b"changed=1"), (b"checked=4096", b"checked=4095"),
+                         (b"presented=1", b"presented=0"), (b"ccu=cc900db0", b"ccu=0"),
+                         (b"shared=79", b"shared=72"), (b"pages=1110", b"pages=1103"),
+                         (b"want=0", b"want=123"), (b"seen=51010ace", b"seen=51020ace")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.assertIn(old, raw)
+                decode(raw.replace(old, new))
+
+    def test_r7_skip_stale_and_incomplete(self):
+        raw = r7log()
+        stale = raw.replace(b"presented=1 stale=0", b"presented=0 stale=1")
+        report = decode(stale)
+        self.assertTrue(report["hardware_2d_verified"])
+        self.assertFalse(report["desktop_layer_verified"])
+        mid = decode(raw[:raw.index(b"M7 raster stage=20 op=2 index=0 done=1")])
+        self.assertEqual(mid["status"], "incomplete")
+        self.assertEqual(mid["raster_history"][-1]["operation"], "texture-copy")
+        self.assertFalse(mid["hardware_2d_verified"])
+        with self.assertRaises(ValueError):
+            decode(b"\n".join(x for x in raw.split(b"\n") if not x.startswith(b"M7 raster")))
+
+    def test_r7_shutdown_required(self):
+        raw = r7log().replace(b"stage=22", b"stage=21").replace(b"pass=1", b"pass=0")
+        raw = raw.replace(b"restore=1", b"restore=0").replace(b"released=1", b"released=0")
+        raw = raw.replace(b"why=0 us=5", b"why=13 us=5").replace(b"sync=3 banks=3", b"sync=1 banks=1")
+        d = decode(raw)
+        self.assertEqual(d["drain_error"], "detach")
+        self.assertFalse(d["offscreen"] or d["hardware_2d_verified"] or d["desktop_layer_verified"])
+
     def test_r6_success(self):
         for entry in (0, 1):
             raw = r6log(entry)

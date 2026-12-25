@@ -79,7 +79,7 @@ static inline int M7GpuDsdt(const unsigned char *p, unsigned n, M7GpuResources *
 #define M7_GPU_STREAMS ((1u << 0) | (1u << 1) | (1u << 5))
 // Expected point mappings from the public 2076 reference. Compare both ends
 // rather than treating a display stream or a CPU address as a GPU DMA route.
-static inline unsigned M7GpuStreams(const unsigned char *p, unsigned n)
+static inline unsigned M7NamedStreams(const unsigned char *p, unsigned n, unsigned display)
 {
     if (!M7GpuTable(p, n, "IORT") || n < 48) return 0;
     unsigned nodes = M61U32(p + 36), at = M61U32(p + 40);
@@ -92,8 +92,8 @@ static inline unsigned M7GpuStreams(const unsigned char *p, unsigned n)
         if (size < 16 || size > n - at ||
             (count && (off < 16 || off > size || count > (size - off) / 20))) return 0;
         if ((q[0] == 3 || q[0] == 4) && size >= 24 &&
-            M61U32(q + 16) == 0x03da0000 && !M61U32(q + 20)) {
-            if (smmu || q[0] != 3 || size < 76 || M61U32(q + 24) != 0x40000 ||
+            M61U32(q + 16) == (display ? 0x15000000u:0x03da0000u) && !M61U32(q + 20)) {
+            if (smmu || q[0] != 3 || size < 76 || M61U32(q + 24) != (display ? 0x100000u:0x40000u) ||
                 M61U32(q + 28) || M61U32(q + 32) != 3) return 0;
             smmu = at;
         }
@@ -105,8 +105,9 @@ static inline unsigned M7GpuStreams(const unsigned char *p, unsigned n)
         at += size;
     }
     if (!gpu || !smmu || at != n) return 0;
-    static const unsigned input[] = {0x3030000, 0x3030080, 0x3030060};
-    static const unsigned sid[] = {0, 1, 5};
+    static const unsigned inputs[] = {0x3030000, 0x3030080, 0x3030060, 0x30000, 0x30001};
+    static const unsigned streams[] = {0, 1, 5, 0x1de0, 0x1de2};
+    const unsigned *input=inputs+(display ? 3:0), *sid=streams+(display ? 3:0);
     unsigned seen = 0;
     at = M61U32(p + 40);
     for (unsigned i = 0; i < nodes; ++i) {
@@ -118,10 +119,10 @@ static inline unsigned M7GpuStreams(const unsigned char *p, unsigned n)
             unsigned ref = M61U32(m + 12), flags = M61U32(m + 16);
             if (at != gpu && ref != smmu) continue;
             if (flags || span > ~src || span > ~dst) return 0;
-            for (unsigned k = 0; k < 3; ++k) {
+            for (unsigned k = 0; k < (display ? 2u:3u); ++k) {
                 if (!(at == gpu && input[k] >= src && input[k] - src <= span) &&
                     !(ref == smmu && sid[k] >= dst && sid[k] - dst <= span)) continue;
-                unsigned bit = 1u << sid[k];
+                unsigned bit = 1u << (display ? k:sid[k]);
                 if (at != gpu || ref != smmu || span || src != input[k] || dst != sid[k] ||
                     (seen & bit)) return 0;
                 seen |= bit;
@@ -130,6 +131,16 @@ static inline unsigned M7GpuStreams(const unsigned char *p, unsigned n)
         at += q[1] | (q[2] << 8);
     }
     return seen;
+}
+
+static inline unsigned M7GpuStreams(const unsigned char *p, unsigned n)
+{
+    return M7NamedStreams(p,n,0);
+}
+
+static inline unsigned M7DisplayStreams(const unsigned char *p, unsigned n)
+{
+    return M7NamedStreams(p,n,1);
 }
 
 #endif

@@ -20,9 +20,22 @@ def check(options, case):
         tmp = Path(temp)
         esp = tmp / "esp"
         shutil.copytree(options.esp, esp)
+        folder = esp / "EFI/UniXNU"
+        dual = (folder / "r8.kc").is_file()
+        recovery = case.startswith("recovery")
+        reject = case in ("stale", "recovery-corrupt", "recovery-tree")
         cmd = run_qemu.command(options, esp, None, tmp / "qmp", "no-controller")
         if case == "stale":
             shutil.copyfile(options.old_kc, esp / "EFI/UniXNU/m5.kc")
+        if recovery:
+            # The secondary entry must be independent of the primary KC.
+            (folder / "m5.kc").unlink()
+            if reject:
+                with (folder / ("r8.kc.adt" if case == "recovery-tree" else "r8.kc")).open("r+b") as file:
+                    file.seek(-1, os.SEEK_END)
+                    value = file.read(1)[0]
+                    file.seek(-1, os.SEEK_END)
+                    file.write(bytes([value ^ 1]))
         log = bytearray()
         sent = False
         with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -36,9 +49,9 @@ def check(options, case):
                     if not data:
                         break
                     log.extend(data)
-                    if not sent and b"menu: shown 1 entries" in log:
-                        if case == "stale":
-                            proc.stdin.write(b"1")
+                    if not sent and f"menu: shown {2 if dual else 1} entries".encode() in log:
+                        if recovery or case == "stale":
+                            proc.stdin.write(b"2" if recovery else b"1")
                             proc.stdin.flush()
                         sent = True
                     if b"before EBS EL2" in log or b"firmware retained" in log:
@@ -50,12 +63,14 @@ def check(options, case):
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
-        assert sent and b"boot: entry 'm5'" in log, case
-        if case == "stale":
+        assert sent and (b"boot: entry 'r8'" if recovery else b"boot: entry 'm5'") in log, case
+        if reject:
             assert b"firmware retained" in log and b"before EBS" not in log
             assert b"SURFACE-M6.6 EFI" not in log
         else:
-            assert b"menu: timeout, booting default" in log
+            if not recovery:
+                assert b"menu: timeout, booting default" in log
+            assert (b"M7 r8 recovery kernel and tree verified" in log) == recovery
             assert b"SURFACE-M5 APFS before EBS EL2" in log and b"firmware retained" not in log
             assert b"surface-m6 tablet board=0 pci=0" in log.lower()
             assert b"SURFACE-M6.6 EFI result=1 " in log and b" file=2 " in log
@@ -70,3 +85,6 @@ if __name__ == "__main__":
     args = p.parse_args()
     for scenario in ("absent", "stale"):
         check(args, scenario)
+    if (args.esp / "EFI/UniXNU/r8.kc").is_file():
+        for scenario in ("recovery", "recovery-corrupt", "recovery-tree"):
+            check(args, scenario)

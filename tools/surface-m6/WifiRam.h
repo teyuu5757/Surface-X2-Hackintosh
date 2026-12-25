@@ -22,7 +22,12 @@ typedef struct {
     unsigned attempts;
     M66Record probe; // CPU only. Never part of a DMA payload or boot arguments.
     M66Record exitProof; // Last post-EBS stream snapshot + bounded attempt history
+    // Optional M7 allocation. Outside the radio pool and excluded from
+    // stream/table walks. The original ABI offsets above remain unchanged.
+    unsigned displayBase, displayBytes, displayProof, displayTag;
 } M6Ram;
+#define M7_CURSOR_STORE (2u*128u*128u*4u)
+#define M7_DISPLAY_STORE (2u*2880u*1920u*4u+M7_CURSOR_STORE)
 typedef struct {
     unsigned reason, kind, access, pieces, nc;
 } M6Access;
@@ -142,6 +147,8 @@ static inline M6Access M6CheckRam(const M6Ram *ram,unsigned long long p,unsigned
         kernel>=(1ULL<<40) || span>(1ULL<<40)-kernel) return fail;
     if (p<kernel+span && p+length>kernel) { fail.reason=2; return fail; }
     if (p<ram->pool+ram->bytes && p+length>ram->pool) { fail.reason=3; return fail; }
+    if (ram->displayBytes && p<(unsigned long long)ram->displayBase+ram->displayBytes &&
+        p+length>ram->displayBase) { fail.reason=3; return fail; }
     return M6Cover(ram,p,length,write,0);
 }
 static inline int M6RamAllows(const M6Ram *ram,unsigned long long p,unsigned long long length,

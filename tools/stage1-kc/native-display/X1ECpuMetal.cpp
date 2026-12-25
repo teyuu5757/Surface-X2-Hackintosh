@@ -18,6 +18,12 @@
 #include <libkern/c++/OSString.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
+#ifdef SURFACE_M7_PLUGIN
+#define M7_KERNEL
+#include "../../surface-m7/GpuBoot.h"
+#undef M7_KERNEL
+#include "../../surface-m7/MetalClient.h"
+#endif
 
 // IOGraphicsFamily's abstract accelerator class; kc-build fills the subclass's vtable from it (the JSON's "vtable").
 class IOAccelerator : public IOService {
@@ -87,6 +93,14 @@ bool XnuCpuMetalAccelerator::start(IOService *provider)
 	setProperty("device_type", kDeviceTypeSgx, sizeof(kDeviceTypeSgx));
 	uint32_t useNativeMetal = 0;
 	PE_parse_boot_argn("x1e-native-metal", &useNativeMetal, sizeof(useNativeMetal));
+#ifdef SURFACE_M7_PLUGIN
+	unsigned evidence=0;
+	if (PE_parse_boot_argn("m7-gpu",&evidence,sizeof(evidence)) && evidence==M7_REQUIRED) {
+		setProperty("MetalPluginName","SurfaceMetalR20");
+		setProperty("MetalPluginClassName","SurfaceMetalR20Device");
+		setProperty("SurfaceMetalABI",2u,32);
+	} else
+#endif
 	if (useNativeMetal) {
 		setProperty("MetalPluginName", "NativeAdrenoMetalV2");
 		setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice");
@@ -120,12 +134,17 @@ bool XnuCpuMetalAccelerator::start(IOService *provider)
 	// a service on which either is present at all, whatever the value.
 	setProperty("model", modelStr);
 	setProperty("gpu-core-count", gpuCores, 32);
-	// The GPU bridge's user client (kexts/XnuDrm) hangs off this service: the sandbox's system-graphics rules let
-	// processes that draw open user clients of an IOAccelerator ((iokit-connection "IOAccelerator")), whatever their class.
-	setProperty("IOUserClientClass", "AGXDeviceUserClient");
+#ifdef SURFACE_M7_PLUGIN
+    setProperty("IOUserClientClass",getProperty("SurfaceMetalABI") ?
+                "SurfaceMetalClient" : "AGXDeviceUserClient");
+#else
+    setProperty("IOUserClientClass", "AGXDeviceUserClient");
+#endif
 	setProperty("IOGLBundleName", "AppleMetalOpenGLRenderer");
 	setProperty("IOGLESBundleName", "AppleMetalGLRenderer");
-	setProperty("NativeSandboxGrantProcess", "*");
+#ifndef SURFACE_M7_PLUGIN
+    setProperty("NativeSandboxGrantProcess", "*");
+#endif
 	setProperty("X1EUtilizationSource", "GMU XO busy ticks");
 	publishPerfStats(this, 0xFFFFFFFFu, 0);
 	registerService();
@@ -177,6 +196,37 @@ void XnuCpuMetalAccelerator::stop(IOService *provider)
 IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *securityID, UInt32 type,
                                                OSDictionary *properties, IOUserClient **handler)
 {
+#ifdef SURFACE_M7_PLUGIN
+    if (type==0x4d37u && getProperty("SurfaceMetalABI")) {
+        if (!handler || !owningTask || isInactive()) return kIOReturnBadArgument;
+        *handler=nullptr;
+        auto *match=IOService::serviceMatching("AppleParavirtDisplay");
+        auto *display=match ? IOService::copyMatchingService(match):nullptr;
+        OSSafeReleaseNULL(match);
+        if (!display) return kIOReturnNotReady;
+        m7::Broker *bridge=nullptr;
+        auto rc=display->callPlatformFunction("SurfaceMetalBrokerR20",false,
+                                              this,nullptr,nullptr,&bridge);
+        if (rc!=kIOReturnSuccess || !bridge) {
+            display->release();
+            return kIOReturnNotReady;
+        }
+        // IOServiceOpen targets this IOAccelerator. Keep the checked
+        // provider and the connection owner identical through start/close.
+        auto *c=OSTypeAlloc(SurfaceMetalClient);
+        if (!c || !c->initWithTask(owningTask,securityID,type,properties)) {
+            OSSafeReleaseNULL(c);
+            display->release();
+            return kIOReturnNoMemory;
+        }
+        c->connect(*bridge,display); // takes the display reference
+        if (!c->attach(this)) {c->release();return kIOReturnError;}
+        if (!c->start(this)) {c->detach(this);c->release();return kIOReturnError;}
+        c->attached();
+        *handler=c;
+        return kIOReturnSuccess;
+    }
+#endif
 	// Forward UniXNU NativeMetal 0x4147 ('AG') tunnel opens directly to NativeAdrenoGpuPublished.
 	if (type == 0x4147u) {
 		if (!fAdrenoSvc) {

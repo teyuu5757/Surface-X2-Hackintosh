@@ -29,6 +29,7 @@ EDL = ("none", "framing", "event-limit", "rejected", "no-credit", "length", "sub
 BOARD = ("GPU0", "I2C9", "ITCH", "UR15", "BTH0", "PCI4", "SEN2", "SEN3")
 FIELDS = {
     "revision": "build",
+    "display": "snapshot",
     "handover": "policy attempts mask usec",
     "binding": "gate state guards passes streams reason phase role refusal dirty tagged",
     "aliases": "detail l1 l2 span offset rounded shared unique duplicates peer first low width cloned moved",
@@ -167,6 +168,9 @@ def decode(message):
             return None
     elif tag == "revision":
         if row["build"] not in (5,6,7,8,9,10,11,12,13,14,15):
+            return None
+    elif tag == "display":
+        if row["snapshot"] > 1:
             return None
     elif tag == "handover":
         if row["policy"]>4 or row["attempts"]>3 or row["mask"]>=(1<<(2*row["attempts"])):

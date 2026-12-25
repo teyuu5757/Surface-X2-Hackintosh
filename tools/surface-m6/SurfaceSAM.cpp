@@ -28,9 +28,6 @@ extern "C" {
 #include "BluetoothDriver.h"
 #include "Sensor.h"
 #include "MotionDriver.h"
-#ifdef SURFACE_M7
-#include "../surface-m7/GpuDriver.h"
-#endif
 
 #if M5_PORT != 3
 #error "M6.1 requires the physical URS0 desktop"
@@ -172,11 +169,20 @@ class SurfaceSAM : public IOService {
     OSDeclareDefaultStructors(SurfaceSAM)
 public:
     bool start(IOService *provider) override;
+    using IOService::callPlatformFunction;
+    IOReturn callPlatformFunction(const OSSymbol *fn,bool wait,void *dst,void *size,void *c,void *d) override {
+        if (!fn || !fn->isEqualTo("SurfaceDisplayMapR20"))
+            return IOService::callPlatformFunction(fn,wait,dst,size,c,d);
+        if (!dst || !size || c || d || *static_cast<unsigned *>(size)!=sizeof(M6Ram))
+            return kIOReturnBadArgument;
+        auto *p=__atomic_load_n(&probe.snapshot,__ATOMIC_ACQUIRE);
+        if (!p || isInactive()) return kIOReturnNotReady;
+        memcpy(dst,p,sizeof(*p));
+        return kIOReturnSuccess;
+    }
+    void free() override {probe.forget();IOService::free();}
 private:
     static void worker(void *, wait_result_t);
-#ifdef SURFACE_M7
-    static void gpuWorker(void *, wait_result_t);
-#endif
     static void touchWorker(void *, wait_result_t);
     surface6::BluetoothDriver<Registers<true>> bluetooth{};
     static void bluetoothWorker(void *, wait_result_t);
@@ -198,21 +204,6 @@ private:
 };
 OSDefineMetaClassAndStructors(SurfaceSAM, IOService)
 
-#ifdef SURFACE_M7
-void SurfaceSAM::gpuWorker(void *arg, wait_result_t)
-{
-    auto *self=static_cast<SurfaceSAM *>(arg);
-    // Keep the private journal off both the SAM object and the kernel stack.
-    auto *gpu=IONewZero(m7::Device,1);
-    if (gpu) {
-        gpu->display=M6Has(self->board,M6_DISPLAY);
-        gpu->start();
-        IODelete(gpu,m7::Device,1);
-    } else IOLog("Surface M7 GPU allocation failed, CPU desktop retained\n");
-    self->release();
-    thread_terminate(current_thread());
-}
-#endif
 
 bool SurfaceSAM::start(IOService *provider)
 {
@@ -252,15 +243,6 @@ bool SurfaceSAM::start(IOService *provider)
         return false;
     }
     thread_deallocate(thread);
-#ifdef SURFACE_M7
-    retain();
-    if (kernel_thread_start(gpuWorker, this, &thread)==KERN_SUCCESS)
-        thread_deallocate(thread);
-    else {
-        release();
-        IOLog("Surface M7 GPU worker unavailable, CPU desktop retained\n");
-    }
-#endif
     registerService();
     return true;
 }
@@ -573,6 +555,7 @@ void SurfaceSAM::radios(sam::Journal &journal)
     journal.flush();
     if (wlan && (levels & 6) == 6) wifi.read(gcc,clock,root,atu,endpoint,&parf,pci,fabric);
     probe.capture(board,fabric,pci,wlanWindow,net,wifi,root,endpoint);
+    journal.line("Surface M61 display snapshot=%u\n",unsigned(!!__atomic_load_n(&probe.snapshot,__ATOMIC_ACQUIRE)));
     endpoint.close(); atu.close(); root.close(); parf.close(); clock.close(); gcc.close();
     const auto *v=probe.pair[1].v;
     journal.line("Surface M61 handover policy=%u attempts=%u mask=%x usec=%u\n",

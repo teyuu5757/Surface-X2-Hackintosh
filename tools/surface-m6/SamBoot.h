@@ -10,6 +10,9 @@
 #include <IndustryStandard/Acpi.h>
 #include "WifiBoot.h"
 #include <Protocol/MemoryAttribute.h>
+#ifdef M7_DISPLAY_OWNED
+static unsigned M7DisplayRoutes;
+#endif
 #include "WifiReserve.h"
 
 STATIC UINT32 M6PciSurvey (UINT32 Board, UINT32 Fabric, UINT32 *Net, UINT32 *Window, M6ReserveTrace *Trace, M66Word *V)
@@ -134,6 +137,7 @@ M61Evidence (M61Serial *Serial, UINT32 *Board, UINT32 *Fabric, M66Word *V)
   UINT32 Flags = 0;
 #ifdef M7_TAG
   UINT32 Gpu = M7_TAG;
+  M7DisplayRoutes = 0;
 #endif
   Memory.Map = AllocatePool (Memory.Size);
   if (!Memory.Map) return 0;
@@ -180,7 +184,10 @@ M61Evidence (M61Serial *Serial, UINT32 *Board, UINT32 *Fabric, M66Word *V)
         CONST UINT8 *Mcfg = M61Table (&Memory, Entry, "MCFG", 44);
         if (Iort) *Fabric |= 1 | (M6IortTrace (Iort, M61U32 (Iort + 4), V) << 1);
 #ifdef M7_TAG
-        if (Iort) Gpu = M7BootTable (Gpu, Iort, M61U32 (Iort + 4), 0);
+        if (Iort) {
+          M7DisplayRoutes = (Gpu & M7_IORT) ? 0 : M7DisplayStreams (Iort, M61U32 (Iort + 4));
+          Gpu = M7BootTable (Gpu, Iort, M61U32 (Iort + 4), 0);
+        }
 #endif
         if (Mcfg) *Fabric |= 8 | (M6EcamTrace (Mcfg, M61U32 (Mcfg + 4), V) << 4);
         continue;

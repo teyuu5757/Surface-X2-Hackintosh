@@ -15,19 +15,59 @@ class AdrenoTests(unittest.TestCase):
     def run_host(self, source, firmware=None):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / source.stem
-            subprocess.run(["clang++", "-std=c++17", "-O1", "-g",
+            flags = []
+            if firmware:
+                header = Path(directory) / "GpuImages.h"
+                mod = runpy.run_path(str(HERE.parent / "firmware.py"))
+                names = mod["prepare"](firmware, header)
+                names.pop(mod["TRIANGLE"])
+                names.pop(mod["WINDOW"])
+                names.pop(mod["LAYER"])
+                flags = ["-DM7_LOCAL_IMAGES", "-I", directory]
+            subprocess.run(["clang++", *flags, "-std=c++17", "-O1", "-g",
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                             str(source), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
             if firmware:
-                names = runpy.run_path(str(HERE.parent / "firmware.py"))["prepare"](firmware)
                 subprocess.run([str(binary), *(str(Path(firmware) / name) for name in names)], check=True)
 
     def test_trial(self):
         self.run_host(HERE / "trial.cpp", os.getenv("SURFACE_M7_FIRMWARE"))
 
+    def test_display_domain(self):
+        self.run_host(HERE / "domain.cpp")
+
+    def test_scanout(self):
+        self.run_host(HERE / "display.cpp")
+
     def test_surface(self):
         self.run_host(HERE / "adreno.cpp")
+
+    def test_cursor_layer(self):
+        self.run_host(HERE / "layer.cpp")
+
+    def test_client_calls(self):
+        self.run_host(HERE / "client.cpp")
+
+    def test_accelerator_owns_connection(self):
+        src = (HERE.parents[1] / "stage1-kc/native-display/X1ECpuMetal.cpp").read_text()
+        display = (HERE.parents[1] / "surface-m5/SurfaceDisplay.cpp").read_text()
+        factory = src.split("IOReturn XnuCpuMetalAccelerator::newUserClient(")[1].split("#endif")[0]
+        self.assertIn("OSTypeAlloc(SurfaceMetalClient)", factory)
+        self.assertIn("c->attach(this)", factory)
+        self.assertIn("c->start(this)", factory)
+        self.assertNotIn("OSTypeAlloc(SurfaceMetalClient)", display)
+        self.assertIn('isEqualTo("SurfaceMetalBrokerR20")', display)
+
+    def test_gop_keeps_single_plane(self):
+        source = (HERE.parents[1] / "surface-m5/SurfaceDisplay.cpp").read_text()
+        start = source.split("bool SurfaceDisplay::start(IOService *provider)")[1]
+        before = start.split("IOMobileFramebufferLegacy::start(provider)")[0]
+        guarded = before.split("#ifdef SURFACE_M7")[1].split("#endif")[0]
+        self.assertNotIn('setProperty("CursorPlane"', source)
+        self.assertNotIn("scan.cursor=", guarded)
+        self.assertNotIn("scan.desktop=", guarded)
+        self.assertIn("CursorLayer::count(scan.layer->frames)", source)
 
     def test_native(self):
         for test in ("adreno_abi", "gpu_pt_2m", "gpu_pt_recycle", "gpu_ring_deps",

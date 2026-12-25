@@ -131,7 +131,8 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         if firmware:
             result.update(firmware)
             for name in ("AdrenoProbe.h", "GpuBoot.h", "GpuMemory.h", "GpuProtocol.h",
-                         "GpuTrial.h", "GpuDriver.h", "firmware.py"):
+                         "GpuTrial.h", "GpuDriver.h", "GpuBlit.h", "GpuMetal.h", "CursorLayer.h",
+                         "MetalBridge.h", "MetalClient.h", "DisplayEngine.h", "DisplayDomain.h", "DisplayBoard.h", "firmware.py"):
                 result["../surface-m7/" + name] = kc.digest(HERE.parent / "surface-m7" / name)
     if desktop:
         result["desktop-identity"] = kc.digest(DESKTOP / "machine.env")
@@ -217,17 +218,17 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
             if desktop:
                 cmd.extend(["-DM5_INPUT_FLOOR=1", "-DM5_INPUT_EP0=1"])
         cmd.extend(["-I",str(path),"-isystem",str(WORK/"headers")])
+    if unit == "X1ECpuMetal" and tablet and gpu_firmware():
+        cmd.extend(["-DSURFACE_M7_PLUGIN=1", "-isystem", str(WORK / "headers")])
     if unit == "SurfaceSAM":
         cmd.extend(["-I", str(HERE.parent / "stage1-kc/native-input/include"),
                     "-isystem", str(WORK / "headers")])
-        if gpu_firmware(path / "GpuImages.h"):
-            cmd.extend(["-DSURFACE_M7=1", "-I", str(path)])
     if tablet:
-        if unit not in ("SurfaceDisplay", "X1EEthernet") or not desktop or port != 3:
+        if unit not in ("SurfaceDisplay", "X1EEthernet", "X1ECpuMetal") or not desktop or port != 3:
             raise ValueError("tablet driver on unsupported profile")
         cmd.append("-DM6_TABLET=1" if unit == "SurfaceDisplay" else "-DSURFACE_2076=1")
-        if unit == "SurfaceDisplay" and os.environ.get("SURFACE_M7_FIRMWARE"):
-            cmd.append("-DSURFACE_M7=1")
+        if unit == "SurfaceDisplay" and gpu_firmware(path / "GpuImages.h"):
+            cmd.extend(["-DSURFACE_M7=1", "-I", str(path), "-isystem", str(WORK / "headers")])
     if unit == "SurfaceDisplay" and desktop:
         cmd.append("-DX1E_IOMFB_26C60=1")
     if unit == "X1EEthernet":
@@ -455,7 +456,7 @@ def link(tmp, target, port, build=False, aes_probe=False, apfs=False, aes_compat
 def compile_desktop_driver(path, unit, port, *, sam=False):
     path.mkdir()
     compile_object(path, port, unit, DESKTOP_DRIVERS[unit], desktop=True,
-                   tablet=sam and unit == "X1EEthernet")
+                   tablet=sam and unit in ("X1EEthernet", "X1ECpuMetal"))
     original = json.loads((UPSTREAM / "desktop-drivers.json").read_text())[unit]
     spec = path / (unit + ".json")
     spec.write_text(json.dumps(dict(original, objects=str(path / "objects.json")), indent=2) + "\n")

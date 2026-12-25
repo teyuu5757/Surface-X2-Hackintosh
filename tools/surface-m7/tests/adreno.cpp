@@ -78,6 +78,19 @@ static void streams()
     }
     seal(b);
     assert(M7GpuStreams(b.data(), b.size()) == M7_GPU_STREAMS);
+    auto display=b;
+    put(display,mmu+16,0x15000000);put(display,mmu+24,0x100000);
+    for (unsigned i=0;i<2;i++) {
+        put(display,map+20*i,0x30000+i);put(display,map+20*i+8,0x1de0+i*2);
+    }
+    seal(display);
+    assert(M7DisplayStreams(display.data(),display.size())==3);
+    for (auto pair:{std::pair{mmu+16,0x15400000u},{mmu+24,0x40000u},
+                    {map+20,0x30000u},{map+8,0x1de1u},{map+12,mmu+1},{map+48,0x1de2u}}) {
+        auto wrong=display;
+        put(wrong,pair.first,pair.second);seal(wrong);
+        assert(M7DisplayStreams(wrong.data(),wrong.size())!=3);
+    }
     for (unsigned n = 36; n < b.size(); ++n) {
         Bytes cut(b.begin(), b.begin() + n);
         seal(cut);
@@ -151,5 +164,7 @@ int main(int argc, char **argv)
     printf("dsdt_match=%d aperture=%#x irq_count=%u", dsdt, out.window, out.irqCount);
     for (unsigned k = 0; k < out.irqCount; ++k) printf(" gsiv%u=%u", k, out.irq[k]);
     printf(" iort_valid=%d sid_mask=%#x\n", M7GpuTable(i.data(), i.size(), "IORT"), mask);
-    return dsdt && mask == M7_GPU_STREAMS ? 0 : 1;
+    unsigned display=M7DisplayStreams(i.data(),i.size());
+    printf("APPS MMU-500 display mask=%u\n",display);
+    return dsdt && mask == M7_GPU_STREAMS && display==3 ? 0 : 1;
 }

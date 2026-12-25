@@ -7,9 +7,9 @@
 #include <IOKit/IODeviceTreeSupport.h>
 
 namespace surface6 {
-struct Probe {
+struct ProbeMemory {
     M66Record pair[2]{};
-    IOMemoryMap *maps[5]{};
+    IOMemoryMap *maps[8]{}; // Independent four-level S1 and S2 read windows.
     M6Ram *ram=nullptr;
     M66Word kernel=0, span=0;
     static M66Word us(void *)
@@ -31,9 +31,9 @@ struct Probe {
     }
     static M66View view(void *ctx,M66Word pa,unsigned n,unsigned slot)
     {
-        Probe &p=*static_cast<Probe *>(ctx);
+        ProbeMemory &p=*static_cast<ProbeMemory *>(ctx);
         M66Word *v=p.pair[1].v;
-        if (!p.ram || !v[M66_sealed] || slot>=5) return nullptr;
+        if (!p.ram || !v[M66_sealed] || slot>=sizeof(p.maps)/sizeof(p.maps[0])) return nullptr;
         M6Access a=M6CheckRam(p.ram,pa,n,p.kernel,p.span,false);
         if (!a.reason) {
             OSSafeReleaseNULL(p.maps[slot]);
@@ -51,7 +51,7 @@ struct Probe {
         unsigned x=0;
         return PE_parse_boot_argn(name,&x,sizeof(x)) ? x : fallback;
     }
-    bool handoff(unsigned window)
+    bool handoff(unsigned window,IOService *sam=nullptr)
     {
         const unsigned bytes=M6PoolSize(window);
         const M66Word pa=M66Word((window>>16)&255)<<24;
@@ -64,11 +64,20 @@ struct Probe {
         if (prop && prop->getLength()==8) memcpy(&span,prop->getBytesNoCopy(),8);
         chosen->release();
         if (kernel<(1ULL<<32) || kernel>=(1ULL<<40) || !span || span>(1ULL<<40)-kernel) return false;
-        auto *m=readMap(pa,65536,false);
-        if (!m) return false;
         ram=static_cast<M6Ram *>(IOMallocData(sizeof(*ram)));
-        if (ram) memcpy(ram,reinterpret_cast<const void *>(m->getVirtualAddress()),sizeof(*ram));
-        m->release();
+        if (!ram) return false;
+        if (sam) {
+            // The radio allocator owns the original pages by the time the
+            // desktop gate opens. Only accept a sealed kernel snapshot.
+            unsigned size=sizeof(*ram);
+            if (sam->callPlatformFunction("SurfaceDisplayMapR20",false,ram,&size,nullptr,nullptr)
+                !=kIOReturnSuccess) return false;
+        } else {
+            auto *m=readMap(pa,65536,false);
+            if (!m) return false;
+            memcpy(ram,reinterpret_cast<const void *>(m->getVirtualAddress()),sizeof(*ram));
+            m->release();
+        }
         if (!ram || !M6RamValid(ram,pa,bytes,kernel,span)) return false;
         M66Word *v=pair[1].v;
         v[M66_sealed]=1; v[M66_map_count]=ram->finalCount;
@@ -89,6 +98,18 @@ struct Probe {
         }
         return true;
     }
+    void releaseMaps() {
+        for (auto &m : maps) OSSafeReleaseNULL(m);
+        if (ram) { IOFreeData(ram,sizeof(*ram)); ram=nullptr; }
+    }
+};
+#ifndef SURFACE_M7
+struct Probe : ProbeMemory {
+    M6Ram *snapshot=nullptr; // private, immutable until SurfaceSAM::free
+    void forget() {
+        auto *p=__atomic_exchange_n(&snapshot,nullptr,__ATOMIC_ACQ_REL);
+        if (p) IOFreeData(p,sizeof(*p));
+    }
     void rootInfo(M66Word *v)
     {
         const auto a=v[M66_root] ? v[M66_root] : pair[0].v[M66_root];
@@ -107,7 +128,7 @@ struct Probe {
     void capture(unsigned board,unsigned fabric,unsigned pci,unsigned window,unsigned proof,
                  const Wifi &wifi,const Window &root,const Window &ep)
     {
-        M66Io io={this,view,us,us(nullptr)};
+        M66Io io={static_cast<ProbeMemory *>(this),view,us,us(nullptr)};
         M66Word *v=pair[1].v;
         v[M66_magic]=M66_SIGNATURE; v[M66_phase]=2;
         v[M66_session]=arg("m66-id"); v[M66_file_result]=arg("m66-rc",1);
@@ -143,11 +164,16 @@ struct Probe {
                 }
             }
             rootInfo(v);
+            if (ok && pair[0].v[M66_session] && v[M66_sealed]) {
+                M6Ram *empty=nullptr;
+                if (__atomic_compare_exchange_n(&snapshot,&empty,ram,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED))
+                    ram=nullptr;
+            }
         }
-        for (auto &m : maps) OSSafeReleaseNULL(m);
-        if (ram) { IOFreeData(ram,sizeof(*ram)); ram=nullptr; }
+        releaseMaps();
         v[M66_elapsed_us]=us(nullptr)-io.start;
         v[127]=M66Crc(&pair[1]);
     }
 };
+#endif
 } // namespace surface6

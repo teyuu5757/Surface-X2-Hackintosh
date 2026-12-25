@@ -2,21 +2,38 @@
 // Adapted from native-gpu/X1EAdrenoGmu.cpp and X1EAdrenoCp.cpp. Dedicated
 // MMU-500 only. No system SMMU, bypass domains, identity map or global reset.
 #pragma once
-#include "GpuProtocol.h"
+#include "GpuBlit.h"
 
 namespace m7 {
 enum Space : unsigned { Gfx, Micro };
-constexpr unsigned rootPages=18, commandBytes=0x40000;
+constexpr unsigned rootPages=88, commandBytes=rasterEnd-sqeBase;
 // S1, normal NC, outer shareable, AF, nG. AP[1] controls unprivileged
 // access. The GMU fetches instructions from the fixed cache as privileged.
-// Never change S2CR privilege overrides or widen the mapped IOVA ranges.
+// Two private shadows. Optionally map the platform-owned console as a
+// fixed non-executable destination. No task memory or user DMA addresses.
+constexpr uint64_t panelXN=3ull<<53;
 constexpr unsigned privatePage=0xe03, sharedPage=privatePage|(1u<<6);
+// Last 32 KiB of the AQE slot, beyond the pinned 31936 byte image.
+// Leave CB0's footprint unchanged. S1 AP[2:1]=11 is read-only at both levels.
+constexpr unsigned metalBase=aqeBase+8*page, metalReadOnly=sharedPage|(1u<<7);
 struct Area { Space space; unsigned va, bytes, attributes; };
+// Three fixed ring-independent, read-only packages. Each references only
+// importVA, its own shaders/indices and one non-front-buffer destination.
+constexpr unsigned windowVA=0x10048000, windowStride=8*page, windowSize=5*windowStride+page;
+constexpr unsigned layerVA=windowVA+3*windowStride, uniformVA=layerVA+2*windowStride;
+static_assert(layerVA==0x10060000 && uniformVA==0x10070000);
+static_assert(windowVA>=rasterEnd+page && windowVA+windowSize<sourceVA);
 constexpr Area areas[]={{Micro,code,codeEnd-code,privatePage},
                         {Micro,dummy,4*page,privatePage},{Micro,debug,7*page,privatePage},
-                        {Micro,logBase,8*page,sharedPage},{Gfx,sqeBase,commandBytes,sharedPage}};
-constexpr unsigned bytesTotal=rootPages*page+codeEnd-code+19*page+commandBytes;
-constexpr unsigned privatePages=(codeEnd-code)/page+11, sharedPages=8+commandBytes/page;
+                        {Micro,logBase,8*page,sharedPage},
+                        {Gfx,sqeBase,metalBase-sqeBase,sharedPage},
+                        {Gfx,metalBase,ring-metalBase,metalReadOnly},
+                        {Gfx,ring,rasterEnd-ring,sharedPage},
+                        {Gfx,sourceVA,panelBytes,metalReadOnly},
+                        {Gfx,resultVA,panelBytes,sharedPage},
+                        {Gfx,windowVA,windowSize,metalReadOnly}};
+constexpr unsigned bytesTotal=rootPages*page+codeEnd-code+19*page+commandBytes+2*panelBytes+windowSize;
+constexpr unsigned privatePages=(codeEnd-code)/page+11, sharedPages=8+(commandBytes+2*panelBytes+windowSize)/page;
 static_assert(privatePages+sharedPages+rootPages==bytesTotal/page);
 
 // CB_FSR[10:9] describes the translation format, even without a fault.
@@ -29,10 +46,17 @@ struct FaultRecord {
 
 template<class Pool> struct Tables {
     Pool &pool;
+    uint64_t console=0, scan=0;
+    static constexpr unsigned extent=512*page, regions=(panelBytes+extent-1)/extent;
+    static_assert(!(importVA%extent) && (importVA>>30)==(sourceVA>>30));
+    unsigned reserve=0;
     unsigned used=2, mapped=0, privileged=0, shared=0;
     unsigned cacheAttrs=0, dummyAttrs=0, debugAttrs=0, hfiAttrs=0, ringAttrs=0;
     uint64_t *table(unsigned i) {return reinterpret_cast<uint64_t *>(pool.ptr(i*page));}
-    uint64_t root(unsigned i) {return pool.phys(i*page);}
+    // CB roots stay wired until detach. Cache their addresses once and
+    // recheck each one per audit, not for every leaf of every lookup.
+    uint64_t roots[rootPages]{};
+    uint64_t root(unsigned i) {return roots[i];}
     unsigned *at(unsigned va) {
         unsigned off=rootPages*page;
         for (const auto &a:areas) {
@@ -59,6 +83,7 @@ template<class Pool> struct Tables {
     unsigned attrs(unsigned bank,uint64_t va) {return descriptor(bank,va)&4095;}
     bool verify() {
         unsigned off=rootPages*page;
+        for (unsigned i=0;i<rootPages;i++) if (root(i)!=pool.phys(i*page)) return false;
         privileged=shared=0;
         for (const auto &a:areas) {
             for (unsigned j=0;j<a.bytes;j+=page,off+=page) {
@@ -68,6 +93,20 @@ template<class Pool> struct Tables {
                 else ++privileged;
             }
         }
+        if (console) {
+            if (descriptor(Gfx,panelVA-page) || descriptor(Gfx,panelVA+panelBytes)) return false;
+            for (unsigned j=0;j<panelBytes;j+=page) {
+                if (descriptor(Gfx,panelVA+j)!=((console+j)|panelXN|sharedPage) ||
+                    descriptor(Micro,panelVA+j)) return false;
+            }
+        }
+        for (unsigned i=0;scan && i<2;i++) {
+            const unsigned start=flipVA+i*flipStep;
+            if (descriptor(Gfx,start-page) || descriptor(Gfx,start+panelBytes)) return false;
+            for (unsigned j=0;j<panelBytes;j+=page)
+                if (descriptor(Gfx,start+j)!=((scan+i*panelBytes+j)|panelXN|sharedPage) ||
+                    descriptor(Micro,start+j)) return false;
+        }
         cacheAttrs=attrs(Micro,code); dummyAttrs=attrs(Micro,dummy);
         debugAttrs=attrs(Micro,debug); hfiAttrs=attrs(Micro,hfi);
         ringAttrs=attrs(Gfx,ring);
@@ -75,20 +114,40 @@ template<class Pool> struct Tables {
                cacheAttrs==privatePage && dummyAttrs==privatePage && debugAttrs==privatePage &&
                hfiAttrs==sharedPage && ringAttrs==sharedPage &&
                !descriptor(Gfx,code) && !descriptor(Micro,ring) &&
+               !descriptor(Gfx,sourceVA-page) && !descriptor(Gfx,sourceVA+panelBytes) &&
+               !descriptor(Gfx,resultVA-page) && !descriptor(Gfx,resultVA+panelBytes) &&
                !descriptor(Micro,code-page) && !descriptor(Micro,codeEnd);
     }
-    bool build() {
+    bool build(uint64_t display=0,uint64_t slots=0) {
+        // The physical console range was checked by the display provider.
+        // Reject a truncated, misaligned or aliased DMA target before binding.
+        if (display && ((display&4095) || display<0x40000000 || display>(1ull<<36)-panelBytes)) return false;
+        if (slots && (!display || (slots&4095) || slots<0x90000000 ||
+            slots>0x100000000ULL-2*panelBytes ||
+            (slots<display+panelBytes && slots+2*panelBytes>display))) return false;
+        console=display;scan=slots;
         if (!pool.allocate(bytesTotal)) return false;
         memset(pool.ptr(0),0,bytesTotal);
         for (unsigned i=0;i<rootPages;i++) {
-            uint64_t addr=root(i);
-            if (!addr || addr>=1ull<<36 || (addr&4095)) return false;
+            uint64_t addr=roots[i]=pool.phys(i*page);
+            if (!addr || addr>=1ull<<36 || (addr&4095) ||
+                (console && addr>=console && addr-console<panelBytes) ||
+                (scan && addr>=scan && addr-scan<2*panelBytes)) return false;
             for (unsigned j=0;j<i;j++) if (addr==root(j)) return false;
         }
         unsigned off=rootPages*page;
-        for (const auto &a:areas) {
-            for (unsigned j=0;j<a.bytes;j+=page,off+=page) {
-                uint64_t addr=pool.phys(off);
+        constexpr unsigned count=sizeof(areas)/sizeof(areas[0]);
+        for (unsigned i=0;i<count+unsigned(!!console)+(scan ? 2:0);i++) {
+            bool panel=i>=count;
+            unsigned slot=i>count ? i-count-1:0;
+            Area a=panel ? Area{Gfx,i==count ? panelVA:flipVA+slot*flipStep,panelBytes,sharedPage}:areas[i];
+            for (unsigned j=0;j<a.bytes;j+=page) {
+                uint64_t addr=panel ? (i==count ? console:scan+slot*panelBytes)+j:pool.phys(off);
+                if (!panel) {
+                    if (console && addr>=console && addr-console<panelBytes) return false;
+                    if (scan && addr>=scan && addr-scan<2*panelBytes) return false;
+                    off+=page;
+                }
                 if (!addr || (addr&4095) || addr>=1ull<<36) return false;
                 for (unsigned k=0;k<rootPages;k++) if (root(k)==addr) return false;
                 unsigned va=a.va+j;
@@ -106,11 +165,53 @@ template<class Pool> struct Tables {
                 }
                 auto &leaf=pt[(va>>12)&511];
                 if (leaf) return false;
-                leaf=addr|a.attributes;
+                leaf=addr|a.attributes|(panel ? panelXN:0);
                 mapped++;
             }
         }
+        // Pre-install empty L3 tables before CB0 is enabled. GMU cannot
+        // see these leaves. Do not include transient pages in the pool count.
+        if (console) {
+            auto link=table(Gfx)[importVA>>30];
+            unsigned k=2;
+            while (k<used && (root(k)|3)!=link) ++k;
+            if (k==used || used+regions>rootPages) return false;
+            reserve=used;
+            for (unsigned i=0;i<regions;i++) {
+                auto &entry=table(k)[((importVA>>21)+i)&511];
+                if (entry) return false;
+                entry=root(used++)|3;
+            }
+        }
         return off==bytesTotal && verify();
+    }
+    void *leaves() {return table(reserve);}
+    void clearSource() {if (reserve) memset(leaves(),0,regions*page);}
+    unsigned mapSource(const FrameSource &s) {
+        if (!console || !reserve || !s.memory || !s.segment || (s.offset&(page-1)) ||
+            s.offset>~uint64_t(0)-panelBytes) return 1;
+        auto *pt=table(reserve);
+        unsigned n=0;
+        for (unsigned j=0;j<panelBytes;j+=page) {
+            if (pt[j/page]) return 2;
+        }
+        // Only XNU RAM above 4 GiB. No MMIO, EFI or console pages.
+        while (n<panelBytes) {
+            unsigned len=0;
+            auto pa=s.segment(s.memory,s.offset+n,len);
+            if (len>panelBytes-n) len=panelBytes-n;
+            if (!len || ((len|pa)&(page-1)) || pa<(1ull<<32) || pa>(1ull<<36)-len ||
+                (pa<console+panelBytes && pa+len>console)) return 3;
+            for (unsigned k=0;k<rootPages;k++)
+                if (root(k)>=pa && root(k)-pa<len) return 3;
+            for (unsigned j=0;j<len;j+=page)
+                pt[(n+j)/page]=(pa+j)|panelXN|metalReadOnly;
+            n+=len;
+        }
+        if (descriptor(Micro,importVA) || descriptor(Gfx,importVA-page) ||
+            descriptor(Gfx,importVA+panelBytes) || descriptor(Gfx,importVA)!=pt[0] ||
+            descriptor(Gfx,importVA+panelBytes-page)!=pt[panelBytes/page-1]) return 4;
+        return 0;
     }
 };
 

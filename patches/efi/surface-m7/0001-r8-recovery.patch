@@ -1,0 +1,66 @@
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -24,4 +24,5 @@
+ #include "SamBoot.h"
+ #include "ProbeEfi.h"
++#include "CompactKernel.h"
+
+ #define WINDOW_SIZE  SIZE_256MB
+@@ -835,5 +836,11 @@
+   if ((Request == NULL) || (Request->Volume == NULL) || (Request->KernelPath == NULL)) { return EFI_INVALID_PARAMETER; }
+   if (Request->BootArgs == NULL) { return EFI_INVALID_PARAMETER; }
+-  // This binary accepts exactly one profile and one set of matched files.
++  // Both profiles use identical board checks, command line and trust cache.
++  CONST CHAR16 *Name = Request->KernelPath;
++  for (CONST CHAR16 *P = Name; *P; ++P) {
++    if (*P == L'\\' || *P == L'/') Name = P+1;
++  }
++  BOOLEAN Recovery = StrCmp (Name, L"r8.kc") == 0;
++  if (!Recovery && StrCmp (Name, L"m5.kc") != 0) return EFI_UNSUPPORTED;
+   if ((Request->KextCount != 0) || (Request->DeviceTree != NULL) || (Request->DeviceTreeSize != 0) ||
+       (StrCmp (Request->BootArgs, SurfaceM5Args) != 0) ||
+@@ -864,4 +871,6 @@
+   M6ReserveTrace Trace = {0};
+   UINT32 Pci = M6PciSurvey (Board, Fabric, &Net, &WifiWindow, &Trace, Snapshot.v);
++  // Give recovery a separate EFI tag. It cannot arm the original r8 GPU trial.
++  if (Recovery) Snapshot.v[M66_board] = (Snapshot.v[M66_board] & 0x0000ffffffffffffULL) | 0x27f8000000000000ULL;
+   M66Capture (&Snapshot, Trace.Handoff, Board, Fabric, Pci, WifiWindow, Net);
+   UINTN SamAt = AsciiStrLen (CommandLine);
+@@ -901,8 +910,24 @@
+   Status = ReadFile (Root, Request->KernelPath, KERNEL_LIMIT, &Image, &ImageSize);
+   if (EFI_ERROR (Status)) { goto Fail; }
++  if (Recovery) {
++    if (ImageSize != M7_R8_PACKED || M7_R8_BYTES > KERNEL_LIMIT) {
++      Status = EFI_BAD_BUFFER_SIZE;
++      goto Fail;
++    }
++    VOID *Expanded = AllocatePool (M7_R8_BYTES);
++    if (Expanded == NULL) { Status = EFI_OUT_OF_RESOURCES; goto Fail; }
++    if (!M7ExpandPages (Image, ImageSize, Expanded, M7_R8_BYTES)) {
++      FreePool (Expanded);
++      Status = EFI_COMPROMISED_DATA;
++      goto Fail;
++    }
++    FreePool (Image);
++    Image = Expanded;
++    ImageSize = M7_R8_BYTES;
++  }
+   {
+     // Match the local build before handoff. CRCs detect stale files, not authenticity.
+     UINT32 Crc;
+-    if (EFI_ERROR (gBS->CalculateCrc32 (Image, ImageSize, &Crc)) || Crc != SURFACE_M5_KERNEL_CRC) {
++    if (EFI_ERROR (gBS->CalculateCrc32 (Image, ImageSize, &Crc)) || Crc != (Recovery ? M7_R8_KERNEL_CRC : SURFACE_M5_KERNEL_CRC)) {
+       Status = EFI_CRC_ERROR;
+       goto Fail;
+@@ -923,9 +948,10 @@
+     UINT32 Crc;
+     if (EFI_ERROR (gBS->CalculateCrc32 (Tree, TreeSize, &Crc)) ||
+-        (Crc != SURFACE_M5_TREE_CRC)) {
++        (Crc != (Recovery ? M7_R8_TREE_CRC : SURFACE_M5_TREE_CRC))) {
+       Status = EFI_CRC_ERROR;
+       goto Fail;
+     }
+   }
++  if (Recovery) Print (L"M7 r8 recovery kernel and tree verified, GPU trial disabled\n");
+   M66Finish (Request->Volume, Root, &Snapshot, Trace.Handoff, CommandLine, sizeof (CommandLine));
+   Offset = 0;
