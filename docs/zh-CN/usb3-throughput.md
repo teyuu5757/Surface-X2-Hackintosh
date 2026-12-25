@@ -1,5 +1,7 @@
 # Yoga Slim 7x 的 USB 3 接收和中断轮询
 
+**开发约定**　每项新功能动手前，先查[国光原项目](https://github.com/sqlsec/Snapdragon-Hackintosh)的对应实现。按功能需要，对照实机日志核对硬件版本、内存映射和接口要求，区分实测与推断。适配初期优先直接复用已确认兼容的代码，保留许可声明。记录上游版本、复用位置和因硬件差异需要改写的部分。
+
 部分控制器虽已协商至 5 Gb/s，外盘连续读取仍只有约 24 MB/s，千兆网卡接收约 305 Mbps。先确认设备本身在 SuperSpeed 路径上。USB 2 接线及 USB4 PCIe 隧道不在此次改动范围。
 
 驱动只在 P0/P1 对应的 DWC3.1 主控停机、未配置，且版本、端口、队列及寄存器与已测交接状态一致时，清除 GRXTHRCFG 的 PKTCNTSEL 位。保留突发长度和包数字段。用 `sysctl -n debug.x1e_usb_rx` 查看，b2 对应 P0，b3 对应 P1。成功时 state=8、post=f30000。首次运行期回读前 live=0。

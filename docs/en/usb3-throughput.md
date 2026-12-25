@@ -1,5 +1,7 @@
 # USB 3 receive policy and interrupt polling on the Yoga Slim 7x
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 Even at 5 Gb/s, some controllers limited sequential reads to about 24 MB/s and Gigabit Ethernet reception to about 305 Mbps. Check that the device itself enumerates at SuperSpeed. USB 2 cabling and USB4 PCIe tunnels are outside this change.
 
 On P0/P1, the driver clears only GRXTHRCFG.PKTCNTSEL on a halted, unconfigured DWC3.1 host matching the measured revision, port, queue and register state. Burst length and packet count are preserved. Run `sysctl -n debug.x1e_usb_rx` to check b2 (P0) or b3 (P1). A verified change reports state=8 and post=f30000. Until the first runtime readback, live=0.

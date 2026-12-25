@@ -62,3 +62,11 @@ See CONTRIBUTING.md / CONTRIBUTING.zh-TW.md / CONTRIBUTING.en.md
 - [ ] 成绩下降 > 2% 时已说明原因 · Regressions > 2% explained
 - [ ] 已列出同一根因的其他位置与删除的旧规避 · 已列出同一根因的其他位置與刪除的舊規避 · Same-cause sites and removed workarounds listed
 - [ ] 已写明未验证/`PENDING_USER` 范围 · 已寫明未驗證/`PENDING_USER` 範圍 · Untested / `PENDING_USER` scope stated
+
+## 上游复用 · 上游重用 · Upstream reuse
+
+**开发约定**　每项新功能动手前，先查[国光原项目](https://github.com/sqlsec/Snapdragon-Hackintosh)的对应实现。按功能需要，对照实机日志核对硬件版本、内存映射和接口要求，区分实测与推断。适配初期优先直接复用已确认兼容的代码，保留许可声明。记录上游版本、复用位置和因硬件差异需要改写的部分。
+
+**開發約定**　每項新功能動手前，先查[國光原專案](https://github.com/sqlsec/Snapdragon-Hackintosh)的對應實作。依功能需要，對照實機日誌核對硬體版本、記憶體對應和介面需求，區分實測與推斷。適配初期優先直接重用已確認相容的程式碼，保留授權聲明。記錄上游版本、重用位置和因硬體差異需要改寫的部分。
+
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.

@@ -24,6 +24,8 @@
 >
 > [M5 USB 与 APFS](docs/zh-CN/surface-m5.md) · [M6 平板体验](docs/zh-CN/surface-m6.md) · T5 当前只有一个桌面启动项。下文 M1–M4 的按键编号仅适用于历史诊断包。
 
+**开发约定**　每项新功能动手前，先查[国光原项目](https://github.com/sqlsec/Snapdragon-Hackintosh)的对应实现。按功能需要，对照实机日志核对硬件版本、内存映射和接口要求，区分实测与推断。适配初期优先直接复用已确认兼容的代码，保留许可声明。记录上游版本、复用位置和因硬件差异需要改写的部分。
+
 ## 八个开发阶段
 
 | 阶段 | 当前进度 [measured] | 验收目标 [inference] |

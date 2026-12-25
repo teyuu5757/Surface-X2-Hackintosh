@@ -1,5 +1,7 @@
 # Surface Pro 13 英寸第 12 版 X2 Elite · M0 和 M1
 
+**开发约定**　每项新功能动手前，先查[国光原项目](https://github.com/sqlsec/Snapdragon-Hackintosh)的对应实现。按功能需要，对照实机日志核对硬件版本、内存映射和接口要求，区分实测与推断。适配初期优先直接复用已确认兼容的代码，保留许可声明。记录上游版本、复用位置和因硬件差异需要改写的部分。
+
 仅做硬件调查。两项工具独立运行，不启动 macOS。不要把 Yoga 的安装、部署、NVMe 探测或日志脚本用于 Surface。只连接本次使用的 USB 启动介质。
 
 **[measured] 目标机基线**　机主提供的 Windows 输出显示 SKU 为 `Surface_Pro_13in_12th_Ed_Snapdragon_2076`，X2 Elite @ 4.03 GHz，12 核 12 线程，UEFI `7.4560.155`，Adreno X2-85 驱动 `32.0.147.10`。三星 `MZ9L8512HFLU-00BMV-SAMSUNG` 的逻辑扇区为 512 B，物理扇区为 4096 B。机主确认 16 GB、512 GB、OLED。固件和驱动版本是对照值，更新后可能不同。

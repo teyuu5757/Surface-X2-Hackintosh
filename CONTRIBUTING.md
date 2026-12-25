@@ -2,6 +2,8 @@
 
 **简体中文** · [繁體中文](CONTRIBUTING.zh-TW.md) · [English](CONTRIBUTING.en.md)
 
+**开发约定**　每项新功能动手前，先查[国光原项目](https://github.com/sqlsec/Snapdragon-Hackintosh)的对应实现。按功能需要，对照实机日志核对硬件版本、内存映射和接口要求，区分实测与推断。适配初期优先直接复用已确认兼容的代码，保留许可声明。记录上游版本、复用位置和因硬件差异需要改写的部分。
+
 感谢你愿意改进 Snapdragon Hackintosh！为了让每个改动都**可验证、可回退、可比较**，提交 PR 时请遵守下面的约定。
 
 ## PR 必须满足的条件

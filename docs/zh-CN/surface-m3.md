@@ -1,5 +1,7 @@
 # M3 · 从只读内存盘启动 PID 1
 
+**开发约定**　每项新功能动手前，先查[国光原项目](https://github.com/sqlsec/Snapdragon-Hackintosh)的对应实现。按功能需要，对照实机日志核对硬件版本、内存映射和接口要求，区分实测与推断。适配初期优先直接复用已确认兼容的代码，保留许可声明。记录上游版本、复用位置和因硬件差异需要改写的部分。
+
 **[measured] 2026-12-24 · M3 实机功能和 QEMU 验证均通过。** [M2](surface-m2.md) 在 Surface 上停在查找根设备之前。M3 继续启动至 EL0，验证真实的 `fork`、`execve`、进程间通信和 `wait4`。范围为 Surface 2076、原生 EL2、单核、4 KiB 页和 4 GiB 内存窗口。没有内置 NVMe 驱动、APFS 系统卷或桌面。
 
 [measured] 已记录一次实机终屏，显示 `SURFACE M3 PASS`、只读根盘、PID 1 回收 PID 2、退出码 42、信号 0。机主确认随后正常进入 Windows。连续三次实机冷启动尚未验证。下文三次 QEMU 启动单独计数。

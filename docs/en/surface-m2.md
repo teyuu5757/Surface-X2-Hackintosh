@@ -1,5 +1,7 @@
 # Surface Pro 13-inch 12th Edition X2 Elite · M2 native EL2
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 **Internal development tests.** [measured] [M0 and three M1 runs](surface-probe.md) completed on the Surface. In QEMU the full k27 kernel passed single-CPU native EL2, console and timer checks. A separate kernel collection registered AMFI and ran PID 1's `dyld` at EL0. The Surface passed its M2 cold boot. Preserve the Windows, Linux and M1 recovery paths. Keep VM payloads off physical boot media.
 
 ## Evidence and entry requirements

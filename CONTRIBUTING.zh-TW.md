@@ -2,6 +2,8 @@
 
 [简体中文](CONTRIBUTING.md) · **繁體中文** · [English](CONTRIBUTING.en.md)
 
+**開發約定**　每項新功能動手前，先查[國光原專案](https://github.com/sqlsec/Snapdragon-Hackintosh)的對應實作。依功能需要，對照實機日誌核對硬體版本、記憶體對應和介面需求，區分實測與推斷。適配初期優先直接重用已確認相容的程式碼，保留授權聲明。記錄上游版本、重用位置和因硬體差異需要改寫的部分。
+
 感謝你願意改進 Snapdragon Hackintosh！為了讓每個改動都**可驗證、可回退、可比較**，提交 PR 時請遵守以下約定。
 
 ## PR 必須滿足的條件

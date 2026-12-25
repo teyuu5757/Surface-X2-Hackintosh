@@ -1,5 +1,7 @@
 # Native Metal compatibility checks
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 These checks target the Yoga v59 ABI. The source preparation script applies the Native Metal compatibility patch on top of the original pinned checkout and the v59 patch. Use a fresh build directory or back up local changes before running the documented source refresh. Rebuild Rust as well as the bundle because the kernel and compiler must agree on the scanout flag and shared imports.
 
 ## Sources and scope

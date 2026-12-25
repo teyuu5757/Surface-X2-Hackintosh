@@ -2,6 +2,8 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md)
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 [Issue #5](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/5) reports that Photos exits when setting an extended CAMetalLayer format on the built-in display with Color LCD. This option is off by default. The test platform uses the Yoga 83ED, Adreno X1-85 and kernel build 26C60. On systems with a different kernel and user space, check `sysctl -n kern.osversion` first.
 
 ## Build and rollback

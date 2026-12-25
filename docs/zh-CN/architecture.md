@@ -1,5 +1,7 @@
 # 工作原理
 
+**开发约定**　每项新功能动手前，先查[国光原项目](https://github.com/sqlsec/Snapdragon-Hackintosh)的对应实现。按功能需要，对照实机日志核对硬件版本、内存映射和接口要求，区分实测与推断。适配初期优先直接复用已确认兼容的代码，保留许可声明。记录上游版本、复用位置和因硬件差异需要改写的部分。
+
 **简体中文** · [繁體中文](../zh-TW/architecture.md) · [English](../en/architecture.md)
 
 ## 启动链

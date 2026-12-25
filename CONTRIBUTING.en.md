@@ -2,6 +2,8 @@
 
 [简体中文](CONTRIBUTING.md) · [繁體中文](CONTRIBUTING.zh-TW.md) · **English**
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 Thanks for helping improve Snapdragon Hackintosh! So that every change can be **verified, rolled back and compared**, please follow these rules when you open a PR.
 
 ## Requirements for every PR

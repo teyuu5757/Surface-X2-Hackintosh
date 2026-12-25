@@ -1,5 +1,7 @@
 # NativeMetal history (do not apply)
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 These one-shot patchers and partial patches record how the X1E NativeAdrenoMetalV2 changes were developed
 (2026-12-02 to 12-11). They target older trees, and some of their changes were later reworked or reverted.
 

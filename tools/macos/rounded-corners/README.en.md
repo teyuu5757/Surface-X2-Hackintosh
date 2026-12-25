@@ -2,6 +2,8 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md)
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 On the Yoga Slim 7x OLED panel, four pure-black rounded corner masks reproduce the rounded screen of a real Mac. Pure black emits no light on OLED; this does not modify ADT, the kernel or any system file, and quitting the app restores square corners.
 
 ## Features

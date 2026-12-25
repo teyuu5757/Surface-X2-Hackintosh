@@ -1,5 +1,7 @@
 # M5 · USB storage and macOS 27.3 boot
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 **M5 · Complete for now**
 
 [measured] The Surface boots the 26C60 desktop from external storage and accepts mouse input on the second USB-C port. The current single-entry desktop package is [Tablet r15](surface-m6.md).

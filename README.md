@@ -24,6 +24,8 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 >
 > [M5 USB and APFS](docs/en/surface-m5.md) · [M6 tablet features](docs/en/surface-m6.md) · The T5 has a single desktop boot entry. M1–M4 key numbers below apply to archived diagnostic packages.
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 ## Eight development milestones
 
 | Milestone | Progress [measured] | Acceptance criteria [inference] |

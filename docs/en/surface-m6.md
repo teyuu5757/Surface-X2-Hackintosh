@@ -1,5 +1,7 @@
 # M6 · Driver reuse on Surface 2076
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 **M6 · Current round complete** · Automatic rotation remains unimplemented. Bluetooth pairing, Wi-Fi reconnection and sustained transfers await testing. Type Cover and trackpad work is deferred.
 
 **[measured] M6.1 r2 passed the battery icon and external power checks on hardware.** On 2026-12-24 the Surface 2076 running 26C60 showed the battery icon and both charger transitions. The T5 journal confirmed loss of AC at sample 44 and reconnection at sample 46 in the same boot. The last recorded sample was 56. The raw SAM baud rate was zero. `SUBR/_INI` selected 4 Mbps with RTS/CTS. The last diagnostic reported zero timeouts, retries and CRC errors. Percentage accuracy and remaining runtime still need validation.

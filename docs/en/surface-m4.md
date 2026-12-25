@@ -1,5 +1,7 @@
 # M4 · SMP and usable memory
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 **[measured] 2026-12-24 · Surface 2076 passed keys 4, 5 and 9. All six profiles passed in QEMU.** [M3](surface-m3.md) has one documented single-CPU hardware pass and a normal return to Windows. M4 continues to use native EL2, 4 KiB pages and a read-only RAM disk. CPU frequency control, internal NVMe, an APFS system volume and a desktop remain out of scope.
 
 ## Hardware acceptance

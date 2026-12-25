@@ -8,3 +8,4 @@ Rules:
 3. Clean room: Linux / Windows drivers and ACPI tables are specifications only; keep MIT/BSD/APSL headers; GPL stays in separate components; never commit Apple or vendor files.
 4. Mark claims as measured / upstream docs / inferred. Every PR carries before/after benchmarks measured as in `docs/<lang>/benchmarks.md`.
 5. Docs come in three languages (zh-CN, zh-TW, en); keep them in sync.
+6. **Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes. Keep the clean-room and licensing boundaries in rule 3.

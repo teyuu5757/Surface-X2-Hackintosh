@@ -1,5 +1,7 @@
 # M7 · Adreno X2-85 and desktop responsiveness
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 **M7.1–M7.3 · 26C60 desktop trial r6 passed one hardware run.** There is one boot entry. WindowServer still uses [CPU Metal][desktop] and GOP. A background thread runs the GPU test once. The test pattern stays off screen.
 
 ## Reuse and porting work

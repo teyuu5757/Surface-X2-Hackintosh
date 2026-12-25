@@ -1,5 +1,7 @@
 # Install guide
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 [简体中文](../zh-CN/install.md) · [繁體中文](../zh-TW/install.md) · **English**
 
 This guide takes you from nothing to a working macOS 27 boot on a Lenovo Yoga Slim 7x. If you're comfortable on the Linux command line, the first full run takes about half a day, mostly spent downloading and compiling.

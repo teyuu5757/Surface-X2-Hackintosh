@@ -2,6 +2,8 @@
 
 [繁體中文](README.zh-TW.md) · [English](README.en.md)
 
+**开发约定**　每项新功能动手前，先查[国光原项目](https://github.com/sqlsec/Snapdragon-Hackintosh)的对应实现。按功能需要，对照实机日志核对硬件版本、内存映射和接口要求，区分实测与推断。适配初期优先直接复用已确认兼容的代码，保留许可声明。记录上游版本、复用位置和因硬件差异需要改写的部分。
+
 [问题 #5](https://github.com/sqlsec/Snapdragon-Hackintosh/issues/5) 记录了内屏使用 Color LCD 时，照片在设置 CAMetalLayer 扩展格式时退出的现象。本选项默认关闭。测试环境为 Yoga 83ED、Adreno X1-85 和 26C60 内核构建号。不同内核与用户空间组合应先核对 `sysctl -n kern.osversion`。
 
 ## 构建和回退

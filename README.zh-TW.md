@@ -24,6 +24,8 @@
 >
 > [M5 USB 與 APFS](docs/zh-TW/surface-m5.md) · [M6 平板體驗](docs/zh-TW/surface-m6.md) · T5 目前只有一個桌面開機選項。下文 M1–M4 的按鍵編號僅適用於舊版診斷套件。
 
+**開發約定**　每項新功能動手前，先查[國光原專案](https://github.com/sqlsec/Snapdragon-Hackintosh)的對應實作。依功能需要，對照實機日誌核對硬體版本、記憶體對應和介面需求，區分實測與推斷。適配初期優先直接重用已確認相容的程式碼，保留授權聲明。記錄上游版本、重用位置和因硬體差異需要改寫的部分。
+
 ## 八個開發階段
 
 | 階段 | 目前進度 [measured] | 驗收目標 [inference] |

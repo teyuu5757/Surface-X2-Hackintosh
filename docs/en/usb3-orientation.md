@@ -1,5 +1,7 @@
 # P0 dock orientation on the Yoga Slim 7x
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 After a plug reversal the PMIC reported the new orientation but the QMP and PS8830 selectors retained the boot orientation. USB 3 could fail to connect or Ethernet could fall back to USB 2. The tested configuration used `X1E_USB4=1`, `x1e-usb4=7`, `x1e-typec-pan=3` and automatic detection. The default USB4-off build excludes this switching path.
 
 The auto worker handles P0 only. It requires an explicit open connector and at least 1.25 seconds of uninterrupted idle on both root ports, followed by consecutive USB and multifunction DP Pin D notifications with HPD low. It checks hardware state and aligns both selectors before enumeration. Other docks with this profile can match because device IDs are not yet available. A failed write or subsequent verification blocks further writes for this boot.

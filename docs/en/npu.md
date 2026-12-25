@@ -1,5 +1,7 @@
 # Reproducing Hexagon NPU measurements on the Yoga
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 [简体中文](../zh-CN/npu.md) · [繁體中文](../zh-TW/npu.md) · **English**
 
 Use a spare Yoga Slim 7x 83ED with 32 GB, macOS 27.3 (26C60), a trusted administrator account and a [working recovery path](install.md). Run commands from the repository root at the same commit on each machine. Stop on error.

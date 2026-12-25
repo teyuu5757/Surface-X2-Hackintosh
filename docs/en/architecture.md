@@ -1,5 +1,7 @@
 # How it works
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 [简体中文](../zh-CN/architecture.md) · [繁體中文](../zh-TW/architecture.md) · **English**
 
 ## Boot chain

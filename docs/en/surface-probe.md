@@ -1,5 +1,7 @@
 # Surface Pro 13-inch 12th Edition X2 Elite · M0 and M1
 
+**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+
 These independent diagnostics inspect hardware. Neither boots macOS. Keep the Yoga setup, deployment, NVMe probing and logging scripts off the Surface. Connect only the USB boot medium for this test.
 
 **[measured] Target baseline**  Windows output supplied by the owner shows SKU `Surface_Pro_13in_12th_Ed_Snapdragon_2076`, X2 Elite @ 4.03 GHz, 12 cores and 12 logical processors, UEFI `7.4560.155` and Adreno X2-85 driver `32.0.147.10`. The Samsung `MZ9L8512HFLU-00BMV-SAMSUNG` reports 512 B logical and 4096 B physical sectors. The owner reports 16 GB RAM, 512 GB storage and OLED. Firmware and driver versions may change with updates.

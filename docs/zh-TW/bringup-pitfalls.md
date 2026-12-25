@@ -1,5 +1,7 @@
 # 首次點亮踩坑記錄：從建置核心到桌面正常顯示
 
+**開發約定**　每項新功能動手前，先查[國光原專案](https://github.com/sqlsec/Snapdragon-Hackintosh)的對應實作。依功能需要，對照實機日誌核對硬體版本、記憶體對應和介面需求，區分實測與推斷。適配初期優先直接重用已確認相容的程式碼，保留授權聲明。記錄上游版本、重用位置和因硬體差異需要改寫的部分。
+
 [简体中文](../zh-CN/bringup-pitfalls.md) · **繁體中文** · [English](../en/bringup-pitfalls.md)
 
 社群貢獻者在 Yoga Slim 7 14Q8X9（83ED，X1P-64-100，16 GiB）上執行 macOS 27.3（26C62）。本文記錄了 2026 年 12 月 18 日晚至 19 日下午，本機建置版本從首次部署核心到桌面穩定以 90 Hz 運作、色彩恢復正常的過程。數字來自實機記錄，對照程式碼得出的結論標為「推論」。[社群實測 #62](https://github.com/sqlsec/Snapdragon-Hackintosh/pull/62)
