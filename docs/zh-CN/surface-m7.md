@@ -2,7 +2,93 @@
 
 **开发约定**　每项新功能动手前，先查[国光原项目](https://github.com/sqlsec/Snapdragon-Hackintosh)的对应实现。按功能需要，对照实机日志核对硬件版本、内存映射和接口要求，区分实测与推断。适配初期优先直接复用已确认兼容的代码，保留许可声明。记录上游版本、复用位置和因硬件差异需要改写的部分。
 
-**M7.1–M7.3 · 26C60 桌面试验版 r6，已通过一次实机验收。** 只有一个启动选项。WindowServer 继续使用 [CPU Metal][desktop] 和 GOP。独立线程执行一次 GPU 测试，屏幕上不会出现测试色块。
+**M7.8 · 26C60 桌面版 r20，实机部分通过。** 单一启动入口，保留 [CPU Metal][desktop] 兼容路径和出错回退。其他外设移到 M8。
+
+## r20 · 实机验收记录
+
+[measured] 对应源码 `f2a2739627`。Surface Pro 13 英寸第 12 版，X2 Elite、Adreno X2-85、16 GB，内屏 2880 × 1920。T5 启动 26C60 桌面。第 28 条 EFI 记录与内核日志匹配，WindowServer 日志确认同一版插件。只记录到一轮 GPU 会话。**M7.8 部分通过，桌面仍有卡顿。**
+
+| 项目 | 实测结果 | 验收范围 |
+| --- | --- | --- |
+| Metal 连接与自测 | 通过 | 上传读回、填充、拷贝、固定三角形均通过。另完成 10 次 GPU 清屏。 |
+| 最终画面与显示 | 通过 | GPU 处理 26 帧，26 次源映射均已解除。对已合成画面做了 24 次索引绘制，其中 23 次直接翻页。全部路径共提交 24 次异步翻页，24 次生效，无遗留请求。 |
+| 硬件鼠标 | 本轮通过 | 硬件光标更新 79 次，丢失 0 次。长时间连续性仍待验证。 |
+| 应用与 WindowServer 着色器 | 未通过 | 应用 13/13 次、WindowServer 65/65 次管线检查均被前置条件拒绝。两类 GPU 绘制和结果写回均为 0。 |
+| GPU 停机和资源恢复 | 未通过 | 约 21.12 秒时按计划触发异常读回测试。总线握手失败，`halt=0`、`released=0`、`restore=0`。驱动保留 GPU 映射并停止再次启动，桌面保留 CPU 路径。 |
+| 唤醒后恢复绘制 | 未执行 | 没有第二轮 GPU 会话，首次拷贝自测不能用来验收唤醒后的拷贝。 |
+
+### 卡顿与测量范围
+
+[measured] r19 和 r20 各测一次。[显示驱动](../../tools/surface-m5/SurfaceDisplay.cpp)的前 33 帧快照包含启动阶段。平均送屏耗时从 133.67 毫秒变为 110.88 毫秒，耗时至少 16.67 毫秒的帧从 33 帧变为 28 帧。GPU 路径首帧从 79.56 毫秒变为 80.64 毫秒，r20 首帧源数据校验占 70.62 毫秒。首次索引绘制另有 62.79 毫秒的整帧校验。
+
+[measured] r20 GPU 会话的 26 帧平均送屏耗时 14.14 毫秒，首个检查点之后的 20 帧平均 8.65 毫秒。两个样本都只计送屏。操作负载不同，不能据此计算桌面帧率、CPU 占比或稳定提速幅度。
+
+### 未解决问题与复测条件
+
+1. **停机**　[measured] 释放 GMU 图形请求前已出现 `req=0 initialack=3`，重写零后仍为 `redrive=1 clear=3 beforedrop=0`，报告为 `bus-in-use`。[inference] 提前读取应答未解决故障。下一步对照 r17、r18 成功记录，分阶段采集 GX 和 CX 的请求、应答和时钟状态。需确认资源释放和恢复均成功，再验证第二轮唤醒、拷贝与送屏。
+2. **着色器**　[measured] `wps=wstate=65`、`aps=astate=13`、`issued=0`。[管线检查](../../tools/surface-m7/metal-plugin/SurfaceLayer.h)把多种拒绝原因合并统计，具体条件尚未确定。下一步拆分 AIR 读取器、函数常量、像素格式、混合及深度模板检查。分别核对应用的 `appok/acommit` 和 WindowServer 的 `wsok/wcommit`，要求有 GPU 完成和插件写回两份证据。
+3. **流畅度**　[PENDING_USER] 以上两项通过后，按下方复测步骤和[基准方法][bench]在相同负载下重复测量拖窗、滚动和 1% low。停机失败时从 `pre_shutdown` 提取此前已确认的绘制，整轮仍记作 `stopped`。
+
+r20 只有一个启动项。[历史 r8 补丁](../../patches/efi/surface-m7/0001-r8-recovery.patch)未启用。若无法进入桌面，先确认目标外置盘和备份匹配，再从更新前的完整 EFI 备份恢复对应的启动文件，保留原有 CPU 插件、Data 和其他启动项。
+
+### r20 实现与主机测试
+
+- [上游与实现] 先对照国光 `eaa3489` 的 `X1EAdrenoCp.cpp`、`stage4-native-metal` 和[显示代码][original15]。沿用 xnulinux `4dd4027` 的资源与命令队列，在独立插件内解析 Metal AIR。复用 [SnapMetal][snap] `8fe64cb`、[air2ir3][air] `55865cc` 及 [Snapintosh][si] `940eeb9` 的命令校验器。按 X2-85 的地址空间和着色器布局生成固定程序，内核只接受经检查的数据。
+- [实现范围] 插件实现了适用于普通应用和 WindowServer 的部分顶点及片段程序。支持单次渲染通道、BGRA8/RGBA8、三角形和矩形的矩阵变换、颜色插值、纹理采样、逐通道乘加与预乘透明度合成。可直接导入线性 BGRA 的 IOSurface 第 0 平面。暂存和读回仍用 CPU。复杂控制流、多通道、计算和不兼容状态继续走 CPU。整批绘制成功后才写回，否则按原顺序回放。
+- [实测，Mac] 两种架构合计 16 组[对照测试](../../tools/surface-m7/tests/layer_host.py)。颜色和失败回放完全一致，纹理最大偏差为 1 个色阶。21 组 r19/r20 兼容路径像素对照无差异，5 种写入中断回滚通过。Mac GPU 验证了等价程序，Adreno 命令只做了生成、校验与模拟提交。
+
+## r19 · WindowServer 写回与异步翻页
+
+- [measured] Surface 第 26 次 EFI 记录中，r18 确认 CB2、CB107 的两级地址转换均未启用。两轮 GPU 会话共导入 190 帧，直接翻页 188 次，硬件光标更新 2,288 次，GPU 清屏 591 次。索引绘制请求 1 次，实际完成 0 次。两轮绘制自测都通过，第二轮填充和拷贝自测未通过，日志结束时 GPU 仍在运行。
+- [measured] 各轮剔除首帧，r18 平均送屏耗时 16.69 毫秒，r17 为 9.22 毫秒。r18 每次翻页平均等待 9.60 毫秒。两次操作负载不同。[推断] r18 只查整张 IOSurface 的属性，可能漏掉使用独立平面的画面。旧日志无法确认具体哪项不匹配。
+- [实现] 复用[国光][original15]对 `&BGA` 第 0 平面线性行宽和 16 行打包格式的处理，结合 [SnapMetal][snap] 逐平面查询。将已完成的 WindowServer 写回与实际送屏配对，内核独立验证 2880 × 1920 BGRA 布局并只读映射。GPU 用 [air2ir3][air] 编译的索引程序绘制已合成的画面。`backing` 记录源命令类型，`final.draws` 和 `window.wsdraw` 分别统计最终画面绘制和应用绘制。通用应用着色器和计算仍走 CPU。
+- [实现] 最多挂起一次翻页。等待前一次光标更新生效后再写入 VIG，显示定时器核对刷新完成、帧计数推进和左右地址回读。确认前禁止复用任一缓冲区。查看 `flip.posted`、`latched`、`pending`、`abandoned`、`waitus`。私有拷贝自测等待完成回调，只接受本轮回执。暂时性失败时换新队列重试，像素不符时停止重试。
+- [measured，主机] 149 项测试、144 份模拟日志、r18/r19 插件的 21 组像素对照和 5 项中断回滚通过。QEMU 到达 EL2。[待实机] 分别核对两轮 GPU 会话的 `windowserver_final_pass_verified`、`indexed_scanout_flips`、`asynchronous_flip_verified`、`blit` 和 `panel.cmdack`，比较送屏耗时、光标连续性和画面异常。
+
+## r18 · CB2 地址转换、DPU 12.2 和 WindowServer 最终画面绘制
+
+- [measured] Surface 上的 r17 在第 25 次 EFI 记录对应的两轮 GPU 会话中，分别匹配并释放 65 和 61 帧。首帧校验分别耗时 70.226 和 68.325 毫秒。WindowServer 完成 306 次 GPU 清屏，应用着色器绘制、翻页和硬件光标移动均为 0。第一轮停机后恢复了送屏，第二份日志结束时 GPU 仍在运行。
+- [上游] 保留[国光][original15]只读核查 APPS 的方式和分屏光标坐标处理。[measured] 两条显示流都指向 CB2，`CBAR=0x36b03`。[推断] 按 [Arm SMMUv2 规范][arm18]，类型 3 的第二阶段指向 CB107，VMID 为 3。CB107 的实际状态还需实机读取。[地址检查][domain18]逐级验证映射，包含一级页表地址的二级转换。支持未启用的转换阶段、一级 4 KiB 页表和二级 4/16 KiB 页表。GOP 和预留显示内存的全部地址都匹配预期物理地址后，才允许直接扫描输出。驱动不改共享 SMMU。
+- [上游] [Glymur][catalog15] 的 DPU 12.2 由[图层混合器][lm18]选择来源，[控制器][ctl18]分别管理管线和取数使能。[实现] 核对 LM0/1、两路 VIG 和空闲图层后才启用硬件光标，支持共享和左右独立两种布局，退出时恢复两个掩码和混合状态。只翻到 GPU 已绘制完成的后台缓冲区，并核对帧计数推进、刷新完成和地址回读。
+- [实现] 用 [SnapMetal][snap]、[air2ir3][air] 和 [Snapintosh][si] 为 X2-85 生成三套固定命令，每套校验 16 个重定位项。[插件][render15]把 WindowServer 写回和当前锁定、只读的 2880 × 1920 BGRA8 IOSurface 配对。GPU 用全屏索引绘制读取已合成的画面。第一帧先在私有内存中逐字节校验 22,118,400 字节，再允许 GPU 直接绘制到待显示的缓冲区。通用应用着色器和计算仍走 CPU 兼容路径。
+- [measured，主机] 145 项测试、144 份日志回放和 r17/r18 插件的 21 组像素对照通过。模拟覆盖三次索引绘制和两次直接翻页，首帧损坏时禁止翻页。QEMU 到达 EL2 交接点。[待实机] 将 `M7 nested`、`mixer`、`final` 与 `zero_copy_flip_verified`、`hardware_cursor_verified` 交叉核对。最终画面绘制 `windowserver_final_pass_verified`、应用绘制 `windowserver_draw_verified` 和完整 Metal 加速 `full_metal_rendering_verified` 分开验收。
+
+## r17 · 首帧、显示路由与 GPU 自动唤醒
+
+- [measured] r16 在 Surface 上导入并解除映射 171 帧。首帧校验耗时 3,424.657 毫秒，去掉最慢一帧后其余 170 帧平均送屏 9.36 毫秒。DPU 计数器未推进，翻页和硬件光标移动均为 0。WindowServer 发起 41 次测试，没有成功回执。日志只记录到第一轮运行中。
+- [上游] 复用[国光][original15] `eaa3489` 的显示地址检查、计数器启用和跨屏光标逻辑，结合 [SnapAdreno][beam17] `a2d43d0` 的扫描线采样、[Snapintosh][intf15] 的 INTF5 布局和 Surface M5 的流匹配规则。[推断] 同型号公开 IORT 样本的校验和为 `0x72`，仅用来提出候选路由。启动时必须以本机校验有效的 IORT 为准。
+- [实现] `proof=31` 要求三项内存检查和两条显示路由同时通过。只读检查 APPS MMU-500 的 186 个槽和实际地址映射。确认面板与管线匹配后，必要时启用帧与行计数，核对扫描线回绕、翻页生效和光标位置，退出时恢复原状态。查看 `M7 apps`、`beam` 和 `dpu`。直接翻页省去 CPU 整帧拷贝，GPU 仍需传输。
+- [实现] 首帧批量读取一次，在缓存中逐字节核对 22,118,400 字节。对照 `service.firstus`、`service.checked` 与 `source.verifyus`。复用 [SnapMetal][fill17] 填充命令，扩展混合绘制中的清屏。空闲时重试 Metal 自测，每轮独立核对回执。用 `wsclear` 和 `wsdraw` 区分实际工作与自测。通用着色器、索引绘制和计算仍走 CPU。
+- [实现] 首轮运行约 20 秒后尝试停机（`service.end=2`）。只有完整回收资源后才自动重启 GPU。结合相邻两份日志检查 `automatic_resume_presented` 和 `gpu_wake_verified`。整机睡眠另测。
+- [measured，主机] 142 项测试、144 份模拟日志回放、r16 与 r17 插件的 21 组像素对照均通过。模拟覆盖两次直接翻页、光标跨中线、休眠后再次送屏和失败回退。[待实机] 核实画面与光标可见性、首帧耗时、加速覆盖率和唤醒后送屏。
+
+## r16 · WindowServer 上屏与 GPU 唤醒
+
+- [measured] Surface 上的 r15 完成 522 次提交。22 帧有变化，3 帧未变，平均每次送屏 67.84 毫秒，其中读取源画面占 61.60 毫秒。没有确认 DPU 翻页或硬件光标移动。唯一一次 Metal 绘制来自自测。第二轮 GPU 启动时，固件结果为 0x100，HFI 状态为 1，驱动在所有权检查处停止。
+- [上游] 复用[国光][original15] `eaa3489` 的 `ioSurfaceID`、双管线布局和 `X1EAdrenoGmu.cpp` 启动顺序。保留 [Snapintosh INTF5][intf15] `940eeb9`、[SnapMetal][snap15] `8fe64cb` 和 air2ir3 `55865cc`。26C60 在 X2-85 上只接受限定操作，基于 xnulinux `4dd4027` 的插件单独构建并保留原许可。
+- [实现] SAM 在无线驱动复用内存前保存 EFI 快照。显示驱动重新核对启动批次、映射、活动管线和递增的帧计数器。每次只把一幅固定在内存中的 2880 × 1920 线性画面临时只读映射到 CB0。每轮第一幅导入画面逐字节比对。后续直接翻页由 GPU 写入非活动缓冲区，省去 CPU 搬帧和同步备份。收到 GPU 完成信号、解除映射并同步 ASID 后才释放页面。退出时从最后生效的缓冲区恢复。光标可裁掉全透明黑边以适配两侧 128 × 128 图层。
+- [实现] 第一轮正常空闲停机后自动尝试唤醒一次，此后由真实活动触发。仅同次启动且上轮完整恢复时签发一次性凭据。重新检查复位保持、GX 断电和总线空闲，重新等待应答。验收范围限于 GPU 空闲休眠，整机睡眠另测。
+- [验收] 对照 `wake`、`gpu_wake_verified`、`handoff`、`source.direct`、`dpu.flips` 和 `dpu.moves`。直接翻页省去 CPU 拷贝，仍有 GPU 传输。`window.matched` 表示 WindowServer 的 Metal 写回与实际送屏匹配。`wsclear` 统计 GPU 填充，`wsdraw` 排除自测。混合渲染可使用 GPU 填充的条带清屏。通用绘制着色器和计算仍走 CPU 兼容路径，`full_metal_rendering_verified` 保持为假。
+- [measured，主机] 模拟唤醒后导入并解除 3 幅画面的映射，直接翻页 2 次。注入首帧错误后，驱动停止传输，等资源回收时才释放页面。解析器拒绝了 8 组互相矛盾的记录。[待实机] 测量送屏耗时并确认光标持续可见。
+
+## r15 · 原生绘制、翻页与硬件光标
+
+- [measured] r14 末次完整采样记录了 3,513 次 GPU 提交，包含 32 次主画面更新和 1 次画面未变。33 次处理共用 91.001 秒，其中准备画面用了 90.772 秒。WindowServer 报告兼容路径处理了 524 次渲染、25 次计算和 3 次拷贝。日志在停机前结束，不能据这些计数推算 CPU 占用或帧率。
+- [upstream] 复用[国光显示驱动][original15] `eaa3489` 的缓存比较、双 VIG 送屏、左右 DMA 光标裁剪和回退逻辑。[Snapintosh][intf15] `940eeb9` 提供 INTF5 时钟及帧计数器定义。[Glymur 硬件目录][catalog15]和[设备树][soc15]只作规格参考。X2 在 [DisplayBoard][board15] 独立核验 SMMUv3，保留固件配置，未沿用 X1 的流表或上下文写入。
+- [实现] 回退路径先顺序读取每行，再在缓存内比较 16 行一组的画面。准备期间保留旧光标。[SplitDisplay][engine15] 异步更新光标，合并连续移动。面板布局、内存归属、两条显示流或翻页生效检查失败时保留原 GOP 路径。
+- [实现] EFI 尝试预留两个独立的显示缓冲区和两张 128 × 128 光标图。内存不足时可仅保留光标或全部回退。GPU 写入后台显示缓冲区，DPU 直接切换到该页，省去最后一次写屏复制。仍需读取源 IOSurface 并保留 CPU 恢复副本，端到端零拷贝和通用 WindowServer GPU 合成待实现。
+- [实现] [SurfaceRender][render15] 支持独立的共享 BGRA8/RGBA8 清屏，以及由 [SnapMetal][snap15] `8fe64cb` 和 air2ir3 `55865cc` 生成的指定 64 × 64 BGRA8 管线。4,096 像素自测和应用绘制分别统计。混合编码器、其他着色器和计算仍由兼容路径处理。
+- [measured] 主机通过 140 项测试、290 次连续提交和 3 次命令环回绕、21 组参考像素对比，以及显示确认延迟和缺失测试。[待实机] 核对 `M7 dpu`、`M7 native`。按 `route` 的 0、1、2 区分 GOP、仅硬件光标和双缓冲翻页。比较 `targets` 与 `flips`，检查 `moves`、`reason`、`lost` 和 `drawack`。用 `fetchus`、`diffus`、`packus` 分解耗时，与 r14 对照。应用绘制数扣除 `drawtest`。只有 `live_checkpoint` 时不能确认停机恢复。
+
+[measured] r13 实机通过了 WindowServer 连接、16 KiB Metal 测试上传和 67 帧主画面传输。变更块共 68,408,832 字节，占这些整帧的 4.62%。GPU 复制平均约 1.20 毫秒，包含预热的前 65 帧送屏平均 108.095 毫秒。两者来自不同采样范围。普通上传为 0，指针仍由 CPU 混合。
+
+## M7.8 · GPU 送屏和 Metal 命令
+
+- [实现] [桌面传输][broker]把变化区域按每 16 行一组打包。连续区域最多分 8 次送屏，超过时合并为一个范围。首次和回退后重绘全屏。相同帧只记入 `unchanged`。GPU 在专用缓冲区混合预乘透明度指针，再覆盖裁剪后的可见区域。移动前用干净底图恢复旧位置。
+- [实现] 只有显示驱动确认内屏为 2880 × 1920、行宽 11,520 字节且物理范围连续、对齐并与专用内存无重叠，才把这 5,400 页映射为 GPU 的固定屏幕目标。禁止执行，前后留空页。应用不能提供目的地址、页表或命令流。GPU 不读取屏幕。映射不可用时由 CPU 写屏，初始化、争用或异常时可回退。
+- [实现] [Metal 插件][plugin]沿用 xnulinux 的资源和队列。共享缓冲区的普通上传、复制和填充支持 16 KiB 至 4 MiB，尾部在内核专用区补齐。独立复制和填充在提交时按序执行。涉及其他编码器、事件、未完成依赖及不支持的资源时沿用兼容路径。普通着色器、计算和 WindowServer 内部窗口合成仍在 CPU 上。SnapMetal 和 air2ir3 已验证的是固定三角形。
+- [实现] 每轮最长 10 分钟或约 8,192 条命令，从第二轮起，运行至少 28 秒且空闲 10 秒后可退出。确认停机、解除映射和资源恢复后，桌面重新活跃可再启动。每轮独占新日志 `surface-m7-r20.log` 或带四位数字后缀的文件，共 2,048 个位置。写入失败或恢复不确定时停止使用 GPU。
+- [验收] 核对 `M7 panel` 和 `M7 work`。屏幕完成标记、鼠标混合、Metal 命令自测、实际应用复制和填充分别对应 `gpu_panel_fence_verified`、`gpu_cursor_composition_verified`、`metal_command_probe_verified` 和 `application_blits`。屏幕完成标记只能确认命令结束，画面正确性需目测。插件上报的 `legacyrender`、`legacycompute` 和 `legacyblit` 仅用于诊断。整套 Metal 硬件渲染仍未通过验收。
 
 ## 可以复用什么
 
@@ -62,24 +148,95 @@
 - [measured] r6 的 EFI 和内核日志匹配同一次 Surface 启动。命令处理器写入的 256 个像素全部正确，两处保护区完好。包括休眠在内的 6 条 HFI 应答均通过校验。驱动连续两次确认 GX 断电，复位 CM3，恢复 3 条流路由和 2 组上下文，释放锁定内存并恢复时钟。未记录到 MMU 故障。解析结果为 `cp-fill-verified`，`restore=1` 且 `pass=1`。
 - [measured] r5 在 45.075 毫秒时终止，未完成停机。r6 全程用时 54.266 毫秒，从开始停机到最后一个恢复检查点用时 7.957 毫秒。两版各测一次，计时包含日志同步写入。Metal 性能和桌面帧率尚未测量。
 
-## r6 在一次开机中验证什么
+## M7.4 · Gen8 二维渲染和桌面鼠标图层
+
+- [upstream] [Surface Linux 设备树][board]提供板级信息，[原项目的图像拷贝测试][blitprobe]验证缓存同步顺序。Gen8 命令字段参考 [Mesa X2-85 配置][dev7]、[缓存布局][cache7]、[寄存器定义][reg7]和 [Turnip 二维渲染流程][tu7]。原有 A740 Metal 组件需要另行适配。
+- 完成 r6 写入测试后，[二维渲染器][raster7]绘制四个重叠矩形，将结果拷贝到第二张纹理，再混合预乘透明度图层。每轮核对两次完成事件、4,096 个像素、源图和保护页。GPU 只映射专用内存。显示驱动继续使用 CPU 送屏。
+- [鼠标图层交接][layer7]只复制小块前景和背景。工作线程最多提交 48 次，成功送屏 8 次后结束。画面过期、指针隐藏、画面旋转或可见指针超出范围时由 CPU 合成。显示线程不等待 GPU。成功送屏 8 次且停机检查通过后，相同的前景和背景可复用最后一块合成结果。日志不记录桌面像素和指针位置。
+- [measured] r7 实机通过 256 个像素的命令处理器写入测试。首次二维绘制在 77 微秒后收到完成标记，读写指针均为 373。4,096 个像素全部不匹配，首像素预期 `0xff1b2345`，实测为零。鼠标图层未提交。恢复时 SQE 控制值保持为 1，DMA 内存未释放。
+- [upstream] Linux 的 [X2-85 缓存配置][cache8]、[渲染管线选择][pipe8]和[片上显存配置][gmem8]描述了硬件接口。[inferred] 缓存初始化缺失或颜色写回异常都可能导致 r7 校验失败，尚待实机确认。
+- r8（`0x2707235f`）核对 UCHE、CCHE 和渲染管线的 15.75 MiB 片上显存边界，分别检查[绘制完成和缓存写回][events8]。仅实色矩形的像素比较失败时，再次核对空闲队列、完成标记、映射、保护区和源图，然后以四个单纹素色块重绘一次。重新初始化的目标必须逐像素通过相同检查。`rectangle_path` 记录成功的路径。
+- 鼠标图层去除透明边距，按屏幕边界裁剪，送屏前重新核对指针和背景。`cache8.rejected` 的位值 1、2、4 分别表示不可用、空白、过大。只记录预设图案的像素样本。恢复路径 3、4 分别用于像素错误和首次绘制前配置失败，两者都须确认引擎空闲。`pixel_error_recovered` 和 `setup_error_recovered` 单独报告资源恢复结果。
+- [measured] r8 实机的实色矩形、纹理复制和透明度混合分别耗时 93、115、85 微秒，12,290 次像素比较全部一致。队列读写指针均为 574，收到 6 条 HFI 应答，正常停机后已释放内存。鼠标图层等待超时，`attempts=0 skipped=2`。本次没有触发像素错误恢复。
+
+## r9 · 独立鼠标图层与异常恢复
+
+- [upstream] [X1E GOP 驱动][plane9]说明，缺少 `CursorPlane` 时 WindowServer 会把指针合入主画面。[inferred] 这能解释 r8 有桌面却收不到独立鼠标图层的现象。仅凭 r8 日志还无法确认原因。
+- r9（`0x2708235f`）在帧缓冲驱动启动前先预留 CPU 缓冲区，再声明独立图层。显示线程将有符号的移动坐标与图层原点相加，处理隐藏和重新显示，图像变化时由 CPU 绘制。`pointer` 记录图层提交、映射、清空、失败、移动、采集、送屏和 CPU 绘制次数，`waited` 记录额外等待的毫秒数。`cache8.rejected` 新增的位值 8、16、32、64、128 依次表示隐藏、无图像、已旋转、在屏外、几何参数无效。
+- 鼠标测试结束后，GPU 在独立缓冲区复制一张故意改动一个源像素的测试图。只有 `op=6` 允许第 0 个像素出现唯一差异，预期值为 `0xff1b2345`，读回值为 `0xff13c8b2`。两个完成标记、源图和保护区必须正确。`controlled_recovery_verified` 还要求 `path=3`、五个停机检查点、六条应答、映射和时钟恢复及内存释放全部通过。这项测试覆盖绘制完成后的像素错误恢复，不会刻意让 GPU 卡死。
+- [measured] 主机解析了 134 份模拟日志，另测了纹理重试和 5 种 CPU 回退场景。131 个截断位置都判定为未完成，r1–r8 实机报告保持一致。同一台 Mac 上两次像素测试的 21 项结果全部一致。
+- [measured] r9 实机停在苹果进度条。EFI 有两条 r9 记录，最新一条与内核日志匹配。主画面至少完成两帧，矩形、复制和混合分别耗时 131、102、124 微秒，12,290 次像素比较全部一致。最后一条记录是第 3 项绘制完成，后面没有鼠标提交、异常恢复或停机记录。[inferred] 启动时协商独立鼠标图层是疑点，现有日志无法确定根因。
+
+## r10 · 恢复桌面启动
+
+- 显示驱动恢复[单图层 GOP 模式][plane9]，由 WindowServer 将指针合入主画面。后台线程从看到首帧起最多等待 75 秒。主画面至少完成 12 帧且前 15 秒后有两次不同的每秒采样观察到进展，才允许二维绘制和受控像素错误恢复。超时记录 `gate.enabled=0` 和 `cpu-only`，跳过 GPU 试验。独立鼠标图层送屏暂缓。
+- r10–r12 曾提供可选的 r8 回退入口。 [measured] 省去全零页后，内核从 89,292,800 字节缩至 65,156,392 字节。[EFI 解码器][pack10]在主机测试中逐字节还原了原版内核。QEMU 两项均到达 EL2 交接点，并分别拒绝了损坏的回退内核和设备树。回退标记以 `0x27f8` 开头，不会启用 r8 的 GPU 试验。
+- [measured] r10 实机启动后，桌面进度检查在第 42 秒记录到 29 帧。矩形、复制和混合分别耗时 132、133、134 微秒，12,290 次像素比对全部一致。主动制造一个像素的偏差后，走第 3 条恢复路径，7,795 微秒内完成五步停机检查。此结果覆盖 GPU 空闲但输出错误的情形。GPU 完全卡死后的恢复仍待验证。
+
+## r11 · Gen8 着色器与 SnapMetal 离屏绘制
+
+- [upstream] [SnapMetal][snap] 面向 X2-90，通过 IOGPU 调用 [SnapAdreno][sa]。[air2ir3][air] 通过 Mesa NIR 和 ir3 编译 AIR。
+- [measured] Mac 上的[采集程序][mh]通过 air2ir3 为 X2-85 编译一对 Metal 顶点和片元着色器，使用 ABI 6 和 `0x44070031`。实机资源检查仍用 `0x44060030`。SnapMetal 按 6 个 CCU 和 15.75 MiB 片上显存生成命令。Mac 参考图的 4,096 个像素与独立的整数边缘判定全部一致。[校验程序][mv]复用 Snapintosh 的[重定位和命令白名单][sib]以及[双线程提交序列][sring]。采集时模拟 IB 接口可用，截取提交包。Surface 只接收这份固定哈希的绘制任务。
+- [measured] Surface r11 的[离屏绘制][sm]耗时 173 µs，4,096 个像素全部匹配，其中前景 1,152 个、背景 2,944 个。受控故障恢复和资源释放均通过。本轮 WindowServer 使用 CPU。
+
+## r12 · 系统 Metal 和 WindowServer 帧传输
+
+- [实现] 沿用 IOAccelerator，为 r12 单独加载 [xnulinux Metal 插件][plugin]，复用原 CPU 运行库。使用默认缓存的共享缓冲区调用 `newBufferWithBytes:length:options:` 时，16 KiB 至 4 MiB 且长度为 4 KiB 整数倍的上传可走[固定拷贝接口][client]。普通应用的着色器、计算和窗口合成仍由 CPU 处理。SnapMetal 的固定三角形单独验收。
+- [实现] 三角形验证通过后，先逐字节校验 2880 × 1920 的完整测试帧。[传输模块][broker]独占两块专用缓冲区，仅允许内核生成命令。应用内存和 GOP 显存均不映射给 GPU。WindowServer 已合成的未旋转画面可交给 GPU 拷贝。CPU 校验整帧，按 256 字节分块将变化区域写入 GOP。忙碌或出错时走 CPU，切回 GPU 后首帧全量写入。
+- [实现] WindowServer 通过 Metal 上传 16 KiB 已知数据并回读。一次性日志记录校准、定期采样、最终计数和停机恢复。前 28 秒用于观察，此后连续约 10 秒缺少交互即停机。运行上限为 8,192 次传输或约 10 分钟，结束后由 CPU 接管。已有 r12 日志时再次启动会跳过硬件试验。
+
+- [measured] r12 实机完成 2880 × 1920 整帧 GPU 校准，耗时 1,201 µs。内核在授权前记录了 69 次 WindowServer 客户端创建，系统日志有 54 条明确拒绝打开 `SurfaceMetalClient` 的记录。Metal 探测、实际上传和桌面 GPU 送帧均为 0。33 帧桌面画面全部由 CPU 拷贝，平均耗时 134,069 µs。鼠标图层提供了 228 次图像和 1 次清空，原有条件会排除带鼠标图像的画面。
+
+## r13 · 加速器连接与鼠标图层兼容
+
+- [实现] [IOAccelerator][accel13] 创建、挂接并启动自己的客户端，显示驱动只提供内核内部的传输接口。系统按加速器归属检查连接。此版本不申请全局沙盒豁免。遇到权限拒绝即停止重试。状态调用、GPU 完成、数据送回和 Metal 回读分别记录。
+- [实现] [显示驱动][gop] 保存不含鼠标的桌面底图。局部更新前还原旧鼠标区域，送出新画面，再由 CPU 叠加当前指针。只有鼠标变化时不提交整帧。旋转、资源忙或回读失败时继续使用 CPU。
+- [measured] r13 实机已确认测试上传回执和带指针主画面传输。停机与资源恢复通过。
+
+## r20 在一次开机中验证什么
 
 1. **M7.1 资源和基线**。EFI 将 DSDT、GPU0 窗口、中断、IORT 路由和命令数据库保留区的核对结果放到 `SURFLOG/M66.BIN` 的 board 高 32 位。内核记录主画面复制次数、平均和峰值耗时、超过 16.67 ms 的次数。计时范围是送屏复制，不含应用渲染。
-2. **M7.2 上电与固件**。[独立线程][driver]最多等首帧 120 秒，再等 5 秒。仅在本机资源匹配且首条日志同步写入后，才读取电源档位、检查时钟和占用状态、建立 GPU 与 GMU 各自的[页表][mem]，加载 GMU 并等待 HFI 应答。遇到已有流映射或活动上下文即停止，不改 Wi-Fi 的 SMMUv3。
+2. **M7.2 上电与固件**。[独立线程][driver]最多等首帧 120 秒，再按上述条件检查画面更新。仅在本机资源匹配且首条日志同步写入后，才读取电源档位、检查时钟和占用状态、建立 GPU 与 GMU 各自的[页表][mem]，加载 GMU 并等待 HFI 应答。遇到已有流映射或活动上下文即停止，不改 Wi-Fi 的 SMMUv3。
 3. **M7.3 离屏写入**。[命令处理器测试][trial]使用 SQE 和 AQE，在独立的 16 × 16 缓冲区写入固定颜色。逐个检查 256 个像素、页内保护区、队列读写指针、独立完成标记和故障状态。只有停机和恢复也通过才记为成功。无法确认 DMA 已停止或页表已恢复时，保留相关内存至重启。
+4. **M7.4–M7.6** 先检查二维绘制，再画 64 × 64 三角形。两条 `M7 triangle` 记录覆盖提交前和回读后。BV、BR 的完成标记都要匹配，前景 1,152 像素、背景 2,944 像素，保护区和程序内容要保持不变。
+5. **M7.7** 分别核对 GPU 完成标记、Metal 回读和桌面送帧，传输结束后执行受控错像素测试并恢复资源。
+6. **M7.8** 核实显示流、DPU 翻页、硬件光标、首帧耗时和 WindowServer 的实际 Metal 操作。对照首次停机和唤醒后的送屏记录。
 
 ## 构建和验收
 
 - [upstream] 本地准备 [linux-firmware][fw] 的 `gen80100_gmu.bin`、`gen80100_sqe.fw`、`gen80100_aqe.fw`。将 `SURFACE_M7_FIRMWARE` 指向这三个文件的目录，在 26C60 双 USB + SAM 桌面的内核集合、EFI 和打包步骤保持一致。[构建检查][pin]核对长度和 SHA-256。固件和生成物仅限本地。省略该变量可构建原 CPU 桌面。
-- [measured] `python3 -B -m unittest discover -s tools/surface-m7/tests` 覆盖 ARM64 编译、ACPI、7 个原有 GPU 测试、[模拟设备][sim]与日志。ASan 和 UBSan 下通过 110 种故障场景、32 种资源条件不匹配测试。提供上述环境变量可用真实固件重复模拟。M5–M7 共 112 项通过。QEMU 验证了 USB 启动、拒绝旧内核和 EFI 日志写回，未模拟 X2-85 执行。
-- **复测步骤** 进入桌面，拖动窗口，停留约 1 分钟后正常关机。Data 上的 `/private/var/log/surface-m7-r6.log` 逐阶段同步写入，也用来防止同版重复执行。该文件已存在时保留 CPU 桌面并跳过 GPU 测试。硬件无响应仍可能导致首轮开机卡住。
-- 用[解析器][report]核对同一次启动的两份日志。按下方命令在日志副本目录运行，路径按实际位置调整。仅有 EFI 日志时可省略第一个文件。检查 `last`、`status` 和 `efi.later_boot`。只有 `cp-fill-verified` 表示命令处理器写入、读回和清理均通过。
-- [计划] 后续接入 Gen8 着色器、Metal 和 WindowServer，按[基准方法][bench]比较拖窗帧率、1% low 和送屏耗时，像素回归要求 21/21。目前没有实机加速或帧率提升结论。
+- 使用指定版本的 [Snapintosh][si]、[SnapMetal][snap]、[air2ir3][air] 和 Mesa 本地源码。[主机构建脚本][mh]需要 arm64 Mac、Xcode Metal 工具、LLVM 22.1.8 静态库、zstd、pkg-config、Meson、Ninja 及 Mesa 的 Python 依赖。它在三份固件旁生成 `snap-x285-v1.bin`、`snap-window-v1.bin` 和 `snap-layer-v1.bin`，六份文件都仅留在本地。若复用含 `build/libAdrenoCompiler.dylib` 的 Mac 版 air2ir3 构建目录，省略 `--mesa` 和 `--llvm`。
 
 ```sh
-python3 -B tools/surface-m7/gpu_report.py surface-m7-r6.log --efi SURFLOG/M66.BIN
+python3 -B tools/surface-m7/metal_host.py \
+  --snapintosh refs/Snapintosh_Snapintosh --snapmetal refs/Snapintosh_SnapMetal \
+  --air refs/Snapintosh_air2ir3 --mesa "$MESA_SRC" --llvm "$LLVM_PREFIX" \
+  --firmware "$SURFACE_M7_FIRMWARE"
 ```
 
+- 在 arm64 Mac 上用 27 SDK、指定版本的 xnulinux 和目标 Data 卷对应的 CPU 插件构建。校验签名后，把新插件放在目标 Data 卷 `/Library/GPUBundles` 下，与 `XnuCpuMetal.bundle` 并存，再切换 EFI 文件。保留原 CPU 插件，二进制文件只在本地使用。
+
+```sh
+python3 -B tools/surface-m7/metal-plugin/build.py refs/AFK-surf_xnulinux \
+  "$CPU_BUNDLE" "$OUT/SurfaceMetalR20.bundle"
+codesign --verify --strict --all-architectures "$OUT/SurfaceMetalR20.bundle"
+```
+
+- [measured] `python3 -B -m unittest discover -s tools/surface-m7/tests` 覆盖 ARM64 编译、ACPI、7 个原有 GPU 测试、[模拟设备][sim]与日志。ASan 和 UBSan 下通过 153 种故障场景、32 种资源条件不匹配测试。提供上述环境变量可用真实固件重复模拟。M5–M7 共 150 项通过。QEMU 验证了 USB 启动、拒绝旧内核和 EFI 日志写回，未模拟 X2-85 执行。
+- [measured] 主机通过 6 种 Metal 上传和 5 次 CPU 回退拷贝，参考图像 21/21 通过。回放 144 份模拟日志，另测 292 次连续传输和 3 次命令环回绕。用模拟内存描述符测试客户端，覆盖两次带鼠标送帧、位置变化和清空。QEMU 只有一个 r20 入口并到达 EL2 交接点。主机测试无法验证实机沙盒授权。
+- **复测步骤** 启动 r20，在桌面停留至少两分钟。打开几个应用、拖窗、滚动，让鼠标穿过屏幕中线并移到四角。一分钟后重复一次，最后正常关机。
+- 用[解析器][report]匹配同次启动的 EFI 记录。比较每轮的 `round`、`active_cpu_frames`、`active_cpu_cursors`、`gpu_frame_mean_us` 和 `present_mean_us`。`hybrid-transfer-verified` 只说明测试上传和主画面传输通过，停机恢复另查 `controlled_recovery_verified`。
+- [待实机] 按[基准方法][bench]比较拖窗帧率、1% low 和送屏耗时，桌面流畅度提升仍待测量。
+
+```sh
+python3 -B tools/surface-m7/gpu_report.py surface-m7-r20.log --efi SURFLOG/M66.BIN
+python3 -B tools/surface-m7/gpu_report.py --latest-desktop . --efi SURFLOG/M66.BIN
+```
+
+[accel13]: ../../tools/stage1-kc/native-display/X1ECpuMetal.cpp
+[plugin]: ../../tools/surface-m7/metal-plugin/build.py
+[client]: ../../tools/surface-m7/MetalClient.h
+[broker]: ../../tools/surface-m7/MetalBridge.h
 [driver]: ../../tools/surface-m7/GpuDriver.h
 [mem]: ../../tools/surface-m7/GpuMemory.h
 [trial]: ../../tools/surface-m7/GpuTrial.h
@@ -87,7 +244,7 @@ python3 -B tools/surface-m7/gpu_report.py surface-m7-r6.log --efi SURFLOG/M66.BI
 [pin]: ../../tools/surface-m7/firmware.py
 [report]: ../../tools/surface-m7/gpu_report.py
 [fw]: https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/0364daaa28a266252de482995109d7baff1959e8/
-[gop]: ../../tools/surface-m5/SurfaceScanout.h#L118-L136
+[gop]: ../../tools/surface-m5/SurfaceScanout.h#L136-L197
 [desktop]: ../../tools/surface-m5/desktop.py#L138
 [acpi]: ../../tools/surface-m6/TabletAcpi.h#L248-L249
 [abi]: ../../tools/stage1-kc/native-gpu/NativeAdrenoABI.h
@@ -121,3 +278,41 @@ python3 -B tools/surface-m7/gpu_report.py surface-m7-r6.log --efi SURFLOG/M66.BI
 [stop]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/adreno/a6xx_gmu.c#L1335-L1396
 [bus]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/adreno/a8xx_gpu.c#L1243-L1264
 [gxstatus]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/registers/adreno/a6xx_gmu.xml#L108-L130
+[blitprobe]: ../../tools/stage4-native-metal/probes/native-metal/blit.cpp
+[raster7]: ../../tools/surface-m7/GpuBlit.h
+[plane9]: ../../tools/stage1-kc/native-display/X1EGopDisplay.cpp#L5256-L5260
+[layer7]: ../../tools/surface-m7/CursorLayer.h
+[dev7]: https://github.com/chaotic-cx/mesa-mirror/blob/main/src/freedreno/common/freedreno_devices.py
+[cache7]: https://github.com/chaotic-cx/mesa-mirror/blob/main/src/freedreno/common/fd6_gmem_cache.h
+[reg7]: https://github.com/chaotic-cx/mesa-mirror/blob/main/src/freedreno/registers/adreno/a6xx.xml
+[tu7]: https://github.com/chaotic-cx/mesa-mirror/blob/main/src/freedreno/vulkan/tu_clear_blit.cc
+[cache8]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/adreno/a8xx_catalog.c#L264-L305
+[pipe8]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/adreno/a8xx_gpu.c#L17-L65
+[gmem8]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/adreno/a8xx_gpu.c#L780-L786
+[events8]: https://github.com/chaotic-cx/mesa-mirror/blob/main/src/freedreno/common/freedreno_gpu_event.h
+[pack10]: ../../tools/surface-m7/CompactKernel.h
+[snap]: https://github.com/Snapintosh/SnapMetal/tree/8fe64cb8599dcb37e6d922eb9204477d60a7c719
+[sa]: https://github.com/Snapintosh/SnapAdreno/tree/a2d43d0c9d9d6b0035d3da9f361d7ccfa5bfd37e
+[air]: https://github.com/Snapintosh/air2ir3/tree/55865cc84c1523d48fa469fff693c2164bf9c1b9
+[si]: https://github.com/Snapintosh/Snapintosh/tree/940eeb95ba637528dc45ba098e6b8091163dd489
+[sib]: https://github.com/Snapintosh/Snapintosh/blob/940eeb95ba637528dc45ba098e6b8091163dd489/compat/adreno-ib-command.c
+[sring]: https://github.com/Snapintosh/Snapintosh/blob/940eeb95ba637528dc45ba098e6b8091163dd489/compat/adreno-ib.c#L61-L90
+[sm]: ../../tools/surface-m7/GpuMetal.h
+[mh]: ../../tools/surface-m7/metal_host.py
+[mv]: ../../tools/surface-m7/metal_validate.c
+
+[original15]: https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage1-kc/native-display/X1EGopDisplay.cpp
+[intf15]: https://github.com/Snapintosh/Snapintosh/blob/940eeb95ba637528dc45ba098e6b8091163dd489/compat/dpu-intf.h
+[snap15]: https://github.com/Snapintosh/SnapMetal/blob/8fe64cb8599dcb37e6d922eb9204477d60a7c719/harness/native-texture.m
+[catalog15]: https://raw.githubusercontent.com/torvalds/linux/master/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_12_2_glymur.h
+[soc15]: https://raw.githubusercontent.com/torvalds/linux/master/arch/arm64/boot/dts/qcom/glymur.dtsi
+[board15]: ../../tools/surface-m7/DisplayBoard.h
+[engine15]: ../../tools/surface-m7/DisplayEngine.h
+[render15]: ../../tools/surface-m7/metal-plugin/SurfaceRender.h
+[beam17]: https://github.com/Snapintosh/SnapAdreno/blob/a2d43d0c9d9d6b0035d3da9f361d7ccfa5bfd37e/src/AdrenoDisplayBeam.h
+[fill17]: https://github.com/Snapintosh/SnapMetal/blob/8fe64cb8599dcb37e6d922eb9204477d60a7c719/AdrenoMetal/AdrenoFillCommands.m
+
+[arm18]: https://documentation-service.arm.com/static/5f900d34f86e16515cdc08fb#page=247
+[domain18]: ../../tools/surface-m7/DisplayDomain.h
+[lm18]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_lm.c
+[ctl18]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c

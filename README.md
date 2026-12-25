@@ -10,19 +10,21 @@
 </p>
 
 <p align="center">
-  <a href="docs/en/surface-probe.md">M0 / M1 hardware diagnostics</a> · <a href="docs/en/surface-m2.md">M2 build and tests</a> · <a href="docs/en/surface-m3.md">M3 RAM disk</a> · <a href="docs/en/surface-m4.md">M4 SMP and memory</a> · <a href="docs/en/surface-m5.md">M5 USB and APFS</a> · <a href="docs/en/surface-m6.md">M6 tablet features</a> · <a href="CONTRIBUTING.en.md">Contributing</a>
+  <a href="docs/en/surface-probe.md">M0 / M1 hardware diagnostics</a> · <a href="docs/en/surface-m2.md">M2 build and tests</a> · <a href="docs/en/surface-m3.md">M3 RAM disk</a> · <a href="docs/en/surface-m4.md">M4 SMP and memory</a> · <a href="docs/en/surface-m5.md">M5 USB and APFS</a> · <a href="docs/en/surface-m6.md">M6 tablet features</a> · <a href="docs/en/surface-m7.md">M7 GPU acceleration</a> · <a href="CONTRIBUTING.en.md">Contributing</a>
 </p>
 
 The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desktop. The `surface-pro-x2e` branch targets only the 13-inch Surface Pro, 12th Edition with Snapdragon X2 Elite. XNU uses native VHE at EL2. We keep the EL1 path for comparison and reserve `main` for upstream updates.
 
 > [!IMPORTANT]
-> **M5 complete for now · Tablet r15 test build**
+> **M7.8 in progress · r20 desktop development build**
 >
 > [measured] The Surface boots the 26C60 desktop from a Samsung T5. XNU runs on all 12 cores at EL2 with VHE. The internal display shows Finder and the Dock. A mouse works through a hub on the other USB-C port. Hardware tests also confirmed battery and external power transitions, touch, brightness adjustment and Wi-Fi association.
 >
-> [measured] QEMU passed USB keyboard and mouse checks, a 30-minute desktop observation and offline Data readback after an 80-minute run. The Surface still stutters. Follow-up hardware tests are deferred.
+> [measured] QEMU passed USB keyboard and mouse checks, a 30-minute desktop observation and offline Data readback after an 80-minute run.
 >
-> [M5 USB and APFS](docs/en/surface-m5.md) · [M6 tablet features](docs/en/surface-m6.md) · The T5 has a single desktop boot entry. M1–M4 key numbers below apply to archived diagnostic packages.
+> [measured] r20 verified GPU presentation and the hardware cursor. Shutdown failed, app and WindowServer shaders stayed on the CPU, and the desktop still stutters.
+>
+> [M5 USB and APFS](docs/en/surface-m5.md) · [M6 tablet features](docs/en/surface-m6.md) · [M7 GPU acceleration](docs/en/surface-m7.md) · The T5 has a single desktop boot entry. M1–M4 key numbers below apply to archived diagnostic packages.
 
 **Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
 
@@ -37,7 +39,8 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 | **M4** · SMP and usable memory | **Hardware passed** · Keys 4, 5 and 9 passed with two cores in one cluster, two across clusters and all 12 cores respectively. | Bring up two cores in one cluster, then span clusters and reach all 12 cores. Verify per-core IPIs and timers. Keep reserved ranges out of usable memory. |
 | **M5** · Usable desktop | **Complete for now** · Hardware tests confirmed T5 boot, the desktop on the internal screen and mouse input on the second USB-C port. | Boot an external APFS system volume prepared with the upstream hosted flow (unsealed root, `lp-sip0`, staged cryptex contents). Verify WindowServer software composition, USB input and file readback during 30 minutes of light use and across three cold boots. |
 | **M6** · Tablet features | [**Current round complete**](docs/en/surface-m6.md) · Power, touch, brightness and Wi-Fi work on hardware. Bluetooth LE reception is confirmed. | Automatic rotation remains unimplemented. Bluetooth pairing, Wi-Fi reconnection and sustained transfers await testing. Type Cover and trackpad work is deferred. |
-| **M7** · Subsystem optimization | [**M7.1–M7.3 · Combined GPU trial r6**](docs/en/surface-m7.md) · The r6 Surface run passed GPU startup, the 256-pixel offscreen write, shutdown and resource restoration. The desktop still uses CPU rendering. | Validate Adreno X2-85 rendering and integrate Metal. Validate internal NVMe (read-only first), audio, cameras, video codecs, NPU, USB4 and sleep/wake separately. |
+| **M7** · GPU acceleration | [**M7.8 · Desktop r20**](docs/en/surface-m7.md) · [measured] The DPU latched 24 asynchronous flips and the hardware cursor updated 79 times. GPU shutdown failed. All 78 shader pipeline checks were rejected. | Verify resource release, drawing after wake, shader output for both client groups and sustained responsiveness. |
+| **M8** · Other devices | Planned | Camera, audio, internal NVMe (read-only first), video codecs, NPU, USB4 and sleep/wake. |
 
 ## Hardware and emulator evidence
 
@@ -60,7 +63,7 @@ These tables are reserved for measurements on the target Surface. Blank cells me
 | --- | --- | --- |
 | CPU cores and frequency scaling | 12 cores passed | M4 · Six cores per cluster. Frequency scaling remains untested. |
 | Memory and stability | 12 GiB window passed | M4 · 4 KiB pages. Full capacity and sustained load remain untested. |
-| Adreno X2-85 · Metal / OpenCL |  |  |
+| Adreno X2-85 · Metal / OpenCL | Metal probes and final pass verified | r20 · App and WindowServer shaders stayed on CPU. OpenCL untested |
 | Internal OLED · brightness and refresh rates | Brightness adjustment passed | M6 · Desktop visible on the internal display. Refresh rates remain untested. |
 | Internal NVMe / APFS |  |  |
 | External SSD / APFS | Booted from the T5 | 26C60 · Data journals were read back. User file write and readback tests are pending. |

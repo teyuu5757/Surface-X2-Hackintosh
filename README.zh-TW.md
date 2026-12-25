@@ -10,19 +10,21 @@
 </p>
 
 <p align="center">
-  <a href="docs/zh-TW/surface-probe.md">M0 / M1 實機診斷</a> · <a href="docs/zh-TW/surface-m2.md">M2 建置與驗證</a> · <a href="docs/zh-TW/surface-m3.md">M3 記憶體磁碟</a> · <a href="docs/zh-TW/surface-m4.md">M4 多核心與記憶體</a> · <a href="docs/zh-TW/surface-m5.md">M5 USB 與 APFS</a> · <a href="docs/zh-TW/surface-m6.md">M6 平板體驗</a> · <a href="CONTRIBUTING.zh-TW.md">參與貢獻</a>
+  <a href="docs/zh-TW/surface-probe.md">M0 / M1 實機診斷</a> · <a href="docs/zh-TW/surface-m2.md">M2 建置與驗證</a> · <a href="docs/zh-TW/surface-m3.md">M3 記憶體磁碟</a> · <a href="docs/zh-TW/surface-m4.md">M4 多核心與記憶體</a> · <a href="docs/zh-TW/surface-m5.md">M5 USB 與 APFS</a> · <a href="docs/zh-TW/surface-m6.md">M6 平板體驗</a> · <a href="docs/zh-TW/surface-m7.md">M7 GPU 加速</a> · <a href="CONTRIBUTING.zh-TW.md">參與貢獻</a>
 </p>
 
 本專案的目標是讓 Surface 從 UEFI 直接啟動 XNU，最終進入可操作的 macOS 桌面。`surface-pro-x2e` 僅針對搭載 Snapdragon X2 Elite 的 Surface Pro 13 吋第 12 版。XNU 採用原生 VHE EL2 開機路徑，保留 EL1 路徑作對照。`main` 保留上游程式碼，方便後續同步。
 
 > [!IMPORTANT]
-> **M5 暫時完成 · 目前測試版 Tablet r15**
+> **M7.8 進行中 · r20 桌面開發測試版**
 >
 > [measured] Surface 已從三星 T5 啟動 26C60 桌面。XNU 在原生 EL2 VHE 下執行 12 核心，內建螢幕顯示 Finder 和 Dock。另一個 USB-C 連接埠可透過擴充座接入滑鼠。實機已驗證電池與外接電源切換、觸控、亮度調整及 Wi-Fi 連線。
 >
-> [measured] QEMU 已通過 USB 鍵鼠互動、30 分鐘桌面觀察和執行 80 分鐘後的 Data 離線讀回。實機仍有明顯卡頓，專項複測留待後續進行。
+> [measured] QEMU 已通過 USB 鍵鼠互動、30 分鐘桌面觀察和執行 80 分鐘後的 Data 離線讀回。
 >
-> [M5 USB 與 APFS](docs/zh-TW/surface-m5.md) · [M6 平板體驗](docs/zh-TW/surface-m6.md) · T5 目前只有一個桌面開機選項。下文 M1–M4 的按鍵編號僅適用於舊版診斷套件。
+> [measured] r20 已驗證 GPU 送屏和硬體游標。停機復原失敗，應用程式和 WindowServer 的著色器仍走 CPU，桌面仍有卡頓。
+>
+> [M5 USB 與 APFS](docs/zh-TW/surface-m5.md) · [M6 平板體驗](docs/zh-TW/surface-m6.md) · [M7 GPU 加速](docs/zh-TW/surface-m7.md) · T5 目前只有一個桌面開機選項。下文 M1–M4 的按鍵編號僅適用於舊版診斷套件。
 
 **開發約定**　每項新功能動手前，先查[國光原專案](https://github.com/sqlsec/Snapdragon-Hackintosh)的對應實作。依功能需要，對照實機日誌核對硬體版本、記憶體對應和介面需求，區分實測與推斷。適配初期優先直接重用已確認相容的程式碼，保留授權聲明。記錄上游版本、重用位置和因硬體差異需要改寫的部分。
 
@@ -37,7 +39,8 @@
 | **M4** · 多核與可用記憶體 | **實機功能通過** · 同叢集雙核、跨叢集雙核及雙叢集 12 核心分別通過按鍵 4、5、9 的測試。 | 從同叢集雙核擴展到跨叢集全 12 核。逐核驗證 IPI 與計時器，擴展可用記憶體時避開保留區。 |
 | **M5** · 可操作桌面 | **暫時完成** · T5 開機、內建螢幕桌面和第二個 USB-C 連接埠的滑鼠輸入已通過實機測試。 | 從外接 SSD 啟動以上游 hosted 流程準備的 APFS 系統卷（未封印根、`lp-sip0`、預鋪 cryptex 內容）。驗證 WindowServer 軟體繪圖、USB 鍵盤滑鼠、檔案讀回、30 分鐘輕負載和三次冷開機。 |
 | **M6** · 平板體驗 | [**本輪收尾**](docs/zh-TW/surface-m6.md) · 電源、觸控、亮度及 Wi-Fi 實機可用，已收到藍牙低功耗廣播。 | 自動旋轉待實作。藍牙配對、Wi-Fi 自動重新連線與持續傳輸留待複測。鍵盤蓋及其觸控板延期。 |
-| **M7** · 專項最佳化 | [**M7.1–M7.3 · GPU 整合試驗 r6**](docs/zh-TW/surface-m7.md) · r6 實機通過 GPU 啟動、256 個像素離屏寫入與讀回、停機及資源復原。桌面仍以 CPU 算繪。 | 下一步驗證 Adreno X2-85 圖形算繪，再接入 Metal。後續分別驗收內建 NVMe（先唯讀）、音訊、相機、影片編解碼、NPU、USB4 和睡眠喚醒。 |
+| **M7** · GPU 加速 | [**M7.8 · 桌面版 r20**](docs/zh-TW/surface-m7.md) · [measured] 實機完成 24 次非同步翻頁，硬體游標更新 79 次。GPU 停機失敗，78 次著色器管線檢查均被拒絕。 | 驗證資源釋放、喚醒後繪製、兩類著色器寫回和持續流暢度。 |
+| **M8** · 其他裝置 | 待開發 | 攝影機、音訊、內建 NVMe（先唯讀）、影片編解碼、NPU、USB4 和睡眠喚醒。 |
 
 ## 實機與模擬器各自驗證了什麼
 
@@ -60,7 +63,7 @@
 | --- | --- | --- |
 | CPU 多核與時脈調整 | 12 核心通過 | M4 · 兩叢集各 6 核心，時脈調整待測 |
 | 記憶體與穩定性 | 12 GiB 範圍通過 | M4 · 4 KiB 分頁，全容量與長期穩定性待測 |
-| Adreno X2-85 · Metal / OpenCL |  |  |
+| Adreno X2-85 · Metal / OpenCL | Metal 自測和最終畫面繪製通過 | r20 · 應用程式與 WindowServer 著色器未接管，OpenCL 未測 |
 | 內建 OLED · 亮度與更新率 | 亮度調整通過 | M6 · 內建螢幕已顯示桌面，更新率待測 |
 | 內建 NVMe / APFS |  |  |
 | 外接 SSD / APFS | 從 T5 進入桌面 | 26C60 · 已讀回 Data 上的診斷記錄，使用者檔案讀寫待複測 |
