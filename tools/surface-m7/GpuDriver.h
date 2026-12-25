@@ -68,6 +68,48 @@ struct Device {
             Broker::read(fw[4]),Broker::read(fw[5]),Broker::read(fw[6]),Broker::read(fw[7]),
             Broker::read(fa[0]),Broker::read(fa[1]),Broker::read(fa[2]),Broker::read(fa[3]),
             Broker::read(fa[4]),Broker::read(fa[5]),Broker::read(fa[6]),Broker::read(fa[7]));
+        journal.line("M7 airws event=%u reader=%u function=%u constants=%u raster=%u depth=%u format=%u blend=%u multi=%u vdata=%u vparse=%u vlower=%u fdata=%u fparse=%u flower=%u setup=%u publish=%u eligible=%u special=%u packed=%u passreject=%u deferred=%u opreject=%u drawreject=%u retry=%u\n",
+            event,Broker::read(fw[8]),Broker::read(fw[9]),Broker::read(fw[10]),Broker::read(fw[11]),
+            Broker::read(fw[12]),Broker::read(fw[13]),Broker::read(fw[14]),Broker::read(fw[15]),
+            Broker::read(fw[16]),Broker::read(fw[17]),Broker::read(fw[18]),Broker::read(fw[19]),
+            Broker::read(fw[20]),Broker::read(fw[21]),Broker::read(fw[22]),Broker::read(fw[23]),
+            Broker::read(fw[24]),Broker::read(fw[25]),Broker::read(fw[26]),Broker::read(fw[27]),
+            Broker::read(fw[28]),Broker::read(fw[29]),Broker::read(fw[30]),Broker::read(fw[31]));
+        journal.line("M7 airapp event=%u reader=%u function=%u constants=%u raster=%u depth=%u format=%u blend=%u multi=%u vdata=%u vparse=%u vlower=%u fdata=%u fparse=%u flower=%u setup=%u publish=%u eligible=%u special=%u packed=%u passreject=%u deferred=%u opreject=%u drawreject=%u retry=%u\n",
+            event,Broker::read(fa[8]),Broker::read(fa[9]),Broker::read(fa[10]),Broker::read(fa[11]),
+            Broker::read(fa[12]),Broker::read(fa[13]),Broker::read(fa[14]),Broker::read(fa[15]),
+            Broker::read(fa[16]),Broker::read(fa[17]),Broker::read(fa[18]),Broker::read(fa[19]),
+            Broker::read(fa[20]),Broker::read(fa[21]),Broker::read(fa[22]),Broker::read(fa[23]),
+            Broker::read(fa[24]),Broker::read(fa[25]),Broker::read(fa[26]),Broker::read(fa[27]),
+            Broker::read(fa[28]),Broker::read(fa[29]),Broker::read(fa[30]),Broker::read(fa[31]));
+        journal.line("M7 pipews event=%u nofs=%u dsdecl=%u mrtdecl=%u masked=%u srgb=%u floatfmt=%u otherfmt=%u dsactive=%u rtactive=%u attachment=%u loaded=%u replayed=%u queued=%u queueok=%u busy=%u partial=%u\n",
+            event,Broker::read(b.stagesWS[0]),Broker::read(b.stagesWS[1]),Broker::read(b.stagesWS[2]),Broker::read(b.stagesWS[3]),
+            Broker::read(b.stagesWS[4]),Broker::read(b.stagesWS[5]),Broker::read(b.stagesWS[6]),Broker::read(b.stagesWS[7]),
+            Broker::read(b.stagesWS[8]),Broker::read(b.stagesWS[9]),Broker::read(b.stagesWS[10]),Broker::read(b.stagesWS[11]),
+            Broker::read(b.stagesWS[12]),Broker::read(b.stagesWS[13]),Broker::read(b.stagesWS[14]),Broker::read(b.stagesWS[15]));
+        journal.line("M7 pipeapp event=%u nofs=%u dsdecl=%u mrtdecl=%u masked=%u srgb=%u floatfmt=%u otherfmt=%u dsactive=%u rtactive=%u attachment=%u loaded=%u replayed=%u queued=%u queueok=%u busy=%u partial=%u\n",
+            event,Broker::read(b.stagesApp[0]),Broker::read(b.stagesApp[1]),Broker::read(b.stagesApp[2]),Broker::read(b.stagesApp[3]),
+            Broker::read(b.stagesApp[4]),Broker::read(b.stagesApp[5]),Broker::read(b.stagesApp[6]),Broker::read(b.stagesApp[7]),
+            Broker::read(b.stagesApp[8]),Broker::read(b.stagesApp[9]),Broker::read(b.stagesApp[10]),Broker::read(b.stagesApp[11]),
+            Broker::read(b.stagesApp[12]),Broker::read(b.stagesApp[13]),Broker::read(b.stagesApp[14]),Broker::read(b.stagesApp[15]));
+        journal.line("M7 routews event=%u thin=%u fat=%u wrapped=%u nodata=%u noair=%u badlib=%u noentry=%u wrongstage=%u duplicate=%u badrange=%u badhash=%u badbc=%u vs=%u fs=%u halfps=%u narrowps=%u badtarget=%u badshape=%u badview=%u texture=%u sampler=%u matrix=%u indices=%u vertex=%u fragment=%u readback=%u mixed=%u instance=%u badattr=%u source=%u packed8=%u halfok=%u\n",
+            event,Broker::read(b.routeWS[0]),Broker::read(b.routeWS[1]),Broker::read(b.routeWS[2]),Broker::read(b.routeWS[3]),
+            Broker::read(b.routeWS[4]),Broker::read(b.routeWS[5]),Broker::read(b.routeWS[6]),Broker::read(b.routeWS[7]),
+            Broker::read(b.routeWS[8]),Broker::read(b.routeWS[9]),Broker::read(b.routeWS[10]),Broker::read(b.routeWS[11]),
+            Broker::read(b.routeWS[12]),Broker::read(b.routeWS[13]),Broker::read(b.routeWS[14]),Broker::read(b.routeWS[15]),
+            Broker::read(b.routeWS[16]),Broker::read(b.routeWS[17]),Broker::read(b.routeWS[18]),Broker::read(b.routeWS[19]),
+            Broker::read(b.routeWS[20]),Broker::read(b.routeWS[21]),Broker::read(b.routeWS[22]),Broker::read(b.routeWS[23]),
+            Broker::read(b.routeWS[24]),Broker::read(b.routeWS[25]),Broker::read(b.routeWS[26]),Broker::read(b.routeWS[27]),
+            Broker::read(b.routeWS[28]),Broker::read(b.routeWS[29]),Broker::read(b.routeWS[30]),p.halfWS);
+        journal.line("M7 routeapp event=%u thin=%u fat=%u wrapped=%u nodata=%u noair=%u badlib=%u noentry=%u wrongstage=%u duplicate=%u badrange=%u badhash=%u badbc=%u vs=%u fs=%u halfps=%u narrowps=%u badtarget=%u badshape=%u badview=%u texture=%u sampler=%u matrix=%u indices=%u vertex=%u fragment=%u readback=%u mixed=%u instance=%u badattr=%u source=%u packed8=%u halfok=%u\n",
+            event,Broker::read(b.routeApp[0]),Broker::read(b.routeApp[1]),Broker::read(b.routeApp[2]),Broker::read(b.routeApp[3]),
+            Broker::read(b.routeApp[4]),Broker::read(b.routeApp[5]),Broker::read(b.routeApp[6]),Broker::read(b.routeApp[7]),
+            Broker::read(b.routeApp[8]),Broker::read(b.routeApp[9]),Broker::read(b.routeApp[10]),Broker::read(b.routeApp[11]),
+            Broker::read(b.routeApp[12]),Broker::read(b.routeApp[13]),Broker::read(b.routeApp[14]),Broker::read(b.routeApp[15]),
+            Broker::read(b.routeApp[16]),Broker::read(b.routeApp[17]),Broker::read(b.routeApp[18]),Broker::read(b.routeApp[19]),
+            Broker::read(b.routeApp[20]),Broker::read(b.routeApp[21]),Broker::read(b.routeApp[22]),Broker::read(b.routeApp[23]),
+            Broker::read(b.routeApp[24]),Broker::read(b.routeApp[25]),Broker::read(b.routeApp[26]),Broker::read(b.routeApp[27]),
+            Broker::read(b.routeApp[28]),Broker::read(b.routeApp[29]),Broker::read(b.routeApp[30]),p.halfApp);
         journal.line("M7 apps event=%u cr=%u id0=%u id1=%u id2=%u hits0=%u slot0=%u smr0=%u route0=%u cbar0=%u aux0=%u ctl0=%u fsr0=%u leaves0=%u error0=%u hits1=%u slot1=%u smr1=%u route1=%u cbar1=%u aux1=%u ctl1=%u fsr1=%u leaves1=%u error1=%u\n",
             event,d.control,d.id0,d.id1,d.id2,u.hits,u.slot,u.smr,u.route,u.cbar,u.cba2r,u.ctl,u.fsr,u.leaves,u.error,
             v.hits,v.slot,v.smr,v.route,v.cbar,v.cba2r,v.ctl,v.fsr,v.leaves,v.error);
@@ -92,10 +134,10 @@ struct Device {
             event,m.prior,m.after,m.attempt,m.status,m.total,m.lines,m.wraps,m.frames,
             m.stride,m.unpack,m.left,m.right,m.mixer,m.mixerR,m.offset);
         const auto *r=b.wsDetail;
-        journal.line("M7 service event=%u ticks=%u end=%u checked=%u firstus=%u inactive=%u shape=%u backing=%u store=%u multi=%u resource=%u busy=%u encoded=%u retries=%u completed=%u\n",
+        journal.line("M7 service event=%u ticks=%u end=%u checked=%u firstus=%u inactive=%u shape=%u backing=%u store=%u multi=%u resource=%u busy=%u encoded=%u retries=%u completed=%u quiet=%u\n",
             event,b.serviceTicks,b.endReason,p.verifyBytes,p.firstUs,
             Broker::read(r[0]),Broker::read(r[1]),Broker::read(r[2]),Broker::read(r[3]),Broker::read(r[4]),
-            Broker::read(r[5]),Broker::read(r[6]),Broker::read(r[7]),Broker::read(r[8]),Broker::read(r[9]));
+            Broker::read(r[5]),Broker::read(r[6]),Broker::read(r[7]),Broker::read(r[8]),Broker::read(r[9]),b.quietTicks);
         journal.line("M7 window event=%u stores=%u matched=%u zerocopy=%u wsclear=%u wsdraw=%u passes=%u surfaces=%u screens=%u loads=%u clears=%u mixed=%u deferred=%u shaders=%u indexed=%u otherfmt=%u\n",
             event,Broker::read(b.wsStores),p.wsMatch,p.wsDirect,p.wsClear,p.wsDraw,
             Broker::read(w[0]),Broker::read(w[1]),Broker::read(w[2]),Broker::read(w[3]),Broker::read(w[4]),
@@ -138,24 +180,20 @@ struct Device {
         return streamSample(b,b.p,event,t.tail);
     }
     void serve(Broker &b) {
-        // One bounded autonomous power-cycle exercise, then the normal
-        // idle policy. Stop issuing leases before waiting for a fenced job.
-        unsigned last=0,prior=0,active=0,next=100;
-        for (unsigned i=0;i<30000;i++) {
+        // Keep the service open until a real suspension, shutdown, error
+        // or exhaustion of the unique command-cookie range. No idle test.
+        unsigned last=0,active=0,next=100,samples=0;
+        for (unsigned i=0;;i++) {
             b.serviceTicks=i;
             unsigned s=Broker::read(b.state);
-            if (s==Broker::Closed || s==Broker::Failed || Broker::read(b.suspended) || Broker::read(b.terminating)) {
-                b.endReason=s==Broker::Failed ? Broker::Failure:s==Broker::Closed ? Broker::Budget:Broker::Suspend;
-                break;
-            }
-            unsigned count=Broker::read(b.completed)+Broker::read(b.dpu.moves);
-            if (count!=last) {
-                if (i-prior<30) active=i;
-                prior=i;last=count;
-            }
-            b.endReason=Broker::serviceEnd(b.round,i,active);
+            b.endReason=Broker::serviceEnd(s,Broker::read(b.suspended),Broker::read(b.terminating));
             if (b.endReason) break;
-            if (i>=next && b.take(Broker::Open,Broker::Leased)) {
+            unsigned count=Broker::read(b.completed)+Broker::read(b.dpu.moves);
+            if (count!=last || s==Broker::Leased) active=i;
+            last=count;
+            b.quietTicks=i-active;
+            if (i>=next && samples<60 && journal.offset<journal.limit-32768 &&
+                b.take(Broker::Open,Broker::Leased)) {
                 // Never issue filesystem I/O while holding the swap lease.
                 b.harvest();
                 Progress sample=b.p;
@@ -167,11 +205,10 @@ struct Device {
                     b.p.error=11;
                     return;
                 }
-                next=i+(b.round ? 500:250);
+                next=i+Broker::sampleInterval(++samples);
             }
             IOSleep(20);
         }
-        if (!b.endReason) b.endReason=Broker::Deadline;
         Broker::store(b.closing,1);
     }
     CursorLayer *cursor() {return layer;}
@@ -295,11 +332,13 @@ struct Device {
     }
     template<class T> bool recordDrain(const T &t,unsigned event) {
         const auto &d=t.drain;
-        journal.line("M7 drain stage=%u event=%u path=%u why=%u us=%u sqe0=%x sqe1=%x idle=%x client=%x arbiter=%x clear=%x counter=%x gx_off=%x rpmh=%x ao_busy=%x stable=%u reset=%x mismatch=%x routes=%x sync=%x banks=%x undo=%x req=%u initialack=%u redrive=%u beforedrop=%u afterack=%u heldus=%u\n",
+        journal.line("M7 drain stage=%u event=%u path=%u why=%u us=%u sqe0=%x sqe1=%x idle=%x client=%x arbiter=%x clear=%x counter=%x gx_off=%x rpmh=%x ao_busy=%x stable=%u reset=%x mismatch=%x routes=%x sync=%x banks=%x undo=%x req=%u initialack=%u redrive=%u beforedrop=%u afterack=%u heldus=%u gxreq=%x gxinit=%x gxack=%x gxclear=%x prime=%u latch=%u order=%u prepower=%u prereq=%u preack=%u postreq=%u postack=%u\n",
             t.stage,event,d.path,d.why,ticks()-d.start,d.first,d.last,d.idle,d.client,d.arbiter,
             d.clear,d.counter,d.power,d.rpmh,d.busy,d.stable,d.reset,d.mismatch,
             t.domain.routesBack,t.domain.synced,t.domain.banksBack,t.power.restoreError,
-            d.request,d.initialAck,d.retry,d.beforeDrop,d.afterDrop,d.heldUs);
+            d.request,d.initialAck,d.retry,d.beforeDrop,d.afterDrop,d.heldUs,
+            d.gxRequest,d.gxInitial,d.gxAck,d.gxClear,d.prime,d.cxLatch,
+            d.order,d.prePower,d.preReq,d.preAck,d.postReq,d.postAck);
         journal.flush();
         return !journal.previousError && journal.fileID && !journal.used;
     }
@@ -417,7 +456,7 @@ struct Device {
         journal.slot=broker->nextLog;
         // Reuse the exact first-boot observation, never fabricated swaps.
         if (broker->round) {initial=broker->initial;progress=broker->gate;}
-        journal.line("M7 boot rev=20 session=%x evidence=%x display=%u args=%u gmu=%u sqe=%u aqe=%u\n",
+        journal.line("M7 boot rev=23 session=%x evidence=%x display=%u args=%u gmu=%u sqe=%u aqe=%u\n",
                      session,facts,unsigned(display),unsigned(args),unsigned(sizeof(gmu)),
                      unsigned(sizeof(sqe)),unsigned(sizeof(aqe)));
         // A synced record precedes the wait as well as all MMIO. Leave

@@ -4,7 +4,7 @@
 // with the same pixel-centred vertices as surface-m7/metal_host.py.
 #pragma once
 #include <cmath>
-namespace surface20 {
+namespace surface23 {
 static NSString *source() {
     return @"#include <metal_stdlib>\nusing namespace metal;\n"
         "vertex float4 vs(uint i [[vertex_id]]) { const float2 p[3]={float2(-0.75,-0.75),float2(0.75,-0.75),float2(0,0.75)}; return float4(p[i],0,1); }\n"
@@ -13,7 +13,7 @@ static NSString *source() {
 static bool pipeline(MTLRenderPipelineDescriptor *d) {
     auto *vs=(XcmFunction *)d.vertexFunction,*fs=(XcmFunction *)d.fragmentFunction;
     if (![vs isKindOfClass:XcmFunction.class] || ![fs isKindOfClass:XcmFunction.class] ||
-        !vs->_library || !vs->_library->_s20Source || fs->_library!=vs->_library ||
+        !vs->_library || !vs->_library->_s23Source || fs->_library!=vs->_library ||
         vs->_constantValues || fs->_constantValues || ![vs->_name isEqual:@"vs"] ||
         ![fs->_name isEqual:@"fs"] || d.rasterSampleCount!=1 ||
         d.alphaToCoverageEnabled || d.alphaToOneEnabled || !d.rasterizationEnabled ||
@@ -107,7 +107,10 @@ static bool attachment(XcmCommandBuffer *cb,MTLRenderPassDescriptor *p) {
     unsigned bytes=0;
     if (!clearWord(a,t->_pixelFormat,word,bytes)) {++statistics[9];return false;}
     auto skip=[](unsigned why) {++detail[why];return false;};
-    if (!active.load() || cb->_committed) return skip(0);
+    // During commit the wrapper drains deferred passes before submitting
+    // the XCM handle. A replay can still enqueue the original ordered clear
+    // blit in that interval. Never encode after the handle was submitted.
+    if (!active.load() || !cb->_handle || (cb->_committed && !cb->_s23Draining)) return skip(0);
     if (!t->_width || !t->_height || t->_width>4096 || t->_height>4096 ||
         (t->_textureType!=MTLTextureType2D && t->_textureType!=MTLTextureType2DArray) ||
         t->_sampleCount!=1 || t->_depth!=1 || !t->_arrayLength ||
@@ -209,16 +212,16 @@ static bool render(MTLRenderPassDescriptor *p,bool triangle) {
     if (drawProbe && triangle) drawDone=ok;
     return ok;
 }
-} // namespace surface20
+} // namespace surface23
 
 @interface XcmCommandBuffer (SurfaceRendering)
-- (id<MTLRenderCommandEncoder>)s20Legacy:(MTLRenderPassDescriptor *)desc;
+- (id<MTLRenderCommandEncoder>)s23Legacy:(MTLRenderPassDescriptor *)desc;
 @end
 
 // Keep the original command encoder available for mixed passes. The first
 // unsupported selector replays the short prefix in order. Both paths defer
 // resource writes to commit, including when the command buffer is abandoned.
-@interface S20Render : NSObject {
+@interface S23Render : NSObject {
 @public
     __weak XcmCommandBuffer *cb;
     MTLRenderPassDescriptor *pass;
@@ -228,12 +231,12 @@ static bool render(MTLRenderPassDescriptor *p,bool triangle) {
 }
 - (id<MTLRenderCommandEncoder>)legacy;
 @end
-@implementation S20Render
+@implementation S23Render
 - (id<MTLRenderCommandEncoder>)legacy {
     if (!original) {
         XcmCommandBuffer *buffer=cb;
-        buffer->_s20Render=nil;
-        original=[buffer s20Legacy:pass];
+        buffer->_s23Render=nil;
+        original=[buffer s23Legacy:pass];
         if (state) [original setRenderPipelineState:state];
         if (drew) [original drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         if (ended) [original endEncoding];
@@ -247,7 +250,7 @@ static bool render(MTLRenderPassDescriptor *p,bool triangle) {
 }
 - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)s {
     if (!original && !state && [(id)s isKindOfClass:XcmRenderPipeline.class] &&
-        ((XcmRenderPipeline *)s)->_s20Triangle) state=s;
+        ((XcmRenderPipeline *)s)->_s23Triangle) state=s;
     else [[self legacy] setRenderPipelineState:s];
 }
 - (void)drawPrimitives:(MTLPrimitiveType)type vertexStart:(NSUInteger)first vertexCount:(NSUInteger)n {
@@ -260,15 +263,34 @@ static bool render(MTLRenderPassDescriptor *p,bool triangle) {
 }
 @end
 #include "SurfaceLayer.h"
-namespace surface20 {
+namespace surface23 {
 static void drain(XcmCommandBuffer *cb,bool gpu) {
-    S20Render *r=cb->_s20Render;
-    if (!r) return;
-    cb->_s20Render=nil;
-    auto *layer=(S20Layer *)r;
-    if (layer->ops.count) {
-        if (!gpu || ![layer execute]) [layer legacy];
-    } else if (!gpu || !r->ended || !simple(r->pass) || !render(r->pass,r->drew)) [r legacy];
+    // Detach before any legacy encoder is created: s23Legacy itself
+    // flushes pending work. Keep the prefix in order and replay the suffix
+    // once after the first unsupported pass or failed private batch.
+    S23Layer *last=cb->_s23Render;
+    NSMutableArray *prior=cb->_s23Prior;
+    if (!last && !prior.count) return;
+    cb->_s23Render=nil;
+    cb->_s23Prior=nil;
+    NSUInteger n=prior.count;
+    if (!gpu) ++pipeCounts[Pending];
+    for (NSUInteger i=0;i<n+unsigned(last!=nil);i++) {
+        S23Layer *layer=i<n ? prior[i]:last;
+        bool ok=false;
+        if (layer->ops.count) {
+            if (!gpu) ++airCounts[28];
+            ok=gpu && [layer execute];
+        } else if (gpu && layer->ended && simple(layer->pass))
+            ok=render(layer->pass,layer->drew);
+        if (ok) {
+            if (n) ++pipeCounts[QueueOK];
+        } else {
+            gpu=false;
+            ++pipeCounts[Replayed];
+            [layer legacy];
+        }
+    }
 }
 static void checkRender(id<MTLDevice> dev,io_connect_t port) {
     NSError *error=nil;
@@ -313,7 +335,7 @@ static void checkRender(id<MTLDevice> dev,io_connect_t port) {
     }
     uint64_t ack=ok;
     IOConnectCallScalarMethod(port,13,&ack,1,nullptr,nullptr);
-    os_log(OS_LOG_DEFAULT,"SurfaceMetal r20 render lib=%{public}u pso=%{public}u encoder=%{public}u gpu=%{public}u pixels=%{public}u",
+    os_log(OS_LOG_DEFAULT,"SurfaceMetal r23 render lib=%{public}u pso=%{public}u encoder=%{public}u gpu=%{public}u pixels=%{public}u",
            unsigned(lib!=nil),unsigned(state!=nil),unsigned(enc!=nil),unsigned(drawDone),unsigned(ok));
 }
-} // namespace surface20
+} // namespace surface23

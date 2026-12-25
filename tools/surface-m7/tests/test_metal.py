@@ -16,6 +16,141 @@ FW = runpy.run_path(str(GPU / "firmware.py"))
 
 
 class MetalTests(unittest.TestCase):
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "CommonCrypto and clang required")
+    def test_air_library_extraction(self):
+        import subprocess
+        # Exercise the same parser used by the plug-in. No vendor libraries,
+        # shader binaries, or LLVM runtime are required for the negative cases.
+        code = r"""
+#include "SurfaceLibrary.h"
+#include <cassert>
+#include <fstream>
+#include <iterator>
+#include <string>
+using namespace surface23::library;
+int main(int argc,char **argv) {
+    for (int i=1;i<argc;i++) {
+        std::ifstream file(argv[i],std::ios::binary);
+        std::string raw((std::istreambuf_iterator<char>(file)),{});
+        Span in{(const Byte *)raw.data(),raw.size()},bc{};
+        Status container;
+        auto status=extract(in,"a",0,bc,container);
+        if (i<=4) {
+            assert(status==(i==1 ? Thin:i==2 ? Wrapped:Fat));
+            assert(bc.n==12 && !memcmp(bc.p,"BC\xc0\xde",4));
+            assert(extract(in,"a",1,bc,container)==Stage && !bc.p);
+            assert(extract(in,"b",0,bc,container)==NotFound && !bc.p);
+        } else assert(status>Wrapped && !bc.p);
+    }
+}
+"""
+        def tag(name, value):
+            return name + struct.pack("<H",len(value)) + value
+
+        bc=b"BC\xc0\xde"+bytes(8)
+        wrapper=struct.pack("<5I",0x0b17c0de,0,20,len(bc),0xffffffff)+bc
+
+        def library(module=wrapper, extra=b"", repeat=1, offset=0):
+            fields=(tag(b"NAME",b"a\0")+tag(b"TYPE",b"\0")+
+                    tag(b"HASH",hashlib.sha256(module).digest())+
+                    tag(b"OFFT",struct.pack("<QQQ",0,0,offset))+
+                    tag(b"MDSZ",struct.pack("<Q",len(module)))+extra+b"ENDT")
+            info=(struct.pack("<I",4+len(fields))+fields)*repeat
+            start=92+len(info)
+            return (struct.pack("<4sHHH6x9Q",b"MTLB",0x8001,2,9,start+len(module),
+                                88,len(info),start,0,start,0,start,len(module))+
+                    struct.pack("<I",repeat)+info+module)
+
+        def fat(data,cpu=0x1000017,sub=13,wide=False,repeat=1):
+            entry=">IIQQII" if wide else ">5I"
+            at=8+repeat*struct.calcsize(entry)
+            return (struct.pack(">II",0xcafebabe+wide,repeat)+
+                    struct.pack(entry,cpu,sub,at,len(data),0,*([0] if wide else []))*repeat+data)
+
+        lib=library()
+        samples=[lib,b"XPC"+library(bc),fat(lib),fat(lib,wide=True),fat(lib,cpu=0x1000013),
+                 fat(lib,sub=12),fat(lib,repeat=2),library(repeat=2),library(extra=tag(b"TYPE",b"\0")),
+                 library(offset=(1<<64)-1),library(wrapper[:12]+b"\xff"*4+wrapper[16:]),
+                 library(b"xxxx"),lib[:-1]+b"a",lib[:72]+b"\xff"*8+lib[80:],
+                 bytes(4097)+lib,b"XPC"+lib+lib,lib[:88]+b"\xff"*4+lib[92:]]
+        samples.extend(lib[:i] for i in range(len(lib)))
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)
+            subprocess.run(["clang++","-std=c++20","-x","c++","-I",GPU/"metal-plugin",
+                            "-fsanitize=address,undefined","-fno-sanitize-recover=all",
+                            "-o",out/"library","-"],input=code.encode(),check=True)
+            files=[]
+            for i,sample in enumerate(samples):
+                f=out/str(i)
+                f.write_bytes(sample)
+                files.append(f)
+            subprocess.run([out/"library",*files],check=True)
+
+    def test_air_telemetry_transport(self):
+        import subprocess
+        overlay=(GPU/"metal-plugin/SurfaceBlit.h").read_text()
+        sender=overlay[overlay.index("static bool reportPipelines("):overlay.index("static void watch(")]
+        # Use the actual MIG encoder on Mac, no connection to any driver.
+        checks=r"""
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#ifdef __APPLE__
+#include <mach/mig_errors.h>
+#include <IOKit/IOKitLib.h>
+#else
+using io_connect_t=unsigned;
+constexpr int KERN_SUCCESS=0;
+#endif
+static std::atomic<unsigned> airCounts[32]{},pipeCounts[16]{};
+static unsigned tries;
+static int sendCounts(io_connect_t port,unsigned key,const uint64_t *v,unsigned n,void *,void *) {
+    assert(port==0 && (key==22 || key==23 || key==24) && n==16);
+#ifdef __APPLE__
+    assert(IOConnectCallScalarMethod(MACH_PORT_NULL,key,v,n,nullptr,nullptr)==MACH_SEND_INVALID_DEST);
+    uint64_t tooMany[17]{};
+    assert(IOConnectCallScalarMethod(MACH_PORT_NULL,key,tooMany,17,nullptr,nullptr)==MIG_ARRAY_TOO_LARGE);
+#endif
+    if (key==24) {assert(v[15]==321);return KERN_SUCCESS;}
+    if (key==23) {
+        assert(v[15]==65535 && !v[0]);
+        ++pipeCounts[15];
+        return KERN_SUCCESS;
+    }
+    ++tries;
+    if (tries==1) return 1;
+    if (tries==2) {
+        for (unsigned i=0;i<32;i++)
+            assert(unsigned(v[i/2]>>(32*(i%2)))==(i==0 ? 65535:i+1+unsigned(i==31)));
+        ++airCounts[7]; // concurrent producer
+    } else assert(v[0]==2 && v[3]==(1ULL<<32));
+    return 0;
+}
+#define IOConnectCallScalarMethod sendCounts
+""" + sender + """
+int main() {
+    std::atomic<unsigned> route[32]{};
+    route[30]=321;
+    assert(reportAIR(0,24,route) && !route[30]);
+    assert(!reportPipelines(0));
+    pipeCounts[15]=65536;
+    assert(reportPipelines(0) && pipeCounts[15]==2);
+    assert(!reportAIR(0));
+    for (unsigned i=0;i<32;i++) airCounts[i]=i+1;
+    airCounts[0]=65537;
+    assert(reportAIR(0) && airCounts[0]==65537 && airCounts[31]==33);
+    assert(reportAIR(0) && airCounts[0]==2 && airCounts[7]==1);
+    assert(reportAIR(0) && !reportAIR(0) && tries==3);
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            binary=Path(directory)/"telemetry"
+            libs=["-framework","IOKit"] if os.uname().sysname=="Darwin" else []
+            subprocess.run(["clang++","-std=c++17","-x","c++","-",*libs,"-o",binary],
+                           check=True,input=checks,text=True)
+            subprocess.run([binary],check=True)
+
     def test_windowserver_plane_layout(self):
         import subprocess
         overlay=(GPU/"metal-plugin/SurfaceRender.h").read_text()
@@ -73,14 +208,14 @@ int main() {
         root = Path(os.environ["SURFACE_M7_FIRMWARE"])
         FW["prepare"](root)
         data = (root / FW["LAYER"]).read_bytes()
-        self.assertEqual(len(data), 2*1235*4 + 768 + 3328)
-        for blend in (0, 1):
+        self.assertEqual(len(data), 4*1235*4 + 768 + 4608)
+        for blend in range(4):
             base = 0x10060000 + blend*0x8000
             ib = struct.unpack_from("<1235I", data, blend*1235*4)
             self.assertEqual((ib[352], ib[360]), (0x12800000, 0x12800000))
-            self.assertEqual((ib[508], ib[537]), (base+0x6000, base+0x7000))
-            self.assertEqual((ib[905], ib[968]), (blend, 6))
-            self.assertEqual((ib[1008], ib[1104], ib[1106]), (0x10070000, 0x10070000, 0x11000000))
+            self.assertEqual((ib[508], ib[537]), (base+0x6000, base+0x6800))
+            self.assertEqual((ib[905], ib[968]), (blend & 1, 6))
+            self.assertEqual((ib[1008], ib[1104], ib[1106]), (0x10080000, 0x10080000, 0x11000000))
             self.assertEqual((ib[1205], ib[1207]), (base+0x4000, 994))
 
     @unittest.skipUnless(os.environ.get("SURFACE_M7_FIRMWARE"), "local X2-85 capture required")

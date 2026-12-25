@@ -177,10 +177,23 @@ def capture_layer(root, plugin, out, env):
     recorder = plugin/"harness/layer.m"
     packets = []
     programs = None
-    for blend, name, digest in (
-            (0, "layer", "7aa5339349f818cd02c4c75bb31079bd9e1b733fb14c3f28e23e97a1dc2a4f97"),
-            (1, "over", "9f1b7db7506606d20ce5ed8eb471e4c1f3c394f04dcb4bab22904bf3704e9fdc")):
-        source = base.replace('if ([sourceName isEqualToString:@"uniforms"]) {', 'if (YES) {') if blend else base
+    for slot, name, digest in (
+            (0, "layer", "87e15a797148b809bedd7e0ac42322c1cc187090306e80da57c0be79a64f44be"),
+            (1, "over", "ca84140d72363cd5b9aefb0d05d082b6a398fe3b64df7aae824b09d83a3b9c7d"),
+            (2, "half", "c801b308eeec36ded05c5eb916301221132d7fe48846e0b73c1ad69867a289e2"),
+            (3, "halfover", "0f39a5188b81c37367080327bb6e2300df79b5e0c4b0a430c3c18ca0d37ac1cd")):
+        fp16 = slot >= 2
+        height = 960 if fp16 else 1920
+        source = base.replace('if ([sourceName isEqualToString:@"uniforms"]) {', 'if (YES) {') if slot & 1 else base
+        # Same byte extent and immutable bindings on X2-85. Two half-height
+        # passes cover a full RGBA16F panel without changing the DMA pool.
+        if fp16:
+            for old, new in (("MTLPixelFormatBGRA8Unorm", "MTLPixelFormatRGBA16Float"),
+                             ("kIOSurfaceBytesPerElement:@4", "kIOSurfaceBytesPerElement:@8"),
+                             ("0x42475241u", "0x52476841u"), ("kWidth * 4", "kWidth * 8"),
+                             ("4 * w + 63", "8 * w + 63"), ("data[23]=1920", "data[23]=960")):
+                require(old in source, "FP16 harness "+old)
+                source = source.replace(old, new)
         recorder.write_text(source)
         sp.run(["xcrun", "clang", "-arch", "arm64", "-mmacosx-version-min=27.0",
                 "-fobjc-arc", "-fobjc-arc-exceptions", "-O1", recorder, "-framework", "Foundation",
@@ -191,7 +204,7 @@ def capture_layer(root, plugin, out, env):
                 (name, ["--draw", "--commit", "--ib-abi"], "NATIVE_DRAW_COMMIT_CAPTURED_NOT_SUBMITTED")):
             record = root/(mode+".json")
             sp.run([out/"layer", out/"AdrenoMetal.bundle", record, *flags,
-                    "--source", "triangle", "--load", "--size", "2880", "1920", "--out", root/mode],
+                    "--source", "triangle", "--load", "--size", "2880", str(height), "--out", root/mode],
                    env=env, check=True)
             report = json.loads(record.read_text())
             require(report["stage"] == "finished" and report["status"] == status and
@@ -199,10 +212,11 @@ def capture_layer(root, plugin, out, env):
         require(report["device_class"] == "AdrenoMTLDevice" and report["commit"]["reached_native_commit"]
                 and report["ib_abi_simulated"] and not report["gpu_submission"], name+" recorder")
         golden = (root/(name+"-ref")/"golden.bgra").read_bytes()
-        require(golden == struct.pack("<I", 0xffff4020)*5529600, name+" reference")
+        pixel = struct.pack("<eeee", 1, 0.25, 0.125, 1) if fp16 else struct.pack("<I", 0xffff4020)
+        require(golden == pixel*(2880*height), name+" reference")
         snap = root/name
         pair = []
-        for kind, stage, size in (("vertex", "vs", 768), ("fragment", "fs", 3328)):
+        for kind, stage, size in (("vertex", "vs", 768), ("fragment", "fs", 4608)):
             shader = json.loads((snap/(kind+".program.json")).read_text())
             meta = shader["sidecar"]
             code = bytes.fromhex(shader["code_hex"])
@@ -216,7 +230,7 @@ def capture_layer(root, plugin, out, env):
         programs = pair
         stream = (snap/"commands.bin").read_bytes()
         require(hashlib.sha256(stream).hexdigest() == digest, name+" resource layout")
-        sp.run(["xcrun", "clang", "-O2", "-std=c11", "-DM7_LAYER="+str(blend), "-Wl,-dead_strip",
+        sp.run(["xcrun", "clang", "-O2", "-std=c11", "-DM7_LAYER="+str(slot), "-Wl,-dead_strip",
                 "-I", u, g/"metal_validate.c", *(u/(s+".c") for s in sources),
                 "-o", out/"layer-validator"], check=True)
         packet = sp.run([out/"layer-validator"], input=stream, stdout=sp.PIPE, check=True).stdout

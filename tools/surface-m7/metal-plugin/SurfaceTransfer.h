@@ -8,7 +8,7 @@
 #include <atomic>
 #include <cstring>
 
-namespace surface20 {
+namespace surface23 {
 static thread_local bool probe = false, gpuReceipt = false;
 
 static bool transfer(const void *src, void *dst, size_t length) {
@@ -29,7 +29,7 @@ static bool transfer(const void *src, void *dst, size_t length) {
     bool ok = rc==KERN_SUCCESS && written==length && (!probe || !memcmp(src,dst,length));
     if (probe) {
         gpuReceipt=ok;
-        if (!ok) os_log_error(OS_LOG_DEFAULT, "SurfaceMetal r20 transfer rc=%{public}x size=%{public}llu",
+        if (!ok) os_log_error(OS_LOG_DEFAULT, "SurfaceMetal r23 transfer rc=%{public}x size=%{public}llu",
                               unsigned(rc),(unsigned long long)written);
     }
     return ok;
@@ -85,7 +85,7 @@ static void checkBlit(id<MTLDevice> dev, io_connect_t port, uint64_t epoch) {
         if (i) usleep(2500);
         rc=IOConnectCallScalarMethod(port,20,report,6,nullptr,nullptr);
     }
-    os_log(OS_LOG_DEFAULT,"SurfaceMetal r20 command mask=%{public}u verified=%{public}u rc=%{public}x status=%{public}u mismatch=%{public}u timeout=%{public}d try=%{public}u",
+    os_log(OS_LOG_DEFAULT,"SurfaceMetal r23 command mask=%{public}u verified=%{public}u rc=%{public}x status=%{public}u mismatch=%{public}u timeout=%{public}d try=%{public}u",
            probeMask,unsigned(ok && rc==KERN_SUCCESS),unsigned(rc),status,mismatch,int(timeout),attempt);
     if (ok || mismatch || rc!=KERN_SUCCESS || attempt==3) return;
     ++detail[8];
@@ -112,7 +112,7 @@ static void start(id<MTLDevice> dev, io_service_t service) {
                 if (rc==KERN_SUCCESS && port) break;
                 port=0;
                 if (ws && (!i || i==attempts-1 || rc==kIOReturnNotPermitted))
-                    os_log_error(OS_LOG_DEFAULT,"SurfaceMetal r20 open rc=%{public}x try=%{public}u",unsigned(rc),i+1);
+                    os_log_error(OS_LOG_DEFAULT,"SurfaceMetal r23 open rc=%{public}x try=%{public}u",unsigned(rc),i+1);
                 // A policy denial is final. Retry only transient startup races.
                 if (rc!=kIOReturnNotReady && rc!=kIOReturnNoDevice && rc!=kIOReturnOffline &&
                     rc!=kIOReturnBusy && rc!=kIOReturnNotFound) break;
@@ -139,7 +139,7 @@ static void start(id<MTLDevice> dev, io_service_t service) {
                     if (epoch!=attempted) {attempted=epoch;attemptsInEpoch=0;}
                     if (attemptsInEpoch>=4) return;
                     if (++attemptsInEpoch>1) ++detail[8];
-                    os_log(OS_LOG_DEFAULT,"SurfaceMetal r20 epoch=%{public}llu try=%{public}u",
+                    os_log(OS_LOG_DEFAULT,"SurfaceMetal r23 epoch=%{public}llu try=%{public}u",
                            (unsigned long long)epoch,attemptsInEpoch);
                     // Exercise the actual MTLDevice entry, including CPU
                     // fallback. Require a separate hardware-side receipt.
@@ -154,7 +154,7 @@ static void start(id<MTLDevice> dev, io_service_t service) {
                     bool ok=b && b.length==16384 && b.contents && !memcmp(src,b.contents,16384);
                     uint64_t summary = (ok && gpuReceipt) ? 1 : 0;
                     rc=IOConnectCallScalarMethod(port,3,&summary,1,nullptr,nullptr);
-                    os_log(OS_LOG_DEFAULT,"SurfaceMetal r20 probe gpu=%{public}u readback=%{public}u ack=%{public}x",
+                    os_log(OS_LOG_DEFAULT,"SurfaceMetal r23 probe gpu=%{public}u readback=%{public}u ack=%{public}x",
                            unsigned(gpuReceipt),unsigned(ok),unsigned(rc));
                     free(src);
                     if (summary && rc==KERN_SUCCESS) tested=epoch;
@@ -169,7 +169,7 @@ static void start(id<MTLDevice> dev, io_service_t service) {
                 uint32_t count = 1;
                 kern_return_t rc=IOConnectCallScalarMethod(port,0,nullptr,0,&reply,&count);
                 if (rc!=KERN_SUCCESS || count!=1 || reply>2) {
-                    if (ws) os_log(OS_LOG_DEFAULT,"SurfaceMetal r20 query rc=%{public}x state=%{public}llu",
+                    if (ws) os_log(OS_LOG_DEFAULT,"SurfaceMetal r23 query rc=%{public}x state=%{public}llu",
                                    unsigned(rc),(unsigned long long)reply);
                     break;
                 }
@@ -182,4 +182,4 @@ static void start(id<MTLDevice> dev, io_service_t service) {
         }
     });
 }
-} // namespace surface20
+} // namespace surface23

@@ -295,7 +295,7 @@ def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
     config = pkg.menu(port).replace(b'initrd = "m5.img"\n', b"").replace(pkg.args(port).encode(), args.encode())
     title = b'M5 macOS 27.3 (26C60)' + (b' + URS1 USB' if urs1 else b'')
     if gpu:
-        title = b'M7 r20 macOS 27.3 (26C60) + Tablet + GPU desktop'
+        title = b'M7 r23 macOS 27.3 (26C60) + Tablet + GPU desktop'
         config = config.replace(b'Surface Pro 2076 - M5', b'Surface Pro 2076 - M7')
     elif sam:
         title = b'M6 macOS 27.3 (26C60) + USB + Tablet r15'
@@ -303,8 +303,8 @@ def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
     config = re.sub(rb'(?m)^title = "M5 [^"]+"$', b'title = "' + title + b'"', config)
     if gpu and (config.count(b"[[entry]]") != 1 or b'id = "m5"' not in config or
                 "M7 r8 recovery".encode("utf-16-le") in loader or
-                b"SurfaceMetalR20Device" not in (base / "m5.kc").read_bytes()):
-        raise ValueError("expected a single r20 desktop with the accelerator plug-in")
+                b"SurfaceMetalR23Device" not in (base / "m5.kc").read_bytes()):
+        raise ValueError("expected a single r23 desktop with the accelerator plug-in")
     with tempfile.TemporaryDirectory(dir=esp.parent) as tmp:
         folder = Path(tmp) / "esp"
         boot = folder / "EFI/BOOT"

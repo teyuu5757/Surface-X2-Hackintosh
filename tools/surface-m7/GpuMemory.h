@@ -19,9 +19,9 @@ constexpr unsigned metalBase=aqeBase+8*page, metalReadOnly=sharedPage|(1u<<7);
 struct Area { Space space; unsigned va, bytes, attributes; };
 // Three fixed ring-independent, read-only packages. Each references only
 // importVA, its own shaders/indices and one non-front-buffer destination.
-constexpr unsigned windowVA=0x10048000, windowStride=8*page, windowSize=5*windowStride+page;
-constexpr unsigned layerVA=windowVA+3*windowStride, uniformVA=layerVA+2*windowStride;
-static_assert(layerVA==0x10060000 && uniformVA==0x10070000);
+constexpr unsigned windowVA=0x10048000, windowStride=8*page, windowSize=7*windowStride+page;
+constexpr unsigned layerVA=windowVA+3*windowStride, uniformVA=layerVA+4*windowStride;
+static_assert(layerVA==0x10060000 && uniformVA==0x10080000);
 static_assert(windowVA>=rasterEnd+page && windowVA+windowSize<sourceVA);
 constexpr Area areas[]={{Micro,code,codeEnd-code,privatePage},
                         {Micro,dummy,4*page,privatePage},{Micro,debug,7*page,privatePage},

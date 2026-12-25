@@ -24,7 +24,7 @@ struct Journal {
 
     void line(const char *format, ...) __attribute__((format(printf, 2, 3)))
     {
-        char buf[512]; // Room for the r8 raster record even with full-width fault words.
+        char buf[640]; // Full-width stop registers, including invalid MMIO samples.
         va_list ap;
         va_start(ap, format);
         int n = vsnprintf(buf, sizeof(buf), format, ap);
@@ -67,8 +67,8 @@ struct Journal {
                 // earlier session, including an interrupted recovery.
                 err=EEXIST;
                 for (;slot<2048 && err==EEXIST;slot++) {
-                    if (!slot) snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-r20.log",mount);
-                    else snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-r20-%04u.log",mount,slot);
+                    if (!slot) snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-r23.log",mount);
+                    else snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-r23-%04u.log",mount,slot);
                     err=vnode_open(name,flags,0600,lookup,&vp,ctx);
                 }
             } else

@@ -394,7 +394,7 @@ IOReturn SurfaceDisplay::get_timing_attributes_gated(IOMFB::RefreshTimingAttribu
 IOReturn SurfaceDisplay::callPlatformFunction(const OSSymbol *name,bool wait,void *task,
                                               void *security,void *props,void *client)
 {
-    if (!name || !name->isEqualTo("SurfaceMetalBrokerR20"))
+    if (!name || !name->isEqualTo("SurfaceMetalBrokerR23"))
         return IOMobileFramebufferLegacy::callPlatformFunction(name,wait,task,security,props,client);
     // The display owns the worker and buffers. The accelerator owns its
     // IOUserClient. Only this in-kernel call returns a broker reference.
@@ -423,9 +423,9 @@ void SurfaceDisplay::gpuWorker(void *arg, wait_result_t)
         for (unsigned i=0;!self->isInactive() && !m7::Broker::read(b.terminating);i++) {
             IOSleep(100);
             unsigned current=m7::Broker::read(b.demand);
-            // One autonomous resume exercise per boot. All later wakeups
-            // require real demand. Never rearm under display suspension.
-            if (!m7::Broker::read(b.suspended) && (current-base>=2 || (!b.round && i>=9))) break;
+            // Only rearm a cleanly exhausted or suspended service on
+            // genuine display demand. Never schedule a synthetic wake.
+            if (!m7::Broker::read(b.suspended) && current-base>=2) break;
             if (i%5==4 || m7::Broker::read(b.suspended)) base=current;
         }
         if (self->isInactive() || m7::Broker::read(b.terminating) || !b.rearm()) break;

@@ -24,13 +24,18 @@ struct CpState {
 };
 enum DrainError : unsigned {
     DrainOk, SqeHalt, GmuIdle, BusInUse, ClientAck, ArbiterAck, BusRelease, Counter,
-    SleepReply, AoBusy, GxLive, ResetCm3, Controls, Detach, Unwire, ClocksBack, DeviceFault
+    SleepReply, AoBusy, GxLive, ResetCm3, Controls, Detach, Unwire, ClocksBack, DeviceFault,
+    GxHalt, GxRelease
 };
 struct DrainState {
     unsigned start=0, path=0, why=0, first=0, last=0, idle=0;
     unsigned client=0, arbiter=0, clear=0, counter=0, power=0, rpmh=0, busy=0;
     unsigned stable=0, reset=0, mismatch=0;
     unsigned request=0, initialAck=0, retry=0, beforeDrop=0, afterDrop=0, heldUs=0;
+    unsigned gxRequest=0, gxInitial=0, gxAck=0, gxClear=0;
+    unsigned prime=0, cxLatch=0;
+    enum : unsigned { IdleCx=1, RecoveryGx=2, GmuOnly=3 };
+    unsigned order=0, prePower=0, preReq=0, preAck=0, postReq=0, postAck=0;
     bool error(DrainError code) {
         if (!why) why=code;
         return false;
@@ -309,7 +314,7 @@ template<class IO, class Pool> struct Trial {
             auto *data=mem.at(windowVA+n*windowStride);
             for (unsigned i=0;i<windowStride/4;i++) data[i]=windowWord(n,i);
         }
-        for (unsigned n=0;n<2;n++) {
+        for (unsigned n=0;n<4;n++) {
             auto *data=mem.at(layerVA+n*windowStride);
             for (unsigned i=0;i<windowStride/4;i++) data[i]=layerWord(n,i);
         }
@@ -835,7 +840,7 @@ template<class IO, class Pool> struct Trial {
                 mem.attrs(Gfx,layerVA+shape.x*windowStride)!=metalReadOnly ||
                 !intactLayer(base,shape.x)) return fail(13);
             io.cleanSource(reinterpret_cast<const uint8_t *>(screen->uniforms),page);
-            io.clean(src,shape.visibleW*shape.visibleH*4);
+            io.clean(src,shape.layerSourceBytes());
             // The command is LOAD/STORE. The client initializes every byte
             // returned, including padding. Subsequent jobs reinitialize it.
             io.clean(dst,bytes);
@@ -963,13 +968,11 @@ template<class IO, class Pool> struct Trial {
             if (job!=WindowFrame || bytes!=panelBytes) return fail(17);
             if (!p.verifiedSource || (indexed && !p.indexChecked)) {
                 unsigned begin=io.ticks();
-                // A byte-at-a-time comparison against WC memory stalled r16.
-                // Use X1EGopDisplay's bulk read into the otherwise unused
-                // CPU-cached source buffer once per epoch. This command read
-                // importVA, never sourceVA. Keep the full integrity check.
-                memcpy(src,readback,panelBytes);
+                if (!samePanel(readback,reinterpret_cast<const uint8_t *>(dst))) {
+                    ++p.bad;
+                    return fail(17);
+                }
                 p.verifyBytes=panelBytes;
-                if (memcmp(src,dst,panelBytes)) {++p.bad;return fail(17);}
                 unsigned elapsed=io.ticks()-begin;
                 if (indexed) {p.indexChecked=1;p.indexCheckUs=elapsed;}
                 if (!p.verifiedSource) {p.verifyUs=elapsed;p.verifiedSource=1;}
@@ -1114,38 +1117,106 @@ template<class IO, class Pool> struct Trial {
         drain.last=drain.first;
         return (drain.first!=~0u && pollStop(0x815,3,3,drain.last)) || drain.error(SqeHalt);
     }
-    // Keep the GMU graphics vote until CX has seen a complete request /
-    // acknowledgment / release cycle. r19 first sampled ACK after dropping
-    // the vote and saw 3 with HALT=0. A stale 3 proves neither phase.
+    // X2-85 A8xx CX. Read back each request and require a fresh ACK
+    // after a low baseline. Never write to a foreign halt request.
+    bool cxCycle(bool prime) {
+        if (io.rd(0x3c45)) return drain.error(BusInUse);
+        unsigned client=0,arbiter=0;
+        io.wr(0x3c45,1);
+        bool first=io.rd(0x3c45)==1;
+        if (!first || !pollStop(0x3c46,1,1,client)) drain.error(ClientAck);
+        else {
+            io.wr(0x3c45,2);
+            bool second=io.rd(0x3c45)==2;
+            if (!second || !pollStop(0x3c46,2,2,arbiter)) drain.error(ArbiterAck);
+            else if (!prime) drain.cxLatch=3;
+        }
+        if (!prime) {drain.client=client;drain.arbiter=arbiter;}
+        io.wr(0x3c45,0);
+        if (io.rd(0x3c45) || !pollStop(0x3c46,3,0,drain.clear))
+            drain.error(prime ? BusInUse:BusRelease);
+        return !drain.why;
+    }
     bool drainBus() {
         if (!oob) return drain.error(BusInUse);
         unsigned start=io.ticks();
         drain.request=io.rd(0x3c45);
         drain.initialAck=drain.clear=io.rd(0x3c46);
         if (drain.request || drain.initialAck==~0u) return drain.error(BusInUse);
-        if (drain.initialAck&3) {
-            // Only re-drive our own deasserted request. A foreign halt,
-            // inaccessible MMIO or a persistent ACK keeps the pages wired.
-            if (io.rd(0x3c45)) return drain.error(BusInUse);
-            drain.retry=1;
-            io.wr(0x3c45,0);
-            if (io.rd(0x3c45) || !pollStop(0x3c46,3,0,drain.clear))
-                return drain.error(BusInUse);
+        drain.gxRequest=io.rd(0xa);
+        drain.gxInitial=io.rd(0xb);
+        if (drain.gxRequest || drain.gxInitial) return drain.error(GxHalt);
+        if (drain.path!=2) {
+            // Like X1E enterSlumberLocked, keep the CP fenced and drop
+            // OOB before waiting for GMU idle. RBBM is for hangs only.
+            drain.order=DrainState::IdleCx;
+            return true;
         }
-        if (io.rd(0x3c45)) return drain.error(BusInUse);
-        io.wr(0x3c45,1);
-        if (!pollStop(0x3c46,1,1,drain.client)) drain.error(ClientAck);
+        // Snapintosh X2-85 hard recovery uses GX 0xa/b, not X1E 0x16/17.
+        drain.order=DrainState::RecoveryGx;
+        drain.retry=!!(drain.initialAck&3);
+        io.wr(0xa,1);
+        if (io.rd(0xa)!=1 || !pollStop(0xb,1,1,drain.gxAck)) drain.error(GxHalt);
         else {
-            io.wr(0x3c45,2);
-            if (!pollStop(0x3c46,2,2,drain.arbiter)) drain.error(ArbiterAck);
+            // r20 saw 0/3 before the first request. A zero write alone
+            // cannot clear a latched ACK. Prime once if needed, require a
+            // zero baseline, then collect evidence from a *fresh* cycle.
+            drain.clear=io.rd(0x3c46);
+            if (io.rd(0x3c45) || drain.clear==~0u) drain.error(BusInUse);
+            else if (drain.clear&3) {
+                drain.prime=1;
+                cxCycle(true);
+            }
+            if (!drain.why) {
+                if (io.rd(0x3c46)&3) drain.error(BusInUse);
+                else cxCycle(false);
+            }
         }
-        // Never leave our halt request asserted, even on timeout.
-        io.wr(0x3c45,0);
-        if (io.rd(0x3c45) || !pollStop(0x3c46,3,0,drain.clear)) drain.error(BusRelease);
+        // Always unwind our own GX request, even after a CX timeout.
+        io.wr(0xa,0);
+        drain.gxRequest=io.rd(0xa);
+        if (!pollStop(0xb,1,0,drain.gxClear) || drain.gxRequest) drain.error(GxRelease);
+        drain.heldUs=io.ticks()-start;
         if (drain.why) return false;
         drain.beforeDrop=1;
-        drain.heldUs=io.ticks()-start;
         return true;
+    }
+    bool idleBus() {
+        drain.prePower=drain.power;
+        drain.preReq=io.rd(0x3c45);
+        drain.preAck=io.rd(0x3c46);
+        if (drain.preReq || drain.preAck==~0u) return drain.error(BusInUse);
+        if (drain.order==DrainState::RecoveryGx) return true;
+        // On this board HALT_ACK can already be 3 with HALT=0 while
+        // the CP runs. Do not manufacture an ACK edge or use this level
+        // as proof. A fenced, healthy live GX may instead enter slumber
+        // entirely via GMU. Require a real power transition below.
+        if (drain.path==3 && recoveryCheck && commands && !drain.idle &&
+            !(drain.prePower&3) && drain.initialAck==3 && drain.afterDrop==3 &&
+            drain.preAck==3 && !io.rd(0x3c45) && io.rd(0x3c46)==3) {
+            drain.order=DrainState::GmuOnly;
+            return true;
+        }
+        unsigned start=io.ticks();
+        if (drain.preAck&3) {
+            drain.retry=drain.prime=1;
+            if (!cxCycle(true)) return false;
+        }
+        if (io.rd(0x3c46)&3) return drain.error(BusInUse);
+        bool ok=cxCycle(false);
+        drain.heldUs=io.ticks()-start;
+        return ok;
+    }
+    bool stoppedBus() {
+        // Called only after HFI 33 and two independent AO/GX samples.
+        // A stale ACK alone, a partial halt or an acquired request is
+        // never sufficient for reusing the address space.
+        drain.postReq=io.rd(0x3c45);
+        drain.postAck=io.rd(0x3c46);
+        if (drain.postReq || (drain.postAck!=0 && drain.postAck!=3))
+            return drain.error(BusRelease);
+        return ((drain.power&1) && !io.rd(0x3c45) && io.rd(0x3c46)==drain.postAck)
+            || drain.error(BusRelease);
     }
     bool waitIdle() {
         // From OOB release onwards use CX/GMU registers only. The trial
@@ -1240,13 +1311,13 @@ template<class IO, class Pool> struct Trial {
         if (engine && drained) {
             // Diagnostic only. A post-release ACK is not a new request.
             drain.afterDrop=io.rd(0x3c46);
-            drained=drain.afterDrop!=~0u && waitIdle() && faultFree();
+            drained=drain.afterDrop!=~0u && waitIdle() && faultFree() && idleBus() && faultFree();
             if (!drained && !drain.why) drain.error(DeviceFault);
         }
         recordDrain(2);
         if (ready) {
             slumber=drained && oob && !q.reason && sleepGmu();
-            if (engine && slumber) cpStopped=collapsed() && faultFree();
+            if (engine && slumber) cpStopped=collapsed() && stoppedBus() && faultFree();
         }
         recordDrain(3);
         if (firmware) {

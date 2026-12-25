@@ -9,7 +9,7 @@
 #include <dlfcn.h>
 #include <string>
 #include <vector>
-namespace surface20::air {
+namespace surface23::air {
 using V=void *;
 using U=unsigned;
 // The bundled lavapipe already exports the stable LLVM C interface on
@@ -32,20 +32,33 @@ using U=unsigned;
  X(V,GetModuleDataLayout,(V)) X(uint64_t,OffsetOfElement,(V,V,U)) X(uint64_t,ABISizeOfType,(V,V)) \
  X(U,GetTypeKind,(V)) X(V,StructGetTypeAtIndex,(V,U)) X(U,CountStructElementTypes,(V)) \
  X(V,GetElementType,(V)) X(U,GetVectorSize,(V)) X(V,TypeOf,(V)) X(V,IsAInstruction,(V))
+// Optional specialization through the C interface already in XCM. No
+// guest code generation, global pass registry or C++ ABI dependency.
+#define FC_API(X) \
+ X(V,GetNamedGlobal,(V,const char*)) X(V,GetFirstUse,(V)) X(V,GetNextUse,(V)) X(V,GetUser,(V)) \
+ X(V,GetFirstFunction,(V)) X(V,GetNextFunction,(V)) X(const char*,GetSection,(V)) \
+ X(V,GetInstructionParent,(V)) X(V,GetBasicBlockParent,(V)) X(V,IsAGlobalVariable,(V)) \
+ X(U,GetIntTypeWidth,(V)) X(V,ConstInt,(V,unsigned long long,int)) X(void,ReplaceAllUsesWith,(V,V)) \
+ X(V,CreatePassBuilderOptions,()) X(void,DisposePassBuilderOptions,(V)) \
+ X(V,RunPasses,(V,const char*,V,V)) X(void,ConsumeError,(V))
 struct Reader {
 #define AIR_DECL(t,n,a) t (*n)a=nullptr;
     AIR_API(AIR_DECL)
+    FC_API(AIR_DECL)
 #undef AIR_DECL
-    bool ready=false;
+    bool ready=false,canFold=false;
     explicit Reader(void *lib) {
         if (!lib) return;
 #define AIR_SYM(t,n,a) n=reinterpret_cast<decltype(n)>(dlsym(lib,"LLVM" #n)); if (!n) return;
         AIR_API(AIR_SYM)
-#undef AIR_SYM
         ready=true;
+        FC_API(AIR_SYM)
+        canFold=true;
+#undef AIR_SYM
     }
 };
 #undef AIR_API
+#undef FC_API
 // A scalar reference is a checked offset into a Metal binding. A nonzero
 // stride addresses the vertex selected by the draw, including baseVertex.
 enum Kind:U { Invalid, Number, Attr, Buffer, Interpolated, Sample };
@@ -61,19 +74,22 @@ inline Ref number(float x) {return {Number,0,0,0,x};}
 struct Plan {
     Ref v[4]{},matrix[4][4]{},vary[4]{},mul[4][4]{},add[4][4]{};
     U inputs=0,lanes=0,steps=0,texture=0,sampler=0;
-    bool sampled=false;
+    bool sampled=false,requiresUnorm=false;
     std::string varying;
 };
 enum Op:U { Ret=1, Add=9, Sub=11, Mul=13, Load=27, GEP=29, ZExt=31,
             Call=45, Extract=50, Insert=51, Shuffle=52, Field=53, SetField=54 };
 struct Node { V v; U lane; };
+struct Flag { U index; std::string name; bool value; };
+using Flags=std::vector<Flag>;
 struct Module {
     Reader &r;
     V ctx=nullptr,m=nullptr,fn=nullptr,layout=nullptr,result=nullptr;
     std::array<std::string,32> args{};
     unsigned budget=1024;
-    bool pixelLinear=false;
+    bool pixelLinear=false,specialized=false,missingFlag=false;
     std::string vary;
+    std::vector<std::string> outputs;
     Module(Reader &reader):r(reader) {}
     ~Module() {if (m) r.DisposeModule(m); if (ctx) r.ContextDispose(ctx);}
     U op(V v) {return v && r.IsAInstruction(v) ? r.GetInstructionOpcode(v):0;}
@@ -101,6 +117,12 @@ struct Module {
         if (r.GetTypeKind(t)==13 && r.GetTypeKind(r.GetElementType(t))==2) return r.GetVectorSize(t);
         return 0;
     }
+    bool unitClamp(V v) {
+        if (op(v)!=Call || r.GetNumOperands(v)!=4 || width(v)!=1) return false;
+        size_t n=0;auto name=r.GetValueName2(r.GetCalledValue(v),&n);
+        return name && std::string(name,n)=="air.fast_clamp.f32" &&
+            leaf({arg(v,1),0})==number(0) && leaf({arg(v,2),0})==number(1);
+    }
     bool sample(V v) {
         if (op(v)!=Call || r.GetNumOperands(v)!=10) return false;
         size_t n=0;auto name=r.GetValueName2(r.GetCalledValue(v),&n);
@@ -115,7 +137,78 @@ struct Module {
         auto j=line.find('"',i);
         return j==std::string::npos ? std::string{}:line.substr(i,j-i);
     }
-    bool parse(const char *data,size_t n,const char *name,bool vertex) {
+    // air2ir3 55865cc, specialize.cpp and fc_ctor_eval.cpp: evaluate
+    // function constants before matching operations. Only prove direct
+    // bool initializers here. No guessed defaults or shader-name table.
+    bool applyFlag(V global,bool value,V ctor,bool indirect) {
+        if (!global || !r.IsAGlobalVariable(global)) return false;
+        std::vector<V> loads;
+        unsigned writes=0;
+        for (V u=r.GetFirstUse(global);u;u=r.GetNextUse(u)) {
+            V user=r.GetUser(u);
+            if (op(user)==28 && indirect && arg(user,1)==global &&
+                r.GetBasicBlockParent(r.GetInstructionParent(user))==ctor) {++writes;continue;}
+            if (op(user)!=Load || arg(user,0)!=global || r.GetTypeKind(r.TypeOf(user))!=8 ||
+                r.GetIntTypeWidth(r.TypeOf(user))!=8 || loads.size()>=128) return false;
+            loads.push_back(user);
+        }
+        if (writes!=unsigned(indirect)) return false;
+        if (!indirect && ctor) for (V load:loads) {
+            if (r.GetBasicBlockParent(r.GetInstructionParent(load))!=ctor) continue;
+            for (V u=r.GetFirstUse(load);u;u=r.GetNextUse(u)) {
+                V user=r.GetUser(u);
+                if (op(user)==28 && arg(user,0)==load &&
+                    !applyFlag(arg(user,1),value,ctor,true)) return false;
+            }
+        }
+        for (V load:loads) r.ReplaceAllUsesWith(load,r.ConstInt(r.TypeOf(load),value,0));
+        return true;
+    }
+    bool fold(const std::string &ir,const Flags &flags) {
+        if (!r.canFold || flags.empty() || flags.size()>128 || ir.size()>2*1024*1024) return false;
+        V ctor=nullptr;
+        unsigned functions=0;
+        for (V f=r.GetFirstFunction(m);f;f=r.GetNextFunction(f)) {
+            if (++functions>128) return false;
+            const char *section=r.GetSection(f);
+            if (section && !strcmp(section,"air.static_init")) {
+                if (ctor || r.CountBasicBlocks(f)!=1) return false;
+                ctor=f;
+            }
+        }
+        size_t at=0;
+        unsigned used=0;
+        const std::string tag="!{ptr addrspace(2) @",sep=", !\"bool\", !\"";
+        while ((at=ir.find(tag,at))!=std::string::npos) {
+            at+=tag.size();
+            auto end=ir.find('\n',at),comma=ir.find(',',at);
+            if (comma>=end || comma-at>256 || ir.compare(comma,sep.size(),sep)) continue;
+            auto key=ir.substr(at,comma-at);
+            if (key.starts_with("__metal_implicit_fc_pred_")) continue;
+            auto first=comma+sep.size(),last=ir.find('"',first);
+            U index=0;
+            if (last>=end || !last || sscanf(ir.c_str()+last,"\", i32 %u,",&index)!=1 ||
+                key.find(".MTL_FC_INIT_"+std::to_string(index)+"_b")==std::string::npos ||
+                ++used>64) return false;
+            auto name=ir.substr(first,last-first);
+            const Flag *matched=nullptr;
+            for (auto &flag:flags)
+                if (flag.name.empty() ? flag.index==index:flag.name==name) {
+                    if (matched && matched->value!=flag.value) return false;
+                    matched=&flag;
+                }
+            if (!matched || !applyFlag(r.GetNamedGlobal(m,key.c_str()),matched->value,ctor,false)) return false;
+        }
+        if (!used) return false;
+        V options=r.CreatePassBuilderOptions();
+        if (!options) return false;
+        V err=r.RunPasses(m,"function(sccp,simplifycfg,instsimplify,dce)",nullptr,options);
+        r.DisposePassBuilderOptions(options);
+        if (err) {r.ConsumeError(err);return false;}
+        specialized=true;
+        return true;
+    }
+    bool parse(const char *data,size_t n,const char *name,bool vertex,const Flags &flags={}) {
         if (!r.ready || !name || n<20 || n>512*1024 ||
             (memcmp(data,"BC\xc0\xde",4) && memcmp(data,"\xde\xc0\x17\x0b",4))) return false;
         ctx=r.ContextCreate();
@@ -123,6 +216,16 @@ struct Module {
         char *error=nullptr;
         if (r.ParseIRInContext(ctx,buf,&m,&error)) {
             if (error) r.DisposeMessage(error);
+            return false;
+        }
+        auto raw=r.PrintModuleToString(m);
+        if (!raw) return false;
+        std::string ir(raw); r.DisposeMessage(raw);
+        if (ir.find(vertex ? "!air.vertex =" : "!air.fragment =")==std::string::npos ||
+            ir.find("load volatile")!=std::string::npos || ir.find("load atomic")!=std::string::npos)
+            return false;
+        if (ir.find("!air.function_constants =")!=std::string::npos && !fold(ir,flags)) {
+            missingFlag=true;
             return false;
         }
         fn=r.GetNamedFunction(m,name);
@@ -136,27 +239,28 @@ struct Module {
             switch(op(v)) {
                 case Ret:case Add:case Sub:case Mul:case Load:case GEP:case ZExt:
                 case Extract:case Insert:case Shuffle:case Field:case SetField: break;
-                case Call: if (!vertex && sample(v)) break; return false;
+                case Call: if (!vertex && (sample(v) || unitClamp(v))) break; return false;
                 default:return false;
             }
         }
-        auto raw=r.PrintModuleToString(m);
-        if (!raw) return false;
-        std::string ir(raw); r.DisposeMessage(raw);
-        if (ir.find(vertex ? "!air.vertex =" : "!air.fragment =")==std::string::npos ||
-            ir.find("load volatile")!=std::string::npos || ir.find("load atomic")!=std::string::npos ||
-            ir.find("!air.function_constants =")!=std::string::npos) return false;
         // air2ir3 55865cc src/a8xx_sampler.c. Normalized and pixel-space
         // samplers need different UVs. Admit only this exact immutable one.
         pixelLinear=ir.find("@__air_sampler_state = internal addrspace(2) constant [2 x i64] [i64 34901797601053257, i64 0]")!=std::string::npos;
+        // Mirror SnapMetal ProgramState's distinction between declared
+        // formats and live outputs. This IB has exactly one colour slot.
+        // Reject other targets, depth, coverage and dual-source outputs.
+        if (!vertex && (ir.find("!\"air.depth")!=std::string::npos ||
+                        ir.find("!\"air.sample_mask")!=std::string::npos)) return false;
         bool output=false;
         for (size_t i=ir.find("\n!");i!=std::string::npos;) {
             size_t next=ir.find('\n',i+1);
             std::string line=ir.substr(i+1,next-i-1);
+            if (!vertex && line.find("!\"air.render_target\"")!=std::string::npos &&
+                (output || line.find("!{!\"air.render_target\", i32 0, i32 0,")==std::string::npos)) return false;
             if (line.find(vertex ? "!{!\"air.position\"" : "!{!\"air.render_target\", i32 0, i32 0,")!=std::string::npos) output=true;
             if (line.find("!{!\"air.vertex_output\"")!=std::string::npos) {
-                if (!vary.empty()) return false;
-                vary=label(line);
+                if (!vertex || outputs.size()>=7 || label(line).empty()) return false;
+                outputs.push_back(label(line));
             }
             size_t start=line.find("!{i32 ");
             if (start!=std::string::npos && line.find(", !\"air.")!=std::string::npos) {
@@ -165,6 +269,40 @@ struct Module {
                     args[id]=line;
             }
             i=next;
+        }
+        if (outputs.size()==1) vary=outputs[0];
+        if (outputs.size()>1) {
+            // Resolve the output list in AIR signature order, independent
+            // of the order of numbered metadata declarations in the file.
+            const auto key="!{ptr @"+std::string(name)+", !";
+            auto at=ir.find(key);
+            U list=0;
+            if (at==std::string::npos || ir.find(key,at+1)!=std::string::npos ||
+                sscanf(ir.c_str()+at+key.size(),"%u,",&list)!=1) return false;
+            auto prefix="\n!"+std::to_string(list)+" = !{";
+            at=ir.find(prefix);
+            if (at==std::string::npos) return false;
+            at+=prefix.size();
+            for (U i=0;i<=outputs.size();i++) {
+                U item=0;int n=0;
+                if (sscanf(ir.c_str()+at,"!%u%n",&item,&n)!=1 || !n) return false;
+                at+=n;
+                auto id="\n!"+std::to_string(item)+" = !{!\"air.";
+                auto loc=ir.find(id);
+                if (loc==std::string::npos) return false;
+                loc+=id.size();
+                if (!i) {
+                    if (ir.compare(loc,9,"position\"")) return false;
+                } else {
+                    if (ir.compare(loc,14,"vertex_output\"")) return false;
+                    auto key=label(ir.substr(loc,ir.find('\n',loc)-loc));
+                    if (key.empty()) return false;
+                    outputs[i-1]=key;
+                }
+                if (i==outputs.size()) return at<ir.size() && ir[at]=='}' && output;
+                if (ir.compare(at,2,", ")) return false;
+                at+=2;
+            }
         }
         return output;
     }
@@ -266,19 +404,42 @@ struct Module {
         p.matrix[j][row]=factor;
         return true;
     }
-    bool vertex(Plan &p) {
+    bool vertex(Plan &p,const Module *fragment=nullptr) {
         V pos=result,vals=nullptr;
         if (op(pos)==SetField) {
-            if (r.CountStructElementTypes(r.TypeOf(result))!=2) return false;
-            V part[2]{};
-            for (unsigned k=0;k<2;k++) {
-                if (op(pos)!=SetField || r.GetNumIndices(pos)!=1) return false;
+            const U count=r.CountStructElementTypes(r.TypeOf(result));
+            if (count<2 || count>8 || outputs.size()+1!=count) return false;
+            V part[8]{};
+            while (op(pos)==SetField) {
+                if (r.GetNumIndices(pos)!=1) return false;
                 U j=*r.GetIndices(pos);
-                if (j>1 || part[j]) return false;
+                if (j>=count || part[j]) return false;
                 part[j]=arg(pos,1);
                 pos=arg(pos,0);
             }
-            pos=part[0];vals=part[1];
+            pos=part[0];
+            if (!pos) return false;
+            if (count==2) {
+                if (!part[1]) return false;
+                vals=part[1];
+            } else {
+                // Only one live interpolant can be represented. Extra
+                // declared, unwritten outputs may be absent in insertvalue.
+                if (!fragment || !r.canFold) return false;
+                for (U i=0;i<r.CountParams(fragment->fn);i++) {
+                    const auto &a=fragment->args[i];
+                    if (a.find("!\"air.fragment_input\"")==std::string::npos ||
+                        !r.GetFirstUse(r.GetParam(fragment->fn,i))) continue;
+                    if (vals) return false;
+                    vary=label(a);
+                    if (vary.empty()) return false;
+                    for (U j=1;j<count;j++) if (outputs[j-1]==vary) {
+                        if (vals || !part[j]) return false;
+                        vals=part[j];
+                    }
+                    if (!vals) return false;
+                }
+            }
         }
         if (width(pos)!=4) return false;
         for (U i=0;i<4;i++) if (!position(p,i,{pos,i})) return false;
@@ -305,6 +466,16 @@ struct Module {
         return p.lanes==width(v) && !p.varying.empty() && label(a)==p.varying &&
             a.find("\"air.center\"")!=std::string::npos && a.find("\"air.perspective\"")!=std::string::npos;
     }
+    bool uv(const Plan &p,V v) {
+        if (width(v)!=2 || p.lanes<2) return false;
+        // Some AIR programs carry xy in a float4 varying. Prove the
+        // swizzle instead of treating any pair of coordinates as xy.
+        for (U i=0;i<2;i++) {
+            Node n{v,i};
+            if (!unpack(n) || n.lane!=i || !varyingInput(p,n.v)) return false;
+        }
+        return true;
+    }
     // Each color lane can have a different multiply/add chain. Preserve
     // step order, reject nonlinear expressions and incompatible varyings.
     bool color(Plan &p,U lane,Node n,U &steps,U &basis,unsigned depth=0) {
@@ -318,11 +489,18 @@ struct Module {
             (opcode==Mul ? p.mul:p.add)[steps++][lane]=f;
             return true;
         }
+        if (opcode==Call && unitClamp(n.v)) {
+            // Only samples from a checked UNORM texture are already in [0,1].
+            // Do not discard a clamp on a computed or interpolated value.
+            if (!color(p,lane,{arg(n.v,0),0},steps,basis,depth+1)) return false;
+            p.requiresUnorm=true;
+            return !steps && basis==Sample;
+        }
         if (opcode==Field && r.GetNumIndices(n.v)==1 && *r.GetIndices(n.v)==0) {
             V call=arg(n.v,0);
             U tex=0,samp=0;
-            if (!sample(call) || p.lanes!=2 || lane!=n.lane ||
-                !varyingInput(p,arg(call,2)) ||
+            if (!sample(call) || lane!=n.lane ||
+                !uv(p,arg(call,2)) ||
                 !slot(arg(call,0),"\"air.texture\"",tex) ||
                 !sampler(arg(call,1),samp) ||
                 (p.sampled && (tex!=p.texture || samp!=p.sampler)) || basis==Interpolated) return false;
@@ -338,10 +516,12 @@ struct Module {
         steps=1;
         return true;
     }
-    bool fragment(Plan &p) {
-        if (width(result)!=4) return false;
+    bool fragment(Plan &p,U channels=4) {
+        U lanes=width(result);
+        if (lanes<channels || lanes>4) return false;
+        // Short returns are used only for unblended R8/RG8 targets.
         U basis=0;
-        for (U i=0;i<4;i++) {
+        for (U i=0;i<lanes;i++) {
             U k=0;
             if (!color(p,i,{result,i},k,basis)) return false;
             if (k>p.steps) p.steps=k;
@@ -349,4 +529,4 @@ struct Module {
         return true;
     }
 };
-} // namespace surface20::air
+} // namespace surface23::air

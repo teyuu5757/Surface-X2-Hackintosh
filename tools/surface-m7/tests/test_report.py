@@ -695,6 +695,86 @@ class Journal(unittest.TestCase):
             with self.subTest(field=old), self.assertRaises(ValueError):
                 decode(raw.replace(old, new))
 
+    def test_r22_distinguishes_idle_ack_from_halt(self):
+        keys = GPU["FIELDS"]["drain"].split()+GPU["BUS20"]+GPU["BUS21"]+GPU["BUS22"]
+        for order in (1, 3):
+            history = []
+            for event in range(1, 6):
+                row = dict.fromkeys(keys, 0)
+                row.update(event=event, path=3, us=event, sqe0=1, sqe1=1,
+                           stable=2 if event>=3 else 0, reset=int(event>=4))
+                if event>=2:
+                    row.update(order=order, initialack=3)
+                    if order==3:
+                        row.update(afterack=3, preack=3, clear=3, postack=3 if event>=3 else 0)
+                    else:
+                        row.update(client=1, arbiter=2, latch=3)
+                if event>=3:
+                    row.update(gx_off=3, rpmh=15)
+                if event==5:
+                    row.update(routes=7, sync=3, banks=3)
+                history.append(row)
+            verify = GPU["verify_drain"]
+            verify(history, [dict(busy=1)], path=3)
+            for key, value in (("postreq",1),("postack",2),("prepower",3),("gxack",1),
+                               ("latch",3 if order==3 else 0),("preack",0xffffffff)):
+                corrupt = [dict(row) for row in history]
+                for row in corrupt[1:]:
+                    row[key]=value
+                with self.subTest(order=order,field=key), self.assertRaises(ValueError):
+                    verify(corrupt, [dict(busy=1)], path=3)
+
+    def test_r23_library_and_fp16_diagnostics(self):
+        for kind in ("routews", "routeapp"):
+            fields=GPU["FIELDS"][kind].split()
+            line="M7 "+kind+" "+" ".join(f"{k}={i+1}" for i,k in enumerate(fields))
+            name,row=GPU["parse"](line)
+            self.assertEqual((name,row["fat"],row["vs"],row["halfok"]),(kind,3,14,33))
+            with self.assertRaises(ValueError):
+                GPU["parse"](line.rsplit(" ",1)[0])
+        self.assertEqual(GPU["BOOT_TAGS"][23],0x2716235b)
+
+    def test_r22_pipeline_diagnostics(self):
+        for kind in ("pipews","pipeapp"):
+            fields=GPU["FIELDS"][kind].split()
+            line="M7 "+kind+" "+" ".join(f"{k}={i+1}" for i,k in enumerate(fields))
+            name,row=GPU["parse"](line)
+            self.assertEqual((name,row["dsdecl"],row["partial"]),(kind,3,17))
+            with self.assertRaises(ValueError):
+                GPU["parse"](line.rsplit(" ",1)[0])
+        self.assertEqual(GPU["BOOT_TAGS"][22],0x2715235b)
+        self.assertEqual(GPU["BOOT_TAGS"][21],0x2714235b)
+
+    def test_r21_air_and_release(self):
+        for kind in ("airws","airapp"):
+            fields=GPU["FIELDS"][kind].split()
+            line="M7 "+kind+" "+" ".join(f"{k}={i+1}" for i,k in enumerate(fields))
+            name,row=GPU["parse"](line)
+            self.assertEqual((name,row["special"],row["retry"]),(kind,19,25))
+            with self.assertRaises(ValueError):
+                GPU["parse"](line.rsplit(" ",1)[0])
+        names=GPU["FIELDS"]["drain"].split()+GPU["BUS20"]+GPU["BUS21"]
+        history=[]
+        for event in range(1,6):
+            row=dict.fromkeys(names,0)
+            row.update(event=event,path=3,us=event,sqe0=1,sqe1=1,
+                       stable=2 if event>=3 else 0,reset=int(event>=4))
+            if event>=2:
+                row.update(client=3,arbiter=3,gx_off=3,rpmh=15,
+                           beforedrop=1,gxack=1,latch=3,initialack=3,prime=1,redrive=1)
+            if event==5:
+                row.update(routes=7,sync=3,banks=3)
+            history.append(row)
+        verify=GPU["verify_drain"]
+        verify(history,[dict(busy=1)],path=3)
+        for key,bad in [("gxinit",1),("gxack",0),("gxack",0xffffffff),("gxreq",1),
+                        ("gxclear",1),("gxclear",0xffffffff),("latch",1),("clear",3)]:
+            corrupt=[dict(row) for row in history]
+            corrupt[1][key]=bad
+            with self.assertRaises(ValueError):
+                verify(corrupt,[dict(busy=1)],path=3)
+        self.assertEqual(GPU["DRAIN_ERRORS"][-2:],["gx-halt","gx-release"])
+
     def test_r4_acks(self):
         raw = log(rev=4)
         report = decode(raw, ring(43, evidence=0x2703231f))

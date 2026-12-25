@@ -214,7 +214,7 @@ int main() {
     Tables<Memory> t{pool};
     assert(!t.build(0x90000000,0x90001000));
     assert(!t.build(0x90000000,0xfffff000));
-    assert(t.build(0xb0000000,d.first) && t.verify() && t.mapped==28151);
+    assert(t.build(0xb0000000,d.first) && t.verify() && t.mapped==28167);
     FrameSource layer{};
     layer.memory=&pool;
     layer.segment=[](void *,uint64_t offset,unsigned &size)->uint64_t {

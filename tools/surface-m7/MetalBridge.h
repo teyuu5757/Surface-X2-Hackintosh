@@ -12,7 +12,7 @@ constexpr unsigned panelBytes=packedRow*panelHeight;
 constexpr unsigned bandRows=16,bandBytes=bandRows*packedRow;
 static_assert(panelHeight%bandRows==0 && panelHeight/bandRows<256 && bandBytes%4096==0);
 constexpr unsigned maxSpans=8;
-constexpr unsigned maxTransfers=8192; // Unique cookie suffix, bounded warm session.
+constexpr unsigned maxTransfers=60000; // Unique cookie suffix, bounded warm session.
 static_assert(maxTransfers<65536);
 enum Job : unsigned { Calibration=1, BufferUpload, SystemCheck, WindowFrame, CursorOver, BufferCopy, BufferFill, Publish, Erase, ScanA, ScanB, MetalDraw, MetalClear, LayerDraw };
 struct Shape {
@@ -20,10 +20,14 @@ struct Shape {
     // Destination and visible extent for a kernel-generated panel blit.
     unsigned x=0,y=0,visibleW=0,visibleH=0,sourceOffset=0;
     unsigned bytes() const {return w*h*4;}
+    unsigned layerSourceBytes() const {return visibleW*visibleH*4*(1+y);}
     bool valid(Job j) const {
-        if (j==LayerDraw) return w==panelWidth && h && h<=panelHeight && x<=1 && !y &&
+        // Selector 21 counts rows in units of 11520 bytes. Slots 2/3
+        // consume two units per RGBA16F row. Never admit half a row.
+        if (j==LayerDraw) return w==panelWidth && h && h<=panelHeight && x<=3 && y<=1 &&
+            (x<2 || !(h&1)) &&
             visibleW && visibleW<=4096 && visibleH && visibleH<=4096 &&
-            visibleW*visibleH<=panelWidth*panelHeight && !sourceOffset;
+            layerSourceBytes()<=panelBytes && !sourceOffset;
         if (j==Publish || j==Erase) {
             bool tile=!sourceOffset && w==h && (w==64 || w==128 || w==256);
             bool band=j==Publish && w==panelWidth && h && h<=panelHeight &&
@@ -56,8 +60,10 @@ inline unsigned layerFloat(unsigned n) {
 inline bool layerData(const unsigned *u,Shape s) {
     if (!u || !s.valid(LayerDraw)) return false;
     for (unsigned i=0;i<116;i++) if ((u[i]&0x7fffffff)>0x4b800000u) return false;
-    if (u[20]>=u[22] || u[21]>=u[23] || u[22]>layerFloat(s.w) || u[23]>layerFloat(s.h) ||
+    if (u[20]>=u[22] || u[21]>=u[23] || u[22]>layerFloat(s.w) || u[23]>layerFloat(s.x<2 ? s.h:s.h/2) ||
         u[24]!=layerFloat(s.visibleW) || u[25]!=layerFloat(s.visibleH)) return false;
+    // The source stride flag must agree with the number of bytes copied.
+    if ((u[27]==layerFloat(2))!=bool(s.y) || (s.y && !u[26])) return false;
     for (unsigned i=26;i<=31;i++) if (u[i] && u[i]!=layerFloat(1) && u[i]!=layerFloat(2)) return false;
     return true;
 }
@@ -72,6 +78,22 @@ struct FrameSource {
     uint64_t (*segment)(void *,uint64_t,unsigned &)=nullptr;
     unsigned layout=0; // display-validated BGRA, &BGA linear or &BGA tile accounting
 };
+// Check the actual import before enabling direct flips. On arm64 the
+// kernel has no SIMD state: gather independent words of a cache line
+// before comparing, without a panel-sized temporary or bytewise WC reads.
+inline bool samePanel(const uint8_t *source,const uint8_t *rendered) {
+    static_assert(panelBytes%128==0);
+    for (unsigned i=0;i<panelBytes;i+=128) {
+        uint64_t a[16],b[16];
+        __builtin_memcpy(a,source+i,sizeof(a));
+        __builtin_memcpy(b,rendered+i,sizeof(b));
+        uint64_t different=0;
+        #pragma clang loop unroll(full)
+        for (unsigned j=0;j<16;j++) different|=a[j]^b[j];
+        if (different) return false;
+    }
+    return true;
+}
 struct Progress {
     unsigned stores[7]{}, formats[3]{}, matchedLayout=0, noTicket=0, noMap=0;
     unsigned replaced=0, expired=0, reclassified=0;
@@ -80,7 +102,7 @@ struct Progress {
     unsigned submitted=0,confirmed=0,cancelled=0,waiting=0,waitUs=0,postUs=0;
     unsigned indexed=0,indexFlips=0,indexUs=0,indexChecked=0,indexCheckUs=0,indexAsked=0;
     unsigned verifyBytes=0,firstUs=0;
-    unsigned layerIssued=0,layerWS=0,layerApp=0,layerTextured=0,layerOver=0,layerTime=0;
+    unsigned layerIssued=0,layerWS=0,layerApp=0,layerTextured=0,layerOver=0,layerTime=0,halfWS=0,halfApp=0;
     uint64_t layerBytes=0;
     unsigned wsMatch=0,wsDirect=0,wsClear=0,wsDraw=0;
     unsigned imports=0,verifiedSource=0,direct=0,stageFallback=0,pinReject=0;
@@ -133,14 +155,19 @@ struct DisplayLink {
 };
 struct Broker {
     DisplayLink dpu{};
-    // Run the first stop at a bounded epoch, even under constant pointer
-    // traffic. Subsequent stops still require inactivity or a hard limit.
+    // Idle power management is deferred. Keep the r17 stop codes for
+    // journal compatibility. A quiet desktop alone must never revoke GX.
     enum End : unsigned { Running, Idle, Exercise, Budget, Suspend, Failure, Deadline };
-    unsigned endReason=0,serviceTicks=0;
-    static unsigned serviceEnd(unsigned round,unsigned tick,unsigned lastActivity) {
-        if (!round && tick>=1000) return Exercise;
-        if (tick>=1400 && tick-lastActivity>=500) return Idle;
-        return Running;
+    unsigned endReason=0,serviceTicks=0,quietTicks=0;
+    static unsigned serviceEnd(unsigned current,bool suspend,bool terminate) {
+        if (current==Failed) return Failure;
+        if (current==Closed) return Budget;
+        return suspend || terminate ? Suspend:Running;
+    }
+    // At most 60 live samples plus calibration, activation and the final
+    // drain. Preserve space for the shutdown record even on long runs.
+    static unsigned sampleInterval(unsigned n) {
+        return n<10 ? 250:n<20 ? 500:n<30 ? 3000:9000;
     }
     unsigned drawAck=0;
     unsigned wakeSession=0,wakeRound=0; // worker-owned, consumed once after verified shutdown
@@ -225,7 +252,9 @@ struct Broker {
     bool (*pin)(void *,const FrameSource &,const uint8_t *)=nullptr;
     bool (*unpin)(void *)=nullptr;
     unsigned *uniforms=nullptr;
-    unsigned frontWS[8]{},frontApp[8]{};
+    unsigned frontWS[32]{},frontApp[32]{};
+    unsigned stagesWS[16]{},stagesApp[16]{};
+    unsigned routeWS[32]{},routeApp[32]{};
     uint8_t *input=nullptr, *output=nullptr;
     Progress p{};
     static unsigned read(const unsigned &v) {return __atomic_load_n(&v,__ATOMIC_ACQUIRE);}
@@ -260,7 +289,7 @@ struct Broker {
         if (read(state)!=Closed || !read(closing) || read(suspended) ||
             context || run || input || output || p.error || !p.calibrated) return false;
         p={}; add(round);
-        endReason=serviceTicks=0;
+        endReason=serviceTicks=quietTicks=0;
         store(completed,0);store(commandAck,0);store(drawAck,0);store(returned,0);
         for (auto &ticket:pendingStore) __atomic_store_n(&ticket,uint64_t(0),__ATOMIC_RELEASE);
         store(state,Cold);
@@ -284,7 +313,7 @@ struct Broker {
         if (job==LayerDraw) {
             ++p.draw; ++p.layerIssued;
             p.layerBytes+=shape.bytes();
-            if (shape.x) ++p.layerOver;
+            if (shape.x&1) ++p.layerOver;
             if (uniforms[26]) ++p.layerTextured;
         }
         if (job==MetalClear) ++p.clear;

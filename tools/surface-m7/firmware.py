@@ -6,9 +6,9 @@ import struct
 
 TRIANGLE = "snap-x285-v1.bin"
 WINDOW = "snap-window-v1.bin"
-LAYER = "snap-layer-v1.bin"
+LAYER = "snap-layer-v2.bin"
 IMAGES = {
-    LAYER: (13976, "a034f334d2e621c45f223b91c592ab64d94f5cb5073a06b11376ff84d3815c47"),
+    LAYER: (25136, "3942b9da807285f549afe1fedcd3bcbc1f87d31fe2df66a42ff04482690733b5"),
     TRIANGLE: (5484, "1e80bb6e6496724c20e5c93225290ee9e089434cd20132c9b7de5ca21e5f84d9"),
     WINDOW: (15908, "b6796a0188f8493d478f22c43cdb474738ac2fb397580576aa5f37751c5b4a32"),
     "gen80100_gmu.bin": (117596, "dae725872a751eccb73aa563dc2d4aeee3ddcc53805a900783787c329cab4d20"),

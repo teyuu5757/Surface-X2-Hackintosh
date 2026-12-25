@@ -25,10 +25,10 @@ static int resolve(void *ctx, uint32_t id, unsigned access, uint64_t off, uint64
     uint64_t base=0x10060000+32768*(*(unsigned *)ctx);
     if (off) return -1;
     if (id==1 && (access==1 || access==3) && len==22118400) *va=0x12800000;
-    else if (id==2 && access==3 && len==4096) *va=0x10070000;
+    else if (id==2 && access==3 && len==4096) *va=0x10080000;
     else if (id==3 && access==3 && len==22118400) *va=0x11000000;
     else if (id==4 && access==1 && len==768) *va=base+0x6000;
-    else if (id==5 && access==1 && len==3328) *va=base+0x7000;
+    else if (id==5 && access==1 && len==4608) *va=base+0x6800;
     else return -1;
 #elif defined(M7_WINDOW)
     unsigned i=*(unsigned *)ctx;
@@ -72,7 +72,7 @@ int main(void)
     CHECK(adreno_ib_tables_init(&tables));
 #if defined(M7_LAYER)
     unsigned i=M7_LAYER;
-    if (i>1) return 3;
+    if (i>3) return 3;
     uint64_t base=0x10060000+32768*i;
     CHECK(adreno_ib_work_init(&work,&tables,arena,base,sizeof arena,records,indices,used,16,targets));
     CHECK(adreno_ib_stage(&work,command,sizeof command-8));

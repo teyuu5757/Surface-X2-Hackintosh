@@ -7,10 +7,26 @@
 int main() {
     using namespace fixture;
     using namespace m7;
-    for (unsigned i=0;i<1000;i++) assert(!Broker::serviceEnd(0,i,i));
-    assert(Broker::serviceEnd(0,1000,1000)==Broker::Exercise);
-    assert(!Broker::serviceEnd(1,1400,901) && !Broker::serviceEnd(1,1399,0));
-    assert(Broker::serviceEnd(1,1400,900)==Broker::Idle);
+    for (auto s : {Broker::Open,Broker::Leased}) {
+        assert(!Broker::serviceEnd(s,false,false));
+        assert(Broker::serviceEnd(s,true,false)==Broker::Suspend);
+        assert(Broker::serviceEnd(s,false,true)==Broker::Suspend);
+    }
+    assert(Broker::serviceEnd(Broker::Closed,false,false)==Broker::Budget);
+    assert(Broker::serviceEnd(Broker::Failed,false,false)==Broker::Failure);
+    unsigned horizon=100;
+    for (unsigned i=1;i<60;i++) horizon+=Broker::sampleInterval(i);
+    assert(horizon>50*3600 && maxTransfers>8192 && maxTransfers<65536);
+    {
+        std::vector<uint8_t> a(panelBytes+1),b(panelBytes);
+        for (unsigned i=0;i<panelBytes;i++) a[i+1]=b[i]=uint8_t(i*7);
+        assert(samePanel(a.data()+1,b.data()));
+        for (unsigned i : {0u,7u,8u,63u,64u,127u,128u,4096u,panelBytes/2,panelBytes-1}) {
+            b[i]^=1;
+            assert(!samePanel(a.data()+1,b.data()));
+            b[i]^=1;
+        }
+    }
     Broker b{};
     // Kernel construction alone conveys no evidence of a usable port.
     {
@@ -107,6 +123,27 @@ int main() {
     assert(!app.call(6,args) && b.legacyRender==1 && b.legacyCompute==2 && b.legacyBlit==3);
     stats[0]=65536;
     assert(app.call(6,args)==kIOReturnBadArgument);
+    uint64_t air[16]{};
+    args.scalarInput=air;args.scalarInputCount=16;
+    for (unsigned i=0;i<32;i++) air[i/2]|=uint64_t(i+1)<<(32*(i%2));
+    assert(!ws.call(22,args) && !app.call(22,args));
+    assert(!ws.call(24,args) && !app.call(24,args) && b.routeWS[30]==31 && b.routeApp[1]==2);
+    for (unsigned i=0;i<32;i++) assert(b.frontWS[i]==i+1 && b.frontApp[i]==i+1);
+    for (unsigned n:{8u,15u,17u,24u,32u}) {
+        args.scalarInputCount=n;
+        assert(ws.call(22,args)==kIOReturnBadArgument && ws.call(24,args)==kIOReturnBadArgument);
+    }
+    args.scalarInputCount=16;
+    for (unsigned j:{0u,32u}) {
+        air[15]=uint64_t(65536)<<j;
+        assert(ws.call(22,args)==kIOReturnBadArgument && b.frontWS[0]==1 && b.frontWS[31]==32);
+    }
+    assert(ws.call(23,args)==kIOReturnBadArgument && !b.stagesWS[0]);
+    for (unsigned i=0;i<16;i++) air[i]=i+1;
+    assert(!ws.call(23,args) && b.stagesWS[15]==16 && !b.stagesApp[15]);
+    --args.scalarInputCount;
+    assert(app.call(23,args)==kIOReturnBadArgument);
+    args.scalarInput=stats;args.scalarInputCount=3;
     IOExternalMethodArguments draw{};
     draw.structureOutputDescriptor=&dst;
     assert(ws.ack(1,13)==kIOReturnNotReady && b.drawAck==2);
@@ -183,6 +220,11 @@ int main() {
             unsigned old=v[k];v[k]=0x7fc00000;
             assert(c.call(21,a)==kIOReturnBadArgument && !b.p.count);v[k]=old;
         }
+        v[27]=layerFloat(2);v[26]=layerFloat(1);
+        assert(c.call(21,a)==kIOReturnBadArgument && !b.p.count);
+        info[3]=4; // descriptors still sized for four bytes
+        assert(c.call(21,a)==kIOReturnBadArgument && !b.p.count);
+        info[3]=0; v[26]=v[27]=0;
         v[25]=layerFloat(2);
         assert(c.call(21,a)==kIOReturnBadArgument && !b.p.count);
         v[25]=layerFloat(1);

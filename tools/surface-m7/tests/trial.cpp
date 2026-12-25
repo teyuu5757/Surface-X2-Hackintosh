@@ -9,14 +9,14 @@
 // Only for the host state-machine tests without local shader assets. No
 // rasterizer or shader is emulated. The release tests use the signed-off IB.
 namespace m7 {
-static unsigned snapTriangle[1371]{},snapWindow[3977]{},snapLayer[3494]{};
+static unsigned snapTriangle[1371]{},snapWindow[3977]{},snapLayer[6284]{};
 struct HostTemplate {
     HostTemplate() {
         auto *r=snapTriangle+1080;
         r[4]=0x70bf8003;r[5]=0x1002c000;r[7]=1080;
         r[18]=r[25]=0x1003b0c0;r[30]=0x1003b040;
         r[20]=r[27]=r[32]=0x5ab11ead;
-        for (unsigned i=0;i<2;i++) {
+        for (unsigned i=0;i<4;i++) {
             auto *pass=snapLayer+1235*i+1200;
             memcpy(pass,r,35*4);pass[5]=0x10064000+i*32768;pass[7]=994;
         }
@@ -99,8 +99,9 @@ enum Fault {Good,FileExists,NoMemory,BadPage,WrongDb,NoClock,NoLock,Busy,Already
             BlitUnderflow,BlitClobber,BlitStampLost,RasterLogLost,MissingRb,CacheLost,
             ApertureBusy,ApertureLost,LostLimit,LimitAndFault,ZeroTiles,DirtyMismatch,LostRetryFence,
             MismatchFault,TriangleBR,TriangleBV,TriangleWrong,TriangleSource,TriangleGuard,
-            TriangleMissing,TriangleStall,TriangleLog,StreamWrong,StreamFence,StreamStall,StreamLog,ProbeMissing,ProbeExtra,ProbeWrong,ProbeGuard,ProbeFence,Last};
-enum ClockMode {Echo,SurfaceR1,NoCOn,ExistingPll,SurfaceR2,SurfaceR4,AlreadyNormal,SlowStop,Ifpc,AckAfterDrop,RearmAck,Hidden,Moving,NoLayer,Unconsumed,SurfaceR7,Undeclared,LongSession};
+            TriangleMissing,TriangleStall,TriangleLog,StreamWrong,StreamFence,StreamStall,StreamLog,ProbeMissing,ProbeExtra,ProbeWrong,ProbeGuard,ProbeFence,
+            GxTimeout,GxReadFault,GxReqHeld,GxAckHeld,GxClearFault,GxBusy,CxNoLatch,CxTaken,Reacquired,LatePartial,PostFault,Last};
+enum ClockMode {Echo,SurfaceR1,NoCOn,ExistingPll,SurfaceR2,SurfaceR4,AlreadyNormal,SlowStop,Ifpc,AckAfterDrop,RearmAck,Primed,IdleHigh,Hidden,Moving,NoLayer,Unconsumed,SurfaceR7,Undeclared,LongSession};
 struct Pool {
     static constexpr uint64_t base=0x910000000ull;
     Words data;
@@ -153,7 +154,7 @@ struct Bus {
     unsigned us=0, stages=0, requests=0, writes=0, last=0, gates=0, arms=0;
     unsigned traps=0, farReads=0, replies=0;
     unsigned transitions=0, samples=0, fills=0;
-    unsigned drops=0, drains=0, halts=0, gbifStep=0, offReads=0, pending=0;
+    unsigned drops=0, drains=0, halts=0, gbifStep=0, gxWrites=0, gxDelay=0, cycles=0, offReads=0, pending=0;
     uint8_t *panelOut=nullptr;
     ClockMode mode;
     Bus(Pool &p,Fault f,ClockMode m=Echo):pool(p),fault(f),mode(m) {
@@ -242,11 +243,19 @@ struct Bus {
     bool recordDrain(const Trial<Bus,Pool> &t,unsigned event) {
         assert(event==++drains);
         if (event<5) assert(!pool.released);
-        if (event==1 && (mode==RearmAck || fault==StaleHalt)) regs[0x3c46]=3;
+        if (event==1 && (mode==RearmAck || mode==IdleHigh || fault>=Reacquired)) regs[0x3c46]=3;
+        if (event==1 && fault==GxBusy) regs[0xa]=1;
+        if (event==1 && fault==CxTaken) regs[0x3c45]=1;
         if (t.engine) {
             assert(drops==unsigned(event>=2));
             if (t.drain.path==1 || t.drain.path==3) assert(!halts && t.seen==t.cookie);
-            if (event>=2) assert(!regs[0x3c45]);
+            if (event>=2) {
+                assert(regs[0x3c45]==unsigned(fault==CxTaken || (fault==Reacquired && event>=3)));
+                if (t.drain.order==DrainState::GmuOnly)
+                    assert(!gxWrites && !cycles && !t.drain.beforeDrop && !t.drain.cxLatch);
+                assert(regs[0xa]==unsigned(fault==GxBusy || fault==GxReqHeld));
+                if (t.drain.beforeDrop) assert(!regs[0xb] && gxWrites==2 && t.drain.cxLatch==3);
+            }
             if (pool.released) assert(t.cpStopped && t.drain.stable==2 && t.halted && t.slumber);
         }
         return fault!=DrainLogLost || event!=3;
@@ -330,6 +339,10 @@ struct Bus {
         if (drops) assert(dw>=0x1b400 || (dw>=0x3c00 && dw<=0x3c46));
         if (dw==0x8b3 || dw==0x8b7 || dw==0x8bb || dw==0x8e09)
             if (regs[0x81c]!=0x1000) return 0xdeafbead;
+        if (dw==0xb && drains) {
+            if (fault==GxReadFault || (fault==GxClearFault && gxWrites==2)) return ~0u;
+            if (gxDelay && !--gxDelay) regs[dw]=regs[0xa];
+        }
         if (dw==0x3c46 && pending && !--pending) regs[dw]=regs[0x3c45];
         if (requests==6 && dw==0x1f7e8) {
             ++offReads;
@@ -358,19 +371,28 @@ struct Bus {
             assert(!drops++);
             if (fault==IdleStuck) regs[0x1f7e9]=3;
             if (mode==AckAfterDrop) regs[0x3c46]=3;
+            if (mode==RearmAck) regs[0x3c46]=0;
+            if (mode==Primed || fault==StaleHalt) regs[0x3c46]=3;
             if (mode==Ifpc) {regs[0x1f7e9]=3;regs[0x1f7e8]=3;}
         }
+        if (dw==0xa && drains) {
+            assert(!drops && v==unsigned(!gxWrites) && gxWrites<2);
+            ++gxWrites;
+            if (!v && fault==GxReqHeld) return;
+            if (v && mode==RearmAck) regs[0x3c46]=0;
+            if (mode==SlowStop) gxDelay=4;
+            else if (!((v && fault==GxTimeout) || (!v && fault==GxAckHeld))) regs[0xb]=v;
+        }
         if (dw==0x3c45 && drains) {
-            if (!v && !gbifStep && mode==RearmAck) {
-                regs[0x3c46]=0;
-                return;
-            }
-            if (!v && !gbifStep && fault==StaleHalt) return;
-            assert(!drops);
+            if (drops) assert(!regs[0xa] && !regs[0xb] && !gxWrites && !regs[0x1fc10]);
+            else assert(regs[0xa] && regs[0xb] && gxWrites==1);
+            if (gbifStep==3) {assert((mode==Primed || mode==AckAfterDrop) && cycles==1);gbifStep=0;}
             assert((!v && (gbifStep==1 || gbifStep==2)) || v==gbifStep+1);
             gbifStep=v ? v:3;
+            if (!v) ++cycles;
+            if (fault==CxNoLatch && v) return;
             if (mode==SlowStop) pending=8;
-            else if (!((v==1 && fault==ClientTimeout) || (v==2 && fault==ArbTimeout) ||
+            else if (fault!=StaleHalt && !((v==1 && fault==ClientTimeout) || (v==2 && fault==ArbTimeout) ||
                        (!v && fault==ClearTimeout))) regs[0x3c46]=v;
         }
         if (dw==0x815 && v==3) {assert((fault!=Good || (directTest==2 && bridge.p.error==17)) && !drops);++halts;}
@@ -439,7 +461,14 @@ struct Bus {
         requests++;
         if (requests==6) {
             assert(drops && !regs[0x3c45]);
-            if (regs[0x807]>=277) assert(gbifStep==3 && !regs[0x1fc10]);
+            if (regs[0x807]>=277) {
+                assert(!regs[0x1fc10]);
+                if (mode==IdleHigh || fault>=Reacquired) assert(!gbifStep && !gxWrites);
+                else assert(gbifStep==3);
+            }
+            if (fault==Reacquired) regs[0x3c45]=1;
+            if (fault==LatePartial) regs[0x3c46]=2;
+            if (fault==PostFault) regs[0x3c46]=~0u;
             regs[0x1f7e9]=15;
             regs[0x1f7e8]=fault==InvalidGx ? ~0u:fault==GxOn ? 2:3;
             if (fault==BusyAfterSleep) regs[0x23b0c]=1u<<30;
@@ -633,6 +662,18 @@ struct Bus {
             assert(!ws.call(21,draw) && reply.words[0]==u[1024]);
             assert(b.p.layerApp==1 && b.p.layerWS==1 && b.p.layerIssued==2 && b.p.layerTextured==1 &&
                    b.p.layerOver==1 && b.p.wsDraw==1 && b.p.draw==3 && b.p.count==292);
+            shape[3]=2;
+            assert(app.call(21,draw)==fixture::kIOReturnBadArgument); // clip extends outside half row
+            u[23]=layerFloat(1);
+            assert(!app.call(21,draw) && reply.words[0]==u[1024]);
+            fixture::Descriptor wide(page+8+len);
+            memcpy(wide.words.data(),u,page+4);
+            wide.words[26]=layerFloat(1);wide.words[27]=layerFloat(2);
+            draw.structureInputDescriptor=&wide;
+            shape[3]=7;
+            assert(!ws.call(21,draw) && reply.words[0]==u[1024]);
+            assert(b.p.halfWS==1 && b.p.halfApp==1 && b.p.layerIssued==4 &&
+                   b.p.layerOver==2 && b.p.draw==5 && b.p.count==294);
             assert(b.claim() && !b.detach());
             b.release();
             assert(!b.claim());
@@ -652,12 +693,12 @@ struct Bus {
             for (unsigned i=1;i<43;i++) assert(!r[pos+i]);
             regs[0x806]=pos+43;
             if (r[pos+54]==994) {
-                // Check both relocated IBs, data and code page permissions.
+                // Check all four relocated IBs, data and code page permissions.
                 // Model the result fence, never claim this emulates IR3.
                 auto *ib=r+pos+47;
                 unsigned i=bridge.p.layerIssued;
                 unsigned base=layerVA+i*windowStride;
-                assert(i<2 && ib[5]==base+0x4000 && ib[20] && ib[20]==ib[27] && ib[20]==ib[32]);
+                assert(i<4 && ib[5]==base+0x4000 && ib[20] && ib[20]==ib[27] && ib[20]==ib[32]);
                 for (unsigned j=0;j<windowStride;j+=page)
                     assert((pool.pte(Gfx,base+j)&4095)==metalReadOnly);
                 assert((pool.pte(Gfx,uniformVA)&4095)==metalReadOnly);
@@ -989,7 +1030,7 @@ struct Bus {
             if (fault==ProbeMissing) *pool.translate(0,target)=0xff1b2345u;
             if (fault==ProbeExtra) *pool.translate(0,target+4)^=1;
             if (fault==ProbeWrong) *pool.translate(0,target)^=1;
-            if (fault==ProbeGuard) *pool.translate(0,guard1)^=1;
+            if (fault==ProbeGuard || (fault>=GxTimeout && fault<=GxBusy)) *pool.translate(0,guard1)^=1;
             if (fault==ProbeFence) *pool.translate(0,fence+64)=0;
         }
         if (fault==DirtyMismatch) *pool.translate(0,guard0)^=1;
@@ -1053,9 +1094,19 @@ static void check(Fault f,unsigned evidence=M7_MATCH|M7_IRQ,ClockMode mode=Echo)
     const bool retain=f==StopFail || f==SmmuSync || f==CpStuck || f==RestoreLost ||
         f==SlumberFailed || f==SlumberFault || f==FillFault || f==FaultStatus ||
         (f>=IdleStuck && f<=TransientOff) || f==RouteLost || f==SyncLost || f==ReleaseLost ||
-        f==BlitFault || f==MismatchFault || f==LimitAndFault;
+        f==BlitFault || f==MismatchFault || f==LimitAndFault || f>=GxTimeout;
     assert(pool.released==!retain && t.released==pool.released && bus.drains==5);
     if (retain) assert(!t.restored);
+    if (f>=Reacquired) {
+        assert(t.drain.order==DrainState::GmuOnly && t.drain.why==BusRelease &&
+               !t.cpStopped && !t.halted && !pool.released && bus.requests==6);
+    } else if (f>=GxTimeout) {
+        constexpr unsigned why[]={GxHalt,GxHalt,GxRelease,GxRelease,GxRelease,GxHalt,ClientAck,BusInUse};
+        assert(t.drain.why==why[f-GxTimeout] && !t.drain.beforeDrop && !pool.released && bus.requests==5);
+        if (f==GxAckHeld || f==GxClearFault)
+            assert(!t.drain.gxRequest && t.drain.gxAck==1 && t.drain.gxClear==(f==GxAckHeld ? 1u:~0u));
+        if (f==CxTaken || f==GxBusy) assert(!bus.gxWrites && !bus.cycles);
+    }
     if (f==CpStuck) assert(bus.halts==1 && t.drain.first==1 && t.drain.last==1 && !t.cpStopped);
     if (f>=IdleStuck && f<=ClockUndoLost) {
         constexpr unsigned causes[]={GmuIdle,BusInUse,ClientAck,ArbiterAck,BusRelease,Counter,
@@ -1126,7 +1177,7 @@ static void check(Fault f,unsigned evidence=M7_MATCH|M7_IRQ,ClockMode mode=Echo)
     if (f==QueueFault) assert(t.stopped==Bandwidth && t.faults[1].lo==hfi+64 && !t.ready);
     if (f==SlumberFault) assert(t.commands && t.faults[1].lo==hfi && !t.slumber);
     if (mode==SurfaceR2 || mode==SurfaceR4) assert(pass && !bus.traps && !bus.farReads && !t.mmuFault &&
-        t.faults[1].raw==0x400 && t.mem.privileged==1031 && t.mem.shared==10920);
+        t.faults[1].raw==0x400 && t.mem.privileged==1031 && t.mem.shared==10936);
     if (!retain)
         for (unsigned i=0;i<4;i++) assert(bus.regs[0x3c03+i]==0x12300+i);
     if (mode==SurfaceR1) assert(pass && t.power.after[1]==0x08000000 && (t.power.indirect&4));
@@ -1169,7 +1220,7 @@ static void check(Fault f,unsigned evidence=M7_MATCH|M7_IRQ,ClockMode mode=Echo)
         if (f==StreamStall) assert(bus.bridge.p.error==4);
         if (f==StreamLog) assert(!bus.bridge.p.count && !t.durable);
     }
-    if (f>=ProbeMissing) {
+    if (f>=ProbeMissing && f<=ProbeFence) {
         assert(!t.commands && !t.recoveryCheck && t.render.pass==RecoveryCopy && t.render.presented==8);
         if (f==ProbeMissing) assert(!t.render.errors && t.drain.path==1);
         if (f==ProbeExtra || f==ProbeWrong) assert(t.drain.path==3 && t.restored);
@@ -1177,7 +1228,7 @@ static void check(Fault f,unsigned evidence=M7_MATCH|M7_IRQ,ClockMode mode=Echo)
     }
     if (pass) {
         unsigned layers=mode==Hidden || mode==NoLayer || mode==Undeclared || mode==LongSession ? 0:mode==Moving ? 48:mode==Unconsumed ? 1:8;
-        assert(t.render.layers==layers && bus.triangles==(mode==LongSession ? 2u:1u) && t.wptr==(mode==LongSession ? 2970u:711+90*layers+(mode==Undeclared ? 990:mode==NoLayer ? 90:0)+(mode==SurfaceR7 ? 123:0)) &&
+        assert(t.render.layers==layers && bus.triangles==(mode==LongSession ? 2u:1u) && t.wptr==(mode==LongSession ? 3150u:711+90*layers+(mode==Undeclared ? 990:mode==NoLayer ? 90:0)+(mode==SurfaceR7 ? 123:0)) &&
                bus.blits==7+layers+(mode==SurfaceR7 ? 4:0));
         assert(t.render.presented==(layers==8 ? 8u:0u) && bus.layer.shown==t.render.presented);
         assert(bus.layer.captures==layers && t.render.pass==RecoveryCopy && t.recoveryCheck);
@@ -1185,7 +1236,15 @@ static void check(Fault f,unsigned evidence=M7_MATCH|M7_IRQ,ClockMode mode=Echo)
                t.render.want==0xff1b2345u && t.render.got==0xff13c8b2u);
         assert(bus.layer.get()==CursorLayer::Closed);
     }
-    if (pass) assert(t.drain.path==3 && !bus.halts && bus.drops==1 && bus.gbifStep==3 &&
+    if (pass) {
+        bool only=mode==IdleHigh;
+        unsigned prime=mode==Primed || mode==AckAfterDrop;
+        assert(t.drain.order==(only ? DrainState::GmuOnly:DrainState::IdleCx) && !t.drain.beforeDrop);
+        assert(!bus.gxWrites && !t.drain.gxAck && !t.drain.gxRequest && !t.drain.gxClear);
+        assert(bus.cycles==(only ? 0:1+prime) && t.drain.prime==prime && !t.drain.postReq);
+        assert(t.drain.postAck==(only ? 3u:0u) && t.drain.cxLatch==(only ? 0u:3u));
+    }
+    if (pass) assert(t.drain.path==3 && !bus.halts && bus.drops==1 &&
         t.drain.stable==2 && t.drain.reset==1 && t.domain.routesBack==7 &&
         t.domain.banksBack==3 && t.domain.synced==3 && bus.regs[0x1fc10]==unsigned(mode==SlowStop) &&
         t.stage==Complete && t.rptr==t.wptr && t.bad==0 && bus.requests==6 &&
@@ -1229,8 +1288,8 @@ int main(int argc,char **argv) {
     for (unsigned i=0;i<Last;i++) check(Fault(i));
     assert(M7Platform(0x100ff,2)==M7_SURFACE_EL2 && !M7Platform(0x100ff,1));
     for (unsigned i=0;i<32;i++) assert(!M7Platform(0x100ff^(1u<<i),2));
-    for (auto m:{SurfaceR1,NoCOn,ExistingPll,SurfaceR2,SurfaceR4,AlreadyNormal,SlowStop,Ifpc,AckAfterDrop,RearmAck,Hidden,Moving,NoLayer,Unconsumed,SurfaceR7,Undeclared,LongSession}) check(Good,M7_REQUIRED,m);
-    for (unsigned tag:{0x2700231fu,0x2701231fu,0x2702231fu,0x2703231fu,0x2704235fu,0x2705235fu,0x2706235fu,0x2707235fu,0x2708235fu,0x2709235fu,0x270a235fu,0x270b235fu,0x270c235fu,0x270d235fu,0x270e235fu,0x270f235fu,0x2710235fu,0x2711235fu,0x2712235fu}) check(Good,tag);
+    for (auto m:{SurfaceR1,NoCOn,ExistingPll,SurfaceR2,SurfaceR4,AlreadyNormal,SlowStop,Ifpc,AckAfterDrop,RearmAck,Primed,IdleHigh,Hidden,Moving,NoLayer,Unconsumed,SurfaceR7,Undeclared,LongSession}) check(Good,M7_REQUIRED,m);
+    for (unsigned tag:{0x2700231fu,0x2701231fu,0x2702231fu,0x2703231fu,0x2704235fu,0x2705235fu,0x2706235fu,0x2707235fu,0x2708235fu,0x2709235fu,0x270a235fu,0x270b235fu,0x270c235fu,0x270d235fu,0x270e235fu,0x270f235fu,0x2710235fu,0x2711235fu,0x2712235fu,0x2713235fu,0x2714235fu,0x2715235fu}) check(Good,tag);
     for (unsigned i=0;i<32;i++) check(Good,M7_REQUIRED^(1u<<i));
     for (unsigned i:{1u,2u,48u,49u,50u,51u}) {
         micro[i]^=1;

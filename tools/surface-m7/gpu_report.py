@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Decode an M7 r1–r20 journal. A completed CP readback never implies Metal support."""
+"""Decode an M7 r1–r23 journal. A completed CP readback never implies Metal support."""
 import argparse
 import json
 import os
@@ -13,7 +13,16 @@ PROBE = runpy.run_path(str(Path(__file__).resolve().parents[1] / "surface-m6/pro
 STAGES = ("no-checkpoint evidence payload allocation command-db power clocks ownership "
           "mapping firmware hfi-ready performance bandwidth core start vote graphics "
           "engine ring fill readback cleanup complete").split()
+AIR_FIELDS = ("event reader function constants raster depth format blend multi "
+              "vdata vparse vlower fdata fparse flower setup publish eligible special packed "
+              "passreject deferred opreject drawreject retry")
+PIPE_FIELDS = "event nofs dsdecl mrtdecl masked srgb floatfmt otherfmt dsactive rtactive attachment loaded replayed queued queueok busy partial"
+ROUTE_FIELDS = ("event thin fat wrapped nodata noair badlib noentry wrongstage duplicate badrange badhash badbc vs fs halfps "
+                "narrowps badtarget badshape badview texture sampler matrix indices vertex fragment readback mixed instance badattr source packed8 halfok")
 FIELDS = {
+    "routews": ROUTE_FIELDS, "routeapp": ROUTE_FIELDS,
+    "pipews": PIPE_FIELDS, "pipeapp": PIPE_FIELDS,
+    "airws": AIR_FIELDS, "airapp": AIR_FIELDS,
     "boot": "rev session evidence display args gmu sqe aqe",
     "wake": "round ticket oldfw oldhfi held off quiet accepted retained fresh",
     "shader": ("event issued wsok appok textured over gpuus targetbytes "
@@ -84,14 +93,15 @@ HEX = set(("rc marker compile build br bv uche cche ways aperture prior limit re
            "gfx_fsr gmu_fsr gfx_syn gmu_syn cache dummy debug hfi_attrs ring syn "
            "far_hi far_lo sid attrs request mask sqe_state busy first last_pixel "
            "mode region control sqe_ctl rb_ctl fault sqe0 sqe1 client arbiter clear counter "
-           "gx_off rpmh ao_busy mismatch routes sync banks ccu token global pipe hw sqe want got").split() + FIELDS["clocks"].split())
+           "gx_off rpmh ao_busy mismatch routes sync banks ccu token global pipe hw sqe want got gxreq gxinit gxack gxclear").split() + FIELDS["clocks"].split())
 LIMIT = 512 * 1024
 BOOT_TAGS = {1: 0x2700231b, 2: 0x2701231b, 3: 0x2702231b, 4: 0x2703231b,
              5: 0x2704235b, 6: 0x2705235b, 7: 0x2706235b, 8: 0x2707235b, 9: 0x2708235b,
-             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b}
+             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b}
 DRAIN_EVENTS = ("ring", "bus", "slumber", "reset", "restore")
 DRAIN_ERRORS = ("none sqe-halt gmu-idle bus-in-use client-ack arbiter-ack bus-release counter "
-                "sleep-reply ao-busy gx-live cm3-reset controls detach unwire clocks device-fault").split()
+                "sleep-reply ao-busy gx-live cm3-reset controls detach unwire clocks device-fault "
+                "gx-halt gx-release").split()
 RENDER_PHASES = ("not-started inspect bus-ready program start-cp init-ring init-idle check-target "
                  "submit-fill fence-wait fill-idle compare verified mode-check mode-readback").split()
 CP_EVENTS = ("entry", "configured", "init-idle", "mode-readback", "before-fill", "readback", "before-stop")
@@ -124,6 +134,8 @@ def read_log(path):
         return data
 
 
+BUS22 = "order prepower prereq preack postreq postack".split()
+BUS21 = "gxreq gxinit gxack gxclear prime latch".split()
 BUS20 = "req initialack redrive beforedrop afterack heldus".split()
 
 
@@ -134,7 +146,13 @@ def parse(line):
     kind = "step" if parts[1].startswith("step=") else parts[1]
     names = FIELDS.get(kind, "").split()
     fields = parts[1 if kind == "step" else 2:]
-    if kind == "drain" and len(fields) == len(names)+len(BUS20):
+    if kind == "service" and len(fields) == len(names)+1:
+        names.append("quiet")
+    if kind == "drain" and len(fields) == len(names)+len(BUS20+BUS21+BUS22):
+        names.extend(BUS20+BUS21+BUS22)
+    elif kind == "drain" and len(fields) == len(names)+len(BUS20)+len(BUS21):
+        names.extend(BUS20+BUS21)
+    elif kind == "drain" and len(fields) == len(names)+len(BUS20):
         names.extend(BUS20)
     if not names or len(names) != len(fields):
         raise ValueError("invalid journal layout")
@@ -153,13 +171,13 @@ def parse(line):
                 (kind == "stream" and name in ("bytes", "dirty")) or
                 (kind == "work" and name in ("framebytes", "blendbytes")) or
                 (kind == "panel" and name == "traffic")):
-            if key != name or not sep or not re.fullmatch("[0-9]{1,12}", raw) or int(raw) > 8192*2880*1920*4:
+            if key != name or not sep or not re.fullmatch("[0-9]{1,13}", raw) or int(raw) > 60000*2880*1920*4:
                 raise ValueError("invalid transfer size")
             values[name] = int(raw)
             continue
         if key != name or not sep or not re.fullmatch("[0-9a-fA-F]{1,10}", raw):
             raise ValueError("invalid journal field")
-        use_hex = kind not in ("shader","apps","beam","service","nested","mixer","final","backing","flip","blit") and name in HEX and (kind, name) not in (("shutdown", "cp"), ("boot", "sqe"), ("stream", "busy"))
+        use_hex = kind not in ("routews","routeapp","pipews","pipeapp","airws","airapp","shader","apps","beam","service","nested","mixer","final","backing","flip","blit") and name in HEX and (kind, name) not in (("shutdown", "cp"), ("boot", "sqe"), ("stream", "busy"))
         value = int(raw, 16 if use_hex else 10)
         if value > 0xffffffff:
             raise ValueError("field overflow")
@@ -275,6 +293,35 @@ def verify_pixels(draw, r, rev, phase):
         raise ValueError("unverified pixel or fence guard")
 
 
+def powered_release(sample):
+    return (not sample["gxreq"] and not sample["gxinit"] and
+            sample["gxack"] != 0xffffffff and sample["gxack"] & 1 and
+            not sample["gxclear"] & 1 and sample["latch"] == 3 and
+            all(sample[k] != 0xffffffff for k in ("client", "arbiter", "clear")))
+
+
+def verify_idle_bus(sample, history, index):
+    # Fenced normal paths do not touch the GX halt register. A preexisting
+    # level of 3 is explicitly *not* an acknowledgement of a CX write.
+    if (sample["order"] not in (1, 3) or sample["path"] == 2 or
+            any(sample[k] for k in ("gxreq", "gxinit", "gxack", "gxclear", "beforedrop",
+                                    "req", "prereq", "postreq")) or
+            any(sample[k] == 0xffffffff for k in ("initialack", "afterack", "prepower", "preack", "postack")) or
+            sample["postack"] not in (0,3) or sample["redrive"] != sample["prime"] or
+            (index == 2 and sample["prepower"] != sample["gx_off"]) or
+            (index >= 3 and sample["postack"] != history[2]["postack"])):
+        raise ValueError("invalid idle CX ownership or power transition")
+    if sample["order"] == 3:
+        if (sample["path"] != 3 or sample["idle"] or sample["prepower"] & 3 or
+                any(sample[k] != 3 for k in ("initialack","afterack","preack")) or
+                any(sample[k] for k in ("prime","latch","client","arbiter","heldus")) or
+                sample["clear"] != 3):
+            raise ValueError("unverified GMU-only slumber")
+    elif (sample["prime"] != int(bool(sample["preack"] & 3)) or sample["latch"] != 3 or
+          not sample["client"] & 1 or not sample["arbiter"] & 2 or sample["clear"] & 3):
+        raise ValueError("unverified idle CX cycle")
+
+
 def verify_drain(history, cp, path=1):
     """Require ordered evidence through the point where the wired pool can be reused."""
     if len(history) != 5 or cp[-1]["busy"] & ~1:
@@ -289,11 +336,16 @@ def verify_drain(history, cp, path=1):
             if any(sample[k] for k in ("idle", "client", "arbiter", "clear", "counter", "gx_off")):
                 raise ValueError("premature bus halt")
             continue
-        if "beforedrop" in sample and (sample["beforedrop"]!=1 or sample["afterack"]==0xffffffff):
+        if "order" in sample:
+            verify_idle_bus(sample, history, i)
+        elif "gxack" in sample and not powered_release(sample):
+            raise ValueError("unverified GX/CX release")
+        if "order" not in sample and "beforedrop" in sample and (sample["beforedrop"]!=1 or sample["afterack"]==0xffffffff):
             raise ValueError("unconfirmed powered handshake")
         if (any(sample[k] == 0xffffffff for k in ("client", "arbiter", "counter", "gx_off", "rpmh")) or
                 sample["idle"] not in (0, 3) or (sample["idle"] == 3 and not sample["gx_off"] & 1) or
-                not sample["client"] & 1 or not sample["arbiter"] & 2 or sample["clear"] & 3 or
+                (sample.get("order") != 3 and
+                 (not sample["client"] & 1 or not sample["arbiter"] & 2 or sample["clear"] & 3)) or
                 any(sample[k] != history[1][k] for k in ("idle", "client", "arbiter", "clear", "counter"))):
             raise ValueError("unverified GBIF drain")
         if i >= 3 and (sample["ao_busy"] & (1 << 30) or not sample["gx_off"] & 1 or
@@ -552,7 +604,7 @@ def verify_stream(result, begin, live=False):
                         validate_apps(result["apps_history"][index], d, row["event"], nested)
                         beam, svc = (result[k+"_history"][index] for k in ("beam","service"))
                         if (beam["event"] != row["event"] or svc["event"] != row["event"] or
-                                beam["attempt"] > 1 or svc["ticks"] > 30000 or svc["end"] > 6 or
+                                beam["attempt"] > 1 or (result["boot"]["rev"]<22 and svc["ticks"] > 30000) or svc["end"] > 6 or
                                 (svc["end"] and row["event"] != 2) or
                                 (svc["end"] == 2 and (w["round"] or svc["ticks"] < 1000)) or
                                 svc["checked"] != source["check"]*panel or svc["firstus"] > w["peakus"] or
@@ -588,7 +640,7 @@ def verify_stream(result, begin, live=False):
                     (target["cmdack"] == 1 and not target["checkcopy"]) or
                     (target["checkfill"] and not row["ws"]) or
                     target["event"] != row["event"] or mapped != panels[0]["mapped"] or mapped > 1 or
-                    result["iommu"]["pages"] != (11951 if result["boot"]["rev"]>=20 else 11934 if result["boot"]["rev"]>=18 else 11910)+extra+mapped*(panel//4096) or
+                    result["iommu"]["pages"] != (11967 if result["boot"]["rev"]>=23 else 11951 if result["boot"]["rev"]>=20 else 11934 if result["boot"]["rev"]>=18 else 11910)+extra+mapped*(panel//4096) or
                     (not mapped and (published or erases or traffic or target["panelus"])) or
                     (mapped and (not frames-scan+blends <= published <= (frames-scan)*8+blends or row["dirty"] != framebytes or
                                  not 4*(blends+erases) <= traffic-framebytes+scan*panel <= blendbytes+erases*262144)) or
@@ -604,7 +656,7 @@ def verify_stream(result, begin, live=False):
                     (index and any(work[index-1][k] > w[k] for k in w if k != "event"))):
                 raise ValueError("inconsistent compositor work")
         transfers = uploads+copies+fills+clears
-        if (n > 8192 or n != ready+frames+probe+transfers+draws+blends+published+erases or row["begin"] != begin or
+        if (n > (60000 if result["boot"]["rev"]>=22 else 8192) or n != ready+frames+probe+transfers+draws+blends+published+erases or row["begin"] != begin or
                 row["ready"] != ready or row["bad"] or row["err"] or row["ws"] > row["opened"] or
                 probe > row["ws"] or row["returned"] > 2 or (row["returned"] and not row["ws"]) or
                 (transfers and not row["opened"]) or (row["event"] < 2 and n != row["event"])):
@@ -621,6 +673,21 @@ def verify_stream(result, begin, live=False):
         if "shader_history" in result:
             sh=result["shader_history"][index]
             issued=sh["issued"]
+            if "airws_history" in result:
+                names = ("airws", "airapp")
+                if "pipews_history" in result:
+                    names += ("pipews", "pipeapp")
+                if "routews_history" in result:
+                    names += ("routews", "routeapp")
+                    for who in ("ws", "app"):
+                        if result["route"+who+"_history"][index]["halfok"]>sh[who+"ok"]:
+                            raise ValueError("invalid FP16 shader receipt")
+                for kind in names:
+                    details=result[kind+"_history"]
+                    detail=details[index]
+                    if (detail["event"]!=row["event"] or
+                            (index and any(detail[k]<details[index-1][k] for k in detail if k!="event"))):
+                        raise ValueError("invalid AIR diagnostics")
             if (sh["event"]!=row["event"] or issued>draws-a["drawtest"] or
                     sh["wsok"]>win["wsdraw"] or sh["appok"]>draws-a["drawtest"]-win["wsdraw"] or
                     sh["wsok"]+sh["appok"]>issued or max(sh["textured"],sh["over"])>issued or
@@ -661,8 +728,10 @@ def verify_stream(result, begin, live=False):
                               pending_flip=bool(queue["pending"]), indexed_scanout_flips=final["flips"])
             if "shader_history" in result:
                 result.update(windowserver_shader_draws=sh["wsok"], app_shader_draws=sh["appok"],
-                              windowserver_shader_verified=bool(sh["wsok"] and result["ws_handshake_verified"]),
-                              app_shader_verified=bool(sh["appok"]))
+                              windowserver_shader_verified=bool(sh["wsok"] and result["ws_handshake_verified"]
+                                    and ("airws_history" not in result or sh["wcommit"])),
+                              app_shader_verified=bool(sh["appok"] and
+                                    ("airapp_history" not in result or sh["acommit"])))
             result.update(scanout_flips=d["flips"], dpu_latch_verified=bool(d["flips"]),
                           hardware_cursor_updates=d["moves"], hardware_cursor_verified=bool(d["moves"]),
                           native_draw_probe_verified=bool(a["drawtest"] and a["drawack"] == 1 and row["ws"]),
@@ -791,6 +860,10 @@ def decode(data, fat=None):
     pending_triangle = False
     for line in lines:
         kind, values = parse(line.decode("ascii"))
+        if kind == "service" and (("quiet" in values) != (rev >= 22) or
+                (rev >= 22 and (values["quiet"] > values["ticks"] or
+                 values["end"] not in (0,3,4,5)))):
+            raise ValueError("invalid idle interval")
         if pending_triangle:
             a = raster[-1]
             if (kind != "triangle" or values["done"] != a["done"] or
@@ -876,7 +949,7 @@ def decode(data, fat=None):
             streams.append(values)
             continue
         if kind in ("raster", "raster8"):
-            if (rev not in ((8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20) if kind == "raster8" else (7,)) or stage != 20 or len(cp) != 6 or drain or expected != ["step"] or
+            if (rev not in ((8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23) if kind == "raster8" else (7,)) or stage != 20 or len(cp) != 6 or drain or expected != ["step"] or
                     len(replies) != 5 or cp[-1]["event"] != 6):
                 raise ValueError("misplaced 2D checkpoint")
             raster.append(raster_record(values, raster, rev))
@@ -884,8 +957,25 @@ def decode(data, fat=None):
             continue
         if kind == "drain":
             event = values["event"]
-            if ("beforedrop" in values) != (rev >= 20):
+            if ("order" in values) != (rev >= 22):
+                raise ValueError("wrong CX sequence revision")
+            if rev >= 22 and (values["order"] > 3 or
+                    (values["order"]==3 and (values["path"]!=3 or values["redrive"] or
+                     values["prime"] or values["latch"] or values["beforedrop"])) or
+                    (event == 1 and any(values[k] for k in BUS22)) or
+                    (event <= 2 and (values["postreq"] or values["postack"])) or
+                    (event > 2 and len(drain)>=2 and any(values[k]!=drain[1][k] for k in BUS22[:4])) or
+                    (event > 3 and len(drain)>=3 and any(values[k]!=drain[2][k] for k in BUS22[4:])) or
+                    (values["order"] and (values["order"]==2) != (values["path"]==2))):
+                raise ValueError("inconsistent CX stop order")
+            if (("beforedrop" in values) != (rev >= 20) or ("gxack" in values) != (rev >= 21) or
+                    (rev < 21 and values["why"] >= 17)):
                 raise ValueError("wrong GBIF revision")
+            if rev >= 21 and ((event==1 and any(values[k] for k in BUS21)) or
+                    (event>2 and len(drain)>=2 and any(values[k]!=drain[1][k] for k in BUS21)) or
+                    values["prime"]>1 or values["latch"] not in (0,3) or
+                    (values["beforedrop"] and not powered_release(values))):
+                raise ValueError("inconsistent GX/CX handshake")
             if rev >= 20 and ((event==1 and any(values[k] for k in BUS20)) or
                     (event>2 and len(drain)>=2 and any(values[k]!=drain[1][k] for k in BUS20)) or
                     values["redrive"]>1 or values["beforedrop"]>1 or
@@ -942,7 +1032,13 @@ def decode(data, fat=None):
                            "beam": [], "service": [], **extra16}
             elif rev >= 17:
                 extra16 = {"apps": [], "beam": [], "service": [], **extra16}
-            if rev >= 20:
+            if rev >= 23:
+                extra16 = {"routews": [], "routeapp": [], **extra16}
+            if rev >= 22:
+                extra16 = {"pipews": [], "pipeapp": [], **extra16}
+            if rev >= 21:
+                extra16 = {"shader": [], "airws": [], "airapp": [], **extra16}
+            elif rev >= 20:
                 extra16 = {"shader": [], **extra16}
             if rev not in BOOT_TAGS:
                 raise ValueError("unsupported revision")
@@ -1104,6 +1200,13 @@ def decode(data, fat=None):
             result["live_checkpoint"] = {k: v for k, v in snapshot.items()
                                          if result.get(k) != v or k not in result}
             result["live_checkpoint"]["jobs"] = streams[-1]["count"]
+            if rev >= 22:
+                svc = snapshot["service_history"][-1]
+                result["live_checkpoint"].update(idle_power_management="pending",
+                    ticks=svc["ticks"], quiet_ticks=svc["quiet"],
+                    sustained_present=bool(svc["ticks"]>1000 and any(
+                        earlier["ticks"]>=1000 and sample["frames"]<streams[-1]["frames"]
+                        for earlier,sample in zip(snapshot["service_history"],streams))))
             if rev >= 17:
                 # Proof of work after restart is useful even if power was
                 # removed before a second clean shutdown could be recorded.
@@ -1179,7 +1282,7 @@ def decode(data, fat=None):
         return result
     slices = p["slices"]
     n = bin(slices).count("1")
-    pages = dict(R3_PAGES, shared=10920 if rev >= 20 else 10903 if rev >= 18 else 10879 if rev >= 12 else 79) if rev >= 7 else R3_PAGES
+    pages = dict(R3_PAGES, shared=10936 if rev >= 23 else 10920 if rev >= 20 else 10903 if rev >= 18 else 10879 if rev >= 12 else 79) if rev >= 7 else R3_PAGES
     if rev >= 3 and (traps or initial_pages != pages or rows["pages"] != pages):
         raise ValueError("unverified page attributes")
     if rev >= 6:
@@ -1209,7 +1312,7 @@ def decode(data, fat=None):
             (boot["gmu"], boot["sqe"], boot["aqe"]) == (117596, 119828, 31940) and
             0 < slices <= 7 and p["chip"] == 0x44060000 + n*16 and
             p["gmem"] == n*5376*1024 and p["fw"] and not p["fail"] and
-            rows["votes"]["phase"] == 5 and m["pages"] == ((11951 if rev>=20 else 11934 if rev>=18 else 11910)+(10800 if displays and displays[0]["route"]==2 else 0)+(5400*panels[0]["mapped"] if panels else 0) if rev >= 12 else 1110 if rev >= 7 else 1103) and m["bind"] == 1 and
+            rows["votes"]["phase"] == 5 and m["pages"] == ((11967 if rev>=23 else 11951 if rev>=20 else 11934 if rev>=18 else 11910)+(10800 if displays and displays[0]["route"]==2 else 0)+(5400*panels[0]["mapped"] if panels else 0) if rev >= 12 else 1110 if rev >= 7 else 1103) and m["bind"] == 1 and
             not (m["reject"] | m["fsr"] | m["gfsr"] | r["cm3"] | r["cp"] |
                  (r["irq"] & ~1) | r["bad"]) and r["rptr"] == r["wptr"] == (rows["render"]["tail"] if rev >= 7 else 277) and
             r["cookie"] == r["seen"] != 0 and r["restore"] == 1 and
@@ -1229,9 +1332,9 @@ def decode(data, fat=None):
 
 
 def latest_desktop(directory, fat):
-    """Summarize r14–r20 leases from the latest EFI boot. Ignore earlier boots."""
+    """Summarize r14–r23 leases from the latest EFI boot. Ignore earlier boots."""
     slots, damaged = PROBE["slots"](fat)
-    rev = next((i for i in (14,15,16,17,18,19,20) if slots and slots[-1]["board"] >> 32 == BOOT_TAGS[i] | 4), None)
+    rev = next((i for i in (14,15,16,17,18,19,20,21,22,23) if slots and slots[-1]["board"] >> 32 == BOOT_TAGS[i] | 4), None)
     if not rev or damaged:
         raise ValueError("missing or damaged desktop EFI record")
     session = slots[-1]["session"]
@@ -1276,7 +1379,16 @@ def latest_desktop(directory, fat):
             entry["live_checkpoint"] = report["live_checkpoint"]
         if "pre_shutdown" in report:
             entry["pre_shutdown"] = report["pre_shutdown"]
-            entry["drain_error"] = report["drain_error"]
+        entry["drain_error"] = report.get("drain_error")
+        entry["drain"] = (report.get("drain_history") or [None])[-1]
+        if rev>=21:
+            groups = ["airws", "airapp"]
+            if rev>=22:
+                groups.extend(("pipews", "pipeapp"))
+            if rev>=23:
+                groups.extend(("routews", "routeapp"))
+            for name in groups:
+                entry[name] = (report.get(name+"_history") or [None])[-1]
         if rev>=20:
             if report.get("shader_history"):
                 entry["shader"]=report["shader_history"][-1]
@@ -1324,13 +1436,14 @@ def latest_desktop(directory, fat):
     contiguous = all(row["round"] == i and row["slot"] == rows[0]["slot"]+i
                      for i, row in enumerate(rows))
     clean = contiguous and all(row["controlled_recovery_verified"] for row in rows)
-    cycle = bool(rev >= 17 and len(rows) >= 2 and rows[0]["round"] == 0 and
+    cycle = bool(17 <= rev < 22 and len(rows) >= 2 and rows[0]["round"] == 0 and
                  rows[1]["round"] == 1 and rows[1]["slot"] == rows[0]["slot"]+1 and
                  rows[0]["controlled_recovery_verified"] and rows[0]["service"] and
                  rows[0]["service"]["end"] == 2 and
                  ((rows[1]["gpu_wake_verified"] and rows[1]["gpu_panel_fence_verified"]) or
                   rows[1].get("live_checkpoint", {}).get("resumed_presentation")))
     return dict(sessions=rows, completed_totals=totals, complete=clean,
+                idle_power_management="pending" if rev>=22 else "experimental",
                 automatic_resume_presented=cycle,
                 gpu_restart_verified=bool(clean and len(rows) > 1 and
                                           all(row["gpu_panel_fence_verified"] for row in rows) and
@@ -1343,7 +1456,7 @@ if __name__ == "__main__":
     parser.add_argument("journal", type=Path, nargs="?")
     parser.add_argument("--efi", type=Path, help="SURFLOG/M66.BIN")
     parser.add_argument("--latest-desktop", type=Path, metavar="DIR",
-                        help="summarize all r14–r20 journals from the latest EFI boot")
+                        help="summarize all r14–r23 journals from the latest EFI boot")
     args = parser.parse_args()
     if args.latest_desktop and (args.journal or not args.efi):
         parser.error("--latest-desktop requires --efi and no individual journal")

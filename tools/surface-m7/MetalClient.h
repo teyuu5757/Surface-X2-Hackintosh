@@ -50,12 +50,27 @@ class SurfaceMetalClient : public IOUserClient {
         }
         if (!Broker::read(hello)) return kIOReturnBadArgument;
         // Front-end telemetry never qualifies as a completed shader job.
-        if (selector==22) {
-            if (!a->scalarInput || a->scalarInputCount!=8 || a->scalarOutputCount ||
+        if (selector==23) {
+            if (!a->scalarInput || a->scalarInputCount!=16 || a->scalarOutputCount ||
                 in || out || a->structureInputSize || a->structureOutputSize) return kIOReturnBadArgument;
-            for (unsigned i=0;i<8;i++) if (a->scalarInput[i]>65535) return kIOReturnBadArgument;
-            for (unsigned i=0;i<8;i++)
-                Broker::increment((ws ? b.frontWS:b.frontApp)[i],unsigned(a->scalarInput[i]));
+            for (unsigned i=0;i<16;i++)
+                if (a->scalarInput[i]>65535) return kIOReturnBadArgument;
+            auto *counts=ws ? b.stagesWS:b.stagesApp;
+            for (unsigned i=0;i<16;i++) Broker::increment(counts[i],unsigned(a->scalarInput[i]));
+            return kIOReturnSuccess;
+        }
+        if (selector==22 || selector==24) {
+            // io_scalar_inband64_t carries at most 16 values. Validate
+            // both lanes in every word before updating either account.
+            if (!a->scalarInput || a->scalarInputCount!=16 || a->scalarOutputCount ||
+                in || out || a->structureInputSize || a->structureOutputSize) return kIOReturnBadArgument;
+            for (unsigned i=0;i<16;i++)
+                if (a->scalarInput[i]&0xffff0000ffff0000ULL) return kIOReturnBadArgument;
+            auto *counts=selector==24 ? (ws ? b.routeWS:b.routeApp):(ws ? b.frontWS:b.frontApp);
+            for (unsigned i=0;i<16;i++) {
+                Broker::increment(counts[i*2],unsigned(a->scalarInput[i]));
+                Broker::increment(counts[i*2+1],unsigned(a->scalarInput[i]>>32));
+            }
             return kIOReturnSuccess;
         }
         // One private, non-executable data packet. Snapshot the dimensions
@@ -64,10 +79,13 @@ class SurfaceMetalClient : public IOUserClient {
             if (!in || !out || in==out || !a->scalarInput || a->scalarInputCount!=4 ||
                 a->scalarOutputCount) return kIOReturnBadArgument;
             for (unsigned i=0;i<4;i++) if (a->scalarInput[i]>4096) return kIOReturnBadArgument;
-            Shape shape{panelWidth,unsigned(a->scalarInput[0]),unsigned(a->scalarInput[3]),0,
+            // The low two bits select a reviewed IB, bit 2 doubles the
+            // source texel size. Shape::valid rejects every higher bit.
+            const unsigned mode=unsigned(a->scalarInput[3]);
+            Shape shape{panelWidth,unsigned(a->scalarInput[0]),mode&3,mode>>2,
                         unsigned(a->scalarInput[1]),unsigned(a->scalarInput[2])};
             if (!shape.valid(LayerDraw)) return kIOReturnBadArgument;
-            const unsigned tex=shape.visibleW*shape.visibleH*4, bytes=shape.bytes();
+            const unsigned tex=shape.layerSourceBytes(), bytes=shape.bytes();
             if (out->getLength()!=bytes || in->getLength()!=4096+tex+bytes ||
                 (a->structureInputSize && a->structureInputSize!=in->getLength()) ||
                 (a->structureOutputSize && a->structureOutputSize!=bytes)) return kIOReturnBadArgument;
@@ -84,6 +102,7 @@ class SurfaceMetalClient : public IOUserClient {
                     in->readBytes(4096+tex,b.output,bytes)==bytes) {
                     rc=kIOReturnIOError;
                     if (b.execute(LayerDraw,shape) && out->writeBytes(0,b.output,bytes)==bytes) {
+                        if (shape.x>=2) ++(ws ? b.p.halfWS:b.p.halfApp);
                         if (ws) {++b.p.layerWS; ++b.p.wsDraw;}
                         else ++b.p.layerApp;
                         Broker::add(b.delivered);
