@@ -9,7 +9,7 @@
 // Only for the host state-machine tests without local shader assets. No
 // rasterizer or shader is emulated. The release tests use the signed-off IB.
 namespace m7 {
-static unsigned snapTriangle[1371]{},snapWindow[3977]{},snapLayer[6284]{};
+static unsigned snapTriangle[1371]{},snapWindow[3977]{},snapLayer[6348]{};
 struct HostTemplate {
     HostTemplate() {
         auto *r=snapTriangle+1080;
@@ -205,6 +205,13 @@ struct Bus {
     unsigned ticks() {return us;}
     unsigned level() {return fault==WrongLevel ? 1:2;}
     void clean(void *,unsigned) {}
+    bool canWitness() {return directTest>=4;}
+    unsigned sampleNs=0;
+    unsigned witnessTime(unsigned phase) {
+        return sampleNs+=phase==0 ? 65000:phase==2 && (directTest==5 || directTest==9) ?
+            53000:phase==1 && directTest==10 ? 28000:6500;
+    }
+    void sourceBarrier() {}
     void cleanSource(const uint8_t *,unsigned) {}
     void invalidate(void *ptr,unsigned size) {
         if (fault==FenceChanged && regs[0x807]==277 && size==2*page &&
@@ -516,7 +523,7 @@ struct Bus {
         std::vector<uint8_t> image(panelBytes,0x51),output(panelBytes),shadow(panelBytes);
         FrameSource view{};
         view.memory=this;
-        view.layout=directTest==3 ? 0:3;
+        view.layout=directTest>=4 && directTest!=7 ? 1:directTest==3 ? 0:3;
         view.hold=[](void *p) {return ++static_cast<Bus *>(p)->pins==1;};
         view.drop=[](void *p) {assert(--static_cast<Bus *>(p)->pins==0);};
         view.segment=[](void *,uint64_t n,unsigned &len)->uint64_t {
@@ -576,7 +583,7 @@ struct Bus {
             assert(b.p.verifiedSource && b.p.direct==k && b.p.wsDirect==k);
             assert((image==shadow)==(k==0));
         }
-        assert(b.p.unmaps==3 && b.p.count==5 && b.p.flips==2);
+        assert(b.p.unmaps==3 && b.p.count==5+b.p.tests && b.p.flips==2);
     }
     void serve(Broker &b) {
         if (directTest) {directSession(b);return;}
@@ -711,6 +718,25 @@ struct Bus {
                 regs[0x806]=tail;
                 return;
             }
+            if (canWitness() && bridge.p.tests<2) {
+                using T=Trial<Bus,Pool>;
+                unsigned *ib=r+pos+47;
+                unsigned k=bridge.p.tests;
+                assert(ib[5]==windowVA+0x4000 && ib[7]==1084 && !pins);
+                for (unsigned off=0;off<panelBytes;off+=page) {
+                    bool wb=Tables<Pool>::witnessWB(off/page,k);
+                    assert((pool.pte(Gfx,importVA+off)&4095)==(wb ? snoopReadOnly:metalReadOnly));
+                    assert(pool.translate(Gfx,importVA+off)==pool.translate(Gfx,sourceVA+off));
+                    auto *dst=pool.translate(Gfx,resultVA+off);
+                    memcpy(dst,pool.translate(Gfx,sourceVA+off),page);
+                    if (off<T::witnessBytes && directTest!=5 && directTest<8 && (!wb || directTest==6))
+                        for (unsigned i=7*k;i<page/4;i+=16) dst[i]=T::before((off/4)+i);
+                }
+                *pool.translate(0,fence+192)=*pool.translate(0,fence+64)=ib[20];
+                *pool.translate(0,fence+128)=3;
+                regs[0x806]=tail;
+                return;
+            }
             if (directTest && directTest!=3) {
                 // Decode the actual user-independent indexed packet before
                 // modelling the pixel output. No GPU timing is simulated.
@@ -734,7 +760,7 @@ struct Bus {
 #endif
                 for(unsigned off=0;off<panelBytes;off+=page) {
                     uint64_t expected=0x200000000ULL+2*(off&~16383u)+(off&16383u);
-                    assert(pool.pte(Gfx,importVA+off)==(expected|metalReadOnly|panelXN));
+                    assert(pool.pte(Gfx,importVA+off)==(expected|((directTest==4 || directTest==8) ? snoopReadOnly:metalReadOnly)|panelXN));
                     if (slot) assert(pool.pte(Gfx,dest+off)==
                         ((bridge.dpu.base+(slot-1)*panelBytes+off)|panelXN|sharedPage));
                     void *dst=slot ? panelOut+off:static_cast<void *>(pool.translate(Gfx,resultVA+off));
@@ -1257,7 +1283,7 @@ int main(int argc,char **argv) {
         micro=file(argv[1],117596); mainSQ=file(argv[2],119828);auxAQ=file(argv[3],31940);
     } else {assert(argc==1);synthetic();}
     assert(images().valid());
-    for (unsigned direct:{1u,2u,3u}) {
+    for (unsigned direct:{1u,2u,3u,4u,5u,6u,7u,8u,9u,10u}) {
         Pool pool{};
         Bus bus(pool,Good,LongSession);
         bus.directTest=direct;
@@ -1265,8 +1291,18 @@ int main(int argc,char **argv) {
         bus.bridge.dpu.enabled=2;
         Trial<Bus,Pool> t(bus,pool,images());
         assert(t.run(M7_REQUIRED)==(direct!=2));
+        if (direct>=4) {
+            const auto &p=bus.bridge.p;
+            assert(p.tests==2 && p.proven==(direct==4 || direct==7 || direct==8));
+            assert(p.cached==((direct==4 || direct==8) ? 3:0) && p.cached+p.cleaned==3);
+            assert(p.verifiedWB==(direct==4 || direct==8) && p.wbStale==(direct==6 ? 4096u:0u));
+            assert(p.controlStale==(direct==5 || direct>=8 ? 0u:4096u) && !p.unexpected);
+            assert(p.method==(direct==8 ? 2u:direct==4 || direct==7 ? 1u:0u));
+            assert(p.resident==((direct==5 || direct==9 || direct==10) ? 0u:3u));
+        }
         assert(!bus.pins && t.released && t.restored && t.domain.synced==3);
     }
+    puts("PASS paired WB witnesses, stale reads, inconclusive control and tiled fallback");
     puts("PASS indexed WS screen package, two fenced scanout slots, corrupted private frame rejected");
     for (unsigned mode=0;mode<9;mode++) {
         Pool pool{};
@@ -1289,7 +1325,7 @@ int main(int argc,char **argv) {
     assert(M7Platform(0x100ff,2)==M7_SURFACE_EL2 && !M7Platform(0x100ff,1));
     for (unsigned i=0;i<32;i++) assert(!M7Platform(0x100ff^(1u<<i),2));
     for (auto m:{SurfaceR1,NoCOn,ExistingPll,SurfaceR2,SurfaceR4,AlreadyNormal,SlowStop,Ifpc,AckAfterDrop,RearmAck,Primed,IdleHigh,Hidden,Moving,NoLayer,Unconsumed,SurfaceR7,Undeclared,LongSession}) check(Good,M7_REQUIRED,m);
-    for (unsigned tag:{0x2700231fu,0x2701231fu,0x2702231fu,0x2703231fu,0x2704235fu,0x2705235fu,0x2706235fu,0x2707235fu,0x2708235fu,0x2709235fu,0x270a235fu,0x270b235fu,0x270c235fu,0x270d235fu,0x270e235fu,0x270f235fu,0x2710235fu,0x2711235fu,0x2712235fu,0x2713235fu,0x2714235fu,0x2715235fu}) check(Good,tag);
+    for (unsigned tag:{0x2700231fu,0x2701231fu,0x2702231fu,0x2703231fu,0x2704235fu,0x2705235fu,0x2706235fu,0x2707235fu,0x2708235fu,0x2709235fu,0x270a235fu,0x270b235fu,0x270c235fu,0x270d235fu,0x270e235fu,0x270f235fu,0x2710235fu,0x2711235fu,0x2712235fu,0x2713235fu,0x2714235fu,0x2715235fu,0x2716235fu,0x2717235fu,0x2718235fu,0x2719235fu,0x271a235fu,0x271b235fu,0x271c235fu}) check(Good,tag);
     for (unsigned i=0;i<32;i++) check(Good,M7_REQUIRED^(1u<<i));
     for (unsigned i:{1u,2u,48u,49u,50u,51u}) {
         micro[i]^=1;

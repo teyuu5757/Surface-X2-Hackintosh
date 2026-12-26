@@ -394,7 +394,7 @@ IOReturn SurfaceDisplay::get_timing_attributes_gated(IOMFB::RefreshTimingAttribu
 IOReturn SurfaceDisplay::callPlatformFunction(const OSSymbol *name,bool wait,void *task,
                                               void *security,void *props,void *client)
 {
-    if (!name || !name->isEqualTo("SurfaceMetalBrokerR23"))
+    if (!name || !name->isEqualTo("SurfaceMetalBrokerR30"))
         return IOMobileFramebufferLegacy::callPlatformFunction(name,wait,task,security,props,client);
     // The display owns the worker and buffers. The accelerator owns its
     // IOUserClient. Only this in-kernel call returns a broker reference.
@@ -487,6 +487,13 @@ bool SurfaceDisplay::start(IOService *provider)
 #ifdef SURFACE_M7
     // Bare GOP has a single scanout. Keep the r8 WindowServer contract
     // and its lazy CPU allocations even if the GPU worker never starts.
+    transfers.trace.data=IONewZero(m7::PresentationLog::Data,1);
+    transfers.trace.stamp=[]() -> unsigned {
+        uint64_t t,ns;
+        clock_get_uptime(&t);
+        absolutetime_to_nanoseconds(t,&ns);
+        return unsigned(ns/1000);
+    };
     scan.broker=&transfers;
     if (transfers.console) engine.connect(transfers);
     scan.layer=static_cast<m7::CursorLayer *>(IOMallocZero(sizeof(m7::CursorLayer)));
@@ -544,6 +551,7 @@ void SurfaceDisplay::free()
 #endif
 #ifdef SURFACE_M7
     engine.close();
+    if (transfers.trace.data) IODelete(transfers.trace.data,m7::PresentationLog::Data,1);
     if (scan.layer) IOFree(scan.layer,sizeof(m7::CursorLayer));
 #endif
     if (scan.desktop) IOFree(scan.desktop, scan.width * scan.height * 4);

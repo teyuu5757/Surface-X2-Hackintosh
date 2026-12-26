@@ -64,6 +64,10 @@ inline bool layerData(const unsigned *u,Shape s) {
         u[24]!=layerFloat(s.visibleW) || u[25]!=layerFloat(s.visibleH)) return false;
     // The source stride flag must agree with the number of bytes copied.
     if ((u[27]==layerFloat(2))!=bool(s.y) || (s.y && !u[26])) return false;
+    // Only two boolean switches in the r30 fragment program. No sampler
+    // descriptors or application-selected ISA cross this boundary.
+    if ((u[113] && (u[113]!=layerFloat(1) || u[26]!=layerFloat(1))) ||
+        (u[114] && (u[114]!=layerFloat(1) || !u[26]))) return false;
     for (unsigned i=26;i<=31;i++) if (u[i] && u[i]!=layerFloat(1) && u[i]!=layerFloat(2)) return false;
     return true;
 }
@@ -107,6 +111,10 @@ struct Progress {
     unsigned wsMatch=0,wsDirect=0,wsClear=0,wsDraw=0;
     unsigned imports=0,verifiedSource=0,direct=0,stageFallback=0,pinReject=0;
     unsigned pinUs=0,unpinUs=0,verifyUs=0,unmaps=0;
+    unsigned tests=0,controlStale=0,wbStale=0,unexpected=0,proven=0,trialUs=0;
+    unsigned coldNs[2]{},hotNs[2]{},afterNs[2]{},resident=0,method=0;
+    unsigned cached=0,cleaned=0,verifiedWB=0,refusedWB=0;
+    unsigned pinSamples=0,pinSegments=0,holdUs=0,mapUs=0,cleanUs=0,syncUs=0,maxMap=0,maxClean=0;
     unsigned count=0, calibrated=0, uploads=0, probes=0, frames=0, fallback=0;
     unsigned gpuUs=0, peakUs=0, wraps=0, last=0, cursorFrames=0;
     uint64_t bytes=0, dirty=0, frameBytes=0, blendBytes=0;
@@ -153,7 +161,79 @@ struct DisplayLink {
     unsigned copy=0,low=0,cover=0,clockMask=0,counter=0,checks=0,tries=0;
     unsigned enabled=0,fail=0,slot=0,moves=0,hidden=0,restored=0,lost=0;
 };
+// X1EGopDisplay eaa3489 separates programming from confirmed scanout.
+// The X2 display gate is the sole producer. Export a bounded read-only
+// timing history, never IOSurface IDs, pixels, addresses or cursor details.
+// Each slot is published only after all fields are complete. Reads do not
+// take the GPU lease or extend its lifetime.
+struct PresentationLog {
+    static constexpr unsigned capacity=128;
+    // Per-store timing from WindowServer, not a GPU receipt. It follows the
+    // same one-shot ticket through asynchronous scanout as the route. Never
+    // report a replaced, unmatched or expired ticket on a subsequent flip.
+    struct Cost { unsigned field[20]; };
+    struct Entry { unsigned sequence,submit,confirm,route,shaders,epoch; Cost cost; };
+    // SurfaceDisplay must stay inside the 16 KiB kalloc type limit.
+    // Optional, owned for the same lifetime as the display and its broker.
+    struct Data {
+        Entry slots[capacity];
+        unsigned legacyWS[3],auditWS[32];
+        Cost pending[8],active;
+    };
+    static_assert(sizeof(Data)<=16384);
+    Data *data=nullptr;
+    unsigned latest=0,start=0,route=0,shaders=0,epoch=0;
+    unsigned (*stamp)()=nullptr;
+    void latch(unsigned us) {
+        if (!data) return;
+        unsigned seq=__atomic_load_n(&latest,__ATOMIC_RELAXED)+1;
+        if (!seq) return;
+        auto &slot=data->slots[seq%capacity];
+        __atomic_store_n(&slot.sequence,0,__ATOMIC_SEQ_CST);
+        __atomic_store_n(&slot.submit,start,__ATOMIC_RELEASE);
+        __atomic_store_n(&slot.confirm,us,__ATOMIC_RELEASE);
+        __atomic_store_n(&slot.route,route,__ATOMIC_RELEASE);
+        __atomic_store_n(&slot.shaders,shaders,__ATOMIC_RELEASE);
+        __atomic_store_n(&slot.epoch,epoch,__ATOMIC_RELEASE);
+        for (unsigned i=0;i<20;i++)
+            __atomic_store_n(&slot.cost.field[i],data->active.field[i],__ATOMIC_RELEASE);
+        __atomic_store_n(&slot.sequence,seq,__ATOMIC_RELEASE);
+        __atomic_store_n(&latest,seq,__ATOMIC_RELEASE);
+    }
+    void costs(unsigned want,uint64_t *out) const {
+        for (unsigned i=0;i<11;i++) out[i]=0;
+        unsigned head=__atomic_load_n(&latest,__ATOMIC_ACQUIRE);
+        if (!data || !want || want>head || head-want>=capacity) return;
+        auto &s=data->slots[want%capacity];
+        if (__atomic_load_n(&s.sequence,__ATOMIC_ACQUIRE)!=want) return;
+        for (unsigned i=0;i<10;i++) {
+            unsigned lo=__atomic_load_n(&s.cost.field[2*i],__ATOMIC_ACQUIRE);
+            unsigned hi=__atomic_load_n(&s.cost.field[2*i+1],__ATOMIC_ACQUIRE);
+            out[1+i]=lo|(uint64_t(hi)<<32);
+        }
+        if (__atomic_load_n(&s.sequence,__ATOMIC_ACQUIRE)==want) out[0]=want;
+        else for (unsigned i=1;i<11;i++) out[i]=0;
+    }
+    // The caller requests a specific sequence, or zero to get the head.
+    // Returning sequence zero reports a gap without exposing a torn slot.
+    void sample(unsigned want,uint64_t *out) const {
+        unsigned head=__atomic_load_n(&latest,__ATOMIC_ACQUIRE);
+        out[0]=head;
+        out[1]=out[2]=out[3]=out[4]=0;
+        if (!data || !want || want>head || head-want>=capacity) return;
+        auto &s=data->slots[want%capacity];
+        if (__atomic_load_n(&s.sequence,__ATOMIC_ACQUIRE)!=want) return;
+        unsigned a=__atomic_load_n(&s.submit,__ATOMIC_ACQUIRE);
+        unsigned z=__atomic_load_n(&s.confirm,__ATOMIC_ACQUIRE);
+        unsigned r=__atomic_load_n(&s.route,__ATOMIC_ACQUIRE);
+        unsigned n=__atomic_load_n(&s.shaders,__ATOMIC_ACQUIRE);
+        unsigned e=__atomic_load_n(&s.epoch,__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&s.sequence,__ATOMIC_ACQUIRE)!=want) return;
+        out[1]=want;out[2]=(uint64_t(a)<<32)|z;out[3]=(uint64_t(n)<<32)|r;out[4]=e;
+    }
+};
 struct Broker {
+    PresentationLog trace{};
     DisplayLink dpu{};
     // Idle power management is deferred. Keep the r17 stop codes for
     // journal compatibility. A quiet desktop alone must never revoke GX.
@@ -179,6 +259,7 @@ struct Broker {
         if (read(dpu.phase)!=InFlight) return 1;
         int done=read(dpu.enabled) && dpu.retire ? dpu.retire(dpu.board,wait):-1;
         if (!done && !wait && ++dpu.polls<4) return 0;
+        if (done>0 && trace.stamp) trace.latch(trace.stamp());
         store(dpu.phase,done>0 ? Latched:Cancelled);
         return done>0 ? 1:-1;
     }
@@ -220,8 +301,12 @@ struct Broker {
     uint64_t pendingStore[8]{};
     // Guarded by the same lease as the actual swap and its one-shot ticket.
     bool drawStore[8]{},drawFrame=false;
-    unsigned storeKinds[8]{};
-    void noteStore(unsigned id,unsigned stamp,bool draw=false,unsigned code=0,unsigned kinds=0) {
+    unsigned storeKinds[8]{},storeRoutes[8]{};
+    void noteStore(unsigned id,unsigned stamp,bool draw=false,unsigned code=0,unsigned kinds=0,unsigned route=0,
+                   const uint64_t *cost=nullptr) {
+        storeRoutes[id&7]=route;
+        if (trace.data) for (unsigned i=0;i<20;i++)
+            trace.data->pending[id&7].field[i]=cost ? unsigned(cost[i/2]>>(32*(i&1))):0;
         storeKinds[id&7]=kinds;
         if (code && code<=7) ++p.stores[code-1];
         if (pendingStore[id&7]) ++p.replaced;
@@ -255,6 +340,13 @@ struct Broker {
     unsigned frontWS[32]{},frontApp[32]{};
     unsigned stagesWS[16]{},stagesApp[16]{};
     unsigned routeWS[32]{},routeApp[32]{};
+    unsigned diagWS[32]{},diagApp[32]{};
+    unsigned masksWS[16]{},masksApp[16]{};
+    unsigned pathWS[32]{},pathApp[32]{};
+    unsigned outWS[32]{},outApp[32]{};
+    unsigned execWS[32]{},execApp[32]{};
+    unsigned passWS[32]{},passApp[32]{};
+    unsigned whyWS[32]{},whyApp[32]{};
     uint8_t *input=nullptr, *output=nullptr;
     Progress p{};
     static unsigned read(const unsigned &v) {return __atomic_load_n(&v,__ATOMIC_ACQUIRE);}
@@ -366,6 +458,7 @@ struct Broker {
         const bool metal=matchStore(surfaceID,started);
         // Validate the first direct read against the real, still pinned
         // IOSurface. This also works when the DPU path is unavailable.
+        drawFrame=metal && source && source->layout>=1 && source->layout<=2;
         const bool mapped=console && stride==packedRow && source && pin && unpin &&
             pin(context,*source,src);
         if (p.error) {release();return false;}
@@ -418,6 +511,15 @@ struct Broker {
                 if (ok) {
                     dpu.slot=slot;
                     if (metal) ++p.wsMatch;
+                    trace.start=begin;
+                    // Routes are front-end hints for the matched final store
+                    // only. Never turn these into a verified shader receipt.
+                    trace.route=(metal ? 32u|storeRoutes[surfaceID&7]:0u)|(mapped ? 64u:0u);
+                    if (trace.data) for (unsigned i=0;i<20;i++)
+                        trace.data->active.field[i]=metal ? trace.data->pending[surfaceID&7].field[i]:0;
+                    trace.shaders=p.layerWS;
+                    trace.epoch=read(round);
+                    if (!async && trace.stamp) trace.latch(time());
                     if (async) {
                         p.waiting=1u|(mapped ? 2u:0u)|(mapped && metal ? 4u:0u)|(drawFrame ? 8u:0u);
                         ++p.submitted;

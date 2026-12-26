@@ -4,7 +4,7 @@
 // with the same pixel-centred vertices as surface-m7/metal_host.py.
 #pragma once
 #include <cmath>
-namespace surface23 {
+namespace surface29 {
 static NSString *source() {
     return @"#include <metal_stdlib>\nusing namespace metal;\n"
         "vertex float4 vs(uint i [[vertex_id]]) { const float2 p[3]={float2(-0.75,-0.75),float2(0.75,-0.75),float2(0,0.75)}; return float4(p[i],0,1); }\n"
@@ -13,7 +13,7 @@ static NSString *source() {
 static bool pipeline(MTLRenderPipelineDescriptor *d) {
     auto *vs=(XcmFunction *)d.vertexFunction,*fs=(XcmFunction *)d.fragmentFunction;
     if (![vs isKindOfClass:XcmFunction.class] || ![fs isKindOfClass:XcmFunction.class] ||
-        !vs->_library || !vs->_library->_s23Source || fs->_library!=vs->_library ||
+        !vs->_library || !vs->_library->_s29Source || fs->_library!=vs->_library ||
         vs->_constantValues || fs->_constantValues || ![vs->_name isEqual:@"vs"] ||
         ![fs->_name isEqual:@"fs"] || d.rasterSampleCount!=1 ||
         d.alphaToCoverageEnabled || d.alphaToOneEnabled || !d.rasterizationEnabled ||
@@ -48,18 +48,25 @@ static unsigned storeLayout(bool bgra, bool yuv, uint32_t format, size_t planes,
     if (element!=1 && element!=4 && element!=1024) return 6;
     return row==11520 ? 2:row==16*11520 ? 3:6;
 }
-static void stored(XcmTexture *t,unsigned surface,unsigned kinds) {
+static void stored(XcmTexture *t,unsigned surface,unsigned kinds,unsigned routes,const Cost &cost) {
     if (!active.load() || !windowServer() || !t || !t->_iosurface ||
         t->_width!=2880 || t->_height!=1920 || t->_iosurfacePlane) return;
     IOSurfaceRef s=t->_iosurface;
     const size_t planes=IOSurfaceGetPlaneCount(s);
     const bool bgra=t->_pixelFormat==MTLPixelFormatBGRA8Unorm || t->_pixelFormat==MTLPixelFormatBGRA8Unorm_sRGB;
-    uint64_t args[]={IOSurfaceGetID(s),storeLayout(bgra,t->_iosurfaceIsYCbCrBacking,
+    uint64_t args[14]={IOSurfaceGetID(s),storeLayout(bgra,t->_iosurfaceIsYCbCrBacking,
         IOSurfaceGetPixelFormat(s),planes,
         planes ? IOSurfaceGetBytesPerRowOfPlane(s,0):IOSurfaceGetBytesPerRow(s),
         planes ? IOSurfaceGetBytesPerElementOfPlane(s,0):IOSurfaceGetBytesPerElement(s),
-        IOSurfaceGetAllocSize(s)), surface==IOSurfaceGetID(s) ? kinds:0u};
-    if (args[0]) IOConnectCallScalarMethod(channel.load(),19,args,3,nullptr,nullptr);
+        IOSurfaceGetAllocSize(s)), surface==IOSurfaceGetID(s) ? kinds:0u, surface==IOSurfaceGetID(s) ? routes:0u};
+    if (!args[0]) return;
+    // Match the original four-word protocol when no unique owner is known.
+    if (surface==args[0] && cost.fields[Cost::Version]) {
+        for (unsigned i=0;i<10;i++)
+            args[4+i]=cost.fields[i*2]|(uint64_t(cost.fields[i*2+1])<<32);
+        if (IOConnectCallScalarMethod(channel.load(),19,args,14,nullptr,nullptr)!=kIOReturnBadArgument) return;
+    }
+    IOConnectCallScalarMethod(channel.load(),19,args,4,nullptr,nullptr);
 }
 static bool clearWord(MTLRenderPassColorAttachmentDescriptor *a, MTLPixelFormat fmt, uint32_t &word, unsigned &bytes) {
     auto c=a.clearColor;
@@ -110,7 +117,7 @@ static bool attachment(XcmCommandBuffer *cb,MTLRenderPassDescriptor *p) {
     // During commit the wrapper drains deferred passes before submitting
     // the XCM handle. A replay can still enqueue the original ordered clear
     // blit in that interval. Never encode after the handle was submitted.
-    if (!active.load() || !cb->_handle || (cb->_committed && !cb->_s23Draining)) return skip(0);
+    if (!active.load() || !cb->_handle || (cb->_committed && !cb->_s29Draining)) return skip(0);
     if (!t->_width || !t->_height || t->_width>4096 || t->_height>4096 ||
         (t->_textureType!=MTLTextureType2D && t->_textureType!=MTLTextureType2DArray) ||
         t->_sampleCount!=1 || t->_depth!=1 || !t->_arrayLength ||
@@ -212,16 +219,172 @@ static bool render(MTLRenderPassDescriptor *p,bool triangle) {
     if (drawProbe && triangle) drawDone=ok;
     return ok;
 }
-} // namespace surface23
+} // namespace surface29
 
 @interface XcmCommandBuffer (SurfaceRendering)
-- (id<MTLRenderCommandEncoder>)s23Legacy:(MTLRenderPassDescriptor *)desc;
+- (id<MTLBlitCommandEncoder>)s29LegacyBlit;
+- (id<MTLRenderCommandEncoder>)s29Legacy:(MTLRenderPassDescriptor *)desc;
+@end
+
+// Blits and draw passes share one ordered list. Create the original encoder
+// only on replay. In particular a later blit cannot see an uncommitted draw,
+// and a shader cannot read its vertex buffer before a preceding copy.
+@interface S29Blits : XcmObject {
+@public
+    __weak XcmCommandBuffer *cb;
+    NSMutableArray *ops;
+    id<MTLBlitCommandEncoder> original;
+    surface29::PendingImage upload;
+    size_t imageSize;
+    BOOL ended;
+}
+- (BOOL)submit:(BOOL)gpu;
+@end
+@implementation S29Blits
+// Match XCM's metadata-only entry points without forcing a replay.
+- (id<MTLDevice>)device {XcmCommandBuffer *owner=cb;return owner ? owner->_device:nil;}
+- (void)pushDebugGroup:(NSString *)name {(void)name;}
+- (void)popDebugGroup {}
+- (void)insertDebugSignpost:(NSString *)text {(void)text;}
+- (BOOL)conformsToProtocol:(Protocol *)p {
+    return p==@protocol(MTLBlitCommandEncoder) || p==@protocol(MTLCommandEncoder) ||
+           [super conformsToProtocol:p];
+}
+// A full, unmodified upload has an exact source at commit. Keep the
+// Metal copy itself in the original CB, then let the next private pass
+// sample those bytes without waiting on a command we have not submitted.
+- (BOOL)forwardUpload:(surface29::PendingImage *)staged {
+    XcmCommandBuffer *owner=cb;
+    if (!owner || !owner->_s29Draining || !ended || original || ops.count!=1 ||
+        !upload.target || !upload.owner || !xm2v_buffer_contents(upload.owner->_handle)) return NO;
+    auto *enc=xm2v_blit_encoder_new(owner->_handle);
+    if (!enc) return NO;
+    auto *t=upload.target;
+    bool ok=xm2v_blit_encoder_copy_buffer_to_texture(enc,upload.owner->_handle,upload.offset,
+            upload.pitch,imageSize,std::max<NSUInteger>(1,t->_width>>upload.level),
+            std::max<NSUInteger>(1,t->_height>>upload.level),1,t->_handle,upload.slice,upload.level,0,0,0,0);
+    if (!xm2v_blit_encoder_end(enc) || !ok) return NO;
+    surface29::rememberWrite(owner,t,upload.level,upload.slice);
+    surface29::audit(surface29::Audit::Forwarded);
+    *staged=upload;
+    [ops removeAllObjects];
+    return YES;
+}
+- (void)copyFromBuffer:(id<MTLBuffer>)src sourceOffset:(NSUInteger)off
+     sourceBytesPerRow:(NSUInteger)row sourceBytesPerImage:(NSUInteger)size sourceSize:(MTLSize)sz
+             toTexture:(id<MTLTexture>)dst destinationSlice:(NSUInteger)slice
+      destinationLevel:(NSUInteger)level destinationOrigin:(MTLOrigin)origin {
+    [self copyFromBuffer:src sourceOffset:off sourceBytesPerRow:row sourceBytesPerImage:size
+          sourceSize:sz toTexture:dst destinationSlice:slice destinationLevel:level
+          destinationOrigin:origin options:MTLBlitOptionNone];
+}
+- (void)copyFromBuffer:(id<MTLBuffer>)src sourceOffset:(NSUInteger)off
+     sourceBytesPerRow:(NSUInteger)row sourceBytesPerImage:(NSUInteger)size sourceSize:(MTLSize)sz
+             toTexture:(id<MTLTexture>)dst destinationSlice:(NSUInteger)slice
+      destinationLevel:(NSUInteger)level destinationOrigin:(MTLOrigin)origin options:(MTLBlitOption)options {
+    XcmTexture *t=(XcmTexture *)dst;
+    XcmBuffer *b=(XcmBuffer *)src;
+    surface29::Operation op=^bool(id<MTLBlitCommandEncoder> e) {
+        if (!e) return false;
+        [e copyFromBuffer:src sourceOffset:off sourceBytesPerRow:row sourceBytesPerImage:size
+                sourceSize:sz toTexture:dst destinationSlice:slice destinationLevel:level
+                destinationOrigin:origin options:options];
+        return true;
+    };
+    // SnapMetal's bounded row rule, narrowed to one non-aliased base
+    // level. No forwarding of partial, planar, compressed or NoCopy input.
+    if (original || ended || ops.count || options || origin.x || origin.y || origin.z ||
+        ![b isKindOfClass:XcmBuffer.class] || !b->_handle || b->_fallbackPtr ||
+        (b->_options&MTLResourceStorageModeMask)!=MTLResourceStorageModeShared ||
+        ![t isKindOfClass:XcmTexture.class] || !t->_handle || !surface29::privateStorage(t) ||
+        surface29::allocation(t)->_buffer || surface29::allocation(t)->_iosurface ||
+        level>=t->_mipLevels || level>31 || slice>=t->_arrayLength || t->_sampleCount!=1 || t->_depth!=1 ||
+        (t->_textureType!=MTLTextureType2D && t->_textureType!=MTLTextureType2DArray) ||
+        (t->_pixelFormat!=MTLPixelFormatBGRA8Unorm &&
+        t->_pixelFormat!=MTLPixelFormatRGBA8Unorm && t->_pixelFormat!=MTLPixelFormatRGBA16Float) ||
+        sz.width!=std::max<NSUInteger>(1,t->_width>>level) ||
+        sz.height!=std::max<NSUInteger>(1,t->_height>>level) || sz.depth!=1 ||
+        sz.width>4096 || sz.height>4096 || row<sz.width*(t->_pixelFormat==MTLPixelFormatRGBA16Float ? 8:4) ||
+        row>65536 || row%256 || off%256 || size!=row*sz.height ||
+        off>b->_length || size>b->_length-off) {
+        op([self legacy]);return;
+    }
+    [cb retainResource:t];[cb retainResource:b];
+    upload={t,b,off,row,true,level,slice};
+    imageSize=size;
+    [ops addObject:[op copy]];
+}
+- (BOOL)submit:(BOOL)gpu {
+    // Copy/fill is synchronous for each successful shared range. Replay
+    // only the remaining suffix. Never re-read an overwritten source.
+    for (surface29::Operation op in ops) {
+        if (gpu && op(nil)) {
+            ++surface29::diagCounts[surface29::Run];
+            if (!surface29::blitProbe) surface29::audit(surface29::Audit::GpuBlit);
+            if (!surface29::blitProbe)
+                surface29::note(surface29::windowServer() ? surface29::PathStat::Blits:surface29::PathStat::AppBlits);
+            continue;
+        }
+        gpu=NO;
+        if (!original) original=[cb s29LegacyBlit];
+        if (!original) {os_log_error(OS_LOG_DEFAULT,"SurfaceMetal r30 blit unavailable");break;}
+        op(original);
+        ++surface29::diagCounts[surface29::Replay];
+    }
+    [ops removeAllObjects];
+    if (ended && original) [original endEncoding];
+    return gpu;
+}
+- (id<MTLBlitCommandEncoder>)legacy {
+    if (!original) {
+        original=[cb s29LegacyBlit];
+        [self submit:NO];
+    }
+    return original;
+}
+- (id)forwardingTargetForSelector:(SEL)sel {return [self legacy];}
+- (void)copyFromBuffer:(id<MTLBuffer>)src sourceOffset:(NSUInteger)so
+              toBuffer:(id<MTLBuffer>)dst destinationOffset:(NSUInteger)off size:(NSUInteger)n {
+    auto *a=(XcmBuffer *)src,*b=(XcmBuffer *)dst;
+    if (original || ended || ops.count>=64 || a==b ||
+        !surface29::range(a,so,n) || !surface29::range(b,off,n)) {
+        [[self legacy] copyFromBuffer:src sourceOffset:so toBuffer:dst destinationOffset:off size:n];return;
+    }
+    [cb retainResource:a];[cb retainResource:b];
+    surface29::Operation op=^bool(id<MTLBlitCommandEncoder> e) {
+        if (!e) return surface29::perform(a,so,b,off,n,0);
+        [e copyFromBuffer:src sourceOffset:so toBuffer:dst destinationOffset:off size:n];return true;
+    };
+    [ops addObject:[op copy]];
+}
+- (void)fillBuffer:(id<MTLBuffer>)buf range:(NSRange)range value:(uint8_t)value {
+    XcmBuffer *b=(XcmBuffer *)buf;
+    if (original || ended || ops.count>=64 || !surface29::range(b,range.location,range.length)) {
+        [[self legacy] fillBuffer:buf range:range value:value];return;
+    }
+    [cb retainResource:b];
+    surface29::Operation op=^bool(id<MTLBlitCommandEncoder> e) {
+        if (!e) return surface29::perform(nil,0,b,range.location,range.length,value);
+        [e fillBuffer:buf range:range value:value];return true;
+    };
+    [ops addObject:[op copy]];
+}
+- (void)endEncoding {
+    if (ended) return;
+    ended=YES;
+    if (original) {[original endEncoding];return;}
+    XcmCommandBuffer *owner=cb;
+    if (!owner || !ops.count) return;
+    if (!owner->_s29Prior) owner->_s29Prior=[NSMutableArray array];
+    [owner->_s29Prior addObject:self];
+    ++surface29::diagCounts[surface29::Blit];
+}
 @end
 
 // Keep the original command encoder available for mixed passes. The first
 // unsupported selector replays the short prefix in order. Both paths defer
 // resource writes to commit, including when the command buffer is abandoned.
-@interface S23Render : NSObject {
+@interface S29Render : XcmObject {
 @public
     __weak XcmCommandBuffer *cb;
     MTLRenderPassDescriptor *pass;
@@ -231,12 +394,17 @@ static bool render(MTLRenderPassDescriptor *p,bool triangle) {
 }
 - (id<MTLRenderCommandEncoder>)legacy;
 @end
-@implementation S23Render
+@implementation S29Render
+// Match XCM's metadata-only entry points without forcing a replay.
+- (id<MTLDevice>)device {XcmCommandBuffer *owner=cb;return owner ? owner->_device:nil;}
+- (void)pushDebugGroup:(NSString *)name {(void)name;}
+- (void)popDebugGroup {}
+- (void)insertDebugSignpost:(NSString *)text {(void)text;}
 - (id<MTLRenderCommandEncoder>)legacy {
     if (!original) {
         XcmCommandBuffer *buffer=cb;
-        buffer->_s23Render=nil;
-        original=[buffer s23Legacy:pass];
+        buffer->_s29Render=nil;
+        original=[buffer s29Legacy:pass];
         if (state) [original setRenderPipelineState:state];
         if (drew) [original drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         if (ended) [original endEncoding];
@@ -250,7 +418,7 @@ static bool render(MTLRenderPassDescriptor *p,bool triangle) {
 }
 - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)s {
     if (!original && !state && [(id)s isKindOfClass:XcmRenderPipeline.class] &&
-        ((XcmRenderPipeline *)s)->_s23Triangle) state=s;
+        ((XcmRenderPipeline *)s)->_s29Triangle) state=s;
     else [[self legacy] setRenderPipelineState:s];
 }
 - (void)drawPrimitives:(MTLPrimitiveType)type vertexStart:(NSUInteger)first vertexCount:(NSUInteger)n {
@@ -263,31 +431,90 @@ static bool render(MTLRenderPassDescriptor *p,bool triangle) {
 }
 @end
 #include "SurfaceLayer.h"
-namespace surface23 {
+namespace surface29 {
 static void drain(XcmCommandBuffer *cb,bool gpu) {
-    // Detach before any legacy encoder is created: s23Legacy itself
+    // Detach before any legacy encoder is created: s29Legacy itself
     // flushes pending work. Keep the prefix in order and replay the suffix
     // once after the first unsupported pass or failed private batch.
-    S23Layer *last=cb->_s23Render;
-    NSMutableArray *prior=cb->_s23Prior;
+    S29Layer *last=cb->_s29Render;
+    NSMutableArray *prior=cb->_s29Prior;
     if (!last && !prior.count) return;
-    cb->_s23Render=nil;
-    cb->_s23Prior=nil;
+    cb->_s29Render=nil;
+    cb->_s29Prior=nil;
     NSUInteger n=prior.count;
-    if (!gpu) ++pipeCounts[Pending];
+    if (!gpu) {++pipeCounts[Pending];note(PathStat::Pending);}
+    // Recheck completion once, without blocking commit on another queue.
+    // This CB already owns one pending slot. No speculative access after
+    // an untracked prefix, even when that slot is the last one left.
+    if (!gpu && cb->_s29Draining && !cb->_s29Mixed) {
+        observe(ExecStat::Wait);
+        // One bounded admission retry only for a pending LOAD on a
+        // clean prefix. The other completion path does not lock this CB.
+        // No queue locks, no device waits and no waits on event producers.
+        if (!cb->_s29Blocked && pending.load()>1 && last && !last->replayOnly &&
+            last->pass.colorAttachments[0].loadAction==MTLLoadActionLoad) {
+            why(Why::Deferred);
+            auto start=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            for (unsigned i=0;i<4 && pending.load()>1;i++) {
+                if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start>=400000) break;
+                usleep(60);
+            }
+        }
+        if (pending.load()==1) {gpu=true;observe(ExecStat::Ready);}
+        else why(Why::Busy);
+    }
+    if (cb->_s29Mixed) gpu=false;
+    // Only within this drain. Preserve all known producers through
+    // intervening private writes, newest first. The encoder cap is eight.
+    PendingImage staged,history[8];
+    if (n+unsigned(last!=nil)>8) {gpu=false;cb->_s29Blocked=YES;}
     for (NSUInteger i=0;i<n+unsigned(last!=nil);i++) {
-        S23Layer *layer=i<n ? prior[i]:last;
+        id item=i<n ? prior[i]:last;
+        const PendingImage *prev=nullptr;
+        if (staged.target && i<8) {
+            history[i]=staged;
+            prev=&history[i];
+        }
+        if ([item isKindOfClass:S29Blits.class]) {
+            bool tracked=gpu || (staged.buffersSafe && !cb->_s29Blocked);
+            staged={};
+            if (tracked && [(S29Blits *)item forwardUpload:&staged]) {
+                gpu=false;staged.previous=prev;observe(ExecStat::Frozen);
+            } else gpu=[(S29Blits *)item submit:gpu];
+            continue;
+        }
+        S29Layer *layer=item;
         bool ok=false;
         if (layer->ops.count) {
             if (!gpu) ++airCounts[28];
-            ok=gpu && [layer execute];
+            bool split=!gpu && cb->_s29Draining && !cb->_s29Blocked && !layer->replayOnly;
+            if (split) {note(PathStat::Split);observe(ExecStat::Split);}
+            if (split) cb->_s30Cost.add(Cost::Split,1);
+            if (split && staged.target) track(OutStat::Chain);
+            if (!gpu && !split) track(OutStat::Late);
+            ok=(gpu || split) && [layer executeOrdered:split prior:&staged];
         } else if (gpu && layer->ended && simple(layer->pass))
             ok=render(layer->pass,layer->drew);
         if (ok) {
             if (n) ++pipeCounts[QueueOK];
+            if (cb->_s29Blocked) {staged={};gpu=false;}
+            if (staged.target) {
+                if (!gpu) observe(ExecStat::Order);
+                staged.previous=prev;
+                gpu=false;
+            }
         } else {
+            auto &cost=cb->_s30Cost;
+            cost.add(Cost::Replayed,1);
+            cost.first(layer->replayOnly ? Cost::Unsupported:cb->_s29Blocked ? Cost::Barrier:
+                       !cb->_s29Draining ? Cost::Early:cost.fields[Cost::Denied] ? Cost::Dependency:Cost::Other,
+                       layer->firstReject);
             gpu=false;
-            ++pipeCounts[Replayed];
+            staged={};
+            ++pipeCounts[Replayed];note(PathStat::Replay);
+            countPass(PassStat::Replay);
+            why(Why::Replay);
+            Timed timer{cost,Cost::Replay};
             [layer legacy];
         }
     }
@@ -314,28 +541,49 @@ static void checkRender(id<MTLDevice> dev,io_connect_t port) {
     p.colorAttachments[0].storeAction=MTLStoreActionStore;
     p.colorAttachments[0].clearColor=MTLClearColorMake(.25,.5,.75,1);
     id<MTLRenderCommandEncoder> enc=target && state ? [cmd renderCommandEncoderWithDescriptor:p]:nil;
+    // XCM signals its completion handlers after synchronizing shared
+    // resources. A submitted command is not a completed texture store.
+    // As in checkBlit, wait only on the diagnostic worker. Never resubmit
+    // a command after timeout, and never read an outstanding target.
     drawDone=false;
-    if (enc) {
+    countPass(PassStat::Probe);
+    auto signal=dispatch_semaphore_create(0);
+    uint64_t begin=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    bool timeout=false;
+    if (enc && signal) {
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {dispatch_semaphore_signal(signal);}];
         [enc setRenderPipelineState:state];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [enc endEncoding];
         drawProbe=true;
         [cmd commit];
         drawProbe=false;
-        for (unsigned i=0;i<200 && cmd.status<MTLCommandBufferStatusCompleted;i++) usleep(5000);
+        if (dispatch_semaphore_wait(signal,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC))) {
+            countPass(PassStat::Slow);
+            timeout=dispatch_semaphore_wait(signal,dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC))!=0;
+        }
     }
-    bool ok=drawDone && cmd.status==MTLCommandBufferStatusCompleted;
+    uint64_t elapsed=(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-begin)/1000000;
+    countPass(PassStat::Wait,elapsed>60000 ? 60000:unsigned(elapsed));
+    unsigned status=unsigned(cmd.status),wrong=0;
+    if (!drawDone) countPass(PassStat::NoDraw);
+    if (timeout) countPass(PassStat::Timeout);
+    else if (status!=MTLCommandBufferStatusCompleted) countPass(PassStat::CmdError);
+    bool ok=drawDone && !timeout && status==MTLCommandBufferStatusCompleted;
     if (ok) {
         std::vector<uint32_t> px(4096);
         [target getBytes:px.data() bytesPerRow:256 fromRegion:MTLRegionMake2D(0,0,64,64) mipmapLevel:0];
         for (int i=0;i<4096;i++) {
             int x=(i%64)*2-63,y=(i/64)*2-15;
-            if (px[i]!=(y>0 && y<96 && 2*abs(x)<y ? 0xffff4020u:0xff4080bfu)) ok=false;
+            wrong+=px[i]!=(y>0 && y<96 && 2*abs(x)<y ? 0xffff4020u:0xff4080bfu);
         }
+        if (wrong) {ok=false;countPass(PassStat::Mismatch,wrong);}
+        else countPass(PassStat::OK);
     }
     uint64_t ack=ok;
     IOConnectCallScalarMethod(port,13,&ack,1,nullptr,nullptr);
-    os_log(OS_LOG_DEFAULT,"SurfaceMetal r23 render lib=%{public}u pso=%{public}u encoder=%{public}u gpu=%{public}u pixels=%{public}u",
-           unsigned(lib!=nil),unsigned(state!=nil),unsigned(enc!=nil),unsigned(drawDone),unsigned(ok));
+    os_log(OS_LOG_DEFAULT,"SurfaceMetal r30 render lib=%{public}u pso=%{public}u encoder=%{public}u gpu=%{public}u pixels=%{public}u status=%{public}u timeout=%{public}u waitms=%{public}llu mismatch=%{public}u",
+           unsigned(lib!=nil),unsigned(state!=nil),unsigned(enc!=nil),unsigned(drawDone),unsigned(ok),
+           status,unsigned(timeout),(unsigned long long)elapsed,wrong);
 }
-} // namespace surface23
+} // namespace surface29

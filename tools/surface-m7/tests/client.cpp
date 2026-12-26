@@ -28,6 +28,8 @@ int main() {
         }
     }
     Broker b{};
+    PresentationLog::Data traceData{};
+    b.trace.data=&traceData;
     // Kernel construction alone conveys no evidence of a usable port.
     {
         Connection denied(b);
@@ -121,28 +123,134 @@ int main() {
     uint64_t stats[]={1,2,3};
     args.scalarInput=stats;args.scalarInputCount=3;
     assert(!app.call(6,args) && b.legacyRender==1 && b.legacyCompute==2 && b.legacyBlit==3);
+    assert(!traceData.legacyWS[0] && !ws.call(6,args) && traceData.legacyWS[0]==1 &&
+           traceData.legacyWS[1]==2 && traceData.legacyWS[2]==3);
+    {
+        IOExternalMethodArguments req{};
+        uint64_t seq=0,reply[5]{};
+        req.scalarInput=&seq;req.scalarInputCount=1;
+        req.scalarOutput=reply;req.scalarOutputCount=5;
+        b.trace.data=nullptr;
+        assert(app.call(33,req)==kIOReturnNotReady);
+        b.trace.data=&traceData;
+        assert(!app.call(33,req) && !reply[0]);
+        // Only real in-flight main flips publish a receipt. Poll successes,
+        // timeouts, cancellations and a second harvest cannot add frames.
+        Broker sample{};
+        sample.trace.latch(999);
+        assert(!sample.trace.latest);
+        PresentationLog::Data sampleData{};
+        sample.trace.data=&sampleData;
+        sample.trace.stamp=[](){return 11u;};
+        sample.trace.start=0xfffffffdu;
+        sample.trace.route=49;sample.trace.shaders=7;
+        sample.dpu.enabled=2;
+        assert(sample.advanceDisplay(false)==1 && !sample.trace.latest);
+        sample.dpu.phase=Broker::InFlight;
+        sample.dpu.retire=[](void *,bool){return 0;};
+        assert(sample.advanceDisplay(false)==0 && !sample.trace.latest);
+        sampleData.active.field[1]=250;
+        sample.dpu.retire=[](void *,bool){return 1;};
+        assert(sample.advanceDisplay(true)==1 && sample.trace.latest==1);
+        assert(sample.advanceDisplay(true)==1 && sample.trace.latest==1);
+        sample.dpu.phase=Broker::InFlight;
+        sample.dpu.retire=[](void *,bool){return -1;};
+        assert(sample.advanceDisplay(false)<0 && sample.trace.latest==1);
+        sample.trace.sample(1,reply);
+        assert(reply[1]==1 && unsigned(reply[2])-unsigned(reply[2]>>32)==14 &&
+               reply[3]==(uint64_t(7)<<32|49));
+        uint64_t cost[11]{};
+        sample.trace.costs(1,cost);
+        assert(cost[0]==1 && cost[1]==(uint64_t(250)<<32));
+        uint64_t extended[14]={55,2,6,3,1};
+        extended[13]=uint64_t(42)<<32;
+        store.scalarInput=extended;store.scalarInputCount=14;
+        assert(app.call(19,store)==kIOReturnBadArgument);
+        extended[4]=2;
+        assert(ws.call(19,store)==kIOReturnBadArgument);
+        extended[4]=1;
+        extended[6]=60000001;
+        assert(ws.call(19,store)==kIOReturnBadArgument);
+        extended[6]=0;
+        assert(!ws.call(19,store) && traceData.pending[7].field[19]==42);
+        b.noteStore(63,45);
+        assert(!traceData.pending[7].field[19]);
+        traceData.active.field[0]=1;
+        for (unsigned i=0;i<=PresentationLog::capacity;i++) b.trace.latch(i);
+        seq=1;
+        assert(!app.call(33,req) && !reply[1] && !reply[2] && !reply[3]);
+        assert(app.call(35,req)==kIOReturnBadArgument);
+        req.scalarOutput=cost;req.scalarOutputCount=11;
+        assert(!app.call(35,req) && !cost[0] && !cost[1]);
+        seq=2;
+        assert(!app.call(35,req) && cost[0]==2 && cost[1]==1);
+        req.scalarOutput=reply;req.scalarOutputCount=5;
+        assert(!app.call(33,req) && reply[1]==2 && reply[2]==1);
+        seq=uint64_t(1)<<32;
+        assert(app.call(33,req)==kIOReturnBadArgument);
+        seq=0;req.scalarOutputCount=4;
+        assert(app.call(33,req)==kIOReturnBadArgument);
+    }
     stats[0]=65536;
     assert(app.call(6,args)==kIOReturnBadArgument);
     uint64_t air[16]{};
     args.scalarInput=air;args.scalarInputCount=16;
     for (unsigned i=0;i<32;i++) air[i/2]|=uint64_t(i+1)<<(32*(i%2));
+    assert(ws.call(26,args)==kIOReturnBadArgument && !b.masksWS[0]);
     assert(!ws.call(22,args) && !app.call(22,args));
+    assert(app.call(32,args)==kIOReturnBadArgument && !traceData.auditWS[0]);
+    assert(!ws.call(32,args) && traceData.auditWS[0]==1 && traceData.auditWS[31]==32);
+    {
+        IOExternalMethodArguments sample{};
+        uint64_t statsWS[16]{};
+        sample.scalarOutput=statsWS;sample.scalarOutputCount=15;
+        assert(app.call(34,sample)==kIOReturnBadArgument);
+        sample.scalarOutputCount=16;
+        assert(!app.call(34,sample) && statsWS[0]==(2ULL<<32|1));
+        assert(statsWS[6]==(25ULL<<32|24) && statsWS[10]==32);
+        b.trace.data=nullptr;
+        assert(app.call(34,sample)==kIOReturnNotReady && ws.call(32,args)==kIOReturnNotReady);
+        b.trace.data=&traceData;
+    }
+    air[15]|=1ull<<60;
+    assert(ws.call(32,args)==kIOReturnBadArgument && traceData.auditWS[0]==1);
+    air[15]&=~(1ull<<60);
+    assert(!ws.call(31,args) && !app.call(31,args) && b.passWS[31]==32 && b.passApp[0]==1);
+    assert(!ws.call(30,args) && !app.call(30,args) && b.whyWS[31]==32 && b.whyApp[0]==1);
+    assert(!ws.call(29,args) && !app.call(29,args) && b.execWS[31]==32 && b.execApp[0]==1);
+    assert(!ws.call(28,args) && !app.call(28,args) && b.outWS[31]==32 && b.outApp[0]==1);
+    assert(!ws.call(27,args) && !app.call(27,args) && b.pathWS[31]==32 && b.pathApp[0]==1);
+    assert(!ws.call(25,args) && !app.call(25,args) && b.diagWS[31]==32 && b.diagApp[0]==1);
     assert(!ws.call(24,args) && !app.call(24,args) && b.routeWS[30]==31 && b.routeApp[1]==2);
     for (unsigned i=0;i<32;i++) assert(b.frontWS[i]==i+1 && b.frontApp[i]==i+1);
     for (unsigned n:{8u,15u,17u,24u,32u}) {
         args.scalarInputCount=n;
-        assert(ws.call(22,args)==kIOReturnBadArgument && ws.call(24,args)==kIOReturnBadArgument);
+        assert(ws.call(22,args)==kIOReturnBadArgument && ws.call(24,args)==kIOReturnBadArgument &&
+               ws.call(25,args)==kIOReturnBadArgument && ws.call(27,args)==kIOReturnBadArgument &&
+               ws.call(28,args)==kIOReturnBadArgument &&
+               ws.call(29,args)==kIOReturnBadArgument &&
+               ws.call(30,args)==kIOReturnBadArgument && ws.call(31,args)==kIOReturnBadArgument);
     }
     args.scalarInputCount=16;
     for (unsigned j:{0u,32u}) {
         air[15]=uint64_t(65536)<<j;
+        assert(ws.call(31,args)==kIOReturnBadArgument && b.passWS[0]==1 && b.passWS[31]==32);
+        assert(ws.call(30,args)==kIOReturnBadArgument && b.whyWS[0]==1 && b.whyWS[31]==32);
+        assert(ws.call(29,args)==kIOReturnBadArgument && b.execWS[0]==1 && b.execWS[31]==32);
+        assert(ws.call(28,args)==kIOReturnBadArgument && b.outWS[0]==1 && b.outWS[31]==32);
+        assert(ws.call(27,args)==kIOReturnBadArgument && b.pathWS[0]==1 && b.pathWS[31]==32);
+        assert(ws.call(25,args)==kIOReturnBadArgument && b.diagWS[0]==1 && b.diagWS[31]==32);
         assert(ws.call(22,args)==kIOReturnBadArgument && b.frontWS[0]==1 && b.frontWS[31]==32);
     }
     assert(ws.call(23,args)==kIOReturnBadArgument && !b.stagesWS[0]);
     for (unsigned i=0;i<16;i++) air[i]=i+1;
+    air[8]=0x80000000u;
+    assert(!ws.call(26,args) && !b.masksApp[8]);
+    air[8]=9;
+    assert(!ws.call(26,args) && b.masksWS[8]==0x80000009u && b.masksWS[0]==1);
     assert(!ws.call(23,args) && b.stagesWS[15]==16 && !b.stagesApp[15]);
     --args.scalarInputCount;
-    assert(app.call(23,args)==kIOReturnBadArgument);
+    assert(app.call(23,args)==kIOReturnBadArgument && app.call(26,args)==kIOReturnBadArgument);
     args.scalarInput=stats;args.scalarInputCount=3;
     IOExternalMethodArguments draw{};
     draw.structureOutputDescriptor=&dst;
@@ -220,6 +328,17 @@ int main() {
             unsigned old=v[k];v[k]=0x7fc00000;
             assert(c.call(21,a)==kIOReturnBadArgument && !b.p.count);v[k]=old;
         }
+        // Malformed r30 constants must never reach the command processor.
+        for (unsigned k:{113,114}) {
+            v[k]=layerFloat(1);
+            assert(c.call(21,a)==kIOReturnBadArgument && !b.p.count);
+            v[26]=layerFloat(1);v[k]=layerFloat(2);
+            assert(c.call(21,a)==kIOReturnBadArgument && !b.p.count);
+            v[26]=v[k]=0;
+        }
+        v[113]=layerFloat(1);v[26]=layerFloat(2);
+        assert(c.call(21,a)==kIOReturnBadArgument && !b.p.count);
+        v[113]=0;
         v[27]=layerFloat(2);v[26]=layerFloat(1);
         assert(c.call(21,a)==kIOReturnBadArgument && !b.p.count);
         info[3]=4; // descriptors still sized for four bytes

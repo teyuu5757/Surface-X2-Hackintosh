@@ -178,10 +178,10 @@ def capture_layer(root, plugin, out, env):
     packets = []
     programs = None
     for slot, name, digest in (
-            (0, "layer", "87e15a797148b809bedd7e0ac42322c1cc187090306e80da57c0be79a64f44be"),
-            (1, "over", "ca84140d72363cd5b9aefb0d05d082b6a398fe3b64df7aae824b09d83a3b9c7d"),
-            (2, "half", "c801b308eeec36ded05c5eb916301221132d7fe48846e0b73c1ad69867a289e2"),
-            (3, "halfover", "0f39a5188b81c37367080327bb6e2300df79b5e0c4b0a430c3c18ca0d37ac1cd")):
+            (0, "layer", "6b9ed27a95c271337bc627fd2a7cb3923db4c401c79df1bf896e21395e87ab88"),
+            (1, "over", "ef6d63b71e15f98b8f2e4b2399dfd052df2ff6e2a09a4b22e2d1d0e7c380deec"),
+            (2, "half", "b0e24bf3cdd0308ca12127b306034051c394a5f1f84e5507b3bb27353622c8a5"),
+            (3, "halfover", "515db8738bb90ea18864ecf2c9811b1572d564a37eac87a2d7881dbe4399ae0e")):
         fp16 = slot >= 2
         height = 960 if fp16 else 1920
         source = base.replace('if ([sourceName isEqualToString:@"uniforms"]) {', 'if (YES) {') if slot & 1 else base
@@ -216,7 +216,7 @@ def capture_layer(root, plugin, out, env):
         require(golden == pixel*(2880*height), name+" reference")
         snap = root/name
         pair = []
-        for kind, stage, size in (("vertex", "vs", 768), ("fragment", "fs", 4608)):
+        for kind, stage, size in (("vertex", "vs", 768), ("fragment", "fs", 4864)):
             shader = json.loads((snap/(kind+".program.json")).read_text())
             meta = shader["sidecar"]
             code = bytes.fromhex(shader["code_hex"])

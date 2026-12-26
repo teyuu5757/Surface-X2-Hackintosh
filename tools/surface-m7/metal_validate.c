@@ -28,7 +28,7 @@ static int resolve(void *ctx, uint32_t id, unsigned access, uint64_t off, uint64
     else if (id==2 && access==3 && len==4096) *va=0x10080000;
     else if (id==3 && access==3 && len==22118400) *va=0x11000000;
     else if (id==4 && access==1 && len==768) *va=base+0x6000;
-    else if (id==5 && access==1 && len==4608) *va=base+0x6800;
+    else if (id==5 && access==1 && len==4864) *va=base+0x6800;
     else return -1;
 #elif defined(M7_WINDOW)
     unsigned i=*(unsigned *)ctx;

@@ -62,11 +62,12 @@ inline bool intactWindow(const unsigned *data,unsigned n) {
 // SnapMetal + air2ir3 X2-85 layer program. Only constants, gathered
 // vertices and texels vary. Both IBs use the private result, never a panel.
 constexpr unsigned layerIB=994, layerBlock=1200, layerRecord=layerBlock+snapRingWords;
-static_assert(sizeof(snapLayer)==(4*layerRecord+192+1152)*4);
+static_assert(6656+1216<=windowStride/4, "Gen8 fragment code must fit the private slot");
+static_assert(sizeof(snapLayer)==(4*layerRecord+192+1216)*4);
 inline unsigned layerWord(unsigned n,unsigned i) {
     if (i>=4096 && i<4096+layerBlock) return snapLayer[n*layerRecord+i-4096];
     if (i>=6144 && i<6144+192) return snapLayer[4*layerRecord+i-6144];
-    if (i>=6656 && i<6656+1152) return snapLayer[4*layerRecord+192+i-6656];
+    if (i>=6656 && i<6656+1216) return snapLayer[4*layerRecord+192+i-6656];
     return 0;
 }
 inline bool intactLayer(const unsigned *data,unsigned n) {

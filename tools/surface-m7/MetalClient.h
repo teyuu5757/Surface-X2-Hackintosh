@@ -49,7 +49,47 @@ class SurfaceMetalClient : public IOUserClient {
             return ok || !a->scalarInput[0] ? kIOReturnSuccess:kIOReturnNotReady;
         }
         if (!Broker::read(hello)) return kIOReturnBadArgument;
+        // A rate-limited front end sends these aggregate WindowServer
+        // counts once a second. They are hints for a time interval, never
+        // per-frame receipts, and contain no application resource data.
+        if (selector==34) {
+            if (in || out || a->structureInputSize || a->structureOutputSize ||
+                a->scalarInputCount || a->scalarOutputCount!=16 || !a->scalarOutput)
+                return kIOReturnBadArgument;
+            if (!b.trace.data) return kIOReturnNotReady;
+            auto *v=b.trace.data->auditWS;
+            auto pair=[](const unsigned &lo,const unsigned &hi) {
+                return uint64_t(Broker::read(lo))|(uint64_t(Broker::read(hi))<<32);
+            };
+            auto *s=a->scalarOutput;
+            for (unsigned i=0;i<6;i++) s[i]=pair(v[i*2],v[i*2+1]);
+            s[6]=pair(v[23],v[24]);s[7]=pair(v[25],v[26]);s[8]=pair(v[27],v[28]);
+            s[9]=pair(v[29],v[30]);s[10]=pair(v[31],b.pathWS[25]);
+            s[11]=pair(b.frontWS[6],b.outWS[8]);s[12]=pair(b.passWS[25],b.passWS[26]);
+            s[13]=pair(b.passWS[27],b.outWS[9]);s[14]=pair(v[19],v[20]);
+            s[15]=pair(v[21],v[22]);
+            return kIOReturnSuccess;
+        }
+        if (selector==33 || selector==35) {
+            if (in || out || a->structureInputSize || a->structureOutputSize ||
+                a->scalarInputCount!=1 || !a->scalarInput || a->scalarInput[0]>0xffffffffULL ||
+                a->scalarOutputCount!=(selector==33 ? 5u:11u) || !a->scalarOutput) return kIOReturnBadArgument;
+            if (!b.trace.data) return kIOReturnNotReady;
+            if (selector==35) b.trace.costs(unsigned(a->scalarInput[0]),a->scalarOutput);
+            else b.trace.sample(unsigned(a->scalarInput[0]),a->scalarOutput);
+            return kIOReturnSuccess;
+        }
         // Front-end telemetry never qualifies as a completed shader job.
+        // Bounded presence masks, never pointers, bytecode or identifiers.
+        if (selector==26) {
+            if (!a->scalarInput || a->scalarInputCount!=16 || a->scalarOutputCount ||
+                in || out || a->structureInputSize || a->structureOutputSize) return kIOReturnBadArgument;
+            for (unsigned i=0;i<16;i++) if (a->scalarInput[i]>>32) return kIOReturnBadArgument;
+            auto *masks=ws ? b.masksWS:b.masksApp;
+            for (unsigned i=0;i<16;i++)
+                __atomic_fetch_or(&masks[i],unsigned(a->scalarInput[i]),__ATOMIC_RELAXED);
+            return kIOReturnSuccess;
+        }
         if (selector==23) {
             if (!a->scalarInput || a->scalarInputCount!=16 || a->scalarOutputCount ||
                 in || out || a->structureInputSize || a->structureOutputSize) return kIOReturnBadArgument;
@@ -59,14 +99,23 @@ class SurfaceMetalClient : public IOUserClient {
             for (unsigned i=0;i<16;i++) Broker::increment(counts[i],unsigned(a->scalarInput[i]));
             return kIOReturnSuccess;
         }
-        if (selector==22 || selector==24) {
+        if (selector==22 || selector==24 || selector==25 || selector==27 || selector==28 || selector==29 || selector==30 || selector==31 || selector==32) {
+            if (selector==32 && !ws) return kIOReturnBadArgument;
+            if (selector==32 && !b.trace.data) return kIOReturnNotReady;
             // io_scalar_inband64_t carries at most 16 values. Validate
             // both lanes in every word before updating either account.
             if (!a->scalarInput || a->scalarInputCount!=16 || a->scalarOutputCount ||
                 in || out || a->structureInputSize || a->structureOutputSize) return kIOReturnBadArgument;
             for (unsigned i=0;i<16;i++)
                 if (a->scalarInput[i]&0xffff0000ffff0000ULL) return kIOReturnBadArgument;
-            auto *counts=selector==24 ? (ws ? b.routeWS:b.routeApp):(ws ? b.frontWS:b.frontApp);
+            auto *counts=selector==32 ? b.trace.data->auditWS:
+                         selector==31 ? (ws ? b.passWS:b.passApp):
+                         selector==30 ? (ws ? b.whyWS:b.whyApp):
+                         selector==29 ? (ws ? b.execWS:b.execApp):
+                         selector==28 ? (ws ? b.outWS:b.outApp):
+                         selector==27 ? (ws ? b.pathWS:b.pathApp):
+                         selector==25 ? (ws ? b.diagWS:b.diagApp):
+                         selector==24 ? (ws ? b.routeWS:b.routeApp):(ws ? b.frontWS:b.frontApp);
             for (unsigned i=0;i<16;i++) {
                 Broker::increment(counts[i*2],unsigned(a->scalarInput[i]));
                 Broker::increment(counts[i*2+1],unsigned(a->scalarInput[i]>>32));
@@ -132,17 +181,29 @@ class SurfaceMetalClient : public IOUserClient {
             if (!ws || !Broker::read(hello) || in || out || a->structureInputSize || a->structureOutputSize ||
                 a->scalarOutputCount || !a->scalarInput) return kIOReturnBadArgument;
             if (selector==14 || selector==18 || selector==19) {
-                if (a->scalarInputCount!=(selector==19 ? 3u:1u) || !a->scalarInput[0] || a->scalarInput[0]>0xffffffffULL)
+                bool timed=selector==19 && a->scalarInputCount==14;
+                if ((a->scalarInputCount!=(selector==19 ? 3u:1u) && !(selector==19 && a->scalarInputCount==4) && !timed) || !a->scalarInput[0] || a->scalarInput[0]>0xffffffffULL)
                     return kIOReturnBadArgument;
-                unsigned code=0,kinds=0;
+                unsigned code=0,kinds=0,route=0;
                 if (selector==19) {
                     if (!a->scalarInput[1] || a->scalarInput[1]>7 || a->scalarInput[2]>7 ||
                         (a->scalarInput[2]&6)==4) return kIOReturnBadArgument;
                     code=unsigned(a->scalarInput[1]);
                     kinds=unsigned(a->scalarInput[2]);
+                    if (timed) {
+                        if (unsigned(a->scalarInput[4])!=1u) return kIOReturnBadArgument;
+                        for (unsigned i=1;i<20;i++)
+                            if (unsigned(a->scalarInput[4+i/2]>>(32*(i&1)))>(i<=10 ? 60000000u:65535u))
+                                return kIOReturnBadArgument;
+                    }
+                    if (a->scalarInputCount>=4) {
+                        if (a->scalarInput[3]>31) return kIOReturnBadArgument;
+                        route=unsigned(a->scalarInput[3]);
+                    }
                 }
                 if (!b.claim()) return kIOReturnBusy;
-                if (b.now) b.noteStore(unsigned(a->scalarInput[0]),b.time(),selector==18 || (code && code<=3),code,kinds);
+                if (b.now) b.noteStore(unsigned(a->scalarInput[0]),b.time(),selector==18 || (code && code<=3),code,kinds,route,
+                                       timed ? a->scalarInput+4:nullptr);
                 b.release();
                 return kIOReturnSuccess;
             }
@@ -157,6 +218,7 @@ class SurfaceMetalClient : public IOUserClient {
                 a->scalarOutputCount || a->scalarInputCount!=3 || !a->scalarInput)
                 return kIOReturnBadArgument;
             for (unsigned i=0;i<3;i++) if (a->scalarInput[i]>65535) return kIOReturnBadArgument;
+            if (ws && b.trace.data) for (unsigned i=0;i<3;i++) Broker::increment(b.trace.data->legacyWS[i],unsigned(a->scalarInput[i]));
             Broker::increment(b.legacyRender,unsigned(a->scalarInput[0]));
             Broker::increment(b.legacyCompute,unsigned(a->scalarInput[1]));
             Broker::increment(b.legacyBlit,unsigned(a->scalarInput[2]));

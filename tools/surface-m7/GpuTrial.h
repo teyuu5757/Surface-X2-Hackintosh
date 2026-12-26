@@ -754,9 +754,83 @@ template<class IO, class Pool> struct Trial {
     Broker *screen=nullptr;
     FrameSource heldSource{};
     const uint8_t *readback=nullptr;
+    bool probing=false,fastRead=false;
+    unsigned importAttr() const {return fastRead ? snoopReadOnly:metalReadOnly;}
+    bool wbBank() {
+        return domain.banks==2 && (domain.read(0x1000)&0x3f300)==0x1f300 &&
+               (domain.read(domain.cb+0x38)&0xffff)==0xff44;
+    }
+    // Read direction only. X1E's OwnedCoherent bit is not a Surface
+    // contract. Use paired negative controls instead of borrowing EL2 PMU
+    // counters from XNU. Also test the case where both leaf types
+    // snoop, as in Snapintosh 940eeb9 compat/adreno-coherent.h.
+    static constexpr unsigned witnessBytes=256*1024;
+    static unsigned before(unsigned i) {return 0x11ac7703u+i*0x1050107u;}
+    static unsigned delta(unsigned round) {return round ? 0x59533b37u:0xa6347f1du;}
+    static void dirty(unsigned *src,unsigned round) {
+        // One word per 64-byte line. Adjacent WB and NC pages see the
+        // same store sequence. Avoid streaming full-line stores.
+        for (unsigned i=round*7;i<witnessBytes/4;i+=16)
+            static_cast<volatile unsigned *>(src)[i]=before(i)^delta(round);
+    }
+    // Bound the chain to 64 KiB of our own wired calibration allocation.
+    // A 1024-element full-period permutation follows one dependent word
+    // per cache line, alternating page classes. Never index outside it,
+    // even on an unexpected value. No registers or PMU settings change.
+    static unsigned chase(const volatile unsigned *src,unsigned lane,unsigned mask) {
+        unsigned n=0,bad=0;
+        for (unsigned i=0;i<1024;i++) {
+            unsigned pos=n*16+lane;
+            unsigned diff=src[pos]^(before(pos)^mask);
+            bad|=diff;
+            n=(5*n+1+diff)&1023;
+        }
+        return bad|n;
+    }
+    unsigned measureLines(const unsigned *src,unsigned k,unsigned mask,unsigned phase) {
+        io.sourceBarrier();
+        unsigned start=io.witnessTime(phase);
+        unsigned bad=chase(src,7*k,mask);
+        io.sourceBarrier();
+        unsigned duration=io.witnessTime(phase)-start;
+        return bad || duration>1000000 ? 0:duration;
+    }
+    // Calibrate on the same physical lines immediately before each draw.
+    // Use the faster cold pass, the slower hot pass and an independent
+    // measurement after the GPU fence. Reject preemption and weak contrast.
+    static bool resident(unsigned cold,unsigned hot,unsigned after) {
+        return cold>=20000 && cold<=500000 && hot>=500 && after>=500 &&
+               hot<=cold/3 && after<=cold/2;
+    }
+    bool measureRead() {
+        if (!io.canWitness() || !mem.reserve || !mem.scan || !wbBank()) return true;
+        auto &p=screen->p;
+        auto *src=mem.at(sourceVA);
+        unsigned begin=io.ticks();
+        probing=true;
+        bool passed=true;
+        for (unsigned k=0;k<2;k++) {
+            unsigned last=p.controlStale;
+            if (!idle() || !graphicsOK() || !mem.witnessPages(k) || !publishLeaves()) {p.error=15;return false;}
+            if (!transfer(Calibration,{panelWidth,panelHeight})) return false;
+            if (p.controlStale-last<witnessBytes/256 || p.wbStale || p.unexpected) passed=false;
+            mem.clearSource();
+            if (!publishLeaves()) {p.error=16;return false;}
+            for (unsigned i=0;i<witnessBytes/4;i++) src[i]=before(i);
+            io.clean(src,witnessBytes);
+        }
+        probing=false;
+        p.trialUs=io.ticks()-begin;
+        // No inference from a mix of unexplained partial controls. Two
+        // fully matching jobs need two independent residency witnesses.
+        bool warm=!p.controlStale && !p.wbStale && !p.unexpected && p.resident==3;
+        p.method=passed ? 1:warm ? 2:0;
+        p.proven=p.method!=0;
+        return true;
+    }
     void releaseSource() {
         if (heldSource.memory) heldSource.drop(heldSource.memory);
-        heldSource={};readback=nullptr;
+        heldSource={};readback=nullptr;fastRead=false;
     }
     bool publishLeaves() {
         io.clean(mem.leaves(),mem.regions*page);
@@ -776,7 +850,11 @@ template<class IO, class Pool> struct Trial {
             return false;
         }
         heldSource=src;
-        unsigned reason=mem.mapSource(src);
+        unsigned held=io.ticks(),segments=0;
+        fastRead=p.proven && screen->drawFrame && (src.layout==1 || src.layout==2) &&
+                 (!p.indexChecked || p.verifiedWB) && wbBank();
+        unsigned reason=mem.mapSource(src,&segments,fastRead);
+        unsigned mapped=io.ticks();
         if (reason) {
             p.pinReject=reason;
             mem.clearSource();
@@ -784,12 +862,25 @@ template<class IO, class Pool> struct Trial {
             else releaseSource();
             return false;
         }
-        // GPU reads only. Write CPU lines to PoC before publishing the
-        // first PTE. No cache attribute changes to the IOSurface mapping.
-        io.cleanSource(pixels,panelBytes);
+        // First coherent frame is still compared in the private buffer.
+        // Keep full maintenance for different formats, unproved paths,
+        // GPU writes and every translation page. No CPU attribute changes.
+        if (fastRead) io.sourceBarrier();
+        else io.cleanSource(pixels,panelBytes);
+        unsigned clean=io.ticks();
         if (!publishLeaves()) {p.error=15;return false;}
+        unsigned synced=io.ticks();
         readback=pixels;
-        p.pinUs+=io.ticks()-begin;
+        if (fastRead) ++p.cached; else ++p.cleaned;
+        ++p.pinSamples;
+        p.pinSegments+=segments;
+        p.holdUs+=held-begin;
+        p.mapUs+=mapped-held;
+        p.cleanUs+=clean-mapped;
+        p.syncUs+=synced-clean;
+        if (mapped-held>p.maxMap) p.maxMap=mapped-held;
+        if (clean-mapped>p.maxClean) p.maxClean=clean-mapped;
+        p.pinUs+=synced-begin;
         return true;
     }
     bool unpinFrame() {
@@ -826,9 +917,11 @@ template<class IO, class Pool> struct Trial {
         const bool layer=job==LayerDraw;
         const bool indexed=screen->drawFrame && readback && (scan || job==WindowFrame);
         unsigned package=job==ScanA ? 1:job==ScanB ? 2:0;
+        if (probing && (job!=Calibration || readback || bytes!=panelBytes ||
+            p.tests>=2 || !intactWindow(mem.at(windowVA),0))) return fail(13);
         if (indexed && (bytes!=panelBytes || (!mem.scan && scan) ||
-            (scan && !p.indexChecked) || mem.attrs(Gfx,importVA)!=metalReadOnly ||
-            mem.attrs(Gfx,importVA+panelBytes-page)!=metalReadOnly ||
+            (scan && !p.indexChecked) || mem.attrs(Gfx,importVA)!=importAttr() ||
+            mem.attrs(Gfx,importVA+panelBytes-page)!=importAttr() ||
             mem.attrs(Gfx,windowVA+package*windowStride)!=metalReadOnly ||
             !intactWindow(mem.at(windowVA+package*windowStride),package))) return fail(13);
         const unsigned color=fill ? src[0]:0;
@@ -863,12 +956,13 @@ template<class IO, class Pool> struct Trial {
                     ((mem.console+panelBytes-page)|panelXN|sharedPage)) return fail(12);
             if (job==Erase) io.clean(src,bytes);
         } else {
+            if (probing) memset(dst,0,bytes);
             if (blend) memcpy(src+bytes/4,dst,bytes);
             else if (fill) dst[0]=dst[bytes/4-1]=~color;
-            else if (!readback && (job!=WindowFrame || !p.frames))
+            else if (!probing && !readback && (job!=WindowFrame || !p.frames))
                 for (unsigned i=0;i<bytes/4;i++) dst[i]=~src[i];
             if (bytes<panelBytes) dst[bytes/4]=signature;
-            if (!fill && !readback) io.clean(src,bytes);
+            if (!fill && !readback && !probing) io.clean(src,bytes);
             io.clean(dst,bytes+(bytes<panelBytes ? 64:0));
         }
         io.invalidate(done,256);
@@ -882,15 +976,32 @@ template<class IO, class Pool> struct Trial {
         BlitStream stream{mem.at(ring)+start,maxPacketWords};
         unsigned pass=job==ScanA ? RenderA:job==ScanB ? RenderB:job==Publish ? PresentPanel:job==Erase ? RestorePanel:
                       blend ? LiveBlend:fill ? LiveFill:TextureCopy;
-        if (draw || indexed || layer) {
+        if (draw || indexed || layer || probing) {
             // Fixed ring slots keep rollover and recovery independent of
             // the operation. CP_NOP pad precedes the pinned SnapMetal IB.
             constexpr unsigned pad=90-triangleWords;
             stream.word(packet(0x10,pad-1));
             while (stream.n<pad) stream.word(0);
             BlitStream tri{stream.dst+pad,triangleWords};
-            if (metalCommands(tri,p.token,indexed ? package+1:0,layer ? shape.x+1:0)!=triangleWords) return fail(3);
+            if (metalCommands(tri,p.token,(indexed || probing) ? package+1:0,layer ? shape.x+1:0)!=triangleWords) return fail(3);
         } else if (stream.build(pass,p.token,shape,color,readback!=nullptr)!=90) return fail(3);
+        if (probing) {
+            unsigned k=p.tests;
+            for (unsigned i=0;i<2;i++) {
+                io.clean(src,65536);
+                unsigned t=measureLines(src,k,0,0);
+                if (!i || t<p.coldNs[k]) p.coldNs[k]=t;
+            }
+            dirty(src,k);
+            // Re-dirty the measured set last. These writes change the
+            // value seen by both page classes, including the WB leaves.
+            for (unsigned i=k*7;i<65536/4;i+=16)
+                static_cast<volatile unsigned *>(src)[i]=before(i)^delta(k);
+            unsigned t=measureLines(src,k,delta(k),1);
+            unsigned u=measureLines(src,k,delta(k),1);
+            p.hotNs[k]=t && u ? (t>u ? t:u):0;
+            io.sourceBarrier();
+        }
         unsigned begin=io.ticks();
         ++p.count;p.last=unsigned(job);
         tail=start+90;
@@ -907,6 +1018,11 @@ template<class IO, class Pool> struct Trial {
         if (p.stamp!=p.token || p.rb!=p.token || done[32]!=3 || done[0]!=cookie) return fail(6);
         if (!idle() || !graphicsOK()) return fail(7);
         unsigned us=io.ticks()-begin;
+        if (probing) {
+            unsigned k=p.tests;
+            p.afterNs[k]=measureLines(src,k,delta(k),2);
+            if (resident(p.coldNs[k],p.hotNs[k],p.afterNs[k])) p.resident|=1u<<k;
+        }
         p.gpuUs+=us;
         if (blend) p.blendUs+=us;
         if (job==BufferCopy || job==BufferFill) p.blitUs+=us;
@@ -946,6 +1062,16 @@ template<class IO, class Pool> struct Trial {
             return true;
         }
         io.invalidate(dst,bytes+(bytes<panelBytes ? 64:0));
+        if (probing) {
+            for (unsigned i=0;i<panelBytes/4;i++) {
+                if (dst[i]==src[i]) continue;
+                if (i>=witnessBytes/4 || i%16!=p.tests*7 || dst[i]!=before(i)) ++p.unexpected;
+                else if (mem.witnessWB(i/(page/4),p.tests)) ++p.wbStale;
+                else ++p.controlStale;
+            }
+            ++p.tests;p.bytes+=bytes;
+            return true;
+        }
         if (bytes<panelBytes && dst[bytes/4]!=signature) return fail(8);
         if (blend) {
             // Verify every pixel on first use, then a rotating sample.
@@ -969,9 +1095,11 @@ template<class IO, class Pool> struct Trial {
             if (!p.verifiedSource || (indexed && !p.indexChecked)) {
                 unsigned begin=io.ticks();
                 if (!samePanel(readback,reinterpret_cast<const uint8_t *>(dst))) {
+                    if (fastRead) ++p.refusedWB;
                     ++p.bad;
                     return fail(17);
                 }
+                if (fastRead && indexed) ++p.verifiedWB;
                 p.verifyBytes=panelBytes;
                 unsigned elapsed=io.ticks()-begin;
                 if (indexed) {p.indexChecked=1;p.indexCheckUs=elapsed;}
@@ -1002,6 +1130,7 @@ template<class IO, class Pool> struct Trial {
         for (unsigned i=0;i<panelBytes/4;i++) src[i]=0x11ac7703u+i*0x1050107u;
         if (!io.recordStream(*this,b,0)) durable=false;
         bool ok=durable && b.execute(Calibration,{panelWidth,panelHeight});
+        if (ok) ok=measureRead();
         if (!io.recordStream(*this,b,1)) durable=false;
         if (ok && durable) {
             Broker::store(b.state,Broker::Open);

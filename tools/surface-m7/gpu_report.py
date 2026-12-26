@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Decode an M7 r1–r23 journal. A completed CP readback never implies Metal support."""
+"""Decode an M7 r1–r30 journal. A completed CP readback never implies Metal support."""
 import argparse
 import json
 import os
@@ -19,7 +19,25 @@ AIR_FIELDS = ("event reader function constants raster depth format blend multi "
 PIPE_FIELDS = "event nofs dsdecl mrtdecl masked srgb floatfmt otherfmt dsactive rtactive attachment loaded replayed queued queueok busy partial"
 ROUTE_FIELDS = ("event thin fat wrapped nodata noair badlib noentry wrongstage duplicate badrange badhash badbc vs fs halfps "
                 "narrowps badtarget badshape badview texture sampler matrix indices vertex fragment readback mixed instance badattr source packed8 halfok")
+DETAIL_FIELDS = "event typed vector unset badtype ctor flow op args inline shared mirror direct private unbound bounds nomap stride fetch blit run replay barrier limit halfrg gamma rgb10 zeromask otherrt unsupported inactive indexed vertexid"
+MASK_FIELDS = "event rt0 rt1 rt2 rt3 rt4 rt5 rt6 rt7 fc0 fc1 fc2 fc3 vslot fslot barrier rejects"
+PATH_FIELDS = "event src priv ios directok directfail rows stage stageok timeout layout lock unsupportedread pitch otherread simplified phi uniform branch select half vflow fflow vop fop ready mixedok hazard pending split replay blits appblits"
+OUT_FIELDS = "event dest private shared surface direct directfail denied queued retired cmderr alloc encode end cap forward load chain block late fence alias discard switch multi fold flag cmp varying opaque limit intrinsic arith"
+EXEC_FIELDS = "event stack promote inline prune table vid arm missing mip array multi volume depth level slice stored split order wait ready frozen hazard load sample local call math mem cast phi complex other"
+WHY_FIELDS = "event fcinit fcmeta fctype fcstore fcguard fclimit fcok fcbad read gather sample math cast clamp half other extra ignored mip plane size store alias load snapshot untracked buffer ordered deferred busy storeok replay"
+CACHE29 = "cold0 hot0 after0 cold1 hot1 after1 resident method".split()
+PASS_FIELDS = "event probe wait slow timeout cmderror mismatch ok nodraw mrt slot1 slot2 splitdraw splitok mask zero declared larger smaller passive depthtest depthpass depthfail stencil dsstore fetched history fresh unknown clear auxoutput translate replay"
 FIELDS = {
+    "auditws": "event available render compute blit offered completed failed nopixels compatdraw drawerr cpuread cpuwrite convert bridge loadfail samplefail private external view opaque writer busy other alpha floatsdr shadow blur dispatch dispatcherr copy copyerr mipmap miperr gpublit forwarded skipped",
+    "passws": PASS_FIELDS, "passapp": PASS_FIELDS,
+    "whyws": WHY_FIELDS, "whyapp": WHY_FIELDS,
+    "cache": "event tests control stale other proven trialus cached cleaned checked refused",
+    "execws": EXEC_FIELDS, "execapp": EXEC_FIELDS,
+    "pin": "event samples segments holdus mapus cleanus syncus maxmap maxclean",
+    "outws": OUT_FIELDS, "outapp": OUT_FIELDS,
+    "pathws": PATH_FIELDS, "pathapp": PATH_FIELDS,
+    "masksws": MASK_FIELDS, "masksapp": MASK_FIELDS,
+    "detailws": DETAIL_FIELDS, "detailapp": DETAIL_FIELDS,
     "routews": ROUTE_FIELDS, "routeapp": ROUTE_FIELDS,
     "pipews": PIPE_FIELDS, "pipeapp": PIPE_FIELDS,
     "airws": AIR_FIELDS, "airapp": AIR_FIELDS,
@@ -97,7 +115,7 @@ HEX = set(("rc marker compile build br bv uche cche ways aperture prior limit re
 LIMIT = 512 * 1024
 BOOT_TAGS = {1: 0x2700231b, 2: 0x2701231b, 3: 0x2702231b, 4: 0x2703231b,
              5: 0x2704235b, 6: 0x2705235b, 7: 0x2706235b, 8: 0x2707235b, 9: 0x2708235b,
-             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b}
+             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b}
 DRAIN_EVENTS = ("ring", "bus", "slumber", "reset", "restore")
 DRAIN_ERRORS = ("none sqe-halt gmu-idle bus-in-use client-ack arbiter-ack bus-release counter "
                 "sleep-reply ao-busy gx-live cm3-reset controls detach unwire clocks device-fault "
@@ -146,6 +164,8 @@ def parse(line):
     kind = "step" if parts[1].startswith("step=") else parts[1]
     names = FIELDS.get(kind, "").split()
     fields = parts[1 if kind == "step" else 2:]
+    if kind == "cache" and len(fields)==len(names)+len(CACHE29):
+        names.extend(CACHE29)
     if kind == "service" and len(fields) == len(names)+1:
         names.append("quiet")
     if kind == "drain" and len(fields) == len(names)+len(BUS20+BUS21+BUS22):
@@ -177,9 +197,9 @@ def parse(line):
             continue
         if key != name or not sep or not re.fullmatch("[0-9a-fA-F]{1,10}", raw):
             raise ValueError("invalid journal field")
-        use_hex = kind not in ("routews","routeapp","pipews","pipeapp","airws","airapp","shader","apps","beam","service","nested","mixer","final","backing","flip","blit") and name in HEX and (kind, name) not in (("shutdown", "cp"), ("boot", "sqe"), ("stream", "busy"))
+        use_hex = kind not in ("auditws","passws","passapp","whyws","whyapp","cache","execws","execapp","pin","outws","outapp","pathws","pathapp","masksws","masksapp","detailws","detailapp","routews","routeapp","pipews","pipeapp","airws","airapp","shader","apps","beam","service","nested","mixer","final","backing","flip","blit") and name in HEX and (kind, name) not in (("shutdown", "cp"), ("boot", "sqe"), ("stream", "busy"))
         value = int(raw, 16 if use_hex else 10)
-        if value > 0xffffffff:
+        if value > 0xffffffff or (kind=="auditws" and name=="available" and value>1):
             raise ValueError("field overflow")
         values[name] = value
     return kind, values
@@ -655,11 +675,32 @@ def verify_stream(result, begin, live=False):
                     w["peakus"] > w["wallus"] or (w["unchanged"] and not frames) or
                     (index and any(work[index-1][k] > w[k] for k in w if k != "event"))):
                 raise ValueError("inconsistent compositor work")
+        tests = 0
+        if "cache_history" in result:
+            cache = result["cache_history"][index]
+            pin = result["pin_history"][index]
+            tests = cache["tests"]
+            if ("method" in cache)!=(result["boot"]["rev"]>=29):
+                raise ValueError("wrong cache layout")
+            if "method" in cache:
+                validate_residency(cache)
+                if index>1 and any(cache[k]!=result["cache_history"][1][k] for k in CACHE29):
+                    raise ValueError("residency test changed")
+            if (tests not in (0, 2) or tests > 2*ready or cache["proven"] not in (0, 1) or
+                    cache["control"] > tests*2048 or cache["stale"] > tests*2048 or
+                    cache["cached"]+cache["cleaned"] != pin["samples"] or
+                    (cache["proven"] and (tests != 2 or (cache.get("method")!=2 and cache["control"] < 2048) or
+                     cache["stale"] or cache["other"])) or cache["refused"] or
+                    (cache["cached"] and (not cache["proven"] or cache["checked"] != 1)) or
+                    cache["checked"] > min(1, cache["cached"]) or
+                    (index>1 and any(cache[k]!=result["cache_history"][1][k] for k in
+                     ("tests","control","stale","other","proven","trialus")))):
+                raise ValueError("unverified read coherence")
         transfers = uploads+copies+fills+clears
-        if (n > (60000 if result["boot"]["rev"]>=22 else 8192) or n != ready+frames+probe+transfers+draws+blends+published+erases or row["begin"] != begin or
+        if (n > (60000 if result["boot"]["rev"]>=22 else 8192) or n != ready+tests+frames+probe+transfers+draws+blends+published+erases or row["begin"] != begin or
                 row["ready"] != ready or row["bad"] or row["err"] or row["ws"] > row["opened"] or
                 probe > row["ws"] or row["returned"] > 2 or (row["returned"] and not row["ws"]) or
-                (transfers and not row["opened"]) or (row["event"] < 2 and n != row["event"])):
+                (transfers and not row["opened"]) or (row["event"] < 2 and n != row["event"]+tests)):
             raise ValueError("inconsistent transfer counters")
         if previous and any(previous[k] > row[k] for k in
                             ("count", "frames", "uploads", "probe", "bytes", "dirty", "us", "peak", "cpu")):
@@ -682,9 +723,26 @@ def verify_stream(result, begin, live=False):
                     for who in ("ws", "app"):
                         if result["route"+who+"_history"][index]["halfok"]>sh[who+"ok"]:
                             raise ValueError("invalid FP16 shader receipt")
+                if "detailws_history" in result:
+                    names += ("detailws", "detailapp", "masksws", "masksapp")
+                if "pathws_history" in result:
+                    names += ("pathws", "pathapp")
+                if "outws_history" in result:
+                    names += ("outws", "outapp")
+                if "execws_history" in result:
+                    names += ("execws", "execapp", "pin")
+                if "whyws_history" in result:
+                    names += ("whyws", "whyapp", "cache")
+                if "passws_history" in result:
+                    names += ("passws", "passapp")
+                if "auditws_history" in result:
+                    names += ("auditws",)
                 for kind in names:
                     details=result[kind+"_history"]
                     detail=details[index]
+                    if index and kind.startswith("masks") and any(
+                            details[index-1][k] & ~detail[k] for k in detail if k!="event"):
+                        raise ValueError("lost diagnostic mask")
                     if (detail["event"]!=row["event"] or
                             (index and any(detail[k]<details[index-1][k] for k in detail if k!="event"))):
                         raise ValueError("invalid AIR diagnostics")
@@ -699,7 +757,7 @@ def verify_stream(result, begin, live=False):
             layer_correction=sh["targetbytes"]-issued*16384
         else:
             layer_correction=0
-        remaining = row["bytes"] - layer_correction - ready*panel - framebytes - blendbytes - (probe+draws)*16384 - traffic
+        remaining = row["bytes"] - layer_correction - (ready+tests)*panel - framebytes - blendbytes - (probe+draws)*16384 - traffic
         if (not row["marker"] == row["seen"] == row["rb"] == token or
                 not row["rp"] == row["wp"] == (tail if n else 0) or row["tail"] != tail or
                 row["wraps"] != wraps or not (16384*transfers <= remaining <= 4194304*transfers) or
@@ -707,7 +765,7 @@ def verify_stream(result, begin, live=False):
                 (frames and row["dirty"] < panel) or row["peak"] > row["us"] or
                 not 0 <= row["job"] <= (14 if "shader_history" in result else 13 if dpu else 9) or
                 not (1, ready, uploads, probe, frames, blends, copies, fills, published, erases, scan, scan, draws, clears, issued if "shader_history" in result else 0)[row["job"]] or
-                (row["job"] < 2 and n != row["job"])):
+                (row["job"] < 2 and n != row["job"]+tests)):
             raise ValueError("unverified transfer completion or payload")
         previous = row
     if result["boot"]["rev"] >= 13:
@@ -949,7 +1007,7 @@ def decode(data, fat=None):
             streams.append(values)
             continue
         if kind in ("raster", "raster8"):
-            if (rev not in ((8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23) if kind == "raster8" else (7,)) or stage != 20 or len(cp) != 6 or drain or expected != ["step"] or
+            if (rev not in ((8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30) if kind == "raster8" else (7,)) or stage != 20 or len(cp) != 6 or drain or expected != ["step"] or
                     len(replies) != 5 or cp[-1]["event"] != 6):
                 raise ValueError("misplaced 2D checkpoint")
             raster.append(raster_record(values, raster, rev))
@@ -1032,6 +1090,19 @@ def decode(data, fat=None):
                            "beam": [], "service": [], **extra16}
             elif rev >= 17:
                 extra16 = {"apps": [], "beam": [], "service": [], **extra16}
+            if rev >= 29:
+                extra16 = {"execws": [], "execapp": [], "whyws": [], "whyapp": [], "cache": [],
+                           "passws": [], "passapp": [], **({"auditws": []} if rev>=30 else {}), "pin": [], **extra16}
+            elif rev >= 28:
+                extra16 = {"execws": [], "execapp": [], "whyws": [], "whyapp": [], "cache": [], "pin": [], **extra16}
+            elif rev >= 27:
+                extra16 = {"execws": [], "execapp": [], "pin": [], **extra16}
+            if rev >= 26:
+                extra16 = {"outws": [], "outapp": [], **extra16}
+            if rev >= 25:
+                extra16 = {"pathws": [], "pathapp": [], **extra16}
+            if rev >= 24:
+                extra16 = {"detailws": [], "detailapp": [], "masksws": [], "masksapp": [], **extra16}
             if rev >= 23:
                 extra16 = {"routews": [], "routeapp": [], **extra16}
             if rev >= 22:
@@ -1331,10 +1402,47 @@ def decode(data, fat=None):
     return result
 
 
+def validate_residency(cache):
+    observed=0
+    for i in range(2):
+        cold,hot,after=(cache[k+str(i)] for k in ("cold","hot","after"))
+        if max(cold,hot,after)>1000000 or (not cache["tests"] and (cold or hot or after)):
+            raise ValueError("invalid cache timing")
+        if 20000<=cold<=500000 and 500<=hot<=cold//3 and 500<=after<=cold//2:
+            observed|=1<<i
+    method=cache["method"]
+    if (cache["resident"]!=observed or method not in (0,1,2) or
+            bool(method)!=bool(cache["proven"]) or
+            (method and (cache["tests"]!=2 or cache["stale"] or cache["other"])) or
+            (method==1 and cache["control"]<2048) or
+            (method==2 and (observed!=3 or cache["control"]))):
+        raise ValueError("invalid residency evidence")
+
+
+def decode_masks(masks):
+    """Observed rejection reasons. Missing data is not evidence of success."""
+    def bits(key, count=1):
+        return [32*i+j for i in range(count) for j in range(32)
+                if masks.get(key+(str(i) if count>1 else ""), 0) & (1<<j)]
+    observed = ("absent", "handle", "dimensions", "subresources", "planes",
+                "buffer_or_inplace", "memoryless", "format", "swizzle")
+    traits = [name for i,name in enumerate(observed, 8) if i in bits("barrier")]
+    signatures = [f"color_{i}" for i in range(1,8)] + [
+        "unresolved_output", "depth_output", "live_disabled_input", "duplicate_color_0"]
+    signature = [name for i,name in enumerate(signatures, 17) if i in bits("barrier")]
+    return dict(**({"rejected_target_traits":traits} if traits else {}),
+                **({"rejected_signatures":signature} if signature else {}),
+                target_formats=bits("rt", 8), constant_indices=bits("fc", 4),
+                vertex_slots=bits("vslot"), fragment_slots=bits("fslot"),
+                barriers=[name for i,name in enumerate(("blit","compute","render","event"))
+                          if i in bits("barrier")], unsupported_operations=[("call" if i==31 else "other" if i==30 else i)
+                                                for i in bits("rejects")])
+
+
 def latest_desktop(directory, fat):
-    """Summarize r14–r23 leases from the latest EFI boot. Ignore earlier boots."""
+    """Summarize r14–r30 leases from the latest EFI boot. Ignore earlier boots."""
     slots, damaged = PROBE["slots"](fat)
-    rev = next((i for i in (14,15,16,17,18,19,20,21,22,23) if slots and slots[-1]["board"] >> 32 == BOOT_TAGS[i] | 4), None)
+    rev = next((i for i in (14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30) if slots and slots[-1]["board"] >> 32 == BOOT_TAGS[i] | 4), None)
     if not rev or damaged:
         raise ValueError("missing or damaged desktop EFI record")
     session = slots[-1]["session"]
@@ -1387,8 +1495,26 @@ def latest_desktop(directory, fat):
                 groups.extend(("pipews", "pipeapp"))
             if rev>=23:
                 groups.extend(("routews", "routeapp"))
+            if rev>=24:
+                groups.extend(("detailws", "detailapp", "masksws", "masksapp"))
+            if rev>=25:
+                groups.extend(("pathws", "pathapp"))
+            if rev>=26:
+                groups.extend(("outws", "outapp"))
+            if rev>=27:
+                groups.extend(("execws", "execapp", "pin"))
+            if rev>=28:
+                groups.extend(("whyws", "whyapp", "cache"))
+            if rev>=29:
+                groups.extend(("passws", "passapp"))
+            if rev>=30:
+                groups.append("auditws")
             for name in groups:
                 entry[name] = (report.get(name+"_history") or [None])[-1]
+            if rev>=24:
+                for account in ("ws", "app"):
+                    masks=entry.get("masks"+account) or {}
+                    entry["rejections_"+account]=decode_masks(masks)
         if rev>=20:
             if report.get("shader_history"):
                 entry["shader"]=report["shader_history"][-1]
@@ -1456,7 +1582,7 @@ if __name__ == "__main__":
     parser.add_argument("journal", type=Path, nargs="?")
     parser.add_argument("--efi", type=Path, help="SURFLOG/M66.BIN")
     parser.add_argument("--latest-desktop", type=Path, metavar="DIR",
-                        help="summarize all r14–r23 journals from the latest EFI boot")
+                        help="summarize all r14–r30 journals from the latest EFI boot")
     args = parser.parse_args()
     if args.latest_desktop and (args.journal or not args.efi):
         parser.error("--latest-desktop requires --efi and no individual journal")

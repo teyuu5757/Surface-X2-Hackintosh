@@ -16,6 +16,10 @@ constexpr unsigned privatePage=0xe03, sharedPage=privatePage|(1u<<6);
 // Last 32 KiB of the AQE slot, beyond the pinned 31936 byte image.
 // Leave CB0's footprint unchanged. S1 AP[2:1]=11 is read-only at both levels.
 constexpr unsigned metalBase=aqeBase+8*page, metalReadOnly=sharedPage|(1u<<7);
+// Snapintosh 940eeb9 compat/adreno-coherent.h. Same MAIR1/ISH,
+// never grant a new write permission. CB0 only, read-only CPU producer.
+constexpr unsigned snoopReadOnly=metalReadOnly|(1u<<8)|(1u<<2);
+static_assert((snoopReadOnly&0x3fc)==0x3c4);
 struct Area { Space space; unsigned va, bytes, attributes; };
 // Three fixed ring-independent, read-only packages. Each references only
 // importVA, its own shaders/indices and one non-front-buffer destination.
@@ -56,6 +60,21 @@ template<class Pool> struct Tables {
     // CB roots stay wired until detach. Cache their addresses once and
     // recheck each one per audit, not for every leaf of every lookup.
     uint64_t roots[rootPages]{};
+    // Sorted page numbers for the lifetime of the wired table pool.
+    // The source itself is re-enumerated on every import. No descriptor
+    // reuse across prepare/complete, even for the same IOSurface.
+    uint32_t protectedPages[rootPages]{};
+    bool overlapsTable(uint64_t pa,unsigned length) const {
+        uint32_t first=uint32_t(pa>>12),end=uint32_t((pa+length)>>12);
+        if (first>protectedPages[rootPages-1] || end<=protectedPages[0]) return false;
+        unsigned lo=0,hi=rootPages;
+        while (lo<hi) {
+            unsigned mid=lo+(hi-lo)/2;
+            if (protectedPages[mid]<first) lo=mid+1;
+            else hi=mid;
+        }
+        return lo<rootPages && protectedPages[lo]<end;
+    }
     uint64_t root(unsigned i) {return roots[i];}
     unsigned *at(unsigned va) {
         unsigned off=rootPages*page;
@@ -133,7 +152,13 @@ template<class Pool> struct Tables {
             if (!addr || addr>=1ull<<36 || (addr&4095) ||
                 (console && addr>=console && addr-console<panelBytes) ||
                 (scan && addr>=scan && addr-scan<2*panelBytes)) return false;
-            for (unsigned j=0;j<i;j++) if (addr==root(j)) return false;
+            const auto key=uint32_t(addr>>12);
+            unsigned pos=i;
+            while (pos && protectedPages[pos-1]>key) {
+                protectedPages[pos]=protectedPages[pos-1];--pos;
+            }
+            if (pos && protectedPages[pos-1]==key) return false;
+            protectedPages[pos]=key;
         }
         unsigned off=rootPages*page;
         constexpr unsigned count=sizeof(areas)/sizeof(areas[0]);
@@ -149,7 +174,7 @@ template<class Pool> struct Tables {
                     off+=page;
                 }
                 if (!addr || (addr&4095) || addr>=1ull<<36) return false;
-                for (unsigned k=0;k<rootPages;k++) if (root(k)==addr) return false;
+                if (overlapsTable(addr,page)) return false;
                 unsigned va=a.va+j;
                 auto *pt=table(a.space);
                 for (unsigned shift=30;shift>12;shift-=9) {
@@ -187,7 +212,21 @@ template<class Pool> struct Tables {
     }
     void *leaves() {return table(reserve);}
     void clearSource() {if (reserve) memset(leaves(),0,regions*page);}
-    unsigned mapSource(const FrameSource &s) {
+    // Two unpublished draws use the same immutable desktop IB. Only
+    // its source changes. The input belongs to the wired calibration pool.
+    // Alternate pages, then swap classes to control for draw order/eviction.
+    static bool witnessWB(unsigned pageIndex,unsigned round) {return (pageIndex^round)&1;}
+    bool witnessPages(unsigned round) {
+        if (!reserve || round>1 || !verify()) return false;
+        auto *pt=table(reserve);
+        for (unsigned j=0;j<panelBytes/page;j++) {
+            auto leaf=descriptor(Gfx,sourceVA+j*page);
+            if (pt[j] || (leaf&4095)!=metalReadOnly) return false;
+            pt[j]=(leaf&~4095ull)|panelXN|(witnessWB(j,round) ? snoopReadOnly:metalReadOnly);
+        }
+        return !descriptor(Gfx,importVA-page) && !descriptor(Gfx,importVA+panelBytes);
+    }
+    unsigned mapSource(const FrameSource &s,unsigned *segments=nullptr,bool coherent=false) {
         if (!console || !reserve || !s.memory || !s.segment || (s.offset&(page-1)) ||
             s.offset>~uint64_t(0)-panelBytes) return 1;
         auto *pt=table(reserve);
@@ -202,10 +241,10 @@ template<class Pool> struct Tables {
             if (len>panelBytes-n) len=panelBytes-n;
             if (!len || ((len|pa)&(page-1)) || pa<(1ull<<32) || pa>(1ull<<36)-len ||
                 (pa<console+panelBytes && pa+len>console)) return 3;
-            for (unsigned k=0;k<rootPages;k++)
-                if (root(k)>=pa && root(k)-pa<len) return 3;
+            if (overlapsTable(pa,len)) return 3;
+            if (segments) ++*segments;
             for (unsigned j=0;j<len;j+=page)
-                pt[(n+j)/page]=(pa+j)|panelXN|metalReadOnly;
+                pt[(n+j)/page]=(pa+j)|panelXN|(coherent ? snoopReadOnly:metalReadOnly);
             n+=len;
         }
         if (descriptor(Micro,importVA) || descriptor(Gfx,importVA-page) ||

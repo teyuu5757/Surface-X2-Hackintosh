@@ -57,7 +57,7 @@ class AdrenoTests(unittest.TestCase):
         self.assertIn("c->attach(this)", factory)
         self.assertIn("c->start(this)", factory)
         self.assertNotIn("OSTypeAlloc(SurfaceMetalClient)", display)
-        self.assertIn('isEqualTo("SurfaceMetalBrokerR23")', display)
+        self.assertIn('isEqualTo("SurfaceMetalBrokerR30")', display)
 
     def test_gop_keeps_single_plane(self):
         source = (HERE.parents[1] / "surface-m5/SurfaceDisplay.cpp").read_text()

@@ -7,7 +7,7 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <cstdint>
 #include <cstring>
-namespace surface23::library {
+namespace surface29::library {
 using Byte=uint8_t;
 struct Span {const Byte *p=nullptr; size_t n=0;};
 enum Status { Thin, Fat, Wrapped, Missing, NoAIR, Invalid, NotFound, Stage, Ambiguous,
@@ -148,4 +148,4 @@ static inline Status extract(Span file,const char *name,unsigned stage,Span &out
     out=found;
     return container;
 }
-} // namespace surface23::library
+} // namespace surface29::library

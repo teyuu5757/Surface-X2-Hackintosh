@@ -221,7 +221,23 @@ int main() {
         size=16384;
         return 0x200000000ULL+offset*2;
     };
-    assert(!t.mapSource(layer));
+    unsigned segments=0;
+    assert(!t.mapSource(layer,&segments) && segments==panelBytes/16384);
+    for (unsigned i=0;i<rootPages;i++) {
+        auto a=t.root(i);
+        assert(t.overlapsTable(a,page) && t.overlapsTable(a-page,2*page));
+        if (i) assert(t.protectedPages[i]>t.protectedPages[i-1]);
+    }
+    // Compare against the original exhaustive guard at both ends of
+    // each protected interval and for a fragmented range spanning it.
+    for (unsigned i=0;i<rootPages;i++) for (int delta=-3;delta<=3;delta++) {
+        uint64_t pa=t.root(i)+int64_t(delta)*page;
+        for (unsigned len:{page,2*page,8*page}) {
+            bool alias=false;
+            for (unsigned k=0;k<rootPages;k++) alias|=t.root(k)>=pa && t.root(k)-pa<len;
+            assert(t.overlapsTable(pa,len)==alias);
+        }
+    }
     assert(!t.descriptor(Gfx,importVA-page) && !t.descriptor(Gfx,importVA+panelBytes));
     for (unsigned i=0;i<panelBytes;i+=page) {
         const uint64_t pa=0x200000000ULL+2*(i&~16383u)+(i&16383u);

@@ -27,7 +27,7 @@ class MetalTests(unittest.TestCase):
 #include <fstream>
 #include <iterator>
 #include <string>
-using namespace surface23::library;
+using namespace surface29::library;
 int main(int argc,char **argv) {
     for (int i=1;i<argc;i++) {
         std::ifstream file(argv[i],std::ios::binary);
@@ -103,15 +103,25 @@ int main(int argc,char **argv) {
 using io_connect_t=unsigned;
 constexpr int KERN_SUCCESS=0;
 #endif
-static std::atomic<unsigned> airCounts[32]{},pipeCounts[16]{};
+static std::atomic<unsigned> airCounts[32]{},pipeCounts[16]{},masks[16]{};
 static unsigned tries;
 static int sendCounts(io_connect_t port,unsigned key,const uint64_t *v,unsigned n,void *,void *) {
-    assert(port==0 && (key==22 || key==23 || key==24) && n==16);
+    assert(port==0 && (key==22 || key==23 || key==24 || key==25 || key==26 || key==27 || key==28 || key==29 || key==30 || key==31) && n==16);
 #ifdef __APPLE__
     assert(IOConnectCallScalarMethod(MACH_PORT_NULL,key,v,n,nullptr,nullptr)==MACH_SEND_INVALID_DEST);
     uint64_t tooMany[17]{};
     assert(IOConnectCallScalarMethod(MACH_PORT_NULL,key,tooMany,17,nullptr,nullptr)==MIG_ARRAY_TOO_LARGE);
 #endif
+    if (key==26) {
+        if (v[0]==1) {masks[0].fetch_or(2);return 1;}
+        assert(v[0]==3 && v[15]==0x80000000u);return 0;
+    }
+    if (key==31) {assert(v[15]==(37ULL<<32));return KERN_SUCCESS;}
+    if (key==30) {assert(v[15]==(35ULL<<32));return KERN_SUCCESS;}
+    if (key==29) {assert(v[15]==(33ULL<<32));return KERN_SUCCESS;}
+    if (key==28) {assert(v[15]==(31ULL<<32));return KERN_SUCCESS;}
+    if (key==27) {assert(v[15]==(29ULL<<32));return KERN_SUCCESS;}
+    if (key==25) {assert(v[15]==(17ULL<<32));return KERN_SUCCESS;}
     if (key==24) {assert(v[15]==321);return KERN_SUCCESS;}
     if (key==23) {
         assert(v[15]==65535 && !v[0]);
@@ -131,6 +141,18 @@ static int sendCounts(io_connect_t port,unsigned key,const uint64_t *v,unsigned 
 """ + sender + """
 int main() {
     std::atomic<unsigned> route[32]{};
+    route[31]=37;
+    assert(reportAIR(0,31,route) && !route[31]);
+    route[31]=35;
+    assert(reportAIR(0,30,route) && !route[31]);
+    route[31]=33;
+    assert(reportAIR(0,29,route) && !route[31]);
+    route[31]=31;
+    assert(reportAIR(0,28,route) && !route[31]);
+    route[31]=29;
+    assert(reportAIR(0,27,route) && !route[31]);
+    route[31]=17;
+    assert(reportAIR(0,25,route) && !route[31]);
     route[30]=321;
     assert(reportAIR(0,24,route) && !route[30]);
     assert(!reportPipelines(0));
@@ -142,6 +164,8 @@ int main() {
     assert(reportAIR(0) && airCounts[0]==65537 && airCounts[31]==33);
     assert(reportAIR(0) && airCounts[0]==2 && airCounts[7]==1);
     assert(reportAIR(0) && !reportAIR(0) && tries==3);
+    masks[0]=1;masks[15]=0x80000000u;
+    assert(reportMasks(0) && masks[0]==3 && reportMasks(0) && !reportMasks(0));
 }
 """
         with tempfile.TemporaryDirectory() as directory:
@@ -208,7 +232,7 @@ int main() {
         root = Path(os.environ["SURFACE_M7_FIRMWARE"])
         FW["prepare"](root)
         data = (root / FW["LAYER"]).read_bytes()
-        self.assertEqual(len(data), 4*1235*4 + 768 + 4608)
+        self.assertEqual(len(data), 4*1235*4 + 768 + 4864)
         for blend in range(4):
             base = 0x10060000 + blend*0x8000
             ib = struct.unpack_from("<1235I", data, blend*1235*4)

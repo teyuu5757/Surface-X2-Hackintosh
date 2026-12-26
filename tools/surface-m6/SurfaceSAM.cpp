@@ -171,7 +171,7 @@ public:
     bool start(IOService *provider) override;
     using IOService::callPlatformFunction;
     IOReturn callPlatformFunction(const OSSymbol *fn,bool wait,void *dst,void *size,void *c,void *d) override {
-        if (!fn || !fn->isEqualTo("SurfaceDisplayMapR23"))
+        if (!fn || !fn->isEqualTo("SurfaceDisplayMapR30"))
             return IOService::callPlatformFunction(fn,wait,dst,size,c,d);
         if (!dst || !size || c || d || *static_cast<unsigned *>(size)!=sizeof(M6Ram))
             return kIOReturnBadArgument;

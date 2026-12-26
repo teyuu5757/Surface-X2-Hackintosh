@@ -96,8 +96,8 @@ bool XnuCpuMetalAccelerator::start(IOService *provider)
 #ifdef SURFACE_M7_PLUGIN
 	unsigned evidence=0;
 	if (PE_parse_boot_argn("m7-gpu",&evidence,sizeof(evidence)) && evidence==M7_REQUIRED) {
-		setProperty("MetalPluginName","SurfaceMetalR23");
-		setProperty("MetalPluginClassName","SurfaceMetalR23Device");
+		setProperty("MetalPluginName","SurfaceMetalR30");
+		setProperty("MetalPluginClassName","SurfaceMetalR30Device");
 		setProperty("SurfaceMetalABI",2u,32);
 	} else
 #endif
@@ -205,7 +205,7 @@ IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *security
         OSSafeReleaseNULL(match);
         if (!display) return kIOReturnNotReady;
         m7::Broker *bridge=nullptr;
-        auto rc=display->callPlatformFunction("SurfaceMetalBrokerR23",false,
+        auto rc=display->callPlatformFunction("SurfaceMetalBrokerR30",false,
                                               this,nullptr,nullptr,&bridge);
         if (rc!=kIOReturnSuccess || !bridge) {
             display->release();

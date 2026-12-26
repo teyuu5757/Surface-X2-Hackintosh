@@ -110,6 +110,141 @@ struct Device {
             Broker::read(b.routeApp[20]),Broker::read(b.routeApp[21]),Broker::read(b.routeApp[22]),Broker::read(b.routeApp[23]),
             Broker::read(b.routeApp[24]),Broker::read(b.routeApp[25]),Broker::read(b.routeApp[26]),Broker::read(b.routeApp[27]),
             Broker::read(b.routeApp[28]),Broker::read(b.routeApp[29]),Broker::read(b.routeApp[30]),p.halfApp);
+        journal.line("M7 detailws event=%u typed=%u vector=%u unset=%u badtype=%u ctor=%u flow=%u op=%u args=%u inline=%u shared=%u mirror=%u direct=%u private=%u unbound=%u bounds=%u nomap=%u stride=%u fetch=%u blit=%u run=%u replay=%u barrier=%u limit=%u halfrg=%u gamma=%u rgb10=%u zeromask=%u otherrt=%u unsupported=%u inactive=%u indexed=%u vertexid=%u\n",
+            event,Broker::read(b.diagWS[0]),Broker::read(b.diagWS[1]),Broker::read(b.diagWS[2]),Broker::read(b.diagWS[3]),
+            Broker::read(b.diagWS[4]),Broker::read(b.diagWS[5]),Broker::read(b.diagWS[6]),Broker::read(b.diagWS[7]),
+            Broker::read(b.diagWS[8]),Broker::read(b.diagWS[9]),Broker::read(b.diagWS[10]),Broker::read(b.diagWS[11]),
+            Broker::read(b.diagWS[12]),Broker::read(b.diagWS[13]),Broker::read(b.diagWS[14]),Broker::read(b.diagWS[15]),
+            Broker::read(b.diagWS[16]),Broker::read(b.diagWS[17]),Broker::read(b.diagWS[18]),Broker::read(b.diagWS[19]),
+            Broker::read(b.diagWS[20]),Broker::read(b.diagWS[21]),Broker::read(b.diagWS[22]),Broker::read(b.diagWS[23]),
+            Broker::read(b.diagWS[24]),Broker::read(b.diagWS[25]),Broker::read(b.diagWS[26]),Broker::read(b.diagWS[27]),
+            Broker::read(b.diagWS[28]),Broker::read(b.diagWS[29]),Broker::read(b.diagWS[30]),Broker::read(b.diagWS[31]));
+        journal.line("M7 detailapp event=%u typed=%u vector=%u unset=%u badtype=%u ctor=%u flow=%u op=%u args=%u inline=%u shared=%u mirror=%u direct=%u private=%u unbound=%u bounds=%u nomap=%u stride=%u fetch=%u blit=%u run=%u replay=%u barrier=%u limit=%u halfrg=%u gamma=%u rgb10=%u zeromask=%u otherrt=%u unsupported=%u inactive=%u indexed=%u vertexid=%u\n",
+            event,Broker::read(b.diagApp[0]),Broker::read(b.diagApp[1]),Broker::read(b.diagApp[2]),Broker::read(b.diagApp[3]),
+            Broker::read(b.diagApp[4]),Broker::read(b.diagApp[5]),Broker::read(b.diagApp[6]),Broker::read(b.diagApp[7]),
+            Broker::read(b.diagApp[8]),Broker::read(b.diagApp[9]),Broker::read(b.diagApp[10]),Broker::read(b.diagApp[11]),
+            Broker::read(b.diagApp[12]),Broker::read(b.diagApp[13]),Broker::read(b.diagApp[14]),Broker::read(b.diagApp[15]),
+            Broker::read(b.diagApp[16]),Broker::read(b.diagApp[17]),Broker::read(b.diagApp[18]),Broker::read(b.diagApp[19]),
+            Broker::read(b.diagApp[20]),Broker::read(b.diagApp[21]),Broker::read(b.diagApp[22]),Broker::read(b.diagApp[23]),
+            Broker::read(b.diagApp[24]),Broker::read(b.diagApp[25]),Broker::read(b.diagApp[26]),Broker::read(b.diagApp[27]),
+            Broker::read(b.diagApp[28]),Broker::read(b.diagApp[29]),Broker::read(b.diagApp[30]),Broker::read(b.diagApp[31]));
+        journal.line("M7 masksws event=%u rt0=%u rt1=%u rt2=%u rt3=%u rt4=%u rt5=%u rt6=%u rt7=%u fc0=%u fc1=%u fc2=%u fc3=%u vslot=%u fslot=%u barrier=%u rejects=%u\n",
+            event,Broker::read(b.masksWS[0]),Broker::read(b.masksWS[1]),Broker::read(b.masksWS[2]),Broker::read(b.masksWS[3]),
+            Broker::read(b.masksWS[4]),Broker::read(b.masksWS[5]),Broker::read(b.masksWS[6]),Broker::read(b.masksWS[7]),
+            Broker::read(b.masksWS[8]),Broker::read(b.masksWS[9]),Broker::read(b.masksWS[10]),Broker::read(b.masksWS[11]),
+            Broker::read(b.masksWS[12]),Broker::read(b.masksWS[13]),Broker::read(b.masksWS[14]),Broker::read(b.masksWS[15]));
+        journal.line("M7 masksapp event=%u rt0=%u rt1=%u rt2=%u rt3=%u rt4=%u rt5=%u rt6=%u rt7=%u fc0=%u fc1=%u fc2=%u fc3=%u vslot=%u fslot=%u barrier=%u rejects=%u\n",
+            event,Broker::read(b.masksApp[0]),Broker::read(b.masksApp[1]),Broker::read(b.masksApp[2]),Broker::read(b.masksApp[3]),
+            Broker::read(b.masksApp[4]),Broker::read(b.masksApp[5]),Broker::read(b.masksApp[6]),Broker::read(b.masksApp[7]),
+            Broker::read(b.masksApp[8]),Broker::read(b.masksApp[9]),Broker::read(b.masksApp[10]),Broker::read(b.masksApp[11]),
+            Broker::read(b.masksApp[12]),Broker::read(b.masksApp[13]),Broker::read(b.masksApp[14]),Broker::read(b.masksApp[15]));
+        journal.line("M7 pathws event=%u src=%u priv=%u ios=%u directok=%u directfail=%u rows=%u stage=%u stageok=%u timeout=%u layout=%u lock=%u unsupportedread=%u pitch=%u otherread=%u simplified=%u phi=%u uniform=%u branch=%u select=%u half=%u vflow=%u fflow=%u vop=%u fop=%u ready=%u mixedok=%u hazard=%u pending=%u split=%u replay=%u blits=%u appblits=%u\n",
+            event,Broker::read(b.pathWS[0]),Broker::read(b.pathWS[1]),Broker::read(b.pathWS[2]),Broker::read(b.pathWS[3]),
+            Broker::read(b.pathWS[4]),Broker::read(b.pathWS[5]),Broker::read(b.pathWS[6]),Broker::read(b.pathWS[7]),
+            Broker::read(b.pathWS[8]),Broker::read(b.pathWS[9]),Broker::read(b.pathWS[10]),Broker::read(b.pathWS[11]),
+            Broker::read(b.pathWS[12]),Broker::read(b.pathWS[13]),Broker::read(b.pathWS[14]),Broker::read(b.pathWS[15]),
+            Broker::read(b.pathWS[16]),Broker::read(b.pathWS[17]),Broker::read(b.pathWS[18]),Broker::read(b.pathWS[19]),
+            Broker::read(b.pathWS[20]),Broker::read(b.pathWS[21]),Broker::read(b.pathWS[22]),Broker::read(b.pathWS[23]),
+            Broker::read(b.pathWS[24]),Broker::read(b.pathWS[25]),Broker::read(b.pathWS[26]),Broker::read(b.pathWS[27]),
+            Broker::read(b.pathWS[28]),Broker::read(b.pathWS[29]),Broker::read(b.pathWS[30]),Broker::read(b.pathWS[31]));
+        journal.line("M7 pathapp event=%u src=%u priv=%u ios=%u directok=%u directfail=%u rows=%u stage=%u stageok=%u timeout=%u layout=%u lock=%u unsupportedread=%u pitch=%u otherread=%u simplified=%u phi=%u uniform=%u branch=%u select=%u half=%u vflow=%u fflow=%u vop=%u fop=%u ready=%u mixedok=%u hazard=%u pending=%u split=%u replay=%u blits=%u appblits=%u\n",
+            event,Broker::read(b.pathApp[0]),Broker::read(b.pathApp[1]),Broker::read(b.pathApp[2]),Broker::read(b.pathApp[3]),
+            Broker::read(b.pathApp[4]),Broker::read(b.pathApp[5]),Broker::read(b.pathApp[6]),Broker::read(b.pathApp[7]),
+            Broker::read(b.pathApp[8]),Broker::read(b.pathApp[9]),Broker::read(b.pathApp[10]),Broker::read(b.pathApp[11]),
+            Broker::read(b.pathApp[12]),Broker::read(b.pathApp[13]),Broker::read(b.pathApp[14]),Broker::read(b.pathApp[15]),
+            Broker::read(b.pathApp[16]),Broker::read(b.pathApp[17]),Broker::read(b.pathApp[18]),Broker::read(b.pathApp[19]),
+            Broker::read(b.pathApp[20]),Broker::read(b.pathApp[21]),Broker::read(b.pathApp[22]),Broker::read(b.pathApp[23]),
+            Broker::read(b.pathApp[24]),Broker::read(b.pathApp[25]),Broker::read(b.pathApp[26]),Broker::read(b.pathApp[27]),
+            Broker::read(b.pathApp[28]),Broker::read(b.pathApp[29]),Broker::read(b.pathApp[30]),Broker::read(b.pathApp[31]));
+        journal.line("M7 outws event=%u dest=%u private=%u shared=%u surface=%u direct=%u directfail=%u denied=%u queued=%u retired=%u cmderr=%u alloc=%u encode=%u end=%u cap=%u forward=%u load=%u chain=%u block=%u late=%u fence=%u alias=%u discard=%u switch=%u multi=%u fold=%u flag=%u cmp=%u varying=%u opaque=%u limit=%u intrinsic=%u arith=%u\n",
+            event,Broker::read(b.outWS[0]),Broker::read(b.outWS[1]),Broker::read(b.outWS[2]),Broker::read(b.outWS[3]),
+            Broker::read(b.outWS[4]),Broker::read(b.outWS[5]),Broker::read(b.outWS[6]),Broker::read(b.outWS[7]),
+            Broker::read(b.outWS[8]),Broker::read(b.outWS[9]),Broker::read(b.outWS[10]),Broker::read(b.outWS[11]),
+            Broker::read(b.outWS[12]),Broker::read(b.outWS[13]),Broker::read(b.outWS[14]),Broker::read(b.outWS[15]),
+            Broker::read(b.outWS[16]),Broker::read(b.outWS[17]),Broker::read(b.outWS[18]),Broker::read(b.outWS[19]),
+            Broker::read(b.outWS[20]),Broker::read(b.outWS[21]),Broker::read(b.outWS[22]),Broker::read(b.outWS[23]),
+            Broker::read(b.outWS[24]),Broker::read(b.outWS[25]),Broker::read(b.outWS[26]),Broker::read(b.outWS[27]),
+            Broker::read(b.outWS[28]),Broker::read(b.outWS[29]),Broker::read(b.outWS[30]),Broker::read(b.outWS[31]));
+        journal.line("M7 outapp event=%u dest=%u private=%u shared=%u surface=%u direct=%u directfail=%u denied=%u queued=%u retired=%u cmderr=%u alloc=%u encode=%u end=%u cap=%u forward=%u load=%u chain=%u block=%u late=%u fence=%u alias=%u discard=%u switch=%u multi=%u fold=%u flag=%u cmp=%u varying=%u opaque=%u limit=%u intrinsic=%u arith=%u\n",
+            event,Broker::read(b.outApp[0]),Broker::read(b.outApp[1]),Broker::read(b.outApp[2]),Broker::read(b.outApp[3]),
+            Broker::read(b.outApp[4]),Broker::read(b.outApp[5]),Broker::read(b.outApp[6]),Broker::read(b.outApp[7]),
+            Broker::read(b.outApp[8]),Broker::read(b.outApp[9]),Broker::read(b.outApp[10]),Broker::read(b.outApp[11]),
+            Broker::read(b.outApp[12]),Broker::read(b.outApp[13]),Broker::read(b.outApp[14]),Broker::read(b.outApp[15]),
+            Broker::read(b.outApp[16]),Broker::read(b.outApp[17]),Broker::read(b.outApp[18]),Broker::read(b.outApp[19]),
+            Broker::read(b.outApp[20]),Broker::read(b.outApp[21]),Broker::read(b.outApp[22]),Broker::read(b.outApp[23]),
+            Broker::read(b.outApp[24]),Broker::read(b.outApp[25]),Broker::read(b.outApp[26]),Broker::read(b.outApp[27]),
+            Broker::read(b.outApp[28]),Broker::read(b.outApp[29]),Broker::read(b.outApp[30]),Broker::read(b.outApp[31]));
+        journal.line("M7 execws event=%u stack=%u promote=%u inline=%u prune=%u table=%u vid=%u arm=%u missing=%u mip=%u array=%u multi=%u volume=%u depth=%u level=%u slice=%u stored=%u split=%u order=%u wait=%u ready=%u frozen=%u hazard=%u load=%u sample=%u local=%u call=%u math=%u mem=%u cast=%u phi=%u complex=%u other=%u\n",
+            event,Broker::read(b.execWS[0]),Broker::read(b.execWS[1]),Broker::read(b.execWS[2]),Broker::read(b.execWS[3]),
+            Broker::read(b.execWS[4]),Broker::read(b.execWS[5]),Broker::read(b.execWS[6]),Broker::read(b.execWS[7]),
+            Broker::read(b.execWS[8]),Broker::read(b.execWS[9]),Broker::read(b.execWS[10]),Broker::read(b.execWS[11]),
+            Broker::read(b.execWS[12]),Broker::read(b.execWS[13]),Broker::read(b.execWS[14]),Broker::read(b.execWS[15]),
+            Broker::read(b.execWS[16]),Broker::read(b.execWS[17]),Broker::read(b.execWS[18]),Broker::read(b.execWS[19]),
+            Broker::read(b.execWS[20]),Broker::read(b.execWS[21]),Broker::read(b.execWS[22]),Broker::read(b.execWS[23]),
+            Broker::read(b.execWS[24]),Broker::read(b.execWS[25]),Broker::read(b.execWS[26]),Broker::read(b.execWS[27]),
+            Broker::read(b.execWS[28]),Broker::read(b.execWS[29]),Broker::read(b.execWS[30]),Broker::read(b.execWS[31]));
+        journal.line("M7 execapp event=%u stack=%u promote=%u inline=%u prune=%u table=%u vid=%u arm=%u missing=%u mip=%u array=%u multi=%u volume=%u depth=%u level=%u slice=%u stored=%u split=%u order=%u wait=%u ready=%u frozen=%u hazard=%u load=%u sample=%u local=%u call=%u math=%u mem=%u cast=%u phi=%u complex=%u other=%u\n",
+            event,Broker::read(b.execApp[0]),Broker::read(b.execApp[1]),Broker::read(b.execApp[2]),Broker::read(b.execApp[3]),
+            Broker::read(b.execApp[4]),Broker::read(b.execApp[5]),Broker::read(b.execApp[6]),Broker::read(b.execApp[7]),
+            Broker::read(b.execApp[8]),Broker::read(b.execApp[9]),Broker::read(b.execApp[10]),Broker::read(b.execApp[11]),
+            Broker::read(b.execApp[12]),Broker::read(b.execApp[13]),Broker::read(b.execApp[14]),Broker::read(b.execApp[15]),
+            Broker::read(b.execApp[16]),Broker::read(b.execApp[17]),Broker::read(b.execApp[18]),Broker::read(b.execApp[19]),
+            Broker::read(b.execApp[20]),Broker::read(b.execApp[21]),Broker::read(b.execApp[22]),Broker::read(b.execApp[23]),
+            Broker::read(b.execApp[24]),Broker::read(b.execApp[25]),Broker::read(b.execApp[26]),Broker::read(b.execApp[27]),
+            Broker::read(b.execApp[28]),Broker::read(b.execApp[29]),Broker::read(b.execApp[30]),Broker::read(b.execApp[31]));
+        journal.line("M7 whyws event=%u fcinit=%u fcmeta=%u fctype=%u fcstore=%u fcguard=%u fclimit=%u fcok=%u fcbad=%u read=%u gather=%u sample=%u math=%u cast=%u clamp=%u half=%u other=%u extra=%u ignored=%u mip=%u plane=%u size=%u store=%u alias=%u load=%u snapshot=%u untracked=%u buffer=%u ordered=%u deferred=%u busy=%u storeok=%u replay=%u\n",
+            event,Broker::read(b.whyWS[0]),Broker::read(b.whyWS[1]),Broker::read(b.whyWS[2]),Broker::read(b.whyWS[3]),
+            Broker::read(b.whyWS[4]),Broker::read(b.whyWS[5]),Broker::read(b.whyWS[6]),Broker::read(b.whyWS[7]),
+            Broker::read(b.whyWS[8]),Broker::read(b.whyWS[9]),Broker::read(b.whyWS[10]),Broker::read(b.whyWS[11]),
+            Broker::read(b.whyWS[12]),Broker::read(b.whyWS[13]),Broker::read(b.whyWS[14]),Broker::read(b.whyWS[15]),
+            Broker::read(b.whyWS[16]),Broker::read(b.whyWS[17]),Broker::read(b.whyWS[18]),Broker::read(b.whyWS[19]),
+            Broker::read(b.whyWS[20]),Broker::read(b.whyWS[21]),Broker::read(b.whyWS[22]),Broker::read(b.whyWS[23]),
+            Broker::read(b.whyWS[24]),Broker::read(b.whyWS[25]),Broker::read(b.whyWS[26]),Broker::read(b.whyWS[27]),
+            Broker::read(b.whyWS[28]),Broker::read(b.whyWS[29]),Broker::read(b.whyWS[30]),Broker::read(b.whyWS[31]));
+        journal.line("M7 whyapp event=%u fcinit=%u fcmeta=%u fctype=%u fcstore=%u fcguard=%u fclimit=%u fcok=%u fcbad=%u read=%u gather=%u sample=%u math=%u cast=%u clamp=%u half=%u other=%u extra=%u ignored=%u mip=%u plane=%u size=%u store=%u alias=%u load=%u snapshot=%u untracked=%u buffer=%u ordered=%u deferred=%u busy=%u storeok=%u replay=%u\n",
+            event,Broker::read(b.whyApp[0]),Broker::read(b.whyApp[1]),Broker::read(b.whyApp[2]),Broker::read(b.whyApp[3]),
+            Broker::read(b.whyApp[4]),Broker::read(b.whyApp[5]),Broker::read(b.whyApp[6]),Broker::read(b.whyApp[7]),
+            Broker::read(b.whyApp[8]),Broker::read(b.whyApp[9]),Broker::read(b.whyApp[10]),Broker::read(b.whyApp[11]),
+            Broker::read(b.whyApp[12]),Broker::read(b.whyApp[13]),Broker::read(b.whyApp[14]),Broker::read(b.whyApp[15]),
+            Broker::read(b.whyApp[16]),Broker::read(b.whyApp[17]),Broker::read(b.whyApp[18]),Broker::read(b.whyApp[19]),
+            Broker::read(b.whyApp[20]),Broker::read(b.whyApp[21]),Broker::read(b.whyApp[22]),Broker::read(b.whyApp[23]),
+            Broker::read(b.whyApp[24]),Broker::read(b.whyApp[25]),Broker::read(b.whyApp[26]),Broker::read(b.whyApp[27]),
+            Broker::read(b.whyApp[28]),Broker::read(b.whyApp[29]),Broker::read(b.whyApp[30]),Broker::read(b.whyApp[31]));
+        journal.line("M7 cache event=%u tests=%u control=%u stale=%u other=%u proven=%u trialus=%u cached=%u cleaned=%u checked=%u refused=%u cold0=%u hot0=%u after0=%u cold1=%u hot1=%u after1=%u resident=%u method=%u\n",
+            event,p.tests,p.controlStale,p.wbStale,p.unexpected,p.proven,p.trialUs,p.cached,p.cleaned,p.verifiedWB,p.refusedWB,
+            p.coldNs[0],p.hotNs[0],p.afterNs[0],p.coldNs[1],p.hotNs[1],p.afterNs[1],p.resident,p.method);
+        journal.line("M7 passws event=%u probe=%u wait=%u slow=%u timeout=%u cmderror=%u mismatch=%u ok=%u nodraw=%u mrt=%u slot1=%u slot2=%u splitdraw=%u splitok=%u mask=%u zero=%u declared=%u larger=%u smaller=%u passive=%u depthtest=%u depthpass=%u depthfail=%u stencil=%u dsstore=%u fetched=%u history=%u fresh=%u unknown=%u clear=%u auxoutput=%u translate=%u replay=%u\n",
+            event,Broker::read(b.passWS[0]),Broker::read(b.passWS[1]),Broker::read(b.passWS[2]),Broker::read(b.passWS[3]),
+            Broker::read(b.passWS[4]),Broker::read(b.passWS[5]),Broker::read(b.passWS[6]),Broker::read(b.passWS[7]),
+            Broker::read(b.passWS[8]),Broker::read(b.passWS[9]),Broker::read(b.passWS[10]),Broker::read(b.passWS[11]),
+            Broker::read(b.passWS[12]),Broker::read(b.passWS[13]),Broker::read(b.passWS[14]),Broker::read(b.passWS[15]),
+            Broker::read(b.passWS[16]),Broker::read(b.passWS[17]),Broker::read(b.passWS[18]),Broker::read(b.passWS[19]),
+            Broker::read(b.passWS[20]),Broker::read(b.passWS[21]),Broker::read(b.passWS[22]),Broker::read(b.passWS[23]),
+            Broker::read(b.passWS[24]),Broker::read(b.passWS[25]),Broker::read(b.passWS[26]),Broker::read(b.passWS[27]),
+            Broker::read(b.passWS[28]),Broker::read(b.passWS[29]),Broker::read(b.passWS[30]),Broker::read(b.passWS[31]));
+        journal.line("M7 passapp event=%u probe=%u wait=%u slow=%u timeout=%u cmderror=%u mismatch=%u ok=%u nodraw=%u mrt=%u slot1=%u slot2=%u splitdraw=%u splitok=%u mask=%u zero=%u declared=%u larger=%u smaller=%u passive=%u depthtest=%u depthpass=%u depthfail=%u stencil=%u dsstore=%u fetched=%u history=%u fresh=%u unknown=%u clear=%u auxoutput=%u translate=%u replay=%u\n",
+            event,Broker::read(b.passApp[0]),Broker::read(b.passApp[1]),Broker::read(b.passApp[2]),Broker::read(b.passApp[3]),
+            Broker::read(b.passApp[4]),Broker::read(b.passApp[5]),Broker::read(b.passApp[6]),Broker::read(b.passApp[7]),
+            Broker::read(b.passApp[8]),Broker::read(b.passApp[9]),Broker::read(b.passApp[10]),Broker::read(b.passApp[11]),
+            Broker::read(b.passApp[12]),Broker::read(b.passApp[13]),Broker::read(b.passApp[14]),Broker::read(b.passApp[15]),
+            Broker::read(b.passApp[16]),Broker::read(b.passApp[17]),Broker::read(b.passApp[18]),Broker::read(b.passApp[19]),
+            Broker::read(b.passApp[20]),Broker::read(b.passApp[21]),Broker::read(b.passApp[22]),Broker::read(b.passApp[23]),
+            Broker::read(b.passApp[24]),Broker::read(b.passApp[25]),Broker::read(b.passApp[26]),Broker::read(b.passApp[27]),
+            Broker::read(b.passApp[28]),Broker::read(b.passApp[29]),Broker::read(b.passApp[30]),Broker::read(b.passApp[31]));
+        auto *log=b.trace.data;
+        auto count=[&](unsigned i) {return log ? Broker::read(log->auditWS[i]):0u;};
+        journal.line("M7 auditws event=%u available=%u render=%u compute=%u blit=%u offered=%u completed=%u failed=%u nopixels=%u compatdraw=%u drawerr=%u cpuread=%u cpuwrite=%u convert=%u bridge=%u loadfail=%u samplefail=%u private=%u external=%u view=%u opaque=%u writer=%u busy=%u other=%u alpha=%u floatsdr=%u shadow=%u blur=%u dispatch=%u dispatcherr=%u copy=%u copyerr=%u mipmap=%u miperr=%u gpublit=%u forwarded=%u skipped=%u\n",
+            event,log ? 1u:0u,log ? Broker::read(log->legacyWS[0]):0u,
+            log ? Broker::read(log->legacyWS[1]):0u,log ? Broker::read(log->legacyWS[2]):0u,
+            count(0),count(1),count(2),count(3),
+            count(4),count(5),count(6),count(7),
+            count(8),count(9),count(10),count(11),
+            count(12),count(13),count(14),count(15),
+            count(16),count(17),count(18),count(19),
+            count(20),count(21),count(22),
+            count(23),count(24),count(25),count(26),count(27),count(28),count(29),count(30),count(31));
+        journal.line("M7 pin event=%u samples=%u segments=%u holdus=%u mapus=%u cleanus=%u syncus=%u maxmap=%u maxclean=%u\n",
+            event,p.pinSamples,p.pinSegments,p.holdUs,p.mapUs,p.cleanUs,p.syncUs,p.maxMap,p.maxClean);
         journal.line("M7 apps event=%u cr=%u id0=%u id1=%u id2=%u hits0=%u slot0=%u smr0=%u route0=%u cbar0=%u aux0=%u ctl0=%u fsr0=%u leaves0=%u error0=%u hits1=%u slot1=%u smr1=%u route1=%u cbar1=%u aux1=%u ctl1=%u fsr1=%u leaves1=%u error1=%u\n",
             event,d.control,d.id0,d.id1,d.id2,u.hits,u.slot,u.smr,u.route,u.cbar,u.cba2r,u.ctl,u.fsr,u.leaves,u.error,
             v.hits,v.slot,v.smr,v.route,v.cbar,v.cba2r,v.ctl,v.fsr,v.leaves,v.error);
@@ -225,9 +360,22 @@ struct Device {
         return unsigned(ns/1000);
     }
     static void delay(unsigned us) {IODelay(us);}
+    static unsigned witnessTime(unsigned) {
+        uint64_t t,ns;
+        clock_get_uptime(&t);
+        absolutetime_to_nanoseconds(t,&ns);
+        return unsigned(ns);
+    }
+    static bool canWitness() {return true;}
+    static void sourceBarrier() {__asm__ volatile("dsb sy":::"memory");}
     static void cleanSource(const uint8_t *ptr,unsigned bytes) {
-        for (uintptr_t i=uintptr_t(ptr)&~63ull;i<uintptr_t(ptr)+bytes;i+=64)
-            __asm__ volatile("dc cvac, %0"::"r"(i):"memory");
+        // Keep X2's 64-byte PoC coverage and completion barrier. Issue
+        // independent lines in groups, including the first partial line.
+        uintptr_t i=uintptr_t(ptr)&~63ull,end=uintptr_t(ptr)+bytes;
+        for (;end-i>=256;i+=256)
+            __asm__ volatile("dc cvac, %0\n\tdc cvac, %1\n\tdc cvac, %2\n\tdc cvac, %3"
+                ::"r"(i),"r"(i+64),"r"(i+128),"r"(i+192):"memory");
+        for (;i<end;i+=64) __asm__ volatile("dc cvac, %0"::"r"(i):"memory");
         __asm__ volatile("dsb sy":::"memory");
     }
     static void clean(void *ptr,unsigned bytes) {
@@ -456,7 +604,7 @@ struct Device {
         journal.slot=broker->nextLog;
         // Reuse the exact first-boot observation, never fabricated swaps.
         if (broker->round) {initial=broker->initial;progress=broker->gate;}
-        journal.line("M7 boot rev=23 session=%x evidence=%x display=%u args=%u gmu=%u sqe=%u aqe=%u\n",
+        journal.line("M7 boot rev=30 session=%x evidence=%x display=%u args=%u gmu=%u sqe=%u aqe=%u\n",
                      session,facts,unsigned(display),unsigned(args),unsigned(sizeof(gmu)),
                      unsigned(sizeof(sqe)),unsigned(sizeof(aqe)));
         // A synced record precedes the wait as well as all MMIO. Leave

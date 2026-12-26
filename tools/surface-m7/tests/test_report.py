@@ -724,6 +724,101 @@ class Journal(unittest.TestCase):
                 with self.subTest(order=order,field=key), self.assertRaises(ValueError):
                     verify(corrupt, [dict(busy=1)], path=3)
 
+    def test_r30_audit(self):
+        self.assertEqual(GPU["BOOT_TAGS"][30],0x271d235b)
+        fields=GPU["FIELDS"]["auditws"].split()
+        values={key:(1 if key=="available" else i+10) for i,key in enumerate(fields)}
+        line="M7 auditws "+" ".join(f"{key}={v}" for key,v in values.items())
+        self.assertEqual(GPU["parse"](line),("auditws",values))
+        for bad in (line+" extra=1",line.replace("render=12","render=4294967296"),
+                    line.replace("available=1","available=2"),line.replace("offered=","completed=")):
+            with self.assertRaises(ValueError):
+                GPU["parse"](bad)
+
+    def test_r29_residency_and_render(self):
+        self.assertEqual(GPU["BOOT_TAGS"][29],0x271c235b)
+        row=dict(cold0=50000,hot0=4000,after0=5000,cold1=51000,hot1=4500,after1=5100,
+                 method=2,resident=3,tests=2,control=0,stale=0,other=0,proven=1)
+        GPU["validate_residency"](row)
+        for name,n in dict(proven=0,hot0=30000,cold1=1,after0=29000,stale=1,other=1,control=1,
+                           method=3,resident=1,tests=0).items():
+            with self.assertRaises(ValueError):
+                GPU["validate_residency"](dict(row,**{name:n}))
+        for kind in ("passws","passapp"):
+            fields=GPU["FIELDS"][kind].split()
+            self.assertEqual(len(fields),33)
+            line="M7 "+kind+" "+" ".join(f"{k}={i}" for i,k in enumerate(fields))
+            self.assertEqual(GPU["parse"](line)[1]["replay"],32)
+
+    def test_r28_coherence_and_dependencies(self):
+        signature=GPU["decode_masks"]({"barrier":(1<<17)|(1<<25)|(1<<26)|(1<<23)|4})
+        self.assertEqual(signature["rejected_signatures"],
+                         ["color_1","color_7","depth_output","live_disabled_input"])
+        self.assertEqual(signature["barriers"],["render"])
+        self.assertNotIn("rejected_signatures",GPU["decode_masks"]({"barrier":65536}))
+        for kind in ("whyws","whyapp","cache"):
+            fields=GPU["FIELDS"][kind].split()
+            line="M7 "+kind+" "+" ".join(f"{k}={i+10}" for i,k in enumerate(fields))
+            name,row=GPU["parse"](line)
+            self.assertEqual((name,row[fields[-1]]),(kind,len(fields)+9))
+            with self.assertRaises(ValueError):
+                GPU["parse"](line.rsplit(" ",1)[0])
+        self.assertEqual(GPU["BOOT_TAGS"][28],0x271b235b)
+
+    def test_r27_stages_and_mapping(self):
+        for kind in ("execws","execapp","pin"):
+            fields=GPU["FIELDS"][kind].split()
+            line="M7 "+kind+" "+" ".join(f"{k}={i+10}" for i,k in enumerate(fields))
+            name,row=GPU["parse"](line)
+            self.assertEqual((name,row[fields[-1]]),(kind,len(fields)+9))
+            with self.assertRaises(ValueError):
+                GPU["parse"](line.rsplit(" ",1)[0])
+        self.assertEqual(GPU["BOOT_TAGS"][27],0x271a235b)
+
+    def test_r26_destination_and_control(self):
+        for kind in ("outws", "outapp"):
+            fields=GPU["FIELDS"][kind].split()
+            line="M7 "+kind+" "+" ".join(f"{k}={i+1}" for i,k in enumerate(fields))
+            name,row=GPU["parse"](line)
+            self.assertEqual((name,row["queued"],row["retired"],row["arith"]),(kind,9,10,33))
+            with self.assertRaises(ValueError):
+                GPU["parse"](line.rsplit(" ",1)[0])
+        self.assertEqual(GPU["BOOT_TAGS"][26],0x2719235b)
+        reasons=GPU["decode_masks"]({"barrier": (1<<8)|(1<<13)|(1<<16)|2})
+        self.assertEqual(reasons["barriers"],["compute"])
+        self.assertEqual(reasons["rejected_target_traits"],["absent","buffer_or_inplace","swizzle"])
+
+    def test_r25_texture_and_scheduling(self):
+        for kind in ("pathws", "pathapp"):
+            fields=GPU["FIELDS"][kind].split()
+            line="M7 "+kind+" "+" ".join(f"{k}={i+1}" for i,k in enumerate(fields))
+            name,row=GPU["parse"](line)
+            self.assertEqual((name,row["stageok"],row["mixedok"],row["appblits"]),(kind,9,27,33))
+            with self.assertRaises(ValueError):
+                GPU["parse"](line.rsplit(" ",1)[0])
+        self.assertEqual(GPU["BOOT_TAGS"][25],0x2718235b)
+
+    def test_r24_specialization_buffer_and_order_diagnostics(self):
+        for kind in ("detailws", "detailapp"):
+            fields=GPU["FIELDS"][kind].split()
+            line="M7 "+kind+" "+" ".join(f"{k}={i+1}" for i,k in enumerate(fields))
+            name,row=GPU["parse"](line)
+            self.assertEqual((name,row["typed"],row["fetch"],row["vertexid"]),(kind,2,19,33))
+            with self.assertRaises(ValueError):
+                GPU["parse"](line.rsplit(" ",1)[0])
+        self.assertEqual(GPU["BOOT_TAGS"][24],0x2717235b)
+
+    def test_r24_rejection_masks(self):
+        for kind in ("masksws","masksapp"):
+            fields=GPU["FIELDS"][kind].split()
+            data=dict(rt3=1<<31, rt7=5, fc1=1<<14, vslot=8, fslot=2, barrier=9, rejects=1<<6)
+            line="M7 "+kind+" "+" ".join(f"{k}={data.get(k,0)}" for k in fields)
+            name,row=GPU["parse"](line)
+            self.assertEqual(name,kind)
+            self.assertEqual(GPU["decode_masks"](row),dict(target_formats=[127,224,226],
+                constant_indices=[46],vertex_slots=[3],fragment_slots=[1],
+                barriers=["blit","event"],unsupported_operations=[6]))
+
     def test_r23_library_and_fp16_diagnostics(self):
         for kind in ("routews", "routeapp"):
             fields=GPU["FIELDS"][kind].split()

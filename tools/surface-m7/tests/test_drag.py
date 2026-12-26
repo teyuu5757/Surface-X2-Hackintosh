@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: MIT
+from pathlib import Path
+import runpy
+import unittest
+
+report=runpy.run_path(str(Path(__file__).resolve().parents[1]/"drag_report.py"))["analyze"]
+
+
+def sample():
+    ts=[1_000_000+round(i*1e6/60) for i in range(900)]
+    return dict(version=30,start=ts[0],end=16_000_000,hz=60,manual=0,release=0,misses=0,
+                moves=ts,frames=[[i+1,t+100,t+200,97,i,1] for i,t in enumerate(ts)])
+
+
+class TestDrag(unittest.TestCase):
+    def test_costs_need_a_unique_motion_and_store(self):
+        s=sample()
+        # Version, 10 timings and 9 counters. Middle flip has no new motion.
+        row=[1,1,1000,9000,110,12,8,8200,5,77,2,1,1,4,1,2,16,1,3,40,276]
+        s["costs"]=[row,[2]+row[1:],[3]+row[1:]]
+        del s["moves"][1]
+        a=report(s)["automatic"]["command_costs"]
+        self.assertEqual((a["matched"],a["missing"]),(2,897))
+        self.assertEqual(a["stages"]["completion_wait"]["p50_ms"],8.2)
+        self.assertEqual(a["counts"]["shared_reads"],4)
+        self.assertEqual(a["denied_commands"]["overlap"],2)
+        self.assertEqual(a["by_first_replay"]["unsupported/uber/stage-20"]["commands"],2)
+        for invalid in [row,[901]+row[1:],[4,2]+row[2:],[4,1,60_000_001]+row[3:]]:
+            s["costs"]=[row,invalid]
+            with self.assertRaises(ValueError): report(s)
+        s["costs"]=[row]
+        s["frames"][0][3]=1
+        with self.assertRaises(ValueError): report(s)
+
+    def test_attachment_reason_survives_pipeline_and_partial_load(self):
+        s=sample()
+        # Store was rejected before the first unsupported shader was bound.
+        row=[1,1]+[0]*19
+        row[16]=512|4096|16384|32768
+        row[17]=7|(6<<8)
+        row[20]=20|(4<<8)|(6<<12)
+        s["costs"]=[row]
+        x=report(s)["automatic"]["command_costs"]
+        self.assertEqual(x["target_regions"],dict(same_target=1,queued=1,loaded=1))
+        self.assertEqual(x["denied_commands"]["input_alias"],1)
+        self.assertEqual(x["by_first_replay"]["attachment/store_action/shadow/stage-20/sample"]["commands"],1)
+        row[17]=7
+        row[20]=row[16]=0
+        old=report(s)["automatic"]["command_costs"]
+        self.assertNotIn("target_regions",old)
+        self.assertEqual(old["by_first_replay"]["attachment"]["commands"],1)
+
+    def test_tiers_and_manual(self):
+        s=sample()
+        s.update(manual=17_000_000,release=20_000_000)
+        s["moves"] += [s["manual"],20_000_001]
+        result=report(s)
+        self.assertTrue(result["automatic"]["tier_a"])
+        self.assertTrue(result["automatic"]["tier_b"])
+        self.assertAlmostEqual(result["automatic"]["effective_fps"],60)
+        self.assertFalse(result["visual_and_gpu_verified"])
+        self.assertEqual(result["manual"]["later_moves"],1)
+        self.assertIsNone(result["manual"]["tier_b"])
+
+    def test_counter_windows(self):
+        s=sample()
+        s["counters"]=[[t]+[i]*32 for i,t in enumerate(range(1_000_000,16_000_001,250000))]
+        auto=report(s)["automatic"]
+        self.assertEqual(auto["windowserver"]["shader_jobs_delta"],899)
+        self.assertEqual(auto["move_to_submit"]["p95_ms"],0.1)
+        self.assertEqual(auto["submit_to_confirmation"]["max_ms"],0.1)
+        self.assertTrue(auto["shader_progress_all_thirds"])
+        self.assertIn("CPU texture processing",auto["review"])
+        self.assertIn("failed or skipped commands",auto["review"])
+        self.assertIn("compatibility encoder work",auto["review"])
+        for row in s["frames"][300:600]:
+            row[4]=300
+        self.assertFalse(report(s)["automatic"]["shader_progress_all_thirds"])
+        self.assertEqual(auto["windowserver"]["counter_delta"]["retired"],60)
+        self.assertEqual([r["counter_delta"]["compatdraw"] for r in auto["thirds"]],[20]*3)
+        self.assertEqual([r["shader_jobs_delta"] for r in auto["thirds"]],[299]*3)
+        # A gap in front-end reporting cannot support a coverage claim.
+        del s["counters"][3:14]
+        self.assertIsNone(report(s)["automatic"]["thirds"][0]["counter_delta"])
+        s["counters"][-1][3]=0
+        self.assertTrue(report(s)["gaps"])
+        s["counters"][2].pop()
+        with self.assertRaises(ValueError):
+            report(s)
+
+    def test_no_motion_or_tail(self):
+        s=sample()
+        s["moves"]=s["moves"][:600]
+        r=report(s)["automatic"]
+        self.assertEqual((r["unmatched"],r["effective_fps"]),(300,40))
+        self.assertGreater(r["tail_ms"],5000)
+        self.assertIn("pause over 50 ms",r["review"])
+        self.assertFalse(r["tier_b"])
+        s["moves"]=[]
+        self.assertIsNone(report(s)["automatic"]["tier_b"])
+
+    def test_but_not_a(self):
+        s=sample()
+        ts=[1_000_000+round(i*1e6/56) for i in range(840)]
+        s.update(moves=ts, frames=[[i+1,t+1,t+2,114,i,1] for i,t in enumerate(ts)])
+        r=report(s)["automatic"]
+        self.assertTrue(r["tier_b"])
+        self.assertFalse(r["tier_a"])
+        self.assertEqual(r["observed_cpu_routes"],840)
+
+    def test_rejects_gaps_double_reports_and_resets(self):
+        for field in (0,2,3):
+            s=sample()
+            s["frames"][2][field]=[2,0,1,128][field]
+            with self.assertRaises(ValueError):
+                report(s)
+        for field in (4,5):
+            s=sample()
+            s["frames"][300][field]=0
+            self.assertIsNone(report(s)["automatic"]["tier_b"])
+        s=sample()
+        del s["frames"][100]
+        self.assertIsNone(report(s)["automatic"]["tier_b"])
+        s=sample()
+        s["misses"]=1
+        self.assertIsNone(report(s)["automatic"]["tier_b"])
