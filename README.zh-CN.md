@@ -16,13 +16,13 @@
 本项目的目标是让 Surface 从 UEFI 直接启动 XNU，并最终进入可操作的 macOS 桌面。`surface-pro-x2e` 只适配搭载 Snapdragon X2 Elite 的 Surface Pro 13 英寸第 12 版。XNU 采用原生 VHE EL2 启动路径，保留 EL1 路径作对照。`main` 保留上游代码，方便后续同步。
 
 > [!IMPORTANT]
-> **M7.8 进行中 · r23 桌面开发测试版**
+> **M7.8 进行中 · r30c 桌面实测**
 >
 > [measured] Surface 已从三星 T5 启动 26C60 桌面。XNU 在原生 EL2 VHE 下运行 12 核，内屏显示 Finder 和 Dock。另一个 USB-C 口可通过拓展坞接入鼠标。实机已验证电池与外接电源切换、触控、亮度调节和 Wi-Fi 连接。
 >
 > [measured] QEMU 已通过 USB 键鼠交互、30 分钟桌面观察和 80 分钟运行后的 Data 离线读回。
 >
-> [measured] r23 实机完成 787 帧 GPU 送屏、785 次异步翻页和 1844 次硬件光标更新。AIR 提取未报错。WindowServer 和应用的着色器完成数均为零。
+> [measured] r30c 自动拖窗 1.87 FPS，手动 2.30 FPS。两段均未记录到新增的 WindowServer GPU 图层绘制。零拷贝翻页和硬件光标正常。
 >
 > [M5 USB 与 APFS](docs/zh-CN/surface-m5.md) · [M6 平板体验](docs/zh-CN/surface-m6.md) · [M7 GPU 加速](docs/zh-CN/surface-m7.md) · T5 当前只有一个桌面启动项。下文 M1–M4 的按键编号仅适用于历史诊断包。
 
@@ -39,7 +39,7 @@
 | **M4** · 多核与可用内存 | **实机功能通过** · 同簇双核、跨簇双核和双簇 12 核分别通过 4、5、9 档。 | 从同簇双核扩展到跨簇全 12 核。逐核验证 IPI 和定时器，扩展可用内存时避开保留区。 |
 | **M5** · 可操作桌面 | **暂时完成** · T5 启动、内屏桌面和第二个 USB-C 口的鼠标输入已实机通过。 | 从外置 SSD 启动以上游 hosted 流程准备的 APFS 系统卷（未密封根、`lp-sip0`、预铺 cryptex 内容）。验证 WindowServer 软件渲染、USB 键鼠、文件读回、30 分钟轻载和三次冷启动。 |
 | **M6** · 平板体验 | [**本轮收尾**](docs/zh-CN/surface-m6.md) · 电源、触控、亮度和 Wi-Fi 实机可用，已收到蓝牙低功耗广播。 | 自动旋转待实现。蓝牙配对、Wi-Fi 自动重连与持续传输留待复测。键盘盖及其触控板延期。 |
-| **M7** · GPU 加速 | [**M7.8 · 桌面版 r23**](docs/zh-CN/surface-m7.md) · [measured] 156 项主机回归测试通过，实机持续送屏通过。 | 仍需解决函数常量、顶点读取和应用着色器解析，验证异常退出时的资源回收。 |
+| **M7** · GPU 加速 | [**M7.8 · 桌面版 r30c**](docs/zh-CN/surface-m7.md) · [measured] 171 项主机测试和 21 组像素回归通过。 | 待解决提前回退、目标纹理依赖和片元控制流，再验证持续 GPU 合成与拖窗流畅度。 |
 | **M8** · 其他设备 | 待开发 | 摄像头、音频、内置 NVMe（先只读）、视频编解码、NPU、USB4。 |
 | **后续独立阶段** · 电源管理 | 待实现 | 系统睡眠、GPU 空闲断电、唤醒和恢复显示。 |
 
@@ -64,7 +64,7 @@
 | --- | --- | --- |
 | CPU 多核与调频 | 12 核通过 | M4 · 两簇各 6 核，调频待测 |
 | 内存与稳定性 | 12 GiB 窗口通过 | M4 · 4 KiB 页，全容量和长期稳定性待测 |
-| Adreno X2-85 · Metal / OpenCL | Metal 自测和最终画面绘制通过 | r23 · 应用与 WindowServer 着色器未接管，OpenCL 未测 |
+| Adreno X2-85 · Metal / OpenCL | 最终画面绘制与 r29 Metal 自测通过 | r30c · 拖窗仍依赖 CPU 兼容绘制，OpenCL 未测 |
 | 内置 OLED · 亮度与刷新率 | 亮度调节通过 | M6 · 内屏已显示桌面，刷新率待测 |
 | 内置 NVMe / APFS |  |  |
 | 外置 SSD / APFS | 从 T5 进入桌面 | 26C60 · 已读回 Data 上的诊断日志，用户文件读写待复测 |

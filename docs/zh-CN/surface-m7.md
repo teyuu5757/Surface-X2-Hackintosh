@@ -2,7 +2,97 @@
 
 **开发约定**　每项新功能动手前，先查[国光原项目](https://github.com/sqlsec/Snapdragon-Hackintosh)的对应实现。按功能需要，对照实机日志核对硬件版本、内存映射和接口要求，区分实测与推断。适配初期优先直接复用已确认兼容的代码，保留许可声明。记录上游版本、复用位置和因硬件差异需要改写的部分。
 
-**M7.8 · 26C60 桌面版 r23，已实测，着色器加速仍待完成。** 单一启动入口，保留 [CPU Metal][desktop] 兼容路径和出错回退。其他外设移到 M8。
+**M7.8 · 26C60 桌面版 r30c 已实测，连续拖窗未达到 B 档。** 保留单一启动入口、硬件光标和 [CPU Metal][desktop] 故障回退。通用应用内部的着色器另测，其他外设移到 M8。
+
+## r30c · 渲染附件、目标纹理依赖与片元着色器
+
+- [measured，r30b 实机] 60 Hz 下自动拖窗 15 秒匹配 27 次翻页（1.80 FPS），手动 10.85 秒匹配 25 次（2.30 FPS，时长不足以分档）。两段都没有新增的 WindowServer GPU 图层绘制。52 次匹配中有 48 条最终命令可追踪，全部含 CPU 兼容绘制，首次回退都在附件检查。36 次拆分尝试中 30 次无法排除重叠。整次启动 190 条管线中仅 3 条符合 GPU 路径条件，172 条在片元解析时受阻。
+- [inferred] 附件检查决定能否接收整轮绘制。前序写入尚未完成时，混合需要的旧背景可能无效。片元转换另在创建管线时决定哪些效果可以执行。三组计数会重叠。r30b 没有记录每次失败的附件字段，无法把这些数字换算成耗时或 GPU 占比。
+- [upstream / implementation] 参考国光 eaa3489 的 `photos/frontend.patch` 和 `X1ESurfaceFence.h`，对照 [SnapMetal][snap] 8fe64cb 的 `AdrenoFillCommands.m` 检查实际绘制范围。[适配器][layer23]允许编码时暂未确定、执行前已明确保存的颜色附件。较小的绘制区域须保留原内容。对于同一命令内待写的单平面 BGRA8 目标，先证明独立的纹理和缓冲区、无混合且完整覆盖的矩形，再按顺序只写回该区域。后续混合只能读已覆盖的区域。越界、输入有别名或提交失败时，按原顺序回放尚未发布的编码器。
+- [implementation] 依据 [air2ir3][air] 55865cc 的 `a8xx_sampler.c` 核对像素坐标和边界模式。[转换器][air21]支持整次绘制不变的有限浮点比较、透明边界双线性采样和 SkyLight 红通道转阴影透明度。复用 X2-85 固定指令包，CPU 仍做纹理整理和兼容回放。未覆盖任意逐像素分支和非线性运算。
+- [measured，Mac] 171 项测试通过，r30b 与 r30c 的 21 组像素对照均在容差内。使用 26C60 系统库，在 arm64 和 arm64e 上完成 348 组 AIR 和 28 组格式对照。[新增用例 161–189][host24]在 arm64 上从 0 组完成 GPU 绘制增至 21 组，共完成 24 笔。另 8 组未发布 GPU 结果。通道误差超过 1 的用例从 5 组降至 0 组。主机用 Apple GPU 执行提交，这些用例不能代表实机覆盖率。
+- [measured，r30c 实机] 26C60、2880 × 1920、60 Hz。两轮均按下文 SurfaceDrag 轨迹，每次位置变化最多配对一次主画面翻页。窗口从 640 × 480 点变为 640 × 481 点。每版各测一次。
+
+| 阶段 | 时长（秒） | 匹配数 | 有效 FPS | 中位帧间隔（ms） | 最长帧间隔（ms） |
+|---|---:|---:|---:|---:|---:|
+| 自动 · r30b | 15.00 | 27 | 1.800 | 382.5 | 1199.0 |
+| 自动 · r30c | 15.00 | 28 | 1.867 | 386.0 | 2057.2 |
+| 手动 · r30b | 10.85 | 25 | 2.305 | 358.3 | 1283.8 |
+| 手动 · r30c | 8.26 | 19 | 2.301 | 393.1 | 682.7 |
+
+- [measured] 自动段多 1 次匹配，未达到 B 档。两次手动段均不足 15 秒，未分档。两段前、中、后各三分之一的 GPU 图层绘制增量均为 0。零拷贝翻页和硬件光标正常。唯一一次 GPU 图层绘制与写回发生在测试前。
+- [measured] r30c 的 47 次匹配中有 44 条最终命令可追踪，均含 CPU 兼容绘制，3 条归因未知。`command_costs.by_first_replay` 记录 31 条提前回退、11 条绘制区域不兼容、2 条不支持。提前回退可能跳过附件检查。12 次拆分中，`denied_commands` 记录 8 次前序写入未确认，另外 4 次识别出同一目标后未通过输入缓冲区检查。`target_regions` 中局部写回排队和复用均为 0。
+- [measured] 同一批命令的首条被拒管线中，38 条受阻于片元控制流，2 条涉及半精度调用，4 条受阻于顶点转换。此字段和首次回退原因可能对应不同绘制。内核最后一次快照在自动段约 10.94 秒，258 条 WindowServer 管线仅 3 条就绪，232 条片元解析失败。后续数据来自拖窗工具。
+- [inferred] 31 条提前回退的命令中，21 条回放了 8 个编码器，6 条回放了 16 个。应对照 [8 个编码器的暂存上限](../../tools/surface-m7/metal-plugin/build.py)复现，逐条区分容量、编码器状态和混合命令限制。当前记录无法确认各自占比。持续 GPU 合成、特效和跟手性仍待验收。
+
+## r30b · 共享纹理与拖窗耗时
+
+- [measured，r30 实机] 第二次启动进入桌面。60 Hz 下自动拖窗 15 秒，29 次位置变化匹配到翻页，折合 1.93 FPS。手动拖窗 24.39 秒，匹配 56 次，折合 2.30 FPS，最长停顿 1.78 秒。两段都没有新增 GPU 图层绘制，未达到 B 档。
+- [measured，r30 实机] 在两段能与内核记录对齐的区间里，516 次回放有 475 次未尝试拆分。其余 41 次都无法确认读取窗口和原背景是否安全。整次启动只有 3/194 条管线满足 GPU 路径条件。次数不能用来推算耗时或 GPU 覆盖率。
+- [upstream / implementation] 参考国光 eaa3489 的 `X1ESurfaceFence.h` 和 [SnapMetal][snap] 8fe64cb 的平面检查和命令计时。X2-85 通过 XCM 核对直接映射的 IOSurface、先前写入及缓冲区别名，GPU 返回后再次核对内容版本。只有依赖明确的绘制才能发布结果。写入未完成、内容变更或副本状态未知时按原顺序回放。索引和顶点缓冲区也要通过检查。
+- [measured，Mac] 170 项主机测试通过。r30 与 r30b 的 21 组像素对照均在容差内。[用例 148][host24] 同时读取共享窗口和背景，第二笔绘制由回放变为一次提交和写回。149–155 的冲突和故障均未发布结果。156–160 的 SkyLight 绘制完成写回。仅用例 159 的目标数据从整幅 64 行的 737280 字节缩至 23 行的 264960 字节，裁剪区外像素保持不变。主机用 Apple GPU 对照，QEMU 验证到 EFI 交接。
+- [implementation] 保持下文的 r30 启动入口、日志名、拖窗轨迹和评分规则。报告里的 `command_costs` 仅统计与位置变化和主画面翻页匹配的最终命令，列出首次回放原因、纹理读取、提交等待、上传和写回。计时可能重叠，不能相加。缺失的记录单列。CPU 仍参与搬运和兼容回放。
+- [measured，r30b 实机] 连续拖窗未达到 B 档。实测结果见上方 r30c 的基线。
+
+## r30 · WindowServer 合成与连续拖窗
+
+- [measured，r29 实机] Metal 自测通过。WindowServer 有 3/195 条管线就绪，5 次 GPU 绘制完成写回。80 次混合拆分中有 79 次依赖受阻，158 次查询无法证明读取安全。127 次索引送屏和 126 次翻页确认缺少操作标记，无法计算拖窗帧率。
+- [upstream / implementation] 复用国光 eaa3489 的 [AppKit 轨迹](../../tools/frame-pacing/native_window_drag.m)和[分档公式](../../tools/frame-pacing/report.py)，参考 [SnapMetal][snap] 8fe64cb 的父纹理跟踪和 [air2ir3][air] 55865cc 的透明蒙版场景。针对 X2-85 重新生成固定包 `snap-layer-v3.bin`，与 `SurfaceMetalR30.bundle` 配套。仅在匹配的 AIR 形式下处理越界透明采样和浮点 RGB 转 SDR。按根纹理、层级和切片区分写入。重叠视图、未知写入和未完成的依赖保留兼容回放。
+- [measured，Mac] 169 项主机测试通过，r29 与 r30 的 21 组像素对照无差异。26C60 在 arm64 和 arm64e 上共通过 [310 组对照][host24]。用例 130 从回放转为 1 次候选提交，最大通道误差为 1。131–134 的透明蒙版误差为 0。135–144 的后续绘制有 5 组提交写回、5 组按序回放。测试把设备提交转到 Apple GPU，QEMU 只验证到 EFI 交接。
+- [实机步骤] 在“应用程序”打开 `SurfaceDrag.app`。先观察 3 秒移动背景，检查模糊和阴影，再等自动轨迹运行 15 秒。看到提示后按住标题栏往返拖动约 15 秒，途中突然反向，松手后等窗口自行关闭。程序不截屏，不添加登录项。主日志为 `surface-m7-r30.log`，分段记录在 `~/Library/Logs/SurfaceDrag-r30-*.json`。
+- [implementation] 从仓库根目录运行 `python3 tools/surface-m7/build_drag.py OUTPUT` 构建工具，用 `python3 tools/surface-m7/drag_report.py LOG.json` 分析。`auditws` 分开记录原始绘制、完成、失败、兼容编码、计算、拷贝、跳过和 CPU 搬运。`available=0` 表示没有记录能力。位置变化只能匹配一次主画面翻页确认。分三段比较 `shader_jobs_delta` 及 `mixedok/wcommit/retired` 增量。前端约每秒汇报一次，缺失区间保留未知。硬件光标、重复回调及单次翻页均不能证明图层已由 GPU 合成。
+- [待验证] 60 Hz 的 B 档要求平均至少 55 FPS、1% low 至少 42.7 FPS、P95 不超过 21 ms、P99 不超过 35 ms，争取 A 档。还须验证实际跟手、画面逐帧更新和原生特效完整。CPU 仍参与纹理暂存、格式转换和兼容回放。拖窗、缩放、叠放、菜单、控制中心、最小化及调度中心均须分别实测。
+
+## r29 · Metal 回读、多颜色输出与纹理依赖
+
+- [measured，r28 实机] 179 次源帧导入和解除映射，177 次索引送屏和翻页确认，995 次硬件光标更新。送屏首帧 47.979 ms，平均 8.120 ms，其中缓存清理 4.798 ms，映射 0.190 ms。两轮对照均未读到旧值，179 帧全部清理。WindowServer 有 3/199 条管线就绪，3 次 GPU 绘制完成写回。应用有 1/17 条就绪，完成 0 次。56 次拆分都遇到依赖冲突。64 × 64 自测已提交但回读未通过，缺少失败原因和停机尾段。
+- [upstream / implementation] 核对国光 X1E eaa3489 的只读导入、[Snapintosh][si] 940eeb9 的一致性探测和 [SnapMetal][snap] 8fe64cb 的附件规则。保留 X2-85 的固定指令包。在同一条自测命令上等待完成，1 秒后最多再等 5 秒，检查状态和全部 4096 个像素。核对 [air2ir3][air] 55865cc 的采样、整数转换和限幅语义。[转换器][air21]只在源数据范围可证时消除 SDR 缩放，将线性色彩投影并入顶点准备，保留 GPU 插值和偏置。
+- [implementation] [适配器][layer23]对等大、清屏后保存、不混合的 2 或 3 个颜色输出分别绘制，全部绘制成功才安排写回。深度和模板只接受能证明整次绘制结果的只读测试。逐像素改写、未确认的别名和跨命令依赖沿用兼容路径。优先取同一命令缓冲区中最近一次写入的精确层级和切片。已知写入集合允许读取无关的私有纹理。
+- [implementation / inferred] [缓存测试][trial]保留原有两轮正反对照。两种页都读到新值时，额外比较两轮冷读、热读和围栏后读耗时，作为驻留的间接证据。索引送屏首帧仍须全量比对。证据不足继续清理，GPU 写路径不变。`method=0/1/2` 分别代表继续清理、旧值对照通过、双轮时序条件通过。
+- [measured，Mac] 两种架构共 [282 组像素对照][host24]，包括 230 组八位对照、28 组格式、2 组半精度分带和 22 组系统函数。SkyLight 的 `ColorFillYCbCr` 通过 R8 和 RG8 双输出比对。测试覆盖第二次提交失败、私有纹理读写冲突、深度和模板比较、延迟 1.2 秒以及单像素损坏。使用 `uint4(0)` 且不屏蔽辅助输出时，26C60 RenderBox 的 35 个双初始化片元函数中，32 个仍因条件参数存活、3 个因控制流回退。此输入不代表实机参数。
+- [待实机] 在 `M7 passws/passapp` 核对 `ok/timeout/cmderror/mismatch`、`splitdraw/splitok`、`depthpass/depthfail` 和 `history/fresh/unknown`。结合 `wsok/appok`、`wcommit/acommit` 核对成功写回。用 `M7 cache` 的 `method/checked/cached/cleaned` 和 `M7 pin` 核对清理成本。送屏耗时不含应用渲染。
+## r28 · 只读缓存一致性、片元转换和附件依赖
+
+- [measured，r27 实机] 195 次 GPU 送屏，194 次翻页确认，1725 次硬件光标更新。首帧 48.437 ms，送屏平均 8.982 ms，其中源帧缓存清理 5.900 ms，映射 0.201 ms。这些时间不含应用绘制。WindowServer 的 175 条管线中 3 条就绪，157 条在片元解析时失败。3 次 GPU 绘制均完成写回。应用的 14 条管线中 11 条卡在初始化。应用绘制和混合命令均无 GPU 成功记录，日志缺少停机尾段。
+- [upstream / implementation] 参考国光 X1E eaa3489 的只读导入和 [Snapintosh][si] 940eeb9 的内存属性，保留 X2-85 的页表、围栏和指令缓冲区。[双轮测试][trial]在私有缓冲区交替对调可缓存页和非缓存对照页。每轮至少 1024 个对照位置读到旧值，可缓存页和其他位置全部正确，才对符合条件的线性源帧尝试省去整帧缓存清理。首个实际帧仍须逐字节比对，证据不足继续清理。GPU 写入路径不变。
+- [implementation] [AIR 转换器][air21]参考 [air2ir3][air] 55865cc 的多初始化函数和纹理读取参数布局。只传播唯一且无条件的写入，检查动态附件索引。新增受限的像素坐标读取、半精度最近点采样、单位向量点积和线性混合。[适配器][layer23]按 [SnapMetal][snap] 8fe64cb 核对 mip 层和切片，保留辅助附件清屏。上一写入未知时，只有能证明完整覆盖、无混合且不依赖未完成输入的绘制可跳过目标读取。其他情况按原顺序回放。
+- [measured，Mac] arm64 和 arm64e 共 [240 组像素对照][host24]。188 组八位对照最大通道误差 1，28 组格式和 2 组半精度分带逐字节一致，22 组系统函数各 4096 像素一致。用 26C60 RenderBox 的 35 个双初始化片元函数、测试值 `uint4(0)` 和未屏蔽的辅助输出对照，两版完成初始化的数量分别为 0 和 35。r28 完整转换 0 个，32 个需要颜色槽 1，2 个需要槽 2，1 个仍受控制流限制。此输入不代表应用实机参数。
+- [待实机] `M7 cache` 的 `tests/control/stale/other/proven` 记录对照结果，`cached/cleaned/checked/refused` 记录真实源帧，配合 `M7 pin` 的 `cleanus/samples` 看平均开销。`whyws/whyapp` 分开统计初始化、未支持的片元调用、附件和依赖。对照 `rejected_signatures`、`wsok/appok`、`wcommit/acommit` 和 `outws/outapp` 的 `retired`，分别确认转换、执行、写回与完成。
+
+## r27 · 片元运算、顶点分支与纹理子资源
+
+- [measured，r26 实机] 169 次 GPU 送屏，168 次翻页，2107 次硬件光标更新。WindowServer 完成 4 次 GPU 着色和 4 次私有纹理写回，186 条管线中 3 条就绪，169 条在片元解析阶段失败。应用的 14 条管线有 10 条遇到顶点控制流限制，着色完成 0 次。混合命令成功 0 次。日志缺停机尾段。一次送屏平均耗时 8.794 ms，其中固定并映射源帧的整段平均 5.934 ms，含缓存维护。该计时不含应用渲染。
+- [upstream / implementation] [AIR 转换器][air21]参考 [air2ir3][air] 55865cc 的处理顺序，先特化常量，再内联有限的辅助函数、提升局部变量。先解析片元，按所有可用分支的输入裁掉未使用的顶点输出。支持浮点取负、融合乘加和已验证的末端限幅。两阶段的分支组合最多 12 种，按顶点编号选择时只接受 0–7。未证明等价的分支交还原渲染器。
+- [implementation] 参照 [SnapMetal][snap] 8fe64cb 的层级、切片和行距检查，[适配器][layer23]支持单采样二维目标的 mip 层和二维数组的单个切片。同一命令缓冲区内最多追踪 8 个编码器，按最近一次完整写入处理加载与采样。源采样限二维第 0 层。多重采样、无法排除的别名、未追踪的写入和事件依赖保留兼容路径。X2-85 沿用 [Snapintosh][si] 的已验证指令包。CPU 仍负责准备数据和选分支。
+- [implementation] 对照国光 X1E eaa3489 的缓存维护和完成顺序，保留 X2-85 的只读映射。固定页表的物理页号只排序一次，逐段二分查找冲突。每帧重新枚举源页，缓存清理循环每轮处理四行，保留末尾屏障。`M7 pin` 的 `holdus/mapus/cleanus/syncus` 分开累计持有与空闲检查、建表、缓存清理和页表同步耗时。
+- [measured，Mac] arm64 与 arm64e 共 [214 组像素对照][host24]。162 组八位对照最大通道误差 1，28 组格式和 2 组半精度分带逐字节一致，22 组系统函数各 4096 像素一致。包括 26C60 的 QuartzCore 颜色分支和配测试片元的 RenderBox 顶点分支。绑定由测试构造，执行设备为 Mac GPU。另有 1848 个映射区间与原检查结果一致。
+- [待实机] 分别核对 `wsok/appok`、`wcommit/acommit` 和 `outws/outapp` 的 `retired`。`execws/execapp` 的 `arm/missing` 记录分支选择和缺失，`mip/array/multi` 是附件检查计数，`stored` 只表示已编码，`order/load/sample/hazard` 记录依赖处理。比对相同操作下的耗时和兼容路径次数。片元优先会改变失败分类的分布。
+
+## r26 · 目标纹理写回与着色器调度
+
+- [measured，r25 实机] 115 帧 GPU 送屏、114 次翻页、916 次硬件光标更新。WindowServer 的 3 次源纹理中转和 3 次 GPU 绘制均成功，随后写回失败 3 次。应用着色器完成 0 次。111 条 WindowServer 管线中，73 条片元控制流未能转换，应用端另有 10 条顶点控制流失败。日志缺少停机尾段。
+- [measured，Mac / inferred，Surface] 在相同提交尺寸下，私有纹理直接写入返回 `CpuAccessPrivate`，通过共享缓冲区按行拷贝成功。r25 没记录目标的存储类型，尚需实机确认原因。
+- [upstream / implementation] 参考国光 X1E 的拷贝同步和完成顺序、[SnapMetal][snap] 的行距和偏移检查。[适配器][layer23]在原命令缓冲区排入私有目标写回，直接写入失败也可中转。中转总量上限为每个命令缓冲区 48 MiB。后续加载和采样可复用同一纹理最近一次完整写入。别名、未知写入、计算和事件依赖保留同步限制。X2-85 仍使用已验证的 [Snapintosh][si] 指令包。
+- [implementation] [AIR 解析器][air21]参考 [air2ir3][air] 的常量特化，在创建管线时折叠常量向量的 `any/all`，处理编号 0–7 的顶点选择、融合乘加、片元减法和单字段返回值。同一个只读标志字的所有用途都能证明只依赖至多两位时，预先转换最多四条路径。逐像素条件和未验证的路径由 CPU 兼容层执行。CPU 仍收集输入、选择路径并转换格式。
+- [measured，Mac] 使用 26C60 系统库，在 arm64 和 arm64e 完成 [184 组像素对照][host24]。136 组八位结果最大通道误差 1，28 组格式和 2 组半精度分带结果逐字节一致，18 组系统函数各 4096 像素一致。覆盖 RenderBox 顶点、QuartzCore 常量分支、写回后加载与采样、越界回放及失败回执。绑定由测试构造，执行设备为 Mac GPU。
+- [待实机] 同次启动分别看 `wsok/appok` 和 `wcommit/acommit`。`outws/outapp` 的 `private`、`directfail`、`denied` 标明目标与写入失败，`queued`、`retired`、`cmderr` 区分排队、完成与报错。`forward`、`load`、`block` 和 `pathws/pathapp` 的 `mixedok` 记录依赖处理。`fold`、`intrinsic`、`flag`、`arith` 记录转换路径。拒绝目标的特征由 `decode_masks` 解析。送屏数、着色器写回和桌面流畅度分别验收。
+
+## r25 · 源纹理、AIR 分支与混合命令
+
+- [measured，r24 实机] 记录 120 帧 GPU 送屏、119 次翻页和 901 次硬件光标更新。WindowServer 的 169 条管线中，151 条在片元解析阶段失败，3 条可转换。3 次绘制通过了顶点读取，都在读取源纹理时失败。另有 2094 次渲染编码遇到混合命令限制。应用的 14 条管线中，11 条顶点解析失败，3 条缺少片元函数。两类着色器完成和写回均为零。日志没有记录失败纹理的存储类型。
+- [upstream / implementation] 核对国光 X1E 的拷贝同步，沿用 [SnapMetal][snap] 的行距检查和纹理到缓冲区拷贝方式。[适配器][layer23]只对已验证的原位 IOSurface 加只读锁并逐行复制。私有纹理或直接读取失败时，使用独立队列和共享缓冲区中转，最多等待 25 ms。超时后保留资源到命令结束，当前绘制走兼容路径。
+- [implementation] [AIR 解析器][air21]参考 [air2ir3][air]，在创建管线时化简分支、选择和 PHI 合流。每阶段最多一个只读整数条件，最多 4 个显式分支，两个阶段合计最多 8 种组合。绘制时读取实际绑定值选择已验证的路径。新增半精度颜色读取、打包颜色解码、末端饱和与半精度写入。X2-85 沿用已核验的 [Snapintosh][si] 指令包。逐像素分支、未知布局和无法保持精度的操作回退。
+- [implementation] 前面的命令走兼容路径后，后续绘制若只依赖内联数据或字面量，且无需加载原目标，可在 GPU 上独立绘制，再按原顺序写回。需要外部缓冲区、纹理或原目标时回放。事件和计算命令保留同步边界。CPU 仍负责收集数据、选择分支、格式转换及兼容回放。
+- [measured，Mac] 使用 26C60 系统库在 arm64 和 arm64e 完成 [146 项像素对照][host24]。102 项八位对照最大通道误差为 1，28 项格式对照和 2 项半精度分带测试逐字节一致，14 项系统函数对照各 4096 像素一致。验证了直接读取失败后的中转和二次失败后的回放。使用 Mac GPU，系统函数及绑定组合由测试构造。
+- [待实机] 同次启动的 `pathws/pathapp` 分别记录 `rows/directok/stageok`、`directfail/timeout`、`vflow/fflow` 与 `split/mixedok/hazard`。`ready` 表示存在可用的转换结果。分别核对 `wsok/appok` 和 `wcommit/acommit`，才能判断两类着色器是否实际执行并写回。流畅度需另测。
+
+## r24 · 函数常量、顶点数据与混合命令
+
+- [upstream / implementation] 先核对国光 X1E 的常量长度与 [SnapMetal][snap] 的顶点和像素布局。[AIR 解析器][air21]按 [air2ir3][air] 的思路，在匹配绘制前按名称或索引核对类型，折叠标量、向量和条件分支。初始化写入和读取须在 AIR 布局下对应到同一字段。缺值、类型不符或无法证明条件输出时回退。
+- [implementation] [适配器][layer23]提交时从当前有效的共享或 NoCopy 数据读取顶点，检查偏移、步长和索引，支持按 vertex_id 访问有界常量表。缓冲区填充、拷贝与绘制按编码顺序处理。传输失败后从失败处回放，未发布的绘制整段回放。事件、计算、活动深度模板和不支持的着色器沿用 XCM。
+- [implementation] X2-85 仍只接受已核验的 [Snapintosh][si] 绘制包。新增 R16F、RG16F、RGBA/BGRA 8 位 sRGB 和 RGB/BGR 10:10:10:2 的读写，借用线性 RGBA16F 中间缓冲区。CPU 仍负责顶点收集、格式转换和回退。sRGB 和 10 位目标启用混合时回退。零颜色掩码保留附件操作，不记为 GPU 绘制。
+- [measured，Mac] [像素对照][host24]在 arm64 和 arm64e 使用目标系统库，共 108 项。76 项八位对照的最大通道误差为 1，28 项格式对照逐字节一致，4 项系统着色器对照各 4096 像素一致。包含人为构造的 QuartzCore 常量组合、提交前修改 NoCopy 顶点及中途拷贝失败。测试使用 Mac GPU 代替 Surface 提交接口。
+- [待实机] 对照同一次启动的 `detailws/detailapp` 和 `masksws/masksapp`。解析器在 `rejections_ws`、`rejections_app` 中解码格式、常量索引、绑定槽位和回退原因。分别检查 `wsok/appok` 与 `wcommit/acommit` 是否持续增加。送屏、自测和主机结果不能证明实机应用着色器已接管。
 
 ## r23 · 提取 AIR 和适配渲染格式
 
@@ -221,7 +311,7 @@ r20 只有一个启动项。[历史 r8 补丁](../../patches/efi/surface-m7/0001
 - [实现] [显示驱动][gop] 保存不含鼠标的桌面底图。局部更新前还原旧鼠标区域，送出新画面，再由 CPU 叠加当前指针。只有鼠标变化时不提交整帧。旋转、资源忙或回读失败时继续使用 CPU。
 - [measured] r13 实机已确认测试上传回执和带指针主画面传输。停机与资源恢复通过。
 
-## r23 在一次开机中验证什么
+## r29 在一次开机中验证什么
 
 1. **M7.1 资源和基线**。EFI 将 DSDT、GPU0 窗口、中断、IORT 路由和命令数据库保留区的核对结果放到 `SURFLOG/M66.BIN` 的 board 高 32 位。内核记录主画面复制次数、平均和峰值耗时、超过 16.67 ms 的次数。计时范围是送屏复制，不含应用渲染。
 2. **M7.2 上电与固件**。[独立线程][driver]最多等首帧 120 秒，再按上述条件检查画面更新。仅在本机资源匹配且首条日志同步写入后，才读取电源档位、检查时钟和占用状态、建立 GPU 与 GMU 各自的[页表][mem]，加载 GMU 并等待 HFI 应答。遇到已有流映射或活动上下文即停止，不改 Wi-Fi 的 SMMUv3。
@@ -246,18 +336,18 @@ python3 -B tools/surface-m7/metal_host.py \
 
 ```sh
 python3 -B tools/surface-m7/metal-plugin/build.py refs/AFK-surf_xnulinux \
-  "$CPU_BUNDLE" "$OUT/SurfaceMetalR23.bundle"
-codesign --verify --strict --all-architectures "$OUT/SurfaceMetalR23.bundle"
+  "$CPU_BUNDLE" "$OUT/SurfaceMetalR29.bundle"
+codesign --verify --strict --all-architectures "$OUT/SurfaceMetalR29.bundle"
 ```
 
-- [measured] `python3 -B -m unittest discover -s tools/surface-m7/tests` 覆盖 ARM64 编译、ACPI、7 个原有 GPU 测试、[模拟设备][sim]与日志。ASan 和 UBSan 下通过 164 种故障场景、32 种资源条件不匹配测试。提供上述环境变量可用真实固件重复模拟。M5–M7 共 156 项通过。QEMU 验证了 USB 启动、拒绝旧内核和 EFI 日志写回，未模拟 X2-85 执行。
-- [measured] 主机通过 6 种 Metal 上传和 5 次 CPU 回退拷贝，参考图像 21/21 通过。回放 155 份模拟日志，另测 294 次连续传输和 3 次命令环回绕。用模拟内存描述符测试客户端，覆盖两次带鼠标送帧、位置变化和清空。QEMU 只有一个 r23 入口并到达 EL2 交接点。主机测试无法验证实机沙盒授权。
-- **复测步骤** 启动 r23，在桌面停留至少两分钟。打开几个应用、拖窗、滚动，让鼠标穿过屏幕中线并移到四角。一分钟后重复一次，最后正常关机。
+- [measured] `python3 -B -m unittest discover -s tools/surface-m7/tests` 覆盖 ARM64 编译、ACPI、7 个原有 GPU 测试、[模拟设备][sim]与日志。ASan 和 UBSan 下通过 164 种故障场景、32 种资源条件不匹配测试。提供上述环境变量可用真实固件重复模拟。M5–M7 共 163 项通过。QEMU 验证了 USB 启动、拒绝旧内核和 EFI 日志写回，未模拟 X2-85 执行。
+- [measured] 主机通过 6 种 Metal 上传和 5 次 CPU 回退拷贝，参考图像 21/21 通过。回放 155 份模拟日志，另测 294 次连续传输和 3 次命令环回绕。用模拟内存描述符测试客户端，覆盖两次带鼠标送帧、位置变化和清空。QEMU 只有一个 r29 入口并到达 EL2 交接点。主机测试无法验证实机沙盒授权。
+- **复测步骤** 启动 r29，在桌面停留至少两分钟。打开几个应用、拖窗、滚动，让鼠标穿过屏幕中线并移到四角。一分钟后重复一次，最后正常关机。
 - 用[解析器][report]匹配同次启动的 EFI 记录。比较每轮的 `round`、`active_cpu_frames`、`active_cpu_cursors`、`gpu_frame_mean_us` 和 `present_mean_us`。`hybrid-transfer-verified` 只说明测试上传和主画面传输通过，停机恢复另查 `controlled_recovery_verified`。
 - [待实机] 按[基准方法][bench]比较拖窗帧率、1% low 和送屏耗时，桌面流畅度提升仍待测量。
 
 ```sh
-python3 -B tools/surface-m7/gpu_report.py surface-m7-r23.log --efi SURFLOG/M66.BIN
+python3 -B tools/surface-m7/gpu_report.py surface-m7-r29.log --efi SURFLOG/M66.BIN
 python3 -B tools/surface-m7/gpu_report.py --latest-desktop . --efi SURFLOG/M66.BIN
 ```
 
@@ -351,3 +441,4 @@ python3 -B tools/surface-m7/gpu_report.py --latest-desktop . --efi SURFLOG/M66.B
 
 [library23]: ../../tools/surface-m7/metal-plugin/SurfaceLibrary.h
 [layer23]: ../../tools/surface-m7/metal-plugin/SurfaceLayer.h
+[host24]: ../../tools/surface-m7/tests/layer_host.py

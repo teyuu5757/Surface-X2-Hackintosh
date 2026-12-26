@@ -16,13 +16,13 @@
 The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desktop. The `surface-pro-x2e` branch targets only the 13-inch Surface Pro, 12th Edition with Snapdragon X2 Elite. XNU uses native VHE at EL2. We keep the EL1 path for comparison and reserve `main` for upstream updates.
 
 > [!IMPORTANT]
-> **M7.8 in progress · r23 desktop development build**
+> **M7.8 in progress · r30c desktop results**
 >
 > [measured] The Surface boots the 26C60 desktop from a Samsung T5. XNU runs on all 12 cores at EL2 with VHE. The internal display shows Finder and the Dock. A mouse works through a hub on the other USB-C port. Hardware tests also confirmed battery and external power transitions, touch, brightness adjustment and Wi-Fi association.
 >
 > [measured] QEMU passed USB keyboard and mouse checks, a 30-minute desktop observation and offline Data readback after an 80-minute run.
 >
-> [measured] On Surface, r23 presented 787 GPU frames, latched 785 asynchronous flips and updated the hardware cursor 1844 times. AIR extraction recorded no errors. App and WindowServer shader completion counts were both zero.
+> [measured] Surface r30c delivered 1.87 FPS during automatic dragging and 2.30 FPS during manual dragging. Neither phase recorded a new WindowServer GPU layer draw. Zero-copy flips and the hardware cursor worked.
 >
 > [M5 USB and APFS](docs/en/surface-m5.md) · [M6 tablet features](docs/en/surface-m6.md) · [M7 GPU acceleration](docs/en/surface-m7.md) · The T5 has a single desktop boot entry. M1–M4 key numbers below apply to archived diagnostic packages.
 
@@ -39,7 +39,7 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 | **M4** · SMP and usable memory | **Hardware passed** · Keys 4, 5 and 9 passed with two cores in one cluster, two across clusters and all 12 cores respectively. | Bring up two cores in one cluster, then span clusters and reach all 12 cores. Verify per-core IPIs and timers. Keep reserved ranges out of usable memory. |
 | **M5** · Usable desktop | **Complete for now** · Hardware tests confirmed T5 boot, the desktop on the internal screen and mouse input on the second USB-C port. | Boot an external APFS system volume prepared with the upstream hosted flow (unsealed root, `lp-sip0`, staged cryptex contents). Verify WindowServer software composition, USB input and file readback during 30 minutes of light use and across three cold boots. |
 | **M6** · Tablet features | [**Current round complete**](docs/en/surface-m6.md) · Power, touch, brightness and Wi-Fi work on hardware. Bluetooth LE reception is confirmed. | Automatic rotation remains unimplemented. Bluetooth pairing, Wi-Fi reconnection and sustained transfers await testing. Type Cover and trackpad work is deferred. |
-| **M7** · GPU acceleration | [**M7.8 · Desktop r23**](docs/en/surface-m7.md) · [measured] 156 host tests passed. Surface sustained GPU presentation. | Resolve function constants, vertex reads and app shader parsing. Check resource recovery on abnormal exit. |
+| **M7** · GPU acceleration | [**M7.8 · Desktop r30c**](docs/en/surface-m7.md) · [measured] 171 host tests and 21 pixel regression checks passed. | Resolve early replay, destination dependencies and fragment control flow, then verify sustained GPU composition and smooth dragging. |
 | **M8** · Other devices | Planned | Camera, audio, internal NVMe (read-only first), video codecs, NPU and USB4. |
 | **Dedicated future phase** · Power management | Pending | System sleep, GPU idle power-down, wake and display restoration. |
 
@@ -64,7 +64,7 @@ These tables are reserved for measurements on the target Surface. Blank cells me
 | --- | --- | --- |
 | CPU cores and frequency scaling | 12 cores passed | M4 · Six cores per cluster. Frequency scaling remains untested. |
 | Memory and stability | 12 GiB window passed | M4 · 4 KiB pages. Full capacity and sustained load remain untested. |
-| Adreno X2-85 · Metal / OpenCL | Metal probes and final pass verified | r23 · App and WindowServer shaders stayed on CPU. OpenCL untested |
+| Adreno X2-85 · Metal / OpenCL | Final pass and r29 Metal probe verified | r30c · Dragging still uses CPU compatibility draws. OpenCL untested |
 | Internal OLED · brightness and refresh rates | Brightness adjustment passed | M6 · Desktop visible on the internal display. Refresh rates remain untested. |
 | Internal NVMe / APFS |  |  |
 | External SSD / APFS | Booted from the T5 | 26C60 · Data journals were read back. User file write and readback tests are pending. |
