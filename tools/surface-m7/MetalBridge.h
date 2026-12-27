@@ -5,6 +5,13 @@
 #include <stdint.h>
 #include <string.h>
 #include "CursorLayer.h"
+#include "StackGauge.h"
+
+// Constructs an object in memory from the kernel heap. Kernel threads have
+// 16 KB of stack, so nothing large is a local variable in this driver.
+namespace m7 { struct Emplace { void *at; }; }
+inline void *operator new(size_t,m7::Emplace p) noexcept {return p.at;}
+inline void operator delete(void *,m7::Emplace) noexcept {}
 
 namespace m7 {
 constexpr unsigned panelWidth=2880, panelHeight=1920, packedRow=4*panelWidth;
@@ -12,9 +19,12 @@ constexpr unsigned panelBytes=packedRow*panelHeight;
 constexpr unsigned bandRows=16,bandBytes=bandRows*packedRow;
 static_assert(panelHeight%bandRows==0 && panelHeight/bandRows<256 && bandBytes%4096==0);
 constexpr unsigned maxSpans=8;
-constexpr unsigned maxTransfers=60000; // Unique cookie suffix, bounded warm session.
-static_assert(maxTransfers<65536);
-enum Job : unsigned { Calibration=1, BufferUpload, SystemCheck, WindowFrame, CursorOver, BufferCopy, BufferFill, Publish, Erase, ScanA, ScanB, MetalDraw, MetalClear, LayerDraw };
+// Unique cookie suffix, bounded warm session. A composited desktop issues
+// thousands of jobs a second, which used up a 16-bit suffix within a minute.
+constexpr unsigned maxTransfers=16000000;
+static_assert(maxTransfers<(1u<<24));
+enum Job : unsigned { Calibration=1, BufferUpload, SystemCheck, WindowFrame, CursorOver, BufferCopy, BufferFill, Publish, Erase, ScanA, ScanB, MetalDraw, MetalClear, LayerDraw,
+    LayerLoad, LayerStore, LayerFill };
 struct Shape {
     unsigned w,h;
     // Destination and visible extent for a kernel-generated panel blit.
@@ -22,12 +32,18 @@ struct Shape {
     unsigned bytes() const {return w*h*4;}
     unsigned layerSourceBytes() const {return visibleW*visibleH*4*(1+y);}
     bool valid(Job j) const {
-        // Selector 21 counts rows in units of 11520 bytes. Slots 2/3
-        // consume two units per RGBA16F row. Never admit half a row.
-        if (j==LayerDraw) return w==panelWidth && h && h<=panelHeight && x<=3 && y<=1 &&
-            (x<2 || !(h&1)) &&
+        // Selector 21 counts rows in units of 11520 bytes. Slots 2/3 and
+        // 6/7 consume two units per RGBA16F row. Never admit half a row.
+        // Slots from 4 run Program.metal, whose images share one import.
+        if (j==LayerDraw) return w==panelWidth && h && h<=panelHeight && x<=7 && y<=1 &&
+            (!(x&2) || !(h&1)) && (x<4 || !y) &&
             visibleW && visibleW<=4096 && visibleH && visibleH<=4096 &&
             layerSourceBytes()<=panelBytes && !sourceOffset;
+        // A rectangle x,y of a caller's image with w pixels to a row, whose
+        // row sourceOffset is the first one of the private result.
+        if (j==LayerLoad || j==LayerStore || j==LayerFill)
+            return w && w<=panelWidth && !(w%16) && h && h<=panelHeight && visibleW && visibleH &&
+                x<w && visibleW<=w-x && y<h && visibleH<=h-y && sourceOffset<=y;
         if (j==Publish || j==Erase) {
             bool tile=!sourceOffset && w==h && (w==64 || w==128 || w==256);
             bool band=j==Publish && w==panelWidth && h && h<=panelHeight &&
@@ -57,10 +73,40 @@ inline unsigned layerFloat(unsigned n) {
     unsigned shift=31-__builtin_clz(n);
     return ((127+shift)<<23)|((n<<(23-shift))&0x7fffff);
 }
+// The reverse, for exact integers up to 4096. All ones for anything else.
+inline unsigned layerWhole(unsigned bits) {
+    if (!bits) return 0;
+    const unsigned e=bits>>23;
+    if (e<127 || e>139 || (bits&(0x7fffff>>(e-127)))) return ~0u;
+    const unsigned n=((bits&0x7fffff)|0x800000)>>(150-e);
+    return n<=4096 ? n:~0u;
+}
+// Program.metal, in words: 0 four images, 16 viewport, 20 scissor, 24 origin,
+// 28 operations, 29 swap, 64 vertices. It masks every register, constant and
+// operation index itself. Here: no texel beyond the data of this request,
+// which may have come from another process, and bounded work.
+constexpr unsigned programOperations=192, programBudget=32u<<20;
+inline bool programData(const unsigned *u,Shape s) {
+    if (!u || s.x<4 || !s.valid(LayerDraw)) return false;
+    for (unsigned i=16;i<26;i++) if ((u[i]&0x7fffffff)>0x4b800000u) return false;
+    for (unsigned i=64;i<160;i++) if ((u[i]&0x7fffffff)>0x4b800000u) return false;
+    const unsigned x0=layerWhole(u[20]),y0=layerWhole(u[21]),x1=layerWhole(u[22]),y1=layerWhole(u[23]);
+    if (x1>s.w || y1>(s.x&2 ? s.h/2:s.h) || x0>=x1 || y0>=y1) return false;
+    if (u[28]>programOperations || u[29]>1 ||
+        uint64_t(u[28])*(x1-x0)*(y1-y0)>programBudget) return false;
+    const uint64_t words=s.layerSourceBytes()/4;
+    for (unsigned i=0;i<4;i++) {
+        const unsigned w=u[4*i+1]&0xffff,h=u[4*i+1]>>16;
+        const uint64_t need=uint64_t(w ? w:1)*(h ? h:1)*(1+(u[4*i+2]&1));
+        if (u[4*i]>=words || need>words-u[4*i]) return false;
+    }
+    return true;
+}
 inline bool layerData(const unsigned *u,Shape s) {
+    if (s.x>=4) return programData(u,s);
     if (!u || !s.valid(LayerDraw)) return false;
     for (unsigned i=0;i<116;i++) if ((u[i]&0x7fffffff)>0x4b800000u) return false;
-    if (u[20]>=u[22] || u[21]>=u[23] || u[22]>layerFloat(s.w) || u[23]>layerFloat(s.x<2 ? s.h:s.h/2) ||
+    if (u[20]>=u[22] || u[21]>=u[23] || u[22]>layerFloat(s.w) || u[23]>layerFloat(s.x&2 ? s.h/2:s.h) ||
         u[24]!=layerFloat(s.visibleW) || u[25]!=layerFloat(s.visibleH)) return false;
     // The source stride flag must agree with the number of bytes copied.
     if ((u[27]==layerFloat(2))!=bool(s.y) || (s.y && !u[26])) return false;
@@ -70,6 +116,131 @@ inline bool layerData(const unsigned *u,Shape s) {
         (u[114] && (u[114]!=layerFloat(1) || !u[26]))) return false;
     for (unsigned i=26;i<=31;i++) if (u[i] && u[i]!=layerFloat(1) && u[i]!=layerFloat(2)) return false;
     return true;
+}
+// Consecutive draws into one window of the private result, selector 21's job
+// in every other respect. The caller's rows are read once before the first
+// job and written once after the last. Input: a table of four words per job
+// (mode, texel width and height, first texel word), one 4 KiB page of layer
+// data per job, then the texels. SnapMetal 8fe64cb likewise keeps the draws of
+// a pass in one submission.
+constexpr unsigned maxBatch=32, maxChain=16;
+// The memory of one draw of a chain, and where its constants are in it.
+constexpr unsigned laneBytes=3*4096, laneData=2*4096;
+struct LayerBatch {
+    static constexpr unsigned head=4096*(1+maxBatch), least=8192;
+    unsigned jobs=0,rows=0,x=0,width=0,pitch=0,half=0;
+    bool set(const uint64_t *v) {
+        for (unsigned i=0;i<6;i++) if (v[i]>65535) return false;
+        jobs=unsigned(v[0]);rows=unsigned(v[1]);x=unsigned(v[2]);width=unsigned(v[3]);
+        pitch=unsigned(v[4]);half=unsigned(v[5]);
+        return jobs && jobs<=maxBatch && half<=1 && rows && rows<=panelHeight>>half &&
+            width && width<=panelWidth && x<=panelWidth-width &&
+            !(pitch%64) && pitch<=row() && pitch>=left()+bytes();
+    }
+    unsigned row() const {return packedRow<<half;} // in the private result
+    unsigned left() const {return x*4<<half;}
+    unsigned bytes() const {return width*4<<half;}
+    // A shorter structure would arrive inline, without a descriptor.
+    unsigned output() const {return rows*pitch<least ? least:rows*pitch;}
+    // IMAGE: the job samples a mapped image, not the texels of the request.
+    bool shape(const unsigned *job,uint64_t texels,Shape &s,bool image=false) const {
+        const unsigned mode=job[0];
+        if (mode>15 || (mode>>1&1)!=half || job[1]>4096 || job[2]>4096) return false;
+        s={panelWidth,rows<<half,(mode&3)|(mode>>1&4),mode>>2&1,job[1],job[2]};
+        return s.valid(LayerDraw) && (image || uint64_t(job[3])*4<=texels) && (image || s.layerSourceBytes()<=texels-uint64_t(job[3])*4);
+    }
+    // Only the window was read, so no job may touch a pixel outside it.
+    bool inside(const unsigned *u) const {
+        const unsigned x0=layerWhole(u[20]),x1=layerWhole(u[22]),y1=layerWhole(u[23]);
+        return x0>=x && x0<x1 && x1<=x+width && y1<=rows;
+    }
+};
+// Selector 37 is selector 36 for images that stay where they are. The first
+// page of the request, from word 128 on, also names memory of the caller: what
+// to load under the draws, images to sample, and where the result belongs.
+// Like SnapAdreno a2d43d0 (AdrenoMemoryMap), the kernel wires the caller's own
+// pages for one request and maps nothing the caller could not read or write
+// itself. Unlike there, the caller never learns or chooses a GPU address.
+struct LayerPlan {
+    static constexpr unsigned word=128,maxLoads=4,maxImages=8,imported=0xfffffff0u;
+    struct Place {
+        uint64_t address=0;
+        unsigned pitch=0,height=0;
+        unsigned bytes() const {return (pitch*height+4095)&~4095u;}
+        bool valid(unsigned limit,unsigned align) const {
+            return address && !(address&4095) && address<(1ull<<47) && pitch && pitch<=limit && !(pitch%align) &&
+                height && height<=4096 && uint64_t(pitch)*height<=panelBytes;
+        }
+        bool same(const Place &o) const {return address==o.address && pitch==o.pitch && height==o.height;}
+    };
+    struct Load { Place from; unsigned x=0,y=0,w=0,h=0,color=0,memory=0; };
+    unsigned loads=0,images=0,top=0,store=0;
+    Load load[maxLoads]{};
+    Place image[maxImages]{};
+    // The result goes to STAGE, private memory of the caller. Only when every
+    // job is done and STORE is set does it go to TARGET instead, so nobody
+    // ever sees half a pass.
+    Place stage{},target{};
+    static bool target32(const Place &p) {return p.valid(packedRow,64) && p.height<=panelHeight;}
+    static Shape shape(const Load &l,unsigned top) {
+        return l.memory ? Shape{l.from.pitch/4,l.from.height,l.x,l.y,l.w,l.h,top}:
+            Shape{panelWidth,panelHeight,l.x,l.y,l.w,l.h,top};
+    }
+    // The private result may hold pixels of another process. The first load
+    // has to replace the whole window, and none may reach beyond it.
+    bool valid(const LayerBatch &b) const {
+        if (b.half || !loads || loads>maxLoads || images>maxImages || store>1 || top>=panelHeight) return false;
+        for (unsigned i=0;i<loads;i++) {
+            const auto &l=load[i];
+            if (l.memory>1 || (l.memory && !target32(l.from)) ||
+                !shape(l,top).valid(l.memory ? LayerLoad:LayerFill)) return false;
+            if (l.x<b.x || l.x+l.w>b.x+b.width || l.y+l.h>top+b.rows) return false;
+            if (!i && (l.x!=b.x || l.w!=b.width || l.y!=top || l.h!=b.rows)) return false;
+        }
+        for (unsigned i=0;i<images;i++) if (!image[i].valid(32768,4)) return false;
+        return target32(stage) && stored(b,stage).valid(LayerStore) &&
+            (!store || (target32(target) && stored(b,target).valid(LayerStore)));
+    }
+    Shape stored(const LayerBatch &b,const Place &to) const {return {to.pitch/4,to.height,b.x,top,b.width,b.rows,top};}
+    // Zero, or one more than the image a job samples. The shaders address
+    // texels as one array, so every texel of the shape has to be mapped.
+    unsigned sampled(const unsigned *job,const Shape &s) const {
+        const unsigned k=job[3]-imported;
+        return job[3]>=imported && k<images && s.layerSourceBytes()<=image[k].bytes() ? k+1:0;
+    }
+};
+static_assert(sizeof(LayerPlan)==336 && sizeof(LayerPlan)+LayerPlan::word*4<=4096 && maxBatch*16<=LayerPlan::word*4);
+// What the job at hand must do besides drawing. Selector 21 keeps the default.
+struct LayerSpan {
+    unsigned left=0,bytes=0; // of every row, 0 for whole rows
+    bool enter=true,leave=true,source=true;
+    bool imported=false;  // the source is a mapped image
+    unsigned color=0;     // of LayerFill
+};
+// Images of a caller, mapped for one job at a time.
+// Those after ImageWindow are ImportWindow's kind, for a chain.
+enum LayerWindow : unsigned { ImportWindow, ExportWindow, ImageWindow, ExtraWindow, LayerWindows=ExtraWindow+5 };
+constexpr unsigned readWindows=1+LayerWindows-ExtraWindow;
+constexpr unsigned readWindow(unsigned i) {return i ? ExtraWindow+i-1:ImportWindow;}
+// One job of a chain: consecutive jobs in one submission with one doorbell
+// and one wait. SnapMetal 8fe64cb puts all encoders of a command buffer into
+// one submission. The order in the ring is the order of execution, and every
+// job keeps the barriers and the fence it has on its own.
+struct Link {
+    Job job=LayerDraw;
+    Shape shape{};
+    // Where a load or a draw reads. Without a window, the staging input.
+    unsigned window=LayerWindows, offset=0;
+    unsigned fresh=0;     // bytes there that the CPU has just written
+    unsigned color=0;     // of LayerFill
+    bool textured=false;
+};
+// How much a job may keep the display waiting, in operations of Program.metal.
+// The other kinds are weighted by their measured time per pixel (rc1 log).
+inline uint64_t layerWork(const unsigned *u,Shape s) {
+    const unsigned x0=layerWhole(u[20]),y0=layerWhole(u[21]),x1=layerWhole(u[22]),y1=layerWhole(u[23]);
+    if (x1>s.w || y1>s.h || x0>=x1 || y0>=y1) return uint64_t(s.w)*s.h*programOperations;
+    return uint64_t(x1-x0)*(y1-y0)*(s.x>=4 && u[28]>8 ? u[28]:8);
 }
 // Provided only by the gated display swap. The Metal user client has no
 // selector for this type. A separate prepare reference survives the swap
@@ -106,8 +277,17 @@ struct Progress {
     unsigned submitted=0,confirmed=0,cancelled=0,waiting=0,waitUs=0,postUs=0;
     unsigned indexed=0,indexFlips=0,indexUs=0,indexChecked=0,indexCheckUs=0,indexAsked=0;
     unsigned verifyBytes=0,firstUs=0;
-    unsigned layerIssued=0,layerWS=0,layerApp=0,layerTextured=0,layerOver=0,layerTime=0,halfWS=0,halfApp=0;
+    unsigned batches=0,yields=0,batchKiB=0;
+    unsigned layerIssued=0,layerWS=0,layerApp=0,layerTextured=0,layerOver=0,layerTime=0,halfWS=0,halfApp=0,programs=0;
     uint64_t layerBytes=0;
+    // Selector 37. The kind of transfer that has been compared in full, any
+    // difference found, and the pixels that never crossed the CPU.
+    unsigned directs=0,loads=0,fillsLayer=0,images=0,layerStores=0,directKiB=0,directUs=0;
+    uint64_t directBytes=0;
+    unsigned directChecked=0,directBad=0,directOff=0,rescued=0,directDenied=0,directWhy=0;
+    // Submissions of several jobs, the jobs in them, and requests that were
+    // drawn both ways with the same result.
+    unsigned chains=0,chained=0,chainChecked=0,chainOff=0;
     unsigned wsMatch=0,wsDirect=0,wsClear=0,wsDraw=0;
     unsigned imports=0,verifiedSource=0,direct=0,stageFallback=0,pinReject=0;
     unsigned pinUs=0,unpinUs=0,verifyUs=0,unmaps=0;
@@ -132,6 +312,59 @@ struct Progress {
 struct Beam {
     unsigned prior=0,after=0,attempt=0,status=0,total=0,lines=0,wraps=0,frames=0;
     unsigned stride=0,unpack=0,left=0,right=0,mixer=0,mixerR=0,offset=0;
+};
+// The layout of tiled and compressed surfaces on this platform: what stage 10
+// of GpuNative.h programs and what NativeService.h tells the driver.
+namespace layout {
+constexpr unsigned highestBankBit=16, hbb=highestBankBit-13, hbbHigh=hbb>>2, hbbLow=hbb&3;
+constexpr unsigned level2Off=1, level3Off=1;        // UBWC_FLAG_DISABLE_SWIZZLE_LVL2 | LVL3
+constexpr unsigned versionTag=4;                    // UBWC 5.0
+constexpr unsigned predictor565=1, amsbc=1, flagPredictor=2;
+constexpr unsigned gras=hbb<<5|level3Off<<4|level2Off<<3;
+constexpr unsigned colorCache=level3Off<<5|level2Off<<4|hbbHigh<<3|hbbLow<<1;
+constexpr unsigned compressor=versionTag<<15|predictor565<<2|amsbc<<1;
+constexpr unsigned shader=level3Off<<13|level2Off<<12|hbbHigh<<10|flagPredictor<<4|hbbLow<<1;
+constexpr unsigned texture=level3Off<<7|level2Off<<6|hbbHigh<<4|hbbLow<<1;
+static_assert(gras==0x78 && colorCache==0x36 && compressor==0x20006 && shader==0x3026 && texture==0xc6);
+}
+// The native route (GpuNative.h): what a client asks of the GPU service.
+struct NativeCall { unsigned iova, words; };
+// What the service does for a client. All of it runs under the lease, on the
+// caller's thread. 0: done. 1: a wrong argument, nothing changed. 2: not now.
+// 3: the GPU is in doubt and the service is closing.
+struct NativeGate {
+    unsigned (*open)(void *);
+    unsigned (*map)(void *,unsigned iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned offset),void *who);
+    unsigned (*unmap)(void *,unsigned iova,unsigned bytes);
+    unsigned (*submit)(void *,const NativeCall *,unsigned count,unsigned *fence);
+    // rc7, for the test tool: one stage of the opening (GpuNative.h), and
+    // which parts the frames of later submissions have.
+    unsigned (*stage)(void *,unsigned which);
+    unsigned (*parts)(void *,unsigned parts);
+};
+// For the journal. Only counts, register values and addresses inside the window.
+struct NativeStats {
+    enum : unsigned { State, Writes, Mismatch, Maps, Unmaps, Pages, Submits, Completed, Calls, GpuUs, PeakUs,
+                      Fail, Rptr, Wptr, Status, Irq, Global, PipeHw, PipeIrq, Ib1, Ib1Left, Ib2, Ib2Left,
+                      Protect, Sequence, Stamp, BvStamp, Done, Stages, Parts,
+                      // rc9: what the registers of stages 10 and 11 held before they were written.
+                      Before,
+                      // rc10: what the same registers read back after they were written.
+                      After=Before+7,
+                      // rc14: how many buffers were borrowed from the client, how many ranges
+                      // of them were cleaned from the CPU's caches, and how many mappings go
+                      // through the caches instead (Data::nativeBorrow says which it is).
+                      Borrowed=After+7, Syncs, Snooped,
+                      // rc15: the most pages the window held at once, and how many clients were admitted.
+                      // rc16: how often a client asked whether the service is up (it waits for it).
+                      // rc18: 1 while the worker is powering the GPU up; the client that asks is told so and
+                      // waits longer than for a service nobody has begun to start.
+                      // rc19: what the kernel would not give its client (how often, why as bits of
+                      // NativeService.h, and the largest such request in MiB), and what the client holds
+                      // now: buffers, its own in MiB, borrowed ones in MiB. rc18 on the Surface ran out
+                      // of the window and only the client's own output said so.
+                      MostPages, Opens, Asks, Starting, Refused, RefusedWhy, Live, OwnMiB, LentMiB, MostAsk, Count };
+    unsigned v[Count]{};
 };
 struct Crossbar {
     unsigned active=0, bg[2]{}, used[2]{}, src[2]{}, mode=0, stage=0, pipes=0;
@@ -179,6 +412,25 @@ struct PresentationLog {
         Entry slots[capacity];
         unsigned legacyWS[3],auditWS[32];
         Cost pending[8],active;
+        unsigned wsStats[10],wsDetail[10];  // selectors 15 and 16
+        unsigned storeKinds[8],storeRoutes[8];
+        // The least kernel stack left during a draw request of any client.
+        // In bytes, 0 before the first measurement.
+        unsigned callerStack;
+        // The native route of GpuNative.h: null until the service offers it.
+        // The broker itself has no room left (see the size check below).
+        const NativeGate *gate;
+        // Written under the lease; the counters of borrowed pages (rc14) by the
+        // one client's service, under its own lock.
+        NativeStats native;
+        // At most one client of the native route.
+        unsigned nativeClients;
+        // rc14: how the one client may borrow pages (NativeService.h), chosen by
+        // the test tool. Zero, not at all, unless it asks.
+        unsigned nativeBorrow;
+        // rc15: the boot put WindowServer on the native route (the way its
+        // pages are borrowed, 1 or 2), and WindowServer is the client now.
+        unsigned nativeRoute, nativeDesktop;
     };
     static_assert(sizeof(Data)<=16384);
     Data *data=nullptr;
@@ -294,20 +546,19 @@ struct Broker {
     unsigned rotated=0, badSurface=0, inactive=0, contention=0, failed=0;
     unsigned commandAck=0;
     unsigned legacyRender=0,legacyCompute=0,legacyBlit=0;
-    unsigned wsStats[10]{},wsStores=0,wsDetail[10]{};
+    unsigned wsStores=0;
     // Like X1EGopDisplay's pending surface, match only the ID from the
     // actual swap. Tickets convey no authority to map or modify a surface.
     unsigned surfaceID=0;
     uint64_t pendingStore[8]{};
     // Guarded by the same lease as the actual swap and its one-shot ticket.
     bool drawStore[8]{},drawFrame=false;
-    unsigned storeKinds[8]{},storeRoutes[8]{};
     void noteStore(unsigned id,unsigned stamp,bool draw=false,unsigned code=0,unsigned kinds=0,unsigned route=0,
                    const uint64_t *cost=nullptr) {
-        storeRoutes[id&7]=route;
-        if (trace.data) for (unsigned i=0;i<20;i++)
-            trace.data->pending[id&7].field[i]=cost ? unsigned(cost[i/2]>>(32*(i&1))):0;
-        storeKinds[id&7]=kinds;
+        if (auto *d=trace.data) {
+            for (unsigned i=0;i<20;i++) d->pending[id&7].field[i]=cost ? unsigned(cost[i/2]>>(32*(i&1))):0;
+            d->storeRoutes[id&7]=route;d->storeKinds[id&7]=kinds;
+        }
         if (code && code<=7) ++p.stores[code-1];
         if (pendingStore[id&7]) ++p.replaced;
         drawStore[id&7]=draw;
@@ -327,6 +578,37 @@ struct Broker {
         return false;
     }
     unsigned demand=0, suspended=0, terminating=0, round=0, cursorFallback=0;
+    // rc17. SUSPENDED ends the GPU service; that the display's client has not
+    // lit the display is a state of its own (dark()). Until rc16 they were
+    // one flag. On the native route the display's client is the GPU's client
+    // too (WindowServer), and the service must be up before it lights
+    // anything: there the service is suspended by system sleep alone, and
+    // dark() keeps what belongs to the display (its direct scanout and cursor
+    // plane). Off the native route the two are always equal.
+    // rc18. The display driver's power notices in one place (powered()), so
+    // that a Mac can run them in the orders a boot has. POWER keeps the raw
+    // values, also for the journal: 1 system power is on, 2 the client's
+    // power is on, 4 system power has been on, 8 the native route, 16 the
+    // family has stopped the hardware, 32 the display is not lit.
+    // rc17 on the Surface: the first notice came before the driver knew it
+    // was on the native route, or with system power not on yet; either way
+    // the service was marked suspended at boot, and the GPU worker left.
+    // On the native route only a real sleep suspends now: system power off
+    // after it has been on.
+    // (One word for all of it: this object has no room for more.)
+    unsigned power=0;
+    bool dark() const {return read(power)&32;}
+    void route() {
+        store(power,8|32);  // not lit until the client lights it
+    }
+    void powered(bool system,bool client,bool stopped=false) {
+        const bool native=read(power)&8,ending=read(terminating);
+        const bool lit=system && client && !stopped;
+        const unsigned word=(read(power)&(4|8))|(system ? 1u|4u:0u)|(client ? 2u:0u)|(stopped ? 16u:0u)|(lit && !ending ? 0u:32u);
+        store(power,word);
+        const bool asleep=native ? (word&4) && !system:!lit;
+        store(suspended,asleep || ending ? 1:0);
+    }
     // Only the worker owns the boot gate and resets per-epoch counters.
     // Metrics for existing IOKit connections remain cumulative.
     DesktopProgress gate{};
@@ -337,6 +619,29 @@ struct Broker {
     bool (*pin)(void *,const FrameSource &,const uint8_t *)=nullptr;
     bool (*unpin)(void *)=nullptr;
     unsigned *uniforms=nullptr;
+    LayerSpan span{};
+    // Waiting for the lease. A batch gives way between two jobs, at once to
+    // the display and after a millisecond to another client.
+    unsigned urgent=0,queued=0;
+    void (*rest)(unsigned)=nullptr;
+    bool (*place)(void *,unsigned,const FrameSource &,unsigned)=nullptr;
+    bool (*lift)(void *,unsigned)=nullptr;
+    // Drop the CPU's view of rows of the result, or write back all of it.
+    void (*expose)(void *,unsigned left,unsigned bytes,unsigned top,unsigned rows)=nullptr;
+    void (*settle)(void *)=nullptr;
+    // Write back and drop rows of a caller's image before and after a store.
+    // Wiring can fill new pages with zeros, in the cache, so this comes last.
+    void (*tidy)(void *,uint8_t *,unsigned row,unsigned bytes,unsigned rows)=nullptr;
+    // The CPU wrote to the result, and no job has written those lines back.
+    bool loose=false;
+    // Needs the read snooping that was measured before the service opened.
+    // Lanes for the constants of a chain, and its submission.
+    uint8_t *lanes=nullptr;
+    bool (*chain)(void *,const Link *,unsigned)=nullptr;
+    bool canChain() const {return chain && lanes && !p.chainOff && !p.error;}
+    // Before the first use, and now and then, a request is drawn both ways.
+    bool chainDue() const {return !p.chainChecked || !(p.batches&255);}
+    bool canPlace() const {return place && lift && expose && settle && tidy && p.proven && !p.directOff && !p.error;}
     unsigned frontWS[32]{},frontApp[32]{};
     unsigned stagesWS[16]{},stagesApp[16]{};
     unsigned routeWS[32]{},routeApp[32]{};
@@ -352,6 +657,11 @@ struct Broker {
     static unsigned read(const unsigned &v) {return __atomic_load_n(&v,__ATOMIC_ACQUIRE);}
     static void store(unsigned &dst,unsigned v) {__atomic_store_n(&dst,v,__ATOMIC_RELEASE);}
     static void add(unsigned &v) {__atomic_fetch_add(&v,1u,__ATOMIC_RELAXED);}
+    static void least(unsigned &dst,unsigned v) {
+        unsigned old=read(dst);
+        while (v && (!old || v<old) &&
+               !__atomic_compare_exchange_n(&dst,&old,v,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {}
+    }
     static void increment(unsigned &v,unsigned delta) {
         __atomic_fetch_add(&v,delta,__ATOMIC_RELAXED);
     }
@@ -364,7 +674,24 @@ struct Broker {
         if (read(state)==Leased) add(missed);
         return false;
     }
+    bool enter(unsigned limit,unsigned &line) {
+        if (claim()) return true;
+        if (!trace.stamp || !rest || read(state)!=Leased) return false;
+        add(line);
+        const unsigned begin=trace.stamp();
+        bool ok=false;
+        for (unsigned used=0;!ok && used<limit;used=trace.stamp()-begin) {
+            const unsigned s=read(state);
+            if ((s!=Leased && s!=Open) || read(closing) || read(suspended)) break;
+            if (s==Open) ok=claim();
+            if (!ok) rest(&line==&urgent || used<300 ? 20:1000);
+        }
+        __atomic_fetch_sub(&line,1u,__ATOMIC_RELAXED);
+        return ok;
+    }
+    bool giveWay(unsigned held) const {return read(urgent) || (held>=1000 && read(queued));}
     void release() {
+        span={};
         store(completed,p.count);
         store(state,p.error ? Failed:p.count+(console ? maxSpans:0)>=maxTransfers ? Closed:Open);
     }
@@ -374,7 +701,7 @@ struct Broker {
         if (read(state)==Leased || (!take(Open,Closed) && read(state)!=Closed && read(state)!=Failed))
             return false;
         harvest();
-        context=nullptr;run=nullptr;now=nullptr;pin=nullptr;unpin=nullptr;input=output=nullptr;uniforms=nullptr;
+        context=nullptr;run=nullptr;chain=nullptr;lanes=nullptr;now=nullptr;pin=nullptr;unpin=nullptr;place=nullptr;lift=nullptr;expose=nullptr;settle=nullptr;tidy=nullptr;input=output=nullptr;uniforms=nullptr;
         return true;
     }
     bool rearm() {
@@ -391,6 +718,20 @@ struct Broker {
     bool execute(Job job, Shape shape) {
         if (!run || !context || !shape.valid(job) || p.count>=maxTransfers || p.error) return false;
         if (!run(context,job,shape)) return false;
+        account(job,shape,job==LayerDraw && (shape.x<4 ? uniforms[26]:uniforms[1]));
+        return true;
+    }
+    bool execute(const Link *link,unsigned n) {
+        if (!canChain() || !context || !n || n>maxChain || p.count+n>maxTransfers) return false;
+        for (unsigned i=0;i<n;i++)
+            if ((link[i].job!=LayerDraw && link[i].job!=LayerLoad && link[i].job!=LayerFill) ||
+                !link[i].shape.valid(link[i].job)) return false;
+        if (!chain(context,link,n)) return false;
+        for (unsigned i=0;i<n;i++) account(link[i].job,link[i].shape,link[i].textured);
+        p.chained+=n;
+        return true;
+    }
+    void account(Job job,Shape shape,bool textured) {
         if (job==Publish || job==Erase) {
             p.panelTraffic+=shape.visibleW*shape.visibleH*4;
             if (job==Publish) ++p.published;
@@ -406,9 +747,14 @@ struct Broker {
             ++p.draw; ++p.layerIssued;
             p.layerBytes+=shape.bytes();
             if (shape.x&1) ++p.layerOver;
-            if (uniforms[26]) ++p.layerTextured;
+            if (shape.x>=4) ++p.programs;
+            if (textured) ++p.layerTextured;
         }
+        if (job==LayerLoad) ++p.loads;
+        if (job==LayerStore) ++p.layerStores;
+        if (job==LayerFill) ++p.fillsLayer;
         if (job==MetalClear) ++p.clear;
+        if (job==MetalDraw) loose=true;
         if (job==ScanA || job==ScanB) ++p.targets;
         if (job==WindowFrame || job==ScanA || job==ScanB) {
             ++p.frames;
@@ -416,7 +762,6 @@ struct Broker {
             if (shape.h!=panelHeight) ++p.partial;
         }
         if (job==CursorOver) {++p.blends;p.blendBytes+=shape.bytes();}
-        return true;
     }
     // Pack changed bands only for sources that cannot be directly imported.
     // Only a fixed display command targets the console. The first swap
@@ -439,7 +784,7 @@ struct Broker {
             add(badSurface);
             return false;
         }
-        if (!claim()) {
+        if (!enter(4000,urgent)) {
             unsigned s=read(state);
             if (s==Leased || s==Open) add(contention);
             else {add(inactive);add(demand);}
@@ -474,7 +819,7 @@ struct Broker {
         drawFrame=known && metal;
         if (drawFrame) {
             ++p.matchedLayout;
-            const unsigned kinds=storeKinds[surfaceID&7];
+            const unsigned kinds=trace.data ? trace.data->storeKinds[surfaceID&7]:0;
             if (kinds&3) ++p.renderStores;
             if (kinds&2) ++p.indexStores;
             if (kinds&4) ++p.sixStores;
@@ -514,7 +859,7 @@ struct Broker {
                     trace.start=begin;
                     // Routes are front-end hints for the matched final store
                     // only. Never turn these into a verified shader receipt.
-                    trace.route=(metal ? 32u|storeRoutes[surfaceID&7]:0u)|(mapped ? 64u:0u);
+                    trace.route=(metal ? 32u|(trace.data ? trace.data->storeRoutes[surfaceID&7]:0u):0u)|(mapped ? 64u:0u);
                     if (trace.data) for (unsigned i=0;i<20;i++)
                         trace.data->active.field[i]=metal ? trace.data->pending[surfaceID&7].field[i]:0;
                     trace.shaders=p.layerWS;
@@ -681,4 +1026,7 @@ struct Broker {
         return ok;
     }
 };
+// SurfaceDisplay holds one and may not exceed 16 KiB, of which rc1 used all
+// but 8 bytes. Statistics go to PresentationLog::Data.
+static_assert(sizeof(Broker)<=3928);
 } // namespace m7

@@ -54,20 +54,28 @@ struct Device {
     Broker *liveBroker() {return broker;}
     unsigned initialMoves=0,initialHides=0;
     unsigned firstTransfer=0;
+    // Of the worker thread. Its deepest calls are the synchronous journal writes.
+    StackGauge gauge{};
     bool streamSample(const Broker &b,const Progress &p,unsigned event,unsigned tail) {
         const auto &d=b.dpu;
-        const auto *w=b.wsStats;
+        static const unsigned none[10]{};
+        const auto *w=b.trace.data ? b.trace.data->wsStats:none;
         const auto &u=d.paths[0], &v=d.paths[1];
         const auto *fw=b.frontWS,*fa=b.frontApp;
         journal.line("M7 shader event=%u issued=%u wsok=%u appok=%u textured=%u over=%u gpuus=%u targetbytes=%llu "
                      "wps=%u wvs=%u wfs=%u wstate=%u wbound=%u wbusy=%u wcommit=%u wskip=%u "
-                     "aps=%u avs=%u afs=%u astate=%u abound=%u abusy=%u acommit=%u askip=%u\n",
+                     "aps=%u avs=%u afs=%u astate=%u abound=%u abusy=%u acommit=%u askip=%u program=%u batch=%u yield=%u copykib=%u\n",
             event,p.layerIssued,p.layerWS,p.layerApp,p.layerTextured,p.layerOver,p.layerTime,
             (unsigned long long)p.layerBytes,
             Broker::read(fw[0]),Broker::read(fw[1]),Broker::read(fw[2]),Broker::read(fw[3]),
             Broker::read(fw[4]),Broker::read(fw[5]),Broker::read(fw[6]),Broker::read(fw[7]),
             Broker::read(fa[0]),Broker::read(fa[1]),Broker::read(fa[2]),Broker::read(fa[3]),
-            Broker::read(fa[4]),Broker::read(fa[5]),Broker::read(fa[6]),Broker::read(fa[7]));
+            Broker::read(fa[4]),Broker::read(fa[5]),Broker::read(fa[6]),Broker::read(fa[7]),p.programs,
+            p.batches,p.yields,p.batchKiB);
+        journal.line("M7 direct event=%u passes=%u loads=%u fills=%u images=%u stores=%u movedbytes=%llu keptkib=%u gpuus=%u checked=%u bad=%u off=%u rescued=%u denied=%u reasons=%u chains=%u chained=%u same=%u single=%u\n",
+            event,p.directs,p.loads,p.fillsLayer,p.images,p.layerStores,(unsigned long long)p.directBytes,p.directKiB,p.directUs,p.directChecked,
+            p.directBad,p.directOff,p.rescued,p.directDenied,p.directWhy,
+            p.chains,p.chained,p.chainChecked,p.chainOff);
         journal.line("M7 airws event=%u reader=%u function=%u constants=%u raster=%u depth=%u format=%u blend=%u multi=%u vdata=%u vparse=%u vlower=%u fdata=%u fparse=%u flower=%u setup=%u publish=%u eligible=%u special=%u packed=%u passreject=%u deferred=%u opreject=%u drawreject=%u retry=%u\n",
             event,Broker::read(fw[8]),Broker::read(fw[9]),Broker::read(fw[10]),Broker::read(fw[11]),
             Broker::read(fw[12]),Broker::read(fw[13]),Broker::read(fw[14]),Broker::read(fw[15]),
@@ -268,11 +276,37 @@ struct Device {
         journal.line("M7 beam event=%u prior=%u after=%u attempt=%u status=%u total=%u lines=%u wraps=%u frames=%u stride=%u unpack=%u left=%u right=%u mixer=%u mixerr=%u offset=%u\n",
             event,m.prior,m.after,m.attempt,m.status,m.total,m.lines,m.wraps,m.frames,
             m.stride,m.unpack,m.left,m.right,m.mixer,m.mixerR,m.offset);
-        const auto *r=b.wsDetail;
-        journal.line("M7 service event=%u ticks=%u end=%u checked=%u firstus=%u inactive=%u shape=%u backing=%u store=%u multi=%u resource=%u busy=%u encoded=%u retries=%u completed=%u quiet=%u\n",
+        const auto *r=b.trace.data ? b.trace.data->wsDetail:none;
+        journal.line("M7 service event=%u ticks=%u end=%u checked=%u firstus=%u inactive=%u shape=%u backing=%u store=%u multi=%u resource=%u busy=%u encoded=%u retries=%u completed=%u quiet=%u stack=%u caller=%u\n",
             event,b.serviceTicks,b.endReason,p.verifyBytes,p.firstUs,
             Broker::read(r[0]),Broker::read(r[1]),Broker::read(r[2]),Broker::read(r[3]),Broker::read(r[4]),
-            Broker::read(r[5]),Broker::read(r[6]),Broker::read(r[7]),Broker::read(r[8]),Broker::read(r[9]),b.quietTicks);
+            Broker::read(r[5]),Broker::read(r[6]),Broker::read(r[7]),Broker::read(r[8]),Broker::read(r[9]),b.quietTicks,
+            gauge.low(),b.trace.data ? Broker::read(b.trace.data->callerStack):0);
+        {
+            // The native route (GpuNative.h). Completions are read before
+            // submissions: a client may be between the two.
+            static const NativeStats none{};
+            const auto &k=(b.trace.data ? b.trace.data->native:none).v;
+            const unsigned done=Broker::read(k[NativeStats::Completed]);
+            journal.line("M7 kmd event=%u state=%u writes=%u miss=%u maps=%u unmaps=%u pages=%u submits=%u done=%u calls=%u us=%u peak=%u fail=%u rp=%u wp=%u status=%u irq=%u global=%u pipehw=%u pipeirq=%u ib1=%u ib1left=%u ib2=%u ib2left=%u protect=%u seq=%u stamp=%u bv=%u end=%u stages=%u parts=%u grasbv=%u grasbr=%u ccunc=%u cmpnc=%u spnc=%u tplnc=%u ccu=%u rgrasbv=%u rgrasbr=%u rccunc=%u rcmpnc=%u rspnc=%u rtplnc=%u rccu=%u borrow=%u borrowed=%u syncs=%u snooped=%u route=%u desktop=%u opens=%u most=%u asks=%u refused=%u why=%u live=%u own=%u lent=%u ask=%u\n",
+                event,k[NativeStats::State],k[NativeStats::Writes],k[NativeStats::Mismatch],k[NativeStats::Maps],
+                k[NativeStats::Unmaps],k[NativeStats::Pages],Broker::read(k[NativeStats::Submits]),done,
+                k[NativeStats::Calls],k[NativeStats::GpuUs],k[NativeStats::PeakUs],k[NativeStats::Fail],
+                k[NativeStats::Rptr],k[NativeStats::Wptr],k[NativeStats::Status],k[NativeStats::Irq],
+                k[NativeStats::Global],k[NativeStats::PipeHw],k[NativeStats::PipeIrq],k[NativeStats::Ib1],
+                k[NativeStats::Ib1Left],k[NativeStats::Ib2],k[NativeStats::Ib2Left],k[NativeStats::Protect],
+                k[NativeStats::Sequence],k[NativeStats::Stamp],k[NativeStats::BvStamp],k[NativeStats::Done],
+                k[NativeStats::Stages],k[NativeStats::Parts],
+                k[NativeStats::Before],k[NativeStats::Before+1],k[NativeStats::Before+2],k[NativeStats::Before+3],
+                k[NativeStats::Before+4],k[NativeStats::Before+5],k[NativeStats::Before+6],
+                k[NativeStats::After],k[NativeStats::After+1],k[NativeStats::After+2],k[NativeStats::After+3],
+                k[NativeStats::After+4],k[NativeStats::After+5],k[NativeStats::After+6],
+                Broker::read(b.trace.data ? b.trace.data->nativeBorrow:0u),k[NativeStats::Borrowed],k[NativeStats::Syncs],k[NativeStats::Snooped],
+                Broker::read(b.trace.data ? b.trace.data->nativeRoute:0u),Broker::read(b.trace.data ? b.trace.data->nativeDesktop:0u),
+                k[NativeStats::Opens],k[NativeStats::MostPages],Broker::read(k[NativeStats::Asks]),
+                k[NativeStats::Refused],k[NativeStats::RefusedWhy],k[NativeStats::Live],k[NativeStats::OwnMiB],
+                k[NativeStats::LentMiB],k[NativeStats::MostAsk]);
+        }
         journal.line("M7 window event=%u stores=%u matched=%u zerocopy=%u wsclear=%u wsdraw=%u passes=%u surfaces=%u screens=%u loads=%u clears=%u mixed=%u deferred=%u shaders=%u indexed=%u otherfmt=%u\n",
             event,Broker::read(b.wsStores),p.wsMatch,p.wsDirect,p.wsClear,p.wsDraw,
             Broker::read(w[0]),Broker::read(w[1]),Broker::read(w[2]),Broker::read(w[3]),Broker::read(w[4]),
@@ -381,6 +415,21 @@ struct Device {
     static void clean(void *ptr,unsigned bytes) {
         for (uintptr_t i=uintptr_t(ptr)&~63ull;i<uintptr_t(ptr)+bytes;i+=64)
             __asm__ volatile("dc civac, %0"::"r"(i):"memory");
+        __asm__ volatile("dsb sy":::"memory");
+    }
+    // One barrier for the rows of a window, not one for each row. Lines
+    // shared with a neighbouring column are clean before they are dropped.
+    static void cleanRows(uint8_t *ptr,unsigned row,unsigned bytes,unsigned rows) {
+        for (;rows--;ptr+=row)
+            for (uintptr_t i=uintptr_t(ptr)&~63ull;i<uintptr_t(ptr)+bytes;i+=64)
+                __asm__ volatile("dc civac, %0"::"r"(i):"memory");
+        __asm__ volatile("dsb sy":::"memory");
+    }
+    static void invalidateRows(uint8_t *ptr,unsigned row,unsigned bytes,unsigned rows) {
+        __asm__ volatile("dsb sy":::"memory");
+        for (;rows--;ptr+=row)
+            for (uintptr_t i=uintptr_t(ptr)&~63ull;i<uintptr_t(ptr)+bytes;i+=64)
+                __asm__ volatile("dc ivac, %0"::"r"(i):"memory");
         __asm__ volatile("dsb sy":::"memory");
     }
     static void invalidate(void *ptr,unsigned bytes) {
@@ -541,8 +590,11 @@ struct Device {
                 p.hubCfg,p.locked,p.gmuCfg,p.failedValue,p.restoreError);
         }
         if (t.stage==Power || t.stage==Ownership || t.stage==Firmware || t.stage>=Cleanup) {
-            journal.line("M7 votes phase=%u keys=%x gfx=%x cx=%x\n",
-                t.votes.phase,t.votes.found,t.votes.perf[8],t.votes.perf[15]);
+            // rc21: the rows of the table, the frequency voted for, and each row's votes.
+            const auto &o=t.votes;
+            journal.line("M7 votes phase=%u keys=%x gfx=%x cx=%x rows=%u khz=%u bw=%u g2=%x g3=%x g4=%x g5=%x g6=%x d1=%x d2=%x d3=%x d4=%x d5=%x d6=%x\n",
+                o.phase,o.found,o.gx[1],o.cx,o.levels,o.levels ? Votes::points[o.start()-1].khz:0,o.levels ? o.bwOf[o.start()]:0,
+                o.gx[2],o.gx[3],o.gx[4],o.gx[5],o.gx[6],o.dep[1],o.dep[2],o.dep[3],o.dep[4],o.dep[5],o.dep[6]);
             journal.line("M7 power initial=%x pll=%x fail=%x last=%x scm=%u slices=%x chip=%x gmem=%u fw=%x gx=%x\n",
                 t.power.initial,t.power.pll,t.power.fail,t.power.last,scm,t.mask,t.chip,t.gmem,t.version,t.gx);
             journal.line("M7 iommu cr=%x id0=%x id1=%x id2=%x pages=%u tables=%u bind=%u reject=%u fsr=%x gfsr=%x\n",
@@ -594,50 +646,128 @@ struct Device {
         journal.flush();
         return !journal.previousError && journal.fileID && !journal.used;
     }
+    // rc17. Why the worker left after its gate without starting the GPU: 1 the
+    // service is suspended, 2 no memory, 3 a later round without its ticket,
+    // 4 ending while it waited for WindowServer. rc18: with the display's raw
+    // power values (Broker::power).
+    void leave(unsigned why) {
+        journal.line("M7 leave why=%u power=%u\n",why,broker ? Broker::read(broker->power):0u);
+        journal.flush();
+    }
     void start() {
+        // Before the first journal write. Without it the two fields are 0.
+        armStack(gauge);
         bool args=PE_parse_boot_argn("m7-gpu",&facts,sizeof(facts));
         args &= PE_parse_boot_argn("m66-id",&session,sizeof(session));
-        for (unsigned i=0;layer && i<240 && !CursorLayer::read(layer->frames);i++) IOSleep(500);
+        // rc16. On the native route ("m7-native") WindowServer chooses its
+        // driver before its first frame, so the GPU service cannot wait for
+        // the desktop as it did since r10: it starts as soon as this journal
+        // can be written. rc15 showed the other order on the Surface: the
+        // service opened after 28 frames, and WindowServer drew on the CPU.
+        unsigned route=0;
+        const bool early=PE_parse_boot_argn("m7-native",&route,sizeof(route)) && (route==1 || route==2);
+        for (unsigned i=0;!early && layer && i<240 && !CursorLayer::read(layer->frames);i++) IOSleep(500);
         unsigned initial=layer ? CursorLayer::read(layer->frames):0;
         DesktopProgress progress{};
         journal.gpuTrial=true;
         journal.slot=broker->nextLog;
         // Reuse the exact first-boot observation, never fabricated swaps.
         if (broker->round) {initial=broker->initial;progress=broker->gate;}
-        journal.line("M7 boot rev=30 session=%x evidence=%x display=%u args=%u gmu=%u sqe=%u aqe=%u\n",
+        journal.line("M7 boot rev=51 session=%x evidence=%x display=%u args=%u gmu=%u sqe=%u aqe=%u\n",
                      session,facts,unsigned(display),unsigned(args),unsigned(sizeof(gmu)),
                      unsigned(sizeof(sqe)),unsigned(sizeof(aqe)));
         // A synced record precedes the wait as well as all MMIO. Leave
         // the CPU path untouched on missing frames or a missing journal.
         journal.flush();
+        // Early in the boot the Data volume is not there to be written yet:
+        // the record waits for it, up to two minutes, before any MMIO.
+        for (unsigned i=0;early && i<480 && (journal.previousError || !journal.fileID || journal.used);i++) {
+            IOSleep(250);
+            journal.flush();
+        }
         if (journal.previousError || !journal.fileID || journal.used) return;
         bool ready=false;
-        if (display && initial && args && session && facts==M7_REQUIRED) {
+        const bool sooner=early && display && args && session && facts==M7_REQUIRED;
+        if (sooner) ready=true;
+        else if (display && initial && args && session && facts==M7_REQUIRED) {
             ready=progress.seconds>15 && progress.updates>=2 && progress.frames>=12;
             while (progress.seconds<75 && !ready) {
                 IOSleep(1000);
                 ready=progress.sample(CursorLayer::read(layer->frames));
             }
         }
-        journal.line("M7 gate initial=%u frames=%u seconds=%u updates=%u enabled=%u\n",
-                     initial,progress.frames,progress.seconds,progress.updates,unsigned(ready));
+        // ENTRY: stack left in start(). LOW: the least left so far, which is
+        // what writing the record above has cost.
+        journal.line("M7 gate initial=%u frames=%u seconds=%u updates=%u enabled=%u entry=%u low=%u early=%u\n",
+                     initial,progress.frames,progress.seconds,progress.updates,unsigned(ready),
+                     gauge.entry,gauge.low(),unsigned(sooner));
         journal.flush();
         if (!ready || journal.previousError || !journal.fileID || journal.used) return;
         first=ticks();
         broker->initial=initial;
         broker->gate=progress;
         broker->nextLog=journal.slot;
-        if (Broker::read(broker->suspended)) return;
-        if (broker->dpu.prepare && !Broker::read(broker->dpu.enabled) && !Broker::read(broker->dpu.lost))
+        // rc17: no way out of here without a line that says why. rc16 left
+        // through the next one on the Surface, and the journal ended at the gate.
+        if (sooner && !broker->round) {
+            // The display's direct scanout is prepared only for a display that
+            // is lit, and its buffers are placed in the GPU's address space
+            // when the GPU starts. WindowServer may light the display first or
+            // ask for the GPU first; that order is not known. So the GPU waits
+            // for either, up to a minute: lit first, the scanout is prepared as
+            // it always was; asked first, this session shows its frames through
+            // the GPU's copy into the console. The record says which it was.
+            unsigned tenths=0;
+            const auto asked=[this] {
+                return broker->trace.data ? Broker::read(broker->trace.data->native.v[NativeStats::Asks]):0u;
+            };
+            // rc18: and while the service is suspended it waits too, instead
+            // of leaving at once as rc16 and rc17 did on the Surface: early in
+            // the boot the display's power has not settled.
+            while (!Broker::read(broker->terminating) && tenths<600 &&
+                   (Broker::read(broker->suspended) || (broker->dark() && !asked()))) {
+                IOSleep(100);
+                ++tenths;
+            }
+            journal.line("M7 early lit=%u asks=%u waited=%u power=%u\n",unsigned(!broker->dark()),asked(),
+                         tenths*100,Broker::read(broker->power));
+            journal.flush();
+            if (journal.previousError || !journal.fileID || journal.used) return;
+            if (Broker::read(broker->terminating)) {leave(4);return;}
+        }
+        if (Broker::read(broker->suspended)) {leave(1);return;}
+        // A display that is not lit is left alone altogether: nothing of its scanout is looked at or taken.
+        if (broker->dpu.prepare && !Broker::read(broker->dpu.enabled) && !Broker::read(broker->dpu.lost) &&
+            !(sooner && broker->dark()))
             broker->dpu.prepare(broker->dpu.board,session);
         initialMoves=Broker::read(broker->dpu.moves);
         initialHides=Broker::read(broker->dpu.hidden);
-        Wired pool;
-        Trial<Device,Wired> trial(*this,pool,{gmu,sqe,aqe,sizeof(gmu),sizeof(sqe),sizeof(aqe)});
+        // The trial and its page pool are on the heap: start() is above every
+        // journal write. No memory: the CPU desktop stays, before any MMIO.
+        struct Run {
+            Wired pool;
+            Trial<Device,Wired> trial;
+            explicit Run(Device &d) : trial(d,pool,{gmu,sqe,aqe,sizeof(gmu),sizeof(sqe),sizeof(aqe)}) {}
+        };
+        struct Owner {
+            Run *run;
+            Owner(Device &d) : run(static_cast<Run *>(IOMallocZero(sizeof(Run)))) {if (run) new (Emplace{run}) Run(d);}
+            ~Owner() {if (run) {run->~Run();IOFree(run,sizeof(Run));}}
+        } owner(*this);
+        if (!owner.run) {
+            IOLog("Surface M7 GPU trial has no memory, CPU desktop retained\n");
+            leave(2);
+            return;
+        }
+        auto &trial=owner.run->trial;
         trial.resume=broker->round && broker->wakeSession==session && broker->wakeRound==broker->round;
         broker->wakeSession=broker->wakeRound=0;
-        if (broker->round && !trial.resume) return;
+        if (broker->round && !trial.resume) {leave(3);return;}
+        // rc18: a client that asks meanwhile learns that the GPU is on its way
+        // (NativeService.h {4}); run() returns when the service has ended.
+        if (broker->trace.data) Broker::store(broker->trace.data->native.v[NativeStats::Starting],1);
         bool passed=trial.run(facts);
+        if (broker->trace.data) Broker::store(broker->trace.data->native.v[NativeStats::Starting],0);
         cleanStop=passed && trial.released && trial.restored && trial.cpStopped && trial.halted &&
             trial.slumber && trial.controlRestored && trial.drain.reset==1 && trial.drain.stable>=2 &&
             trial.domain.synced==3 && trial.domain.banksBack==3 && trial.domain.routesBack==7;

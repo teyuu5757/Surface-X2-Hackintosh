@@ -42,9 +42,34 @@ struct Images {
 };
 
 struct Votes {
-    // HFI v2 TABLE: version, table type, GX rows, GMU rows. Limit the
-    // experiment to the lowest supported state plus the mandatory off row.
-    unsigned perf[17]{}, bw[160]{}, found=0, phase=0;
+    // HFI v2 TABLE: version, table type, GX rows, GMU rows.
+    // rc21. Up to rc20 the table had the lowest state and the mandatory off
+    // row, and the GPU ran at 310 MHz whatever it was given to do. Linux
+    // (a6xx_gmu.c, a6xx_hfi.c: a8xx_hfi_send_perf_table) sends a row for each
+    // operating point of the device tree, with the memory bandwidth of each,
+    // and votes for the highest when the GMU starts. These are the points of
+    // glymur.dtsi that every speed bin has, up to the nominal corner: kHz,
+    // RPMh level, peak kB/s. Adaptive clocking (ACD) is not enabled here; its
+    // table is optional for Linux too.
+    struct Point { unsigned khz, level, kbps; };
+    static constexpr unsigned mostLevels=6;
+    static constexpr Point points[mostLevels]={
+        {310000,56,2136719},{410000,64,6074219},{572000,128,12449219},
+        {760000,192,12449219},{820000,224,16500000},{915000,256,16500000}};
+    // perf: the words of the message; levels: the rows after the off row
+    // (those the command database has a corner for); bwOf: the row of the
+    // bandwidth table that goes with a level; gx, dep: the votes of a level.
+    unsigned perf[5+3*(mostLevels+1)+6]{}, perfWords=0, bw[160]{}, found=0, phase=0;
+    unsigned levels=0, bwOf[mostLevels+1]{}, gx[mostLevels+1]{}, dep[mostLevels+1]{}, cx=0;
+    // The row voted for when the GMU starts: 572 MHz, the SVS corner. Not the
+    // highest, as Linux votes: Linux then scales by load and has the GPU as a
+    // cooling device of thermal zones (hot at 90 C); this driver does neither
+    // yet, and the GPU stays at this row also when idle. The table rests on
+    // Qualcomm's reference design (glymur.dtsi, unchanged by mahua.dtsi for
+    // this GPU, 0x44060000); nobody has published it running on a Surface
+    // with this chip. So the first step is a small one.
+    static constexpr unsigned startLevel=3;
+    unsigned start() const { return levels<startLevel ? levels:startLevel; }
     struct Entry {
         const uint8_t *data = nullptr;
         unsigned size = 0, addr = 0;
@@ -58,6 +83,22 @@ struct Votes {
                 if (actual>=request) return actual<=128;
             }
             return false;
+        }
+        // Linux a6xx_gmu_rpmh_arc_index: the first corner at or above the
+        // request; where none is and the rail only follows another, the highest.
+        bool corner(unsigned request,bool clamp,unsigned &idx,unsigned &actual) const {
+            if (!data || size < 4 || size > 128 || (size & 1) || u16(data)) return false;
+            unsigned last=0;
+            for (idx=1;idx<size/2;idx++) {
+                actual=u16(data+idx*2);
+                if (!actual) break;
+                if (actual < u16(data+idx*2-2)) return false;
+                if (actual>=request) return true;
+                last=idx;
+            }
+            if (!clamp || !last) return false;
+            idx=last; actual=u16(data+idx*2);
+            return true;
         }
     };
     bool make(const uint8_t *db,unsigned n) {
@@ -81,8 +122,7 @@ struct Votes {
                 }
             }
         }
-        perf[2]=1; perf[3]=2; perf[4]=3; perf[6]=~0u;
-        perf[11]=2; perf[12]=2;
+        perf[2]=1; perf[4]=3; perf[6]=~0u;
         unsigned gx,gv,cx,cv,mx,gm,other;
         phase=3;
         if (!e[0].level(56,gx,gv) || !e[1].level(64,cx,cv) ||
@@ -96,10 +136,39 @@ struct Votes {
             if (!e[4].level(gv,bx,other)) return false;
             perf[9]=(perf[9]&~(63u<<20))|(bx<<20);
         }
-        perf[10]=310000; perf[15]=(cv<<16)|(mx<<8)|cx; perf[16]=575000;
+        this->cx=(cv<<16)|(mx<<8)|cx;
+        this->gx[1]=perf[8]; this->dep[1]=perf[9]; levels=1;
+        // The rows above the first, as a6xx_gmu_rpmh_arc_votes_init and
+        // a6xx_gmu_rpmh_dep_votes_init make them. A level the command
+        // database has no GX corner for ends the table.
+        for (unsigned i=1;i<mostLevels;i++) {
+            unsigned p,pv,s,m,b,other;
+            if (!e[0].corner(points[i].level,false,p,pv) || !e[e[3].data?3:2].corner(pv,true,s,other) ||
+                !e[2].corner(points[i].level,true,m,other)) break;
+            unsigned d=0x0fffc0ffu|(m<<8);
+            if (e[4].data) {
+                if (!e[4].corner(pv,true,b,other)) break;
+                d=(d&~(63u<<20))|(b<<20);
+            }
+            this->gx[i+1]=(pv<<16)|(s<<8)|p; this->dep[i+1]=d; levels=i+1;
+        }
+        perf[3]=levels+1;
+        for (unsigned i=1;i<=levels;i++) {
+            perf[5+3*i]=this->gx[i]; perf[6+3*i]=this->dep[i]; perf[7+3*i]=points[i-1].khz;
+        }
+        const unsigned gmu=5+3*(levels+1);
+        perf[gmu]=2; perf[gmu+1]=2; perf[gmu+2]=perf[gmu+3]=0;
+        perf[gmu+4]=this->cx; perf[gmu+5]=575000;
+        perfWords=gmu+6;
         constexpr unsigned commit=1u<<30, valid=1u<<29;
         phase=4;
-        bw[1]=2; bw[2]=1; bw[3]=3; bw[4]=1;
+        // One row of the bandwidth table for each different bandwidth, rising.
+        unsigned rows=0, kbps[mostLevels+1]{};
+        for (unsigned i=1;i<=levels;i++) {
+            if (points[i-1].kbps!=kbps[rows]) kbps[++rows]=points[i-1].kbps;
+            bwOf[i]=rows;
+        }
+        bw[1]=rows+1; bw[2]=1; bw[3]=3; bw[4]=1;
         for (unsigned k=5;k<9;k++)
             if (!e[k].addr || (e[k].addr&3) || e[k].size<7) return false;
         bw[6]=e[8].addr; bw[12]=commit; bw[18]=commit|valid|1;
@@ -109,14 +178,19 @@ struct Votes {
             unsigned flag=0;
             if (j==2 || b.data[6]!=e[6+j].data[6]) {flag=commit; bw[5]|=1u<<j;}
             bw[32+j]=flag;
-            unsigned v=0;
-            if (j<2) {
-                unsigned unit=Entry::u32(b.data), width=Entry::u16(b.data+4);
-                if (!width || !unit) return false;
-                auto peak=(2136719ull*width/(j ? 4:16))*1000/unit;
-                v=peak>0x3fff ? 0x3fff : (peak ? unsigned(peak) : 1);
+            for (unsigned r=1;r<=rows;r++) {
+                // a6xx_gmu_rpmh_bw_votes_init: both votes of a bus; ACV is
+                // fixed, with its performance mode (bit 2) from 16500000 kB/s.
+                unsigned v=j==2 && kbps[r]>=16500000 ? 4:0, x=0;
+                if (j<2) {
+                    unsigned unit=Entry::u32(b.data), width=Entry::u16(b.data+4);
+                    if (!width || !unit) return false;
+                    auto peak=(uint64_t(kbps[r])*width/(j ? 4:16))*1000/unit;
+                    v=peak>0x3fff ? 0x3fff : (peak ? unsigned(peak) : 1);
+                    x=v<<14;
+                }
+                bw[32+8*r+j]=flag|valid|v|x;
             }
-            bw[40+j]=flag|valid|v|(v<<14);
         }
         phase=5;
         return true;

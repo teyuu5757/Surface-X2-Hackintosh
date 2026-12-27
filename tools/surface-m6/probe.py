@@ -185,7 +185,8 @@ def collect(fat=None, data=None, raw=False):
             path /= name
             if path.is_symlink() or not path.is_dir():
                 raise ValueError("invalid Data log directory")
-        for f in sorted(path.glob("surface-m66-[0-9][0-9].bin")):
+        # rc14: after the 64 two-digit names, four digits (Journal.h).
+        for f in sorted(path.glob("surface-m66-[0-9][0-9].bin")) + sorted(path.glob("surface-m66-[0-9][0-9][0-9][0-9].bin")):
             try:
                 e, k, mirror = read_pair(read_file(f, SIZE*2), disk)
                 from_fat = disk.pop((k["session"], k["efi_crc"]), None) is not None

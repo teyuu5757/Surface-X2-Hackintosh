@@ -70,7 +70,7 @@ struct ProbeMemory {
             // The radio allocator owns the original pages by the time the
             // desktop gate opens. Only accept a sealed kernel snapshot.
             unsigned size=sizeof(*ram);
-            if (sam->callPlatformFunction("SurfaceDisplayMapR30",false,ram,&size,nullptr,nullptr)
+            if (sam->callPlatformFunction("SurfaceDisplayMapRC21",false,ram,&size,nullptr,nullptr)
                 !=kIOReturnSuccess) return false;
         } else {
             auto *m=readMap(pa,65536,false);

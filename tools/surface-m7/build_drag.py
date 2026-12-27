@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Build the opt-in r30 drag test. No login item or automatic installer."""
+"""Build the opt-in rc21 drag test. No login item or automatic installer."""
 import argparse
 from pathlib import Path
 import plistlib
@@ -24,7 +24,7 @@ def build(directory):
                         "-framework", "IOKit", "-framework", "CoreVideo", "-framework", "QuartzCore",
                         str(Path(__file__).with_name("drag.m")), "-o", binary], check=True)
         meta = dict(CFBundleIdentifier="local.surface.m7.drag", CFBundleName=name,
-                    CFBundleExecutable=name, CFBundlePackageType="APPL", CFBundleVersion="30",
+                    CFBundleExecutable=name, CFBundlePackageType="APPL", CFBundleVersion="51",
                     CFBundleShortVersionString="1.0", NSHighResolutionCapable=True,
                     NSPrincipalClass="NSApplication", LSMinimumSystemVersion="27.0")
         (contents / "Info.plist").write_bytes(plistlib.dumps(meta))

@@ -64,26 +64,58 @@ inline bool intactWindow(const unsigned *data,unsigned n) {
 constexpr unsigned layerIB=994, layerBlock=1200, layerRecord=layerBlock+snapRingWords;
 static_assert(6656+1216<=windowStride/4, "Gen8 fragment code must fit the private slot");
 static_assert(sizeof(snapLayer)==(4*layerRecord+192+1216)*4);
+// Slots 4..7 run Program.metal with the same IB layout and resources, and
+// keep the longer fragment code behind the vertex code.
+constexpr unsigned programIB=996, programVS=128, programFS=2944, layerSlots=8;
+static_assert(8192+programFS<=programStride/4);
+static_assert(sizeof(snapProgram)==(4*layerRecord+programVS+programFS)*4);
+constexpr unsigned layerSlot(unsigned n) {
+    return n<4 ? layerVA+n*windowStride:programVA+(n-4)*programStride;
+}
+constexpr unsigned layerStride(unsigned n) {return n<4 ? windowStride:programStride;}
 inline unsigned layerWord(unsigned n,unsigned i) {
+    if (n>=4) {
+        if (i>=4096 && i<4096+layerBlock) return snapProgram[(n-4)*layerRecord+i-4096];
+        if (i>=6144 && i<6144+programVS) return snapProgram[4*layerRecord+i-6144];
+        if (i>=8192 && i<8192+programFS) return snapProgram[4*layerRecord+programVS+i-8192];
+        return 0;
+    }
     if (i>=4096 && i<4096+layerBlock) return snapLayer[n*layerRecord+i-4096];
     if (i>=6144 && i<6144+192) return snapLayer[4*layerRecord+i-6144];
     if (i>=6656 && i<6656+1216) return snapLayer[4*layerRecord+192+i-6656];
     return 0;
 }
 inline bool intactLayer(const unsigned *data,unsigned n) {
-    if (!data || n>3) return false;
-    for (unsigned i=0;i<windowStride/4;i++) if (data[i]!=layerWord(n,i)) return false;
+    if (!data || n>=layerSlots) return false;
+    for (unsigned i=0;i<layerStride(n)/4;i++) if (data[i]!=layerWord(n,i)) return false;
     return true;
 }
-inline unsigned metalCommands(BlitStream &s,unsigned token,unsigned window=0,unsigned layer=0) {
-    if (window>3 || layer>4 || (layer && window)) return 0;
+// The words of a layer block that name the block itself, its constants or its
+// source. Everything else is the same for a copy at another address: found by
+// comparing the four pinned blocks of each package, and checked here again.
+constexpr unsigned laneAddress(unsigned lane) {return laneVA+lane*laneStride;}
+inline bool buildLane(unsigned *to,unsigned lane,unsigned slot,unsigned source) {
+    if (!to || lane>=maxChain || slot>=layerSlots || !source || (source&(page-1))) return false;
+    const auto *r=slot<4 ? snapLayer+slot*layerRecord:snapProgram+(slot-4)*layerRecord;
+    const unsigned self=slot<4 ? 700:702,own=layerSlot(slot)+0x4000,at=laneAddress(lane);
+    if (r[self]!=own+1008*4 || r[self+6]!=own+1104*4 || r[1008]!=uniformVA || r[1104]!=uniformVA ||
+        r[1106]!=sourceVA) return false;
+    memcpy(to,r,layerBlock*4);
+    to[self]=at+1008*4;to[self+6]=at+1104*4;
+    to[1008]=to[1104]=at+2*page;
+    to[1106]=source;
+    return true;
+}
+static_assert(layerBlock*4<=2*page);
+inline unsigned metalCommands(BlitStream &s,unsigned token,unsigned window=0,unsigned layer=0,unsigned at=0) {
+    if (window>3 || layer>layerSlots || (layer && window) || (at && !layer)) return 0;
     const auto *r=window ? snapWindow+(window-1)*winRecord+winBlock:snapTriangle+ibWords;
     unsigned ib=window ? windowVA+(window-1)*windowStride+0x4000:snapIB;
     unsigned words=window ? winIB:ibWords;
     if (layer) {
-        r=snapLayer+(layer-1)*layerRecord+layerBlock;
-        ib=layerVA+(layer-1)*windowStride+0x4000;
-        words=layerIB;
+        r=(layer<=4 ? snapLayer+(layer-1)*layerRecord:snapProgram+(layer-5)*layerRecord)+layerBlock;
+        ib=layerSlot(layer-1)+0x4000;
+        words=layer<=4 ? layerIB:programIB;
     }
     if (!token || s.size<triangleWords || r[4]!=packet(0x3f,3) || r[5]!=ib ||
         r[6] || r[7]!=words || r[18]!=rbStamp || r[25]!=rbStamp || r[30]!=stamp) return 0;
@@ -93,7 +125,7 @@ inline unsigned metalCommands(BlitStream &s,unsigned token,unsigned window=0,uns
     for (unsigned i=0;i<snapRingWords;i++) {
         bool marker=i==20 || i==27 || i==32;
         if (marker!=(r[i]==0x5ab11ead)) return 0;
-        s.word(marker ? token:r[i]);
+        s.word(marker ? token:i==5 && at ? at:r[i]);
     }
     s.word(packet(0x17,1));s.word(0x80000001); // synchronize and return to BR
     s.point(progress,3);

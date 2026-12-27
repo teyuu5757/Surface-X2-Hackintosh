@@ -88,7 +88,7 @@ static uint64_t usec(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000
 }
 - (void)save {
     [self collect];
-    NSDictionary *d=@{@"version":@30,@"hz":@(self.hz),@"start":@(self.begin),@"end":@(self.end),
+    NSDictionary *d=@{@"version":@50,@"hz":@(self.hz),@"start":@(self.begin),@"end":@(self.end),
         @"manual":@(self.manual),@"release":@(self.releaseTime),@"misses":@(self.misses),
         @"moves":self.moves,@"frames":self.flips,@"counters":self.samples,
         @"costs":self.costs,@"cost_misses":@(self.costMisses),
@@ -100,7 +100,7 @@ static uint64_t usec(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000
         @"motion":@"native-eaa3489-timer-v1",@"initially_active":@(self.initiallyActive)};
     NSURL *dir=[[[NSFileManager defaultManager] URLsForDirectory:NSLibraryDirectory
         inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"Logs"];
-    NSString *name=[NSString stringWithFormat:@"SurfaceDrag-r30-%llu.json",(unsigned long long)self.begin];
+    NSString *name=[NSString stringWithFormat:@"SurfaceDrag-rc21-%llu.json",(unsigned long long)self.begin];
     NSURL *target=[dir URLByAppendingPathComponent:name];
     NSError *error=nil;
     NSData *data=[NSJSONSerialization dataWithJSONObject:d options:0 error:&error];
@@ -191,7 +191,7 @@ static uint64_t usec(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000
     [self.backdrop orderFront:nil];
     [self startWithSyncMode:SyncModeTimer hz:60 seconds:15 updateLabel:NO];
     self.label.stringValue=@"自动移动 15 秒，随后请手动拖动";
-    self.window.title=@"Surface · WindowServer r30";
+    self.window.title=@"Surface · WindowServer rc21";
     self.window.styleMask&=~NSWindowStyleMaskResizable;
     self.previous=self.window.frame.origin;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(moved:)
@@ -210,8 +210,8 @@ int main(void) {
         SurfaceDrag *d=[SurfaceDrag new];
         if (![d launch]) {
             NSAlert *a=[NSAlert new];
-            a.messageText=@"无法读取 Surface r30 的翻页日志";
-            a.informativeText=@"请确认已从 r30 桌面启动。本次未记录测试结果。";
+            a.messageText=@"无法读取 Surface rc21 的翻页日志";
+            a.informativeText=@"请确认已从 rc21 桌面启动。本次未记录测试结果。";
             [a runModal];
             return 2;
         }

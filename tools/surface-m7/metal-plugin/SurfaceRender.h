@@ -327,7 +327,7 @@ static bool render(MTLRenderPassDescriptor *p,bool triangle) {
         }
         gpu=NO;
         if (!original) original=[cb s29LegacyBlit];
-        if (!original) {os_log_error(OS_LOG_DEFAULT,"SurfaceMetal r30 blit unavailable");break;}
+        if (!original) {os_log_error(OS_LOG_DEFAULT,"SurfaceMetal rc21 blit unavailable");break;}
         op(original);
         ++surface29::diagCounts[surface29::Replay];
     }
@@ -375,8 +375,7 @@ static bool render(MTLRenderPassDescriptor *p,bool triangle) {
     if (original) {[original endEncoding];return;}
     XcmCommandBuffer *owner=cb;
     if (!owner || !ops.count) return;
-    if (!owner->_s29Prior) owner->_s29Prior=[NSMutableArray array];
-    [owner->_s29Prior addObject:self];
+    surface29::enqueue(owner,self,ops.count);
     ++surface29::diagCounts[surface29::Blit];
 }
 @end
@@ -432,6 +431,84 @@ static bool render(MTLRenderPassDescriptor *p,bool triangle) {
 @end
 #include "SurfaceLayer.h"
 namespace surface29 {
+// The pixels of S are on their way.
+static void offer(const Store &s) {
+    if (s.originals) audit(Audit::Offered,s.originals);
+    track(OutStat::Queued,s.jobs);
+}
+// One store, or its pass once more by XCM. PREPARE makes everything visible
+// that such a replay may read.
+template<class Prepare> static bool settle(XcmCommandBuffer *cb,const Store &s,Prepare prepare) {
+    {
+        Timed timer{cb->_s30Cost,Cost::Upload};
+        if (encodeStore(cb,s)) {offer(s);return true;}
+    }
+    prepare();
+    cb->_s29OrderedJobs-=s.jobs;cb->_s29MixedJobs-=s.mixed;
+    cb->_s30Originals-=s.originals;
+    track(OutStat::Discard,s.jobs);
+    ++airCounts[23];
+    auto &cost=cb->_s30Cost;
+    cost.add(Cost::Replayed,1);
+    cost.first(Cost::Other,0,cost.detail() ?: unsigned(Cost::Submission));
+    ++pipeCounts[Replayed];note(PathStat::Replay);
+    countPass(PassStat::Replay);why(Why::Replay);
+    Timed timer{cost,Cost::Replay};
+    [s.layer legacy];
+    return false;
+}
+static void settleStores(XcmCommandBuffer *cb) {
+    if (cb->_s33Stores.empty()) return;
+    // A replay opens an encoder, which comes back here.
+    auto all=std::move(cb->_s33Stores);
+    cb->_s33Stores.clear();
+    for (size_t i=0;i<all.size();i++) {
+        const auto turn=all[i].turn;
+        const bool ok=settle(cb,all[i],[&] {
+            // XCM reads the attachment and any image from the textures. So all
+            // earlier stores are of use after all, also those which only a
+            // later pass covers. Nothing related to them was stored since.
+            std::vector<Store> early;
+            for (size_t k=i;k<all.size();k++) {
+                auto &c=all[k].covered;
+                size_t n=0;
+                while (n<c.size() && c[n].turn<turn) n++;
+                early.insert(early.end(),std::make_move_iterator(c.begin()),std::make_move_iterator(c.begin()+n));
+                c.erase(c.begin(),c.begin()+n);
+            }
+            std::sort(early.begin(),early.end(),[](const Store &a,const Store &b) {return a.turn<b.turn;});
+            for (auto &old:early) settle(cb,old,[] {});
+        });
+        if (!ok) continue;
+        observe(ExecStat::Mem,unsigned(all[i].covered.size())); // stores left out
+        for (auto &old:all[i].covered) offer(old);
+    }
+}
+// Every site so far, at most once in five seconds and only after a change.
+// Read from the unified log after a run: the kernel journal has no room.
+static void reportSites() {
+    static std::atomic<uint64_t> last{0};
+    static std::atomic<unsigned> reported{0},sequence{0};
+    const uint64_t now=clock_gettime_nsec_np(CLOCK_UPTIME_RAW),period=5000000000ull;
+    uint64_t was=last.load();
+    const unsigned total=sites.total.load()+names.total.load();
+    if ((was && now-was<period) || total==reported.load() || !last.compare_exchange_strong(was,now)) return;
+    reported.store(total);
+    const unsigned id=++sequence,lost=sites.lost.load();
+    unsigned part=0;
+    sites.report(800,[&](const std::string &text) {
+        os_log(OS_LOG_DEFAULT,"SurfaceMetal rc21 sites seq=%{public}u part=%{public}u events=%{public}u lost=%{public}u%{public}s",id,part++,total,lost,text.c_str());
+    });
+    // " NAME=WAITED+OPENED" for each selector that was passed on.
+    std::string calls;
+    for (auto &row:names.rows) if (SEL name=row.name.load()) {
+        char item[96];
+        snprintf(item,sizeof(item)," %.60s=%u+%u",sel_getName(name),row.waited.load(),row.opened.load());
+        if (calls.size()+strlen(item)<800) calls+=item;
+    }
+    if (!calls.empty())
+        os_log(OS_LOG_DEFAULT,"SurfaceMetal rc21 calls seq=%{public}u lost=%{public}u%{public}s",id,names.lost.load(),calls.c_str());
+}
 static void drain(XcmCommandBuffer *cb,bool gpu) {
     // Detach before any legacy encoder is created: s29Legacy itself
     // flushes pending work. Keep the prefix in order and replay the suffix
@@ -441,6 +518,7 @@ static void drain(XcmCommandBuffer *cb,bool gpu) {
     if (!last && !prior.count) return;
     cb->_s29Render=nil;
     cb->_s29Prior=nil;
+    cb->_s30QueuedOps=0;
     NSUInteger n=prior.count;
     if (!gpu) {++pipeCounts[Pending];note(PathStat::Pending);}
     // Recheck completion once, without blocking commit on another queue.
@@ -465,17 +543,25 @@ static void drain(XcmCommandBuffer *cb,bool gpu) {
     }
     if (cb->_s29Mixed) gpu=false;
     // Only within this drain. Preserve all known producers through
-    // intervening private writes, newest first. The encoder cap is eight.
-    PendingImage staged,history[8];
-    if (n+unsigned(last!=nil)>8) {gpu=false;cb->_s29Blocked=YES;}
+    // intervening private writes, newest first. Entries are linked by
+    // address, so allocate one per encoder and never resize.
+    PendingImage staged;
+    const PendingImage none;
+    std::vector<PendingImage> history(n+unsigned(last!=nil));
+    // State 4, once for each command: how many passes and uploads it has
+    // (np), and the position of the first one that was replayed (ix), or
+    // that none was (al).
+    bool replayed=false;
+    sites.add(4,Sites::code("np",unsigned(std::min<NSUInteger>(n+unsigned(last!=nil),255))));
     for (NSUInteger i=0;i<n+unsigned(last!=nil);i++) {
         id item=i<n ? prior[i]:last;
         const PendingImage *prev=nullptr;
-        if (staged.target && i<8) {
+        if (staged.target) {
             history[i]=staged;
             prev=&history[i];
         }
         if ([item isKindOfClass:S29Blits.class]) {
+            settleStores(cb);
             bool tracked=gpu || (staged.buffersSafe && !cb->_s29Blocked);
             staged={};
             if (tracked && [(S29Blits *)item forwardUpload:&staged]) {
@@ -492,9 +578,19 @@ static void drain(XcmCommandBuffer *cb,bool gpu) {
             if (split) cb->_s30Cost.add(Cost::Split,1);
             if (split && staged.target) track(OutStat::Chain);
             if (!gpu && !split) track(OutStat::Late);
-            ok=(gpu || split) && [layer executeOrdered:split prior:&staged];
-        } else if (gpu && layer->ended && simple(layer->pass))
-            ok=render(layer->pass,layer->drew);
+            lastRefusal=0;
+            Sites::first=0;
+            ok=(gpu || split) && [layer executeOrdered:split after:prev ?: &none into:&staged];
+            // Not tried: the command was not draining, an earlier pass cut
+            // its history, or this pass has a pipeline that cannot run here.
+            sites.add(ok ? 3:gpu ? 0:split ? 1:2,
+                      ok ? Sites::code("ok",gpu ? 0:1):gpu || split ? Sites::first ?: Sites::code("??",0):
+                      Sites::code("nt",!cb->_s29Draining ? 1:cb->_s29Blocked ? 2:3));
+        } else {
+            const bool tried=gpu && layer->ended && simple(layer->pass);
+            if (tried) ok=render(layer->pass,layer->drew);
+            sites.add(ok ? 3:gpu ? 0:2,Sites::code(ok ? "ok":"no",ok ? 2:!gpu ? 4:!layer->ended ? 5:tried ? 7:6));
+        }
         if (ok) {
             if (n) ++pipeCounts[QueueOK];
             if (cb->_s29Blocked) {staged={};gpu=false;}
@@ -506,18 +602,37 @@ static void drain(XcmCommandBuffer *cb,bool gpu) {
         } else {
             auto &cost=cb->_s30Cost;
             cost.add(Cost::Replayed,1);
-            cost.first(layer->replayOnly ? Cost::Unsupported:cb->_s29Blocked ? Cost::Barrier:
-                       !cb->_s29Draining ? Cost::Early:cost.fields[Cost::Denied] ? Cost::Dependency:Cost::Other,
-                       layer->firstReject);
+            const auto cause=layer->replayOnly ? Cost::Unsupported:cb->_s29Blocked ? Cost::Barrier:
+                !cb->_s29Draining ? Cost::Early:cost.fields[Cost::Denied] ? Cost::Dependency:Cost::Other;
+            // A dependency has a detail only if the prefix itself was lost.
+            unsigned detail=cause==Cost::Unsupported ||
+                (cause==Cost::Dependency && !(cost.fields[Cost::Denied]&Cost::Prefix)) ? 0:cost.detail();
+            if (cause==Cost::Early && !detail) detail=Cost::LegacyPass;
+            if (cause==Cost::Other && !detail) detail=lastRefusal;
+            cost.first(cause,layer->firstReject,detail);
+            if (!replayed) sites.add(4,Sites::code("ix",unsigned(std::min<NSUInteger>(i,255))));
+            replayed=true;
             gpu=false;
             staged={};
             ++pipeCounts[Replayed];note(PathStat::Replay);
             countPass(PassStat::Replay);
             why(Why::Replay);
+            settleStores(cb);
             Timed timer{cost,Cost::Replay};
             [layer legacy];
         }
     }
+    settleStores(cb);
+    if (!replayed) sites.add(4,Sites::code("al",0));
+    reportSites();
+}
+// Why the next encoder cannot join the deferred queue. Zero if it can.
+static unsigned queueFull(XcmCommandBuffer *cb) {
+    S29Layer *last=cb->_s29Render;
+    if (last && !last->ended) return Cost::Unended;
+    if (last && last->original) return Cost::Converted;
+    if (cb->_s29Prior.count+unsigned(last!=nil)>=Cost::MaxEncoders) return Cost::QueueEncoders;
+    return cb->_s30QueuedOps+(last ? last->ops.count:0)>=Cost::MaxOps ? unsigned(Cost::QueueOps):0u;
 }
 static void checkRender(id<MTLDevice> dev,io_connect_t port) {
     NSError *error=nil;
@@ -582,7 +697,7 @@ static void checkRender(id<MTLDevice> dev,io_connect_t port) {
     }
     uint64_t ack=ok;
     IOConnectCallScalarMethod(port,13,&ack,1,nullptr,nullptr);
-    os_log(OS_LOG_DEFAULT,"SurfaceMetal r30 render lib=%{public}u pso=%{public}u encoder=%{public}u gpu=%{public}u pixels=%{public}u status=%{public}u timeout=%{public}u waitms=%{public}llu mismatch=%{public}u",
+    os_log(OS_LOG_DEFAULT,"SurfaceMetal rc21 render lib=%{public}u pso=%{public}u encoder=%{public}u gpu=%{public}u pixels=%{public}u status=%{public}u timeout=%{public}u waitms=%{public}llu mismatch=%{public}u",
            unsigned(lib!=nil),unsigned(state!=nil),unsigned(enc!=nil),unsigned(drawDone),unsigned(ok),
            status,unsigned(timeout),(unsigned long long)elapsed,wrong);
 }

@@ -124,7 +124,7 @@ struct SurfaceScanout {
     {
 #ifdef SURFACE_M7
         if (ready && broker && m7::Broker::read(broker->dpu.enabled) &&
-            !m7::Broker::read(broker->suspended) &&
+            !broker->dark() &&
             (hwCursor || m7::Broker::read(broker->state)==m7::Broker::Open)) {
             auto &d=broker->dpu;
             if (restore && hwCursor) return;
@@ -191,7 +191,7 @@ struct SurfaceScanout {
     {
 #ifdef SURFACE_M7
         if (hwCursor && x==px && y==py && visible==cursorVisible && broker &&
-            m7::Broker::read(broker->dpu.enabled) && !m7::Broker::read(broker->suspended)) return;
+            m7::Broker::read(broker->dpu.enabled) && !broker->dark()) return;
 #endif
         if (cursorVisible) drawCursor(true);
         x = px;
@@ -226,7 +226,7 @@ struct SurfaceScanout {
                     // display route. Repaint GOP, then latch it below.
                     if (!m7::Broker::read(broker->dpu.enabled))
                         pending=newer=hwCursor=false;
-                    else if (m7::Broker::read(broker->suspended) ||
+                    else if (broker->dark() ||
                              m7::Broker::read(broker->state)==m7::Broker::Failed)
                         leaveHardware();
                     m7::Broker::add(broker->cpuFrames);
@@ -283,7 +283,7 @@ struct SurfaceScanout {
         // A main-only swap leaves a latched independent plane intact.
 #ifdef SURFACE_M7
         if (frame && !pointer && hwCursor && broker && m7::Broker::read(broker->dpu.enabled) &&
-            !m7::Broker::read(broker->suspended)) return;
+            !broker->dark()) return;
 #endif
         drawCursor(false);
     }

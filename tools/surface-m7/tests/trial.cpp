@@ -9,8 +9,13 @@
 // Only for the host state-machine tests without local shader assets. No
 // rasterizer or shader is emulated. The release tests use the signed-off IB.
 namespace m7 {
-static unsigned snapTriangle[1371]{},snapWindow[3977]{},snapLayer[6348]{};
+static unsigned snapTriangle[1371]{},snapWindow[3977]{},snapLayer[6348]{},snapProgram[8012]{};
 struct HostTemplate {
+    // The words that name a block's own tables, its constants and its source.
+    static void addresses(unsigned *block,unsigned self,unsigned at) {
+        block[self]=at+4032;block[self+6]=at+4416;
+        block[1008]=block[1104]=0x10080000;block[1106]=0x11000000;
+    }
     HostTemplate() {
         auto *r=snapTriangle+1080;
         r[4]=0x70bf8003;r[5]=0x1002c000;r[7]=1080;
@@ -19,6 +24,12 @@ struct HostTemplate {
         for (unsigned i=0;i<4;i++) {
             auto *pass=snapLayer+1235*i+1200;
             memcpy(pass,r,35*4);pass[5]=0x10064000+i*32768;pass[7]=994;
+            addresses(pass-1200,700,0x10064000+i*32768);
+        }
+        for (unsigned i=0;i<4;i++) {
+            auto *pass=snapProgram+1235*i+1200;
+            memcpy(pass,r,35*4);pass[5]=0x10094000+i*49152;pass[7]=996;
+            addresses(pass-1200,702,0x10094000+i*49152);
         }
         for (unsigned i=0;i<3;i++) {
             auto *win=snapWindow+1219*i+1184;
@@ -30,6 +41,7 @@ struct HostTemplate {
 #endif
 #include "../GpuTrial.h"
 #include "client_mock.h"
+#include <array>
 #include <cassert>
 #include <cstdio>
 #include <fstream>
@@ -62,21 +74,84 @@ static void synthetic() {
     mainSQ[1]=0x1700100; auxAQ[1]=0x1700030;
 }
 
-static std::vector<uint8_t> database() {
+// The command database. Short: every rail has the corners 56, 64 and 128, as
+// up to rc20. Otherwise (rc21) the rails differ, as on a device: GX has the
+// corners of the table and beyond but not 192, MX ends at 224, GMxC and GBX
+// have few, and a list ends in zeros.
+static std::vector<uint8_t> database(bool full=false) {
     std::vector<uint8_t> data(0x20000);
     auto w=[&](unsigned j,unsigned v) {
         for (int k=0;k<4;k++) data.at(j+k)=v>>(k*8);
     };
     w(4,0x0c0330db); w(8,1); w(12,(9<<16)|512);
     const char *names[]={"gfx.lvl","cx.lvl","mx.lvl","gmxc.lvl","gbx.lvl","SH0","MC0","ACV","CN0"};
+    static const std::vector<unsigned> rails[5]={
+        {0,48,56,64,128,224,256,320,384,0,0,0}, // gfx.lvl
+        {0,56,64,128,192,256,0,0},              // cx.lvl
+        {0,56,64,128,192,224},                  // mx.lvl
+        {0,64,128,256},                         // gmxc.lvl
+        {0,128,256}};                           // gbx.lvl
     for (unsigned j=0;j<9;j++) {
-        unsigned r=144+j*24, a=144+512+16*j;
+        unsigned r=144+j*24, a=144+512+32*j;
         memcpy(data.data()+r,names[j],strlen(names[j]));
-        w(r+16,0x40000+4*j);w(r+20,8|(16*j<<16));
-        if (j<5) {w(a,56<<16);w(a+4,64|(128<<16));}
-        else {w(a,1000000);w(a+4,4|(j<<16));}
+        w(r+16,0x40000+4*j);
+        if (j<5 && full) {
+            w(r+20,unsigned(2*rails[j].size())|(32*j<<16));
+            for (unsigned k=0;k<rails[j].size();k++) {data.at(a+2*k)=rails[j][k];data.at(a+2*k+1)=rails[j][k]>>8;}
+        } else {
+            w(r+20,8|(32*j<<16));
+            if (j<5) {w(a,56<<16);w(a+4,64|(128<<16));}
+            else {w(a,1000000);w(a+4,4|(j<<16));}
+        }
     }
     return data;
+}
+// rc21. The table of operating points and the bandwidth table, against values
+// worked out by hand from Linux's rules (a6xx_gmu.c at a79543c).
+static void votesCheck() {
+    {   // Three corners: three rows, the first as rc20 sent it.
+        Votes v; auto d=database();
+        assert(v.make(d.data(),d.size()) && v.phase==5 && v.levels==3 && v.perfWords==23);
+        auto dep=[](unsigned mx,unsigned bx) {return ((0x0fffc0ffu|(mx<<8))&~(63u<<20))|(bx<<20);};
+        const unsigned want[23]={0,0,1,4,3, 0,~0u,0, 0x380101,dep(1,1),310000, 0x400202,dep(2,2),410000,
+            0x800303,dep(3,3),572000, 2,2,0,0,0x400202,575000};
+        for (unsigned i=1;i<23;i++) assert(v.perf[i]==want[i]);
+        assert(v.perf[3]==4 && v.perf[4]==3 && v.perf[2]==1 && !v.perf[5] && v.perf[6]==~0u && !v.perf[7]);
+        assert(v.bwOf[1]==1 && v.bwOf[2]==2 && v.bwOf[3]==3 && v.bw[1]==4 && v.cx==0x400202 && v.start()==3);
+        // 1000000 per unit, width 4: SH0 over 16, MC0 over 4; ACV has no vote below 16500000 kB/s.
+        constexpr unsigned commit=1u<<30, valid=1u<<29;
+        const unsigned kb[]={0,2136719,6074219,12449219};
+        for (unsigned r=1;r<4;r++) {
+            const unsigned sh=unsigned(uint64_t(kb[r])*4/16*1000/1000000), mc=unsigned(uint64_t(kb[r])*4/4*1000/1000000);
+            assert((v.bw[32+8*r]&0x3fff)==sh && (v.bw[32+8*r]>>14&0x3fff)==sh && (v.bw[32+8*r]&valid));
+            assert((v.bw[33+8*r]&0x3fff)==mc && (v.bw[33+8*r]>>14&0x3fff)==mc && v.bw[34+8*r]==(commit|valid));
+        }
+        assert(!v.bw[32+8*4] && !v.bw[33+8*4] && !v.bw[34+8*4] && v.bw[34]==commit);
+    }
+    {   // Rails as on a device.
+        Votes v; auto d=database(true);
+        assert(v.make(d.data(),d.size()) && v.phase==5 && v.levels==6 && v.perfWords==32 && v.perf[3]==7);
+        // GX: 56 is corner 2, 64 is 3, 128 is 4, 192 has none of its own and takes 224 (5), 224 is 5, 256 is 6.
+        // GMxC follows the GX corner: 64 for 56 and 64 (1), 128 (2), 256 for 224 and 256 (3).
+        const unsigned gx[]={0,0x380102,0x400103,0x800204,0xe00305,0xe00305,0x1000306};
+        // MX by the level asked for: 56 (1), 64 (2), 128 (3), 192 (4), 224 (5), and 256 is past its end (5).
+        // GBX follows the GX corner: 128 for up to 128 (1), 256 above (2).
+        const unsigned mx[]={0,1,2,3,4,5,5}, bx[]={0,1,1,1,2,2,2}, khz[]={0,310000,410000,572000,760000,820000,915000};
+        for (unsigned i=1;i<=6;i++) {
+            assert(v.gx[i]==gx[i] && v.perf[5+3*i]==gx[i] && v.perf[7+3*i]==khz[i]);
+            assert(v.dep[i]==(((0x0fffc0ffu|(mx[i]<<8))&~(63u<<20))|(bx[i]<<20)) && v.perf[6+3*i]==v.dep[i]);
+        }
+        // CX at 64 is its corner 2, and MX follows at 64 (2).
+        assert(v.cx==0x400202 && v.perf[26]==2 && v.perf[27]==2 && !v.perf[28] && !v.perf[29] && v.perf[30]==0x400202 && v.perf[31]==575000);
+        const unsigned row[]={0,1,2,3,3,4,4};
+        for (unsigned i=1;i<=6;i++) assert(v.bwOf[i]==row[i]);
+        // The vote at start is for the third row, 572 MHz, however many the table has; with fewer, the last.
+        assert(v.start()==3 && Votes::points[v.start()-1].khz==572000 && v.bwOf[v.start()]==3);
+        v.levels=2; assert(v.start()==2);
+        constexpr unsigned commit=1u<<30, valid=1u<<29;
+        assert(v.bw[1]==5 && v.bw[34+8*3]==(commit|valid) && v.bw[34+8*4]==(commit|valid|4) && !v.bw[34+8*5]);
+        assert((v.bw[33+8*4]&0x3fff)==0x3fff && (v.bw[32+8*4]&0x3fff)==4125);
+    }
 }
 
 enum Fault {Good,FileExists,NoMemory,BadPage,WrongDb,NoClock,NoLock,Busy,AlreadyMapped,
@@ -104,6 +179,8 @@ enum Fault {Good,FileExists,NoMemory,BadPage,WrongDb,NoClock,NoLock,Busy,Already
 enum ClockMode {Echo,SurfaceR1,NoCOn,ExistingPll,SurfaceR2,SurfaceR4,AlreadyNormal,SlowStop,Ifpc,AckAfterDrop,RearmAck,Primed,IdleHigh,Hidden,Moving,NoLayer,Unconsumed,SurfaceR7,Undeclared,LongSession};
 struct Pool {
     static constexpr uint64_t base=0x910000000ull;
+    // The window of the native route has a pool of its own, elsewhere.
+    uint64_t origin=base;
     Words data;
     Fault fault;
     bool released=false, allocated=false;
@@ -117,7 +194,7 @@ struct Pool {
         return released;
     }
     void *ptr(unsigned off) {return &data.at(off/4);}
-    uint64_t phys(unsigned off) {return fault==BadPage && off==0x2000 ? 1 : base+off;}
+    uint64_t phys(unsigned off) {return fault==BadPage && off==0x2000 ? 1 : origin+off;}
     unsigned leaf(unsigned bank,unsigned va) {
         unsigned at=bank*page;
         for (auto shift:{30,21}) {
@@ -143,6 +220,8 @@ struct Pool {
     unsigned *translate(unsigned bank,unsigned va) {
         uint64_t desc=pte(bank,va);
         assert((desc&3)==3);
+        const uint64_t pa=desc&0xffffff000ull;
+        if (pa>=fixture::Caller::base && pa<base) return static_cast<unsigned *>(fixture::caller.host(pa+va%page));
         return static_cast<unsigned *>(ptr((desc&~0xfffull)-base+(va%page)));
     }
 };
@@ -201,18 +280,35 @@ struct Bus {
         for (unsigned i=0;i<4;i++) regs[0x3c03+i]=0x12300+i;
     }
     unsigned polls=0;
-    void delay(unsigned n) {us+=n;polls+=n;assert(polls<900000);}
+    void delay(unsigned n) {us+=n;polls+=n;assert(nativeTest || polls<900000);}
     unsigned ticks() {return us;}
     unsigned level() {return fault==WrongLevel ? 1:2;}
     void clean(void *,unsigned) {}
     bool canWitness() {return directTest>=4;}
     unsigned sampleNs=0;
+    // DISTURBED: that many reads after the fence are interrupted once each.
+    // A read takes two samples, the interruption is in the second.
+    unsigned disturbed=0,afterSamples=0;
     unsigned witnessTime(unsigned phase) {
-        return sampleNs+=phase==0 ? 65000:phase==2 && (directTest==5 || directTest==9) ?
+        const bool hit=phase==2 && (afterSamples++&1) && disturbed && disturbed--;
+        return sampleNs+=phase==0 ? 65000:hit || (phase==2 && (directTest==5 || directTest==9)) ?
             53000:phase==1 && directTest==10 ? 28000:6500;
     }
     void sourceBarrier() {}
-    void cleanSource(const uint8_t *,unsigned) {}
+    // What the CPU has written back since the last doorbell.
+    std::vector<std::pair<const uint8_t *,unsigned>> written,lately;
+    void cleanSource(const uint8_t *p,unsigned n) {written.push_back({p,n});}
+    bool writtenBack(const void *at,unsigned n) const {
+        for (auto &w:lately) if (at>=w.first && static_cast<const uint8_t *>(at)+n<=w.first+w.second) return true;
+        return false;
+    }
+    std::vector<std::array<unsigned,4>> cleaned,dropped; // offset, row, bytes, rows
+    void cleanRows(uint8_t *p,unsigned row,unsigned n,unsigned rows) {
+        cleaned.push_back({unsigned(p-reinterpret_cast<uint8_t *>(pool.translate(0,resultVA))),row,n,rows});
+    }
+    void invalidateRows(uint8_t *p,unsigned row,unsigned n,unsigned rows) {
+        dropped.push_back({unsigned(p-reinterpret_cast<uint8_t *>(pool.translate(0,resultVA))),row,n,rows});
+    }
     void invalidate(void *ptr,unsigned size) {
         if (fault==FenceChanged && regs[0x807]==277 && size==2*page &&
             ptr==pool.translate(0,pixels)) *pool.translate(0,fence)^=1;
@@ -285,8 +381,9 @@ struct Bus {
             if (mode==SurfaceR2 && id==15) {
                 // r3 recorded the request, outer header and queue indices.
                 // The inner header and result in this fixture are synthetic.
-                assert(t.request==0x10110f && q.ack==0x1030f);
-                assert(t.txRead==20 && t.txWrite==20 && !t.rxRead && t.rxWrite==4);
+                // rc21: the table has a row for each corner of the fixture's rails, 23 words.
+                assert(t.request==0x10170f && q.ack==0x1030f);
+                assert(t.txRead==24 && t.txWrite==24 && !t.rxRead && t.rxWrite==4);
             }
             if (id==30 && mode==SurfaceR2)
                 assert(q.captured==19 && q.reply[3]==0 && q.reply[18]==0xfedcba98);
@@ -362,7 +459,7 @@ struct Bus {
     void wr(unsigned dw,unsigned v) {
         assert(dw<0x90000/4);
         if (dw==0x81c) {
-            assert(fault!=ApertureBusy && (v==0 || v==0x1000));
+            assert(fault!=ApertureBusy && (v==0 || v==0x1000 || (nativeTest && v==0x2000)));
             if (fault==ApertureLost && v) return;
         }
         if (dw==0x8e09) {
@@ -371,8 +468,10 @@ struct Bus {
             if (fault==LostLimit) return;
         }
         if (dw==0xf02 && fault==CacheLost) return;
+        // The native route gives BV its two registers later, with the GPU idle.
         if (dw==0x8702 || dw==0x8600 || dw==0x8f01 || dw==0x8f02)
-            assert(regs[0x81c]==0x1000 && !regs[0x807]);
+            assert((regs[0x81c]==0x1000 && !regs[0x807]) ||
+                   (nativeTest && regs[0x81c]==0x2000 && dw<0x8f00 && regs[0x806]==regs[0x807]));
         if (drops) assert(dw>=0x1b400 || (dw>=0x3c00 && dw<=0x3c46));
         if (dw==0x1f994 && v==(1u<<31)) {
             assert(!drops++);
@@ -402,7 +501,8 @@ struct Bus {
             else if (fault!=StaleHalt && !((v==1 && fault==ClientTimeout) || (v==2 && fault==ArbTimeout) ||
                        (!v && fault==ClearTimeout))) regs[0x3c46]=v;
         }
-        if (dw==0x815 && v==3) {assert((fault!=Good || (directTest==2 && bridge.p.error==17)) && !drops);++halts;}
+        if (dw==0x815 && v==3) {assert((fault!=Good || (directTest==2 && bridge.p.error==17) || ((directTest==11 || directTest==14) && lost && bridge.p.error) ||
+                                         (nativeTest>=2 && nativeTest!=5 && bridge.p.error>=21)) && !drops);++halts;}
         if (dw==0x1fc10 && !v && fault==CounterHeld) return;
         if (dw==0x1f800 && v && requests==6 && mode==SlowStop) pending=8;
         if (dw==0x1f993 && !v && fault==MaskLost) return;
@@ -466,6 +566,11 @@ struct Bus {
         unsigned ids[]={15,3,14,10,30,33};
         assert(requests<6 && (*req&255)==ids[requests]);
         requests++;
+        // rc21: the table has the fixture's three corners, and the vote is for the highest
+        // of them with its row of the bandwidth table, answered before the next request.
+        if (requests==1) assert((*req>>8&255)==23 && req[3]==4 && req[4]==3 && req[10]==310000 && req[16]==572000 && req[22]==575000);
+        if (requests==2) assert(req[1]==4 && (req[32+8*3+1]&0x3fff)==12449);
+        if (requests==5) assert(req[1]==1 && req[2]==3 && req[3]==3);
         if (requests==6) {
             assert(drops && !regs[0x3c45]);
             if (regs[0x807]>=277) {
@@ -493,7 +598,8 @@ struct Bus {
         if (mode==SurfaceR4) {
             // Header and echoed command from all six Surface r4 replies.
             constexpr unsigned ack[]={0x1030f,0x110303,0x21030e,0x31030a,0x41031e,0x510321};
-            constexpr unsigned sent[]={0x10110f,0x20a003,0x30020e,0x40010a,0x50041e,0x600321};
+            // rc21: the first is the table of the fixture's three corners, 23 words (17 on r4).
+            constexpr unsigned sent[]={0x10170f,0x20a003,0x30020e,0x40010a,0x50041e,0x600321};
             assert(*req==sent[requests-1]);
             msg[0]=ack[requests-1];
         }
@@ -517,7 +623,10 @@ struct Bus {
         assert(streamRecords++==event);
         return fault!=StreamLog || event!=0;
     }
+    // 11 to 13 run like 4, then lose a store, a loaded pixel or a stored one.
     unsigned directTest=0,pins=0;
+    bool snooped() const {return directTest==4 || directTest==8 || directTest>=11;}
+    bool lost=false;
     const uint8_t *prepared=nullptr;
     void directSession(Broker &b) {
         std::vector<uint8_t> image(panelBytes,0x51),output(panelBytes),shadow(panelBytes);
@@ -547,6 +656,10 @@ struct Bus {
         }
         panelOut=output.data();
         prepared=image.data();
+        // Statistics of stores live outside of the display object.
+        static PresentationLog::Data statistics;
+        statistics={};
+        b.trace.data=&statistics;
         fixture::Connection ws(b);
         assert(ws.query()==1);
         for (unsigned k=0;k<3;k++) {
@@ -584,8 +697,329 @@ struct Bus {
             assert((image==shadow)==(k==0));
         }
         assert(b.p.unmaps==3 && b.p.count==5+b.p.tests && b.p.flips==2);
+        if (directTest==4 || directTest>=11) placedSession(b);
+    }
+    // ---- The native route (GpuNative.h) ----
+    // 1: a whole session. 2: BR's timestamp never arrives. 3: the CP stops in
+    // a buffer. 4: the GPU faults on a page. 5: no memory for the window.
+    // 6: the window's tables cannot be published.
+    unsigned nativeTest=0,nativeFrames=0,nativeCalls=0,nativeWraps=0,nativeWrites=0,nativeParts=NativeFrameAll,nativeSnooped=0;
+    Pool *nativePool=nullptr;
+    struct NativeBo {
+        uint64_t pa;
+        std::vector<unsigned> words;
+    };
+    std::vector<NativeBo *> nativeBos;
+    static bool nativeAt(const unsigned *r,unsigned pos) {
+        // After the first word: the reset, the flush, or straight to both threads.
+        return r[pos]==packet(0x17,1) && r[pos+1]==0x80000001 &&
+               ((r[pos+2]==packet(0x17,1) && r[pos+3]==0x80000003 && r[pos+4]==packet(0x1f,1) && r[pos+5]==0xf) ||
+                (r[pos+2]==packet(0x46,1) && r[pos+3]==0x26) || (r[pos+2]==packet(0x17,1) && r[pos+3]==3));
+    }
+    // A leaf of the window, by the walk the SMMU makes: L1 of CB0, then the
+    // window's own L2 and L3.
+    uint64_t nativeLeaf(unsigned va) {
+        assert(nativePool && va>=nativeVA && va-nativeVA<nativeWindow);
+        uint64_t l1=0,l2=0,leaf=0;
+        memcpy(&l1,pool.ptr(8*(va>>30)),8);
+        const unsigned root=(va>>30)-(nativeVA>>30);
+        assert(root<nativeRoots && l1==((nativePool->origin+root*page)|3));
+        memcpy(&l2,nativePool->ptr(root*page+8*((va>>21)&511)),8);
+        assert((l2&3)==3 && (l2&~4095ull)>nativePool->origin);
+        memcpy(&leaf,nativePool->ptr(unsigned((l2&~4095ull)-nativePool->origin)+8*((va>>12)&511)),8);
+        return leaf;
+    }
+    unsigned *nativeWord(unsigned va,bool write) {
+        const uint64_t leaf=nativeLeaf(va);
+        if ((leaf&3)!=3 || (write && (leaf&4095)!=sharedPage)) return nullptr;
+        assert((leaf&4095)==sharedPage || (leaf&4095)==metalReadOnly);
+        assert(leaf>>53==3);
+        const uint64_t pa=(leaf&0xfffffffff000ull)+(va&4095);
+        if (pa-nativePool->origin<nativePoolBytes) return static_cast<unsigned *>(nativePool->ptr(unsigned(pa-nativePool->origin)));
+        for (auto *bo:nativeBos) if (pa>=bo->pa && pa-bo->pa<bo->words.size()*4) return &bo->words[(pa-bo->pa)/4];
+        assert(false);return nullptr;
+    }
+    // One buffer of the client, or the kernel's closing commands.
+    bool nativeBuffer(unsigned va,unsigned words) {
+        for (unsigned at=0;at<words;) {
+            auto *h=nativeWord(va+4*at,false);
+            if (!h) {inject(0,0x402,va+4*at,0x11);return false;}
+            const unsigned n=*h&0x3fff,op=(*h>>16)&127;
+            assert(*h>>28==7 && n<words-at);
+            if (op==0x3d) {
+                // CP_MEM_WRITE: the GPU writes one word of a mapped page.
+                assert(n==3 && !*nativeWord(va+4*at+8,false));
+                const unsigned to=*nativeWord(va+4*at+4,false);
+                auto *dst=nativeWord(to,true);
+                if (!dst) {inject(0,0x402,to,0x13);return false;}
+                *dst=*nativeWord(va+4*at+12,false);
+                ++nativeWrites;
+            } else if (op==0x43) assert(va==nativeEpilogue && n==3 && *nativeWord(va+4,false)==1u<<18);
+            else assert(op==0x10);
+            at+=1+n;
+        }
+        return true;
+    }
+    void nativeJob(unsigned *r,unsigned tail) {
+        unsigned pos=regs[0x806];
+        if (tail<=pos) {
+            assert(pos<=8192-maxPacketWords && (r[pos]>>28)==7 && ((r[pos]>>16)&127)==0x10 && (r[pos]&16383)==8191-pos);
+            for (++pos;pos<8192;pos++) assert(!r[pos]);
+            pos=0;++nativeWraps;
+        }
+        assert(nativeAt(r,pos) && tail<=8192-90-maxPacketWords && regs[0x81c]==0);
+        ++doorbells;++nativeFrames;
+        unsigned thread=0,calls=0,stamps=0,resets=0,flushes=0,closing=0,dropped=0;
+        for (unsigned at=pos;at<tail;) {
+            const unsigned h=r[at++],n=h&0x3fff,op=(h>>16)&127;
+            assert(h>>28==7 && h==packet(op,n) && n<=tail-at);
+            if (op==0x17) {assert(n==1);thread=r[at]&3;}
+            else if (op==0x1f) {assert(n==1 && r[at]==0xf && thread==3);++resets;}
+            else if (op==0x46 && n==1) {
+                assert(r[at]==0x26 || r[at]==0x32 || r[at]==0x33 || r[at]==0x18 || r[at]==0x19);
+                flushes+=r[at]==0x26 || r[at]==0x32 || r[at]==0x33;
+                // The two invalidations come together, on BR, before the stamps.
+                if (r[at]==0x18 || r[at]==0x19) {assert(thread==1 && !stamps && r[at]==0x18+dropped);++dropped;}
+            }
+            else if (op==0x46) {
+                assert(n==4 && r[at]==0x08000031 && !r[at+2] && r[at+1]==(thread==2 ? nativeBvStamp:nativeStamp));
+                // The value before is lower: the wait below is for this write.
+                assert(int(*nativeWord(r[at+1],true)-r[at+3])==-1);
+                if (nativeTest==2 && thread==1) {regs[0x806]=tail;return;}
+                *nativeWord(r[at+1],true)=r[at+3];++stamps;
+            } else if (op==0x14) assert(n==4 && thread==1 && !r[at] && r[at+1]==nativeBvStamp && *nativeWord(nativeBvStamp,false)==r[at+3]);
+            else if (op==0x3f) {
+                assert(n==3 && !r[at+1] && thread==3 && r[at+2] && r[at+2]<=nativeMostWords);
+                if (nativeTest==3 && r[at]!=nativeEpilogue) {regs[0x806]=at-1;regs[0x12]=4;return;}
+                if (nativeTest==4 && r[at]!=nativeEpilogue) inject(0,0x402,r[at],0x11);
+                else if (!nativeBuffer(r[at],r[at+2])) {regs[0x806]=at-1;return;}
+                calls+=r[at]!=nativeEpilogue;
+                closing+=r[at]==nativeEpilogue;
+            } else if (op==0x3d) {
+                assert(n==3 && r[at]==nativeDone && !r[at+1] && thread==1 && stamps==2);
+                *nativeWord(nativeDone,true)=r[at+2];
+            } else assert((op==0x26 || op==0x12) && !n);
+            at+=n;
+        }
+        // Each part of the frame is there exactly when it was asked for.
+        assert(thread==1 && !calls==!(nativeParts&NativeFrameCalls) && closing==(nativeParts&NativeFrameEpilogue ? 1u:0u) &&
+               flushes==(nativeParts&NativeFrameFlush ? 3u:0u) && resets==(nativeParts&NativeFrameReset ? 2u:0u) &&
+               dropped==(nativeParts&NativeFrameKeep ? 0u:2u));
+        nativeCalls+=calls;
+        regs[0x806]=tail;
+    }
+    // rc7: the opening one stage at a time, frames that grow part by part,
+    // and a group of registers left out.
+    void nativeStaged(Broker &b) {
+        const auto &gate=*b.trace.data->gate;
+        const auto &seen=b.trace.data->native.v;
+        void *ctx=b.context;
+        const auto phys=[](void *who,unsigned offset)->uint64_t {return static_cast<NativeBo *>(who)->pa+offset;};
+        NativeBo &commands=*nativeBos[0],&target=*nativeBos[1];
+        const unsigned at=nativeUser+0x40000,out=nativeUser+0x80000;
+        unsigned fence=0;
+        uint64_t l1=0;
+        for (unsigned bad:{0u,12u,2u,3u,9u,7u,10u,11u}) assert(gate.stage(ctx,bad)==1);
+        assert(gate.parts(ctx,32)==1 && gate.parts(ctx,64)==1 && !seen[NativeStats::Stages]);
+        // The tables alone: memory, nothing that the GPU or the SMMU sees.
+        assert(!gate.stage(ctx,1) && seen[NativeStats::Stages]==2 && !seen[NativeStats::State] && seen[NativeStats::Parts]==NativeFrameAll);
+        memcpy(&l1,pool.ptr(8),8);
+        assert(!l1 && !regs[0xb619] && gate.stage(ctx,3)==1 && gate.map(ctx,at,page,false,phys,&commands)==2 && !gate.stage(ctx,1));
+        assert(!gate.stage(ctx,2) && seen[NativeStats::Stages]==6 && seen[NativeStats::State]==1 && !seen[NativeStats::Writes] && !gate.stage(ctx,2));
+        memcpy(&l1,pool.ptr(8),8);
+        assert(l1==(nativePool->origin|3) && !regs[0x84e] && !regs[0xb619]);
+        assert(!gate.map(ctx,at,2*page,false,phys,&commands) && !gate.map(ctx,out,page,true,phys,&target));
+        commands.words[0]=packet(0x3d,3);commands.words[1]=out+64;commands.words[2]=0;commands.words[3]=0x1badcafe;
+        commands.words[1024]=packet(0x10,3);
+        NativeCall both[2]{{at,4},{at+page,4}};
+        unsigned frames=0;
+        // rc10: 16 leaves the cache invalidations out, with any of the others.
+        for (unsigned parts:{0u,1u,3u,7u,15u,8u,4u,2u,31u,17u,16u}) {
+            nativeParts=parts;
+            commands.words[3]=0x77000000+parts;
+            const unsigned before=target.words[16];
+            assert(!gate.parts(ctx,parts) && seen[NativeStats::Parts]==parts && !gate.submit(ctx,both,2,&fence) && fence==++frames);
+            assert(target.words[16]==(parts&NativeFrameCalls ? 0x77000000+parts:before));
+        }
+        nativeParts=NativeFrameAll;
+        assert(!gate.parts(ctx,NativeFrameAll));
+        // The registers in groups, a frame after each. The skipped stage stays
+        // refused once the window is linked, and writes nothing.
+        unsigned expected=0;
+        assert(gate.stage(ctx,nativeStageSkipped)==1 && !regs[0x84d] && !b.p.error);
+        for (unsigned which:{3u,4u,5u,6u,8u,9u}) {
+            assert(!gate.stage(ctx,which) && !gate.stage(ctx,which) && !gate.submit(ctx,both,2,&fence) && fence==++frames);
+            expected+=nativeStageRegs[which-2]-nativeStageRegs[which-3];
+            assert(seen[NativeStats::Writes]==expected && !seen[NativeStats::Mismatch] && !regs[0x81c]);
+        }
+        assert(seen[NativeStats::Stages]==0x37e && expected==nativeRegCount-2 && nativeStageWrites(0x37e)==expected);
+        // rc9: the layout registers and the colour cache control, each with what it held before.
+        assert(!seen[NativeStats::Before] && !seen[NativeStats::Before+6]);
+        regs[0x8700]=0x11;regs[0x8e08]=0x5;regs[0x8f00]=0x7;regs[0xae02]=0x9;regs[0xb604]=0xb;regs[0x8e07]=0x3;
+        assert(!gate.stage(ctx,10) && !gate.stage(ctx,10) && !gate.submit(ctx,both,2,&fence) && fence==++frames);
+        assert(regs[0x8700]==0x78 && regs[0x8e08]==0x36 && regs[0x8f00]==0x20006 && regs[0xae02]==0x3026 && regs[0xb604]==0xc6 &&
+               regs[0x8e07]==0x3 && !regs[0x81c]);
+        // BV first, then BR: this model keeps one copy, so BR "had" what BV was given.
+        assert(seen[NativeStats::Before]==0x11 && seen[NativeStats::Before+1]==0x78 && seen[NativeStats::Before+2]==0x5 &&
+               seen[NativeStats::Before+3]==0x7 && seen[NativeStats::Before+4]==0x9 && seen[NativeStats::Before+5]==0xb &&
+               !seen[NativeStats::Before+6] && seen[NativeStats::Writes]==expected+6 && !seen[NativeStats::Mismatch]);
+        // rc10: and what each read back.
+        assert(seen[NativeStats::After]==0x78 && seen[NativeStats::After+1]==0x78 && seen[NativeStats::After+2]==0x36 &&
+               seen[NativeStats::After+3]==0x20006 && seen[NativeStats::After+4]==0x3026 && seen[NativeStats::After+5]==0xc6 &&
+               !seen[NativeStats::After+6]);
+        assert(!gate.stage(ctx,11) && !gate.submit(ctx,both,2,&fence) && fence==++frames && regs[0x8e07]==0x68 &&
+               seen[NativeStats::Before+6]==0x3 && seen[NativeStats::After+6]==0x68 && seen[NativeStats::Writes]==expected+7 &&
+               seen[NativeStats::Stages]==0xf7e);
+        expected+=nativeLateCount;
+        assert(!regs[0x84d] && regs[0x84e]==0xffff000b && regs[0x850]==0x0e6c0008 && regs[0x883]==0x80027c06 && regs[0x8af]==0x80027c06 &&
+               regs[0xae09]==0x00820800 && regs[0x9741]==1 && regs[0xb619]==0x3f7227f7);
+        // A client that opens after the tool gets what the tool chose.
+        assert(!gate.open(ctx) && seen[NativeStats::Stages]==0xf7e && seen[NativeStats::Writes]==expected);
+        assert(nativeFrames==frames && frames==19 && seen[NativeStats::Completed]==19 && !seen[NativeStats::Fail] && !b.p.error);
+        assert(!gate.unmap(ctx,at,2*page) && !gate.unmap(ctx,out,page));
+        b.release();
+    }
+    void nativeSession(Broker &b) {
+        assert(b.trace.data && b.trace.data->gate && b.context && nativePool);
+        const auto &gate=*b.trace.data->gate;
+        const auto &seen=b.trace.data->native.v;
+        void *ctx=b.context;
+        const auto phys=[](void *who,unsigned offset)->uint64_t {return static_cast<NativeBo *>(who)->pa+offset;};
+        NativeBo commands{0xb00000000ull,std::vector<unsigned>(2*page/4)},target{0xb00100000ull,std::vector<unsigned>(page/4)};
+        nativeBos={&commands,&target};
+        unsigned fence=0;
+        const unsigned at=nativeUser+0x40000,out=nativeUser+0x80000;
+        NativeCall one{at,4};
+        assert(b.claim());
+        // Nothing before the window is open.
+        assert(gate.map(ctx,at,2*page,false,phys,&commands)==2 && gate.submit(ctx,&one,1,&fence)==2 && gate.unmap(ctx,at,page)==2);
+        if (nativeTest==5) nativePool->fault=NoMemory;
+        if (nativeTest==6) mm[0x207f4]=1;
+        if (nativeTest==7) {nativeStaged(b);return;}
+        const unsigned opened=gate.open(ctx);
+        if (nativeTest==5) {
+            // The display's service is unharmed, and it is not tried again.
+            assert(opened==2 && seen[NativeStats::State]==2 && !b.p.error && gate.open(ctx)==2);
+            uint64_t l1=0;
+            memcpy(&l1,pool.ptr(8),8);
+            assert(!l1 && gate.map(ctx,at,page,false,phys,&commands)==2);
+            b.release();
+            return;
+        }
+        if (nativeTest==6) {
+            assert(opened==3 && b.p.error==22 && seen[NativeStats::Fail]==22 && gate.open(ctx)==2);
+            mm[0x207f4]=0;
+            b.release();
+            return;
+        }
+        // The default: the stages that ran on the Surface. No privileged access, no protection.
+        assert(!opened && !gate.open(ctx) && seen[NativeStats::State]==1 && seen[NativeStats::Stages]==nativeStagesDefault &&
+               seen[NativeStats::Writes]==nativeStageWrites(nativeStagesDefault) && seen[NativeStats::Writes]==59 &&
+               !seen[NativeStats::Mismatch] && !regs[0x81c]);
+        assert(!regs[0x84d] && !regs[0x84e] && !regs[0x850] && !regs[0x883] && !regs[0x8af] &&
+               regs[0xae09]==0x00820800 && regs[0x9741]==1 && regs[0xb619]==0x3f7227f7 && gate.stage(ctx,nativeStageSkipped)==1);
+        // rc20: the default leaves the hardware with the layout the driver is told of, and RB_CCU_CNTL alone.
+        assert(regs[0x8700]==layout::gras && regs[0x8e08]==layout::colorCache && regs[0x8f00]==layout::compressor &&
+               regs[0xae02]==layout::shader && regs[0xb604]==layout::texture && !regs[0x8e07] &&
+               seen[NativeStats::After+5]==layout::texture && !seen[NativeStats::After+6]);
+        assert((nativeLeaf(nativeEpilogue)&4095)==metalReadOnly && (nativeLeaf(nativeStatus)&4095)==sharedPage &&
+               !nativeLeaf(nativeStatus+page) && !nativeLeaf(nativeUser-page) && !nativeLeaf(nativeUser));
+        // Ranges outside the client's part of the window, and pages that are not its own.
+        for (auto bad:{nativeVA,nativeUser-page,nativeUser+1,nativeVA+nativeWindow-page+4096u,0x3ffff000u})
+            assert(gate.map(ctx,bad,page,true,phys,&commands)==1);
+        assert(gate.map(ctx,nativeVA+nativeWindow-page,2*page,true,phys,&commands)==1 && gate.map(ctx,at,0,true,phys,&commands)==1 &&
+               gate.map(ctx,at,page+1,true,phys,&commands)==1 && gate.map(ctx,at,page,true,nullptr,&commands)==1);
+        // rc19: the window's second and third gigabyte, to its last page, each through its own L1 entry.
+        for (unsigned high:{0x7ffff000u,0x80000000u,0xbffff000u,0xc0000000u,0xfffff000u}) {
+            assert(!nativeLeaf(high) && !gate.map(ctx,high,page,true,phys,&commands) && nativeLeaf(high)==(commands.pa|sharedPage|panelXN));
+            assert(!gate.unmap(ctx,high,page) && !nativeLeaf(high));
+        }
+        assert(gate.map(ctx,0xfffff000u,2*page,true,phys,&commands)==1 && !nativeLeaf(0xfffff000u));
+        NativeBo tables{pool.phys(0),{}},own{nativePool->phys(page),{}},screen{b.console,{}},null{0,{}},odd{0xb00200010ull,{}},far{1ull<<36,{}};
+        for (auto *bo:{&tables,&own,&screen,&null,&odd,&far}) {
+            assert(gate.map(ctx,at,2*page,true,phys,bo)==1);
+            assert(!nativeLeaf(at) && !nativeLeaf(at+page));
+        }
+        assert(!gate.map(ctx,at,2*page,false,phys,&commands) && (nativeLeaf(at)&4095)==metalReadOnly &&
+               nativeLeaf(at+page)==((commands.pa+page)|metalReadOnly|panelXN) && !nativeLeaf(at+2*page));
+        assert(gate.map(ctx,at+page,page,true,phys,&target)==1 && gate.map(ctx,at-page,2*page,true,phys,&target)==1);
+        assert(!gate.map(ctx,out,page,true,phys,&target) && nativeLeaf(out)==(target.pa|sharedPage|panelXN));
+        assert(seen[NativeStats::Maps]==7 && seen[NativeStats::Pages]==3 && seen[NativeStats::MostPages]==3);
+        // The GPU writes a word of the second buffer.
+        commands.words[0]=packet(0x3d,3);commands.words[1]=out+64;commands.words[2]=0;commands.words[3]=0x1badcafe;
+        commands.words[1024]=packet(0x10,3);
+        NativeCall both[2]{{at,4},{at+page,4}};
+        if (nativeTest>=2) {
+            assert(gate.submit(ctx,both,2,&fence)==3 && !fence && gate.submit(ctx,both,2,&fence)==2 && gate.open(ctx)==2);
+            // A fault is seen while the CP is still watched, whatever the frame did after it.
+            assert(b.p.error==(nativeTest==2 ? 34u:32u) && seen[NativeStats::Fail]==b.p.error && seen[NativeStats::Sequence]==1);
+            const unsigned ended=seen[NativeStats::BvStamp]+2*seen[NativeStats::Stamp]+4*seen[NativeStats::Done];
+            assert(ended==(nativeTest==2 ? 1u:nativeTest==3 ? 0u:7u));
+            assert((seen[NativeStats::Rptr]==seen[NativeStats::Wptr])==(nativeTest!=3));
+            assert(gate.map(ctx,out+page,page,true,phys,&target)==2 && gate.unmap(ctx,out,page)==2);
+            b.release();
+            return;
+        }
+        assert(!gate.submit(ctx,both,2,&fence) && fence==1 && target.words[16]==0x1badcafe && nativeWrites==1);
+        // Wrong requests leave everything as it is.
+        NativeCall wrong[]{{at,0},{at+2,4},{at,2*page/4+1},{at+2*page,4},{out+page,4},{nativeUser-page,4},{at,nativeMostWords+1}};
+        for (auto &w:wrong) assert(gate.submit(ctx,&w,1,&fence)==1 && fence==1);
+        assert(gate.submit(ctx,both,0,&fence)==1 && gate.submit(ctx,nullptr,1,&fence)==1 && gate.submit(ctx,both,2,nullptr)==1);
+        // A read-only page is not written: the GPU faults, here it is refused before.
+        assert(nativeFrames==1 && nativeCalls==2 && !b.p.error);
+        b.release();
+        // The display's own jobs run between two of the client's.
+        fixture::Connection ws(b);
+        assert(ws.query()==1);
+        fixture::Descriptor a(16384),z(16384);
+        assert(!ws.fill(0x83,a,8) && !ws.transfer(9,a,z) && a.words==z.words);
+        // The self-test above runs once. An application's copy can repeat.
+        fixture::Connection app(b,false);
+        assert(app.query()==1);
+        fixture::Descriptor upload(49152),download(49152);
+        memset(upload.words.data(),0x3a,49152);
+        std::vector<NativeCall> many(nativeMostCalls,NativeCall{at+page,4});
+        for (unsigned i=0;i<40;i++) {
+            assert(b.claim());
+            const unsigned count=i%5==4 ? nativeMostCalls:1+i%3;
+            commands.words[3]=0x51000000+i;
+            many[0]={at,4};
+            assert(!gate.submit(ctx,many.data(),count,&fence) && fence==2+i && target.words[16]==0x51000000+i);
+            b.release();
+            if (i%7==3) assert(!app.transfer(1,upload,download) && upload.words==download.words);
+        }
+        assert(nativeWraps>=1 && nativeFrames==41 && seen[NativeStats::Submits]==41 && seen[NativeStats::Completed]==41 &&
+               seen[NativeStats::Calls]==nativeCalls && !seen[NativeStats::Fail]);
+        assert(b.claim());
+        assert(gate.unmap(ctx,at,page)==0 && !nativeLeaf(at) && nativeLeaf(at+page) && gate.unmap(ctx,at,page)==1 &&
+               gate.unmap(ctx,at,2*page)==1 && gate.unmap(ctx,nativeEpilogue,page)==1 && gate.unmap(ctx,nativeStatus,page)==1);
+        assert(gate.submit(ctx,&one,1,&fence)==1 && !gate.submit(ctx,both+1,1,&fence) && fence==42);
+        assert(!gate.unmap(ctx,at+page,page) && !gate.unmap(ctx,out,page) && seen[NativeStats::Unmaps]==8 && !seen[NativeStats::Pages]);
+        // rc15: the most pages the window held stays on record after they are gone.
+        assert(seen[NativeStats::MostPages]==3);
+        assert(gate.submit(ctx,both+1,1,&fence)==1);
+        // The same addresses again, for other pages.
+        assert(!gate.map(ctx,at,page,true,phys,&target) && nativeLeaf(at)==(target.pa|sharedPage|panelXN) && !gate.unmap(ctx,at,page));
+        // rc14: a borrowed page through the CPU's caches, for writing and for
+        // reading alone, where the context has the write-back bank; refused
+        // where it has not, and no other access exists.
+        const unsigned mapsBefore=seen[NativeStats::Maps];
+        if (!gate.map(ctx,at,page,3,phys,&target)) {
+            assert(seen[NativeStats::Snooped]==1 && nativeLeaf(at)==(target.pa|snoopShared|panelXN) &&
+                   !gate.map(ctx,at+page,page,2,phys,&commands) && nativeLeaf(at+page)==(commands.pa|snoopReadOnly|panelXN) &&
+                   seen[NativeStats::Snooped]==2 && seen[NativeStats::Maps]==mapsBefore+2 && !gate.unmap(ctx,at,2*page));
+            nativeSnooped=1;
+        } else {
+            assert(gate.map(ctx,at,page,3,phys,&target)==1 && gate.map(ctx,at,page,2,phys,&target)==1 && !nativeLeaf(at) &&
+                   !seen[NativeStats::Snooped] && seen[NativeStats::Maps]==mapsBefore);
+            nativeSnooped=2;
+        }
+        assert(gate.map(ctx,at,page,4,phys,&target)==1 && gate.map(ctx,at,page,7,phys,&target)==1 && !nativeLeaf(at));
+        b.release();
+        assert(!app.transfer(4,upload,download) && upload.words==download.words && !b.p.error);
     }
     void serve(Broker &b) {
+        if (nativeTest) {nativeSession(b);return;}
         if (directTest) {directSession(b);return;}
         if (mode==NoLayer) return;
         assert(b.p.calibrated==1 && b.claim() && !b.claim());
@@ -681,47 +1115,313 @@ struct Bus {
             assert(!ws.call(21,draw) && reply.words[0]==u[1024]);
             assert(b.p.halfWS==1 && b.p.halfApp==1 && b.p.layerIssued==4 &&
                    b.p.layerOver==2 && b.p.draw==5 && b.p.count==294);
+            // Program.metal through the same path: one image word, an empty
+            // program, and every combination of format and blending.
+            draw.structureInputDescriptor=&packet;
+            memset(u,0,page);
+            u[1]=1|1u<<16;
+            u[22]=layerFloat(panelWidth);u[23]=layerFloat(1);
+            for (unsigned i=0;i<4;i++) {
+                shape[3]=8|i;
+                assert(!(i&1 ? ws:app).call(21,draw) && reply.words[0]==u[1024]);
+            }
+            assert(b.p.layerIssued==8 && b.p.programs==4 && b.p.layerOver==4 && b.p.layerTextured==6 && b.p.halfWS==2 && b.p.halfApp==2 &&
+                   b.p.draw==9 && b.p.count==298);
+            // Four draws of one batch. Slots 4, 4, 0 and 1, three sources.
+            fixture::Descriptor many(LayerBatch::head+12),result(8192);
+            const unsigned order[]={4,4,0,1};
+            for (unsigned i=0;i<4;i++) {
+                auto *t=many.words.data()+4*i,*v=many.words.data()+1024*(i+1);
+                t[0]=order[i]<4 ? order[i]:8;t[1]=t[2]=1;t[3]=i ? i-1:0;
+                if (order[i]<4) v[24]=v[25]=v[26]=layerFloat(1);
+                else v[1]=1|1u<<16;
+                v[20]=layerFloat(64+i);v[21]=layerFloat(i);v[22]=layerFloat(80);v[23]=layerFloat(4);
+            }
+            for (unsigned i=0;i<3;i++) many.words[LayerBatch::head/4+i]=0xff000010+i;
+            uint64_t window[]={4,4,64,16,1024,0},finished=0;
+            draw={};
+            draw.scalarInput=window;draw.scalarInputCount=6;draw.scalarOutput=&finished;draw.scalarOutputCount=1;
+            draw.structureInputDescriptor=&many;draw.structureOutputDescriptor=&result;
+            cleaned.clear();dropped.clear();
+            const unsigned rung=doorbells;
+            // The first one both ways, to compare them.
+            assert(!ws.call(36,draw) && finished==4 && b.p.batches==1 && b.p.layerIssued==16 && b.p.count==306);
+            assert(doorbells-rung==5 && b.p.chains==1 && b.p.chained==4 && b.p.chainChecked==1 && !b.p.chainOff);
+            const std::array<unsigned,4> rows{256,packedRow,64,4};
+            assert(cleaned.size()==2 && dropped.size()==2);
+            for (unsigned i=0;i<2;i++) assert(cleaned[i]==rows && dropped[i]==rows);
+            for (unsigned y=0;y<4;y++) for (unsigned x=0;x<256;x++)
+                assert(result.words[y*256+x]==(x==64+y ? 0xff000010+(y ? y-1:0):0));
             assert(b.claim() && !b.detach());
             b.release();
             assert(!b.claim());
         }
     }
+    // Selector 37. Both sides of a move from the registers alone, through the
+    // leaves the GPU would use. No size, address or offset is assumed.
+    const unsigned *slots=nullptr;
+    unsigned slotCount=0,moved=0,chainDraw=0,slotsSeen=0;
+    void move(std::map<unsigned,unsigned> &state) {
+        const unsigned to=state[0x8c18],pitch=state[0x8c1a]*64,x0=state[0x8505]&65535,y0=state[0x8505]>>16;
+        const unsigned x1=state[0x8506]&65535,y1=state[0x8506]>>16;
+        const bool solid=state[0x8c00]&128;
+        assert(x1>=x0 && y1>=y0 && !state[0x8c01] && !state[0x8c19] && (to==resultVA || to==exportVA));
+        assert(pool.pte(Gfx,exportVA)==0 || to==exportVA);
+        unsigned color=0;
+        for (unsigned c=0;c<4;c++) color|=state[0x8c2c+c]<<(8*c);
+        const unsigned from=state[0xb2c2],row=state[0xb2c4]>>3,sx=state[0x8501]>>8,sy=state[0x8503]>>8;
+        if (!solid) {
+            bool window=to!=resultVA && from==resultVA;
+            for (unsigned k=0;to==resultVA && k<readWindows;k++) window|=from==windowBase(readWindow(k));
+            assert(window && !state[0xb2c3]);
+            assert(row==(state[0xb2c1]&32767)*4 && state[0x8502]>>8==sx+x1-x0 && state[0x8504]>>8==sy+y1-y0);
+            assert(sx+x1-x0<(state[0xb2c1]&32767) && sy+y1-y0<(state[0xb2c1]>>15));
+        }
+        for (unsigned y=y0;y<=y1;y++) for (unsigned x=x0;x<=x1;x++) {
+            const unsigned at=to+y*pitch+4*x;
+            assert((pool.pte(Gfx,at)&4095)==sharedPage && 4*x<pitch);
+            const unsigned src=from+(sy+y-y0)*row+4*(sx+x-x0);
+            if (!solid) assert((pool.pte(Gfx,src)&4095)==(to==resultVA ? snoopReadOnly:sharedPage));
+            *pool.translate(Gfx,at)=solid ? color:*pool.translate(Gfx,src);
+            if (x==x0+9 && y==y0+3 && directTest==(to==exportVA ? 13:12)) *pool.translate(Gfx,at)^=1;
+        }
+        lost|=directTest==11 && to==exportVA;
+        ++moved;
+    }
+    void placedSession(Broker &b) {
+        using fixture::caller;
+        constexpr unsigned size=panelBytes;
+        struct Block {
+            unsigned *data;
+            Block(unsigned n,unsigned seed):data(static_cast<unsigned *>(aligned_alloc(16384,n))) {
+                for (unsigned i=0;i<n/4;i++) data[i]=i*seed;
+                caller.ranges.push_back({reinterpret_cast<unsigned char *>(data),n,true});
+            }
+            ~Block() {free(data);}
+        } surface(size,0x01000193),canvas(size,0x00a24baf),image(size,0x05bd1e95);
+        const auto place=[](Block &k,unsigned pitch=packedRow,unsigned height=panelHeight) {
+            return LayerPlan::Place{uintptr_t(k.data),pitch,height};
+        };
+        constexpr unsigned order[]={4,0};
+        slots=order;slotCount=2;slotsSeen=0;
+        fixture::Connection ws(b),app(b,false);
+        assert(ws.query()==1);
+        fixture::Descriptor in(LayerBatch::head+64);
+        uint64_t info[]={2,64,64,256,packedRow,0},done=0;
+        fixture::IOExternalMethodArguments a{};
+        a.scalarInput=info;a.scalarInputCount=6;a.scalarOutput=&done;a.scalarOutputCount=1;a.structureInputDescriptor=&in;
+        auto &plan=*reinterpret_cast<LayerPlan *>(in.words.data()+LayerPlan::word);
+        plan={};
+        plan.loads=3;plan.images=1;plan.top=100;plan.store=1;
+        plan.load[0]={place(surface),64,100,256,64,0,1};
+        plan.load[1]={place(canvas),100,110,50,20,0,1};
+        plan.load[2]={{},70,150,9,4,0xff123456,0};
+        plan.image[0]=place(image);
+        plan.stage=place(canvas);plan.target=place(surface);
+        for (unsigned i=0;i<2;i++) {
+            auto *t=in.words.data()+4*i,*v=in.words.data()+1024*(i+1);
+            t[0]=i ? 0:8;t[1]=i ? 1:panelWidth;t[2]=i ? 1:panelHeight;t[3]=i ? 2:LayerPlan::imported;
+            if (i) v[24]=v[25]=v[26]=layerFloat(1);
+            else v[1]=panelWidth|panelHeight<<16;
+            v[20]=layerFloat(72+i);v[21]=layerFloat(3+i);v[22]=layerFloat(80);v[23]=layerFloat(9);
+        }
+        in.words[LayerBatch::head/4+2]=0xffabcdef;
+        // The first request compares everything, later ones wrap the ring.
+        const auto expect=[&](bool visible) {
+            std::vector<unsigned> want(surface.data,surface.data+size/4);
+            for (unsigned y=110;y<130;y++) for (unsigned x=100;x<150;x++) want[y*panelWidth+x]=canvas.data[y*panelWidth+x];
+            for (unsigned y=150;y<154;y++) for (unsigned x=70;x<79;x++) want[y*panelWidth+x]=0xff123456;
+            want[103*panelWidth+72]=image.data[0];
+            if (visible) want[104*panelWidth+73]=0xffabcdef;
+            return want;
+        };
+        const auto quiet=[&] {
+            assert(!caller.live && !caller.wired && !in.prepared && Broker::read(b.state)==Broker::Open);
+            for (unsigned off=0;off<panelBytes;off+=page) assert(!pool.pte(Gfx,importVA+off) && !pool.pte(Gfx,exportVA+off));
+            for (unsigned off=0;off<panelBytes;off+=page) {
+                assert((pool.pte(Gfx,sourceVA+off)&4095)==metalReadOnly);
+                assert((pool.pte(Gfx,sourceVA+off)&0xffffff000ull)==pool.phys(0)+uint64_t(reinterpret_cast<char *>(pool.translate(Gfx,sourceVA+off))-static_cast<char *>(pool.ptr(0))));
+            }
+        };
+        if (directTest>=11) {
+            const auto want=expect(true);
+            image.data[0]=want[103*panelWidth+72];
+            const std::vector<unsigned> old(surface.data,surface.data+size/4);
+            const unsigned issued=b.p.layerIssued;
+            const int rc=ws.call(37,a);
+            auto &p=b.p;
+            if (directTest==14) {
+                // The last job of a chain never ends. No image was in reach.
+                assert(rc==fixture::kIOReturnIOError && !done && p.error && !p.layerStores && !p.rescued && !p.chained);
+                assert(!memcmp(surface.data,old.data(),size) && Broker::read(b.state)==Broker::Failed);
+            } else if (directTest==15) {
+                // It draws something else. The request is drawn a third time.
+                assert(!rc && done==2 && p.chainOff==1 && !p.chainChecked && p.chains==1 && !p.rescued && !p.directBad);
+                assert(!memcmp(surface.data,want.data(),size) && p.layerIssued-issued==6);
+                quiet();
+                const unsigned rung=doorbells;
+                assert(!ws.call(37,a) && done==2 && doorbells-rung==6 && p.chains==1);
+                quiet();slots=nullptr;caller={};
+                return;
+            } else if (directTest==12) {
+                // Nothing drawn over a wrong background is ever visible.
+                assert(rc==fixture::kIOReturnNoMemory && !done && !p.layerStores && p.directBad==1 && p.directOff);
+                assert(!memcmp(surface.data,old.data(),size));
+                quiet();
+            } else {
+                assert(!rc && done==2 && p.rescued==1 && !memcmp(surface.data,want.data(),size));
+                assert(p.directBad==(directTest==13) && p.directOff==(directTest==13));
+                if (directTest==13) quiet();
+                // The GPU may still own these pages. They stay wired.
+                else assert(p.error && caller.live==1 && caller.wired==1 && Broker::read(b.state)==Broker::Failed);
+            }
+            const auto n=p.count;
+            assert(ws.call(37,a)==(directTest==11 || directTest==14 ? fixture::kIOReturnBusy:fixture::kIOReturnUnsupported) && p.count==n);
+            slots=nullptr;
+            return;
+        }
+        const unsigned firstMove=moved,firstBell=doorbells;
+        for (unsigned round=0;round<40;round++) {
+            for (unsigned i=0;i<size/4;i+=4099) surface.data[i]^=round;
+            const auto want=expect(true);
+            image.data[0]=want[103*panelWidth+72];
+            const std::vector<unsigned> before(canvas.data,canvas.data+size/4);
+            assert(!ws.call(37,a) && done==2);
+            assert(!memcmp(surface.data,want.data(),size) && !memcmp(canvas.data,before.data(),size));
+            image.data[0]=0xff000000|round*77;
+            if (!round || round==39) quiet();
+        }
+        auto &p=b.p;
+        // Drawn twice once. Job by job in requests 1, 16 and 32.
+        assert(p.directs==40 && p.loads==82 && p.fillsLayer==41 && p.layerStores==40 && p.images==41 && moved-firstMove==163);
+        assert(p.chainChecked==1 && !p.chainOff && p.chained==38*5 && p.chains>=38 && p.chains<=38+p.wraps);
+        assert(doorbells-firstBell==3*5+40+p.chains);
+        assert(p.directChecked==3 && !p.directBad && !p.directOff && !p.directDenied && !p.rescued && p.wraps>=2);
+        // The display waits: the finished part is kept in private.
+        const auto part=expect(false);
+        const std::vector<unsigned> before(surface.data,surface.data+size/4);
+        b.urgent=1;p.chainOff=1;
+        assert(!ws.call(37,a) && done==1 && p.yields==1);
+        b.urgent=p.chainOff=0;
+        assert(!memcmp(surface.data,before.data(),size));
+        for (unsigned y=100;y<164;y++) assert(!memcmp(canvas.data+y*panelWidth+64,part.data()+y*panelWidth+64,1024));
+        quiet();
+        // Another process, an address it cannot write, and unproven snooping.
+        const auto n=p.count;
+        assert(app.query()==1 && app.call(37,a)==fixture::kIOReturnUnsupported && p.count==n);
+        caller.ranges[0].writable=false;
+        assert(ws.call(37,a)==fixture::kIOReturnNoMemory && p.count==n && p.directDenied==1 && p.directWhy==1);
+        caller.ranges[0].writable=true;
+        const auto proven=p.proven;
+        p.proven=0;
+        assert(ws.call(37,a)==fixture::kIOReturnUnsupported && p.count==n);
+        p.proven=proven;
+        quiet();
+        // The display's own imports still work next to it.
+        assert(!memcmp(surface.data,before.data(),size));
+        slots=nullptr;
+        caller={};
+    }
     void privateCopy(unsigned *r,unsigned tail) {
-        unsigned pos=regs[0x806],writes=0;
-        std::map<unsigned,unsigned> state;
+        unsigned pos=regs[0x806];
+        if (nativeTest && nativeAt(r,tail<=pos ? 0:pos)) {nativeJob(r,tail);return;}
         if (tail<=pos) {
-            assert(tail==90 && pos>7954 && pos<=8044);
+            assert(tail && !(tail%90) && tail<=90*maxChain && pos>7954 && pos<=8044);
             assert((r[pos]>>28)==7 && ((r[pos]>>16)&127)==0x10 && (r[pos]&16383)==8191-pos);
             for (++pos;pos<8192;pos++) assert(!r[pos]);
             pos=0;
         }
+        ++doorbells;chainDraw=0;
+        jobsRung=(tail-pos)/90;
+        // A chain is prepared as a whole, before the first of its doorbells.
+        if (!written.empty()) lately=std::move(written);
+        written.clear();
+        if (tail-pos>90) {
+            // A chain: strictly one after the other, each by the same rules.
+            assert(!((tail-pos)%90) && tail-pos<=90*maxChain && (tail-pos)/90<=8192/90);
+            const unsigned most=(tail-pos)/90;
+            for (unsigned i=0;i<most;i++,pos+=90) {
+                regs[0x806]=pos;
+                // The render thread waits for a signed difference. A value left
+                // by the job before must not satisfy it.
+                const unsigned mine=r[pos]==packet(0x10,42) ? r[pos+47+27]:slotToken(r+pos);
+                assert(int(*pool.translate(Gfx,rbStamp)-mine)==-1 && *pool.translate(Gfx,stamp)==mine-1);
+                if (directTest==14 && i==most-1) {lost=true;return;}
+                slotJob(r,pos,pos+90,i);
+                if (directTest==15 && i==most-1) *lastPixel^=1;
+            }
+            regs[0x806]=tail;
+            return;
+        }
+        slotJob(r,pos,tail,0);
+    }
+    unsigned doorbells=0,jobsRung=0,*lastPixel=nullptr;
+    unsigned slotToken(const unsigned *slot) {
+        for (unsigned i=0;i<90;i++) if (slot[i]==rbStamp && !slot[i+1]) return slot[i+2];
+        assert(false);return 0;
+    }
+    void slotJob(unsigned *r,unsigned pos,unsigned tail,unsigned link) {
+        unsigned writes=0;
+        std::map<unsigned,unsigned> state;
         if (r[pos]==packet(0x10,42)) {
             assert(mode==LongSession && tail-pos==90);
             for (unsigned i=1;i<43;i++) assert(!r[pos+i]);
             regs[0x806]=pos+43;
-            if (r[pos+54]==994) {
-                // Check all four relocated IBs, data and code page permissions.
+            if (r[pos+54]==994 || r[pos+54]==996) {
+                // Check all eight relocated IBs, data and code page permissions.
                 // Model the result fence, never claim this emulates IR3.
                 auto *ib=r+pos+47;
-                unsigned i=bridge.p.layerIssued;
-                unsigned base=layerVA+i*windowStride;
-                assert(i<4 && ib[5]==base+0x4000 && ib[20] && ib[20]==ib[27] && ib[20]==ib[32]);
-                for (unsigned j=0;j<windowStride;j+=page)
+                // The jobs above run slots 0..3, then 4..7, in order.
+                // A batch follows with the slots listed here.
+                unsigned i=bridge.p.layerIssued+chainDraw++;
+                constexpr unsigned batch[]={4,4,0,1};
+                if (slots) i=slots[slotsSeen++%slotCount];
+                else {
+                    assert(i<16);
+                    if (i>=8) i=batch[(i-8)%4];
+                }
+                const unsigned base=layerSlot(i);
+                const bool lane=ib[5]!=base+0x4000;
+                assert((r[pos+54]==996)==(i>=4) && ib[20] && ib[20]==ib[27] && ib[20]==ib[32]);
+                // A chain that meets the end of the ring goes on in the next one.
+                const unsigned which=(ib[5]-laneVA)/laneStride;
+                assert(lane ? which<maxChain && ib[5]==laneAddress(which) && which>=link:jobsRung==1);
+                for (unsigned j=0;j<layerStride(i);j+=page)
                     assert((pool.pte(Gfx,base+j)&4095)==metalReadOnly);
-                assert((pool.pte(Gfx,uniformVA)&4095)==metalReadOnly);
-                for (unsigned j=0;j<windowStride/4;j++)
+                for (unsigned j=0;j<layerStride(i)/4;j++)
                     assert(*pool.translate(Gfx,base+4*j)==layerWord(i,j));
-                assert(*pool.translate(Gfx,uniformVA+22*4)==layerFloat(panelWidth));
-                *pool.translate(Gfx,resultVA)=*pool.translate(Gfx,sourceVA);
+                // Follow the addresses of the block, as the GPU would.
+                const auto word=[&](unsigned j) {return *pool.translate(Gfx,ib[5]+4*j);};
+                const unsigned self=i<4 ? 700:702,constants=word((word(self)-ib[5])/4),source=word((word(self+6)-ib[5])/4+2);
+                assert(word(self)==ib[5]+4032 && word(self+6)==ib[5]+4416 && word(1104)==constants);
+                for (unsigned j=0;j<layerBlock;j++) if (j!=self && j!=self+6 && j!=1008 && j!=1104 && j!=1106)
+                    assert(word(j)==layerWord(i,4096+j));
+                assert(lane ? constants==ib[5]+2*page:constants==uniformVA && source==sourceVA);
+                assert(writtenBack(pool.translate(Gfx,constants),page));
+                for (unsigned j=0;lane && j<2*page;j+=page) assert(writtenBack(pool.translate(Gfx,ib[5]+j),page));
+                for (unsigned j=0;lane && j<laneStride;j+=page) assert((pool.pte(Gfx,ib[5]+j)&4095)==metalReadOnly);
+                assert((pool.pte(Gfx,constants)&4095)==metalReadOnly);
+                const unsigned how=pool.pte(Gfx,source)&4095;
+                assert(how==(source>=sourceVA && source<sourceVA+panelBytes && !bridge.span.imported ? metalReadOnly:snoopReadOnly));
+                // Texels are written once and may then serve several draws.
+                if (lane && how==metalReadOnly) assert(writtenBack(pool.translate(Gfx,source),4));
+                const unsigned x=layerWhole(*pool.translate(Gfx,constants+20*4)),y=layerWhole(*pool.translate(Gfx,constants+21*4));
+                assert(*pool.translate(Gfx,constants+22*4)==layerFloat(x ? 80:panelWidth));
+                lastPixel=pool.translate(Gfx,resultVA+y*packedRow+4*x);
+                *lastPixel=*pool.translate(Gfx,source);
                 *pool.translate(Gfx,fence+192)=*pool.translate(Gfx,fence+64)=ib[20];
                 *pool.translate(Gfx,fence+128)=3;
                 regs[0x806]=tail;
                 return;
             }
-            if (canWitness() && bridge.p.tests<2) {
+            // A calibration job: the only one whose neighbouring source
+            // pages have different attributes. The first page tells the round.
+            if (canWitness() && !pins && pool.pte(Gfx,importVA) && pool.pte(Gfx,importVA+page) &&
+                (pool.pte(Gfx,importVA)&4095)!=(pool.pte(Gfx,importVA+page)&4095)) {
                 using T=Trial<Bus,Pool>;
                 unsigned *ib=r+pos+47;
-                unsigned k=bridge.p.tests;
+                unsigned k=(pool.pte(Gfx,importVA)&4095)==snoopReadOnly;
+                assert(k==(bridge.p.tests&1) && bridge.p.tests<2*T::witnessAttempts);
                 assert(ib[5]==windowVA+0x4000 && ib[7]==1084 && !pins);
                 for (unsigned off=0;off<panelBytes;off+=page) {
                     bool wb=Tables<Pool>::witnessWB(off/page,k);
@@ -729,7 +1429,7 @@ struct Bus {
                     assert(pool.translate(Gfx,importVA+off)==pool.translate(Gfx,sourceVA+off));
                     auto *dst=pool.translate(Gfx,resultVA+off);
                     memcpy(dst,pool.translate(Gfx,sourceVA+off),page);
-                    if (off<T::witnessBytes && directTest!=5 && directTest<8 && (!wb || directTest==6))
+                    if (off<T::witnessBytes && directTest!=5 && (directTest<8 || directTest>=11) && (!wb || directTest==6))
                         for (unsigned i=7*k;i<page/4;i+=16) dst[i]=T::before((off/4)+i);
                 }
                 *pool.translate(0,fence+192)=*pool.translate(0,fence+64)=ib[20];
@@ -760,7 +1460,7 @@ struct Bus {
 #endif
                 for(unsigned off=0;off<panelBytes;off+=page) {
                     uint64_t expected=0x200000000ULL+2*(off&~16383u)+(off&16383u);
-                    assert(pool.pte(Gfx,importVA+off)==(expected|((directTest==4 || directTest==8) ? snoopReadOnly:metalReadOnly)|panelXN));
+                    assert(pool.pte(Gfx,importVA+off)==(expected|(snooped() ? snoopReadOnly:metalReadOnly)|panelXN));
                     if (slot) assert(pool.pte(Gfx,dest+off)==
                         ((bridge.dpu.base+(slot-1)*panelBytes+off)|panelXN|sharedPage));
                     void *dst=slot ? panelOut+off:static_cast<void *>(pool.translate(Gfx,resultVA+off));
@@ -790,6 +1490,7 @@ struct Bus {
             if (op==0x2c) {
                 unsigned w=state[0xb2c1]&32767, ht=state[0xb2c1]>>15;
                 assert(n==1 && v[0]==3 && ++writes==1);
+                if (slots) {move(state);continue;}
                 if (state[0xb2c2]==importVA) {
                     assert(directTest && pins==1 && w==panelWidth && ht==panelHeight);
                     unsigned va=state[0x8c18];
@@ -868,7 +1569,7 @@ struct Bus {
                 *pool.translate(0,progress)=v[2];
             } else if (op==0x46 && n==4) {
                 assert((v[1]==stamp || v[1]==rbStamp) && !v[2] && writes);
-                if (fault!=StreamFence) *pool.translate(0,v[1])=v[3];
+                if (fault!=StreamFence && !lost) *pool.translate(0,v[1])=v[3];
             } else if (op==0x10) assert(n==5);
             else assert(op==0x46 || op==0x17 || op==0x26 || op==0x12);
         }
@@ -1203,7 +1904,7 @@ static void check(Fault f,unsigned evidence=M7_MATCH|M7_IRQ,ClockMode mode=Echo)
     if (f==QueueFault) assert(t.stopped==Bandwidth && t.faults[1].lo==hfi+64 && !t.ready);
     if (f==SlumberFault) assert(t.commands && t.faults[1].lo==hfi && !t.slumber);
     if (mode==SurfaceR2 || mode==SurfaceR4) assert(pass && !bus.traps && !bus.farReads && !t.mmuFault &&
-        t.faults[1].raw==0x400 && t.mem.privileged==1031 && t.mem.shared==10936);
+        t.faults[1].raw==0x400 && t.mem.privileged==1031 && t.mem.shared==11032);
     if (!retain)
         for (unsigned i=0;i<4;i++) assert(bus.regs[0x3c03+i]==0x12300+i);
     if (mode==SurfaceR1) assert(pass && t.power.after[1]==0x08000000 && (t.power.indirect&4));
@@ -1254,7 +1955,7 @@ static void check(Fault f,unsigned evidence=M7_MATCH|M7_IRQ,ClockMode mode=Echo)
     }
     if (pass) {
         unsigned layers=mode==Hidden || mode==NoLayer || mode==Undeclared || mode==LongSession ? 0:mode==Moving ? 48:mode==Unconsumed ? 1:8;
-        assert(t.render.layers==layers && bus.triangles==(mode==LongSession ? 2u:1u) && t.wptr==(mode==LongSession ? 3150u:711+90*layers+(mode==Undeclared ? 990:mode==NoLayer ? 90:0)+(mode==SurfaceR7 ? 123:0)) &&
+        assert(t.render.layers==layers && bus.triangles==(mode==LongSession ? 2u:1u) && t.wptr==(mode==LongSession ? 4230u:711+90*layers+(mode==Undeclared ? 990:mode==NoLayer ? 90:0)+(mode==SurfaceR7 ? 123:0)) &&
                bus.blits==7+layers+(mode==SurfaceR7 ? 4:0));
         assert(t.render.presented==(layers==8 ? 8u:0u) && bus.layer.shown==t.render.presented);
         assert(bus.layer.captures==layers && t.render.pass==RecoveryCopy && t.recoveryCheck);
@@ -1283,26 +1984,89 @@ int main(int argc,char **argv) {
         micro=file(argv[1],117596); mainSQ=file(argv[2],119828);auxAQ=file(argv[3],31940);
     } else {assert(argc==1);synthetic();}
     assert(images().valid());
-    for (unsigned direct:{1u,2u,3u,4u,5u,6u,7u,8u,9u,10u}) {
+    votesCheck();
+    for (unsigned direct:{1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u,14u,15u}) {
         Pool pool{};
         Bus bus(pool,Good,LongSession);
         bus.directTest=direct;
         bus.bridge.dpu.base=0x94020000;
         bus.bridge.dpu.enabled=2;
         Trial<Bus,Pool> t(bus,pool,images());
-        assert(t.run(M7_REQUIRED)==(direct!=2));
+        assert(t.run(M7_REQUIRED)==(direct!=2 && direct!=11 && direct!=14));
         if (direct>=4) {
             const auto &p=bus.bridge.p;
-            assert(p.tests==2 && p.proven==(direct==4 || direct==7 || direct==8));
-            assert(p.cached==((direct==4 || direct==8) ? 3:0) && p.cached+p.cleaned==3);
-            assert(p.verifiedWB==(direct==4 || direct==8) && p.wbStale==(direct==6 ? 4096u:0u));
-            assert(p.controlStale==(direct==5 || direct>=8 ? 0u:4096u) && !p.unexpected);
-            assert(p.method==(direct==8 ? 2u:direct==4 || direct==7 ? 1u:0u));
+            // A missing timing witness alone is measured three times.
+            assert(p.tests==(direct==5 || direct==9 || direct==10 ? 6u:2u) && p.proven==(bus.snooped() || direct==7));
+            assert(p.cached==(bus.snooped() ? 3:0) && p.cached+p.cleaned==3);
+            assert(p.verifiedWB==bus.snooped() && p.wbStale==(direct==6 ? 4096u:0u));
+            assert(p.controlStale==(direct==5 || (direct>=8 && direct<11) ? 0u:4096u) && !p.unexpected);
+            assert(p.method==(direct==8 ? 2u:bus.snooped() || direct==7 ? 1u:0u));
             assert(p.resident==((direct==5 || direct==9 || direct==10) ? 0u:3u));
         }
+        if (direct==11 || direct==14) {
+            // The pages came back only after the GPU was halted and detached.
+            assert(!bus.pins && bus.halts==1 && t.restored && t.released && !fixture::caller.live && !fixture::caller.wired);
+            fixture::caller={};
+            continue;
+        }
+        assert(!fixture::caller.live && !fixture::caller.wired);
+        fixture::caller={};
         assert(!bus.pins && t.released && t.restored && t.domain.synced==3);
     }
+    // Reads after the fence that an interrupt lengthens once. The check runs
+    // again, at most three times, and only if the controls matched in full.
+    for (auto &c:std::initializer_list<std::array<unsigned,5>>{
+            {8,1,4,2,3},{8,2,4,2,3},{8,3,6,2,3},{4,1,2,1,2},{6,1,2,0,2}}) {
+        Pool pool{};
+        Bus bus(pool,Good,LongSession);
+        bus.directTest=c[0];bus.disturbed=c[1];
+        bus.bridge.dpu.base=0x94020000;
+        bus.bridge.dpu.enabled=2;
+        Trial<Bus,Pool> t(bus,pool,images());
+        assert(t.run(M7_REQUIRED));
+        const auto &p=bus.bridge.p;
+        assert(p.tests==c[2] && p.method==c[3] && p.proven==(c[3]!=0) && p.resident==c[4] && !p.unexpected);
+        assert(p.cached==(c[3] ? 3u:0u) && p.cached+p.cleaned==3 && !p.error);
+        // A round with stale controls is never repeated, whatever its timing.
+        assert(c[0]==8 ? !p.controlStale && !p.wbStale && !bus.disturbed:bus.disturbed==0 && p.controlStale==4096);
+        assert(!fixture::caller.live && !fixture::caller.wired);
+        fixture::caller={};
+        assert(!bus.pins && t.released && t.restored && t.domain.synced==3);
+    }
+    puts("PASS residency check repeated after 1, 2 and 3 interrupted reads, never after stale controls");
+    // The native route: a client's buffers in the window and its command buffers
+    // on the ring, between jobs of the display, and how it fails.
+    for (unsigned mode=1;mode<=7;mode++) {
+        Pool pool{};
+        Bus bus(pool,Good,LongSession);
+        static PresentationLog::Data statistics;
+        statistics={};
+        bus.bridge.trace.data=&statistics;
+        bus.bridge.dpu.base=0x94020000;
+        bus.bridge.dpu.enabled=2;
+        Trial<Bus,Pool> t(bus,pool,images());
+        t.native.pool.origin=0xa00000000ull;
+        bus.nativeTest=mode;bus.nativePool=&t.native.pool;
+        const bool ok=t.run(M7_REQUIRED);
+        const auto &seen=statistics.native.v;
+        assert(ok==(mode==1 || mode==5 || mode==7) && bus.bridge.p.error==(mode==2 ? 34u:mode==3 || mode==4 ? 32u:mode==6 ? 22u:0u));
+        assert(seen[NativeStats::Fail]==bus.bridge.p.error && seen[NativeStats::State]==(mode==5 ? 2u:mode==6 ? 0u:1u));
+        if (mode==3) assert(seen[NativeStats::Rptr]!=seen[NativeStats::Wptr] && seen[NativeStats::Status]==4);
+        // The address of the fault is one of the client's two buffers.
+        if (mode==4) assert(t.faults[0].valid && !t.faults[0].hi && t.faults[0].lo-(nativeUser+0x40000)<=page);
+        // The window's pool goes back with the display's, after the GPU is detached.
+        // On an uncertain stop both stay wired, as the display's pages always did.
+        assert(mode==5 ? !t.native.held:t.native.held==!t.released && t.native.pool.released==t.released);
+        if (mode==1 || mode==5 || mode==7) assert(t.released && t.restored && !t.native.ready);
+        if (mode==7) assert(seen[NativeStats::Stages]==0xf7e && bus.nativeFrames==19);
+        if (mode==1) assert(bus.nativeFrames==42 && bus.nativeWraps>=1 && seen[NativeStats::Completed]==42);
+        // rc14: the stand-in's context has the write-back bank while the session runs, so the leaves were made.
+        if (mode==1) assert(bus.nativeSnooped==1 && seen[NativeStats::Snooped]==2);
+    }
+    puts("PASS native route: window, foreign pages, 42 frames between display jobs, wrap, timeout, stuck CP, fault, no memory");
+    puts("PASS native stages: tables without the GPU, link, frames part by part, register groups one at a time, privileged access skipped, layout and colour cache with their earlier values");
     puts("PASS paired WB witnesses, stale reads, inconclusive control and tiled fallback");
+    puts("PASS images of the caller in place: loads, sampling, store, wrap, yield, denial, lost store and wrong pixels");
     puts("PASS indexed WS screen package, two fenced scanout slots, corrupted private frame rejected");
     for (unsigned mode=0;mode<9;mode++) {
         Pool pool{};
@@ -1325,7 +2089,7 @@ int main(int argc,char **argv) {
     assert(M7Platform(0x100ff,2)==M7_SURFACE_EL2 && !M7Platform(0x100ff,1));
     for (unsigned i=0;i<32;i++) assert(!M7Platform(0x100ff^(1u<<i),2));
     for (auto m:{SurfaceR1,NoCOn,ExistingPll,SurfaceR2,SurfaceR4,AlreadyNormal,SlowStop,Ifpc,AckAfterDrop,RearmAck,Primed,IdleHigh,Hidden,Moving,NoLayer,Unconsumed,SurfaceR7,Undeclared,LongSession}) check(Good,M7_REQUIRED,m);
-    for (unsigned tag:{0x2700231fu,0x2701231fu,0x2702231fu,0x2703231fu,0x2704235fu,0x2705235fu,0x2706235fu,0x2707235fu,0x2708235fu,0x2709235fu,0x270a235fu,0x270b235fu,0x270c235fu,0x270d235fu,0x270e235fu,0x270f235fu,0x2710235fu,0x2711235fu,0x2712235fu,0x2713235fu,0x2714235fu,0x2715235fu,0x2716235fu,0x2717235fu,0x2718235fu,0x2719235fu,0x271a235fu,0x271b235fu,0x271c235fu}) check(Good,tag);
+    for (unsigned tag:{0x2700231fu,0x2701231fu,0x2702231fu,0x2703231fu,0x2704235fu,0x2705235fu,0x2706235fu,0x2707235fu,0x2708235fu,0x2709235fu,0x270a235fu,0x270b235fu,0x270c235fu,0x270d235fu,0x270e235fu,0x270f235fu,0x2710235fu,0x2711235fu,0x2712235fu,0x2713235fu,0x2714235fu,0x2715235fu,0x2716235fu,0x2717235fu,0x2718235fu,0x2719235fu,0x271a235fu,0x271b235fu,0x271c235fu,0x271d235fu,0x271e235fu,0x271f235fu,0x2720235fu,0x2721235fu,0x2722235fu,0x2723235fu,0x2724235fu,0x2725235fu,0x2726235fu,0x2727235fu,0x2728235fu,0x2729235fu,0x272a235fu,0x272b235fu,0x272c235fu,0x272d235fu,0x272e235fu,0x272f235fu,0x2730235fu,0x2731235fu}) check(Good,tag);
     for (unsigned i=0;i<32;i++) check(Good,M7_REQUIRED^(1u<<i));
     for (unsigned i:{1u,2u,48u,49u,50u,51u}) {
         micro[i]^=1;

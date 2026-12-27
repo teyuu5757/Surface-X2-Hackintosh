@@ -216,7 +216,7 @@ int main() {
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             header = root / "GpuImages.h"
-            for name in (FW["TRIANGLE"], FW["WINDOW"], FW["LAYER"]):
+            for name in (FW["TRIANGLE"], FW["WINDOW"], FW["LAYER"], FW["PROGRAM"]):
                 spec = FW["IMAGES"][name]
                 size = spec[0]
                 with self.subTest(name=name), patch.dict(FW["IMAGES"], {name: spec}, clear=True):
@@ -241,6 +241,25 @@ int main() {
             self.assertEqual((ib[905], ib[968]), (blend & 1, 6))
             self.assertEqual((ib[1008], ib[1104], ib[1106]), (0x10080000, 0x10080000, 0x11000000))
             self.assertEqual((ib[1205], ib[1207]), (base+0x4000, 994))
+
+    @unittest.skipUnless(os.environ.get("SURFACE_M7_FIRMWARE"), "local X2-85 capture required")
+    def test_program_destinations(self):
+        root = Path(os.environ["SURFACE_M7_FIRMWARE"])
+        FW["prepare"](root)
+        data = (root / FW["PROGRAM"]).read_bytes()
+        self.assertEqual(len(data), 4*1235*4 + 512 + 11776)
+        # The buffer table follows the longer command list, 64-byte aligned.
+        private = {0x12800000, 0x10080000, 0x11000000}
+        for blend in range(4):
+            base = 0x10090000 + blend*0xc000
+            ib = struct.unpack_from("<1235I", data, blend*1235*4)
+            self.assertEqual((ib[352], ib[360]), (0x12800000, 0x12800000))
+            self.assertEqual((ib[1205], ib[1207]), (base+0x4000, 996))
+            self.assertEqual([v for v in ib if v in (base+0x6000, base+0x8000)], [base+0x6000, base+0x8000])
+            self.assertEqual(private-set(ib), set())
+            for other in range(4):
+                other = 0x10090000 + other*0xc000
+                self.assertTrue(other == base or not any(other <= v < other+0xc000 for v in ib))
 
     @unittest.skipUnless(os.environ.get("SURFACE_M7_FIRMWARE"), "local X2-85 capture required")
     def test_indexed_window_destinations(self):

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 from pathlib import Path
+import re
 import runpy
 import unittest
 
@@ -49,6 +50,95 @@ class TestDrag(unittest.TestCase):
         old=report(s)["automatic"]["command_costs"]
         self.assertNotIn("target_regions",old)
         self.assertEqual(old["by_first_replay"]["attachment"]["commands"],1)
+
+    def test_early_replay_names_its_limit(self):
+        s=sample()
+        # Queue full, then an event. The third lost its write table behind
+        # an unsupported shader, which must stay the first cause.
+        rows=[[i+1,1]+[0]*19 for i in range(3)]
+        rows[0][17]=4|(1<<8)
+        rows[1][17]=4|(6<<8)
+        rows[1][14]=6<<12
+        rows[2][17]=1
+        rows[2][20]=20|(8<<8)
+        rows[2][14]=5|(9<<12)
+        s["costs"]=rows
+        x=report(s)["automatic"]["command_costs"]
+        self.assertEqual(set(x["by_first_replay"]),{"early/queue_encoders","early/event","unsupported/other/stage-20"})
+        self.assertEqual(x["tracking_lost"],dict(event=1,write_table=1))
+        self.assertEqual(x["counts"]["split_attempts"],5)
+        # r30c sent neither field.
+        rows[0][17]=4
+        rows[1][14]=rows[2][14]=0
+        rows[1][17]=0
+        old=report(s)["automatic"]["command_costs"]
+        self.assertIn("early",old["by_first_replay"])
+        self.assertNotIn("tracking_lost",old)
+        rows[1][14]=15<<12
+        with self.assertRaises(ValueError): report(s)
+
+    def test_pending_inputs_and_first_failure(self):
+        s=sample()
+        rows=[[i+1,1]+[0]*19 for i in range(4)]
+        rows[0][17]=6|(15<<8)
+        rows[1][17]=6|((32+23)<<8)
+        rows[2][17]=6|(200<<8)
+        rows[3][17]=6
+        # Two kinds of buffer in one command, above three replays.
+        rows[0][18]=3|(5<<12)
+        rows[1][18]=1|(8<<12)
+        s["costs"]=rows
+        x=report(s)["automatic"]["command_costs"]
+        self.assertEqual(set(x["by_first_replay"]),{"other/submission","other/vertex","other/unknown","other"})
+        self.assertEqual(x["pending_inputs"],dict(shadow_copy=1,caller_pages=0,managed=1,unidentified=1))
+        self.assertEqual(x["counts"]["replayed"],4)
+        # r30c sent none of these.
+        for r in rows: r[17]&=255;r[18]&=4095
+        x=report(s)["automatic"]["command_costs"]
+        self.assertEqual(set(x["by_first_replay"]),{"other"})
+        self.assertNotIn("pending_inputs",x)
+
+    def test_input_conflicts_and_unused_reads(self):
+        s=sample()
+        rows=[[i+1,1]+[0]*19 for i in range(4)]
+        # The same buffer, once behind a shader nobody could read.
+        rows[0][15]=2|(1<<12)
+        rows[1][15]=1|(9<<12)
+        # Pixels read for a command without a single GPU draw, and with one.
+        for r,draws in ((rows[1],0),(rows[2],0),(rows[3],2)):
+            r[8]=73000;r[12]=draws;r[19]=21600
+        s["costs"]=rows
+        x=report(s)["automatic"]["command_costs"]
+        self.assertEqual(x["input_conflicts"],dict(same_buffer=2,shared_pages=0,written_texture=0,unknown_access=1))
+        self.assertEqual(x["counts"]["shared_reads"],3)
+        self.assertEqual((x["unused_reads"]["commands"],x["unused_reads"]["kib"]),(2,43200))
+        self.assertEqual(x["unused_reads"]["read"]["max_ms"],73.0)
+        for r in rows: r[15]&=4095;r[19]=0
+        x=report(s)["automatic"]["command_costs"]
+        self.assertFalse({"input_conflicts","unused_reads"}&set(x))
+
+    def test_trace_reasons(self):
+        source=(Path(__file__).resolve().parents[1]/"metal-plugin/SurfaceDraw.h").read_text()
+        table=source.split("traceReasons[]={",1)[1].split("};",1)[0]
+        names=[s.strip().strip('"') for s in table.split(",")]
+        module=runpy.run_path(str(Path(__file__).resolve().parents[1]/"drag_report.py"))
+        self.assertEqual(names,[s.strip() for s in module["TRACE_REASONS"].split(",")])
+        self.assertLessEqual(len(names),64)
+        # Every reason either class can give at a draw is listed.
+        folder=Path(__file__).resolve().parents[1]/"metal-plugin"
+        trace=(folder/"SurfaceTrace.h").read_text().split("class Graph",1)[1]
+        used=set(re.findall(r'fail\("([a-z ]+)"\)',trace))
+        used|={"pack "+s for s in re.findall(r'refuse\("([a-z ]+)"\)',(folder/"SurfaceProgram.h").read_text())}
+        self.assertEqual(used,set(names))
+        s=sample()
+        rows=[[i+1,1]+[0]*19 for i in range(3)]
+        rows[0][17]=6|(64<<8)
+        rows[1][17]=6|((128+len(names)-1)<<8)
+        rows[2][17]=6|((64+len(names))<<8)
+        s["costs"]=rows
+        x=report(s)["automatic"]["command_costs"]["by_first_replay"]
+        self.assertEqual(set(x),{"other/trace_"+names[0].replace(" ","_"),
+                                 "other/trace_vertex_"+names[-1].replace(" ","_"),"other/unknown"})
 
     def test_tiers_and_manual(self):
         s=sample()

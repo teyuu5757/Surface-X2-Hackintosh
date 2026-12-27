@@ -9,7 +9,7 @@ import subprocess as sp
 import tempfile
 
 REV = "4dd4027498bb24ceaf84b9903b94004a89b9d973"
-NAME = "SurfaceMetalR30"
+NAME = "SurfaceMetalRC21"
 HERE = Path(__file__).resolve().parent
 
 
@@ -21,7 +21,7 @@ def encoders(src):
             raise ValueError("unexpected encoder entry " + a[:50])
         src = src.replace(a, b)
 
-    change('@interface XcmRenderPipeline :', '#include "SurfaceAIR.h"\n@interface XcmRenderPipeline :')
+    change('@interface XcmRenderPipeline :', '#include "SurfaceProgram.h"\nnamespace surface29 {struct Traced;}\n@interface XcmRenderPipeline :')
     change('    Xm2vDepthStencil *_handle;', '    Xm2vDepthStencil *_handle;\n    BOOL _s29Neutral; MTLDepthStencilDescriptor *_s29Depth;')
     change('    return ds ? [[XcmDepthStencil alloc] initWithHandle:ds device:self] : nil;',
            """    if (!ds) return nil;
@@ -37,7 +37,7 @@ def encoders(src):
         desc.depthCompareFunction==MTLCompareFunctionAlways &&
         inert(desc.frontFaceStencil) && inert(desc.backFaceStencil);
     return state;""")
-    change('    Xm2vSampler *_handle;' , '    Xm2vSampler *_handle;\n    unsigned _s29Filter;')
+    change('    Xm2vSampler *_handle;' , '    Xm2vSampler *_handle;\n    unsigned _s29Filter;\n    surface29::trace::SamplerState _s31Sampler;')
     change('    return s ? [[XcmSampler alloc] initWithHandle:s device:self] : nil;',
            """    XcmSampler *sam=s ? [[XcmSampler alloc] initWithHandle:s device:self] : nil;
     if (sam && desc.sAddressMode==MTLSamplerAddressModeClampToEdge &&
@@ -46,6 +46,20 @@ def encoders(src):
         desc.compareFunction==MTLCompareFunctionNever)
         sam->_s29Filter=(desc.magFilter==MTLSamplerMinMagFilterLinear ? 2:1) |
             (desc.normalizedCoordinates ? 0:4);
+    if (sam) {
+        // Everything Program.metal samples. Anisotropy, comparison, mixed
+        // filters and border colours stay with the original renderer.
+        auto wrap=[](MTLSamplerAddressMode m) -> uint8_t {
+            return m==MTLSamplerAddressModeClampToZero ? 0:m==MTLSamplerAddressModeClampToEdge ? 1:
+                   m==MTLSamplerAddressModeRepeat ? 2:m==MTLSamplerAddressModeMirrorRepeat ? 3:7;
+        };
+        auto &q=sam->_s31Sampler;
+        q.s=wrap(desc.sAddressMode);q.t=wrap(desc.tAddressMode);
+        q.linear=desc.magFilter==MTLSamplerMinMagFilterLinear;q.pixel=!desc.normalizedCoordinates;
+        q.mips=desc.mipFilter!=MTLSamplerMipFilterNotMipmapped;
+        q.valid=q.s<=3 && q.t<=3 && desc.minFilter==desc.magFilter && desc.maxAnisotropy==1 &&
+            desc.compareFunction==MTLCompareFunctionNever;
+    }
     return sam;""")
     change('    void *directPfn = directDylib.empty() ? nullptr : xcmLoadDirectDriver(directDylib);',
            """    void *directPfn = directDylib.empty() ? nullptr : xcmLoadDirectDriver(directDylib);
@@ -110,6 +124,81 @@ def encoders(src):
     static void observe(ExecStat field,unsigned n=1) {
         execCounts[unsigned(field)].fetch_add(n,std::memory_order_relaxed);
     }
+    // Where a pass was refused first: a source line of this plug-in, counted
+    // by the state of its command. STATE 0: everything before it ran on the
+    // GPU. 1: after a replayed pass. 2: not tried. 3: accepted. 4: counts of
+    // whole commands, see drain(). 5: a call or a pass that waits in the
+    // queue for the original encoder. 6: the original encoder was opened
+    // while the command was still being encoded. Nothing of a
+    // shader, a resource or a pixel is recorded. The counters of rc3 could
+    // not tell which of some forty checks ends the GPU part of a command.
+    struct Sites {
+        static constexpr unsigned slots=192;
+        std::atomic<uint64_t> key[slots]{};
+        std::atomic<unsigned> count[slots]{},lost{0},total{0};
+        static thread_local uint64_t first;
+        // Two letters of the file name and the line.
+        static uint64_t code(const char *file,unsigned line) {
+            const char *name=file;
+            for (const char *p=file;*p;p++) if (*p=='/') name=p+1;
+            if (!strncmp(name,"Surface",7)) name+=7;
+            const uint64_t a=name[0] ? uint8_t(name[0]):'?',b=name[0] && name[1] ? uint8_t(name[1]):'?';
+            return a<<48|b<<40|(line&0xffffff);
+        }
+        void add(unsigned state,uint64_t site) {
+            const uint64_t k=uint64_t(state+1)<<56|site;
+            ++total;
+            for (unsigned i=0,at=unsigned((k*0x9e3779b97f4a7c15ull)>>40)%slots;i<slots;i++,at=(at+1)%slots) {
+                uint64_t seen=key[at].load(std::memory_order_relaxed);
+                if (!seen && key[at].compare_exchange_strong(seen,k)) seen=k;
+                if (seen==k) {count[at].fetch_add(1,std::memory_order_relaxed);return;}
+            }
+            ++lost;
+        }
+        // " STATE FILE LINE=COUNT" for each site, most frequent first, in
+        // parts of at most LIMIT characters.
+        template<class F> void report(size_t limit,F &&emit) const {
+            struct Row {uint64_t key;unsigned n;};
+            Row rows[slots];
+            unsigned n=0;
+            for (unsigned i=0;i<slots;i++) if (auto k=key[i].load()) rows[n++]={k,count[i].load()};
+            std::sort(rows,rows+n,[](const Row &a,const Row &b) {return a.n>b.n || (a.n==b.n && a.key<b.key);});
+            std::string part;
+            for (unsigned i=0;i<n;i++) {
+                char item[48];
+                snprintf(item,sizeof(item)," %u%c%c%u=%u",unsigned(rows[i].key>>56)-1,char(rows[i].key>>48),
+                         char(rows[i].key>>40),unsigned(rows[i].key&0xffffff),rows[i].n);
+                if (part.size()+strlen(item)>limit) {emit(part);part.clear();}
+                part+=item;
+            }
+            if (!part.empty()) emit(part);
+        }
+    };
+    static Sites sites;
+    thread_local uint64_t Sites::first=0;
+    static bool stop(const char *file=__builtin_FILE(),unsigned line=__builtin_LINE()) {
+        if (!Sites::first) Sites::first=Sites::code(file,line);
+        return false;
+    }
+    // Selectors that the recorder does not know and passes on, by name. These
+    // are names of the Metal interface, nothing of the caller. WAITED: kept
+    // in the queue. OPENED: the original encoder had to be opened for it.
+    struct Names {
+        static constexpr unsigned slots=24;
+        struct Row {std::atomic<SEL> name{nullptr};std::atomic<unsigned> waited{0},opened{0};} rows[slots];
+        std::atomic<unsigned> lost{0},total{0};
+        void add(SEL name,bool waits) {
+            ++total;
+            for (auto &row:rows) {
+                SEL seen=row.name.load(std::memory_order_relaxed);
+                if (!seen && row.name.compare_exchange_strong(seen,name)) seen=name;
+                if (seen==name) {++(waits ? row.waited:row.opened);return;}
+            }
+            ++lost;
+        }
+    };
+    static Names names;
+    static void forwarded(SEL name,bool waits) {names.add(name,waits);}
     enum class Why : unsigned {
         FCInit,FCMeta,FCType,FCStore,FCGuard,FCLimit,FCOK,FCBad,
         Read,Gather,Sample,Math,Cast,Clamp,Half,Other,
@@ -137,7 +226,11 @@ def encoders(src):
     enum RouteStat {Thin,Fat,Wrapped,NoData,NoAir,BadLib,NoEntry,WrongStage,Duplicate,BadRange,
                     BadHash,BadBC,VS,FS,HalfPS,NarrowPS,BadTarget,BadShape,BadView,Texture,Sampler,
                     Matrix,Indices,Vertex,Fragment,Readback,Mixed,Instance,BadAttr,Source,Packed8};
-    static bool refused(RouteStat reason) {++routeCounts[reason];return false;}
+    static thread_local unsigned lastRefusal=0;
+    static bool refused(RouteStat reason,const char *file=__builtin_FILE(),unsigned line=__builtin_LINE()) {
+        stop(file,line);
+        ++routeCounts[reason];lastRefusal=Cost::Refused+reason;return false;
+    }
     enum PipeStat {NoFragment,DepthFormat,ExtraFormat,Masked,SRGB,FloatTarget,OtherFormat,
                    DepthActive,ExtraActive,BadAttachment,Loaded,Replayed,Queued,QueueOK,Pending,Partial};
     // Keep the render pass associated with its command buffer and color
@@ -148,22 +241,40 @@ def encoders(src):
         cb->_s29Surface=sid;
         cb->_s29Kinds|=kind;
     }
-    // Legacy render buffers may be writable, even if the deferred draw
-    // only needs an index buffer. Remember bindings, not just attachments.
-    static void exposed(XcmCommandBuffer *cb,id resource) {
+    // Buffers a legacy render pass may write, even if the deferred draw only
+    // needs an index buffer. GUESSED: its shader could not be read.
+    static void exposed(XcmCommandBuffer *cb,id resource,bool guessed=false) {
         if (!cb || !resource || cb->_s30OpaqueBuffers) return;
         auto *b=(XcmBuffer *)resource;
-        if (![b isKindOfClass:XcmBuffer.class] || !b->_handle || b->_fallbackPtr) {
+        if (![b isKindOfClass:XcmBuffer.class] || !b->_handle) {
             cb->_s30OpaqueBuffers=YES;return;
         }
-        for (unsigned i=0;i<cb->_s30Bound;i++) if (cb->_s30Buffers[i]==b) return;
-        if (cb->_s30Bound==16) {cb->_s30OpaqueBuffers=YES;return;}
-        cb->_s30Buffers[cb->_s30Bound++]=b;
+        for (unsigned i=0;i<cb->_s30Bound;i++) if (cb->_s30Buffers[i]==b) {
+            cb->_s33Guessed[i]=cb->_s33Guessed[i] && guessed;
+            return;
+        }
+        if (cb->_s30Bound==Cost::MaxAccesses) {cb->_s30OpaqueBuffers=YES;return;}
+        cb->_s30Buffers.push_back(b);cb->_s33Guessed.push_back(guessed);++cb->_s30Bound;
+    }
+    // A binding matters together with a pipeline whose stage may write its
+    // slot, whichever of the two is set last. rc1 took every binding for a
+    // write, and Core Animation binds one buffer in all passes of a frame.
+    static void bound(XcmCommandBuffer *cb,XcmRenderPipeline *pipeline,unsigned stage,NSUInteger slot,id resource) {
+        if (!pipeline) return;
+        if (!pipeline->_s33Access) exposed(cb,resource,true);
+        else if (slot>=31 || pipeline->_s33Writes[stage]>>slot&1) exposed(cb,resource);
+    }
+    // Writes that can no longer be listed. Every later proof of
+    // independence must fail, whatever the reason was.
+    static void untracked(XcmCommandBuffer *cb,Cost::Detail reason) {
+        if (!cb) return;
+        cb->_s29UnknownWrites=YES;
+        cb->_s30Cost.lost(reason);
     }
 }
 @interface XcmComputeEncoder :""")
     # Only the regular allocate/copy constructors create standalone storage.
-    # The NoCopy, imported and IOSurface-backed constructors stay untrusted.
+    # Every other buffer is judged by its pages (SurfaceMemory.h).
     change('    Xm2vBuffer *_handle;', '    Xm2vBuffer *_handle;\n    BOOL _s30Owned;')
     change('    return b ? [[XcmBuffer alloc] initWithHandle:b device:self options:opts] : nil;',
            """    XcmBuffer *owned=b ? [[XcmBuffer alloc] initWithHandle:b device:self options:opts] : nil;
@@ -186,7 +297,9 @@ def encoders(src):
            """    _curPso = (XcmRenderPipeline *)pipelineState;
     if (_cmdBuf && !_curPso->_s29Eligible && !_curPso->_s29Triangle &&
         !_cmdBuf->_s30Cost.fields[surface29::Cost::Pipeline])
-        _cmdBuf->_s30Cost.fields[surface29::Cost::Pipeline]=_curPso->_s30Reject;""")
+        _cmdBuf->_s30Cost.fields[surface29::Cost::Pipeline]=_curPso->_s30Reject;
+    for (NSNumber *slot in _vbufs) surface29::bound(_cmdBuf,_curPso,0,slot.unsignedIntegerValue,_vbufs[slot]);
+    for (NSNumber *slot in _fbufs) surface29::bound(_cmdBuf,_curPso,1,slot.unsignedIntegerValue,_fbufs[slot]);""")
     change('        if (!ok) fprintf(stderr, "XCM drawPrimitives FAILED:',
            '''        if (ok && vertexCount && instanceCount) surface29::encoded(_cmdBuf,_s29Target,1);
         if (!ok) fprintf(stderr, "XCM drawPrimitives FAILED:''')
@@ -241,27 +354,34 @@ def encoders(src):
         }
     }
     if (view && _iosurface && levelRange.location == 0 && sliceRange.location == 0) {""")
-    change('@interface XcmCommandBuffer : XcmObject {', '#include "SurfaceCost.h"\n@interface XcmCommandBuffer : XcmObject {')
+    change('@interface XcmCommandBuffer : XcmObject {', '#include "SurfaceCost.h"\n#include "SurfaceMemory.h"\n#include "SurfaceStore.h"\n@interface XcmCommandBuffer : XcmObject {')
     change('    BOOL _committed;', """    BOOL _committed;
     surface29::Cost _s30Cost;
     unsigned _s30Published;
     BOOL _s30OpaqueBuffers;
     unsigned _s30Bound;
-    XcmBuffer *_s30Buffers[16];
+    std::vector<XcmBuffer *> _s30Buffers;
+    std::vector<bool> _s33Guessed; // same order
+    std::vector<surface29::Memory> _s30Pages; // identified on demand, same order
     unsigned _s30Originals,_s30Routes;
     BOOL _s29Mixed,_s29Draining,_s29Blocked;
-    unsigned _s29OrderedJobs,_s29MixedJobs,_s29OrderedBytes;
+    unsigned _s29OrderedJobs,_s29MixedJobs;
+    size_t _s32Images;
     BOOL _s29Multiple;
     unsigned _s29Surface,_s29Kinds;
     unsigned _s29Loads;
     id _s29Render;
     NSMutableArray *_s29Prior;
+    NSUInteger _s30QueuedOps;
     BOOL _s29First,_s29UnknownWrites;
     unsigned _s29Count;
-    XcmTexture *_s29Writes[16];
-    NSUInteger _s30WrittenMip[16],_s30WrittenSlice[16];""")
+    std::vector<XcmTexture *> _s29Writes;
+    std::vector<NSUInteger> _s30WrittenMip,_s30WrittenSlice;
+    std::vector<surface29::Store> _s33Stores; // not encoded yet
+    unsigned _s33Turn;""")
     change('    NSData *_metallibData;', '    NSData *_metallibData;\n    BOOL _s29Source;')
-    change('    Xm2vRenderPipeline *_handle;', '    Xm2vRenderPipeline *_handle;\n    BOOL _s29Triangle,_s29Eligible;\n    unsigned _s30Reject;\n    std::vector<surface29::air::Plan> _s29Programs[3]; uint32_t _s29Colors; MTLPixelFormat _s29Formats[3];\n    surface29::air::Condition _s29Test[2];\n    MTLVertexDescriptor *_s29Layout;\n    MTLPixelFormat _s29Format;\n    unsigned _s29Write;')
+    change('    NSString *_sourceName;', '    NSString *_sourceName;\n    unsigned _s33Access,_s33Writes; // 0 not read yet, 1 unknown, 2 slots it may write')
+    change('    Xm2vRenderPipeline *_handle;', '    Xm2vRenderPipeline *_handle;\n    BOOL _s29Triangle,_s29Eligible;\n    unsigned _s30Reject;\n    BOOL _s33Access;\n    unsigned _s33Writes[2]; // slots each stage may write\n    std::vector<surface29::air::Plan> _s29Programs[3]; uint32_t _s29Colors; MTLPixelFormat _s29Formats[3];\n    surface29::air::Condition _s29Test[2];\n    MTLVertexDescriptor *_s29Layout;\n    MTLPixelFormat _s29Format;\n    unsigned _s29Write;\n    BOOL _s31Fixed,_s32Blend;\n    std::shared_ptr<surface29::Traced> _s31Traced;')
     change('    return xcmDev_newLibraryFromNSData(self, metallib, "source", error);',
            """    id lib=xcmDev_newLibraryFromNSData(self, metallib, "source", error);
     if (!options && [lib isKindOfClass:XcmLibrary.class] && [source isEqual:surface29::source()])
@@ -270,33 +390,49 @@ def encoders(src):
     change('    if (rp) {\n        rp->_vName', """    if (rp) {
         rp->_s29Triangle=surface29::pipeline(desc);
         if (!rp->_s29Triangle) rp->_s29Eligible=surface29::lower(desc,rp);
+        surface29::accesses(desc,rp);
         rp->_vName""")
     change('- (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)desc {',
            """- (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)desc {
     if (!_s30Cost.opened) _s30Cost.opened=surface29::Cost::now();
     S29Layer *prior=_s29Render;
-    bool room=_s29Prior.count+unsigned(prior!=nil)<8;
-    if (!room) ++surface29::diagCounts[surface29::Limit];
+    const unsigned full=surface29::queueFull(self);
+    if (full==surface29::Cost::QueueEncoders || full==surface29::Cost::QueueOps) ++surface29::diagCounts[surface29::Limit];
     bool split=_s29Mixed && !_s29Blocked && desc &&
         (desc.colorAttachments[0].loadAction!=MTLLoadActionLoad || prior ||
          (_s29Count && !_s29UnknownWrites));
-    bool available=_handle && (!_s29Mixed || split) && room && (!prior || (prior->ended && !prior->original));
+    bool available=_handle && (!_s29Mixed || split) && !full;
     unsigned attachmentCheck=0;
-    if (available && (surface29::simple(desc) || surface29::candidate(desc,&attachmentCheck,true))) {
+    const bool fits=available && (surface29::simple(desc) || surface29::candidate(desc,&attachmentCheck,true));
+    // A pass whose attachments the GPU path cannot take waits in the queue
+    // too and is replayed at commit. Opening the original encoder here would
+    // hand every pass queued before it to the CPU untried.
+    if (fits || (available && desc && surface29::active.load())) {
         S29Layer *encoder=[S29Layer new];
         encoder->ops=[NSMutableArray array];\n        encoder->cb=self;
         encoder->pass=[desc copy];
+        if (!fits) {
+            encoder->replayOnly=YES;
+            _s30Cost.first(surface29::Cost::Attachment,0,attachmentCheck);
+            ++surface29::airCounts[27];
+            ++surface29::pipeCounts[surface29::BadAttachment];
+            surface29::sites.add(5,surface29::Sites::code("ea",attachmentCheck));
+        }
         if (prior) {
-            if (!_s29Prior) _s29Prior=[NSMutableArray array];
-            [_s29Prior addObject:prior];
+            surface29::enqueue(self,prior,prior->ops.count);
             ++surface29::pipeCounts[surface29::Queued];
         }
         _s29Render=encoder;
-        [self retainResource:desc.colorAttachments[0].texture];
+        if (desc.colorAttachments[0].texture) [self retainResource:desc.colorAttachments[0].texture];
         return (id<MTLRenderCommandEncoder>)encoder;
     }
     if (surface29::active.load()) {
-        _s30Cost.first(available ? surface29::Cost::Attachment:surface29::Cost::Early,0,attachmentCheck);
+        // A pass without a queue limit is early only behind a prefix.
+        unsigned check=available ? attachmentCheck:full ?: !_handle ? unsigned(surface29::Cost::NoCommand):
+            _s30Cost.detail() ?: unsigned(surface29::Cost::LegacyPass);
+        _s30Cost.first(available ? surface29::Cost::Attachment:surface29::Cost::Early,0,check);
+        // 1 the queue is full, 2 a mixed command whose target must be loaded, 3 no command.
+        surface29::sites.add(6,surface29::Sites::code("en",full ? 1:_handle ? 2:3));
         ++surface29::airCounts[available ? 27:28];
         if (available) ++surface29::pipeCounts[surface29::BadAttachment];
         else if (_s29Mixed) ++surface29::routeCounts[surface29::Mixed];
@@ -328,17 +464,20 @@ def encoders(src):
     change(src[start:end],blit)
     change('- (id<MTLBlitCommandEncoder>)blitCommandEncoder {', """- (id<MTLBlitCommandEncoder>)blitCommandEncoder {
     S29Layer *prior=_s29Render;
-    if (_handle && surface29::active.load() && !_s29Mixed &&
-        _s29Prior.count+unsigned(prior!=nil)<8 && (!prior || (prior->ended && !prior->original))) {
+    const unsigned full=surface29::queueFull(self);
+    if (_handle && surface29::active.load() && !_s29Mixed && !full) {
         if (prior) {
-            if (!_s29Prior) _s29Prior=[NSMutableArray array];
-            [_s29Prior addObject:prior];
+            surface29::enqueue(self,prior,prior->ops.count);
             ++surface29::pipeCounts[surface29::Queued];
             _s29Render=nil;
         }
         S29Blits *enc=[S29Blits new];
         enc->cb=self;enc->ops=[NSMutableArray array];
         return (id<MTLBlitCommandEncoder>)enc;
+    }
+    if (full && !_s29Mixed && surface29::active.load()) {
+        if (full!=surface29::Cost::Unended && full!=surface29::Cost::Converted) ++surface29::diagCounts[surface29::Limit];
+        _s30Cost.first(surface29::Cost::Early,0,full);
     }
     return [self s29LegacyBlit];
 }
@@ -356,18 +495,18 @@ def encoders(src):
     ++surface29::rendering;
     Xm2vRenderPassDesc rd = {};''')
     change('    xm2v_render_encoder_set_vertex_texture(_handle, th, (uint32_t)index);',
-           '''    if (th && ([texture usage]&MTLTextureUsageShaderWrite)) _cmdBuf->_s29UnknownWrites=YES;
+           '''    if (th && ([texture usage]&MTLTextureUsageShaderWrite)) surface29::untracked(_cmdBuf,surface29::Cost::ShaderWrite);
     xm2v_render_encoder_set_vertex_texture(_handle, th, (uint32_t)index);''')
     change('    if (!xm2v_render_encoder_set_fragment_texture(_handle, th, (uint32_t)index))',
-           '''    if (th && ([texture usage]&MTLTextureUsageShaderWrite)) _cmdBuf->_s29UnknownWrites=YES;
+           '''    if (th && ([texture usage]&MTLTextureUsageShaderWrite)) surface29::untracked(_cmdBuf,surface29::Cost::ShaderWrite);
     if (!xm2v_render_encoder_set_fragment_texture(_handle, th, (uint32_t)index))''')
     change('        xm2v_render_encoder_use_texture(_handle, xt->_handle,',
-           '''        if (u & MTLResourceUsageWrite) _cmdBuf->_s29UnknownWrites=YES;
+           '''        if (u & MTLResourceUsageWrite) surface29::untracked(_cmdBuf,surface29::Cost::ShaderWrite);
         xm2v_render_encoder_use_texture(_handle, xt->_handle,''')
-    for call, resource in (('    xm2v_render_encoder_set_vertex_buffer(', 'buffer'),
-                           ('    if (!xm2v_render_encoder_set_fragment_buffer(', 'buffer'),
-                           ('        xm2v_render_encoder_use_buffer(', 'r')):
-        change(call, f'    surface29::exposed(_cmdBuf,{resource});\n'+call)
+    for call, record in (('    xm2v_render_encoder_set_vertex_buffer(', 'bound(_cmdBuf,_curPso,0,index,buffer)'),
+                         ('    if (!xm2v_render_encoder_set_fragment_buffer(', 'bound(_cmdBuf,_curPso,1,index,buffer)'),
+                         ('        xm2v_render_encoder_use_buffer(', 'exposed(_cmdBuf,r)')):
+        change(call, f'    surface29::{record};\n'+call)
     change('    [self retainResource:event];',
            '    surface29::barrier(self,3);\n    [self retainResource:event];', 3)
     change('        needsWait = (nSched || nComp || nDirty || nRet);',
@@ -473,6 +612,8 @@ def build(repo, cpu, output):
         for arch in ("arm64", "arm64e"):
             sp.run(["/usr/bin/clang++", "-arch", arch, "-mmacosx-version-min=27.0", "-bundle",
                     "-O2", "-std=c++20", "-fobjc-arc", "-isysroot", sdk,
+                    # The sites report names source files: none with a path of this machine.
+                    "-ffile-prefix-map="+str(HERE)+"=.", "-ffile-prefix-map="+str(p)+"=.",
                     "-F"+str(sdk/"System/Library/PrivateFrameworks"), "-I", HERE, "-I",
                     src/"xnu-m2v-bridge/include", frontend, "-L", bits/"Frameworks", "-lxnu_m2v",
                     "-Wl,-rpath,@loader_path/../../../XnuCpuMetal.bundle/Contents/Frameworks",

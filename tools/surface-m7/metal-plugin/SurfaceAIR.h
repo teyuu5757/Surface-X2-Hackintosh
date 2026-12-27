@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <dlfcn.h>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -160,6 +161,8 @@ struct Module {
     bool pixelLinear=false,pixelZero=false,borderLinear=false,specialized=false,missingFlag=false;
     std::string vary;
     std::vector<std::string> outputs;
+    U returns=0,colorIndex[3]{}; // aggregate fields of the colour outputs
+    bool output=false;
     Module(Reader &reader):r(reader) {}
     ~Module() {if (m) r.DisposeModule(m); if (ctx) r.ContextDispose(ctx);}
     U op(V v) {return v && r.IsAInstruction(v) ? r.GetInstructionOpcode(v):0;}
@@ -274,6 +277,7 @@ struct Module {
     std::vector<std::pair<std::string,bool>> predicates;
     std::vector<std::pair<std::string,U>> attributes;
     U maskedTargets=0,signatureBit=0,colors=0;
+    U mainTarget=0; // the one color output a pipeline without output 0 has
     V colorValue[3]{};
     bool fail(Failure f) {failure=f;return false;}
     std::string symbol(V v) {
@@ -984,8 +988,9 @@ struct Module {
         return r.GetTypeKind(t)==13 && r.GetVectorSize(t)==4 && r.GetTypeKind(r.GetElementType(t))==1 &&
                !isHalf(arg(v,0)) && width(arg(v,0))==4;
     }
-    bool parse(const char *data,size_t n,const char *name,bool vertex,const Flags &flags={},U arm=0,
-               const std::vector<std::string> *live=nullptr) {
+    // Bitcode, function constants and the entry signature. The control flow
+    // is still the original one. SurfaceTrace.h starts from here.
+    bool open(const char *data,size_t n,const char *name,bool vertex,const Flags &flags={}) {
         if (!r.ready || !name || n<20 || n>512*1024 ||
             (memcmp(data,"BC\xc0\xde",4) && memcmp(data,"\xde\xc0\x17\x0b",4))) return false;
         ctx=r.ContextCreate();
@@ -1040,7 +1045,7 @@ struct Module {
         };
         const auto key="!{ptr @"+std::string(name)+", !";
         auto at=ir.find(key);
-        U out=0,in=0,colorIndex[3]{},returns=0;
+        U out=0,in=0;
         if (at==ir.npos || ir.find(key,at+1)!=ir.npos ||
             sscanf(ir.c_str()+at+key.size(),"%u, !%u}",&out,&in)!=2) return fail(Signature);
         // Only index 0 of a colour attachment. Never drop a live
@@ -1056,7 +1061,6 @@ struct Module {
                 if (slot.starts_with("ptr addrspace(2) @"+a.first+", i32 0,")) return a.second;
             return 8;
         };
-        bool output=false;
         for (U inputs:{0u,1u}) {
             auto list=record(inputs ? in:out);
             U count=0;
@@ -1101,13 +1105,19 @@ struct Module {
                     }
                     colors|=1u<<rt;
                     colorIndex[rt]=count;
-                    if (!rt) output=true;
+                    if (rt==mainTarget) output=true;
                 }
                 ++count;
             }
             if (inputs && count!=r.CountParams(fn)) return fail(Signature);
             if (!inputs) returns=count;
         }
+        return true;
+    }
+    bool parse(const char *data,size_t n,const char *name,bool vertex,const Flags &flags={},U arm=0,
+               const std::vector<std::string> *live=nullptr,const std::function<void()> &opened={}) {
+        if (!open(data,n,name,vertex,flags)) return false;
+        if (opened) opened();
         // Both draw entry points enforce instanceCount==1, baseInstance==0.
         if (vertex && r.canFold) for (U i=0;i<r.CountParams(fn);i++) {
             if (args[i].find("\"air.instance_id\"")==std::string::npos) continue;

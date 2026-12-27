@@ -952,7 +952,8 @@ def journals(data):
         directory /= name
         if directory.is_symlink() or not directory.is_dir():
             return
-    for file in sorted(directory.glob("surface-m61-[0-9][0-9].log")):
+    # rc14: after the 64 two-digit names, four digits (Journal.h).
+    for file in sorted(directory.glob("surface-m61-[0-9][0-9].log")) + sorted(directory.glob("surface-m61-[0-9][0-9][0-9][0-9].log")):
         if not stat.S_ISREG(file.lstat().st_mode):
             continue
         fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)

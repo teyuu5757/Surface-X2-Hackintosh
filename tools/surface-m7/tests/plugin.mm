@@ -19,7 +19,7 @@ int main(int argc, char **argv) {
             fprintf(stderr,"load: %s\n",error.localizedDescription.UTF8String);
             return 1;
         }
-        Class cls=[b classNamed:@"SurfaceMetalR30Device"];
+        Class cls=[b classNamed:@"SurfaceMetalRC21Device"];
         assert(cls && cls==[b principalClass] && [cls isSubclassOfClass:NSClassFromString(@"_MTLDevice")]);
         id<MTLDevice> device=(id<MTLDevice>)[(id<SurfaceDeviceFactory>)[cls alloc] initWithAcceleratorPort:0];
         assert(device && [device conformsToProtocol:@protocol(MTLDevice)]);
@@ -92,6 +92,59 @@ int main(int argc, char **argv) {
             [dst getBytes:pixels.data() bytesPerRow:256 fromRegion:all mipmapLevel:0];
             for (auto v:pixels) assert(v==(mixed==2 ? 0xffff0000:0xff4080bf));
         }
+        // Calls that only the original encoder can do wait in the queue with
+        // their pass. Three passes on three targets, the second one with such
+        // a call: nothing changes before the commit, and all three are right
+        // after it. KIND 2 has a pointer argument and cannot wait. KIND 6 has
+        // no such call, but a target wider than the GPU path takes.
+        for (unsigned kind=0;kind<7;kind++) {
+            id<MTLTexture> tex[3];
+            std::vector<uint32_t> pixels(4160*64,0xfbeabd61);
+            for (auto &t:tex) {
+                const NSUInteger wide=kind==6 && &t==&tex[1] ? 4160:64;
+                MTLRegion all=MTLRegionMake2D(0,0,wide,64);
+                auto *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                             width:wide height:64 mipmapped:NO];
+                desc.storageMode=MTLStorageModeShared;
+                desc.usage=MTLTextureUsageRenderTarget;
+                t=[device newTextureWithDescriptor:desc];
+                assert(t);
+                [t replaceRegion:all mipmapLevel:0 withBytes:pixels.data() bytesPerRow:wide*4];
+            }
+            id<MTLCommandBuffer> cb=[queue commandBuffer];
+            for (unsigned i=0;i<3;i++) {
+                auto *pass=[MTLRenderPassDescriptor renderPassDescriptor];
+                pass.colorAttachments[0].texture=tex[i];
+                pass.colorAttachments[0].loadAction=MTLLoadActionClear;
+                pass.colorAttachments[0].storeAction=MTLStoreActionStore;
+                pass.colorAttachments[0].clearColor=MTLClearColorMake(i==0,i==1,i==2,1);
+                id<MTLRenderCommandEncoder> enc=[cb renderCommandEncoderWithDescriptor:pass];
+                assert(enc);
+                [enc setViewport:(MTLViewport){0,0,double(tex[i].width),64,0,1}];
+                if (i==1 && kind<6) {
+                    MTLViewport one={0,0,64,64,0,1};
+                    uint8_t large[8192]={};
+                    if (kind==0) [enc setCullMode:MTLCullModeBack];
+                    if (kind==1) [enc setDepthBias:0 slopeScale:0 clamp:0];
+                    if (kind==2) [enc setViewports:&one count:1];
+                    if (kind==3) [enc setTriangleFillMode:MTLTriangleFillModeLines];
+                    if (kind==4) [enc setVertexBytes:large length:sizeof(large) atIndex:1];
+                    if (kind==5) {[enc setDepthClipMode:MTLDepthClipModeClip];[enc setCullMode:MTLCullModeFront];}
+                    [enc setScissorRect:(MTLScissorRect){0,0,64,64}];
+                }
+                [enc endEncoding];
+            }
+            const auto same=[&](id<MTLTexture> t,uint32_t want) {
+                const NSUInteger w=t.width;
+                std::fill(pixels.begin(),pixels.end(),0u);
+                [t getBytes:pixels.data() bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,64) mipmapLevel:0];
+                for (size_t k=0;k<w*64;k++) assert(pixels[k]==want);
+            };
+            for (auto t:tex) same(t,0xfbeabd61);
+            [cb commit];[cb waitUntilCompleted];
+            assert(cb.status==MTLCommandBufferStatusCompleted);
+            for (unsigned i=0;i<3;i++) same(tex[i],i==0 ? 0xffff0000:i==1 ? 0xff00ff00:0xff0000ff);
+        }
         // A padded mask and a full desktop both exercise attachment clears
         // outside the 64x64 shader probe. Inspect every row, including the
         // last, shorter stripe. Abandoned commands must leave pixels alone.
@@ -131,6 +184,7 @@ int main(int argc, char **argv) {
         }
         puts("PASS padded R8 and 2880x1920 BGRA load, last stripe and abandoned buffer");
         puts("PASS render texture clear, mixed pass, deferred commit and readback");
+        puts("PASS calls and a target for the original encoder kept in the queue, order and pixels of three passes");
         puts("PASS local Metal plug-in, six uploads, five copies, deferred fill, dependency and mixed blits");
     }
 }

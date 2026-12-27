@@ -394,7 +394,7 @@ IOReturn SurfaceDisplay::get_timing_attributes_gated(IOMFB::RefreshTimingAttribu
 IOReturn SurfaceDisplay::callPlatformFunction(const OSSymbol *name,bool wait,void *task,
                                               void *security,void *props,void *client)
 {
-    if (!name || !name->isEqualTo("SurfaceMetalBrokerR30"))
+    if (!name || !name->isEqualTo("SurfaceMetalBrokerRC21"))
         return IOMobileFramebufferLegacy::callPlatformFunction(name,wait,task,security,props,client);
     // The display owns the worker and buffers. The accelerator owns its
     // IOUserClient. Only this in-kernel call returns a broker reference.
@@ -438,6 +438,7 @@ void SurfaceDisplay::stop(IOService *provider)
 {
     m7::Broker::store(transfers.terminating,1);
     scan.leaveHardware();
+    transfers.powered(false,false,true);
     m7::Broker::store(transfers.suspended,1);
     IOMobileFramebufferLegacy::stop(provider);
 }
@@ -494,7 +495,15 @@ bool SurfaceDisplay::start(IOService *provider)
         absolutetime_to_nanoseconds(t,&ns);
         return unsigned(ns/1000);
     };
+    transfers.rest=[](unsigned us) {
+        if (us<1000) IODelay(us);
+        else IOSleep(us/1000);
+    };
     scan.broker=&transfers;
+    // rc18: before the family starts, which may send the first power notice
+    // at once. rc17 learnt of the native route only after that.
+    unsigned route=0;
+    if (PE_parse_boot_argn("m7-native",&route,sizeof(route)) && (route==1 || route==2)) transfers.route();
     if (transfers.console) engine.connect(transfers);
     scan.layer=static_cast<m7::CursorLayer *>(IOMallocZero(sizeof(m7::CursorLayer)));
 #endif
@@ -612,7 +621,9 @@ IOReturn SurfaceDisplay::stop_hardware_gated()
 {
 #ifdef SURFACE_M7
     scan.leaveHardware();
-    m7::Broker::store(transfers.suspended,1);
+    // rc17: on the native route the GPU service outlives a display that its
+    // client has put out; only system sleep suspends it (MetalBridge.h).
+    transfers.powered(at<uint32_t>(this, kSystemPower) != 0, at<uint32_t>(this, kClientPower) != 0, true);
 #endif
     if (timer) {
         timer->cancelTimeout();
@@ -629,7 +640,7 @@ IOReturn SurfaceDisplay::do_power_state_change_gated()
     const bool enabled = at<uint32_t>(this, kSystemPower) && at<uint32_t>(this, kClientPower);
 #ifdef SURFACE_M7
     if (!enabled) scan.leaveHardware();
-    m7::Broker::store(transfers.suspended,enabled && !m7::Broker::read(transfers.terminating) ? 0:1);
+    transfers.powered(at<uint32_t>(this, kSystemPower) != 0, at<uint32_t>(this, kClientPower) != 0);
 #endif
     if (enabled != displayOn) {
         displayOn = enabled;

@@ -3,9 +3,12 @@
 // output stays in a private image until every draw of the pass has retired.
 #pragma once
 #include "SurfaceLibrary.h"
+#include "SurfaceAccess.h"
+#include "SurfaceProgram.h"
 static Xm2vDevice *xcmDeviceHandle();
 namespace surface29 {
 static const air::Reader *llvmReader=nullptr;
+static const trace::Extra *traceReader=nullptr;
 static void loadReader(const char *path) {
     // Resolve only inside the companion XCM bundle already opened by XCM.
     if (!path || !*path) return;
@@ -15,6 +18,8 @@ static void loadReader(const char *path) {
     dispatch_once(&once,^{
         static air::Reader api(h);
         if (api.ready) llvmReader=&api;
+        static trace::Extra more(h);
+        if (api.ready && api.canFold && api.fpPredicate && more.ready) traceReader=&more;
     });
     dlclose(h);
 }
@@ -106,10 +111,10 @@ static void expandWide(MTLPixelFormat fmt,uint8_t *row,size_t width) {
         memcpy(row+8*x,p,8);
     }
 }
-static bool packWide(MTLPixelFormat fmt,uint8_t *row,size_t width) {
+static bool packWide(MTLPixelFormat fmt,uint8_t *row,size_t width,size_t first=0) {
     unsigned lanes=halfChannels(fmt);
     bool swap=fmt==MTLPixelFormatBGR10A2Unorm || fmt==MTLPixelFormatBGRA8Unorm_sRGB;
-    for (size_t x=0;x<width;x++) {
+    for (size_t x=first;x<first+width;x++) {
         _Float16 p[4];memcpy(p,row+8*x,8);
         if (lanes) {memcpy(row+2*lanes*x,p,2*lanes);continue;}
         uint32_t word=0;
@@ -130,14 +135,55 @@ static bool packWide(MTLPixelFormat fmt,uint8_t *row,size_t width) {
     }
     return true;
 }
+// A coverage mask kept in a buffer. Only alpha is present, color reads zero.
+static bool alphaOnly(MTLPixelFormat f) {return f==MTLPixelFormatA8Unorm;}
+static unsigned texelBytes(MTLPixelFormat f) {
+    return alphaOnly(f) ? 1:narrow(f) ?: (2*halfChannels(f) ?: 4);
+}
 static bool redFirst(MTLPixelFormat f) {
     return f==MTLPixelFormatRGBA8Unorm || narrow(f);
 }
-static bool lower(MTLRenderPipelineDescriptor *d,XcmRenderPipeline *state) {
+// Both stages of a pipeline Layer.metal cannot express, ready to be traced
+// with the values of a draw. The last results are kept with every value they
+// depended on, since a window that only moves repeats its colour work.
+struct Traced {
+    struct Input {enum Kind:uint8_t {Bytes,Sampler,Size} kind;uint8_t bytes;unsigned slot;uint64_t offset,value;};
+    struct Entry {std::vector<Input> inputs;trace::Program program;};
+    trace::Stage stage[2];
+    bool ready[2]{};
+    std::mutex lock;
+    std::vector<std::shared_ptr<const Entry>> entries;
+    size_t oldest=0;
+    std::shared_ptr<const Entry> keep(Entry e) {
+        auto shared=std::make_shared<const Entry>(std::move(e));
+        std::lock_guard guard(lock);
+        if (entries.size()<16) entries.push_back(shared);
+        else entries[oldest++%entries.size()]=shared;
+        return shared;
+    }
+};
+static void traceStage(Traced &out,air::Module &m,bool vertex) {
+    if (!traceReader || out.ready[!vertex] || (!vertex && m.colors!=1u<<m.mainTarget)) return;
+    trace::Stage stage;
+    if (!trace::Compiler(m.r,*traceReader,m,stage).run(vertex)) return;
+    out.stage[!vertex]=std::move(stage);out.ready[!vertex]=true;
+}
+// A pipeline may leave attachment 0 alone and draw into another one, which a
+// later draw of the pass reads back. Zero unless that is the only output.
+static unsigned mainOutput(MTLRenderPipelineDescriptor *d) {
+    unsigned live=0,count=0;
+    for (unsigned i=0;i<8;i++) {
+        auto *a=d.colorAttachments[i];
+        if (a.pixelFormat!=MTLPixelFormatInvalid && a.writeMask!=MTLColorWriteMaskNone) {live=i;count++;}
+    }
+    return count==1 && live<3 ? live:0;
+}
+static bool lowerPlans(MTLRenderPipelineDescriptor *d,XcmRenderPipeline *state,Traced &traced) {
     ++airCounts[0];
     auto fail=[&](unsigned i) {state->_s30Reject|=i;++airCounts[i];return false;};
     auto *v=(XcmFunction *)d.vertexFunction,*f=(XcmFunction *)d.fragmentFunction;
-    auto *rt=d.colorAttachments[0];
+    const unsigned mainSlot=mainOutput(d);
+    auto *rt=d.colorAttachments[mainSlot];
     auto reject=[&](unsigned i) {++airCounts[3];return fail(i);};
     if (!f) ++pipeCounts[NoFragment]; // stencil-only pipelines stay with XCM
     if (d.depthAttachmentPixelFormat || d.stencilAttachmentPixelFormat) ++pipeCounts[DepthFormat];
@@ -194,6 +240,8 @@ static bool lower(MTLRenderPipelineDescriptor *d,XcmRenderPipeline *state) {
         rt.destinationRGBBlendFactor!=MTLBlendFactorOneMinusSourceAlpha ||
         rt.destinationAlphaBlendFactor!=MTLBlendFactorOneMinusSourceAlpha)) return reject(14);
     state->_s29Write=fp16 ? unsigned(rt.writeMask):mask;
+    state->_s32Blend=rt.blendingEnabled; // XCM's own field is that of attachment 0
+    state->_s31Fixed=YES; // every fixed-function check above has passed
     auto &plans=state->_s29Programs[0];
     auto &reader=*const_cast<air::Reader *>(llvmReader);
     // Every variant has its own LLVM context. No LLVM pointers survive
@@ -224,7 +272,8 @@ static bool lower(MTLRenderPipelineDescriptor *d,XcmRenderPipeline *state) {
         auto parse=[&](unsigned arm) {
             auto &ptr=variants[i][arm];
             ptr=std::make_unique<air::Module>(reader);
-            if (i) for (unsigned k=1;k<8;k++) {
+            ptr->mainTarget=mainSlot;
+            if (i) for (unsigned k=mainSlot ? 0:1;k<8;k++) {
                 auto *extra=d.colorAttachments[k];
                 if (extra.pixelFormat!=MTLPixelFormatInvalid && extra.writeMask==MTLColorWriteMaskNone)
                 {
@@ -232,7 +281,8 @@ static bool lower(MTLRenderPipelineDescriptor *d,XcmRenderPipeline *state) {
                     if (!arm) countPass(PassStat::Zero);
                 }
             }
-            bool ok=ptr->parse((const char *)bc.p,bc.n,entry,!i,constants,arm,i || !reader.canFold ? nullptr:&live);
+            bool ok=ptr->parse((const char *)bc.p,bc.n,entry,!i,constants,arm,i || !reader.canFold ? nullptr:&live,
+                               [&] {if (!arm) traceStage(traced,*ptr,!i);});
             if (ptr->signatureBit) mark(14,ptr->signatureBit);
             if (ptr->initializers) why(Why::FCInit,ptr->initializers);
             if (ptr->specialized) why(Why::FCOK);
@@ -389,11 +439,83 @@ static bool lower(MTLRenderPipelineDescriptor *d,XcmRenderPipeline *state) {
     state->_s29Format=rt.pixelFormat;
     return true;
 }
+// Layer.metal first. A pipeline it cannot express is traced at each draw.
+static bool lower(MTLRenderPipelineDescriptor *d,XcmRenderPipeline *state) {
+    auto traced=std::make_shared<Traced>();
+    if (lowerPlans(d,state,*traced)) return true;
+    if (!state->_s31Fixed || !traceReader || !traced->ready[1]) return false;
+    const unsigned slot=mainOutput(d);
+    auto *rt=d.colorAttachments[slot];
+    for (unsigned k=0;k<8;k++) {
+        auto *extra=d.colorAttachments[k];
+        if (k!=slot && extra.pixelFormat!=MTLPixelFormatInvalid && extra.writeMask!=MTLColorWriteMaskNone) return false;
+    }
+    if (!traced->ready[0]) {
+        // The fragment stage was refused before the vertex stage was read.
+        auto *fn=(XcmFunction *)d.vertexFunction;
+        __attribute__((objc_precise_lifetime)) NSData *lib=fn->_library ? fn->_library->_metallibData:nil;
+        const char *entry=(fn->_sourceName ?: fn->_name).UTF8String;
+        library::Span bc{};
+        library::Status container;
+        if (!entry || library::extract({(const uint8_t *)lib.bytes,lib.length},entry,0,bc,container)>library::Wrapped)
+            return false;
+        air::Module m(*const_cast<air::Reader *>(llvmReader));
+        if (!m.open((const char *)bc.p,bc.n,entry,true,flags(fn))) return false;
+        traceStage(*traced,m,true);
+        if (!traced->ready[0]) return false;
+    }
+    state->_s31Traced=traced;
+    state->_s29Formats[slot]=state->_s29Format=rt.pixelFormat;
+    state->_s29Colors=1u<<slot;
+    state->_s29Layout=[d.vertexDescriptor copy];
+    return true;
+}
+// What XCM may write when it executes this pipeline, found once. A function
+// is usually shared by several pipelines, so it keeps the answer.
+static bool stageWrites(XcmFunction *fn,unsigned stage,unsigned &mask) {
+    if (![fn isKindOfClass:XcmFunction.class] || !llvmReader) return false;
+    @synchronized(fn) {
+        if (!fn->_s33Access) {
+            fn->_s33Access=1;
+            __attribute__((objc_precise_lifetime)) NSData *lib=fn->_library ? fn->_library->_metallibData:nil;
+            const char *entry=(fn->_sourceName ?: fn->_name).UTF8String;
+            library::Span bc{};
+            library::Status container;
+            if (entry && library::extract({(const uint8_t *)lib.bytes,lib.length},entry,stage,bc,container)<=library::Wrapped &&
+                access::slots(*const_cast<air::Reader *>(llvmReader),bc.p,bc.n,entry,fn->_s33Writes)) fn->_s33Access=2;
+        }
+        mask=fn->_s33Writes;
+        return fn->_s33Access==2;
+    }
+}
+static void accesses(MTLRenderPipelineDescriptor *d,XcmRenderPipeline *state) {
+    const auto linked=[](MTLLinkedFunctions *l) {
+        return l.functions.count || l.binaryFunctions.count || l.privateFunctions.count || l.groups.count;
+    };
+    if (linked(d.vertexLinkedFunctions) || linked(d.fragmentLinkedFunctions)) return;
+    unsigned mask[2]{};
+    if (!stageWrites((XcmFunction *)d.vertexFunction,0,mask[0]) ||
+        (d.fragmentFunction && !stageWrites((XcmFunction *)d.fragmentFunction,1,mask[1]))) return;
+    memcpy(state->_s33Writes,mask,sizeof mask);
+    state->_s33Access=YES;
+}
 // Mip and slice are relative to the XCM handle, including views. Like
 // SnapMetal's AdrenoBlitTexture, check the selected extent before doing
 // pitch arithmetic. Preserve the 2880 x 1920 bound of the X2 IB.
 static NSUInteger extentAt(NSUInteger n,NSUInteger level) {
     return !n || level>31 ? 0:std::max<NSUInteger>(1,n>>level);
+}
+// Core Animation keeps glyph masks and tone curves in buffers. The rows are
+// plain memory, so the rules for a buffer's bytes apply, not those of an image.
+static bool linearSource(XcmTexture *t) {
+    if (!t->_buffer || t->_iosurface || t->_iosurfaceInPlace || t->_s29Root || t->_s30Opaque ||
+        ![t->_buffer isKindOfClass:XcmBuffer.class] || !t->_buffer->_handle ||
+        t->_textureType!=MTLTextureType2D || t->_mipLevels!=1 || t->_arrayLength!=1) return false;
+    const auto mode=t->_buffer->_options&MTLResourceStorageModeMask;
+    const size_t bytes=t->_width*texelBytes(t->_pixelFormat),row=t->_bufferBytesPerRow,length=t->_buffer->_length;
+    return (mode==MTLResourceStorageModeShared || mode==MTLResourceStorageModeManaged) && bytes && t->_height &&
+        row>=bytes && t->_bufferOffset<=length && bytes<=length-t->_bufferOffset &&
+        t->_height-1<=(length-t->_bufferOffset-bytes)/row;
 }
 static bool usable(XcmTexture *t,bool target=false,NSUInteger level=0,NSUInteger slice=0) {
     if (![t isKindOfClass:XcmTexture.class] || !t->_handle || t->_iosurfacePlane ||
@@ -406,13 +528,13 @@ static bool usable(XcmTexture *t,bool target=false,NSUInteger level=0,NSUInteger
         t->_depth!=1 ||
         (t->_options&MTLResourceStorageModeMask)==MTLResourceStorageModeMemoryless ||
         (t->_pixelFormat!=MTLPixelFormatBGRA8Unorm && !redFirst(t->_pixelFormat) &&
-         !(wideFormat(t->_pixelFormat) &&
+         !(!target && alphaOnly(t->_pixelFormat)) && !(wideFormat(t->_pixelFormat) &&
            (target || t->_width*t->_height<=2880*960)))) return false;
     if ((array || t->_mipLevels!=1) &&
         (allocation(t)->_iosurface || allocation(t)->_buffer || t->_iosurfaceInPlace)) return false;
     // Keep the XCM plane mapping and writer tracking. No reinterpretation
     // of an arbitrary compressed plane, multiplanar image or buffer view.
-    if (t->_buffer || t->_iosurfaceInPlace) {
+    if ((t->_buffer || t->_iosurfaceInPlace) && (target || !linearSource(t))) {
         IOSurfaceRef surface=t->_iosurface;
         if (!surface || !t->_iosurfaceInPlace || !t->_buffer || !t->_buffer->_handle ||
             IOSurfaceGetPlaneCount(surface)>1 || t->_width>IOSurfaceGetWidth(surface) ||
@@ -478,6 +600,18 @@ static bool passive(MTLRenderPassAttachmentDescriptor *a,XcmTexture *target,NSUI
         (t->_options&MTLResourceStorageModeMask)!=MTLResourceStorageModeMemoryless) return true;
     why(Why::Store);return false;
 }
+// An attachment nobody can see after the pass. Its first contents are a color
+// or undefined, so it needs no texture memory at all, memoryless or not.
+static bool scratchPlane(MTLRenderPassColorAttachmentDescriptor *a,NSUInteger w,NSUInteger h) {
+    auto *t=(XcmTexture *)a.texture;
+    return [t isKindOfClass:XcmTexture.class] && t->_textureType==MTLTextureType2D && t->_sampleCount==1 &&
+        t->_depth==1 && !a.level && !a.slice && !a.resolveTexture && !a.storeActionOptions &&
+        a.storeAction==MTLStoreActionDontCare &&
+        (a.loadAction==MTLLoadActionClear || a.loadAction==MTLLoadActionDontCare) &&
+        t->_width>=w && t->_height>=h && t->_width<=2880 && t->_height<=1920 &&
+        (t->_pixelFormat==MTLPixelFormatBGRA8Unorm || t->_pixelFormat==MTLPixelFormatRGBA8Unorm ||
+         t->_pixelFormat==MTLPixelFormatRGBA16Float);
+}
 // Guoguang eaa3489 distinguishes extent, store, resolve and layout failures.
 // Snapshot the first reason on the owning command, never the descriptor.
 static bool candidate(MTLRenderPassDescriptor *p,unsigned *check=nullptr,bool encoding=false) {
@@ -530,11 +664,10 @@ static bool candidate(MTLRenderPassDescriptor *p,unsigned *check=nullptr,bool en
         a.loadAction!=MTLLoadActionDontCare) return reject(Cost::LoadAction);
     if (p.visibilityResultBuffer) return reject(Cost::Visibility);
     // SnapMetal 8fe64cb AdrenoFillCommands checks the actual render area.
-    // For a smaller pass preserve the untouched texels via LOAD. A partial
-    // clear, an array of render targets or a resolve still belongs to XCM.
+    // A smaller pass clears and stores its own area only. An array of
+    // render targets or a resolve still belongs to XCM.
     NSUInteger rw=p.renderTargetWidth ?: w,rh=p.renderTargetHeight ?: h;
-    if (p.renderTargetArrayLength>1 || rw>w || rh>h ||
-        ((rw<w || rh<h) && a.loadAction!=MTLLoadActionLoad)) return reject(Cost::Area);
+    if (p.renderTargetArrayLength>1 || rw>w || rh>h) return reject(Cost::Area);
     if (p.rasterizationRateMap || p.tileWidth || p.tileHeight || p.imageblockSampleLength ||
         p.threadgroupMemoryLength) return reject(Cost::Tiling);
     if ([p getSamplePositions:nullptr count:0]) return reject(Cost::Sampling);
@@ -594,7 +727,8 @@ struct Binding {
 // SnapMetal's row copies, restricted to the layouts proved in usable().
 // Only an in-place XCM mapping has a coherent host owner without a
 // write-back. A shadow can be newer than its IOSurface, even within a CB.
-static bool readPlane(XcmTexture *t,uint8_t *out,size_t row,size_t bytes,bool ordered=false) {
+static bool readPlane(XcmTexture *t,uint8_t *out,size_t row,const MTLScissorRect &part,bool ordered=false) {
+    const size_t pixel=texelBytes(t->_pixelFormat),bytes=t->_width*pixel;
     IOSurfaceRef s=t->_iosurface;
     IOSurfaceLockOptions flags=kIOSurfaceLockReadOnly;
     if (ordered) flags|=kIOSurfaceLockAvoidSync;
@@ -609,7 +743,8 @@ static bool readPlane(XcmTexture *t,uint8_t *out,size_t row,size_t bytes,bool or
     size_t off=(uintptr_t)base-root;
     if (ok && (uintptr_t)base>=root && off<=alloc && pitch>=bytes && bytes<=alloc-off &&
         t->_height-1<=(alloc-off-bytes)/pitch) {
-        for (size_t y=0;y<t->_height;y++) memcpy(out+row*y,(uint8_t *)base+pitch*y,bytes);
+        for (size_t y=0;y<part.height;y++)
+            memcpy(out+row*y,(uint8_t *)base+pitch*(part.y+y)+part.x*pixel,part.width*pixel);
     } else {note(PathStat::Layout);ok=false;}
     if (IOSurfaceUnlock(s,flags,&to)!=kIOReturnSuccess || (ordered && from!=to)) {
         note(PathStat::Lock);return false;
@@ -620,8 +755,9 @@ static bool readPlane(XcmTexture *t,uint8_t *out,size_t row,size_t bytes,bool or
 // Private textures can reject getBytes. Use an isolated bridge queue
 // (no recursive Surface encoder), a padded shared buffer and a bounded
 // completion wait. One outstanding scratch allocation per process.
-static bool stageRead(XcmTexture *t,uint8_t *out,size_t row,size_t bytes,NSUInteger level,NSUInteger slice) {
-    auto width=extentAt(t->_width,level),height=extentAt(t->_height,level);
+static bool stageRead(XcmTexture *t,uint8_t *out,size_t row,const MTLScissorRect &part,NSUInteger level,NSUInteger slice) {
+    const auto width=part.width,height=part.height;
+    const size_t bytes=width*texelBytes(t->_pixelFormat);
     static std::atomic<bool> busy{false};
     if (busy.exchange(true)) {note(PathStat::Pending);return false;}
     note(PathStat::Stage);
@@ -631,7 +767,7 @@ static bool stageRead(XcmTexture *t,uint8_t *out,size_t row,size_t bytes,NSUInte
     auto *q=buf ? xm2v_queue_new(dev):nullptr;
     auto *cmd=q ? xm2v_command_buffer_new(q):nullptr;
     auto *enc=cmd ? xm2v_blit_encoder_new(cmd):nullptr;
-    bool copy=enc && xm2v_blit_encoder_copy_texture_to_buffer(enc,t->_handle,slice,level,0,0,0,
+    bool copy=enc && xm2v_blit_encoder_copy_texture_to_buffer(enc,t->_handle,slice,level,part.x,part.y,0,
                       width,height,1,buf,0,pitch,size,0);
     bool sent=enc && xm2v_blit_encoder_end(enc) && copy && xm2v_command_buffer_commit(cmd);
     auto finish=^{
@@ -662,11 +798,13 @@ static bool stageRead(XcmTexture *t,uint8_t *out,size_t row,size_t bytes,NSUInte
 }
 static bool textureRead(XcmTexture *t,unsigned *dst,size_t row,bool source=false,
                         const PendingImage *prior=nullptr,NSUInteger level=0,NSUInteger slice=0,
-                        XcmCommandBuffer *orderedOwner=nil) {
-    auto width=extentAt(t->_width,level),height=extentAt(t->_height,level);
+                        XcmCommandBuffer *orderedOwner=nil,MTLScissorRect part={},bool raw=false) {
+    // PART lands at DST. RAW keeps the texture's own format.
+    if (!part.width) part={0,0,extentAt(t->_width,level),extentAt(t->_height,level)};
+    const auto width=part.width,height=part.height;
     auto f=t->_pixelFormat;
-    size_t bytes=width*(narrow(f) ?: (2*halfChannels(f) ?: 4));
-    if (!dst || row<width*(wideFormat(f) ? 8:4) || !bytes || !height ||
+    size_t bytes=width*texelBytes(f);
+    if (!dst || row<(raw ? bytes:width*(wideFormat(f) ? 8:4)) || !bytes || !height ||
         row>SIZE_MAX/height) return false;
     bool priv=privateStorage(t);
     if (source) {
@@ -676,22 +814,27 @@ static bool textureRead(XcmTexture *t,unsigned *dst,size_t row,bool source=false
     }
     auto *out=(uint8_t *)dst;
     bool ok=false;
-    if (prior) {
-        if (!prior->copy(t,out,row,bytes,height)) {track(OutStat::Alias);return false;}
+    if (linearSource(t)) {
+        const Binding from{t->_buffer,nil,t->_bufferOffset};
+        for (size_t y=0;y<height;y++)
+            if (!from.read((part.y+y)*t->_bufferBytesPerRow+part.x*texelBytes(f),out+y*row,bytes)) return false;
+        ok=true;
+    } else if (prior) {
+        if (!prior->copy(t,out,row,part,texelBytes(f))) {track(OutStat::Alias);return false;}
         track(source ? OutStat::Forward:OutStat::Load);
         ok=true;
     } else if (orderedOwner && t->_iosurface) {
-        if (!t->_iosurfaceInPlace || !readPlane(t,out,row,bytes,true))
+        if (!t->_iosurfaceInPlace || !readPlane(t,out,row,part,true))
             return SharedReads::deny(orderedOwner,Cost::Lock);
         orderedOwner->_s30Cost.add(Cost::Shared,1);
         orderedOwner->_s30Cost.add(Cost::KiB,(bytes*height+1023)/1024);
         ok=true;
     } else {
         if (t->_iosurface) [t syncFromIOSurfaceIfNeeded];
-        ok=source && t->_iosurfaceInPlace && readPlane(t,out,row,bytes);
+        ok=source && t->_iosurfaceInPlace && readPlane(t,out,row,part);
     }
     if (!ok && (!priv || t->_iosurfaceInPlace)) {
-        ok=xm2v_texture_get_bytes(t->_handle,dst,row,row*height,0,0,0,width,height,1,level,slice);
+        ok=xm2v_texture_get_bytes(t->_handle,dst,row,row*height,part.x,part.y,0,width,height,1,level,slice);
         if (source) note(ok ? PathStat::DirectOK:PathStat::DirectFail);
         if (!ok && source) {
             const char *e=xm2v_last_error() ?: "";
@@ -700,11 +843,20 @@ static bool textureRead(XcmTexture *t,unsigned *dst,size_t row,bool source=false
                  strcasestr(e,"storage") ? PathStat::UnsupportedRead:PathStat::OtherRead);
         }
     }
-    if (!ok && ((!source && !priv) || !stageRead(t,out,row,bytes,level,slice))) return false;
+    if (!ok && ((!source && !priv) || !stageRead(t,out,row,part,level,slice))) return false;
     audit(Audit::CpuRead);
+    if (raw) return true;
     if (narrow(f) || (wideFormat(f) && f!=MTLPixelFormatRGBA16Float)) audit(Audit::Convert);
     if (wideFormat(t->_pixelFormat) && t->_pixelFormat!=MTLPixelFormatRGBA16Float) {
         for (size_t y=0;y<height;y++) expandWide(t->_pixelFormat,(uint8_t *)dst+y*row,width);
+        return true;
+    }
+    if (alphaOnly(f)) {
+        for (size_t y=0;y<height;y++) {
+            unsigned *d=dst+y*(row/4);
+            const auto *in=(const unsigned char *)d;
+            for (size_t x=width;x--;) d[x]=unsigned(in[x])<<24;
+        }
         return true;
     }
     unsigned n=narrow(t->_pixelFormat);
@@ -719,6 +871,51 @@ static bool textureRead(XcmTexture *t,unsigned *dst,size_t row,bool source=false
     }
     return true;
 }
+// An image ready to be sampled, or several that one program reads.
+struct Sampled {
+    unsigned kind;                         // Step::Packing
+    std::vector<XcmTexture *> textures;
+    size_t at,words;
+};
+struct Job {
+    unsigned mode=0,sw=1,sh=1;
+    size_t at=0;                           // in the arena, 0 for no image
+    MTLScissorRect area{};
+    bool local=false;                      // positions start at the area
+    // The one image of the job, which stays where the client left it. AT is
+    // the place of a copy, as soon as there has to be one.
+    XcmTexture *live=nil;
+    const PendingImage *prior=nullptr;
+    unsigned kind=0;
+    size_t texels=0;
+    uint32_t page[1024];
+    float &word(unsigned i) {return *reinterpret_cast<float *>(page+i);}
+};
+// One accepted draw of a pass that is still being checked. Images stay where
+// they are until every draw of the pass has been accepted. rc1 read a whole
+// display first, for passes that a later draw then left to XCM.
+struct Batch;
+struct Step {
+    enum Packing : unsigned {Border=1,RedAlpha=2,Program=8};
+    struct Image {XcmTexture *texture;const PendingImage *prior;size_t at,words;};
+    Batch *to=nullptr,*fetched=nullptr;    // FETCHED: an attachment read as an image
+    MTLScissorRect area{};
+    unsigned mode=0,mask=0,kind=0,sw=1,sh=1;
+    bool local=false;
+    std::vector<Image> images;
+    size_t texels=0;
+    std::shared_ptr<const Traced::Entry> entry;
+    uint32_t page[1024]{};
+};
+using Steps=std::vector<std::unique_ptr<Step>>;
+struct Queue {
+    std::array<Job,Wire::jobs> jobs;
+    unsigned count=0;
+    MTLScissorRect reach{};
+    std::vector<Sampled> sources;
+    size_t blank=0;
+    Arena arena;
+};
 struct Batch {
     XcmRenderPipeline *pipeline=nil;
     XcmTexture *target=nil, *textures[31]{};
@@ -727,10 +924,44 @@ struct Batch {
     MTLViewport vp{};
     MTLScissorRect clip{};
     NSUInteger level=0,slice=0,width=0,height=0;
-    size_t pitch=11520;
     bool fp16=false,inactive=false;
-    size_t extent=0;
-    unsigned jobs=0,kinds=0;
+    unsigned jobs=0,kinds=0;   // accepted draws
+    unsigned issued=0;         // GPU jobs, more if rows were split
+    std::shared_ptr<Canvas> canvas;
+    MTLScissorRect damage{};   // reached by any draw
+    Batch **planes=nullptr;    // other attachments of the pass, by slot
+    // SurfaceBatch.h
+    std::unique_ptr<Queue> queue;
+    Queue *waiting();
+    uint32_t *reserve(size_t words,size_t &at);
+    Sampled *known(unsigned kind,const std::vector<XcmTexture *> &textures);
+    unsigned writeMask() const;
+    Job *next(const MTLScissorRect &area);
+    bool accept(Job &j,unsigned mask);
+    // Checking a pass fills STEPS, in the order of the pass and shared by all
+    // its attachments. Nothing before begin() reads or allocates an image.
+    Steps *steps=nullptr;
+    Step *plan(const MTLScissorRect &area,unsigned mode);
+    bool begin();
+    bool run(Step &s);
+    bool pack(const Step &s,uint32_t *to,size_t total);
+    bool fetch(Step &s);
+    bool flush(unsigned mask=~0u);
+    bool send(size_t top,size_t rows);
+    // SurfacePlace.h. DIRECT: the whole pass may keep its images in place.
+    // HELD: the last draws wait for publish(), FINAL: they are its store, and
+    // SHOWN: the target has the result already.
+    bool direct=false,held=false,final=false,shown=false;
+    struct Part {Job *job;size_t from,to;};
+    enum Sent : unsigned {Refused,Done,Lost};
+    Sent place(const Part *parts,unsigned count,unsigned &finished);
+    bool alive(const Step &s) const;
+    bool settle(Job &j);
+    // The publishing store has to wait for earlier work of the command.
+    bool queues() const {
+        return ordered || privateStorage(target) || level || slice || target->_mipLevels>1 ||
+            target->_textureType==MTLTextureType2DArray || colors!=1;
+    }
     bool ordered=false,blindLoad=false,priorTarget=false,restored=false;
     MTLScissorRect replacement{};
     unsigned slot=0,colors=1;
@@ -834,19 +1065,27 @@ struct Batch {
             countPass(PassStat::DSStore);
         }
         if (!extra) return true;
+        settleStores(cb);
+        Timed timer{cb->_s30Cost,Cost::Upload};
         auto enc=[cb s29Legacy:extra];
         if (!enc) return false;
         [enc endEncoding];
         cb->_s29Blocked=YES; // auxiliary write cuts forwarding history
+        cb->_s30Cost.lost(Cost::ExtraOutput);
         why(Why::StoreOK);
         return true;
     }
-    PendingImage *prior=nullptr;
+    const PendingImage *prior=nullptr; // before this pass
+    PendingImage *staged=nullptr;      // what it leaves
     XcmCommandBuffer *owner=nil;
     SharedReads shared;
     bool dependency(XcmTexture *t,NSUInteger mip,NSUInteger layer,MTLTextureUsage use,
                     const PendingImage *&src) {
         countPass(PassStat::Fetched);
+        if (linearSource(t)) {
+            if (externalBlocked(t->_buffer)) {why(Why::Buffer);return false;}
+            countPass(PassStat::Fresh);return true;
+        }
         if (prior->resolve(t,mip,layer,src)) {
             if (src && src->region.width && use!=MTLTextureUsageRenderTarget) {
                 audit(Audit::UnprovedSample);countPass(PassStat::Unknown);
@@ -896,34 +1135,61 @@ struct Batch {
         }
         return exact;
     }
-    // Only ordinary, copied vertex/index buffers can be independent of a
-    // pending write to this IOSurface. A prior binding may itself be writable.
+    // Input the CPU reads now, before a replayed prefix has executed. The
+    // prefix must not be able to write it. What the pass may do to its
+    // target is proved separately, by setup(), overwriteRect() and the
+    // full replacement check. Nothing here follows from a buffer's size.
+    mutable std::vector<std::pair<XcmBuffer *,bool>> inputs;
     bool externalBlocked(XcmBuffer *b) const {
         if (!b || !ordered || prior->buffersSafe) return false;
-        // A replayed render into another image need not invalidate a
-        // separate quad index/vertex allocation. Never infer disjointness
-        // from the size of a NoCopy range or from a texture view.
         auto block=[&](Cost::Block reason) {SharedReads::deny(owner,reason);return true;};
-        if (!target->_iosurfaceInPlace || owner->_s30OpaqueBuffers ||
-            !owner->_s29First || !owner->_s29Draining || !owner->_s29Count ||
-            owner->_s29UnknownWrites || owner->_s29Blocked || pending.load()!=1 ||
-            ![b isKindOfClass:XcmBuffer.class] || !b->_handle || b->_fallbackPtr || !b->_s30Owned ||
-            (b->_options&MTLResourceStorageModeMask)!=MTLResourceStorageModeShared) return block(Cost::InputLayout);
-        for (unsigned i=0;i<owner->_s30Bound;i++)
-            if (owner->_s30Buffers[i]->_handle==b->_handle) return block(Cost::InputAlias);
+        if (!owner->_s29Draining || !owner->_s29Count || owner->_s29UnknownWrites || owner->_s29Blocked)
+            return block(Cost::Prefix);
+        if (!owner->_s29First || pending.load()!=1) return block(Cost::Busy);
+        // The prefix is closed while this pass runs. Decide once per buffer.
+        for (auto &known:inputs) if (known.first==b) return known.second;
+        bool blocked=!separateInput(b);
+        inputs.push_back({b,blocked});
+        return blocked;
+    }
+    bool separateInput(XcmBuffer *b) const {
+        auto refuse=[&](Cost::Block reason) {return SharedReads::deny(owner,reason);};
+        auto unknown=[&] {owner->_s30Cost.input(Cost::Unidentified);return refuse(Cost::InputLayout);};
+        if (![b isKindOfClass:XcmBuffer.class] || !b->_handle || owner->_s30OpaqueBuffers) return unknown();
+        const auto mode=b->_options&MTLResourceStorageModeMask;
+        if (mode==MTLResourceStorageModeManaged) owner->_s30Cost.input(Cost::ManagedCopy);
+        else if (mode!=MTLResourceStorageModeShared) return unknown();
+        // A surface copied back only at completion has no single owner yet.
+        if (target->_iosurface && !target->_iosurfaceInPlace) return refuse(Cost::InputLayout);
+        const bool owned=b->_s30Owned;
+        const Memory pages=pagesOf(b);
+        if (!owned) {
+            owner->_s30Cost.input(b->_fallbackPtr && !b->_fallbackAliased ? Cost::Shadowed:Cost::Pages);
+            if (!pages.known) return unknown();
+        }
+        unsigned how=0;
+        const auto alias=[&](unsigned why) {owner->_s30Cost.alias(why);return refuse(Cost::InputAlias);};
+        if (exposedPages(owner,b->_handle,owned,pages,&how)) return alias(how);
         for (unsigned i=0;i<owner->_s29Count;i++) {
             auto *t=owner->_s29Writes[i];
+            // A linear texture may be a view of any buffer.
             if (!t || !t->_handle || (t->_buffer && (!t->_iosurface || t->_buffer->_handle==b->_handle)))
-                return block(Cost::InputAlias);
-            if ((priorTarget || restored) && t==target) continue;
-            if (t==allocation(target) || t->_handle==target->_handle ||
-                (t->_iosurface && IOSurfaceGetID(t->_iosurface)==IOSurfaceGetID(target->_iosurface)))
-                return block(Cost::InputAlias);
+                return alias(Cost::WrittenTexture);
+            // One object keeps its own order. Do not rely on that between
+            // two objects which show the same image.
+            if (t!=target && (t==allocation(target) || t->_handle==target->_handle ||
+                (t->_iosurface && target->_iosurface &&
+                 IOSurfaceGetID(t->_iosurface)==IOSurfaceGetID(target->_iosurface))))
+                return alias(Cost::WrittenTexture);
+            // Without a surface or a buffer, XCM allocated it privately.
+            if (!owned && t->_iosurface && !pagesOf(t).separate(pages)) return alias(Cost::WrittenTexture);
         }
-        return false;
+        return true;
     }
-    static bool hazard() {observe(ExecStat::Hazard);track(OutStat::Block);note(PathStat::Hazard);return false;}
-    std::vector<unsigned> image,packet;
+    static bool hazard(const char *file=__builtin_FILE(),unsigned line=__builtin_LINE()) {
+        stop(file,line);
+        observe(ExecStat::Hazard);track(OutStat::Block);note(PathStat::Hazard);return false;
+    }
     bool setup(MTLRenderPassDescriptor *pass) {
         auto *a=pass.colorAttachments[slot];
         target=(XcmTexture *)a.texture;
@@ -951,32 +1217,49 @@ struct Batch {
                 }
             }
         }
-        clip={0,0,pass.renderTargetWidth ?: width,pass.renderTargetHeight ?: height};
+        // An attachment inside the pass can be larger than its main one.
+        auto *main=pass.colorAttachments[0];
+        clip={0,0,pass.renderTargetWidth ?: std::min(width,extentAt(main.texture.width,main.level)),
+              pass.renderTargetHeight ?: std::min(height,extentAt(main.texture.height,main.level))};
         vp={0,0,double(clip.width),double(clip.height),0,1};
         fp16=wideFormat(target->_pixelFormat);
-        pitch=fp16 ? 23040:11520;
-        extent=pitch*height;
-        uint32_t word=0;unsigned bytes=0;
+        canvas=std::make_shared<Canvas>();
+        auto &c=*canvas;
+        c.target=target;c.level=level;c.slice=slice;c.width=width;c.height=height;
+        c.pixel=fp16 ? 8:4;c.stored=texelBytes(target->_pixelFormat);
+        c.ordered=ordered;c.prior=load;
+        if (target->_iosurface) c.seed=IOSurfaceGetSeed(target->_iosurface);
+        unsigned bytes=0;
         if (a.loadAction==MTLLoadActionClear && !fp16 &&
-            !clearWord(a,target->_pixelFormat,word,bytes)) return false;
-        image.assign(extent/4,word);
+            !clearWord(a,target->_pixelFormat,c.color[0],bytes)) return false;
         if (fp16 && a.loadAction==MTLLoadActionClear) {
-            auto c=a.clearColor;
-            double values[]={c.red,c.green,c.blue,c.alpha};
+            auto v=a.clearColor;
+            double values[]={v.red,v.green,v.blue,v.alpha};
             _Float16 pixel[4];
             for (unsigned i=0;i<4;i++) {
                 if (!std::isfinite(values[i]) || std::abs(values[i])>65504) return false;
                 pixel[i]=(_Float16)values[i];
             }
-            for (size_t i=0;i<image.size();i+=2) memcpy(image.data()+i,pixel,8);
+            memcpy(c.color,pixel,8);
         }
         if (blindLoad) return true;
-        if (a.loadAction==MTLLoadActionLoad) ++pipeCounts[Loaded];
-        if (a.loadAction!=MTLLoadActionLoad) return true;
-        Timed timer{owner->_s30Cost,Cost::Read};
-        return textureRead(target,image.data(),pitch,false,load,level,slice,ordered ? owner:nil);
+        if (a.loadAction==MTLLoadActionLoad) {++pipeCounts[Loaded];c.loads=true;return true;}
+        // Nothing outside the render area changes. Later passes of this
+        // command may still ask for it, if it can be read at all.
+        c.cleared=clip;
+        if (clip.width<width || clip.height<height) {
+            auto &denied=owner->_s30Cost.fields[Cost::Denied];
+            const auto old=denied;
+            c.loads=!ordered || (dependency(target,level,slice,MTLTextureUsageRenderTarget,c.prior) &&
+                                 (!c.prior || !c.prior->region.width));
+            if (!c.loads) c.prior=nullptr;
+            denied=old;
+        }
+        return true;
     }
-    bool read(air::Ref r,bool fs,unsigned index,float &value) const {
+    // any: also a value that is not finite. A traced stage reads every input it
+    // declares, and Core Animation leaves the ones a fragment ignores unwritten.
+    bool read(air::Ref r,bool fs,unsigned index,float &value,bool any=false) const {
         if (r.kind==air::Number) {value=r.number;return true;}
         if (r.kind==air::Table && !fs) {
             if (index>=r.stride || index>=r.table.size()) {++diagCounts[Bounds];return false;}
@@ -1033,18 +1316,23 @@ struct Batch {
         else if (r.integerKind==1) {int32_t x;memcpy(&x,raw,4);value=float(x);}
         else if (r.integerKind==2) {uint32_t x;memcpy(&x,raw,4);value=float(x);}
         else memcpy(&value,raw,4);
-        return std::isfinite(value);
+        return any || std::isfinite(value);
     }
     // Record the source operation, not the number of bands, triangles or
     // attachments. Count only after the complete pass has published.
     unsigned originals=0;
-    uint64_t visible[4]{};
+    std::vector<uint64_t> visible;
     bool draw(MTLPrimitiveType type,NSUInteger first,NSUInteger count,XcmBuffer *idx,
               MTLIndexType indexType,NSUInteger offset,NSInteger base) {
-        if (originals==256) return false;
+        if (originals==Cost::MaxOps) return false;
         const unsigned n=originals++, old=jobs;
+        // A draw into another attachment of the same pass.
+        if (pipeline && pipeline->_s29Eligible && !(pipeline->_s29Colors>>slot&1)) {inactive=true;return true;}
         if (!drawGroups(type,first,count,idx,indexType,offset,base)) return false;
-        if (jobs>old) visible[n/64]|=uint64_t(1)<<(n%64);
+        if (jobs>old) {
+            if (visible.size()<=n/64) visible.resize(n/64+1);
+            visible[n/64]|=uint64_t(1)<<(n%64);
+        }
         return true;
     }
     bool drawGroups(MTLPrimitiveType type,NSUInteger first,NSUInteger count,XcmBuffer *idx,
@@ -1063,7 +1351,7 @@ struct Batch {
             ++airCounts[26];return true;
         }
         if (type==MTLPrimitiveTypeTriangle && count>6 && count%3==0 &&
-            count<=6*(32-jobs) && first<=0xffffffffu-count &&
+            count<=6*256 && first<=0xffffffffu-count &&
             (!idx || offset<=SIZE_MAX-4*count)) {
             const size_t stride=indexType==MTLIndexTypeUInt16 ? 2:4;
             for (NSUInteger i=0;i<count;i+=6)
@@ -1081,7 +1369,7 @@ struct Batch {
     // non-rectangular output or depth clipping. Constrain
     // the accumulated error well inside a pixel centre, including IB scaling.
     bool overwriteRect(const float *data) {
-        if (jobs || replacement.width || pipeline->_blendEnabled || pipeline->_s29Write!=~0u ||
+        if (jobs || replacement.width || pipeline->_s32Blend || pipeline->_s29Write!=~0u ||
             fp16 || colors!=1 || attachments.depthAttachment.texture || attachments.stencilAttachment.texture)
             return false;
         if (vp.originX || vp.originY || vp.width!=std::round(vp.width) ||
@@ -1120,17 +1408,138 @@ struct Batch {
         top=std::max(top,unsigned(clip.y));bottom=std::min(bottom,unsigned(clip.y+clip.height));
         if (left>=right || top>=bottom) return false;
         replacement={left,top,right-left,bottom-top};
+        if (!undefined(replacement)) return false;
         // Keep the encoder's actual scissor intact for later draws.
         why(Why::Ordered);
         return true;
     }
+    // A texture this pass does not write, in a layout textureRead() knows.
+    bool admissible(XcmTexture *tex) const {
+        if (!usable(tex) || allocation(tex)==allocation(target) || tex->_handle==target->_handle ||
+            (tex->_buffer && tex->_buffer==target->_buffer) ||
+            (tex->_iosurface && target->_iosurface &&
+             IOSurfaceGetID(tex->_iosurface)==IOSurfaceGetID(target->_iosurface))) return refused(Texture);
+        for (unsigned i=0;i<8;i++) {
+            if (i==slot) continue;
+            auto *other=(XcmTexture *)attachments.colorAttachments[i].texture;
+            if (other && (allocation(other)==allocation(tex) || other->_handle==tex->_handle))
+                return refused(Texture);
+        }
+        for (id otherTexture : {attachments.depthAttachment.texture,attachments.stencilAttachment.texture}) {
+            auto *other=(XcmTexture *)otherTexture;
+            if (other && (allocation(other)==allocation(tex) || other->_handle==tex->_handle))
+                return refused(Texture);
+        }
+        return true;
+    }
+    bool vertexIndex(MTLPrimitiveType type,NSUInteger first,NSUInteger count,XcmBuffer *idx,
+                     MTLIndexType indexType,NSUInteger offset,NSInteger base,unsigned i,unsigned &id) const {
+        constexpr unsigned strip[]={0,1,2,2,1,3};
+        unsigned k=type==MTLPrimitiveTypeTriangleStrip ? strip[i]:i%count;
+        if (count==3 && i>=3) k=2;  // degenerate second triangle
+        id=unsigned(first)+k;
+        if (idx) {
+            unsigned bytes=indexType==MTLIndexTypeUInt16 ? 2:4;
+            unsigned raw=0;
+            if (offset%bytes || !Binding{idx,nil,offset}.read(k*bytes,&raw,bytes) ||
+                base+int64_t(raw)<0 || base+int64_t(raw)>0xffffffffLL ||
+                (type==MTLPrimitiveTypeTriangleStrip && raw==(bytes==2 ? 65535u:0xffffffffu))) return refused(Indices);
+            id=unsigned(base+int64_t(raw));
+        }
+        return true;
+    }
+    // The next draw writes every pixel of R, so none has to be read.
+    bool undefined(const MTLScissorRect &r) {canvas->valid=r;return true;}
+    // Which rows a draw may touch, given what is known of the background.
+    bool covers(const float *data,MTLScissorRect &area) {
+        if (replacement.width) {
+            // In this encoder or a later one, the rest of the private
+            // image is undefined. Replay the unpublished encoder if any
+            // draw reaches even one pixel outside the known background.
+            if (clip.x<replacement.x || clip.y<replacement.y ||
+                clip.x+clip.width>replacement.x+replacement.width ||
+                clip.y+clip.height>replacement.y+replacement.height) {
+                SharedReads::deny(owner,Cost::Geometry);return hazard();
+            }
+        } else if (priorTarget) {
+            if (!overwriteRect(data)) {
+                SharedReads::deny(owner,pipeline->_s32Blend || pipeline->_s29Write!=~0u ?
+                                        Cost::NeedsBlend:Cost::Geometry);
+                return hazard();
+            }
+            area=replacement;
+        } else if (blindLoad && !jobs) {
+            // Prove two triangles spanning the exact clip square with
+            // one common diagonal. Restrict the transform to signed unit
+            // coefficients so host and IR3 evaluation are both exact.
+            if (pipeline->_s32Blend || fp16 || pipeline->_s29Write!=~0u ||
+                vp.originX || vp.originY || vp.width!=width || vp.height!=height ||
+                clip.x || clip.y || clip.width!=width || clip.height!=height) return hazard();
+            unsigned corners[2]{};
+            for (unsigned i=0;i<6;i++) {
+                auto *v=data+32+i*8;
+                float c[4]{};
+                for (unsigned j=0;j<4;j++) for (unsigned k=0;k<4;k++) {
+                    float m=data[4*j+k];
+                    if (!m) continue;
+                    if ((m!=1 && m!=-1) || (v[j]!=1 && v[j]!=-1 && v[j]!=0)) return hazard();
+                    c[k]+=v[j]*m;
+                }
+                if ((c[0]!=1 && c[0]!=-1) || (c[1]!=1 && c[1]!=-1) || c[2]!=0 || c[3]!=1)
+                    return hazard();
+                corners[i/3]|=1u<<((c[0]>0)+2*(c[1]>0));
+            }
+            unsigned common=corners[0]&corners[1];
+            if ((corners[0]|corners[1])!=15 || (common!=6 && common!=9)) return hazard();
+            if (!undefined({0,0,width,height})) return refused(Readback);
+            why(Why::Ordered);
+        }
+        return true;
+    }
+    // Core Animation rarely narrows the scissor to a layer. Only the pixels
+    // around the two triangles have to be read, sent and stored.
+    void fit(const float *data,MTLScissorRect &area) const {
+        double lo[2]={1e9,1e9},hi[2]={-1e9,-1e9};
+        for (unsigned i=0;i<6;i++) {
+            const float *v=data+32+8*i;
+            double c[4]{};
+            for (unsigned j=0;j<4;j++) for (unsigned k=0;k<4;k++) {
+                const double term=double(v[j])*data[4*j+k];
+                // Behind the eye, or too coarse to know the pixel.
+                if (!(std::abs(term)<16384)) return;
+                c[k]+=term;
+            }
+            if (!(c[3]>1e-3)) return;
+            const double at[]={vp.originX+(c[0]/c[3]+1)*vp.width/2,vp.originY+(1-c[1]/c[3])*vp.height/2};
+            for (unsigned k=0;k<2;k++) {lo[k]=std::min(lo[k],at[k]);hi[k]=std::max(hi[k],at[k]);}
+        }
+        const auto trim=[](NSUInteger &start,NSUInteger &size,double a,double b) {
+            const size_t end=start+size;
+            const auto whole=[&](double v) {return size_t(std::clamp(v,0.,double(end)));};
+            const size_t first=std::max<size_t>(start,whole(std::floor(a)-1)&~size_t(1));
+            const size_t last=std::min(end,(whole(std::ceil(b)+1)+1)&~size_t(1));
+            start=first;size=last>first ? last-first:0;
+        };
+        trim(area.x,area.width,lo[0],hi[0]);trim(area.y,area.height,lo[1],hi[1]);
+    }
+    size_t bandRows() const {return fp16 ? 960:1920;}
+    // One job of a traced shader has bounded work, checked by the kernel.
+    size_t workRows(const float *page,size_t columns) const {
+        uint32_t n;memcpy(&n,page+trace::Page::count,4);
+        return std::clamp<size_t>(trace::Page::budget/(std::max(n,1u)*columns),2,bandRows())&~size_t(1);
+    }
+    // Program.metal, defined in SurfaceDraw.h.
+    struct Values;
+    std::shared_ptr<const Traced::Entry> fragmentProgram(Traced &work);
+    bool traced(MTLPrimitiveType type,NSUInteger first,NSUInteger count,XcmBuffer *idx,
+                MTLIndexType indexType,NSUInteger offset,NSInteger base);
     bool group(MTLPrimitiveType type,NSUInteger first,NSUInteger count,XcmBuffer *idx,
                MTLIndexType indexType,NSUInteger offset,NSInteger base) {
         if (externalBlocked(idx)) {why(Why::Buffer);return hazard();}
         if (!pipeline || !pipeline->_s29Eligible || pipeline->_s29Formats[slot]!=target->_pixelFormat ||
             (idx && idx==target->_buffer) ||
             (type!=MTLPrimitiveTypeTriangle && type!=MTLPrimitiveTypeTriangleStrip) ||
-            (type==MTLPrimitiveTypeTriangle ? (count!=3 && count!=6):(count!=3 && count!=4)) || jobs>=32 ||
+            (type==MTLPrimitiveTypeTriangle ? (count!=3 && count!=6):(count!=3 && count!=4)) ||
             first>0xffffffffu-6 || base<-0xffffffffLL || base>0xffffffffLL) return refused(BadShape);
         if (clip.x>=width || clip.y>=height || !clip.width || !clip.height ||
             clip.width>width-clip.x || clip.height>height-clip.y ||
@@ -1142,6 +1551,7 @@ struct Batch {
         // and visibility queries excluded. Preserve attachment load/store
         // but do not submit or count a zero-mask draw as shader work.
         if (!pipeline->_s29Write) {inactive=true;++diagCounts[Inactive];return true;}
+        if (pipeline->_s31Traced) return traced(type,first,count,idx,indexType,offset,base);
         unsigned variant=0;
         for (unsigned i=0;i<2;i++) {
             auto &test=pipeline->_s29Test[i];
@@ -1174,21 +1584,7 @@ struct Batch {
         unsigned sw=1,sh=1,filter=0;
         if (program.sampled) {
             tex=textures[program.texture];
-            if (!usable(tex) || allocation(tex)==allocation(target) || tex->_handle==target->_handle ||
-                (tex->_buffer && tex->_buffer==target->_buffer) ||
-                (tex->_iosurface && target->_iosurface &&
-                 IOSurfaceGetID(tex->_iosurface)==IOSurfaceGetID(target->_iosurface))) return refused(Texture);
-            for (unsigned i=0;i<8;i++) {
-                if (i==slot) continue;
-                auto *other=(XcmTexture *)attachments.colorAttachments[i].texture;
-                if (other && (allocation(other)==allocation(tex) || other->_handle==tex->_handle))
-                    return refused(Texture);
-            }
-            for (id otherTexture : {attachments.depthAttachment.texture,attachments.stencilAttachment.texture}) {
-                auto *other=(XcmTexture *)otherTexture;
-                if (other && (allocation(other)==allocation(tex) || other->_handle==tex->_handle))
-                    return refused(Texture);
-            }
+            if (!admissible(tex)) return false;
             if (ordered) {
                 if (!dependency(tex,0,0,MTLTextureUsageShaderRead,sampled)) {why(Why::Untracked);return hazard();}
                 observe(ExecStat::Sample);
@@ -1218,7 +1614,7 @@ struct Batch {
         }
         // Nearest UNORM8 -> half -> UNORM8 round-trips every code.
         // Do not remove half rounding before blending or filtering.
-        if (program.halfSample && ((filter&3)!=1 || wide || fp16 || pipeline->_blendEnabled ||
+        if (program.halfSample && ((filter&3)!=1 || wide || fp16 || pipeline->_s32Blend ||
             narrow(tex->_pixelFormat) || narrow(target->_pixelFormat))) return refused(Texture);
         if (tex && halfChannels(tex->_pixelFormat) && program.requiresUnorm) return refused(Texture);
         float projection[2][3]{};
@@ -1240,18 +1636,8 @@ struct Batch {
         data[113]=program.sampled && program.sampler==32;
         data[114]=wide && program.sdrMask==7;
         for (unsigned i=0;i<6;i++) {
-            constexpr unsigned strip[]={0,1,2,2,1,3};
-            unsigned k=type==MTLPrimitiveTypeTriangleStrip ? strip[i]:i%count;
-            if (count==3 && i>=3) k=2;  // degenerate second triangle
-            unsigned id=unsigned(first)+k;
-            if (idx) {
-                unsigned bytes=indexType==MTLIndexTypeUInt16 ? 2:4;
-                unsigned raw=0;
-                if (offset%bytes || !Binding{idx,nil,offset}.read(k*bytes,&raw,bytes) ||
-                    base+int64_t(raw)<0 || base+int64_t(raw)>0xffffffffLL ||
-                    (type==MTLPrimitiveTypeTriangleStrip && raw==(bytes==2 ? 65535u:0xffffffffu))) return refused(Indices);
-                id=unsigned(base+int64_t(raw));
-            }
+            unsigned id;
+            if (!vertexIndex(type,first,count,idx,indexType,offset,base,i,id)) return false;
             float *v=data+32+i*8;
             if (ids.indexed && id>=ids.size()) {observe(ExecStat::Missing);return refused(Vertex);}
             const auto &input=ids.indexed ? plans[id*nf+variant]:program;
@@ -1292,47 +1678,9 @@ struct Batch {
         if (!tests(data,visible)) {++pipeCounts[DepthActive];return false;}
         if (!visible) {inactive=true;return true;}
         auto drawArea=clip;
-        if (replacement.width) {
-            // In this encoder or a later one, the rest of the private
-            // image is undefined. Replay the unpublished encoder if any
-            // draw reaches even one pixel outside the known background.
-            if (clip.x<replacement.x || clip.y<replacement.y ||
-                clip.x+clip.width>replacement.x+replacement.width ||
-                clip.y+clip.height>replacement.y+replacement.height) {
-                SharedReads::deny(owner,Cost::Geometry);return hazard();
-            }
-        } else if (priorTarget) {
-            if (!overwriteRect(data)) {
-                SharedReads::deny(owner,pipeline->_blendEnabled || pipeline->_s29Write!=~0u ?
-                                        Cost::NeedsBlend:Cost::Geometry);
-                return hazard();
-            }
-            drawArea=replacement;
-        } else if (blindLoad && !jobs) {
-            // Prove two triangles spanning the exact clip square with
-            // one common diagonal. Restrict the transform to signed unit
-            // coefficients so host and IR3 evaluation are both exact.
-            if (pipeline->_blendEnabled || fp16 || pipeline->_s29Write!=~0u ||
-                vp.originX || vp.originY || vp.width!=width || vp.height!=height ||
-                clip.x || clip.y || clip.width!=width || clip.height!=height) return hazard();
-            unsigned corners[2]{};
-            for (unsigned i=0;i<6;i++) {
-                auto *v=data+32+i*8;
-                float c[4]{};
-                for (unsigned j=0;j<4;j++) for (unsigned k=0;k<4;k++) {
-                    float m=data[4*j+k];
-                    if (!m) continue;
-                    if ((m!=1 && m!=-1) || (v[j]!=1 && v[j]!=-1 && v[j]!=0)) return hazard();
-                    c[k]+=v[j]*m;
-                }
-                if ((c[0]!=1 && c[0]!=-1) || (c[1]!=1 && c[1]!=-1) || c[2]!=0 || c[3]!=1)
-                    return hazard();
-                corners[i/3]|=1u<<((c[0]>0)+2*(c[1]>0));
-            }
-            unsigned common=corners[0]&corners[1];
-            if ((corners[0]|corners[1])!=15 || (common!=6 && common!=9)) return hazard();
-            why(Why::Ordered);
-        }
+        if (!covers(data,drawArea)) return false;
+        fit(data,drawArea);
+        if (emptyRect(drawArea)) {inactive=true;return true;}
         if (plans.size()>1) observe(ExecStat::Arm);
         ++diagCounts[Fetch];
         if (idx) ++diagCounts[Indexed];
@@ -1345,153 +1693,117 @@ struct Batch {
                 if (a.negative) data[84+8*j+c]=-data[84+8*j+c];
             }
         }
-        // A submission never exceeds the private 22 MiB staging window.
-        // FP16 keeps full precision. Shift the viewport and intersect the
-        // scissor independently for each 960-row render target. No band
-        // becomes visible before the last fence of the entire pass.
-        const size_t rows=fp16 ? 960:1920,texels=sw*sh*(wide ? 2:1);
         // Scissors are integral and already bounded by the attachment.
-        // Translate the viewport with the stripe, as for the second FP16
-        // band. Do not round a geometry bound or trim source texels.
-        packet.resize(1024+texels+pitch*std::min(rows,size_t(drawArea.height))/4);
-        memset(packet.data(),0,4096);
-        if (tex) {
-            Timed timer{owner->_s30Cost,Cost::Read};
-            auto *src=packet.data()+1024;
-            if (!textureRead(tex,src+(border ? sw+1:0),sw*(wide ? 8:4),true,sampled,0,0,ordered ? owner:nil))
-                return refused(Readback);
-            if (border) {
-                memset(src,0,sw*4);
-                memset(src+(sh-1)*sw,0,sw*4);
-                for (unsigned y=1;y<sh-1;y++) src[y*sw]=src[y*sw+sw-1]=0;
-            }
-            if (program.redAlpha) {
-                // Repack once during upload. Layer.fs still filters the
-                // source mask and executes blending at destination pixels.
-                audit(Audit::Convert);
-                unsigned shift=redFirst(tex->_pixelFormat) ? 0:16;
-                for (size_t i=0;i<texels;i++) src[i]=(src[i]>>shift)<<24;
-            }
-        }
-        const size_t bottom=drawArea.y+drawArea.height;
-        for (size_t top=drawArea.y;top<bottom;top+=rows) {
-            size_t h=std::min(rows,bottom-top);
-            if (jobs>=32) return refused(BadShape);
-            data[17]=vp.height/rows;
-            data[19]=1-(2*(vp.originY-double(top))+vp.height)/rows;
-            data[21]=0;
-            data[23]=h;
-            size_t bytes=pitch*h;
-            packet.resize(1024+texels+bytes/4);
-            memcpy(packet.data(),data,sizeof(data));
-            auto *before=packet.data()+1024+texels,*result=image.data()+top*(pitch/4);
-            memcpy(before,result,bytes);
-            uint64_t input[]={bytes/11520,sw,sh,uint64_t((wide ? 4:0)|(fp16 ? 2:0)|(pipeline->_blendEnabled ? 1:0))};
-            size_t received=bytes;
-            auto submitted=Cost::now();
-            auto rc=IOConnectCallMethod(channel.load(),21,input,4,packet.data(),packet.size()*4,
-                                        nullptr,nullptr,result,&received);
-            owner->_s30Cost.add(Cost::Gpu,Cost::now()-submitted);
-            if (rc!=KERN_SUCCESS || received!=bytes) {++airCounts[5];return false;}
-            unsigned mask=slot ? (fp16 ? unsigned(MTLColorWriteMaskAll):~0u):pipeline->_s29Write;
-            if (fp16 && mask!=MTLColorWriteMaskAll) {
-                unsigned lo=((mask&MTLColorWriteMaskRed) ? 65535:0)|((mask&MTLColorWriteMaskGreen) ? 0xffff0000u:0);
-                unsigned hi=((mask&MTLColorWriteMaskBlue) ? 65535:0)|((mask&MTLColorWriteMaskAlpha) ? 0xffff0000u:0);
-                for (size_t i=0;i<bytes/4;i+=2) {
-                    result[i]=(result[i]&lo)|(before[i]&~lo);
-                    result[i+1]=(result[i+1]&hi)|(before[i+1]&~hi);
-                }
-                ++pipeCounts[Partial];
-            } else if (!fp16 && mask!=~0u) {
-                for (size_t i=0;i<bytes/4;i++) result[i]=(result[i]&mask)|(before[i]&~mask);
-                ++pipeCounts[Partial];
-            }
-            if (wide) ++routeCounts[Source];
-            ++jobs;
-        }
+        // Do not round a geometry bound or trim source texels.
+        auto *step=plan(drawArea,(wide ? 4:0)|(fp16 ? 2:0)|(pipeline->_s32Blend ? 1:0));
+        if (!step) return false;
+        step->sw=sw;step->sh=sh;
+        step->texels=size_t(sw)*sh*(wide ? 2:1);
+        // An image is sent once for each way it is packed.
+        step->kind=(border ? Step::Border:0)|(program.redAlpha ? Step::RedAlpha:0);
+        if (tex) step->images.push_back({tex,sampled,0,step->texels});
+        data[17]=vp.height;data[19]=vp.originY;
+        data[20]=drawArea.x;data[22]=drawArea.x+drawArea.width;
+        memcpy(step->page,data,sizeof(data));
         kinds|=idx ? (count==6 && type==MTLPrimitiveTypeTriangle ? 6:2):1;
         return true;
     }
-    // Match SnapMetal's explicit source pitch. Copy the packed rows
-    // only, with a 256-byte aligned stride independent of the IB pitch.
-    // The staging buffer remains alive through XCM completion. A queued
+    // Finish all private work, so that nothing is visible if any image of
+    // the pass fails. The pixels end in the format of the attachment.
+    MTLScissorRect region{};
+    bool prepare() {
+        // With all images in place, the last draws can go straight to the
+        // target. They wait until every image of the pass is ready.
+        held=direct && !queues() && queue && queue->count && target->_iosurface;
+        if ((!held && !flush()) || (!jobs && (!inactive || blindLoad))) return false;
+        auto &c=*canvas;
+        region=!emptyRect(c.cleared) ? c.cleared:held ? uniteRect(damage,queue->reach):damage;
+        if (held) return true;
+        if (emptyRect(region)) return true; // loaded and stored unchanged
+        // The blit starts each row on a multiple of 256 bytes.
+        const size_t left=region.x&~size_t(256/c.stored-1);
+        if (left!=region.x && c.ensure({left,region.y,region.x-left+region.width,region.height})) {
+            region.width+=region.x-left;region.x=left;
+        }
+        if (!c.ensure(region)) return refused(Readback);
+        const auto f=target->_pixelFormat;
+        const auto &v=c.valid;
+        if (fp16 && f!=MTLPixelFormatRGBA16Float) {
+            for (size_t y=0;y<v.height;y++)
+                if (!packWide(f,c.data+(v.y+y)*c.pitch,v.width,v.x)) return false;
+        }
+        if (unsigned n=narrow(f)) {
+            for (size_t y=0;y<v.height;y++) {
+                auto *row=c.data+(v.y+y)*c.pitch;
+                for (size_t x=v.x;x<v.x+v.width;x++) {
+                    unsigned pixel;memcpy(&pixel,row+4*x,4);
+                    memcpy(row+x*n,&pixel,n);
+                }
+            }
+            ++routeCounts[Packed8];
+        }
+        c.packed=true;
+        return true;
+    }
+    // The canvas is the staging buffer and remains alive through XCM
+    // completion, unless a later pass of the command covers this one. Only the pixels this pass changed are copied. A queued
     // store does not count as a published shader until that callback.
     bool upload(XcmCommandBuffer *cb) {
-        auto f=target->_pixelFormat;
         const bool patch=replacement.width!=0;
-        const MTLScissorRect area=patch ? replacement:MTLScissorRect{0,0,width,height};
-        size_t bytes=area.width*(narrow(f) ?: (2*halfChannels(f) ?: 4));
-        size_t row=(bytes+255)&~size_t(255),size=row*area.height;
         if (patch && ((!restored && !priorTarget) || !jobs || !replacesPrior() ||
-            area.x+area.width>width || area.y+area.height>height)) return false;
-        constexpr unsigned cap=48*1024*1024;
-        if (!cb->_handle || !cb->_s29Draining || bytes>pitch || !bytes ||
-            cb->_s29OrderedBytes>cap || size>cap-cb->_s29OrderedBytes) {
-            track(OutStat::Cap);return false;
-        }
-        auto *h=xm2v_buffer_new(xcmDeviceHandle(),size,MTLResourceStorageModeShared,nullptr);
-        if (!h) {track(OutStat::Alloc);return false;}
-        XcmBuffer *tmp=[[XcmBuffer alloc] initWithHandle:h device:cb->_device options:MTLResourceStorageModeShared];
-        auto *dst=tmp ? (uint8_t *)xm2v_buffer_contents(h):nullptr;
-        if (!dst) {track(OutStat::Alloc);return false;}
-        for (size_t y=0;y<area.height;y++)
-            memcpy(dst+y*row,(const uint8_t *)image.data()+(y+area.y)*pitch+area.x*4,bytes);
-        auto *enc=xm2v_blit_encoder_new(cb->_handle);
-        if (!enc) {track(OutStat::Encode);return false;}
-        [cb retainResource:tmp];
+            replacement.x+replacement.width>width || replacement.y+replacement.height>height)) return false;
+        if (!cb->_handle || !cb->_s29Draining) return false;
         [cb retainResource:target];
-        cb->_s29OrderedBytes+=unsigned(size);
-        bool ok=xm2v_blit_encoder_copy_buffer_to_texture(enc,h,0,row,size,
-                  area.width,area.height,1,target->_handle,slice,level,area.x,area.y,0,0);
-        bool ended=xm2v_blit_encoder_end(enc);
-        if (!ok) track(OutStat::Encode);
-        if (!ended) track(OutStat::End);
-        if (!ok || !ended) return false;
-        rememberWrite(cb,target,level,slice);
+        if (!emptyRect(region)) {
+            Store s;
+            s.target=target;s.level=level;s.slice=slice;s.region=region;s.canvas=canvas;
+            s.jobs=issued;s.mixed=ordered ? issued:0;
+            if (colors==1) putOff(cb,std::move(s));
+            else {
+                // Several images of one pass can only be replayed together.
+                if (!encodeStore(cb,s)) return false;
+            }
+            rememberWrite(cb,target,level,slice);
+        }
+        if (emptyRect(region) || colors!=1) track(OutStat::Queued,issued);
         audit(Audit::Bridge);
-        cb->_s29OrderedJobs+=jobs;
-        if (ordered) cb->_s29MixedJobs+=jobs;
-        track(OutStat::Queued,jobs);
+        cb->_s29OrderedJobs+=issued;
+        if (ordered) cb->_s29MixedJobs+=issued;
         // Only private, non-aliased texture writes preserve prior buffer
         // visibility. Even then, do not speculate on other texture reads.
         bool safe=(!ordered || prior->buffersSafe) && privateStorage(target) &&
                   !allocation(target)->_iosurface && !allocation(target)->_buffer;
-        *prior={target,tmp,0,row,safe,level,slice};
+        *staged={target,canvas->buffer,canvas->origin,canvas->pitch,safe,level,slice};
+        staged->canvas=canvas;
         if (patch) {
-            prior->region=area;
+            staged->region=replacement;
             cb->_s30Cost.fields[Cost::Denied]|=restored ? Cost::PatchLoad:Cost::PatchQueued;
         }
         return true;
     }
     bool publish(XcmCommandBuffer *cb) {
-        Timed timer{cb->_s30Cost,Cost::Upload};
-        if ((!jobs && (!inactive || blindLoad)) || (!slot && !clearAux(cb))) return false;
+        if (!slot && !clearAux(cb)) return false;
         audit(Audit::CpuWrite);
         cb->_s30Routes|=16;
         if (narrow(target->_pixelFormat) || (fp16 && target->_pixelFormat!=MTLPixelFormatRGBA16Float))
             audit(Audit::Convert);
-        if (fp16 && target->_pixelFormat!=MTLPixelFormatRGBA16Float) {
-            for (size_t y=0;y<height;y++)
-                if (!packWide(target->_pixelFormat,(uint8_t *)image.data()+y*pitch,width)) return false;
-        }
-        if (unsigned n=narrow(target->_pixelFormat)) {
-            for (size_t y=0;y<height;y++) {
-                auto *row=image.data()+y*(pitch/4);
-                for (size_t x=0;x<width;x++) {
-                    unsigned pixel=row[x];
-                    memcpy((unsigned char *)row+x*n,&pixel,n);
-                }
-            }
-            ++routeCounts[Packed8];
+        if (held) {
+            final=true;
+            const bool sent=flush();
+            final=held=false;
+            // The target is untouched unless the kernel stored all of it.
+            if (!sent || (!shown && (direct=false,!prepare()))) return false;
         }
         bool priv=privateStorage(target);
         track(OutStat::Dest);
         track(priv ? OutStat::Private:OutStat::Shared);
         if (target->_iosurface) track(OutStat::Surface);
         bool sub=level || slice || target->_mipLevels>1 || target->_textureType==MTLTextureType2DArray;
-        bool queued=ordered || priv || sub || colors!=1;
-        if (!queued && !xm2v_texture_replace_region(target->_handle,0,0,0,width,height,
-                                                    1,0,0,image.data(),pitch,extent)) {
+        bool queued=queues();
+        if (queued && colors!=1) settleStores(cb);
+        Timed timer{cb->_s30Cost,Cost::Upload};
+        if (!queued && !shown && !emptyRect(region) && !xm2v_texture_replace_region(target->_handle,region.x,region.y,0,
+                region.width,region.height,1,0,0,canvas->at(region.x,region.y),canvas->pitch,canvas->pitch*region.height)) {
             track(OutStat::DirectFail);
             auto *err=xm2v_last_error();
             if (err && strstr(err,"CpuAccessPrivate")) track(OutStat::Denied);
@@ -1499,10 +1811,10 @@ struct Batch {
         }
         if (queued) {
             if (!upload(cb)) return false;
-            if (sub) observe(ExecStat::Stored,jobs);
+            if (sub) observe(ExecStat::Stored,issued);
         } else {
-            track(OutStat::Direct,jobs);
-            airCounts[6].fetch_add(jobs);
+            track(OutStat::Direct,issued);
+            airCounts[6].fetch_add(issued);
         }
         if (target->_iosurface) {
             [cb markDirtyIOSurfaceTexture:target];
@@ -1513,6 +1825,9 @@ struct Batch {
         return true;
     }
 };
+#include "SurfacePlace.h"
+#include "SurfaceBatch.h"
+#include "SurfaceDraw.h"
 typedef bool (^Action)(Batch *,id<MTLRenderCommandEncoder>);
 } // namespace surface29
 
@@ -1524,10 +1839,13 @@ typedef bool (^Action)(Batch *,id<MTLRenderCommandEncoder>);
     NSMutableArray *ops;
     BOOL replayOnly;
     unsigned firstReject;
-    unsigned colorSlots;
+    unsigned colorSlots;  // outputs of the last pipeline
+    unsigned usedSlots;   // of all of them
 }
-- (BOOL)executeOrdered:(BOOL)ordered prior:(surface29::PendingImage *)prior;
+- (BOOL)executeOrdered:(BOOL)ordered after:(const surface29::PendingImage *)prior into:(surface29::PendingImage *)staged;
 @end
+// The original encoder is opened during encoding, which marks the command mixed.
+#define S35_NOW(TAG,N) surface29::sites.add(6,surface29::Sites::code(TAG,N))
 @implementation S29Layer
 - (id<MTLRenderCommandEncoder>)legacy {
     if (!original && ops.count) {
@@ -1544,34 +1862,81 @@ typedef bool (^Action)(Batch *,id<MTLRenderCommandEncoder>);
     return [super legacy];
 }
 - (void)record:(surface29::Action)action {
-    if (original || state || ended || ops.count>=256) action(nullptr,[self legacy]);
-    else [ops addObject:[action copy]];
+    if (original || state || ended || ops.count>=surface29::Cost::MaxOps) {
+        if (!original) S35_NOW("rc",state ? 2:ended ? 3:4);
+        action(nullptr,[self legacy]);
+    } else [ops addObject:[action copy]];
 }
-- (BOOL)executeOrdered:(BOOL)ordered prior:(surface29::PendingImage *)prior {
+// CALL is something the GPU path cannot do. Opening the original encoder for
+// it now would mark the command mixed and hand every pass queued before this
+// one to the CPU untried (rc4, Surface: 769 passes). So the call waits in the
+// queue: this pass is replayed at commit, in order, and the queue stays whole.
+- (void)later:(void (^)(id<MTLRenderCommandEncoder>))call tag:(const char *)tag n:(unsigned)n {
+    if (!original) surface29::sites.add(5,surface29::Sites::code(tag,n));
+    replayOnly=YES;
+    [self record:^bool(surface29::Batch *b,id<MTLRenderCommandEncoder> e) {
+        if (b) return surface29::stop();
+        call(e);return true;
+    }];
+}
+// Any other selector of the original encoder. One that returns nothing and
+// takes only values and objects can wait as well; a pointer argument may not
+// outlive the call, so such a selector opens the original encoder at once.
+static bool s35Waits(NSMethodSignature *sig) {
+    if (!sig || sig.methodReturnType[0]!='v') return false;
+    for (NSUInteger i=2;i<sig.numberOfArguments;i++) {
+        const char *t=[sig getArgumentTypeAtIndex:i];
+        while (*t && strchr("rnNoORV",*t)) t++;
+        if (!*t || !strchr("cislqCISLQfdB@#:{",*t) || strchr(t,'^') || strchr(t,'*') || strchr(t,'?') || strchr(t,'[')) return false;
+    }
+    return true;
+}
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)sel {
+    return [super methodSignatureForSelector:sel] ?:
+        [NSClassFromString(@"XcmRenderEncoder") instanceMethodSignatureForSelector:sel];
+}
+- (id)forwardingTargetForSelector:(SEL)sel {
+    if (!original && !state && !ended &&
+        s35Waits([NSClassFromString(@"XcmRenderEncoder") instanceMethodSignatureForSelector:sel])) return nil;
+    if (!original) {surface29::forwarded(sel,false);S35_NOW("fw",0);}
+    return [self legacy];
+}
+- (void)forwardInvocation:(NSInvocation *)call {
+    [call retainArguments];
+    call.target=nil;
+    surface29::forwarded(call.selector,true);
+    [self later:^(id<MTLRenderCommandEncoder> e) {[call invokeWithTarget:e];} tag:"fw" n:1];
+}
+- (BOOL)executeOrdered:(BOOL)ordered after:(const surface29::PendingImage *)prior into:(surface29::PendingImage *)staged {
     unsigned check=0;
     if (!ended || original || !surface29::candidate(pass,&check)) {
         if (check) cb->_s30Cost.first(surface29::Cost::Attachment,0,check);
-        ++surface29::airCounts[27];return NO;
+        ++surface29::airCounts[27];return surface29::stop();
     }
-    if (replayOnly) return NO; // avoid a full-frame read for a rejected PSO
+    if (replayOnly) return surface29::stop(); // avoid a full-frame read for a rejected PSO
     using namespace surface29;
     unsigned mask=colorSlots ?: 1;
+    // Attachments that only live inside the pass: drawn, read back by a later
+    // draw, and never stored. SnapMetal keeps them in tile memory.
+    const bool scratch=usedSlots!=mask || !(mask&1);
+    if (scratch) mask=usedSlots|1;
     std::unique_ptr<Batch> images[3];
+    Batch *planes[3]{};
+    Steps steps;
     if (mask!=1) {
         // A failed second store must be replayable without a prior LOAD.
         // Finish every private draw before encoding any visible write.
         auto *main=pass.colorAttachments[0];
         auto w=extentAt(main.texture.width,main.level),h=extentAt(main.texture.height,main.level);
-        size_t bytes=0;
         for (unsigned i=0;i<3;i++) if (mask&(1u<<i)) {
             auto *a=pass.colorAttachments[i];
             auto *t=(XcmTexture *)a.texture;
-            if (!usable(t,true,a.level,a.slice) || a.loadAction!=MTLLoadActionClear ||
+            if (scratch) {
+                if (i && !scratchPlane(a,pass.renderTargetWidth ?: w,pass.renderTargetHeight ?: h)) return stop();
+            } else if (!usable(t,true,a.level,a.slice) || a.loadAction!=MTLLoadActionClear ||
                 a.storeAction!=MTLStoreActionStore || extentAt(t->_width,a.level)!=w ||
-                extentAt(t->_height,a.level)!=h || t->_iosurface || t->_buffer) return NO;
-            bytes+=h*(wideFormat(t->_pixelFormat) ? 23040:11520);
+                extentAt(t->_height,a.level)!=h || t->_iosurface || t->_buffer) return stop();
         }
-        if (bytes+cb->_s29OrderedBytes>48*1024*1024) return NO;
         countPass(PassStat::SplitDraw);
     }
     for (unsigned i=0;i<3;i++) if (mask&(1u<<i)) {
@@ -1579,36 +1944,57 @@ typedef bool (^Action)(Batch *,id<MTLRenderCommandEncoder>);
         auto &batch=*images[i];
         batch.owner=cb;
         batch.ordered=ordered;
-        batch.prior=prior;
-        batch.slot=i;batch.colors=mask;
-        if (!batch.setup(pass)) {++airCounts[22];return NO;}
-        for (Action action in ops) if (!action(&batch,nil)) {
-            ++airCounts[4];return NO;
-        }
+        batch.prior=prior;batch.staged=staged;
+        batch.slot=i;batch.colors=scratch ? 1u<<i:mask;
+        batch.steps=&steps;
+        planes[i]=&batch;
+        if (scratch) batch.planes=planes;
+        if (!batch.setup(pass)) {++airCounts[22];return stop();}
     }
-    for (auto &image:images) if (image && !image->shared.valid(cb)) {
-        track(OutStat::Discard,image->jobs);
-        return NO;
+    // In the order of the pass, so that a draw can read what another one
+    // left in a different attachment.
+    for (Action action in ops) for (auto *image:planes) if (image && !action(image,nil)) {
+        ++airCounts[4];return stop();
+    }
+    // Every draw is accepted. Only now read, send and change private images.
+    bool sent=true;
+    for (auto *image:planes) if (image) sent=sent && image->begin();
+    for (auto &step:steps) if (sent) sent=step->to->run(*step);
+    steps.clear();
+    if (!sent) {
+        for (auto &image:images) if (image) track(OutStat::Discard,image->issued);
+        ++airCounts[4];return stop();
+    }
+    if (scratch) for (unsigned i=1;i<3;i++) images[i].reset();
+    for (auto &image:images) if (image && (!image->prepare() || !image->shared.valid(cb))) {
+        track(OutStat::Discard,image->issued);
+        return stop();
     }
     for (auto &image:images) if (image && !image->publish(cb)) {
-        track(OutStat::Discard,image->jobs);
-        ++airCounts[23];return NO;
+        track(OutStat::Discard,image->issued);
+        ++airCounts[23];return stop();
     }
-    uint64_t touched[4]{};
+    std::vector<uint64_t> touched;
     unsigned count=0,executed=0;
     for (auto &image:images) if (image) {
         count=std::max(count,image->originals);
-        for (unsigned j=0;j<4;j++) touched[j]|=image->visible[j];
+        touched.resize(std::max(touched.size(),image->visible.size()));
+        for (size_t j=0;j<image->visible.size();j++) touched[j]|=image->visible[j];
     }
     for (auto bits:touched) executed+=__builtin_popcountll(bits);
     if (executed) {
         cb->_s30Routes|=1;
         cb->_s30Originals+=executed;
-        audit(Audit::Offered,executed);
     }
+    // A store that waits is only counted once it is encoded, see settle().
+    if (!cb->_s33Stores.empty() && !cb->_s33Stores.back().layer) {
+        cb->_s33Stores.back().layer=self;
+        cb->_s33Stores.back().originals=executed;
+    } else if (executed) audit(Audit::Offered,executed);
     if (count>executed) audit(Audit::NoPixels,count-executed);
-    if (mask!=1) {
+    if (mask!=1 && !scratch) {
         cb->_s29Blocked=YES;
+        cb->_s30Cost.lost(Cost::ExtraOutput);
         countPass(PassStat::SplitOK);
         countPass(PassStat::AuxOutput,(mask==7 ? 2:1));
     }
@@ -1620,7 +2006,11 @@ typedef bool (^Action)(Batch *,id<MTLRenderCommandEncoder>);
         ++surface29::airCounts[29];
         ++surface29::diagCounts[surface29::Unsupported];
         if (!ops.count && surface29::simple(pass) && [r isKindOfClass:XcmRenderPipeline.class] &&
-            r->_s29Triangle) [super setRenderPipelineState:p];
+            r->_s29Triangle) {
+            // S29Render keeps the probe triangle without an encoder.
+            if (original || state) S35_NOW("pi",1);
+            [super setRenderPipelineState:p];
+        }
         else {
             replayOnly=YES;
             if (!firstReject && [r isKindOfClass:XcmRenderPipeline.class]) firstReject=r->_s30Reject;
@@ -1630,11 +2020,13 @@ typedef bool (^Action)(Batch *,id<MTLRenderCommandEncoder>);
         }
         return;
     }
-    if (colorSlots && r->_s29Colors!=colorSlots) {
+    if (colorSlots && r->_s29Colors!=colorSlots &&
+        (r->_s29Colors&(r->_s29Colors-1) || colorSlots&(colorSlots-1))) {
         replayOnly=YES;
         cb->_s30Cost.first(surface29::Cost::MixedSlots);
     }
     colorSlots=r->_s29Colors;
+    usedSlots|=colorSlots;
     [self record:^bool(surface29::Batch *b,id<MTLRenderCommandEncoder> e) {
         if (b) b->pipeline=r;
         else [e setRenderPipelineState:p];
@@ -1643,15 +2035,23 @@ typedef bool (^Action)(Batch *,id<MTLRenderCommandEncoder>);
 }
 #define S29_BIND(STAGE,FIELD) \
 - (void)set##STAGE##Buffer:(id<MTLBuffer>)buf offset:(NSUInteger)off atIndex:(NSUInteger)i { \
-    if (i>=31) {[[self legacy] set##STAGE##Buffer:buf offset:off atIndex:i];return;} \
+    if (i>=31) { \
+        [self later:^(id<MTLRenderCommandEncoder> e) {[e set##STAGE##Buffer:buf offset:off atIndex:i];} tag:"bi" n:0];return; \
+    } \
     [self record:^bool(surface29::Batch *b,id<MTLRenderCommandEncoder> e) { \
         if (b) b->FIELD[i]={(XcmBuffer *)buf,nil,off}; \
         else [e set##STAGE##Buffer:buf offset:off atIndex:i];return true; \
     }]; \
 } \
 - (void)set##STAGE##Bytes:(const void *)v length:(NSUInteger)n atIndex:(NSUInteger)i { \
-    if (!v || !n || n>4096 || i>=31) {[[self legacy] set##STAGE##Bytes:v length:n atIndex:i];return;} \
+    if (!v || !n || n>(1u<<20)) { \
+        if (!original) S35_NOW("by",0); \
+        [[self legacy] set##STAGE##Bytes:v length:n atIndex:i];return; \
+    } \
     NSData *data=[NSData dataWithBytes:v length:n]; \
+    if (n>4096 || i>=31) { \
+        [self later:^(id<MTLRenderCommandEncoder> e) {[e set##STAGE##Bytes:data.bytes length:data.length atIndex:i];} tag:"by" n:1];return; \
+    } \
     [self record:^bool(surface29::Batch *b,id<MTLRenderCommandEncoder> e) { \
         if (b) b->FIELD[i]={nil,data,0}; \
         else [e set##STAGE##Bytes:data.bytes length:data.length atIndex:i];return true; \
@@ -1665,6 +2065,7 @@ typedef bool (^Action)(Batch *,id<MTLRenderCommandEncoder>);
 } \
 - (void)set##STAGE##Buffers:(const id<MTLBuffer> *)buffers offsets:(const NSUInteger *)offsets withRange:(NSRange)range { \
     if (!buffers || !offsets || range.location>31 || range.length>31-range.location) { \
+        if (!original) S35_NOW("rg",0); \
         [[self legacy] set##STAGE##Buffers:buffers offsets:offsets withRange:range];return; \
     } \
     for (NSUInteger k=0;k<range.length;k++) [self set##STAGE##Buffer:buffers[k] offset:offsets[k] atIndex:range.location+k]; \
@@ -1686,28 +2087,30 @@ S29_BIND(Fragment,fragment)
 }
 - (void)setFragmentTextures:(const id<MTLTexture> *)textures withRange:(NSRange)range {
     if (!textures || range.location>31 || range.length>31-range.location) {
+        if (!original) S35_NOW("rg",1);
         [[self legacy] setFragmentTextures:textures withRange:range];return;
     }
     for (NSUInteger i=0;i<range.length;i++) [self setFragmentTexture:textures[i] atIndex:range.location+i];
 }
 - (void)setFragmentSamplerStates:(const id<MTLSamplerState> *)samplers withRange:(NSRange)range {
     if (!samplers || range.location>31 || range.length>31-range.location) {
+        if (!original) S35_NOW("rg",2);
         [[self legacy] setFragmentSamplerStates:samplers withRange:range];return;
     }
     for (NSUInteger i=0;i<range.length;i++) [self setFragmentSamplerState:samplers[i] atIndex:range.location+i];
 }
 // Preserve explicitly set defaults for replay. Front-facing winding has
 // no effect without culling or a front_facing input in the accepted AIR.
-#define S29_STATE(SEL,TYPE,OK) \
+#define S29_STATE(SEL,TYPE,OK,N) \
 - (void)SEL:(TYPE)value { \
-    if (!(OK)) {[[self legacy] SEL:value];return;} \
+    if (!(OK)) {[self later:^(id<MTLRenderCommandEncoder> e) {[e SEL:value];} tag:"st" n:N];return;} \
     [self record:^bool(surface29::Batch *b,id<MTLRenderCommandEncoder> e) { \
         if (!b) [e SEL:value];return true; \
     }]; \
 }
-S29_STATE(setCullMode,MTLCullMode,value==MTLCullModeNone)
-S29_STATE(setTriangleFillMode,MTLTriangleFillMode,value==MTLTriangleFillModeFill)
-S29_STATE(setFrontFacingWinding,MTLWinding,value==MTLWindingClockwise || value==MTLWindingCounterClockwise)
+S29_STATE(setCullMode,MTLCullMode,value==MTLCullModeNone,1)
+S29_STATE(setTriangleFillMode,MTLTriangleFillMode,value==MTLTriangleFillModeFill,2)
+S29_STATE(setFrontFacingWinding,MTLWinding,value==MTLWindingClockwise || value==MTLWindingCounterClockwise,3)
 - (void)setStencilReferenceValue:(uint32_t)value {
     [self record:^bool(surface29::Batch *b,id<MTLRenderCommandEncoder> e) {
         if (b) b->frontRef=b->backRef=value;
@@ -1727,7 +2130,7 @@ S29_STATE(setFrontFacingWinding,MTLWinding,value==MTLWindingClockwise || value==
     XcmDepthStencil *ds=(XcmDepthStencil *)value;
     if (ds && (![ds isKindOfClass:XcmDepthStencil.class] || !ds->_s29Depth)) {
         ++surface29::pipeCounts[surface29::DepthActive];
-        [[self legacy] setDepthStencilState:value];return;
+        [self later:^(id<MTLRenderCommandEncoder> e) {[e setDepthStencilState:value];} tag:"ds" n:0];return;
     }
     [self record:^bool(surface29::Batch *b,id<MTLRenderCommandEncoder> e) {
         if (b) b->depthState=ds && !ds->_s29Neutral ? ds->_s29Depth:nil;
@@ -1752,7 +2155,7 @@ S29_STATE(setFrontFacingWinding,MTLWinding,value==MTLWindingClockwise || value==
         pass.colorAttachments[0].storeAction=action;
         return;
     }
-    [[self legacy] setColorStoreAction:action atIndex:index];
+    [self later:^(id<MTLRenderCommandEncoder> e) {[e setColorStoreAction:action atIndex:index];} tag:"sa" n:unsigned(index!=0)];
 }
 - (void)setViewport:(MTLViewport)vp {
     [self record:^bool(surface29::Batch *b,id<MTLRenderCommandEncoder> e) {
@@ -1765,7 +2168,11 @@ S29_STATE(setFrontFacingWinding,MTLWinding,value==MTLWindingClockwise || value==
     }];
 }
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)start vertexCount:(NSUInteger)n {
-    if (state || !ops.count) {[super drawPrimitives:t vertexStart:start vertexCount:n];return;}
+    if (state || !ops.count) {
+        // The probe triangle of S29Render, or a draw before any state.
+        if (!original && !(state && !drew && t==MTLPrimitiveTypeTriangle && !start && n==3)) S35_NOW("dr",unsigned(state!=nil));
+        [super drawPrimitives:t vertexStart:start vertexCount:n];return;
+    }
     [self drawPrimitives:t vertexStart:start vertexCount:n instanceCount:1 baseInstance:0];
 }
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)start vertexCount:(NSUInteger)n instanceCount:(NSUInteger)i {

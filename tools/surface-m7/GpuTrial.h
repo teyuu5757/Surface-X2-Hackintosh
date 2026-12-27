@@ -7,6 +7,7 @@
 #include "GpuBoot.h"
 #undef M7_KERNEL
 #include "GpuMetal.h"
+#include "GpuNative.h"
 
 namespace m7 {
 enum Stage : unsigned {
@@ -314,9 +315,9 @@ template<class IO, class Pool> struct Trial {
             auto *data=mem.at(windowVA+n*windowStride);
             for (unsigned i=0;i<windowStride/4;i++) data[i]=windowWord(n,i);
         }
-        for (unsigned n=0;n<4;n++) {
-            auto *data=mem.at(layerVA+n*windowStride);
-            for (unsigned i=0;i<windowStride/4;i++) data[i]=layerWord(n,i);
+        for (unsigned n=0;n<layerSlots;n++) {
+            auto *data=mem.at(layerSlot(n));
+            for (unsigned i=0;i<layerStride(n)/4;i++) data[i]=layerWord(n,i);
         }
         memcpy(mem.at(aqeBase),images.aq+1,images.aqSize-4);
         auto *dst=mem.at(pixels);
@@ -398,13 +399,17 @@ template<class IO, class Pool> struct Trial {
         if (!healthy() || !started) return false;
         sub=8;
         unsigned simple[4]={0,0,0,0};
-        if (!mark(Performance) || !message(15,votes.perf,17) ||
+        if (!mark(Performance) || !message(15,votes.perf,votes.perfWords) ||
             !mark(Bandwidth) || !message(3,votes.bw,160) ||
             !mark(Core) || !message(14,simple,2) || !mark(Start) || !message(10,simple,1))
             return false;
         ready=true;
-        unsigned lowest[]={0,1,1,1};
-        if (!mark(Vote) || !message(30,lowest,4) || !mark(Graphics)) return false;
+        // rc21. A row of the table above the lowest (Votes::start) and its
+        // bandwidth; up to rc20 the lowest, 310 MHz. Sent where Linux sends
+        // its first vote (a6xx_gmu_set_initial_freq), before GX is on: the
+        // GMU brings it up at this level.
+        unsigned vote[]={0,1,votes.start(),votes.bwOf[votes.start()]};
+        if (!votes.levels || !mark(Vote) || !message(30,vote,4) || !mark(Graphics)) return false;
         sub=9;
         if (!healthy() || (intr&0x80000000u)) return false;
         oob=true;
@@ -459,7 +464,7 @@ template<class IO, class Pool> struct Trial {
             // The previous RB fence and both hardware pointers must have
             // retired. Publish a single CP_NOP for the end gap together
             // with the complete new packet at offset zero, never half a job.
-            if (tail!=90 || wptr<=capacity-90-maxPacketWords ||
+            if (!tail || tail%90 || tail>maxChain*90 || wptr<=capacity-90-maxPacketWords ||
                 wptr>capacity-maxPacketWords || rptr!=wptr || !idle()) return false;
             unsigned *pad=mem.at(ring)+wptr;
             unsigned gap=capacity-wptr;
@@ -764,7 +769,7 @@ template<class IO, class Pool> struct Trial {
     // contract. Use paired negative controls instead of borrowing EL2 PMU
     // counters from XNU. Also test the case where both leaf types
     // snoop, as in Snapintosh 940eeb9 compat/adreno-coherent.h.
-    static constexpr unsigned witnessBytes=256*1024;
+    static constexpr unsigned witnessBytes=256*1024, witnessAttempts=3;
     static unsigned before(unsigned i) {return 0x11ac7703u+i*0x1050107u;}
     static unsigned delta(unsigned round) {return round ? 0x59533b37u:0xa6347f1du;}
     static void dirty(unsigned *src,unsigned round) {
@@ -808,22 +813,33 @@ template<class IO, class Pool> struct Trial {
         auto *src=mem.at(sourceVA);
         unsigned begin=io.ticks();
         probing=true;
-        bool passed=true;
-        for (unsigned k=0;k<2;k++) {
-            unsigned last=p.controlStale;
-            if (!idle() || !graphicsOK() || !mem.witnessPages(k) || !publishLeaves()) {p.error=15;return false;}
-            if (!transfer(Calibration,{panelWidth,panelHeight})) return false;
-            if (p.controlStale-last<witnessBytes/256 || p.wbStale || p.unexpected) passed=false;
-            mem.clearSource();
-            if (!publishLeaves()) {p.error=16;return false;}
-            for (unsigned i=0;i<witnessBytes/4;i++) src[i]=before(i);
-            io.clean(src,witnessBytes);
+        bool passed=true,warm=false;
+        for (unsigned attempt=0;;attempt++) {
+            passed=true;
+            for (unsigned k=0;k<2;k++) {
+                unsigned last=p.controlStale;
+                if (!idle() || !graphicsOK() || !mem.witnessPages(k) || !publishLeaves()) {p.error=15;return false;}
+                if (!transfer(Calibration,{panelWidth,panelHeight})) return false;
+                if (p.controlStale-last<witnessBytes/256 || p.wbStale || p.unexpected) passed=false;
+                mem.clearSource();
+                if (!publishLeaves()) {p.error=16;return false;}
+                for (unsigned i=0;i<witnessBytes/4;i++) src[i]=before(i);
+                io.clean(src,witnessBytes);
+            }
+            // No inference from a mix of unexplained partial controls. Two
+            // fully matching jobs need two independent residency witnesses.
+            warm=!p.controlStale && !p.wbStale && !p.unexpected && p.resident==3;
+            // A witness is one read of a few microseconds, and an interrupt
+            // in it looks like a line that was not resident (rc3, Surface:
+            // after0 24 µs against 22 µs allowed). So both rounds run again,
+            // with the same thresholds, and only while every byte of the
+            // controls matched. Each attempt stands alone.
+            if (passed || warm || p.controlStale || p.wbStale || p.unexpected ||
+                attempt+1==witnessAttempts) break;
+            p.resident=0;
         }
         probing=false;
         p.trialUs=io.ticks()-begin;
-        // No inference from a mix of unexplained partial controls. Two
-        // fully matching jobs need two independent residency witnesses.
-        bool warm=!p.controlStale && !p.wbStale && !p.unexpected && p.resident==3;
         p.method=passed ? 1:warm ? 2:0;
         p.proven=p.method!=0;
         return true;
@@ -831,6 +847,7 @@ template<class IO, class Pool> struct Trial {
     void releaseSource() {
         if (heldSource.memory) heldSource.drop(heldSource.memory);
         heldSource={};readback=nullptr;fastRead=false;
+        if (released) for (unsigned i=0;i<LayerWindows;i++) if (layers[i].memory) dropLayer(i);
     }
     bool publishLeaves() {
         io.clean(mem.leaves(),mem.regions*page);
@@ -894,7 +911,61 @@ template<class IO, class Pool> struct Trial {
         p.unpinUs+=io.ticks()-begin;
         return true;
     }
+    // Images of a layer request. The pages stay wired until the window is
+    // empty again and the translation is gone. On any doubt they are kept
+    // until shutdown, like the display's.
+    FrameSource layers[LayerWindows]{};
+    bool publishTable(void *table,unsigned bytes) {
+        io.clean(table,bytes);
+        return domain.sync(domain.cb) && memoryOK();
+    }
+    // Never replace one valid table by another without an invalid one between.
+    bool routeSource(bool image) {
+        return publishTable(mem.linkSource(false,false),page) && publishTable(mem.linkSource(true,image),page);
+    }
+    bool placeLayer(unsigned window,const FrameSource &src,unsigned bytes) {
+        auto &p=screen->p;
+        if (window>=LayerWindows || p.error || !p.proven || !mem.reserve || !wbBank() ||
+            layers[window].memory || heldSource.memory || readback || !src.hold || !src.drop || !src.memory) return false;
+        if (!idle() || !graphicsOK()) {p.error=14;return false;}
+        if (!src.hold(src.memory)) return false;
+        layers[window]=src;
+        const unsigned why=mem.mapWindow(window,src,bytes);
+        if (why) {
+            mem.clearWindow(window);
+            if (!publishTable(mem.leaves(window),mem.regions*page) || why==2 || why==4) p.error=15;
+            else dropLayer(window);
+            return false;
+        }
+        // The same snooped read as a verified display frame. A store goes to
+        // memory. Its owner writes back and drops its own lines around it.
+        io.sourceBarrier();
+        if (!publishTable(mem.leaves(window),mem.regions*page) ||
+            (window==ImageWindow && !routeSource(true))) {p.error=15;return false;}
+        return true;
+    }
+    bool liftLayer(unsigned window) {
+        auto &p=screen->p;
+        if (window>=LayerWindows || !layers[window].memory) return false;
+        if (!idle() || !graphicsOK() || (window==ImageWindow && !routeSource(false))) {p.error=16;return false;}
+        mem.clearWindow(window);
+        if (!publishTable(mem.leaves(window),mem.regions*page)) {p.error=16;return false;}
+        dropLayer(window);
+        return true;
+    }
+    void dropLayer(unsigned window) {
+        layers[window].drop(layers[window].memory);
+        layers[window]={};
+    }
     static_assert(2*maxPacketWords+90 < (shadow-ring)/4);
+    // The bytes of the private result that a layer job may read or write.
+    template<class F> void layerWindow(Shape shape,const F &f) {
+        const auto &span=screen->span;
+        const unsigned row=packedRow<<(shape.x>>1&1),rows=shape.bytes()/row;
+        auto *start=reinterpret_cast<uint8_t *>(mem.at(resultVA));
+        if (!span.bytes || span.bytes==row) f(start,row*rows,row*rows,1u);
+        else f(start+span.left,row,span.bytes,rows);
+    }
     bool transfer(Job job,Shape shape) {
         if (!screen || !shape.valid(job)) return false;
         auto &p=screen->p;
@@ -905,10 +976,12 @@ template<class IO, class Pool> struct Trial {
         };
         const unsigned bytes=shape.bytes();
         auto *src=mem.at(sourceVA), *dst=mem.at(resultVA), *done=mem.at(fence);
+        const bool move=job==LayerLoad || job==LayerStore || job==LayerFill;
+        const bool layerImage=job==LayerDraw && screen->span.imported;
         if (!p.calibrated && job!=Calibration) return fail(1);
         if (p.count>=maxTransfers || !graphicsOK() || wptr!=tail ||
-            wptr+maxPacketWords>(shadow-ring)/4 || mem.attrs(Gfx,sourceVA)!=metalReadOnly ||
-            mem.attrs(Gfx,resultVA)!=sharedPage) return fail(1);
+            wptr+maxPacketWords>(shadow-ring)/4 || mem.attrs(Gfx,sourceVA)!=(layerImage ? snoopReadOnly:metalReadOnly) ||
+            bool(layers[ImageWindow].memory)!=layerImage || mem.attrs(Gfx,resultVA)!=sharedPage) return fail(1);
         // No page descriptor, user pointer, or arbitrary dword enters the
         // stream. Only a blend loads its destination. Retain the input
         // background in the unused portion of the private staging area.
@@ -918,7 +991,7 @@ template<class IO, class Pool> struct Trial {
         const bool indexed=screen->drawFrame && readback && (scan || job==WindowFrame);
         unsigned package=job==ScanA ? 1:job==ScanB ? 2:0;
         if (probing && (job!=Calibration || readback || bytes!=panelBytes ||
-            p.tests>=2 || !intactWindow(mem.at(windowVA),0))) return fail(13);
+            p.tests>=2*witnessAttempts || !intactWindow(mem.at(windowVA),0))) return fail(13);
         if (indexed && (bytes!=panelBytes || (!mem.scan && scan) ||
             (scan && !p.indexChecked) || mem.attrs(Gfx,importVA)!=importAttr() ||
             mem.attrs(Gfx,importVA+panelBytes-page)!=importAttr() ||
@@ -927,16 +1000,30 @@ template<class IO, class Pool> struct Trial {
         const unsigned color=fill ? src[0]:0;
         const bool panel=job==Publish || job==Erase;
         if (layer) {
-            auto *base=mem.at(layerVA+shape.x*windowStride);
+            auto *base=mem.at(layerSlot(shape.x));
             if (readback || screen->uniforms!=mem.at(uniformVA) ||
                 mem.attrs(Gfx,uniformVA)!=metalReadOnly ||
-                mem.attrs(Gfx,layerVA+shape.x*windowStride)!=metalReadOnly ||
+                mem.attrs(Gfx,layerSlot(shape.x))!=metalReadOnly ||
                 !intactLayer(base,shape.x)) return fail(13);
+            // Inputs are only written by the CPU, so cleaning is enough. The
+            // command is LOAD/STORE and stays inside its scissor. Between two
+            // jobs of a batch the CPU never touches the result, so clean its
+            // window once before the first and drop it once after the last.
+            // Upstream does the same for a resource of a whole submission
+            // (Snapintosh 940eeb9 adreno-resource-tail.h).
             io.cleanSource(reinterpret_cast<const uint8_t *>(screen->uniforms),page);
-            io.clean(src,shape.layerSourceBytes());
-            // The command is LOAD/STORE. The client initializes every byte
-            // returned, including padding. Subsequent jobs reinitialize it.
-            io.clean(dst,bytes);
+            if (screen->span.source) io.cleanSource(reinterpret_cast<const uint8_t *>(src),shape.layerSourceBytes());
+            if (screen->span.enter) layerWindow(shape,[&](uint8_t *p,unsigned row,unsigned n,unsigned rows) {
+                io.cleanRows(p,row,n,rows);
+            });
+        } else if (move) {
+            // Neither side is touched by the CPU. See placeLayer().
+            const unsigned window=job==LayerStore ? ExportWindow:ImportWindow,va=job==LayerStore ? exportVA:importVA;
+            // Only the pages of the rows it moves are mapped.
+            const unsigned first=(shape.y*shape.w*4)&~(page-1),last=((shape.y+shape.visibleH)*shape.w*4-1)&~(page-1);
+            if (readback || heldSource.memory || (job!=LayerFill && (!layers[window].memory ||
+                mem.attrs(Gfx,va+first)!=(job==LayerStore ? sharedPage:snoopReadOnly) || mem.attrs(Gfx,va+last)!=mem.attrs(Gfx,va+first))))
+                return fail(12);
         } else if (scan) {
             const unsigned slot=job==ScanA ? 0:1;
             if (!mem.scan || mem.scan!=screen->dpu.base || screen->dpu.slot==slot+1 ||
@@ -969,13 +1056,13 @@ template<class IO, class Pool> struct Trial {
         if (done[0]!=cookie) return fail(2);
         done[16]=done[32]=done[48]=0;
         io.clean(done,256);
-        p.token=cookie^(0x3d120000u|unsigned(p.count+1));
+        p.token=cookie^(0x3d000000u|unsigned(p.count+1));
         bool wrap=wptr+90+maxPacketWords>(shadow-ring)/4;
         unsigned start=wrap ? 0:wptr;
         if (wrap && (!mem.verify() || !idle() || rptr!=wptr)) return fail(10);
         BlitStream stream{mem.at(ring)+start,maxPacketWords};
         unsigned pass=job==ScanA ? RenderA:job==ScanB ? RenderB:job==Publish ? PresentPanel:job==Erase ? RestorePanel:
-                      blend ? LiveBlend:fill ? LiveFill:TextureCopy;
+                      job==LayerLoad ? LoadLayer:job==LayerStore ? StoreLayer:job==LayerFill ? FillLayer:blend ? LiveBlend:fill ? LiveFill:TextureCopy;
         if (draw || indexed || layer || probing) {
             // Fixed ring slots keep rollover and recovery independent of
             // the operation. CP_NOP pad precedes the pinned SnapMetal IB.
@@ -984,9 +1071,9 @@ template<class IO, class Pool> struct Trial {
             while (stream.n<pad) stream.word(0);
             BlitStream tri{stream.dst+pad,triangleWords};
             if (metalCommands(tri,p.token,(indexed || probing) ? package+1:0,layer ? shape.x+1:0)!=triangleWords) return fail(3);
-        } else if (stream.build(pass,p.token,shape,color,readback!=nullptr)!=90) return fail(3);
+        } else if (stream.build(pass,p.token,shape,move ? screen->span.color:color,readback!=nullptr)!=90) return fail(3);
         if (probing) {
-            unsigned k=p.tests;
+            unsigned k=p.tests&1;
             for (unsigned i=0;i<2;i++) {
                 io.clean(src,65536);
                 unsigned t=measureLines(src,k,0,0);
@@ -1007,19 +1094,22 @@ template<class IO, class Pool> struct Trial {
         tail=start+90;
         if (!submit(tail,2000,wrap)) return fail(4);
         if (wrap) ++p.wraps;
-        for (unsigned i=0;i<2000;i++) {
+        // programBudget bounds the work of a traced shader, not its duration.
+        const unsigned polls=layer && shape.x>=4 ? 10000:2000;
+        for (unsigned i=0;i<polls;i++) {
             io.invalidate(done,256);
             auto *v=reinterpret_cast<volatile unsigned *>(done);
             p.stamp=v[16];p.rb=v[48];
             if (p.stamp==p.token && p.rb==p.token && v[32]==3) break;
             if (!(i&31) && (!healthy() || !memoryOK())) return fail(5);
-            io.delay(10);
+            // Do not round a short draw up to the next ten microseconds.
+            io.delay(layer && i<64 ? 2:10);
         }
         if (p.stamp!=p.token || p.rb!=p.token || done[32]!=3 || done[0]!=cookie) return fail(6);
         if (!idle() || !graphicsOK()) return fail(7);
         unsigned us=io.ticks()-begin;
         if (probing) {
-            unsigned k=p.tests;
+            unsigned k=p.tests&1;
             p.afterNs[k]=measureLines(src,k,delta(k),2);
             if (resident(p.coldNs[k],p.hotNs[k],p.afterNs[k])) p.resident|=1u<<k;
         }
@@ -1035,9 +1125,16 @@ template<class IO, class Pool> struct Trial {
             ++p.indexed; p.indexUs+=us;
         }
         if (layer) {
-            io.invalidate(dst,bytes);
-            if (!intactLayer(mem.at(layerVA+shape.x*windowStride),shape.x)) return fail(13);
+            if (screen->span.leave) layerWindow(shape,[&](uint8_t *p,unsigned row,unsigned n,unsigned rows) {
+                io.invalidateRows(p,row,n,rows);
+            });
+            if (!intactLayer(mem.at(layerSlot(shape.x)),shape.x)) return fail(13);
             p.bytes+=bytes;
+            return true;
+        }
+        if (move) {
+            p.bytes+=shape.visibleW*shape.visibleH*4;
+            p.directBytes+=shape.visibleW*shape.visibleH*4;p.directUs+=us;
             return true;
         }
         if (scan) {p.bytes+=bytes;return true;}
@@ -1065,8 +1162,8 @@ template<class IO, class Pool> struct Trial {
         if (probing) {
             for (unsigned i=0;i<panelBytes/4;i++) {
                 if (dst[i]==src[i]) continue;
-                if (i>=witnessBytes/4 || i%16!=p.tests*7 || dst[i]!=before(i)) ++p.unexpected;
-                else if (mem.witnessWB(i/(page/4),p.tests)) ++p.wbStale;
+                if (i>=witnessBytes/4 || i%16!=(p.tests&1)*7 || dst[i]!=before(i)) ++p.unexpected;
+                else if (mem.witnessWB(i/(page/4),p.tests&1)) ++p.wbStale;
                 else ++p.controlStale;
             }
             ++p.tests;p.bytes+=bytes;
@@ -1109,6 +1206,359 @@ template<class IO, class Pool> struct Trial {
         p.bytes+=bytes;
         return true;
     }
+    // Several layer jobs with one doorbell. The checks before and after are
+    // those of transfer(), once for all jobs instead of once for each. A store
+    // is never in a chain: if anything here fails, no image of the caller has
+    // been written, and none can be.
+    bool chain(const Link *link,unsigned n) {
+        if (!screen || !link || !n || n>maxChain) return false;
+        auto &p=screen->p;
+        const auto fail=[&](unsigned why) {
+            p.error=why;p.rp=io.rd(0x806);p.wp=io.rd(0x807);
+            return false;
+        };
+        if (!p.calibrated || p.count+n>maxTransfers || readback || probing || heldSource.memory ||
+            layers[ImageWindow].memory || layers[ExportWindow].memory ||
+            screen->lanes!=reinterpret_cast<uint8_t *>(mem.at(laneVA)) ||
+            mem.attrs(Gfx,sourceVA)!=metalReadOnly || mem.attrs(Gfx,resultVA)!=sharedPage) return fail(1);
+        const Link *draw=nullptr;
+        for (unsigned i=0,intact=0;i<n;i++) {
+            const auto &l=link[i];
+            const auto &shape=l.shape;
+            if (!shape.valid(l.job)) return fail(1);
+            if (l.job==LayerFill) continue;
+            if (l.job!=LayerDraw && l.job!=LayerLoad) return fail(1);
+            const bool staged=l.job==LayerDraw && l.window==LayerWindows;
+            const unsigned base=staged ? sourceVA:windowBase(l.window);
+            const unsigned need=l.job==LayerDraw ? shape.layerSourceBytes():(shape.y+shape.visibleH)*shape.w*4;
+            const unsigned first=l.job==LayerDraw ? l.offset:(shape.y*shape.w*4)&~(page-1);
+            if (!base || l.window==ExportWindow || (l.offset&(page-1)) || (l.job==LayerLoad && l.offset) ||
+                l.offset>panelBytes || need>panelBytes-l.offset || l.fresh>panelBytes-l.offset ||
+                (!staged && !layers[l.window].memory)) return fail(12);
+            const unsigned how=staged ? metalReadOnly:snoopReadOnly;
+            if (mem.attrs(Gfx,base+first)!=how || mem.attrs(Gfx,base+((l.offset+need-1)&~(page-1)))!=how) return fail(12);
+            if (l.job==LayerLoad) continue;
+            if (!draw) draw=&l;
+            const unsigned slot=shape.x,lane=laneAddress(i);
+            if (!(intact>>slot&1) && (mem.attrs(Gfx,layerSlot(slot))!=metalReadOnly ||
+                !intactLayer(mem.at(layerSlot(slot)),slot))) return fail(13);
+            intact|=1u<<slot;
+            if (mem.attrs(Gfx,lane)!=metalReadOnly || mem.attrs(Gfx,lane+2*page)!=metalReadOnly ||
+                !buildLane(mem.at(lane),i,slot,base+l.offset)) return fail(13);
+            io.cleanSource(reinterpret_cast<const uint8_t *>(mem.at(lane)),laneStride);
+            if (l.fresh) io.cleanSource(reinterpret_cast<const uint8_t *>(mem.at(sourceVA))+l.offset,l.fresh);
+        }
+        if (draw && screen->span.enter) layerWindow(draw->shape,[&](uint8_t *p,unsigned row,unsigned n,unsigned rows) {
+            io.cleanRows(p,row,n,rows);
+        });
+        // Where transfer() would wrap, so does this, between two jobs.
+        constexpr unsigned end=(shadow-ring)/4-90-maxPacketWords;
+        for (unsigned i=0;i<n;) {
+            const unsigned fit=1+(end-(wptr>end ? 0:wptr))/90,k=n-i<fit ? n-i:fit;
+            if (!kick(link,i,k)) return false;
+            i+=k;
+        }
+        if (draw && screen->span.leave) layerWindow(draw->shape,[&](uint8_t *p,unsigned row,unsigned n,unsigned rows) {
+            io.invalidateRows(p,row,n,rows);
+        });
+        return true;
+    }
+    bool kick(const Link *link,unsigned first,unsigned n) {
+        auto &p=screen->p;
+        const auto fail=[&](unsigned why) {
+            p.error=why;p.rp=io.rd(0x806);p.wp=io.rd(0x807);
+            return false;
+        };
+        if (!graphicsOK() || wptr!=tail || wptr+maxPacketWords>(shadow-ring)/4) return fail(1);
+        const bool wrap=wptr+90+maxPacketWords>(shadow-ring)/4;
+        const unsigned start=wrap ? 0:wptr;
+        if (wrap && (!mem.verify() || !idle() || rptr!=wptr)) return fail(10);
+        auto *done=mem.at(fence);
+        io.invalidate(done,256);
+        if (done[0]!=cookie) return fail(2);
+        p.token=cookie^(0x3d000000u|unsigned(p.count+n));
+        // The render thread waits until a job's value is reached, by a signed
+        // difference. So the values of a chain have to rise, from here on.
+        done[16]=done[48]=p.token-n;done[32]=0;
+        io.clean(done,256);
+        bool drawn=false;
+        for (unsigned i=0;i<n;i++) {
+            const auto &l=link[first+i];
+            const unsigned token=p.token-(n-1-i);
+            BlitStream stream{mem.at(ring)+start+90*i,maxPacketWords};
+            if (l.job==LayerDraw) {
+                constexpr unsigned pad=90-triangleWords;
+                stream.word(packet(0x10,pad-1));
+                while (stream.n<pad) stream.word(0);
+                BlitStream tri{stream.dst+pad,triangleWords};
+                if (metalCommands(tri,token,0,l.shape.x+1,laneAddress(first+i))!=triangleWords) return fail(3);
+                drawn=true;
+            } else if (stream.build(l.job==LayerLoad ? LoadLayer:FillLayer,token,l.shape,l.color,false,
+                                    l.job==LayerLoad ? windowBase(l.window):importVA)!=90) return fail(3);
+        }
+        const unsigned begin=io.ticks();
+        p.count+=n;p.last=unsigned(link[first+n-1].job);
+        tail=start+90*n;
+        if (!submit(tail,2000*n,wrap)) return fail(4);
+        if (wrap) ++p.wraps;
+        for (unsigned i=0;i<10000;i++) {
+            io.invalidate(done,256);
+            auto *v=reinterpret_cast<volatile unsigned *>(done);
+            p.stamp=v[16];p.rb=v[48];
+            if (p.stamp==p.token && p.rb==p.token && v[32]==3) break;
+            if (!(i&31) && (!healthy() || !memoryOK())) return fail(5);
+            io.delay(i<64 ? 2:10);
+        }
+        if (p.stamp!=p.token || p.rb!=p.token || done[32]!=3 || done[0]!=cookie) return fail(6);
+        if (!idle() || !graphicsOK()) return fail(7);
+        const unsigned us=io.ticks()-begin;
+        p.gpuUs+=us;
+        if (p.peakUs<us) p.peakUs=us;
+        // The time of a chain is not divided between its jobs.
+        if (drawn) {p.nativeUs+=us;p.layerTime+=us;}
+        else p.directUs+=us;
+        p.rp=rptr;p.wp=wptr;
+        ++p.chains;
+        for (unsigned i=0;i<n;i++) {
+            const auto &s=link[first+i].shape;
+            const unsigned bytes=link[first+i].job==LayerDraw ? s.bytes():s.visibleW*s.visibleH*4;
+            p.bytes+=bytes;
+            if (link[first+i].job!=LayerDraw) p.directBytes+=bytes;
+        }
+        return true;
+    }
+    // ---- The native route, stage 1 (GpuNative.h). Under the lease only. ----
+    NativeSpace<Pool> native{};
+    NativeStats spareStats{};
+    unsigned nativeSequence=0;
+    bool nativeUp=false;    // the window is linked
+    unsigned nativeStages=0;            // bit i: stage i of the opening is done
+    unsigned nativeParts=NativeFrameAll;
+    NativeStats &nativeStats() {return screen && screen->trace.data ? screen->trace.data->native:spareStats;}
+    template<class F> bool onPipe(unsigned pipe,F access) {
+        aperture=io.rd(0x81c);
+        if (aperture || pipe>2) return false;
+        if (!pipe) return access();
+        io.wr(0x81c,pipe<<12);
+        bool ok=io.rd(0x81c)==pipe<<12 && access();
+        io.wr(0x81c,0);
+        aperture=io.rd(0x81c);
+        return ok && !aperture;
+    }
+    bool nativeForeign(uint64_t pa) {
+        return mem.overlapsTable(pa,page) || (mem.console && pa>=mem.console && pa-mem.console<panelBytes) ||
+               (mem.scan && pa>=mem.scan && pa-mem.scan<2*panelBytes);
+    }
+    // Where the CP and the three words of the fence page stand. Kept for the
+    // first failure only: later ones follow from it.
+    unsigned nativeLost(unsigned why) {
+        auto &s=nativeStats().v;
+        if (!s[NativeStats::Fail]) {
+            s[NativeStats::Fail]=why;
+            s[NativeStats::Rptr]=io.rd(0x806);s[NativeStats::Wptr]=io.rd(0x807);
+            s[NativeStats::Status]=io.rd(0x12);s[NativeStats::Irq]=io.rd(0x6a);s[NativeStats::Global]=io.rd(0x8b5);
+            s[NativeStats::Ib1]=io.rd(0x900);s[NativeStats::Ib1Left]=io.rd(0x902);
+            s[NativeStats::Ib2]=io.rd(0x904);s[NativeStats::Ib2Left]=io.rd(0x906);
+            onPipe(1,[&] {
+                s[NativeStats::PipeHw]=io.rd(0x8b3);s[NativeStats::PipeIrq]=io.rd(0x8b7);
+                s[NativeStats::Protect]=io.rd(0x84f);
+                return true;
+            });
+            s[NativeStats::Sequence]=nativeSequence;
+            if (native.ready) {
+                auto *end=native.status();
+                io.invalidate(end,192);
+                s[NativeStats::Stamp]=end[0];s[NativeStats::BvStamp]=end[16];s[NativeStats::Done]=end[32];
+            }
+        }
+        screen->p.error=why;
+        return 3;
+    }
+    // One stage of the opening (GpuNative.h), once for a service: the
+    // window's tables, their link, then in groups what a general client needs
+    // of the hardware beyond the fixed jobs of the display. The tables and the
+    // link come first; the groups may be taken in any order, or left out.
+    unsigned nativeStage(unsigned which) {
+        auto &s=nativeStats().v;
+        if (screen->p.error) return 2;
+        if (!which || which>nativeStageCount || which==nativeStageSkipped) return 1;
+        if (nativeStages>>which&1) return 0;
+        if ((which>1 && !(nativeStages&2)) || (which>2 && !(nativeStages&4))) return 1;
+        if (!idle() || !graphicsOK()) return nativeLost(21);
+        auto *l1=mem.table(Gfx);
+        if (which==1) {
+            if (native.held) return 2;      // one attempt for a service
+            bool taken=false;
+            for (unsigned r=0;r<nativeRoots;r++) taken|=l1[(nativeVA>>30)+r]!=0;
+            if (taken || !native.build([&](uint64_t pa) {return nativeForeign(pa);})) {
+                // Nothing of it was linked. A pool that cannot be returned stays.
+                native.release();
+                s[NativeStats::State]=2;
+                return 2;
+            }
+            io.clean(native.pool.ptr(0),nativePoolBytes);
+        } else if (which==2) {
+            for (unsigned r=0;r<nativeRoots;r++) if (l1[(nativeVA>>30)+r]) return nativeLost(22);
+            for (unsigned r=0;r<nativeRoots;r++) l1[(nativeVA>>30)+r]=native.root(r)|3;
+            if (!publishTable(l1,page)) return nativeLost(22);
+            s[NativeStats::State]=1;
+            nativeUp=true;
+        } else {
+            unsigned writes=0,wrong=0;
+            const bool late=which>=10;
+            const unsigned from=late ? nativeLateStage[which-10]:nativeStageRegs[which-3];
+            const unsigned to=late ? nativeLateStage[which-9]:nativeStageRegs[which-2];
+            for (unsigned i=from;i<to;i++) {
+                const auto &r=late ? nativeLateRegs[i]:nativeRegs[i];
+                if (!onPipe(r.pipe,[&] {
+                    // What the hardware had: nobody wrote these before.
+                    if (late) s[NativeStats::Before+i]=io.rd(r.reg);
+                    io.wr(r.reg,r.value);
+                    ++writes;
+                    // The protected ranges and their control are write-only here.
+                    if (r.reg<0x84d || r.reg>0x8af) {
+                        const unsigned back=io.rd(r.reg);
+                        wrong+=back!=r.value;
+                        if (late) s[NativeStats::After+i]=back;
+                    }
+                    return true;
+                })) return nativeLost(23);
+            }
+            s[NativeStats::Writes]+=writes;s[NativeStats::Mismatch]+=wrong;
+            if (!idle() || !graphicsOK()) return nativeLost(24);
+        }
+        nativeStages|=1u<<which;
+        s[NativeStats::Stages]=nativeStages;s[NativeStats::Parts]=nativeParts;
+        return 0;
+    }
+    // A client that asks for no stages gets the default ones. One that the
+    // test tool opened in stages keeps what the tool chose.
+    unsigned nativeOpen() {
+        if (screen->p.error) return 2;
+        if (nativeUp) return 0;
+        for (unsigned which=1;which<=nativeStageCount;which++)
+            if (nativeStagesDefault>>which&1)
+                if (const unsigned code=nativeStage(which)) return code;
+        return 0;
+    }
+    unsigned nativeSetParts(unsigned parts) {
+        if (parts&~unsigned(NativeFrameMask)) return 1;
+        nativeParts=parts;
+        nativeStats().v[NativeStats::Parts]=parts;
+        return 0;
+    }
+    unsigned nativeMap(unsigned iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned),void *who) {
+        auto &s=nativeStats().v;
+        if (!nativeUp || screen->p.error) return 2;
+        if (!phys || !NativeSpace<Pool>::inside(iova,bytes)) return 1;
+        // A leaf through the CPU's caches needs the context's write-back bank, as the display's own.
+        if (access&2 && !wbBank()) return 1;
+        if (!idle() || !graphicsOK()) return nativeLost(25);
+        if (native.map(iova,bytes,access,[&](unsigned offset) {return phys(who,offset);},
+                       [&](uint64_t pa) {return nativeForeign(pa);})) return 1;
+        unsigned size=0;
+        void *tables=native.tables(iova,bytes,size);
+        if (!publishTable(tables,size)) return nativeLost(26);
+        ++s[NativeStats::Maps];s[NativeStats::Pages]=native.pages;
+        if (s[NativeStats::MostPages]<native.pages) s[NativeStats::MostPages]=native.pages;
+        if (access&2) ++s[NativeStats::Snooped];
+        return 0;
+    }
+    unsigned nativeUnmap(unsigned iova,unsigned bytes) {
+        auto &s=nativeStats().v;
+        if (!nativeUp || screen->p.error) return 2;
+        if (!NativeSpace<Pool>::inside(iova,bytes)) return 1;
+        if (!idle() || !graphicsOK()) return nativeLost(27);
+        if (native.unmap(iova,bytes)) return 1;
+        unsigned size=0;
+        void *tables=native.tables(iova,bytes,size);
+        // The GPU's own caches forget the pages at the next submission.
+        if (!publishTable(tables,size)) return nativeLost(28);
+        ++s[NativeStats::Unmaps];s[NativeStats::Pages]=native.pages;
+        return 0;
+    }
+    // As submit(), for a frame of any length. START is the write pointer, or
+    // zero when the frame begins the ring again behind one CP_NOP.
+    bool submitNative(unsigned start,unsigned end,unsigned polls) {
+        constexpr unsigned capacity=(shadow-ring)/4;
+        if (!healthy() || !memoryOK() || io.rd(0x8b5) || (io.rd(0x6a)&~1u)) return false;
+        if (!end || end>capacity-90-maxPacketWords || wptr>=capacity || io.rd(0x806)!=wptr || io.rd(0x807)!=wptr)
+            return false;
+        if (!start) {
+            if (rptr!=wptr || wptr>capacity-maxPacketWords) return false;
+            unsigned *pad=mem.at(ring)+wptr;
+            const unsigned gap=capacity-wptr;
+            pad[0]=packet(0x10,gap-1);
+            memset(pad+1,0,4*(gap-1));
+            io.clean(pad,gap*4);
+            io.clean(mem.at(ring),end*4);
+        } else {
+            if (start!=wptr || end<=wptr) return false;
+            io.clean(mem.at(ring)+wptr,(end-wptr)*4);
+        }
+        if (!ringSetup() || io.rd(0xf802) || io.rd(0xf803) || io.rd(0x62) || io.rd(0xf400)) return false;
+        wptr=end;
+        io.wr(0x807,end);
+        if (!wait(0x806,~0u,end,polls)) return false;
+        rptr=raw;
+        return true;
+    }
+    unsigned nativeSubmit(const NativeCall *calls,unsigned count,unsigned *fenceOut) {
+        auto &s=nativeStats().v;
+        if (!nativeUp || screen->p.error) return 2;
+        if (!calls || !fenceOut || !count || count>nativeMostCalls) return 1;
+        for (unsigned i=0;i<count;i++)
+            if (!calls[i].words || calls[i].words>nativeMostWords || (calls[i].iova&3) ||
+                !native.mapped(calls[i].iova,uint64_t(calls[i].words)*4)) return 1;
+        if (!idle() || !graphicsOK()) return nativeLost(29);
+        auto *done=mem.at(fence),*end=native.status();
+        io.invalidate(done,64);
+        if (done[0]!=cookie) return nativeLost(30);
+        constexpr unsigned capacity=(shadow-ring)/4;
+        const unsigned room=nativeFrameWords(count);
+        const bool wrap=wptr+room+90+maxPacketWords>capacity;
+        const unsigned start=wrap ? 0:wptr,sequence=nativeSequence+1;
+        const unsigned need=!sequence || (wrap && rptr!=wptr) ? 0:
+            nativeFrame(mem.at(ring)+start,room,calls,count,sequence,nativeParts);
+        if (!need) return nativeLost(31);
+        nativeSequence=sequence;
+        const unsigned begin=io.ticks();
+        // In this order, and the time before the completion: gpu_report.py.
+        s[NativeStats::Calls]+=count;++s[NativeStats::Submits];
+        // Two seconds for the CP to read the frame, and two for the words.
+        // The jobs of the display continue from the end of this frame.
+        tail=start+need;
+        if (!submitNative(start,tail,200000)) return nativeLost(32);
+        if (wrap) ++screen->p.wraps;
+        bool finished=false;
+        for (unsigned i=0;i<200000 && !finished;i++) {
+            io.invalidate(end,192);
+            auto *v=reinterpret_cast<volatile unsigned *>(end);
+            finished=v[0]==sequence && v[16]==sequence && v[32]==sequence;
+            if (finished) break;
+            if (!(i&31) && (!healthy() || !memoryOK())) return nativeLost(33);
+            io.delay(10);
+        }
+        if (!finished) return nativeLost(34);
+        if (!idle() || !graphicsOK()) return nativeLost(35);
+        const unsigned us=io.ticks()-begin;
+        s[NativeStats::GpuUs]+=us ? us:1;
+        if (s[NativeStats::PeakUs]<us) s[NativeStats::PeakUs]=us ? us:1;
+        ++s[NativeStats::Completed];
+        *fenceOut=sequence;
+        return 0;
+    }
+    static unsigned gateOpen(void *o) {return static_cast<Trial *>(o)->nativeOpen();}
+    static unsigned gateMap(void *o,unsigned iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned),void *who) {
+        return static_cast<Trial *>(o)->nativeMap(iova,bytes,access,phys,who);
+    }
+    static unsigned gateUnmap(void *o,unsigned iova,unsigned bytes) {return static_cast<Trial *>(o)->nativeUnmap(iova,bytes);}
+    static unsigned gateSubmit(void *o,const NativeCall *calls,unsigned count,unsigned *fence) {
+        return static_cast<Trial *>(o)->nativeSubmit(calls,count,fence);
+    }
+    static unsigned gateStage(void *o,unsigned which) {return static_cast<Trial *>(o)->nativeStage(which);}
+    static unsigned gateParts(void *o,unsigned parts) {return static_cast<Trial *>(o)->nativeSetParts(parts);}
+    static constexpr NativeGate nativeGate{&gateOpen,&gateMap,&gateUnmap,&gateSubmit,&gateStage,&gateParts};
     bool presentService(Broker &b) {
         if (Broker::read(b.state)!=Broker::Cold || !mem.verify()) return false;
         screen=&b;
@@ -1121,8 +1571,28 @@ template<class IO, class Pool> struct Trial {
             return static_cast<Trial *>(opaque)->pinFrame(s,ptr);
         };
         b.unpin=[](void *opaque) {return static_cast<Trial *>(opaque)->unpinFrame();};
+        b.place=[](void *opaque,unsigned window,const FrameSource &s,unsigned bytes) {
+            return static_cast<Trial *>(opaque)->placeLayer(window,s,bytes);
+        };
+        b.lift=[](void *opaque,unsigned window) {return static_cast<Trial *>(opaque)->liftLayer(window);};
+        b.expose=[](void *opaque,unsigned left,unsigned bytes,unsigned top,unsigned rows) {
+            auto &t=*static_cast<Trial *>(opaque);
+            t.io.invalidateRows(reinterpret_cast<uint8_t *>(t.mem.at(resultVA))+top*packedRow+left,packedRow,bytes,rows);
+        };
+        b.tidy=[](void *opaque,uint8_t *p,unsigned row,unsigned bytes,unsigned rows) {
+            static_cast<Trial *>(opaque)->io.cleanRows(p,row,bytes,rows);
+        };
+        b.settle=[](void *opaque) {
+            auto &t=*static_cast<Trial *>(opaque);
+            t.io.clean(t.mem.at(resultVA),panelBytes);
+        };
         b.run=[](void *opaque,Job job,Shape shape) {
             return static_cast<Trial *>(opaque)->transfer(job,shape);
+        };
+        if (b.trace.data) b.trace.data->gate=&nativeGate;
+        b.lanes=reinterpret_cast<uint8_t *>(mem.at(laneVA));
+        b.chain=[](void *opaque,const Link *link,unsigned n) {
+            return static_cast<Trial *>(opaque)->chain(link,n);
         };
         // Hold one DMA lease during calibration. Do not publish until
         // the first full-size copy is visible and bit-exact.
@@ -1465,10 +1935,10 @@ template<class IO, class Pool> struct Trial {
         // stop. Never put pages back into circulation under live DMA.
         if (cpStopped && halted) {
             if (!domain.restore()) drain.error(Detach);
-            else if (!mem.pool.release()) drain.error(Unwire);
+            else if (!mem.pool.release() || !native.release()) drain.error(Unwire);
             else {
-                releaseSource();
                 released=true;
+                releaseSource();
                 if (!power.down()) drain.error(ClocksBack);
                 else restored=controlRestored;
             }

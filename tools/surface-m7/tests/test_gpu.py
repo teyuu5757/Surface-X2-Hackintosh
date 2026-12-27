@@ -23,6 +23,7 @@ class AdrenoTests(unittest.TestCase):
                 names.pop(mod["TRIANGLE"])
                 names.pop(mod["WINDOW"])
                 names.pop(mod["LAYER"])
+                names.pop(mod["PROGRAM"])
                 flags = ["-DM7_LOCAL_IMAGES", "-I", directory]
             subprocess.run(["clang++", *flags, "-std=c++17", "-O1", "-g",
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
@@ -57,7 +58,7 @@ class AdrenoTests(unittest.TestCase):
         self.assertIn("c->attach(this)", factory)
         self.assertIn("c->start(this)", factory)
         self.assertNotIn("OSTypeAlloc(SurfaceMetalClient)", display)
-        self.assertIn('isEqualTo("SurfaceMetalBrokerR30")', display)
+        self.assertIn('isEqualTo("SurfaceMetalBrokerRC21")', display)
 
     def test_gop_keeps_single_plane(self):
         source = (HERE.parents[1] / "surface-m5/SurfaceDisplay.cpp").read_text()

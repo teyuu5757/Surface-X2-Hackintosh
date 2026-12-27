@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Evaluate r30 SurfaceDrag observations. Timing alone never proves composition."""
+"""Evaluate r30 and rc1–rc21 SurfaceDrag observations. Timing alone never proves composition."""
 import argparse
 import bisect
 import json
@@ -26,6 +26,17 @@ def stamp(value):
 FIELDS = ("offered completed failed nopixels compatdraw drawerr cpuread cpuwrite convert bridge "
           "loadfail samplefail dispatch dispatcherr copy copyerr mipmap miperr gpublit forwarded "
           "skipped mixedok wcommit retired history fresh unknown cmderr alpha floatsdr shadow blur").split()
+
+
+TRACE_REASONS = (
+    "address, aggregate, attribute, binding, bitcast, bounds, branch, budget, buffer, builtin, "
+    "call, cast, computed address, coordinate, depth, discard, divide, dynamic index, "
+    "early return, fell through, float compare, float operation, fold, integer, "
+    "integer attribute, integer cast, integer compare, integer conversion, integer operation, "
+    "integer range, join, load, logic, memory, mip, nodes, operand, phi, pointer, read form, "
+    "return, round, sample form, sampler, sampler state, store, switch, texel offset, texture, "
+    "textures, trunc, undefined branch, pack constant, pack constants, pack curve, pack depth, "
+    "pack interpolants, pack length, pack operation, pack position, pack registers, pack result")
 
 
 def summarize(frames, counters, start, end, gaps):
@@ -58,6 +69,17 @@ def command_costs(samples, count):
     family="unknown uber simple_texture alpha shadow blur composite simple_color other".split()
     checks=("unknown no_target size format layout resolve store_action load_action visibility "
             "render_area tiling depth_stencil extra_color aliased_color sample_positions").split()
+    # Shared by the high byte of the first cause and the top bits of split.
+    details=("unknown queue_encoders queue_operations encoder_open encoder_converted compute event "
+             "opaque_blit legacy_pass write_table write_target shader_write extra_output "
+             "no_command upload_budget submission").split()
+    # Continues at 32 for a draw check, in the order of RouteStat.
+    routes=("thin fat wrapped no_data no_air library entry stage duplicate range hash bitcode vertex_code "
+            "fragment_code half_stage narrow_stage target shape viewport texture sampler matrix indices "
+            "vertex fragment readback mixed instance attribute source packed").split()
+    # From 64 a traced fragment shader and from 128 its vertex shader, in the
+    # order of traceReasons in SurfaceDraw.h.
+    traced=[s.strip() for s in TRACE_REASONS.split(",")]
     flags=("layout shadow prefix busy overlap writer lock changed limit same_target geometry "
            "blend input_alias input_layout").split()
     detail=("unknown limit varying_flow control_flow read gather sample math convert clamp "
@@ -70,6 +92,12 @@ def command_costs(samples, count):
         label=cause[why] if why<len(cause) else "unknown"
         if label=="attachment" and check:
             label+="/"+(checks[check] if check<len(checks) else "unknown")
+        elif label in ("barrier","early","dependency","other") and check:
+            label+="/"+(details[check] if check<len(details) else
+                        routes[check-32] if 32<=check<32+len(routes) else
+                        "trace_"+traced[check-64].replace(" ","_") if 64<=check<64+len(traced) else
+                        "trace_vertex_"+traced[check-128].replace(" ","_") if 128<=check<128+len(traced) else
+                        "unknown")
         if pipe:
             label+=f"/{family[kind] if kind<len(family) else 'unknown'}/stage-{pipe&255}"
             if pipe>>12:
@@ -83,11 +111,34 @@ def command_costs(samples, count):
     if any(s[15]&0xfe00 or s[16]>>8 for s in samples):
         extra["target_regions"]={name:sum(bool(s[15]&bit) for s in samples)
                                  for name,bit in (("same_target",512),("queued",16384),("loaded",32768))}
+    lost=[s[13]>>12 for s in samples if s[13]>>12]
+    if lost:
+        extra["tracking_lost"]={name:lost.count(i) for i,name in enumerate(details) if i in lost}
+    # The last code names a failed transfer, never lost tracking.
+    if any(i>=len(details)-1 for i in lost):
+        raise ValueError("unknown tracking loss")
+    # Input buffers that had to be separated from a pending prefix.
+    kinds=[s[17]>>12 for s in samples if s[17]>>12]
+    if kinds:
+        extra["pending_inputs"]={name:sum(bool(k&(1<<i)) for k in kinds) for i,name in
+                                 enumerate(("shadow_copy","caller_pages","managed","unidentified"))}
+    # Why one of them could not be separated. rc2 sets these bits. Earlier
+    # plug-ins only knew that some buffer was shared (input_alias).
+    kinds=[s[14]>>12 for s in samples if s[14]>>12]
+    if kinds:
+        extra["input_conflicts"]={name:sum(bool(k&(1<<i)) for k in kinds) for i,name in
+                                  enumerate(("same_buffer","shared_pages","written_texture","unknown_access"))}
+    # Pixels copied for commands whose passes all stayed with XCM. rc1 lost
+    # 73 ms a frame on them, which neither the pixels nor the replays showed.
+    wasted=[s for s in samples if s[18] and not s[11]]
+    if wasted:
+        extra["unused_reads"]=dict(commands=len(wasted),kib=sum(s[18] for s in wasted),
+                                   read=latency([s[7] for s in wasted]))
     return dict(matched=len(samples),missing=count-len(samples),**extra,
                 stages={name:latency([s[i] for s in samples]) for i,name in enumerate(times,1)},
-                counts={name:sum(s[i] for s in samples) for i,name in enumerate(counts,11)
+                counts={name:sum(s[i]&4095 if name in ("split_attempts","replayed","shared_reads") else s[i] for s in samples) for i,name in enumerate(counts,11)
                         if name not in ("blocked","first","pipeline")},
-                denied_commands={name:sum(bool(s[15]&(1<<i)) for s in samples) for i,name in enumerate(flags) if i<9 or (extra and i!=9)},
+                denied_commands={name:sum(bool(s[15]&(1<<i)) for s in samples) for i,name in enumerate(flags) if i<9 or ("target_regions" in extra and i!=9)},
                 by_first_replay=hist,
                 scope="Motion-matched final commands only. Timings overlap. Completion includes scheduling. "
                       "First replay groups commands, not time spent in a specific shader.")
@@ -175,7 +226,7 @@ def interval(frames, moves, start, end, hz, gaps, counters, costs):
 
 
 def analyze(data):
-    require(isinstance(data, dict) and data.get("version")==30)
+    require(isinstance(data, dict) and data.get("version") in (30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51))
     start,end,manual,release,misses = (data.get(k) for k in ("start","end","manual","release","misses"))
     hz=data.get("hz")
     require(type(hz) in (int,float) and 1 < hz <= 240)

@@ -23,6 +23,7 @@
 #include "../../surface-m7/GpuBoot.h"
 #undef M7_KERNEL
 #include "../../surface-m7/MetalClient.h"
+#include "../../surface-m7/NativeClient.h"
 #endif
 
 // IOGraphicsFamily's abstract accelerator class; kc-build fills the subclass's vtable from it (the JSON's "vtable").
@@ -95,9 +96,20 @@ bool XnuCpuMetalAccelerator::start(IOService *provider)
 	PE_parse_boot_argn("x1e-native-metal", &useNativeMetal, sizeof(useNativeMetal));
 #ifdef SURFACE_M7_PLUGIN
 	unsigned evidence=0;
-	if (PE_parse_boot_argn("m7-gpu",&evidence,sizeof(evidence)) && evidence==M7_REQUIRED) {
-		setProperty("MetalPluginName","SurfaceMetalR30");
-		setProperty("MetalPluginClassName","SurfaceMetalR30Device");
+	unsigned route=0;
+	if (PE_parse_boot_argn("m7-gpu",&evidence,sizeof(evidence)) && evidence==M7_REQUIRED &&
+	    PE_parse_boot_argn("m7-native",&route,sizeof(route)) && (route==1 || route==2)) {
+		// rc15, the second entry of the boot menu: WindowServer draws through
+		// the front end over the Adreno driver (the native route). The plug-in
+		// is the CPU one's front end, which opens the driver in WindowServer
+		// alone; ROUTE is how the kernel keeps borrowed pages in step with
+		// the CPU's caches (NativeService.h: 1 cleaned, 2 through the caches).
+		setProperty("MetalPluginName","SurfaceNativeRC21");
+		setProperty("MetalPluginClassName","SurfaceNativeRC21Device");
+		setProperty("SurfaceNativeRoute",route,32);
+	} else if (evidence==M7_REQUIRED) {
+		setProperty("MetalPluginName","SurfaceMetalRC21");
+		setProperty("MetalPluginClassName","SurfaceMetalRC21Device");
 		setProperty("SurfaceMetalABI",2u,32);
 	} else
 #endif
@@ -205,7 +217,7 @@ IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *security
         OSSafeReleaseNULL(match);
         if (!display) return kIOReturnNotReady;
         m7::Broker *bridge=nullptr;
-        auto rc=display->callPlatformFunction("SurfaceMetalBrokerR30",false,
+        auto rc=display->callPlatformFunction("SurfaceMetalBrokerRC21",false,
                                               this,nullptr,nullptr,&bridge);
         if (rc!=kIOReturnSuccess || !bridge) {
             display->release();
@@ -223,6 +235,38 @@ IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *security
         if (!c->attach(this)) {c->release();return kIOReturnError;}
         if (!c->start(this)) {c->detach(this);c->release();return kIOReturnError;}
         c->attached();
+        *handler=c;
+        return kIOReturnSuccess;
+    }
+    // Stage 1 of the native route: the interface of upstream's driver, served
+    // by the Surface's own GPU service, for the test tool. rc15: and for
+    // WindowServer, where the boot chose the native route.
+    auto *routed=OSDynamicCast(OSNumber,getProperty("SurfaceNativeRoute"));
+    if (type==0x4147u && (getProperty("SurfaceMetalABI") || routed)) {
+        if (!handler || !owningTask || isInactive()) return kIOReturnBadArgument;
+        *handler=nullptr;
+        const unsigned who=SurfaceNativeClient::allowed(routed ? routed->unsigned32BitValue():0);
+        if (!who) return kIOReturnNotPermitted;
+        auto *match=IOService::serviceMatching("AppleParavirtDisplay");
+        auto *display=match ? IOService::copyMatchingService(match):nullptr;
+        OSSafeReleaseNULL(match);
+        if (!display) return kIOReturnNotReady;
+        m7::Broker *bridge=nullptr;
+        auto rc=display->callPlatformFunction("SurfaceMetalBrokerRC21",false,
+                                              this,nullptr,nullptr,&bridge);
+        if (rc!=kIOReturnSuccess || !bridge) {
+            display->release();
+            return kIOReturnNotReady;
+        }
+        auto *c=OSTypeAlloc(SurfaceNativeClient);
+        if (!c || !c->initWithTask(owningTask,securityID,type,properties)) {
+            OSSafeReleaseNULL(c);
+            display->release();
+            return kIOReturnNoMemory;
+        }
+        if (!c->connect(*bridge,display,who==2 ? routed->unsigned32BitValue():0)) {c->release();return kIOReturnBusy;}
+        if (!c->attach(this)) {c->release();return kIOReturnError;}
+        if (!c->start(this)) {c->detach(this);c->release();return kIOReturnError;}
         *handler=c;
         return kIOReturnSuccess;
     }

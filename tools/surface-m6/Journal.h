@@ -22,20 +22,48 @@ struct Journal {
     unsigned slot = 0;
 #endif
 
+    // A kernel thread has 16 KB of stack and a synchronous write to the Data
+    // volume needs most of it. So the text is formatted in a frame that has
+    // returned before flush(), and callers keep large objects off the stack.
     void line(const char *format, ...) __attribute__((format(printf, 2, 3)))
     {
-        char buf[768]; // Full-width stop registers and r30 WindowServer counters.
         va_list ap;
         va_start(ap, format);
-        int n = vsnprintf(buf, sizeof(buf), format, ap);
+        const bool full = !put(false, format, ap);
         va_end(ap);
-        if (n <= 0 || unsigned(n) >= sizeof(buf)) return;
-        IOLog("%s", buf);
-        if (offset >= limit) return;
-        if (used + n > sizeof(data)) flush();
-        if (used + n > sizeof(data)) return;
+        if (!full) return;
+        flush();
+        va_start(ap, format);
+        put(true, format, ap);
+        va_end(ap);
+    }
+    // False if the line is valid, was sent to IOLog and needs a flush first.
+    __attribute__((noinline)) bool put(bool again, const char *format, va_list ap)
+    {
+        char buf[768]; // Full-width stop registers and WindowServer counters.
+        int n = vsnprintf(buf, sizeof(buf), format, ap);
+        if (n <= 0 || unsigned(n) >= sizeof(buf)) return true;
+        if (!again) IOLog("%s", buf);
+        if (offset >= limit) return true;
+        if (used + n > sizeof(data)) return again;
         memcpy(data + used, buf, n);
         used += n;
+        return true;
+    }
+    // Apart from the write: vnode_attr is several hundred bytes.
+    __attribute__((noinline)) int identify(vnode_t vp, bool pair, uint64_t prior, vfs_context_t ctx)
+    {
+        struct vnode_attr a;
+        VATTR_INIT(&a);
+        VATTR_WANTED(&a, va_fileid);
+        VATTR_WANTED(&a, va_data_size);
+        VATTR_WANTED(&a, va_nlink);
+        int err = vnode_getattr(vp, &a, ctx);
+        if (!err && (!VATTR_IS_SUPPORTED(&a, va_fileid) || !VATTR_IS_SUPPORTED(&a, va_nlink) ||
+                     !VATTR_IS_SUPPORTED(&a, va_data_size) || !a.va_fileid || a.va_nlink != 1 ||
+                     a.va_data_size != (pair ? 0 : offset) || (prior && prior != a.va_fileid))) err = EINVAL;
+        if (!err && !pair) fileID = a.va_fileid;
+        return err;
     }
 
     // A private binary pair uses the same Data mount and vnode checks, but
@@ -67,15 +95,22 @@ struct Journal {
                 // earlier session, including an interrupted recovery.
                 err=EEXIST;
                 for (;slot<2048 && err==EEXIST;slot++) {
-                    if (!slot) snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-r30.log",mount);
-                    else snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-r30-%04u.log",mount,slot);
-                    err=vnode_open(name,flags,0600,lookup,&vp,ctx);
+                    if (!slot) snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-rc21.log",mount);
+                    else snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-rc21-%04u.log",mount,slot);
+                    // rc12: readable by the user, so that a field read needs no
+                    // administrator. Counts, register values and addresses inside
+                    // the GPU's own window; no names, hashes or program data.
+                    err=vnode_open(name,flags,0644,lookup,&vp,ctx);
                 }
             } else
 #endif
-            for (unsigned i = 0; i < 64; ++i) {
-                if (pair) snprintf(name, sizeof(local), "%s/private/var/log/surface-m66-%02u.bin", mount, i);
-                else snprintf(name, sizeof(path), "%s/private/var/log/surface-m61-%02u.log", mount, i);
+            // rc14: the 64 two-digit names were all taken on the test disk after
+            // rc13, and that boot kept no display journal. They stay as they
+            // are; the names after them have four digits.
+            for (unsigned i = 0; i < 2048; ++i) {
+                const char *form = pair ? (i < 64 ? "%s/private/var/log/surface-m66-%02u.bin" : "%s/private/var/log/surface-m66-%04u.bin")
+                                        : (i < 64 ? "%s/private/var/log/surface-m61-%02u.log" : "%s/private/var/log/surface-m61-%04u.log");
+                snprintf(name, pair ? sizeof(local) : sizeof(path), form, mount, i);
                 err = vnode_open(name, flags, pair ? 0600 : 0644, lookup, &vp, ctx);
                 if (err != EEXIST) break;
             }
@@ -84,17 +119,8 @@ struct Journal {
         }
         if (!err) {
             if (vnode_mount(vp) != mp || !vnode_isreg(vp)) err = EINVAL;
-            struct vnode_attr a;
-            VATTR_INIT(&a);
-            VATTR_WANTED(&a, va_fileid);
-            VATTR_WANTED(&a, va_data_size);
-            VATTR_WANTED(&a, va_nlink);
-            if (!err) err = vnode_getattr(vp, &a, ctx);
-            if (!err && (!VATTR_IS_SUPPORTED(&a, va_fileid) || !VATTR_IS_SUPPORTED(&a, va_nlink) ||
-                         !VATTR_IS_SUPPORTED(&a, va_data_size) || !a.va_fileid || a.va_nlink != 1 ||
-                         a.va_data_size != (pair ? 0 : offset) || (prior && prior != a.va_fileid))) err = EINVAL;
+            if (!err) err = identify(vp, pair != nullptr, prior, ctx);
             if (!err) {
-                if (!pair) fileID = a.va_fileid;
                 int resid = 0;
                 err = vn_rdwr(UIO_WRITE, vp, pair ? (char *)pair : data, int(length), pair ? 0 : offset, UIO_SYSSPACE,
                               IO_APPEND | IO_SYNC, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));

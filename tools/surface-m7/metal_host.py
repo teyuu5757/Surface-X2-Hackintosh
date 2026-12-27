@@ -146,24 +146,61 @@ clang++ -dynamiclib -o $OUT/libAdrenoCompiler.dylib $OUT/air2ir3_lib.o $OUT/a8xx
     return air
 
 
-def capture_layer(root, plugin, out, env):
-    """Record replace and premultiplied-over IBs using the same XY/color program."""
-    g = Path(__file__).resolve().parent
-    metal = (g/"Layer.metal").read_text()
-    base = (plugin/"harness/native-texture.m").read_text()
-    start = base.index('return @"#include')
-    end = base.index('    if ([name isEqualToString:@"plan-v2"]', start)
-    base = base[:start] + 'return @' + json.dumps(metal) + ';\n' + base[end:]
-    require(base.count('if ([sourceName isEqualToString:@"uniforms"]) {') == 1, "layer blend selection")
-    base = base.replace('    if (scene.indexed) {','''    float data[1024]={0};
-    data[0]=data[5]=data[10]=data[15]=data[16]=data[17]=1;
+# Six vertices in Layer.metal's page, and one operation in Program.metal's:
+# r4 = r0 * k8 + k9, whose result is again the colour of the triangle.
+LAYER_DATA = '''data[0]=data[5]=data[10]=data[15]=data[16]=data[17]=1;
     data[22]=2880; data[23]=1920;
     for(int i=0;i<6;i++) {
         float *v=data+32+8*i;
         v[0]=(i==1 || i==3 || i==4) ? 1:-1;
         v[1]=(i==2 || i==4 || i==5) ? -1:1;
         v[3]=v[4]=v[7]=1; v[5]=0.25; v[6]=0.125;
-    }
+    }'''
+PROGRAM_DATA = '''data[16]=data[17]=1;
+    data[22]=2880; data[23]=1920;
+    uint32_t *word=(uint32_t *)data;
+    const uint32_t lanes=0xe4u<<6;
+    word[28]=1; word[30]=4u|lanes;
+    for(int k=0;k<4;k++) data[160+4*8+k]=2;
+    data[160+4*9]=-1; data[160+4*9+1]=-0.25f; data[160+4*9+2]=-0.125f; data[160+4*9+3]=-1;
+    word[416]=4u<<4|15u<<8|(9u|lanes)<<16; word[417]=lanes|(8u|lanes)<<16;
+    for(int i=0;i<6;i++) {
+        float *v=data+64+16*i;
+        v[0]=(i==1 || i==3 || i==4) ? 1:-1;
+        v[1]=(i==2 || i==4 || i==5) ? -1:1;
+        v[3]=v[4]=v[7]=1; v[5]=0.25; v[6]=0.125;
+    }'''
+PASSES = ("", "over", "half", "halfover")
+
+
+def capture_layer(root, plugin, out, env):
+    """Record replace and premultiplied-over IBs using the same XY/color program."""
+    return capture_quads(root, plugin, out, env, "layer", "Layer.metal", LAYER_DATA, (768, 4864), (
+        "6b9ed27a95c271337bc627fd2a7cb3923db4c401c79df1bf896e21395e87ab88",
+        "ef6d63b71e15f98b8f2e4b2399dfd052df2ff6e2a09a4b22e2d1d0e7c380deec",
+        "b0e24bf3cdd0308ca12127b306034051c394a5f1f84e5507b3bb27353622c8a5",
+        "515db8738bb90ea18864ecf2c9811b1572d564a37eac87a2d7881dbe4399ae0e"))
+
+
+def capture_program(root, plugin, out, env):
+    """The same four passes for the interpreter of traced shaders."""
+    return capture_quads(root, plugin, out, env, "program", "Program.metal", PROGRAM_DATA, (512, 11776), (
+        "44092b08efde30c5ad29648b1b18505f6afe630c93f008dc9dc018d95fcc1f59",
+        "1dd235e9f933606990f4597d9dc9afc318a9fdaf2de8853b3fcefa9796fd181c",
+        "369cb627d785d2f63fc0c1df779e9c9353ee03ecd29b40c2d9ae65d59c859bca",
+        "55f1e89bd62033bd562e4763a6d65a1032e050e79855b1591fdb7870064de897"))
+
+
+def capture_quads(root, plugin, out, env, family, shader_file, page, sizes, digests):
+    g = Path(__file__).resolve().parent
+    metal = (g/shader_file).read_text()
+    base = (plugin/"harness/native-texture.m").read_text()
+    start = base.index('return @"#include')
+    end = base.index('    if ([name isEqualToString:@"plan-v2"]', start)
+    base = base[:start] + 'return @' + json.dumps(metal) + ';\n' + base[end:]
+    require(base.count('if ([sourceName isEqualToString:@"uniforms"]) {') == 1, "layer blend selection")
+    base = base.replace('    if (scene.indexed) {','''    float data[1024]={0};
+    '''+page+'''
     scene.buffers[@"params"]=Buffer(device,data,sizeof(data),@"params");
     scene.buffers[@"pixels"]=Buffer(device,NULL,22118400,@"pixels");
     if (scene.indexed) {''', 1)
@@ -177,11 +214,8 @@ def capture_layer(root, plugin, out, env):
     recorder = plugin/"harness/layer.m"
     packets = []
     programs = None
-    for slot, name, digest in (
-            (0, "layer", "6b9ed27a95c271337bc627fd2a7cb3923db4c401c79df1bf896e21395e87ab88"),
-            (1, "over", "ef6d63b71e15f98b8f2e4b2399dfd052df2ff6e2a09a4b22e2d1d0e7c380deec"),
-            (2, "half", "b0e24bf3cdd0308ca12127b306034051c394a5f1f84e5507b3bb27353622c8a5"),
-            (3, "halfover", "515db8738bb90ea18864ecf2c9811b1572d564a37eac87a2d7881dbe4399ae0e")):
+    for slot, digest in enumerate(digests):
+        name = (family if family != "layer" else "") + PASSES[slot] or family
         fp16 = slot >= 2
         height = 960 if fp16 else 1920
         source = base.replace('if ([sourceName isEqualToString:@"uniforms"]) {', 'if (YES) {') if slot & 1 else base
@@ -216,7 +250,7 @@ def capture_layer(root, plugin, out, env):
         require(golden == pixel*(2880*height), name+" reference")
         snap = root/name
         pair = []
-        for kind, stage, size in (("vertex", "vs", 768), ("fragment", "fs", 4864)):
+        for kind, stage, size in (("vertex", "vs", sizes[0]), ("fragment", "fs", sizes[1])):
             shader = json.loads((snap/(kind+".program.json")).read_text())
             meta = shader["sidecar"]
             code = bytes.fromhex(shader["code_hex"])
@@ -226,11 +260,11 @@ def capture_layer(root, plugin, out, env):
                     meta["compiler_id"] == COMPILER and len(code) == report["shader_bytes"][kind] and
                     len(binary) == size and binary.startswith(code), name+" "+kind)
             pair.append(binary)
-        require(programs is None or programs == pair, "identical layer programs")
+        require(programs is None or programs == pair, "identical "+family+" programs")
         programs = pair
         stream = (snap/"commands.bin").read_bytes()
         require(hashlib.sha256(stream).hexdigest() == digest, name+" resource layout")
-        sp.run(["xcrun", "clang", "-O2", "-std=c11", "-DM7_LAYER="+str(slot), "-Wl,-dead_strip",
+        sp.run(["xcrun", "clang", "-O2", "-std=c11", "-DM7_"+family.upper()+"="+str(slot), "-Wl,-dead_strip",
                 "-I", u, g/"metal_validate.c", *(u/(s+".c") for s in sources),
                 "-o", out/"layer-validator"], check=True)
         packet = sp.run([out/"layer-validator"], input=stream, stdout=sp.PIPE, check=True).stdout
@@ -323,7 +357,8 @@ def capture(args, root):
             Path(__file__).with_name("metal_validate.c"), *(u/(s+".c") for s in sources),
             "-o", out/"validator"], check=True)
     layers = capture_layer(root, plugin, out, env)
-    return pack(root, out/"validator"), capture_window(root, plugin, out, env), layers
+    programs = capture_program(root, plugin, out, env)
+    return pack(root, out/"validator"), capture_window(root, plugin, out, env), layers, programs
 
 
 if __name__ == "__main__":
@@ -340,7 +375,7 @@ if __name__ == "__main__":
         if args.mesa:
             args.air = build_air(args, Path(temp))
         payloads = capture(args, Path(temp))
-        for name,payload in zip((firmware.TRIANGLE, firmware.WINDOW, firmware.LAYER),payloads):
+        for name,payload in zip((firmware.TRIANGLE, firmware.WINDOW, firmware.LAYER, firmware.PROGRAM),payloads):
             digest = hashlib.sha256(payload).hexdigest()
             require((len(payload),digest) == firmware.IMAGES[name], "X2-85 payload "+name)
             dest = args.firmware / name

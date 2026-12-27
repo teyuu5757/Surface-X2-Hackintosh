@@ -1,0 +1,137 @@
+SPDX-License-Identifier: MIT
+
+Changes to Mesa (MIT, https://gitlab.freedesktop.org/mesa/mesa at bbeb2dc) that the
+Darwin kernel interface of Turnip needs on that revision, applied by stage0.sh after
+the upstream Darwin KMD patch. The changed files keep Mesa's own license notices.
+
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc	2026-12-27 07:21:54
++++ b/src/freedreno/vulkan/tu_device.cc	2026-12-27 07:06:06
+@@ -3757,7 +3757,18 @@
+                            BUFFER_DEVICE_ADDRESS_ALIGNMENT_ALLOCATE_INFO_VALVE);
+    uint64_t alignment = align_info ? align_info->alignment : 0;
+ 
+-   if (fd_info && fd_info->handleType) {
++   const VkImportMemoryHostPointerInfoEXT *host_info =
++      vk_find_struct_const(pAllocateInfo->pNext, IMPORT_MEMORY_HOST_POINTER_INFO_EXT);
++
++   if (host_info && host_info->handleType) {
++      if (host_info->handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT ||
++          ((uintptr_t) host_info->pHostPointer | pAllocateInfo->allocationSize) & 4095) {
++         result = VK_ERROR_INVALID_EXTERNAL_HANDLE;
++      } else {
++         result = tu_bo_init_host(device, &mem->bo, host_info->pHostPointer,
++                                  pAllocateInfo->allocationSize);
++      }
++   } else if (fd_info && fd_info->handleType) {
+       assert(fd_info->handleType ==
+                 VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
+              fd_info->handleType ==
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+--- a/src/freedreno/vulkan/tu_device.h	2026-12-27 07:21:54
++++ b/src/freedreno/vulkan/tu_device.h	2026-12-27 07:08:22
+@@ -126,6 +126,8 @@
+    int32_t reserved_set_idx;
+ 
+    bool has_set_iova;
++   /* Stage 0: defined upstream by turnip-builtin-shader-pack.patch, which is not applied here. */
++   bool has_host_import;
+    bool has_raytracing;
+    bool has_vm_bind;
+    /* Whether a sparse queue can be created. */
+diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
+--- a/src/freedreno/vulkan/tu_knl.h	2026-12-27 07:21:54
++++ b/src/freedreno/vulkan/tu_knl.h	2026-12-27 07:06:06
+@@ -153,6 +153,9 @@
+    VkResult (*bo_init_dmabuf)(struct tu_device *dev, struct tu_bo **out_bo,
+                               uint64_t size, uint64_t align,
+                               enum tu_bo_alloc_flags flags, int prime_fd);
++   /* Optional (VK_EXT_external_memory_host): a BO over the caller's own pages at pointer. */
++   VkResult (*bo_init_host)(struct tu_device *dev, struct tu_bo **out_bo,
++                            void *pointer, uint64_t size);
+    int (*bo_export_dmabuf)(struct tu_device *dev, struct tu_bo *bo);
+    VkResult (*bo_alloc_lazy)(struct tu_device *dev, struct tu_bo *bo);
+    VkResult (*bo_map)(struct tu_device *dev, struct tu_bo *bo, void *placed_addr);
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc	2026-12-27 07:21:54
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc	2026-12-27 07:08:50
+@@ -466,9 +466,12 @@
+ }
+ 
+ static VkResult
+-darwin_allocate_iova(struct tu_device *dev, uint64_t size, uint64_t client_iova,
++darwin_allocate_iova(struct tu_device *dev, uint64_t size, uint64_t align, uint64_t client_iova,
+                      enum tu_bo_alloc_flags flags, uint64_t *iova)
+ {
++   /* Mesa bbeb2dc passes the alignment a BO needs; 0 means a page. */
++   if (align < os_page_size)
++      align = os_page_size;
+    struct darwin_va *va = &darwin_process_va;
+    *iova = 0;
+    pthread_mutex_lock(&darwin_process_va_lock);
+@@ -486,10 +489,10 @@
+             return VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS;
+          }
+       } else {
+-         *iova = darwin_va_alloc(va, size, os_page_size, true);
++         *iova = darwin_va_alloc(va, size, align, true);
+       }
+    } else {
+-      *iova = darwin_va_alloc(va, size, os_page_size, false);
++      *iova = darwin_va_alloc(va, size, align, false);
+    }
+    pthread_mutex_unlock(&darwin_process_va_lock);
+    return *iova ? VK_SUCCESS : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+@@ -757,7 +760,7 @@
+ 
+ static VkResult
+ darwin_bo_init(struct tu_device *dev, struct vk_object_base *base,
+-               struct tu_bo **out_bo, uint64_t size, uint64_t client_iova,
++               struct tu_bo **out_bo, uint64_t size, uint64_t align, uint64_t client_iova,
+                VkMemoryPropertyFlags mem_property,
+                enum tu_bo_alloc_flags flags, struct tu_sparse_vma *lazy_vma,
+                const char *name)
+@@ -801,7 +804,7 @@
+       if (lazy_vma)
+          iova = lazy_vma->msm.iova;
+       else
+-         result = darwin_allocate_iova(dev, alloc_size, client_iova, flags, &iova);
++         result = darwin_allocate_iova(dev, alloc_size, align, client_iova, flags, &iova);
+       if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && !flushed) {
+          flushed = true;
+          pthread_mutex_lock(&retire->lock);
+@@ -897,7 +900,7 @@
+    if (collected != VK_SUCCESS)
+       return collected;
+    uint64_t iova;
+-   VkResult result = darwin_allocate_iova(dev, size, 0, TU_BO_ALLOC_NO_FLAGS, &iova);
++   VkResult result = darwin_allocate_iova(dev, size, 0, 0, TU_BO_ALLOC_NO_FLAGS, &iova);
+    if (result != VK_SUCCESS)
+       return result;
+ 
+@@ -938,7 +941,7 @@
+ 
+ static VkResult
+ darwin_bo_init_dmabuf(struct tu_device *dev, struct tu_bo **out_bo,
+-                      uint64_t size, enum tu_bo_alloc_flags flags, int prime_fd)
++                      uint64_t size, uint64_t align, enum tu_bo_alloc_flags flags, int prime_fd)
+ {
+    /* Darwin has no dmabuf; the later equivalent is an IOSurface import. */
+    return vk_error(dev, VK_ERROR_FEATURE_NOT_PRESENT);
+@@ -1486,14 +1489,14 @@
+ static VkResult
+ darwin_sparse_vma_init(struct tu_device *dev, struct vk_object_base *base,
+                        struct tu_sparse_vma *out_vma, uint64_t *out_iova,
+-                       enum tu_sparse_vma_flags flags, uint64_t size, uint64_t client_iova)
++                       enum tu_sparse_vma_flags flags, uint64_t size, uint64_t align, uint64_t client_iova)
+ {
+    if (flags & TU_SPARSE_VMA_MAP_ZERO)
+       return vk_error(dev, VK_ERROR_FEATURE_NOT_PRESENT);   /* no null mapping: sparse residency is not offered */
+    out_vma->flags = flags;
+    out_vma->msm.size = size;
+    out_vma->msm.backs_lazy_bo = false;
+-   VkResult result = darwin_allocate_iova(dev, size, client_iova,
++   VkResult result = darwin_allocate_iova(dev, size, align, client_iova,
+                                           (flags & TU_SPARSE_VMA_REPLAYABLE) ? TU_BO_ALLOC_REPLAYABLE : TU_BO_ALLOC_NO_FLAGS,
+                                           &out_vma->msm.iova);
+    if (result != VK_SUCCESS)

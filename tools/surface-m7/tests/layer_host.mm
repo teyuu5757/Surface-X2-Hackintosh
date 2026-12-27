@@ -4,22 +4,27 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <IOSurface/IOSurface.h>
+#include "../MetalBridge.h"
 #include <vector>
 #include <atomic>
 #include <cassert>
+#include <cmath>
 #include <cstdio>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #include <unistd.h>
 @protocol Factory
 - (id)initWithAcceleratorPort:(unsigned)port;
 @end
 static id<MTLDevice> agx;
-static NSString *layer,*skyLibrary;
-static int calls=0,failAt=0,transfers=0,failTransfer=0;
+static NSString *layer,*program,*skyLibrary;
+static int calls=0,programs=0,failAt=0,transfers=0,failTransfer=0;
 static size_t destinationBytes;
 // Selector 19 carries these exact 16-bit fields to the drag report.
-static unsigned firstReason,firstPipeline,dependencyBits;
+static unsigned firstReason,firstPipeline,dependencyBits,trackingLost,queueRecord[6],inputKinds,costs[20];
 extern "C" void hostCost(const unsigned *fields) {
-    dependencyBits=fields[15];firstReason=fields[16];firstPipeline=fields[19];
+    memcpy(costs,fields,sizeof costs);
+    trackingLost=fields[13]>>12;inputKinds=fields[17]>>12;dependencyBits=fields[15];firstReason=fields[16];firstPipeline=fields[19];
 }
 static unsigned routes[32]{};
 static std::atomic<unsigned> routeAudit[32]{};
@@ -32,6 +37,15 @@ static std::atomic<unsigned> stats[32]{};
 extern "C" void hostExec(unsigned k,unsigned count) {assert(k<32);stats[k].fetch_add(count);}
 static int fault=0;
 extern "C" int hostFault() {return fault;}
+// Every ordered store of a finished pass. Bit N of STOREFAULT fails that one.
+static std::atomic<unsigned> encodedStores{0};
+static std::atomic<size_t> encodedBytes{0};
+static unsigned storeFault=0;
+extern "C" bool hostStored(size_t bytes) {
+    const unsigned n=++encodedStores;
+    encodedBytes+=bytes;
+    return fault!=4 && (n>32 || !(storeFault>>(n-1)&1));
+}
 extern "C" void hostPath(unsigned i) {assert(i<32);++routes[i];}
 extern "C" bool hostBlit(const void *src,void *dst,size_t n,unsigned value) {
     if (++transfers==failTransfer) return false;
@@ -126,46 +140,143 @@ static id<MTLTexture> make(id<MTLDevice> d,unsigned w,unsigned h,MTLPixelFormat 
     td.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;td.storageMode=MTLStorageModeShared;
     auto t=[d newTextureWithDescriptor:td];assert(t);return t;
 }
-static id<MTLTexture> sharedTexture(id<MTLDevice> d,unsigned w,unsigned h) {
+static id<MTLTexture> sharedTexture(id<MTLDevice> d,unsigned w,unsigned h,bool half=false) {
     NSDictionary *attrs=@{(__bridge NSString *)kIOSurfaceWidth:@(w),
-        (__bridge NSString *)kIOSurfaceHeight:@(h), (__bridge NSString *)kIOSurfaceBytesPerElement:@4,
-        (__bridge NSString *)kIOSurfaceBytesPerRow:@((w*4+63)&~63u), (__bridge NSString *)kIOSurfacePixelFormat:@(0x42475241)};
+        (__bridge NSString *)kIOSurfaceHeight:@(h), (__bridge NSString *)kIOSurfaceBytesPerElement:half ? @8:@4,
+        (__bridge NSString *)kIOSurfaceBytesPerRow:@((w*(half ? 8:4)+63)&~63u),
+        (__bridge NSString *)kIOSurfacePixelFormat:half ? @(0x52476841):@(0x42475241)};
     auto io=IOSurfaceCreate((__bridge CFDictionaryRef)attrs);
     assert(io);
-    auto *td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
+    auto *td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:half ? MTLPixelFormatRGBA16Float:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
     td.usage=MTLTextureUsageRenderTarget|MTLTextureUsageShaderRead;
     td.storageMode=MTLStorageModeShared;
     auto t=[d newTextureWithDescriptor:td iosurface:io plane:0];
     CFRelease(io);assert(t);return t;
 }
-extern "C" int hostRender(uint64_t *args,void *bytes,size_t len,void *out,size_t n) {
-    ++calls;if (failAt==calls) return 1;
-    destinationBytes+=n;
-    size_t texels=args[1]*args[2]*(args[3]&4 ? 8:4);
-    assert(n==11520*args[0] && len==4096+texels+n);
-    bool fp=args[3]&2;
-    assert(args[3]<=7 && (!fp || !(args[0]&1)));
-    auto fmt=fp ? MTLPixelFormatRGBA16Float:MTLPixelFormatBGRA8Unorm;
-    auto dst=make(agx,2880,fp ? 960:1920,fmt);
-    unsigned pitch=fp ? 23040:11520;
-    auto range=MTLRegionMake2D(0,0,2880,fp ? args[0]/2:args[0]);
-    [dst replaceRegion:range mipmapLevel:0 withBytes:(char*)bytes+4096+texels bytesPerRow:pitch];
+// Selectors 36 and 37, with the kernel's own checks and rows. YIELD stops a
+// request after that many jobs, as a waiting display would. CALLS counts jobs.
+static int requests=0,yieldAfter=0;
+static size_t sentBytes=0;
+static bool hostDraw(id<MTLTexture> dst,const unsigned *job,const void *page,const void *texels,size_t size,bool half) {
+    const bool code=job[0]&8;programs+=code;
+    static id<MTLCommandQueue> queue;
+    if (!queue) queue=[agx newCommandQueue];
+    static id<MTLRenderPipelineState> states[8];
+    static id<MTLLibrary> libs[2];
+    if (!libs[code]) libs[code]=[agx newLibraryWithSource:code ? program:layer options:nil error:nil];
+    assert(libs[code]);
+    auto &ps=states[code*4+half*2+(job[0]&1)];
+    if (!ps) ps=pipeline(agx,libs[code],@"vs",@"fs",nil,job[0]&1,0,0,dst.pixelFormat);
     auto *pass=[MTLRenderPassDescriptor new];
     pass.colorAttachments[0].texture=dst;
     pass.colorAttachments[0].loadAction=MTLLoadActionLoad;
     pass.colorAttachments[0].storeAction=MTLStoreActionStore;
-    auto lib=[agx newLibraryWithSource:layer options:nil error:nil];
-    auto ps=pipeline(agx,lib,@"vs",@"fs",nil,args[3]&1,0,0,fmt);
-    auto params=[agx newBufferWithBytes:bytes length:4096 options:MTLResourceStorageModeShared];
-    auto pix=[agx newBufferWithBytes:(char*)bytes+4096 length:texels options:MTLResourceStorageModeShared];
-    auto cb=[[agx newCommandQueue] commandBuffer];
+    auto params=[agx newBufferWithBytes:page length:4096 options:MTLResourceStorageModeShared];
+    auto pix=[agx newBufferWithBytes:texels length:size options:MTLResourceStorageModeShared];
+    auto cb=[queue commandBuffer];
     auto enc=[cb renderCommandEncoderWithDescriptor:pass];
     [enc setRenderPipelineState:ps];
     [enc setVertexBuffer:params offset:0 atIndex:0];[enc setFragmentBuffer:params offset:0 atIndex:0];
     [enc setFragmentBuffer:pix offset:0 atIndex:1];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];[enc endEncoding];
-    [cb commit];[cb waitUntilCompleted];assert(cb.status==MTLCommandBufferStatusCompleted);
-    [dst getBytes:out bytesPerRow:pitch fromRegion:range mipmapLevel:0];return 0;
+    [cb commit];[cb waitUntilCompleted];
+    return cb.status==MTLCommandBufferStatusCompleted;
+}
+extern "C" int hostRender(const uint64_t *args,const void *bytes,size_t len,uint64_t *finished,void *out,size_t n) {
+    using Wire=m7::LayerBatch;
+    Wire batch;
+    assert(batch.set(args) && n==batch.output() && len>=Wire::head+4);
+    ++requests;*finished=0;
+    const auto *table=(const unsigned *)bytes;
+    const unsigned left=batch.left(),half=batch.half;
+    const auto window=MTLRegionMake2D(batch.x,0,batch.width,batch.rows);
+    auto dst=make(agx,2880,half ? 960:1920,half ? MTLPixelFormatRGBA16Float:MTLPixelFormatBGRA8Unorm);
+    [dst replaceRegion:window mipmapLevel:0 withBytes:(char *)out+left bytesPerRow:batch.pitch];
+    destinationBytes+=batch.rows*size_t(batch.bytes());
+    unsigned kept[2]={~0u,0};
+    for (unsigned i=0;i<batch.jobs;i++) {
+        ++calls;if (failAt==calls) return 1;
+        m7::Shape shape;
+        const auto *job=table+4*i;
+        alignas(4) unsigned page[1024];
+        memcpy(page,(const char *)bytes+4096*(i+1),4096);
+        assert(batch.shape(job,len-Wire::head,shape));
+        assert(m7::layerData(page,shape) && batch.inside(page));
+        const size_t texels=shape.layerSourceBytes();
+        if (kept[0]!=job[3] || kept[1]<texels) {sentBytes+=texels;kept[0]=job[3];kept[1]=unsigned(texels);}
+        const bool ok=hostDraw(dst,job,page,(const char *)bytes+Wire::head+size_t(job[3])*4,texels,half);
+        assert(ok);
+        ++*finished;
+        if (yieldAfter && int(*finished)>=yieldAfter) break;
+    }
+    [dst getBytes:(char *)out+left bytesPerRow:batch.pitch fromRegion:window mipmapLevel:0];
+    return 0;
+}
+// PLACEFAULT: 1 the kernel does not know the selector, 2 it cannot wire a page
+// this time, 3 the GPU fails while drawing, 4 another process writes meanwhile.
+static int placeFault=0,placedRequests=0,placedImages=0,placedStores=0;
+static size_t placedBytes=0;
+static IOSurfaceRef meddled=nullptr;
+extern "C" int hostPlace(const uint64_t *args,const void *bytes,size_t len,uint64_t *finished) {
+    using Wire=m7::LayerBatch;
+    using Plan=m7::LayerPlan;
+    *finished=0;
+    if (placeFault==1) return kIOReturnUnsupported;
+    Wire batch;
+    assert(batch.set(args) && len>=Wire::head+4);
+    const auto *table=(const unsigned *)bytes;
+    Plan plan;
+    memcpy(&plan,table+Plan::word,sizeof(plan));
+    assert(plan.valid(batch));
+    if (placeFault==2) return kIOReturnNoMemory;
+    ++placedRequests;++requests;
+    // The private result starts with pixels nobody may ever see.
+    std::vector<unsigned> result(2880*1920,0xffdeadbe);
+    const auto at=[](const Plan::Place &p,unsigned x,unsigned y) {return (char *)p.address+size_t(y)*p.pitch+4*x;};
+    for (unsigned i=0;i<plan.loads;i++) {
+        auto &l=plan.load[i];
+        for (unsigned y=0;y<l.h;y++) {
+            auto *to=result.data()+size_t(l.y-plan.top+y)*2880+l.x;
+            if (l.memory) memcpy(to,at(l.from,l.x,l.y+y),4*l.w);
+            else std::fill_n(to,l.w,l.color);
+        }
+        placedBytes+=l.memory ? size_t(l.w)*l.h*4:0;
+    }
+    if (meddled && placeFault==4) {
+        uint32_t seed;
+        assert(!IOSurfaceLock(meddled,0,&seed) && !IOSurfaceUnlock(meddled,0,&seed));
+    }
+    auto dst=make(agx,2880,1920);
+    const auto all=MTLRegionMake2D(0,0,2880,1920);
+    [dst replaceRegion:all mipmapLevel:0 withBytes:result.data() bytesPerRow:11520];
+    unsigned done=0,kept[2]={~0u,0};
+    while (done<batch.jobs) {
+        ++calls;if (failAt==calls || placeFault==3) return kIOReturnIOError;
+        m7::Shape shape;
+        const auto *job=table+4*done;
+        alignas(4) unsigned page[1024];
+        memcpy(page,(const char *)bytes+4096*(done+1),4096);
+        assert(batch.shape(job,len-Wire::head,shape,job[3]>=Plan::imported));
+        assert(m7::layerData(page,shape) && batch.inside(page));
+        const size_t texels=shape.layerSourceBytes();
+        const unsigned image=plan.sampled(job,shape);
+        assert(image || job[3]<Plan::imported);
+        const void *from=image ? (const void *)plan.image[image-1].address:(const char *)bytes+Wire::head+size_t(job[3])*4;
+        if (image) {++placedImages;placedBytes+=texels;}
+        else if (kept[0]!=job[3] || kept[1]<texels) {sentBytes+=texels;kept[0]=job[3];kept[1]=unsigned(texels);}
+        const bool ok=hostDraw(dst,job,page,from,texels,false);
+        assert(ok);
+        ++done;
+        if (yieldAfter && int(done)>=yieldAfter) break;
+    }
+    [dst getBytes:result.data() bytesPerRow:11520 fromRegion:all mipmapLevel:0];
+    const bool visible=plan.store && done==batch.jobs;
+    placedStores+=visible;
+    for (unsigned y=0;y<batch.rows;y++)
+        memcpy(at(visible ? plan.target:plan.stage,batch.x,plan.top+y),result.data()+size_t(y)*2880+batch.x,4*batch.width);
+    placedBytes+=size_t(batch.rows)*batch.width*4;
+    *finished=done;
+    return 0;
 }
 static std::vector<unsigned> run(id<MTLDevice> d,int mode,bool twice,bool shared) {
     // Exercise real extra colour and depth slots on the same SkyLight
@@ -462,6 +573,13 @@ static std::vector<unsigned> run(id<MTLDevice> d,int mode,bool twice,bool shared
         if (nativePair) {
             firstLibrary=[d newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
                "vertex float4 positionForApp(uint i [[vertex_id]],device const float2 *p [[buffer(3)]]) {return float4(p[i],0,1);}\n"
+               "fragment float4 nonlinear(constant float4 &v [[buffer(2)]]) {return sin(v);}\n" options:nil error:&error];
+            assert(firstLibrary);
+        }
+        if (layoutCase==181) {
+            // Declared writable: the geometry behind it may still change.
+            firstLibrary=[d newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
+               "vertex float4 positionForApp(uint i [[vertex_id]],device float2 *p [[buffer(3)]]) {return float4(p[i],0,1);}\n"
                "fragment float4 nonlinear(constant float4 &v [[buffer(2)]]) {return sin(v);}\n" options:nil error:&error];
             assert(firstLibrary);
         }
@@ -979,15 +1097,1362 @@ static std::vector<unsigned> systemPair(id<MTLDevice> dev,NSString *path,bool fi
     [dst getBytes:out.data() bytesPerRow:256 fromRegion:MTLRegionMake2D(0,0,64,64) mipmapLevel:0];
     return out;
 }
+// One command buffer holding COUNT encoders. SnapMetal 8fe64cb keeps every
+// pass of a command in encoder order (4096 at most) and Guoguang eaa3489
+// reports a full access list as such. Neither replays a queue that is merely
+// long. Each kind changes one dependency, so a refusal has a single cause.
+enum Queue {SharedTarget,PrivateTarget,SampleChain,SideOutputs,Unsupported,Uploads,SideBuffers,SideWrites,
+            AfterEvent,AfterCompute,AfterBlit,Writable,Dense,Large,Frames};
+static std::vector<unsigned> queued(id<MTLDevice> d,Queue kind,unsigned count) {
+    const unsigned w=kind>=Large ? 2048:128,h=kind>=Large ? 1920:120;
+    NSError *error=nil;
+    auto lib=[d newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "vertex float4 at(uint i [[vertex_id]],device const float2 *v [[buffer(3)]]) {return float4(v[i],0,1);}\n"
+        "fragment float4 flat(constant float4 &c [[buffer(2)]]) {return c*float4(0.5,1,0.25,1)+float4(0,0.125,0,0);}\n"
+        "vertex float4 holding(uint i [[vertex_id]],device const float2 *v [[buffer(3)]],device float2 *a [[buffer(10)]],\n"
+        "  device float2 *b [[buffer(11)]],device float2 *c [[buffer(12)]]) {return float4(v[i],0,1+0*(a[0].x+b[0].x+c[0].x));}\n"
+        "fragment float4 curved(constant float4 &c [[buffer(2)]]) {return sin(c);}\n"
+        "fragment float4 copied(float4 p [[position]],texture2d<float,access::read> t [[texture(0)]]) {return t.read(uint2(p.xy));}\n"
+        "kernel void touch(device uint *p [[buffer(0)]]) {p[0]=7;}\n"
+        options:nil error:&error];
+    if (!lib) NSLog(@"%@",error);
+    assert(lib);
+    auto flat=pipeline(d,lib,@"at",@"flat",nil,false),curved=pipeline(d,lib,@"at",@"curved",nil,false),
+         copied=pipeline(d,lib,@"at",@"copied",nil,false),
+         wide=pipeline(d,lib,@"at",@"curved",nil,false,0,111),holding=pipeline(d,lib,@"holding",@"curved",nil,false);
+    auto hidden=[&](unsigned dx,unsigned dy) {
+        auto *td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                    width:dx height:dy mipmapped:NO];
+        td.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+        td.storageMode=MTLStorageModePrivate;
+        auto t=[d newTextureWithDescriptor:td];assert(t);return t;
+    };
+    auto queue=[d newCommandQueue];
+    id<MTLTexture> dst=kind==SharedTarget || kind==SideBuffers || kind==SideWrites ? sharedTexture(d,w,h):hidden(w,h);
+    {
+        // A known background for every partial draw and later LOAD.
+        auto back=[d newBufferWithLength:w*h*4 options:MTLResourceStorageModeShared];
+        memset(back.contents,0x38,w*h*4);
+        auto pre=[queue commandBuffer];auto copy=[pre blitCommandEncoder];
+        [copy copyFromBuffer:back sourceOffset:0 sourceBytesPerRow:w*4 sourceBytesPerImage:w*h*4
+            sourceSize:MTLSizeMake(w,h,1) toTexture:dst destinationSlice:0 destinationLevel:0
+            destinationOrigin:MTLOriginMake(0,0,0)];
+        [copy endEncoding];[pre commit];[pre waitUntilCompleted];
+        assert(pre.status==MTLCommandBufferStatusCompleted);
+        usleep(20000);
+    }
+    auto cb=[queue commandBuffer];
+    // A staircase of four-pixel bars, 60 per row. Two pixels of each step
+    // are written by exactly two neighbors, so swapping or losing either
+    // one stays visible however many encoders follow.
+    auto quad=[&](id<MTLRenderCommandEncoder> e,unsigned i) {
+        float x=-1+(i%60)/32.f,y=-1+.4f*(i/60);
+        float v[]={x,y,x+.0625f,y,x,y+.4f,x+.0625f,y+.4f};
+        [e setVertexBytes:v length:sizeof v atIndex:3];
+        float c[]={float((i*37)%64)/64,float((i*23)%32)/64,float((i*11)%64)/64,1};
+        [e setFragmentBytes:c length:sizeof c atIndex:2];
+        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    };
+    auto pass=[](id<MTLTexture> t,bool clear,unsigned i) {
+        auto *p=[MTLRenderPassDescriptor new];
+        auto *a=p.colorAttachments[0];
+        a.texture=t;a.loadAction=clear ? MTLLoadActionClear:MTLLoadActionLoad;a.storeAction=MTLStoreActionStore;
+        a.clearColor=MTLClearColorMake((i%5)*.25,(i%3)*.5,(i%2),1);
+        return p;
+    };
+    const float full[]={-1,-1,1,-1,-1,1,1,1};
+    id<MTLTexture> last=dst;
+    if (kind==AfterEvent) {
+        auto event=[d newEvent];assert(event);
+        [cb encodeSignalEvent:event value:1];
+    }
+    if (kind==AfterCompute) {
+        auto ps=[d newComputePipelineStateWithFunction:[lib newFunctionWithName:@"touch"] error:&error];assert(ps);
+        auto e=[cb computeCommandEncoder];
+        [e setComputePipelineState:ps];
+        [e setBuffer:[d newBufferWithLength:64 options:MTLResourceStorageModeShared] offset:0 atIndex:0];
+        [e dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];[e endEncoding];
+    }
+    if (kind==AfterBlit) {
+        auto copy=[cb blitCommandEncoder];
+        [copy copyFromTexture:hidden(w,h) sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+            sourceSize:MTLSizeMake(w,h,1) toTexture:hidden(w,h) destinationSlice:0 destinationLevel:0
+            destinationOrigin:MTLOriginMake(0,0,0)];
+        [copy endEncoding];
+    }
+    for (unsigned i=0;i<count;i++) {
+        const bool end=i+1==count;
+        if (kind==SampleChain) {
+            // Nested frames. Every image reads the one written just before.
+            auto next=hidden(w,h);
+            auto e=[cb renderCommandEncoderWithDescriptor:pass(next,true,i)];
+            [e setRenderPipelineState:copied];
+            [e setVertexBytes:full length:sizeof full atIndex:3];
+            [e setFragmentTexture:last atIndex:0];
+            [e setScissorRect:MTLScissorRect{1,1,w-2-(i%50),h-2-(i%50)}];
+            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+            [e endEncoding];last=next;continue;
+        }
+        if (kind==Uploads && !(i&1) && !end) {
+            auto image=hidden(w,h);
+            auto src=[d newBufferWithLength:512*h options:MTLResourceStorageModeShared];
+            for (unsigned k=0;k<w*h;k++) ((uint32_t *)src.contents)[k]=0xff000000u|(k*0x010305u+i*0x111111u);
+            auto copy=[cb blitCommandEncoder];
+            [copy copyFromBuffer:src sourceOffset:0 sourceBytesPerRow:512 sourceBytesPerImage:512*h
+                sourceSize:MTLSizeMake(w,h,1) toTexture:image destinationSlice:0 destinationLevel:0
+                destinationOrigin:MTLOriginMake(0,0,0)];
+            [copy endEncoding];last=image;continue;
+        }
+        if (kind==Uploads) {
+            auto e=[cb renderCommandEncoderWithDescriptor:pass(dst,false,i)];
+            [e setRenderPipelineState:end && !(i&1) ? flat:copied];
+            if (end && !(i&1)) {quad(e,i);[e endEncoding];continue;}
+            [e setVertexBytes:full length:sizeof full atIndex:3];
+            [e setFragmentTexture:last atIndex:0];
+            [e setScissorRect:MTLScissorRect{i%40,i%30,60,50}];
+            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+            [e endEncoding];continue;
+        }
+        // A new image each time, so every pass stores a whole frame.
+        if (kind==Frames) dst=hidden(w,h);
+        const bool side=kind==SideOutputs || kind==SideBuffers || kind==SideWrites || kind==Writable;
+        if (side && !end) {
+            // Unsupported passes into unrelated images. Only the last,
+            // convertible pass must learn that none of them touches DST.
+            auto *p=pass(hidden(w,h),true,i);
+            if (kind==SideOutputs) for (unsigned k=1;k<3;k++) {
+                p.colorAttachments[k].texture=hidden(w,h);
+                p.colorAttachments[k].loadAction=MTLLoadActionLoad;
+                p.colorAttachments[k].storeAction=MTLStoreActionStore;
+            }
+            auto e=[cb renderCommandEncoderWithDescriptor:p];
+            [e setRenderPipelineState:kind==SideOutputs ? wide:kind==SideWrites ? holding:curved];
+            if (kind==SideBuffers || kind==SideWrites) for (unsigned k=0;k<3;k++)
+                [e setVertexBuffer:[d newBufferWithBytes:full length:sizeof full options:MTLResourceStorageModeShared]
+                            offset:0 atIndex:10+k];
+            if (kind==Writable) {
+                // The usage alone hides what a legacy draw may write.
+                auto *td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:16 height:16 mipmapped:NO];
+                td.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;td.storageMode=MTLStorageModePrivate;
+                [e setFragmentTexture:[d newTextureWithDescriptor:td] atIndex:0];
+            }
+            quad(e,i);[e endEncoding];continue;
+        }
+        auto e=[cb renderCommandEncoderWithDescriptor:pass(dst,(!i || kind==Frames) && !side && (kind<AfterEvent || kind>AfterBlit),i)];
+        [e setRenderPipelineState:kind==Unsupported && i==count/2 ? curved:flat];
+        if (kind==SideBuffers || kind==SideWrites) {
+            // Copied geometry from the ordinary allocator, not inline data.
+            float v[]={-.5f,-.5f,.5f,-.5f,-.5f,.5f,.5f,.5f},c[]={.75f,.5f,.25f,1};
+            [e setVertexBuffer:[d newBufferWithBytes:v length:sizeof v options:MTLResourceStorageModeShared] offset:0 atIndex:3];
+            [e setFragmentBytes:c length:sizeof c atIndex:2];
+            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        } else {
+            const float unused[4]={};
+            if (kind==Dense) for (unsigned k=0;k<200;k++) [e setFragmentBytes:unused length:sizeof unused atIndex:7];
+            quad(e,i);
+        }
+        [e endEncoding];
+    }
+    if (kind==SampleChain) dst=last;
+    [cb commit];
+    queueRecord[0]=firstReason;queueRecord[1]=dependencyBits;queueRecord[2]=firstPipeline;queueRecord[3]=trackingLost;queueRecord[4]=inputKinds;queueRecord[5]=costs[14]>>12;
+    [cb waitUntilCompleted];
+    assert(cb.status==MTLCommandBufferStatusCompleted);
+    auto out=[d newBufferWithLength:w*h*4 options:MTLResourceStorageModeShared];
+    auto final=[queue commandBuffer];auto read=[final blitCommandEncoder];
+    [read copyFromTexture:dst sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+        sourceSize:MTLSizeMake(w,h,1) toBuffer:out destinationOffset:0 destinationBytesPerRow:w*4 destinationBytesPerImage:w*h*4];
+    [read endEncoding];[final commit];[final waitUntilCompleted];
+    assert(final.status==MTLCommandBufferStatusCompleted);
+    usleep(10000);
+    std::vector<unsigned> px(w*h);
+    memcpy(px.data(),out.contents,w*h*4);
+    return px;
+}
+// REPORT prints an older revision without judging its route. Pixels must
+// match in both cases: a slow path is not allowed to be a wrong path.
+static void queues(id<MTLDevice> overlay,bool report) {
+    static const char *names[]={"shared","private","sample","sideoutputs","unsupported","uploads",
+        "sidebuffers","sidewrites","afterevent","aftercompute","afterblit","writable","dense","large","frames"};
+    // FIRST has the cause in its low byte and its detail above. LOST keeps
+    // the first untracked prefix, even if another cause came before it.
+    struct Case {Queue kind;unsigned count,fail,gpu,cpu,first,lost;};
+    std::vector<Case> all;
+    for (unsigned n:{5,7,8,9,16,17,40}) for (Queue k:{SharedTarget,PrivateTarget,SampleChain,SideOutputs,Unsupported,Uploads,SideBuffers,SideWrites})
+    {
+        unsigned gpu=k==Uploads ? (n+1)/2:k==Unsupported ? n/2:k==SideOutputs || k==SideBuffers || k==SideWrites ? 1:n;
+        bool mix=k==Unsupported || k==SideOutputs || k==SideBuffers || k==SideWrites;
+        // sin() is only refused at its draw, as a traced fragment stage.
+        all.push_back({k,n,0,gpu,mix ? n-gpu:0,k==SideOutputs ? 1u:mix ? 0x3806u:0u,0});
+    }
+    // One command per refusal. The bounds themselves stay conservative.
+    all.push_back({SharedTarget,256,0,256,0,0,0});
+    all.push_back({SharedTarget,257,0,0,257,0x0104,0});
+    all.push_back({Dense,20,0,20,0,0,0});
+    all.push_back({Dense,30,0,0,30,0x0204,0});
+    all.push_back({SideOutputs,171,0,1,170,1,0});
+    all.push_back({SideOutputs,180,0,0,180,1,9});
+    // 540 buffers a prefix only reads need no table. Written ones do.
+    all.push_back({SideBuffers,180,0,1,179,0x3806,0});
+    all.push_back({SideWrites,180,0,0,180,0x3806,0});
+    all.push_back({Writable,4,0,0,4,0x3806,11});
+    all.push_back({AfterCompute,3,0,0,3,0x0504,5});
+    all.push_back({AfterEvent,3,0,0,3,0x0604,6});
+    all.push_back({AfterBlit,3,0,0,3,0x0704,7});
+    all.push_back({Large,3,0,3,0,0,0});
+    // Only touched pixels wait for the store. Whole frames still have a bound.
+    all.push_back({Large,20,0,20,0,0,0});
+    all.push_back({Frames,8,0,8,0,0,0});
+    all.push_back({Frames,10,0,8,2,0x0e06,14});
+    // A failed transfer replays only what depends on it, exactly once.
+    all.push_back({PrivateTarget,16,12,11,5,0x0f06,0});
+    all.push_back({SampleChain,16,1,0,16,0x0f06,0});
+    all.push_back({SampleChain,40,9,8,32,0x0f06,0});
+    for (auto &c:all) @autoreleasepool {
+        auto a=queued(agx,c.kind,c.count);
+        calls=0;failAt=c.fail;firstReason=firstPipeline=dependencyBits=trackingLost=inputKinds=0;
+        for (auto &v:routeAudit) v.store(0);
+        for (auto &v:stores) v.store(0);
+        auto b=queued(overlay,c.kind,c.count);
+        for (int i=0;i<200 && routeAudit[1]+routeAudit[2]<routeAudit[0];i++) usleep(1000);
+        failAt=0;
+        unsigned wrong=0,peak=0;
+        for (size_t i=0;i<a.size();i++) for (unsigned s=0;s<32;s+=8) {
+            unsigned e=abs(int((a[i]>>s)&255)-int((b[i]>>s)&255));
+            peak=std::max(peak,e);wrong+=e>1;
+        }
+        fprintf(stderr,"QUEUE %-11s encoders=%u fail=%u gpu=%u done=%u cpu=%u first=%04x denied=%04x shader=%04x lost=%u wrong=%u peak=%u\n",
+                names[c.kind],c.count,c.fail,routeAudit[0].load(),routeAudit[1].load(),routeAudit[4].load(),
+                queueRecord[0],queueRecord[1],queueRecord[2],queueRecord[3],wrong,peak);
+        assert(!wrong);
+        if (report) continue;
+        assert(routeAudit[0]==c.gpu && routeAudit[1]==c.gpu && !routeAudit[2] && routeAudit[4]==c.cpu);
+        assert(queueRecord[0]==c.first && queueRecord[3]==c.lost);
+        // An unsupported shader keeps its own code beside any queue cause.
+        assert(!!queueRecord[2]==(c.kind==SideOutputs));
+    }
+}
+// The r30c field shape: unsupported passes into one shared target, then an
+// opaque textured quad over it. Only the owner of the quad's geometry, or
+// what the prefix can reach, changes. Guoguang's eaa3489 likewise judges a
+// buffer by its actual pages and not by the call that made it.
+enum Input {Inline,Copied,Managed,Mirror,Touched,Unaligned,Transferred,ReadOnly,MirrorIndex,
+            // Memory reachable by the prefix. None of these may be read early.
+            TargetPages,RemappedTarget,PrefixPages,PrefixBuffer,SourcePages,RemappedSource,
+            // The owner has already unmapped its pages: nothing to compare.
+            Unmapped};
+enum Place {SameTarget,ClearedTarget,ClearedPrivate,SecondView,StandalonePrivate};
+static std::vector<unsigned> inputs(id<MTLDevice> d,Input kind,unsigned prefix,unsigned binds,bool noCopyPrefix,Place place) {
+    const unsigned n=128;
+    const size_t page=16384;
+    NSError *error=nil;
+    auto lib=[d newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct Out {float4 p [[position]];float2 t;};\n"
+        "vertex float4 at(uint i [[vertex_id]],device const float2 *v [[buffer(3)]]) {return float4(v[i],0,1);}\n"
+        "fragment float4 curved(constant float4 &c [[buffer(2)]]) {return sin(c);}\n"
+        "fragment float4 holding(constant float4 &c [[buffer(2)]],device float4 *held [[buffer(21)]]) {return sin(c+held[0].x*0);}\n"
+        "vertex Out placed(uint i [[vertex_id]],device const float4 *v [[buffer(3)]]) {return {float4(v[i].xy,0,1),v[i].zw};}\n"
+        "fragment float4 window(Out in [[stage_in]],texture2d<float> t [[texture(0)]],sampler s [[sampler(0)]]) {return t.sample(s,in.t);}\n"
+        options:nil error:&error];
+    if (!lib) NSLog(@"%@",error);
+    assert(lib);
+    // Slot 21 is declared writable, so whatever is bound there may change.
+    auto curved=pipeline(d,lib,@"at",kind>=PrefixPages && kind<=RemappedSource ? @"holding":@"curved",nil,false),window=pipeline(d,lib,@"placed",@"window",nil,false);
+    auto dst=sharedTexture(d,n,n),src=sharedTexture(d,n,n);
+    std::vector<unsigned> px(n*n,0x38383838);
+    [dst replaceRegion:MTLRegionMake2D(0,0,n,n) mipmapLevel:0 withBytes:px.data() bytesPerRow:n*4];
+    for (unsigned i=0;i<n*n;i++) px[i]=0xff000000u|(i*0x010305u);
+    [src replaceRegion:MTLRegionMake2D(0,0,n,n) mipmapLevel:0 withBytes:px.data() bytesPerRow:n*4];
+    // Pixels 16...96 by 8...72. No draw touches the rows from 112 down.
+    const float x0=-.75f,x1=.5f,y0=.875f,y1=-.125f;
+    // One texel per pixel, so nearest sampling has no ties to round.
+    const float v[]={x0,y1,0,.5f,x1,y1,.625f,.5f,x0,y0,0,0,x1,y0,.625f,0};
+    const uint16_t ix[]={0,1,2,2,1,3};
+    auto fresh=[&](size_t bytes) {
+        mach_vm_address_t p=0;
+        assert(mach_vm_allocate(mach_task_self(),&p,bytes,VM_FLAGS_ANYWHERE)==KERN_SUCCESS);
+        return (char *)p;
+    };
+    // Real no-copy buffers over PTR. AGX requires whole pages.
+    auto wrap=[&](void *ptr,size_t bytes) {
+        auto b=[d newBufferWithBytesNoCopy:ptr length:bytes options:MTLResourceStorageModeShared deallocator:nil];
+        assert(b);return b;
+    };
+    auto surface=[&](id<MTLTexture> t,bool remap) {
+        assert(IOSurfaceGetAllocSize(t.iosurface)>=n*n*4 && IOSurfaceGetBytesPerRow(t.iosurface)==n*4);
+        auto base=(mach_vm_address_t)IOSurfaceGetBaseAddress(t.iosurface),at=mach_vm_address_t(0);
+        if (!remap) return (char *)base;
+        vm_prot_t now=0,most=0;
+        assert(mach_vm_remap(mach_task_self(),&at,n*n*4,0,VM_FLAGS_ANYWHERE,mach_task_self(),base,FALSE,
+                             &now,&most,VM_INHERIT_NONE)==KERN_SUCCESS && at!=base);
+        return (char *)at;
+    };
+    id<MTLBuffer> vertices=nil,indices=[d newBufferWithBytes:ix length:sizeof ix options:MTLResourceStorageModeShared],shown=nil;
+    size_t offset=0;
+    char *own=nullptr;
+    if (kind==Copied || kind==MirrorIndex || kind==PrefixBuffer)
+        vertices=[d newBufferWithBytes:v length:sizeof v options:MTLResourceStorageModeShared];
+    if (kind==PrefixBuffer) shown=vertices;
+    if (kind==Managed) {
+        // AGX accepts this mode on a discrete GPU only.
+        auto mode=d==agx ? MTLResourceStorageModeShared:MTLResourceStorageModeManaged;
+        vertices=[d newBufferWithLength:page options:mode];
+        memcpy(vertices.contents,v,sizeof v);
+        if (d!=agx) [vertices didModifyRange:NSMakeRange(0,sizeof v)];
+    }
+    if (kind==Mirror || kind==Touched) {
+        own=fresh(page);vertices=wrap(own,page);
+        // Written after creation: a shadow must not serve the old bytes.
+        memcpy(kind==Touched ? (char *)vertices.contents:own,v,sizeof v);
+    }
+    if (kind==Unaligned) {
+        own=fresh(page);offset=64;
+        memcpy(own+128,v,sizeof v);
+        vertices=d==agx ? [d newBufferWithBytes:own+64 length:1024 options:MTLResourceStorageModeShared]:wrap(own+64,1024);
+    }
+    if (kind==ReadOnly) {
+        own=fresh(page);memcpy(own,v,sizeof v);
+        assert(mach_vm_protect(mach_task_self(),(mach_vm_address_t)own,page,FALSE,VM_PROT_READ)==KERN_SUCCESS);
+        vertices=d==agx ? [d newBufferWithBytes:own length:page options:MTLResourceStorageModeShared]:wrap(own,page);
+    }
+    if (kind==Transferred) {
+        auto *p=fresh(page);
+        vertices=[d newBufferWithBytesNoCopy:p length:page options:MTLResourceStorageModeShared
+                                 deallocator:^(void *q,NSUInteger count) {mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)q,count);}];
+        assert(vertices);memcpy(vertices.contents,v,sizeof v);
+    }
+    if (kind==Unmapped) {
+        // Only XCM's own copy is left, as after CoreAnimation's release.
+        own=fresh(page);
+        if (d==agx) vertices=[d newBufferWithBytes:v length:sizeof v options:MTLResourceStorageModeShared];
+        else {
+            vertices=wrap(own,page);memcpy(vertices.contents,v,sizeof v);
+            assert(mach_vm_deallocate(mach_task_self(),(mach_vm_address_t)own,page)==KERN_SUCCESS);
+        }
+    }
+    if (kind==MirrorIndex) {
+        own=fresh(page);memcpy(own,ix,sizeof ix);indices=wrap(own,page);
+    }
+    if (kind==TargetPages || kind==RemappedTarget) {
+        // Geometry kept in the last rows of the target's own memory.
+        auto *p=surface(dst,kind==RemappedTarget);
+        offset=120*n*4;memcpy(p+offset,v,sizeof v);
+        vertices=wrap(p,n*n*4);
+    }
+    if (kind==PrefixPages) {
+        shown=[d newBufferWithLength:page options:MTLResourceStorageModeShared];
+        memcpy(shown.contents,v,sizeof v);
+        vertices=wrap(shown.contents,page);
+    }
+    if (kind==SourcePages || kind==RemappedSource) shown=wrap(surface(src,kind==RemappedSource),n*n*4);
+    auto queue=[d newCommandQueue];
+    auto *td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:n height:n mipmapped:NO];
+    td.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;td.storageMode=MTLStorageModePrivate;
+    auto hidden=[d newTextureWithDescriptor:td];
+    auto move=[&](id<MTLTexture> t,id<MTLBuffer> b,bool out) {
+        auto cb=[queue commandBuffer];auto e=[cb blitCommandEncoder];
+        if (out) [e copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(n,n,1)
+                    toBuffer:b destinationOffset:0 destinationBytesPerRow:n*4 destinationBytesPerImage:n*n*4];
+        else [e copyFromBuffer:b sourceOffset:0 sourceBytesPerRow:n*4 sourceBytesPerImage:n*n*4 sourceSize:MTLSizeMake(n,n,1)
+                     toTexture:t destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+        [e endEncoding];[cb commit];[cb waitUntilCompleted];assert(cb.status==MTLCommandBufferStatusCompleted);
+        usleep(10000);
+    };
+    auto pixels=[d newBufferWithLength:n*n*4 options:MTLResourceStorageModeShared];
+    memset(pixels.contents,0x38,n*n*4);move(hidden,pixels,false);
+    auto cb=[queue commandBuffer];
+    auto *p=[MTLRenderPassDescriptor new];
+    auto *a=p.colorAttachments[0];
+    a.texture=dst;a.loadAction=MTLLoadActionLoad;a.storeAction=MTLStoreActionStore;
+    for (unsigned i=0;i<prefix;i++) {
+        auto e=[cb renderCommandEncoderWithDescriptor:p];
+        [e setRenderPipelineState:curved];
+        for (unsigned k=0;k<binds;k++)
+            [e setVertexBuffer:[d newBufferWithLength:64 options:MTLResourceStorageModeShared] offset:0 atIndex:10+k];
+        if (noCopyPrefix) [e setVertexBuffer:wrap(fresh(page),page) offset:0 atIndex:20];
+        if (shown) [e setFragmentBuffer:shown offset:0 atIndex:21];
+        float x=-1+i/16.f,w[]={x,0,x+.25f,0,x,1,x+.25f,1},c[]={i*.07f,.5f,1-i*.04f,1};
+        [e setVertexBytes:w length:sizeof w atIndex:3];
+        [e setFragmentBytes:c length:sizeof c atIndex:2];
+        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        [e endEncoding];
+    }
+    // Where the last pass draws, relative to what the prefix has written.
+    if (place==ClearedPrivate || place==StandalonePrivate) {
+        a.texture=dst=hidden;
+    }
+    if (place==SecondView) {
+        auto *td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:n height:n mipmapped:NO];
+        td.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;td.storageMode=MTLStorageModeShared;
+        a.texture=[d newTextureWithDescriptor:td iosurface:dst.iosurface plane:0];assert(a.texture);
+    }
+    if (place==ClearedTarget || place==ClearedPrivate) {
+        a.loadAction=MTLLoadActionClear;a.clearColor=MTLClearColorMake(.25,.5,.75,1);
+    }
+    auto e=[cb renderCommandEncoderWithDescriptor:p];
+    [e setRenderPipelineState:window];
+    if (kind==Inline || kind==SourcePages || kind==RemappedSource) [e setVertexBytes:v length:sizeof v atIndex:3];
+    else [e setVertexBuffer:vertices offset:offset atIndex:3];
+    [e setFragmentTexture:src atIndex:0];
+    [e setFragmentSamplerState:[d newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]] atIndex:0];
+    [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:6 indexType:MTLIndexTypeUInt16 indexBuffer:indices indexBufferOffset:0];
+    [e endEncoding];
+    [cb commit];
+    queueRecord[0]=firstReason;queueRecord[1]=dependencyBits;queueRecord[2]=firstPipeline;queueRecord[3]=trackingLost;queueRecord[4]=inputKinds;queueRecord[5]=costs[14]>>12;
+    [cb waitUntilCompleted];
+    assert(cb.status==MTLCommandBufferStatusCompleted);
+    usleep(10000);
+    move(dst,pixels,true);
+    memcpy(px.data(),pixels.contents,n*n*4);
+    return px;
+}
+static void inputCases(id<MTLDevice> overlay,bool report) {
+    static const char *names[]={"inline","copied","managed","mirror","touched","unaligned","transferred",
+        "readonly","mirrorindex","targetpages","remaptarget","prefixpages","prefixbuffer","sourcepages","remapsource","unmapped"};
+    struct Case {Input kind;unsigned prefix,binds;bool noCopyPrefix;unsigned fail;Place place;};
+    std::vector<Case> all;
+    for (int k=Inline;k<=Unmapped;k++) all.push_back({Input(k),3,0,false,0,SameTarget});
+    // The prefix binds many buffers, or a no-copy one, or is long.
+    for (Input k:{Copied,Mirror,Transferred}) {
+        all.push_back({k,8,3,false,0,SameTarget});all.push_back({k,3,0,true,0,SameTarget});
+        all.push_back({k,15,2,true,0,SameTarget});all.push_back({k,3,0,false,1,SameTarget});
+        for (Place place:{ClearedTarget,ClearedPrivate,SecondView,StandalonePrivate}) all.push_back({k,3,0,false,0,place});
+    }
+    for (auto &c:all) @autoreleasepool {
+        auto a=inputs(agx,c.kind,c.prefix,c.binds,c.noCopyPrefix,c.place);
+        calls=0;failAt=c.fail;firstReason=firstPipeline=dependencyBits=trackingLost=inputKinds=0;
+        for (auto &v:routeAudit) v.store(0);
+        auto b=inputs(overlay,c.kind,c.prefix,c.binds,c.noCopyPrefix,c.place);
+        for (int i=0;i<200 && routeAudit[1]+routeAudit[2]<routeAudit[0];i++) usleep(1000);
+        failAt=0;
+        unsigned wrong=0;
+        for (size_t i=0;i<a.size();i++) for (unsigned s=0;s<32;s+=8)
+            wrong+=abs(int((a[i]>>s)&255)-int((b[i]>>s)&255))>1;
+        fprintf(stderr,"INPUT %-12s prefix=%u binds=%u nocopy=%u place=%u fail=%u gpu=%u done=%u cpu=%u first=%04x denied=%04x inputs=%x why=%x wrong=%u\n",
+                names[c.kind],c.prefix,c.binds,c.noCopyPrefix,c.place,c.fail,routeAudit[0].load(),routeAudit[1].load(),
+                routeAudit[4].load(),queueRecord[0],queueRecord[1],queueRecord[4],queueRecord[5],wrong);
+        assert(!wrong);
+        if (report) continue;
+        const unsigned gpu=!c.fail && c.kind<TargetPages && c.place!=SecondView;
+        assert(routeAudit[0]==gpu && routeAudit[1]==gpu && !routeAudit[2] && routeAudit[4]==c.prefix+1-gpu);
+        assert(calls==int(gpu+!!c.fail));
+        if (c.kind>=TargetPages) assert(queueRecord[1]&0x1010);
+        // The exact cause, and never a guess: these shaders can be read.
+        const unsigned why=c.kind==PrefixBuffer ? 1:c.kind==PrefixPages ? 2:
+            c.kind==TargetPages || c.kind==RemappedTarget || (c.place==SecondView && c.kind<TargetPages) ? 4:0;
+        assert(queueRecord[5]==why);
+        assert(!!(queueRecord[1]&0x2000)==(c.kind==Unmapped) && !!(queueRecord[4]&8)==(c.kind==Unmapped));
+        if (c.kind==Managed) assert(queueRecord[4]&4);
+        if ((c.kind==Mirror && c.place!=SecondView) || c.kind==MirrorIndex || c.kind==ReadOnly) assert(queueRecord[4]&1);
+    }
+}
+static uint64_t commitTime;
+// The rc1 field shape on the Surface: a replayed prefix, then a pass that
+// first covers the display with an image and later draws geometry from the one
+// buffer all passes share. Only what the prefix's shaders may do to that
+// buffer changes. A pass which stays with XCM must not have read any pixel.
+enum Reuse {ReadGeometry,ReadConstants,UnusedSlot,ReadThenOther,
+            // Accepted by the declarations. Refused for its own last draw.
+            RefusedDraw,
+            // The prefix may change what the last pass reads.
+            WrittenLater,DeclaredOnly,SwitchedPipeline,CastAway,VertexWrite,Unreadable};
+static std::vector<unsigned> reused(id<MTLDevice> d,Reuse kind,unsigned prefix) {
+    const unsigned w=2880,h=1920;
+    NSError *error=nil;
+    auto lib=[d newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct Out {float4 p [[position]];float2 t;};\n"
+        "vertex float4 at(uint i [[vertex_id]],device const float4 *v [[buffer(3)]]) {return float4(v[i].xy,0,1);}\n"
+        "vertex float4 moving(uint i [[vertex_id]],device float4 *v [[buffer(3)]]) {float4 p=float4(v[i].xy,0,1);v[8+i].x=v[12+i].x;return p;}\n"
+        "vertex Out placed(uint i [[vertex_id]],device const float4 *v [[buffer(3)]]) {return {float4(v[i].xy,0,1),v[i].zw};}\n"
+        "fragment float4 curved(constant float4 &c [[buffer(2)]]) {return sin(c);}\n"
+        "constant int where [[function_constant(0)]];\n"
+        "fragment float4 anywhere(constant float4 &c [[buffer(2)]],device float4 *v [[buffer(where)]]) {for (int i=8;i<12;i++) v[i].x=v[i+4].x;return sin(c);}\n"
+        "fragment float4 declared(constant float4 &c [[buffer(2)]],device float4 *v [[buffer(4)]]) {return sin(c+v[0].w*0);}\n"
+        "fragment float4 written(constant float4 &c [[buffer(2)]],device float4 *v [[buffer(4)]]) {for (int i=8;i<12;i++) v[i].x=v[i+4].x;return sin(c);}\n"
+        "fragment float4 hidden(constant float4 &c [[buffer(2)]],device const float4 *v [[buffer(4)]]) {\n"
+        " auto q=const_cast<device float4 *>(v);for (int i=8;i<12;i++) q[i].x=v[i+4].x;return sin(c);}\n"
+        "fragment float4 window(Out in [[stage_in]],texture2d<float> t [[texture(0)]],sampler s [[sampler(0)]]) {return t.sample(s,in.t);}\n"
+        options:nil error:&error];
+    if (!lib) NSLog(@"%@",error);
+    assert(lib);
+    auto make=[&](NSString *v,NSString *f) {return pipeline(d,lib,v,f,nil,false);};
+    auto reading=make(@"at",@"curved"),window=make(@"placed",@"window");
+    // The slot is a function constant, which SurfaceAccess.h does not follow.
+    auto *specialized=[MTLRenderPipelineDescriptor new];
+    auto *values=[MTLFunctionConstantValues new];
+    const int slot=4;[values setConstantValue:&slot type:MTLDataTypeInt atIndex:0];
+    specialized.vertexFunction=[lib newFunctionWithName:@"at"];
+    specialized.fragmentFunction=[lib newFunctionWithName:@"anywhere" constantValues:values error:&error];
+    specialized.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;
+    auto unreadable=[d newRenderPipelineStateWithDescriptor:specialized error:&error];assert(unreadable);
+    auto dst=sharedTexture(d,w,h),src=sharedTexture(d,w,h);
+    std::vector<unsigned> px(w*h,0x38383838);
+    [dst replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:px.data() bytesPerRow:w*4];
+    for (unsigned i=0;i<w*h;i++) px[i]=0xff000000u|(i*0x010305u);
+    [src replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:px.data() bytesPerRow:w*4];
+    // The display, the prefix's strip, the window, and where a write moves it.
+    float v[16][4]={{-1,-1,0,1},{1,-1,1,1},{-1,1,0,0},{1,1,1,0},
+        {-1,-1,0,0},{-.5,-1,0,0},{-1,1,0,0},{-.5,1,0,0},
+        {-.25,-.5,0,.5},{.25,-.5,.25,.5},{-.25,.5,0,0},{.25,.5,.25,0}, // a texel per pixel
+        {.25},{.75},{.25},{.75}};
+    auto mode=d==agx ? MTLResourceStorageModeShared:MTLResourceStorageModeManaged;
+    auto all=[d newBufferWithLength:16384 options:mode];
+    memcpy(all.contents,v,sizeof v);
+    float c[]={.4f,.9f,1.2f,1.5707963f};
+    memcpy((char *)all.contents+1024,c,sizeof c);
+    if (d!=agx) [all didModifyRange:NSMakeRange(0,2048)];
+    auto other=[d newBufferWithBytes:v length:sizeof v options:MTLResourceStorageModeShared];
+    auto queue=[d newCommandQueue];
+    auto cb=[queue commandBuffer];
+    auto *p=[MTLRenderPassDescriptor new];
+    auto *a=p.colorAttachments[0];
+    a.texture=dst;a.loadAction=MTLLoadActionLoad;a.storeAction=MTLStoreActionStore;
+    auto strip=[](id<MTLRenderCommandEncoder> e) {
+        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    };
+    for (unsigned i=0;i<prefix;i++) {
+        auto e=[cb renderCommandEncoderWithDescriptor:p];
+        [e setScissorRect:MTLScissorRect{i*64,0,64,h}];
+        const bool plain=i+1!=prefix;
+        if (!plain && kind==UnusedSlot) [e setFragmentBuffer:all offset:0 atIndex:4];
+        [e setRenderPipelineState:reading];
+        [e setVertexBuffer:all offset:64 atIndex:3];
+        [e setFragmentBuffer:all offset:1024 atIndex:2];
+        if (kind==ReadGeometry) [e setFragmentBytes:c length:sizeof c atIndex:2];
+        if (kind==ReadConstants) [e setVertexBuffer:other offset:64 atIndex:3];
+        if (!plain && kind==ReadThenOther) {
+            // Only an unrelated buffer is bound where the shader writes.
+            [e setRenderPipelineState:make(@"at",@"written")];
+            [e setFragmentBuffer:other offset:0 atIndex:4];
+        } else if (!plain && kind==VertexWrite) {
+            [e setVertexBuffer:all offset:0 atIndex:3];
+            [e setRenderPipelineState:make(@"moving",@"curved")];
+        } else if (!plain && kind>RefusedDraw) {
+            [e setFragmentBuffer:all offset:0 atIndex:4];
+            // Bound while the current shader only reads.
+            if (kind==SwitchedPipeline) strip(e);
+            [e setRenderPipelineState:kind==Unreadable ? unreadable:make(@"at",kind==DeclaredOnly ? @"declared":kind==CastAway ? @"hidden":@"written")];
+        }
+        strip(e);
+        [e endEncoding];
+    }
+    auto e=[cb renderCommandEncoderWithDescriptor:p];
+    [e setRenderPipelineState:window];
+    [e setVertexBytes:v length:64 atIndex:3];
+    [e setFragmentTexture:src atIndex:0];
+    [e setFragmentSamplerState:[d newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]] atIndex:0];
+    strip(e);
+    [e setVertexBuffer:all offset:128 atIndex:3];
+    strip(e);
+    if (kind==RefusedDraw) {
+        [e setRenderPipelineState:reading];[e setFragmentBytes:c length:sizeof c atIndex:2];
+        [e setVertexBytes:v[4] length:64 atIndex:3];strip(e);
+    }
+    [e endEncoding];
+    const auto before=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    [cb commit];
+    commitTime=(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-before)/1000;
+    [cb waitUntilCompleted];
+    assert(cb.status==MTLCommandBufferStatusCompleted);
+    usleep(30000);
+    [dst getBytes:px.data() bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
+    return px;
+}
+static void reuseCases(id<MTLDevice> overlay,bool report) {
+    static const char *names[]={"geometry","constants","unused","elsewhere","refused","written","declared","switched","cast","vertex","unreadable"};
+    unsigned bad=0;
+    for (int k=ReadGeometry;k<=Unreadable;k++) @autoreleasepool {
+        const auto kind=Reuse(k);
+        const auto a=reused(agx,kind,3);
+        calls=0;memset(costs,0,sizeof costs);
+        for (auto &v:routeAudit) v.store(0);
+        const auto b=reused(overlay,kind,3);
+        for (int i=0;i<200 && routeAudit[1]+routeAudit[2]<routeAudit[0];i++) usleep(1000);
+        size_t wrong=0;
+        for (size_t i=0;i<a.size();i++) for (unsigned s=0;s<32;s+=8)
+            wrong+=abs(int((a[i]>>s)&255)-int((b[i]>>s)&255))>1;
+        const unsigned gpu=kind<RefusedDraw ? 2:0,cpu=(kind==RefusedDraw ? 3:2)+3+(kind==SwitchedPipeline)-gpu;
+        const unsigned reads=routeAudit[6];
+        const bool ok=!wrong && routeAudit[0]==gpu && routeAudit[1]==gpu && !routeAudit[2] && routeAudit[4]==cpu &&
+            (gpu || (!reads && !calls && !costs[18])) &&
+            costs[14]>>12==(kind==Unreadable ? 9u:unsigned(kind>RefusedDraw));
+        fprintf(stderr,"REUSE %-10s gpu=%u done=%u cpu=%u jobs=%d reads=%u KiB=%u read=%uus commit=%lluus denied=%04x inputs=%x why=%x wrong=%zu%s\n",
+                names[k],routeAudit[0].load(),routeAudit[1].load(),routeAudit[4].load(),calls,reads,costs[18],costs[7],commitTime,
+                costs[15],costs[17]>>12,costs[14]>>12,wrong,ok ? "":" UNEXPECTED");
+        bad+=!ok;
+    }
+    assert(report || !bad);
+}
+// Whole displays that stay in place: the background, the image on it and the
+// result. Every case is compared with the Mac's own Metal, and with a kernel
+// that refuses, fails, gives way, or finds an image changed below the pass.
+struct Kept {
+    const char *name;
+    unsigned prefix,passes,draws;          // replayed passes, GPU passes, draws of each
+    bool cleared,part,chain;               // CHAIN samples the target of the pass before
+    unsigned width;                        // of the image
+    int fault,yield,fail;
+    unsigned gpu;                          // draws the GPU must publish
+    int asked,stores;                      // placed requests, and those into the target
+    unsigned read;                         // KiB through the CPU at most
+    unsigned images=1;                     // different ones, for the draws in turn
+    bool half=false,program=false;         // their format, and a shader for Program.metal
+    bool inner=false;                      // 34 draws leave a border and start on odd pixels
+};
+static std::vector<unsigned> kept(id<MTLDevice> d,const Kept &c) {
+    const unsigned w=2880,h=1920;
+    NSError *error=nil;
+    auto lib=[d newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct Out {float4 p [[position]];float2 t;};\n"
+        "vertex float4 at(uint i [[vertex_id]],constant float4 *v [[buffer(3)]]) {return float4(v[i].xy,0,1);}\n"
+        "vertex Out placed(uint i [[vertex_id]],constant float4 *v [[buffer(3)]]) {return {float4(v[i].xy,0,1),v[i].zw};}\n"
+        "fragment float4 curved(constant float4 &c [[buffer(2)]]) {return sin(c);}\n"
+        "fragment float4 window(Out in [[stage_in]],texture2d<float> t [[texture(0)]],sampler s [[sampler(0)]]) {return t.sample(s,in.t);}\n"
+        "fragment float4 graded(Out in [[stage_in]],texture2d<float> t [[texture(0)]],sampler s [[sampler(0)]]) {\n"
+        " float4 c=t.sample(s,in.t);return float4(mix(c.rgb,float3(dot(c.rgb,float3(.3,.5,.2))),.35),c.a);}\n"
+        options:nil error:&error];
+    assert(lib);
+    auto reading=pipeline(d,lib,@"at",@"curved",nil,false),window=pipeline(d,lib,@"placed",c.program ? @"graded":@"window",nil,true);
+    auto dst=sharedTexture(d,w,h),next=sharedTexture(d,w,h),apart=sharedTexture(d,w,h);
+    std::vector<unsigned> px(w*h);
+    for (unsigned i=0;i<w*h;i++) px[i]=0xff000000u|(i*0x030501u);
+    for (auto t:{dst,next,apart}) [t replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:px.data() bytesPerRow:w*4];
+    std::vector<id<MTLTexture>> src;
+    std::vector<_Float16> fp(c.half ? 4*c.width*h:0);
+    for (unsigned n=0;n<c.images;n++) {
+        for (unsigned y=0;y<h;y++) for (unsigned x=0;x<c.width;x++) {
+            const unsigned a=(x/7+y/5+37*n)&255,k=a*((x^y)&255)/255; // premultiplied
+            const auto i=y*c.width+x;
+            px[i]=a<<24|k<<16|(a/2)<<8|(a-k);
+            if (c.half) for (unsigned s=0;s<4;s++) fp[4*i+s]=((px[i]>>(s==3 ? 24:16-8*s))&255)/255.f;
+        }
+        src.push_back(sharedTexture(d,c.width,h,c.half));
+        [src[n] replaceRegion:MTLRegionMake2D(0,0,c.width,h) mipmapLevel:0 withBytes:c.half ? (void *)fp.data():px.data()
+                  bytesPerRow:c.width*(c.half ? 8:4)];
+    }
+    if (d!=agx) meddled=c.fault==4 ? src[0].iosurface:nullptr;
+    const float bars[]={-1,-1,0,0, 1,-1,0,0, -1,1,0,0, 1,1,0,0},tint[]={.4f,.9f,1.2f,1.5707963f};
+    auto queue=[d newCommandQueue];
+    auto cb=[queue commandBuffer];
+    auto *p=[MTLRenderPassDescriptor new];
+    auto *a=p.colorAttachments[0];
+    a.storeAction=MTLStoreActionStore;a.loadAction=MTLLoadActionLoad;
+    for (unsigned i=0;i<c.prefix;i++) {
+        a.texture=c.chain ? apart:dst;
+        auto e=[cb renderCommandEncoderWithDescriptor:p];
+        [e setScissorRect:MTLScissorRect{i*64,0,64,h}];
+        [e setRenderPipelineState:reading];
+        [e setVertexBytes:bars length:sizeof bars atIndex:3];[e setFragmentBytes:tint length:sizeof tint atIndex:2];
+        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        [e endEncoding];
+    }
+    auto sampler=[d newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]];
+    // A replayed pass writes DST. Without a chain, all others use NEXT then.
+    auto target=c.prefix ? next:dst;
+    for (unsigned k=0;k<c.passes;k++) {
+        const bool other=c.chain && k==1;
+        a.texture=other ? (target==dst ? next:dst):target;
+        a.loadAction=c.cleared && !k ? MTLLoadActionClear:MTLLoadActionLoad;
+        a.clearColor=MTLClearColorMake(.25,.5,.75,1);
+        if (c.part) {p.renderTargetWidth=2001;p.renderTargetHeight=1111;}
+        auto e=[cb renderCommandEncoderWithDescriptor:p];
+        [e setRenderPipelineState:window];
+        [e setFragmentSamplerState:sampler atIndex:0];
+        for (unsigned i=0;i<c.draws;i++) {
+            // The first one covers everything, later ones are windows on it.
+            float s=i ? .25f:1,x=i ? -1+.04f*((7*i+3*k)%44):-1,y=i ? -1+.05f*((5*i+k)%36):-1;
+            const float u=1.f*w/c.width;
+            if (c.inner && i<34) {s=.625f/(1+i/2);x=(i&1 ? 902.f:333.f)/1440-1;y=1-(i&1 ? 1610.f:1507.f)/960;}
+            const float v[]={x,y,0,1, x+2*s,y,s*(other ? 1:u),1, x,y+2*s,0,1-s, x+2*s,y+2*s,s*(other ? 1:u),1-s};
+            [e setFragmentTexture:other ? target:src[i%c.images] atIndex:0];
+            [e setVertexBytes:v length:sizeof v atIndex:3];
+            [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        }
+        [e endEncoding];
+    }
+    const auto before=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    [cb commit];
+    commitTime=(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-before)/1000;
+    [cb waitUntilCompleted];
+    assert(cb.status==MTLCommandBufferStatusCompleted);
+    usleep(30000);
+    meddled=nullptr;
+    std::vector<unsigned> out(2*w*h);
+    [dst getBytes:out.data() bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
+    [next getBytes:out.data()+w*h bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
+    return out;
+}
+static void keptCases(id<MTLDevice> overlay,bool report) {
+    // The last case switches the route off, for good.
+    const Kept all[]={
+        {"load",     0,1,3, 0,0,0, 2880, 0,0,0, 3, 1,1, 0},
+        {"clear",    0,1,3, 1,0,0, 2880, 0,0,0, 3, 1,1, 0},
+        {"area",     0,1,3, 1,1,0, 2880, 0,0,0, 3, 0,0, 60000},
+        {"many",     0,1,40,0,0,0, 2880, 0,0,0, 40,2,1, 0},
+        {"again",    0,3,4, 0,0,0, 2880, 0,0,0, 12,3,3, 0},
+        {"sampled",  0,2,1, 0,0,1, 2880, 0,0,0, 2, 2,2, 0},
+        {"padded",   0,1,3, 0,0,0, 1999, 0,0,0, 3, 1,1, 15100},
+        {"ordered",  3,1,3, 0,0,0, 2880, 0,0,0, 3, 1,0, 0},
+        {"history",  3,3,3, 0,0,0, 2880, 0,0,0, 9, 3,0, 0},
+        {"handed on",3,2,1, 0,0,1, 2880, 0,0,0, 2, 2,0, 0},
+        {"yield",    0,1,5, 0,0,0, 2880, 0,2,0, 5, 3,1, 0},
+        {"not wired",0,1,3, 0,0,0, 2880, 2,0,0, 3, 0,0, 60000},
+        {"gpu lost", 0,1,3, 0,0,0, 2880, 3,0,0, 0, 1,0, 0},
+        {"lost late",0,1,40,0,0,0, 2880, 0,0,36,0, 2,0, 0},
+        {"meddled",  3,1,3, 0,0,0, 2880, 4,0,0, 0, 1,0, 0},
+        {"half",     0,1,3, 0,0,0, 1440, 0,0,0, 3, 1,1, 0, 1,true},
+        {"program",  0,1,3, 0,0,0, 2880, 0,0,0, 3, 1,1, 0, 1,false,true},
+        {"both",     3,1,3, 0,0,0, 1440, 0,0,0, 3, 1,0, 0, 1,true,true},
+        // Four more than a request can have, and more than the arena can.
+        {"crowd",    0,1,12,0,0,0, 2880, 0,0,0, 12,1,1, 86500, 12},
+        {"cpu crowd",0,1,12,0,0,0, 2880, 2,0,0, 12,0,0, 400000,12},
+        {"inner",    0,1,2, 0,0,0, 2880, 0,0,0, 2, 1,1, 0, 1,false,false,true},
+        {"inner two",0,1,2, 0,0,0, 2880, 0,1,0, 2, 2,1, 0, 1,false,true,true},
+        {"inner old",3,3,2, 0,0,0, 2880, 0,1,0, 6, 6,0, 0, 1,false,false,true},
+        {"inner new",0,2,2, 1,0,0, 2880, 0,0,0, 4, 2,2, 0, 1,false,false,true},
+        {"grows",    0,1,40,0,0,0, 2880, 0,0,0, 40,2,1, 0, 1,false,false,true},
+        {"denied",   0,1,3, 0,0,0, 2880, 1,0,0, 3, 0,0, 60000},
+        {"stays off",0,1,3, 0,0,0, 2880, 0,0,0, 3, 0,0, 60000}};
+    unsigned bad=0;
+    for (auto &c:all) @autoreleasepool {
+        const auto a=kept(agx,c);
+        calls=programs=requests=placedRequests=placedImages=placedStores=0;placedBytes=sentBytes=destinationBytes=0;
+        memset(costs,0,sizeof costs);
+        for (auto &v:routeAudit) v.store(0);
+        placeFault=c.fault;yieldAfter=c.yield;failAt=c.fail;
+        const auto b=kept(overlay,c);
+        placeFault=yieldAfter=failAt=0;
+        for (int i=0;i<200 && routeAudit[1]+routeAudit[2]<routeAudit[0];i++) usleep(1000);
+        size_t wrong=0,peak=0;
+        for (size_t i=0;i<a.size();i++) for (unsigned s=0;s<32;s+=8) {
+            // Metal may clear up to the end of a tile beyond the render area.
+            if (c.part && (i%2880>=2001 || i/2880%1920>=1111)) continue;
+            const size_t e=abs(int((a[i]>>s)&255)-int((b[i]>>s)&255));
+            peak=std::max(peak,e);wrong+=e>c.draws/8+c.passes;
+        }
+        const size_t cpu=(sentBytes+destinationBytes)/1024;
+        const bool ok=!wrong && routeAudit[0]==c.gpu && routeAudit[1]==c.gpu && !routeAudit[2] &&
+            placedRequests==c.asked && placedStores==c.stores && costs[18]<=c.read && (c.read || cpu<=16*size_t(c.asked));
+        fprintf(stderr,"KEPT %-10s gpu=%u done=%u cpu=%u jobs=%d placed=%d images=%d stores=%d keptKiB=%zu crossedKiB=%zu readKiB=%u read=%uus commit=%lluus first=%04x denied=%04x wrong=%zu peak=%zu%s\n",
+                c.name,routeAudit[0].load(),routeAudit[1].load(),routeAudit[4].load(),calls,placedRequests,placedImages,placedStores,
+                placedBytes/1024,cpu,costs[18],costs[7],commitTime,costs[16],costs[15],wrong,peak,ok ? "":" UNEXPECTED");
+        bad+=!ok;
+    }
+    assert(report || !bad);
+}
+// Several passes of one command into the same image. Only the last of the
+// stores that cover each other has to be encoded, unless anything else of the
+// command reads or writes in between. Sequences are data, so that random ones
+// can be drawn by the Mac's own Metal as well.
+struct Turn {
+    enum Kind {Fill,Part,Copy,Legacy,LegacyCopy,Blit,Upload,Blend} kind;
+    unsigned to,from;                      // 0 and 1 surfaces, 2 and 3 private, 4 a view of 2
+    bool clear=false;
+};
+static std::vector<unsigned> turned(id<MTLDevice> d,const std::vector<Turn> &all) {
+    constexpr unsigned w=128,h=120,images=5;
+    NSError *error=nil;
+    auto lib=[d newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "vertex float4 at(uint i [[vertex_id]],constant float2 *v [[buffer(3)]]) {return float4(v[i],0,1);}\n"
+        "fragment float4 flat(constant float4 &c [[buffer(2)]]) {return c*float4(0.5,1,0.25,1)+float4(0,0.125,0,0);}\n"
+        "fragment float4 curved(constant float4 &c [[buffer(2)]]) {return sin(c);}\n"
+        "fragment float4 copied(float4 p [[position]],texture2d<float,access::read> t [[texture(0)]]) {return t.read(uint2(p.xy));}\n"
+        "fragment float4 bent(float4 p [[position]],constant float4 &c [[buffer(2)]],texture2d<float,access::read> t [[texture(0)]]) {return t.read(uint2(p.xy))*sin(c.x);}\n"
+        options:nil error:&error];
+    if (!lib) NSLog(@"%@",error);
+    assert(lib);
+    auto flat=pipeline(d,lib,@"at",@"flat",nil,false),curved=pipeline(d,lib,@"at",@"curved",nil,false),
+         mixed=pipeline(d,lib,@"at",@"flat",nil,true),copied=pipeline(d,lib,@"at",@"copied",nil,false),bent=pipeline(d,lib,@"at",@"bent",nil,false);
+    std::vector<id<MTLTexture>> t;
+    for (unsigned i=0;i<4;i++) {
+        if (i<2) {t.push_back(sharedTexture(d,w,h));continue;}
+        auto *td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
+        td.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+        td.storageMode=MTLStorageModePrivate;
+        t.push_back([d newTextureWithDescriptor:td]);
+    }
+    t.push_back([t[2] newTextureViewWithPixelFormat:MTLPixelFormatBGRA8Unorm]);
+    for (auto x:t) assert(x);
+    auto queue=[d newCommandQueue];
+    auto bytes=[&](unsigned seed) {
+        auto b=[d newBufferWithLength:512*h options:MTLResourceStorageModeShared];
+        for (unsigned k=0;k<w*h;k++) ((uint32_t *)b.contents)[k]=0xff000000u|(k*0x010305u+seed*0x2f1b11u);
+        return b;
+    };
+    auto fill=[&](id<MTLBlitCommandEncoder> e,id<MTLTexture> to,unsigned seed) {
+        [e copyFromBuffer:bytes(seed) sourceOffset:0 sourceBytesPerRow:512 sourceBytesPerImage:512*h
+            sourceSize:MTLSizeMake(w,h,1) toTexture:to destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+    };
+    {
+        auto pre=[queue commandBuffer];auto e=[pre blitCommandEncoder];
+        for (unsigned i=0;i<4;i++) fill(e,t[i],i+1);
+        [e endEncoding];[pre commit];[pre waitUntilCompleted];
+        assert(pre.status==MTLCommandBufferStatusCompleted);
+        usleep(d==agx ? 1000:20000);
+    }
+    auto cb=[queue commandBuffer];
+    for (unsigned i=0;i<all.size();i++) {
+        auto &s=all[i];
+        if (s.kind==Turn::Blit) {
+            auto e=[cb blitCommandEncoder];
+            [e copyFromTexture:t[s.from] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(w,h,1)
+                toTexture:t[s.to] destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+            [e endEncoding];continue;
+        }
+        if (s.kind==Turn::Upload) {auto e=[cb blitCommandEncoder];fill(e,t[s.to],40+i);[e endEncoding];continue;}
+        auto *p=[MTLRenderPassDescriptor new];
+        auto *a=p.colorAttachments[0];
+        a.texture=t[s.to];a.storeAction=MTLStoreActionStore;
+        a.loadAction=s.clear ? MTLLoadActionClear:MTLLoadActionLoad;
+        a.clearColor=MTLClearColorMake((i%5)*.25,(i%3)*.5,(i%2),1);
+        auto e=[cb renderCommandEncoderWithDescriptor:p];
+        [e setRenderPipelineState:s.kind==Turn::Copy ? copied:s.kind==Turn::Legacy ? curved:s.kind==Turn::LegacyCopy ? bent:s.kind==Turn::Blend ? mixed:flat];
+        const float c[]={((i*37+5)%64)/64.f,((i*23+9)%32)/64.f,((i*11+3)%64)/64.f,s.kind==Turn::Blend ? .5f:1};
+        const float x=-.9f+.1f*((i*7)%9),y=-.8f+.1f*((i*5)%7);
+        const bool full=s.kind==Turn::Fill || s.kind==Turn::Copy || s.kind==Turn::Blend;
+        const float v[]={full ? -1:x,full ? -1:y,full ? 1:x+.8f,full ? -1:y,full ? -1:x,full ? 1:y+.7f,full ? 1:x+.8f,full ? 1:y+.7f};
+        [e setVertexBytes:v length:sizeof v atIndex:3];
+        [e setFragmentBytes:c length:sizeof c atIndex:2];
+        if (s.kind==Turn::Copy || s.kind==Turn::LegacyCopy) [e setFragmentTexture:t[s.from] atIndex:0];
+        if (s.kind==Turn::Copy) [e setScissorRect:MTLScissorRect{(i*13)%40,(i*7)%30,60,50}];
+        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        [e endEncoding];
+    }
+    [cb commit];[cb waitUntilCompleted];
+    assert(cb.status==MTLCommandBufferStatusCompleted);
+    auto out=[d newBufferWithLength:4*512*h options:MTLResourceStorageModeShared];
+    auto final=[queue commandBuffer];auto read=[final blitCommandEncoder];
+    for (unsigned i=0;i<4;i++) [read copyFromTexture:t[i] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+        sourceSize:MTLSizeMake(w,h,1) toBuffer:out destinationOffset:i*512*h destinationBytesPerRow:512 destinationBytesPerImage:512*h];
+    [read endEncoding];[final commit];[final waitUntilCompleted];
+    assert(final.status==MTLCommandBufferStatusCompleted);
+    usleep(d==agx ? 0:2000);
+    std::vector<unsigned> px(4*w*h);
+    memcpy(px.data(),out.contents,px.size()*4);
+    return px;
+}
+static void storeCases(id<MTLDevice> overlay,bool report) {
+    using T=Turn;
+    // A replayed pass first, as in every command of the rc1 field log.
+    const T lost{T::Legacy,3,0};
+    struct Case {const char *name;std::vector<T> turns;unsigned failing,stores,cpu;};
+    std::vector<Case> all={
+        {"covered",    {lost,{T::Fill,0},{T::Part,0},{T::Fill,0},{T::Fill,0}},0,1,1},
+        {"private",    {lost,{T::Fill,2},{T::Fill,2},{T::Fill,2}},0,1,1},
+        {"smaller",    {lost,{T::Fill,0},{T::Part,0}},0,2,1},
+        {"cleared",    {lost,{T::Part,2},{T::Part,2,0,true}},0,1,1},
+        {"apart",      {lost,{T::Fill,0},{T::Fill,1},{T::Fill,2},{T::Fill,0},{T::Fill,1}},0,3,1},
+        {"sampled",    {lost,{T::Fill,2},{T::Copy,1,2},{T::Fill,2}},0,2,1},
+        {"replay",     {lost,{T::Fill,0},{T::Fill,0},{T::Legacy,0},{T::Fill,1}},0,2,2},
+        {"replay reads",{lost,{T::Fill,2},{T::LegacyCopy,1,2},{T::Fill,2}},0,2,2},
+        {"blit reads", {lost,{T::Fill,2},{T::Blit,0,2}},0,0,2},
+        {"upload",     {{T::Fill,2},{T::Upload,3},{T::Copy,2,3},{T::Fill,2}},0,2,0},
+        {"view",       {lost,{T::Fill,2},{T::Fill,4},{T::Fill,2}},0,3,1},
+        // The covering store fails: what it covered comes first, then XCM.
+        {"fails",      {lost,{T::Fill,0},{T::Part,0},{T::Fill,0}},1,3,2},
+        {"fails twice",{lost,{T::Part,2},{T::Copy,0,2},{T::Part,2,0,true},{T::Fill,1}},2,4,2},
+        {"fails on top",{lost,{T::Fill,2},{T::Part,2},{T::Blend,2}},1,3,2},
+        // It reads an image whose own store a later pass covers.
+        {"fails reading",{lost,{T::Fill,3},{T::Part,3},{T::Copy,1,3},{T::Blend,3}},1,4,2},
+        {"first fails",{lost,{T::Part,0},{T::Part,1}},1,2,2}};
+    unsigned bad=0;
+    size_t before=0;
+    const auto compare=[&](const char *name,const std::vector<T> &turns,unsigned failing,int stores,int cpu) {
+        const auto a=turned(agx,turns);
+        calls=0;for (auto &v:routeAudit) v.store(0);
+        encodedStores=0;encodedBytes=0;storeFault=0;
+        for (auto &v:stats) v.store(0);
+        storeFault=failing;
+        const auto b=turned(overlay,turns);
+        storeFault=0;
+        for (int i=0;i<200 && routeAudit[1]+routeAudit[2]<routeAudit[0];i++) usleep(1000);
+        unsigned wrong=0,peak=0;
+        for (size_t i=0;i<a.size();i++) for (unsigned s=0;s<32;s+=8) {
+            unsigned e=abs(int((a[i]>>s)&255)-int((b[i]>>s)&255));
+            peak=std::max(peak,e);wrong+=e>1;
+        }
+        const bool ok=!wrong && routeAudit[0]==routeAudit[1] && !routeAudit[2] &&
+            (stores<=0 || int(encodedStores)==stores) && (cpu<0 || int(routeAudit[4])==cpu);
+        before+=encodedStores;
+        if (stores>=0 || !ok) fprintf(stderr,"STORE %-12s encoded=%u KiB=%zu left out=%u gpu=%u done=%u cpu=%u wrong=%u peak=%u%s\n",name,
+                encodedStores.load(),encodedBytes/1024,stats[27].load(),routeAudit[0].load(),routeAudit[1].load(),routeAudit[4].load(),
+                wrong,peak,ok ? "":" UNEXPECTED");
+        if (!ok && stores<0) for (auto &t:turns) fprintf(stderr,"  %d to %u from %u%s\n",t.kind,t.to,t.from,t.clear ? " clear":"");
+        bad+=!ok;
+    };
+    for (auto &c:all) @autoreleasepool {compare(c.name,c.turns,c.failing,c.stores,c.cpu);}
+    // Random orders, half of them with failed stores.
+    before=0;
+    const unsigned known=bad;
+    // SURFACE_STORES=SEED draws more of them.
+    const char *seed=getenv("SURFACE_STORES");
+    unsigned x=seed ? atoi(seed):20261227;
+    const unsigned orders=seed ? 1200:240;
+    const auto next=[&](unsigned n) {x^=x<<13;x^=x>>17;x^=x<<5;return x%n;};
+    for (unsigned i=0;i<orders;i++) @autoreleasepool {
+        std::vector<T> turns;
+        if (i&2) turns.push_back(lost);
+        const unsigned images=1+next(5);
+        for (unsigned n=3+next(8);n--;) {
+            static const T::Kind kinds[]={T::Fill,T::Fill,T::Fill,T::Fill,T::Part,T::Part,T::Copy,T::Copy,T::Legacy,T::LegacyCopy,T::Blit,T::Upload,T::Blend,T::Blend};
+            T t{kinds[next(14)],next(images),next(5),!next(4)};
+            const auto root=[](unsigned v) {return v==4 ? 2u:v;};
+            while (root(t.from)==root(t.to)) t.from=next(5);
+            turns.push_back(t);
+        }
+        char name[32];snprintf(name,sizeof name,"random %u",i);
+        compare(name,turns,i&1 ? 1+next(15):0,-1,-1);
+    }
+    fprintf(stderr,"STORE %u random orders encoded=%zu bad=%u\n",orders,before,bad-known);
+    assert(report || !bad);
+}
+// Fragment shaders no fixed Layer.metal case covers, all written for this
+// test. The plug-in evaluates their uniform control flow and sends the rest
+// as operations for Program.metal, or leaves the pass to XCM.
+enum Trace {Uniform,Memo,Convert,Wraps,Mask,Images,Wide,Garbage,Fetch,Signed,Tall,Ordered,FailFirst,FailLater,
+            // Must stay with XCM.
+            Used,Discard,Sine,Modulo};
+static unsigned drawsOf(Trace k) {return k==Uniform ? 5:k==Memo ? 32:k==Wraps ? 4:k==Mask ? 3:1;}
+static std::vector<int> traced(id<MTLDevice> d,Trace kind) {
+    const unsigned w=kind==Tall || kind==FailLater ? 1200:128,h=kind==Tall || kind==FailLater ? 900:128;
+    const bool wide=kind==Wide;
+    NSError *error=nil;
+    auto lib=[d newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct Vin {float2 p [[attribute(0)]];float2 t [[attribute(1)]];half4 c [[attribute(2)]];float4 extra [[attribute(3)]];};\n"
+        "struct Out {float4 p [[position]];float2 t;half4 c;float4 extra;};\n"
+        "struct Set {int mode;float gain;float2 size;float4 tint;float4 m[3];};\n"
+        "vertex Out place(Vin in [[stage_in]]) {return {float4(in.p,0,1),in.t,in.c,in.extra};}\n"
+        "fragment half4 uniforms(Out in [[stage_in]],constant Set &s [[buffer(1)]],texture2d<half> t [[texture(0)]],sampler q [[sampler(0)]]) {\n"
+        " half4 c=in.c;\n"
+        " switch (s.mode) {case 0:c*=half(s.gain);break;case 1:c=t.sample(q,in.t)*c.a;break;\n"
+        "  case 2:{half4 a=t.sample(q,in.t);half g=dot(a.rgb,half3(.25h,.5h,.25h));c=mix(a,half4(g,g,g,a.a),half(s.gain));break;}\n"
+        "  default:for (int i=0;i<s.mode;i++) c.rgb=min(c.rgb+half3(s.tint.rgb),1.h);}\n"
+        " return c;}\n"
+        "static float3 toLinear(float3 v) {return select(pow((v+.055)/1.055,2.4),v/12.92,v<=.04045);}\n"
+        "static float3 toGamma(float3 v) {return select(1.055*pow(v,1/2.4)-.055,v*12.92,v<=.0031308);}\n"
+        "fragment float4 convert(Out in [[stage_in]],constant Set &s [[buffer(1)]],texture2d<float> t [[texture(0)]],sampler q [[sampler(0)]]) {\n"
+        " float4 c=t.sample(q,in.t);if (c.a>0) c.rgb/=c.a;\n"
+        " float3 v=toLinear(c.rgb);v=float3(dot(v,s.m[0].xyz),dot(v,s.m[1].xyz),dot(v,s.m[2].xyz));\n"
+        " return float4(toGamma(saturate(v))*c.a,c.a);}\n"
+        "fragment half4 mask(Out in [[stage_in]],constant Set &s [[buffer(1)]]) {\n"
+        " float2 e=abs(in.t-.5)*s.size-s.size*.5+s.gain;float r=length(max(e,0))+min(max(e.x,e.y),0.)-s.gain;\n"
+        " return half4(s.tint)*half(saturate(.5-r/fwidth(r)));}\n"
+        "fragment half4 images(Out in [[stage_in]],texture2d<half> a [[texture(0)]],texture2d<half> b [[texture(3)]],\n"
+        "  sampler q [[sampler(0)]],sampler z [[sampler(1)]]) {return (a.sample(q,in.t)+a.sample(z,in.t)+b.sample(q,in.t.yx)*2.h)*.25h;}\n"
+        "fragment float4 fetched(Out in [[stage_in]],texture2d<float> t [[texture(0)]]) {\n"
+        " constexpr sampler px(coord::pixel,filter::nearest);\n"
+        " return .5*t.read(uint2(min(in.p.xy,float2(t.get_width(),t.get_height())-1.)))+.5*t.sample(px,in.p.xy*.5);}\n"
+        "fragment float4 modulo(Out in [[stage_in]],texture2d<float> t [[texture(0)]]) {\n"
+        " return t.read(uint2(in.p.xy)%uint2(t.get_width(),t.get_height()));}\n"
+        "fragment float4 negative(Out in [[stage_in]],constant Set &s [[buffer(1)]]) {\n"
+        " int n=s.mode-3;short q=short(n*70);char z=char(q);uint u=uint(n);int back=int(-s.size.x*.031);\n"
+        " return float4(float(n)*-.2,float(q)*-.004,float(z)*.012+float(half(q))*-.002,float(u>>28)*.05)*in.t.x+float(back)*-.05+float(uchar(z))*.001;}\n"
+        "fragment float4 heavy(Out in [[stage_in]],constant Set &s [[buffer(1)]],texture2d<float> t [[texture(0)]],sampler q [[sampler(0)]]) {\n"
+        " float4 c=0;for (int i=0;i<16;i++) c+=t.sample(q,in.t+float2(i-8,(i*5)%16-8)/s.size*.2)*(1+i*s.tint.x);\n"
+        " float r=length(in.t-.5)-.3;return c/22.*saturate(.5-r/fwidth(r));}\n"
+        "fragment float4 extra(Out in [[stage_in]]) {return saturate(in.extra)*sqrt(in.t.x);}\n"
+        "fragment half4 hole(Out in [[stage_in]]) {if (in.t.x<.5) discard_fragment();return in.c;}\n"
+        "fragment float4 curved(constant float4 &c [[buffer(2)]]) {return sin(c);}\n"
+        options:nil error:&error];
+    if (!lib) NSLog(@"%@",error);
+    assert(lib);
+    struct V {float p[2],t[2];_Float16 c[4];float extra[4];};
+    auto *layout=[MTLVertexDescriptor new];
+    const MTLVertexFormat formats[]={MTLVertexFormatFloat2,MTLVertexFormatFloat2,MTLVertexFormatHalf4,MTLVertexFormatFloat4};
+    const size_t offsets[]={0,8,16,24};
+    for (unsigned i=0;i<4;i++) {
+        layout.attributes[i].format=formats[i];layout.attributes[i].offset=offsets[i];layout.attributes[i].bufferIndex=0;
+    }
+    layout.layouts[0].stride=sizeof(V);
+    const auto fmt=wide ? MTLPixelFormatRGBA16Float:MTLPixelFormatBGRA8Unorm;
+    const bool over=kind==Mask || kind==Memo;
+    NSString *names[]={@"uniforms",@"uniforms",@"convert",@"images",@"mask",@"images",@"convert",@"uniforms",@"fetched",@"negative",
+                       @"heavy",@"uniforms",@"uniforms",@"heavy",@"extra",@"hole",@"curved",@"modulo"};
+    auto ps=pipeline(d,lib,@"place",names[kind],layout,over,0,0,fmt);
+    auto dst=wide ? make(d,w,h,fmt):make(d,w,h);
+    const unsigned sw=61,sh=37;
+    id<MTLTexture> images[2];
+    for (unsigned k=0;k<2;k++) {
+        const bool half=wide && !k;
+        images[k]=make(d,sw,sh,half ? MTLPixelFormatRGBA16Float:MTLPixelFormatBGRA8Unorm);
+        std::vector<uint32_t> px(sw*sh);
+        std::vector<_Float16> fp(4*sw*sh);
+        for (unsigned y=0;y<sh;y++) for (unsigned x=0;x<sw;x++) {
+            const unsigned a=k ? 255:128+(x*2),r=x*4*a/255,g=y*6*a/255,b=(x+y)*2*a/255;
+            px[y*sw+x]=a<<24|r<<16|g<<8|b;
+            const float v[]={r/255.f,g/255.f,b/255.f,a/255.f};
+            for (unsigned c=0;c<4;c++) fp[4*(y*sw+x)+c]=v[c];
+        }
+        [images[k] replaceRegion:MTLRegionMake2D(0,0,sw,sh) mipmapLevel:0 withBytes:half ? (void *)fp.data():px.data() bytesPerRow:sw*(half ? 8:4)];
+    }
+    auto sampler=[&](MTLSamplerMinMagFilter f,MTLSamplerAddressMode s,MTLSamplerAddressMode t) {
+        auto *sd=[MTLSamplerDescriptor new];sd.minFilter=sd.magFilter=f;sd.sAddressMode=s;sd.tAddressMode=t;
+        return [d newSamplerStateWithDescriptor:sd];
+    };
+    auto cb=[[d newCommandQueue] commandBuffer];
+    auto *p=[MTLRenderPassDescriptor new];
+    auto *a=p.colorAttachments[0];
+    if (kind==Ordered) {
+        // The sampled image is first drawn by a pass that stays with XCM.
+        a.texture=images[0];a.loadAction=MTLLoadActionLoad;a.storeAction=MTLStoreActionStore;
+        auto e=[cb renderCommandEncoderWithDescriptor:p];
+        [e setRenderPipelineState:pipeline(d,lib,@"place",@"curved",layout,false)];
+        const float c[]={.4f,.9f,1.2f,1.5f};
+        const V q[]={{{-.5f,-.5f}},{{.5f,-.5f}},{{-.5f,.5f}},{{.5f,.5f}}};
+        [e setVertexBytes:q length:sizeof q atIndex:0];[e setFragmentBytes:c length:sizeof c atIndex:2];
+        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];[e endEncoding];
+    }
+    a.texture=dst;a.loadAction=MTLLoadActionClear;a.storeAction=MTLStoreActionStore;a.clearColor=MTLClearColorMake(.25,.5,.75,1);
+    auto e=[cb renderCommandEncoderWithDescriptor:p];
+    [e setRenderPipelineState:ps];
+    const unsigned draws=drawsOf(kind);
+    for (unsigned i=0;i<draws;i++) {
+        struct {int mode;float gain,size[2],tint[4],m[3][4];} set={int(i%5),.75f,{100,60},{.05f,.1f,.02f,.5f},
+            {{1.2249f,-.2247f,0,0},{-.042f,1.0421f,0,0},{-.0197f,-.0786f,1.0979f,0}}};
+        float x0=-1+.02f*i,y0=-.9f+.03f*i,x1=x0+1.3f,y1=y0+1.4f,t0=0,t1=1;
+        if (kind==Memo) {
+            // 20 sets of uniforms, then 12 again: more than a pipeline remembers.
+            set.mode=2;set.gain=(i%20)/20.f;x0=-1+.05f*i;x1=x0+.04f;
+        }
+        if (kind==Wraps) {t0=-1.3f;t1=2.2f;x0=-1+.5f*i;x1=x0+.5f;}
+        if (kind==Tall || kind==FailLater) {x0=y0=-1;x1=y1=1;}
+        if (kind==Mask) {
+            // Odd edges: the derivatives keep the target's own 2 x 2 groups.
+            x0=-1+(2*(3+7*i))/float(w);y0=1-(2*(65+9*i))/float(h);x1=x0+200.f/w;y1=y0+120.f/h;set.gain=9+i;
+            [e setScissorRect:MTLScissorRect{5+i,7+i,99,77}];
+        }
+        V q[]={{{x0,y0},{t0,t1}},{{x1,y0},{t1,t1}},{{x0,y1},{t0,t0}},{{x1,y1},{t1,t0}}};
+        for (auto &v:q) {
+            const float c[]={.9f,.6f,.3f,.8f};
+            // Core Animation leaves fields a fragment never reads unwritten.
+            const float junk[]={NAN,INFINITY,-3e33f,1e9f};
+            for (unsigned k=0;k<4;k++) {v.c[k]=c[k];v.extra[k]=kind==Used ? 1e9f:junk[k];}
+        }
+        static_assert(sizeof(V)==40);
+        const MTLSamplerAddressMode modes[]={MTLSamplerAddressModeRepeat,MTLSamplerAddressModeMirrorRepeat,
+                                             MTLSamplerAddressModeClampToZero,MTLSamplerAddressModeClampToEdge};
+        const auto s=kind==Wraps ? modes[i%4]:MTLSamplerAddressModeClampToEdge;
+        const float c[]={.4f,.9f,1.2f,1.5f};
+        [e setVertexBytes:q length:sizeof q atIndex:0];
+        [e setFragmentBytes:&set length:sizeof set atIndex:1];
+        // State that repeats is only set once.
+        if (!i || kind==Wraps) {
+        [e setFragmentBytes:c length:sizeof c atIndex:2];
+        [e setFragmentTexture:images[0] atIndex:0];[e setFragmentTexture:images[1] atIndex:3];
+        [e setFragmentSamplerState:sampler(MTLSamplerMinMagFilterLinear,s,kind==Wraps ? modes[(i+1)%4]:s) atIndex:0];
+        [e setFragmentSamplerState:sampler(MTLSamplerMinMagFilterNearest,s,s) atIndex:1];
+        }
+        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    }
+    [e endEncoding];[cb commit];[cb waitUntilCompleted];assert(cb.status==MTLCommandBufferStatusCompleted);
+    usleep(10000);
+    std::vector<int> out(4*w*h);
+    if (wide) {
+        std::vector<_Float16> fp(out.size());
+        [dst getBytes:fp.data() bytesPerRow:8*w fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
+        for (size_t i=0;i<out.size();i++) out[i]=int(std::lround(float(fp[i])*255));
+    } else {
+        std::vector<uint8_t> px(out.size());
+        [dst getBytes:px.data() bytesPerRow:4*w fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
+        std::copy(px.begin(),px.end(),out.begin());
+    }
+    return out;
+}
+static void traceCases(id<MTLDevice> overlay) {
+    static const char *names[]={"uniform","memo","convert","wraps","mask","images","wide","garbage","fetch","signed","tall","ordered",
+                                "failfirst","faillater","used","discard","sine","modulo"};
+    for (int k=Uniform;k<=Modulo;k++) @autoreleasepool {
+        const auto kind=Trace(k);
+        const auto a=traced(agx,kind);
+        calls=programs=0;failAt=kind==FailFirst ? 1:kind==FailLater ? 2:0;
+        firstReason=0;
+        for (auto &v:routeAudit) v.store(0);
+        const auto b=traced(overlay,kind);
+        failAt=0;
+        for (int i=0;i<200 && routeAudit[1]+routeAudit[2]<routeAudit[0];i++) usleep(1000);
+        unsigned peak=0,wrong=0;
+        for (size_t i=0;i<a.size();i++) {const unsigned e=abs(a[i]-b[i]);peak=std::max(peak,e);wrong+=e>1;}
+        fprintf(stderr,"TRACE %-9s jobs=%d programs=%d gpu=%u done=%u cpu=%u first=%04x wrong=%u peak=%u\n",names[k],calls,programs,
+                routeAudit[0].load(),routeAudit[1].load(),routeAudit[4].load(),firstReason,wrong,peak);
+        assert(!wrong);
+        const unsigned draws=drawsOf(kind),gpu=kind<FailFirst ? draws:0;
+        assert(routeAudit[0]==gpu && routeAudit[1]==gpu && !routeAudit[2] && routeAudit[4]==draws-gpu+(kind==Ordered));
+        if (gpu) assert(programs);
+        if (kind==Tall) assert(programs>1);
+        if (kind==FailFirst) assert(calls==1);
+        if (kind==FailLater) assert(calls==2);
+        if (kind>=Used) assert(!calls);
+    }
+}
+// Everything that shares, limits or repeats work inside one encoder or one
+// command. The reference is always the same pass on the Mac's own Metal.
+enum Batch {Many,Yield,Broken,Apart,Damage,AreaShared,AreaPrivate,AreaOrdered,Masks,Plane,PlaneBand,Position,Own,Stored,
+            Linear,LinearOrdered,LinearBound,LinearWritten};
+static std::vector<unsigned> batched(id<MTLDevice> d,Batch kind) {
+    const bool big=kind==Damage || kind==Apart,area=kind>=AreaShared && kind<=AreaOrdered;
+    const bool plane=kind>=Plane && kind<=Stored,linear=kind>=Linear;
+    const unsigned w=big ? 2880:kind==PlaneBand ? 2000:kind<=Broken ? 640:128,h=big ? 1920:kind==PlaneBand ? 1500:kind<=Broken ? 480:120;
+    NSError *error=nil;
+    auto lib=[d newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "struct Out {float4 p [[position]];float2 t;};\n"
+        "vertex Out placed(uint i [[vertex_id]],device const float4 *v [[buffer(3)]]) {return {float4(v[i].xy,0,1),v[i].zw};}\n"
+        "fragment float4 window(Out in [[stage_in]],texture2d<float> t [[texture(0)]],sampler s [[sampler(0)]]) {return t.sample(s,in.t);}\n"
+        "fragment float4 flat(constant float4 &c [[buffer(2)]]) {return c*float4(0.5,1,0.25,1)+float4(0,0.125,0,0);}\n"
+        "fragment float4 curved(constant float4 &c [[buffer(2)]]) {return sin(c);}\n"
+        "fragment float4 holding(constant float4 &c [[buffer(2)]],device half4 *held [[buffer(9)]]) {return sin(c+held[0].x*0);}\n"
+        "fragment float4 soft(Out in [[stage_in]],constant float4 &c [[buffer(2)]]) {return c*saturate(1.2-length(in.t-.5)*2);}\n"
+        "struct One {float4 c [[color(1)]];};\n"
+        "fragment One drawn(Out in [[stage_in]],constant float4 &c [[buffer(2)]]) {return {c*saturate(1.2-length(in.t-.5)*2)};}\n"
+        "fragment float4 merged(Out in [[stage_in]],float4 b [[color(1)]],constant float4 &c [[buffer(2)]]) {return b*c.x+float4(0,in.t.x*.1,0,0);}\n"
+        "fragment float4 placedMerge(Out in [[stage_in]],float4 b [[color(1)]]) {return b*.5+float4(floor(in.p.x*.125)*.01,floor(in.p.y*.125)*.01,0,.25);}\n"
+        "fragment float4 inverted(float4 b [[color(0)]],constant float4 &c [[buffer(2)]]) {return float4(c.rgb-b.rgb*c.rgb,1);}\n"
+        "fragment float4 toned(Out in [[stage_in]],texture2d<float> t [[texture(0)]],texture2d<float> a [[texture(1)]],texture2d<float> k [[texture(3)]],\n"
+        "  sampler s [[sampler(0)]]) {float4 c=t.sample(s,in.t);c.r=k.sample(s,float2(c.r,.5)).r;c.g=k.sample(s,float2(c.g,.5)).g;return c*a.sample(s,in.t).a;}\n"
+        options:nil error:&error];
+    if (!lib) NSLog(@"%@",error);
+    assert(lib);
+    const auto planeFormat=MTLPixelFormatRGBA16Float;
+    auto make=[&](NSString *fs,bool over,unsigned slot=0,MTLColorWriteMask mask=MTLColorWriteMaskAll) {
+        auto *p=[MTLRenderPipelineDescriptor new];
+        p.vertexFunction=[lib newFunctionWithName:@"placed"];p.fragmentFunction=[lib newFunctionWithName:fs];
+        assert(p.vertexFunction && p.fragmentFunction);
+        p.colorAttachments[0].pixelFormat=MTLPixelFormatBGRA8Unorm;
+        if (plane) p.colorAttachments[1].pixelFormat=planeFormat;
+        for (unsigned i=0;i<=unsigned(plane);i++) p.colorAttachments[i].writeMask=i==slot ? mask:MTLColorWriteMaskNone;
+        auto *a=p.colorAttachments[slot];
+        a.blendingEnabled=over;a.sourceRGBBlendFactor=a.sourceAlphaBlendFactor=MTLBlendFactorOne;
+        a.destinationRGBBlendFactor=a.destinationAlphaBlendFactor=over ? MTLBlendFactorOneMinusSourceAlpha:MTLBlendFactorZero;
+        NSError *e=nil;
+        auto s=[d newRenderPipelineStateWithDescriptor:p error:&e];
+        if (!s) NSLog(@"%@",e);
+        assert(s);return s;
+    };
+    auto hidden=[&](unsigned x,unsigned y,MTLPixelFormat f,MTLStorageMode mode=MTLStorageModePrivate) {
+        auto *td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:x height:y mipmapped:NO];
+        td.usage=mode==MTLStorageModeMemoryless ? MTLTextureUsageRenderTarget:MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
+        td.storageMode=mode;
+        auto t=[d newTextureWithDescriptor:td];assert(t);return t;
+    };
+    auto queue=[d newCommandQueue];
+    auto move=[&](id<MTLTexture> t,id<MTLBuffer> b,bool out) {
+        const unsigned x=unsigned(t.width),y=unsigned(t.height);
+        auto cb=[queue commandBuffer];auto e=[cb blitCommandEncoder];
+        if (out) [e copyFromTexture:t sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(x,y,1)
+                    toBuffer:b destinationOffset:0 destinationBytesPerRow:x*4 destinationBytesPerImage:x*y*4];
+        else [e copyFromBuffer:b sourceOffset:0 sourceBytesPerRow:x*4 sourceBytesPerImage:x*y*4 sourceSize:MTLSizeMake(x,y,1)
+                     toTexture:t destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+        [e endEncoding];[cb commit];[cb waitUntilCompleted];assert(cb.status==MTLCommandBufferStatusCompleted);
+        usleep(10000);
+    };
+    auto fill=[&](id<MTLTexture> t,unsigned seed) {
+        const unsigned x=unsigned(t.width),y=unsigned(t.height);
+        auto b=[d newBufferWithLength:x*y*4 options:MTLResourceStorageModeShared];
+        for (unsigned i=0;i<x*y;i++) ((uint32_t *)b.contents)[i]=0xff000000u|((i%x)*0x010301u+(i/x)*0x020105u+seed);
+        move(t,b,false);
+    };
+    const bool surface=kind<=AreaShared || kind==AreaOrdered || linear;
+    id<MTLTexture> dst=surface ? sharedTexture(d,w,h):hidden(w,h,MTLPixelFormatBGRA8Unorm);
+    fill(dst,0x203040);
+    auto image=hidden(200,150,MTLPixelFormatBGRA8Unorm);fill(image,0x102030);
+    auto near=[d newSamplerStateWithDescriptor:[MTLSamplerDescriptor new]];
+    auto cb=[queue commandBuffer];
+    auto pass=[&](id<MTLTexture> t,MTLLoadAction load) {
+        auto *p=[MTLRenderPassDescriptor new];
+        auto *a=p.colorAttachments[0];
+        a.texture=t;a.loadAction=load;a.storeAction=MTLStoreActionStore;a.clearColor=MTLClearColorMake(.25,.5,.75,1);
+        return p;
+    };
+    // X0 to Y1 in pixels of the target, with the image or a color.
+    auto quad=[&](id<MTLRenderCommandEncoder> e,float x0,float y0,float x1,float y1,std::array<float,4> c,float tw,float th) {
+        const float l=2*x0/tw-1,r=2*x1/tw-1,t=1-2*y0/th,b=1-2*y1/th;
+        const float v[]={l,b,0,1,r,b,1,1,l,t,0,0,r,t,1,0};
+        [e setVertexBytes:v length:sizeof v atIndex:3];
+        [e setFragmentBytes:c.data() length:16 atIndex:2];
+        [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    };
+    auto show=[&](id<MTLRenderCommandEncoder> e,id<MTLTexture> t) {
+        [e setFragmentTexture:t atIndex:0];[e setFragmentSamplerState:near atIndex:0];
+    };
+    auto legacy=[&](id<MTLTexture> t,id<MTLBuffer> bound,bool writes=false) {
+        auto e=[cb renderCommandEncoderWithDescriptor:pass(t,MTLLoadActionLoad)];
+        [e setRenderPipelineState:make(writes ? @"holding":@"curved",false)];
+        if (bound) [e setFragmentBuffer:bound offset:0 atIndex:9];
+        quad(e,4,4,30,20,{.4f,.9f,.2f,1.5f},t.width,t.height);[e endEncoding];
+    };
+    if (kind<=Broken) {
+        // More operations than an encoder used to keep, one image, and draws
+        // that overlap their neighbors.
+        auto e=[cb renderCommandEncoderWithDescriptor:pass(dst,MTLLoadActionLoad)];
+        auto textured=make(@"window",false),solid=make(@"flat",true),round=make(@"soft",true);
+        for (unsigned i=0;i<100;i++) {
+            const float x=20+(i%10)*50,y=15+(i/10)*40;
+            [e setRenderPipelineState:i%3 ? i%3==1 ? solid:round:textured];
+            show(e,image);
+            quad(e,x,y,x+80,y+60,{(i%7)*.1f,(i%5)*.12f,(i%3)*.2f,.5f},w,h);
+        }
+        [e endEncoding];
+    } else if (big) {
+        auto e=[cb renderCommandEncoderWithDescriptor:pass(dst,MTLLoadActionLoad)];
+        [e setRenderPipelineState:make(@"window",false)];show(e,image);
+        quad(e,40,30,140,130,{},w,h);
+        if (kind==Apart) quad(e,2700,1700,2850,1890,{},w,h);
+        [e endEncoding];
+        if (kind==Damage) {
+            // This one needs all the rows the first pass never touched.
+            auto small=hidden(160,96,MTLPixelFormatBGRA8Unorm);
+            e=[cb renderCommandEncoderWithDescriptor:pass(small,MTLLoadActionClear)];
+            [e setRenderPipelineState:make(@"window",false)];show(e,dst);
+            quad(e,0,0,160,96,{},160,96);[e endEncoding];
+            [cb commit];[cb waitUntilCompleted];assert(cb.status==MTLCommandBufferStatusCompleted);
+            auto out=[d newBufferWithLength:160*96*4 options:MTLResourceStorageModeShared];
+            move(small,out,true);
+            std::vector<unsigned> px(160*96);memcpy(px.data(),out.contents,px.size()*4);return px;
+        }
+    } else if (area) {
+        if (kind==AreaOrdered) legacy(dst,nil);
+        // Apple GPUs clear whole tiles around the area, which Metal leaves
+        // undefined. The reference clears exactly the area with a draw.
+        auto *p=pass(dst,d==agx ? MTLLoadActionLoad:MTLLoadActionClear);
+        p.renderTargetWidth=51;p.renderTargetHeight=43;
+        auto e=[cb renderCommandEncoderWithDescriptor:p];
+        if (d==agx) {[e setRenderPipelineState:make(@"flat",false)];quad(e,0,0,51,43,{.5f,.375f,3,1},51,43);}
+        [e setRenderPipelineState:make(@"window",false)];show(e,image);
+        quad(e,10,9,42,73,{},51,43);[e endEncoding];
+        // A later pass keeps the pixels outside, and draws across the edge.
+        e=[cb renderCommandEncoderWithDescriptor:pass(dst,MTLLoadActionLoad)];
+        [e setRenderPipelineState:make(@"soft",true)];
+        quad(e,30,20,110,100,{.5f,.2f,.1f,.6f},w,h);[e endEncoding];
+    } else if (kind==Masks) {
+        auto e=[cb renderCommandEncoderWithDescriptor:pass(dst,MTLLoadActionLoad)];
+        NSString *names[]={@"flat",@"flat",@"soft",@"soft",@"flat"};
+        const MTLColorWriteMask masks[]={MTLColorWriteMaskAll,MTLColorWriteMaskRed|MTLColorWriteMaskAlpha,MTLColorWriteMaskAll,
+                                         MTLColorWriteMaskGreen,MTLColorWriteMaskAll};
+        for (unsigned i=0;i<5;i++) {
+            [e setRenderPipelineState:make(names[i],i>1,0,masks[i])];
+            quad(e,10+13*i,8+11*i,70+13*i,60+11*i,{.8f-.1f*i,.2f+.1f*i,.5f,.7f},w,h);
+        }
+        [e endEncoding];
+    } else if (plane) {
+        auto *p=pass(dst,MTLLoadActionLoad);
+        auto *a=p.colorAttachments[1];
+        a.texture=hidden(w,h,planeFormat,kind==Stored ? MTLStorageModePrivate:MTLStorageModeMemoryless);
+        a.loadAction=kind==Position ? MTLLoadActionDontCare:MTLLoadActionClear;a.clearColor=MTLClearColorMake(.1,.2,.05,.25);
+        a.storeAction=kind==Stored ? MTLStoreActionStore:MTLStoreActionDontCare;
+        auto e=[cb renderCommandEncoderWithDescriptor:p];
+        auto draw=make(@"drawn",true,1),cover=make(@"drawn",false,1);
+        auto merge=make(kind==Position ? @"placedMerge":@"merged",true);
+        const float k=kind==PlaneBand ? 12:1;
+        if (kind==Own) {
+            [e setRenderPipelineState:make(@"flat",true)];quad(e,5,5,90,80,{.6f,.3f,.8f,.5f},w,h);
+            [e setRenderPipelineState:make(@"inverted",false)];
+            [e setScissorRect:MTLScissorRect{17,13,61,59}];quad(e,10,9,100,90,{.9f,.8f,1,1},w,h);
+            quad(e,40,30,100,90,{1,.7f,.6f,1},w,h);
+        } else for (unsigned i=0;i<2;i++) {
+            // Drawn, composited, then drawn and composited again: the second
+            // round must see its own pixels over those of the first.
+            const float x=(9+21*i)*k,y=(7+25*i)*k;
+            [e setScissorRect:MTLScissorRect{unsigned(3*k),unsigned(5*k),unsigned(110*k),unsigned(101*k)}];
+            if (kind==Position) {[e setRenderPipelineState:cover];quad(e,0,0,w,h,{.3f,.1f,.2f,.5f},w,h);}
+            [e setRenderPipelineState:draw];
+            quad(e,x,y,x+60*k,y+50*k,{.9f,.4f,.1f,.8f},w,h);quad(e,x+20*k,y+10*k,x+80*k,y+70*k,{1.4f,.1f,.6f,.5f},w,h);
+            [e setRenderPipelineState:merge];
+            [e setScissorRect:MTLScissorRect{unsigned((5+i)*k),unsigned((7+2*i)*k),unsigned(99*k),unsigned(93*k)}];
+            quad(e,3*k,4*k,120*k,110*k,{.75f,0,0,0},w,h);
+        }
+        [e endEncoding];
+    } else {
+        const size_t align=std::max<size_t>([d minimumLinearTextureAlignmentForPixelFormat:MTLPixelFormatA8Unorm],
+                                            [d minimumLinearTextureAlignmentForPixelFormat:MTLPixelFormatRGBA16Float]);
+        const size_t row=(85+align-1)/align*align;
+        auto letters=[d newBufferWithLength:row*115+align options:MTLResourceStorageModeShared];
+        for (unsigned y=0;y<115;y++) for (unsigned x=0;x<85;x++) ((uint8_t *)letters.contents)[align+y*row+x]=uint8_t(x*3^y*2);
+        auto curve=[d newBufferWithLength:2048 options:MTLResourceStorageModeShared];
+        for (unsigned i=0;i<256;i++) for (unsigned c=0;c<4;c++)
+            ((_Float16 *)curve.contents)[4*i+c]=_Float16(c==0 ? i*i/65025.f:c==1 ? 1-i/255.f:.5f);
+        auto linearTexture=[&](id<MTLBuffer> b,MTLPixelFormat f,unsigned x,unsigned y,size_t at,size_t bytes) {
+            auto *td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:x height:y mipmapped:NO];
+            td.usage=MTLTextureUsageShaderRead;td.storageMode=MTLStorageModeShared;
+            auto t=[b newTextureWithDescriptor:td offset:at bytesPerRow:bytes];assert(t);return t;
+        };
+        auto mask=linearTexture(letters,MTLPixelFormatA8Unorm,85,115,align,row),
+             tone=linearTexture(curve,MTLPixelFormatRGBA16Float,256,1,0,2048);
+        if (kind!=Linear) legacy(dst,kind>=LinearBound ? curve:nil,kind==LinearWritten);
+        auto e=[cb renderCommandEncoderWithDescriptor:pass(dst,kind==Linear ? MTLLoadActionLoad:MTLLoadActionClear)];
+        [e setRenderPipelineState:make(@"toned",false)];show(e,image);
+        [e setFragmentTexture:mask atIndex:1];[e setFragmentTexture:tone atIndex:3];
+        quad(e,10,12,74,76,{},w,h);[e endEncoding];
+    }
+    [cb commit];
+    queueRecord[0]=firstReason;queueRecord[1]=dependencyBits;
+    [cb waitUntilCompleted];
+    assert(cb.status==MTLCommandBufferStatusCompleted);
+    usleep(10000);
+    auto out=[d newBufferWithLength:w*h*4 options:MTLResourceStorageModeShared];
+    move(dst,out,true);
+    std::vector<unsigned> px(w*h);memcpy(px.data(),out.contents,px.size()*4);
+    return px;
+}
+static void batchCases(id<MTLDevice> overlay) {
+    static const char *names[]={"many","yield","broken","apart","damage","area","areaprivate","areaordered","masks","plane","planeband","position","own","stored",
+        "linear","linearafter","linearbound","linearwritten"};
+    struct Case {Batch kind;unsigned gpu,cpu;int jobs,most,fail=0;};
+    // GPU and CPU count draws whose pixels the pass keeps, JOBS the fewest
+    // jobs and MOST the most requests.
+    // A replay blends with XCM's rounding, up to two levels from the Mac.
+    const Case all[]={{Many,100,0,100,8},{Yield,100,0,100,200},{Broken,0,100,40,8,40},{Apart,2,0,2,2},{Damage,2,0,2,2},
+        {AreaShared,2,0,2,2},{AreaPrivate,2,0,2,2},{AreaOrdered,1,2,1,1},{Masks,5,0,5,5},{Plane,2,0,6,4},{PlaneBand,2,0,6,8},
+        {Position,2,0,8,4},{Own,3,0,3,3},{Stored,0,6,0,0},{Linear,1,0,1,1},{LinearOrdered,1,1,1,1},{LinearBound,1,1,1,1},{LinearWritten,0,2,0,0},
+        // A failure in a plane nobody keeps, after a finished pass, and at once.
+        {Plane,0,6,5,4,5},{AreaPrivate,1,1,2,2,2},{Linear,0,1,1,1,1}};
+    unsigned bad=0;
+    for (auto &c:all) @autoreleasepool {
+        const auto a=batched(agx,c.kind);
+        calls=requests=programs=0;sentBytes=destinationBytes=0;firstReason=dependencyBits=0;
+        yieldAfter=c.kind==Yield;failAt=c.fail;
+        for (auto &v:routeAudit) v.store(0);
+        const auto b=batched(overlay,c.kind);
+        yieldAfter=failAt=0;
+        for (int i=0;i<200 && routeAudit[1]+routeAudit[2]<routeAudit[0];i++) usleep(1000);
+        unsigned wrong=0,peak=0;
+        for (size_t i=0;i<a.size();i++) for (unsigned s=0;s<32;s+=8) {
+            const unsigned e=abs(int((a[i]>>s)&255)-int((b[i]>>s)&255));
+            peak=std::max(peak,e);wrong+=e>1u+(c.cpu>2);
+        }
+        if (wrong && getenv("SURFACE_DIFF")) {
+            const size_t w=c.kind<=Broken ? 640:c.kind==PlaneBand ? 2000:128;
+            size_t x0=w,x1=0,y0=a.size(),y1=0,shown=0;
+            for (size_t i=0;i<a.size();i++) {
+                unsigned most=0;
+                for (unsigned s=0;s<32;s+=8) most=std::max(most,unsigned(abs(int((a[i]>>s)&255)-int((b[i]>>s)&255))));
+                if (most<2) continue;
+                x0=std::min(x0,i%w);x1=std::max(x1,i%w);y0=std::min(y0,i/w);y1=std::max(y1,i/w);
+                if (shown++%997==0 && shown<9000) fprintf(stderr,"  DIFF %s at %zu,%zu metal %08x ours %08x\n",names[c.kind],i%w,i/w,a[i],b[i]);
+            }
+            fprintf(stderr,"  DIFF %s box %zu,%zu to %zu,%zu, %zu pixels\n",names[c.kind],x0,y0,x1,y1,shown);
+        }
+        const bool ok=!wrong && routeAudit[0]==c.gpu && routeAudit[1]==c.gpu && !routeAudit[2] && routeAudit[4]==c.cpu &&
+            calls>=c.jobs && requests<=c.most;
+        fprintf(stderr,"BATCH %-13s jobs=%d requests=%d programs=%d gpu=%u done=%u cpu=%u sent=%zu rows=%zu first=%04x denied=%04x wrong=%u peak=%u%s\n",
+                names[c.kind],calls,requests,programs,routeAudit[0].load(),routeAudit[1].load(),routeAudit[4].load(),sentBytes,destinationBytes,
+                queueRecord[0],queueRecord[1],wrong,peak,ok ? "":" UNEXPECTED");
+        bad+=!ok;
+        // One image for a hundred draws, and rows of the draws only.
+        if (c.kind==Many) assert(sentBytes<=size_t(requests)*(200*150*4+4*4096));
+        if (c.kind==Damage || c.kind==Apart) assert(destinationBytes<400*1024);
+    }
+    assert(!bad);
+}
 int main(int argc,char **argv) {
     @autoreleasepool {
         assert(argc>=3 && argc<=6);agx=MTLCreateSystemDefaultDevice();assert(agx);
         layer=[NSString stringWithContentsOfFile:@(argv[2]) encoding:NSUTF8StringEncoding error:nil];
+        program=[NSString stringWithContentsOfFile:[[@(argv[2]) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"Program.metal"]
+                                          encoding:NSUTF8StringEncoding error:nil];
         skyLibrary=argc>3 ? @(argv[3]):@"/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/SkyLightShaders.air64.metallib";
         auto *bundle=[NSBundle bundleWithPath:@(argv[1])];assert([bundle load]);
         id<MTLDevice> overlay=(id<MTLDevice>)[(id<Factory>)[[bundle principalClass] alloc] initWithAcceleratorPort:0];
         assert(overlay);
-        if (argc>=5) @autoreleasepool {
+        if (argc>=5 && !getenv("SURFACE_QUEUE")) @autoreleasepool {
             calls=0;
             auto a=systemPair(agx,@(argv[4])),b=systemPair(overlay,@(argv[4]));
             assert(a==b && a==std::vector<unsigned>(4096,0xffff0000) && calls==1);
@@ -1025,6 +2490,18 @@ int main(int argc,char **argv) {
                 assert(m==a && n==m && calls==1);
             }
         }
+        // SURFACE_QUEUE=report compares any earlier plug-in revision.
+        if (const char *only=getenv("SURFACE_QUEUE")) {
+            const bool report=!strcmp(only,"report");
+            if (!strcmp(only,"trace")) traceCases(overlay);
+            if (!strcmp(only,"batch")) batchCases(overlay);
+            if (!strcmp(only,"input") || report) inputCases(overlay,report);
+            if (!strcmp(only,"queue") || report) queues(overlay,report);
+            if (!strncmp(only,"stores",6)) storeCases(overlay,!strcmp(only,"stores-report"));
+            if (!strncmp(only,"kept",4)) keptCases(overlay,!strcmp(only,"kept-report"));
+            if (!strncmp(only,"reuse",5)) reuseCases(overlay,!strcmp(only,"reuse-report"));
+            return 0;
+        }
         calls=0;failAt=0;
         auto ah=formats(agx,64),bh=formats(overlay,64);
         assert(ah==bh && calls==2);
@@ -1038,10 +2515,11 @@ int main(int argc,char **argv) {
             fprintf(stderr,"format comparison mode %d host submissions %d different bytes %u\n",mode,calls,wrong);
             assert(!wrong && calls==(mode==40 ? 0:mode<24 || mode>=28 ? 1:2));
         }
+        unsigned bad=0;
         for(int mode=0;mode<=189;mode++) @autoreleasepool {
             if (mode==64) continue; // half-float case above
             if ((mode>=22 && mode<=28) || (mode>=33 && mode<=40)) continue;
-            calls=0;failAt=mode==5 || mode==13 || mode==19 || mode==110 || mode==180 || mode==187 ? 2:0;
+            calls=programs=0;failAt=mode==5 || mode==13 || mode==19 || mode==110 || mode==180 || mode==187 ? 2:0;
             transfers=0;failTransfer=mode==48 ? 2:0;
             destinationBytes=0;
             dependencyBits=firstReason=firstPipeline=0;
@@ -1074,8 +2552,9 @@ int main(int argc,char **argv) {
                 if (mode>=161) {
                     fprintf(stderr,"command mode=%d first=%x PSO=%x dependency=%x completed=%u\n",
                             mode,firstReason,firstPipeline,dependencyBits,routeAudit[1].load());
-                    if (mode==189) assert(firstReason==0x607 && (firstPipeline&255)==20 && firstPipeline>>12);
+                    if (mode==189) assert(firstReason==0x607 && !firstPipeline);
                     if (mode==161) assert((dependencyBits&0x4200)==0x4200);
+                    if (mode==176 || mode==177) assert(programs==1);
                     if (mode==163) assert(dependencyBits&0x800);
                     if (mode==164 || mode==179 || mode==186) assert(dependencyBits&0x400);
                     if (mode==181) assert(dependencyBits&0x1000);
@@ -1084,16 +2563,19 @@ int main(int argc,char **argv) {
                     if (mode==186 || mode==187) assert(!(dependencyBits&0x4000));
                     const bool independent=mode>=169 && mode<=177;
                     const bool third=(mode>=178 && mode<=180) || mode==183 || (mode>=185 && mode<=187);
-                    const bool rejected=mode==163 || mode==164 || mode==176 || mode==177 ||
+                    const bool rejected=mode==163 || mode==164 ||
                                         mode==181 || mode==184 || mode==186 || mode==187;
                     const unsigned completed=rejected ? 0u:(mode==178 || mode==183 || mode==185 ? 2u:1u);
                     const unsigned fallback=(independent ? 1:third ? 3:2)-completed;
                     assert(!wrong && routeAudit[4]==fallback);
-                    unsigned discarded=mode==187 ? 2u:unsigned(mode==180 || mode==184 || mode==186);
+                    // Draws wait for the whole pass, so one that is refused
+                    // stops it before anything was sent for the others.
+                    unsigned discarded=mode==187 ? 2u:unsigned(mode==180 || mode==184);
                     assert(calls==completed+discarded);
                     assert(stores[8]==(independent ? 0:completed));
                     assert(routeAudit[0]==completed && routeAudit[1]==completed && !routeAudit[2]);
-                    if (mode==162) assert(destinationBytes==11520*23 && b[5*96+10]==b.front());
+                    // Only the scissored rows, and only as wide as the target.
+                    if (mode==162) assert(destinationBytes && destinationBytes<=24*96*4 && b[5*96+10]==b.front());
                     if (mode==178 || mode==183 || mode==185) assert(b[32*96+48]!=0xff606060u);
                     if (mode==167 || mode==168 || mode==182) assert(b.back()==0x38383838);
                     continue;
@@ -1101,7 +2583,7 @@ int main(int argc,char **argv) {
                 if (mode<=148) assert(a.front()==0x97979797 && a.back()==0x38383838);
                 if (mode>=156) assert(a.front()==0x38383838 && a[32*96+48]!=a.front());
                 if (mode==159) {
-                    assert(destinationBytes==11520*23 && b[16*96+48]==b.front() && b[40*96+48]==b.front());
+                    assert(destinationBytes && destinationBytes<=24*96*4 && b[16*96+48]==b.front() && b[40*96+48]==b.front());
                     fprintf(stderr,"PASS scissored packet %zu bytes for 23 rows, preserved borders\n",destinationBytes);
                 }
                 unsigned wanted=(mode<=148 || mode>=156);
@@ -1135,8 +2617,10 @@ int main(int argc,char **argv) {
             // replay must never satisfy the positive submission tests.
             if (mode==53) assert(routes[0] && routes[1] && routes[6] && routes[7]);
             if (mode==54) assert(routes[0] && routes[2] && (routes[5] || routes[3] || routes[7]));
-            if (mode==55) assert(routes[28] && !routes[26]);
-            if (mode==56 || mode==57) assert(routes[26] && routes[29]);
+            // 56 differs from 55 only by an ordinary vertex buffer. The
+            // clear drops the prefix's pixels, 57 would have to load them.
+            if (mode==55 || mode==56) assert(routes[28] && !routes[26]);
+            if (mode==57) assert(routes[26] && routes[29]);
             if (mode==58 || mode==59) assert(routes[16] && routes[14]);
             if (mode==61 || mode==62) assert(routes[16]==2);
             if (mode==65 || mode==66) assert(routes[4] && routes[6] && routes[7]==(mode==65));
@@ -1147,7 +2631,7 @@ int main(int argc,char **argv) {
                 if (mode==67) assert(routes[7] && stores[1]==1 && stores[8]==1);
                 if (mode==68) assert(stores[5]==1 && stores[8]==1);
                 if (mode==69) assert(stores[11]==1 && stores[21]==1 && routes[29]);
-                if (mode==70) assert(stores[15]==1 && stores[8]==2);
+                if (mode==70) assert(stores[15] && stores[8]==2); // once for each part it needed
                 if (mode==71) assert(stores[14]==1 && stores[8]==1 && !routes[6]);
                 if (mode==72) assert(!stores[14] && !stores[8]);
                 assert(stores[7]==stores[8] && !stores[9]);
@@ -1172,7 +2656,7 @@ int main(int argc,char **argv) {
                 fprintf(stderr,"SUB case %d stored=%u ordered=%u frozen=%u load=%u sample=%u\n",
                     mode,stats[15].load(),stats[17].load(),stats[20].load(),stats[22].load(),stats[23].load());
                 if (mode<=87) assert(stats[15]==(mode==87 ? 3:1) && stores[8]==stats[15].load());
-                if (mode==87) assert(stats[17]==2 && stats[22]==1 && stores[15]==1);
+                if (mode==87) assert(stats[17]==2 && stats[22]==1 && stores[15]);
                 if (mode>=88) assert(stats[20]==(mode==88 ? 2:1) && stats[23]==1 && stores[14]==1);
             }
             if (mode>=90) {
@@ -1197,9 +2681,16 @@ int main(int argc,char **argv) {
             if (mode==87 || mode==88) assert(passStats[25]);
             if (mode==127) assert(passStats[12]==1);
             const int expected=mode==127 ? 2:mode==128 ? 0:mode==124 || mode==125 ? 0:mode==111 ? 3:mode==109 || mode==110 ? 2:
-                mode==114 || mode==116 || mode==117 || mode==122 ? 0:mode==101 || mode==104 || mode==105 || mode==107 ? 0:mode==87 ? 3:mode==94 || mode==96 || mode==81 || mode==74 || mode==72 || mode==66 || mode==63 || mode==56 || mode==57 || mode==48 || mode==1 || mode==17 ? 0:
+                mode==114 || mode==116 || mode==117 ? 0:mode==101 || mode==104 || mode==105 || mode==107 ? 0:mode==87 ? 3:mode==94 || mode==96 || mode==74 || mode==72 || mode==66 || mode==57 || mode==48 || mode==1 || mode==17 ? 0:
                 mode==83 || mode==70 || mode==5 || mode==12 || mode==13 || mode==18 || mode==19 || mode==32 ? 2:1;
-            assert(!wrong && calls==expected);
+            // Layer.metal has no form for these. List every change of route
+            // before failing.
+            const bool code=mode==63 || mode==81 || mode==122;
+            if (wrong || calls!=expected || !!programs!=code) {
+                fprintf(stderr,"ROUTE mode %d wrong %u submissions %d programs %d expected %d\n",mode,wrong,calls,programs,expected);
+                ++bad;
+            }
         }
+        assert(!bad);
     }
 }

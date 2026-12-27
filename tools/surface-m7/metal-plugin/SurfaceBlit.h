@@ -4,6 +4,7 @@
 // a resource at encode time. No IOSurface, NoCopy alias, private texture,
 // fence, event, render pass or compute pass is silently reordered.
 #pragma once
+#include "SurfaceCanvas.h"
 namespace surface29 {
 static std::atomic<io_connect_t> channel{IO_OBJECT_NULL};
 static std::atomic<bool> active{false};
@@ -71,6 +72,8 @@ struct PendingImage {
     // Empty for a complete image. A patch can feed another LOAD only
     // if all draws in it stay inside this region. Never sample a patch.
     MTLScissorRect region{};
+    // A finished pass. Rows it did not need are read when a later one does.
+    std::shared_ptr<Canvas> canvas;
     // Newest write wins. Views of one allocation have relative levels,
     // so an overlapping view cuts the search short even if its size fits.
     bool resolve(XcmTexture *t,NSUInteger mip,NSUInteger layer,const PendingImage *&image) const {
@@ -97,22 +100,19 @@ struct PendingImage {
         return buffersSafe && base && !base->_buffer && !base->_iosurface &&
             (base->_options&MTLResourceStorageModeMask)==MTLResourceStorageModePrivate;
     }
-    bool copy(XcmTexture *t,uint8_t *dst,size_t row,size_t bytes,size_t height) const {
-        if (region.width) {
-            if (!t || t->_pixelFormat!=MTLPixelFormatBGRA8Unorm || bytes!=t->_width*4 ||
-                height!=t->_height || region.x>=t->_width || region.y>=height ||
-                region.width>t->_width-region.x || !region.height || region.height>height-region.y ||
-                row<bytes || row>SIZE_MAX/height) return false;
-            dst+=region.y*row+region.x*4;
-            height=region.height;
-            bytes=region.width*4;
-        }
-        if (target!=t || !owner || !owner->_handle || !bytes || bytes>pitch || bytes>row ||
-            offset>owner->_length || bytes>owner->_length-offset ||
-            !height || height-1>(owner->_length-offset-bytes)/pitch) return false;
+    // The pixels of PART, in the texture's own format.
+    bool copy(XcmTexture *t,uint8_t *dst,size_t row,const MTLScissorRect &part,size_t pixel) const {
+        if (region.width && !insideRect(part,region)) return false;
+        if (target!=t || !owner || !owner->_handle || emptyRect(part) || !pixel || part.width>65536) return false;
+        if (canvas && (!canvas->packed || canvas->stored!=pixel || !canvas->ensure(part))) return false;
+        const size_t left=part.x*pixel,bytes=part.width*pixel;
+        if (left>pitch || bytes>pitch-left || bytes>row || offset>owner->_length ||
+            left+bytes>owner->_length-offset ||
+            part.y+part.height-1>(owner->_length-offset-left-bytes)/pitch) return false;
         auto *src=(const uint8_t *)xm2v_buffer_contents(owner->_handle);
         if (!src) return false;
-        for (size_t y=0;y<height;y++) memcpy(dst+y*row,src+offset+y*pitch,bytes);
+        src+=offset+part.y*pitch+left;
+        for (size_t y=0;y<part.height;y++) memcpy(dst+y*row,src+y*pitch,bytes);
         return true;
     }
 };
@@ -122,11 +122,12 @@ static bool privateStorage(XcmTexture *t) {
 // Like X1ESurfaceFence.h (eaa3489), check writers of the actual backing.
 // A handle, the IOSurface seed alone, or the absence of a same-queue GPU
 // job is insufficient. Use the XCM producer registry *without waiting*.
-static bool writersDone(uint32_t sid) {
+static bool writersDone(uint32_t sid,XcmCommandBuffer *self=nil) {
     std::unique_lock<std::mutex> lock(gIOSurfaceWriterLock,std::try_to_lock);
     if (!lock.owns_lock() || !sid) return false;
-    auto done=[](XcmCommandBuffer *cmd) {
-        return !cmd || __atomic_load_n(&cmd->_s30Published,__ATOMIC_ACQUIRE);
+    // SELF has queued a store of its own, which cannot run before commit.
+    auto done=[&](XcmCommandBuffer *cmd) {
+        return !cmd || cmd==self || __atomic_load_n(&cmd->_s30Published,__ATOMIC_ACQUIRE);
     };
     auto last=gIOSurfaceLastWriter.find(sid);
     if (last!=gIOSurfaceLastWriter.end() && !done(last->second)) return false;
@@ -135,13 +136,53 @@ static bool writersDone(uint32_t sid) {
         for (auto &writer:earlier->second) if (!done(writer)) return false;
     return true;
 }
+// Every address through which B's bytes can be read or written. XCM may
+// keep a copy of a no-copy buffer, so include its owner's pages as well.
+static Memory pagesOf(XcmBuffer *b) {
+    Memory m;
+    m.add(b->_handle ? xm2v_buffer_contents(b->_handle):nullptr,b->_length);
+    if (b->_fallbackPtr) m.add(b->_fallbackPtr,b->_fallbackLen);
+    return m;
+}
+static Memory pagesOf(XcmTexture *t) {
+    Memory m;
+    if (t->_buffer) m=pagesOf(t->_buffer);
+    // A protected surface has no address here. In place, its kernel mapping
+    // is the buffer above. Otherwise its own pages are unknown.
+    if (t->_iosurface) {
+        if (void *base=IOSurfaceGetBaseAddress(t->_iosurface)) m.add(base,IOSurfaceGetAllocSize(t->_iosurface));
+        else if (!t->_iosurfaceInPlace) m.known=false;
+    }
+    if (m.pieces.empty()) m.known=false;
+    return m;
+}
+// Can a buffer bound by the replayed prefix write these pages? OWNED is
+// ordinary storage from the allocator, distinct from all other such
+// storage. A buffer over somebody else's pages needs the full comparison.
+static bool exposedPages(XcmCommandBuffer *cb,Xm2vBuffer *handle,bool owned,const Memory &pages,unsigned *how=nullptr) {
+    const auto found=[&](unsigned i,Cost::Alias kind) {
+        if (how) *how=kind|(cb->_s33Guessed[i] ? Cost::UnknownAccess:0);
+        return true;
+    };
+    if (cb->_s30OpaqueBuffers) return true;
+    for (unsigned i=0;i<cb->_s30Bound;i++) {
+        auto *b=cb->_s30Buffers[i];
+        if (b->_handle==handle) return found(i,Cost::SameBuffer);
+        if (owned && b->_s30Owned) continue;
+        while (cb->_s30Pages.size()<=i) cb->_s30Pages.push_back(pagesOf(cb->_s30Buffers[cb->_s30Pages.size()]));
+        if (!cb->_s30Pages[i].separate(pages)) return found(i,Cost::SharedPages);
+    }
+    return false;
+}
 // A pass owns its snapshots until publish. Revalidate even after the
 // synchronous Adreno call. No IOSurface lock spans submission or replay.
 struct SharedReads {
     struct Entry { XcmTexture *texture=nil; uint32_t seed=0; };
     Entry images[16];
     unsigned count=0;
-    static bool deny(XcmCommandBuffer *cb,Cost::Block reason) {
+    static bool deny(XcmCommandBuffer *cb,Cost::Block reason,const char *file=__builtin_FILE(),
+                     unsigned line=__builtin_LINE()) {
+        stop(file,line);
         cb->_s30Cost.fields[Cost::Denied]|=reason;
         return false;
     }
@@ -162,6 +203,10 @@ struct SharedReads {
                 (other->_buffer && (!other->_iosurface || other->_buffer==t->_buffer ||
                  other->_buffer->_handle==t->_buffer->_handle))) return deny(cb,Cost::Overlap);
         }
+        // A legacy shader can also reach the surface through a buffer.
+        // The allocator never hands out a surface's pages.
+        if (cb->_s30OpaqueBuffers || (cb->_s30Bound &&
+            exposedPages(cb,t->_buffer->_handle,true,pagesOf(t)))) return deny(cb,Cost::Overlap);
         if (!writersDone(sid)) return deny(cb,Cost::Writer);
         for (unsigned i=0;i<count;i++) {
             auto &ref=images[i];
@@ -188,10 +233,10 @@ struct SharedReads {
 // Root references remain strong until the CB is released. No eviction.
 static void rememberWrite(XcmCommandBuffer *cb,id texture,NSUInteger mip,NSUInteger slice,bool single=true) {
     if (!texture || cb->_s29UnknownWrites) return;
-    if (![texture isKindOfClass:XcmTexture.class]) {cb->_s29UnknownWrites=YES;return;}
+    if (![texture isKindOfClass:XcmTexture.class]) {untracked(cb,Cost::WriteTarget);return;}
     auto *t=(XcmTexture *)texture;
     auto *root=allocation(t);
-    if (!root->_handle) {cb->_s29UnknownWrites=YES;return;}
+    if (!root->_handle) {untracked(cb,Cost::WriteTarget);return;}
     // coordinates() intentionally excludes shared images. Record only
     // the unique subresource of a directly mapped, single-plane root.
     // This does not permit independent() to read it through a view.
@@ -204,14 +249,14 @@ static void rememberWrite(XcmCommandBuffer *cb,id texture,NSUInteger mip,NSUInte
         if (cb->_s30WrittenMip[i]==NSNotFound ||
             (cb->_s30WrittenMip[i]==mip && cb->_s30WrittenSlice[i]==slice)) return;
     }
-    if (cb->_s29Count>=16) {cb->_s29UnknownWrites=YES;return;}
-    unsigned i=cb->_s29Count++;
-    cb->_s29Writes[i]=root;
-    cb->_s30WrittenMip[i]=mip;
-    cb->_s30WrittenSlice[i]=slice;
+    if (cb->_s29Count>=Cost::MaxAccesses) {untracked(cb,Cost::WriteTable);return;}
+    cb->_s29Writes.push_back(root);
+    cb->_s30WrittenMip.push_back(mip);
+    cb->_s30WrittenSlice.push_back(slice);
+    ++cb->_s29Count;
 }
 static void rememberPass(XcmCommandBuffer *cb,MTLRenderPassDescriptor *pass) {
-    if (!pass) {cb->_s29UnknownWrites=YES;return;}
+    if (!pass) {untracked(cb,Cost::WriteTarget);return;}
     auto markAttachment=[&](MTLRenderPassAttachmentDescriptor *a) {
         bool single=pass.renderTargetArrayLength<=1;
         if (a.texture) rememberWrite(cb,a.texture,a.level,a.slice,single && !a.depthPlane);
@@ -244,16 +289,71 @@ static bool independent(XcmCommandBuffer *cb,XcmTexture *t,NSUInteger mip,NSUInt
     return true;
 }
 typedef bool (^Operation)(id<MTLBlitCommandEncoder>);
+static void enqueue(XcmCommandBuffer *cb,id encoder,NSUInteger operations) {
+    if (!cb->_s29Prior) cb->_s29Prior=[NSMutableArray array];
+    [cb->_s29Prior addObject:encoder];
+    cb->_s30QueuedOps+=operations;
+}
+static bool encodeStore(XcmCommandBuffer *cb,const Store &s) {
+    auto &c=*s.canvas;
+    const auto &r=s.region;
+    auto *enc=xm2v_blit_encoder_new(cb->_handle);
+    if (!enc) {track(OutStat::Encode);return false;}
+    [cb retainResource:c.buffer];
+    bool ok=xm2v_blit_encoder_copy_buffer_to_texture(enc,c.buffer->_handle,c.origin+(c.at(r.x,r.y)-c.data),
+              c.pitch,c.pitch*r.height,r.width,r.height,1,s.target->_handle,s.slice,s.level,r.x,r.y,0,0);
+    bool ended=xm2v_blit_encoder_end(enc);
+    if (!ok) track(OutStat::Encode);
+    if (!ended) track(OutStat::End);
+    return ok && ended;
+}
+// Two stores whose order may matter. As in independent(), two objects over
+// the same memory cannot be told apart, so they never pass each other.
+static bool related(const Store &a,const Store &b) {
+    auto *x=allocation(a.target),*y=allocation(b.target);
+    return x==y || x->_handle==y->_handle || (x->_buffer && !x->_iosurface) || (y->_buffer && !y->_iosurface) ||
+        (x->_iosurface && y->_iosurface && IOSurfaceGetID(x->_iosurface)==IOSurfaceGetID(y->_iosurface));
+}
+// S replaces the stores it covers, as long as only unrelated ones are between
+// them. Nothing of this command reads the attachment in the meantime: later
+// passes take their background and images from the canvases, and everything
+// else that is encoded settles this list first.
+static void putOff(XcmCommandBuffer *cb,Store &&s) {
+    auto &all=cb->_s33Stores;
+    for (size_t i=all.size();i--;) {
+        auto &old=all[i];
+        if (!related(old,s)) continue;
+        if (old.target!=s.target || old.level!=s.level || old.slice!=s.slice ||
+            !insideRect(old.region,s.region)) break;
+        auto first=std::move(old.covered);
+        old.covered.clear();
+        first.push_back(std::move(old));
+        s.covered.insert(s.covered.begin(),std::make_move_iterator(first.begin()),std::make_move_iterator(first.end()));
+        all.erase(all.begin()+i);
+    }
+    s.turn=++cb->_s33Turn;
+    all.push_back(std::move(s));
+}
 static void drain(XcmCommandBuffer *,bool);
+static void settleStores(XcmCommandBuffer *);
 static void barrier(XcmCommandBuffer *cb,unsigned reason) {
     mark(14,reason);
-    if (!reason) cb->_s29UnknownWrites=YES; // opaque blit
+    if (!reason) untracked(cb,Cost::OpaqueBlit);
+    // The first time for this command, and whether it was still being encoded.
+    // REASON: 0 a blit, 1 compute, 2 a render pass, 3 an event.
+    if (!cb->_s29Mixed) sites.add(6,Sites::code(cb->_s29Draining ? "bd":"be",reason));
     if (!cb->_s29Mixed) ++diagCounts[Barrier];
     cb->_s29Mixed=YES;
     // Events and compute are hard barriers, including fences hidden in
     // the original encoder. Never speculatively drain work across them.
-    if (reason==1 || reason==3) {cb->_s29Blocked=YES;track(OutStat::Fence);}
+    if (reason==1 || reason==3) {
+        cb->_s29Blocked=YES;track(OutStat::Fence);
+        cb->_s30Cost.lost(reason==1 ? Cost::Compute:Cost::Event);
+    }
     drain(cb,false);
+    // During a drain the queue is already detached. What it has finished so
+    // far goes before the encoder that is about to open.
+    settleStores(cb);
 }
 // The single timer is the sole consumer. Pack two bounded counters per
 // MIG scalar. A failed send or a clipped count remains pending next tick.

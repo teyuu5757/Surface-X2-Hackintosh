@@ -218,6 +218,40 @@ class Journal(unittest.TestCase):
         validate()
         return r,validate
 
+    def test_shader_batches(self):
+        names=GPU["FIELDS"]["shader"].split()
+        line="M7 shader "+" ".join(f"{k}=11520" if k=="targetbytes" else f"{k}=1" for k in names)
+        parse=GPU["parse"]
+        more=["program","batch","yield","copykib"]
+        for n in (0,1,4):
+            row=parse(line+"".join(f" {k}={i+2}" for i,k in enumerate(more[:n])))
+            row=row[1] if isinstance(row,tuple) else row
+            self.assertEqual([row.get(k) for k in more],[2,3,4,5][:n]+[None]*(4-n))
+        for tail in (" program=1 batch=1"," program=1 batch=1 yield=0"," program=1 yield=0 batch=1 copykib=3",
+                     " program=1 batch=1 yield=0 copykib=-1"," program=1 batch=1 yield=0 copykib=3 more=1"):
+            with self.assertRaises(ValueError):
+                parse(line+tail)
+
+    def test_images_in_place(self):
+        good=dict(event=4,passes=3,loads=3,fills=1,images=5,stores=2,movedbytes=5*22118400,keptkib=108000,
+                  gpuus=9000,checked=3,bad=0,off=0,rescued=1,denied=2,reasons=6,chains=3,chained=11,same=1,single=0)
+        self.assertEqual(list(good),GPU["FIELDS"]["direct"].split())
+        row=GPU["parse"]("M7 direct "+" ".join(f"{k}={v}" for k,v in good.items()))
+        row=row[1] if isinstance(row,tuple) else row
+        self.assertEqual({k:row[k] for k in good},good)
+        check=GPU["validate_placed"]
+        before=dict(good,event=3,passes=2,checked=1,reasons=2,chained=9)
+        check(good,4,9000,1,before)
+        check(dict(good,bad=1,off=1),4,9000,1,before)
+        for k,v in (("event",5),("stores",4),("loads",36),("movedbytes",5*22118400+2),("movedbytes",12),
+                    ("movedbytes",7*22118400),("gpuus",9001),("checked",4),("bad",1),("off",1),("rescued",3),
+                    ("reasons",128),("reasons",4),("checked",2),("passes",1),("denied",1),
+                    ("chains",12),("chained",49),("chained",2),("chained",8),("same",4),("same",0),("single",2)):
+            with self.assertRaises(ValueError,msg=(k,v)):
+                check(dict(good,**{k:v}),4,9000,1,before)
+        with self.assertRaises(ValueError):
+            check(good,4,9000,0)
+
     def test_r19_confirmed_flips(self):
         for key in ("latched","pending","posted","abandoned","postus","waitus"):
             r,validate=self.r19_presentation()
@@ -724,8 +758,404 @@ class Journal(unittest.TestCase):
                 with self.subTest(order=order,field=key), self.assertRaises(ValueError):
                     verify(corrupt, [dict(busy=1)], path=3)
 
+    def test_repeated_residency_rounds(self):
+        rounds, check = GPU["residency_rounds"], GPU["validate_residency"]
+        good = dict(cold0=44687, hot0=4739, after0=8750, cold1=37136, hot1=3437, after1=5209)
+        slow = dict(good, after0=24375)        # the rc3 run: 24.4 us where 22.3 us were allowed
+        def cache(tests, timing, method, control=0, stale=0, other=0):
+            resident = sum(1 << i for i in range(2) if timing["after%d" % i] <= timing["cold%d" % i]//2)
+            return dict(timing, tests=tests, control=control, stale=stale, other=other, proven=int(method != 0),
+                        method=method, resident=resident if tests else 0)
+        # Before rc4 one attempt of two rounds, whatever its outcome.
+        for tests, ok in ((0, True), (2, True), (4, False), (6, False)):
+            self.assertEqual(rounds(cache(tests, good, 2 if tests else 0), 33), ok)
+        self.assertTrue(rounds(cache(2, slow, 0), 33))
+        # rc4: proven after one, two or three attempts.
+        for tests in (2, 4, 6):
+            self.assertTrue(rounds(cache(tests, good, 2), 34))
+            check(cache(tests, good, 2), 34)
+        with self.assertRaises(ValueError):
+            check(cache(4, good, 2), 33)
+        # Unproven by timing alone only after all three attempts.
+        for tests, ok in ((2, False), (4, False), (6, True)):
+            self.assertEqual(rounds(cache(tests, slow, 0), 34), ok)
+        check(cache(6, slow, 0), 34)
+        # Stale controls end the check at once, and are never repeated.
+        self.assertTrue(rounds(cache(2, slow, 0, stale=4096), 34))
+        self.assertTrue(rounds(cache(2, good, 1, control=4096), 34))
+        for tests in (4, 6):
+            self.assertFalse(rounds(cache(tests, slow, 0, stale=4096), 34))
+            self.assertFalse(rounds(cache(tests, good, 1, control=4096), 34))
+        for tests in (1, 3, 5, 8):
+            self.assertFalse(rounds(cache(tests, good, 2), 34))
+        self.assertTrue(rounds(cache(0, dict.fromkeys(good, 0), 0), 34))
+
+    def test_native_route_records(self):
+        names = GPU["FIELDS"]["kmd"].split()
+        record = GPU["native_record"]
+        def row(**changed):
+            return {**dict.fromkeys(names, 0), **changed}
+        opened = dict(state=1, writes=111)
+        busy = dict(opened, maps=5, unmaps=2, pages=40, submits=7, done=7, calls=19, us=9000, peak=2500)
+        failed = dict(busy, submits=8, calls=147, fail=34, rp=700, wp=783, status=4, seq=8, bv=8)
+        # A session: no window, the window, work, more work, a failure that stays.
+        result = {}
+        for values in (row(), row(), row(**opened), row(**busy), row(**dict(busy, submits=8, calls=147)),
+                       row(**failed), row(**failed)):
+            record(result, values, 36)
+        self.assertEqual(result["native_route"]["fail"], 34)
+        # Refused before anything was linked, and a failed opening.
+        for values in (row(state=2), row(fail=22, rp=5, wp=5), row(fail=23, writes=40)):
+            record({}, values, 36)
+        with self.assertRaises(ValueError):
+            record({}, row(), 35)
+        bad = [row(state=3), row(maps=1), row(state=2, writes=3), row(state=2, fail=22), row(fail=32),
+               row(**dict(opened, writes=110)), row(**dict(opened, fail=22)), row(**dict(busy, done=8)),
+               row(**dict(busy, done=5)), row(**dict(busy, calls=5)), row(**dict(busy, calls=1025)),
+               row(**dict(busy, unmaps=6)), row(**dict(busy, pages=0x3ff01)), row(**dict(busy, maps=2, pages=1)),
+               row(**dict(busy, peak=9001)), row(**dict(busy, peak=0)), row(**dict(busy, rp=3)),
+               row(**dict(busy, bv=1)), row(**dict(busy, seq=7)), row(**dict(busy, fail=36)),
+               row(**dict(failed, done=8)), row(**dict(failed, rp=8192)), row(**dict(failed, seq=9))]
+        for values in bad:
+            with self.assertRaises(ValueError, msg=values):
+                record({}, values, 36)
+        # Between two records nothing falls, and nothing moves after a failure.
+        for first, second in ((busy, dict(busy, submits=6, done=6)), (busy, dict(busy, us=8000)),
+                              (busy, dict(busy, maps=4)), (opened, {}), (busy, dict(busy, state=2)),
+                              (failed, dict(failed, maps=6)), (failed, dict(failed, fail=32)),
+                              (failed, dict(failed, stamp=8))):
+            result = {}
+            record(result, row(**first), 36)
+            with self.assertRaises(ValueError, msg=second):
+                record(result, row(**second), 36)
+
+    def test_native_stage_records(self):
+        """rc7: the opening in stages, and frames with only some of their parts."""
+        names = GPU["FIELDS"]["kmd"].split()+["stages", "parts"]
+        record = GPU["native_record"]
+        line = "M7 kmd "+" ".join(n+"=0" for n in names)
+        self.assertEqual(GPU["parse"](line)[1]["parts"], 0)
+        self.assertNotIn("stages", GPU["parse"](line.rsplit(" stages=", 1)[0])[1])
+        with self.assertRaises(ValueError):
+            GPU["parse"](line.rsplit(" parts=", 1)[0])
+        self.assertEqual([GPU["native_writes"](m) for m in (0, 6, 0x3fe, 0x2fe, 0x0e)], [0, 0, 111, 57, 20])
+        def row(**changed):
+            return {**dict.fromkeys(names, 0), **changed}
+        tables = dict(stages=2, parts=15)
+        linked = dict(state=1, stages=6, parts=0)
+        working = dict(linked, parts=3, maps=2, pages=8, submits=3, done=3, calls=6, us=900, peak=400)
+        groups = dict(working, stages=0x2fe, writes=57, parts=15, submits=9, done=9, calls=18, us=2700, peak=400)
+        result = {}
+        for values in (row(), row(**tables), row(**linked), row(**working), row(**groups), row(**groups)):
+            record(result, values, 37)
+        self.assertEqual(result["native_route"]["stages"], 0x2fe)
+        # A group that failed: its writes are counted or not, its bit is never set.
+        for values in (row(**dict(groups, fail=24, writes=111, rp=5, wp=5)), row(**dict(groups, fail=23, rp=5, wp=5)),
+                       row(**dict(linked, fail=23)), row(stages=2, fail=22, rp=1, wp=1), row(state=2), row(parts=7)):
+            record({}, values, 37)
+        # The records of rc6 and rc7 are not taken for each other.
+        with self.assertRaises(ValueError):
+            record({}, row(), 36)
+        with self.assertRaises(ValueError):
+            record({}, {k: 0 for k in GPU["FIELDS"]["kmd"].split()}, 37)
+        bad = [row(stages=1), row(stages=0x400), row(stages=4), row(stages=8), row(stages=10), row(parts=16),
+               row(state=1, stages=2), row(stages=6), row(state=2, stages=2), row(**dict(groups, writes=56)),
+               row(**dict(groups, writes=58)), row(**dict(groups, writes=112, fail=24)), row(**dict(tables, maps=1)),
+               row(**dict(linked, writes=20))]
+        for values in bad:
+            with self.assertRaises(ValueError, msg=values):
+                record({}, values, 37)
+        # rc8: the skipped stage is never done; the others as before.
+        with self.assertRaises(ValueError):
+            record({}, row(**groups), 38)
+        record({}, row(**dict(groups, stages=0x37e, writes=109)), 38)
+        record({}, row(**dict(linked, stages=0x7e, writes=53, parts=15)), 38)
+        # rc9: stages 10 and 11, with what their registers held before.
+        late = names+GPU["NATIVE_BEFORE"]
+        line9 = "M7 kmd "+" ".join(n+"=0" for n in late)
+        self.assertEqual(GPU["parse"](line9)[1]["ccu"], 0)
+        self.assertEqual([GPU["native_writes"](m) for m in (0x400, 0x800, 0xf7e)], [6, 1, 116])
+        def row9(**changed):
+            return {**dict.fromkeys(late, 0), **changed}
+        full = dict(working, stages=0xf7e, writes=116, parts=15, grasbv=1, grasbr=120, ccunc=2, spnc=3, ccu=4)
+        for values in (row9(), row9(**linked), row9(**dict(working, stages=0x47e, writes=59, grasbv=1, ccunc=2)), row9(**full)):
+            record({}, values, 39)
+        with self.assertRaises(ValueError):
+            record({}, row9(), 38)
+        with self.assertRaises(ValueError):
+            record({}, row(), 39)
+        for values in (row9(**dict(linked, ccunc=5)), row9(**dict(working, stages=0x47e, writes=59, ccu=4)),
+                       row9(**dict(full, stages=0xffe)), row9(**dict(full, writes=117)), row9(**dict(full, stages=0x1f7e))):
+            with self.assertRaises(ValueError, msg=values):
+                record({}, values, 39)
+        # rc10: what the registers read back, and frames that keep the caches.
+        later = late+GPU["NATIVE_AFTER"]
+        line10 = "M7 kmd "+" ".join(n+"=0" for n in later)
+        self.assertEqual(GPU["parse"](line10)[1]["rccu"], 0)
+        with self.assertRaises(ValueError):
+            GPU["parse"](line10.rsplit(" rccu=", 1)[0])
+        def row10(**changed):
+            return {**dict.fromkeys(later, 0), **changed}
+        read = dict(full, rgrasbv=120, rgrasbr=120, rccunc=54, rcmpnc=0x20006, rspnc=0x3026, rtplnc=198, rccu=0x60, miss=1)
+        for values in (row10(), row10(**linked), row10(**dict(working, parts=31)), row10(**read), row10(**dict(read, parts=17))):
+            record({}, values, 40)
+        with self.assertRaises(ValueError):
+            record({}, row9(), 40)
+        with self.assertRaises(ValueError):
+            record({}, row10(), 39)
+        with self.assertRaises(ValueError):
+            record({}, row9(**dict(working, parts=31)), 39)
+        for values in (row10(**dict(linked, rccunc=5)), row10(**dict(working, stages=0x47e, writes=59, rccu=4)),
+                       row10(**dict(working, parts=32))):
+            with self.assertRaises(ValueError, msg=values):
+                record({}, values, 40)
+        # rc14: the client's own pages as buffers.
+        lent = later+GPU["NATIVE_BORROW"]
+        line14 = "M7 kmd "+" ".join(n+"=0" for n in lent)
+        self.assertEqual(GPU["parse"](line14)[1]["snooped"], 0)
+        with self.assertRaises(ValueError):
+            GPU["parse"](line14.rsplit(" snooped=", 1)[0])
+        def row14(**changed):
+            return {**dict.fromkeys(lent, 0), **changed}
+        for values in (row14(), row14(**read), row14(**dict(working, borrow=1, borrowed=3, syncs=40)),
+                       row14(**dict(working, borrow=2, borrowed=3, snooped=2)), row14(**dict(working, borrowed=3, syncs=40, snooped=2))):
+            record({}, values, 44)
+        with self.assertRaises(ValueError):
+            record({}, row10(), 44)
+        with self.assertRaises(ValueError):
+            record({}, row14(), 43)
+        for values in (row14(**dict(working, borrow=4)), row14(**dict(working, borrow=1, syncs=1)),
+                       row14(**dict(working, borrow=2, snooped=1)), row14(**dict(working, borrow=2, borrowed=1, snooped=working["maps"]+1))):
+            with self.assertRaises(ValueError, msg=values):
+                record({}, values, 44)
+        result = {}
+        record(result, row14(**dict(working, borrow=1, borrowed=3, syncs=40)), 44)
+        with self.assertRaises(ValueError):
+            record(result, row14(**dict(working, borrow=1, borrowed=2, syncs=40)), 44)
+        # rc15: WindowServer as the client of the route.
+        routed = lent+GPU["NATIVE_ROUTE"]
+        line15 = "M7 kmd "+" ".join(n+"=0" for n in routed)
+        self.assertEqual(GPU["parse"](line15)[1]["most"], 0)
+        with self.assertRaises(ValueError):
+            GPU["parse"](line15.rsplit(" most=", 1)[0])
+        def row15(**changed):
+            return {**dict.fromkeys(routed, 0), **changed}
+        desk = dict(working, opens=1, most=8)
+        for values in (row15(), row15(**desk), row15(**dict(desk, route=2, desktop=1, borrow=2, borrowed=3, snooped=2)),
+                       row15(**dict(desk, route=1, opens=4, most=0x3ff00))):
+            record({}, values, 45)
+        with self.assertRaises(ValueError):
+            record({}, row14(), 45)
+        with self.assertRaises(ValueError):
+            record({}, row15(), 44)
+        for values in (row15(**dict(desk, route=3)), row15(**dict(desk, desktop=1)), row15(**dict(desk, desktop=2, route=2)),
+                       row15(**dict(working, most=8)), row15(**dict(desk, most=7)), row15(**dict(desk, most=0x3ff01)),
+                       row15(**dict(linked, most=1))):
+            with self.assertRaises(ValueError, msg=values):
+                record({}, values, 45)
+        result = {}
+        record(result, row15(**dict(desk, route=2, opens=2)), 45)
+        with self.assertRaises(ValueError):
+            record(result, row15(**dict(desk, route=2, opens=1)), 45)
+        # rc16: how often a client asked whether the service is up; the gate says when the service did not wait for the desktop.
+        asked = routed+GPU["NATIVE_ASKS"]
+        line16 = "M7 kmd "+" ".join(n+"=0" for n in asked)
+        self.assertEqual(GPU["parse"](line16)[1]["asks"], 0)
+        def row16(**changed):
+            return {**dict.fromkeys(asked, 0), **changed}
+        for values in (row16(), row16(asks=7), row16(**dict(desk, route=2, desktop=1, asks=31))):
+            record({}, values, 46)
+        with self.assertRaises(ValueError):
+            record({}, row15(), 46)
+        with self.assertRaises(ValueError):
+            record({}, row16(), 45)
+        result = {}
+        record(result, row16(asks=5), 46)
+        with self.assertRaises(ValueError):
+            record(result, row16(asks=4), 46)
+        # rc19: what the kernel refused and what the client holds; the window is 3 GiB.
+        held = asked+GPU["NATIVE_HOLDS"]
+        line19 = "M7 kmd "+" ".join(n+"=0" for n in held)
+        self.assertEqual(GPU["parse"](line19)[1]["ask"], 0)
+        def row19(**changed):
+            return {**dict.fromkeys(held, 0), **changed}
+        big = dict(desk, route=2, desktop=1, maps=9, pages=0x90000, most=0xbff00, live=9, own=2000, lent=1000)
+        for values in (row19(), row19(**big), row19(**dict(big, refused=3, why=9, ask=300))):
+            record({}, values, 49)
+        refused = {}
+        record(refused, row19(**dict(big, refused=3, why=9, ask=300)), 49)
+        self.assertEqual(refused["native_refused"], dict(count=3, largest_mib=300, reasons=["over-the-limit-of-one-buffer", "borrowed-total-full"]))
+        for bad in (dict(why=64, refused=1, ask=1), dict(refused=1), dict(why=1), dict(refused=1, why=1), dict(live=2049), dict(lent=1537),
+                    dict(big, most=0xbff01)):
+            with self.assertRaises(ValueError, msg=bad):
+                record({}, row19(**bad), 49)
+        with self.assertRaises(ValueError):
+            record({}, row16(), 49)
+        with self.assertRaises(ValueError):
+            record({}, row19(), 48)
+        with self.assertRaises(ValueError):
+            record({}, row16(**dict(desk, route=2, desktop=1, maps=9, pages=9, most=0x3ff01)), 48)
+        # rc20: the default opening programs the layout registers; rc19's did not.
+        self.assertEqual(refused["native_layout"], "reset")
+        after = dict(zip(GPU["NATIVE_AFTER"], GPU["NATIVE_LAYOUT"]))
+        programmed = {}
+        record(programmed, row19(**{**big, **after, **dict(stages=0x47e, writes=59)}), 50)
+        self.assertEqual(programmed["native_layout"], "set")
+        device = {}     # what Surface reads back (rc20): the compressor's bit 17 is not there
+        record(device, row19(**{**big, **dict(after, rcmpnc=6), **dict(stages=0x47e, writes=59)}), 50)
+        self.assertEqual(device["native_layout"], "set")
+        unread = {}
+        record(unread, row19(**{**big, **dict(after, rtplnc=0), **dict(stages=0x47e, writes=59)}), 50)
+        self.assertEqual(unread["native_layout"], "reset")
+        # rc21: the table of operating points, the vote for its highest row, and the words of the table's message.
+        votes, detail = GPU["votes_record"], GPU["reply_detail"]
+        dep = lambda mx, bx: ((0x0fffc0ff | mx << 8) & ~(63 << 20)) | bx << 20
+        table = dict(phase=5, keys=0x1ff, gfx=0x380102, cx=0x400202, rows=6, khz=572000, bw=3, g2=0x400103, g3=0x800204,
+                     g4=0xe00305, g5=0xe00305, g6=0x1000306, d1=dep(1, 1), d2=dep(2, 1), d3=dep(3, 1), d4=dep(4, 2), d5=dep(5, 2), d6=dep(5, 2))
+        votes(table, 51)
+        short = dict(table, rows=3, khz=572000, bw=3, g4=0, g5=0, g6=0, d4=0, d5=0, d6=0)
+        votes(short, 51)
+        votes(dict(short, rows=2, khz=410000, bw=2, g3=0, d3=0), 51)
+        votes(dict(table, phase=3, rows=0, khz=0, bw=0, gfx=0, **{k: 0 for k in "g2 g3 g4 g5 g6 d1 d2 d3 d4 d5 d6".split()}), 51)
+        votes(dict(phase=5, keys=0x1ff, gfx=1, cx=1), 50)
+        for bad in (dict(khz=915000), dict(bw=4), dict(rows=7), dict(g3=0x400204), dict(g2=0x400100), dict(d2=0), dict(d6=dep(5, 2) | 1 << 28),
+                    dict(phase=3)):
+            with self.assertRaises(ValueError, msg=bad):
+                votes(dict(table, **bad), 51)
+        for bad in (dict(g4=0xe00305), dict(d5=dep(5, 2)), dict(khz=915000), dict(bw=4)):
+            with self.assertRaises(ValueError, msg=bad):
+                votes(dict(short, **bad), 51)
+        with self.assertRaises(ValueError):
+            votes(table, 50)
+        with self.assertRaises(ValueError):
+            votes(dict(phase=5, keys=0x1ff, gfx=1, cx=1), 51)
+        first = dict(stage=11, id=15, request=1 << 20 | 32 << 8 | 15, wait_us=1, txr=32, txw=32, rxr=0, rxw=4, reason=0,
+                     raw=[0x1030f, 1 << 20 | 32 << 8 | 15, 0])
+        self.assertEqual(detail(first, [], 32)["id"], 15)
+        with self.assertRaises(ValueError):
+            detail(first, [], 17)
+        with self.assertRaises(ValueError):
+            detail(dict(first, request=1 << 20 | 17 << 8 | 15, txr=20, txw=20, raw=[0x1030f, 1 << 20 | 17 << 8 | 15, 0]), [], 32)
+        result = {}
+        record(result, row19(**dict(big, refused=3, why=9, ask=300)), 49)
+        for less in (dict(refused=2), dict(why=1), dict(ask=200)):
+            with self.assertRaises(ValueError, msg=less):
+                record(dict(result), row19(**{**big, **dict(refused=3, why=9, ask=300), **less}), 49)
+        early = GPU["parse"]("M7 gate initial=0 frames=0 seconds=0 updates=0 enabled=1 entry=15016 low=9672 early=1")
+        self.assertEqual((early[0], early[1]["early"], early[1]["low"]), ("gate", 1, 9672))
+        # rc17: what the worker waited for, and a worker that left says why.
+        self.assertEqual(GPU["parse"]("M7 early lit=0 asks=1 waited=300"), ("early", dict(lit=0, asks=1, waited=300)))
+        self.assertEqual(GPU["parse"]("M7 leave why=1"), ("leave", dict(why=1)))
+        gate = "M7 gate initial=0 frames=0 seconds=0 updates=0 enabled=1 entry=14984 low=6328 early=1\n"
+        def reader(rev, tag):
+            boot = "M7 boot rev=%d session=127911e1 evidence=%x display=1 args=1 gmu=117596 sqe=119828 aqe=31940\n" % (rev, tag)
+            return lambda text: GPU["decode"]((boot+gate+text).encode())
+        read = reader(47, 0x272e235f)
+        self.assertEqual(read("")["status"], "incomplete")
+        # rc17's own journal from the Surface, to the byte.
+        gone = read("M7 leave why=1\n")
+        self.assertEqual((gone["status"], gone["last"], gone["reason"]), ("gpu-not-started", "leave", "suspended"))
+        self.assertEqual(read("M7 early lit=1 asks=0 waited=1200\n")["early_start"], dict(lit=1, asks=0, waited=1200))
+        self.assertEqual(read("M7 early lit=0 asks=3 waited=0\nM7 leave why=2\n")["reason"], "no-memory")
+        for bad in ("M7 leave why=4\n", "M7 leave why=5\n", "M7 leave why=1\nM7 leave why=1\n", "M7 early lit=0 asks=0 waited=500\n",
+                    "M7 early lit=2 asks=0 waited=0\n", "M7 early lit=1 asks=0 waited=250\n", "M7 early lit=1 asks=0 waited=60100\n",
+                    "M7 early lit=1 asks=0 waited=0\nM7 leave why=1\n", "M7 leave why=1\nM7 early lit=1 asks=0 waited=0\n",
+                    "M7 leave why=1 power=8\n", "M7 early lit=1 asks=0 waited=0 power=15\n",
+                    "M7 step=1 stage=1 us=1 reg=0 value=0 idle=0 hfi=0 ack=0 error=0\n"):
+            with self.assertRaises(ValueError, msg=bad):
+                read(bad)
+        # rc18: both lines carry the display's raw power values, and a suspended service is waited for.
+        read = reader(48, 0x272f235f)
+        self.assertEqual(GPU["parse"]("M7 early lit=0 asks=1 waited=300 power=45")[1]["power"], 45)
+        self.assertEqual(GPU["parse"]("M7 leave why=1 power=44"), ("leave", dict(why=1, power=44)))
+        went = read("M7 early lit=0 asks=1 waited=600 power=45\n")
+        self.assertEqual(went["early_start"]["display"], dict(system=True, client=False, system_was_on=True, native_route=True,
+                                                               hardware_stopped=False, lit=False))
+        slept = read("M7 early lit=0 asks=0 waited=60000 power=44\nM7 leave why=1 power=44\n")
+        self.assertEqual((slept["status"], slept["reason"], slept["display_power"]["system"], slept["display_power"]["system_was_on"]),
+                         ("gpu-not-started", "suspended", False, True))
+        self.assertEqual(read("M7 early lit=0 asks=0 waited=700 power=40\nM7 leave why=4 power=40\n")["reason"], "ended-while-waiting")
+        for bad in ("M7 leave why=1\n", "M7 early lit=1 asks=0 waited=0\n", "M7 early lit=1 asks=0 waited=0 power=64\n", "M7 early lit=1 asks=0 waited=0 power=47\n",
+                    "M7 early lit=0 asks=1 waited=0 power=15\n", "M7 leave why=1 power=64\n", "M7 leave why=4 power=40\n",
+                    "M7 early lit=1 asks=0 waited=250 power=15\n"):
+            with self.assertRaises(ValueError, msg=bad):
+                read(bad)
+        # A stage that is done stays done.
+        result = {}
+        record(result, row(**groups), 37)
+        with self.assertRaises(ValueError):
+            record(result, row(**dict(groups, stages=0x27e, writes=57)), 37)
+
+    def test_kernel_stack_records(self):
+        gate = "M7 gate initial=2 frames=14 seconds=17 updates=2 enabled=1"
+        svc = ("M7 service event=1 ticks=9 end=0 checked=0 firstus=0 inactive=0 shape=0 backing=0 store=0 multi=0 "
+               "resource=0 busy=0 encoded=0 retries=0 completed=0 quiet=3")
+        self.assertNotIn("low", GPU["parse"](gate)[1])
+        self.assertEqual(GPU["parse"](gate+" entry=15184 low=9544")[1]["low"], 9544)
+        self.assertEqual(GPU["parse"](svc+" stack=7000 caller=6000")[1]["caller"], 6000)
+        for bad in (gate+" entry=15184", gate+" low=9544 entry=15184", svc+" stack=7000", svc+" stack=1b58 caller=6000"):
+            with self.assertRaises(ValueError):
+                GPU["parse"](bad)
+        record = GPU["stack_record"]
+        old, new = GPU["parse"](gate)[1], GPU["parse"](gate+" entry=15184 low=9544")[1]
+        for values, rev in ((old, 33), (new, 32)):
+            with self.assertRaises(ValueError):
+                record({}, "gate", values, rev)
+        result = {}
+        record(result, "gate", old, 32)
+        self.assertEqual(result, {})
+        record(result, "gate", new, 33)
+        self.assertEqual(result["kernel_stack"], dict(size=16384, entry=15184, first_write=9544, worker_least=9544, caller_least=0))
+        row = lambda stack, caller: dict(stack=stack, caller=caller)
+        record(result, "service", row(9544, 0), 33)
+        record(result, "service", row(8000, 7200), 33)
+        record(result, "service", row(8000, 6100), 33)
+        self.assertEqual((result["kernel_stack"]["worker_least"], result["kernel_stack"]["caller_least"]), (8000, 6100))
+        for stack, caller in ((8001, 6100), (0, 6100), (8000, 6101), (8000, 0), (100, 6100), (8000, 16384), (8000, 100)):
+            with self.assertRaises(ValueError):
+                record(dict(kernel_stack=dict(result["kernel_stack"])), "service", row(stack, caller), 33)
+        for entry, low in ((0, 9544), (15184, 0), (2047, 1000), (16384, 9544), (15184, 15185), (15184, 127)):
+            with self.assertRaises(ValueError):
+                record({}, "gate", dict(entry=entry, low=low), 33)
+        # Not armed: both fields stay 0 for the whole journal.
+        idle = {}
+        record(idle, "gate", dict(entry=0, low=0), 33)
+        record(idle, "service", row(0, 0), 33)
+        record(idle, "service", row(0, 5000), 33)
+        with self.assertRaises(ValueError):
+            record(idle, "service", row(9000, 5000), 33)
+        with self.assertRaises(ValueError):
+            record({}, "service", row(0, 0), 33)
+        with self.assertRaises(ValueError):
+            record({}, "service", {}, 33)
+
     def test_r30_audit(self):
         self.assertEqual(GPU["BOOT_TAGS"][30],0x271d235b)
+        self.assertEqual(GPU["BOOT_TAGS"][31],0x271e235b)
+        self.assertEqual(GPU["BOOT_TAGS"][32],0x271f235b)
+        self.assertEqual(GPU["BOOT_TAGS"][33],0x2720235b)
+        self.assertEqual(GPU["BOOT_TAGS"][34],0x2721235b)
+        self.assertEqual(GPU["BOOT_TAGS"][35],0x2722235b)
+        self.assertEqual(GPU["BOOT_TAGS"][36],0x2723235b)
+        self.assertEqual(GPU["BOOT_TAGS"][37],0x2724235b)
+        self.assertEqual(GPU["BOOT_TAGS"][38],0x2725235b)
+        self.assertEqual(GPU["BOOT_TAGS"][39],0x2726235b)
+        self.assertEqual(GPU["BOOT_TAGS"][40],0x2727235b)
+        self.assertEqual(GPU["BOOT_TAGS"][41],0x2728235b)
+        self.assertEqual(GPU["BOOT_TAGS"][42],0x2729235b)
+        self.assertEqual(GPU["BOOT_TAGS"][43],0x272a235b)
+        self.assertEqual(GPU["BOOT_TAGS"][44],0x272b235b)
+        self.assertEqual(GPU["BOOT_TAGS"][45],0x272c235b)
+        self.assertEqual(GPU["BOOT_TAGS"][46],0x272d235b)
+        self.assertEqual(GPU["BOOT_TAGS"][47],0x272e235b)
+        self.assertEqual(GPU["BOOT_TAGS"][48],0x272f235b)
+        self.assertEqual(GPU["BOOT_TAGS"][49],0x2730235b)
+        self.assertEqual(GPU["BOOT_TAGS"][50],0x2731235b)
+        self.assertEqual(GPU["BOOT_TAGS"][51],0x2732235b)
+        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21"})
+        # 48 pages of the generic shader package, then 48 of the lanes.
+        self.assertEqual([GPU["mapped_pages"](r) for r in (12,18,20,23,30,31,32)],
+                         [11910,11934,11951,11967,11967,12015,12063])
         fields=GPU["FIELDS"]["auditws"].split()
         values={key:(1 if key=="available" else i+10) for i,key in enumerate(fields)}
         line="M7 auditws "+" ".join(f"{key}={v}" for key,v in values.items())

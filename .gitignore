@@ -22,3 +22,5 @@ apple/
 *.jsn
 *.elf
 .DS_Store
+# captures of the host stand-in for the GPU service, when a run names no place for them
+kmd-host.rd.*

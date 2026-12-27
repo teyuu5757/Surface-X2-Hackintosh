@@ -30,6 +30,16 @@ static int resolve(void *ctx, uint32_t id, unsigned access, uint64_t off, uint64
     else if (id==4 && access==1 && len==768) *va=base+0x6000;
     else if (id==5 && access==1 && len==4864) *va=base+0x6800;
     else return -1;
+#elif defined(M7_PROGRAM)
+    // Layer.metal's resources, in a slot with room for the longer code.
+    uint64_t base=0x10090000+49152*(*(unsigned *)ctx);
+    if (off) return -1;
+    if (id==1 && (access==1 || access==3) && len==22118400) *va=0x12800000;
+    else if (id==2 && access==3 && len==4096) *va=0x10080000;
+    else if (id==3 && access==3 && len==22118400) *va=0x11000000;
+    else if (id==4 && access==1 && len==512) *va=base+0x6000;
+    else if (id==5 && access==1 && len==11776) *va=base+0x8000;
+    else return -1;
 #elif defined(M7_WINDOW)
     unsigned i=*(unsigned *)ctx;
     uint64_t base=0x10048000+32768*i;
@@ -60,7 +70,7 @@ static int resolve(void *ctx, uint32_t id, unsigned access, uint64_t off, uint64
     fprintf(stderr, "%s refused %d at %u\n", #call, err, work.error_at); return 1; } } while (0)
 int main(void)
 {
-#if defined(M7_LAYER)
+#if defined(M7_LAYER) || defined(M7_PROGRAM)
     _Alignas(64) uint8_t command[5368];
 #elif defined(M7_WINDOW)
     _Alignas(64) uint8_t command[5304];
@@ -70,17 +80,24 @@ int main(void)
     uint32_t words[ADRENO_IB_RING_WORDS];
     if (fread(command, 1, sizeof command, stdin) != sizeof command || fgetc(stdin) != EOF) return 2;
     CHECK(adreno_ib_tables_init(&tables));
+#if defined(M7_LAYER) || defined(M7_PROGRAM)
 #if defined(M7_LAYER)
     unsigned i=M7_LAYER;
-    if (i>3) return 3;
+    const unsigned size=994;
     uint64_t base=0x10060000+32768*i;
+#else
+    unsigned i=M7_PROGRAM;
+    const unsigned size=996; // two more interpolated inputs
+    uint64_t base=0x10090000+49152*i;
+#endif
+    if (i>3) return 3;
     CHECK(adreno_ib_work_init(&work,&tables,arena,base,sizeof arena,records,indices,used,16,targets));
     CHECK(adreno_ib_stage(&work,command,sizeof command-8));
-    if (work.command.ib_dwords!=994 || work.command.reloc_count!=16 ||
+    if (work.command.ib_dwords!=size || work.command.reloc_count!=16 ||
         work.command.data_bytes!=768 || work.package_bytes!=4800 || work.package_gpu!=base+16384) return 3;
     CHECK(adreno_ib_relocate(&work,resolve,&i));
     CHECK(adreno_ib_validate(&work));
-    unsigned n=adreno_ib_ring_words(words,work.package_gpu,994,0x1003b040,0x1003b0c0,0x5ab11ead);
+    unsigned n=adreno_ib_ring_words(words,work.package_gpu,size,0x1003b040,0x1003b0c0,0x5ab11ead);
     if (n!=35 || fwrite(work.package,1,4800,stdout)!=4800 || fwrite(words,4,n,stdout)!=n) return 4;
     return fflush(stdout)!=0;
 #elif defined(M7_WINDOW)

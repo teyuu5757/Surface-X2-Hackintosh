@@ -125,7 +125,7 @@ struct ScanBoard {
             if (!recovery) return 28;
             display.first=addr;
         }
-        if (Broker::read(owner->suspended) || Broker::read(owner->terminating)) return 29;
+        if (owner->dark() || Broker::read(owner->terminating)) return 29;
         if (!display.timing(d.beam)) return d.beam.attempt ? 26:27;
         d.counter=(d.beam.after&3)|4;
         d.base=display.first;
@@ -141,7 +141,7 @@ struct ScanBoard {
             auto &a=dev.owner->dpu;
             a.fail=dev.setup(s);
             dev.proof.releaseMaps();
-            if (!a.fail && !Broker::read(dev.owner->suspended) && !Broker::read(dev.owner->terminating))
+            if (!a.fail && !dev.owner->dark() && !Broker::read(dev.owner->terminating))
                 Broker::store(a.enabled,a.mode);
             else if (dev.display.countOwned && !dev.display.restoreCount()) Broker::add(a.lost);
         };

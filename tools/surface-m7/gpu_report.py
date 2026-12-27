@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Decode an M7 r1–r30 journal. A completed CP readback never implies Metal support."""
+"""Decode an M7 r1–r30 or rc1–rc21 journal. A completed CP readback never implies Metal support."""
 import argparse
 import json
 import os
@@ -45,6 +45,7 @@ FIELDS = {
     "wake": "round ticket oldfw oldhfi held off quiet accepted retained fresh",
     "shader": ("event issued wsok appok textured over gpuus targetbytes "
                "wps wvs wfs wstate wbound wbusy wcommit wskip aps avs afs astate abound abusy acommit askip"),
+    "direct": "event passes loads fills images stores movedbytes keptkib gpuus checked bad off rescued denied reasons chains chained same single",
     "apps": ("event cr id0 id1 id2 hits0 slot0 smr0 route0 cbar0 aux0 ctl0 fsr0 leaves0 error0 "
              "hits1 slot1 smr1 route1 cbar1 aux1 ctl1 fsr1 leaves1 error1"),
     "nested": ("event cb0 attr0 aux0 ctl0 fault0 tcr0 s10 walk0 bytes0 why0 denied0 level0 "
@@ -58,6 +59,9 @@ FIELDS = {
     "beam": "event prior after attempt status total lines wraps frames stride unpack left right mixer mixerr offset",
     "service": ("event ticks end checked firstus inactive shape backing store multi resource busy "
                 "encoded retries completed"),
+    # rc6: the native route of GpuNative.h, after each service record.
+    "kmd": ("event state writes miss maps unmaps pages submits done calls us peak fail rp wp status irq global "
+            "pipehw pipeirq ib1 ib1left ib2 ib2left protect seq stamp bv end"),
     "window": ("event stores matched zerocopy wsclear wsdraw passes surfaces screens loads clears "
                "mixed deferred shaders indexed otherfmt"),
     "source": "event imported check direct staged reject pinus unpinus verifyus unmapped",
@@ -74,6 +78,9 @@ FIELDS = {
                "us peak job err bad rp wp marker rb seen wraps cpu"),
     "triangle": "done abi compile build vs fs ib reloc attrs br bv covered background",
     "gate": "initial frames seconds updates enabled",
+    # rc17: what the worker waited for on the native route, and why it left without starting the GPU.
+    "early": "lit asks waited",
+    "leave": "why",
     "step": "step stage us reg value idle hfi ack error",
     "desktop": "frames mean_us peak_us over16 cpu",
     "votes": "phase keys gfx cx",
@@ -111,11 +118,15 @@ HEX = set(("rc marker compile build br bv uche cche ways aperture prior limit re
            "gfx_fsr gmu_fsr gfx_syn gmu_syn cache dummy debug hfi_attrs ring syn "
            "far_hi far_lo sid attrs request mask sqe_state busy first last_pixel "
            "mode region control sqe_ctl rb_ctl fault sqe0 sqe1 client arbiter clear counter "
-           "gx_off rpmh ao_busy mismatch routes sync banks ccu token global pipe hw sqe want got gxreq gxinit gxack gxclear").split() + FIELDS["clocks"].split())
+           "gx_off rpmh ao_busy mismatch routes sync banks ccu token global pipe hw sqe want got gxreq gxinit gxack gxclear "
+           # rc21: the votes of the rows of the table of operating points.
+           "g2 g3 g4 g5 g6 d1 d2 d3 d4 d5 d6").split() + FIELDS["clocks"].split())
 LIMIT = 512 * 1024
+# Journal revisions stay numeric. Release candidates only rename the files.
+RELEASE = {31: "rc1", 32: "rc2", 33: "rc3", 34: "rc4", 35: "rc5", 36: "rc6", 37: "rc7", 38: "rc8", 39: "rc9", 40: "rc10", 41: "rc11", 42: "rc12", 43: "rc13", 44: "rc14", 45: "rc15", 46: "rc16", 47: "rc17", 48: "rc18", 49: "rc19", 50: "rc20", 51: "rc21"}
 BOOT_TAGS = {1: 0x2700231b, 2: 0x2701231b, 3: 0x2702231b, 4: 0x2703231b,
              5: 0x2704235b, 6: 0x2705235b, 7: 0x2706235b, 8: 0x2707235b, 9: 0x2708235b,
-             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b}
+             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b, 31: 0x271e235b, 32: 0x271f235b, 33: 0x2720235b, 34: 0x2721235b, 35: 0x2722235b, 36: 0x2723235b, 37: 0x2724235b, 38: 0x2725235b, 39: 0x2726235b, 40: 0x2727235b, 41: 0x2728235b, 42: 0x2729235b, 43: 0x272a235b, 44: 0x272b235b, 45: 0x272c235b, 46: 0x272d235b, 47: 0x272e235b, 48: 0x272f235b, 49: 0x2730235b, 50: 0x2731235b, 51: 0x2732235b}
 DRAIN_EVENTS = ("ring", "bus", "slumber", "reset", "restore")
 DRAIN_ERRORS = ("none sqe-halt gmu-idle bus-in-use client-ack arbiter-ack bus-release counter "
                 "sleep-reply ao-busy gx-live cm3-reset controls detach unwire clocks device-fault "
@@ -124,6 +135,37 @@ RENDER_PHASES = ("not-started inspect bus-ready program start-cp init-ring init-
                  "submit-fill fence-wait fill-idle compare verified mode-check mode-readback").split()
 CP_EVENTS = ("entry", "configured", "init-idle", "mode-readback", "before-fill", "readback", "before-stop")
 COMMANDS = ((15, 17), (3, 160), (14, 2), (10, 1), (30, 4), (33, 3))
+# rc21: the table of operating points has a row for each of these the command database has a corner for
+# (GpuProtocol.h, Votes::points: kHz, RPMh level, peak kB/s), and the GMU is asked for the third (572 MHz) or the last below it.
+VOTES21 = "rows khz bw g2 g3 g4 g5 g6 d1 d2 d3 d4 d5 d6".split()
+GPU_POINTS = ((310000, 56, 2136719), (410000, 64, 6074219), (572000, 128, 12449219),
+              (760000, 192, 12449219), (820000, 224, 16500000), (915000, 256, 16500000))
+
+
+def votes_record(values, rev):
+    """rc21: the rows of the table, what was voted for, and each row's votes."""
+    if ("rows" in values) != (rev >= 51):
+        raise ValueError("unexpected votes record")
+    if rev < 51:
+        return
+    v, n = values, values["rows"]
+    if n > len(GPU_POINTS) or bool(n) != (v["phase"] >= 4):
+        raise ValueError("invalid table of operating points")
+    kbps = sorted({p[2] for p in GPU_POINTS[:n]})
+    voted = min(n, 3)
+    if n and (v["khz"] != GPU_POINTS[voted-1][0] or v["bw"] != 1+kbps.index(GPU_POINTS[voted-1][2])):
+        raise ValueError("vote not for the operating point of this revision")
+    if not n and (v["khz"] or v["bw"]):
+        raise ValueError("vote without a table")
+    for i in range(1, 7):
+        gx, dep = v["gfx" if i == 1 else f"g{i}"], v[f"d{i}"]
+        if i > n:
+            if (gx and i > 1) or dep:
+                raise ValueError("votes beyond the table")
+            continue
+        # The GX vote names its corner, at or above the level asked for; the dependency vote has its fixed bits.
+        if gx >> 16 < GPU_POINTS[i-1][1] or not gx & 255 or dep & 0xff != 0xff or dep >> 26 != 3 or (dep >> 14 & 63) != 63:
+            raise ValueError("invalid operating point vote")
 FSR_FORMAT = 0x600
 R3_PAGES = dict(privileged=1031, shared=72, cache=0xe03, dummy=0xe03, debug=0xe03,
                 hfi_attrs=0xe43, ring=0xe43)
@@ -166,8 +208,42 @@ def parse(line):
     fields = parts[1 if kind == "step" else 2:]
     if kind == "cache" and len(fields)==len(names)+len(CACHE29):
         names.extend(CACHE29)
+    if kind == "shader" and len(fields) in (len(names)+1, len(names)+4):
+        names.extend(["program", "batch", "yield", "copykib"][:len(fields)-len(names)])
     if kind == "service" and len(fields) == len(names)+1:
         names.append("quiet")
+    # rc3: the least kernel stack left on the worker and in draw requests.
+    if kind == "service" and len(fields) == len(names)+3:
+        names.extend(["quiet", "stack", "caller"])
+    # rc7: which stages of the opening are done, and the parts of a frame.
+    if kind == "votes" and len(fields) == len(names)+len(VOTES21):
+        names.extend(VOTES21)
+    if kind == "kmd" and len(fields) == len(names)+2:
+        names.extend(["stages", "parts"])
+    # rc9: what the layout and colour cache registers held before stages 10 and 11.
+    if kind == "kmd" and len(fields) == len(names)+9:
+        names.extend(["stages", "parts"]+NATIVE_BEFORE)
+    # rc10: and what they read back after they were written.
+    if kind == "kmd" and len(fields) == len(names)+16:
+        names.extend(["stages", "parts"]+NATIVE_BEFORE+NATIVE_AFTER)
+    # rc14: how the client may borrow pages, and what was borrowed, cleaned and mapped through the caches.
+    if kind == "kmd" and len(fields) == len(names)+20:
+        names.extend(["stages", "parts"]+NATIVE_BEFORE+NATIVE_AFTER+NATIVE_BORROW)
+    # rc15: whether the boot put WindowServer on the native route, whether it is the client, clients admitted, most pages.
+    if kind == "kmd" and len(fields) == len(names)+24:
+        names.extend(["stages", "parts"]+NATIVE_BEFORE+NATIVE_AFTER+NATIVE_BORROW+NATIVE_ROUTE)
+    if kind == "kmd" and len(fields) == len(names)+25:
+        names.extend(["stages", "parts"]+NATIVE_BEFORE+NATIVE_AFTER+NATIVE_BORROW+NATIVE_ROUTE+NATIVE_ASKS)
+    if kind == "kmd" and len(fields) == len(names)+31:
+        names.extend(["stages", "parts"]+NATIVE_BEFORE+NATIVE_AFTER+NATIVE_BORROW+NATIVE_ROUTE+NATIVE_ASKS+NATIVE_HOLDS)
+    if kind == "gate" and len(fields) == len(names)+2:
+        names.extend(["entry", "low"])
+    # rc16: the service started without waiting for the desktop (the native route).
+    if kind == "gate" and len(fields) == len(names)+3:
+        names.extend(["entry", "low", "early"])
+    # rc18: the display's raw power values (Broker::power) with what the worker waited for, and with why it left.
+    if kind in ("early", "leave") and len(fields) == len(names)+1:
+        names.append("power")
     if kind == "drain" and len(fields) == len(names)+len(BUS20+BUS21+BUS22):
         names.extend(BUS20+BUS21+BUS22)
     elif kind == "drain" and len(fields) == len(names)+len(BUS20)+len(BUS21):
@@ -187,17 +263,17 @@ def parse(line):
             else:
                 raise ValueError("invalid HFI word list")
             continue
-        if ((kind == "shader" and name=="targetbytes") or
+        if ((kind, name) in (("shader","targetbytes"),("direct","movedbytes")) or
                 (kind == "stream" and name in ("bytes", "dirty")) or
                 (kind == "work" and name in ("framebytes", "blendbytes")) or
                 (kind == "panel" and name == "traffic")):
-            if key != name or not sep or not re.fullmatch("[0-9]{1,13}", raw) or int(raw) > 60000*2880*1920*4:
+            if key != name or not sep or not re.fullmatch("[0-9]{1,13}", raw) or int(raw) > 16000000*2880*1920*4:
                 raise ValueError("invalid transfer size")
             values[name] = int(raw)
             continue
         if key != name or not sep or not re.fullmatch("[0-9a-fA-F]{1,10}", raw):
             raise ValueError("invalid journal field")
-        use_hex = kind not in ("auditws","passws","passapp","whyws","whyapp","cache","execws","execapp","pin","outws","outapp","pathws","pathapp","masksws","masksapp","detailws","detailapp","routews","routeapp","pipews","pipeapp","airws","airapp","shader","apps","beam","service","nested","mixer","final","backing","flip","blit") and name in HEX and (kind, name) not in (("shutdown", "cp"), ("boot", "sqe"), ("stream", "busy"))
+        use_hex = kind not in ("auditws","passws","passapp","whyws","whyapp","cache","execws","execapp","pin","outws","outapp","pathws","pathapp","masksws","masksapp","detailws","detailapp","routews","routeapp","pipews","pipeapp","airws","airapp","shader","direct","apps","beam","service","kmd","nested","mixer","final","backing","flip","blit") and name in HEX and (kind, name) not in (("shutdown", "cp"), ("boot", "sqe"), ("stream", "busy"))
         value = int(raw, 16 if use_hex else 10)
         if value > 0xffffffff or (kind=="auditws" and name=="available" and value>1):
             raise ValueError("field overflow")
@@ -244,10 +320,12 @@ def fault_detail(row, rev=6):
     return info
 
 
-def reply_detail(row, previous):
+def reply_detail(row, previous, table=17):
     """Check the nested HFI header independently of the driver's ACK counter."""
     i = len(previous)
     reason = row["reason"]
+    # rc21: the words of the first command go with the rows of its table.
+    COMMANDS = ((15, table), *globals()["COMMANDS"][1:])
     if i >= len(COMMANDS) or reason >= len(REASONS) or (i and previous[-1]["reason"]):
         raise ValueError("unexpected HFI response")
     cmd, size = COMMANDS[i]
@@ -508,6 +586,23 @@ def validate_apps(apps, dpu, event, nested=None):
             raise ValueError("unverified display SID or translation")
 
 
+def validate_placed(row, event, us, proven, previous=None):
+    panel = 2880*1920*4
+    moves = row["loads"]+row["fills"]+row["stores"]
+    if (row["event"] != event or row["stores"] > row["passes"] or
+            row["loads"]+row["fills"] > 12*row["passes"] or row["movedbytes"] % 4 or
+            not 4*moves <= row["movedbytes"] <= panel*moves or row["gpuus"] > us or
+            row["checked"] > 3 or row["off"] > 1 or row["bad"] != row["off"] or
+            row["rescued"] > row["stores"] or row["reasons"] > 127 or
+            # A chain has one doorbell for up to sixteen jobs. A request that is
+            # drawn both ways to compare them counts all of its jobs.
+            not row["chains"] <= row["chained"] <= 16*row["chains"] or row["single"] > 1 or
+            row["same"] > row["chains"] or (row["passes"] and not proven) or
+            (previous and any(previous[k] & ~row[k] if k in ("checked","reasons") else previous[k] > row[k]
+                              for k in row if k != "event"))):
+        raise ValueError("inconsistent images in place")
+
+
 def validate_presentation(result, index, row, d, source, win, final, w):
     b, queue, blit = (result[k+"_history"][index] for k in ("backing", "flip", "blit"))
     if any(h["event"]!=row["event"] for h in (b,queue,blit)):
@@ -548,6 +643,11 @@ def validate_mixer(m, d, event):
             m["stage"]!=used.bit_length() or m["stage"]>11 or
             any(m["bg"+i]!=(m["src"+i] if used==1 else 0xc0c0) for i in ("0","1"))):
         raise ValueError("invalid v12 mixer ownership")
+
+
+def mapped_pages(rev):
+    """Fixed GPU mappings of an r12 or later desktop, without display memory."""
+    return 12063 if rev>=32 else 12015 if rev>=31 else 11967 if rev>=23 else 11951 if rev>=20 else 11934 if rev>=18 else 11910
 
 
 def verify_stream(result, begin, live=False):
@@ -660,7 +760,7 @@ def verify_stream(result, begin, live=False):
                     (target["cmdack"] == 1 and not target["checkcopy"]) or
                     (target["checkfill"] and not row["ws"]) or
                     target["event"] != row["event"] or mapped != panels[0]["mapped"] or mapped > 1 or
-                    result["iommu"]["pages"] != (11967 if result["boot"]["rev"]>=23 else 11951 if result["boot"]["rev"]>=20 else 11934 if result["boot"]["rev"]>=18 else 11910)+extra+mapped*(panel//4096) or
+                    result["iommu"]["pages"] != mapped_pages(result["boot"]["rev"])+extra+mapped*(panel//4096) or
                     (not mapped and (published or erases or traffic or target["panelus"])) or
                     (mapped and (not frames-scan+blends <= published <= (frames-scan)*8+blends or row["dirty"] != framebytes or
                                  not 4*(blends+erases) <= traffic-framebytes+scan*panel <= blendbytes+erases*262144)) or
@@ -683,13 +783,13 @@ def verify_stream(result, begin, live=False):
             if ("method" in cache)!=(result["boot"]["rev"]>=29):
                 raise ValueError("wrong cache layout")
             if "method" in cache:
-                validate_residency(cache)
+                validate_residency(cache, result["boot"]["rev"])
                 if index>1 and any(cache[k]!=result["cache_history"][1][k] for k in CACHE29):
                     raise ValueError("residency test changed")
-            if (tests not in (0, 2) or tests > 2*ready or cache["proven"] not in (0, 1) or
+            if (not residency_rounds(cache, result["boot"]["rev"]) or tests > 6*ready or cache["proven"] not in (0, 1) or
                     cache["control"] > tests*2048 or cache["stale"] > tests*2048 or
                     cache["cached"]+cache["cleaned"] != pin["samples"] or
-                    (cache["proven"] and (tests != 2 or (cache.get("method")!=2 and cache["control"] < 2048) or
+                    (cache["proven"] and (not tests or (cache.get("method")!=2 and cache["control"] < 2048) or
                      cache["stale"] or cache["other"])) or cache["refused"] or
                     (cache["cached"] and (not cache["proven"] or cache["checked"] != 1)) or
                     cache["checked"] > min(1, cache["cached"]) or
@@ -697,7 +797,14 @@ def verify_stream(result, begin, live=False):
                      ("tests","control","stale","other","proven","trialus")))):
                 raise ValueError("unverified read coherence")
         transfers = uploads+copies+fills+clears
-        if (n > (60000 if result["boot"]["rev"]>=22 else 8192) or n != ready+tests+frames+probe+transfers+draws+blends+published+erases or row["begin"] != begin or
+        # Selector 37 loads, fills and stores next to its draws. The moves
+        # carry no fixed size, so their exact bytes are reported.
+        placed = result["direct_history"][index] if "direct_history" in result else None
+        moves = placed["loads"]+placed["fills"]+placed["stores"] if placed else 0
+        if placed:
+            validate_placed(placed, row["event"], row["us"], result["cache_history"][index]["proven"],
+                            result["direct_history"][index-1] if index else None)
+        if (n > (16000000 if result["boot"]["rev"]>=31 else 60000 if result["boot"]["rev"]>=22 else 8192) or n != ready+tests+frames+probe+transfers+draws+blends+published+erases+moves or row["begin"] != begin or
                 row["ready"] != ready or row["bad"] or row["err"] or row["ws"] > row["opened"] or
                 probe > row["ws"] or row["returned"] > 2 or (row["returned"] and not row["ws"]) or
                 (transfers and not row["opened"]) or (row["event"] < 2 and n != row["event"]+tests)):
@@ -705,12 +812,27 @@ def verify_stream(result, begin, live=False):
         if previous and any(previous[k] > row[k] for k in
                             ("count", "frames", "uploads", "probe", "bytes", "dirty", "us", "peak", "cpu")):
             raise ValueError("transfer counter regressed")
-        for _ in range(previous["count"] if previous else 0, n):
-            if tail+90+148 > 8192:
-                tail = 0
-                wraps += 1
-            tail += 90
-        token = (result["render"]["seen"] if live else result["result"]["cookie"]) ^ (0x3d120000 | n) if n else 0
+        # rc6 and later: frames of the native route (GpuNative.h) share the ring
+        # with the display's jobs. Their lengths and their order among the jobs
+        # are not in the journal, so where the ring stands cannot be predicted
+        # across them: it is taken from the record, within what the counts
+        # allow. The record of the native route is read a moment after this
+        # one, so a frame may also show one sample late.
+        kmd = result.get("kmd_history") or []
+        frames_of = lambda i: kmd[i]["submits"] if 0 <= i < len(kmd) else 0
+        if frames_of(index) != frames_of(index-1) or frames_of(index-1) != frames_of(index-2):
+            jobs = n-(previous["count"] if previous else 0)+frames_of(index)-frames_of(index-2)
+            if (row["tail"] > 8192-90-148+90 or not wraps <= row["wraps"] <= wraps+jobs or
+                    (row["wraps"] == wraps and row["tail"] < tail)):
+                raise ValueError("ring position beyond the native frames")
+            tail, wraps = row["tail"], row["wraps"]
+        else:
+            for _ in range(previous["count"] if previous else 0, n):
+                if tail+90+148 > 8192:
+                    tail = 0
+                    wraps += 1
+                tail += 90
+        token = (result["render"]["seen"] if live else result["result"]["cookie"]) ^ ((0x3d000000 if result["boot"]["rev"]>=31 else 0x3d120000) | n) if n else 0
         if "shader_history" in result:
             sh=result["shader_history"][index]
             issued=sh["issued"]
@@ -748,7 +870,8 @@ def verify_stream(result, begin, live=False):
                         raise ValueError("invalid AIR diagnostics")
             if (sh["event"]!=row["event"] or issued>draws-a["drawtest"] or
                     sh["wsok"]>win["wsdraw"] or sh["appok"]>draws-a["drawtest"]-win["wsdraw"] or
-                    sh["wsok"]+sh["appok"]>issued or max(sh["textured"],sh["over"])>issued or
+                    sh["wsok"]+sh["appok"]>issued or max(sh["textured"],sh["over"],sh.get("program",0),sh.get("batch",0))>issued or
+                    sh.get("yield",0)>sh.get("batch",0) or
                     sh["gpuus"]>a["nativeus"] or sh["targetbytes"]%11520 or
                     not issued*11520<=sh["targetbytes"]<=panel*issued or
                     (issued and not row["opened"]) or
@@ -757,14 +880,15 @@ def verify_stream(result, begin, live=False):
             layer_correction=sh["targetbytes"]-issued*16384
         else:
             layer_correction=0
-        remaining = row["bytes"] - layer_correction - (ready+tests)*panel - framebytes - blendbytes - (probe+draws)*16384 - traffic
+        remaining = row["bytes"] - layer_correction - (ready+tests)*panel - framebytes - blendbytes - (probe+draws)*16384 - traffic - (placed["movedbytes"] if placed else 0)
         if (not row["marker"] == row["seen"] == row["rb"] == token or
                 not row["rp"] == row["wp"] == (tail if n else 0) or row["tail"] != tail or
                 row["wraps"] != wraps or not (16384*transfers <= remaining <= 4194304*transfers) or
                 remaining % 4096 or row["dirty"] % 256 or row["dirty"] > framebytes or
                 (frames and row["dirty"] < panel) or row["peak"] > row["us"] or
-                not 0 <= row["job"] <= (14 if "shader_history" in result else 13 if dpu else 9) or
-                not (1, ready, uploads, probe, frames, blends, copies, fills, published, erases, scan, scan, draws, clears, issued if "shader_history" in result else 0)[row["job"]] or
+                not 0 <= row["job"] <= (17 if placed else 14 if "shader_history" in result else 13 if dpu else 9) or
+                not (1, ready, uploads, probe, frames, blends, copies, fills, published, erases, scan, scan, draws, clears, issued if "shader_history" in result else 0,
+                         *((placed["loads"], placed["stores"], placed["fills"]) if placed else ()))[row["job"]] or
                 (row["job"] < 2 and n != row["job"]+tests)):
             raise ValueError("unverified transfer completion or payload")
         previous = row
@@ -899,6 +1023,160 @@ def verify_raster(result):
         result["rectangle_path"] = "textured" if retry else "solid"
 
 
+KERNEL_STACK = 16384
+
+
+def stack_record(result, kind, values, rev):
+    """Bytes of kernel stack never used, from the gauge of rc3 and later.
+
+    A gate record has what was left in the worker's start() and after its
+    first journal write. Each service record has the least left so far on the
+    worker, and in the draw requests of all clients since boot. 0: not armed.
+    """
+    name = "low" if kind == "gate" else "stack"
+    if (name in values) != (rev >= 33):
+        raise ValueError("invalid stack record")
+    if rev < 33:
+        return
+    if kind == "gate":
+        entry, low = values["entry"], values["low"]
+        if (not entry) != (not low) or (entry and not (2048 <= entry < KERNEL_STACK and 128 <= low <= entry)):
+            raise ValueError("invalid stack record")
+        result["kernel_stack"] = dict(size=KERNEL_STACK, entry=entry, first_write=low, worker_least=low, caller_least=0)
+        return
+    seen = result.get("kernel_stack")
+    stack, caller = values["stack"], values["caller"]
+    if (seen is None or (not stack) != (not seen["entry"]) or stack > seen["worker_least"] or (stack and stack < 128) or
+            caller >= KERNEL_STACK or (caller and caller < 128) or
+            (seen["caller_least"] and not 0 < caller <= seen["caller_least"])):
+        raise ValueError("inconsistent stack record")
+    seen.update(worker_least=stack, caller_least=caller)
+
+
+NATIVE_REGS = 111        # nativeRegs of GpuNative.h
+NATIVE_STAGE_REGS = (0, 20, 25, 38, 53, 55, 109, 111)   # nativeStageRegs: stages 3 to 9
+NATIVE_LATE = (0, 6, 7)                                 # nativeLateStage: stages 10 and 11
+NATIVE_BEFORE = "grasbv grasbr ccunc cmpnc spnc tplnc ccu".split()
+NATIVE_LAYOUT = (0x78, 0x78, 0x36, 0x20006, 0x3026, 0xc6)    # layout:: of MetalBridge.h, in the order of nativeLateRegs
+# As the hardware reads them back: bit 17 of RB_CMP_NC_MODE_CNTL does not read back (measured on Surface, rc10 and rc20).
+NATIVE_LAYOUT_READ = (0x78, 0x78, 0x36, 0x6, 0x3026, 0xc6)
+NATIVE_AFTER = ["r"+name for name in NATIVE_BEFORE]         # rc10: read back after the write
+NATIVE_BORROW = "borrow borrowed syncs snooped".split()     # rc14: the client's own pages as buffers
+NATIVE_ROUTE = "route desktop opens most".split()           # rc15: WindowServer as the client
+NATIVE_ASKS = ["asks"]                                      # rc16: how often a client asked whether the service is up
+# rc19: memory the kernel refused (count, reasons as bits, largest request in MiB) and what the client holds (buffers, own MiB, borrowed MiB)
+NATIVE_HOLDS = "refused why live own lent ask".split()
+REFUSED = {1: "over-the-limit-of-one-buffer", 2: "no-free-slot", 4: "no-memory", 8: "borrowed-total-full", 16: "pages-not-pinned",
+           32: "not-mapped"}
+def power_word(word):
+    """Broker::power in words: what the display driver's notices said last."""
+    return dict(system=bool(word & 1), client=bool(word & 2), system_was_on=bool(word & 4), native_route=bool(word & 8),
+                hardware_stopped=bool(word & 16), lit=not word & 32)
+
+
+# rc17: why the worker left after its gate without starting the GPU (GpuDriver.h leave()).
+LEAVE = {1: "suspended", 2: "no-memory", 3: "no-ticket", 4: "ended-while-waiting"}
+
+
+def native_writes(stages):
+    return (sum(NATIVE_STAGE_REGS[i-2]-NATIVE_STAGE_REGS[i-3] for i in range(3, 10) if stages >> i & 1) +
+            sum(NATIVE_LATE[i-9]-NATIVE_LATE[i-10] for i in (10, 11) if stages >> i & 1))
+NATIVE_FAILS = range(21, 36)
+
+
+def native_record(result, values, rev):
+    """The native route of rc6: one client's buffers and command buffers.
+
+    Counters never fall. A failure is recorded once, with where the CP stood,
+    and nothing completes after it. No window means no work.
+    """
+    if rev < 36 or ("stages" in values) != (rev >= 37) or ("ccu" in values) != (rev >= 39) or ("rccu" in values) != (rev >= 40) or \
+            ("borrow" in values) != (rev >= 44) or ("route" in values) != (rev >= 45) or ("asks" in values) != (rev >= 46) or \
+            ("refused" in values) != (rev >= 49):
+        raise ValueError("unexpected native record")
+    v = values
+    # rc19: a refusal has a reason and a size, and nothing else has; at most 2048 buffers, within a window of 3 GiB.
+    if rev >= 49 and (v["why"] > 63 or bool(v["refused"]) != bool(v["why"]) or bool(v["refused"]) != bool(v["ask"]) or v["live"] > 2048 or
+                      v["own"]+v["lent"] > 3072+2048 or v["lent"] > 1536):
+        raise ValueError("invalid native memory")
+    # rc15: the route is how WindowServer's pages are borrowed (1 or 2), and
+    # is known once WindowServer was the client; a client was admitted before
+    # anything was mapped; the most pages are at least those of now, within the window.
+    if rev >= 45 and (v["route"] > 2 or v["desktop"] > 1 or (v["desktop"] and not v["route"]) or (v["route"] and not v["opens"]) or
+                      (v["maps"] and not v["opens"]) or v["most"] < v["pages"] or v["most"] > (0xbff00 if rev >= 49 else 0x3ff00) or
+                      (v["most"] and not v["maps"])):
+        raise ValueError("invalid native client")
+    # rc14: pages are borrowed only where the tool chose a way (1 cleaned, 2
+    # through the caches, 3 neither: the control of the tool's own check).
+    # The way may be put back to none afterwards, so the
+    # counts stand without it; cleaning and mappings through the caches need a
+    # borrowed buffer, and such a mapping is one of the mappings.
+    if rev >= 44 and (v["borrow"] > 3 or ((v["syncs"] or v["snooped"]) and not v["borrowed"]) or v["snooped"] > v["maps"]):
+        raise ValueError("invalid borrowed pages")
+    if rev >= 37:
+        # Stage 1 the tables, 2 their link, 3 to 9 the register groups. The
+        # link is what "open" means; a failed stage leaves no bit.
+        s = v["stages"]
+        # rc8: stage 7 (privileged access of the CP) is skipped and never done.
+        if rev >= 38 and s & 0x80:
+            raise ValueError("skipped native stage")
+        # rc9: stages 10 and 11; a register's earlier value is there only once its stage was begun.
+        most = 111+(NATIVE_LATE[-1] if rev >= 39 else 0)
+        if rev >= 39 and ((any(v[k] for k in NATIVE_BEFORE[:6]) and not (s & 0x400 or v["fail"])) or
+                          (v["ccu"] and not (s & 0x800 or v["fail"]))):
+            raise ValueError("native register values without their stage")
+        # rc10: a value read back is there only once its stage was begun; frames may keep the caches (16).
+        if rev >= 40 and ((any(v[k] for k in NATIVE_AFTER[:6]) and not (s & 0x400 or v["fail"])) or
+                          (v["rccu"] and not (s & 0x800 or v["fail"]))):
+            raise ValueError("native register values without their stage")
+        if (s & ~(0xffe if rev >= 39 else 0x3fe) or v["parts"] > (31 if rev >= 40 else 15) or (s & ~2 and not s & 2) or (s & ~6 and not s & 4) or
+                (v["state"] == 1) != bool(s & 4) or (v["state"] == 2 and s) or
+                v["writes"] < native_writes(s) or v["writes"] > most or
+                (not v["fail"] and v["writes"] != native_writes(s))):
+            raise ValueError("invalid native stages")
+    before = result.get("native_route")
+    # The record is read while a client may be between two counters: each pair
+    # below is written in an order that keeps these relations at any moment.
+    if (v["state"] > 2 or v["done"] > v["submits"] or v["calls"]+1 < v["submits"] or v["calls"] > 128*(v["submits"]+1) or
+            v["unmaps"] > v["maps"] or v["pages"] > (0xbff00 if rev >= 49 else 0x3ff00) or (v["pages"] and v["maps"] == v["unmaps"]) or
+            v["peak"] > v["us"] or (v["done"] and not v["peak"]) or v["us"] > 4000000*max(1, v["submits"]) or
+            (v["fail"] and v["fail"] not in NATIVE_FAILS) or (v["seq"] and not v["fail"]) or v["seq"] > v["submits"] or
+            v["rp"] >= 8192 or v["wp"] >= 8192):
+        raise ValueError("invalid native record")
+    if v["state"] != 1:
+        # Not open, or refused before anything was linked. A failed opening
+        # (21 to 24) has no state yet.
+        if any(v[k] for k in ("maps", "unmaps", "pages", "submits", "done", "calls", "us", "peak")) or \
+                (v["state"] == 2 and (v["fail"] or v["writes"])) or (v["fail"] and v["fail"] > 24):
+            raise ValueError("native work without a window")
+    elif (rev < 37 and (v["writes"] != NATIVE_REGS or v["fail"] in range(21, 25))) or v["miss"] > NATIVE_REGS+NATIVE_LATE[-1]:
+        raise ValueError("invalid native window")
+    if not v["fail"]:
+        if any(v[k] for k in ("rp", "wp", "status", "irq", "global", "pipehw", "pipeirq", "ib1", "ib1left", "ib2",
+                              "ib2left", "protect", "stamp", "bv", "end")):
+            raise ValueError("native failure details without a failure")
+        if v["done"] != v["submits"] and v["done"]+1 != v["submits"]:
+            raise ValueError("native submissions lost")
+    elif v["fail"] >= 32 and v["done"]+1 != v["submits"]:
+        raise ValueError("invalid native failure")
+    if before:
+        if any(v[k] < before[k] for k in ("state", "writes", "maps", "unmaps", "submits", "done", "calls", "us", "peak")) or \
+                any(v[k] < before[k] for k in NATIVE_BORROW[1:] if k in v) or \
+                any(v[k] < before[k] for k in ("route", "opens", "most", "asks", "refused", "ask") if k in v) or \
+                before.get("why", 0) & ~v.get("why", 0) or \
+                before.get("stages", 0) & ~v.get("stages", 0) or \
+                (before["state"] and v["state"] != before["state"]) or \
+                (before["fail"] and any(v[k] != before[k] for k in v if k not in ("event",))):
+            raise ValueError("inconsistent native record")
+    result["native_route"] = dict(v)
+    # rc20: whether the hardware lays tiled textures out as the driver was told (stage 10 done and read back).
+    # rc18 and rc19 ran WindowServer without it: textures written on the CPU were read by another layout.
+    if rev >= 40 and v["state"] == 1:
+        result["native_layout"] = "set" if v["stages"] & 0x400 and tuple(v[k] for k in NATIVE_AFTER[:6]) in (NATIVE_LAYOUT, NATIVE_LAYOUT_READ) else "reset"
+    if v.get("refused"):
+        result["native_refused"] = dict(count=v["refused"], largest_mib=v["ask"], reasons=[name for bit, name in REFUSED.items() if v["why"] & bit])
+
+
 def decode(data, fat=None):
     result = dict(status="incomplete", last=STAGES[0], metal=False, offscreen=False)
     if len(data) > LIMIT:
@@ -915,9 +1193,16 @@ def decode(data, fat=None):
     panels, displays, native = [], [], []
     extra16 = {"window": [], "source": [], "handoff": []}
     wakes = []
+    left = False
     pending_triangle = False
     for line in lines:
         kind, values = parse(line.decode("ascii"))
+        if kind in ("gate", "service"):
+            stack_record(result, kind, values, rev)
+        if kind == "kmd":
+            native_record(result, values, rev)
+        if kind == "votes":
+            votes_record(values, rev)
         if kind == "service" and (("quiet" in values) != (rev >= 22) or
                 (rev >= 22 and (values["quiet"] > values["ticks"] or
                  values["end"] not in (0,3,4,5)))):
@@ -1007,7 +1292,7 @@ def decode(data, fat=None):
             streams.append(values)
             continue
         if kind in ("raster", "raster8"):
-            if (rev not in ((8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30) if kind == "raster8" else (7,)) or stage != 20 or len(cp) != 6 or drain or expected != ["step"] or
+            if (rev not in ((8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51) if kind == "raster8" else (7,)) or stage != 20 or len(cp) != 6 or drain or expected != ["step"] or
                     len(replies) != 5 or cp[-1]["event"] != 6):
                 raise ValueError("misplaced 2D checkpoint")
             raster.append(raster_record(values, raster, rev))
@@ -1064,7 +1349,9 @@ def decode(data, fat=None):
                 raise ValueError("out-of-order shutdown reply")
             if rev < 4 or values["stage"] != stage or expected != ["step"]:
                 raise ValueError("misplaced HFI response")
-            replies.append(reply_detail(values, replies))
+            if rev >= 51 and not rows.get("votes", {}).get("rows"):
+                raise ValueError("HFI response without a table of operating points")
+            replies.append(reply_detail(values, replies, 14+3*rows["votes"]["rows"] if rev >= 51 else 17))
             continue
         if kind == "trap":
             bank = values["bank"]
@@ -1075,6 +1362,21 @@ def decode(data, fat=None):
             continue
         # Reset release is preceded by an extra sync inside stage 9. Failures
         # before that sync can still reach the normal cleanup record.
+        # rc17: the worker may leave after its gate, or after its wait, and then says why. Nothing follows.
+        if kind == "leave":
+            if (rev < 47 or "leave" in rows or values["why"] not in LEAVE or not rows.get("gate", {}).get("enabled") or
+                    expected not in (["step"], ["early", "step"]) or
+                    ("power" in values) != (rev >= 48) or values.get("power", 0) > 63 or
+                    # 4 is what ended the wait for WindowServer. Until rc17 a suspended service left before that wait;
+                    # since rc18 the worker waits for it too, and leaves only if it is still suspended afterwards.
+                    (values["why"] == 4 and "early" not in rows) or (rev < 48 and values["why"] == 1 and "early" in rows)):
+                raise ValueError("unexpected leave record")
+            rows[kind] = values
+            expected = []
+            left = True
+            continue
+        if left:
+            raise ValueError("a record after the worker left")
         if kind == "armed" and rev >= 2 and stage == 9 and expected == ["step"] and kind not in rows and not traps:
             expected.insert(0, "armed")
         if not expected or expected.pop(0) != kind:
@@ -1108,9 +1410,13 @@ def decode(data, fat=None):
             if rev >= 22:
                 extra16 = {"pipews": [], "pipeapp": [], **extra16}
             if rev >= 21:
-                extra16 = {"shader": [], "airws": [], "airapp": [], **extra16}
+                extra16 = {"shader": [], **({"direct": []} if rev>=32 else {}), "airws": [], "airapp": [], **extra16}
             elif rev >= 20:
                 extra16 = {"shader": [], **extra16}
+            if rev >= 36:
+                # One record of the native route follows each service record.
+                extra16 = {k: v for name, history in extra16.items()
+                           for k, v in ((name, history), *((("kmd", []),) if name == "service" else ()))}
             if rev not in BOOT_TAGS:
                 raise ValueError("unsupported revision")
             expected.append("gate" if rev >= 10 else "step")
@@ -1119,7 +1425,17 @@ def decode(data, fat=None):
             if (secs > 75 or updates > max(0, secs-15) or values["enabled"] > 1 or
                     (secs and values["frames"] < values["initial"])):
                 raise ValueError("invalid desktop progress")
-            if values["enabled"]:
+            if ("early" in values) != (rev >= 46) or values.get("early", 0) > 1:
+                raise ValueError("unexpected gate record")
+            if values.get("early"):
+                # rc16: on the native route the service does not wait for the desktop, and counts none of its frames.
+                boot = rows["boot"]
+                if (not values["enabled"] or secs or updates or values["frames"] or not boot["session"] or
+                        boot["display"] != 1 or boot["args"] != 1 or boot["evidence"] != BOOT_TAGS[rev] | 4):
+                    raise ValueError("GPU armed early without its evidence")
+                # rc17: the worker says what it waited for before the first step.
+                expected.extend(("early", "step") if rev >= 47 else ("step",))
+            elif values["enabled"]:
                 boot = rows["boot"]
                 if (not values["initial"] or values["frames"] < max(12, values["initial"]+updates) or
                         updates < 2 or not boot["session"] or boot["display"] != 1 or boot["args"] != 1 or
@@ -1128,6 +1444,16 @@ def decode(data, fat=None):
                 expected.append("step")
             elif secs not in (0, 75) or (updates >= 2 and values["frames"] >= 12):
                 raise ValueError("invalid CPU fallback")
+        elif kind == "early":
+            # It waits while the display is not lit and no client has asked, a minute at most. rc18: and while the
+            # service is suspended; it may be told to end before either, and then leaves.
+            if (values["lit"] > 1 or values["waited"] > 60000 or values["waited"] % 100 or ("power" in values) != (rev >= 48) or
+                    values.get("power", 0) > 63 or ("power" in values and values["lit"] == bool(values["power"] & 32)) or
+                    (rev < 48 and values["waited"] < 60000 and not values["lit"] and not values["asks"])):
+                raise ValueError("invalid early start")
+            result["early_start"] = dict(values)
+            if "power" in values:
+                result["early_start"]["display"] = power_word(values["power"])
         elif kind == "wake":
             if (any(values[k] > 1 for k in ("ticket","retained","off","quiet","accepted","fresh")) or
                     (stage == 8 and (not values["accepted"] or values["fresh"])) or
@@ -1221,6 +1547,9 @@ def decode(data, fat=None):
                       drain_error=DRAIN_ERRORS[drain[-1]["why"]] if drain else None)
     if rev >= 4:
         result["replies"] = replies
+        # rc21: what the GMU was asked to run the GPU at, once it answered that vote.
+        if rev >= 51 and len(replies) >= 5 and not replies[4]["reason"]:
+            result["gpu_khz"] = rows["votes"]["khz"]
         phase = rows.get("render", {}).get("phase", 0)
         if phase >= (len(RENDER_PHASES) if rev >= 5 else 13):
             raise ValueError("unknown offscreen checkpoint")
@@ -1259,6 +1588,11 @@ def decode(data, fat=None):
             result["status"] = "efi-mismatch"
             return result
         result["efi"]["later_boot"] = matches[0] != slots[-1]
+    if left:
+        result.update(status="gpu-not-started", last="leave", reason=LEAVE[rows["leave"]["why"]])
+        if "power" in rows["leave"]:
+            result["display_power"] = power_word(rows["leave"]["power"])
+        return result
     if expected or partial or pending_triangle:
         # A power-off can leave a complete live snapshot without a drain.
         # Validate its actual token/byte history, never synthesize a stop.
@@ -1353,7 +1687,7 @@ def decode(data, fat=None):
         return result
     slices = p["slices"]
     n = bin(slices).count("1")
-    pages = dict(R3_PAGES, shared=10936 if rev >= 23 else 10920 if rev >= 20 else 10903 if rev >= 18 else 10879 if rev >= 12 else 79) if rev >= 7 else R3_PAGES
+    pages = dict(R3_PAGES, shared=11032 if rev >= 32 else 10984 if rev >= 31 else 10936 if rev >= 23 else 10920 if rev >= 20 else 10903 if rev >= 18 else 10879 if rev >= 12 else 79) if rev >= 7 else R3_PAGES
     if rev >= 3 and (traps or initial_pages != pages or rows["pages"] != pages):
         raise ValueError("unverified page attributes")
     if rev >= 6:
@@ -1383,7 +1717,7 @@ def decode(data, fat=None):
             (boot["gmu"], boot["sqe"], boot["aqe"]) == (117596, 119828, 31940) and
             0 < slices <= 7 and p["chip"] == 0x44060000 + n*16 and
             p["gmem"] == n*5376*1024 and p["fw"] and not p["fail"] and
-            rows["votes"]["phase"] == 5 and m["pages"] == ((11967 if rev>=23 else 11951 if rev>=20 else 11934 if rev>=18 else 11910)+(10800 if displays and displays[0]["route"]==2 else 0)+(5400*panels[0]["mapped"] if panels else 0) if rev >= 12 else 1110 if rev >= 7 else 1103) and m["bind"] == 1 and
+            rows["votes"]["phase"] == 5 and m["pages"] == (mapped_pages(rev)+(10800 if displays and displays[0]["route"]==2 else 0)+(5400*panels[0]["mapped"] if panels else 0) if rev >= 12 else 1110 if rev >= 7 else 1103) and m["bind"] == 1 and
             not (m["reject"] | m["fsr"] | m["gfsr"] | r["cm3"] | r["cp"] |
                  (r["irq"] & ~1) | r["bad"]) and r["rptr"] == r["wptr"] == (rows["render"]["tail"] if rev >= 7 else 277) and
             r["cookie"] == r["seen"] != 0 and r["restore"] == 1 and
@@ -1402,7 +1736,19 @@ def decode(data, fat=None):
     return result
 
 
-def validate_residency(cache):
+def residency_rounds(cache, rev):
+    """Control jobs that a cache record may report. rc4 repeats both rounds,
+    at most three times, and only when timing alone was missing."""
+    tests, clean = cache["tests"], not (cache["control"] or cache["stale"] or cache["other"])
+    if rev < 34:
+        return tests in (0, 2)
+    if tests not in (0, 2, 4, 6) or (tests > 2 and not clean):
+        return False
+    # Unproven with matching controls: every attempt was used.
+    return not (tests and clean and not cache.get("method", cache["proven"]) and tests != 6)
+
+
+def validate_residency(cache, rev=0):
     observed=0
     for i in range(2):
         cold,hot,after=(cache[k+str(i)] for k in ("cold","hot","after"))
@@ -1413,7 +1759,7 @@ def validate_residency(cache):
     method=cache["method"]
     if (cache["resident"]!=observed or method not in (0,1,2) or
             bool(method)!=bool(cache["proven"]) or
-            (method and (cache["tests"]!=2 or cache["stale"] or cache["other"])) or
+            (method and (cache["tests"] not in ((2, 4, 6) if rev >= 34 else (2,)) or cache["stale"] or cache["other"])) or
             (method==1 and cache["control"]<2048) or
             (method==2 and (observed!=3 or cache["control"]))):
         raise ValueError("invalid residency evidence")
@@ -1440,9 +1786,9 @@ def decode_masks(masks):
 
 
 def latest_desktop(directory, fat):
-    """Summarize r14–r30 leases from the latest EFI boot. Ignore earlier boots."""
+    """Summarize r14–r30 and rc1–rc21 leases from the latest EFI boot. Ignore earlier boots."""
     slots, damaged = PROBE["slots"](fat)
-    rev = next((i for i in (14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30) if slots and slots[-1]["board"] >> 32 == BOOT_TAGS[i] | 4), None)
+    rev = next((i for i in (14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51) if slots and slots[-1]["board"] >> 32 == BOOT_TAGS[i] | 4), None)
     if not rev or damaged:
         raise ValueError("missing or damaged desktop EFI record")
     session = slots[-1]["session"]
@@ -1452,7 +1798,7 @@ def latest_desktop(directory, fat):
         raise ValueError("expected a journal directory")
     found = []
     for path in directory.iterdir():
-        match = re.fullmatch(r"surface-m7-r%d(?:-([0-9]{4}))?\.log" % rev, path.name)
+        match = re.fullmatch(r"surface-m7-%s(?:-([0-9]{4}))?\.log" % RELEASE.get(rev, "r%d" % rev), path.name)
         if match:
             slot = int(match[1] or 0)
             if slot >= 2048 or (match[1] and not slot):
@@ -1582,7 +1928,7 @@ if __name__ == "__main__":
     parser.add_argument("journal", type=Path, nargs="?")
     parser.add_argument("--efi", type=Path, help="SURFLOG/M66.BIN")
     parser.add_argument("--latest-desktop", type=Path, metavar="DIR",
-                        help="summarize all r14–r30 journals from the latest EFI boot")
+                        help="summarize all r14–r30 and rc1–rc21 journals from the latest EFI boot")
     args = parser.parse_args()
     if args.latest_desktop and (args.journal or not args.efi):
         parser.error("--latest-desktop requires --efi and no individual journal")

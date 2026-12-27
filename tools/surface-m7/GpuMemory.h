@@ -6,7 +6,7 @@
 
 namespace m7 {
 enum Space : unsigned { Gfx, Micro };
-constexpr unsigned rootPages=88, commandBytes=rasterEnd-sqeBase;
+constexpr unsigned rootPages=165, commandBytes=rasterEnd-sqeBase;
 // S1, normal NC, outer shareable, AF, nG. AP[1] controls unprivileged
 // access. The GMU fetches instructions from the fixed cache as privileged.
 // Two private shadows. Optionally map the platform-owned console as a
@@ -20,6 +20,13 @@ constexpr unsigned metalBase=aqeBase+8*page, metalReadOnly=sharedPage|(1u<<7);
 // never grant a new write permission. CB0 only, read-only CPU producer.
 constexpr unsigned snoopReadOnly=metalReadOnly|(1u<<8)|(1u<<2);
 static_assert((snoopReadOnly&0x3fc)==0x3c4);
+// rc14, the native route's borrowed pages (an application's own, an
+// IOSurface's): the same write-back, inner-shareable leaf with the write
+// permission, as upstream eaa3489 X1EAdrenoService.cpp maps every buffer on
+// the X1. On the X2 only the read direction is proven; this one is offered to
+// the test tool alone until a device run has shown both.
+constexpr unsigned snoopShared=sharedPage|(1u<<8)|(1u<<2);
+static_assert((snoopShared&0x3fc)==0x344);
 struct Area { Space space; unsigned va, bytes, attributes; };
 // Three fixed ring-independent, read-only packages. Each references only
 // importVA, its own shaders/indices and one non-front-buffer destination.
@@ -27,6 +34,15 @@ constexpr unsigned windowVA=0x10048000, windowStride=8*page, windowSize=7*window
 constexpr unsigned layerVA=windowVA+3*windowStride, uniformVA=layerVA+4*windowStride;
 static_assert(layerVA==0x10060000 && uniformVA==0x10080000);
 static_assert(windowVA>=rasterEnd+page && windowVA+windowSize<sourceVA);
+// Program.metal needs more code than a window slot holds. Same protection.
+constexpr unsigned programVA=0x10090000, programStride=12*page, programSize=4*programStride;
+static_assert(programVA>=windowVA+windowSize+page && programVA+programSize<sourceVA);
+// One submission of several draws needs their constants side by side. A lane
+// is a private copy of a pinned command block (two pages) and one page of
+// constants. Vertex and fragment code stay in the slot. See buildLane().
+constexpr unsigned laneVA=0x100d0000, laneStride=3*page, laneSize=maxChain*laneStride;
+static_assert(laneStride==laneBytes && laneData==2*page);
+static_assert(laneVA>=programVA+programSize+page && laneVA+laneSize<=0x10200000);
 constexpr Area areas[]={{Micro,code,codeEnd-code,privatePage},
                         {Micro,dummy,4*page,privatePage},{Micro,debug,7*page,privatePage},
                         {Micro,logBase,8*page,sharedPage},
@@ -35,9 +51,11 @@ constexpr Area areas[]={{Micro,code,codeEnd-code,privatePage},
                         {Gfx,ring,rasterEnd-ring,sharedPage},
                         {Gfx,sourceVA,panelBytes,metalReadOnly},
                         {Gfx,resultVA,panelBytes,sharedPage},
-                        {Gfx,windowVA,windowSize,metalReadOnly}};
-constexpr unsigned bytesTotal=rootPages*page+codeEnd-code+19*page+commandBytes+2*panelBytes+windowSize;
-constexpr unsigned privatePages=(codeEnd-code)/page+11, sharedPages=8+(commandBytes+2*panelBytes+windowSize)/page;
+                        {Gfx,windowVA,windowSize,metalReadOnly},
+                        {Gfx,programVA,programSize,metalReadOnly},
+                        {Gfx,laneVA,laneSize,metalReadOnly}};
+constexpr unsigned bytesTotal=rootPages*page+codeEnd-code+19*page+commandBytes+2*panelBytes+windowSize+programSize+laneSize;
+constexpr unsigned privatePages=(codeEnd-code)/page+11, sharedPages=8+(commandBytes+2*panelBytes+windowSize+programSize+laneSize)/page;
 static_assert(privatePages+sharedPages+rootPages==bytesTotal/page);
 
 // CB_FSR[10:9] describes the translation format, even without a fault.
@@ -54,6 +72,12 @@ template<class Pool> struct Tables {
     static constexpr unsigned extent=512*page, regions=(panelBytes+extent-1)/extent;
     static_assert(!(importVA%extent) && (importVA>>30)==(sourceVA>>30));
     unsigned reserve=0;
+    // Behind it, tables of the export window, and tables that can stand in
+    // for the ones of sourceVA while a job samples a caller's image.
+    static_assert(!(exportVA%extent) && !(sourceVA%extent) && (exportVA>>30)==(sourceVA>>30));
+    unsigned links=0;              // the table that holds sourceVA's entries
+    uint64_t sourceLinks[regions]{};
+    bool imaged=false;
     unsigned used=2, mapped=0, privileged=0, shared=0;
     unsigned cacheAttrs=0, dummyAttrs=0, debugAttrs=0, hfiAttrs=0, ringAttrs=0;
     uint64_t *table(unsigned i) {return reinterpret_cast<uint64_t *>(pool.ptr(i*page));}
@@ -106,6 +130,7 @@ template<class Pool> struct Tables {
         privileged=shared=0;
         for (const auto &a:areas) {
             for (unsigned j=0;j<a.bytes;j+=page,off+=page) {
+                if (imaged && a.va==sourceVA) {++shared;continue;}
                 const auto leaf=descriptor(a.space,a.va+j);
                 if (leaf!=(pool.phys(off)|a.attributes)) return false;
                 if (leaf&(1u<<6)) ++shared;
@@ -200,18 +225,42 @@ template<class Pool> struct Tables {
             auto link=table(Gfx)[importVA>>30];
             unsigned k=2;
             while (k<used && (root(k)|3)!=link) ++k;
-            if (k==used || used+regions>rootPages) return false;
-            reserve=used;
-            for (unsigned i=0;i<regions;i++) {
-                auto &entry=table(k)[((importVA>>21)+i)&511];
+            if (k==used || used+LayerWindows*regions>rootPages) return false;
+            reserve=used;links=k;
+            for (unsigned i=0;i<LayerWindows*regions;i++,used++) {
+                const unsigned va=windowBase(i/regions);
+                if (!va) continue; // of the image window, linked for its job
+                auto &entry=table(k)[((va>>21)+i%regions)&511];
                 if (entry) return false;
-                entry=root(used++)|3;
+                entry=root(used)|3;
             }
+            for (unsigned i=0;i<regions;i++) if (!(sourceLinks[i]=table(k)[((sourceVA>>21)+i)&511])) return false;
         }
         return off==bytesTotal && verify();
     }
     void *leaves() {return table(reserve);}
     void clearSource() {if (reserve) memset(leaves(),0,regions*page);}
+    // One caller's image, for one job. The import window is also the display's.
+    void *leaves(unsigned window) {return table(reserve+window*regions);}
+    void clearWindow(unsigned window) {if (reserve) memset(leaves(window),0,regions*page);}
+    unsigned mapWindow(unsigned window,const FrameSource &s,unsigned bytes) {
+        // OFFSET counts from the start of the image, and so of the window.
+        if (window>=LayerWindows || !bytes || bytes>panelBytes || s.offset>panelBytes-bytes || (bytes&(page-1))) return 1;
+        const auto how=window==ExportWindow ? sharedPage:snoopReadOnly;
+        if (unsigned why=map(reserve+window*regions,s,bytes,how,nullptr,unsigned(s.offset/page))) return why;
+        const unsigned va=windowBase(window);
+        if (!va) return 0;
+        return descriptor(Micro,va) || descriptor(Gfx,va-page) || descriptor(Gfx,va+panelBytes) ||
+            descriptor(Gfx,va+unsigned(s.offset))!=table(reserve+window*regions)[s.offset/page] ? 4:0;
+    }
+    // Entries of sourceVA: none, its own tables, or those of an image. The
+    // caller cleans and synchronizes between two of these.
+    void *linkSource(bool any,bool image) {
+        for (unsigned i=0;i<regions;i++)
+            table(links)[((sourceVA>>21)+i)&511]=!any ? 0:image ? root(reserve+ImageWindow*regions+i)|3:sourceLinks[i];
+        imaged=!any || image;
+        return table(links);
+    }
     // Two unpublished draws use the same immutable desktop IB. Only
     // its source changes. The input belongs to the wired calibration pool.
     // Alternate pages, then swap classes to control for draw order/eviction.
@@ -226,27 +275,28 @@ template<class Pool> struct Tables {
         }
         return !descriptor(Gfx,importVA-page) && !descriptor(Gfx,importVA+panelBytes);
     }
-    unsigned mapSource(const FrameSource &s,unsigned *segments=nullptr,bool coherent=false) {
+    unsigned map(unsigned first,const FrameSource &s,unsigned bytes,unsigned how,unsigned *segments,unsigned skip=0) {
         if (!console || !reserve || !s.memory || !s.segment || (s.offset&(page-1)) ||
-            s.offset>~uint64_t(0)-panelBytes) return 1;
-        auto *pt=table(reserve);
-        unsigned n=0;
-        for (unsigned j=0;j<panelBytes;j+=page) {
-            if (pt[j/page]) return 2;
-        }
+            s.offset>~uint64_t(0)-bytes) return 1;
+        auto *pt=table(first);
+        for (unsigned j=0;j<panelBytes;j+=page) if (pt[j/page]) return 2;
         // Only XNU RAM above 4 GiB. No MMIO, EFI or console pages.
-        while (n<panelBytes) {
+        for (unsigned n=0;n<bytes;) {
             unsigned len=0;
             auto pa=s.segment(s.memory,s.offset+n,len);
-            if (len>panelBytes-n) len=panelBytes-n;
+            if (len>bytes-n) len=bytes-n;
             if (!len || ((len|pa)&(page-1)) || pa<(1ull<<32) || pa>(1ull<<36)-len ||
                 (pa<console+panelBytes && pa+len>console)) return 3;
             if (overlapsTable(pa,len)) return 3;
             if (segments) ++*segments;
-            for (unsigned j=0;j<len;j+=page)
-                pt[(n+j)/page]=(pa+j)|panelXN|(coherent ? snoopReadOnly:metalReadOnly);
+            for (unsigned j=0;j<len;j+=page) pt[skip+(n+j)/page]=(pa+j)|panelXN|how;
             n+=len;
         }
+        return 0;
+    }
+    unsigned mapSource(const FrameSource &s,unsigned *segments=nullptr,bool coherent=false) {
+        auto *pt=table(reserve);
+        if (unsigned why=map(reserve,s,panelBytes,coherent ? snoopReadOnly:metalReadOnly,segments)) return why;
         if (descriptor(Micro,importVA) || descriptor(Gfx,importVA-page) ||
             descriptor(Gfx,importVA+panelBytes) || descriptor(Gfx,importVA)!=pt[0] ||
             descriptor(Gfx,importVA+panelBytes-page)!=pt[panelBytes/page-1]) return 4;

@@ -217,6 +217,11 @@ def boot_tree(record, report, port, seed=None, *, radios=False):
 
 USB_TRACE_ARG = "IOUSBHostFamily-debug=0x4"
 SAM_ARG = "surface-m61=1"
+# rc15: the word that puts WindowServer on the native route (X1ECpuMetal.cpp),
+# on the M7 desktop's one command line; 2 is how the kernel keeps borrowed
+# pages in step with the CPU's caches. Without it the kernel names the plug-in
+# of rc1 to rc14, so going back is a build without this word.
+NATIVE_ARG = "m7-native=2"
 
 
 def boot_args(layout, port, *, usb_trace=False, sam=False):
@@ -238,7 +243,7 @@ def boot_args(layout, port, *, usb_trace=False, sam=False):
     if sam:
         if port != 3 or usb_trace:
             raise ValueError("SAM requires physical storage with USB trace off")
-        return args + " " + SAM_ARG
+        return args + " " + SAM_ARG + (" " + NATIVE_ARG if col.gpu_firmware() else "")
     return args + (" " + USB_TRACE_ARG if usb_trace else "")
 
 
@@ -295,16 +300,19 @@ def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
     config = pkg.menu(port).replace(b'initrd = "m5.img"\n', b"").replace(pkg.args(port).encode(), args.encode())
     title = b'M5 macOS 27.3 (26C60)' + (b' + URS1 USB' if urs1 else b'')
     if gpu:
-        title = b'M7 r30 macOS 27.3 (26C60) + Tablet + GPU desktop'
+        title = b'M7 rc21 macOS 27.3 (26C60) + Tablet + GPU desktop'
         config = config.replace(b'Surface Pro 2076 - M5', b'Surface Pro 2076 - M7')
     elif sam:
         title = b'M6 macOS 27.3 (26C60) + USB + Tablet r15'
         config = config.replace(b'Surface Pro 2076 - M5', b'Surface Pro 2076 - M6')
     config = re.sub(rb'(?m)^title = "M5 [^"]+"$', b'title = "' + title + b'"', config)
+    kernel = (base / "m5.kc").read_bytes() if gpu else b""
     if gpu and (config.count(b"[[entry]]") != 1 or b'id = "m5"' not in config or
                 "M7 r8 recovery".encode("utf-16-le") in loader or
-                b"SurfaceMetalR30Device" not in (base / "m5.kc").read_bytes()):
-        raise ValueError("expected a single r30 desktop with the accelerator plug-in")
+                # rc15: the one entry puts WindowServer on the native route; the kernel knows both plug-ins.
+                config.count(b" " + NATIVE_ARG.encode() + b'"') != 1 or NATIVE_ARG not in args.split() or
+                b"SurfaceMetalRC21Device" not in kernel or b"SurfaceNativeRC21Device" not in kernel or b"m7-native" not in kernel):
+        raise ValueError("expected a single rc21 desktop on the native route, with both plug-ins in the kernel")
     with tempfile.TemporaryDirectory(dir=esp.parent) as tmp:
         folder = Path(tmp) / "esp"
         boot = folder / "EFI/BOOT"
