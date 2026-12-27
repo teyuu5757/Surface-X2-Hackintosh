@@ -16,13 +16,13 @@
 本專案的目標是讓 Surface 從 UEFI 直接啟動 XNU，最終進入可操作的 macOS 桌面。`surface-pro-x2e` 僅針對搭載 Snapdragon X2 Elite 的 Surface Pro 13 吋第 12 版。XNU 採用原生 VHE EL2 開機路徑，保留 EL1 路徑作對照。`main` 保留上游程式碼，方便後續同步。
 
 > [!IMPORTANT]
-> **M7.8 進行中 · r30c 桌面實測**
+> **M7 進行中 · WindowServer 已由 GPU 合成（rc21）**
 >
 > [measured] Surface 已從三星 T5 啟動 26C60 桌面。XNU 在原生 EL2 VHE 下執行 12 核心，內建螢幕顯示 Finder 和 Dock。另一個 USB-C 連接埠可透過擴充座接入滑鼠。實機已驗證電池與外接電源切換、觸控、亮度調整及 Wi-Fi 連線。
 >
 > [measured] QEMU 已通過 USB 鍵鼠互動、30 分鐘桌面觀察和執行 80 分鐘後的 Data 離線讀回。
 >
-> [measured] r30c 自動拖曳視窗 1.87 FPS，手動 2.30 FPS。兩段都未記錄到新增的 WindowServer GPU 圖層繪製。零拷貝翻頁和硬體游標正常。
+> [measured] 從 rc18 起，WindowServer 經原生路線在 Adreno X2-85 上合成：蘋果的 Metal 前端接 Mesa 的 Turnip Vulkan 驅動程式，再接我們自己的核心提交介面。rc21 桌面和 Dock 顯示正確，一次開機 1035 次提交無失敗，GPU 執行在 572 MHz。有活動時桌面每秒呈現 12–30 幀；這條路線上還沒有測過連續拖曳視窗，未達 B 級。這條路線上睡眠和喚醒沒有處理。
 >
 > [M5 USB 與 APFS](docs/zh-TW/surface-m5.md) · [M6 平板體驗](docs/zh-TW/surface-m6.md) · [M7 GPU 加速](docs/zh-TW/surface-m7.md) · T5 目前只有一個桌面開機選項。下文 M1–M4 的按鍵編號僅適用於舊版診斷套件。
 
@@ -39,7 +39,7 @@
 | **M4** · 多核與可用記憶體 | **實機功能通過** · 同叢集雙核、跨叢集雙核及雙叢集 12 核心分別通過按鍵 4、5、9 的測試。 | 從同叢集雙核擴展到跨叢集全 12 核。逐核驗證 IPI 與計時器，擴展可用記憶體時避開保留區。 |
 | **M5** · 可操作桌面 | **暫時完成** · T5 開機、內建螢幕桌面和第二個 USB-C 連接埠的滑鼠輸入已通過實機測試。 | 從外接 SSD 啟動以上游 hosted 流程準備的 APFS 系統卷（未封印根、`lp-sip0`、預鋪 cryptex 內容）。驗證 WindowServer 軟體繪圖、USB 鍵盤滑鼠、檔案讀回、30 分鐘輕負載和三次冷開機。 |
 | **M6** · 平板體驗 | [**本輪收尾**](docs/zh-TW/surface-m6.md) · 電源、觸控、亮度及 Wi-Fi 實機可用，已收到藍牙低功耗廣播。 | 自動旋轉待實作。藍牙配對、Wi-Fi 自動重新連線與持續傳輸留待複測。鍵盤蓋及其觸控板延期。 |
-| **M7** · GPU 加速 | [**M7.8 · 桌面版 r30c**](docs/zh-TW/surface-m7.md) · [measured] 171 項主機測試和 21 組像素迴歸通過。 | 待解決提前回退、目標紋理相依性和片段控制流程，再驗證持續 GPU 合成與拖曳流暢度。 |
+| **M7** · GPU 加速 | [**進行中 · 原生路線，rc21**](docs/zh-TW/surface-m7.md) · [measured] WindowServer 由 GPU 合成，桌面和 Dock 顯示正確；有活動時每秒呈現 12–30 幀。這條路線上拖曳視窗的幀率尚未實測，未達 B 級。 | 第一條路線（自己產生 GPU 命令，r1–rc5）實機拖曳視窗 1.1–2.0 FPS，已擱置。原生路線，均為實機 [measured]：離屏算繪逐像素一致（rc8–rc14）；WindowServer 切到 GPU（rc18）；GPU 位址視窗擴到 3 GiB，解決記憶體耗盡當機（rc19）；按 Linux 的做法寫入紋理排列暫存器，修好 Dock 亂碼（rc20）；GPU 頻率 310 → 572 MHz，每個命令緩衝快 1.68 倍，但幀率沒有提高（rc21）。待做：每幀 CPU 側的計時和非同步提交、按負載調頻和溫度保護、拖曳視窗實測、睡眠喚醒、其他應用程式上 GPU。 |
 | **M8** · 其他裝置 | 待開發 | 攝影機、音訊、內建 NVMe（先唯讀）、影片編解碼、NPU、USB4。 |
 | **後續獨立階段** · 電源管理 | 待實作 | 系統睡眠、GPU 閒置斷電、喚醒和恢復顯示。 |
 
@@ -64,7 +64,7 @@
 | --- | --- | --- |
 | CPU 多核與時脈調整 | 12 核心通過 | M4 · 兩叢集各 6 核心，時脈調整待測 |
 | 記憶體與穩定性 | 12 GiB 範圍通過 | M4 · 4 KiB 分頁，全容量與長期穩定性待測 |
-| Adreno X2-85 · Metal / OpenCL | 最終畫面繪製與 r29 Metal 自測通過 | r30c · 拖曳視窗仍依賴 CPU 相容繪製，OpenCL 未測 |
+| Adreno X2-85 · Metal / OpenCL | WindowServer 經 Metal 由 GPU 合成；離屏 Metal 場景逐像素一致 | rc21 · 還不流暢（有活動時每秒 12–30 幀）。其他應用程式仍由 CPU 算繪，OpenCL 未測 |
 | 內建 OLED · 亮度與更新率 | 亮度調整通過 | M6 · 內建螢幕已顯示桌面，更新率待測 |
 | 內建 NVMe / APFS |  |  |
 | 外接 SSD / APFS | 從 T5 進入桌面 | 26C60 · 已讀回 Data 上的診斷記錄，使用者檔案讀寫待複測 |
