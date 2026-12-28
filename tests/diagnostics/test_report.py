@@ -1335,7 +1335,11 @@ class Journal(unittest.TestCase):
         self.assertEqual(GPU["BOOT_TAGS"][60],0x273b235b)
         self.assertEqual(GPU["BOOT_TAGS"][61],0x273c235b)
         self.assertEqual(GPU["BOOT_TAGS"][62],0x273d235b)
-        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21",52:"rc22",53:"rc23",54:"rc24",55:"rc25",56:"rc26",57:"rc27",58:"rc28",59:"rc29",60:"rc30",61:"rc31",62:"rc32"})
+        # Of each version since: what the kernel, the loader and the decoder call it has to agree.
+        now=runpy.run_path(str(Path(__file__).resolve().parents[2]/"platform/version.py"))
+        self.assertEqual((max(GPU["RELEASE"]),GPU["RELEASE"][now["REVISION"]]),(now["REVISION"],now["VERSION"]))
+        self.assertEqual(GPU["BOOT_TAGS"][now["REVISION"]],((0x2700+now["REVISION"]-1)<<16)|0x235b)
+        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21",52:"rc22",53:"rc23",54:"rc24",55:"rc25",56:"rc26",57:"rc27",58:"rc28",59:"rc29",60:"rc30",61:"rc31",62:"rc32",63:"27.3-0.0.1"})
         # 48 pages of the generic shader package, then 48 of the lanes.
         self.assertEqual([GPU["mapped_pages"](r) for r in (12,18,20,23,30,31,32)],
                          [11910,11934,11951,11967,11967,12015,12063])

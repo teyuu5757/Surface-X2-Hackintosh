@@ -327,7 +327,7 @@ static bool render(MTLRenderPassDescriptor *p,bool triangle) {
         }
         gpu=NO;
         if (!original) original=[cb s29LegacyBlit];
-        if (!original) {os_log_error(OS_LOG_DEFAULT,"SurfaceMetal rc32 blit unavailable");break;}
+        if (!original) {os_log_error(OS_LOG_DEFAULT,"SurfaceMetal blit unavailable");break;}
         op(original);
         ++surface29::diagCounts[surface29::Replay];
     }
@@ -497,7 +497,7 @@ static void reportSites() {
     const unsigned id=++sequence,lost=sites.lost.load();
     unsigned part=0;
     sites.report(800,[&](const std::string &text) {
-        os_log(OS_LOG_DEFAULT,"SurfaceMetal rc32 sites seq=%{public}u part=%{public}u events=%{public}u lost=%{public}u%{public}s",id,part++,total,lost,text.c_str());
+        os_log(OS_LOG_DEFAULT,"SurfaceMetal sites seq=%{public}u part=%{public}u events=%{public}u lost=%{public}u%{public}s",id,part++,total,lost,text.c_str());
     });
     // " NAME=WAITED+OPENED" for each selector that was passed on.
     std::string calls;
@@ -507,7 +507,7 @@ static void reportSites() {
         if (calls.size()+strlen(item)<800) calls+=item;
     }
     if (!calls.empty())
-        os_log(OS_LOG_DEFAULT,"SurfaceMetal rc32 calls seq=%{public}u lost=%{public}u%{public}s",id,names.lost.load(),calls.c_str());
+        os_log(OS_LOG_DEFAULT,"SurfaceMetal calls seq=%{public}u lost=%{public}u%{public}s",id,names.lost.load(),calls.c_str());
 }
 static void drain(XcmCommandBuffer *cb,bool gpu) {
     // Detach before any legacy encoder is created: s29Legacy itself
@@ -697,7 +697,7 @@ static void checkRender(id<MTLDevice> dev,io_connect_t port) {
     }
     uint64_t ack=ok;
     IOConnectCallScalarMethod(port,13,&ack,1,nullptr,nullptr);
-    os_log(OS_LOG_DEFAULT,"SurfaceMetal rc32 render lib=%{public}u pso=%{public}u encoder=%{public}u gpu=%{public}u pixels=%{public}u status=%{public}u timeout=%{public}u waitms=%{public}llu mismatch=%{public}u",
+    os_log(OS_LOG_DEFAULT,"SurfaceMetal render lib=%{public}u pso=%{public}u encoder=%{public}u gpu=%{public}u pixels=%{public}u status=%{public}u timeout=%{public}u waitms=%{public}llu mismatch=%{public}u",
            unsigned(lib!=nil),unsigned(state!=nil),unsigned(enc!=nil),unsigned(drawDone),unsigned(ok),
            status,unsigned(timeout),(unsigned long long)elapsed,wrong);
 }

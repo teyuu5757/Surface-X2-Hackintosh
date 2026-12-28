@@ -995,8 +995,8 @@ struct Device {
         journal.slot=broker->nextLog;
         // Reuse the exact first-boot observation, never fabricated swaps.
         if (broker->round) {initial=broker->initial;progress=broker->gate;}
-        journal.line("M7 boot rev=62 session=%x evidence=%x display=%u args=%u gmu=%u sqe=%u aqe=%u\n",
-                     session,facts,unsigned(display),unsigned(args),unsigned(sizeof(gmu)),
+        journal.line("M7 boot rev=%u session=%x evidence=%x display=%u args=%u gmu=%u sqe=%u aqe=%u\n",
+                     unsigned(SURFACE_REVISION),session,facts,unsigned(display),unsigned(args),unsigned(sizeof(gmu)),
                      unsigned(sizeof(sqe)),unsigned(sizeof(aqe)));
         // A synced record precedes the wait as well as all MMIO. Leave
         // the CPU path untouched on missing frames or a missing journal.

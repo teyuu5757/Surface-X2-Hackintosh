@@ -14,7 +14,7 @@ python3 -B scripts/release/mock_plugin.py "$here"
 for out in plugin host-stub; do
   dir="$here/$out"
   if [[ ! -d "$dir/XnuCpuMetal.bundle" ]]; then cp -cR "$PWD/$cpu" "$dir/"; fi
-  pack=$dir/SurfaceMetalRC$RC.bundle
+  pack=$dir/$METAL.bundle
   if [[ -d "$pack" ]]; then mv "$pack" "$(mktemp -d "$here/prev.XXXXXX")"; fi
   tool="$src/metal-plugin/build.py"
   [[ "$out" = plugin ]] || tool=$dir/build.py
@@ -34,7 +34,7 @@ for out in plugin host-stub; do
   fi
 done
 dir=$here/host-stub
-pack=$dir/SurfaceMetalRC$RC.bundle
+pack=$dir/$METAL.bundle
 S29_DELAY=1 "$dir/test" "$pack" > "$dir/delay.log" 2>&1
 S29_BAD=1 "$dir/test" "$pack" > "$dir/bad.log" 2>&1
 grep -E 'HOST TEST ONLY ack=1 timeout=0 mismatch=0 wait=[1-9][0-9]{3}' "$dir/delay.log"

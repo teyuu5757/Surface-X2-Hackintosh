@@ -173,7 +173,7 @@ def decode(message):
         if row["countbits"] > 16 or row["countat"] > 65533*8:
             return None
     elif tag == "revision":
-        if row["build"] not in (5,6,7,8,9,10,11,12,13,14,15,16,17,18):
+        if row["build"] not in (5,6,7,8,9,10,11,12,13,14,15,16,17,18,19):
             return None
     elif tag == "display":
         if row["snapshot"] > 1:
@@ -804,7 +804,7 @@ def summaries(rows):
                               wifi_started=w["stage"]==16, wifi_scan=bool(net.get("scans")),
                               wifi_bss_seen=bool(net.get("bss")),
                               wifi_client=bool(net.get("auth") and net.get("server") and net.get("attached")))
-                if record.get("revision",{}).get("build") in (15,16,17,18):
+                if record.get("revision",{}).get("build") in (15,16,17,18,19):
                     uc = record.get("wifiuc")
                     results = record.get("wifilist")
                     join = record.get("wifijoin")
@@ -821,7 +821,7 @@ def summaries(rows):
                     if join:
                         checks.update(wifi_join_requested=bool(join["joins"]),
                                       wifi_link_seen=bool(join["linked"] or net.get("connection")==6))
-                if record.get("revision",{}).get("build") in (12,13,14,15,16,17,18) and "startup" in record:
+                if record.get("revision",{}).get("build") in (12,13,14,15,16,17,18,19) and "startup" in record:
                     start=record["startup"]
                     load=record.get("download",{})
                     pre=record.get("preflight",{})
@@ -837,7 +837,7 @@ def summaries(rows):
                         checks["wifi_first_readback"]=bool(delivery["reread"]&1)
                         checks["wifi_first_programmed"]=delivery["txmatch"]==7 and "bhi-submit" in steps
                         checks["wifi_image_readback"]=bool(delivery["reread"]&2)
-                    if record["revision"]["build"] in (14,15,16,17,18):
+                    if record["revision"]["build"] in (14,15,16,17,18,19):
                         if "eventq" in record:
                             q=record["eventq"]
                             checks["wifi_smmu_fault_seen"]=True if q["matched"] else (
@@ -951,6 +951,11 @@ def read_logs(directory):
             raise RuntimeError("Cannot read the desktop unified log")
 
 
+def by_version(files):
+    """27.3-0.0.2 before 27.3-0.0.10, and a version's first boot, which has no number, before the others."""
+    return sorted(files, key=lambda f: [int(n) for n in re.findall(r"\d+", f.name)])
+
+
 def journals(data):
     """Read only regular, capped numeric journals. Ignore incomplete final lines."""
     directory = data
@@ -959,7 +964,7 @@ def journals(data):
         if directory.is_symlink() or not directory.is_dir():
             return
     # rc14: after the 64 two-digit names, four digits (Journal.h).
-    for file in sorted(directory.glob("surface-m61-[0-9][0-9].log")) + sorted(directory.glob("surface-m61-[0-9][0-9][0-9][0-9].log")):
+    for file in sorted(directory.glob("surface-m61-[0-9][0-9].log")) + sorted(directory.glob("surface-m61-[0-9][0-9][0-9][0-9].log")) + by_version(directory.glob("surface-devices-*.log")):
         if not stat.S_ISREG(file.lstat().st_mode):
             continue
         fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -979,7 +984,7 @@ def journals(data):
                                                    b"Surface M61 loaded\nSurface M61 revision build=13\n",
                                                    b"Surface M61 loaded\nSurface M61 revision build=14\n",
                                                    b"Surface M61 loaded\nSurface M61 revision build=15\n",
-                                                   *(b"Surface M61 loaded\nSurface M61 revision build=%d\n" % n for n in (16,17,18)))):
+                                                   *(b"Surface M61 loaded\nSurface M61 revision build=%d\n" % n for n in (16,17,18,19)))):
                 continue
             for raw in data.splitlines(keepends=True):
                 if raw.startswith(b"Surface M61 ") and raw.endswith(b"\n"):

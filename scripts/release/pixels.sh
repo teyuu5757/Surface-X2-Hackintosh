@@ -29,7 +29,7 @@ python3 -B "$N/compare_pixels.py" "$H/pixel-before" "$H/pixel-after" > "$H/compa
 tail -2 "$H/compare.log"
 for run in r30c new; do
   plug="$PWD/build/surface-m7/desktop-r30c/plugin/SurfaceMetalR30.bundle"
-  if [[ "$run" = new ]]; then plug="$PWD/$H/plugin/SurfaceMetalRC$RC.bundle"; fi
+  if [[ "$run" = new ]]; then plug="$PWD/$H/plugin/$METAL.bundle"; fi
   LOCAL_SURFACE_BUNDLE="$plug" "$H/pixel" "$H/device-$run" > "$H/device-$run.log" 2>&1 || { tail -4 "$H/device-$run.log" |cut -c1-130; exit 2; }
   head -2 "$H/device-$run.log" |cut -c1-110
 done

@@ -3,12 +3,14 @@
 // Data file. No open vnodes survive a poll or hold up disk unmount.
 #pragma once
 #include "../platform/DataVolume.h"
+#include "../platform/Version.h"
 
 namespace sam {
+static_assert(sizeof(SURFACE_VERSION) <= 18);     // PATH below has room for that
 struct Journal {
     static constexpr unsigned limit = 512*1024;
     char small[2048]{};
-    char path[80]{};    // the longest name has 61; the SAM's journal is on its worker's stack
+    char path[80]{};    // the longest name has 61 and the version; the SAM's journal is on its worker's stack
     uint64_t fileID = 0;
     unsigned used = 0, offset = 0;
     // rc28. Memory for what is written before the Data volume is there; without
@@ -167,8 +169,8 @@ struct Journal {
                 // earlier session, including an interrupted recovery.
                 err=EEXIST;
                 for (;slot<2048 && err==EEXIST;slot++) {
-                    if (!slot) snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-rc32.log",mount);
-                    else snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-rc32-%04u.log",mount,slot);
+                    if (!slot) snprintf(name,sizeof(path),"%s/private/var/log/surface-gpu-" SURFACE_VERSION ".log",mount);
+                    else snprintf(name,sizeof(path),"%s/private/var/log/surface-gpu-" SURFACE_VERSION "-%04u.log",mount,slot);
                     // rc12: readable by the user, so that a field read needs no
                     // administrator. Counts, register values and addresses inside
                     // the GPU's own window; no names, hashes or program data.
@@ -176,13 +178,12 @@ struct Journal {
                 }
             } else
 #endif
-            // rc14: the 64 two-digit names were all taken on the test disk after
-            // rc13, and that boot kept no display journal. They stay as they
-            // are; the names after them have four digits.
+            // The version is in the name, and each boot of it has a file: the first
+            // without a number. Until rc32 surface-m61-NNNN.log and surface-m66-NNNN.bin.
             for (unsigned i = 0; i < 2048; ++i) {
-                const char *form = pair ? (i < 64 ? "%s/private/var/log/surface-m66-%02u.bin" : "%s/private/var/log/surface-m66-%04u.bin")
-                                        : (i < 64 ? "%s/private/var/log/surface-m61-%02u.log" : "%s/private/var/log/surface-m61-%04u.log");
-                snprintf(name, pair ? sizeof(local) : sizeof(path), form, mount, i);
+                const char *kind = pair ? "radio" : "devices", *end = pair ? "bin" : "log";
+                if (!i) snprintf(name, pair ? sizeof(local) : sizeof(path), "%s/private/var/log/surface-%s-" SURFACE_VERSION ".%s", mount, kind, end);
+                else snprintf(name, pair ? sizeof(local) : sizeof(path), "%s/private/var/log/surface-%s-" SURFACE_VERSION "-%04u.%s", mount, kind, i, end);
                 err = vnode_open(name, flags, pair ? 0600 : 0644, lookup, &vp, ctx);
                 if (err != EEXIST) break;
             }

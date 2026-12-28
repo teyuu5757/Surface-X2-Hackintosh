@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Instantiate our own device directly. Port zero means no kernel access.
+#include "../../platform/Version.h"
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <cassert>
@@ -19,7 +20,7 @@ int main(int argc, char **argv) {
             fprintf(stderr,"load: %s\n",error.localizedDescription.UTF8String);
             return 1;
         }
-        Class cls=[b classNamed:@"SurfaceMetalRC32Device"];
+        Class cls=[b classNamed:@"SurfaceMetal_" SURFACE_VERSION_ID "Device"];
         assert(cls && cls==[b principalClass] && [cls isSubclassOfClass:NSClassFromString(@"_MTLDevice")]);
         id<MTLDevice> device=(id<MTLDevice>)[(id<SurfaceDeviceFactory>)[cls alloc] initWithAcceleratorPort:0];
         assert(device && [device conformsToProtocol:@protocol(MTLDevice)]);

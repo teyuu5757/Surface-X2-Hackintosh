@@ -45,7 +45,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 在仓库根目录运行，参数是候选目录，固件放在其中的 `firmware/`：
 
 ```sh
-D=build/surface-m7/desktop-rcNN
+D=build/surface-m7/$(python3 platform/version.py)
 zsh scripts/release/tests.sh "$D"
 bash scripts/release/kernel.sh "$D"
 bash scripts/release/plugin.sh "$D"

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // rc31, Surface 2076 only. The one writer of the tablet's journal
-// (surface-m61-*.log). The drivers of the battery, Bluetooth, touch and Wi-Fi's
+// (surface-devices-*.log; until rc32 surface-m61-*.log). The drivers of the battery, Bluetooth, touch and Wi-Fi's
 // survey hand it their lines through the platform's driver, and none of them
 // waits for the disk or for another device. It adds what drivers leave as numbers
 // at the resource service. No device depends on it.
@@ -251,7 +251,7 @@ void SurfaceJournal::run()
     journal.clock = [] { return unsigned(surface6::uptimeUs()); };
     journal.loud = surface6::Evidence::arg("surface-echo") == 1;
     journal.line("Surface M61 loaded\n");
-    journal.line("Surface M61 revision build=18\n");
+    journal.line("Surface M61 revision build=19\n");
     const bool found = platform.find(5);
     if (found) evidence.read();
     journal.line("Surface M61 platform found=%u held=%u\n", unsigned(found), unsigned(held));

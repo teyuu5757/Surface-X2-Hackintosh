@@ -5,12 +5,14 @@ import argparse
 import hashlib
 from pathlib import Path
 import plistlib
+import runpy
 import subprocess as sp
 import tempfile
 
 REV = "4dd4027498bb24ceaf84b9903b94004a89b9d973"
-NAME = "SurfaceMetalRC32"
 HERE = Path(__file__).resolve().parent
+ROOT = next(p for p in HERE.parents if (p / "platform/version.py").is_file())
+NAME = runpy.run_path(str(ROOT / "platform/version.py"))["METAL"]
 
 
 def encoders(src):

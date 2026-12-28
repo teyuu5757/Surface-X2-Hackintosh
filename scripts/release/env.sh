@@ -1,19 +1,18 @@
 # SPDX-License-Identifier: MIT
 # Sourced by the other scripts here, from the root of the repository, with the
-# candidate's folder as $1 (build/surface-m7/desktop-rcNN). It holds firmware/,
+# candidate's folder as $1 (build/surface-m7/<version>). It holds firmware/,
 # and gets everything that is built. The loader and the kernel collection are
 # compiled in the Linux container of kernel/prepare-linux.py; nothing here
 # touches a disk. The numbers of milestones that are left are names of build
 # folders and of boot arguments.
 set -euo pipefail
 umask 077
-[[ -d ${1:-} && -f scripts/release/env.sh ]] || { echo "usage, from the repository's root: $0 build/surface-m7/desktop-rcNN" >&2; exit 2; }
+[[ -d ${1:-} && -f scripts/release/env.sh ]] || { echo "usage, from the repository's root: $0 build/surface-m7/<version>" >&2; exit 2; }
 export X1E_KC_PROFILE=26C60
 D=${1%/}
 V=build/surface-m5/26C60/storage-urs1-sam
 Q=build/surface-m2/toolchain/qemu-11.2/qemu/11.2.0
-RC=$(sed -n 's/^NAME = "SurfaceMetalRC\([0-9]*\)"$/\1/p' drivers/gpu/metal-plugin/build.py)
-[[ -n "$RC" ]]
+METAL=$(python3 -B platform/version.py metal)
 export SURFACE_M7_FIRMWARE="$D/firmware"
 SOURCES=(boot kernel platform drivers userspace installer diagnostics)
 container() {

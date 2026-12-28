@@ -23,6 +23,8 @@ from build_x1e_adt import adt_node, build_adt, cstr, u32
 from desktop_disk import fingerprint
 from package import F, profiles
 
+VERSION = runpy.run_path(str(ROOT / "platform/version.py"))
+
 WORKSPACE_JOB = "Library/LaunchDaemons/org.droidvm.run.0.plist"
 
 
@@ -302,8 +304,8 @@ def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
     config = pkg.menu(port).replace(b'initrd = "m5.img"\n', b"").replace(pkg.args(port).encode(), args.encode())
     title = b'M5 macOS 27.3 (26C60)' + (b' + URS1 USB' if urs1 else b'')
     if gpu:
-        title = b'M7 rc32 macOS 27.3 (26C60) + Tablet + GPU desktop'
-        config = config.replace(b'Surface Pro 2076 - M5', b'Surface Pro 2076 - M7')
+        title = VERSION["TITLE"].encode() + b' - macOS 26C60'
+        config = config.replace(b'Surface Pro 2076 - M5', b'Surface Pro 13-inch, 12th Edition')
     elif sam:
         title = b'M6 macOS 27.3 (26C60) + USB + Tablet r15'
         config = config.replace(b'Surface Pro 2076 - M5', b'Surface Pro 2076 - M6')
@@ -313,8 +315,8 @@ def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
                 "M7 r8 recovery".encode("utf-16-le") in loader or
                 # rc15: the one entry puts WindowServer on the native route; the kernel knows both plug-ins.
                 config.count(b" " + NATIVE_ARG.encode() + b'"') != 1 or NATIVE_ARG not in args.split() or
-                b"SurfaceMetalRC32Device" not in kernel or b"SurfaceNativeRC32Device" not in kernel or b"m7-native" not in kernel):
-        raise ValueError("expected a single rc32 desktop on the native route, with both plug-ins in the kernel")
+                any((VERSION[k] + "Device").encode() not in kernel for k in ("METAL", "NATIVE")) or b"m7-native" not in kernel):
+        raise ValueError("expected a single desktop on the native route, with both plug-ins in the kernel")
     with tempfile.TemporaryDirectory(dir=esp.parent) as tmp:
         folder = Path(tmp) / "esp"
         boot = folder / "EFI/BOOT"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Evaluate r30 and rc1–rc32 SurfaceDrag observations. Timing alone never proves composition."""
+"""Evaluate r30 and later SurfaceDrag observations. Timing alone never proves composition."""
 import argparse
 import bisect
 import json
@@ -242,7 +242,7 @@ def panel(frames, start, end, hz):
 
 
 def analyze(data):
-    require(isinstance(data, dict) and data.get("version") in range(30,63))
+    require(isinstance(data, dict) and data.get("version") in range(30,64))
     start,end,manual,release,misses = (data.get(k) for k in ("start","end","manual","release","misses"))
     hz=data.get("hz")
     require(type(hz) in (int,float) and 1 < hz <= 240)

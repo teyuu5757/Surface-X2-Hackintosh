@@ -106,7 +106,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")
-        add("platform", "Window.h X1EPlatformShared.h SurfacePlatform.cpp Platform.h ClockVotes.h DataVolume.h LogStore.h Evidence.h Timeline.h")
+        add("platform", "Window.h X1EPlatformShared.h SurfacePlatform.cpp Platform.h ClockVotes.h DataVolume.h LogStore.h Evidence.h Timeline.h Version.h version.py")
         add("platform/acpi", "SamAcpi.h TabletAcpi.h")
         add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h WifiRam.h WifiReserve.h WifiHandoff.h")
         add("platform/sam", "SurfaceSAM.cpp Sam.h Uart.h UartKernel.h")

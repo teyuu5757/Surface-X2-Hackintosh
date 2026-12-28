@@ -105,12 +105,12 @@ bool XnuCpuMetalAccelerator::start(IOService *provider)
 		// is the CPU one's front end, which opens the driver in WindowServer
 		// alone; ROUTE is how the kernel keeps borrowed pages in step with
 		// the CPU's caches (NativeService.h: 1 cleaned, 2 through the caches).
-		setProperty("MetalPluginName","SurfaceNativeRC32");
-		setProperty("MetalPluginClassName","SurfaceNativeRC32Device");
+		setProperty("MetalPluginName","SurfaceNative_" SURFACE_VERSION_ID);
+		setProperty("MetalPluginClassName","SurfaceNative_" SURFACE_VERSION_ID "Device");
 		setProperty("SurfaceNativeRoute",route,32);
 	} else if (evidence==M7_REQUIRED) {
-		setProperty("MetalPluginName","SurfaceMetalRC32");
-		setProperty("MetalPluginClassName","SurfaceMetalRC32Device");
+		setProperty("MetalPluginName","SurfaceMetal_" SURFACE_VERSION_ID);
+		setProperty("MetalPluginClassName","SurfaceMetal_" SURFACE_VERSION_ID "Device");
 		setProperty("SurfaceMetalABI",2u,32);
 	} else
 #endif

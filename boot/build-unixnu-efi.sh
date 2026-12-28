@@ -169,7 +169,7 @@ if [ "${1:-}" = --surface-m2 ] || [ "$M3" = 1 ]; then
               headers platform/acpi/{SamAcpi,TabletAcpi}.h boot/SamBoot.h drivers/wifi/{WifiBoot,WifiRange}.h \
                 platform/handoff/{WifiRam,WifiReserve,WifiHandoff,ProbeRecord,ProbePath,ProbeFile,ProbeEfi}.h
               if [[ -n "${SURFACE_M7_FIRMWARE:-}" ]]; then
-                headers platform/acpi/AdrenoProbe.h drivers/gpu/GpuBoot.h
+                headers platform/acpi/AdrenoProbe.h drivers/gpu/GpuBoot.h platform/Version.h
               fi
             fi
             cp "$M5_ROOT/$M5/SurfaceM5.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"

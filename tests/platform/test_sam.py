@@ -132,6 +132,11 @@ class Logs(unittest.TestCase):
             (folder / "surface-m61-02.log").symlink_to(valid)
             (folder / "surface-m61-03.log").write_text(content + "X" * 65536)
             a, b = report.summaries(report.journals(data))
+            # Since 27.3-0.0.1 the version is in the name, and the first boot of one has no number.
+            for name in ("0.0.10", "0.0.2-0001", "0.0.2"):
+                (folder / f"surface-devices-27.3-{name}.log").write_text(content)
+            self.assertEqual([r["bootUUID"] for r in report.journals(data)][-9::3],
+                             [f"surface-devices-27.3-{n}.log" for n in ("0.0.2", "0.0.2-0001", "0.0.10")])
             self.assertEqual(a["result"], "ac-cycle-recorded")
             self.assertEqual(b["result"], "incomplete")
 

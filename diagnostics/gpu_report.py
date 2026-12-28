@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Decode an M7 r1–r30 or rc1–rc32 journal. A completed CP readback never implies Metal support."""
+"""Decode an M7 r1–r30 or rc1–rc32 journal, or one of a version (27.3-0.0.1 and later). A completed CP readback never implies Metal support."""
 import argparse
 import json
 import os
@@ -145,11 +145,12 @@ HEX = set(("rc marker compile build br bv uche cche ways aperture prior limit re
            # rc21: the votes of the rows of the table of operating points.
            "g2 g3 g4 g5 g6 d1 d2 d3 d4 d5 d6").split() + FIELDS["clocks"].split())
 LIMIT = 512 * 1024
-# Journal revisions stay numeric. Release candidates only rename the files.
-RELEASE = {31: "rc1", 32: "rc2", 33: "rc3", 34: "rc4", 35: "rc5", 36: "rc6", 37: "rc7", 38: "rc8", 39: "rc9", 40: "rc10", 41: "rc11", 42: "rc12", 43: "rc13", 44: "rc14", 45: "rc15", 46: "rc16", 47: "rc17", 48: "rc18", 49: "rc19", 50: "rc20", 51: "rc21", 52: "rc22", 53: "rc23", 54: "rc24", 55: "rc25", 56: "rc26", 57: "rc27", 58: "rc28", 59: "rc29", 60: "rc30", 61: "rc31", 62: "rc32"}
+# Journal revisions stay numeric. Release candidates and versions only name the files.
+RELEASE = {31: "rc1", 32: "rc2", 33: "rc3", 34: "rc4", 35: "rc5", 36: "rc6", 37: "rc7", 38: "rc8", 39: "rc9", 40: "rc10", 41: "rc11", 42: "rc12", 43: "rc13", 44: "rc14", 45: "rc15", 46: "rc16", 47: "rc17", 48: "rc18", 49: "rc19", 50: "rc20", 51: "rc21", 52: "rc22", 53: "rc23", 54: "rc24", 55: "rc25", 56: "rc26", 57: "rc27", 58: "rc28", 59: "rc29", 60: "rc30", 61: "rc31", 62: "rc32",
+           63: "27.3-0.0.1"}
 BOOT_TAGS = {1: 0x2700231b, 2: 0x2701231b, 3: 0x2702231b, 4: 0x2703231b,
              5: 0x2704235b, 6: 0x2705235b, 7: 0x2706235b, 8: 0x2707235b, 9: 0x2708235b,
-             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b, 31: 0x271e235b, 32: 0x271f235b, 33: 0x2720235b, 34: 0x2721235b, 35: 0x2722235b, 36: 0x2723235b, 37: 0x2724235b, 38: 0x2725235b, 39: 0x2726235b, 40: 0x2727235b, 41: 0x2728235b, 42: 0x2729235b, 43: 0x272a235b, 44: 0x272b235b, 45: 0x272c235b, 46: 0x272d235b, 47: 0x272e235b, 48: 0x272f235b, 49: 0x2730235b, 50: 0x2731235b, 51: 0x2732235b, 52: 0x2733235b, 53: 0x2734235b, 54: 0x2735235b, 55: 0x2736235b, 56: 0x2737235b, 57: 0x2738235b, 58: 0x2739235b, 59: 0x273a235b, 60: 0x273b235b, 61: 0x273c235b, 62: 0x273d235b}
+             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b, 31: 0x271e235b, 32: 0x271f235b, 33: 0x2720235b, 34: 0x2721235b, 35: 0x2722235b, 36: 0x2723235b, 37: 0x2724235b, 38: 0x2725235b, 39: 0x2726235b, 40: 0x2727235b, 41: 0x2728235b, 42: 0x2729235b, 43: 0x272a235b, 44: 0x272b235b, 45: 0x272c235b, 46: 0x272d235b, 47: 0x272e235b, 48: 0x272f235b, 49: 0x2730235b, 50: 0x2731235b, 51: 0x2732235b, 52: 0x2733235b, 53: 0x2734235b, 54: 0x2735235b, 55: 0x2736235b, 56: 0x2737235b, 57: 0x2738235b, 58: 0x2739235b, 59: 0x273a235b, 60: 0x273b235b, 61: 0x273c235b, 62: 0x273d235b, 63: 0x273e235b}
 DRAIN_EVENTS = ("ring", "bus", "slumber", "reset", "restore")
 DRAIN_ERRORS = ("none sqe-halt gmu-idle bus-in-use client-ack arbiter-ack bus-release counter "
                 "sleep-reply ao-busy gx-live cm3-reset controls detach unwire clocks device-fault "
@@ -2069,7 +2070,7 @@ def decode_masks(masks):
 
 
 def latest_desktop(directory, fat):
-    """Summarize r14–r30 and rc1–rc32 leases from the latest EFI boot. Ignore earlier boots."""
+    """Summarize leases of r14 and later from the latest EFI boot. Ignore earlier boots."""
     slots, damaged = PROBE["slots"](fat)
     rev = next((i for i in range(14, max(RELEASE)+1) if slots and slots[-1]["board"] >> 32 == BOOT_TAGS[i] | 4), None)
     if not rev or damaged:
@@ -2081,7 +2082,7 @@ def latest_desktop(directory, fat):
         raise ValueError("expected a journal directory")
     found = []
     for path in directory.iterdir():
-        match = re.fullmatch(r"surface-m7-%s(?:-([0-9]{4}))?\.log" % RELEASE.get(rev, "r%d" % rev), path.name)
+        match = re.fullmatch(r"surface-%s-%s(?:-([0-9]{4}))?\.log" % ("gpu" if rev >= 63 else "m7", re.escape(RELEASE.get(rev, "r%d" % rev))), path.name)
         if match:
             slot = int(match[1] or 0)
             if slot >= 2048 or (match[1] and not slot):
@@ -2211,7 +2212,7 @@ if __name__ == "__main__":
     parser.add_argument("journal", type=Path, nargs="?")
     parser.add_argument("--efi", type=Path, help="SURFLOG/M66.BIN")
     parser.add_argument("--latest-desktop", type=Path, metavar="DIR",
-                        help="summarize all r14–r30 and rc1–rc32 journals from the latest EFI boot")
+                        help="summarize all journals of r14 and later from the latest EFI boot")
     args = parser.parse_args()
     if args.latest_desktop and (args.journal or not args.efi):
         parser.error("--latest-desktop requires --efi and no individual journal")

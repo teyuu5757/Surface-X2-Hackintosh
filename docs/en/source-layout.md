@@ -45,7 +45,7 @@ M numbers are kept for the roadmap, milestones, Git history and tags, test recor
 From the root of the repository, with the candidate's folder, which has the firmware in `firmware/`:
 
 ```sh
-D=build/surface-m7/desktop-rcNN
+D=build/surface-m7/$(python3 platform/version.py)
 zsh scripts/release/tests.sh "$D"
 bash scripts/release/kernel.sh "$D"
 bash scripts/release/plugin.sh "$D"

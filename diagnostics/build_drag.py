@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Build the opt-in rc32 drag test. No login item or automatic installer."""
+"""Build the opt-in drag test. No login item or automatic installer."""
 import argparse
 from pathlib import Path
 import plistlib
+import runpy
 import subprocess
 import tempfile
 
+
+VERSION = runpy.run_path(str(Path(__file__).resolve().parents[1] / "platform/version.py"))
 
 def build(directory):
     directory.mkdir(parents=True, exist_ok=True)
@@ -24,8 +27,8 @@ def build(directory):
                         "-framework", "IOKit", "-framework", "CoreVideo", "-framework", "QuartzCore",
                         str(Path(__file__).with_name("drag.m")), "-o", binary], check=True)
         meta = dict(CFBundleIdentifier="local.surface.m7.drag", CFBundleName=name,
-                    CFBundleExecutable=name, CFBundlePackageType="APPL", CFBundleVersion="62",
-                    CFBundleShortVersionString="1.0", NSHighResolutionCapable=True,
+                    CFBundleExecutable=name, CFBundlePackageType="APPL", CFBundleVersion=str(VERSION["REVISION"]),
+                    CFBundleShortVersionString=VERSION["VERSION"], NSHighResolutionCapable=True,
                     NSPrincipalClass="NSApplication", LSMinimumSystemVersion="27.0")
         (contents / "Info.plist").write_bytes(plistlib.dumps(meta))
         subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)

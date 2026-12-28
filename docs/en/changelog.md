@@ -8,11 +8,32 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
-## 27.3-0.0.1 (next, not built yet)
+## 27.3-0.0.1 (2026-12-28)
 
-Starts from rc32. Planned so far:
+The first version under the new name and number. It continues from rc32.
 
-- The new version number in the boot menu, the names of the logs and of the graphics plug-ins, and the test programs. They still say `rc32`.
+**Changed**
+
+- The boot menu shows `Surface X2 Hackintosh 27.3-0.0.1`.
+- Logs, graphics plug-ins and test programs carry the version: `surface-gpu-27.3-0.0.1.log`, `surface-devices-27.3-0.0.1.log`, `SurfaceNative_27_3_0_0_1.bundle`. A further start of the same version gets a number at the end.
+- The version is written in one file, [`platform/Version.h`](../../platform/Version.h).
+
+Drivers and graphics are those of rc32.
+
+**Checked on a Mac**
+
+- Starting in QEMU, also from a USB disk, up to the point where the kernel takes over.
+- Unit tests, the replay of the logs, and a rehearsal of the update of the startup disk and of going back to rc32.
+
+**Measured on the Surface** (one start, about 2 minutes)
+
+- It works as rc32 did, and all logs have their new names. The display was lit after 35.5 s. The GPU finished all 2,522 jobs, at 41.5 °C at most.
+- WindowServer began using the GPU 1.3 s after the display was lit, as before rc32. The 3.6 s of rc32 did not come back.
+- Dragging a window: 59.5 FPS on average, 35.9 FPS in the slowest 1 % (rc32: 29.7). Nothing in graphics changed, so this shows how much a run varies. The goal of 42.7 is not reached.
+
+**Not known yet**
+
+- Brightness by hand, sliding along the edge of the screen and the rotation gesture left nothing in the log. It cannot tell whether nobody tried or they do not work.
 
 ## Before 27.3-0.0.1
 

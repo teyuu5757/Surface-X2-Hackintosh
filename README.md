@@ -26,7 +26,7 @@
 | Surface Pro, X2 Plus | Planned |
 | Other Snapdragon X2 Surface devices | Under consideration |
 
-Everything below is about the first one. The code is written for that machine and has only been tested on it: do not try it on another model.
+Everything below is about the first one. The code is written for that machine and has only been tested on it. Do not try it on another model.
 
 ## Where it stands
 
@@ -36,8 +36,7 @@ There is no virtual machine: XNU starts from the Surface's own UEFI and drives t
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Next version** | `27.3-0.0.1`, not built yet |
-| **Last test build** | rc32, run on the Surface on 2026-12-28 |
+| **Latest version** | `27.3-0.0.1`, run on the Surface on 2026-12-28 |
 
 ## What works
 
@@ -62,14 +61,14 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 
 Measured with [`SurfaceDrag`](diagnostics/drag.m), which moves a window by itself for 15 seconds.
 
-| | rc32 | Goal |
+| | 27.3-0.0.1 | Goal |
 | --- | ---: | ---: |
-| Average | 59.3 FPS | ≥ 55 |
-| 95 % of frames within | 17.2 ms | ≤ 21 |
-| 99 % of frames within | 17.7 ms | ≤ 35 |
-| Slowest 1 % of frames | 29.7 FPS | ≥ 42.7 |
+| Average | 59.5 FPS | ≥ 55 |
+| 95 % of frames within | 17.1 ms | ≤ 21 |
+| 99 % of frames within | 17.9 ms | ≤ 35 |
+| Slowest 1 % of frames | 35.9 FPS | ≥ 42.7 |
 
-The last goal is not reached: a few pauses of up to 50 ms remain. In half of them WindowServer hands over its frame late, and in the others the test itself moves the window late. The GPU was not slow in any of them.
+The last goal is not reached: a few pauses of up to 50 ms remain. The slowest 1 % varies from run to run, from 29 to 36 FPS in the last three versions. In half of them WindowServer hands over its frame late, and in the others the test itself moves the window late. The GPU was not slow in any of them.
 
 ## How it works
 

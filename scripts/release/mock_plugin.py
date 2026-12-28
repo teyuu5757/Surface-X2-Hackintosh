@@ -8,7 +8,6 @@ import re
 import sys
 here=Path(sys.argv[1])
 src=Path("drivers/gpu/metal-plugin")
-RC=re.search(r'^NAME = "SurfaceMetalRC(\d+)"$',(src/'build.py').read_text(),re.M)[1]
 tmp=here/'host-stub'
 tmp.mkdir(exist_ok=True)
 copyfile(src/'build.py',tmp/'build.py')
@@ -27,7 +26,7 @@ s=s[:a]+'''    fprintf(stderr,"HOST TEST ONLY %s %zu\\n",src?"copy":"fill",n);
 t=(src/'SurfaceTransfer.h').read_text().replace('    if (!dev || !service', '    if (!service) { active.store(true);checkBlit(dev,0,1);checkRender(dev,0);return; }\n    if (!dev || !service')
 t=t.replace('rc=IOConnectCallScalarMethod(port,20,report,6,nullptr,nullptr);', r'rc=0;fprintf(stderr,"HOST TEST ONLY check %u %u\\n",probeMask,unsigned(ok));')
 (tmp/'SurfaceTransfer.h').write_text(t)
-t=(Path('tests/gpu/plugin.mm')).read_text().replace('[cb waitUntilCompleted];','[cb waitUntilCompleted]; [NSThread sleepForTimeInterval:0.01];')
+t=(Path('tests/gpu/plugin.mm')).read_text().replace('"../../platform/Version.h"','"%s"' % Path('platform/Version.h').resolve()).replace('[cb waitUntilCompleted];','[cb waitUntilCompleted]; [NSThread sleepForTimeInterval:0.01];')
 (tmp/'host.mm').write_text(t)
 
 z=(src/'SurfaceRender.h').read_text()
@@ -57,12 +56,12 @@ z=z.replace('    uint64_t ack=ok;',r'''    fprintf(stderr,"HOST TEST ONLY ack=%u
 (tmp/'SurfaceRender.h').write_text(z)
 
 # The sites report goes to the test's output, without the pause between two.
-a='        os_log(OS_LOG_DEFAULT,"SurfaceMetal rc'+RC+' sites seq=%{public}u part=%{public}u events=%{public}u lost=%{public}u%{public}s",id,part++,total,lost,text.c_str());'
+a='        os_log(OS_LOG_DEFAULT,"SurfaceMetal sites seq=%{public}u part=%{public}u events=%{public}u lost=%{public}u%{public}s",id,part++,total,lost,text.c_str());'
 assert z.count(a)==1 and z.count('period=5000000000ull')==1
 z=z.replace(a,'        fprintf(stderr,"HOST TEST ONLY sites seq=%u part=%u events=%u lost=%u%s\\n",id,part++,total,lost,text.c_str());').replace('period=5000000000ull','period=0')
 (tmp/'SurfaceRender.h').write_text(z)
 
-a='        os_log(OS_LOG_DEFAULT,"SurfaceMetal rc'+RC+' calls seq=%{public}u lost=%{public}u%{public}s",id,names.lost.load(),calls.c_str());'
+a='        os_log(OS_LOG_DEFAULT,"SurfaceMetal calls seq=%{public}u lost=%{public}u%{public}s",id,names.lost.load(),calls.c_str());'
 assert z.count(a)==1
 z=z.replace(a,'        fprintf(stderr,"HOST TEST ONLY calls seq=%u lost=%u%s\\n",id,names.lost.load(),calls.c_str());')
 (tmp/'SurfaceRender.h').write_text(z)

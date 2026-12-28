@@ -28,15 +28,15 @@ int main()
         }
         assert(disk.files.empty() && !j.offset && j.previousError);
         disk.readOnly = false;
-        disk.files["/System/Volumes/Data/private/var/log/surface-m61-00.log"] = "an earlier boot\n";
+        disk.files["/System/Volumes/Data/private/var/log/surface-devices-" SURFACE_VERSION ".log"] = "an earlier boot\n";
         if (bytes) assert(j.used == want.size() && !j.dropped && j.early);
         else assert(j.dropped && j.used <= 2048);
         j.flush();
         assert(j.offset && !j.used && !j.previousError && !j.early && !live);
-        const std::string &file = disk.files["/System/Volumes/Data/private/var/log/surface-m61-01.log"];
+        const std::string &file = disk.files["/System/Volumes/Data/private/var/log/surface-devices-" SURFACE_VERSION "-0001.log"];
         if (bytes) assert(file == want);
         else assert(file.size() < want.size() && want.compare(0, file.size(), file) == 0);
-        assert(disk.files["/System/Volumes/Data/private/var/log/surface-m61-00.log"] == "an earlier boot\n");
+        assert(disk.files["/System/Volumes/Data/private/var/log/surface-devices-" SURFACE_VERSION ".log"] == "an earlier boot\n");
         // From then on as before: small pieces, one file.
         const std::string before = file;
         want.clear();
@@ -45,7 +45,7 @@ int main()
         assert(file == before + want && disk.files.size() == 2 && !disk.open);
         // A pair of records goes into a file of its own.
         static char pair[2048];
-        assert(!j.append(pair, sizeof(pair)) && disk.files.count("/System/Volumes/Data/private/var/log/surface-m66-00.bin"));
+        assert(!j.append(pair, sizeof(pair)) && disk.files.count("/System/Volumes/Data/private/var/log/surface-radio-" SURFACE_VERSION ".bin"));
         assert(j.append(pair, 100) == EINVAL && file == before + want);
     }
     // rc29, the GPU's: it works while the text is whole, in memory or on the volume, and stops when some of it is lost.
@@ -102,7 +102,7 @@ int main()
     disk.mounted = true;
     disk.name = "/System/Volumes/Data";
     j.flush();
-    const std::string &file = disk.files["/System/Volumes/Data/private/var/log/surface-m61-00.log"];
+    const std::string &file = disk.files["/System/Volumes/Data/private/var/log/surface-devices-" SURFACE_VERSION ".log"];
     assert(!file.empty() && file.back() == '\n' && !live);
     puts("PASS the journal keeps the early boot, writes it once and goes on");
 }
