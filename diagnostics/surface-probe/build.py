@@ -94,7 +94,7 @@ def main():
             "Collect-Surface.ps1": (HERE / "Collect-Surface.ps1").read_bytes(),
             "LICENSE.txt": (ROOT / "LICENSE").read_bytes(),
         }
-    for lang in ("zh-CN", "zh-TW", "en"):
+    for lang in ("zh-CN", "en"):
         files[f"README.{lang}.md"] = (ROOT / "docs" / lang / "surface-probe.md").read_bytes()
     files["SHA256SUMS.txt"] = "".join(f"{sha256(data).hexdigest()}  {name}\n"
                                        for name, data in files.items()).encode("ascii")

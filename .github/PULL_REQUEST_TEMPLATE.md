@@ -1,17 +1,17 @@
 <!--
-简体中文 / 繁體中文 / English — 任选一种语言填写 · 任選一種語言填寫 · Fill in any one language.
-没有跑分对比的 PR 不会被合并 · 沒有跑分對比的 PR 不會被合併 · PRs without before/after benchmarks will not be merged.
-See CONTRIBUTING.md / CONTRIBUTING.zh-TW.md / CONTRIBUTING.en.md
+简体中文 / English — 任选一种语言填写 · Fill in either language.
+没有跑分对比的 PR 不会被合并 · PRs without before/after benchmarks will not be merged.
+See CONTRIBUTING.md / CONTRIBUTING.en.md
 -->
 
 关联 issue / Related issue: <!-- 关联问题用 Refs #编号。实机确认已解决时用 Fixes #编号。 / Use Refs #N for related issues. Use Fixes #N once the fix is verified on hardware. -->
 
-## 改动说明 · 改動說明 · Summary
+## 改动说明 · Summary
 
-<!-- 做了什么、为什么 · 做了什麼、為什麼 · What and why
+<!-- 做了什么、为什么 · What and why
      同类排查：同一根因的其他位置及处理；因根因修复而删除的旧规避 · Same-cause sites and workarounds removed -->
 
-## 验证 · 驗證 · Validation
+## 验证 · Validation
 
 <!-- 按 CONTRIBUTING「回归、同因与证据规则」填写：
      • 宿主测试：实际运行的测试命令与结果；新增测试在修复前失败/修复后通过；
@@ -24,7 +24,7 @@ See CONTRIBUTING.md / CONTRIBUTING.zh-TW.md / CONTRIBUTING.en.md
      • Performance/power where applicable (method, sample count, median/range, related metrics);
      • Untested scope and blockers. -->
 
-## 测试环境 · 測試環境 · Test environment
+## 测试环境 · Test environment
 
 - 机型 / Model & RAM:
 - macOS 版本 / version & build:
@@ -33,9 +33,9 @@ See CONTRIBUTING.md / CONTRIBUTING.zh-TW.md / CONTRIBUTING.en.md
 - 本 PR 提交 / This PR commit:
 - 电源 / Power: AC · 刷新率 / Refresh: 90 Hz
 
-## 跑分对比（必填）· 跑分對比（必填）· Benchmarks (required)
+## 跑分对比（必填）· Benchmarks (required)
 
-每项至少 3 次取中位数 · 每項至少 3 次取中位數 · Median of ≥ 3 runs. Method: `docs/*/benchmarks.md`
+每项至少 3 次取中位数 · Median of ≥ 3 runs. Method: `docs/*/benchmarks.md`
 
 | 项目 · Item | main（前 · before） | 本 PR（后 · after） | 变化 · Δ |
 | --- | ---: | ---: | ---: |
@@ -51,22 +51,20 @@ See CONTRIBUTING.md / CONTRIBUTING.zh-TW.md / CONTRIBUTING.en.md
 - 原始数据 / raw data (`third_party/snapdragon-hackintosh/perf-suite/run-full-benchmark.sh` output):
 - `pixel_regression`（涉及 GPU / 显示时必填 · required for GPU/display）: __ / 21
 
-## 检查清单 · 檢查清單 · Checklist
+## 检查清单 · Checklist
 
-- [ ] 附上了前后对比数据 · 附上了前後對比數據 · Before/after benchmark data attached
+- [ ] 附上了前后对比数据 · Before/after benchmark data attached
 - [ ] 没有提交 `config/machine.env`、序列号、UUID、密码、密钥、内网 IP · No machine.env, serials, UUIDs, passwords, keys or private IPs
 - [ ] 没有写固件分区 / 改 BootOrder / 放宽 NVMe 写白名单 · No firmware writes, BootOrder changes or wider NVMe write whitelist
 - [ ] 没有复制 Linux / Windows / GPL 代码进 Darwin 源码，没有提交 Apple 或厂商文件 · Clean-room; no Apple/vendor files
 - [ ] 新启动参数的默认值保持原有行为 · New boot-args default to existing behavior
-- [ ] 文档已同步三种语言（或请求协助）· Docs updated in all three languages (or help requested)
+- [ ] 文档已同步中英文（或请求协助）· Docs updated in Chinese and English (or help requested)
 - [ ] 成绩下降 > 2% 时已说明原因 · Regressions > 2% explained
-- [ ] 已列出同一根因的其他位置与删除的旧规避 · 已列出同一根因的其他位置與刪除的舊規避 · Same-cause sites and removed workarounds listed
-- [ ] 已写明未验证/`PENDING_USER` 范围 · 已寫明未驗證/`PENDING_USER` 範圍 · Untested / `PENDING_USER` scope stated
+- [ ] 已列出同一根因的其他位置与删除的旧规避 · Same-cause sites and removed workarounds listed
+- [ ] 已写明未验证/`PENDING_USER` 范围 · Untested / `PENDING_USER` scope stated
 
-## 上游复用 · 上游重用 · Upstream reuse
+## 上游复用 · Upstream reuse
 
 **开发约定**　每项新功能动手前，先查[国光原项目](https://github.com/sqlsec/Snapdragon-Hackintosh)的对应实现。按功能需要，对照实机日志核对硬件版本、内存映射和接口要求，区分实测与推断。适配初期优先直接复用已确认兼容的代码，保留许可声明。记录上游版本、复用位置和因硬件差异需要改写的部分。
-
-**開發約定**　每項新功能動手前，先查[國光原專案](https://github.com/sqlsec/Snapdragon-Hackintosh)的對應實作。依功能需要，對照實機日誌核對硬體版本、記憶體對應和介面需求，區分實測與推斷。適配初期優先直接重用已確認相容的程式碼，保留授權聲明。記錄上游版本、重用位置和因硬體差異需要改寫的部分。
 
 **Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.

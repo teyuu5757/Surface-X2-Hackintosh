@@ -1,10 +1,10 @@
 # 参与贡献
 
-**简体中文** · [繁體中文](CONTRIBUTING.zh-TW.md) · [English](CONTRIBUTING.en.md)
+**简体中文** · [English](CONTRIBUTING.en.md)
 
 **开发约定**　每项新功能动手前，先查[国光原项目](https://github.com/sqlsec/Snapdragon-Hackintosh)的对应实现。按功能需要，对照实机日志核对硬件版本、内存映射和接口要求，区分实测与推断。适配初期优先直接复用已确认兼容的代码，保留许可声明。记录上游版本、复用位置和因硬件差异需要改写的部分。
 
-感谢你愿意改进 Snapdragon Hackintosh！为了让每个改动都**可验证、可回退、可比较**，提交 PR 时请遵守下面的约定。
+感谢你愿意改进 Surface X2 Hackintosh！为了让每个改动都**可验证、可回退、可比较**，提交 PR 时请遵守下面的约定。
 
 ## PR 必须满足的条件
 
@@ -52,10 +52,11 @@
 ### 6. 代码和提交
 
 - 一个 PR 只做一件事。大改动先开 Issue 讨论。
+- 版本号按 `27.3-0.0.1` 的格式，规则和每个版本的内容见[更新记录](docs/zh-CN/changelog.md)。不再使用新的 M 编号和 rc 编号。
 - 新的启动参数写进 `config/unixnu.toml` 并在 PR 里说明，默认值必须保持原有行为。
 - 能在宿主上做单元测试的逻辑（例如 `third_party/snapdragon-hackintosh/stage1-kc/native-*/test_*.c*`），请补测试并用 ASan / UBSan 跑通。
 - 内核改动以补丁形式放进 `kernel/patches/xnu-x1e/`，并加入 `series`。
-- 改了用户可见的行为，请同步更新三种语言的文档（简体中文、繁體中文、English）。如果翻译有困难，可以在 PR 里请维护者帮忙。
+- 改了用户可见的行为，请同步更新中文和英文文档。如果翻译有困难，可以在 PR 里请维护者帮忙。
 
 ### 7. 回归、同因与证据规则
 

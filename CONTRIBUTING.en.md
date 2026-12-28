@@ -1,10 +1,10 @@
 # Contributing
 
-[简体中文](CONTRIBUTING.md) · [繁體中文](CONTRIBUTING.zh-TW.md) · **English**
+[简体中文](CONTRIBUTING.md) · **English**
 
 **Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
 
-Thanks for helping improve Snapdragon Hackintosh! So that every change can be **verified, rolled back and compared**, please follow these rules when you open a PR.
+Thanks for helping improve Surface X2 Hackintosh! So that every change can be **verified, rolled back and compared**, please follow these rules when you open a PR.
 
 ## Requirements for every PR
 
@@ -52,10 +52,11 @@ Model and RAM, macOS version and build, boot entry and boot args, commit hashes,
 ### 6. Code and commits
 
 - One topic per PR. Open an issue to discuss large changes first.
+- Versions look like `27.3-0.0.1`. The rules and what is in each version are in the [changelog](docs/en/changelog.md). Do not use new M or rc numbers.
 - Put new boot args in `config/unixnu.toml` and document them in the PR. Defaults must keep the existing behavior.
 - Logic that can be unit-tested on the host (for example `third_party/snapdragon-hackintosh/stage1-kc/native-*/test_*.c*`) needs tests that pass under ASan / UBSan.
 - Kernel changes go into `kernel/patches/xnu-x1e/` as patch files and must be added to `series`.
-- If you change user-visible behavior, update the docs in all three languages (简体中文, 繁體中文, English). If translating is a problem, ask a maintainer for help in the PR.
+- If you change user-visible behavior, update the docs in Chinese and English. If translating is a problem, ask a maintainer for help in the PR.
 
 ### 7. Regression, same-cause and evidence rules
 

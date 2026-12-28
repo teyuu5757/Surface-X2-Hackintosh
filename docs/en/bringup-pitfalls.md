@@ -2,7 +2,7 @@
 
 **Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
 
-[简体中文](../zh-CN/bringup-pitfalls.md) · [繁體中文](../zh-TW/bringup-pitfalls.md) · **English**
+[简体中文](../zh-CN/bringup-pitfalls.md) · **English**
 
 A contributor tested a Yoga Slim 7 14Q8X9 (83ED, X1P-64-100, 16 GiB) running macOS 27.3 (26C62) from December 18 to 19, 2026. This log follows their local builds from the first kernel deployment to a 90 Hz desktop with correct colors. The figures come from device logs. The sections below label conclusions drawn from code inspection as inferred. [Community report #62](https://github.com/sqlsec/Snapdragon-Hackintosh/pull/62)
 

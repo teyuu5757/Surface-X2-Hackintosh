@@ -1,139 +1,137 @@
-<h1 align="center">Snapdragon SurfaceDarwin</h1>
+<h1 align="center">Surface X2 Hackintosh</h1>
 
 <p align="center">
-  <b>Surface Pro 13 英寸第 12 版 · Darwin / macOS 27 原生启动适配</b><br>
-  Snapdragon X2 Elite · Adreno X2-85 · 16 GB RAM · 512 GB NVMe · OLED 2880 × 1920
+  让搭载骁龙 X2 的微软 Surface 设备原生运行 macOS。
 </p>
 
 <p align="center">
-  <a href="README.md">English</a> · <b>简体中文</b> · <a href="README.zh-TW.md">繁體中文</a>
+  <code>ARM64</code> <code>Snapdragon X2</code> <code>macOS 27</code> <a href="LICENSE"><code>MIT License</code></a>
 </p>
 
 <p align="center">
-  <a href="docs/zh-CN/surface-probe.md">M0 / M1 实机诊断</a> · <a href="docs/zh-CN/surface-m2.md">M2 构建与验证</a> · <a href="docs/zh-CN/surface-m3.md">M3 内存盘</a> · <a href="docs/zh-CN/surface-m4.md">M4 多核与内存</a> · <a href="docs/zh-CN/surface-m5.md">M5 USB 与 APFS</a> · <a href="docs/zh-CN/surface-m6.md">M6 平板体验</a> · <a href="docs/zh-CN/surface-m7.md">M7 GPU 加速</a> · <a href="CONTRIBUTING.md">参与贡献</a>
+  <a href="README.md">English</a> · <b>简体中文</b>
 </p>
 
-本项目的目标是让 Surface 从 UEFI 直接启动 XNU，并最终进入可操作的 macOS 桌面。`surface-pro-x2e` 只适配搭载 Snapdragon X2 Elite 的 Surface Pro 13 英寸第 12 版。XNU 采用原生 VHE EL2 启动路径，保留 EL1 路径作对照。`main` 保留上游代码，方便后续同步。
+<p align="center">
+  <a href="docs/zh-CN/changelog.md">更新记录</a> · <a href="docs/zh-CN/source-layout.md">源码结构</a> · <a href="CONTRIBUTING.md">参与贡献</a>
+</p>
 
-> [!IMPORTANT]
-> **M7 进行中 · WindowServer 和普通应用已用上 GPU（rc32）**
->
-> [measured] Surface 已从三星 T5 启动 26C60 桌面。XNU 在原生 EL2 VHE 下运行 12 核，内屏显示 Finder 和 Dock。另一个 USB-C 口可通过拓展坞接入鼠标。实机已验证电池与外接电源切换、触控、亮度调节和 Wi-Fi 连接。
->
-> [measured] QEMU 已通过 USB 键鼠交互、30 分钟桌面观察和 80 分钟运行后的 Data 离线读回。
->
-> [measured] 从 rc18 起，WindowServer 经原生路线在 Adreno X2-85 上合成：苹果的 Metal 前端接 Mesa 的 Turnip Vulkan 驱动，再接我们自己的内核提交接口。rc32 桌面和 Dock 显示正确，普通应用也用上 GPU，反复开关窗口没有再卡死，GPU 最高 572 MHz。rc27 实测指针和手动拖窗流畅；rc32 自动拖窗平均 59.3 FPS，1% 低帧 29.7 FPS，未达到 B 档。rc28 到 rc32 让电池、蓝牙、触控、Wi-Fi 检查和 GPU 各有独立驱动，互不等待：GPU 在内核启动后 6.5 秒可用（rc28 为 54.6 秒），屏幕 33–36 秒点亮（rc28 为 40.8 秒）。这条路线上睡眠和唤醒没有处理。
->
-> [M5 USB 与 APFS](docs/zh-CN/surface-m5.md) · [M6 平板体验](docs/zh-CN/surface-m6.md) · [M7 GPU 加速](docs/zh-CN/surface-m7.md) · T5 当前只有一个桌面启动项。下文 M1–M4 的按键编号仅适用于历史诊断包。
+---
 
-**开发约定**　每项新功能动手前，先查[国光原项目](https://github.com/sqlsec/Snapdragon-Hackintosh)的对应实现。按功能需要，对照实机日志核对硬件版本、内存映射和接口要求，区分实测与推断。适配初期优先直接复用已确认兼容的代码，保留许可声明。记录上游版本、复用位置和因硬件差异需要改写的部分。
+## 设备路线图
 
-## 八个开发阶段
-
-| 阶段 | 当前进度 [measured] | 验收目标 [inference] |
-| --- | --- | --- |
-| **M0** · 机器确认 | **已完成** · 已采集 Windows 硬件清单和 ACPI 摘要。 | 核对完整 SKU、CPU、内存、磁盘扇区、UEFI 版本和安全启动状态。 |
-| **M1** · 固件探针 | **实机通过** · 三轮冷启动均处于 EL2，v1.3 确认支持 VHE。 | 复测启动核、时钟、显示缓冲区和内存图，确认可返回 Windows。 |
-| **M2** · 首次内核输出 | **实机通过** · 单核、4 KiB 页、IRQ 26 计数 13，已正常返回 Windows。 | 在 Surface 上看到 `SURFACE M2 PASS`，确认单核、4 KiB 页、定时器中断计数大于零，并能返回 Windows。 |
-| **M3** · RAMDisk | **实机功能通过** · 已记录一次 `SURFACE M3 PASS`，随后正常回到 Windows。 | PID 1 启动 `probe.bin`，`wait4` 回收同一子进程，退出码 42、信号 0，确认能回到 Windows。连续三次冷启动单列为稳定性复测。 |
-| **M4** · 多核与可用内存 | **实机功能通过** · 同簇双核、跨簇双核和双簇 12 核分别通过 4、5、9 档。 | 从同簇双核扩展到跨簇全 12 核。逐核验证 IPI 和定时器，扩展可用内存时避开保留区。 |
-| **M5** · 可操作桌面 | **暂时完成** · T5 启动、内屏桌面和第二个 USB-C 口的鼠标输入已实机通过。 | 从外置 SSD 启动以上游 hosted 流程准备的 APFS 系统卷（未密封根、`lp-sip0`、预铺 cryptex 内容）。验证 WindowServer 软件渲染、USB 键鼠、文件读回、30 分钟轻载和三次冷启动。 |
-| **M6** · 平板体验 | [**本轮收尾**](docs/zh-CN/surface-m6.md) · 电源、触控、亮度和 Wi-Fi 实机可用，已收到蓝牙低功耗广播。 | 自动旋转待实现。蓝牙配对、Wi-Fi 自动重连与持续传输留待复测。键盘盖及其触控板延期。 |
-| **M7** · GPU 加速 | [**进行中 · 原生路线，rc32**](docs/zh-CN/surface-m7.md) · [measured] WindowServer 由 GPU 合成，桌面和 Dock 显示正确，普通应用也用上 GPU。自动拖窗平均 59.3 FPS、P95 17.3 ms、P99 17.7 ms，1% 低帧 29.5 FPS，未达到 B 档。 | 第一条路线（自己生成 GPU 命令，r1–rc5）实机拖窗 1.1–2.0 FPS，已搁置。原生路线，均为实机 [measured]：离屏渲染逐像素一致（rc8–rc14）；WindowServer 切到 GPU（rc18）；GPU 地址窗口扩到 3 GiB，解决内存耗尽崩溃（rc19）；按 Linux 的做法写入纹理排列寄存器，修好 Dock 乱码（rc20）；GPU 频率 310 → 572 MHz，每个命令缓冲快 1.68 倍，但帧率没有提高（rc21）。异步提交、按负载调频和温度保护已实机运行，但拖窗时 GPU 在 915 MHz 停机（rc22）。频率封顶 572 MHz，其他应用上 GPU（rc23）；上下文重置与 Linux 对齐后没有再卡死，首次测到拖窗帧率（rc24）；指针几乎跟上每次刷新（rc27）。待做：拖窗中剩余的停顿、572 MHz 以上的档位、停机恢复、睡眠唤醒。 |
-| **M8** · 其他设备 | 待开发 | 摄像头、音频、内置 NVMe（先只读）、视频编解码、NPU、USB4。 |
-| **后续独立阶段** · 电源管理 | 待实现 | 系统睡眠、GPU 空闲断电、唤醒和恢复显示。 |
-
-## 实机与模拟器分别验证了什么
-
-- **Surface 实机 [measured]**　完整 SKU 为 `Surface_Pro_13in_12th_Ed_Snapdragon_2076`，UEFI 版本为 `7.4560.155`。M1 测到 19.2 MHz 计数器和 2880 × 1920 的 BGRX8 显示缓冲区。固件入口为 `HCR_EL2=0x88000010`，支持 VHE，入口时 `E2H=0`。
-- **M2 实机 [measured]**　诊断屏显示 `CurrentEL=2 E2H=1 TGE=1 CPU=1 page=4096`、`arm_vm_init stage=3 crypto=4 GIC=1`。19.2 MHz 计时器触发了 13 次 IRQ 26，内核按设计停在根设备查找前。
-- **M3 实机 [measured]**　照片显示 AMFI 和 Sandbox 已加载，`mockfs` 根盘只读，单核、4 KiB 页。[测试 PID 1](userspace/probe/init.c) 在 EL0 执行 `/probe.bin`，XNU 与 `wait4` 的回收结果一致，均为 PID 2、状态 `0x2a00`。两个静态程序无需 dyld 共享缓存。尚未验证连续三次实机冷启动。
-- **M4 实机 [measured]** 三档均显示 `SURFACE M4 PASS`。12 核均收到定时器中断和跨核回调，完成绑定任务。PID 1 读到 12,288 MiB，全部 12 个子进程退出码为 42、信号为 0。
-- **M4 模拟 [measured]** QEMU 已通过[六档多核测试](platform/smp/profiles.py)。6、7、8 档仅在模拟器中验证。
-- **M4 回归 [measured]**　[M4 测试套件](tests/smp/)通过 14 项主机测试和 31 次模拟启动，其中包含 9 次拒绝异常输入、6 次额外的 12 GiB 复测和 1 次无调试器的 68 秒观察。
-- **回归测试 [measured]**　2026-12-24 的 [M2 测试套件](tests/kernel/)通过了 25 项主机单元测试和 25 项 QEMU 用例。[M3 测试套件](tests/userspace/)通过了 13 项主机测试和 14 次 QEMU 启动，其中 8 次验证异常输入会被拒绝。
-
-## Surface 实测记录
-
-下表只填写这台 Surface 的实测结果。空白表示尚未验收。固件识别到的硬件和 QEMU 的测试结果不计入 macOS 驱动支持。
-
-<details>
-<summary><b>硬件与系统功能</b></summary>
-
-| 项目 | 实机状态 | 测试版本与备注 |
-| --- | --- | --- |
-| CPU 多核与调频 | 12 核通过 | M4 · 两簇各 6 核，调频待测 |
-| 内存与稳定性 | 12 GiB 窗口通过 | M4 · 4 KiB 页，全容量和长期稳定性待测 |
-| Adreno X2-85 · Metal / OpenCL | WindowServer 经 Metal 由 GPU 合成；离屏 Metal 场景逐像素一致 | rc32 · 自动拖窗平均 59.3 FPS，仍有停顿，未达到 B 档。普通应用可用 GPU，OpenCL 未测 |
-| 内置 OLED · 亮度与刷新率 | 亮度调节通过 | M6 · 内屏已显示桌面，刷新率待测 |
-| 内置 NVMe / APFS |  |  |
-| 外置 SSD / APFS | 从 T5 进入桌面 | 26C60 · 已读回 Data 上的诊断日志，用户文件读写待复测 |
-| 键盘盖与触控板 |  |  |
-| 触摸屏与手写笔 | 触控通过 | M6 · 手写笔待测 |
-| USB 外设与存储 | T5 读回通过，鼠标可移动 | URS0 读回 8192 字节。URS1 通过拓展坞接入鼠标，键盘待实机验证 |
-| Wi-Fi | 实机可用（测试者反馈） | M6.6 · Tablet r15 · 26C60 · 自动重连和持续传输待测 |
-| 蓝牙 | 低功耗扫描可用 | M6.5 · r15 · 系统配对待验证，诊断工具改为手动打开 |
-| 隔空投送 |  |  |
-| 扬声器与麦克风 |  |  |
-| 电池、充电与温控 | 电池图标和外接电源切换通过 | M6 · 已采集温度，温控策略和续航待测 |
-| 前后摄像头 |  |  |
-| Hexagon NPU |  |  |
-| 视频硬件编解码 |  |  |
-| 外接显示器与触控 |  |  |
-| 雷电 / USB4 |  |  |
-| 睡眠与唤醒 | 待实现 | 后续独立阶段 |
-| iPhone 镜像、随航与接力 |  |  |
-| App Store 的 iOS / iPadOS 应用 |  |  |
-
-</details>
-
-<details>
-<summary><b>性能与流畅度</b></summary>
-
-| 测试项 | macOS | 同机 Windows | 对比与测试条件 |
-| --- | --- | --- | --- |
-| Geekbench 7 · CPU 单核 |  |  |  |
-| Geekbench 7 · CPU 多核 |  |  |  |
-| Geekbench 7 · Metal 纯 GPU |  |  |  |
-| Geekbench 7 · Metal 与 NPU 协同 |  |  |  |
-| Geekbench 7 · OpenCL |  |  |  |
-| 窗口拖动 · 平均 FPS |  |  |  |
-| 窗口拖动 · 1% low FPS |  |  |  |
-| 帧耗时超过 16 ms 的比例 |  |  |  |
-| 多应用启动时拖窗 · 平均 FPS |  |  |  |
-| GPU 显存带宽（GB/s） |  |  |  |
-| CPU 内存带宽（GB/s） |  |  |  |
-
-</details>
-
-## 开发入口
-
-| 路径 | 用途 |
+| 设备 | 状态 |
 | --- | --- |
-| [`boot/`](boot/) | 引导程序的构建、补丁和启动内存窗口 |
-| [`kernel/`](kernel/) | XNU 的补丁和构建，内核集合的链接与检查 |
-| [`platform/`](platform/) | ACPI 识别、多核、SMMU、启动交接内存、Surface 串行总线（SAM） |
-| [`drivers/`](drivers/) | 每类设备一个目录：GPU、显示、USB、存储、Wi-Fi、蓝牙、触控、传感器、电池、加密 |
-| [`userspace/`](userspace/) | 自行编译的测试 PID 1、内存盘和信任缓存 |
-| [`installer/`](installer/) | 启动盘和桌面的准备、打包与核对 |
-| [`diagnostics/`](diagnostics/) | 日志解码、拖窗测试、硬件采集工具 |
-| [`scripts/`](scripts/) | 获取参考源码，构建和检查一个候选版本 |
-| [`tests/`](tests/) | 主机测试和 QEMU 测试，按同样的功能分目录 |
-| [`third_party/`](third_party/) | 国光项目中 Surface 尚未使用的部分 |
+| Surface Pro 13 英寸（第 12 版），X2 Elite | **开发中** |
+| Surface Pro，X2 Plus | 计划中 |
+| 其他骁龙 X2 Surface 设备 | 考虑中 |
 
-旧目录与新目录的对照见[源码布局](docs/zh-CN/source-layout.md)。
+下面的内容都针对第一款。现在的代码是为它写的，也只在它上面测试过，请不要拿到其他机型上尝试。
 
-在仓库根目录用 Python 3.9 或更高版本运行主机单元测试。完整的构建依赖和模拟器用例见 [M2 验证指南](docs/zh-CN/surface-m2.md)。终屏示例和实机验收步骤见 [M3 指南](docs/zh-CN/surface-m3.md)。[M4 指南](docs/zh-CN/surface-m4.md)列出了按键 4–9 对应的配置和逐核验收方法。
+## 目前进展
+
+这不是虚拟机：XNU 由 Surface 自己的 UEFI 启动，直接驱动硬件。现在可以从外接固态硬盘启动到 macOS 桌面。访达、程序坞和普通应用都由 Adreno GPU 绘制，触控、亮度、电池和 Wi-Fi 可用。这是只在一台测试机上开发的项目，还没有睡眠、声音和摄像头，请不要装在你要用的电脑上。
+
+| | |
+| --- | --- |
+| **测试机** | Surface Pro 13 英寸第 12 版（SKU 2076）· 骁龙 X2 Elite、Adreno X2-85、16 GB |
+| **macOS** | 27.3（26C60） |
+| **下一个版本** | `27.3-0.0.1`，还没有构建 |
+| **最近的测试版** | rc32，2026-12-28 在 Surface 上运行过 |
+
+## 现在能用什么
+
+下面都是在 Surface 上实际看到的结果。写“没测过”的，就是还不知道行不行。
+
+| 功能 | 状态 | 说明 |
+| --- | --- | --- |
+| 启动 | 可用 | 从外接三星 T5 启动。内核启动后 33–36 秒点亮屏幕 |
+| 处理器和内存 | 可用 | 12 个核心全部运行。16 GB 内存中 macOS 能用 12 GB。没有调频 |
+| 图形 | 可用，偶有停顿 | WindowServer 和应用都用 GPU，最高 572 MHz。见[拖动窗口](#拖动窗口) |
+| 内置屏幕 | 可用 | 2880 × 1920，60 Hz。面板支持的 120 Hz 还没有用上 |
+| 触控 | 可用 | 单指，当作指针使用。触控笔没测过 |
+| 亮度 | 可用 | rc32 改过驱动后，还没有再次确认手动调节 |
+| 电池和温度 | 可用 | 显示电量和是否接通电源。续航没测过 |
+| Wi-Fi | 可用 | 能搜索和加入网络。自动重连和长时间传输没测过 |
+| 蓝牙 | 部分可用 | 能搜到附近的设备。配对没测过 |
+| USB | 部分可用 | 启动盘，以及另一个接口上经集线器连接的鼠标。键盘没测过 |
+
+**还不能用：** 睡眠和唤醒、扬声器和麦克风、摄像头、内置固态硬盘、键盘盖和触控板、自动旋转、外接显示器、USB4、视频硬件解码、NPU。声音和摄像头的早期工作在单独的分支上，没有合并。
+
+### 拖动窗口
+
+用 [`SurfaceDrag`](diagnostics/drag.m) 测量，它会自动移动一个窗口 15 秒。
+
+| | rc32 | 目标 |
+| --- | ---: | ---: |
+| 平均 | 59.3 FPS | ≥ 55 |
+| 95% 的帧不超过 | 17.2 毫秒 | ≤ 21 |
+| 99% 的帧不超过 | 17.7 毫秒 | ≤ 35 |
+| 最慢的 1% | 29.7 FPS | ≥ 42.7 |
+
+最后一项没有达到：还有几次停顿，最长约 50 毫秒。其中一半是 WindowServer 交出画面晚了，另一半是测试程序自己移动窗口晚了，没有一次是 GPU 慢。
+
+## 工作原理
+
+```
+Surface UEFI
+  └─ UniXNU、DarwinBoot     先是启动菜单，再由引导程序加载内核，并交给它固件掌握的硬件信息
+       └─ XNU               运行在 EL2，使用全部 12 个核心
+                 ├─ 我们的驱动     每个设备一个，互不等待
+                 └─ macOS 27.3     WindowServer 和应用
+                      └─ Metal → Vulkan（Mesa Turnip）→ 我们的 GPU 驱动
+```
+
+- **内核**是苹果开源的 XNU，加上针对这颗芯片的补丁。macOS 本身是苹果的。
+- **设备**各有独立的驱动：显示、GPU、电池、蓝牙、触控、Wi-Fi、USB。它们同时启动，一个出错不会拖住其他的。
+- **图形**从苹果的 Metal 转换成 Vulkan，经过 Mesa 的开源 Adreno 驱动，再到我们自己的内核驱动。
+
+## 版本号
+
+版本号由两部分组成，前面是对应的 macOS，后面是我们的移植版本：
+
+```
+27.3-0.0.1
+└┬─┘ └─┬─┘
+macOS  移植版本
+```
+
+以前按阶段（M0–M8）和候选版（rc1–rc32）计数，到 rc32 为止。`27.3-0.0.1` 从 rc32 接着做。两边的内容都在[更新记录](docs/zh-CN/changelog.md)里。
+
+## 参与开发
+
+| 目录 | 内容 |
+| --- | --- |
+| [`boot/`](boot/) | 引导程序和它的补丁 |
+| [`kernel/`](kernel/) | XNU 补丁，以及把内核和驱动构建在一起 |
+| [`platform/`](platform/) | 设备启动之前这台机器需要的部分：固件表、处理器、内存、电池背后的串行集线器 |
+| [`drivers/`](drivers/) | 每类设备一个目录 |
+| [`installer/`](installer/) | 准备和检查启动盘 |
+| [`diagnostics/`](diagnostics/) | 日志解读和拖窗测试 |
+| [`scripts/`](scripts/) | 构建和检查一个版本 |
+| [`tests/`](tests/) | 在 Mac 或 QEMU 上运行的测试 |
+| [`userspace/`](userspace/) | 不进 macOS 时用来验证启动的小程序 |
+| [`third_party/`](third_party/) | Surface 还没有用到的上游代码 |
+
+运行测试需要 Python 3.9 或更高版本，以及 Xcode 命令行工具：
 
 ```sh
 zsh scripts/release/tests.sh
 ```
 
+构建一个版本还需要 Linux 容器，以及仓库里没有的文件：苹果的 macOS，和你自己那台 Surface 的固件。步骤见[源码结构](docs/zh-CN/source-layout.md)。
+
 > [!WARNING]
-> 仅在外置介质上进行有人值守的诊断，保留原有系统和恢复入口。不要在 Surface 上运行上游机型的分区或部署脚本。虚拟机专用 EFI、内核集合、信任缓存和测试镜像仅供本地验证，不得写入实机启动盘。
+> 只在出了问题也能承受的机器上尝试，从外接硬盘启动，并保留回到 Windows 的办法。绝不要写固件分区，也不要改启动顺序。上游项目的分区和部署脚本是给另一款笔记本用的，不要在 Surface 上运行。
 
-## 上游与许可
+### 过程记录
 
-本分支基于国光（sqlsec）的 [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh)。感谢 [UniXNU](https://github.com/UniXNU)、[macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)、[Snapintosh](https://github.com/Snapintosh)、[xnulinux](https://github.com/AFK-surf/xnulinux)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa) 和 [Apple XNU](https://github.com/apple-oss-distributions/xnu) 等上游项目。也感谢 [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[yzddmr6](https://github.com/yzddmr6)、[CyberK1911](https://github.com/CyberK1911) 和 [mccding](https://github.com/mccding) 的贡献。更多来源见[依赖清单](scripts/fetch-refs.sh)。
+每一步试过什么、测到什么：[启动和硬件检查](docs/zh-CN/surface-probe.md) · [内核](docs/zh-CN/surface-m2.md) · [最初的程序](docs/zh-CN/surface-m3.md) · [处理器和内存](docs/zh-CN/surface-m4.md) · [USB 和启动盘](docs/zh-CN/surface-m5.md) · [电池、触控、Wi-Fi 和蓝牙](docs/zh-CN/surface-m6.md) · [GPU、显示和启动时间](docs/zh-CN/surface-m7.md)
 
-原创代码采用 [MIT 许可证](LICENSE)。第三方代码保留各自的许可和版权声明，详见 [NOTICE](NOTICE)。本仓库不分发 Apple 系统文件或厂商固件。
+下面几页来自上游项目，讲的是联想 Yoga Slim 7x，不是 Surface：[架构](docs/zh-CN/architecture.md) · [安装指南](docs/zh-CN/install.md) · [跑分](docs/zh-CN/benchmarks.md) · [启动踩坑](docs/zh-CN/bringup-pitfalls.md) · [NPU](docs/zh-CN/npu.md) · [USB 3 方向](docs/zh-CN/usb3-orientation.md)和[吞吐](docs/zh-CN/usb3-throughput.md)
+
+## 致谢与许可
+
+本项目建立在 sqlsec（国光）的 [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) 之上，这里的许多驱动都从它起步。同时使用了这些项目和作者的成果：[UniXNU](https://github.com/UniXNU)、[macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)、[Snapintosh](https://github.com/Snapintosh)、[xnulinux](https://github.com/AFK-surf/xnulinux)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa)、[Apple XNU](https://github.com/apple-oss-distributions/xnu)、[lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[yzddmr6](https://github.com/yzddmr6)、[CyberK1911](https://github.com/CyberK1911) 和 [mccding](https://github.com/mccding)。完整来源见 [`scripts/fetch-refs.sh`](scripts/fetch-refs.sh)。
+
+我们自己的代码采用 [MIT 许可证](LICENSE)，其他人的代码保留原许可证，见 [NOTICE](NOTICE)。仓库不含苹果系统文件和厂商固件。本项目与苹果、微软、高通均无关联。

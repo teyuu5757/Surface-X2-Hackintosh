@@ -1,139 +1,137 @@
-<h1 align="center">Snapdragon SurfaceDarwin</h1>
+<h1 align="center">Surface X2 Hackintosh</h1>
 
 <p align="center">
-  <b>Surface Pro 13-inch, 12th Edition · Native Darwin and macOS 27 port</b><br>
-  Snapdragon X2 Elite · Adreno X2-85 · 16 GB RAM · 512 GB NVMe · OLED 2880 × 1920
+  Bringing native macOS to Snapdragon X2-powered Microsoft Surface devices.
 </p>
 
 <p align="center">
-  <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a>
+  <code>ARM64</code> <code>Snapdragon X2</code> <code>macOS 27</code> <a href="LICENSE"><code>MIT License</code></a>
 </p>
 
 <p align="center">
-  <a href="docs/en/surface-probe.md">M0 / M1 hardware diagnostics</a> · <a href="docs/en/surface-m2.md">M2 build and tests</a> · <a href="docs/en/surface-m3.md">M3 RAM disk</a> · <a href="docs/en/surface-m4.md">M4 SMP and memory</a> · <a href="docs/en/surface-m5.md">M5 USB and APFS</a> · <a href="docs/en/surface-m6.md">M6 tablet features</a> · <a href="docs/en/surface-m7.md">M7 GPU acceleration</a> · <a href="CONTRIBUTING.en.md">Contributing</a>
+  <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desktop. The `surface-pro-x2e` branch targets only the 13-inch Surface Pro, 12th Edition with Snapdragon X2 Elite. XNU uses native VHE at EL2. We keep the EL1 path for comparison and reserve `main` for upstream updates.
+<p align="center">
+  <a href="docs/en/changelog.md">Changelog</a> · <a href="docs/en/source-layout.md">Source layout</a> · <a href="CONTRIBUTING.en.md">Contributing</a>
+</p>
 
-> [!IMPORTANT]
-> **M7 in progress · WindowServer and ordinary apps use the GPU (rc32)**
->
-> [measured] The Surface boots the 26C60 desktop from a Samsung T5. XNU runs on all 12 cores at EL2 with VHE. The internal display shows Finder and the Dock. A mouse works through a hub on the other USB-C port. Hardware tests also confirmed battery and external power transitions, touch, brightness adjustment and Wi-Fi association.
->
-> [measured] QEMU passed USB keyboard and mouse checks, a 30-minute desktop observation and offline Data readback after an 80-minute run.
->
-> [measured] Since rc18 WindowServer composes on the Adreno X2-85 through the native route: Apple's Metal front end over the Mesa Turnip Vulkan driver and a kernel submission interface of our own. With rc32 the desktop and the Dock are right, ordinary apps use the GPU too, opening and closing windows many times no longer froze it, and the GPU runs at up to 572 MHz. The pointer and dragging by hand were smooth with rc27; the automatic drag of rc32 averages 59.3 FPS with a 1% low of 29.7 FPS: tier B is not reached. rc28 to rc32 give the battery, Bluetooth, touch, Wi-Fi's check and the GPU drivers of their own that do not wait for each other: the GPU is ready 6.5 s after the start of the kernel (54.6 with rc28), the display is lit at 33–36 s (40.8). Sleep and wake are not handled on this route.
->
-> [M5 USB and APFS](docs/en/surface-m5.md) · [M6 tablet features](docs/en/surface-m6.md) · [M7 GPU acceleration](docs/en/surface-m7.md) · The T5 has a single desktop boot entry. M1–M4 key numbers below apply to archived diagnostic packages.
+---
 
-**Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
+## Device Roadmap
 
-## Eight development milestones
-
-| Milestone | Progress [measured] | Acceptance criteria [inference] |
-| --- | --- | --- |
-| **M0** · Device inventory | **Complete** · Windows hardware inventory and ACPI summary collected. | Confirm the full SKU, CPU, memory, sector sizes, UEFI version and Secure Boot state. |
-| **M1** · Firmware probe | **Passed on hardware** · Three cold boots entered EL2. Probe v1.3 confirmed VHE support. | Recheck the boot CPU, counter, framebuffer and memory map. Verify that Windows boots again. |
-| **M2** · First kernel output | **Passed on hardware** · One CPU, 4 KiB pages, 13 IRQ 26 interrupts and a normal return to Windows. | Observe `SURFACE M2 PASS` on the Surface with one CPU, 4 KiB pages and a positive timer interrupt count. Boot Windows again. |
-| **M3** · RAM disk | **Functional test passed on hardware** · One documented `SURFACE M3 PASS` and a normal return to Windows. | PID 1 starts `probe.bin` and `wait4` reaps that child with exit code 42 and signal 0. Check the return to Windows. Three consecutive cold boots remain a separate stability check. |
-| **M4** · SMP and usable memory | **Hardware passed** · Keys 4, 5 and 9 passed with two cores in one cluster, two across clusters and all 12 cores respectively. | Bring up two cores in one cluster, then span clusters and reach all 12 cores. Verify per-core IPIs and timers. Keep reserved ranges out of usable memory. |
-| **M5** · Usable desktop | **Complete for now** · Hardware tests confirmed T5 boot, the desktop on the internal screen and mouse input on the second USB-C port. | Boot an external APFS system volume prepared with the upstream hosted flow (unsealed root, `lp-sip0`, staged cryptex contents). Verify WindowServer software composition, USB input and file readback during 30 minutes of light use and across three cold boots. |
-| **M6** · Tablet features | [**Current round complete**](docs/en/surface-m6.md) · Power, touch, brightness and Wi-Fi work on hardware. Bluetooth LE reception is confirmed. | Automatic rotation remains unimplemented. Bluetooth pairing, Wi-Fi reconnection and sustained transfers await testing. Type Cover and trackpad work is deferred. |
-| **M7** · GPU acceleration | [**In progress · native route, rc32**](docs/en/surface-m7.md) · [measured] WindowServer composes on the GPU with the desktop and the Dock right, and ordinary apps use the GPU too. The automatic drag averages 59.3 FPS, P95 17.3 ms, P99 17.7 ms, 1% low 29.5 FPS; tier B is not reached. | The first route (our own command generation, r1–rc5) reached 1.1–2.0 FPS of dragging on Surface and was set aside. Native route, each [measured] on Surface: off-screen rendering pixel-exact (rc8–rc14); WindowServer on the GPU (rc18); a GPU address window of 3 GiB ends the out-of-memory crash (rc19); texture layout registers written as Linux writes them fix the garbled Dock (rc20); GPU frequency 310 → 572 MHz makes a command buffer 1.68 times faster without raising the frame rate (rc21). Asynchronous submission and frequency scaling with a thermal guard have run on Surface, but the GPU hung at 915 MHz during a drag (rc22). A cap at 572 MHz and other apps on the GPU (rc23); with the context reset as on Linux it has not frozen again, and the drag frame rate was measured for the first time (rc24). The pointer now follows nearly every refresh (rc27). Open: the last pauses while dragging, rows above 572 MHz, recovery from a hang, sleep and wake. |
-| **M8** · Other devices | Planned | Camera, audio, internal NVMe (read-only first), video codecs, NPU and USB4. |
-| **Dedicated future phase** · Power management | Pending | System sleep, GPU idle power-down, wake and display restoration. |
-
-## Hardware and emulator evidence
-
-- **Surface hardware [measured]** The test unit reports SKU `Surface_Pro_13in_12th_Ed_Snapdragon_2076` and UEFI `7.4560.155`. M1 measured a 19.2 MHz counter and a 2880 × 1920 BGRX8 framebuffer. Firmware entered with `HCR_EL2=0x88000010`. The CPU supports VHE and starts with `E2H=0`.
-- **M2 hardware [measured]** The diagnostic screen reported `CurrentEL=2 E2H=1 TGE=1 CPU=1 page=4096` and `arm_vm_init stage=3 crypto=4 GIC=1`. The 19.2 MHz timer delivered 13 IRQ 26 interrupts. The kernel stopped before root discovery as designed.
-- **M3 hardware [measured]** The photographed boot shows AMFI and Sandbox loaded, a read-only `mockfs` root, one CPU and 4 KiB pages. The [test PID 1](userspace/probe/init.c) ran `/probe.bin` at EL0. XNU and `wait4` both reported PID 2 and status `0x2a00`. The static programs require no dyld shared cache. Three consecutive cold boots have not been verified.
-- **M4 hardware [measured]** All three profiles tested on the Surface showed `SURFACE M4 PASS`. All 12 cores took timer interrupts, received cross-calls and ran bound workers. PID 1 reported 12,288 MiB and reaped 12 children with exit code 42 and signal 0.
-- **M4 simulation [measured]** All six [SMP profiles](platform/smp/profiles.py) passed in QEMU. Keys 6, 7 and 8 have simulator results only.
-- **M4 regression [measured]** The [M4 suite](tests/smp/) passed 14 host tests and 31 simulated boots, including nine refusals, six extra 12 GiB runs and a 68-second observation without a debugger.
-- **Regression tests [measured]** The [M2 test suite](tests/kernel/) passed 25 host unit tests and 25 QEMU cases on 2026-12-24. The [M3 suite](tests/userspace/) passed 13 host tests and 14 QEMU boots, including eight rejection cases.
-
-## Surface test results
-
-These tables are reserved for measurements on the target Surface. Blank cells mean verification is pending. Firmware detection and QEMU tests alone do not establish macOS driver support.
-
-<details>
-<summary><b>Hardware and system features</b></summary>
-
-| Feature | Device result | Test build and notes |
-| --- | --- | --- |
-| CPU cores and frequency scaling | 12 cores passed | M4 · Six cores per cluster. Frequency scaling remains untested. |
-| Memory and stability | 12 GiB window passed | M4 · 4 KiB pages. Full capacity and sustained load remain untested. |
-| Adreno X2-85 · Metal / OpenCL | WindowServer composes on the GPU through Metal; off-screen Metal scenes pixel-exact | rc32 · Automatic drag averages 59.3 FPS but still has pauses, short of tier B. Ordinary apps can use the GPU. OpenCL untested |
-| Internal OLED · brightness and refresh rates | Brightness adjustment passed | M6 · Desktop visible on the internal display. Refresh rates remain untested. |
-| Internal NVMe / APFS |  |  |
-| External SSD / APFS | Booted from the T5 | 26C60 · Data journals were read back. User file write and readback tests are pending. |
-| Keyboard cover and trackpad |  |  |
-| Touchscreen and pen | Touch input confirmed | M6 · Pen input remains untested. |
-| USB peripherals and storage | T5 readback and pointer movement confirmed | URS0 read back 8192 bytes. The mouse works through the URS1 hub. Keyboard input awaits a hardware test. |
-| Wi-Fi | Working on hardware (tester report) | M6.6 · Tablet r15 · 26C60 · Automatic reconnection and sustained transfers remain untested. |
-| Bluetooth | LE discovery verified | M6.5 · r15 · System pairing pending. Launch the diagnostic app manually. |
-| AirDrop |  |  |
-| Speakers and microphones |  |  |
-| Battery, charging and thermals | Battery icon and external power transitions confirmed | M6 · Temperature readings captured. Thermal control and battery life remain untested. |
-| Front and rear cameras |  |  |
-| Hexagon NPU |  |  |
-| Hardware video encoding and decoding |  |  |
-| External displays and touch |  |  |
-| Thunderbolt / USB4 |  |  |
-| Sleep and wake | Pending | Dedicated future phase |
-| iPhone Mirroring, Sidecar and Handoff |  |  |
-| App Store iOS / iPadOS apps |  |  |
-
-</details>
-
-<details>
-<summary><b>Performance and frame pacing</b></summary>
-
-| Test | macOS | Windows on the same device | Comparison and conditions |
-| --- | --- | --- | --- |
-| Geekbench 7 · CPU single-core |  |  |  |
-| Geekbench 7 · CPU multi-core |  |  |  |
-| Geekbench 7 · Metal, GPU only |  |  |  |
-| Geekbench 7 · Metal with NPU offload |  |  |  |
-| Geekbench 7 · OpenCL |  |  |  |
-| Window dragging · mean FPS |  |  |  |
-| Window dragging · 1% low FPS |  |  |  |
-| Frames over 16 ms (%) |  |  |  |
-| Window dragging during app launches · mean FPS |  |  |  |
-| GPU memory bandwidth (GB/s) |  |  |  |
-| CPU memory bandwidth (GB/s) |  |  |  |
-
-</details>
-
-## Development
-
-| Path | Purpose |
+| Device | Status |
 | --- | --- |
-| [`boot/`](boot/) | Loader build and patches, boot memory window |
-| [`kernel/`](kernel/) | XNU patches and build, linking and checking the kernel collection |
-| [`platform/`](platform/) | ACPI matching, CPU start-up, SMMU, memory handed over by the loader, the Surface serial hub (SAM) |
-| [`drivers/`](drivers/) | One folder for each kind of device: GPU, display, USB, storage, Wi-Fi, Bluetooth, touch, sensors, battery, crypto |
-| [`userspace/`](userspace/) | Our own test PID 1, RAM disks and trust caches |
-| [`installer/`](installer/) | Preparing, staging and checking boot media and the desktop |
-| [`diagnostics/`](diagnostics/) | Log decoders, the window drag test, hardware collectors |
-| [`scripts/`](scripts/) | Fetching reference sources, building and checking a candidate |
-| [`tests/`](tests/) | Host and QEMU tests, in folders of the same names |
-| [`third_party/`](third_party/) | The parts of the upstream project that the Surface does not use yet |
+| Surface Pro 13″ (12th Edition), X2 Elite | **In development** |
+| Surface Pro, X2 Plus | Planned |
+| Other Snapdragon X2 Surface devices | Under consideration |
 
-[Source layout](docs/en/source-layout.md) maps the folders of earlier versions to these.
+Everything below is about the first one. The code is written for that machine and has only been tested on it: do not try it on another model.
 
-Run the host unit tests with Python 3.9 or later from the repository root. The [M2 test guide](docs/en/surface-m2.md) lists build dependencies and emulator cases. See the [M3 guide](docs/en/surface-m3.md) for the boot screen and hardware acceptance steps. The [M4 guide](docs/en/surface-m4.md) maps keys 4–9 to test profiles and explains the per-CPU report.
+## Where it stands
+
+There is no virtual machine: XNU starts from the Surface's own UEFI and drives the hardware itself. It boots to the macOS desktop from an external SSD. Finder, the Dock and ordinary apps draw on the Adreno GPU, and touch, brightness, the battery and Wi-Fi work. It is a development project on one test machine, not something to install on a computer you need: there is no sleep, no sound and no camera yet.
+
+| | |
+| --- | --- |
+| **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
+| **macOS** | 27.3 (26C60) |
+| **Next version** | `27.3-0.0.1`, not built yet |
+| **Last test build** | rc32, run on the Surface on 2026-12-28 |
+
+## What works
+
+Everything here was seen on the Surface itself. "Not tested" means just that.
+
+| Feature | State | Details |
+| --- | --- | --- |
+| Starting up | Works | From an external Samsung T5. The display is lit 33–36 s after the kernel starts |
+| Processor and memory | Works | All 12 cores. macOS gets 12 of the 16 GB. No frequency scaling |
+| Graphics | Works, with pauses | WindowServer and apps use the GPU, at up to 572 MHz. See [Dragging a window](#dragging-a-window) |
+| Internal display | Works | 2880 × 1920 at 60 Hz. The panel's 120 Hz is not used |
+| Touch | Works | One finger, as a pointer. The pen is not tested |
+| Brightness | Works | Adjusting it by hand has not been checked again since the driver changed in rc32 |
+| Battery and temperatures | Works | Charge level, charger connected or not. Battery life is not tested |
+| Wi-Fi | Works | Finds and joins networks. Reconnecting by itself and long transfers are not tested |
+| Bluetooth | Partly | Finds nearby devices. Pairing is not tested |
+| USB | Partly | The startup disk, and a mouse on a hub at the other port. A keyboard is not tested |
+
+**Not working yet:** sleep and wake, speakers and microphones, cameras, the internal SSD, the keyboard cover and its trackpad, automatic rotation, external displays, USB4, video decoding in hardware and the NPU. Early work on sound and the cameras is on a branch of its own and not merged.
+
+### Dragging a window
+
+Measured with [`SurfaceDrag`](diagnostics/drag.m), which moves a window by itself for 15 seconds.
+
+| | rc32 | Goal |
+| --- | ---: | ---: |
+| Average | 59.3 FPS | ≥ 55 |
+| 95 % of frames within | 17.2 ms | ≤ 21 |
+| 99 % of frames within | 17.7 ms | ≤ 35 |
+| Slowest 1 % of frames | 29.7 FPS | ≥ 42.7 |
+
+The last goal is not reached: a few pauses of up to 50 ms remain. In half of them WindowServer hands over its frame late, and in the others the test itself moves the window late. The GPU was not slow in any of them.
+
+## How it works
+
+```
+Surface UEFI
+  └─ UniXNU, DarwinBoot     the boot menu, then the loader: it hands the kernel what the firmware knows
+       └─ XNU               runs at EL2, on all 12 cores
+                 ├─ our drivers     one for each device, none waits for another
+                 └─ macOS 27.3      WindowServer and apps
+                      └─ Metal → Vulkan (Mesa Turnip) → our GPU driver
+```
+
+- **The kernel** is Apple's open-source XNU with patches for this chip. macOS itself is Apple's.
+- **Devices** have drivers of their own for the display, GPU, battery, Bluetooth, touch, Wi-Fi and USB. They start side by side, so that one that fails does not hold up the rest.
+- **Graphics** go from Apple's Metal through a translation to Vulkan, then through Mesa's open-source Adreno driver to our own kernel driver.
+
+## Versions
+
+A version names the macOS it is for, then our port:
+
+```
+27.3-0.0.1
+└┬─┘ └─┬─┘
+macOS  our port
+```
+
+Earlier work was counted in milestones (M0–M8) and release candidates (rc1–rc32). That count ends with rc32, and `27.3-0.0.1` continues from it. The [changelog](docs/en/changelog.md) has both.
+
+## Working on it
+
+| Folder | What is in it |
+| --- | --- |
+| [`boot/`](boot/) | The loader and its patches |
+| [`kernel/`](kernel/) | XNU patches, and building the kernel with its drivers |
+| [`platform/`](platform/) | What this machine needs before its devices: firmware tables, processors, memory, the serial hub behind the battery |
+| [`drivers/`](drivers/) | One folder for each kind of device |
+| [`installer/`](installer/) | Preparing and checking the startup disk |
+| [`diagnostics/`](diagnostics/) | Reading the logs, and the window test |
+| [`scripts/`](scripts/) | Building and checking a version |
+| [`tests/`](tests/) | Tests that run on a Mac or in QEMU |
+| [`userspace/`](userspace/) | Small programs for starting without macOS |
+| [`third_party/`](third_party/) | Upstream code that the Surface does not use yet |
+
+The tests need Python 3.9 or later and Xcode's command line tools:
 
 ```sh
 zsh scripts/release/tests.sh
 ```
 
+Building a version also needs a Linux container and files that are not in this repository: macOS from Apple, and the firmware from your own Surface. [Source layout](docs/en/source-layout.md) has the steps.
+
 > [!WARNING]
-> Run supervised diagnostics from external media and preserve the existing system and recovery paths. Keep upstream partitioning and deployment scripts off the Surface. VM-specific EFI builds, kernel collections, trust caches and test images are for local testing only. Keep them off physical boot media.
+> Try this only on a machine you can afford to lose, from an external disk, with a way back to Windows. Never write to the firmware's partitions or change the boot order. The upstream project's partitioning and deployment scripts are for another laptop: do not run them on a Surface.
 
-## Upstream projects and licensing
+### Records
 
-This branch builds on [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) by sqlsec. Thanks to [UniXNU](https://github.com/UniXNU), [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM), [Snapintosh](https://github.com/Snapintosh), [xnulinux](https://github.com/AFK-surf/xnulinux), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [Apple XNU](https://github.com/apple-oss-distributions/xnu), [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro), [yzddmr6](https://github.com/yzddmr6), [CyberK1911](https://github.com/CyberK1911) and [mccding](https://github.com/mccding). See the [dependency list](scripts/fetch-refs.sh) for additional sources.
+What was tried and measured, step by step: [starting and hardware checks](docs/en/surface-probe.md) · [kernel](docs/en/surface-m2.md) · [first programs](docs/en/surface-m3.md) · [processors and memory](docs/en/surface-m4.md) · [USB and the startup disk](docs/en/surface-m5.md) · [battery, touch, Wi-Fi and Bluetooth](docs/en/surface-m6.md) · [GPU, display and startup time](docs/en/surface-m7.md)
 
-Original code is available under the [MIT License](LICENSE). Third-party code retains its own licenses and copyright notices. See [NOTICE](NOTICE). This repository does not distribute Apple system files or vendor firmware.
+These pages come from the upstream project and describe a Lenovo Yoga Slim 7x, not the Surface: [architecture](docs/en/architecture.md) · [install guide](docs/en/install.md) · [benchmarks](docs/en/benchmarks.md) · [bring-up pitfalls](docs/en/bringup-pitfalls.md) · [NPU](docs/en/npu.md) · [USB 3 orientation](docs/en/usb3-orientation.md) and [throughput](docs/en/usb3-throughput.md)
+
+## Thanks and license
+
+This project builds on [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) by sqlsec (Guoguang): many drivers here started from that project. It also uses the work of [UniXNU](https://github.com/UniXNU), [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM), [Snapintosh](https://github.com/Snapintosh), [xnulinux](https://github.com/AFK-surf/xnulinux), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [Apple XNU](https://github.com/apple-oss-distributions/xnu), [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro), [yzddmr6](https://github.com/yzddmr6), [CyberK1911](https://github.com/CyberK1911) and [mccding](https://github.com/mccding). [`scripts/fetch-refs.sh`](scripts/fetch-refs.sh) lists the sources.
+
+Our own code is under the [MIT License](LICENSE). Code from others keeps its license, see [NOTICE](NOTICE). The repository contains no Apple system files and no vendor firmware. The project is not affiliated with Apple, Microsoft or Qualcomm.
