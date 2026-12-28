@@ -30,9 +30,11 @@ M numbers are kept for the roadmap, milestones, Git history and tags, test recor
 
 ## Files with more than one function
 
-- `platform/sam/SurfaceSAM.cpp` starts touch, Bluetooth and the radio checks besides SAM.
+- `platform/SurfacePlatform.cpp` keeps the loader's memory map and the shared clocks and passes on the lines of their journal, for the other drivers, which reach it through `platform/Platform.h`.
+- `diagnostics/SurfaceJournal.cpp` writes the tablet's journal for SAM, Bluetooth, touch and the radio check, each of which is a driver of its own.
 - `drivers/usb/SurfaceHost.cpp` handles both USB and the storage mapping of the boot disk.
-- `drivers/display/SurfaceDisplay.cpp` also starts the GPU's worker thread.
+- `drivers/gpu/SurfaceGPU.cpp` is the GPU's own service and starts its worker thread. It is linked into the display's extension, because the two share one structure (`SurfaceGPU.h`).
+- `drivers/display/SurfacePanel.cpp` handles the panel's brightness and the touch driver's requests, apart from the display's driver in the same extension.
 
 ## Upstream code
 

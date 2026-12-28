@@ -2,7 +2,76 @@
 
 **Development rule** Before starting any feature, inspect [Guoguang’s upstream project](https://github.com/sqlsec/Snapdragon-Hackintosh). Check the target hardware revision, memory mappings and interface requirements against device logs where applicable. Distinguish measurements from assumptions. During initial bring-up, reuse compatible code directly and retain license notices. Record the revision, reused paths and any hardware differences that require changes.
 
-**M7 · WindowServer and ordinary apps use the GPU through the native route (Metal front end, Turnip, our kernel interface), and the desktop and Dock are right. With rc27 the pointer and dragging by hand are smooth and the automatic drag averages 59.3 FPS, but its 1% low is 29.5 FPS: tier B is not reached.** Stages of the native route: 0 host build (done), 1 kernel submission with off-screen tests (done, rc11), 2 WindowServer on the route (desktop right since rc20; drag frame rate first measured with rc24), 3 frequency, asynchronous submission and frame pacing (begun with rc21; rc22 and rc23 froze on the Surface, rc24 has not; nor has rc25; rc26 reset during boot; rc27 runs), 4 other apps on the GPU (working on the Surface since rc23). The sections below run from the newest build back to the first route (r1–rc5), which reached 1.1–2.0 FPS of dragging and was set aside. One boot entry retains the hardware cursor and [CPU Metal][desktop] recovery path. In-app shaders are separate. Other peripherals move to M8.
+**M7 · WindowServer and ordinary apps use the GPU through the native route (Metal front end, Turnip, our kernel interface), and the desktop and Dock are right. With rc27 the pointer and dragging by hand are smooth and the automatic drag averages 59.3 FPS, but its 1% low is 29.5 FPS: tier B is not reached.** Stages of the native route: 0 host build (done), 1 kernel submission with off-screen tests (done, rc11), 2 WindowServer on the route (desktop right since rc20; drag frame rate first measured with rc24), 3 frequency, asynchronous submission and frame pacing (begun with rc21; rc22 and rc23 froze on the Surface, rc24 has not; nor has rc25; rc26 reset during boot; rc27 runs; rc28 to rc32 change the order of start-up: all run), 4 other apps on the GPU (working on the Surface since rc23). The sections below run from the newest build back to the first route (r1–rc5), which reached 1.1–2.0 FPS of dragging and was set aside. One boot entry retains the hardware cursor and [CPU Metal][desktop] recovery path. In-app shaders are separate. Other peripherals move to M8.
+
+## Start-up · The display's driver only displays (rc32, run on Surface: works as rc31, touch works)
+
+- The thread that shows the frames no longer prints about swaps, writes statistics to the resource service or copies the backlight's. It counts in memory (`DisplayStats.h`), and the GPU's journal reads that as the new line `M7 screen`. The panel line of the tablet's journal asks the backlight's service itself.
+- New `SurfacePanel`: the panel's identity, its brightness, and what the touch driver asks for at the edge of the glass, on a thread of its own. Until rc31 the tick that shows the frames looked for a brightness request ten times a second and for a rotation five times. [upstream docs] The backlight's service and its thread for the hardware are Guoguang's `X1EBacklight` (eaa3489), as before.
+- The way of a frame, the pointer, the tick and the direct scanout are unchanged.
+- [measured, source] Of 18 places where the driver printed 5 are left: that it is online, the first frame, and three failures. It no longer reads or writes the resource service.
+- [measured, Mac] Tests, the journal's replay and the display build for the virtual machine pass.
+- [measured, Surface, rc32] It runs: 2654 frames counted, 0.6 ms on average on the display's thread, 3 of them over 16.7 ms. All 2693 submissions completed, 44.6 °C at most, no new WindowServer crash. Touch gave 76 reports and 5 contacts without an error.
+- [measured, Surface, rc32] The system's own change of brightness at start-up went through the new path, 34 writes without an error. No brightness, edge or rotation request came after that; the log cannot tell whether nobody asked.
+- [measured, Surface, rc32] Automatic drag: 59.3 FPS on average, 1% low 29.7 FPS, as with rc27 and rc31, short of tier B. The work moved off the display's thread was not the cause of the pauses.
+- [measured, Surface, rc32] Display lit at 36.0 s (33.4 with rc31). WindowServer asked for the GPU 3.6 s after that, 1.3 s in the four builds before; one start, the reason is not known.
+
+## Start-up · Bluetooth and touch have drivers of their own (rc31, run on Surface: all devices ready by themselves, display lit at 33.4 s)
+
+- `SurfaceBluetooth` and `SurfaceTouch` are drivers of their own, each with its thread. `SurfaceSAM` keeps the battery and the temperatures alone. They start with the boot disk's controller, in any order, and none waits for another. [upstream docs] Guoguang (eaa3489) also has separate drivers for Bluetooth and input.
+- Until rc30 the SAM's driver looked at Wi-Fi's hardware first, then brought up Bluetooth, then touch, and only then read the battery. One that hung held up the rest.
+- [measured, source] Bluetooth and touch are two engines of one serial controller, which is why they ran one after the other. Their engines, pins and clock roots are apart; all they share is the clock votes, which the platform's driver has changed under a lock since rc28.
+- The read-only look at the Wi-Fi hardware is now `SurfaceRadio`, in `drivers/wifi/`. It lets the Wi-Fi driver start as before.
+- `SurfaceJournal` is the one writer of `surface-m61-*.log`. The drivers hand it their lines through the platform's driver, so a device that hangs does not stop the record of the others, and none waits for the disk.
+- The lines `motion` and `sources` are gone: automatic rotation was never started.
+- [measured, Mac] The kernel collection links with the six drivers. The largest stack frame of SAM's driver is 1200 bytes (3360 before). rc30's real journal gives the same summary however the lines of the drivers are mixed.
+- [measured, Surface, rc31] All six drivers started. Battery at 5.2 s (6.7 with rc30), touch at 5.5 s (6.9), Bluetooth at 6.7 s: the first two no longer wait for it. Display lit at 33.4 s (35.6), WindowServer has the GPU at 34.8 s (36.9). One start each.
+- [measured, Surface, rc31] Battery read 41 times without an error; Bluetooth received 524 advertisements, nothing dropped, no pairing tried; Wi-Fi scanned three times and saw 37 networks, no join tried, so rc30's missing scan did not come back. The touch controller is ready with rc30's settings, but there was no touch in 126 s; the log cannot tell whether nobody touched the panel.
+- [measured, Surface, rc31] All 2485 submissions completed, 43.0 °C at most, no new WindowServer crash.
+- [measured, Surface, rc31] Automatic 15-second drag: 59.3 FPS on average, P95 17.1 ms, P99 17.7 ms, 1% low 29.1 FPS, as with rc27 (29.5) and short of tier B (42.7). Of 8 intervals over 22 ms, 3 are the test's own late moves, in 4 the window moved in time and WindowServer submitted late, 1 is at the panel. None is a slow GPU. Why WindowServer is late there is not known.
+
+## Start-up · Journals no longer drawn on the screen (rc30, run on Surface: display lit at 35.6 s, touch works)
+
+- The journals of the GPU and of SAM go to their files alone. Until rc29 every line was also drawn on the text console, about 17 s of SAM's worker and 9.5 s of the GPU's start on the Surface. [upstream docs] Guoguang's GPU driver (eaa3489) also prints its details only when asked (`verbose`).
+- The screen keeps short progress for a boot that ends before the Data volume can be written: `gpu:N` for each step, without a new line, one line when the GPU is ready or not started, one when SAM has looked at the radios.
+- The boot argument `surface-echo=1` brings every line back to the screen.
+- `M7 order` also has the time at which the GPU's service started, and whether the lines were echoed.
+- [measured, Mac] A line of the journal reaches the screen only when asked to; the journals themselves are as before.
+- [measured, Surface, rc30] The display is lit at 35.6 s (51.7 with rc29, 40.8 with rc28), and WindowServer has the GPU at 36.9 s (53.0 and 54.6). The GPU is ready at 7.1 s, battery at 6.7 s, the Data volume at 9.9 s. One start each; the normal variation is not known.
+- [measured, Surface, rc30] SAM's journal spent 0 ms on the screen (17.2 s with rc29), the GPU's 4.5 ms (9.5 s). This supports the cause inferred with rc29.
+- [measured, Surface, rc30] All 1072 submissions completed, 41.5 °C at most, no new WindowServer crash. Touch gave 1011 reports without an error.
+- [measured, Surface, rc30] Wi-Fi started as before, but macOS asked for no scan in 97 s; the reason is not known. The drag frame rate was not measured.
+
+## Start-up · The GPU starts by itself, the display joins later (rc29, run on Surface: WindowServer no longer waits for the GPU, but the display is lit later)
+
+- New service `SurfaceGPU`. It starts as soon as the BSD layer is there and has its own worker; until rc28 the display's driver started that worker. [upstream docs] Guoguang's `X1EAdrenoProbe` (eaa3489) is matched the same way and also brings the GPU up without a display.
+- The GPU no longer waits for a lit display, nor for its journal to be on disk. The journal's text stays in memory (256 KiB) until the Data volume takes it; the GPU stops if any of it is lost. A reset before that leaves no journal.
+- The place of the display's two pictures is in the loader's map, so the GPU maps them at the start without touching the display. Once the display is lit, the GPU's worker checks the display's hardware and lets it show frames by itself, with up to five tries. Until then frames go through the GPU's copy to the console.
+- [measured, source] That check watches several refreshes, while a submission waits 16 ms at most for the GPU's lease, so it runs without the lease.
+- Until the display has been lit once, a notice that its power is off no longer ends the GPU service. How often that happens on the Surface is not known; the journal now counts it.
+- The boot argument `m7-order=1` restores rc28's order: journal first, then a lit display, then the GPU.
+- New journal lines: `M7 order`, `M7 startup` (the time of each part of the GPU's self-check, and what the text console and the disk cost) and `M7 attach` (when the display joined). The timeline has a new field `scanout`.
+- [measured, source] The GPU now starts while SAM, Bluetooth and touch take their clocks. Its own vote is in the same page but in another register, and it alone calls the secure firmware.
+- [measured, Mac] The service passes its check without a display, takes it at the second try, and then shows the same frames as with the display there from the start; a journal of such a run decodes in full.
+- [measured, Surface, rc29] The GPU is ready at 26.6 s (54.6 with rc28), and WindowServer is answered at once when it asks (12.4 s with rc28). The display's own scanout joined at the first try, 31 ms. All 901 submissions completed, 40.7 °C at most, no new WindowServer crash.
+- [measured, Surface, rc29] The display is lit at 51.7 s, 10.9 s later than with rc28, so WindowServer has the GPU only 1.6 s earlier. Battery (17.8 s) and the Data volume (17.8 s) are also later. One start only.
+- [measured, Surface, rc29] The GPU's self-check takes about 65 ms. Writing its journal to the text console on the screen takes 9.5 s and syncing it to disk 2.3 s. SAM's journal spent 17.2 s on the text console before the first desktop frame turned that off, and 1 ms in the 75 s after it.
+- [measured, source] In XNU the thread that calls `IOLog` draws the text itself once the console's small buffer is full. [inferred] So the GPU's lines, now printed while the system is starting, hold up the other drivers and macOS.
+- [measured, Surface, rc29] Touch is ready but still without a touch. Wi-Fi joined a network once and lost it later.
+
+## Start-up · A platform driver, and no ten-second wait in SAM (rc28, run on Surface: reaches the desktop, devices ready earlier)
+
+- New driver `SurfacePlatform`, the first to start, as soon as IOKit is there. It reads the memory map that the loader left before a driver takes over those pages, and it alone changes the clock votes that devices share. It starts no device, and the boot disk does not depend on it.
+- The direct scanout takes the map from the platform's driver. Until rc27 the SAM's driver kept it, and only had it after its ten seconds and its look at the radios.
+- [measured, source] The SAM's UART, the Bluetooth UART and touch change the same register of clock votes, and Bluetooth and touch have 4 bits in common. There was no lock; only the order of start kept them apart. The votes are now kept for each user and bit, and the firmware's value returns with the last user. [upstream docs] Guoguang (eaa3489, `X1EPlatformShared.h`) also has the drivers share one structure.
+- SAM no longer sleeps for ten seconds first. Its early log stays in memory (96 KiB) and is written once the Data volume can be; lines that do not fit are counted.
+- [measured, source] The Wi-Fi firmware is on the Data volume, which those ten seconds happened to wait for. Wi-Fi's own thread now waits, two minutes at most, and no longer holds the thread that matches drivers.
+- New journal line `Surface M61 timeline`: the milliseconds of uptime at which platform, display, USB, SAM, battery, radio, Bluetooth, touch, Data volume, Wi-Fi, GPU and WindowServer were first ready, 0 for not yet.
+- Bluetooth and touch are still in the SAM's driver, and the GPU still waits for a lit display. Those are later steps.
+- [measured, Surface, rc28] Seconds of uptime: platform 4.2, boot USB port 5.2, Bluetooth, battery and touch 9.0–9.3, Wi-Fi firmware 11.6, Wi-Fi interface 12.3, display lit 40.8, GPU ready 54.6. The early log lost no line, and nothing hung in the 135 s recorded.
+- [measured, Surface, rc28] WindowServer waited 12.4 s for the GPU. The GPU's start took 13.7 s, of which the hardware's steps are 2.3 s; the rest is the driver's own checks and calibration (5.4–7.7 s with rc24–rc27), and which of them is slow has no time stamp yet.
+- [measured, Surface, rc28] Touch's controller is ready but no touch arrived; the log cannot tell whether nobody touched the panel or it does not work. Wi-Fi scans, and no connection was asked for. The drag frame rate was not measured.
+- [measured, Mac] The clock votes are right in 24576 orders of starting and ending; the earlier way turned touch's clocks off when Bluetooth ended first. The journal loses no line with no volume, a read-only one or one mounted elsewhere.
 
 ## Native route · Stage 3 corrected: the link registers are no longer read during boot (rc27, run on Surface: boots, pointer and dragging smooth, 1% low short of tier B)
 

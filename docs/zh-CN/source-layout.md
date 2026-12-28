@@ -30,9 +30,11 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 
 ## 跨功能的文件
 
-- `platform/sam/SurfaceSAM.cpp` 除了 SAM，还启动触控、蓝牙和无线检查。
+- `platform/SurfacePlatform.cpp` 保管引导程序交接的内存表和共用时钟，并转交各驱动的日志行，别的驱动通过 `platform/Platform.h` 取用。
+- `diagnostics/SurfaceJournal.cpp` 替 SAM、蓝牙、触控和无线检查写日志；这几项各是独立的驱动。
 - `drivers/usb/SurfaceHost.cpp` 同时处理 USB 和启动盘的存储映射。
-- `drivers/display/SurfaceDisplay.cpp` 还启动 GPU 的工作线程。
+- `drivers/gpu/SurfaceGPU.cpp` 是 GPU 自己的服务，启动它的工作线程。它链接在显示扩展里，因为两者共用一个结构（`SurfaceGPU.h`）。
+- `drivers/display/SurfacePanel.cpp` 处理面板亮度和触控驱动的请求，与同一扩展里的显示驱动分开。
 
 ## 上游代码
 

@@ -30,9 +30,11 @@ M 編號只用於路線圖、里程碑、Git 歷史與標籤，以及測試記�
 
 ## 跨功能的檔案
 
-- `platform/sam/SurfaceSAM.cpp` 除了 SAM，還啟動觸控、藍牙和無線檢查。
+- `platform/SurfacePlatform.cpp` 保管開機程式交接的記憶體表和共用時脈，並轉交各驅動程式的日誌行，別的驅動程式透過 `platform/Platform.h` 取用。
+- `diagnostics/SurfaceJournal.cpp` 替 SAM、藍牙、觸控和無線檢查寫日誌；這幾項各是獨立的驅動程式。
 - `drivers/usb/SurfaceHost.cpp` 同時處理 USB 和開機磁碟的儲存對映。
-- `drivers/display/SurfaceDisplay.cpp` 還啟動 GPU 的工作執行緒。
+- `drivers/gpu/SurfaceGPU.cpp` 是 GPU 自己的服務，啟動它的工作執行緒。它連結在顯示擴充裡，因為兩者共用一個結構（`SurfaceGPU.h`）。
+- `drivers/display/SurfacePanel.cpp` 處理面板亮度和觸控驅動程式的請求，與同一擴充裡的顯示驅動程式分開。
 
 ## 上游程式碼
 
