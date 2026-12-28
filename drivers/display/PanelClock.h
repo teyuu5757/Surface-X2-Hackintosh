@@ -4,15 +4,20 @@
 // slipped by a whole refresh. After XnuDisplay::dpuNextVBL and PeriodEstimator
 // (X1EGopDisplay.cpp, X1EDisplayPacing.h, sqlsec eaa3489): the tick falls on
 // the end of the visible lines, and the period told to the family is measured.
+// 27.3-0.0.2: a refresh is as long as its lines, 3904 at 60 Hz and 1952 at 120.
 #pragma once
 namespace m7 {
 struct PanelClock {
-    static constexpr unsigned nominal=16666667;     // ns, the mode that the driver publishes
+    static constexpr unsigned lineNs=4279;          // [measured, Surface] 16704288 ns for 3904 lines
+    static constexpr unsigned unknown=16666667;     // ns, of a panel that does not say
     static constexpr unsigned span=64,most=4096;    // refreshes to measure over
     unsigned baseFrame,baseAt,period;               // period in ns, 0: not measured yet
     unsigned total,start;                           // lines of a refresh, and the first visible one
     unsigned locked,rebased;
-    unsigned ns() const {return period ? period:nominal;}
+    unsigned expected() const {return total ? total*lineNs:unknown;}
+    unsigned ns() const {return period ? period:expected();}
+    // The panel's refresh got another length: what was measured is not of it.
+    void restart(unsigned lines) {total=lines;period=baseAt=baseFrame=0;}
     // LINES of the panel in microseconds.
     unsigned us(unsigned lines) const {return total ? unsigned(uint64_t(lines)*ns()/total/1000):0;}
     // At AT microseconds the panel was in FRAME, at LINE.
@@ -22,7 +27,8 @@ struct PanelClock {
         if (baseAt && frames<=2*most) {
             const uint64_t got=uint64_t(began-baseAt)*1000/frames;
             // Within 2 % as upstream: a display that was off meanwhile is not a period.
-            if (got>=nominal-nominal/50 && got<=nominal+nominal/50) {
+            const unsigned want=expected();
+            if (got>=want-want/50 && got<=want+want/50) {
                 period=unsigned(got);
                 if (frames<most) return;
             } else ++rebased;

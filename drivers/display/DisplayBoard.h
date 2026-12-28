@@ -55,7 +55,10 @@ struct ScanBoard {
         if (!d || !d->pointer.pace || !owner->trace.stamp || !Broker::read(owner->dpu.enabled) || !live()) return 0;
         auto &c=d->pointer.pace->clock;
         const unsigned width=get(0x39008)>>16;
-        c.total=display.total;
+        // 27.3-0.0.2: 120 Hz has half the lines (PanelRate.h).
+        const unsigned lines=width ? get(0x3900c)/width:0;
+        if (lines>panelHeight && lines<8192) display.total=uint16_t(lines);
+        if (c.total!=display.total) c.restart(display.total);
         c.start=width ? get(0x3901c)/width:0;
         // The line belongs to the frame only if that did not move meanwhile.
         const unsigned frame=get(display.frame),line=get(display.line),at=owner->trace.stamp();

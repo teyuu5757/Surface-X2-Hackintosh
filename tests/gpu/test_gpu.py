@@ -13,10 +13,10 @@ NATIVE = ROOT / "third_party/snapdragon-hackintosh/stage1-kc/native-gpu"
 
 
 class AdrenoTests(unittest.TestCase):
-    def run_host(self, source, firmware=None):
+    def run_host(self, source, firmware=None, flags=()):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / source.stem
-            flags = []
+            flags = list(flags)
             if firmware:
                 header = Path(directory) / "GpuImages.h"
                 mod = runpy.run_path(str(ROOT / "drivers/gpu/firmware.py"))
@@ -25,7 +25,7 @@ class AdrenoTests(unittest.TestCase):
                 names.pop(mod["WINDOW"])
                 names.pop(mod["LAYER"])
                 names.pop(mod["PROGRAM"])
-                flags = ["-DM7_LOCAL_IMAGES", "-I", directory]
+                flags += ["-DM7_LOCAL_IMAGES", "-I", directory]
             subprocess.run(["clang++", *flags, "-std=c++17", "-O1", "-g",
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                             str(source), "-o", str(binary)], check=True)
@@ -44,6 +44,12 @@ class AdrenoTests(unittest.TestCase):
 
     def test_pointer_and_frames_keep_pace(self):
         self.run_host(ROOT / "tests/display/pace.cpp")
+
+    def test_pointer_and_frames_keep_pace_at_120(self):
+        self.run_host(ROOT / "tests/display/pace.cpp", flags=["-DFAST"])
+
+    def test_rate_change(self):
+        self.run_host(ROOT / "tests/display/rate.cpp")
 
     def test_surface(self):
         self.run_host(HERE / "adreno.cpp")

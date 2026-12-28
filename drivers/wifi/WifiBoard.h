@@ -672,6 +672,14 @@ struct SurfaceRadio {
         r->setProperty("SurfaceWlanAssoc",s.pair(s.joins,s.accepted),64);
         r->setProperty("SurfaceWlanLink",s.pair(s.linked,s.lost),64);
         r->setProperty("SurfaceWlanResult",s.pair(s.outcome,s.eventError),64);
+        const auto &t=gSurfaceTimes;
+        r->setProperty("SurfaceWlanUp",s.pair(t.up,t.posts),64);
+        r->setProperty("SurfaceWlanWay",s.pair(t.join,t.link),64);
+        r->setProperty("SurfaceWlanKnown",s.pair(t.error,t.mac),64);
+        r->setProperty("SurfaceWlanAir",s.pair(t.scans,t.channels),64);
+        r->setProperty("SurfaceWlanAirTime",s.pair(t.air,t.airMost),64);
+        r->setProperty("SurfaceWlanWait",s.pair(t.wait,t.waitMost),64);
+        r->setProperty("SurfaceWlanCountry",s.pair(t.country,t.spared),64);
         r->setProperty("SurfaceWlanRun",uint64_t(phase)|uint64_t(code)<<32,64);
         r->setProperty("SurfaceWlanScan",uint64_t(scans)|uint64_t(bss)<<32,64);
         r->setProperty("SurfaceWlanClient",uint64_t(connection)|(uint64_t(connected)<<32)|

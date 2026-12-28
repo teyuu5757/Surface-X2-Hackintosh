@@ -147,10 +147,10 @@ HEX = set(("rc marker compile build br bv uche cche ways aperture prior limit re
 LIMIT = 512 * 1024
 # Journal revisions stay numeric. Release candidates and versions only name the files.
 RELEASE = {31: "rc1", 32: "rc2", 33: "rc3", 34: "rc4", 35: "rc5", 36: "rc6", 37: "rc7", 38: "rc8", 39: "rc9", 40: "rc10", 41: "rc11", 42: "rc12", 43: "rc13", 44: "rc14", 45: "rc15", 46: "rc16", 47: "rc17", 48: "rc18", 49: "rc19", 50: "rc20", 51: "rc21", 52: "rc22", 53: "rc23", 54: "rc24", 55: "rc25", 56: "rc26", 57: "rc27", 58: "rc28", 59: "rc29", 60: "rc30", 61: "rc31", 62: "rc32",
-           63: "27.3-0.0.1"}
+           63: "27.3-0.0.1", 64: "27.3-0.0.2"}
 BOOT_TAGS = {1: 0x2700231b, 2: 0x2701231b, 3: 0x2702231b, 4: 0x2703231b,
              5: 0x2704235b, 6: 0x2705235b, 7: 0x2706235b, 8: 0x2707235b, 9: 0x2708235b,
-             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b, 31: 0x271e235b, 32: 0x271f235b, 33: 0x2720235b, 34: 0x2721235b, 35: 0x2722235b, 36: 0x2723235b, 37: 0x2724235b, 38: 0x2725235b, 39: 0x2726235b, 40: 0x2727235b, 41: 0x2728235b, 42: 0x2729235b, 43: 0x272a235b, 44: 0x272b235b, 45: 0x272c235b, 46: 0x272d235b, 47: 0x272e235b, 48: 0x272f235b, 49: 0x2730235b, 50: 0x2731235b, 51: 0x2732235b, 52: 0x2733235b, 53: 0x2734235b, 54: 0x2735235b, 55: 0x2736235b, 56: 0x2737235b, 57: 0x2738235b, 58: 0x2739235b, 59: 0x273a235b, 60: 0x273b235b, 61: 0x273c235b, 62: 0x273d235b, 63: 0x273e235b}
+             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b, 31: 0x271e235b, 32: 0x271f235b, 33: 0x2720235b, 34: 0x2721235b, 35: 0x2722235b, 36: 0x2723235b, 37: 0x2724235b, 38: 0x2725235b, 39: 0x2726235b, 40: 0x2727235b, 41: 0x2728235b, 42: 0x2729235b, 43: 0x272a235b, 44: 0x272b235b, 45: 0x272c235b, 46: 0x272d235b, 47: 0x272e235b, 48: 0x272f235b, 49: 0x2730235b, 50: 0x2731235b, 51: 0x2732235b, 52: 0x2733235b, 53: 0x2734235b, 54: 0x2735235b, 55: 0x2736235b, 56: 0x2737235b, 57: 0x2738235b, 58: 0x2739235b, 59: 0x273a235b, 60: 0x273b235b, 61: 0x273c235b, 62: 0x273d235b, 63: 0x273e235b, 64: 0x273f235b}
 DRAIN_EVENTS = ("ring", "bus", "slumber", "reset", "restore")
 DRAIN_ERRORS = ("none sqe-halt gmu-idle bus-in-use client-ack arbiter-ack bus-release counter "
                 "sleep-reply ao-busy gx-live cm3-reset controls detach unwire clocks device-fault "
@@ -1360,10 +1360,13 @@ def pace_record(result, v, rev):
     if rev < 56 or ahead is None or ahead["event"] != v["event"]:
         raise ValueError("unexpected pace record")
     counts = "locked rebased motions gap2 gap6 gap12 gap20 gap50 alone joined aged slow early taken ticklate tickmost turnlate turnmost agemost".split()
-    if ((v["period"] and not 16333333 <= v["period"] <= 17000001) or v["total"] >= 8192 or
+    # 27.3-0.0.2: 120 Hz has half the lines (PanelClock.h), and lines noted at the other rate stay.
+    fast = rev >= 64 and 1920 < v["total"] <= 2400
+    lines = 8191 if rev >= 64 else v["total"]
+    if ((v["period"] and not (8166666 if fast else 16333333) <= v["period"] <= (8520001 if fast else 17000001)) or v["total"] >= 8192 or
             (v["locked"] and not (v["total"] and v["start"]+1920 <= v["total"])) or
             v["slow"] > v["aged"] or v["agemost"] > v["ageus"] or
-            (v["early"] and v["earlyline"] > v["total"]) or (v["taken"] and v["takenline"] > v["total"]) or
+            (v["early"] and v["earlyline"] > lines) or (v["taken"] and v["takenline"] > lines) or
             sum(v[k] for k in ("gap2", "gap6", "gap12", "gap20", "gap50")) > v["motions"]+8 or
             (before and any(v[k] < before[k] for k in counts))):
         raise ValueError("invalid pace record")

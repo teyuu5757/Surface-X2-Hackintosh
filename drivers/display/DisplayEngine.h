@@ -79,7 +79,7 @@ template<class IO> struct SplitDisplay {
     // counter of lines starts again where the counter of frames moves on.
     unsigned edgeIn() {
         const unsigned at=get(line);
-        return total && at<total ? (total-at)*16667u/unsigned(total)+1:0;
+        return total && at<total ? (total-at)*PanelClock::lineNs/1000+1:0;
     }
     // Until it is worth asking poll() again.
     unsigned dueIn() {

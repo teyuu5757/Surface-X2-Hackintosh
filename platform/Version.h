@@ -8,6 +8,6 @@
 //   SURFACE_REVISION    of the GPU's journal, one more each time; the loader
 //                       and the kernel recognize each other by it (GpuBoot.h)
 #pragma once
-#define SURFACE_VERSION "27.3-0.0.1"
-#define SURFACE_VERSION_ID "27_3_0_0_1"
-#define SURFACE_REVISION 63
+#define SURFACE_VERSION "27.3-0.0.2"
+#define SURFACE_VERSION_ID "27_3_0_0_2"
+#define SURFACE_REVISION 64

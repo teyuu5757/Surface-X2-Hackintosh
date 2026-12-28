@@ -49,7 +49,12 @@ struct SurfaceScanout {
     // While frames come, the pointer still waits for the next of them (carry()),
     // but no longer than until HOLD microseconds are left. A flip that comes later
     // joins it (DisplayEngine.h), so neither costs the other a refresh.
-    static constexpr unsigned pointerHold = 10500, refreshUs = 16667;
+    // 27.3-0.0.2: of a refresh of 16.7 ms, and as much of one of 8.35 ms at 120 Hz.
+    static constexpr unsigned pointerHold = 10500, holdOf = 16667;
+    unsigned refreshUs() const {
+        auto *pace=broker && broker->trace.data ? broker->trace.data->pointer.pace:nullptr;
+        return pace && pace->clock.total ? pace->clock.ns()/1000:holdOf;
+    }
     void follow() {
         if (!broker || !broker->trace.data) return;
         auto &d=broker->trace.data->pointer;
@@ -70,10 +75,11 @@ struct SurfaceScanout {
     unsigned held() const {
         if (!paced()) return 0;
         const auto &d=broker->trace.data->pointer;
+        const unsigned refresh=refreshUs(),hold=refresh*pointerHold/holdOf;
         const bool flipping=broker->nativePending() ||
-            (d.landed && broker->trace.stamp && broker->trace.stamp()-d.landed<refreshUs+refreshUs/4);
+            (d.landed && broker->trace.stamp && broker->trace.stamp()-d.landed<refresh+refresh/4);
         const unsigned left=flipping ? d.edge(broker->dpu.board):0;
-        return left>pointerHold ? left-pointerHold:0;
+        return left>hold ? left-hold:0;
     }
     // The pointer is written now, with the moves up to here.
     void sent() {

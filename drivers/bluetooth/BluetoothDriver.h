@@ -151,6 +151,8 @@ struct BluetoothDriver {
         log.line("Surface M61 btair general=%x cancel=%u mode=%x filters=%u active=%u policy=%u visible=%u named=%u hid=%u requests=%u completed=%u cmderr=%x\n",
                      get(d.general),get(d.cancelled),get(d.mode),get(d.filters),get(d.active),get(d.policy),
                      get(d.discoverable),get(d.namedLinks),get(d.hid),get(d.nameRequests),get(d.nameReplies),get(d.cmdError));
+        log.line("Surface M61 btclassic length=%u limit=%u strongest=%u reachable=%u lehost=%u announced=%u\n",
+                     get(d.length),get(d.limit),get(d.strongest),get(d.reachable),get(d.leHost),get(d.leAnnounced));
         log.line("Surface M61 btsecurity outgoing=%u incoming=%u requests=%u responses=%u rejected=%u security=%u smperr=%u pinreq=%u confirms=%u declined=%u\n",
                      get(d.smpTx),get(d.smpRx),get(d.request),get(d.response),get(d.rejection),get(d.security),
                      get(d.smpError),get(d.pin),get(d.compares),get(d.decline));

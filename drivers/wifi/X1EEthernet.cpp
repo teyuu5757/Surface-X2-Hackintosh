@@ -1098,6 +1098,9 @@ IOReturn X1EEthernet::callPlatformFunction(const OSSymbol *name, bool waitForFun
         ops->address = wifiAddress;
         ops->quality = wifiQuality;
 #ifdef SURFACE_2076
+        ops->switchedOn = [] { return gEth && __atomic_load_n(&gEth->fEnabled, __ATOMIC_ACQUIRE); };
+#endif
+#ifdef SURFACE_2076
         if (!ops->scans || !ops->scans->read) return kIOReturnBadArgument;
         gWifiScans = ops->scans;
 #endif

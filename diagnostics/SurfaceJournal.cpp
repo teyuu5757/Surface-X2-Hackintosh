@@ -103,6 +103,18 @@ void SurfaceJournal::status()
                      unsigned(vAssoc),unsigned(vAssoc>>32),unsigned(vLink),unsigned(vLink>>32),
                      unsigned(vResult),unsigned(vResult>>32));
     }
+    {
+        const auto up=surface6::numberResource("SurfaceWlanUp"),way=surface6::numberResource("SurfaceWlanWay");
+        const auto known=surface6::numberResource("SurfaceWlanKnown"),air=surface6::numberResource("SurfaceWlanAir");
+        const auto took=surface6::numberResource("SurfaceWlanAirTime"),wait=surface6::numberResource("SurfaceWlanWait");
+        const auto country=surface6::numberResource("SurfaceWlanCountry");
+        // Milliseconds, see drivers/wifi/WifiNotice.h.
+        journal.line("Surface M61 wifiway up=%u posts=%u error=%u join=%u link=%u mac=%u\n",
+                     unsigned(up),unsigned(up>>32),unsigned(known),unsigned(way),unsigned(way>>32),unsigned(known>>32));
+        journal.line("Surface M61 wifiair scans=%u channels=%u air=%u longest=%u wait=%u waitmost=%u country=%u spared=%u\n",
+                     unsigned(air),unsigned(air>>32),unsigned(took),unsigned(took>>32),unsigned(wait),unsigned(wait>>32),
+                     unsigned(country),unsigned(country>>32));
+    }
     const auto image=surface6::numberResource("SurfaceWifiImage"), usage=surface6::numberResource("SurfaceWifiUsage");
     journal.line("Surface M61 transfer segments=%u outside=%u kib=%u vector=%u peak=%u failures=%u\n",
                  unsigned(image&65535),unsigned((image>>16)&65535),unsigned((image>>32)&0x7fffffff),
@@ -223,6 +235,18 @@ void SurfaceJournal::status()
                  counter("RequestsIOMFB"),counter("RequestsSwap"),counter("Applied"),counter("Unchanged"),
                  counter("Errors"),unsigned(surface6::numberResource("SurfaceEdgeSteps")));
     OSSafeReleaseNULL(diag);
+    {
+        // 27.3-0.0.2, drivers/display/RateDriver.h.
+        const auto state=surface6::numberResource("SurfaceRateState"),time=surface6::numberResource("SurfaceRateTime");
+        const auto tries=surface6::numberResource("SurfaceRateTries"),link=surface6::numberResource("SurfaceRateLink");
+        const auto route=surface6::numberResource("SurfaceRateRoute"),latch=surface6::numberResource("SurfaceRateLatch");
+        const unsigned now=unsigned(state>>16)&65535;
+        journal.line("Surface M61 rate state=%u why=%u hz=%u start=%u milli=%u back=%u underrun=%u tries=%u at=%u\n",
+                     unsigned(state&255),unsigned((state>>8)&255),now ? now:60u,unsigned((state>>32)&65535),
+                     unsigned(time),unsigned(time>>32),unsigned(state>>48),unsigned(tries),unsigned(tries>>32));
+        journal.line("Surface M61 ratelink total=%u begin=%u active=%u route=%u latch=%u atline=%u\n",
+                     unsigned(link),unsigned(link>>32),unsigned(route),unsigned(route>>32),unsigned(latch),unsigned(latch>>32));
+    }
     timeline();
     journal.flush();
 }
@@ -251,7 +275,7 @@ void SurfaceJournal::run()
     journal.clock = [] { return unsigned(surface6::uptimeUs()); };
     journal.loud = surface6::Evidence::arg("surface-echo") == 1;
     journal.line("Surface M61 loaded\n");
-    journal.line("Surface M61 revision build=19\n");
+    journal.line("Surface M61 revision build=20\n");
     const bool found = platform.find(5);
     if (found) evidence.read();
     journal.line("Surface M61 platform found=%u held=%u\n", unsigned(found), unsigned(held));

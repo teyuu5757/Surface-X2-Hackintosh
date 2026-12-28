@@ -190,7 +190,8 @@ static uint64_t usec(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000
         [self.stripes addSubview:v];
     }
     [self.backdrop orderFront:nil];
-    [self startWithSyncMode:SyncModeTimer hz:60 seconds:15 updateLabel:NO];
+    // 27.3-0.0.2: the window moves as often as the panel shows, 60 or 120 times a second.
+    [self startWithSyncMode:SyncModeTimer hz:(self.targetScreen.maximumFramesPerSecond>=100 ? 120:60) seconds:15 updateLabel:NO];
     self.label.stringValue=@"自动移动 15 秒，随后请手动拖动";
     self.window.title=@"Surface · WindowServer " SURFACE_VERSION;
     self.window.styleMask&=~NSWindowStyleMaskResizable;

@@ -1091,6 +1091,14 @@ class Journal(unittest.TestCase):
         extra["pace"](timed, dict(good), 56)
         self.assertEqual({k: timed["pointer_pace"][k] for k in ("panel_hz", "moves_received", "age_ms", "taken_before_ms", "seen_after_ms")},
                          dict(panel_hz=59.865, moves_received=500, age_ms=17.0, taken_before_ms=3.87, seen_after_ms=0.05))
+        # 27.3-0.0.2: 120 Hz, with a line noted while it was 60.
+        fast = dict(good, period=8352144, total=1952, start=32, earlyline=3000)
+        now120 = {k: v for k, v in timed.items() if k != "pace_raw"}
+        extra["pace"](now120, dict(fast), 64)
+        self.assertEqual(now120["pointer_pace"]["panel_hz"], 119.73)
+        for bad, rev in ((dict(), 63), (dict(period=16704300), 64), (dict(total=3904), 64), (dict(start=40), 64)):
+            with self.assertRaises(ValueError, msg=bad):
+                extra["pace"]({k: v for k, v in timed.items() if k != "pace_raw"}, dict(fast, **bad), rev)
         for bad in (dict(period=9), dict(total=0), dict(start=1985), dict(slow=311), dict(agemost=5_270_001), dict(motions=481),
                     dict(earlyline=3905), dict(alone=299), dict(event=now+1)):
             with self.assertRaises(ValueError, msg=bad):
@@ -1339,7 +1347,7 @@ class Journal(unittest.TestCase):
         now=runpy.run_path(str(Path(__file__).resolve().parents[2]/"platform/version.py"))
         self.assertEqual((max(GPU["RELEASE"]),GPU["RELEASE"][now["REVISION"]]),(now["REVISION"],now["VERSION"]))
         self.assertEqual(GPU["BOOT_TAGS"][now["REVISION"]],((0x2700+now["REVISION"]-1)<<16)|0x235b)
-        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21",52:"rc22",53:"rc23",54:"rc24",55:"rc25",56:"rc26",57:"rc27",58:"rc28",59:"rc29",60:"rc30",61:"rc31",62:"rc32",63:"27.3-0.0.1"})
+        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21",52:"rc22",53:"rc23",54:"rc24",55:"rc25",56:"rc26",57:"rc27",58:"rc28",59:"rc29",60:"rc30",61:"rc31",62:"rc32",63:"27.3-0.0.1",64:"27.3-0.0.2"})
         # 48 pages of the generic shader package, then 48 of the lanes.
         self.assertEqual([GPU["mapped_pages"](r) for r in (12,18,20,23,30,31,32)],
                          [11910,11934,11951,11967,11967,12015,12063])

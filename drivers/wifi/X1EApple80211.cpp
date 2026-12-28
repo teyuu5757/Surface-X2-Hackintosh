@@ -42,11 +42,16 @@ extern "C" {
 #include "WifiScanPolicy.h"
 #include "X1EWifiEthernet.h"
 #include "X1EWifiAwdl.h"
+#ifdef SURFACE_2076
+#include "WifiNotice.h"
+#include "../../platform/Timeline.h"
+#endif
 
 static_assert(SHENG_WIFI_SCAN_FREQUENCIES == NW_WIFI_SCAN_FREQUENCIES_MAX, "the frequencies a scan request carries");
 
 #ifdef SURFACE_2076
 surface6::WifiScanBridge gSurfaceScans{};
+surface6::WifiTimes gSurfaceTimes{};
 static_assert(surface6::scanRecordBytes == SHENG_WIFI_SCAN_RESULT_BYTES &&
               surface6::scanHeaderBytes == SHENG_WIFI_SCAN_ELEMENTS, "GET 11 size");
 #endif
@@ -256,6 +261,7 @@ int post_event(uint32_t code, const void *payload, size_t length)
 void scan_notification(bool fresh)
 {
 #ifdef SURFACE_2076
+    gSurfaceTimes.answered(surface6::uptimeMs());
     gSurfaceScans.notify(fresh, [](unsigned event) { return post_event(event, nullptr, 0); });
 #else
     (void)fresh;
@@ -826,6 +832,9 @@ int scan(apple80211req &rq, uint8_t *raw, nw_wifi_channel *hw_chans, const nw_wi
         }
     }
     const bool merged = __atomic_load_n(&gScanning, __ATOMIC_ACQUIRE) != 0;
+#ifdef SURFACE_2076
+    gSurfaceTimes.request(surface6::uptimeMs());
+#endif
     gScanning = 1;
     gScanCursor = 0;
     static unsigned airScans;
@@ -1148,6 +1157,7 @@ int handle(unsigned long cmd, apple80211req &rq, bool viaClient, unsigned &curso
     if (!viaClient && !set && rq.req_type == kScanResult) gSurfaceScans.add(gSurfaceScans.fallback);
     if (set && (rq.req_type == kScanReq || rq.req_type == kScanReqMultiple)) gSurfaceScans.add(gSurfaceScans.requests);
     if (set && rq.req_type == kAssociate) {
+        if (!gSurfaceTimes.join) gSurfaceTimes.join = surface6::uptimeMs();
         gSurfaceScans.add(gSurfaceScans.joins);
         if (!e) gSurfaceScans.add(gSurfaceScans.accepted);
     }
@@ -1190,6 +1200,29 @@ extern "C" void x1e_a80211_driver_available(void)
     __atomic_store_n(&gDriverAvailablePosted, true, __ATOMIC_RELEASE);
     post_event(kEvDriverAvailable, &ev, sizeof ev);
 }
+
+#ifdef SURFACE_2076
+// WifiNotice.h. From the radio's worker, in every round.
+extern "C" void surface_wifi_notice(uint64_t now, bool up, unsigned state)
+{
+    static surface6::WifiNotice notice;
+    if (up && !gSurfaceTimes.up) gSurfaceTimes.up = surface6::uptimeMs();
+    if (!notice.due(now, up && gPower, state >= NW_STA_AUTH)) return;
+    // 264 bytes with the name, and with the header the 288 that this kernel takes at most.
+    driver_availability_event ev{};
+    ev.available = 1;
+    const int rc = post_event(kEvDriverAvailable, &ev, sizeof ev);
+    if (rc) gSurfaceTimes.error = unsigned(rc); else ++gSurfaceTimes.posts;
+}
+
+extern "C" void surface_wifi_air(unsigned step, unsigned n)
+{
+    auto &t = gSurfaceTimes;
+    if (!step) t.air0(surface6::uptimeMs(), n);
+    else if (step == 1) t.air1(surface6::uptimeMs());
+    else ++(step == 2 ? t.country : t.spared);
+}
+#endif
 
 extern "C" void x1e_a80211_init(void)
 {
@@ -1277,6 +1310,7 @@ extern "C" void x1e_a80211_connect_done(int result)
 #ifdef SURFACE_2076
     gSurfaceScans.put(gSurfaceScans.outcome, unsigned(result));
     if (result == NW_RES_OK) gSurfaceScans.add(gSurfaceScans.linked);
+    if (result == NW_RES_OK && !gSurfaceTimes.link) gSurfaceTimes.link = surface6::uptimeMs();
 #endif
     post_link(result == NW_RES_OK);
     if (pending)

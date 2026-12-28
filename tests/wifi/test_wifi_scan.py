@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,50 @@ class ScanBridge(unittest.TestCase):
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                             "-I", tmp, Path(__file__).with_name("wifi_scan_bridge.cpp"), "-o", path/"scan"], check=True)
             subprocess.run([path/"scan"], check=True, timeout=15)
+
+    def test_notice(self):
+        # Whether airportd hears of the driver, whatever comes first.
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            Path(__file__).with_name("notice.cpp"), "-o", Path(tmp)/"notice"], check=True)
+            subprocess.run([Path(tmp)/"notice"], check=True, timeout=15)
+
+    def test_country(self):
+        # The code that surface_mhi.py puts into ath12k's mac.c, with a clock of its own.
+        code = runpy.run_path(str(ROOT / "drivers/wifi/surface_mhi.py"))["COUNTRY"]
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "country.c"
+            source.write_text("""#include <assert.h>
+#include <stdbool.h>
+#define ATH12K_SCAN_11D_INTERVAL 600000
+#define msecs_to_jiffies(x) ((unsigned long)(x))
+#define time_after(a, b) ((long)((b) - (a)) < 0)
+#define time_before(a, b) time_after(b, a)
+enum { ATH12K_11D_IDLE, ATH12K_11D_PREPARING, ATH12K_11D_RUNNING };
+struct ath12k { int state_11d; };
+static unsigned long jiffies = 1000;
+""" + code + """
+static void begin(struct ath12k *ar) { ar->state_11d = ATH12K_11D_RUNNING; surface_11d_running = true; surface_11d_began = jiffies; }
+int main(void)
+{
+    struct ath12k ar = {0};
+    assert(!surface_11d_wanted(1, false) && !surface_11d_wanted(8, false));     /* the scan before the join */
+    assert(surface_11d_wanted(11, false) && surface_11d_wanted(1, true));
+    begin(&ar); jiffies += 300; surface_11d_stopped(&ar);                       /* cut short: again next time */
+    assert(!surface_11d_running && surface_11d_wanted(11, false));
+    begin(&ar); jiffies += 7000; surface_11d_stopped(&ar);
+    assert(!surface_11d_wanted(41, false) && !surface_11d_wanted(3, true));
+    jiffies += 599000; assert(!surface_11d_wanted(41, false));
+    jiffies += 2000; assert(surface_11d_wanted(41, false));
+    surface_11d_known = false; begin(&ar); ar.state_11d = ATH12K_11D_IDLE; jiffies += 100;     /* an answer */
+    surface_11d_stopped(&ar); assert(!surface_11d_wanted(41, true));
+    surface_11d_stopped(&ar);
+    return 0;
+}
+""")
+            subprocess.run(["clang", "-std=gnu11", "-Wall", "-Werror", "-fsanitize=address,undefined", source,
+                            "-o", Path(tmp)/"country"], check=True)
+            subprocess.run([Path(tmp)/"country"], check=True, timeout=15)
 
     def test_summary(self):
         lines = ["tablet board=100ff pci=46b3804 fabric=ff", "revision build=15",

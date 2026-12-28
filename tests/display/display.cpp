@@ -174,7 +174,7 @@ static void crossbarTest(bool shared) {
     assert(d.cursor(nullptr,0,0,0,0,false) && d.post(2) && d.retire(true)==1);
     // Time left until the refresh.
     d.total=2000;r.get(0x390b0)=1500;
-    assert(d.edgeIn()==500*16667/2000+1);
+    assert(d.edgeIn()==500*4279/1000+1);
     r.get(0x390b0)=2000;
     assert(!d.edgeIn());
     r.get(0x390b0)=0;

@@ -19,6 +19,9 @@ extern "C" {
 int surface_mhi_window(unsigned long long *start, unsigned long long *last);
 void surface_wifi_pci(unsigned phase);
 void surface_wifi_board(unsigned phase, unsigned chip, unsigned board, int result);
+// 27.3-0.0.2, what the radio does on the air: 0 a scan of N channels begins, 1 it
+// has ended, 2 one for the country's code begins, 3 that one is left out.
+void surface_wifi_air(unsigned step, unsigned n);
 int surface_mhi_settle(void);
 int surface_mhi_context(const void *ptr, unsigned long long bus, unsigned long long len, unsigned index);
 int surface_mhi_programmed(unsigned low, unsigned high, unsigned size);

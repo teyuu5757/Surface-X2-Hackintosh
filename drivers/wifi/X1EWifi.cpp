@@ -54,7 +54,9 @@ extern "C" {
 #include <libkern/c++/OSString.h>
 #include "X1EWifiEthernet.h"
 #ifdef SURFACE_2076
+#include "WifiNotice.h"
 extern surface6::WifiScanBridge gSurfaceScans;
+extern surface6::WifiTimes gSurfaceTimes;
 #endif
 #include "X1EWifiAwdl.h"
 
@@ -70,6 +72,9 @@ void x1e_a80211_connect_done(int result);
 void x1e_a80211_link_lost(int reason);
 void x1e_a80211_link_update(const struct nw_wifi_status *status);
 void x1e_a80211_driver_available(void);
+#ifdef SURFACE_2076
+void surface_wifi_notice(uint64_t now, bool up, unsigned state);
+#endif
 
 // W9: GICv3 SPI attach (ArmCpu kext) + thread scheduling & preemption hooks for real-IRQ worker loop.
 extern IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context,
@@ -503,6 +508,25 @@ int pFwGet(const char *name, const uint8_t **data, size_t *size)
     for (const char *s = name; *s; s++)
         if (*s == '/')
             base = s + 1;
+#ifdef SURFACE_2076
+    // 27.3-0.0.2. This card's firmware reports no address, and without this one the
+    // component makes one up at every boot. The system then does not know en0 again:
+    // it waits up to 6 s before it gives the interface its name, and the router
+    // sees a new computer each time. The loader's tree has had a fixed one all along.
+    if (!strcmp(base, "wlan_mac.bin")) {
+        static char text[14];
+        IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+        OSData *address = chosen ? OSDynamicCast(OSData, chosen->getProperty("mac-address-wifi0")) : nullptr;
+        const unsigned n = address && address->getLength() >= 6 ?
+            surface6::wifiAddressText(static_cast<const uint8_t *>(address->getBytesNoCopy()), text) : 0;
+        OSSafeReleaseNULL(chosen);
+        if (!n) return -2;
+        gSurfaceTimes.mac = 1;
+        *data = reinterpret_cast<const uint8_t *>(text);
+        *size = n;
+        return 0;
+    }
+#endif
     for (uint32_t i = 0; gAddon && i < gAddonCount; i++) {
         AddonEntry e;
         memcpy(&e, gAddon + 24 + i * sizeof(AddonEntry), sizeof(e));
@@ -1609,6 +1633,9 @@ void worker(void *, wait_result_t)
             gEth.address(st.mac);
             gEthAddressSet = true;
         }
+#ifdef SURFACE_2076
+        surface_wifi_notice(now, radioOn && gEthAttached && gEth.switchedOn && gEth.switchedOn(), st.state);
+#endif
         if (radioOn && !awdlRadioSynced) {
             awdlRadioSynced = true;
             x1e_wifi_awdl_radio_power(1);

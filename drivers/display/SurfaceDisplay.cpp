@@ -24,6 +24,7 @@
 #include "../../platform/Timeline.h"
 #include "../gpu/SurfaceGPU.h"
 #include "DisplayBoard.h"
+#include "RateDriver.h"
 #endif
 #endif
 
@@ -33,8 +34,7 @@
 
 // The 26C60 display layout is the one used by X1EGopDisplay.cpp.
 // Preserve the earlier ABI for the existing 26B123 diagnostic guest.
-static constexpr uint32_t kColorID = 100, kTimingID = 1000;
-static constexpr uint32_t kHz = 60;
+static constexpr uint32_t kColorID = 100, kTimingID = 1000, kFastTimingID = 1001;     // 60 Hz, 120 Hz
 static constexpr uint32_t kFormatBGRA = 0x42475241, kFormatLosslessBGRA = 0x26424741;
 static constexpr unsigned kSwapLayerCount = 4;
 static constexpr size_t kHardwareStarted = 140;
@@ -167,7 +167,12 @@ class SurfaceDisplay : public IOMobileFramebufferLegacy {
     IOTimerEventSource *flipTimer = nullptr;
     static void turn(OSObject *, IOTimerEventSource *);
     void orderFrame(IOSurface *);
+    // 27.3-0.0.2: 60 or 120 Hz, RateDriver.h.
+    surface6::RateDriver *rate = nullptr;
+    unsigned switchRate(unsigned hz, bool force);
+    bool offerRates();
 #endif
+    unsigned hz = 60;
     bool pumping = false;
     bool displayOn = false;
     unsigned ticks = 0;
@@ -276,18 +281,28 @@ bool SurfaceDisplay::publishMode()
     const uint32_t w = video.v_width, h = video.v_height;
     const uint32_t dpi = M5_PORT == 2 ? 96 : 267;
     const uint32_t displaySerial = (w << 16) | h;
-    // Fixed timing. Pixel clock, active area and porches describe
-    // a single mode, without changing the firmware scanout.
-    const uint32_t timingData[20] = {
-        0, w + 160, w, 32, 80, 48, 0, 1,
-        0, h + 23, h, 6, 14, 3, kHz << 16, 0,
-        0, (w + 160) * (h + 23) * kHz, 0, 0
+    bool two = false;
+#ifdef SURFACE_M7
+    two = rate && rate->both;
+#endif
+    // Pixel clock, active area and porches describe a mode for the system, they
+    // are not the panel's. The first one is the one it takes by itself. With
+    // both rates the order and the ID follow createDisplayAttributes() of
+    // X1EGopDisplay.cpp (sqlsec eaa3489).
+    auto element = [&](uint32_t rateHz) {
+        const uint32_t timingData[20] = {
+            0, w + 160, w, 32, 80, 48, 0, 1,
+            0, h + 23, h, 6, 14, 3, rateHz << 16, 0,
+            0, (w + 160) * (h + 23) * rateHz, 0, 0
+        };
+        return ioavTimingWithData(timingData, 2, 4);
     };
-    auto *timing = ioavTimingWithData(timingData, 2, 4);
+    const uint32_t other = hz == 120 ? 60 : 120;
+    auto *timing = element(hz), *second = two ? element(other) : nullptr;
     auto *color = ioavColorWithCapabilities(2, 8, 0, 0, 0, 16, false, nullptr, nullptr, nullptr, nullptr);
     auto *colors = OSArray::withCapacity(1);
     auto *timingColors = OSArray::withCapacity(1);
-    auto *modes = OSArray::withCapacity(1);
+    auto *modes = OSArray::withCapacity(2);
     auto *attrs = OSDictionary::withCapacity(16);
     auto *product = OSDictionary::withCapacity(8);
     auto *transport = OSDictionary::withCapacity(2);
@@ -300,12 +315,21 @@ bool SurfaceDisplay::publishMode()
     do {
         if (!timing || !color || !colors || !timingColors || !modes || !attrs || !product || !transport ||
             !limits || !scaling || !rgb || !white || !prefs) break;
-        at<uint64_t>(timing, 16) = kTimingID;
+        at<uint64_t>(timing, 16) = hz == 120 ? kFastTimingID : kTimingID;
         at<uint32_t>(timing, 24) = 2000;
+        if (two && !second) break;
+        if (second) {
+            at<uint64_t>(second, 16) = other == 120 ? kFastTimingID : kTimingID;
+            at<uint32_t>(second, 24) = 1900;
+        }
         at<uint64_t>(color, 16) = kColorID;
         at<uint32_t>(color, 24) = kColorID;
         if (!colors->setObject(color) || !timingColors->setObject(color) || !modes->setObject(timing)) break;
         ioavTimingSetColorElements(timing, timingColors);
+        if (second) {
+            if (!modes->setObject(second)) break;
+            ioavTimingSetColorElements(second, timingColors);
+        }
         // Upstream XnuDisplay's single GOP mode, with this panel's size.
         if (!(appendDictionary(rgb, "Red", point(41943, 21627)) &&
               appendDictionary(rgb, "Green", point(19661, 39322)) &&
@@ -338,7 +362,9 @@ bool SurfaceDisplay::publishMode()
               appendNumber(scaling, "RGBLayer_MinScaleFraction", 1) &&
               appendNumber(scaling, "RGBLayer_MaxScale", 1))) break;
         char uuid[40];
-        snprintf(uuid, sizeof(uuid), "44726F69-6456-4D00-0000-%012x", displaySerial);
+        // WindowServer keeps the user's mode by this name. Under the old one it has
+        // 60 Hz, from when there was no other, and would go back to it.
+        snprintf(uuid, sizeof(uuid), "44726F69-6456-4D00-%s-%012x", two ? "0120" : "0000", displaySerial);
         bool external = true;
 #ifdef M6_TABLET
         external = !panelVerified;
@@ -351,6 +377,7 @@ bool SurfaceDisplay::publishMode()
              setProperty("primary", 0ULL, 32);
     } while (false);
     OSSafeReleaseNULL(timing);
+    OSSafeReleaseNULL(second);
     OSSafeReleaseNULL(color);
     OSSafeReleaseNULL(colors);
     OSSafeReleaseNULL(timingColors);
@@ -363,13 +390,22 @@ bool SurfaceDisplay::publishMode()
     OSSafeReleaseNULL(rgb);
     OSSafeReleaseNULL(white);
     OSSafeReleaseNULL(prefs);
-    return ok && set_digital_out_mode(kColorID, kTimingID) == kIOReturnSuccess &&
+    return ok && set_digital_out_mode(kColorID, hz == 120 ? kFastTimingID : kTimingID) == kIOReturnSuccess &&
            iomfbSetDisplayRefreshProperties(this);
 }
 
 IOReturn SurfaceDisplay::set_digital_out_mode(unsigned color, unsigned timing)
 {
-    if (color != kColorID || timing != kTimingID) return kIOReturnBadArgument;
+    bool known = timing == (hz == 120 ? kFastTimingID : kTimingID);
+#ifdef SURFACE_M7
+    if (rate && rate->both && (timing == kTimingID || timing == kFastTimingID)) {
+        known = true;
+        // On the display's thread: the change itself takes two refreshes and waits
+        // for a flip under way, so it is left to the thread of the rate.
+        __atomic_store_n(&rate->wanted, timing == kFastTimingID ? 120u : 60u, __ATOMIC_RELEASE);
+    }
+#endif
+    if (color != kColorID || !known) return kIOReturnBadArgument;
     at<uint32_t>(this, kDisplayWidth) = video.v_width;
     at<uint32_t>(this, kDisplayHeight) = video.v_height;
     setProperty("DisplayWidth", video.v_width, 32);
@@ -383,8 +419,8 @@ IOReturn SurfaceDisplay::get_timing_attributes_gated(IOMFB::RefreshTimingAttribu
     if (!attrs) return 0;
     auto *values = reinterpret_cast<uint64_t *>(attrs);
     uint64_t period;
-    nanoseconds_to_absolutetime(1000000000ULL / kHz, &period);
-    values[0] = values[2] = (1ULL << 32) / kHz;
+    nanoseconds_to_absolutetime(1000000000ULL / hz, &period);
+    values[0] = values[2] = (1ULL << 32) / hz;
     values[1] = values[3] = period;
     values[4] = values[5] = 0;
     return 1;
@@ -441,7 +477,7 @@ bool SurfaceDisplay::start(IOService *provider)
 #ifdef SURFACE_M7
     surface6::milestone("SurfaceAtDisplay");
 #endif
-    IOLog("Surface display online %ux%u at %u Hz\n", display_width(), display_height(), kHz);
+    IOLog("Surface display online %ux%u at %u Hz\n", display_width(), display_height(), hz);
     return true;
 }
 
@@ -519,9 +555,47 @@ bool SurfaceDisplay::start_hardware()
 #ifdef SURFACE_M7
     if (flipTimer) flipTimer->enable();
 #endif
-    timer->setTimeoutUS(1000000 / kHz);
+    timer->setTimeoutUS(1000000 / hz);
+#ifdef SURFACE_M7
+    if (panelVerified && !rate) rate = surface6::RateDriver::begin({
+        this, getWorkLoop(),
+        [](OSObject *p, unsigned to, bool force) { return static_cast<SurfaceDisplay *>(p)->switchRate(to, force); },
+        [](OSObject *p) { return static_cast<SurfaceDisplay *>(p)->offerRates(); },
+        [](OSObject *p) {
+            auto *self = static_cast<SurfaceDisplay *>(p);
+            self->setProperty("DPTimingModeId", self->hz == 120 ? kFastTimingID : kTimingID, 32);
+            iomfbSetDisplayRefreshProperties(self);
+        },
+        [](OSObject *p) { return static_cast<SurfaceDisplay *>(p)->displayOn && surface6::displayStats.frames; }});
+#endif
     return true;
 }
+
+#ifdef SURFACE_M7
+// All on the display's own thread, for RateDriver.h. 0, or why not (PanelRate.h).
+unsigned SurfaceDisplay::switchRate(unsigned to, bool force)
+{
+    using Why = m7::RateWhy;
+    if (!rate) return Why::Busy;        // begin() has not returned yet
+    if (!rate->both && !force && displayOn) return Why::Late;
+    if (m7::Broker::read(transfers.dpu.enabled) &&
+        (m7::Broker::read(transfers.dpu.phase) == m7::Broker::InFlight || scan.pending ||
+         engine.display.queued || engine.display.pending)) return Why::Busy;
+    const unsigned why = rate->rate.change(to == 120 ? rate->rate.fast : rate->rate.slow, force);
+    if (why == Why::Fine) hz = to;
+    return why;
+}
+
+// The system hears of both rates, before anybody has opened the display.
+bool SurfaceDisplay::offerRates()
+{
+    if (displayOn) return false;
+    rate->both = true;
+    if (!publishMode()) rate->both = false;
+    rate->wanted = 0;
+    return rate->both;
+}
+#endif
 
 IOReturn SurfaceDisplay::stop_hardware_gated()
 {
@@ -571,7 +645,7 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
 {
     auto *self = static_cast<SurfaceDisplay *>(owner);
     if (!source || source != self->timer) return;
-    unsigned next = 1000000 / kHz, period = 1000000000 / kHz;
+    unsigned next = 1000000 / self->hz, period = 1000000000 / self->hz;
 #ifdef SURFACE_M7
     auto *link = self->transfers.trace.data ? &self->transfers.trace.data->pointer : nullptr;
     auto *pace = link ? link->pace : nullptr;

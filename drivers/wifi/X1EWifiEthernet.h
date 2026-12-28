@@ -46,6 +46,9 @@ struct X1EWifiEthernetOps {
     void (*link)(int up);                                // 802.1X port authorized (1) / link gone (0)
     void (*address)(const uint8_t mac[6]);               // the radio's address; en0 takes it over
     void (*quality)(bool stationUp, int dbm);             // from the worker, never from a BSD ioctl
+#ifdef SURFACE_2076
+    bool (*switchedOn)(void);                            // the system has switched en0 on, so it has its name
+#endif
 };
 
 struct X1EAwdlEthernetOps {

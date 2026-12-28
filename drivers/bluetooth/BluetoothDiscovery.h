@@ -13,7 +13,17 @@ struct M6Discovery {
     unsigned discoverable=0, namedLinks=0, hid=0, nameRequests=0, nameReplies=0;
     unsigned smpTx=0, smpRx=0, request=0, response=0, rejection=0, security=0;
     unsigned smpError=0, pin=0, compares=0, decline=0, cmdError=0;
+    // 27.3-0.0.2, the search for classic devices: how long the host has it take
+    // (1.28 s each), after how many answers it may end, the strongest answer
+    // (-dBm, 0: none), what the controller answers to itself (1: it can be
+    // found, 2: it can be called), and whether LE is announced to other devices.
+    unsigned length=0, limit=0, strongest=0, reachable=0, leHost=0, leAnnounced=0;
     bool legacyHost=false, legacyMask=false;
+    void heard(uint8_t rssi) {
+        const int dbm=int8_t(rssi);
+        const unsigned x=dbm<0 ? unsigned(-dbm):0;
+        if (x && x<=127 && (!get(strongest) || x<get(strongest))) put(strongest,x);
+    }
     static unsigned get(const unsigned &x) { return __atomic_load_n(&x,__ATOMIC_ACQUIRE); }
     static void add(unsigned &x,unsigned n=1) { __atomic_fetch_add(&x,n,__ATOMIC_RELAXED); }
     static void put(unsigned &x,unsigned n) { __atomic_store_n(&x,n,__ATOMIC_RELEASE); }
@@ -44,9 +54,16 @@ struct M6Discovery {
         if (op==0x0401 && n==9) {
             add(inquiries);
             if (u16(p)==0x8b33 && p[2]==0x9e) add(general);
+            put(length,p[3]); put(limit,p[4]);
         }
         if (op==0x0402 && n==4) add(cancelled);
         if (op==0x0c45 && n==5) put(mode,p[0]);
+        if (op==0x0c1a && n==5) put(reachable,p[0]);
+        // Write LE Host Support (Core 7.3.79). macOS sets the second byte, which
+        // since version 4.1 must be 0, and this controller refuses the whole
+        // command for it (0x11, measured in every boot). It then does not tell
+        // classic devices that this computer knows LE too.
+        if (op==0x0c6d && n==6) { if (p[0]==1) p[1]=0; put(leHost,p[0]); }
         if (op==0x0c05 && n>=6 && p[0]==1 && p[1]) add(filters);
         if (op==0x0419 && n==14) add(nameRequests);
         if (op==0x042d || op==0x042f || op==0x040e) add(decline);
@@ -162,6 +179,7 @@ struct M6Discovery {
         unsigned e=h[1],value=h[3];
         if ((e==14 || e==15) && n>=7) {
             unsigned op=u16(h+(e==14?4:5)), st=e==14?h[6]:value;
+            if (op==0x0c6d) put(leAnnounced,!st && get(leHost)==1);
             if (st && (op>>10)==63) add(vendor);
             else if (st) put(cmdError,(op<<8)|st);
             if (st && (op==0x0401 || op==0x200b || op==0x200c || op==0x2041 || op==0x2042))
@@ -175,7 +193,11 @@ struct M6Discovery {
             if (value) put(scanErr,(0x0401<<8)|value);
         } else if (e==2 || e==0x22 || e==0x2f) {
             if (value && ((e==0x2f && value==1 && n==258) ||
-                (e!=0x2f && n==4+14*value))) add(classic,value);
+                (e!=0x2f && n==4+14*value))) {
+                add(classic,value);
+                if (e==0x2f) heard(h[17]);
+                if (e==0x22) for (unsigned i=0;i<value;++i) heard(h[17+14*i]);
+            }
             else add(bad);
         } else if (e==0x3e && n>=5) {
             if (value==2 || value==13) return reports(h,n,out);

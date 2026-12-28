@@ -106,7 +106,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")
-        add("platform", "Window.h X1EPlatformShared.h SurfacePlatform.cpp Platform.h ClockVotes.h DataVolume.h LogStore.h Evidence.h Timeline.h Version.h version.py")
+        add("platform", "Window.h X1EPlatformShared.h SurfacePlatform.cpp Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h Evidence.h Timeline.h Version.h version.py")
         add("platform/acpi", "SamAcpi.h TabletAcpi.h")
         add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h WifiRam.h WifiReserve.h WifiHandoff.h")
         add("platform/sam", "SurfaceSAM.cpp Sam.h Uart.h UartKernel.h")
@@ -122,7 +122,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/touch/i2c-hid", "include/IOKit/hid/IOHIDPrivateKeys.h geni-i2c.c geni-i2c.h "
             "hid-rdesc.c hid-rdesc.h i2c-hid.c i2c-hid.h")
         add("drivers/wifi", "SurfaceRadio.cpp Radio.h WifiBoot.h WifiRange.h WifiBoard.h WifiSmmu.h WifiPrivate.h WifiMhi.h MhiPort.h "
-            "WifiTrace.h WifiScanBridge.h build-ath12k-objs.py surface_mhi.py surface_mhi_port.h "
+            "WifiTrace.h WifiScanBridge.h WifiNotice.h build-ath12k-objs.py ath12k_awdl_restart.py surface_mhi.py surface_mhi_port.h "
             "X1EWifi.cpp X1EApple80211.cpp X1EWifiAwdl.cpp X1EWifiAwdl.h WifiScan.h WifiScanPolicy.h WifiScanResult.h "
             "patches/Ath12kWifi-x1e-overlay.patch patches/Ath12kWifi-awdl-ba-deadline.patch "
             "patches/Ath12kWifi-awdl-ba-session.patch")
@@ -139,7 +139,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
             for folder, listed in (("platform/acpi", "AdrenoProbe.h"),
                                    ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuBlit.h "
                                     "GpuMetal.h MetalBridge.h MetalClient.h firmware.py"),
-                                   ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h")):
+                                   ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h RateDriver.h")):
                 for name in listed.split():
                     result[folder + "/" + name] = kc.digest(ROOT / folder / name)
     if desktop:

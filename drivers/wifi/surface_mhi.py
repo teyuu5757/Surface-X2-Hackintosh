@@ -12,8 +12,76 @@ import subprocess
 PIN = {"boot": "4cc32c9af2312e9651730cff66820e944ab2ac2a2ba1a5a66dba1aca928cb4c2",
        "pm": "b23f86c2b0a39c7eaa5ce616260a00df0515625aa55918d5e1733ab8e35358ff",
        "pci": "8fa3019421b65b983371596f8c2bf7f0ce73797fe2cbdcdddacc175a2261e892",
+       "mac": "abb68ec4247b8c5a4f0013381ad10c138a463e2bca1c1ce117c575dd954bc201",
        "core": "a2a0cd02e05ff3b8b24b496289353634d56c9960cf1e1010dfe358440c2b5131",
        "qmi": "0d108d0c48e43c965a5e270897e95923ee2c56f1e2db1c5efc2d0ac038001b0e"}
+
+
+COUNTRY = """/* Surface, 27.3-0.0.2. Until the card is connected every scan makes an interface
+ * of its own, and with each interface ath12k has the firmware listen on all
+ * channels for the code of the country. A scan of one channel then took 7.2 s
+ * on the Surface, and the first one decides when the system joins its network.
+ * Now that search goes with a scan of many channels, or while connected, and is
+ * not repeated within the ten minutes after which the firmware does it by itself.
+ */
+static unsigned long surface_11d_began, surface_11d_ended;
+static bool surface_11d_running, surface_11d_known;
+
+static bool surface_11d_wanted(int channels, bool connected)
+{
+	if (surface_11d_known &&
+	    time_before(jiffies, surface_11d_ended + msecs_to_jiffies(ATH12K_SCAN_11D_INTERVAL)))
+		return false;
+	return connected || channels > 8;
+}
+
+static void surface_11d_stopped(struct ath12k *ar)
+{
+	/* It has an answer, or had the time for all channels. */
+	if (surface_11d_running &&
+	    (ar->state_11d == ATH12K_11D_IDLE ||
+	     time_after(jiffies, surface_11d_began + msecs_to_jiffies(5000)))) {
+		surface_11d_known = true;
+		surface_11d_ended = jiffies;
+	}
+	surface_11d_running = false;
+}
+
+"""
+
+
+def country(text):
+    def change(old, new):
+        nonlocal text
+        if text.count(old) != 1:
+            raise ValueError("unmatched country hook: " + old)
+        text = text.replace(old, new)
+
+    change('#include "mac.h"\n', '#include "mac.h"\n#include "MhiPort.h"\n')
+    first = text.index("static void ath12k_scan_vdev_clean_work(")
+    text = text[:first] + COUNTRY + text[first:]
+    start = "\t\tath12k_mac_11d_scan_start(ar, arvif->vdev_id);\n"
+    change(start, """\t{
+		if (surface_11d_wanted(n_channels, arvif->is_started)) {
+			ath12k_mac_11d_scan_start(ar, arvif->vdev_id);
+			surface_11d_running = ar->state_11d == ATH12K_11D_RUNNING;
+			surface_11d_began = jiffies;
+			surface_wifi_air(2, 0);
+		} else {
+			ar->state_11d = ATH12K_11D_IDLE;
+			complete(&ar->completed_11d_scan);
+			surface_wifi_air(3, 0);
+		}
+	}
+""")
+    change("\t\tvdev_id = ar->vdev_id_11d_scan;\n\n\t\tret = ath12k_wmi_send_11d_scan_stop_cmd(ar, vdev_id);",
+           "\t\tvdev_id = ar->vdev_id_11d_scan;\n\t\tsurface_11d_stopped(ar);\n\n"
+           "\t\tret = ath12k_wmi_send_11d_scan_stop_cmd(ar, vdev_id);")
+    change('\tath12k_dbg(ar->ab, ATH12K_DBG_MAC, "mac scan started");\n',
+           '\tath12k_dbg(ar->ab, ATH12K_DBG_MAC, "mac scan started");\n\tsurface_wifi_air(0, n_channels);\n')
+    done = "\t\tath12k_mac_scan_send_complete(ar, &info);\n\t}\n\n\tar->scan.state = ATH12K_SCAN_IDLE;\n"
+    change(done, "\t\tsurface_wifi_air(1, 0);\n" + done)
+    return text
 
 
 def unit(name, raw):
@@ -29,6 +97,10 @@ def unit(name, raw):
 
     def after(anchor, addition):
         change(anchor, anchor + "\n\t" + addition)
+
+    if name == "mac":
+        # The common build patches this file in memory too.
+        return country(runpy.run_path(str(Path(__file__).with_name("ath12k_awdl_restart.py")))["patch"](text))
 
     if name in ("pci", "core", "qmi"):
         after('#include "core.h"', '#include "MhiPort.h"')

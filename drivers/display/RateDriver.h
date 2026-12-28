@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// 27.3-0.0.2. PanelRate.h on the Surface, and when it is used.
+//
+// The change to 120 Hz comes once the Data volume is there and long before
+// WindowServer opens the display, so that a start which it ends leaves a note:
+// "trying" is on the disk before the first register is touched, and becomes "ok"
+// when the desktop has been on for a minute. A start that finds "trying" stays at
+// 60 Hz. So neither a reset nor a panel that stays black comes a second time;
+// the driver cannot see the latter, the user can, and switches the machine off.
+// The note belongs to the version. The boot argument surface-hz=60 leaves all of
+// this out.
+#pragma once
+#include <IOKit/IOLib.h>
+#include <IOKit/IOWorkLoop.h>
+#include <kern/thread.h>
+#include <machine/machine_routines.h>
+#include "DisplayMap.h"
+#include "PanelRate.h"
+#include "../../platform/DataNote.h"
+#include "../../platform/Timeline.h"
+#include "../../platform/Version.h"
+#include "../../platform/Window.h"
+
+namespace surface6 {
+struct RateState { enum : unsigned { None, Waits, Stays, Changing, Changed, Back, Confirmed }; };
+
+// What has to be done on the display's own thread, and what it knows.
+struct RateHost {
+    OSObject *who;
+    IOWorkLoop *loop;
+    unsigned (*change)(OSObject *, unsigned hz, bool force);    // 0, or why not
+    bool (*offer)(OSObject *);      // tells the system of both rates
+    void (*told)(OSObject *);       // tells it the one that is now
+    bool (*shown)(OSObject *);      // a desktop is on the panel
+};
+
+struct RateDriver {
+    RateHost host;
+    explicit RateDriver(const RateHost &h) : host(h) {}
+    static constexpr const char *note = "surface-rate-" SURFACE_VERSION ".txt";
+    static constexpr unsigned linkAt = DisplayMap::dp3 + 0x1000;
+    using Rate = m7::PanelRate<RateDriver>;
+    using Why = m7::RateWhy;
+    static_assert(DisplayMap::covers(linkAt + Rate::linkTotal) && DisplayMap::covers(linkAt + Rate::linkActive) &&
+                  DisplayMap::covers(DisplayMap::dpu + Rate::clear) && DisplayMap::covers(DisplayMap::dpu + Rate::intfFlush) &&
+                  DisplayMap::covers(DisplayMap::dpu + Rate::fetch));
+    Window regs{}, port{};
+    Rate rate{*this};
+    unsigned state = RateState::None, why = 0, hz = 60, booted = 0, milli = 0, back = 0, tries = 0, at = 0;
+    bool both = false;              // the panel does 120 Hz too, and the system has been told
+    unsigned wanted = 0;            // what the system has asked for, 0: nothing
+
+    // For PanelRate.
+    unsigned get(unsigned off) const { return regs.get(0x1000 + off); }
+    void set(unsigned off, unsigned v) { regs.set(0x1000 + off, v); }
+    unsigned link(unsigned off) const { return port.get(off); }
+    void setLink(unsigned off, unsigned v) { port.set(off, v); }
+    static unsigned now() { return unsigned(uptimeUs()); }
+    static void spin() { IODelay(5); }
+    static void pause() { IODelay(50); }
+    static void sleep(unsigned ms) { IOSleep(ms); }
+    static bool hold() { return ml_set_interrupts_enabled(false); }
+    static void release(bool on) { ml_set_interrupts_enabled(on); }
+
+    bool open()
+    {
+        return regs.open(DisplayMap::mdss, 0x48000, true) && port.open(linkAt, 0xc00, true);
+    }
+    void close() { port.close(); regs.close(); }
+    void say(unsigned s, unsigned w) { state = s; why = w; at = uptimeMs(); tell(); }
+    // Numbers for the journal's lines "rate" and "ratelink".
+    void tell() const
+    {
+        auto *r = IOService::getResourceService();
+        if (!r) return;
+        auto two = [&](const char *name, unsigned a, unsigned b) { r->setProperty(name, uint64_t(a) | (uint64_t(b) << 32), 64); };
+        two("SurfaceRateState", state | (why << 8) | (hz << 16), booted | (unsigned(rate.bad) << 16));
+        two("SurfaceRateTime", milli, back);
+        two("SurfaceRateTries", tries, at);
+        two("SurfaceRateLink", rate.seenTotal, rate.seenStart);
+        two("SurfaceRateRoute", rate.seenActive, rate.seenRoute);
+        two("SurfaceRateLatch", rate.latchUs, rate.atLine);
+    }
+    // Whether this start may try: 0, or why not. Waits for the volume.
+    unsigned allowed()
+    {
+        unsigned hzWanted = 0;
+        if (PE_parse_boot_argn("surface-hz", &hzWanted, sizeof(hzWanted)) && hzWanted == 60) return Why::Asked;
+        say(RateState::Waits, 0);
+        for (unsigned i = 0; !DataVolume::mounted(true); ++i) {
+            if (i == 300) return Why::NoNote;
+            IOSleep(100);
+        }
+        char word[DataNote::size + 1];
+        const int err = DataNote::read(note, word);
+        if (!err && !strncmp(word, "ok", 2)) return 0;
+        if (err != ENOENT) return Why::Unconfirmed;
+        return DataNote::write(note, "trying") ? unsigned(Why::NoNote) : 0;
+    }
+    bool confirmed() { return !DataNote::write(note, "ok"); }
+
+    static RateDriver *begin(const RateHost &host)
+    {
+        auto *r = IONew(RateDriver, 1);
+        if (!r) return nullptr;
+        bzero(static_cast<void *>(r), sizeof(*r));
+        new (r) RateDriver(host);
+        thread_t t;
+        host.who->retain();
+        if (kernel_thread_start([](void *p, wait_result_t) {
+                auto *self = static_cast<RateDriver *>(p);
+                self->run();
+                self->host.who->release();
+                thread_terminate(current_thread());
+            }, r, &t) == KERN_SUCCESS) thread_deallocate(t);
+        else host.who->release();
+        return r;       // for as long as the display is there
+    }
+
+private:
+    struct Ask { RateDriver *self; unsigned to, result; bool force; };
+    // A flip under way is waited for.
+    unsigned change(unsigned to, bool force)
+    {
+        Ask ask = {this, to, 0, force};
+        for (unsigned i = 0;; ++i) {
+            host.loop->runAction([](OSObject *who, void *p, void *, void *, void *) -> IOReturn {
+                auto &a = *static_cast<Ask *>(p);
+                a.result = a.self->host.change(who, a.to, a.force);
+                return kIOReturnSuccess;
+            }, host.who, &ask);
+            tries = i;
+            if ((ask.result != Why::Busy && ask.result != Why::Edge) || i == 2000) break;
+            IOSleep(5);
+        }
+        if (!ask.result) hz = to;
+        return ask.result;
+    }
+    bool offered()
+    {
+        Ask ask = {this, 0, 0, false};
+        host.loop->runAction([](OSObject *who, void *p, void *, void *, void *) -> IOReturn {
+            auto &a = *static_cast<Ask *>(p);
+            a.result = a.self->host.offer(who);
+            return kIOReturnSuccess;
+        }, host.who, &ask);
+        return ask.result;
+    }
+    void tellSystem()
+    {
+        host.loop->runAction([](OSObject *who, void *p, void *, void *, void *) -> IOReturn {
+            static_cast<RateDriver *>(p)->host.told(who);
+            return kIOReturnSuccess;
+        }, host.who, this);
+    }
+
+    void run()
+    {
+        if (const unsigned no = allowed()) return say(RateState::Stays, no);
+        if (!open()) { close(); return say(RateState::Stays, Why::NoMap); }
+        say(RateState::Changing, 0);
+        if (const unsigned no = rate.inspect()) { close(); return say(RateState::Stays, no); }
+        tell();
+        unsigned no = change(120, false);
+        // Not a register was written.
+        if (no == Why::Busy || no == Why::Edge || no == Why::Late) { close(); return say(RateState::Stays, no); }
+        if (!no) {
+            milli = rate.measure(400);
+            if (rate.dry()) no = Why::Underrun;
+            else if (!Rate::right(milli, 120)) no = Why::Pace;
+            else if (!offered()) no = host.shown(host.who) ? Why::Late : Why::Publish;
+        }
+        if (no) {
+            change(60, true);
+            hz = 60;
+            back = rate.measure(300);
+            close();
+            return say(RateState::Back, no);
+        }
+        booted = 120;
+        say(RateState::Changed, 0);
+        IOLog("Surface display: 120 Hz, %u.%03u measured\n", milli / 1000, milli % 1000);
+        follow();
+    }
+    // The user's choice in System Settings, and the word for the next start.
+    void follow()
+    {
+        for (unsigned seen = 0;;) {
+            IOSleep(100);
+            const unsigned asked = __atomic_exchange_n(&wanted, 0u, __ATOMIC_ACQ_REL);
+            if (asked && asked != hz) {
+                why = change(asked, false);
+                if (!why) { milli = rate.measure(300); rate.dry(); }
+                tellSystem();
+                tell();
+            }
+            if (state == RateState::Changed && host.shown(host.who) && ++seen >= 600) {
+                if (confirmed()) say(RateState::Confirmed, 0);
+                else seen = 0;
+            }
+        }
+    }
+};
+} // namespace surface6

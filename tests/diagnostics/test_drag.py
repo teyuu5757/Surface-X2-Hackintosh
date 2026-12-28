@@ -27,7 +27,7 @@ class TestDrag(unittest.TestCase):
         self.assertEqual((a["native_route_updates"],a["unknown_routes"],a["observed_cpu_routes"],a["tier_a"]),(900,0,0,True))
         self.assertFalse([r for r in a["review"] if "counters" in r or "unattributed" in r])
         # A drag by hand: flips at every refresh, a move now and then, and one pause.
-        s["version"]=63
+        s["version"]=64
         s.update(manual=s["start"]+15_100_000,release=s["start"]+17_100_000)
         begin=s["manual"]
         for i in range(120):

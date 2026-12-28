@@ -68,6 +68,17 @@ int main() {
     std::vector<uint8_t> eir(258); eir[0]=4; eir[1]=47; eir[2]=255; eir[3]=1;
     s.rx(eir); s.rx({4,1,1,0});
     assert(s.d.classic==1 && s.d.inquiries==1 && s.d.completed==1);
+    assert(s.d.length==10 && s.d.limit==0 && !s.d.strongest);
+    eir[17]=uint8_t(-62); s.rx(eir); assert(s.d.strongest==62 && s.d.classic==2);
+    std::vector<uint8_t> two(4+2*14); two[0]=4; two[1]=0x22; two[2]=1+2*14; two[3]=2; two[17]=uint8_t(-70); two[31]=uint8_t(-41);
+    s.rx(two); assert(s.d.strongest==41 && s.d.classic==4);
+    // Write LE Host Support: the byte that must be 0 is, and nothing else changes.
+    s.tx({1,0x6d,0x0c,2,1,1}); assert((s.wire==std::vector<uint8_t>{1,0x6d,0x0c,2,1,0}));
+    s.rx({4,14,4,1,0x6d,0x0c,0x11}); assert(!s.d.leAnnounced && s.d.cmdError==0x0c6d11);
+    s.tx({1,0x6d,0x0c,2,1,1}); s.rx({4,14,4,1,0x6d,0x0c,0}); assert(s.d.leAnnounced==1);
+    s.tx({1,0x6d,0x0c,2,0,0}); assert(s.wire[4]==0 && s.wire[5]==0);
+    s.rx({4,14,4,1,0x6d,0x0c,0}); assert(!s.d.leAnnounced);
+    s.tx({1,0x1a,0x0c,1,3}); assert(s.d.reachable==3);
     std::vector<uint8_t> confirmation={4,0x33,10,1,2,3,4,5,6,0,0,0,0};
     s.rx(confirmation); assert(s.d.prompts==1 && s.host==confirmation);
     std::vector<uint8_t> decline={1,0x2d,4,6,1,2,3,4,5,6};

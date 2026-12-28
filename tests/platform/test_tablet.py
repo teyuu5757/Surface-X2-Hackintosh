@@ -125,7 +125,7 @@ class Tablet(unittest.TestCase):
         files += [ROOT / "drivers/bluetooth/BluetoothDriver.h", ROOT / "drivers/touch/TouchDriver.h"]
         source = "\n".join(f.read_text() for f in files)
         version, = re.findall(r'journal\.line\("(Surface M61 revision build=\d+)\\n"\);', source)
-        self.assertEqual(report.decode(version), ("revision", {"build": 19}))
+        self.assertEqual(report.decode(version), ("revision", {"build": 20}))
         found = {"revision"}
         for literal in re.findall(r'(?:journal|log)\.line\(("Surface M61 [^;]*?")\s*,', source, re.S):
             if ";" in literal:

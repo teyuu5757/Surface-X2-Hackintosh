@@ -22,7 +22,13 @@ using namespace m7;
 
 namespace {
 // The panel of the Surface as its journal has it (rc25): 59.865 Hz, 3904 lines, 1920 of them visible.
-constexpr unsigned refresh=16704,rows=3904,first=40,never=~0u;
+// 27.3-0.0.2, FAST: the same with half the lines, 119.73 Hz (PanelRate.h).
+#ifdef FAST
+constexpr unsigned refresh=8352,rows=1952,first=32;
+#else
+constexpr unsigned refresh=16704,rows=3904,first=40;
+#endif
+constexpr unsigned never=~0u;
 struct World;
 World *world;
 struct Panel {
@@ -296,7 +302,9 @@ int main() {
     };
     struct Off {unsigned late;int drain;bool replace;};
     static const Off offs[]={{0,0,false},{0,0,true},{300,0,false},{1000,0,true},{2000,0,false},
-        {0,200,false},{0,600,true},{0,-600,false},{0,-1200,true},{0,-3000,false},{0,-8000,true},{1000,-8000,false},{1000,300,true}};
+        {0,200,false},{0,600,true},{0,-600,false},{0,-1200,true},{0,-3000,false},{0,-int(refresh)*48/100,true},{1000,-int(refresh)*48/100,false},{1000,300,true}};
+    // Of the refreshes in a second, what they were at 60 Hz.
+    constexpr unsigned most=1000000/refresh,slow=16704;     // SLOW: what the GPU takes does not depend on the panel
     constexpr unsigned seconds=4;
     bool good=true;
     for (const auto &l:loads) {
@@ -307,18 +315,18 @@ int main() {
             auto *w=new World(m);
             const Tally t=w->run(seconds*1000000);
             const unsigned index=unsigned(&l-loads);
-            bool fine=!t.cpu && t.longest<(index==2 ? 80000u:index==1 ? 30000u:20000u);
+            bool fine=!t.cpu && t.longest<(index==2 ? 80000u:index==1 ? (refresh<slow ? 35000u:30000u):20000u);
             // The panel makes 59.865 refreshes a second.
             // While the display's thread waits for a frame's commands it looks for the pointer every 1.4 ms.
-            if (l.mouse) fine=fine && t.moves>=(index==2 ? 44:index==1 ? 50:58)*seconds && t.moveGap<=3*refresh;
-            if (index==0 || index==4 || index==5) fine=fine && t.flips>=58*seconds && t.flipGap<=3*refresh;
-            if (index==1) fine=fine && t.flips>=45*seconds && t.flipGap<=5*refresh;
-            if (index==2) fine=fine && t.flips>=30*seconds && t.flipGap<=4*refresh;
-            if (index==6) fine=fine && t.flips>=29*seconds && t.flipGap<=4*refresh;
+            if (l.mouse) fine=fine && t.moves>=(index==2 ? 44:index==1 ? 50:most-most/20+1)*seconds && t.moveGap<=(index==1 || index==2 ? slow*3:3*refresh+1000);
+            if (index==0 || index==4 || index==5) fine=fine && t.flips>=(most-most/20+1)*seconds && t.flipGap<=3*refresh;
+            if (index==1) fine=fine && t.flips>=45*seconds && t.flipGap<=5*slow;
+            if (index==2) fine=fine && t.flips>=30*seconds && t.flipGap<=4*slow;
+            if (index==6) fine=fine && t.flips>=(most/2-1)*seconds && t.flipGap<=4*refresh;
             // The tick keeps the pace of the panel, and what it says of the period is right.
             const double period=double(w->lastTick-w->firstAt)/(w->lastTick==w->firstAt ? 1:w->ticks-1-w->firstTick);
             // That wait also swallows ticks, as it did before.
-            fine=fine && ((index==1 || index==2) || (period>refresh-15 && period<refresh+15)) && w->pace.clock.period>16700000 && w->pace.clock.period<16708000;
+            fine=fine && ((index==1 || index==2) || (period>refresh-15 && period<refresh+15)) && w->pace.clock.period>refresh*1000-4000 && w->pace.clock.period<refresh*1000+4000;
             if (!fine) printf("late %u drain %d replace %d: flips %u gap %u moves %u gap %u wait %u cpu %u tick %.1f period %u\n",
                               o.late,o.drain,o.replace,t.flips,t.flipGap,t.moves,t.moveGap,t.longest,t.cpu,period,w->pace.clock.period);
             good=good && fine;

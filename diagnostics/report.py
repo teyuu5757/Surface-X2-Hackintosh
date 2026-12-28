@@ -53,6 +53,7 @@ FIELDS = {
     "boarddata": "subsystem chipid boardid events picked failure result",
     "domain": "handoff rejected leaves contexts reassigned verified",
     "btair": "general cancel mode filters active policy visible named hid requests completed cmderr",
+    "btclassic": "length limit strongest reachable lehost announced",
     "btsecurity": "outgoing incoming requests responses rejected security smperr pinreq confirms declined",
     "smmu": "step fmt width split span qlog prior flags syncs undo blocks cause fresh live model",
     "btscan": "inquiries completed classic legacy extended connectable replies names converted bad adjusted masks vendor scanerr",
@@ -70,6 +71,10 @@ FIELDS = {
     "wifiuc": "opened selected dispatched fallback rejected lasterror",
     "wifilist": "records lists longest empty skipped requests faults lastfault updates done",
     "wifijoin": "joins accepted linked lost outcome eventerror",
+    "wifiway": "up posts error join link mac",
+    "wifiair": "scans channels air longest wait waitmost country spared",
+    "rate": "state why hz start milli back underrun tries at",
+    "ratelink": "total begin active route latch atline",
     "network": "driver code scans bss connection auth attached server",
     "wcn": "boot current",
     "bridge": "route bases id klass header buses cap ltssm reason slot",
@@ -112,6 +117,11 @@ FLAGS = {1: "MSHW0084", 2: "UR23-route", 4: "4M-8N1", 8: "UART-window", 64: "DSD
 COMMANDS = {19: "version", 1: "presence", 2: "pack", 3: "status", 13: "adapter"}
 
 
+# drivers/display/PanelRate.h
+RATE = ("not-started", "waits-for-volume", "stays", "changing", "changed", "taken-back", "confirmed")
+RATE_WHY = ("fine", "asked-for-60", "earlier-start-unconfirmed", "no-note", "no-map", "interface-off", "other-timing",
+            "early-fetch", "other-route", "other-link", "other-blank", "busy", "no-edge", "not-latched",
+            "read-back", "underrun", "wrong-rate", "too-late", "publish")
 PCI_POINTS = ("unknown", "armed", "before-reset", "after-reset", "msi-on", "rom-stable",
               "before-doorbell", "submitted", "reply", "ready-mmio", "cleanup")
 AREAS = ("unknown", "first-page", "first-segment-tail", "msi-page", "other")
@@ -173,7 +183,7 @@ def decode(message):
         if row["countbits"] > 16 or row["countat"] > 65533*8:
             return None
     elif tag == "revision":
-        if row["build"] not in (5,6,7,8,9,10,11,12,13,14,15,16,17,18,19):
+        if row["build"] not in (5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20):
             return None
     elif tag == "display":
         if row["snapshot"] > 1:
@@ -369,6 +379,16 @@ def decode(message):
     elif tag == "btair":
         if row["cmderr"]>0xffffff or max(row["mode"],row["policy"])>255:
             return None
+    elif tag == "btclassic":
+        if max(row["length"],row["limit"])>255 or row["strongest"]>127 or row["reachable"]>3 or max(row["lehost"],row["announced"])>1:
+            return None
+    elif tag == "wifiair":
+        if row["air"]>row["longest"] or row["wait"]>row["waitmost"]:
+            return None
+    elif tag == "rate":
+        if row["state"]>=len(RATE) or row["why"]>=len(RATE_WHY) or row["hz"] not in (60,120):
+            return None
+        row["result"], row["reason"] = RATE[row["state"]], RATE_WHY[row["why"]]
     elif tag == "btsecurity":
         if row["smperr"]>255:
             return None
@@ -804,7 +824,7 @@ def summaries(rows):
                               wifi_started=w["stage"]==16, wifi_scan=bool(net.get("scans")),
                               wifi_bss_seen=bool(net.get("bss")),
                               wifi_client=bool(net.get("auth") and net.get("server") and net.get("attached")))
-                if record.get("revision",{}).get("build") in (15,16,17,18,19):
+                if record.get("revision",{}).get("build") in (15,16,17,18,19,20):
                     uc = record.get("wifiuc")
                     results = record.get("wifilist")
                     join = record.get("wifijoin")
@@ -821,7 +841,7 @@ def summaries(rows):
                     if join:
                         checks.update(wifi_join_requested=bool(join["joins"]),
                                       wifi_link_seen=bool(join["linked"] or net.get("connection")==6))
-                if record.get("revision",{}).get("build") in (12,13,14,15,16,17,18,19) and "startup" in record:
+                if record.get("revision",{}).get("build") in (12,13,14,15,16,17,18,19,20) and "startup" in record:
                     start=record["startup"]
                     load=record.get("download",{})
                     pre=record.get("preflight",{})
@@ -837,7 +857,7 @@ def summaries(rows):
                         checks["wifi_first_readback"]=bool(delivery["reread"]&1)
                         checks["wifi_first_programmed"]=delivery["txmatch"]==7 and "bhi-submit" in steps
                         checks["wifi_image_readback"]=bool(delivery["reread"]&2)
-                    if record["revision"]["build"] in (14,15,16,17,18,19):
+                    if record["revision"]["build"] in (14,15,16,17,18,19,20):
                         if "eventq" in record:
                             q=record["eventq"]
                             checks["wifi_smmu_fault_seen"]=True if q["matched"] else (
@@ -984,7 +1004,7 @@ def journals(data):
                                                    b"Surface M61 loaded\nSurface M61 revision build=13\n",
                                                    b"Surface M61 loaded\nSurface M61 revision build=14\n",
                                                    b"Surface M61 loaded\nSurface M61 revision build=15\n",
-                                                   *(b"Surface M61 loaded\nSurface M61 revision build=%d\n" % n for n in (16,17,18,19)))):
+                                                   *(b"Surface M61 loaded\nSurface M61 revision build=%d\n" % n for n in (16,17,18,19,20)))):
                 continue
             for raw in data.splitlines(keepends=True):
                 if raw.startswith(b"Surface M61 ") and raw.endswith(b"\n"):
