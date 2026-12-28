@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Decode an M7 r1–r30 or rc1–rc21 journal. A completed CP readback never implies Metal support."""
+"""Decode an M7 r1–r30 or rc1–rc27 journal. A completed CP readback never implies Metal support."""
 import argparse
 import json
 import os
@@ -62,6 +62,22 @@ FIELDS = {
     # rc6: the native route of GpuNative.h, after each service record.
     "kmd": ("event state writes miss maps unmaps pages submits done calls us peak fail rp wp status irq global "
             "pipehw pipeirq ib1 ib1left ib2 ib2left protect seq stamp bv end"),
+    # rc22: how far the client is ahead of the GPU, frames queued behind their rendering, the row of the frequency table.
+    "async": ("event flying submitus gapus waits waitus noroom queued deferred held swapus scanus lagged late busyus snoopoff "
+              "level votes votefails heat mostheat heatbad ms1 ms2 ms3 ms4 ms5 ms6"),
+    "heat": "step version control now us",
+    # rc23: the applications beside WindowServer, each that has drawn, and a submission that did not end.
+    "tasks": "event opens now peak full early turns submits done us own lent refused",
+    "task": "event place pid n0 n1 n2 n3 n4 submits done us peak own lent refused",
+    # rc24: every two seconds, and what is slow, late or lost at once.
+    "beat": "why at ms done submits flips apps scan next level fail who taken of rp wp seq stamp end",
+    # rc25: waits of the display's thread and of submissions, and each of 20 ms or more by the clock of SurfaceDrag.
+    "wait": "event ordered orderus ordermost overdue held heldus heldmost queueus queuemost rode",
+    "pace": "event locked rebased period total start motions gap2 gap6 gap12 gap20 gap50 alone joined aged ageus agemost slow early earlyline taken takenline ticklate tickmost turnlate turnmost",
+    "timing": "cfg hsync vperiod vpulse vstart vend avstart avend hctl ahctl cfg2 dhctl format fetch",
+    "stall": "n at kind who us submits",
+    "lost": "event who taken of high low words us flying level status1 gfx br bv misc",
+    "pipes": "event br1h br1 br1left br2h br2 br2left bv1h bv1 bv1left bv2h bv2 bv2left",
     "window": ("event stores matched zerocopy wsclear wsdraw passes surfaces screens loads clears "
                "mixed deferred shaders indexed otherfmt"),
     "source": "event imported check direct staged reject pinus unpinus verifyus unmapped",
@@ -123,10 +139,10 @@ HEX = set(("rc marker compile build br bv uche cche ways aperture prior limit re
            "g2 g3 g4 g5 g6 d1 d2 d3 d4 d5 d6").split() + FIELDS["clocks"].split())
 LIMIT = 512 * 1024
 # Journal revisions stay numeric. Release candidates only rename the files.
-RELEASE = {31: "rc1", 32: "rc2", 33: "rc3", 34: "rc4", 35: "rc5", 36: "rc6", 37: "rc7", 38: "rc8", 39: "rc9", 40: "rc10", 41: "rc11", 42: "rc12", 43: "rc13", 44: "rc14", 45: "rc15", 46: "rc16", 47: "rc17", 48: "rc18", 49: "rc19", 50: "rc20", 51: "rc21"}
+RELEASE = {31: "rc1", 32: "rc2", 33: "rc3", 34: "rc4", 35: "rc5", 36: "rc6", 37: "rc7", 38: "rc8", 39: "rc9", 40: "rc10", 41: "rc11", 42: "rc12", 43: "rc13", 44: "rc14", 45: "rc15", 46: "rc16", 47: "rc17", 48: "rc18", 49: "rc19", 50: "rc20", 51: "rc21", 52: "rc22", 53: "rc23", 54: "rc24", 55: "rc25", 56: "rc26", 57: "rc27"}
 BOOT_TAGS = {1: 0x2700231b, 2: 0x2701231b, 3: 0x2702231b, 4: 0x2703231b,
              5: 0x2704235b, 6: 0x2705235b, 7: 0x2706235b, 8: 0x2707235b, 9: 0x2708235b,
-             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b, 31: 0x271e235b, 32: 0x271f235b, 33: 0x2720235b, 34: 0x2721235b, 35: 0x2722235b, 36: 0x2723235b, 37: 0x2724235b, 38: 0x2725235b, 39: 0x2726235b, 40: 0x2727235b, 41: 0x2728235b, 42: 0x2729235b, 43: 0x272a235b, 44: 0x272b235b, 45: 0x272c235b, 46: 0x272d235b, 47: 0x272e235b, 48: 0x272f235b, 49: 0x2730235b, 50: 0x2731235b, 51: 0x2732235b}
+             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b, 31: 0x271e235b, 32: 0x271f235b, 33: 0x2720235b, 34: 0x2721235b, 35: 0x2722235b, 36: 0x2723235b, 37: 0x2724235b, 38: 0x2725235b, 39: 0x2726235b, 40: 0x2727235b, 41: 0x2728235b, 42: 0x2729235b, 43: 0x272a235b, 44: 0x272b235b, 45: 0x272c235b, 46: 0x272d235b, 47: 0x272e235b, 48: 0x272f235b, 49: 0x2730235b, 50: 0x2731235b, 51: 0x2732235b, 52: 0x2733235b, 53: 0x2734235b, 54: 0x2735235b, 55: 0x2736235b, 56: 0x2737235b, 57: 0x2738235b}
 DRAIN_EVENTS = ("ring", "bus", "slumber", "reset", "restore")
 DRAIN_ERRORS = ("none sqe-halt gmu-idle bus-in-use client-ack arbiter-ack bus-release counter "
                 "sleep-reply ao-busy gx-live cm3-reset controls detach unwire clocks device-fault "
@@ -273,7 +289,7 @@ def parse(line):
             continue
         if key != name or not sep or not re.fullmatch("[0-9a-fA-F]{1,10}", raw):
             raise ValueError("invalid journal field")
-        use_hex = kind not in ("auditws","passws","passapp","whyws","whyapp","cache","execws","execapp","pin","outws","outapp","pathws","pathapp","masksws","masksapp","detailws","detailapp","routews","routeapp","pipews","pipeapp","airws","airapp","shader","direct","apps","beam","service","kmd","nested","mixer","final","backing","flip","blit") and name in HEX and (kind, name) not in (("shutdown", "cp"), ("boot", "sqe"), ("stream", "busy"))
+        use_hex = kind not in ("auditws","passws","passapp","whyws","whyapp","cache","execws","execapp","pin","outws","outapp","pathws","pathapp","masksws","masksapp","detailws","detailapp","routews","routeapp","pipews","pipeapp","airws","airapp","shader","direct","apps","beam","service","kmd","async","heat","tasks","task","lost","pipes","beat","wait","stall","pace","timing","nested","mixer","final","backing","flip","blit") and name in HEX and (kind, name) not in (("shutdown", "cp"), ("boot", "sqe"), ("stream", "busy"))
         value = int(raw, 16 if use_hex else 10)
         if value > 0xffffffff or (kind=="auditws" and name=="available" and value>1):
             raise ValueError("field overflow")
@@ -320,8 +336,12 @@ def fault_detail(row, rev=6):
     return info
 
 
-def reply_detail(row, previous, table=17):
-    """Check the nested HFI header independently of the driver's ACK counter."""
+def reply_detail(row, previous, table=17, votes=0):
+    """Check the nested HFI header independently of the driver's ACK counter.
+
+    VOTES: how often the running desktop changed the frequency before the last command (rc22). Those exchanges are counted,
+    not recorded one by one; each is four words each way, in queues of 1024, and takes one of the 4094 sequence numbers.
+    """
     i = len(previous)
     reason = row["reason"]
     # rc21: the words of the first command go with the rows of its table.
@@ -329,7 +349,8 @@ def reply_detail(row, previous, table=17):
     if i >= len(COMMANDS) or reason >= len(REASONS) or (i and previous[-1]["reason"]):
         raise ValueError("unexpected HFI response")
     cmd, size = COMMANDS[i]
-    expected = (i+1) << 20 | size << 8 | cmd
+    votes = votes if i == 5 else 0
+    expected = ((i+votes) % 0xffe+1) << 20 | size << 8 | cmd
     valid_stage = row["stage"] == 11+i if i < 5 else 15 <= row["stage"] <= 20
     if row["id"] != cmd or row["request"] != (0 if reason == 1 else expected) or not valid_stage:
         raise ValueError("HFI transaction mismatch")
@@ -344,11 +365,11 @@ def reply_detail(row, previous, table=17):
     error = (words[1] if header & 255 == 100 and len(words) >= 2 else
              words[2] if len(words) >= 3 else None)
     if not reason:
-        tx = sum((n+3) & ~3 for _, n in COMMANDS[:i+1])
-        consumed = sum((len(r["raw"])+3) & ~3 for r in previous)
+        tx = (sum((n+3) & ~3 for _, n in COMMANDS[:i+1])+4*votes) % 1024
+        consumed = (sum((len(r["raw"])+3) & ~3 for r in previous)+4*votes) % 1024
         if (length < 3 or length != len(words) or header >> 16 & 15 != 1 or
                 header & 255 not in (cmd, 126) or echo & 0xfff000ff != expected & 0xfff000ff or
-                error != 0 or rx != consumed or row["txw"] != tx or row["txr"] > tx):
+                error != 0 or rx != consumed or row["txw"] != tx or (row["txr"] > tx and not votes)):
             raise ValueError("unverified HFI acknowledgement")
     return dict(row, status=REASONS[reason], declared=length, complete=bool(words) and length == len(words),
                 ack_id=header & 255 if words else None, echo=echo, error=error, payload=words[3:])
@@ -603,7 +624,7 @@ def validate_placed(row, event, us, proven, previous=None):
         raise ValueError("inconsistent images in place")
 
 
-def validate_presentation(result, index, row, d, source, win, final, w):
+def validate_presentation(result, index, row, d, source, win, final, w, refused=0):
     b, queue, blit = (result[k+"_history"][index] for k in ("backing", "flip", "blit"))
     if any(h["event"]!=row["event"] for h in (b,queue,blit)):
         raise ValueError("unpaired r19 samples")
@@ -613,7 +634,7 @@ def validate_presentation(result, index, row, d, source, win, final, w):
             b["plain"]+b["plane"]+b["tile"]>source["imported"] or
             b["eligible"]>b["plain"]+b["plane"]+b["tile"] or
             sum(b[k] for k in ("bgra","linear","tiled","other","small","pitch","unknown"))>win["stores"] or
-            b["nomap"]>row["frames"]+w["unchanged"]-source["imported"] or b["expired"]>win["stores"] or b["replaced"]>win["stores"]):
+            b["nomap"]>row["frames"]+refused+w["unchanged"]-source["imported"] or b["expired"]>win["stores"] or b["replaced"]>win["stores"]):
         raise ValueError("inconsistent r19 IOSurface layout")
     if (queue["pending"]>1 or queue["posted"]!=queue["latched"]+queue["abandoned"]+queue["pending"] or
             queue["posted"]>d["targets"] or queue["latched"]>d["flips"] or
@@ -673,6 +694,12 @@ def verify_stream(result, begin, live=False):
         probe, ready = row["probe"], int(row["event"] != 0)
         copies = fills = blends = blendbytes = published = erases = traffic = 0
         scan = draws = clears = extra = 0
+        # rc22: frames the GPU copied behind their rendering, while the display's thread went on. A read through the
+        # caches that showed other bytes is a job without a frame, once, and that way is given up.
+        queued = result["async_history"][index]["queued"] if result.get("async_history") else 0
+        refused = result["cache_history"][index]["refused"] if result.get("async_history") else 0
+        if refused and (refused > 1 or not result["async_history"][index]["snoopoff"]):
+            raise ValueError("unverified read coherence")
         framebytes = panel*frames
         if work:
             w = work[index]
@@ -689,7 +716,7 @@ def verify_stream(result, begin, live=False):
                     source, hand, win = (result[k+"_history"][index] for k in ("source","handoff","window"))
                     if (any(v["event"] != row["event"] for v in (source,hand,win)) or
                             not result["wake_history"] or w["round"] != result["wake_history"][0]["round"] or
-                            source["imported"] != source["unmapped"] or source["imported"] > frames or
+                            source["imported"] != source["unmapped"] or source["imported"] > frames+refused or
                             source["check"] != int(bool(source["imported"])) or
                             source["direct"] > min(d["flips"],max(0,source["imported"]-1)) or
                             (source["direct"] and not source["check"]) or hand["enabled"] > d["route"] or
@@ -710,7 +737,7 @@ def verify_stream(result, begin, live=False):
                             validate_mixer(result["mixer_history"][index],d,row["event"])
                             final=result["final_history"][index]
                             if "flip_history" in result:
-                                validate_presentation(result,index,row,d,source,win,final,w)
+                                validate_presentation(result,index,row,d,source,win,final,w,refused)
                             if (nested["event"]!=row["event"] or final["event"]!=row["event"] or
                                     final["asked"]>win["stores"] or
                                     final["draws"]>min(final["asked"],source["imported"],win["matched"]) or
@@ -771,7 +798,7 @@ def verify_stream(result, begin, live=False):
                     not (frames-partial)*panel+partial*band <= framebytes <= frames*panel-partial*band or
                     blendbytes % 16384 or not blends*16384 <= blendbytes <= blends*262144 or
                     (a["nativeus"] if native else 0)+w["frameus"]+w["blendus"]+w["blitus"]+target["panelus"] > row["us"] or
-                    w["stageus"]+w["frameus"]+w["publishus"] > w["wallus"] or
+                    (w["stageus"]+w["frameus"]+w["publishus"] > w["wallus"] and not queued) or
                     w["peakus"] > w["wallus"] or (w["unchanged"] and not frames) or
                     (index and any(work[index-1][k] > w[k] for k in w if k != "event"))):
                 raise ValueError("inconsistent compositor work")
@@ -790,8 +817,8 @@ def verify_stream(result, begin, live=False):
                     cache["control"] > tests*2048 or cache["stale"] > tests*2048 or
                     cache["cached"]+cache["cleaned"] != pin["samples"] or
                     (cache["proven"] and (not tests or (cache.get("method")!=2 and cache["control"] < 2048) or
-                     cache["stale"] or cache["other"])) or cache["refused"] or
-                    (cache["cached"] and (not cache["proven"] or cache["checked"] != 1)) or
+                     cache["stale"] or cache["other"])) or cache["refused"] != refused or
+                    (cache["cached"] and (not cache["proven"] or cache["checked"]+refused != 1)) or
                     cache["checked"] > min(1, cache["cached"]) or
                     (index>1 and any(cache[k]!=result["cache_history"][1][k] for k in
                      ("tests","control","stale","other","proven","trialus")))):
@@ -804,7 +831,7 @@ def verify_stream(result, begin, live=False):
         if placed:
             validate_placed(placed, row["event"], row["us"], result["cache_history"][index]["proven"],
                             result["direct_history"][index-1] if index else None)
-        if (n > (16000000 if result["boot"]["rev"]>=31 else 60000 if result["boot"]["rev"]>=22 else 8192) or n != ready+tests+frames+probe+transfers+draws+blends+published+erases+moves or row["begin"] != begin or
+        if (n > (16000000 if result["boot"]["rev"]>=31 else 60000 if result["boot"]["rev"]>=22 else 8192) or n != ready+tests+frames+refused+probe+transfers+draws+blends+published+erases+moves or row["begin"] != begin or
                 row["ready"] != ready or row["bad"] or row["err"] or row["ws"] > row["opened"] or
                 probe > row["ws"] or row["returned"] > 2 or (row["returned"] and not row["ws"]) or
                 (transfers and not row["opened"]) or (row["event"] < 2 and n != row["event"]+tests)):
@@ -820,7 +847,8 @@ def verify_stream(result, begin, live=False):
         # one, so a frame may also show one sample late.
         kmd = result.get("kmd_history") or []
         frames_of = lambda i: kmd[i]["submits"] if 0 <= i < len(kmd) else 0
-        if frames_of(index) != frames_of(index-1) or frames_of(index-1) != frames_of(index-2):
+        # rc22: and a copy behind them keeps more room at the end of the ring than a job of the display does.
+        if frames_of(index) != frames_of(index-1) or frames_of(index-1) != frames_of(index-2) or queued:
             jobs = n-(previous["count"] if previous else 0)+frames_of(index)-frames_of(index-2)
             if (row["tail"] > 8192-90-148+90 or not wraps <= row["wraps"] <= wraps+jobs or
                     (row["wraps"] == wraps and row["tail"] < tail)):
@@ -1081,7 +1109,11 @@ LEAVE = {1: "suspended", 2: "no-memory", 3: "no-ticket", 4: "ended-while-waiting
 def native_writes(stages):
     return (sum(NATIVE_STAGE_REGS[i-2]-NATIVE_STAGE_REGS[i-3] for i in range(3, 10) if stages >> i & 1) +
             sum(NATIVE_LATE[i-9]-NATIVE_LATE[i-10] for i in (10, 11) if stages >> i & 1))
-NATIVE_FAILS = range(21, 36)
+NATIVE_FAILS = range(21, 38)
+
+
+# rc24: read by the worker after the service has ended, behind the first record of the failure.
+NATIVE_PIPES = ("pipehw", "pipeirq", "ib1", "ib1left", "ib2", "ib2left", "protect")
 
 
 def native_record(result, values, rev):
@@ -1140,7 +1172,7 @@ def native_record(result, values, rev):
     if (v["state"] > 2 or v["done"] > v["submits"] or v["calls"]+1 < v["submits"] or v["calls"] > 128*(v["submits"]+1) or
             v["unmaps"] > v["maps"] or v["pages"] > (0xbff00 if rev >= 49 else 0x3ff00) or (v["pages"] and v["maps"] == v["unmaps"]) or
             v["peak"] > v["us"] or (v["done"] and not v["peak"]) or v["us"] > 4000000*max(1, v["submits"]) or
-            (v["fail"] and v["fail"] not in NATIVE_FAILS) or (v["seq"] and not v["fail"]) or v["seq"] > v["submits"] or
+            (v["fail"] and v["fail"] not in NATIVE_FAILS) or (v["seq"] and not v["fail"]) or (rev < 53 and v["seq"] > v["submits"]) or
             v["rp"] >= 8192 or v["wp"] >= 8192):
         raise ValueError("invalid native record")
     if v["state"] != 1:
@@ -1155,9 +1187,10 @@ def native_record(result, values, rev):
         if any(v[k] for k in ("rp", "wp", "status", "irq", "global", "pipehw", "pipeirq", "ib1", "ib1left", "ib2",
                               "ib2left", "protect", "stamp", "bv", "end")):
             raise ValueError("native failure details without a failure")
-        if v["done"] != v["submits"] and v["done"]+1 != v["submits"]:
+        # rc22: up to eight are under way at once.
+        if v["done"] != v["submits"] and v["done"]+(8 if rev >= 52 else 1) < v["submits"]:
             raise ValueError("native submissions lost")
-    elif v["fail"] >= 32 and v["done"]+1 != v["submits"]:
+    elif v["fail"] >= 32 and (v["done"]+8 < v["submits"] if rev >= 52 else v["done"]+1 != v["submits"]):
         raise ValueError("invalid native failure")
     if before:
         if any(v[k] < before[k] for k in ("state", "writes", "maps", "unmaps", "submits", "done", "calls", "us", "peak")) or \
@@ -1166,7 +1199,7 @@ def native_record(result, values, rev):
                 before.get("why", 0) & ~v.get("why", 0) or \
                 before.get("stages", 0) & ~v.get("stages", 0) or \
                 (before["state"] and v["state"] != before["state"]) or \
-                (before["fail"] and any(v[k] != before[k] for k in v if k not in ("event",))):
+                (before["fail"] and any(v[k] != before[k] for k in v if k not in ("event",) and not (rev >= 54 and k in NATIVE_PIPES and not before[k]))):
             raise ValueError("inconsistent native record")
     result["native_route"] = dict(v)
     # rc20: whether the hardware lays tiled textures out as the driver was told (stage 10 done and read back).
@@ -1175,6 +1208,181 @@ def native_record(result, values, rev):
         result["native_layout"] = "set" if v["stages"] & 0x400 and tuple(v[k] for k in NATIVE_AFTER[:6]) in (NATIVE_LAYOUT, NATIVE_LAYOUT_READ) else "reset"
     if v.get("refused"):
         result["native_refused"] = dict(count=v["refused"], largest_mib=v["ask"], reasons=[name for bit, name in REFUSED.items() if v["why"] & bit])
+
+
+def heat_record(result, v, rev):
+    """rc22: the first read of the GPU's temperature sensors, one line before and one after."""
+    steps = result.setdefault("heat_steps", [])
+    if rev < 52 or v["step"] != len(steps)+1 or v["step"] > 2 or (v["step"] == 1 and (v["version"] or v["control"] or v["now"])) or \
+            v["now"] > 1500 or (steps and (v["us"]-steps[0]["us"]) % 2**32 > 2**31):
+        raise ValueError("invalid temperature record")
+    steps.append(dict(v))
+    result["temperature_sensors"] = "not-returned" if v["step"] == 1 else "read" if v["now"] else "no-valid-reading"
+
+
+def async_record(result, v, rev):
+    """rc22: submissions that return before the GPU has finished, frames copied behind their rendering, and the frequency."""
+    if rev < 52:
+        raise ValueError("unexpected asynchronous record")
+    kmd, before = result.get("native_route"), result.get("native_async")
+    levels = [v[f"ms{i}"] for i in range(1, 7)]
+    if kmd is None or kmd["event"] != v["event"]:
+        raise ValueError("unpaired asynchronous record")
+    # rc23: twelve with three of applications; no row above 572 MHz.
+    if (v["flying"] > (12 if rev >= 53 else 9) or v["snoopoff"] > 1 or v["level"] > (3 if rev >= 53 else 6) or v["votefails"] > 1 or v["heat"] > v["mostheat"] or
+            v["mostheat"] > 1500 or v["deferred"] > v["queued"] or
+            (kmd["submits"] and not v["flying"]) or (v["queued"] and not kmd["route"]) or
+            (v["votes"] and not v["level"]) or (any(levels) and not v["level"]) or
+            (not kmd["state"] and any(v[k] for k in ("flying", "submitus", "noroom", "scanus")))):
+        raise ValueError("invalid asynchronous record")
+    # The sums of microseconds have 32 bits and go around after 71 minutes of work.
+    if before and any(v[k] < before[k] for k in v if k not in ("event", "level", "heat") and not k.endswith("us")):
+        raise ValueError("asynchronous counter regressed")
+    result["native_async"] = dict(v)
+    if v["level"]:
+        total = sum(levels)
+        result["gpu_frequency"] = dict(khz=GPU_POINTS[v["level"]-1][0], votes=v["votes"], failed=bool(v["votefails"]),
+                                       seconds={str(GPU_POINTS[i][0]//1000): round(ms/1000, 1) for i, ms in enumerate(levels) if ms},
+                                       mean_mhz=round(sum(GPU_POINTS[i][0]*ms for i, ms in enumerate(levels))/total/1000) if total else None)
+        # Tenths of a degree in the record. No reading at all is not a temperature of zero.
+        result["gpu_celsius"] = dict(last=v["heat"]/10, most=v["mostheat"]/10, invalid=v["heatbad"]) if v["mostheat"] else None
+    submits, frames = kmd["submits"], v["queued"]
+    result["frame_timing_us"] = dict(
+        submit_call=round(v["submitus"]/submits) if submits else None, client_gap=round(v["gapus"]/submits) if submits else None,
+        fence_wait=round(v["waitus"]/submits) if submits else None, gpu=round(kmd["us"]/submits) if submits else None,
+        swap_call=round(v["swapus"]/frames) if frames else None, scan_copy=round(v["scanus"]/frames) if frames else None)
+
+
+def tasks_record(result, v, rev):
+    """rc23: all applications beside WindowServer. Added up from twenty-four places while they work."""
+    kmd, before = result.get("native_route"), result.get("applications")
+    if rev < 53 or kmd is None or kmd["event"] != v["event"]:
+        raise ValueError("unexpected applications record")
+    if (v["now"] > 24 or v["peak"] > 24 or v["now"] > v["peak"] or v["peak"] > v["opens"] or v["done"] > v["submits"] or
+            (v["submits"] and not v["opens"]) or (v["turns"] and not v["opens"]) or
+            (kmd["fail"] and kmd["seq"] and kmd["seq"] > v["submits"]+kmd["submits"]) or
+            (before and any(v[k] < before[k] for k in ("opens", "peak", "full", "early", "turns")))):
+        raise ValueError("invalid applications record")
+    result["applications"] = dict(v)
+
+
+def task_record(result, v, rev):
+    whole = result.get("applications")
+    if rev < 53 or whole is None or whole["event"] != v["event"]:
+        raise ValueError("unexpected application record")
+    name = b"".join(v["n%d" % i].to_bytes(4, "little") for i in range(5)).split(b"\0")[0].decode("utf-8", "replace")
+    if not 1 <= v["place"] <= 24 or not v["submits"] or v["peak"] > v["us"] or (v["done"] and not v["peak"]) or v["done"] > v["submits"]:
+        raise ValueError("invalid application record")
+    # By process: a place is used again after its application has left.
+    result.setdefault("application", {})["%d/%d" % (v["place"], v["pid"])] = dict(
+        name=name, submits=v["submits"], unfinished=v["submits"]-v["done"], gpu_ms=round(v["us"]/1000),
+        mean_us=round(v["us"]/v["done"]) if v["done"] else None, peak_us=v["peak"], own_mib=v["own"], lent_mib=v["lent"], refused=v["refused"],
+        place=v["place"])
+
+
+def lost_record(result, v, rev):
+    kmd = result.get("native_route")
+    if rev < 53 or kmd is None or kmd["event"] != v["event"] or not kmd["fail"] or (v["who"] > 24 and v["who"] != 255) or \
+            v["taken"] > v["of"] or v["of"] > 128 or v["flying"] > 12 or v["level"] > 3 or (v["who"] == 255 and v["of"]):
+        raise ValueError("invalid record of a lost submission")
+    who = "nobody's" if not v["flying"] else "WindowServer" if not v["who"] else "copy to the display" if v["who"] == 255 else \
+        next((a["name"] for a in reversed(list(result.get("application", {}).values())) if a["place"] == v["who"]), "application %d" % v["who"])
+    result["hang"] = dict(of=who, command_buffers=v["of"], last_taken=v["taken"], address="%#x" % (v["high"] << 32 | v["low"]), words=v["words"],
+                          ran_ms=round(v["us"]/1000), mhz=GPU_POINTS[v["level"]-1][0]//1000 if v["level"] else None, in_ring=v["flying"],
+                          status={k: "%#x" % v[k] for k in ("status1", "gfx", "br", "bv", "misc")})
+
+
+def pipes_record(result, v, rev):
+    if rev < 53 or "hang" not in result:
+        raise ValueError("unexpected record of the pipes")
+    result["hang"]["reading"] = {pipe+level: dict(address="%#x" % (v[pipe+level+"h"] << 32 | v[pipe+level]), left=v[pipe+level+"left"])
+                                 for pipe in ("br", "bv") for level in "12"}
+
+
+BEATS = ("alive", "slow-submission", "record-waits-for-a-frame", "record-waits-for-the-lease", "lost")
+
+
+def beat_record(result, v, rev):
+    """rc24: how long the desktop lived, and what was going on when it no longer did."""
+    before = result.get("heartbeat")
+    if rev < 54 or v["why"] > 4 or v["done"] > v["submits"] or v["apps"] > 24 or v["scan"] > 2 or v["next"] > 1 or v["level"] > 3 or \
+            (v["why"] == 1 and v["ms"] < 500) or bool(v["fail"]) != (v["why"] == 4) or v["taken"] > v["of"] or v["of"] > 128 or \
+            (v["who"] > 24 and v["who"] != 255) or (before and any(v[k] < before[k] for k in ("done", "submits", "flips"))) or \
+            (before and v["at"] < before["at"] < 4000000) or \
+            (before and before["why"] == 4):
+        raise ValueError("invalid heartbeat")
+    result["heartbeat"] = dict(v)
+    count = result.setdefault("heartbeats", {})
+    count[BEATS[v["why"]]] = count.get(BEATS[v["why"]], 0)+1
+    if v["why"]:
+        # The last few: what came before a freeze.
+        result["incidents"] = result.get("incidents", [])[-19:]+[dict(what=BEATS[v["why"]], at_s=round(v["at"]/1000, 1), ms=v["ms"],
+            submitted=v["submits"], done=v["done"], **({"code": v["fail"]} if v["fail"] else {}))]
+
+
+STALLS = ("", "frame-waits-for-its-commands", "submission-waits-for-a-frame", "frame-waits-for-a-buffer", "flip", "windowserver", "gpu", "record")
+
+
+def wait_record(result, v, rev):
+    """rc25: who waited for whom. The display's thread and a submission waited for each other up to rc24."""
+    ahead, before = result.get("native_async"), result.get("waits_us")
+    if rev < 55 or ahead is None or ahead["event"] != v["event"]:
+        raise ValueError("unexpected waits record")
+    if (v["ordermost"] > v["orderus"] or v["heldmost"] > v["heldus"] or v["queuemost"] > v["queueus"] or v["overdue"] > v["ordered"] or
+            (v["orderus"] and not v["ordered"]) or (v["heldus"] and not v["held"]) or
+            (before and any(v[k] < before[k] for k in v if k != "event" and not k.endswith("us")))):
+        raise ValueError("invalid waits record")
+    result["waits_us"] = dict(v)
+
+
+def stall_record(result, v, rev):
+    if rev < 55 or not 1 <= v["kind"] < len(STALLS) or v["us"] < 20000 or v["who"] > 24 or (v["who"] and v["kind"] != 6):
+        raise ValueError("invalid stall")
+    seen = result.setdefault("stalls", [])
+    if seen and v["n"] <= seen[-1]["n"]:
+        raise ValueError("stalls out of order")
+    seen.append(dict(n=v["n"], at_us=v["at"], what=STALLS[v["kind"]], ms=round(v["us"]/1000, 1), submits=v["submits"],
+                     **({"place": v["who"]} if v["who"] else {})))
+
+
+def pace_record(result, v, rev):
+    """rc26: the tick against the panel, and the pointer from WindowServer's move to the panel."""
+    ahead, before = result.get("native_async"), result.get("pace_raw")
+    if rev < 56 or ahead is None or ahead["event"] != v["event"]:
+        raise ValueError("unexpected pace record")
+    counts = "locked rebased motions gap2 gap6 gap12 gap20 gap50 alone joined aged slow early taken ticklate tickmost turnlate turnmost agemost".split()
+    if ((v["period"] and not 16333333 <= v["period"] <= 17000001) or v["total"] >= 8192 or
+            (v["locked"] and not (v["total"] and v["start"]+1920 <= v["total"])) or
+            v["slow"] > v["aged"] or v["agemost"] > v["ageus"] or
+            (v["early"] and v["earlyline"] > v["total"]) or (v["taken"] and v["takenline"] > v["total"]) or
+            sum(v[k] for k in ("gap2", "gap6", "gap12", "gap20", "gap50")) > v["motions"]+8 or
+            (before and any(v[k] < before[k] for k in counts))):
+        raise ValueError("invalid pace record")
+    result["pace_raw"] = dict(v)
+    line_us = v["period"]/v["total"]/1000 if v["total"] else 0
+    result["pointer_pace"] = dict(
+        panel_hz=round(1e9/v["period"], 3) if v["period"] else None, ticks_locked=v["locked"],
+        moves_received=v["motions"], gaps_ms={k: v["gap"+k] for k in ("2", "6", "12", "20", "50")},
+        sent_alone=v["alone"], flips_that_joined=v["joined"], age_ms=round(v["ageus"]/v["aged"]/1000, 1) if v["aged"] else None,
+        age_most_ms=round(v["agemost"]/1000, 1), slow=v["slow"], measured=v["aged"],
+        # Where in the frame a flush is taken: seen gone this long before the counter of lines
+        # starts again (null: never before it), and this long after at the soonest.
+        taken_before_ms=round((v["total"]-v["earlyline"])*line_us/1000, 2) if v["early"] else None,
+        seen_after_ms=round(v["takenline"]*line_us/1000, 2) if v["taken"] else None,
+        ticks_late=v["ticklate"], tick_most_us=v["tickmost"], turns_late=v["turnlate"], turn_most_us=v["turnmost"])
+
+
+def timing_record(result, v, rev):
+    """rc27: the timing the firmware left, as read. Lines are derived, nothing is written."""
+    if rev < 57 or "panel_timing" in result or not v["hsync"] >> 16:
+        raise ValueError("unexpected panel timing")
+    width = v["hsync"] >> 16
+    result["panel_timing"] = dict(
+        raw={k: "%#x" % v[k] for k in v}, intf_width=width, lines=v["vperiod"]//width, first_line=v["vstart"]//width,
+        last_line=(v["vend"]+1)//width, fetch_line=v["fetch"]//width)
+
+
+RC23 = dict(pace=pace_record, timing=timing_record, tasks=tasks_record, task=task_record, lost=lost_record, pipes=pipes_record, beat=beat_record, wait=wait_record, stall=stall_record)
 
 
 def decode(data, fat=None):
@@ -1197,10 +1405,18 @@ def decode(data, fat=None):
     pending_triangle = False
     for line in lines:
         kind, values = parse(line.decode("ascii"))
+        if kind == "heat":
+            heat_record(result, values, rev)
+            continue
+        if kind in RC23:
+            RC23[kind](result, values, rev)
+            continue
         if kind in ("gate", "service"):
             stack_record(result, kind, values, rev)
         if kind == "kmd":
             native_record(result, values, rev)
+        if kind == "async":
+            async_record(result, values, rev)
         if kind == "votes":
             votes_record(values, rev)
         if kind == "service" and (("quiet" in values) != (rev >= 22) or
@@ -1292,7 +1508,7 @@ def decode(data, fat=None):
             streams.append(values)
             continue
         if kind in ("raster", "raster8"):
-            if (rev not in ((8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51) if kind == "raster8" else (7,)) or stage != 20 or len(cp) != 6 or drain or expected != ["step"] or
+            if (rev not in (range(8, max(RELEASE)+1) if kind == "raster8" else (7,)) or stage != 20 or len(cp) != 6 or drain or expected != ["step"] or
                     len(replies) != 5 or cp[-1]["event"] != 6):
                 raise ValueError("misplaced 2D checkpoint")
             raster.append(raster_record(values, raster, rev))
@@ -1351,7 +1567,8 @@ def decode(data, fat=None):
                 raise ValueError("misplaced HFI response")
             if rev >= 51 and not rows.get("votes", {}).get("rows"):
                 raise ValueError("HFI response without a table of operating points")
-            replies.append(reply_detail(values, replies, 14+3*rows["votes"]["rows"] if rev >= 51 else 17))
+            replies.append(reply_detail(values, replies, 14+3*rows["votes"]["rows"] if rev >= 51 else 17,
+                                        (result.get("native_async") or {}).get("votes", 0)))
             continue
         if kind == "trap":
             bank = values["bank"]
@@ -1416,7 +1633,7 @@ def decode(data, fat=None):
             if rev >= 36:
                 # One record of the native route follows each service record.
                 extra16 = {k: v for name, history in extra16.items()
-                           for k, v in ((name, history), *((("kmd", []),) if name == "service" else ()))}
+                           for k, v in ((name, history), *((("kmd", []), *((("async", []),) if rev >= 52 else ())) if name == "service" else ()))}
             if rev not in BOOT_TAGS:
                 raise ValueError("unsupported revision")
             expected.append("gate" if rev >= 10 else "step")
@@ -1786,9 +2003,9 @@ def decode_masks(masks):
 
 
 def latest_desktop(directory, fat):
-    """Summarize r14–r30 and rc1–rc21 leases from the latest EFI boot. Ignore earlier boots."""
+    """Summarize r14–r30 and rc1–rc27 leases from the latest EFI boot. Ignore earlier boots."""
     slots, damaged = PROBE["slots"](fat)
-    rev = next((i for i in (14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51) if slots and slots[-1]["board"] >> 32 == BOOT_TAGS[i] | 4), None)
+    rev = next((i for i in range(14, max(RELEASE)+1) if slots and slots[-1]["board"] >> 32 == BOOT_TAGS[i] | 4), None)
     if not rev or damaged:
         raise ValueError("missing or damaged desktop EFI record")
     session = slots[-1]["session"]
@@ -1928,7 +2145,7 @@ if __name__ == "__main__":
     parser.add_argument("journal", type=Path, nargs="?")
     parser.add_argument("--efi", type=Path, help="SURFLOG/M66.BIN")
     parser.add_argument("--latest-desktop", type=Path, metavar="DIR",
-                        help="summarize all r14–r30 and rc1–rc21 journals from the latest EFI boot")
+                        help="summarize all r14–r30 and rc1–rc27 journals from the latest EFI boot")
     args = parser.parse_args()
     if args.latest_desktop and (args.journal or not args.efi):
         parser.error("--latest-desktop requires --efi and no individual journal")

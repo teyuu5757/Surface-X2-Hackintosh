@@ -95,7 +95,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
             raise ValueError("SAM is only for the physical desktop")
         names.extend("../surface-m6/" + name for name in
                      ("SurfaceSAM.cpp", "Journal.h", "Sam.h", "Uart.h", "SamAcpi.h", "SamBoot.h",
-                      "TabletAcpi.h", "Panel.h", "PanelDriver.h", "Window.h",
+                      "TabletAcpi.h", "Panel.h", "PanelDriver.h", "DisplayMap.h", "Window.h",
                       "Touch.h", "TouchPower.h", "Rotation.h", "TouchDriver.h", "Radio.h", "Sensor.h",
                       "Motion.h", "MotionDriver.h", "Bluetooth.h", "BluetoothDriver.h", "BluetoothService.h", "WifiBoot.h", "WifiRange.h", "WifiBoard.h",
                       "ProbeRecord.h", "ProbePath.h", "ProbeFile.h", "ProbeEfi.h", "ProbeKernel.h",

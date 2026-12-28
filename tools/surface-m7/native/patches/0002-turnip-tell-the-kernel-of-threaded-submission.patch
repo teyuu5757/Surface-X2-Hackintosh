@@ -1,0 +1,20 @@
+SPDX-License-Identifier: MIT
+
+rc22: the kernel's display queues a frame behind the submissions it has. Where Mesa submits from a thread of its own, the
+frame can reach the display first; the driver says so in a field of the submission that was zero, and the display then waits
+for the front end's own word. Applied by stage0.sh after 0001.
+
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -1311,6 +1311,10 @@
+    NativeAdrenoAbiSubmit req = {};
+    req.buffer_count = count;
+    req.queue = 0;
++   /* SurfaceDarwin rc22: 1 where Mesa submits from its own thread (VK_QUEUE_SUBMIT_MODE_THREADED, which it turns on for good at
++    * the first wait for a timeline value nobody has submitted yet). vkQueueSubmit may then return before these commands reach the
++    * kernel, whose display otherwise takes the order of the ring for the order of the frames. */
++   req.reserved = queue->vk.submit.mode == VK_QUEUE_SUBMIT_MODE_THREADED;
+    for (unsigned i = 0; i < count; i++)
+       req.buffers[i] = entries[i];
+ 

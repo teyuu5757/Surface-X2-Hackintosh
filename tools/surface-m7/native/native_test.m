@@ -107,7 +107,7 @@ static unsigned lostCount,failedCount;
 static void stepsPath(char *path,size_t size) {
     const char *given=getenv("SURFACE_NATIVE_STEPS"),*home=getenv("HOME");
     if (given && *given) snprintf(path,size,"%s",given);
-    else snprintf(path,size,"%s/Library/Logs/SurfaceNative-rc21-steps.log",home && *home ? home:"/tmp");
+    else snprintf(path,size,"%s/Library/Logs/SurfaceNative-rc27-steps.log",home && *home ? home:"/tmp");
 }
 static void stepsLoad(void) {
     char path[1024],line[200];
@@ -1588,7 +1588,7 @@ static NSDictionary *everything(NSString *cpu,NSString *gpuDriver,NSString *only
     NSString *beside=[@(steps) stringByDeletingLastPathComponent];
     [NSFileManager.defaultManager createDirectoryAtPath:beside withIntermediateDirectories:YES attributes:nil error:nil];
     stepsLoad();
-    logDirectory=[beside stringByAppendingFormat:@"/SurfaceNative-rc21-%s",runId];
+    logDirectory=[beside stringByAppendingFormat:@"/SurfaceNative-rc27-%s",runId];
     // rc12: where the front end finds the Adreno driver for the Metal parts.
     NSDictionary *icd=@{@"file_format_version":@"1.0.1",@"ICD":@{@"api_version":@"1.4.363",@"library_arch":@"64",@"library_path":gpuDriver}};
     [[NSJSONSerialization dataWithJSONObject:icd options:0 error:nil] writeToFile:[directory stringByAppendingString:@"/freedreno_icd.json"] atomically:YES];
@@ -1687,7 +1687,7 @@ static NSString *save(NSDictionary *report) {
     NSURL *dir=[[NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject
                 URLByAppendingPathComponent:@"Logs"];
     [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString *name=[NSString stringWithFormat:@"SurfaceNative-rc21-%llu.json",(unsigned long long)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000)];
+    NSString *name=[NSString stringWithFormat:@"SurfaceNative-rc27-%llu.json",(unsigned long long)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000)];
     NSURL *target=getenv("SURFACE_NATIVE_REPORT") ? [NSURL fileURLWithPath:@(getenv("SURFACE_NATIVE_REPORT"))]:[dir URLByAppendingPathComponent:name];
     NSData *data=[NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted|NSJSONWritingSortedKeys error:nil];
     return [data writeToURL:target options:NSDataWritingAtomic error:nil] ? target.path:nil;
@@ -1710,7 +1710,7 @@ int main(int argc,char **argv) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSWindow *window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,520,120) styleMask:NSWindowStyleMaskTitled
                                                        backing:NSBackingStoreBuffered defer:NO];
-        window.title=@"Surface · 原生路线 rc21";
+        window.title=@"Surface · 原生路线 rc27";
         NSTextField *label=[NSTextField labelWithString:@"正在运行离屏测试，请勿操作，约需几分钟…"];
         label.frame=NSMakeRect(20,40,480,40);
         [window.contentView addSubview:label];

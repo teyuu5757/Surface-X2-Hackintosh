@@ -104,12 +104,12 @@ bool XnuCpuMetalAccelerator::start(IOService *provider)
 		// is the CPU one's front end, which opens the driver in WindowServer
 		// alone; ROUTE is how the kernel keeps borrowed pages in step with
 		// the CPU's caches (NativeService.h: 1 cleaned, 2 through the caches).
-		setProperty("MetalPluginName","SurfaceNativeRC21");
-		setProperty("MetalPluginClassName","SurfaceNativeRC21Device");
+		setProperty("MetalPluginName","SurfaceNativeRC27");
+		setProperty("MetalPluginClassName","SurfaceNativeRC27Device");
 		setProperty("SurfaceNativeRoute",route,32);
 	} else if (evidence==M7_REQUIRED) {
-		setProperty("MetalPluginName","SurfaceMetalRC21");
-		setProperty("MetalPluginClassName","SurfaceMetalRC21Device");
+		setProperty("MetalPluginName","SurfaceMetalRC27");
+		setProperty("MetalPluginClassName","SurfaceMetalRC27Device");
 		setProperty("SurfaceMetalABI",2u,32);
 	} else
 #endif
@@ -209,7 +209,10 @@ IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *security
                                                OSDictionary *properties, IOUserClient **handler)
 {
 #ifdef SURFACE_M7_PLUGIN
-    if (type==0x4d37u && getProperty("SurfaceMetalABI")) {
+    auto *routed=OSDynamicCast(OSNumber,getProperty("SurfaceNativeRoute"));
+    // rc24: on the native route too, for reading alone. From rc15 to rc23 it was
+    // refused there, and SurfaceDrag could not measure anything.
+    if (type==0x4d37u && (getProperty("SurfaceMetalABI") || routed)) {
         if (!handler || !owningTask || isInactive()) return kIOReturnBadArgument;
         *handler=nullptr;
         auto *match=IOService::serviceMatching("AppleParavirtDisplay");
@@ -217,7 +220,7 @@ IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *security
         OSSafeReleaseNULL(match);
         if (!display) return kIOReturnNotReady;
         m7::Broker *bridge=nullptr;
-        auto rc=display->callPlatformFunction("SurfaceMetalBrokerRC21",false,
+        auto rc=display->callPlatformFunction("SurfaceMetalBrokerRC27",false,
                                               this,nullptr,nullptr,&bridge);
         if (rc!=kIOReturnSuccess || !bridge) {
             display->release();
@@ -231,7 +234,7 @@ IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *security
             display->release();
             return kIOReturnNoMemory;
         }
-        c->connect(*bridge,display); // takes the display reference
+        c->connect(*bridge,display,routed!=nullptr); // takes the display reference
         if (!c->attach(this)) {c->release();return kIOReturnError;}
         if (!c->start(this)) {c->detach(this);c->release();return kIOReturnError;}
         c->attached();
@@ -241,7 +244,6 @@ IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *security
     // Stage 1 of the native route: the interface of upstream's driver, served
     // by the Surface's own GPU service, for the test tool. rc15: and for
     // WindowServer, where the boot chose the native route.
-    auto *routed=OSDynamicCast(OSNumber,getProperty("SurfaceNativeRoute"));
     if (type==0x4147u && (getProperty("SurfaceMetalABI") || routed)) {
         if (!handler || !owningTask || isInactive()) return kIOReturnBadArgument;
         *handler=nullptr;
@@ -252,7 +254,7 @@ IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *security
         OSSafeReleaseNULL(match);
         if (!display) return kIOReturnNotReady;
         m7::Broker *bridge=nullptr;
-        auto rc=display->callPlatformFunction("SurfaceMetalBrokerRC21",false,
+        auto rc=display->callPlatformFunction("SurfaceMetalBrokerRC27",false,
                                               this,nullptr,nullptr,&bridge);
         if (rc!=kIOReturnSuccess || !bridge) {
             display->release();
@@ -264,7 +266,7 @@ IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *security
             display->release();
             return kIOReturnNoMemory;
         }
-        if (!c->connect(*bridge,display,who==2 ? routed->unsigned32BitValue():0)) {c->release();return kIOReturnBusy;}
+        if (!c->connect(*bridge,display,who==2 ? routed->unsigned32BitValue():0,who==3)) {c->release();return kIOReturnBusy;}
         if (!c->attach(this)) {c->release();return kIOReturnError;}
         if (!c->start(this)) {c->detach(this);c->release();return kIOReturnError;}
         *handler=c;

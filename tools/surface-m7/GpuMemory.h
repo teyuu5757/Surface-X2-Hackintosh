@@ -372,7 +372,9 @@ template<class IO> struct Domain {
     bool sync(unsigned base) {
         put(base+0x610,1+(base-cb)/page); // invalidate only this test ASID
         put(base+0x7f0,~0u);
-        for (unsigned i=0;i<2000;i++) {
+        // rc22: the GPU may be at work, and this ends after the accesses it
+        // has begun. Linux's arm-smmu gives it a second.
+        for (unsigned i=0;i<200000;i++) {
             if (!(read(base+0x7f4)&1)) return true;
             io.delay(1);
         }
@@ -388,7 +390,11 @@ template<class IO> struct Domain {
             put(0x1000+4*i,0x1f300);
             put(0x1800+4*i,1);
             put(base+0x10,0x38000|((id2>>4)&15));
-            put(base+0x30,0x80802020);
+            // rc23: 39 bits for the GPU (T0SZ 25), as upstream eaa3489 X1EAdrenoCp.cpp
+            // has them, for the applications above 4 GiB. The walk begins at the
+            // same table: until rc22 (32 bits) only its first four entries counted.
+            // The upstream bus of this SMMU takes 49 (IDR2.UBS 5). The GMU keeps 32.
+            put(base+0x30,i==Gfx ? 0x80802019:0x80802020);
             put(base+0x20,unsigned(pa)); put(base+0x24,unsigned(pa>>32)|(asid<<16));
             put(base+0x28,0); put(base+0x2c,asid<<16);
             put(base+0x38,0xff44); put(base+0x3c,0);

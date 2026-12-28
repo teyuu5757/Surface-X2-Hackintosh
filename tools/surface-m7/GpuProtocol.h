@@ -211,35 +211,39 @@ struct Queue {
             q[6]=q[7]=q[8]=1;
         }
     }
-    // Cold boot only. A single in-flight request and less than one ring of
-    // traffic. Reject inconsistent producer indices instead of wrapping.
+    // A single request at a time. Until rc21 less than one ring of traffic;
+    // rc22 votes again and again, so the indices and the sequence go around
+    // as Linux's a6xx_hfi_queue_write()/_read() let them: by the words of the
+    // queue, and modulo 0xfff. A message may lie across the end.
     unsigned send(unsigned *base,unsigned id,const unsigned *data,unsigned n) {
         ack=error=echo=reason=publish=captured=0;
-        unsigned *q=base+6, at=q[11], end=at+((n+3)&~3u);
-        if (!id || id>255 || !n || n>255 || at>=1024 || (at&3) || end>=1024 ||
-            q[10]!=at || q[5] || seq>=4094 || q[1]!=hfi+page || q[3]!=1024 ||
+        unsigned *q=base+6, at=q[11], size=(n+3)&~3u;
+        if (!id || id>255 || !n || n>255 || at>=1024 || (at&3) ||
+            q[10]!=at || q[5] || q[1]!=hfi+page || q[3]!=1024 ||
             base[19]!=hfi+2*page || base[21]!=1024) {reason=1;return 0;}
-        unsigned header=(++seq<<20)|(n<<8)|id;
-        auto *dst=base+1024+at;
-        dst[0]=header;
-        for (unsigned j=1;j<end-at;j++) dst[j]=j<n ? data[j] : 0xfafafafa;
+        seq=seq>=0xffe ? 1:seq+1;
+        unsigned header=(seq<<20)|(n<<8)|id;
+        auto *dst=base+1024;
+        dst[at]=header;
+        for (unsigned j=1;j<size;j++) dst[(at+j)&1023]=j<n ? data[j] : 0xfafafafa;
         // The caller publishes this index only after the payload reaches PoC.
-        publish=end;
+        publish=(at+size)&1023;
         return header;
     }
     int response(unsigned *base,unsigned request,unsigned at,unsigned end) {
         unsigned *q=base+18;
-        if (end>=1024 || at>end || (at&3) || (end&3) || q[5] ||
+        if (end>=1024 || at>=1024 || (at&3) || (end&3) || q[5] ||
             q[1]!=hfi+2*page || q[3]!=1024) {reason=2;return -1;}
         if (at==end) return 0;
         // Snapshot only published words, including an invalid header. Firmware
         // owns this page. Validate and journal the same copy before reuse.
-        const volatile unsigned *src=base+2048+at;
-        reply[0]=ack=src[0];
+        const volatile unsigned *src=base+2048;
+        const unsigned have=(end-at)&1023;
+        reply[0]=ack=src[at];
         unsigned words=(ack>>8)&255;
         captured=1;
-        while (captured<words && captured<maxReply && captured<end-at) {
-            reply[captured]=src[captured];
+        while (captured<words && captured<maxReply && captured<have) {
+            reply[captured]=src[(at+captured)&1023];
             ++captured;
         }
         if (words<2 || words!=captured) {reason=3;return -1;}
@@ -252,7 +256,7 @@ struct Queue {
         if (((ack>>16)&15)!=1 || (id!=0x7e && id!=(request&255))) {reason=5;return -1;}
         if (!request || (echo&0xfff000ff)!=(request&0xfff000ff)) {reason=6;return -1;}
         if (error) {reason=7;return -1;}
-        q[10]=at+((words+3)&~3u);
+        q[10]=(at+((words+3)&~3u))&1023;
         return 1;
     }
 };

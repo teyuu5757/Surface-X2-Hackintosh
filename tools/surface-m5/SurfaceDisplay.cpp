@@ -76,6 +76,11 @@ IOReturn userClientSendAsyncResult(io_user_reference_t *reference, IOReturn, io_
 #ifdef SURFACE_M7
 // X1EGopDisplay.cpp, upstream eaa3489. Kernel object from the owned swap.
 uint32_t ioSurfaceID(const IOSurface *) __asm("__ZNK9IOSurface12getSurfaceIDEv");
+// XnuDisplay.cpp, upstream xnulinux 4dd4027: the values by which a display says
+// that it waits for a frame itself, and the Metal front end that one is under way.
+OSObject *ioSurfaceCopyValue(const IOSurface *, const char *, uint32_t *) __asm("__ZNK9IOSurface9copyValueEPKcPj");
+int ioSurfaceSetValue(IOSurface *, const char *, const OSMetaClassBase *, uint32_t *)
+    __asm("__ZN9IOSurface8setValueEPKcPK15OSMetaClassBasePj");
 #endif
 uint64_t ioSurfaceWidth(const IOSurface *) __asm("__ZNK9IOSurface8getWidthEv");
 uint64_t ioSurfaceHeight(const IOSurface *) __asm("__ZNK9IOSurface9getHeightEv");
@@ -156,6 +161,11 @@ class SurfaceDisplay : public IOMobileFramebufferLegacy {
     PE_Video video = {};
     IOMemoryMap *mapping = nullptr;
     IOTimerEventSource *timer = nullptr;
+#ifdef SURFACE_M7
+    IOTimerEventSource *flipTimer = nullptr;
+    static void turn(OSObject *, IOTimerEventSource *);
+    void orderFrame(IOSurface *);
+#endif
     bool pumping = false;
     bool displayOn = false;
     bool submitted = false;
@@ -242,7 +252,10 @@ public:
         if (!values || count != 4) return kIOReturnBadArgument;
 #ifdef SURFACE_M7
         if (scan.layer && scan.layer->advertised) {
-            scan.layer->motion(values[1],values[2],!!values[3]);
+            // rc26: nobody looks at a pointer that rests, so its first move wakes the
+            // display's thread. Not on that thread here, and it may be waiting: only its timer is set.
+            auto *wake = __atomic_load_n(&flipTimer, __ATOMIC_ACQUIRE);
+            if (scan.layer->motion(values[1],values[2],!!values[3],transfers.trace.stamp()) && wake) wake->setTimeoutUS(20);
             return kIOReturnSuccess;
         }
 #endif
@@ -394,7 +407,7 @@ IOReturn SurfaceDisplay::get_timing_attributes_gated(IOMFB::RefreshTimingAttribu
 IOReturn SurfaceDisplay::callPlatformFunction(const OSSymbol *name,bool wait,void *task,
                                               void *security,void *props,void *client)
 {
-    if (!name || !name->isEqualTo("SurfaceMetalBrokerRC21"))
+    if (!name || !name->isEqualTo("SurfaceMetalBrokerRC27"))
         return IOMobileFramebufferLegacy::callPlatformFunction(name,wait,task,security,props,client);
     // The display owns the worker and buffers. The accelerator owns its
     // IOUserClient. Only this in-kernel call returns a broker reference.
@@ -489,6 +502,8 @@ bool SurfaceDisplay::start(IOService *provider)
     // Bare GOP has a single scanout. Keep the r8 WindowServer contract
     // and its lazy CPU allocations even if the GPU worker never starts.
     transfers.trace.data=IONewZero(m7::PresentationLog::Data,1);
+    if (transfers.trace.data) transfers.trace.data->stalls=IONewZero(m7::Stalls,1);
+    if (transfers.trace.data) transfers.trace.data->pointer.pace=IONewZero(m7::PointerPace,1);
     transfers.trace.stamp=[]() -> unsigned {
         uint64_t t,ns;
         clock_get_uptime(&t);
@@ -500,6 +515,7 @@ bool SurfaceDisplay::start(IOService *provider)
         else IOSleep(us/1000);
     };
     scan.broker=&transfers;
+    scan.follow();
     // rc18: before the family starts, which may send the first power notice
     // at once. rc17 learnt of the native route only after that.
     unsigned route=0;
@@ -559,7 +575,10 @@ void SurfaceDisplay::free()
     surface6::oled.close();
 #endif
 #ifdef SURFACE_M7
+    OSSafeReleaseNULL(flipTimer);
     engine.close();
+    if (transfers.trace.data && transfers.trace.data->stalls) IODelete(transfers.trace.data->stalls,m7::Stalls,1);
+    if (transfers.trace.data && transfers.trace.data->pointer.pace) IODelete(transfers.trace.data->pointer.pace,m7::PointerPace,1);
     if (transfers.trace.data) IODelete(transfers.trace.data,m7::PresentationLog::Data,1);
     if (scan.layer) IOFree(scan.layer,sizeof(m7::CursorLayer));
 #endif
@@ -598,6 +617,13 @@ bool SurfaceDisplay::start_hardware()
         OSSafeReleaseNULL(timer);
         return false;
     }
+#ifdef SURFACE_M7
+    // Without it a frame of the native route waits for the next refresh.
+    // Made once and kept until free(): set_parameter() sets it from other threads.
+    if (!flipTimer) __atomic_store_n(&flipTimer, IOTimerEventSource::timerEventSource(this, turn), __ATOMIC_RELEASE);
+    if (flipTimer && getWorkLoop()->addEventSource(flipTimer) != kIOReturnSuccess)
+        IOLog("Surface M7 flips wait for the refresh\n");
+#endif
     at<uint8_t>(this, kHardwareStarted) = 1;
     PMinit();
     getPlatform()->PMRegisterDevice(getProvider(), this);
@@ -613,6 +639,9 @@ bool SurfaceDisplay::start_hardware()
     }
 #endif
     timer->enable();
+#ifdef SURFACE_M7
+    if (flipTimer) flipTimer->enable();
+#endif
     timer->setTimeoutUS(1000000 / kHz);
     return true;
 }
@@ -624,6 +653,13 @@ IOReturn SurfaceDisplay::stop_hardware_gated()
     // rc17: on the native route the GPU service outlives a display that its
     // client has put out; only system sleep suspends it (MetalBridge.h).
     transfers.powered(at<uint32_t>(this, kSystemPower) != 0, at<uint32_t>(this, kClientPower) != 0, true);
+#endif
+#ifdef SURFACE_M7
+    if (flipTimer) {
+        flipTimer->cancelTimeout();
+        flipTimer->disable();
+        getWorkLoop()->removeEventSource(flipTimer);
+    }
 #endif
     if (timer) {
         timer->cancelTimeout();
@@ -655,6 +691,13 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
 {
     auto *self = static_cast<SurfaceDisplay *>(owner);
     if (!source || source != self->timer) return;
+    unsigned next = 1000000 / kHz, period = 1000000000 / kHz;
+#ifdef SURFACE_M7
+    auto *link = self->transfers.trace.data ? &self->transfers.trace.data->pointer : nullptr;
+    auto *pace = link ? link->pace : nullptr;
+    if (pace) pace->came(self->transfers.trace.stamp(), pace->tickAt, pace->tickLate, pace->tickMost);
+    if (pace && pace->clock.period) period = pace->clock.period;
+#endif
 #ifdef M6_TABLET
 #ifdef SURFACE_M7
     auto *layer=self->scan.layer;
@@ -701,15 +744,70 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
         }
     }
 #endif
-    iomfbNoteVBL(self, 1000000000 / kHz);
+#ifdef SURFACE_M7
+    if (self->transfers.nativePending() || (self->scan.ready && self->scan.pointerWaits())) turn(self, self->flipTimer);
+#endif
+    iomfbNoteVBL(self, period);
     if (!at<uint16_t>(self, kSwapInfoHeld)) self->flushSwapInfo_gated();
     self->swap_begin_gated();
     if (++self->ticks == kHz) {
         IOLog("Surface M5 GOP vbl=%u registered=%u frames=%u\n", self->ticks,
               (unsigned)!!(self->getState() & kIOServiceRegisteredState), self->frames);
     }
-    if (source == self->timer) source->setTimeoutUS(1000000 / kHz);
+#ifdef SURFACE_M7
+    // rc26: the next tick at the end of the panel's visible lines, as XnuDisplay::dpuNextVBL
+    // (sqlsec eaa3489) has it. Without the display engine the timer runs by itself as before.
+    if (link && self->displayOn && link->tick) {
+        if (const unsigned left = link->tick(self->transfers.dpu.board)) next = left;
+    }
+    if (pace) pace->tickAt = self->transfers.trace.stamp() + next;
+#endif
+    if (source == self->timer) source->setTimeoutUS(next);
 }
+
+#ifdef SURFACE_M7
+// rc22. A frame of the native route is copied by the GPU behind its rendering.
+// This looks whether the copy has ended, flips to it, and starts the copy of a
+// frame that waited for the flip before. On the display's own thread, as
+// everything that touches the display engine.
+void SurfaceDisplay::turn(OSObject *owner, IOTimerEventSource *source)
+{
+    auto *self = static_cast<SurfaceDisplay *>(owner);
+    auto *pace = self->transfers.trace.data ? self->transfers.trace.data->pointer.pace : nullptr;
+    if (pace) pace->came(self->transfers.trace.stamp(), pace->turnAt, pace->turnLate, pace->turnMost);
+    const bool again = self->transfers.turnNative();
+    // rc26: the pointer goes with a flip while there are any, and at once without.
+    unsigned next = self->scan.pointerTurn();
+    if (again && (!next || next > 400)) next = 400;
+    if (pace) pace->turnAt = next && source ? self->transfers.trace.stamp() + next : 0;
+    if (next && source) source->setTimeoutUS(next);
+}
+
+// Before a frame of the native route is copied. The front end may hand over a
+// surface as soon as its commands are submitted where the surface says that
+// the display waits by itself ("XnuDisplayFence", as upstream's display sets it
+// on each surface swapped); here the order of the ring is that wait. It holds
+// once the commands have reached the kernel. Where that is not sure, the front
+// end's own word ("XnuDisplayPending") is waited for, at most 100 ms.
+void SurfaceDisplay::orderFrame(IOSurface *surface)
+{
+    auto *d = transfers.trace.data;
+    if (!d || !m7::Broker::read(d->nativeDesktop)) return;
+    uint32_t unused = 0;
+    if (transfers.nativeReady()) {
+        OSObject *value = ioSurfaceCopyValue(surface, "XnuDisplayFence", &unused);
+        if (value != kOSBooleanTrue) ioSurfaceSetValue(surface, "XnuDisplayFence", kOSBooleanTrue, &unused);
+        OSSafeReleaseNULL(value);
+    }
+    transfers.orderNative([](void *p) {
+        uint32_t none = 0;
+        OSObject *value = ioSurfaceCopyValue(static_cast<IOSurface *>(p), "XnuDisplayPending", &none);
+        const bool pending = value == kOSBooleanTrue;
+        OSSafeReleaseNULL(value);
+        return pending;
+    }, surface);
+}
+#endif
 
 // Each prepared IOSurface is read only while the family owns the swap.
 // Both mappings are released before reporting completion to the client.
@@ -718,7 +816,21 @@ struct SurfaceLayer {
     IOMemoryMap *map = nullptr;
     SurfaceScanout::Pixels pixels = {};
 
-    bool open(IOSurface *src, uint32_t maxWidth, uint32_t maxHeight)
+    uint64_t start = 0, span = 0;
+
+    // The CPU's view of the pixels. rc22: a frame that the GPU copies does
+    // without (LATER), and this is then only made where the CPU needs it.
+    bool reach()
+    {
+        if (pixels.bytes) return true;
+        if (!memory || map) return false;
+        map = memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly);
+        if (!map || !map->getVirtualAddress() || map->getLength() < span) return false;
+        pixels.bytes = reinterpret_cast<const uint8_t *>(map->getVirtualAddress()) + start;
+        return true;
+    }
+
+    bool open(IOSurface *src, uint32_t maxWidth, uint32_t maxHeight, bool later = false)
     {
         if (!src) return false;
         const uint32_t format = ioSurfacePixelFormat(src);
@@ -742,11 +854,10 @@ struct SurfaceLayer {
             base > mem->getLength() || h > (mem->getLength() - base) / stride ||
             mem->prepare() != kIOReturnSuccess) return false;
         memory = mem;
-        map = mem->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly);
-        if (!map || !map->getVirtualAddress() || map->getLength() < base + stride * h) return false;
-        pixels = {reinterpret_cast<const uint8_t *>(map->getVirtualAddress()) + base,
-                  stride, (uint32_t)w, (uint32_t)h};
+        start = base; span = base + stride * h;
+        pixels = {nullptr, stride, (uint32_t)w, (uint32_t)h};
 #ifdef SURFACE_M7
+        if (!later && !reach()) return false;
         if (w==m7::panelWidth && h==m7::panelHeight && stride==m7::packedRow) {
             auto &s=pixels.source;
             s.memory=mem;s.offset=base;
@@ -773,8 +884,10 @@ struct SurfaceLayer {
                 return pa;
             };
         }
-#endif
         return true;
+#else
+        return reach();
+#endif
     }
     ~SurfaceLayer()
     {
@@ -818,7 +931,11 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
             break;
         }
     }
+#ifdef SURFACE_M7
+    bool mainReady = desktop && main.open(desktop, scan.width, scan.height, transfers.nativeReady() && !scan.turns);
+#else
     const bool mainReady = desktop && main.open(desktop, scan.width, scan.height);
+#endif
     bool cursorReady = false;
     if (layers & 2u) {
         auto *image = at<IOSurface *>(request, kMainSurface + 8);
@@ -848,8 +965,22 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
 #endif
 #ifdef SURFACE_M7
     transfers.surfaceID=mainReady ? ioSurfaceID(desktop):0;
-#endif
+    bool queued = false;
+    if (mainReady) {
+        orderFrame(desktop);
+        if (!main.pixels.bytes) {
+            queued = scan.presentQueued(main.pixels, cursorReady ? &cursor.pixels : nullptr);
+            // Not this time: the CPU's view, and the way of every other frame.
+            if (!queued && !main.reach()) mainReady = false;
+        }
+        if (!queued) transfers.finishNative();
+        else if (flipTimer) flipTimer->setTimeoutUS(400);
+    }
+    scan.present(mainReady ? &main.pixels : nullptr, cursorReady ? &cursor.pixels : nullptr, x, y, queued);
+    if (!queued && flipTimer && scan.pointerWaits()) flipTimer->setTimeoutUS(100);
+#else
     scan.present(mainReady ? &main.pixels : nullptr, cursorReady ? &cursor.pixels : nullptr, x, y);
+#endif
     __asm__ volatile("dsb oshst" ::: "memory");
 #ifdef SURFACE_M7
     if (mainReady) {

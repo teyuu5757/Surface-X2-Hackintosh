@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Build SurfaceNativeRC21.bundle, the Metal plug-in of the native route.
+"""Build SurfaceNativeRC27.bundle, the Metal plug-in of the native route.
 
 It is the front end of the CPU plug-in (xnulinux, XnuCpuMetalPlugin.mm at the
-revision of ../metal-plugin/build.py), unchanged but for SurfaceRoute.h: in
-WindowServer it opens Mesa's Adreno driver over the kernel's native route, in
-every other process the CPU renderer, as the CPU plug-in does. The bundle
+revision of ../metal-plugin/build.py), unchanged but for SurfaceRoute.h: where
+the kernel admits the process it opens Mesa's Adreno driver over the native
+route, otherwise the CPU renderer, as the CPU plug-in does. The bundle
 carries the driver for arm64 and arm64e (stage0.sh); the Vulkan loader, the
 bridge and the CPU renderer are those of XnuCpuMetal.bundle beside it.
 
@@ -21,7 +21,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REV = "4dd4027498bb24ceaf84b9903b94004a89b9d973"
-NAME = "SurfaceNativeRC21"
+NAME = "SurfaceNativeRC27"
 
 
 def overlay(src):
@@ -43,7 +43,7 @@ def overlay(src):
          '    void *directPfn = directDylib.empty() ? nullptr : xcmLoadDirectDriver(directDylib);'),
         ('    if (!dev && useVenus && !forcedBackend && !customDriver && !lvpDylib.empty()) {',
          '    if (surfaceRoute.native) surface_native::opened(dev != nil, xm2v_last_error());\n'
-         '    if (dev && (surfaceRoute.native || getenv("SURFACE_ROUTE_CHECK"))) surface_native::layoutCheck((id<MTLDevice>)dev);\n'
+         '    if (dev && (surface_native::tally().on || getenv("SURFACE_ROUTE_CHECK"))) surface_native::layoutCheck((id<MTLDevice>)dev);\n'
          '    if (!dev && surfaceRoute.native && !lvpDylib.empty()) {\n'
          '        configureLavapipeEnv();\n'
          '        void *lvpPfn = xcmLoadDirectDriver(lvpDylib);\n'

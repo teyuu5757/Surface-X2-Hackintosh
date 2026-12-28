@@ -12,10 +12,10 @@ template<class IO> struct SplitDisplay {
     static constexpr unsigned fields[]={0,4,8,12,16,20,36,48,52};
     unsigned original[2][11]{},layers[2]{},fetch=0,boot=0,active=0,visible=0;
     unsigned fmt=0,unpack=0, glyph=0, first=0;
-    bool valid=false;
     unsigned mismatch=0;
     unsigned rightBase=0,originalCount=0;
-    bool countOwned=false,sourceSplit=false;
+    bool countOwned=false,sourceSplit=false,loading=false,valid=false,v12=false,issued=false;
+    uint16_t total=0;       // lines of a refresh; timing() takes no more than 8191
     static constexpr unsigned countEnable=0x390a8,line=0x390b0;
     // Guoguang eaa3489 X1EGopDisplay::initDpuVsync, specialized to INTF5.
     // SnapAdreno a2d43d0 AdrenoDisplayBeam.h: bracket each line by two
@@ -26,6 +26,7 @@ template<class IO> struct SplitDisplay {
         b.status=get(0x3926c);
         unsigned hp=get(0x39008)>>16;
         b.total=hp ? get(0x3900c)/hp:0;
+        total=b.total<8192 ? uint16_t(b.total):0;
         b.left=get(ctl);b.right=get(ctl+4);
         b.stride=get(vig+36)&65535; b.unpack=get(vig+52);
         b.mixer=get(lm+4); b.mixerR=get(lm+0x1004);
@@ -74,6 +75,20 @@ template<class IO> struct SplitDisplay {
         restoreCount();
         return false;
     }
+    // Microseconds until the panel takes the next flush, 0 if not known: the
+    // counter of lines starts again where the counter of frames moves on.
+    unsigned edgeIn() {
+        const unsigned at=get(line);
+        return total && at<total ? (total-at)*16667u/unsigned(total)+1:0;
+    }
+    // Until it is worth asking poll() again.
+    unsigned dueIn() {
+        const unsigned left=get(frame)==posted ? edgeIn():0;
+        return left ? left+60:200;
+    }
+    // For the record: a flip joined a pointer's flush, a flush was seen taken
+    // before the counter of frames moved, and after, at which line.
+    enum : unsigned { Joined, Early, Taken };
     unsigned pending=0, posted=0;
     int poll() {
         if (!pending) return 1;
@@ -91,7 +106,6 @@ template<class IO> struct SplitDisplay {
     // routing register on this revision. Keep every boot selection intact.
     Crossbar mux{};
     unsigned initial[2][12]{},savedBlend[2][2]{};
-    bool v12=false;
     static constexpr unsigned vacant=0xc0c0;
     static unsigned selector(unsigned i,unsigned stage) {
         return lm+i*4096+(stage ? 0x44+(stage-1)*0x30:0x14);
@@ -206,25 +220,57 @@ template<class IO> struct SplitDisplay {
     // A cursor update and a VIG update share CTL. Leave both scanout
     // slots reserved until we have a frame edge and a drained flush.
     unsigned queued=0,edge=0;
-    bool issued=false;
+    // rc25. A flip and a move of the pointer each took a flush, and so a
+    // refresh, of its own: with a new frame at every refresh the pointer hardly
+    // moved. Now a flip asks for the newest pointer (the carry() of IO calls load()) and both
+    // go in one flush.
+    //
+    // rc26. A flip that finds the flush of a pointer still pending no longer
+    // waits for the refresh after: it asks for its own pipes and the pointer's
+    // again, in one word. Whether the register adds what is written or takes it
+    // in place of what was there, both are then asked for. The pointer's
+    // registers stay as they are, for the panel may take them at any moment.
+    // Guoguang eaa3489 writes one flush over the other without that care.
+    unsigned extra=0;
+    bool load(const uint8_t *pixels,int x,int y,unsigned w,unsigned h,bool show) {
+        return loading && !extra && w<=256 && h<=256 && (!show || !w || !h || pixels) && place(pixels,x,y,w,h,show,extra);
+    }
     int advance() {
         if (!queued || !io.live()) return -1;
         if (!issued) {
-            if (pending) {
-                int done=poll();
-                if (done<=0) return done;
+            const int done=pending ? poll():1;
+            if (done<0) return done;
+            if (done) {
+                if (!owns() || get(flush)) return -1;
+                extra=0;
+                loading=true;
+                io.carry();
+                loading=false;
+            } else {
+                if (get(flush)&~pending) return -1;
+                extra=pending;
+                pending=0;
+                io.saw(Joined,0);
             }
-            if (!owns() || get(flush)) return -1;
             const unsigned addr=first+(queued-1)*panelBytes;
             put(vig+20,addr);put(vig+0x2000+20,addr+rightBase);
             active=queued;
             edge=get(frame);
-            put(flush,3);
+            put(flush,3|extra);
             issued=true;
             return 0;
         }
-        if ((get(flush)&3) || get(frame)==edge) return 0;
+        if (get(flush)&(3|extra)) return 0;
+        if (get(frame)==edge) {
+            const unsigned at=get(line);
+            if (get(frame)==edge) io.saw(Early,at);
+            return 0;
+        }
+        io.saw(Taken,get(line));
         if (!owns()) return -1;
+        if (extra) for (unsigned i=0;i<2;i++) if ((visible&(1u<<i)) &&
+            get(dma+i*0x2000+20)!=io.glyphAddress(glyph)) return -1;
+        extra=0;
         issued=false;
         queued=0;
         return 1;
@@ -260,6 +306,23 @@ template<class IO> struct SplitDisplay {
     }
     bool cursor(const uint8_t *pixels,int x,int y,unsigned w,unsigned h,bool show,bool async=false) {
         if (queued || pending || !owns() || get(flush) || w>256 || h>256 || (show && w && h && !pixels)) return false;
+        unsigned bits=0;
+        if (!place(pixels,x,y,w,h,show,bits)) return false;
+        if (!bits) return true;
+        posted=get(frame);
+        pending=bits;
+        put(flush,pending);
+        if (async) return true;
+        for (unsigned i=0;i<500;i++) {
+            int result=poll();
+            if (result) return result>0;
+            io.pause();
+        }
+        return false;
+    }
+    // Writes the registers of the pointer and says which bits of a flush make
+    // them count: none where it was hidden and stays so.
+    bool place(const uint8_t *pixels,int x,int y,unsigned w,unsigned h,bool show,unsigned &out) {
         const unsigned pitch=w*4;
         int64_t left=x,top=y;
         // WindowServer may pad a small cursor to 256 square. Trim only
@@ -320,16 +383,8 @@ template<class IO> struct SplitDisplay {
             put(ctl+0xfc,fetch|mask);
         }
         visible=mask;glyph=next;
-        posted=get(frame);
-        pending=(changed ? 1u<<17:0)|(bits<<11)|((sourceSplit ? 3u:bits)<<6);
-        put(flush,pending);
-        if (async) return true;
-        for (unsigned i=0;i<500;i++) {
-            int result=poll();
-            if (result) return result>0;
-            io.pause();
-        }
-        return false;
+        out=(changed ? 1u<<17:0)|(bits<<11)|((sourceSplit ? 3u:bits)<<6);
+        return true;
     }
     // Even when a latch times out, never free or remap a possible live
     // fetch target. The private EFI allocation lasts for this boot.
@@ -355,7 +410,7 @@ template<class IO> struct SplitDisplay {
             for (unsigned j=0;j<9;j++) put(dma+i*0x2000+fields[j],original[i][j]);
             if (!v12) {put(lm+i*0x1000+128,original[i][9]);put(lm+i*0x1000+132,original[i][10]);}
         }
-        active=visible=pending=queued=0;
+        active=visible=pending=queued=extra=0;
         issued=false;
         return commit(3|(1u<<17)|(3u<<11)|(3u<<6)) && owns() && restoreCount();
     }

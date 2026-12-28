@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT
+// The GPU's frequency by load and temperature (GpuScale.h).
+#undef NDEBUG
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include "../GpuScale.h"
+using namespace m7;
+
+int main() {
+    constexpr unsigned khz[]={0,310000,410000,572000,760000,820000,915000};
+    // Control words as the survey of the A16 read them: enabled, sensors 0 to 15, real temperatures.
+    const unsigned on=1u|0x7fff8u|1u<<21;
+    assert(Heat::known(0x30020000) && Heat::known(0x20080000) && !Heat::known(~0u) && !Heat::known(0) && !Heat::known(0x10040000));
+    assert(Heat::decode(on,1,1u<<21|455)==455 && Heat::decode(on,14,1u<<21|(4096-55))==-55);
+    assert(Heat::decode(on,1,455)==Heat::none);                 // not valid
+    assert(Heat::decode(on&~1u,1,1u<<21|455)==Heat::none);      // controller off
+    assert(Heat::decode(on|2,1,1u<<21|455)==Heat::none);        // in reset
+    assert(Heat::decode(on&~(1u<<4),1,1u<<21|455)==Heat::none); // that sensor off
+    assert(Heat::decode(on&~(1u<<21),1,1u<<21|455)==Heat::none);
+    assert(Heat::decode(on,1,1u<<21|1999)==Heat::none && Heat::decode(on,1,~0u)==Heat::none && Heat::decode(~0u,1,1u<<21|455)==Heat::none);
+    Governor g;
+    unsigned now=0xfff00000;    // The clock goes around during the test.
+    const auto run=[&](unsigned percent,int heat,unsigned windows=1) {
+        for (unsigned i=0;i<windows;i++) {now+=60000;g.level=g.next(600*percent,60000,now,heat,6,khz);}
+        return g.level;
+    };
+    assert(g.level==3);
+    // Nothing known of the temperature: never above what rc21 ran, whatever the load.
+    assert(run(90,Heat::none,50)==3);
+    // Cool and busy: the top in one window, held through the pauses of a drag, then down.
+    assert(run(40,450)==6 && run(0,450,24)==6 && run(0,450,2)==1);
+    // A little work at the lowest row stays there, a frame brings the top back.
+    assert(run(10,450,10)==1 && run(15,450)==6);
+    // Light work after the hold: 14 % of 915 MHz wants 257 MHz, 14 % of 310 MHz less.
+    assert(run(14,450,26)==1);
+    // Each step of the temperature, and none back up before it is 3 degrees cooler.
+    const int up[]={740,751,801,851,901,951};const unsigned rows[]={6,5,4,3,2,1};
+    for (unsigned i=0;i<6;i++) assert(run(60,up[i])==rows[i]);
+    assert(run(60,930)==1 && run(60,919)==2 && run(60,871)==2 && run(60,869)==3 && run(60,721)==5 && run(60,719)==6);
+    // The sensor goes away while hot: the safe row; back again, by its own temperature.
+    assert(run(60,960)==1 && run(60,Heat::none)==3 && run(60,960)==1 && run(60,400)==6);
+    // Fewer rows in the table, none at all, an empty window.
+    assert(g.next(60000,60000,now,400,3,khz)==3 && g.next(60000,60000,now,400,0,khz)==g.level && g.next(5,0,now,400,6,khz)==g.level);
+    // More busy than time went by.
+    assert(g.next(90000,60000,now,400,6,khz)==6);
+    // rc23: capped at the row the Surface has run for hours, held there by a submission that does not end
+    // (rc22 saw a hung GPU as an idle one), down again when there is none.
+    Governor h;
+    unsigned ended=0xfffffff0,begun=now+1000;
+    for (unsigned i=0;i<100;i++) {
+        const unsigned before=Governor::worked(ended,begun,now);now+=60000;
+        h.level=h.next(int(Governor::worked(ended,begun,now)-before)>0 ? Governor::worked(ended,begun,now)-before:0,60000,now,400,Governor::trusted,khz);
+        assert(h.level==3);
+    }
+    assert(Governor::worked(500,0,now)==500 && Governor::worked(500,now+5,now)==500 && Governor::worked(500,now-40,now)==540);
+    for (unsigned i=0;i<30;i++) {now+=60000;h.level=h.next(0,60000,now,400,Governor::trusted,khz);}
+    assert(h.level==1);
+    puts("PASS frequency by load, held through a drag, capped by temperature with 3 degrees back, 572 MHz without a reading");
+}

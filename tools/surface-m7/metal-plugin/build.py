@@ -9,7 +9,7 @@ import subprocess as sp
 import tempfile
 
 REV = "4dd4027498bb24ceaf84b9903b94004a89b9d973"
-NAME = "SurfaceMetalRC21"
+NAME = "SurfaceMetalRC27"
 HERE = Path(__file__).resolve().parent
 
 

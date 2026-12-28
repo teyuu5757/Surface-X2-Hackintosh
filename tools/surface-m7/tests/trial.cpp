@@ -40,6 +40,8 @@ struct HostTemplate {
 }
 #endif
 #include "../GpuTrial.h"
+#include "../NativeService.h"
+#include "../GpuScale.h"
 #include "client_mock.h"
 #include <array>
 #include <cassert>
@@ -186,7 +188,7 @@ struct Pool {
     bool released=false, allocated=false;
     bool allocate(unsigned n) {
         if (fault==NoMemory) return false;
-        data.resize(n/4); allocated=true; return true;
+        data.assign(n/4,0); allocated=true; released=false; return true;
     }
     bool release() {
         assert(!released);
@@ -441,6 +443,8 @@ struct Bus {
     }
     unsigned rd(unsigned dw) {
         if (drops) assert(dw>=0x1b400 || (dw>=0x3c00 && dw<=0x3c46));
+        // rc24: behind the pipe select only after the service and its first record of a hang.
+        if (dw>=0x900 && dw<=0x906) {assert(!serving && (regs[0x81c]==0x1000 || regs[0x81c]==0x2000));++pipesRead;}
         if (dw==0x8b3 || dw==0x8b7 || dw==0x8bb || dw==0x8e09)
             if (regs[0x81c]!=0x1000) return 0xdeafbead;
         if (dw==0xb && drains) {
@@ -564,6 +568,17 @@ struct Bus {
         auto *send=base+6,*recv=base+18;
         auto *req=pool.translate(1,send[1])+send[10];
         unsigned ids[]={15,3,14,10,30,33};
+        if (votesOn) {
+            // rc22: Linux's a6xx_hfi_set_freq(), again and again. Both queues go around.
+            assert((*req&0xfffff)==0x41e && *req>>20 && *req>>20<0xfff);
+            const unsigned level=pool.translate(1,send[1])[(send[10]+2)&1023];
+            assert(level==1+votesSeen%3);
+            ++votesSeen;
+            unsigned *page0=pool.translate(1,recv[1]);
+            page0[recv[11]]=0x1031e;page0[(recv[11]+1)&1023]=*req;page0[(recv[11]+2)&1023]=0;
+            send[10]=send[11];recv[11]=(recv[11]+4)&1023;
+            return;
+        }
         assert(requests<6 && (*req&255)==ids[requests]);
         requests++;
         // rc21: the table has the fixture's three corners, and the vote is for the highest
@@ -625,7 +640,7 @@ struct Bus {
     }
     // 11 to 13 run like 4, then lose a store, a loaded pixel or a stored one.
     unsigned directTest=0,pins=0;
-    bool snooped() const {return directTest==4 || directTest==8 || directTest>=11;}
+    bool snooped() const {return nativeTest>=8 || directTest==4 || directTest==8 || directTest>=11;}
     bool lost=false;
     const uint8_t *prepared=nullptr;
     void directSession(Broker &b) {
@@ -704,21 +719,25 @@ struct Bus {
     // a buffer. 4: the GPU faults on a page. 5: no memory for the window.
     // 6: the window's tables cannot be published.
     unsigned nativeTest=0,nativeFrames=0,nativeCalls=0,nativeWraps=0,nativeWrites=0,nativeParts=NativeFrameAll,nativeSnooped=0;
-    Pool *nativePool=nullptr;
+    Pool *nativePool=nullptr,*appPools[NativeApps::most]{};
+    unsigned nativeOwner=~0u,nativeResets=0;
+    unsigned hangAt=~0u;     // the command buffer an application's submission stops at
     struct NativeBo {
         uint64_t pa;
         std::vector<unsigned> words;
     };
     std::vector<NativeBo *> nativeBos;
     static bool nativeAt(const unsigned *r,unsigned pos) {
-        // After the first word: the reset, the flush, or straight to both threads.
+        // After the first word: the reset or what stands in for it, the flush, or straight to both threads.
         return r[pos]==packet(0x17,1) && r[pos+1]==0x80000001 &&
-               ((r[pos+2]==packet(0x17,1) && r[pos+3]==0x80000003 && r[pos+4]==packet(0x1f,1) && r[pos+5]==0xf) ||
+               ((r[pos+2]==packet(0x14,4) && r[pos+7]==packet(0x17,1) && r[pos+8]==0x80000003 && r[pos+9]==packet(0x1f,1)) || r[pos+2]==packet(0x10,10) ||
                 (r[pos+2]==packet(0x46,1) && r[pos+3]==0x26) || (r[pos+2]==packet(0x17,1) && r[pos+3]==3));
     }
     // A leaf of the window, by the walk the SMMU makes: L1 of CB0, then the
     // window's own L2 and L3.
-    uint64_t nativeLeaf(unsigned va) {
+    uint64_t nativeLeaf(uint64_t wide) {
+        if (wide>>32) return appLeaf(wide);
+        const unsigned va=unsigned(wide);
         assert(nativePool && va>=nativeVA && va-nativeVA<nativeWindow);
         uint64_t l1=0,l2=0,leaf=0;
         memcpy(&l1,pool.ptr(8*(va>>30)),8);
@@ -729,29 +748,42 @@ struct Bus {
         memcpy(&leaf,nativePool->ptr(unsigned((l2&~4095ull)-nativePool->origin)+8*((va>>12)&511)),8);
         return leaf;
     }
-    unsigned *nativeWord(unsigned va,bool write) {
+    // rc23: an application's part, behind entries 4 and up of the same L1 table.
+    uint64_t appLeaf(uint64_t va) {
+        assert(va<1ull<<39);
+        uint64_t l1=0,l2=0,leaf=0;
+        memcpy(&l1,pool.ptr(8*unsigned(va>>30)),8);
+        if (!l1) return 0;
+        const unsigned app=unsigned((va>>30)-nativeAppFirst)/nativeAppRoots,root=unsigned((va>>30)-nativeAppFirst)%nativeAppRoots;
+        assert(app<NativeApps::most && appPools[app]->allocated && !appPools[app]->released && l1==((appPools[app]->origin+root*page)|3));
+        memcpy(&l2,appPools[app]->ptr(root*page+8*(unsigned(va>>21)&511)),8);
+        assert((l2&3)==3);
+        memcpy(&leaf,appPools[app]->ptr(unsigned((l2&~4095ull)-appPools[app]->origin)+8*(unsigned(va>>12)&511)),8);
+        return leaf;
+    }
+    unsigned *nativeWord(uint64_t va,bool write) {
         const uint64_t leaf=nativeLeaf(va);
         if ((leaf&3)!=3 || (write && (leaf&4095)!=sharedPage)) return nullptr;
         assert((leaf&4095)==sharedPage || (leaf&4095)==metalReadOnly);
         assert(leaf>>53==3);
         const uint64_t pa=(leaf&0xfffffffff000ull)+(va&4095);
-        if (pa-nativePool->origin<nativePoolBytes) return static_cast<unsigned *>(nativePool->ptr(unsigned(pa-nativePool->origin)));
+        if (pa-nativePool->origin<NativeSpace<Pool>::poolBytes) return static_cast<unsigned *>(nativePool->ptr(unsigned(pa-nativePool->origin)));
         for (auto *bo:nativeBos) if (pa>=bo->pa && pa-bo->pa<bo->words.size()*4) return &bo->words[(pa-bo->pa)/4];
         assert(false);return nullptr;
     }
     // One buffer of the client, or the kernel's closing commands.
-    bool nativeBuffer(unsigned va,unsigned words) {
+    bool nativeBuffer(uint64_t va,unsigned words) {
         for (unsigned at=0;at<words;) {
             auto *h=nativeWord(va+4*at,false);
-            if (!h) {inject(0,0x402,va+4*at,0x11);return false;}
+            if (!h) {inject(0,0x402,unsigned(va+4*at),0x11);return false;}
             const unsigned n=*h&0x3fff,op=(*h>>16)&127;
             assert(*h>>28==7 && n<words-at);
             if (op==0x3d) {
                 // CP_MEM_WRITE: the GPU writes one word of a mapped page.
-                assert(n==3 && !*nativeWord(va+4*at+8,false));
-                const unsigned to=*nativeWord(va+4*at+4,false);
+                assert(n==3 && (va>>32 || !*nativeWord(va+4*at+8,false)));
+                const uint64_t to=*nativeWord(va+4*at+4,false)|uint64_t(*nativeWord(va+4*at+8,false))<<32;
                 auto *dst=nativeWord(to,true);
-                if (!dst) {inject(0,0x402,to,0x13);return false;}
+                if (!dst) {inject(0,0x402,unsigned(to),0x13);return false;}
                 *dst=*nativeWord(va+4*at+12,false);
                 ++nativeWrites;
             } else if (op==0x43) assert(va==nativeEpilogue && n==3 && *nativeWord(va+4,false)==1u<<18);
@@ -769,12 +801,14 @@ struct Bus {
         }
         assert(nativeAt(r,pos) && tail<=8192-90-maxPacketWords && regs[0x81c]==0);
         ++doorbells;++nativeFrames;
-        unsigned thread=0,calls=0,stamps=0,resets=0,flushes=0,closing=0,dropped=0;
+        unsigned thread=0,calls=0,stamps=0,resets=0,flushes=0,closing=0,dropped=0,behind=0,skipped=0,owner=0;
         for (unsigned at=pos;at<tail;) {
             const unsigned h=r[at++],n=h&0x3fff,op=(h>>16)&127;
             assert(h>>28==7 && h==packet(op,n) && n<=tail-at);
             if (op==0x17) {assert(n==1);thread=r[at]&3;}
-            else if (op==0x1f) {assert(n==1 && r[at]==0xf && thread==3);++resets;}
+            // Only behind the end of the frame before, and before anything of this one.
+            else if (op==0x1f) {assert(n==1 && r[at]==0xf && thread==3 && behind && !calls && !stamps);++resets;}
+            else if (op==0x10) {assert(n==10 && !calls);for (unsigned i=0;i<n;i++) assert(!r[at+i]);++skipped;}
             else if (op==0x46 && n==1) {
                 assert(r[at]==0x26 || r[at]==0x32 || r[at]==0x33 || r[at]==0x18 || r[at]==0x19);
                 flushes+=r[at]==0x26 || r[at]==0x32 || r[at]==0x33;
@@ -787,12 +821,18 @@ struct Bus {
                 assert(int(*nativeWord(r[at+1],true)-r[at+3])==-1);
                 if (nativeTest==2 && thread==1) {regs[0x806]=tail;return;}
                 *nativeWord(r[at+1],true)=r[at+3];++stamps;
+            } else if (op==0x14 && !stamps) {
+                assert(n==4 && thread==1 && !r[at] && r[at+1]==nativeStamp && *nativeWord(nativeStamp,false)==r[at+3]);
+                ++behind;
             } else if (op==0x14) assert(n==4 && thread==1 && !r[at] && r[at+1]==nativeBvStamp && *nativeWord(nativeBvStamp,false)==r[at+3]);
             else if (op==0x3f) {
-                assert(n==3 && !r[at+1] && thread==3 && r[at+2] && r[at+2]<=nativeMostWords);
+                const uint64_t from=r[at]|uint64_t(r[at+1])<<32;
+                assert(n==3 && (!r[at+1] || nativeTest>=10) && thread==3 && r[at+2] && r[at+2]<=nativeMostWords);
+                if (nativeTest==11 && r[at+1] && calls==hangAt) {regs[0x806]=at+3;regs[0x12]=4;return;}
                 if (nativeTest==3 && r[at]!=nativeEpilogue) {regs[0x806]=at-1;regs[0x12]=4;return;}
                 if (nativeTest==4 && r[at]!=nativeEpilogue) inject(0,0x402,r[at],0x11);
-                else if (!nativeBuffer(r[at],r[at+2])) {regs[0x806]=at-1;return;}
+                else if (!nativeBuffer(from,r[at+2])) {regs[0x806]=at-1;return;}
+                if (!calls) owner=r[at+1] ? 1+unsigned((from>>30)-nativeAppFirst)/nativeAppRoots:0;
                 calls+=r[at]!=nativeEpilogue;
                 closing+=r[at]==nativeEpilogue;
             } else if (op==0x3d) {
@@ -803,8 +843,11 @@ struct Bus {
         }
         // Each part of the frame is there exactly when it was asked for.
         assert(thread==1 && !calls==!(nativeParts&NativeFrameCalls) && closing==(nativeParts&NativeFrameEpilogue ? 1u:0u) &&
-               flushes==(nativeParts&NativeFrameFlush ? 3u:0u) && resets==(nativeParts&NativeFrameReset ? 2u:0u) &&
+               flushes==(nativeParts&NativeFrameFlush ? 3u:0u) && resets+skipped==(nativeParts&NativeFrameReset ? 1u:0u) &&
                dropped==(nativeParts&NativeFrameKeep ? 0u:2u));
+        // From one client to another the state between BR and BV is made anew.
+        if ((nativeParts&(NativeFrameReset|NativeFrameCalls))==(NativeFrameReset|NativeFrameCalls)) assert(resets || owner==nativeOwner);
+        nativeOwner=owner;nativeResets+=resets;
         nativeCalls+=calls;
         regs[0x806]=tail;
     }
@@ -950,9 +993,13 @@ struct Bus {
         commands.words[1024]=packet(0x10,3);
         NativeCall both[2]{{at,4},{at+page,4}};
         if (nativeTest>=2) {
-            assert(gate.submit(ctx,both,2,&fence)==3 && !fence && gate.submit(ctx,both,2,&fence)==2 && gate.open(ctx)==2);
-            // A fault is seen while the CP is still watched, whatever the frame did after it.
-            assert(b.p.error==(nativeTest==2 ? 34u:32u) && seen[NativeStats::Fail]==b.p.error && seen[NativeStats::Sequence]==1);
+            // rc22: the submission itself is accepted; whoever waits for it finds out.
+            // A page fault behind a frame that ended already is found by the look at the end of the call.
+            const unsigned code=gate.submit(ctx,both,2,&fence);
+            assert(code==(nativeTest==4 ? 3u:0u) && fence==1);
+            if (!code) assert(!gate.poll(ctx) && gate.drain(ctx)==3);
+            assert(gate.submit(ctx,both,2,&fence)==2 && gate.open(ctx)==2 && gate.poll(ctx)==3);
+            assert(b.p.error==(nativeTest==2 ? 34u:nativeTest==3 ? 32u:33u) && seen[NativeStats::Fail]==b.p.error && seen[NativeStats::Sequence]==1);
             const unsigned ended=seen[NativeStats::BvStamp]+2*seen[NativeStats::Stamp]+4*seen[NativeStats::Done];
             assert(ended==(nativeTest==2 ? 1u:nativeTest==3 ? 0u:7u));
             assert((seen[NativeStats::Rptr]==seen[NativeStats::Wptr])==(nativeTest!=3));
@@ -988,7 +1035,7 @@ struct Bus {
             b.release();
             if (i%7==3) assert(!app.transfer(1,upload,download) && upload.words==download.words);
         }
-        assert(nativeWraps>=1 && nativeFrames==41 && seen[NativeStats::Submits]==41 && seen[NativeStats::Completed]==41 &&
+        assert(nativeResets==1 && nativeWraps>=1 && nativeFrames==41 && seen[NativeStats::Submits]==41 && seen[NativeStats::Completed]==41 &&
                seen[NativeStats::Calls]==nativeCalls && !seen[NativeStats::Fail]);
         assert(b.claim());
         assert(gate.unmap(ctx,at,page)==0 && !nativeLeaf(at) && nativeLeaf(at+page) && gate.unmap(ctx,at,page)==1 &&
@@ -1018,7 +1065,304 @@ struct Bus {
         b.release();
         assert(!app.transfer(4,upload,download) && upload.words==download.words && !b.p.error);
     }
+    // rc22. The client is ahead of the GPU: submissions pile up, a frame of
+    // the display goes behind them, and the flips follow as the copies end.
+    unsigned posts[8]{},posted=0,latch=0;
+    // Where the worker would make a record (the replay of the journal's code puts it here).
+    void sample(Broker &) {}
+    void nativeShared(Broker &b) {
+        // rc23: applications beside WindowServer.
+        const auto &gate=*b.trace.data->gate;
+        const auto &seen=b.trace.data->native.v;
+        auto &view=b.trace.data->view;
+        auto &apps=b.trace.data->apps;
+        void *ctx=b.context;
+        const auto phys=[](void *who,unsigned offset)->uint64_t {return static_cast<NativeBo *>(who)->pa+offset;};
+        static_assert(native::appStart(1)==nativeAppVA(1) && native::appStart(24)==nativeAppVA(24) && native::appBytes==nativeAppBytes);
+        // 0 WindowServer, 1 and 2 applications: commands and a target each, the applications' at the same offsets.
+        NativeBo commands[3]{{0xb00000000ull,std::vector<unsigned>(page)},{0xb10000000ull,std::vector<unsigned>(page)},{0xb20000000ull,std::vector<unsigned>(page)}};
+        NativeBo target[3]{{0xb00100000ull,std::vector<unsigned>(page/4)},{0xb10100000ull,std::vector<unsigned>(page/4)},{0xb20100000ull,std::vector<unsigned>(page/4)}};
+        for (auto &x:commands) nativeBos.push_back(&x);
+        for (auto &x:target) nativeBos.push_back(&x);
+        const unsigned place[3]={0,1,24};
+        const auto base=[&](unsigned i)->uint64_t {return i ? nativeAppVA(place[i]):nativeUser;};
+        const auto map=[&](unsigned i,uint64_t va,unsigned bytes,unsigned access,NativeBo &bo) {
+            return i ? gate.appMap(ctx,place[i],va,bytes,access,phys,&bo):gate.map(ctx,unsigned(va),bytes,access,phys,&bo);
+        };
+        assert(b.claim());
+        // Nobody maps for an application before the window is open.
+        assert(gate.appMap(ctx,1,nativeAppVA(1),page,1,phys,&target[1])==2 && !gate.open(ctx));
+        uint64_t l1=0;
+        for (unsigned i=0;i<3;i++) assert(!map(i,base(i)+0x40000,4*page,0,commands[i]) && !map(i,base(i)+0x80000,page,1,target[i]));
+        for (unsigned i=1;i<3;i++) {
+            assert(nativeLeaf(base(i)+0x80000)==(target[i].pa|sharedPage|panelXN) && nativeLeaf(base(i)+0x43000)==((commands[i].pa+3*page)|metalReadOnly|panelXN));
+            // Its part from the first page to the last, nothing beyond, nothing of anybody else's.
+            assert(!map(i,base(i),page,1,target[i]) && !gate.appUnmap(ctx,place[i],base(i),page) &&
+                   !map(i,base(i)+nativeAppBytes-page,page,1,target[i]) && !gate.appUnmap(ctx,place[i],base(i)+nativeAppBytes-page,page));
+            for (uint64_t bad:{base(i)-page,base(i)+nativeAppBytes,base(i)+nativeAppBytes-page+1,uint64_t(nativeUser)+0x100000,base(3-i)+0x100000})
+                assert(map(i,bad,page,1,target[i])==1);
+            assert(map(i,base(i)+nativeAppBytes-page,2*page,1,target[i])==1 && map(i,base(i)+0x80000,page,1,target[i])==1 && gate.appUnmap(ctx,place[i],base(i)+0x90000,page)==1);
+            // The kernel's own pages and the display's.
+            NativeBo own{appPools[place[i]-1]->phys(page),{}},window{nativePool->phys(page),{}},tables{pool.phys(0),{}},screen{b.console,{}};
+            for (auto *bad:{&own,&window,&tables,&screen}) assert(map(i,base(i)+0x90000,page,1,*bad)==1 && !nativeLeaf(base(i)+0x90000));
+        }
+        memcpy(&l1,pool.ptr(8*6),8);
+        assert(!l1 && gate.appMap(ctx,0,nativeAppVA(1),page,1,phys,&target[1])==1 && gate.appMap(ctx,25,nativeAppVA(1),page,1,phys,&target[1])==1);
+        assert(gate.map(ctx,out32(nativeAppVA(1)),page,1,phys,&target[1])==1);
+        unsigned value=0x100,fence=0,wrote[3]{};
+        const auto submit=[&](unsigned i,unsigned want=0,unsigned count=1) {
+            const unsigned slot=value&3;
+            auto *c=commands[i].words.data()+slot*1024;
+            const uint64_t to=base(i)+0x80000+64;
+            c[0]=packet(0x3d,3);c[1]=unsigned(to);c[2]=unsigned(to>>32);c[3]=value;
+            std::vector<NativeCall> calls(count,NativeCall{base(i)+0x40000+slot*page,4});
+            const unsigned before=fence,code=i ? gate.appSubmit(ctx,place[i],calls.data(),count,&fence):gate.submit(ctx,calls.data(),count,&fence);
+            assert(code==want && fence==before+(code ? 0:1));
+            if (!code) wrote[i]=value++;
+        };
+        for (unsigned i=0;i<3;i++) {submit(i);assert(target[i].words[16]==wrote[i] && view.done==fence && !view.since);}
+        // Command buffers in the part of another, or in WindowServer's window.
+        NativeCall theirs{base(2)+0x40000,4},desktop{uint64_t(nativeUser)+0x40000,4};
+        assert(gate.appSubmit(ctx,1,&theirs,1,&fence)==1 && gate.appSubmit(ctx,1,&desktop,1,&fence)==1 && gate.submit(ctx,&theirs,1,&fence)==1);
+        assert(seen[NativeStats::Submits]==1 && seen[NativeStats::Completed]==1 && apps.app[0].submits==1 && apps.app[0].done==1 && apps.app[23].done==1);
+        if (nativeTest==11) {
+            // An application's command buffer that hangs: whose, which, where, and the desktop's waits behind it.
+            hangAt=2;
+            const unsigned first=fence;
+            submit(2,0,5);
+            stall=true;     // a hung GPU does not come to what is behind
+            submit(0);
+            us+=2500000;
+            assert(!gate.poll(ctx) && view.done==first && view.since && Governor::worked(view.busyUs,view.since,us)-view.busyUs>=2400000);
+            assert(gate.drain(ctx)==3 && b.p.error==32 && seen[NativeStats::LostWho]==24 && seen[NativeStats::LostTaken]==3 && seen[NativeStats::LostOf]==5 &&
+                   (seen[NativeStats::LostLow]|uint64_t(seen[NativeStats::LostHigh])<<32)==base(2)+0x40000+((value-2)&3)*page &&
+                   seen[NativeStats::LostWords]==4 && seen[NativeStats::LostUs]>4000000 && seen[NativeStats::LostFlying]==2);
+            assert(gate.appLeave(ctx,1)==2 && gate.appSubmit(ctx,1,&theirs,1,&fence)==2 && nativeLeaf(base(2)+0x80000));
+            b.release();
+            return;
+        }
+        // Two of one application, three of all, and WindowServer's eight go in all the same.
+        stall=true;
+        const unsigned first=fence;
+        submit(1);submit(1);submit(1,4);submit(2);submit(2,4);
+        for (unsigned i=0;i<8;i++) submit(0);
+        submit(0,4);submit(1,4);
+        assert(rung.size()==11 && seen[NativeStats::NoRoom]==1 && seen[NativeStats::Flying]==11 && view.since);
+        // One that still has work in the ring does not leave, and its pages stay.
+        assert(gate.appLeave(ctx,1)==4 && nativeLeaf(base(1)+0x80000));
+        // Applications map while the others work.
+        assert(!map(2,base(2)+0xa0000,page,1,target[2]) && !gate.appUnmap(ctx,24,base(2)+0xa0000,page));
+        turnGpu();turnGpu();
+        assert(!gate.poll(ctx) && view.done==first+2 && !gate.appLeave(ctx,1));
+        // Gone at once, with everything it had mapped; the others are where they were.
+        memcpy(&l1,pool.ptr(8*nativeAppFirst),8);
+        assert(!l1 && !nativeLeaf(base(1)+0x80000) && appPools[0]->released && nativeLeaf(base(2)+0x80000) && !gate.appLeave(ctx,1));
+        assert(gate.appSubmit(ctx,1,&theirs,1,&fence)==1);
+        // The next one in its place finds nothing of it.
+        assert(!map(1,base(1)+0x40000,4*page,0,commands[1]) && !nativeLeaf(base(1)+0x80000) && !map(1,base(1)+0x80000,page,1,target[1]));
+        while (!rung.empty()) turnGpu();
+        assert(!gate.poll(ctx) && view.done==fence && !view.since && target[2].words[16]==wrote[2] && target[0].words[16]==wrote[0]);
+        // Around the end of the ring, all three in turn.
+        for (unsigned i=0;i<900;i++) {
+            submit(i%3,0,1+i%7*4);
+            while (rung.size()>2) turnGpu();
+        }
+        while (!rung.empty()) turnGpu();
+        assert(!gate.poll(ctx) && view.done==fence && nativeWraps>=2);
+        for (unsigned i=0;i<3;i++) assert(target[i].words[16]==wrote[i]);
+        assert(seen[NativeStats::Submits]==309 && seen[NativeStats::Completed]==309 && apps.app[0].submits==303 && apps.app[0].done==303 && apps.app[23].done==302);
+        stall=false;
+        // No memory for the tables of one: it is refused, the rest go on.
+        appPools[4]->fault=NoMemory;
+        assert(gate.appMap(ctx,5,nativeAppVA(5),page,1,phys,&target[1])==2 && !b.p.error);
+        submit(0);submit(2);
+        b.release();
+        // One of them is still there when the service ends.
+    }
+    static unsigned out32(uint64_t va) {return unsigned(va);}
+    void nativeAsync(Broker &b) {
+        const auto &gate=*b.trace.data->gate;
+        const auto &seen=b.trace.data->native.v;
+        auto &view=b.trace.data->view;
+        void *ctx=b.context;
+        const auto phys=[](void *who,unsigned offset)->uint64_t {return static_cast<NativeBo *>(who)->pa+offset;};
+        NativeBo commands{0xb00000000ull,std::vector<unsigned>(16*page/4)},target{0xb00100000ull,std::vector<unsigned>(page/4)};
+        nativeBos={&commands,&target};
+        const unsigned at=nativeUser+0x40000,out=nativeUser+0x80000;
+        assert(b.p.proven && b.claim() && !gate.open(ctx) && !gate.map(ctx,at,16*page,false,phys,&commands) && !gate.map(ctx,out,page,true,phys,&target));
+        const auto write=[&](unsigned i,unsigned value) {
+            auto *c=commands.words.data()+i*1024;
+            c[0]=packet(0x3d,3);c[1]=out+64;c[2]=0;c[3]=value;
+            return NativeCall{at+i*page,4};
+        };
+        unsigned fence=0,value=0x100;
+        const auto submit=[&](unsigned want=0) {
+            NativeCall c=write(value&15,value);
+            const unsigned before=fence,code=gate.submit(ctx,&c,1,&fence);
+            assert(code==want && fence==before+(code ? 0:1));
+            if (!code) ++value;
+        };
+        // The desktop: two frames the old way, the second read through the caches and compared.
+        std::vector<uint8_t> image(panelBytes,0x51),output(panelBytes),shadow(panelBytes);
+        prepared=image.data();panelOut=output.data();
+        FrameSource src{};
+        src.memory=this;src.layout=1;
+        src.hold=[](void *p) {++static_cast<Bus *>(p)->pins;return true;};
+        src.drop=[](void *p) {assert(static_cast<Bus *>(p)->pins);--static_cast<Bus *>(p)->pins;};
+        src.segment=[](void *,uint64_t n,unsigned &len)->uint64_t {len=16384;return 0x200000000ULL+n*2;};
+        b.dpu.board=this;
+        b.dpu.recover=[](void *,unsigned,uint8_t *) {};
+        b.dpu.flip=[](void *,unsigned) {return true;};
+        b.dpu.post=[](void *p,unsigned slot) {
+            auto *t=static_cast<Bus *>(p);
+            // The surface is out of the window before the flip, and one flip at a time.
+            assert(!t->pool.pte(Gfx,importVA) && !t->latch);
+            t->posts[t->posted++&7]=slot;t->latch=slot;
+            return true;
+        };
+        b.dpu.retire=[](void *p,bool wait) {
+            auto *t=static_cast<Bus *>(p);
+            if (wait) t->latch=0;
+            return t->latch ? 0:1;
+        };
+        static unsigned clock;
+        clock=1000;
+        b.trace.stamp=[] {return ++clock;};
+        // Where a call waits, the GPU and the panel go on.
+        static Bus *world;
+        static bool turning;
+        world=this;turning=false;
+        b.rest=[](unsigned) {
+            ++clock;
+            if (!turning) return;
+            if (!world->rung.empty()) world->turnGpu();
+            world->latch=0;
+        };
+        b.trace.data->nativeDesktop=1;
+        assert(b.onNative() && !b.nativeReady());
+        submit();
+        b.release();
+        for (unsigned k=0;k<2;k++) {
+            image[k*8192+71]++;
+            const bool shown=!b.presentNative(&src,false) && b.present(prepared,packedRow,shadow.data(),panelOut,panelWidth,panelHeight,packedRow,k,false,&src);
+            if (nativeTest==9 && k) {
+                assert(!shown && !pins && !b.p.verifiedWB && b.p.refusedWB==1 && !b.p.error && !b.p.bad && Broker::read(b.failed)==1);
+                sample(b);
+                break;
+            }
+            assert(shown);
+            assert(image==output && !pins && b.p.verifiedSource && b.p.verifiedWB==k && b.p.cached==k && b.p.cleaned==1 && !b.dpu.slot);
+        }
+        if (nativeTest==9) {
+            // A read through the caches that shows other bytes: that frame goes the
+            // CPU's way, later ones are cleaned from the caches, the GPU goes on.
+            assert(view.snoopOff && !b.nativeReady() && !b.presentNative(&src,false));
+            assert(b.present(prepared,packedRow,shadow.data(),panelOut,panelWidth,panelHeight,packedRow,1,false,&src) &&
+                   b.p.cleaned==2 && !pins && !b.p.error && b.dpu.slot==1);
+            b.dpu.retire(this,true);
+            assert(b.advanceDisplay(true)==1 && b.claim());
+            submit();
+            b.release();
+            sample(b);
+            return;
+        }
+        assert(b.nativeReady() && b.claim() && view.done==fence);
+        // Eight submissions and no more; none has run, none is reported.
+        stall=true;
+        const unsigned first=fence;
+        for (unsigned i=0;i<8;i++) submit();
+        submit(4);
+        assert(seen[NativeStats::NoRoom]==1 && seen[NativeStats::Flying]==8 && !gate.poll(ctx) && view.done==first);
+        // Memory comes and goes while the GPU works.
+        NativeBo extra{0xb00300000ull,std::vector<unsigned>(page/4)};
+        nativeBos.push_back(&extra);
+        assert(!gate.map(ctx,out+page,page,true,phys,&extra) && !gate.unmap(ctx,out+page,page));
+        b.release();
+        // The frame: a place in the ring is left for its copy, and the call returns.
+        image[123]++;
+        assert(b.presentNative(&src,true) && view.scan==1 && pins==1 && rung.size()==9 && !posted && output!=image && b.nativePending());
+        for (unsigned i=0;i<8;i++) {
+            assert(target.words[16]==0x101+i-1 || !i);
+            turnGpu();
+            assert(b.turnNative() && view.done==first+i+1 && !posted && pins==1);
+        }
+        assert(target.words[16]==value-1 && output!=image);
+        turnGpu();
+        assert(output==image && b.turnNative() && posted==1 && posts[0]==1 && !pins && b.dpu.slot==1 && b.p.waiting==3);
+        // The next frame's rendering and the frame itself while the first flip is not on the panel: it waits.
+        assert(b.claim());
+        submit();
+        b.release();
+        image[4567]++;
+        assert(b.presentNative(&src,false) && view.next.memory && !view.scan && pins==1 && rung.size()==1 && seen[NativeStats::Deferred]==1);
+        assert(b.turnNative() && view.next.memory && b.p.confirmed==0);
+        latch=0;
+        // It latches: the copy goes behind the rendering, to the other buffer.
+        assert(b.turnNative() && !view.next.memory && view.scan==2 && pins==1 && rung.size()==2 && b.p.confirmed==1);
+        turnGpu();
+        assert(b.turnNative() && posted==1);
+        turnGpu();
+        assert(b.turnNative() && posted==2 && posts[1]==2 && output==image && !pins);
+        // A flip is under way.
+        sample(b);
+        latch=0;
+        assert(!b.turnNative() && b.p.confirmed==2 && b.p.direct==2 && !b.p.waiting && !b.nativePending());
+        // Around the end of the ring, frames and copies in turn, the GPU one behind.
+        sample(b);
+        turning=true;
+        for (unsigned i=0;i<120;i++) {
+            assert(b.claim());
+            submit();
+            b.release();
+            image[i]++;
+            assert(b.presentNative(&src,false));
+            if (i%3==0) {assert(b.claim());submit();b.release();}
+            while (rung.size()>1) turnGpu();
+            latch=0;
+            b.turnNative();
+        }
+        while (!rung.empty()) turnGpu();
+        latch=0;
+        for (unsigned i=0;i<4 && b.nativePending();i++) {b.turnNative();while (!rung.empty()) turnGpu();latch=0;}
+        turning=false;
+        assert(!b.nativePending() && !pins && nativeWraps>=1 && !b.p.error && b.claim() && !gate.poll(ctx));
+        assert(view.done==fence && seen[NativeStats::Completed]==seen[NativeStats::Submits] && seen[NativeStats::Submits]==fence);
+        assert(target.words[16]==value-1 && b.p.confirmed==b.p.submitted && b.p.confirmed==122);
+        b.release();
+        sample(b);
+        assert(b.claim());
+        // GMU votes, many times around its queue and the sequence number.
+        const unsigned base=requests;
+        votesSeen=0;votesOn=true;
+        for (unsigned i=0;i<5000;i++) assert(!gate.vote(ctx,1+i%3));
+        votesOn=false;
+        b.trace.data->native.v[NativeStats::Votes]+=votesSeen;   // as setLevel() of the driver counts them
+        assert(requests==base && votesSeen==5000 && gate.vote(ctx,0)==1 && gate.vote(ctx,4)==1);
+        // A job of the display's own waits for all of it. So does the end of the service.
+        b.release();
+        assert(b.claim());
+        submit();submit();
+        b.release();
+        image[99]++;
+        assert(b.presentNative(&src,false) && rung.size()==3);
+        stall=false;
+        while (!rung.empty()) turnGpu();
+        assert(b.present(prepared,packedRow,shadow.data(),panelOut,panelWidth,panelHeight,packedRow,1,false,&src) && image==output && !pins && b.dpu.slot);
+        assert(view.done==fence && !view.scan);
+        b.dpu.retire(this,true);
+        image[98]++;
+        assert(b.advanceDisplay(true)==1);
+        assert(b.presentNative(&src,false) && view.scan && pins==1);
+    }
+    bool votesOn=false;
+    unsigned votesSeen=0;
+    bool serving=false;
+    unsigned pipesRead=0;
     void serve(Broker &b) {
+        struct Within {bool &on;~Within() {on=false;}} within{serving};
+        serving=true;
+        if (nativeTest>=10) {nativeShared(b);return;}
+        if (nativeTest>=8) {nativeAsync(b);return;}
         if (nativeTest) {nativeSession(b);return;}
         if (directTest) {directSession(b);return;}
         if (mode==NoLayer) return;
@@ -1326,7 +1670,7 @@ struct Bus {
         unsigned pos=regs[0x806];
         if (nativeTest && nativeAt(r,tail<=pos ? 0:pos)) {nativeJob(r,tail);return;}
         if (tail<=pos) {
-            assert(tail && !(tail%90) && tail<=90*maxChain && pos>7954 && pos<=8044);
+            assert(tail && !(tail%90) && tail<=90*maxChain && pos>(nativeTest>=8 ? 8192u-180-maxPacketWords:7954u) && pos<=8044);
             assert((r[pos]>>28)==7 && ((r[pos]>>16)&127)==0x10 && (r[pos]&16383)==8191-pos);
             for (++pos;pos<8192;pos++) assert(!r[pos]);
             pos=0;
@@ -1492,19 +1836,23 @@ struct Bus {
                 assert(n==1 && v[0]==3 && ++writes==1);
                 if (slots) {move(state);continue;}
                 if (state[0xb2c2]==importVA) {
-                    assert(directTest && pins==1 && w==panelWidth && ht==panelHeight);
+                    // rc22: a frame that waits for the panel is held as well.
+                    assert(directTest && w==panelWidth && ht==panelHeight &&
+                           pins==(nativeTest>=8 && bridge.trace.data->view.next.memory ? 2u:1u));
                     unsigned va=state[0x8c18];
                     assert(va==resultVA || va==flipVA || va==flipVA+flipStep);
+                    // rc22, the native route: the first frame past the caches, later ones through them.
+                    const unsigned how=nativeTest>=8 && bridge.p.verifiedSource && !bridge.trace.data->view.snoopOff ? snoopReadOnly:metalReadOnly;
                     for (unsigned off=0;off<panelBytes;off+=page) {
                         uint64_t expected=0x200000000ULL+2*(off&~16383u)+(off&16383u);
-                        assert(pool.pte(Gfx,importVA+off)==(expected|metalReadOnly|panelXN));
+                        assert(pool.pte(Gfx,importVA+off)==(expected|how|panelXN));
                         assert(!pool.pte(Micro,importVA+off));
                         if (va!=resultVA) assert(pool.pte(Gfx,va+off)==
                             ((bridge.dpu.base+(va==flipVA ? 0:panelBytes)+off)|panelXN|sharedPage));
                         void *dst=va==resultVA ? static_cast<void *>(pool.translate(Gfx,resultVA+off)):panelOut+off;
                         memcpy(dst,prepared+off,page);
                     }
-                    if (directTest==2) pool.translate(Gfx,resultVA)[32]^=1;
+                    if (directTest==2 || (nativeTest==9 && how==snoopReadOnly && va==resultVA)) pool.translate(Gfx,resultVA)[32]^=1;
                     continue;
                 }
                 if (state[0x8c18]==panelVA) {
@@ -1772,7 +2120,23 @@ struct Bus {
         if (fault==BlitStampLost) *pool.translate(0,fence)^=1;
         regs[0x806]=tail;
     }
+    // rc22: with STALL the GPU only does what turnGpu() lets it do, one job at a time.
+    bool stall=false;
+    std::vector<unsigned> rung;
+    void turnGpu() {
+        assert(!rung.empty());
+        const unsigned tail=rung.front();
+        rung.erase(rung.begin());
+        const bool was=stall;
+        stall=false;
+        const unsigned busy=regs[0x12];
+        regs[0x12]=0;
+        consume(tail);
+        regs[0x12]=rung.empty() ? 0:busy;
+        stall=was;
+    }
     void consume(unsigned tail) {
+        if (stall) {rung.push_back(tail);regs[0x12]=4;return;}
         auto *r=pool.translate(0,regs[0x800]);
         assert(tail<8192 && regs[0x815]==1);
         if (liveBroker() && bridge.context) {privateCopy(r,tail);return;}
@@ -2036,7 +2400,7 @@ int main(int argc,char **argv) {
     puts("PASS residency check repeated after 1, 2 and 3 interrupted reads, never after stale controls");
     // The native route: a client's buffers in the window and its command buffers
     // on the ring, between jobs of the display, and how it fails.
-    for (unsigned mode=1;mode<=7;mode++) {
+    for (unsigned mode=1;mode<=11;mode++) {
         Pool pool{};
         Bus bus(pool,Good,LongSession);
         static PresentationLog::Data statistics;
@@ -2047,9 +2411,13 @@ int main(int argc,char **argv) {
         Trial<Bus,Pool> t(bus,pool,images());
         t.native.pool.origin=0xa00000000ull;
         bus.nativeTest=mode;bus.nativePool=&t.native.pool;
+        for (unsigned i=0;i<NativeApps::most;i++) {bus.appPools[i]=&t.appSpaces[i].pool;t.appSpaces[i].pool.origin=0xa10000000ull+i*0x1000000ull;}
+        // With the read through the caches proven, as on the Surface.
+        if (mode>=8) bus.directTest=4;
         const bool ok=t.run(M7_REQUIRED);
         const auto &seen=statistics.native.v;
-        assert(ok==(mode==1 || mode==5 || mode==7) && bus.bridge.p.error==(mode==2 ? 34u:mode==3 || mode==4 ? 32u:mode==6 ? 22u:0u));
+        const bool well=mode==1 || mode==5 || (mode>=7 && mode<11);
+        assert(ok==well && bus.bridge.p.error==(mode==2 ? 34u:mode==3 || mode==11 ? 32u:mode==4 ? 33u:mode==6 ? 22u:0u));
         assert(seen[NativeStats::Fail]==bus.bridge.p.error && seen[NativeStats::State]==(mode==5 ? 2u:mode==6 ? 0u:1u));
         if (mode==3) assert(seen[NativeStats::Rptr]!=seen[NativeStats::Wptr] && seen[NativeStats::Status]==4);
         // The address of the fault is one of the client's two buffers.
@@ -2057,13 +2425,18 @@ int main(int argc,char **argv) {
         // The window's pool goes back with the display's, after the GPU is detached.
         // On an uncertain stop both stay wired, as the display's pages always did.
         assert(mode==5 ? !t.native.held:t.native.held==!t.released && t.native.pool.released==t.released);
-        if (mode==1 || mode==5 || mode==7) assert(t.released && t.restored && !t.native.ready);
+        if (well) assert(t.released && t.restored && !t.native.ready);
+        for (unsigned i=0;i<NativeApps::most;i++) assert(t.appSpaces[i].held==(mode==11 && !t.released && (i==0 || i==23)));
+        assert(bus.pipesRead==(seen[NativeStats::Fail] ? 12u:0u));
+        if (mode==3) assert(!seen[NativeStats::LostWho] && seen[NativeStats::LostOf]==2);
         if (mode==7) assert(seen[NativeStats::Stages]==0xf7e && bus.nativeFrames==19);
         if (mode==1) assert(bus.nativeFrames==42 && bus.nativeWraps>=1 && seen[NativeStats::Completed]==42);
         // rc14: the stand-in's context has the write-back bank while the session runs, so the leaves were made.
         if (mode==1) assert(bus.nativeSnooped==1 && seen[NativeStats::Snooped]==2);
     }
     puts("PASS native route: window, foreign pages, 42 frames between display jobs, wrap, timeout, stuck CP, fault, no memory");
+    puts("PASS native route ahead of the GPU: eight submissions, frames queued behind them, one waiting for the panel, wraps, votes around the queue, drain at the end");
+    puts("PASS applications beside WindowServer: parts of their own, two in the ring each and three in all, leaving at once, 900 frames of three in turn, a hang and whose it is");
     puts("PASS native stages: tables without the GPU, link, frames part by part, register groups one at a time, privileged access skipped, layout and colour cache with their earlier values");
     puts("PASS paired WB witnesses, stale reads, inconclusive control and tiled fallback");
     puts("PASS images of the caller in place: loads, sampling, store, wrap, yield, denial, lost store and wrong pixels");

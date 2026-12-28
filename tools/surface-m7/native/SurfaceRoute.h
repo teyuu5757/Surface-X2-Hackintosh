@@ -4,11 +4,15 @@
 // The plug-in built by build_route.py is the CPU plug-in's own front end
 // (xnulinux 4dd4027, XnuCpuMetalPlugin.mm) with this header in it. The boot
 // chooses it ("m7-native", X1ECpuMetal.cpp), and every process that makes a
-// Metal device loads it. The kernel's native route serves one client, so only
-// WindowServer takes the Adreno driver; every other process draws on the CPU
-// renderer exactly as the CPU plug-in does. WindowServer takes it only if
-// the kernel admits it and the GPU service stands; if the driver's device does
-// not open after that, the front end opens the CPU renderer instead.
+// Metal device loads it. A process takes the Adreno driver only if the kernel
+// admits it and the GPU service stands; if the driver's device does not open
+// after that, the front end opens the CPU renderer instead.
+//
+// rc23: until rc22 only WindowServer took it. Now every process asks, once and
+// without waiting: beside WindowServer the kernel has places for some
+// (NativeApps), and whoever gets none, or may not open the service from its
+// sandbox, draws on the CPU renderer as before. One line for each, with what it
+// got, is appended to /private/var/tmp/SurfaceNativeRC27-apps.log.
 //
 // rc16: WindowServer starts while the kernel is still bringing the GPU up, and
 // the driver is chosen once, when the Metal device is made. So it waits for
@@ -16,7 +20,7 @@
 // asked once, too early, and drew on the CPU for the whole session.
 //
 // What the front end and the driver say on standard error is kept, up to
-// about 8 MiB, in /private/var/tmp/SurfaceNativeRC21-<pid>.log: launchd gives
+// about 8 MiB, in /private/var/tmp/SurfaceNativeRC27-<pid>.log: launchd gives
 // a daemon no standard error of its own.
 #pragma once
 #include <IOKit/IOKitLib.h>
@@ -45,7 +49,7 @@ inline void capture() {
     if (done) return;
     done = true;
     char path[96];
-    snprintf(path, sizeof(path), "/private/var/tmp/SurfaceNativeRC21-%d.log", (int)getpid());
+    snprintf(path, sizeof(path), "/private/var/tmp/SurfaceNativeRC27-%d.log", (int)getpid());
     const int file = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0644);
     if (file < 0) return;
     fflush(stderr);
@@ -56,9 +60,13 @@ inline void capture() {
     setvbuf(stderr, nullptr, _IOLBF, 0);
     std::thread([file] {
         static constexpr off_t most = 8 << 20;
+        off_t synced = 0;
         for (;;) {
             sleep(1);
             struct stat st = {};
+            // rc23: what is in the file reaches the disk while the machine still runs. The second
+            // WindowServer of rc22 left an empty file: the machine had restarted before it was written.
+            if (!fstat(file, &st) && st.st_size != synced) {synced = st.st_size;fsync(file);}
             if (fstat(file, &st) || st.st_size < most) continue;
             (void)!write(file, "\n[the file ends here: 8 MiB]\n", 29);
             const int nowhere = open("/dev/null", O_WRONLY | O_CLOEXEC);
@@ -74,17 +82,18 @@ inline void capture() {
 
 // The kernel admits this process to the native route and its GPU service
 // reports no fault. The connection is closed again: the driver opens its own.
-inline bool admitted() {
+// WAITS: WindowServer, which waits for the service and writes down what it was told.
+inline bool admitted(bool waits=true) {
     const io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"));
     if (!service) {
-        fprintf(stderr, "SurfaceNative route: no accelerator\n");
+        if (waits) fprintf(stderr, "SurfaceNative route: no accelerator\n");
         return false;
     }
     io_connect_t connection = 0;
     const kern_return_t opened = IOServiceOpen(service, mach_task_self(), 0x4147, &connection);
     IOObjectRelease(service);
     if (opened) {
-        fprintf(stderr, "SurfaceNative route: the kernel does not admit this process (%x)\n", opened);
+        if (waits) fprintf(stderr, "SurfaceNative route: the kernel does not admit this process (%x)\n", opened);
         return false;
     }
     // NativeService.h, {'NTNL', 0x1001, {4, 0}}: is the service up? "Not ready"
@@ -101,18 +110,31 @@ inline bool admitted() {
     const useconds_t tick = quick && atoi(quick) >= 1000 && atoi(quick) < 100000 ? useconds_t(atoi(quick)) : 100000;
     for (;; ++tenths) {
         up = IOConnectCallStructMethod(connection, 0, ready, sizeof(ready), nullptr, nullptr);
-        if ((up != kIOReturnNotReady && up != kIOReturnBusy) || tenths >= (up == kIOReturnBusy ? 600u : 200u)) break;
+        if (!waits || (up != kIOReturnNotReady && up != kIOReturnBusy) || tenths >= (up == kIOReturnBusy ? 600u : 200u)) break;
         usleep(tick);
     }
-    fprintf(stderr, "SurfaceNative route: the GPU service answered %x after %u.%u s\n", up, tenths / 10, tenths % 10);
+    if (waits) fprintf(stderr, "SurfaceNative route: the GPU service answered %x after %u.%u s\n", up, tenths / 10, tenths % 10);
     // NativeAdrenoABI.h: {'NTNL', method 8 (status)} answers {faults, reserved}.
     const uint32_t ask[2] = {0x4e544e4cu, 8};
     uint64_t status[2] = {1, 1};
     size_t size = sizeof(status);
     const kern_return_t asked = IOConnectCallStructMethod(connection, 0, ask, sizeof(ask), status, &size);
     IOServiceClose(connection);
-    fprintf(stderr, "SurfaceNative route: admitted, status %x faults %llu\n", asked, (unsigned long long)status[0]);
-    return !asked && !status[0];
+    if (waits) fprintf(stderr, "SurfaceNative route: admitted, status %x faults %llu\n", asked, (unsigned long long)status[0]);
+    return !up && !asked && !status[0];
+}
+
+// One line about an application, whole or not at all. WindowServer makes the
+// file, for every user to append to; a sandboxed process may not reach it.
+inline constexpr const char *appsLog = "/private/var/tmp/SurfaceNativeRC27-apps.log";
+inline void note(const char *what) {
+    const int file = open(appsLog, O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW);
+    if (file < 0) return;
+    struct stat st = {};
+    char line[160];
+    const int n = snprintf(line, sizeof(line), "%s[%d] %s\n", getprogname() ?: "?", (int)getpid(), what);
+    if (!fstat(file, &st) && S_ISREG(st.st_mode) && st.st_size < (1 << 20) && n > 0 && size_t(n) < sizeof(line)) (void)!write(file, line, size_t(n));
+    close(file);
 }
 
 // rc19. What this process holds in textures, by where Metal keeps them:
@@ -189,8 +211,28 @@ inline void texture(int sign, unsigned kind, unsigned long long bytes) {
 inline Route choose(const std::string &own) {
     Route route;
     const char *name = getprogname();
-    if (!name || strcmp(name, "WindowServer") || own.empty()) return route;
+    if (!name || own.empty()) return route;
+    const bool desktop = !strcmp(name, "WindowServer");
+    if (!desktop) {
+        // SURFACE_ROUTE_CPU=1: this process alone stays on the CPU renderer, to compare the two.
+        const char *cpu = issetugid() ? nullptr : getenv("SURFACE_ROUTE_CPU");
+        const std::string app = own + "/Frameworks/libvulkan_freedreno.dylib";
+        struct stat is = {};
+        const char *got = cpu && !strcmp(cpu, "1") ? "CPU: asked for" : stat(app.c_str(), &is) || !S_ISREG(is.st_mode) ? "CPU: no driver" :
+                          !admitted(false) ? "CPU: no place, or no GPU service" : nullptr;
+        note(got ? got : "GPU");
+        if (got) return route;
+        setenv("TU_DARWIN_SERVICE", "IOAccelerator", 1);
+        route.native = true;
+        route.driver = app;
+        return route;
+    }
     capture();
+    const int apps = open(appsLog, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0666);
+    if (apps >= 0) {
+        fchmod(apps, 0666);     // past the umask; nothing where another user made it
+        close(apps);
+    }
     const std::string driver = own + "/Frameworks/libvulkan_freedreno.dylib";
     struct stat st = {};
     if (stat(driver.c_str(), &st) || !S_ISREG(st.st_mode)) {
@@ -285,6 +327,11 @@ inline void layoutCheck(id<MTLDevice> dev) {
 #endif
 
 inline void opened(bool device, const char *error) {
+    const char *name = getprogname();
+    if (!name || strcmp(name, "WindowServer")) {
+        if (!device) note("CPU: the Adreno device did not open");
+        return;
+    }
     if (device) fprintf(stderr, "SurfaceNative route: the Adreno device is open\n");
     else fprintf(stderr, "SurfaceNative route: the Adreno device did not open (%s): the CPU renderer\n", error ? error : "?");
 }

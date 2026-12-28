@@ -861,15 +861,21 @@ template<class IO, class Pool> struct Trial {
             p.pinReject=1;
             return false;
         }
-        if (heldSource.memory || !idle() || !graphicsOK()) {
+        if (heldSource.memory || !steady()) {
             src.drop(src.memory);
             p.error=14;
             return false;
         }
         heldSource=src;
         unsigned held=io.ticks(),segments=0;
-        fastRead=p.proven && screen->drawFrame && (src.layout==1 || src.layout==2) &&
-                 (!p.indexChecked || p.verifiedWB) && wbBank();
+        // rc22. The native route has no ticket that says who drew the surface
+        // (drawFrame), so until rc21 all 22 MB were cleaned from the caches
+        // for every frame: 3.7 ms of each on the Surface. There the client
+        // draws into these pages through the caches (rc14) and the same read
+        // sees them: from the second frame, which is compared once.
+        fastRead=p.proven && (src.layout==1 || src.layout==2) && wbBank() &&
+                 (screen->onNative() ? p.verifiedSource && !nativeView().snoopOff:
+                                       screen->drawFrame && (!p.indexChecked || p.verifiedWB));
         unsigned reason=mem.mapSource(src,&segments,fastRead);
         unsigned mapped=io.ticks();
         if (reason) {
@@ -903,7 +909,7 @@ template<class IO, class Pool> struct Trial {
     bool unpinFrame() {
         auto &p=screen->p;
         unsigned begin=io.ticks();
-        if (!heldSource.memory || !idle() || !graphicsOK()) {p.error=16;return false;}
+        if (!heldSource.memory || !steady()) {p.error=16;return false;}
         mem.clearSource();
         if (!publishLeaves()) {p.error=16;return false;}
         releaseSource();
@@ -927,7 +933,7 @@ template<class IO, class Pool> struct Trial {
         auto &p=screen->p;
         if (window>=LayerWindows || p.error || !p.proven || !mem.reserve || !wbBank() ||
             layers[window].memory || heldSource.memory || readback || !src.hold || !src.drop || !src.memory) return false;
-        if (!idle() || !graphicsOK()) {p.error=14;return false;}
+        if (nativeDrain() || !idle() || !graphicsOK()) {p.error=14;return false;}
         if (!src.hold(src.memory)) return false;
         layers[window]=src;
         const unsigned why=mem.mapWindow(window,src,bytes);
@@ -947,7 +953,7 @@ template<class IO, class Pool> struct Trial {
     bool liftLayer(unsigned window) {
         auto &p=screen->p;
         if (window>=LayerWindows || !layers[window].memory) return false;
-        if (!idle() || !graphicsOK() || (window==ImageWindow && !routeSource(false))) {p.error=16;return false;}
+        if (nativeDrain() || !idle() || !graphicsOK() || (window==ImageWindow && !routeSource(false))) {p.error=16;return false;}
         mem.clearWindow(window);
         if (!publishTable(mem.leaves(window),mem.regions*page)) {p.error=16;return false;}
         dropLayer(window);
@@ -974,6 +980,7 @@ template<class IO, class Pool> struct Trial {
             p.rp=io.rd(0x806);p.wp=io.rd(0x807);
             return false;
         };
+        if (nativeDrain()) return false;
         const unsigned bytes=shape.bytes();
         auto *src=mem.at(sourceVA), *dst=mem.at(resultVA), *done=mem.at(fence);
         const bool move=job==LayerLoad || job==LayerStore || job==LayerFill;
@@ -1189,14 +1196,19 @@ template<class IO, class Pool> struct Trial {
             for (unsigned i=0;i<bytes/4;i++) if (dst[i]!=color) {++p.bad;return fail(9);}
         } else if (readback) {
             if (job!=WindowFrame || bytes!=panelBytes) return fail(17);
-            if (!p.verifiedSource || (indexed && !p.indexChecked)) {
+            if (!p.verifiedSource || (indexed && !p.indexChecked) || (fastRead && !p.verifiedWB)) {
                 unsigned begin=io.ticks();
                 if (!samePanel(readback,reinterpret_cast<const uint8_t *>(dst))) {
                     if (fastRead) ++p.refusedWB;
+                    if (fastRead && screen->onNative()) {
+                        // The copy itself is private and done. Clean the caches for every frame, as before.
+                        nativeView().snoopOff=1;
+                        return false;
+                    }
                     ++p.bad;
                     return fail(17);
                 }
-                if (fastRead && indexed) ++p.verifiedWB;
+                if (fastRead) ++p.verifiedWB;
                 p.verifyBytes=panelBytes;
                 unsigned elapsed=io.ticks()-begin;
                 if (indexed) {p.indexChecked=1;p.indexCheckUs=elapsed;}
@@ -1217,6 +1229,7 @@ template<class IO, class Pool> struct Trial {
             p.error=why;p.rp=io.rd(0x806);p.wp=io.rd(0x807);
             return false;
         };
+        if (nativeDrain()) return false;
         if (!p.calibrated || p.count+n>maxTransfers || readback || probing || heldSource.memory ||
             layers[ImageWindow].memory || layers[ExportWindow].memory ||
             screen->lanes!=reinterpret_cast<uint8_t *>(mem.at(laneVA)) ||
@@ -1329,6 +1342,11 @@ template<class IO, class Pool> struct Trial {
     }
     // ---- The native route, stage 1 (GpuNative.h). Under the lease only. ----
     NativeSpace<Pool> native{};
+    // rc23: one for each application. Its tables are made at its first mapping and go when it leaves.
+    using AppSpace=NativeSpace<Pool,nativeAppRoots,false>;
+    AppSpace appSpaces[NativeApps::most]{};
+    NativeApps spareApps{};
+    NativeApps &nativeApps() {return screen && screen->trace.data ? screen->trace.data->apps:spareApps;}
     NativeStats spareStats{};
     unsigned nativeSequence=0;
     bool nativeUp=false;    // the window is linked
@@ -1357,13 +1375,25 @@ template<class IO, class Pool> struct Trial {
             s[NativeStats::Fail]=why;
             s[NativeStats::Rptr]=io.rd(0x806);s[NativeStats::Wptr]=io.rd(0x807);
             s[NativeStats::Status]=io.rd(0x12);s[NativeStats::Irq]=io.rd(0x6a);s[NativeStats::Global]=io.rd(0x8b5);
-            s[NativeStats::Ib1]=io.rd(0x900);s[NativeStats::Ib1Left]=io.rd(0x902);
-            s[NativeStats::Ib2]=io.rd(0x904);s[NativeStats::Ib2Left]=io.rd(0x906);
-            onPipe(1,[&] {
-                s[NativeStats::PipeHw]=io.rd(0x8b3);s[NativeStats::PipeIrq]=io.rd(0x8b7);
-                s[NativeStats::Protect]=io.rd(0x84f);
-                return true;
-            });
+            s[NativeStats::Status1]=io.rd(0x13);s[NativeStats::GfxStatus]=io.rd(0x15);
+            s[NativeStats::BrStatus]=io.rd(0x1a);s[NativeStats::BvStatus]=io.rd(0x1c);s[NativeStats::MiscStatus]=io.rd(0x1e);
+            if (flightCount) {
+                const Flight &f=flights[flightHead];
+                s[NativeStats::LostWho]=f.scan ? 255:f.who;
+                s[NativeStats::LostOf]=f.count;
+                s[NativeStats::LostUs]=io.ticks()-(int(flightLast-f.begin)>0 ? flightLast:f.begin);
+                // How far the CP has read the ring says which command buffer it took
+                // last. It reads ahead: the one that hangs is that one or shortly before.
+                const unsigned read=s[NativeStats::Rptr]-f.start;
+                if (!f.scan && nativeParts==NativeFrameAll && s[NativeStats::Rptr]>=f.start && read>=nativeFrameHead+4) {
+                    const unsigned taken=(read-nativeFrameHead)/4<f.count ? (read-nativeFrameHead)/4:f.count;
+                    const unsigned *packet=mem.at(ring)+f.start+nativeFrameHead+4*(taken-1);
+                    s[NativeStats::LostTaken]=taken;
+                    s[NativeStats::LostLow]=packet[1];s[NativeStats::LostHigh]=packet[2];s[NativeStats::LostWords]=packet[3];
+                }
+            }
+            s[NativeStats::LostFlying]=flightCount;
+            s[NativeStats::LostLevel]=s[NativeStats::Level];
             s[NativeStats::Sequence]=nativeSequence;
             if (native.ready) {
                 auto *end=native.status();
@@ -1374,6 +1404,27 @@ template<class IO, class Pool> struct Trial {
         screen->p.error=why;
         return 3;
     }
+    // rc24: what is behind the pipe select, by the worker once the service has
+    // ended and what nativeLost() kept is on the disk (GpuDriver.h, beat()).
+    // Upstream eaa3489 recovers from a hang without choosing a pipe.
+    void nativePipes() {
+        auto &s=nativeStats().v;
+        if (!s[NativeStats::Fail]) return;
+        // The CP has these once for each pipe on this generation (Mesa's a6xx.xml:
+        // CP_IB1_BASE 0x900 and what follows, A8XX): choose the pipe first.
+        for (unsigned pipe=1;pipe<3;pipe++) onPipe(pipe,[&] {
+            unsigned *at=&s[pipe==1 ? NativeStats::BrIb1High:NativeStats::BvIb1High];
+            at[1]=io.rd(0x900);at[0]=io.rd(0x901);at[2]=io.rd(0x902);
+            at[4]=io.rd(0x904);at[3]=io.rd(0x905);at[5]=io.rd(0x906);
+            if (pipe==1) {
+                s[NativeStats::PipeHw]=io.rd(0x8b3);s[NativeStats::PipeIrq]=io.rd(0x8b7);
+                s[NativeStats::Protect]=io.rd(0x84f);
+            }
+            return true;
+        });
+        s[NativeStats::Ib1]=s[NativeStats::BrIb1Low];s[NativeStats::Ib1Left]=s[NativeStats::BrIb1Left];
+        s[NativeStats::Ib2]=s[NativeStats::BrIb2Low];s[NativeStats::Ib2Left]=s[NativeStats::BrIb2Left];
+    }
     // One stage of the opening (GpuNative.h), once for a service: the
     // window's tables, their link, then in groups what a general client needs
     // of the hardware beyond the fixed jobs of the display. The tables and the
@@ -1383,6 +1434,7 @@ template<class IO, class Pool> struct Trial {
         if (screen->p.error) return 2;
         if (!which || which>nativeStageCount || which==nativeStageSkipped) return 1;
         if (nativeStages>>which&1) return 0;
+        if (nativeDrain()) return 3;
         if ((which>1 && !(nativeStages&2)) || (which>2 && !(nativeStages&4))) return 1;
         if (!idle() || !graphicsOK()) return nativeLost(21);
         auto *l1=mem.table(Gfx);
@@ -1396,7 +1448,7 @@ template<class IO, class Pool> struct Trial {
                 s[NativeStats::State]=2;
                 return 2;
             }
-            io.clean(native.pool.ptr(0),nativePoolBytes);
+            io.clean(native.pool.ptr(0),native.poolBytes);
         } else if (which==2) {
             for (unsigned r=0;r<nativeRoots;r++) if (l1[(nativeVA>>30)+r]) return nativeLost(22);
             for (unsigned r=0;r<nativeRoots;r++) l1[(nativeVA>>30)+r]=native.root(r)|3;
@@ -1434,6 +1486,7 @@ template<class IO, class Pool> struct Trial {
     // A client that asks for no stages gets the default ones. One that the
     // test tool opened in stages keeps what the tool chose.
     unsigned nativeOpen() {
+        flightOwner=nobody;
         if (screen->p.error) return 2;
         if (nativeUp) return 0;
         for (unsigned which=1;which<=nativeStageCount;which++)
@@ -1450,10 +1503,10 @@ template<class IO, class Pool> struct Trial {
     unsigned nativeMap(unsigned iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned),void *who) {
         auto &s=nativeStats().v;
         if (!nativeUp || screen->p.error) return 2;
-        if (!phys || !NativeSpace<Pool>::inside(iova,bytes)) return 1;
+        if (!phys || !native.inside(iova,bytes)) return 1;
         // A leaf through the CPU's caches needs the context's write-back bank, as the display's own.
         if (access&2 && !wbBank()) return 1;
-        if (!idle() || !graphicsOK()) return nativeLost(25);
+        if (!steady()) return nativeLost(25);
         if (native.map(iova,bytes,access,[&](unsigned offset) {return phys(who,offset);},
                        [&](uint64_t pa) {return nativeForeign(pa);})) return 1;
         unsigned size=0;
@@ -1467,8 +1520,10 @@ template<class IO, class Pool> struct Trial {
     unsigned nativeUnmap(unsigned iova,unsigned bytes) {
         auto &s=nativeStats().v;
         if (!nativeUp || screen->p.error) return 2;
-        if (!NativeSpace<Pool>::inside(iova,bytes)) return 1;
-        if (!idle() || !graphicsOK()) return nativeLost(27);
+        if (!native.inside(iova,bytes)) return 1;
+        // A submission that still runs may read the pages of its own buffers:
+        // the client keeps those until their fence (Turnip's retire list).
+        if (!steady()) return nativeLost(27);
         if (native.unmap(iova,bytes)) return 1;
         unsigned size=0;
         void *tables=native.tables(iova,bytes,size);
@@ -1477,77 +1532,335 @@ template<class IO, class Pool> struct Trial {
         ++s[NativeStats::Unmaps];s[NativeStats::Pages]=native.pages;
         return 0;
     }
-    // As submit(), for a frame of any length. START is the write pointer, or
-    // zero when the frame begins the ring again behind one CP_NOP.
-    bool submitNative(unsigned start,unsigned end,unsigned polls) {
+    // rc22. What the ring still holds, oldest first: submissions of the
+    // client, and at most one copy to a scan buffer. Until rc21 the ring was
+    // empty between any two calls.
+    //
+    // Linux msm does the same with a ring per priority (a6xx_flush writes the
+    // write pointer and returns; space comes from the read pointer; a hang is
+    // noticed by a timer). It takes the end of a submission from an interrupt.
+    // This driver has none, so the words are looked at by whoever waits.
+    // WHO: 0 for WindowServer, otherwise the place of the application. START and
+    // COUNT: where its frame begins in the ring, and its command buffers.
+    struct Flight {unsigned scan,sequence,begin,who,start,count;};
+    // Eight of WindowServer's, as Turnip counts, and the copy. rc23: and three
+    // of applications, at most two of one. The ring runs in order and nothing
+    // here can interrupt a submission, so what applications have in it is what
+    // a frame of the desktop waits for.
+    static constexpr unsigned desktopFlights=8,appFlights=3,oneAppFlights=2,mostFlights=desktopFlights+appFlights+1;
+    static constexpr unsigned flightLimit=4000000;  // microseconds for one, counted from the end of the one before
+    Flight flights[mostFlights]{};
+    unsigned flightHead=0,flightCount=0,flightLast=0,flightLook=0;
+    // rc24: whose frame was the last in the ring (nativeFrame's FRESH).
+    static constexpr unsigned nobody=~0u;
+    unsigned flightOwner=nobody;
+    NativeView spareView{};
+    NativeView &nativeView() {return screen && screen->trace.data ? screen->trace.data->view:spareView;}
+    // The checks that hold also while the GPU works.
+    bool running() {
+        return healthy() && memoryOK() && !io.rd(0x8b5) && !(io.rd(0x6a)&~1u) && io.rd(0x807)==wptr;
+    }
+    bool steady() {return flightCount ? running():idle() && graphicsOK();}
+    // Room for a frame of WORDS at the write pointer, or, behind one CP_NOP,
+    // at the start of the ring. The part the CP has not read stays untouched.
+    bool roomFor(unsigned words,unsigned &start,bool &wrap) {
         constexpr unsigned capacity=(shadow-ring)/4;
-        if (!healthy() || !memoryOK() || io.rd(0x8b5) || (io.rd(0x6a)&~1u)) return false;
-        if (!end || end>capacity-90-maxPacketWords || wptr>=capacity || io.rd(0x806)!=wptr || io.rd(0x807)!=wptr)
-            return false;
-        if (!start) {
-            if (rptr!=wptr || wptr>capacity-maxPacketWords) return false;
+        wrap=wptr+words+90+maxPacketWords>capacity;
+        start=wrap ? 0:wptr;
+        const unsigned at=io.rd(0x806);
+        if (at>=capacity) return false;
+        if (at>wptr) return !wrap && wptr+words<at;
+        return !wrap || words<at;
+    }
+    unsigned launch(unsigned start,unsigned end,bool wrap,Flight f) {
+        constexpr unsigned capacity=(shadow-ring)/4;
+        if (!running() || !end || end>capacity-90-maxPacketWords || wptr>=capacity || flightCount==mostFlights) return 32;
+        if (wrap) {
+            if (start || wptr>capacity-1) return 32;
             unsigned *pad=mem.at(ring)+wptr;
             const unsigned gap=capacity-wptr;
             pad[0]=packet(0x10,gap-1);
             memset(pad+1,0,4*(gap-1));
             io.clean(pad,gap*4);
             io.clean(mem.at(ring),end*4);
+            ++screen->p.wraps;
         } else {
-            if (start!=wptr || end<=wptr) return false;
+            if (start!=wptr || end<=wptr) return 32;
             io.clean(mem.at(ring)+wptr,(end-wptr)*4);
         }
-        if (!ringSetup() || io.rd(0xf802) || io.rd(0xf803) || io.rd(0x62) || io.rd(0xf400)) return false;
-        wptr=end;
+        if (!ringSetup() || io.rd(0xf802) || io.rd(0xf803) || io.rd(0x62) || io.rd(0xf400)) return 32;
+        f.begin=io.ticks();
+        f.start=start;
+        flights[(flightHead+flightCount++)%mostFlights]=f;
+        working();
+        auto &s=nativeStats().v;
+        if (s[NativeStats::Flying]<flightCount) s[NativeStats::Flying]=flightCount;
+        // The display's own jobs continue from the end of this frame.
+        tail=wptr=end;
         io.wr(0x807,end);
-        if (!wait(0x806,~0u,end,polls)) return false;
-        rptr=raw;
-        return true;
+        return 0;
     }
-    unsigned nativeSubmit(const NativeCall *calls,unsigned count,unsigned *fenceOut) {
+    // Since when the GPU has been at what it does now, for GpuScale.h. One that
+    // hangs is busy: rc22 counted only what had ended, took a hung GPU for an
+    // idle one and lowered its frequency meanwhile.
+    void working() {
+        unsigned since=0;
+        if (flightCount) {
+            const unsigned begin=flights[flightHead].begin;
+            since=int(flightLast-begin)>0 ? flightLast:begin;
+            if (!since) since=1;
+        }
+        __atomic_store_n(&nativeView().since,since,__ATOMIC_RELEASE);
+    }
+    unsigned flying(unsigned who) const {
+        unsigned n=0;
+        for (unsigned i=0;i<flightCount;i++) {
+            const Flight &f=flights[(flightHead+i)%mostFlights];
+            n+=!f.scan && f.who==who;
+        }
+        return n;
+    }
+    unsigned flyingApps() const {
+        unsigned n=0;
+        for (unsigned i=0;i<flightCount;i++) n+=flights[(flightHead+i)%mostFlights].who!=0;
+        return n;
+    }
+    // Notes what has ended. Never waits.
+    unsigned nativePoll() {
+        auto &s=nativeStats().v;
+        auto &view=nativeView();
+        if (screen->p.error) return 3;
+        const auto reached=[](unsigned now,unsigned want) {return int(now-want)>=0;};
+        while (flightCount) {
+            const Flight f=flights[flightHead];
+            const unsigned looked=io.ticks();
+            if (f.scan) {
+                auto *done=mem.at(fence);
+                io.invalidate(done,256);
+                auto *v=reinterpret_cast<volatile unsigned *>(done);
+                if (v[16]!=f.sequence || v[48]!=f.sequence || v[32]!=3) break;
+                if (v[0]!=cookie) return nativeLost(30);
+                screen->p.stamp=v[16];screen->p.rb=v[48];
+            } else {
+                auto *end=native.status();
+                io.invalidate(end,192);
+                auto *v=reinterpret_cast<volatile unsigned *>(end);
+                if (!reached(v[0],f.sequence) || !reached(v[16],f.sequence) || !reached(v[32],f.sequence)) break;
+            }
+            // A frame ends its stamps also behind a page fault. Not reported as done then.
+            if (!healthy() || !memoryOK()) return nativeLost(33);
+            const unsigned from=int(flightLast-f.begin)>0 ? flightLast:f.begin;
+            unsigned us=looked-from;
+            if (!us) us=1;
+            flightLast=looked;
+            flightHead=(flightHead+1)%mostFlights;--flightCount;
+            view.busyUs+=us;
+            if (us>=20000) Broker::stalled(screen->trace.data->stalls,Stalls::Gpu+16*f.who,looked,us,Broker::read(s[NativeStats::Submits]));
+            working();
+            if (f.scan) {
+                auto &p=screen->p;
+                p.gpuUs+=us;p.frameUs+=us;p.bytes+=panelBytes;
+                if (p.peakUs<us) p.peakUs=us;
+                p.rp=io.rd(0x806);p.wp=wptr;
+                s[NativeStats::ScanUs]+=us;
+                __atomic_store_n(&view.scanned,1u,__ATOMIC_RELEASE);
+            } else {
+                if (f.who) {
+                    auto &a=nativeApps().app[f.who-1];
+                    a.gpuUs+=us;
+                    if (a.peakUs<us) a.peakUs=us;
+                    ++a.done;
+                } else {
+                    s[NativeStats::GpuUs]+=us;
+                    if (s[NativeStats::PeakUs]<us) s[NativeStats::PeakUs]=us;
+                    ++s[NativeStats::Completed];
+                }
+                __atomic_store_n(&view.done,f.sequence,__ATOMIC_RELEASE);
+            }
+        }
+        if (!flightCount) return 0;
+        if (!(++flightLook&7) && (!healthy() || !memoryOK())) return nativeLost(33);
+        const unsigned begin=flights[flightHead].begin;
+        const unsigned since=int(flightLast-begin)>0 ? flightLast:begin;
+        if (io.ticks()-since>flightLimit) {
+            // As the two waits of rc21 told them apart: the CP never read the frame, or it did not end.
+            return nativeLost(io.rd(0x806)==wptr ? 34:32);
+        }
+        return 0;
+    }
+    // Everything has ended and the GPU is idle, or the service is lost.
+    unsigned nativeDrain() {
+        if (!flightCount) {
+            // Where the ring stands now, for the record.
+            if (nativeUp && !screen->p.error) {screen->p.rp=io.rd(0x806);screen->p.wp=wptr;}
+            return 0;
+        }
+        for (unsigned i=0;flightCount;i++) {
+            if (const unsigned code=nativePoll()) return code;
+            if (!flightCount) break;
+            if (i<20) io.delay(10);
+            else io.pauseLayer();
+        }
+        if (!wait(0x806,~0u,wptr)) return nativeLost(32);
+        rptr=raw;
+        if (!idle() || !graphicsOK()) return nativeLost(35);
+        screen->p.rp=rptr;screen->p.wp=wptr;
+        return 0;
+    }
+    unsigned nativeSubmit(const NativeCall *calls,unsigned count,unsigned *fenceOut) {return submitFor(0,native,calls,count,fenceOut);}
+    template<class Space> unsigned submitFor(unsigned who,Space &space,const NativeCall *calls,unsigned count,unsigned *fenceOut) {
         auto &s=nativeStats().v;
         if (!nativeUp || screen->p.error) return 2;
         if (!calls || !fenceOut || !count || count>nativeMostCalls) return 1;
         for (unsigned i=0;i<count;i++)
             if (!calls[i].words || calls[i].words>nativeMostWords || (calls[i].iova&3) ||
-                !native.mapped(calls[i].iova,uint64_t(calls[i].words)*4)) return 1;
-        if (!idle() || !graphicsOK()) return nativeLost(29);
-        auto *done=mem.at(fence),*end=native.status();
+                !space.mapped(calls[i].iova,uint64_t(calls[i].words)*4)) return 1;
+        if (const unsigned code=nativePoll()) return code;
+        if (!steady()) return nativeLost(29);
+        auto *done=mem.at(fence);
         io.invalidate(done,64);
         if (done[0]!=cookie) return nativeLost(30);
-        constexpr unsigned capacity=(shadow-ring)/4;
-        const unsigned room=nativeFrameWords(count);
-        const bool wrap=wptr+room+90+maxPacketWords>capacity;
-        const unsigned start=wrap ? 0:wptr,sequence=nativeSequence+1;
-        const unsigned need=!sequence || (wrap && rptr!=wptr) ? 0:
-            nativeFrame(mem.at(ring)+start,room,calls,count,sequence,nativeParts);
+        const unsigned room=nativeFrameWords(count),sequence=nativeSequence+1;
+        unsigned start=0;
+        bool wrap=false;
+        // One place stays free for the copy of a frame.
+        if (who ? flying(who)>=oneAppFlights || flyingApps()>=appFlights || !roomFor(room,start,wrap):false) return 4;
+        if (!who && (flying(0)>=desktopFlights || !roomFor(room,start,wrap))) {++s[NativeStats::NoRoom];return 4;}
+        const unsigned need=!sequence ? 0:nativeFrame(mem.at(ring)+start,room,calls,count,sequence,nativeParts,flightOwner!=who);
         if (!need) return nativeLost(31);
         nativeSequence=sequence;
-        const unsigned begin=io.ticks();
-        // In this order, and the time before the completion: gpu_report.py.
-        s[NativeStats::Calls]+=count;++s[NativeStats::Submits];
-        // Two seconds for the CP to read the frame, and two for the words.
-        // The jobs of the display continue from the end of this frame.
-        tail=start+need;
-        if (!submitNative(start,tail,200000)) return nativeLost(32);
-        if (wrap) ++screen->p.wraps;
-        bool finished=false;
-        for (unsigned i=0;i<200000 && !finished;i++) {
-            io.invalidate(end,192);
-            auto *v=reinterpret_cast<volatile unsigned *>(end);
-            finished=v[0]==sequence && v[16]==sequence && v[32]==sequence;
-            if (finished) break;
-            if (!(i&31) && (!healthy() || !memoryOK())) return nativeLost(33);
-            io.delay(10);
-        }
-        if (!finished) return nativeLost(34);
-        if (!idle() || !graphicsOK()) return nativeLost(35);
-        const unsigned us=io.ticks()-begin;
-        s[NativeStats::GpuUs]+=us ? us:1;
-        if (s[NativeStats::PeakUs]<us) s[NativeStats::PeakUs]=us ? us:1;
-        ++s[NativeStats::Completed];
+        flightOwner=who;
+        // In this order, and before the completion: gpu_report.py.
+        if (who) ++nativeApps().app[who-1].submits;
+        else {s[NativeStats::Calls]+=count;++s[NativeStats::Submits];}
+        if (const unsigned code=launch(start,start+need,wrap,{0,sequence,0,who,0,count})) return nativeLost(code);
         *fenceOut=sequence;
+        return nativePoll();
+    }
+    // The copy of a surface to a scan buffer, behind the rendering that is in
+    // the ring. The same commands as transfer() gives for ScanA and ScanB,
+    // which has checked and run them first. 1: not this surface.
+    unsigned nativeScan(const FrameSource &src,unsigned slot) {
+        auto &p=screen->p;
+        auto &view=nativeView();
+        if (p.error) return 3;
+        if (const unsigned code=nativePoll()) return code;
+        unsigned start=0;
+        bool wrap=false;
+        if (flightCount==mostFlights || !roomFor(90,start,wrap)) return 4;
+        if (slot<1 || slot>2 || heldSource.memory || !p.calibrated || p.count>=maxTransfers || !mem.scan ||
+            mem.scan!=screen->dpu.base || screen->dpu.slot==slot ||
+            mem.descriptor(Gfx,flipVA+(slot-1)*flipStep)!=((mem.scan+(slot-1)*panelBytes)|panelXN|sharedPage)) return 1;
+        auto *done=mem.at(fence);
+        // The pointer is only looked at where the CPU compares or cleans, and neither happens here.
+        if (!pinFrame(src,reinterpret_cast<const uint8_t *>(done))) return p.error ? 3:1;
+        if (!fastRead) return unpinFrame() ? 1:3;
+        io.invalidate(done,256);
+        if (done[0]!=cookie) return nativeLost(30);
+        done[16]=done[32]=done[48]=0;
+        io.clean(done,256);
+        const unsigned token=p.token=cookie^(0x3d000000u|unsigned(p.count+1));
+        BlitStream stream{mem.at(ring)+start,maxPacketWords};
+        if (stream.build(slot==1 ? RenderA:RenderB,token,{panelWidth,panelHeight},0,true)!=90) return nativeLost(31);
+        ++p.count;p.last=unsigned(slot==1 ? ScanA:ScanB);
+        __atomic_store_n(&view.scanned,0u,__ATOMIC_RELEASE);
+        if (const unsigned code=launch(start,start+90,wrap,{slot,token,0,0,0,0})) return nativeLost(code);
         return 0;
     }
+    unsigned nativeUnscan() {
+        nativeView().scanned=0;
+        return unpinFrame() ? 0:3;
+    }
+    // A row of the frequency table, voted for as Linux's a6xx_hfi_set_freq()
+    // does, also while the GPU works. Without the record that message() puts
+    // on the disk for each reply: this runs again and again.
+    unsigned nativeVote(unsigned level) {
+        if (screen->p.error) return 3;
+        if (!level || level>votes.levels) return 1;
+        unsigned vote[]={0,1,level,votes.bwOf[level]};
+        // The answers of the bring-up are counted (run()); these are not among them.
+        const unsigned kept=acks;
+        const bool ok=exchange(30,vote,4);
+        acks=kept;
+        return ok ? 0:2;
+    }
+    // ---- rc23: the same for applications ----
+    static bool known(unsigned app) {return app && app<=NativeApps::most;}
+    uint64_t *appLinks(unsigned app) {return mem.table(Gfx)+nativeAppFirst+(app-1)*nativeAppRoots;}
+    unsigned appOpen(unsigned app) {
+        auto &space=appSpaces[app-1];
+        if (space.ready) return 0;
+        if (space.held) return 2;           // a pool that could not be returned stays, and its place with it
+        auto *links=appLinks(app);
+        for (unsigned r=0;r<nativeAppRoots;r++) if (links[r]) return nativeLost(36);
+        space.base=nativeAppVA(app);
+        if (!space.build([&](uint64_t pa) {return nativeForeign(pa) || native.mine(pa);})) {space.release();return 2;}
+        io.clean(space.pool.ptr(0),space.poolBytes);
+        for (unsigned r=0;r<nativeAppRoots;r++) links[r]=space.root(r)|3;
+        return publishTable(mem.table(Gfx),page) ? 0:nativeLost(36);
+    }
+    unsigned appMap(unsigned app,uint64_t iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned),void *who) {
+        if (!nativeUp || screen->p.error) return 2;
+        if (!known(app) || !phys) return 1;
+        if (access&2 && !wbBank()) return 1;
+        if (!steady()) return nativeLost(25);
+        if (const unsigned code=appOpen(app)) return code;
+        auto &space=appSpaces[app-1];
+        if (space.map(iova,bytes,access,[&](unsigned offset) {return phys(who,offset);},
+                      [&](uint64_t pa) {return nativeForeign(pa) || native.mine(pa);})) return 1;
+        unsigned size=0;
+        void *tables=space.tables(iova,bytes,size);
+        return publishTable(tables,size) ? 0:nativeLost(26);
+    }
+    unsigned appUnmap(unsigned app,uint64_t iova,unsigned bytes) {
+        if (!nativeUp || screen->p.error) return 2;
+        if (!known(app)) return 1;
+        if (!steady()) return nativeLost(27);
+        auto &space=appSpaces[app-1];
+        if (space.unmap(iova,bytes)) return 1;
+        unsigned size=0;
+        void *tables=space.tables(iova,bytes,size);
+        return publishTable(tables,size) ? 0:nativeLost(28);
+    }
+    unsigned appSubmit(unsigned app,const NativeCall *calls,unsigned count,unsigned *fenceOut) {
+        return known(app) ? submitFor(app,appSpaces[app-1],calls,count,fenceOut):1;
+    }
+    // The application goes, with all it had: its entries leave the table at
+    // once, and only then may its pages be used for something else.
+    unsigned appLeave(unsigned app) {
+        if (!known(app)) return 1;
+        auto &space=appSpaces[app-1];
+        if (!space.held) return 0;
+        if (!nativeUp || screen->p.error) return 2;
+        if (const unsigned code=nativePoll()) return code;
+        if (flying(app)) return 4;
+        // Who takes the place next is somebody else.
+        if (flightOwner==app) flightOwner=nobody;
+        if (!steady()) return nativeLost(37);
+        auto *links=appLinks(app);
+        for (unsigned r=0;r<nativeAppRoots;r++) links[r]=0;
+        if (!publishTable(mem.table(Gfx),page)) return nativeLost(37);
+        space.pages=0;
+        return space.release() ? 0:2;
+    }
+    bool releaseApps() {
+        bool ok=true;
+        for (auto &space:appSpaces) ok&=space.release();
+        return ok;
+    }
+    static unsigned gateAppMap(void *o,unsigned app,uint64_t iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned),void *who) {
+        return static_cast<Trial *>(o)->appMap(app,iova,bytes,access,phys,who);
+    }
+    static unsigned gateAppUnmap(void *o,unsigned app,uint64_t iova,unsigned bytes) {return static_cast<Trial *>(o)->appUnmap(app,iova,bytes);}
+    static unsigned gateAppSubmit(void *o,unsigned app,const NativeCall *calls,unsigned count,unsigned *fence) {
+        return static_cast<Trial *>(o)->appSubmit(app,calls,count,fence);
+    }
+    static unsigned gateAppLeave(void *o,unsigned app) {return static_cast<Trial *>(o)->appLeave(app);}
+    static unsigned gatePoll(void *o) {return static_cast<Trial *>(o)->nativePoll();}
+    static unsigned gateDrain(void *o) {return static_cast<Trial *>(o)->nativeDrain();}
+    static unsigned gateScan(void *o,const FrameSource &src,unsigned slot) {return static_cast<Trial *>(o)->nativeScan(src,slot);}
+    static unsigned gateUnscan(void *o) {return static_cast<Trial *>(o)->nativeUnscan();}
+    static unsigned gateVote(void *o,unsigned level) {return static_cast<Trial *>(o)->nativeVote(level);}
     static unsigned gateOpen(void *o) {return static_cast<Trial *>(o)->nativeOpen();}
     static unsigned gateMap(void *o,unsigned iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned),void *who) {
         return static_cast<Trial *>(o)->nativeMap(iova,bytes,access,phys,who);
@@ -1558,7 +1871,9 @@ template<class IO, class Pool> struct Trial {
     }
     static unsigned gateStage(void *o,unsigned which) {return static_cast<Trial *>(o)->nativeStage(which);}
     static unsigned gateParts(void *o,unsigned parts) {return static_cast<Trial *>(o)->nativeSetParts(parts);}
-    static constexpr NativeGate nativeGate{&gateOpen,&gateMap,&gateUnmap,&gateSubmit,&gateStage,&gateParts};
+    static constexpr NativeGate nativeGate{&gateOpen,&gateMap,&gateUnmap,&gateSubmit,&gateStage,&gateParts,
+                                           &gatePoll,&gateDrain,&gateScan,&gateUnscan,&gateVote,
+                                           &gateAppMap,&gateAppUnmap,&gateAppSubmit,&gateAppLeave};
     bool presentService(Broker &b) {
         if (Broker::read(b.state)!=Broker::Cold || !mem.verify()) return false;
         screen=&b;
@@ -1589,7 +1904,7 @@ template<class IO, class Pool> struct Trial {
         b.run=[](void *opaque,Job job,Shape shape) {
             return static_cast<Trial *>(opaque)->transfer(job,shape);
         };
-        if (b.trace.data) b.trace.data->gate=&nativeGate;
+        if (b.trace.data) {b.trace.data->gate=&nativeGate;b.trace.data->view={};}
         b.lanes=reinterpret_cast<uint8_t *>(mem.at(laneVA));
         b.chain=[](void *opaque,const Link *link,unsigned n) {
             return static_cast<Trial *>(opaque)->chain(link,n);
@@ -1609,6 +1924,7 @@ template<class IO, class Pool> struct Trial {
         // A closing worker must never free DMA while an in-flight client
         // still holds the lease. No I/O path waits for this worker.
         while (!b.detach()) io.pauseLayer();
+        nativePipes();
         screen=nullptr;
         if (!io.recordStream(*this,b,2)) durable=false;
         return durable && ok && !b.p.error && graphicsOK() && mem.verify();
@@ -1935,7 +2251,7 @@ template<class IO, class Pool> struct Trial {
         // stop. Never put pages back into circulation under live DMA.
         if (cpStopped && halted) {
             if (!domain.restore()) drain.error(Detach);
-            else if (!mem.pool.release() || !native.release()) drain.error(Unwire);
+            else if (!mem.pool.release() || !releaseApps() || !native.release()) drain.error(Unwire);
             else {
                 released=true;
                 releaseSource();

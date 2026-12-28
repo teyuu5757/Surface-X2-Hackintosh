@@ -503,6 +503,10 @@ class SurfaceMetalClient : public IOUserClient {
         auto &b=*bridge;
         if (!a || a->asyncWakePort || a->structureVariableOutputData)
             return kIOReturnBadArgument;
+        // rc24: beside the native route this interface only tells when frames
+        // reached the panel, which is what SurfaceDrag asks. The GPU and the
+        // frames on their way are WindowServer's there (NativeService.h).
+        if (reading && selector && selector!=33 && selector!=34 && selector!=35) return kIOReturnNotPermitted;
         auto *in=a->structureInputDescriptor,*out=a->structureOutputDescriptor;
         if (!selector || selector==3) {
             if (in || out || a->structureInputSize || a->structureOutputSize)
@@ -914,8 +918,10 @@ class SurfaceMetalClient : public IOUserClient {
         if (in) in->complete();
         return rc;
     }
+    bool reading=false;
 public:
-    void connect(m7::Broker &b,IOService *owner) {
+    void connect(m7::Broker &b,IOService *owner,bool only=false) {
+        reading=only;
         char name[32]={};
         proc_selfname(name,sizeof(name));
         ws=!strcmp(name,"WindowServer");

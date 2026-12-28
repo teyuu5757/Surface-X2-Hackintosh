@@ -1,0 +1,56 @@
+SPDX-License-Identifier: MIT
+
+rc24: a submission of more than NativeAdrenoAbiMaxBuffers command buffers reaches the kernel in several calls. Cut it between
+two command buffers of the application and not inside one: the kernel resets nothing between two parts of one client any more
+(GpuNative.h), but other work may run there. Applied by stage0.sh after 0002.
+
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -1090,6 +1090,7 @@
+ 
+ struct tu_darwin_queue_submit {
+    struct util_dynarray commands; /* NativeAdrenoAbiSubmitBuffer */
++   struct util_dynarray starts;   /* SurfaceDarwin rc24: unsigned, where the streams of each command buffer begin in it */
+ };
+ 
+ static void *
+@@ -1104,6 +1105,7 @@
+ {
+    struct tu_darwin_queue_submit *submit = (struct tu_darwin_queue_submit *)_submit;
+    util_dynarray_fini(&submit->commands);
++   util_dynarray_fini(&submit->starts);
+    vk_free(&device->vk.alloc, submit);
+ }
+ 
+@@ -1112,6 +1114,7 @@
+                           struct tu_cs_entry *entries, unsigned num_entries)
+ {
+    struct tu_darwin_queue_submit *submit = (struct tu_darwin_queue_submit *)_submit;
++   util_dynarray_append(&submit->starts, (unsigned)util_dynarray_num_elements(&submit->commands, NativeAdrenoAbiSubmitBuffer));
+    NativeAdrenoAbiSubmitBuffer *cmds = (NativeAdrenoAbiSubmitBuffer *)
+       util_dynarray_grow(&submit->commands, NativeAdrenoAbiSubmitBuffer, num_entries);
+    for (unsigned i = 0; i < num_entries; i++) {
+@@ -1364,8 +1367,20 @@
+    if (total) {
+       const NativeAdrenoAbiSubmitBuffer *all =
+          util_dynarray_element(&submit->commands, NativeAdrenoAbiSubmitBuffer, 0);
+-      for (unsigned at = 0; at < total; at += NativeAdrenoAbiMaxBuffers) {
+-         unsigned count = MIN2(total - at, (unsigned)NativeAdrenoAbiMaxBuffers);
++      for (unsigned at = 0, count; at < total; at += count) {
++         count = MIN2(total - at, (unsigned)NativeAdrenoAbiMaxBuffers);
++         /* SurfaceDarwin rc24: the kernel makes a frame of its own of each part, and may put another client's work or the
++          * display's copy between two of them. So cut between two command buffers, each of which sets up all it needs; within
++          * one only where it alone is longer than a part. */
++         if (count < total - at) {
++            unsigned cut = 0;
++            util_dynarray_foreach (&submit->starts, unsigned, start) {
++               if (*start > at && *start <= at + count)
++                  cut = *start - at;
++            }
++            if (cut)
++               count = cut;
++         }
+          uint32_t chunk_fence = 0;
+          VkResult result = darwin_submit_chunk(queue, all + at, count, &chunk_fence);
+          if (result != VK_SUCCESS)

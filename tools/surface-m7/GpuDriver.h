@@ -5,6 +5,7 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include "GpuImages.h"
 #include "GpuTrial.h"
+#include "GpuScale.h"
 
 namespace m7 {
 struct Wired {
@@ -44,7 +45,7 @@ inline unsigned statValue(const char *name) {
 }
 
 struct Device {
-    surface6::Window regs, iommu, gate, vote, cc, db;
+    surface6::Window regs, iommu, gate, vote, cc, db, heat, heatRom;
     sam::Journal journal{};
     unsigned facts=0,session=0,scm=0,first=0,step=0;
     unsigned scmStatus=0,available=0,fuses=0;
@@ -306,6 +307,27 @@ struct Device {
                 k[NativeStats::Opens],k[NativeStats::MostPages],Broker::read(k[NativeStats::Asks]),
                 k[NativeStats::Refused],k[NativeStats::RefusedWhy],k[NativeStats::Live],k[NativeStats::OwnMiB],
                 k[NativeStats::LentMiB],k[NativeStats::MostAsk]);
+            // rc22: the client ahead of the GPU, frames behind their rendering, and the row of the frequency table.
+            journal.line("M7 async event=%u flying=%u submitus=%u gapus=%u waits=%u waitus=%u noroom=%u queued=%u deferred=%u held=%u swapus=%u scanus=%u lagged=%u late=%u busyus=%u snoopoff=%u level=%u votes=%u votefails=%u heat=%u mostheat=%u heatbad=%u ms1=%u ms2=%u ms3=%u ms4=%u ms5=%u ms6=%u\n",
+                event,k[NativeStats::Flying],Broker::read(k[NativeStats::SubmitUs]),Broker::read(k[NativeStats::GapUs]),
+                Broker::read(k[NativeStats::Waits]),Broker::read(k[NativeStats::WaitUs]),k[NativeStats::NoRoom],
+                Broker::read(k[NativeStats::Queued]),Broker::read(k[NativeStats::Deferred]),Broker::read(k[NativeStats::Held]),
+                Broker::read(k[NativeStats::SwapUs]),k[NativeStats::ScanUs],Broker::read(k[NativeStats::Lagged]),
+                Broker::read(k[NativeStats::LateFrames]),b.trace.data ? Broker::read(b.trace.data->view.busyUs):0u,
+                b.trace.data ? b.trace.data->view.snoopOff:0u,k[NativeStats::Level],k[NativeStats::Votes],k[NativeStats::VoteFails],
+                k[NativeStats::Heat],k[NativeStats::MostHeat],k[NativeStats::HeatBad],
+                k[NativeStats::LevelMs],k[NativeStats::LevelMs+1],k[NativeStats::LevelMs+2],k[NativeStats::LevelMs+3],
+                k[NativeStats::LevelMs+4],k[NativeStats::LevelMs+5]);
+            // rc25: who waited for whom, and what took 20 ms or more since the last record.
+            journal.line("M7 wait event=%u ordered=%u orderus=%u ordermost=%u overdue=%u held=%u heldus=%u heldmost=%u queueus=%u queuemost=%u rode=%u\n",
+                event,Broker::read(k[NativeStats::LateFrames]),Broker::read(k[NativeStats::OrderUs]),Broker::read(k[NativeStats::OrderMost]),
+                Broker::read(k[NativeStats::Overdue]),Broker::read(k[NativeStats::Held]),Broker::read(k[NativeStats::HeldUs]),
+                Broker::read(k[NativeStats::HeldMost]),Broker::read(k[NativeStats::QueueUs]),Broker::read(k[NativeStats::QueueMost]),
+                Broker::read(k[NativeStats::Rode]));
+            if (b.trace.data && b.trace.data->pointer.pace) paced(*b.trace.data->pointer.pace,event);
+            if (b.trace.data && b.trace.data->stalls) stalled(*b.trace.data->stalls);
+            if (b.trace.data) applications(b.trace.data->apps,event);
+            if (k[NativeStats::Fail]) hung(k,event);
         }
         journal.line("M7 window event=%u stores=%u matched=%u zerocopy=%u wsclear=%u wsdraw=%u passes=%u surfaces=%u screens=%u loads=%u clears=%u mixed=%u deferred=%u shaders=%u indexed=%u otherfmt=%u\n",
             event,Broker::read(b.wsStores),p.wsMatch,p.wsDirect,p.wsClear,p.wsDraw,
@@ -344,16 +366,144 @@ struct Device {
         journal.flush();
         return !journal.previousError && journal.fileID && !journal.used;
     }
+    // rc23. The applications beside WindowServer: all of them, and a line for
+    // each that has drawn. The name is five words of characters. They come, draw
+    // and go meanwhile: what does not belong together is evened out here, since
+    // the decoder refuses a journal that contradicts itself.
+    __attribute__((noinline)) void applications(const NativeApps &apps,unsigned event) {
+        unsigned submits=Broker::read(apps.pastSubmits),us=Broker::read(apps.pastUs),done=submits,own=0,borrowed=0,refused=0;
+        for (const auto &a:apps.app) {
+            if (!Broker::read(a.taken)) continue;
+            // The ended ones first: a submission may come in between.
+            done+=Broker::read(a.done);submits+=Broker::read(a.submits);us+=Broker::read(a.gpuUs);
+            own+=Broker::read(a.ownMiB);borrowed+=Broker::read(a.lentMiB);refused+=Broker::read(a.refused);
+        }
+        const unsigned now=Broker::read(apps.now);
+        unsigned peak=Broker::read(apps.peak),opens=Broker::read(apps.opens);
+        if (peak<now) peak=now;
+        if (opens<peak) opens=peak;
+        if (done>submits) done=submits;
+        journal.line("M7 tasks event=%u opens=%u now=%u peak=%u full=%u early=%u turns=%u submits=%u done=%u us=%u own=%u lent=%u refused=%u\n",
+            event,opens,now,peak,Broker::read(apps.full),
+            Broker::read(apps.early),Broker::read(apps.turns),submits,done,us,own,borrowed,refused);
+        for (unsigned i=0;i<NativeApps::most;i++) {
+            const auto &a=apps.app[i];
+            if (!Broker::read(a.taken) || !Broker::read(a.submits)) continue;
+            unsigned n[5];
+            memcpy(n,a.name,sizeof(n));
+            // Each before what is counted before it.
+            const unsigned ended=Broker::read(a.done),longest=Broker::read(a.peakUs),took=Broker::read(a.gpuUs),given=Broker::read(a.submits);
+            if (!Broker::read(a.taken) || !given || ended>given || longest>took || (ended && !longest)) continue;    // another has its place already
+            journal.line("M7 task event=%u place=%u pid=%u n0=%u n1=%u n2=%u n3=%u n4=%u submits=%u done=%u us=%u peak=%u own=%u lent=%u refused=%u\n",
+                event,i+1,a.pid,n[0],n[1],n[2],n[3],n[4],given,ended,took,longest,
+                Broker::read(a.ownMiB),Broker::read(a.lentMiB),Broker::read(a.refused));
+        }
+    }
+    // What nativeLost() kept of the submission that did not end.
+    // The place of each in the count, so that lost ones show. The newest may
+    // still be written: it is left for the next record.
+    // rc26: the tick, the pointer from the move to the panel, and once the
+    // timing of the panel. The display's thread goes on meanwhile, so what was
+    // counted later is read first, and the decoder allows for the rest.
+    __attribute__((noinline)) void paced(PointerPace &p,unsigned event) {
+        auto *a=cursor();
+        const auto &c=p.clock;
+        const unsigned slow=Broker::read(p.slow),longest=Broker::read(p.ageMost),age=Broker::read(p.ageUs),aged=Broker::read(p.aged);
+        journal.line("M7 pace event=%u locked=%u rebased=%u period=%u total=%u start=%u motions=%u gap2=%u gap6=%u gap12=%u gap20=%u gap50=%u alone=%u joined=%u aged=%u ageus=%u agemost=%u slow=%u early=%u earlyline=%u taken=%u takenline=%u ticklate=%u tickmost=%u turnlate=%u turnmost=%u\n",
+            event,Broker::read(c.locked),c.rebased,c.period,c.total,c.start,a ? CursorLayer::read(a->motions):0u,
+            a ? CursorLayer::read(a->gaps[0]):0u,a ? CursorLayer::read(a->gaps[1]):0u,a ? CursorLayer::read(a->gaps[2]):0u,
+            a ? CursorLayer::read(a->gaps[3]):0u,a ? CursorLayer::read(a->gaps[4]):0u,
+            Broker::read(p.alone),Broker::read(p.joined),aged,age,longest,slow,
+            Broker::read(p.early),Broker::read(p.earlyLine),Broker::read(p.taken),Broker::read(p.takenLine),
+            Broker::read(p.tickLate),Broker::read(p.tickMost),Broker::read(p.turnLate),Broker::read(p.turnMost));
+        if (p.told || !p.intf[1]) return;
+        p.told=1;
+        const unsigned *n=p.intf;
+        journal.line("M7 timing cfg=%u hsync=%u vperiod=%u vpulse=%u vstart=%u vend=%u avstart=%u avend=%u hctl=%u ahctl=%u cfg2=%u dhctl=%u format=%u fetch=%u\n",
+            n[0],n[1],n[2],n[3],n[4],n[5],n[6],n[7],n[8],n[9],n[10],n[11],n[12],n[13]);
+    }
+    __attribute__((noinline)) void stalled(Stalls &s) {
+        const unsigned count=Broker::read(s.count),end=count ? count-1:0;
+        if (end-s.told>Stalls::capacity-8) s.told=end-(Stalls::capacity-8);
+        for (;s.told!=end;++s.told) {
+            const auto &e=s.entry[s.told%Stalls::capacity];
+            journal.line("M7 stall n=%u at=%u kind=%u who=%u us=%u submits=%u\n",
+                s.told,Broker::read(e.at),Broker::read(e.kind)&15,Broker::read(e.kind)>>4,Broker::read(e.us),Broker::read(e.submits));
+        }
+    }
+    __attribute__((noinline)) void hung(const unsigned *k,unsigned event) {
+        const unsigned *v=k+NativeStats::LostWho;
+        journal.line("M7 lost event=%u who=%u taken=%u of=%u high=%u low=%u words=%u us=%u flying=%u level=%u status1=%u gfx=%u br=%u bv=%u misc=%u\n",
+            event,v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13]);
+        v=k+NativeStats::BrIb1High;
+        journal.line("M7 pipes event=%u br1h=%u br1=%u br1left=%u br2h=%u br2=%u br2left=%u bv1h=%u bv1=%u bv1left=%u bv2h=%u bv2=%u bv2left=%u\n",
+            event,v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11]);
+    }
     template<class T> bool recordStream(const T &t,const Broker &b,unsigned event) {
         if (!event) firstTransfer=t.render.end;
         return streamSample(b,b.p,event,t.tail);
     }
+    // rc24. rc23 froze on the Surface and left nothing about it: the last
+    // record was up to ten seconds old, records are put off while a frame is
+    // on its way, and what the pipes were reading was asked of the hardware
+    // before anything of the hang was on the disk. So on the native route a
+    // short line every two seconds, one as soon as a submission runs for half
+    // a second (a normal one takes 20 ms, 4 s are the limit), one that says
+    // why a record is late, and one for a service that is lost, before the
+    // registers behind the pipe select are read (Trial::nativePipes). Only
+    // memory is read here, no register, and no lease is taken.
+    enum : unsigned { Alive, Slow, FrameHeld, LeaseHeld, Lost };
+    struct Pulse {unsigned at,slow,due,lines;bool late,lost;unsigned busy;} pulse{};
+    __attribute__((noinline)) void beat(Broker &b,unsigned why,unsigned ms) {
+        auto *d=b.trace.data;
+        if (pulse.lines>=(why ? 1000u:900u) || journal.offset>=journal.limit-65536) return;
+        ++pulse.lines;
+        const unsigned *k=d->native.v;
+        // What is counted later is read first (gpu_report.py).
+        const unsigned done=Broker::read(k[NativeStats::Completed]),flips=Broker::read(b.p.flips);
+        const bool lost=why==Lost;
+        journal.line("M7 beat why=%u at=%u ms=%u done=%u submits=%u flips=%u apps=%u scan=%u next=%u level=%u fail=%u who=%u taken=%u of=%u rp=%u wp=%u seq=%u stamp=%u end=%u\n",
+            why,(ticks()-first)/1000,ms,done,Broker::read(k[NativeStats::Submits]),flips,Broker::read(d->apps.now),
+            Broker::read(d->view.scan),unsigned(__atomic_load_n(&d->view.next.memory,__ATOMIC_ACQUIRE)!=nullptr),k[NativeStats::Level],
+            lost ? Broker::read(k[NativeStats::Fail]):0u,lost ? k[NativeStats::LostWho]:0u,lost ? k[NativeStats::LostTaken]:0u,
+            lost ? k[NativeStats::LostOf]:0u,lost ? k[NativeStats::Rptr]:0u,lost ? k[NativeStats::Wptr]:0u,
+            lost ? k[NativeStats::Sequence]:0u,lost ? k[NativeStats::Stamp]:0u,lost ? k[NativeStats::Done]:0u);
+        journal.flush();
+    }
+    void heartbeat(Broker &b) {
+        auto *d=b.trace.data;
+        if (!d || !d->gate || !Broker::read(d->nativeRoute)) return;
+        const unsigned now=ticks();
+        if (Broker::read(d->native.v[NativeStats::Fail])) {
+            if (!pulse.lost) {pulse.lost=true;beat(b,Lost,d->native.v[NativeStats::LostUs]/1000);}
+            return;
+        }
+        if (!Broker::read(d->nativeDesktop)) return;
+        const unsigned since=Broker::read(d->view.since);
+        if (since && since!=pulse.slow && int(now-since)>500000) {
+            pulse.slow=since;
+            beat(b,Slow,(now-since)/1000);
+        } else if (!pulse.at || now-pulse.at>=2000000) {
+            pulse.at=now ? now:1;
+            beat(b,Alive,since && int(now-since)>0 ? (now-since)/1000:0);
+        }
+    }
+    // A record is due and cannot be made: say so once for each.
+    void late(Broker &b,unsigned why) {
+        const unsigned now=ticks();
+        if (!pulse.due) {pulse.due=now ? now:1;return;}
+        if (pulse.late || now-pulse.due<500000) return;
+        pulse.late=true;
+        beat(b,why,(now-pulse.due)/1000);
+    }
     void serve(Broker &b) {
+        governor={};tuned=tuneFailed=0;pulse={};
         // Keep the service open until a real suspension, shutdown, error
         // or exhaustion of the unique command-cookie range. No idle test.
         unsigned last=0,active=0,next=100,samples=0;
         for (unsigned i=0;;i++) {
             b.serviceTicks=i;
+            heartbeat(b);
             unsigned s=Broker::read(b.state);
             b.endReason=Broker::serviceEnd(s,Broker::read(b.suspended),Broker::read(b.terminating));
             if (b.endReason) break;
@@ -361,9 +511,29 @@ struct Device {
             if (count!=last || s==Broker::Leased) active=i;
             last=count;
             b.quietTicks=i-active;
-            if (i>=next && samples<60 && journal.offset<journal.limit-32768 &&
-                b.take(Broker::Open,Broker::Leased)) {
+            watch(b);
+            // Three seconds on, behind the first record of the running desktop.
+            if (i>=150) tune(b);
+            const bool due=i>=next && samples<60 && journal.offset<journal.limit-32768;
+            const bool held=due && b.take(Broker::Open,Broker::Leased);
+            if (due && !held && b.trace.data && Broker::read(b.trace.data->nativeDesktop)) late(b,LeaseHeld);
+            if (held) {
                 // Never issue filesystem I/O while holding the swap lease.
+                // rc22: a record is made with the ring empty and no copy of a
+                // frame between its start and its flip. A copy waits for its
+                // flip on the display's thread, so look again at the next tick.
+                if (auto *d=b.trace.data) if (d->gate && Broker::read(d->nativeDesktop)) {
+                    if (d->view.scan) {b.release();late(b,FrameHeld);IOSleep(3);continue;}
+                    // rc25: nor is a frame kept out while the GPU finishes what it has.
+                    // Up to rc24 the lease was held for that, and the display's thread
+                    // gave up after 4 ms and took the slow way for its frame.
+                    (void)d->gate->poll(b.context);
+                    if (Broker::read(d->view.since) && ++pulse.busy<100) {b.release();IOSleep(3);continue;}
+                    pulse.busy=0;
+                    const unsigned from=ticks();
+                    (void)d->gate->drain(b.context);
+                    b.waited(Stalls::Record,from,ticks());
+                }
                 b.harvest();
                 Progress sample=b.p;
                 sample.probeAck=Broker::read(b.commandAck);
@@ -374,11 +544,86 @@ struct Device {
                     b.p.error=11;
                     return;
                 }
+                pulse.due=0;pulse.late=false;
                 next=i+Broker::sampleInterval(++samples);
             }
             IOSleep(20);
         }
+        // The GPU goes to sleep from the row that rc21 went to sleep from.
+        if (b.trace.data && Broker::read(b.power)&8) for (unsigned i=0;i<50 && governor.level!=Governor::safe && !tuneFailed;i++) {
+            setLevel(b,Governor::safe);
+            if (governor.level!=Governor::safe) IOSleep(1);
+        }
         Broker::store(b.closing,1);
+    }
+    // The hottest of the GPU's sensors, in tenths of a degree (GpuScale.h).
+    int temperature() {
+        if (!heat.data || !heatRom.data) return Heat::none;
+        const unsigned control=heatRom.get(Heat::control);
+        if (!Heat::known(heatRom.get(Heat::version))) return Heat::none;
+        int most=Heat::none;
+        for (unsigned i=Heat::first;i<=Heat::last;i++) {
+            const int t=Heat::decode(control,i,heat.get(Heat::status+4*i));
+            if (t>most) most=t;
+        }
+        return most;
+    }
+    Governor governor{};
+    unsigned tuned=0,tunedBusy=0,tuneFailed=0;
+    // Off the native route the row stays where the start left it.
+    void tune(Broker &b) {
+        auto *d=b.trace.data;
+        if (!d || !d->gate || !(Broker::read(b.power)&8)) return;
+        const unsigned now=ticks(),wall=now-tuned;
+        if (tuned && wall<Governor::window) return;
+        auto &v=d->native.v;
+        const unsigned busy=Governor::worked(Broker::read(d->view.busyUs),Broker::read(d->view.since),now);
+        if (!tuned) {
+            // The address is that of the chip's sibling (GpuScale.h) and has
+            // not been read on the Surface before rc22. If the machine does
+            // not survive it, the journal ends with the first of two lines.
+            journal.line("M7 heat step=1 version=0 control=0 now=0 us=%u\n",now-first);
+            journal.flush();
+            const bool open=heat.open(Heat::tm,page) && heatRom.open(Heat::srot,page);
+            const int t=temperature();
+            journal.line("M7 heat step=2 version=%u control=%u now=%u us=%u\n",open ? heatRom.get(Heat::version):0u,
+                         open ? heatRom.get(Heat::control):0u,unsigned(t<0 ? 0:t),ticks()-first);
+            journal.flush();
+            tuned=now ? now:1;tunedBusy=busy;
+            v[NativeStats::Level]=governor.level;
+            return;
+        }
+        const int t=temperature();
+        if (t==Heat::none) ++v[NativeStats::HeatBad];
+        else {
+            v[NativeStats::Heat]=unsigned(t<0 ? 0:t);
+            if (v[NativeStats::MostHeat]<v[NativeStats::Heat]) v[NativeStats::MostHeat]=v[NativeStats::Heat];
+        }
+        v[NativeStats::LevelMs+governor.level-1]+=wall/1000;
+        static constexpr unsigned khz[Governor::rows+1]={0,Votes::points[0].khz,Votes::points[1].khz,Votes::points[2].khz,
+            Votes::points[3].khz,Votes::points[4].khz,Votes::points[5].khz};
+        const unsigned want=governor.next(int(busy-tunedBusy)>0 ? busy-tunedBusy:0,wall,now,t,Governor::trusted,khz);
+        tuned=now ? now:1;tunedBusy=busy;
+        setLevel(b,want);
+    }
+    void setLevel(Broker &b,unsigned want) {
+        auto *d=b.trace.data;
+        if (want==governor.level || tuneFailed || !d || !d->gate) return;
+        // Somebody holds the lease: the next window will do.
+        if (!b.take(Broker::Open,Broker::Leased)) return;
+        const unsigned code=d->gate->vote(b.context,want);
+        b.release();
+        auto &v=d->native.v;
+        if (code) {++v[NativeStats::VoteFails];tuneFailed=1;return;}
+        ++v[NativeStats::Votes];
+        v[NativeStats::Level]=governor.level=want;
+    }
+    // A submission that never ends is noticed also when nobody waits for it.
+    void watch(Broker &b) {
+        auto *d=b.trace.data;
+        if (!d || !d->gate || !Broker::read(d->nativeClients) || !b.take(Broker::Open,Broker::Leased)) return;
+        (void)d->gate->poll(b.context);
+        b.release();
     }
     CursorLayer *cursor() {return layer;}
     static void pauseLayer() {IOSleep(2);}
@@ -448,6 +693,7 @@ struct Device {
             regs.open(0x3d00000,0x90000,true);
     }
     void close() {
+        heat.close(); heatRom.close();
         regs.close(); iommu.close(); cc.close(); vote.close(); gate.close(); db.close();
     }
     unsigned clk(unsigned reg) {
@@ -673,7 +919,7 @@ struct Device {
         journal.slot=broker->nextLog;
         // Reuse the exact first-boot observation, never fabricated swaps.
         if (broker->round) {initial=broker->initial;progress=broker->gate;}
-        journal.line("M7 boot rev=51 session=%x evidence=%x display=%u args=%u gmu=%u sqe=%u aqe=%u\n",
+        journal.line("M7 boot rev=57 session=%x evidence=%x display=%u args=%u gmu=%u sqe=%u aqe=%u\n",
                      session,facts,unsigned(display),unsigned(args),unsigned(sizeof(gmu)),
                      unsigned(sizeof(sqe)),unsigned(sizeof(aqe)));
         // A synced record precedes the wait as well as all MMIO. Leave

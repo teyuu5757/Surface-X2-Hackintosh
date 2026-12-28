@@ -118,7 +118,7 @@ inline void *IOMallocZero(size_t n) {
 inline void IOFree(void *p,size_t) {assert(p && heap.live>0);--heap.live;free(p);}
 using IOReturn=int;
 enum { kIOReturnSuccess=0, kIOReturnBadArgument=1, kIOReturnNoMemory=2,
-       kIOReturnNotReady=3, kIOReturnIOError=4, kIOReturnBusy=5, kIOReturnUnsupported=6 };
+       kIOReturnNotReady=3, kIOReturnIOError=4, kIOReturnBusy=5, kIOReturnUnsupported=6, kIOReturnNotPermitted=7 };
 using IOMemoryDescriptor=Descriptor;
 struct OSObject {};
 struct IOExternalMethodDispatch {};

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // 26C60. The user client of the native route (NativeService.h), stage 1.
 // It is opened on the IOAccelerator with type 0x4147, as upstream's driver
-// is, and speaks the same tunnelled records. One client at a time, and only
-// the test tool: this build does not offer the route to applications.
+// is, and speaks the same tunnelled records. One client at a time, the test
+// tool or WindowServer; rc23: and where WindowServer is that client, up to
+// NativeApps::most applications beside it.
 #pragma once
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -84,6 +85,16 @@ struct SurfaceNativeBacking {
         absolutetime_to_nanoseconds(t,&ns);
         return ns;
     }
+    // As upstream XnuDisplay's awaitFrame() sleeps: to a deadline, shorter than IOSleep() can.
+    IOLock *rest=nullptr;
+    void nap(unsigned us) {
+        if (!rest) {IOSleep(1);return;}
+        AbsoluteTime until;
+        clock_interval_to_deadline(us,kMicrosecondScale,&until);
+        IOLockLock(rest);
+        IOLockSleepDeadline(rest,this,until,THREAD_UNINT);
+        IOLockUnlock(rest);
+    }
 };
 
 class SurfaceNativeClient : public IOUserClient {
@@ -96,24 +107,55 @@ class SurfaceNativeClient : public IOUserClient {
     void *table=nullptr;
     Service service{};
     unsigned closed=0;
-    bool counted=false;
+    bool counted=false,departed=false;
 public:
     // The test tool always. rc15: and WindowServer, where the boot put it on
     // the native route ("m7-native", X1ECpuMetal.cpp); 2 says it is that one.
+    // rc23: 3 is an application beside it, which on the native route the test
+    // tool is too.
     static unsigned allowed(unsigned route) {
         char name[32]={};
         proc_selfname(name,sizeof(name));
-        return !strcmp(name,"SurfaceNative") ? 1u:route && !strcmp(name,"WindowServer") ? 2u:0u;
+        if (!route) return !strcmp(name,"SurfaceNative") ? 1u:0u;
+        return !strcmp(name,"WindowServer") ? 2u:3u;
+    }
+    // A place for the application that calls. None before WindowServer has the
+    // GPU: the desktop comes first, and without it there is no service to share.
+    static unsigned place(m7::NativeApps &apps,bool desktop) {
+        if (!desktop) {__atomic_add_fetch(&apps.early,1u,__ATOMIC_RELAXED);return 0;}
+        for (unsigned i=0;i<m7::NativeApps::most;i++) {
+            unsigned none=0;
+            auto &a=apps.app[i];
+            if (!__atomic_compare_exchange_n(&a.taken,&none,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) continue;
+            a.submits=a.done=a.gpuUs=a.peakUs=a.ownMiB=a.lentMiB=a.refused=0;
+            a.pid=unsigned(proc_selfpid());
+            memset(a.name,0,sizeof(a.name));
+            proc_selfname(a.name,sizeof(a.name));
+            __atomic_add_fetch(&apps.opens,1u,__ATOMIC_RELAXED);
+            const unsigned now=__atomic_add_fetch(&apps.now,1u,__ATOMIC_RELAXED);
+            if (m7::Broker::read(apps.peak)<now) m7::Broker::store(apps.peak,now);
+            return i+1;
+        }
+        __atomic_add_fetch(&apps.full,1u,__ATOMIC_RELAXED);
+        return 0;
     }
     // Takes the display reference, also when it refuses. rc15: DESKTOP is
     // the way WindowServer's pages are borrowed where the client is
     // WindowServer, and zero for the test tool, which chooses for itself.
-    bool connect(m7::Broker &b,IOService *owner,unsigned desktop=0) {
+    bool connect(m7::Broker &b,IOService *owner,unsigned desktop=0,bool app=false) {
         display=owner;
         auto *data=b.trace.data;
         lock=IOLockAlloc();
+        service.backing.rest=IOLockAlloc();
         table=IOMallocZero(tableBytes);
         if (!data || !lock || !table) return false;
+        if (app) {
+            const unsigned at=place(data->apps,m7::Broker::read(data->nativeDesktop));
+            if (!at) return false;
+            service.app=at;
+            serve(b);
+            return true;
+        }
         unsigned none=0;
         counted=__atomic_compare_exchange_n(&data->nativeClients,&none,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
         if (!counted) return false;
@@ -123,18 +165,22 @@ public:
             __atomic_store_n(&data->nativeRoute,desktop,__ATOMIC_RELEASE);
             __atomic_store_n(&data->nativeBorrow,desktop,__ATOMIC_RELEASE);
         }
+        serve(b);
+        return true;
+    }
+    void serve(m7::Broker &b) {
         service.bridge=&b;
         // The task whose pages BoImport may pin: the one that opened this client.
         service.backing.task=current_task();
         service.buffers=static_cast<Service::Buffer *>(table);
         service.scratch=reinterpret_cast<m7::NativeCall *>(service.buffers+m7::native::mostBuffers);
-        return true;
     }
     IOReturn clientClose() override {
         if (!__atomic_exchange_n(&closed,1u,__ATOMIC_ACQ_REL)) {
             if (lock && service.bridge) {
                 IOLockLock(lock);
-                service.close();
+                if (service.app) departed=service.closeApp();
+                else service.close();
                 IOLockUnlock(lock);
             }
             // The place is free when the close returns: Mesa opens the device
@@ -145,6 +191,15 @@ public:
         return kIOReturnSuccess;
     }
     void leave() {
+        if (service.app && service.bridge && __atomic_exchange_n(&departed,false,__ATOMIC_ACQ_REL)) {
+            // The place goes to the next one only when nothing of this one is left in the tables.
+            auto &apps=service.bridge->trace.data->apps;
+            auto &a=apps.app[service.app-1];
+            __atomic_add_fetch(&apps.pastSubmits,a.submits,__ATOMIC_RELAXED);
+            __atomic_add_fetch(&apps.pastUs,a.gpuUs,__ATOMIC_RELAXED);
+            __atomic_sub_fetch(&apps.now,1u,__ATOMIC_RELAXED);
+            __atomic_store_n(&a.taken,0u,__ATOMIC_RELEASE);
+        }
         if (__atomic_exchange_n(&counted,false,__ATOMIC_ACQ_REL) && service.bridge && service.bridge->trace.data) {
             __atomic_store_n(&service.bridge->trace.data->nativeDesktop,0u,__ATOMIC_RELEASE);
             __atomic_store_n(&service.bridge->trace.data->nativeClients,0u,__ATOMIC_RELEASE);
@@ -153,8 +208,10 @@ public:
     void free() override {
         // Buffers that could not leave the window keep their pages wired. The
         // table itself holds nothing that the GPU reaches.
+        if (service.app && !closed) departed=true;     // never started: nothing was mapped
         leave();
         if (table) IOFree(table,tableBytes);
+        if (service.backing.rest) IOLockFree(service.backing.rest);
         if (lock) IOLockFree(lock);
         OSSafeReleaseNULL(display);
         IOUserClient::free();
@@ -167,9 +224,19 @@ public:
         m7::StackGauge gauge;
         const bool measured=m7::armStack(gauge);
         size_t out=a->structureOutput ? a->structureOutputSize:0;
-        IOLockLock(lock);
-        const int rc=service.tunnel(a->structureInput,a->structureInputSize,a->structureOutput,&out);
-        IOLockUnlock(lock);
+        int rc;
+        if (const auto *wait=Service::waits(a->structureInput,a->structureInputSize)) {
+            // Without the lock: another thread of the client submits meanwhile.
+            out=0;
+            rc=service.waitFence(wait);
+        } else {
+            IOLockLock(lock);
+            // rc24: a call that waited here while another thread closed the client
+            // comes too late. Its place may be another application's by now.
+            const bool late=m7::Broker::read(closed)!=0;
+            rc=late ? kIOReturnNotReady:service.tunnel(a->structureInput,a->structureInputSize,a->structureOutput,&out);
+            IOLockUnlock(lock);
+        }
         a->structureOutputSize=rc ? 0:uint32_t(out);
         if (measured && service.bridge->trace.data) m7::Broker::least(service.bridge->trace.data->callerStack,gauge.low());
         return IOReturn(rc);
@@ -180,7 +247,7 @@ public:
         if (!options || !memory || !lock || m7::Broker::read(closed)) return kIOReturnBadArgument;
         *memory=nullptr;
         IOLockLock(lock);
-        auto *b=service.find(type);
+        auto *b=m7::Broker::read(closed) ? nullptr:service.find(type);
         // Borrowed pages are the caller's own: they are not handed out again.
         auto *md=b && !b->borrowed ? static_cast<IOBufferMemoryDescriptor *>(b->memory):nullptr;
         if (md) md->retain();

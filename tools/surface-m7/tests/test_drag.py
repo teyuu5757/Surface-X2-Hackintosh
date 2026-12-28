@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: MIT
+import json
+import os
 from pathlib import Path
 import re
 import runpy
+import subprocess
+import tempfile
 import unittest
 
 report=runpy.run_path(str(Path(__file__).resolve().parents[1]/"drag_report.py"))["analyze"]
@@ -14,6 +18,43 @@ def sample():
 
 
 class TestDrag(unittest.TestCase):
+    def test_native_route_frames(self):
+        """rc24: route 64 alone is the GPU's copy behind WindowServer's rendering; nobody sends the other route's counters."""
+        s=sample()
+        s["version"]=54
+        for row in s["frames"]: row[3]=64
+        a=report(s)["automatic"]
+        self.assertEqual((a["native_route_updates"],a["unknown_routes"],a["observed_cpu_routes"],a["tier_a"]),(900,0,0,True))
+        self.assertFalse([r for r in a["review"] if "counters" in r or "unattributed" in r])
+        # A drag by hand: flips at every refresh, a move now and then, and one pause.
+        s["version"]=57
+        s.update(manual=s["start"]+15_100_000,release=s["start"]+17_100_000)
+        begin=s["manual"]
+        for i in range(120):
+            if 50<=i<59: continue
+            at=begin+round(i*1e6/60)
+            s["frames"].append([len(s["frames"])+1,at+100,at+200,64,900+i,1])
+            if not i%6: s["moves"].append(at)
+        m=report(s)["manual"]
+        self.assertEqual((m["panel"]["flips"],[p["ms"] for p in m["panel"]["pauses"]]),(111,[166.7]))
+        self.assertLess(m["effective_fps"],12)
+
+    @unittest.skipUnless(os.getenv("SURFACE_DRAG_OPEN"),"shows windows for four seconds: SURFACE_DRAG_OPEN=1")
+    def test_opens(self):
+        """The program itself against the driver's own client. rc15 to rc23 could not open it on the Surface."""
+        here=Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as home:
+            home=Path(home)
+            (home/"Library").mkdir()
+            subprocess.run(["clang++","-std=c++17","-O1","-c",str(here/"drag_broker.cpp"),"-o",str(home/"broker.o")],check=True)
+            subprocess.run(["clang","-O1","-fobjc-arc",str(here/"drag_open.m"),str(home/"broker.o"),"-lc++","-framework","Cocoa","-framework","IOKit",
+                            "-framework","CoreVideo","-framework","QuartzCore","-o",str(home/"open")],check=True)
+            out=subprocess.run([str(home/"open")],env=dict(os.environ,CFFIXED_USER_HOME=str(home)),capture_output=True,text=True,timeout=40)
+            self.assertIn("PASS SurfaceDrag open",out.stdout,out.stderr)
+            log,=(home/"Library/Logs").glob("SurfaceDrag-*.json")
+            a=report(json.loads(log.read_text()))["automatic"]
+            self.assertEqual((a["native_route_updates"],a["unknown_routes"]),(a["updates"],0))
+
     def test_costs_need_a_unique_motion_and_store(self):
         s=sample()
         # Version, 10 timings and 9 counters. Middle flip has no new motion.

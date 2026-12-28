@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Build SurfaceNative.app, the off-screen test of the native route (rc21).
+"""Build SurfaceNative.app, the off-screen test of the native route (rc22).
 
 It is opened by hand on the Surface. No login item, no installer. The app
 carries Mesa's Adreno Vulkan driver, built by stage0.sh from the sources named
@@ -72,7 +72,7 @@ def build(directory, mesa, driver):
             if b"/Users/" in built.read_bytes():
                 raise ValueError("a path of this machine in " + built.name)
         meta = dict(CFBundleIdentifier="local.surface.m7.native", CFBundleName=name,
-                    CFBundleExecutable=name, CFBundlePackageType="APPL", CFBundleVersion="51",
+                    CFBundleExecutable=name, CFBundlePackageType="APPL", CFBundleVersion="57",
                     CFBundleShortVersionString="1.0", NSHighResolutionCapable=True,
                     NSPrincipalClass="NSApplication", LSMinimumSystemVersion="27.0")
         (contents / "Info.plist").write_bytes(plistlib.dumps(meta))

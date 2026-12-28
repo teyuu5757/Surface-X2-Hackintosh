@@ -1007,6 +1007,118 @@ class Journal(unittest.TestCase):
         unread = {}
         record(unread, row19(**{**big, **dict(after, rtplnc=0), **dict(stages=0x47e, writes=59)}), 50)
         self.assertEqual(unread["native_layout"], "reset")
+        # rc22: several submissions under way, frames behind their rendering, the frequency and the temperature.
+        several = {}
+        record(several, row19(**dict(big, submits=20, done=12, calls=20, us=90, peak=9)), 52)
+        with self.assertRaises(ValueError):
+            record({}, row19(**dict(big, submits=20, done=12, calls=20, us=90, peak=9)), 51)
+        with self.assertRaises(ValueError):
+            record({}, row19(**dict(big, submits=21, done=12, calls=21, us=90, peak=9)), 52)
+        ahead, words = GPU["async_record"], GPU["FIELDS"]["async"].split()
+        def row22(**changed):
+            return {**dict.fromkeys(words, 0), **changed}
+        run = dict(flying=8, submitus=2000, gapus=100000, waits=9, waitus=40000, queued=10, deferred=3, swapus=5000, scanus=9000, level=6,
+                   votes=2, heat=512, mostheat=640, ms3=1000, ms6=3000)
+        timed = dict(several)
+        ahead(timed, row22(**run), 52)
+        self.assertEqual(timed["gpu_frequency"], dict(khz=915000, votes=2, failed=False, seconds={"572": 1.0, "915": 3.0}, mean_mhz=829))
+        self.assertEqual(timed["gpu_celsius"], dict(last=51.2, most=64.0, invalid=0))
+        self.assertEqual(timed["frame_timing_us"], dict(submit_call=100, client_gap=5000, fence_wait=2000, gpu=4, swap_call=500, scan_copy=900))
+        ahead(timed, row22(**dict(run, gapus=5, votes=3, level=1, heat=300)), 52)     # a sum of microseconds went around
+        for bad in (dict(votes=1), dict(mostheat=600), dict(flying=10), dict(level=0), dict(queued=2), dict(heat=700, mostheat=640), dict(event=1),
+                    dict(votefails=2)):
+            with self.assertRaises(ValueError, msg=bad):
+                ahead(dict(timed), row22(**{**run, **bad}), 52)
+        # The last record of rc22 on the Surface: WindowServer had gone, and its frames are still counted.
+        gone = dict(several, native_route=dict(several["native_route"], desktop=0))
+        ahead(gone, row22(**run), 52)
+        with self.assertRaises(ValueError):
+            ahead(dict(gone, native_route=dict(gone["native_route"], route=0)), row22(**run), 52)
+        # rc23: applications beside it, no row above 572 MHz, and what is kept of a submission that did not end.
+        with self.assertRaises(ValueError):
+            ahead(dict(several), row22(**run), 53)
+        ahead(dict(several), row22(**dict(run, level=3, flying=12, votes=2)), 53)
+        extra = GPU["RC23"]
+        def of(kind, **changed):
+            return {**dict.fromkeys(GPU["FIELDS"][kind].split(), 0), **changed}
+        word = lambda text: {"n%d" % i: int.from_bytes(text.encode().ljust(20, b"\0")[4*i:4*i+4], "little") for i in range(5)}
+        shared = dict(several, native_route=dict(several["native_route"], fail=32, seq=27))
+        extra["tasks"](shared, of("tasks", opens=3, now=2, peak=2, submits=7, done=6, us=900), 53)
+        extra["task"](shared, of("task", place=2, pid=71, submits=5, done=4, us=800, peak=300, **word("SurfaceDrag")), 53)
+        extra["lost"](shared, of("lost", who=2, taken=3, of=5, high=1, low=0x80041000, words=64, us=4000100, flying=2, level=3), 53)
+        extra["pipes"](shared, of("pipes", br1h=1, br1=0x80041010, br1left=12), 53)
+        self.assertEqual(shared["hang"]["of"], "SurfaceDrag")
+        self.assertEqual((shared["hang"]["address"], shared["hang"]["reading"]["br1"], shared["hang"]["mhz"]), ("0x180041000", dict(address="0x180041010", left=12), 572))
+        for kind, bad in (("tasks", dict(now=25, peak=25, opens=25)), ("tasks", dict(submits=6, opens=3, peak=2)), ("tasks", dict(opens=2, peak=1, submits=7)),
+                          ("task", dict(place=25, submits=1)), ("task", dict(place=1, submits=1, done=2)), ("lost", dict(who=25)), ("lost", dict(taken=2, of=1)),
+                          ("lost", dict(event=1))):
+            with self.assertRaises(ValueError, msg=(kind, bad)):
+                extra[kind](dict(shared), of(kind, **bad), 53)
+        # rc24: the heartbeat, a slow submission, and the loss of the service.
+        live, pulse = dict(several), extra["beat"]
+        with self.assertRaises(ValueError):
+            pulse(live, of("beat", at=2000, submits=9, done=8, flips=7), 53)
+        pulse(live, of("beat", at=2000, submits=9, done=8, flips=7, level=3), 54)
+        for bad in (dict(at=1000), dict(done=11), dict(why=1, ms=400), dict(why=4), dict(fail=32), dict(why=5), dict(submits=8)):
+            with self.assertRaises(ValueError, msg=bad):
+                pulse(dict(live), of("beat", **{**dict(at=2600, submits=10, done=8, flips=7, ms=600), **bad}), 54)
+        pulse(live, of("beat", why=1, at=2600, submits=10, done=8, flips=7, ms=600), 54)
+        pulse(live, of("beat", why=4, at=6100, submits=10, done=8, flips=7, ms=4000, fail=32, of=5, taken=3), 54)
+        self.assertEqual(live["heartbeats"], {"alive": 1, "slow-submission": 1, "lost": 1})
+        self.assertEqual(live["incidents"][-1], dict(what="lost", at_s=6.1, ms=4000, submitted=10, done=8, code=32))
+        with self.assertRaises(ValueError):
+            pulse(live, of("beat", at=9000, submits=10, done=8, flips=7), 54)
+        # rc25: who waited for whom, and what took long.
+        now = shared["native_route"]["event"]
+        timed = dict(shared, native_async=dict(event=now))
+        good = dict(event=now, ordered=4, orderus=9000, ordermost=4000, held=2, heldus=3000, heldmost=2000, queueus=50, queuemost=50, rode=30)
+        extra["wait"](timed, of("wait", **good), 55)
+        for bad in (dict(ordermost=9001), dict(overdue=5), dict(held=0), dict(heldmost=3001), dict(rode=29), dict(event=now+1)):
+            with self.assertRaises(ValueError, msg=bad):
+                extra["wait"](dict(timed), of("wait", **dict(good, **bad)), 55)
+        one = lambda **v: {**dict.fromkeys(GPU["FIELDS"]["stall"].split(), 0), **v}
+        extra["stall"](timed, one(n=0, at=162475235, kind=1, us=50048, submits=1145), 55)
+        extra["stall"](timed, one(n=3, at=162742684, kind=6, who=2, us=33631, submits=1160), 55)
+        self.assertEqual(timed["stalls"], [dict(n=0, at_us=162475235, what="frame-waits-for-its-commands", ms=50.0, submits=1145),
+                                           dict(n=3, at_us=162742684, what="gpu", ms=33.6, submits=1160, place=2)])
+        for bad in (dict(kind=0), dict(kind=8), dict(us=19999), dict(who=1), dict(n=3), dict(kind=6, who=25)):
+            with self.assertRaises(ValueError, msg=bad):
+                extra["stall"](dict(timed, stalls=list(timed["stalls"])), one(**dict(dict(n=4, at=1, kind=3, us=30000), **bad)), 55)
+        # rc26: the tick, the pointer on its way to the panel, and the timing as the firmware left it.
+        zero = lambda kind, **v: {**dict.fromkeys(GPU["FIELDS"][kind].split(), 0), **v}
+        good = zero("pace", event=now, locked=900, period=16704300, total=3904, start=40, motions=500, gap6=10, gap12=480, alone=300,
+                    joined=2, aged=310, ageus=5_270_000, agemost=33000, early=20, earlyline=3000, taken=600, takenline=12)
+        extra["pace"](timed, dict(good), 56)
+        self.assertEqual({k: timed["pointer_pace"][k] for k in ("panel_hz", "moves_received", "age_ms", "taken_before_ms", "seen_after_ms")},
+                         dict(panel_hz=59.865, moves_received=500, age_ms=17.0, taken_before_ms=3.87, seen_after_ms=0.05))
+        for bad in (dict(period=9), dict(total=0), dict(start=1985), dict(slow=311), dict(agemost=5_270_001), dict(motions=481),
+                    dict(earlyline=3905), dict(alone=299), dict(event=now+1)):
+            with self.assertRaises(ValueError, msg=bad):
+                extra["pace"](dict(timed), dict(good, **bad), 56)
+        read = zero("timing", hsync=1512 << 16 | 16, vperiod=1512*3904, vstart=1512*40+40, vend=1512*1960-1, fetch=1512*3880)
+        extra["timing"](timed, dict(read), 57)
+        self.assertEqual({k: timed["panel_timing"][k] for k in ("lines", "first_line", "last_line", "fetch_line")},
+                         dict(lines=3904, first_line=40, last_line=1960, fetch_line=3880))
+        for again, rev in ((timed, 57), (dict(shared), 56)):
+            with self.assertRaises(ValueError):
+                extra["timing"](again, dict(read), rev)
+        for kind in extra:
+            with self.assertRaises(ValueError):
+                extra[kind](dict(shared), of(kind, submits=7, opens=3, peak=3) if kind == "tasks" else of(kind), 52)
+        unread = dict(several)
+        ahead(unread, row22(flying=1, level=3, heatbad=7), 52)
+        self.assertIsNone(unread["gpu_celsius"])
+        with self.assertRaises(ValueError):
+            ahead(dict(several), row22(**run), 51)
+        with self.assertRaises(ValueError):
+            ahead({}, row22(), 52)
+        # The last command after 5000 votes: sequence and queue positions went around.
+        prior = [dict(reason=0, raw=[0]*4) for _ in range(5)]
+        off = dict(stage=20, id=33, request=0x39000321, wait_us=0, txr=744, txw=744, rxr=564, rxw=568, reason=0, raw=[0x10321, 0x39000321, 0])
+        self.assertEqual(GPU["reply_detail"](off, prior, 23, 5000)["id"], 33)
+        for count in (0, 4999):
+            with self.assertRaises(ValueError):
+                GPU["reply_detail"](off, prior, 23, count)
         # rc21: the table of operating points, the vote for its highest row, and the words of the table's message.
         votes, detail = GPU["votes_record"], GPU["reply_detail"]
         dep = lambda mx, bx: ((0x0fffc0ff | mx << 8) & ~(63 << 20)) | bx << 20
@@ -1152,7 +1264,13 @@ class Journal(unittest.TestCase):
         self.assertEqual(GPU["BOOT_TAGS"][49],0x2730235b)
         self.assertEqual(GPU["BOOT_TAGS"][50],0x2731235b)
         self.assertEqual(GPU["BOOT_TAGS"][51],0x2732235b)
-        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21"})
+        self.assertEqual(GPU["BOOT_TAGS"][52],0x2733235b)
+        self.assertEqual(GPU["BOOT_TAGS"][53],0x2734235b)
+        self.assertEqual(GPU["BOOT_TAGS"][54],0x2735235b)
+        self.assertEqual(GPU["BOOT_TAGS"][55],0x2736235b)
+        self.assertEqual(GPU["BOOT_TAGS"][56],0x2737235b)
+        self.assertEqual(GPU["BOOT_TAGS"][57],0x2738235b)
+        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21",52:"rc22",53:"rc23",54:"rc24",55:"rc25",56:"rc26",57:"rc27"})
         # 48 pages of the generic shader package, then 48 of the lanes.
         self.assertEqual([GPU["mapped_pages"](r) for r in (12,18,20,23,30,31,32)],
                          [11910,11934,11951,11967,11967,12015,12063])

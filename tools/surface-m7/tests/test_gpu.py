@@ -41,6 +41,9 @@ class AdrenoTests(unittest.TestCase):
     def test_scanout(self):
         self.run_host(HERE / "display.cpp")
 
+    def test_pointer_and_frames_keep_pace(self):
+        self.run_host(HERE / "pace.cpp")
+
     def test_surface(self):
         self.run_host(HERE / "adreno.cpp")
 
@@ -50,6 +53,9 @@ class AdrenoTests(unittest.TestCase):
     def test_client_calls(self):
         self.run_host(HERE / "client.cpp")
 
+    def test_frequency(self):
+        self.run_host(HERE / "scale.cpp")
+
     def test_accelerator_owns_connection(self):
         src = (HERE.parents[1] / "stage1-kc/native-display/X1ECpuMetal.cpp").read_text()
         display = (HERE.parents[1] / "surface-m5/SurfaceDisplay.cpp").read_text()
@@ -58,7 +64,7 @@ class AdrenoTests(unittest.TestCase):
         self.assertIn("c->attach(this)", factory)
         self.assertIn("c->start(this)", factory)
         self.assertNotIn("OSTypeAlloc(SurfaceMetalClient)", display)
-        self.assertIn('isEqualTo("SurfaceMetalBrokerRC21")', display)
+        self.assertIn('isEqualTo("SurfaceMetalBrokerRC27")', display)
 
     def test_gop_keeps_single_plane(self):
         source = (HERE.parents[1] / "surface-m5/SurfaceDisplay.cpp").read_text()

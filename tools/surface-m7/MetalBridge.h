@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "CursorLayer.h"
+#include "PanelClock.h"
 #include "StackGauge.h"
 
 // Constructs an object in memory from the kernel heap. Kernel threads have
@@ -328,10 +329,12 @@ constexpr unsigned texture=level3Off<<7|level2Off<<6|hbbHigh<<4|hbbLow<<1;
 static_assert(gras==0x78 && colorCache==0x36 && compressor==0x20006 && shader==0x3026 && texture==0xc6);
 }
 // The native route (GpuNative.h): what a client asks of the GPU service.
-struct NativeCall { unsigned iova, words; };
+struct NativeCall { uint64_t iova; unsigned words; };
 // What the service does for a client. All of it runs under the lease, on the
 // caller's thread. 0: done. 1: a wrong argument, nothing changed. 2: not now.
-// 3: the GPU is in doubt and the service is closing.
+// 3: the GPU is in doubt and the service is closing. 4: no room, wait for a
+// submission to end.
+struct FrameSource;
 struct NativeGate {
     unsigned (*open)(void *);
     unsigned (*map)(void *,unsigned iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned offset),void *who);
@@ -341,6 +344,40 @@ struct NativeGate {
     // which parts the frames of later submissions have.
     unsigned (*stage)(void *,unsigned which);
     unsigned (*parts)(void *,unsigned parts);
+    // rc22. A submission returns as soon as the GPU has it. poll() notes what
+    // has ended since, and never waits; drain() waits until nothing is left.
+    unsigned (*poll)(void *);
+    unsigned (*drain)(void *);
+    // The copy of a surface to scan buffer 1 or 2, behind what is submitted
+    // already, and the release of the surface once that copy has ended
+    // (NativeView::scanned).
+    unsigned (*scan)(void *,const FrameSource &,unsigned slot);
+    unsigned (*unscan)(void *);
+    // A row of the GPU's frequency table (GpuScale.h).
+    unsigned (*vote)(void *,unsigned level);
+    // rc23. The same for an application, by its place in NativeApps (1 to
+    // NativeApps::most): a part of the address space of its own above 4 GiB.
+    // Kept apart from the entries above, which stay WindowServer's as they
+    // were. leave() takes the whole part away at once; 4: something still runs.
+    unsigned (*appMap)(void *,unsigned app,uint64_t iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned offset),void *who);
+    unsigned (*appUnmap)(void *,unsigned app,uint64_t iova,unsigned bytes);
+    unsigned (*appSubmit)(void *,unsigned app,const NativeCall *,unsigned count,unsigned *fence);
+    unsigned (*appLeave)(void *,unsigned app);
+};
+// rc23. Applications on the native route beside WindowServer. Counters only,
+// written with atomic additions or under the lease; the name is what the
+// kernel calls the process, for the journal on this machine.
+struct NativeApps {
+    static constexpr unsigned most=24;
+    struct App {
+        unsigned taken,pid,submits,done,gpuUs,peakUs,ownMiB,lentMiB,refused;
+        char name[20];
+    };
+    App app[most];
+    // Opened in all, now and at most at once; turned away: no place, or no
+    // WindowServer on the route; submissions that waited for a turn.
+    unsigned opens,now,peak,full,early,turns;
+    unsigned pastSubmits,pastUs;    // of the applications that have left
 };
 // For the journal. Only counts, register values and addresses inside the window.
 struct NativeStats {
@@ -363,7 +400,32 @@ struct NativeStats {
                       // NativeService.h, and the largest such request in MiB), and what the client holds
                       // now: buffers, its own in MiB, borrowed ones in MiB. rc18 on the Surface ran out
                       // of the window and only the client's own output said so.
-                      MostPages, Opens, Asks, Starting, Refused, RefusedWhy, Live, OwnMiB, LentMiB, MostAsk, Count };
+                      MostPages, Opens, Asks, Starting, Refused, RefusedWhy, Live, OwnMiB, LentMiB, MostAsk,
+                      // rc22, times in microseconds. Flying: the most submissions at once. SubmitUs: inside
+                      // the submit calls. GapUs: from the end of one to the start of the next, less the time
+                      // waited for fences in between: the client's own work. Waits, WaitUs: for fences.
+                      Flying, SubmitUs, GapUs, Waits, WaitUs, NoRoom,
+                      // Frames whose copy went behind the rendering, those of them that waited for the
+                      // display first, submissions that waited for such a frame, and the display's own time.
+                      Queued, Deferred, Held, SwapUs, ScanUs, Lagged, LateFrames,
+                      // GpuScale.h: the row now, how often it changed and failed to, the temperature of the
+                      // hottest sensor (tenths of a degree, last and highest), readings that were not valid,
+                      // and milliseconds spent in each row.
+                      Level, Votes, VoteFails, Heat, MostHeat, HeatBad, LevelMs, LevelEnd=LevelMs+5,
+                      // rc23, a submission that did not end: whose it is (0 WindowServer, otherwise the place of
+                      // the application), how many of its command buffers the CP had taken and how many it has, the
+                      // one taken last (address, words), how long it had run, how many were in the ring, the row of
+                      // the frequency table, and what each pipe was reading. rc22 on the Surface read the
+                      // registers of the pipes without choosing one, and got 0xdeafbead.
+                      LostWho, LostTaken, LostOf, LostHigh, LostLow, LostWords, LostUs, LostFlying, LostLevel,
+                      Status1, GfxStatus, BrStatus, BvStatus, MiscStatus,
+                      BrIb1High, BrIb1Low, BrIb1Left, BrIb2High, BrIb2Low, BrIb2Left,
+                      BvIb1High, BvIb1Low, BvIb1Left, BvIb2High, BvIb2Low, BvIb2Left,
+                      // rc25, waits in microseconds, all and the longest: the display's thread for the commands
+                      // of a frame (LateFrames counts them, Overdue those given up), a submission for the frame
+                      // before it (Held), and the display's thread for a scan buffer. Rode: moves of the pointer
+                      // that went with a flip.
+                      OrderUs, OrderMost, Overdue, HeldUs, HeldMost, QueueUs, QueueMost, Rode, Count };
     unsigned v[Count]{};
 };
 struct Crossbar {
@@ -399,6 +461,102 @@ struct DisplayLink {
 // timing history, never IOSurface IDs, pixels, addresses or cursor details.
 // Each slot is published only after all fields are complete. Reads do not
 // take the GPU lease or extend its lifetime.
+// rc22. Until rc21 a submission returned when the GPU had finished it, and a
+// swap when its copy to the scan buffer had: the CPU and the GPU took turns.
+// Now both go into the ring and the call returns. The ring runs in order, so
+// the copy sees the finished frame without the CPU waiting for it.
+//
+// One copy at a time (one window of addresses for its source). A frame that
+// comes while the last flip is not on the panel yet waits here (NEXT) until
+// a scan buffer is free; no later submission of the client enters the ring
+// before it, so nothing can draw into its surface first.
+//
+// DONE and SCANNED are written by whoever polls, under the lease. SCAN, NEXT
+// and everything of the display engine belong to the display's own thread.
+// rc26. The tick of the panel, and what the journal says of it and of the
+// pointer. Allocated by itself: PresentationLog::Data has no room left.
+struct PointerPace {
+    PanelClock clock;
+    // For the record. ALONE: sent without a flip. JOINED: flips that took a pending
+    // pointer along. AGE: from a move to the panel, in microseconds. SLOW: 40 ms
+    // or more of it. EARLY, TAKEN: DisplayEngine.h, with the smallest line.
+    unsigned alone,joined,aged,ageUs,ageMost,slow,early,earlyLine,taken,takenLine;
+    // How late the timers came: the tick, and the one of flips and pointer.
+    unsigned tickAt,turnAt,tickLate,turnLate,tickMost,turnMost;
+    // The timing that the firmware left in the interface of the display engine,
+    // only read, for a later change to 120 Hz, as Guoguang did 60 to 90
+    // (X1EDpuTiming.h). rc27: the DisplayPort link is not read. rc26 did at the
+    // start of the display, with X1E's offset, and the machine reset (DisplayMap.h).
+    static constexpr unsigned intfRegs[]={0x04,0x08,0x0c,0x14,0x1c,0x24,0x2c,0x34,0x3c,0x40,0x60,0x64,0x90,0x170};
+    unsigned intf[14],told;
+    void saw(unsigned what,unsigned line) {
+        if (!what) {++joined;return;}
+        auto &n=what==1 ? early:taken;
+        auto &least=what==1 ? earlyLine:takenLine;
+        if (!n++ || line<least) least=line;
+    }
+    void arrived(unsigned us) {
+        ++aged;ageUs+=us;
+        if (us>ageMost) ageMost=us;
+        if (us>=40000) ++slow;
+    }
+    // A timer meant for DUE came at NOW. Later by a millisecond counts.
+    static void came(unsigned now,unsigned &due,unsigned &late,unsigned &most) {
+        const int us=due ? int(now-due):0;
+        due=0;
+        if (us<=0) return;
+        if (us>=1000) ++late;
+        if (unsigned(us)>most) most=unsigned(us);
+    }
+};
+// rc25, the pointer beside the flips (SurfaceScanout.h). LOAD puts it into the
+// flip that is about to be written, EDGE tells the time left until the panel
+// takes a flush. WHO is the display's own state: CARRY is called for every
+// flip, IDLE while the display's thread waits for something.
+struct PointerLink {
+    bool (*load)(void *,const uint8_t *,int,int,unsigned,unsigned,bool);
+    unsigned (*edge)(void *);
+    void (*carry)(void *);
+    void (*idle)(void *);
+    void *who;
+    unsigned riding;    // the flip under way has the pointer: 1 shown, 2 hidden
+    // rc26. DUE: until a pointer sent alone may have landed. TICK: PanelClock.h.
+    unsigned (*due)(void *);
+    unsigned (*tick)(void *);
+    unsigned landed;        // when the last flip was seen on the panel, 0 none
+    unsigned since;         // when the oldest move in the pointer under way came
+    PointerPace *pace;      // may be null
+    void arrived(unsigned now) {
+        if (since && pace) pace->arrived(now-since);
+        since=0;
+    }
+};
+// rc25. What took 20 ms or more, by the clock of the flips (trace.stamp), so
+// that a pause in SurfaceDrag's record can be looked up. The journal writes
+// what is new since its last record.
+struct Stalls {
+    // ORDER: the display's thread for a frame's commands. HOLD: a submission for
+    // the frame before. QUEUE: the display's thread for a scan buffer. PANEL: a
+    // flip. CLIENT: WindowServer between two submissions, its fences not
+    // counted. GPU: one submission, plus 16 times the application's place.
+    // RECORD: the journal's, with the lease held.
+    enum : unsigned { Order=1, Hold=2, Queue=3, Panel=4, Client=5, Gpu=6, Record=7 };
+    static constexpr unsigned capacity=64;
+    struct Entry {unsigned at,kind,us,submits;} entry[capacity];
+    unsigned count,told;    // TOLD: up to where the journal has them
+};
+struct NativeView {
+    unsigned done;              // the last submission that has ended
+    unsigned busyUs;            // time the GPU has worked, for GpuScale.h
+    unsigned since;             // rc23: when the submission it works on began, 0: none
+    unsigned scan, scanned;     // the scan buffer being copied to; the copy has ended
+    unsigned scanAt, nextAt, postAt;
+    unsigned snoopOff;          // the read through the CPU's caches was refused
+    unsigned lag;               // submissions come from a thread of the driver's
+    unsigned swapSeen;          // submissions at the last swap
+    unsigned lastCall, waited;  // of GapUs
+    FrameSource next;
+};
 struct PresentationLog {
     static constexpr unsigned capacity=128;
     // Per-store timing from WindowServer, not a GPU receipt. It follows the
@@ -431,6 +589,11 @@ struct PresentationLog {
         // rc15: the boot put WindowServer on the native route (the way its
         // pages are borrowed, 1 or 2), and WindowServer is the client now.
         unsigned nativeRoute, nativeDesktop;
+        // rc22: frames on their way to the display (NativeView).
+        NativeView view;
+        NativeApps apps;
+        PointerLink pointer;
+        Stalls *stalls;
     };
     static_assert(sizeof(Data)<=16384);
     Data *data=nullptr;
@@ -512,8 +675,40 @@ struct Broker {
         int done=read(dpu.enabled) && dpu.retire ? dpu.retire(dpu.board,wait):-1;
         if (!done && !wait && ++dpu.polls<4) return 0;
         if (done>0 && trace.stamp) trace.latch(trace.stamp());
+        landed(done>0);
         store(dpu.phase,done>0 ? Latched:Cancelled);
         return done>0 ? 1:-1;
+    }
+    void landed(bool shown) {
+        if (!trace.data) return;
+        auto &riding=trace.data->pointer.riding;
+        if (shown && trace.stamp) {
+            const unsigned now=trace.stamp();
+            trace.data->pointer.landed=now ? now:1;
+            if (riding) trace.data->pointer.arrived(now);
+        }
+        if (shown && riding) {
+            add(riding==1 ? dpu.moves:dpu.hidden);
+            count(NativeStats::Rode);
+        }
+        riding=0;
+    }
+    // rc25. A wait of KIND that began at BEGIN is over.
+    void waited(unsigned kind,unsigned begin,unsigned end,unsigned sum=0,unsigned most=0) {
+        if (!trace.data) return;
+        const unsigned us=end-begin;
+        auto &k=trace.data->native.v;
+        if (sum) count(sum,us);
+        if (most && us>read(k[most])) store(k[most],us);
+        stalled(trace.data->stalls,kind,end,us,read(k[NativeStats::Submits]));
+    }
+    static void stalled(Stalls *s,unsigned kind,unsigned at,unsigned us,unsigned submits) {
+        if (!s || us<20000) return;
+        const unsigned n=__atomic_fetch_add(&s->count,1u,__ATOMIC_ACQ_REL);
+        s->entry[n%Stalls::capacity]={at,kind,us,submits};
+    }
+    void idle() {
+        if (trace.data && trace.data->pointer.idle) trace.data->pointer.idle(trace.data->pointer.who);
     }
     void harvest() {
         if (!p.waiting) return;
@@ -535,6 +730,7 @@ struct Broker {
         if (dpu.restore && dpu.restore(dpu.board)) add(dpu.restored);
         else add(dpu.lost);
         dpu.slot=0;
+        if (trace.data) trace.data->pointer.riding=0;
     }
     enum : unsigned { Cold, Open, Leased, Failed, Closed };
     uint64_t console=0; // Set once before the worker starts.
@@ -700,6 +896,12 @@ struct Broker {
         store(closing,1);
         if (read(state)==Leased || (!take(Open,Closed) && read(state)!=Closed && read(state)!=Failed))
             return false;
+        if (trace.data && trace.data->gate && context) {
+            // No flip from here: the display engine belongs to the display's thread.
+            dropNext();
+            if (!trace.data->gate->drain(context) && trace.data->view.scan) (void)trace.data->gate->unscan(context);
+            trace.data->view.scan=0;
+        }
         harvest();
         context=nullptr;run=nullptr;chain=nullptr;lanes=nullptr;now=nullptr;pin=nullptr;unpin=nullptr;place=nullptr;lift=nullptr;expose=nullptr;settle=nullptr;tidy=nullptr;input=output=nullptr;uniforms=nullptr;
         return true;
@@ -776,6 +978,174 @@ struct Broker {
         return true;
     }
     unsigned time() const {return now ? now(context):0;}
+    // rc22. See NativeView. All of these under the lease and on the display's thread.
+    bool onNative() const {return trace.data && read(trace.data->nativeDesktop) && trace.data->gate;}
+    bool nativeReady() const {
+        return onNative() && context && run && !p.error && console && read(dpu.enabled)==2 && dpu.base &&
+            dpu.post && dpu.retire && dpu.recover && p.verifiedSource && p.verifiedWB && !trace.data->view.snoopOff && !dark();
+    }
+    void count(unsigned what,unsigned n=1) {if (trace.data) __atomic_add_fetch(&trace.data->native.v[what],n,__ATOMIC_RELAXED);}
+    void dropNext() {
+        auto &s=trace.data->view.next;
+        if (s.memory) s.drop(s.memory);
+        s={};
+    }
+    unsigned startNative(const FrameSource &s,unsigned at) {
+        auto &v=trace.data->view;
+        const unsigned slot=dpu.slot==1 ? 2:1,code=trace.data->gate->scan(context,s,slot);
+        if (code) return code;
+        v.scan=slot;v.scanAt=at;
+        ++p.imports;++p.formats[s.layout-1];
+        p.dirty+=panelBytes;
+        account(slot==1 ? ScanA:ScanB,{panelWidth,panelHeight},false);
+        return 0;
+    }
+    void pumpNative() {
+        auto &v=trace.data->view;
+        const auto *g=trace.data->gate;
+        if (!g || !context || p.error) return;
+        if (g->poll(context)) return;
+        if (v.scan && read(v.scanned)) {
+            const unsigned slot=v.scan;
+            v.scan=0;
+            if (g->unscan(context)) return;
+            const unsigned sent=time();
+            if (read(dpu.enabled) && dpu.post(dpu.board,slot)) {
+                p.postUs+=time()-sent;
+                p.publishUs+=time()-sent;
+                dpu.slot=slot;
+                trace.start=v.scanAt;trace.route=64;trace.epoch=read(round);
+                // What WindowServer has drawn so far: its submissions that have ended.
+                trace.shaders=read(trace.data->native.v[NativeStats::Completed]);
+                if (trace.data) trace.data->active={};
+                p.waiting=3;
+                ++p.submitted;
+                dpu.polls=0;
+                v.postAt=time();
+                store(dpu.phase,InFlight);
+            } else {resetDisplay(12);++p.fallback;add(failed);}
+        }
+        if (read(dpu.phase)==InFlight) {
+            // Not advanceDisplay(): that one gives up after a few looks, and
+            // this one looks several times in a frame.
+            const int now=read(dpu.enabled) && dpu.retire ? dpu.retire(dpu.board,false):-1;
+            if (now>0) {
+                if (trace.stamp) {
+                    const unsigned at=trace.stamp();
+                    trace.latch(at);
+                    waited(Stalls::Panel,v.postAt,at);
+                }
+                landed(true);
+                store(dpu.phase,Latched);
+            } else if (now<0 || time()-v.postAt>200000) {
+                store(dpu.phase,Cancelled);
+                resetDisplay(12);
+            }
+        }
+        harvest();
+        if (v.next.memory && !v.scan && read(dpu.phase)!=InFlight) {
+            const unsigned code=nativeReady() ? startNative(v.next,v.nextAt):1;
+            if (code==4) return;
+            if (code) {++p.fallback;add(failed);}
+            dropNext();
+        }
+    }
+    bool nativePending() const {
+        const auto *d=trace.data;
+        return d && read(d->nativeDesktop) && (d->view.scan || d->view.next.memory || read(dpu.phase)==InFlight);
+    }
+    // From the display's timer. Says whether to come again.
+    bool turnNative() {
+        if (!nativePending()) return false;
+        if (read(closing) || read(suspended)) return false;
+        const unsigned s=read(state);
+        if (s!=Open && s!=Leased) return false;
+        if (take(Open,Leased)) {pumpNative();release();}
+        return nativePending();
+    }
+    // rc25. Before a frame is taken: its commands are in the kernel, or its
+    // pixels are written (WAITING says no longer). Until rc24 the display's
+    // thread slept here and did nothing else, while the submission it waited
+    // for slept in NativeService.h until this thread had sent off the frame
+    // before: both ran into their limits, about 0.15 s, and with the thread
+    // stood the pointer. So the frame before and the pointer go on from here.
+    // Upstream's XnuDisplay waits on a thread of its own.
+    void orderNative(bool (*waiting)(void *),void *who) {
+        auto *d=trace.data;
+        if (!d || !trace.stamp) return;
+        const unsigned &submits=d->native.v[NativeStats::Submits];
+        const unsigned begin=trace.stamp();
+        bool late=false;
+        for (;;) {
+            if (!read(d->view.lag) && read(submits)!=d->view.swapSeen) break;
+            if (!waiting(who)) break;
+            late=true;
+            if (trace.stamp()-begin>100000) {count(NativeStats::Overdue);break;}
+            (void)turnNative();
+            idle();
+            if (rest) rest(1000);
+        }
+        if (late) {
+            count(NativeStats::LateFrames);
+            waited(Stalls::Order,begin,trace.stamp(),NativeStats::OrderUs,NativeStats::OrderMost);
+        }
+        d->view.swapSeen=read(submits);
+    }
+    // Before a job that needs the GPU for itself: everything submitted has
+    // ended, and a copy that was under way is posted.
+    bool quietNative() {
+        if (!trace.data || !trace.data->gate || !context) return true;
+        dropNext();
+        if (trace.data->gate->drain(context)) return false;
+        if (trace.data->view.scan) pumpNative();
+        return !p.error;
+    }
+    // Before the CPU reads a surface itself (a rotated screen, or any frame
+    // the GPU did not take): what draws it has ended. The front end no longer
+    // waits for that on its own, see NativeView.
+    void finishNative() {
+        if (!onNative() || !enter(16000,urgent)) return;
+        (void)quietNative();
+        release();
+    }
+    bool presentNative(const FrameSource *s,bool cursor) {
+        if (!onNative() || !s || !s->memory || !s->hold || !s->drop || (s->layout!=1 && s->layout!=2) || !trace.stamp) return false;
+        const unsigned begin=trace.stamp();
+        unsigned rested=0;
+        if (!enter(4000,urgent)) return false;
+        auto &v=trace.data->view;
+        bool ok=false;
+        for (;;) {
+            pumpNative();
+            if (!nativeReady()) break;
+            if (!v.next.memory) {
+                unsigned code=4;
+                if (!v.scan && read(dpu.phase)!=InFlight) code=startNative(*s,begin);
+                if (code==4 && s->hold(s->memory)) {
+                    v.next=*s;v.nextAt=begin;
+                    count(NativeStats::Deferred);
+                    code=0;
+                }
+                ok=!code;
+                break;
+            }
+            // Two frames ahead of the panel already: this is the pace of the display.
+            if (trace.stamp()-begin>100000) break;
+            release();
+            if (!rested) rested=trace.stamp();
+            idle();
+            if (rest) rest(1000);
+            if (!enter(4000,urgent)) return false;
+        }
+        if (rested) waited(Stalls::Queue,rested,trace.stamp(),NativeStats::QueueUs,NativeStats::QueueMost);
+        if (ok) {
+            count(NativeStats::Queued);
+            if (cursor) ++p.cursorFrames;
+        }
+        count(NativeStats::SwapUs,trace.stamp()-begin);
+        release();
+        return ok;
+    }
     bool present(const uint8_t *src, uint64_t stride, uint8_t *back, uint8_t *gop,
                  unsigned width,unsigned height,unsigned row,bool previous,bool cursor=false,
                  const FrameSource *source=nullptr) {
@@ -791,6 +1161,7 @@ struct Broker {
             return false;
         }
         const unsigned begin=time();
+        if (!quietNative()) {++p.fallback;add(failed);release();return false;}
         if (read(dpu.phase)==InFlight) {
             const int done=advanceDisplay(true);
             if (done<0) {
@@ -828,7 +1199,9 @@ struct Broker {
         if (mapped) ++p.imports;
         else if (source) ++p.stageFallback;
         const bool fast=read(dpu.enabled)==2 && dpu.base && dpu.flip &&
-            (!mapped || (p.verifiedSource && dpu.recover && (!drawFrame || p.indexChecked)));
+            (!mapped || (p.verifiedSource && dpu.recover && (!drawFrame || p.indexChecked) &&
+                // rc22: the second frame of the native route proves the read through the caches, in the private copy.
+                (!onNative() || !p.proven || layout>2 || p.verifiedWB || trace.data->view.snoopOff)));
         const bool diff=!mapped && !fast && previous && p.frames;
         unsigned char rows[panelHeight/bandRows];
         // X1EGopDisplay::software scanout (upstream eaa3489): read each
@@ -862,7 +1235,7 @@ struct Broker {
                     trace.route=(metal ? 32u|(trace.data ? trace.data->storeRoutes[surfaceID&7]:0u):0u)|(mapped ? 64u:0u);
                     if (trace.data) for (unsigned i=0;i<20;i++)
                         trace.data->active.field[i]=metal ? trace.data->pending[surfaceID&7].field[i]:0;
-                    trace.shaders=p.layerWS;
+                    trace.shaders=onNative() ? read(trace.data->native.v[NativeStats::Completed]):p.layerWS;
                     trace.epoch=read(round);
                     if (!async && trace.stamp) trace.latch(time());
                     if (async) {
@@ -881,6 +1254,7 @@ struct Broker {
                 }
             }
             if (!ok) {resetDisplay(12);++p.fallback;add(failed);}
+            if (!ok && mapped && !p.error) (void)unpin(context);
             p.stageUs+=fetched-started;
             const unsigned end=time();
             p.publishUs+=end-sent;
@@ -956,7 +1330,11 @@ struct Broker {
             }
             if (ok && metal) ++p.wsMatch;
             p.publishUs+=time()-publish;
-        } else {++p.fallback;add(failed);}
+        } else {
+            ++p.fallback;add(failed);
+            // A refused comparison is no fault of the GPU's: the surface goes back.
+            if (mapped && !p.error) (void)unpin(context);
+        }
         unsigned elapsed=time()-begin;
         if (mapped && p.imports==1) p.firstUs=elapsed;
         p.wallUs+=elapsed;

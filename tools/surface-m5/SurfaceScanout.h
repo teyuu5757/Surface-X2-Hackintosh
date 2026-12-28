@@ -38,7 +38,104 @@ struct SurfaceScanout {
     m7::Broker *broker = nullptr;
     bool gpuShadow = false, hwCursor = false;
     bool pending = false, visiblePosted = false, newer = false;
+    bool carrying = false;
     unsigned retries = 0;
+    // rc26, on the native route. A pointer that moves by itself is sent at once,
+    // as XnuDisplay::moveCursor does (sqlsec eaa3489), and the next one when it
+    // is on the panel. rc25 sent it only in the last 1.6 ms before a refresh and
+    // looked once whether it had landed: a timer a millisecond late, or a
+    // panel that takes the flush at another line than assumed, cost a refresh.
+    //
+    // While frames come, the pointer still waits for the next of them (carry()),
+    // but no longer than until HOLD microseconds are left. A flip that comes later
+    // joins it (DisplayEngine.h), so neither costs the other a refresh.
+    static constexpr unsigned pointerHold = 10500, refreshUs = 16667;
+    void follow() {
+        if (!broker || !broker->trace.data) return;
+        auto &d=broker->trace.data->pointer;
+        d.who=this;
+        d.carry=[](void *p) {static_cast<SurfaceScanout *>(p)->carry();};
+        d.idle=[](void *p) {(void)static_cast<SurfaceScanout *>(p)->pointerTurn();};
+    }
+    bool paced() const {
+        if (!broker || !broker->trace.data || !broker->nativeReady()) return false;
+        const auto &d=broker->trace.data->pointer;
+        return d.edge && d.load && d.carry;
+    }
+    bool moved() const {
+        return newer || (layer && layer->advertised && __atomic_load_n(&layer->pending,__ATOMIC_ACQUIRE));
+    }
+    bool pointerWaits() const {return paced() && hwCursor && (pending || moved());}
+    // Microseconds that the pointer still waits for a frame.
+    unsigned held() const {
+        if (!paced()) return 0;
+        const auto &d=broker->trace.data->pointer;
+        const bool flipping=broker->nativePending() ||
+            (d.landed && broker->trace.stamp && broker->trace.stamp()-d.landed<refreshUs+refreshUs/4);
+        const unsigned left=flipping ? d.edge(broker->dpu.board):0;
+        return left>pointerHold ? left-pointerHold:0;
+    }
+    // The pointer is written now, with the moves up to here.
+    void sent() {
+        if (!layer || !broker->trace.data) return;
+        broker->trace.data->pointer.since=layer->taken;
+        layer->taken=0;
+    }
+    // From the engine, before it writes a flip.
+    void carry() {
+        if (carrying || !broker || !broker->onNative() || !ready || !hwCursor) return;
+        auto &d=broker->dpu;
+        carrying=true;
+        // The engine has seen the flush before this one end.
+        if (pending) {
+            pending=false;
+            m7::Broker::add(visiblePosted ? d.moves:d.hidden);
+            if (broker->trace.stamp) broker->trace.data->pointer.arrived(broker->trace.stamp());
+        }
+        if (layer && layer->advertised) layer->applyMotion(*this);
+        const bool show=cursorVisible && cw && ch;
+        auto &link=broker->trace.data->pointer;
+        if (newer && link.load && link.load(d.board,cursor,x,y,cw,ch,show)) {
+            newer=false;
+            link.riding=show ? 1:2;
+            sent();
+        }
+        carrying=false;
+    }
+    // On the display's thread, also while that waits. Microseconds until it
+    // wants to be called again, 0: not before something moves.
+    unsigned pointerTurn() {
+        if (carrying || !hwCursor || !paced()) return 0;
+        const unsigned next=pointerNext();
+        if (next || !layer) return next;
+        // A move from here on wakes this thread; one that came just before is seen here.
+        __atomic_store_n(&layer->asleep,1u,__ATOMIC_SEQ_CST);
+        return moved() ? 200:0;
+    }
+    unsigned pointerNext() {
+        auto &d=broker->dpu;
+        if (m7::Broker::read(d.phase)==m7::Broker::InFlight) return moved() ? 400:0;
+        const auto &link=broker->trace.data->pointer;
+        if (pending) {
+            const int result=d.poll(d.board);
+            // serviceCursor() counts how long that takes.
+            if (!result) return link.due ? link.due(d.board):400;
+            settle(result);
+            if (!hwCursor) return 0;
+        }
+        if (!moved()) return 0;
+        if (const unsigned wait=held()) return wait+20;
+        if (layer && layer->advertised) layer->applyMotion(*this);
+        if (newer) drawCursor(false);
+        if (!hwCursor) return 0;
+        return pending && link.due ? link.due(d.board):400;
+    }
+    void settle(int result) {
+        pending=false;
+        if (result<=0) {leaveHardware(14);drawCursor(false);return;}
+        m7::Broker::add(visiblePosted && result==1 ? broker->dpu.moves:broker->dpu.hidden);
+        if (broker->trace.data && broker->trace.stamp) broker->trace.data->pointer.arrived(broker->trace.stamp());
+    }
     // Position changes coalesce while the previous glyph is in flight.
     // Only the display timer advances the timeout, never the input rate.
     void serviceCursor() {
@@ -54,9 +151,7 @@ struct SurfaceScanout {
         if (!m7::Broker::read(d.enabled)) {pending=hwCursor=false;return;}
         const int result=d.poll(d.board);
         if (!result && ++retries<4) return;
-        pending=false;
-        if (result<=0) {leaveHardware(14);drawCursor(false);return;}
-        m7::Broker::add(visiblePosted && result==1 ? d.moves:d.hidden);
+        settle(result);
         if (newer) drawCursor(false);
     }
     void leaveHardware(unsigned why=0) {
@@ -129,12 +224,15 @@ struct SurfaceScanout {
             auto &d=broker->dpu;
             if (restore && hwCursor) return;
             if (!restore && d.pointer) {
-                if (pending || m7::Broker::read(d.phase)==m7::Broker::InFlight) {newer=true;return;}
+                if (pending || carrying || m7::Broker::read(d.phase)==m7::Broker::InFlight ||
+                    (hwCursor && held())) {newer=true;return;}
                 const bool show=cursorVisible && cw && ch;
                 newer=false;
                 if (d.pointer(d.board,cursor,x,y,cw,ch,show)) {
                     if (d.poll) {
                         pending=true;
+                        sent();
+                        if (broker->trace.data && broker->trace.data->pointer.pace) ++broker->trace.data->pointer.pace->alone;
                         visiblePosted=show;
                         retries=0;
                     } else m7::Broker::add(show ? d.moves:d.hidden);
@@ -200,10 +298,26 @@ struct SurfaceScanout {
         drawCursor(false);
     }
 
+#ifdef SURFACE_M7
+    // rc22. Hands a frame of the native route to the GPU, behind the commands
+    // that draw it, and does not wait. No pointer to its pixels is needed.
+    bool presentQueued(const Pixels &frame, const Pixels *pointer)
+    {
+        if (!broker || !ready || !gpuShadow || !frame.source.memory) return false;
+#ifdef M6_TABLET
+        if (turns) return false;
+#endif
+        const bool visible = pointer ? (pointer->w && pointer->h) : (cursorVisible && cw && ch);
+        return broker->presentNative(&frame.source, visible);
+    }
+#endif
+
     // Null layer leaves its old contents intact. An explicit empty
     // pointer layer hides the cursor. No source pointer survives the call.
-    void present(const Pixels *frame, const Pixels *pointer, int32_t px, int32_t py)
+    // QUEUED: presentQueued() has taken the frame already.
+    void present(const Pixels *frame, const Pixels *pointer, int32_t px, int32_t py, bool queued = false)
     {
+        (void)queued; // only the builds with a GPU have presentQueued()
         if (frame) {
             bool copied = false;
 #ifdef SURFACE_M7
@@ -217,7 +331,8 @@ struct SurfaceScanout {
                 if (turns) m7::Broker::add(broker->rotated);
                 else
 #endif
-                    copied = broker->present(frame->bytes,frame->stride,desktop,output,
+                if (queued) copied = true;
+                else copied = broker->present(frame->bytes,frame->stride,desktop,output,
                                              width,height,row,previous,visible,
                                              frame->source.memory ? &frame->source:nullptr);
                 if (previous && copied && cursorVisible && cw && ch) drawCursor(true);

@@ -5,6 +5,7 @@
 #pragma once
 #include "DisplayEngine.h"
 #include "DisplayDomain.h"
+#include "../surface-m6/DisplayMap.h"
 #include "../surface-m6/ProbeKernel.h"
 #include "../surface-m6/WifiStage2.h"
 
@@ -37,6 +38,32 @@ struct ScanBoard {
     }
     bool live() {
         return clocks() && smmu.data && (get(0x39000)&1) && domain.live();
+    }
+    // The object that holds all this has no room for pointers of its own.
+    void carry() {
+        auto *d=owner ? owner->trace.data:nullptr;
+        if (d && d->pointer.carry) d->pointer.carry(d->pointer.who);
+    }
+    void saw(unsigned what,unsigned line) {
+        auto *d=owner ? owner->trace.data:nullptr;
+        if (d && d->pointer.pace) d->pointer.pace->saw(what,line);
+    }
+    // The tick of the display: microseconds until the next, 0 if the panel does
+    // not say.
+    unsigned tick() {
+        auto *d=owner ? owner->trace.data:nullptr;
+        if (!d || !d->pointer.pace || !owner->trace.stamp || !Broker::read(owner->dpu.enabled) || !live()) return 0;
+        auto &c=d->pointer.pace->clock;
+        const unsigned width=get(0x39008)>>16;
+        c.total=display.total;
+        c.start=width ? get(0x3901c)/width:0;
+        // The line belongs to the frame only if that did not move meanwhile.
+        const unsigned frame=get(display.frame),line=get(display.line),at=owner->trace.stamp();
+        if (get(display.frame)!=frame || line>=c.total) return 0;
+        c.observe(at,frame,line);
+        const unsigned left=c.next(line,panelHeight);
+        c.locked+=left!=0;
+        return left;
     }
     unsigned glyphAddress(unsigned n) const {return store+n*65536;}
     void upload(unsigned n,const uint8_t *src,unsigned w,unsigned h,unsigned pitch) {
@@ -128,6 +155,9 @@ struct ScanBoard {
         if (owner->dark() || Broker::read(owner->terminating)) return 29;
         if (!display.timing(d.beam)) return d.beam.attempt ? 26:27;
         d.counter=(d.beam.after&3)|4;
+        static_assert(surface6::DisplayMap::covers(surface6::DisplayMap::dpu+0x39000,PointerPace::intfRegs));
+        if (auto *pace=owner->trace.data ? owner->trace.data->pointer.pace:nullptr)
+            for (unsigned i=0;i<14;i++) pace->intf[i]=get(0x39000+PointerPace::intfRegs[i]);
         d.base=display.first;
         d.mode=d.room;
         return 0;
@@ -153,6 +183,13 @@ struct ScanBoard {
             int result=plane.poll();
             return result==1 && !plane.visible ? 2:result;
         };
+        auto *link=b.trace.data ? &b.trace.data->pointer:nullptr;
+        if (link) link->load=[](void *p,const uint8_t *src,int x,int y,unsigned w,unsigned h,bool v) {
+            return static_cast<ScanBoard *>(p)->display.load(src,x,y,w,h,v);
+        };
+        if (link) link->edge=[](void *p) {return static_cast<ScanBoard *>(p)->display.edgeIn();};
+        if (link) link->due=[](void *p) {return static_cast<ScanBoard *>(p)->display.dueIn();};
+        if (link) link->tick=[](void *p) {return static_cast<ScanBoard *>(p)->tick();};
         d.flip=[](void *p,unsigned n) {return static_cast<ScanBoard *>(p)->display.flip(n);};
         d.post=[](void *p,unsigned n) {return static_cast<ScanBoard *>(p)->display.post(n);};
         d.retire=[](void *p,bool wait) {return static_cast<ScanBoard *>(p)->display.retire(wait);};

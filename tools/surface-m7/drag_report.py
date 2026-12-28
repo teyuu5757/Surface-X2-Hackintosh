@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Evaluate r30 and rc1–rc21 SurfaceDrag observations. Timing alone never proves composition."""
+"""Evaluate r30 and rc1–rc27 SurfaceDrag observations. Timing alone never proves composition."""
 import argparse
 import bisect
 import json
@@ -145,7 +145,7 @@ def command_costs(samples, count):
 
 
 def interval(frames, moves, start, end, hz, gaps, counters, costs):
-    valid, unmatched, cpu, mixed, missing = [], 0, 0, 0, 0
+    valid, unmatched, cpu, mixed, missing, native = [], 0, 0, 0, 0, 0
     measured=[]
     to_submit, to_confirm = [], []
     previous = bisect.bisect_left(moves, start)
@@ -166,7 +166,10 @@ def interval(frames, moves, start, end, hz, gaps, counters, costs):
         valid.append(confirm)
         if costs is not None and seq in costs:
             measured.append(costs[seq])
-        if not route & 32 or not route & 31:
+        # rc24: 64 alone is a frame of the native route, copied to the panel by the GPU behind its rendering.
+        if route == 64:
+            native += 1
+        elif not route & 32 or not route & 31:
             missing += 1
         if route & 30:
             cpu += 1
@@ -200,7 +203,9 @@ def interval(frames, moves, start, end, hz, gaps, counters, costs):
         review.append("unattributed final store")
     if cpu:
         review.append("CPU work indicated by final store")
-    if delta is None:
+    if native and native==len(valid):
+        pass    # the counters are the other route's: nobody sends them here
+    elif delta is None:
         review.append("missing WindowServer counters")
     else:
         if any(delta[k] for k in ("failed","drawerr","dispatcherr","copyerr","miperr","skipped","cmderr")):
@@ -218,15 +223,26 @@ def interval(frames, moves, start, end, hz, gaps, counters, costs):
                 thirds=thirds, windowserver=counts, shader_progress_all_thirds=sustained,
                 move_to_submit=latency(to_submit), submit_to_confirmation=latency(to_confirm),
                 review=review,
-                unmatched=unmatched, observed_cpu_routes=cpu, observed_gpu_routes=mixed,
+                unmatched=unmatched, observed_cpu_routes=cpu, observed_gpu_routes=mixed, native_route_updates=native,
                 unknown_routes=missing, first_wait_ms=start_ms, tail_ms=end_ms,
                 over16_pct=100*sum(d > 16 for d in deltas)/len(deltas) if deltas else None,
                 stalls50=sum(d > 50 for d in deltas+[start_ms, end_ms]),
                 tier_b=grade("b"), tier_a=grade("a"))
 
 
+def panel(frames, start, end, hz):
+    """Every flip in the time, whatever moved. While the user drags, AppKit
+    reports a move ten times a second (rc24 on the Surface), and counting one
+    update for each made 7 FPS of 35."""
+    shown = [f[2] for f in frames if start <= f[2] <= end]
+    deltas = [(b-a)/1000 for a, b in zip(shown, shown[1:])]
+    return dict(flips=len(shown), flips_per_second=len(shown)*1e6/(end-start), intervals=pacing["interval_stats"](deltas, hz),
+                pauses=[dict(at_us=b, after_start_s=round((b-start)/1e6, 3), ms=round((b-a)/1000, 1))
+                        for a, b in zip(shown, shown[1:]) if b-a >= 30000])
+
+
 def analyze(data):
-    require(isinstance(data, dict) and data.get("version") in (30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51))
+    require(isinstance(data, dict) and data.get("version") in range(30, 58))
     start,end,manual,release,misses = (data.get(k) for k in ("start","end","manual","release","misses"))
     hz=data.get("hz")
     require(type(hz) in (int,float) and 1 < hz <= 240)
@@ -269,11 +285,13 @@ def analyze(data):
     result=dict(gaps=gaps, target_hz=hz,
                 automatic=interval(frames,moves,start,end,hz,gaps,counters,costs), manual=None,
                 evidence="motion-correlated DPU timing only", visual_and_gpu_verified=False)
+    result["automatic"]["panel"]=panel(frames,start,end,hz)
     result["sampling"]={k:data[k] for k in ("polls","poll_us","max_poll_us","display_hz","screen_pt",
                                              "scale","window_pt","motion","initially_active") if k in data}
     result["counter_scope"]="WindowServer cumulative samples, reported with ~1 s delay"
     if manual and release>manual:
         result["manual"]=interval(frames,moves,manual,release,hz,gaps,counters,costs)
+        result["manual"]["panel"]=panel(frames,manual,release,hz)
         result["manual"]["duration_s"]=(release-manual)/1e6
         result["manual"]["later_moves"]=len(moves)-bisect.bisect_right(moves,release)
     return result

@@ -95,8 +95,8 @@ struct Journal {
                 // earlier session, including an interrupted recovery.
                 err=EEXIST;
                 for (;slot<2048 && err==EEXIST;slot++) {
-                    if (!slot) snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-rc21.log",mount);
-                    else snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-rc21-%04u.log",mount,slot);
+                    if (!slot) snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-rc27.log",mount);
+                    else snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-rc27-%04u.log",mount,slot);
                     // rc12: readable by the user, so that a field read needs no
                     // administrator. Counts, register values and addresses inside
                     // the GPU's own window; no names, hashes or program data.

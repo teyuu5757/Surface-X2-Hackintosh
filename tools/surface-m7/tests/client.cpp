@@ -172,6 +172,20 @@ int main() {
         assert(app.call(33,req)==kIOReturnNotReady);
         b.trace.data=&traceData;
         assert(!app.call(33,req) && !reply[0]);
+        // rc24: beside the native route it tells times and does nothing else.
+        IOService panel;
+        SurfaceMetalClient reader;
+        name="SurfaceDrag";
+        reader.connect(b,&panel,true);reader.attached();
+        IOExternalMethodArguments hello{};
+        uint64_t live=0;
+        hello.scalarOutput=&live;hello.scalarOutputCount=1;
+        const unsigned received=b.received;
+        assert(!reader.externalMethod(0,&hello,nullptr,nullptr,nullptr) && live==1 && !reader.externalMethod(33,&req,nullptr,nullptr,nullptr));
+        for (unsigned op=1;op<64;op++) if (op!=33 && op!=34 && op!=35)
+            assert(reader.externalMethod(op,&req,nullptr,nullptr,nullptr)==kIOReturnNotPermitted);
+        assert(b.received==received && !reader.clientClose());
+        reader.free();
         // Only real in-flight main flips publish a receipt. Poll successes,
         // timeouts, cancellations and a second harvest cannot add frames.
         Broker sample{};

@@ -38,6 +38,8 @@ if [[ ! -d $OUT/mesa ]]; then
   find . -name '*.rej' -delete
   git apply $UP/turnip-empty-scissor.patch
   git apply $HERE/patches/0001-turnip-darwin-kmd-on-mesa-bbeb2dc.patch
+  git apply $HERE/patches/0002-turnip-tell-the-kernel-of-threaded-submission.patch
+  git apply $HERE/patches/0003-turnip-cut-a-long-submission-between-command-buffers.patch
 fi
 # Copied only when it differs: a new date on it would build the driver again, and the binary carries the dates of its object files.
 cmp -s $ROOT/tools/stage1-kc/native-gpu/NativeAdrenoABI.h $OUT/abi/NativeAdrenoABI.h || cp $ROOT/tools/stage1-kc/native-gpu/NativeAdrenoABI.h $OUT/abi/

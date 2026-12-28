@@ -31,16 +31,24 @@ constexpr unsigned nativeRoots=nativeWindow>>30;       // one L2 table for each 
 // page of the display's jobs stays as those jobs expect it.
 constexpr unsigned nativeReserved=0x100000, nativeUser=nativeVA+nativeReserved;
 constexpr unsigned nativeEpilogue=nativeVA, nativeEpilogueWords=4, nativeStatus=nativeVA+page;
-constexpr unsigned nativeLeafTables=nativeWindow/(512*page), nativePoolPages=nativeRoots+nativeLeafTables+2;
-constexpr unsigned nativePoolBytes=nativePoolPages*page;
+constexpr unsigned nativeLeafTables=nativeWindow/(512*page), nativeFrameHead=24;     // words of a frame before the client's
 static_assert(nativeRoots==3 && nativeLeafTables==1536 && !(nativeVA&0x3fffffff) && nativeVA>=0x40000000 &&
               uint64_t(nativeVA)+nativeWindow==1ull<<32);
 // One cache line each.
 constexpr unsigned nativeStamp=nativeStatus, nativeBvStamp=nativeStatus+64, nativeDone=nativeStatus+128;
 constexpr unsigned nativeMostCalls=128, nativeMostWords=0xfffff;
-constexpr unsigned nativeFrameWords(unsigned calls) {return 64+4*calls;}
+constexpr unsigned nativeFrameWords(unsigned calls) {return 63+4*calls;}
 static_assert(nativeFrameWords(nativeMostCalls)+90+maxPacketWords<(shadow-ring)/8);
 
+// rc23. Applications: each has two entries of the same L1 table to itself,
+// from 4 GiB on, 2 GiB of addresses. Upstream eaa3489 X1EAdrenoService.cpp gives
+// every process a slice of one address space in the same way (1 to 7 GiB, 64
+// slices). As there, the slices keep clients from colliding and not from each
+// other's pages: commands are not inspected, and one table serves all.
+constexpr unsigned nativeAppRoots=2, nativeAppFirst=4;
+constexpr uint64_t nativeAppBytes=uint64_t(nativeAppRoots)<<30;
+constexpr uint64_t nativeAppVA(unsigned app) {return uint64_t(nativeAppFirst+(app-1)*nativeAppRoots)<<30;}
+static_assert(nativeAppVA(1)==1ull<<32 && nativeAppVA(NativeApps::most)+nativeAppBytes<=1ull<<39);
 struct NativeReg { unsigned pipe, reg, value; };
 constexpr NativeReg nativeRegs[]={
     {0,0xb606,0x00000000}, {0,0xb607,0x3fe05ff4}, {0,0xb608,0x3fa0ebee}, {0,0xb609,0x3f5193ed},
@@ -148,13 +156,24 @@ enum : unsigned { NativeFrameCalls=1, NativeFrameEpilogue=2, NativeFrameFlush=4,
                   // Surface rc9 read back older memory where direct rendering had drawn.
                   NativeFrameKeep=16, NativeFrameMask=31 };
 
-// The words around the client's command buffers. BR and BV are reset to a
-// common state before and after, the GPU's caches forget what they held of
-// pages that may have been remapped, and three words report the end: BV's
-// timestamp, BR's timestamp once BV has finished, and a plain write after
-// the kernel's own closing commands.
+// The words around the client's command buffers. The GPU's caches forget what
+// they held of pages that may have been remapped, and three words report the
+// end: BV's timestamp, BR's timestamp once BV has finished, and a plain write
+// after the kernel's own closing commands.
+//
+// rc24. What BR and BV wait for each other by is reset where the GPU goes from
+// one client to another (FRESH), and only behind the end of the frame before.
+// Mainline Linux does it so (a6xx_gpu.c, a6xx_set_pagetable(), read as a
+// specification): nothing for the context it had, otherwise CP_WAIT_TIMESTAMP
+// for the submission before and then the reset. Upstream eaa3489
+// X1EAdrenoCp.cpp has one table for all and never resets. Until rc23 each frame
+// did it twice, the second time right behind an end that was still on its way.
+// While the GPU was idle between frames (to rc21) nothing could come of that;
+// rc22 and rc23, frame behind frame, froze. Turnip notes that the offset this
+// clears can hang the GPU while it is zero (tu_queue.cc). That this was the
+// cause is inferred, not measured. The frame has the same length either way.
 inline unsigned nativeFrame(unsigned *w,unsigned room,const NativeCall *calls,unsigned count,unsigned sequence,
-                            unsigned parts=NativeFrameAll) {
+                            unsigned parts=NativeFrameAll,bool fresh=true) {
     if (!w || !calls || !count || count>nativeMostCalls || !sequence || room<nativeFrameWords(count) ||
         (parts&~unsigned(NativeFrameMask))) return 0;
     constexpr unsigned sync=1u<<31, br=1, bv=2, both=3, stampEvent=0x08000031;
@@ -162,12 +181,18 @@ inline unsigned nativeFrame(unsigned *w,unsigned room,const NativeCall *calls,un
     const auto thread=[&](unsigned which) {w[n++]=packet(0x17,1);w[n++]=which;};
     const auto event=[&](unsigned which) {w[n++]=packet(0x46,1);w[n++]=which;};
     const auto reset=[&] {
+        if (!fresh) {
+            w[n++]=packet(0x10,10);
+            for (unsigned i=0;i<10;i++) w[n++]=0;
+            return;
+        }
+        w[n++]=packet(0x14,4);w[n++]=0;w[n++]=nativeStamp;w[n++]=0;w[n++]=sequence-1;
         // CP_RESET_CONTEXT_STATE: on-chip timestamps, the resource table, the
         // BV/BR counters and the global and local timestamps.
         thread(sync|both);w[n++]=packet(0x1f,1);w[n++]=0xf;thread(sync|both);
     };
-    const auto call=[&](unsigned iova,unsigned words) {
-        w[n++]=packet(0x3f,3);w[n++]=iova;w[n++]=0;w[n++]=words;
+    const auto call=[&](uint64_t iova,unsigned words) {
+        w[n++]=packet(0x3f,3);w[n++]=unsigned(iova);w[n++]=unsigned(iova>>32);w[n++]=words;
     };
     thread(sync|br);
     if (parts&NativeFrameReset) reset();
@@ -193,7 +218,6 @@ inline unsigned nativeFrame(unsigned *w,unsigned room,const NativeCall *calls,un
     thread(both);
     // No draw state of the client may reach a job of the display.
     if (parts&NativeFrameEpilogue) call(nativeEpilogue,nativeEpilogueWords);
-    if (parts&NativeFrameReset) reset();
     thread(sync|br);
     w[n++]=packet(0x3d,3);w[n++]=nativeDone;w[n++]=0;w[n++]=sequence;
     w[n++]=packet(0x12,0);w[n++]=packet(0x26,0);
@@ -207,36 +231,44 @@ inline void nativeEpilogueCommands(unsigned *w) {
 
 // The page tables of the window: its L2 tables (one for each L1 entry) and
 // all of their L3 tables, linked once. A leaf is a page of a buffer of the
-// client, or empty.
-template<class Pool> struct NativeSpace {
+// client, or empty. KERNEL: the first megabyte holds the kernel's two pages.
+template<class Pool,unsigned Roots=nativeRoots,bool Kernel=true> struct NativeSpace {
+    static constexpr uint64_t window=uint64_t(Roots)<<30;
+    static constexpr unsigned leafTables=Roots*512, reserved=Kernel ? nativeReserved:0;
+    static constexpr unsigned usedPages=Roots+leafTables+(Kernel ? 2:0);
+    // Behind the tables, never mapped: the sorted page numbers of the pool.
+    static constexpr unsigned ownPages=(usedPages*4+page-1)/page+1, poolPages=usedPages+ownPages, poolBytes=poolPages*page;
+    static_assert(poolPages*4<=ownPages*page);
+    uint64_t base=nativeVA;
     Pool pool{};
     bool ready=false;
     unsigned pages=0;
     bool held=false;                        // the pool is allocated
-    uint32_t own[nativePoolPages]{};        // sorted page numbers of the pool
+    uint32_t *own() {return static_cast<uint32_t *>(pool.ptr(usedPages*page));}
     uint64_t *l2(unsigned r) {return static_cast<uint64_t *>(pool.ptr(r*page));}
-    uint64_t *l3(unsigned i) {return static_cast<uint64_t *>(pool.ptr((nativeRoots+i)*page));}
-    unsigned *commands() {return static_cast<unsigned *>(pool.ptr((nativeRoots+nativeLeafTables)*page));}
-    unsigned *status() {return static_cast<unsigned *>(pool.ptr((nativeRoots+1+nativeLeafTables)*page));}
+    uint64_t *l3(unsigned i) {return static_cast<uint64_t *>(pool.ptr((Roots+i)*page));}
+    unsigned *commands() {return static_cast<unsigned *>(pool.ptr((Roots+leafTables)*page));}
+    unsigned *status() {return static_cast<unsigned *>(pool.ptr((Roots+1+leafTables)*page));}
     // The table of L1 entry (nativeVA>>30)+R.
     uint64_t root(unsigned r) {return pool.phys(r*page);}
     static bool usable(uint64_t pa) {return pa && !(pa&4095) && pa<1ull<<36;}
-    bool mine(uint64_t pa) const {
-        const uint32_t key=uint32_t(pa>>12);
-        unsigned lo=0,hi=nativePoolPages;
+    bool mine(uint64_t pa) {
+        const uint32_t key=uint32_t(pa>>12),*own=this->own();
+        unsigned lo=0,hi=poolPages;
         while (lo<hi) {
             const unsigned mid=lo+(hi-lo)/2;
             if (own[mid]<key) lo=mid+1;
             else hi=mid;
         }
-        return lo<nativePoolPages && own[lo]==key;
+        return lo<poolPages && own[lo]==key;
     }
     // FOREIGN(pa): the page belongs to somebody who must not be mapped.
     template<class Foreign> bool build(Foreign foreign) {
-        if (ready || held || !pool.allocate(nativePoolBytes)) return false;
+        if (ready || held || !pool.allocate(poolBytes)) return false;
         held=true;
-        memset(pool.ptr(0),0,nativePoolBytes);
-        for (unsigned i=0;i<nativePoolPages;i++) {
+        memset(pool.ptr(0),0,poolBytes);
+        uint32_t *own=this->own();
+        for (unsigned i=0;i<poolPages;i++) {
             const uint64_t pa=pool.phys(i*page);
             if (!usable(pa) || foreign(pa)) return false;
             const uint32_t key=uint32_t(pa>>12);
@@ -245,10 +277,12 @@ template<class Pool> struct NativeSpace {
             if (pos && own[pos-1]==key) return false;
             own[pos]=key;
         }
-        for (unsigned i=0;i<nativeLeafTables;i++) l2(i>>9)[i&511]=pool.phys((nativeRoots+i)*page)|3;
-        nativeEpilogueCommands(commands());
-        l3(0)[0]=pool.phys((nativeRoots+nativeLeafTables)*page)|metalReadOnly|panelXN;
-        l3(0)[1]=pool.phys((nativeRoots+1+nativeLeafTables)*page)|sharedPage|panelXN;
+        for (unsigned i=0;i<leafTables;i++) l2(i>>9)[i&511]=pool.phys((Roots+i)*page)|3;
+        if (Kernel) {
+            nativeEpilogueCommands(commands());
+            l3(0)[0]=pool.phys((Roots+leafTables)*page)|metalReadOnly|panelXN;
+            l3(0)[1]=pool.phys((Roots+1+leafTables)*page)|sharedPage|panelXN;
+        }
         ready=true;
         return true;
     }
@@ -260,29 +294,29 @@ template<class Pool> struct NativeSpace {
         held=false;
         return true;
     }
-    static bool inside(uint64_t iova,uint64_t bytes) {
-        return bytes && !((iova|bytes)&4095) && iova>=nativeUser && bytes<=nativeWindow-nativeReserved &&
-               iova-nativeUser<=nativeWindow-nativeReserved-bytes;
+    bool inside(uint64_t iova,uint64_t bytes) const {
+        const uint64_t from=base+reserved,room=window-reserved;
+        return bytes && !((iova|bytes)&4095) && iova>=from && bytes<=room && iova-from<=room-bytes;
     }
-    uint64_t &leaf(unsigned iova) {
-        const unsigned i=(iova-nativeVA)>>12;
+    uint64_t &leaf(uint64_t iova) {
+        const unsigned i=unsigned((iova-base)>>12);
         return l3(i>>9)[i&511];
     }
     // The tables that hold the leaves of a range, for cache maintenance.
-    void *tables(unsigned iova,unsigned bytes,unsigned &size) {
-        const unsigned first=(iova-nativeVA)>>21,last=(iova-nativeVA+bytes-1)>>21;
+    void *tables(uint64_t iova,unsigned bytes,unsigned &size) {
+        const unsigned first=unsigned((iova-base)>>21),last=unsigned((iova-base+bytes-1)>>21);
         size=(last-first+1)*page;
         return l3(first);
     }
     bool mapped(uint64_t iova,uint64_t bytes) {
-        if (!ready || !bytes || iova<nativeUser || iova-nativeVA>nativeWindow-bytes || bytes>nativeWindow) return false;
-        for (uint64_t at=iova&~4095ull;at<iova+bytes;at+=page) if (!leaf(unsigned(at))) return false;
+        if (!ready || !bytes || bytes>window || iova<base+reserved || iova-base>window-bytes) return false;
+        for (uint64_t at=iova&~4095ull;at<iova+bytes;at+=page) if (!leaf(at)) return false;
         return true;
     }
     // 0 done, 1 outside the window, 2 a page is in use, 3 a page cannot be mapped.
     // rc14: ACCESS is 1 for a page the GPU may write, and 2 for a leaf that
     // goes through the CPU's caches (borrowed pages, GpuMemory.h).
-    template<class Phys,class Foreign> unsigned map(unsigned iova,unsigned bytes,unsigned access,Phys phys,Foreign foreign) {
+    template<class Phys,class Foreign> unsigned map(uint64_t iova,unsigned bytes,unsigned access,Phys phys,Foreign foreign) {
         if (!ready || !inside(iova,bytes) || access>3) return 1;
         for (unsigned j=0;j<bytes;j+=page) if (leaf(iova+j)) return 2;
         for (unsigned j=0;j<bytes;j+=page) {
@@ -296,7 +330,7 @@ template<class Pool> struct NativeSpace {
         pages+=bytes/page;
         return 0;
     }
-    unsigned unmap(unsigned iova,unsigned bytes) {
+    unsigned unmap(uint64_t iova,unsigned bytes) {
         if (!ready || !inside(iova,bytes)) return 1;
         for (unsigned j=0;j<bytes;j+=page) if (!leaf(iova+j)) return 2;
         for (unsigned j=0;j<bytes;j+=page) leaf(iova+j)=0;

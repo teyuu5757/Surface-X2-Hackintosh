@@ -4,6 +4,7 @@
 #define M6_TABLET 1
 #include "../../surface-m5/SurfaceScanout.h"
 #include "../DisplayEngine.h"
+#include "../../surface-m6/DisplayMap.h"
 #include "../GpuMemory.h"
 #include <cassert>
 #include <cstdio>
@@ -13,9 +14,14 @@ using namespace m7;
 struct Registers {
     unsigned regs[0x46000/4]{};
     bool stuck=false, ticking=true, powered=true, arm=false, frozenLine=false;
-    unsigned writes=0,uploads=0;
-    unsigned &get(unsigned i) {assert(i<sizeof(regs) && !(i&3));return regs[i/4];}
+    unsigned writes=0,uploads=0,flushes=0,last=0;
+    unsigned &get(unsigned i) {assert(i<sizeof(regs) && surface6::DisplayMap::covers(surface6::DisplayMap::dpu+i));return regs[i/4];}
     bool live() {return powered;}
+    void (*carrier)(void *)=nullptr;
+    void *aim=nullptr;
+    void carry() {if (carrier) carrier(aim);}
+    unsigned seen[3]{},seenLine=0;
+    void saw(unsigned what,unsigned line) {++seen[what];seenLine=line;}
     void pause() {
         if (!ticking || (arm && get(0x390a8)!=3)) return;
         if (frozenLine) {++get(0x390ac);return;}
@@ -25,6 +31,7 @@ struct Registers {
     }
     void set(unsigned off,unsigned val) {
         ++writes;
+        if (off==0x15018) {++flushes;last=val;}
         get(off)=off==0x15018 && !stuck ? 0:val;
     }
     unsigned glyphAddress(unsigned i) const {return 0x90000000+65536*i;}
@@ -116,10 +123,61 @@ static void crossbarTest(bool shared) {
     r.pause();
     assert(d.retire(false)==1 && !d.post(1));
     assert(d.cursor(glyph,1432,1,16,16,true,true));
-    assert(d.post(2) && !d.issued && !d.retire(false));
+    // rc26: a flip that finds the pointer's flush pending joins it, in one word, and both land together.
+    const unsigned own=d.pending,joined=r.flushes,early=r.seen[1];
+    assert(own && d.dueIn() && d.post(2) && d.issued && d.active==2 && !d.pending && d.extra==own);
+    assert(r.flushes==joined+1 && r.last==(3|own) && r.seen[0]==1 && !d.retire(false) && r.seen[1]==early+1);
     r.pause();
-    assert(!d.retire(false) && d.issued && d.active==2);
-    assert(d.retire(true)==1 && d.restore());
+    assert(d.retire(false)==1 && r.seen[2] && d.poll()==1 && d.restore());
+    // Bits in the register that nobody here asked for: not ours to write over.
+    assert(d.cursor(glyph,1432,1,16,16,true,true));
+    r.get(0x15018)=1u<<20;
+    assert(!d.post(2));
+    r.get(0x15018)=0;
+    r.pause();
+    assert(d.poll()==1 && d.restore());
+    // rc25: the pointer in the flip's own flush. Not outside of it, not twice, and not where it does not fit.
+    struct Aim {SplitDisplay<Registers> *d;const uint8_t *glyph;int x;unsigned calls,w;bool taken;} aim{&d,glyph,1432,0,16,false};
+    assert(!d.load(glyph,1432,1,16,16,true));
+    r.aim=&aim;
+    r.carrier=[](void *p) {
+        auto &a=*static_cast<Aim *>(p);
+        ++a.calls;
+        a.taken=a.d->load(a.glyph,a.x,1,a.w,16,true);
+        assert(!a.taken || !a.d->load(a.glyph,a.x,1,a.w,16,true));
+    };
+    const unsigned flushes=r.flushes;
+    assert(d.post(1) && aim.calls==1 && aim.taken && r.flushes==flushes+1 && (r.last&3)==3 && (r.last&(1u<<11)) && (r.last&(1u<<17)));
+    assert(r.get(0x24010)==((1u<<16)|1432) && !d.cursor(glyph,9,1,16,16,true,true) && !d.retire(false));
+    r.pause();
+    assert(d.retire(false)==1 && d.owns() && d.visible && !d.extra);
+    // While the pointer's own flush is pending its registers are not touched, so it is not asked.
+    aim.x=700;
+    assert(d.cursor(glyph,600,1,16,16,true,true) && d.post(2) && aim.calls==1 && r.get(0x24010)==((1u<<16)|600));
+    r.pause();
+    assert(d.retire(false)==1);
+    // Moved only: no route change, so not that bit.
+    assert(d.post(1) && aim.calls==2 && r.get(0x24010)==((1u<<16)|700) && !(r.last&(1u<<17)));
+    r.pause();
+    assert(d.retire(false)==1 && d.post(2));
+    r.pause();
+    assert(d.retire(false)==1);
+    // The glyph the panel reads is not the one that was given: as for the pointer alone.
+    aim.x=701;
+    assert(d.post(1));
+    r.get(0x24014)^=65536;
+    r.pause();
+    assert(d.retire(false)<0);
+    r.get(0x24014)^=65536;
+    assert(d.retire(false)==1);
+    r.carrier=nullptr;
+    assert(d.cursor(nullptr,0,0,0,0,false) && d.post(2) && d.retire(true)==1);
+    // Time left until the refresh.
+    d.total=2000;r.get(0x390b0)=1500;
+    assert(d.edgeIn()==500*16667/2000+1);
+    r.get(0x390b0)=2000;
+    assert(!d.edgeIn());
+    r.get(0x390b0)=0;
     r.stuck=true;
     assert(d.post(1) && d.retire(true)<0 && !d.post(2));
     r.stuck=false;
