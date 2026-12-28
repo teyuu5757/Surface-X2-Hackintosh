@@ -1,6 +1,6 @@
 # Source layout
 
-The sources are in folders by what they do in the system: Wi-Fi is in `drivers/wifi/`, the GPU in `drivers/gpu/`, and their tests are in the folder of the same name below `tests/`. The [README](../../README.md) says what each folder is for.
+The sources are in folders by what they do in the system: Wi-Fi is in `drivers/wifi/`, the GPU in `drivers/gpu/`, and their tests are in the folder of the same name below `tests/`. The [README](../../README.en.md) says what each folder is for.
 
 M numbers are kept for the roadmap, milestones, Git history and tags, test records and earlier documents. They also remain in boot arguments, bundle identifiers, names of log files and folders below `build/`: changing those would affect booting or the decoding of earlier logs.
 

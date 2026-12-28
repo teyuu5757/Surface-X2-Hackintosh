@@ -1,6 +1,6 @@
 # 源码布局
 
-源码按操作系统的功能分目录：修 Wi-Fi 去 `drivers/wifi/`，修 GPU 去 `drivers/gpu/`，对应的测试在 `tests/` 下的同名目录。目录用途见 [README](../../README.zh-CN.md)。
+源码按操作系统的功能分目录：修 Wi-Fi 去 `drivers/wifi/`，修 GPU 去 `drivers/gpu/`，对应的测试在 `tests/` 下的同名目录。目录用途见 [README](../../README.md)。
 
 M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记录和历史文档。以下名字里的 M 编号没有改，因为改了会影响启动或旧日志的解码：启动参数、驱动标识、日志文件名，以及 `build/` 里的目录名。
 

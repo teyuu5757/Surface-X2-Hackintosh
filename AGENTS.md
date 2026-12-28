@@ -1,6 +1,6 @@
 # Notes for contributors and AI assistants
 
-Read in this order: `README.md` (or `README.zh-CN.md`), `docs/<lang>/changelog.md`, `docs/<lang>/source-layout.md` and `CONTRIBUTING.md`. `docs/<lang>/architecture.md`, `install.md` and `benchmarks.md` come from the upstream project and describe a Lenovo Yoga Slim 7x.
+Read in this order: `README.md` (Chinese; English in `README.en.md`), `docs/<lang>/changelog.md`, `docs/<lang>/source-layout.md` and `CONTRIBUTING.md`. `docs/<lang>/architecture.md`, `install.md` and `benchmarks.md` come from the upstream project and describe a Lenovo Yoga Slim 7x.
 
 Rules:
 1. Never write firmware partitions; never change BootOrder (use one-shot `BootNext`); keep the Windows and Linux fallback entries. Back up the ESP and GPT before touching them.
