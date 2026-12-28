@@ -47,11 +47,11 @@
 
 - **Surface 實機 [measured]**　完整 SKU 為 `Surface_Pro_13in_12th_Ed_Snapdragon_2076`，UEFI 版本為 `7.4560.155`。M1 測得 19.2 MHz 計數器和 2880 × 1920 的 BGRX8 顯示緩衝區。韌體入口為 `HCR_EL2=0x88000010`，支援 VHE，進入時 `E2H=0`。
 - **M2 實機 [measured]**　診斷畫面顯示 `CurrentEL=2 E2H=1 TGE=1 CPU=1 page=4096`、`arm_vm_init stage=3 crypto=4 GIC=1`。19.2 MHz 計時器觸發了 13 次 IRQ 26，核心依設計停在搜尋根裝置前。
-- **M3 實機 [measured]**　照片顯示 AMFI 與 Sandbox 已載入，`mockfs` 根磁碟唯讀，單核心、4 KiB 分頁。[測試 PID 1](tools/surface-m3/userspace/init.c) 在 EL0 執行 `/probe.bin`，XNU 與 `wait4` 的回收結果一致，均為 PID 2、狀態 `0x2a00`。兩個靜態程式無需 dyld 共享快取。尚未驗證連續三次實機冷開機。
+- **M3 實機 [measured]**　照片顯示 AMFI 與 Sandbox 已載入，`mockfs` 根磁碟唯讀，單核心、4 KiB 分頁。[測試 PID 1](userspace/probe/init.c) 在 EL0 執行 `/probe.bin`，XNU 與 `wait4` 的回收結果一致，均為 PID 2、狀態 `0x2a00`。兩個靜態程式無需 dyld 共享快取。尚未驗證連續三次實機冷開機。
 - **M4 實機 [measured]** 三組均顯示 `SURFACE M4 PASS`。12 個核心均收到計時器中斷和跨核心回呼，完成繫結工作。PID 1 讀到 12,288 MiB，全部 12 個子行程結束碼為 42、訊號為 0。
-- **M4 模擬 [measured]** QEMU 已通過[六組多核心測試](tools/surface-m4/profiles.py)。按鍵 6、7、8 僅在模擬器中驗證。
-- **M4 迴歸 [measured]**　[M4 測試套件](tools/surface-m4/tests/)通過 14 項主機測試和 31 次模擬開機，包含 9 次拒絕異常輸入、6 次額外的 12 GiB 複測和 1 次無偵錯器的 68 秒觀察。
-- **迴歸測試 [measured]**　2026-12-24 的 [M2 測試套件](tools/surface-m2/tests/)通過了 25 項主機單元測試和 25 項 QEMU 測試案例。[M3 測試套件](tools/surface-m3/tests/)通過了 13 項主機測試和 14 次 QEMU 開機，其中 8 次驗證異常輸入會遭拒。
+- **M4 模擬 [measured]** QEMU 已通過[六組多核心測試](platform/smp/profiles.py)。按鍵 6、7、8 僅在模擬器中驗證。
+- **M4 迴歸 [measured]**　[M4 測試套件](tests/smp/)通過 14 項主機測試和 31 次模擬開機，包含 9 次拒絕異常輸入、6 次額外的 12 GiB 複測和 1 次無偵錯器的 68 秒觀察。
+- **迴歸測試 [measured]**　2026-12-24 的 [M2 測試套件](tests/kernel/)通過了 25 項主機單元測試和 25 項 QEMU 測試案例。[M3 測試套件](tests/userspace/)通過了 13 項主機測試和 14 次 QEMU 開機，其中 8 次驗證異常輸入會遭拒。
 
 ## Surface 實測記錄
 
@@ -110,27 +110,23 @@
 
 | 路徑 | 用途 |
 | --- | --- |
-| [`tools/surface-probe/`](tools/surface-probe/) | Windows 蒐集工具和唯讀 EFI 探針 |
-| [`tools/stage1-kernel/surface_m2.py`](tools/stage1-kernel/surface_m2.py) | 單核 Apple 裝置樹（ADT）產生與驗證 |
-| [`patches/efi/surface-m2/`](patches/efi/surface-m2/) | DarwinBoot 交接、記憶體視窗和虛擬機測試修補檔 |
-| [`patches/xnu-surface-m2/`](patches/xnu-surface-m2/) | XNU 原生 EL2、開機階段標記和中斷處理 |
-| [`tools/surface-m2/`](tools/surface-m2/) | 核心建置、螢幕診斷打包和虛擬機核心集合 |
-| [`tools/surface-m2/tests/`](tools/surface-m2/tests/) | 主機單元測試、VHE 切換和 QEMU 迴歸測試 |
-| [`tools/surface-m3/`](tools/surface-m3/) | 測試 PID 1、探針、唯讀記憶體磁碟與三個開機選項的診斷套件 |
-| [`tools/surface-m4/`](tools/surface-m4/) | 核心群組設定、記憶體範圍檢查、九個開機選項的診斷套件與模擬測試 |
-| [`tools/surface-m5/`](tools/surface-m5/) | 雙埠 USB 桌面、APFS 開機、端點 0 記錄分析和 QEMU 測試 |
-| [`tools/surface-m6/`](tools/surface-m6/) | 平板驅動程式、Wi-Fi 啟動與掃描、藍牙及實機記錄分析 |
-| [`tools/surface-m7/`](tools/surface-m7/) | Adreno X2-85 識別、GMU 啟動、離屏測試與日誌解析 |
+| [`boot/`](boot/) | 開機程式的建置、修補和開機記憶體視窗 |
+| [`kernel/`](kernel/) | XNU 的修補和建置，核心集合的連結與檢查 |
+| [`platform/`](platform/) | ACPI 辨識、多核心、SMMU、開機交接記憶體、Surface 序列匯流排（SAM） |
+| [`drivers/`](drivers/) | 每類裝置一個目錄：GPU、顯示、USB、儲存、Wi-Fi、藍牙、觸控、感測器、電池、加密 |
+| [`userspace/`](userspace/) | 自行編譯的測試 PID 1、記憶體磁碟和信任快取 |
+| [`installer/`](installer/) | 開機磁碟和桌面的準備、打包與核對 |
+| [`diagnostics/`](diagnostics/) | 日誌解碼、拖曳視窗測試、硬體採集工具 |
+| [`scripts/`](scripts/) | 取得參考原始碼，建置和檢查一個候選版本 |
+| [`tests/`](tests/) | 主機測試和 QEMU 測試，按同樣的功能分目錄 |
+| [`third_party/`](third_party/) | 國光專案中 Surface 尚未使用的部分 |
+
+舊目錄與新目錄的對照見[原始碼配置](docs/zh-TW/source-layout.md)。
 
 在儲存庫根目錄以 Python 3.9 或更新版本執行主機單元測試。完整建置相依項目和模擬器測試案例見 [M2 驗證指南](docs/zh-TW/surface-m2.md)。結果畫面範例與實機驗收步驟見 [M3 指南](docs/zh-TW/surface-m3.md)。[M4 指南](docs/zh-TW/surface-m4.md)列出按鍵 4–9 對應的設定與逐核心驗收方法。
 
 ```sh
-python3 -m unittest discover -s tools/surface-m2/tests
-python3 -m unittest discover -s tools/surface-m3/tests
-python3 -m unittest discover -s tools/surface-m4/tests
-python3 -m unittest discover -s tools/surface-m5/tests
-python3 -m unittest discover -s tools/surface-m6/tests
-python3 -m unittest discover -s tools/surface-m7/tests
+zsh scripts/release/tests.sh
 ```
 
 > [!WARNING]
@@ -138,6 +134,6 @@ python3 -m unittest discover -s tools/surface-m7/tests
 
 ## 上游與授權
 
-本分支源自國光（sqlsec）的 [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh)。感謝 [UniXNU](https://github.com/UniXNU)、[macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)、[Snapintosh](https://github.com/Snapintosh)、[xnulinux](https://github.com/AFK-surf/xnulinux)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa) 和 [Apple XNU](https://github.com/apple-oss-distributions/xnu) 等上游專案。也感謝 [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[yzddmr6](https://github.com/yzddmr6)、[CyberK1911](https://github.com/CyberK1911) 和 [mccding](https://github.com/mccding) 的貢獻。更多來源見[相依項目清單](tools/fetch-refs.sh)。
+本分支源自國光（sqlsec）的 [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh)。感謝 [UniXNU](https://github.com/UniXNU)、[macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)、[Snapintosh](https://github.com/Snapintosh)、[xnulinux](https://github.com/AFK-surf/xnulinux)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa) 和 [Apple XNU](https://github.com/apple-oss-distributions/xnu) 等上游專案。也感謝 [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[yzddmr6](https://github.com/yzddmr6)、[CyberK1911](https://github.com/CyberK1911) 和 [mccding](https://github.com/mccding) 的貢獻。更多來源見[相依項目清單](scripts/fetch-refs.sh)。
 
 原創程式碼採用 [MIT 授權條款](LICENSE)。第三方程式碼保留各自的授權條款與著作權聲明，詳見 [NOTICE](NOTICE)。本儲存庫不散布 Apple 系統檔案或廠商韌體。

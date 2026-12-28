@@ -54,7 +54,7 @@ M5 的兼容性目标是通过软件兼容层和本地准备的系统镜像验�
 
 ```bash
 B="$PWD/build/surface-m5"
-T="$PWD/tools/surface-m5"
+T="$PWD/installer"
 mkdir -p "$B/empty-apps"
 sudo -v
 (
@@ -75,9 +75,9 @@ python3 -B "$T/desktop.py" "$D" --identity-only
 git clone --depth 1 --branch IONetworkingFamily-188 \
   https://github.com/apple-oss-distributions/IONetworkingFamily.git build/IONetworkingFamily-188
 export X1E_KC_PROFILE=26C60
-bash tools/surface-m2/prepare-kernel.sh --m5
-python3 -B tools/surface-m5/collection.py --virt-apfs --build-kernel
-python3 -B tools/surface-m5/collection.py --storage "$USB_REPORT"
+bash kernel/prepare-kernel.sh --m5
+python3 -B kernel/collection.py --virt-apfs --build-kernel
+python3 -B kernel/collection.py --storage "$USB_REPORT"
 ```
 
 将 `build/surface-m5/26C60/` 下的内核与两组 `m5.kc`、`record.json` 按原路径复制回 Mac，生成匹配的启动参数和设备树。
@@ -90,8 +90,8 @@ python3 -B "$T/desktop.py" "$D" --storage "$USB_REPORT"
 将各自的 `SurfaceM5.h` 同步至 Linux 对应目录，再构建 EFI。
 
 ```bash
-X1E_KC_PROFILE=26C60 bash tools/build-unixnu-efi.sh --surface-m5-virt-apfs
-X1E_KC_PROFILE=26C60 bash tools/build-unixnu-efi.sh --surface-m5-storage
+X1E_KC_PROFILE=26C60 bash boot/build-unixnu-efi.sh --surface-m5-virt-apfs
+X1E_KC_PROFILE=26C60 bash boot/build-unixnu-efi.sh --surface-m5-storage
 ```
 
 取回对应的 `efi/`，在 Mac 上生成两组独立的单入口 ESP，先保留已有输出目录。
@@ -106,8 +106,8 @@ cp -c "$D" "$B/26C60/virt-apfs/mac-26C60-virt.img"
 在有 `sgdisk`（gdisk）和 `mtools` 的 Linux 环境对共享的映像副本执行以下命令。组装工具保留安装器的三个 GPT 分区及 ID，追加 512 MiB ESP，逐项读回校验启动文件。
 
 ```bash
-python3 -B tools/surface-m5/desktop_disk.py "$D" "$B/26C60/storage/surface-m5-26C60.img" "$B/26C60/storage/esp"
-python3 -B tools/surface-m5/desktop_disk.py "$D" "$B/26C60/virt-apfs/mac-26C60-virt.img" "$B/26C60/virt-apfs/esp"
+python3 -B installer/desktop_disk.py "$D" "$B/26C60/storage/surface-m5-26C60.img" "$B/26C60/storage/esp"
+python3 -B installer/desktop_disk.py "$D" "$B/26C60/virt-apfs/mac-26C60-virt.img" "$B/26C60/virt-apfs/esp"
 ```
 
 在 Mac 上记录 Surface 诊断镜像的 SHA-256 摘要。
@@ -119,7 +119,7 @@ python3 -B tools/surface-m5/desktop_disk.py "$D" "$B/26C60/virt-apfs/mac-26C60-v
 QEMU 从虚拟 USB 映像自带的 ESP 启动，测试程序只对临时副本开放写入。
 
 ```bash
-python3 -B tools/surface-m5/tests/run_desktop.py "$EDK2_CODE" "$B/26C60/virt-apfs/mac-26C60-virt.img" --timeout 2400 --seconds 1800
+python3 -B tests/system/run_desktop.py "$EDK2_CODE" "$B/26C60/virt-apfs/mac-26C60-virt.img" --timeout 2400 --seconds 1800
 ```
 
 进行桌面交互验收时，在测试命令中加入 `--gui --timeout 7200`。测试程序通过输出目录下的 `events.json` 接收 QMP USB 键鼠事件批次。确认可见桌面和 USB 交互后，在本机输出目录创建 `desktop-ready`，开始计持续运行时间。在观察期间通过虚拟机键盘将 `surface-m5-desktop` 和换行写入 `~/m5-gui.txt`，结束后只读挂载虚拟机的 Data 卷校验该文件。
@@ -128,7 +128,7 @@ python3 -B tools/surface-m5/tests/run_desktop.py "$EDK2_CODE" "$B/26C60/virt-apf
 
 [measured] 2026-12-24，Surface 2076 从直连的 T5 启动 26C60，内屏显示 Finder 菜单和 macOS 壁纸。同一次启动的后续照片显示了 Dock、状态栏图标和桌面小组件。键鼠通过另一个 USB-C 口上的 Type-C 拓展坞连接，无法使用。
 
-[inference] 首次进入桌面的构建只接管 URS0 USB 控制器。开机时仅接受已实测的 SuperSpeed 连接状态，T5 和键鼠共用一个拓展坞的接法需单独验证启动。[控制器选择](../../tools/surface-m5/SurfaceHost.cpp) · [启动连接检查](../../tools/surface-m5/Stream.h)
+[inference] 首次进入桌面的构建只接管 URS0 USB 控制器。开机时仅接受已实测的 SuperSpeed 连接状态，T5 和键鼠共用一个拓展坞的接法需单独验证启动。[控制器选择](../../drivers/usb/SurfaceHost.cpp) · [启动连接检查](../../drivers/usb/Stream.h)
 
 [measured] T5 直连，键鼠拓展坞接另一个口。只读探针输出 `M5 ROUTE PASS`。URS1 地址为 `0x0a800000`，连接掩码为 `1`。Stream ID `0x1460` 唯一匹配槽 4，`SMR=80001460`、`S2CR=03000003`，另外四条路由共享 CB3。xHCI 命令和状态寄存器分别为 `0x00000000` 与 `0x00001019`，状态位 12 表示主控制器内部错误。[xHCI 5.4.2](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=363)
 
@@ -180,7 +180,7 @@ python3 -B tools/surface-m5/tests/run_desktop.py "$EDK2_CODE" "$B/26C60/virt-apf
 
 选择 `M5 macOS 27.3 (26C60) + URS1 USB`。开机前将 T5 直连原来的口，带键鼠的拓展坞接另一个口。进入桌面后移动鼠标，点击打开文本编辑，输入测试文字。如果可以，保存并重新打开文件。即使键鼠均无响应，也让桌面运行约两分钟供日志落盘，无需重插拓展坞或拍照。关机后再将 T5 接回 Mac。
 
-只读挂载这次测试的 Data 卷，运行 `python3 tools/surface-m5/ep0_report.py <Data挂载点>/private/var/db/diagnostics`。不同启动分开编号。`xHCI` 行来自两个控制器，仅在能匹配请求链时标注阶段。`URS1` 行来自位置 `02100000` 的原生完成记录。结合 `Surface M5 URS1 EP0` 摘要的请求编号和时间核对。只有 `verified` 非零时才采用 `phase`，1、2、3 依次表示 SETUP、DATA IN、STATUS。`status` 高 8 位是完成码，低 24 位是剩余字节数。缺少事件时无法判定阶段。
+只读挂载这次测试的 Data 卷，运行 `python3 diagnostics/ep0_report.py <Data挂载点>/private/var/db/diagnostics`。不同启动分开编号。`xHCI` 行来自两个控制器，仅在能匹配请求链时标注阶段。`URS1` 行来自位置 `02100000` 的原生完成记录。结合 `Surface M5 URS1 EP0` 摘要的请求编号和时间核对。只有 `verified` 非零时才采用 `phase`，1、2、3 依次表示 SETUP、DATA IN、STATUS。`status` 高 8 位是完成码，低 24 位是剩余字节数。缺少事件时无法判定阶段。
 
 独立输入诊断在内核集合构建和打包时使用 `--storage <报告> --urs1`，在 EFI 构建时使用 `--surface-m5-storage-urs1`。测试经 URS0 读回 T5 主 GPT 头，经 URS1 检查 F12 按下和松开以及鼠标向右、向左移动。两项检查都通过后显示 `M5 URS1 INPUT + URS0 GPT PASS`。
 
@@ -232,43 +232,43 @@ powershell.exe -NoProfile -File .\tools\surface-m5\Collect-Usb.ps1 | Out-File -E
 将结果放入 Mac 的 `build/surface-m5/windows.json`。在 Mac 上运行以下命令。
 
 ```bash
-bash tools/surface-m5/export-headers.sh
-python3 -B tools/surface-m5/board.py build/surface-m5/windows.json
-python3 -B -m unittest discover -s tools/surface-m5/tests
+bash kernel/export-headers.sh
+python3 -B kernel/board.py build/surface-m5/windows.json
+python3 -B -m unittest discover -s tests/system
 ```
 
 Linux 构建环境需有相同的 `headers/`、`windows.json` 和已固定的参考仓库。保留现有产物后构建新内核和三组互斥的内核集合。
 
 ```bash
-bash tools/surface-m2/prepare-kernel.sh --m5
-python3 -B tools/surface-m5/collection.py --virt --build-kernel
-python3 -B tools/surface-m5/collection.py --usb build/surface-m5/windows.json
-python3 -B tools/surface-m5/collection.py --storage build/surface-m5/windows.json
+bash kernel/prepare-kernel.sh --m5
+python3 -B kernel/collection.py --virt --build-kernel
+python3 -B kernel/collection.py --usb build/surface-m5/windows.json
+python3 -B kernel/collection.py --storage build/surface-m5/windows.json
 ```
 
 将 `kernel-surface-m5.macho` 以及 `virt/`、`surface/`、`storage/` 下的 `m5.kc` 和 `record.json` 按原路径复制回 Mac，生成只读内存盘和头文件。
 
 ```bash
-python3 -B tools/surface-m5/package.py build --virt
-python3 -B tools/surface-m5/package.py build --usb build/surface-m5/windows.json
-python3 -B tools/surface-m5/package.py build --storage build/surface-m5/windows.json
+python3 -B installer/package.py build --virt
+python3 -B installer/package.py build --usb build/surface-m5/windows.json
+python3 -B installer/package.py build --storage build/surface-m5/windows.json
 ```
 
 将各自的 `SurfaceM5.h` 放回 Linux 原路径，分别构建 EFI。
 
 ```bash
-bash tools/build-unixnu-efi.sh --surface-m5-virt
-bash tools/build-unixnu-efi.sh --surface-m5
-bash tools/build-unixnu-efi.sh --surface-m5-storage
+bash boot/build-unixnu-efi.sh --surface-m5-virt
+bash boot/build-unixnu-efi.sh --surface-m5
+bash boot/build-unixnu-efi.sh --surface-m5-storage
 ```
 
 将各自的 `efi/` 复制回 Mac。先保留原有 `diagnostic/`。已有目录可将 `stage` 换成 `verify`。仅将匹配硬件的目录用于实机，`virt*` 专供 QEMU。
 
 ```bash
-python3 -B tools/surface-m5/package.py stage --virt
-python3 -B tools/surface-m5/package.py stage --usb build/surface-m5/windows.json
-python3 -B tools/surface-m5/package.py stage --storage build/surface-m5/windows.json
-python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160
+python3 -B installer/package.py stage --virt
+python3 -B installer/package.py stage --usb build/surface-m5/windows.json
+python3 -B installer/package.py stage --storage build/surface-m5/windows.json
+python3 -B tests/system/run_qemu.py "$EDK2_CODE" --timeout 160
 ```
 
 [measured] QEMU 的键鼠已由 `IOUSBHostHIDDevice`、`IOHIDInterface` 和 `IOHIDEventDriver` 驱动。内存盘程序观察系统解析后的 HID 元素，不占用 USB 接口。一次启动中确认了 F12 按下和松开、鼠标双向位移及 8192 字节文件读回。12 个 USB 用例均通过，覆盖缺设备、无关或不完整输入、损坏介质和四种启动文件不匹配。桌面事件分发和实机输入仍待验证。
@@ -276,18 +276,18 @@ python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160
 [measured] 将实机验证合并成一次完整的文件读回。本地可先用 T5 备份复测。输入是本地 ZIP 及同名 `.hash` 文件，后者保存 ZIP 的 SHA-256 十六进制摘要。ZIP 仅包含 `primary.bin`（前 34 个扇区）、`secondary.bin`（末 33 个扇区）和 `esp.bin`（512 MiB）。命令在临时目录重建稀疏盘，原备份只读。v3.4 模型读取了 62 个扇区并释放了所有映射。QEMU 另用虚拟 xHCI 从同一备份读回 8192 字节。v3.5 更新后的备份读取了 63 个扇区，校验了相同的 8192 字节。实机结果与 v3.5 备份的读取次数和文件内容校验一致。
 
 ```bash
-python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160 --t5-backup "$T5_ZIP"
+python3 -B tests/system/run_qemu.py "$EDK2_CODE" --timeout 160 --t5-backup "$T5_ZIP"
 ```
 
 ## 系统盘验证
 
 [measured] 使用 Apple 芯片 Mac、自备的 26C60 IPSW 和新的输出目录。安装器创建 96 GiB 稀疏镜像。只读检查两份 GPT、iSC、System、Data、Preboot、卷组、封印快照、激活的签名清单及信任缓存。仅在虚拟机停止时使用镜像。
 
-在 Linux 另运行 `python3 -B tools/surface-m5/collection.py --virt-apfs`，将 `virt-apfs/m5.kc` 和 `virt-apfs/record.json` 按原路径复制回 Mac。该配置与 `virt/` 的 USB 内存盘诊断分开。
+在 Linux 另运行 `python3 -B kernel/collection.py --virt-apfs`，将 `virt-apfs/m5.kc` 和 `virt-apfs/record.json` 按原路径复制回 Mac。该配置与 `virt/` 的 USB 内存盘诊断分开。
 
 ```bash
 B=build/surface-m5
-T=tools/surface-m5
+T=drivers/usb
 xcrun swiftc "$T/install.swift" -o "$B/install"
 codesign --force -s - --entitlements "$T/virtualization.plist" "$B/install"
 "$B/install" "$IPSW" "$B/vm-26C60"
@@ -296,12 +296,12 @@ python3 -B "$T/system_image.py" "$D" "$IPSW" "$B/verified"
 python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified"
 ```
 
-[upstream] [已安装系统的启动属性](https://github.com/Snapintosh/Snapintosh/blob/main/docs/FULL-INSTALL.md)区分系统卷、卷组和根快照。此路径移除内存盘，将安装器生成的签名数据交给 APFS。将 `virt-apfs/SurfaceM5.h` 同步至 Linux，运行 `bash tools/build-unixnu-efi.sh --surface-m5-virt-apfs`，再取回对应的 `efi/`。
+[upstream] [已安装系统的启动属性](https://github.com/Snapintosh/Snapintosh/blob/main/docs/FULL-INSTALL.md)区分系统卷、卷组和根快照。此路径移除内存盘，将安装器生成的签名数据交给 APFS。将 `virt-apfs/SurfaceM5.h` 同步至 Linux，运行 `bash boot/build-unixnu-efi.sh --surface-m5-virt-apfs`，再取回对应的 `efi/`。
 
 ```bash
 python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --verify
-python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified"
-python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --clone --seconds 42 --timeout 150
+python3 -B "tests/system/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified"
+python3 -B "tests/system/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --clone --seconds 42 --timeout 150
 ```
 
 [measured] 默认只读，`--clone` 只向临时副本开放块设备写入。QEMU 中 78 个成员的内核集合通过根哈希验证。内核确认 System 封印快照为只读根卷（`stage=2`），又从同一卷组按角色分别只读挂载 Preboot 和 Data（`roles=3`）。PID 1 进入系统自带的 `launchd`，挂载后观察 42 秒，未见 panic。
@@ -322,11 +322,11 @@ python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --c
 python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --data-clone
 ```
 
-将 `virt-data/SurfaceM5.h` 同步到 Linux 的相同路径，运行 `bash tools/build-unixnu-efi.sh --surface-m5-virt-data`，取回 `virt-data/efi/`。单独使用 `--data-clone`。脚本核对镜像与卷组，只把临时副本交给 QEMU。启动前检查和关机后读回均在主机上只读挂载副本的 Data 卷。测试结束后删除副本。
+将 `virt-data/SurfaceM5.h` 同步到 Linux 的相同路径，运行 `bash boot/build-unixnu-efi.sh --surface-m5-virt-data`，取回 `virt-data/efi/`。单独使用 `--data-clone`。脚本核对镜像与卷组，只把临时副本交给 QEMU。启动前检查和关机后读回均在主机上只读挂载副本的 Data 卷。测试结束后删除副本。
 
 ```bash
 python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --data-clone --verify
-python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --data-clone --seconds 42 --timeout 150
+python3 -B "tests/system/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --data-clone --seconds 42 --timeout 150
 ```
 
 [measured] 27.3（26C60）虚拟机中，System 封印快照和 Preboot 保持只读。Data 按卷角色挂载后起初也是只读，内核对同一卷发起 `MNT_UPDATE` 后可写。内核以独占方式新建文件，写入 4096 字节，刷盘、关闭并重新打开，逐字节校验通过（`data_stage=4`）。两次分别在根卷挂载后观察 12 秒和 42 秒，退出 QEMU 后，Mac 都从副本读回相同内容。源镜像的文件标识、大小和修改时间未变。42 秒时 12 核在线，只有 PID 1，未见 panic。该测试只覆盖虚拟机内核单文件写入，Surface 上的 T5 仅验证过读取。
@@ -338,27 +338,27 @@ python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --d
 测试包只用于 QEMU，可能发生 panic。Linux 运行 `collection.py --virt-aes-probe`，把 `virt-aes-probe/` 下的 `m5.kc` 和 `record.json` 复制回 Mac。在 Mac 给上述 `virt_apfs.py` 命令加 `--aes-probe`。将新目录下的头文件同步至 Linux，构建 `--surface-m5-virt-aes-probe`，再取回该目录的 `efi/`。两条路径的输出分开保存。
 
 ```bash
-python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --aes-probe
+python3 -B "tests/system/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --aes-probe
 ```
 
 [measured] 用同一套 26C60 安装文件做原生虚拟机对照。以下命令在支持 Virtualization.framework 的 Apple 芯片 Mac 上克隆磁盘和辅助存储，不连接网络，只采集本进程的虚拟显示窗口。第 30 秒出现图形欢迎界面，第 90 秒仍在设置助理，未创建账户。这个结果使用苹果原生固件、内核和显示设备，不能作为 Surface 自编内核通过桌面验收的依据。
 
 ```bash
-xcrun swiftc "$T/tests/control.swift" -o "$B/control"
+xcrun swiftc "tests/system/control.swift" -o "$B/control"
 codesign --force -s - --entitlements "$T/virtualization.plist" "$B/control"
 "$B/control" "$B/vm-26C60" "$B/control-results"
 ```
 
 ### 上游软件 AES 兼容性实验
 
-[upstream] 仓库已有 X Elite 的软件 `IOAESAccelerator` 实现（`tools/stage1-kc/native-aes/`）。独立的 `virt-aes-compat` 集合原样复用 `X1ESoftwareAES.cpp`、`IOAESAcceleratorABI.h` 和 `X1EBlockModes.hpp`，沿用原 kext personality 和 ABI。非零设备密钥 selector 使用合成软件密钥，并非 Apple 硬件密钥。这不是安全密钥存储或 SEP 实现；仅限不含个人数据的离线、可丢弃测试安装。不引入 `X1EEAN`，不改变根哈希、签名清单、信任缓存或原版 kext 代码检查。
+[upstream] 仓库已有 X Elite 的软件 `IOAESAccelerator` 实现（`drivers/crypto/`）。独立的 `virt-aes-compat` 集合原样复用 `X1ESoftwareAES.cpp`、`IOAESAcceleratorABI.h` 和 `X1EBlockModes.hpp`，沿用原 kext personality 和 ABI。非零设备密钥 selector 使用合成软件密钥，并非 Apple 硬件密钥。这不是安全密钥存储或 SEP 实现；仅限不含个人数据的离线、可丢弃测试安装。不引入 `X1EEAN`，不改变根哈希、签名清单、信任缓存或原版 kext 代码检查。
 
 [inference] 用独立 provider 验证能否越过之前的 xART 错误。严格的 `virt-aes-probe` 与普通 `virt-apfs` 保留为独立对照；RAM/Surface 打包器拒绝新成员。禁止在 Surface 实机或真实外置 SSD 上部署此实验，且拒绝 `--clone`（即使是可丢弃的可写镜像）；`--data-clone` 与 `--aes-compat` 互斥。三个 AES 源文件全部纳入构建指纹。由于公共集合脚本变化，旧 M5 集合在打包前需要重建，不要沿用旧记录。
 
 Linux 构建 KC：
 
 ```bash
-python3 -B tools/surface-m5/collection.py --virt-aes-compat
+python3 -B kernel/collection.py --virt-aes-compat
 ```
 
 将 `virt-aes-compat/m5.kc` 和 `virt-aes-compat/record.json` 返回 Mac 的相同路径，使用已验证的测试镜像：
@@ -370,14 +370,14 @@ python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --aes-compat
 将 `virt-aes-compat/SurfaceM5.h` 返回 Linux，构建独立 EFI：
 
 ```bash
-bash tools/build-unixnu-efi.sh --surface-m5-virt-aes-compat
+bash boot/build-unixnu-efi.sh --surface-m5-virt-aes-compat
 ```
 
 将其 `efi/` 目录返回 Mac，再验证与观察：
 
 ```bash
 python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --aes-compat --verify
-python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --aes-compat --seconds 42 --timeout 150
+python3 -B "tests/system/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --aes-compat --seconds 42 --timeout 150
 ```
 
 [measured] 主机端 APFS 与配置测试 合并后 25 项通过（原有 17 项、AES 兼容性测试 8 项）。`aes_compat=registered-synthetic` 仅表示合成密钥 provider 已注册；xART 与 Image4 的失败标记分别报告，不将注册视为 nonce 派生成功或加密正确。根卷级通过仍要求原有的 APFS 只读卷组、凭据与 AMFI 检查、12 核、无 panic 和无代码签名坏页哈希。此配置尚未实际构建原生 KC/EFI 或在 QEMU 启动；解决 AppleImage4 与进入 WindowServer 仍待验证。

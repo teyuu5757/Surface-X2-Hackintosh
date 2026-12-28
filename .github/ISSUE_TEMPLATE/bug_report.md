@@ -17,4 +17,4 @@ labels: bug
 
 ### 日志 · Logs
 
-`sudo tools/fetch-xnu-log.sh` 输出（附件）· output (attach):
+`sudo diagnostics/fetch-xnu-log.sh` 输出（附件）· output (attach):

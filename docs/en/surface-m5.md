@@ -54,7 +54,7 @@ Use the original 26C60 IPSW and install and verify the disk as described in the 
 
 ```bash
 B="$PWD/build/surface-m5"
-T="$PWD/tools/surface-m5"
+T="$PWD/installer"
 mkdir -p "$B/empty-apps"
 sudo -v
 (
@@ -75,9 +75,9 @@ Reuse the M2–M5 source, toolchain and SDK headers in the Linux build environme
 git clone --depth 1 --branch IONetworkingFamily-188 \
   https://github.com/apple-oss-distributions/IONetworkingFamily.git build/IONetworkingFamily-188
 export X1E_KC_PROFILE=26C60
-bash tools/surface-m2/prepare-kernel.sh --m5
-python3 -B tools/surface-m5/collection.py --virt-apfs --build-kernel
-python3 -B tools/surface-m5/collection.py --storage "$USB_REPORT"
+bash kernel/prepare-kernel.sh --m5
+python3 -B kernel/collection.py --virt-apfs --build-kernel
+python3 -B kernel/collection.py --storage "$USB_REPORT"
 ```
 
 Copy the kernel and both sets of `m5.kc` and `record.json` under `build/surface-m5/26C60/` back to the Mac at their original paths. Generate the matching boot arguments and device trees.
@@ -90,8 +90,8 @@ python3 -B "$T/desktop.py" "$D" --storage "$USB_REPORT"
 Copy each `SurfaceM5.h` to the corresponding Linux directory and build the EFI binaries.
 
 ```bash
-X1E_KC_PROFILE=26C60 bash tools/build-unixnu-efi.sh --surface-m5-virt-apfs
-X1E_KC_PROFILE=26C60 bash tools/build-unixnu-efi.sh --surface-m5-storage
+X1E_KC_PROFILE=26C60 bash boot/build-unixnu-efi.sh --surface-m5-virt-apfs
+X1E_KC_PROFILE=26C60 bash boot/build-unixnu-efi.sh --surface-m5-storage
 ```
 
 Return their `efi/` directories to the Mac and create the two single-entry ESPs. Retain any existing output directories first.
@@ -106,8 +106,8 @@ cp -c "$D" "$B/26C60/virt-apfs/mac-26C60-virt.img"
 Run the following on the shared image copies in a Linux environment with `sgdisk` (gdisk) and `mtools` installed. The assembler preserves the three installer GPT partitions and their identifiers, appends a 512 MiB ESP and verifies every boot file by reading it back.
 
 ```bash
-python3 -B tools/surface-m5/desktop_disk.py "$D" "$B/26C60/storage/surface-m5-26C60.img" "$B/26C60/storage/esp"
-python3 -B tools/surface-m5/desktop_disk.py "$D" "$B/26C60/virt-apfs/mac-26C60-virt.img" "$B/26C60/virt-apfs/esp"
+python3 -B installer/desktop_disk.py "$D" "$B/26C60/storage/surface-m5-26C60.img" "$B/26C60/storage/esp"
+python3 -B installer/desktop_disk.py "$D" "$B/26C60/virt-apfs/mac-26C60-virt.img" "$B/26C60/virt-apfs/esp"
 ```
 
 On the Mac, record the SHA-256 digest of the Surface diagnostic disk image.
@@ -119,7 +119,7 @@ On the Mac, record the SHA-256 digest of the Surface diagnostic disk image.
 QEMU boots from the ESP on the virtual USB image itself. The test runner permits writes only to a disposable clone.
 
 ```bash
-python3 -B tools/surface-m5/tests/run_desktop.py "$EDK2_CODE" "$B/26C60/virt-apfs/mac-26C60-virt.img" --timeout 2400 --seconds 1800
+python3 -B tests/system/run_desktop.py "$EDK2_CODE" "$B/26C60/virt-apfs/mac-26C60-virt.img" --timeout 2400 --seconds 1800
 ```
 
 For interactive acceptance, add `--gui --timeout 7200` to the test command. The runner accepts JSON batches of QMP USB keyboard and mouse events in its output directory's `events.json`. After confirming the visible desktop and USB interaction, create `desktop-ready` in the local output directory to start the stability interval. During that interval, use the guest's keyboard to write `surface-m5-desktop` followed by a newline to `~/m5-gui.txt`. The runner verifies the file by mounting the stopped guest's Data volume read-only.
@@ -128,7 +128,7 @@ For interactive acceptance, add `--gui --timeout 7200` to the test command. The 
 
 [measured] On 2026-12-24, Surface 2076 booted the 26C60 image from a directly connected T5 and displayed the Finder menu and macOS wallpaper on its internal display. A later photo from the same boot showed the Dock, status icons and desktop widgets. The keyboard and mouse were connected through a Type-C hub on the other port and did not work.
 
-[inference] The first desktop build attached only the URS0 USB controller. It admits the measured SuperSpeed-only connection at boot, so moving both T5 and input devices to the same hub requires a separate boot test. [Controller selection](../../tools/surface-m5/SurfaceHost.cpp) · [Boot connection check](../../tools/surface-m5/Stream.h)
+[inference] The first desktop build attached only the URS0 USB controller. It admits the measured SuperSpeed-only connection at boot, so moving both T5 and input devices to the same hub requires a separate boot test. [Controller selection](../../drivers/usb/SurfaceHost.cpp) · [Boot connection check](../../drivers/usb/Stream.h)
 
 [measured] With the T5 connected directly and the input hub in the other port, the read-only test printed `M5 ROUTE PASS`. URS1 at `0x0a800000` reported connection mask `1`. Stream ID `0x1460` matched only slot 4, with `SMR=80001460`, `S2CR=03000003` and four other routes sharing CB3. Its xHCI command and status registers read `0x00000000` and `0x00001019`. Bit 12 indicates a Host Controller Error. [xHCI 5.4.2](https://cdrdv2-public.intel.com/625472/625472_xHCI_Rev1_2b.pdf#page=363)
 
@@ -180,7 +180,7 @@ Pass `--usb-trace` to `desktop.py --storage <report> --urs1` when generating, ve
 
 Select `M5 macOS 27.3 (26C60) + URS1 USB`. Before boot, connect the T5 directly to its original port and the hub with both input devices to the other port. On the desktop, move the pointer, click to open TextEdit and type some test text. Save and reopen the file if possible. Even if neither device responds, leave the desktop running for about two minutes to allow log writes. No hub reconnect or photo is needed. Shut down before returning the T5 to the Mac.
 
-Mount the tested Data volume read-only and run `python3 tools/surface-m5/ep0_report.py <Data-mount>/private/var/db/diagnostics`. Boots are numbered separately. Rows labeled `xHCI` cover both controllers and give a stage only for a matching request chain. Rows labeled `URS1` come from native completions at location `02100000`. Cross-check with the request numbers and timestamps of the `Surface M5 URS1 EP0` summaries. Use `phase` only with nonzero `verified`. Values 1, 2 and 3 denote SETUP, DATA IN and STATUS. The top 8 bits of `status` hold the completion code and the low 24 bits hold the residual length. A missing event leaves the stage unknown.
+Mount the tested Data volume read-only and run `python3 diagnostics/ep0_report.py <Data-mount>/private/var/db/diagnostics`. Boots are numbered separately. Rows labeled `xHCI` cover both controllers and give a stage only for a matching request chain. Rows labeled `URS1` come from native completions at location `02100000`. Cross-check with the request numbers and timestamps of the `Surface M5 URS1 EP0` summaries. Use `phase` only with nonzero `verified`. Values 1, 2 and 3 denote SETUP, DATA IN and STATUS. The top 8 bits of `status` hold the completion code and the low 24 bits hold the residual length. A missing event leaves the stage unknown.
 
 The independent input diagnostic uses `--storage <report> --urs1` during kernel collection and package creation, and `--surface-m5-storage-urs1` for the EFI build. It reads the T5 primary GPT header through URS0 and checks F12 press and release and right and left mouse movement through URS1. The result is `M5 URS1 INPUT + URS0 GPT PASS` when both checks pass.
 
@@ -232,43 +232,43 @@ powershell.exe -NoProfile -File .\tools\surface-m5\Collect-Usb.ps1 | Out-File -E
 Place the report at `build/surface-m5/windows.json` on the Mac. Run the following on macOS.
 
 ```bash
-bash tools/surface-m5/export-headers.sh
-python3 -B tools/surface-m5/board.py build/surface-m5/windows.json
-python3 -B -m unittest discover -s tools/surface-m5/tests
+bash kernel/export-headers.sh
+python3 -B kernel/board.py build/surface-m5/windows.json
+python3 -B -m unittest discover -s tests/system
 ```
 
 Copy `headers/` and `windows.json` to the same paths in the Linux environment with the pinned references. Preserve earlier outputs before building a new kernel and three separate collections.
 
 ```bash
-bash tools/surface-m2/prepare-kernel.sh --m5
-python3 -B tools/surface-m5/collection.py --virt --build-kernel
-python3 -B tools/surface-m5/collection.py --usb build/surface-m5/windows.json
-python3 -B tools/surface-m5/collection.py --storage build/surface-m5/windows.json
+bash kernel/prepare-kernel.sh --m5
+python3 -B kernel/collection.py --virt --build-kernel
+python3 -B kernel/collection.py --usb build/surface-m5/windows.json
+python3 -B kernel/collection.py --storage build/surface-m5/windows.json
 ```
 
 Copy `kernel-surface-m5.macho` and the `m5.kc` and `record.json` pairs from `virt/`, `surface/` and `storage/` back to the Mac at the same paths. Generate the RAM disks and headers.
 
 ```bash
-python3 -B tools/surface-m5/package.py build --virt
-python3 -B tools/surface-m5/package.py build --usb build/surface-m5/windows.json
-python3 -B tools/surface-m5/package.py build --storage build/surface-m5/windows.json
+python3 -B installer/package.py build --virt
+python3 -B installer/package.py build --usb build/surface-m5/windows.json
+python3 -B installer/package.py build --storage build/surface-m5/windows.json
 ```
 
 Return each `SurfaceM5.h` to the corresponding Linux directory. Build each EFI variant.
 
 ```bash
-bash tools/build-unixnu-efi.sh --surface-m5-virt
-bash tools/build-unixnu-efi.sh --surface-m5
-bash tools/build-unixnu-efi.sh --surface-m5-storage
+bash boot/build-unixnu-efi.sh --surface-m5-virt
+bash boot/build-unixnu-efi.sh --surface-m5
+bash boot/build-unixnu-efi.sh --surface-m5-storage
 ```
 
 Copy each `efi/` directory back to the Mac. Preserve any existing `diagnostic/` first. For existing packages replace `stage` with `verify`. Use only the matching hardware package on the Surface. The `virt*` directories are for QEMU.
 
 ```bash
-python3 -B tools/surface-m5/package.py stage --virt
-python3 -B tools/surface-m5/package.py stage --usb build/surface-m5/windows.json
-python3 -B tools/surface-m5/package.py stage --storage build/surface-m5/windows.json
-python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160
+python3 -B installer/package.py stage --virt
+python3 -B installer/package.py stage --usb build/surface-m5/windows.json
+python3 -B installer/package.py stage --storage build/surface-m5/windows.json
+python3 -B tests/system/run_qemu.py "$EDK2_CODE" --timeout 160
 ```
 
 [measured] QEMU now uses `IOUSBHostHIDDevice`, `IOHIDInterface` and `IOHIDEventDriver` for the keyboard and mouse. The RAM disk diagnostic observes the parsed HID elements without opening either USB interface. It saw F12 press and release, relative mouse movement in both directions and an 8192-byte file read in the same boot. All 12 USB cases passed, including missing devices, unrelated or incomplete input, corrupt media and four mismatched boot files. Desktop delivery and physical input remain untested.
@@ -276,18 +276,18 @@ python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160
 [measured] Test file readback in a single hardware run. First replay the T5 backup locally. Supply a ZIP and a matching `.hash` file containing its hexadecimal SHA-256 digest. The ZIP holds only `primary.bin` (first 34 sectors), `secondary.bin` (last 33 sectors) and `esp.bin` (512 MiB). The command creates a temporary sparse disk and leaves the backup read-only. The v3.4 model read 62 sectors and released every mapping. QEMU separately read 8192 bytes from the same backup over virtual xHCI. The updated v3.5 backup required 63 sectors for the same 8192-byte check. The Surface matched the v3.5 backup replay for sector count and file verification.
 
 ```bash
-python3 -B tools/surface-m5/tests/run_qemu.py "$EDK2_CODE" --timeout 160 --t5-backup "$T5_ZIP"
+python3 -B tests/system/run_qemu.py "$EDK2_CODE" --timeout 160 --t5-backup "$T5_ZIP"
 ```
 
 ## System image
 
 [measured] Use an Apple silicon Mac, your own 26C60 IPSW and new output directories. The installer creates a 96 GiB sparse image. The read-only checks cover both GPT copies, iSC, System, Data, Preboot, the volume group, sealed snapshot, active signed manifest and trust caches. Keep the VM stopped during inspection.
 
-Separately run `python3 -B tools/surface-m5/collection.py --virt-apfs` on Linux and return `virt-apfs/m5.kc` and `virt-apfs/record.json` to the same paths on the Mac. Keep these files separate from the USB RAM diagnostic in `virt/`.
+Separately run `python3 -B kernel/collection.py --virt-apfs` on Linux and return `virt-apfs/m5.kc` and `virt-apfs/record.json` to the same paths on the Mac. Keep these files separate from the USB RAM diagnostic in `virt/`.
 
 ```bash
 B=build/surface-m5
-T=tools/surface-m5
+T=drivers/usb
 xcrun swiftc "$T/install.swift" -o "$B/install"
 codesign --force -s - --entitlements "$T/virtualization.plist" "$B/install"
 "$B/install" "$IPSW" "$B/vm-26C60"
@@ -296,12 +296,12 @@ python3 -B "$T/system_image.py" "$D" "$IPSW" "$B/verified"
 python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified"
 ```
 
-[upstream] The [installed boot properties](https://github.com/Snapintosh/Snapintosh/blob/main/docs/FULL-INSTALL.md) distinguish the System volume, volume group and root snapshot. This profile omits the RAM disk and forwards the installer's signed material to APFS. Copy `virt-apfs/SurfaceM5.h` to Linux, run `bash tools/build-unixnu-efi.sh --surface-m5-virt-apfs`, then return the corresponding `efi/` directory to the Mac.
+[upstream] The [installed boot properties](https://github.com/Snapintosh/Snapintosh/blob/main/docs/FULL-INSTALL.md) distinguish the System volume, volume group and root snapshot. This profile omits the RAM disk and forwards the installer's signed material to APFS. Copy `virt-apfs/SurfaceM5.h` to Linux, run `bash boot/build-unixnu-efi.sh --surface-m5-virt-apfs`, then return the corresponding `efi/` directory to the Mac.
 
 ```bash
 python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --verify
-python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified"
-python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --clone --seconds 42 --timeout 150
+python3 -B "tests/system/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified"
+python3 -B "tests/system/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --clone --seconds 42 --timeout 150
 ```
 
 [measured] The image is read-only by default. With `--clone`, only the disposable block device permits writes. The 78-member collection validated the root hash in QEMU. The kernel confirmed that the sealed System snapshot was the read-only root (`stage=2`) and mounted separate Preboot and Data volumes read-only by role from the same volume group (`roles=3`). Apple's `launchd` ran as PID 1. No panic appeared for 42 seconds after mount.
@@ -322,11 +322,11 @@ Use a stopped 27.3 VM and the 79-member `virt-apfs` collection. Generate a dedic
 python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --data-clone
 ```
 
-Copy `virt-data/SurfaceM5.h` to the same path on Linux, build with `bash tools/build-unixnu-efi.sh --surface-m5-virt-data` and copy `virt-data/efi/` back. Use `--data-clone` on its own. The runner checks the image and volume group, opens a private copy for QEMU and keeps the original out of the guest. Both the preflight and offline readback mount only the copy’s Data volume read-only. The copy is discarded when the test ends.
+Copy `virt-data/SurfaceM5.h` to the same path on Linux, build with `bash boot/build-unixnu-efi.sh --surface-m5-virt-data` and copy `virt-data/efi/` back. Use `--data-clone` on its own. The runner checks the image and volume group, opens a private copy for QEMU and keeps the original out of the guest. Both the preflight and offline readback mount only the copy’s Data volume read-only. The copy is discarded when the test ends.
 
 ```bash
 python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --data-clone --verify
-python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --data-clone --seconds 42 --timeout 150
+python3 -B "tests/system/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --data-clone --seconds 42 --timeout 150
 ```
 
 [measured] The 27.3 (26C60) guest kept the sealed System snapshot and Preboot read-only. The Data role first mounted read-only. A kernel `MNT_UPDATE` on the same volume succeeded. The kernel exclusively created a new 4096-byte file, flushed, closed and reopened it, then compared every byte (`data_stage=4`). After QEMU exited, macOS read the same bytes from the copy in both runs (12 and 42 seconds after root mount). The source image retained its file identity, size and modification time. All 12 CPUs were online. Only PID 1 was present at 42 seconds, with no panic. This test covers one kernel write in QEMU. The T5 has only been tested for reads on the Surface.
@@ -338,27 +338,27 @@ python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --d
 The separate QEMU probe can panic. Run `collection.py --virt-aes-probe` on Linux. Copy `m5.kc` and `record.json` from `virt-aes-probe/` to the Mac. Add `--aes-probe` to the `virt_apfs.py` commands above. Copy the header from the new directory to Linux, build with `--surface-m5-virt-aes-probe`, then return its `efi/` directory to the Mac. This keeps both sets of outputs separate.
 
 ```bash
-python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --aes-probe
+python3 -B "tests/system/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --aes-probe
 ```
 
 [measured] A control boot used the same 26C60 installation on an Apple silicon Mac with Virtualization.framework. The commands below clone the disk and auxiliary storage, leave networking disconnected and capture only the process’s own VM display. The graphical welcome screen appeared by 30 seconds and Setup Assistant was still running at 90 seconds. No account was created. The control uses Apple firmware, kernel and display devices. Surface desktop acceptance still requires the custom kernel.
 
 ```bash
-xcrun swiftc "$T/tests/control.swift" -o "$B/control"
+xcrun swiftc "tests/system/control.swift" -o "$B/control"
 codesign --force -s - --entitlements "$T/virtualization.plist" "$B/control"
 "$B/control" "$B/vm-26C60" "$B/control-results"
 ```
 
 ### Upstream software AES compatibility experiment
 
-[upstream] The repository already contains the X Elite software `IOAESAccelerator` implementation in `tools/stage1-kc/native-aes/`. The separate `virt-aes-compat` collection reuses `X1ESoftwareAES.cpp`, `IOAESAcceleratorABI.h` and `X1EBlockModes.hpp` unchanged, including the original kext personality and ABI. Nonzero device-key selectors use synthetic software keys, not Apple hardware-backed secrets. This is not a secure key store or an implementation of SEP; use only a disposable, offline test installation with no personal data. The experiment includes no `X1EEAN` and does not change the root hash, signed manifest, trust cache or original kernel-extension code checks.
+[upstream] The repository already contains the X Elite software `IOAESAccelerator` implementation in `drivers/crypto/`. The separate `virt-aes-compat` collection reuses `X1ESoftwareAES.cpp`, `IOAESAcceleratorABI.h` and `X1EBlockModes.hpp` unchanged, including the original kext personality and ABI. Nonzero device-key selectors use synthetic software keys, not Apple hardware-backed secrets. This is not a secure key store or an implementation of SEP; use only a disposable, offline test installation with no personal data. The experiment includes no `X1EEAN` and does not change the root hash, signed manifest, trust cache or original kernel-extension code checks.
 
 [inference] Test whether this independent provider can progress beyond the earlier xART error. The strict `virt-aes-probe` and ordinary `virt-apfs` remain separate controls, and the RAM/Surface packaging refuses the new member. Do not deploy the experiment on the Surface or a real external SSD. `--clone` is rejected even for a disposable writable image; `--data-clone` and `--aes-compat` are mutually exclusive. All three AES source files participate in the build fingerprint. Because the common collection script changed, rebuild older M5 collections before staging them; do not reuse their stale records.
 
 On Linux, build the KC with:
 
 ```bash
-python3 -B tools/surface-m5/collection.py --virt-aes-compat
+python3 -B kernel/collection.py --virt-aes-compat
 ```
 
 Copy `virt-aes-compat/m5.kc` and `virt-aes-compat/record.json` to the same paths on the Mac and use the existing verified test image:
@@ -370,14 +370,14 @@ python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --aes-compat
 Return `virt-aes-compat/SurfaceM5.h` to Linux and build its separate EFI:
 
 ```bash
-bash tools/build-unixnu-efi.sh --surface-m5-virt-aes-compat
+bash boot/build-unixnu-efi.sh --surface-m5-virt-aes-compat
 ```
 
 Return its `efi/` directory to the Mac, then verify and observe:
 
 ```bash
 python3 -B "$T/virt_apfs.py" "$D" --metadata "$B/verified" --aes-compat --verify
-python3 -B "$T/tests/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --aes-compat --seconds 42 --timeout 150
+python3 -B "tests/system/run_apfs.py" "$EDK2_CODE" "$D" --metadata "$B/verified" --aes-compat --seconds 42 --timeout 150
 ```
 
 [measured] Host-side APFS and profile tests: 25 passed after integration (17 existing, 8 AES compatibility tests). The synthetic provider's registration is reported as `aes_compat=registered-synthetic`; xART and Image4 failure markers produce distinct failure statuses. Registration alone does not prove nonce derivation or cryptographic correctness. The root-level acceptance requires the existing read-only APFS/group, credential and AMFI checks, 12 CPUs, no panic and no bad code-signing page hash. The native KC/EFI build and QEMU boot have not been performed for this profile; resolving AppleImage4 and reaching WindowServer remain unverified.

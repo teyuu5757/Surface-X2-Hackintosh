@@ -1,0 +1,53 @@
+# 源码布局
+
+源码按操作系统的功能分目录：修 Wi-Fi 去 `drivers/wifi/`，修 GPU 去 `drivers/gpu/`，对应的测试在 `tests/` 下的同名目录。目录用途见 [README](../../README.zh-CN.md)。
+
+M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记录和历史文档。以下名字里的 M 编号没有改，因为改了会影响启动或旧日志的解码：启动参数、驱动标识、日志文件名，以及 `build/` 里的目录名。
+
+## 从旧目录找到新位置
+
+`git log --follow <文件>` 能看到搬迁前的历史。
+
+| 旧目录 | 现在的位置 |
+| --- | --- |
+| `tools/surface-probe` | `diagnostics/surface-probe/` |
+| `tools/surface-m2` | `kernel/`, `boot/` |
+| `tools/surface-m3` | `userspace/`, `installer/`, `kernel/` |
+| `tools/surface-m4` | `platform/smp/`, `userspace/`, `installer/`, `boot/` |
+| `tools/surface-m5` | `drivers/usb/`, `drivers/storage/`, `drivers/display/`, `installer/`, `kernel/` |
+| `tools/surface-m6` | `platform/`, `drivers/wifi/`, `drivers/bluetooth/`, `drivers/touch/`, `drivers/sensors/`, `drivers/display/`, `installer/`, `diagnostics/` |
+| `tools/surface-m7` | `drivers/gpu/`, `drivers/display/`, `diagnostics/` |
+| `tools/surface-m*/tests` | `tests/` |
+| `tools/stage1-kernel` | `kernel/` |
+| `tools/stage1-kc` | `kernel/`, `drivers/`, `third_party/snapdragon-hackintosh/stage1-kc/` |
+| `tools/stage5-wifi` | `drivers/wifi/` |
+| `tools/stage5-bt` | `drivers/bluetooth/bluetool/` |
+| `tools/frame-pacing` | `diagnostics/frame-pacing/` |
+| `tools/stage4-*`, `stage5-camera`, `macos`, `perf-suite`, `cdsp-npu`, `usb4` | `third_party/snapdragon-hackintosh/` |
+| `patches/efi` | `boot/patches/` |
+| `patches/xnu-*`, `patches/drivers/Arm*` | `kernel/patches/` |
+| `patches/drivers/Ath12kWifi-*` | `drivers/wifi/patches/` |
+
+## 跨功能的文件
+
+- `platform/sam/SurfaceSAM.cpp` 除了 SAM，还启动触控、蓝牙和无线检查。
+- `drivers/usb/SurfaceHost.cpp` 同时处理 USB 和启动盘的存储映射。
+- `drivers/display/SurfaceDisplay.cpp` 还启动 GPU 的工作线程。
+
+## 上游代码
+
+`third_party/snapdragon-hackintosh/` 是国光项目（eaa3489）中 Surface 尚未使用的部分。用到的目录已移进 `drivers/`、`kernel/` 等处，保留原来的许可声明；`drivers/wifi/patches/` 是 GPL-2.0，单独存放。合并上游时，Git 会按重命名找到新位置。
+
+## 构建和检查一个候选版本
+
+在仓库根目录运行，参数是候选目录，固件放在其中的 `firmware/`：
+
+```sh
+D=build/surface-m7/desktop-rcNN
+zsh scripts/release/tests.sh "$D"
+bash scripts/release/kernel.sh "$D"
+bash scripts/release/plugin.sh "$D"
+bash scripts/release/usb.sh "$D"
+```
+
+写入启动盘的脚本含有磁盘标识，不进仓库。

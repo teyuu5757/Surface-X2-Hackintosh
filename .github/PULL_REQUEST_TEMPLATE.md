@@ -48,7 +48,7 @@ See CONTRIBUTING.md / CONTRIBUTING.zh-TW.md / CONTRIBUTING.en.md
 | 专项指标 · Feature-specific metric | | | |
 
 - Geekbench Browser 链接 / links:
-- 原始数据 / raw data (`tools/perf-suite/run-full-benchmark.sh` output):
+- 原始数据 / raw data (`third_party/snapdragon-hackintosh/perf-suite/run-full-benchmark.sh` output):
 - `pixel_regression`（涉及 GPU / 显示时必填 · required for GPU/display）: __ / 21
 
 ## 检查清单 · 檢查清單 · Checklist

@@ -13,7 +13,7 @@ out/
 *.gpuaddon
 *.o
 __pycache__/
-# reference clones (tools/fetch-refs.sh)
+# reference clones (scripts/fetch-refs.sh)
 refs/
 # Apple / vendor files must never be committed
 apple/

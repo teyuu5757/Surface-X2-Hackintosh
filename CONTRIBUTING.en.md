@@ -14,7 +14,7 @@ Thanks for helping improve Snapdragon Hackintosh! So that every change can be **
 
 - Follow [docs/en/benchmarks.md](docs/en/benchmarks.md): on **the same machine under the same conditions**, measure `main` first, then your branch.
 - Run each test at least 3 times and report the median.
-- Fill in the table below, link the Geekbench Browser results, and attach the raw output of `tools/perf-suite/run-full-benchmark.sh` (as an attachment or a Gist).
+- Fill in the table below, link the Geekbench Browser results, and attach the raw output of `third_party/snapdragon-hackintosh/perf-suite/run-full-benchmark.sh` (as an attachment or a Gist).
 
 | Test | main (before) | This PR (after) | Δ |
 | --- | ---: | ---: | ---: |
@@ -53,8 +53,8 @@ Model and RAM, macOS version and build, boot entry and boot args, commit hashes,
 
 - One topic per PR. Open an issue to discuss large changes first.
 - Put new boot args in `config/unixnu.toml` and document them in the PR. Defaults must keep the existing behavior.
-- Logic that can be unit-tested on the host (for example `tools/stage1-kc/native-*/test_*.c*`) needs tests that pass under ASan / UBSan.
-- Kernel changes go into `patches/xnu-x1e/` as patch files and must be added to `series`.
+- Logic that can be unit-tested on the host (for example `third_party/snapdragon-hackintosh/stage1-kc/native-*/test_*.c*`) needs tests that pass under ASan / UBSan.
+- Kernel changes go into `kernel/patches/xnu-x1e/` as patch files and must be added to `series`.
 - If you change user-visible behavior, update the docs in all three languages (简体中文, 繁體中文, English). If translating is a problem, ask a maintainer for help in the PR.
 
 ### 7. Regression, same-cause and evidence rules
@@ -77,7 +77,7 @@ Before opening a PR, confirm:
 
 ## Reporting issues
 
-Use the issue template and include your model, macOS version, boot entry, and the log from `sudo tools/fetch-xnu-log.sh` (**with serials and UUIDs removed**).
+Use the issue template and include your model, macOS version, boot entry, and the log from `sudo diagnostics/fetch-xnu-log.sh` (**with serials and UUIDs removed**).
 
 ## Code of conduct
 

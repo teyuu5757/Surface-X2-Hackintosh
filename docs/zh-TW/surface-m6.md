@@ -14,7 +14,7 @@
 
 [inferred] 本次沒有特意讓配件進入配對模式，系統設定的空白清單不足以判定裝置探索功能故障。後續可依 [Apple 的連線說明][bt-pairing-help]讓已知配件進入可探索狀態，再個別驗證系統設定中的顯示和配對。
 
-[manual-bt]: ../../tools/surface-m6/picker.py
+[manual-bt]: ../../installer/picker.py
 [bt-pairing-help]: https://support.apple.com/zh-tw/guide/mac-help/blth1004/mac
 
 ## M6.6 · Tablet r15 的 Wi-Fi 清單與連線
@@ -48,8 +48,8 @@
 [r14-ras]: https://github.com/torvalds/linux/blob/v7.3/drivers/pci/controller/dwc/pcie-designware-debugfs.c#L208-L226
 [r14-board]: https://github.com/omacom/omarchy-pkgs/blob/f3c8595a41062a67f6a9e1df1b4928bff9f721bf/pkgbuilds/microsoft-surface-pro-12th-edition-support/README.package.md#L9-L20
 [r14-tree]: https://github.com/birkskyum/arewearmyet/blob/eb029a809b28045293e084e2befa51b7edb4f383/device-trees/microsoft-surface-pro-12th-edition/mahua-microsoft-surface-pro-12th-edition.dts#L689-L719
-[r14-trace]: ../../tools/surface-m6/WifiTrace.h
-[r14-log]: ../../tools/surface-m6/report.py
+[r14-trace]: ../../drivers/wifi/WifiTrace.h
+[r14-log]: ../../diagnostics/report.py
 
 ## M6.6 · Tablet r13 的 Wi-Fi 首段傳輸
 
@@ -57,7 +57,7 @@
 
 [upstream] [Linux MHI](https://codebrowser.dev/linux/linux/drivers/bus/mhi/host/boot.c.html#292) 將狀態 3 歸為傳輸錯誤。[UniXNU 的另一款平板](https://unixnu.com/devices/gts7xlwifi)曾透過快取維護消除同一錯誤碼。[inferred] Surface 的具體原因仍未確認。
 
-[measured] r13 優先沿用驗證通過的既有對應。[獨立 Stage 2](../../tools/surface-m6/WifiPrivate.h) 讓裝置位址與預留的低位址記憶體一致，仍只對應資料區。首個 2 MiB 控制區保持隔離。[傳輸檢查](../../tools/surface-m6/WifiMhi.h)同步三組 MHI 執行環境，寫回並使快取失效後重新比對韌體和向量，核對首段位址與長度暫存器後才通知網卡。
+[measured] r13 優先沿用驗證通過的既有對應。[獨立 Stage 2](../../drivers/wifi/WifiPrivate.h) 讓裝置位址與預留的低位址記憶體一致，仍只對應資料區。首個 2 MiB 控制區保持隔離。[傳輸檢查](../../drivers/wifi/WifiMhi.h)同步三組 MHI 執行環境，寫回並使快取失效後重新比對韌體和向量，核對首段位址與長度暫存器後才通知網卡。
 
 [measured] 46 項 M5 和 39 項 M6 測試通過。獨立頁表走訪驗證了 95 種記憶體位置與容量組合。兩條模擬載入路徑都進入運作狀態，三種注入故障均被識別。14 次歷史開機的解析結果一致。QEMU 到達 EL2 交接前，T5 的 5 個開機檔案通過唯讀回讀。實機掃描與連網待驗證。
 
@@ -67,7 +67,7 @@
 
 [measured] r11 實機的 EFI、核心和桌面記錄來自同一次開機。其餘 2,047 個目錄項目共用 Wi-Fi 所在的第二層串流表。驅動程式切換到獨立副本，對應 63 個 2 MiB 區塊，隨後還原原表。未再出現 `Alias`。ath12k 初始化傳回 `-110`，未記錄 BHIe 提交或硬體掃描。舊記錄無法判斷網卡是否收到 BHI 首段。
 
-[measured] [r12 啟動檢查](../../tools/surface-m6/WifiMhi.h)在原有 200 毫秒等待後複核重設和開機狀態，最多再輪詢 500 毫秒。驅動程式檢查內容初始化結果，把 MHI 可用位址限定在 DMA 資料區。提交前逐段比對韌體並寫回快取，保留開頭 2 MiB 控制區。[獨立建置的 MHI 元件](../../tools/stage5-wifi/surface_mhi.py)在還原對應前記錄首個錯誤。
+[measured] [r12 啟動檢查](../../drivers/wifi/WifiMhi.h)在原有 200 毫秒等待後複核重設和開機狀態，最多再輪詢 500 毫秒。驅動程式檢查內容初始化結果，把 MHI 可用位址限定在 DMA 資料區。提交前逐段比對韌體並寫回快取，保留開頭 2 MiB 控制區。[獨立建置的 MHI 元件](../../drivers/wifi/surface_mhi.py)在還原對應前記錄首個錯誤。
 
 [measured] 46 項 M5、38 項 M6 主機測試通過，13 次歷史開機的解析結果一致。實機韌體離線驗證涵蓋 512 KiB 首段及完整映像的 12 段。模擬網卡用兩種載入路徑均進入運作狀態。注入首段遭拒、完整映像遭拒、首段逾時後，外層均傳回 `-110`，內層分別記錄 `bhi-reply/-5`、`bhie-reply/-5`、`bhi-reply/-110`。QEMU 寫入測試 FAT 記錄並到達 EL2 交接前。T5 更新了 5 個開機檔案，唯讀回讀確認 GPT、舊記錄和 4 組回復檔案未變。
 
@@ -87,7 +87,7 @@
 
 [r11-l1]: https://documentation-service.arm.com/static/63d7a2d5e4378a55c5e045b9#page=206
 [r11-range]: https://documentation-service.arm.com/static/63d7a2d5e4378a55c5e045b9#page=168
-[r11-switch]: ../../tools/surface-m6/WifiSmmu.h
+[r11-switch]: ../../drivers/wifi/WifiSmmu.h
 
 ## M6.6 · Tablet r10 的 Wi-Fi DMA 交接
 
@@ -103,8 +103,8 @@
 
 實機測試時按預設項目進入桌面，開啟 Wi-Fi，等待網路清單重新整理。若清單出現，嘗試連接已知網路，隨後正常關機。查看 `report.py` 的 `wifi_stage2_reused`、`wifi_private_stage2`、`cmdq`、`binding`、`transfer` 和 `network`，分別確認對映選擇、佇列、韌體傳輸、掃描與連線結果。
 
-[r10-edge]: ../../tools/surface-m6/WifiHandoff.h
-[r10-domain]: ../../tools/surface-m6/WifiPrivate.h
+[r10-edge]: ../../platform/handoff/WifiHandoff.h
+[r10-domain]: ../../drivers/wifi/WifiPrivate.h
 [r10-linux]: https://github.com/torvalds/linux/blob/v7.3/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c#L5581-L5604
 
 ## M6.6 · Tablet r9 雙階段 Wi-Fi 診斷
@@ -118,15 +118,15 @@
 [measured] 81 項主機測試通過。QEMU 從模擬 USB FAT32 啟動至 EL2 交接點，最後一次 EFI 擷取 49 µs，檔案操作 1,401 µs，驗證通過。模擬機沒有 Surface 網卡。[inference] 實機耗時及兩階段可讀範圍待測。預設啟動至桌面後等約 1 分鐘，正常關機再取盤。
 
 ```sh
-python3 -B tools/surface-m6/probe.py --fat "$ESP" --data "$DATA"
-python3 -B tools/surface-m6/report.py "$DATA"
+python3 -B diagnostics/probe.py --fat "$ESP" --data "$DATA"
+python3 -B diagnostics/report.py "$DATA"
 ```
 
-[r9-efi]: ../../tools/surface-m6/ProbeEfi.h
-[r9-kernel]: ../../tools/surface-m6/ProbeKernel.h
-[r9-path]: ../../tools/surface-m6/ProbePath.h
-[r9-file]: ../../tools/surface-m6/ProbeFile.h
-[r9-reader]: ../../tools/surface-m6/probe.py
+[r9-efi]: ../../platform/handoff/ProbeEfi.h
+[r9-kernel]: ../../platform/handoff/ProbeKernel.h
+[r9-path]: ../../platform/handoff/ProbePath.h
+[r9-file]: ../../platform/handoff/ProbeFile.h
+[r9-reader]: ../../diagnostics/probe.py
 
 ## M6.5 · Tablet r8 Wi-Fi 對映重用
 
@@ -142,7 +142,7 @@ python3 -B tools/surface-m6/report.py "$DATA"
 
 [inference] 預設開機後，在系統設定開啟 Wi-Fi，嘗試加入已知網路並載入網頁。等待 20 秒再正常關機，方便寫入記錄。
 
-[r8-walk]: ../../tools/surface-m6/WifiStage2.h
+[r8-walk]: ../../platform/smmu/WifiStage2.h
 [r8-arm]: https://documentation-service.arm.com/static/63d7a2d5e4378a55c5e045b9#page=180
 
 ## M6.5 · Tablet r7 Wi-Fi
@@ -176,7 +176,7 @@ python3 -B tools/surface-m6/report.py "$DATA"
 
 [upstream] 參考 [UEFI 記憶體描述元][r6-map]、[Arm 位址轉換檢查][r6-at]、[SMMUv3][r5-arm]、[Core Bluetooth][r6-cb] 和[傳統藍牙配對介面][r5-pair]。
 
-[r6-loader]: ../../tools/surface-m6/WifiReserve.h
+[r6-loader]: ../../platform/handoff/WifiReserve.h
 [r6-map]: https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html
 [r6-at]: https://support.arm.com/documentation/111107/2026-03/AArch64-Instructions/AT-S1E2W--Address-Translate-Stage-1-EL2-Write
 [r6-cb]: https://developer.apple.com/documentation/corebluetooth/cbcentralmanager
@@ -197,11 +197,11 @@ python3 -B tools/surface-m6/report.py "$DATA"
 
 [upstream] 採用 [Arm SMMUv3 規範][r5-arm]第 4–6 章、[藍牙 HCI 規範][r5-hci]及 Apple 的[裝置查詢][r5-inquiry]和[配對介面][r5-pair]。
 
-[r5-dma]: ../../tools/surface-m6/WifiSmmu.h
-[r5-bt]: ../../tools/surface-m6/BluetoothDiscovery.h
-[r5-app]: ../../tools/surface-m6/SurfaceBluetooth.m
-[r5-reader]: ../../tools/surface-m6/report.py
-[r5-build]: ../../tools/surface-m6/build-bluetooth-app.sh
+[r5-dma]: ../../drivers/wifi/WifiSmmu.h
+[r5-bt]: ../../drivers/bluetooth/BluetoothDiscovery.h
+[r5-app]: ../../drivers/bluetooth/SurfaceBluetooth.m
+[r5-reader]: ../../diagnostics/report.py
+[r5-build]: ../../drivers/bluetooth/build-bluetooth-app.sh
 [r5-arm]: https://documentation-service.arm.com/static/66c5c097882fec713ef4a8ff
 [r5-hci]: https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v7.0/out/en/host-controller-interface/host-controller-interface--hci--functional-specification.html
 [r5-inquiry]: https://developer.apple.com/documentation/iobluetooth/iobluetoothdeviceinquiry
@@ -211,7 +211,7 @@ python3 -B tools/surface-m6/report.py "$DATA"
 
 [measured] 2026-12-25，r3 實機收到 38 次藍牙低功耗廣播，發佈了 `/dev/cu.BLTH`，系統開啟次數為 0。Data 上的啟動設定停用了 `com.apple.bluetoothd`，也沒有安裝相容的 BlueTool。Wi-Fi 透過 64 位元 ECAM 辨識到 WCN7850，連線為 PCIe Gen3 ×2。EFI 只記錄了組態標頭，未確認 MHI。
 
-[measured] r4 在同一個 26C60 雙埠桌面中啟用系統藍牙背景服務，安裝 [BlueTool 服務](../../tools/stage5-bt/x1e-bluetool.c)並補齊藍牙裝置樹節點。[Wi-Fi 驅動程式](../../tools/surface-m6/WifiBoard.h)重新核對 EFI 配置的位址、MHI、3 個韌體檔案和 DMA 記憶體。SMMU 正在轉換位址、拒絕直通或狀態不確定時停止初始化。驅動程式就緒後才啟動驗證用戶端，不預設任何網路或密碼。**自動旋轉待實作**，保留手動旋轉。
+[measured] r4 在同一個 26C60 雙埠桌面中啟用系統藍牙背景服務，安裝 [BlueTool 服務](../../drivers/bluetooth/bluetool/x1e-bluetool.c)並補齊藍牙裝置樹節點。[Wi-Fi 驅動程式](../../drivers/wifi/WifiBoard.h)重新核對 EFI 配置的位址、MHI、3 個韌體檔案和 DMA 記憶體。SMMU 正在轉換位址、拒絕直通或狀態不確定時停止初始化。驅動程式就緒後才啟動驗證用戶端，不預設任何網路或密碼。**自動旋轉待實作**，保留手動旋轉。
 
 [measured] 108 個核心集合成員，46 項 M5 和 24 項 M6 主機測試通過。QEMU 通過無目標硬體的 EFI 交接檢查並拒絕舊核心。副本中斷後成功還原。備份主備 GPT、完整 EFI 和原啟動服務設定後，T5 的 5 個啟動檔、Data 的 10 個無線檔案和 4 個服務開關通過唯讀複核。兩份 GPT 和 4 套回復套件保持不變。無線檔案獨立重建後逐位元組一致。尚未實測配對或連線。
 
@@ -221,9 +221,9 @@ python3 -B tools/surface-m6/report.py "$DATA"
 
 [measured] [建置工具][r4-build]使用 `--wpa-objects` 指定獨立編譯的 `out/wpa-macos`，用 `--firmware` 指定本機的 [WCN7850 hw2.0 檔案][r4-fw]和授權聲明，用 `--output` 指定新目錄。[安裝模組][r4-data]檢查檔案並備份原設定。獨立建置的 [Ath12kWifi][r4-ath] 版本由 `collection.py` 鎖定。廠商檔案與編譯產物留在本機。
 
-[r4-report]: ../../tools/surface-m6/report.py
-[r4-build]: ../../tools/surface-m6/build-services.py
-[r4-data]: ../../tools/surface-m6/services.py
+[r4-report]: ../../diagnostics/report.py
+[r4-build]: ../../installer/build-services.py
+[r4-data]: ../../installer/services.py
 [r4-fw]: https://gitlab.com/kernel-firmware/linux-firmware/-/tree/main/ath12k/WCN7850/hw2.0
 [r4-ath]: https://unixnu.com/drivers/ath12k-wifi
 
@@ -276,8 +276,8 @@ python3 -B tools/surface-m6/report.py "$DATA"
 [measured] 本機用[微軟 26.091.14453.0 套件][msi]和[機型檔案清單][model-fw]核對了 5 個 ADSP 檔案，記錄了 8 個無線檔案的校驗值。以下選用指令檢查本機已解壓縮的檔案目錄。僅當該次開機的 ROM 和板號均符合時才給出藍牙候選檔案。廠商檔案不進入版本庫和開機套件。
 
 ```sh
-python3 -B tools/surface-m6/firmware.py "$EXTRACTED"
-python3 -B tools/surface-m6/report.py "$DATA" --firmware "$EXTRACTED"
+python3 -B installer/firmware.py "$EXTRACTED"
+python3 -B diagnostics/report.py "$DATA" --firmware "$EXTRACTED"
 ```
 
 ## M6.1 · 26C60 雙連接埠桌面版
@@ -301,12 +301,12 @@ python3 -B tools/surface-m6/report.py "$DATA" --firmware "$EXTRACTED"
 [measured] [獨立日誌][journal]每次開機新建 `private/var/log/surface-m61-NN.log`，最多 64 個檔案，每個不超過 64 KiB。只記錄數值，拒絕符號連結，不覆寫舊檔。以唯讀方式掛載 T5 的 Data 卷，在 Mac 上執行下列命令。也可將 [讀取工具][reader]的參數換成 Data 下的 `private/var/db/diagnostics`，單獨分析統一日誌。每次開機獨立判斷。
 
 ```sh
-python3 -B tools/surface-m6/report.py "$DATA"
+python3 -B diagnostics/report.py "$DATA"
 ```
 
 [inference] `ac-cycle-recorded` 表示同一次開機有可信讀數、驅動程式已發布電源屬性並記錄了兩次相反的供電切換。仍需人工確認選單顯示。滿電時接電但沒有充電可能正常。遇到 `blocked-*` 先檢查 `probe.missing` 和 `probe.step`，遇到 `query-*` 查看命令、收發計數、CRC 與逾時。
 
-**本機建置**　沿用 [M5](surface-m5.md) 的 26C60 環境和準備磁碟，給 `collection.py` 與 `desktop.py` 的儲存命令都加上 `--urs1 --sam`，EFI 選擇 `X1E_KC_PROFILE=26C60 bash tools/build-unixnu-efi.sh --surface-m6-sam`。使用獨立的 `26C60/storage-urs1-sam` 目錄。
+**本機建置**　沿用 [M5](surface-m5.md) 的 26C60 環境和準備磁碟，給 `collection.py` 與 `desktop.py` 的儲存命令都加上 `--urs1 --sam`，EFI 選擇 `X1E_KC_PROFILE=26C60 bash boot/build-unixnu-efi.sh --surface-m6-sam`。使用獨立的 `26C60/storage-urs1-sam` 目錄。
 
 ## 既有證據
 
@@ -315,7 +315,7 @@ python3 -B tools/surface-m6/report.py "$DATA"
 - [measured] 比對[國光 Yoga 原始碼][yoga] `eaa3489`，下列 5 組[主機測試][tests]使用的 14 個上游檔案與本分支逐位元組相同。兩邊均通過 Clang ASan 和 UBSan 測試。上游新增的 [Wi-Fi 掃描快取通知][notify]單獨通過了原版測試，本分支尚未合併。
 
 ```sh
-python3 -B -m unittest discover -s tools/surface-m6/tests -v
+python3 -B -m unittest discover -s tests/platform -v
 ```
 
 ## 最初的重用評估
@@ -345,19 +345,19 @@ python3 -B -m unittest discover -s tools/surface-m6/tests -v
 [touch]: https://github.com/birkskyum/arewearmyet/blob/a230f00acdb2580cdb8156e41d6235331d20e6b1/device-trees/microsoft-surface-pro-12th-edition/mahua-microsoft-surface-pro-12th-edition.dts#L535-L560
 [wifi]: https://github.com/birkskyum/arewearmyet/blob/a230f00acdb2580cdb8156e41d6235331d20e6b1/device-trees/microsoft-surface-pro-12th-edition/mahua-microsoft-surface-pro-12th-edition.dts#L689-L723
 [bt]: https://github.com/birkskyum/arewearmyet/blob/a230f00acdb2580cdb8156e41d6235331d20e6b1/device-trees/microsoft-surface-pro-12th-edition/mahua-microsoft-surface-pro-12th-edition.dts#L276-L315
-[tests]: ../../tools/surface-m6/tests/
-[battery]: ../../tools/stage1-kc/native-display/X1EBatteryPolicy.h
-[publish]: ../../tools/stage1-kc/native-display/X1EBattery.h#L350-L378
-[backlight]: ../../tools/stage1-kc/native-display/X1EBacklight.h
-[hid]: ../../tools/stage1-kc/native-input/i2c-hid.c
-[scan]: ../../tools/stage1-kc/native-wifi/WifiScanPolicy.h
-[h4]: ../../tools/stage1-kc/native-bt/X1EBtH4.c
-[driver]: ../../tools/surface-m6/SurfaceSAM.cpp
-[reader]: ../../tools/surface-m6/report.py
-[journal]: ../../tools/surface-m6/Journal.h
-[frames]: ../../tools/surface-m6/Sam.h
-[gates]: ../../tools/surface-m6/SamAcpi.h
-[geni]: ../../tools/surface-m6/Uart.h
+[tests]: ../../tests/platform/
+[battery]: ../../drivers/battery/X1EBatteryPolicy.h
+[publish]: ../../third_party/snapdragon-hackintosh/stage1-kc/native-display/X1EBattery.h#L350-L378
+[backlight]: ../../drivers/display/X1EBacklight.h
+[hid]: ../../drivers/touch/i2c-hid/i2c-hid.c
+[scan]: ../../drivers/wifi/WifiScanPolicy.h
+[h4]: ../../drivers/bluetooth/X1EBtH4.c
+[driver]: ../../platform/sam/SurfaceSAM.cpp
+[reader]: ../../diagnostics/report.py
+[journal]: ../../diagnostics/Journal.h
+[frames]: ../../platform/sam/Sam.h
+[gates]: ../../platform/acpi/SamAcpi.h
+[geni]: ../../platform/sam/Uart.h
 [ac]: https://github.com/torvalds/linux/blob/master/drivers/power/supply/surface_charger.c
 [pack]: https://github.com/torvalds/linux/blob/master/drivers/power/supply/surface_battery.c
 [gcc]: https://github.com/torvalds/linux/blob/master/drivers/clk/qcom/gcc-glymur.c

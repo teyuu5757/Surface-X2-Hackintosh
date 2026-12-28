@@ -55,21 +55,21 @@ v1.2 的第 3、4 页共用一次 ACPI 解析结果。若 `rejected` 非零，�
 
 **[measured] 第二轮真机**　v1.2 四页照片确认 EL2、启动核、计时器、页粒度、GOP、最大六段常规内存、全部 12 对 MPIDR / GICR 和 8 段 MCFG 与首轮相同。内存描述符总数从 319 变为 315。之后 Windows SSH 可用。第 3、4 页均为 `first #2 RGRT length`。Windows 读到 [RGRT 监管图形资源表](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) 长 2,343,266 字节，校验和为零，超过探针的 1 MiB 上限。保留限制。[M2](surface-m2.md) 不使用该表。
 
-**[measured] 可选只读探针**　默认构建保留 v1.2。用 `python3 tools/surface-probe/build.py --vhe` 将 v1.3 单独输出到 `build/surface-probe/v1.3/`。第 1 页增加 `ID_AA64MMFR1_EL1` 的 `VH`、GIC 接口字段，只在 EL2 读取 `HCR_EL2`。请拍全第 1 页。QEMU 已验证 EL1、EL2 有 VHE 和 EL2 无 VHE 时的输出和退出。
+**[measured] 可选只读探针**　默认构建保留 v1.2。用 `python3 diagnostics/surface-probe/build.py --vhe` 将 v1.3 单独输出到 `build/surface-probe/v1.3/`。第 1 页增加 `ID_AA64MMFR1_EL1` 的 `VH`、GIC 接口字段，只在 EL2 读取 `HCR_EL2`。请拍全第 1 页。QEMU 已验证 EL1、EL2 有 VHE 和 EL2 无 VHE 时的输出和退出。
 
 **[measured] 第三轮实机**  v1.3 冷启动的四页读数已核对。启动核位于 EL2，`ID_AA64MMFR1_EL1=0x1000110111312122`，`VH=1`，GIC 接口字段为 3。`HCR_EL2=0x88000010`，`E2H=0`、`TGE=1`、`VM=0`。315 个内存描述符、GOP、12 对 MPIDR / GICR 和 8 段 ECAM 与第二轮相同。RGRT 仍因长度上限被跳过。该探针仅读取寄存器，未切换 E2H。
 
 从仓库根目录运行。构建需要 Python 3.9+、Clang 和 `lld-link`（也支持 Rust 工具链附带版本，或设置 `CLANG` 和 `LLD_LINK`）。产物在 `build/surface-probe/`。无需 `machine.env`。测试另需 PowerShell、支持 ASan / UBSan 的 Clang 和 `qemu-system-aarch64`。将 `EDK2_CODE` 指向 QEMU 自带的 `edk2-aarch64-code.fd`。
 
 ```sh
-python3 tools/surface-probe/build.py
-pwsh -NoProfile -File tools/surface-probe/tests/collector.ps1
-T=tools/surface-probe
+python3 diagnostics/surface-probe/build.py
+pwsh -NoProfile -File tests/diagnostics/collector.ps1
+T=diagnostics/surface-probe
 clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-  -I"$T/efi" "$T/efi/facts.c" "$T/tests/facts.c" -o build/surface-probe/test-facts
+  -I"$T/efi" "$T/efi/facts.c" tests/diagnostics/facts.c -o build/surface-probe/test-facts
 build/surface-probe/test-facts
-python3 "$T/tests/qemu.py" "$EDK2_CODE"
-python3 "$T/tests/qemu.py" "$EDK2_CODE" --el 2 --automatic
+python3 tests/diagnostics/probe_qemu.py "$EDK2_CODE"
+python3 tests/diagnostics/probe_qemu.py "$EDK2_CODE" --el 2 --automatic
 ```
 
 [measured] 在 Mac 上使用模拟 Windows 数据和合成固件表测试。QEMU 11.2 的 EL1 无 GOP 和 EL2 有 GOP 两种情况都能翻页并退出到固件菜单。EL2 无按键测试通过两轮自动翻页和退出。测试不连接物理磁盘。

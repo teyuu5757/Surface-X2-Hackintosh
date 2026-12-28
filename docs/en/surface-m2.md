@@ -25,26 +25,26 @@
 Use Bash, Git, Python 3.9+ and a C compiler. The scripts check the k27 tree against the [DroidVM lock](https://github.com/Droid-VM/macOS-DroidVM/blob/68afa90f8a39b41d1dfbfc30572a0a3b71986007/configs/env.lock.json) and apply only X1E patches 0001, 0002, 0005 and 0031 plus the Surface overlay. Preserve any existing staging directory separately. Optionally pass local inventory and photo transcription JSON files with `--m0` and `--m1` to the ADT generator. Add `--gtdt` for a decoded timer summary.
 
 ```sh
-bash tools/surface-m2/fetch-sources.sh
-bash tools/surface-m2/prepare-kernel.sh build/surface-m2/k27
-python3 tools/stage1-kernel/surface_m2.py
-python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --adt-only
-python3 tools/surface-m2/tests/test_adt.py
-cc -std=c11 -Wall -Wextra -Werror tools/surface-m2/tests/window.c -o build/surface-m2/test-window
+bash kernel/fetch-sources.sh
+bash kernel/prepare-kernel.sh build/surface-m2/k27
+python3 kernel/surface_adt.py
+python3 kernel/verify_stage1.py --board surface-pro-x2e --adt-only
+python3 tests/kernel/test_adt.py
+cc -std=c11 -Wall -Wextra -Werror tests/kernel/window.c -o build/surface-m2/test-window
 build/surface-m2/test-window
 ```
 
 Build EFI on Linux with EDK2 prerequisites, Clang, LLVM and LLD. Make `build/surface-m2/efi/` available to QEMU. Point `EDK2_CODE` at QEMU’s `edk2-aarch64-code.fd` and set `CLANG` and `LD_LLD` as needed. Tests use TCG, transient read-only FAT media and up to 8 GiB of guest RAM.
 
 ```sh
-bash tools/build-unixnu-efi.sh --surface-m2
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE"
+bash boot/build-unixnu-efi.sh --surface-m2
+python3 tests/kernel/qemu.py "$EDK2_CODE"
 ```
 
 Use the same EFI directory and staged source on a Mac with Xcode for the eighth test. It links only the cold path with test assym constants, stacks and exception vectors. Run all eight with `--with-k27`. See `build/surface-m2/qemu-*.log` for logs.
 
 ```sh
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case k27
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case k27
 ```
 
 ## Full kernel and virtual memory test
@@ -54,11 +54,11 @@ python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case k27
 [upstream] This k27 toolchain uses the headers and arm64e target settings from `iPhoneOS26.5.sdk` with `XNU_TARGET_OS_OSX`. The script checks out just this SDK from the pinned third-party mirror and checks the commit and SDKSettings against the lock. It extracts the kernel runtime from CLTools and headers from the KDK, then prepares bin26, fakeroot and libfirehose_kernel.a. It needs no IPSW, Darling or phone drivers. Keep downloads and kernel outputs local.
 
 ```sh
-xargs -a tools/surface-m2/linux-packages.txt sudo apt-get install --no-install-recommends
-python3 tools/surface-m2/prepare-linux.py --jobs 8
-JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2
-python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case full
+xargs -a kernel/linux-packages.txt sudo apt-get install --no-install-recommends
+python3 kernel/prepare-linux.py --jobs 8
+JOBS=8 bash kernel/build-xnu-x1e.sh --surface-m2
+python3 kernel/verify_stage1.py --board surface-pro-x2e
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case full
 ```
 
 [measured] The linked 22.85 MiB arm64e Mach-O has zero undefined symbols. Validation rejects the stub from test eight. Test nine runs the same linked kernel with a temporary ADT that changes only the GIC geometry for QEMU virt. The counter runs at 19.2 MHz. A private QMP socket reads `surface_m2_stage` using the actual load address. The test ends when it observes stage 3, a high PC and EL2t. See `build/surface-m2/qemu-full.log`.
@@ -72,17 +72,17 @@ python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case full
 Keep any previous `kernel-el2` directory elsewhere before staging updated patches. Build the DEVELOPMENT baseline above first. The test builds use separate `kernel-surface-crypto.macho` and `kernel-surface-pthread.macho` files under `build/surface-m2`. Keep each with its `.crypto-hmac.json` build record and `License-corecrypto.txt`. The file check alone cannot establish runtime success.
 
 ```sh
-python3 tools/surface-m2/tests/test_provider.py
-JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 --verify-corecrypto refs/apple-corecrypto
-python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-corecrypto
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case crypto
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case timer
+python3 tests/kernel/test_provider.py
+JOBS=8 bash kernel/build-xnu-x1e.sh --surface-m2 --verify-corecrypto refs/apple-corecrypto
+python3 kernel/verify_stage1.py --board surface-pro-x2e --require-corecrypto
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case crypto
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case timer
 
-JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 \
+JOBS=8 bash kernel/build-xnu-x1e.sh --surface-m2 \
   --verify-corecrypto refs/apple-corecrypto --with-pthread refs/apple-libpthread
-python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-pthread
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case pthread
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case root-search
+python3 kernel/verify_stage1.py --board surface-pro-x2e --require-pthread
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case pthread
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case root-search
 ```
 
 [measured] Each run uses a fresh temporary ADT seed and a private QMP socket. The observer logs flags and counters without PRNG contents. Each row includes the previous checks.
@@ -103,14 +103,14 @@ These checks establish functional behavior on one emulated CPU. They do not esta
 Complete the baseline and optional builds above under the same internal verification license. Stage a fresh `kernel-el2-root` tree. Keep `efi-root` and `kernel-surface-root.macho` with the build record and license. Run the first four commands on Linux. The full suite uses the Mac setup above. The separate VHE test needs Clang, LLD, QEMU and the pinned DarwinBoot source.
 
 ```sh
-bash tools/surface-m2/prepare-kernel.sh --root-test build/surface-m2/k27
-CLANG_BIN=/usr/lib/llvm-21/bin/ bash tools/build-unixnu-efi.sh --surface-m2 --root-test
-JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 \
+bash kernel/prepare-kernel.sh --root-test build/surface-m2/k27
+CLANG_BIN=/usr/lib/llvm-21/bin/ bash boot/build-unixnu-efi.sh --surface-m2 --root-test
+JOBS=8 bash kernel/build-xnu-x1e.sh --surface-m2 \
   --verify-corecrypto refs/apple-corecrypto --with-pthread refs/apple-libpthread --root-test
-python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-root
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case root-mount
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --with-k27 --with-root
-python3 tools/surface-m2/tests/vhe_switch.py --cpu max --cpu max-v8 --cpu cortex-a76 --cpu neoverse-v1
+python3 kernel/verify_stage1.py --board surface-pro-x2e --require-root
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case root-mount
+python3 tests/kernel/qemu.py "$EDK2_CODE" --with-k27 --with-root
+python3 tests/kernel/vhe_switch.py --cpu max --cpu max-v8 --cpu cortex-a76 --cpu neoverse-v1
 ```
 
 [measured] `root-mount` uses a BSD memory device. With a RAM root, no parent and no registered IOMedia class, there are no media to publish. This case is handled only in the test build. Stage 1 checks the device name. Stage 2 follows successful `vfs_mountroot`. Stage 3 confirms the root vnode, read-only flags and filesystem type. Stage 4 follows an eight-byte VFS read from offset 4092 in `/probe.bin`. The host compares it with the per-run random sample. A QEMU execution breakpoint on a private Unix socket stops the guest at `bsd_utaskbootstrap`. QMP checks the PC, EL2t and absence of a panic. The three rejection cases check a damaged image, a stale RAMDisk address and the default loader's refusal before exiting boot services.
@@ -125,16 +125,16 @@ Build the default EFI and internal verification dependencies above first. Preser
 
 ```sh
 # Linux
-bash tools/surface-m2/prepare-kernel.sh --checkpoint-test build/surface-m2/k27
-JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 \
+bash kernel/prepare-kernel.sh --checkpoint-test build/surface-m2/k27
+JOBS=8 bash kernel/build-xnu-x1e.sh --surface-m2 \
   --verify-corecrypto refs/apple-corecrypto --with-pthread refs/apple-libpthread --checkpoint-test
 
 # macOS
-python3 tools/surface-probe/build.py --vhe
-python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-checkpoint
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case fallback
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case checkpoint
-python3 tools/surface-m2/checkpoint.py --m0 "$M0" --m1 "$M1_V13" --gtdt "$GTDT"
+python3 diagnostics/surface-probe/build.py --vhe
+python3 kernel/verify_stage1.py --board surface-pro-x2e --require-checkpoint
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case fallback
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case checkpoint
+python3 kernel/checkpoint.py --m0 "$M0" --m1 "$M1_V13" --gtdt "$GTDT"
 (cd build/surface-m2/checkpoint && shasum -a 256 -c SHA256SUMS)
 ```
 
@@ -152,22 +152,22 @@ Use the baseline and `--root-test` builds above. Copy `kc-test/kc27.bin` and `kc
 
 ```sh
 # macOS
-python3 tools/surface-m2/kc.py fetch
-python3 tools/surface-m2/tests/pid1.py
+python3 kernel/kc.py fetch
+python3 tests/kernel/pid1.py
 
 # Linux
-bash tools/surface-m2/prepare-kernel.sh --kc-test build/surface-m2/k27
-JOBS=8 python3 tools/surface-m2/kc.py build
-bash tools/build-unixnu-efi.sh --surface-m2 --pid1-test
-bash tools/build-unixnu-efi.sh --surface-m2 --pid1-hcr-test
+bash kernel/prepare-kernel.sh --kc-test build/surface-m2/k27
+JOBS=8 python3 kernel/kc.py build
+bash boot/build-unixnu-efi.sh --surface-m2 --pid1-test
+bash boot/build-unixnu-efi.sh --surface-m2 --pid1-hcr-test
 
 # macOS
-python3 tools/surface-m2/kc.py verify
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case amfi
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case pid1
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case pid1-hcr
-python3 -m unittest discover -s tools/surface-m2/tests
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --with-k27 --with-root --with-kc --with-checkpoint
+python3 kernel/kc.py verify
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case amfi
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case pid1
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case pid1-hcr
+python3 -m unittest discover -s tests/kernel
+python3 tests/kernel/qemu.py "$EDK2_CODE" --with-k27 --with-root --with-kc --with-checkpoint
 ```
 
 [measured] Three independent QEMU 11.2 boots recorded PID 1, 104 signed page checks each and 51–52 completed system calls at 18–19 distinct sites. The observer derives the load address from the first EL0 return and the `dyld` entry. It matches the `svc #0x80` instruction, the EL0-to-EL2 exception and ERET to the same ELR. After UEFI exit with translation and caches off, `pid1-hcr` sets and reads back `0x88000010`, executes the normal VHE transition and reaches the same checkpoint. This reproduces only the HCR input. QEMU does not emulate the Surface firmware or GICv4 here.

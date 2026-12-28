@@ -54,7 +54,7 @@
 
 **实测解读。** 固定候选内核时，首批各 6 次的动态调频中位数为 1.485 → 1.720 ms，锁频为 1.505 → 1.710 ms。扩至各 30 次后，差值分别为 +0.050 ms 和 −0.010 ms。每种频率下 15 组中各有 9 组候选插件均值较慢，6 组较快。三轮整套配置对照中的动态调频独立缓冲区调度慢 8.8%，带宽低 3.1%。在上述 30 次交叉测试中，这两项差值缩小到 +1.4% 和 −0.6%。
 
-**分段诊断。** 编译[微基准](../../tools/perf-suite/gpu_microbench.mm)后，在 Yoga 上执行 `NM_V2_NPU_OFFLOAD=0 ./gpu_microbench --dispatch-profile`。每个进程预热 3 批，测量 30 批，每批对同一缓冲区调度 500 次，完成后校验 64 个累加值。下表固定候选内核，每行汇总 6 个进程的 180 批热态样本。单位为毫秒，前三列为主机 API 分段耗时中位数，各列独立计算。
+**分段诊断。** 编译[微基准](../../third_party/snapdragon-hackintosh/perf-suite/gpu_microbench.mm)后，在 Yoga 上执行 `NM_V2_NPU_OFFLOAD=0 ./gpu_microbench --dispatch-profile`。每个进程预热 3 批，测量 30 批，每批对同一缓冲区调度 500 次，完成后校验 64 个累加值。下表固定候选内核，每行汇总 6 个进程的 180 批热态样本。单位为毫秒，前三列为主机 API 分段耗时中位数，各列独立计算。
 
 | 插件 / 频率 | 编码 p50 | 提交 p50 | 等待 p50 | 总计 p50 | 总计 p95 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -144,21 +144,21 @@
 
 ```bash
 git rev-parse HEAD
-bash tools/cdsp-npu/build.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/build.sh
 llvm-readelf -lW build/cdsp-npu/libx1e_npu_skel.so
 sha256sum build/cdsp-npu/libx1e_npu_skel.so
-bash tools/cdsp-npu/tests/run-host.sh
-bash tools/cdsp-npu/tests/run-dwconv3-qemu.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/tests/run-host.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/tests/run-dwconv3-qemu.sh
 ```
 
 本次 Linux 实测使用 Clang 23.1.7、QEMU 11.1.3。两个 LOAD 段不重叠，模块 SHA-256 为 `5cd0c4ecb362420888a0d9aed492438cb92965db72056d55cfa6227b4d1c56fe`。CDSP 主机测试、30 项输出比对和 103 项卷积测试通过。其他工具链的摘要可能不同。模拟器无法验证硬件时序或 macOS 权限。
 
 ## 2. 在 Apple 芯片 Mac 上编译和签名
 
-使用 Xcode 和 macOS 27 SDK。构建脚本对 arm64 组件做本地临时签名，用 [entitlements](../../tools/cdsp-npu/ane_system/x1e-aned.entitlements) 签名 `x1e-aned`。只用于项目开发环境。签名校验成功并不表示系统允许私有权限。若系统拒绝，请停止并按第 6 节回退。
+使用 Xcode 和 macOS 27 SDK。构建脚本对 arm64 组件做本地临时签名，用 [entitlements](../../third_party/snapdragon-hackintosh/cdsp-npu/ane_system/x1e-aned.entitlements) 签名 `x1e-aned`。只用于项目开发环境。签名校验成功并不表示系统允许私有权限。若系统拒绝，请停止并按第 6 节回退。
 
 ```bash
-bash tools/cdsp-npu/build.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/build.sh
 cd build/cdsp-npu
 for f in libcdsprpc.dylib x1e-npud x1e-aned x1e-ane-stat live-text; do
   codesign --verify --strict "$f" || exit 1
@@ -184,10 +184,10 @@ fw=/private/var/firmware/qcom/x1e80100/LENOVO/83ED
 ls -l "$fw/qccdsp8380.mbn" "$fw/cdsp_dtbs.elf" "$fw/dsp/fastrpc_shell_unsigned_3"
 sw_vers -buildVersion
 sysctl debug.x1e_cdsp_pas debug.x1e_cdsp_fw debug.x1e_cdsp_stats
-sudo bash tools/cdsp-npu/runtime.sh install
+sudo bash third_party/snapdragon-hackintosh/cdsp-npu/runtime.sh install
 ```
 
-[部署脚本](../../tools/cdsp-npu/runtime.sh)备份六个目标文件至 `/private/var/db/x1e-npu-runtime.previous`，安装两份相同的 DSP 模块、RPC 库、两个服务程序和统计工具。以下命令用于新启动且 PAS 为 0 的机器。若已是 11，先核对固件模式为 1 并跳过前两条。其他阶段停下检查 `debug.x1e_cdsp_pas_status`，不要循环重试。
+[部署脚本](../../third_party/snapdragon-hackintosh/cdsp-npu/runtime.sh)备份六个目标文件至 `/private/var/db/x1e-npu-runtime.previous`，安装两份相同的 DSP 模块、RPC 库、两个服务程序和统计工具。以下命令用于新启动且 PAS 为 0 的机器。若已是 11，先核对固件模式为 1 并跳过前两条。其他阶段停下检查 `debug.x1e_cdsp_pas_status`，不要循环重试。
 
 ```bash
 sudo sysctl debug.x1e_cdsp_fw=1
@@ -219,10 +219,10 @@ cat "$b/reference.txt"
 接下来的安装会停用系统 `com.apple.aned` 和 `com.apple.aneuserd`，由 `com.x1e.aned` 接管。该更改跨重启生效，前台 npud 不会自动启动。**重启或关闭终端 A 之前先回退 ANE 服务。** 只测 Metal 时可跳过本节。
 
 ```bash
-bash tools/cdsp-npu/ane_system/install-aned.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/ane_system/install-aned.sh
 sudo launchctl print system/com.x1e.aned | grep 'state = running'
 /usr/local/bin/x1e-ane-stat
-python3 tools/cdsp-npu/tests/measure.py live build/cdsp-npu/sample.png build/cdsp-npu/reference.txt
+python3 third_party/snapdragon-hackintosh/cdsp-npu/tests/measure.py live build/cdsp-npu/sample.png build/cdsp-npu/reference.txt
 sudo tail -20 /var/db/x1e-ane/gate_status.tsv
 /usr/local/bin/x1e-ane-stat
 ```
@@ -245,9 +245,9 @@ build/cdsp-npu/live-text build/cdsp-npu/sample.png 1 build/cdsp-npu/reference.tx
 
 ```bash
 export MAC_HOST=mac-builder
-bash tools/stage4-native-metal/prepare-sources-on-mac.sh
-bash tools/stage4-native-metal/build-bundle-on-mac.sh
-TARGET=user@yoga.local bash tools/macos/install-native-metal.sh
+bash third_party/snapdragon-hackintosh/stage4-native-metal/prepare-sources-on-mac.sh
+bash third_party/snapdragon-hackintosh/stage4-native-metal/build-bundle-on-mac.sh
+TARGET=user@yoga.local bash third_party/snapdragon-hackintosh/macos/install-native-metal.sh
 ```
 
 安装脚本会签名并校验插件。用新进程确认插件已加载。若需重启，先完成第 6 节的服务回退，再用一次性启动项进入原生 GPU 桌面，重复第 3 节的初始化，已安装的运行库无需重复安装。
@@ -257,7 +257,7 @@ TARGET=user@yoga.local bash tools/macos/install-native-metal.sh
 第 13 项将送入 Metal 之前的 16 张系统图标保存到 `13-icon-input.bgra`。下例让两台机器使用同一份输入。第 17 项先清屏，再检查左半边更新后右半边是否保持原值。重新生成参考图，保留原始容差 2。不要提交图标或测试图片。`[ok]` 只表示测试走到输出步骤，请以比较器结果为准。
 
 ```bash
-clang -O2 -fobjc-arc tools/stage4-native-metal/probes/pixel_regression.m \
+clang -O2 -fobjc-arc third_party/snapdragon-hackintosh/stage4-native-metal/probes/pixel_regression.m \
   -framework Foundation -framework AppKit -framework CoreImage -framework QuartzCore \
   -framework Metal -framework IOSurface -framework CoreGraphics -o build/cdsp-npu/pixels
 # Mac
@@ -267,9 +267,9 @@ test "$(find build/pixels-ref -name '*.rgba8' | wc -l)" -eq 21 || exit 1
 for mode in 0 1; do
   NATIVE_METAL_SINGLE_SAMPLE=0 NM_V2_NPU_OFFLOAD=$mode X1E_NPU_DAEMON=1 \
     build/cdsp-npu/pixels "build/pixels-$mode" build/pixels-ref/13-icon-input.bgra || exit 1
-  python3 tools/stage4-native-metal/probes/compare_pixels.py build/pixels-ref "build/pixels-$mode" || exit 1
+  python3 third_party/snapdragon-hackintosh/stage4-native-metal/probes/compare_pixels.py build/pixels-ref "build/pixels-$mode" || exit 1
 done
-python3 tools/stage4-native-metal/probes/compare_pixels.py build/pixels-0 build/pixels-1 0
+python3 third_party/snapdragon-hackintosh/stage4-native-metal/probes/compare_pixels.py build/pixels-0 build/pixels-1 0
 ```
 
 上述 `NATIVE_METAL_SINGLE_SAMPLE=0` 只对像素测试进程生效，保留 4× MSAA。另用新目录去掉该设置和图标文件参数，可测默认采样与本机图标。记录两种结果。跑分时保持插件的默认采样配置，勿沿用像素测试的环境变量。
@@ -283,7 +283,7 @@ unset NATIVE_METAL_SINGLE_SAMPLE
 gb='/Applications/Geekbench 7.app/Contents/Resources/geekbench_aarch64'
 sysctl debug.x1e_cdsp_stats debug.x1e_tsens_max_mc
 ioreg -lw0 | grep '"X1EGpuResets"'
-python3 tools/cdsp-npu/tests/measure.py metal "$gb" build/metal-ab
+python3 third_party/snapdragon-hackintosh/cdsp-npu/tests/measure.py metal "$gb" build/metal-ab
 grep -hE 'VERIFY GRAPH|ROUTE GRAPH|GPU Score' build/metal-ab/*.log
 sysctl debug.x1e_cdsp_stats debug.x1e_tsens_max_mc
 ioreg -lw0 | grep '"X1EGpuResets"'
@@ -296,7 +296,7 @@ ioreg -lw0 | grep '"X1EGpuResets"'
 1. 停止测试。若切换过 ANE，在终端 B 执行下面的命令。确认两个 Apple 服务已重新启用且 `com.x1e.aned` 不再加载。若安装中断也应检查。保留原始配置备份。
 
 ```bash
-bash tools/cdsp-npu/ane_system/rollback-aned.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/ane_system/rollback-aned.sh
 sudo launchctl print-disabled system | grep -E 'apple.ane|x1e.aned'
 ```
 
@@ -317,7 +317,7 @@ sudo codesign --verify --strict "$bak" &&
 sysctl debug.x1e_cdsp_stats
 sudo sysctl debug.x1e_cdsp_irq=0
 sudo sysctl debug.x1e_cdsp_coherent=0
-sudo bash tools/cdsp-npu/runtime.sh restore
+sudo bash third_party/snapdragon-hackintosh/cdsp-npu/runtime.sh restore
 ```
 
 <a id="boot-guard"></a>
@@ -326,6 +326,6 @@ sudo bash tools/cdsp-npu/runtime.sh restore
 
 仅适用于已经在 Yoga 83ED、26C60 上运行配套 NPU 服务、具备 VPU 驱动的机器。检查 `org.x1e.cdsp-npu` 使用 `x1e-cdsp-npu-boot.sh` 且仅在加载时执行一次，`com.x1e.npud` 使用 `x1e-npud-launch.sh`。保留原启动项和备用内核。此步骤独立于第 3 节的前台流程。
 
-运行 `sudo bash tools/cdsp-npu/manage-boot.sh install`。它把原脚本备份到 `/private/var/db/x1e-cdsp-boot.previous` 并替换两个启动脚本，保留原 plist 和服务启用状态。变更下次启动生效。回退用 `sudo bash tools/cdsp-npu/manage-boot.sh restore`。实机已验证安装、拒绝重复安装、按摘要恢复和再次安装。
+运行 `sudo bash third_party/snapdragon-hackintosh/cdsp-npu/manage-boot.sh install`。它把原脚本备份到 `/private/var/db/x1e-cdsp-boot.previous` 并替换两个启动脚本，保留原 plist 和服务启用状态。变更下次启动生效。回退用 `sudo bash third_party/snapdragon-hackintosh/cdsp-npu/manage-boot.sh restore`。实机已验证安装、拒绝重复安装、按摘要恢复和再次安装。
 
 核对 `sysctl debug.x1e_vpu_status debug.x1e_cdsp_stats` 和 `/usr/local/bin/x1e-ane-stat`。启动脚本先等 60 秒，再等 WindowServer 和 VPU（`st=20 err=0`、`sysErr=0`）至多 90 秒，3 秒后复查。仅从 PAS 0 发起一次初始化。`npud` 等到固件模式 1、`stage=11 glinkUp=1`、`rootPdStage=5`、IRQ 和一致性均启用后才启动。若 VPU 未初始化或检查超时，NPU 会保持不可用。检查服务日志并回退，避免反复触发 PAS。

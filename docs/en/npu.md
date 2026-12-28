@@ -54,7 +54,7 @@ On AC at 90 Hz after at least five minutes idle, we alternated the `ff6354d` and
 
 **Measured differences.** On the candidate kernel the first six runs per bundle gave 1.485 → 1.720 ms with DCVS and 1.505 → 1.710 ms with OPP11. After 30 runs per bundle the differences were +0.050 ms and −0.010 ms. At each clock setting the candidate bundle had a slower mean in 9 blocks and a faster mean in 6. In the three full-suite runs, independent-buffer dispatch took 8.8% longer with DCVS and bandwidth fell 3.1%. These differences narrowed to +1.4% and −0.6% in the 30-run crossover.
 
-**Phase timings.** Build the [microbenchmark](../../tools/perf-suite/gpu_microbench.mm) and run `NM_V2_NPU_OFFLOAD=0 ./gpu_microbench --dispatch-profile` on the Yoga. Each process runs 3 warmup and 30 measured batches of 500 dispatches to the same buffer and checks 64 accumulated values per batch. Each row pools 180 warm batches across six processes on the candidate kernel. Columns are independently calculated host API elapsed times in ms.
+**Phase timings.** Build the [microbenchmark](../../third_party/snapdragon-hackintosh/perf-suite/gpu_microbench.mm) and run `NM_V2_NPU_OFFLOAD=0 ./gpu_microbench --dispatch-profile` on the Yoga. Each process runs 3 warmup and 30 measured batches of 500 dispatches to the same buffer and checks 64 accumulated values per batch. Each row pools 180 warm batches across six processes on the candidate kernel. Columns are independently calculated host API elapsed times in ms.
 
 | Bundle / clock | Encode p50 | Commit p50 | Wait p50 | Total p50 | Total p95 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -144,21 +144,21 @@ Use the `26C60` kernel and drivers from this branch per [installation](install.m
 
 ```bash
 git rev-parse HEAD
-bash tools/cdsp-npu/build.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/build.sh
 llvm-readelf -lW build/cdsp-npu/libx1e_npu_skel.so
 sha256sum build/cdsp-npu/libx1e_npu_skel.so
-bash tools/cdsp-npu/tests/run-host.sh
-bash tools/cdsp-npu/tests/run-dwconv3-qemu.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/tests/run-host.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/tests/run-dwconv3-qemu.sh
 ```
 
 Linux measurements with Clang 23.1.7 and QEMU 11.1.3 yielded non-overlapping LOAD segments, module SHA-256 `5cd0c4ecb362420888a0d9aed492438cb92965db72056d55cfa6227b4d1c56fe`, passing CDSP host tests, 30 comparator checks and 103 convolution cases. Other toolchains may produce different hashes. Emulation cannot validate hardware timing or macOS entitlements.
 
 ## 2. Build and sign on an Apple silicon Mac
 
-Use Xcode and the macOS 27 SDK. The build script signs arm64 components ad hoc and signs `x1e-aned` with the [project entitlements](../../tools/cdsp-npu/ane_system/x1e-aned.entitlements). Use the project development environment only. Signature verification cannot guarantee that macOS grants a private entitlement. On rejection, stop and follow section 6.
+Use Xcode and the macOS 27 SDK. The build script signs arm64 components ad hoc and signs `x1e-aned` with the [project entitlements](../../third_party/snapdragon-hackintosh/cdsp-npu/ane_system/x1e-aned.entitlements). Use the project development environment only. Signature verification cannot guarantee that macOS grants a private entitlement. On rejection, stop and follow section 6.
 
 ```bash
-bash tools/cdsp-npu/build.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/build.sh
 cd build/cdsp-npu
 for f in libcdsprpc.dylib x1e-npud x1e-aned x1e-ane-stat live-text; do
   codesign --verify --strict "$f" || exit 1
@@ -184,10 +184,10 @@ fw=/private/var/firmware/qcom/x1e80100/LENOVO/83ED
 ls -l "$fw/qccdsp8380.mbn" "$fw/cdsp_dtbs.elf" "$fw/dsp/fastrpc_shell_unsigned_3"
 sw_vers -buildVersion
 sysctl debug.x1e_cdsp_pas debug.x1e_cdsp_fw debug.x1e_cdsp_stats
-sudo bash tools/cdsp-npu/runtime.sh install
+sudo bash third_party/snapdragon-hackintosh/cdsp-npu/runtime.sh install
 ```
 
-The [runtime installer](../../tools/cdsp-npu/runtime.sh) backs up six destinations to `/private/var/db/x1e-npu-runtime.previous`, then installs two identical copies of the DSP module, the RPC library, two daemons and the statistics tool. Use the next two writes only after a fresh boot with PAS at 0. If already at 11, verify firmware mode 1 and skip both writes. For other stages, stop and inspect `debug.x1e_cdsp_pas_status`. Avoid repeated retries.
+The [runtime installer](../../third_party/snapdragon-hackintosh/cdsp-npu/runtime.sh) backs up six destinations to `/private/var/db/x1e-npu-runtime.previous`, then installs two identical copies of the DSP module, the RPC library, two daemons and the statistics tool. Use the next two writes only after a fresh boot with PAS at 0. If already at 11, verify firmware mode 1 and skip both writes. For other stages, stop and inspect `debug.x1e_cdsp_pas_status`. Avoid repeated retries.
 
 ```bash
 sudo sysctl debug.x1e_cdsp_fw=1
@@ -219,10 +219,10 @@ cat "$b/reference.txt"
 The following installer disables `com.apple.aned` and `com.apple.aneuserd` and registers `com.x1e.aned`. This persists across boots, while foreground npud does not. **Roll back the ANE service before rebooting or closing terminal A.** Skip this section for Metal-only experiments.
 
 ```bash
-bash tools/cdsp-npu/ane_system/install-aned.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/ane_system/install-aned.sh
 sudo launchctl print system/com.x1e.aned | grep 'state = running'
 /usr/local/bin/x1e-ane-stat
-python3 tools/cdsp-npu/tests/measure.py live build/cdsp-npu/sample.png build/cdsp-npu/reference.txt
+python3 third_party/snapdragon-hackintosh/cdsp-npu/tests/measure.py live build/cdsp-npu/sample.png build/cdsp-npu/reference.txt
 sudo tail -20 /var/db/x1e-ane/gate_status.tsv
 /usr/local/bin/x1e-ane-stat
 ```
@@ -245,9 +245,9 @@ Restore stock ANE services first using step 1 of section 6. Close other NPU clie
 
 ```bash
 export MAC_HOST=mac-builder
-bash tools/stage4-native-metal/prepare-sources-on-mac.sh
-bash tools/stage4-native-metal/build-bundle-on-mac.sh
-TARGET=user@yoga.local bash tools/macos/install-native-metal.sh
+bash third_party/snapdragon-hackintosh/stage4-native-metal/prepare-sources-on-mac.sh
+bash third_party/snapdragon-hackintosh/stage4-native-metal/build-bundle-on-mac.sh
+TARGET=user@yoga.local bash third_party/snapdragon-hackintosh/macos/install-native-metal.sh
 ```
 
 The installer signs and verifies the bundle. Use a fresh process to check that it loads. If you need to reboot, roll back the services first, use the one-shot native GPU boot entry and repeat the initialization in section 3 without reinstalling the runtime.
@@ -257,7 +257,7 @@ Compile the pixel probe on both the reference Mac and Yoga. Run only the referen
 Test 13 captures the 16 system icons in `13-icon-input.bgra` before Metal sees them. The commands below replay those inputs across machines. Test 17 clears the texture first and checks that updating the left half preserves the right half. Regenerate the references and keep tolerance 2. Keep icons and images private. The `[ok]` lines mark output attempts. Use the comparator for pass counts.
 
 ```bash
-clang -O2 -fobjc-arc tools/stage4-native-metal/probes/pixel_regression.m \
+clang -O2 -fobjc-arc third_party/snapdragon-hackintosh/stage4-native-metal/probes/pixel_regression.m \
   -framework Foundation -framework AppKit -framework CoreImage -framework QuartzCore \
   -framework Metal -framework IOSurface -framework CoreGraphics -o build/cdsp-npu/pixels
 # Mac
@@ -267,9 +267,9 @@ test "$(find build/pixels-ref -name '*.rgba8' | wc -l)" -eq 21 || exit 1
 for mode in 0 1; do
   NATIVE_METAL_SINGLE_SAMPLE=0 NM_V2_NPU_OFFLOAD=$mode X1E_NPU_DAEMON=1 \
     build/cdsp-npu/pixels "build/pixels-$mode" build/pixels-ref/13-icon-input.bgra || exit 1
-  python3 tools/stage4-native-metal/probes/compare_pixels.py build/pixels-ref "build/pixels-$mode" || exit 1
+  python3 third_party/snapdragon-hackintosh/stage4-native-metal/probes/compare_pixels.py build/pixels-ref "build/pixels-$mode" || exit 1
 done
-python3 tools/stage4-native-metal/probes/compare_pixels.py build/pixels-0 build/pixels-1 0
+python3 third_party/snapdragon-hackintosh/stage4-native-metal/probes/compare_pixels.py build/pixels-0 build/pixels-1 0
 ```
 
 `NATIVE_METAL_SINGLE_SAMPLE=0` preserves 4× MSAA for the pixel probe only. Also run in new directories without this setting and without the icon file argument to check default sampling and local icons. Report both results. Keep default sampling for Geekbench and avoid exporting the probe override.
@@ -283,7 +283,7 @@ unset NATIVE_METAL_SINGLE_SAMPLE
 gb='/Applications/Geekbench 7.app/Contents/Resources/geekbench_aarch64'
 sysctl debug.x1e_cdsp_stats debug.x1e_tsens_max_mc
 ioreg -lw0 | grep '"X1EGpuResets"'
-python3 tools/cdsp-npu/tests/measure.py metal "$gb" build/metal-ab
+python3 third_party/snapdragon-hackintosh/cdsp-npu/tests/measure.py metal "$gb" build/metal-ab
 grep -hE 'VERIFY GRAPH|ROUTE GRAPH|GPU Score' build/metal-ab/*.log
 sysctl debug.x1e_cdsp_stats debug.x1e_tsens_max_mc
 ioreg -lw0 | grep '"X1EGpuResets"'
@@ -296,7 +296,7 @@ ioreg -lw0 | grep '"X1EGpuResets"'
 1. Stop tests. If you switched ANE services, run the following in terminal B. Confirm both Apple services are enabled again and `com.x1e.aned` is unloaded. Check after an interrupted install too. Retain the original configuration backup.
 
 ```bash
-bash tools/cdsp-npu/ane_system/rollback-aned.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/ane_system/rollback-aned.sh
 sudo launchctl print-disabled system | grep -E 'apple.ane|x1e.aned'
 ```
 
@@ -317,7 +317,7 @@ sudo codesign --verify --strict "$bak" &&
 sysctl debug.x1e_cdsp_stats
 sudo sysctl debug.x1e_cdsp_irq=0
 sudo sysctl debug.x1e_cdsp_coherent=0
-sudo bash tools/cdsp-npu/runtime.sh restore
+sudo bash third_party/snapdragon-hackintosh/cdsp-npu/runtime.sh restore
 ```
 
 <a id="boot-guard"></a>
@@ -326,6 +326,6 @@ sudo bash tools/cdsp-npu/runtime.sh restore
 
 Use this only on an 83ED running 26C60 with a working VPU driver and matching NPU services already installed. Verify that `org.x1e.cdsp-npu` runs `x1e-cdsp-npu-boot.sh` once at load and `com.x1e.npud` runs `x1e-npud-launch.sh`. Keep the original boot entry and a recovery kernel. Use this procedure separately from the foreground steps in section 3.
 
-Run `sudo bash tools/cdsp-npu/manage-boot.sh install`. It backs up both wrappers in `/private/var/db/x1e-cdsp-boot.previous` and replaces them for the next boot. The plists and enabled states stay intact. To roll back, run `sudo bash tools/cdsp-npu/manage-boot.sh restore`. The Yoga passed installation, duplicate rejection, hash-checked rollback and reinstallation.
+Run `sudo bash third_party/snapdragon-hackintosh/cdsp-npu/manage-boot.sh install`. It backs up both wrappers in `/private/var/db/x1e-cdsp-boot.previous` and replaces them for the next boot. The plists and enabled states stay intact. To roll back, run `sudo bash third_party/snapdragon-hackintosh/cdsp-npu/manage-boot.sh restore`. The Yoga passed installation, duplicate rejection, hash-checked rollback and reinstallation.
 
 Inspect `sysctl debug.x1e_vpu_status debug.x1e_cdsp_stats` and `/usr/local/bin/x1e-ane-stat`. The boot job sleeps 60 seconds, waits up to 90 seconds for WindowServer and the VPU (`st=20 err=0` and `sysErr=0`), then rechecks after three seconds. Only PAS 0 permits a single initialization request. The npud wrapper requires firmware mode 1, `stage=11 glinkUp=1`, `rootPdStage=5`, IRQ and coherency. If the VPU stays idle or the checks time out, the NPU can remain unavailable. Inspect the logs and roll back instead of retrying PAS.

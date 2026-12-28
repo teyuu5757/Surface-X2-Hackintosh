@@ -12,7 +12,7 @@ USB4 断开后，设备树可能保持待命。只有确认拔出、无活动传
 
 ## 验证
 
-在 `tools/stage1-kc/native-usb4` 下运行 `clang++ -std=c++17 -O1 -fsanitize=address,undefined test_p0_orientation.cpp -o /tmp/test-p0 && /tmp/test-p0`。主机测试使用驱动的实际就绪检查、方向切换逻辑和显示端口仲裁，模拟服务调用、控制器关闭及寄存器访问。覆盖 DP 和 USB4 转接扩展坞、申请与归还失败、端口占用、100 次翻面、100 次同向重插及部分写入失败。
+在 `third_party/snapdragon-hackintosh/stage1-kc/native-usb4` 下运行 `clang++ -std=c++17 -O1 -fsanitize=address,undefined test_p0_orientation.cpp -o /tmp/test-p0 && /tmp/test-p0`。主机测试使用驱动的实际就绪检查、方向切换逻辑和显示端口仲裁，模拟服务调用、控制器关闭及寄存器访问。覆盖 DP 和 USB4 转接扩展坞、申请与归还失败、端口占用、100 次翻面、100 次同向重插及部分写入失败。
 
 上机对照前先安全弹出并移除存储设备。坞上只留网线，不接显示器。先单测扩展坞，再分别从 DP 显示器和已停止传输的 USB4 设备换回扩展坞。每次拔下后让 P0 空置约 10 秒，对比两种方向和同向重插。过快重插可能跳过切换。
 

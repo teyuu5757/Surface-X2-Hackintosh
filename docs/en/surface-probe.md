@@ -55,21 +55,21 @@ Pages 3 and 4 share one ACPI snapshot. In v1.2, photograph the full line if `rej
 
 **[measured] Second device run**  All four v1.2 photos agree with run one on EL2, boot CPU, counter, page granules, GOP, six largest conventional ranges, all 12 MPIDR / GICR pairs and eight MCFG segments. The descriptor count changed from 319 to 315. Windows SSH was available afterwards. Both ACPI pages report `first #2 RGRT length`. Windows read a 2,343,266-byte [Regulatory Graphics Resource Table](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html) with checksum zero. This exceeds the probe’s 1 MiB limit. Keep that limit. [M2](surface-m2.md) does not consume RGRT.
 
-**[measured] Optional read-only probe**  The default build remains v1.2. Run `python3 tools/surface-probe/build.py --vhe` for v1.3 in `build/surface-probe/v1.3/`. Photograph all of page 1. It adds `ID_AA64MMFR1_EL1.VH` and the GIC interface field, and reads `HCR_EL2` only at EL2. QEMU verified output and exit at EL1 and at EL2 with and without VHE.
+**[measured] Optional read-only probe**  The default build remains v1.2. Run `python3 diagnostics/surface-probe/build.py --vhe` for v1.3 in `build/surface-probe/v1.3/`. Photograph all of page 1. It adds `ID_AA64MMFR1_EL1.VH` and the GIC interface field, and reads `HCR_EL2` only at EL2. QEMU verified output and exit at EL1 and at EL2 with and without VHE.
 
 **[measured] Third device run**  All four pages from the v1.3 cold boot were checked. The boot CPU reported EL2, `ID_AA64MMFR1_EL1=0x1000110111312122`, `VH=1` and GIC interface field 3. `HCR_EL2=0x88000010` decodes to `E2H=0`, `TGE=1`, `VM=0`. The count of 315 memory descriptors, GOP, all 12 MPIDR / GICR pairs and eight ECAM ranges matched run two. RGRT still exceeded the probe limit. This read-only probe did not switch E2H.
 
 Run from the repository root with Python 3.9+, Clang and `lld-link` (including the Rust toolchain copy, or set `CLANG` and `LLD_LINK`). Output goes to `build/surface-probe/` without `machine.env`. Tests also require PowerShell, Clang with ASan / UBSan and `qemu-system-aarch64`. Set `EDK2_CODE` to QEMU's `edk2-aarch64-code.fd`.
 
 ```sh
-python3 tools/surface-probe/build.py
-pwsh -NoProfile -File tools/surface-probe/tests/collector.ps1
-T=tools/surface-probe
+python3 diagnostics/surface-probe/build.py
+pwsh -NoProfile -File tests/diagnostics/collector.ps1
+T=diagnostics/surface-probe
 clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
-  -I"$T/efi" "$T/efi/facts.c" "$T/tests/facts.c" -o build/surface-probe/test-facts
+  -I"$T/efi" "$T/efi/facts.c" tests/diagnostics/facts.c -o build/surface-probe/test-facts
 build/surface-probe/test-facts
-python3 "$T/tests/qemu.py" "$EDK2_CODE"
-python3 "$T/tests/qemu.py" "$EDK2_CODE" --el 2 --automatic
+python3 tests/diagnostics/probe_qemu.py "$EDK2_CODE"
+python3 tests/diagnostics/probe_qemu.py "$EDK2_CODE" --el 2 --automatic
 ```
 
 [measured] Host tests on a Mac used mocked Windows data and synthetic firmware tables. In QEMU 11.2, both EL1 without GOP and EL2 with GOP allowed navigation and return to the firmware menu. The EL2 no-input test completed two cycles and returned. These tests attach no physical disks.

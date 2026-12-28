@@ -14,7 +14,7 @@
 
 [inferred] No accessory was deliberately put into pairing mode during this test. An empty list therefore leaves discovery in Settings inconclusive. For a separate discovery and pairing test, make a known accessory discoverable as described in [Apple's connection guide][bt-pairing-help].
 
-[manual-bt]: ../../tools/surface-m6/picker.py
+[manual-bt]: ../../installer/picker.py
 [bt-pairing-help]: https://support.apple.com/en-us/guide/mac-help/blth1004/mac
 
 ## M6.6 · Tablet r15 Wi-Fi list delivery and association
@@ -48,8 +48,8 @@
 [r14-ras]: https://github.com/torvalds/linux/blob/v7.3/drivers/pci/controller/dwc/pcie-designware-debugfs.c#L208-L226
 [r14-board]: https://github.com/omacom/omarchy-pkgs/blob/f3c8595a41062a67f6a9e1df1b4928bff9f721bf/pkgbuilds/microsoft-surface-pro-12th-edition-support/README.package.md#L9-L20
 [r14-tree]: https://github.com/birkskyum/arewearmyet/blob/eb029a809b28045293e084e2befa51b7edb4f383/device-trees/microsoft-surface-pro-12th-edition/mahua-microsoft-surface-pro-12th-edition.dts#L689-L719
-[r14-trace]: ../../tools/surface-m6/WifiTrace.h
-[r14-log]: ../../tools/surface-m6/report.py
+[r14-trace]: ../../drivers/wifi/WifiTrace.h
+[r14-log]: ../../diagnostics/report.py
 
 ## M6.6 · Tablet r13 Wi-Fi first segment
 
@@ -57,7 +57,7 @@
 
 [upstream] [Linux MHI](https://codebrowser.dev/linux/linux/drivers/bus/mhi/host/boot.c.html#292) treats status 3 as a transfer error. [Another UniXNU tablet](https://unixnu.com/devices/gts7xlwifi) resolved the same error code with cache maintenance. [inferred] The specific cause on Surface remains unconfirmed.
 
-[measured] r13 still prefers a verified existing mapping. [Private Stage 2](../../tools/surface-m6/WifiPrivate.h) now maps the payload at the same numeric address as its reserved low RAM, keeping the first 2 MiB of control memory inaccessible to the device. The [transfer checks](../../tools/surface-m6/WifiMhi.h) synchronize three MHI context arrays, clean and invalidate cache lines, compare the firmware and vector again, and check the first address and size registers before ringing the doorbell.
+[measured] r13 still prefers a verified existing mapping. [Private Stage 2](../../drivers/wifi/WifiPrivate.h) now maps the payload at the same numeric address as its reserved low RAM, keeping the first 2 MiB of control memory inaccessible to the device. The [transfer checks](../../drivers/wifi/WifiMhi.h) synchronize three MHI context arrays, clean and invalidate cache lines, compare the firmware and vector again, and check the first address and size registers before ringing the doorbell.
 
 [measured] All 46 M5 and 39 M6 tests passed. A separate page table walker checked 95 combinations of reserved base and size. Both simulated loading paths reached mission mode and the tests identified three injected faults. The summaries of 14 prior boots were unchanged. QEMU reached the point before EL2 handoff. All five updated T5 boot files passed read-only verification. Scanning and connectivity on hardware remain unverified.
 
@@ -67,7 +67,7 @@ Boot the default desktop. In the `delivery` record from `report.py`, `contexts=7
 
 [measured] The r11 EFI, kernel and desktop records match a single hardware boot. The other 2,047 directory entries shared the Wi-Fi level-two stream table. The driver switched to a private copy, mapped 63 blocks of 2 MiB each and restored the original table. The `Alias` check passed. ath12k initialization returned `-110` with no recorded BHIe submission or hardware scan. The journal cannot establish whether the device received the first BHI segment.
 
-[measured] The [r12 startup checks](../../tools/surface-m6/WifiMhi.h) poll reset and boot ROM state for up to 500 ms after the existing 200 ms delay. The driver checks context initialization and confines MHI addresses to the DMA payload area. It compares the firmware segments and cleans the cache before submission, excluding the first 2 MiB of control memory. The [separately built MHI component](../../tools/stage5-wifi/surface_mhi.py) records the first error before mapping recovery.
+[measured] The [r12 startup checks](../../drivers/wifi/WifiMhi.h) poll reset and boot ROM state for up to 500 ms after the existing 200 ms delay. The driver checks context initialization and confines MHI addresses to the DMA payload area. It compares the firmware segments and cleans the cache before submission, excluding the first 2 MiB of control memory. The [separately built MHI component](../../drivers/wifi/surface_mhi.py) records the first error before mapping recovery.
 
 [measured] All 46 M5 and 38 M6 host tests passed. The summaries of 13 prior boots were unchanged. Offline checks covered the 512 KiB first segment and all 12 segments of the device firmware. Both loading paths reached mission mode on a simulated controller. Rejection of the first segment, rejection of the full image and a first-segment timeout all returned `-110` externally. The inner results were `bhi-reply/-5`, `bhie-reply/-5` and `bhi-reply/-110`, respectively. QEMU wrote the test FAT log and reached the point before EL2 handoff. The T5 update changed five boot files. Read-only verification confirmed the GPT, existing logs and four fallback packages were unchanged.
 
@@ -87,7 +87,7 @@ Boot the default desktop. In the `report.py` output, inspect `result`, `l1`, `l2
 
 [r11-l1]: https://documentation-service.arm.com/static/63d7a2d5e4378a55c5e045b9#page=206
 [r11-range]: https://documentation-service.arm.com/static/63d7a2d5e4378a55c5e045b9#page=168
-[r11-switch]: ../../tools/surface-m6/WifiSmmu.h
+[r11-switch]: ../../drivers/wifi/WifiSmmu.h
 
 ## M6.6 · Tablet r10 Wi-Fi DMA handoff
 
@@ -103,8 +103,8 @@ Boot the default desktop. In the `report.py` output, inspect `result`, `l1`, `l2
 
 Boot the default desktop entry, open Wi-Fi and wait for the network list to refresh. If networks appear, try a known one. Shut down normally. In `report.py`, check `wifi_stage2_reused`, `wifi_private_stage2`, `cmdq`, `binding`, `transfer` and `network` for the mapping choice, queue status, firmware transfer, scan and connection results.
 
-[r10-edge]: ../../tools/surface-m6/WifiHandoff.h
-[r10-domain]: ../../tools/surface-m6/WifiPrivate.h
+[r10-edge]: ../../platform/handoff/WifiHandoff.h
+[r10-domain]: ../../drivers/wifi/WifiPrivate.h
 [r10-linux]: https://github.com/torvalds/linux/blob/v7.3/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c#L5581-L5604
 
 ## M6.6 · Tablet r9 Wi-Fi diagnostics across the EFI handoff
@@ -118,15 +118,15 @@ Boot the default desktop entry, open Wi-Fi and wait for the network list to refr
 [measured] 81 host tests passed. QEMU booted from emulated USB FAT32 to the EL2 handoff marker. The final EFI sample took 49 µs and the verified file operation took 1,401 µs. QEMU lacks the Surface endpoint. [inference] Hardware latency and coverage in both stages await testing. Boot the default desktop, wait about one minute and shut down before removing the drive.
 
 ```sh
-python3 -B tools/surface-m6/probe.py --fat "$ESP" --data "$DATA"
-python3 -B tools/surface-m6/report.py "$DATA"
+python3 -B diagnostics/probe.py --fat "$ESP" --data "$DATA"
+python3 -B diagnostics/report.py "$DATA"
 ```
 
-[r9-efi]: ../../tools/surface-m6/ProbeEfi.h
-[r9-kernel]: ../../tools/surface-m6/ProbeKernel.h
-[r9-path]: ../../tools/surface-m6/ProbePath.h
-[r9-file]: ../../tools/surface-m6/ProbeFile.h
-[r9-reader]: ../../tools/surface-m6/probe.py
+[r9-efi]: ../../platform/handoff/ProbeEfi.h
+[r9-kernel]: ../../platform/handoff/ProbeKernel.h
+[r9-path]: ../../platform/handoff/ProbePath.h
+[r9-file]: ../../platform/handoff/ProbeFile.h
+[r9-reader]: ../../diagnostics/probe.py
 
 ## M6.5 · Tablet r8 Wi-Fi mapping reuse
 
@@ -142,7 +142,7 @@ python3 -B tools/surface-m6/report.py "$DATA"
 
 [inference] Let the default entry boot. Open Wi-Fi in System Settings, try to join a known network and load a web page. Allow 20 seconds for logging before a normal shutdown.
 
-[r8-walk]: ../../tools/surface-m6/WifiStage2.h
+[r8-walk]: ../../platform/smmu/WifiStage2.h
 [r8-arm]: https://documentation-service.arm.com/static/63d7a2d5e4378a55c5e045b9#page=180
 
 ## M6.5 · Tablet r7 Wi-Fi
@@ -176,7 +176,7 @@ python3 -B tools/surface-m6/report.py "$DATA"
 
 [upstream] See [UEFI memory descriptors][r6-map], [Arm translation checks][r6-at], [SMMUv3][r5-arm], [Core Bluetooth][r6-cb] and [classic pairing][r5-pair].
 
-[r6-loader]: ../../tools/surface-m6/WifiReserve.h
+[r6-loader]: ../../platform/handoff/WifiReserve.h
 [r6-map]: https://uefi.org/specs/UEFI/2.10/07_Services_Boot_Services.html
 [r6-at]: https://support.arm.com/documentation/111107/2026-03/AArch64-Instructions/AT-S1E2W--Address-Translate-Stage-1-EL2-Write
 [r6-cb]: https://developer.apple.com/documentation/corebluetooth/cbcentralmanager
@@ -197,11 +197,11 @@ python3 -B tools/surface-m6/report.py "$DATA"
 
 [upstream] References include chapters 4–6 of the [Arm SMMUv3 specification][r5-arm], the [Bluetooth HCI specification][r5-hci] and Apple's [inquiry][r5-inquiry] and [pairing][r5-pair] interfaces.
 
-[r5-dma]: ../../tools/surface-m6/WifiSmmu.h
-[r5-bt]: ../../tools/surface-m6/BluetoothDiscovery.h
-[r5-app]: ../../tools/surface-m6/SurfaceBluetooth.m
-[r5-reader]: ../../tools/surface-m6/report.py
-[r5-build]: ../../tools/surface-m6/build-bluetooth-app.sh
+[r5-dma]: ../../drivers/wifi/WifiSmmu.h
+[r5-bt]: ../../drivers/bluetooth/BluetoothDiscovery.h
+[r5-app]: ../../drivers/bluetooth/SurfaceBluetooth.m
+[r5-reader]: ../../diagnostics/report.py
+[r5-build]: ../../drivers/bluetooth/build-bluetooth-app.sh
 [r5-arm]: https://documentation-service.arm.com/static/66c5c097882fec713ef4a8ff
 [r5-hci]: https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core_v7.0/out/en/host-controller-interface/host-controller-interface--hci--functional-specification.html
 [r5-inquiry]: https://developer.apple.com/documentation/iobluetooth/iobluetoothdeviceinquiry
@@ -211,7 +211,7 @@ python3 -B tools/surface-m6/report.py "$DATA"
 
 [measured] On 2026-12-25 r3 received 38 Bluetooth LE advertisements on the Surface and published `/dev/cu.BLTH`. The host opened it zero times. The Data volume had `com.apple.bluetoothd` disabled and lacked the compatible BlueTool service. The kernel identified the WCN7850 through 64-bit ECAM on a PCIe Gen3 ×2 link. EFI recorded only the configuration header and did not confirm MHI.
 
-[measured] The dual-port 26C60 desktop now enables the system Bluetooth daemon, installs the [BlueTool service](../../tools/stage5-bt/x1e-bluetool.c) and includes the Bluetooth device tree node. The [Wi-Fi driver](../../tools/surface-m6/WifiBoard.h) checks the EFI-assigned address, MHI, three firmware files and DMA memory. It stops if the SMMU translates addresses, blocks direct access or returns an uncertain state. The authentication client waits for the driver. No network or password is preconfigured. **Automatic rotation is pending.** Manual rotation remains available.
+[measured] The dual-port 26C60 desktop now enables the system Bluetooth daemon, installs the [BlueTool service](../../drivers/bluetooth/bluetool/x1e-bluetool.c) and includes the Bluetooth device tree node. The [Wi-Fi driver](../../drivers/wifi/WifiBoard.h) checks the EFI-assigned address, MHI, three firmware files and DMA memory. It stops if the SMMU translates addresses, blocks direct access or returns an uncertain state. The authentication client waits for the driver. No network or password is preconfigured. **Automatic rotation is pending.** Manual rotation remains available.
 
 [measured] The kernel collection has 108 members. All 46 M5 and 24 M6 host tests passed. QEMU reached EFI handoff without target hardware and rejected the previous kernel. A disposable copy recovered after an interrupted update. The Mac backed up both GPTs, the complete ESP and the original service configuration. Five boot files, ten radio files on Data and four service overrides passed read-only verification on T5. Both GPTs and four fallback packages remained unchanged. An independent rebuild reproduced the radio files byte for byte. Pairing and network access still need hardware validation.
 
@@ -221,9 +221,9 @@ python3 -B tools/surface-m6/report.py "$DATA"
 
 [measured] The [service builder][r4-build] takes the separately compiled `out/wpa-macos` tree via `--wpa-objects`, local [WCN7850 hw2.0 files][r4-fw] with their notice via `--firmware`, and a new directory via `--output`. The [installer module][r4-data] checks inputs and saves the previous configuration. The separately built [Ath12kWifi][r4-ath] version is pinned in `collection.py`. Vendor files and build outputs stay local.
 
-[r4-report]: ../../tools/surface-m6/report.py
-[r4-build]: ../../tools/surface-m6/build-services.py
-[r4-data]: ../../tools/surface-m6/services.py
+[r4-report]: ../../diagnostics/report.py
+[r4-build]: ../../installer/build-services.py
+[r4-data]: ../../installer/services.py
 [r4-fw]: https://gitlab.com/kernel-firmware/linux-firmware/-/tree/main/ath12k/WCN7850/hw2.0
 [r4-ath]: https://unixnu.com/drivers/ath12k-wifi
 
@@ -276,8 +276,8 @@ python3 -B tools/surface-m6/report.py "$DATA"
 [measured] We checked five ADSP files against the [model manifest][model-fw] and recorded hashes for eight radio files from [Microsoft package 26.091.14453.0][msi]. The optional commands below inspect a locally extracted directory. A Bluetooth candidate requires a matching ROM and board ID from the same boot. Vendor files stay outside the repository and boot package.
 
 ```sh
-python3 -B tools/surface-m6/firmware.py "$EXTRACTED"
-python3 -B tools/surface-m6/report.py "$DATA" --firmware "$EXTRACTED"
+python3 -B installer/firmware.py "$EXTRACTED"
+python3 -B diagnostics/report.py "$DATA" --firmware "$EXTRACTED"
 ```
 
 ## M6.1 · 26C60 dual-port desktop
@@ -301,12 +301,12 @@ python3 -B tools/surface-m6/report.py "$DATA" --firmware "$EXTRACTED"
 [measured] The [journal][journal] creates a fresh `private/var/log/surface-m61-NN.log` per boot, up to 64 files of 64 KiB each. It stores numeric records, rejects symlinks and leaves prior files intact. Mount the T5 Data volume read-only on the Mac and run the following command. The [reader][reader] also accepts Data's `private/var/db/diagnostics` for separate unified log analysis. Boots remain independent.
 
 ```sh
-python3 -B tools/surface-m6/report.py "$DATA"
+python3 -B diagnostics/report.py "$DATA"
 ```
 
 [inference] `ac-cycle-recorded` means one boot has valid readings, a published power source and two opposite external power transitions. Check the menu visually as well. A full battery can stay on AC without charging. For `blocked-*`, check `probe.missing` and `probe.step`. For `query-*`, inspect the command, byte counts, CRCs and timeouts.
 
-**Local build** Use the [M5](surface-m5.md) 26C60 environment and prepared disk. Add `--urs1 --sam` to both the `collection.py` and `desktop.py` storage commands. Build EFI with `X1E_KC_PROFILE=26C60 bash tools/build-unixnu-efi.sh --surface-m6-sam`. Use the separate `26C60/storage-urs1-sam` directory.
+**Local build** Use the [M5](surface-m5.md) 26C60 environment and prepared disk. Add `--urs1 --sam` to both the `collection.py` and `desktop.py` storage commands. Build EFI with `X1E_KC_PROFILE=26C60 bash boot/build-unixnu-efi.sh --surface-m6-sam`. Use the separate `26C60/storage-urs1-sam` directory.
 
 ## Evidence
 
@@ -315,7 +315,7 @@ python3 -B tools/surface-m6/report.py "$DATA"
 - [measured] All 14 upstream files exercised by the five [host tests][tests] below match [sqlsec's Yoga tree][yoga] at `eaa3489` byte for byte. Both trees passed under Clang ASan and UBSan. The new [Wi-Fi scan cache notification][notify] also passed its separate upstream test and has yet to be merged here.
 
 ```sh
-python3 -B -m unittest discover -s tools/surface-m6/tests -v
+python3 -B -m unittest discover -s tests/platform -v
 ```
 
 ## Initial reuse assessment
@@ -345,19 +345,19 @@ python3 -B -m unittest discover -s tools/surface-m6/tests -v
 [touch]: https://github.com/birkskyum/arewearmyet/blob/a230f00acdb2580cdb8156e41d6235331d20e6b1/device-trees/microsoft-surface-pro-12th-edition/mahua-microsoft-surface-pro-12th-edition.dts#L535-L560
 [wifi]: https://github.com/birkskyum/arewearmyet/blob/a230f00acdb2580cdb8156e41d6235331d20e6b1/device-trees/microsoft-surface-pro-12th-edition/mahua-microsoft-surface-pro-12th-edition.dts#L689-L723
 [bt]: https://github.com/birkskyum/arewearmyet/blob/a230f00acdb2580cdb8156e41d6235331d20e6b1/device-trees/microsoft-surface-pro-12th-edition/mahua-microsoft-surface-pro-12th-edition.dts#L276-L315
-[tests]: ../../tools/surface-m6/tests/
-[battery]: ../../tools/stage1-kc/native-display/X1EBatteryPolicy.h
-[publish]: ../../tools/stage1-kc/native-display/X1EBattery.h#L350-L378
-[backlight]: ../../tools/stage1-kc/native-display/X1EBacklight.h
-[hid]: ../../tools/stage1-kc/native-input/i2c-hid.c
-[scan]: ../../tools/stage1-kc/native-wifi/WifiScanPolicy.h
-[h4]: ../../tools/stage1-kc/native-bt/X1EBtH4.c
-[driver]: ../../tools/surface-m6/SurfaceSAM.cpp
-[reader]: ../../tools/surface-m6/report.py
-[journal]: ../../tools/surface-m6/Journal.h
-[frames]: ../../tools/surface-m6/Sam.h
-[gates]: ../../tools/surface-m6/SamAcpi.h
-[geni]: ../../tools/surface-m6/Uart.h
+[tests]: ../../tests/platform/
+[battery]: ../../drivers/battery/X1EBatteryPolicy.h
+[publish]: ../../third_party/snapdragon-hackintosh/stage1-kc/native-display/X1EBattery.h#L350-L378
+[backlight]: ../../drivers/display/X1EBacklight.h
+[hid]: ../../drivers/touch/i2c-hid/i2c-hid.c
+[scan]: ../../drivers/wifi/WifiScanPolicy.h
+[h4]: ../../drivers/bluetooth/X1EBtH4.c
+[driver]: ../../platform/sam/SurfaceSAM.cpp
+[reader]: ../../diagnostics/report.py
+[journal]: ../../diagnostics/Journal.h
+[frames]: ../../platform/sam/Sam.h
+[gates]: ../../platform/acpi/SamAcpi.h
+[geni]: ../../platform/sam/Uart.h
 [ac]: https://github.com/torvalds/linux/blob/master/drivers/power/supply/surface_charger.c
 [pack]: https://github.com/torvalds/linux/blob/master/drivers/power/supply/surface_battery.c
 [gcc]: https://github.com/torvalds/linux/blob/master/drivers/clk/qcom/gcc-glymur.c

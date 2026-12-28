@@ -81,12 +81,12 @@ CPU 成绩实测于 12 月 12 日；纯 GPU 最高成绩为 12 月 14 日不同�
 
 ### 12 月 20 日实机进展
 
-- **三口 USB4 / 雷电 4 开源整合（`X1E_USB4=1` + `x1e-usb4=7`）**：整合 `tools/stage1-kc/native-usb4/` 与只读固件提取脚本 `tools/usb4/extract-uc-fw.sh`（默认构建保持 `X1E_USB4=0`），并保留今日合入的全部 PR（`#25/#27/#28/#30/#34/#35/#44/#45/#46` 及 Issue `#31–33`）。在 83ED `26C60` 上构建通过 9 组 vtable（`0 problem slots`）、`verify_26c60.py --usb4-u1 --loaded`（`com.x1e.driver.Usb4 1.0.0` 已加载，`97 loaded UUIDs match KC`），`SPThunderboltDataType` 完整枚举 `Bus 0 / Bus 1 / Bus 2`（Port 1 `mode=usb4-gen3 spd=20G`，`crc=0`、`fault=0`、`gfsr=0`）；`pixel_regression` **21/21 PASS**，`threadgroup_memory` **PASS**，`AppleDiagnosticDataSysCfg` 24 字节全 `0xff` 与 `X1EBlockModesSelfTestPassed = Yes` 均通过。
+- **三口 USB4 / 雷电 4 开源整合（`X1E_USB4=1` + `x1e-usb4=7`）**：整合 `third_party/snapdragon-hackintosh/stage1-kc/native-usb4/` 与只读固件提取脚本 `third_party/snapdragon-hackintosh/usb4/extract-uc-fw.sh`（默认构建保持 `X1E_USB4=0`），并保留今日合入的全部 PR（`#25/#27/#28/#30/#34/#35/#44/#45/#46` 及 Issue `#31–33`）。在 83ED `26C60` 上构建通过 9 组 vtable（`0 problem slots`）、`verify_26c60.py --usb4-u1 --loaded`（`com.x1e.driver.Usb4 1.0.0` 已加载，`97 loaded UUIDs match KC`），`SPThunderboltDataType` 完整枚举 `Bus 0 / Bus 1 / Bus 2`（Port 1 `mode=usb4-gen3 spd=20G`，`crc=0`、`fault=0`、`gfsr=0`）；`pixel_regression` **21/21 PASS**，`threadgroup_memory` **PASS**，`AppleDiagnosticDataSysCfg` 24 字节全 `0xff` 与 `X1EBlockModesSelfTestPassed = Yes` 均通过。
 - **1 轮基准对比（`main` `be5273c` 3 轮中位数 → `main` + 全部 PR + USB4 1 轮，90 Hz）**：CPU 单核 `2,176 → 2,223`（**+2.16%**）、多核 `16,399 → 16,382`（-0.10%）、Metal `20,668 → 20,853`（**+0.90%**）、OpenCL `15,679 → 15,713`（**+0.22%**）、`BENCH_BW_VEC4` DCVS `69.12 → 69.20` GB/s（+0.12%）、OPP11 `68.94 → 68.98` GB/s（+0.06%）、Safari 拖窗 avg FPS `90.004 → 89.962`、1% low `84.856 → 83.625`（-1.45%，`>16ms = 0.074%`）。注：开机初期（多 GUI 窗口与壁纸解码并发期间）捕获到 1 次已自愈的 GPU 抢占超时（`X1EGpuResets=1`，`RecoveryFailures=0`，`X1EGpuPoisoned=No`），基准全程 `0` 新增重置（`1 → 1`）。
 
 ### 12 月 19 日实机进展
 
-- **照片（Photos XR）与 Color LCD 色彩描述文件**：修复 Color LCD 下零平面 554 路径的“所有照片 / 月 / 年”图库网格缩略图空白（先发布线性收据再唤醒、按批次限定实际写者并触发图库切层，搭配 ARM64 NEON 554 写回 ~2.2–2.4 ms）。在 26C60 完成 TRACE 版与正式版各 3 次冷启动、30 次图库往返、单张查看、编辑及完整 HDR 开关实测，GPU 重置 `0`。默认仍为 `X1E_PHOTOS_XR=0`（实体屏短帧闪烁与 HDR 色准仍建议目视核对）。详见 [Photos XR 说明](../../tools/stage4-native-metal/photos/README.md)。
+- **照片（Photos XR）与 Color LCD 色彩描述文件**：修复 Color LCD 下零平面 554 路径的“所有照片 / 月 / 年”图库网格缩略图空白（先发布线性收据再唤醒、按批次限定实际写者并触发图库切层，搭配 ARM64 NEON 554 写回 ~2.2–2.4 ms）。在 26C60 完成 TRACE 版与正式版各 3 次冷启动、30 次图库往返、单张查看、编辑及完整 HDR 开关实测，GPU 重置 `0`。默认仍为 `X1E_PHOTOS_XR=0`（实体屏短帧闪烁与 HDR 色准仍建议目视核对）。详见 [Photos XR 说明](../../third_party/snapdragon-hackintosh/stage4-native-metal/photos/README.md)。
 - **灵动岛与矮菜单栏（`compact_menubar.py`）** · 在 26C60 上修改本机 `Assets.car` 中的 `Eraserhead_1986` 后，菜单栏从 45 pt 降至 35 pt，活动卡片约 57×28 pt，离顶 4 pt。社区在 26C62 重启后也测得 35 pt 的顶部内缩，该版本的卡片显示待目视确认。[安装教程](install.md#compact-menubar) · [社区实测 #65](https://github.com/sqlsec/Snapdragon-Hackintosh/pull/65)
 - **USB4 / 雷电 4（阶段里程碑，源码已于 12 月 20 日合入仓库）**：完成 Port 0/1/2 三口 Host Router 冷启（10,000 次控制读 0 错，系统信息显示 `Qualcomm 0x05C6:0x0938`）、根治 CL0 硬复位、与 M1 Max MacBook Pro 完成双向 XDomain 发现（枚举 `Qualcomm / Yoga Slim 7x` 与 `Internet Protocol`）及 ThunderboltIP 雷电网桥 `en5`（双向 `ping` 10/10 0% 丢包，64 MiB TCP Yoga→Mac 实测 **380.13 MiB/s / 3.189 Gbps**）。PCIe/USB3/DP 隧道及动态并发多口压测仍在推进中。
 - **社区修复（`6ba03ad`，`#21/#22/#23/#24`）**：`mockfs` 类型号改为 `24`（`vfs.generic.maxtypenum` `1836016492 → 29`，`lsvfs 0.00s`）、6 处 SMMU GR0 `TLBIALLNSNH` 偏移修正（`0x78 → 0x68`）、ELAN `0x04f3:0x3303` 触控板支持与 `SnapI2CHID` 叶锁保护环形队列加固。已在 83ED `26C60` 实机验收通过（三看门狗与 GPU 重置为 `0`，零新增崩溃）。
@@ -166,19 +166,19 @@ CPU 成绩实测于 12 月 12 日；纯 GPU 最高成绩为 12 月 14 日不同�
 在 Linux 开发机上通过 SSH 跑完整套件（系统信息、GPU 微基准、HiDPI 模式、Safari 拖窗、可选 Geekbench）。目标机需要开启“远程登录”，并允许 `sudo -n sysctl`：
 
 ```bash
-X1E_LAB_KEY=~/.ssh/id_ed25519 tools/perf-suite/run-full-benchmark.sh results/my-change --target user@yoga.local --with-gb7
+X1E_LAB_KEY=~/.ssh/id_ed25519 third_party/snapdragon-hackintosh/perf-suite/run-full-benchmark.sh results/my-change --target user@yoga.local --with-gb7
 ```
 
 输出目录里的 `sysinfo.txt`、`microbench-*.txt` 和拖窗 JSON 就是 PR 需要附的原始数据。
 
 ### 流畅度（帧节拍）
 
-- `tools/frame-pacing/`：在浏览器里测量帧间隔（`frame-pacing.html`）并生成报告（`report.py`）。
-- `tools/perf-suite/ui_smoothness_6layer.py`：从输入到合成到显示，逐层统计 p50 / p95 / p99。
+- `diagnostics/frame-pacing/`：在浏览器里测量帧间隔（`frame-pacing.html`）并生成报告（`report.py`）。
+- `third_party/snapdragon-hackintosh/perf-suite/ui_smoothness_6layer.py`：从输入到合成到显示，逐层统计 p50 / p95 / p99。
 - 主要看**平均 FPS、1% low、超过 16 ms 的帧占比**。90 Hz 下每帧预算是 11.11 ms。
 
 ### 正确性
 
-改动涉及 GPU 或显示时，必须同时跑 `tools/stage4-native-metal/probes/pixel_regression.m`，结果须为 21/21 通过。只提升跑分、但破坏渲染正确性的 PR 不会被接受。
+改动涉及 GPU 或显示时，必须同时跑 `third_party/snapdragon-hackintosh/stage4-native-metal/probes/pixel_regression.m`，结果须为 21/21 通过。只提升跑分、但破坏渲染正确性的 PR 不会被接受。
 
-要检查计算着色器向不同 mip 层写入的结果，请按 `tools/stage4-native-metal/probes/mip_writes.mm` 文件开头的命令编译并运行。测试轮换绑定并切换管线，分别覆盖 2、4、8 张纹理。12 行结果应全部为 `bad=0`。若第 0 层读到更高层的值，请检查写入是否仍指向纹理基准层。
+要检查计算着色器向不同 mip 层写入的结果，请按 `third_party/snapdragon-hackintosh/stage4-native-metal/probes/mip_writes.mm` 文件开头的命令编译并运行。测试轮换绑定并切换管线，分别覆盖 2、4、8 张纹理。12 行结果应全部为 `bad=0`。若第 0 层读到更高层的值，请检查写入是否仍指向纹理基准层。

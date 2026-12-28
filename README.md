@@ -47,11 +47,11 @@ The goal is to boot XNU directly from Surface UEFI and reach a usable macOS desk
 
 - **Surface hardware [measured]** The test unit reports SKU `Surface_Pro_13in_12th_Ed_Snapdragon_2076` and UEFI `7.4560.155`. M1 measured a 19.2 MHz counter and a 2880 × 1920 BGRX8 framebuffer. Firmware entered with `HCR_EL2=0x88000010`. The CPU supports VHE and starts with `E2H=0`.
 - **M2 hardware [measured]** The diagnostic screen reported `CurrentEL=2 E2H=1 TGE=1 CPU=1 page=4096` and `arm_vm_init stage=3 crypto=4 GIC=1`. The 19.2 MHz timer delivered 13 IRQ 26 interrupts. The kernel stopped before root discovery as designed.
-- **M3 hardware [measured]** The photographed boot shows AMFI and Sandbox loaded, a read-only `mockfs` root, one CPU and 4 KiB pages. The [test PID 1](tools/surface-m3/userspace/init.c) ran `/probe.bin` at EL0. XNU and `wait4` both reported PID 2 and status `0x2a00`. The static programs require no dyld shared cache. Three consecutive cold boots have not been verified.
+- **M3 hardware [measured]** The photographed boot shows AMFI and Sandbox loaded, a read-only `mockfs` root, one CPU and 4 KiB pages. The [test PID 1](userspace/probe/init.c) ran `/probe.bin` at EL0. XNU and `wait4` both reported PID 2 and status `0x2a00`. The static programs require no dyld shared cache. Three consecutive cold boots have not been verified.
 - **M4 hardware [measured]** All three profiles tested on the Surface showed `SURFACE M4 PASS`. All 12 cores took timer interrupts, received cross-calls and ran bound workers. PID 1 reported 12,288 MiB and reaped 12 children with exit code 42 and signal 0.
-- **M4 simulation [measured]** All six [SMP profiles](tools/surface-m4/profiles.py) passed in QEMU. Keys 6, 7 and 8 have simulator results only.
-- **M4 regression [measured]** The [M4 suite](tools/surface-m4/tests/) passed 14 host tests and 31 simulated boots, including nine refusals, six extra 12 GiB runs and a 68-second observation without a debugger.
-- **Regression tests [measured]** The [M2 test suite](tools/surface-m2/tests/) passed 25 host unit tests and 25 QEMU cases on 2026-12-24. The [M3 suite](tools/surface-m3/tests/) passed 13 host tests and 14 QEMU boots, including eight rejection cases.
+- **M4 simulation [measured]** All six [SMP profiles](platform/smp/profiles.py) passed in QEMU. Keys 6, 7 and 8 have simulator results only.
+- **M4 regression [measured]** The [M4 suite](tests/smp/) passed 14 host tests and 31 simulated boots, including nine refusals, six extra 12 GiB runs and a 68-second observation without a debugger.
+- **Regression tests [measured]** The [M2 test suite](tests/kernel/) passed 25 host unit tests and 25 QEMU cases on 2026-12-24. The [M3 suite](tests/userspace/) passed 13 host tests and 14 QEMU boots, including eight rejection cases.
 
 ## Surface test results
 
@@ -110,27 +110,23 @@ These tables are reserved for measurements on the target Surface. Blank cells me
 
 | Path | Purpose |
 | --- | --- |
-| [`tools/surface-probe/`](tools/surface-probe/) | Windows inventory tool and read-only EFI probe |
-| [`tools/stage1-kernel/surface_m2.py`](tools/stage1-kernel/surface_m2.py) | Single-CPU Apple Device Tree (ADT) generation and checks |
-| [`patches/efi/surface-m2/`](patches/efi/surface-m2/) | DarwinBoot handoff, memory window and VM test patches |
-| [`patches/xnu-surface-m2/`](patches/xnu-surface-m2/) | Native EL2, XNU boot checkpoints and interrupt handling |
-| [`tools/surface-m2/`](tools/surface-m2/) | Kernel builds, console diagnostic staging and VM kernel collection |
-| [`tools/surface-m2/tests/`](tools/surface-m2/tests/) | Host unit tests, VHE transition and QEMU regression suite |
-| [`tools/surface-m3/`](tools/surface-m3/) | Test PID 1, probe, read-only RAM disk and three-entry diagnostics |
-| [`tools/surface-m4/`](tools/surface-m4/) | CPU groups, memory checks, nine-entry diagnostic and emulator tests |
-| [`tools/surface-m5/`](tools/surface-m5/) | Dual-controller USB desktop, APFS boot, endpoint zero log analysis and QEMU tests |
-| [`tools/surface-m6/`](tools/surface-m6/) | Tablet drivers, Wi-Fi initialization and scanning, Bluetooth and hardware log analysis |
-| [`tools/surface-m7/`](tools/surface-m7/) | Adreno X2-85 identification, GMU startup, offscreen test and log decoder |
+| [`boot/`](boot/) | Loader build and patches, boot memory window |
+| [`kernel/`](kernel/) | XNU patches and build, linking and checking the kernel collection |
+| [`platform/`](platform/) | ACPI matching, CPU start-up, SMMU, memory handed over by the loader, the Surface serial hub (SAM) |
+| [`drivers/`](drivers/) | One folder for each kind of device: GPU, display, USB, storage, Wi-Fi, Bluetooth, touch, sensors, battery, crypto |
+| [`userspace/`](userspace/) | Our own test PID 1, RAM disks and trust caches |
+| [`installer/`](installer/) | Preparing, staging and checking boot media and the desktop |
+| [`diagnostics/`](diagnostics/) | Log decoders, the window drag test, hardware collectors |
+| [`scripts/`](scripts/) | Fetching reference sources, building and checking a candidate |
+| [`tests/`](tests/) | Host and QEMU tests, in folders of the same names |
+| [`third_party/`](third_party/) | The parts of the upstream project that the Surface does not use yet |
+
+[Source layout](docs/en/source-layout.md) maps the folders of earlier versions to these.
 
 Run the host unit tests with Python 3.9 or later from the repository root. The [M2 test guide](docs/en/surface-m2.md) lists build dependencies and emulator cases. See the [M3 guide](docs/en/surface-m3.md) for the boot screen and hardware acceptance steps. The [M4 guide](docs/en/surface-m4.md) maps keys 4–9 to test profiles and explains the per-CPU report.
 
 ```sh
-python3 -m unittest discover -s tools/surface-m2/tests
-python3 -m unittest discover -s tools/surface-m3/tests
-python3 -m unittest discover -s tools/surface-m4/tests
-python3 -m unittest discover -s tools/surface-m5/tests
-python3 -m unittest discover -s tools/surface-m6/tests
-python3 -m unittest discover -s tools/surface-m7/tests
+zsh scripts/release/tests.sh
 ```
 
 > [!WARNING]
@@ -138,6 +134,6 @@ python3 -m unittest discover -s tools/surface-m7/tests
 
 ## Upstream projects and licensing
 
-This branch builds on [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) by sqlsec. Thanks to [UniXNU](https://github.com/UniXNU), [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM), [Snapintosh](https://github.com/Snapintosh), [xnulinux](https://github.com/AFK-surf/xnulinux), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [Apple XNU](https://github.com/apple-oss-distributions/xnu), [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro), [yzddmr6](https://github.com/yzddmr6), [CyberK1911](https://github.com/CyberK1911) and [mccding](https://github.com/mccding). See the [dependency list](tools/fetch-refs.sh) for additional sources.
+This branch builds on [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) by sqlsec. Thanks to [UniXNU](https://github.com/UniXNU), [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM), [Snapintosh](https://github.com/Snapintosh), [xnulinux](https://github.com/AFK-surf/xnulinux), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [Apple XNU](https://github.com/apple-oss-distributions/xnu), [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro), [yzddmr6](https://github.com/yzddmr6), [CyberK1911](https://github.com/CyberK1911) and [mccding](https://github.com/mccding). See the [dependency list](scripts/fetch-refs.sh) for additional sources.
 
 Original code is available under the [MIT License](LICENSE). Third-party code retains its own licenses and copyright notices. See [NOTICE](NOTICE). This repository does not distribute Apple system files or vendor firmware.

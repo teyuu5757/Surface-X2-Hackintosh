@@ -54,7 +54,7 @@
 
 **實測解讀。** 固定候選核心時，首批各 6 次的動態調頻中位數為 1.485 → 1.720 ms，鎖頻為 1.505 → 1.710 ms。擴至各 30 次後，差值分別為 +0.050 ms 和 −0.010 ms。每種頻率下 15 組中各有 9 組候選外掛平均較慢，6 組較快。三輪整套設定對照中的動態調頻獨立緩衝區派送慢 8.8%，頻寬低 3.1%。在上述 30 次交叉測試中，這兩項差值縮小到 +1.4% 和 −0.6%。
 
-**分段診斷。** 編譯[微基準](../../tools/perf-suite/gpu_microbench.mm)後，在 Yoga 上執行 `NM_V2_NPU_OFFLOAD=0 ./gpu_microbench --dispatch-profile`。每個行程預熱 3 批，量測 30 批，每批對同一緩衝區派送 500 次，完成後校驗 64 個累加值。下表固定候選核心，每列彙整 6 個行程的 180 批熱態樣本。單位為毫秒，前三個數值為主機 API 分段耗時中位數，各欄獨立計算。
+**分段診斷。** 編譯[微基準](../../third_party/snapdragon-hackintosh/perf-suite/gpu_microbench.mm)後，在 Yoga 上執行 `NM_V2_NPU_OFFLOAD=0 ./gpu_microbench --dispatch-profile`。每個行程預熱 3 批，量測 30 批，每批對同一緩衝區派送 500 次，完成後校驗 64 個累加值。下表固定候選核心，每列彙整 6 個行程的 180 批熱態樣本。單位為毫秒，前三個數值為主機 API 分段耗時中位數，各欄獨立計算。
 
 | 外掛 / 頻率 | 編碼 p50 | 提交 p50 | 等待 p50 | 總計 p50 | 總計 p95 |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -144,21 +144,21 @@
 
 ```bash
 git rev-parse HEAD
-bash tools/cdsp-npu/build.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/build.sh
 llvm-readelf -lW build/cdsp-npu/libx1e_npu_skel.so
 sha256sum build/cdsp-npu/libx1e_npu_skel.so
-bash tools/cdsp-npu/tests/run-host.sh
-bash tools/cdsp-npu/tests/run-dwconv3-qemu.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/tests/run-host.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/tests/run-dwconv3-qemu.sh
 ```
 
 本次 Linux 實測使用 Clang 23.1.7、QEMU 11.1.3。兩個 LOAD 段不重疊，模組 SHA-256 為 `5cd0c4ecb362420888a0d9aed492438cb92965db72056d55cfa6227b4d1c56fe`。CDSP 主機測試、30 項輸出比對和 103 項卷積測試通過。其他工具鏈的摘要可能不同。模擬器無法驗證硬體時序或 macOS 權限。
 
 ## 2. 在 Apple 晶片 Mac 上編譯和簽署
 
-使用 Xcode 和 macOS 27 SDK。建置指令碼對 arm64 元件做本地臨時簽署，用 [entitlements](../../tools/cdsp-npu/ane_system/x1e-aned.entitlements) 簽署 `x1e-aned`。只用於專案開發環境。簽署校驗成功並不表示系統允許私有權限。若系統拒絕，請停止並按第 6 節回退。
+使用 Xcode 和 macOS 27 SDK。建置指令碼對 arm64 元件做本地臨時簽署，用 [entitlements](../../third_party/snapdragon-hackintosh/cdsp-npu/ane_system/x1e-aned.entitlements) 簽署 `x1e-aned`。只用於專案開發環境。簽署校驗成功並不表示系統允許私有權限。若系統拒絕，請停止並按第 6 節回退。
 
 ```bash
-bash tools/cdsp-npu/build.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/build.sh
 cd build/cdsp-npu
 for f in libcdsprpc.dylib x1e-npud x1e-aned x1e-ane-stat live-text; do
   codesign --verify --strict "$f" || exit 1
@@ -184,10 +184,10 @@ fw=/private/var/firmware/qcom/x1e80100/LENOVO/83ED
 ls -l "$fw/qccdsp8380.mbn" "$fw/cdsp_dtbs.elf" "$fw/dsp/fastrpc_shell_unsigned_3"
 sw_vers -buildVersion
 sysctl debug.x1e_cdsp_pas debug.x1e_cdsp_fw debug.x1e_cdsp_stats
-sudo bash tools/cdsp-npu/runtime.sh install
+sudo bash third_party/snapdragon-hackintosh/cdsp-npu/runtime.sh install
 ```
 
-[部署指令碼](../../tools/cdsp-npu/runtime.sh)備份六個目標檔案至 `/private/var/db/x1e-npu-runtime.previous`，安裝兩份相同的 DSP 模組、RPC 庫、兩個服務程式和統計工具。以下命令用於新啟動且 PAS 為 0 的機器。若已是 11，先核對韌體模式為 1 並跳過前兩條。其他階段停下檢查 `debug.x1e_cdsp_pas_status`，不要迴圈重試。
+[部署指令碼](../../third_party/snapdragon-hackintosh/cdsp-npu/runtime.sh)備份六個目標檔案至 `/private/var/db/x1e-npu-runtime.previous`，安裝兩份相同的 DSP 模組、RPC 庫、兩個服務程式和統計工具。以下命令用於新啟動且 PAS 為 0 的機器。若已是 11，先核對韌體模式為 1 並跳過前兩條。其他階段停下檢查 `debug.x1e_cdsp_pas_status`，不要迴圈重試。
 
 ```bash
 sudo sysctl debug.x1e_cdsp_fw=1
@@ -219,10 +219,10 @@ cat "$b/reference.txt"
 接下來的安裝會停用系統 `com.apple.aned` 和 `com.apple.aneuserd`，由 `com.x1e.aned` 接管。該更改跨重啟生效，前臺 npud 不會自動啟動。**重啟或關閉終端機 A 之前先回退 ANE 服務。** 只測 Metal 時可跳過本節。
 
 ```bash
-bash tools/cdsp-npu/ane_system/install-aned.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/ane_system/install-aned.sh
 sudo launchctl print system/com.x1e.aned | grep 'state = running'
 /usr/local/bin/x1e-ane-stat
-python3 tools/cdsp-npu/tests/measure.py live build/cdsp-npu/sample.png build/cdsp-npu/reference.txt
+python3 third_party/snapdragon-hackintosh/cdsp-npu/tests/measure.py live build/cdsp-npu/sample.png build/cdsp-npu/reference.txt
 sudo tail -20 /var/db/x1e-ane/gate_status.tsv
 /usr/local/bin/x1e-ane-stat
 ```
@@ -245,9 +245,9 @@ build/cdsp-npu/live-text build/cdsp-npu/sample.png 1 build/cdsp-npu/reference.tx
 
 ```bash
 export MAC_HOST=mac-builder
-bash tools/stage4-native-metal/prepare-sources-on-mac.sh
-bash tools/stage4-native-metal/build-bundle-on-mac.sh
-TARGET=user@yoga.local bash tools/macos/install-native-metal.sh
+bash third_party/snapdragon-hackintosh/stage4-native-metal/prepare-sources-on-mac.sh
+bash third_party/snapdragon-hackintosh/stage4-native-metal/build-bundle-on-mac.sh
+TARGET=user@yoga.local bash third_party/snapdragon-hackintosh/macos/install-native-metal.sh
 ```
 
 安裝指令碼會簽署並校驗外掛程式。用新程序確認外掛程式已載入。若需重啟，先完成第 6 節的服務回退，再用一次性啟動項進入原生 GPU 桌面，重複第 3 節的初始化，已安裝的執行階段程式庫無需重複安裝。
@@ -257,7 +257,7 @@ TARGET=user@yoga.local bash tools/macos/install-native-metal.sh
 第 13 項將送入 Metal 之前的 16 張系統圖示存到 `13-icon-input.bgra`。下例讓兩部機器使用同一份輸入。第 17 項先清除紋理，再檢查左半邊更新後右半邊是否保留原值。重新產生參考圖，保留原始容差 2。不要提交圖示或測試圖片。`[ok]` 只表示測試走到輸出步驟，請以比較器結果為準。
 
 ```bash
-clang -O2 -fobjc-arc tools/stage4-native-metal/probes/pixel_regression.m \
+clang -O2 -fobjc-arc third_party/snapdragon-hackintosh/stage4-native-metal/probes/pixel_regression.m \
   -framework Foundation -framework AppKit -framework CoreImage -framework QuartzCore \
   -framework Metal -framework IOSurface -framework CoreGraphics -o build/cdsp-npu/pixels
 # Mac
@@ -267,9 +267,9 @@ test "$(find build/pixels-ref -name '*.rgba8' | wc -l)" -eq 21 || exit 1
 for mode in 0 1; do
   NATIVE_METAL_SINGLE_SAMPLE=0 NM_V2_NPU_OFFLOAD=$mode X1E_NPU_DAEMON=1 \
     build/cdsp-npu/pixels "build/pixels-$mode" build/pixels-ref/13-icon-input.bgra || exit 1
-  python3 tools/stage4-native-metal/probes/compare_pixels.py build/pixels-ref "build/pixels-$mode" || exit 1
+  python3 third_party/snapdragon-hackintosh/stage4-native-metal/probes/compare_pixels.py build/pixels-ref "build/pixels-$mode" || exit 1
 done
-python3 tools/stage4-native-metal/probes/compare_pixels.py build/pixels-0 build/pixels-1 0
+python3 third_party/snapdragon-hackintosh/stage4-native-metal/probes/compare_pixels.py build/pixels-0 build/pixels-1 0
 ```
 
 上述 `NATIVE_METAL_SINGLE_SAMPLE=0` 只對畫素測試程序生效，保留 4× MSAA。另用新目錄移除該設定和圖示檔案參數，可測試預設取樣與本機圖示。記錄兩種結果。跑分時維持外掛的預設取樣設定，勿沿用畫素測試的環境變數。
@@ -283,7 +283,7 @@ unset NATIVE_METAL_SINGLE_SAMPLE
 gb='/Applications/Geekbench 7.app/Contents/Resources/geekbench_aarch64'
 sysctl debug.x1e_cdsp_stats debug.x1e_tsens_max_mc
 ioreg -lw0 | grep '"X1EGpuResets"'
-python3 tools/cdsp-npu/tests/measure.py metal "$gb" build/metal-ab
+python3 third_party/snapdragon-hackintosh/cdsp-npu/tests/measure.py metal "$gb" build/metal-ab
 grep -hE 'VERIFY GRAPH|ROUTE GRAPH|GPU Score' build/metal-ab/*.log
 sysctl debug.x1e_cdsp_stats debug.x1e_tsens_max_mc
 ioreg -lw0 | grep '"X1EGpuResets"'
@@ -296,7 +296,7 @@ ioreg -lw0 | grep '"X1EGpuResets"'
 1. 停止測試。若切換過 ANE，在終端機 B 執行下面的命令。確認兩個 Apple 服務已重新啟用且 `com.x1e.aned` 不再載入。若安裝中斷也應檢查。保留原始配置備份。
 
 ```bash
-bash tools/cdsp-npu/ane_system/rollback-aned.sh
+bash third_party/snapdragon-hackintosh/cdsp-npu/ane_system/rollback-aned.sh
 sudo launchctl print-disabled system | grep -E 'apple.ane|x1e.aned'
 ```
 
@@ -317,7 +317,7 @@ sudo codesign --verify --strict "$bak" &&
 sysctl debug.x1e_cdsp_stats
 sudo sysctl debug.x1e_cdsp_irq=0
 sudo sysctl debug.x1e_cdsp_coherent=0
-sudo bash tools/cdsp-npu/runtime.sh restore
+sudo bash third_party/snapdragon-hackintosh/cdsp-npu/runtime.sh restore
 ```
 
 <a id="boot-guard"></a>
@@ -326,6 +326,6 @@ sudo bash tools/cdsp-npu/runtime.sh restore
 
 僅適用於已在 Yoga 83ED、26C60 上執行配套 NPU 服務、具備 VPU 驅動程式的機器。檢查 `org.x1e.cdsp-npu` 使用 `x1e-cdsp-npu-boot.sh` 且僅在載入時執行一次，`com.x1e.npud` 使用 `x1e-npud-launch.sh`。保留原開機項目及備用核心。此步驟獨立於第 3 節的前景流程。
 
-執行 `sudo bash tools/cdsp-npu/manage-boot.sh install`。它將原指令碼備份到 `/private/var/db/x1e-cdsp-boot.previous` 並替換兩個啟動指令碼，保留原 plist 與服務啟用狀態。變更下次啟動生效。復原用 `sudo bash tools/cdsp-npu/manage-boot.sh restore`。實機已驗證安裝、拒絕重複安裝、依摘要復原和再次安裝。
+執行 `sudo bash third_party/snapdragon-hackintosh/cdsp-npu/manage-boot.sh install`。它將原指令碼備份到 `/private/var/db/x1e-cdsp-boot.previous` 並替換兩個啟動指令碼，保留原 plist 與服務啟用狀態。變更下次啟動生效。復原用 `sudo bash third_party/snapdragon-hackintosh/cdsp-npu/manage-boot.sh restore`。實機已驗證安裝、拒絕重複安裝、依摘要復原和再次安裝。
 
 核對 `sysctl debug.x1e_vpu_status debug.x1e_cdsp_stats` 和 `/usr/local/bin/x1e-ane-stat`。啟動指令碼先等 60 秒，再等 WindowServer 和 VPU（`st=20 err=0`、`sysErr=0`）至多 90 秒，3 秒後複查。僅從 PAS 0 發起一次初始化。`npud` 等到韌體模式 1、`stage=11 glinkUp=1`、`rootPdStage=5`、IRQ 和一致性均啟用後才啟動。若 VPU 未初始化或檢查逾時，NPU 會保持無法使用。檢查服務記錄並復原，避免重複觸發 PAS。

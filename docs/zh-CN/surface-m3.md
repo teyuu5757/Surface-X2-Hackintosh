@@ -30,10 +30,10 @@ SURFACE M3 PASS
 
 ## 启动链和边界
 
-- [measured] 独立构建的 k27 DEVELOPMENT 内核与 14 个扩展组成 KC。沿用 [M2 的固定输入和链接检查](../../tools/surface-m2/kc.py)，逐字节核对扩展 `__TEXT_EXEC`。新增的 [wait4 观测点](../../patches/xnu-surface-m3/)在回收后记录 PID 和状态，不修改系统调用结果。
-- [measured] 只读 N4KROOT 包含两个自行编译的静态程序。[测试 PID 1](../../tools/surface-m3/userspace/init.c) 占用 `/sbin/launchd` 路径，不依赖 Apple 的 launchd、dyld 或共享缓存。它用 `statfs64` 检查根挂载，通过管道接收 [探针](../../tools/surface-m3/userspace/probe.c) 回报的 PID、PPID、核数和页大小。内核通过 VFS 从偏移 4092 跨页读取 8 字节，探针也会检查其映射的两段数据。
-- [measured] 两个程序均使用本地 ad hoc 签名和 4 KiB SHA-256 CodeDirectory。专用的 80 字节静态信任模块只含本次的两个 CDHash。[EFI](../../patches/efi/surface-m3/) 逐字节核对内存盘和模块。该开发环境报告开发者模式已启用，AMFI 和 Sandbox 已加载，宽松启动标志为零。这些检查不代表 Apple 签名或生产环境安全认证。
-- [measured] [设备树](../../tools/surface-m3/surface_tree.py) 沿用 Surface 的 GICD `0x17000000`、启动核 GICR `0x17080000`，省去虚拟机身份字段。构建记录的 SHA-384 摘要用于标识本地构建。只有 QEMU 临时副本改用 virt 的 GIC 布局。测试不模拟 Surface 固件或 GICv4。
+- [measured] 独立构建的 k27 DEVELOPMENT 内核与 14 个扩展组成 KC。沿用 [M2 的固定输入和链接检查](../../kernel/kc.py)，逐字节核对扩展 `__TEXT_EXEC`。新增的 [wait4 观测点](../../kernel/patches/surface-observe/)在回收后记录 PID 和状态，不修改系统调用结果。
+- [measured] 只读 N4KROOT 包含两个自行编译的静态程序。[测试 PID 1](../../userspace/probe/init.c) 占用 `/sbin/launchd` 路径，不依赖 Apple 的 launchd、dyld 或共享缓存。它用 `statfs64` 检查根挂载，通过管道接收 [探针](../../userspace/probe/probe.c) 回报的 PID、PPID、核数和页大小。内核通过 VFS 从偏移 4092 跨页读取 8 字节，探针也会检查其映射的两段数据。
+- [measured] 两个程序均使用本地 ad hoc 签名和 4 KiB SHA-256 CodeDirectory。专用的 80 字节静态信任模块只含本次的两个 CDHash。[EFI](../../boot/patches/surface-menu/) 逐字节核对内存盘和模块。该开发环境报告开发者模式已启用，AMFI 和 Sandbox 已加载，宽松启动标志为零。这些检查不代表 Apple 签名或生产环境安全认证。
+- [measured] [设备树](../../kernel/surface_tree.py) 沿用 Surface 的 GICD `0x17000000`、启动核 GICR `0x17080000`，省去虚拟机身份字段。构建记录的 SHA-384 摘要用于标识本地构建。只有 QEMU 临时副本改用 virt 的 GIC 布局。测试不模拟 Surface 固件或 GICv4。
 
 ## 本地复现
 
@@ -42,28 +42,28 @@ SURFACE M3 PASS
 1. 在装有 Xcode 的 Mac 上准备 KC 输入并构建测试程序。此路径不读取宿主机系统信任缓存。
 
 ```sh
-python3 tools/surface-m2/kc.py fetch
-python3 tools/surface-m3/build.py
+python3 kernel/kc.py fetch
+python3 userspace/build.py
 ```
 
 2. 保持相对路径，将 `build/surface-m2/kc-test/kc27.bin` 和 `build/surface-m3/SurfacePid1.h` 复制到 Linux。首次构建使用全新的 `build/surface-m3/kernel-el2`。更新已有构建时先另存旧目录。
 
 ```sh
-bash tools/surface-m2/prepare-kernel.sh --m3 build/surface-m2/k27
-JOBS=8 python3 tools/surface-m2/kc.py build --m3
-bash tools/build-unixnu-efi.sh --surface-m3
+bash kernel/prepare-kernel.sh --m3 build/surface-m2/k27
+JOBS=8 python3 kernel/kc.py build --m3
+bash boot/build-unixnu-efi.sh --surface-m3
 ```
 
 3. 将 Linux 上 `build/surface-m3/` 下的 `kernel-surface-m3.macho`、`kc/` 和 `efi/` 按相同路径放回 Mac。`M0`、`M1_V13`、`GTDT` 指向本机采集的三个 JSON 文件，`EDK2_CODE` 指向 AArch64 EDK2 固件。需要 QEMU 11.2，可用 `--qemu` 指定可执行文件。
 
 ```sh
-python3 -m unittest discover -s tools/surface-m3/tests
-python3 tools/surface-m2/kc.py verify --m3
-python3 tools/surface-m3/media.py --m0 "$M0" --m1 "$M1_V13" --gtdt "$GTDT"
+python3 -m unittest discover -s tests/userspace
+python3 kernel/kc.py verify --m3
+python3 installer/media.py --m0 "$M0" --m1 "$M1_V13" --gtdt "$GTDT"
 (cd build/surface-m3/diagnostic && shasum -a 256 -c SHA256SUMS)
-python3 tools/surface-m3/tests/qemu.py "$EDK2_CODE" --repeat 3 --hold 68
+python3 tests/userspace/qemu.py "$EDK2_CODE" --repeat 3 --hold 68
 ```
 
-[measured] [打包工具](../../tools/surface-m3/media.py) 仅生成 `build/surface-m3/diagnostic/`，拒绝覆盖已有目录。已有包可为同一打包命令添加 `--verify` 复核。修改测试程序后需重新构建 EFI 和诊断包。测试在临时只读 FAT 上运行，记录保存在 `build/surface-m3/logs/`。
+[measured] [打包工具](../../installer/media.py) 仅生成 `build/surface-m3/diagnostic/`，拒绝覆盖已有目录。已有包可为同一打包命令添加 `--verify` 复核。修改测试程序后需重新构建 EFI 和诊断包。测试在临时只读 FAT 上运行，记录保存在 `build/surface-m3/logs/`。
 
-[measured] [测试套件](../../tools/surface-m3/tests/) 通过 13 项主机测试及 14 次 QEMU 启动。三次 M3 启动通过执行断点读出 EL0 结果并与内核回收记录交叉验证。另一次不用调试器，在第 1、34、68 秒核对终屏和定时器。两次检查 M1 和 M2 入口。其余八次分别测试内存盘损坏、模块错误或缺失、地址槽缺失或非零、参数错误、未指定内存盘和内核类型不匹配，均在退出固件服务前被拒绝。
+[measured] [测试套件](../../tests/userspace/) 通过 13 项主机测试及 14 次 QEMU 启动。三次 M3 启动通过执行断点读出 EL0 结果并与内核回收记录交叉验证。另一次不用调试器，在第 1、34、68 秒核对终屏和定时器。两次检查 M1 和 M2 入口。其余八次分别测试内存盘损坏、模块错误或缺失、地址槽缺失或非零、参数错误、未指定内存盘和内核类型不匹配，均在退出固件服务前被拒绝。

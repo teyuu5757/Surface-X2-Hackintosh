@@ -12,7 +12,7 @@ A disconnected USB4 tree can remain on standby. P0 can hand it back for Pin D on
 
 ## Verification
 
-From `tools/stage1-kc/native-usb4`, run `clang++ -std=c++17 -O1 -fsanitize=address,undefined test_p0_orientation.cpp -o /tmp/test-p0 && /tmp/test-p0`. The host test uses the driver's readiness and orientation logic and the display connector arbiter. It models service calls, controller teardown and register access. It covers DP and USB4 handback to a dock, claim and release failures, a busy port, 100 reversals, 100 same-orientation reconnects and partial writes.
+From `third_party/snapdragon-hackintosh/stage1-kc/native-usb4`, run `clang++ -std=c++17 -O1 -fsanitize=address,undefined test_p0_orientation.cpp -o /tmp/test-p0 && /tmp/test-p0`. The host test uses the driver's readiness and orientation logic and the display connector arbiter. It models service calls, controller teardown and register access. It covers DP and USB4 handback to a dock, claim and release failures, a busy port, 100 reversals, 100 same-orientation reconnects and partial writes.
 
 For a hardware comparison, first safely eject and remove storage. Leave Ethernet on the dock with no display attached. Test the dock alone, then after disconnecting a DP display, then after disconnecting an idle USB4 peer. Leave P0 open for about 10 seconds each time. Compare both plug orientations and a reconnect without reversing. Fast reconnects can miss the switch.
 

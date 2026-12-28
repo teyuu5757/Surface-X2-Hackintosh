@@ -14,7 +14,7 @@
 
 - 按 [docs/zh-CN/benchmarks.md](docs/zh-CN/benchmarks.md) 的方法，在**同一台机器、同一套条件**下，先测 `main`，再测你的分支。
 - 每项至少跑 3 次，取中位数。
-- 用下面的表格格式填写，附上 Geekbench Browser 链接，以及 `tools/perf-suite/run-full-benchmark.sh` 输出的原始文件（可以打包成附件，也可以放到 Gist）。
+- 用下面的表格格式填写，附上 Geekbench Browser 链接，以及 `third_party/snapdragon-hackintosh/perf-suite/run-full-benchmark.sh` 输出的原始文件（可以打包成附件，也可以放到 Gist）。
 
 | 项目 | main（前） | 本 PR（后） | 变化 |
 | --- | ---: | ---: | ---: |
@@ -53,8 +53,8 @@
 
 - 一个 PR 只做一件事。大改动先开 Issue 讨论。
 - 新的启动参数写进 `config/unixnu.toml` 并在 PR 里说明，默认值必须保持原有行为。
-- 能在宿主上做单元测试的逻辑（例如 `tools/stage1-kc/native-*/test_*.c*`），请补测试并用 ASan / UBSan 跑通。
-- 内核改动以补丁形式放进 `patches/xnu-x1e/`，并加入 `series`。
+- 能在宿主上做单元测试的逻辑（例如 `third_party/snapdragon-hackintosh/stage1-kc/native-*/test_*.c*`），请补测试并用 ASan / UBSan 跑通。
+- 内核改动以补丁形式放进 `kernel/patches/xnu-x1e/`，并加入 `series`。
 - 改了用户可见的行为，请同步更新三种语言的文档（简体中文、繁體中文、English）。如果翻译有困难，可以在 PR 里请维护者帮忙。
 
 ### 7. 回归、同因与证据规则
@@ -77,7 +77,7 @@
 
 ## 提交 Issue
 
-请使用 Issue 模板，附上机型、macOS 版本、启动项，以及 `sudo tools/fetch-xnu-log.sh` 输出的日志（**删去序列号和 UUID**）。
+请使用 Issue 模板，附上机型、macOS 版本、启动项，以及 `sudo diagnostics/fetch-xnu-log.sh` 输出的日志（**删去序列号和 UUID**）。
 
 ## 行为准则
 

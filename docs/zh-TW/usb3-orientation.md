@@ -12,7 +12,7 @@ USB4 中斷後，裝置樹可能保持待命。只有確認拔除、無進行中
 
 ## 驗證
 
-在 `tools/stage1-kc/native-usb4` 下執行 `clang++ -std=c++17 -O1 -fsanitize=address,undefined test_p0_orientation.cpp -o /tmp/test-p0 && /tmp/test-p0`。主機測試使用驅動程式的實際就緒檢查、方向切換邏輯和顯示連接埠仲裁，模擬服務呼叫、控制器關閉及暫存器存取。涵蓋 DP 和 USB4 換接擴充基座、申請與歸還失敗、連接埠占用、100 次翻面、100 次同向重插及部分寫入失敗。
+在 `third_party/snapdragon-hackintosh/stage1-kc/native-usb4` 下執行 `clang++ -std=c++17 -O1 -fsanitize=address,undefined test_p0_orientation.cpp -o /tmp/test-p0 && /tmp/test-p0`。主機測試使用驅動程式的實際就緒檢查、方向切換邏輯和顯示連接埠仲裁，模擬服務呼叫、控制器關閉及暫存器存取。涵蓋 DP 和 USB4 換接擴充基座、申請與歸還失敗、連接埠占用、100 次翻面、100 次同向重插及部分寫入失敗。
 
 上機對照前先安全退出並移除儲存裝置。基座上只留網路線，不接顯示器。先單測擴充基座，再分別從 DP 顯示器和已停止傳輸的 USB4 裝置換回擴充基座。每次拔除後讓 P0 空置約 10 秒，比較兩種方向和同向重插。過快重插可能略過切換。
 

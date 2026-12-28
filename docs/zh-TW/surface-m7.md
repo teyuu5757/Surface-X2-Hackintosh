@@ -168,7 +168,7 @@
 
 ## 原生路線 · 階段 2：WindowServer 切到 GPU 驅動程式（rc15，實機未切上：GPU 服務開得比 WindowServer 晚）
 
-- [upstream] 國光 eaa3489 裡 WindowServer 用的是另一套外掛（不經 Vulkan，為上一代 GPU 產生命令），不能用於這顆 GPU。沿用的是它「核心按開機參數選擇外掛」的方式（`tools/stage1-kc/native-display/X1ECpuMetal.cpp`）和它 CPU 外掛的前端原始碼（xnulinux 4dd4027）。
+- [upstream] 國光 eaa3489 裡 WindowServer 用的是另一套外掛（不經 Vulkan，為上一代 GPU 產生命令），不能用於這顆 GPU。沿用的是它「核心按開機參數選擇外掛」的方式（`drivers/gpu/X1ECpuMetal.cpp`）和它 CPU 外掛的前端原始碼（xnulinux 4dd4027）。
 - [measured] 畫面交給顯示走顯示驅動程式自己的通道，與圖形外掛無關，切換不需要改顯示部分。
 - [implementation] 依使用者的決定只保留一個開機入口：它的開機參數末尾多一個詞 `m7-native=2`，開機後 WindowServer 直接走新路線。沒有第二個入口，也沒有自動退回；出問題就接回 Mac 研究或寫回上一版。
 - [implementation] 有這個詞時，核心讓系統載入新外掛 `SurfaceNativeRC15`，並允許 WindowServer 使用原生通道（仍然同時只有一個用戶端），借用記憶體預設用「經過快取」的方式。核心日誌（版本 45）加路線、用戶端和視窗佔用峰值。
@@ -182,7 +182,7 @@
 
 ## 原生路線 · 階段 2：核心直接借用應用程式記憶體（rc14，實機通過：三種方式都正確，IOSurface 作目標快 20–35 倍）
 
-- [upstream] 國光 eaa3489 的核心驅動程式（`tools/stage1-kc/native-gpu/X1EAdrenoService.cpp`，BSD-2-Clause-Patent）用 `IOMemoryDescriptor::withAddressRange` 釘住呼叫者的分頁（先按可讀寫，失敗再按唯讀），清快取用核心對應上逐行 `dc civac`。這兩處直接沿用並註明出處。它在 X1 上把所有緩衝區都對應成經過 CPU 快取，依據是 X1 通過了雙向一致性測試。
+- [upstream] 國光 eaa3489 的核心驅動程式（`third_party/snapdragon-hackintosh/stage1-kc/native-gpu/X1EAdrenoService.cpp`，BSD-2-Clause-Patent）用 `IOMemoryDescriptor::withAddressRange` 釘住呼叫者的分頁（先按可讀寫，失敗再按唯讀），清快取用核心對應上逐行 `dc civac`。這兩處直接沿用並註明出處。它在 X1 上把所有緩衝區都對應成經過 CPU 快取，依據是 X1 通過了雙向一致性測試。
 - [measured] 硬體差異：X2 上只驗證過 GPU 讀 CPU 所寫這一個方向（顯示路徑每次啟動實測），GPU 寫、CPU 讀沒有驗證過，不能照搬。
 - [implementation] 核心實作介面方法 `BoImport`：釘住呼叫行程自己的分頁並對應進 GPU 的視窗，單個不超過 64 MiB，合計不超過 768 MiB。與 CPU 快取保持一致有三種方式，由測試程式選擇，預設不提供借用：1 每次提交前後由核心清理快取行；2 分頁表項帶寫回、內部共享屬性，讀寫經過 CPU 快取；3 都不做，只作對照。核心日誌（版本 44）加借用次數、清理區段數和經過快取的對應數。
 - [implementation] 測試程式新增三個借用部件與原有靠複製的四個對照；新增 `lent` 部件，不經過驅動程式直接檢驗借用記憶體的兩個方向，每種方式 64 輪；新增 `surface-redraw` 場景和整個螢幕尺寸的三個 IOSurface 場景。共 902 個比較。sRGB 的允許誤差改為 3 個碼值，精確算術的比較寫成 `srgb_check.py`。
@@ -210,7 +210,7 @@
 ## 原生路線 · 階段 2 第一步（rc12，實機通過：Metal 前端經 Turnip 逐像素正確）
 
 - [implementation] 不碰 WindowServer，先確認「Metal → 現有前端 → Turnip → 核心介面」這條鏈畫得對。測試程式新增與 Vulkan 場景相同的五個 Metal 場景，經裝置上現成的 `XnuCpuMetal.bundle`（Metal → metal2vulkan → Vulkan，xnulinux 4dd4027 的 v2026.12.7）分別跑在它自帶的 CPU 算繪器和 Turnip 的四種配置上，逐像素比較。共 170 個比較。
-- [upstream] 國光 eaa3489 的 Metal 路徑是另一套（`tools/stage4-native-metal`，自己為上一代 GPU 產生命令），沒有可直接重用的部分；沿用可行性評估時定下的前端 + Turnip。
+- [upstream] 國光 eaa3489 的 Metal 路徑是另一套（`third_party/snapdragon-hackintosh/stage4-native-metal`，自己為上一代 GPU 產生命令），沒有可直接重用的部分；沿用可行性評估時定下的前端 + Turnip。
 - [implementation] 核心日誌檔案改為一般使用者可讀，以後讀取不需要密碼。核心沒有其他功能改動，Turnip 驅動程式與 rc11 逐位元組相同。
 - [measured，Mac] 前端在 CPU 上畫出的 10 個場景與 Vulkan 在同一 CPU 算繪器上的逐像素相同。前端經 Turnip 時每一次「寫回後讀取」之前驅動程式都等待（91 / 91），說明前端宣告了相依；沒有同時佔用多個核心連線。其餘主機回歸和寫入演練全部通過。
 - [measured，Surface] rc12 一次跑完，沒有重設。像素比較 170 / 170：前端在裝置的應用程式行程裡正常建出裝置和管線；五個 Metal 場景經前端在 Turnip 的四種配置下全部與 CPU 結果逐像素一致，跟著繪製讀和稍後再讀都是；Vulkan 的回歸比較也全部一致。
@@ -232,7 +232,7 @@
 
 ## 原生路線 · 階段 1（rc10，實機確認直接算繪正確，錯在讀得太早）
 
-- [upstream] 動手前查看了國光原專案 eaa3489 的 `tools/stage4-native-metal/history/patch-segment-end-ccu-clean.py`、`patch-ws-sysmem-turbo.py` 和 `tools/stage1-kc/native-gpu/X1EAdrenoCp.cpp`。它在 X1-85 實機上遇到過同一類問題：二維複製和解析事件的寫入留在快取裡，隨後的「作廢顏色快取」會讓目標留下舊內容。它在每段命令結尾寫回顏色快取和解析快取，再等待記憶體寫入和等待閒置，「作廢」放在等待之後。Snapintosh 940eeb9 / SnapMetal 8fe64cb 的 `Blit.m` 在複製前後也各加一道帶等待的邊界。沒有複製程式碼。
+- [upstream] 動手前查看了國光原專案 eaa3489 的 `third_party/snapdragon-hackintosh/stage4-native-metal/history/patch-segment-end-ccu-clean.py`、`patch-ws-sysmem-turbo.py` 和 `third_party/snapdragon-hackintosh/stage1-kc/native-gpu/X1EAdrenoCp.cpp`。它在 X1-85 實機上遇到過同一類問題：二維複製和解析事件的寫入留在快取裡，隨後的「作廢顏色快取」會讓目標留下舊內容。它在每段命令結尾寫回顏色快取和解析快取，再等待記憶體寫入和等待閒置，「作廢」放在等待之後。Snapintosh 940eeb9 / SnapMetal 8fe64cb 的 `Blit.m` 在複製前後也各加一道帶等待的邊界。沒有複製程式碼。
 - [inferred] 與本機的差別：國光的是上一代 X1-85，Snapintosh 是 X2-90，兩者都自己產生命令；我們用的 Turnip 在這兩處不加等待，依賴硬體保證先後。
 - [implementation] 測試裡每個 GPU 場景讀回兩次：一次跟在繪製後面，一次放在單獨的提交裡。直接算繪多畫三遍：Turnip 每次重新整理後等待、每次重新整理都寫回並作廢全部快取、核心幀結尾不作廢快取。共 128 個比較。
 - [implementation] 核心新增幀的一個變體（結尾不作廢顏色快取和深度快取），只在測試程式明確請求時使用；日誌記下階段 10、11 七個暫存器寫入後的回讀值。預設行為不變。
@@ -325,7 +325,7 @@
 - [measured，Surface，rc3 日誌] 回退之後的相依檢查失敗 2685 次：讀回目標 1605 次，取樣紋理 1080 次。來源是外部表面或緩衝區 1220 次，本命令內剛寫過 906 次，私有紋理 497 次。
 - [measured，Surface，rc3 日誌] 與 rc1 相比，緩衝區衝突從 4409 降到 519；取樣失敗從 35 升到 1080，被拒的繪製 texture 從 0 升到 647、fragment 從 62 升到 727。
 - [待解決] rc3 的計數器分不清是哪一處檢查拒絕了每條命令的第一個過程。
-- [implementation] 外掛記錄每個過程最先被拒絕的原始碼行並按狀態計數，每 5 秒最多寫一次系統日誌，用 `tools/surface-m7/sites_report.py` 解碼。不記錄著色器、資源或像素。
+- [implementation] 外掛記錄每個過程最先被拒絕的原始碼行並按狀態計數，每 5 秒最多寫一次系統日誌，用 `diagnostics/sites_report.py` 解碼。不記錄著色器、資源或像素。
 - [measured，Mac] 日誌版本 34。主機回歸全部通過：日誌重播 17 組，單元測試 186 項，像素比較 0 個錯誤像素，47 份歷史實機日誌解析結果不變。已封裝 rc4 桌面版，EFI 標記 0x2721235b；堆疊框檢查通過，執行緒入口 1088 位元組、請求路徑 544 位元組；QEMU 能從模擬 USB 隨身碟啟動到移交核心前。
 - [measured，Surface] rc4 啟動一次並持續 GPU 合成。快取檢測第一次嘗試仍只缺計時證據，重測後通過（`tests=4`）；251 幀裡 236 幀走快取路徑。
 - [measured，Surface] 「底圖留在 GPU」首次在實機執行：151 個過程、151 次寫回，沒有錯誤像素和拒絕，約 2.4 GiB 像素沒有經過 CPU。
@@ -343,7 +343,7 @@
 - [implementation] 自我檢查物件和頁池改為堆積配置，繪製請求的表格改為堆積配置，日誌的文字緩衝區和檔案屬性查詢移出寫入路徑。沒有 GPU 服務時，請求不再固定呼叫方的記憶體頁。
 - [measured，Mac] rc3 核心集合中，執行緒入口堆疊框為 1088 位元組，請求路徑最大為 544 位元組。
 - [implementation] 堆疊水位計：執行緒先把未用的堆疊填上固定值，之後找出被寫到的最深位置。`M7 gate` 記錄增加 `entry`、`low`，`M7 service` 記錄增加 `stack`、`caller`，單位是剩餘位元組。下次實機可以直接讀出餘量，證實或否定上面的推斷。
-- [implementation] 封裝時用 `tools/surface-m7/stack_check.py` 從核心集合讀出每個自有驅動程式函式的堆疊框。顯示、繪製請求和主機驅動程式上限 1280 位元組，SurfaceSAM 上限 3360 位元組（r30c 之前已有，不得增長）。rc1、rc2 的集合不通過這項檢查。
+- [implementation] 封裝時用 `diagnostics/stack_check.py` 從核心集合讀出每個自有驅動程式函式的堆疊框。顯示、繪製請求和主機驅動程式上限 1280 位元組，SurfaceSAM 上限 3360 位元組（r30c 之前已有，不得增長）。rc1、rc2 的集合不通過這項檢查。
 - [measured，Mac] 已封裝 rc3 桌面版，日誌版本 33，EFI 標記 0x2720235b。QEMU 能從模擬 USB 隨身碟啟動到移交核心前，日誌重播通過。46 份歷史實機日誌的解析結果與修改前一致。已寫入 T5 並唯讀複核。
 - [measured，Surface] rc3 啟動一次，進入桌面並持續 GPU 合成，沒有重新啟動，沒有當機報告。GPU 輸出 306 幀，WindowServer 的 GPU 繪製 1171 次。
 - [measured，Surface] 剩餘堆疊：工作執行緒入口 15032 位元組，整段工作階段最低 4928 位元組；繪製請求執行緒最低 10824 位元組。
@@ -384,9 +384,9 @@
 
 - [measured，Mac] 在 rc1 上重現了實機現象：多個算繪過程共用一塊 Managed 緩衝區，最後一個過程先貼整個螢幕的影像，再從該緩衝區取頂點。GPU 繪製為 0，卻讀取了 21600 KiB，與實機記錄一致。
 - [implementation] 每次繪製拆成檢查和執行兩步。整個過程的所有繪製都通過檢查後，才配置影像、讀取像素和提交 GPU。
-- [upstream / implementation] [air2ir3][air] 55865cc（MIT）的 `src/air2ir3/abi_metadata.cpp` 從 AIR 參數中繼資料讀取 `air.read`、`air.write` 和 `air.read_write`。國光 eaa3489 和 xnulinux 4dd4027 的前端沒有這種區分。[新檢查](../../tools/surface-m7/metal-plugin/SurfaceAccess.h)參考同一格式重寫，未複製程式碼。rc1 把先前過程繫結過的緩衝區都當作可寫，現在只記錄著色器可能寫入的位置。著色器只要寫過裝置記憶體，它的全部裝置緩衝區都視為可寫。無法識別的著色器仍按可寫處理。
+- [upstream / implementation] [air2ir3][air] 55865cc（MIT）的 `src/air2ir3/abi_metadata.cpp` 從 AIR 參數中繼資料讀取 `air.read`、`air.write` 和 `air.read_write`。國光 eaa3489 和 xnulinux 4dd4027 的前端沒有這種區分。[新檢查](../../drivers/gpu/metal-plugin/SurfaceAccess.h)參考同一格式重寫，未複製程式碼。rc1 把先前過程繫結過的緩衝區都當作可寫，現在只記錄著色器可能寫入的位置。著色器只要寫過裝置記憶體，它的全部裝置緩衝區都視為可寫。無法識別的著色器仍按可寫處理。
 - [implementation] 報告新增 `input_conflicts`，區分同一緩衝區、共用記憶體頁面、已寫入的紋理和無法判斷的著色器。`unused_reads` 統計讀了像素卻沒有 GPU 繪製的命令。核心介面和記錄長度不變。
-- [measured，Mac] 用 [Metal 反射](../../tools/surface-m7/tests/access_check.mm)核對 26C60 的系統函式庫，沒有把可寫位置誤判為唯讀。SkyLight 33 個函式和 QuartzCore 186 個函式全部可判斷，RenderBox 82 個中有 41 個可判斷。
+- [measured，Mac] 用 [Metal 反射](../../tests/gpu/access_check.mm)核對 26C60 的系統函式庫，沒有把可寫位置誤判為唯讀。SkyLight 33 個函式和 QuartzCore 186 個函式全部可判斷，RenderBox 82 個中有 41 個可判斷。
 - [measured，Mac] 11 組新案例像素誤差均為 0。4 組唯讀案例由 CPU 改為 GPU 繪製，其餘 7 組留在 CPU，讀取量從 21600 KiB 降為 0。5 處故意破壞均被檢出。原有佇列、著色器、批次處理、系統函式庫和 21 組像素迴歸通過。
 - [inferred] 只有這兩項還不能提速。實機搬運一次整個螢幕的代價高於 CPU 重放幾個簡單過程，GPU 接管增多後可能更慢。底圖留在 GPU 和減少往返需一併完成，再做實機測試。
 
@@ -401,7 +401,7 @@
 ## rc1 · 編碼器佇列（主機驗證）
 
 - [measured，Mac] 在未修改的 r30c 上，8 個可轉換的編碼器全部由 GPU 繪製，第 9 個使整筆命令退回 CPU。寫入記錄表是另一處限制：16 項寫滿後，後續繪製無法證明與先前寫入無關。6 輪各寫 3 個附件即可觸發。
-- [upstream / implementation] [SnapMetal][snap] 8fe64cb 依編碼順序保留所有算繪輪次，每筆命令最多 4096 個編碼器，並依指令包大小分段。國光 eaa3489 的存取清單寫滿時單獨記錄原因並保守等待。這裡沿用兩者的思路，未複製程式碼。[佇列上限](../../tools/surface-m7/metal-plugin/SurfaceCost.h)改為每筆命令 256 個編碼器和約 4096 次操作，寫入記錄和緩衝區記錄各 512 項。這些是軟體上限，與 X2-85 硬體規格無關。超出後仍依原順序整批回放。
+- [upstream / implementation] [SnapMetal][snap] 8fe64cb 依編碼順序保留所有算繪輪次，每筆命令最多 4096 個編碼器，並依指令包大小分段。國光 eaa3489 的存取清單寫滿時單獨記錄原因並保守等待。這裡沿用兩者的思路，未複製程式碼。[佇列上限](../../drivers/gpu/metal-plugin/SurfaceCost.h)改為每筆命令 256 個編碼器和約 4096 次操作，寫入記錄和緩衝區記錄各 512 項。這些是軟體上限，與 X2-85 硬體規格無關。超出後仍依原順序整批回放。
 - [implementation] 首次回退原因增加細分：編碼器數、操作數、前一編碼器未結束、計算、事件、不透明複製、寫入記錄表寫滿、可寫紋理和上傳上限等。即使首因是著色器不支援，`tracking_lost` 也會保留第一次失去追蹤的原因。核心介面和記錄長度不變，r30c 實機記錄的報告逐位元組一致。
 - [measured，Mac] 每種架構 65 組[佇列案例][host24]，像素誤差均為 0。其中 38 組含 9 個以上編碼器，完成 GPU 繪製的案例從 0 組增至 33 組，共 632 筆。其餘 5 組用於驗證超限或首筆失敗，依預期全部回放。故意對調第 9、10 個編碼器後，凡超過 9 個編碼器且順序影響畫面的案例均能檢出。172 項測試、348 組 AIR 比對和 21 組像素迴歸通過。
 - [inferred] 尚未在 Surface 上測試，也不預期單獨提高拖曳視窗的影格率。r30c 實機的 258 條 WindowServer 管線僅 3 條可由 GPU 執行，其餘繪製仍走 CPU。48 MiB 上傳上限只容得下兩張 2880 × 1920 BGRA8 私有影像，已在下文「減少複製」一節中調整。
@@ -429,8 +429,8 @@
 ## rc1 · 減少複製、算繪附件與批次處理（主機驗證）
 
 - [upstream] 國光 eaa3489 把用戶端記憶體映射給 GPU，依行清理快取，並批次維護 TLB。SnapMetal 8fe64cb 只清除算繪區域，依行距讀取線性紋理。Snapintosh 940eeb9 通過自檢後才信任一致性映射，對不完整的快取行執行清理而不是捨棄。這裡繼續使用核心私有緩衝區，呼叫端位址不會到達 GPU，也未複製程式碼。
-- [implementation] 同一輪的繪製先進入[批次處理](../../tools/surface-m7/metal-plugin/SurfaceBatch.h)。新增的 selector 36 每次請求最多攜帶 32 筆繪製，涉及的像素行只進出核心各一次，共用的貼圖只傳一次。核心在首筆前清理目標快取，在末筆後使其失效。顯示端等待時請求提前結束，剩餘部分由外掛重新傳送。
-- [implementation] [畫布](../../tools/surface-m7/metal-plugin/SurfaceCanvas.h)只讀寫一輪算繪實際觸及的像素。每筆命令的上限從 48 MiB 提高到 128 MiB，每個行程 256 MiB，並依觸及區域而不是整張影像計算。核心傳輸次數上限從 60,000 提高到 16,000,000。超限時仍依原順序回放。
+- [implementation] 同一輪的繪製先進入[批次處理](../../drivers/gpu/metal-plugin/SurfaceBatch.h)。新增的 selector 36 每次請求最多攜帶 32 筆繪製，涉及的像素行只進出核心各一次，共用的貼圖只傳一次。核心在首筆前清理目標快取，在末筆後使其失效。顯示端等待時請求提前結束，剩餘部分由外掛重新傳送。
+- [implementation] [畫布](../../drivers/gpu/metal-plugin/SurfaceCanvas.h)只讀寫一輪算繪實際觸及的像素。每筆命令的上限從 48 MiB 提高到 128 MiB，每個行程 256 MiB，並依觸及區域而不是整張影像計算。核心傳輸次數上限從 60,000 提高到 16,000,000。超限時仍依原順序回放。
 - [implementation] GPU 現已支援局部清除、部分通道寫入、存放在緩衝區中的 A8 和 RGBA16F 紋理，以及先寫入第二個顏色附件、再由同一輪後續繪製讀回的用法。
 - [更正] 之前把部分 QuartzCore 管線寫成「僅寫模板」。位元碼顯示它們寫入的是顏色附件 1，即一張暫存 RGBA16F 影像。真正寫入深度或模板的算繪仍走 CPU，r30c 的 WindowServer 記錄中沒有出現。
 - [measured，Mac] 用 26C60 著色器重播 4 組 Core Animation 場景，每組 4 幀，與上一節的程式碼比較。資料量包含往返兩個方向。所有場景與原生 Metal 相比每通道最多相差 2 級。
@@ -479,10 +479,10 @@
 ## r30 · WindowServer 合成與連續拖曳視窗
 
 - [measured，r29 實機] Metal 自測通過。WindowServer 有 3/195 條管線就緒，5 次 GPU 繪製完成寫回。80 次混合拆分中有 79 次相依性受阻，158 次查詢無法證明讀取安全。127 次索引送屏和 126 次翻頁確認缺少操作標記，無法計算拖曳視窗的幀率。
-- [upstream / implementation] 沿用國光 eaa3489 的 [AppKit 軌跡](../../tools/frame-pacing/native_window_drag.m)與[分級公式](../../tools/frame-pacing/report.py)，參考 [SnapMetal][snap] 8fe64cb 的父紋理追蹤及 [air2ir3][air] 55865cc 的透明遮罩場景。針對 X2-85 重新產生固定指令包 `snap-layer-v3.bin`，與 `SurfaceMetalR30.bundle` 配套。僅在相符的 AIR 形式下處理越界透明取樣和浮點 RGB 轉 SDR。按根紋理、層級及切片區分寫入。重疊檢視、未知寫入和未完成的相依項目保留相容回放。
+- [upstream / implementation] 沿用國光 eaa3489 的 [AppKit 軌跡](../../diagnostics/frame-pacing/native_window_drag.m)與[分級公式](../../diagnostics/frame-pacing/report.py)，參考 [SnapMetal][snap] 8fe64cb 的父紋理追蹤及 [air2ir3][air] 55865cc 的透明遮罩場景。針對 X2-85 重新產生固定指令包 `snap-layer-v3.bin`，與 `SurfaceMetalR30.bundle` 配套。僅在相符的 AIR 形式下處理越界透明取樣和浮點 RGB 轉 SDR。按根紋理、層級及切片區分寫入。重疊檢視、未知寫入和未完成的相依項目保留相容回放。
 - [measured，Mac] 169 項主機測試通過，r29 與 r30 的 21 組像素比對無差異。26C60 在 arm64 及 arm64e 上共通過 [310 組比對][host24]。案例 130 從回放轉為 1 次候選提交，最大通道誤差為 1。131–134 的透明遮罩誤差為 0。135–144 的後續繪製有 5 組提交寫回、5 組依序回放。測試把裝置提交轉到 Apple GPU，QEMU 僅驗證到 EFI 交接。
 - [實機步驟] 在「應用程式」開啟 `SurfaceDrag.app`。先觀察 3 秒移動背景，檢查模糊和陰影，再等自動軌跡執行 15 秒。看到提示後按住標題列往返拖曳約 15 秒，途中突然反向，放開後等視窗自行關閉。程式不擷取螢幕，不新增登入項目。主要記錄為 `surface-m7-r30.log`，分段記錄在 `~/Library/Logs/SurfaceDrag-r30-*.json`。
-- [implementation] 從儲存庫根目錄執行 `python3 tools/surface-m7/build_drag.py OUTPUT` 建置工具，用 `python3 tools/surface-m7/drag_report.py LOG.json` 分析。`auditws` 分開記錄原始繪製、完成、失敗、相容編碼、計算、複製、跳過及 CPU 搬移。`available=0` 表示無法記錄。位置變化只能配對一次主畫面翻頁確認。分三段比較 `shader_jobs_delta` 與 `mixedok/wcommit/retired` 增量。前端約每秒回報一次，缺漏區間保留未知。硬體游標、重複回呼及單次翻頁均無法證明圖層已由 GPU 合成。
+- [implementation] 從儲存庫根目錄執行 `python3 diagnostics/build_drag.py OUTPUT` 建置工具，用 `python3 diagnostics/drag_report.py LOG.json` 分析。`auditws` 分開記錄原始繪製、完成、失敗、相容編碼、計算、複製、跳過及 CPU 搬移。`available=0` 表示無法記錄。位置變化只能配對一次主畫面翻頁確認。分三段比較 `shader_jobs_delta` 與 `mixedok/wcommit/retired` 增量。前端約每秒回報一次，缺漏區間保留未知。硬體游標、重複回呼及單次翻頁均無法證明圖層已由 GPU 合成。
 - [待驗證] 60 Hz 的 B 級要求平均至少 55 FPS、1% low 至少 42.7 FPS、P95 不超過 21 ms、P99 不超過 35 ms，爭取 A 級。還須驗證實際跟手、畫面逐幀更新及原生特效完整。CPU 仍參與紋理暫存、格式轉換及相容回放。拖曳、縮放、疊放、選單、控制中心、最小化及指揮中心均須分別實測。
 
 ## r29 · Metal 讀回、多色彩輸出與紋理相依性
@@ -579,23 +579,23 @@
 
 ### 卡頓與測量範圍
 
-[measured] r19 和 r20 各測一次。[顯示驅動程式](../../tools/surface-m5/SurfaceDisplay.cpp)的前 33 幀快照包含啟動階段。平均送屏耗時從 133.67 毫秒變為 110.88 毫秒，耗時至少 16.67 毫秒的幀從 33 幀變為 28 幀。GPU 路徑首幀從 79.56 毫秒變為 80.64 毫秒，r20 首幀來源資料驗證占 70.62 毫秒。首次索引繪製另有 62.79 毫秒的整幀驗證。
+[measured] r19 和 r20 各測一次。[顯示驅動程式](../../drivers/display/SurfaceDisplay.cpp)的前 33 幀快照包含啟動階段。平均送屏耗時從 133.67 毫秒變為 110.88 毫秒，耗時至少 16.67 毫秒的幀從 33 幀變為 28 幀。GPU 路徑首幀從 79.56 毫秒變為 80.64 毫秒，r20 首幀來源資料驗證占 70.62 毫秒。首次索引繪製另有 62.79 毫秒的整幀驗證。
 
 [measured] r20 GPU 工作階段的 26 幀平均送屏耗時 14.14 毫秒，首個檢查點之後的 20 幀平均 8.65 毫秒。兩個樣本都只計送屏。操作負載不同，無法據此計算桌面幀率、CPU 使用率或穩定提速幅度。
 
 ### 未解決問題與複測條件
 
 1. **停機**　[measured] 釋放 GMU 圖形請求前已出現 `req=0 initialack=3`，重寫零後仍為 `redrive=1 clear=3 beforedrop=0`，報告為 `bus-in-use`。[inference] 提前讀取回應未解決故障。下一步對照 r17、r18 成功記錄，分階段採集 GX 和 CX 的請求、回應和時脈狀態。需確認資源釋放和復原均成功，再驗證第二輪喚醒、複製與送屏。
-2. **著色器**　[measured] `wps=wstate=65`、`aps=astate=13`、`issued=0`。[管線檢查](../../tools/surface-m7/metal-plugin/SurfaceLayer.h)把多種拒絕原因合併統計，具體條件尚未確定。下一步拆分 AIR 讀取器、函式常數、像素格式、混合及深度模板檢查。分別核對應用程式的 `appok/acommit` 和 WindowServer 的 `wsok/wcommit`，要求有 GPU 完成和外掛寫回兩份證據。
+2. **著色器**　[measured] `wps=wstate=65`、`aps=astate=13`、`issued=0`。[管線檢查](../../drivers/gpu/metal-plugin/SurfaceLayer.h)把多種拒絕原因合併統計，具體條件尚未確定。下一步拆分 AIR 讀取器、函式常數、像素格式、混合及深度模板檢查。分別核對應用程式的 `appok/acommit` 和 WindowServer 的 `wsok/wcommit`，要求有 GPU 完成和外掛寫回兩份證據。
 3. **流暢度**　[PENDING_USER] 以上兩項通過後，依下方複測步驟和[基準方法][bench]在相同負載下重複測量拖曳視窗、捲動和 1% low。停機失敗時從 `pre_shutdown` 提取先前已確認的繪製，整輪仍記作 `stopped`。
 
-r20 只有一個開機選項。[歷史 r8 修補檔](../../patches/efi/surface-m7/0001-r8-recovery.patch)未啟用。若無法進入桌面，先確認目標外接磁碟和備份相符，再從更新前的完整 EFI 備份還原對應的開機檔案，保留原有 CPU 外掛、Data 和其他開機選項。
+r20 只有一個開機選項。[歷史 r8 修補檔](../../boot/patches/surface-recovery/0001-r8-recovery.patch)未啟用。若無法進入桌面，先確認目標外接磁碟和備份相符，再從更新前的完整 EFI 備份還原對應的開機檔案，保留原有 CPU 外掛、Data 和其他開機選項。
 
 ### r20 實作與主機測試
 
 - [上游與實作] 先對照國光 `eaa3489` 的 `X1EAdrenoCp.cpp`、`stage4-native-metal` 與[顯示程式碼][original15]。沿用 xnulinux `4dd4027` 的資源與命令佇列，在獨立外掛內解析 Metal AIR。重用 [SnapMetal][snap] `8fe64cb`、[air2ir3][air] `55865cc` 及 [Snapintosh][si] `940eeb9` 的命令驗證器。依 X2-85 的位址空間與著色器配置產生固定程式，核心只接受經檢查的資料。
 - [實作範圍] 外掛實作了適用於一般應用程式和 WindowServer 的部分頂點及片段程式。支援單一繪製階段、BGRA8/RGBA8、三角形和矩形的矩陣轉換、顏色內插、紋理取樣、逐通道乘加與預乘透明度合成。可直接匯入線性 BGRA 的 IOSurface 第 0 平面。暫存和讀回仍用 CPU。複雜控制流程、多階段、運算和不相容狀態繼續走 CPU。整批繪製成功後才寫回，否則依原順序重播。
-- [實測，Mac] 兩種架構合計 16 組[對照測試](../../tools/surface-m7/tests/layer_host.py)。顏色和失敗重播完全一致，紋理最大偏差為 1 個色階。21 組 r19/r20 相容路徑像素對照無差異，5 種寫入中斷復原通過。Mac GPU 驗證了等價程式，Adreno 命令只做了產生、驗證與模擬提交。
+- [實測，Mac] 兩種架構合計 16 組[對照測試](../../tests/gpu/layer_host.py)。顏色和失敗重播完全一致，紋理最大偏差為 1 個色階。21 組 r19/r20 相容路徑像素對照無差異，5 種寫入中斷復原通過。Mac GPU 驗證了等價程式，Adreno 命令只做了產生、驗證與模擬提交。
 
 ## r19 · WindowServer 寫回與非同步翻頁
 
@@ -768,7 +768,7 @@ r20 只有一個開機選項。[歷史 r8 修補檔](../../patches/efi/surface-m
 - 使用指定版本的 [Snapintosh][si]、[SnapMetal][snap]、[air2ir3][air] 和 Mesa 本機原始碼。[主機建置指令碼][mh]需要 arm64 Mac、Xcode Metal 工具、LLVM 22.1.8 靜態函式庫、zstd、pkg-config、Meson、Ninja 及 Mesa 的 Python 相依套件。它在三份韌體旁產生 `snap-x285-v1.bin`、`snap-window-v1.bin`、`snap-layer-v2.bin` 和 `snap-program-v1.bin`，七份檔案都僅留在本機。若沿用含 `build/libAdrenoCompiler.dylib` 的 Mac 版 air2ir3 建置目錄，省略 `--mesa` 和 `--llvm`。
 
 ```sh
-python3 -B tools/surface-m7/metal_host.py \
+python3 -B drivers/gpu/metal_host.py \
   --snapintosh refs/Snapintosh_Snapintosh --snapmetal refs/Snapintosh_SnapMetal \
   --air refs/Snapintosh_air2ir3 --mesa "$MESA_SRC" --llvm "$LLVM_PREFIX" \
   --firmware "$SURFACE_M7_FIRMWARE"
@@ -777,39 +777,39 @@ python3 -B tools/surface-m7/metal_host.py \
 - 在 arm64 Mac 上用 27 SDK、指定版本的 xnulinux 和目標 Data 卷對應的 CPU 外掛程式建置。驗證簽章後，把新外掛程式放在目標 Data 卷 `/Library/GPUBundles` 下，與 `XnuCpuMetal.bundle` 並存，再切換 EFI 檔案。保留原 CPU 外掛程式，二進位檔僅供本機使用。
 
 ```sh
-python3 -B tools/surface-m7/metal-plugin/build.py refs/AFK-surf_xnulinux \
+python3 -B drivers/gpu/metal-plugin/build.py refs/AFK-surf_xnulinux \
   "$CPU_BUNDLE" "$OUT/SurfaceMetalR29.bundle"
 codesign --verify --strict --all-architectures "$OUT/SurfaceMetalR29.bundle"
 ```
 
-- [measured] `python3 -B -m unittest discover -s tools/surface-m7/tests` 涵蓋 ARM64 編譯、ACPI、7 個原有 GPU 測試、[模擬裝置][sim]與日誌。ASan 和 UBSan 下通過 164 種故障情境、32 種資源條件不符測試。提供上述環境變數可用真實韌體重複模擬。M5–M7 共 163 項通過。QEMU 驗證了 USB 啟動、拒絕舊核心和 EFI 日誌寫回，未模擬 X2-85 執行。
+- [measured] `python3 -B -m unittest discover -s tests/gpu` 涵蓋 ARM64 編譯、ACPI、7 個原有 GPU 測試、[模擬裝置][sim]與日誌。ASan 和 UBSan 下通過 164 種故障情境、32 種資源條件不符測試。提供上述環境變數可用真實韌體重複模擬。M5–M7 共 163 項通過。QEMU 驗證了 USB 啟動、拒絕舊核心和 EFI 日誌寫回，未模擬 X2-85 執行。
 - [measured] 主機通過 6 種 Metal 上傳和 5 次 CPU 備援複製，參考影像 21/21 通過。重播 155 份模擬日誌，另測 294 次連續傳輸和 3 次命令環回繞。用模擬記憶體描述元測試用戶端，涵蓋兩次帶滑鼠的畫面傳輸、位置變化和清空。QEMU 只有一個 r29 選項並到達 EL2 交接點。主機測試無法驗證實機沙盒授權。
 - **複測步驟** 啟動 r29，在桌面停留至少兩分鐘。開啟幾個應用程式、拖曳視窗、捲動頁面，讓游標穿過螢幕中線並移到四角。一分鐘後重複一次，最後正常關機。
 - 用[解析器][report]比對同次開機的 EFI 記錄。比較每輪的 `round`、`active_cpu_frames`、`active_cpu_cursors`、`gpu_frame_mean_us` 和 `present_mean_us`。`hybrid-transfer-verified` 只說明測試上傳和主畫面傳輸通過，停機復原另查 `controlled_recovery_verified`。
 - [待實機] 按[基準方法][bench]比較拖曳視窗幀率、1% low 和畫面輸出耗時，桌面流暢度提升仍待測量。
 
 ```sh
-python3 -B tools/surface-m7/gpu_report.py surface-m7-r29.log --efi SURFLOG/M66.BIN
-python3 -B tools/surface-m7/gpu_report.py --latest-desktop . --efi SURFLOG/M66.BIN
+python3 -B diagnostics/gpu_report.py surface-m7-r29.log --efi SURFLOG/M66.BIN
+python3 -B diagnostics/gpu_report.py --latest-desktop . --efi SURFLOG/M66.BIN
 ```
 
-[accel13]: ../../tools/stage1-kc/native-display/X1ECpuMetal.cpp
-[plugin]: ../../tools/surface-m7/metal-plugin/build.py
-[client]: ../../tools/surface-m7/MetalClient.h
-[broker]: ../../tools/surface-m7/MetalBridge.h
-[driver]: ../../tools/surface-m7/GpuDriver.h
-[mem]: ../../tools/surface-m7/GpuMemory.h
-[trial]: ../../tools/surface-m7/GpuTrial.h
-[sim]: ../../tools/surface-m7/tests/trial.cpp
-[pin]: ../../tools/surface-m7/firmware.py
-[report]: ../../tools/surface-m7/gpu_report.py
+[accel13]: ../../drivers/gpu/X1ECpuMetal.cpp
+[plugin]: ../../drivers/gpu/metal-plugin/build.py
+[client]: ../../drivers/gpu/MetalClient.h
+[broker]: ../../drivers/gpu/MetalBridge.h
+[driver]: ../../drivers/gpu/GpuDriver.h
+[mem]: ../../drivers/gpu/GpuMemory.h
+[trial]: ../../drivers/gpu/GpuTrial.h
+[sim]: ../../tests/gpu/trial.cpp
+[pin]: ../../drivers/gpu/firmware.py
+[report]: ../../diagnostics/gpu_report.py
 [fw]: https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/0364daaa28a266252de482995109d7baff1959e8/
-[gop]: ../../tools/surface-m5/SurfaceScanout.h#L136-L197
-[desktop]: ../../tools/surface-m5/desktop.py#L138
-[acpi]: ../../tools/surface-m6/TabletAcpi.h#L248-L249
-[abi]: ../../tools/stage1-kc/native-gpu/NativeAdrenoABI.h
-[probe]: ../../tools/surface-m7/AdrenoProbe.h
-[tests]: ../../tools/surface-m7/tests/test_gpu.py
+[gop]: ../../drivers/display/SurfaceScanout.h#L136-L197
+[desktop]: ../../installer/desktop.py#L138
+[acpi]: ../../platform/acpi/TabletAcpi.h#L248-L249
+[abi]: ../../third_party/snapdragon-hackintosh/stage1-kc/native-gpu/NativeAdrenoABI.h
+[probe]: ../../platform/acpi/AdrenoProbe.h
+[tests]: ../../tests/gpu/test_gpu.py
 [bench]: benchmarks.md
 [x1]: https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage1-kc/native-gpu/X1EAdrenoService.cpp#L989-L1006
 [metal]: https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage4-native-metal/build-bundle-on-mac.sh#L103-L111
@@ -828,7 +828,7 @@ python3 -B tools/surface-m7/gpu_report.py --latest-desktop . --efi SURFLOG/M66.B
 [priv]: https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/drivers/gpu/drm/msm/adreno/a6xx_gmu.c#L1460-L1470
 [pte]: https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/drivers/iommu/io-pgtable-arm.c#L476-L488
 [fsr]: https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/drivers/iommu/arm/arm-smmu/arm-smmu.h#L183-L217
-[protocol]: ../../tools/surface-m7/GpuProtocol.h
+[protocol]: ../../drivers/gpu/GpuProtocol.h
 [hfiheader]: https://github.com/torvalds/linux/blob/a79543c10b2022bbe6bc557a4c2f945f3b959e9e/drivers/gpu/drm/msm/adreno/a6xx_hfi.h#L51-L72
 [hfiack]: https://codebrowser.dev/linux/linux/drivers/gpu/drm/msm/adreno/a6xx_hfi.c.html#183
 [cpinit]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/adreno/a8xx_gpu.c#L476-L522
@@ -838,10 +838,10 @@ python3 -B tools/surface-m7/gpu_report.py --latest-desktop . --efi SURFLOG/M66.B
 [stop]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/adreno/a6xx_gmu.c#L1335-L1396
 [bus]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/adreno/a8xx_gpu.c#L1243-L1264
 [gxstatus]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/registers/adreno/a6xx_gmu.xml#L108-L130
-[blitprobe]: ../../tools/stage4-native-metal/probes/native-metal/blit.cpp
-[raster7]: ../../tools/surface-m7/GpuBlit.h
-[plane9]: ../../tools/stage1-kc/native-display/X1EGopDisplay.cpp#L5256-L5260
-[layer7]: ../../tools/surface-m7/CursorLayer.h
+[blitprobe]: ../../third_party/snapdragon-hackintosh/stage4-native-metal/probes/native-metal/blit.cpp
+[raster7]: ../../drivers/gpu/GpuBlit.h
+[plane9]: ../../third_party/snapdragon-hackintosh/stage1-kc/native-display/X1EGopDisplay.cpp#L5256-L5260
+[layer7]: ../../drivers/display/CursorLayer.h
 [dev7]: https://github.com/chaotic-cx/mesa-mirror/blob/main/src/freedreno/common/freedreno_devices.py
 [cache7]: https://github.com/chaotic-cx/mesa-mirror/blob/main/src/freedreno/common/fd6_gmem_cache.h
 [reg7]: https://github.com/chaotic-cx/mesa-mirror/blob/main/src/freedreno/registers/adreno/a6xx.xml
@@ -850,7 +850,7 @@ python3 -B tools/surface-m7/gpu_report.py --latest-desktop . --efi SURFLOG/M66.B
 [pipe8]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/adreno/a8xx_gpu.c#L17-L65
 [gmem8]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/adreno/a8xx_gpu.c#L780-L786
 [events8]: https://github.com/chaotic-cx/mesa-mirror/blob/main/src/freedreno/common/freedreno_gpu_event.h
-[pack10]: ../../tools/surface-m7/CompactKernel.h
+[pack10]: ../../drivers/gpu/CompactKernel.h
 [snap]: https://github.com/Snapintosh/SnapMetal/tree/8fe64cb8599dcb37e6d922eb9204477d60a7c719
 [sa]: https://github.com/Snapintosh/SnapAdreno/tree/a2d43d0c9d9d6b0035d3da9f361d7ccfa5bfd37e
 [adreno]: https://github.com/Snapintosh/SnapAdreno/tree/a2d43d0c9d9d6b0035d3da9f361d7ccfa5bfd37e
@@ -858,35 +858,35 @@ python3 -B tools/surface-m7/gpu_report.py --latest-desktop . --efi SURFLOG/M66.B
 [si]: https://github.com/Snapintosh/Snapintosh/tree/940eeb95ba637528dc45ba098e6b8091163dd489
 [sib]: https://github.com/Snapintosh/Snapintosh/blob/940eeb95ba637528dc45ba098e6b8091163dd489/compat/adreno-ib-command.c
 [sring]: https://github.com/Snapintosh/Snapintosh/blob/940eeb95ba637528dc45ba098e6b8091163dd489/compat/adreno-ib.c#L61-L90
-[sm]: ../../tools/surface-m7/GpuMetal.h
-[mh]: ../../tools/surface-m7/metal_host.py
-[mv]: ../../tools/surface-m7/metal_validate.c
+[sm]: ../../drivers/gpu/GpuMetal.h
+[mh]: ../../drivers/gpu/metal_host.py
+[mv]: ../../drivers/gpu/metal_validate.c
 
 [original15]: https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage1-kc/native-display/X1EGopDisplay.cpp
 [intf15]: https://github.com/Snapintosh/Snapintosh/blob/940eeb95ba637528dc45ba098e6b8091163dd489/compat/dpu-intf.h
 [snap15]: https://github.com/Snapintosh/SnapMetal/blob/8fe64cb8599dcb37e6d922eb9204477d60a7c719/harness/native-texture.m
 [catalog15]: https://raw.githubusercontent.com/torvalds/linux/master/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_12_2_glymur.h
 [soc15]: https://raw.githubusercontent.com/torvalds/linux/master/arch/arm64/boot/dts/qcom/glymur.dtsi
-[board15]: ../../tools/surface-m7/DisplayBoard.h
-[engine15]: ../../tools/surface-m7/DisplayEngine.h
-[render15]: ../../tools/surface-m7/metal-plugin/SurfaceRender.h
+[board15]: ../../drivers/display/DisplayBoard.h
+[engine15]: ../../drivers/display/DisplayEngine.h
+[render15]: ../../drivers/gpu/metal-plugin/SurfaceRender.h
 [beam17]: https://github.com/Snapintosh/SnapAdreno/blob/a2d43d0c9d9d6b0035d3da9f361d7ccfa5bfd37e/src/AdrenoDisplayBeam.h
 [fill17]: https://github.com/Snapintosh/SnapMetal/blob/8fe64cb8599dcb37e6d922eb9204477d60a7c719/AdrenoMetal/AdrenoFillCommands.m
 
 [arm18]: https://documentation-service.arm.com/static/5f900d34f86e16515cdc08fb#page=247
-[domain18]: ../../tools/surface-m7/DisplayDomain.h
+[domain18]: ../../drivers/display/DisplayDomain.h
 [lm18]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_lm.c
 [ctl18]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c
 
-[x1e21]: ../../tools/stage1-kc/native-gpu/X1EAdrenoCp.cpp
-[air21]: ../../tools/surface-m7/metal-plugin/SurfaceAIR.h
+[x1e21]: ../../third_party/snapdragon-hackintosh/stage1-kc/native-gpu/X1EAdrenoCp.cpp
+[air21]: ../../drivers/gpu/metal-plugin/SurfaceAIR.h
 [bus21]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/adreno/a8xx_gpu.c#L1243-L1264
 
-[library23]: ../../tools/surface-m7/metal-plugin/SurfaceLibrary.h
-[layer23]: ../../tools/surface-m7/metal-plugin/SurfaceLayer.h
-[host24]: ../../tools/surface-m7/tests/layer_host.py
-[store]: ../../tools/surface-m7/metal-plugin/SurfaceStore.h
-[memory]: ../../tools/surface-m7/metal-plugin/SurfaceMemory.h
-[trace]: ../../tools/surface-m7/metal-plugin/SurfaceTrace.h
-[pack]: ../../tools/surface-m7/metal-plugin/SurfaceProgram.h
-[prog]: ../../tools/surface-m7/Program.metal
+[library23]: ../../drivers/gpu/metal-plugin/SurfaceLibrary.h
+[layer23]: ../../drivers/gpu/metal-plugin/SurfaceLayer.h
+[host24]: ../../tests/gpu/layer_host.py
+[store]: ../../drivers/gpu/metal-plugin/SurfaceStore.h
+[memory]: ../../drivers/gpu/metal-plugin/SurfaceMemory.h
+[trace]: ../../drivers/gpu/metal-plugin/SurfaceTrace.h
+[pack]: ../../drivers/gpu/metal-plugin/SurfaceProgram.h
+[prog]: ../../drivers/gpu/Program.metal

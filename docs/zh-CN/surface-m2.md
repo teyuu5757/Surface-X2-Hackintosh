@@ -25,26 +25,26 @@
 使用 Bash、Git、Python 3.9+ 和 C 编译器。脚本核对 [DroidVM 锁定版本](https://github.com/Droid-VM/macOS-DroidVM/blob/68afa90f8a39b41d1dfbfc30572a0a3b71986007/configs/env.lock.json) 的 k27 源码树，只应用国光的 0001、0002、0005、0031 和 Surface 补丁。已有构建目录需要另外保留。重新生成 ADT 时可用 `--m0` 和 `--m1` 指定本地清单与照片转录 JSON，另可用 `--gtdt` 指定解码后的定时器摘要。
 
 ```sh
-bash tools/surface-m2/fetch-sources.sh
-bash tools/surface-m2/prepare-kernel.sh build/surface-m2/k27
-python3 tools/stage1-kernel/surface_m2.py
-python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --adt-only
-python3 tools/surface-m2/tests/test_adt.py
-cc -std=c11 -Wall -Wextra -Werror tools/surface-m2/tests/window.c -o build/surface-m2/test-window
+bash kernel/fetch-sources.sh
+bash kernel/prepare-kernel.sh build/surface-m2/k27
+python3 kernel/surface_adt.py
+python3 kernel/verify_stage1.py --board surface-pro-x2e --adt-only
+python3 tests/kernel/test_adt.py
+cc -std=c11 -Wall -Wextra -Werror tests/kernel/window.c -o build/surface-m2/test-window
 build/surface-m2/test-window
 ```
 
 在装有 EDK2 构建依赖、Clang、LLVM、LLD 的 Linux 上构建 EFI。让 QEMU 读取 `build/surface-m2/efi/`，将 `EDK2_CODE` 指向 QEMU 的 `edk2-aarch64-code.fd`，按需设置 `CLANG` 和 `LD_LLD`。测试用 TCG、临时只读 FAT 和 8 GiB 客体内存。
 
 ```sh
-bash tools/build-unixnu-efi.sh --surface-m2
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE"
+bash boot/build-unixnu-efi.sh --surface-m2
+python3 tests/kernel/qemu.py "$EDK2_CODE"
 ```
 
 在装有 Xcode 的 Mac 上使用相同的 EFI 目录和已准备的源码运行第八项测试。该测试只链接冷启动部分，使用测试版 assym 常量、栈和异常向量。可用 `--with-k27` 一起运行八项。日志保存在 `build/surface-m2/qemu-*.log`。
 
 ```sh
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case k27
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case k27
 ```
 
 ## 完整内核和虚拟内存测试
@@ -54,11 +54,11 @@ python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case k27
 [upstream] 这套 k27 工具链使用锁定的第三方镜像中的 `iPhoneOS26.5.sdk` 提供头文件和 arm64e 目标配置，编译时指定 `XNU_TARGET_OS_OSX`。脚本仅检出该版 SDK，按锁文件核对提交和 SDKSettings。它从 CLTools 包提取内核运行库，从 KDK 提取头文件，并生成 bin26、fakeroot 和 libfirehose_kernel.a。无需 IPSW、Darling 或手机驱动。所有下载和内核产物留在本地。
 
 ```sh
-xargs -a tools/surface-m2/linux-packages.txt sudo apt-get install --no-install-recommends
-python3 tools/surface-m2/prepare-linux.py --jobs 8
-JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2
-python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case full
+xargs -a kernel/linux-packages.txt sudo apt-get install --no-install-recommends
+python3 kernel/prepare-linux.py --jobs 8
+JOBS=8 bash kernel/build-xnu-x1e.sh --surface-m2
+python3 kernel/verify_stage1.py --board surface-pro-x2e
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case full
 ```
 
 [measured] 完整链接产物为 22.85 MiB 的 arm64e Mach-O，未定义符号为 0。检查器会拒绝第八项测试的替代内核。第九项测试加载同一份内核，仅在临时 ADT 中替换 QEMU virt 的 GIC 地址和步长，计数器设为 19.2 MHz。通过私有 QMP 套接字读取实际装载地址对应的 `surface_m2_stage`，确认值为 3、PC 在高地址且状态为 EL2t 后结束测试。日志为 `build/surface-m2/qemu-full.log`。
@@ -72,17 +72,17 @@ python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case full
 若已有旧的 `kernel-el2`，先另存，再按上文准备更新后的源码和 DEVELOPMENT 基线。两次测试构建分别在 `build/surface-m2` 下生成 `kernel-surface-crypto.macho` 和 `kernel-surface-pthread.macho`。请同时保留各自的 `.crypto-hmac.json` 构建记录及 `License-corecrypto.txt`。静态检查通过后仍需运行 QEMU。
 
 ```sh
-python3 tools/surface-m2/tests/test_provider.py
-JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 --verify-corecrypto refs/apple-corecrypto
-python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-corecrypto
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case crypto
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case timer
+python3 tests/kernel/test_provider.py
+JOBS=8 bash kernel/build-xnu-x1e.sh --surface-m2 --verify-corecrypto refs/apple-corecrypto
+python3 kernel/verify_stage1.py --board surface-pro-x2e --require-corecrypto
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case crypto
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case timer
 
-JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 \
+JOBS=8 bash kernel/build-xnu-x1e.sh --surface-m2 \
   --verify-corecrypto refs/apple-corecrypto --with-pthread refs/apple-libpthread
-python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-pthread
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case pthread
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case root-search
+python3 kernel/verify_stage1.py --board surface-pro-x2e --require-pthread
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case pthread
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case root-search
 ```
 
 [measured] 每次验证使用新生成的临时设备树随机种子和私有 QMP 套接字。观察器仅记录状态和计数，不记录随机数发生器的内容。下表每行包含上一行的检查。
@@ -103,14 +103,14 @@ python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case root-search
 先完成上文的基线及可选构建，遵守相同的内部验证许可。用新的 `kernel-el2-root` 目录准备源码。EFI 输出到 `efi-root`，内核为 `kernel-surface-root.macho`，保留构建记录及许可。以下前四步在 Linux 上执行，完整回归使用上文的 Mac 环境。单独的 VHE 测试只需要 Clang、LLD、QEMU 和已锁定的 DarwinBoot 源码。
 
 ```sh
-bash tools/surface-m2/prepare-kernel.sh --root-test build/surface-m2/k27
-CLANG_BIN=/usr/lib/llvm-21/bin/ bash tools/build-unixnu-efi.sh --surface-m2 --root-test
-JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 \
+bash kernel/prepare-kernel.sh --root-test build/surface-m2/k27
+CLANG_BIN=/usr/lib/llvm-21/bin/ bash boot/build-unixnu-efi.sh --surface-m2 --root-test
+JOBS=8 bash kernel/build-xnu-x1e.sh --surface-m2 \
   --verify-corecrypto refs/apple-corecrypto --with-pthread refs/apple-libpthread --root-test
-python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-root
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case root-mount
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --with-k27 --with-root
-python3 tools/surface-m2/tests/vhe_switch.py --cpu max --cpu max-v8 --cpu cortex-a76 --cpu neoverse-v1
+python3 kernel/verify_stage1.py --board surface-pro-x2e --require-root
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case root-mount
+python3 tests/kernel/qemu.py "$EDK2_CODE" --with-k27 --with-root
+python3 tests/kernel/vhe_switch.py --cpu max --cpu max-v8 --cpu cortex-a76 --cpu neoverse-v1
 ```
 
 [measured] `root-mount` 使用 BSD 内存设备。在没有父设备、没有注册 IOMedia 类且使用内存盘根设备的情况下，IOKit 没有待发布的介质。该处理只在测试构建中启用。阶段 1 确认设备名，2 表示 `vfs_mountroot` 成功，3 确认根节点、只读标志和文件系统类型，4 表示通过 VFS 从 `/probe.bin` 偏移 4092 读完 8 字节。宿主机将其与本次生成的随机值比对。QEMU 通过私有 Unix 套接字设置执行断点，在 `bsd_utaskbootstrap` 入口核对 PC、EL2t 及无 panic。三个反例分别验证损坏的镜像、残留的 RAMDisk 地址和使用默认加载器时均在退出固件服务前拒绝。
@@ -125,16 +125,16 @@ python3 tools/surface-m2/tests/vhe_switch.py --cpu max --cpu max-v8 --cpu cortex
 
 ```sh
 # Linux
-bash tools/surface-m2/prepare-kernel.sh --checkpoint-test build/surface-m2/k27
-JOBS=8 bash tools/stage1-kernel/build-xnu-x1e.sh --surface-m2 \
+bash kernel/prepare-kernel.sh --checkpoint-test build/surface-m2/k27
+JOBS=8 bash kernel/build-xnu-x1e.sh --surface-m2 \
   --verify-corecrypto refs/apple-corecrypto --with-pthread refs/apple-libpthread --checkpoint-test
 
 # macOS
-python3 tools/surface-probe/build.py --vhe
-python3 tools/stage1-kernel/verify_stage1.py --board surface-pro-x2e --require-checkpoint
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case fallback
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case checkpoint
-python3 tools/surface-m2/checkpoint.py --m0 "$M0" --m1 "$M1_V13" --gtdt "$GTDT"
+python3 diagnostics/surface-probe/build.py --vhe
+python3 kernel/verify_stage1.py --board surface-pro-x2e --require-checkpoint
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case fallback
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case checkpoint
+python3 kernel/checkpoint.py --m0 "$M0" --m1 "$M1_V13" --gtdt "$GTDT"
 (cd build/surface-m2/checkpoint && shasum -a 256 -c SHA256SUMS)
 ```
 
@@ -152,22 +152,22 @@ python3 tools/surface-m2/checkpoint.py --m0 "$M0" --m1 "$M1_V13" --gtdt "$GTDT"
 
 ```sh
 # macOS
-python3 tools/surface-m2/kc.py fetch
-python3 tools/surface-m2/tests/pid1.py
+python3 kernel/kc.py fetch
+python3 tests/kernel/pid1.py
 
 # Linux
-bash tools/surface-m2/prepare-kernel.sh --kc-test build/surface-m2/k27
-JOBS=8 python3 tools/surface-m2/kc.py build
-bash tools/build-unixnu-efi.sh --surface-m2 --pid1-test
-bash tools/build-unixnu-efi.sh --surface-m2 --pid1-hcr-test
+bash kernel/prepare-kernel.sh --kc-test build/surface-m2/k27
+JOBS=8 python3 kernel/kc.py build
+bash boot/build-unixnu-efi.sh --surface-m2 --pid1-test
+bash boot/build-unixnu-efi.sh --surface-m2 --pid1-hcr-test
 
 # macOS
-python3 tools/surface-m2/kc.py verify
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case amfi
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case pid1
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --case pid1-hcr
-python3 -m unittest discover -s tools/surface-m2/tests
-python3 tools/surface-m2/tests/qemu.py "$EDK2_CODE" --with-k27 --with-root --with-kc --with-checkpoint
+python3 kernel/kc.py verify
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case amfi
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case pid1
+python3 tests/kernel/qemu.py "$EDK2_CODE" --case pid1-hcr
+python3 -m unittest discover -s tests/kernel
+python3 tests/kernel/qemu.py "$EDK2_CODE" --with-k27 --with-root --with-kc --with-checkpoint
 ```
 
 [measured] QEMU 11.2 三次独立启动均记录了 PID 1、104 次签名页检查，以及 18 至 19 个不同位置的 51 至 52 次系统调用往返。观察器用首个 EL0 返回地址和 `dyld` 入口确定加载基址，匹配 `svc #0x80` 指令、EL0 到 EL2 的异常和返回同一 ELR 的 ERET。`pid1-hcr` 另在退出 UEFI、关闭 MMU 和缓存后设置并回读 `0x88000010`，再执行正常的 VHE 切换并达到相同验收点。该测试只重现 HCR 初值，未模拟 Surface 固件或 GICv4。

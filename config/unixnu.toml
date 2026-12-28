@@ -1,4 +1,4 @@
-# UniXNU boot menu for the Yoga Slim 7x. Copied to <ESP>/EFI/UniXNU/unixnu.toml by tools/deploy-esp.sh.
+# UniXNU boot menu for the Yoga Slim 7x. Copied to <ESP>/EFI/UniXNU/unixnu.toml by installer/deploy-esp.sh.
 version = 1
 
 [boot]
@@ -32,7 +32,7 @@ args = "-v vc-text=1 cpus=12 sheng-smp=1 rootauth=0 amfi_get_out_of_my_way=1 lp-
 enabled = true
 
 # Native GPU + USB-C DP Alt Mode on any port. Tested at 3840x2400 up to 120 Hz and 2560x1600 up to 144 Hz.
-# Install x1e-dp0d and x1e-display-ready first (tools/stage1-kc/native-display/, see docs/<lang>/install.md section 8).
+# Install x1e-dp0d and x1e-display-ready first (third_party/snapdragon-hackintosh/stage1-kc/native-display/, see docs/<lang>/install.md section 8).
 # x1e-boot-wdog=300 reboots if the desktop is not healthy within 5 minutes; x1e-display-ready disarms it.
 [[entry]]
 id = "macos-dp"
