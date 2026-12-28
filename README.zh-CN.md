@@ -16,13 +16,13 @@
 本项目的目标是让 Surface 从 UEFI 直接启动 XNU，并最终进入可操作的 macOS 桌面。`surface-pro-x2e` 只适配搭载 Snapdragon X2 Elite 的 Surface Pro 13 英寸第 12 版。XNU 采用原生 VHE EL2 启动路径，保留 EL1 路径作对照。`main` 保留上游代码，方便后续同步。
 
 > [!IMPORTANT]
-> **M7 进行中 · WindowServer 已由 GPU 合成（rc21）**
+> **M7 进行中 · WindowServer 和普通应用已用上 GPU（rc27）**
 >
 > [measured] Surface 已从三星 T5 启动 26C60 桌面。XNU 在原生 EL2 VHE 下运行 12 核，内屏显示 Finder 和 Dock。另一个 USB-C 口可通过拓展坞接入鼠标。实机已验证电池与外接电源切换、触控、亮度调节和 Wi-Fi 连接。
 >
 > [measured] QEMU 已通过 USB 键鼠交互、30 分钟桌面观察和 80 分钟运行后的 Data 离线读回。
 >
-> [measured] 从 rc18 起，WindowServer 经原生路线在 Adreno X2-85 上合成：苹果的 Metal 前端接 Mesa 的 Turnip Vulkan 驱动，再接我们自己的内核提交接口。rc21 桌面和 Dock 显示正确，一次启动 1035 次提交无失败，GPU 运行在 572 MHz。有活动时桌面每秒呈现 12–30 帧；这条路线上还没有测过连续拖窗，未达到 B 档。这条路线上睡眠和唤醒没有处理。
+> [measured] 从 rc18 起，WindowServer 经原生路线在 Adreno X2-85 上合成：苹果的 Metal 前端接 Mesa 的 Turnip Vulkan 驱动，再接我们自己的内核提交接口。rc27 桌面和 Dock 显示正确，普通应用也用上 GPU，反复开关窗口没有再卡死，GPU 最高 572 MHz。指针和手动拖窗流畅，自动拖窗平均 59.3 FPS，1% 低帧 29.5 FPS，未达到 B 档。这条路线上睡眠和唤醒没有处理。
 >
 > [M5 USB 与 APFS](docs/zh-CN/surface-m5.md) · [M6 平板体验](docs/zh-CN/surface-m6.md) · [M7 GPU 加速](docs/zh-CN/surface-m7.md) · T5 当前只有一个桌面启动项。下文 M1–M4 的按键编号仅适用于历史诊断包。
 
@@ -39,7 +39,7 @@
 | **M4** · 多核与可用内存 | **实机功能通过** · 同簇双核、跨簇双核和双簇 12 核分别通过 4、5、9 档。 | 从同簇双核扩展到跨簇全 12 核。逐核验证 IPI 和定时器，扩展可用内存时避开保留区。 |
 | **M5** · 可操作桌面 | **暂时完成** · T5 启动、内屏桌面和第二个 USB-C 口的鼠标输入已实机通过。 | 从外置 SSD 启动以上游 hosted 流程准备的 APFS 系统卷（未密封根、`lp-sip0`、预铺 cryptex 内容）。验证 WindowServer 软件渲染、USB 键鼠、文件读回、30 分钟轻载和三次冷启动。 |
 | **M6** · 平板体验 | [**本轮收尾**](docs/zh-CN/surface-m6.md) · 电源、触控、亮度和 Wi-Fi 实机可用，已收到蓝牙低功耗广播。 | 自动旋转待实现。蓝牙配对、Wi-Fi 自动重连与持续传输留待复测。键盘盖及其触控板延期。 |
-| **M7** · GPU 加速 | [**进行中 · 原生路线，rc21**](docs/zh-CN/surface-m7.md) · [measured] WindowServer 由 GPU 合成，桌面和 Dock 显示正确；有活动时每秒呈现 12–30 帧。这条路线上拖窗帧率尚未实测，未达到 B 档。 | 第一条路线（自己生成 GPU 命令，r1–rc5）实机拖窗 1.1–2.0 FPS，已搁置。原生路线，均为实机 [measured]：离屏渲染逐像素一致（rc8–rc14）；WindowServer 切到 GPU（rc18）；GPU 地址窗口扩到 3 GiB，解决内存耗尽崩溃（rc19）；按 Linux 的做法写入纹理排列寄存器，修好 Dock 乱码（rc20）；GPU 频率 310 → 572 MHz，每个命令缓冲快 1.68 倍，但帧率没有提高（rc21）。待做：每帧 CPU 侧的计时和异步提交、按负载调频和温度保护、拖窗实测、睡眠唤醒、其他应用上 GPU。 |
+| **M7** · GPU 加速 | [**进行中 · 原生路线，rc27**](docs/zh-CN/surface-m7.md) · [measured] WindowServer 由 GPU 合成，桌面和 Dock 显示正确，普通应用也用上 GPU。自动拖窗平均 59.3 FPS、P95 17.3 ms、P99 17.7 ms，1% 低帧 29.5 FPS，未达到 B 档。 | 第一条路线（自己生成 GPU 命令，r1–rc5）实机拖窗 1.1–2.0 FPS，已搁置。原生路线，均为实机 [measured]：离屏渲染逐像素一致（rc8–rc14）；WindowServer 切到 GPU（rc18）；GPU 地址窗口扩到 3 GiB，解决内存耗尽崩溃（rc19）；按 Linux 的做法写入纹理排列寄存器，修好 Dock 乱码（rc20）；GPU 频率 310 → 572 MHz，每个命令缓冲快 1.68 倍，但帧率没有提高（rc21）。异步提交、按负载调频和温度保护已实机运行，但拖窗时 GPU 在 915 MHz 停机（rc22）。频率封顶 572 MHz，其他应用上 GPU（rc23）；上下文重置与 Linux 对齐后没有再卡死，首次测到拖窗帧率（rc24）；指针几乎跟上每次刷新（rc27）。待做：拖窗中剩余的停顿、572 MHz 以上的档位、停机恢复、睡眠唤醒。 |
 | **M8** · 其他设备 | 待开发 | 摄像头、音频、内置 NVMe（先只读）、视频编解码、NPU、USB4。 |
 | **后续独立阶段** · 电源管理 | 待实现 | 系统睡眠、GPU 空闲断电、唤醒和恢复显示。 |
 
@@ -64,7 +64,7 @@
 | --- | --- | --- |
 | CPU 多核与调频 | 12 核通过 | M4 · 两簇各 6 核，调频待测 |
 | 内存与稳定性 | 12 GiB 窗口通过 | M4 · 4 KiB 页，全容量和长期稳定性待测 |
-| Adreno X2-85 · Metal / OpenCL | WindowServer 经 Metal 由 GPU 合成；离屏 Metal 场景逐像素一致 | rc21 · 还不流畅（有活动时每秒 12–30 帧）。其他应用仍由 CPU 渲染，OpenCL 未测 |
+| Adreno X2-85 · Metal / OpenCL | WindowServer 经 Metal 由 GPU 合成；离屏 Metal 场景逐像素一致 | rc27 · 自动拖窗平均 59.3 FPS，仍有停顿，未达到 B 档。普通应用可用 GPU，OpenCL 未测 |
 | 内置 OLED · 亮度与刷新率 | 亮度调节通过 | M6 · 内屏已显示桌面，刷新率待测 |
 | 内置 NVMe / APFS |  |  |
 | 外置 SSD / APFS | 从 T5 进入桌面 | 26C60 · 已读回 Data 上的诊断日志，用户文件读写待复测 |
