@@ -60,12 +60,31 @@ class AdrenoTests(unittest.TestCase):
     def test_accelerator_owns_connection(self):
         src = (ROOT / "drivers/gpu/X1ECpuMetal.cpp").read_text()
         display = (ROOT / "drivers/display/SurfaceDisplay.cpp").read_text()
+        service = (ROOT / "drivers/gpu/SurfaceGPU.cpp").read_text()
         factory = src.split("IOReturn XnuCpuMetalAccelerator::newUserClient(")[1].split("#endif")[0]
         self.assertIn("OSTypeAlloc(SurfaceMetalClient)", factory)
         self.assertIn("c->attach(this)", factory)
         self.assertIn("c->start(this)", factory)
         self.assertNotIn("OSTypeAlloc(SurfaceMetalClient)", display)
-        self.assertIn('isEqualTo("SurfaceMetalBrokerRC27")', display)
+        # rc29: the worker and the broker belong to the GPU's own service, not to the display.
+        self.assertIn('isEqualTo("SurfaceMetalBroker")', service)
+        self.assertEqual(src.count('callPlatformFunction("SurfaceMetalBroker"'), 2)
+        self.assertEqual(src.count('serviceMatching("SurfaceGPU")'), 2)
+        self.assertIn("kernel_thread_start(worker", service)
+        for word in ("GpuDriver.h", "m7::Device", "kernel_thread_start"):
+            self.assertNotIn(word, display)
+
+    def test_display_only_displays(self):
+        # rc32: on the thread that shows the frames nothing is printed or looked up for others.
+        display = (ROOT / "drivers/display/SurfaceDisplay.cpp").read_text()
+        for word in ("getResourceService", "copyProperty", "Backlight", "PanelDriver", "oled", "Journal", "snprintf(key"):
+            self.assertNotIn(word, display)
+        self.assertEqual(display.count("IOLog("), 5)
+        for name in ("refresh(OSObject *owner", "turn(OSObject *owner", "blit(IOMFBSwapIORequest *request)", "swap_begin_gated()"):
+            body = display.split("SurfaceDisplay::" + name)[1].split("\n}")[0]
+            self.assertLessEqual(body.count("IOLog("), 1 if name.startswith("blit") else 0, name)
+            self.assertNotIn("setProperty(", body)
+        self.run_host(ROOT / "tests/display/stats.cpp")
 
     def test_gop_keeps_single_plane(self):
         source = (ROOT / "drivers/display/SurfaceDisplay.cpp").read_text()

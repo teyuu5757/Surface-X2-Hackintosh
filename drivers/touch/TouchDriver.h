@@ -3,12 +3,13 @@
 // none of the Yoga interrupt, pin, address or transfer tables are used.
 #pragma once
 #include "../../platform/Window.h"
+#include "../../platform/Platform.h"
+#include "../../platform/Timeline.h"
 #include "Touch.h"
 #include "TouchPower.h"
 #include "../sensors/Rotation.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/hid/IOHIDDevice.h>
-#include <IOKit/IOLocks.h>
 #include <libkern/c++/OSString.h>
 #include "i2c-hid/geni-i2c.c"
 #include "i2c-hid/hid-rdesc.c"
@@ -62,17 +63,19 @@ struct TouchStats {
 };
 
 struct TouchDriver {
-    Window vote, ahb, clock, wrap, se, pads;
+    PlatformClient platform;    // the clock votes shared with Bluetooth
+    Window ahb, clock, wrap, se, pads;
     geni_i2c bus{};
     i2c_hid_dev hid{};
     TouchPower power{};
     Finger finger{};
     Rotation rotate{};
     EdgeSlider slider{};
-    TouchStats stats{}, published{};
-    IOLock *lock = nullptr;
+    TouchStats stats{};
+    const PlatformClient *log = nullptr;    // for the journal
+    LogPace pace{};
     SurfaceTouchPointer *pointer = nullptr;
-    unsigned savedVote = 0, savedPads[2]{}, pinMask = 0;
+    unsigned savedPads[2]{}, pinMask = 0;
     unsigned savedSe[8]{};
     bool voted = false, configured = false, pressed = false;
     unsigned x = 0, y = 0;
@@ -132,17 +135,30 @@ struct TouchDriver {
         stats.ypos = finger.y.offset;
         stats.ybits = finger.y.width;
         stats.ymax = finger.y.maximum;
-        IOLockLock(lock);
-        published = stats;
-        IOLockUnlock(lock);
     }
-    TouchStats getStats()
+    // Counts and the layout alone: never where the panel was touched.
+    __attribute__((noinline)) void report()
     {
-        if (!lock) return {};
-        IOLockLock(lock);
-        auto s = published;
-        IOLockUnlock(lock);
-        return s;
+        if (!this->log) return;
+        auto &log = *this->log;
+        const auto &s = stats;
+        log.line("Surface M61 finger why=%u item=%u forms=%x parsed=%u tipbits=%u expected=%u lastid=%u length=%u rejected=%u\n",
+                     s.why,s.item,s.forms,s.parsed,s.tipBits,s.expected,s.lastId,s.length,s.rejected);
+        log.line("Surface M61 hid countat=%u countbits=%u polls=%u wrong=%u oversized=%u\n",
+                     s.contactsAt,s.countBits,s.polls,s.wrong,s.oversized);
+        log.line("Surface M61 layout report=%u tip=%u xpos=%u xbits=%u xmax=%u ypos=%u ybits=%u ymax=%u "
+                     "timeouts=%u skips=%u resets=%u unknown=%u ignored=%u\n",
+                     s.report, s.tip, s.xpos, s.xbits, s.xmax, s.ypos, s.ybits, s.ymax,
+                     s.timeouts, s.skips, s.resets, s.unknown, s.ignored);
+        log.line("Surface M61 touchpower known=%x before=%x raised=%x\n",
+                     s.known, s.before, s.raised);
+        log.line("Surface M61 touch stage=%u clocks=%x fw=%x cfg=%x scl=%x pads=%x gpio=%x result=%u state=%u "
+                     "failure=%u dlen=%u maxin=%u reports=%u errors=%u nacks=%u\n",
+                     s.stage, s.branches, s.fw, s.cfg, s.scl, s.pads, s.gpio, s.result, s.state, s.failure,
+                     s.dlen, s.maxInput, s.reports, s.errors, s.nacks);
+        log.line("Surface M61 input contacts=%u lifts=%u sent=%u refused=%u lost=%u zones=%x turns=%u target=%u applied=%u\n",
+                     s.contacts, s.lifts, s.sent, s.refused, s.lost, s.zones, s.rotations, s.requested,
+                     unsigned(numberResource("SurfaceRotationApplied")));
     }
     void release()
     {
@@ -169,7 +185,7 @@ struct TouchDriver {
         if (slider.feed(down, a, b, pct)) {
             if (pct) {
                 auto *r = IOService::getResourceService();
-                if (r && r->setProperty("SurfaceEdgeLevel", pct, 32)) ++stats.edgeSteps;
+                if (r && r->setProperty("SurfaceEdgeLevel", pct, 32)) r->setProperty("SurfaceEdgeSteps", ++stats.edgeSteps, 32);
             }
             return;
         }
@@ -211,7 +227,7 @@ struct TouchDriver {
     bool open(bool powerMatched)
     {
         stats.stage = 1;
-        if (!vote.open(0x162000,4096,true) || !clock.open(0x1b3000,4096) ||
+        if (!platform.find(0) || !clock.open(0x1b3000,4096) ||
             !ahb.open(0x1c5000,4096) || !wrap.open(0xac0000,4096) ||
             !se.open(0xa80000,0x4000,true) || !pads.open(0xf120000,17*4096,true)) return false;
         stats.stage = 2;
@@ -225,9 +241,7 @@ struct TouchDriver {
         stats.gpio = power.before | ((pads.get(11 * 4096 + 4) & 1) << 2);
         if (power.before != 3 && !powerMatched) return false;
         stats.stage = 3;
-        savedVote = vote.get(0x18);
-        if (savedVote == UINT32_MAX) return false;
-        vote.set(0x18, savedVote | 0xf800);
+        if (!platform.take(ClockVotes::Touch)) return false;
         voted = true;
         IODelay(100);
         constexpr unsigned offsets[] = {0x17c,0x180,0x184,0x198};
@@ -288,8 +302,9 @@ struct TouchDriver {
                 if (pinMask & (1u << i)) pads.set(i * 4096, savedPads[i]);
         }
         if (power.raised) power.undo(pads, [](unsigned ms){ IOSleep(ms); });
-        if (voted) vote.set(0x18, (vote.get(0x18) & ~0xf800u) | (savedVote & 0xf800));
-        pads.close(); se.close(); wrap.close(); ahb.close(); clock.close(); vote.close();
+        if (voted) platform.drop(ClockVotes::Touch);
+        voted = false;
+        pads.close(); se.close(); wrap.close(); ahb.close(); clock.close(); platform.close();
     }
     bool publish(IOService *service)
     {
@@ -310,13 +325,14 @@ struct TouchDriver {
             return false;
         }
         pointer->registerService();
+        milestone("SurfaceAtTouch");
+        IOLog("Surface touch ready at %u ms\n", uptimeMs());
         stats.stage = 9;
         return i2c_hid_run(&hid) == I2C_HID_R_OK;
     }
     void run(IOService *service, bool powerMatched)
     {
         if (open(powerMatched)) {
-            unsigned last = 0;
             for (;;) {
                 uint32_t us = i2c_hid_step(&hid);
                 if (hid.state == I2C_HID_S_READY) {
@@ -327,7 +343,7 @@ struct TouchDriver {
                 if (pressed && (hid.state != I2C_HID_S_RUNNING || nowUs(nullptr) - lastContact > 10000000)) {
                     release(); ++stats.lost;
                 }
-                if (!(last++ % 20)) snapshot();
+                if (pace.due(nowUs(nullptr))) { snapshot(); report(); }
                 waitUs(nullptr, us ? us : 1000);
             }
             if (hid.state == I2C_HID_S_FAILED) stats.stage = 10;

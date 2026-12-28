@@ -15,6 +15,7 @@
 #include <mach/kmod.h>
 #include <sys/sysctl.h>
 #include "SurfaceUSB.h"
+#include "../../platform/Timeline.h"
 
 extern "C" {
 #include <kern/clock.h>
@@ -765,7 +766,10 @@ bool SurfaceHost::start(IOService *p)
     if (ok && controller->active) {
         registerService();
 #if M5_PORT == 3
-        if (controller == &bootController) publishResource("SurfaceM5URS0");
+        if (controller == &bootController) {
+            surface6::milestone("SurfaceAtUSB");
+            publishResource("SurfaceM5URS0");
+        }
 #endif
     }
     return true;

@@ -304,7 +304,7 @@ template<class IO, class Pool> struct Trial {
     }
     bool stageMemory() {
         auto *display=io.liveBroker();
-        if (!mem.build(display ? display->console:0,display ? display->dpu.base:0)) return false;
+        if (!mem.build(display ? display->console:0,display ? display->slots:0)) return false;
         auto *base=mem.at(hfi);
         q.init(base);
         memcpy(mem.at(sqeBase),images.sq+1,images.sqSize-4);
@@ -1875,6 +1875,7 @@ template<class IO, class Pool> struct Trial {
                                            &gatePoll,&gateDrain,&gateScan,&gateUnscan,&gateVote,
                                            &gateAppMap,&gateAppUnmap,&gateAppSubmit,&gateAppLeave};
     bool presentService(Broker &b) {
+        reached(Drew);
         if (Broker::read(b.state)!=Broker::Cold || !mem.verify()) return false;
         screen=&b;
         b.uniforms=mem.at(uniformVA);
@@ -1911,11 +1912,15 @@ template<class IO, class Pool> struct Trial {
         };
         // Hold one DMA lease during calibration. Do not publish until
         // the first full-size copy is visible and bit-exact.
+        reached(Prepared);
         auto *src=mem.at(sourceVA);
         for (unsigned i=0;i<panelBytes/4;i++) src[i]=0x11ac7703u+i*0x1050107u;
         if (!io.recordStream(*this,b,0)) durable=false;
+        reached(Filled);
         bool ok=durable && b.execute(Calibration,{panelWidth,panelHeight});
+        reached(Copied);
         if (ok) ok=measureRead();
+        reached(Measured);
         if (!io.recordStream(*this,b,1)) durable=false;
         if (ok && durable) {
             Broker::store(b.state,Broker::Open);
@@ -1929,7 +1934,14 @@ template<class IO, class Pool> struct Trial {
         if (!io.recordStream(*this,b,2)) durable=false;
         return durable && ok && !b.p.error && graphicsOK() && mem.verify();
     }
+    // rc29, for the journal (GpuDriver.h, startup()): the ring's first fence is
+    // done; the pictures of the check are drawn; the service has its memory; the
+    // test picture is in it; copied and compared; the reads are measured.
+    enum Point : unsigned { Began, Drew, Prepared, Filled, Copied, Measured, Points };
+    unsigned at[Points]{};
+    void reached(Point p) {at[p]=io.ticks();}
     bool rasterize() {
+        reached(Began);
         if (!configureColor()) return render.fail(ChangedState);
         for (unsigned op=Rectangles;op<=AlphaOver;op++) {
             bool ok=rasterPass(op,nullptr);

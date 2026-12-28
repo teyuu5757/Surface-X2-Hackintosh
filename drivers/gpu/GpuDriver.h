@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT
 // 26C60, Surface 2076. This worker is independent of display matching and
-// the SAM polling loop. A fresh, synced Data journal gates every epoch.
+// the SAM polling loop. A journal that keeps every line gates each step; since
+// rc29 it may still be in memory when the GPU starts.
 #pragma once
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include "GpuImages.h"
 #include "GpuTrial.h"
 #include "GpuScale.h"
+#include "../../platform/Timeline.h"
+#include "ScanStore.h"
+#include "../display/DisplayStats.h"
 
 namespace m7 {
 struct Wired {
@@ -35,15 +39,10 @@ struct Wired {
     }
 };
 
-inline unsigned statValue(const char *name) {
-    auto *r=IOService::getResourceService();
-    auto *v=r ? r->copyProperty(name):nullptr;
-    auto *n=OSDynamicCast(OSNumber,v);
-    unsigned value=n ? n->unsigned32BitValue():0;
-    OSSafeReleaseNULL(v);
-    return value;
-}
-
+// rc29. The GPU now starts while the SAM's UART, Bluetooth and touch take their
+// clocks: its own vote is in the same page, and has to be another word.
+static_assert(surface6::ClockVotes::offset[0]!=0x38 && surface6::ClockVotes::offset[1]!=0x38 &&
+              surface6::ClockVotes::offset[2]!=0x38 && surface6::ClockVotes::words==3);
 struct Device {
     surface6::Window regs, iommu, gate, vote, cc, db, heat, heatRom;
     sam::Journal journal{};
@@ -54,6 +53,13 @@ struct Device {
     Broker *broker=nullptr;
     Broker *liveBroker() {return broker;}
     unsigned initialMoves=0,initialHides=0;
+    // rc29. ALONE: the GPU started without a lit display and without a volume
+    // for its journal. ATTACHED: the display's own scanout, looked at once the
+    // display is lit; a try that fails is repeated after a second, four times.
+    bool alone=false;
+    unsigned began=0;           // rc30: when the GPU's service started, in milliseconds of uptime
+    unsigned attached=0,tries=0,tryAt=0;
+    FirstLight light={};
     unsigned firstTransfer=0;
     // Of the worker thread. Its deepest calls are the synchronous journal writes.
     StackGauge gauge{};
@@ -325,6 +331,7 @@ struct Device {
                 Broker::read(k[NativeStats::HeldMost]),Broker::read(k[NativeStats::QueueUs]),Broker::read(k[NativeStats::QueueMost]),
                 Broker::read(k[NativeStats::Rode]));
             if (b.trace.data && b.trace.data->pointer.pace) paced(*b.trace.data->pointer.pace,event);
+            screen(event);
             if (b.trace.data && b.trace.data->stalls) stalled(*b.trace.data->stalls);
             if (b.trace.data) applications(b.trace.data->apps,event);
             if (k[NativeStats::Fail]) hung(k,event);
@@ -364,7 +371,7 @@ struct Device {
             (unsigned long long)p.bytes,(unsigned long long)p.dirty,p.gpuUs,p.peakUs,
             p.last,p.error,p.bad,p.rp,p.wp,p.token,p.rb,p.stamp,p.wraps,Broker::read(b.cpuFrames));
         journal.flush();
-        return !journal.previousError && journal.fileID && !journal.used;
+        return journal.kept();
     }
     // rc23. The applications beside WindowServer: all of them, and a line for
     // each that has drawn. The name is five words of characters. They come, draw
@@ -402,6 +409,17 @@ struct Device {
     // What nativeLost() kept of the submission that did not end.
     // The place of each in the count, so that lost ones show. The newest may
     // still be written: it is left for the next record.
+    // rc32: what the display's driver counts of itself (DisplayStats.h). LAYERS: a bit
+    // for each combination of layers swapped. EMPTY: swaps without a picture.
+    __attribute__((noinline)) void screen(unsigned event) {
+        using S=surface6::DisplayStats;
+        const auto &s=surface6::displayStats;
+        // The frames first: what is counted meanwhile makes the others larger, not smaller.
+        const unsigned frames=S::read(s.frames);
+        journal.line("M7 screen event=%u frames=%u mean=%u peak=%u slow=%u ticks=%u layers=%u compressed=%u empty=%u reused=%u lit=%u unlit=%u\n",
+            event,frames,s.mean(),S::read(s.peak),S::read(s.slow),S::read(s.ticks),S::read(s.layers),S::read(s.compressed),
+            S::read(s.empty),S::read(s.reused),S::read(s.on),S::read(s.off));
+    }
     // rc26: the tick, the pointer from the move to the panel, and once the
     // timing of the panel. The display's thread goes on meanwhile, so what was
     // counted later is read first, and the decoder allows for the rest.
@@ -441,6 +459,7 @@ struct Device {
     }
     template<class T> bool recordStream(const T &t,const Broker &b,unsigned event) {
         if (!event) firstTransfer=t.render.end;
+        if (event==1) startup(t.at);
         return streamSample(b,b.p,event,t.tail);
     }
     // rc24. rc23 froze on the Surface and left nothing about it: the last
@@ -496,16 +515,55 @@ struct Device {
         pulse.late=true;
         beat(b,why,(now-pulse.due)/1000);
     }
+    // rc29. Where the time goes between the ring's first fence and the service: on
+    // the Surface 5 to 11 seconds, the hardware's own steps 2 (rc28). AT:
+    // GpuTrial.h, enum Point. The last two are of the whole start.
+    __attribute__((noinline)) void startup(const unsigned *at) {
+        journal.line("M7 startup steps=%u draw=%u prepare=%u fill=%u copy=%u read=%u console=%u disk=%u\n",
+            at[0]-first,at[1]-at[0],at[2]-at[1],at[3]-at[2],at[4]-at[3],at[5]-at[4],journal.said,journal.written);
+    }
+    // The GPU runs, and now the display is lit: look at the display's hardware and
+    // let it show frames by itself. Until then they go through the GPU's copy to
+    // the console. Without the lease: the look takes some frames of the panel, and
+    // a submission waits 16 ms for the lease at most. It reads and maps, and
+    // changes nothing that a frame uses until ENABLED is set, as its last step.
+    __attribute__((noinline)) void attach(Broker &b) {
+        auto &d=b.dpu;
+        if (!alone || attached || tries>=5 || !d.prepare || b.dark() || Broker::read(d.lost) || Broker::read(b.suspended)) return;
+        // Left on by the round of the service before this one.
+        if ((attached=Broker::read(d.enabled))) return;
+        const unsigned begin=ticks();
+        if (tries && begin-tryAt<1000000) return;
+        d.prepare(d.board,session);
+        ++tries;tryAt=ticks();
+        attached=Broker::read(d.enabled);
+        if (attached) surface6::milestone("SurfaceAtScanout");
+        journal.line("M7 attach try=%u route=%u reason=%u same=%u us=%u at=%u unsettled=%u\n",tries,attached,Broker::read(d.fail),
+            unsigned(attached && d.base==b.slots),tryAt-begin,surface6::uptimeMs(),light.held*20);
+        journal.flush();
+    }
+    // A GPU that starts alone may also end before there is a volume: its record
+    // waits for one, two minutes at most.
+    void finish() {
+        for (unsigned i=0;journal.early && journal.used && i<480;i++) {
+            IOSleep(250);
+            journal.flush();
+        }
+        journal.leave();
+    }
     void serve(Broker &b) {
+        surface6::milestone("SurfaceAtGPUReady");
+        journal.show("Surface GPU ready at %u ms\n",surface6::uptimeMs());
         governor={};tuned=tuneFailed=0;pulse={};
         // Keep the service open until a real suspension, shutdown, error
         // or exhaustion of the unique command-cookie range. No idle test.
         unsigned last=0,active=0,next=100,samples=0;
         for (unsigned i=0;;i++) {
             b.serviceTicks=i;
+            attach(b);
             heartbeat(b);
             unsigned s=Broker::read(b.state);
-            b.endReason=Broker::serviceEnd(s,Broker::read(b.suspended),Broker::read(b.terminating));
+            b.endReason=Broker::serviceEnd(s,light.ends(b.dark(),Broker::read(b.suspended)),Broker::read(b.terminating));
             if (b.endReason) break;
             unsigned count=Broker::read(b.completed)+Broker::read(b.dpu.moves);
             if (count!=last || s==Broker::Leased) active=i;
@@ -625,7 +683,11 @@ struct Device {
         (void)d->gate->poll(b.context);
         b.release();
     }
-    CursorLayer *cursor() {return layer;}
+    // rc29: the display may start after the GPU.
+    CursorLayer *cursor() {
+        if (!layer && broker) layer=__atomic_load_n(&broker->layer,__ATOMIC_ACQUIRE);
+        return layer;
+    }
     static void pauseLayer() {IOSleep(2);}
     static unsigned level() {
         uint64_t el;
@@ -753,7 +815,7 @@ struct Device {
         journal.line("M7 trap stage=%u bank=%u fsr=%x syn=%x valid=%u far_hi=%x far_lo=%x sid=%x attrs=%x\n",
             stage,bank,f.raw,f.syndrome,f.valid,f.hi,f.lo,f.sid,f.attrs);
         journal.flush();
-        return !journal.previousError && journal.fileID && !journal.used;
+        return journal.kept();
     }
     template<class T> bool recordRaster(const T &t,unsigned done) {
         const auto &a=t.render;
@@ -771,7 +833,7 @@ struct Device {
                          a.observed,a.rb,a.covered,a.background);
         }
         journal.flush();
-        return !journal.previousError && journal.fileID && !journal.used;
+        return journal.kept();
     }
     template<class T> bool recordDrain(const T &t,unsigned event) {
         const auto &d=t.drain;
@@ -783,7 +845,7 @@ struct Device {
             d.gxRequest,d.gxInitial,d.gxAck,d.gxClear,d.prime,d.cxLatch,
             d.order,d.prePower,d.preReq,d.preAck,d.postReq,d.postAck);
         journal.flush();
-        return !journal.previousError && journal.fileID && !journal.used;
+        return journal.kept();
     }
     template<class T> bool recordCp(const T &t,unsigned event) {
         const auto &c=t.cp;
@@ -791,7 +853,7 @@ struct Device {
             t.stage,event,t.phase,t.el,c.mode,c.region,c.control,t.transition,c.sqe,c.rb,c.rp,c.wp,
             c.irq,c.fault,c.busy);
         journal.flush();
-        return !journal.previousError && journal.fileID && !journal.used;
+        return journal.kept();
     }
     template<class T> bool arm(const T &t) {
         unsigned table=rd(0x1f985), reset=rd(0x1f800);
@@ -799,7 +861,7 @@ struct Device {
         journal.line("M7 armed fw=%x prior_ao=%x table=%x reset=%x\n",
                      t.version,t.priorAo,table,reset);
         journal.flush();
-        return !journal.previousError && journal.fileID && !journal.used;
+        return journal.kept();
     }
     template<class T> bool recordReply(const T &t,unsigned id) {
         // One bounded journal line per transaction. Preserve zero payload
@@ -814,9 +876,10 @@ struct Device {
         journal.line("M7 reply stage=%u id=%u request=%x wait_us=%u txr=%u txw=%u rxr=%u rxw=%u reason=%u raw=%s\n",
             t.stage,id,t.request,t.elapsedAck,t.txRead,t.txWrite,t.rxRead,t.rxWrite,t.q.reason,raw);
         journal.flush();
-        return !journal.previousError && journal.fileID && !journal.used;
+        return journal.kept();
     }
     template<class T> bool checkpoint(const T &t) {
+        journal.show("gpu:%u ",t.stage);
         journal.line("M7 step=%u stage=%u us=%u reg=%x value=%x idle=%x hfi=%x ack=%x error=%x\n",
             ++step,t.stage,ticks()-first,t.reg,t.raw,t.intr,t.request,t.q.ack,t.q.error);
         if (t.stage==Mapping || t.stage>=Cleanup) {
@@ -826,8 +889,8 @@ struct Device {
         }
         if (t.stage==Evidence || t.stage>=Cleanup) {
             journal.line("M7 desktop frames=%u mean_us=%u peak_us=%u over16=%u cpu=1\n",
-                statValue("SurfaceM7Frames"),statValue("SurfaceM7MeanUS"),
-                statValue("SurfaceM7MaxUS"),statValue("SurfaceM7Slow"));
+                surface6::DisplayStats::read(surface6::displayStats.frames),surface6::displayStats.mean(),
+                surface6::DisplayStats::read(surface6::displayStats.peak),surface6::DisplayStats::read(surface6::displayStats.slow));
         }
         if (t.stage==Clocks || t.stage==Ownership || t.stage>=Cleanup) {
             auto &p=t.power;
@@ -890,13 +953,14 @@ struct Device {
                 t.status,t.elapsed,unsigned(t.stage==Complete));
         }
         journal.flush();
-        return !journal.previousError && journal.fileID && !journal.used;
+        return journal.kept();
     }
     // rc17. Why the worker left after its gate without starting the GPU: 1 the
     // service is suspended, 2 no memory, 3 a later round without its ticket,
     // 4 ending while it waited for WindowServer. rc18: with the display's raw
     // power values (Broker::power).
     void leave(unsigned why) {
+        journal.show("Surface GPU not started, reason %u\n",why);
         journal.line("M7 leave why=%u power=%u\n",why,broker ? Broker::read(broker->power):0u);
         journal.flush();
     }
@@ -912,14 +976,26 @@ struct Device {
         // service opened after 28 frames, and WindowServer drew on the CPU.
         unsigned route=0;
         const bool early=PE_parse_boot_argn("m7-native",&route,sizeof(route)) && (route==1 || route==2);
-        for (unsigned i=0;!early && layer && i<240 && !CursorLayer::read(layer->frames);i++) IOSleep(500);
+        // rc29. The GPU starts by itself: rc28 showed that it waited 29 s for a
+        // lit display and WindowServer then 12 s for it. What the display needs
+        // of it, the place of its pictures, is in the loader's map. The journal
+        // keeps its text in memory until there is a volume, so a reset before
+        // that leaves none; with "m7-order=1" everything waits as until rc28.
+        unsigned order=0;
+        PE_parse_boot_argn("m7-order",&order,sizeof(order));
+        journal.clock=[]() -> unsigned {return ticks();};
+        unsigned echo=0;
+        journal.loud=PE_parse_boot_argn("surface-echo",&echo,sizeof(echo)) && echo==1;
+        alone=early && order!=1 && journal.hold(256*1024);
+        for (unsigned i=0;!early && i<240 && !(cursor() && CursorLayer::read(layer->frames));i++) IOSleep(500);
+        (void)cursor();
         unsigned initial=layer ? CursorLayer::read(layer->frames):0;
         DesktopProgress progress{};
         journal.gpuTrial=true;
         journal.slot=broker->nextLog;
         // Reuse the exact first-boot observation, never fabricated swaps.
         if (broker->round) {initial=broker->initial;progress=broker->gate;}
-        journal.line("M7 boot rev=57 session=%x evidence=%x display=%u args=%u gmu=%u sqe=%u aqe=%u\n",
+        journal.line("M7 boot rev=62 session=%x evidence=%x display=%u args=%u gmu=%u sqe=%u aqe=%u\n",
                      session,facts,unsigned(display),unsigned(args),unsigned(sizeof(gmu)),
                      unsigned(sizeof(sqe)),unsigned(sizeof(aqe)));
         // A synced record precedes the wait as well as all MMIO. Leave
@@ -927,11 +1003,11 @@ struct Device {
         journal.flush();
         // Early in the boot the Data volume is not there to be written yet:
         // the record waits for it, up to two minutes, before any MMIO.
-        for (unsigned i=0;early && i<480 && (journal.previousError || !journal.fileID || journal.used);i++) {
+        for (unsigned i=0;early && !alone && i<480 && (journal.previousError || !journal.fileID || journal.used);i++) {
             IOSleep(250);
             journal.flush();
         }
-        if (journal.previousError || !journal.fileID || journal.used) return;
+        if (!journal.kept()) return;
         bool ready=false;
         const bool sooner=early && display && args && session && facts==M7_REQUIRED;
         if (sooner) ready=true;
@@ -948,7 +1024,7 @@ struct Device {
                      initial,progress.frames,progress.seconds,progress.updates,unsigned(ready),
                      gauge.entry,gauge.low(),unsigned(sooner));
         journal.flush();
-        if (!ready || journal.previousError || !journal.fileID || journal.used) return;
+        if (!ready || !journal.kept()) return;
         first=ticks();
         broker->initial=initial;
         broker->gate=progress;
@@ -971,21 +1047,37 @@ struct Device {
             // of leaving at once as rc16 and rc17 did on the Surface: early in
             // the boot the display's power has not settled.
             while (!Broker::read(broker->terminating) && tenths<600 &&
-                   (Broker::read(broker->suspended) || (broker->dark() && !asked()))) {
+                   !alone && (Broker::read(broker->suspended) || (broker->dark() && !asked()))) {
                 IOSleep(100);
                 ++tenths;
             }
             journal.line("M7 early lit=%u asks=%u waited=%u power=%u\n",unsigned(!broker->dark()),asked(),
                          tenths*100,Broker::read(broker->power));
             journal.flush();
-            if (journal.previousError || !journal.fileID || journal.used) return;
+            if (!journal.kept()) return;
             if (Broker::read(broker->terminating)) {leave(4);return;}
+            // Where the loader put the display's pictures. Nothing of the display is touched.
+            unsigned why=0;
+            if (alone) {
+                auto *proof=IONewZero(surface6::ProbeMemory,1);
+                unsigned store=0;
+                why=proof ? scanStore(*proof,*broker,session,store):30;
+                if (!why && broker->dpu.room==2) broker->slots=store+M7_CURSOR_STORE;
+                if (proof) {proof->releaseMaps();IODelete(proof,surface6::ProbeMemory,1);}
+            }
+            journal.line("M7 order alone=%u slots=%u reason=%u console=%u at=%u began=%u echo=%u\n",unsigned(alone),unsigned(!!broker->slots),why,
+                unsigned(!!broker->console),surface6::uptimeMs(),began,unsigned(journal.loud));
+            journal.flush();
+            if (!journal.kept()) return;
         }
-        if (Broker::read(broker->suspended)) {leave(1);return;}
+        light.seen=!alone || broker->round;
+        if (light.ends(broker->dark(),Broker::read(broker->suspended))) {leave(1);return;}
         // A display that is not lit is left alone altogether: nothing of its scanout is looked at or taken.
-        if (broker->dpu.prepare && !Broker::read(broker->dpu.enabled) && !Broker::read(broker->dpu.lost) &&
+        // rc29: and a GPU that starts alone does it later, in attach().
+        if (!alone && broker->dpu.prepare && !Broker::read(broker->dpu.enabled) && !Broker::read(broker->dpu.lost) &&
             !(sooner && broker->dark()))
             broker->dpu.prepare(broker->dpu.board,session);
+        if (!alone) broker->slots=broker->dpu.base;
         initialMoves=Broker::read(broker->dpu.moves);
         initialHides=Broker::read(broker->dpu.hidden);
         // The trial and its page pool are on the heap: start() is above every
@@ -1012,6 +1104,7 @@ struct Device {
         // rc18: a client that asks meanwhile learns that the GPU is on its way
         // (NativeService.h {4}); run() returns when the service has ended.
         if (broker->trace.data) Broker::store(broker->trace.data->native.v[NativeStats::Starting],1);
+        surface6::milestone("SurfaceAtGPU");
         bool passed=trial.run(facts);
         if (broker->trace.data) Broker::store(broker->trace.data->native.v[NativeStats::Starting],0);
         cleanStop=passed && trial.released && trial.restored && trial.cpStopped && trial.halted &&
@@ -1021,7 +1114,7 @@ struct Device {
             broker->wakeSession=session;
             broker->wakeRound=broker->round+1;
         }
-        if (passed && layer && trial.render.presented==8)
+        if (passed && cursor() && trial.render.presented==8)
             layer->take(CursorLayer::Closed,CursorLayer::Cached);
         IOLog("Surface M7 GPU trial pass=%u stage=%u journal=%d CPU desktop retained\n",
             unsigned(passed),trial.stopped,journal.previousError);

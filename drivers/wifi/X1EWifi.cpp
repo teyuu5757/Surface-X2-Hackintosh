@@ -91,6 +91,11 @@ void nw_wifi_ring_state(char *text, int size);
 // drivers/wifi/make-wifi-addon.py: "NGPUADD2" | "X1EW" | u32 count | u64 total | count x {char name[48]; u64 off; u64 size}.
 // The blobs come from the build host's linux-firmware and are never committed or distributed.
 
+#ifdef SURFACE_2076     // used by WifiBoard.h, which is included inside a namespace
+#include "../../platform/DataVolume.h"
+#include "../../platform/Timeline.h"
+#endif
+
 namespace {
 
 static constexpr uint64_t kCfgPhys     = 0x7C100000ULL;
@@ -1500,6 +1505,11 @@ void bsdServicesStart()
 void worker(void *, wait_result_t)
 {
     thread_set_thread_name(current_thread(), "x1e-wifi");
+#ifdef SURFACE_2076
+    // Here and not in start(): it waits for the volume with the firmware.
+    if (!surfaceRadio.prepare()) return;
+    gBoard.bar = const_cast<uint8_t *>(gBar.va);
+#endif
     xlog("worker: nw_wifi_start\n");
     gControlLock = IOLockAlloc();
     gStatsLock = IOSimpleLockAlloc();
@@ -1543,6 +1553,7 @@ void worker(void *, wait_result_t)
     ethAttach();
 #ifdef SURFACE_2076
     surfaceRadio.progress(16);
+    surface6::milestone("SurfaceAtNetwork");
     sysctl_register_oid(&sysctl__debug_surface_wifi_ready);
     __atomic_store_n(&surfaceRadio.running,unsigned(surfaceRadio.server && gEthAttached),__ATOMIC_RELEASE);
 #endif
@@ -1768,7 +1779,7 @@ bool X1EWifi::start(IOService *provider)
 #ifdef SURFACE_2076
     gBhieBme=1; gBhieQuietMs=0; gWantIrq=0; gLinkWatch=0;
     gTrace=0; gDebug=0; gSelfScan=0;
-    if (!surfaceRadio.prepare()) return true;
+    surface6::milestone("SurfaceAtWifi");
 #else
     if (!addonInit() || !poolInit(mib) || !hwSetup()) {
         xlog("setup failed\n");
@@ -1792,7 +1803,9 @@ bool X1EWifi::start(IOService *provider)
     gPlat.busy_delay_us = pBusyUs;
     gPlat.preempt_disable = _disable_preemption;
     gPlat.preempt_enable = _enable_preemption;
+#ifndef SURFACE_2076     // there the worker sets it, once the card is prepared
     gBoard.bar = const_cast<uint8_t *>(gBar.va);
+#endif
     gBoard.bar_len = kBarLen;
     gBoard.device_id = 0x1107;
     gBoard.msi_cap = kMsiCap;
@@ -1813,7 +1826,7 @@ bool X1EWifi::start(IOService *provider)
         thread_deallocate(th);
     } else {
 #ifdef SURFACE_2076
-        surfaceRadio.stop(13,1);
+        surfaceRadio.progress(13,1);    // nothing of the card is open yet
 #endif
         xlog("worker thread start failed\n");
     }

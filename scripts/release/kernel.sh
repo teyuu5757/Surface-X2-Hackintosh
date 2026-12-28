@@ -6,7 +6,7 @@ container
 linux mkdir -p "$D/firmware"
 for f in "$D"/firmware/*; do docker cp -q "$f" "$C:/project/$f"; done
 # The container gets the sources as they are now, and keeps no file that is gone.
-git ls-files -z "${SOURCES[@]}" | COPYFILE_DISABLE=1 tar --no-xattrs --null -T - -cf - |
+git ls-files -z -co --exclude-standard "${SOURCES[@]}" | COPYFILE_DISABLE=1 tar --no-xattrs --null -T - -cf - |
   docker exec -i "$C" bash -c 'cd /project && rm -rf "$@" && tar --no-same-owner -xf -' -- "${SOURCES[@]}"
 linux python3 -B kernel/collection.py --storage build/surface-m5/v35probe.json --urs1 --sam > "$D/collection.log" 2>&1 || { tail -25 "$D/collection.log" | cut -c1-200; exit 1; }
 for i in m5.kc record.json; do docker cp -q "$C:/project/$V/$i" "$V/$i"; done

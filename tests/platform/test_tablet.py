@@ -8,7 +8,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "diagnostics"))
+sys.path[:0] = [str(ROOT / "diagnostics"), str(ROOT / "kernel")]
+import collection
 import report
 import firmware
 
@@ -119,16 +120,20 @@ class Tablet(unittest.TestCase):
             self.assertIsNone(report.decode("Surface M61 " + line), line)
 
     def test_contract(self):
-        source = (ROOT / "platform/sam/SurfaceSAM.cpp").read_text()
+        # rc31: every driver writes its own lines, and no line has two writers.
+        files = [ROOT / name for name in collection.TABLET.values()]
+        files += [ROOT / "drivers/bluetooth/BluetoothDriver.h", ROOT / "drivers/touch/TouchDriver.h"]
+        source = "\n".join(f.read_text() for f in files)
         version, = re.findall(r'journal\.line\("(Surface M61 revision build=\d+)\\n"\);', source)
-        self.assertEqual(report.decode(version), ("revision", {"build": 15}))
+        self.assertEqual(report.decode(version), ("revision", {"build": 18}))
         found = {"revision"}
-        for literal in re.findall(r'journal\.line\(("Surface M61 [^;]*?")\s*,', source, re.S):
+        for literal in re.findall(r'(?:journal|log)\.line\(("Surface M61 [^;]*?")\s*,', source, re.S):
             if ";" in literal:
                 continue
             fmt = ast.literal_eval("(" + literal + ")")
             self.assertTrue(fmt.endswith("\n"))
             tag = fmt.split()[2]
+            self.assertNotIn(tag, found)
             found.add(tag)
             parts = fmt.split()[3:]
             self.assertEqual(report.FIELDS[tag].split(), [p.split("=")[0] for p in parts])
@@ -136,7 +141,30 @@ class Tablet(unittest.TestCase):
                 key, spec = pair.split("=")
                 self.assertEqual(key in report.HEX, spec == "%x", pair)
             self.assertLess(len(fmt % ((0xffffffff,) * len(parts))), 384)
-        self.assertTrue(set(report.FIELDS) <= found, set(report.FIELDS) - found)
+        # Automatic rotation was never started; its two lines ended with rc30.
+        self.assertEqual(set(report.FIELDS) - found, {"motion", "sources"})
+
+    def test_drivers_are_independent(self):
+        text = {unit: (ROOT / name).read_text() for unit, name in collection.TABLET.items()}
+        for unit, own in text.items():
+            for other in collection.TABLET:
+                if other not in (unit, "SurfacePlatform"):
+                    self.assertNotIn(other + "::", own)
+                    self.assertNotIn(f'"{other}"', own)
+            if unit != "SurfacePlatform":
+                self.assertIn(f"launch<{unit}, &{unit}::", own)
+        for word in ("Bluetooth", "TouchDriver", "Journal", "Radio", "Window.h"):
+            self.assertNotIn(f"{word}", re.sub(r"//.*", "", text["SurfaceSAM"]), word)
+        # Bluetooth and touch are engines of one wrapper. What each may write has to be its own: engine and pins.
+        uart = (ROOT / "platform/sam/Uart.h").read_text()
+        bt = [(int(a, 16), int(b, 16)) for a, b in re.findall(
+            r"\{(0x[0-9a-f]+), (0x[0-9a-f]+)\}", uart.split("btWindows[]")[1].split("};")[0])]
+        touch = (ROOT / "drivers/touch/TouchDriver.h").read_text()
+        writable = [(int(a, 16), eval(b)) for a, b in re.findall(r"open\((0x[0-9a-f]+),([0-9a-fx*]+),true\)", touch)]
+        self.assertEqual((len(bt), len(writable)), (5, 2))
+        for a, n in bt:
+            for b, m in writable:
+                self.assertTrue(a + n <= b or b + m <= a, (hex(a), hex(b)))
 
     def test_summary(self):
         rows = boot(BOARD, PANEL, TOUCH, INPUT, MASK, TEMP, WIFI, BT)

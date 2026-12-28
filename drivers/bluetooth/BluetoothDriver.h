@@ -9,6 +9,8 @@
 #include "Bluetooth.h"
 #include "BluetoothService.h"
 #include "BluetoothDiscovery.h"
+#include "../../platform/Platform.h"
+#include "../../platform/Timeline.h"
 
 namespace surface6 {
 template<class Registers>
@@ -16,6 +18,8 @@ struct BluetoothDriver {
     Registers regs{};
     sam::Uart<Registers,true> port{regs};
     Bluetooth check{};
+    const PlatformClient *log = nullptr;
+    LogPace pace{};
     M6Discovery discovery{};
     unsigned state = 0, failures = 0, sent = 0, received = 0, drops = 0, generation = 0, events = 0;
     static void add(unsigned &v, unsigned n = 1) { __atomic_fetch_add(&v,n,__ATOMIC_RELAXED); }
@@ -97,7 +101,10 @@ struct BluetoothDriver {
         x1e_bt_tty_set_ready(0,115200);
         stage(2);
         if (publish()) stage(3);
+        milestone("SurfaceAtBluetooth");
+        IOLog("Surface Bluetooth ready at %u ms\n",uptimeMs());
         while (!owner->isInactive()) {
+            if (pace.due(port.us())) report();
             const unsigned gen = x1e_bt_tty_open_gen();
             if (gen != generation) { generation=gen; discovery.reset(); x1e_bt_h4_reset(&h4); }
             // Read even while closed for in-band sleep/wake acknowledgements.
@@ -125,6 +132,42 @@ struct BluetoothDriver {
         x1e_bt_tty_set_ready(EIO,115200);
         IODelete(storage,x1e_bt_h4,1);
         stage(4);
+    }
+    // Counts alone: no names, addresses, keys or data.
+    __attribute__((noinline)) void report()
+    {
+        if (!this->log) return;
+        auto &h = *this;
+        auto &log = *h.log;
+        auto &d = discovery;
+        const auto get=M6Discovery::get;
+        log.line("Surface M61 btscan inquiries=%u completed=%u classic=%u legacy=%u extended=%u connectable=%u replies=%u names=%u converted=%u bad=%u adjusted=%u masks=%u vendor=%u scanerr=%x\n",
+                     get(d.inquiries),get(d.completed),get(d.classic),get(d.legacy),get(d.extended),
+                     get(d.connectable),get(d.replies),get(d.names),get(d.converted),get(d.bad),
+                     get(d.adjusted),get(d.masks),get(d.vendor),get(d.scanErr));
+        log.line("Surface M61 btpair starts=%u links=%u prompts=%u replies=%u auth=%u ssp=%u secure=%u disconnected=%u failed=%u last=%x reason=%u\n",
+                     get(d.starts),get(d.links),get(d.prompts),get(d.responses),get(d.auth),get(d.bonded),
+                     get(d.secure),get(d.disconnected),get(d.failures),get(d.last),get(d.reason));
+        log.line("Surface M61 btair general=%x cancel=%u mode=%x filters=%u active=%u policy=%u visible=%u named=%u hid=%u requests=%u completed=%u cmderr=%x\n",
+                     get(d.general),get(d.cancelled),get(d.mode),get(d.filters),get(d.active),get(d.policy),
+                     get(d.discoverable),get(d.namedLinks),get(d.hid),get(d.nameRequests),get(d.nameReplies),get(d.cmdError));
+        log.line("Surface M61 btsecurity outgoing=%u incoming=%u requests=%u responses=%u rejected=%u security=%u smperr=%u pinreq=%u confirms=%u declined=%u\n",
+                     get(d.smpTx),get(d.smpRx),get(d.request),get(d.response),get(d.rejection),get(d.security),
+                     get(d.smpError),get(d.pin),get(d.compares),get(d.decline));
+        const unsigned state = h.read(h.state);
+        namespace service=btservice;
+        auto counterBT = [](unsigned i){ return service::value(service::events[i]); };
+        log.line("Surface M61 btos queries=%u granted=%u listening=%u scripts=%u ok=%u failed=%u restarted=%u refused=%u\n",
+                     service::value(service::queries),service::value(service::granted),
+                     counterBT(1),counterBT(2),counterBT(3),counterBT(4),counterBT(5),counterBT(6));
+        if (state) {
+            x1e_bt_tty_stats tty{};
+            if (state >= 2) x1e_bt_tty_get_stats(&tty);
+            log.line("Surface M61 transport state=%u node=%u opened=%u opens=%u writes=%u reads=%u outbound=%u inbound=%u events=%u drops=%u errors=%u\n",
+                         state,unsigned(tty.node_created),unsigned(tty.is_open),unsigned(tty.opens),
+                         unsigned(tty.tx_popped),unsigned(tty.rx_pushed),h.read(h.sent),h.read(h.received),h.read(h.events),
+                         h.read(h.drops)+unsigned(tty.rx_dropped),h.read(h.failures));
+        }
     }
     void close() { port.release(); regs.unmap(); }
 };

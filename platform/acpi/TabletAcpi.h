@@ -229,7 +229,7 @@ static inline unsigned M6IortTrace(const unsigned char *p, unsigned n, M66Word *
 static inline unsigned M6Ecam(const unsigned char *p, unsigned n) { return M6EcamTrace(p,n,0); }
 static inline unsigned M6Iort(const unsigned char *p, unsigned n) { return M6IortTrace(p,n,0); }
 
-static unsigned M6TabletScan(const unsigned char *p, unsigned n, unsigned prior)
+static inline unsigned M6TabletScan(const unsigned char *p, unsigned n, unsigned prior)
 {
     for (unsigned i = 0; i + 8 <= n; ++i) {
         if (p[i] == 0x12 && M6Power(p,n,i))

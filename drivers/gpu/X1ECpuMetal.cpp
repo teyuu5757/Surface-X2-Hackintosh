@@ -24,6 +24,7 @@
 #undef M7_KERNEL
 #include "MetalClient.h"
 #include "NativeClient.h"
+#include "../../platform/Timeline.h"
 #endif
 
 // IOGraphicsFamily's abstract accelerator class; kc-build fills the subclass's vtable from it (the JSON's "vtable").
@@ -104,12 +105,12 @@ bool XnuCpuMetalAccelerator::start(IOService *provider)
 		// is the CPU one's front end, which opens the driver in WindowServer
 		// alone; ROUTE is how the kernel keeps borrowed pages in step with
 		// the CPU's caches (NativeService.h: 1 cleaned, 2 through the caches).
-		setProperty("MetalPluginName","SurfaceNativeRC27");
-		setProperty("MetalPluginClassName","SurfaceNativeRC27Device");
+		setProperty("MetalPluginName","SurfaceNativeRC32");
+		setProperty("MetalPluginClassName","SurfaceNativeRC32Device");
 		setProperty("SurfaceNativeRoute",route,32);
 	} else if (evidence==M7_REQUIRED) {
-		setProperty("MetalPluginName","SurfaceMetalRC27");
-		setProperty("MetalPluginClassName","SurfaceMetalRC27Device");
+		setProperty("MetalPluginName","SurfaceMetalRC32");
+		setProperty("MetalPluginClassName","SurfaceMetalRC32Device");
 		setProperty("SurfaceMetalABI",2u,32);
 	} else
 #endif
@@ -215,15 +216,15 @@ IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *security
     if (type==0x4d37u && (getProperty("SurfaceMetalABI") || routed)) {
         if (!handler || !owningTask || isInactive()) return kIOReturnBadArgument;
         *handler=nullptr;
-        auto *match=IOService::serviceMatching("AppleParavirtDisplay");
-        auto *display=match ? IOService::copyMatchingService(match):nullptr;
+        auto *match=IOService::serviceMatching("SurfaceGPU");
+        auto *owner=match ? IOService::copyMatchingService(match):nullptr;
         OSSafeReleaseNULL(match);
-        if (!display) return kIOReturnNotReady;
+        if (!owner) return kIOReturnNotReady;
         m7::Broker *bridge=nullptr;
-        auto rc=display->callPlatformFunction("SurfaceMetalBrokerRC27",false,
+        auto rc=owner->callPlatformFunction("SurfaceMetalBroker",false,
                                               this,nullptr,nullptr,&bridge);
         if (rc!=kIOReturnSuccess || !bridge) {
-            display->release();
+            owner->release();
             return kIOReturnNotReady;
         }
         // IOServiceOpen targets this IOAccelerator. Keep the checked
@@ -231,10 +232,10 @@ IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *security
         auto *c=OSTypeAlloc(SurfaceMetalClient);
         if (!c || !c->initWithTask(owningTask,securityID,type,properties)) {
             OSSafeReleaseNULL(c);
-            display->release();
+            owner->release();
             return kIOReturnNoMemory;
         }
-        c->connect(*bridge,display,routed!=nullptr); // takes the display reference
+        c->connect(*bridge,owner,routed!=nullptr); // takes the display reference
         if (!c->attach(this)) {c->release();return kIOReturnError;}
         if (!c->start(this)) {c->detach(this);c->release();return kIOReturnError;}
         c->attached();
@@ -249,26 +250,27 @@ IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *security
         *handler=nullptr;
         const unsigned who=SurfaceNativeClient::allowed(routed ? routed->unsigned32BitValue():0);
         if (!who) return kIOReturnNotPermitted;
-        auto *match=IOService::serviceMatching("AppleParavirtDisplay");
-        auto *display=match ? IOService::copyMatchingService(match):nullptr;
+        auto *match=IOService::serviceMatching("SurfaceGPU");
+        auto *owner=match ? IOService::copyMatchingService(match):nullptr;
         OSSafeReleaseNULL(match);
-        if (!display) return kIOReturnNotReady;
+        if (!owner) return kIOReturnNotReady;
         m7::Broker *bridge=nullptr;
-        auto rc=display->callPlatformFunction("SurfaceMetalBrokerRC27",false,
+        auto rc=owner->callPlatformFunction("SurfaceMetalBroker",false,
                                               this,nullptr,nullptr,&bridge);
         if (rc!=kIOReturnSuccess || !bridge) {
-            display->release();
+            owner->release();
             return kIOReturnNotReady;
         }
         auto *c=OSTypeAlloc(SurfaceNativeClient);
         if (!c || !c->initWithTask(owningTask,securityID,type,properties)) {
             OSSafeReleaseNULL(c);
-            display->release();
+            owner->release();
             return kIOReturnNoMemory;
         }
-        if (!c->connect(*bridge,display,who==2 ? routed->unsigned32BitValue():0,who==3)) {c->release();return kIOReturnBusy;}
+        if (!c->connect(*bridge,owner,who==2 ? routed->unsigned32BitValue():0,who==3)) {c->release();return kIOReturnBusy;}
         if (!c->attach(this)) {c->release();return kIOReturnError;}
         if (!c->start(this)) {c->detach(this);c->release();return kIOReturnError;}
+        surface6::milestone("SurfaceAtMetal");
         *handler=c;
         return kIOReturnSuccess;
     }

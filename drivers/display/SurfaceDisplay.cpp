@@ -5,6 +5,7 @@
 #include "IOMobileFramebufferABI.h"
 #include "../../boot/SurfaceWindow.h"
 #include "SurfaceScanout.h"
+#include "DisplayStats.h"
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOTimerEventSource.h>
@@ -18,10 +19,10 @@
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
 #ifdef M6_TABLET
-#include "PanelDriver.h"
+#include "SurfacePanel.h"
 #ifdef SURFACE_M7
-#include "../../diagnostics/Journal.h"
-#include "../gpu/GpuDriver.h"
+#include "../../platform/Timeline.h"
+#include "../gpu/SurfaceGPU.h"
 #include "DisplayBoard.h"
 #endif
 #endif
@@ -144,7 +145,6 @@ public:
         if (!provider->getProperty("surface-gop") || !IOService::start(provider)) return false;
         setProperty("DisplayPortCount", 1ULL, 32);
         registerService();
-        IOLog("Surface M5 GOP provider online\n");
         return true;
     }
 };
@@ -155,6 +155,8 @@ struct FrameInfo {
     uint64_t words[5];
 };
 static_assert(sizeof(FrameInfo) == 48, "IOMFB frame notification");
+
+surface6::DisplayStats surface6::displayStats;
 
 class SurfaceDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(SurfaceDisplay)
@@ -168,20 +170,11 @@ class SurfaceDisplay : public IOMobileFramebufferLegacy {
 #endif
     bool pumping = false;
     bool displayOn = false;
-    bool submitted = false;
-    bool skipped = false;
-    bool waitReleased = false;
-    uint32_t seenLayerMasks = 0;
-    unsigned frames = 0, ticks = 0;
+    unsigned ticks = 0;
 #ifdef SURFACE_M7
-    static void gpuWorker(void *, wait_result_t);
     void stop(IOService *) override;
-    m7::Broker transfers{};
+    m7::Broker &transfers = m7::broker();     // the GPU's service has it too (SurfaceGPU.h)
     m7::ScanBoard engine{};
-    IOReturn callPlatformFunction(const OSSymbol *name,bool wait,void *task,void *security,
-                                  void *props,void *client) override;
-    uint64_t copyTime = 0;
-    unsigned slowCopies = 0, peakCopy = 0;
 #endif
     DisplayColorRemapMode colorRemap = static_cast<DisplayColorRemapMode>(0);
     static constexpr unsigned kSwapInfoRing = 6;
@@ -191,7 +184,6 @@ class SurfaceDisplay : public IOMobileFramebufferLegacy {
 #ifdef M6_TABLET
     bool panelVerified = false;
     bool panelChecked = false;
-    unsigned lastEdge = 0;
     IOReturn set_brightness_gated(int) override;
     IOReturn swap_submit(IOMFBSwapRec *, IOUserClient *, unsigned *) override;
 #endif
@@ -220,12 +212,7 @@ public:
     IOReturn set_display_device(unsigned) override { return kIOReturnSuccess; }
     IOReturn verify_swap(IOMFBSwapIORequest *req) override
     {
-        if (!req) return 0;
-        if (!submitted) {
-            submitted = true;
-            IOLog("Surface M5 GOP first swap submitted\n");
-        }
-        return 1;
+        return req ? 1 : 0;
     }
     IOReturn get_gamma_table(IOMFBGammaTable *) override { return kIOReturnUnsupported; }
     IOReturn set_gamma_table(IOMFBGammaTable *) override { return kIOReturnSuccess; }
@@ -404,49 +391,6 @@ IOReturn SurfaceDisplay::get_timing_attributes_gated(IOMFB::RefreshTimingAttribu
 }
 
 #ifdef SURFACE_M7
-IOReturn SurfaceDisplay::callPlatformFunction(const OSSymbol *name,bool wait,void *task,
-                                              void *security,void *props,void *client)
-{
-    if (!name || !name->isEqualTo("SurfaceMetalBrokerRC27"))
-        return IOMobileFramebufferLegacy::callPlatformFunction(name,wait,task,security,props,client);
-    // The display owns the worker and buffers. The accelerator owns its
-    // IOUserClient. Only this in-kernel call returns a broker reference.
-    if (!task || !client || security || props || isInactive()) return kIOReturnNotReady;
-    *static_cast<m7::Broker **>(client)=&transfers;
-    return kIOReturnSuccess;
-}
-void SurfaceDisplay::gpuWorker(void *arg, wait_result_t)
-{
-    auto *self=static_cast<SurfaceDisplay *>(arg);
-    auto &b=self->transfers;
-    while (!self->isInactive()) {
-        auto *gpu=IONewZero(m7::Device,1);
-        if (!gpu) break;
-        unsigned board=0;
-        gpu->display=PE_parse_boot_argn("m6-board",&board,sizeof(board)) && M6Has(board,M6_DISPLAY);
-        gpu->layer=self->scan.layer;
-        gpu->broker=&self->transfers;
-        gpu->start();
-        bool clean=gpu->cleanStop;
-        IODelete(gpu,m7::Device,1);
-        if (!clean || m7::Broker::read(b.state)!=m7::Broker::Closed) break;
-        // A periodic clock redraw alone cannot keep GX powered. Wake for
-        // repeated activity, never after an uncertain drain or MMU restore.
-        unsigned base=m7::Broker::read(b.demand);
-        for (unsigned i=0;!self->isInactive() && !m7::Broker::read(b.terminating);i++) {
-            IOSleep(100);
-            unsigned current=m7::Broker::read(b.demand);
-            // Only rearm a cleanly exhausted or suspended service on
-            // genuine display demand. Never schedule a synthetic wake.
-            if (!m7::Broker::read(b.suspended) && current-base>=2) break;
-            if (i%5==4 || m7::Broker::read(b.suspended)) base=current;
-        }
-        if (self->isInactive() || m7::Broker::read(b.terminating) || !b.rearm()) break;
-    }
-    self->release();
-    thread_terminate(current_thread());
-}
-
 void SurfaceDisplay::stop(IOService *provider)
 {
     m7::Broker::store(transfers.terminating,1);
@@ -462,8 +406,6 @@ bool SurfaceDisplay::start(IOService *provider)
     if (getPlatform()->getConsoleInfo(&video) != kIOReturnSuccess) return false;
     const uint64_t base = video.v_baseAddr & ~3ULL;
     const uint64_t w = video.v_width, h = video.v_height, stride = video.v_rowBytes;
-    IOLog("Surface M5 GOP console %lux%lu depth=%lu stride=%lu\n",
-          video.v_width, video.v_height, video.v_depth, video.v_rowBytes);
     // The boot loader validates the console GOP and excludes its framebuffer
     // from the kernel allocation. Both builds use that handed-off address.
     if (video.v_depth != 32 || !w || !h || w > 8192 || h > 4320 ||
@@ -476,20 +418,7 @@ bool SurfaceDisplay::start(IOService *provider)
     auto *memory = IOMemoryDescriptor::withPhysicalAddress(base, stride * h, kIODirectionOut);
     if (!memory) return false;
 #if defined(SURFACE_M7) && M5_PORT == 3
-    // Recheck the exact console descriptor, including every physical span.
-    // Never derive a DMA destination from a swap, a client or a boot argument.
-    if (w==m7::panelWidth && h==m7::panelHeight && stride==m7::packedRow &&
-        base>=0x40000000 && base<=(1ull<<36)-m7::panelBytes &&
-        memory->getLength()==m7::panelBytes) {
-        unsigned offset=0;
-        while (offset<m7::panelBytes) {
-            IOByteCount length=0;
-            if (memory->getPhysicalSegment(offset,&length,kIOMemoryMapperNone)!=base+offset ||
-                !length || length>m7::panelBytes-offset || (length&4095)) break;
-            offset+=unsigned(length);
-        }
-        if (offset==m7::panelBytes) transfers.console=base;
-    }
+    transfers.console=m7::consoleFrame();
 #endif
     mapping = memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapWriteCombineCache);
     memory->release();
@@ -499,70 +428,34 @@ bool SurfaceDisplay::start(IOService *provider)
     scan.row = stride;
     scan.output = reinterpret_cast<uint8_t *>(mapping->getVirtualAddress());
 #ifdef SURFACE_M7
-    // Bare GOP has a single scanout. Keep the r8 WindowServer contract
-    // and its lazy CPU allocations even if the GPU worker never starts.
-    transfers.trace.data=IONewZero(m7::PresentationLog::Data,1);
-    if (transfers.trace.data) transfers.trace.data->stalls=IONewZero(m7::Stalls,1);
-    if (transfers.trace.data) transfers.trace.data->pointer.pace=IONewZero(m7::PointerPace,1);
-    transfers.trace.stamp=[]() -> unsigned {
-        uint64_t t,ns;
-        clock_get_uptime(&t);
-        absolutetime_to_nanoseconds(t,&ns);
-        return unsigned(ns/1000);
-    };
-    transfers.rest=[](unsigned us) {
-        if (us<1000) IODelay(us);
-        else IOSleep(us/1000);
-    };
     scan.broker=&transfers;
     scan.follow();
-    // rc18: before the family starts, which may send the first power notice
-    // at once. rc17 learnt of the native route only after that.
-    unsigned route=0;
-    if (PE_parse_boot_argn("m7-native",&route,sizeof(route)) && (route==1 || route==2)) transfers.route();
     if (transfers.console) engine.connect(transfers);
     scan.layer=static_cast<m7::CursorLayer *>(IOMallocZero(sizeof(m7::CursorLayer)));
+    __atomic_store_n(&transfers.layer,scan.layer,__ATOMIC_RELEASE);
 #endif
     if (!IOMobileFramebufferLegacy::start(provider)) {
-        IOLog("Surface M5 GOP family failed to start\n");
+        IOLog("Surface display: the framebuffer family failed to start\n");
         return false;
     }
 #ifdef SURFACE_M7
-    thread_t worker;
-    retain();
-    if (kernel_thread_start(gpuWorker,this,&worker)==KERN_SUCCESS) thread_deallocate(worker);
-    else {
-        release();
-        IOLog("Surface M7 GPU worker unavailable, CPU desktop retained\n");
-    }
+    surface6::milestone("SurfaceAtDisplay");
 #endif
-    IOLog("Surface M5 GOP online %ux%u at %u Hz\n", display_width(), display_height(), kHz);
+    IOLog("Surface display online %ux%u at %u Hz\n", display_width(), display_height(), kHz);
     return true;
 }
 
 #ifdef M6_TABLET
 IOReturn SurfaceDisplay::set_brightness_gated(int value)
 {
-    auto *b = __atomic_load_n(&surface6::oled.control, __ATOMIC_ACQUIRE);
-    if (!b) return kIOReturnUnsupported;
-    if (value <= 0) return kIOReturnBadArgument;
-    return b->requestNits(unsigned(value), X1EBacklight::kSourceIOMFB);
+    return surface6::SurfacePanel::nits(value);
 }
 
 IOReturn SurfaceDisplay::swap_submit(IOMFBSwapRec *rec, IOUserClient *client, unsigned *out)
 {
-    // 26C60 swap record offsets from the upstream IOMFB adapter.
-    const uint8_t *r = reinterpret_cast<const uint8_t *>(rec);
-    uint64_t bits = 0, q16 = 0;
-    if (r && __atomic_load_n(&surface6::oled.control, __ATOMIC_ACQUIRE) &&
-        r[x1e_bl::kSwapBrightnessPresent + 96]) {
-        __builtin_memcpy(&bits, r + x1e_bl::kSwapBrightnessNits + 96, sizeof(bits));
-        if (x1e_bl::doubleBitsToQ16(bits, uint64_t(x1e_bl::kMaxNitsDefault) << 16, &q16))
-            q16 = 0;
-    }
-    IOReturn result = IOMobileFramebufferLegacy::swap_submit(rec, client, out);
-    if (result == kIOReturnSuccess && q16)
-        __atomic_store_n(&surface6::oled.pending, q16, __ATOMIC_RELEASE);
+    const uint64_t nits = surface6::SurfacePanel::brightness(rec);
+    const IOReturn result = IOMobileFramebufferLegacy::swap_submit(rec, client, out);
+    if (result == kIOReturnSuccess) surface6::SurfacePanel::set(nits);
     return result;
 }
 #endif
@@ -570,16 +463,12 @@ IOReturn SurfaceDisplay::swap_submit(IOMFBSwapRec *rec, IOUserClient *client, un
 void SurfaceDisplay::free()
 {
 #ifdef M6_TABLET
-    auto *b = __atomic_exchange_n(&surface6::oled.control, (X1EBacklight *)nullptr, __ATOMIC_ACQ_REL);
-    if (b) { b->stop(this); b->detach(this); b->release(); }
-    surface6::oled.close();
+    surface6::SurfacePanel::close(this);
 #endif
 #ifdef SURFACE_M7
     OSSafeReleaseNULL(flipTimer);
     engine.close();
-    if (transfers.trace.data && transfers.trace.data->stalls) IODelete(transfers.trace.data->stalls,m7::Stalls,1);
-    if (transfers.trace.data && transfers.trace.data->pointer.pace) IODelete(transfers.trace.data->pointer.pace,m7::PointerPace,1);
-    if (transfers.trace.data) IODelete(transfers.trace.data,m7::PresentationLog::Data,1);
+    __atomic_store_n(&transfers.layer,static_cast<m7::CursorLayer *>(nullptr),__ATOMIC_RELEASE);
     if (scan.layer) IOFree(scan.layer,sizeof(m7::CursorLayer));
 #endif
     if (scan.desktop) IOFree(scan.desktop, scan.width * scan.height * 4);
@@ -597,19 +486,13 @@ bool SurfaceDisplay::start_hardware()
 {
 #ifdef M6_TABLET
     // Publish the identity before WindowServer enumerates the framebuffer.
-    // AUX probing is bounded, reads capabilities only and never changes a level.
-    auto &panel = surface6::oled;
     if (!panelChecked) {
-        unsigned board = 0;
         panelChecked = true;
-        if (PE_parse_boot_argn("m6-board", &board, sizeof(board)) && M6Has(board, M6_DISPLAY))
-            panelVerified = panel.probe();
-        if (!panelVerified) panel.close();
-        panel.snapshot();
+        panelVerified = surface6::SurfacePanel::probe();
     }
 #endif
     if (!publishMode()) {
-        IOLog("Surface M5 GOP cannot publish timing\n");
+        IOLog("Surface display cannot publish its timing\n");
         return false;
     }
     timer = IOTimerEventSource::timerEventSource(this, refresh);
@@ -622,7 +505,7 @@ bool SurfaceDisplay::start_hardware()
     // Made once and kept until free(): set_parameter() sets it from other threads.
     if (!flipTimer) __atomic_store_n(&flipTimer, IOTimerEventSource::timerEventSource(this, turn), __ATOMIC_RELEASE);
     if (flipTimer && getWorkLoop()->addEventSource(flipTimer) != kIOReturnSuccess)
-        IOLog("Surface M7 flips wait for the refresh\n");
+        IOLog("Surface display: flips wait for the refresh\n");
 #endif
     at<uint8_t>(this, kHardwareStarted) = 1;
     PMinit();
@@ -630,13 +513,7 @@ bool SurfaceDisplay::start_hardware()
     registerPowerDriver(this, powerStates, 2);
     hotPlug_notify(1);
 #ifdef M6_TABLET
-    if (panelVerified && !__atomic_load_n(&panel.control, __ATOMIC_ACQUIRE)) {
-        if (auto *b = X1EBacklight::create(this)) {
-            panel.panel.stage = surface6::Published;
-            __atomic_store_n(&panel.control, b, __ATOMIC_RELEASE);
-        }
-        panel.snapshot();
-    }
+    if (panelVerified) surface6::SurfacePanel::publish(this);
 #endif
     timer->enable();
 #ifdef SURFACE_M7
@@ -681,7 +558,10 @@ IOReturn SurfaceDisplay::do_power_state_change_gated()
     if (enabled != displayOn) {
         displayOn = enabled;
         at<uint32_t>(this, kPowered) = enabled;
-        IOLog("Surface M5 GOP display %s\n", enabled ? "on" : "off");
+#ifdef SURFACE_M7
+        if (enabled) surface6::milestone("SurfaceAtLit");
+#endif
+        surface6::DisplayStats::add(enabled ? surface6::displayStats.on : surface6::displayStats.off);
         powerstate_notify(true, enabled);
     }
     return kIOReturnSuccess;
@@ -713,35 +593,8 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
     }
 #endif
     if (self->ticks % 12 == 0 && self->scan.ready && !self->pumping) {
-        auto *r = IOService::getResourceService();
-        OSObject *obj = r ? r->copyProperty("SurfaceRotationRequest") : nullptr;
-        auto *number = OSDynamicCast(OSNumber, obj);
-        if (number && number->unsigned32BitValue() != self->scan.turns &&
-            self->scan.rotate(number->unsigned32BitValue()))
-            r->setProperty("SurfaceRotationApplied", self->scan.turns, 32);
-        OSSafeReleaseNULL(obj);
-    }
-    if (auto *b = __atomic_load_n(&surface6::oled.control, __ATOMIC_ACQUIRE)) {
-        uint64_t request = __atomic_exchange_n(&surface6::oled.pending, 0, __ATOMIC_ACQ_REL);
-        if (request) b->requestNits(request, X1EBacklight::kSourceSwap);
-        if (auto *r = IOService::getResourceService()) {
-            if (!(self->ticks % 6)) {
-                OSObject *v = r->copyProperty("SurfaceEdgeLevel");
-                auto *n = OSDynamicCast(OSNumber, v);
-                const unsigned pct = n ? n->unsigned32BitValue() : 0;
-                if (pct >= 15 && pct <= 90 && pct != self->lastEdge) {
-                    const uint64_t q = (uint64_t(pct) * x1e_bl::kMaxNitsDefault << 16) / 100;
-                    if (b->requestNits(q, X1EBacklight::kSourceNits) == kIOReturnSuccess)
-                        self->lastEdge = pct;
-                }
-                OSSafeReleaseNULL(v);
-            }
-            if (!(self->ticks % kHz)) {
-                OSObject *diag = b->copyProperty("X1EBacklightDiag");
-                if (diag) r->setProperty("SurfacePanelRequests", diag);
-                OSSafeReleaseNULL(diag);
-            }
-        }
+        const unsigned turns = surface6::SurfacePanel::turns();
+        if (turns != self->scan.turns && self->scan.rotate(turns)) surface6::SurfacePanel::turned(self->scan.turns);
     }
 #endif
 #ifdef SURFACE_M7
@@ -750,10 +603,8 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
     iomfbNoteVBL(self, period);
     if (!at<uint16_t>(self, kSwapInfoHeld)) self->flushSwapInfo_gated();
     self->swap_begin_gated();
-    if (++self->ticks == kHz) {
-        IOLog("Surface M5 GOP vbl=%u registered=%u frames=%u\n", self->ticks,
-              (unsigned)!!(self->getState() & kIOServiceRegisteredState), self->frames);
-    }
+    ++self->ticks;
+    surface6::DisplayStats::add(surface6::displayStats.ticks);
 #ifdef SURFACE_M7
     // rc26: the next tick at the end of the panel's visible lines, as XnuDisplay::dpuNextVBL
     // (sqlsec eaa3489) has it. Without the display engine the timer runs by itself as before.
@@ -899,24 +750,7 @@ struct SurfaceLayer {
 bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
 {
     const uint8_t layers = at<uint8_t>(request, kSwapLayers);
-    // As in the upstream GOP driver, record each new layer combination.
-    const uint32_t mask = 1u << (layers & 15u);
-    if (!(seenLayerMasks & mask)) {
-        seenLayerMasks |= mask;
-        IOLog("Surface M5 GOP swap layers %#x:", layers);
-        for (unsigned layer = 0; layer < kSwapLayerCount; ++layer) {
-            auto *image = (layers & (1u << layer)) ?
-                at<IOSurface *>(request, kMainSurface + layer * sizeof(IOSurface *)) : nullptr;
-            if (image) {
-                IOLog(" %u: %llux%llu %#x", layer, ioSurfaceWidth(image),
-                      ioSurfaceHeight(image), ioSurfacePixelFormat(image));
-                if (ioSurfacePixelFormat(image) == kFormatLosslessBGRA && ioSurfacePlaneCount(image))
-                    IOLog(" plane 0 offset %llu row %llu element %llu", ioSurfacePlaneOffset(image, 0),
-                          ioSurfacePlaneBytesPerRow(image, 0), ioSurfacePlaneBytesPerElement(image, 0));
-            }
-        }
-        IOLog("\n");
-    }
+    surface6::displayStats.swapped(layers);
     SurfaceLayer main, cursor;
     int32_t x = 0, y = 0;
     // The upstream driver selects the desktop by surface size. With the
@@ -954,13 +788,12 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
     if (!scan.desktop || !scan.cursor) return false;
     // Match the upstream GOP handoff when WindowServer supplies its first
     // desktop frame. Avoid painting kernel console text over the scanout.
-    if (mainReady && !frames) {
-        IOLog("Surface M5 GOP presenting main %ux%u\n", scan.width, scan.height);
+    if (mainReady && !surface6::displayStats.frames) {
         PE_initialize_console(nullptr, kPEDisableScreen);
     }
-#ifdef SURFACE_M7
     uint64_t before = 0;
     if (mainReady) clock_get_uptime(&before);
+#ifdef SURFACE_M7
     if (scan.layer && scan.layer->advertised) scan.layer->applyMotion(scan);
 #endif
 #ifdef SURFACE_M7
@@ -982,27 +815,17 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
     scan.present(mainReady ? &main.pixels : nullptr, cursorReady ? &cursor.pixels : nullptr, x, y);
 #endif
     __asm__ volatile("dsb oshst" ::: "memory");
-#ifdef SURFACE_M7
     if (mainReady) {
+#ifdef SURFACE_M7
         if (scan.layer) m7::CursorLayer::count(scan.layer->frames);
+#endif
         uint64_t now, ns;
         clock_get_uptime(&now);
         absolutetime_to_nanoseconds(now-before, &ns);
-        unsigned us = unsigned(ns/1000);
-        copyTime += us;
-        slowCopies += us >= 16667;
-        if (us>peakCopy) peakCopy=us;
-        if (frames<2 || (frames&31)==0) {
-            if (auto *r = IOService::getResourceService()) {
-                r->setProperty("SurfaceM7MeanUS",copyTime/(frames+1),64);
-                r->setProperty("SurfaceM7MaxUS",peakCopy,32);
-                r->setProperty("SurfaceM7Slow",slowCopies,32);
-                r->setProperty("SurfaceM7Frames",frames+1,32);
-            }
-        }
+        surface6::displayStats.frame(unsigned(ns/1000), ioSurfacePixelFormat(desktop) == kFormatLosslessBGRA);
+        // tests/system/run_desktop.py waits for this one.
+        if (surface6::displayStats.frames == 1) IOLog("Surface M5 GOP first BGRA frame\n");
     }
-#endif
-    if (mainReady && ++frames == 1) IOLog("Surface M5 GOP first BGRA frame\n");
     return true;
 }
 
@@ -1041,10 +864,7 @@ IOReturn SurfaceDisplay::swap_begin_gated()
         if (!(at<uint32_t>(request, kSwapDrop) & ~8u)) {
             // Upstream completes even a swap with no desktop or cursor
             // surface. Only drop requests the family marked as dropped.
-            if (!blit(request) && !skipped) {
-                skipped = true;
-                IOLog("Surface M5 GOP swap without displayable surfaces\n");
-            }
+            if (!blit(request)) surface6::DisplayStats::add(surface6::displayStats.empty);
             swap_complete_gated();
         } else {
             dropSwap_gated(request, false);
@@ -1063,10 +883,7 @@ IOReturn SurfaceDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsign
     if (result == kIOReturnBusy && timeout == 0 &&
         (swapID == at<uint32_t>(this, kOnScreenSwapID) ||
          (!at<IOMFBSwapIORequest *>(this, kCurrentSwap) && !at<IOMFBSwapIORequest *>(this, kQueueFirst)))) {
-        if (!waitReleased) {
-            waitReleased = true;
-            IOLog("Surface M5 GOP completed swap available for reuse\n");
-        }
+        surface6::DisplayStats::add(surface6::displayStats.reused);
         return kIOReturnSuccess;
     }
     return result;
@@ -1129,7 +946,9 @@ IOReturn SurfaceDisplay::do_swap_info_notify_gated(IOMFBNotifyRequest *req, cons
 
 extern "C" kern_return_t surface_display_start(kmod_info_t *, void *)
 {
-    IOLog("Surface M5 GOP driver loaded\n");
+#ifdef SURFACE_M7
+    if (!m7::makeBroker()) return KERN_FAILURE;
+#endif
     return KERN_SUCCESS;
 }
 extern "C" kern_return_t surface_display_stop(kmod_info_t *, void *) { return KERN_FAILURE; }

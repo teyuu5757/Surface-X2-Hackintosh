@@ -19,7 +19,7 @@ int main(int argc, char **argv) {
             fprintf(stderr,"load: %s\n",error.localizedDescription.UTF8String);
             return 1;
         }
-        Class cls=[b classNamed:@"SurfaceMetalRC27Device"];
+        Class cls=[b classNamed:@"SurfaceMetalRC32Device"];
         assert(cls && cls==[b principalClass] && [cls isSubclassOfClass:NSClassFromString(@"_MTLDevice")]);
         id<MTLDevice> device=(id<MTLDevice>)[(id<SurfaceDeviceFactory>)[cls alloc] initWithAcceleratorPort:0];
         assert(device && [device conformsToProtocol:@protocol(MTLDevice)]);

@@ -267,7 +267,7 @@ static unsigned M61Device(const unsigned char *p, unsigned len, int uart, M61Ser
 }
 
 // Share a zero-initialized snapshot across all DSDT/SSDT scans in this boot.
-static unsigned M61Scan(const unsigned char *data, unsigned n, M61Serial *out)
+static inline unsigned M61Scan(const unsigned char *data, unsigned n, M61Serial *out)
 {
     unsigned flags = 0;
     if (n < 8) return 0;

@@ -1358,7 +1358,18 @@ struct Bus {
     unsigned votesSeen=0;
     bool serving=false;
     unsigned pipesRead=0;
+    void displayAt(unsigned base,bool after) {
+        bridge.slots=base;litLater=after;
+        if (!after) {bridge.dpu.base=base;bridge.dpu.enabled=2;}
+    }
+    bool litLater=false;    // rc29: the display is lit only when the GPU already runs
     void serve(Broker &b) {
+        if (litLater) {
+            // The check has passed without the display, and nothing was shown yet.
+            assert(b.slots && !b.dpu.base && !b.dpu.enabled && !b.nativeReady() && b.p.calibrated && !b.p.targets && !b.p.flips);
+            b.dpu.base=b.slots;
+            Broker::store(b.dpu.enabled,2);
+        }
         struct Within {bool &on;~Within() {on=false;}} within{serving};
         serving=true;
         if (nativeTest>=10) {nativeShared(b);return;}
@@ -2349,12 +2360,11 @@ int main(int argc,char **argv) {
     } else {assert(argc==1);synthetic();}
     assert(images().valid());
     votesCheck();
-    for (unsigned direct:{1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u,14u,15u}) {
+    for (bool late:{false,true}) for (unsigned direct:{1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u,14u,15u}) {
         Pool pool{};
         Bus bus(pool,Good,LongSession);
         bus.directTest=direct;
-        bus.bridge.dpu.base=0x94020000;
-        bus.bridge.dpu.enabled=2;
+        bus.displayAt(0x94020000,late);
         Trial<Bus,Pool> t(bus,pool,images());
         assert(t.run(M7_REQUIRED)==(direct!=2 && direct!=11 && direct!=14));
         if (direct>=4) {
@@ -2381,11 +2391,11 @@ int main(int argc,char **argv) {
     // again, at most three times, and only if the controls matched in full.
     for (auto &c:std::initializer_list<std::array<unsigned,5>>{
             {8,1,4,2,3},{8,2,4,2,3},{8,3,6,2,3},{4,1,2,1,2},{6,1,2,0,2}}) {
+        const bool late=c[1]==1;
         Pool pool{};
         Bus bus(pool,Good,LongSession);
         bus.directTest=c[0];bus.disturbed=c[1];
-        bus.bridge.dpu.base=0x94020000;
-        bus.bridge.dpu.enabled=2;
+        bus.displayAt(0x94020000,late);
         Trial<Bus,Pool> t(bus,pool,images());
         assert(t.run(M7_REQUIRED));
         const auto &p=bus.bridge.p;
@@ -2400,14 +2410,13 @@ int main(int argc,char **argv) {
     puts("PASS residency check repeated after 1, 2 and 3 interrupted reads, never after stale controls");
     // The native route: a client's buffers in the window and its command buffers
     // on the ring, between jobs of the display, and how it fails.
-    for (unsigned mode=1;mode<=11;mode++) {
+    for (bool late:{false,true}) for (unsigned mode=1;mode<=11;mode++) {
         Pool pool{};
         Bus bus(pool,Good,LongSession);
         static PresentationLog::Data statistics;
         statistics={};
         bus.bridge.trace.data=&statistics;
-        bus.bridge.dpu.base=0x94020000;
-        bus.bridge.dpu.enabled=2;
+        bus.displayAt(0x94020000,late);
         Trial<Bus,Pool> t(bus,pool,images());
         t.native.pool.origin=0xa00000000ull;
         bus.nativeTest=mode;bus.nativePool=&t.native.pool;
@@ -2434,6 +2443,7 @@ int main(int argc,char **argv) {
         // rc14: the stand-in's context has the write-back bank while the session runs, so the leaves were made.
         if (mode==1) assert(bus.nativeSnooped==1 && seen[NativeStats::Snooped]==2);
     }
+    puts("PASS the display lit before the GPU starts, and after its check: the same frames, tables and ends");
     puts("PASS native route: window, foreign pages, 42 frames between display jobs, wrap, timeout, stuck CP, fault, no memory");
     puts("PASS native route ahead of the GPU: eight submissions, frames queued behind them, one waiting for the panel, wraps, votes around the queue, drain at the end");
     puts("PASS applications beside WindowServer: parts of their own, two in the ring each and three in all, leaving at once, 900 frames of three in turn, a hang and whose it is");

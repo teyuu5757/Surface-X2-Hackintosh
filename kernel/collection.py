@@ -26,6 +26,18 @@ def gpu_firmware(header=None):
 
 BUNDLE = "org.surfacedarwin.driver.SurfaceHost"
 SAM = "org.surfacedarwin.driver.SurfaceSAM"
+PLATFORM = "org.surfacedarwin.driver.SurfacePlatform"
+# rc31: the tablet's devices, each a driver of its own. All but the platform's
+# start with the disk's controller, in any order.
+TABLET = {
+    "SurfacePlatform": "platform/SurfacePlatform.cpp",
+    "SurfaceSAM": "platform/sam/SurfaceSAM.cpp",
+    "SurfaceBluetooth": "drivers/bluetooth/SurfaceBluetooth.cpp",
+    "SurfaceTouch": "drivers/touch/SurfaceTouch.cpp",
+    "SurfaceRadio": "drivers/wifi/SurfaceRadio.cpp",
+    "SurfaceJournal": "diagnostics/SurfaceJournal.cpp",
+}
+TABLET_BUNDLES = tuple("org.surfacedarwin.driver." + unit for unit in TABLET)
 DISPLAY = "org.surfacedarwin.driver.SurfaceDisplay"
 AES = "org.surfacedarwin.driver.SurfaceVirtualAES"
 AES_COMPAT = "com.x1e.driver.SoftwareAES"
@@ -72,6 +84,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
 
     names = []
     add("drivers/usb", "SurfaceHost.cpp SurfaceUSB.h")
+    add("platform", "Timeline.h")
     add("kernel", "keep.txt collection.py board.py")
     if port >= 2:
         add("drivers/usb", "VirtInput.inc")
@@ -93,22 +106,22 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")
-        add("platform", "Window.h X1EPlatformShared.h")
+        add("platform", "Window.h X1EPlatformShared.h SurfacePlatform.cpp Platform.h ClockVotes.h DataVolume.h LogStore.h Evidence.h Timeline.h")
         add("platform/acpi", "SamAcpi.h TabletAcpi.h")
         add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h WifiRam.h WifiReserve.h WifiHandoff.h")
-        add("platform/sam", "SurfaceSAM.cpp Sam.h Uart.h")
+        add("platform/sam", "SurfaceSAM.cpp Sam.h Uart.h UartKernel.h")
         add("platform/smmu", "WifiStage2.h")
         add("boot", "SamBoot.h patches/surface-sam/0001-sam-evidence.patch")
-        add("diagnostics", "Journal.h")
+        add("diagnostics", "Journal.h SurfaceJournal.cpp")
         add("drivers/battery", "X1EBatteryPolicy.h")
-        add("drivers/bluetooth", "Bluetooth.h BluetoothDriver.h BluetoothService.h BluetoothDiscovery.h "
+        add("drivers/bluetooth", "SurfaceBluetooth.cpp BluetoothIdentity.h Bluetooth.h BluetoothDriver.h BluetoothService.h BluetoothDiscovery.h "
             "X1EBtTty.c X1EBtTty.h X1EBtH4.c X1EBtH4.h")
-        add("drivers/display", "Panel.h PanelDriver.h DisplayMap.h X1EBacklight.h X1EEdpAux.h")
+        add("drivers/display", "SurfacePanel.cpp SurfacePanel.h DisplayStats.h Panel.h PanelDriver.h DisplayMap.h X1EBacklight.h X1EEdpAux.h")
         add("drivers/sensors", "Rotation.h Sensor.h Motion.h MotionDriver.h X1EAdspSurvey.h")
-        add("drivers/touch", "Touch.h TouchPower.h TouchDriver.h")
+        add("drivers/touch", "SurfaceTouch.cpp Touch.h TouchPower.h TouchDriver.h")
         add("drivers/touch/i2c-hid", "include/IOKit/hid/IOHIDPrivateKeys.h geni-i2c.c geni-i2c.h "
             "hid-rdesc.c hid-rdesc.h i2c-hid.c i2c-hid.h")
-        add("drivers/wifi", "Radio.h WifiBoot.h WifiRange.h WifiBoard.h WifiSmmu.h WifiPrivate.h WifiMhi.h MhiPort.h "
+        add("drivers/wifi", "SurfaceRadio.cpp Radio.h WifiBoot.h WifiRange.h WifiBoard.h WifiSmmu.h WifiPrivate.h WifiMhi.h MhiPort.h "
             "WifiTrace.h WifiScanBridge.h build-ath12k-objs.py surface_mhi.py surface_mhi_port.h "
             "X1EWifi.cpp X1EApple80211.cpp X1EWifiAwdl.cpp X1EWifiAwdl.h WifiScan.h WifiScanPolicy.h WifiScanResult.h "
             "patches/Ath12kWifi-x1e-overlay.patch patches/Ath12kWifi-awdl-ba-deadline.patch "
@@ -183,10 +196,10 @@ def resolve_slots(obj, slots):
 
 
 def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=False, tablet=False):
-    if unit == "SurfaceSAM":
+    if unit in TABLET:
         if not desktop or port != 3 or source is not None:
             raise ValueError("invalid SAM build")
-        source = ROOT / "platform/sam/SurfaceSAM.cpp"
+        source = ROOT / TABLET[unit]
     elif source is not None:
         if desktop:
             if port not in (2, 3) or DESKTOP_DRIVERS.get(unit) != source:
@@ -215,7 +228,7 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
         cmd.extend(["-I",str(path),"-isystem",str(WORK/"headers")])
     if unit == "X1ECpuMetal" and tablet and gpu_firmware():
         cmd.extend(["-DSURFACE_M7_PLUGIN=1", "-isystem", str(WORK / "headers")])
-    if unit == "SurfaceSAM":
+    if unit in TABLET and unit != "SurfacePlatform":
         cmd.extend(["-I", str(ROOT / "drivers/touch/i2c-hid/include"),
                     "-isystem", str(WORK / "headers")])
     if tablet:
@@ -244,7 +257,18 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
     if unit == "SurfaceHost" and port >= 2:
         resolve_slots(obj,slots)
     objects = [str(obj)]
-    if unit == "SurfaceSAM":
+    if unit == "SurfaceDisplay" and tablet:
+        # Two more parts of the display's extension: the panel, and the GPU's
+        # service, which shares the Broker with the display.
+        for part, name in (("drivers/display/SurfacePanel.cpp", "SurfacePanel"), ("drivers/gpu/SurfaceGPU.cpp", "SurfaceGPU")):
+            if name == "SurfaceGPU" and "-DSURFACE_M7=1" not in cmd:
+                continue
+            other = {str(ROOT / UNITS[unit]): str(ROOT / part), str(obj): str(path / (name + ".o"))}
+            if any(cmd.count(arg) != 1 for arg in other):
+                raise ValueError("unexpected compiler command of the display driver")
+            sp.run([other.get(arg, arg) for arg in cmd], cwd=record["directory"], check=True)
+            objects.append(str(path / (name + ".o")))
+    if unit == "SurfaceBluetooth":
         c_recipe = recipe.parents[2] / "bsd/DEVELOPMENT/tty.o.json"
         for front in ("X1EBtTty", "X1EBtH4"):
             src = ROOT / "drivers/bluetooth" / (front + ".c")
@@ -312,6 +336,11 @@ def compile_display(path, port=2, *, desktop=False, tablet=False):
     libraries.update({family: "1.0.0", "com.apple.iokit.IOAVFamily": "1.0.0",
                       "com.apple.iokit.IOSurface": "1.0"})
     spec = path / "display.json"
+    services = {}
+    if (path / "SurfaceGPU.o").exists():
+        services["SurfaceGPU"] = {"CFBundleIdentifier": DISPLAY, "IOClass": "SurfaceGPU",
+                                  "IOProviderClass": "IOResources", "IOResourceMatch": "IOBSD",
+                                  "IOMatchCategory": "SurfaceGPU"}
     spec.write_text(json.dumps({
         "name": "SurfaceDisplay", "bundle": DISPLAY, "version": "1.0.0",
         "objects": str(path / "objects.json"), "libraries": libraries,
@@ -321,7 +350,7 @@ def compile_display(path, port=2, *, desktop=False, tablet=False):
                            "IOProviderClass": "IOPlatformDevice",
                            "IONameMatch": "paravirtualizedgraphics,gpu"},
             "SurfaceDisplay": {"CFBundleIdentifier": DISPLAY, "IOClass": "AppleParavirtDisplay",
-                               "IOProviderClass": "AppleParavirtGPU"}},
+                               "IOProviderClass": "AppleParavirtGPU"}, **services},
         "vtable": {"class": "SurfaceDisplay", "base": "IOMobileFramebufferLegacy",
                    "base_kext": family, "slots": 483, "ignore_slots": [16]}}))
     return spec
@@ -459,7 +488,7 @@ def compile_desktop_driver(path, unit, port, *, sam=False):
 
 
 def compile_wifi(path):
-    """Keep the independently built Ath12kWifi component out of SurfaceSAM."""
+    """Keep the independently built Ath12kWifi component out of the tablet's own drivers."""
     path.mkdir()
     base = ROOT / "build/ath12k"
     if (base / "src/.ref-revision").read_text().strip() != ATH_PIN:
@@ -493,25 +522,29 @@ def compile_wifi(path):
     return spec
 
 
-def compile_sam(path):
+def compile_tablet(path, unit):
+    """One driver of the tablet. The platform's starts with IOKit itself, the others with the boot disk's controller."""
     path.mkdir()
-    compile_object(path, 3, "SurfaceSAM", desktop=True)
-    spec = path / "sam.json"
-    deps = {"com.apple.kpi." + name: "18.0.0" for name in
+    compile_object(path, 3, unit, desktop=True)
+    bundle, name = "org.surfacedarwin.driver." + unit, unit.removeprefix("Surface").lower()
+    deps = {"com.apple.kpi." + kpi: "18.0.0" for kpi in
             ("bsd", "iokit", "libkern", "mach", "private", "unsupported")}
-    deps["com.apple.iokit.IOHIDFamily"] = "2.0.0"
+    match = "IOKit" if unit == "SurfacePlatform" else "SurfaceM5URS0"
+    personalities = {unit: {"CFBundleIdentifier": bundle, "IOClass": unit, "IOProviderClass": "IOResources",
+                            "IOResourceMatch": match, "IOMatchCategory": unit}}
+    if unit == "SurfaceTouch":
+        deps["com.apple.iokit.IOHIDFamily"] = "2.0.0"
+        personalities["SurfaceTouchEvent"] = {
+            "IOClass": "IOHIDEventDriver", "IOProviderClass": "IOHIDInterface",
+            "CFBundleIdentifier": "com.apple.iokit.IOHIDFamily",
+            "IOParentMatch": {"IOProviderClass": "SurfaceTouchPointer"},
+            "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": 2}],
+            "HIDDefaultBehavior": "", "IOProbeScore": 1000}
+    spec = path / (name + ".json")
     spec.write_text(json.dumps({
-        "name": "SurfaceSAM", "bundle": SAM, "version": "1.0.0",
-        "objects": str(path / "objects.json"), "libraries": deps,
-        "start": "_surface_sam_start", "stop": "_surface_sam_stop",
-        "personalities": {"SurfaceSAM": {"CFBundleIdentifier": SAM, "IOClass": "SurfaceSAM",
-            "IOProviderClass": "IOResources", "IOResourceMatch": "SurfaceM5URS0",
-            "IOMatchCategory": "SurfaceSAM"},
-            "SurfaceTouchEvent": {"IOClass": "IOHIDEventDriver", "IOProviderClass": "IOHIDInterface",
-                "CFBundleIdentifier": "com.apple.iokit.IOHIDFamily",
-                "IOParentMatch": {"IOProviderClass": "SurfaceTouchPointer"},
-                "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": 2}],
-                "HIDDefaultBehavior": "", "IOProbeScore": 1000}}}))
+        "name": unit, "bundle": bundle, "version": "1.0.0", "objects": str(path / "objects.json"),
+        "libraries": deps, "start": f"_surface_{name}_start", "stop": f"_surface_{name}_stop",
+        "personalities": personalities}))
     return spec
 
 
@@ -550,7 +583,7 @@ def link_desktop(tmp, target, port, build=False, *, urs1=False, sam=False):
              compile_display(tmp / "display", port, desktop=True, tablet=sam)]
     specs.extend(compile_desktop_driver(tmp / unit, unit, port, sam=sam) for unit in DESKTOP_DRIVERS)
     if sam:
-        specs.append(compile_sam(tmp / "sam"))
+        specs.extend(compile_tablet(tmp / unit, unit) for unit in TABLET)
         specs.append(compile_wifi(tmp / "wifi"))
     roots = [line for line in (HERE / "kc-keep-x1e.txt").read_text().splitlines()
              if line and not line.startswith("#")]
@@ -583,7 +616,7 @@ def link_desktop(tmp, target, port, build=False, *, urs1=False, sam=False):
     required = mod["dependency_closure"](entries, roots) & set(original.entries)
     native = {BUNDLE, DISPLAY, AES_COMPAT, AES_EAN, CPU_METAL, ETHERNET}
     if sam:
-        native.update((SAM, WIFI))
+        native.update((*TABLET_BUNDLES, WIFI))
     new = parse(out.read_bytes())
     if set(new.entries) != required | native | {"com.apple.kernel"}:
         raise ValueError("Wrong 26C60 desktop member set")
@@ -593,7 +626,7 @@ def link_desktop(tmp, target, port, build=False, *, urs1=False, sam=False):
     host, = (entry for entry in linked if entry.get("CFBundleIdentifier") == BUNDLE)
     personalities = host["IOKitPersonalities"]
     if sam:
-        for bundle, spec in zip((SAM, WIFI), specs[-2:]):
+        for bundle, spec in zip((*TABLET_BUNDLES, WIFI), specs[-1-len(TABLET):]):
             driver, = (entry for entry in linked if entry.get("CFBundleIdentifier") == bundle)
             if driver["IOKitPersonalities"] != json.loads(spec.read_text())["personalities"]:
                 raise ValueError("wrong Surface radio or SAM binding")

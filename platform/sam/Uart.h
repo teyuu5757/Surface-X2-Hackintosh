@@ -11,14 +11,16 @@
 
 namespace sam {
 
-enum Region { Vote, Ahb, Clock, Wrap, Pins, Serial, Regions };
+// rc28: the votes shared with other engines are not here but with the platform's
+// driver (../ClockVotes.h): the bus takes and drops them.
+enum Region { Ahb, Clock, Wrap, Pins, Serial, Regions };
 struct Window { uint32_t address, bytes; };
 static constexpr Window windows[] = {
-    {0x162000, 0x1000}, {0x1c5000, 0x1000}, {0x1b4000, 0x1000},
+    {0x1c5000, 0x1000}, {0x1b4000, 0x1000},
     {0x8c0000, 0x1000}, {0xf158000, 0x4000}, {0x898000, 0x4000}
 };
 static constexpr Window btWindows[] = {
-    {0x162000, 0x1000}, {0x1c5000, 0x1000}, {0x1b3000, 0x1000},
+    {0x1c5000, 0x1000}, {0x1b3000, 0x1000},
     {0xac0000, 0x1000}, {0xf138000, 0x4000}, {0xa98000, 0x4000}
 };
 enum Stage : unsigned {
@@ -35,7 +37,7 @@ struct Uart {
     Bus &bus;
     Survey s{};
     uint32_t rxWord = 0, available = 0;
-    uint32_t saved[3]{}, pads[4]{}, rcg[4]{};
+    uint32_t pads[4]{}, rcg[4]{};
     bool voted = false, changed = false, started = false;
     unsigned padMask = 0;
 
@@ -58,20 +60,13 @@ struct Uart {
         return false;
     }
 
-    // Restrict votes to the selected QUP AHB gates, its two core clocks, the
-    // selected UART and GPLL0. Preserve other consumers on every update.
-    static constexpr unsigned clockVotes = Bluetooth ? 0x207800 : 0x3c000000;
+    // The votes are those of the selected QUP's AHB gates, its two core clocks,
+    // the selected UART and GPLL0.
     bool gates()
     {
         s.stage = Gates;
-        saved[0] = get(Vote, 0x018);
-        saved[1] = get(Vote, 0x020);
-        saved[2] = get(Vote, 0x040);
-        for (auto v : saved) if (v == UINT32_MAX) return false;
+        if (!bus.take()) return false;
         voted = true;
-        masked(Vote, 0x040, 1, 1);
-        masked(Vote, 0x018, clockVotes, clockVotes);
-        if (!Bluetooth) masked(Vote, 0x020, 0x10, 0x10);
         constexpr unsigned branches[][4] = {{0x2d4,0x2d8,0x2dc,0x2f0}, {0x17c,0x180,0x184,0x198}};
         for (unsigned off : branches[Bluetooth ? 1 : 0]) {
             // A hardware-gated branch can idle with CLK_OFF asserted.
@@ -134,9 +129,7 @@ struct Uart {
             updateClock();
             if (s.dfs & 1) masked(Clock, root + 20, 1, 1);
         }
-        if (!Bluetooth) masked(Vote, 0x020, 0x10, saved[1]);
-        masked(Vote, 0x018, clockVotes, saved[0]);
-        masked(Vote, 0x040, 1, saved[2]);
+        bus.drop();
         voted = false;
     }
 

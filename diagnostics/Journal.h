@@ -1,26 +1,99 @@
 // SPDX-License-Identifier: MIT
-// One writer on the SAM worker only. Numeric summaries go to IOLog and a new
-// bounded Data file. No open vnodes survive a poll or hold up disk unmount.
+// One writer on the SAM worker only. Numeric summaries go to a new bounded
+// Data file. No open vnodes survive a poll or hold up disk unmount.
 #pragma once
-extern "C" {
-#include <sys/fcntl.h>
-#include <sys/mount.h>
-#include <sys/vnode.h>
-#include <sys/errno.h>
-}
+#include "../platform/DataVolume.h"
 
 namespace sam {
 struct Journal {
     static constexpr unsigned limit = 512*1024;
-    char data[2048]{};
-    char path[96]{};
+    char small[2048]{};
+    char path[80]{};    // the longest name has 61; the SAM's journal is on its worker's stack
     uint64_t fileID = 0;
     unsigned used = 0, offset = 0;
+    // rc28. Memory for what is written before the Data volume is there; without
+    // it, or when it is full, the lines that do not fit any more are counted.
+    char *early = nullptr;
+    unsigned room = 0, dropped = 0;
+    // rc29. What the records cost, in microseconds if CLOCK is set: SAID the
+    // system's log and with it the text console, WRITTEN the volume.
+    unsigned (*clock)() = nullptr;
+    unsigned said = 0, written = 0;
+    // rc30. Lines go to the file alone. Until rc29 IOLog had each of them too: on
+    // the Surface that took 9.5 s of the GPU's start and 17 s of the SAM's
+    // worker, since XNU has the calling thread draw the text console (rc29).
+    // LOUD, the boot argument surface-echo=1, brings that back.
+    bool loud = false;
     int previousError = 0;
 #ifdef SURFACE_M7
     bool gpuTrial = false;
     unsigned slot = 0;
 #endif
+
+    char *text() { return early ? early : small; }
+    unsigned capacity() const { return early ? room : unsigned(sizeof(small)); }
+    // Before the first line.
+    bool hold(unsigned bytes)
+    {
+        if (early || used || offset) return false;
+        early = static_cast<char *>(IOMallocData(bytes));
+        room = early ? bytes : 0;
+        return early != nullptr;
+    }
+    // What has been written so far is on the volume or, in the early boot,
+    // whole in memory.
+    bool kept() const { return early ? !dropped : !previousError && fileID && !used; }
+    // Its text is on the volume: go on with the small buffer.
+    void settle()
+    {
+        if (!early || used || !offset) return;
+        IOFreeData(early, room);
+        early = nullptr;
+        room = 0;
+    }
+
+    // The end, also without a volume: what is left in memory is lost.
+    void leave()
+    {
+        if (early) IOFreeData(early, room);
+        early = nullptr;
+        room = used = 0;
+    }
+
+    // rc31. Whole lines that other drivers have formatted, at most what the small
+    // buffer holds. LINES has room for one more character behind N.
+    __attribute__((noinline)) void add(char *lines, unsigned n)
+    {
+        if (loud) for (unsigned at = 0, end; at < n; at = end) {
+            for (end = at; end < n && lines[end++] != '\n';) {}
+            const char next = lines[end];
+            lines[end] = 0;
+            const unsigned begin = clock ? clock() : 0;
+            IOLog("%s", lines + at);
+            if (clock) said += clock() - begin;
+            lines[end] = next;
+        }
+        if (!n || offset >= limit) return;
+        if (used + n > capacity()) flush();
+        if (used + n > capacity()) { ++dropped; return; }
+        memcpy(text() + used, lines, n);
+        used += n;
+    }
+
+    // For the screen alone, where a boot that ends before there is a volume
+    // leaves nothing else. Short, and without a new line if it comes often.
+    __attribute__((noinline, format(printf, 2, 3))) void show(const char *format, ...)
+    {
+        char buf[96];
+        va_list ap;
+        va_start(ap, format);
+        const int n = vsnprintf(buf, sizeof(buf), format, ap);
+        va_end(ap);
+        if (n <= 0) return;
+        const unsigned begin = clock ? clock() : 0;
+        IOLog("%s", buf);
+        if (clock) said += clock() - begin;
+    }
 
     // A kernel thread has 16 KB of stack and a synchronous write to the Data
     // volume needs most of it. So the text is formatted in a frame that has
@@ -37,16 +110,20 @@ struct Journal {
         put(true, format, ap);
         va_end(ap);
     }
-    // False if the line is valid, was sent to IOLog and needs a flush first.
+    // False if the line is valid and needs a flush first.
     __attribute__((noinline)) bool put(bool again, const char *format, va_list ap)
     {
         char buf[768]; // Full-width stop registers and WindowServer counters.
         int n = vsnprintf(buf, sizeof(buf), format, ap);
         if (n <= 0 || unsigned(n) >= sizeof(buf)) return true;
-        if (!again) IOLog("%s", buf);
+        if (loud && !again) {
+            const unsigned begin = clock ? clock() : 0;
+            IOLog("%s", buf);
+            if (clock) said += clock() - begin;
+        }
         if (offset >= limit) return true;
-        if (used + n > sizeof(data)) return again;
-        memcpy(data + used, buf, n);
+        if (used + n > capacity()) { dropped += again; return again; }
+        memcpy(text() + used, buf, n);
         used += n;
         return true;
     }
@@ -78,15 +155,10 @@ struct Journal {
         vfs_context_t ctx = vfs_context_kernel();
         vnode_t dir = nullptr, vp = nullptr;
         constexpr int lookup = VNODE_LOOKUP_NOFOLLOW_ANY;
-        constexpr const char *mount = "/System/Volumes/Data";
-        int err = vnode_lookup(mount, lookup, &dir, ctx);
+        constexpr const char *mount = surface6::DataVolume::path;
+        int err = surface6::DataVolume::open(dir, true, ctx);
         if (err) return err;
         auto mp = vnode_mount(dir);
-        if (!mp || !vnode_isvroot(dir) || vfs_isrdonly(mp) ||
-            strcmp(vfs_statfs(mp)->f_mntonname, mount)) {
-            vnode_put(dir);
-            return EROFS;
-        }
         const int flags = FWRITE | (prior ? 0 : O_CREAT | O_EXCL);
         if (!prior) {
 #ifdef SURFACE_M7
@@ -95,8 +167,8 @@ struct Journal {
                 // earlier session, including an interrupted recovery.
                 err=EEXIST;
                 for (;slot<2048 && err==EEXIST;slot++) {
-                    if (!slot) snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-rc27.log",mount);
-                    else snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-rc27-%04u.log",mount,slot);
+                    if (!slot) snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-rc32.log",mount);
+                    else snprintf(name,sizeof(path),"%s/private/var/log/surface-m7-rc32-%04u.log",mount,slot);
                     // rc12: readable by the user, so that a field read needs no
                     // administrator. Counts, register values and addresses inside
                     // the GPU's own window; no names, hashes or program data.
@@ -122,7 +194,7 @@ struct Journal {
             if (!err) err = identify(vp, pair != nullptr, prior, ctx);
             if (!err) {
                 int resid = 0;
-                err = vn_rdwr(UIO_WRITE, vp, pair ? (char *)pair : data, int(length), pair ? 0 : offset, UIO_SYSSPACE,
+                err = vn_rdwr(UIO_WRITE, vp, pair ? (char *)pair : text(), int(length), pair ? 0 : offset, UIO_SYSSPACE,
                               IO_APPEND | IO_SYNC, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
                 if (!err && resid) err = EIO;
                 if (!err) {
@@ -141,10 +213,13 @@ struct Journal {
     {
         if (!used || offset >= limit) return;
         if (offset + used > limit) { offset = limit; return; }
+        const unsigned begin = clock ? clock() : 0;
         int error = append();
+        if (clock) written += clock() - begin;
         if (error != previousError)
             IOLog("Surface M61 journal error=%d bytes=%u\n", error, offset);
         previousError = error;
+        settle();
     }
 };
 } // namespace sam

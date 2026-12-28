@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Decode an M7 r1–r30 or rc1–rc27 journal. A completed CP readback never implies Metal support."""
+"""Decode an M7 r1–r30 or rc1–rc32 journal. A completed CP readback never implies Metal support."""
 import argparse
 import json
 import os
@@ -96,6 +96,13 @@ FIELDS = {
     "gate": "initial frames seconds updates enabled",
     # rc17: what the worker waited for on the native route, and why it left without starting the GPU.
     "early": "lit asks waited",
+    # rc29: the GPU started alone, without a lit display and a volume for its journal; the parts of
+    # its check in microseconds; and the display's own scanout, once it was lit.
+    "order": "alone slots reason console at",
+    "startup": "steps draw prepare fill copy read console disk",
+    "attach": "try route reason same us at unsettled",
+    # rc32: what the display's driver counts of itself.
+    "screen": "event frames mean peak slow ticks layers compressed empty reused lit unlit",
     "leave": "why",
     "step": "step stage us reg value idle hfi ack error",
     "desktop": "frames mean_us peak_us over16 cpu",
@@ -139,10 +146,10 @@ HEX = set(("rc marker compile build br bv uche cche ways aperture prior limit re
            "g2 g3 g4 g5 g6 d1 d2 d3 d4 d5 d6").split() + FIELDS["clocks"].split())
 LIMIT = 512 * 1024
 # Journal revisions stay numeric. Release candidates only rename the files.
-RELEASE = {31: "rc1", 32: "rc2", 33: "rc3", 34: "rc4", 35: "rc5", 36: "rc6", 37: "rc7", 38: "rc8", 39: "rc9", 40: "rc10", 41: "rc11", 42: "rc12", 43: "rc13", 44: "rc14", 45: "rc15", 46: "rc16", 47: "rc17", 48: "rc18", 49: "rc19", 50: "rc20", 51: "rc21", 52: "rc22", 53: "rc23", 54: "rc24", 55: "rc25", 56: "rc26", 57: "rc27"}
+RELEASE = {31: "rc1", 32: "rc2", 33: "rc3", 34: "rc4", 35: "rc5", 36: "rc6", 37: "rc7", 38: "rc8", 39: "rc9", 40: "rc10", 41: "rc11", 42: "rc12", 43: "rc13", 44: "rc14", 45: "rc15", 46: "rc16", 47: "rc17", 48: "rc18", 49: "rc19", 50: "rc20", 51: "rc21", 52: "rc22", 53: "rc23", 54: "rc24", 55: "rc25", 56: "rc26", 57: "rc27", 58: "rc28", 59: "rc29", 60: "rc30", 61: "rc31", 62: "rc32"}
 BOOT_TAGS = {1: 0x2700231b, 2: 0x2701231b, 3: 0x2702231b, 4: 0x2703231b,
              5: 0x2704235b, 6: 0x2705235b, 7: 0x2706235b, 8: 0x2707235b, 9: 0x2708235b,
-             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b, 31: 0x271e235b, 32: 0x271f235b, 33: 0x2720235b, 34: 0x2721235b, 35: 0x2722235b, 36: 0x2723235b, 37: 0x2724235b, 38: 0x2725235b, 39: 0x2726235b, 40: 0x2727235b, 41: 0x2728235b, 42: 0x2729235b, 43: 0x272a235b, 44: 0x272b235b, 45: 0x272c235b, 46: 0x272d235b, 47: 0x272e235b, 48: 0x272f235b, 49: 0x2730235b, 50: 0x2731235b, 51: 0x2732235b, 52: 0x2733235b, 53: 0x2734235b, 54: 0x2735235b, 55: 0x2736235b, 56: 0x2737235b, 57: 0x2738235b}
+             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b, 31: 0x271e235b, 32: 0x271f235b, 33: 0x2720235b, 34: 0x2721235b, 35: 0x2722235b, 36: 0x2723235b, 37: 0x2724235b, 38: 0x2725235b, 39: 0x2726235b, 40: 0x2727235b, 41: 0x2728235b, 42: 0x2729235b, 43: 0x272a235b, 44: 0x272b235b, 45: 0x272c235b, 46: 0x272d235b, 47: 0x272e235b, 48: 0x272f235b, 49: 0x2730235b, 50: 0x2731235b, 51: 0x2732235b, 52: 0x2733235b, 53: 0x2734235b, 54: 0x2735235b, 55: 0x2736235b, 56: 0x2737235b, 57: 0x2738235b, 58: 0x2739235b, 59: 0x273a235b, 60: 0x273b235b, 61: 0x273c235b, 62: 0x273d235b}
 DRAIN_EVENTS = ("ring", "bus", "slumber", "reset", "restore")
 DRAIN_ERRORS = ("none sqe-halt gmu-idle bus-in-use client-ack arbiter-ack bus-release counter "
                 "sleep-reply ao-busy gx-live cm3-reset controls detach unwire clocks device-fault "
@@ -258,6 +265,9 @@ def parse(line):
     if kind == "gate" and len(fields) == len(names)+3:
         names.extend(["entry", "low", "early"])
     # rc18: the display's raw power values (Broker::power) with what the worker waited for, and with why it left.
+    # rc30: when the service started, and whether every line went to the screen too.
+    if kind == "order" and len(fields) == len(names)+2:
+        names.extend(["began", "echo"])
     if kind in ("early", "leave") and len(fields) == len(names)+1:
         names.append("power")
     if kind == "drain" and len(fields) == len(names)+len(BUS20+BUS21+BUS22):
@@ -711,7 +721,7 @@ def verify_stream(result, begin, live=False):
             if dpu:
                 d, a = dpu[index], native[index]
                 scan, draws, clears = d["targets"], a["draws"], a["clears"]
-                extra = 10800 if d["route"] == 2 else 0
+                extra = scan_pages(result, d["route"])
                 if "source_history" in result:
                     source, hand, win = (result[k+"_history"][index] for k in ("source","handoff","window"))
                     if (any(v["event"] != row["event"] for v in (source,hand,win)) or
@@ -775,9 +785,7 @@ def verify_stream(result, begin, live=False):
                         d["latchus"] > w["publishus"] or a["drawtest"] > draws or a["drawack"] > 2 or
                         (a["drawack"] == 1 and not a["drawtest"]) or
                         a["fetchus"]+a["diffus"]+a["packus"] != w["stageus"] or
-                        (index and (any(dpu[0][k] != d[k] for k in
-                                     ("route","room","proof","layout","sids","revision","walk","fmt")) or
-                                    any(dpu[index-1][k] > d[k] for k in d if k not in ("reason","event")) or
+                        (index and (display_changed(result, dpu, index) or
                                     any(native[index-1][k] > a[k] for k in a if k != "event")))):
                     raise ValueError("inconsistent r15 display or render receipt")
             target = panels[index]
@@ -1382,7 +1390,53 @@ def timing_record(result, v, rev):
         last_line=(v["vend"]+1)//width, fetch_line=v["fetch"]//width)
 
 
-RC23 = dict(pace=pace_record, timing=timing_record, tasks=tasks_record, task=task_record, lost=lost_record, pipes=pipes_record, beat=beat_record, wait=wait_record, stall=stall_record)
+def scan_pages(result, route):
+    """The display's two pictures in the GPU's tables: with the route until rc28, since rc29 from the start."""
+    return 10800 if route == 2 or result.get("start_order", {}).get("scan_buffers_mapped") else 0
+
+
+def display_changed(result, dpu, index):
+    """What the display's checks found stays. rc29: they may come after the first records, once."""
+    d, before = dpu[index], dpu[index-1]
+    fixed = ("route", "room", "proof", "layout", "sids", "revision", "walk", "fmt")
+    if not result.get("start_order", {}).get("alone"):
+        return (any(dpu[0][k] != d[k] for k in fixed) or
+                any(before[k] > d[k] for k in d if k not in ("reason", "event")))
+    if any(before[k] > d[k] for k in d if k not in (*fixed, "reason", "event")) or before["route"] > d["route"]:
+        return True
+    first = next((v for v in dpu if v["route"]), None)
+    return bool(d["route"] and (any(first[k] != d[k] for k in fixed) or
+                                not any(v["route"] == d["route"] for v in result.get("attach_history", []))))
+
+
+def startup_record(result, v, rev):
+    """rc29: the parts of the check before the service, in microseconds."""
+    if rev < 59 or "startup" in result or sum(v[k] for k in ("steps", "draw", "prepare", "fill", "copy", "read")) > 600000000:
+        raise ValueError("unexpected startup record")
+    result["startup"] = dict(v)
+
+
+def attach_record(result, v, rev):
+    """rc29: the display's own scanout, tried when the display was lit and the GPU ran."""
+    history = result.setdefault("attach_history", [])
+    if (rev < 59 or not result.get("start_order", {}).get("alone") or v["try"] != len(history)+1 or v["try"] > 5 or
+            v["route"] > 2 or v["same"] > 1 or (v["same"] and not v["route"]) or (v["route"] and v["reason"]) or
+            (history and (history[-1]["route"] or v["at"] < history[-1]["at"]))):
+        raise ValueError("unexpected attach record")
+    history.append(dict(v))
+
+
+def screen_record(result, v, rev):
+    """rc32: counted by the display while the journal reads, so only what is read in order can be compared."""
+    before = result.get("screen")
+    if (rev < 62 or v["event"] > 3 or v["mean"] > v["peak"] or v["layers"] > 0xffff or
+            v["slow"] > v["frames"]+8 or v["compressed"] > v["frames"]+8 or (v["frames"] and not v["peak"]) or
+            abs(v["lit"]-v["unlit"]) > 1 or (before and any(before[k] > v[k] for k in v if k not in ("event", "mean")))):
+        raise ValueError("unexpected screen record")
+    result["screen"] = dict(v)
+
+
+RC23 = dict(screen=screen_record, startup=startup_record, attach=attach_record, pace=pace_record, timing=timing_record, tasks=tasks_record, task=task_record, lost=lost_record, pipes=pipes_record, beat=beat_record, wait=wait_record, stall=stall_record)
 
 
 def decode(data, fat=None):
@@ -1582,7 +1636,7 @@ def decode(data, fat=None):
         # rc17: the worker may leave after its gate, or after its wait, and then says why. Nothing follows.
         if kind == "leave":
             if (rev < 47 or "leave" in rows or values["why"] not in LEAVE or not rows.get("gate", {}).get("enabled") or
-                    expected not in (["step"], ["early", "step"]) or
+                    expected not in (["step"], ["early", "step"], ["early", "order", "step"], ["order", "step"]) or
                     ("power" in values) != (rev >= 48) or values.get("power", 0) > 63 or
                     # 4 is what ended the wait for WindowServer. Until rc17 a suspended service left before that wait;
                     # since rc18 the worker waits for it too, and leaves only if it is still suspended afterwards.
@@ -1651,7 +1705,7 @@ def decode(data, fat=None):
                         boot["display"] != 1 or boot["args"] != 1 or boot["evidence"] != BOOT_TAGS[rev] | 4):
                     raise ValueError("GPU armed early without its evidence")
                 # rc17: the worker says what it waited for before the first step.
-                expected.extend(("early", "step") if rev >= 47 else ("step",))
+                expected.extend(("early", "order", "step") if rev >= 59 else ("early", "step") if rev >= 47 else ("step",))
             elif values["enabled"]:
                 boot = rows["boot"]
                 if (not values["initial"] or values["frames"] < max(12, values["initial"]+updates) or
@@ -1671,6 +1725,18 @@ def decode(data, fat=None):
             result["early_start"] = dict(values)
             if "power" in values:
                 result["early_start"]["display"] = power_word(values["power"])
+        elif kind == "order":
+            if (("began" in values) != (rev >= 60) or values.get("echo", 0) > 1 or values.get("began", 0) > values["at"] or
+                    values["alone"] > 1 or values["slots"] > 1 or values["console"] > 1 or
+                    (values["slots"] and (not values["alone"] or values["reason"])) or (not values["alone"] and values["reason"]) or
+                    # Until rc28's order it waits for a lit display or a client; alone it waits for nothing but the end of a sleep.
+                    (not values["alone"] and not rows["early"]["lit"] and not rows["early"]["asks"] and
+                     rows["early"]["waited"] < 60000 and not rows["early"]["power"] & 16)):
+                raise ValueError("invalid start order")
+            result["start_order"] = dict(alone=bool(values["alone"]), scan_buffers_mapped=bool(values["slots"]),
+                                         reason=values["reason"], console=bool(values["console"]), uptime_ms=values["at"])
+            if rev >= 60:
+                result["start_order"].update(service_ms=values["began"], echoed=bool(values["echo"]))
         elif kind == "wake":
             if (any(values[k] > 1 for k in ("ticket","retained","off","quiet","accepted","fresh")) or
                     (stage == 8 and (not values["accepted"] or values["fresh"])) or
@@ -1934,7 +2000,7 @@ def decode(data, fat=None):
             (boot["gmu"], boot["sqe"], boot["aqe"]) == (117596, 119828, 31940) and
             0 < slices <= 7 and p["chip"] == 0x44060000 + n*16 and
             p["gmem"] == n*5376*1024 and p["fw"] and not p["fail"] and
-            rows["votes"]["phase"] == 5 and m["pages"] == (mapped_pages(rev)+(10800 if displays and displays[0]["route"]==2 else 0)+(5400*panels[0]["mapped"] if panels else 0) if rev >= 12 else 1110 if rev >= 7 else 1103) and m["bind"] == 1 and
+            rows["votes"]["phase"] == 5 and m["pages"] == (mapped_pages(rev)+(scan_pages(result, displays[0]["route"]) if displays else 0)+(5400*panels[0]["mapped"] if panels else 0) if rev >= 12 else 1110 if rev >= 7 else 1103) and m["bind"] == 1 and
             not (m["reject"] | m["fsr"] | m["gfsr"] | r["cm3"] | r["cp"] |
                  (r["irq"] & ~1) | r["bad"]) and r["rptr"] == r["wptr"] == (rows["render"]["tail"] if rev >= 7 else 277) and
             r["cookie"] == r["seen"] != 0 and r["restore"] == 1 and
@@ -2003,7 +2069,7 @@ def decode_masks(masks):
 
 
 def latest_desktop(directory, fat):
-    """Summarize r14–r30 and rc1–rc27 leases from the latest EFI boot. Ignore earlier boots."""
+    """Summarize r14–r30 and rc1–rc32 leases from the latest EFI boot. Ignore earlier boots."""
     slots, damaged = PROBE["slots"](fat)
     rev = next((i for i in range(14, max(RELEASE)+1) if slots and slots[-1]["board"] >> 32 == BOOT_TAGS[i] | 4), None)
     if not rev or damaged:
@@ -2145,7 +2211,7 @@ if __name__ == "__main__":
     parser.add_argument("journal", type=Path, nargs="?")
     parser.add_argument("--efi", type=Path, help="SURFLOG/M66.BIN")
     parser.add_argument("--latest-desktop", type=Path, metavar="DIR",
-                        help="summarize all r14–r30 and rc1–rc27 journals from the latest EFI boot")
+                        help="summarize all r14–r30 and rc1–rc32 journals from the latest EFI boot")
     args = parser.parse_args()
     if args.latest_desktop and (args.journal or not args.efi):
         parser.error("--latest-desktop requires --efi and no individual journal")

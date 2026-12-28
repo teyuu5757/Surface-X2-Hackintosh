@@ -475,6 +475,23 @@ struct SurfaceRadio {
         gAddonCount=0;
         return false;
     }
+    // rc28. The files are on the Data volume. Until rc27 the SAM's ten seconds
+    // of sleep had always seen to it that it was mounted before this driver
+    // started. The driver's own thread waits for it now, two minutes at most, and
+    // gives a volume that has just been mounted five tries.
+    bool files_ready()
+    {
+        for (unsigned i=0,tries=0;i<1200 && tries<5;++i) {
+            if (surface6::DataVolume::mounted()) {
+                files=0;
+                if (firmware()) { surface6::milestone("SurfaceAtFirmware"); return true; }
+                ++tries;
+                IOSleep(400);
+            }
+            IOSleep(100);
+        }
+        return false;
+    }
     static unsigned capability(const Map &dev,unsigned id)
     {
         if (!(dev.r32(4)&(1u<<20))) return 0;
@@ -590,7 +607,7 @@ struct SurfaceRadio {
             (window&0xc000)!=0xc000 || (proof&0x300040)!=0x100000 || (proof&15)<6) {
             progress(2); return false;
         }
-        if (!firmware()) return false;
+        if (!files_ready()) return false;
         if (!gDbi.open(0x780000000ULL,4096) || gDbi.r32(0)!=0x012017cb ||
             capability(gDbi,16)!=0x70 || !gCfg.open(0x780100000ULL,4096) || !link()) {
             progress(5,1); return false;

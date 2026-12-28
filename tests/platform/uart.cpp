@@ -1,15 +1,30 @@
 // SPDX-License-Identifier: MIT
 #include "../../platform/sam/Uart.h"
+#include "../../platform/ClockVotes.h"
 #include <cassert>
 using namespace sam;
 
+using Votes = surface6::ClockVotes;
+// GCC's shared page, with the driver of the platform in front of it.
+struct Gcc {
+    unsigned r[1024]{};
+    Votes votes{};
+    unsigned get(unsigned at) { return r[at/4]; }
+    void set(unsigned at, unsigned v) { r[at/4] = v; }
+};
 struct Bus {
+    Gcc own{};
+    Gcc *gcc = &own;
+    Votes::Owner owner = Votes::Serial;
+    bool refuse = false;
+    bool take() { return !refuse && gcc->votes.take(*gcc, owner); }
+    void drop() { gcc->votes.drop(*gcc, owner); }
     unsigned r[Regions][4096]{};
     unsigned maps = 0, writes = 0, now = 0, fifo[5]{}, n = 0;
     bool stuck = false;
     Bus() {
-        r[Vote][0x18/4] = 0x100000;
-        r[Vote][0x20/4] = 0x800000;
+        own.r[0x18/4] = 0x100000;
+        own.r[0x20/4] = 0x800000;
         r[Wrap][1] = 0x300a0000;
         r[Serial][0x68/4] = 0x201;
         r[Serial][0xe24/4] = 16 << 16;
@@ -40,7 +55,7 @@ int main()
         Uart<Bus> port(bus);
         assert(!port.open(f) && !bus.maps && !bus.writes);
     }
-    for (unsigned i = 0; i < 6; ++i) {
+    for (unsigned i = 0; i < 7; ++i) {
         Bus bus;
         Uart<Bus> port(bus);
         if (i == 0) bus.r[Serial][0x68/4] = 0x300;
@@ -49,21 +64,24 @@ int main()
         if (i == 3) bus.r[Clock][0x52c/4] = 4;
         if (i == 4) bus.r[Clock][0x51c/4] = 1u << 31;
         if (i == 5) bus.stuck = true;
+        if (i == 6) bus.refuse = true;      // no platform driver: nothing is written
         assert(!port.open(M61_REQUIRED));
+        if (i == 6) assert(!bus.writes);
         port.release();
         assert(!bus.n && !bus.r[Serial][0x630/4] && bus.now <= 1000);
-        assert(bus.r[Vote][0x18/4] == 0x100000 && bus.r[Vote][0x20/4] == 0x800000);
+        assert(bus.own.r[0x18/4] == 0x100000 && bus.own.r[0x20/4] == 0x800000 && !bus.own.r[0x40/4]);
     }
     {
         Bus bus;
+        bus.owner = Votes::Bluetooth;
         Uart<Bus,true> bt(bus);
         assert(!bt.open(M6_UART) && !bt.open(M6_RADIO | (M6_BT << 8)) && !bus.maps);
         assert(bt.open(M6_RADIO) && bt.s.stage == Running);
-        assert(bus.r[Vote][0x18/4] == (0x100000 | 0x207800));
+        assert(bus.own.r[0x18/4] == (0x100000 | 0x207800) && bus.own.r[0x40/4] == 1);
         assert(bus.r[Serial][0x48/4] == 0x41 && bus.r[Clock][0x674/4] == 384);
         assert(bus.r[Serial][0x25c/4] == 0);
         bt.release();
-        assert(bus.r[Vote][0x18/4] == 0x100000 && bus.r[Vote][0x20/4] == 0x800000);
+        assert(bus.own.r[0x18/4] == 0x100000 && bus.own.r[0x20/4] == 0x800000 && !bus.own.r[0x40/4]);
     }
     for (unsigned flow = 0; flow < 2; ++flow) {
         Bus bus;
@@ -83,8 +101,8 @@ int main()
         assert(port.read(b) == 1 && b == 0x55);
         bus.r[Serial][0x804/4] = 0;
         assert(port.read(b) == 0);
-        bus.r[Vote][0x20/4] |= 0x40;
+        bus.own.r[0x20/4] |= 0x40;
         port.release();
-        assert(bus.r[Vote][0x20/4] == 0x800040 && bus.r[Pins][0x2000/4] == 0);
+        assert(bus.own.r[0x20/4] == 0x800040 && bus.r[Pins][0x2000/4] == 0);
     }
 }

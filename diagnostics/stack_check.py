@@ -13,15 +13,19 @@ import struct
 import sys
 
 PACIBSP = 0xD503237F
-# Bytes of one frame. The GPU drivers: the thread entry of the display with
-# its variable arguments is the largest, at 1088. SurfaceSAM: its worker has
-# had 3360 since before r30c and has written its journal from there on every
-# boot; it may not grow.
+# Bytes of one frame. The thread entry of the display with its variable arguments
+# was the largest of the GPU drivers, at 1088. Until rc30 the SAM's worker, with
+# every device of the tablet and the journal in it, had 3360.
 LIMITS = {
     "org.surfacedarwin.driver.SurfaceDisplay": 1280,
     "com.x1e.driver.CpuMetal": 1280,
     "org.surfacedarwin.driver.SurfaceHost": 1280,
-    "org.surfacedarwin.driver.SurfaceSAM": 3360,
+    "org.surfacedarwin.driver.SurfaceSAM": 1280,
+    "org.surfacedarwin.driver.SurfacePlatform": 1280,
+    "org.surfacedarwin.driver.SurfaceBluetooth": 1280,
+    "org.surfacedarwin.driver.SurfaceTouch": 1888,      # as it was inside the SAM's; it may not grow
+    "org.surfacedarwin.driver.SurfaceRadio": 1280,
+    "org.surfacedarwin.driver.SurfaceJournal": 1280,
 }
 
 

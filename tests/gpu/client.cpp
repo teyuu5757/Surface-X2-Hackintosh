@@ -18,6 +18,24 @@ int main() {
             const bool lit=system && client && !stopped;
             assert(old.suspended==!lit && old.dark()==!lit && !(old.power&8));
         }
+        // rc29: a GPU that already runs when the display's power goes on, off and on again goes on, until the
+        // display has been lit once. From then on a suspension ends the service, and at once for one that waited.
+        {
+            Broker s{};
+            s.route();
+            FirstLight early{},later{true,0};
+            auto notice=[&](bool system,bool client) {
+                s.powered(system,client);
+                const bool first=early.ends(s.dark(),s.suspended);
+                assert(later.ends(s.dark(),s.suspended)==(s.suspended!=0));
+                return first;
+            };
+            assert(!notice(true,false) && !s.suspended && !notice(false,false) && s.suspended && !notice(false,true) && s.suspended);
+            assert(early.held==2 && !early.seen && !notice(true,false) && !s.suspended);
+            assert(!notice(true,true) && early.seen && !notice(true,false) && !s.suspended);
+            assert(notice(false,false) && early.held==2 && !later.held);
+            assert(Broker::serviceEnd(Broker::Open,false,true)==Broker::Suspend);
+        }
         // On the native route, in the order of a boot. Before any notice: not lit, not suspended.
         Broker b{};
         b.route();

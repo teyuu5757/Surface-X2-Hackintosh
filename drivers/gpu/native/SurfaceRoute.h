@@ -12,7 +12,7 @@
 // without waiting: beside WindowServer the kernel has places for some
 // (NativeApps), and whoever gets none, or may not open the service from its
 // sandbox, draws on the CPU renderer as before. One line for each, with what it
-// got, is appended to /private/var/tmp/SurfaceNativeRC27-apps.log.
+// got, is appended to /private/var/tmp/SurfaceNativeRC32-apps.log.
 //
 // rc16: WindowServer starts while the kernel is still bringing the GPU up, and
 // the driver is chosen once, when the Metal device is made. So it waits for
@@ -20,7 +20,7 @@
 // asked once, too early, and drew on the CPU for the whole session.
 //
 // What the front end and the driver say on standard error is kept, up to
-// about 8 MiB, in /private/var/tmp/SurfaceNativeRC27-<pid>.log: launchd gives
+// about 8 MiB, in /private/var/tmp/SurfaceNativeRC32-<pid>.log: launchd gives
 // a daemon no standard error of its own.
 #pragma once
 #include <IOKit/IOKitLib.h>
@@ -49,7 +49,7 @@ inline void capture() {
     if (done) return;
     done = true;
     char path[96];
-    snprintf(path, sizeof(path), "/private/var/tmp/SurfaceNativeRC27-%d.log", (int)getpid());
+    snprintf(path, sizeof(path), "/private/var/tmp/SurfaceNativeRC32-%d.log", (int)getpid());
     const int file = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0644);
     if (file < 0) return;
     fflush(stderr);
@@ -126,7 +126,7 @@ inline bool admitted(bool waits=true) {
 
 // One line about an application, whole or not at all. WindowServer makes the
 // file, for every user to append to; a sandboxed process may not reach it.
-inline constexpr const char *appsLog = "/private/var/tmp/SurfaceNativeRC27-apps.log";
+inline constexpr const char *appsLog = "/private/var/tmp/SurfaceNativeRC32-apps.log";
 inline void note(const char *what) {
     const int file = open(appsLog, O_WRONLY | O_APPEND | O_CLOEXEC | O_NOFOLLOW);
     if (file < 0) return;

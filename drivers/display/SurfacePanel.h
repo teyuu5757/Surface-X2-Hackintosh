@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: MIT
+// rc32. The panel behind the picture: its identity, its brightness, and what the
+// touch driver asks of it at the edge of the glass. Until rc31 the display's
+// driver did this in the tick that also shows the frames.
+#pragma once
+#include <IOKit/IOService.h>
+
+namespace surface6 {
+struct SurfacePanel {
+    // Before WindowServer enumerates the display. Reads capabilities only, never
+    // changes a level. True: the built-in panel, as this driver knows it.
+    static bool probe();
+    static void publish(IOService *display);    // the backlight's service, once
+    static void close(IOService *display);
+    static IOReturn nits(int value);
+    // The brightness that a swap carries, 16.16 nits, 0: none. SET it once the swap is accepted.
+    static uint64_t brightness(const void *swap);
+    static void set(uint64_t nits);
+    // The turn of the picture that was asked for, and the one that is shown.
+    static unsigned turns();
+    static void turned(unsigned now);
+};
+} // namespace surface6

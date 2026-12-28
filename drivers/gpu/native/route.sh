@@ -34,9 +34,9 @@ rm -rf $RUN
 mkdir -p $RUN/GPUBundles $RUN/logs $RUN/said
 # As in /Library/GPUBundles: the two bundles side by side.
 ln -s $CPU $RUN/GPUBundles/XnuCpuMetal.bundle
-python3 -B $HERE/build_route.py $ROOT/refs/AFK-surf_xnulinux $CPU $OUT/both/libvulkan_freedreno.dylib $RUN/GPUBundles/SurfaceNativeRC27.bundle > $RUN/build.log 2>&1 || { tail -5 $RUN/build.log; exit 1; }
-PLUG=$RUN/GPUBundles/SurfaceNativeRC27.bundle
-[[ "$(lipo -archs $PLUG/Contents/MacOS/SurfaceNativeRC27)" == 'arm64 arm64e' && "$(lipo -archs $PLUG/Contents/Frameworks/libvulkan_freedreno.dylib)" == 'arm64 arm64e' ]]
+python3 -B $HERE/build_route.py $ROOT/refs/AFK-surf_xnulinux $CPU $OUT/both/libvulkan_freedreno.dylib $RUN/GPUBundles/SurfaceNativeRC32.bundle > $RUN/build.log 2>&1 || { tail -5 $RUN/build.log; exit 1; }
+PLUG=$RUN/GPUBundles/SurfaceNativeRC32.bundle
+[[ "$(lipo -archs $PLUG/Contents/MacOS/SurfaceNativeRC32)" == 'arm64 arm64e' && "$(lipo -archs $PLUG/Contents/Frameworks/libvulkan_freedreno.dylib)" == 'arm64 arm64e' ]]
 # The arm64 half of the driver in the bundle is the driver every other host check runs, but for its debugging symbols.
 lipo -thin arm64 $PLUG/Contents/Frameworks/libvulkan_freedreno.dylib -output $RUN/arm64.thin
 cp $OUT/build-tu/src/freedreno/vulkan/libvulkan_freedreno.dylib $RUN/arm64.plain
@@ -54,7 +54,7 @@ go() {  # go NAME PROGRAM [VARIABLE=value ...]: the Metal scenes through the plu
   local name=$1 program=$2; shift 2
   mkdir -p $RUN/$name $RUN/logs/$name
   env SURFACE_NATIVE_LOGDIR=$RUN/logs/$name SURFACE_NATIVE_STEPS=$RUN/$name.steps SURFACE_NATIVE_RUN=$name SURFACE_NATIVE_SYNC=1 \
-    SURFACE_NATIVE_FRONT=$PLUG SURFACE_NATIVE_CLASS=SurfaceNativeRC27Device XNU_CPU_METAL_CACHE_DIR=$RUN/$name/cache MESA_SHADER_CACHE_DISABLE=true \
+    SURFACE_NATIVE_FRONT=$PLUG SURFACE_NATIVE_CLASS=SurfaceNativeRC32Device XNU_CPU_METAL_CACHE_DIR=$RUN/$name/cache MESA_SHADER_CACHE_DISABLE=true \
     KMD_PARTS=$RUN/$name.parts KMD_CAPTURE=$RUN/$name.rd DYLD_INSERT_LIBRARIES=$RUN/libkmd_host.dylib "$@" \
     $RUN/$program --part metal-cpu $RUN/$name $CPU/Contents/Frameworks/libvulkan_lvp.dylib $PLUG/Contents/Frameworks/libvulkan_freedreno.dylib \
     > $RUN/$name.out 2> $RUN/$name.err &
@@ -64,7 +64,7 @@ go() {  # go NAME PROGRAM [VARIABLE=value ...]: the Metal scenes through the plu
   # Only three captures are looked at below, and each is more than a gigabyte.
   if [[ $name != desktop && $name != app && $name != last ]]; then rm -f $RUN/$name.rd.*(N); fi
   # What a process called WindowServer said went to its file in /private/var/tmp.
-  if [[ -f /private/var/tmp/SurfaceNativeRC27-$pid.log ]]; then mv /private/var/tmp/SurfaceNativeRC27-$pid.log $RUN/said/$name.log; fi
+  if [[ -f /private/var/tmp/SurfaceNativeRC32-$pid.log ]]; then mv /private/var/tmp/SurfaceNativeRC32-$pid.log $RUN/said/$name.log; fi
 }
 # 5. Beside the others; no capture is written (KMD_WATCH).
 mkdir -p $RUN/windows
@@ -74,11 +74,11 @@ xcrun -sdk macosx metallib $RUN/windows/scenes.air -o $RUN/windows/scenes.metall
 windows() {  # windows NAME [VARIABLE=value ...]
   local name=$1; shift
   env KMD_DESKTOP=2 KMD_WATCH=1 KMD_GPU_US=1000 KMD_PARTS=$RUN/windows/$name.parts XNU_CPU_METAL_CACHE_DIR=$RUN/windows/$name.cache MESA_SHADER_CACHE_DISABLE=true \
-    DYLD_INSERT_LIBRARIES=$RUN/libkmd_host.dylib "$@" $RUN/windows/WindowServer $PLUG SurfaceNativeRC27Device $RUN/windows/scenes.metallib 120 \
+    DYLD_INSERT_LIBRARIES=$RUN/libkmd_host.dylib "$@" $RUN/windows/WindowServer $PLUG SurfaceNativeRC32Device $RUN/windows/scenes.metallib 120 \
     > $RUN/windows/$name.out 2> $RUN/windows/$name.err &
   local pid=$!
   wait $pid || { echo "windows $name failed"; tail -3 $RUN/windows/$name.out $RUN/windows/$name.err; exit 1; }
-  mv /private/var/tmp/SurfaceNativeRC27-$pid.log $RUN/said/windows-$name.log
+  mv /private/var/tmp/SurfaceNativeRC32-$pid.log $RUN/said/windows-$name.log
 }
 (windows right) > $RUN/windows/right.go 2>&1 &
 RIGHT=$!
@@ -86,7 +86,7 @@ RIGHT=$!
 EARLY=$!
 # At once, three at a time: none depends on another, and each has files of its own.
 : > $RUN/closed.flag
-APPS=/private/var/tmp/SurfaceNativeRC27-apps.log
+APPS=/private/var/tmp/SurfaceNativeRC32-apps.log
 rm -f $APPS
 typeset -a RUNS
 RUNS=(

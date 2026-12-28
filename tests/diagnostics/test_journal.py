@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: MIT
+"""diagnostics/Journal.h against a volume that is mounted late."""
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+VNODE = r"""
+#pragma once
+#include <cerrno>
+#include <fcntl.h>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+inline struct Disk { bool mounted = false, readOnly = false; const char *name = ""; int open = 0;
+    std::map<std::string, std::string> files; } disk;
+inline int live;
+inline void *IOMallocData(size_t n) { ++live; return malloc(n); }
+inline void IOFreeData(void *p, size_t) { --live; free(p); }
+inline unsigned shown, screen;      // calls and characters that reached the text console
+#define IOLog(...) (++shown, screen += unsigned(snprintf(nullptr, 0, __VA_ARGS__)))
+struct Node { bool root; std::string path; };
+using vnode_t = Node *; using mount_t = Disk *; using vfs_context_t = int; using u_int64 = uint64_t;
+struct Statfs { char f_mntonname[64]; };
+struct vnode_attr { uint64_t va_fileid, va_data_size, va_nlink; };
+#define VATTR_INIT(a) (*(a) = {})
+#define VATTR_WANTED(a, f) ((void)0)
+#define VATTR_IS_SUPPORTED(a, f) true
+enum { VNODE_LOOKUP_NOFOLLOW_ANY = 1, UIO_WRITE = 1, UIO_SYSSPACE = 2, IO_APPEND = 2, IO_SYNC = 4, VOLUME_WAIT = 1 };
+#undef MNT_WAIT
+#define MNT_WAIT 1
+inline vfs_context_t vfs_context_kernel() { return 1; }
+inline int vfs_context_ucred(int c) { return c; }
+inline int vfs_context_proc(int c) { return c; }
+inline int vnode_lookup(const char *path, int, vnode_t *out, int) {
+    if (!disk.mounted) return ENOENT;
+    ++disk.open; *out = new Node{true, path}; return 0; }
+inline void vnode_put(vnode_t v) { --disk.open; delete v; }
+inline mount_t vnode_mount(vnode_t) { return &disk; }
+inline bool vnode_isvroot(vnode_t v) { return v->root; }
+inline bool vnode_isreg(vnode_t v) { return !v->root; }
+inline bool vfs_isrdonly(mount_t m) { return m->readOnly; }
+inline Statfs *vfs_statfs(mount_t m) { static Statfs s; snprintf(s.f_mntonname, sizeof(s.f_mntonname), "%s", m->name); return &s; }
+inline int vnode_open(const char *path, int flags, int, int, vnode_t *out, int) {
+    const bool there = disk.files.count(path);
+    if ((flags & O_EXCL) && there) return EEXIST;
+    if (!(flags & O_CREAT) && !there) return ENOENT;
+    disk.files[path]; ++disk.open; *out = new Node{false, path}; return 0; }
+inline int vnode_close(vnode_t v, int, int) { vnode_put(v); return 0; }
+inline int vnode_getattr(vnode_t v, vnode_attr *a, int) {
+    a->va_nlink = 1; a->va_fileid = std::hash<std::string>()(v->path) | 1; a->va_data_size = disk.files[v->path].size(); return 0; }
+inline int vn_rdwr(int, vnode_t v, char *p, int n, uint64_t at, int, int, int, int *left, int) {
+    auto &f = disk.files[v->path];
+    if (f.size() != at) return EIO;
+    f.append(p, size_t(n)); *left = 0; return 0; }
+inline int VNOP_FSYNC(vnode_t, int, int) { return 0; }
+"""
+
+
+class JournalTests(unittest.TestCase):
+    def test_early_boot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "sys").mkdir()
+            (root / "sys/vnode.h").write_text('} // extern "C"\n#include "mock.h"\nextern "C" {\n')
+            (root / "mock.h").write_text(VNODE)
+            (root / "sys/mount.h").write_text("#pragma once\n")
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-g", "-Wall", "-Wextra", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=all", "-include", str(root / "mock.h"), "-I", str(root),
+                            str(HERE / "journal.cpp"), "-o", str(root / "journal")], check=True)
+            out = subprocess.run([str(root / "journal")], check=True, capture_output=True, text=True, timeout=30).stdout
+            self.assertIn("PASS", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

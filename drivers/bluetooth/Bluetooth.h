@@ -2,7 +2,7 @@
 // Bluetooth Core, Vol 4, Part E. Only before handing this UART to the OS.
 // A passive, controller-timed LE receive check. Keep counts, never peers.
 #pragma once
-#include "../wifi/Radio.h"
+#include "BluetoothIdentity.h"
 
 namespace surface6 {
 struct Bluetooth {

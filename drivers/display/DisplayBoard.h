@@ -6,8 +6,8 @@
 #include "DisplayEngine.h"
 #include "DisplayDomain.h"
 #include "DisplayMap.h"
-#include "../../platform/handoff/ProbeKernel.h"
-#include "../../platform/smmu/WifiStage2.h"
+#include "../../platform/Window.h"
+#include "../gpu/ScanStore.h"
 
 namespace m7 {
 struct ScanBoard {
@@ -92,34 +92,8 @@ struct ScanBoard {
         domain.valid=false;
         d.control=d.id0=d.id1=d.id2=0;
         d.paths[0]={};d.paths[1]={};
-        proof.pair[0]={};proof.pair[1]={};
-        const unsigned window=proof.arg("m6-win");
-        auto *v=proof.pair[1].v;
-        v[M66_session]=session;v[M66_efi_crc]=proof.arg("m66-crc");
-        d.low=owner->console && owner->console<=0x100000000ULL-panelBytes;
-        if (!session || !v[M66_efi_crc] || !window) return 16;
-        auto *match=IOService::serviceMatching("SurfaceSAM");
-        auto *sam=match ? IOService::copyMatchingService(match):nullptr;
-        OSSafeReleaseNULL(match);
-        if (!sam) return 17;
-        d.copy=proof.handoff(window,sam);
-        sam->release();
-        if (!d.copy) return 18;
-        if (proof.pair[0].v[M66_session]!=session) return 19;
-        auto *ram=proof.ram;
-        d.proof=ram->displayProof;
-        unsigned size=ram->displayBytes, gop=unsigned(owner->console);
-        store=ram->displayBase;
-        d.room=size==M7_DISPLAY_STORE ? 2:size==M7_CURSOR_STORE ? 1:0;
-        if (!d.low) return 20;
-        if (ram->displayTag!=M7_TAG || !d.room) return 21;
-        d.cover=M6Cover(ram,store,size,1,1).reason;
-        if (store<0x90000000u ||
-            (store&0xffffffu) || store>0x100000000ULL-size ||
-            M6Stage2::intersect(store,size,ram->pool,ram->bytes) ||
-            M6Stage2::intersect(store,size,gop,panelBytes) ||
-            d.cover) return 2;
-        if (d.proof!=31) return 22;
+        if (const unsigned why=scanStore(proof,*owner,session,store)) return why;
+        const unsigned size=proof.ram->displayBytes, gop=unsigned(owner->console);
         if (!cc.open(0x0af08000,8192)) return 23;
         d.clockMask=(cc.get(0x1000)>>31) | (unsigned((cc.get(0x10)&0x80000001u)==1)<<1) |
             (unsigned((cc.get(0xb0)&0x80000001u)==1)<<2);

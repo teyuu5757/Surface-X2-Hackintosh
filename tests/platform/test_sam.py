@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -31,13 +32,38 @@ class Host(unittest.TestCase):
     def test_transport_and_resource_guards(self):
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work) / "test"
-            for name in ("acpi.c", "tablet_acpi.c", "../wifi/wifi_boot.c", "wifi_reserve.c", "uart_aml.c", "uart.cpp", "sam.cpp", "tablet.cpp", "../wifi/wifi_smmu.cpp", "../wifi/wifi_mhi.cpp"):
+            for name in ("acpi.c", "tablet_acpi.c", "../wifi/wifi_boot.c", "wifi_reserve.c", "uart_aml.c", "uart.cpp", "votes.cpp", "logstore.cpp", "sam.cpp", "tablet.cpp", "../wifi/wifi_smmu.cpp", "../wifi/wifi_mhi.cpp"):
                 with self.subTest(source=name):
                     cmd = ["clang", "-std=c11"] if name.endswith(".c") else ["clang++", "-std=c++17"]
                     subprocess.run([*cmd, "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                                     "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                     HERE / name, "-o", exe], check=True)
                     subprocess.run([exe], timeout=15, check=True)
+
+    def test_timeline(self):
+        names = report.FIELDS["timeline"].split()
+        line = "timeline " + " ".join(f"{n}={i * 1000}" for i, n in enumerate(names))
+        self.assertEqual(report.decode("Surface M61 " + line), ("timeline", {n: i * 1000 for i, n in enumerate(names)}))
+        # rc28's line had no scanout yet.
+        old = [n for n in names if n != "scanout"]
+        self.assertEqual(report.decode("Surface M61 timeline " + " ".join(n + "=7" for n in old)), ("timeline", dict.fromkeys(old, 7)))
+        # The driver's line has these fields, in this order, and every point it reads is set somewhere.
+        root = HERE.parents[1]
+        source = (root / "diagnostics/SurfaceJournal.cpp").read_text()
+        text = source[source.index('"Surface M61 timeline '):]
+        text = text[:text.index(";")]
+        self.assertEqual(re.findall(r"(\w+)=%u", text), names)
+        read = set(re.findall(r'at\("(SurfaceAt\w+)"\)', text))
+        self.assertEqual(len(read), len(names) - 1)
+        written = set()
+        for folder in ("platform", "drivers", "diagnostics"):
+            for file in (root / folder).rglob("*"):
+                if file.suffix in (".h", ".cpp"):
+                    written |= set(re.findall(r'milestone\("(SurfaceAt\w+)"\)', file.read_text()))
+        self.assertEqual(read, written)
+        self.assertEqual(report.decode("Surface M61 platform found=1 held=1"), ("platform", {"found": 1, "held": 1}))
+        self.assertEqual(report.decode("Surface M61 held dropped=0"), ("held", {"dropped": 0}))
+        self.assertEqual(report.decode("Surface M61 logcost console=1200 disk=80"), ("logcost", {"console": 1200, "disk": 80}))
 
     def test_only_physical_dual_port_desktop(self):
         layout = {"system": {"partition": "test"}, "isc": {"partition": "test"}}
@@ -54,14 +80,16 @@ class Host(unittest.TestCase):
                        members=[collection.BUNDLE, collection.DISPLAY, collection.AES_COMPAT, collection.AES_EAN,
                                 collection.CPU_METAL, collection.ETHERNET, "com.apple.driver.usb.AppleUSBHub",
                                 "com.apple.driver.usb.IOUSBHostHIDDevice", "com.apple.driver.usb.AppleUSBHostCompositeDevice",
-                                "com.apple.iokit.IOHIDFamily", collection.SAM, collection.WIFI], urs1=True, sam=True)
+                                "com.apple.iokit.IOHIDFamily", *collection.TABLET_BUNDLES, collection.WIFI], urs1=True, sam=True)
             path = root / "record.json"
             path.write_text(json.dumps(rec))
             self.assertEqual(desktop.evidence(root, 3, urs1=True, sam=True), path.read_bytes())
             self.assertRaises(ValueError, desktop.evidence, root, 3, urs1=True)
-            rec["members"].remove(collection.SAM)
-            path.write_text(json.dumps(rec))
-            self.assertRaises(ValueError, desktop.evidence, root, 3, urs1=True, sam=True)
+            # rc31: every driver of the tablet has to be there.
+            for missing in collection.TABLET_BUNDLES:
+                members = [m for m in rec["members"] if m != missing]
+                path.write_text(json.dumps(dict(rec, members=members)))
+                self.assertRaises(ValueError, desktop.evidence, root, 3, urs1=True, sam=True)
 
 
 class Logs(unittest.TestCase):

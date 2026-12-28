@@ -72,7 +72,7 @@ def build(directory, mesa, driver):
             if b"/Users/" in built.read_bytes():
                 raise ValueError("a path of this machine in " + built.name)
         meta = dict(CFBundleIdentifier="local.surface.m7.native", CFBundleName=name,
-                    CFBundleExecutable=name, CFBundlePackageType="APPL", CFBundleVersion="57",
+                    CFBundleExecutable=name, CFBundlePackageType="APPL", CFBundleVersion="62",
                     CFBundleShortVersionString="1.0", NSHighResolutionCapable=True,
                     NSPrincipalClass="NSApplication", LSMinimumSystemVersion="27.0")
         (contents / "Info.plist").write_bytes(plistlib.dumps(meta))

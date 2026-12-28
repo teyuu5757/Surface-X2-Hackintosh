@@ -58,6 +58,10 @@ FIELDS = {
     "btscan": "inquiries completed classic legacy extended connectable replies names converted bad adjusted masks vendor scanerr",
     "btpair": "starts links prompts replies auth ssp secure disconnected failed last reason",
     "tablet": "board pci fabric",
+    "platform": "found held",
+    "held": "dropped",
+    "timeline": "now platform display usb sam battery radio bluetooth touch data wifi firmware network lit gpu gpuready scanout metal",
+    "logcost": "console disk",
     "backlight": "ready nits slider iomfb swaps applied unchanged errors edge",
     "finger": "why item forms parsed tipbits expected lastid length rejected",
     "hid": "countat countbits polls wrong oversized",
@@ -122,6 +126,8 @@ def decode(message):
     tag, payload = match.groups()
     row = {}
     keys, items = FIELDS.get(tag, "").split(), payload.split()
+    if tag == "timeline" and len(items) == len(keys)-1:
+        keys.remove("scanout")      # rc28
     if len(keys) != len(items):
         return None
     try:
@@ -167,7 +173,7 @@ def decode(message):
         if row["countbits"] > 16 or row["countat"] > 65533*8:
             return None
     elif tag == "revision":
-        if row["build"] not in (5,6,7,8,9,10,11,12,13,14,15):
+        if row["build"] not in (5,6,7,8,9,10,11,12,13,14,15,16,17,18):
             return None
     elif tag == "display":
         if row["snapshot"] > 1:
@@ -761,7 +767,7 @@ def summaries(rows):
                         a=record.get("aliases",{})
                         audited=bool(a and not a["detail"] and a["unique"] and
                                      bool(a["shared"])==bool(a["cloned"])==bool(a["moved"]))
-                        private=bool((revision==10 or (revision in (11,12,13,14,15) and audited)) and
+                        private=bool((revision==10 or (revision in (11,12,13,14,15,16) and audited)) and
                             edge.get("policy")==1 and edge.get("complete") and p["gate"]==4 and
                             record.get("cmdq",{}).get("idle") and
                             p["state"]==13 and not p["reason"] and not p["refusal"] and
@@ -772,7 +778,7 @@ def summaries(rows):
                             2*d["blocks"]==wlan.get("dma_mib",0)-2 and wlan.get("gate")==2 and
                             checks.get("wifi_table_readback") and checks.get("wifi_final_map"))
                         checks["wifi_private_stage2"]=private
-                        if revision in (11,12,13,14,15):
+                        if revision in (11,12,13,14,15,16):
                             checks["wifi_private_leaf"]=bool(private and a["moved"])
                         if private:
                             checks["wifi_translated"]=True
@@ -798,7 +804,7 @@ def summaries(rows):
                               wifi_started=w["stage"]==16, wifi_scan=bool(net.get("scans")),
                               wifi_bss_seen=bool(net.get("bss")),
                               wifi_client=bool(net.get("auth") and net.get("server") and net.get("attached")))
-                if record.get("revision",{}).get("build") == 15:
+                if record.get("revision",{}).get("build") in (15,16,17,18):
                     uc = record.get("wifiuc")
                     results = record.get("wifilist")
                     join = record.get("wifijoin")
@@ -815,7 +821,7 @@ def summaries(rows):
                     if join:
                         checks.update(wifi_join_requested=bool(join["joins"]),
                                       wifi_link_seen=bool(join["linked"] or net.get("connection")==6))
-                if record.get("revision",{}).get("build") in (12,13,14,15) and "startup" in record:
+                if record.get("revision",{}).get("build") in (12,13,14,15,16,17,18) and "startup" in record:
                     start=record["startup"]
                     load=record.get("download",{})
                     pre=record.get("preflight",{})
@@ -831,7 +837,7 @@ def summaries(rows):
                         checks["wifi_first_readback"]=bool(delivery["reread"]&1)
                         checks["wifi_first_programmed"]=delivery["txmatch"]==7 and "bhi-submit" in steps
                         checks["wifi_image_readback"]=bool(delivery["reread"]&2)
-                    if record["revision"]["build"] in (14,15):
+                    if record["revision"]["build"] in (14,15,16,17,18):
                         if "eventq" in record:
                             q=record["eventq"]
                             checks["wifi_smmu_fault_seen"]=True if q["matched"] else (
@@ -972,7 +978,8 @@ def journals(data):
                                                    b"Surface M61 loaded\nSurface M61 revision build=12\n",
                                                    b"Surface M61 loaded\nSurface M61 revision build=13\n",
                                                    b"Surface M61 loaded\nSurface M61 revision build=14\n",
-                                                   b"Surface M61 loaded\nSurface M61 revision build=15\n")):
+                                                   b"Surface M61 loaded\nSurface M61 revision build=15\n",
+                                                   *(b"Surface M61 loaded\nSurface M61 revision build=%d\n" % n for n in (16,17,18)))):
                 continue
             for raw in data.splitlines(keepends=True):
                 if raw.startswith(b"Surface M61 ") and raw.endswith(b"\n"):

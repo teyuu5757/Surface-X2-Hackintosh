@@ -1192,6 +1192,66 @@ class Journal(unittest.TestCase):
                     "M7 early lit=1 asks=0 waited=250 power=15\n"):
             with self.assertRaises(ValueError, msg=bad):
                 read(bad)
+        # rc29: the GPU starts alone, tells the parts of its check, and takes the display's scanout when that is lit.
+        read = reader(59, 0x273a235f)
+        early = "M7 early lit=0 asks=0 waited=0 power=40\n"
+        order = "M7 order alone=1 slots=1 reason=0 console=1 at=5400\n"
+        parts = "M7 startup steps=2300000 draw=900000 prepare=70000 fill=50000 copy=40000 read=300000 console=1200000 disk=0\n"
+        failed = "M7 attach try=1 route=0 reason=27 same=0 us=60000 at=41000 unsettled=0\n"
+        taken = "M7 attach try=2 route=2 reason=0 same=1 us=61000 at=42100 unsettled=0\n"
+        whole = read(early+order+parts+failed+taken)
+        self.assertEqual(whole["start_order"], dict(alone=True, scan_buffers_mapped=True, reason=0, console=True, uptime_ms=5400))
+        self.assertEqual((whole["startup"]["draw"], [v["route"] for v in whole["attach_history"]]), (900000, [0, 2]))
+        self.assertEqual(read(early+order+"M7 leave why=2 power=40\n")["reason"], "no-memory")
+        # The order of rc28, by the boot argument.
+        old = read("M7 early lit=1 asks=0 waited=28500 power=15\nM7 order alone=0 slots=0 reason=0 console=1 at=40800\n")
+        self.assertFalse(old["start_order"]["alone"])
+        for bad in (early+"M7 step=1 stage=1 us=1 reg=0 value=0 idle=0 hfi=0 ack=0 error=0\n", order, early+order+order,
+                    early+order.replace("alone=1", "alone=0"), early+order.replace("reason=0", "reason=22"),
+                    early+"M7 order alone=0 slots=0 reason=0 console=1 at=5400\n", early+order+parts+parts, early+order+taken,
+                    early+order+failed+failed, early+order+failed+taken.replace("reason=0", "reason=5"),
+                    early+order+failed+taken+taken.replace("try=2", "try=3"), early+failed):
+            with self.assertRaises(ValueError, msg=bad):
+                read(bad)
+        with self.assertRaises(ValueError):
+            reader(58, 0x2739235f)(early+order)
+        # rc30: when the service started, and whether the lines went to the screen.
+        new, line = reader(60, 0x273b235f), order.replace("\n", " began=5120 echo=0\n")
+        start = new(early+line+parts)["start_order"]
+        self.assertEqual((start["service_ms"], start["uptime_ms"], start["echoed"]), (5120, 5400, False))
+        for bad in (order, line.replace("echo=0", "echo=2"), line.replace("began=5120", "began=5401")):
+            with self.assertRaises(ValueError, msg=bad):
+                new(early+bad)
+        with self.assertRaises(ValueError):
+            read(early+line)
+        # rc32: the display's own counts.
+        screen = GPU["RC23"]["screen"]
+        counts = lambda **k: GPU["parse"]("M7 screen " + " ".join("%s=%u" % (n, {**dict(event=3, frames=90, mean=600, peak=9000, slow=0,
+                          ticks=4000, layers=5, compressed=90, empty=2, reused=70, lit=1, unlit=0), **k}[n])
+                          for n in GPU["FIELDS"]["screen"].split()))[1]
+        seen = {}
+        screen(seen, counts(event=0, frames=0, mean=0, peak=0, layers=0, compressed=0, empty=0, reused=0, ticks=900, lit=0), 62)
+        screen(seen, counts(), 62)
+        screen(seen, counts(frames=95, mean=580), 62)
+        self.assertEqual((seen["screen"]["frames"], seen["screen"]["layers"]), (95, 5))
+        for less in (dict(frames=94), dict(frames=95, peak=8999), dict(frames=95, lit=3), dict(frames=95, layers=1 << 16), dict(frames=95, slow=200)):
+            with self.assertRaises(ValueError, msg=less):
+                screen(dict(seen), counts(**less), 62)
+        with self.assertRaises(ValueError):
+            screen({}, counts(), 61)
+        # The two pictures are in the GPU's tables from the start; what the checks of the display found comes with the route.
+        pages, changed = GPU["scan_pages"], GPU["display_changed"]
+        self.assertEqual((pages({}, 0), pages({}, 2), pages(whole, 0), pages(whole, 2), pages(old, 0), pages(old, 2)),
+                         (0, 10800, 10800, 10800, 0, 10800))
+        none = dict(event=0, revision=0, proof=31, room=2, sids=0, walk=0, layout=0, fmt=0, route=0, reason=0, moves=0, flips=0)
+        lit = dict(none, event=3, revision=0xc0020000, sids=17, layout=0x30000, fmt=1, route=2, moves=4, flips=9)
+        self.assertFalse(changed(whole, [none, dict(none, event=1), lit, dict(lit, flips=10)], 2))
+        self.assertFalse(changed(whole, [none, lit, dict(lit, flips=10)], 2))
+        for rows, at in (([none, lit, dict(lit, sids=153)], 2), ([none, lit, dict(lit, flips=8)], 2), ([none, lit, none], 2)):
+            self.assertTrue(changed(whole, rows, at))
+        self.assertTrue(changed(read(early+order), [none, lit], 1))     # no record of the taking
+        self.assertTrue(changed(old, [none, lit], 1))
+        self.assertFalse(changed(old, [lit, dict(lit, moves=5)], 1))
         # A stage that is done stays done.
         result = {}
         record(result, row(**groups), 37)
@@ -1270,7 +1330,12 @@ class Journal(unittest.TestCase):
         self.assertEqual(GPU["BOOT_TAGS"][55],0x2736235b)
         self.assertEqual(GPU["BOOT_TAGS"][56],0x2737235b)
         self.assertEqual(GPU["BOOT_TAGS"][57],0x2738235b)
-        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21",52:"rc22",53:"rc23",54:"rc24",55:"rc25",56:"rc26",57:"rc27"})
+        self.assertEqual(GPU["BOOT_TAGS"][58],0x2739235b)
+        self.assertEqual(GPU["BOOT_TAGS"][59],0x273a235b)
+        self.assertEqual(GPU["BOOT_TAGS"][60],0x273b235b)
+        self.assertEqual(GPU["BOOT_TAGS"][61],0x273c235b)
+        self.assertEqual(GPU["BOOT_TAGS"][62],0x273d235b)
+        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21",52:"rc22",53:"rc23",54:"rc24",55:"rc25",56:"rc26",57:"rc27",58:"rc28",59:"rc29",60:"rc30",61:"rc31",62:"rc32"})
         # 48 pages of the generic shader package, then 48 of the lanes.
         self.assertEqual([GPU["mapped_pages"](r) for r in (12,18,20,23,30,31,32)],
                          [11910,11934,11951,11967,11967,12015,12063])

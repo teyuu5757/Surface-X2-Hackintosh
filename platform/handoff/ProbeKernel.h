@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // One pre-driver snapshot, on the SAM worker. No new polling or DMA owner.
 // RAM mappings are read-only and released before publishing SurfaceWifiReady.
+// rc28: the loader's map is read once, by SurfacePlatform; the others copy it.
 #pragma once
 #include "ProbePath.h"
+#include "../Platform.h"
 #include <libkern/c++/OSData.h>
 #include <IOKit/IODeviceTreeSupport.h>
 
@@ -51,7 +53,7 @@ struct ProbeMemory {
         unsigned x=0;
         return PE_parse_boot_argn(name,&x,sizeof(x)) ? x : fallback;
     }
-    bool handoff(unsigned window,IOService *sam=nullptr)
+    bool handoff(unsigned window,IOService *platform=nullptr)
     {
         const unsigned bytes=M6PoolSize(window);
         const M66Word pa=M66Word((window>>16)&255)<<24;
@@ -66,12 +68,10 @@ struct ProbeMemory {
         if (kernel<(1ULL<<32) || kernel>=(1ULL<<40) || !span || span>(1ULL<<40)-kernel) return false;
         ram=static_cast<M6Ram *>(IOMallocData(sizeof(*ram)));
         if (!ram) return false;
-        if (sam) {
-            // The radio allocator owns the original pages by the time the
-            // desktop gate opens. Only accept a sealed kernel snapshot.
-            unsigned size=sizeof(*ram);
-            if (sam->callPlatformFunction("SurfaceDisplayMapRC27",false,ram,&size,nullptr,nullptr)
-                !=kIOReturnSuccess) return false;
+        if (platform) {
+            // The radio allocator owns the original pages once it has started.
+            // Only accept the sealed copy from before that.
+            if (!PlatformClient::copyMap(platform,ram)) return false;
         } else {
             auto *m=readMap(pa,65536,false);
             if (!m) return false;
@@ -103,13 +103,9 @@ struct ProbeMemory {
         if (ram) { IOFreeData(ram,sizeof(*ram)); ram=nullptr; }
     }
 };
-#ifndef SURFACE_M7
+#if !defined(SURFACE_M7) && !defined(SURFACE_PLATFORM)
 struct Probe : ProbeMemory {
-    M6Ram *snapshot=nullptr; // private, immutable until SurfaceSAM::free
-    void forget() {
-        auto *p=__atomic_exchange_n(&snapshot,nullptr,__ATOMIC_ACQ_REL);
-        if (p) IOFreeData(p,sizeof(*p));
-    }
+    bool mapped=false; // the platform had the loader's map, with this session's record
     void rootInfo(M66Word *v)
     {
         const auto a=v[M66_root] ? v[M66_root] : pair[0].v[M66_root];
@@ -126,7 +122,7 @@ struct Probe : ProbeMemory {
         if (end) v[M66_root_last_flags]=ram->finalAttributes[end-ram->finalMap];
     }
     void capture(unsigned board,unsigned fabric,unsigned pci,unsigned window,unsigned proof,
-                 const Wifi &wifi,const Window &root,const Window &ep)
+                 const Wifi &wifi,const Window &root,const Window &ep,IOService *platform)
     {
         M66Io io={static_cast<ProbeMemory *>(this),view,us,us(nullptr)};
         M66Word *v=pair[1].v;
@@ -140,7 +136,7 @@ struct Probe : ProbeMemory {
         if (v[M66_session] && M6Has(board,M6_PCI) && (fabric&31)==31 && (pci&0xffff)==0x3804 &&
             (proof&0x300040)==0x100000 && (proof&15)>=6) {
             // A failed PCI recheck still preserves the original EFI record.
-            bool ok=handoff(window);
+            bool ok=platform && handoff(window,platform);
             v[M66_sequence]=pair[0].v[M66_sequence];
             v[M66_result]=ok ? M66_NoDevice : M66_NoMap;
             if (wifi.match && wifi.route==2 && root.data && ep.data) {
@@ -164,11 +160,7 @@ struct Probe : ProbeMemory {
                 }
             }
             rootInfo(v);
-            if (ok && pair[0].v[M66_session] && v[M66_sealed]) {
-                M6Ram *empty=nullptr;
-                if (__atomic_compare_exchange_n(&snapshot,&empty,ram,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED))
-                    ram=nullptr;
-            }
+            mapped=ok && pair[0].v[M66_session] && v[M66_sealed];
         }
         releaseMaps();
         v[M66_elapsed_us]=us(nullptr)-io.start;

@@ -2,9 +2,9 @@
 // High half of the EFI journal board word. Never contains an address.
 #pragma once
 #include "../../platform/acpi/AdrenoProbe.h"
-// Bind the rc27 (journal revision 57) service to the matching EFI build.
+// Bind the rc32 (journal revision 62) service to the matching EFI build.
 #define M7_DISPLAY_OWNED 1
-#define M7_TAG 0x27380000u
+#define M7_TAG 0x273d0000u
 #define M7_DSDT 1u
 #define M7_APERTURE 2u
 #define M7_IRQ 4u

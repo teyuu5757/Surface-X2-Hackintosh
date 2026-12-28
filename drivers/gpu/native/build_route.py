@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Build SurfaceNativeRC27.bundle, the Metal plug-in of the native route.
+"""Build SurfaceNativeRC32.bundle, the Metal plug-in of the native route.
 
 It is the front end of the CPU plug-in (xnulinux, XnuCpuMetalPlugin.mm at the
 revision of ../metal-plugin/build.py), unchanged but for SurfaceRoute.h: where
@@ -21,7 +21,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REV = "4dd4027498bb24ceaf84b9903b94004a89b9d973"
-NAME = "SurfaceNativeRC27"
+NAME = "SurfaceNativeRC32"
 
 
 def overlay(src):

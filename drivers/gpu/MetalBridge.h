@@ -647,6 +647,20 @@ struct PresentationLog {
         out[1]=want;out[2]=(uint64_t(a)<<32)|z;out[3]=(uint64_t(n)<<32)|r;out[4]=e;
     }
 };
+// rc29. A GPU that starts by itself runs while the display's power has yet to
+// settle, and nothing says how often the system's word goes on and off in that
+// time. Before the display has been lit once, a suspension is that and no sleep:
+// it is counted, and the service goes on.
+struct FirstLight {
+    bool seen;
+    unsigned held;
+    bool ends(bool dark,bool suspended) {
+        seen|=!dark;
+        if (seen) return suspended;
+        held+=suspended;
+        return false;
+    }
+};
 struct Broker {
     PresentationLog trace{};
     DisplayLink dpu{};
@@ -733,7 +747,11 @@ struct Broker {
         if (trace.data) trace.data->pointer.riding=0;
     }
     enum : unsigned { Cold, Open, Leased, Failed, Closed };
-    uint64_t console=0; // Set once before the worker starts.
+    uint64_t console=0; // Set once, by whichever of the two services starts first.
+    // rc29: the place of the display's two pictures, for the GPU's tables (ScanStore.h).
+    // dpu.base has the same once the display's hardware has been checked.
+    unsigned slots=0;
+    struct CursorLayer *layer=nullptr;     // the display's, 0 until it has started
     unsigned state=Cold, clients=0, ws=0, returned=0, missed=0, completed=0, cpuFrames=0, closing=0;
     // Opening the kernel client precedes the IOKit policy decision. Count a
     // handshake only when a valid status RPC reaches the client afterwards.
@@ -1404,7 +1422,7 @@ struct Broker {
         return ok;
     }
 };
-// SurfaceDisplay holds one and may not exceed 16 KiB, of which rc1 used all
-// but 8 bytes. Statistics go to PresentationLog::Data.
-static_assert(sizeof(Broker)<=3928);
+// Until rc28 it was a part of SurfaceDisplay, which may not exceed 16 KiB. Now it
+// has an allocation of its own. Statistics still go to PresentationLog::Data.
+static_assert(sizeof(Broker)<=4096);
 } // namespace m7

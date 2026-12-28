@@ -70,8 +70,10 @@ class StackFrames(unittest.TestCase):
 
     def test_limits(self):
         self.assertEqual(set(stack_check.LIMITS), {"org.surfacedarwin.driver.SurfaceDisplay", "com.x1e.driver.CpuMetal",
-                                                   "org.surfacedarwin.driver.SurfaceHost", "org.surfacedarwin.driver.SurfaceSAM"})
-        self.assertLessEqual(max(v for k, v in stack_check.LIMITS.items() if not k.endswith("SAM")), 1280)
+                                                   "org.surfacedarwin.driver.SurfaceHost",
+                                                   *("org.surfacedarwin.driver.Surface" + n for n in
+                                                     ("SAM", "Platform", "Bluetooth", "Touch", "Radio", "Journal"))})
+        self.assertLessEqual(max(v for k, v in stack_check.LIMITS.items() if not k.endswith("Touch")), 1280)
 
 
 if __name__ == "__main__":
