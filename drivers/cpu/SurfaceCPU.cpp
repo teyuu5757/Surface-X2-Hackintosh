@@ -1,0 +1,519 @@
+// SPDX-License-Identifier: MIT
+// 27.3-0.0.4, Surface 2076 only. The CPU's clocks by load, temperature and power.
+// CpuScale.h decides, Scmi.h asks the power processor for the level; the voltage of a
+// level is the firmware's. 27.3-0.0.3 measured only, and by a wrong message number
+// held the first cluster at 354 MHz (Scmi.h).
+//
+// Nothing is governed before it has been shown to work: the table has to make
+// sense, and on each cluster three levels are set, read back and measured on the
+// cores. A cluster where one does not fit gets the level of the boot back and is
+// left alone. The step is on the disk before it is taken, "ok" once the clocks
+// have been governed for a minute; a start that finds another word leaves the power
+// processor alone (as RateDriver.h does for 120 Hz). surface-cpu=0 does too. The
+// second cluster's way (Scmi.h, FastChannel) has a word of its own: a start that
+// finds "fast" governs the first cluster only, and leaves "nofast" for the next.
+#include <IOKit/IOLib.h>
+#include <IOKit/IOService.h>
+#include <arm/machine_routines.h>
+#include <libkern/libkern.h>
+#include <mach/kmod.h>
+#include <pexpert/pexpert.h>
+#include "../../platform/DataNote.h"
+#include "../../platform/Evidence.h"
+#include "../../platform/Timeline.h"
+#include "../../platform/Version.h"
+#include "../../platform/Window.h"
+#include "CpuScale.h"
+#include "Scmi.h"
+
+#if M5_PORT != 3
+#error "The tablet's drivers require the physical URS0 desktop"
+#endif
+
+// The kernel's own account of each core (osfmk/kern/recount.c). Its processor
+// structure is private: RECOUNT is where processor_cpu_load_info() of this
+// kernel finds the account, checked against the binary by tests/cpu/test_cpu.py.
+extern "C" {
+void recount_processor_usage(void *account, void *usage, uint64_t *idle);
+extern void *processor_array[];
+}
+static constexpr unsigned recountAt = 0x5b8;
+
+class SurfaceCPU : public IOService {
+    OSDeclareDefaultStructors(SurfaceCPU)
+public:
+    bool start(IOService *provider) override;
+    void run();
+private:
+    using Scmi = surface6::Scmi;
+    static constexpr unsigned cores = 12, clusters = Scmi::domains, tries = 4, rounds = 4000;
+    static constexpr const char *note = "surface-cpu-" SURFACE_VERSION ".txt";
+    enum State : unsigned { Waits, NoVolume, Skipped, Read, Clocked, Stopped, Governs, Off };
+    // Why it stopped, after the reasons of Scmi::Why.
+    enum : unsigned { BadTable = 16, WrongClock, NoGain, BadAccount, NoCore, BadPlace, NotSet };
+    struct Work { uint64_t ticks; uint32_t place, done; };
+    struct Channel {
+        surface6::Window memory, mailbox;
+        unsigned get(unsigned at) const { return memory.get(at); }
+        void set(unsigned at, unsigned v) { memory.set(at, v); }
+        void ring()
+        {
+            __asm__ volatile("dsb sy" ::: "memory");
+            mailbox.set(Scmi::doorbell, 0);
+        }
+        static void pause(unsigned n) { if (n < 50) IODelay(10); else IOSleep(1); }
+    };
+    struct Heat { surface6::Window tm, rom; };
+    // Of one cluster while it is governed, since the last record.
+    struct Tally { unsigned busy, samples, ms[4]; };
+    static void measure(void *);
+    bool mark(const char *step);
+    unsigned ask(Scmi::Ask what, const uint32_t *send, unsigned n);
+    unsigned current(unsigned n);
+    unsigned set(unsigned n, unsigned place);
+    void fuse();
+    bool levels();
+    bool measureAll(unsigned from, unsigned to);
+    bool clock();
+    unsigned prove(unsigned n);
+    void limits(unsigned n);
+    bool fast(unsigned n);
+    void remember();
+    bool load(unsigned (&busy)[clusters]);
+    unsigned govern();
+    void record(unsigned n);
+    void tell(unsigned state, unsigned why);
+    void domain(unsigned n);
+    surface6::PlatformClient log{};
+    surface6::Shared *shared;
+    Channel io{};
+    surface6::Window second{};              // the second cluster's mailbox
+    surface6::FastChannel channel{};
+    bool direct[clusters], governed[clusters], known, noFast;
+    Scmi::Answer answer{};
+    surface6::CpuDomain of[clusters]{};
+    surface6::CpuGovernor governor[clusters]{};
+    surface6::PowerLimit power{};
+    surface6::FrameWatch frames{};
+    Heat heat[clusters]{};
+    int celsius[clusters]{};
+    Tally tally[clusters]{};
+    Work work[cores]{};
+    uint64_t idle[cores]{}, usage[32]{}, looked;
+    unsigned step, waited, version, attributes, bin, token, count, round, timer, mhz[cores]{};
+    unsigned oddCore, oddRest, oddWall;     // the account that made no sense, in microseconds
+    unsigned sets, fails, slowest, shownFrames, records, booted[clusters]{};
+};
+OSDefineMetaClassAndStructors(SurfaceCPU, IOService)
+
+bool SurfaceCPU::start(IOService *provider)
+{
+    if (!surface6::Evidence::wanted() || !IOService::start(provider)) return false;
+    if (!surface6::launch<SurfaceCPU, &SurfaceCPU::run>(this)) return false;
+    registerService();
+    return true;
+}
+
+// On the core itself, with interrupts off: at most half a millisecond, 65 us at 4 GHz.
+void SurfaceCPU::measure(void *p)
+{
+    auto &w = *static_cast<Work *>(p);
+    uint64_t best = ~0ull, place;
+    for (unsigned i = 0; i < tries; ++i) {
+        uint64_t begin, end, n = rounds, x = 0;
+        __asm__ volatile(
+            "isb\n mrs %0, cntpct_el0\n isb\n"
+            "1:\n"
+            "add %3, %3, %2\n add %3, %3, %2\n add %3, %3, %2\n add %3, %3, %2\n"
+            "add %3, %3, %2\n add %3, %3, %2\n add %3, %3, %2\n add %3, %3, %2\n"
+            "add %3, %3, %2\n add %3, %3, %2\n add %3, %3, %2\n add %3, %3, %2\n"
+            "add %3, %3, %2\n add %3, %3, %2\n add %3, %3, %2\n add %3, %3, %2\n"
+            "subs %2, %2, #1\n b.ne 1b\n"
+            "isb\n mrs %1, cntpct_el0\n"
+            : "=&r"(begin), "=&r"(end), "+r"(n), "+r"(x) :: "cc");
+        if (end - begin < best) best = end - begin;
+    }
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(place));
+    w.ticks = best;
+    w.place = uint32_t(place & 0xffffff);
+    __atomic_store_n(&w.done, 1u, __ATOMIC_RELEASE);
+}
+
+bool SurfaceCPU::mark(const char *name)
+{
+    ++step;
+    return !surface6::DataNote::write(note, name);
+}
+
+void SurfaceCPU::tell(unsigned state, unsigned why)
+{
+    log.line("Surface M61 cpu state=%u step=%u why=%u scmi=%u offers=%u bin=%u waited=%u at=%u\n",
+             state, step, why, version, attributes, bin, waited, surface6::uptimeMs());
+}
+
+unsigned SurfaceCPU::ask(Scmi::Ask what, const uint32_t *send, unsigned n)
+{
+    const unsigned why = Scmi::ask(io, what, ++token, send, n, answer);
+    if (answer.waited > slowest) slowest = answer.waited;
+    return why;
+}
+
+// The place in the table of the level that is set, COUNT if it is not known.
+unsigned SurfaceCPU::current(unsigned n)
+{
+    const uint32_t which = n;
+    return !ask(Scmi::Level, &which, 1) && answer.count ? of[n].place(answer.w[0]) : of[n].count;
+}
+
+unsigned SurfaceCPU::set(unsigned n, unsigned place)
+{
+    if (direct[n]) {
+        second.set(surface6::FastChannel::level, of[n].name(place));
+        __asm__ volatile("dsb sy" ::: "memory");
+        second.set(surface6::FastChannel::bell, channel.ring);
+        return 0;
+    }
+    const uint32_t to[2] = {n, of[n].name(place)};
+    return ask(Scmi::SetLevel, to, 2);
+}
+
+void SurfaceCPU::fuse()
+{
+    surface6::Window rom{};
+    bin = ~0u;
+    if (rom.open(0x361c8000, 0x1000)) bin = rom.get(0x138) & 0x1ff;
+    rom.close();
+}
+
+void SurfaceCPU::domain(unsigned n)
+{
+    const auto &d = of[n];
+    log.line("Surface M61 cpudomain n=%u why=%u offers=%u sustained=%u top=%u count=%u left=%u\n",
+             n, d.why, d.attributes, d.sustainedKhz, d.sustained, d.count, d.left);
+    log.line("Surface M61 cpulimits n=%u highest=%u lowest=%u start=%u\n", n, d.highest, d.lowest, booted[n]);
+    for (unsigned i = 0; i < d.count; i += 8) {
+        unsigned a[8]{};
+        const unsigned *k = d.khz + i;
+        for (unsigned j = 0; j < 8 && i + j < d.count; ++j) a[j] = d.name(i + j);
+        log.line("Surface M61 cpulevels n=%u from=%u a0=%u a1=%u a2=%u a3=%u a4=%u a5=%u a6=%u a7=%u "
+                 "k0=%u k1=%u k2=%u k3=%u k4=%u k5=%u k6=%u k7=%u\n",
+                 n, i, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7]);
+    }
+}
+
+// Every level of every cluster. False: the platform did not answer as the protocol says.
+bool SurfaceCPU::levels()
+{
+    if (!io.memory.open(Scmi::memory + Scmi::request, Scmi::area, true) || !io.mailbox.open(Scmi::mailbox, 0x8000, true))
+        return false;
+    if (ask(Scmi::Version, nullptr, 0) || !answer.count) return false;
+    version = answer.w[0];
+    if (!ask(Scmi::Protocol, nullptr, 0) && answer.count) attributes = answer.w[0];
+    for (unsigned n = 0; n < clusters; ++n) {
+        auto &d = of[n];
+        const uint32_t which = n;
+        ask(Scmi::Domain, &which, 1);
+        if (d.describe(answer)) {
+            d.highest = d.lowest = ~0u;
+            if (d.limited() && !ask(Scmi::Limits, &which, 1) && answer.count >= 2) {
+                d.highest = answer.w[0];
+                d.lowest = answer.w[1];
+            }
+            // The Surface gives one level with each answer (27.3-0.0.4, which asked
+            // eight times and had 8 of 19). As Linux does: until none is left.
+            for (unsigned page = 0; page < Scmi::mostLevels; ++page) {
+                const uint32_t from[2] = {n, d.count};
+                ask(Scmi::Levels, from, 2);
+                if (!d.add(answer, version)) break;
+            }
+        }
+        const uint32_t again = n;
+        booted[n] = !ask(Scmi::Level, &again, 1) && answer.count ? answer.w[0] : ~0u;
+        domain(n);
+    }
+    return true;
+}
+
+// The clock of the cores FROM to TO, one after the other. False: a core did not answer.
+bool SurfaceCPU::measureAll(unsigned from, unsigned to)
+{
+    for (unsigned i = from; i < to; ++i) {
+        auto &w = work[i];
+        mhz[i] = 0;
+        __atomic_store_n(&w.done, 0u, __ATOMIC_RELEASE);
+        // The kernel does not send a call to the core that asks.
+        const bool on = ml_set_interrupts_enabled(false);
+        kern_return_t sent = KERN_SUCCESS;
+        if (ml_get_cpu_number_local() == int(i)) measure(&w);
+        else sent = cpu_xcall(int(i), measure, &w);
+        ml_set_interrupts_enabled(on);
+        if (sent != KERN_SUCCESS) continue;
+        // The core still has the address: after a silence it is never asked again.
+        for (unsigned t = 0; !__atomic_load_n(&w.done, __ATOMIC_ACQUIRE); ++t) {
+            if (t == 100) return false;
+            IOSleep(1);
+        }
+        mhz[i] = surface6::cpuMHz(rounds, w.ticks, timer);
+    }
+    return true;
+}
+
+// With the place in the table that was set last, COUNT before there is a table.
+bool SurfaceCPU::clock()
+{
+    if (!measureAll(0, count)) return false;
+    if (!round++) {
+        log.line("Surface M61 cpuplace timer=%u p0=%u p1=%u p2=%u p3=%u p4=%u p5=%u p6=%u p7=%u p8=%u p9=%u p10=%u p11=%u\n", timer,
+                 work[0].place, work[1].place, work[2].place, work[3].place, work[4].place, work[5].place,
+                 work[6].place, work[7].place, work[8].place, work[9].place, work[10].place, work[11].place);
+    }
+    log.line("Surface M61 cpuclock round=%u at=%u set0=%u set1=%u c0=%u c1=%u c2=%u c3=%u c4=%u c5=%u c6=%u c7=%u c8=%u c9=%u c10=%u c11=%u\n",
+             round, surface6::uptimeMs(), governor[0].at, governor[1].at, mhz[0], mhz[1], mhz[2], mhz[3], mhz[4], mhz[5],
+             mhz[6], mhz[7], mhz[8], mhz[9], mhz[10], mhz[11]);
+    return true;
+}
+
+// The highest level that may be set is the highest of the table; if something
+// has lowered it, it is put back. Whether that helps, PROVE() finds out.
+void SurfaceCPU::limits(unsigned n)
+{
+    const auto &d = of[n];
+    // Both 0 at a level above the lowest: none has been set. So it is on the
+    // Surface after a start (27.3-0.0.4), and then nothing is written.
+    if (d.highest == ~0u || d.place(d.highest) == d.count - 1 ||
+        (!d.highest && !d.lowest && d.place(booted[n]))) return;
+    const uint32_t to[3] = {n, d.name(d.count - 1), d.name(0)};
+    const unsigned why = ask(Scmi::SetLimits, to, 3);
+    log.line("Surface M61 cpuraised n=%u why=%u status=%u was=%u now=%u\n", n, why, answer.status, d.highest, to[1]);
+}
+
+// A level in the middle, the highest, and that of the boot: set, read back and
+// measured. The middle one has to be what the table says. The highest may be
+// less, since the firmware has its own limits, but not less than the middle.
+unsigned SurfaceCPU::prove(unsigned n)
+{
+    auto &g = governor[n];
+    const unsigned first = n * cores / clusters, end = first + cores / clusters, was = g.at;
+    const unsigned places[3] = {g.least(2000), g.count - 1, was};
+    unsigned bad = 0, middle = 0;
+    for (unsigned k = 0; k < 3; ++k) {
+        const unsigned why = set(n, places[k]), want = g.mhz[places[k]];
+        unsigned slow = ~0u, fast = 0, back = 0;
+        // How long the change takes is not known: look again after 5, 10, 20 and 40 ms.
+        for (unsigned ms = 5; ms <= 40; ms *= 2) {
+            IOSleep(ms);
+            back = current(n);
+            if (!measureAll(first, end)) return NoCore;
+            slow = ~0u;
+            fast = 0;
+            for (unsigned i = first; i < end; ++i) {
+                if (mhz[i] && mhz[i] < slow) slow = mhz[i];
+                if (mhz[i] > fast) fast = mhz[i];
+            }
+            if (why || (slow >= want - want / 16 && fast <= want + want / 16)) break;
+        }
+        log.line("Surface M61 cputrial n=%u place=%u want=%u back=%u slow=%u fast=%u why=%u\n",
+                 n, places[k], want, back, slow, fast, why);
+        if (why) { if (!bad) bad = why; continue; }
+        g.at = places[k];
+        if (k == 0) {
+            middle = fast;
+            if (fast < want - want / 16 || fast > want + want / 16) bad = WrongClock;
+        } else if (k == 1 && (fast < middle || fast > want + want / 16) && !bad) bad = NoGain;
+    }
+    return bad;
+}
+
+// The way without a message, if it is the one that is known here.
+bool SurfaceCPU::fast(unsigned n)
+{
+    const uint32_t which[2] = {n, Scmi::SetLevel};
+    unsigned w[10]{};
+    const unsigned why = ask(Scmi::Fast, which, 2);
+    for (unsigned i = 0; i < 10 && i < answer.count; ++i) w[i] = answer.w[i];
+    log.line("Surface M61 cpufast n=%u why=%u status=%u count=%u w0=%u w1=%u w2=%u w3=%u w4=%u w5=%u w6=%u w7=%u w8=%u w9=%u\n",
+             n, why, answer.status, answer.count, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9]);
+    return channel.fits(answer);
+}
+
+// What the next start is to find.
+void SurfaceCPU::remember()
+{
+    if (!known) mark(noFast ? "nofast" : "ok");
+    known = true;
+}
+
+// How much of the time since the last call the busiest core of each cluster has
+// worked, in percent. False: the kernel's account makes no sense.
+bool SurfaceCPU::load(unsigned (&busy)[clusters])
+{
+    const uint64_t now = mach_absolute_time(), wall = now - looked;
+    const bool first = !looked;
+    bool right = true;
+    for (auto &b : busy) b = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        uint64_t total = 0;
+        auto *core = static_cast<uint8_t *>(processor_array[i]);
+        if (!core) return false;
+        recount_processor_usage(core + recountAt, usage, &total);
+        const uint64_t rest = total - idle[i];
+        idle[i] = total;
+        if (first) continue;
+        // The core's own clock reads may be a little apart from this one's.
+        if (rest > wall + wall / 4 + timer / 500) {
+            right = false;
+            oddCore = i;
+            oddRest = unsigned(rest * 1000000 / timer);
+            oddWall = unsigned(wall * 1000000 / timer);
+        }
+        const unsigned share = rest >= wall ? 0 : unsigned((wall - rest) * 100 / wall);
+        unsigned &most = busy[i * clusters / cores];
+        if (share > most) most = share;
+    }
+    looked = now;
+    return right;
+}
+
+void SurfaceCPU::record(unsigned n)
+{
+    log.line("Surface M61 cpugov n=%u at=%u sets=%u fails=%u slowest=%u frames=%u drain=%u supply=%u steps=%u percent=%u\n",
+             n, surface6::uptimeMs(), sets, fails, slowest, shownFrames, shared ? surface6::Shared::read(shared->drain) : 0,
+             power.supply, power.steps, shared ? surface6::Shared::read(shared->percent) : 0);
+    for (unsigned c = 0; c < clusters; ++c) {
+        auto &t = tally[c];
+        const auto &g = governor[c];
+        log.line("Surface M61 cputime n=%u cluster=%u mean=%u now=%u allowed=%u decic=%u low=%u middle=%u high=%u most=%u\n",
+                 n, c, t.samples ? t.busy / t.samples : 0, g.mhz[g.at], g.mhz[g.cap],
+                 celsius[c] == surface6::Tsens::none ? 0u : unsigned(celsius[c] < 0 ? 0 : celsius[c]), t.ms[0], t.ms[1], t.ms[2], t.ms[3]);
+        t = {};
+    }
+}
+
+// Until something fails; returns why.
+unsigned SurfaceCPU::govern()
+{
+    using surface6::uptimeMs;
+    const unsigned begin = uptimeMs();
+    unsigned busy[clusters], strange = 0, inRow = 0, last = begin, told = begin, warmth = 0, clocked = begin, clocks = 0;
+    (void)load(busy);
+    for (;;) {
+        const bool rest = frames.last == 0 || uptimeMs() - frames.last > 1000;
+        IOSleep(rest && tally[0].samples && busy[0] < 20 && busy[1] < 20 ? 20 : 8);
+        const bool right = load(busy);
+        strange = right ? 0 : strange + 1;
+        if (strange == 50) return BadAccount;
+        if (!right) continue;
+        const unsigned now = uptimeMs(), passed = now - last;
+        last = now;
+        shownFrames = shared ? surface6::Shared::read(shared->frames) : 0;
+        const bool moving = frames.look(shownFrames, now);
+        power.look(shared);
+        const bool warm = now - warmth >= 500;
+        if (warm) warmth = now;
+        for (unsigned n = 0; n < clusters; ++n) {
+            auto &g = governor[n];
+            if (warm) g.heat(celsius[n] = surface6::Tsens::hottest(heat[n].tm, heat[n].rom, 1, 12));
+            auto &t = tally[n];
+            t.busy += busy[n];
+            ++t.samples;
+            const unsigned is = g.mhz[g.at];
+            t.ms[is < 1500 ? 0 : is < 2500 ? 1 : is < 3450 ? 2 : 3] += passed;
+            const unsigned want = g.next(busy[n], moving, power, now);
+            if (want == g.at || !governed[n]) continue;
+            if (const unsigned why = set(n, want)) {
+                ++fails;
+                if (++inRow == 5) return why;
+            } else {
+                ++sets;
+                inRow = 0;
+                g.at = want;
+            }
+        }
+        if (now - begin >= 60000) remember();
+        if (now - told >= (records < 90 ? 10000u : 60000u)) {
+            told = now;
+            record(++records);
+        }
+        if (clocks < 10 && now - clocked >= 60000) {
+            clocked = now;
+            ++clocks;
+            if (!clock()) return NoCore;
+        }
+    }
+}
+
+void SurfaceCPU::run()
+{
+    bin = ~0u;
+    if (log.find(5)) shared = log.shared();
+    unsigned wanted = 1;
+    if (PE_parse_boot_argn("surface-cpu", &wanted, sizeof(wanted)) && !wanted) return tell(Off, 0);
+    for (; !surface6::DataVolume::mounted(true); ++waited) {
+        if (waited == 600) return tell(NoVolume, 0);
+        IOSleep(100);
+    }
+    char word[surface6::DataNote::size + 1];
+    const int err = surface6::DataNote::read(note, word);
+    known = !err && !strncmp(word, "ok", 2);
+    // The last start has got through all but the second cluster's way.
+    noFast = !err && (!strncmp(word, "fast", 4) || !strncmp(word, "nofast", 6));
+    if (noFast) { mark("nofast"); step = 0; known = true; }
+    uint64_t hz;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    timer = unsigned(hz);
+    const unsigned most = unsigned(ml_get_cpu_count());
+    count = most < cores ? most : cores;
+    // What the firmware runs the cores at, before anybody asks it for something.
+    governor[0].at = governor[1].at = ~0u;
+    if (!clock()) return tell(Stopped, NoCore);
+    // The first letter says where the last start ended.
+    if (!known && err != ENOENT) return tell(Skipped, err ? 0 : unsigned(uint8_t(word[0])));
+    for (unsigned i = 0; i < cores; ++i)
+        if (count != cores || work[i].place >> 16 != i * clusters / cores) return tell(Stopped, BadPlace);
+    if (!known && !mark("ask")) return tell(NoVolume, 1);
+    fuse();
+    const bool answered = levels();
+    tell(answered ? Read : Stopped, answer.why);
+    if (!answered) return;
+    if (!clock()) return tell(Stopped, NoCore);
+    for (unsigned n = 0; n < clusters; ++n) {
+        const unsigned now = of[n].place(booted[n]);
+        if (!of[n].usable() || now == of[n].count) {
+            tell(Stopped, BadTable);
+            if (!known) mark("ok");     // asking has done no harm
+            return;
+        }
+        governor[n].table(of[n].count, of[n].khz, now);
+        heat[n].tm.open(surface6::Tsens::tmOf(2 * n), 0x1000);
+        heat[n].rom.open(surface6::Tsens::srotOf(2 * n), 0x1000);
+    }
+    if (!known && !mark("set")) return tell(NoVolume, 2);
+    unsigned why = 0;
+    limits(0);
+    governed[0] = !(why = prove(0));
+    if (!noFast && fast(1)) {
+        if (!known && !mark("fast")) return tell(NoVolume, 3);
+        if (second.open(surface6::FastChannel::second, 0x1000, true)) {
+            direct[1] = true;
+            const unsigned no = prove(1);
+            governed[1] = !no;
+            if (no) why = no;
+        }
+    }
+    log.line("Surface M61 cpuruns first=%u second=%u nofast=%u why=%u\n", governed[0], governed[1], noFast, why);
+    if (governed[0] || governed[1]) {
+        tell(Governs, 0);
+        why = govern();
+    } else {
+        if (!why) why = NotSet;
+        remember();         // the machine has survived it, and the next start will find the same
+    }
+    // Left as the boot had them, or as near as can be told.
+    for (unsigned n = 0; n < clusters; ++n) if (n == 0 || direct[n]) (void)set(n, of[n].place(booted[n]));
+    if (why == BadAccount) log.line("Surface M61 cpuaccount core=%u rest=%u wall=%u\n", oddCore, oddRest, oddWall);
+    tell(Stopped, why);
+    (void)clock();
+}
+
+extern "C" kern_return_t surface_cpu_start(kmod_info_t *, void *) { return KERN_SUCCESS; }
+extern "C" kern_return_t surface_cpu_stop(kmod_info_t *, void *) { return KERN_FAILURE; }

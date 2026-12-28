@@ -49,13 +49,18 @@ struct Votes {
     // operating point of the device tree, with the memory bandwidth of each,
     // and votes for the highest when the GMU starts. These are the points of
     // glymur.dtsi that every speed bin has, up to the nominal corner: kHz,
-    // RPMh level, peak kB/s. Adaptive clocking (ACD) is not enabled here; its
-    // table is optional for Linux too.
-    struct Point { unsigned khz, level, kbps; };
-    static constexpr unsigned mostLevels=6;
+    // RPMh level, peak kB/s.
+    // 27.3-0.0.3: and the setting of the adaptive clock (ACD), the
+    // qcom,opp-acd-level of each point since Linux b6ff8cec8aaa. It stretches the
+    // clock while the voltage dips. The two lowest points have none.
+    struct Point { unsigned khz, level, kbps, adaptive; };
+    // 27.3-0.0.4: up to 1350 MHz, the last point that every speed bin has. The fuse
+    // of this Surface reads 0 (27.3-0.0.3), a bin that Linux gives 1700 MHz too.
+    static constexpr unsigned mostLevels=9;
     static constexpr Point points[mostLevels]={
-        {310000,56,2136719},{410000,64,6074219},{572000,128,12449219},
-        {760000,192,12449219},{820000,224,16500000},{915000,256,16500000}};
+        {310000,56,2136719,0},{410000,64,6074219,0},{572000,128,12449219,0xe02d5ffd},
+        {760000,192,12449219,0xc0285ffd},{820000,224,16500000,0xa82e5ffd},{915000,256,16500000,0x882d5ffd},
+        {1070000,320,16500000,0x882b5ffd},{1185000,384,16500000,0x882a5ffd},{1350000,416,18597657,0x882a5ffd}};
     // perf: the words of the message; levels: the rows after the off row
     // (those the command database has a corner for); bwOf: the row of the
     // bandwidth table that goes with a level; gx, dep: the votes of a level.
@@ -70,6 +75,16 @@ struct Votes {
     // with this chip. So the first step is a small one.
     static constexpr unsigned startLevel=3;
     unsigned start() const { return levels<startLevel ? levels:startLevel; }
+    // The message that carries the settings (a6xx_hfi.h: a6xx_hfi_acd_table, as
+    // a6xx_gmu_acd_probe fills it): version, a bit for each row that has one,
+    // counted with the off row, one word a row, how many, and these in order.
+    static constexpr unsigned adaptiveWords=5+16*2;
+    unsigned adaptive(unsigned (&w)[adaptiveWords]) const {
+        memset(w,0,sizeof(w));
+        w[1]=1; w[3]=1;
+        for (unsigned i=1;i<=levels;i++) if (points[i-1].adaptive) {w[2]|=1u<<i; w[5+w[4]++]=points[i-1].adaptive;}
+        return w[4];
+    }
     struct Entry {
         const uint8_t *data = nullptr;
         unsigned size = 0, addr = 0;
@@ -201,7 +216,7 @@ struct Queue {
     // Response header, echoed command, status and up to 16 payload words.
     static constexpr unsigned maxReply=19;
     unsigned reply[maxReply]{}, captured=0;
-    unsigned seq=0, error=0, ack=0, reason=0, echo=0, publish=0;
+    unsigned seq=0, error=0, ack=0, reason=0, echo=0, publish=0, after=0;
     void init(unsigned *base) {
         memset(base,0,4*page);
         base[1]=168; base[2]=6; base[3]=12; base[4]=base[5]=3;
@@ -255,9 +270,17 @@ struct Queue {
         // use the common ID 0x7e. The sequence belongs to the inner header.
         if (((ack>>16)&15)!=1 || (id!=0x7e && id!=(request&255))) {reason=5;return -1;}
         if (!request || (echo&0xfff000ff)!=(request&0xfff000ff)) {reason=6;return -1;}
+        after=(at+((words+3)&~3u))&1023;
         if (error) {reason=7;return -1;}
-        q[10]=(at+((words+3)&~3u))&1023;
+        q[10]=after;
         return 1;
+    }
+    // The firmware has answered the last request with an error, and only that:
+    // the answer is taken out of the queue, and the next request can be sent.
+    bool refused(unsigned *base) {
+        if (reason!=7) return false;
+        base[18+10]=after;
+        return true;
     }
 };
 

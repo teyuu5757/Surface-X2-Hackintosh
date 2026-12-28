@@ -35,6 +35,7 @@ TABLET = {
     "SurfaceBluetooth": "drivers/bluetooth/SurfaceBluetooth.cpp",
     "SurfaceTouch": "drivers/touch/SurfaceTouch.cpp",
     "SurfaceRadio": "drivers/wifi/SurfaceRadio.cpp",
+    "SurfaceCPU": "drivers/cpu/SurfaceCPU.cpp",
     "SurfaceJournal": "diagnostics/SurfaceJournal.cpp",
 }
 TABLET_BUNDLES = tuple("org.surfacedarwin.driver." + unit for unit in TABLET)
@@ -106,14 +107,16 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")
-        add("platform", "Window.h X1EPlatformShared.h SurfacePlatform.cpp Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h Evidence.h Timeline.h Version.h version.py")
+        add("platform", "Window.h Aoss.h X1EPlatformShared.h SurfacePlatform.cpp Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h Shared.h Tsens.h Evidence.h Timeline.h Version.h version.py")
         add("platform/acpi", "SamAcpi.h TabletAcpi.h")
         add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h WifiRam.h WifiReserve.h WifiHandoff.h")
         add("platform/sam", "SurfaceSAM.cpp Sam.h Uart.h UartKernel.h")
         add("platform/smmu", "WifiStage2.h")
         add("boot", "SamBoot.h patches/surface-sam/0001-sam-evidence.patch")
         add("diagnostics", "Journal.h SurfaceJournal.cpp")
+        add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomQmp.c QcomQmp.h")
         add("drivers/battery", "X1EBatteryPolicy.h")
+        add("drivers/cpu", "SurfaceCPU.cpp Scmi.h CpuScale.h")
         add("drivers/bluetooth", "SurfaceBluetooth.cpp BluetoothIdentity.h Bluetooth.h BluetoothDriver.h BluetoothService.h BluetoothDiscovery.h "
             "X1EBtTty.c X1EBtTty.h X1EBtH4.c X1EBtH4.h")
         add("drivers/display", "SurfacePanel.cpp SurfacePanel.h DisplayStats.h Panel.h PanelDriver.h DisplayMap.h X1EBacklight.h X1EEdpAux.h")
@@ -138,7 +141,8 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
             result.update(firmware)
             for folder, listed in (("platform/acpi", "AdrenoProbe.h"),
                                    ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuBlit.h "
-                                    "GpuMetal.h MetalBridge.h MetalClient.h firmware.py"),
+                                    "GpuMetal.h GpuScale.h GpuLadder.h GpuNative.h NativeClient.h NativeService.h ScanStore.h "
+                                    "SurfaceGPU.cpp SurfaceGPU.h MetalBridge.h MetalClient.h firmware.py"),
                                    ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h RateDriver.h")):
                 for name in listed.split():
                     result[folder + "/" + name] = kc.digest(ROOT / folder / name)

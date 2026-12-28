@@ -75,6 +75,19 @@ FIELDS = {
     "wifiair": "scans channels air longest wait waitmost country spared",
     "rate": "state why hz start milli back underrun tries at",
     "ratelink": "total begin active route latch atline",
+    "cpu": "state step why scmi offers bin waited at",
+    "cpudomain": "n why offers sustained top count left",
+    "cpulimits": "n highest lowest start",
+    "cpuraised": "n why status was now",
+    "cputrial": "n place want back slow fast why",
+    "cpufast": "n why status count w0 w1 w2 w3 w4 w5 w6 w7 w8 w9",
+    "cpuaccount": "core rest wall",
+    "cpuruns": "first second nofast why",
+    "cpugov": "n at sets fails slowest frames drain supply steps percent",
+    "cputime": "n cluster mean now allowed decic low middle high most",
+    "cpulevels": "n from a0 a1 a2 a3 a4 a5 a6 a7 k0 k1 k2 k3 k4 k5 k6 k7",
+    "cpuplace": "timer p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11",
+    "cpuclock": "round at set0 set1 c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11",
     "network": "driver code scans bss connection auth attached server",
     "wcn": "boot current",
     "bridge": "route bases id klass header buses cap ltssm reason slot",
@@ -122,6 +135,11 @@ RATE = ("not-started", "waits-for-volume", "stays", "changing", "changed", "take
 RATE_WHY = ("fine", "asked-for-60", "earlier-start-unconfirmed", "no-note", "no-map", "interface-off", "other-timing",
             "early-fetch", "other-route", "other-link", "other-blank", "busy", "no-edge", "not-latched",
             "read-back", "underrun", "wrong-rate", "too-late", "publish")
+# drivers/cpu/SurfaceCPU.cpp and Scmi.h
+CPU_STATE = ("waits", "no-volume", "skipped", "read", "clocks-measured", "stopped", "governs", "off")
+SCMI = ("fine", "busy", "silent", "broken", "short", "odd", "denied", *[None]*9,
+        "bad-table", "wrong-clock", "highest-below-middle", "bad-idle-account", "core-silent", "cores-elsewhere", "not-set")
+SUPPLY = ("external", "battery", "nearly-empty")
 PCI_POINTS = ("unknown", "armed", "before-reset", "after-reset", "msi-on", "rom-stable",
               "before-doorbell", "submitted", "reply", "ready-mmio", "cleanup")
 AREAS = ("unknown", "first-page", "first-segment-tail", "msi-page", "other")
@@ -183,7 +201,7 @@ def decode(message):
         if row["countbits"] > 16 or row["countat"] > 65533*8:
             return None
     elif tag == "revision":
-        if row["build"] not in (5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20):
+        if row["build"] not in (5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22):
             return None
     elif tag == "display":
         if row["snapshot"] > 1:
@@ -389,6 +407,33 @@ def decode(message):
         if row["state"]>=len(RATE) or row["why"]>=len(RATE_WHY) or row["hz"] not in (60,120):
             return None
         row["result"], row["reason"] = RATE[row["state"]], RATE_WHY[row["why"]]
+    elif tag == "cpu":
+        # WHY is the first letter of the note when a start skips the probe, and a step without a volume.
+        if row["state"]>=len(CPU_STATE) or row["step"]>4 or (row["state"]>2 and row["why"]>=len(SCMI)):
+            return None
+        row["result"] = CPU_STATE[row["state"]]
+        row["reason"] = SCMI[row["why"]] if row["state"]>2 else row["why"]
+        row["gpu_bin"] = None if row["bin"]==0xffffffff else row["bin"]
+    elif tag == "cpudomain":
+        if row["n"]>1 or row["why"]>=len(SCMI) or row["count"]>32:
+            return None
+        row["reason"] = SCMI[row["why"]]
+    elif tag == "cputrial":
+        if row["n"]>1 or row["place"]>=32 or row["slow"]>row["fast"] or row["why"]>6:
+            return None
+    elif tag == "cpugov":
+        if row["supply"]>2 or row["steps"]>6 or row["percent"]>100:
+            return None
+        row["power"]=SUPPLY[row["supply"]]
+    elif tag == "cputime":
+        if row["cluster"]>1 or row["mean"]>100 or row["now"]>6000 or row["decic"]>1500:
+            return None
+    elif tag == "cpulevels":
+        if row["n"]>1 or row["from"]%8 or row["from"]>24:
+            return None
+    elif tag == "cpuclock":
+        if not 1<=row["round"]<=60 or max(row[f"c{i}"] for i in range(12))>10000:
+            return None
     elif tag == "btsecurity":
         if row["smperr"]>255:
             return None
@@ -824,7 +869,7 @@ def summaries(rows):
                               wifi_started=w["stage"]==16, wifi_scan=bool(net.get("scans")),
                               wifi_bss_seen=bool(net.get("bss")),
                               wifi_client=bool(net.get("auth") and net.get("server") and net.get("attached")))
-                if record.get("revision",{}).get("build") in (15,16,17,18,19,20):
+                if record.get("revision",{}).get("build") in (15,16,17,18,19,20,21,22):
                     uc = record.get("wifiuc")
                     results = record.get("wifilist")
                     join = record.get("wifijoin")
@@ -841,7 +886,7 @@ def summaries(rows):
                     if join:
                         checks.update(wifi_join_requested=bool(join["joins"]),
                                       wifi_link_seen=bool(join["linked"] or net.get("connection")==6))
-                if record.get("revision",{}).get("build") in (12,13,14,15,16,17,18,19,20) and "startup" in record:
+                if record.get("revision",{}).get("build") in (12,13,14,15,16,17,18,19,20,21,22) and "startup" in record:
                     start=record["startup"]
                     load=record.get("download",{})
                     pre=record.get("preflight",{})
@@ -857,7 +902,7 @@ def summaries(rows):
                         checks["wifi_first_readback"]=bool(delivery["reread"]&1)
                         checks["wifi_first_programmed"]=delivery["txmatch"]==7 and "bhi-submit" in steps
                         checks["wifi_image_readback"]=bool(delivery["reread"]&2)
-                    if record["revision"]["build"] in (14,15,16,17,18,19,20):
+                    if record["revision"]["build"] in (14,15,16,17,18,19,20,21,22):
                         if "eventq" in record:
                             q=record["eventq"]
                             checks["wifi_smmu_fault_seen"]=True if q["matched"] else (
@@ -1004,7 +1049,7 @@ def journals(data):
                                                    b"Surface M61 loaded\nSurface M61 revision build=13\n",
                                                    b"Surface M61 loaded\nSurface M61 revision build=14\n",
                                                    b"Surface M61 loaded\nSurface M61 revision build=15\n",
-                                                   *(b"Surface M61 loaded\nSurface M61 revision build=%d\n" % n for n in (16,17,18,19,20)))):
+                                                   *(b"Surface M61 loaded\nSurface M61 revision build=%d\n" % n for n in (16,17,18,19,20,21,22)))):
                 continue
             for raw in data.splitlines(keepends=True):
                 if raw.startswith(b"Surface M61 ") and raw.endswith(b"\n"):

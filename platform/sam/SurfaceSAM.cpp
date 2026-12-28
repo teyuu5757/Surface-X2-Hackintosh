@@ -187,6 +187,11 @@ void SurfaceSAM::monitor()
             const bool edge = samples && lastAC != v.external;
             const bool tell = samples < 3 || failures || edge || v.state != lastState ||
                              v.percent != lastPercent || samples % 5 == 0;
+            // For the clocks (Shared.h). The sign of the current says which way it flows.
+            if (auto *s = log.shared()) {
+                const int ma = v.current.valid ? v.current.milliamps : 0;
+                s->power(v.external, v.percent, ma < 0 ? unsigned(uint64_t(-int64_t(ma)) * v.mv / 1000) : 0, surface6::uptimeMs());
+            }
             if (edge) ++changes;
             if (!samples || edge) history = ((history << 1) | unsigned(v.external)) & 7;
             ++samples;

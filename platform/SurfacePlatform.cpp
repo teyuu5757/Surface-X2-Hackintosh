@@ -33,6 +33,7 @@ private:
     surface6::ClockVotes votes;
     IOLock *logLock;
     surface6::LogStore log;
+    surface6::Shared shared;            // zero from OSObject's allocation
 };
 OSDefineMetaClassAndStructors(SurfacePlatform, IOService)
 
@@ -121,6 +122,11 @@ IOReturn SurfacePlatform::callPlatformFunction(const OSSymbol *name, bool wait, 
         room = log.take(static_cast<char *>(a), room);
         *static_cast<unsigned *>(c) = log.dropped;
         IOLockUnlock(logLock);
+        return kIOReturnSuccess;
+    }
+    if (name && name->isEqualTo(surface6::PlatformClient::shareCall)) {
+        if (!a || b || c || d) return kIOReturnBadArgument;
+        *static_cast<surface6::Shared **>(a) = &shared;
         return kIOReturnSuccess;
     }
     return IOService::callPlatformFunction(name, wait, a, b, c, d);

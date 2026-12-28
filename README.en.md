@@ -36,7 +36,7 @@ There is no virtual machine: XNU starts from the Surface's own UEFI and drives t
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Latest version** | `27.3-0.0.2`, run on the Surface on 2026-12-28 |
+| **Latest version** | `27.3-0.0.6`, run on the Surface on 2026-12-29 |
 
 ## What works
 
@@ -44,15 +44,15 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 
 | Feature | State | Details |
 | --- | --- | --- |
-| Starting up | Works | From an external Samsung T5. The display is lit 33–36 s after the kernel starts |
-| Processor and memory | Works | All 12 cores. macOS gets 12 of the 16 GB. No frequency scaling |
-| Graphics | Works, with pauses | WindowServer and apps use the GPU, at up to 572 MHz. See [Dragging a window](#dragging-a-window) |
+| Starting up | Works | From an external Samsung T5. The display is lit 33–38 s after the kernel starts |
+| Processor and memory | Works | All 12 cores. macOS gets 12 of the 16 GB. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores, measured in one start |
+| Graphics | Works, with pauses | WindowServer and apps use the GPU, whose clock follows load and temperature, up to 1350 MHz. See [Dragging a window](#dragging-a-window) |
 | Internal display | Works | 2880 × 1920 at 120 or 60 Hz, chosen in System Settings |
 | Touch | Works | One finger, as a pointer. The pen is not tested |
 | Brightness | Works | Adjusting it by hand has not been checked again since the driver changed in rc32 |
 | Battery and temperatures | Works | Charge level, charger connected or not. Battery life is not tested |
-| Wi-Fi | Works | Finds and joins networks. `27.3-0.0.2` fixes that it often did not connect by itself after the start, measured in one start. Long transfers are not tested |
-| Bluetooth | Partly | Receives the advertisements of nearby devices. Searching in System Settings and pairing have not succeeded yet |
+| Wi-Fi | Works | Finds and joins networks. `27.3-0.0.2` fixes that it often did not connect by itself after the start, and it has done so in the starts since. Long transfers are not tested |
+| Bluetooth | Partly | Receives the advertisements of nearby devices, and a search gets replies. Pairing is not tested |
 | USB | Partly | The startup disk, and a mouse on a hub at the other port. A keyboard is not tested |
 
 **Not working yet:** sleep and wake, speakers and microphones, cameras, the internal SSD, the keyboard cover and its trackpad, automatic rotation, external displays, USB4, video decoding in hardware and the NPU. Early work on sound and the cameras is on a branch of its own and not merged.
@@ -61,14 +61,14 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 
 Measured with [`SurfaceDrag`](diagnostics/drag.m), which moves a window by itself for 15 seconds.
 
-| | 60 Hz (27.3-0.0.1) | 120 Hz (27.3-0.0.2) | Goal at 60 Hz |
+| | 60 Hz (27.3-0.0.1) | 120 Hz (27.3-0.0.6) | Goal at 60 Hz |
 | --- | ---: | ---: | ---: |
-| Average | 59.5 FPS | 86.6 FPS | ≥ 55 |
-| 95 % of frames within | 17.1 ms | 25.1 ms | ≤ 21 |
-| 99 % of frames within | 17.9 ms | 34.1 ms | ≤ 35 |
-| Slowest 1 % of frames | 35.9 FPS | 26.7 FPS | ≥ 42.7 |
+| Average | 59.5 FPS | 115.7 FPS | ≥ 55 |
+| 95 % of frames within | 17.1 ms | 8.8 ms | ≤ 21 |
+| 99 % of frames within | 17.9 ms | 16.9 ms | ≤ 35 |
+| Slowest 1 % of frames | 33.4 FPS | 44.8 FPS | ≥ 42.7 |
 
-At 120 Hz there are more frames, but they come less evenly: the GPU needs 9.5 ms for one, more than the 8.35 ms of 120 Hz. At 60 Hz a few pauses of up to 50 ms remain, and the slowest 1 % was between 29 and 36 FPS in the last versions. In half of them WindowServer hands over its frame late, and in the others the test itself moves the window late.
+At 120 Hz the average rose from 86.6 to 108.8 FPS when the GPU went from 572 to 1350 MHz, and to 115.7 FPS when the CPU's clock followed the load too. About 3 % of the frames still miss one refresh, and the longest pause was about 50 ms. At 60 Hz a few pauses of up to 50 ms remain, and the slowest 1 % was between 28 and 33 FPS in the last versions. In half of them WindowServer hands over its frame late, and in the others the test itself moves the window late.
 
 ## How it works
 

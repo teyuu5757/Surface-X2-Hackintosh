@@ -25,6 +25,7 @@ LIMITS = {
     "org.surfacedarwin.driver.SurfaceBluetooth": 1280,
     "org.surfacedarwin.driver.SurfaceTouch": 1888,      # as it was inside the SAM's; it may not grow
     "org.surfacedarwin.driver.SurfaceRadio": 1280,
+    "org.surfacedarwin.driver.SurfaceCPU": 1280,
     "org.surfacedarwin.driver.SurfaceJournal": 1280,
 }
 

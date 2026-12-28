@@ -9,12 +9,14 @@
 #include <libkern/c++/OSNumber.h>
 #include "ClockVotes.h"
 #include "LogStore.h"
+#include "Shared.h"
 #include "handoff/WifiRam.h"
 
 namespace surface6 {
 struct PlatformClient {
     static constexpr const char *mapCall = "SurfacePlatformMap", *clockCall = "SurfacePlatformClocks",
-                          *logCall = "SurfacePlatformLog", *drainCall = "SurfacePlatformLines";
+                          *logCall = "SurfacePlatformLog", *drainCall = "SurfacePlatformLines",
+                          *shareCall = "SurfacePlatformShared";
     IOService *service = nullptr;
 
     // Never from start(): it may wait.
@@ -54,6 +56,13 @@ struct PlatformClient {
     {
         return service && service->callPlatformFunction(drainCall, false, out, &room, &dropped, nullptr) ==
                kIOReturnSuccess ? room : 0;
+    }
+    // 27.3-0.0.4: stays valid, since the platform's driver never leaves. Null without one.
+    Shared *shared() const
+    {
+        Shared *at = nullptr;
+        return service && service->callPlatformFunction(shareCall, false, &at, nullptr, nullptr, nullptr) ==
+               kIOReturnSuccess ? at : nullptr;
     }
     void close() { OSSafeReleaseNULL(service); }
 private:

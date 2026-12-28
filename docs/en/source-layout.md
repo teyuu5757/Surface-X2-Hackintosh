@@ -34,6 +34,9 @@ M numbers are kept for the roadmap, milestones, Git history and tags, test recor
 - `diagnostics/SurfaceJournal.cpp` writes the tablet's journal for SAM, Bluetooth, touch and the radio check, each of which is a driver of its own.
 - `drivers/usb/SurfaceHost.cpp` handles both USB and the storage mapping of the boot disk.
 - `drivers/gpu/SurfaceGPU.cpp` is the GPU's own service and starts its worker thread. It is linked into the display's extension, because the two share one structure (`SurfaceGPU.h`).
+- `drivers/cpu/` is the CPU's clock: the driver and its self-test (`SurfaceCPU.cpp`), the choice of a level by load (`CpuScale.h`) and the protocol to the power processor (`Scmi.h`).
+- `platform/Shared.h` has what the clocks need to know from other drivers, frames and power, and `platform/Tsens.h` reads the chip's temperature sensors.
+- `drivers/gpu/GpuLadder.h` decides which rows of the GPU's frequency table may be used, and `platform/Aoss.h` sends a message to the always-on processor.
 - `drivers/display/SurfacePanel.cpp` handles the panel's brightness and the touch driver's requests, apart from the display's driver in the same extension.
 
 ## Upstream code

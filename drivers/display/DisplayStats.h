@@ -31,4 +31,8 @@ struct DisplayStats {
     }
 };
 extern DisplayStats displayStats;       // SurfaceDisplay.cpp
+// 27.3-0.0.4. What the platform's driver keeps for the clocks (platform/Shared.h);
+// null until RateDriver.h has found it. SurfaceDisplay.cpp.
+struct Shared;
+extern Shared *shared;
 } // namespace surface6

@@ -38,6 +38,13 @@ int main() {
     const int up[]={740,751,801,851,901,951};const unsigned rows[]={6,5,4,3,2,1};
     for (unsigned i=0;i<6;i++) assert(run(60,up[i])==rows[i]);
     assert(run(60,930)==1 && run(60,919)==2 && run(60,871)==2 && run(60,869)==3 && run(60,721)==5 && run(60,719)==6);
+    // 27.3-0.0.4: the three rows above, each only when it is cooler still.
+    {
+        constexpr unsigned all[]={0,310000,410000,572000,760000,820000,915000,1070000,1185000,1350000};
+        const int warm[]={620,661,691,721,751};const unsigned row[]={9,8,7,6,5};
+        Governor n;for (unsigned i=0;i<5;i++) {now+=60000;n.level=n.next(50000,60000,now,warm[i],9,all);assert(n.level==row[i]);}
+        now+=60000;assert(n.next(50000,60000,now,629,9,all)==9 && n.next(50000,60000,now,400,6,all)==6);
+    }
     // The sensor goes away while hot: the safe row; back again, by its own temperature.
     assert(run(60,960)==1 && run(60,Heat::none)==3 && run(60,960)==1 && run(60,400)==6);
     // Fewer rows in the table, none at all, an empty window.

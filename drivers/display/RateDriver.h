@@ -17,6 +17,8 @@
 #include "DisplayMap.h"
 #include "PanelRate.h"
 #include "../../platform/DataNote.h"
+#include "../../platform/Platform.h"
+#include "DisplayStats.h"
 #include "../../platform/Timeline.h"
 #include "../../platform/Version.h"
 #include "../../platform/Window.h"
@@ -156,6 +158,10 @@ private:
 
     void run()
     {
+        // Before anything that may take a while, or end this: the clocks wait for it.
+        PlatformClient platform;
+        if (platform.find(5)) __atomic_store_n(&shared, platform.shared(), __ATOMIC_RELEASE);
+        platform.close();
         if (const unsigned no = allowed()) return say(RateState::Stays, no);
         if (!open()) { close(); return say(RateState::Stays, Why::NoMap); }
         say(RateState::Changing, 0);

@@ -62,6 +62,7 @@ class AdrenoTests(unittest.TestCase):
 
     def test_frequency(self):
         self.run_host(HERE / "scale.cpp")
+        self.run_host(HERE / "ladder.cpp")
 
     def test_accelerator_owns_connection(self):
         src = (ROOT / "drivers/gpu/X1ECpuMetal.cpp").read_text()

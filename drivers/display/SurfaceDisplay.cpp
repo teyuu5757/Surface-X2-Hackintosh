@@ -157,6 +157,7 @@ struct FrameInfo {
 static_assert(sizeof(FrameInfo) == 48, "IOMFB frame notification");
 
 surface6::DisplayStats surface6::displayStats;
+surface6::Shared *surface6::shared;
 
 class SurfaceDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(SurfaceDisplay)
@@ -362,9 +363,7 @@ bool SurfaceDisplay::publishMode()
               appendNumber(scaling, "RGBLayer_MinScaleFraction", 1) &&
               appendNumber(scaling, "RGBLayer_MaxScale", 1))) break;
         char uuid[40];
-        // WindowServer keeps the user's mode by this name. Under the old one it has
-        // 60 Hz, from when there was no other, and would go back to it.
-        snprintf(uuid, sizeof(uuid), "44726F69-6456-4D00-%s-%012x", two ? "0120" : "0000", displaySerial);
+        snprintf(uuid, sizeof(uuid), "44726F69-6456-4D00-0000-%012x", displaySerial);
         bool external = true;
 #ifdef M6_TABLET
         external = !panelVerified;
@@ -897,6 +896,7 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
         clock_get_uptime(&now);
         absolutetime_to_nanoseconds(now-before, &ns);
         surface6::displayStats.frame(unsigned(ns/1000), ioSurfacePixelFormat(desktop) == kFormatLosslessBGRA);
+        if (auto *s = __atomic_load_n(&surface6::shared, __ATOMIC_ACQUIRE)) surface6::DisplayStats::add(s->frames);
         // tests/system/run_desktop.py waits for this one.
         if (surface6::displayStats.frames == 1) IOLog("Surface M5 GOP first BGRA frame\n");
     }

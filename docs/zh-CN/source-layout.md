@@ -34,6 +34,9 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `diagnostics/SurfaceJournal.cpp` 替 SAM、蓝牙、触控和无线检查写日志；这几项各是独立的驱动。
 - `drivers/usb/SurfaceHost.cpp` 同时处理 USB 和启动盘的存储映射。
 - `drivers/gpu/SurfaceGPU.cpp` 是 GPU 自己的服务，启动它的工作线程。它链接在显示扩展里，因为两者共用一个结构（`SurfaceGPU.h`）。
+- `drivers/cpu/` 是 CPU 调频：驱动和自检（`SurfaceCPU.cpp`）、按负载选档位（`CpuScale.h`）、与电源处理器通信的协议（`Scmi.h`）。
+- `platform/Shared.h` 存放供调频使用的画面计数和供电状态，`platform/Tsens.h` 读取芯片的温度探头。
+- `drivers/gpu/GpuLadder.h` 决定可以使用 GPU 频率表的哪些档，`platform/Aoss.h` 向常开处理器发送消息。
 - `drivers/display/SurfacePanel.cpp` 处理面板亮度和触控驱动的请求，与同一扩展里的显示驱动分开。
 
 ## 上游代码

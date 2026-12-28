@@ -7,6 +7,10 @@
 #include "GpuImages.h"
 #include "GpuTrial.h"
 #include "GpuScale.h"
+#include "GpuLadder.h"
+#include "../../platform/Aoss.h"
+#include "../../platform/DataNote.h"
+#include "../../platform/Shared.h"
 #include "../../platform/Timeline.h"
 #include "ScanStore.h"
 #include "../display/DisplayStats.h"
@@ -314,7 +318,7 @@ struct Device {
                 k[NativeStats::Refused],k[NativeStats::RefusedWhy],k[NativeStats::Live],k[NativeStats::OwnMiB],
                 k[NativeStats::LentMiB],k[NativeStats::MostAsk]);
             // rc22: the client ahead of the GPU, frames behind their rendering, and the row of the frequency table.
-            journal.line("M7 async event=%u flying=%u submitus=%u gapus=%u waits=%u waitus=%u noroom=%u queued=%u deferred=%u held=%u swapus=%u scanus=%u lagged=%u late=%u busyus=%u snoopoff=%u level=%u votes=%u votefails=%u heat=%u mostheat=%u heatbad=%u ms1=%u ms2=%u ms3=%u ms4=%u ms5=%u ms6=%u\n",
+            journal.line("M7 async event=%u flying=%u submitus=%u gapus=%u waits=%u waitus=%u noroom=%u queued=%u deferred=%u held=%u swapus=%u scanus=%u lagged=%u late=%u busyus=%u snoopoff=%u level=%u votes=%u votefails=%u heat=%u mostheat=%u heatbad=%u ms1=%u ms2=%u ms3=%u ms4=%u ms5=%u ms6=%u ms7=%u ms8=%u ms9=%u power=%u steps=%u\n",
                 event,k[NativeStats::Flying],Broker::read(k[NativeStats::SubmitUs]),Broker::read(k[NativeStats::GapUs]),
                 Broker::read(k[NativeStats::Waits]),Broker::read(k[NativeStats::WaitUs]),k[NativeStats::NoRoom],
                 Broker::read(k[NativeStats::Queued]),Broker::read(k[NativeStats::Deferred]),Broker::read(k[NativeStats::Held]),
@@ -323,7 +327,8 @@ struct Device {
                 b.trace.data ? b.trace.data->view.snoopOff:0u,k[NativeStats::Level],k[NativeStats::Votes],k[NativeStats::VoteFails],
                 k[NativeStats::Heat],k[NativeStats::MostHeat],k[NativeStats::HeatBad],
                 k[NativeStats::LevelMs],k[NativeStats::LevelMs+1],k[NativeStats::LevelMs+2],k[NativeStats::LevelMs+3],
-                k[NativeStats::LevelMs+4],k[NativeStats::LevelMs+5]);
+                k[NativeStats::LevelMs+4],k[NativeStats::LevelMs+5],
+                upperMs[0],upperMs[1],upperMs[2],power.supply,power.steps);
             // rc25: who waited for whom, and what took 20 ms or more since the last record.
             journal.line("M7 wait event=%u ordered=%u orderus=%u ordermost=%u overdue=%u held=%u heldus=%u heldmost=%u queueus=%u queuemost=%u rode=%u\n",
                 event,Broker::read(k[NativeStats::LateFrames]),Broker::read(k[NativeStats::OrderUs]),Broker::read(k[NativeStats::OrderMost]),
@@ -489,12 +494,108 @@ struct Device {
             lost ? k[NativeStats::Sequence]:0u,lost ? k[NativeStats::Stamp]:0u,lost ? k[NativeStats::Done]:0u);
         journal.flush();
     }
+    // 27.3-0.0.3. The rows of the frequency table that this start may use
+    // (GpuLadder.h), and the note of them on the volume. GUARDED: the note can be
+    // read and written, and the adaptive clock is on.
+    static_assert(Ladder::base==Governor::safe && Ladder::rows==Governor::rows && Votes::mostLevels==Ladder::rows &&
+                  Votes::startLevel==Ladder::base);
+    static constexpr const char *note="surface-clock-" SURFACE_VERSION ".txt";
+    // The version whose proofs still hold: the same settings on the same machine.
+    static constexpr const char *before="surface-clock-27.3-0.0.5.txt";
+    static constexpr unsigned rowsBefore=Ladder::rows;
+    enum : unsigned { Began, Climbed, Rested, Hung, NoVote, NoAnswer, Unproven };
+    Governor governor{};
+    unsigned upperMs[Governor::rows-6]{};   // at the rows above 915 MHz: the counters of the display's record are full
+    Ladder ladder{};
+    bool guarded=false,seated=false;    // SEATED: WindowServer is the GPU's client
+    const unsigned *acd=nullptr,*acdAcks=nullptr,*levels=nullptr;   // of the trial that runs
+    unsigned counted=0;
+    // 27.3-0.0.4: on the battery at most 915 MHz, 760 MHz when it is nearly empty,
+    // and a row less for each step of the budget. Off since 27.3-0.0.5 (platform/Shared.h).
+    surface6::PowerLimit power{};
+    static unsigned powered(const surface6::PowerLimit &p) {
+        if (p.mode==p.Mains) return Governor::rows;
+        const unsigned most=p.mode==p.Low ? 4:6;
+        return most-p.steps/2>Governor::safe ? most-p.steps/2:Governor::safe;
+    }
+    unsigned top() const {
+        const unsigned most=guarded ? ladder.most():Governor::trusted,may=powered(power);
+        return most<may ? most:may;
+    }
+    __attribute__((noinline)) int save(const Ladder &to,unsigned why) {
+        char word[surface6::DataNote::size+1];
+        to.print(word);
+        const int err=surface6::DataNote::write(note,word);
+        journal.line("M7 ladder why=%u adaptive=%u proven=%u trying=%u ceiling=%u level=%u error=%u at=%u\n",why,unsigned(to.adaptive),
+            to.proven,to.trying,to.ceiling,governor.level,unsigned(err),surface6::uptimeMs());
+        journal.flush();
+        return err;
+    }
+    // Before the GPU starts. The note says that the adaptive clock is being
+    // tried before the always-on processor or the GPU's firmware hears of it; a start
+    // without a volume for the note does without, as until 27.3-0.0.2.
+    __attribute__((noinline)) bool prepareClock() {
+        unsigned waited=0;
+        for (;!surface6::DataVolume::mounted(true) && waited<200;waited++) IOSleep(100);
+        char word[surface6::DataNote::size+1];
+        const int err=surface6::DataNote::read(note,word);
+        bool use=ladder.begin(err==ENOENT ? nullptr:err ? "":word);
+        if (err==ENOENT && !surface6::DataNote::read(before,word) && ladder.inherit(word,rowsBefore)) use=true;
+        if (save(ladder,Began)) use=false;
+        unsigned why=0;
+        surface6::Aoss aoss;
+        const unsigned begin=ticks();
+        if (use) {
+            why=aoss.send("{class: gpu, res: acd, val: 1}");
+            if (why) {use=false;ladder.plain();save(ladder,NoAnswer);}
+        }
+        journal.line("M7 acd use=%u why=%u reached=%u steps=%u waited=%u read=%u us=%u\n",unsigned(use),why,
+            unsigned(aoss.reached)&15,aoss.steps,waited*100,unsigned(err),ticks()-begin);
+        journal.flush();
+        return guarded=use;
+    }
+    // What the GPU's firmware said to it, once the GPU runs.
+    __attribute__((noinline)) void answered() {
+        if (!acd) return;
+        journal.line("M7 adaptive state=%u acks=%u levels=%u\n",*acd,*acdAcks,*levels);
+        journal.flush();
+        if (guarded && *acd!=AcdOn) {
+            guarded=false;ladder.plain();save(ladder,NoAnswer);
+            surface6::Aoss aoss;
+            (void)aoss.send("{class: gpu, res: acd, val: 0}");
+        }
+        ladder.limit(*levels);
+    }
+    // Called by the service's worker, never with the lease held.
+    void climb(Broker &b,unsigned ms) {
+        auto *d=b.trace.data;
+        const unsigned done=Broker::read(d->native.v[NativeStats::Completed]),count=done-counted;
+        counted=done;
+        if (!guarded || !seated || !ladder.used(governor.level,ms,count)) return;
+        const Ladder next=ladder.next();
+        if (save(next,Climbed)) ladder.usedMs=0;
+        else ladder=next;
+    }
+    // WindowServer has left, as it does when the machine is switched off; the volume is still there.
+    void rest(Broker &b) {
+        auto *d=b.trace.data;
+        if (!d) return;
+        const bool now=Broker::read(d->nativeDesktop);
+        if (guarded && seated && !now && !Broker::read(d->native.v[NativeStats::Fail]) && ladder.rest()) save(ladder,Rested);
+        seated=now;
+    }
+    // 30 and 32 to 35: the GPU itself did not go on (GpuTrial.h, nativeLost).
+    void blame(unsigned why) {
+        if (!guarded || !(why==30 || (why>=32 && why<=35))) return;
+        ladder.lock(governor.level);
+        save(ladder,Hung);
+    }
     void heartbeat(Broker &b) {
         auto *d=b.trace.data;
         if (!d || !d->gate || !Broker::read(d->nativeRoute)) return;
         const unsigned now=ticks();
         if (Broker::read(d->native.v[NativeStats::Fail])) {
-            if (!pulse.lost) {pulse.lost=true;beat(b,Lost,d->native.v[NativeStats::LostUs]/1000);}
+            if (!pulse.lost) {pulse.lost=true;blame(d->native.v[NativeStats::Fail]);beat(b,Lost,d->native.v[NativeStats::LostUs]/1000);}
             return;
         }
         if (!Broker::read(d->nativeDesktop)) return;
@@ -555,6 +656,8 @@ struct Device {
         surface6::milestone("SurfaceAtGPUReady");
         journal.show("Surface GPU ready at %u ms\n",surface6::uptimeMs());
         governor={};tuned=tuneFailed=0;pulse={};
+        counted=0;seated=false;power={};
+        answered();
         // Keep the service open until a real suspension, shutdown, error
         // or exhaustion of the unique command-cookie range. No idle test.
         unsigned last=0,active=0,next=100,samples=0;
@@ -562,6 +665,7 @@ struct Device {
             b.serviceTicks=i;
             attach(b);
             heartbeat(b);
+            rest(b);
             unsigned s=Broker::read(b.state);
             b.endReason=Broker::serviceEnd(s,light.ends(b.dark(),Broker::read(b.suspended)),Broker::read(b.terminating));
             if (b.endReason) break;
@@ -612,21 +716,11 @@ struct Device {
             setLevel(b,Governor::safe);
             if (governor.level!=Governor::safe) IOSleep(1);
         }
+        if (guarded && !(b.trace.data && Broker::read(b.trace.data->native.v[NativeStats::Fail])) && ladder.rest()) save(ladder,Rested);
         Broker::store(b.closing,1);
     }
     // The hottest of the GPU's sensors, in tenths of a degree (GpuScale.h).
-    int temperature() {
-        if (!heat.data || !heatRom.data) return Heat::none;
-        const unsigned control=heatRom.get(Heat::control);
-        if (!Heat::known(heatRom.get(Heat::version))) return Heat::none;
-        int most=Heat::none;
-        for (unsigned i=Heat::first;i<=Heat::last;i++) {
-            const int t=Heat::decode(control,i,heat.get(Heat::status+4*i));
-            if (t>most) most=t;
-        }
-        return most;
-    }
-    Governor governor{};
+    int temperature() {return Heat::hottest(heat,heatRom,Heat::first,Heat::last);}
     unsigned tuned=0,tunedBusy=0,tuneFailed=0;
     // Off the native route the row stays where the start left it.
     void tune(Broker &b) {
@@ -657,10 +751,13 @@ struct Device {
             v[NativeStats::Heat]=unsigned(t<0 ? 0:t);
             if (v[NativeStats::MostHeat]<v[NativeStats::Heat]) v[NativeStats::MostHeat]=v[NativeStats::Heat];
         }
-        v[NativeStats::LevelMs+governor.level-1]+=wall/1000;
+        (governor.level<=6 ? v[NativeStats::LevelMs+governor.level-1]:upperMs[governor.level-7])+=wall/1000;
+        climb(b,wall/1000);
         static constexpr unsigned khz[Governor::rows+1]={0,Votes::points[0].khz,Votes::points[1].khz,Votes::points[2].khz,
-            Votes::points[3].khz,Votes::points[4].khz,Votes::points[5].khz};
-        const unsigned want=governor.next(int(busy-tunedBusy)>0 ? busy-tunedBusy:0,wall,now,t,Governor::trusted,khz);
+            Votes::points[3].khz,Votes::points[4].khz,Votes::points[5].khz,
+            Votes::points[6].khz,Votes::points[7].khz,Votes::points[8].khz};
+        power.look(__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE));
+        const unsigned want=governor.next(int(busy-tunedBusy)>0 ? busy-tunedBusy:0,wall,now,t,top(),khz);
         tuned=now ? now:1;tunedBusy=busy;
         setLevel(b,want);
     }
@@ -672,7 +769,11 @@ struct Device {
         const unsigned code=d->gate->vote(b.context,want);
         b.release();
         auto &v=d->native.v;
-        if (code) {++v[NativeStats::VoteFails];tuneFailed=1;return;}
+        if (code) {
+            ++v[NativeStats::VoteFails];tuneFailed=1;
+            if (guarded && want>Governor::safe) {ladder.lock(want);save(ladder,NoVote);}
+            return;
+        }
         ++v[NativeStats::Votes];
         v[NativeStats::Level]=governor.level=want;
     }
@@ -904,6 +1005,7 @@ struct Device {
             journal.line("M7 votes phase=%u keys=%x gfx=%x cx=%x rows=%u khz=%u bw=%u g2=%x g3=%x g4=%x g5=%x g6=%x d1=%x d2=%x d3=%x d4=%x d5=%x d6=%x\n",
                 o.phase,o.found,o.gx[1],o.cx,o.levels,o.levels ? Votes::points[o.start()-1].khz:0,o.levels ? o.bwOf[o.start()]:0,
                 o.gx[2],o.gx[3],o.gx[4],o.gx[5],o.gx[6],o.dep[1],o.dep[2],o.dep[3],o.dep[4],o.dep[5],o.dep[6]);
+            journal.line("M7 upper g7=%u g8=%u g9=%u d7=%u d8=%u d9=%u\n",o.gx[7],o.gx[8],o.gx[9],o.dep[7],o.dep[8],o.dep[9]);
             journal.line("M7 power initial=%x pll=%x fail=%x last=%x scm=%u slices=%x chip=%x gmem=%u fw=%x gx=%x\n",
                 t.power.initial,t.power.pll,t.power.fail,t.power.last,scm,t.mask,t.chip,t.gmem,t.version,t.gx);
             journal.line("M7 iommu cr=%x id0=%x id1=%x id2=%x pages=%u tables=%u bind=%u reject=%u fsr=%x gfsr=%x\n",
@@ -1101,6 +1203,8 @@ struct Device {
         trial.resume=broker->round && broker->wakeSession==session && broker->wakeRound==broker->round;
         broker->wakeSession=broker->wakeRound=0;
         if (broker->round && !trial.resume) {leave(3);return;}
+        if (early && prepareClock()) trial.acd=AcdWanted;
+        acd=&trial.acd;acdAcks=&trial.acdAcks;levels=&trial.votes.levels;
         // rc18: a client that asks meanwhile learns that the GPU is on its way
         // (NativeService.h {4}); run() returns when the service has ended.
         if (broker->trace.data) Broker::store(broker->trace.data->native.v[NativeStats::Starting],1);

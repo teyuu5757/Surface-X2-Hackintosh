@@ -1129,10 +1129,39 @@ class Journal(unittest.TestCase):
                 GPU["reply_detail"](off, prior, 23, count)
         # rc21: the table of operating points, the vote for its highest row, and the words of the table's message.
         votes, detail = GPU["votes_record"], GPU["reply_detail"]
+        # 27.3-0.0.3: the two commands of the adaptive clock between the tables and the core, accepted or refused.
+        def talk(refuse=None):
+            done, tx, rx = [], 0, 0
+            for i, (cmd, size, stage) in enumerate(((15, 32, 11), (3, 160, 12), (11, 4, 12), (7, 37, 12), (14, 2, 13), (10, 1, 14), (30, 4, 15), (33, 3, 20))):
+                if refuse == 11 and cmd == 7:
+                    continue
+                request = (len(done)+1) << 20 | size << 8 | cmd
+                tx += (size+3) & ~3
+                done.append(detail(dict(stage=stage, id=cmd, request=request, wait_us=50, txr=tx % 1024, txw=tx % 1024, rxr=rx, rxw=rx+4,
+                                        reason=7 if refuse == cmd else 0, raw=[0x10300 | cmd, request, int(refuse == cmd)]), done, 32))
+                rx += 4
+            return [r["id"] for r in done]
+        self.assertEqual(talk(), [15, 3, 11, 7, 14, 10, 30, 33])
+        self.assertEqual(talk(7), [15, 3, 11, 7, 14, 10, 30, 33])
+        self.assertEqual(talk(11), [15, 3, 11, 14, 10, 30, 33])
+        with self.assertRaises(ValueError):
+            talk(3)
+        # 27.3-0.0.4: three more rows, in a line of their own, and how much power may be used.
+        upper = lambda **k: GPU["RC23"]["upper"]({}, dict(dict(g7=0x1400307, g8=0x1800308, g9=0x1a00309, d7=dep(5, 2), d8=dep(5, 2), d9=dep(5, 2)), **k), 66)
+        full = GPU["parse"]("M7 async "+" ".join(f"{k}={3 if k == 'level' else 0}" for k in GPU["FIELDS"]["async"].split()+GPU["ASYNC66"]))[1]
+        self.assertEqual((len(full), full["steps"]), (33, 0))
         dep = lambda mx, bx: ((0x0fffc0ff | mx << 8) & ~(63 << 20)) | bx << 20
         table = dict(phase=5, keys=0x1ff, gfx=0x380102, cx=0x400202, rows=6, khz=572000, bw=3, g2=0x400103, g3=0x800204,
                      g4=0xe00305, g5=0xe00305, g6=0x1000306, d1=dep(1, 1), d2=dep(2, 1), d3=dep(3, 1), d4=dep(4, 2), d5=dep(5, 2), d6=dep(5, 2))
         votes(table, 51)
+        upper()
+        upper(g9=0, d9=0)
+        votes(dict(table, rows=9), 66)
+        for bad in (dict(g8=0), dict(g7=0x1000306), dict(d9=0), dict(g8=0, d8=0)):
+            with self.assertRaises(ValueError, msg=bad):
+                upper(**bad)
+        with self.assertRaises(ValueError):
+            votes(dict(table, rows=9), 65)
         short = dict(table, rows=3, khz=572000, bw=3, g4=0, g5=0, g6=0, d4=0, d5=0, d6=0)
         votes(short, 51)
         votes(dict(short, rows=2, khz=410000, bw=2, g3=0, d3=0), 51)
@@ -1223,6 +1252,30 @@ class Journal(unittest.TestCase):
                 read(bad)
         with self.assertRaises(ValueError):
             reader(58, 0x2739235f)(early+order)
+        # 27.3-0.0.3: the rows of the frequency table one by one, each named before it is used.
+        ladder = reader(65, 0x2740235f)
+        placed = order.replace("at=5400", "at=5400 began=5300 echo=0")
+        def rung(why, clock, proven, trying, ceiling, at, level=3):
+            return f"M7 ladder why={why} adaptive={ord(clock)} proven={proven} trying={trying} ceiling={ceiling} level={level} error=0 at={at}\n"
+        notice = "M7 acd use=1 why=0 reached=4 steps=1 waited=2600 read=2 us=2100\n"
+        climb = early+placed+rung(0, "?", 3, 0, 6, 8000)+notice+"M7 adaptive state=2 acks=2 levels=6\n"+rung(1, "+", 3, 4, 6, 90000)
+        found = ladder(climb+rung(1, "+", 4, 5, 6, 160000, 4)+rung(3, "+", 4, 0, 4, 200000, 5))
+        self.assertEqual(found["adaptive_clock"]["firmware"], "accepted")
+        self.assertEqual({k: v for k, v in found["gpu_rows"].items() if k != "steps"},
+                         dict(adaptive="+", proven_mhz=760, trying_mhz=None, highest_mhz=760, saved=True))
+        self.assertEqual([v["why"] for v in found["gpu_rows"]["steps"]], ["start", "next-row", "next-row", "gpu-hung"])
+        self.assertEqual((GPU["top_level"](found, 65), GPU["top_level"](ladder(climb), 65), GPU["top_level"]({}, 65), GPU["top_level"]({}, 64)), (5, 4, 3, 3))
+        # No link to the always-on processor: as until 27.3-0.0.2.
+        none = ladder(early+placed+rung(0, "?", 3, 0, 6, 8000)+rung(5, "-", 3, 0, 3, 10100)+
+                    notice.replace("use=1 why=0", "use=0 why=3")+"M7 adaptive state=0 acks=0 levels=6\n")
+        self.assertEqual((none["adaptive_clock"]["notice"], none["gpu_rows"]["highest_mhz"]), ("no-link", 572))
+        for bad in (climb.replace("proven=3 trying=4", "proven=3 trying=5"), climb.replace("adaptive=43", "adaptive=63"), climb.replace("state=2", "state=1"),
+                    climb.replace("state=2 acks=2", "state=2 acks=1"), early+placed+notice, early+placed+rung(1, "+", 3, 4, 6, 8000),
+                    climb+rung(0, "+", 3, 4, 6, 91000), climb+rung(1, "+", 4, 5, 6, 80000), climb.replace("use=1 why=0", "use=1 why=3")):
+            with self.assertRaises(ValueError, msg=bad):
+                ladder(bad)
+        with self.assertRaises(ValueError):
+            reader(64, 0x273f235f)(climb)
         # rc30: when the service started, and whether the lines went to the screen.
         new, line = reader(60, 0x273b235f), order.replace("\n", " began=5120 echo=0\n")
         start = new(early+line+parts)["start_order"]
@@ -1347,7 +1400,7 @@ class Journal(unittest.TestCase):
         now=runpy.run_path(str(Path(__file__).resolve().parents[2]/"platform/version.py"))
         self.assertEqual((max(GPU["RELEASE"]),GPU["RELEASE"][now["REVISION"]]),(now["REVISION"],now["VERSION"]))
         self.assertEqual(GPU["BOOT_TAGS"][now["REVISION"]],((0x2700+now["REVISION"]-1)<<16)|0x235b)
-        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21",52:"rc22",53:"rc23",54:"rc24",55:"rc25",56:"rc26",57:"rc27",58:"rc28",59:"rc29",60:"rc30",61:"rc31",62:"rc32",63:"27.3-0.0.1",64:"27.3-0.0.2"})
+        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21",52:"rc22",53:"rc23",54:"rc24",55:"rc25",56:"rc26",57:"rc27",58:"rc28",59:"rc29",60:"rc30",61:"rc31",62:"rc32",63:"27.3-0.0.1",64:"27.3-0.0.2",65:"27.3-0.0.3",66:"27.3-0.0.4",67:"27.3-0.0.5",68:"27.3-0.0.6"})
         # 48 pages of the generic shader package, then 48 of the lanes.
         self.assertEqual([GPU["mapped_pages"](r) for r in (12,18,20,23,30,31,32)],
                          [11910,11934,11951,11967,11967,12015,12063])

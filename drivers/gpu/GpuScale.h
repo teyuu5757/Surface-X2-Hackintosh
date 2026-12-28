@@ -10,35 +10,22 @@
 //
 // Temperature: the sensors of the GPU. mahua.dtsi, which is this chip (X2E80),
 // has them on the sixth controller, sensors 1 to 14, throttles at 90 C and
-// shuts down at 115 C. The registers, the valid bit and the unit are those of
-// Snapintosh's survey of the same controllers on an X2E94/96 (a16-thermal-
-// survey.py). Nothing is written to a controller. Without a reading that can
-// be trusted the GPU stays at the row that rc21 ran on the Surface.
+// shuts down at 115 C (platform/Tsens.h). Without a reading that can be trusted
+// the GPU stays at the row that rc21 ran on the Surface.
 #pragma once
+#include "../../platform/Tsens.h"
 
 namespace m7 {
-struct Heat {
-    static constexpr unsigned block=5, first=1, last=14;
-    static constexpr unsigned tm=0x0c22c000+0x1000*block, srot=0x0c222000+0x1000*block;
-    static constexpr unsigned version=0, control=4, status=0xa0;    // the first two of SROT, the last of TM
-    static constexpr int none=-10000;
-    static bool known(unsigned v) {return v!=~0u && (v>>28==2 || v>>16==0x3002);}
-    // Tenths of a degree, or NONE.
-    static int decode(unsigned control,unsigned sensor,unsigned word) {
-        if (control==~0u || word==~0u || !(control&1) || (control&2) || !(control>>(sensor+3)&1) || !(control>>21&1) || !(word>>21&1)) return none;
-        int code=int(word&0xfff);
-        if (code&0x800) code-=4096;
-        return code<-200 || code>1500 ? none:code;
-    }
+struct Heat : surface6::Tsens {
+    static constexpr unsigned block=5, first=1, last=14, tm=tmOf(block), srot=srotOf(block);
 };
 struct Governor {
-    static constexpr unsigned rows=6, safe=3;       // of Votes::points: 310 410 572 760 820 915 MHz
-    // rc23: the highest row that is used. On the Surface rc22 hung at 915 MHz in
+    static constexpr unsigned rows=9, safe=3;       // of Votes::points: 310 410 572 760 820 915 1070 1185 1350 MHz
+    // rc23: the highest row that is used without the adaptive clock. On the Surface rc22 hung at 915 MHz in
     // the middle of WindowServer's commands, after 33 seconds there; rc21 had run
     // 1499 submissions at 572 MHz. Linux's table for this chip gives each row
-    // from 572 MHz up a setting of the adaptive clock (qcom,opp-acd-level), which
-    // this driver does not send. The rows above wait for that, or for a proof
-    // that they were not the cause.
+    // from 572 MHz up a setting of the adaptive clock (qcom,opp-acd-level). Since
+    // 27.3-0.0.3 it is sent, and GpuLadder.h opens the rows above one by one.
     static constexpr unsigned trusted=3;
     // The GPU's work until now: what has ended, and what it has been at SINCE.
     static unsigned worked(unsigned ended,unsigned since,unsigned now) {
@@ -47,9 +34,9 @@ struct Governor {
     }
     static constexpr unsigned window=50000, hold=1500000;
     // Up to and with this temperature a row is allowed, in tenths of a degree.
-    // Five steps below the 90 C at which Linux begins to throttle the GPU, the
-    // last one at Snapintosh's 95 C.
-    static constexpr int limits[rows+1]={0,10000,950,900,850,800,750};
+    // All but the lowest two below the 90 C at which Linux begins to throttle the
+    // GPU, the second at Snapintosh's 95 C.
+    static constexpr int limits[rows+1]={0,10000,950,900,850,800,750,720,690,660};
     static constexpr int back=30;                   // cooler by this much before a row comes back
     unsigned level=safe, cap=safe, until=0;
     bool held=false;

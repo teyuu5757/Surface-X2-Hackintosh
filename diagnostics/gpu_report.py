@@ -100,6 +100,10 @@ FIELDS = {
     # its check in microseconds; and the display's own scanout, once it was lit.
     "order": "alone slots reason console at",
     "startup": "steps draw prepare fill copy read console disk",
+    "upper": "g7 g8 g9 d7 d8 d9",
+    "acd": "use why reached steps waited read us",
+    "adaptive": "state acks levels",
+    "ladder": "why adaptive proven trying ceiling level error at",
     "attach": "try route reason same us at unsettled",
     # rc32: what the display's driver counts of itself.
     "screen": "event frames mean peak slow ticks layers compressed empty reused lit unlit",
@@ -147,10 +151,10 @@ HEX = set(("rc marker compile build br bv uche cche ways aperture prior limit re
 LIMIT = 512 * 1024
 # Journal revisions stay numeric. Release candidates and versions only name the files.
 RELEASE = {31: "rc1", 32: "rc2", 33: "rc3", 34: "rc4", 35: "rc5", 36: "rc6", 37: "rc7", 38: "rc8", 39: "rc9", 40: "rc10", 41: "rc11", 42: "rc12", 43: "rc13", 44: "rc14", 45: "rc15", 46: "rc16", 47: "rc17", 48: "rc18", 49: "rc19", 50: "rc20", 51: "rc21", 52: "rc22", 53: "rc23", 54: "rc24", 55: "rc25", 56: "rc26", 57: "rc27", 58: "rc28", 59: "rc29", 60: "rc30", 61: "rc31", 62: "rc32",
-           63: "27.3-0.0.1", 64: "27.3-0.0.2"}
+           63: "27.3-0.0.1", 64: "27.3-0.0.2", 65: "27.3-0.0.3", 66: "27.3-0.0.4", 67: "27.3-0.0.5", 68: "27.3-0.0.6"}
 BOOT_TAGS = {1: 0x2700231b, 2: 0x2701231b, 3: 0x2702231b, 4: 0x2703231b,
              5: 0x2704235b, 6: 0x2705235b, 7: 0x2706235b, 8: 0x2707235b, 9: 0x2708235b,
-             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b, 31: 0x271e235b, 32: 0x271f235b, 33: 0x2720235b, 34: 0x2721235b, 35: 0x2722235b, 36: 0x2723235b, 37: 0x2724235b, 38: 0x2725235b, 39: 0x2726235b, 40: 0x2727235b, 41: 0x2728235b, 42: 0x2729235b, 43: 0x272a235b, 44: 0x272b235b, 45: 0x272c235b, 46: 0x272d235b, 47: 0x272e235b, 48: 0x272f235b, 49: 0x2730235b, 50: 0x2731235b, 51: 0x2732235b, 52: 0x2733235b, 53: 0x2734235b, 54: 0x2735235b, 55: 0x2736235b, 56: 0x2737235b, 57: 0x2738235b, 58: 0x2739235b, 59: 0x273a235b, 60: 0x273b235b, 61: 0x273c235b, 62: 0x273d235b, 63: 0x273e235b, 64: 0x273f235b}
+             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b, 31: 0x271e235b, 32: 0x271f235b, 33: 0x2720235b, 34: 0x2721235b, 35: 0x2722235b, 36: 0x2723235b, 37: 0x2724235b, 38: 0x2725235b, 39: 0x2726235b, 40: 0x2727235b, 41: 0x2728235b, 42: 0x2729235b, 43: 0x272a235b, 44: 0x272b235b, 45: 0x272c235b, 46: 0x272d235b, 47: 0x272e235b, 48: 0x272f235b, 49: 0x2730235b, 50: 0x2731235b, 51: 0x2732235b, 52: 0x2733235b, 53: 0x2734235b, 54: 0x2735235b, 55: 0x2736235b, 56: 0x2737235b, 57: 0x2738235b, 58: 0x2739235b, 59: 0x273a235b, 60: 0x273b235b, 61: 0x273c235b, 62: 0x273d235b, 63: 0x273e235b, 64: 0x273f235b, 65: 0x2740235b, 66: 0x2741235b, 67: 0x2742235b, 68: 0x2743235b}
 DRAIN_EVENTS = ("ring", "bus", "slumber", "reset", "restore")
 DRAIN_ERRORS = ("none sqe-halt gmu-idle bus-in-use client-ack arbiter-ack bus-release counter "
                 "sleep-reply ao-busy gx-live cm3-reset controls detach unwire clocks device-fault "
@@ -163,7 +167,13 @@ COMMANDS = ((15, 17), (3, 160), (14, 2), (10, 1), (30, 4), (33, 3))
 # (GpuProtocol.h, Votes::points: kHz, RPMh level, peak kB/s), and the GMU is asked for the third (572 MHz) or the last below it.
 VOTES21 = "rows khz bw g2 g3 g4 g5 g6 d1 d2 d3 d4 d5 d6".split()
 GPU_POINTS = ((310000, 56, 2136719), (410000, 64, 6074219), (572000, 128, 12449219),
-              (760000, 192, 12449219), (820000, 224, 16500000), (915000, 256, 16500000))
+              (760000, 192, 12449219), (820000, 224, 16500000), (915000, 256, 16500000),
+              # 27.3-0.0.4
+              (1070000, 320, 16500000), (1185000, 384, 16500000), (1350000, 416, 18597657))
+# rc21 to 27.3-0.0.3 had six of them.
+def gpu_rows(rev):
+    return 9 if rev >= 66 else 6
+ASYNC66 = "ms7 ms8 ms9 power steps".split()
 
 
 def votes_record(values, rev):
@@ -173,7 +183,7 @@ def votes_record(values, rev):
     if rev < 51:
         return
     v, n = values, values["rows"]
-    if n > len(GPU_POINTS) or bool(n) != (v["phase"] >= 4):
+    if n > gpu_rows(rev) or bool(n) != (v["phase"] >= 4):
         raise ValueError("invalid table of operating points")
     kbps = sorted({p[2] for p in GPU_POINTS[:n]})
     voted = min(n, 3)
@@ -242,6 +252,9 @@ def parse(line):
     # rc7: which stages of the opening are done, and the parts of a frame.
     if kind == "votes" and len(fields) == len(names)+len(VOTES21):
         names.extend(VOTES21)
+    # 27.3-0.0.4: three more rows, and how much power may be used.
+    if kind == "async" and len(fields) == len(names)+len(ASYNC66):
+        names.extend(ASYNC66)
     if kind == "kmd" and len(fields) == len(names)+2:
         names.extend(["stages", "parts"])
     # rc9: what the layout and colour cache registers held before stages 10 and 11.
@@ -300,7 +313,7 @@ def parse(line):
             continue
         if key != name or not sep or not re.fullmatch("[0-9a-fA-F]{1,10}", raw):
             raise ValueError("invalid journal field")
-        use_hex = kind not in ("auditws","passws","passapp","whyws","whyapp","cache","execws","execapp","pin","outws","outapp","pathws","pathapp","masksws","masksapp","detailws","detailapp","routews","routeapp","pipews","pipeapp","airws","airapp","shader","direct","apps","beam","service","kmd","async","heat","tasks","task","lost","pipes","beat","wait","stall","pace","timing","nested","mixer","final","backing","flip","blit") and name in HEX and (kind, name) not in (("shutdown", "cp"), ("boot", "sqe"), ("stream", "busy"))
+        use_hex = kind not in ("auditws","passws","passapp","whyws","whyapp","cache","execws","execapp","pin","outws","outapp","pathws","pathapp","masksws","masksapp","detailws","detailapp","routews","routeapp","pipews","pipeapp","airws","airapp","shader","direct","apps","beam","service","kmd","async","heat","tasks","task","lost","pipes","beat","wait","stall","pace","timing","nested","mixer","final","backing","flip","blit","acd","adaptive","ladder","upper") and name in HEX and (kind, name) not in (("shutdown", "cp"), ("boot", "sqe"), ("stream", "busy"))
         value = int(raw, 16 if use_hex else 10)
         if value > 0xffffffff or (kind=="auditws" and name=="available" and value>1):
             raise ValueError("field overflow")
@@ -347,6 +360,10 @@ def fault_detail(row, rev=6):
     return info
 
 
+# 27.3-0.0.3: the adaptive clock, between the tables and the core. Refused, it is left out and the start goes on.
+ACD_COMMANDS = {11: 4, 7: 37}
+
+
 def reply_detail(row, previous, table=17, votes=0):
     """Check the nested HFI header independently of the driver's ACK counter.
 
@@ -356,13 +373,17 @@ def reply_detail(row, previous, table=17, votes=0):
     i = len(previous)
     reason = row["reason"]
     # rc21: the words of the first command go with the rows of its table.
-    COMMANDS = ((15, table), *globals()["COMMANDS"][1:])
-    if i >= len(COMMANDS) or reason >= len(REASONS) or (i and previous[-1]["reason"]):
+    adaptive = [r["id"] for r in (*previous, row) if r.get("id") in ACD_COMMANDS]
+    n = len(adaptive)
+    COMMANDS = ((15, table), *globals()["COMMANDS"][1:2], *((c, ACD_COMMANDS[c]) for c in adaptive), *globals()["COMMANDS"][2:])
+    if (i >= len(COMMANDS) or reason >= len(REASONS) or adaptive not in ([], [11], [11, 7]) or
+            any(r["reason"] and not (r["reason"] == 7 and r.get("id") in ACD_COMMANDS and row["id"] != 7) for r in previous)):
         raise ValueError("unexpected HFI response")
     cmd, size = COMMANDS[i]
-    votes = votes if i == 5 else 0
+    votes = votes if i == 5+n else 0
     expected = ((i+votes) % 0xffe+1) << 20 | size << 8 | cmd
-    valid_stage = row["stage"] == 11+i if i < 5 else 15 <= row["stage"] <= 20
+    valid_stage = (row["stage"] == 12 if cmd in ACD_COMMANDS else
+                   row["stage"] == 11+i-(n if i > 1 else 0) if i < 5+n else 15 <= row["stage"] <= 20)
     if row["id"] != cmd or row["request"] != (0 if reason == 1 else expected) or not valid_stage:
         raise ValueError("HFI transaction mismatch")
     words = row["raw"]
@@ -1229,23 +1250,81 @@ def heat_record(result, v, rev):
     result["temperature_sensors"] = "not-returned" if v["step"] == 1 else "read" if v["now"] else "no-valid-reading"
 
 
+def top_level(result, rev):
+    """rc23: no row above 572 MHz. 27.3-0.0.3: none that the note on the disk did not name first."""
+    if rev < 53:
+        return 6
+    return max([3, *(v["trying"] or v["proven"] for v in result.get("ladder_history", []))])
+
+
+AOSS = ("sent", "no-map", "no-descriptor", "no-link", "refused", "not-taken")
+LADDER_WHY = ("start", "next-row", "desktop-left", "gpu-hung", "vote-refused", "no-answer")
+
+
+def ladder_record(result, v, rev):
+    """27.3-0.0.3: which rows of the table may be used, as written to the disk (GpuLadder.h)."""
+    history = result.setdefault("ladder_history", [])
+    if (rev < 65 or v["why"] >= len(LADDER_WHY) or bool(history) == (v["why"] == 0) or chr(v["adaptive"] & 127) not in "?+-." or
+            not 3 <= v["proven"] <= v["ceiling"] <= gpu_rows(rev) or v["trying"] not in (0, v["proven"]+1) or v["trying"] > v["ceiling"] or
+            (v["trying"] and v["adaptive"] != ord("+")) or (v["adaptive"] == ord("-") and v["ceiling"] != 3) or
+            v["level"] > gpu_rows(rev) or (history and v["at"] < history[-1]["at"])):
+        raise ValueError("unexpected record of the frequency's rows")
+    history.append(dict(v))
+    mhz = lambda level: GPU_POINTS[level-1][0]//1000 if level else None
+    result["gpu_rows"] = dict(adaptive=chr(v["adaptive"]), proven_mhz=mhz(v["proven"]), trying_mhz=mhz(v["trying"]), highest_mhz=mhz(v["ceiling"]),
+                              saved=not v["error"], steps=[dict(why=LADDER_WHY[h["why"]], proven_mhz=mhz(h["proven"]), trying_mhz=mhz(h["trying"]),
+                                                                highest_mhz=mhz(h["ceiling"]), uptime_ms=h["at"]) for h in history])
+
+
+def upper_record(result, v, rev):
+    """27.3-0.0.4: the votes of the rows above 915 MHz, as votes_record() checks those below."""
+    if rev < 66:
+        raise ValueError("unexpected upper rows")
+    gone = False
+    for i in (7, 8, 9):
+        gx, dep = v[f"g{i}"], v[f"d{i}"]
+        if not gx and not dep:
+            gone = True
+        elif gone or gx >> 16 < GPU_POINTS[i-1][1] or not gx & 255 or dep & 0xff != 0xff or dep >> 26 != 3 or (dep >> 14 & 63) != 63:
+            raise ValueError("invalid operating point vote")
+
+
+def acd_record(result, v, rev):
+    """27.3-0.0.3: the always-on processor told of the adaptive clock, before the GPU starts."""
+    if (rev < 65 or "adaptive_clock" in result or not result.get("ladder_history") or v["use"] > 1 or v["why"] >= len(AOSS) or
+            (v["use"] and v["why"]) or v["waited"] > 20000):
+        raise ValueError("unexpected notice of the adaptive clock")
+    result["adaptive_clock"] = dict(use=bool(v["use"]), notice=AOSS[v["why"]] if v["use"] or v["why"] else "not-sent",
+                                    link_steps=v["steps"], volume_waited_ms=v["waited"], note_error=v["read"])
+
+
+def adaptive_record(result, v, rev):
+    clock = result.get("adaptive_clock")
+    if (rev < 65 or not clock or "firmware" in clock or v["state"] not in ((2, 3) if clock["use"] else (0,)) or
+            v["acks"] not in ({2: (2,), 3: (0, 1)}.get(v["state"], (0,))) or not 1 <= v["levels"] <= gpu_rows(rev)):
+        raise ValueError("unexpected answer about the adaptive clock")
+    clock["firmware"] = ("not-asked", None, "accepted", "refused")[v["state"]]
+
+
 def async_record(result, v, rev):
     """rc22: submissions that return before the GPU has finished, frames copied behind their rendering, and the frequency."""
     if rev < 52:
         raise ValueError("unexpected asynchronous record")
     kmd, before = result.get("native_route"), result.get("native_async")
-    levels = [v[f"ms{i}"] for i in range(1, 7)]
+    levels = [v[f"ms{i}"] for i in range(1, gpu_rows(rev)+1) if f"ms{i}" in v]
+    if ("power" in v) != (rev >= 66) or v.get("power", 0) > 2 or v.get("steps", 0) > 6:
+        raise ValueError("invalid power limit")
     if kmd is None or kmd["event"] != v["event"]:
         raise ValueError("unpaired asynchronous record")
     # rc23: twelve with three of applications; no row above 572 MHz.
-    if (v["flying"] > (12 if rev >= 53 else 9) or v["snoopoff"] > 1 or v["level"] > (3 if rev >= 53 else 6) or v["votefails"] > 1 or v["heat"] > v["mostheat"] or
+    if (v["flying"] > (12 if rev >= 53 else 9) or v["snoopoff"] > 1 or v["level"] > top_level(result, rev) or v["votefails"] > 1 or v["heat"] > v["mostheat"] or
             v["mostheat"] > 1500 or v["deferred"] > v["queued"] or
             (kmd["submits"] and not v["flying"]) or (v["queued"] and not kmd["route"]) or
             (v["votes"] and not v["level"]) or (any(levels) and not v["level"]) or
             (not kmd["state"] and any(v[k] for k in ("flying", "submitus", "noroom", "scanus")))):
         raise ValueError("invalid asynchronous record")
     # The sums of microseconds have 32 bits and go around after 71 minutes of work.
-    if before and any(v[k] < before[k] for k in v if k not in ("event", "level", "heat") and not k.endswith("us")):
+    if before and any(v[k] < before[k] for k in v if k not in ("event", "level", "heat", "power", "steps") and not k.endswith("us")):
         raise ValueError("asynchronous counter regressed")
     result["native_async"] = dict(v)
     if v["level"]:
@@ -1292,7 +1371,7 @@ def task_record(result, v, rev):
 def lost_record(result, v, rev):
     kmd = result.get("native_route")
     if rev < 53 or kmd is None or kmd["event"] != v["event"] or not kmd["fail"] or (v["who"] > 24 and v["who"] != 255) or \
-            v["taken"] > v["of"] or v["of"] > 128 or v["flying"] > 12 or v["level"] > 3 or (v["who"] == 255 and v["of"]):
+            v["taken"] > v["of"] or v["of"] > 128 or v["flying"] > 12 or v["level"] > top_level(result, rev) or (v["who"] == 255 and v["of"]):
         raise ValueError("invalid record of a lost submission")
     who = "nobody's" if not v["flying"] else "WindowServer" if not v["who"] else "copy to the display" if v["who"] == 255 else \
         next((a["name"] for a in reversed(list(result.get("application", {}).values())) if a["place"] == v["who"]), "application %d" % v["who"])
@@ -1314,7 +1393,7 @@ BEATS = ("alive", "slow-submission", "record-waits-for-a-frame", "record-waits-f
 def beat_record(result, v, rev):
     """rc24: how long the desktop lived, and what was going on when it no longer did."""
     before = result.get("heartbeat")
-    if rev < 54 or v["why"] > 4 or v["done"] > v["submits"] or v["apps"] > 24 or v["scan"] > 2 or v["next"] > 1 or v["level"] > 3 or \
+    if rev < 54 or v["why"] > 4 or v["done"] > v["submits"] or v["apps"] > 24 or v["scan"] > 2 or v["next"] > 1 or v["level"] > top_level(result, rev) or \
             (v["why"] == 1 and v["ms"] < 500) or bool(v["fail"]) != (v["why"] == 4) or v["taken"] > v["of"] or v["of"] > 128 or \
             (v["who"] > 24 and v["who"] != 255) or (before and any(v[k] < before[k] for k in ("done", "submits", "flips"))) or \
             (before and v["at"] < before["at"] < 4000000) or \
@@ -1440,7 +1519,7 @@ def screen_record(result, v, rev):
     result["screen"] = dict(v)
 
 
-RC23 = dict(screen=screen_record, startup=startup_record, attach=attach_record, pace=pace_record, timing=timing_record, tasks=tasks_record, task=task_record, lost=lost_record, pipes=pipes_record, beat=beat_record, wait=wait_record, stall=stall_record)
+RC23 = dict(upper=upper_record, ladder=ladder_record, acd=acd_record, adaptive=adaptive_record, screen=screen_record, startup=startup_record, attach=attach_record, pace=pace_record, timing=timing_record, tasks=tasks_record, task=task_record, lost=lost_record, pipes=pipes_record, beat=beat_record, wait=wait_record, stall=stall_record)
 
 
 def decode(data, fat=None):
@@ -1452,7 +1531,7 @@ def decode(data, fat=None):
     rows, expected, stage, step, rev = {}, ["boot"], 0, 0, 0
     traps = {}
     initial_pages = None
-    replies = []
+    replies, exchanges = [], []     # the start's own commands, and with them those of the adaptive clock
     cp = []
     drain = []
     raster, triangles, streams, access, work = [], [], [], [], []
@@ -1625,8 +1704,14 @@ def decode(data, fat=None):
                 raise ValueError("misplaced HFI response")
             if rev >= 51 and not rows.get("votes", {}).get("rows"):
                 raise ValueError("HFI response without a table of operating points")
-            replies.append(reply_detail(values, replies, 14+3*rows["votes"]["rows"] if rev >= 51 else 17,
-                                        (result.get("native_async") or {}).get("votes", 0)))
+            detail = reply_detail(values, exchanges, 14+3*rows["votes"]["rows"] if rev >= 51 else 17,
+                                  (result.get("native_async") or {}).get("votes", 0))
+            exchanges.append(detail)
+            if values["id"] in ACD_COMMANDS:
+                if not result.get("adaptive_clock", {}).get("use"):
+                    raise ValueError("adaptive clock without its notice")
+            else:
+                replies.append(detail)
             continue
         if kind == "trap":
             bank = values["bank"]
@@ -1996,7 +2081,7 @@ def decode(data, fat=None):
                 and a["reset"] == 1 and a["table"] == 0x60804000 and a["fw"] == p["fw"] == 0x50020026
                 and u["sub"] == 10 and u["armed"] == u["ready"] == 1
                 and u["boot_result"] & 511 == 256 and u["hfi_result"] & 1 and not (u["ao"] & 0x29)
-                and q["count"] == 6 and not q["reason"] and f["controls"] == 1
+                and q["count"] == 6+sum(not v["reason"] for v in exchanges if v["id"] in ACD_COMMANDS) and not q["reason"] and f["controls"] == 1
                 and not ((f["gfx_fsr"] | f["gmu_fsr"]) & (~FSR_FORMAT if rev >= 3 else -1))):
             raise ValueError("unverified GMU startup")
     if not (session and boot["evidence"] & ~4 == BOOT_TAGS[rev] and

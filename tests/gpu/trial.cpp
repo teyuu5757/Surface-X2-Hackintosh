@@ -88,7 +88,7 @@ static std::vector<uint8_t> database(bool full=false) {
     w(4,0x0c0330db); w(8,1); w(12,(9<<16)|512);
     const char *names[]={"gfx.lvl","cx.lvl","mx.lvl","gmxc.lvl","gbx.lvl","SH0","MC0","ACV","CN0"};
     static const std::vector<unsigned> rails[5]={
-        {0,48,56,64,128,224,256,320,384,0,0,0}, // gfx.lvl
+        {0,48,56,64,128,224,256,320,384,416,0,0}, // gfx.lvl
         {0,56,64,128,192,256,0,0},              // cx.lvl
         {0,56,64,128,192,224},                  // mx.lvl
         {0,64,128,256},                         // gmxc.lvl
@@ -132,26 +132,32 @@ static void votesCheck() {
     }
     {   // Rails as on a device.
         Votes v; auto d=database(true);
-        assert(v.make(d.data(),d.size()) && v.phase==5 && v.levels==6 && v.perfWords==32 && v.perf[3]==7);
+        assert(v.make(d.data(),d.size()) && v.phase==5 && v.levels==9 && v.perfWords==41 && v.perf[3]==10);
         // GX: 56 is corner 2, 64 is 3, 128 is 4, 192 has none of its own and takes 224 (5), 224 is 5, 256 is 6.
         // GMxC follows the GX corner: 64 for 56 and 64 (1), 128 (2), 256 for 224 and 256 (3).
-        const unsigned gx[]={0,0x380102,0x400103,0x800204,0xe00305,0xe00305,0x1000306};
+        const unsigned gx[]={0,0x380102,0x400103,0x800204,0xe00305,0xe00305,0x1000306,0x1400307,0x1800308,0x1a00309};
         // MX by the level asked for: 56 (1), 64 (2), 128 (3), 192 (4), 224 (5), and 256 is past its end (5).
         // GBX follows the GX corner: 128 for up to 128 (1), 256 above (2).
-        const unsigned mx[]={0,1,2,3,4,5,5}, bx[]={0,1,1,1,2,2,2}, khz[]={0,310000,410000,572000,760000,820000,915000};
-        for (unsigned i=1;i<=6;i++) {
+        const unsigned mx[]={0,1,2,3,4,5,5,5,5,5}, bx[]={0,1,1,1,2,2,2,2,2,2}, khz[]={0,310000,410000,572000,760000,820000,915000,1070000,1185000,1350000};
+        for (unsigned i=1;i<=9;i++) {
             assert(v.gx[i]==gx[i] && v.perf[5+3*i]==gx[i] && v.perf[7+3*i]==khz[i]);
             assert(v.dep[i]==(((0x0fffc0ffu|(mx[i]<<8))&~(63u<<20))|(bx[i]<<20)) && v.perf[6+3*i]==v.dep[i]);
         }
         // CX at 64 is its corner 2, and MX follows at 64 (2).
-        assert(v.cx==0x400202 && v.perf[26]==2 && v.perf[27]==2 && !v.perf[28] && !v.perf[29] && v.perf[30]==0x400202 && v.perf[31]==575000);
-        const unsigned row[]={0,1,2,3,3,4,4};
-        for (unsigned i=1;i<=6;i++) assert(v.bwOf[i]==row[i]);
+        assert(v.cx==0x400202 && v.perf[35]==2 && v.perf[36]==2 && !v.perf[37] && !v.perf[38] && v.perf[39]==0x400202 && v.perf[40]==575000);
+        const unsigned row[]={0,1,2,3,3,4,4,4,4,5};
+        for (unsigned i=1;i<=9;i++) assert(v.bwOf[i]==row[i]);
         // The vote at start is for the third row, 572 MHz, however many the table has; with fewer, the last.
         assert(v.start()==3 && Votes::points[v.start()-1].khz==572000 && v.bwOf[v.start()]==3);
+        // 27.3-0.0.3: a setting of the adaptive clock for each row from 572 MHz up, counted with the off row.
+        unsigned acd[Votes::adaptiveWords];
+        assert(v.adaptive(acd)==7 && !acd[0] && acd[1]==1 && acd[2]==0x3f8 && acd[3]==1 && acd[4]==7 &&
+               acd[5]==0xe02d5ffd && acd[6]==0xc0285ffd && acd[7]==0xa82e5ffd && acd[8]==0x882d5ffd &&
+               acd[9]==0x882b5ffd && acd[10]==0x882a5ffd && acd[11]==0x882a5ffd && !acd[12] && !acd[36]);
         v.levels=2; assert(v.start()==2);
         constexpr unsigned commit=1u<<30, valid=1u<<29;
-        assert(v.bw[1]==5 && v.bw[34+8*3]==(commit|valid) && v.bw[34+8*4]==(commit|valid|4) && !v.bw[34+8*5]);
+        assert(v.bw[1]==6 && v.bw[34+8*3]==(commit|valid) && v.bw[34+8*4]==(commit|valid|4) && v.bw[34+8*5]==(commit|valid|4) && !v.bw[34+8*6]);
+        assert((v.bw[32+8*5]&0x3fff)==4649);
         assert((v.bw[33+8*4]&0x3fff)==0x3fff && (v.bw[32+8*4]&0x3fff)==4125);
     }
 }
@@ -316,7 +322,7 @@ struct Bus {
             ptr==pool.translate(0,pixels)) *pool.translate(0,fence)^=1;
     }
     bool recordRaster(const Trial<Bus,Pool> &t,unsigned done) {
-        assert(t.stage==Readback && t.acks==5 && t.engine && !drops && !pool.released);
+        assert(t.stage==Readback && t.acks==5+t.acdAcks && t.engine && !drops && !pool.released);
         if (!done) assert(t.render.begin==regs[0x807] && t.render.end>t.render.begin);
         if (t.render.pass==DesktopLayer) assert(!t.render.got && !t.render.want && !t.render.first &&
             !t.render.zero && !t.render.poison && !t.render.opaque && !t.render.middle && !t.render.last);
@@ -339,7 +345,7 @@ struct Bus {
     }
     bool recordCp(const Trial<Bus,Pool> &t,unsigned event) {
         ++samples;
-        assert(!pool.released && t.ready && t.acks==5 && t.el==2);
+        assert(!pool.released && t.ready && t.acks==5+t.acdAcks && t.el==2);
         assert(event==StopCp || event==samples);
         if (event==BeforeFill && fault==ModeChanged) regs[0xf400]=1;
         if (event==InitDone && fault==RegionChanged) regs[0xf802]=1;
@@ -374,6 +380,11 @@ struct Bus {
     }
     bool recordReply(const Trial<Bus,Pool> &t,unsigned id) {
         constexpr unsigned order[]={15,3,14,10,30,33};
+        if (id==11 || id==7) {
+            assert(acdTest && replies==2 && !pool.released && (id==7)==(acdSeen>1));
+            assert(t.q.reason==(acdTest==4 && id==7 ? 9u:(acdTest==2 && id==11) || (acdTest==3 && id==7) ? 7u:0u));
+            return true;
+        }
         assert(replies<6 && order[replies++]==id && !pool.released);
         const auto &q=t.q;
         assert(q.captured<=Queue::maxReply);
@@ -579,6 +590,20 @@ struct Bus {
             send[10]=send[11];recv[11]=(recv[11]+4)&1023;
             return;
         }
+        if (acdTest && requests==2 && ((*req&255)==11 || (*req&255)==7)) {
+            // 27.3-0.0.3: Linux's a6xx_hfi_enable_acd(). The fixture has three corners; only the third has a setting.
+            const bool table=(*req&255)==7;
+            assert(acdSeen++==unsigned(table));
+            if (table) {
+                assert((*req>>8&255)==37 && req[1]==1 && req[2]==1u<<3 && req[3]==1 && req[4]==1 && req[5]==0xe02d5ffd);
+                for (unsigned i=6;i<37;i++) assert(!req[i]);
+            } else assert((*req>>8&255)==4 && req[1]==12 && req[2]==1 && !req[3]);
+            if (acdTest==4 && table) return;
+            unsigned *msg=pool.translate(1,recv[1])+recv[11];
+            msg[0]=0x10300|(*req&255);msg[1]=*req;msg[2]=(acdTest==2 && !table) || (acdTest==3 && table);
+            send[10]=send[11];recv[11]+=4;
+            return;
+        }
         assert(requests<6 && (*req&255)==ids[requests]);
         requests++;
         // rc21: the table has the fixture's three corners, and the vote is for the highest
@@ -631,6 +656,8 @@ struct Bus {
         send[10]=send[11]; recv[11]+=advance;
     }
     Broker bridge{};
+    // The adaptive clock: 1 accepted, 2 refused, 3 its table refused, 4 the table not answered.
+    unsigned acdTest=0,acdSeen=0;
     unsigned streamRecords=0;
     Broker *liveBroker() {return mode==Undeclared || mode==LongSession || mode==NoLayer || (fault>=StreamWrong && fault<=StreamLog) ? &bridge:nullptr;}
     bool recordStream(const Trial<Bus,Pool> &t,const Broker &b,unsigned event) {
@@ -2387,6 +2414,21 @@ int main(int argc,char **argv) {
         fixture::caller={};
         assert(!bus.pins && t.released && t.restored && t.domain.synced==3);
     }
+    // 27.3-0.0.3: the adaptive clock. Firmware that refuses it still gives a GPU;
+    // firmware that does not answer gives none, and everything is put back.
+    for (unsigned test:{1u,2u,3u,4u}) {
+        Pool pool{};
+        Bus bus(pool,Good,LongSession);
+        bus.directTest=1;bus.acdTest=test;
+        bus.displayAt(0x94020000,false);
+        Trial<Bus,Pool> t(bus,pool,images());
+        t.acd=AcdWanted;
+        const bool ok=t.run(M7_REQUIRED);
+        assert(ok==(test!=4) && t.acd==(test==1 ? AcdOn:AcdRefused) && t.acdAcks==(test==1 ? 2u:test>2 ? 1u:0u));
+        assert(bus.acdSeen==(test==2 ? 1u:2u) && (test==4 || t.acks==6+t.acdAcks) && t.released && t.restored);
+        fixture::caller={};
+    }
+    puts("PASS adaptive clock sent between the tables and the core, a refusal survived, no answer ends the start");
     // Reads after the fence that an interrupt lengthens once. The check runs
     // again, at most three times, and only if the controls matched in full.
     for (auto &c:std::initializer_list<std::array<unsigned,5>>{

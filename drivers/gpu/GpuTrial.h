@@ -43,6 +43,8 @@ struct DrainState {
     }
 };
 
+// Of the adaptive clock (Trial::adaptive).
+enum : unsigned { AcdOff, AcdWanted, AcdOn, AcdRefused };
 template<class IO> struct PowerState {
     IO &io;
     struct Change {unsigned reg,mask,old;};
@@ -302,6 +304,26 @@ template<class IO, class Pool> struct Trial {
         q.reason=9;
         return false;
     }
+    // 27.3-0.0.3. The adaptive clock, between the tables and the start of the core
+    // as Linux sends it (a6xx_hfi_enable_acd). The always-on processor has been
+    // told before (GpuDriver.h). Firmware that refuses it runs as until
+    // 27.3-0.0.2; no answer ends the start, and the next one leaves this out.
+    unsigned acd=AcdOff, acdAcks=0;
+    bool adaptive() {
+        if (acd!=AcdWanted) return true;
+        unsigned table[Votes::adaptiveWords], feature[4]={0,12,1,0};
+        if (!votes.adaptive(table)) {acd=AcdRefused;return true;}
+        if (message(11,feature,4)) {
+            ++acdAcks;
+            if (message(7,table,Votes::adaptiveWords)) {++acdAcks;acd=AcdOn;return true;}
+        }
+        acd=AcdRefused;
+        auto *base=mem.at(hfi);
+        if (!q.refused(base)) return false;
+        io.clean(base+28,4);
+        io.wr(0x1f991,1);
+        return healthy();
+    }
     bool stageMemory() {
         auto *display=io.liveBroker();
         if (!mem.build(display ? display->console:0,display ? display->slots:0)) return false;
@@ -400,7 +422,7 @@ template<class IO, class Pool> struct Trial {
         sub=8;
         unsigned simple[4]={0,0,0,0};
         if (!mark(Performance) || !message(15,votes.perf,votes.perfWords) ||
-            !mark(Bandwidth) || !message(3,votes.bw,160) ||
+            !mark(Bandwidth) || !message(3,votes.bw,160) || !adaptive() ||
             !mark(Core) || !message(14,simple,2) || !mark(Start) || !message(10,simple,1))
             return false;
         ready=true;
@@ -2280,7 +2302,7 @@ template<class IO, class Pool> struct Trial {
         shutdown();
         io.close();
         elapsed=io.ticks()-begin;
-        stage=durable && commands && recoveryCheck && drain.path==3 && restored && !drain.why && slumber && acks==6 &&
+        stage=durable && commands && recoveryCheck && drain.path==3 && restored && !drain.why && slumber && acks==6+acdAcks &&
               !(ao&0x29) && !global && !mmuFault && !gmuFault &&
               !gpuFault && !(status&~1u) && rptr==wptr ? Complete:Cleanup;
         return io.checkpoint(*this) && stage==Complete;
