@@ -61,6 +61,9 @@ static_assert(privatePages+sharedPages+rootPages==bytesTotal/page);
 // CB_FSR[10:9] describes the translation format, even without a fault.
 // Unknown bits still stop the experiment. Never report an unqualified FAR.
 constexpr unsigned fsrFormat=3u<<9, fsrFaults=0xc00001feu;
+// 27.3-0.0.13: more than one, and what an address of a client's own can bring: no page there, an entry not marked as used,
+// a write to a page it may only read.
+constexpr unsigned fsrMany=1u<<31, fsrClient=1u<<1|1u<<2|1u<<3;
 struct FaultRecord {
     unsigned raw=0, syndrome=0, sid=0, hi=0, lo=0, attrs=0, valid=0;
     unsigned error() const {return raw&~fsrFormat;}
@@ -327,13 +330,19 @@ template<class IO> struct Domain {
         uint64_t va=io.mmuFar(base+0x60);
         f.syndrome=read(base+0x68);
         unsigned stream=read(0x1400+bank*4);
+        // Another fault behind the first sets one bit and leaves the rest as it is.
         if (va==~uint64_t(0) || stream==~0u || f.syndrome==~0u ||
             va!=io.mmuFar(base+0x60) || f.syndrome!=read(base+0x68) ||
-            f.raw!=read(base+0x58)) return true;
+            (f.raw^read(base+0x58))&~fsrMany) return true;
         f.hi=unsigned(va>>32); f.lo=unsigned(va); f.sid=stream&65535;
         f.attrs=mem.attrs(bank,va);
         f.valid=1;
         return true;
+    }
+    // The fault is noted: the next one is recorded again (a bit is cleared by writing it).
+    void forget(unsigned bank,FaultRecord &f) {
+        put(cb+bank*page+0x58,(f.raw&fsrFaults)|fsrMany);
+        f=FaultRecord{};
     }
     bool survey() {
         cr=read(0); id0=read(0x20); id1=read(0x24); id2=read(0x28);
@@ -399,7 +408,12 @@ template<class IO> struct Domain {
             put(base+0x28,0); put(base+0x2c,asid<<16);
             put(base+0x38,0xff44); put(base+0x3c,0);
             if (!sync(base)) {fail=7;return false;}
-            put(base,0x1027); // record faults, no interrupt delivery
+            // Record faults, no interrupt delivery. 27.3-0.0.13: for the GPU also bit 8 (HUPCF), what comes behind a fault is
+            // done as if there had been none, as Linux's arm-smmu-qcom has it "to keep the GPU from hanging" and upstream eaa3489
+            // X1EAdrenoCp.cpp (0x1167). Without it 27.3-0.0.12 lost every access behind one wrong read of an application's, and
+            // the CP took the zeros it got for instructions.
+            const unsigned on=i==Gfx ? 0x1127:0x1027;
+            put(base,on);
             if (!(read(base)&1) || read(base+0x20)!=unsigned(pa) ||
                 read(base+0x24)!=(unsigned(pa>>32)|(asid<<16)) ||
                 (read(0x1000+4*i)&0x30000)!=0x10000 || !(read(0x1800+4*i)&1)) {

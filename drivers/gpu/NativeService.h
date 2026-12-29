@@ -22,19 +22,22 @@ enum : int { Done=0, NoMemory=int(0xe00002bd), NoResources=int(0xe00002be), BadA
              Unsupported=int(0xe00002c7), IOError=int(0xe00002ca), Busy=int(0xe00002d5), NotReady=int(0xe00002d8),
              Refused=int(0xe00002e2), Timeout=int(0xe00002d6) };
 constexpr unsigned chip=0x44070031;         // Mesa's id of the Adreno X2-85
-// The client's part of the window of GpuNative.h (3 GiB since rc19; this file is also built without that one,
+// The client's part of the window of GpuNative.h (4 GiB since 27.3-0.0.10; this file is also built without that one,
 // and native/kmd_host.cpp holds the two together).
-constexpr unsigned windowStart=0x40100000, windowBytes=0xbff00000;
+constexpr uint64_t windowStart=0x40100000, windowBytes=(4ull<<30)-0x100000;
 constexpr uint64_t mostBytes=256ull<<20;    // one buffer (64 MiB until rc18)
 constexpr unsigned mostBuffers=2048, mostCalls=128, mostWords=0xfffff;
 constexpr unsigned StageMethod=0x1001;     // rc7: beside the methods of NativeAdrenoABI.h, for the test tool
 // rc14: pages a client lends (BoImport), at most this much at a time.
-constexpr uint64_t mostBorrowed=1536ull<<20;   // 768 MiB until rc18, of a window of 1 GiB
+// 768 MiB until rc18, of a window of 1 GiB; 1536 MiB until 27.3-0.0.10. Since 27.3-0.0.11 a texture over an IOSurface is the
+// surface's own pages and no second image, so what WindowServer held as its own (1161 MiB of such textures in 27.3-0.0.10's
+// run) is lent instead. Upstream's driver has no limit of its own beside the address window; this one leaves 1 GiB of ours.
+constexpr uint64_t mostBorrowed=3072ull<<20;
 // rc23: an application's part of the address space (GpuNative.h, which this
 // file is also built without; trial.cpp and kmd_host.cpp hold them together),
 // and the memory that all of them together may have of the kernel, in MiB.
 constexpr uint64_t appBytes=2ull<<30;
-constexpr uint64_t appStart(unsigned app) {return (4ull+2*(app-1))<<30;}
+constexpr uint64_t appStart(unsigned app) {return (5ull+2*(app-1))<<30;}
 constexpr unsigned appsMiB=4096;
 // rc19: why a request for memory was refused (NativeStats::RefusedWhy).
 enum : unsigned { TooBig=1, NoSlot=2, NoPages=4, LentFull=8, NotPinned=16, NotMapped=32 };
@@ -109,14 +112,35 @@ template<class Backing> struct NativeService {
         auto *b=buffers+(handle-1);
         return b->used && !b->lost ? b:nullptr;
     }
+    // 27.3-0.0.10: run by run, as upstream walks them (X1EAdrenoService.cpp,
+    // x1e_raw::Map::build). IOMemoryDescriptor::getPhysicalSegment() counts
+    // every page up to the end of the contiguous run it is asked about, so that
+    // asking for each page took a time that grew with the square of the run.
     struct Pages {
         NativeService *self;
         Buffer *buffer;
+        uint64_t from=0,pa=0,run=0;
         static uint64_t at(void *who,unsigned offset) {
             auto *p=static_cast<Pages *>(who);
-            return offset<p->buffer->bytes ? p->self->backing.phys(p->buffer->memory,offset):0;
+            if (offset>=p->buffer->bytes) return 0;
+            if (offset<p->from || offset-p->from>=p->run) {
+                p->from=offset;p->run=0;
+                p->pa=p->self->backing.phys(p->buffer->memory,offset,p->run);
+                if (!p->pa) p->run=0;
+            }
+            return p->run ? p->pa+(offset-p->from):0;
         }
     };
+    // 27.3-0.0.10: a step of making a buffer of WindowServer's that took 5 ms or
+    // more, with its pages: with 27.3-0.0.9 lending a surface took 16 on
+    // average, and nothing said which step.
+    void slow(unsigned kind,uint64_t &begin,unsigned bytes) {
+        const uint64_t end=backing.now();
+        const uint64_t us=(end-begin)/1000;
+        begin=end;
+        if (!app && bridge->trace.data && bridge->trace.stamp)
+            Broker::stalled(bridge->trace.data->stalls,kind,bridge->trace.stamp(),us>~0u ? ~0u:unsigned(us),bytes>>12);
+    }
     // Memory for an application, on top of what all of them have. Two that ask
     // at once may both be let in: a bound against running away, not a budget.
     bool affords(uint64_t bytes) const {
@@ -128,10 +152,10 @@ template<class Backing> struct NativeService {
     unsigned mapped(const NativeGate *g,uint64_t iova,unsigned bytes,unsigned access,void *who) {
         reached=true;
         return app ? g->appMap(bridge->context,app,iova,bytes,access,&Pages::at,who):
-                     g->map(bridge->context,uint32_t(iova),bytes,access,&Pages::at,who);
+                     g->map(bridge->context,iova,bytes,access,&Pages::at,who);
     }
     unsigned unmapped(const NativeGate *g,const Buffer &b) {
-        return app ? g->appUnmap(bridge->context,app,b.iova,b.bytes):g->unmap(bridge->context,uint32_t(b.iova),b.bytes);
+        return app ? g->appUnmap(bridge->context,app,b.iova,b.bytes):g->unmap(bridge->context,b.iova,b.bytes);
     }
     static int result(unsigned gateCode) {
         return gateCode==0 ? native::Done:gateCode==1 ? native::BadArgument:gateCode==2 ? native::NotReady:gateCode==4 ? native::Busy:native::IOError;
@@ -364,7 +388,9 @@ template<class Backing> struct NativeService {
             while (slot<native::mostBuffers && buffers[slot].used) ++slot;
             if (slot==native::mostBuffers) return refuse(native::NoSlot,q->bytes,native::NoResources);
             bool readOnly=false;
+            uint64_t begin=backing.now();
             void *memory=backing.borrow(q->address,q->bytes,&readOnly);
+            slow(Stalls::Pin,begin,unsigned(q->bytes));
             if (!memory) return refuse(native::NotPinned,q->bytes,native::NoMemory);
             // Cleaning needs a place to reach the pages from; leaves through the caches do not.
             void *view=mode==1 ? backing.view(memory,readOnly):nullptr;
@@ -381,9 +407,11 @@ template<class Backing> struct NativeService {
             const auto *q=input<NativeAdrenoAbiBoMap>(in,inBytes);
             auto *r=output<NativeAdrenoAbiBoMapReply>(out,outBytes);
             auto *b=q ? find(q->handle):nullptr;
-            if (!r || !b || b->iova || !(q->permissions&1) || (q->permissions&~3u) || (!app && q->iova>>32)) return native::BadArgument;
+            if (!r || !b || b->iova || !(q->permissions&1) || (q->permissions&~3u)) return native::BadArgument;
+            uint64_t begin=backing.now();
             Lease lease(bridge,12);
             if (!lease.held) return native::Busy;
+            slow(Stalls::Door,begin,b->bytes);
             const auto *g=gate();
             if (!g) return native::NotReady;
             // The first mapping of a service opens the window.
@@ -394,6 +422,7 @@ template<class Backing> struct NativeService {
             const unsigned access=(write ? 1u:0u)|(b->borrowed && b->how==2 ? 2u:0u);
             if (const unsigned code=mapped(g,q->iova,b->bytes,access,&pages))
                 return refuse(native::NotMapped,b->bytes,result(code));
+            slow(Stalls::Map,begin,b->bytes);
             b->iova=q->iova;
             b->write=write;
             r->iova=q->iova;
@@ -566,5 +595,5 @@ template<class Backing> struct NativeService {
         return call(h[1],inBytes>8 ? h+2:nullptr,inBytes-8,out,outBytes ? outBytes:&none);
     }
 };
-static_assert(native::windowStart==0x40100000 && native::windowBytes==0xbff00000 && native::mostCalls==128);
+static_assert(native::windowStart==0x40100000 && native::windowBytes==0xfff00000 && native::mostCalls==128);
 } // namespace m7

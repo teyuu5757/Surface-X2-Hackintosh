@@ -1,0 +1,94 @@
+SPDX-License-Identifier: MIT
+
+turnip: no rows beyond an image that is only read
+
+A linear image over host memory at its owner's layout keeps the height it has,
+where fdl6_layout_image rounds it up to a multiple of 4 for the blits between
+tile memory and main memory. Such an image is only sampled and copied and never
+meets one. A window's IOSurface of 1574 rows ends with its last page; with two
+rows more the image did not fit and was copied in every frame.
+
+The part of UniXNU's turnip-opt-c-explicit-linear-exact-height.patch (60f7305,
+MIT) that is on by default; its other half, for render targets, is left out.
+
+Ours beside it (27.3-0.0.15): an image that begins between two multiples of 64
+bytes is refused, as one whose rows are not whole such multiples already is,
+and the caller copies it. The hardware drops those bits of the address, and the
+picture was read up to 48 bytes too early.
+
+diff --git a/src/freedreno/fdl/fd6_layout.c b/src/freedreno/fdl/fd6_layout.c
+--- a/src/freedreno/fdl/fd6_layout.c
++++ b/src/freedreno/fdl/fd6_layout.c
+@@ -223,6 +223,12 @@
+       offset = explicit_layout->offset;
+       layout->pitch0 = explicit_layout->pitch;
+       if (align(layout->pitch0, 1 << layout->pitchalign) != layout->pitch0)
++         return false;
++
++      /* The hardware drops the low 6 bits of a linear image's address (TEX_MEMOBJ_0_BASE_LO): one that begins between them would
++       * be read up to 48 bytes too early. Refused, it is copied.
++       */
++      if (layout->tile_mode == TILE6_LINEAR && offset & 63)
+          return false;
+    }
+ 
+@@ -288,7 +294,7 @@
+        * The pitch is already sufficiently aligned, but height
+        * may not be. note this only matters if last level is linear
+        */
+-      if (level == params->mip_levels - 1)
++      if (level == params->mip_levels - 1 && !params->exact_linear_height)
+          nblocksy = align(nblocksy, 4);
+ 
+       slice->offset = offset + layout->size;
+diff --git a/src/freedreno/fdl/freedreno_layout.h b/src/freedreno/fdl/freedreno_layout.h
+--- a/src/freedreno/fdl/freedreno_layout.h
++++ b/src/freedreno/fdl/freedreno_layout.h
+@@ -104,6 +104,8 @@
+ 
+    bool is_3d;
+    bool is_mutable;
++   /* The last level of a linear image ends with its last row (fdl6_layout_image). */
++   bool exact_linear_height;
+ 
+    /* Whether to force extra padding between layers in order to help emulate
+     * standard sparse tiling.
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -779,6 +779,27 @@
+ 
+       layout->tile_mode = tile_mode;
+       layout->ubwc = ubwc_enabled;
++
++      /* The rows beyond a height that is no multiple of 4 are there for the blits between tile memory and main memory, which work
++       * on blocks of 16x4 (fdl6_layout_image). An image over host memory at its owner's layout that is only sampled and copied
++       * never meets one, and its owner has no such rows: a window's IOSurface of 1574 rows ends with its last page, and with two
++       * rows more the image did not fit and was copied in every frame. (UniXNU, turnip-opt-c-explicit-linear-exact-height.patch,
++       * the part of it that is on by default.)
++       */
++      const VkImageUsageFlags only_read =
++         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++      const bool exact_linear_height =
++         plane_layouts && modifier == DRM_FORMAT_MOD_LINEAR && tile_mode == TILE6_LINEAR && !ubwc_enabled &&
++         (image->vk.external_handle_types & (VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT |
++                                             VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT)) &&
++         image->vk.image_type == VK_IMAGE_TYPE_2D && image->vk.mip_levels == 1 && image->vk.array_layers == 1 &&
++         image->vk.samples == VK_SAMPLE_COUNT_1_BIT && tu6_plane_count(image->vk.format) == 1 &&
++         !vk_format_is_depth_or_stencil(image->vk.format) &&
++         util_format_get_blockwidth(format) == 1 && util_format_get_blockheight(format) == 1 &&
++         (image->vk.usage & VK_IMAGE_USAGE_SAMPLED_BIT) && !(image->vk.usage & ~only_read) &&
++         !(image->vk.create_flags & (VK_IMAGE_CREATE_SPARSE_BINDING_BIT | VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT |
++                                     VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT | VK_IMAGE_CREATE_FRAGMENT_DENSITY_MAP_OFFSET_BIT_EXT |
++                                     VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT));
+ 
+       struct fdl_image_params params = {
+          .format = format,
+@@ -793,6 +814,7 @@
+          .force_ubwc = force_ubwc,
+          .is_3d = image->vk.image_type == VK_IMAGE_TYPE_3D,
+          .is_mutable = is_mutable,
++         .exact_linear_height = exact_linear_height,
+          .sparse = image->vk.create_flags &
+             VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT,
+          .force_disable_linear_fallback = force_disable_linear_fallback,

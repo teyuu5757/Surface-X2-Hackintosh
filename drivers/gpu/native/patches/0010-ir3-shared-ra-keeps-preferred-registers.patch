@@ -1,0 +1,32 @@
+SPDX-License-Identifier: MIT
+
+ir3: shared RA keeps the preferred register of a merge set
+
+Upstream c544f42a7956 (October 2025) resets the preferred register of a merge
+set when it is not available, in both allocators. handle_dst() of shared RA
+compares against that register to find definitions that would make a later
+collect move its sources (6c776793ba43), which shared RA cannot do. With the
+register reset the test never held: a value that is live in both sides of a
+branch was moved in one of them, and the other read the register it was to be
+moved to. RenderBox's vertex shader lost the upper half of a buffer's address
+so, and the GPU read 0xbe010080 for 0x4be010080. Without the reset in shared
+RA the test holds again. Not fixed upstream as of 2026-12-28.
+
+diff --git a/src/freedreno/ir3/ir3_shared_ra.c b/src/freedreno/ir3/ir3_shared_ra.c
+index a5902a7..4a53dd4 100644
+--- a/src/freedreno/ir3/ir3_shared_ra.c
++++ b/src/freedreno/ir3/ir3_shared_ra.c
+@@ -715,7 +715,12 @@ get_reg(struct ra_ctx *ctx, struct ir3_register *reg, bool src)
+           get_reg_specified(ctx, reg, preferred_reg))
+          return preferred_reg;
+ 
+-      ir3_ra_handle_unavailable_merge_set(reg);
++      /* Unlike in ir3_ra.c, the merge set keeps its preferred reg: handle_dst()
++       * compares against it to find definitions that would make a later collect
++       * move its sources, which shared RA cannot do. With the preferred reg
++       * reset here, a value that is live in both sides of a branch was moved in
++       * one side only and the other side read whatever was in the new register.
++       */
+    }
+ 
+    /* If this register is a subset of a merge set which we have not picked a

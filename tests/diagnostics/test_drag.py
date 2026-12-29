@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -27,7 +28,7 @@ class TestDrag(unittest.TestCase):
         self.assertEqual((a["native_route_updates"],a["unknown_routes"],a["observed_cpu_routes"],a["tier_a"]),(900,0,0,True))
         self.assertFalse([r for r in a["review"] if "counters" in r or "unattributed" in r])
         # A drag by hand: flips at every refresh, a move now and then, and one pause.
-        s["version"]=68
+        s["version"]=77
         s.update(manual=s["start"]+15_100_000,release=s["start"]+17_100_000)
         begin=s["manual"]
         for i in range(120):
@@ -38,6 +39,30 @@ class TestDrag(unittest.TestCase):
         m=report(s)["manual"]
         self.assertEqual((m["panel"]["flips"],[p["ms"] for p in m["panel"]["pauses"]]),(111,[166.7]))
         self.assertLess(m["effective_fps"],12)
+
+    def test_window_that_stands_still_is_no_pause(self):
+        """27.3-0.0.7: the test's own path has the window stand for 50 ms in the top left corner."""
+        def run(late=()):
+            start,moves,frames,last=1_000_000,[],[],None
+            for i in range(1800):
+                at=start+round(i*1e6/120)
+                angle=(at-start)/1e6*2.4
+                p=(round(20+760*(.5+.42*math.cos(angle))),round(20+360*(.5+.42*math.sin(angle*1.3))))
+                if p==last or any(a<=at-start<b for a,b in late): continue
+                last=p
+                moves.append(at)
+                frames.append([len(frames)+1,at+100,at+9000,64,0,1])
+            return report(dict(version=69,start=start,end=start+15_000_000,hz=120,manual=0,release=0,misses=0,moves=moves,frames=frames,
+                               screen_pt=[1440,960],window_pt=[640,481],motion="native-eaa3489-timer-v1"))["automatic"]
+        a=run()
+        self.assertEqual(round(a["intervals"]["max_ms"]),50)
+        self.assertIn(50.0,a["moving"]["stood_still_ms"])
+        self.assertLess(a["moving"]["intervals"]["max_ms"],17)
+        self.assertGreater(a["moving"]["intervals"]["one_pct_low_fps"],a["intervals"]["one_pct_low_fps"])
+        # The same time without a frame where the window has to move is still a pause, also right beside the corner.
+        for begin in (3_000_000,6_700_000):
+            a=run([(begin,begin+50_000)])
+            self.assertGreater(a["moving"]["intervals"]["max_ms"],50,begin)
 
     @unittest.skipUnless(os.getenv("SURFACE_DRAG_OPEN"),"shows windows for four seconds: SURFACE_DRAG_OPEN=1")
     def test_opens(self):

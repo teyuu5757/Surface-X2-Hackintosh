@@ -36,7 +36,7 @@ There is no virtual machine: XNU starts from the Surface's own UEFI and drives t
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Latest version** | `27.3-0.0.6`, run on the Surface on 2026-12-29 |
+| **Latest version** | `27.3-0.0.15`, run on the Surface on 2026-12-29 for about two and a half minutes: the desktop is fairly smooth and there was no GPU error; the battery and Wi-Fi icons in the menu bar have the wrong shape |
 
 ## What works
 
@@ -45,10 +45,11 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Feature | State | Details |
 | --- | --- | --- |
 | Starting up | Works | From an external Samsung T5. The display is lit 33–38 s after the kernel starts |
-| Processor and memory | Works | All 12 cores. macOS gets 12 of the 16 GB. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores, measured in one start |
+| Processor and memory | Works | All 12 cores. macOS gets 12 of the 16 GB. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores, measured in two starts |
 | Graphics | Works, with pauses | WindowServer and apps use the GPU, whose clock follows load and temperature, up to 1350 MHz. See [Dragging a window](#dragging-a-window) |
 | Internal display | Works | 2880 × 1920 at 120 or 60 Hz, chosen in System Settings |
-| Touch | Works | One finger, as a pointer. The pen is not tested |
+| Touch | Works | To macOS it is the touch screen of the built-in display, for several fingers. Gestures with two fingers and touches after turning the picture were not tested by themselves, nor was the pen |
+| Safari | Works | The GPU draws the pages. Large pages can use up the GPU addresses, and parts may then be missing |
 | Brightness | Works | Adjusting it by hand has not been checked again since the driver changed in rc32 |
 | Battery and temperatures | Works | Charge level, charger connected or not. Battery life is not tested |
 | Wi-Fi | Works | Finds and joins networks. `27.3-0.0.2` fixes that it often did not connect by itself after the start, and it has done so in the starts since. Long transfers are not tested |
@@ -61,14 +62,14 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 
 Measured with [`SurfaceDrag`](diagnostics/drag.m), which moves a window by itself for 15 seconds.
 
-| | 60 Hz (27.3-0.0.1) | 120 Hz (27.3-0.0.6) | Goal at 60 Hz |
+| | 60 Hz (27.3-0.0.1) | 120 Hz (27.3-0.0.7, twice) | Goal at 60 Hz |
 | --- | ---: | ---: | ---: |
-| Average | 59.5 FPS | 115.7 FPS | ≥ 55 |
-| 95 % of frames within | 17.1 ms | 8.8 ms | ≤ 21 |
-| 99 % of frames within | 17.9 ms | 16.9 ms | ≤ 35 |
-| Slowest 1 % of frames | 33.4 FPS | 44.8 FPS | ≥ 42.7 |
+| Average | 59.6 FPS | 109.8 / 119.5 FPS | ≥ 55 |
+| 95 % of frames within | 17.1 ms | 16.7 / 8.7 ms | ≤ 21 |
+| 99 % of frames within | 17.8 ms | 17.1 / 9.3 ms | ≤ 35 |
+| Slowest 1 % of frames | 38.5 FPS | 47.3 / 93.2 FPS | ≥ 42.7 |
 
-At 120 Hz the average rose from 86.6 to 108.8 FPS when the GPU went from 572 to 1350 MHz, and to 115.7 FPS when the CPU's clock followed the load too. About 3 % of the frames still miss one refresh, and the longest pause was about 50 ms. At 60 Hz a few pauses of up to 50 ms remain, and the slowest 1 % was between 28 and 33 FPS in the last versions. In half of them WindowServer hands over its frame late, and in the others the test itself moves the window late.
+Two tests in a row in one start; more was going on in the background during the first. With the GPU fixed at 572 MHz (27.3-0.0.2) the average was 87.2 FPS and the slowest 1 % ran at 22.4 FPS. Opening an app or showing an effect for the first time can still stutter for a moment, since its drawing programs are then read from the external disk or compiled.
 
 ## How it works
 
@@ -84,6 +85,7 @@ Surface UEFI
 - **The kernel** is Apple's open-source XNU with patches for this chip. macOS itself is Apple's.
 - **Devices** have drivers of their own for the display, GPU, battery, Bluetooth, touch, Wi-Fi and USB. They start side by side, so that one that fails does not hold up the rest.
 - **Graphics** go from Apple's Metal through a translation to Vulkan, then through Mesa's open-source Adreno driver to our own kernel driver.
+- **Long-term goal (not built yet)**: a native Metal driver, the NativeAdrenoMetalV2 that Guoguang's project uses, with no translation to Vulkan. Today it supports only the previous Adreno generation; we will adapt it once upstream supports the X2 generation. Until then the translated route above stays.
 
 ## Versions
 
@@ -131,6 +133,6 @@ These pages come from the upstream project and describe a Lenovo Yoga Slim 7x, n
 
 ## Thanks and license
 
-This project builds on [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) by sqlsec (Guoguang): many drivers here started from that project. It also uses the work of [UniXNU](https://github.com/UniXNU), [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM), [Snapintosh](https://github.com/Snapintosh), [xnulinux](https://github.com/AFK-surf/xnulinux), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [Apple XNU](https://github.com/apple-oss-distributions/xnu), [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro), [yzddmr6](https://github.com/yzddmr6), [CyberK1911](https://github.com/CyberK1911) and [mccding](https://github.com/mccding). [`scripts/fetch-refs.sh`](scripts/fetch-refs.sh) lists the sources.
+This project builds on [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) by sqlsec (Guoguang): many drivers here started from that project. It also uses the work of [UniXNU](https://github.com/UniXNU), [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM), [Snapintosh](https://github.com/Snapintosh), [xnulinux](https://github.com/AFK-surf/xnulinux), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [metal2vulkan](https://github.com/steelbrain/metal2vulkan), [Apple XNU](https://github.com/apple-oss-distributions/xnu), [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro), [yzddmr6](https://github.com/yzddmr6), [CyberK1911](https://github.com/CyberK1911) and [mccding](https://github.com/mccding). [`scripts/fetch-refs.sh`](scripts/fetch-refs.sh) lists the sources.
 
 Our own code is under the [MIT License](LICENSE). Code from others keeps its license, see [NOTICE](NOTICE). The repository contains no Apple system files and no vendor firmware. The project is not affiliated with Apple, Microsoft or Qualcomm.

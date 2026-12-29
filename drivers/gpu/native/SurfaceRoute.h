@@ -32,9 +32,12 @@
 #include <fcntl.h>
 #include <string>
 #include <sys/stat.h>
+#include <dlfcn.h>
 #include <thread>
+#include <utility>
 #include <unistd.h>
 
+namespace surface_watch { inline void start(bool stacks, void (*beat)(uint64_t at, unsigned commits)); }     // SurfaceWatch.h
 namespace surface_native {
 
 struct Route {
@@ -208,6 +211,59 @@ inline void texture(int sign, unsigned kind, unsigned long long bytes) {
     if (own >= mark + step && t.mark.compare_exchange_strong(mark, own)) report("grown");
 }
 
+// 27.3-0.0.11. What the Adreno driver has copied between buffers and images since it was loaded (its own count, patch 0007):
+// calls and KiB. A texture that the front end keeps as a second image beside an IOSurface is filled by such a copy before each
+// use; one that lies over the surface's own pages is not. A line each ten seconds, from the thread that commits.
+inline std::string &copyDriver() {
+    static std::string path;
+    return path;
+}
+// 27.3-0.0.12. Which copies those were (patch 0008): the eight shapes with the most bytes since the last line, each as
+// direction (0 buffer to image, 1 image to buffer, 2 image to image), Mesa's number of the format, size, layers and how often.
+// Only the thread that commits comes here.
+inline void shapes(void *driver, uint64_t at) {
+    constexpr unsigned places = 128;
+    static const uint64_t *table = static_cast<const uint64_t *>(dlsym(driver, "tu_surface_shapes"));
+    static uint64_t before[places];
+    if (!table) return;
+    struct Shape { uint64_t word, times, texels; } best[8] = {};
+    for (unsigned i = 0; i < places; i++) {
+        const uint64_t word = __atomic_load_n(&table[2 * i], __ATOMIC_RELAXED), all = __atomic_load_n(&table[2 * i + 1], __ATOMIC_RELAXED);
+        Shape now = {word, all - before[i], 0};
+        before[i] = all;
+        // By texels: the bytes of one are at most eight here, and what is large in one order is large in the other.
+        now.texels = now.times * (word & 0xffff) * (word >> 16 & 0xffff) * (word >> 32 & 0xffff);
+        for (Shape &b : best) if (now.texels > b.texels) std::swap(b, now);
+    }
+    char line[640];
+    int n = 0;
+    for (const Shape &b : best) {
+        if (!b.times || n < 0 || size_t(n) >= sizeof(line) - 64) break;
+        n += snprintf(line + n, sizeof(line) - size_t(n), " %u:%u:%ux%ux%u*%llu", unsigned(b.word >> 62) - 1, unsigned(b.word >> 48 & 0x3fff),
+                      unsigned(b.word >> 16 & 0xffff), unsigned(b.word & 0xffff), unsigned(b.word >> 32 & 0xffff), (unsigned long long)b.times);
+    }
+    if (n > 0) fprintf(stderr, "SurfaceNative route: copied: at=%llu%s\n", (unsigned long long)at, line);
+}
+inline void copies(uint64_t at, unsigned commits) {
+    static std::atomic<const uint64_t *> counts{nullptr};
+    static std::atomic<unsigned> lines{0};
+    static void *driver = nullptr;
+    const uint64_t *c = counts.load(std::memory_order_relaxed);
+    if (!c) {
+        // The front end has loaded the driver by now. One from before the count has no such name: no line then.
+        driver = copyDriver().empty() ? nullptr : dlopen(copyDriver().c_str(), RTLD_NOLOAD | RTLD_LAZY);
+        c = driver ? static_cast<const uint64_t *>(dlsym(driver, "tu_surface_copies")) : nullptr;
+        if (!c) return;
+        counts.store(c, std::memory_order_relaxed);
+    }
+    if (lines.fetch_add(1, std::memory_order_relaxed) >= 4000) return;
+    unsigned long long v[6];
+    for (unsigned i = 0; i < 6; i++) v[i] = __atomic_load_n(&c[i], __ATOMIC_RELAXED);
+    fprintf(stderr, "SurfaceNative route: copies: at=%llu commits=%u to-image %llu, %llu KiB; to-buffer %llu, %llu KiB; image-to-image %llu, %llu KiB\n",
+            (unsigned long long)at, commits, v[0], v[1] >> 10, v[2], v[3] >> 10, v[4], v[5] >> 10);
+    shapes(driver, at);
+}
+
 // OWN is this bundle's Contents directory.
 inline Route choose(const std::string &own) {
     Route route;
@@ -251,10 +307,24 @@ inline Route choose(const std::string &own) {
     // (its cause was the texture layout, GpuNative.h). No difference in speed
     // was measured either way: rc18, rc19 and rc20 take 8 to 57 ms a submission.
     tally().on = true;
+    copyDriver() = driver;
+    surface_watch::start(true, copies);
     fprintf(stderr, "SurfaceNative route: %s[%d] opens the Adreno driver\n", name, (int)getpid());
     route.native = true;
     route.driver = driver;
     return route;
+}
+
+// 27.3-0.0.8. Whether CALLER, a return address, is in macOS's OpenGL renderer.
+// It draws through the Metal device, and asks it for the family Apple7, then
+// Apple5. Neither: "Unknown GPU!!", and the process ends. Safari was ended so
+// about two seconds after its start (found by the UniXNU port to the Xiaomi
+// Pad 8 Pro, in its commit e7fcd43b; gl_check.mm shows it on a Mac). The
+// device is in neither, and everybody else is told so as before.
+inline bool openGL(const void *caller) {
+    Dl_info is = {};
+    const uintptr_t at = uintptr_t(caller) & ((uintptr_t(1) << 47) - 1);    // without a signature
+    return dladdr(reinterpret_cast<const void *>(at), &is) && is.dli_fname && strstr(is.dli_fname, "/AppleMetalOpenGLRenderer.bundle/");
 }
 
 // The driver's own shader cache, beside the front end's, where one may be kept.

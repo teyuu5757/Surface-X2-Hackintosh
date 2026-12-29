@@ -123,7 +123,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/sensors", "Rotation.h Sensor.h Motion.h MotionDriver.h X1EAdspSurvey.h")
         add("drivers/touch", "SurfaceTouch.cpp Touch.h TouchPower.h TouchDriver.h")
         add("drivers/touch/i2c-hid", "include/IOKit/hid/IOHIDPrivateKeys.h geni-i2c.c geni-i2c.h "
-            "hid-rdesc.c hid-rdesc.h i2c-hid.c i2c-hid.h")
+            "hid-rdesc.c hid-rdesc.h i2c-hid.c i2c-hid.h touch-native.h")
         add("drivers/wifi", "SurfaceRadio.cpp Radio.h WifiBoot.h WifiRange.h WifiBoard.h WifiSmmu.h WifiPrivate.h WifiMhi.h MhiPort.h "
             "WifiTrace.h WifiScanBridge.h WifiNotice.h build-ath12k-objs.py ath12k_awdl_restart.py surface_mhi.py surface_mhi_port.h "
             "X1EWifi.cpp X1EApple80211.cpp X1EWifiAwdl.cpp X1EWifiAwdl.h WifiScan.h WifiScanPolicy.h WifiScanResult.h "
@@ -541,9 +541,9 @@ def compile_tablet(path, unit):
         personalities["SurfaceTouchEvent"] = {
             "IOClass": "IOHIDEventDriver", "IOProviderClass": "IOHIDInterface",
             "CFBundleIdentifier": "com.apple.iokit.IOHIDFamily",
-            "IOParentMatch": {"IOProviderClass": "SurfaceTouchPointer"},
-            "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": 2}],
-            "HIDDefaultBehavior": "", "IOProbeScore": 1000}
+            "IOParentMatch": {"IOProviderClass": "SurfaceTouchScreen"},
+            "DeviceUsagePairs": [{"DeviceUsagePage": 13, "DeviceUsage": 4}],
+            "DigitizerCollectionDispatch": True, "DisplayIntegrated": True, "HIDDefaultBehavior": "", "IOProbeScore": 3000}
     spec = path / (name + ".json")
     spec.write_text(json.dumps({
         "name": unit, "bundle": bundle, "version": "1.0.0", "objects": str(path / "objects.json"),

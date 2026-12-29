@@ -10,35 +10,56 @@
 #include "../sensors/Rotation.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/hid/IOHIDDevice.h>
+#include <IOKit/hid/IOHIDDeviceKeys.h>
 #include <libkern/c++/OSString.h>
 #include "i2c-hid/geni-i2c.c"
 #include "i2c-hid/hid-rdesc.c"
 #include "i2c-hid/i2c-hid.c"
+#include "i2c-hid/touch-native.h"
 
-// Mouse application with one tip button and absolute 15-bit coordinates.
-// No device-supplied HID descriptor is ever handed to the OS.
-class SurfaceTouchPointer : public IOHIDDevice {
-    OSDeclareDefaultStructors(SurfaceTouchPointer)
+// 27.3-0.0.8. The panel as macOS's own kind of touch screen: until then it was a
+// mouse with one button. The reports are those of upstream's touch-native.h
+// (x1e-touch-native=2, its default), ten fingers with their places. WindowServer
+// gives the touches to the display whose number is "displayUUID", on the HID
+// event service above this device, and drops them without it. No device-supplied
+// HID descriptor is ever handed to the OS.
+namespace surface6 {
+static constexpr x1etouch::Axes touchAxes{32767, 32767, 2743, 1829};    // 2880 x 1920 at 267 dpi, in 0.1 mm
+static constexpr auto touchDescriptor = x1etouch::makeDescriptor(touchAxes);
+} // namespace surface6
+
+class SurfaceTouchScreen : public IOHIDDevice {
+    OSDeclareDefaultStructors(SurfaceTouchScreen)
 public:
-    OSString *newProductString() const override { return OSString::withCString("Surface Touch Pointer"); }
+    bool init(OSDictionary *) override
+    {
+        if (!IOHIDDevice::init(nullptr)) return false;
+        // The display's own number, made as SurfaceDisplay makes it (IOMFBUUID): of its width and height.
+        char uuid[40];
+        snprintf(uuid, sizeof(uuid), "44726F69-6456-4D00-0000-%012x", (2880u << 16) | 1920u);
+        return setProperty(kIOHIDBuiltInKey, kOSBooleanTrue) && setProperty("DisplayIntegrated", kOSBooleanTrue) &&
+               setProperty("DigitizerCollectionDispatch", kOSBooleanTrue) && setProperty("displayUUID", uuid);
+    }
+    OSString *newProductString() const override { return OSString::withCString("Surface Touch Screen"); }
+    OSString *newManufacturerString() const override { return OSString::withCString("Surface"); }
     OSString *newTransportString() const override { return OSString::withCString("I2C"); }
     OSNumber *newReportIntervalNumber() const override { return OSNumber::withNumber(8000, 32); }
     IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override
     {
-        static const uint8_t desc[] = {
-            5,1, 9,2, 0xa1,1, 9,1, 0xa1,0,
-            5,9, 0x19,1, 0x29,1, 0x15,0, 0x25,1, 0x75,1, 0x95,1, 0x81,2,
-            0x75,7, 0x95,1, 0x81,3,
-            5,1, 9,0x30, 9,0x31, 0x15,0, 0x26,0xff,0x7f, 0x75,16, 0x95,2, 0x81,2,
-            0xc0,0xc0
-        };
-        *out = IOBufferMemoryDescriptor::withBytes(desc, sizeof(desc), kIODirectionOutIn);
+        *out = IOBufferMemoryDescriptor::withBytes(surface6::touchDescriptor.bytes, surface6::touchDescriptor.length, kIODirectionOutIn);
         return *out ? kIOReturnSuccess : kIOReturnNoMemory;
     }
-    IOReturn point(bool tip, unsigned x, unsigned y)
+    // Feature report 2 of that descriptor: how many fingers at most.
+    IOReturn getReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options) override
     {
-        uint8_t msg[] = {uint8_t(tip),uint8_t(x),uint8_t(x >> 8),uint8_t(y),uint8_t(y >> 8)};
-        auto *md = IOBufferMemoryDescriptor::withBytes(msg, sizeof(msg), kIODirectionOutIn);
+        const uint8_t most[] = {2, x1etouch::kSlots};
+        if (type != kIOHIDReportTypeFeature || (options & 0xff) != 2 || !report || report->getLength() < sizeof(most)) return kIOReturnUnsupported;
+        return report->writeBytes(0, most, sizeof(most)) == sizeof(most) ? kIOReturnSuccess : kIOReturnError;
+    }
+    using IOHIDDevice::getReport;
+    IOReturn show(const uint8_t *bytes)
+    {
+        auto *md = IOBufferMemoryDescriptor::withBytes(bytes, x1etouch::kReportBytes, kIODirectionOutIn);
         if (!md) return kIOReturnNoMemory;
         uint64_t ticks;
         clock_get_uptime(&ticks);
@@ -46,8 +67,25 @@ public:
         md->release();
         return r;
     }
+    // An event service appears above this device: it gets the display's number before anybody reads it.
+    static bool published(void *, void *ref, IOService *service, IONotifier *)
+    {
+        auto *screen = static_cast<IOService *>(ref);
+        for (IOService *p = service ? service->getProvider() : nullptr; p; p = p->getProvider()) {
+            if (p != screen) continue;
+            OSObject *uuid = screen->copyProperty("displayUUID");
+            if (uuid) {
+                service->setProperty("displayUUID", uuid);
+                service->setProperty("DisplayIntegrated", kOSBooleanTrue);
+            }
+            IOLog("Surface touch: %s has the display's number %u\n", service->getMetaClass()->getClassName(), unsigned(uuid != nullptr));
+            OSSafeReleaseNULL(uuid);
+            break;
+        }
+        return true;
+    }
 };
-OSDefineMetaClassAndStructors(SurfaceTouchPointer, IOHIDDevice)
+OSDefineMetaClassAndStructors(SurfaceTouchScreen, IOHIDDevice)
 
 namespace surface6 {
 struct TouchStats {
@@ -69,16 +107,18 @@ struct TouchDriver {
     i2c_hid_dev hid{};
     TouchPower power{};
     Finger finger{};
-    Rotation rotate{};
-    EdgeSlider slider{};
+    Touches now{};
+    x1etouch::Router router{};
+    x1etouch::Out out{};
+    Gestures gestures{};
     TouchStats stats{};
     const PlatformClient *log = nullptr;    // for the journal
     LogPace pace{};
-    SurfaceTouchPointer *pointer = nullptr;
+    SurfaceTouchScreen *screen = nullptr;
+    IONotifier *above = nullptr;
     unsigned savedPads[2]{}, pinMask = 0;
     unsigned savedSe[8]{};
     bool voted = false, configured = false, pressed = false;
-    unsigned x = 0, y = 0;
     uint64_t lastContact = 0;
     static constexpr unsigned savedOffsets[] = {GENI_SER_M_CLK_CFG, GENI_I2C_SCL_COUNTERS, GENI_BYTE_GRAN,
           GENI_DMA_MODE_EN, GENI_TX_PACKING_CFG0, GENI_TX_PACKING_CFG1, GENI_RX_PACKING_CFG0, GENI_RX_PACKING_CFG1};
@@ -102,7 +142,7 @@ struct TouchDriver {
     void snapshot()
     {
         stats.known = power.known;
-        stats.active = slider.active || pressed;
+        stats.active = gestures.slider.active || pressed;
         stats.before = power.before;
         stats.raised = power.raised;
         stats.state = hid.state;
@@ -119,7 +159,7 @@ struct TouchDriver {
         stats.report = finger.id;
         stats.why = finger.reason;
         stats.item = finger.item;
-        stats.forms = finger.forms;
+        stats.forms = finger.forms | finger.fingers << 8;   // and how many fingers one report holds
         stats.parsed = finger.parsed;
         stats.tipBits = finger.tip.width;
         stats.expected = finger.inputBytes;
@@ -160,65 +200,77 @@ struct TouchDriver {
                      s.contacts, s.lifts, s.sent, s.refused, s.lost, s.zones, s.rotations, s.requested,
                      unsigned(numberResource("SurfaceRotationApplied")));
     }
+    // What the router made of the contacts, to macOS. The counts go by fingers.
+    void hand()
+    {
+        for (unsigned i = 0; i < out.count; ++i) {
+            if (screen->show(out.report[i]) == kIOReturnSuccess) ++stats.sent;
+            else ++stats.refused;
+        }
+        stats.contacts = router.downs;
+        stats.lifts = router.ups;
+        pressed = x1etouch::anyTouching(router);
+    }
+    // The panel is gone or says nothing: no finger stays down.
     void release()
     {
-        if (pressed) {
-            if (pointer->point(false, x, y) == kIOReturnSuccess) {
-                ++stats.lifts;
-                pressed = false;
-            } else ++stats.refused;
+        x1etouch::cancelAll(router, out);
+        hand();
+    }
+    static bool request(const char *what, unsigned value)
+    {
+        auto *r = IOService::getResourceService();
+        return r && r->setProperty(what, value, 32);
+    }
+    // True: the finger is ours, and macOS is not told.
+    bool ours(uint64_t stamp)
+    {
+        unsigned pct = 0;
+        switch (gestures.take(now.count, now.point[0].x, now.point[0].y, stamp, pct)) {
+            case Gestures::System: return false;
+            case Gestures::Bright: if (request("SurfaceEdgeLevel", pct)) request("SurfaceEdgeSteps", ++stats.edgeSteps); break;
+            case Gestures::Turn: {
+                const unsigned turn = (unsigned(numberResource("SurfaceRotationApplied")) + 1) & 3;
+                if (request("SurfaceRotationRequest", turn)) {
+                    stats.requested = turn;
+                    ++stats.rotations;
+                }
+                break;
+            }
+            case Gestures::Kept: break;
         }
+        return true;
     }
     void event(const uint8_t *p, unsigned len)
     {
-        unsigned a = 0, b = 0;
-        bool down = false;
         stats.lastId = (hid.rinfo.numbered && len) ? p[0] : 0;
         stats.length = len;
-        if (!finger.point(p, len, down, a, b)) {
+        const auto got = now.feed(finger, p, len);
+        if (got == Touches::Bad) {
             ++stats.ignored;
             if (stats.lastId == finger.id) ++stats.rejected;
-            return;
         }
-        uint64_t stamp = nowUs(nullptr);
-        unsigned pct = 0;
-        if (slider.feed(down, a, b, pct)) {
-            if (pct) {
-                auto *r = IOService::getResourceService();
-                if (r && r->setProperty("SurfaceEdgeLevel", pct, 32)) r->setProperty("SurfaceEdgeSteps", ++stats.edgeSteps, 32);
+        if (got != Touches::Whole) return;
+        const uint64_t stamp = nowUs(nullptr);
+        if (ours(stamp)) return;
+        // The picture is turned here, not by macOS: the places go back to the desktop's.
+        const unsigned turn = unsigned(numberResource("SurfaceRotationApplied")) & 3;
+        uint8_t slot[Finger::most * x1etouch::kGoodixFingerBytes];
+        unsigned n = 0;
+        for (unsigned i = 0; i < now.count; ++i) {
+            unsigned x = now.point[i].x, y = now.point[i].y;
+            if (!Rotation::inverse(turn, x, y)) continue;   // on the black margin
+            if (x < 6554 || x > 26213) {
+                if (y < 6554 || y > 26213) stats.zones |= 1u << ((x > 26213) | (unsigned(y > 26213) << 1));
             }
-            return;
+            uint8_t *s = slot + n++ * x1etouch::kGoodixFingerBytes;
+            s[0] = 1;
+            s[1] = uint8_t(now.point[i].number);
+            s[2] = uint8_t(x); s[3] = uint8_t(x >> 8);
+            s[4] = uint8_t(y); s[5] = uint8_t(y >> 8);
         }
-        const auto what = rotate.gesture(down, a, b, stamp);
-        if (what == Rotation::Rotate) {
-            auto *r = IOService::getResourceService();
-            OSObject *current = r ? r->copyProperty("SurfaceRotationApplied") : nullptr;
-            auto *prior = OSDynamicCast(OSNumber, current);
-            if (prior) rotate.turn = (prior->unsigned32BitValue()+1) & 3;
-            OSSafeReleaseNULL(current);
-            if (r && r->setProperty("SurfaceRotationRequest", rotate.turn, 32)) {
-                stats.requested = rotate.turn;
-                ++stats.rotations;
-            }
-            return;
-        }
-        if (what == Rotation::Ignore) return;
-        if (!down) { release(); return; }
-        auto *root = IOService::getResourceService();
-        OSObject *obj = root ? root->copyProperty("SurfaceRotationApplied") : nullptr;
-        auto *number = OSDynamicCast(OSNumber, obj);
-        const unsigned active = number ? number->unsigned32BitValue() : 0;
-        OSSafeReleaseNULL(obj);
-        if (!Rotation::inverse(active, a, b)) { release(); return; }
-        x = a; y = b; lastContact = stamp;
-        if (pointer->point(true, x, y) != kIOReturnSuccess) { ++stats.refused; return; }
-        if (!pressed) ++stats.contacts;
-        if (x < 6554 || x > 26213) {
-            if (y < 6554 || y > 26213)
-                stats.zones |= 1u << ((x > 26213) | (unsigned(y > 26213) << 1));
-        }
-        ++stats.sent;
-        pressed = true;
+        lastContact = stamp;
+        if (x1etouch::updateSlots(router, slot, n, touchAxes, out)) hand();
     }
     static void deliver(void *ctx, const uint8_t *p, uint32_t n)
     {
@@ -294,7 +346,7 @@ struct TouchDriver {
     }
     void close()
     {
-        release();
+        if (screen) release();
         if (bus.started) geni_i2c_stop(&bus);
         if (configured && !(se.get(GENI_STATUS) & (GENI_M_ACTIVE | GENI_S_ACTIVE))) {
             for (unsigned i = 0; i < 8; ++i) se.set(savedOffsets[i], savedSe[i]);
@@ -313,18 +365,24 @@ struct TouchDriver {
         if (hid_rdesc_report_bytes(&hid.rinfo, HID_REPORT_INPUT, finger.id) != finger.inputBytes)
             return finger.fail(Finger::ReportLength);
         stats.stage = 8;
-        if (pointer) { stats.stage = 9; return i2c_hid_run(&hid) == I2C_HID_R_OK; }
-        pointer = OSTypeAlloc(SurfaceTouchPointer);
-        if (!pointer || !pointer->init() || !pointer->attach(service)) {
-            OSSafeReleaseNULL(pointer);
+        if (screen) { stats.stage = 9; return i2c_hid_run(&hid) == I2C_HID_R_OK; }
+        screen = OSTypeAlloc(SurfaceTouchScreen);
+        if (!screen || !screen->init(nullptr) || !screen->attach(service)) {
+            OSSafeReleaseNULL(screen);
             return false;
         }
-        if (!pointer->start(service)) {
-            pointer->detach(service);
-            OSSafeReleaseNULL(pointer);
+        if (auto *match = IOService::serviceMatching("IOHIDEventService")) {
+            above = IOService::addMatchingNotification(gIOFirstPublishNotification, match, SurfaceTouchScreen::published, nullptr, screen);
+            match->release();
+        }
+        if (!screen->start(service)) {
+            if (above) above->remove();
+            above = nullptr;
+            screen->detach(service);
+            OSSafeReleaseNULL(screen);
             return false;
         }
-        pointer->registerService();
+        screen->registerService();
         milestone("SurfaceAtTouch");
         IOLog("Surface touch ready at %u ms\n", uptimeMs());
         stats.stage = 9;
@@ -340,7 +398,7 @@ struct TouchDriver {
                     us = 8000;
                 }
                 if (us == I2C_HID_NO_WAKE) break;
-                if (pressed && (hid.state != I2C_HID_S_RUNNING || nowUs(nullptr) - lastContact > 10000000)) {
+                if (pressed && screen && (hid.state != I2C_HID_S_RUNNING || nowUs(nullptr) - lastContact > 10000000)) {
                     release(); ++stats.lost;
                 }
                 if (pace.due(nowUs(nullptr))) { snapshot(); report(); }

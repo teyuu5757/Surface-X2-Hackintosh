@@ -90,6 +90,7 @@ if [ "$M5" -eq 1 ]; then
                  0042-x1e-enable-config-volfs 0043-x1e-dev-no-assertions; do
       patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/xnu-x1e/$patch.patch"
     done
+    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0001-page-size-in-a-sandbox.patch"
     # Reproduce the upstream platform RTC/power preparation before its X1E patches.
     for patch in ArmDTPlatform-pl030-rtc ArmDTPlatform-power-hierarchy; do
       git -C "$ROOT/refs/Droid-VM_macOS-DroidVM" show "68afa90f8a39b41d1dfbfc30572a0a3b71986007:patches/drivers/$patch.patch" |

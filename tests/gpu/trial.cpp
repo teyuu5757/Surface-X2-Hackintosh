@@ -441,6 +441,8 @@ struct Bus {
     }
     void inject(unsigned bank,unsigned fsr,uint64_t va,unsigned syn) {
         unsigned cb=0x20000+bank*page;
+        // Only the first is recorded until it is cleared. Another sets one bit.
+        if (mm[cb+0x58]&0x1fe) {mm[cb+0x58]|=1u<<31;return;}
         mm[cb+0x58]=fsr; mm[cb+0x60]=unsigned(va); mm[cb+0x64]=unsigned(va>>32);
         mm[cb+0x68]=syn; mm[0x1400+4*bank]=bank ? 5:1;
     }
@@ -449,6 +451,7 @@ struct Bus {
         if (reg==0x20610 || reg==0x21610) assert(value==1+(reg-0x20610)/page);
         if (fault==RestoreLost && reg==0x20038 && !value) return;
         if (fault==RouteLost && reg==0x804 && !value) return;
+        if (reg==0x20058 || reg==0x21058) {mm[reg]&=~(value&0xc00001fe);return;}
         if (fault==SyncLost && reg==0x21000 && !value && drops) mm[0x217f4]=1;
         mm[reg]=value;
     }
@@ -748,6 +751,7 @@ struct Bus {
     unsigned nativeTest=0,nativeFrames=0,nativeCalls=0,nativeWraps=0,nativeWrites=0,nativeParts=NativeFrameAll,nativeSnooped=0;
     Pool *nativePool=nullptr,*appPools[NativeApps::most]{};
     unsigned nativeOwner=~0u,nativeResets=0;
+    unsigned strays=0,strayFsr=0x402;     // so many of the next command buffers name an address nothing is mapped at
     unsigned hangAt=~0u;     // the command buffer an application's submission stops at
     struct NativeBo {
         uint64_t pa;
@@ -763,12 +767,12 @@ struct Bus {
     // A leaf of the window, by the walk the SMMU makes: L1 of CB0, then the
     // window's own L2 and L3.
     uint64_t nativeLeaf(uint64_t wide) {
-        if (wide>>32) return appLeaf(wide);
-        const unsigned va=unsigned(wide);
+        if (wide>=nativeAppVA(1)) return appLeaf(wide);
+        const uint64_t va=wide;
         assert(nativePool && va>=nativeVA && va-nativeVA<nativeWindow);
         uint64_t l1=0,l2=0,leaf=0;
         memcpy(&l1,pool.ptr(8*(va>>30)),8);
-        const unsigned root=(va>>30)-(nativeVA>>30);
+        const unsigned root=unsigned(va>>30)-(nativeVA>>30);
         assert(root<nativeRoots && l1==((nativePool->origin+root*page)|3));
         memcpy(&l2,nativePool->ptr(root*page+8*((va>>21)&511)),8);
         assert((l2&3)==3 && (l2&~4095ull)>nativePool->origin);
@@ -854,12 +858,15 @@ struct Bus {
             } else if (op==0x14) assert(n==4 && thread==1 && !r[at] && r[at+1]==nativeBvStamp && *nativeWord(nativeBvStamp,false)==r[at+3]);
             else if (op==0x3f) {
                 const uint64_t from=r[at]|uint64_t(r[at+1])<<32;
-                assert(n==3 && (!r[at+1] || nativeTest>=10) && thread==3 && r[at+2] && r[at+2]<=nativeMostWords);
-                if (nativeTest==11 && r[at+1] && calls==hangAt) {regs[0x806]=at+3;regs[0x12]=4;return;}
+                assert(n==3 && (from<nativeAppVA(1) || nativeTest>=10) && thread==3 && r[at+2] && r[at+2]<=nativeMostWords);
+                if (nativeTest==11 && from>=nativeAppVA(1) && calls==hangAt) {regs[0x806]=at+3;regs[0x12]=4;return;}
                 if (nativeTest==3 && r[at]!=nativeEpilogue) {regs[0x806]=at-1;regs[0x12]=4;return;}
-                if (nativeTest==4 && r[at]!=nativeEpilogue) inject(0,0x402,r[at],0x11);
+                // 27.3-0.0.13: an answer of the bus, and not of the tables, is none of the client's.
+                if (nativeTest==4 && r[at]!=nativeEpilogue) inject(0,0x410,r[at],0x11);
                 else if (!nativeBuffer(from,r[at+2])) {regs[0x806]=at-1;return;}
-                if (!calls) owner=r[at+1] ? 1+unsigned((from>>30)-nativeAppFirst)/nativeAppRoots:0;
+                if (!calls) owner=from>=nativeAppVA(1) ? 1+unsigned((from>>30)-nativeAppFirst)/nativeAppRoots:0;
+                // As ControlCenter's on the Surface: the upper half of an address lost, a read, in a third level table.
+                if (strays && r[at]!=nativeEpilogue) {--strays;inject(0,strayFsr,0xbe010080u+0x40*strays,0x1f0003);}
                 calls+=r[at]!=nativeEpilogue;
                 closing+=r[at]==nativeEpilogue;
             } else if (op==0x3d) {
@@ -995,16 +1002,17 @@ struct Bus {
         assert((nativeLeaf(nativeEpilogue)&4095)==metalReadOnly && (nativeLeaf(nativeStatus)&4095)==sharedPage &&
                !nativeLeaf(nativeStatus+page) && !nativeLeaf(nativeUser-page) && !nativeLeaf(nativeUser));
         // Ranges outside the client's part of the window, and pages that are not its own.
-        for (auto bad:{nativeVA,nativeUser-page,nativeUser+1,nativeVA+nativeWindow-page+4096u,0x3ffff000u})
+        for (uint64_t bad:std::initializer_list<uint64_t>{nativeVA,nativeUser-page,nativeUser+1,nativeVA+nativeWindow-page+4096u,0x3ffff000u})
             assert(gate.map(ctx,bad,page,true,phys,&commands)==1);
         assert(gate.map(ctx,nativeVA+nativeWindow-page,2*page,true,phys,&commands)==1 && gate.map(ctx,at,0,true,phys,&commands)==1 &&
                gate.map(ctx,at,page+1,true,phys,&commands)==1 && gate.map(ctx,at,page,true,nullptr,&commands)==1);
-        // rc19: the window's second and third gigabyte, to its last page, each through its own L1 entry.
-        for (unsigned high:{0x7ffff000u,0x80000000u,0xbffff000u,0xc0000000u,0xfffff000u}) {
+        // rc19: the window's second and third gigabyte, 27.3-0.0.10: and the fourth, above 32 bits, to its last page, each
+        // through its own L1 entry.
+        for (uint64_t high:{0x7ffff000ull,0x80000000ull,0xbffff000ull,0xc0000000ull,0xfffff000ull,0x100000000ull,0x13ffff000ull}) {
             assert(!nativeLeaf(high) && !gate.map(ctx,high,page,true,phys,&commands) && nativeLeaf(high)==(commands.pa|sharedPage|panelXN));
             assert(!gate.unmap(ctx,high,page) && !nativeLeaf(high));
         }
-        assert(gate.map(ctx,0xfffff000u,2*page,true,phys,&commands)==1 && !nativeLeaf(0xfffff000u));
+        assert(gate.map(ctx,0x13ffff000ull,2*page,true,phys,&commands)==1 && !nativeLeaf(0x13ffff000ull) && nativeAppVA(1)==0x140000000ull);
         NativeBo tables{pool.phys(0),{}},own{nativePool->phys(page),{}},screen{b.console,{}},null{0,{}},odd{0xb00200010ull,{}},far{1ull<<36,{}};
         for (auto *bo:{&tables,&own,&screen,&null,&odd,&far}) {
             assert(gate.map(ctx,at,2*page,true,phys,bo)==1);
@@ -1014,7 +1022,7 @@ struct Bus {
                nativeLeaf(at+page)==((commands.pa+page)|metalReadOnly|panelXN) && !nativeLeaf(at+2*page));
         assert(gate.map(ctx,at+page,page,true,phys,&target)==1 && gate.map(ctx,at-page,2*page,true,phys,&target)==1);
         assert(!gate.map(ctx,out,page,true,phys,&target) && nativeLeaf(out)==(target.pa|sharedPage|panelXN));
-        assert(seen[NativeStats::Maps]==7 && seen[NativeStats::Pages]==3 && seen[NativeStats::MostPages]==3);
+        assert(seen[NativeStats::Maps]==9 && seen[NativeStats::Pages]==3 && seen[NativeStats::MostPages]==3);
         // The GPU writes a word of the second buffer.
         commands.words[0]=packet(0x3d,3);commands.words[1]=out+64;commands.words[2]=0;commands.words[3]=0x1badcafe;
         commands.words[1024]=packet(0x10,3);
@@ -1068,7 +1076,7 @@ struct Bus {
         assert(gate.unmap(ctx,at,page)==0 && !nativeLeaf(at) && nativeLeaf(at+page) && gate.unmap(ctx,at,page)==1 &&
                gate.unmap(ctx,at,2*page)==1 && gate.unmap(ctx,nativeEpilogue,page)==1 && gate.unmap(ctx,nativeStatus,page)==1);
         assert(gate.submit(ctx,&one,1,&fence)==1 && !gate.submit(ctx,both+1,1,&fence) && fence==42);
-        assert(!gate.unmap(ctx,at+page,page) && !gate.unmap(ctx,out,page) && seen[NativeStats::Unmaps]==8 && !seen[NativeStats::Pages]);
+        assert(!gate.unmap(ctx,at+page,page) && !gate.unmap(ctx,out,page) && seen[NativeStats::Unmaps]==10 && !seen[NativeStats::Pages]);
         // rc15: the most pages the window held stays on record after they are gone.
         assert(seen[NativeStats::MostPages]==3);
         assert(gate.submit(ctx,both+1,1,&fence)==1);
@@ -1112,9 +1120,10 @@ struct Bus {
         for (auto &x:commands) nativeBos.push_back(&x);
         for (auto &x:target) nativeBos.push_back(&x);
         const unsigned place[3]={0,1,24};
-        const auto base=[&](unsigned i)->uint64_t {return i ? nativeAppVA(place[i]):nativeUser;};
+        // 27.3-0.0.10: WindowServer's commands and target in the gigabyte above 32 bits.
+        const auto base=[&](unsigned i)->uint64_t {return i ? nativeAppVA(place[i]):1ull<<32;};
         const auto map=[&](unsigned i,uint64_t va,unsigned bytes,unsigned access,NativeBo &bo) {
-            return i ? gate.appMap(ctx,place[i],va,bytes,access,phys,&bo):gate.map(ctx,unsigned(va),bytes,access,phys,&bo);
+            return i ? gate.appMap(ctx,place[i],va,bytes,access,phys,&bo):gate.map(ctx,va,bytes,access,phys,&bo);
         };
         assert(b.claim());
         // Nobody maps for an application before the window is open.
@@ -1133,9 +1142,9 @@ struct Bus {
             NativeBo own{appPools[place[i]-1]->phys(page),{}},window{nativePool->phys(page),{}},tables{pool.phys(0),{}},screen{b.console,{}};
             for (auto *bad:{&own,&window,&tables,&screen}) assert(map(i,base(i)+0x90000,page,1,*bad)==1 && !nativeLeaf(base(i)+0x90000));
         }
-        memcpy(&l1,pool.ptr(8*6),8);
+        memcpy(&l1,pool.ptr(8*(nativeAppFirst+nativeAppRoots)),8);
         assert(!l1 && gate.appMap(ctx,0,nativeAppVA(1),page,1,phys,&target[1])==1 && gate.appMap(ctx,25,nativeAppVA(1),page,1,phys,&target[1])==1);
-        assert(gate.map(ctx,out32(nativeAppVA(1)),page,1,phys,&target[1])==1);
+        assert(gate.map(ctx,nativeAppVA(1),page,1,phys,&target[1])==1);
         unsigned value=0x100,fence=0,wrote[3]{};
         const auto submit=[&](unsigned i,unsigned want=0,unsigned count=1) {
             const unsigned slot=value&3;
@@ -1149,7 +1158,7 @@ struct Bus {
         };
         for (unsigned i=0;i<3;i++) {submit(i);assert(target[i].words[16]==wrote[i] && view.done==fence && !view.since);}
         // Command buffers in the part of another, or in WindowServer's window.
-        NativeCall theirs{base(2)+0x40000,4},desktop{uint64_t(nativeUser)+0x40000,4};
+        NativeCall theirs{base(2)+0x40000,4},desktop{base(0)+0x40000,4};
         assert(gate.appSubmit(ctx,1,&theirs,1,&fence)==1 && gate.appSubmit(ctx,1,&desktop,1,&fence)==1 && gate.submit(ctx,&theirs,1,&fence)==1);
         assert(seen[NativeStats::Submits]==1 && seen[NativeStats::Completed]==1 && apps.app[0].submits==1 && apps.app[0].done==1 && apps.app[23].done==1);
         if (nativeTest==11) {
@@ -1168,6 +1177,25 @@ struct Bus {
             b.release();
             return;
         }
+        const auto &log=*b.trace.data->stalls;
+        // 27.3-0.0.13. A wrong address of one: noted with whose it was, and everybody goes on, that one as well. The
+        // first of a boot stays on record beside the latest. (For the GPU the context lets go on what comes behind.)
+        assert(mm[0x20000]==0x1127 && mm[0x21000]==0x1027 && !log.strays);
+        const auto strayed=[&](unsigned count,unsigned many,unsigned who,unsigned low,unsigned late,unsigned lateLow) {
+            return log.strays==count && log.crowds==many && log.first.who==who && !log.first.high && log.first.low==low &&
+                   log.first.syndrome==0x1f0003 && log.late.who==late && !log.late.high && log.late.low==lateLow &&
+                   log.late.syndrome==0x1f0003 && !(mm[0x20058]&0xc00001fe) && !b.p.error && !seen[NativeStats::Fail];
+        };
+        strays=1;submit(2);
+        assert(strayed(1,0,24,0xbe010080,24,0xbe010080) && target[2].words[16]==wrote[2] && view.done==fence);
+        for (unsigned i=0;i<3;i++) {submit(i);assert(target[i].words[16]==wrote[i] && view.done==fence);}
+        strays=3;submit(1,0,3);
+        assert(!strays && strayed(2,1,24,0xbe010080,1,0xbe010100));
+        // WindowServer's own does not end the service either: that picture is wrong, the next is not.
+        strayFsr=0x408;strays=1;submit(0);strayFsr=0x402;
+        assert(strayed(3,1,24,0xbe010080,0,0xbe010080) && target[0].words[16]==wrote[0]);
+        // Tables and submissions of all go on as before.
+        assert(!map(2,base(2)+0xa0000,page,1,target[2]) && !gate.appUnmap(ctx,24,base(2)+0xa0000,page));
         // Two of one application, three of all, and WindowServer's eight go in all the same.
         stall=true;
         const unsigned first=fence;
@@ -1197,7 +1225,7 @@ struct Bus {
         while (!rung.empty()) turnGpu();
         assert(!gate.poll(ctx) && view.done==fence && nativeWraps>=2);
         for (unsigned i=0;i<3;i++) assert(target[i].words[16]==wrote[i]);
-        assert(seen[NativeStats::Submits]==309 && seen[NativeStats::Completed]==309 && apps.app[0].submits==303 && apps.app[0].done==303 && apps.app[23].done==302);
+        assert(seen[NativeStats::Submits]==311 && seen[NativeStats::Completed]==311 && apps.app[0].submits==305 && apps.app[0].done==305 && apps.app[23].done==304);
         stall=false;
         // No memory for the tables of one: it is refused, the rest go on.
         appPools[4]->fault=NoMemory;
@@ -1206,7 +1234,6 @@ struct Bus {
         b.release();
         // One of them is still there when the service ends.
     }
-    static unsigned out32(uint64_t va) {return unsigned(va);}
     void nativeAsync(Broker &b) {
         const auto &gate=*b.trace.data->gate;
         const auto &seen=b.trace.data->native.v;
@@ -2243,7 +2270,7 @@ static void check(Fault f,unsigned evidence=M7_MATCH|M7_IRQ,ClockMode mode=Echo)
         assert(t.drain.why==causes[f-IdleStuck] && !t.restored && t.commands && !bus.halts);
         if (f<=CounterHeld) assert(bus.requests==5);
     }
-    if (f==RouteLost) assert(t.domain.routesBack==5 && !t.domain.banksBack && bus.mm[0x20000]==0x1027);
+    if (f==RouteLost) assert(t.domain.routesBack==5 && !t.domain.banksBack && bus.mm[0x20000]==0x1127);
     if (f==SyncLost) assert(t.domain.synced==1 && t.domain.banksBack==1);
     if (f==DrainLogLost) assert(t.restored && !t.durable);
     if (f==AlreadyMapped) assert(bus.mm[0x20000]==1);
@@ -2457,6 +2484,9 @@ int main(int argc,char **argv) {
         Bus bus(pool,Good,LongSession);
         static PresentationLog::Data statistics;
         statistics={};
+        static Stalls stalls;
+        stalls={};
+        statistics.stalls=&stalls;
         bus.bridge.trace.data=&statistics;
         bus.displayAt(0x94020000,late);
         Trial<Bus,Pool> t(bus,pool,images());
@@ -2488,7 +2518,7 @@ int main(int argc,char **argv) {
     puts("PASS the display lit before the GPU starts, and after its check: the same frames, tables and ends");
     puts("PASS native route: window, foreign pages, 42 frames between display jobs, wrap, timeout, stuck CP, fault, no memory");
     puts("PASS native route ahead of the GPU: eight submissions, frames queued behind them, one waiting for the panel, wraps, votes around the queue, drain at the end");
-    puts("PASS applications beside WindowServer: parts of their own, two in the ring each and three in all, leaving at once, 900 frames of three in turn, a hang and whose it is");
+    puts("PASS applications beside WindowServer: parts of their own, two in the ring each and three in all, leaving at once, 900 frames of three in turn, wrong addresses that end nobody's work, a hang and whose it is");
     puts("PASS native stages: tables without the GPU, link, frames part by part, register groups one at a time, privileged access skipped, layout and colour cache with their earlier values");
     puts("PASS paired WB witnesses, stale reads, inconclusive control and tiled fallback");
     puts("PASS images of the caller in place: loads, sampling, store, wrap, yield, denial, lost store and wrong pixels");

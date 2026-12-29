@@ -1,0 +1,28 @@
+SPDX-License-Identifier: MIT
+
+A draw that reads the picture it draws into (an attachment feedback loop, enabled as dynamic state) must not run in tile memory:
+its texture is the picture in main memory. Turnip decides so when the state is set, and forgets it at the end of the render pass,
+while the state holds on: the next such pass could go to tile memory and read old texels. The translation layer of 27.3-0.0.12
+draws the window system's own reads of its target so, pass after pass.
+
+Origin: UniXNU, patches/mesa/turnip-opt-b1-dynamic-feedback-rp-reset.patch (3be862db, 2026-11-28); only the lines around it differ.
+
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -3149,6 +3149,16 @@
+    BITSET_SET(cmd->vk.dynamic_graphics_state.dirty,
+               MESA_VK_DYNAMIC_IA_PRIMITIVE_RESTART_INDEX);
+ 
++   /* OPT-B1: tu_cmd_render clears cmd->state.rp (including disable_gmem) at
++    * renderpass end, while dynamic feedback_loops persists across renderpasses
++    * in the same command buffer. Re-dirty the dynamic feedback bit so
++    * tu6_draw_common re-applies disable_gmem on consecutive feedback passes.
++    */
++   if (cmd->vk.dynamic_graphics_state.feedback_loops) {
++      BITSET_SET(cmd->vk.dynamic_graphics_state.dirty,
++                 MESA_VK_DYNAMIC_ATTACHMENT_FEEDBACK_LOOP_ENABLE);
++   }
++
+    cmd->state.fdm_enabled = cmd->state.pass->has_fdm;
+ 
+    cmd->state.fdm_any_subsampled = false;

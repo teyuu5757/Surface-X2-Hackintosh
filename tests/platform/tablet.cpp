@@ -3,6 +3,7 @@
 #include "../../drivers/touch/Touch.h"
 #include "../../drivers/touch/TouchPower.h"
 #include "../../drivers/sensors/Rotation.h"
+#include "../../drivers/touch/i2c-hid/touch-native.h"
 #include "../../drivers/wifi/Radio.h"
 #include "../../drivers/bluetooth/Bluetooth.h"
 #include "../../drivers/sensors/Sensor.h"
@@ -206,6 +207,84 @@ static void digitizer()
     assert(Rotation::inverse(2,x,y) && !x && !y);
     x = 25485;
     assert(Rotation::inverse(3,x,y) && x == 32767 && y == 32767);
+}
+
+// 27.3-0.0.8: a panel as the Surface's (its report: 61 bytes, X at bit 24 and Y at bit 56 of a finger's place, the number of
+// contacts at bit 472), with five places of eleven bytes. Contacts to places, and places to what macOS reads.
+static void fingers()
+{
+    std::vector<uint8_t> d{5,13,9,4,0xa1,1,0x85,1};
+    for (unsigned i=0;i<5;++i) d.insert(d.end(),{5,13,9,0x22,0xa1,2,9,0x42,0x15,0,0x25,1,0x75,1,0x95,1,0x81,2,0x95,7,0x81,3,
+        9,0x51,0x75,8,0x95,1,0x26,0xff,0,0x81,2,0x81,3,5,1,0x75,16,0x95,2,0x26,0xb4,15,9,0x30,0x81,2,0x26,0x8c,10,9,0x31,0x81,2,0xc0});
+    d.insert(d.end(),{5,13,0x75,16,0x95,2,0x81,3,9,0x54,0x25,10,0x75,8,0x95,1,0x81,2,0xc0});
+    Finger f{};
+    assert(f.parse(d.data(),d.size(),67) && f.fingers==5 && f.inputBytes==61 && f.contacts.offset==472 && f.contactReport==1 &&
+           f.x.offset==24 && f.y.offset==56 && f.every[4].tip.offset==4*88 && f.every[4].number.offset==4*88+8 && f.every[4].x.offset==4*88+24);
+    struct C {unsigned id,x,y;bool tip;};
+    const auto report=[](std::vector<C> c,unsigned count) {
+        std::vector<uint8_t> r(61);r[0]=1;r[60]=uint8_t(count);
+        for (unsigned i=0;i<c.size();++i) {
+            uint8_t *p=&r[1+i*11];
+            p[0]=c[i].tip;p[1]=uint8_t(c[i].id);p[3]=p[5]=uint8_t(c[i].x);p[4]=p[6]=uint8_t(c[i].x>>8);p[7]=p[9]=uint8_t(c[i].y);p[8]=p[10]=uint8_t(c[i].y>>8);
+        }
+        return r;
+    };
+    constexpr x1etouch::Axes axes{32767,32767,2743,1829};
+    static_assert(x1etouch::makeDescriptor(axes).length<1024);
+    Touches t{};x1etouch::Router router{};x1etouch::Out out{};
+    const auto send=[&](const std::vector<uint8_t> &r) {
+        const auto got=t.feed(f,r.data(),unsigned(r.size()));
+        out={};
+        if (got!=Touches::Whole) return got;
+        uint8_t s[60];
+        for (unsigned i=0;i<t.count;++i) {
+            uint8_t *p=s+i*6;
+            p[0]=1;p[1]=uint8_t(t.point[i].number);p[2]=uint8_t(t.point[i].x);p[3]=uint8_t(t.point[i].x>>8);p[4]=uint8_t(t.point[i].y);p[5]=uint8_t(t.point[i].y>>8);
+        }
+        assert(x1etouch::updateSlots(router,s,t.count,axes,out));
+        return got;
+    };
+    const auto place=[&](unsigned i) {return out.report[0]+1+i*6;};
+    // A tap: down in one place of the report, then lifted there with the last position.
+    assert(send(report({{7,4020,0,true}},1))==Touches::Whole && out.count==1 && place(0)[0]==7 && place(0)[1]==1 && place(0)[2]==0xff && place(0)[3]==0x7f);
+    assert(send(report({{7,4020,0,false}},1))==Touches::Whole && out.count==1 && place(0)[0]==4 && place(0)[2]==0xff && router.ups==1);
+    assert(send(report({},0))==Touches::Whole && !out.count);
+    // Two fingers move apart, each keeps its place although the panel changes their order; one goes, the other stays.
+    send(report({{3,1000,1000,true},{4,2000,1000,true}},2));
+    assert(router.maxFingers==2 && place(0)[1]==1 && place(1)[1]==2);
+    send(report({{4,2500,1000,true},{3,500,1000,true}},2));
+    assert((place(0)[2]|place(0)[3]<<8)==(500*32767+2010)/4020 && (place(1)[2]|place(1)[3]<<8)==(2500*32767+2010)/4020);
+    send(report({{4,2500,1000,true},{3,500,1000,false}},2));
+    assert(place(0)[0]==4 && place(1)[0]==7);
+    send(report({},0));
+    assert(place(1)[0]==4 && !x1etouch::anyTouching(router));
+    // Seven fingers come in two reports: the second says 0, and only then is it told.
+    assert(send(report({{0,100,9,true},{1,200,9,true},{2,300,9,true},{3,400,9,true},{4,500,9,true}},7))==Touches::More && !out.count);
+    assert(send(report({{5,600,9,true},{6,700,9,true}},0))==Touches::Whole && t.count==7 && router.maxFingers==7);
+    // Frames lost: every finger is taken back, then released.
+    x1etouch::cancelAll(router,out);
+    assert(out.count==2 && place(6)[0]==15 && !x1etouch::anyTouching(router));
+    // Nothing broken is told: another report, one too short, a place beyond the panel, too many.
+    auto r=report({{1,9,9,true}},1);
+    r[0]=2;assert(send(r)==Touches::Bad);r[0]=1;
+    r.pop_back();assert(send(r)==Touches::Bad);
+    assert(send(report({{1,4021,9,true}},1))==Touches::Bad && send(report({{1,9,9,true}},11))==Touches::Bad);
+    for (unsigned i=0;i<61;++i) for (unsigned v=0;v<256;++v) {r=report({{1,9,9,true},{2,9,9,true}},2);r[i]=uint8_t(v);send(r);assert(t.count<=10);}
+    // Every cut of the descriptor, and every byte of it changed.
+    for (unsigned i=0;i<d.size();++i) {Finger g{};assert(!g.parse(d.data(),i,67));}
+    for (unsigned i=0;i<d.size();++i) for (unsigned v=0;v<256;++v) {
+        auto e=d;e[i]=uint8_t(v);Finger g{};Touches u{};
+        if (g.parse(e.data(),e.size(),67)) {assert(g.fingers<=10);r=report({{1,9,9,true}},1);u.feed(g,r.data(),61);assert(u.count<=10);}
+    }
+    // Whose finger it is.
+    Gestures g{};unsigned pct;
+    assert(g.take(1,9000,9000,0,pct)==Gestures::System && g.take(2,9000,9000,1,pct)==Gestures::System && g.take(1,32760,16000,2,pct)==Gestures::System);
+    assert(g.take(0,0,0,3,pct)==Gestures::System);
+    assert(g.take(1,32760,16000,4,pct)==Gestures::Kept && g.take(1,32600,0,5,pct)==Gestures::Bright && pct==90);
+    assert(g.take(2,32600,32767,6,pct)==Gestures::Bright && pct==15 && g.take(0,0,0,7,pct)==Gestures::Kept);
+    assert(g.take(1,100,100,1000,pct)==Gestures::Kept && g.take(0,0,0,4001000,pct)==Gestures::Turn);
+    assert(g.take(1,100,100,5000000,pct)==Gestures::Kept && g.take(1,2000,100,5000001,pct)==Gestures::System && g.take(0,0,0,5000002,pct)==Gestures::System);
+    assert(g.take(2,100,100,6000000,pct)==Gestures::System && g.take(0,0,0,6000001,pct)==Gestures::System);
 }
 
 static void scanout()
@@ -479,5 +558,5 @@ static void receive()
 int main()
 {
     receive();
-    panel(); power(); digitizer(); surfaceContact(); scanout(); radios(); shared(); motion();
+    panel(); power(); digitizer();fingers(); surfaceContact(); scanout(); radios(); shared(); motion();
 }

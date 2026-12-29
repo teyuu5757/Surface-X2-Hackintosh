@@ -8,7 +8,7 @@
 #
 # Inputs that must already be on this Mac:
 #   build/surface-m7/desktop-r11/air/third_party/mesa   Mesa bbeb2dc (MIT) and its build venv
-#   refs/UniXNU_UniXNU/patches/mesa                     turnip-darwin-kmd, turnip-empty-scissor (60f7305)
+#   refs/UniXNU_UniXNU/patches/mesa                     turnip-darwin-kmd, turnip-empty-scissor and three more below (60f7305)
 #   third_party/snapdragon-hackintosh/stage1-kc/native-gpu/NativeAdrenoABI.h        the kernel interface (MIT)
 #   build/surface-m5/upstream-xnulinux/.../XnuCpuMetal.bundle   the Metal front end in use today
 set -eu
@@ -40,7 +40,44 @@ if [[ ! -d $OUT/mesa ]]; then
   git apply $HERE/patches/0001-turnip-darwin-kmd-on-mesa-bbeb2dc.patch
   git apply $HERE/patches/0002-turnip-tell-the-kernel-of-threaded-submission.patch
   git apply $HERE/patches/0003-turnip-cut-a-long-submission-between-command-buffers.patch
+  # 27.3-0.0.10. The first closes a race in which a buffer freed on one thread cleared the one that another had just made; the
+  # second takes back what the GPU is done with before it asks the kernel for more.
+  git apply $UP/turnip-darwin-bo-finish-clears-under-lock.patch
+  git apply $UP/turnip-darwin-sweep-retired-on-cache-miss.patch
+  git apply $HERE/patches/0004-turnip-keep-unbacked-attachments-in-tile-memory.patch
+  git apply $HERE/patches/0005-turnip-no-buffer-across-a-4-gib-line.patch
+  # An image over an IOSurface's own pages. Without it each such texture has a second image that is copied in and out.
+  git apply $UP/turnip-host-import-images.patch
+  git apply $HERE/patches/0006-turnip-colour-order-of-linear-images-in-tile-memory.patch
+  # 27.3-0.0.11. What the driver copies between buffers and images, counted for the plug-in's log.
+  git apply $HERE/patches/0007-turnip-count-what-is-copied.patch
+  # 27.3-0.0.12. And which copies those are; and a draw that reads its own target stays out of tile memory in every render pass.
+  git apply $HERE/patches/0008-turnip-say-what-is-copied.patch
+  git apply $HERE/patches/0009-turnip-feedback-loop-in-each-render-pass.patch
+  git apply $HERE/patches/0010-ir3-shared-ra-keeps-preferred-registers.patch
+  # 27.3-0.0.14. A window whose height is no multiple of 4 lies on its surface's pages too.
+  git apply $HERE/patches/0011-turnip-no-rows-beyond-an-image-that-is-only-read.patch
+  # 27.3-0.0.15. The memory of memoryless textures is kept for the next ones.
+  git apply $HERE/patches/0012-turnip-keep-the-memory-of-passing-textures.patch
 fi
+# A tree from before a patch was added does not have it.
+grep -q 'iview->image->mem->lazy && !iview->image->mem->bo' $OUT/mesa/src/freedreno/vulkan/tu_cmd_buffer.cc &&
+  grep -q 'No buffer across a 4 GiB line' $OUT/mesa/src/freedreno/vulkan/tu_knl_darwin.cc &&
+  grep -q 'external_handle_types & ~host_types' $OUT/mesa/src/freedreno/vulkan/tu_image.cc &&
+  grep -q 'GMEM holds drawn colour in shader order' $OUT/mesa/src/freedreno/vulkan/tu_clear_blit.cc &&
+  grep -q 'PUBLIC uint64_t tu_surface_copies' $OUT/mesa/src/freedreno/vulkan/tu_clear_blit.cc &&
+  grep -q 'PUBLIC uint64_t tu_surface_shapes' $OUT/mesa/src/freedreno/vulkan/tu_clear_blit.cc &&
+  grep -q 're-applies disable_gmem on consecutive feedback passes' $OUT/mesa/src/freedreno/vulkan/tu_cmd_buffer.cc &&
+  grep -q 'const bool exact_linear_height' $OUT/mesa/src/freedreno/vulkan/tu_image.cc &&
+  grep -q "drops the low 6 bits of a linear image's address" $OUT/mesa/src/freedreno/fdl/fd6_layout.c &&
+  grep -q 'define DARWIN_PASSING_KEEP_S' $OUT/mesa/src/freedreno/vulkan/tu_knl_darwin.cc &&
+  ! grep -q tu_surface_discard $OUT/mesa/src/freedreno/vulkan/tu_cmd_buffer.cc &&
+  ! grep -q ir3_ra_handle_unavailable_merge_set $OUT/mesa/src/freedreno/ir3/ir3_shared_ra.c || { echo 'the tree lacks a patch: run with --rebuild'; exit 1; }
+# 27.3-0.0.11. The driver names itself by the sources it was built from, patches included, where Mesa would name its own commit
+# alone. The Metal front end keeps what it learnt of a driver on disk under that name: on the Surface 27.3-0.0.10's driver, which
+# can lay an image over an IOSurface's pages, went by the name of the one before, and was judged by its answer that it cannot.
+export MESA_GIT_SHA1_OVERRIDE=$(cd $OUT/mesa && { git diff HEAD; git ls-files --others --exclude-standard | LC_ALL=C sort | xargs cat; } | shasum | cut -c1-10)
+[[ ${#MESA_GIT_SHA1_OVERRIDE} == 10 && $MESA_GIT_SHA1_OVERRIDE != bbeb2dca9f ]]
 # Copied only when it differs: a new date on it would build the driver again, and the binary carries the dates of its object files.
 cmp -s $ROOT/third_party/snapdragon-hackintosh/stage1-kc/native-gpu/NativeAdrenoABI.h $OUT/abi/NativeAdrenoABI.h || cp $ROOT/third_party/snapdragon-hackintosh/stage1-kc/native-gpu/NativeAdrenoABI.h $OUT/abi/
 cd $OUT
@@ -71,4 +108,9 @@ lipo -create $DRIVER build-tu-arm64e/src/freedreno/vulkan/libvulkan_freedreno.dy
 # The arm64 half of it is the arm64 driver, byte for byte.
 lipo -thin arm64 both/libvulkan_freedreno.dylib -output both/arm64.check && cmp both/arm64.check $DRIVER
 
-echo "PASS stage 0: $DRIVER and both/libvulkan_freedreno.dylib ($(lipo -archs both/libvulkan_freedreno.dylib))"
+# Both halves carry the new name and not Mesa's own.
+for half in $DRIVER build-tu-arm64e/src/freedreno/vulkan/libvulkan_freedreno.dylib; do
+  LC_ALL=C grep -q -a "(git-$MESA_GIT_SHA1_OVERRIDE)" $half && ! LC_ALL=C grep -q -a '(git-bbeb2dca9f)' $half || { echo "the driver does not carry its name: $half"; exit 1; }
+done
+
+echo "PASS stage 0: $DRIVER and both/libvulkan_freedreno.dylib ($(lipo -archs both/libvulkan_freedreno.dylib)), the driver is git-$MESA_GIT_SHA1_OVERRIDE"

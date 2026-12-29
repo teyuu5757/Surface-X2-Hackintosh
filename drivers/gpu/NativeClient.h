@@ -29,10 +29,12 @@ struct SurfaceNativeBacking {
         view->release();
         return md;
     }
-    uint64_t phys(void *memory,unsigned offset) {
+    // RUN: how far the memory goes on from there without a gap, in whole pages.
+    uint64_t phys(void *memory,unsigned offset,uint64_t &run) {
         IOByteCount length=0;
         const auto at=static_cast<IOMemoryDescriptor *>(memory)->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
-        return length>=4096 ? uint64_t(at):0;
+        run=uint64_t(length)&~4095ull;
+        return run ? uint64_t(at):0;
     }
     // rc14. The caller's own pages, pinned where they are (an IOSurface's, a
     // buffer made without a copy), as upstream eaa3489 X1EAdrenoService.cpp

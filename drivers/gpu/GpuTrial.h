@@ -226,11 +226,28 @@ template<class IO, class Pool> struct Trial {
     unsigned initWords=0, tail=0;
     bool durable=true, cpStopped=true, slumber=true, halted=true, released=false;
     Trial(IO &bus,Pool &pool,Images files) : io(bus), mem{pool},domain{bus},power{bus},images(files) {}
+    // 27.3-0.0.13. Once a client has drawn, an address without a page is one of a client's own commands or shaders, which nobody
+    // inspects. It is counted and the GPU goes on, as in Linux (arm-smmu-qcom, adreno_fault_handler) and upstream eaa3489:
+    // the read brought nothing, that picture is wrong, and nobody else notices. Until 27.3-0.0.12 the first one ended the service:
+    // one wrong read of ControlCenter's, and the desktop never came. A submission that does not end still does.
+    bool drawn=false;
+    bool clientFault(const FaultRecord &f) {
+        if (!nativeUp || !drawn || screen->p.error || !f.valid || f.raw&~(fsrFormat|fsrMany|fsrClient)) return false;
+        if (!screen->trace.data || !screen->trace.data->stalls) return true;
+        auto &log=*screen->trace.data->stalls;
+        const Flight *at=flightCount ? &flights[flightHead]:nullptr;
+        log.late={!at ? 254:at->scan ? 255:at->who,f.hi,f.lo,f.syndrome};
+        if (!log.strays) log.first=log.late;
+        log.crowds+=f.raw>>31;
+        ++log.strays;
+        return true;
+    }
     bool memoryOK() {
         if (!mapped) return true;
         global|=domain.read(0x48);
         for (unsigned i=0;i<2;i++) {
             if (!domain.capture(i,mem,faults[i])) continue;
+            if (i==Gfx && clientFault(faults[i])) {domain.forget(i,faults[i]);continue;}
             mmuFault|=faults[i].error();
             // Sync the first address before stopping CM3 or detaching the tables.
             durable=io.trap(stage,i,faults[i]) && durable;
@@ -1522,7 +1539,7 @@ template<class IO, class Pool> struct Trial {
         nativeStats().v[NativeStats::Parts]=parts;
         return 0;
     }
-    unsigned nativeMap(unsigned iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned),void *who) {
+    unsigned nativeMap(uint64_t iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned),void *who) {
         auto &s=nativeStats().v;
         if (!nativeUp || screen->p.error) return 2;
         if (!phys || !native.inside(iova,bytes)) return 1;
@@ -1539,7 +1556,7 @@ template<class IO, class Pool> struct Trial {
         if (access&2) ++s[NativeStats::Snooped];
         return 0;
     }
-    unsigned nativeUnmap(unsigned iova,unsigned bytes) {
+    unsigned nativeUnmap(uint64_t iova,unsigned bytes) {
         auto &s=nativeStats().v;
         if (!nativeUp || screen->p.error) return 2;
         if (!native.inside(iova,bytes)) return 1;
@@ -1669,7 +1686,7 @@ template<class IO, class Pool> struct Trial {
                 auto *v=reinterpret_cast<volatile unsigned *>(end);
                 if (!reached(v[0],f.sequence) || !reached(v[16],f.sequence) || !reached(v[32],f.sequence)) break;
             }
-            // A frame ends its stamps also behind a page fault. Not reported as done then.
+            // A frame ends its stamps also behind a page fault: whose it was is noted here (clientFault).
             if (!healthy() || !memoryOK()) return nativeLost(33);
             const unsigned from=int(flightLast-f.begin)>0 ? flightLast:f.begin;
             unsigned us=looked-from;
@@ -1756,6 +1773,7 @@ template<class IO, class Pool> struct Trial {
         if (who) ++nativeApps().app[who-1].submits;
         else {s[NativeStats::Calls]+=count;++s[NativeStats::Submits];}
         if (const unsigned code=launch(start,start+need,wrap,{0,sequence,0,who,0,count})) return nativeLost(code);
+        drawn=true;
         *fenceOut=sequence;
         return nativePoll();
     }
@@ -1884,10 +1902,10 @@ template<class IO, class Pool> struct Trial {
     static unsigned gateUnscan(void *o) {return static_cast<Trial *>(o)->nativeUnscan();}
     static unsigned gateVote(void *o,unsigned level) {return static_cast<Trial *>(o)->nativeVote(level);}
     static unsigned gateOpen(void *o) {return static_cast<Trial *>(o)->nativeOpen();}
-    static unsigned gateMap(void *o,unsigned iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned),void *who) {
+    static unsigned gateMap(void *o,uint64_t iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned),void *who) {
         return static_cast<Trial *>(o)->nativeMap(iova,bytes,access,phys,who);
     }
-    static unsigned gateUnmap(void *o,unsigned iova,unsigned bytes) {return static_cast<Trial *>(o)->nativeUnmap(iova,bytes);}
+    static unsigned gateUnmap(void *o,uint64_t iova,unsigned bytes) {return static_cast<Trial *>(o)->nativeUnmap(iova,bytes);}
     static unsigned gateSubmit(void *o,const NativeCall *calls,unsigned count,unsigned *fence) {
         return static_cast<Trial *>(o)->nativeSubmit(calls,count,fence);
     }

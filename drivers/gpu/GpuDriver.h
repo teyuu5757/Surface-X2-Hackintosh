@@ -339,6 +339,7 @@ struct Device {
             screen(event);
             if (b.trace.data && b.trace.data->stalls) stalled(*b.trace.data->stalls);
             if (b.trace.data) applications(b.trace.data->apps,event);
+            if (b.trace.data && b.trace.data->stalls) strayed(*b.trace.data->stalls,event);
             if (k[NativeStats::Fail]) hung(k,event);
         }
         journal.line("M7 window event=%u stores=%u matched=%u zerocopy=%u wsclear=%u wsdraw=%u passes=%u surfaces=%u screens=%u loads=%u clears=%u mixed=%u deferred=%u shaders=%u indexed=%u otherfmt=%u\n",
@@ -454,6 +455,11 @@ struct Device {
                 s.told,Broker::read(e.at),Broker::read(e.kind)&15,Broker::read(e.kind)>>4,Broker::read(e.us),Broker::read(e.submits));
         }
     }
+    __attribute__((noinline)) void strayed(const Stalls &s,unsigned event) {
+        if (!Broker::read(s.strays)) return;
+        journal.line("M7 pagefault event=%u count=%u many=%u who=%u high=%u low=%u syn=%u latewho=%u latehigh=%u latelow=%u latesyn=%u\n",
+            event,s.strays,s.crowds,s.first.who,s.first.high,s.first.low,s.first.syndrome,s.late.who,s.late.high,s.late.low,s.late.syndrome);
+    }
     __attribute__((noinline)) void hung(const unsigned *k,unsigned event) {
         const unsigned *v=k+NativeStats::LostWho;
         journal.line("M7 lost event=%u who=%u taken=%u of=%u high=%u low=%u words=%u us=%u flying=%u level=%u status1=%u gfx=%u br=%u bv=%u misc=%u\n",
@@ -501,7 +507,7 @@ struct Device {
                   Votes::startLevel==Ladder::base);
     static constexpr const char *note="surface-clock-" SURFACE_VERSION ".txt";
     // The version whose proofs still hold: the same settings on the same machine.
-    static constexpr const char *before="surface-clock-27.3-0.0.5.txt";
+    static constexpr const char *before="surface-clock-27.3-0.0.14.txt";
     static constexpr unsigned rowsBefore=Ladder::rows;
     enum : unsigned { Began, Climbed, Rested, Hung, NoVote, NoAnswer, Unproven };
     Governor governor{};

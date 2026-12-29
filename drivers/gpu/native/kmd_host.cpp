@@ -10,6 +10,8 @@
 //   KMD_APP=N     rc23: this process is not WindowServer but the application in place N beside it;
 //                 KMD_REFUSE=1: there is no place for it
 //   KMD_WATCH=1   rc24: what each submission reads is noted, and compared when it ends (kmd_watch.h); no capture
+//   KMD_PAGE=4096 27.3-0.0.14: the process is told of pages as small as the Surface's kernel has them, where a surface's memory
+//                 ends up to 12 KiB nearer to its last row than on this Mac
 //   TU_DARWIN_SERVICE names the IOKit class to stand in for (default IOAccelerator)
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
@@ -73,14 +75,21 @@ struct HostPool {
     uint64_t phys(unsigned off) {return m.pa+off;}
     bool release() {m.drop();return true;}
 };
+// 27.3-0.0.14: what clients hold of the kernel's memory now, for tests/gpu/surfaces.mm.
+uint64_t heldBytes=0;
+// 27.3-0.0.15: how often they asked for 4 MiB and more, which takes the kernel some 12 ms on the Surface.
+uint64_t largeAsked=0;
 struct HostBacking {
     void *allocate(uint64_t bytes) {
         auto *m=new HostMemory;
         if (!m->take((bytes+16383)&~16383ull)) {delete m;return nullptr;}
+        __atomic_add_fetch(&heldBytes,m->bytes,__ATOMIC_RELAXED);
+        if (bytes>=4u<<20) __atomic_add_fetch(&largeAsked,1,__ATOMIC_RELAXED);
         return m;
     }
-    uint64_t phys(void *memory,unsigned offset) {return static_cast<HostMemory *>(memory)->pa+offset;}
-    void free(void *memory) {static_cast<HostMemory *>(memory)->drop();delete static_cast<HostMemory *>(memory);}
+    // In runs of 16 pages, so that the service's walk goes from one to the next.
+    uint64_t phys(void *memory,unsigned offset,uint64_t &run) {run=0x10000-(offset&0xffff);return static_cast<HostMemory *>(memory)->pa+offset;}
+    void free(void *memory) {__atomic_sub_fetch(&heldBytes,static_cast<HostMemory *>(memory)->bytes,__ATOMIC_RELAXED);static_cast<HostMemory *>(memory)->drop();delete static_cast<HostMemory *>(memory);}
     // rc14: the caller's own pages. Here they are this process's, at a "physical" address of their own.
     unsigned borrows=0,views=0,syncs=0;
     void (*onBorrow)(unsigned)=nullptr;     // where a run can be made to end (KMD_DIE=import=N)
@@ -269,16 +278,18 @@ struct HostGpu {
         ++left;
         return own.release() ? 0:2;
     }
-    unsigned map(unsigned iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned),void *who) {
+    unsigned map(uint64_t iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned),void *who) {
         if (!linked) return 2;
         if (closed()) return 2;
         if (failAt("map",maps+1)) return 3;
+        // 27.3-0.0.10: no buffer across a 4 GiB line (patch 0005).
+        if (iova>>32!=(iova+bytes-1)>>32) {fprintf(stderr,"KMD HOST a buffer across a 4 GiB line\n");abort();}
         if (!phys || space.map(iova,bytes,access,[&](unsigned offset) {return phys(who,offset);},[](uint64_t) {return false;})) return 1;
         ++maps;snooped+=(access&2)!=0;
         ranges[iova]=bytes;
         return 0;
     }
-    unsigned unmap(unsigned iova,unsigned bytes) {
+    unsigned unmap(uint64_t iova,unsigned bytes) {
         if (!linked) return 2;
         if (space.unmap(iova,bytes)) return 1;
         ++unmaps;
@@ -385,8 +396,8 @@ struct HostGpu {
 HostGpu &gpu=*new HostGpu;
 const NativeGate gate{
     [](void *) {return gpu.open();},
-    [](void *,unsigned iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned),void *who) {return gpu.map(iova,bytes,access,phys,who);},
-    [](void *,unsigned iova,unsigned bytes) {return gpu.unmap(iova,bytes);},
+    [](void *,uint64_t iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned),void *who) {return gpu.map(iova,bytes,access,phys,who);},
+    [](void *,uint64_t iova,unsigned bytes) {return gpu.unmap(iova,bytes);},
     [](void *,const NativeCall *c,unsigned n,unsigned *fence) {return gpu.submit(c,n,fence);},
     [](void *,unsigned which) {return gpu.stage(which);},
     [](void *,unsigned parts) {return gpu.setParts(parts);},
@@ -588,6 +599,15 @@ __attribute__((destructor)) void summary() {
     }
     if (gpu.capture) fclose(gpu.capture);
 }
+// Without KMD_PAGE the system answers, also with its refusal in a sandbox (sandbox_check.mm).
+int host_getpagesize() {
+    static const char *said=getenv("KMD_PAGE");
+    return said ? atoi(said):getpagesize();
+}
+long host_sysconf(int name) {
+    static const char *said=getenv("KMD_PAGE");
+    return said && name==_SC_PAGESIZE ? atoi(said):sysconf(name);
+}
 #define INTERPOSE(NAME) __attribute__((used,section("__DATA,__interpose"))) const struct {const void *with,*what;} \
     interpose_##NAME={reinterpret_cast<const void *>(host_##NAME),reinterpret_cast<const void *>(NAME)}
 INTERPOSE(IOServiceGetMatchingService);
@@ -597,4 +617,9 @@ INTERPOSE(IOObjectRelease);
 INTERPOSE(IOConnectCallStructMethod);
 INTERPOSE(IOConnectMapMemory64);
 INTERPOSE(IOConnectUnmapMemory64);
+INTERPOSE(getpagesize);
+INTERPOSE(sysconf);
 }
+// What the driver holds of the kernel's memory, for a test that has this library inserted.
+extern "C" __attribute__((visibility("default"))) uint64_t kmd_host_bytes() {return __atomic_load_n(&heldBytes,__ATOMIC_RELAXED);}
+extern "C" __attribute__((visibility("default"))) uint64_t kmd_host_large() {return __atomic_load_n(&largeAsked,__ATOMIC_RELAXED);}

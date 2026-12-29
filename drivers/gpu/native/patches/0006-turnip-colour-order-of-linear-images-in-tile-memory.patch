@@ -1,0 +1,35 @@
+SPDX-License-Identifier: MIT
+
+27.3-0.0.10: the images over IOSurfaces are linear and drawn in tile memory now (turnip-host-import-images.patch and 0004). The
+two changes keep their red and blue in place when tile memory is loaded and stored.
+
+From UniXNU 60f7305 (MIT, as Mesa): the change to fd6_view.cc of patches/mesa/turnip-gmem-mutable-swap.patch and the change to
+r3d_src_gmem_load() of patches/mesa/turnip-gmem-memory-side-swap.patch, which UniXNU measured on an Adreno 740. The rest of the
+first patch is taken back by the second, or counts for UniXNU's telemetry, and is left out.
+
+--- a/src/freedreno/fdl/fd6_view.cc
++++ b/src/freedreno/fdl/fd6_view.cc
+@@ -564,7 +564,10 @@
+       tile_mode == TILE6_LINEAR && args->base_miplevel != layout->mip_levels - 1;
+ 
+    view->ubwc_enabled = ubwc_enabled;
+-   view->is_mutable = layout->is_mutable;
++   /* Mutability changes how a tiled image's swap is stored (MUTABLEEN above, only set for TILE6_3). A linear image keeps its
++    * swap in memory whatever its formats, so it is not mutable for the code that loads and stores it through tile memory: that
++    * swapped the tile's red and blue once more on the way to memory. */
++   view->is_mutable = is_mutable;
+    view->color_swap = color_swap;
+ 
+    view->RB_MRT_BUF_INFO =
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -1518,7 +1518,8 @@
+                   const struct fdl6_view *iview,
+                   uint32_t layer)
+ {
+-   r3d_src_load<CHIP>(cmd, cs, iview, layer, VK_FILTER_NEAREST, true);
++   /* GMEM holds drawn colour in shader order, so the memory side keeps the image's own swap; a mutable view's stays overridden. */
++   r3d_src_load<CHIP>(cmd, cs, iview, layer, VK_FILTER_NEAREST, iview->is_mutable);
+ }
+ 
+ template <chip CHIP>

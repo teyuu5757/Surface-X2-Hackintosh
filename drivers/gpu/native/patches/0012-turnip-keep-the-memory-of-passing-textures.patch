@@ -1,0 +1,179 @@
+SPDX-License-Identifier: MIT
+
+turnip: keep the memory of passing textures
+
+Two changes to the BO cache of the Darwin backend, for the memory of Metal's
+memoryless textures (27.3-0.0.13 made it anew in 139 of 348 stops on the
+Surface, 12 ms each time).
+
+Memory whose address can be asked for again (bufferDeviceAddressCaptureReplay)
+never goes to the cache, and the translation layer allocates its whole pool so
+wherever the feature is offered. It is no longer offered.
+
+What the plug-in marks by tu_surface_passing() stays in the cache for half a
+minute instead of a second, up to 384 MiB, and serves every smaller request of
+its kind from 1 MiB on. UniXNU limits and trims the same cache by hand
+(turnip-darwin-bo-cache-trim.patch, 75eadd5c); it has no such mark.
+
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -565,7 +565,10 @@
+    features->hostQueryReset                      = true;
+    features->timelineSemaphore                   = true;
+    features->bufferDeviceAddress                 = true;
+-   features->bufferDeviceAddressCaptureReplay    = pdevice->has_set_iova;
++   /* 27.3-0.0.15 (Surface): not offered. The translation layer asks for it with every block of its memory pool where it is, for a debugging
++    * aid nobody uses here, and memory whose address can be asked for again never goes to the BO cache (darwin_bo_init): each large
++    * texture was new memory from the kernel. */
++   features->bufferDeviceAddressCaptureReplay    = false;
+    features->bufferDeviceAddressMultiDevice      = false;
+    features->vulkanMemoryModel                   = true;
+    features->vulkanMemoryModelDeviceScope        = true;
+diff --git a/src/freedreno/vulkan/tu_knl.h b/src/freedreno/vulkan/tu_knl.h
+--- a/src/freedreno/vulkan/tu_knl.h
++++ b/src/freedreno/vulkan/tu_knl.h
+@@ -67,6 +67,7 @@
+    /* Size of the allocation behind a cacheable BO (its size class; 0: never cached) and its GPU permissions class. */
+    uint64_t darwin_alloc_size;
+    bool darwin_read_only;
++   bool darwin_passing;   /* 27.3-0.0.15 (Surface): of a texture that keeps nothing between passes */
+ #endif
+ 
+    bool implicit_sync : 1;
+diff --git a/src/freedreno/vulkan/tu_knl_darwin.cc b/src/freedreno/vulkan/tu_knl_darwin.cc
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -64,7 +64,7 @@
+    uint64_t handle, iova, size;
+    void *mapping;
+    uint32_t token, fence;
+-   bool cacheable, read_only;
++   bool cacheable, read_only, passing;
+ };
+ 
+ /* A freed BO whose fence completed stays whole (kernel handle, GPU mapping, CPU lease) in a size-class cache and is handed to the next
+@@ -79,8 +79,24 @@
+    uint64_t handle, iova, size, stamp, freed_s;   /* freed_s: monotonic seconds when it entered the cache */
+    void *mapping;
+    uint32_t token;
+-   bool read_only;
++   bool read_only, passing;
+ };
++/* 27.3-0.0.15 (Surface). The memory of Metal's memoryless textures. Core Animation makes and drops several of them in a frame, of many
++ * sizes while a window opens or the Dock grows, and new memory of that size takes the kernel about 12 ms, page by page. The translation
++ * layer gives all of it back after a second of rest, and so did this cache, which also takes a BO for a smaller one only up to a quarter:
++ * each such movement began with up to 46 allocations in a row (27.3-0.0.13). Nothing of such a texture outlives a pass, so a BO much
++ * larger than asked for wastes nothing for long: these BOs serve every smaller size, among themselves alone, and stay for half a minute,
++ * 384 MiB of them at most; when memory runs short they go with the rest. The plug-in's thread says which allocations are meant, around
++ * the call that makes the texture. */
++#define DARWIN_PASSING_KEEP_S 30
++#define DARWIN_PASSING_KEEP_BYTES (384ull << 20)
++static thread_local bool darwin_passing;
++extern "C" PUBLIC void tu_surface_passing(bool on);
++extern "C" PUBLIC void
++tu_surface_passing(bool on)
++{
++   darwin_passing = on;
++}
+ struct darwin_bo_cache_stats {
+    uint64_t lookups, hits, inserts, evictions, flushes, bytes_peak;
+ };
+@@ -594,24 +610,43 @@
+       retire->cache_capacity = capacity;
+    }
+    retire->cache[retire->cache_count++] = {bo->handle, bo->iova, bo->size, ++retire->cache_stamp,
+-                                           (uint64_t)(os_time_get_nano() / 1000000000), bo->mapping, bo->token, bo->read_only};
++                                           (uint64_t)(os_time_get_nano() / 1000000000), bo->mapping, bo->token, bo->read_only, bo->passing};
+    retire->cache_bytes += bo->size;
+    if (retire->cache_bytes > retire->cache_stats.bytes_peak)
+       retire->cache_stats.bytes_peak = retire->cache_bytes;
+    ++retire->cache_stats.inserts;
++   if (bo->passing) {
++      /* Over the limit the ones that rested longest go. One that the kernel still holds stays, and is tried at the next. */
++      uint64_t held = 0;
++      for (unsigned i = 0; i < retire->cache_count; ++i)
++         held += retire->cache[i].passing ? retire->cache[i].size : 0;
++      while (held > DARWIN_PASSING_KEEP_BYTES) {
++         int oldest = -1;
++         for (unsigned i = 0; i < retire->cache_count; ++i)
++            if (retire->cache[i].passing && (oldest < 0 || retire->cache[i].stamp < retire->cache[oldest].stamp))
++               oldest = (int)i;
++         const uint64_t size = retire->cache[oldest].size;
++         if (darwin_cache_evict(dev, retire, oldest) != VK_SUCCESS)
++            break;
++         held -= size;
++      }
++   }
+    return true;
+ }
+ 
+ /* The most recently cached BO of a class (its pages are the warmest). A BO the caller needs zeroed must have a CPU view to zero it by. */
+ static bool
+-darwin_cache_get(struct darwin_retire_state *retire, uint64_t size, bool read_only, bool need_mapping, struct darwin_cached_bo *out)
++darwin_cache_get(struct darwin_retire_state *retire, uint64_t size, bool read_only, bool need_mapping, bool passing,
++                 struct darwin_cached_bo *out)
+ {
+    ++retire->cache_stats.lookups;
+    int best = -1;
+    for (unsigned i = 0; i < retire->cache_count; ++i) {
+       const struct darwin_cached_bo *e = &retire->cache[i];
+-      /* The class asked for, or a BO up to a quarter larger (the smallest such, then the most recent). */
+-      if (e->size >= size && e->size - size <= size / 4 && e->read_only == read_only && (!need_mapping || e->mapping) &&
++      /* The class asked for, or a BO up to a quarter larger (the smallest such, then the most recent); of the passing ones any that
++       * is large enough, but for the small, whose own memory costs little. */
++      if (e->size >= size && ((passing && size >= 1 << 20) || e->size - size <= size / 4) && e->passing == passing && e->read_only == read_only &&
++          (!need_mapping || e->mapping) &&
+           (best < 0 || e->size < retire->cache[best].size ||
+            (e->size == retire->cache[best].size && e->stamp > retire->cache[best].stamp)))
+          best = (int)i;
+@@ -657,7 +692,7 @@
+       return;
+    retire->cache_cleaned_s = now;
+    for (unsigned i = retire->cache_count; i-- > 0;)
+-      if (now - retire->cache[i].freed_s > 1)
++      if (now - retire->cache[i].freed_s > (retire->cache[i].passing ? DARWIN_PASSING_KEEP_S : 1))
+          darwin_cache_evict(dev, retire, i);
+ }
+ 
+@@ -786,6 +821,7 @@
+    /* A lazy BO lies at its sparse VMA's range (darwin_sparse_vma_init) and goes back with that range, never to the cache. */
+    const bool cacheable = cache_enabled && !(flags & TU_BO_ALLOC_REPLAYABLE) && !lazy_vma;
+    const bool read_only = !!(flags & TU_BO_ALLOC_GPU_READ_ONLY);
++   const bool passing = cacheable && darwin_passing && !(flags & TU_BO_ALLOC_INTERNAL_RESOURCE);
+    uint64_t alloc_size = cacheable ? darwin_size_class(size) : size;
+ 
+    uint64_t iova = 0, handle = 0;
+@@ -806,12 +842,12 @@
+       pthread_mutex_lock(&retire->lock);
+       VkResult swept = retire->failure;
+       reused = swept == VK_SUCCESS &&
+-               darwin_cache_get(retire, alloc_size, read_only, !!(flags & TU_BO_ALLOC_INTERNAL_RESOURCE), &hit);
++               darwin_cache_get(retire, alloc_size, read_only, !!(flags & TU_BO_ALLOC_INTERNAL_RESOURCE), passing, &hit);
+       if (swept == VK_SUCCESS && !reused && retire->count) {
+          swept = darwin_reap_locked(dev, retire);
+          if (swept == VK_SUCCESS) {
+             darwin_cache_trim(dev, retire);
+-            reused = darwin_cache_get(retire, alloc_size, read_only, !!(flags & TU_BO_ALLOC_INTERNAL_RESOURCE), &hit);
++            reused = darwin_cache_get(retire, alloc_size, read_only, !!(flags & TU_BO_ALLOC_INTERNAL_RESOURCE), passing, &hit);
+          }
+       }
+       pthread_mutex_unlock(&retire->lock);
+@@ -898,6 +934,7 @@
+    bo->darwin_handle = handle;
+    bo->darwin_alloc_size = cacheable ? alloc_size : 0;
+    bo->darwin_read_only = read_only;
++   bo->darwin_passing = passing;
+    if (reused && cached_mapping) {
+       bo->map = cached_mapping;
+       bo->darwin_token = cached_token;
+@@ -1107,7 +1144,8 @@
+       pthread_mutex_unlock(&dw.lock);
+       unsigned slot = (retire->head + retire->count) % retire->capacity;
+       retire->entries[slot] = {gone.darwin_handle, gone.iova, gone.darwin_alloc_size ? gone.darwin_alloc_size : gone.size, gone.map,
+-                               gone.darwin_token, fence, gone.darwin_alloc_size != 0, gone.darwin_read_only};
++                               gone.darwin_token, fence, gone.darwin_alloc_size != 0, gone.darwin_read_only,
++                               gone.darwin_passing};
+       ++retire->count;
+       ++retire->enqueued;
+       darwin_reap_locked(dev, retire);

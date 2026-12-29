@@ -1,0 +1,26 @@
+SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
+
+Turnip on a8xx (Mesa 26.3) lists VK_KHR_shader_quad_control without VK_KHR_shader_maximal_reconvergence, which Vulkan has it depend on.
+The runtime refused to open such a device; it is taken as one that lists neither.
+For metal2vulkan 2026-12-28.1273da0.
+
+diff --git a/crates/metal2vulkan-runtime/src/floor.rs b/crates/metal2vulkan-runtime/src/floor.rs
+--- a/crates/metal2vulkan-runtime/src/floor.rs
++++ b/crates/metal2vulkan-runtime/src/floor.rs
+@@ -2150,6 +2150,16 @@
+             .filter(|name| !without.contains(name))
+             .map(CStr::to_owned)
+             .collect();
++        // Vulkan has `VK_KHR_shader_quad_control` depend on maximal reconvergence, and the
++        // translator's description of a device holds to that. Mesa's Turnip on a8xx (26.3) lists
++        // the first without the second: such a device is taken as one that lists neither.
++        if !lists(
++            &queried.extensions,
++            ash::khr::shader_maximal_reconvergence::NAME,
++        ) {
++            let quad = ash::khr::shader_quad_control::NAME;
++            queried.extensions.retain(|name| name.as_c_str() != quad);
++        }
+         let generated_listed = lists(&queried.extensions, crate::dgc::NAME);
+         let tile_image_listed = lists(&queried.extensions, ash::ext::shader_tile_image::NAME);
+         let library_listed = lists(

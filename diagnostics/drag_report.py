@@ -4,6 +4,7 @@
 import argparse
 import bisect
 import json
+import math
 from pathlib import Path
 import runpy
 
@@ -144,7 +145,36 @@ def command_costs(samples, count):
                       "First replay groups commands, not time spent in a specific shader.")
 
 
-def interval(frames, moves, start, end, hz, gaps, counters, costs):
+def path(data):
+    """Where the test puts its window at a time in microseconds, in points, before it rounds to whole ones.
+
+    The path of native_window_drag.m (eaa3489). The height that the Dock and the menu bar leave is not in the file: the
+    whole screen's is taken, which makes the window seem faster than it is, never slower.
+    """
+    if data.get("motion") != "native-eaa3489-timer-v1" or not data.get("screen_pt"):
+        return None
+    width, height = data["screen_pt"][0]-640-40, data["screen_pt"][1]-480-40
+    def at(us):
+        angle = (us-data["start"])/1e6*2.4
+        return .42*width*math.cos(angle), .42*height*math.sin(angle*1.3)
+    return at
+
+
+def stands_still(at, a, b, period):
+    """No whole point of movement was due between the moves at A and B: the window was where it had to be.
+
+    27.3-0.0.7: at 6.52 s, in the top left corner, the path turns in both directions at once and the window stands for
+    50 ms. Up to 27.3-0.0.6 this was taken for a pause of WindowServer.
+    """
+    if at is None or b-a <= 1.5*period:
+        return False
+    x, y = at(a)
+    steps = [a+(b-period-a)*i/16 for i in range(17)]
+    return all(abs(at(t)[0]-x) < 1 and abs(at(t)[1]-y) < 1 for t in steps)
+
+
+def interval(frames, moves, start, end, hz, gaps, counters, costs, at=None):
+    still = set()       # the updates before which the window stood still
     valid, unmatched, cpu, mixed, missing, native = [], 0, 0, 0, 0, 0
     measured=[]
     to_submit, to_confirm = [], []
@@ -162,6 +192,8 @@ def interval(frames, moves, start, end, hz, gaps, counters, costs):
         # association, not a hardware mouse-to-photon latency measurement.
         to_submit.append(submit-moves[count-1])
         to_confirm.append(confirm-submit)
+        if previous and valid and stands_still(at, moves[previous-1], moves[previous], 1e6/hz):
+            still.add(len(valid))
         previous = count
         valid.append(confirm)
         if costs is not None and seq in costs:
@@ -177,6 +209,8 @@ def interval(frames, moves, start, end, hz, gaps, counters, costs):
             mixed += 1
     deltas = [(b - a) / 1000 for a, b in zip(valid, valid[1:])]
     stats = pacing["interval_stats"](deltas, hz)
+    due = [d for i, d in enumerate(deltas, 1) if i not in still]
+    moving = dict(intervals=pacing["interval_stats"](due, hz), stood_still_ms=[round(deltas[i-1], 1) for i in sorted(still)])
     full = len(valid) * 1e6 / (end - start)
     start_ms = ((valid[0] if valid else end) - start) / 1000
     end_ms = (end - (valid[-1] if valid else start)) / 1000
@@ -187,6 +221,9 @@ def interval(frames, moves, start, end, hz, gaps, counters, costs):
         # Edge waits are reported separately; no fabricated boundary frames.
         check = dict(stats, avg_fps=min(full, stats["avg_fps"]))
         return pacing["tier_"+level](check, hz)[0]
+    if not gaps and due and end-start>=15_000_000:
+        for level in "ba":
+            moving["tier_"+level], moving["checks_"+level] = pacing["tier_"+level](moving["intervals"], hz)
     edges=[start+(end-start)*i//3 for i in range(4)]
     thirds=[summarize(frames,counters,a,b,gaps) for a,b in zip(edges,edges[1:])]
     sustained=all(s["shader_jobs_delta"] is not None and s["shader_jobs_delta"]>0 for s in thirds)
@@ -195,7 +232,7 @@ def interval(frames, moves, start, end, hz, gaps, counters, costs):
     review=[]
     if gaps or not deltas:
         review.append("insufficient timing records")
-    if any(d>50 for d in deltas+[start_ms,end_ms]):
+    if any(d>50 for d in due+[start_ms,end_ms]):
         review.append("pause over 50 ms")
     if not sustained:
         review.append("shader progress unconfirmed in one or more thirds")
@@ -219,7 +256,7 @@ def interval(frames, moves, start, end, hz, gaps, counters, costs):
         if not delta["completed"]:
             review.append("no completed original draw reported")
     profile={} if costs is None else {"command_costs":command_costs(measured,len(valid))}
-    return dict(intervals=stats, updates=len(valid), effective_fps=full, **profile,
+    return dict(intervals=stats, moving=moving, updates=len(valid), effective_fps=full, **profile,
                 thirds=thirds, windowserver=counts, shader_progress_all_thirds=sustained,
                 move_to_submit=latency(to_submit), submit_to_confirmation=latency(to_confirm),
                 review=review,
@@ -242,7 +279,7 @@ def panel(frames, start, end, hz):
 
 
 def analyze(data):
-    require(isinstance(data, dict) and data.get("version") in range(30,69))
+    require(isinstance(data, dict) and data.get("version") in range(30,78))
     start,end,manual,release,misses = (data.get(k) for k in ("start","end","manual","release","misses"))
     hz=data.get("hz")
     require(type(hz) in (int,float) and 1 < hz <= 240)
@@ -283,7 +320,7 @@ def analyze(data):
             require(max(row[2:12])<=60_000_000 and max(row[12:])<=65535)
             costs[seq]=row[1:]
     result=dict(gaps=gaps, target_hz=hz,
-                automatic=interval(frames,moves,start,end,hz,gaps,counters,costs), manual=None,
+                automatic=interval(frames,moves,start,end,hz,gaps,counters,costs,path(data)), manual=None,
                 evidence="motion-correlated DPU timing only", visual_and_gpu_verified=False)
     result["automatic"]["panel"]=panel(frames,start,end,hz)
     result["sampling"]={k:data[k] for k in ("polls","poll_us","max_poll_us","display_hz","screen_pt",

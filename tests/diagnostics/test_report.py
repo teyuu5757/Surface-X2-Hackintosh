@@ -973,7 +973,7 @@ class Journal(unittest.TestCase):
         record(result, row16(asks=5), 46)
         with self.assertRaises(ValueError):
             record(result, row16(asks=4), 46)
-        # rc19: what the kernel refused and what the client holds; the window is 3 GiB.
+        # rc19: what the kernel refused and what the client holds; the window is 3 GiB, and 4 since 27.3-0.0.10.
         held = asked+GPU["NATIVE_HOLDS"]
         line19 = "M7 kmd "+" ".join(n+"=0" for n in held)
         self.assertEqual(GPU["parse"](line19)[1]["ask"], 0)
@@ -995,6 +995,15 @@ class Journal(unittest.TestCase):
             record({}, row19(), 48)
         with self.assertRaises(ValueError):
             record({}, row16(**dict(desk, route=2, desktop=1, maps=9, pages=9, most=0x3ff01)), 48)
+        # 27.3-0.0.10: a gigabyte more.
+        record({}, row19(**dict(big, most=0xfff00)), 72)
+        with self.assertRaises(ValueError):
+            record({}, row19(**dict(big, most=0xfff01)), 72)
+        # 27.3-0.0.11: up to 3072 MiB of it lent, where the limit was 1536.
+        record({}, row19(**dict(big, most=0xfff00, own=900, lent=3072)), 73)
+        for rev, lent in ((73, 3073), (72, 1537)):
+            with self.assertRaises(ValueError):
+                record({}, row19(**dict(big, most=0xfff00, own=900, lent=lent)), rev)
         # rc20: the default opening programs the layout registers; rc19's did not.
         self.assertEqual(refused["native_layout"], "reset")
         after = dict(zip(GPU["NATIVE_AFTER"], GPU["NATIVE_LAYOUT"]))
@@ -1054,6 +1063,18 @@ class Journal(unittest.TestCase):
                           ("lost", dict(event=1))):
             with self.assertRaises(ValueError, msg=(kind, bad)):
                 extra[kind](dict(shared), of(kind, **bad), 53)
+        # 27.3-0.0.13: addresses nothing is mapped at, whose, and that the service goes on.
+        strayed = dict(shared)
+        lost = dict(count=1, who=2, low=0xbe010080, syn=0x1f0003, latewho=2, latelow=0xbe010080, latesyn=0x1f0003)
+        with self.assertRaises(ValueError):
+            extra["pagefault"](dict(strayed), of("pagefault", **lost), 74)
+        extra["pagefault"](strayed, of("pagefault", **lost), 75)
+        extra["pagefault"](strayed, of("pagefault", **dict(lost, count=9, many=3, latewho=0, latehigh=1, latelow=0x40, latesyn=0x13)), 75)
+        self.assertEqual({k: v for k, v in strayed["page_faults"].items() if k != "raw"}, dict(seen=9, crowds=3,
+            first=dict(of="SurfaceDrag", address="0xbe010080", what="read"), latest=dict(of="WindowServer", address="0x100000040", what="write")))
+        for bad in (dict(count=0), dict(count=1), dict(count=9, many=10), dict(count=9, who=3), dict(count=9, latewho=25), dict(count=9, event=77)):
+            with self.assertRaises(ValueError, msg=bad):
+                extra["pagefault"](dict(strayed), of("pagefault", **dict(lost, **bad)), 75)
         # rc24: the heartbeat, a slow submission, and the loss of the service.
         live, pulse = dict(several), extra["beat"]
         with self.assertRaises(ValueError):
@@ -1081,6 +1102,16 @@ class Journal(unittest.TestCase):
         extra["stall"](timed, one(n=3, at=162742684, kind=6, who=2, us=33631, submits=1160), 55)
         self.assertEqual(timed["stalls"], [dict(n=0, at_us=162475235, what="frame-waits-for-its-commands", ms=50.0, submits=1145),
                                            dict(n=3, at_us=162742684, what="gpu", ms=33.6, submits=1160, place=2)])
+        # 27.3-0.0.10: the steps of making a buffer, with its pages for the submissions.
+        steps = {}
+        for kind, what in ((8, "lend-pin"), (9, "lend-wait"), (10, "buffer-map")):
+            extra["stall"](steps, one(n=kind, at=7, kind=kind, us=16000, submits=5400), 72)
+            self.assertEqual(steps["stalls"][-1], dict(n=kind, at_us=7, what=what, ms=16.0, pages=5400))
+        for bad in (dict(us=4999), dict(who=1), dict(submits=0), dict(submits=65537), dict(kind=11)):
+            with self.assertRaises(ValueError, msg=bad):
+                extra["stall"]({}, one(**dict(dict(n=1, at=1, kind=8, us=9000, submits=9), **bad)), 72)
+        with self.assertRaises(ValueError):
+            extra["stall"]({}, one(n=1, at=1, kind=8, us=30000, submits=9), 71)
         for bad in (dict(kind=0), dict(kind=8), dict(us=19999), dict(who=1), dict(n=3), dict(kind=6, who=25)):
             with self.assertRaises(ValueError, msg=bad):
                 extra["stall"](dict(timed, stalls=list(timed["stalls"])), one(**dict(dict(n=4, at=1, kind=3, us=30000), **bad)), 55)
@@ -1400,7 +1431,7 @@ class Journal(unittest.TestCase):
         now=runpy.run_path(str(Path(__file__).resolve().parents[2]/"platform/version.py"))
         self.assertEqual((max(GPU["RELEASE"]),GPU["RELEASE"][now["REVISION"]]),(now["REVISION"],now["VERSION"]))
         self.assertEqual(GPU["BOOT_TAGS"][now["REVISION"]],((0x2700+now["REVISION"]-1)<<16)|0x235b)
-        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21",52:"rc22",53:"rc23",54:"rc24",55:"rc25",56:"rc26",57:"rc27",58:"rc28",59:"rc29",60:"rc30",61:"rc31",62:"rc32",63:"27.3-0.0.1",64:"27.3-0.0.2",65:"27.3-0.0.3",66:"27.3-0.0.4",67:"27.3-0.0.5",68:"27.3-0.0.6"})
+        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21",52:"rc22",53:"rc23",54:"rc24",55:"rc25",56:"rc26",57:"rc27",58:"rc28",59:"rc29",60:"rc30",61:"rc31",62:"rc32",63:"27.3-0.0.1",64:"27.3-0.0.2",65:"27.3-0.0.3",66:"27.3-0.0.4",67:"27.3-0.0.5",68:"27.3-0.0.6",69:"27.3-0.0.7",70:"27.3-0.0.8",71:"27.3-0.0.9",72:"27.3-0.0.10",73:"27.3-0.0.11",74:"27.3-0.0.12",75:"27.3-0.0.13",76:"27.3-0.0.14",77:"27.3-0.0.15"})
         # 48 pages of the generic shader package, then 48 of the lanes.
         self.assertEqual([GPU["mapped_pages"](r) for r in (12,18,20,23,30,31,32)],
                          [11910,11934,11951,11967,11967,12015,12063])

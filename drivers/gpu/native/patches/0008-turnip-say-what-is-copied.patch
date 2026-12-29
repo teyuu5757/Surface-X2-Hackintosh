@@ -1,0 +1,46 @@
+SPDX-License-Identifier: MIT
+
+27.3-0.0.12: which copies the sums of patch 0007 are made of: direction, format and size, and how often. On the Surface
+27.3-0.0.11 copied 3 to 38 MiB in each frame of the window system although no surface had a second image any more, and the sums
+could not say of what. The plug-in writes the largest of each ten seconds to its log. Ours; upstream has no such record.
+
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -33,6 +33,29 @@
+  * (SurfaceRoute.h) and writes them to its log. */
+ PUBLIC uint64_t tu_surface_copies[6];
+ 
++/* 27.3-0.0.12 (Surface). The same by shape: 128 pairs of a word that says what was copied and how often it was. The word: kind
++ * (0 to 2, as above) + 1 in the bits from 62, pipe format from 48, layers from 32 (at most 65535), width from 16, height from 0. A
++ * shape takes its place at its first copy and keeps it; one that finds none of its eight places free is only in the sums above. */
++PUBLIC uint64_t tu_surface_shapes[2 * 128];
++
++static void
++tu_surface_shape(unsigned kind, enum pipe_format format, VkExtent3D extent, uint32_t layers)
++{
++   const uint64_t word = (uint64_t) (kind + 1) << 62 | (uint64_t) (format & 0x3fff) << 48 | (uint64_t) MIN2(layers, 0xffff) << 32 |
++                         (uint64_t) MIN2(extent.width, 0xffff) << 16 | MIN2(extent.height, 0xffff);
++   const unsigned first = (word * 0x9e3779b97f4a7c15ull) >> 57;
++   for (unsigned i = 0; i < 8; i++) {
++      uint64_t *place = &tu_surface_shapes[2 * ((first + i) & 127)];
++      uint64_t there = __atomic_load_n(place, __ATOMIC_RELAXED);
++      if (!there && __atomic_compare_exchange_n(place, &there, word, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
++         there = word;
++      if (there == word) {
++         __atomic_fetch_add(place + 1, 1, __ATOMIC_RELAXED);
++         return;
++      }
++   }
++}
++
+ static void
+ tu_surface_copied(unsigned kind, VkFormat format, VkExtent3D extent, uint32_t layers)
+ {
+@@ -41,6 +64,7 @@
+                           MAX2(layers, 1) * util_format_get_blocksize(pipe);
+    __atomic_fetch_add(&tu_surface_copies[2 * kind], 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&tu_surface_copies[2 * kind + 1], bytes, __ATOMIC_RELAXED);
++   tu_surface_shape(kind, pipe, extent, layers);
+ }
+ 
+ static const VkOffset2D blt_no_coord = { ~0, ~0 };

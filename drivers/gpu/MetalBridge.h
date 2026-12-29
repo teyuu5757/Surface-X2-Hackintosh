@@ -337,8 +337,8 @@ struct NativeCall { uint64_t iova; unsigned words; };
 struct FrameSource;
 struct NativeGate {
     unsigned (*open)(void *);
-    unsigned (*map)(void *,unsigned iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned offset),void *who);
-    unsigned (*unmap)(void *,unsigned iova,unsigned bytes);
+    unsigned (*map)(void *,uint64_t iova,unsigned bytes,unsigned access,uint64_t (*phys)(void *,unsigned offset),void *who);
+    unsigned (*unmap)(void *,uint64_t iova,unsigned bytes);
     unsigned (*submit)(void *,const NativeCall *,unsigned count,unsigned *fence);
     // rc7, for the test tool: one stage of the opening (GpuNative.h), and
     // which parts the frames of later submissions have.
@@ -539,11 +539,18 @@ struct Stalls {
     // the frame before. QUEUE: the display's thread for a scan buffer. PANEL: a
     // flip. CLIENT: WindowServer between two submissions, its fences not
     // counted. GPU: one submission, plus 16 times the application's place.
-    // RECORD: the journal's, with the lease held.
-    enum : unsigned { Order=1, Hold=2, Queue=3, Panel=4, Client=5, Gpu=6, Record=7 };
+    // RECORD: the journal's, with the lease held. 27.3-0.0.10, from 5 ms on and
+    // with the buffer's pages for SUBMITS: PIN, the pages of a surface that
+    // WindowServer lends; DOOR, the wait for the lease; MAP, their leaves.
+    enum : unsigned { Order=1, Hold=2, Queue=3, Panel=4, Client=5, Gpu=6, Record=7, Pin=8, Door=9, Map=10 };
     static constexpr unsigned capacity=64;
     struct Entry {unsigned at,kind,us,submits;} entry[capacity];
     unsigned count,told;    // TOLD: up to where the journal has them
+    // 27.3-0.0.13, page faults of the clients (GpuTrial.h, clientFault()): how often one was seen, how often more than
+    // one had come since the last look, and of the first and of the latest whose submission was running (0 WindowServer,
+    // a place of the applications, 255 the display's copy, 254 none), the address and the SMMU's syndrome.
+    struct Stray {unsigned who,high,low,syndrome;} first,late;
+    unsigned strays,crowds;
 };
 struct NativeView {
     unsigned done;              // the last submission that has ended
@@ -717,7 +724,7 @@ struct Broker {
         stalled(trace.data->stalls,kind,end,us,read(k[NativeStats::Submits]));
     }
     static void stalled(Stalls *s,unsigned kind,unsigned at,unsigned us,unsigned submits) {
-        if (!s || us<20000) return;
+        if (!s || us<(kind>=Stalls::Pin && kind<=Stalls::Map ? 5000u:20000u)) return;
         const unsigned n=__atomic_fetch_add(&s->count,1u,__ATOMIC_ACQ_REL);
         s->entry[n%Stalls::capacity]={at,kind,us,submits};
     }

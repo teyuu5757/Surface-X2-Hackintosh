@@ -83,6 +83,7 @@ FIELDS = {
     "cpufast": "n why status count w0 w1 w2 w3 w4 w5 w6 w7 w8 w9",
     "cpuaccount": "core rest wall",
     "cpuruns": "first second nofast why",
+    "cpumoves": "t0 p0 t1 p1 t2 p2 t3 p3 t4 p4 t5 p5 t6 p6 t7 p7",
     "cpugov": "n at sets fails slowest frames drain supply steps percent",
     "cputime": "n cluster mean now allowed decic low middle high most",
     "cpulevels": "n from a0 a1 a2 a3 a4 a5 a6 a7 k0 k1 k2 k3 k4 k5 k6 k7",
@@ -191,12 +192,13 @@ def decode(message):
             return None
         row["requests"] = sum(row[k] for k in ("nits", "slider", "iomfb", "swaps"))
     elif tag == "finger":
-        if (row["why"] >= len(FINGER) or row["item"] >= 4096 or row["forms"] > 31 or
+        if (row["why"] >= len(FINGER) or row["item"] >= 4096 or row["forms"] & 255 > 31 or row["forms"] >> 8 > 10 or
                 row["parsed"] >= 4096 or row["tipbits"] > 16 or row["lastid"] > 255 or
                 max(row["expected"], row["length"]) > 65534):
             return None
         row["reason"] = FINGER[row["why"]] if row["expected"] or row["why"] else "not-attempted"
         row["using_count"] = bool(row["forms"] & 16)
+        row["fingers_per_report"] = row["forms"] >> 8     # since 27.3-0.0.8
     elif tag == "hid":
         if row["countbits"] > 16 or row["countat"] > 65533*8:
             return None
@@ -421,6 +423,12 @@ def decode(message):
     elif tag == "cputrial":
         if row["n"]>1 or row["place"]>=32 or row["slow"]>row["fast"] or row["why"]>6:
             return None
+    elif tag == "cpumoves":
+        # In order, and empty places only at the end.
+        moves=[(row[f"t{i}"],row[f"p{i}"]) for i in range(8) if row[f"t{i}"]]
+        if not moves or any(row[f"t{i}"] or row[f"p{i}"] for i in range(len(moves),8)) or moves!=sorted(moves,key=lambda m:m[0]) or any(p>=200 or p%100>=32 for _,p in moves):
+            return None
+        row["moves"]=[dict(at_ms=t,cluster=p//100,place=p%100) for t,p in moves]
     elif tag == "cpugov":
         if row["supply"]>2 or row["steps"]>6 or row["percent"]>100:
             return None
@@ -622,7 +630,7 @@ def decode(message):
         row["step"] = TOUCH[row["stage"]]
     elif tag == "input":
         if (row["applied"] > 3 or row["target"] > 3 or row["zones"] > 15 or
-                row["lifts"] > row["contacts"] or row["contacts"] > row["sent"]):
+                row["lifts"] > row["contacts"] or row["contacts"] > 10 * row["sent"]):    # ten fingers a report since 27.3-0.0.8
             return None
         row["corners"] = [k for i,k in enumerate(("TL", "TR", "BL", "BR")) if row["zones"] & (1 << i)]
         row["degrees"] = row["applied"] * 90

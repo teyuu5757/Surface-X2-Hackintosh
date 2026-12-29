@@ -6,10 +6,11 @@ It is the front end of the CPU plug-in (xnulinux, XnuCpuMetalPlugin.mm at the
 revision of ../metal-plugin/build.py), unchanged but for SurfaceRoute.h: where
 the kernel admits the process it opens Mesa's Adreno driver over the native
 route, otherwise the CPU renderer, as the CPU plug-in does. The bundle
-carries the driver for arm64 and arm64e (stage0.sh); the Vulkan loader, the
-bridge and the CPU renderer are those of XnuCpuMetal.bundle beside it.
+carries the driver (stage0.sh) and, since 27.3-0.0.12, the translation layer
+with its bridge (../translator), both for arm64 and arm64e; the Vulkan loader
+and the CPU renderer are those of XnuCpuMetal.bundle beside it.
 
-    build_route.py XNULINUX-REPOSITORY XnuCpuMetal.bundle DRIVER OUTPUT
+    build_route.py XNULINUX-REPOSITORY XnuCpuMetal.bundle DRIVER TRANSLATOR OUTPUT
 """
 import argparse
 import hashlib
@@ -28,7 +29,7 @@ NAME = runpy.run_path(str(HERE.parents[2] / "platform/version.py"))["NATIVE"]
 def overlay(src):
     changes = [
         ('static bool xcmTraceOn() {',
-         '#include "SurfaceRoute.h"\nstatic bool xcmTraceOn() {'),
+         '#include "SurfaceRoute.h"\n#define SURFACE_WATCH_CALLS\n#include "SurfaceWatch.h"\nstatic bool xcmTraceOn() {'),
         # The loader, the bridge and the CPU renderer are the CPU plug-in's; the Adreno driver is this bundle's own.
         ('    std::string loader = contentsDir.empty()',
          '    const std::string surfaceOwn = contentsDir;\n'
@@ -51,6 +52,44 @@ def overlay(src):
          '        dev = xnu_cpu_metal_open_device_direct(loader.c_str(), lvpPfn, lvpIcd.c_str(), cacheDir, port);\n'
          '    }\n'
          '    if (!dev && useVenus && !forcedBackend && !customDriver && !lvpDylib.empty()) {'),
+        # 27.3-0.0.8: what macOS's OpenGL renderer needs of the device (SurfaceRoute.h, gl_check.mm).
+        ('    if (xcmBridgeSupportsFamily((int64_t)family)) return YES;\n',
+         '    if (xcmBridgeSupportsFamily((int64_t)family)) return YES;\n'
+         '    if (family >= 1003 && family <= 1007 && surface_native::openGL(__builtin_return_address(0))) return YES;\n'),
+        ('static id xcmDev_newCommandQueueMax(id self, SEL, NSUInteger) NS_RETURNS_RETAINED;\n',
+         'static id xcmDev_newCommandQueueMax(id self, SEL, NSUInteger) NS_RETURNS_RETAINED;\n'
+         '// Each of its contexts makes a queue by a descriptor, whose number of command buffers is advice here as above.\n'
+         'static id surfaceNewCommandQueueWithDescriptor(id self, SEL, id) NS_RETURNS_RETAINED;\n'
+         'static id surfaceNewCommandQueueWithDescriptor(id self, SEL, id) { return xcmDev_newCommandQueue(self, @selector(newCommandQueue)); }\n'),
+        ('            {"supportsFamily:", (IMP)xcmDev_supportsFamily, "B24@0:8q16"},\n',
+         '            {"supportsFamily:", (IMP)xcmDev_supportsFamily, "B24@0:8q16"},\n'
+         '            {"newCommandQueueWithDescriptor:", (IMP)surfaceNewCommandQueueWithDescriptor, "@24@0:8@16"},\n'),
+        # 27.3-0.0.14: how far apart rows must lie for the GPU to read them where they are. With 16, which was the answer
+        # for every kind, Core Animation laid textures over images in memory whose rows Turnip does not take, and each was
+        # copied whole in every frame. An image over imported pages lies at multiples of 64 bytes, as Core Animation's own do
+        # and as UniXNU answers on iOS. With 256, the answer of 27.3-0.0.14, it uploaded most of its small images instead.
+        ('static NSUInteger xcmDev_minLinearAlign(id, SEL, MTLPixelFormat) { return 16; }',
+         'static NSUInteger xcmDev_minLinearAlign(id, SEL, MTLPixelFormat) { return 64; }\n'
+         'static NSUInteger surfaceAlign64(id, SEL) { return 64; }'),
+        ('{"linearTextureAlignmentBytes", (IMP)xcmDev_align16,', '{"linearTextureAlignmentBytes", (IMP)surfaceAlign64,'),
+        ('{"iosurfaceTextureAlignmentBytes", (IMP)xcmDev_align16,', '{"iosurfaceTextureAlignmentBytes", (IMP)surfaceAlign64,'),
+        ('{"iosurfaceReadOnlyTextureAlignmentBytes", (IMP)xcmDev_align16,', '{"iosurfaceReadOnlyTextureAlignmentBytes", (IMP)surfaceAlign64,'),
+        ('{"deviceLinearTextureAlignmentBytes", (IMP)xcmDev_align16,', '{"deviceLinearTextureAlignmentBytes", (IMP)surfaceAlign64,'),
+        ('{"deviceLinearReadOnlyTextureAlignmentBytes", (IMP)xcmDev_align16,', '{"deviceLinearReadOnlyTextureAlignmentBytes", (IMP)surfaceAlign64,'),
+        # 27.3-0.0.14: a picture of a video (two planes of YCbCr) is read on its surface's own pages, like any other surface.
+        # It was copied into a buffer first, and its planes out of that buffer in every frame: 24 MiB for one of 4K, two
+        # thirds of all that 27.3-0.0.13 copied on the Surface.
+        ('            Xm2vBuffer *bh = (rootBase && allocSz > 0)\n',
+         '            const size_t surfacePage = (size_t)getpagesize();\n'
+         '            uint64_t surfaceAt = 0;\n'
+         '            XcmBuffer *surfacePages = rootBase && allocSz > 0 && !((uintptr_t)rootBase & (surfacePage - 1))\n'
+         '                ? xcmSurfaceBacking(self, surface, (uint8_t *)rootBase, (allocSz + surfacePage - 1) & ~(surfacePage - 1), &surfaceAt) : nil;\n'
+         '            Xm2vBuffer *bh = surfacePages ? surfacePages->_handle : (rootBase && allocSz > 0)\n'),
+        ('                XcmBuffer *backingBuf = [[XcmBuffer alloc] initWithHandle:bh device:self options:MTLResourceStorageModeShared];\n',
+         '                XcmBuffer *backingBuf = surfacePages ?: [[XcmBuffer alloc] initWithHandle:bh device:self options:MTLResourceStorageModeShared];\n'),
+        ('                        tex->_iosurfaceIsYCbCrBacking = YES;\n',
+         '                        tex->_iosurfaceIsYCbCrBacking = !surfacePages;\n'
+         '                        tex->_iosurfaceInPlace = surfacePages != nil;\n'),
         # rc19: what the process holds in textures (SurfaceRoute.h).
         ('@interface XcmTexture : XcmObject {\n@public\n',
          '@interface XcmTexture : XcmObject {\n@public\n    unsigned _surfaceKind;\n    unsigned long long _surfaceBytes;\n'),
@@ -81,12 +120,13 @@ def overlay(src):
     return src.replace("XnuCpuMetalDevice", NAME+"Device")
 
 
-def build(repo, cpu, driver, output):
+def build(repo, cpu, driver, translator, output):
     if cpu.name != "XnuCpuMetal.bundle" or output.name != NAME+".bundle" or output.exists():
         raise ValueError("expected the CPU bundle and a new " + NAME + ".bundle")
     sp.run(["codesign", "--verify", "--strict", cpu], check=True)
-    if sp.run(["lipo", "-archs", driver], check=True, capture_output=True, text=True).stdout.split() != ["arm64", "arm64e"]:
-        raise ValueError("the driver must hold arm64 and arm64e")
+    for library in (driver, translator):
+        if sp.run(["lipo", "-archs", library], check=True, capture_output=True, text=True).stdout.split() != ["arm64", "arm64e"]:
+            raise ValueError(library.name + " must hold arm64 and arm64e")
     sdk = Path(sp.check_output(["xcrun", "--show-sdk-path"], text=True).strip())
     bits = cpu / "Contents"
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
@@ -109,20 +149,21 @@ def build(repo, cpu, driver, output):
                     "-O2", "-std=c++20", "-fobjc-arc", "-isysroot", sdk,
                     "-ffile-prefix-map="+str(HERE)+"=.", "-ffile-prefix-map="+str(p)+"=.",
                     "-F"+str(sdk/"System/Library/PrivateFrameworks"), "-I", HERE, "-I",
-                    src/"xnu-m2v-bridge/include", frontend, "-L", bits/"Frameworks", "-lxnu_m2v",
-                    "-Wl,-rpath,@loader_path/../../../XnuCpuMetal.bundle/Contents/Frameworks",
+                    src/"xnu-m2v-bridge/include", frontend, translator,
+                    "-Wl,-rpath,@loader_path/../Frameworks",
                     "-framework", "Foundation", "-framework", "Metal", "-framework", "IOKit",
                     "-framework", "IOSurface", "-framework", "IOGPU", "-o", p/arch], check=True)
         sp.run(["lipo", "-create", p/"arm64", p/"arm64e", "-output", exe], check=True)
-        inside = bundle/"Contents/Frameworks/libvulkan_freedreno.dylib"
-        shutil.copyfile(driver, inside)
-        # The debugging symbols name the directories they were built in: neither file keeps them.
-        for built in (exe, inside):
+        inside = [bundle/"Contents/Frameworks/libvulkan_freedreno.dylib", bundle/"Contents/Frameworks/libxnu_m2v.dylib"]
+        for library, place in zip((driver, translator), inside):
+            shutil.copyfile(library, place)
+        # The debugging symbols name the directories they were built in: no file keeps them.
+        for built in (exe, *inside):
             sp.run(["strip", "-S", built], check=True, stderr=sp.DEVNULL)
-        for part in (inside, bundle):
+        for part in (*inside, bundle):
             sp.run(["codesign", "-f", "-s", "-", "--timestamp=none", part], check=True)
         sp.run(["codesign", "--verify", "--strict", "--deep", "--all-architectures", bundle], check=True)
-        for f in (exe, inside):
+        for f in (exe, *inside):
             if b"/Users/" in f.read_bytes():
                 raise ValueError("a path of this machine in " + f.name)
         print(NAME, hashlib.sha256(exe.read_bytes()).hexdigest())
@@ -131,7 +172,7 @@ def build(repo, cpu, driver, output):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    for arg in ("xnulinux", "cpu", "driver", "output"):
+    for arg in ("xnulinux", "cpu", "driver", "translator", "output"):
         ap.add_argument(arg, type=Path)
     opts = ap.parse_args()
-    build(opts.xnulinux, opts.cpu, opts.driver, opts.output)
+    build(opts.xnulinux, opts.cpu, opts.driver, opts.translator, opts.output)

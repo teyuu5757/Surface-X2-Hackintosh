@@ -1,0 +1,24 @@
+SPDX-License-Identifier: MIT
+
+27.3-0.0.10: WindowServer's part of the GPU's addresses is 1 to 5 GiB now and has a 4 GiB line in it. Mesa's other backends keep
+command buffers off such a line (TU_BO_ALLOC_NO_32B_ROLLOVER, for a fault of all known firmwares); the Darwin backend does not look
+at that flag. UniXNU does not need it: a client's part there is 4 GiB and begins at a multiple of 4 GiB.
+
+--- a/src/freedreno/vulkan/tu_knl_darwin.cc
++++ b/src/freedreno/vulkan/tu_knl_darwin.cc
+@@ -480,7 +480,14 @@
+    if (!va->seeded) {
+       /* The first device of the process: the whole range is free. */
+       va->seeded = true;
+-      darwin_va_add(va, dev->physical_device->va_start, dev->physical_device->va_size);
++      /* No buffer across a 4 GiB line: known firmwares can fetch the wrong commands there (tu_bo_ib_flags). The page below a line
++       * is never handed out, so that the holes on its two sides never merge. */
++      const uint64_t end = dev->physical_device->va_start + dev->physical_device->va_size;
++      for (uint64_t from = dev->physical_device->va_start; from < end;) {
++         const uint64_t line = (from | 0xffffffffull) + 1;
++         darwin_va_add(va, from, line < end ? line - os_page_size - from : end - from);
++         from = line;
++      }
+    }
+    if (flags & TU_BO_ALLOC_REPLAYABLE) {
+       if (client_iova) {

@@ -76,6 +76,7 @@ FIELDS = {
     "pace": "event locked rebased period total start motions gap2 gap6 gap12 gap20 gap50 alone joined aged ageus agemost slow early earlyline taken takenline ticklate tickmost turnlate turnmost",
     "timing": "cfg hsync vperiod vpulse vstart vend avstart avend hctl ahctl cfg2 dhctl format fetch",
     "stall": "n at kind who us submits",
+    "pagefault": "event count many who high low syn latewho latehigh latelow latesyn",
     "lost": "event who taken of high low words us flying level status1 gfx br bv misc",
     "pipes": "event br1h br1 br1left br2h br2 br2left bv1h bv1 bv1left bv2h bv2 bv2left",
     "window": ("event stores matched zerocopy wsclear wsdraw passes surfaces screens loads clears "
@@ -151,10 +152,12 @@ HEX = set(("rc marker compile build br bv uche cche ways aperture prior limit re
 LIMIT = 512 * 1024
 # Journal revisions stay numeric. Release candidates and versions only name the files.
 RELEASE = {31: "rc1", 32: "rc2", 33: "rc3", 34: "rc4", 35: "rc5", 36: "rc6", 37: "rc7", 38: "rc8", 39: "rc9", 40: "rc10", 41: "rc11", 42: "rc12", 43: "rc13", 44: "rc14", 45: "rc15", 46: "rc16", 47: "rc17", 48: "rc18", 49: "rc19", 50: "rc20", 51: "rc21", 52: "rc22", 53: "rc23", 54: "rc24", 55: "rc25", 56: "rc26", 57: "rc27", 58: "rc28", 59: "rc29", 60: "rc30", 61: "rc31", 62: "rc32",
-           63: "27.3-0.0.1", 64: "27.3-0.0.2", 65: "27.3-0.0.3", 66: "27.3-0.0.4", 67: "27.3-0.0.5", 68: "27.3-0.0.6"}
+           63: "27.3-0.0.1", 64: "27.3-0.0.2", 65: "27.3-0.0.3", 66: "27.3-0.0.4", 67: "27.3-0.0.5", 68: "27.3-0.0.6", 69: "27.3-0.0.7", 70: "27.3-0.0.8", 71: "27.3-0.0.9",
+           72: "27.3-0.0.10", 73: "27.3-0.0.11", 74: "27.3-0.0.12", 75: "27.3-0.0.13", 76: "27.3-0.0.14", 77: "27.3-0.0.15"}
 BOOT_TAGS = {1: 0x2700231b, 2: 0x2701231b, 3: 0x2702231b, 4: 0x2703231b,
              5: 0x2704235b, 6: 0x2705235b, 7: 0x2706235b, 8: 0x2707235b, 9: 0x2708235b,
-             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b, 31: 0x271e235b, 32: 0x271f235b, 33: 0x2720235b, 34: 0x2721235b, 35: 0x2722235b, 36: 0x2723235b, 37: 0x2724235b, 38: 0x2725235b, 39: 0x2726235b, 40: 0x2727235b, 41: 0x2728235b, 42: 0x2729235b, 43: 0x272a235b, 44: 0x272b235b, 45: 0x272c235b, 46: 0x272d235b, 47: 0x272e235b, 48: 0x272f235b, 49: 0x2730235b, 50: 0x2731235b, 51: 0x2732235b, 52: 0x2733235b, 53: 0x2734235b, 54: 0x2735235b, 55: 0x2736235b, 56: 0x2737235b, 57: 0x2738235b, 58: 0x2739235b, 59: 0x273a235b, 60: 0x273b235b, 61: 0x273c235b, 62: 0x273d235b, 63: 0x273e235b, 64: 0x273f235b, 65: 0x2740235b, 66: 0x2741235b, 67: 0x2742235b, 68: 0x2743235b}
+             10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b, 31: 0x271e235b, 32: 0x271f235b, 33: 0x2720235b, 34: 0x2721235b, 35: 0x2722235b, 36: 0x2723235b, 37: 0x2724235b, 38: 0x2725235b, 39: 0x2726235b, 40: 0x2727235b, 41: 0x2728235b, 42: 0x2729235b, 43: 0x272a235b, 44: 0x272b235b, 45: 0x272c235b, 46: 0x272d235b, 47: 0x272e235b, 48: 0x272f235b, 49: 0x2730235b, 50: 0x2731235b, 51: 0x2732235b, 52: 0x2733235b, 53: 0x2734235b, 54: 0x2735235b, 55: 0x2736235b, 56: 0x2737235b, 57: 0x2738235b, 58: 0x2739235b, 59: 0x273a235b, 60: 0x273b235b, 61: 0x273c235b, 62: 0x273d235b, 63: 0x273e235b, 64: 0x273f235b, 65: 0x2740235b, 66: 0x2741235b, 67: 0x2742235b, 68: 0x2743235b, 69: 0x2744235b, 70: 0x2745235b, 71: 0x2746235b,
+             72: 0x2747235b, 73: 0x2748235b, 74: 0x2749235b, 75: 0x274a235b, 76: 0x274b235b, 77: 0x274c235b}
 DRAIN_EVENTS = ("ring", "bus", "slumber", "reset", "restore")
 DRAIN_ERRORS = ("none sqe-halt gmu-idle bus-in-use client-ack arbiter-ack bus-release counter "
                 "sleep-reply ao-busy gx-live cm3-reset controls detach unwire clocks device-fault "
@@ -313,7 +316,7 @@ def parse(line):
             continue
         if key != name or not sep or not re.fullmatch("[0-9a-fA-F]{1,10}", raw):
             raise ValueError("invalid journal field")
-        use_hex = kind not in ("auditws","passws","passapp","whyws","whyapp","cache","execws","execapp","pin","outws","outapp","pathws","pathapp","masksws","masksapp","detailws","detailapp","routews","routeapp","pipews","pipeapp","airws","airapp","shader","direct","apps","beam","service","kmd","async","heat","tasks","task","lost","pipes","beat","wait","stall","pace","timing","nested","mixer","final","backing","flip","blit","acd","adaptive","ladder","upper") and name in HEX and (kind, name) not in (("shutdown", "cp"), ("boot", "sqe"), ("stream", "busy"))
+        use_hex = kind not in ("auditws","passws","passapp","whyws","whyapp","cache","execws","execapp","pin","outws","outapp","pathws","pathapp","masksws","masksapp","detailws","detailapp","routews","routeapp","pipews","pipeapp","airws","airapp","shader","direct","apps","beam","service","kmd","async","heat","tasks","task","lost","pipes","beat","wait","stall","pagefault","pace","timing","nested","mixer","final","backing","flip","blit","acd","adaptive","ladder","upper") and name in HEX and (kind, name) not in (("shutdown", "cp"), ("boot", "sqe"), ("stream", "busy"))
         value = int(raw, 16 if use_hex else 10)
         if value > 0xffffffff or (kind=="auditws" and name=="available" and value>1):
             raise ValueError("field overflow")
@@ -1157,15 +1160,16 @@ def native_record(result, values, rev):
             ("refused" in values) != (rev >= 49):
         raise ValueError("unexpected native record")
     v = values
-    # rc19: a refusal has a reason and a size, and nothing else has; at most 2048 buffers, within a window of 3 GiB.
+    # rc19: a refusal has a reason and a size, and nothing else has; at most 2048 buffers, within a window of 3 GiB (4 since 27.3-0.0.10);
+    # at most 1536 MiB lent (3072 since 27.3-0.0.11).
     if rev >= 49 and (v["why"] > 63 or bool(v["refused"]) != bool(v["why"]) or bool(v["refused"]) != bool(v["ask"]) or v["live"] > 2048 or
-                      v["own"]+v["lent"] > 3072+2048 or v["lent"] > 1536):
+                      v["own"]+v["lent"] > (4096 if rev >= 72 else 3072)+2048 or v["lent"] > (3072 if rev >= 73 else 1536)):
         raise ValueError("invalid native memory")
     # rc15: the route is how WindowServer's pages are borrowed (1 or 2), and
     # is known once WindowServer was the client; a client was admitted before
     # anything was mapped; the most pages are at least those of now, within the window.
     if rev >= 45 and (v["route"] > 2 or v["desktop"] > 1 or (v["desktop"] and not v["route"]) or (v["route"] and not v["opens"]) or
-                      (v["maps"] and not v["opens"]) or v["most"] < v["pages"] or v["most"] > (0xbff00 if rev >= 49 else 0x3ff00) or
+                      (v["maps"] and not v["opens"]) or v["most"] < v["pages"] or v["most"] > (0xfff00 if rev >= 72 else 0xbff00 if rev >= 49 else 0x3ff00) or
                       (v["most"] and not v["maps"])):
         raise ValueError("invalid native client")
     # rc14: pages are borrowed only where the tool chose a way (1 cleaned, 2
@@ -1408,7 +1412,8 @@ def beat_record(result, v, rev):
             submitted=v["submits"], done=v["done"], **({"code": v["fail"]} if v["fail"] else {}))]
 
 
-STALLS = ("", "frame-waits-for-its-commands", "submission-waits-for-a-frame", "frame-waits-for-a-buffer", "flip", "windowserver", "gpu", "record")
+STALLS = ("", "frame-waits-for-its-commands", "submission-waits-for-a-frame", "frame-waits-for-a-buffer", "flip", "windowserver", "gpu", "record",
+          "lend-pin", "lend-wait", "buffer-map")
 
 
 def wait_record(result, v, rev):
@@ -1424,13 +1429,32 @@ def wait_record(result, v, rev):
 
 
 def stall_record(result, v, rev):
-    if rev < 55 or not 1 <= v["kind"] < len(STALLS) or v["us"] < 20000 or v["who"] > 24 or (v["who"] and v["kind"] != 6):
+    # 27.3-0.0.10: the steps of making a buffer, from 5 ms on and with its pages.
+    step = v["kind"] >= 8
+    if (rev < (72 if step else 55) or not 1 <= v["kind"] < len(STALLS) or v["us"] < (5000 if step else 20000) or v["who"] > 24 or
+            (v["who"] and v["kind"] != 6) or (step and not 1 <= v["submits"] <= 65536)):
         raise ValueError("invalid stall")
     seen = result.setdefault("stalls", [])
     if seen and v["n"] <= seen[-1]["n"]:
         raise ValueError("stalls out of order")
-    seen.append(dict(n=v["n"], at_us=v["at"], what=STALLS[v["kind"]], ms=round(v["us"]/1000, 1), submits=v["submits"],
+    seen.append(dict(n=v["n"], at_us=v["at"], what=STALLS[v["kind"]], ms=round(v["us"]/1000, 1), **{"pages" if step else "submits": v["submits"]},
                      **({"place": v["who"]} if v["who"] else {})))
+
+
+def pagefault_record(result, v, rev):
+    """27.3-0.0.13: addresses of the clients' own at which nothing is mapped. The GPU goes on; whose picture is wrong."""
+    now, before = result.get("native_route"), result.get("page_faults")
+    first = tuple(v[k] for k in ("who", "high", "low", "syn"))
+    if (rev < 75 or now is None or now["event"] != v["event"] or not v["count"] or v["many"] > v["count"] or
+            any(v[k] > 24 and v[k] < 254 or v[k] > 255 for k in ("who", "latewho")) or
+            (v["count"] == 1 and first != tuple(v["late"+k] for k in ("who", "high", "low", "syn"))) or
+            (before and (v["count"] < before["seen"] or first != before["raw"]))):
+        raise ValueError("invalid page fault")
+    # The latest application at that place: an earlier one may have been the first to go wrong.
+    names = {a["place"]: a["name"] for a in result.get("application", {}).values()}
+    said = lambda who: {0: "WindowServer", 254: "nobody", 255: "the display's copy"}.get(who) or names.get(who) or "application %d" % who
+    one = lambda k: dict(of=said(v[k+"who"]), address="0x%x" % (v[k+"high"] << 32 | v[k+"low"]), what="write" if v[k+"syn"] & 16 else "read")
+    result["page_faults"] = dict(seen=v["count"], crowds=v["many"], first=one(""), latest=one("late"), raw=first)
 
 
 def pace_record(result, v, rev):
@@ -1519,7 +1543,7 @@ def screen_record(result, v, rev):
     result["screen"] = dict(v)
 
 
-RC23 = dict(upper=upper_record, ladder=ladder_record, acd=acd_record, adaptive=adaptive_record, screen=screen_record, startup=startup_record, attach=attach_record, pace=pace_record, timing=timing_record, tasks=tasks_record, task=task_record, lost=lost_record, pipes=pipes_record, beat=beat_record, wait=wait_record, stall=stall_record)
+RC23 = dict(upper=upper_record, ladder=ladder_record, acd=acd_record, adaptive=adaptive_record, screen=screen_record, startup=startup_record, attach=attach_record, pace=pace_record, timing=timing_record, tasks=tasks_record, task=task_record, lost=lost_record, pipes=pipes_record, beat=beat_record, wait=wait_record, stall=stall_record, pagefault=pagefault_record)
 
 
 def decode(data, fat=None):

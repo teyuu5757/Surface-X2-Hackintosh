@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+[package]
+name = "xnu-m2v-bridge"
+version = "0.2.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+
+[lib]
+name = "xnu_m2v"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+ash = { version = "0.38", default-features = false, features = ["std"] }
+libc = "0.2"
+metal2vulkan = { path = "../metal2vulkan/crates/metal2vulkan", features = ["ash"] }
+metal2vulkan-runtime = { path = "../metal2vulkan/crates/metal2vulkan-runtime" }
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+# While iterating: the same code with neither LTO nor one codegen unit's wait.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true

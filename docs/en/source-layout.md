@@ -37,11 +37,12 @@ M numbers are kept for the roadmap, milestones, Git history and tags, test recor
 - `drivers/cpu/` is the CPU's clock: the driver and its self-test (`SurfaceCPU.cpp`), the choice of a level by load (`CpuScale.h`) and the protocol to the power processor (`Scmi.h`).
 - `platform/Shared.h` has what the clocks need to know from other drivers, frames and power, and `platform/Tsens.h` reads the chip's temperature sensors.
 - `drivers/gpu/GpuLadder.h` decides which rows of the GPU's frequency table may be used, and `platform/Aoss.h` sends a message to the always-on processor.
+- `drivers/gpu/translator/` is the layer that translates Metal to Vulkan: our bridge, our patches to the library and the script that builds it. The plug-in of `drivers/gpu/native/` carries the library it makes.
 - `drivers/display/SurfacePanel.cpp` handles the panel's brightness and the touch driver's requests, apart from the display's driver in the same extension.
 
 ## Upstream code
 
-`third_party/snapdragon-hackintosh/` holds the parts of Guoguang's project (eaa3489) that the Surface does not use yet. The folders it does use have moved to `drivers/`, `kernel/` and others with their license notices; `drivers/wifi/patches/` is GPL-2.0 and kept apart. When upstream is merged, Git finds the new places by renames.
+`third_party/snapdragon-hackintosh/` holds the parts of Guoguang's project (eaa3489) that the Surface does not use yet. The folders it does use have moved to `drivers/`, `kernel/` and others with their license notices; `drivers/wifi/patches/` and `drivers/gpu/translator/` are GPL-2.0 and kept apart. When upstream is merged, Git finds the new places by renames.
 
 ## Building and checking a candidate
 

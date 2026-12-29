@@ -71,4 +71,25 @@ struct Rotation {
         return Ignore;
     }
 };
+
+// 27.3-0.0.8. What is ours of the touches, and what is macOS's. One finger from
+// the right edge sets the brightness, and one held in the corner turns the
+// picture; each keeps its finger until the panel is untouched, whatever other
+// fingers come. Everything else goes to the system, however many fingers.
+struct Gestures {
+    EdgeSlider slider{};
+    Rotation rotate{};
+    bool several = false;       // more than one finger since the panel was last untouched
+    enum Owner { System, Kept, Bright, Turn };
+    Owner take(unsigned count, unsigned x, unsigned y, uint64_t us, unsigned &pct)
+    {
+        pct = 0;
+        if (count > 1 && !slider.edge && !rotate.corner) several = true;
+        if (several && count) return System;
+        several = false;
+        if (slider.feed(count != 0, x, y, pct)) return pct ? Bright : Kept;
+        const auto what = rotate.gesture(count != 0, x, y, us);
+        return what == Rotation::Pointer ? System : what == Rotation::Rotate ? Turn : Kept;
+    }
+};
 } // namespace surface6

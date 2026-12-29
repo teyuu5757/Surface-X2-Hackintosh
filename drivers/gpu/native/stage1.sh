@@ -239,7 +239,7 @@ for p in r["parts"]:
 print("PASS the driver waits before every copy after a write-back, in every part (%s): the test declares the dependency, and so does the Metal front end" % ", ".join(counts))
 PY
 # The same frames are not valid for the generation before: the check can fail.
-last=$(ls $RUN/app.rd.* | grep -v check | tail -1)
+last=$(ls -tr $RUN/app.rd.* | grep -v check | tail -1)     # by time: process numbers start again
 python3 -B $HERE/pm4_check.py $last --mesa $OUT/mesa --chip A7XX > $RUN/a7xx.check && { echo 'the A7XX check passed'; exit 1; }
 echo "as A7XX: $(grep -c '^UNKNOWN' $RUN/a7xx.check) unknown registers, refused"
 

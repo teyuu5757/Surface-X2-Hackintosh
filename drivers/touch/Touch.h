@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Recover the first contact's Tip, X and Y from a validated HID touchscreen
+// Recover each contact's Tip, number, X and Y from a validated HID touchscreen
 // descriptor. No vendor report layouts, pen events or key fields are forwarded.
 #pragma once
 #include <stdint.h>
@@ -16,11 +16,15 @@ struct Finger {
             return v <= maximum;
         }
     };
-    struct Global { unsigned page, size, count, id, lo, hi; };
+    struct Global { uint16_t page, id; unsigned size, count, lo, hi; };    // seventeen of them are on the stack
     unsigned id = 0;
     Field tip{}, x{}, y{};
     Field contacts{};
     unsigned contactReport = 0;
+    // 27.3-0.0.8: all fingers of the report, not the first alone.
+    static constexpr unsigned most = 10;
+    struct Contact { Field tip, number, x, y; } every[most + 1]{};    // the last: no room for it
+    unsigned fingers = 0;
     bool usable = false;
 
     enum Failure : unsigned { Good, Length, Truncated, Stack, Collection, BadId, Count, Mixed,
@@ -37,7 +41,8 @@ struct Finger {
         // belonging to a pen or vendor application after the first finger.
         Global g{}, saved[16]{};
         unsigned pos[256]{}, usage[32]{}, count = 0, stack = 0;
-        unsigned depth = 0, touch = 0, finger = 0, lo = 0;
+        unsigned depth = 0, touch = 0, finger = 0, one = 0, lo = 0;
+        unsigned from = 0;
         bool haveAxes = false;
         bool range = false, seen = false;
         for (unsigned i = 0; i < n;) {
@@ -52,13 +57,13 @@ struct Finger {
             if (bytes == 3) bytes = 4;
             if (bytes > n-i) return fail(Truncated);
             for (unsigned j = 0; j < bytes; ++j) u |= unsigned(p[i++]) << (8 * j);
-            const unsigned code = bytes == 4 ? u : ((g.page << 16) | u);
+            const unsigned code = bytes == 4 ? u : ((unsigned(g.page) << 16) | u);
             switch (tag & 0xfc) {
-                case 0x04: g.page = u; break;
+                case 0x04: g.page = uint16_t(u); break;
                 case 0x14: g.lo = u; break;
                 case 0x24: g.hi = u; break;
                 case 0x74: g.size = u; break;
-                case 0x84: if (!u || u > 255) return fail(BadId); g.id = u; break;
+                case 0x84: if (!u || u > 255) return fail(BadId); g.id = uint16_t(u); break;
                 case 0x94: g.count = u; break;
                 case 0xa4: if (stack == 16) return fail(Stack); saved[stack++] = g; break;
                 case 0xb4: if (!stack) return fail(Stack); g = saved[--stack]; break;
@@ -79,6 +84,11 @@ struct Finger {
                         touch = depth;
                         contacts = {};
                     }
+                    if (touch && count && usage[0] == 0xd0022 && !one) {
+                        one = depth;
+                        every[fingers] = {};
+                        from = g.id;
+                    }
                     if (touch && count && usage[0] == 0xd0022 && !finger && !haveAxes) {
                         finger = depth;
                         seen = true;
@@ -92,6 +102,11 @@ struct Finger {
                         usable = tip.width && haveAxes;
                         finger = 0;
                     }
+                    if (depth == one) {
+                        const Contact &c = every[fingers];
+                        if (fingers < most && from == id && c.tip.width && c.number.width && c.x.width && c.y.width) ++fingers;
+                        one = 0;
+                    }
                     if (depth == touch) touch = 0;
                     --depth;
                     break;
@@ -104,6 +119,17 @@ struct Finger {
                                 g.hi && g.hi < (1u << g.size)) {
                                 contacts = {pos[g.id] + g.size * j, g.size, g.hi};
                                 contactReport = g.id;
+                            }
+                            if (one && g.id == from) {
+                                Contact &c = every[fingers];
+                                Field *f = usage[j] == 0xd0042 ? &c.tip : usage[j] == 0xd0051 ? &c.number :
+                                           usage[j] == 0x10030 ? &c.x : usage[j] == 0x10031 ? &c.y : nullptr;
+                                const bool axis = !g.lo && g.hi && g.hi < (1u << g.size);
+                                if (f && !f->width && (f == &c.tip ? g.size == 1 : f == &c.number || axis)) {
+                                    f->offset = pos[g.id] + g.size * j;
+                                    f->width = g.size;
+                                    f->maximum = f == &c.tip ? 1 : f == &c.number ? (1u << g.size) - 1 : g.hi;
+                                }
                             }
                             if (!finger) continue;
                             Field *f = usage[j] == 0xd0042 ? &tip : usage[j] == 0x10030 ? &x :
@@ -158,5 +184,42 @@ struct Finger {
         py = (b * 32767 + y.maximum / 2) / y.maximum;
         return true;
     }
+};
+
+// 27.3-0.0.8. All contacts of one moment, on 0 to 32767 both ways. A panel
+// that has more fingers than places in its report sends several: the first
+// says how many there are, the others say 0.
+struct Touches {
+    struct Point { unsigned number, x, y; } point[Finger::most]{};
+    unsigned count = 0;     // that touch the panel
+    unsigned want = 0, have = 0;
+    enum Result { Bad, More, Whole };
+    Result feed(const Finger &f, const uint8_t *p, unsigned n)
+    {
+        unsigned x = 0, y = 0;
+        bool down = false;
+        if (!f.fingers || !f.contacts.width || f.contactReport != f.id) {   // the first contact alone, as before
+            if (!f.point(p, n, down, x, y)) return Bad;
+            count = down;
+            point[0] = {0, x, y};
+            return Whole;
+        }
+        if (!p || !n || n > 512) return Bad;
+        if (f.id) { if (*p++ != f.id) return Bad; --n; }
+        unsigned told = 0;
+        if (!f.contacts.value(p, n, told)) return drop();
+        if (told || have >= want) { want = told < Finger::most ? told : Finger::most; have = count = 0; }
+        for (unsigned i = 0; i < f.fingers && have < want; ++i, ++have) {
+            const auto &c = f.every[i];
+            unsigned tip = 0, a = 0, b = 0, number = 0;
+            if (!c.tip.value(p, n, tip)) return drop();
+            if (!tip) continue;
+            if (!c.number.value(p, n, number) || !c.x.value(p, n, a) || !c.y.value(p, n, b)) return drop();
+            point[count++] = {number, (a * 32767 + c.x.maximum / 2) / c.x.maximum, (b * 32767 + c.y.maximum / 2) / c.y.maximum};
+        }
+        return have < want ? More : Whole;
+    }
+private:
+    Result drop() { want = have = count = 0; return Bad; }
 };
 } // namespace surface6

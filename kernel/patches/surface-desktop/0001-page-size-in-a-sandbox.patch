@@ -1,0 +1,32 @@
+--- a/bsd/kern/kern_newsysctl.c
++++ b/bsd/kern/kern_newsysctl.c
+@@ -1727,6 +1727,20 @@
+ #endif /* DEBUG || DEVELOPMENT */
+ }
+ 
++#if CONFIG_MACF
++/*
++ * Surface 27.3-0.0.9: reading the size of a page is nobody's secret (every process has it in the commpage, as vm_page_size), but
++ * WebKit's sandbox for the process that draws pages refuses it. The Adreno driver and metal2vulkan ask by getpagesize() and
++ * sysconf(): with -1 for an answer the driver did not open, and Safari's pages were drawn by the CPU. These two names, only to
++ * read; every other sysctl is still the policy's to decide.
++ */
++static bool
++surface_page_size_query(const char *name, user_addr_t written)
++{
++	return written == USER_ADDR_NULL && (strcmp(name, "hw.pagesize") == 0 || strcmp(name, "hw.pagesize_compat") == 0);
++}
++#endif
++
+ /*
+  * Traverse our tree, and find the right node, execute whatever it points
+  * at, and return the resulting error code.
+@@ -1920,7 +1934,7 @@
+ 	lck_rw_done(&sysctl_geometry_lock);
+ 
+ #if CONFIG_MACF
+-	if (!from_kernel) {
++	if (!from_kernel && !surface_page_size_query(namestring, req->newptr)) {
+ 		error = mac_system_check_sysctlbyname(kauth_cred_get(),
+ 		    namestring,
+ 		    name,

@@ -37,11 +37,12 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `drivers/cpu/` 是 CPU 调频：驱动和自检（`SurfaceCPU.cpp`）、按负载选档位（`CpuScale.h`）、与电源处理器通信的协议（`Scmi.h`）。
 - `platform/Shared.h` 存放供调频使用的画面计数和供电状态，`platform/Tsens.h` 读取芯片的温度探头。
 - `drivers/gpu/GpuLadder.h` 决定可以使用 GPU 频率表的哪些档，`platform/Aoss.h` 向常开处理器发送消息。
+- `drivers/gpu/translator/` 是 Metal 到 Vulkan 的翻译层：我们的桥接代码、对翻译库的补丁和编译脚本。它编译出的库由 `drivers/gpu/native/` 的插件携带。
 - `drivers/display/SurfacePanel.cpp` 处理面板亮度和触控驱动的请求，与同一扩展里的显示驱动分开。
 
 ## 上游代码
 
-`third_party/snapdragon-hackintosh/` 是国光项目（eaa3489）中 Surface 尚未使用的部分。用到的目录已移进 `drivers/`、`kernel/` 等处，保留原来的许可声明；`drivers/wifi/patches/` 是 GPL-2.0，单独存放。合并上游时，Git 会按重命名找到新位置。
+`third_party/snapdragon-hackintosh/` 是国光项目（eaa3489）中 Surface 尚未使用的部分。用到的目录已移进 `drivers/`、`kernel/` 等处，保留原来的许可声明；`drivers/wifi/patches/` 和 `drivers/gpu/translator/` 是 GPL-2.0，单独存放。合并上游时，Git 会按重命名找到新位置。
 
 ## 构建和检查一个候选版本
 

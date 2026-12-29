@@ -1,0 +1,56 @@
+SPDX-License-Identifier: MIT
+
+27.3-0.0.11: the driver counts what it copies between buffers and images, and the plug-in writes the numbers to its log each ten
+seconds. On the Surface a frame took 9 to 13 ms of GPU time while a web page was read and nothing said how much of it was
+copying: every texture that the Metal front end keeps as a second image beside an IOSurface is copied whole before each use.
+Ours; upstream has no such count.
+
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -27,6 +27,22 @@
+ #include "tu_scratch_ram.h"
+ #include "tu_tracepoints.h"
+ 
++/* 27.3-0.0.11 (Surface). What has been copied since the driver was loaded: calls and bytes from buffer to image, from image to
++ * buffer and from image to image. The Metal front end fills a texture that it keeps as a second image beside an IOSurface by
++ * such a copy before each use, and nothing else says how much of a frame that is. The plug-in reads the six numbers
++ * (SurfaceRoute.h) and writes them to its log. */
++PUBLIC uint64_t tu_surface_copies[6];
++
++static void
++tu_surface_copied(unsigned kind, VkFormat format, VkExtent3D extent, uint32_t layers)
++{
++   const enum pipe_format pipe = vk_format_to_pipe_format(format);
++   const uint64_t bytes = (uint64_t) util_format_get_nblocksx(pipe, extent.width) * util_format_get_nblocksy(pipe, extent.height) *
++                          MAX2(layers, 1) * util_format_get_blocksize(pipe);
++   __atomic_fetch_add(&tu_surface_copies[2 * kind], 1, __ATOMIC_RELAXED);
++   __atomic_fetch_add(&tu_surface_copies[2 * kind + 1], bytes, __ATOMIC_RELAXED);
++}
++
+ static const VkOffset2D blt_no_coord = { ~0, ~0 };
+ 
+ /* The helpers below quantize floats to match shader export behavior and avoid
+@@ -2706,6 +2722,7 @@
+    uint32_t layers = MAX2(info->imageExtent.depth,
+                           vk_image_subresource_layer_count(&dst_image->vk,
+                                                            &info->imageSubresource));
++   tu_surface_copied(0, dst_image->vk.format, info->imageExtent, layers);
+    enum pipe_format src_format =
+       copy_format(dst_image->vk.format, info->imageSubresource.aspectMask);
+    enum pipe_format dst_format =
+@@ -2931,6 +2948,7 @@
+    uint32_t layers = MAX2(info->imageExtent.depth,
+                           vk_image_subresource_layer_count(&src_image->vk,
+                                                            &info->imageSubresource));
++   tu_surface_copied(1, src_image->vk.format, info->imageExtent, layers);
+    enum pipe_format dst_format =
+       copy_format(src_image->vk.format, info->imageSubresource.aspectMask);
+    enum pipe_format src_format =
+@@ -3173,6 +3191,7 @@
+    uint32_t layers_to_copy = MAX2(info->extent.depth,
+                                   vk_image_subresource_layer_count(&src_image->vk,
+                                                                    &info->srcSubresource));
++   tu_surface_copied(2, src_image->vk.format, info->extent, layers_to_copy);
+ 
+    /* From the Vulkan 1.2.140 spec, section 19.3 "Copying Data Between
+     * Images":

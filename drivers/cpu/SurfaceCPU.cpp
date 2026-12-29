@@ -82,6 +82,8 @@ private:
     bool load(unsigned (&busy)[clusters]);
     unsigned govern();
     void record(unsigned n);
+    void moved(unsigned n);
+    void moves();
     void tell(unsigned state, unsigned why);
     void domain(unsigned n);
     surface6::PlatformClient log{};
@@ -101,6 +103,10 @@ private:
     Work work[cores]{};
     uint64_t idle[cores]{}, usage[32]{}, looked;
     unsigned step, waited, version, attributes, bin, token, count, round, timer, mhz[cores]{};
+    // 27.3-0.0.7: each change of a level with its time, eight to a line, to lay
+    // beside the frames that came late (diagnostics/pause_report.py).
+    struct { unsigned at, to; } steps[8]{};
+    unsigned stepped, stepLines;
     unsigned oddCore, oddRest, oddWall;     // the account that made no sense, in microseconds
     unsigned sets, fails, slowest, shownFrames, records, booted[clusters]{};
 };
@@ -374,8 +380,28 @@ bool SurfaceCPU::load(unsigned (&busy)[clusters])
     return right;
 }
 
+// TO: the cluster times 100 and the place in its table.
+void SurfaceCPU::moved(unsigned n)
+{
+    steps[stepped++] = {surface6::uptimeMs(), n * 100 + governor[n].at};
+    if (stepped == 8) moves();
+}
+
+void SurfaceCPU::moves()
+{
+    if (!stepped) return;
+    for (; stepped < 8; ++stepped) steps[stepped] = {};
+    stepped = 0;
+    if (stepLines++ >= 1000) return;
+    const auto &s = steps;
+    log.line("Surface M61 cpumoves t0=%u p0=%u t1=%u p1=%u t2=%u p2=%u t3=%u p3=%u t4=%u p4=%u t5=%u p5=%u t6=%u p6=%u t7=%u p7=%u\n",
+             s[0].at, s[0].to, s[1].at, s[1].to, s[2].at, s[2].to, s[3].at, s[3].to, s[4].at, s[4].to, s[5].at, s[5].to,
+             s[6].at, s[6].to, s[7].at, s[7].to);
+}
+
 void SurfaceCPU::record(unsigned n)
 {
+    moves();
     log.line("Surface M61 cpugov n=%u at=%u sets=%u fails=%u slowest=%u frames=%u drain=%u supply=%u steps=%u percent=%u\n",
              n, surface6::uptimeMs(), sets, fails, slowest, shownFrames, shared ? surface6::Shared::read(shared->drain) : 0,
              power.supply, power.steps, shared ? surface6::Shared::read(shared->percent) : 0);
@@ -427,6 +453,7 @@ unsigned SurfaceCPU::govern()
                 ++sets;
                 inRow = 0;
                 g.at = want;
+                moved(n);
             }
         }
         if (now - begin >= 60000) remember();

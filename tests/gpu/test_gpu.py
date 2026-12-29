@@ -57,6 +57,35 @@ class AdrenoTests(unittest.TestCase):
     def test_cursor_layer(self):
         self.run_host(HERE / "layer.cpp")
 
+    def test_late_frames(self):
+        """What WindowServer was doing when a frame came late."""
+        with tempfile.TemporaryDirectory() as directory:
+            for arch in ("arm64", "arm64e"):
+                binary = Path(directory) / arch
+                subprocess.run(["clang++", "-arch", arch, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", str(HERE / "watch.cpp"), "-o", str(binary)], check=True)
+                if arch == "arm64":
+                    subprocess.run([str(binary)], check=True, cwd=directory)
+
+    def test_page_size_in_a_sandbox(self):
+        """27.3-0.0.9: the kernel answers two names, only to be read, whatever a sandbox says. Nothing else passes by its policy."""
+        patch = (ROOT / "kernel/patches/surface-desktop/0001-page-size-in-a-sandbox.patch").read_text()
+        added = "\n".join(l[1:] for l in patch.splitlines() if l.startswith("+") and not l.startswith("+++"))
+        self.assertIn("if (!from_kernel && !surface_page_size_query(namestring, req->newptr)) {", added)
+        self.assertEqual([l for l in patch.splitlines() if l.startswith("-") and not l.startswith("---")], ["-\tif (!from_kernel) {"])
+        self.assertIn("surface-desktop/0001-page-size-in-a-sandbox.patch", (ROOT / "kernel/prepare-kernel.sh").read_text())
+        helper = added[added.index("static bool"):added.index("#endif")]
+        with tempfile.TemporaryDirectory() as directory:
+            source, binary = Path(directory) / "page.c", Path(directory) / "page"
+            source.write_text("#include <assert.h>\n#include <stdbool.h>\n#include <stdint.h>\n#include <string.h>\n#include <sys/types.h>\n" + helper + '''int main(void) {
+    assert(surface_page_size_query("hw.pagesize", 0) && surface_page_size_query("hw.pagesize_compat", 0));
+    assert(!surface_page_size_query("hw.pagesize", 4096) && !surface_page_size_query("hw.pagesize_compat", 1));
+    const char *others[] = {"", "hw", "hw.pagesiz", "hw.pagesize2", "hw.pagesize_compat.x", "hw.machine", "kern.bootargs", "vm.pagesize"};
+    for (unsigned i = 0; i < sizeof(others) / sizeof(*others); i++) assert(!surface_page_size_query(others[i], 0));
+    return 0;
+}''')
+            subprocess.run(["clang", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_client_calls(self):
         self.run_host(HERE / "client.cpp")
 

@@ -80,7 +80,7 @@ class Tablet(unittest.TestCase):
         self.assertEqual(b["backlight"]["requests"], 4)
         for bad in (r2[-1].replace("3","0"),r2[-2].replace("buffers=5","buffers=4"),
                     r2[-3].replace("credit=1","credit=2"),r2[-5].replace("samples=12","samples=4"),
-                    r2[-6].replace("enabled=5","enabled=1"),r2[-8].replace("forms=10","forms=20")):
+                    r2[-6].replace("enabled=5","enabled=1"),r2[-8].replace("forms=10","forms=20"),r2[-8].replace("forms=10","forms=b10")):
             self.assertIsNone(report.decode("Surface M61 "+bad),bad)
 
     def test_firmware_inventory(self):
@@ -165,6 +165,24 @@ class Tablet(unittest.TestCase):
         for a, n in bt:
             for b, m in writable:
                 self.assertTrue(a + n <= b or b + m <= a, (hex(a), hex(b)))
+
+    def test_touch_screen(self):
+        """27.3-0.0.8: a touch screen of the built-in display, not a mouse."""
+        touch = (ROOT / "drivers/touch/TouchDriver.h").read_text()
+        display = (ROOT / "drivers/display/SurfaceDisplay.cpp").read_text()
+        # WindowServer drops the touches unless both say the same number.
+        made = '"44726F69-6456-4D00-0000-%012x"'
+        self.assertIn(f"snprintf(uuid, sizeof(uuid), {made}, (2880u << 16) | 1920u);", touch)
+        self.assertIn(f"snprintf(uuid, sizeof(uuid), {made}, displaySerial);", display)
+        self.assertIn("displaySerial = (w << 16) | h;", display)
+        self.assertEqual(touch.count('setProperty("displayUUID", uuid)'), 2)
+        event = (ROOT / "kernel/collection.py").read_text().split('personalities["SurfaceTouchEvent"]')[1].split("}\n    spec")[0]
+        for word in ('"IOProviderClass": "SurfaceTouchScreen"', '"DeviceUsagePage": 13, "DeviceUsage": 4', '"DigitizerCollectionDispatch": True'):
+            self.assertIn(word, event)
+        self.assertNotIn("SurfaceTouchPointer", touch + event)
+        two = "Surface M61 input contacts=2 lifts=2 sent=1 refused=0 lost=0 zones=0 turns=0 target=0 applied=0"
+        self.assertEqual(report.decode(two)[1]["contacts"], 2)      # two fingers at once are one report
+        self.assertIsNone(report.decode(two.replace("contacts=2", "contacts=11")))
 
     def test_summary(self):
         rows = boot(BOARD, PANEL, TOUCH, INPUT, MASK, TEMP, WIFI, BT)
