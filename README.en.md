@@ -36,7 +36,7 @@ There is no virtual machine: XNU starts from the Surface's own UEFI and drives t
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Latest version** | `27.3-0.0.15`, run on the Surface on 2026-12-29 for about two and a half minutes: the desktop is fairly smooth and there was no GPU error; the battery and Wi-Fi icons in the menu bar have the wrong shape |
+| **Latest version** | `27.3-0.0.23`: ran on the Surface on 2026-12-29 for about four and a half minutes, very smoothly and without a freeze, and all 360 cases of the GPU's test program pass (26 of them skipped as not supported). The GPU's frequency follows the load between 310 and 1350 MHz, and dragging a window at 120 Hz gives 119.5 frames a second on average. It does not come back from sleep yet. Do not use `27.3-0.0.22`, which resets the machine when the GPU is fully loaded |
 
 ## What works
 

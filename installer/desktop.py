@@ -311,12 +311,14 @@ def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
         config = config.replace(b'Surface Pro 2076 - M5', b'Surface Pro 2076 - M6')
     config = re.sub(rb'(?m)^title = "M5 [^"]+"$', b'title = "' + title + b'"', config)
     kernel = (base / "m5.kc").read_bytes() if gpu else b""
+    # The driver that WindowServer and the programs load. 27.3-0.0.20: TurnipMetal's, by a name with this version, and then not the one before it.
+    turnip, native = VERSION["TURNIP"].encode() + b"\0" in kernel and b"TurnipMetalDevice\0" in kernel, (VERSION["NATIVE"] + "Device").encode() in kernel
     if gpu and (config.count(b"[[entry]]") != 1 or b'id = "m5"' not in config or
                 "M7 r8 recovery".encode("utf-16-le") in loader or
-                # rc15: the one entry puts WindowServer on the native route; the kernel knows both plug-ins.
+                # rc15: the one entry puts WindowServer on the native route; the kernel names the plug-in for that and the one without it.
                 config.count(b" " + NATIVE_ARG.encode() + b'"') != 1 or NATIVE_ARG not in args.split() or
-                any((VERSION[k] + "Device").encode() not in kernel for k in ("METAL", "NATIVE")) or b"m7-native" not in kernel):
-        raise ValueError("expected a single desktop on the native route, with both plug-ins in the kernel")
+                (VERSION["METAL"] + "Device").encode() not in kernel or turnip == native or b"m7-native" not in kernel):
+        raise ValueError("expected a single desktop on the native route, with its plug-in and the plain one in the kernel")
     with tempfile.TemporaryDirectory(dir=esp.parent) as tmp:
         folder = Path(tmp) / "esp"
         boot = folder / "EFI/BOOT"

@@ -1,0 +1,107 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+tools, tests/backend: this machine may be a Mac
+
+Upstream builds and tests on Linux. Four things keep tests/backend/run.py from running on a Mac, none of them in the
+driver:
+- tools/metal_backend.py: the names in this machine's own objects have Apple's leading underscore too, without which
+  every entry of the rewritten function tables comes out null; and the path of the stand-in headers goes to Meson as a
+  list, since a blank in it would end the option (this repository's folder has one);
+- tests/backend/run.py: ld64 calls --gc-sections -dead_strip;
+- tests/backend/streams.h: uint64_t is unsigned long long here, which %lx does not print;
+- tests/backend/backend_test.cpp: the threads of the process are counted from /proc, which Darwin lacks: libproc.
+
+diff --git a/tests/backend/backend_test.cpp b/tests/backend/backend_test.cpp
+index 460074e..46f2475 100644
+--- a/tests/backend/backend_test.cpp
++++ b/tests/backend/backend_test.cpp
+@@ -2048,7 +2048,15 @@ static void aCommandBufferIsUsedAgain(Queue *queue) {
+     recycle(device, buffer);
+ }
+ 
++#ifdef __APPLE__
++#include <libproc.h>                                   // after the stand-in of IOKit, whose names Mach has as macros
++static size_t threads() {
++    struct proc_taskinfo info = {};
++    return proc_pidinfo(getpid(), PROC_PIDTASKINFO, 0, &info, sizeof info) == sizeof info ? info.pti_threadnum : 0;
++}
++#else
+ static size_t threads() { return std::distance(std::filesystem::directory_iterator("/proc/self/task"), {}); }
++#endif
+ 
+ /* A thread that was joined may still be listed for a moment. */
+ static bool endsWith(size_t count) {
+diff --git a/tests/backend/run.py b/tests/backend/run.py
+index 4989194..0108b8b 100644
+--- a/tests/backend/run.py
++++ b/tests/backend/run.py
+@@ -4,6 +4,7 @@
+ import os
+ from pathlib import Path
+ import runpy
++import sys
+ 
+ HERE = Path(__file__).resolve().parent
+ REPO = HERE.parents[1]
+@@ -17,7 +18,7 @@ def main():
+     compiler, driver = backend['build'](tree, output, host_includes=HERE / 'include', jobs=os.environ.get('JOBS', '6'),
+                                          driver_options=['b_sanitize=address,undefined', 'b_lundef=false'])
+ 
+-    libraries = ['-Wl,--gc-sections', '-lz', '-lm', '-ldl', '-lpthread']
++    libraries = ['-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections', '-lz', '-lm', '-ldl', '-lpthread']
+     shaders = output / 'shaders'
+     shaders.mkdir(exist_ok=True)
+     run('c++', compiler.compile(HERE / 'shaders.cpp', 'tu_shader.cc', output / 'shaders.o'),
+diff --git a/tests/backend/streams.h b/tests/backend/streams.h
+index 723f753..4d67cc2 100644
+--- a/tests/backend/streams.h
++++ b/tests/backend/streams.h
+@@ -33,7 +33,7 @@ private:
+     static const uint32_t *words(uint64_t iova, uint32_t dwords) {
+         const fake::Bo *bo = fake::find(iova);
+         if (!bo || iova + 4ull * dwords > bo->iova + bo->bytes) {
+-            printf("a stream of %u words at %#lx is not in live memory\n", dwords, iova);
++            printf("a stream of %u words at %#llx is not in live memory\n", dwords, static_cast<unsigned long long>(iova));
+             abort();
+         }
+         return reinterpret_cast<const uint32_t *>(bo->memory + (iova - bo->iova));
+@@ -67,14 +67,14 @@ private:
+                 }
+                 visit(packet);
+                 if (chains ? at != end : level == 3) {
+-                    printf("a call at %#lx that the hardware cannot make\n", iova + 4 * (dwords - (end - at) - 4));
++                    printf("a call at %#llx that the hardware cannot make\n", static_cast<unsigned long long>(iova + 4 * (dwords - (end - at) - 4)));
+                     abort();
+                 }
+                 const auto now = std::exchange(next, {});
+                 if (level == 1 && at + 3 < end && at[0] == shader::packet(CP_INDIRECT_BUFFER, 3)) next = copied(at[1] | uint64_t(at[2]) << 32, std::min(at[3] & 0xfffff, 512u));
+                 run(packet.payload[0] | uint64_t(packet.payload[1]) << 32, packet.payload[2] & 0xfffff, level + calls, now);
+             } else {
+-                printf("%#x at %#lx is no packet\n", header, iova + 4 * (dwords - (end - at) - 1));
++                printf("%#x at %#llx is no packet\n", header, static_cast<unsigned long long>(iova + 4 * (dwords - (end - at) - 1)));
+                 abort();
+             }
+         }
+diff --git a/tools/metal_backend.py b/tools/metal_backend.py
+index 3c9ec5b..2bf21d1 100644
+--- a/tools/metal_backend.py
++++ b/tools/metal_backend.py
+@@ -108,7 +108,8 @@ class Build:
+ 
+     def __init__(self, tree, directory, options, cross=None, jobs='6'):
+         self.tree, self.directory = tree, directory
+-        self.nm, self.ar, self.prefix = (LLVM / 'llvm-nm', LLVM / 'llvm-ar', '_') if cross else ('nm', 'ar', '')
++        # Apple's names have a leading underscore, also when this machine is a Mac.
++        self.nm, self.ar, self.prefix = (LLVM / 'llvm-nm', LLVM / 'llvm-ar', '_') if cross else ('nm', 'ar', '_' if sys.platform == 'darwin' else '')
+         stamp = directory / '.options'
+         wanted = '\n'.join([os.environ.get('TOOLCHAIN', ''), *OPTIONS, *options, cross.read_text() if cross else ''])
+         if not stamp.is_file() or stamp.read_text() != wanted:
+@@ -230,7 +231,7 @@ def build(tree, output, sdk=None, host_includes=None, jobs='6', driver_options=(
+         (output / 'compiler/flags').write_text(compiler.flags())
+         driver = Build(tree, output / 'build-driver', [*driver_options, *release], cross, jobs)
+     else:
+-        driver = Build(tree, output / 'build-driver', [*driver_options, *checked, f'cpp_args=-I{host_includes}'], jobs=jobs)
++        driver = Build(tree, output / 'build-driver', [*driver_options, *checked, f'cpp_args={["-I" + str(host_includes)]!r}'], jobs=jobs)  # as a list: the path may have blanks
+     driver.archive(output / 'driver/libadreno.a', vulkan=True)
+     (output / 'driver/flags').write_text(f'-isystem{tree / "include"}\n')
+     return host, driver

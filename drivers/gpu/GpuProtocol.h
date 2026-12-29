@@ -61,10 +61,11 @@ struct Votes {
         {310000,56,2136719,0},{410000,64,6074219,0},{572000,128,12449219,0xe02d5ffd},
         {760000,192,12449219,0xc0285ffd},{820000,224,16500000,0xa82e5ffd},{915000,256,16500000,0x882d5ffd},
         {1070000,320,16500000,0x882b5ffd},{1185000,384,16500000,0x882a5ffd},{1350000,416,18597657,0x882a5ffd}};
+    static constexpr unsigned cxPoints=4, cxLevel[cxPoints]={64,128,192,256}, cxKhz[cxPoints]={575000,700000,725000,750000};
     // perf: the words of the message; levels: the rows after the off row
     // (those the command database has a corner for); bwOf: the row of the
     // bandwidth table that goes with a level; gx, dep: the votes of a level.
-    unsigned perf[5+3*(mostLevels+1)+6]{}, perfWords=0, bw[160]{}, found=0, phase=0;
+    unsigned perf[5+3*(mostLevels+1)+2+2*(cxPoints+1)]{}, perfWords=0, bw[160]{}, found=0, phase=0;
     unsigned levels=0, bwOf[mostLevels+1]{}, gx[mostLevels+1]{}, dep[mostLevels+1]{}, cx=0;
     // The row voted for when the GMU starts: 572 MHz, the SVS corner. Not the
     // highest, as Linux votes: Linux then scales by load and has the GPU as a
@@ -152,6 +153,14 @@ struct Votes {
             perf[9]=(perf[9]&~(63u<<20))|(bx<<20);
         }
         this->cx=(cv<<16)|(mx<<8)|cx;
+        // 27.3-0.0.23: the votes for CX at every rate of the GMU's own clock that Linux's table has (glymur.dtsi, gmu_opp_table), as
+        // a6xx_gmu_rpmh_arc_votes_init makes them. Until then only the first. The clock itself stays at 575 MHz, here and in Linux.
+        unsigned cxVote[cxPoints]{this->cx}, cxRows=1;
+        for (;cxRows<cxPoints;cxRows++) {
+            unsigned c,v,s,other;
+            if (!e[1].corner(cxLevel[cxRows],false,c,v) || !e[2].corner(v,true,s,other)) break;
+            cxVote[cxRows]=(v<<16)|(s<<8)|c;
+        }
         this->gx[1]=perf[8]; this->dep[1]=perf[9]; levels=1;
         // The rows above the first, as a6xx_gmu_rpmh_arc_votes_init and
         // a6xx_gmu_rpmh_dep_votes_init make them. A level the command
@@ -172,9 +181,9 @@ struct Votes {
             perf[5+3*i]=this->gx[i]; perf[6+3*i]=this->dep[i]; perf[7+3*i]=points[i-1].khz;
         }
         const unsigned gmu=5+3*(levels+1);
-        perf[gmu]=2; perf[gmu+1]=2; perf[gmu+2]=perf[gmu+3]=0;
-        perf[gmu+4]=this->cx; perf[gmu+5]=575000;
-        perfWords=gmu+6;
+        perf[gmu]=cxRows+1; perf[gmu+1]=2; perf[gmu+2]=perf[gmu+3]=0;
+        for (unsigned i=0;i<cxRows;i++) {perf[gmu+4+2*i]=cxVote[i]; perf[gmu+5+2*i]=cxKhz[i];}
+        perfWords=gmu+4+2*cxRows;
         constexpr unsigned commit=1u<<30, valid=1u<<29;
         phase=4;
         // One row of the bandwidth table for each different bandwidth, rising.

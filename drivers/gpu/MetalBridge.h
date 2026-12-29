@@ -799,6 +799,15 @@ struct Broker {
         return false;
     }
     unsigned demand=0, suspended=0, terminating=0, round=0, cursorFallback=0;
+    // 27.3-0.0.16: this start of the GPU is on the other route (GpuDriver.h, takeRoute), and this service never opens. 2: it has
+    // ended, or did not get there.
+    unsigned otherRoute=0;
+    // 27.3-0.0.20: on that route WindowServer hands a frame over when its commands are submitted. Waits until the GPU has written
+    // the IOSurface, at most NS; false: it has not (turnip::drawn).
+    bool (*drawn)(const void *surface,uint64_t ns)=nullptr;
+    // 27.3-0.0.21: and there the display's frames go the way of the native route (presentNative), with a gate that copies on that route
+    // (GpuTrial.h, turnipShow). None of the buffers of this service exist: what copies through them is refused, and the CPU does it.
+    bool other() const {return read(otherRoute);}
     // rc17. SUSPENDED ends the GPU service; that the display's client has not
     // lit the display is a state of its own (dark()). Until rc16 they were
     // one flag. On the native route the display's client is the GPU's client
@@ -1174,6 +1183,7 @@ struct Broker {
     bool present(const uint8_t *src, uint64_t stride, uint8_t *back, uint8_t *gop,
                  unsigned width,unsigned height,unsigned row,bool previous,bool cursor=false,
                  const FrameSource *source=nullptr) {
+        if (other()) return false;
         if (!src || !back || !gop || width!=panelWidth || height!=panelHeight ||
             stride<packedRow || stride>65536 || row!=packedRow) {
             add(badSurface);
@@ -1371,7 +1381,7 @@ struct Broker {
     // Erase only the clipped previous pointer, using the pristine desktop.
     // The panel is never a texture source or a CPU readback target.
     template<class Scan> bool erase(const Scan &s) {
-        if (!console || !s.cursorVisible || s.turns || s.width!=panelWidth ||
+        if (other() || !console || !s.cursorVisible || s.turns || s.width!=panelWidth ||
             s.height!=panelHeight || s.row!=packedRow) return false;
         CursorLayer::Bounds b{};
         unsigned reason=CursorLayer::bounds(s,b);
@@ -1391,6 +1401,7 @@ struct Broker {
     // Composite the real premultiplied pointer. Do not advertise a new
     // hardware plane or burn its pixels into the clean desktop shadow.
     template<class Scan> bool compose(const Scan &s) {
+        if (other()) return false;
         if (console && (s.width!=panelWidth || s.height!=panelHeight || s.row!=packedRow)) return false;
         CursorLayer::Bounds clip{};
         unsigned rejected=CursorLayer::bounds(s,clip);

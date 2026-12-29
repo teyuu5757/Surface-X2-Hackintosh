@@ -36,6 +36,16 @@ class AdrenoTests(unittest.TestCase):
     def test_trial(self):
         self.run_host(HERE / "trial.cpp", os.getenv("SURFACE_M7_FIRMWARE"))
 
+    def test_other_route(self):
+        """The driver's side of the route of drivers/gpu/turnip, on a stand-in for the core."""
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "trial"
+            subprocess.run(["clang++", "-DSURFACE_TURNIP=1", "-std=c++17", "-O1", "-g", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=all", str(HERE / "trial.cpp"), "-o", str(binary)], check=True)
+            subprocess.run([str(binary), "other"], check=True)
+            # And with that route compiled in, as in the kernel, everything of test_trial: the old route is as it was.
+            subprocess.run([str(binary)], check=True)
+
     def test_display_domain(self):
         self.run_host(ROOT / "tests/display/domain.cpp")
 
@@ -93,6 +103,25 @@ class AdrenoTests(unittest.TestCase):
         self.run_host(HERE / "scale.cpp")
         self.run_host(HERE / "ladder.cpp")
 
+    def test_clock_of_the_other_route(self):
+        """The driver's own functions, as they stand in GpuDriver.h."""
+        text = (ROOT / "drivers/gpu/GpuDriver.h").read_text()
+
+        def part(begin, end):
+            self.assertEqual(text.count(begin), 1, begin)
+            rest = text[text.index(begin):]
+            return rest[:rest.index(end)]
+        parts = [part("    static constexpr const char *note=", "    void rest(Broker &b) {").rsplit("    // WindowServer has left", 1)[0],
+                 part("    unsigned tuned=0,tunedBusy=0,tuneFailed=0;", "    // Off the native route"),
+                 part("    // A window of WALL us is over", "    void setLevel("), part("    void voted(", "#ifdef SURFACE_TURNIP"),
+                 part("    // 27.3-0.0.22: the same on the other route", "#endif")]
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "driver.inc").write_text("".join(parts))
+            binary = Path(directory) / "clock"
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                            "-I", directory, str(HERE / "clock.cpp"), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_accelerator_owns_connection(self):
         src = (ROOT / "drivers/gpu/X1ECpuMetal.cpp").read_text()
         display = (ROOT / "drivers/display/SurfaceDisplay.cpp").read_text()
@@ -105,7 +134,14 @@ class AdrenoTests(unittest.TestCase):
         # rc29: the worker and the broker belong to the GPU's own service, not to the display.
         self.assertIn('isEqualTo("SurfaceMetalBroker")', service)
         self.assertEqual(src.count('callPlatformFunction("SurfaceMetalBroker"'), 2)
-        self.assertEqual(src.count('serviceMatching("SurfaceGPU")'), 2)
+        # 27.3-0.0.16: and the connection of the other route (drivers/gpu/turnip), which that service makes or refuses.
+        self.assertEqual(src.count('callPlatformFunction("SurfaceTurnipClient"'), 1)
+        self.assertIn('isEqualTo("SurfaceTurnipClient")', service)
+        self.assertEqual(src.count('serviceMatching("SurfaceGPU")'), 3)
+        # 27.3-0.0.20: nothing makes a client by the name of its class on that route, for the class is the core's.
+        body = src.split("IOReturn XnuCpuMetalAccelerator::newUserClient(")[1]
+        self.assertLess(body.index("if (routed) {"), body.index("return IOService::newUserClient("))
+        self.assertGreater(body.index("if (routed) {"), body.index("type==0x4147u"))
         self.assertIn("kernel_thread_start(worker", service)
         for word in ("GpuDriver.h", "m7::Device", "kernel_thread_start"):
             self.assertNotIn(word, display)

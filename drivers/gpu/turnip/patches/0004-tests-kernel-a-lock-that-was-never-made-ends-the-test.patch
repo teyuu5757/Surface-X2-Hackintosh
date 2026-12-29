@@ -1,0 +1,34 @@
+SPDX-License-Identifier: MIT
+
+tests/kernel: a lock that was never made ends the test
+
+In the kernel GpuMutex and GpuSpin hold a pointer that init() allocates, and taking one before that is an access to address 0.
+The host's stand-in is a std::mutex, which works from the start, so no test could see it. The Surface did: 27.3-0.0.16 stopped
+rings that were never attached, and the machine reset. Only the host's part of the header changes.
+
+diff --git a/kernel/GpuPlatform.h b/kernel/GpuPlatform.h
+index 4bbcc42..ed66f46 100644
+--- a/kernel/GpuPlatform.h
++++ b/kernel/GpuPlatform.h
+@@ -71,6 +71,7 @@ public:
+     void unlock() {IOSimpleLockUnlockEnableInterrupt(lock_,interrupts_);}
+ };
+ #else
++#include <stdlib.h>
+ #include <mutex>
+ struct GpuCall;
+ uint64_t GpuNow(void);
+@@ -88,9 +89,11 @@ void GpuSleepUs(uint32_t microseconds);
+ void GpuDelayUs(uint32_t microseconds);
+ class GpuMutex {
+     std::mutex m_;
++    bool made_=false;
+ public:
+-    bool init() {return true;}
+-    void lock() {m_.lock();}
++    bool init() {made_=true;return true;}
++    /* In the kernel the lock is a null pointer until then. */
++    void lock() {if(!made_)abort();m_.lock();}
+     void unlock() {m_.unlock();}
+ };
+ using GpuSpin=GpuMutex;

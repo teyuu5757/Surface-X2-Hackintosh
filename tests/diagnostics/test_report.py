@@ -218,6 +218,14 @@ class Journal(unittest.TestCase):
         validate()
         return r,validate
 
+    def test_length_of_the_first_message(self):
+        """27.3-0.0.23: one vote for CX or up to four behind the nine rows; the later messages go by the first."""
+        size = GPU["table_words"]
+        first = lambda words: dict(request=0x100000 | words << 8 | 15)
+        self.assertEqual([size(first(n), [], 9, 85) for n in (41, 43, 45, 47)], [41, 43, 45, 47])
+        self.assertEqual([size(first(n), [], 9, 85) for n in (40, 42, 49, 0)], [41]*4)
+        self.assertEqual((size(dict(request=0x20a003), [first(47)], 9, 85), size(first(47), [], 9, 84), size(first(47), [], 9, 50)), (47, 41, 17))
+
     def test_shader_batches(self):
         names=GPU["FIELDS"]["shader"].split()
         line="M7 shader "+" ".join(f"{k}=11520" if k=="targetbytes" else f"{k}=1" for k in names)
@@ -1307,6 +1315,28 @@ class Journal(unittest.TestCase):
                 ladder(bad)
         with self.assertRaises(ValueError):
             reader(64, 0x273f235f)(climb)
+        # 27.3-0.0.16: whether a note asked for the GPU's other route: once, behind the notice of the adaptive clock. A start that
+        # takes that route goes on with lines of its own, which another tool reads.
+        other = reader(78, 0x274d235f)
+        asked = "M7 other wanted=0 read=2 used=0\n"
+        usual = climb.replace(notice, notice+asked)
+        self.assertEqual(other(usual)["other_route"], dict(wanted=None, note_error=2, used_error=0))
+        self.assertEqual(other(usual.replace("wanted=0 read=2", "wanted=2 read=0"))["other_route"]["wanted"], "plain")
+        self.assertNotIn("other_route", other(climb))
+        for bad in (usual.replace(asked, asked+asked), early+placed+asked, usual.replace("wanted=0", "wanted=3"), usual.replace("wanted=0", "wanted=1"),
+                    usual.replace("used=0", "used=5").replace("wanted=0 read=2", "wanted=1 read=0")):
+            with self.assertRaises(ValueError, msg=bad):
+                other(bad)
+        with self.assertRaises(ValueError):
+            ladder(usual)
+        # 27.3-0.0.17: every start takes it, and there is no note.
+        always = reader(79, 0x274e235f)
+        self.assertEqual(always(climb.replace(notice, notice+"M7 other wanted=2\n"))["other_route"], dict(wanted="plain"))
+        for bad in (usual, climb.replace(notice, notice+"M7 other wanted=0\n")):
+            with self.assertRaises(ValueError, msg=bad):
+                always(bad)
+        with self.assertRaisesRegex(ValueError, "turnip_report"):
+            other(early+placed+rung(0, "?", 3, 0, 6, 8000)+notice+asked.replace("wanted=0 read=2", "wanted=1 read=0")+"M7 turnip step=1 value=0 at=9000\n")
         # rc30: when the service started, and whether the lines went to the screen.
         new, line = reader(60, 0x273b235f), order.replace("\n", " began=5120 echo=0\n")
         start = new(early+line+parts)["start_order"]
@@ -1431,7 +1461,7 @@ class Journal(unittest.TestCase):
         now=runpy.run_path(str(Path(__file__).resolve().parents[2]/"platform/version.py"))
         self.assertEqual((max(GPU["RELEASE"]),GPU["RELEASE"][now["REVISION"]]),(now["REVISION"],now["VERSION"]))
         self.assertEqual(GPU["BOOT_TAGS"][now["REVISION"]],((0x2700+now["REVISION"]-1)<<16)|0x235b)
-        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21",52:"rc22",53:"rc23",54:"rc24",55:"rc25",56:"rc26",57:"rc27",58:"rc28",59:"rc29",60:"rc30",61:"rc31",62:"rc32",63:"27.3-0.0.1",64:"27.3-0.0.2",65:"27.3-0.0.3",66:"27.3-0.0.4",67:"27.3-0.0.5",68:"27.3-0.0.6",69:"27.3-0.0.7",70:"27.3-0.0.8",71:"27.3-0.0.9",72:"27.3-0.0.10",73:"27.3-0.0.11",74:"27.3-0.0.12",75:"27.3-0.0.13",76:"27.3-0.0.14",77:"27.3-0.0.15"})
+        self.assertEqual(GPU["RELEASE"],{31:"rc1",32:"rc2",33:"rc3",34:"rc4",35:"rc5",36:"rc6",37:"rc7",38:"rc8",39:"rc9",40:"rc10",41:"rc11",42:"rc12",43:"rc13",44:"rc14",45:"rc15",46:"rc16",47:"rc17",48:"rc18",49:"rc19",50:"rc20",51:"rc21",52:"rc22",53:"rc23",54:"rc24",55:"rc25",56:"rc26",57:"rc27",58:"rc28",59:"rc29",60:"rc30",61:"rc31",62:"rc32",63:"27.3-0.0.1",64:"27.3-0.0.2",65:"27.3-0.0.3",66:"27.3-0.0.4",67:"27.3-0.0.5",68:"27.3-0.0.6",69:"27.3-0.0.7",70:"27.3-0.0.8",71:"27.3-0.0.9",72:"27.3-0.0.10",73:"27.3-0.0.11",74:"27.3-0.0.12",75:"27.3-0.0.13",76:"27.3-0.0.14",77:"27.3-0.0.15",78:"27.3-0.0.16",79:"27.3-0.0.17",80:"27.3-0.0.18",81:"27.3-0.0.19",82:"27.3-0.0.20",83:"27.3-0.0.21",84:"27.3-0.0.22",85:"27.3-0.0.23"})
         # 48 pages of the generic shader package, then 48 of the lanes.
         self.assertEqual([GPU["mapped_pages"](r) for r in (12,18,20,23,30,31,32)],
                          [11910,11934,11951,11967,11967,12015,12063])

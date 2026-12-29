@@ -1,0 +1,722 @@
+/* SPDX-License-Identifier: MIT */
+/* The Surface's start for TurnipMetal's kernel core: see SurfaceTurnip.h. The order is upstream's (onepluspad-2pro-macos,
+ * adreno830/Adreno830Start.cpp: stageBuffers, cpStartOnce, finishSecure, stageMetal) and Linux's (a8xx_hw_init); each register value is
+ * the one the Surface's own driver has used on the device, and where there is none, the one Linux has for chip 0x44060000. */
+#include "A830Clock.h"
+#include "A830Rings.h"
+#include "GpuDevice.h"
+#include "NativeAdrenoGpuContext.h"
+#include "NativeAdrenoPwrup.h"
+#ifndef GPU_HOST_TEST
+#include "GpuUserClient.h"
+#include <IOKit/IOService.h>
+#include <IOKit/IOUserClient.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#else
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#endif
+#include "SurfaceTurnip.h"
+#include "X285Lists.h"
+
+namespace {
+/* The SMMU's registers, in bytes (ARM IHI 0062, as drivers/gpu/GpuMemory.h has them). */
+enum : uint32_t {Smr=0x800,S2cr=0xc00,Cbar=0x1000,Cba2r=0x1800,BankBytes=0x1000,SmmuBytes=0x40000};
+enum : uint32_t {Sctlr=0,Tcr2=0x10,Ttbr0=0x20,Ttbr1=0x28,Tcr=0x30,Mair0=0x38,Mair1=0x3c,Fsr=0x58,TlbiAll=0x618,TlbStatus=0x7f4};
+enum : uint32_t {StreamFaults=0x20000,RouteMask=0x300ff,TlbBudget=262144};
+/* TCR2.AS, 16 bits of ASID, and SCTLR.CFIE, an interrupt for a fault: the Surface's bank has had neither (GpuMemory.h, bind). */
+enum : uint32_t {WideAsid=1u<<4,FaultInterrupt=1u<<6,CoherentWalk=1u<<14};
+
+struct Turnip {
+    turnip::Setup setup{};
+    NativeAdrenoGpuContext context;
+    NativeAdrenoGpuBuffer buffers[GpuBufferCount]{};
+    A830Rings rings;
+    GpuDevice device;
+    ArmSmmu4KIo io{};
+    NativeAdrenoSmmuProgrammer programmer{};
+    GpuMemory canvas;                                   /* for the checks, at an address like a program's */
+    GpuRange canvasAt;
+    /* The display's: two pictures, a page of commands, and the kernel's own connection that has them. */
+    struct {
+        GpuMemory pictures,words,page;
+        GpuRange at,wordsAt;
+        GpuConnection *client=nullptr;
+        GpuQueueCreated queue{};
+        uint64_t value=0;                               /* of the last copy */
+        uint32_t width=0,height=0,row=0,turn=0;
+    } show;
+    uint64_t ticked=0;
+    GpuRange hollow;                                    /* one page without memory, for the first of its kind to be at the start */
+    bool rung=false,core=false,running=false,stopped=false,failed=false;     /* rung: the rings are attached */
+    bool loses=false;                                   /* the SMMU drops what is written where there is no memory */
+    uint32_t closed=0,inside=0;
+};
+Turnip *g;
+
+/* After stop() nothing here touches the GPU or its SMMU again, nor calls the Surface's driver: that takes the GPU's power next, and may
+ * be gone later. stop() waits for whoever is inside. The programs' threads come here through the rings, the walker and the core's log,
+ * at any time. */
+struct Inside {
+    bool open;
+    Inside()
+    {
+        __atomic_add_fetch(&g->inside,1u,__ATOMIC_SEQ_CST);
+        open=!__atomic_load_n(&g->closed,__ATOMIC_SEQ_CST);
+        if(!open)__atomic_sub_fetch(&g->inside,1u,__ATOMIC_SEQ_CST);
+    }
+    ~Inside() {if(open)__atomic_sub_fetch(&g->inside,1u,__ATOMIC_SEQ_CST);}
+};
+
+uint32_t rd(uint32_t reg) {return g->setup.bus.rd(g->setup.bus.cookie,reg);}
+void wr(uint32_t reg,uint32_t value) {g->setup.bus.wr(g->setup.bus.cookie,reg,value);}
+uint32_t mmu(uint32_t at) {return g->setup.bus.mmu(g->setup.bus.cookie,at);}
+void mmuPut(uint32_t at,uint32_t value) {g->setup.bus.mmuPut(g->setup.bus.cookie,at,value);}
+void delay(uint32_t us) {g->setup.bus.delay(g->setup.bus.cookie,us);}
+void barrier()
+{
+#if defined(__aarch64__)
+    __asm__ volatile("dsb sy" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+uint32_t bankAt(unsigned bank) {return g->setup.contexts+bank*BankBytes;}
+
+/* ---- The SMMU context: what NativeAdrenoSmmuContext asks of a board ------------------------------------------------------ */
+/* The Surface's driver has surveyed the SMMU, enabled this bank on its own tables and routed streams 0 and 1 to it (Domain::bind);
+ * the GMU's bank and stream stay as they are. Nothing of the GPU's runs yet, so the bank is turned to the core's tables in place. */
+bool routed(unsigned bank,const ArmSmmu4KStream &s)
+{
+    return s.slot<128 && mmu(Smr+4*s.slot)==(0x80000000u|s.sid) && (mmu(S2cr+4*s.slot)&RouteMask)==bank;
+}
+IOReturn claim(void *,unsigned bank,const ArmSmmu4KStream *stream)
+{
+    return stream && bank==g->setup.bank && routed(bank,*stream)?kIOReturnSuccess:kIOReturnNotReady;
+}
+IOReturn program(void *,unsigned bank,const ArmSmmu4KContextImage *image,uint64_t ttbr1,NativeAdrenoSmmuProgramReport *report)
+{
+    *report={};
+    if(!image || bank!=g->setup.bank || image->ttbr0>>48!=g->setup.asid || (ttbr1 && ttbr1>>48!=g->setup.asid))return kIOReturnBadArgument;
+    /* The core writes its tables through the CPU's caches and cleans nothing, so the SMMU has to read them there: the walk is
+     * cacheable (TCR 0x3500, as Linux has it where the SMMU says it can). The Surface's driver cleaned its tables and had 0x2000. */
+    if(!(g->setup.id0&CoherentWalk))return kIOReturnUnsupported;
+    const uint32_t at=bankAt(bank);
+    ArmSmmu4KContextImage want=*image;
+    want.ttbr1=ttbr1;
+    want.tcr2&=~uint32_t(WideAsid);
+    want.sctlr&=~uint32_t(FaultInterrupt);
+    report->want=want;report->context_offset=at;
+    uint32_t writes=0;
+    const auto put=[&](uint32_t reg,uint32_t value) {mmuPut(reg,value);++writes;};
+    /* The order of Domain::bind. */
+    report->step=1;
+    put(at+Sctlr,0);
+    if(mmu(at+Sctlr)&1)return kIOReturnIOError;
+    put(Cbar+4*bank,want.cbar);put(Cba2r+4*bank,want.cba2r);
+    put(at+Tcr2,want.tcr2);put(at+Tcr,want.tcr);
+    put(at+Ttbr0,uint32_t(want.ttbr0));put(at+Ttbr0+4,uint32_t(want.ttbr0>>32));
+    put(at+Ttbr1,uint32_t(want.ttbr1));put(at+Ttbr1+4,uint32_t(want.ttbr1>>32));
+    put(at+Mair0,want.mair0);put(at+Mair1,want.mair1);
+    report->step=2;
+    if(ArmSmmu4KSyncContextTlb(&g->io,at,g->setup.asid,TlbBudget)!=ArmSmmu4KSuccess)return kIOReturnTimeout;
+    report->step=3;
+    put(at+Sctlr,want.sctlr);
+    barrier();
+    ArmSmmu4KContextImage &got=report->got;
+    got.sctlr=mmu(at+Sctlr);got.cbar=mmu(Cbar+4*bank);got.cba2r=mmu(Cba2r+4*bank);got.tcr=mmu(at+Tcr);got.tcr2=mmu(at+Tcr2);
+    got.mair0=mmu(at+Mair0);got.mair1=mmu(at+Mair1);
+    got.ttbr0=mmu(at+Ttbr0)|uint64_t(mmu(at+Ttbr0+4))<<32;got.ttbr1=mmu(at+Ttbr1)|uint64_t(mmu(at+Ttbr1+4))<<32;
+    report->fsr=mmu(at+Fsr);report->writes=writes;
+    report->mismatch=uint32_t((got.cbar&0x30000)!=0x10000)|uint32_t(!(got.cba2r&1))<<1|uint32_t(got.tcr!=want.tcr)<<2|
+        uint32_t(got.tcr2!=want.tcr2)<<3|uint32_t(got.mair0!=want.mair0)<<4|uint32_t(got.mair1!=want.mair1)<<5|
+        uint32_t(got.ttbr0!=want.ttbr0)<<6|uint32_t(got.ttbr1!=want.ttbr1)<<7|uint32_t(!(got.sctlr&1))<<8;
+    /* What Domain::bind requires of a bank it enabled, and the walk the core depends on. TCR2 and MAIR are recorded only. */
+    if(report->mismatch&0x1c7)return kIOReturnIOError;
+    report->step=4;
+    return kIOReturnSuccess;
+}
+IOReturn route(void *cookie,unsigned bank,const ArmSmmu4KStream *stream) {return claim(cookie,bank,stream);}
+IOReturn verify(void *,unsigned bank,const ArmSmmu4KStream *streams,size_t count)
+{
+    if(!streams || !count || bank!=g->setup.bank)return kIOReturnBadArgument;
+    for(size_t i=0;i<count;++i)if(!routed(bank,streams[i]))return kIOReturnNotReady;
+    return mmu(bankAt(bank)+Sctlr)&1?kIOReturnSuccess:kIOReturnNotReady;
+}
+/* Nobody gets through any more: the streams fault, and stay matched. */
+IOReturn fault(void *,unsigned bank,const ArmSmmu4KStream *streams,size_t count)
+{
+    if(!streams || bank!=g->setup.bank)return kIOReturnBadArgument;
+    IOReturn status=kIOReturnSuccess;
+    for(size_t i=0;i<count;++i) {
+        if(streams[i].slot>127 || mmu(Smr+4*streams[i].slot)!=(0x80000000u|streams[i].sid)) {status=kIOReturnNotReady;continue;}
+        mmuPut(S2cr+4*streams[i].slot,StreamFaults);
+        if((mmu(S2cr+4*streams[i].slot)&0x30000)!=StreamFaults)status=kIOReturnIOError;
+    }
+    return status;
+}
+IOReturn disable(void *,unsigned bank)
+{
+    if(bank!=g->setup.bank)return kIOReturnBadArgument;
+    const uint32_t at=bankAt(bank);
+    mmuPut(at+Sctlr,0);
+    mmuPut(at+TlbiAll,0);
+    return mmu(at+Sctlr)&1 || ArmSmmu4KSyncContextTlb(&g->io,at,g->setup.asid,TlbBudget)!=ArmSmmu4KSuccess?kIOReturnIOError:kIOReturnSuccess;
+}
+/* What the GPU writes to this page is lost and faults nowhere: Linux's qcom_adreno_smmu_set_prr_addr() and _bit(), which it has for the
+ * X2's SMMU too (glymur.dtsi: "qcom,adreno-smmu", "qcom,smmu-500"); upstream's A830Smmu::discardPage(). */
+enum : uint32_t {PrrLow=0x6008,PrrHigh=0x600c,Actlr=4,ActlrPrr=1u<<5};
+IOReturn discard(void *,unsigned bank,uint64_t physical)
+{
+    if(bank!=g->setup.bank)return kIOReturnBadArgument;
+    const uint32_t at=bankAt(bank)+Actlr;
+    mmuPut(PrrLow,uint32_t(physical));mmuPut(PrrHigh,uint32_t(physical>>32));
+    barrier();
+    mmuPut(at,mmu(at)|ActlrPrr);
+    barrier();
+    g->loses=mmu(at)&ActlrPrr;
+    return g->loses?kIOReturnSuccess:kIOReturnUnsupported;
+}
+
+int smmuRead(void *,size_t at,uint32_t *value)
+{
+    const Inside in;
+    if(!in.open || at>SmmuBytes-4)return 1;
+    *value=mmu(uint32_t(at));
+    /* The kit asks again at once, 262144 times; the Surface's driver has given a context a microsecond between questions and a fifth
+     * of a second in all, for the accesses the GPU has begun (Linux's arm-smmu: a second). */
+    if((at&(BankBytes-1))==TlbStatus && *value&1)delay(1);
+    return 0;
+}
+int smmuWrite(void *,size_t at,uint32_t value)
+{
+    const Inside in;
+    if(!in.open || at>SmmuBytes-4)return 1;
+    mmuPut(uint32_t(at),value);
+    return 0;
+}
+int smmuWide(void *,size_t at,uint64_t value)
+{
+    const Inside in;
+    if(!in.open || at>SmmuBytes-8 || at&7)return 1;
+    g->setup.bus.mmuWide(g->setup.bus.cookie,uint32_t(at),value);
+    return 0;
+}
+int ioBarrier(void *) {barrier();return 0;}
+
+/* ---- The rings' registers ------------------------------------------------------------------------------------------------ */
+int ringWrite(void *,uint32_t reg,uint32_t value)
+{
+    const Inside in;
+    if(!in.open)return 1;
+    wr(reg,value);
+    return 0;
+}
+int ringRead(void *,uint32_t reg,uint32_t *value)
+{
+    const Inside in;
+    *value=in.open?rd(reg):~0u;
+    return !in.open;
+}
+int fenceStatus(void *,int clear,uint32_t *status)
+{
+    const Inside in;
+    *status=0;
+    if(!in.open)return 1;
+    *status=rd(A8XX_GMUAO_AHB_FENCE_STATUS);
+    if(clear && *status)wr(A8XX_GMUAO_AHB_FENCE_STATUS_CLR,A830_AHB_FENCE_STATUS_CLR_VALUE);
+    return 0;
+}
+void ringDelay(void *,uint32_t us)
+{
+    const Inside in;
+    if(in.open)delay(us);
+}
+
+/* ---- What the core asks about power: the Surface's GPU stays awake as long as its driver runs ----------------------------- */
+IOReturn acquire(void *) {return g->stopped?kIOReturnNotResponding:kIOReturnSuccess;}
+void release(void *) {}
+bool awake(void *) {return !g->stopped;}
+void placed(void *) {}
+bool polled(void *) {return true;}                     /* no interrupt: whoever waits looks, and round() does */
+void ringFailed(void *) {g->failed=true;}
+void logLine(const char *line)
+{
+    if(!g || !g->setup.bus.log)return;
+    const Inside in;
+    if(in.open)g->setup.bus.log(g->setup.bus.cookie,line);
+}
+bool smmuBegin(void *) {return !g->stopped;}
+void smmuEnd(void *) {}
+bool smmuStill(void *) {return g->stopped;}
+
+/* A descriptor of memory that is no task's and not the kernel's: what the loader set aside for the display. */
+#ifdef GPU_HOST_TEST
+}
+IOMemoryDescriptor *hostPhysical(uint64_t physical,uint64_t bytes);
+extern GpuServices hostServices;
+namespace {
+IOMemoryDescriptor *hostOrPhysical(uint64_t physical,uint64_t bytes) {return hostPhysical(physical,bytes);}
+#else
+IOMemoryDescriptor *hostOrPhysical(uint64_t physical,uint64_t bytes)
+{
+    return IOMemoryDescriptor::withPhysicalAddress(physical,bytes,kIODirectionInOut);
+}
+#endif
+
+uint32_t fail(turnip::Report &report,IOReturn status,uint32_t detail=0,uint32_t value=0)
+{
+    report.status=uint32_t(status?status:kIOReturnIOError);report.detail=detail;report.value=value;
+    return report.status;
+}
+/* As the Surface's driver waits for its one ring (GpuTrial.h, submit and idle): the CP has read all there is, and is idle but for the
+ * register interface itself. */
+IOReturn settled(uint32_t wptr,uint32_t *seen)
+{
+    for(uint32_t i=0;i<200000;++i) {
+        if(!(i&31) && !g->setup.bus.healthy(g->setup.bus.cookie)) {*seen=~0u;return kIOReturnNotResponding;}
+        *seen=rd(A8XX_CP_RB_RPTR);
+        if(*seen==wptr && !(rd(A8XX_RBBM_STATUS)&~1u))return kIOReturnSuccess;
+        delay(10);
+    }
+    return kIOReturnTimeout;
+}
+/* A register of one pipe, the first slice: a8xx_read_pipe_slice. */
+uint32_t pipeRead(uint32_t pipe,uint32_t reg)
+{
+    wr(A8XX_CP_APERTURE_CNTL_HOST,A8XX_CP_APERTURE_CNTL_HOST_PIPE(pipe));
+    const uint32_t value=rd(reg);
+    wr(A8XX_CP_APERTURE_CNTL_HOST,0);
+    return value;
+}
+void pipeWrite(uint32_t pipe,uint32_t reg,uint32_t value)
+{
+    wr(A8XX_CP_APERTURE_CNTL_HOST,A8XX_CP_APERTURE_CNTL_HOST_PIPE(pipe));
+    wr(reg,value);
+    wr(A8XX_CP_APERTURE_CNTL_HOST,0);
+}
+/* "Enable the GMEM save/restore feature for preemption" (a8xx_hw_init), BR's. */
+enum : uint32_t {GmemSaveRestore=0x8e50};
+
+/* What the registers of the lists hold. */
+struct Listed {
+    enum : uint32_t {Ifpc=sizeof turnip::x285Ifpc/4,Pwrup=sizeof turnip::x285Pwrup/4,Dynamic=turnip::x285Triplets};
+    uint32_t ifpc[Ifpc],pwrup[Pwrup],dynamic[Dynamic];
+    /* EACH(pipe, register, where it is kept), the lists in their order; the third pipe by pipe. */
+    template<class F> void each(F f)
+    {
+        for(uint32_t i=0;i<Ifpc;++i)f(0,turnip::x285Ifpc[i],ifpc[i]);
+        for(uint32_t i=0;i<Pwrup;++i)f(0,turnip::x285Pwrup[i],pwrup[i]);
+        uint32_t n=0;
+        for(uint32_t pipe=turnip::FirstPipe;pipe<=turnip::LastPipe;++pipe)
+            for(const turnip::PipeReg &r:turnip::x285Dynamic)if(r.pipes>>pipe&1)f(pipe,r.reg,dynamic[n++]);
+    }
+};
+Listed listed;
+/* a8xx_patch_pwrup_reglist. EARLY: the CP has not started, and the GPU is in the mode it comes up in. The GMEM's two limits are written
+ * only out of it, so they are not read either: GC's is what Bus::normal will write, and nobody writes LPAC's. */
+enum : uint32_t {GcGmemProtect=0x8e09,LpacGmemProtect=0x8e0a,Unreadable=0xdeafbead};
+void keepList(turnip::Report &report,bool early)
+{
+    listed.each([&](uint32_t pipe,uint32_t reg,uint32_t &kept) {
+        uint32_t now;
+        if(early && (reg==GcGmemProtect || reg==LpacGmemProtect))now=reg==GcGmemProtect?(g->setup.gmemBytes>>12)<<16:0;
+        else now=pipe?pipeRead(pipe,reg):rd(reg);
+        if(early)report.blind+=now==Unreadable;
+        else report.differs+=now!=kept && reg!=GmemSaveRestore;
+        kept=now;
+    });
+}
+IOReturn writeList(turnip::Report &report,bool empty)
+{
+    /* One register does not read as it was written (0x20006, 6 on the Surface in every start since rc9): the list gets what was
+     * written, or a switch of rings would change it. The GMEM's save and restore is on, whatever a check has it at now. */
+    static uint32_t ifpc[Listed::Ifpc],pwrup[Listed::Pwrup],dynamic[Listed::Dynamic*3];
+    uint32_t pairs=0,triplets=0;
+    listed.each([&](uint32_t pipe,uint32_t reg,uint32_t &kept) {
+        const uint32_t value=reg==A8XX_RB_CMP_NC_MODE_CNTL?g->setup.compressor:reg==GmemSaveRestore?1:kept;
+        if(!pipe) {
+            if(pairs<Listed::Ifpc)ifpc[pairs]=value;else pwrup[pairs-Listed::Ifpc]=value;
+            ++pairs;
+            return;
+        }
+        dynamic[triplets*3]=A8XX_CP_APERTURE_CNTL_HOST_PIPE(pipe);dynamic[triplets*3+1]=reg;dynamic[triplets*3+2]=value;
+        ++triplets;
+    });
+    const uint32_t all=empty?0:1;
+    const A830PwrupTables tables={turnip::x285Ifpc,ifpc,Listed::Ifpc*all,turnip::x285Pwrup,pwrup,Listed::Pwrup*all,dynamic,triplets*all};
+    size_t written=0;
+    const NativeAdrenoGpuBuffer &page=g->buffers[GpuBufferPwrup];
+    const IOReturn status=NativeAdrenoPwrup::buildGen8(tables,const_cast<void *>(page.cpu),size_t(page.bytes),&written);
+    barrier();
+    report.listBytes=uint32_t(written);report.pairs=pairs*all;report.triplets=triplets*all;
+    return status;
+}
+/* Registers of the lists that read something else now get back what they had. */
+void repairList(turnip::Report &report)
+{
+    listed.each([&](uint32_t pipe,uint32_t reg,uint32_t &kept) {
+        const uint32_t now=pipe?pipeRead(pipe,reg):rd(reg),want=reg==GmemSaveRestore?1:kept;
+        if(now==want)return;
+        if(report.lost<sizeof report.losses/sizeof report.losses[0])report.losses[report.lost]={pipe<<16|reg,want,now};
+        ++report.lost;
+        const uint32_t put=reg==A8XX_RB_CMP_NC_MODE_CNTL?g->setup.compressor:want;
+        if(pipe)pipeWrite(pipe,reg,put);else wr(reg,put);
+    });
+    barrier();
+}
+
+/* A submission of ring ON has ended. */
+IOReturn fenced(unsigned on,uint32_t number)
+{
+    for(uint32_t i=0;i<200000;++i) {
+        if(!(i&31) && !g->setup.bus.healthy(g->setup.bus.cookie))return kIOReturnNotResponding;
+        g->rings.look();
+        if(g->rings.failed())return kIOReturnIOError;
+        if(int32_t(g->rings.completed(on)-number)>=0 && g->rings.current()==on)return kIOReturnSuccess;
+        delay(10);
+    }
+    return kIOReturnTimeout;
+}
+/* One check (RingChecks.h). A result that is wrong ends nothing; a CP that does not answer does. */
+IOReturn check(turnip::Report &report,uint32_t which,unsigned on)
+{
+    static uint32_t words[turnip::CheckWords];
+    turnip::Check &c=report.checks[report.checked];
+    c={};c.which=which;
+    report.step=turnip::Checks;
+    g->setup.bus.step(g->setup.bus.cookie,turnip::Checks,which);
+    auto *const page=static_cast<volatile uint32_t *>(g->canvas.mapping());
+    auto *const low=static_cast<volatile uint32_t *>(const_cast<void *>(g->buffers[GpuBufferScratch].cpu));
+    turnip::checkPaint(page);turnip::checkPaint(low);
+    barrier();
+    const uint32_t count=turnip::checkWords(words,turnip::CheckWords,g->canvasAt.iova,GpuScratchIova,g->setup.caches);
+    NativeAdrenoRing &ring=g->rings[on];
+    uint32_t number=0,seen=0;
+    IOReturn status=count>turnip::CheckWords?kIOReturnNoResources:kIOReturnSuccess;
+    if(!status && which<turnip::CheckBegun) {
+        /* No switch is set up, and nothing yields. */
+        if(!(status=ring.submitRaw(words,count,&number)))status=settled(number,&seen);
+    } else if(!status) {
+        status=which==turnip::CheckFramed || which==turnip::CheckAlone?ring.submitFramed(words,count,&number):ring.submit(words,count,&number);
+        if(!status)status=ring.rest();
+        if(!status)status=fenced(on,number);
+        if(!status)status=settled(ring.writeIndex(),&seen);
+    }
+    barrier();
+    if(!(c.status=uint32_t(status)))turnip::checkJudge(page,low,c);
+    ++report.checked;
+    return status;
+}
+/* Whether a switch of rings harms what the GPU draws. If it does, the CP stays on ring 0, whose registers the CPU puts back. */
+IOReturn checksBegun(turnip::Report &report)
+{
+    enum : unsigned {Desktop=A830Rings::Desktop};
+    const auto good=[&](uint32_t which) {
+        for(uint32_t i=0;i<report.checked;++i)if(report.checks[i].which==which)return report.checks[i].good();
+        return false;
+    };
+    IOReturn status;
+    if((status=check(report,turnip::CheckBegun,Desktop)) || (status=check(report,turnip::CheckOther,1)) ||
+       (status=check(report,turnip::CheckFramed,1)) || (status=check(report,turnip::CheckBack,Desktop)))return status;
+    const auto *const list=static_cast<const volatile uint32_t *>(g->buffers[GpuBufferPwrup].cpu);
+    for(uint32_t i=0;i<4;++i)report.lock[i]=list[i];
+    repairList(report);
+    /* The switch is not what does it, or it does no harm. */
+    if(!good(turnip::CheckBegun) || (good(turnip::CheckOther) && good(turnip::CheckBack) && !report.lost))return kIOReturnSuccess;
+    if((status=check(report,turnip::CheckRepaired,Desktop)))return status;
+    g->rings.stay();
+    report.alone=1;
+    return check(report,turnip::CheckAlone,Desktop);
+}
+}
+
+namespace turnip {
+uint32_t start(const Setup &setup,Report &report)
+{
+    report={};
+    if(g)return fail(report,kIOReturnBusy);
+    const Bus &bus=setup.bus;
+    if(!bus.rd || !bus.wr || !bus.mmu || !bus.mmuPut || !bus.mmuWide || !bus.delay || !bus.prepare || !bus.normal || !bus.healthy ||
+        !bus.step || !setup.sqe || !setup.aqe || !setup.sqeBytes || !setup.aqeBytes)return fail(report,kIOReturnBadArgument);
+    g=new Turnip;
+    if(!g)return fail(report,kIOReturnNoMemory);
+    g->setup=setup;
+    IOReturn status=kIOReturnSuccess;
+    const auto begin=[&](Step step,uint64_t value=0) {report.step=step;bus.step(bus.cookie,step,value);};
+
+    begin(Tables);
+    g->io={nullptr,SmmuBytes,smmuRead,nullptr,smmuWrite,smmuWide,ioBarrier};
+    g->programmer={nullptr,&g->io,setup.id0,setup.id1,setup.id2,claim,program,route,verify,fault,disable,discard};
+    NativeAdrenoGmuContextReport tables{};
+    status=g->context.bringUp({&g->programmer,setup.bank,setup.asid,setup.slot,setup.lpacSlot,0,1,!setup.privileged},&tables);
+    report.tablesStep=tables.step;report.streams=tables.streams;report.outputBits=tables.output_bits;
+    report.mismatch=tables.program.mismatch;report.ttbr0=tables.program.want.ttbr0;
+    if(status)return fail(report,status,tables.program.step,tables.program.fsr);
+    if((status=g->context.buffers(g->buffers)))return fail(report,status);
+    g->context.setPower({nullptr,smmuBegin,smmuEnd,smmuStill});
+
+    begin(Microcode,setup.sqeBytes|uint64_t(setup.aqeBytes)<<32);
+    const NativeAdrenoGpuBuffer &sqe=g->buffers[GpuBufferSqe],&aqe=g->buffers[GpuBufferAqe];
+    if(setup.sqeBytes>sqe.bytes || setup.aqeBytes>aqe.bytes)return fail(report,kIOReturnBadArgument,setup.sqeBytes,setup.aqeBytes);
+    memcpy(const_cast<void *>(sqe.cpu),setup.sqe,setup.sqeBytes);
+    memcpy(const_cast<void *>(aqe.cpu),setup.aqe,setup.aqeBytes);
+    memset(const_cast<void *>(g->buffers[GpuBufferPwrup].cpu),0,size_t(g->buffers[GpuBufferPwrup].bytes));
+    barrier();
+
+    begin(Hardware,setup.privileged);
+    if(!bus.prepare(bus.cookie,setup.privileged))return fail(report,kIOReturnIOError);
+
+    begin(Attach,report.ttbr0);
+    const NativeAdrenoRingIo ringIo={nullptr,ringWrite,ringRead,ioBarrier,nullptr,fenceStatus,ringDelay,nullptr,nullptr};
+    if((status=g->rings.attach(ringIo,g->buffers,g->context.ttbr0())))return fail(report,status);
+    g->rung=true;
+    g->rings.restart();
+
+    /* A830Cp::loadMicrocode and startRing: a8xx_hw_init has the same four, the ring's address last. */
+    NativeAdrenoRing &ring=g->rings[A830Rings::Desktop];
+    begin(Ring,ring.ringIova());
+    if(ring.writeIndex() || ring.poisoned() || rd(A8XX_CP_RB_RPTR) || rd(A8XX_CP_RB_WPTR))
+        return fail(report,kIOReturnNotReady,rd(A8XX_CP_RB_RPTR),rd(A8XX_CP_RB_WPTR));
+    const auto wide=[](uint32_t reg,uint64_t value) {wr(reg,uint32_t(value));wr(reg+1,uint32_t(value>>32));};
+    const auto reads=[](uint32_t reg,uint64_t value) {return rd(reg)==uint32_t(value) && rd(reg+1)==uint32_t(value>>32);};
+    const uint64_t memptrs=ring.memptrsIova();
+    wide(A8XX_CP_SQE_INSTR_BASE,GpuSqeIova);wide(A8XX_CP_AQE_INSTR_BASE_0,GpuAqeIova);
+    wide(ring.regs().rptr_addr,memptrs+A830_MEMPTRS_RPTR);wide(ring.regs().bv_rptr_addr,memptrs+A830_MEMPTRS_BV_RPTR);
+    wr(ring.regs().cntl,A830_CP_RB_CNTL_VALUE);
+    wide(ring.regs().base,ring.ringIova());
+    barrier();
+    if(!reads(A8XX_CP_SQE_INSTR_BASE,GpuSqeIova) || !reads(A8XX_CP_AQE_INSTR_BASE_0,GpuAqeIova) || !reads(ring.regs().base,ring.ringIova()) ||
+        !reads(ring.regs().rptr_addr,memptrs+A830_MEMPTRS_RPTR) || (rd(ring.regs().cntl)&0x3f3f)!=A830_CP_RB_CNTL_VALUE)
+        return fail(report,kIOReturnIOError,rd(ring.regs().base),rd(ring.regs().cntl));
+
+    begin(List);
+    if(rd(A8XX_CP_APERTURE_CNTL_HOST))return fail(report,kIOReturnBusy);
+    keepList(report,true);
+    if((status=writeList(report,report.blind!=0)))return fail(report,status,report.listBytes);
+
+    begin(Engine);
+    wr(A8XX_CP_SQE_CNTL,A830_CP_SQE_CNTL_START);
+    barrier();
+    if((rd(A8XX_CP_SQE_CNTL)&3)!=A830_CP_SQE_CNTL_START)return fail(report,kIOReturnIOError,0,rd(A8XX_CP_SQE_CNTL));
+
+    /* a8xx_cp_init; the words the Surface's driver has sent since its bring-up (GpuProtocol.h, initPackets), with this list's address. */
+    begin(Init,GpuPwrupIova);
+    uint32_t words[A830_CP_INIT_RING_DWORDS]={0},wptr=0,seen=0;
+    if(AdrenoPM4Type7(A8XX_PM4_CP_THREAD_CONTROL,1,&words[0])!=AdrenoPM4Success ||
+       AdrenoPM4Type7(A8XX_PM4_CP_ME_INIT,A830_CP_ME_INIT_DWORDS,&words[2])!=AdrenoPM4Success)return fail(report,kIOReturnIOError);
+    words[1]=A830_CP_THREAD_CONTROL_INIT;
+    words[3]=A830_CP_ME_INIT_FEATURES;words[4]=A830_CP_ME_INIT_HW_CONTEXTS;words[5]=A830_CP_ME_INIT_ERROR_DETECT;
+    words[6]=A830_CP_ME_INIT_OPERATION_MODE;words[7]=uint32_t(GpuPwrupIova);words[8]=uint32_t(uint64_t(GpuPwrupIova)>>32);
+    words[9]=A830_CP_ME_INIT_DYN_TRIPLETS;
+    if((status=ring.submitRaw(words,A830_CP_INIT_RING_DWORDS,&wptr)))return fail(report,status,wptr);
+    if((status=settled(wptr,&seen)))return fail(report,status,wptr,seen);
+
+    begin(Normal);
+    if(!bus.normal(bus.cookie))return fail(report,kIOReturnIOError);
+
+    /* A page where programs' memory is, for the checks. The first two, before anything of a switch is set up. */
+    if((status=g->canvas.allocate(GpuPageSize,g->context.outputBits(),true)) || (status=g->canvas.makeWriteCombined()) ||
+       (status=g->context.space().reserve(&g->canvasAt,GpuPageSize)) ||
+       (status=g->context.space().map(&g->canvasAt,g->canvas,{ArmSmmu4KRead|ArmSmmu4KWrite,false})))return fail(report,status);
+    pipeWrite(1,GmemSaveRestore,0);
+    if((status=check(report,CheckPlain,A830Rings::Desktop)))return fail(report,status);
+    pipeWrite(1,GmemSaveRestore,1);
+    if((status=check(report,CheckSaves,A830Rings::Desktop)))return fail(report,status);
+
+    begin(List,1);
+    if(rd(A8XX_CP_APERTURE_CNTL_HOST))return fail(report,kIOReturnBusy);
+    keepList(report,false);
+    if((status=writeList(report,false)))return fail(report,status,report.listBytes);
+
+    /* a8xx_preempt_start, and the CP reads it to the end. */
+    begin(Switching,report.listBytes);
+    if((status=ring.begin()))return fail(report,status,ring.writeIndex());
+    if((status=settled(ring.writeIndex(),&seen)))return fail(report,status,ring.writeIndex(),seen);
+
+    if((status=checksBegun(report)))return fail(report,status);
+    g->context.space().release(&g->canvasAt);
+    g->canvas.release();
+
+    /* The SMMU's part for memory that is not there, now and with a record, not under the first program that has a texture of the kind. */
+    begin(Discard);
+    if((status=g->context.space().reserve(&g->hollow,GpuPageSize)) || (status=g->context.space().hollow(&g->hollow)))return fail(report,status);
+    report.loses=g->loses;
+
+    begin(Clock);
+    constexpr size_t at=GpuPageSize-sizeof(uint64_t);
+    auto *slot=reinterpret_cast<volatile uint64_t *>(static_cast<volatile uint8_t *>(const_cast<void *>(g->buffers[GpuBufferScratch].cpu))+at);
+    A830ClockPair pair{};
+    if((status=a830PairClocks(ring,slot,GpuScratchIova+at,GpuNsToAbs(10000000),GpuNow,&pair)))return fail(report,status);
+    if((status=settled(ring.writeIndex(),&seen)))return fail(report,status,ring.writeIndex(),seen);
+    report.gpuClock=pair.gpu;report.cpuClock=pair.cpu;
+
+    begin(Core,pair.gpu);
+    GpuDeviceConfig config{};
+    config.rings=&g->rings;config.space=&g->context.space();config.output_bits=g->context.outputBits();config.render_reserve=setup.reserve;
+    config.power={nullptr,acquire,release,awake,placed,polled,ringFailed,logLine};
+    GpuInfo &info=config.info;
+    info.chip_id=setup.chip;info.flags=GpuInfoCached;
+    info.gmem_base=setup.gmemBase;info.gmem_bytes=setup.gmemBytes;info.uche_trap_base=setup.trapBase;
+    info.highest_bank_bit=setup.highestBankBit;info.ubwc_swizzle=setup.swizzle;info.ubwc_version=setup.ubwc;
+    info.macrotile_mode=setup.macrotile;info.cores=setup.cores;
+    info.max_bo_bytes=GpuMemoryMaxBytes;info.budget_bytes=setup.budget;
+#ifndef GPU_HOST_TEST
+    status=GpuStart(&g->device,static_cast<IOService *>(setup.service),config);
+#else
+    config.services=hostServices;
+    status=g->device.start(config);
+#endif
+    if(status)return fail(report,status);
+    g->core=true;
+    g->device.setClock(pair.gpu,pair.cpu);
+    g->ticked=GpuNow();
+    g->running=true;
+    begin(Running);
+    return 0;
+}
+
+bool round()
+{
+    if(!g || !g->running)return false;
+    /* What a fence interrupt would do (Adreno830Start.cpp, fenceSignalled and irqRetire), and A830Rings::look for a switch. */
+    g->rings.look();
+    g->device.completed();
+    g->device.retired();
+    const uint64_t now=GpuNow();
+    if(now-g->ticked>=GpuNsToAbs(1000000000)) {g->ticked=now;g->device.tick();}
+    if(g->failed || g->rings.failed() || g->rings.overdue(now)) {stop();return false;}
+    return true;
+}
+
+void faulted(uint64_t address) {if(g && g->running)g->device.faulted(address);}
+
+uint32_t pending() {return g && g->running?g->rings.submitted()-g->rings.retired():0;}
+
+size_t describe(char *out,size_t size) {return g && g->core?g->device.describe(out,size):0;}
+
+void stop()
+{
+    if(!g || g->stopped)return;
+    g->stopped=true;g->running=false;
+    /* The rings make their lock in attach(), and a start can end before it: 27.3-0.0.16 took the lock all the same, which on the Surface
+     * is a store to address 0 and a reset without a record. */
+    if(g->rung)g->rings.stop();
+    if(g->core)g->device.lose();                       /* says so in the log, which is still open */
+    __atomic_store_n(&g->closed,1u,__ATOMIC_SEQ_CST);
+    for(unsigned i=0;i<100000 && __atomic_load_n(&g->inside,__ATOMIC_SEQ_CST);++i)delay(10);
+}
+Load load()
+{
+    if(!g || !g->running)return {};
+    return {uint32_t(GpuAbsToNs(g->rings.worked())/1000),g->rings.retired(),g->device.served()};
+}
+
+size_t busyWith(char *out,size_t size) {return g && g->running?g->device.busyWith(out,size):0;}
+
+uint32_t showOpen(uint64_t physical,uint32_t width,uint32_t height,uint32_t row)
+{
+    if(!g || !g->running)return uint32_t(kIOReturnNotReady);
+    auto &s=g->show;
+    if(s.client)return uint32_t(kIOReturnBusy);
+    const uint64_t one=uint64_t(height)*row,both=2*one;
+    if(!physical || physical%GpuPageSize || one%GpuPageSize || row%64 || row<width*4 || !width || !height)return uint32_t(kIOReturnBadArgument);
+    /* The display reads the memory itself, past the CPU's caches: nothing of a picture may stay in them. */
+    IOMemoryDescriptor *memory=hostOrPhysical(physical,both);
+    if(!memory)return uint32_t(kIOReturnNoMemory);
+    const unsigned bits=g->context.outputBits();
+    GpuSpace &space=g->context.space();
+    IOReturn status=s.pictures.import(memory,0,size_t(both),bits);
+    memory->release();
+    if(status || (status=s.pictures.wire()) || (status=space.reserve(&s.at,both)) ||
+       (status=space.map(&s.at,s.pictures,{ArmSmmu4KRead|ArmSmmu4KWrite,false})) ||
+       (status=s.page.allocate(GpuPageBytes,bits,true)) ||
+       (status=s.words.allocate(GpuPageSize,bits,true)) || (status=s.words.makeWriteCombined()))return uint32_t(status);
+    /* A render server's: its jobs go with WindowServer's, and hanging the GPU does not shut it out. */
+    GpuConnection *client=g->device.open(static_cast<GpuPage *>(s.page.mapping()),nullptr,0,"display",true);
+    if(!client)return uint32_t(kIOReturnNoMemory);
+    s.wordsAt.owner=client->id;
+    if((status=space.reserve(&s.wordsAt,GpuPageSize)) || (status=space.map(&s.wordsAt,s.words,{ArmSmmu4KRead,false})) ||
+       (status=g->device.createQueue(client,&s.queue)))return uint32_t(status);
+    s.width=width;s.height=height;s.row=row;
+    s.client=client;
+    return 0;
+}
+
+uint32_t show(void *memory,uint64_t offset,uint32_t picture)
+{
+    if(!g || !g->running)return ShowLost;
+    auto &s=g->show;
+    if(!s.client || picture<1 || picture>2)return ShowRefused;
+    if(const int last=shown();last<=0)return last?uint32_t(ShowLost):uint32_t(ShowBusy);
+    const uint64_t bytes=uint64_t(s.height)*s.row;
+    GpuBoCreated from{};
+    if(g->device.adoptSurface(s.client,static_cast<IOMemoryDescriptor *>(memory),offset,bytes,&from))return ShowRefused;
+    /* Two places for the commands, though the copy before has ended: the GPU may have read ahead. */
+    constexpr uint32_t room=GpuPageSize/8;
+    const uint32_t place=s.turn++&1;
+    auto *const words=static_cast<uint32_t *>(s.words.mapping())+place*room;
+    const uint32_t count=frameWords(words,room,from.iova,s.at.iova+(picture-1)*bytes,s.width,s.height,s.row,g->setup.caches);
+    barrier();
+    /* It only reads the frame. That it counts as a writer has whoever draws to it next wait for the copy. */
+    const struct {GpuSubmit submit;GpuIb ib;GpuSurfaceUse use;} request={{s.queue.handle,1,1,0,0},
+        {s.wordsAt.iova+place*room*4,count,GpuIbBegins},{from.handle,GpuSurfaceRead|GpuSurfaceWrite,0}};
+    static_assert(sizeof request==sizeof(GpuSubmit)+sizeof(GpuIb)+sizeof(GpuSurfaceUse));
+    uint64_t value=0;
+    const IOReturn status=count>room?kIOReturnNoResources:g->device.submit(s.client,&request,sizeof request,&value);
+    (void)g->device.closeHandle(s.client,from.handle);  /* the job keeps the surface */
+    if(status)return status==kIOReturnNotResponding?ShowLost:ShowRefused;
+    s.value=value;
+    return ShowTaken;
+}
+
+int shown()
+{
+    if(!g || !g->running || !g->show.client)return -1;
+    const auto &s=g->show;
+    const auto done=[&] {return s.client->slots.load(s.queue.value_slot)>=s.value;};
+    if(!done()) {
+        /* As whoever waits in the core does without an interrupt (GpuDevice::sleep). */
+        g->rings.look();
+        g->device.retired();
+        g->device.completed();
+        if(!done())return g->device.lost()?-1:0;
+    }
+    return s.value && s.client->slots.load(s.queue.fault_slot)>=s.value?-1:1;
+}
+
+#ifdef GPU_HOST_TEST
+/* A job without commands, for the ring RING as the core's scheduler gives it out; and the last one of that ring that is done. */
+GpuDevice *lateDevice() {return &g->device;}
+int lateJob(uint32_t ring,uint32_t *number) {return g->rings.submit(ring,ring+1,nullptr,0,number);}
+uint32_t lateDone(uint32_t ring) {return g->rings.completed(ring);}
+bool lateOverdue(uint64_t ns) {return g->rings.overdue(GpuNow()+GpuNsToAbs(ns));}
+/* What a program's thread may still ask after stop(). */
+int lateRead(uint32_t reg,uint32_t *value) {return ringRead(nullptr,reg,value);}
+int lateWrite(uint32_t reg,uint32_t value) {return ringWrite(nullptr,reg,value);}
+int lateTlb(uint32_t at,uint64_t value) {return smmuWide(nullptr,at,value) | smmuWrite(nullptr,at,uint32_t(value));}
+void lateLog(const char *line) {logLine(line);}
+#endif
+
+bool running() {return g && g->running;}
+
+bool drawn(const void *surface,uint64_t ns)
+{
+    if(!g || !g->running)return true;
+    GpuRun run{};
+    return g->device.waitSurface(surface,GpuNow()+GpuNsToAbs(ns),&run)!=kIOReturnTimeout;
+}
+
+#ifdef KERNEL
+int client(const Open &open)
+{
+    if(!open.handler || !open.provider || !open.task)return kIOReturnBadArgument;
+    *open.handler=nullptr;
+    if(!running())return kIOReturnNotReady;
+    IOUserClient *made=nullptr;
+    const IOReturn status=GpuNewUserClient(static_cast<IOService *>(open.provider),static_cast<task_t>(open.task),open.security,open.type,
+        static_cast<OSDictionary *>(open.properties),&made);
+    *open.handler=made;
+    return status;
+}
+#endif
+}

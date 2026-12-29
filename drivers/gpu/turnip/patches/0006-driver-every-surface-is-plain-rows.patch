@@ -1,0 +1,19 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+driver: every surface is plain rows
+
+The Surface's display driver shows the compositor's frames by copying rows, and does not know Qualcomm's compression. SurfacePixels.h lays
+a plane out compressed only where it fits into the surface; told of a surface without room, it gives the plain rows from the plane's
+offset on, which is what the display reads of a '&BGA' surface.
+
+--- a/driver/Texture.mm
++++ b/driver/Texture.mm
+@@ -86,7 +86,7 @@
+         .elementPixels = uint32_t(IOSurfaceGetElementWidthOfPlane(surface, plane) * IOSurfaceGetElementHeightOfPlane(surface, plane)),
+         .compressionType = IOSurfaceGetPlaneCount(surface) ? IOSurfaceGetCompressionTypeOfPlane(surface, plane) : 0,
+         .planes = uint32_t(IOSurfaceGetPlaneCount(surface)),
+-        .surfaceBytes = IOSurfaceGetAllocSize(surface),
++        .surfaceBytes = 0,                             // no room for compressed pixels: the display reads plain rows
+     });
+ }
+ 

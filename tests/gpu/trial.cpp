@@ -47,7 +47,9 @@ struct HostTemplate {
 #include <cassert>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <map>
+#include <memory>
 #include <vector>
 using namespace m7;
 using Words=std::vector<unsigned>;
@@ -113,11 +115,11 @@ static std::vector<uint8_t> database(bool full=false) {
 static void votesCheck() {
     {   // Three corners: three rows, the first as rc20 sent it.
         Votes v; auto d=database();
-        assert(v.make(d.data(),d.size()) && v.phase==5 && v.levels==3 && v.perfWords==23);
+        assert(v.make(d.data(),d.size()) && v.phase==5 && v.levels==3 && v.perfWords==25);
         auto dep=[](unsigned mx,unsigned bx) {return ((0x0fffc0ffu|(mx<<8))&~(63u<<20))|(bx<<20);};
-        const unsigned want[23]={0,0,1,4,3, 0,~0u,0, 0x380101,dep(1,1),310000, 0x400202,dep(2,2),410000,
-            0x800303,dep(3,3),572000, 2,2,0,0,0x400202,575000};
-        for (unsigned i=1;i<23;i++) assert(v.perf[i]==want[i]);
+        const unsigned want[25]={0,0,1,4,3, 0,~0u,0, 0x380101,dep(1,1),310000, 0x400202,dep(2,2),410000,
+            0x800303,dep(3,3),572000, 3,2,0,0,0x400202,575000,0x800303,700000};
+        for (unsigned i=1;i<25;i++) assert(v.perf[i]==want[i]);
         assert(v.perf[3]==4 && v.perf[4]==3 && v.perf[2]==1 && !v.perf[5] && v.perf[6]==~0u && !v.perf[7]);
         assert(v.bwOf[1]==1 && v.bwOf[2]==2 && v.bwOf[3]==3 && v.bw[1]==4 && v.cx==0x400202 && v.start()==3);
         // 1000000 per unit, width 4: SH0 over 16, MC0 over 4; ACV has no vote below 16500000 kB/s.
@@ -132,7 +134,7 @@ static void votesCheck() {
     }
     {   // Rails as on a device.
         Votes v; auto d=database(true);
-        assert(v.make(d.data(),d.size()) && v.phase==5 && v.levels==9 && v.perfWords==41 && v.perf[3]==10);
+        assert(v.make(d.data(),d.size()) && v.phase==5 && v.levels==9 && v.perfWords==47 && v.perf[3]==10);
         // GX: 56 is corner 2, 64 is 3, 128 is 4, 192 has none of its own and takes 224 (5), 224 is 5, 256 is 6.
         // GMxC follows the GX corner: 64 for 56 and 64 (1), 128 (2), 256 for 224 and 256 (3).
         const unsigned gx[]={0,0x380102,0x400103,0x800204,0xe00305,0xe00305,0x1000306,0x1400307,0x1800308,0x1a00309};
@@ -144,7 +146,10 @@ static void votesCheck() {
             assert(v.dep[i]==(((0x0fffc0ffu|(mx[i]<<8))&~(63u<<20))|(bx[i]<<20)) && v.perf[6+3*i]==v.dep[i]);
         }
         // CX at 64 is its corner 2, and MX follows at 64 (2).
-        assert(v.cx==0x400202 && v.perf[35]==2 && v.perf[36]==2 && !v.perf[37] && !v.perf[38] && v.perf[39]==0x400202 && v.perf[40]==575000);
+        assert(v.cx==0x400202 && v.perf[35]==5 && v.perf[36]==2 && !v.perf[37] && !v.perf[38] && v.perf[39]==0x400202 && v.perf[40]==575000);
+        // 27.3-0.0.23: and at the GMU's other three rates 128, 192 and 256, where MX ends at 224 (5).
+        const unsigned more[]={0x800303,700000,0xc00404,725000,0x1000505,750000};
+        for (unsigned i=0;i<6;i++) assert(v.perf[41+i]==more[i]);
         const unsigned row[]={0,1,2,3,3,4,4,4,4,5};
         for (unsigned i=1;i<=9;i++) assert(v.bwOf[i]==row[i]);
         // The vote at start is for the third row, 572 MHz, however many the table has; with fewer, the last.
@@ -317,6 +322,53 @@ struct Bus {
     void invalidateRows(uint8_t *p,unsigned row,unsigned n,unsigned rows) {
         dropped.push_back({unsigned(p-reinterpret_cast<uint8_t *>(pool.translate(0,resultVA))),row,n,rows});
     }
+    std::vector<std::pair<unsigned,unsigned>> gates23;
+    // The other route (GpuTrial.h, turnipRun) on turnip::start and its fellows below, which stand in for SurfaceTurnip.cpp.
+    unsigned otherTest=0, otherLast=0, otherRecords=0, otherPauses=0;
+    bool otherOn=false;
+    uint64_t wide=0;
+    std::vector<unsigned> early;
+    void mmuWide(unsigned reg,uint64_t value) {assert(reg==0x20620);wide=value;}
+    void *service() {return this;}
+    static uint64_t memoryBytes() {return 32ull<<30;}
+    bool leaving() {return otherPauses>=(otherTest==2 ? ~0u:40u);}
+    // The display's part of that route (turnipShow): lit from the third look on, and in test 5 its thread between two rounds.
+    bool otherLit=false;
+    unsigned otherShows=0;
+    std::function<void()> otherDisplay;
+    bool lit(Broker &b) {assert(&b==&bridge);return otherLit;}
+    template<class T> void recordShow(const T &) {otherShows++;}
+    void pause(unsigned ms) {assert(ms==1 || ms==4);otherPauses++;if (otherDisplay) otherDisplay();us+=ms*1000;if (otherTest==3 && otherPauses==5) inject(0,0x402,0x7123456000ull,0x11);}
+#ifdef SURFACE_TURNIP
+    template<class T> bool recordTurnip(const T &t,unsigned step,uint64_t) {
+        assert(t.route && t.stage==Engine && !pool.released);
+        if (step==turnip::Tables) otherOn=true;
+        otherRecords++;otherLast=step;
+        return true;
+    }
+#endif
+    // The governor's place in that route (GpuDriver.h, turnipTune; its own test is tests/gpu/clock.cpp). VOTE: a row it asks for once.
+    unsigned otherTunes=0, otherVoted=~0u, vote=0;
+    int otherCooled=-1;
+#ifdef SURFACE_TURNIP
+    template<class T> void turnipTune(T &t) {
+        assert(turnip::running() && otherCooled<0 && !pool.released);
+        ++otherTunes;
+        if (!vote) return;
+        const unsigned kept=t.acks;
+        // The model's GMU takes the rows in turn: 1 is behind it, 2 is next.
+        votesSeen=1;votesOn=true;
+        // A program's page fault at that very moment is no reason to give up the vote, or the GPU.
+        if (vote==2) inject(0,0x402,0x7123457000ull,0x11);
+        otherVoted=t.otherVote(vote);
+        assert(t.acks==kept && votesSeen==(vote==2 ? 2u:1u));
+        votesOn=false;vote=0;
+    }
+    template<class T> void turnipCool(T &,bool lost) {assert(otherCooled<0 && turnip::running() && !pool.released);otherCooled=lost;}
+#endif
+    void turnipLine(const char *) {}
+    unsigned otherHeard=0;
+    void turnipHeard() {++otherHeard;}
     void invalidate(void *ptr,unsigned size) {
         if (fault==FenceChanged && regs[0x807]==277 && size==2*page &&
             ptr==pool.translate(0,pixels)) *pool.translate(0,fence)^=1;
@@ -339,7 +391,7 @@ struct Bus {
         assert(stage>=Mapping && stage<=Readback && bank<2 && f.error());
         assert(!pool.released && (mm[0x20000+bank*page]&1));
         assert(regs[0x1f800]==0);
-        assert(!(traps&(1<<bank)));
+        assert(otherTest || !(traps&(1<<bank)));
         traps|=1<<bank;
         return true;
     }
@@ -394,9 +446,9 @@ struct Bus {
             if (mode==SurfaceR2 && id==15) {
                 // r3 recorded the request, outer header and queue indices.
                 // The inner header and result in this fixture are synthetic.
-                // rc21: the table has a row for each corner of the fixture's rails, 23 words.
-                assert(t.request==0x10170f && q.ack==0x1030f);
-                assert(t.txRead==24 && t.txWrite==24 && !t.rxRead && t.rxWrite==4);
+                // rc21: the table has a row for each corner of the fixture's rails; since 27.3-0.0.23 two of CX, 25 words.
+                assert(t.request==0x10190f && q.ack==0x1030f);
+                assert(t.txRead==28 && t.txWrite==28 && !t.rxRead && t.rxWrite==4);
             }
             if (id==30 && mode==SurfaceR2)
                 assert(q.captured==19 && q.reply[3]==0 && q.reply[18]==0xfedcba98);
@@ -456,6 +508,10 @@ struct Bus {
         mm[reg]=value;
     }
     unsigned rd(unsigned dw) {
+        // The Surface's RB_CMP_NC_MODE_CNTL reads back without bit 17. In test 3 the shader core's registers read nothing at all
+        // before the CP runs, which the Surface has not been asked.
+        if (otherTest && dw==0x8f00) return regs[dw]&~0x20000u;
+        if (otherTest==3 && otherOn && dw>=0xae00 && dw<0xb700 && dw!=0xae10 && dw!=0xae11) return 0;
         if (drops) assert(dw>=0x1b400 || (dw>=0x3c00 && dw<=0x3c46));
         // rc24: behind the pipe select only after the service and its first record of a hang.
         if (dw>=0x900 && dw<=0x906) {assert(!serving && (regs[0x81c]==0x1000 || regs[0x81c]==0x2000));++pipesRead;}
@@ -477,11 +533,11 @@ struct Bus {
     void wr(unsigned dw,unsigned v) {
         assert(dw<0x90000/4);
         if (dw==0x81c) {
-            assert(fault!=ApertureBusy && (v==0 || v==0x1000 || (nativeTest && v==0x2000)));
+            assert(fault!=ApertureBusy && (v==0 || v==0x1000 || ((nativeTest || otherTest) && v==0x2000)));
             if (fault==ApertureLost && v) return;
         }
         if (dw==0x8e09) {
-            assert(!regs[0xf400] && !drops && regs[0x81c]==0x1000 && v==0xfc00000 && regs[0x806]==277);
+            assert(!regs[0xf400] && !drops && regs[0x81c]==0x1000 && v==0xfc00000 && regs[0x806]==(otherTest ? 10u:277u));
             if (fault==LimitAndFault) {regs[0x8b3]=1;return;}
             if (fault==LostLimit) return;
         }
@@ -489,7 +545,9 @@ struct Bus {
         // The native route gives BV its two registers later, with the GPU idle.
         if (dw==0x8702 || dw==0x8600 || dw==0x8f01 || dw==0x8f02)
             assert((regs[0x81c]==0x1000 && !regs[0x807]) ||
-                   (nativeTest && regs[0x81c]==0x2000 && dw<0x8f00 && regs[0x806]==regs[0x807]));
+                   (nativeTest && regs[0x81c]==0x2000 && dw<0x8f00 && regs[0x806]==regs[0x807]) ||
+                   // The other route: BV's two as well, before the CP has started.
+                   (otherTest && regs[0x81c]==0x2000 && dw<0x8f00 && !regs[0x815] && !regs[0x807]));
         if (drops) assert(dw>=0x1b400 || (dw>=0x3c00 && dw<=0x3c46));
         if (dw==0x1f994 && v==(1u<<31)) {
             assert(!drops++);
@@ -519,7 +577,7 @@ struct Bus {
             else if (fault!=StaleHalt && !((v==1 && fault==ClientTimeout) || (v==2 && fault==ArbTimeout) ||
                        (!v && fault==ClearTimeout))) regs[0x3c46]=v;
         }
-        if (dw==0x815 && v==3) {assert((fault!=Good || (directTest==2 && bridge.p.error==17) || ((directTest==11 || directTest==14) && lost && bridge.p.error) ||
+        if (dw==0x815 && v==3) {assert((fault!=Good || otherTest || (directTest==2 && bridge.p.error==17) || ((directTest==11 || directTest==14) && lost && bridge.p.error) ||
                                          (nativeTest>=2 && nativeTest!=5 && bridge.p.error>=21)) && !drops);++halts;}
         if (dw==0x1fc10 && !v && fault==CounterHeld) return;
         if (dw==0x1f800 && v && requests==6 && mode==SlowStop) pending=8;
@@ -534,6 +592,18 @@ struct Bus {
             if (fault==ModeFault) regs[0x8b5]=2;
         }
         writes++; regs[dw]=v;
+        // The other route's registers before the CP starts, in the order they came.
+        if (otherOn) {
+            if (dw==0x815 && v==1) otherOn=false;
+            else early.push_back(regs[0x81c]>>12<<20|dw);
+        }
+        // The clock gating (GpuTrial.h, turnipGate): only on the other route, once, with every block's settings in place before the
+        // transfer, and the override off behind its end. In test 3 the transfer does not end.
+        if (dw==0x9a || dw==0x9b || dw==0x9c || dw==0x10b || (dw>=0x23b09 && dw<=0x23b0b)) {
+            assert(otherTest && !regs[0x81c] && !regs[0xf400]);
+            gates23.push_back({dw,v});
+            if (dw==0x9c && v==1 && otherTest!=3) regs[0x9f]=1;
+        }
         if (dw==0x802 && fault==CpSetupLost) regs[dw]=0;
         if (dw==0x807 && v==277) {
             assert(!regs[0xf400] && !regs[0xf802] && !regs[0xf803]);
@@ -572,7 +642,8 @@ struct Bus {
             if (fault==Good) regs[0x1f7e8]=0; // OOB powers GX back on
         }
         if (dw==0x1f991) regs[0x1f992]&=~v;
-        if (dw==0x807 && fault!=QueueStall && fault!=CpStuck && !(fault==FillStall && v>10)) consume(v);
+        if (dw==0x807 && otherTest) regs[0x806]=v;         // the other route's CP reads what its ring has
+        else if (dw==0x807 && fault!=QueueStall && fault!=CpStuck && !(fault==FillStall && v>10)) consume(v);
         if (dw==0x807 && v==277 && fault==SqeStopLost) regs[0x815]=0;
         if (dw==0x807 && v==277 && fault==LostReadback) regs[0xf400]=~0u;
     }
@@ -611,7 +682,7 @@ struct Bus {
         requests++;
         // rc21: the table has the fixture's three corners, and the vote is for the highest
         // of them with its row of the bandwidth table, answered before the next request.
-        if (requests==1) assert((*req>>8&255)==23 && req[3]==4 && req[4]==3 && req[10]==310000 && req[16]==572000 && req[22]==575000);
+        if (requests==1) assert((*req>>8&255)==25 && req[3]==4 && req[4]==3 && req[10]==310000 && req[16]==572000 && req[22]==575000);
         if (requests==2) assert(req[1]==4 && (req[32+8*3+1]&0x3fff)==12449);
         if (requests==5) assert(req[1]==1 && req[2]==3 && req[3]==3);
         if (requests==6) {
@@ -642,7 +713,7 @@ struct Bus {
             // Header and echoed command from all six Surface r4 replies.
             constexpr unsigned ack[]={0x1030f,0x110303,0x21030e,0x31030a,0x41031e,0x510321};
             // rc21: the first is the table of the fixture's three corners, 23 words (17 on r4).
-            constexpr unsigned sent[]={0x10170f,0x20a003,0x30020e,0x40010a,0x50041e,0x600321};
+            constexpr unsigned sent[]={0x10190f,0x20a003,0x30020e,0x40010a,0x50041e,0x600321};
             assert(*req==sent[requests-1]);
             msg[0]=ack[requests-1];
         }
@@ -2408,7 +2479,300 @@ static void check(Fault f,unsigned evidence=M7_MATCH|M7_IRQ,ClockMode mode=Echo)
         t.seen==t.cookie && bus.replies==6 && t.phase==Verified && t.checked==256 &&
         t.firstPixel==color && t.lastPixel==color && !t.guardBad && !t.fenceBad);
 }
+#ifdef SURFACE_TURNIP
+// SurfaceTurnip.cpp is checked on its own (tests/gpu/turnip_start.cpp). Here the Surface's driver is: what it hands over, what its
+// two parts of the start write, and what its service loop does with a page fault and with rings that fail.
+namespace turnip {
+static Setup given;
+static bool on;
+static unsigned rounds, stops, failAt;
+static bool refuse;
+static uint64_t faultAt;
+static unsigned match[2], bank[2];
+uint32_t start(const Setup &s,Report &r) {
+    given=s; r={}; on=false; rounds=stops=0; faultAt=0;
+    const Bus &b=s.bus;
+    for (unsigned i=0;i<2;i++) {
+        const unsigned slot=i ? s.lpacSlot:s.slot;
+        match[i]=b.mmu(b.cookie,0x800+4*slot); bank[i]=b.mmu(b.cookie,0xc00+4*slot);
+    }
+    b.step(b.cookie,Tables,0);
+    b.step(b.cookie,Hardware,s.privileged);
+    r.step=Hardware;
+    if (refuse) return r.status=0xe00002bc;
+    if (!b.prepare(b.cookie,s.privileged)) return r.status=0xe00002ca;
+    b.step(b.cookie,Engine,0);
+    b.wr(b.cookie,0x815,1);
+    b.wr(b.cookie,0x807,10);
+    b.step(b.cookie,Normal,0);
+    r.step=Normal;
+    if (!b.normal(b.cookie) || !b.healthy(b.cookie)) return r.status=0xe00002ca;
+    r.step=Running;
+    b.step(b.cookie,Running,0);
+    on=true;
+    return 0;
+}
+bool round() {return on && (!failAt || ++rounds<failAt);}
+void faulted(uint64_t address) {faultAt=address;}
+uint32_t pending() {return rounds&1;}
+size_t describe(char *out,size_t size) {return size_t(snprintf(out,size,"stand-in"));}
+void stop() {on=false;++stops;}
+bool running() {return on;}
+static uint64_t shownAt;
+static unsigned asked[4], askedCount, answer, openCode;
+static int there;
+uint32_t showOpen(uint64_t at,uint32_t w,uint32_t h,uint32_t row) {
+    assert(on && w==panelWidth && h==panelHeight && row==packedRow);
+    shownAt=at;
+    return openCode;
+}
+uint32_t show(void *memory,uint64_t offset,uint32_t picture) {
+    assert(memory && offset==4096);
+    if (answer) return answer;
+    asked[askedCount++&3]=picture;
+    there=0;
+    return 0;
+}
+int shown() {return there;}
+static unsigned whose;
+size_t busyWith(char *out,size_t size) {++whose;return size_t(snprintf(out,size,"Safari[852] for 90 ms, 2 on the rings, 1 in the line"));}
+}
+// The display's thread on the other route: SurfaceScanout.h over the Broker, whose gate is turnipShow()'s.
+static void otherShow() {
+    // The commands of the copy are the old route's (GpuBlit.h), which has run on the Surface, but for its stamps.
+    {
+        unsigned old[maxPacketWords],now[turnip::CheckWords];
+        BlitStream stream{old,maxPacketWords};
+        const unsigned n=stream.build(RenderB,0x1234567,{panelWidth,panelHeight},0,true);
+        const unsigned m=turnip::frameWords(now,turnip::CheckWords,importVA,flipVA+flipStep,panelWidth,panelHeight,packedRow,cacheControl);
+        assert(n==90 && m<=turnip::CheckWords);
+        std::vector<unsigned> kept;
+        for (unsigned i=0;i<n;) {
+            const unsigned w=old[i],size=1+(w>>28==4 ? w&0x7f:w&0x3fff),op=w>>28==7 ? w>>16&0x7f:0;
+            if (!(op==0x3d || (op==0x46 && size==5))) kept.insert(kept.end(),old+i,old+i+size);
+            i+=size;
+        }
+        // The old stream waited once more behind its last stamp.
+        while (kept.size()>m && kept[kept.size()-1]==packet(0x26,0) && kept[kept.size()-2]==packet(0x12,0) && kept[kept.size()-3]==packet(0x26,0)) kept.resize(kept.size()-2);
+        assert(kept==std::vector<unsigned>(now,now+m));
+    }
+    for (const bool lose:{false,true}) {
+        Pool pool{};
+        Bus bus(pool,Good,LongSession);
+        bus.otherTest=1;
+        bus.displayAt(0x94020000,false);
+        Trial<Bus,Pool> t(bus,pool,images());
+        t.route=2;
+        turnip::failAt=turnip::answer=turnip::openCode=turnip::askedCount=turnip::whose=0;turnip::there=1;
+        auto &b=bus.bridge;
+        const auto log=std::make_unique<PresentationLog::Data>();
+        *log={};
+        b.trace.data=log.get();
+        auto &view=log->view;
+        static unsigned posted,slot,flips,clock;
+        static bool latch,plane;
+        posted=slot=flips=0;clock=1000;latch=plane=false;
+        b.dpu.board=&bus;b.dpu.base=0x94020000;
+        b.dpu.post=[](void *,unsigned n) {assert(!latch && n!=slot);slot=n;++posted;latch=true;return true;};
+        b.dpu.retire=[](void *,bool wait) {if (wait) latch=false;return latch ? 0:1;};
+        b.dpu.flip=[](void *,unsigned n) {assert(!latch && !n);slot=0;++flips;return true;};
+        b.dpu.recover=[](void *,unsigned,uint8_t *) {};
+        b.dpu.restore=[](void *) {slot=0;return true;};
+        b.dpu.pointer=[](void *,const uint8_t *,int,int,unsigned,unsigned,bool) {return plane;};
+        b.trace.stamp=[] {return ++clock;};
+        b.rest=[](unsigned) {++clock;};
+        std::vector<uint8_t> picture(panelBytes,7),desktop(panelBytes),output(panelBytes),glyphs(SurfaceScanout::cursorBytes),arrow(32*32*4,255);
+        SurfaceScanout scan{};
+        scan.width=panelWidth;scan.height=panelHeight;scan.row=packedRow;
+        scan.desktop=desktop.data();scan.output=output.data();scan.cursor=glyphs.data();scan.broker=&b;
+        static int held;
+        held=0;
+        SurfaceScanout::Pixels frame{nullptr,packedRow,panelWidth,panelHeight},pointer{arrow.data(),128,32,32};
+        frame.source.memory=&held;frame.source.offset=4096;frame.source.layout=2;
+        frame.source.hold=[](void *p) {++*static_cast<int *>(p);return true;};
+        frame.source.drop=[](void *p) {--*static_cast<int *>(p);};
+        const auto shows=[&](const SurfaceScanout::Pixels *cursor=nullptr) {
+            const bool queued=scan.presentQueued(frame,cursor);
+            auto one=frame;
+            if (!queued) {b.finishNative();one.bytes=picture.data();}
+            scan.present(&one,cursor,40,40,queued);
+            return queued;
+        };
+        unsigned step=0;
+        bus.otherDisplay=[&] {
+            // The Broker is shared with the display from the start of the system: the driver marks the route (GpuDriver.h).
+            Broker::store(b.otherRoute,1);
+            switch (step++) {
+            case 0:
+                // Dark: nothing is opened, and a frame is the CPU's, with the pointer it draws. No buffer of the old service exists.
+                assert(t.showing==t.NotShown && !b.input && !b.output && !shows(&pointer) && output[0]==7 && output[41*packedRow+41*4]==255 && !posted);
+                bus.otherLit=true;Broker::store(b.dpu.enabled,2);plane=true;
+                break;
+            case 1:
+                assert(t.showing==t.Showing && bus.otherShows==1 && turnip::shownAt==0x94020000 && b.nativeReady() && !b.p.error);
+                // The next frame is the GPU's; nobody waits, and it is on the way to picture 1.
+                picture.assign(panelBytes,9);
+                assert(shows() && turnip::askedCount==1 && turnip::asked[0]==1 && view.scan==1 && !posted && output[0]==7 && b.nativePending());
+                assert(b.turnNative() && !posted);
+                turnip::there=1;
+                assert(b.turnNative() && posted==1 && slot==1 && latch && !view.scan && b.dpu.slot==1);
+                // A frame before that one is on the panel waits for it, held; then it goes to picture 2.
+                assert(shows() && view.next.memory && held==1 && turnip::askedCount==1);
+                assert(b.turnNative() && turnip::askedCount==1);
+                latch=false;
+                assert(b.turnNative() && !view.next.memory && !held && turnip::askedCount==2 && turnip::asked[1]==2 && b.p.confirmed==1);
+                turnip::there=1;
+                assert(b.turnNative() && posted==2 && slot==2);
+                latch=false;
+                assert(!b.turnNative() && b.p.confirmed==2 && !b.nativePending());
+                break;
+            case 2:
+                // The pointer has a plane of its own.
+                scan.present(nullptr,&pointer,60,60);
+                assert(scan.hwCursor && shows());
+                // One that takes long is written down once, with who has the GPU when that is noticed, and counted when it ends.
+                assert(!t.longCount && !turnip::whose);
+                bus.us+=49000;
+                assert(b.turnNative() && !turnip::whose);
+                bus.us+=2000;
+                assert(b.turnNative() && turnip::whose==1 && !t.longCount);
+                bus.us+=30000;
+                assert(b.turnNative() && turnip::whose==1);
+                turnip::there=1;latch=false;
+                (void)b.turnNative();latch=false;(void)b.turnNative();
+                assert(t.longCount==1 && t.longs[0].us>=81000 && t.longs[0].us<82000 && !strncmp(t.longs[0].who,"Safari[852] for",15));
+                break;
+            case 3:
+                // A surface the core does not know: this frame is the CPU's, on the console, and the one after it the GPU's again.
+                turnip::answer=turnip::ShowRefused;
+                picture.assign(panelBytes,11);
+                assert(!shows() && output[0]==11 && flips==1 && !slot && !b.dpu.slot && !b.p.error);
+                turnip::answer=0;
+                assert(shows() && turnip::asked[(turnip::askedCount-1)&3]==1);
+                if (lose) {
+                    // The GPU is lost under a copy: from here on the CPU copies, and nothing waits for the GPU.
+                    turnip::there=-1;
+                    assert(!b.turnNative() || b.p.error==60);
+                    assert(b.p.error==60 && Broker::read(b.state)==Broker::Failed && t.showLost==1);
+                    picture.assign(panelBytes,13);
+                    assert(!shows() && output[0]==13 && !shows(&pointer));
+                } else turnip::there=1;
+                break;
+            }
+        };
+        assert(!t.run(M7_REQUIRED));
+        // The end: the display's side first, then the core.
+        assert(step>4 && t.showing==t.Tried && turnip::stops==1 && !Broker::read(b.trace.data->nativeDesktop) && !b.context && !b.run);
+        assert(Broker::read(b.state)==(lose ? Broker::Failed:Broker::Closed) && !held && t.released && t.otherEnd==1);
+        b.trace.data->gate=nullptr;
+        fixture::caller={};
+    }
+    // Where the pictures cannot be the GPU's, nothing is opened.
+    {
+        Pool pool{};
+        Bus bus(pool,Good,LongSession);
+        bus.otherTest=1;bus.otherLit=true;
+        bus.displayAt(0x94020000,false);
+        Trial<Bus,Pool> t(bus,pool,images());
+        t.route=2;
+        const auto log=std::make_unique<PresentationLog::Data>();
+        *log={};
+        bus.bridge.trace.data=log.get();
+        Broker::store(bus.bridge.dpu.enabled,2);
+        turnip::openCode=0xe00002bd;
+        assert(!t.run(M7_REQUIRED) && t.showing==t.Tried && t.showCode==0xe00002bd && bus.otherShows==1 && Broker::read(bus.bridge.state)==Broker::Cold);
+        turnip::openCode=0;
+        fixture::caller={};
+    }
+    printf("PASS the desktop on the other route: the copy's commands, two pictures in turn, a frame that waits, the CPU's way and back, a lost GPU\n");
+}
+static void otherRoute() {
+    // 1: with CP_APRIV_CNTL, until the system ends it. 2: without, and the rings fail. 3: a program's page fault on the way.
+    for (unsigned test:{1u,2u,3u}) {
+        Pool pool{};
+        Bus bus(pool,Good,LongSession);
+        bus.otherTest=test;
+        bus.displayAt(0x94020000,false);
+        Trial<Bus,Pool> t(bus,pool,images());
+        t.route=test==2 ? 2:1;
+        turnip::failAt=test==2 ? 7:0;
+        // The governor may ask for any row the firmware's table has, and for none beside them.
+        bus.vote=test==1 ? 2:test==3 ? 99:0;
+        assert(!t.run(M7_REQUIRED));
+        assert(bus.otherVoted==(test==1 ? 0u:test==3 ? 1u:~0u) && bus.otherTunes && bus.otherCooled==(test==2));
+        const auto &s=turnip::given;
+        // What was handed over: the SMMU as surveyed, the GPU's bank, the slots of streams 0 and 1, the microcode without its
+        // first word, the GPU as Turnip has been told of it.
+        assert(s.id0==0x7c017e19 && s.id1==0x40000019 && s.id2==0x5522 && s.contexts==0x20000 && !s.bank && s.asid==1);
+        assert(turnip::match[0]==0x80000000 && turnip::match[1]==0x80000001 && !turnip::bank[0] && !turnip::bank[1] && s.slot!=s.lpacSlot);
+        assert(s.sqeBytes==119828-4 && s.aqeBytes==31940-4 && s.sqe==mainSQ.data()+1 && s.aqe==auxAQ.data()+1);
+        assert(s.privileged==(test!=2) && s.chip==0x44070031 && s.gmemBytes==3*5376*1024 && s.gmemBase==0x4000000 && s.cores==6);
+        assert(s.highestBankBit==16 && !s.swizzle && s.ubwc==5 && s.macrotile==1 && s.budget==(24ull<<30) && s.service==&bus);
+        // Before the CP started: the bus released, the GMEM's place, the caches, then the groups of GpuNative.h in their order,
+        // and the one register a switch of rings needs.
+        const auto at=[&](unsigned word) {return std::find(bus.early.begin(),bus.early.end(),word)-bus.early.begin();};
+        const auto has=[&](unsigned word) {return size_t(at(word))<bus.early.size();};
+        assert(has(0x3c45) && has(0xa) && at(0x3c45)<at(0xf08) && at(0xf08)<at(0xe01) && at(0xe01)<at(0xb606));
+        assert(has(0xf09) && has(0xae10) && has(0xae11) && at(0xf08)<at(0xae10) && at(0xae11)<at(0xe01));
+        assert(bus.regs[0xf08]==0x4000000 && bus.regs[0xae10]==0x4000000 && !bus.regs[0xf09] && !bus.regs[0xae11]);
+        assert(has(0xb619) && has(0xae09) && has(0x100000|0x9e0a) && has(0x200000|0x9e0a) && has(0x200000|0x8700) && has(0xb604));
+        assert(at(0xb606)<at(0xae09) && at(0xae09)<at(0x100000|0x9e0a) && at(0x100000|0x9741)<at(0x200000|0x8702));
+        // Behind them what Linux writes for this GPU besides. The one register a switch of rings needs is not the driver's.
+        assert(has(0x814) && has(0x8) && has(0x9d) && has(0x460) && has(0x500) && at(0xae0f)==long(bus.early.size())-1 && at(0xb604)<at(0x814));
+        assert(bus.regs[0x814]==0x101 && bus.regs[0x8]==0x22122212 && !has(0x100000|0x8e50) && s.caches==0xcc900db0);
+        // CP_APRIV_CNTL for BR and BV only where it was asked for, behind BV's group; never the protected ranges, never stage 11.
+        assert(has(0x100000|0x84d)==(test!=2) && has(0x200000|0x84d)==(test!=2) && !has(0x850) && !has(0x100000|0x84e) && !has(0x100000|0x8e07));
+        if (test!=2) assert(at(0x200000|0x9741)<at(0x100000|0x84d) && at(0x200000|0x84d)<at(0x200000|0x8700));
+        // What did not read as written: one register always, which ends nothing (27.3-0.0.16 stopped here); in test 3 every one of
+        // the shader core's as well, but for the two that are 0 and what is read behind the CP's start.
+        assert(t.unset[0]==(test==3 ? 27u:1u) && t.unset[1]==1 && t.unset[2]==1);
+        assert(test==3 ? t.unsetAt>>16==0 && t.unsetAt>=0xae00 && !t.unsetRead:t.unsetAt==(1u<<16|0x8f00) && t.unsetRead==6);
+        assert(s.compressor==0x20006 && bus.regs[0x8f00]==0x20006 && bus.regs[0xae02]==0x3026);
+        // Neither the old ring's registers nor its interrupt mask.
+        assert(!has(0x800) && !has(0x802) && !has(0x804) && !has(0x816) && !has(0x62) && !bus.regs[0x81c]);
+        // Behind CP_ME_INIT: out of the mode it came up in, then the GMEM's end.
+        assert(bus.transitions==1 && !bus.regs[0xf400] && bus.regs[0x8e09]==0xfc00000 && t.limit==0xfc00000);
+        // The service: it ran until the system ended it, or the rings failed; the core heard of the program's fault and the
+        // service went on; the old service never opened. At the end the core was stopped first; then the CP was halted, the
+        // SMMU given back and the power taken, as after any start that fails behind the CP's start.
+        assert(t.engine && turnip::stops==1 && !turnip::on && bus.halts==1 && Broker::read(bus.bridge.state)==Broker::Cold);
+        assert(t.drain.path==2 && !t.drain.why && t.cpStopped && t.released && t.restored && pool.released && t.stopped==Engine);
+        assert(t.otherEnd==(test==2 ? 2u:1u) && t.otherRounds==(test==2 ? 6u:40u) && bus.otherLast==turnip::Stopped);
+        assert(bus.otherHeard==t.otherRounds);
+        std::vector<std::pair<unsigned,unsigned>> gating={{0x10b,0x702},{0x23b09,0},{0x23b0a,0x110111},{0x23b0b,0x55555},{0x9a,1},{0x9b,1},{0x9c,1}};
+        if (test!=3) gating.push_back({0x9a,0});
+        assert(bus.gates23==gating && t.gated==(test==3 ? 0u:0x80000001u));
+        assert(t.otherFaults==(test!=2) && turnip::faultAt==(test==1 ? 0x7123457000ull:test==3 ? 0x7123456000ull:0) && !t.mmuFault && bus.traps==(test!=2));
+        assert(!(bus.mm[0x20058]&0x1fe));
+        fixture::caller={};
+    }
+    // A start that fails: the core is stopped all the same before the power goes, and the service does not begin.
+    {
+        Pool pool{};
+        Bus bus(pool,Good,LongSession);
+        bus.otherTest=4;
+        bus.displayAt(0x94020000,false);
+        Trial<Bus,Pool> t(bus,pool,images());
+        t.route=1;
+        turnip::refuse=true;
+        assert(!t.run(M7_REQUIRED) && turnip::stops==1 && !t.otherRounds && !t.otherEnd && bus.otherLast==turnip::Idle);
+        assert(t.other.status==0xe00002bc && t.released && pool.released && Broker::read(bus.bridge.state)==Broker::Cold);
+        turnip::refuse=false;
+        fixture::caller={};
+    }
+    printf("PASS the other route: what the driver hands over, its registers before and after the CP's start, its service loop\n");
+}
+#endif
 int main(int argc,char **argv) {
+#ifdef SURFACE_TURNIP
+    if (argc==2 && !strcmp(argv[1],"other")) {
+        synthetic();
+        assert(images().valid());
+        otherRoute();
+        otherShow();
+        return 0;
+    }
+#endif
     if (argc==4) {
         micro=file(argv[1],117596); mainSQ=file(argv[2],119828);auxAQ=file(argv[3],31940);
     } else {assert(argc==1);synthetic();}

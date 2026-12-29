@@ -1,0 +1,21 @@
+SPDX-License-Identifier: MIT
+
+A830Rings: the tablet's trace only where its header is
+
+A830Rings.cpp writes to the frame trace of onepluspad-2pro-macos (drivers/soc/frametrace, and a ring that its board defines).
+The Surface's kernel has neither, and the rings need neither.
+
+diff --git a/adreno830/A830Rings.cpp b/adreno830/A830Rings.cpp
+index 362d95d..08eadec 100644
+--- a/adreno830/A830Rings.cpp
++++ b/adreno830/A830Rings.cpp
+@@ -3,7 +3,8 @@
+ #include "A830Regs.h"
+ #include "AdrenoPM4.h"
+ #include <string.h>
+-#ifndef GPU_HOST_TEST
++/* The trace is the tablet's (drivers/soc/frametrace of onepluspad-2pro-macos): only where its header is. */
++#if !defined(GPU_HOST_TEST) && __has_include("FrameTrace.h")
+ #include "FrameTrace.h"
+ extern "C" ErhaiTraceRing erhai_trace_gpu;
+ #define RING_TRACE(...) ERHAI_TRACE(&erhai_trace_gpu,__VA_ARGS__)

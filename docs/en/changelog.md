@@ -8,6 +8,253 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.0.23 (2026-12-29)
+
+It ran on the Surface once, for about four and a half minutes, without a reset, and was shut down as usual. The user found that it "no longer freezes and is quite smooth".
+
+- [Measured] The case with the full load that reset 27.3-0.0.22 passes, with 2 seconds of full load at 1350 MHz without a pause. All 360 cases pass, and 1350 MHz is proven by the new rule.
+- [Measured] The clock gating is on, and the GPU got to 43.0 °C at most; in 27.3-0.0.22 it was 46.1 °C.
+- [Inferred] That supports the view that the reset came from too much power without the clock gating. This version also added three votes for the CX rail, and the two were not tested apart.
+- [Measured] Dragging a window (120 Hz, moved by itself for 15 seconds): 119.5 frames a second on average, P95 8.7 ms, P99 9.4 ms, 1% low 92.9 frames, 0.17% missed. All of tier B is met, and tier A lacks only the 1% low, which should be 100. When dragged by hand, the screen changed 118.6 times a second.
+- [Measured] When SurfaceTurnip began its cases, 5 frames of the desktop took more than 50 ms. [Inferred] All work of the GPU waits in one ring, so a program in the background can hold up the desktop.
+- One more frame took 77 ms, for a reason not known.
+
+What follows was written before that.
+
+For the reset of 27.3-0.0.22 under full load, and after comparing our start of the GPU with mainline Linux item by item.
+
+- **The hardware's clock gating is on.** Blocks of the GPU without work no longer get a clock, with the settings that Linux has for this GPU. It was never switched on before. [Inferred] That lowers the power at the same frequency; whether it cures the reset, only the Surface can tell.
+- **A frequency counts as proven only after a full load.** Until now only the time at a row counted. Now the GPU has to be busy there for 20 seconds, at least 0.8 of them without a pause.
+- **One row down after a reset.** 1350 MHz is used from the start. If the machine freezes or resets before it is proven, the next start uses 1185 MHz, then 1070 MHz, down to a row that holds. Until then, shut down from the menu: holding the power button counts as a freeze, too.
+- **The GPU's firmware gets all four votes for the CX rail.** Until now it got only the first. [Inferred] How the firmware uses the other three is not documented; this only does as Linux does.
+
+**What was compared.** [Upstream docs] The 190 commits to mainline Linux's Adreno driver from November 2025 to December 2026 (all by title, 30 of them read in full), the initialization in `a8xx_gpu.c`, this GPU's register lists, the frequency table and how the votes for the power rails are made; and the commits to Mesa and to the two upstream repositories after the ones we build.
+
+- 112 registers were compared. Apart from the above, only what we leave out on purpose differs: the command processor's privileged access and protected ranges, interrupts (we poll) and performance counters.
+- No difference in the votes for the rails, the frequency table, the bandwidth table, the adaptive clock, the GMEM's size and the temperature limits. Our temperature limits are stricter than Linux's.
+- The two upstream repositories have nothing newer. Mesa is 6 days ahead, with one fix that concerns us, for a kind of batched drawing; it comes with the next update of upstream.
+
+[Host] There are tests for the order of the writes for the clock gating, for the votes and for the new rule; all 16 mistakes made on purpose were found.
+
+## 27.3-0.0.22 (2026-12-29)
+
+It ran on the Surface once. The desktop works, but when a test program kept the whole GPU busy, the machine went black and restarted. **Until that is fixed, do not run SurfaceTurnip, games or anything else that keeps the GPU fully busy for long on this version.**
+
+- [Measured] The reset came during `commands.a-dispatch-of-two-seconds`, which keeps all of the GPU's shaders busy without a break. The 50 cases before it passed. The GPU was at 1350 MHz and about 45 °C, on external power. The same case passes in 27.3-0.0.19 to 27.3-0.0.21, which stay at 572 MHz. The journal has no GPU error.
+- [Inferred] At 1350 MHz under full load the current is too high, and the protection of the power supply resets the machine. The machine left no reason for the reset, so this is not proven directly.
+- [Code] The comparison with Linux showed that we have never switched on the GPU's hardware clock gating: blocks without work kept running, and the same frequency took more power. See 27.3-0.0.23.
+- [Upstream docs] Linux also has current limits (CLX, IFF, PCLX), but only for the larger X2-85 with 4 slices. It has none for the X2-85 of this machine, with 3 slices (Mahua), and no values for it have been published. So that is not something we left out.
+- [Measured] The clock itself works: 310 MHz at rest, 1350 MHz with work, and the firmware refused nothing.
+- [Measured] Of the desktop's 6463 frames only 1 was copied by the CPU; no flip failed and there was no page fault. A frame takes 2.05 milliseconds on average from being given to the GPU to the end of its copy.
+- [Measured] 3 frames took more than 50 milliseconds. The longest, 95 milliseconds, waited while mediaanalysisd had the GPU in the background.
+- SurfaceDrag was not run this time, so the frames a second of a drag are still not measured.
+
+What follows was written before that.
+
+The GPU's clock follows its load and temperature again, and the ground is laid for measuring frames a second.
+
+- **The clock follows the load.** From 27.3-0.0.16 to 27.3-0.0.21 the GPU stayed at 572 MHz. Now it goes to the highest row when there is work and comes down after 1.5 seconds of rest, to 310 MHz at the lowest. The rules, the temperature limits and the proving row by row are the code of the route of 27.3-0.0.15; the time the GPU has worked now comes from the new GPU core.
+- **Up to 1350 MHz.** [Measured] 27.3-0.0.5 to 27.3-0.0.11 ran at 1350 MHz. The notes after that are of no use: first a shader's fault was blamed on the clock, and then nothing wrote them any more, so this version goes by the note of 27.3-0.0.11. The GPU has another driver now, so 1350 MHz counts as proven only after a minute of use; if the machine freezes before that, the next start goes up to 1185 MHz at most.
+- **The temperature limits are the same.** No 1350 MHz above 66 °C, lower rows the hotter it is, and 572 MHz where the temperature cannot be read.
+- **Long pauses are written down.** When a frame takes more than 50 milliseconds from being given to the GPU to the end of its copy, the journal says which program had the GPU, and how many jobs were on the rings and in the line. Waits of the display's driver, such as for the panel, are written down from 20 milliseconds on.
+- **SurfaceDrag can measure the frames of the new route.** [Inferred] The times of the flips that it reads are now written by the new route, and the interface is the same, but that has not been tried on the Surface.
+
+[Host] The clock's code has run on stand-ins: load, temperature, the two old notes, a hang, a reset, a refusal by the firmware, no temperature, a page fault of a program at the moment of a change; the tests found all 17 mistakes that were made on purpose. The time worked was checked on the host model of the GPU core.
+
+## 27.3-0.0.21 (2026-12-29)
+
+Run on the Surface once, for about three minutes, without a reset or a hang. To the user it feels very smooth.
+
+- [measured] The desktop had 4036 frames; the GPU copied 4033 of them and the CPU 3. No flip failed, and the GPU had no page fault.
+- [measured] The display's driver spends 1.4 milliseconds on a frame, where 27.3-0.0.20 spent 135. From being asked for a copy to its end the GPU takes 4.0 milliseconds, which includes waiting for the frame to be drawn; at 120 Hz there are 8.3 for each frame.
+- [measured] In the minute of dragging windows and opening Safari 3161 frames reached the screen, and 2569 of them were ready before the frame ahead of them had been shown and had to wait their turn.
+- [inferred] So while something moves without a break, the 120 Hz of the screen set the pace most of the time, not the GPU. The exact number of frames a second was not measured.
+- [measured] Twice there was a wait of about 0.1 seconds in that minute; the journal does not say why.
+- [measured] All 360 cases pass, 26 of them skipped as not supported.
+- [measured] Apart from the test program's, the system's log has three refusals of the new driver: two for a heap with too little room left and one for a buffer of no length. [inferred] Programs usually do such a thing in another way then; nothing wrong was seen on the screen.
+
+What follows was written before the run.
+
+What made 27.3-0.0.20 slow is gone: the CPU no longer copies the picture to the screen.
+
+- **The GPU copies, the display controller changes over.** The GPU copies a frame that WindowServer has finished to the one of two screen buffers that is not being shown, and the display controller changes to it between two refreshes, so nothing tears. The CPU has no part in it and does not wait. The changing over and the queueing are the same code as on the route of 27.3-0.0.15; what is new is submitting that copy on the new route.
+- **The GPU's core keeps the order.** The copy comes behind the commands that draw the frame and before any that draw to the same picture later, so what reaches the screen is always one whole frame.
+- **The pointer has a layer of its own.** Once the screen is lit, the display controller lays the pointer over the picture, and moving it does not redraw the desktop.
+- **The CPU's copy is the way back, and reads through the caches.** The first frame after the start, a rotated screen, and frames the GPU cannot copy are still the CPU's. The reads used to bypass the caches, which took 132 milliseconds a frame.
+- **Records.** The journal has how many frames the GPU copied, how many reached the screen, how long a copy takes and how long the display's driver waited.
+
+**Checked on a Mac**
+
+- [measured] The commands of the copy are word for word those the old route has used on the Surface, without the ones that record the time.
+- [measured] On the model of the command processor a copy was submitted while the GPU was busy, and the next frame was drawn to the same picture right after it: what reached the screen was the earlier frame every time. With each of six key points taken out, the tests fail.
+- [measured] The tests of the display's side cover the two buffers in turn, a frame that comes too early and waits, a picture the GPU does not know that goes to the CPU and back, and a GPU that is lost during a copy, after which the CPU goes on.
+
+**Not known**
+
+- How many frames a second the Surface reaches. The GPU stays at 572 MHz.
+- Whether reading WindowServer's pictures through the caches always shows what the GPU wrote last on the Surface; this matters only for the frames the CPU copies.
+
+## 27.3-0.0.20 (2026-12-29)
+
+Run on the Surface once, for about four minutes, without a reset or a hang.
+
+- [measured] The desktop is drawn by the GPU's new route: WindowServer, the Dock, Finder and others opened the new driver, and the GPU had no page fault. (Correction: this said that the system's log has no error of the new driver. Apart from the test program's there were four refusals, of the same kinds as with 27.3-0.0.21.)
+- [measured] All 360 cases pass, 26 of them skipped as not supported. The two about sparse textures that failed with the version before pass as well.
+- [measured] **It is slow: about 135 milliseconds a frame, or 7 frames a second.** About 2 of them are spent waiting for the GPU; nearly all the rest is the CPU copying the picture to the screen.
+- [inferred] The copy is slow because WindowServer's pictures are in memory that bypasses the CPU's caches, which is read at some 170 MB a second. Upstream's display driver has notes on the same problem and later let the display controller read the pictures itself.
+
+What follows was written before the run.
+
+The first version whose desktop is drawn by the GPU's new route (TurnipMetal). From 27.3-0.0.16 to 27.3-0.0.19 only the test program used it, and the CPU drew the desktop.
+
+- **The new driver for the desktop and the programs.** The accelerator now names TurnipMetal's driver, which is installed in `/Library/GPUBundles` with the version in its name. The system's compiler service may load code from `/System/Library` only, so the same driver is in `/System/Library/Caches` as well, for compiling shaders.
+- **Waiting for the GPU to be ready.** WindowServer asks for a GPU once. While the GPU is starting, a program that opens it waits, until 60 seconds after power-on at most.
+- **Waiting for the picture.** WindowServer hands a frame to the display's driver when its commands are submitted, and the GPU may not have drawn it yet. The display's driver now waits until the GPU has written the frame, and reads it then.
+- **Pictures in plain rows.** Upstream's are compressed (UBWC) and read by the display controller itself. Our display driver does not know that format yet; the CPU still copies each frame to the screen.
+- **Sparse textures.** What is written where there is no memory is now dropped by the SMMU, where each such write was a page fault. Linux sets this chip up in the same way.
+- **No desktop without the GPU.** If the new route does not start, the CPU no longer takes over.
+
+**Checked on a Mac**
+
+- [measured] Thirteen ways the GPU's start can go, the tests of upstream's core and our full regression pass, an SMMU that cannot drop writes among them.
+- [measured] There are tests for what the display's driver counts and for the order in which the accelerator is opened. The desktop itself cannot be tried on a Mac.
+
+**Not known**
+
+- Whether WindowServer draws a complete desktop with this driver.
+- How smooth it is. The GPU stays at 572 MHz whatever its load, and the CPU copies each frame, so a moving window may show tearing.
+- All programs share one command ring, first come, first served: a heavy one slows the desktop down.
+
+## 27.3-0.0.19 (2026-12-29)
+
+Run on the Surface once, for about seven minutes, without a reset or a hang.
+
+- [measured] The GPU's new route draws correctly: of 360 cases 358 pass and 2 fail. With the version before, 144 passed.
+- Of the 358, 26 were skipped as not supported: 25 need ray tracing and one a vertex format there is not. 332 had their results looked at.
+- [measured] Filling the list in earlier did not help: behind a switch of command rings everything drawn is still 0. Once the CPU had written the registers back and there were no more switches, the checks were right. All cases ran on the first ring.
+- [measured] The 41 registers lost by a switch are all in the 3D part of the GPU (geometry, raster, colour and the shaders' dispatch), and all became 0; those of the caches, the textures and the command processor itself were kept. One of them is 0x8e09, which says how much of the GMEM the render backend may use.
+- [inferred] That 0x8e09 became 0 is very likely why everything drawn was 0: the colour cache is in the GMEM.
+- The two that fail (`sparse.lost`, `sparse.asked`) are about sparse textures: what is written where there is no memory has to be dropped. The SMMU can do that, and Linux has it on for this chip; we have not.
+
+**Correction**
+
+- Both inferences of 27.3-0.0.18 were wrong. What is lost is not "the second part of the list" but the registers of the 3D part, in the second and the third; and the cause is not that the list was filled in too late. Why the command processor does not write them back is not known.
+
+What follows was written before the run.
+
+As with the two versions before, every start takes the GPU's new route and the desktop is drawn by the CPU. It is for testing only; for ordinary use take 27.3-0.0.15.
+
+- **The list first, then the command processor.** After a switch of command rings the command processor is to write a number of registers again, from a list. We used to fill that list in after it had been initialised; now we do so before. Once the GPU is out of the mode it starts in, the registers are read again and the list gets their values.
+- **A way without switches.** If the checks at the start find that drawing is still wrong after a switch, the CPU writes the lost registers back, the check runs once more, and from then on every job goes on the first ring, in the order they come, with no switch at all. The desktop's jobs can then not interrupt a program's; in these versions the desktop is drawn by the CPU, so nothing is lost. A job counts as hung there when none has ended for 30 seconds.
+- **Two ways around that did not help are gone.** 27.3-0.0.18 tried to do without saving and restoring the GMEM, and with an empty list; neither helped.
+- **Records.** The journal now lists every register that a switch changed, where it had the first only. If the last line on the screen says `one ring`, the way without switches was taken.
+
+**Checked on a Mac**
+
+- [measured] The model of the command processor now loses the registers as the Surface did with 27.3-0.0.18: in the old order the test fails, in the new one all checks are right.
+- [measured] Five faults were put into the model one at a time. The checks named the right state each time, and the three that a switch causes led to the way without switches. With each of eight changes of this version taken back, the tests fail.
+- [measured] On one ring only, 23 of the 34 groups of upstream's core test pass. The other 11 look at switches, at the order of jobs that interrupt each other, and at the recovery after a hang; there are none of the first two in that state, and the Surface has never had the third.
+
+**Not known**
+
+- Whether the command processor puts the registers back on the Surface once the list is there in time.
+- Whether the registers of the list can be read in the mode the GPU starts in. Some of them have only been read out of it.
+- Which cases still fail once the colours are right.
+
+## 27.3-0.0.18 (2026-12-29)
+
+Run on the Surface once, for about nine minutes, without a reset or a hang.
+
+- [measured] The shader compiler loads, and shaders compile and run. Of 360 cases 144 pass and 216 fail; 53 passed with the version before. Nearly all compute cases are right.
+- [measured] Whatever is drawn is still 0. The checks at the start show where that begins: the three before the first switch of command rings are right, the six behind it are wrong, and neither way around helped.
+- [measured] After the switches 41 registers of the list had other values, the first of them 0 instead of 0x80.
+- [inferred, shown wrong by 27.3-0.0.19] What is lost is the second part of the list, which the command processor is to write again after a switch. 39 registers of that part were written with something other than 0 and two more may hold something, which fits the count; with the third part lost as well it would be over 80.
+- [inferred, shown wrong by 27.3-0.0.19] The cause is that the list is filled in too late. We do so after the command processor has been initialised, so it found an empty one. For the GPUs of the generation before, Linux fills it in first; upstream's tablet initialises again at each wake, when the list is there. We initialise once.
+
+What follows was written before the run.
+
+As with 27.3-0.0.17, every start takes the GPU's new route and the desktop is drawn by the CPU. It is for testing only; for ordinary use take 27.3-0.0.15.
+
+- **The path of the shader compiler.** The system's compiler framework goes by how the path of a compiler begins, and the sandbox by where the file really is. The driver now gives the path as `/System/Library/Extensions/../Caches/…`, which satisfies both. The driver bundle stays where it was; the system volume and the security settings are untouched.
+- **Checks at the start.** Fills and copies wrote 0 in 27.3-0.0.17. The start now does a fill on two pages and a copy, in six states one after the other: before and after the switch of rings is set up, behind the first switch to another ring, in the form of a program's submission, and back again. The results go to the journal, and the screen shows how many were right.
+- **A way around, if there is one.** If the switch of rings is what does it, two more ways are tried: without saving and restoring the GMEM, or without the command processor writing registers back. The one that draws correctly is kept; if neither does, it stays as Linux has it.
+- **Six registers more.** Linux writes them for this GPU and we never did: the stream numbers of LPAC, the bus's priorities, the delay of a clock gate, and three switches of the performance counters.
+
+**Checked on a Mac**
+
+- [measured] Calling the loading function of macOS 27.2 directly: the old path ends the process, as on the Surface; the new one loads the compiler. Its check of trust was answered as the Surface's settings would.
+- [measured] The sandbox goes by where the file really is, however the path is written.
+- [measured] The checks run on a model of the command processor. Four faults that turn a fill into 0 were put into it one at a time; the checks named the right state each time, and got around the two that can be got around.
+
+**Not known**
+
+- Why fills and copies write 0. This version is made to find that out and may not fix it.
+- Whether shaders compile and run correctly on the Surface once the service has loaded the compiler.
+
+## 27.3-0.0.17 (2026-12-29)
+
+Run on the Surface once, for about nine minutes.
+
+- [measured] The new route starts: 13 steps in 0.35 seconds, and the GPU then ran on the four command rings all the time without a reset or a hang.
+- [measured] Of 360 cases 53 pass and 307 fail. Most of those that pass do not look at what was drawn, so this does not show that drawing works.
+- There are two causes:
+  - **Shaders cannot be compiled (about 270).** The system's compiler framework accepts a compiler in `/System/Library/Extensions`, `/System/Library/PrivateFrameworks` or `/Library/GPUBundles` only. Ours is in `/System/Library/Caches`, and the compiler service ends itself each time. When the place was chosen, only the sandbox rules were checked and this was missed.
+  - **Fills and copies give 0 (about 30).** The GPU writes to exactly the right place, and what it writes is 0. The cause has not been found.
+
+What follows was written before the run.
+
+Every start takes the GPU's new route (TurnipMetal): there is no switch to set and no second start. The reset of 27.3-0.0.16 on that route is fixed.
+
+This version is for testing, not for ordinary use: the desktop is drawn by the CPU, which is slow, and only the test program SurfaceTurnip uses the GPU. For ordinary use take 27.3-0.0.15.
+
+- **What caused the reset.** Two faults, one leading to the other:
+  - The start required each register to read back as it was written. RB_CMP_NC_MODE_CNTL is written with 0x20006 and always reads 6, so the start always ended there with an error. The ordinary route has only ever counted this and gone on.
+  - Cleaning up after that error took a lock that had not been made yet. The kernel crashed and the machine reset.
+- **The fix.** A register that does not read back is only recorded; once the command processor runs, all are looked at again and written again where needed. A lock that was not made is left alone. The list of registers for a switch of rings holds what was written to this one, not what it read.
+- **Records.** Before each step the journal is forced onto the disk, and the screen shows a line `Surface GPU: …`. When 27.3-0.0.16 reset, a journal file made seconds before was not on the disk.
+- **No switch any more.** The note and the window that set it in 27.3-0.0.16 are gone. SurfaceTurnip runs the tests as soon as it is opened.
+
+**Checked on a Mac**
+
+- [measured] With either of the two faults put back, the host tests fail. The earlier tests could not see them: on the host a lock worked without being made, and the model's registers always read back right.
+- [measured] All host tests on the four rings pass, with three starts that end in an error on the way and are then stopped.
+
+**Not known**
+
+- Whether the later steps of the new route work on the Surface. 27.3-0.0.16 stopped before the command processor was started, so everything it lists as not known still is.
+
+## 27.3-0.0.16 (2026-12-29)
+
+Started twice on the Surface. The ordinary route worked; the start that took the new route reset while the boot text was on the screen, for the reason given under 27.3-0.0.17. What follows was written before.
+
+In ordinary use it is 27.3-0.0.15. It also carries a second route for the GPU, for trials on the device, which is off by default.
+
+- **The other route: TurnipMetal.** [TurnipMetal](https://github.com/yzddmr6/TurnipMetal) (commit 9800a18) is a driver for Adreno GPUs that implements Metal itself, without translating to Vulkan. Its kernel core, and the four command rings of the hardware driver it was written with, [onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (commit c19de4b), are now linked into the kernel and start behind our own power-up. The chip and the numbers are those of the X2-85.
+- **A switch for one start.** A note on the Data volume has the next start take this route, once: the driver cancels the note before it starts anything else. On that start the desktop is drawn by the CPU, and the ordinary GPU service does not open. Without a note the GPU starts as in 27.3-0.0.15.
+- **Two ways.** The register for privileged access (CP_APRIV_CNTL) is either left alone, or written before the microcode starts, as Linux does. rc7 wrote it while the microcode ran, and the machine reset.
+- **The test program SurfaceTurnip.** Opened on an ordinary start, it sets the switch. Opened on the start that takes the new route, it runs upstream's conformance program (360 cases) and one benchmark, with the driver bundle loaded into those programs alone. Each line of the result goes to `/private/var/tmp` and is on the disk before the next one.
+- **Where the driver bundle is.** The driver has the system's shader compiler service load the compiler from the driver bundle, and that service's sandbox lets code be loaded from `/System/Library` only. Upstream puts the bundle into `/System/Library/Extensions` of a system volume of its own making. We leave the system volume alone and use `/System/Library/Caches`, which is on the Data volume.
+- **Not done.** No recovery when the GPU hangs. The desktop and other programs do not use this route. The functions for windows are not connected, so the one case that uses a layer is expected to fail.
+
+**Checked on a Mac**
+
+- [measured] The start on a model of the registers: the order of the steps, the SMMU's values, the registers of the four rings, the initialization commands word for word those of 27.3-0.0.15, the list of registers for a switch of rings (84 and 48 pairs, 107 triplets); both ways and four failures pass.
+- [measured] Upstream's kernel tests gpu-device and sparse-memory pass on the four rings.
+- [measured] With this route compiled into the kernel, every host check of the ordinary route gives the result it gave before.
+- [measured] The test program passes on the Mac's own GPU. With our driver bundle it reports that there is no device, as expected on a Mac, which lacks the kernel for it.
+- [measured] The sandbox rules of the compiler service in macOS 27.2 let code be loaded from `/System/Library` only (`/Library/GPUBundles` on Apple's internal systems alone); the sandbox knows a file in that directory of the Data volume by the path `/System/Library/Caches/…`.
+- [measured] The full regression is as for 27.3-0.0.15: only `installer-test_update` fails, as it did before.
+- [inferred] The list of registers for a switch of rings is mainline Linux's three lists for this GPU (chip 0x44060000).
+
+**Not known**
+
+- Whether this route starts on the Surface. None of the following has been done there: a cacheable page table walk of the SMMU; microcode and rings at addresses below the window of the tile memory; a second ring; a switch between rings; the register for privileged access written before the microcode starts.
+- Upstream's test programs are arm64e. The programs we have run on the Surface so far were arm64.
+- Whether the compiler service on the Surface accepts a compiler in `/System/Library/Caches`.
+- Whether the desktop, drawn by the CPU, is right on the start that takes this route. No desktop has been drawn by the CPU since rc17.
+- Whether the existing stop sequence works under the new layout of addresses when this route ends.
+- On this route the GPU's frequency stays at the row it starts with. On the ordinary route, what kept 27.3-0.0.15 at 572 MHz is unchanged.
+
 ## 27.3-0.0.15 (2026-12-29)
 
 It reaches the desktop and runs fairly smoothly. The battery and Wi-Fi icons still have the wrong shape; the cause is found.

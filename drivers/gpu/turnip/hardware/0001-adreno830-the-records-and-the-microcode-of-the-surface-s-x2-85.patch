@@ -1,0 +1,92 @@
+SPDX-License-Identifier: MIT
+
+adreno830: the records and the microcode of the Surface's X2-85
+
+The Surface's GPU reports chip 0x44060030: three slices and 15.75 MiB of GMEM (drivers/gpu/GpuTrial.h, measured). Linux has it
+as 0x44060000 in a8xx_catalog.c, beside the X2-85 of four slices (0x44070001), with preemption on for both
+(ADRENO_QUIRK_PREEMPTION) and a8xx_preempt.c the same code as for the 830. What differs from the 830 here:
+
+- a record is 17712 KiB (preempt_record_size of that entry; the 830: 13536). Four of them do not fit below the GMEM window, where
+  upstream has them 14 MiB apart from 0x400000. They go to 0x10000000, 18 MiB apart: the Surface's GPU has had its microcode,
+  its ring and the display's pictures from 0x10000000 to 0x1b000000 since its bring-up, so those addresses are known to be past
+  what the GMEM takes. Whether the CP keeps a record there is not: preemption has never run on the Surface.
+  The clients' addresses begin at 0x20000000 as before, and what is kept free for the GMEM ends at the records.
+- gen80100_sqe.fw is 119828 bytes and gen80100_aqe.fw 31940 (drivers/gpu/firmware.py): 0x1e000 and 0x8000 without their first
+  dword and in whole pages, where the 830's are 0x1c000 and 0x7000.
+
+diff --git a/adreno830/A830Regs.h b/adreno830/A830Regs.h
+index 8f776b2..a406bc9 100644
+--- a/adreno830/A830Regs.h
++++ b/adreno830/A830Regs.h
+@@ -263,7 +263,7 @@
+ #define A8XX_CP_CONTEXT_SWITCH_CNTL_SKIP_SAVE_RESTORE (1u << 9)
+ /* 级别 1、存 GMEM、跳过静态寄存器 [LNX a6xx_preempt_init][KGSL gen8_preemption_trigger] */
+ #define A830_CP_CONTEXT_SWITCH_CNTL_VALUE 0x00000341u
+-#define A830_PREEMPT_RECORD_BYTES       (13536u * 1024u)   /* [LNX a8xx_catalog.c A830 preempt_record_size][KGSL GEN8_CP_CTXRECORD_SIZE_IN_BYTES] */
++#define A830_PREEMPT_RECORD_BYTES       (17712u * 1024u)   /* [LNX a8xx_catalog.c preempt_record_size of chip 0x44060000: the Surface's X2-85, three slices; the 830 has 13536] */
+ #define A830_PREEMPT_RECORD_MAGIC       0xAE399D6Eu    /* [LNX A6XX_PREEMPT_RECORD_MAGIC][KGSL GEN8_CP_CTXRECORD_MAGIC_REF] */
+ #define A830_PREEMPT_SMMU_INFO_MAGIC    0x241350D5u    /* [LNX GEN7_CP_SMMU_INFO_MAGIC][KGSL GEN8_CP_SMMU_INFO_MAGIC_REF] */
+ #define A830_PREEMPT_SMMU_INFO_ASID     0xDECAFBADu    /* CP 不看这一项 [LNX preempt_init_ring][KGSL gen8_preemption_start] */
+diff --git a/adreno830/NativeAdrenoGpuContext.cpp b/adreno830/NativeAdrenoGpuContext.cpp
+index 3d3de82..5766f75 100644
+--- a/adreno830/NativeAdrenoGpuContext.cpp
++++ b/adreno830/NativeAdrenoGpuContext.cpp
+@@ -19,7 +19,9 @@ static Layout layoutOf(unsigned buffer)
+     if(buffer<GpuBufferRecord)return {GpuMemptrsIova+ring*GpuPageSize,GpuPageSize,ReadWrite};
+     return {GpuRecordIova+ring*GpuRecordStride,A830_PREEMPT_RECORD_BYTES,ReadWrite};
+ }
+-static_assert(A830_PREEMPT_RECORD_BYTES<=GpuRecordStride && GpuRecordIova+uint64_t(GpuRings::Count)*GpuRecordStride<=GpuGmemIova,"the records end before the GMEM");
++static_assert(A830_PREEMPT_RECORD_BYTES<=GpuRecordStride && GpuRecordIova>=GpuGmemIova+0x1000000 &&
++    GpuRecordIova+uint64_t(GpuRings::Count)*GpuRecordStride<=GpuPoolStart,"the records are past the GMEM and end before the clients' addresses");
++static_assert(GpuSqeIova+uint64_t(GpuSqeBytes)<=GpuAqeIova && GpuAqeIova+uint64_t(GpuAqeBytes)<=GpuRingIova,"the microcode ends before the rings");
+ /* The input size a stage-1 context can take, from IDR2.UBS (bits 11:8, {32,36,40,42,44,48}): the bound the kit's encoder checks the
+  * context's input bits against (ArmSmmu4KEncodeContext). IDR2.IAS (bits 3:0) is the stage-2 input size and bounds nothing here. 0 for
+  * an encoding the kit cannot use. SM8750 reports UBS 48 bits, IAS 36 (A830_SMMU_IDR2_SM8750 0x5511). */
+diff --git a/adreno830/NativeAdrenoGpuContext.h b/adreno830/NativeAdrenoGpuContext.h
+index 99ba8eb..c28a209 100644
+--- a/adreno830/NativeAdrenoGpuContext.h
++++ b/adreno830/NativeAdrenoGpuContext.h
+@@ -7,11 +7,14 @@
+  * clears TCR.EPD1 then walks nothing), one context bank programmed and routed through the board's programmer (CB0, ASID 1, SID 0 on slot
+  * 0), the LPAC stream (SID 1 on slot 3) added once the bank is enabled, then the kernel buffers the command processor needs at fixed GPU
+  * addresses below the GMEM window. It begins at UCHE_CCHE_GC_GMEM_RANGE_MIN (0x4000000) and no register says where it ends, only that it is
+- * past the 12 MiB of GMEM: the shader cores' part of a record at 0x5000000 went to GMEM. All up to the clients' addresses is kept free:
++ * past the 12 MiB of GMEM: the shader cores' part of a record at 0x5000000 went to GMEM. All up to the records is kept free.
++ * The Surface's X2-85 (chip 0x44060030: three slices, 15.75 MiB of GMEM) has records of 17712 KiB, four of which do not fit below the
++ * window. They are at 0x10000000, where the Surface's GPU has had its microcode, its ring and the display's pictures since its bring-up
++ * (drivers/gpu/GpuProtocol.h, GpuBlit.h of Surface X2 Hackintosh): measured there to be past the GMEM. Its microcode is larger, too:
+  *   null     0x0       0x100000 one page of zeros all over, read-only: a shader that reads a buffer nobody bound has address 0 and gets
+  *                               zeros, as on Apple's GPUs; what it writes there is dropped and counted as a page fault
+- *   sqe      0x100000  0x1C000  the SQE microcode (gen80000_sqe.fw without its first dword), read + execute, unprivileged readable
+- *   aqe      0x180000  0x7000   the AQE microcode, the same attributes
++ *   sqe      0x100000  0x1E000  the SQE microcode (gen80100_sqe.fw without its first dword), read + execute, unprivileged readable
++ *   aqe      0x180000  0x8000   the AQE microcode, the same attributes
+  *   ring     0x200000  0x8000   a ring buffer, aligned to its size, privileged read-only; the other rings' follow it
+  *   pwrup    0x301000  0x1000   the power-up register list; privileged read/write
+  *   scratch  0x302000  0x1000   the first submissions' scratch; privileged read/write
+@@ -19,20 +22,20 @@
+  *   amble    0x305000  0x1000   what the CP runs when it leaves a ring; privileged read-only
+  *   probe    0x306000  0x1000   the page of the self-test at each start (Adreno830Start.cpp maps it)
+  *   memptrs  0x310000  0x1000   msm_rbmemptrs layout: +0 rptr, +4 fence, +8 bv_rptr, +12 bv_fence; privileged read/write; one per ring
+- *   record   0x400000  0xD38000 where the CP keeps a ring while it runs another; privileged read/write; one per ring, every 0xE00000
++ *   record   0x10000000 0x114C000 where the CP keeps a ring while it runs another; privileged read/write; one per ring, every 0x1200000
+  * Every buffer is GPU non-cacheable outer shareable and CPU write-combined (ARCHITECTURE 4.14.1). Nothing is torn down. */
+ enum : uint64_t {
+     GpuSqeIova=0x100000, GpuAqeIova=0x180000, GpuRingIova=0x200000, GpuPwrupIova=0x301000, GpuScratchIova=0x302000,
+-    GpuSmmuInfoIova=0x304000, GpuPostambleIova=0x305000, GpuProbeIova=0x306000, GpuMemptrsIova=0x310000, GpuRecordIova=0x400000,
+-    GpuRecordStride=0xE00000,
++    GpuSmmuInfoIova=0x304000, GpuPostambleIova=0x305000, GpuProbeIova=0x306000, GpuMemptrsIova=0x310000, GpuRecordIova=0x10000000,
++    GpuRecordStride=0x1200000,
+     GpuNullBytes=0x100000, GpuGmemIova=0x4000000,
+     /* A 39-bit input, the largest a level-1 root holds (one table page). */
+     GpuApertureBytes=0x8000000000,
+     /* A830_GPU_VA_CLIENT_BASE: the clients' addresses are [GpuPoolStart, GpuApertureBytes) */
+-    GpuPoolStart=0x20000000, GpuGmemBytes=GpuPoolStart-GpuGmemIova
++    GpuPoolStart=0x20000000, GpuGmemBytes=GpuRecordIova-GpuGmemIova
+ };
+ enum : unsigned {GpuInputBits=39};
+-enum : size_t {GpuSqeBytes=0x1C000, GpuAqeBytes=0x7000, GpuRingBytes=0x8000};
++enum : size_t {GpuSqeBytes=0x1E000, GpuAqeBytes=0x8000, GpuRingBytes=0x8000};
+ enum NativeAdrenoGpuBufferIndex : unsigned {
+     GpuBufferSqe,GpuBufferAqe,GpuBufferPwrup,GpuBufferScratch,GpuBufferSmmuInfo,GpuBufferPostamble,
+     GpuBufferRing,GpuBufferMemptrs=GpuBufferRing+GpuRings::Count,GpuBufferRecord=GpuBufferMemptrs+GpuRings::Count,   /* one per ring each */

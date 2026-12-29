@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Applied in this order to TurnipMetal at the commit of pin.toml.
+0001-shader-abi-the-adreno-x2-85.patch
+0002-tests-kernel-zero-the-stand-in-s-pages-on-darwin.patch
+0003-tools-tests-backend-this-machine-may-be-a-mac.patch
+0004-tests-kernel-a-lock-that-was-never-made-ends-the-test.patch
+0005-driver-a-compiler-in-system-library-outside-extensions.patch
+0006-driver-every-surface-is-plain-rows.patch
+0007-driver-the-compiler-of-a-bundle-in-library-gpubundles.patch
+0008-kernel-a-surface-for-a-driver-that-has-its-memory.patch
+0009-kernel-who-has-the-gpu.patch

@@ -103,6 +103,8 @@ FIELDS = {
     "startup": "steps draw prepare fill copy read console disk",
     "upper": "g7 g8 g9 d7 d8 d9",
     "acd": "use why reached steps waited read us",
+    # 27.3-0.0.16: whether this start takes the GPU's other route, then because of a note, which was read and used up.
+    "other": "wanted",
     "adaptive": "state acks levels",
     "ladder": "why adaptive proven trying ceiling level error at",
     "attach": "try route reason same us at unsettled",
@@ -153,11 +155,11 @@ LIMIT = 512 * 1024
 # Journal revisions stay numeric. Release candidates and versions only name the files.
 RELEASE = {31: "rc1", 32: "rc2", 33: "rc3", 34: "rc4", 35: "rc5", 36: "rc6", 37: "rc7", 38: "rc8", 39: "rc9", 40: "rc10", 41: "rc11", 42: "rc12", 43: "rc13", 44: "rc14", 45: "rc15", 46: "rc16", 47: "rc17", 48: "rc18", 49: "rc19", 50: "rc20", 51: "rc21", 52: "rc22", 53: "rc23", 54: "rc24", 55: "rc25", 56: "rc26", 57: "rc27", 58: "rc28", 59: "rc29", 60: "rc30", 61: "rc31", 62: "rc32",
            63: "27.3-0.0.1", 64: "27.3-0.0.2", 65: "27.3-0.0.3", 66: "27.3-0.0.4", 67: "27.3-0.0.5", 68: "27.3-0.0.6", 69: "27.3-0.0.7", 70: "27.3-0.0.8", 71: "27.3-0.0.9",
-           72: "27.3-0.0.10", 73: "27.3-0.0.11", 74: "27.3-0.0.12", 75: "27.3-0.0.13", 76: "27.3-0.0.14", 77: "27.3-0.0.15"}
+           72: "27.3-0.0.10", 73: "27.3-0.0.11", 74: "27.3-0.0.12", 75: "27.3-0.0.13", 76: "27.3-0.0.14", 77: "27.3-0.0.15", 78: "27.3-0.0.16", 79: "27.3-0.0.17", 80: "27.3-0.0.18", 81: "27.3-0.0.19", 82: "27.3-0.0.20", 83: "27.3-0.0.21", 84: "27.3-0.0.22", 85: "27.3-0.0.23"}
 BOOT_TAGS = {1: 0x2700231b, 2: 0x2701231b, 3: 0x2702231b, 4: 0x2703231b,
              5: 0x2704235b, 6: 0x2705235b, 7: 0x2706235b, 8: 0x2707235b, 9: 0x2708235b,
              10: 0x2709235b, 11: 0x270a235b, 12: 0x270b235b, 13: 0x270c235b, 14: 0x270d235b, 15: 0x270e235b, 16: 0x270f235b, 17: 0x2710235b, 18: 0x2711235b, 19: 0x2712235b, 20: 0x2713235b, 21: 0x2714235b, 22: 0x2715235b, 23: 0x2716235b, 24: 0x2717235b, 25: 0x2718235b, 26: 0x2719235b, 27: 0x271a235b, 28: 0x271b235b, 29: 0x271c235b, 30: 0x271d235b, 31: 0x271e235b, 32: 0x271f235b, 33: 0x2720235b, 34: 0x2721235b, 35: 0x2722235b, 36: 0x2723235b, 37: 0x2724235b, 38: 0x2725235b, 39: 0x2726235b, 40: 0x2727235b, 41: 0x2728235b, 42: 0x2729235b, 43: 0x272a235b, 44: 0x272b235b, 45: 0x272c235b, 46: 0x272d235b, 47: 0x272e235b, 48: 0x272f235b, 49: 0x2730235b, 50: 0x2731235b, 51: 0x2732235b, 52: 0x2733235b, 53: 0x2734235b, 54: 0x2735235b, 55: 0x2736235b, 56: 0x2737235b, 57: 0x2738235b, 58: 0x2739235b, 59: 0x273a235b, 60: 0x273b235b, 61: 0x273c235b, 62: 0x273d235b, 63: 0x273e235b, 64: 0x273f235b, 65: 0x2740235b, 66: 0x2741235b, 67: 0x2742235b, 68: 0x2743235b, 69: 0x2744235b, 70: 0x2745235b, 71: 0x2746235b,
-             72: 0x2747235b, 73: 0x2748235b, 74: 0x2749235b, 75: 0x274a235b, 76: 0x274b235b, 77: 0x274c235b}
+             72: 0x2747235b, 73: 0x2748235b, 74: 0x2749235b, 75: 0x274a235b, 76: 0x274b235b, 77: 0x274c235b, 78: 0x274d235b, 79: 0x274e235b, 80: 0x274f235b, 81: 0x2750235b, 82: 0x2751235b, 83: 0x2752235b, 84: 0x2753235b, 85: 0x2754235b}
 DRAIN_EVENTS = ("ring", "bus", "slumber", "reset", "restore")
 DRAIN_ERRORS = ("none sqe-halt gmu-idle bus-in-use client-ack arbiter-ack bus-release counter "
                 "sleep-reply ao-busy gx-live cm3-reset controls detach unwire clocks device-fault "
@@ -240,6 +242,8 @@ def parse(line):
     parts = line.split(" ")
     if len(parts) < 3 or parts[0] != "M7":
         raise ValueError("invalid journal prefix")
+    if parts[1] == "turnip":
+        raise ValueError("this start took the GPU's other route: read it with diagnostics/turnip_report.py")
     kind = "step" if parts[1].startswith("step=") else parts[1]
     names = FIELDS.get(kind, "").split()
     fields = parts[1 if kind == "step" else 2:]
@@ -247,6 +251,8 @@ def parse(line):
         names.extend(CACHE29)
     if kind == "shader" and len(fields) in (len(names)+1, len(names)+4):
         names.extend(["program", "batch", "yield", "copykib"][:len(fields)-len(names)])
+    if kind == "other" and len(fields) == len(names)+2:
+        names.extend(["read", "used"])
     if kind == "service" and len(fields) == len(names)+1:
         names.append("quiet")
     # rc3: the least kernel stack left on the worker and in draw requests.
@@ -365,6 +371,16 @@ def fault_detail(row, rev=6):
 
 # 27.3-0.0.3: the adaptive clock, between the tables and the core. Refused, it is left out and the start goes on.
 ACD_COMMANDS = {11: 4, 7: 37}
+
+
+def table_words(row, previous, rows, rev):
+    """The words of the table of operating points (GpuProtocol.h, Votes::make). Since 27.3-0.0.23 it ends with one vote for CX for each
+    of the GMU's own rates that the rail has a corner for, one to four; until then with one."""
+    if rev < 51:
+        return 17
+    words = 14+3*rows
+    sent = (*previous, row)[0]["request"] >> 8 & 255               # the first command is the table's
+    return sent if rev >= 85 and sent in range(words, words+7, 2) else words
 
 
 def reply_detail(row, previous, table=17, votes=0):
@@ -1269,7 +1285,7 @@ def ladder_record(result, v, rev):
     """27.3-0.0.3: which rows of the table may be used, as written to the disk (GpuLadder.h)."""
     history = result.setdefault("ladder_history", [])
     if (rev < 65 or v["why"] >= len(LADDER_WHY) or bool(history) == (v["why"] == 0) or chr(v["adaptive"] & 127) not in "?+-." or
-            not 3 <= v["proven"] <= v["ceiling"] <= gpu_rows(rev) or v["trying"] not in (0, v["proven"]+1) or v["trying"] > v["ceiling"] or
+            not 3 <= v["proven"] <= v["ceiling"] <= gpu_rows(rev) or (v["trying"] and not (v["trying"] == v["proven"]+1 or rev >= 85 and v["trying"] > v["proven"])) or v["trying"] > v["ceiling"] or
             (v["trying"] and v["adaptive"] != ord("+")) or (v["adaptive"] == ord("-") and v["ceiling"] != 3) or
             v["level"] > gpu_rows(rev) or (history and v["at"] < history[-1]["at"])):
         raise ValueError("unexpected record of the frequency's rows")
@@ -1300,6 +1316,16 @@ def acd_record(result, v, rev):
         raise ValueError("unexpected notice of the adaptive clock")
     result["adaptive_clock"] = dict(use=bool(v["use"]), notice=AOSS[v["why"]] if v["use"] or v["why"] else "not-sent",
                                     link_steps=v["steps"], volume_waited_ms=v["waited"], note_error=v["read"])
+
+
+def other_record(result, v, rev):
+    """27.3-0.0.16: asked once, behind the notice of the adaptive clock. A start that takes the other route writes lines of its own
+    from here on, which turnip_report.py reads."""
+    noted = "read" in v
+    if (rev < 78 or noted != (rev == 78) or "other_route" in result or "adaptive_clock" not in result or v["wanted"] > 2 or
+            (v["wanted"] and noted and (v["read"] or v["used"])) or (not noted and not v["wanted"])):
+        raise ValueError("unexpected line about the other route")
+    result["other_route"] = dict(wanted=(None, "privileged", "plain")[v["wanted"]], **(dict(note_error=v["read"], used_error=v["used"]) if noted else {}))
 
 
 def adaptive_record(result, v, rev):
@@ -1543,7 +1569,7 @@ def screen_record(result, v, rev):
     result["screen"] = dict(v)
 
 
-RC23 = dict(upper=upper_record, ladder=ladder_record, acd=acd_record, adaptive=adaptive_record, screen=screen_record, startup=startup_record, attach=attach_record, pace=pace_record, timing=timing_record, tasks=tasks_record, task=task_record, lost=lost_record, pipes=pipes_record, beat=beat_record, wait=wait_record, stall=stall_record, pagefault=pagefault_record)
+RC23 = dict(upper=upper_record, ladder=ladder_record, acd=acd_record, other=other_record, adaptive=adaptive_record, screen=screen_record, startup=startup_record, attach=attach_record, pace=pace_record, timing=timing_record, tasks=tasks_record, task=task_record, lost=lost_record, pipes=pipes_record, beat=beat_record, wait=wait_record, stall=stall_record, pagefault=pagefault_record)
 
 
 def decode(data, fat=None):
@@ -1728,7 +1754,7 @@ def decode(data, fat=None):
                 raise ValueError("misplaced HFI response")
             if rev >= 51 and not rows.get("votes", {}).get("rows"):
                 raise ValueError("HFI response without a table of operating points")
-            detail = reply_detail(values, exchanges, 14+3*rows["votes"]["rows"] if rev >= 51 else 17,
+            detail = reply_detail(values, exchanges, table_words(values, exchanges, rows.get("votes", {}).get("rows", 0), rev),
                                   (result.get("native_async") or {}).get("votes", 0))
             exchanges.append(detail)
             if values["id"] in ACD_COMMANDS:

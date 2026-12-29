@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: MIT
+"""turnip_report.py on lines made from the kernel's own formats (drivers/gpu/GpuDriver.h) and on a log as SurfaceTurnip.app writes it."""
+from pathlib import Path
+import re
+import runpy
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+REPORT = runpy.run_path(str(ROOT / "diagnostics/turnip_report.py"), run_name="report")
+DRIVER = (ROOT / "drivers/gpu/GpuDriver.h").read_text()
+
+
+def kernel_format(start):
+    """The format of the journal line that begins so, as the driver has it: the literals of one call, joined."""
+    at = DRIVER.index('journal.line("' + start)
+    literals = re.match(r'journal\.line\(((?:"(?:[^"\\]|\\.)*"\s*)+)', DRIVER[at:])[1]
+    text = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', literals)).replace("\\n", "\n")
+    return re.sub(r"%(?:ll)?([ux])", lambda m: "%" + ("d" if m[1] == "u" else "x"), text)
+
+
+STEP = kernel_format("M7 turnip step=")
+OTHER = kernel_format("M7 other ")
+BEAT = kernel_format("M7 turnip rounds=")
+CORE = kernel_format("M7 turnip core ").replace("%.*s", "%s")
+SAID = kernel_format("M7 turnip says ")
+CHECK = kernel_format("M7 turnip check=")
+LOST = kernel_format("M7 turnip lost ")
+LEFT = kernel_format("M7 turnip left ")
+
+
+def step(step, value=0, at=9000, route=2, now=None, status=0, detail=0, read=0):
+    now = step if now is None else now
+    return STEP % (step, value, at, route, now, status, detail, read, 4, 2, 48, 0, 0x1000080012000, 2356, 132, 107, 0x1234567890, 4, 0, 10, 10, 0, 0,
+                   26, 1, 1, 1 << 16 | 0x8f00, 6, 0)
+
+
+class TurnipReport(unittest.TestCase):
+    def test_formats_are_the_kernels(self):
+        self.assertEqual(STEP.count("%"), 29)
+        self.assertEqual(OTHER, "M7 other wanted=%d\n")
+
+    def test_journal(self):
+        read = lambda text: REPORT["journal"](b"\0\0junk before\n" + text.encode() + b"\0" * 64)
+        asked = OTHER % 2
+        self.assertEqual(read("M7 step=1 stage=1\nM7 other wanted=0 read=2 used=0\n")["verdict"], "this start did not take the other route")
+        self.assertEqual(read("")["verdict"], "this start did not take the other route")
+        self.assertIn("nothing of its start", read(asked)["verdict"])
+        # A reset: the last step begun is the journal's last line.
+        cut = read(asked + "".join(step(n, at=9000 + n) for n in range(1, 7)))
+        self.assertEqual(cut["begun"], ["tables", "microcode", "hardware", "attach", "ring", "engine"])
+        self.assertIn("during the step 'engine'", cut["verdict"])
+        self.assertEqual(cut["asked"], dict(mode="plain"))
+        self.assertEqual(cut["unset"], dict(early=26, late=1, left=1, pipe=1, register="0x8f00", read="0x6"))
+        self.assertEqual(read("M7 other wanted=2 read=0 used=0\n")["asked"], dict(mode="plain", note_error=0, used_error=0))
+        # A start that is refused says where.
+        failed = read(asked + step(1) + step(2) + step(3) + step(0, value=0xe00002ca, now=3, status=0xe00002ca, detail=2, read=0x1127))
+        self.assertEqual(failed["verdict"], "the start failed in the step 'hardware' with 0xe00002ca (detail 0x2, read 0x1127)")
+        # One that runs: looks at the core, what it says, and the end.
+        steps = "".join(step(n, at=9000 + n) for n in range(1, 14)) + step(0, at=9100, now=13)
+        beat = step(13, value=4000, at=19100) + BEAT % (4000, 1, 0) + CORE % "wired 12 MiB of 9216, surfaces 0" + CORE % "clocks: paired 1 times"
+        ran = read(asked + steps + beat + SAID % ("page fault 1 at 0x7123456000: metal-conformance[412]", 0))
+        self.assertEqual((ran["verdict"], ran["started_ms"], len(ran["beats"]), ran["beats"][0]["faults"]), ("started, and ran to the end of the journal", 9100, 1, 1))
+        self.assertEqual(ran["begun"][-1], "running")
+        # 27.3-0.0.18: the checks of the rings, and what they led to. A start that ends in one says in which.
+        checks = CHECK % (2, 0, 0x22222222, 0x22222222, 0xff123456, 0) + CHECK % (3, 0, 0, 0, 0, 384)
+        seen = read(asked + steps + checks + LOST % (0x18e07, 0, 0x40) + LEFT % (2356, 0, 3, 1, 1, 1, 0, 0, 1, 0x6b3054))
+        self.assertEqual([(row["check"], row["fill"], row["wrong"]) for row in seen["checks"]], [(2, 0x22222222, 0), (3, 0, 384)])
+        self.assertEqual(seen["lost"], [(0x18e07, 0, 0x40)])
+        self.assertEqual(seen["left"], {"list": 2356, "blind": 0, "differs": 3, "lost": 1, "alone": 1, "loses": 1, "lock": [0, 0, 1, 0x6b3054]})
+        desk = read(asked + steps + kernel_format("M7 turnip desk ") % (900, 4100, 16000, 0, 900, 950, 2100, 9000, 0, 2))["desk"]
+        self.assertEqual((desk[0]["frames"], desk[0]["wait"], desk[0]["waitpeak"], desk[0]["empty"]), (900, 2100, 9000, 2))
+        flip = read(asked + steps + kernel_format("M7 turnip show open=") % (2, 0, 0x9c000000, 33000) +
+                    kernel_format("M7 turnip flip ") % (2, 1000, 998, 2500, 40, 120000, 9000, 700, 1, 2, 300, 0, 0, 0, 0))
+        self.assertEqual((flip["show"], flip["flip"][0]["shown"], flip["flip"][0]["copy"]), (dict(open=2, code=0, base=0x9c000000, at=33000), 998, 2500))
+        clock = read(asked + steps + kernel_format("M7 turnip clock level=") % (9, 9, 9, 8, 455, 612, 40, 0, 12000, 1, 2, 3, 4, 5, 6, 7, 8, 9000, 12000, 850, 0x80000001) +
+                     (kernel_format("M7 turnip long n=") % (1, 41000000, 93000, "Safari[852] for 90 ms, 2 on the rings, 1 in the line")))
+        self.assertEqual((clock["clock"][0]["gate"], clock["clock"][0]["full"]), (0x80000001, 850))
+        self.assertEqual((clock["clock"][0]["ms"][8], clock["clock"][0]["heat"]), (9000, 455))
+        self.assertEqual(clock["long"], [dict(n=1, at=41000000, us=93000, who="Safari[852] for 90 ms, 2 on the rings, 1 in the line")])
+        waited = read(asked + steps + kernel_format("M7 stall n=") % (3, 41000000, 4, 0, 52000, 17) +
+                      kernel_format("M7 ladder why=") % (0, ord("+"), 8, 9, 9, 3, 0, 9000))
+        self.assertEqual(waited["waits"], [dict(n=3, at=41000000, us=52000, what="the panel")])
+        self.assertEqual(waited["marks"], ["ladder why=0 adaptive=43 proven=8 trying=9 ceiling=9 level=3 error=0 at=9000"])
+        # As 27.3-0.0.18 wrote it.
+        older = read(asked + steps + checks + "M7 turnip left saves=1 list=2356 changed=41 at=ae6b from=80 to=0\n")
+        self.assertEqual(older["left"], {"saves": 1, "list": 2356, "changed": 41, "at": 0xae6b, "from": 0x80, "to": 0})
+        self.assertIn("check 3 (ring 1, behind the first switch)", read(asked + step(10) + step(15, value=3))["verdict"])
+        self.assertEqual((ran["core"][0], ran["said"][0]), ("wired 12 MiB of 9216, surfaces 0", "page fault 1 at 0x7123456000: metal-conformance[412] (0 more unrecorded)"))
+        for end, why in ((1, "went to sleep"), (2, "rings failed"), (3, "reported a fault"), (9, "does not know (9)")):
+            self.assertIn(why, read(asked + steps + step(14, value=end, at=60000))["verdict"])
+        for bad in (asked + step(17), asked + CHECK % (11, 0, 0, 0, 0, 0), asked + "M7 turnip something=1\n", asked + step(1).replace("now=1", "now=99")):
+            with self.assertRaises(ValueError, msg=bad):
+                read(bad)
+
+    def test_log(self):
+        text = """== SurfaceTurnip 27.3-0.0.16 at 2026-12-30: accelerator found, the route answers 0xe00002d8, driver bundle present
+== asked for route 2: 0
+== SurfaceTurnip 27.3-0.0.16 at 2026-12-30: accelerator found, the route answers 0, driver bundle present
+== metal-conformance --driver /System/Library/Caches/TurnipMetal.bundle
+PASS copy.buffers                         0.2 s  
+FAIL metal4.drawables                     1.5 s  no drawable for frame 0
+PASS depth.formats                        0.2 s  
+1 passed, 1 failed
+== metal-conformance ended: exit 1
+== metal-bench --driver /System/Library/Caches/TurnipMetal.bundle submits
+device Adreno (TM) X2-85
+clock                                                            0.57 ms         0.51       0.66   n 8
+submit back to back, total                                      92.25 us        82.42     119.00   n 3000
+== metal-bench ended: exit 0
+== end: 2 passed, 1 failed, 9 lines
+== SurfaceTurnip 27.3-0.0.16 at 2026-12-30: accelerator found, the route answers 0, driver bundle present
+== metal-conformance --driver /System/Library/Caches/TurnipMetal.bundle
+PASS copy.buffers                         0.2 s  
+"""
+        first, second, third = REPORT["log"](text)
+        self.assertEqual((first["asked"], first["passed"], first["complete"]), ("asked for route 2: 0", [], False))
+        self.assertEqual(([name for name, _, _ in second["passed"]], second["failed"]), (["copy.buffers", "depth.formats"], [("metal4.drawables", 1.5, "no drawable for frame 0")]))
+        self.assertEqual((second["ended"], second["complete"]), ({"metal-conformance": ("exit", 1), "metal-bench": ("exit", 0)}, True))
+        self.assertEqual(second["bench"]["submit back to back, total"], dict(median=92.25, unit="us", low=82.42, high=119.0, samples=3000))
+        self.assertEqual(REPORT["groups"](second["failed"]), {"metal4": 1})
+        # A reset during the run: what was on the disk counts, and the run is not complete.
+        self.assertEqual((len(third["passed"]), third["complete"]), (1, False))
+
+
+if __name__ == "__main__":
+    unittest.main()

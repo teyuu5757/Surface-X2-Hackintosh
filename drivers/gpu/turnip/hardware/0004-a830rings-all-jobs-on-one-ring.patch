@@ -1,0 +1,122 @@
+SPDX-License-Identifier: MIT
+
+a830rings: all jobs on one ring, where a switch leaves the GPU unable to draw
+
+On the Surface (27.3-0.0.18, measured) the GPU's 2D engine and its render backend write 0 behind every switch of rings, and everything is
+right as long as the CP stays on the first. The Surface's start tries the switch (drivers/gpu/turnip/SurfaceTurnip.cpp); where it fails,
+stay() keeps the CP on Desktop: a job keeps its place in the scheduler, and only the ring it is written to is another. What is given up is
+that the desktop's jobs interrupt a program's. Without a switch to be late, a job is hung when nothing has ended for 30 seconds.
+
+worked() is the time in which any ring had a job, for the governor of the GPU's clock: from a submission to the look that finds it done.
+
+--- a/adreno830/A830Rings.cpp
++++ b/adreno830/A830Rings.cpp
+@@ -80,7 +80,7 @@
+ 
+ IOReturn A830Rings::submit(unsigned on,uint32_t context,const GpuIb *ibs,unsigned count,uint32_t *seq)
+ {
+-    NativeAdrenoRing &ring=ring_[on];
++    NativeAdrenoRing &ring=ring_[placed(on)];
+     size_t words=0;
+     const auto packet=[&](unsigned opcode,unsigned payload) {AdrenoPM4Type7(opcode,payload,&words_[words++]);};
+     for(unsigned i=0;i<count;++i) {
+@@ -95,6 +95,14 @@
+     return status;
+ }
+ 
++void A830Rings::stay()
++{
++    GpuHeld held(lock_);
++    seen_=ring_[Desktop].completed();
++    __atomic_store_n(&moved_,GpuNow(),__ATOMIC_RELEASE);
++    __atomic_store_n(&alone_,true,__ATOMIC_RELEASE);
++}
++
+ void A830Rings::enter(unsigned ring,uint64_t used)
+ {
+     GpuHeld held(lock_);
+@@ -110,10 +118,19 @@
+         RING_TRACE(kErhaiTraceGpuRetire,fence,traced_[r],0);
+         traced_[r]=fence;
+     }
++    if(const uint64_t now=GpuNow();true) {
++        if(worked_from_)worked_+=now-worked_from_;
++        worked_from_=submitted()==retired()?0:now;
++    }
+     if(stopped_ || (switching_ && !arrived()))return;
+     uint64_t again=0;
+     IOReturn status=ring_[current_].catchUp();
+-    if(!status)if(const unsigned to=turn(&again);to!=current_)status=leave(to);
++    if(alone_) {
++        if(const uint32_t fence=ring_[Desktop].completed();fence!=seen_ || !busy(Desktop)) {
++            seen_=fence;
++            __atomic_store_n(&moved_,GpuNow(),__ATOMIC_RELEASE);
++        }
++    } else if(!status)if(const unsigned to=turn(&again);to!=current_)status=leave(to);
+     if(status) {
+         stopped_=true;
+         __atomic_store_n(&failed_,true,__ATOMIC_RELEASE);
+--- a/adreno830/A830Rings.h
++++ b/adreno830/A830Rings.h
+@@ -22,6 +22,8 @@
+     static constexpr uint64_t AheadNs=4000000,InterruptNs=1000000;
+     /* What does not make room in that time is hung. One workgroup can need seconds: MLX finds the largest of 2 GiB in one. */
+     static constexpr uint64_t SwitchNs=5000000000;
++    /* The same where no switch can tell (stay): the ring's oldest job has not ended in that time. */
++    static constexpr uint64_t AloneNs=30000000000;
+ 
+     /* buffers: NativeAdrenoGpuContext's. ttbr0: what its context bank has. */
+     IOReturn attach(const NativeAdrenoRingIo &,const NativeAdrenoGpuBuffer *buffers,uint64_t ttbr0);
+@@ -31,12 +33,16 @@
+     void stop() override {GpuHeld held(lock_);stopped_=true;}
+     /* While the GPU is stopped for a recovery: nothing of what it was doing stays in the records. */
+     void wipe();
++    /* From now on every job goes on Desktop, whichever ring it is for, and the CP is never asked to leave that: for a GPU that does not
++     * draw after a switch. Jobs then run in the order they come. The rings are idle and the CP on Desktop. */
++    void stay();
++    bool alone() const {return __atomic_load_n(&alone_,__ATOMIC_ACQUIRE);}
+     /* Any context: ends a switch the CP is done with, gives it what is new in its ring and has it go to another when that one's turn has
+      * come. After every submission and every interrupt, and by whoever waits, should an interrupt get lost. */
+     void look() override;
+ 
+     IOReturn submit(unsigned ring,uint32_t context,const GpuIb *ibs,unsigned count,uint32_t *seq) override;
+-    uint32_t completed(unsigned ring) const override {return ring_[ring].completed();}
++    uint32_t completed(unsigned ring) const override {return ring_[placed(ring)].completed();}
+     NativeAdrenoRing &operator[](unsigned ring) {return ring_[ring];}
+     unsigned current() const override {return __atomic_load_n(&current_,__ATOMIC_ACQUIRE);}
+     /* An application's idle ring gets a program that has had so much of the GPU; how much that is by now. */
+@@ -54,9 +60,12 @@
+     bool failed() const {return __atomic_load_n(&failed_,__ATOMIC_ACQUIRE);}
+     /* Signed: the switch may have begun after now was read. */
+     bool overdue(uint64_t now) const {
++        if(alone())return busy(Desktop) && int64_t(now-__atomic_load_n(&moved_,__ATOMIC_ACQUIRE))>=int64_t(GpuNsToAbs(AloneNs));
+         return __atomic_load_n(&switching_,__ATOMIC_ACQUIRE) && int64_t(now-asked_)>=int64_t(GpuNsToAbs(SwitchNs));
+     }
+     GpuTimes &switches() override {return times_;}
++    /* The time in which any ring had a job, up to the last look; mach_absolute_time's units. */
++    uint64_t worked() const {return __atomic_load_n(&worked_,__ATOMIC_RELAXED);}
+ 
+ private:
+     struct Record;
+@@ -68,7 +77,8 @@
+     uint64_t record_iova_[Count]={},smmu_iova_=0;
+     GpuSpin lock_;
+     uint32_t current_=Desktop,next_=Desktop,switching_=0;   /* under lock_, as all below */
+-    bool stopped_=false,failed_=false;
++    bool stopped_=false,failed_=false,alone_=false;
++    uint32_t seen_=0;uint64_t moved_=0;                /* alone: Desktop's fence at the last look, and when it moved or there was no work */
+     uint64_t asked_=0;                                 /* when the switch began */
+     uint64_t waiting_=0,until_=0;                      /* since when the others have waited for the desktop; the end of their turn */
+     uint64_t used_[Count]={};                          /* the GPU time of the program each ring has */
+@@ -77,9 +87,11 @@
+     bool working_=false;                               /* from then on, too: an application's ring had work at that look */
+     GpuCall *alarm_=nullptr;
+     uint64_t alarm_at_=0;
++    uint64_t worked_=0,worked_from_=0;                 /* worked_from_: the last look, if there was work then; or 0 */
+     GpuTimes times_;                                   /* from asking the CP to switch until that was seen to be done */
+     /* The CP can be done with a submission before its number is out. */
+     bool busy(unsigned ring) const {return int32_t(ring_[ring].lastSubmitted()-ring_[ring].completed())>0;}
++    unsigned placed(unsigned ring) const {return alone()?unsigned(Desktop):ring;}
+     void charge(uint64_t now);
+     unsigned turn(uint64_t *again);
+     IOReturn leave(unsigned to);

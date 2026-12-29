@@ -17,5 +17,8 @@ int main()
     // Weeks of frames: the sum has 64 bits.
     for (unsigned i = 0; i < 2000000; ++i) s.frame(9000, false);
     assert(s.frames == 2000003 && s.mean() == 9000 && s.peak == 16667);
+    assert(!s.meanWait() && !s.late);
+    s.wait(4000, true); s.wait(6000, true); s.wait(1000000, false);
+    assert(s.waits == 3 && s.late == 1 && s.waitPeak == 1000000 && s.meanWait() == (4000 + 6000 + 1000000) / 3 && s.frames == 2000003);
     puts("PASS the display's counts");
 }

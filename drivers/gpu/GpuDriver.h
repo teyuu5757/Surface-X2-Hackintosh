@@ -62,6 +62,7 @@ struct Device {
     // display is lit; a try that fails is repeated after a second, four times.
     bool alone=false;
     unsigned began=0;           // rc30: when the GPU's service started, in milliseconds of uptime
+    void *owner=nullptr;        // 27.3-0.0.16: the IOService whose worker this is (SurfaceGPU.cpp)
     unsigned attached=0,tries=0,tryAt=0;
     FirstLight light={};
     unsigned firstTransfer=0;
@@ -506,9 +507,9 @@ struct Device {
     static_assert(Ladder::base==Governor::safe && Ladder::rows==Governor::rows && Votes::mostLevels==Ladder::rows &&
                   Votes::startLevel==Ladder::base);
     static constexpr const char *note="surface-clock-" SURFACE_VERSION ".txt";
-    // The version whose proofs still hold: the same settings on the same machine.
-    static constexpr const char *before="surface-clock-27.3-0.0.14.txt";
-    static constexpr unsigned rowsBefore=Ladder::rows;
+    // The version before, and whether its rows were proven by the GPU's work, as since 27.3-0.0.23 (GpuLadder.h).
+    static constexpr const char *before="surface-clock-27.3-0.0.22.txt";
+    static constexpr bool loadedBefore=false;
     enum : unsigned { Began, Climbed, Rested, Hung, NoVote, NoAnswer, Unproven };
     Governor governor{};
     unsigned upperMs[Governor::rows-6]{};   // at the rows above 915 MHz: the counters of the display's record are full
@@ -546,7 +547,7 @@ struct Device {
         char word[surface6::DataNote::size+1];
         const int err=surface6::DataNote::read(note,word);
         bool use=ladder.begin(err==ENOENT ? nullptr:err ? "":word);
-        if (err==ENOENT && !surface6::DataNote::read(before,word) && ladder.inherit(word,rowsBefore)) use=true;
+        if (err==ENOENT && !surface6::DataNote::read(before,word) && ladder.inherit(word,loadedBefore)) use=true;
         if (save(ladder,Began)) use=false;
         unsigned why=0;
         surface6::Aoss aoss;
@@ -573,13 +574,13 @@ struct Device {
         ladder.limit(*levels);
     }
     // Called by the service's worker, never with the lease held.
-    void climb(Broker &b,unsigned ms) {
+    void climb(Broker &b,unsigned ms,unsigned busy) {
         auto *d=b.trace.data;
         const unsigned done=Broker::read(d->native.v[NativeStats::Completed]),count=done-counted;
         counted=done;
-        if (!guarded || !seated || !ladder.used(governor.level,ms,count)) return;
+        if (!guarded || !seated || !ladder.used(governor.level,ms,busy,count)) return;
         const Ladder next=ladder.next();
-        if (save(next,Climbed)) ladder.usedMs=0;
+        if (save(next,Climbed)) ladder.busyMs=0;
         else ladder=next;
     }
     // WindowServer has left, as it does when the machine is switched off; the volume is still there.
@@ -734,8 +735,12 @@ struct Device {
         if (!d || !d->gate || !(Broker::read(b.power)&8)) return;
         const unsigned now=ticks(),wall=now-tuned;
         if (tuned && wall<Governor::window) return;
-        auto &v=d->native.v;
-        const unsigned busy=Governor::worked(Broker::read(d->view.busyUs),Broker::read(d->view.since),now);
+        const unsigned want=weigh(b,Governor::worked(Broker::read(d->view.busyUs),Broker::read(d->view.since),now),now,wall);
+        if (want) setLevel(b,want);
+    }
+    // A window of WALL us is over, and the GPU has worked BUSY us in all. The row it should be at, or 0 at the first call.
+    unsigned weigh(Broker &b,unsigned busy,unsigned now,unsigned wall) {
+        auto &v=b.trace.data->native.v;
         if (!tuned) {
             // The address is that of the chip's sibling (GpuScale.h) and has
             // not been read on the Surface before rc22. If the machine does
@@ -749,7 +754,7 @@ struct Device {
             journal.flush();
             tuned=now ? now:1;tunedBusy=busy;
             v[NativeStats::Level]=governor.level;
-            return;
+            return 0;
         }
         const int t=temperature();
         if (t==Heat::none) ++v[NativeStats::HeatBad];
@@ -758,14 +763,15 @@ struct Device {
             if (v[NativeStats::MostHeat]<v[NativeStats::Heat]) v[NativeStats::MostHeat]=v[NativeStats::Heat];
         }
         (governor.level<=6 ? v[NativeStats::LevelMs+governor.level-1]:upperMs[governor.level-7])+=wall/1000;
-        climb(b,wall/1000);
+        const unsigned worked=int(busy-tunedBusy)>0 ? busy-tunedBusy:0;
+        climb(b,wall/1000,worked/1000);
         static constexpr unsigned khz[Governor::rows+1]={0,Votes::points[0].khz,Votes::points[1].khz,Votes::points[2].khz,
             Votes::points[3].khz,Votes::points[4].khz,Votes::points[5].khz,
             Votes::points[6].khz,Votes::points[7].khz,Votes::points[8].khz};
         power.look(__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE));
-        const unsigned want=governor.next(int(busy-tunedBusy)>0 ? busy-tunedBusy:0,wall,now,t,top(),khz);
+        const unsigned want=governor.next(worked,wall,now,t,top(),khz);
         tuned=now ? now:1;tunedBusy=busy;
-        setLevel(b,want);
+        return want;
     }
     void setLevel(Broker &b,unsigned want) {
         auto *d=b.trace.data;
@@ -774,7 +780,9 @@ struct Device {
         if (!b.take(Broker::Open,Broker::Leased)) return;
         const unsigned code=d->gate->vote(b.context,want);
         b.release();
-        auto &v=d->native.v;
+        voted(d->native.v,code,want);
+    }
+    void voted(unsigned *v,unsigned code,unsigned want) {
         if (code) {
             ++v[NativeStats::VoteFails];tuneFailed=1;
             if (guarded && want>Governor::safe) {ladder.lock(want);save(ladder,NoVote);}
@@ -783,6 +791,36 @@ struct Device {
         ++v[NativeStats::Votes];
         v[NativeStats::Level]=governor.level=want;
     }
+#ifdef SURFACE_TURNIP
+    // 27.3-0.0.22: the same on the other route, whose core says how long the GPU has worked (turnip::load). Its messages to the GPU's
+    // firmware are this thread's alone, so no lease is needed.
+    template<class T> void turnipTune(T &t) {
+        auto *b=broker;
+        if (!b || !b->trace.data) return;
+        const unsigned now=ticks(),wall=now-tuned;
+        if (tuned && wall<Governor::window) return;
+        const auto load=turnip::load();
+        if (!tuned) {
+            governor={};tuneFailed=counted=0;seated=false;power={};
+            answered();
+        }
+        Broker::store(b->trace.data->native.v[NativeStats::Completed],load.jobs);
+        // WindowServer goes first at a shutdown, while there is a volume for the note.
+        if (guarded && seated && !load.served && ladder.rest()) save(ladder,Rested);
+        // One that has come back: the mark first, then the row.
+        if (guarded && !seated && load.served && ladder.open() && save(ladder,Climbed)) ladder.trying=0;
+        seated=load.served;
+        const unsigned want=weigh(*b,load.busyUs,now,wall);
+        if (want && want!=governor.level && !tuneFailed) voted(b->trace.data->native.v,t.otherVote(want),want);
+    }
+    // The route ends; LOST: because the GPU or its firmware did not go on. A row that was still being tried is not used again then. One that has worked
+    // before is not blamed: 27.3-0.0.12 locked 1350 MHz for what a shader had done.
+    template<class T> void turnipCool(T &t,bool lost) {
+        if (guarded && lost && ladder.trying && governor.level==ladder.trying) {ladder.lock(governor.level);save(ladder,Hung);}
+        else if (guarded && !lost && ladder.rest()) save(ladder,Rested);
+        if (tuned && !lost && !tuneFailed && governor.level!=Governor::safe && !t.otherVote(Governor::safe)) governor.level=Governor::safe;
+    }
+#endif
     // A submission that never ends is noticed also when nobody waits for it.
     void watch(Broker &b) {
         auto *d=b.trace.data;
@@ -886,6 +924,147 @@ struct Device {
         if (!iommu.data || off>0x40000-8 || (off&4095)!=0x60) return ~uint64_t(0);
         return *reinterpret_cast<volatile uint64_t *>(iommu.data+off);
     }
+#ifdef SURFACE_TURNIP
+    // 27.3-0.0.16, for the other route (GpuTrial.h, turnipRun). One store of 64 bits: a page of the GPU's context leaves the TLB.
+    void mmuWide(unsigned off,uint64_t value) {
+        if (!iommu.data || off>0x40000-8 || (off&4095)!=0x620) return;
+        *reinterpret_cast<volatile uint64_t *>(iommu.data+off)=value;
+    }
+    void *service() {return owner;}
+    static uint64_t memoryBytes() {return max_mem;}
+    // The display's driver is stopped, or the system really sleeps: serve() tells that from the unlit display of a start in
+    // the same way. The GPU's power may go then, so the route ends before it, and does not come back in this start.
+    bool leaving() {
+        if (!broker || Broker::read(broker->terminating)) return true;
+        return light.ends(broker->dark(),Broker::read(broker->suspended));
+    }
+    static void pause(unsigned ms) {IOSleep(ms);}
+    // 27.3-0.0.21: the display is lit and shows pictures by itself. It gives that up when it goes dark, or when a flip fails
+    // (resetDisplay); lit again, its hardware is looked at anew, as at the first light. Not without an end where it keeps failing.
+    unsigned relit=0;
+    bool lit(Broker &b) {
+        if (attached && relit<20 && !Broker::read(b.dpu.enabled) && !b.dark() && !Broker::read(b.dpu.lost) && ticks()-tryAt>=1000000) {
+            attached=false;tries=0;++relit;
+        }
+        attach(b);
+        return Broker::read(b.dpu.enabled)==2 && b.dpu.base;
+    }
+    template<class T> void recordShow(const T &t) {
+        journal.line("M7 turnip show open=%u code=%x base=%x at=%u\n",t.showing,t.showCode,broker->dpu.base,surface6::uptimeMs());
+        journal.flush();
+    }
+    // A step of the start, on the disk before the step touches anything; with step Running, what the core says of itself; and
+    // the end of each. A reset leaves the last step begun as the journal's last line.
+    template<class T> bool recordTurnip(const T &t,unsigned step,uint64_t value) {
+        const auto &r=t.other;
+        turnipHeard();
+        // On the screen too, for a photograph of a start that does not come back: a step before it begins, and how it ended.
+        static const char *const names[]={"","tables","microcode","registers","rings","ring 0","engine","init","normal mode","register list",
+            "switching","clock","core","running","stopped","check","discard"};
+        if (step==turnip::Idle) journal.show(r.status ? "Surface GPU: failed in step %u, %x\n":"Surface GPU: started\n",r.step,r.status);
+        else if (step==turnip::Checks) journal.show("Surface GPU: %u %s %u\n",step,names[step],unsigned(value));
+        else if (step!=turnip::Running && step<sizeof(names)/sizeof(names[0])) journal.show("Surface GPU: %u %s\n",step,names[step]);
+        journal.line("M7 turnip step=%u value=%llx at=%u route=%u now=%u status=%x detail=%x read=%x tables=%u streams=%u bits=%u mismatch=%x "
+            "ttbr0=%llx list=%u pairs=%u triplets=%u clock=%llx phase=%u mode=%x rptr=%u wptr=%u busy=%x fault=%x early=%u late=%u unset=%u first=%x got=%x sync=%x\n",
+            step,static_cast<unsigned long long>(value),surface6::uptimeMs(),t.route,r.step,r.status,r.detail,r.value,r.tablesStep,
+            r.streams,r.outputBits,r.mismatch,static_cast<unsigned long long>(r.ttbr0),r.listBytes,r.pairs,r.triplets,
+            static_cast<unsigned long long>(r.gpuClock),t.phase,rd(0xf400),rd(0x806),rd(0x807),rd(0x12),rd(0x8b5),
+            t.unset[0],t.unset[1],t.unset[2],t.unsetAt,t.unsetRead,unsigned(journal.hardError));
+        // 27.3-0.0.18: what the checks found (turnip/RingChecks.h), each before the next one begins; and at the end what they led to.
+        for (;checksSaid<r.checked;checksSaid++) {
+            const auto &c=r.checks[checksSaid];
+            journal.line("M7 turnip check=%u status=%x fill=%x low=%x copy=%x wrong=%u\n",c.which,c.status,c.fill,c.low,c.copy,c.wrong);
+        }
+        // 27.3-0.0.19: every register of the list that a switch of rings left with another value.
+        for (;lostSaid<r.lost && lostSaid<sizeof(r.losses)/sizeof(r.losses[0]);lostSaid++) {
+            const auto &l=r.losses[lostSaid];
+            journal.line("M7 turnip lost at=%x from=%x to=%x\n",l.at,l.from,l.to);
+        }
+        if (step==turnip::Idle) {
+            journal.line("M7 turnip left list=%u blind=%u differs=%u lost=%u alone=%u loses=%u lock=%x,%x,%x,%x\n",r.listBytes,r.blind,
+                r.differs,r.lost,r.alone,r.loses,r.lock[0],r.lock[1],r.lock[2],r.lock[3]);
+            unsigned wrong=0;
+            for (unsigned i=0;i<r.checked;i++) wrong+=!r.checks[i].good();
+            journal.show(r.alone ? "Surface GPU: %u of %u checks right, one ring\n":"Surface GPU: %u of %u checks right\n",r.checked-wrong,r.checked);
+        }
+        if (step==turnip::Running && turnip::running()) {
+            static char text[2048];
+            size_t n=turnip::describe(text,sizeof(text)-1);
+            if (n>sizeof(text)-1) n=sizeof(text)-1;
+            text[n]=0;
+            journal.line("M7 turnip rounds=%llu faults=%u pending=%u\n",static_cast<unsigned long long>(value),t.otherFaults,turnip::pending());
+            // 27.3-0.0.20: the desktop's frames, each copied to the screen by the CPU, and the waits for the GPU before that.
+            const auto &d=surface6::displayStats;
+            using S=surface6::DisplayStats;
+            journal.line("M7 turnip desk frames=%u mean=%u peak=%u slow=%u compressed=%u waits=%u wait=%u waitpeak=%u late=%u empty=%u\n",
+                S::read(d.frames),d.mean(),S::read(d.peak),S::read(d.slow),S::read(d.compressed),S::read(d.waits),d.meanWait(),
+                S::read(d.waitPeak),S::read(d.late),S::read(d.empty));
+            // 27.3-0.0.21: and those the GPU copies. TAKEN: handed to it; SHOWN: on the panel; COPY: from asking to the end of the
+            // copy, with what was still being drawn; HELD: the display's thread waited for the panel; LOST: the CPU has copied since.
+            if (auto *b=broker) if (b->trace.data) {
+                const auto &v=b->trace.data->native.v;
+                const unsigned taken=Broker::read(v[NativeStats::Queued]),shown=b->p.confirmed;
+                journal.line("M7 turnip flip open=%u taken=%u shown=%u copy=%u swap=%u held=%u heldmost=%u deferred=%u fallback=%u unqueued=%u moves=%u off=%u again=%u lost=%u error=%u\n",
+                    t.showing,taken,shown,shown ? b->trace.data->view.busyUs/shown:0,taken ? Broker::read(v[NativeStats::SwapUs])/taken:0,
+                    Broker::read(v[NativeStats::QueueUs]),Broker::read(v[NativeStats::QueueMost]),Broker::read(v[NativeStats::Deferred]),
+                    b->p.fallback,S::read(d.unqueued),Broker::read(b->dpu.moves),Broker::read(b->dpu.fail),relit,t.showLost,b->p.error);
+                // 27.3-0.0.22: the clock, with the milliseconds at each row; and frames that took more than 50 ms from the swap to the
+                // end of their copy, with who had the GPU when that was noticed.
+                journal.line("M7 turnip clock level=%u most=%u trying=%u proven=%u heat=%u hottest=%u votes=%u fails=%u busy=%u ms=%u,%u,%u,%u,%u,%u,%u,%u,%u proof=%u full=%u gate=%x\n",
+                    governor.level,top(),ladder.trying,ladder.proven,Broker::read(v[NativeStats::Heat]),Broker::read(v[NativeStats::MostHeat]),
+                    Broker::read(v[NativeStats::Votes]),Broker::read(v[NativeStats::VoteFails]),tunedBusy/1000,
+                    v[NativeStats::LevelMs],v[NativeStats::LevelMs+1],v[NativeStats::LevelMs+2],v[NativeStats::LevelMs+3],v[NativeStats::LevelMs+4],
+                    v[NativeStats::LevelMs+5],upperMs[0],upperMs[1],upperMs[2],ladder.busyMs,ladder.fullMs,t.gated);
+                const unsigned all=__atomic_load_n(&t.longCount,__ATOMIC_ACQUIRE);
+                for (unsigned i=longTold+T::longKept<all ? all-T::longKept:longTold;i!=all;i++) {
+                    const auto &l=t.longs[i%T::longKept];
+                    journal.line("M7 turnip long n=%u at=%u us=%u %s\n",i+1,l.at,l.us,l.who);
+                }
+                longTold=all;
+                if (b->trace.data->stalls) stalled(*b->trace.data->stalls);
+            }
+            // Line by line: the journal drops a line of 768 characters or more.
+            for (size_t at=0;at<n;) {
+                size_t end=at;
+                while (end<n && text[end]!='\n' && end-at<600) end++;
+                journal.line("M7 turnip core %.*s\n",int(end-at),text+at);
+                at=end<n && text[end]=='\n' ? end+1:end;
+            }
+        }
+        journal.flush();
+        return journal.kept();
+    }
+    // The core speaks from any thread, and the journal is the worker's: a line waits here for the worker, and one that comes
+    // before the worker took it is counted only.
+    char heard[100]={};
+    unsigned hearing=0, unheard=0, checksSaid=0, lostSaid=0, longTold=0;
+    void turnipLine(const char *text) {
+        unsigned none=0;
+        if (!__atomic_compare_exchange_n(&hearing,&none,1u,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
+            __atomic_add_fetch(&unheard,1u,__ATOMIC_RELAXED);
+            return;
+        }
+        strlcpy(heard,text,sizeof(heard));
+        __atomic_store_n(&hearing,2u,__ATOMIC_RELEASE);
+    }
+    void turnipHeard() {
+        if (__atomic_load_n(&hearing,__ATOMIC_ACQUIRE)!=2) return;
+        journal.line("M7 turnip says %s (%u more unrecorded)\n",heard,__atomic_exchange_n(&unheard,0u,__ATOMIC_RELAXED));
+        journal.flush();
+        __atomic_store_n(&hearing,0u,__ATOMIC_RELEASE);
+    }
+    // 27.3-0.0.17: every start takes this route, where it is compiled in. 2: CP_APRIV_CNTL is left as it resets, with the
+    // processor's buffers mapped like every other page (rc7: written on a CP that ran, it reset the machine). 1 has it written
+    // before the CP starts, as Linux and upstream have it. 27.3-0.0.16 asked a note on the Data volume, for one start at a time.
+    static constexpr unsigned otherRoute=2;
+    // prepareClock() has waited for the volume. From here on what the journal says is on the disk before the next step begins.
+    __attribute__((noinline)) unsigned takeRoute() {
+        journal.hard=true;
+        journal.line("M7 other wanted=%u\n",otherRoute);
+        journal.flush();
+        return otherRoute;
+    }
+#endif
     // Ask the platform for the documented GPU_INIT_REGS service. No writes
     // to fuse registers, trusted memory or security policy on error.
     bool initPlatform() {
@@ -1211,11 +1390,19 @@ struct Device {
         if (broker->round && !trial.resume) {leave(3);return;}
         if (early && prepareClock()) trial.acd=AcdWanted;
         acd=&trial.acd;acdAcks=&trial.acdAcks;levels=&trial.votes.levels;
+#ifdef SURFACE_TURNIP
+        // The other route. WindowServer and every program learn at once that this service does not open (NativeService.h {4}),
+        // and draw on the CPU: TurnipMetal's driver is loaded only by a program that names it.
+        if (early && !broker->round && (trial.route=takeRoute())) Broker::store(broker->otherRoute,1);
+#endif
         // rc18: a client that asks meanwhile learns that the GPU is on its way
         // (NativeService.h {4}); run() returns when the service has ended.
         if (broker->trace.data) Broker::store(broker->trace.data->native.v[NativeStats::Starting],1);
         surface6::milestone("SurfaceAtGPU");
         bool passed=trial.run(facts);
+#ifdef SURFACE_TURNIP
+        Broker::store(broker->otherRoute,2);
+#endif
         if (broker->trace.data) Broker::store(broker->trace.data->native.v[NativeStats::Starting],0);
         cleanStop=passed && trial.released && trial.restored && trial.cpStopped && trial.halted &&
             trial.slumber && trial.controlRestored && trial.drain.reset==1 && trial.drain.stable>=2 &&

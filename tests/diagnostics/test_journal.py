@@ -59,6 +59,8 @@ inline int vn_rdwr(int, vnode_t v, char *p, int n, uint64_t at, int, int, int, i
     if (f.size() != at) return EIO;
     f.append(p, size_t(n)); *left = 0; return 0; }
 inline int VNOP_FSYNC(vnode_t, int, int) { return 0; }
+inline int pushed, refusal;         // how often the drive was asked to empty its cache, and its answer
+inline int VNOP_IOCTL(vnode_t v, unsigned long what, char *, int, int) { pushed += !v->root && what == F_FULLFSYNC; return refusal; }
 """
 
 

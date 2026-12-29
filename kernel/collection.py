@@ -74,6 +74,29 @@ NET_HEADERS = ROOT / "build/IONetworkingFamily-188"
 NET_PIN = "bb910e2b458939f6b1f53c0fa6907f258b431ea4"
 
 
+TURNIP_STAMP = ROOT / "build/surface-m7/turnipmetal/stamp.json"
+
+
+def turnip_stamp():
+    """27.3-0.0.16: the GPU's other route (drivers/gpu/turnip) is built in when drivers/gpu/turnip/build.py left the stamp of its
+    two upstream trees: beside the trees where the collection is built, and alone on the Mac that checks the collection's record."""
+    return TURNIP_STAMP if TURNIP_STAMP.is_file() and gpu_firmware() else None
+
+
+def turnip():
+    """The module that compiles the other route where the collection is built, or None."""
+    if not turnip_stamp():
+        return None
+    sys.path.insert(0, str(ROOT / "drivers/gpu/turnip"))
+    try:
+        import kernel_objects
+    finally:
+        sys.path.pop(0)
+    if not all((ROOT / tree).is_dir() for tree in kernel_objects.TREES):
+        raise ValueError("the stamp of TurnipMetal's trees is here without them")
+    return kernel_objects
+
+
 def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=False, sam=False):
     if aes_probe and aes_compat:
         raise ValueError("choose one AES profile")
@@ -146,6 +169,10 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
                                    ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h RateDriver.h")):
                 for name in listed.split():
                     result[folder + "/" + name] = kc.digest(ROOT / folder / name)
+            if turnip_stamp():
+                for name in "turnip/SurfaceTurnip.cpp turnip/SurfaceTurnip.h turnip/RingChecks.h turnip/X285Lists.h turnip/kernel_objects.py".split():
+                    result["drivers/gpu/" + name] = kc.digest(ROOT / "drivers/gpu" / name)
+                result["turnip-trees"] = kc.digest(TURNIP_STAMP)
     if desktop:
         result["desktop-identity"] = kc.digest(DESKTOP / "machine.env")
         result["network-headers"] = NET_PIN
@@ -232,6 +259,8 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
         cmd.extend(["-I",str(path),"-isystem",str(WORK/"headers")])
     if unit == "X1ECpuMetal" and tablet and gpu_firmware():
         cmd.extend(["-DSURFACE_M7_PLUGIN=1", "-isystem", str(WORK / "headers")])
+        if turnip():
+            cmd.append("-DSURFACE_TURNIP=1")
     if unit in TABLET and unit != "SurfacePlatform":
         cmd.extend(["-I", str(ROOT / "drivers/touch/i2c-hid/include"),
                     "-isystem", str(WORK / "headers")])
@@ -241,6 +270,8 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
         cmd.append("-DM6_TABLET=1" if unit == "SurfaceDisplay" else "-DSURFACE_2076=1")
         if unit == "SurfaceDisplay" and gpu_firmware(path / "GpuImages.h"):
             cmd.extend(["-DSURFACE_M7=1", "-I", str(path), "-isystem", str(WORK / "headers")])
+            if turnip():
+                cmd.append("-DSURFACE_TURNIP=1")
     if unit == "SurfaceDisplay" and desktop:
         cmd.append("-DX1E_IOMFB_26C60=1")
     if unit == "X1EEthernet":
@@ -272,6 +303,10 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
                 raise ValueError("unexpected compiler command of the display driver")
             sp.run([other.get(arg, arg) for arg in cmd], cwd=record["directory"], check=True)
             objects.append(str(path / (name + ".o")))
+        if "-DSURFACE_TURNIP=1" in cmd:
+            # The other route: upstream's core and rings, and what starts them, as more parts of the same extension.
+            module = turnip()
+            objects.extend(str(o) for o in module.compile(*(ROOT / tree for tree in module.TREES), path / "turnip"))
     if unit == "SurfaceBluetooth":
         c_recipe = recipe.parents[2] / "bsd/DEVELOPMENT/tty.o.json"
         for front in ("X1EBtTty", "X1EBtH4"):

@@ -26,6 +26,11 @@ struct Journal {
     // worker, since XNU has the calling thread draw the text console (rc29).
     // LOUD, the boot argument surface-echo=1, brings that back.
     bool loud = false;
+    // 27.3-0.0.17. HARD: every flush also has the volume bring its own records and the drive's cache to the disk, as fcntl's
+    // F_FULLFSYNC does. Without it a file that is seconds old is not there after a reset: 27.3-0.0.16 lost the journal of the
+    // start it was made for. HARDERROR is the last answer; the lines count as written all the same.
+    bool hard = false;
+    int hardError = 0;
     int previousError = 0;
 #ifdef SURFACE_M7
     bool gpuTrial = false;
@@ -201,6 +206,7 @@ struct Journal {
                 if (!err) {
                     if (!pair) { offset += used; used = 0; }
                     err = VNOP_FSYNC(vp, MNT_WAIT, ctx);
+                    if (!err && hard) hardError = VNOP_IOCTL(vp, F_FULLFSYNC, nullptr, 0, ctx);
                 }
             }
             const int closed = vnode_close(vp, flags, ctx);

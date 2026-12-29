@@ -104,5 +104,17 @@ int main()
     j.flush();
     const std::string &file = disk.files["/System/Volumes/Data/private/var/log/surface-devices-" SURFACE_VERSION ".log"];
     assert(!file.empty() && file.back() == '\n' && !live);
+    // 27.3-0.0.17: on request each flush goes to the disk itself. A volume that refuses that has the lines all the same.
+    assert(!pushed);
+    j.hard = true;
+    text(j, 1);
+    j.flush();
+    assert(pushed == 1 && !j.hardError && j.kept());
+    j.flush();
+    assert(pushed == 1);
+    refusal = ENOTSUP;
+    text(j, 2);
+    j.flush();
+    assert(pushed == 2 && j.hardError == ENOTSUP && j.kept());
     puts("PASS the journal keeps the early boot, writes it once and goes on");
 }

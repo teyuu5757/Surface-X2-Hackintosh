@@ -1,0 +1,74 @@
+SPDX-License-Identifier: MIT
+
+kernel: who has the GPU
+
+For the Surface's journal, when a frame of the desktop takes long: the program whose job the GPU is at, how many jobs are on the rings and
+how many wait for one. And whether the render server is there: its leaving is the first sign of a shutdown, while there is still a volume to
+write to.
+
+--- a/kernel/GpuDevice.h
++++ b/kernel/GpuDevice.h
+@@ -153,6 +153,10 @@
+     void setClock(uint64_t gpu,uint64_t cpu);
+ 
+     size_t describe(char *out,size_t size);
++    /* The owner of the job that has been on its ring longest, in one line. */
++    size_t busyWith(char *out,size_t size);
++    /* A program that is the render server has the GPU open. */
++    bool served();
+     uint64_t wiredBytes() const {return __atomic_load_n(&wired_,__ATOMIC_RELAXED);}
+     GpuSpace &space() {return *config_.space;}
+ 
+--- a/kernel/GpuScheduler.h
++++ b/kernel/GpuScheduler.h
+@@ -78,6 +78,18 @@
+     GpuJob *rewind(bool blame,Replay &replay);
+     template<class F> void eachPending(F f) {for(GpuJob *job=pending_.first;job;job=job->next)f(job);}
+     GpuSpin &completion() {return completion_;}
++    /* Under completion(): the first job of the ring that has had work longest, and how many are on all of them. */
++    const GpuJob *oldest(unsigned *jobs,uint64_t *since) const
++    {
++        const Lane *first=nullptr;
++        *jobs=0;
++        for(const Lane &lane:lanes_) {
++            *jobs+=lane.depth();
++            if(lane.running.first && (!first || lane.busy_since<first->busy_since))first=&lane;
++        }
++        *since=first?first->busy_since:0;
++        return first?first->running.first:nullptr;
++    }
+ 
+ private:
+     GpuRings *rings_=nullptr;
+--- a/kernel/GpuDevice.cpp
++++ b/kernel/GpuDevice.cpp
+@@ -601,6 +601,29 @@
+     if(clocks_++) {clock_drift_=int64_t(zero-clock_zero_);clock_span_=cpu-clock_at_;}
+     clock_zero_=zero;clock_at_=cpu;
+     for(GpuConnection *c=connections_;c;c=c->next)__atomic_store_n(&c->slots.page->clock_zero,zero,__ATOMIC_RELEASE);
++}
++
++size_t GpuDevice::busyWith(char *out,size_t size)
++{
++    char name[sizeof(GpuConnection::name)]="nobody";
++    unsigned jobs=0,line=0;
++    int pid=0;
++    uint64_t since=0;
++    GpuHeld held(lock_);                               /* an owner stays as long as its jobs */
++    scheduler_.eachPending([&](const GpuJob *) {++line;});
++    {
++        GpuHeld completion(scheduler_.completion());
++        if(const GpuJob *job=scheduler_.oldest(&jobs,&since)) {memcpy(name,job->owner->name,sizeof name);pid=job->owner->pid;}
++    }
++    const int n=snprintf(out,size,"%s[%d] for %u ms, %u on the rings, %u in the line",name,pid,
++        since?uint32_t(GpuAbsToNs(GpuNow()-since)/1000000):0u,jobs,line);
++    return n<0?0:size_t(n);
++}
++bool GpuDevice::served()
++{
++    GpuHeld held(lock_);
++    for(const GpuConnection *c=connections_;c;c=c->next)if(c->render_server && c->pid && !c->closed)return true;
++    return false;
+ }
+ 
+ size_t GpuDevice::describe(char *out,size_t size)

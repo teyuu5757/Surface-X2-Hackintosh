@@ -44,6 +44,9 @@ bool makeBroker()
     // power notice at once. rc17 learnt of the native route only after that.
     unsigned route=0;
     if (PE_parse_boot_argn("m7-native",&route,sizeof(route)) && (route==1 || route==2)) b->route();
+#ifdef SURFACE_TURNIP
+    b->drawn=turnip::drawn;
+#endif
     shared=b;
     return true;
 }
@@ -104,6 +107,18 @@ bool SurfaceGPU::start(IOService *provider)
 
 IOReturn SurfaceGPU::callPlatformFunction(const OSSymbol *name,bool wait,void *task,void *security,void *props,void *client)
 {
+#ifdef SURFACE_TURNIP
+    // 27.3-0.0.16: a program opens the GPU on the other route (drivers/gpu/turnip). The accelerator (X1ECpuMetal.cpp), which
+    // IOKit asks, passes what it was asked.
+    if (name && name->isEqualTo("SurfaceTurnipClient")) {
+        if (!task || security || props || client || isInactive()) return kIOReturnBadArgument;
+        // 27.3-0.0.20: the driver of the system's own device. WindowServer asks for it once, and a Mac without one has no desktop:
+        // whoever comes while the GPU starts waits for it. It took 9.5 s from power-on on the Surface.
+        while (!turnip::running() && m7::Broker::read(m7::broker().otherRoute)!=2 && surface6::uptimeMs()<60000 && !isInactive())
+            IOSleep(5);
+        return IOReturn(turnip::client(*static_cast<const turnip::Open *>(task)));
+    }
+#endif
     if (!name || !name->isEqualTo("SurfaceMetalBroker"))
         return IOService::callPlatformFunction(name,wait,task,security,props,client);
     // This service owns the worker and buffers. The accelerator owns its
@@ -124,6 +139,7 @@ void SurfaceGPU::worker(void *arg,wait_result_t)
         gpu->display=PE_parse_boot_argn("m6-board",&board,sizeof(board)) && M6Has(board,M6_DISPLAY);
         gpu->broker=&b;
         gpu->began=self->began;
+        gpu->owner=self;
         gpu->start();
         gpu->finish();
         bool clean=gpu->cleanStop;

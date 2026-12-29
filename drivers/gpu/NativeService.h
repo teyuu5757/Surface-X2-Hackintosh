@@ -554,6 +554,8 @@ template<class Backing> struct NativeService {
             // starts earlier than the service does (SurfaceRoute.h).
             if (q && q->what==4) {
                 if (bridge->trace.data) __atomic_add_fetch(&bridge->trace.data->native.v[NativeStats::Asks],1u,__ATOMIC_RELAXED);
+                // 27.3-0.0.16: on the other route this service never opens, and the caller is not to wait for it.
+                if (Broker::read(bridge->otherRoute)) return native::IOError;
                 const unsigned state=Broker::read(bridge->state);
                 // rc18: Busy while the worker is powering the GPU up (it has not
                 // opened the service yet, and will open it or fail).

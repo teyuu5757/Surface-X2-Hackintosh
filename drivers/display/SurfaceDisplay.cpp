@@ -733,6 +733,26 @@ void SurfaceDisplay::orderFrame(IOSurface *surface)
 }
 #endif
 
+#ifdef SURFACE_M7
+// 27.3-0.0.20. On the GPU's other route (Broker::drawn) WindowServer swaps a
+// frame when its commands are submitted, and IOSurface's fences know nothing of
+// the GPU: as upstream's display (NativeGopDisplay.cpp, waitGpu) the frame is
+// read when the GPU has written it. A second is far more than a frame takes. A
+// picture that is not done by then is shown as it is, or a desktop that changes
+// no more would keep the frame before.
+static void awaitGpu(m7::Broker &broker, const void *surface)
+{
+    auto *drawn = __atomic_load_n(&broker.drawn, __ATOMIC_ACQUIRE);
+    if (!drawn || !surface) return;
+    uint64_t from, to, ns;
+    clock_get_uptime(&from);
+    const bool done = drawn(surface, 1000000000ull);
+    clock_get_uptime(&to);
+    absolutetime_to_nanoseconds(to - from, &ns);
+    surface6::displayStats.wait(unsigned(ns / 1000), done);
+}
+#endif
+
 // Each prepared IOSurface is read only while the family owns the swap.
 // Both mappings are released before reporting completion to the client.
 struct SurfaceLayer {
@@ -748,7 +768,11 @@ struct SurfaceLayer {
     {
         if (pixels.bytes) return true;
         if (!memory || map) return false;
-        map = memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly);
+        // 27.3-0.0.21: through the CPU's caches. WindowServer's surfaces are write-combined, and a mapping of the same kind was read at
+        // 168 MB/s (27.3-0.0.20, measured: 132 ms a frame). The GPU's writes are snooped on the route that needs this (GpuSpace.h).
+        // Upstream's display does the same (NativeGopDisplay.cpp, surfaceBytes), and takes the plain mapping where this is refused.
+        map = memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly | kIOMapCopybackCache);
+        if (!map) map = memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly);
         if (!map || !map->getVirtualAddress() || map->getLength() < span) return false;
         pixels.bytes = reinterpret_cast<const uint8_t *>(map->getVirtualAddress()) + start;
         return true;
@@ -848,6 +872,7 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
         auto *image = at<IOSurface *>(request, kMainSurface + 8);
         cursorReady = !image || cursor.open(image, scan.cursorMax, scan.cursorMax);
 #ifdef SURFACE_M7
+        awaitGpu(transfers, image);
         if (scan.layer) scan.layer->recordSwap(image!=nullptr,cursorReady);
 #endif
         // Cursor coordinates are unaligned in the pinned swap layout.
@@ -873,13 +898,18 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
     transfers.surfaceID=mainReady ? ioSurfaceID(desktop):0;
     bool queued = false;
     if (mainReady) {
-        orderFrame(desktop);
+        // On the other route the copy is a job behind what draws the frame.
+        if (!transfers.other()) orderFrame(desktop);
         if (!main.pixels.bytes) {
             queued = scan.presentQueued(main.pixels, cursorReady ? &cursor.pixels : nullptr);
             // Not this time: the CPU's view, and the way of every other frame.
             if (!queued && !main.reach()) mainReady = false;
+            if (!queued && transfers.other()) surface6::DisplayStats::add(surface6::displayStats.unqueued);
         }
-        if (!queued) transfers.finishNative();
+        if (!queued) {
+            transfers.finishNative();
+            awaitGpu(transfers, desktop);
+        }
         else if (flipTimer) flipTimer->setTimeoutUS(400);
     }
     scan.present(mainReady ? &main.pixels : nullptr, cursorReady ? &cursor.pixels : nullptr, x, y, queued);

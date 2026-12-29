@@ -19,6 +19,8 @@ if ID != re.sub(r"[.-]", "_", VERSION):
     raise ValueError("SURFACE_VERSION_ID does not belong to SURFACE_VERSION")
 # The two Metal plug-ins, as bundles, programs and the start of their class.
 METAL, NATIVE = "SurfaceMetal_" + ID, "SurfaceNative_" + ID
+# 27.3-0.0.20: TurnipMetal's driver bundle where Metal looks for it.
+TURNIP = "SurfaceTurnip_" + ID
 TITLE = "Surface X2 Hackintosh " + VERSION
 
 if __name__ == "__main__":

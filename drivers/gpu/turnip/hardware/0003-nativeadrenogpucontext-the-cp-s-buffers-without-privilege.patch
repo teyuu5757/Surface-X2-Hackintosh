@@ -1,0 +1,58 @@
+SPDX-License-Identifier: MIT
+
+NativeAdrenoGpuContext: the CP's buffers without privilege, where asked
+
+On the Surface the first submission after CP_APRIV_CNTL was written reset the machine (rc7, on a CP that already ran, with
+pages mapped without privilege). Linux and upstream write it before the CP starts, and so does the Surface's start by default;
+this is the other way, to tell the two apart on the device: the register is left as it resets, and the CP's buffers are mapped
+as every other page is.
+
+diff --git a/adreno830/NativeAdrenoGpuContext.cpp b/adreno830/NativeAdrenoGpuContext.cpp
+index 5766f75..e5f2c38 100644
+--- a/adreno830/NativeAdrenoGpuContext.cpp
++++ b/adreno830/NativeAdrenoGpuContext.cpp
+@@ -47,10 +47,11 @@ IOReturn NativeAdrenoGpuContext::mapBuffers()
+     IOReturn status=space_.reserveAt(&null_,0,GpuNullBytes);
+     if(!status)status=space_.fill(&null_,zeros_,{ArmSmmu4KRead,false});
+     if(!status)status=space_.reserveAt(&gmem_,GpuGmemIova,GpuGmemBytes);
++    const unsigned kept=unprivileged_?~unsigned(ArmSmmu4KPrivileged):~0u;
+     for(unsigned i=0;!status && i<GpuBufferCount;++i) {
+         const Layout layout=layoutOf(i);
+         status=space_.reserveAt(&ranges_[i],layout.iova,layout.bytes);
+-        if(!status)status=space_.map(&ranges_[i],buffers_[i],{layout.permissions,false});
++        if(!status)status=space_.map(&ranges_[i],buffers_[i],{layout.permissions&kept,false});
+     }
+     return status;
+ }
+@@ -61,7 +62,7 @@ IOReturn NativeAdrenoGpuContext::bringUp(const NativeAdrenoGpuContextConfig &con
+     const NativeAdrenoSmmuProgrammer *programmer=config.programmer;
+     if(!programmer || config.slot>127 || config.lpac_slot>127 || config.slot==config.lpac_slot || config.sid==config.lpac_sid ||
+         config.sid>0x7fff || config.lpac_sid>0x7fff)return kIOReturnBadArgument;
+-    used_=true;
++    used_=true;unprivileged_=config.unprivileged;
+     output_bits_=report->output_bits=NativeAdrenoSmmuOutputBits(programmer->id2);
+     if(!output_bits_ || smmuInputBits(programmer->id2)<GpuInputBits)return report->status=kIOReturnUnsupported;
+     uint64_t root=0;
+diff --git a/adreno830/NativeAdrenoGpuContext.h b/adreno830/NativeAdrenoGpuContext.h
+index c28a209..0778b08 100644
+--- a/adreno830/NativeAdrenoGpuContext.h
++++ b/adreno830/NativeAdrenoGpuContext.h
+@@ -47,6 +47,9 @@ struct NativeAdrenoGpuContextConfig {
+     unsigned bank,asid;             /* CB0, 1 */
+     unsigned slot,lpac_slot;        /* the surveyed GPU and LPAC slots (preferred 0 and 3) */
+     uint16_t sid,lpac_sid;          /* 0, 1 */
++    /* The CP reaches its buffers without privilege, as it does while CP_APRIV_CNTL is left as it resets: every program's commands can
++     * then reach them too. */
++    bool unprivileged;
+ };
+ class NativeAdrenoGpuContext final {
+     GpuMemory zeros_,buffers_[GpuBufferCount];         /* zeros_: TTBR1's table and what null reads */
+@@ -54,7 +57,7 @@ class NativeAdrenoGpuContext final {
+     NativeAdrenoSmmuContext smmu_;
+     GpuSpace space_;
+     unsigned output_bits_=0;
+-    bool used_=false;
++    bool used_=false,unprivileged_=false;
+     IOReturn allocateBuffers();
+     IOReturn mapBuffers();
+ public:

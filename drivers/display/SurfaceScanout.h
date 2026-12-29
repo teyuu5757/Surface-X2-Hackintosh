@@ -309,7 +309,8 @@ struct SurfaceScanout {
     // that draw it, and does not wait. No pointer to its pixels is needed.
     bool presentQueued(const Pixels &frame, const Pixels *pointer)
     {
-        if (!broker || !ready || !gpuShadow || !frame.source.memory) return false;
+        // On the GPU's other route the first frame is the CPU's, and that is all it takes: no copy has to be proven before.
+        if (!broker || !ready || (!gpuShadow && !broker->other()) || !frame.source.memory) return false;
 #ifdef M6_TABLET
         if (turns) return false;
 #endif

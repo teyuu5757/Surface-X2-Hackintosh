@@ -8,6 +8,9 @@
 #undef M7_KERNEL
 #include "GpuMetal.h"
 #include "GpuNative.h"
+#ifdef SURFACE_TURNIP
+#include "turnip/SurfaceTurnip.h"
+#endif
 
 namespace m7 {
 enum Stage : unsigned {
@@ -223,6 +226,7 @@ template<class IO, class Pool> struct Trial {
     unsigned prevRange=0, prevDebug=0, prevFence=0, prevCounter=0;
     bool configured=false, armed=false, controlRestored=true;
     bool firmware=false, ready=false, oob=false, engine=false, mapped=false, commands=false;
+    bool otherServes=false;     // the other route runs (turnipServe): the GPU's bank is not this driver's
     unsigned initWords=0, tail=0;
     bool durable=true, cpStopped=true, slumber=true, halted=true, released=false;
     Trial(IO &bus,Pool &pool,Images files) : io(bus), mem{pool},domain{bus},power{bus},images(files) {}
@@ -246,6 +250,9 @@ template<class IO, class Pool> struct Trial {
         if (!mapped) return true;
         global|=domain.read(0x48);
         for (unsigned i=0;i<2;i++) {
+            // 27.3-0.0.22: a vote looks here too, and on the other route the GPU's bank is the core's: turnipServe() finds a program's
+            // page fault there in its next round, and goes on.
+            if (i==Gfx && otherServes) continue;
             if (!domain.capture(i,mem,faults[i])) continue;
             if (i==Gfx && clientFault(faults[i])) {domain.forget(i,faults[i]);continue;}
             mmuFault|=faults[i].error();
@@ -2029,6 +2036,306 @@ template<class IO, class Pool> struct Trial {
         layer->publish(CursorLayer::Closed);
         return ok && checkRecovery();
     }
+#ifdef SURFACE_TURNIP
+    // 27.3-0.0.16. The other route, since 27.3-0.0.17 the one of every start (GpuDriver.h): TurnipMetal's kernel core on four
+    // rings (drivers/gpu/turnip/SurfaceTurnip.h). The GPU is powered, the GMU runs and both SMMU banks are bound as before;
+    // where runRing() would begin, this does. ROUTE 1 has CP_APRIV_CNTL written before the CP starts, as Linux and upstream
+    // have it, and 2 leaves it as it resets. The display stays with the CPU: nothing here opens the Broker.
+    unsigned route=0;
+    turnip::Report other{};
+    unsigned otherFaults=0, otherRounds=0, otherEnd=0, otherSaid=0;
+    // The registers of the groups that did not read as they had been written: before the CP started, when it had, and after a
+    // second write; the first of them (its pipe above bit 16) with what it read as.
+    unsigned unset[3]{}, unsetAt=0, unsetRead=0;
+    // What runRing() does before it has a ring (Inspect, BusReady, Program), in its order and with its checks. Then the groups of
+    // registers that every client of the old route got before its first frame (nativeStage, GpuNative.h): there on a CP that
+    // ran, here before it starts, where a8xx_hw_init and upstream write them. Neither reads one back, and the old route only
+    // counts what does not read as written: RB_CMP_NC_MODE_CNTL, 6 for 0x20006, in every start since rc9. 27.3-0.0.16 ended the
+    // start for it. Now it is counted here too, and turnipNormal() looks again. EACH gets the pipe, the register and its value.
+    template<class F> bool turnipGroups(bool privileged,F each) {
+        for (unsigned which=3;which<=nativeStageCount;which++) {
+            // Stage 7 is CP_APRIV_CNTL: after the CP had started, rc7 reset the machine with it.
+            if (!(nativeStagesDefault>>which&1) && !(privileged && which==nativeStageSkipped)) continue;
+            const bool late=which>=10;
+            const unsigned from=late ? nativeLateStage[which-10]:nativeStageRegs[which-3];
+            const unsigned to=late ? nativeLateStage[which-9]:nativeStageRegs[which-2];
+            for (unsigned i=from;i<to;i++) {
+                const auto &r=late ? nativeLateRegs[i]:nativeRegs[i];
+                if (!onPipe(r.pipe,[&] {each(r.pipe,r.reg,r.value);return true;})) return false;
+            }
+        }
+        // 27.3-0.0.18: what Linux writes for this GPU besides (x285_nonctxt_regs, and RBBM_PERFCTR_CNTL in a8xx_hw_init), and the old
+        // route never has: the streams of LPAC, the bus's priorities, a clock gate's delay, the performance counters.
+        constexpr unsigned rest[][2]={{0x814,0x101},{0x8,0x22122212},{0x9d,0x40},{0x460,1},{0x500,1},{0xae0f,0x3f}};
+        return onPipe(0,[&] {for (const auto &r:rest) each(0,r[0],r[1]);return true;});
+    }
+    bool turnipReads(unsigned when,unsigned pipe,unsigned reg,unsigned value) {
+        const unsigned got=io.rd(reg);
+        if (got==value) return true;
+        if (!unset[0] && !unset[1] && !unset[2]) {unsetAt=pipe<<16|reg;unsetRead=got;}
+        ++unset[when];
+        return false;
+    }
+    bool turnipPrepare(bool privileged) {
+        phase=Inspect;
+        initialRead=io.rd(0x806); initialWrite=io.rd(0x807);
+        secure=io.rd(0xf400); irqMask=io.rd(0x62);
+        if (!snapshot(Entry) || cp.mode!=secure || initialRead || initialWrite || irqMask ||
+            io.rd(0x800) || io.rd(0x801) || !mem.verify()) return false;
+        phase=BusReady;
+        io.wr(0x3c45,0);
+        if (!wait(0x3c45,~0u,0)) return false;
+        io.wr(0xa,0);
+        if (!wait(0xa,~0u,0)) return false;
+        phase=Program;
+        address(0xf08,0x4000000); address(0xae10,0x4000000);
+        if (!initCaches()) return false;
+        if (!turnipGroups(privileged,[&](unsigned pipe,unsigned reg,unsigned value) {
+            io.wr(reg,value);
+            // CP_APRIV_CNTL is taken as written, as on the old route.
+            if (reg!=0x84d) turnipReads(0,pipe,reg,value);
+        })) return false;
+        phase=StartCp;
+        return healthy() && memoryOK();
+    }
+    // normalMode() and configureColor() without what they check of the old ring: out of the mode the CP comes up in (this
+    // platform has no ZAP image), then the GMEM's end, which belongs behind that.
+    bool turnipNormal() {
+        phase=ModeCheck;
+        cp.mode=io.rd(0xf400);
+        if (cp.mode>secure || io.rd(0xf802) || io.rd(0xf803) || io.level()!=2 || !idle()) return false;
+        phase=ModeReadback;
+        if (cp.mode==1) {
+            transition=1;
+            io.wr(0xf400,0);
+        }
+        if (!wait(0xf400,~0u,0,100) || !idle()) return false;
+        // On a CP that runs, in this mode and idle, all but that one have read back on the Surface; the last six were never written.
+        if (!turnipGroups(false,[&](unsigned pipe,unsigned reg,unsigned value) {
+            if (turnipReads(1,pipe,reg,value)) return;
+            io.wr(reg,value);
+            turnipReads(2,pipe,reg,value);
+        })) return false;
+        phase=Verified;
+        if (!onRenderPipe([&]() {
+            priorLimit=io.rd(0x8e09);
+            if (priorLimit==~0u || priorLimit==0xdeafbead) return false;
+            io.wr(0x8e09,gmemLimit);
+            limit=io.rd(0x8e09);
+            return limit==gmemLimit;
+        })) return false;
+        turnipGate();
+        return healthy();
+    }
+    // 27.3-0.0.23. The hardware's clock gating: blocks of the GPU without work get no clock. Linux switches it on as the last step
+    // of the GPU's start (a8xx_gpu.c, a8xx_set_hwcg, with the values for the X2-85 and its smaller sibling, which is this chip:
+    // read as a specification), and so does upstream's driver for its tablet (A830Cp::enableHwcg). Nobody did here until now: every
+    // block ran all the time, at 1350 MHz too. GATED: what the transfer's status read, with bit 31 once the override is off;
+    // where the transfer does not end the clocks stay on, as in Linux.
+    unsigned gated=0;
+    void turnipGate() {
+        io.wr(0x10b,0x702);
+        io.wr(0x23b09,0); io.wr(0x23b0a,0x110111); io.wr(0x23b0b,0x55555);
+        io.wr(0x9a,1); io.wr(0x9b,1); io.wr(0x9c,1);
+        for (unsigned i=0;i<10 && !((gated=io.rd(0x9f))&1);i++) io.delay(1);
+        if (!(gated&1)) return;
+        io.wr(0x9a,0);
+        gated|=1u<<31;
+    }
+    // 27.3-0.0.21: the desktop's frames, as the native route has had them since rc22 (MetalBridge.h, presentNative): the GPU copies a
+    // frame to the one of two pictures that is not on the screen, and the display engine changes over between two refreshes. Of that
+    // route's gate only what the display calls is here; its clients never get that far (NativeService.h answers them by otherRoute).
+    // Everything runs under the lease of the Broker.
+    // 27.3-0.0.22: the frames that took long, for the journal (GpuDriver.h). The display's thread writes one and then counts it.
+    static constexpr unsigned longKept=32;
+    struct Long {unsigned at,us;char who[88];} longs[longKept]{};
+    unsigned longCount=0, longSince=0;
+    // A row of the frequency table, as nativeVote(). Of the service's thread.
+    unsigned otherVote(unsigned level) {
+        if (!level || level>votes.levels) return 1;
+        unsigned vote[]={0,1,level,votes.bwOf[level]};
+        const unsigned kept=acks;
+        const bool ok=exchange(30,vote,4);
+        acks=kept;
+        return ok ? 0:2;
+    }
+    enum : unsigned { NotShown, Tried, Showing };
+    unsigned showing=NotShown, showCode=0, showLost=0;
+    unsigned otherPoll() {
+        auto &view=nativeView();
+        if (!view.scan || Broker::read(view.scanned)) return screen->p.error ? 3:0;
+        const int there=turnip::shown();
+        if (there<0) return otherLost();
+        const unsigned took=io.ticks()-view.since;
+        auto &slow=longs[longCount%longKept];
+        if (took>=50000 && longSince!=view.since) {
+            longSince=view.since;
+            slow.at=io.ticks();slow.us=0;
+            slow.who[0]=0;
+            turnip::busyWith(slow.who,sizeof(slow.who));
+        }
+        if (there) {
+            if (longSince==view.since) {slow.us=took;__atomic_store_n(&longCount,longCount+1,__ATOMIC_RELEASE);}
+            view.busyUs+=took;
+            Broker::store(view.since,0);
+            Broker::store(view.scanned,1);
+        }
+        return 0;
+    }
+    // From here on the CPU copies.
+    unsigned otherLost() {
+        ++showLost;
+        screen->p.error=60;
+        return 3;
+    }
+    unsigned otherDrain() {
+        auto &view=nativeView();
+        for (unsigned i=0;view.scan && !Broker::read(view.scanned);i++) {
+            if (const unsigned code=otherPoll()) return code;
+            if (Broker::read(view.scanned)) break;
+            // A second, as the display waits for a picture it reads itself.
+            if (i>=1000) return otherLost();
+            io.pause(1);
+        }
+        return 0;
+    }
+    unsigned otherScan(const FrameSource &src,unsigned slot) {
+        if (screen->p.error) return 3;
+        const unsigned code=turnip::show(src.memory,src.offset,slot);
+        if (code==turnip::ShowLost) return otherLost();
+        if (code) return code;
+        auto &view=nativeView();
+        Broker::store(view.scanned,0);
+        const unsigned now=io.ticks();
+        Broker::store(view.since,now ? now:1);
+        return 0;
+    }
+    static unsigned otherRefuse(void *) {return 2;}
+    static constexpr NativeGate otherGate{otherRefuse,
+        [](void *,uint64_t,unsigned,unsigned,uint64_t (*)(void *,unsigned),void *) {return 2u;},
+        [](void *,uint64_t,unsigned) {return 2u;},[](void *,const NativeCall *,unsigned,unsigned *) {return 2u;},
+        [](void *,unsigned) {return 2u;},[](void *,unsigned) {return 2u;},
+        [](void *o) {return static_cast<Trial *>(o)->otherPoll();},[](void *o) {return static_cast<Trial *>(o)->otherDrain();},
+        [](void *o,const FrameSource &src,unsigned slot) {return static_cast<Trial *>(o)->otherScan(src,slot);},
+        [](void *o) {Broker::store(static_cast<Trial *>(o)->nativeView().scanned,0);return 0u;},[](void *,unsigned) {return 2u;},
+        [](void *,unsigned,uint64_t,unsigned,unsigned,uint64_t (*)(void *,unsigned),void *) {return 2u;},
+        [](void *,unsigned,uint64_t,unsigned) {return 2u;},[](void *,unsigned,const NativeCall *,unsigned,unsigned *) {return 2u;},
+        [](void *,unsigned) {return 2u;}};
+    // Once the display is lit and its engine looked at (GpuDriver.h, attach): its pictures become the GPU's, and the display's thread
+    // may use them. Until then, and where any of it fails, the CPU copies.
+    void turnipShow() {
+        auto *b=io.liveBroker();
+        if (showing==Tried || !b || !b->trace.data || !b->console || !io.lit(*b) || showing==Showing) return;
+        showing=Tried;
+        showCode=Broker::read(b->state)!=Broker::Cold ? ~0u:turnip::showOpen(b->dpu.base,panelWidth,panelHeight,packedRow);
+        if (!showCode) {
+            screen=b;
+            b->context=this;
+            b->now=[](void *o) {return static_cast<Trial *>(o)->io.ticks();};
+            // Asked for by nativeReady(), and never called: present(), erase() and compose() refuse on this route.
+            b->run=[](void *,Job,Shape) {return false;};
+            // What the native route finds out with its first two frames: a surface can be read where it is, and through the caches.
+            b->p.verifiedSource=b->p.verifiedWB=1;
+            b->trace.data->view={};
+            b->trace.data->gate=&otherGate;
+            Broker::store(b->trace.data->nativeDesktop,1);
+            showing=Showing;
+            Broker::store(b->state,Broker::Open);
+        }
+        io.recordShow(*this);
+    }
+    // Before the GPU goes: no copy is under way, and the display's thread starts none.
+    void turnipHide() {
+        if (showing!=Showing) return;
+        Broker::store(screen->closing,1);
+        while (!screen->detach()) io.pauseLayer();
+        Broker::store(screen->trace.data->nativeDesktop,0);
+        showing=Tried;
+        screen=nullptr;
+    }
+    // The service thread stands in for the interrupts this driver does not take. A page fault of a program's is the core's to
+    // deal with; one of the GMU's, or the GMU's own alarm, ends the service.
+    bool turnipServe() {
+        unsigned said=io.ticks();
+        otherServes=true;
+        for (;;otherRounds++) {
+            if (io.leaving()) {otherEnd=1;break;}
+            if (!turnip::round()) {otherEnd=2;break;}
+            io.turnipHeard();
+            if (domain.capture(Gfx,mem,faults[Gfx])) {
+                if (++otherFaults<=8) durable=io.trap(stage,Gfx,faults[Gfx]) && durable;
+                if (faults[Gfx].valid) turnip::faulted(uint64_t(faults[Gfx].hi)<<32|faults[Gfx].lo);
+                domain.forget(Gfx,faults[Gfx]);
+            }
+            global|=domain.read(0x48);
+            if (domain.capture(Micro,mem,faults[Micro])) {
+                mmuFault|=faults[Micro].error();
+                durable=io.trap(stage,Micro,faults[Micro]) && durable;
+            }
+            if (mmuFault || global || !healthy()) {otherEnd=3;break;}
+            turnipShow();
+            io.turnipTune(*this);
+            // What the core says of itself: every ten seconds in the first minute, every minute after.
+            const unsigned now=io.ticks();
+            if (now-said>=(otherSaid<6 ? 10000000u:60000000u)) {
+                said=now;++otherSaid;
+                io.recordTurnip(*this,turnip::Running,otherRounds);
+            }
+            io.pause(turnip::pending() ? 1:4);
+        }
+        turnipHide();
+        io.turnipCool(*this,otherEnd!=1);
+        otherServes=false;
+        turnip::stop();
+        durable=io.recordTurnip(*this,turnip::Stopped,otherEnd) && durable;
+        return otherEnd==1;
+    }
+    bool turnipRun() {
+        if (!mark(Engine)) return false;
+        using T=Trial;
+        turnip::Setup s{};
+        s.bus={this,
+            [](void *c,uint32_t at) -> uint32_t {return static_cast<T *>(c)->io.rd(at);},
+            [](void *c,uint32_t at,uint32_t value) {static_cast<T *>(c)->io.wr(at,value);},
+            [](void *c,uint32_t at) -> uint32_t {return static_cast<T *>(c)->domain.read(at);},
+            [](void *c,uint32_t at,uint32_t value) {static_cast<T *>(c)->domain.put(at,value);},
+            [](void *c,uint32_t at,uint64_t value) {static_cast<T *>(c)->io.mmuWide(at,value);},
+            [](void *c,uint32_t us) {static_cast<T *>(c)->io.delay(us);},
+            [](void *c,bool privileged) {return static_cast<T *>(c)->turnipPrepare(privileged);},
+            [](void *c) {return static_cast<T *>(c)->turnipNormal();},
+            [](void *c) {T *t=static_cast<T *>(c);return t->healthy() && t->memoryOK();},
+            [](void *c,uint32_t step,uint64_t value) {
+                T *t=static_cast<T *>(c);
+                // From here on the microcode may run, and shutdown() has to halt it.
+                if (step>=turnip::Engine) t->engine=true;
+                t->durable=t->io.recordTurnip(*t,step,value) && t->durable;
+            },
+            [](void *c,const char *line) {static_cast<T *>(c)->io.turnipLine(line);}};
+        s.id0=domain.id0; s.id1=domain.id1; s.id2=domain.id2; s.contexts=domain.cb;
+        s.bank=Gfx; s.asid=Gfx+1;
+        // Domain::bind gave its first two free slots to streams 0 and 1, the GPU's and LPAC's, both on the GPU's bank.
+        s.slot=domain.slots[0]/4; s.lpacSlot=domain.slots[1]/4;
+        s.sqe=images.sq+1; s.aqe=images.aq+1; s.sqeBytes=images.sqSize-4; s.aqeBytes=images.aqSize-4;
+        s.privileged=route==1;
+        // What NativeService.h has told Turnip of this GPU since rc8: Mesa's id of it (shader_abi.h of drivers/gpu/turnip has
+        // the same), the GMEM as measured, the layout of stage 10. The shader cores are Mesa's count for the X2-85.
+        s.chip=0x44070031; s.gmemBytes=gmem; s.gmemBase=0x4000000; s.trapBase=0x1fffffffff000ull;
+        s.highestBankBit=layout::highestBankBit;
+        s.swizzle=(layout::level2Off ? 0:2)|(layout::level3Off ? 0:4);
+        s.ubwc=5; s.macrotile=1; s.cores=6;
+        s.compressor=layout::compressor; s.caches=cacheControl;
+        // Upstream's default for its tablet (board/Sm8750Gpu.h): three quarters of the memory, 2 GiB left over, 4 GiB at least.
+        const uint64_t all=io.memoryBytes()>>20, most=all*3/4, spare=all>2048 ? all-2048:0;
+        const uint64_t cap=(most<spare ? most:spare)/256*256;
+        s.budget=(cap<4096 ? 4096:cap)<<20;
+        s.service=io.service();
+        const unsigned code=turnip::start(s,other);
+        durable=io.recordTurnip(*this,turnip::Idle,code) && durable;
+        // Stopped before shutdown() takes the GPU's power, whatever the start had reached.
+        if (code) turnip::stop();
+        return !code && turnipServe();
+    }
+#endif
     bool execute(unsigned facts) {
         el=io.level();
         if (!mark(Evidence) || facts!=M7_REQUIRED || el!=2 ||
@@ -2044,6 +2351,9 @@ template<class IO, class Pool> struct Trial {
         mapped=true;
         if (domain.id0!=0x7c017e19 || domain.id1!=0x40000019 || domain.id2!=0x5522) return false;
         if (!mark(Firmware) || !startMicro()) return false;
+#ifdef SURFACE_TURNIP
+        if (route) return turnipRun();
+#endif
         return runRing() && rasterize();
     }
     void recordDrain(unsigned event) {

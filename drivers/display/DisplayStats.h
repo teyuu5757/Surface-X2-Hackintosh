@@ -11,6 +11,10 @@ struct DisplayStats {
     unsigned ticks, frames, layers, compressed, empty, reused, on, off;
     unsigned slow, peak;        // frames that took 16.7 ms or more, and the longest, us
     uint64_t spent;             // on frames, us
+    // 27.3-0.0.20: waits for the GPU to end a picture before it is read (part of the time of a frame), and those it did not end in time.
+    unsigned waits, waitPeak, late;
+    unsigned unqueued;          // 27.3-0.0.21: frames the GPU could have copied and did not take
+    uint64_t waited;            // us
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_RELAXED); }
     static void add(unsigned &v) { __atomic_fetch_add(&v, 1u, __ATOMIC_RELAXED); }
@@ -23,6 +27,18 @@ struct DisplayStats {
         if (us > peak) __atomic_store_n(&peak, us, __ATOMIC_RELAXED);
         if (lossless) add(compressed);
         add(frames);
+    }
+    void wait(unsigned us, bool done)
+    {
+        __atomic_fetch_add(&waited, uint64_t(us), __ATOMIC_RELAXED);
+        if (us > waitPeak) __atomic_store_n(&waitPeak, us, __ATOMIC_RELAXED);
+        if (!done) add(late);
+        add(waits);
+    }
+    unsigned meanWait() const
+    {
+        const unsigned n = read(waits);
+        return n ? unsigned(__atomic_load_n(&waited, __ATOMIC_RELAXED) / n) : 0;
     }
     unsigned mean() const
     {
