@@ -18,6 +18,19 @@
 
 ---
 
+这不是虚拟机。Surface 用自己的 UEFI 启动苹果开源的 XNU 内核，再由我们的驱动直接操作硬件。现在可以从外接固态硬盘启动到 macOS 桌面，画面由 GPU 绘制，120 Hz 下拖动窗口平均 119.7 帧。触控、亮度、电池和 Wi-Fi 可用。
+
+这是只在一台测试机上开发的项目，还没有睡眠、声音和摄像头，请不要装在你要用的电脑上。
+
+| | |
+| --- | --- |
+| **测试机** | Surface Pro 13 英寸第 12 版（SKU 2076）· 骁龙 X2 Elite、Adreno X2-85、16 GB |
+| **macOS** | 27.3（26C60） |
+| **当前版本** | `27.3-0.1.2`：修好了整机突然重启，2026-12-30 在 Surface 上确认 |
+
+> [!CAUTION]
+> `27.3-0.0.21` 到 `27.3-0.1.1`，在 GPU 被占满一秒以上时可能突然重启。不要用它们运行 SurfaceTurnip、游戏或其他长时间占满 GPU 的程序。
+
 ## 设备路线图
 
 | 设备 | 状态 |
@@ -26,17 +39,7 @@
 | Surface Pro，X2 Plus | 计划中 |
 | 其他骁龙 X2 Surface 设备 | 考虑中 |
 
-下面的内容都针对第一款。现在的代码是为它写的，也只在它上面测试过。请不要拿到其他机型上尝试。
-
-## 目前进展
-
-这不是虚拟机：XNU 由 Surface 自己的 UEFI 启动，直接驱动硬件。现在可以从外接固态硬盘启动到 macOS 桌面。访达、程序坞和普通应用都由 Adreno GPU 绘制，触控、亮度、电池和 Wi-Fi 可用。这是只在一台测试机上开发的项目，还没有睡眠、声音和摄像头，请不要装在你要用的电脑上。
-
-| | |
-| --- | --- |
-| **测试机** | Surface Pro 13 英寸第 12 版（SKU 2076）· 骁龙 X2 Elite、Adreno X2-85、16 GB |
-| **macOS** | 27.3（26C60） |
-| **最新版本** | `27.3-0.0.23`：2026-12-29 在 Surface 上运行过约 4 分半钟，很流畅，没有死机，GPU 测试程序的 360 个用例全部通过（其中 26 个因不支持而跳过）。GPU 频率随负载在 310 到 1350 MHz 之间调节，120 Hz 下拖动窗口平均 119.5 帧。睡眠后还不能恢复。不要使用 `27.3-0.0.22`，GPU 满载时会让整机复位 |
+代码是为第一款写的，也只在它上面测试过。请不要拿到其他机型上尝试。
 
 ## 现在能用什么
 
@@ -45,31 +48,55 @@
 | 功能 | 状态 | 说明 |
 | --- | --- | --- |
 | 启动 | 可用 | 从外接三星 T5 启动。内核启动后 33–38 秒点亮屏幕 |
-| 处理器和内存 | 可用 | 12 个核心全部运行。16 GB 内存中 macOS 能用 12 GB。按负载和温度自动调频，两组核心最高 3.42 和 4.03 GHz，已实测两次启动 |
-| 图形 | 可用，偶有停顿 | WindowServer 和应用都用 GPU，按负载和温度调频，最高 1350 MHz。见[拖动窗口](#拖动窗口) |
+| 处理器和内存 | 可用 | 12 个核心全部运行。16 GB 内存中 macOS 能用 12 GB。按负载和温度自动调频，两组核心最高 3.42 和 4.03 GHz |
+| 图形 | 可用 | 桌面和应用都用 GPU，按负载和温度在 310–1350 MHz 之间调频。见[图形性能](#图形性能) |
 | 内置屏幕 | 可用 | 2880 × 1920，120 Hz 或 60 Hz，可在系统设置里选择 |
 | 触控 | 可用 | macOS 把它当作内置显示器的触摸屏，支持多指。双指手势和旋转后的位置没单独测过，触控笔没测过 |
-| Safari | 可用 | 网页由 GPU 绘制。显示大网页时显存地址会用满，部分内容可能缺失 |
+| Safari | 可用 | 网页由 GPU 绘制。换到现在的 GPU 驱动后，没有逐项检查过网页的显示 |
 | 亮度 | 可用 | rc32 改过驱动后，还没有再次确认手动调节 |
 | 电池和温度 | 可用 | 显示电量和是否接通电源。续航没测过 |
-| Wi-Fi | 可用 | 能搜索和加入网络。`27.3-0.0.2` 修复了开机后常常不自动连接的问题，之后几次启动都自动连上了。长时间传输没测过 |
+| Wi-Fi | 可用 | 能搜索和加入网络，开机后自动连接。长时间传输没测过 |
 | 蓝牙 | 部分可用 | 能收到附近设备的广播，搜索能收到设备回应。配对没测过 |
 | USB | 部分可用 | 启动盘，以及另一个接口上经集线器连接的鼠标。键盘没测过 |
 
 **还不能用：** 睡眠和唤醒、扬声器和麦克风、摄像头、内置固态硬盘、键盘盖和触控板、自动旋转、外接显示器、USB4、视频硬件解码、NPU。声音和摄像头的早期工作在单独的分支上，没有合并。
 
-### 拖动窗口
+### 已知问题
 
-用 [`SurfaceDrag`](diagnostics/drag.m) 测量，它会自动移动一个窗口 15 秒。
+- **睡眠后不能恢复。** 牵涉的部件太多，等其他硬件都适配好再做。现在系统设为不自动睡眠，请不要手动让它睡眠。
+- **GPU 只能用一个命令环，待解决。** 切换命令环会让 41 个寄存器变成 0，之后画的内容全是空的，原因不明。所有程序因此排在一个队伍里：很重的任务会挡住桌面，GPU 卡住后也不能单独恢复。
+- **偶尔短暂停顿。** 多数出现在别的程序正占用 GPU 的时候，也有一次原因不明。
 
-| | 60 Hz（27.3-0.0.1） | 120 Hz（27.3-0.0.7，两次） | 60 Hz 的目标 |
+## 图形性能
+
+[`SurfaceDrag`](diagnostics/drag.m) 自动移动一个窗口 15 秒，记录每一帧到达屏幕的时间。下面是 27.3-0.1.2 在 120 Hz 下的一次测量，GPU 最高 1350 MHz。
+
+| | 实测 | 基本目标 | 理想目标 |
 | --- | ---: | ---: | ---: |
-| 平均 | 59.6 FPS | 109.8 / 119.5 FPS | ≥ 55 |
-| 95% 的帧不超过 | 17.1 毫秒 | 16.7 / 8.7 毫秒 | ≤ 21 |
-| 99% 的帧不超过 | 17.8 毫秒 | 17.1 / 9.3 毫秒 | ≤ 35 |
-| 最慢的 1% | 38.5 FPS | 47.3 / 93.2 FPS | ≥ 42.7 |
+| 平均 | 119.7 FPS | ≥ 109.3 ✓ | ≥ 118 ✓ |
+| 95% 的帧不超过 | 8.7 毫秒 | ≤ 10.5 ✓ | ≤ 8.75 ✓ |
+| 99% 的帧不超过 | 9.3 毫秒 | ≤ 17.5 ✓ | ≤ 13.1 ✓ |
+| 最慢的 1% | 106.2 FPS | ≥ 85.3 ✓ | ≥ 100 ✓ |
+| 漏掉的刷新 | 0% | — | ≤ 0.5% ✓ |
 
-同一次开机连续测了两次，第一次后台更忙。GPU 还固定在 572 MHz 时（27.3-0.0.2），平均只有 87.2 FPS，最慢的 1% 为 22.4 FPS。第一次打开某个应用或显示某种效果时，仍可能短暂卡一下，因为要从移动硬盘读取或现场编译绘图程序。
+两档目标是国光项目的标准，按 120 Hz 换算。这是同一次开机里两轮测量的第二轮；第一轮平均 119.5 FPS，最慢的 1% 为 87.7 FPS，只达到基本目标。那次开机里，TurnipMetal 自带的 360 个 GPU 测试用例也全部通过，其中 26 个因不支持而跳过。
+
+### 我们走过的 GPU 路线
+
+让 macOS 用上这颗 GPU，我们先后试过四种办法，现在用的是第四种。
+
+| 路线 | 版本 | 拖动平均 | 最慢的 1% | 结果 |
+| --- | --- | ---: | ---: | --- |
+| **1. CPU 绘制**<br>Mesa 的 CPU 渲染器 | GPU 可用之前 | 没测过 | 没测过 | 能显示桌面，很慢。后来只作后备，现在不用了 |
+| **2. 自己生成 GPU 命令**<br>按固定模板画图层 | r1–rc5 | 1.1–1.9 FPS | — | 支持的绘制太少，约九成仍由 CPU 完成。弃用 |
+| **3. Metal 转 Vulkan**<br>再交给 Mesa 的 Turnip | rc6–27.3-0.0.15 | 59.6 FPS（60 Hz）<br>119.5 FPS（120 Hz） | 38.5 FPS<br>93.2 FPS | 拖窗流畅，但浏览网页时要拷贝大量图片，停顿多，个别图标画错。弃用 |
+| **4. TurnipMetal**<br>原生 Metal 驱动 | 27.3-0.0.16 起 | 119.7 FPS（120 Hz） | 106.2 FPS | 不经过 Vulkan。**现在使用** |
+
+- 第三条的 60 Hz 是 27.3-0.0.1 的成绩，120 Hz 是 27.3-0.0.7 同一次开机里两次测量中较好的一次；另一次后台更忙，为 109.8 和 47.3 FPS。
+- 第四条是 27.3-0.1.2 的成绩，见上表。第三条和第四条的平均值几乎相同，因为都到了屏幕 120 Hz 的上限。两者的差别在浏览和日常使用，还没有用同一项测试对比过。
+- 第四条刚开始只有约 7 帧/秒（27.3-0.0.20），画面改由 GPU 拷贝后才流畅（27.3-0.0.21）。
+
+前面几条的代码、完整数据和放弃的原因在 [`deprecated/gpu/`](deprecated/gpu/README.md)。
 
 ## 工作原理
 
@@ -79,25 +106,24 @@ Surface UEFI
        └─ XNU               运行在 EL2，使用全部 12 个核心
                  ├─ 我们的驱动     每个设备一个，互不等待
                  └─ macOS 27.3     WindowServer 和应用
-                      └─ Metal → Vulkan（Mesa Turnip）→ 我们的 GPU 驱动
+                      └─ Metal → TurnipMetal → GPU
 ```
 
 - **内核**是苹果开源的 XNU，加上针对这颗芯片的补丁。macOS 本身是苹果的。
 - **设备**各有独立的驱动：显示、GPU、电池、蓝牙、触控、Wi-Fi、USB。它们同时启动，一个出错不会拖住其他的。
-- **图形**从苹果的 Metal 转换成 Vulkan，经过 Mesa 的开源 Adreno 驱动，再到我们自己的内核驱动。
-- **长期目标（待实现）**：原生 Metal 驱动，也就是国光项目用的 NativeAdrenoMetalV2，不经过 Vulkan 转换。它现在只支持上一代 Adreno，等上游支持 X2 这一代后再适配。在那之前继续用上面这条转换路线。
+- **图形**由 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal) 直接把苹果的 Metal 变成 GPU 命令。我们把它从 Adreno 830 移植到了 X2-85。GPU 的供电、时钟和固件由我们自己的驱动负责。
 
 ## 版本号
 
 版本号由两部分组成，前面是对应的 macOS，后面是我们的移植版本：
 
 ```
-27.3-0.0.1
+27.3-0.1.0
 └┬─┘ └─┬─┘
 macOS  移植版本
 ```
 
-以前按阶段（M0–M8）和候选版（rc1–rc32）计数，到 rc32 为止。`27.3-0.0.1` 从 rc32 接着做。两边的内容都在[更新记录](docs/zh-CN/changelog.md)里。
+以前按阶段（M0–M8）和候选版（rc1–rc32）计数，到 rc32 为止，`27.3-0.0.1` 从那里接着做。每一版的内容都在[更新记录](docs/zh-CN/changelog.md)里。
 
 ## 参与开发
 
@@ -112,6 +138,7 @@ macOS  移植版本
 | [`scripts/`](scripts/) | 构建和检查一个版本 |
 | [`tests/`](tests/) | 在 Mac 或 QEMU 上运行的测试 |
 | [`userspace/`](userspace/) | 不进 macOS 时用来验证启动的小程序 |
+| [`deprecated/`](deprecated/gpu/README.md) | 已弃用的 GPU 路线，只供查阅 |
 | [`third_party/`](third_party/) | Surface 还没有用到的上游代码 |
 
 运行测试需要 Python 3.9 或更高版本，以及 Xcode 命令行工具：
@@ -133,6 +160,6 @@ zsh scripts/release/tests.sh
 
 ## 致谢与许可
 
-本项目建立在 sqlsec（国光）的 [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) 之上，这里的许多驱动都从它起步。同时使用了这些项目和作者的成果：[UniXNU](https://github.com/UniXNU)、[macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)、[Snapintosh](https://github.com/Snapintosh)、[xnulinux](https://github.com/AFK-surf/xnulinux)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa)、[metal2vulkan](https://github.com/steelbrain/metal2vulkan)、[Apple XNU](https://github.com/apple-oss-distributions/xnu)、[lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[yzddmr6](https://github.com/yzddmr6)、[CyberK1911](https://github.com/CyberK1911) 和 [mccding](https://github.com/mccding)。完整来源见 [`scripts/fetch-refs.sh`](scripts/fetch-refs.sh)。
+本项目建立在 sqlsec（国光）的 [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) 之上，这里的许多驱动都从它起步。GPU 驱动来自 [yzddmr6](https://github.com/yzddmr6) 的 TurnipMetal 和 onepluspad-2pro-macos。同时使用了这些项目和作者的成果：[UniXNU](https://github.com/UniXNU)、[macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)、[Snapintosh](https://github.com/Snapintosh)、[xnulinux](https://github.com/AFK-surf/xnulinux)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa)、[metal2vulkan](https://github.com/steelbrain/metal2vulkan)、[Apple XNU](https://github.com/apple-oss-distributions/xnu)、[lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[CyberK1911](https://github.com/CyberK1911) 和 [mccding](https://github.com/mccding)。完整来源见 [`scripts/fetch-refs.sh`](scripts/fetch-refs.sh)。
 
 我们自己的代码采用 [MIT 许可证](LICENSE)，其他人的代码保留原许可证，见 [NOTICE](NOTICE)。仓库不含苹果系统文件和厂商固件。本项目与苹果、微软、高通均无关联。

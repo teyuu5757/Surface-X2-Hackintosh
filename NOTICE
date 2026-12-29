@@ -14,7 +14,7 @@ file's header or in the upstream project, for example:
   Ath12kWifi-x1e-overlay.patch against 61c3fac), built as a separate component
   under its own license; drivers/wifi/prepare-ath12k.sh fetches upstream
   and applies them
-- drivers/gpu/translator/: a separate component under GPL-2.0-or-later (its LICENSE-GPL-2.0), loaded as a library of its own.
+- deprecated/gpu/vulkan/translator/: a separate component under GPL-2.0-or-later (its LICENSE-GPL-2.0), loaded as a library of its own.
   bridge/ follows xnulinux's xnu-m2v-bridge (GPL-2.0-or-later) and UniXNU's AdrenoMetal (MIT); patches/ are to
   steelbrain/metal2vulkan (GPL-2.0-or-later OR LGPL-3.0-or-later, 1273da0), which build.sh fetches and which is not here
 

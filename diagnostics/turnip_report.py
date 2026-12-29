@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""What a start on the GPU's other route left behind (drivers/gpu/turnip, since 27.3-0.0.16): the lines of the kernel's journal that
-gpu_report.py does not read, and the log of SurfaceTurnip.app.
+"""What a start of the GPU left behind: its lines of the kernel's journal (drivers/gpu/GpuDriver.h, since 27.3-0.0.16), and the log of
+SurfaceTurnip.app. Older journals are read by deprecated/gpu/diagnostics/gpu_report.py.
 
   turnip_report.py JOURNAL [LOG]
 
@@ -26,16 +26,18 @@ ENDS = {1: "the display's driver was stopped, or the system went to sleep", 2: "
 MODES = {0: None, 1: "privileged", 2: "plain"}
 CLOCKS = (310, 410, 572, 760, 820, 915, 1070, 1185, 1350)      # MHz, GpuProtocol.h, Votes::points
 WAITS = ("", "a frame for its commands", "a submission for a frame", "a frame for a buffer", "the panel", "WindowServer", "the GPU", "a record",
-         "lending a buffer", "lending, for the GPU", "mapping a buffer")      # Stalls (drivers/gpu/MetalBridge.h), as in gpu_report.py
+         "lending a buffer", "lending, for the GPU", "mapping a buffer")      # Stalls (drivers/gpu/Broker.h); older journals have the others
 DECIMAL = "step at route now tables streams bits list pairs triplets phase rptr wptr early late unset".split()
 
 
 def journal(data):
-    """The route's part of one start's journal."""
+    """The GPU's part of one start's journal."""
     text = data.decode("utf-8", "replace")
-    found = dict(asked=None, steps=[], begun=[], checks=[], lost=[], desk=[], flip=[], clock=[], long=[], waits=[], marks=[], show=None, left=None, beats=[], core=[], said=[], verdict=None)
-    # Of the governor and of whoever waited: the old route's lines, which gpu_report.py reads where that route has run.
+    found = dict(asked=None, steps=[], begun=[], checks=[], lost=[], desk=[], flip=[], clock=[], long=[], waits=[], marks=[], pointer=None, show=None, left=None, beats=[], core=[], said=[], verdict=None)
+    # Of the governor, of whoever waited, and of the pointer beside the frames (the last line of it).
     found["marks"] = re.findall(r"M7 ((?:acd|adaptive|heat|ladder) [^\n\0]*)", text)
+    if pointer := re.findall(r"M7 pace ([^\n\0]*)", text):
+        found["pointer"] = pointer[-1]
     for row in re.findall(r"M7 stall n=(\d+) at=(\d+) kind=(\d+) who=\d+ us=(\d+) ", text):
         n, at, kind, us = map(int, row)
         found["waits"].append(dict(n=n, at=at, us=us, what=WAITS[kind] if kind < len(WAITS) else "kind %d" % kind))
@@ -89,9 +91,9 @@ def journal(data):
     ended = [row for row in steps if row["step"] == IDLE]
     stopped = [row for row in steps if row["step"] == STOPPED]
     if not asked or not asked["mode"]:
-        found["verdict"] = "this start did not take the other route"
+        found["verdict"] = "nothing of a start of the GPU is recorded"
     elif not steps:
-        found["verdict"] = "the route was asked for, and nothing of its start is recorded"
+        found["verdict"] = "the GPU was to start, and nothing of its steps is recorded"
     elif not ended:
         last = "check %d (%s)" % (steps[-1]["value"], CHECKS[steps[-1]["value"]]) if steps[-1]["step"] == CHECK else found["begun"][-1]
         found["verdict"] = "the journal ends during the step '%s': the machine stopped there, or the journal was not written again" % last

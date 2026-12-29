@@ -12,7 +12,7 @@
   build.py driver           out/TurnipMetal.bundle and out/TurnipMetal.json
   build.py all              those five in this order
   build.py programs         upstream's programs for the device (metal-conformance, metal-bench, metal-rays) in out/programs,
-                            and out/SurfaceTurnip.app, which sets the GPU's route for the next start and runs them; not
+                            and out/SurfaceTurnip.app, which runs them on the Surface; not
                             part of "all"
   build.py test [NAME...]   upstream's tools/test in the patched tree
   build.py rings            upstream's kernel cases on the four rings of the hardware driver (pin.toml [hardware] with
@@ -317,7 +317,7 @@ def driver():
 
 def programs():
     """Upstream's tools/metal_programs.py with this Mac's tools, and codesign where the container has rcodesign. Then the Surface's own
-    SurfaceTurnip.app (tool.m) around them: its name is the one the kernel takes the request for the other route from."""
+    SurfaceTurnip.app (tool.m) around them."""
     sys.path.insert(0, str(TREE / 'tools'))
     import metal_programs as mp
     mp.CLANG, mp.LD, mp.SDK = str(TOOLS / 'clang++'), LD, SDK
@@ -435,7 +435,7 @@ THERE = '/project/build/surface-m7/turnipmetal'
 
 def sources():
     """The two trees as they are here, in the container the Surface's kernel is built in, with a stamp of what they are: the pins,
-    and every patch of patches/ and hardware/. kernel/collection.py builds the route in when it finds the stamp."""
+    and every patch of patches/ and hardware/. kernel/collection.py asks for the stamp."""
     name, inside = container()
     inside('bash', '-c', f'rm -rf {THERE} && mkdir -p {THERE}/tm {THERE}/hw {THERE}/out')
     for source, to, paths in ((TREE, 'tm', ('kernel', 'gpu_abi.h')), (HWTREE, 'hw', ('adreno830', 'kits'))):

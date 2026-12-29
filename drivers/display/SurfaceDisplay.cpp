@@ -167,7 +167,6 @@ class SurfaceDisplay : public IOMobileFramebufferLegacy {
 #ifdef SURFACE_M7
     IOTimerEventSource *flipTimer = nullptr;
     static void turn(OSObject *, IOTimerEventSource *);
-    void orderFrame(IOSurface *);
     // 27.3-0.0.2: 60 or 120 Hz, RateDriver.h.
     surface6::RateDriver *rate = nullptr;
     unsigned switchRate(unsigned hz, bool force);
@@ -600,8 +599,8 @@ IOReturn SurfaceDisplay::stop_hardware_gated()
 {
 #ifdef SURFACE_M7
     scan.leaveHardware();
-    // rc17: on the native route the GPU service outlives a display that its
-    // client has put out; only system sleep suspends it (MetalBridge.h).
+    // rc17: the GPU's service outlives a display that its client has put
+    // out; only system sleep suspends it (Broker.h).
     transfers.powered(at<uint32_t>(this, kSystemPower) != 0, at<uint32_t>(this, kClientPower) != 0, true);
 #endif
 #ifdef SURFACE_M7
@@ -659,10 +658,6 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
         if (layer->advertised && layer->applyMotion(self->scan)) {
             __asm__ volatile("dsb oshst" ::: "memory");
         }
-        unsigned state=layer->get();
-        if (state==m7::CursorLayer::Wanted) layer->capture(self->scan);
-        else if (state==m7::CursorLayer::Rendered && layer->present(self->scan))
-            __asm__ volatile("dsb oshst" ::: "memory");
     }
 #endif
     if (self->ticks % 12 == 0 && self->scan.ready && !self->pumping) {
@@ -690,7 +685,7 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
 }
 
 #ifdef SURFACE_M7
-// rc22. A frame of the native route is copied by the GPU behind its rendering.
+// rc22. A frame is copied by the GPU behind its rendering.
 // This looks whether the copy has ended, flips to it, and starts the copy of a
 // frame that waited for the flip before. On the display's own thread, as
 // everything that touches the display engine.
@@ -706,47 +701,24 @@ void SurfaceDisplay::turn(OSObject *owner, IOTimerEventSource *source)
     if (pace) pace->turnAt = next && source ? self->transfers.trace.stamp() + next : 0;
     if (next && source) source->setTimeoutUS(next);
 }
-
-// Before a frame of the native route is copied. The front end may hand over a
-// surface as soon as its commands are submitted where the surface says that
-// the display waits by itself ("XnuDisplayFence", as upstream's display sets it
-// on each surface swapped); here the order of the ring is that wait. It holds
-// once the commands have reached the kernel. Where that is not sure, the front
-// end's own word ("XnuDisplayPending") is waited for, at most 100 ms.
-void SurfaceDisplay::orderFrame(IOSurface *surface)
-{
-    auto *d = transfers.trace.data;
-    if (!d || !m7::Broker::read(d->nativeDesktop)) return;
-    uint32_t unused = 0;
-    if (transfers.nativeReady()) {
-        OSObject *value = ioSurfaceCopyValue(surface, "XnuDisplayFence", &unused);
-        if (value != kOSBooleanTrue) ioSurfaceSetValue(surface, "XnuDisplayFence", kOSBooleanTrue, &unused);
-        OSSafeReleaseNULL(value);
-    }
-    transfers.orderNative([](void *p) {
-        uint32_t none = 0;
-        OSObject *value = ioSurfaceCopyValue(static_cast<IOSurface *>(p), "XnuDisplayPending", &none);
-        const bool pending = value == kOSBooleanTrue;
-        OSSafeReleaseNULL(value);
-        return pending;
-    }, surface);
-}
 #endif
 
 #ifdef SURFACE_M7
-// 27.3-0.0.20. On the GPU's other route (Broker::drawn) WindowServer swaps a
-// frame when its commands are submitted, and IOSurface's fences know nothing of
+// 27.3-0.0.20. WindowServer swaps a frame when its commands are submitted
+// (Broker::drawn), and IOSurface's fences know nothing of
 // the GPU: as upstream's display (NativeGopDisplay.cpp, waitGpu) the frame is
-// read when the GPU has written it. A second is far more than a frame takes. A
-// picture that is not done by then is shown as it is, or a desktop that changes
-// no more would keep the frame before.
+// read when the GPU has written it. A program may have the GPU for seconds
+// before that, and 30 seconds are what the GPU's driver allows any job
+// (A830Rings::AloneNs); this ends when it gives the GPU up. A picture that is
+// not done by then is shown as it is, or a desktop that changes no more would
+// keep the frame before.
 static void awaitGpu(m7::Broker &broker, const void *surface)
 {
     auto *drawn = __atomic_load_n(&broker.drawn, __ATOMIC_ACQUIRE);
     if (!drawn || !surface) return;
     uint64_t from, to, ns;
     clock_get_uptime(&from);
-    const bool done = drawn(surface, 1000000000ull);
+    const bool done = drawn(surface, 31000000000ull);
     clock_get_uptime(&to);
     absolutetime_to_nanoseconds(to - from, &ns);
     surface6::displayStats.wait(unsigned(ns / 1000), done);
@@ -769,7 +741,7 @@ struct SurfaceLayer {
         if (pixels.bytes) return true;
         if (!memory || map) return false;
         // 27.3-0.0.21: through the CPU's caches. WindowServer's surfaces are write-combined, and a mapping of the same kind was read at
-        // 168 MB/s (27.3-0.0.20, measured: 132 ms a frame). The GPU's writes are snooped on the route that needs this (GpuSpace.h).
+        // 168 MB/s (27.3-0.0.20, measured: 132 ms a frame). The GPU's writes are snooped where that is needed (GpuSpace.h).
         // Upstream's display does the same (NativeGopDisplay.cpp, surfaceBytes), and takes the plain mapping where this is refused.
         map = memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly | kIOMapCopybackCache);
         if (!map) map = memory->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapReadOnly);
@@ -895,16 +867,13 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
     if (scan.layer && scan.layer->advertised) scan.layer->applyMotion(scan);
 #endif
 #ifdef SURFACE_M7
-    transfers.surfaceID=mainReady ? ioSurfaceID(desktop):0;
     bool queued = false;
     if (mainReady) {
-        // On the other route the copy is a job behind what draws the frame.
-        if (!transfers.other()) orderFrame(desktop);
         if (!main.pixels.bytes) {
             queued = scan.presentQueued(main.pixels, cursorReady ? &cursor.pixels : nullptr);
             // Not this time: the CPU's view, and the way of every other frame.
             if (!queued && !main.reach()) mainReady = false;
-            if (!queued && transfers.other()) surface6::DisplayStats::add(surface6::displayStats.unqueued);
+            if (!queued) surface6::DisplayStats::add(surface6::displayStats.unqueued);
         }
         if (!queued) {
             transfers.finishNative();

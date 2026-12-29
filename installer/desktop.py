@@ -221,11 +221,9 @@ def boot_tree(record, report, port, seed=None, *, radios=False):
 
 USB_TRACE_ARG = "IOUSBHostFamily-debug=0x4"
 SAM_ARG = "surface-m61=1"
-# rc15: the word that puts WindowServer on the native route (X1ECpuMetal.cpp),
-# on the M7 desktop's one command line; 2 is how the kernel keeps borrowed
-# pages in step with the CPU's caches. Without it the kernel names the plug-in
-# of rc1 to rc14, so going back is a build without this word.
-NATIVE_ARG = "m7-native=2"
+# After a kernel panic the machine stands still for so many seconds before it restarts (kernel/patches/xnu-x1e/0002). Without this it
+# restarts at once and leaves no record, which looks like a loss of power: 27.3-0.0.22 to 27.3-0.1.1 looked for one.
+PANIC_ARG = "x1e-panic-wait=10"
 
 
 def boot_args(layout, port, *, usb_trace=False, sam=False):
@@ -242,12 +240,14 @@ def boot_args(layout, port, *, usb_trace=False, sam=False):
             " k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond"
             f" surface-m5-root-media={layout['system']['partition']}"
             f" surface-m5-isc-media={layout['isc']['partition']}")
+    if port == 3:
+        args += " " + PANIC_ARG
     # On 26C60 this emits the prepared TRBs and transfer events for every
     # controller, including the boot disk. Only enable for a collection run.
     if sam:
         if port != 3 or usb_trace:
             raise ValueError("SAM requires physical storage with USB trace off")
-        return args + " " + SAM_ARG + (" " + NATIVE_ARG if col.gpu_firmware() else "")
+        return args + " " + SAM_ARG
     return args + (" " + USB_TRACE_ARG if usb_trace else "")
 
 
@@ -311,14 +311,11 @@ def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
         config = config.replace(b'Surface Pro 2076 - M5', b'Surface Pro 2076 - M6')
     config = re.sub(rb'(?m)^title = "M5 [^"]+"$', b'title = "' + title + b'"', config)
     kernel = (base / "m5.kc").read_bytes() if gpu else b""
-    # The driver that WindowServer and the programs load. 27.3-0.0.20: TurnipMetal's, by a name with this version, and then not the one before it.
-    turnip, native = VERSION["TURNIP"].encode() + b"\0" in kernel and b"TurnipMetalDevice\0" in kernel, (VERSION["NATIVE"] + "Device").encode() in kernel
+    # The driver that WindowServer and the programs load, by a name with this version.
     if gpu and (config.count(b"[[entry]]") != 1 or b'id = "m5"' not in config or
                 "M7 r8 recovery".encode("utf-16-le") in loader or
-                # rc15: the one entry puts WindowServer on the native route; the kernel names the plug-in for that and the one without it.
-                config.count(b" " + NATIVE_ARG.encode() + b'"') != 1 or NATIVE_ARG not in args.split() or
-                (VERSION["METAL"] + "Device").encode() not in kernel or turnip == native or b"m7-native" not in kernel):
-        raise ValueError("expected a single desktop on the native route, with its plug-in and the plain one in the kernel")
+                VERSION["TURNIP"].encode() + b"\0" not in kernel or b"TurnipMetalDevice\0" not in kernel):
+        raise ValueError("expected a single desktop, with the GPU's driver of this version in the kernel")
     with tempfile.TemporaryDirectory(dir=esp.parent) as tmp:
         folder = Path(tmp) / "esp"
         boot = folder / "EFI/BOOT"

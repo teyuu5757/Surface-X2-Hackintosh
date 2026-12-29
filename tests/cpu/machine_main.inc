@@ -12,10 +12,12 @@ static kern_return_t cpu_xcall(int n, void (*f)(void *), void *p)
     f(p);
     return KERN_SUCCESS;
 }
-static void run(Machine::Case what, const char *before, unsigned seconds, void (*look)())
+static SurfaceCPU *service;
+static void run(Machine::Case what, const char *before, unsigned seconds, void (*look)(), void (*every)() = nullptr)
 {
     hw = Machine();
     hw.what = what;
+    hw.every = every;
     hw.chan[1] = 1;
     if (before) { hw.file = before; hw.have = true; }
     if (what == Machine::Lowered) { hw.limited[0] = true; hw.level[0] = 0; }
@@ -26,6 +28,7 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
     auto *cpu = static_cast<SurfaceCPU *>(calloc(1, sizeof(SurfaceCPU)));
     new (cpu) SurfaceCPU();
     workBase = cpu->work;
+    service = cpu;
     try { cpu->run(); hw.trail += "end"; } catch (Done) {}
     look();
     free(cpu);
@@ -45,6 +48,30 @@ int main(int argc, char **)
         assert(hw.mhz(0) >= 900 && hw.mhz(0) < 1200 && hw.mhz(6) >= 900 && hw.mhz(6) < 1200 && hw.sets < 20 && !hw.ignored);
     });
     if (argc > 1) for (auto &l : hw.lines) fputs(l.c_str(), stdout);
+    // 27.3-0.1.1, a test holds both clusters down while the cores have all they can do: for twenty seconds, and no longer if nobody
+    // asks again. Every other property is refused.
+    run(M::Good, "ok", 80, [] { assert(SAYS("cpuhold mhz=1000 at=") && SAYS("p0=1 p1=1") && SAYS("cpuhold mhz=0") && SAYS("cpu state=6")); },
+        [] {
+            hw.load = 100;
+            const unsigned ms = surface6::uptimeMs();
+            static unsigned asked;
+            if (ms < 30000) asked = 0;
+            if (ms >= 30000 && !asked) {
+                OSNumber low(1000), odd(9000);
+                OSDictionary d;
+                d.key = "SurfaceCPUHold"; d.object = &odd;
+                assert(service->setProperties(&d) == kIOReturnUnsupported && service->setProperties(&low) == kIOReturnUnsupported);
+                d.object = &low; d.count = 2;
+                assert(service->setProperties(&d) == kIOReturnUnsupported);
+                d.count = 1;
+                assert(service->setProperties(&d) == kIOReturnSuccess);
+                asked = ms;
+            }
+            if (ms > 20000 && ms < 30000) assert(hw.mhz(0) == 3417 && hw.mhz(6) == 4032);
+            if (asked && ms > asked + 100 && ms < asked + 19900) assert(hw.mhz(0) == 902 && hw.mhz(6) == 902);
+            if (asked && ms > asked + 20200) assert(hw.mhz(0) == 3417 && hw.mhz(6) == 4032);
+        });
+    if (argc > 1) for (auto &l : hw.lines) if (l.find("cpuhold") != std::string::npos) fputs(l.c_str(), stdout);
     // Again: no word is written, and nothing is left out.
     run(M::Good, "ok", 80, [] { assert(hw.trail.empty() && SAYS("cpu state=6")); });
     // The highest level is not reached; that is the firmware's to decide.

@@ -2,61 +2,24 @@
 // Adapted from native-gpu/X1EAdrenoGmu.cpp and X1EAdrenoCp.cpp. Dedicated
 // MMU-500 only. No system SMMU, bypass domains, identity map or global reset.
 #pragma once
-#include "GpuBlit.h"
+#include "GpuProtocol.h"
 
 namespace m7 {
 enum Space : unsigned { Gfx, Micro };
-constexpr unsigned rootPages=165, commandBytes=rasterEnd-sqeBase;
 // S1, normal NC, outer shareable, AF, nG. AP[1] controls unprivileged
 // access. The GMU fetches instructions from the fixed cache as privileged.
-// Two private shadows. Optionally map the platform-owned console as a
-// fixed non-executable destination. No task memory or user DMA addresses.
-constexpr uint64_t panelXN=3ull<<53;
 constexpr unsigned privatePage=0xe03, sharedPage=privatePage|(1u<<6);
-// Last 32 KiB of the AQE slot, beyond the pinned 31936 byte image.
-// Leave CB0's footprint unchanged. S1 AP[2:1]=11 is read-only at both levels.
-constexpr unsigned metalBase=aqeBase+8*page, metalReadOnly=sharedPage|(1u<<7);
-// Snapintosh 940eeb9 compat/adreno-coherent.h. Same MAIR1/ISH,
-// never grant a new write permission. CB0 only, read-only CPU producer.
-constexpr unsigned snoopReadOnly=metalReadOnly|(1u<<8)|(1u<<2);
-static_assert((snoopReadOnly&0x3fc)==0x3c4);
-// rc14, the native route's borrowed pages (an application's own, an
-// IOSurface's): the same write-back, inner-shareable leaf with the write
-// permission, as upstream eaa3489 X1EAdrenoService.cpp maps every buffer on
-// the X1. On the X2 only the read direction is proven; this one is offered to
-// the test tool alone until a device run has shown both.
-constexpr unsigned snoopShared=sharedPage|(1u<<8)|(1u<<2);
-static_assert((snoopShared&0x3fc)==0x344);
 struct Area { Space space; unsigned va, bytes, attributes; };
-// Three fixed ring-independent, read-only packages. Each references only
-// importVA, its own shaders/indices and one non-front-buffer destination.
-constexpr unsigned windowVA=0x10048000, windowStride=8*page, windowSize=7*windowStride+page;
-constexpr unsigned layerVA=windowVA+3*windowStride, uniformVA=layerVA+4*windowStride;
-static_assert(layerVA==0x10060000 && uniformVA==0x10080000);
-static_assert(windowVA>=rasterEnd+page && windowVA+windowSize<sourceVA);
-// Program.metal needs more code than a window slot holds. Same protection.
-constexpr unsigned programVA=0x10090000, programStride=12*page, programSize=4*programStride;
-static_assert(programVA>=windowVA+windowSize+page && programVA+programSize<sourceVA);
-// One submission of several draws needs their constants side by side. A lane
-// is a private copy of a pinned command block (two pages) and one page of
-// constants. Vertex and fragment code stay in the slot. See buildLane().
-constexpr unsigned laneVA=0x100d0000, laneStride=3*page, laneSize=maxChain*laneStride;
-static_assert(laneStride==laneBytes && laneData==2*page);
-static_assert(laneVA>=programVA+programSize+page && laneVA+laneSize<=0x10200000);
+// What the GMU's firmware needs, and 12 pages for the GPU's own bank: it has a table of its own until the core of turnip/ puts
+// its own there, which is before the GPU runs. Until 27.3-0.0.23 the old routes' programs and two pictures of the size of the
+// screen were here too, 45 MiB.
 constexpr Area areas[]={{Micro,code,codeEnd-code,privatePage},
                         {Micro,dummy,4*page,privatePage},{Micro,debug,7*page,privatePage},
                         {Micro,logBase,8*page,sharedPage},
-                        {Gfx,sqeBase,metalBase-sqeBase,sharedPage},
-                        {Gfx,metalBase,ring-metalBase,metalReadOnly},
-                        {Gfx,ring,rasterEnd-ring,sharedPage},
-                        {Gfx,sourceVA,panelBytes,metalReadOnly},
-                        {Gfx,resultVA,panelBytes,sharedPage},
-                        {Gfx,windowVA,windowSize,metalReadOnly},
-                        {Gfx,programVA,programSize,metalReadOnly},
-                        {Gfx,laneVA,laneSize,metalReadOnly}};
-constexpr unsigned bytesTotal=rootPages*page+codeEnd-code+19*page+commandBytes+2*panelBytes+windowSize+programSize+laneSize;
-constexpr unsigned privatePages=(codeEnd-code)/page+11, sharedPages=8+(commandBytes+2*panelBytes+windowSize+programSize+laneSize)/page;
-static_assert(privatePages+sharedPages+rootPages==bytesTotal/page);
+                        {Gfx,ring,12*page,sharedPage}};
+constexpr unsigned rootPages=11;                    // the two roots, and a table for each part of the addresses above
+constexpr unsigned privatePages=(codeEnd-code)/page+11, sharedPages=8+12;
+constexpr unsigned bytesTotal=(rootPages+privatePages+sharedPages)*page;
 
 // CB_FSR[10:9] describes the translation format, even without a fault.
 // Unknown bits still stop the experiment. Never report an unqualified FAR.
@@ -71,37 +34,12 @@ struct FaultRecord {
 
 template<class Pool> struct Tables {
     Pool &pool;
-    uint64_t console=0, scan=0;
-    static constexpr unsigned extent=512*page, regions=(panelBytes+extent-1)/extent;
-    static_assert(!(importVA%extent) && (importVA>>30)==(sourceVA>>30));
-    unsigned reserve=0;
-    // Behind it, tables of the export window, and tables that can stand in
-    // for the ones of sourceVA while a job samples a caller's image.
-    static_assert(!(exportVA%extent) && !(sourceVA%extent) && (exportVA>>30)==(sourceVA>>30));
-    unsigned links=0;              // the table that holds sourceVA's entries
-    uint64_t sourceLinks[regions]{};
-    bool imaged=false;
     unsigned used=2, mapped=0, privileged=0, shared=0;
     unsigned cacheAttrs=0, dummyAttrs=0, debugAttrs=0, hfiAttrs=0, ringAttrs=0;
     uint64_t *table(unsigned i) {return reinterpret_cast<uint64_t *>(pool.ptr(i*page));}
     // CB roots stay wired until detach. Cache their addresses once and
     // recheck each one per audit, not for every leaf of every lookup.
     uint64_t roots[rootPages]{};
-    // Sorted page numbers for the lifetime of the wired table pool.
-    // The source itself is re-enumerated on every import. No descriptor
-    // reuse across prepare/complete, even for the same IOSurface.
-    uint32_t protectedPages[rootPages]{};
-    bool overlapsTable(uint64_t pa,unsigned length) const {
-        uint32_t first=uint32_t(pa>>12),end=uint32_t((pa+length)>>12);
-        if (first>protectedPages[rootPages-1] || end<=protectedPages[0]) return false;
-        unsigned lo=0,hi=rootPages;
-        while (lo<hi) {
-            unsigned mid=lo+(hi-lo)/2;
-            if (protectedPages[mid]<first) lo=mid+1;
-            else hi=mid;
-        }
-        return lo<rootPages && protectedPages[lo]<end;
-    }
     uint64_t root(unsigned i) {return roots[i];}
     unsigned *at(unsigned va) {
         unsigned off=rootPages*page;
@@ -133,26 +71,11 @@ template<class Pool> struct Tables {
         privileged=shared=0;
         for (const auto &a:areas) {
             for (unsigned j=0;j<a.bytes;j+=page,off+=page) {
-                if (imaged && a.va==sourceVA) {++shared;continue;}
                 const auto leaf=descriptor(a.space,a.va+j);
                 if (leaf!=(pool.phys(off)|a.attributes)) return false;
                 if (leaf&(1u<<6)) ++shared;
                 else ++privileged;
             }
-        }
-        if (console) {
-            if (descriptor(Gfx,panelVA-page) || descriptor(Gfx,panelVA+panelBytes)) return false;
-            for (unsigned j=0;j<panelBytes;j+=page) {
-                if (descriptor(Gfx,panelVA+j)!=((console+j)|panelXN|sharedPage) ||
-                    descriptor(Micro,panelVA+j)) return false;
-            }
-        }
-        for (unsigned i=0;scan && i<2;i++) {
-            const unsigned start=flipVA+i*flipStep;
-            if (descriptor(Gfx,start-page) || descriptor(Gfx,start+panelBytes)) return false;
-            for (unsigned j=0;j<panelBytes;j+=page)
-                if (descriptor(Gfx,start+j)!=((scan+i*panelBytes+j)|panelXN|sharedPage) ||
-                    descriptor(Micro,start+j)) return false;
         }
         cacheAttrs=attrs(Micro,code); dummyAttrs=attrs(Micro,dummy);
         debugAttrs=attrs(Micro,debug); hfiAttrs=attrs(Micro,hfi);
@@ -161,149 +84,39 @@ template<class Pool> struct Tables {
                cacheAttrs==privatePage && dummyAttrs==privatePage && debugAttrs==privatePage &&
                hfiAttrs==sharedPage && ringAttrs==sharedPage &&
                !descriptor(Gfx,code) && !descriptor(Micro,ring) &&
-               !descriptor(Gfx,sourceVA-page) && !descriptor(Gfx,sourceVA+panelBytes) &&
-               !descriptor(Gfx,resultVA-page) && !descriptor(Gfx,resultVA+panelBytes) &&
+               !descriptor(Gfx,ring-page) && !descriptor(Gfx,ring+12*page) &&
                !descriptor(Micro,code-page) && !descriptor(Micro,codeEnd);
     }
-    bool build(uint64_t display=0,uint64_t slots=0) {
-        // The physical console range was checked by the display provider.
-        // Reject a truncated, misaligned or aliased DMA target before binding.
-        if (display && ((display&4095) || display<0x40000000 || display>(1ull<<36)-panelBytes)) return false;
-        if (slots && (!display || (slots&4095) || slots<0x90000000 ||
-            slots>0x100000000ULL-2*panelBytes ||
-            (slots<display+panelBytes && slots+2*panelBytes>display))) return false;
-        console=display;scan=slots;
+    bool build() {
         if (!pool.allocate(bytesTotal)) return false;
         memset(pool.ptr(0),0,bytesTotal);
         for (unsigned i=0;i<rootPages;i++) {
-            uint64_t addr=roots[i]=pool.phys(i*page);
-            if (!addr || addr>=1ull<<36 || (addr&4095) ||
-                (console && addr>=console && addr-console<panelBytes) ||
-                (scan && addr>=scan && addr-scan<2*panelBytes)) return false;
-            const auto key=uint32_t(addr>>12);
-            unsigned pos=i;
-            while (pos && protectedPages[pos-1]>key) {
-                protectedPages[pos]=protectedPages[pos-1];--pos;
-            }
-            if (pos && protectedPages[pos-1]==key) return false;
-            protectedPages[pos]=key;
+            const uint64_t addr=roots[i]=pool.phys(i*page);
+            if (!addr || addr>=1ull<<36 || (addr&4095)) return false;
         }
         unsigned off=rootPages*page;
-        constexpr unsigned count=sizeof(areas)/sizeof(areas[0]);
-        for (unsigned i=0;i<count+unsigned(!!console)+(scan ? 2:0);i++) {
-            bool panel=i>=count;
-            unsigned slot=i>count ? i-count-1:0;
-            Area a=panel ? Area{Gfx,i==count ? panelVA:flipVA+slot*flipStep,panelBytes,sharedPage}:areas[i];
-            for (unsigned j=0;j<a.bytes;j+=page) {
-                uint64_t addr=panel ? (i==count ? console:scan+slot*panelBytes)+j:pool.phys(off);
-                if (!panel) {
-                    if (console && addr>=console && addr-console<panelBytes) return false;
-                    if (scan && addr>=scan && addr-scan<2*panelBytes) return false;
-                    off+=page;
+        for (const auto &a:areas) for (unsigned j=0;j<a.bytes;j+=page,off+=page) {
+            const uint64_t addr=pool.phys(off);
+            if (!addr || (addr&4095) || addr>=1ull<<36) return false;
+            const unsigned va=a.va+j;
+            auto *pt=table(a.space);
+            for (unsigned shift=30;shift>12;shift-=9) {
+                auto &entry=pt[(va>>shift)&511];
+                if (!entry) {
+                    if (used==rootPages) return false;
+                    entry=root(used++)|3;
                 }
-                if (!addr || (addr&4095) || addr>=1ull<<36) return false;
-                if (overlapsTable(addr,page)) return false;
-                unsigned va=a.va+j;
-                auto *pt=table(a.space);
-                for (unsigned shift=30;shift>12;shift-=9) {
-                    auto &entry=pt[(va>>shift)&511];
-                    if (!entry) {
-                        if (used==rootPages) return false;
-                        entry=root(used++)|3;
-                    }
-                    unsigned k=2;
-                    while (k<used && (root(k)|3)!=entry) k++;
-                    if (k==used) return false;
-                    pt=table(k);
-                }
-                auto &leaf=pt[(va>>12)&511];
-                if (leaf) return false;
-                leaf=addr|a.attributes|(panel ? panelXN:0);
-                mapped++;
+                unsigned k=2;
+                while (k<used && (root(k)|3)!=entry) k++;
+                if (k==used) return false;
+                pt=table(k);
             }
+            auto &leaf=pt[(va>>12)&511];
+            if (leaf) return false;
+            leaf=addr|a.attributes;
+            mapped++;
         }
-        // Pre-install empty L3 tables before CB0 is enabled. GMU cannot
-        // see these leaves. Do not include transient pages in the pool count.
-        if (console) {
-            auto link=table(Gfx)[importVA>>30];
-            unsigned k=2;
-            while (k<used && (root(k)|3)!=link) ++k;
-            if (k==used || used+LayerWindows*regions>rootPages) return false;
-            reserve=used;links=k;
-            for (unsigned i=0;i<LayerWindows*regions;i++,used++) {
-                const unsigned va=windowBase(i/regions);
-                if (!va) continue; // of the image window, linked for its job
-                auto &entry=table(k)[((va>>21)+i%regions)&511];
-                if (entry) return false;
-                entry=root(used)|3;
-            }
-            for (unsigned i=0;i<regions;i++) if (!(sourceLinks[i]=table(k)[((sourceVA>>21)+i)&511])) return false;
-        }
-        return off==bytesTotal && verify();
-    }
-    void *leaves() {return table(reserve);}
-    void clearSource() {if (reserve) memset(leaves(),0,regions*page);}
-    // One caller's image, for one job. The import window is also the display's.
-    void *leaves(unsigned window) {return table(reserve+window*regions);}
-    void clearWindow(unsigned window) {if (reserve) memset(leaves(window),0,regions*page);}
-    unsigned mapWindow(unsigned window,const FrameSource &s,unsigned bytes) {
-        // OFFSET counts from the start of the image, and so of the window.
-        if (window>=LayerWindows || !bytes || bytes>panelBytes || s.offset>panelBytes-bytes || (bytes&(page-1))) return 1;
-        const auto how=window==ExportWindow ? sharedPage:snoopReadOnly;
-        if (unsigned why=map(reserve+window*regions,s,bytes,how,nullptr,unsigned(s.offset/page))) return why;
-        const unsigned va=windowBase(window);
-        if (!va) return 0;
-        return descriptor(Micro,va) || descriptor(Gfx,va-page) || descriptor(Gfx,va+panelBytes) ||
-            descriptor(Gfx,va+unsigned(s.offset))!=table(reserve+window*regions)[s.offset/page] ? 4:0;
-    }
-    // Entries of sourceVA: none, its own tables, or those of an image. The
-    // caller cleans and synchronizes between two of these.
-    void *linkSource(bool any,bool image) {
-        for (unsigned i=0;i<regions;i++)
-            table(links)[((sourceVA>>21)+i)&511]=!any ? 0:image ? root(reserve+ImageWindow*regions+i)|3:sourceLinks[i];
-        imaged=!any || image;
-        return table(links);
-    }
-    // Two unpublished draws use the same immutable desktop IB. Only
-    // its source changes. The input belongs to the wired calibration pool.
-    // Alternate pages, then swap classes to control for draw order/eviction.
-    static bool witnessWB(unsigned pageIndex,unsigned round) {return (pageIndex^round)&1;}
-    bool witnessPages(unsigned round) {
-        if (!reserve || round>1 || !verify()) return false;
-        auto *pt=table(reserve);
-        for (unsigned j=0;j<panelBytes/page;j++) {
-            auto leaf=descriptor(Gfx,sourceVA+j*page);
-            if (pt[j] || (leaf&4095)!=metalReadOnly) return false;
-            pt[j]=(leaf&~4095ull)|panelXN|(witnessWB(j,round) ? snoopReadOnly:metalReadOnly);
-        }
-        return !descriptor(Gfx,importVA-page) && !descriptor(Gfx,importVA+panelBytes);
-    }
-    unsigned map(unsigned first,const FrameSource &s,unsigned bytes,unsigned how,unsigned *segments,unsigned skip=0) {
-        if (!console || !reserve || !s.memory || !s.segment || (s.offset&(page-1)) ||
-            s.offset>~uint64_t(0)-bytes) return 1;
-        auto *pt=table(first);
-        for (unsigned j=0;j<panelBytes;j+=page) if (pt[j/page]) return 2;
-        // Only XNU RAM above 4 GiB. No MMIO, EFI or console pages.
-        for (unsigned n=0;n<bytes;) {
-            unsigned len=0;
-            auto pa=s.segment(s.memory,s.offset+n,len);
-            if (len>bytes-n) len=bytes-n;
-            if (!len || ((len|pa)&(page-1)) || pa<(1ull<<32) || pa>(1ull<<36)-len ||
-                (pa<console+panelBytes && pa+len>console)) return 3;
-            if (overlapsTable(pa,len)) return 3;
-            if (segments) ++*segments;
-            for (unsigned j=0;j<len;j+=page) pt[skip+(n+j)/page]=(pa+j)|panelXN|how;
-            n+=len;
-        }
-        return 0;
-    }
-    unsigned mapSource(const FrameSource &s,unsigned *segments=nullptr,bool coherent=false) {
-        auto *pt=table(reserve);
-        if (unsigned why=map(reserve,s,panelBytes,coherent ? snoopReadOnly:metalReadOnly,segments)) return why;
-        if (descriptor(Micro,importVA) || descriptor(Gfx,importVA-page) ||
-            descriptor(Gfx,importVA+panelBytes) || descriptor(Gfx,importVA)!=pt[0] ||
-            descriptor(Gfx,importVA+panelBytes-page)!=pt[panelBytes/page-1]) return 4;
-        return 0;
+        return off==bytesTotal && used==rootPages && verify();
     }
 };
 

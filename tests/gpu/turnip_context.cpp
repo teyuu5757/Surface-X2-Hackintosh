@@ -11,7 +11,7 @@
 #include "NativeAdrenoGpuContext.h"
 
 namespace {
-// What the Surface has, from this repository: drivers/gpu/NativeService.h (GMEM as measured) and drivers/gpu/firmware.py.
+// What the Surface has, from this repository: drivers/gpu/GpuRegisters.h (GMEM as measured) and drivers/gpu/firmware.py.
 constexpr uint64_t gmemBytes=3*5376*1024,sqeFile=119828,aqeFile=31940;
 constexpr uint64_t recordBytes=17712*1024;      // Linux a8xx_catalog.c, chip 0x44060000
 constexpr uint64_t page=Page;

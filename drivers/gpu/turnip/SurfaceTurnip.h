@@ -9,7 +9,7 @@
 //   Tables     the GPU's SMMU context walks the core's page tables; the microcode, four rings, their records and what goes with
 //              them are mapped at upstream's addresses (hardware/0001 has the Surface's sizes)
 //   Hardware   Bus::prepare: what the Surface's driver has always written before its ring (GBIF, GMEM range, caches), the groups
-//              of registers a general client needs (GpuNative.h), and what Linux writes for a switch of rings (a8xx_hw_init)
+//              of registers a general client needs (GpuRegisters.h), and what Linux writes for a switch of rings (a8xx_hw_init)
 //   Ring       ring 0 in the CP's registers
 //   List       the registers the CP puts back after a switch, as Linux's a8xx_patch_pwrup_reglist lists them for this GPU
 //   Engine     the microcode started, CP_ME_INIT, which is told where that list is
@@ -116,7 +116,7 @@ Load load();
 size_t busyWith(char *out,size_t size);
 uint32_t showOpen(uint64_t physical,uint32_t width,uint32_t height,uint32_t row);
 // The frame whose first pixel is at OFFSET of MEMORY, an IOSurface's (IOSurface::getMemoryDescriptor), to picture 1 or 2, behind all that
-// draws it and before anything drawn to it later. One at a time. The answers are NativeGate's (MetalBridge.h): taken, not this surface, the
+// draws it and before anything drawn to it later. One at a time. The answers are FrameGate's (Broker.h): taken, not this surface, the
 // GPU is lost, not now.
 enum ShowCode : uint32_t {ShowTaken=0,ShowRefused=1,ShowLost=3,ShowBusy=4};
 uint32_t show(void *memory,uint64_t offset,uint32_t picture);

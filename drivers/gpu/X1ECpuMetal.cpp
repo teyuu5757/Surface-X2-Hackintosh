@@ -22,11 +22,8 @@
 #define M7_KERNEL
 #include "GpuBoot.h"
 #undef M7_KERNEL
-#include "MetalClient.h"
-#include "NativeClient.h"
-#ifdef SURFACE_TURNIP
+#include "FrameClient.h"
 #include "turnip/SurfaceTurnip.h"
-#endif
 #include "../../platform/Timeline.h"
 #endif
 
@@ -52,6 +49,7 @@ private:
 	uint64_t fLastBusyNs = 0;
 	uint32_t fLastUtilPct = 0xFFFFFFFFu;
 	uint64_t fLastAllocBytes = 0xFFFFFFFFFFFFFFFFULL;
+	bool fSurface = false;	// the Surface's GPU, whose service is SurfaceGPU.cpp
 };
 
 class X1EAcceleratorChild : public IOService {
@@ -100,29 +98,12 @@ bool XnuCpuMetalAccelerator::start(IOService *provider)
 	PE_parse_boot_argn("x1e-native-metal", &useNativeMetal, sizeof(useNativeMetal));
 #ifdef SURFACE_M7_PLUGIN
 	unsigned evidence=0;
-	unsigned route=0;
-	if (PE_parse_boot_argn("m7-gpu",&evidence,sizeof(evidence)) && evidence==M7_REQUIRED &&
-	    PE_parse_boot_argn("m7-native",&route,sizeof(route)) && (route==1 || route==2)) {
-		// rc15, the second entry of the boot menu: WindowServer draws through
-		// the front end over the Adreno driver (the native route). The plug-in
-		// is the CPU one's front end, which opens the driver in WindowServer
-		// alone; ROUTE is how the kernel keeps borrowed pages in step with
-		// the CPU's caches (NativeService.h: 1 cleaned, 2 through the caches).
-#ifdef SURFACE_TURNIP
-		// 27.3-0.0.20: every start takes the GPU's other route (GpuDriver.h, takeRoute), and TurnipMetal's driver is the
-		// device of WindowServer and of every program, as upstream's Sm8750Gpu.json has it.
+	if (PE_parse_boot_argn("m7-gpu",&evidence,sizeof(evidence)) && evidence==M7_REQUIRED) {
+		// 27.3-0.0.20: TurnipMetal's driver is the device of WindowServer and of every program, as upstream's Sm8750Gpu.json has it.
 		// The name has the version, as those of the plug-ins before: an older kernel never loads a newer driver.
+		fSurface=true;
 		setProperty("MetalPluginName","SurfaceTurnip_" SURFACE_VERSION_ID);
 		setProperty("MetalPluginClassName","TurnipMetalDevice");
-#else
-		setProperty("MetalPluginName","SurfaceNative_" SURFACE_VERSION_ID);
-		setProperty("MetalPluginClassName","SurfaceNative_" SURFACE_VERSION_ID "Device");
-#endif
-		setProperty("SurfaceNativeRoute",route,32);
-	} else if (evidence==M7_REQUIRED) {
-		setProperty("MetalPluginName","SurfaceMetal_" SURFACE_VERSION_ID);
-		setProperty("MetalPluginClassName","SurfaceMetal_" SURFACE_VERSION_ID "Device");
-		setProperty("SurfaceMetalABI",2u,32);
 	} else
 #endif
 	if (useNativeMetal) {
@@ -158,12 +139,7 @@ bool XnuCpuMetalAccelerator::start(IOService *provider)
 	// a service on which either is present at all, whatever the value.
 	setProperty("model", modelStr);
 	setProperty("gpu-core-count", gpuCores, 32);
-#ifdef SURFACE_M7_PLUGIN
-    setProperty("IOUserClientClass",getProperty("SurfaceMetalABI") ?
-                "SurfaceMetalClient" : "AGXDeviceUserClient");
-#else
     setProperty("IOUserClientClass", "AGXDeviceUserClient");
-#endif
 	setProperty("IOGLBundleName", "AppleMetalOpenGLRenderer");
 	setProperty("IOGLESBundleName", "AppleMetalGLRenderer");
 #ifndef SURFACE_M7_PLUGIN
@@ -221,77 +197,7 @@ IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *security
                                                OSDictionary *properties, IOUserClient **handler)
 {
 #ifdef SURFACE_M7_PLUGIN
-    auto *routed=OSDynamicCast(OSNumber,getProperty("SurfaceNativeRoute"));
-    // rc24: on the native route too, for reading alone. From rc15 to rc23 it was
-    // refused there, and SurfaceDrag could not measure anything.
-    if (type==0x4d37u && (getProperty("SurfaceMetalABI") || routed)) {
-        if (!handler || !owningTask || isInactive()) return kIOReturnBadArgument;
-        *handler=nullptr;
-        auto *match=IOService::serviceMatching("SurfaceGPU");
-        auto *owner=match ? IOService::copyMatchingService(match):nullptr;
-        OSSafeReleaseNULL(match);
-        if (!owner) return kIOReturnNotReady;
-        m7::Broker *bridge=nullptr;
-        auto rc=owner->callPlatformFunction("SurfaceMetalBroker",false,
-                                              this,nullptr,nullptr,&bridge);
-        if (rc!=kIOReturnSuccess || !bridge) {
-            owner->release();
-            return kIOReturnNotReady;
-        }
-        // IOServiceOpen targets this IOAccelerator. Keep the checked
-        // provider and the connection owner identical through start/close.
-        auto *c=OSTypeAlloc(SurfaceMetalClient);
-        if (!c || !c->initWithTask(owningTask,securityID,type,properties)) {
-            OSSafeReleaseNULL(c);
-            owner->release();
-            return kIOReturnNoMemory;
-        }
-        c->connect(*bridge,owner,routed!=nullptr); // takes the display reference
-        if (!c->attach(this)) {c->release();return kIOReturnError;}
-        if (!c->start(this)) {c->detach(this);c->release();return kIOReturnError;}
-        c->attached();
-        *handler=c;
-        return kIOReturnSuccess;
-    }
-    // Stage 1 of the native route: the interface of upstream's driver, served
-    // by the Surface's own GPU service, for the test tool. rc15: and for
-    // WindowServer, where the boot chose the native route.
-    if (type==0x4147u && (getProperty("SurfaceMetalABI") || routed)) {
-        if (!handler || !owningTask || isInactive()) return kIOReturnBadArgument;
-        *handler=nullptr;
-        const unsigned who=SurfaceNativeClient::allowed(routed ? routed->unsigned32BitValue():0);
-        if (!who) return kIOReturnNotPermitted;
-        auto *match=IOService::serviceMatching("SurfaceGPU");
-        auto *owner=match ? IOService::copyMatchingService(match):nullptr;
-        OSSafeReleaseNULL(match);
-        if (!owner) return kIOReturnNotReady;
-        m7::Broker *bridge=nullptr;
-        auto rc=owner->callPlatformFunction("SurfaceMetalBroker",false,
-                                              this,nullptr,nullptr,&bridge);
-        if (rc!=kIOReturnSuccess || !bridge) {
-            owner->release();
-            return kIOReturnNotReady;
-        }
-        auto *c=OSTypeAlloc(SurfaceNativeClient);
-        if (!c || !c->initWithTask(owningTask,securityID,type,properties)) {
-            OSSafeReleaseNULL(c);
-            owner->release();
-            return kIOReturnNoMemory;
-        }
-        if (!c->connect(*bridge,owner,who==2 ? routed->unsigned32BitValue():0,who==3)) {c->release();return kIOReturnBusy;}
-        if (!c->attach(this)) {c->release();return kIOReturnError;}
-        if (!c->start(this)) {c->detach(this);c->release();return kIOReturnError;}
-        surface6::milestone("SurfaceAtMetal");
-        *handler=c;
-        return kIOReturnSuccess;
-    }
-#ifdef SURFACE_TURNIP
-    // 27.3-0.0.16: TurnipMetal's driver opens the GPU (gpu_abi.h of yzddmr6/TurnipMetal, GpuOpenType with its version 2). The
-    // GPU's service answers "not ready" where that route does not run, and once it has stopped.
-    // 27.3-0.0.20: and OpenGL's windows (GpuWindowOpenType). Every other type goes there too, which refuses it, as upstream's
-    // accelerator does: IOService::newUserClient would make an AGXDeviceUserClient by its name (IOUserClientClass), and since that
-    // class is the core's, one without a connection behind it.
-    if (routed) {
+    if (fSurface) {
         if (!handler || !owningTask || isInactive()) return kIOReturnBadArgument;
         *handler=nullptr;
         auto *match=IOService::serviceMatching("SurfaceGPU");
@@ -303,12 +209,37 @@ IOReturn XnuCpuMetalAccelerator::newUserClient(task_t owningTask, void *security
         }
         OSSafeReleaseNULL(match);
         if (!owner) return kIOReturnNotReady;
-        turnip::Open open={this,owningTask,securityID,type,properties,reinterpret_cast<void **>(handler)};
-        const auto rc=owner->callPlatformFunction("SurfaceTurnipClient",false,&open,nullptr,nullptr,nullptr);
+        IOReturn rc;
+        if (type==0x4d37u) {
+            // When frames reached the panel, for SurfaceDrag.
+            m7::Broker *frames=nullptr;
+            rc=owner->callPlatformFunction("SurfaceFrames",false,this,nullptr,nullptr,&frames);
+            if (rc==kIOReturnSuccess) {
+                // IOServiceOpen targets this IOAccelerator, so the client hangs below it.
+                auto *c=OSTypeAlloc(SurfaceFrameClient);
+                rc=kIOReturnNoMemory;
+                if (c && c->initWithTask(owningTask,securityID,type,properties)) {
+                    c->connect(*frames);
+                    rc=kIOReturnError;
+                    if (c->attach(this)) {
+                        if (c->start(this)) {*handler=c;rc=kIOReturnSuccess;}
+                        else c->detach(this);
+                    }
+                }
+                if (rc!=kIOReturnSuccess) OSSafeReleaseNULL(c);
+            }
+        } else {
+            // 27.3-0.0.16: TurnipMetal's driver opens the GPU (gpu_abi.h of yzddmr6/TurnipMetal, GpuOpenType with its version 2),
+            // 27.3-0.0.20: and OpenGL's windows (GpuWindowOpenType). Every other type goes there too, which refuses it, as
+            // upstream's accelerator does: IOService::newUserClient would make an AGXDeviceUserClient by its name
+            // (IOUserClientClass), and since that class is the core's, one without a connection behind it.
+            turnip::Open open={this,owningTask,securityID,type,properties,reinterpret_cast<void **>(handler)};
+            rc=owner->callPlatformFunction("SurfaceTurnipClient",false,&open,nullptr,nullptr,nullptr);
+            if (rc==kIOReturnSuccess) surface6::milestone("SurfaceAtMetal");
+        }
         owner->release();
         return rc;
     }
-#endif
 #endif
 	// Forward UniXNU NativeMetal 0x4147 ('AG') tunnel opens directly to NativeAdrenoGpuPublished.
 	if (type == 0x4147u) {

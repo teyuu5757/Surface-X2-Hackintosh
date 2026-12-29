@@ -42,9 +42,9 @@ class TurnipReport(unittest.TestCase):
     def test_journal(self):
         read = lambda text: REPORT["journal"](b"\0\0junk before\n" + text.encode() + b"\0" * 64)
         asked = OTHER % 2
-        self.assertEqual(read("M7 step=1 stage=1\nM7 other wanted=0 read=2 used=0\n")["verdict"], "this start did not take the other route")
-        self.assertEqual(read("")["verdict"], "this start did not take the other route")
-        self.assertIn("nothing of its start", read(asked)["verdict"])
+        self.assertEqual(read("M7 step=1 stage=1\nM7 other wanted=0 read=2 used=0\n")["verdict"], "nothing of a start of the GPU is recorded")
+        self.assertEqual(read("")["verdict"], "nothing of a start of the GPU is recorded")
+        self.assertIn("nothing of its steps", read(asked)["verdict"])
         # A reset: the last step begun is the journal's last line.
         cut = read(asked + "".join(step(n, at=9000 + n) for n in range(1, 7)))
         self.assertEqual(cut["begun"], ["tables", "microcode", "hardware", "attach", "ring", "engine"])

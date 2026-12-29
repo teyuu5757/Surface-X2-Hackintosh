@@ -8,13 +8,92 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.1.2 (2026-12-30)
+
+Ran on the Surface once, for about 5 minutes and 40 seconds, and was shut down normally. **The sudden restarts are gone.**
+
+- [measured] In the order that failed the last time, web pages in Safari and then SurfaceTurnip, the machine did not restart. Both runs passed 360 cases and failed none, with the GPU at 1350 MHz.
+- [measured] In the second run, while the GPU was kept busy, a frame of the desktop waited for 1.78 seconds and was then shown as usual. Before, 1 second of waiting led to the crash, so the failing situation really was tested.
+- [measured] SurfaceDrag twice: 119.5 FPS on average with a 1% low of 87.7, then 119.7 FPS with a 1% low of 106.2 and no missed frame.
+- The instruction that was replaced has not run on the Surface itself yet: the GPU is no longer mistaken for broken, so it is only needed when the GPU really fails or the screen is rotated or switched off.
+- [measured] The power chip's record is erased at every shutdown. It only survives a reset that goes straight into the next start.
+
+What follows was written before the test.
+
+Repairs the sudden restarts. The cause is under 27.3-0.1.1.
+
+- **The instruction that crashed the kernel is replaced.** When the display driver changes from the GPU's pictures to the CPU's, it discards the cache of memory that may only be read, and it did so with an instruction that needs the right to write. It now uses one that does not. [code] A comment in the source of the macOS kernel says the same of `dc ivac`; the kernel has no way back from this fault and crashes.
+- **A busy GPU is no longer taken for a broken one.** While another program keeps the GPU busy, new pictures of the desktop wait until it is done, where they gave up after 1 second before. Whether the GPU really hangs is decided by the GPU's own driver, after 30 seconds at most. [code] In Guoguang's display driver and in the hardware driver that goes with TurnipMetal, a picture that does not come in time only counts as late.
+- **A kernel crash can now be told from a loss of power.** On a kernel crash the picture stands still for about 10 seconds before the restart; without power the screen goes black at once. This is the boot argument `x1e-panic-wait` that Guoguang's kernel already has.
+- [host] New tests: the GPU busy for two seconds while the desktop changes three times, the screen rotated and switched off, and a shutdown while the GPU never answers. Until now an empty function stood in for the faulty step in these tests, so nobody noticed it. All 7 errors made on purpose were found.
+- The GPU's frequency stays as it was, up to 1350 MHz.
+
+**Not known yet:** whether this mistake was behind all three restarts. The same steps on the Surface have to confirm it.
+
+**Still there:** the GPU has only one command ring, so while a very heavy task keeps it busy the desktop stands still until that is done.
+
+## 27.3-0.1.1 (2026-12-30)
+
+Ran on the Surface once, for about six and a half minutes. None of the four full-load groups reset it. SurfaceTurnip, run after looking at web pages with video in Safari, restarted the machine. **The cause is found: a mistake in the display driver, not the power supply and not 1350 MHz.**
+
+- [measured] All 16 runs of SurfacePower were fine. In 12 of them the GPU was fully busy at 1350 MHz for about 1.8 seconds, in 6 of those with all 12 processor cores fully busy too. The disks had no errors and no USB device went away. **So it is neither the total power nor the T5.**
+- [measured] The records of all versions together: at 1350 MHz this test case restarted the machine all 3 times that web pages had been looked at before, and none of the 14 times without. The user found this lead.
+- [code] While one program keeps the GPU busy, the desktop can queue two frames. The third waits for 1 second, and then the display driver wrongly takes the GPU for broken and has the CPU show the picture.
+- [code] For that change it first discards the cache of a piece of memory, with an instruction (`dc ivac`) that needs the right to write, and that memory is mapped read-only. [measured, on the Mac's ARM processor] This raises a permission fault. In the kernel that is a crash, and on a crash this machine restarts at once and leaves no record.
+- [host] Reproduced with the driver's code as it is: two frames are fine, and the third gets to the faulty step after 1000 milliseconds. [measured] No record was found in the Surface's earlier logs of that step ever having run.
+- [inferred] After web pages the desktop changes more, so a third frame is more likely. All three restarts fit, but none left a direct record. The Surface has to confirm it once this is repaired.
+- **Rotating the screen or switching it off can get to the same step.**
+- **Correction.** The inferences in 27.3-0.0.22 to 27.3-0.1.0 about too much current, and about clock gating having cured the resets, do not hold.
+- [measured] The power chip's record can be read, on the two pages expected. It held this start only: the machine had been without any power before, and the older record was gone.
+- [measured] SurfaceDrag twice: 119.7 FPS on average with a 1% low of 101.1, then 116.8 and 58.5.
+
+What follows was written before the test.
+
+A version that looks for the cause of the resets. When the GPU is fully loaded the machine resets; the chip's total power, too much current on the GPU's own supply, or the T5 it starts from dropping out could each be behind it. This version repairs nothing and only tells them apart. It does not limit the frequency either.
+
+- **The power management chip's own record is read.** This chip (PMK8850) notes the reason of every power-on, power-off and reset, and keeps it without power. It is only read, once in a start, into the `surface-devices` journal, and the new tool [`power_report.py`](../../diagnostics/power_report.py) puts it into words. [upstream docs] Addresses and method come from Linux's `spmi-pmic-arb.c` and `glymur.dtsi`, the format from Qualcomm's `pmic-pon-log.c`; [measured] the Surface's own firmware table has the same address. On which page this chip keeps the record has to be seen on the device, so the 16 pages around it are read.
+- **A new program, SurfacePower.** It repeats the two seconds of full GPU load that reset the machine in four surroundings: with the processors held at their lowest, with the processors alone fully busy, with the processors busy and the T5 read and written, and with processors and GPU both fully busy. Each run is on the disk before it begins, with the battery's voltage and current, the disks' errors and retries, and whether a USB device has gone. Opened again after a reset it goes on with the next surroundings, so there is one reset in each at most.
+- **The processors can be held low for a moment**, for that test alone and for 20 seconds at most.
+- **The GPU's highest frequency as the chip states it** (`rated`) is read into the GPU's journal.
+- **Marks for the next start are written more firmly.** One written just before a sudden reset could be lost; now the disk has to have finished it.
+- [host] The power bus, holding the processors and the order of the runs have tests, and the program ran through once on a Mac.
+
+**The screen may go black and the machine restart during the test. That is part of it.**
+
+## 27.3-0.1.0 (2026-12-30)
+
+Ran on the Surface once. The desktop was fine, but the machine reset when SurfaceTurnip fully loaded the GPU. **Until this is fixed, do not run SurfaceTurnip, games or anything else that keeps the GPU fully busy with 27.3-0.0.22, 27.3-0.0.23 or this version.**
+
+- [measured] The reset came at the same place as with 27.3-0.0.22: in the test case that keeps all of the GPU's shaders busy for about 2 seconds. The GPU ran at 1350 MHz and about 39 °C, the charger was connected, and the journal has no GPU error.
+- [measured] That case passed all three times at 572 MHz. At 1350 MHz it reset the machine two times out of three.
+- **Correction.** 27.3-0.0.23 passed it once, and I took 1350 MHz as proven and clock gating as the fix. This time the gating was on and the machine reset all the same, so that inference does not hold.
+- [upstream docs] 1350 MHz is the limit Qualcomm states for this chip, so it is not overclocked. For the larger chip of the family Linux turns on current limits in hardware, so that peak current stays within what the supply is specified for. It has no values for this chip.
+- [inferred, disproved by 27.3-0.1.1] Without such limits the peak current at 1350 MHz under full load sometimes exceeds the supply, whose controller resets the machine. The machine leaves no reason for a reset, so there is no direct evidence yet.
+- [measured] The steps and checks of the GPU's start are those of 27.3-0.0.23, and the 1737 frames before the reset had no error.
+- This version took over the record that 1350 MHz had passed, so it does not step down by itself after the reset. That was an oversight and changes in the next version.
+
+What follows was written before the test.
+
+A version that tidies up the code. [inferred] The desktop should look the same as with 27.3-0.0.23: the steps of the GPU's start, its registers, its frequencies and the commands that copy the picture have not changed.
+
+- **The old GPU routes have moved to [`deprecated/gpu/`](../../deprecated/gpu/README.en.md).** That is the first route with commands of our own and the one that translated Metal to Vulkan, with the figures of each route and why it was dropped. The last commit that builds them is `7eb78fe`.
+- **What the kernel had for them alone is gone too.** The main parts of the GPU driver shrink from about 6000 lines to about 2500, and the start takes about 44 MiB less memory. [host] What is left is covered by a rewritten test on a model of the hardware: 102 failures, 13 ways the hardware may answer and 33 kinds of startup data that do not match; all 14 errors made on purpose were found.
+- **The boot argument `m7-native` is no longer used.** It chose between the old routes.
+- **The two old graphics plug-ins and SurfaceNative are no longer installed.** Those that earlier versions left on the T5 stay there; nothing loads them.
+- **A root command line left on the T5 is removed** (`/Library/LaunchDaemons/xnulinux.shell.plist`). It dates from early debugging: it ran a command line as root on the screen's console from the start on, and made every shutdown wait about 2 seconds longer. The file is backed up before the disk is written.
+- **The frequency record of 27.3-0.0.23 carries over.** 1350 MHz has passed under full load and is not tried again.
+- **The startup timeline has two entries back**: when the GPU is ready, and when the first program opens it. They had been missing since 27.3-0.0.17.
+- **The README is rewritten** and covers the GPU routes, performance and known problems.
+
+**Known problems, not part of this version:** it does not come back from sleep, which waits until the other hardware works; and the GPU can use only one command ring, since switching between rings sets 41 registers to 0 for a reason we do not know. That is left for later.
+
 ## 27.3-0.0.23 (2026-12-29)
 
 It ran on the Surface once, for about four and a half minutes, without a reset, and was shut down as usual. The user found that it "no longer freezes and is quite smooth".
 
 - [Measured] The case with the full load that reset 27.3-0.0.22 passes, with 2 seconds of full load at 1350 MHz without a pause. All 360 cases pass, and 1350 MHz is proven by the new rule.
 - [Measured] The clock gating is on, and the GPU got to 43.0 °C at most; in 27.3-0.0.22 it was 46.1 °C.
-- [Inferred] That supports the view that the reset came from too much power without the clock gating. This version also added three votes for the CX rail, and the two were not tested apart.
+- [inferred, disproved by 27.3-0.1.1] That supports the view that the reset came from too much power without the clock gating. This version also added three votes for the CX rail, and the two were not tested apart.
 - [Measured] Dragging a window (120 Hz, moved by itself for 15 seconds): 119.5 frames a second on average, P95 8.7 ms, P99 9.4 ms, 1% low 92.9 frames, 0.17% missed. All of tier B is met, and tier A lacks only the 1% low, which should be 100. When dragged by hand, the screen changed 118.6 times a second.
 - [Measured] When SurfaceTurnip began its cases, 5 frames of the desktop took more than 50 ms. [Inferred] All work of the GPU waits in one ring, so a program in the background can hold up the desktop.
 - One more frame took 77 ms, for a reason not known.
@@ -41,7 +120,7 @@ For the reset of 27.3-0.0.22 under full load, and after comparing our start of t
 It ran on the Surface once. The desktop works, but when a test program kept the whole GPU busy, the machine went black and restarted. **Until that is fixed, do not run SurfaceTurnip, games or anything else that keeps the GPU fully busy for long on this version.**
 
 - [Measured] The reset came during `commands.a-dispatch-of-two-seconds`, which keeps all of the GPU's shaders busy without a break. The 50 cases before it passed. The GPU was at 1350 MHz and about 45 °C, on external power. The same case passes in 27.3-0.0.19 to 27.3-0.0.21, which stay at 572 MHz. The journal has no GPU error.
-- [Inferred] At 1350 MHz under full load the current is too high, and the protection of the power supply resets the machine. The machine left no reason for the reset, so this is not proven directly.
+- [inferred, disproved by 27.3-0.1.1] At 1350 MHz under full load the current is too high, and the protection of the power supply resets the machine. The machine left no reason for the reset, so this is not proven directly.
 - [Code] The comparison with Linux showed that we have never switched on the GPU's hardware clock gating: blocks without work kept running, and the same frequency took more power. See 27.3-0.0.23.
 - [Upstream docs] Linux also has current limits (CLX, IFF, PCLX), but only for the larger X2-85 with 4 slices. It has none for the X2-85 of this machine, with 3 slices (Mahua), and no values for it have been published. So that is not something we left out.
 - [Measured] The clock itself works: 310 MHz at rest, 1350 MHz with work, and the firmware refused nothing.
@@ -523,7 +602,7 @@ It has run on the Surface once. This version was for finding the cause of the pa
 - [measured] In the drag tests from rc24 to 27.3-0.0.6 the longest pause almost always comes about 6.55 s after the start, when the window first reaches the top left corner of the screen. WindowServer hands over no new frame for about 47 ms then, and neither the GPU nor the display is waited for.
 - WindowServer's log names each drawing operation of 5 ms or more. When no new frame has come for 12 ms, it also notes every 3 ms which function is running. Only names of functions are written, nothing of the picture.
 - The device log has the time of each change of the CPU's level, to see whether these changes make frames late.
-- A new tool, [`pause_report.py`](../../diagnostics/pause_report.py), lays these records beside each other.
+- A new tool, [`pause_report.py`](../../deprecated/gpu/diagnostics/pause_report.py), lays these records beside each other.
 
 **Checked on a Mac**
 

@@ -3,7 +3,7 @@
 #include <stdint.h>
 #ifdef SURFACE_M7
 #include "CursorLayer.h"
-#include "../gpu/MetalBridge.h"
+#include "../gpu/Broker.h"
 #endif
 
 // All input and output rows are linear BGRA. The firmware mapping is
@@ -251,13 +251,7 @@ struct SurfaceScanout {
 #endif
         if (!ready || !cw || !ch || (!restore && !cursorVisible)) return;
 #ifdef SURFACE_M7
-        if (restore && broker && broker->erase(*this)) return;
-        if (!restore && broker && (!layer || !layer->advertised) && broker->compose(*this)) return;
-        if (!restore && layer) {
-            if (layer->get()==m7::CursorLayer::Wanted) layer->capture(*this);
-            if (layer->present(*this)) return;
-            m7::CursorLayer::count(layer->cpu);
-        }
+        if (!restore && layer) m7::CursorLayer::count(layer->cpu);
 #endif
         for (uint32_t j = 0; j < ch; ++j) {
             const int64_t dy = (int64_t)y + j;
@@ -305,12 +299,11 @@ struct SurfaceScanout {
     }
 
 #ifdef SURFACE_M7
-    // rc22. Hands a frame of the native route to the GPU, behind the commands
-    // that draw it, and does not wait. No pointer to its pixels is needed.
+    // rc22. Hands a frame to the GPU, which copies it behind the commands that draw it, and does not wait. No pointer to its pixels
+    // is needed. The first frame is the CPU's.
     bool presentQueued(const Pixels &frame, const Pixels *pointer)
     {
-        // On the GPU's other route the first frame is the CPU's, and that is all it takes: no copy has to be proven before.
-        if (!broker || !ready || (!gpuShadow && !broker->other()) || !frame.source.memory) return false;
+        if (!broker || !ready || !frame.source.memory) return false;
 #ifdef M6_TABLET
         if (turns) return false;
 #endif
@@ -332,20 +325,14 @@ struct SurfaceScanout {
                 // Keep the previous pointer visible during staging. The
                 // shadow remains cursor-free, including after sparse draws.
                 const bool previous = ready && gpuShadow;
-                const bool visible = pointer ? (pointer->w && pointer->h) :
-                                                (cursorVisible && cw && ch);
+                copied = queued;
 #ifdef M6_TABLET
                 if (turns) m7::Broker::add(broker->rotated);
-                else
 #endif
-                if (queued) copied = true;
-                else copied = broker->present(frame->bytes,frame->stride,desktop,output,
-                                             width,height,row,previous,visible,
-                                             frame->source.memory ? &frame->source:nullptr);
                 if (previous && copied && cursorVisible && cw && ch) drawCursor(true);
                 if (!copied) {
-                    // A busy GPU lease must not tear down an independent
-                    // display route. Repaint GOP, then latch it below.
+                    // A busy GPU must not tear down the display's pictures.
+                    // Repaint GOP, then latch it below.
                     if (!m7::Broker::read(broker->dpu.enabled))
                         pending=newer=hwCursor=false;
                     else if (broker->dark() ||

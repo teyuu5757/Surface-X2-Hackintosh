@@ -3,11 +3,11 @@
 // of the GPU, on one ring after the other and with one thing changed at a time.
 //
 // 27.3-0.0.17 on the Surface: every fill and copy of a program landed in exactly the right place and wrote 0, while the command
-// processor's own writes were right. The registers at the blit were those of the old route, which copies correctly on the same GPU. So
+// processor's own writes were right. The registers at the blit were those of the Surface's own copies before, which are correct on the same GPU. So
 // what differs is around them: the switch of rings, what the CP puts back after one, or the packets around a submission. These checks
 // tell which. The answer (27.3-0.0.18, measured): right on ring 0 until the first switch, 0 on every ring from there on, with or without
 // the GMEM's save and restore and with an empty list of registers; the switch had left 41 registers of the list with other values.
-// Their commands are the ones the Surface's driver has filled and copied with since its bring-up (GpuBlit.h, BlitStream).
+// Their commands are the ones the Surface's driver has filled and copied with since its bring-up (deprecated/gpu/replay/GpuBlit.h).
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -34,7 +34,7 @@ struct Check {
 };
 // Each says what is new against the one before.
 enum CheckKind : uint32_t {
-    CheckPlain,                         // ring 0 as the old route has had its ring: nothing of a switch is set up
+    CheckPlain,                         // ring 0 as the Surface's own ring was: nothing of a switch is set up
     CheckSaves,                         // RB_CONTEXT_SWITCH_GMEM_SAVE_RESTORE_ENABLE is 1
     CheckBegun,                         // the list of registers is written, and a8xx_preempt_start ran
     CheckOther,                         // ring 1, behind the first switch
@@ -61,7 +61,7 @@ struct Words {
         idle();
         packet(0x2c,1);word(3);                         // CP_BLIT, BLIT_OP_SCALE
     }
-    // What every stream of blits begins and ends with, as GpuBlit.h has it.
+    // What every stream of blits begins and ends with, as there.
     void open(uint32_t caches) {
         packet(0x17,1);word(1u<<27|1);                  // BR alone, no binning
         idle();
@@ -124,7 +124,7 @@ inline uint32_t checkWords(uint32_t *to,uint32_t room,uint64_t page,uint64_t low
     w.close();
     return w.n;
 }
-// The copy of a frame of the desktop to a picture that the display shows: the commands of the old route's copy (GpuBlit.h, RenderA and
+// The copy of a frame of the desktop to a picture that the display shows: those of GpuBlit.h (RenderA and
 // RenderB), without its stamps. The number of words, more than ROOM if they did not fit.
 inline uint32_t frameWords(uint32_t *to,uint32_t room,uint64_t from,uint64_t into,uint32_t width,uint32_t height,uint32_t row,uint32_t caches)
 {

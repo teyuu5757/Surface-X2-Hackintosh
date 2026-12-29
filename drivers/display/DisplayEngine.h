@@ -3,7 +3,7 @@
 // and dpuCursorCtlLocked in X1EGopDisplay.cpp (sqlsec eaa3489). Only the
 // existing split linear GOP mode. No changes to clocks or panel timings.
 #pragma once
-#include "../gpu/MetalBridge.h"
+#include "../gpu/Broker.h"
 namespace m7 {
 template<class IO> struct SplitDisplay {
     IO &io;

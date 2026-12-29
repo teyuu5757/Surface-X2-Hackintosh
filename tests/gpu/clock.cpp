@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT
-// The governor on the other route (drivers/gpu/GpuDriver.h, turnipTune and turnipCool) over a stand-in for the core, the GPU's sensors and
+// The governor (drivers/gpu/GpuDriver.h, turnipTune and turnipCool) over a stand-in for the core, the GPU's sensors and
 // the volume. The functions themselves are the driver's: test_gpu.py takes them out of GpuDriver.h and puts them into driver.inc.
 #define SURFACE_M7 1
 #define M6_TABLET 1
-#define SURFACE_TURNIP 1
 #include "../../drivers/display/SurfaceScanout.h"
-namespace m7 {static unsigned snapTriangle[1371]{},snapWindow[3977]{},snapLayer[6348]{},snapProgram[8012]{};}      // no picture is drawn here
 #include "../../drivers/gpu/GpuTrial.h"
 #include "../../drivers/gpu/GpuScale.h"
 #include "../../drivers/gpu/GpuLadder.h"
@@ -86,21 +84,28 @@ struct Boot {
     }
     const std::string &note() {return disk[Driver::note];}
 };
-static const std::string last="surface-clock-27.3-0.0.22.txt";
 int main() {
-    // As the Surface's volume has it: 1350 MHz proven by a light desktop, and then the machine reset there under a full load.
-    const std::map<std::string,std::string> surface{{last,"a+p9t0c9"}};
+    // As the Surface's volume has it: the version before has proven 1350 MHz under a full load, and this one goes on from there.
+    disk={{Driver::before,"a+p9t0c9"}};
+    {
+        Boot s;turnip::now.served=true;
+        assert(s.d.guarded && s.note()=="a+p9t0c9" && s.level==3);
+        s.run(100,0,0);s.run(100,60);
+        assert(s.level==9 && s.note()=="a+p9t0c9" && !s.d.ladder.trying);
+    }
+    // A volume whose starts so far have proven no row above 572 MHz.
+    const std::map<std::string,std::string> surface{{Driver::note,"a+p3t0c9"}};
     disk=surface;
     {
         Boot s;
         assert(s.d.guarded && s.note()=="a+p3t9c9" && s.level==3 && !s.votes);
         // Nobody there and nothing to do: the lowest row, and nothing is proven by that.
         s.run(200,0,0);
-        assert(s.level==1 && s.votes==1 && !s.log->native.v[NativeStats::VoteFails]);
+        assert(s.level==1 && s.votes==1 && !s.log->stats.v[Stats::VoteFails]);
         turnip::now.served=true;
         // A desktop that draws: the highest row within a window, and held for a while between two frames.
         s.run(100,60);
-        assert(s.level==9 && s.votes==2 && s.log->native.v[NativeStats::Level]==9);
+        assert(s.level==9 && s.votes==2 && s.log->stats.v[Stats::Level]==9);
         Driver::looks=0;
         s.run(1000,0,0);
         assert(s.level==9 && s.votes==2 && Driver::looks==20);        // twenty times a second
@@ -115,7 +120,7 @@ int main() {
         Driver::celsius=700;s.run(100,60);assert(s.level==7);
         Driver::celsius=665;s.run(100,60);assert(s.level==7);
         Driver::celsius=640;s.run(100,60);assert(s.level==8);
-        Driver::celsius=450;s.run(100,60);assert(s.level==9 && s.log->native.v[NativeStats::MostHeat]==700);
+        Driver::celsius=450;s.run(100,60);assert(s.level==9 && s.log->stats.v[Stats::MostHeat]==700);
         assert(s.note()=="a+p3t9c9");
         // Two minutes of a desktop that keeps the GPU 60 percent busy prove nothing. A second without a pause does, behind that.
         s.run(120000,60);
@@ -203,7 +208,7 @@ int main() {
         s.run(200,0,0);s.run(500,60);
         const unsigned asked=s.votes;
         s.run(500,60);
-        assert(s.level==1 && s.votes==asked && s.log->native.v[NativeStats::VoteFails]==1 && s.note()=="a+p3t0c8");
+        assert(s.level==1 && s.votes==asked && s.log->stats.v[Stats::VoteFails]==1 && s.note()=="a+p3t0c8");
     }
     // Without the adaptive clock, without a volume, without a reading of the sensors: 572 MHz at most.
     for (const unsigned what:{0u,1u,2u,3u}) {
@@ -230,7 +235,7 @@ int main() {
         Driver::clock=~0u-150000;
         Boot s;turnip::now={~0u-20000,~0u-5,true};
         s.run(60,0,0);s.run(300,60);
-        assert(s.level==9 && s.log->native.v[NativeStats::LevelMs]+s.log->native.v[NativeStats::LevelMs+2]+s.d.upperMs[2]<=360);
+        assert(s.level==9 && s.log->stats.v[Stats::LevelMs]+s.log->stats.v[Stats::LevelMs+2]+s.log->stats.v[Stats::LevelMs+8]<=360);
     }
-    printf("PASS the GPU's clock on the other route: load, heat, the highest row first, proven by a full load, a hang, two resets, a refusal\n");
+    printf("PASS the GPU's clock: load, heat, the highest row first, proven by a full load, a hang, two resets, a refusal\n");
 }

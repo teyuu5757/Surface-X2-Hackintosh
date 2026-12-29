@@ -21,8 +21,10 @@ struct ScanBoard {
     void recover(unsigned slot,uint8_t *dst) {
         if (!recovery || !slot || slot>2 || !dst) return;
         auto *src=reinterpret_cast<const uint8_t *>(recovery->getVirtualAddress())+(slot-1)*panelBytes;
+        // Not "dc ivac": that needs the right to write, and RECOVERY may only be read. It is a permission fault, on which the kernel
+        // panics and the machine restarts (27.3-0.1.2). Nobody writes these lines, so there is nothing to clean either.
         for (unsigned i=0;i<panelBytes;i+=64)
-            __asm__ volatile("dc ivac, %0"::"r"(src+i):"memory");
+            __asm__ volatile("dc civac, %0"::"r"(src+i):"memory");
         __asm__ volatile("dsb sy":::"memory");
         memcpy(dst,src,panelBytes);
     }

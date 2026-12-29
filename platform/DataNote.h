@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // 27.3-0.0.2. One word of eight characters in a file on the Data volume, that a
-// driver leaves for the next start. Written through to the disk before it goes on.
+// driver leaves for the next start. Written through to the disk before it goes on:
+// since 27.3-0.1.1 with what the drive itself holds back (Journal.h, HARD), for a
+// word is there to outlive a reset that may come at once.
 #pragma once
 #include "DataVolume.h"
 
@@ -26,6 +28,7 @@ struct DataNote {
                                     write ? IO_SYNC : 0, vfs_context_ucred(ctx), &left, vfs_context_proc(ctx));
             if (!err && left) err = EIO;
             if (!err && write) err = VNOP_FSYNC(vp, MNT_WAIT, ctx);
+            if (!err && write) (void)VNOP_IOCTL(vp, F_FULLFSYNC, nullptr, 0, ctx);
             const int closed = vnode_close(vp, flags, ctx);
             if (!err) err = closed;
         }

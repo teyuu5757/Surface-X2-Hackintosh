@@ -2,9 +2,9 @@
 // rc25. A second of a desktop at 60 Hz, several times over: the code of the
 // scanout, of the broker and of the display engine as they are, on a clock of
 // this test's own. The panel takes a flush at its refresh and nowhere else, the
-// GPU runs one thing after another, WindowServer commits a frame and swaps it,
-// a thread of its own hands the commands to the kernel (NativeService.h), and
-// the mouse reports 125 times a second. Counted is what the panel shows.
+// GPU runs one thing after another, WindowServer hands a frame's commands to it
+// and swaps the frame at once, the copy to the panel's picture runs behind them,
+// and the mouse reports 125 times a second. Counted is what the panel shows.
 //
 // rc26: the panel as measured on the Surface, and what may differ there from
 // what the code assumes: late timers, the line at which a flush is taken, and
@@ -64,7 +64,7 @@ struct Load {
     int drain=0;
     bool replace=false;
     unsigned mouseEvery=8000;
-    unsigned ahead=2;       // swaps it may be ahead of the display; with 1 the two waits never meet
+    unsigned ahead=2;       // swaps it may be ahead of the display
 };
 struct Tally {
     unsigned flips=0,moves=0,flipGap=0,moveGap=0,late=0,cpu=0,longest=0;
@@ -75,7 +75,7 @@ struct World {
     SplitDisplay<Panel> engine{panel};
     Broker b;
     PresentationLog::Data data{};
-    NativeGate gate{};
+    FrameGate gate{};
     CursorLayer layer{};
     SurfaceScanout scan{};
     std::vector<uint8_t> desktop,output,glyphs,picture;
@@ -85,11 +85,9 @@ struct World {
     struct Work {unsigned left;int frame;};
     std::deque<Work> ring;
     // WindowServer and its submissions.
-    struct Frame {bool in=false,done=false;};
-    std::vector<Frame> frames;
-    std::deque<int> commits,swaps;
-    unsigned nextFrame=1000000,holdSince=0,nextTry=0,mouseAt=1000000,mouseX=100;
-    int queuedSwaps=0;
+    std::deque<int> swaps;
+    int frames=0;
+    unsigned nextFrame=1000000,mouseAt=1000000,mouseX=100;
     unsigned shownSlot=0,shownPointer=0,lastFlip=0,lastMove=0;
     unsigned timer=1000000,flipTimer=never;
 
@@ -105,8 +103,7 @@ struct World {
         engine.snapshot(beam,0xb0000000);
         engine.first=0x90020000;
         b.context=this;b.console=0xb0000000;b.state=Broker::Open;
-        b.run=[](void *,Job,Shape) {return true;};
-        b.p.verifiedSource=b.p.verifiedWB=1;
+        b.powered(true,true);
         b.trace.data=&data;
         b.trace.stamp=[] {return world->now;};
         // IOSleep(1) takes a little longer than it says.
@@ -120,7 +117,7 @@ struct World {
         };
         gate.unscan=[](void *) {return 0u;};
         gate.drain=[](void *) {return 0u;};
-        data.gate=&gate;data.nativeDesktop=data.nativeRoute=1;
+        data.gate=&gate;
         auto &d=b.dpu;
         d.board=this;d.base=engine.first;d.enabled=2;
         d.pointer=[](void *p,const uint8_t *s,int x,int y,unsigned w,unsigned h,bool v) {return static_cast<World *>(p)->engine.cursor(s,x,y,w,h,v,true);};
@@ -131,7 +128,7 @@ struct World {
         d.restore=[](void *p) {return static_cast<World *>(p)->engine.restore();};
         scan.width=panelWidth;scan.height=panelHeight;scan.row=packedRow;
         scan.desktop=desktop.data();scan.output=output.data();scan.cursor=glyphs.data();
-        scan.ready=scan.gpuShadow=true;
+        scan.ready=true;
         scan.broker=&b;scan.layer=&layer;layer.advertised=1;
         data.pointer.load=[](void *p,const uint8_t *s,int x,int y,unsigned w,unsigned h,bool v) {return static_cast<World *>(p)->engine.load(s,x,y,w,h,v);};
         data.pointer.pace=&pace;
@@ -154,12 +151,11 @@ struct World {
             until(lines);
             if (load.mouse) until(mouseAt);
             if (load.frames && now<nextFrame) until(nextFrame);
-            if (!commits.empty() && now<nextTry) until(nextTry);
             if (!ring.empty() && ring.front().left<step) step=ring.front().left;
             now+=step;
             if (!ring.empty() && !(ring.front().left-=step)) {
                 if (ring.front().frame<0) data.view.scanned=1;
-                else {frames[ring.front().frame].done=true;++data.native.v[NativeStats::Completed];}
+                else ++data.stats.v[Stats::Completed];
                 ring.pop_front();
             }
             if (now==lines) {lines+=refresh;++panel.at(0x390ac);}
@@ -170,7 +166,6 @@ struct World {
                 mouseAt+=load.mouseEvery;
             }
             producer();
-            submitter();
         }
     }
     void refreshed() {
@@ -191,40 +186,13 @@ struct World {
         }
         flush=0;
     }
-    // Commits a frame and swaps it at once, at most two swaps ahead of the display.
+    // Draws a frame and swaps it at once, at most two swaps ahead of the display.
     void producer() {
-        if (!load.frames || now<nextFrame || swaps.size()>=load.ahead || (load.ahead==1 && !commits.empty())) return;
-        const int n=int(frames.size());
-        frames.push_back({});
-        commits.push_back(n);swaps.push_back(n);
+        if (!load.frames || now<nextFrame || swaps.size()>=load.ahead) return;
+        const int n=frames++;
+        ring.push_back({load.draw+(n%3==2 ? load.more:0),n});
+        swaps.push_back(n);
         nextFrame=load.every ? now+load.every:never;
-        if (commits.size()==1) nextTry=now+100;
-    }
-    // NativeService.h, Submit: behind a frame that waits for the display, 200 times half a millisecond.
-    void submitter() {
-        while (!commits.empty() && now>=nextTry) {
-            if (data.view.next.memory && (!holdSince || now-holdSince<140000)) {
-                if (!holdSince) holdSince=now;
-                nextTry=now+700;
-                return;
-            }
-            holdSince=0;
-            const int n=commits.front();
-            commits.pop_front();
-            frames[n].in=true;
-            ++data.native.v[NativeStats::Submits];
-            ring.push_back({load.draw+(n%3==2 ? load.more:0),n});
-            nextTry=now+100;
-        }
-    }
-    static bool waiting(void *p) {return !static_cast<World::Frame *>(p)->done;}
-    void order(int n) {
-        const unsigned begin=now;
-        // By number: the list may grow while this waits.
-        static int number;
-        number=n;
-        b.orderNative([](void *p) {return !static_cast<World *>(p)->frames[number].done;},this);
-        if (now-begin>t.longest) t.longest=now-begin;
     }
     // The functions of SurfaceDisplay.cpp of the same names.
     void turn() {
@@ -246,14 +214,15 @@ struct World {
         assert(left);
         timer=now+left+lag();
     }
-    void blit(int n) {
+    void blit() {
         SurfaceScanout::Pixels main{};
         main.stride=packedRow;main.w=panelWidth;main.h=panelHeight;
         main.source.memory=this;main.source.layout=1;
         main.source.hold=[](void *) {return true;};
         main.source.drop=[](void *) {};
-        order(n);
+        const unsigned begin=now;
         const bool queued=scan.presentQueued(main,nullptr);
+        if (now-begin>t.longest) t.longest=now-begin;
         if (!queued) {++t.cpu;return;}
         flipTimer=now+400;
         scan.present(&main,nullptr,0,0,true);
@@ -263,7 +232,7 @@ struct World {
         while (int(end-now)>0) {
             if (now>=timer) tick();
             else if (now>=flipTimer) turn();
-            else if (!swaps.empty()) {const int n=swaps.front();swaps.pop_front();blit(n);}
+            else if (!swaps.empty()) {swaps.pop_front();blit();}
             else advance(100);
             advance(20);
         }
@@ -296,7 +265,7 @@ int main() {
         {"frames slower than the panel",26000,0,true,true,0},
         {"the pointer alone",0,0,false,true,0},
         {"frames without the mouse",5000,0,true,false,0},
-        {"no submission kept waiting",5000,0,true,true,0,0,0,false,8000,1},
+        {"one frame at a time",5000,0,true,true,0,0,0,false,8000,1},
         {"half as many frames",5000,0,true,true,2*refresh},
         {"a mouse at 1000 Hz, alone",0,0,false,true,0,0,0,false,1000},
     };

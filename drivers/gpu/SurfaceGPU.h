@@ -5,7 +5,7 @@
 // made when this extension is loaded, before either of its services starts, and
 // stays: neither has to wait for the other to have it.
 #pragma once
-#include "MetalBridge.h"
+#include "Broker.h"
 
 namespace m7 {
 bool makeBroker();              // from the extension's start routine, once

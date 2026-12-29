@@ -35,12 +35,12 @@ int main(void) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         SurfaceDrag *d=[SurfaceDrag new];
         if (![d launch]) {fprintf(stderr,"FAIL SurfaceDrag did not open\n");return 1;}
-        if (drag_refused()!=60) {fprintf(stderr,"FAIL the interface is not for reading alone\n");return 1;}
+        if (drag_refused()!=62) {fprintf(stderr,"FAIL the interface is not for reading alone\n");return 1;}
         // Saved early, with the times the report expects of a whole run.
         [NSTimer scheduledTimerWithTimeInterval:4 repeats:NO block:^(NSTimer *t) {
             const unsigned flips=(unsigned)d.flips.count,misses=d.misses;
-            printf("%s SurfaceDrag open: %u flips read, %u misses, %u counter samples, %u moves\n",
-                   flips>150 && !misses && d.moves.count ? "PASS":"FAIL",flips,misses,(unsigned)d.samples.count,(unsigned)d.moves.count);
+            printf("%s SurfaceDrag open: %u flips read, %u misses, %u moves\n",
+                   flips>150 && !misses && d.moves.count ? "PASS":"FAIL",flips,misses,(unsigned)d.moves.count);
             fflush(stdout);
             d.end=d.begin+15000000;
             [d save];

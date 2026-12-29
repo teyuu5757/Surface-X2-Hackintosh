@@ -3,6 +3,7 @@ import ast
 from hashlib import sha256
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -118,6 +119,19 @@ class Tablet(unittest.TestCase):
         for line in (qca.replace("ver=5", "ver=2"), qca.replace("bid=10f", "bid=0"),
                      "dpcd depth=32 bytes=2", "sensor stage=4 items=1f", layout.replace("16", "17")):
             self.assertIsNone(report.decode("Surface M61 " + line), line)
+
+    def test_power_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "powerlog"
+            subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                            str(ROOT / "tests/platform/powerlog.cpp"), "-o", str(binary)], check=True)
+            print(subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout, end="")
+        # The addresses are those of Linux's glymur.dtsi, inside what the Surface's own table gives the bus (0x0c400000, 0x900000).
+        source = (ROOT / "platform/PowerLog.h").read_text()
+        for name, base, size in (("core", 0x0c400000, 0x1000), ("map", 0x0c403000, 0x8000), ("channels", 0x0c4c0000, 0x40000)):
+            self.assertIn(f"{name}At = 0x{base:08x}", source)
+            self.assertIn(f"{name}Size = 0x{size:x}", source)
+            self.assertTrue(0x0c400000 <= base and base + size <= 0x0cd00000)
 
     def test_contract(self):
         # rc31: every driver writes its own lines, and no line has two writers.

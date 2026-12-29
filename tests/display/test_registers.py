@@ -90,5 +90,24 @@ class RegisterTests(unittest.TestCase):
         self.assertGreater(seen, 20)
 
 
+class ReadOnlyMaps(unittest.TestCase):
+    def test_dc_ivac_only_on_memory_of_our_own(self):
+        """"dc ivac" needs the right to write (Arm ARM, DC IVAC; XNU's sleh.c, inspect_data_abort), and on a read-only map it is a kernel
+        panic: 27.3-0.1.1 restarted the Surface with it. No Mac runs the drivers, so every place is named here: two buffers that the
+        driver has made and writes itself."""
+        found = {}
+        for path in sorted((ROOT / "drivers").rglob("*")) + sorted((ROOT / "platform").rglob("*")):
+            if path.suffix in (".h", ".cpp", ".c"):
+                count = len(re.findall(r'"dc\s+ivac', path.read_text(errors="replace")))
+                if count and not path.name.startswith("._"):
+                    found[path.name] = count
+        # A comment that names the instruction counts for DisplayBoard.h, a use of it would be the second.
+        self.assertEqual(found, {"DisplayBoard.h": 1, "GpuDriver.h": 1, "WifiBoard.h": 1})
+        board = (DISPLAY / "DisplayBoard.h").read_text()
+        recover = board[board.index("void recover("):board.index("unsigned store=0;")]
+        self.assertIn('__asm__ volatile("dc civac, %0"', recover)
+        self.assertNotIn('volatile("dc ivac', recover)
+
+
 if __name__ == "__main__":
     unittest.main()

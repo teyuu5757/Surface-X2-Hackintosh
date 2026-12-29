@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Reuse the native AppKit window, trajectory and timing from Guoguang
-// eaa3489. The X2 broker timestamps confirmed main flips on the same uptime clock.
+// eaa3489. The driver (drivers/gpu/FrameClient.h) timestamps confirmed main flips on the same uptime clock.
 // clang -O2 -Wall -fobjc-arc -framework Cocoa -framework IOKit -framework CoreVideo -framework QuartzCore drag.m -o SurfaceDrag
 #define main native_drag_upstream_main
 #include "frame-pacing/native_window_drag.m"
@@ -12,13 +12,12 @@ static uint64_t usec(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000
 
 @interface SurfaceDrag : DragBenchController
 @property io_connect_t port;
-@property unsigned sequence, misses, costMisses;
-@property uint64_t begin, end, manual, releaseTime, pollUs, pollMax, lastCounts;
+@property unsigned sequence, misses;
+@property uint64_t begin, end, manual, releaseTime, pollUs, pollMax;
 @property unsigned polls;
 @property (strong) NSView *stripes;
-@property (strong) NSMutableArray *samples;
 @property NSPoint previous;
-@property (strong) NSMutableArray *moves, *flips, *costs;
+@property (strong) NSMutableArray *moves, *flips;
 @property (strong) NSTimer *poll;
 @property (strong) NSWindow *backdrop;
 @property BOOL ready, initiallyActive;
@@ -28,21 +27,6 @@ static uint64_t usec(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000
 - (BOOL)readSequence:(uint64_t)seq into:(uint64_t *)reply {
     uint32_t n=5;
     return IOConnectCallScalarMethod(self.port,33,&seq,1,reply,&n)==KERN_SUCCESS && n==5;
-}
-- (void)readCounters {
-    uint64_t packed[16]={0};
-    uint32_t n=16;
-    if (IOConnectCallScalarMethod(self.port,34,NULL,0,packed,&n)!=KERN_SUCCESS || n!=16) {
-        self.misses++;
-        return;
-    }
-    self.lastCounts=usec();
-    NSMutableArray *r=[NSMutableArray arrayWithObject:@(self.lastCounts)];
-    for (unsigned i=0;i<16;i++) {
-        [r addObject:@((uint32_t)packed[i])];
-        [r addObject:@(packed[i]>>32)];
-    }
-    [self.samples addObject:r];
 }
 - (void)readFrames {
     uint64_t r[5]={0};
@@ -62,26 +46,11 @@ static uint64_t usec(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000
         if (t-confirm>10000000 || duration>10000000) {self.misses++;continue;}
         [self.flips addObject:@[@(n),@(confirm-duration),@(confirm),
                                @((unsigned)r[3]),@(r[3]>>32),@(r[4])]];
-        if (r[3]&32) {
-            // The optional payload is latched under the same sequence.
-            // Missing costs never invalidate an otherwise valid flip.
-            uint64_t seq=n,words[11]={};
-            uint32_t count=11;
-            if (IOConnectCallScalarMethod(self.port,35,&seq,1,words,&count)!=KERN_SUCCESS ||
-                count!=11 || words[0]!=seq || (uint32_t)words[1]!=1) {self.costMisses++;continue;}
-            NSMutableArray *row=[NSMutableArray arrayWithObject:@(seq)];
-            for (unsigned i=1;i<=10;i++) {
-                [row addObject:@((uint32_t)words[i])];
-                [row addObject:@(words[i]>>32)];
-            }
-            [self.costs addObject:row];
-        }
     }
 }
 - (void)collect {
     uint64_t t=usec();
     [self readFrames];
-    if (t-self.lastCounts>=200000) [self readCounters];
     uint64_t elapsed=usec()-t;
     self.polls++;
     self.pollUs+=elapsed;
@@ -91,8 +60,7 @@ static uint64_t usec(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000
     [self collect];
     NSDictionary *d=@{@"version":@(SURFACE_REVISION),@"hz":@(self.hz),@"start":@(self.begin),@"end":@(self.end),
         @"manual":@(self.manual),@"release":@(self.releaseTime),@"misses":@(self.misses),
-        @"moves":self.moves,@"frames":self.flips,@"counters":self.samples,
-        @"costs":self.costs,@"cost_misses":@(self.costMisses),
+        @"moves":self.moves,@"frames":self.flips,
         @"polls":@(self.polls),@"poll_us":@(self.pollUs),@"max_poll_us":@(self.pollMax),
         @"display_hz":@(self.targetScreen.maximumFramesPerSecond),
         @"screen_pt":@[@(self.targetScreen.frame.size.width),@(self.targetScreen.frame.size.height)],
@@ -173,9 +141,6 @@ static uint64_t usec(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000
     self.initiallyActive=active==1;
     self.sequence=(unsigned)r[0];
     self.flips=[NSMutableArray array];self.moves=[NSMutableArray array];
-    self.costs=[NSMutableArray array];
-    self.samples=[NSMutableArray array];
-    [self readCounters];
     self.targetScreen=NSScreen.mainScreen;
     self.backdrop=[[NSWindow alloc] initWithContentRect:self.targetScreen.visibleFrame
         styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];

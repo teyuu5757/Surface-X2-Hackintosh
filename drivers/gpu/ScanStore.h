@@ -5,7 +5,7 @@
 // starts, without a lit display, and DisplayBoard.h looks at the hardware of the
 // display later and has to come to the same place.
 #pragma once
-#include "MetalBridge.h"
+#include "Broker.h"
 #include "GpuBoot.h"
 #include "../../platform/handoff/ProbeKernel.h"
 #include "../../platform/smmu/WifiStage2.h"

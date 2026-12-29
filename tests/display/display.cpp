@@ -5,10 +5,9 @@
 #include "../../drivers/display/SurfaceScanout.h"
 #include "../../drivers/display/DisplayEngine.h"
 #include "../../drivers/display/DisplayMap.h"
-#include "../../drivers/gpu/GpuMemory.h"
 #include <cassert>
 #include <cstdio>
-#include <vector>
+#include <initializer_list>
 
 using namespace m7;
 struct Registers {
@@ -94,12 +93,6 @@ static void counterTest() {
     assert(d.timing(b) && d.flip(1) && r.get(0x6014)==d.first+packedRow/2);
     assert(d.restore() && !r.get(0x390a8) && r.get(0x6014)==boot+packedRow/2);
 }
-struct Memory {
-    std::vector<uint64_t> buf;
-    bool allocate(unsigned bytes) {buf.resize(bytes/8);return true;}
-    uint64_t phys(unsigned n) {return 0x108000000ULL+n;}
-    void *ptr(unsigned n) {return reinterpret_cast<uint8_t *>(buf.data())+n;}
-};
 static void crossbarTest(bool shared) {
     Registers r;
     SplitDisplay<Registers> d{r};
@@ -268,95 +261,5 @@ int main() {
     regs.powered=false;
     auto before=regs.writes;
     assert(!d.flip(1) && !d.restore() && regs.writes==before);
-    Memory pool{};
-    Tables<Memory> t{pool};
-    assert(!t.build(0x90000000,0x90001000));
-    assert(!t.build(0x90000000,0xfffff000));
-    assert(t.build(0xb0000000,d.first) && t.verify() && t.mapped==28263);
-    FrameSource layer{};
-    layer.memory=&pool;
-    layer.segment=[](void *,uint64_t offset,unsigned &size)->uint64_t {
-        size=16384;
-        return 0x200000000ULL+offset*2;
-    };
-    unsigned segments=0;
-    assert(!t.mapSource(layer,&segments) && segments==panelBytes/16384);
-    for (unsigned i=0;i<rootPages;i++) {
-        auto a=t.root(i);
-        assert(t.overlapsTable(a,page) && t.overlapsTable(a-page,2*page));
-        if (i) assert(t.protectedPages[i]>t.protectedPages[i-1]);
-    }
-    // Compare against the original exhaustive guard at both ends of
-    // each protected interval and for a fragmented range spanning it.
-    for (unsigned i=0;i<rootPages;i++) for (int delta=-3;delta<=3;delta++) {
-        uint64_t pa=t.root(i)+int64_t(delta)*page;
-        for (unsigned len:{page,2*page,8*page}) {
-            bool alias=false;
-            for (unsigned k=0;k<rootPages;k++) alias|=t.root(k)>=pa && t.root(k)-pa<len;
-            assert(t.overlapsTable(pa,len)==alias);
-        }
-    }
-    assert(!t.descriptor(Gfx,importVA-page) && !t.descriptor(Gfx,importVA+panelBytes));
-    for (unsigned i=0;i<panelBytes;i+=page) {
-        const uint64_t pa=0x200000000ULL+2*(i&~16383u)+(i&16383u);
-        assert(t.descriptor(Gfx,importVA+i)==(pa|panelXN|metalReadOnly));
-        assert(!t.descriptor(Micro,importVA+i));
-    }
-    assert(t.mapSource(layer)==2);
-    t.clearSource();
-    layer.offset=1;
-    assert(t.mapSource(layer)==1);
-    layer.offset=0;
-    layer.segment=[](void *,uint64_t,unsigned &n)->uint64_t {n=4096;return 0x90000000;};
-    assert(t.mapSource(layer)==3);
-    t.clearSource();
-    assert(t.verify() && !t.descriptor(Gfx,importVA));
-    unsigned data[148]{};
-    for (unsigned i=0;i<2;i++) {
-        const unsigned va=flipVA+i*flipStep;
-        assert(!t.descriptor(Micro,va) && !t.descriptor(Gfx,va-page));
-        assert(t.descriptor(Gfx,va)==((d.first+panelBytes*i)|panelXN|sharedPage));
-        BlitStream command{data,148};
-        assert(!command.build(RenderA+i,37,{panelWidth,16}));
-        assert(command.build(RenderA+i,37,{panelWidth,panelHeight})==90);
-        unsigned hits=0;
-        for (unsigned j=0;j<90;j++) hits+=data[j]==va;
-        assert(hits==1);
-        BlitStream direct{data,148};
-        assert(!direct.build(RestorePanel,37,{256,256,0,0,256,256},0,true));
-        assert(direct.build(RenderA+i,37,{panelWidth,panelHeight},0,true)==90);
-        hits=0;
-        for (unsigned j=0;j<90;j++) {
-            assert(data[j]!=sourceVA);
-            hits+=data[j]==importVA;
-        }
-        assert(hits==1);
-    }
-    Broker b{};
-    std::vector<uint8_t> src(panelBytes,55),back(panelBytes),in(panelBytes),out(panelBytes);
-    b.context=&b;b.console=0xb0000000;b.input=in.data();b.state=Broker::Open;
-    b.run=[](void *p,Job job,Shape shape) {
-        auto &q=*static_cast<Broker *>(p);
-        assert((job==ScanA || job==ScanB) && shape.bytes()==panelBytes);
-        ++q.p.count;
-        return true;
-    };
-    b.dpu.board=&regs;b.dpu.base=d.first;b.dpu.enabled=2;
-    b.dpu.flip=[](void *,unsigned id) {return id==1;};
-    b.dpu.restore=[](void *) {return true;};
-    assert(b.present(src.data(),packedRow,back.data(),out.data(),panelWidth,panelHeight,packedRow,false));
-    assert(src==back && b.p.targets==1 && b.p.flips==1 && !b.p.published);
-    assert(!b.present(src.data(),packedRow,back.data(),out.data(),panelWidth,panelHeight,packedRow,true));
-    assert(!b.dpu.enabled && b.dpu.restored==1 && b.p.targets==2 && b.p.flips==1);
-    b.p.verifiedSource=1;
-    b.pin=[](void *,const FrameSource &,const uint8_t *) {return true;};
-    b.unpin=[](void *) {return true;};
-    b.dpu.recover=[](void *,unsigned,uint8_t *) {};
-    b.dpu.enabled=2;
-    src[3]^=1;in[1]^=1;
-    b.surfaceID=81;b.noteStore(81,0);
-    assert(b.present(src.data(),packedRow,back.data(),out.data(),panelWidth,panelHeight,packedRow,true,false,&layer));
-    assert(b.p.direct==1 && b.p.wsMatch==1 && b.p.wsDirect==1 && back!=src && in!=src);
-    puts("PASS fragmented IOSurface, guarded read-only PTEs, direct flip, no CPU staging or shadow");
     puts("PASS split scanout, all 10800 guarded pages, edge clipping, timeout, restore and address isolation");
 }

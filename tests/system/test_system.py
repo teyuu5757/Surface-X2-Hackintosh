@@ -139,6 +139,11 @@ class SystemImage(unittest.TestCase):
         self.assertIn("surface-m5-root-media=" + layout["system"]["partition"], virt)
         self.assertIn("surface-m5-isc-media=" + layout["isc"]["partition"], virt)
         self.assertNotIn("rd=md0", virt)
+        # A panic on the Surface can be told from a loss of power.
+        self.assertIn("x1e-panic-wait=10", surface)
+        self.assertNotIn("x1e-panic-wait=10", virt)
+        # The loader adds what it has found out (boot/patches/surface-sam/0001), and nothing at all where 352 bytes no longer fit.
+        self.assertLess(len(boot_args(layout, 3, sam=True)) + 352, 1024)
 
     def test_ep0_trace_is_an_explicit_dual_desktop_option(self):
         layout = {role: {"partition": str(uuid4())} for role in ("isc", "system")}

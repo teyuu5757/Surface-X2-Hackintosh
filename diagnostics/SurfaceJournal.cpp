@@ -10,7 +10,9 @@
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
 #include "Journal.h"
+#include "../platform/DataNote.h"
 #include "../platform/Evidence.h"
+#include "../platform/PowerLog.h"
 #include "../platform/Timeline.h"
 #include "../platform/Window.h"
 #include "../drivers/sensors/Sensor.h"
@@ -28,6 +30,7 @@ private:
     void collect();
     void status();
     void timeline();
+    void resets();
     sam::Journal *file;
     char *lines;
     unsigned lost, polls;
@@ -267,6 +270,61 @@ void SurfaceJournal::timeline()
     journal.line("Surface M61 logcost console=%u disk=%u\n",journal.said/1000,journal.written/1000);
 }
 
+// Once in a start: what the power management chip knows of the last resets (platform/PowerLog.h). Nobody here has used this bus
+// before, so a word on the disk says that it is about to be; a start that finds it, because the last one ended there, leaves it alone.
+void SurfaceJournal::resets()
+{
+    static constexpr const char *note = "surface-power-" SURFACE_VERSION ".txt";
+    auto &journal = *file;
+    char word[surface6::DataNote::size + 1];
+    const int err = surface6::DataNote::read(note, word);
+    // Behind the reasons of PowerLog::Why: the last start ended here, no note can be written, no mapping.
+    unsigned why = !err && strncmp(word, "ok", 2) ? 16u : err && (err != ENOENT || surface6::DataNote::write(note, "reading")) ? 17u : 0u;
+    const bool begun = err && !why;
+    struct Bus {
+        surface6::Window registers, table, channels;
+        bool open()
+        {
+            using P = surface6::PowerLog<Bus>;
+            return registers.open(P::coreAt, P::coreSize) && table.open(P::mapAt, P::mapSize) &&
+                channels.open(P::channelsAt, P::channelsSize, true);
+        }
+        void close() { channels.close(); table.close(); registers.close(); }
+        unsigned core(unsigned at) const { return registers.get(at); }
+        unsigned map(unsigned at) const { return table.get(at); }
+        unsigned channel(unsigned at) const { return channels.get(at); }
+        void channel(unsigned at, unsigned v) { channels.set(at, v); }
+        static void pause(unsigned us) { IODelay(us); }
+    } bus{};
+    surface6::PowerLog<Bus> chip(bus);
+    using P = decltype(chip);
+    const uint64_t begin = surface6::uptimeUs();
+    if (!why) why = bus.open() ? chip.survey() : 18u;
+    unsigned pages = 0;
+    for (unsigned page = P::first; !why && page <= P::last; ++page) {
+        uint32_t w[8];
+        unsigned bad = 0, answer = 0;
+        for (unsigned at = 0; at < P::pageBytes && !bad; at += 32) {
+            for (unsigned i = 0; i < 4 && !bad; ++i) {
+                uint32_t pair[2];
+                bad = chip.read(page, at + 8 * i, pair);
+                w[2 * i] = pair[0];
+                w[2 * i + 1] = pair[1];
+            }
+            answer = chip.status;
+            if (!bad) journal.line("Surface M61 powerdata page=%u at=%u w0=%u w1=%u w2=%u w3=%u w4=%u w5=%u w6=%u w7=%u\n",
+                                   page, at, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+        }
+        if (bad && bad != P::Absent) journal.line("Surface M61 powerpage page=%u why=%u status=%u\n", page, bad, answer);
+        pages += !bad;
+    }
+    journal.line("Surface M61 powerbus why=%u arbiter=%u count=%u pages=%u us=%u\n", why, chip.version, chip.count, pages,
+                 unsigned(surface6::uptimeUs() - begin));
+    bus.close();
+    journal.flush();
+    if (begun) (void)surface6::DataNote::write(note, "ok");
+}
+
 void SurfaceJournal::run()
 {
     auto &journal = *file;
@@ -291,6 +349,7 @@ void SurfaceJournal::run()
             stored = true;
             surface6::milestone("SurfaceAtData");
             journal.line("Surface M61 held dropped=%u\n", journal.dropped + lost);
+            resets();
         }
         IOSleep(250);
     }

@@ -78,15 +78,16 @@ TURNIP_STAMP = ROOT / "build/surface-m7/turnipmetal/stamp.json"
 
 
 def turnip_stamp():
-    """27.3-0.0.16: the GPU's other route (drivers/gpu/turnip) is built in when drivers/gpu/turnip/build.py left the stamp of its
-    two upstream trees: beside the trees where the collection is built, and alone on the Mac that checks the collection's record."""
-    return TURNIP_STAMP if TURNIP_STAMP.is_file() and gpu_firmware() else None
+    """27.3-0.0.16: what the GPU's core (drivers/gpu/turnip) is built from. drivers/gpu/turnip/build.py leaves the stamp of its two
+    upstream trees beside them where the collection is built, and alone on the Mac that checks the collection's record."""
+    if not TURNIP_STAMP.is_file():
+        raise ValueError("TurnipMetal's sources are missing: python3 drivers/gpu/turnip/build.py sources")
+    return TURNIP_STAMP
 
 
 def turnip():
-    """The module that compiles the other route where the collection is built, or None."""
-    if not turnip_stamp():
-        return None
+    """The module that compiles the GPU's core where the collection is built."""
+    turnip_stamp()
     sys.path.insert(0, str(ROOT / "drivers/gpu/turnip"))
     try:
         import kernel_objects
@@ -130,7 +131,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")
-        add("platform", "Window.h Aoss.h X1EPlatformShared.h SurfacePlatform.cpp Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h Shared.h Tsens.h Evidence.h Timeline.h Version.h version.py")
+        add("platform", "Window.h Aoss.h X1EPlatformShared.h SurfacePlatform.cpp Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PowerLog.h Shared.h Tsens.h Evidence.h Timeline.h Version.h version.py")
         add("platform/acpi", "SamAcpi.h TabletAcpi.h")
         add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h WifiRam.h WifiReserve.h WifiHandoff.h")
         add("platform/sam", "SurfaceSAM.cpp Sam.h Uart.h UartKernel.h")
@@ -163,16 +164,13 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         if firmware:
             result.update(firmware)
             for folder, listed in (("platform/acpi", "AdrenoProbe.h"),
-                                   ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuBlit.h "
-                                    "GpuMetal.h GpuScale.h GpuLadder.h GpuNative.h NativeClient.h NativeService.h ScanStore.h "
-                                    "SurfaceGPU.cpp SurfaceGPU.h MetalBridge.h MetalClient.h firmware.py"),
+                                   ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuScale.h "
+                                    "GpuLadder.h GpuRegisters.h ScanStore.h SurfaceGPU.cpp SurfaceGPU.h Broker.h FrameClient.h firmware.py"),
+                                   ("drivers/gpu/turnip", "SurfaceTurnip.cpp SurfaceTurnip.h RingChecks.h X285Lists.h kernel_objects.py"),
                                    ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h RateDriver.h")):
                 for name in listed.split():
                     result[folder + "/" + name] = kc.digest(ROOT / folder / name)
-            if turnip_stamp():
-                for name in "turnip/SurfaceTurnip.cpp turnip/SurfaceTurnip.h turnip/RingChecks.h turnip/X285Lists.h turnip/kernel_objects.py".split():
-                    result["drivers/gpu/" + name] = kc.digest(ROOT / "drivers/gpu" / name)
-                result["turnip-trees"] = kc.digest(TURNIP_STAMP)
+            result["turnip-trees"] = kc.digest(turnip_stamp())
     if desktop:
         result["desktop-identity"] = kc.digest(DESKTOP / "machine.env")
         result["network-headers"] = NET_PIN
@@ -259,8 +257,6 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
         cmd.extend(["-I",str(path),"-isystem",str(WORK/"headers")])
     if unit == "X1ECpuMetal" and tablet and gpu_firmware():
         cmd.extend(["-DSURFACE_M7_PLUGIN=1", "-isystem", str(WORK / "headers")])
-        if turnip():
-            cmd.append("-DSURFACE_TURNIP=1")
     if unit in TABLET and unit != "SurfacePlatform":
         cmd.extend(["-I", str(ROOT / "drivers/touch/i2c-hid/include"),
                     "-isystem", str(WORK / "headers")])
@@ -270,8 +266,6 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
         cmd.append("-DM6_TABLET=1" if unit == "SurfaceDisplay" else "-DSURFACE_2076=1")
         if unit == "SurfaceDisplay" and gpu_firmware(path / "GpuImages.h"):
             cmd.extend(["-DSURFACE_M7=1", "-I", str(path), "-isystem", str(WORK / "headers")])
-            if turnip():
-                cmd.append("-DSURFACE_TURNIP=1")
     if unit == "SurfaceDisplay" and desktop:
         cmd.append("-DX1E_IOMFB_26C60=1")
     if unit == "X1EEthernet":
@@ -303,8 +297,8 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
                 raise ValueError("unexpected compiler command of the display driver")
             sp.run([other.get(arg, arg) for arg in cmd], cwd=record["directory"], check=True)
             objects.append(str(path / (name + ".o")))
-        if "-DSURFACE_TURNIP=1" in cmd:
-            # The other route: upstream's core and rings, and what starts them, as more parts of the same extension.
+        if "-DSURFACE_M7=1" in cmd:
+            # Upstream's core and rings, and what starts them, as more parts of the same extension.
             module = turnip()
             objects.extend(str(o) for o in module.compile(*(ROOT / tree for tree in module.TREES), path / "turnip"))
     if unit == "SurfaceBluetooth":

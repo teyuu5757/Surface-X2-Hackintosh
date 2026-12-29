@@ -453,9 +453,9 @@
 
 - [measured on Mac] The Surface behavior was reproduced with rc1. Several render passes share one managed buffer. The last pass first draws a full-screen image, then takes vertices from that buffer. The GPU drew nothing, yet 21600 KiB were read, as in the Surface log.
 - [implementation] Each draw now has a check step and a run step. No image is allocated, read or sent to the GPU until every draw of the pass has been accepted.
-- [upstream / implementation] [air2ir3][air] 55865cc (MIT) reads `air.read`, `air.write` and `air.read_write` from AIR argument metadata in `src/air2ir3/abi_metadata.cpp`. The frontends of Guoguang eaa3489 and xnulinux 4dd4027 make no such distinction. The [new check](../../drivers/gpu/metal-plugin/SurfaceAccess.h) was written for the same format without copying code. rc1 treated every buffer bound by an earlier pass as writable. Only slots a shader may write are recorded now. A shader that writes any device memory may write all of its device buffers. Shaders that cannot be read still count as writers.
+- [upstream / implementation] [air2ir3][air] 55865cc (MIT) reads `air.read`, `air.write` and `air.read_write` from AIR argument metadata in `src/air2ir3/abi_metadata.cpp`. The frontends of Guoguang eaa3489 and xnulinux 4dd4027 make no such distinction. The [new check](../../deprecated/gpu/replay/metal-plugin/SurfaceAccess.h) was written for the same format without copying code. rc1 treated every buffer bound by an earlier pass as writable. Only slots a shader may write are recorded now. A shader that writes any device memory may write all of its device buffers. Shaders that cannot be read still count as writers.
 - [implementation] The report adds `input_conflicts` for the same buffer, shared pages, a written texture and an unreadable shader. `unused_reads` counts commands that read pixels without a GPU draw. The kernel interface and log size are unchanged.
-- [measured on Mac] Compared with [Metal reflection](../../tests/gpu/access_check.mm) on the 26C60 system libraries, no writable slot was taken for read-only. All 33 SkyLight and 186 QuartzCore functions could be classified, and 41 of 82 in RenderBox.
+- [measured on Mac] Compared with [Metal reflection](../../deprecated/gpu/replay/tests/access_check.mm) on the 26C60 system libraries, no writable slot was taken for read-only. All 33 SkyLight and 186 QuartzCore functions could be classified, and 41 of 82 in RenderBox.
 - [measured on Mac] All 11 new cases matched with zero pixel error. Four read-only cases moved from the CPU to the GPU. The other 7 stayed on the CPU, and their reads fell from 21600 KiB to 0. Five deliberate breakages were all detected. The existing queue, shader, batch, system library and 21 pixel regression checks passed.
 - [inferred] These two changes alone will not make dragging faster. On the Surface, moving a full screen once costs more than replaying a few simple passes on the CPU, so more GPU work could be slower. Keeping the base image on the GPU and reducing round trips must land before the next Surface test.
 
@@ -470,7 +470,7 @@
 ## rc1 · Encoder queue (host verification)
 
 - [measured on Mac] With unmodified r30c, the GPU drew all of 8 convertible encoders. A ninth sent the entire command back to the CPU. The write table was a separate limit. Once its 16 entries were full, later draws could not be proven independent of earlier writes. Six passes with three attachments each were enough.
-- [upstream / implementation] [SnapMetal][snap] 8fe64cb keeps every render pass in encoder order, allows up to 4096 encoders per command and splits passes by packet size. When Guoguang eaa3489’s access list fills up, it records that reason and waits conservatively. This change follows both ideas without copying code. The [queue limits](../../drivers/gpu/metal-plugin/SurfaceCost.h) are now 256 encoders and about 4096 operations per command, with 512 entries each for writes and buffers. These are software limits, not X2-85 hardware specifications. Commands over a limit still replay in full and in order.
+- [upstream / implementation] [SnapMetal][snap] 8fe64cb keeps every render pass in encoder order, allows up to 4096 encoders per command and splits passes by packet size. When Guoguang eaa3489’s access list fills up, it records that reason and waits conservatively. This change follows both ideas without copying code. The [queue limits](../../deprecated/gpu/replay/metal-plugin/SurfaceCost.h) are now 256 encoders and about 4096 operations per command, with 512 entries each for writes and buffers. These are software limits, not X2-85 hardware specifications. Commands over a limit still replay in full and in order.
 - [implementation] The first replay reason now distinguishes encoder count, operation count, an unfinished encoder, compute, events, opaque copies, a full write table, writable textures and the upload limit, among others. `tracking_lost` keeps the first loss of tracking even when an unsupported shader came first. The kernel interface and log size are unchanged. The report for the r30c Surface log is byte-identical.
 - [measured on Mac] All 65 [queue cases][host24] per architecture matched with zero pixel error. Of the 38 cases with 9 or more encoders, those with completed GPU draws rose from 0 to 33, for 632 draws. The other 5 test exceeded limits or a failed first draw and replayed in full as expected. Deliberately swapping the 9th and 10th encoders was detected in every case with more than 9 encoders where order affects the image. All 172 tests, 348 AIR comparisons and 21 pixel regression checks passed.
 - [inferred] This has not run on the Surface and is not expected to raise the drag frame rate by itself. Only 3 of 258 WindowServer pipelines qualified for the GPU on r30c, so the remaining draws still use the CPU. The 48 MiB upload limit holds only two private 2880 × 1920 BGRA8 images. It has since been changed, as described under copies and batches below.
@@ -498,8 +498,8 @@
 ## rc1 · Copies, attachments and batches (host verification)
 
 - [upstream] Guoguang eaa3489 maps client memory into the GPU, cleans caches by line and batches TLB maintenance. SnapMetal 8fe64cb clears only the render area and reads linear textures by row pitch. Snapintosh 940eeb9 trusts coherent mappings only after a self-test and cleans partial cache lines instead of discarding them. This build keeps private kernel buffers, so no caller address reaches the GPU, and copied no code.
-- [implementation] Draws of one pass now wait in a [batch](../../drivers/gpu/metal-plugin/SurfaceBatch.h). One request, the new selector 36, carries up to 32 draws. The rows they touch enter and leave the kernel once, and a shared texture is sent once. The kernel cleans the destination before the first draw and invalidates it after the last. If the display is waiting, the request stops early and the plug-in sends the rest again.
-- [implementation] A [canvas](../../drivers/gpu/metal-plugin/SurfaceCanvas.h) loads and stores only the pixels a pass touches. The per-command limit rises from 48 MiB to 128 MiB, with 256 MiB per process, and counts touched areas instead of whole images. The kernel’s transfer count limit rises from 60,000 to 16,000,000. Going over a limit still replays in order.
+- [implementation] Draws of one pass now wait in a [batch](../../deprecated/gpu/replay/metal-plugin/SurfaceBatch.h). One request, the new selector 36, carries up to 32 draws. The rows they touch enter and leave the kernel once, and a shared texture is sent once. The kernel cleans the destination before the first draw and invalidates it after the last. If the display is waiting, the request stops early and the plug-in sends the rest again.
+- [implementation] A [canvas](../../deprecated/gpu/replay/metal-plugin/SurfaceCanvas.h) loads and stores only the pixels a pass touches. The per-command limit rises from 48 MiB to 128 MiB, with 256 MiB per process, and counts touched areas instead of whole images. The kernel’s transfer count limit rises from 60,000 to 16,000,000. Going over a limit still replays in order.
 - [implementation] The GPU now handles partial-area clears, partial channel writes, A8 and RGBA16F textures stored in buffers, and draws into a second color attachment that a later draw in the pass reads back.
 - [correction] Earlier notes called some QuartzCore pipelines stencil-only. Their bytecode writes color attachment 1, a temporary RGBA16F image. Passes that really write depth or stencil still use the CPU. None appeared in the r30c WindowServer log.
 - [measured on Mac] Four Core Animation scenes with 26C60 shaders, four frames each, compared with the previous section’s code. Bytes include both directions. Every scene stayed within 2 levels per channel of native Metal.
@@ -655,7 +655,7 @@
 ### Open issues and retest criteria
 
 1. **Shutdown**. [measured] Before releasing the GMU graphics vote, the driver saw `req=0 initialack=3`. Rewriting zero left `redrive=1 clear=3 beforedrop=0` and `bus-in-use`. [inference] Reading ACK earlier did not resolve the failure. Compare the successful r17 and r18 sessions and trace GX and CX requests, acknowledgments and clocks by phase. Confirm release and restoration, then verify wake, copy and presentation in a second session.
-2. **Shaders**. [measured] `wps=wstate=65`, `aps=astate=13`, `issued=0`. The [pipeline checks](../../drivers/gpu/metal-plugin/SurfaceLayer.h) group several rejection causes together. The exact condition remains unknown. Separate AIR reader, function constant, format, blend and depth/stencil checks. Require both GPU completion and plug-in publication for apps (`appok/acommit`) and WindowServer (`wsok/wcommit`).
+2. **Shaders**. [measured] `wps=wstate=65`, `aps=astate=13`, `issued=0`. The [pipeline checks](../../deprecated/gpu/replay/metal-plugin/SurfaceLayer.h) group several rejection causes together. The exact condition remains unknown. Separate AIR reader, function constant, format, blend and depth/stencil checks. Require both GPU completion and plug-in publication for apps (`appok/acommit`) and WindowServer (`wsok/wcommit`).
 3. **Responsiveness**. [PENDING_USER] Once both issues are resolved, repeat window dragging and scrolling under a matched workload and measure 1% lows using the retest steps below and the [benchmark procedure][bench]. On failed shutdown, read confirmed earlier work from `pre_shutdown` and keep the session marked `stopped`.
 
 r20 has one boot entry. The [historical r8 patch](../../boot/patches/surface-recovery/0001-r8-recovery.patch) is inactive. If the desktop fails to start, match the external disk to its backup, then restore the corresponding boot files from the full pre-update EFI backup. Keep the original CPU plug-in, Data and other boot entries intact.
@@ -664,7 +664,7 @@ r20 has one boot entry. The [historical r8 patch](../../boot/patches/surface-rec
 
 - [upstream and implementation] We checked Guoguang’s `X1EAdrenoCp.cpp`, `stage4-native-metal` and [display code][original15] at `eaa3489`. A separate plug-in retains xnulinux `4dd4027` resources and queues and translates Metal AIR. [SnapMetal][snap] `8fe64cb`, [air2ir3][air] `55865cc` and the [Snapintosh][si] `940eeb9` command validator generate and check fixed programs for the X2-85 memory and shader layout. The kernel accepts validated data only.
 - [implementation] The plug-in implements a subset of app and WindowServer vertex and fragment programs. One BGRA8/RGBA8 pass can transform triangles and quads, interpolate colors, sample a texture, apply per-channel multiply/add operations and blend premultiplied colors. Linear BGRA IOSurface plane zero can be imported in place. Staging and readback still use the CPU. Complex control flow, multiple passes, compute and unsupported state keep the CPU path. Publish only a complete batch or replay it in order.
-- [measured, Mac] Across both architectures, 16 [comparisons](../../tests/gpu/layer_host.py) matched exactly for colors and failure replay, with texture differences of at most 1 code value. All 21 r19/r20 compatibility comparisons were identical and 5 interrupted writes rolled back. The Mac GPU ran the equivalent program. Adreno commands were generated, validated and exercised in simulation.
+- [measured, Mac] Across both architectures, 16 [comparisons](../../deprecated/gpu/replay/tests/layer_host.py) matched exactly for colors and failure replay, with texture differences of at most 1 code value. All 21 r19/r20 compatibility comparisons were identical and 5 interrupted writes rolled back. The Mac GPU ran the equivalent program. Adreno commands were generated, validated and exercised in simulation.
 
 ## r19 · WindowServer stores and asynchronous flips
 
@@ -846,7 +846,7 @@ python3 -B drivers/gpu/metal_host.py \
 - Build the side-by-side plug-in on an arm64 Mac with the 27 SDK, the pinned xnulinux checkout and the CPU bundle matching Data. Verify the signature and install the new bundle beside `XnuCpuMetal.bundle` in `/Library/GPUBundles` on the target Data volume before switching the EFI files. Preserve the CPU bundle and keep binaries out of Git.
 
 ```sh
-python3 -B drivers/gpu/metal-plugin/build.py refs/AFK-surf_xnulinux \
+python3 -B deprecated/gpu/replay/metal-plugin/build.py refs/AFK-surf_xnulinux \
   "$CPU_BUNDLE" "$OUT/SurfaceMetalR29.bundle"
 codesign --verify --strict --all-architectures "$OUT/SurfaceMetalR29.bundle"
 ```
@@ -858,20 +858,20 @@ codesign --verify --strict --all-architectures "$OUT/SurfaceMetalR29.bundle"
 - [pending] Measure window-drag FPS, 1% lows and frame copy times on Surface using the [benchmark procedure][bench]. A faster desktop has yet to be demonstrated.
 
 ```sh
-python3 -B diagnostics/gpu_report.py surface-m7-r29.log --efi SURFLOG/M66.BIN
-python3 -B diagnostics/gpu_report.py --latest-desktop . --efi SURFLOG/M66.BIN
+python3 -B deprecated/gpu/diagnostics/gpu_report.py surface-m7-r29.log --efi SURFLOG/M66.BIN
+python3 -B deprecated/gpu/diagnostics/gpu_report.py --latest-desktop . --efi SURFLOG/M66.BIN
 ```
 
 [accel13]: ../../drivers/gpu/X1ECpuMetal.cpp
-[plugin]: ../../drivers/gpu/metal-plugin/build.py
-[client]: ../../drivers/gpu/MetalClient.h
-[broker]: ../../drivers/gpu/MetalBridge.h
+[plugin]: ../../deprecated/gpu/replay/metal-plugin/build.py
+[client]: ../../deprecated/gpu/replay/MetalClient.h
+[broker]: ../../drivers/gpu/Broker.h
 [driver]: ../../drivers/gpu/GpuDriver.h
 [mem]: ../../drivers/gpu/GpuMemory.h
 [trial]: ../../drivers/gpu/GpuTrial.h
 [sim]: ../../tests/gpu/trial.cpp
 [pin]: ../../drivers/gpu/firmware.py
-[report]: ../../diagnostics/gpu_report.py
+[report]: ../../deprecated/gpu/diagnostics/gpu_report.py
 [fw]: https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/0364daaa28a266252de482995109d7baff1959e8/
 [gop]: ../../drivers/display/SurfaceScanout.h#L136-L197
 [desktop]: ../../installer/desktop.py#L138
@@ -908,7 +908,7 @@ python3 -B diagnostics/gpu_report.py --latest-desktop . --efi SURFLOG/M66.BIN
 [bus]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/adreno/a8xx_gpu.c#L1243-L1264
 [gxstatus]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/registers/adreno/a6xx_gmu.xml#L108-L130
 [blitprobe]: ../../third_party/snapdragon-hackintosh/stage4-native-metal/probes/native-metal/blit.cpp
-[raster7]: ../../drivers/gpu/GpuBlit.h
+[raster7]: ../../deprecated/gpu/replay/GpuBlit.h
 [plane9]: ../../third_party/snapdragon-hackintosh/stage1-kc/native-display/X1EGopDisplay.cpp#L5256-L5260
 [layer7]: ../../drivers/display/CursorLayer.h
 [dev7]: https://github.com/chaotic-cx/mesa-mirror/blob/main/src/freedreno/common/freedreno_devices.py
@@ -927,9 +927,9 @@ python3 -B diagnostics/gpu_report.py --latest-desktop . --efi SURFLOG/M66.BIN
 [si]: https://github.com/Snapintosh/Snapintosh/tree/940eeb95ba637528dc45ba098e6b8091163dd489
 [sib]: https://github.com/Snapintosh/Snapintosh/blob/940eeb95ba637528dc45ba098e6b8091163dd489/compat/adreno-ib-command.c
 [sring]: https://github.com/Snapintosh/Snapintosh/blob/940eeb95ba637528dc45ba098e6b8091163dd489/compat/adreno-ib.c#L61-L90
-[sm]: ../../drivers/gpu/GpuMetal.h
-[mh]: ../../drivers/gpu/metal_host.py
-[mv]: ../../drivers/gpu/metal_validate.c
+[sm]: ../../deprecated/gpu/replay/GpuMetal.h
+[mh]: ../../deprecated/gpu/replay/metal_host.py
+[mv]: ../../deprecated/gpu/replay/metal_validate.c
 
 [original15]: https://github.com/sqlsec/Snapdragon-Hackintosh/blob/eaa3489d52e7bc3b552530f6d96547f0ab8f8c2a/tools/stage1-kc/native-display/X1EGopDisplay.cpp
 [intf15]: https://github.com/Snapintosh/Snapintosh/blob/940eeb95ba637528dc45ba098e6b8091163dd489/compat/dpu-intf.h
@@ -938,7 +938,7 @@ python3 -B diagnostics/gpu_report.py --latest-desktop . --efi SURFLOG/M66.BIN
 [soc15]: https://raw.githubusercontent.com/torvalds/linux/master/arch/arm64/boot/dts/qcom/glymur.dtsi
 [board15]: ../../drivers/display/DisplayBoard.h
 [engine15]: ../../drivers/display/DisplayEngine.h
-[render15]: ../../drivers/gpu/metal-plugin/SurfaceRender.h
+[render15]: ../../deprecated/gpu/replay/metal-plugin/SurfaceRender.h
 [beam17]: https://github.com/Snapintosh/SnapAdreno/blob/a2d43d0c9d9d6b0035d3da9f361d7ccfa5bfd37e/src/AdrenoDisplayBeam.h
 [fill17]: https://github.com/Snapintosh/SnapMetal/blob/8fe64cb8599dcb37e6d922eb9204477d60a7c719/AdrenoMetal/AdrenoFillCommands.m
 
@@ -948,14 +948,14 @@ python3 -B diagnostics/gpu_report.py --latest-desktop . --efi SURFLOG/M66.BIN
 [ctl18]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c
 
 [x1e21]: ../../third_party/snapdragon-hackintosh/stage1-kc/native-gpu/X1EAdrenoCp.cpp
-[air21]: ../../drivers/gpu/metal-plugin/SurfaceAIR.h
+[air21]: ../../deprecated/gpu/replay/metal-plugin/SurfaceAIR.h
 [bus21]: https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/msm/adreno/a8xx_gpu.c#L1243-L1264
 
-[library23]: ../../drivers/gpu/metal-plugin/SurfaceLibrary.h
-[layer23]: ../../drivers/gpu/metal-plugin/SurfaceLayer.h
-[host24]: ../../tests/gpu/layer_host.py
-[store]: ../../drivers/gpu/metal-plugin/SurfaceStore.h
-[memory]: ../../drivers/gpu/metal-plugin/SurfaceMemory.h
-[trace]: ../../drivers/gpu/metal-plugin/SurfaceTrace.h
-[pack]: ../../drivers/gpu/metal-plugin/SurfaceProgram.h
-[prog]: ../../drivers/gpu/Program.metal
+[library23]: ../../deprecated/gpu/replay/metal-plugin/SurfaceLibrary.h
+[layer23]: ../../deprecated/gpu/replay/metal-plugin/SurfaceLayer.h
+[host24]: ../../deprecated/gpu/replay/tests/layer_host.py
+[store]: ../../deprecated/gpu/replay/metal-plugin/SurfaceStore.h
+[memory]: ../../deprecated/gpu/replay/metal-plugin/SurfaceMemory.h
+[trace]: ../../deprecated/gpu/replay/metal-plugin/SurfaceTrace.h
+[pack]: ../../deprecated/gpu/replay/metal-plugin/SurfaceProgram.h
+[prog]: ../../deprecated/gpu/replay/Program.metal

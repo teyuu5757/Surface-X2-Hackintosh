@@ -84,6 +84,10 @@ FIELDS = {
     "cpuaccount": "core rest wall",
     "cpuruns": "first second nofast why",
     "cpumoves": "t0 p0 t1 p1 t2 p2 t3 p3 t4 p4 t5 p5 t6 p6 t7 p7",
+    "cpuhold": "mhz at p0 p1",
+    "powerbus": "why arbiter count pages us",
+    "powerpage": "page why status",
+    "powerdata": "page at w0 w1 w2 w3 w4 w5 w6 w7",
     "cpugov": "n at sets fails slowest frames drain supply steps percent",
     "cputime": "n cluster mean now allowed decic low middle high most",
     "cpulevels": "n from a0 a1 a2 a3 a4 a5 a6 a7 k0 k1 k2 k3 k4 k5 k6 k7",
@@ -140,6 +144,8 @@ RATE_WHY = ("fine", "asked-for-60", "earlier-start-unconfirmed", "no-note", "no-
 CPU_STATE = ("waits", "no-volume", "skipped", "read", "clocks-measured", "stopped", "governs", "off")
 SCMI = ("fine", "busy", "silent", "broken", "short", "odd", "denied", *[None]*9,
         "bad-table", "wrong-clock", "highest-below-middle", "bad-idle-account", "core-silent", "cores-elsewhere", "not-set")
+# platform/PowerLog.h and diagnostics/SurfaceJournal.cpp
+POWER_WHY = ("read", "another-arbiter", "no-peripherals", None, None, None, *[None]*10, "last-start-ended-here", "no-note", "no-map")
 SUPPLY = ("external", "battery", "nearly-empty")
 PCI_POINTS = ("unknown", "armed", "before-reset", "after-reset", "msi-on", "rom-stable",
               "before-doorbell", "submitted", "reply", "ready-mmio", "cleanup")
@@ -429,6 +435,19 @@ def decode(message):
         if not moves or any(row[f"t{i}"] or row[f"p{i}"] for i in range(len(moves),8)) or moves!=sorted(moves,key=lambda m:m[0]) or any(p>=200 or p%100>=32 for _,p in moves):
             return None
         row["moves"]=[dict(at_ms=t,cluster=p//100,place=p%100) for t,p in moves]
+    elif tag == "cpuhold":
+        if row["mhz"]>6000 or max(row["p0"],row["p1"])>32:
+            return None
+    elif tag == "powerdata":
+        if not 0x70<=row["page"]<=0x7f or row["at"]%32 or row["at"]>224:
+            return None
+    elif tag == "powerpage":
+        if not 0x70<=row["page"]<=0x7f or row["why"] not in (3,4):
+            return None
+    elif tag == "powerbus":
+        if row["why"]>=len(POWER_WHY) or row["pages"]>16 or not POWER_WHY[row["why"]]:
+            return None
+        row["reason"]=POWER_WHY[row["why"]]
     elif tag == "cpugov":
         if row["supply"]>2 or row["steps"]>6 or row["percent"]>100:
             return None

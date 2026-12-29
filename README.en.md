@@ -18,6 +18,19 @@
 
 ---
 
+There is no virtual machine. The Surface starts Apple's open-source XNU kernel from its own UEFI, and our drivers run the hardware directly. It boots to the macOS desktop from an external SSD. The GPU draws the picture, and dragging a window at 120 Hz averages 119.7 frames a second. Touch, brightness, the battery and Wi-Fi work.
+
+This is a development project on one test machine, not something to install on a computer you need: there is no sleep, no sound and no camera yet.
+
+| | |
+| --- | --- |
+| **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
+| **macOS** | 27.3 (26C60) |
+| **Current version** | `27.3-0.1.2`: cures the sudden restarts, confirmed on the Surface on 2026-12-30 |
+
+> [!CAUTION]
+> `27.3-0.0.21` to `27.3-0.1.1` can suddenly restart when the GPU is kept busy for more than a second. Do not run SurfaceTurnip, games or anything else that keeps the GPU fully busy with them.
+
 ## Device Roadmap
 
 | Device | Status |
@@ -26,17 +39,7 @@
 | Surface Pro, X2 Plus | Planned |
 | Other Snapdragon X2 Surface devices | Under consideration |
 
-Everything below is about the first one. The code is written for that machine and has only been tested on it. Do not try it on another model.
-
-## Where it stands
-
-There is no virtual machine: XNU starts from the Surface's own UEFI and drives the hardware itself. It boots to the macOS desktop from an external SSD. Finder, the Dock and ordinary apps draw on the Adreno GPU, and touch, brightness, the battery and Wi-Fi work. It is a development project on one test machine, not something to install on a computer you need: there is no sleep, no sound and no camera yet.
-
-| | |
-| --- | --- |
-| **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
-| **macOS** | 27.3 (26C60) |
-| **Latest version** | `27.3-0.0.23`: ran on the Surface on 2026-12-29 for about four and a half minutes, very smoothly and without a freeze, and all 360 cases of the GPU's test program pass (26 of them skipped as not supported). The GPU's frequency follows the load between 310 and 1350 MHz, and dragging a window at 120 Hz gives 119.5 frames a second on average. It does not come back from sleep yet. Do not use `27.3-0.0.22`, which resets the machine when the GPU is fully loaded |
+The code is written for the first one and has only been tested on it. Do not try it on another model.
 
 ## What works
 
@@ -45,31 +48,55 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Feature | State | Details |
 | --- | --- | --- |
 | Starting up | Works | From an external Samsung T5. The display is lit 33–38 s after the kernel starts |
-| Processor and memory | Works | All 12 cores. macOS gets 12 of the 16 GB. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores, measured in two starts |
-| Graphics | Works, with pauses | WindowServer and apps use the GPU, whose clock follows load and temperature, up to 1350 MHz. See [Dragging a window](#dragging-a-window) |
+| Processor and memory | Works | All 12 cores. macOS gets 12 of the 16 GB. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores |
+| Graphics | Works | The desktop and apps use the GPU, whose clock follows load and temperature between 310 and 1350 MHz. See [Graphics performance](#graphics-performance) |
 | Internal display | Works | 2880 × 1920 at 120 or 60 Hz, chosen in System Settings |
 | Touch | Works | To macOS it is the touch screen of the built-in display, for several fingers. Gestures with two fingers and touches after turning the picture were not tested by themselves, nor was the pen |
-| Safari | Works | The GPU draws the pages. Large pages can use up the GPU addresses, and parts may then be missing |
+| Safari | Works | The GPU draws the pages. How pages look has not been checked one by one since the change to the present GPU driver |
 | Brightness | Works | Adjusting it by hand has not been checked again since the driver changed in rc32 |
 | Battery and temperatures | Works | Charge level, charger connected or not. Battery life is not tested |
-| Wi-Fi | Works | Finds and joins networks. `27.3-0.0.2` fixes that it often did not connect by itself after the start, and it has done so in the starts since. Long transfers are not tested |
+| Wi-Fi | Works | Finds and joins networks, and connects by itself after the start. Long transfers are not tested |
 | Bluetooth | Partly | Receives the advertisements of nearby devices, and a search gets replies. Pairing is not tested |
 | USB | Partly | The startup disk, and a mouse on a hub at the other port. A keyboard is not tested |
 
 **Not working yet:** sleep and wake, speakers and microphones, cameras, the internal SSD, the keyboard cover and its trackpad, automatic rotation, external displays, USB4, video decoding in hardware and the NPU. Early work on sound and the cameras is on a branch of its own and not merged.
 
-### Dragging a window
+### Known problems
 
-Measured with [`SurfaceDrag`](diagnostics/drag.m), which moves a window by itself for 15 seconds.
+- **It does not come back from sleep.** Too many parts are involved, so this waits until the other hardware works. The system is set not to sleep by itself; please do not put it to sleep by hand.
+- **The GPU can use only one command ring; to be solved.** Switching between rings sets 41 registers to 0, and everything drawn afterwards is empty; why is not known. So all programs wait in one line: a very heavy job holds up the desktop, and a GPU that hangs cannot be recovered by itself.
+- **Short pauses now and then.** Most come while another program is using the GPU; the cause of one is not known.
 
-| | 60 Hz (27.3-0.0.1) | 120 Hz (27.3-0.0.7, twice) | Goal at 60 Hz |
+## Graphics performance
+
+[`SurfaceDrag`](diagnostics/drag.m) moves a window by itself for 15 seconds and records when each frame reaches the display. This is one run of 27.3-0.1.2 at 120 Hz, with the GPU at up to 1350 MHz.
+
+| | Measured | Basic goal | Ideal goal |
 | --- | ---: | ---: | ---: |
-| Average | 59.6 FPS | 109.8 / 119.5 FPS | ≥ 55 |
-| 95 % of frames within | 17.1 ms | 16.7 / 8.7 ms | ≤ 21 |
-| 99 % of frames within | 17.8 ms | 17.1 / 9.3 ms | ≤ 35 |
-| Slowest 1 % of frames | 38.5 FPS | 47.3 / 93.2 FPS | ≥ 42.7 |
+| Average | 119.7 FPS | ≥ 109.3 ✓ | ≥ 118 ✓ |
+| 95% of frames within | 8.7 ms | ≤ 10.5 ✓ | ≤ 8.75 ✓ |
+| 99% of frames within | 9.3 ms | ≤ 17.5 ✓ | ≤ 13.1 ✓ |
+| Slowest 1% of frames | 106.2 FPS | ≥ 85.3 ✓ | ≥ 100 ✓ |
+| Refreshes missed | 0% | — | ≤ 0.5% ✓ |
 
-Two tests in a row in one start; more was going on in the background during the first. With the GPU fixed at 572 MHz (27.3-0.0.2) the average was 87.2 FPS and the slowest 1 % ran at 22.4 FPS. Opening an app or showing an effect for the first time can still stutter for a moment, since its drawing programs are then read from the external disk or compiled.
+Both goals are the standard of Guoguang's project, scaled to 120 Hz. This is the second of two runs in one start; the first averaged 119.5 FPS with 87.7 FPS for the slowest 1%, and met the basic goal only. In that start all 360 of TurnipMetal's own GPU test cases passed too, 26 of them skipped as not supported.
+
+### The GPU routes we went through
+
+We tried four ways to have macOS use this GPU. The fourth one is in use.
+
+| Route | Versions | Dragging, average | Slowest 1% | Outcome |
+| --- | --- | ---: | ---: | --- |
+| **1. Drawing on the CPU**<br>Mesa's renderer for the CPU | before the GPU worked | not measured | not measured | A desktop, but very slow. Later only a fallback, not used any more |
+| **2. GPU commands of our own**<br>layers drawn from fixed templates | r1–rc5 | 1.1–1.9 FPS | — | Supported too few kinds of drawing: about nine tenths stayed with the CPU. Dropped |
+| **3. Metal translated to Vulkan**<br>then to Mesa's Turnip | rc6–27.3-0.0.15 | 59.6 FPS (60 Hz)<br>119.5 FPS (120 Hz) | 38.5 FPS<br>93.2 FPS | Smooth dragging, but browsing copied many pictures and had many pauses, and some icons were drawn wrong. Dropped |
+| **4. TurnipMetal**<br>a native Metal driver | since 27.3-0.0.16 | 119.7 FPS (120 Hz) | 106.2 FPS | No Vulkan in between. **In use** |
+
+- For the third route, 60 Hz is 27.3-0.0.1 and 120 Hz the better of two runs of 27.3-0.0.7 in one start; the other had more going on in the background and gave 109.8 and 47.3 FPS.
+- The fourth route has the figures of 27.3-0.1.2 above. On average the third and fourth drag almost equally fast, because both reach the limit of the 120 Hz display. The difference is in browsing and everyday use, which have not been compared with one and the same test.
+- The fourth began at only about 7 frames a second (27.3-0.0.20) and became smooth when the GPU copied the pictures (27.3-0.0.21).
+
+The code of the earlier routes, all their figures and why they were dropped are in [`deprecated/gpu/`](deprecated/gpu/README.en.md).
 
 ## How it works
 
@@ -79,25 +106,24 @@ Surface UEFI
        └─ XNU               runs at EL2, on all 12 cores
                  ├─ our drivers     one for each device, none waits for another
                  └─ macOS 27.3      WindowServer and apps
-                      └─ Metal → Vulkan (Mesa Turnip) → our GPU driver
+                      └─ Metal → TurnipMetal → GPU
 ```
 
 - **The kernel** is Apple's open-source XNU with patches for this chip. macOS itself is Apple's.
 - **Devices** have drivers of their own for the display, GPU, battery, Bluetooth, touch, Wi-Fi and USB. They start side by side, so that one that fails does not hold up the rest.
-- **Graphics** go from Apple's Metal through a translation to Vulkan, then through Mesa's open-source Adreno driver to our own kernel driver.
-- **Long-term goal (not built yet)**: a native Metal driver, the NativeAdrenoMetalV2 that Guoguang's project uses, with no translation to Vulkan. Today it supports only the previous Adreno generation; we will adapt it once upstream supports the X2 generation. Until then the translated route above stays.
+- **Graphics**: [TurnipMetal](https://github.com/yzddmr6/TurnipMetal) turns Apple's Metal directly into GPU commands. We ported it from the Adreno 830 to the X2-85. The GPU's power, clocks and firmware are handled by our own driver.
 
 ## Versions
 
 A version names the macOS it is for, then our port:
 
 ```
-27.3-0.0.1
+27.3-0.1.0
 └┬─┘ └─┬─┘
 macOS  our port
 ```
 
-Earlier work was counted in milestones (M0–M8) and release candidates (rc1–rc32). That count ends with rc32, and `27.3-0.0.1` continues from it. The [changelog](docs/en/changelog.md) has both.
+Earlier work was counted in milestones (M0–M8) and release candidates (rc1–rc32); `27.3-0.0.1` continues from rc32. The [changelog](docs/en/changelog.md) has every version.
 
 ## Working on it
 
@@ -112,6 +138,7 @@ Earlier work was counted in milestones (M0–M8) and release candidates (rc1–r
 | [`scripts/`](scripts/) | Building and checking a version |
 | [`tests/`](tests/) | Tests that run on a Mac or in QEMU |
 | [`userspace/`](userspace/) | Small programs for starting without macOS |
+| [`deprecated/`](deprecated/gpu/README.en.md) | GPU routes we no longer use, for reference only |
 | [`third_party/`](third_party/) | Upstream code that the Surface does not use yet |
 
 The tests need Python 3.9 or later and Xcode's command line tools:
@@ -133,6 +160,6 @@ These pages come from the upstream project and describe a Lenovo Yoga Slim 7x, n
 
 ## Thanks and license
 
-This project builds on [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) by sqlsec (Guoguang): many drivers here started from that project. It also uses the work of [UniXNU](https://github.com/UniXNU), [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM), [Snapintosh](https://github.com/Snapintosh), [xnulinux](https://github.com/AFK-surf/xnulinux), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [metal2vulkan](https://github.com/steelbrain/metal2vulkan), [Apple XNU](https://github.com/apple-oss-distributions/xnu), [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro), [yzddmr6](https://github.com/yzddmr6), [CyberK1911](https://github.com/CyberK1911) and [mccding](https://github.com/mccding). [`scripts/fetch-refs.sh`](scripts/fetch-refs.sh) lists the sources.
+This project builds on [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) by sqlsec (Guoguang): many drivers here started from that project. The GPU driver comes from TurnipMetal and onepluspad-2pro-macos by [yzddmr6](https://github.com/yzddmr6). It also uses the work of [UniXNU](https://github.com/UniXNU), [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM), [Snapintosh](https://github.com/Snapintosh), [xnulinux](https://github.com/AFK-surf/xnulinux), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [metal2vulkan](https://github.com/steelbrain/metal2vulkan), [Apple XNU](https://github.com/apple-oss-distributions/xnu), [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro), [CyberK1911](https://github.com/CyberK1911) and [mccding](https://github.com/mccding). [`scripts/fetch-refs.sh`](scripts/fetch-refs.sh) lists the sources.
 
 Our own code is under the [MIT License](LICENSE). Code from others keeps its license, see [NOTICE](NOTICE). The repository contains no Apple system files and no vendor firmware. The project is not affiliated with Apple, Microsoft or Qualcomm.

@@ -4,7 +4,7 @@
 // aperture, 186 SMRs and masked match rule. USB and firmware own the MMU.
 #pragma once
 #include "../usb/SurfaceUSB.h"
-#include "../gpu/MetalBridge.h"
+#include "../gpu/Broker.h"
 #include "../../platform/handoff/WifiRam.h"
 #include "../../platform/smmu/WifiStage2.h"
 
