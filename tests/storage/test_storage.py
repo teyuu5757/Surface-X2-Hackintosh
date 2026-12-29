@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: MIT
+"""The disk inside the machine: the loader's question, the reader on a model, the driver's lines, and that only our own partitions can be written."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "diagnostics"))
+import report
+
+READER = (ROOT / "drivers/storage/NvmeDisk.h").read_text()
+STREAM = (ROOT / "drivers/storage/NvmeStream.h").read_text()
+DRIVER = (ROOT / "drivers/storage/SurfaceNVMe.cpp").read_text()
+BOARD = (ROOT / "drivers/storage/DiskBoard.h").read_text()
+WIFI = (ROOT / "drivers/wifi/WifiBoard.h").read_text()
+
+
+def code(text):
+    return re.sub(r"//.*", "", text)
+
+
+class Storage(unittest.TestCase):
+    def test_models(self):
+        with tempfile.TemporaryDirectory() as work:
+            for name in ("nvme.cpp", "disk_boot.c"):
+                cc = ["clang++", "-std=c++17"] if name.endswith("cpp") else ["clang", "-std=c11"]
+                subprocess.run([*cc, "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                                str(Path(__file__).with_name(name)), "-o", f"{work}/t"], check=True)
+                print(subprocess.run([f"{work}/t"], check=True, timeout=60, capture_output=True, text=True).stdout, end="")
+
+    def test_writes_only_ours(self):
+        """One place rings the disk's bell for a command, behind the list of what may be asked and of where it may be written."""
+        text = code(READER)
+        self.assertEqual(re.findall(r"enum Command[^{]*\{([^}]*)\}", text), [" CreateSubmission = 1, CreateCompletion = 5, Identify = 6 "])
+        self.assertEqual(re.findall(r"enum Data[^{]*\{([^}]*)\}", text), [" Flush = 0, Write = 1, Read = 2 "])
+        self.assertIn("return queue ? command == Read || (writes && (command == Write || command == Flush))\n                     : "
+                      "command == CreateSubmission || command == CreateCompletion || command == Identify;", text)
+        self.assertEqual(len(re.findall(r"io\.set\(A::Registers, 0x1000", text)), 2)        # its bell, and that of the answers
+        self.assertEqual(len(re.findall(r"what \| number << 16", text)), 1)
+        body = text[text.index("unsigned ask("):text.index("unsigned fetch(")]
+        order = [body.index(w) for w in ("if (!allowed(q, what, own.count)", "if (q && what == Write && !own.holds(uint64_t(b) << 32 | a, (c & 0xffff) + 1)) return Refused;", "io.set(")]
+        self.assertEqual(order, sorted(order))
+        # OWN is filled in one place, from the disk's table after both its sums were right, and emptied unless everything about it was.
+        self.assertEqual(len(re.findall(r"own\.part\[", text)), 1)
+        self.assertEqual(len(re.findall(r"\bown = ", text)), 1)
+        table = text[text.index("unsigned table(unsigned shift)"):text.index("unsigned owned(")]
+        order = [table.index(w) for w in ("crc(p, size, 16) != word(p + 16)", "crc(at(dataAt), total) != want", "ownedWhy = owned(", "if (ownedWhy) own = {};")]
+        self.assertEqual(order, sorted(order))
+        asked = re.findall(r"(?:ask|fetch)\((\d), (\w+),", text)
+        self.assertEqual(sorted(set(asked)), [("0", "CreateCompletion"), ("0", "CreateSubmission"), ("0", "Identify"), ("1", "Read"), ("1", "what")])
+        self.assertEqual(sorted(re.findall(r"(?:data|tried)\((\w+), (?:lba|0)", text)), ["Flush", "Read", "Write"])
+        # The driver has no other way to the disk, and refuses before the queue what is not ours.
+        driver = code(DRIVER)
+        self.assertIn("reportWriteProtection(bool *is) override { *is = !writes;", driver)
+        self.assertIn("disk->writes = reader.own.count;", driver)
+        ways = dict(re.findall(r"IOReturn (?:SurfaceNVMeDisk::)?(do\w+|setWriteCacheState)\([^)]*\)[^{;]*\{([^}]*)", driver))
+        self.assertEqual(set(ways), {"doEjectMedia", "doFormatMedia", "setWriteCacheState", "doUnmap", "doSynchronize", "doAsyncReadWrite"})
+        for name in ("doUnmap", "setWriteCacheState", "doFormatMedia", "doEjectMedia"):
+            self.assertIn("return kIOReturnUnsupported;", ways[name])
+        body = driver[driver.index("IOReturn SurfaceNVMeDisk::doAsyncReadWrite"):driver.index("IOReturn SurfaceNVMeDisk::doSynchronize")]
+        order = [body.index(w) for w in ("R::judge(kind, first, count, sectors, driver->own())", "if (verdict) {", "driver->ask(r)")]
+        self.assertEqual(order, sorted(order))
+        for word in ("0x1000", "doorbell", "Registers, 0x"):
+            self.assertNotIn(word, driver)
+        # Of the SMMU one register is written: that there are commands.
+        self.assertEqual(re.findall(r"io\.set\(DiskArea::Smmu, (0x\w+)", code(STREAM)), ["0x98"])
+        self.assertNotIn("A::Smmu, 0x98", text)
+        # No access of the disk before its table is made: the one place that allows it comes after. Only the emulator has no SMMU.
+        self.assertEqual(len(re.findall(r"command\(A::Disk, diskCommand \| 6", text)), 1)
+        order = text[text.index("unsigned run("):text.index("private:")]
+        self.assertLess(order.index("if (!why && Map::fenced) why = apart()"), order.index("why = talk()"))
+        self.assertIn("static constexpr bool fenced = true;", text)
+        self.assertIn('#if M5_PORT != 2\n#error "only for the emulator"', (ROOT / "tests/storage/VirtBoard.h").read_text())
+        self.assertIn("const unsigned rc = stream.set(Map::who, pages);\n        io.given(!rc);\n        if (rc) return Table;", text)
+        # Registers of the controller that are written: its control word, its first queues, the bells.
+        self.assertEqual(sorted(set(re.findall(r"io\.set\(A::(\w+), (0x\w+)", text))),
+                         [("Registers", a) for a in ("0x1000", "0x14", "0x24", "0x28", "0x2c", "0x30", "0x34")])
+
+    def test_from_here(self):
+        """When the system comes from this disk, nothing waits for another one: not the disk's driver, not the ports, not the others."""
+        usb, collection, desktop = ((ROOT / p).read_text() for p in ("drivers/usb/SurfaceHost.cpp", "kernel/collection.py", "installer/desktop.py"))
+        words = {re.search(r'PE_parse_boot_argn\("(surface-disk-root)", &v, sizeof\(v\)\) && v == (1);', t).groups() for t in (DRIVER, usb)}
+        self.assertEqual(words, {tuple(re.search(r'OWN_ARG = "([^"]+)"', desktop)[1].split("="))})
+        self.assertIn('"SurfaceNVMe": "IOBSD"', collection)
+        run = code(DRIVER)[code(DRIVER).index("void SurfaceNVMe::run()"):]
+        self.assertIn("if (!why && !root) why = wait();", run)
+        self.assertIn("board.noted = !root;", DRIVER)
+        self.assertIn("if (controller == &bootController && (usable || startsFromDisk())) {", usb)
+        self.assertIn("if (!powered(input) && startsFromDisk()) return false;", usb)
+        self.assertLess(usb.index("if (!powered(input) && startsFromDisk())"), usb.index("state.cap = regs[0];"))
+        # The last word to the disk comes after every request that is in the line.
+        self.assertIn("const bool end = closing && !r;", DRIVER)
+
+    def test_tags(self):
+        """The tag of the disk's table cannot be the Wi-Fi card's: each looks for a free one among 32, and these do not meet."""
+        wifi = (ROOT / "drivers/wifi/WifiPrivate.h").read_text()
+        self.assertIn("highest=0xfffe;", wifi)
+        self.assertIn("highest-vmid<32", wifi)
+        top, n = int(re.search(r"highestTag = (0x\w+)", STREAM)[1], 16), int(re.search(r"tags = (\d+)", STREAM)[1])
+        self.assertLess(top, 0xfffe - 31)
+        self.assertEqual(n, 32)
+
+    def test_order(self):
+        """The disk first, then the card, one at a time at the SMMU's queue; and neither waits for the other for ever."""
+        start = DRIVER[DRIVER.index("bool SurfaceNVMe::start("):DRIVER.index("unsigned SurfaceNVMe::wait()")]
+        self.assertLess(start.index("if (platform.find(0)) expect();"), start.index("launch<"))
+        self.assertIn("evidence.read();\n        expect();", DRIVER)        # the platform's driver may have come later than this one
+        # Every way out of the disk's start says that nobody has to wait any more.
+        run = code(DRIVER)[code(DRIVER).index("void SurfaceNVMe::run()"):]
+        self.assertLess(run.index("why = reader.run(place);"), run.index("board.over();\n    const unsigned ms"))
+        self.assertIn("if (!why && !place.found) board.over();", run)
+        card = WIFI[WIFI.index("bool prepareDomain("):WIFI.index("void progress(")]
+        order = [card.index(w) for w in ("turnWait<3000", "turn->take()", "domain.left=", "domain.install(", "stop(8,", "turn->give(", "if (!installed) return false;")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(card.count("domain.install("), 1)
+
+    def test_addresses(self):
+        """The fixed places by glymur.dtsi (pcie5, pcie_smmu, gcc) and the Surface's own tables (MCFG group 5, DSDT PCI5)."""
+        area = re.findall(r"\{(0x[0-9a-f]+|ecam(?: \+ 0x100000)?), (4096), (true|false)\}", READER)
+        self.assertEqual([a[0] for a in area], ["0x001c3000", "0x001ba000", "0x00162000", "0x01b40000", "ecam", "ecam + 0x100000", "0x15480000", "0x15490000"])
+        self.assertEqual([a[2] for a in area], ["false"] * 4 + ["true"] * 3 + ["false"])
+        self.assertIn("ecam = 0x7a0000000ULL", READER)
+        self.assertIn("segment = 5, rid = 0x100;", READER)
+        self.assertIn("who = 0x50000 | rid;", READER)
+        self.assertTrue(all(0x00100000 <= int(a[0], 16) < 0x00100000 + 0x1f9000 for a in area[:3]))
+
+    def test_journal(self):
+        """What the driver says is what the report reads. The serial number and the partitions' own numbers are in neither."""
+        table = re.search(r"enum Why : unsigned \{([^}]*)\}", STREAM)[1].split(",")
+        self.assertEqual(len(report.DISK_TABLE), len(table))
+        self.assertEqual(report.decode("Surface M61 diskmap why=4 old=0 branches=1 phase=0 syncs=0 cause=0 events=0 kind=0 flags=0 ours=0")[1]["table"], "entry-not-as-expected")
+        why = re.search(r"enum Why : unsigned \{([^}]*)\}", READER)[1].replace("\n", " ").split(",")
+        self.assertEqual(len(report.DISK_WHY), len(why) - 1 + 5)
+        self.assertEqual(why[-1].strip(), "Reasons")
+        self.assertEqual(len(report.DISK_PLACE), 1 + int(re.findall(r"place = (\d+);", code(READER))[-1]))
+        word = lambda t, n: [int.from_bytes(t.ljust(4 * n).encode()[4 * i:4 * i + 4], "big") for i in range(n)]
+        names = report.FIELDS["diskid"].split()
+        values = [f"{n}={v:x}" for n, v in zip(names, word("MZ9L8512HFLU-00BMV-SAMSUNG", 10) + word("NXA74M0Q", 2))]
+        tag, row = report.decode("Surface M61 diskid " + " ".join(values) + " spaces=1 sectors=1000215216 bytes=512")
+        self.assertEqual((tag, row["model"], row["firmware"], row["gb"]), ("diskid", "MZ9L8512HFLU-00BMV-SAMSUNG", "NXA74M0Q", 512.1))
+        self.assertEqual(report.decode("Surface M61 diskend why=18 place=7 answers=0 answer=0 slowest=0 stopped=2 holds=0 ms=2007 at=9500")[1]["reason"], "no-answer")
+        self.assertEqual(report.decode("Surface M61 diskend why=27 place=3 answers=0 answer=0 slowest=0 stopped=0 holds=0 ms=0 at=1")[1]["reason"], "last-start-ended-here")
+        self.assertEqual(report.decode("Surface M61 diskown why=0 parts=3 root=1")[1]["written"], "ours")
+        self.assertEqual(report.decode("Surface M61 diskio reads=1 kib=2 writes=3 wrote=4 flushes=5 errors=0 refused=0 again=0 slowest=9 why=0 at=1")[1]["wrote"], 4)
+        own = re.search(r"enum Own : unsigned \{([^}]*)\}", READER)[1].split(",")
+        self.assertEqual(len(report.DISK_OWN), len(own))
+        self.assertEqual(len(report.DISK_TYPE), 10)
+        self.assertEqual(report.decode("Surface M61 diskpart n=3 type=3 first=567296 sectors=996432705")[1]["name"], "windows-data")
+        for bad in ("diskend why=29 place=0 answers=0 answer=0 slowest=0 stopped=0 holds=0 ms=0 at=1", "diskpart n=0 type=1 first=1 sectors=1",
+                    "diskpart n=1 type=10 first=1 sectors=1", "diskown why=5 parts=0 root=0", "diskown why=1 parts=3 root=0", "diskown why=0 parts=2 root=1", "diskid " + " ".join(values).replace("m0=4d5a394c", "m0=1") + " spaces=1 sectors=1 bytes=512"):
+            self.assertIsNone(report.decode("Surface M61 " + bad), bad)
+        lines = [dict(bootUUID="A", eventMessage="Surface M61 " + t) for t in
+                 ("disk found=1 segment=5 rid=100 id=a80d144d klass=10802 cmd=6 portid=12017cb portcmd=7 buses=10100",
+                  "diskpart n=1 type=1 first=2048 sectors=532480", "diskpart n=2 type=2 first=534528 sectors=32768")]
+        got, = report.summaries(lines)
+        self.assertEqual([p["name"] for p in got["partitions"]], ["efi-system", "microsoft-reserved"])
+        # Identify has the serial number in the bytes 4 to 23; the reader takes 24 to 71 and 516.
+        self.assertEqual(sorted(set(re.findall(r"p\[(\d+) \+ i\]", READER))), ["24", "64"])
+
+
+if __name__ == "__main__":
+    unittest.main()

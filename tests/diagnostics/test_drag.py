@@ -23,7 +23,7 @@ class TestDrag(unittest.TestCase):
         a=report(s)["automatic"]
         self.assertEqual((a["updates"],a["not_copied_by_gpu"],a["tier_a"],a["review"]),(900,0,True,[]))
         # A drag by hand: flips at every refresh, a move now and then, and one pause.
-        s["version"]=88
+        s["version"]=91
         s.update(manual=s["start"]+15_100_000,release=s["start"]+17_100_000)
         begin=s["manual"]
         for i in range(120):

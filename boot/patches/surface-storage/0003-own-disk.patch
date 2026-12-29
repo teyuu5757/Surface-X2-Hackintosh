@@ -1,0 +1,73 @@
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -18,6 +18,12 @@
+ #include "BootVideo.h"
+ #include "SurfaceRanges.h"
+ #include "SurfaceM5.h"
++#include "OwnStart.h"
++#ifndef SURFACE_OWN_TREE_CRC
++// This build knows the external disk only.
++#define SurfaceOwnArgs SurfaceM5Args
++#define SURFACE_OWN_TREE_CRC SURFACE_M5_TREE_CRC
++#endif
+ #include "WindowSize.h"
+ #include "MemoryWindow.h"
+ #include "LoaderInputs.h"
+@@ -832,9 +838,11 @@
+   (VOID)This;
+   if ((Request == NULL) || (Request->Volume == NULL) || (Request->KernelPath == NULL)) { return EFI_INVALID_PARAMETER; }
+   if (Request->BootArgs == NULL) { return EFI_INVALID_PARAMETER; }
+-  // This binary accepts exactly one profile and one set of matched files.
++  // This binary accepts one set of matched files. The internal disk has the same kernel with arguments and a tree of its own, for its
++  // volumes have other identities.
++  CONST BOOLEAN Own = Request->BootArgs != NULL && StrCmp (Request->BootArgs, SurfaceOwnArgs) == 0;
+   if ((Request->KextCount != 0) || (Request->DeviceTree != NULL) || (Request->DeviceTreeSize != 0) ||
+-      (StrCmp (Request->BootArgs, SurfaceM5Args) != 0) ||
++      (!Own && StrCmp (Request->BootArgs, SurfaceM5Args) != 0) ||
+       (Request->Ramdisk != NULL) || (Request->RamdiskSize != 0) ||
+       (El != 8) || (READ_SYSREG (mpidr_el1) & 0xff00ffffffULL) ||
+       (((Granules >> 28) & 15) > 1) || ((Granules & 15) < 2) || ((Granules & 15) > 6) ||
+@@ -897,7 +905,7 @@
+   {
+     UINT32 Crc;
+     if (EFI_ERROR (gBS->CalculateCrc32 (Tree, TreeSize, &Crc)) ||
+-        (Crc != SURFACE_M5_TREE_CRC)) {
++        (Crc != (Own ? SURFACE_OWN_TREE_CRC : SURFACE_M5_TREE_CRC))) {
+       Status = EFI_CRC_ERROR;
+       goto Fail;
+     }
+@@ -1039,6 +1047,7 @@
+   CopyMem (Args->Video, Video, sizeof (Video));
+   Args->DeviceTree = Kernel.Base + TreeAddress - Address;
+   Args->DeviceTreeLength = (UINT32)TreeSize;
++  SurfaceOwnWord (CommandLine, sizeof (CommandLine));
+   CopyMem (Args->CommandLine, CommandLine, sizeof (CommandLine));
+   // The on-disk ADT has zero placeholders. arm_init consumes the allocated
+   // physical window, never a guessed start or memory beyond the allocation.
+@@ -1239,9 +1248,25 @@
+ 
+   (VOID)SystemTable;
+   Status = gBS->LocateProtocol (&gUniXNULoaderProtocolGuid, NULL, &Existing);
+-  if (!EFI_ERROR (Status)) { return EFI_ALREADY_STARTED; }
++  if (!EFI_ERROR (Status)) {
++    // The menu of the external disk has started the one on the internal disk: this loader belongs to the files there, and the other one is
++    // not found any more. It must stay in the memory: its libraries have asked the firmware to call them at ExitBootServices, and on the
++    // Surface a call into an image that was unloaded ends in a "Synchronous Exception" (measured with 27.3-0.1.6, 2026-12-30).
++    EFI_HANDLE *Handles = NULL;
++    UINTN Count = 0;
++    if (!EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gUniXNULoaderProtocolGuid, NULL, &Count, &Handles))) {
++      for (UINTN Index = 0; Index < Count; ++Index) {
++        if (!EFI_ERROR (gBS->HandleProtocol (Handles[Index], &gUniXNULoaderProtocolGuid, &Existing))) {
++          gBS->UninstallMultipleProtocolInterfaces (Handles[Index], &gUniXNULoaderProtocolGuid, Existing, NULL);
++        }
++      }
++      FreePool (Handles);
++    }
++    if (!EFI_ERROR (gBS->LocateProtocol (&gUniXNULoaderProtocolGuid, NULL, &Existing))) { return EFI_ALREADY_STARTED; }
++  }
+   Status = gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Loaded);
+   if (EFI_ERROR (Status)) { return Status; }
++  SurfaceOwnStart (Loaded->DeviceHandle);
+   mImage = ImageHandle;
+   Status = gBS->InstallMultipleProtocolInterfaces (&ImageHandle, &gUniXNULoaderProtocolGuid, &mLoader, NULL);
+   if (!EFI_ERROR (Status)) {

@@ -25,7 +25,6 @@ struct CpuGovernor {
     unsigned wish = 0, since = 0;   // the highest wish of the time before a step down
     unsigned cap = 0;           // by the temperature
     unsigned boot = 0;          // the place that the firmware has chosen
-    unsigned held = mostLevels; // 27.3-0.1.1: not above this place, for a test (SurfaceCPU.cpp, setProperties)
 
     void table(unsigned n, const unsigned *khz, unsigned now)
     {
@@ -71,7 +70,7 @@ struct CpuGovernor {
     // since the last call, at the level that is set. FRAMES: some were shown lately.
     unsigned next(unsigned busy, bool frames, const PowerLimit &power, unsigned nowMs)
     {
-        const unsigned allowed = powered(power) < cap ? powered(power) : cap, most = allowed < held ? allowed : held;
+        const unsigned most = powered(power) < cap ? powered(power) : cap;
         unsigned want = busy >= 90 ? count - 1 : least(mhz[at] * busy / 80);
         unsigned floor = least(!frames ? idle : power.mode == PowerLimit::Mains ? shown : shownBattery);
         // On the mains frames never get less than they had without all this.

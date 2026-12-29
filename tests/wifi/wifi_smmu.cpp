@@ -7,7 +7,7 @@
 #include "../../drivers/wifi/WifiSmmu.h"
 namespace {
 constexpr uint64_t PA=0xf0000000, B=0x84000000, L=0x89000000, Q=0x8a000000;
-constexpr unsigned pool=128u<<20, sid=M6Smmu::sid;
+constexpr unsigned pool=128u<<20, sid=0x40100;
 struct Model {
     uint64_t regs[32]{}, queue[512]{}, cd[8]{};
     std::vector<uint64_t> root,leaf,cpu;
@@ -213,6 +213,23 @@ struct Shared : Binding {
         return Binding::view(p,n,slot);
     }
 };
+// The disk was there first (platform/Shared.h, SmmuTurn): it has a branch in memory that this driver may not read, and has moved the queue.
+static void diskFirst() {
+    constexpr uint64_t disk=0x345678000ULL;
+    for (unsigned i=0;i<4;++i) {
+        Shared m;
+        M6Smmu d{};
+        m.root[0x501]=disk|9;
+        m.set(0x98,263&511); m.set(0x9c,263&511);
+        d.left=i==1 ? ~0u : i==2 ? 260 : 263;
+        d.other=i==3 ? 0 : disk;
+        const auto directory=m.root;
+        const bool ok=d.install(m,m.cpu.data(),PA,pool,&m.hand);
+        if (i) { assert(!ok && !m.pubs && !d.dirty && m.root==directory); continue; }
+        assert(ok && d.valid(m) && m.root[0x501]==(disk|9) && m.root[sid>>8]==((PA+M6Private::copyAt)|9) && d.managed.tag==0xfffd);
+        assert(d.restore(m) && m.root==directory);
+    }
+}
 static void aliasTests() {
     for (unsigned span=1;span<=11;++span) {
         unsigned bytes=32u<<span;
@@ -252,6 +269,12 @@ static void aliasTests() {
         else {
             assert(ok && d.valid(m) && d.live && d.managed.copy[3]==PA && d.synced==3);
             m.leaf[2047]^=1; assert(!d.valid(m)); m.leaf[2047]^=1;
+            // Another driver puts commands into the queue: not while they wait, and as before once they are done. Restoring goes on there.
+            const unsigned next=(m.r32(0x98)+9)&511;
+            m.set(0x98,next); assert(!d.valid(m));
+            m.set(0x9c,next|(1<<24)); assert(!d.valid(m));
+            m.set(0x9c,next); assert(d.valid(m) && d.prod==next);
+            m.set(0x98,(next+3)&511); m.set(0x9c,(next+3)&511);
         }
         assert(d.restore(m) && !d.managed.redirected && !d.live && !d.dirty);
         assert(m.pubs==5 && m.root==directory && m.leaf==leaf);
@@ -495,6 +518,7 @@ int main() {
     reuseTests();
     privateTests();
     aliasTests();
+    diskFirst();
     assert(M6WifiPayload(PA+M6Smmu::block,pool-M6Smmu::block,PA,pool));
     assert(!M6WifiPayload(PA+4096,64,PA,pool));
     assert(!M6WifiPayload(PA+pool-1,2,PA,pool));

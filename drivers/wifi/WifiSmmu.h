@@ -6,7 +6,8 @@
 #include "../../platform/smmu/WifiStage2.h"
 #include "WifiPrivate.h"
 struct M6Smmu {
-    static constexpr unsigned sid=0x40100, block=M6_WIFI_CONTROL_BYTES, bus=1u<<30;
+    static constexpr unsigned block=M6_WIFI_CONTROL_BYTES, bus=1u<<30;
+    unsigned sid=0x40100;       // 27.3-0.1.4: another device's in drivers/storage/NvmeStream.h
     static constexpr uint64_t addrMask=(1ULL<<56)-1;
     unsigned step=0, fmt=0, width=0, split=0, span=0, qlog=0, previous=0;
     unsigned synced=0, undo=0, blocks=0, cause=0, model=0, asid=0, flags=0;
@@ -16,6 +17,9 @@ struct M6Smmu {
     uint64_t old[8]{},next[8]{};
     bool fresh=false, dirty=false, live=false, reassigned=false, checked=false;
     unsigned visited=0, contexts=0, role=0;
+    // Where another of our drivers left the queue, and its branch of the stream table (platform/Shared.h, SmmuTurn). ~0: nobody was there.
+    unsigned left=~0u;
+    uint64_t other=0;
     M6Stage2 existing{};
     M6Private managed{};
     uint64_t dmaBase() const {
@@ -70,6 +74,9 @@ struct M6Smmu {
         return fixed(io) && io.quiet() && !(c&0x7f000000) &&
                (c&qmask)==prod && (io.r32(0x98)&qmask)==prod;
     }
+    // The queue has a second user since 27.3-0.1.4 (drivers/storage/NvmeStream.h): go on from where it stands now. Whether everything in it
+    // is done is for idle() to say, as ever.
+    template<class Io> void follow(Io &io) { if (qmask) prod=io.r32(0x98)&qmask; }
     template<class Io> bool sync(Io &io,bool directory=false)
     {
         if (!idle(io)) { cause=1; return false; }
@@ -148,6 +155,7 @@ struct M6Smmu {
     template<class Io> bool valid(Io &io)
     {
         if (!live) return false;
+        follow(io);
         if (existing.mode) {
             role=8;
             if (!unchanged(io) || !existing.recheck(io) || !unchanged(io)) {
@@ -213,6 +221,7 @@ struct M6Smmu {
         if (!dirty) return true;
         live=false;
         undo=2;
+        follow(io);
         if (managed.phase) {
             checked=false;
             if (managed.phase==4 || !transition(io,true)) {

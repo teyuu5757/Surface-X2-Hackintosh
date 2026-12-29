@@ -241,7 +241,7 @@ struct SurfaceRadio {
     uint64_t ramBase=0, ramSize=0;
     IOMemoryMap *persistent[5]{},*views[4]{};
     unsigned privateGate=0, privateAccess=0;
-    unsigned mappings=0, handoff=0;
+    unsigned mappings=0, handoff=0, turnWait=0;
     unsigned refused=0, requestedWrite=0, requestedRole=0, rootCheck=0, queueCheck=0;
     M6Access policy{}, rootPolicy{}, queuePolicy{};
     unsigned r32(unsigned off) const { return iommu.r32(off); }
@@ -393,9 +393,26 @@ struct SurfaceRadio {
         if (!tables || tables!=reinterpret_cast<uint64_t *>(gPoolVa) || control!=pa) {
             progress(9,5); return false;
         }
+        // The internal disk comes first where there is one, and one of the two is at the SMMU's queue at a time. Neither wait is for ever.
+        surface6::PlatformClient platform{};
+        surface6::Shared *shared=platform.find(0) ? platform.shared() : nullptr;
+        surface6::SmmuTurn *turn=shared ? &shared->smmu : nullptr;
+        for (; turn && turnWait<3000 && __atomic_load_n(&turn->expected,__ATOMIC_ACQUIRE); ++turnWait) IOSleep(1);
+        for (unsigned i=0;turn && !turn->take();++i) {
+            if (i==2000) { platform.close(); progress(8,6); return false; }
+            IOSleep(1);
+        }
+        if (turn && turn->left) {
+            domain.left=turn->left&~surface6::SmmuTurn::known;
+            domain.other=turn->branch[surface6::SmmuTurn::Disk];
+        }
         bool installed=domain.install(*this,tables,pa,bytes,privateReady() ? &ranges : nullptr);
         for (auto &v : views) { OSSafeReleaseNULL(v); }
-        if (!installed) { stop(8,0x100|domain.step); return false; }
+        if (!installed) stop(8,0x100|domain.step);
+        if (turn) turn->give(surface6::SmmuTurn::Card,installed && domain.managed.redirected ? pa+M6Private::copyAt : 0,
+                             domain.qmask ? r32(0x98)&domain.qmask : r32(0x98));
+        platform.close();
+        if (!installed) return false;
         // pDmaAlloc, pDmaMap, MHI vectors and the MSI sink share this bus base.
         gPoolPa=domain.dmaBase();
         dmaMode=domain.existing.mode ? 1 : domain.managed.state==M6Private::Published ? 2 : 3;

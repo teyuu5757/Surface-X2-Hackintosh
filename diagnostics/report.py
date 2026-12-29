@@ -84,7 +84,16 @@ FIELDS = {
     "cpuaccount": "core rest wall",
     "cpuruns": "first second nofast why",
     "cpumoves": "t0 p0 t1 p1 t2 p2 t3 p3 t4 p4 t5 p5 t6 p6 t7 p7",
-    "cpuhold": "mhz at p0 p1",
+    "disk": "found segment rid id klass cmd portid portcmd buses",
+    "diskway": "route gdsc cfg clocks votes lnk portid portcmd cmd pm signals",
+    "diskregs": "caplo caphi version cc csts",
+    "diskmap": "why old branches phase syncs cause events kind flags ours",
+    "diskid": "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 spaces sectors bytes",
+    "disktable": "header list places used",
+    "diskpart": "n type first sectors",
+    "diskend": "why place answers answer slowest stopped holds ms at",
+    "diskown": "why parts root",
+    "diskio": "reads kib writes wrote flushes errors refused again slowest why at",
     "powerbus": "why arbiter count pages us",
     "powerpage": "page why status",
     "powerdata": "page at w0 w1 w2 w3 w4 w5 w6 w7",
@@ -124,7 +133,8 @@ FIELDS = {
 }
 HEX = set(("token attrs cmderr last scanerr window fault files mmu mhi boot bases id klass buses cap forms cfgstatus confirm enabled config msi bar event code subcode rc cached "
            "items rom patch bid before raised board pci fabric clocks caps mode intr scl pads gpio zones mask known levels gdsc lnk cmd "
-           "acpi wrap fw busy pins cfg dfs version txerr rxerr proof reject flags lines general").split())
+           "acpi wrap fw busy pins cfg dfs version txerr rxerr proof reject flags lines general rid portid portcmd votes caplo caphi cc csts "
+           "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1").split())
 RAM_REASONS = ("none", "outside-ram", "kernel-overlap", "pool-overlap", "outside-efi-ranges",
                "descriptor-unavailable", "mapping-failed", "final-map-gap", "ineligible-final-type",
                "efi-owner-changed", "read-protected", "permission-unknown", "write-to-read-only",
@@ -147,6 +157,19 @@ SCMI = ("fine", "busy", "silent", "broken", "short", "odd", "denied", *[None]*9,
 # platform/PowerLog.h and diagnostics/SurfaceJournal.cpp
 POWER_WHY = ("read", "another-arbiter", "no-peripherals", None, None, None, *[None]*10, "last-start-ended-here", "no-note", "no-map")
 SUPPLY = ("external", "battery", "nearly-empty")
+# drivers/storage/NvmeDisk.h (Why, kind) and SurfaceNVMe.cpp
+DISK_WHY = ("read", "firmware-knows-none", "on-another-segment", "no-note", "no-mapping", "port-has-no-power-or-clock", "port-not-as-expected",
+            "no-link", "another-device", "disk-asleep", "address-not-as-expected", "controller-not-as-expected", "access-still-under-way",
+            "smmu-queue-busy", "no-table-of-its-own", "no-buffer", "controller-stuck", "command-failed", "no-answer", "answer-to-another-command", "command-not-allowed",
+            "sectors-not-as-expected", "no-partition-table", "bad-partition-table",
+            "no-loader-map", "no-volume", "note-unreadable", "last-start-ended-here", "not-shown-to-the-system")
+DISK_PLACE = ("clocks", "port", "registers", "table", "controller-off", "memory-allowed", "controller-on", "identify-controller", "identify-namespace",
+              "queues", "partitions", "done")
+# drivers/storage/NvmeStream.h
+DISK_TABLE = ("made", "smmu-not-as-expected", "directory-not-as-expected", "unreadable", "entry-not-as-expected", "alignment",
+              "no-tag", "not-writable", "command-failed", "not-as-written")
+DISK_TYPE = ("other", "efi-system", "microsoft-reserved", "windows-data", "windows-recovery", "linux", "apfs", "apple-isc", "apple-recovery", "surface-x2-start")
+DISK_OWN = ("ours", "none-of-ours", "one-missing-or-twice", "another-partition-over-them", "not-as-made")
 PCI_POINTS = ("unknown", "armed", "before-reset", "after-reset", "msi-on", "rom-stable",
               "before-doorbell", "submitted", "reply", "ready-mmio", "cleanup")
 AREAS = ("unknown", "first-page", "first-segment-tail", "msi-page", "other")
@@ -435,15 +458,40 @@ def decode(message):
         if not moves or any(row[f"t{i}"] or row[f"p{i}"] for i in range(len(moves),8)) or moves!=sorted(moves,key=lambda m:m[0]) or any(p>=200 or p%100>=32 for _,p in moves):
             return None
         row["moves"]=[dict(at_ms=t,cluster=p//100,place=p%100) for t,p in moves]
-    elif tag == "cpuhold":
-        if row["mhz"]>6000 or max(row["p0"],row["p1"])>32:
-            return None
     elif tag == "powerdata":
         if not 0x70<=row["page"]<=0x7f or row["at"]%32 or row["at"]>224:
             return None
     elif tag == "powerpage":
         if not 0x70<=row["page"]<=0x7f or row["why"] not in (3,4):
             return None
+    elif tag == "disk":
+        if row["segment"]>255 or row["rid"]>65535:
+            return None
+    elif tag == "diskmap":
+        if row["why"]>=len(DISK_TABLE):
+            return None
+        row["table"]=DISK_TABLE[row["why"]]
+    elif tag == "diskown":
+        if row["why"]>=len(DISK_OWN) or row["parts"]!=(0 if row["why"] else 3) or row["root"]>1:
+            return None
+        row["written"]=DISK_OWN[row["why"]]
+    elif tag == "diskio":
+        if row["why"]>=len(DISK_WHY):
+            return None
+        row["reason"]=DISK_WHY[row["why"]]
+    elif tag == "diskend":
+        if row["why"]>=len(DISK_WHY) or row["place"]>=len(DISK_PLACE):
+            return None
+        row.update(reason=DISK_WHY[row["why"]], step=DISK_PLACE[row["place"]])
+    elif tag == "diskid":
+        text=[b"".join(row[k].to_bytes(4,"big") for k in keys if k[0]==c and k[1:].isdigit()).decode("ascii","replace").strip() for c in "mf"]
+        if any(not t.isprintable() for t in text):
+            return None
+        row.update(model=text[0], firmware=text[1], gb=round(row["sectors"]*row["bytes"]/1e9,1))
+    elif tag == "diskpart":
+        if not 1<=row["n"]<=16 or row["type"]>=len(DISK_TYPE):
+            return None
+        row["name"]=DISK_TYPE[row["type"]]
     elif tag == "powerbus":
         if row["why"]>=len(POWER_WHY) or row["pages"]>16 or not POWER_WHY[row["why"]]:
             return None
@@ -742,6 +790,8 @@ def summaries(rows):
                     else:
                         t["readings"][key] = values["celsius"]
                         t["failed"].pop(key, None)
+        elif tag == "diskpart":
+            record.setdefault("partitions",[]).append(values)
         elif tag in FIELDS and tag not in ("power", "uart", "probe", "link"):
             record[tag] = values
         elif tag == "power":

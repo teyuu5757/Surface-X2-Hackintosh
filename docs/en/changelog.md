@@ -8,6 +8,117 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.1.6 (2026-12-30)
+
+**macOS now starts from the internal SSD.** It took three tries; what went wrong in the first two is fixed.
+
+- [measured] **It starts without the T5**, and the firmware has kept the entry.
+- [measured] Speed of the internal SSD (a file of 4 GB, past the cache): 1193 MB/s writing and 1017–1255 MB/s reading in sequence, 26 MB/s for random 4K reads, 49 MB/s for random 4K writes. Eight readers at once get no more than one, because the driver sends one command at a time. The disk itself can do more.
+- [measured] From the internal SSD the desktop is there after 28 seconds, and Wi-Fi is on the network after 7.2. Both USB ports work, the mouse and the keyboard are recognised, the picture is as usual, and the disk had no errors.
+- [measured] The script in Windows made the three partitions at the first try. Copying 150 GiB went at 340 MB/s on average, with everything read back, in about 15 minutes.
+- **First fix:** on the way from the T5's menu to the internal SSD the firmware crashed before it handed over. The T5's loader had been unloaded while the firmware still had a callback into it. It is not unloaded any more.
+- **Second fix:** the system's container was 1 MB larger than its partition, and macOS did not open it. The tool that makes the image and the installer both check the size now.
+- **Third fix:** the script that makes the start partition used old sources, so the first fix had not really been written. The script is corrected.
+- These were corrected on the internal SSD directly, on the Surface. The kernel is the same, so the version is still 0.1.6.
+- The test of the start only waited for the loader's last word and missed the crash after it. It now has to see the kernel run, with the very files that are to be written.
+- **Not tried yet:** going to Windows from the menu, and the restarts of a Windows update. The installation files on the T5 are still the ones from before the fixes and must not be used again until they are renewed.
+
+What follows was written before the test; the first two points under "Not known" have an answer now.
+
+The aim is to **start macOS without the T5**, beside Windows on the same disk. The steps are in [macOS and Windows on the internal disk](internal-disk.md).
+
+- **The internal SSD can be written to, but only our own three partitions** (start, iSC, system). The driver finds them in the disk's table: exactly one of each of three types, and no other partition over them. Otherwise the whole disk stays read-only. Windows' partitions, its recovery and the table itself are never written. Each request of the system is checked, and once more right before it goes to the disk.
+- Writing, flushing and the idea of a list from the disk's table follow Guoguang's `X1ENVMeBlock.cpp` (eaa3489, MIT). His list goes by a range of sectors that is compiled in; ours by partition types of our own, so nothing has to be compiled again for another machine.
+- **The system can start from the internal SSD.** Its driver then begins at once and does not wait for the T5. Empty USB ports keep no other driver from starting. Before a USB controller is touched, its power and clock are looked at; without them it is left alone.
+- **Every start begins with a menu.** It is on a partition of ours, goes on to macOS after ten seconds, and has Windows as the other choice. Windows' start partition and the firmware's order (BootOrder) are not changed. Each time the menu runs, it asks the firmware to come back here at the next start, once (BootNext). Should the menu fail to run, the start after that is Windows'.
+- The T5's menu has one more entry, for the system on the internal SSD. It is only shown when there is one.
+- **The system on the T5 is not changed when it is copied.** A Mac reads it into an image, gives the image new APFS identities and puts it into the free space of the T5. The Surface copies that to the internal SSD byte by byte and reads everything back.
+- The new identities are necessary: with the same ones on two disks, macOS takes one for the other. Apple's `apfs.util -s` stopped after 4 of the 6 volumes and still reported success, so there is a tool of our own, by Apple's published description of the format. A full `fsck_apfs` found nothing wrong afterwards.
+- [host] 162 cases on the model, which keeps its own record of the sectors that are ours and fails at the first write outside. The QEMU test with the memory protection unit now writes, too.
+- [host] **The whole way was gone in QEMU.** A real macOS ran the installation in an emulator, wrote 3 GB and read it back; a write to a Windows partition, tried on purpose, was refused. Another run had the emulated internal disk alone: the desktop came up, a file was written, the system was shut down normally, and the file system was clean afterwards. In both, not a byte of Windows' part had changed. The menu, the firmware's entry and going on to Windows when the menu is broken were tried as well; "Windows" was a small program in its place.
+- [host] One of the starts from the emulated internal disk ended in a kernel panic: a timeout of the lock for memory pages, while three emulators ran at once. It did not come back when it ran alone.
+
+**Not known:** how fast it writes on the Surface; whether the firmware starts from the entry we make; whether the desktop comes up with nothing in the USB ports. Sleep still does not work.
+
+## 27.3-0.1.5 (2026-12-30)
+
+Ran on the Surface once, with the desktop as usual. **The internal SSD can be used to read.**
+
+- [measured] The list of disks has the internal disk and its four partitions, all marked as read-only. macOS mounted the Windows partition by itself, read-only, and its files can be opened.
+- [measured] Large files read for the first time came at 950 to 992 MB/s. Six programs of Windows were compared with the checksums they carry, and all were right. There were no read errors.
+- [measured] The disk was ready 9.1 seconds after the start, and Wi-Fi was on the network at 9.8 seconds, in the order that was wanted.
+- **Correction:** what is said below about BitLocker is wrong. The Windows partition of this machine is not encrypted now.
+
+What follows was written before the test.
+
+The internal SSD is given to the system **to read only**, and it starts before Wi-Fi.
+
+- **macOS can see the internal SSD.** It shows up in Disk Utility as a built-in, write-protected disk with its four Windows partitions. The Windows partition is encrypted with BitLocker, so macOS cannot open what is on it.
+- **It still cannot be written to, in three ways.** The system is told that the disk is write-protected; a request that is not one to read is refused before it gets to the disk; and there is no command in the code that writes. The tests check all three.
+- **The disk first, then Wi-Fi.** Until now the disk waited until Wi-Fi had its table for the memory. Now the disk starts as soon as the T5's data volume is mounted, and Wi-Fi waits until the disk has its table, for 3 seconds at most. Starting from the internal disk one day needs this order too.
+- **Neither depends on the other's place any more.** Both tables are made through one command queue. One shared record looks after it now: only one of the two uses it at a time, and the later one knows where the queue was left. If the disk fails or is not found, Wi-Fi starts as usual.
+- One piece is read at a time, 128 KiB at most, into a fixed buffer and copied to the system from there. The disk can still reach only this small piece of memory. This follows Guoguang's `X1ENVMeBlock.cpp` (eaa3489, MIT), without the part that writes.
+- Before the machine is switched off, the disk is told to shut down normally.
+- The safeguard stays: if a step of the start restarts the machine, or something goes wrong within 20 seconds after the system has got the disk, the next start skips it.
+- [host] The QEMU test has grown: the same code read more than 4,000 sectors, 1 to 256 at a time, the last one of the disk among them, and every byte was right. It passes with Wi-Fi's table made before and after the disk's.
+- [host] 148 cases on the model. The places of the driver's virtual functions were compared one by one with the system's storage framework.
+- A fault of the build script is fixed: when a version was compiled again, the folder to be written to the disk was not updated. For that reason 27.3-0.1.4 went to the T5 with the kernel of its first compilation, a few lines behind the final source and the same in function.
+
+**Not known:** how fast it reads on the Surface, and whether Disk Utility shows it correctly. Why the desktop did not come up in the first start of the last version has not been looked into.
+
+## 27.3-0.1.4 (2026-12-30)
+
+Started twice on the Surface. **Both times the internal SSD was read and the machine did not restart. But the first time the desktop did not come up, and the cause is not known yet; the second start was normal.**
+
+- [measured] All ten steps were done: model, size (512.1 GB) and four Windows partitions, both checksums right, 1.1 seconds in all. No access was refused, and Wi-Fi worked as before afterwards.
+- [measured] There is no free space on the disk. For two systems the Windows partition has to be made smaller first.
+- The restart of the last version did come from the disk reaching the memory: with a table of its own, the same actions no longer restart the machine.
+- [measured] The first start stood still at the text screen. The logging service of macOS stopped 33.9 seconds after the start, and one service after the other stopped responding. The disk's driver only begins at 60 seconds.
+- [measured] Of the several dozen system logs kept on the T5, this is the only one that ends like that. The USB devices were exactly those of the last normal start.
+- **Not known:** why the logging service stopped, and how often it happens.
+
+What follows was written before the test.
+
+A second try to read the internal SSD, **still only reading, nothing is written to it**. In the last version the machine restarted when the disk was to reach the memory for the first time. This one first gives the disk a table of its own for what it may reach.
+
+- **The disk has its own table.** It allows one piece of memory of 36 KiB and nothing else. What is not allowed is refused at once and no longer held until somebody deals with it. This is how Wi-Fi has worked from the beginning. Nothing changes for other PCIe devices.
+- **One command queue is shared with Wi-Fi.** Both tables take effect through it. The disk waits until Wi-Fi is done with it, and the Wi-Fi driver now goes on from where the queue really stands.
+- **Finer notes.** Ten steps instead of three, each written to the T5 before it is taken. What is known by then is also written before the disk may reach the memory. Should the machine restart again, the notes say at which action, and the next start skips the disk as before.
+- While it waits for the disk's answer, the driver only looks at the memory and no longer reads the disk's registers over and over. It also makes sure that the disk sends no interrupts.
+- [host] **The same code read an emulated NVMe disk in QEMU**, through QEMU's memory protection: model, size and four partitions, and the disk was not written. Sent outside its buffer on purpose, the disk was refused and that was recorded. This test is now part of the release checks.
+- [host] The tests on the model grew to 144 cases. All 45 errors made on purpose were found, and the existing Wi-Fi tests pass.
+
+**Not known:** whether the table was the cause of the restart. QEMU does not support the firmware's setting that holds an access, so it could not be reproduced. If the cause is another one, the notes will say at which action.
+
+## 27.3-0.1.3 (2026-12-30)
+
+Ran on the Surface once. **The internal SSD was found but not read: about a minute after the start, when the disk was to reach the memory for the first time, the machine restarted.** Later starts of this version skip the disk and can be used normally.
+
+- [measured] The firmware has the disk on PCIe segment 5, as expected. Power, clocks and link were fine, and the disk's configuration and the controller's registers could be read.
+- [measured] It ended in the third step of the notes: starting the disk's controller again and sending the first request for information.
+- [measured] The firmware has one setting for the memory accesses of all PCIe devices. It says that an access that is not allowed is to be held until somebody deals with it, not refused.
+- [inferred] That table does not allow our memory. The disk's access was held, nobody dealt with it, the PCIe port got stuck and the machine was reset. The notes are too coarse to prove it.
+- This setting was already on record from the work on Wi-Fi and was not looked at closely for this version. That was an oversight.
+- The next version gives the disk a table of its own, as Wi-Fi has: it allows one small piece of memory, and what is not allowed is refused, not held.
+- No command that writes was ever sent to the disk.
+
+What follows was written before the test.
+
+macOS talks to the internal SSD for the first time, **only to read, and writes nothing to it**. This is to find out whether it can be reached at all, on the way to starting without the T5.
+
+- **The internal SSD is identified.** Once the desktop is up, at least a minute after the start, a new driver reads the disk's model, its size and its list of partitions, and puts them into the `surface-devices` journal. The disk does not appear in the Finder or in Disk Utility.
+- **There is no command in the code that writes to the disk.** Only four can be sent: ask for information, set up the two halves of a queue, and read. Anything else is refused before it is sent, and a test checks that.
+- **The loader asks the firmware where the disk is.** [measured] The Surface's firmware tables have it on PCIe segment 5. If the firmware names another segment, this version only notes it and leaves the disk alone.
+- **It looks first, and touches afterwards.** This PCIe port is only used if its power and clocks are on, and the disk only if the link is up. Before each step a note goes to the T5: if one of them restarts the machine, the next start skips it and the journal says which step it was.
+- At the end the disk is told to shut down normally, and may not reach the memory any more.
+- The serial number and the partitions' unique numbers are not in the journal.
+- The driver is based on Guoguang's read-only probe `X1ENVMeProbe.cpp` (eaa3489, MIT). It was written for the Yoga, with other addresses and without memory protection in between, so those parts are new.
+- **The test tools that 27.3-0.1.1 added to find the restarts are gone:** the program SurfacePower, and the way to hold the processor's clock down for a while. The power chip's record is still read.
+- A fix to a test comes back from the TurnipMetal fork. It only concerns tests.
+- [host] 101 cases on a model of the PCIe port, the memory protection and the disk, among them no power, no link, commands that fail or are never answered, and damaged partition tables. All 37 errors made on purpose were found. Writing the test also turned up an error in the driver that would have crashed the kernel; it is fixed.
+
+**Not known:** whether the disk can reach the system's memory directly. It shares one memory protection unit with Wi-Fi, and the firmware's table of what it may reach is in protected memory that cannot be read, so it has to be tried. If it is refused, the journal says so, and the next version needs a table of its own for the disk, as Wi-Fi has.
+
 ## 27.3-0.1.2 (2026-12-30)
 
 Ran on the Surface once, for about 5 minutes and 40 seconds, and was shut down normally. **The sudden restarts are gone.**

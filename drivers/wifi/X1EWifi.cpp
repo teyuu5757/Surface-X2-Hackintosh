@@ -99,6 +99,7 @@ void nw_wifi_ring_state(char *text, int size);
 #ifdef SURFACE_2076     // used by WifiBoard.h, which is included inside a namespace
 #include "../../platform/DataVolume.h"
 #include "../../platform/Timeline.h"
+#include "../../platform/Platform.h"
 #endif
 
 namespace {

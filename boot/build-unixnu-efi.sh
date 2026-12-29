@@ -166,11 +166,18 @@ if [ "${1:-}" = --surface-m2 ] || [ "$M3" = 1 ]; then
             fi
             if [[ "$M5" == storage-urs1-sam ]]; then
               patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/boot/patches/surface-sam/0001-sam-evidence.patch"
-              headers platform/acpi/{SamAcpi,TabletAcpi}.h boot/SamBoot.h drivers/wifi/{WifiBoot,WifiRange}.h \
+              headers platform/acpi/{SamAcpi,TabletAcpi}.h boot/SamBoot.h drivers/wifi/{WifiBoot,WifiRange}.h drivers/storage/DiskBoot.h \
                 platform/handoff/{WifiRam,WifiReserve,WifiHandoff,ProbeRecord,ProbePath,ProbeFile,ProbeEfi}.h
               if [[ -n "${SURFACE_M7_FIRMWARE:-}" ]]; then
                 headers platform/acpi/AdrenoProbe.h drivers/gpu/GpuBoot.h platform/Version.h
               fi
+            fi
+            if [[ "$M5_DESKTOP" == 1 ]]; then
+              # 27.3-0.1.6: the system may also be on the internal disk, and the menu finds what is on other volumes.
+              patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/boot/patches/surface-storage/0003-own-disk.patch"
+              patch -F 0 -p1 -d "$SRC_STAGE/package" -i "$ROOT_DIR/boot/patches/unixnu-find-volume.patch"
+              headers boot/OwnPartition.h boot/OwnStart.h
+              cp "$ROOT_DIR/boot/OwnPartition.h" "$SRC_STAGE/package/UniXNUPkg/Library/UniXNULib/"
             fi
             cp "$M5_ROOT/$M5/SurfaceM5.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
           else

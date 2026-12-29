@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# The kernel collection, the loader and the folder for the ESP.
+# The kernel collection, the loader and the folder for the external disk's ESP (esp). own.sh makes the one for the internal disk of it.
 source scripts/release/env.sh
 container
 linux mkdir -p "$D/firmware"
 for f in "$D"/firmware/*; do docker cp -q "$f" "$C:/project/$f"; done
-# The container gets the sources as they are now, and keeps no file that is gone.
-git ls-files -z -co --exclude-standard "${SOURCES[@]}" | COPYFILE_DISABLE=1 tar --no-xattrs --null -T - -cf - |
-  docker exec -i "$C" bash -c 'cd /project && rm -rf "$@" && tar --no-same-owner -xf -' -- "${SOURCES[@]}"
+sources
 # The GPU's core (drivers/gpu/turnip) is built from TurnipMetal's two trees on this Mac: they go to the container with a stamp of
 # what they are.
 python3 -B drivers/gpu/turnip/build.py sources
@@ -20,4 +18,6 @@ docker cp -q "$C:/project/$V/efi/." "$V/efi"
 desktop --verify
 if [[ -d "$V/esp" ]]; then mv "$V/esp" "$(mktemp -d "$D/check.XXXXXX")/esp"; fi
 desktop --stage "$V/esp"
-[[ ! -e "$D/esp" ]] && cp -cR "$V/esp" "$D/esp"
+# What goes to the disk is always what was built last.
+if [[ -e "$D/esp" ]]; then mv "$D/esp" "$(mktemp -d "$D/check.XXXXXX")/esp"; fi
+cp -cR "$V/esp" "$D/esp"

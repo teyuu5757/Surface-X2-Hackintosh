@@ -1,15 +1,11 @@
 # SPDX-License-Identifier: MIT
-"""SurfacePower.app's order of runs, and what power_report.py makes of its log and of the power chip's record."""
+"""What power_report.py makes of the power chip's record."""
 from pathlib import Path
 import runpy
-import subprocess
-import sys
-import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 REPORT = runpy.run_path(str(ROOT / "diagnostics/power_report.py"))
-BUILD = runpy.run_path(str(ROOT / "diagnostics/build_drag.py"))
 
 
 def pages(entries, wrapped=0):
@@ -64,38 +60,6 @@ class Power(unittest.TestCase):
         self.assertFalse(odd["record"])
         self.assertIn("0x74", odd["raw"])
         self.assertEqual(REPORT["journal"]("Surface M61 powerbus why=16 arbiter=0 count=0 pages=0 us=0\n")["bus"]["reason"], "last-start-ended-here")
-
-    def test_order_of_runs(self):
-        with tempfile.TemporaryDirectory() as directory:
-            directory = Path(directory)
-            BUILD["build"](directory, "SurfacePower")
-            program = str(directory / "SurfacePower.app/Contents/MacOS/SurfacePower")
-            log = directory / "log"
-
-            def then(text):
-                log.write_text(text)
-                return subprocess.run([program, "--next", str(log)], check=True, capture_output=True, text=True).stdout.split()
-            begin, end = "begin n=1 group=%s at=1 battery=none disks=none\n", "end n=1 group=%s at=2 battery=none disks=none\n"
-            whole = lambda g, n: (begin % g + end % g) * n
-            self.assertEqual(then(""), ["low", "0"])
-            self.assertEqual(then("== SurfacePower\n" + whole("low", 5)), ["low", "5"])
-            self.assertEqual(then(whole("low", 6)), ["cpu", "6"])
-            # A reset in the middle: these surroundings are done with, and the ones after them are next.
-            self.assertEqual(then(whole("low", 2) + begin % "low"), ["cpu", "3"])
-            self.assertEqual(then(begin % "low" + begin % "cpu" + whole("cpu", 0) + "== SurfacePower\n" + whole("disk", 2)), ["full", "4"])
-            # Closed by the user: that run counts for nothing.
-            self.assertEqual(then(whole("low", 2) + begin % "low" + "stopped\n"), ["low", "3"])
-            self.assertEqual(then(whole("low", 6) + whole("cpu", 2) + whole("disk", 2) + begin % "full"), ["done", "11"])
-            # All of it on this Mac, and the report of it.
-            log.unlink()
-            subprocess.run([program, "--run", str(log)], check=True, timeout=60)
-            got = REPORT["runs"](log.read_text())
-            self.assertEqual({g: (r["done"], r["resets"]) for g, r in got.items()}, {"low": (6, 0), "cpu": (2, 0), "disk": (2, 0), "full": (6, 0)})
-            self.assertTrue(all(float(r["gpu"]) > 0.01 for g in ("low", "full") for r in got[g]["runs"]))
-            self.assertTrue(all(r["file"].endswith(",0") and int(r["cores"]) > 1 for r in got["disk"]["runs"]))
-            self.assertEqual(then(log.read_text()), ["done", "16"])
-            cut = REPORT["runs"](log.read_text() + begin % "full")
-            self.assertEqual((cut["full"]["resets"], cut["full"]["runs"][-1]["reset"]), (1, True))
 
 
 if __name__ == "__main__":

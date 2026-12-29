@@ -1,0 +1,95 @@
+--- a/UniXNUPkg/Library/UniXNULib/Config.c
++++ b/UniXNUPkg/Library/UniXNULib/Config.c
+@@ -10,6 +10,7 @@
+ #include "Internal.h"
+ 
+ #include <Library/FdtLib.h>
++#include "OwnPartition.h"
+ 
+ //
+ // UniXNU targets AArch64 UEFI only.
+@@ -1102,7 +1103,47 @@
+ // Entries
+ // ---------------------------------------------------------------------------
+ 
++//
++// Where an entry with `find` has its file: "own" is the volume on this
++// project's partition of the internal disk, "other" the first volume beside
++// the menu's own that has the file. NULL if there is none.
++//
+ STATIC
++EFI_HANDLE
++FindVolume (
++  IN EFI_HANDLE    Self,
++  IN CONST CHAR16  *Path,
++  IN CONST CHAR8   *Which
++  )
++{
++  EFI_HANDLE             *Handles;
++  EFI_HANDLE             Found;
++  UINTN                  Count;
++  UINTN                  Index;
++  BOOLEAN                Own;
++  HARDDRIVE_DEVICE_PATH  Node;
++
++  Own = AsciiStrCmp (Which, "own") == 0;
++  if ((Path == NULL) || (!Own && (AsciiStrCmp (Which, "other") != 0)) ||
++      EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles)))
++  {
++    return NULL;
++  }
++
++  Found = NULL;
++  for (Index = 0; Index < Count && Found == NULL; Index++) {
++    if ((Handles[Index] != Self) && UniXNUFileExists (Handles[Index], Path) &&
++        (!Own || SurfaceOwnPartition (Handles[Index], &Node)))
++    {
++      Found = Handles[Index];
++    }
++  }
++
++  FreePool (Handles);
++  return Found;
++}
++
++STATIC
+ VOID
+ AddEntry (
+   IN UNIXNU_CONFIG  *Config,
+@@ -1117,9 +1158,27 @@
+   TOML_NODE    *Item;
+   CHAR8        Origin[64];
+   UNIXNU_DT_PATCH  *Patch;
++  EFI_HANDLE   Volume;
++  CHAR16       *Where;
+ 
+   if (!TomlGetBoolean (Table, "enabled", TRUE)) {
+     return;
++  }
++
++  //
++  // An entry whose file is on another volume, only while that volume is there.
++  //
++  Volume = Config->Volume;
++  if (TomlGetString (Table, "find", NULL) != NULL) {
++    Where  = MakePath (UNIXNU_CONFIG_DIR, TomlGetString (Table, "path", NULL));
++    Volume = FindVolume (Config->Volume, Where, TomlGetString (Table, "find", NULL));
++    if (Where != NULL) {
++      FreePool (Where);
++    }
++
++    if (Volume == NULL) {
++      return;
++    }
+   }
+ 
+   Entry = GrowArray ((VOID **)&Config->Entries, &Config->EntryCount, sizeof (UNIXNU_ENTRY));
+@@ -1129,7 +1188,7 @@
+ 
+   Entry->Id     = AsciiDup (TomlGetString (Table, "id", NULL));
+   Entry->Title  = UniXNUAsciiToUnicode (TomlGetString (Table, "title", TomlGetString (Table, "id", "Untitled")));
+-  Entry->Volume = Config->Volume;
++  Entry->Volume = Volume;
+   AsciiSPrint (Origin, sizeof (Origin), "entry %a", (Entry->Id != NULL) ? Entry->Id : "?");
+ 
+   Type = TomlGetString (Table, "type", "efi");

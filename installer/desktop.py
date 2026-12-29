@@ -173,9 +173,23 @@ def identity(report):
     return path
 
 
-def boot_tree(record, report, port, seed=None, *, radios=False):
+def own_ids(path):
+    """27.3-0.1.6: the identities of the copy for the internal disk (installer/internal_image.py)."""
+    ids = json.loads(path.read_text())
+    names = [system.guid(ids[key]) for key in ("root", "boot", "system", "isc")]
+    if len(set(names)) != len(names):
+        raise ValueError("an identity is there twice")
+    return ids
+
+
+def boot_tree(record, report, port, seed=None, *, radios=False, own=None):
     path = identity(report)
     fields = dict(line.split("=", 1) for line in path.read_text().splitlines())
+    if own:
+        # The same machine with the volumes of the internal disk.
+        if {own["root"], own["boot"]} & {report["root"], report["boot"]}:
+            raise ValueError("the internal disk's volumes have the external disk's identities")
+        fields.update(X1E_ROOT_UUID=own["root"], X1E_BOOT_UUID=own["boot"])
     fields["X1E_MACHINE_ENV"] = str(path)
     previous = {key: os.environ.get(key) for key in fields}
     try:
@@ -224,6 +238,18 @@ SAM_ARG = "surface-m61=1"
 # After a kernel panic the machine stands still for so many seconds before it restarts (kernel/patches/xnu-x1e/0002). Without this it
 # restarts at once and leaves no record, which looks like a loss of power: 27.3-0.0.22 to 27.3-0.1.1 looked for one.
 PANIC_ARG = "x1e-panic-wait=10"
+# The system comes from the internal disk (drivers/storage/SurfaceNVMe.cpp, drivers/usb/SurfaceHost.cpp).
+OWN_ARG = "surface-disk-root=1"
+
+
+def own_args(args, layout, own):
+    """The two stores by the identity of their containers: the numbers of the partitions are made by Windows, after this was built."""
+    for key, name in (("system", "root"), ("isc", "isc")):
+        old = f" surface-m5-{name}-media={layout[key]['partition']}"
+        if args.count(old) != 1:
+            raise ValueError("unexpected arguments")
+        args = args.replace(old, f" surface-m5-{name}-media={system.guid(own[key])}")
+    return args + " " + OWN_ARG
 
 
 def boot_args(layout, port, *, usb_trace=False, sam=False):
@@ -274,11 +300,25 @@ def evidence(base, port, *, urs1=False, sam=False):
     return raw
 
 
-def header(base, tree, cache, args):
-    return (pkg.m3.array("SurfaceM5Trust", cache) + "#define SURFACE_M5_DESKTOP 1\n" +
+def header(base, tree, cache, args, own=None):
+    """OWN: tree and arguments for the internal disk. One loader serves both disks."""
+    second = "" if not own else (f'STATIC CONST CHAR16 SurfaceOwnArgs[] = L"{own[1]}";\n'
+                                 f'#define SURFACE_OWN_TREE_CRC {zlib.crc32(own[0])}U\n')
+    return (pkg.m3.array("SurfaceM5Trust", cache) + "#define SURFACE_M5_DESKTOP 1\n" + second +
             f'STATIC CONST CHAR16 SurfaceM5Args[] = L"{args}";\n' +
             f'#define SURFACE_M5_KERNEL_CRC {zlib.crc32((base / "m5.kc").read_bytes())}U\n' +
             f'#define SURFACE_M5_TREE_CRC {zlib.crc32(tree)}U\n')
+
+
+def entry(name, title, path, where):
+    return f'''[[entry]]
+id = "{name}"
+title = "{title}"
+type = "efi"
+path = "{path}"
+find = "{where}"
+enabled = true
+'''.encode("ascii")
 
 
 def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
@@ -310,12 +350,17 @@ def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
         title = b'M6 macOS 27.3 (26C60) + USB + Tablet r15'
         config = config.replace(b'Surface Pro 2076 - M5', b'Surface Pro 2076 - M6')
     config = re.sub(rb'(?m)^title = "M5 [^"]+"$', b'title = "' + title + b'"', config)
+    if config.count(b"[[entry]]") != 1 or b'id = "m5"' not in config:
+        raise ValueError("expected a single desktop")
+    # 27.3-0.1.6: what is on the other disk, shown only while it is there (boot/patches/unixnu-find-volume.patch).
+    own = OWN_ARG in args.split()
+    config += entry("windows", "Windows", "/EFI/Microsoft/Boot/bootmgfw.efi", "other") if own else entry(
+        "own", title.decode() + " (internal disk)", "/EFI/BOOT/BOOTAA64.EFI", "own")
     kernel = (base / "m5.kc").read_bytes() if gpu else b""
     # The driver that WindowServer and the programs load, by a name with this version.
-    if gpu and (config.count(b"[[entry]]") != 1 or b'id = "m5"' not in config or
-                "M7 r8 recovery".encode("utf-16-le") in loader or
+    if gpu and ("M7 r8 recovery".encode("utf-16-le") in loader or
                 VERSION["TURNIP"].encode() + b"\0" not in kernel or b"TurnipMetalDevice\0" not in kernel):
-        raise ValueError("expected a single desktop, with the GPU's driver of this version in the kernel")
+        raise ValueError("expected the GPU's driver of this version in the kernel")
     with tempfile.TemporaryDirectory(dir=esp.parent) as tmp:
         folder = Path(tmp) / "esp"
         boot = folder / "EFI/BOOT"
@@ -343,6 +388,8 @@ if __name__ == "__main__":
     devices.add_argument("--storage", type=Path, help="measured URS0 Windows report")
     parser.add_argument("--urs1", action="store_true", help="use the dual-controller Surface desktop collection")
     parser.add_argument("--sam", action="store_true", help="M6 tablet desktop including SAM battery and external power")
+    parser.add_argument("--own", type=Path, help="ids.json of the copy for the internal disk: the loader serves both disks")
+    parser.add_argument("--stage-own", type=Path, help="with --own: new local directory for the internal disk's own partition")
     parser.add_argument("--usb-trace", action="store_true", help="record verbose native 26C60 USB transfers for a diagnostic boot")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--verify", action="store_true")
@@ -374,15 +421,28 @@ if __name__ == "__main__":
     base = col.DESKTOP / ("virt-apfs" if port == 2 else target.name)
     record = evidence(base, port, urs1=options.urs1, sam=options.sam)
     args = boot_args(layout, port, usb_trace=options.usb_trace, sam=options.sam)
-    if options.verify or options.stage:
-        tree = (base / "m5.kc.adt").read_bytes()
+    if options.stage_own and not options.own:
+        parser.error("--stage-own requires --own")
+    trees = {base / "m5.kc.adt": None}
+    own = own_ids(options.own) if options.own else None
+    if own:
+        trees[base / "m5.kc.own.adt"] = own
+    if not (options.verify or options.stage or options.stage_own):
+        for path, ids in trees.items():
+            path.write_bytes(boot_tree(record, report, port, radios=options.sam, own=ids))
+    made = []
+    for path, ids in trees.items():
+        tree = path.read_bytes()
         seed = profiles.parse_adt(tree)["children"]["chosen"]["props"]["random-seed"]
-        if tree != boot_tree(record, report, port, seed, radios=options.sam) or (base / "SurfaceM5.h").read_text() != header(base, tree, cache, args):
+        if tree != boot_tree(record, report, port, seed, radios=options.sam, own=ids):
             raise ValueError("rebuild the desktop boot inputs")
-    else:
-        tree = boot_tree(record, report, port, radios=options.sam)
-        (base / "m5.kc.adt").write_bytes(tree)
-        (base / "SurfaceM5.h").write_text(header(base, tree, cache, args))
-    if options.stage:
-        stage(options.stage, base, port, tree, cache, args, urs1=options.urs1, sam=options.sam)
+        made.append((tree, own_args(args, layout, ids) if ids else args))
+    text = header(base, made[0][0], cache, args, made[1] if own else None)
+    if not (options.verify or options.stage or options.stage_own):
+        (base / "SurfaceM5.h").write_text(text)
+    elif (base / "SurfaceM5.h").read_text() != text:
+        raise ValueError("rebuild the desktop boot inputs")
+    for folder, (tree, words) in zip((options.stage, options.stage_own), made):
+        if folder:
+            stage(folder, base, port, tree, cache, words, urs1=options.urs1, sam=options.sam)
     print("Verified original 26C60 desktop inputs for", base.name)

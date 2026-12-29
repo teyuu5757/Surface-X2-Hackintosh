@@ -68,6 +68,18 @@ static M5Report sample()
     registers[512+183]=0x80001880;
     registers[768+183]=110;
     assert(m5_scan(&s,registers,4096) && m5_storage_route(s));
+    {
+        // 27.3-0.1.6: with nothing in the port it is the same controller, but nothing to start from.
+        auto empty=s;
+        empty.connected=0; empty.portsc[1]=0x2a0;
+        assert(m5_storage_identity(empty) && !m5_storage_route(empty));
+        empty.smr^=1; assert(!m5_storage_identity(empty));
+        empty=s; empty.cmd=1; assert(!m5_storage_identity(empty));
+        // Powered, with its main clock running: as measured on neither port yet, by the bits of gcc-glymur.c.
+        assert(m5_powered(0x80222001,1) && m5_powered(0xa0222001,0x221));
+        for (unsigned gdsc : {0u,0x222001u,~0u}) assert(!m5_powered(gdsc,1));
+        for (unsigned clock : {0u,0x80000000u,0x80000001u,~0u}) assert(!m5_powered(0x80222001,clock));
+    }
     memcpy(original,registers,sizeof(original));
     writes=block=0;
     target=109;

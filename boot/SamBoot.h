@@ -14,6 +14,7 @@
 static unsigned M7DisplayRoutes;
 #endif
 #include "../platform/handoff/WifiReserve.h"
+#include "../drivers/storage/DiskBoot.h"
 
 STATIC UINT32 M6PciSurvey (UINT32 Board, UINT32 Fabric, UINT32 *Net, UINT32 *Window, M6ReserveTrace *Trace, M66Word *V)
 {
@@ -89,6 +90,7 @@ STATIC UINT32 M6PciSurvey (UINT32 Board, UINT32 Fabric, UINT32 *Net, UINT32 *Win
         }
       }
     }
+    if (Trace->Handoff) M6DiskSurvey (Handles, Count, &Trace->Handoff->disk);
   }
   if (Handles) FreePool (Handles);
   return Found;

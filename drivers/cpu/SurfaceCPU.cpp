@@ -15,8 +15,6 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
 #include <arm/machine_routines.h>
-#include <libkern/c++/OSDictionary.h>
-#include <libkern/c++/OSNumber.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
@@ -45,9 +43,6 @@ class SurfaceCPU : public IOService {
     OSDeclareDefaultStructors(SurfaceCPU)
 public:
     bool start(IOService *provider) override;
-    // 27.3-0.1.1, for SurfacePower.app (diagnostics/power.m), which finds out whether the machine's resets under a full GPU have to do
-    // with what the cores draw. "SurfaceCPUHold": no level above so many MHz, on both clusters, for twenty seconds; 0 ends it.
-    IOReturn setProperties(OSObject *properties) override;
     void run();
 private:
     using Scmi = surface6::Scmi;
@@ -91,10 +86,7 @@ private:
     void moves();
     void tell(unsigned state, unsigned why);
     void domain(unsigned n);
-    void hold(unsigned now);
     surface6::PlatformClient log{};
-    uint64_t held;                          // MHz above bit 32, and when it was asked for
-    unsigned holding;
     surface6::Shared *shared;
     Channel io{};
     surface6::Window second{};              // the second cluster's mailbox
@@ -126,26 +118,6 @@ bool SurfaceCPU::start(IOService *provider)
     if (!surface6::launch<SurfaceCPU, &SurfaceCPU::run>(this)) return false;
     registerService();
     return true;
-}
-
-IOReturn SurfaceCPU::setProperties(OSObject *properties)
-{
-    auto *all = OSDynamicCast(OSDictionary, properties);
-    auto *mhz = all ? OSDynamicCast(OSNumber, all->getObject("SurfaceCPUHold")) : nullptr;
-    if (!mhz || all->getCount() != 1 || mhz->unsigned64BitValue() > 6000) return kIOReturnUnsupported;
-    __atomic_store_n(&held, mhz->unsigned64BitValue() << 32 | surface6::uptimeMs(), __ATOMIC_RELEASE);
-    return kIOReturnSuccess;
-}
-
-// Of the governor's thread.
-void SurfaceCPU::hold(unsigned now)
-{
-    const uint64_t asked = __atomic_load_n(&held, __ATOMIC_ACQUIRE);
-    const unsigned mhz = now - unsigned(asked) < 20000 ? unsigned(asked >> 32) : 0;
-    if (mhz == holding) return;
-    holding = mhz;
-    for (auto &g : governor) g.held = mhz ? g.atMost(mhz) : surface6::CpuGovernor::mostLevels;
-    log.line("Surface M61 cpuhold mhz=%u at=%u p0=%u p1=%u\n", mhz, now, governor[0].held, governor[1].held);
 }
 
 // On the core itself, with interrupts off: at most half a millisecond, 65 us at 4 GHz.
@@ -462,7 +434,6 @@ unsigned SurfaceCPU::govern()
         shownFrames = shared ? surface6::Shared::read(shared->frames) : 0;
         const bool moving = frames.look(shownFrames, now);
         power.look(shared);
-        hold(now);
         const bool warm = now - warmth >= 500;
         if (warm) warmth = now;
         for (unsigned n = 0; n < clusters; ++n) {

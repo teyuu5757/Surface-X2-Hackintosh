@@ -18,7 +18,7 @@
 
 ---
 
-There is no virtual machine. The Surface starts Apple's open-source XNU kernel from its own UEFI, and our drivers run the hardware directly. It boots to the macOS desktop from an external SSD. The GPU draws the picture, and dragging a window at 120 Hz averages 119.7 frames a second. Touch, brightness, the battery and Wi-Fi work.
+There is no virtual machine. The Surface starts Apple's open-source XNU kernel from its own UEFI, and our drivers run the hardware directly. It boots to the macOS desktop from the internal SSD, beside Windows, or from an external one. The GPU draws the picture, and dragging a window at 120 Hz averages 119.7 frames a second. Touch, brightness, the battery and Wi-Fi work.
 
 This is a development project on one test machine, not something to install on a computer you need: there is no sleep, no sound and no camera yet.
 
@@ -26,7 +26,7 @@ This is a development project on one test machine, not something to install on a
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.1.2`: cures the sudden restarts, confirmed on the Surface on 2026-12-30 |
+| **Current version** | `27.3-0.1.6`: macOS on the internal SSD, starting with no external disk connected, confirmed on the Surface on 2026-12-30 |
 
 > [!CAUTION]
 > `27.3-0.0.21` to `27.3-0.1.1` can suddenly restart when the GPU is kept busy for more than a second. Do not run SurfaceTurnip, games or anything else that keeps the GPU fully busy with them.
@@ -47,7 +47,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 
 | Feature | State | Details |
 | --- | --- | --- |
-| Starting up | Works | From an external Samsung T5. The display is lit 33–38 s after the kernel starts |
+| Starting up | Works | The display is lit about 28 s after the kernel starts from the internal SSD, 33–38 s from an external Samsung T5. The menu at the start also has Windows (that choice is not tried on the Surface yet): see [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
 | Processor and memory | Works | All 12 cores. macOS gets 12 of the 16 GB. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores |
 | Graphics | Works | The desktop and apps use the GPU, whose clock follows load and temperature between 310 and 1350 MHz. See [Graphics performance](#graphics-performance) |
 | Internal display | Works | 2880 × 1920 at 120 or 60 Hz, chosen in System Settings |
@@ -57,14 +57,16 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Battery and temperatures | Works | Charge level, charger connected or not. Battery life is not tested |
 | Wi-Fi | Works | Finds and joins networks, and connects by itself after the start. Long transfers are not tested |
 | Bluetooth | Partly | Receives the advertisements of nearby devices, and a search gets replies. Pairing is not tested |
-| USB | Partly | The startup disk, and a mouse on a hub at the other port. A keyboard is not tested |
+| Internal SSD | Works | The driver writes only to our own three partitions; the Windows partition is read-only. About 1–1.2 GB/s in sequence, random 4K reads about 26 MB/s. The disk itself can do more: the driver sends one command at a time |
+| USB | Partly | The startup disk, and a mouse on a hub at the other port. A keyboard is recognised but not tested further |
 
-**Not working yet:** sleep and wake, speakers and microphones, cameras, the internal SSD, the keyboard cover and its trackpad, automatic rotation, external displays, USB4, video decoding in hardware and the NPU. Early work on sound and the cameras is on a branch of its own and not merged.
+**Not working yet:** sleep and wake, speakers and microphones, cameras, the keyboard cover and its trackpad, automatic rotation, external displays, USB4, video decoding in hardware and the NPU. Early work on sound and the cameras is on a branch of its own and not merged.
 
 ### Known problems
 
 - **It does not come back from sleep.** Too many parts are involved, so this waits until the other hardware works. The system is set not to sleep by itself; please do not put it to sleep by hand.
 - **The GPU can use only one command ring; to be solved.** Switching between rings sets 41 registers to 0, and everything drawn afterwards is empty; why is not known. So all programs wait in one line: a very heavy job holds up the desktop, and a GPU that hangs cannot be recovered by itself.
+- **One start stood still at the text screen.** In the first start of 27.3-0.1.4 the logging service of macOS stopped and the desktop did not come up. The next start was normal. The cause is not known.
 - **Short pauses now and then.** Most come while another program is using the GPU; the cause of one is not known.
 
 ## Graphics performance
@@ -150,7 +152,7 @@ zsh scripts/release/tests.sh
 Building a version also needs a Linux container and files that are not in this repository: macOS from Apple, and the firmware from your own Surface. [Source layout](docs/en/source-layout.md) has the steps.
 
 > [!WARNING]
-> Try this only on a machine you can afford to lose, from an external disk, with a way back to Windows. Never write to the firmware's partitions or change the boot order. The upstream project's partitioning and deployment scripts are for another laptop: do not run them on a Surface.
+> Try this only on a machine you can afford to lose, first from an external disk, with a way back to Windows. Back up the files in Windows before installing on the internal disk. Never write to the firmware's partitions or change the boot order. The upstream project's partitioning and deployment scripts are for another laptop: do not run them on a Surface.
 
 ### Records
 

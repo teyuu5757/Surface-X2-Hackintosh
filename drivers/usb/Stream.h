@@ -18,15 +18,27 @@ static inline bool m5_input_enabled(unsigned mode, bool desktopInput, bool bootM
     return desktopInput ? mode == 6 && bootMedia : mode == 4 && !bootMedia && diagnostic == 1;
 }
 
-static inline bool m5_storage_route(const M5Report &s)
+// URS0 as measured, whatever is plugged into it.
+static inline bool m5_storage_identity(const M5Report &s)
 {
-    return m5_found(&s) && s.host == 0x0a600000 && s.sid == 0x1420 &&
+    return s.matches == 1 && s.host == 0x0a600000 && s.sid == 0x1420 &&
         s.cap == 0x01200030 && s.hcs == 0x02000340 && s.hcc == 0x0118ffc5 &&
-        s.runtime == 0x1000 && s.page == 1 && s.ports == 2 && s.connected == 2 &&
-        (s.portsc[1] & 3) == 3 && !s.cmd && (s.sts & m5StatusMask) == m5Halted &&
+        s.runtime == 0x1000 && s.page == 1 && s.ports == 2 && !s.cmd && (s.sts & m5StatusMask) == m5Halted &&
         s.id0 == 0x7c017eba && s.id1 == 0x6000006f && s.id2 == 0x5222 &&
         s.groups == 186 && s.cr0 == 0x00250406 && s.slot == 3 && s.smr == 0x80001420 &&
         s.s2cr == 0x03000003 && s.shared == 4;
+}
+// And with the disk that the system starts from.
+static inline bool m5_storage_route(const M5Report &s)
+{
+    return m5_found(&s) && m5_storage_identity(s) && s.connected == 2 && (s.portsc[1] & 3) == 3;
+}
+// 27.3-0.1.6: the power and the main clock of a controller, from two words of GCC (Linux, gcc-glymur.c: gcc_usb30_prim/sec_gdsc and
+// _master_clk). A register of a controller without them resets the machine. The firmware starts the port that it boots from; when the
+// system comes from the internal disk that is not certain any more.
+static inline bool m5_powered(unsigned gdsc, unsigned clock)
+{
+    return gdsc != ~0u && clock != ~0u && gdsc >> 31 && !(clock >> 31) && clock & 1;
 }
 
 static inline bool m5_urs1_identity(const M5Report &s)
@@ -210,7 +222,7 @@ public:
     bool activate(const M5Report &s, uint64_t table, M5Route role = M5Route::Storage)
     {
         step=1;
-        const bool allowed = role == M5Route::Storage ? m5_storage_route(s) : m5_urs1_route(s);
+        const bool allowed = role == M5Route::Storage ? m5_storage_identity(s) : m5_urs1_route(s);
         if (bank || !allowed || !table ||
             table >= (1ull<<36) || table%4096) return false;
         route=0xc00/4+s.slot;

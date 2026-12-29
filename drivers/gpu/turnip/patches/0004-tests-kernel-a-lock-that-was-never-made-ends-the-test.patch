@@ -4,7 +4,8 @@ tests/kernel: a lock that was never made ends the test
 
 In the kernel GpuMutex and GpuSpin hold a pointer that init() allocates, and taking one before that is an access to address 0.
 The host's stand-in is a std::mutex, which works from the start, so no test could see it. The Surface did: 27.3-0.0.16 stopped
-rings that were never attached, and the machine reset. Only the host's part of the header changes.
+rings that were never attached, and the machine reset. Only the host's part of the header changes, and the fake rings of the tests,
+whose own lock was never made, make it.
 
 diff --git a/kernel/GpuPlatform.h b/kernel/GpuPlatform.h
 index 4bbcc42..ed66f46 100644
@@ -32,3 +33,15 @@ index 4bbcc42..ed66f46 100644
      void unlock() {m_.unlock();}
  };
  using GpuSpin=GpuMutex;
+diff --git a/tests/kernel/fake/GpuMachine.h b/tests/kernel/fake/GpuMachine.h
+index 01919c5..e60b310 100644
+--- a/tests/kernel/fake/GpuMachine.h
++++ b/tests/kernel/fake/GpuMachine.h
+@@ -47,6 +47,7 @@ public:
+     }
+     void restart()
+     {
++        (void)lock_.init();
+         GpuHeld held(lock_);
+         for(Ring &r:rings_) {r.jobs.clear();r.done=r.last;}
+         current_=Desktop;

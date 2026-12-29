@@ -19,6 +19,12 @@ container() {
   C=$(docker ps --filter name=surface-k27 --format '{{.Names}}')
   [[ "$C" = surface-k27-2076-* ]]
 }
+# The container gets the sources as they are now, and keeps no file that is gone. Every script that compiles there calls this first: a start
+# partition of 27.3-0.1.6 was built without it, from the sources of the build before, and went to the Surface like that.
+sources() {
+  git ls-files -z -co --exclude-standard "${SOURCES[@]}" "$@" | COPYFILE_DISABLE=1 tar --no-xattrs --null -T - -cf - |
+    docker exec -i "$C" bash -c 'cd /project && rm -rf "$@" && tar --no-same-owner -xf -' -- "${SOURCES[@]}" "$@"
+}
 linux() {
   local i=0 args=() repo
   for repo in build/surface-m2/edk2-env/mu_basecore refs/UniXNU_DarwinBoot refs/UniXNU_UniXNU build/ath12k/src refs/lenzhang_UniXNU-xiaomipad8pro; do

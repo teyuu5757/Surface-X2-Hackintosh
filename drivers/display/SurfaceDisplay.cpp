@@ -6,6 +6,7 @@
 #include "../../boot/SurfaceWindow.h"
 #include "SurfaceScanout.h"
 #include "DisplayStats.h"
+#include "../../platform/Shared.h"
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOTimerEventSource.h>

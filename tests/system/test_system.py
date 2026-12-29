@@ -145,6 +145,31 @@ class SystemImage(unittest.TestCase):
         # The loader adds what it has found out (boot/patches/surface-sam/0001), and nothing at all where 352 bytes no longer fit.
         self.assertLess(len(boot_args(layout, 3, sam=True)) + 352, 1024)
 
+    def test_internal_disk_arguments_and_menu(self):
+        """27.3-0.1.6: the same arguments with the containers of the other disk, and the word that the system comes from there."""
+        layout = {"system": {"partition": "11111111-2222-3333-4444-555555555555"}, "isc": {"partition": "66666666-7777-8888-9999-AAAAAAAAAAAA"}}
+        own = dict(root="0A000000-0000-4000-8000-000000000001", boot="0A000000-0000-4000-8000-000000000002",
+                   system="0A000000-0000-4000-8000-000000000003", isc="0A000000-0000-4000-8000-000000000004")
+        args = boot_args(layout, 3, sam=True)
+        other = desktop.own_args(args, layout, own)
+        self.assertEqual(sorted(set(other.split()) ^ set(args.split())), sorted(
+            [desktop.OWN_ARG, "surface-m5-root-media=" + own["system"], "surface-m5-isc-media=" + own["isc"],
+             "surface-m5-root-media=" + layout["system"]["partition"], "surface-m5-isc-media=" + layout["isc"]["partition"]]))
+        self.assertLess(len(other) + 352, 1024)
+        with self.assertRaises(ValueError):
+            desktop.own_args(other, layout, own)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ids.json"
+            path.write_text(json.dumps(own))
+            self.assertEqual(desktop.own_ids(path), own)
+            path.write_text(json.dumps(dict(own, boot=own["root"])))
+            with self.assertRaises(ValueError):
+                desktop.own_ids(path)
+        text = desktop.entry("own", "macOS", "/EFI/BOOT/BOOTAA64.EFI", "own").decode()
+        patch_ = (collection.ROOT / "boot/patches/unixnu-find-volume.patch").read_text()
+        self.assertIn('find = "own"', text)
+        self.assertTrue(all(f'(Which, "{word}")' in patch_ for word in ("own", "other")))
+
     def test_ep0_trace_is_an_explicit_dual_desktop_option(self):
         layout = {role: {"partition": str(uuid4())} for role in ("isc", "system")}
         default = boot_args(layout, 3)

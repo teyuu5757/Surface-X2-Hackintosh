@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# 27.3-0.1.6. The same kernel with the drivers for the emulator, and the start files for its two disks: the external one, and the internal
+# one with the identities in $2 (ids.json of installer/internal_image.py). tests/system/run_internal.py uses them.
+source scripts/release/env.sh
+IDS=${2:?ids.json of the copy}
+W=build/surface-m5/26C60/virt-apfs
+container
+sources tests/storage
+linux python3 -B kernel/collection.py --virt-apfs > "$D/virt-collection.log" 2>&1 || { tail -25 "$D/virt-collection.log" | cut -c1-200; exit 1; }
+for i in m5.kc record.json; do docker cp -q "$C:/project/$W/$i" "$W/$i"; done
+virt() { python3 -B installer/desktop.py build/surface-m5/macvm-workspace/mac.img --virt --own "$IDS" "$@"; }
+virt
+docker cp -q "$W/SurfaceM5.h" "$C:/project/$W/SurfaceM5.h"
+linux bash boot/build-unixnu-efi.sh --surface-m5-virt-apfs > "$D/virt-efi.log" 2>&1 || { tail -24 "$D/virt-efi.log" | cut -c1-165; exit 1; }
+docker cp -q "$C:/project/$W/efi/." "$W/efi"
+for i in esp esp-own; do if [[ -d "$W/$i" ]]; then mv "$W/$i" "$(mktemp -d "$D/check.XXXXXX")/$i"; fi; done
+virt --stage "$W/esp" --stage-own "$W/esp-own"

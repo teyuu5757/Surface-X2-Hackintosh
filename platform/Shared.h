@@ -3,14 +3,42 @@
 // knows. SurfacePlatform.cpp keeps it, for as long as the system runs; each word
 // has one writer, and nobody waits for one. 0 in POWERAT: no battery reading yet.
 #pragma once
+#include <stdint.h>
 
 namespace surface6 {
+// 27.3-0.1.5. The SMMU of the PCIe ports has one queue for its commands. The internal disk and the Wi-Fi card each get an entry of their own
+// in its stream table through it, and one of them is at it at a time: it holds the turn. The one after it cannot go by the loader's record
+// of the queue and the table any more, so the turn says where the queue was left and which branches of the table are ours.
+//
+// The disk goes first, for the system may one day start from it, and the card's firmware is read from a disk. EXPECTED says that it is
+// still to come. The card waits for that, but only for a while.
+struct SmmuTurn {
+    enum Who : unsigned { Disk, Card, Count };
+    static constexpr unsigned known = 1u << 31;
+    unsigned held;
+    unsigned expected;
+    unsigned left;                  // the place in the queue, with KNOWN; 0 before anybody was there
+    uint64_t branch[Count];
+
+    bool take()
+    {
+        unsigned none = 0;
+        return __atomic_compare_exchange_n(&held, &none, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+    }
+    void give(unsigned who, uint64_t at, unsigned place)
+    {
+        branch[who] = at;
+        left = place | known;
+        __atomic_store_n(&held, 0u, __ATOMIC_RELEASE);
+    }
+};
 struct Shared {
     unsigned frames;            // shown by the display (SurfaceDisplay.cpp)
     unsigned external;          // on external power; the rest from the battery (SurfaceSAM.cpp)
     unsigned percent;
     unsigned drain;             // mW out of the battery, 0 while it is charged or idle
     unsigned powerAt;           // when that was read, in milliseconds of uptime
+    SmmuTurn smmu;
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
     static void store(unsigned &v, unsigned to) { __atomic_store_n(&v, to, __ATOMIC_RELEASE); }

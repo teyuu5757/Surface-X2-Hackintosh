@@ -1,0 +1,564 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""27.3-0.1.6. The way of the system to the internal disk, in the emulator, with the driver and the programs that the Surface gets.
+
+  run_internal.py prepare WORK SYSTEM IMAGE   WORK gets two disks. usb.img is like the external one: the system of SYSTEM (a whole disk),
+                                              the present start files and the three parts from IMAGE (installer/internal_image.py).
+                                              nvme.img is as large as the Surface's internal disk, with Windows' partitions and our empty ones.
+                                              The part with the system is only its first 1.5 GiB: enough for the installer, and the
+                                              emulator copies 25 MB a second.
+  run_internal.py installed WORK SYSTEM IMAGE nvme.img alone, with everything in its place as the installer leaves it, for boot
+  run_internal.py install WORK                starts from the first; a service runs the installer there. Then everything is compared.
+  run_internal.py files WORK USB-ESP OWN-ESP  exactly these start files (folders) on the two disks. Before start files go to the Surface: this, with
+                                              the very files, and then menus. The kernel in them stops early here, for want of the Surface's
+                                              hardware, but it has to run: a start partition that crashed in the firmware went there twice.
+  run_internal.py menus WORK                  what the firmware and the menus do: from the external disk to the internal one, to "Windows",
+                                              and without the external disk back to the menu, start after start
+  run_internal.py boot WORK                   macOS from the internal disk alone, up to its desktop. A service there writes a file and
+                                              switches the machine off; then the file system is checked and the file is looked at
+
+"Windows" is a small program in the places where Windows has its boot manager. kernel, loader: scripts/release/virt.sh."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / folder) for folder in ("installer", "kernel", "userspace", "platform/smp", "tests/kernel", "tests/system")]
+import disk_layout as layout
+import internal_image as image
+
+BASE = ROOT / "build/surface-m5/26C60/virt-apfs"
+QEMU = ROOT / "build/surface-m2/toolchain/qemu-11.2"
+FIRMWARE = QEMU / "qemu/11.2.0/share/qemu"
+SECTORS = 1000215216
+WINDOWS = image.layout.UUID("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7")
+ESP = image.layout.UUID("C12A7328-F81F-11D2-BA4B-00A0C93EC93B")
+RESERVED = image.layout.UUID("E3C9E316-0B5C-4DB8-817D-F92DF00215AE")
+RECOVERY = image.layout.UUID("DE94BBA4-06D1-4D40-A16A-BFD50179D6AC")
+MIB = 2048          # sectors
+FOLDER = "Library/SurfaceInstall"
+MARK = "Users/Shared/surface-internal"
+JOB = "Library/LaunchDaemons/org.droidvm.run.0.plist"
+PIECE = 8 << 20
+
+
+def fat(disk, first, sectors, label, folders):
+    """A FAT32 volume at a place of a disk. FOLDERS: (what, where in it)."""
+    with tempfile.TemporaryDirectory(dir=disk.parent) as tmp:
+        file = Path(tmp) / "fat"
+        image.fat(file, sectors // MIB, label, folders)
+        with file.open("rb") as f, disk.open("r+b") as g:
+            image.copy(f, g, 0, first * 512, sectors * 512)
+
+
+def noise(first):
+    """What Windows has in a sector."""
+    return hashlib.sha512(b"windows %d" % first).digest() * 8
+
+
+def pieces(file, first, sectors):
+    """(place, content) of a part of a disk's file. The holes in it, and what is only zeros, are left out."""
+    with open(file, "rb", buffering=0) as f:
+        at, end, zero = first * 512, (first + sectors) * 512, bytes(PIECE)
+        while at < end:
+            try:
+                at = max(at, os.lseek(f.fileno(), at, os.SEEK_DATA) // PIECE * PIECE)
+            except OSError:
+                return
+            if at >= end:
+                return
+            f.seek(at)
+            data = f.read(min(PIECE, end - at))
+            if data != zero[:len(data)]:
+                yield at, data
+            at += len(data)
+
+
+def print_of(file, first, sectors):
+    """What is in a part of a disk, and where."""
+    digest = hashlib.sha256()
+    for at, data in pieces(file, first, sectors):
+        digest.update(b"%d %d\n" % (at - first * 512, len(data)))
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def line(name, file, first, sectors):
+    with open(file, "rb") as f:
+        return image.describe(name, f, first * 512, sectors * 512)
+
+
+@contextlib.contextmanager
+def data_volume(disk, *options):
+    """The Data volume of the system on a disk that no emulator has."""
+    whole = image.attach(disk)
+    place = Path(tempfile.mkdtemp())
+    try:
+        containers = image.containers(whole)
+        found = [v["DeviceIdentifier"] for c in containers.values() for v in c["Volumes"] if v["Roles"] == ["Data"]]
+        device = image.one(found)
+        image.run("diskutil", "mount", *options, "-mountOptions", "noowners", "-mountPoint", str(place), device)
+        try:
+            yield place
+        finally:
+            image.run("diskutil", "unmount", device)
+    finally:
+        sp.run(["hdiutil", "detach", "/dev/" + whole], capture_output=True)
+        place.rmdir()
+
+
+def service(data, script):
+    """The service of an earlier test is there and belongs to root; only what is in it changes."""
+    job = plistlib.loads((data / JOB).read_bytes())
+    job["ProgramArguments"] = ["/bin/sh", "-c", script]
+    with (data / JOB).open("r+b") as f:
+        f.write(plistlib.dumps(job))
+        f.truncate()
+
+
+def boot_part(disk, first, sectors):
+    fat(disk, first, sectors, "SURFACEX2", [(BASE / "esp-own/EFI", "EFI"), (BASE / "esp-own/License-corecrypto.txt", "License-corecrypto.txt")])
+
+
+def small(work, source):
+    """The part with the system, as a file, its container no larger than it has to be: the emulator would copy zeros for an hour."""
+    disk = work / "small.img"
+    sp.run(["/bin/cp", "-c", source, disk], check=True)
+    whole = image.attach(disk)
+    try:
+        used = image.containers(whole)[3]
+        size = (used["CapacityCeiling"] - used["CapacityFree"]) // (1 << 30) + 6
+        image.run("diskutil", "apfs", "resizeContainer", whole + "s3", f"{size}g")
+        size = image.containers(whole)[3]["CapacityCeiling"]
+    finally:
+        sp.run(["hdiutil", "detach", "/dev/" + whole], capture_output=True)
+    return disk, size
+
+
+def prepare(work, system, source, installed=False):
+    work.mkdir(mode=0o700)
+    source, size = small(work, source)
+    whole = size
+    if not installed:
+        size = 3 << 29
+    usb, nvme = work / "usb.img", work / "nvme.img"
+    # The internal disk as Windows leaves it, with what was there before in our places.
+    ours, at = [], 2048
+    table = [layout.entry(ESP, 2048, 534527, "EFI system partition"), layout.entry(RESERVED, 534528, 567295, "Microsoft reserved partition"),
+             layout.entry(WINDOWS, 567296, 659999743, "Basic data partition")]
+    at = 659999744
+    for name, kind, mib in layout.OWN:
+        table.append(layout.entry(kind, at, at + mib * MIB - 1, "Basic data partition"))
+        ours.append((at, mib * MIB))
+        at += mib * MIB
+    table.append(layout.entry(RECOVERY, 997115904, 1000212479, "Basic data partition"))
+    head, tail = layout.tables(table, SECTORS)
+    with nvme.open("w+b") as f:
+        f.truncate(SECTORS * 512)
+        f.write(head)
+        f.seek(SECTORS * 512 - len(tail))
+        f.write(tail)
+        for a in (567296, 659999744 - 4096, *(a for a, _ in ours), *(a + n - 4096 for a, n in ours), at, 997115904, 1000212479 - 4095):
+            f.seek(a * 512)
+            f.write(b"".join(noise(a + i) for i in range(4096)))
+    stub = BASE / "efi/HelloPayload.efi"
+    fat(nvme, 2048, 532480, "SYSTEM", [(stub, "EFI/Microsoft/Boot/bootmgfw.efi"), (stub, "EFI/BOOT/BOOTAA64.EFI")])
+    shutil.copyfile(FIRMWARE / "edk2-aarch64-vars.fd", work / "vars.fd")
+    if installed:
+        # Until WindowServer has shown a picture, which takes longest here, and a minute more.
+        with data_volume(source) as data:
+            service(data, f"""exec >/{MARK}.txt 2>&1
+until pgrep -x WindowServer && pgrep -x loginwindow; do sleep 5; done
+sleep 60
+dd if=/dev/urandom of=/{MARK} bs=1048576 count=64
+shasum -a 256 /{MARK}
+mount
+diskutil list
+sync
+/sbin/shutdown -h now
+""")
+        with source.open("rb") as g:
+            places = {p[5]: p[3] * 512 for p in layout.read(g)}
+        boot_part(nvme, *ours[0])
+        for (first, _), name, n in zip(ours[1:], ("isc", "system"), (500 << 20, whole)):
+            with nvme.open("r+b") as f:
+                f.seek(first * 512)
+                f.write(bytes(4096 * 512))          # what was there before is not part of the container
+                for place, data in pieces(source, places[layout.payload_name(name)] // 512, n // 512):
+                    f.seek(place - places[layout.payload_name(name)] + first * 512)
+                    f.write(data)
+        rest = [print_of(nvme, 0, 659999744), print_of(nvme, at, SECTORS - at)]
+        source.unlink()
+        (work / "facts.json").write_text(json.dumps(dict(ours=ours, rest=rest, end=at, sums=[])))
+        return print("PASS one disk, installed", flush=True)
+    sp.run(["/bin/cp", "-c", system, usb], check=True)
+    with usb.open("rb") as f:
+        old = [p for p in layout.read(f) if p[1] != ESP]
+    first = max(p[4] for p in old) // MIB * MIB + MIB
+    rows = [layout.entry(kind, a, b, name, unique) for _, kind, unique, a, b, name in old]
+    rows.append(layout.entry(ESP, first, first + 512 * MIB - 1, "SURFACE-M5"))
+    esp, first = first, first + 512 * MIB
+    parts = {}
+    for name, _, mib in layout.OWN:
+        sectors = (size + (1 << 20) - 1 >> 20) * MIB if name == "system" else mib * MIB
+        rows.append(layout.entry(layout.PAYLOAD, first, first + sectors - 1, layout.payload_name(name)))
+        parts[name] = first, sectors
+        first += sectors
+    total = first + MIB
+    head, tail = layout.tables(rows, total)
+    with usb.open("r+b") as f:
+        f.truncate(esp * 512)               # what was behind the system is not needed
+        f.truncate(total * 512)
+        f.write(head)
+        f.seek(total * 512 - len(tail))
+        f.write(tail)
+    with source.open("rb") as g:
+        places = {p[5]: p for p in layout.read(g)}
+
+    def carry(name):
+        a = places[layout.payload_name(name)][3]
+        with usb.open("r+b") as f:
+            for at, data in pieces(source, a, parts[name][1]):
+                f.seek(at - a * 512 + parts[name][0] * 512)
+                f.write(data)
+
+    with ThreadPoolExecutor() as pool:
+        jobs = [pool.submit(fat, usb, esp, 512 * MIB, "SURFACEM5", [(BASE / "esp/EFI", "EFI"), (BASE / "esp/License-corecrypto.txt", "License-corecrypto.txt")]),
+                pool.submit(boot_part, usb, *parts["boot"]), pool.submit(carry, "isc"), pool.submit(carry, "system")]
+        for job in jobs:
+            job.result()
+        sums = list(pool.map(lambda n: line(n, usb, *parts[n]), parts))
+        # What is only zeros is not brought: something else in its place must not matter.
+        name, _, _, bits = sums[2].split()
+        empty = next(i for i in range(4 * len(bits)) if not int(bits[i // 4], 16) >> (3 - i % 4) & 1)
+        with usb.open("r+b") as f:
+            f.seek(parts[name][0] * 512 + empty * (4 << 20))
+            f.write(noise(1) * 16)
+    tool = work / "install"
+    sp.run(["xcrun", "clang", "-target", "arm64-apple-macos15", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror", ROOT / "installer/internal/install.c",
+            "-framework", "IOKit", "-framework", "CoreFoundation", "-o", tool], check=True)
+    sp.run(["codesign", "-s", "-", "--force", tool], check=True, capture_output=True)
+    script = f"""exec >/{FOLDER}/result.txt 2>&1
+cd /{FOLDER}
+date
+./install sums; echo "plan rc=$?"
+./install sums --write; echo "write rc=$?"
+dd if=/dev/zero of=/dev/rdisk$(diskutil list | sed -n 's,^/dev/disk\\([0-9]*\\) (internal.*,\\1,p' | head -1)s3 bs=4096 count=1; echo "windows rc=$?"
+diskutil list
+sync
+/sbin/shutdown -h now
+"""
+    with data_volume(usb) as data:
+        folder = data / FOLDER
+        folder.mkdir()
+        shutil.copy(tool, folder / "install")
+        (folder / "sums").write_text("".join(sums))
+        service(data, script)
+    rest = [print_of(nvme, 0, 659999744), print_of(nvme, at, SECTORS - at)]
+    source.unlink()
+    (work / "facts.json").write_text(json.dumps(dict(ours=ours, rest=rest, end=at, sums=sums)))
+    print("PASS two disks", flush=True)
+
+
+class Machine:
+    def __init__(self, work, usb=True, name="run", keyboard=True):
+        self.work, self.log = work, bytearray()
+        self.path = work / f"{name}.log"
+        self.sock = Path(tempfile.mkdtemp()) / "qmp"
+        cmd = [QEMU / "qemu-test", "-M", "virt,gic-version=4,virtualization=on,highmem-ecam=off,highmem-mmio=off", "-cpu", "max,cntfrq=19200000",
+               "-smp", "12", "-accel", "tcg", "-m", "16384", "-nodefaults", "-no-shutdown", "-display", "none", "-serial", "stdio",
+               "-monitor", "none", "-nic", "none", "-device", "ramfb", "-L", FIRMWARE,
+               "-drive", f"if=pflash,format=raw,readonly=on,file={FIRMWARE}/edk2-aarch64-code.fd", "-drive", f"if=pflash,format=raw,file={work}/vars.fd",
+               "-qmp", f"unix:{self.sock},server=on,wait=off", "-device", "qemu-xhci,id=usb,addr=2",
+               "-device", "pcie-root-port,id=rp,bus=pcie.0,addr=1.0,chassis=1", "-drive", f"if=none,id=own,format=raw,file={work}/nvme.img",
+               "-device", "nvme,bus=rp,drive=own,serial=none"]
+        if keyboard:
+            cmd += ["-device", "usb-kbd,bus=usb.0", "-device", "usb-mouse,bus=usb.0"]
+        if usb:
+            cmd += ["-drive", f"if=none,id=data,format=raw,file={work}/usb.img", "-device", "usb-storage,bus=usb.0,drive=data,bootindex=1"]
+        self.child = sp.Popen([str(c) for c in cmd], stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT)
+        os.set_blocking(self.child.stdout.fileno(), False)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.take()
+        self.child.terminate()
+        try:
+            self.child.wait(5)
+        except sp.TimeoutExpired:
+            self.child.kill()
+            self.child.wait()
+        self.path.write_bytes(self.log)
+
+    def take(self):
+        with contextlib.suppress(BlockingIOError, TypeError):
+            while True:
+                data = os.read(self.child.stdout.fileno(), 65536)
+                if not data:
+                    break
+                self.log += data
+
+    def until(self, *words, seconds=90, since=0):
+        """The place behind the first of WORDS after SINCE."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.take()
+            places = [(self.log.find(w, since), w) for w in words]
+            places = [(i, w) for i, w in places if i >= 0]
+            if places:
+                i, w = min(places)
+                return i + len(w)
+            if self.child.poll() is not None:
+                break
+            time.sleep(0.1)
+        raise RuntimeError(f"no {words} within {seconds} s; the end: {bytes(self.log[-1500:])!r}")
+
+    def key(self, text):
+        self.child.stdin.write(text)
+        self.child.stdin.flush()
+
+
+def menu(m, since=0):
+    """The menu's own words on the serial line: how many entries, and what the loader said about the next start."""
+    at = m.until(b"menu: shown ", since=since)
+    m.until(b"entries", since=at)
+    return at, int(re.match(rb"(\d+)", m.log[at:])[1])
+
+
+OWN = re.compile(rb"SURFACE-X2 own start Boot([0-9A-F]{4}) kept=(\d): (\w+)")
+
+
+def plain(m, a=0):
+    return re.sub(rb"\033\[[0-9;=?]*[a-zA-Z]", b"", bytes(m.log[a:]))
+
+
+class Started:
+    """The kernel runs: it has set its mark. "before EBS" is the loader's last word, and the firmware can still crash after that."""
+    def observe(self, request, monitor, read, log, symbols, deadline, sample):
+        while time.monotonic() < deadline:
+            if read("_surface_m2_stage") == 3:
+                return True
+            time.sleep(0.5)
+        return False
+
+
+def started(m, at):
+    from collection import DESKTOP_KERNEL, kc
+    from k27_full import observe
+    m.until(b"SURFACE-M5 APFS before EBS EL2", since=at, seconds=60)
+    ok = observe(m.sock, m.log, kc.check_surface_kernel(DESKTOP_KERNEL), time.monotonic() + 30, kc_test=Started())
+    m.take()
+    assert b"Synchronous Exception" not in m.log, "the firmware has crashed: " + plain(m, m.log.find(b"Synchronous Exception"))[:200].decode("latin1")
+    assert ok, "the kernel has not started"
+
+
+def files(work, usb, own):
+    first, sectors = json.loads((work / "facts.json").read_text())["ours"][0]
+    with open(work / "usb.img", "rb") as f:
+        esp = next(p for p in layout.read(f) if p[1] == ESP)
+    for disk, first, sectors, label, folder in ((work / "nvme.img", first, sectors, "SURFACEX2", own), (work / "usb.img", esp[3], esp[4] - esp[3] + 1, "SURFACEM5", usb)):
+        fat(disk, first, sectors, label, [(folder / n, n) for n in ("EFI", "License-corecrypto.txt")])
+
+
+def menus(work):
+    vars_ = work / "vars.fd"
+    shutil.copyfile(FIRMWARE / "edk2-aarch64-vars.fd", vars_)
+    with Machine(work, name="menus-1") as m:
+        at, n = menu(m)
+        assert n == 2, f"{n} entries in the external disk's menu"
+        assert not OWN.search(plain(m)), "the external disk has asked for the next start"
+        m.key(b"2")
+        at = m.until(b"boot: starting \\EFI\\BOOT\\BOOTAA64.EFI", since=at)
+        first, n = menu(m, at)
+        assert n == 2, f"{n} entries in the internal disk's menu"
+        said = OWN.search(plain(m))
+        assert said, "no word about the next start"
+        number, kept, status = said.groups()
+        assert (kept, status) == (b"0", b"Success"), said.groups()
+        m.key(b"2")
+        m.until(b"boot: starting \\EFI\\Microsoft\\Boot\\bootmgfw.efi", since=first)
+        m.until(b"Hello from the UniXNU test payload", since=first)
+    print("PASS from the external disk to the internal one's menu, and on to Windows", flush=True)
+    # The same way to macOS, as in the first start after the installation: the loader and the kernel are the internal disk's. With a
+    # firmware that knows nothing yet, or it would go to the internal disk's menu at once.
+    shutil.copyfile(FIRMWARE / "edk2-aarch64-vars.fd", vars_)
+    with Machine(work, name="menus-1b") as m:
+        at, _ = menu(m)
+        m.key(b"2")
+        at = m.until(b"boot: starting \\EFI\\BOOT\\BOOTAA64.EFI", since=at)
+        at, _ = menu(m, at)
+        assert OWN.search(plain(m)).groups() == (number, b"0", b"Success")
+        m.until(b"menu: timeout, booting default", since=at, seconds=30)
+        started(m, at)
+        assert b"boot refused" not in m.log
+    print("PASS from the external disk to macOS on the internal one", flush=True)
+    # Without the external disk, three times: the menu comes by itself, keeps its entry, and macOS after ten seconds.
+    for i in range(3):
+        with Machine(work, usb=False, name=f"menus-{2 + i}") as m:
+            at, n = menu(m)
+            said = OWN.search(plain(m))
+            assert n == 2 and said and said.groups() == (number, b"1", b"Success"), (n, said and said.groups())
+            if i == 2:
+                m.key(b"2")
+                m.until(b"boot: starting \\EFI\\Microsoft\\Boot\\bootmgfw.efi", since=at)
+            else:
+                m.until(b"menu: timeout, booting default", since=at, seconds=30)
+                started(m, at)
+    print("PASS three starts without the external disk: menu, macOS by itself, Windows by its key", flush=True)
+    # The start partition is gone: the firmware goes on by itself to what it had before, Windows.
+    with emptied(work / "nvme.img", json.loads((work / "facts.json").read_text())["ours"][0][0]), Machine(work, usb=False, name="menus-5") as m:
+        m.until(b"Hello from the UniXNU test payload", seconds=60)
+        assert b"menu: shown" not in m.log
+    print("PASS without our partition the machine starts Windows", flush=True)
+
+
+@contextlib.contextmanager
+def emptied(disk, first):
+    """A partition whose first MiB is gone for a while, so that no firmware finds a volume there."""
+    with disk.open("r+b") as f:
+        f.seek(first * 512)
+        kept = f.read(1 << 20)
+        f.seek(first * 512)
+        f.write(bytes(1 << 20))
+    try:
+        yield
+    finally:
+        with disk.open("r+b") as f:
+            f.seek(first * 512)
+            f.write(kept)
+
+
+class Desktop:
+    """Until the first picture of WindowServer (tests/system/run_desktop.py), or until the system switches itself off."""
+    def __init__(self, work, name, seconds, off=False):
+        self.work, self.name, self.seconds, self.off = work, name, seconds, off
+        self.text = b""
+        self.early = b""                # the kernel keeps only the end of what it has said
+
+    def observe(self, request, monitor, read, log, symbols, deadline, sample):
+        from kc_guest import console
+        begin, shot, first, end = time.monotonic(), 0, None, deadline
+        while time.monotonic() < end:
+            status = request("query-status")
+            if status["status"] == "shutdown":
+                (self.work / f"{self.name}-console.log").write_bytes(self.text)
+                return self.off
+            panic = read("_debugger_panic_str", 8)
+            if panic or not status["running"]:
+                request("stop")
+                request("screendump", filename=str(self.work / f"{self.name}.ppm"))
+                with contextlib.suppress(ValueError, RuntimeError):
+                    (self.work / f"{self.name}-console.log").write_bytes(console(read, monitor))
+                raise RuntimeError(f"the system has stopped: {status}, panic={bool(panic)}")
+            if time.monotonic() > shot:
+                shot = time.monotonic() + 20
+                request("stop")
+                try:
+                    with contextlib.suppress(ValueError, RuntimeError):
+                        self.text = console(read, monitor)
+                        if time.monotonic() - begin < 60:
+                            self.early = self.text
+                            (self.work / f"{self.name}-early.log").write_bytes(self.early)
+                    request("screendump", filename=str(self.work / f"{self.name}.ppm"))
+                    (self.work / f"{self.name}-console.log").write_bytes(self.text)
+                    print(f"  {time.monotonic() - begin:4.0f} s: root stage {read('_surface_m5_apfs_stage')}, volumes {read('_surface_m5_mounts')}, "
+                          f"{read('_nprocs')} processes, picture {first is not None}", flush=True)
+                finally:
+                    request("cont")
+                if first is None and b"Surface M5 GOP first BGRA frame" in self.text:
+                    first = time.monotonic()
+                    print(f"  first picture of WindowServer after {first - begin:.0f} s", flush=True)
+                    if not self.off:
+                        end = first + self.seconds
+            time.sleep(2)
+        if self.off:
+            raise RuntimeError("the system did not switch itself off")
+        assert first, "no picture"
+        return read("_surface_m5_apfs_stage") == 2 and read("_surface_m5_mounts") == 3 and not read("_debugger_panic_str", 8)
+
+
+def whole_system(work, name, usb, check, seconds, keyboard=True):
+    from collection import DESKTOP_KERNEL, kc
+    from k27_full import observe
+    symbols = kc.check_surface_kernel(DESKTOP_KERNEL)
+    with Machine(work, usb=usb, name=name, keyboard=keyboard) as m:
+        m.until(b"SURFACE-M5 APFS before EBS EL2", seconds=150)
+        ok = observe(m.sock, m.log, symbols, time.monotonic() + seconds, kc_test=check)
+    assert ok, "the system did not get as far as it should"
+
+
+def compare(work):
+    facts, disk = json.loads((work / "facts.json").read_text()), work / "nvme.img"
+    now = [print_of(disk, 0, 659999744), print_of(disk, facts["end"], SECTORS - facts["end"])]
+    assert now == facts["rest"], "something of Windows, or the table of partitions, has changed"
+
+
+def install(work):
+    shutil.copyfile(FIRMWARE / "edk2-aarch64-vars.fd", work / "vars.fd")
+    whole_system(work, "install", True, Desktop(work, "install", 0, off=True), 5400)
+    with data_volume(work / "usb.img", "readOnly") as data:
+        said = (data / FOLDER / "result.txt").read_text()
+    print(said, flush=True)
+    assert "plan rc=0" in said and "write rc=0" in said and "PASS: the system is on the internal disk" in said
+    assert "windows rc=0" not in said, "a partition of Windows could be written"
+    compare(work)
+    print("PASS installed; everything of Windows is as it was, to the byte", flush=True)
+
+
+def boot(work):
+    # The firmware gets to know the menu once, as by the way from the external disk (menus); here because there is nothing else to start.
+    with emptied(work / "nvme.img", 2048), Machine(work, usb=False, name="boot-first") as m:
+        menu(m)
+        assert OWN.search(plain(m)).group(3) == b"Success"
+    whole_system(work, "boot", False, Desktop(work, "boot", 0, off=True), 5400)
+    compare(work)
+    text = (work / "boot-early.log").read_bytes() + (work / "boot-console.log").read_bytes()
+    said = re.search(rb"Surface NVMe: why=0 place=11 own=0 parts=3 ms=\d+", text)
+    assert said, "the internal disk's driver said something else"
+    counts = re.findall(rb"diskio (reads=\d+ .*?errors=0 refused=0 again=0 .*?why=0)", text)
+    assert counts, "errors of the disk"
+    whole = image.attach(work / "nvme.img")
+    try:
+        for n in (5, 6):
+            image.run("/sbin/fsck_apfs", "-n", f"/dev/r{whole}s{n}")
+    finally:
+        sp.run(["hdiutil", "detach", "/dev/" + whole], capture_output=True)
+    with data_volume(work / "nvme.img", "readOnly") as data:
+        digest = hashlib.sha256((data / MARK).read_bytes()).hexdigest()
+        assert digest in (data / f"{MARK}.txt").read_text(), "the file that was written there is another one"
+    print("PASS the desktop from the internal disk alone, a file written, switched off, and the file system is clean;",
+          said[0].decode(), counts[-1].decode(), flush=True)
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("what", choices=("prepare", "installed", "install", "files", "menus", "boot"))
+    ap.add_argument("work", type=Path)
+    ap.add_argument("rest", nargs="*")
+    options = ap.parse_args()
+    os.umask(0o077)
+    # Whoever stops this stops the emulator, too. One of them at a time: twelve processors that have to wait for others look like a kernel
+    # that hangs (a timeout of vm_page_locks on 2026-12-30, with three of them on one Mac).
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    if options.what in ("prepare", "installed"):
+        prepare(options.work, *map(Path, options.rest), installed=options.what == "installed")
+    elif options.what == "files":
+        files(options.work, *map(Path, options.rest))
+    else:
+        {"install": install, "menus": menus, "boot": boot}[options.what](options.work)

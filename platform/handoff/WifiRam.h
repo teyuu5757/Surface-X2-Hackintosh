@@ -13,6 +13,12 @@ typedef struct {
     unsigned long long base, bytes;
     unsigned kind, access;
 } M6RamRun;
+// 27.3-0.1.3. Where the firmware has the disk inside the machine (drivers/storage/DiskBoot.h), as its PCI driver answers. All zero if
+// it knows of none. BRIDGE: the port above it.
+typedef struct {
+    unsigned found, segment, rid, id, klass, command, barLo, barHi;
+    unsigned bridge, bridgeCommand, buses, memory;
+} M6Disk;
 typedef struct {
     unsigned magic, count;
     unsigned long long pool, bytes;
@@ -25,6 +31,7 @@ typedef struct {
     // Optional M7 allocation. Outside the radio pool and excluded from
     // stream/table walks. The original ABI offsets above remain unchanged.
     unsigned displayBase, displayBytes, displayProof, displayTag;
+    M6Disk disk;
 } M6Ram;
 #define M7_CURSOR_STORE (2u*128u*128u*4u)
 #define M7_DISPLAY_STORE (2u*2880u*1920u*4u+M7_CURSOR_STORE)

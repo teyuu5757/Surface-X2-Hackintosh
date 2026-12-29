@@ -18,28 +18,12 @@ struct kmod_info_t;
 #define M5_PORT 3
 #define OSDeclareDefaultStructors(x)
 #define OSDefineMetaClassAndStructors(x, y)
-typedef int IOReturn;
-enum { kIOReturnSuccess = 0, kIOReturnUnsupported = 7 };
-struct OSObject { virtual ~OSObject() {} };
-struct OSNumber : OSObject { uint64_t value; explicit OSNumber(uint64_t v) : value(v) {} uint64_t unsigned64BitValue() const { return value; } };
-struct OSDictionary : OSObject {
-    const char *key = nullptr; OSObject *object = nullptr; unsigned count = 1;
-    OSObject *getObject(const char *k) const { return key && !strcmp(k, key) ? object : nullptr; }
-    unsigned getCount() const { return count; }
-};
-#define OSDynamicCast(type, object) dynamic_cast<type *>(object)
-struct IOService {
-    virtual ~IOService() {}
-    virtual bool start(IOService *) { return true; }
-    virtual IOReturn setProperties(OSObject *) { return kIOReturnUnsupported; }
-    void registerService() {}
-};
+struct IOService { virtual ~IOService() {} virtual bool start(IOService *) { return true; } void registerService() {} };
 
 struct Done {};
 struct Machine {
     enum Case { Good, Capped, Deaf, NoTable, Skipped, Falls, Lowered, Garbage, DeadCore, OnBattery, Slow, FastDeaf, NoFast } what = Good;
     uint64_t us = 9000000, limit = 0;
-    void (*every)() = nullptr;      // somebody else in the system, whenever time passes
     std::string file, trail;
     bool have = false;
     unsigned level[2] = {16, 13}, highest[2] = {0, 0}, rings = 0, sets = 0, raises = 0;
@@ -83,7 +67,6 @@ struct Machine {
         if (what == OnBattery && us > 12000000) load = 100;
         if (what == Falls) load = us / 1000000 % 2 ? 100 : 5;       // so that levels are asked for
         for (unsigned i = 0; i < 12; ++i) idle[i] += t * 192 / 10 * (100 - (what == Garbage && us > 40000000 ? 900 : load)) / 100;
-        if (every) every();
         if (limit && us > limit) throw Done();
     }
     void answer()

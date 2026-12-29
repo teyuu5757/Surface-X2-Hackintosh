@@ -36,8 +36,13 @@ TABLET = {
     "SurfaceTouch": "drivers/touch/SurfaceTouch.cpp",
     "SurfaceRadio": "drivers/wifi/SurfaceRadio.cpp",
     "SurfaceCPU": "drivers/cpu/SurfaceCPU.cpp",
+    "SurfaceNVMe": "drivers/storage/SurfaceNVMe.cpp",
     "SurfaceJournal": "diagnostics/SurfaceJournal.cpp",
 }
+# 27.3-0.1.6: the driver of the internal disk also runs in the emulator, on tests/storage/VirtBoard.h, so that a whole macOS can be copied
+# to such a disk and started from it (tests/system/run_internal.py).
+VIRT_DISK = "org.surfacedarwin.driver.SurfaceNVMe"
+DISK_FILES = "SurfaceNVMe.cpp NvmeDisk.h NvmeStream.h NvmeArea.h DiskRequest.h"
 TABLET_BUNDLES = tuple("org.surfacedarwin.driver." + unit for unit in TABLET)
 DISPLAY = "org.surfacedarwin.driver.SurfaceDisplay"
 AES = "org.surfacedarwin.driver.SurfaceVirtualAES"
@@ -125,6 +130,12 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/crypto", "X1ESoftwareAES.cpp IOAESAcceleratorABI.h X1EBlockModes.hpp X1EEAN.cpp")
         add("drivers/gpu", "X1ECpuMetal.cpp")
         add("drivers/wifi", "X1EEthernet.cpp X1EWifiEthernet.h X1EWifiQuality.h WifiAwdlIoucRing.h")
+    if desktop and port == 2:
+        add("drivers/storage", DISK_FILES)
+        add("drivers/wifi", "WifiSmmu.h")
+        add("platform", "Shared.h Platform.h Evidence.h DataNote.h DataVolume.h Version.h version.py")
+        add("platform/handoff", "WifiRam.h")
+        add("tests/storage", "VirtBoard.h")
     if port == 3:
         add("drivers/storage", "StorageMapper.inc")
         add("drivers/usb", "Stream.h Dma.h Resume.h InputHub.inc EndpointZero.h X1EHubResume.hpp")
@@ -141,6 +152,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomQmp.c QcomQmp.h")
         add("drivers/battery", "X1EBatteryPolicy.h")
         add("drivers/cpu", "SurfaceCPU.cpp Scmi.h CpuScale.h")
+        add("drivers/storage", DISK_FILES + " DiskBoard.h DiskBoot.h")
         add("drivers/bluetooth", "SurfaceBluetooth.cpp BluetoothIdentity.h Bluetooth.h BluetoothDriver.h BluetoothService.h BluetoothDiscovery.h "
             "X1EBtTty.c X1EBtTty.h X1EBtH4.c X1EBtH4.h")
         add("drivers/display", "SurfacePanel.cpp SurfacePanel.h DisplayStats.h Panel.h PanelDriver.h DisplayMap.h X1EBacklight.h X1EEdpAux.h")
@@ -226,7 +238,7 @@ def resolve_slots(obj, slots):
 
 def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=False, tablet=False):
     if unit in TABLET:
-        if not desktop or port != 3 or source is not None:
+        if not desktop or not (port == 3 or (port == 2 and unit == "SurfaceNVMe")) or source is not None:
             raise ValueError("invalid SAM build")
         source = ROOT / TABLET[unit]
     elif source is not None:
@@ -555,14 +567,15 @@ def compile_wifi(path):
     return spec
 
 
-def compile_tablet(path, unit):
+def compile_tablet(path, unit, port=3):
     """One driver of the tablet. The platform's starts with IOKit itself, the others with the boot disk's controller."""
     path.mkdir()
-    compile_object(path, 3, unit, desktop=True)
+    compile_object(path, port, unit, desktop=True)
     bundle, name = "org.surfacedarwin.driver." + unit, unit.removeprefix("Surface").lower()
     deps = {"com.apple.kpi." + kpi: "18.0.0" for kpi in
             ("bsd", "iokit", "libkern", "mach", "private", "unsupported")}
-    match = "IOKit" if unit == "SurfacePlatform" else "SurfaceM5URS0"
+    # 27.3-0.1.6: the internal disk's driver does not wait for the external one's controller, for the system may start from it.
+    match = {"SurfacePlatform": "IOKit", "SurfaceNVMe": "IOBSD"}.get(unit, "SurfaceM5URS0")
     personalities = {unit: {"CFBundleIdentifier": bundle, "IOClass": unit, "IOProviderClass": "IOResources",
                             "IOResourceMatch": match, "IOMatchCategory": unit}}
     if unit == "SurfaceTouch":
@@ -573,6 +586,8 @@ def compile_tablet(path, unit):
             "IOParentMatch": {"IOProviderClass": "SurfaceTouchScreen"},
             "DeviceUsagePairs": [{"DeviceUsagePage": 13, "DeviceUsage": 4}],
             "DigitizerCollectionDispatch": True, "DisplayIntegrated": True, "HIDDefaultBehavior": "", "IOProbeScore": 3000}
+    if unit == "SurfaceNVMe":
+        deps["com.apple.iokit.IOStorageFamily"] = "2.1"
     spec = path / (name + ".json")
     spec.write_text(json.dumps({
         "name": unit, "bundle": bundle, "version": "1.0.0", "objects": str(path / "objects.json"),
@@ -615,6 +630,8 @@ def link_desktop(tmp, target, port, build=False, *, urs1=False, sam=False):
     specs = [compile_bridge(tmp, port, desktop=True, desktop_input=urs1),
              compile_display(tmp / "display", port, desktop=True, tablet=sam)]
     specs.extend(compile_desktop_driver(tmp / unit, unit, port, sam=sam) for unit in DESKTOP_DRIVERS)
+    if port == 2:
+        specs.append(compile_tablet(tmp / "SurfaceNVMe", "SurfaceNVMe", port))
     if sam:
         specs.extend(compile_tablet(tmp / unit, unit) for unit in TABLET)
         specs.append(compile_wifi(tmp / "wifi"))
@@ -648,6 +665,8 @@ def link_desktop(tmp, target, port, build=False, *, urs1=False, sam=False):
     roots += [lib for spec in specs for lib in json.loads(spec.read_text())["libraries"]]
     required = mod["dependency_closure"](entries, roots) & set(original.entries)
     native = {BUNDLE, DISPLAY, AES_COMPAT, AES_EAN, CPU_METAL, ETHERNET}
+    if port == 2:
+        native.add(VIRT_DISK)
     if sam:
         native.update((*TABLET_BUNDLES, WIFI))
     new = parse(out.read_bytes())

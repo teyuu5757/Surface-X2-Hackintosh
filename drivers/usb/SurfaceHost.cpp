@@ -172,6 +172,33 @@ static volatile uint32_t *mapRegisters(uint64_t pa, unsigned n)
     return map ? reinterpret_cast<volatile uint32_t *>(map->getVirtualAddress()) : nullptr;
 }
 
+#if M5_PORT >= 2
+// 27.3-0.1.6: the system comes from the internal disk (drivers/storage/SurfaceNVMe.cpp), so neither port has to have anything in it, and a
+// port that cannot be used keeps nobody else from starting.
+static bool startsFromDisk()
+{
+    unsigned v = 0;
+    return PE_parse_boot_argn("surface-disk-root", &v, sizeof(v)) && v == 1;
+}
+#endif
+#if M5_PORT == 3
+// GCC's page of the port, only read.
+static bool powered(bool second)
+{
+    const uint64_t page = second ? 0x1e2000 : 0x13f000;
+    const unsigned gdsc = second ? 0x10 : 0x1c, clock = second ? 0x24 : 0x30;
+    auto *m = IOMemoryDescriptor::withPhysicalAddress(page, 4096, kIODirectionIn);
+    auto *map = m ? m->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache | kIOMapReadOnly) : nullptr;
+    OSSafeReleaseNULL(m);
+    if (!map) return false;
+    auto *gcc = reinterpret_cast<const volatile uint32_t *>(map->getVirtualAddress());
+    const unsigned power = gcc[gdsc / 4], main = gcc[clock / 4];
+    map->release();
+    IOLog("Surface M5 URS%u gdsc=%x clock=%x on=%u\n", second, power, main, m5_powered(power, main));
+    return m5_powered(power, main);
+}
+#endif
+
 static unsigned property(IORegistryEntry *s, const char *key, unsigned fallback)
 {
     auto *v = s->copyProperty(key);
@@ -641,6 +668,7 @@ bool SurfaceHost::probeHost()
 #endif
     state.stage = 2;
 #if M5_PORT == 3
+    if (!powered(input) && startsFromDisk()) return false;
     // URS1's measured aperture includes the DWC3 global registers. Keep
     // the range visible to AppleUSBXHCI at its original 32 KiB.
     regs = mapRegisters(state.host, input ? 0x10000u : window);
@@ -684,11 +712,11 @@ bool SurfaceHost::probeHost()
         if (!reset || regs[0] != state.cap || regs[1] != state.hcs || regs[4] != state.hcc ||
             regs[6] != state.runtime || !m5_scan(&state, s, 4096)) return false;
     }
-    if (!(input ? m5_urs1_route(state) : m5_storage_route(state))) return false;
+    if (!(input ? m5_urs1_route(state) : startsFromDisk() ? m5_storage_identity(state) : m5_storage_route(state))) return false;
 #endif
 #endif
 #if M5_PORT >= 2
-    if (((regs[1] >> 8) & 0x7ff) < 3 || (controller == &bootController && !state.connected)) return false;
+    if (((regs[1] >> 8) & 0x7ff) < 3 || (controller == &bootController && !state.connected && !startsFromDisk())) return false;
     unsigned bus = controller == &bootController ? 1 : 2;
     auto *mem = IODeviceMemory::withRange(state.host, window);
     if (!mem) return false;
@@ -729,14 +757,15 @@ bool SurfaceHost::start(IOService *p)
     if (!IOService::start(p)) return false;
 #if M5_PORT == 3
     if (property(this, "SurfaceUSBPort", 0) == 1) {
+        const bool alone = startsFromDisk();
         if (!__atomic_load_n(&bootController.published, __ATOMIC_ACQUIRE) ||
-            !bootController.active || bootController.state.errors) return false;
+            (!alone && (!bootController.active || bootController.state.errors))) return false;
         auto *primary = static_cast<SurfaceHost *>(bootController.active);
         unsigned mode = 0, enabled = 0;
         if (!PE_parse_boot_argn("surface-m5", &mode, sizeof(mode))) return false;
         const bool desktop = getProperty("SurfaceDesktopInput") == kOSBooleanTrue;
         if (!desktop && !PE_parse_boot_argn("surface-m5-urs1", &enabled, sizeof(enabled))) return false;
-        if (!m5_input_enabled(mode, desktop, primary->bootMediaNotifier != nullptr, enabled)) return false;
+        if (!m5_input_enabled(mode, desktop, alone || primary->bootMediaNotifier != nullptr, enabled)) return false;
         controller = &inputController;
         auto *match = IOService::serviceMatching("IOHIDEventDriver");
         if (!match) return false;
@@ -755,7 +784,7 @@ bool SurfaceHost::start(IOService *p)
     }
 #endif
 #if M5_PORT >= 2
-    if (ok && controller == &bootController && controller->active) {
+    if (ok && controller == &bootController && controller->active && !startsFromDisk()) {
         ok = configureBootMedia();
     }
 #endif
@@ -763,15 +792,15 @@ bool SurfaceHost::start(IOService *p)
     IOLog("Surface M5 host=%x sid=%x cap=%x ports=%u active=%x stage=%u error=%u\n",
           state.host, state.sid, state.cap, state.ports, state.connected, state.stage, state.errors);
     __atomic_store_n(&controller->published, true, __ATOMIC_RELEASE);
-    if (ok && controller->active) {
-        registerService();
+    const bool usable = ok && controller->active;
+    if (usable) registerService();
 #if M5_PORT == 3
-        if (controller == &bootController) {
-            surface6::milestone("SurfaceAtUSB");
-            publishResource("SurfaceM5URS0");
-        }
-#endif
+    // The word for the other drivers to start.
+    if (controller == &bootController && (usable || startsFromDisk())) {
+        surface6::milestone("SurfaceAtUSB");
+        publishResource("SurfaceM5URS0");
     }
+#endif
     return true;
 }
 

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Why the Surface was reset: the power management chip's own record, and the runs of SurfacePower.app.
+"""Why the Surface was reset, as the power management chip has it.
 
-  power_report.py JOURNAL [JOURNAL...] [--runs LOG]
+  power_report.py JOURNAL [JOURNAL...]
 
 JOURNAL is a surface-devices-*.log (27.3-0.1.1 and later), whose "powerdata" lines are the chip's memory pages 0x70 to 0x7f as they were
-at that start (platform/PowerLog.h). LOG is SurfacePower-*.log (power.m).
+at that start (platform/PowerLog.h).
 
 The record's format is Qualcomm's (pmic-pon-log.c in its kernels, read as a specification): in the pages 0x74 and 0x75 a ring of
 entries of four bytes, the state of the power sequence, an event and two bytes that belong to it. It has no times, so the last
@@ -14,7 +14,6 @@ entries are those of the start that wrote the journal, and the ones before them 
 import argparse
 import json
 from pathlib import Path
-import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -129,42 +128,9 @@ def journal(text):
     return found
 
 
-def runs(text):
-    """SurfacePower's log: what each surrounding came to."""
-    found, open_run = {}, None
-
-    def lost():
-        if open_run:
-            found.setdefault(open_run["group"], dict(done=0, resets=0, runs=[]))["resets"] += 1
-            found[open_run["group"]]["runs"].append(dict(open_run, reset=True))
-    for line in text.splitlines():
-        words = line.split(" ")
-        if words[0] not in ("begin", "end", "stopped"):
-            continue
-        if words[0] == "stopped":
-            open_run = None
-            continue
-        row = dict(w.split("=", 1) for w in words[1:])
-        if not re.fullmatch(r"low|cpu|disk|full", row.get("group", "")):
-            raise ValueError("a run of no known kind: " + line[:80])
-        if words[0] == "begin":
-            lost()
-            open_run = row
-        elif open_run and open_run["n"] == row["n"]:
-            group = found.setdefault(row["group"], dict(done=0, resets=0, runs=[]))
-            group["done"] += 1
-            group["runs"].append(dict(row, battery_before=open_run["battery"], disks_before=open_run["disks"]))
-            open_run = None
-    lost()
-    return found
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("journal", type=Path, nargs="+")
-    parser.add_argument("--runs", type=Path)
     arguments = parser.parse_args()
     result = {p.name: journal(p.read_bytes().replace(b"\0", b"").decode("utf-8", "replace")) for p in arguments.journal}
-    if arguments.runs:
-        result["runs"] = runs(arguments.runs.read_text())
     print(json.dumps(result, indent=1, ensure_ascii=False))

@@ -45,7 +45,7 @@ struct M6Private {
         const unsigned n=ram->attempts*2;
         if ((x[M66_exit_info]&63)!=((1u<<n)-1) || !x[M66_stable] || !x[M66_ste_read] ||
             !x[M66_mmio_checked] || x[M66_parent]!=d.origin || x[M66_ste_address]!=M6LeafBase(d.origin) ||
-            x[M66_producer]!=d.prod || x[M66_consumer]!=d.prod) return deny(Exit);
+            (d.left==~0u ? x[M66_producer]!=d.prod || x[M66_consumer]!=d.prod : d.left!=d.prod)) return deny(Exit);
         for (unsigned i=0;i<n;++i) {
             unsigned edge=(x[M66_edges]>>(8*i))&255;
             if ((edge>>6)!=((i&1) ? (i+1==n ? 2u : 1u) : 0u) ||
@@ -149,6 +149,8 @@ struct M6Private {
             if (desc&0xffffff0000000020ULL) return stopAt(Directory,BadAddress,i,256,desc);
             const uint64_t addr=M6LeafBase(desc);
             const unsigned len=32u<<span;
+            // The disk's branch: outside of what may be read here, and its tag is never one of those looked at below (NvmeStream.h).
+            if (d.other && addr==d.other && i!=(d.sid>>8)) continue;
             if ((desc&~63ULL)!=addr) {
                 if (!rounded) {
                     firstRounded=i; firstSpan=span;

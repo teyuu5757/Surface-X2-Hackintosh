@@ -51,7 +51,7 @@ class CpuTests(unittest.TestCase):
         for line in lines:
             self.assertIsNotNone(report.decode(line), line)
         self.assertEqual({line.split()[2] for line in lines}, {"cpu", "cpuplace", "cpuclock", "cpudomain", "cpulimits", "cpulevels",
-                                                               "cputrial", "cpufast", "cpuruns", "cpumoves", "cpugov", "cputime", "cpuhold"})
+                                                               "cputrial", "cpufast", "cpuruns", "cpumoves", "cpugov", "cputime"})
 
     def test_numbers(self):
         """The messages by their numbers in Linux's scmi/perf.c, the places by glymur.dtsi and mahua.dtsi."""
