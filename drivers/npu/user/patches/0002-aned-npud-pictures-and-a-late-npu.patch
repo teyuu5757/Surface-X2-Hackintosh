@@ -200,25 +200,42 @@
               (unsigned long long)h, x1e_ane::kX1ePlanCacheVer);
      st0 = cur0;
      st1 = cur1;
-@@ -1300,8 +1300,17 @@
-     return nullptr;
- }
- 
+@@ -818,11 +818,26 @@
+ static NpuBackoffTable &g_npu_backoff() {
+     static NpuBackoffTable *t = new NpuBackoffTable();
+     return *t;
++}
++
 +/* Surface: while the NPU is not there (the first 90 seconds, or for good) a model is chosen for as if it were, and nothing is prepared. The request
 + * finds out by itself, takes the processor and tries the NPU again later (npu_backoff). Upstream's choice would be the processor for ever. */
 +static bool npu_online() {
 +    auto &st = x1e_ane::g_state();
 +    std::lock_guard<std::mutex> lk(st.mu);
 +    return st.ensure_dsp();
-+}
-+
+ }
+ 
+ static bool npu_backoff_active(const std::string &key) {
+     auto &t = g_npu_backoff();
+     if (t.active.load(std::memory_order_relaxed) == 0u) return false;
++    /* Surface: whoever waits because the NPU was not there yet need not wait longer when it comes. */
++    static std::atomic<bool> came{false};
++    if (!came.load(std::memory_order_relaxed) && npu_online() && !came.exchange(true)) {
++        std::lock_guard<std::mutex> lk(t.mu);
++        for (auto &e : t.map) e.second.retry_at = {};
++        fprintf(stderr, "[x1e-aned] the NPU is there now\n");
++    }
+     std::lock_guard<std::mutex> lk(t.mu);
+     auto it = t.map.find(key);
+     return it != t.map.end() && std::chrono::steady_clock::now() < it->second.retry_at;
+@@ -1302,6 +1317,7 @@
+ 
  static void select_mode_from_gate(const std::shared_ptr<DaemonProgram> &prog, bool prepareDsp) {
      if (!prog) return;
 +    if (prepareDsp && !npu_online()) prepareDsp = false;
      if (prog->esp_plan && prog->esp_plan->ready && (!prog->cpu_plan || !prog->cpu_plan->valid)) {
          if (!prog->npu_plan || !prog->npu_plan->supported) {
              prog->mode = BackendMode::EspressoCpu;
-@@ -1725,8 +1734,12 @@
+@@ -1725,8 +1741,12 @@
  }
  
  static void memory_reaper_loop() {
@@ -231,7 +248,7 @@
          if (g_stopTunnel.load(std::memory_order_relaxed)) break;
  
          const uint64_t now = steady_now_ms();
-@@ -1861,10 +1874,10 @@
+@@ -1861,10 +1881,10 @@
          if (didFree) {
              g_reclaimEvictions.fetch_add(1u, std::memory_order_relaxed);
              purge_all_malloc_zones();
@@ -244,7 +261,7 @@
      }
  }
  
-@@ -2615,6 +2628,30 @@
+@@ -2615,6 +2635,30 @@
                                      if (specs.size() == numOutputs) {
                                          const bool allowHdr = is_l0b1_hdr_whitelisted(gateKey, prog->url_str);
                                          cmp = compare_surface_bytes(npuRaw, cpuRaw, specs, allowHdr);
@@ -275,7 +292,7 @@
                                      }
                                  } else {
                                      cmp.ok = false;
-@@ -2744,9 +2781,22 @@
+@@ -2744,9 +2788,22 @@
          resp.asyncRefs[4] = static_cast<uint64_t>(progHandle & 0xffffffffULL);
          resp.asyncRefs[7] = ok ? 4ULL : 0ULL;
      }
@@ -298,7 +315,7 @@
      dispatch_queue_t npuQueue = dispatch_queue_create("com.x1e.aned.npu", DISPATCH_QUEUE_SERIAL);
      dispatch_queue_t cpuQueue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
      while (!g_stopTunnel.load()) {
-@@ -2754,20 +2804,23 @@
+@@ -2754,20 +2811,23 @@
              usleep(200000);
              continue;
          }
@@ -326,7 +343,7 @@
          fprintf(stderr, "[x1e-aned] ANEDriver IOKit tunnel connected (conn=0x%x)\n", conn);
          fflush(stderr);
  
-@@ -2871,6 +2924,7 @@
+@@ -2871,6 +2931,7 @@
          while (inflight->load(std::memory_order_acquire) > 0u) {
              usleep(1000);
          }

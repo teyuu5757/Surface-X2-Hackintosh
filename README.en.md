@@ -26,7 +26,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.4.4`, confirmed on the Surface |
+| **Current version** | `27.3-0.5.2`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -43,7 +43,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Processor | Works | All 12 cores. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores |
 | Memory | Works | macOS gets 12 of the 16 GB |
 | Graphics | Works | The GPU draws the desktop, apps and Safari's pages, and runs at 310–1350 MHz as needed. How pages look has not been checked one by one |
-| NPU | Partly | It multiplies matrices, with the same results as the processor's own, at about 700 GFLOPS for 1024×1024. Only root's test programs can use it so far; the system's Core ML and Live Text are not connected |
+| NPU | Works | The system's Core ML calculates with it. Recognising text takes about 0.4 s and Live Text about 0.5 s, with nearly the same results as an M4 Mac; very large letters are missed now and then. In the first 90 seconds after the start the CPU does it |
 | Internal SSD | Works | Only our own three partitions can be written; the Windows partition is read-only |
 | Fan | Works | The machine turns it by temperature |
 | Battery and temperatures | Works | Charge level, capacity and cycles; a charger that comes or goes is seen within about half a second. With 2% left and no charger it shuts down, which was tried in the emulator only. The whole machine draws about 8 W idle with the display on and 15 W with a film in 4K60, which would be about 6.5 and 3.5 hours; it has not been run until empty |
@@ -71,9 +71,9 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Bluetooth | Partly | Finds nearby devices; the line to the Bluetooth chip runs at 3.2 Mbaud. Pairing is not tested |
 | USB | Partly | The startup disk and a mouse work. A keyboard is recognised but not tested further |
 
-**Not working yet:** sleep and wake, the keyboard cover and its trackpad, external displays, USB4 and Live Text (recognising text in pictures).
+**Not working yet:** sleep and wake, the keyboard cover and its trackpad, external displays and USB4.
 
-Sound, the cameras, automatic brightness and video in hardware are installed only in the macOS on the internal SSD so far, not on the external one.
+Sound, the cameras, automatic brightness, video in hardware and the NPU are installed only in the macOS on the internal SSD so far, not on the external one.
 
 ## Performance
 

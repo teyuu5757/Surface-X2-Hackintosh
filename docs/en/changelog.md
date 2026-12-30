@@ -8,6 +8,35 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.5.2 (2026-12-31)
+
+- Models that were used in the first 90 seconds go to the NPU as soon as it is ready. Before, that could take another 5 minutes.
+
+## 27.3-0.5.1 (2026-12-31)
+
+The system recognises the neural engine, and Live Text works.
+
+- **The device tree names the engine.** That is where the system looks when a program asks whether there is one. It was missing in 0.5.0, so the answer was still no. Where the services are not installed, or `surface-ane=0` hides the engine, the driver takes the entry away.
+- **Models are also judged by short floats.** Upstream wants the NPU's result to be almost the same as the CPU's with 32 bits, and one miss sends a model to the CPU for ever. Some models are so sensitive to rounding that anything with 16 bits is off. Now, when the two differ, the CPU calculates once more with 16 bits, and the NPU has to be about as near as that. Espresso's models can be calculated by Apple's code only; for them there are fixed, wider limits: 3% as a whole, and 10% of the peak at any place.
+- **One detour of upstream's is gone.** Four convolutions of the model that finds text took the slow vector units to pass the old test. With the matrix unit a tile takes 26.6 ms instead of 42.7, at the same precision.
+
+**Results on the Surface**
+
+| | 0.4.4, no neural engine | 0.5.1 |
+| --- | --- | --- |
+| Recognising text, six lines in Chinese and English | does not work | about 370 ms |
+| Live Text | does not work | about 480–680 ms |
+| Classifying a picture | 55 ms | 50 ms |
+| Finding faces | 28 ms | 36 ms |
+| Cutting out the subject | 125 ms | 133 ms |
+
+- [measured] Live Text gave the same text, letter for letter, eight times in a row. Before the NPU has started the CPU calculates, and recognising takes about 1–1.5 s.
+- [measured] Ten pictures and eight kinds of recognition compared with the neural engine of an M4 Mac: the confidence of the main classes differs by 0.006 at most, and the subjects that are cut out are the same.
+- [measured] Of 14 pictures of signs the Surface missed the large headline in 4; the Mac missed or misread it in 2. With the CPU in the NPU's place the results were the same letter for letter, so the NPU is not wrong. Apple's machines scale pictures with hardware that we do not have, which may be the reason; that is not proven.
+- [measured] The two services take 62 MB together when idle, and no CPU time. Right after recognising it can be several hundred MB, which are given back after about half a minute.
+- [measured] Two models that describe pictures cannot be translated and are left to the system.
+- The service that analyses photos (`mediaanalysisd`) has often crashed in the CPU's calculating library before, which has nothing to do with this. It has not been seen since 0.5.1 started, but that is not long.
+
 ## 27.3-0.5.0 (2026-12-31)
 
 The system's Core ML and Live Text are connected to the NPU.
@@ -20,6 +49,11 @@ The system's Core ML and Live Text are connected to the NPU.
 - The installation switches Apple's `com.apple.aned` and `com.apple.aneuserd` off and changes no system files. `ane.sh --remove` brings everything back, and the boot argument `surface-ane=0` hides the neural engine.
 
 [host] There are model tests of requests there and back, whose pictures they are, services that end in between and answers that come too late, and tests of installation and removal.
+
+**Results on the Surface**
+
+- [measured] The driver offers the neural engine 6.5 seconds after the system has started, both services work, and the NPU starts as before.
+- [measured] The system still believes that there is no neural engine; see 27.3-0.5.1. With a test program that was made to see it, the whole way works, and text is recognised correctly.
 
 ## 27.3-0.4.4 (2026-12-31)
 
