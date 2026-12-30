@@ -34,6 +34,7 @@ TABLET = {
     "SurfaceSAM": "platform/sam/SurfaceSAM.cpp",
     "SurfaceBluetooth": "drivers/bluetooth/SurfaceBluetooth.cpp",
     "SurfaceTouch": "drivers/touch/SurfaceTouch.cpp",
+    "SurfaceButtons": "drivers/buttons/SurfaceButtons.cpp",
     "SurfaceRadio": "drivers/wifi/SurfaceRadio.cpp",
     "SurfaceCPU": "drivers/cpu/SurfaceCPU.cpp",
     "SurfaceNVMe": "drivers/storage/SurfaceNVMe.cpp",
@@ -144,7 +145,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")
-        add("platform", "Window.h Aoss.h X1EPlatformShared.h SurfacePlatform.cpp SurfaceOff.cpp Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PowerLog.h Shared.h Tsens.h Evidence.h Timeline.h Version.h version.py")
+        add("platform", "Window.h Aoss.h X1EPlatformShared.h SurfacePlatform.cpp SurfaceOff.cpp Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PmicRead.h PmicBus.h PowerLog.h Shared.h Tsens.h Evidence.h Timeline.h Version.h version.py")
         add("platform/acpi", "SamAcpi.h TabletAcpi.h")
         add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h WifiRam.h WifiReserve.h WifiHandoff.h PowerOff.h")
         add("platform/sam", "SurfaceSAM.cpp Sam.h Uart.h UartKernel.h")
@@ -153,6 +154,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("diagnostics", "Journal.h SurfaceJournal.cpp")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomQmp.c QcomQmp.h")
         add("drivers/battery", "X1EBatteryPolicy.h")
+        add("drivers/buttons", "SurfaceButtons.cpp Buttons.h")
         add("drivers/cpu", "SurfaceCPU.cpp Scmi.h CpuScale.h")
         add("drivers/storage", DISK_FILES + " DiskBoard.h DiskBoot.h")
         add("drivers/bluetooth", "SurfaceBluetooth.cpp BluetoothIdentity.h Bluetooth.h BluetoothDriver.h BluetoothService.h BluetoothDiscovery.h "
@@ -588,6 +590,14 @@ def compile_tablet(path, unit, port=3):
             "IOParentMatch": {"IOProviderClass": "SurfaceTouchScreen"},
             "DeviceUsagePairs": [{"DeviceUsagePage": 13, "DeviceUsage": 4}],
             "DigitizerCollectionDispatch": True, "DisplayIntegrated": True, "HIDDefaultBehavior": "", "IOProbeScore": 3000}
+    if unit == "SurfaceButtons":
+        deps["com.apple.iokit.IOHIDFamily"] = "2.0.0"
+        personalities["SurfaceButtonsEvent"] = {
+            "IOClass": "IOHIDEventDriver", "IOProviderClass": "IOHIDInterface",
+            "CFBundleIdentifier": "com.apple.iokit.IOHIDFamily",
+            "IOParentMatch": {"IOProviderClass": "SurfaceButtonsDevice"},
+            "DeviceUsagePairs": [{"DeviceUsagePage": 12, "DeviceUsage": 1}],
+            "HIDDefaultBehavior": "", "IOProbeScore": 3000}
     if unit == "SurfaceNVMe":
         deps["com.apple.iokit.IOStorageFamily"] = "2.1"
     spec = path / (name + ".json")

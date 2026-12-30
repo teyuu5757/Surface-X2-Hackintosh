@@ -103,6 +103,15 @@ class Logs(unittest.TestCase):
         for line in ("powerpin why=6 kind=0 state=0 mode0=0 mode1=0", "poweroff why=6 regions=0 pages=0"):
             self.assertIsNone(report.decode("Surface M61 " + line))
 
+    def test_fan(self):
+        line = "Surface M61 fan n=1 at=9000 rpm=0 why=0 reported=0 given=2 orders=0 least=0"
+        row = report.decode(line)[1]
+        self.assertEqual((row["turning"], row["profile"], row["sam_profile"], row["refused"]), (False, "balanced", "none", []))
+        row = report.decode(line.replace("rpm=0", "rpm=2900").replace("reported=0", "reported=1").replace("orders=0", "orders=302"))[1]
+        self.assertEqual((row["turning"], row["sam_profile"], row["refused"]), (True, "balanced", ["thermal", "least"]))
+        for bad in (line.replace("why=0", "why=13"), line.replace("given=2", "given=5"), line.replace("orders=0", "orders=1000"), line.replace("rpm=0", "rpm=65536")):
+            self.assertIsNone(report.decode(bad), bad)
+
     def test_uart_diagnostics(self):
         probe = PROBE.replace("acpi=1cf", "acpi=1df")
         good, = report.summaries(session(UART, probe, LINK, POWER))

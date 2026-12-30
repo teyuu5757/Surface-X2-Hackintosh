@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Surface Serial Hub, one request in flight. See docs/en/surface-m6.md.
-// Deliberately no general command API, event subscription or EC policy writes. 27.3-0.1.7: apart from the questions there are four notices,
-// about the system itself. Linux sends the same ones on every Surface of this kind (drivers/platform/surface/aggregator/controller.c and
+// Deliberately no general command API and no event subscription. What is written is the fan's part alone (Fan, at the end), with values from a
+// short list. 27.3-0.1.7: apart from the questions there are four notices, about the system itself. Linux sends the same ones on every Surface of this kind (drivers/platform/surface/aggregator/controller.c and
 // core.c, read as a specification): the first two when it starts, the last two when it ends.
 #pragma once
 #include <stdint.h>
@@ -24,13 +24,18 @@ inline uint16_t crc(const uint8_t *p, unsigned n)
     return v;
 }
 
-enum Query : uint8_t { Version, Presence, Info, Status, Adapter, ThermalMask, Temperature, Awake, ScreenOn, ScreenOff, Asleep };
+enum Query : uint8_t { Version, Presence, Info, Status, Adapter, ThermalMask, Temperature, Awake, ScreenOn, ScreenOff, Asleep, FanSpeed, ThermalProfile };
 struct Command { uint8_t category, instance, id, size; };
 static constexpr Command commands[] = {
     {1, 0, 0x13, 4}, {2, 1, 1, 4}, {2, 1, 2, 119}, {2, 1, 3, 16}, {2, 1, 13, 4},
     {3, 0, 4, 2}, {3, 0, 1, 2},
-    {1, 0, 0x34, 1}, {1, 0, 0x16, 1}, {1, 0, 0x15, 1}, {1, 0, 0x33, 1}
+    {1, 0, 0x34, 1}, {1, 0, 0x16, 1}, {1, 0, 0x15, 1}, {1, 0, 0x33, 1},
+    {5, 1, 1, 2}, {3, 0, 2, 8}
 };
+// Orders carry a value, and the SAM answers them with an acknowledgement alone (Linux: surface_platform_profile.c, surface_fan.c).
+enum Order : uint8_t { SetThermalProfile, SetFanProfile, SetLeastSpeed };
+static constexpr Command orders[] = {{3, 0, 3, 4}, {5, 1, 0x0e, 1}, {5, 1, 0x0b, 2}};
+static constexpr unsigned leastSpeedMost = 3000;        // what Linux's authors tried, on a Surface Pro 8
 
 inline void seal(uint8_t *p, uint8_t type, uint8_t seq, unsigned size)
 {
@@ -98,24 +103,39 @@ struct Link {
 
     Error query(Query q, Reply &out, unsigned sensor = 0)
     {
-        if (q > Asleep || (q == Temperature ? (!sensor || sensor > 16) : sensor != 0))
+        if (q > ThermalProfile || (q == Temperature ? (!sensor || sensor > 16) : sensor != 0))
             return Rejected;
         Command c = commands[q];
         if (sensor) c.instance = uint8_t(sensor);
+        // Optional queries must never starve the power path.
+        return exchange(c, nullptr, 0, q == ThermalMask || q == Temperature || q >= FanSpeed ? 1 : 3, &out, q == Info);
+    }
+
+    Error order(Order o, unsigned value)
+    {
+        if (o > SetLeastSpeed || (o == SetLeastSpeed ? value > leastSpeedMost : !value || value > 4)) return Rejected;
+        const uint8_t bytes[4] = {uint8_t(value), uint8_t(value >> 8), 0, 0};
+        return exchange(orders[o], bytes, orders[o].size, 3, nullptr, false);
+    }
+
+private:
+    // One request, with BYTES of a value behind it. Without OUT the acknowledgement is all that comes back.
+    __attribute__((noinline)) Error exchange(const Command &c, const uint8_t *value, unsigned bytes, unsigned attempts, Reply *out, bool wipe)
+    {
         lastQuery = c.id;
         lastSize = 0;
         if (++request < 0x100) request = 0x100;
         const uint8_t seq = sequence++;
-        uint8_t packet[18] = {0xaa, 0x55, 0, 0, 0, 0, 0, 0, 0x80, c.category, 1, 0, c.instance};
+        uint8_t packet[22] = {0xaa, 0x55, 0, 0, 0, 0, 0, 0, 0x80, c.category, 1, 0, c.instance};
         put16(packet + 13, request);
         packet[15] = c.id;
-        seal(packet, 0x80, seq, 8);
+        for (unsigned i = 0; i < bytes; ++i) packet[16 + i] = value[i];
+        seal(packet, 0x80, seq, 8 + bytes);
         Error result = NoReply;
-        // Optional temperature queries must never starve the power path.
-        for (unsigned attempt = 0; attempt < (q == ThermalMask || q == Temperature ? 1u : 3u); ++attempt) {
+        for (unsigned attempt = 0; attempt < attempts; ++attempt) {
             if (attempt) ++counts.retries;
             receiver.length = 0;
-            if (!port.send(packet, sizeof(packet))) return TxFailed;
+            if (!port.send(packet, 18 + bytes)) return TxFailed;
             ++counts.tx;
             const uint64_t start = port.us();
             result = NoReply;
@@ -141,7 +161,11 @@ struct Link {
                     continue;
                 }
                 if (!n && f[2] == 4) { ++counts.nak; result = Rejected; break; }
-                if (!n && f[2] == 0x40 && f[5] == seq) { ++counts.ack; continue; }
+                if (!n && f[2] == 0x40 && f[5] == seq) {
+                    ++counts.ack;
+                    if (!out) return Ok;
+                    continue;
+                }
                 if (f[2] == 0x80) {
                     seal(control, 0x40, f[5], 0);
                     if (!port.send(control, sizeof(control))) return TxFailed;
@@ -149,7 +173,7 @@ struct Link {
                     ++counts.other;
                     continue;
                 }
-                if (n < 8 || f[8] != 0x80 || le16(f + 13) != request) {
+                if (!out || n < 8 || f[8] != 0x80 || le16(f + 13) != request) {
                     ++counts.other;
                     continue;
                 }
@@ -163,10 +187,10 @@ struct Link {
                     ++counts.shortReply;
                     return BadSize;
                 }
-                out = {};
-                for (unsigned j = 0; j < sizeof(out.bytes) && j < lastSize; ++j)
-                    out.bytes[j] = f[16 + j];
-                if (q == Info) __builtin_memset(receiver.frame, 0, sizeof(receiver.frame));
+                *out = {};
+                for (unsigned j = 0; j < sizeof(out->bytes) && j < lastSize; ++j)
+                    out->bytes[j] = f[16 + j];
+                if (wipe) __builtin_memset(receiver.frame, 0, sizeof(receiver.frame));
                 return Ok;
             }
             if (result == NoReply) ++counts.timeout;
@@ -196,7 +220,7 @@ struct Thermal {
     unsigned errors = 0;
 
     template<class Transport, class Emit>
-    void poll(Transport &link, Emit emit)
+    __attribute__((noinline)) void poll(Transport &link, Emit emit)
     {
         Reply r{};
         if (!cursor) {
@@ -224,6 +248,80 @@ struct Thermal {
             emit(cursor, raw, good ? deciC[cursor - 1] : 0, good ? 0u : (e ? unsigned(e) : 13u));
         }
         if (!(mask >> cursor)) cursor = 0;
+    }
+};
+
+// The functions that are not inlined keep their packets and replies out of the frame of the driver's thread (diagnostics/stack_check.py).
+//
+// The fan. The SAM turns it by itself, after its own temperatures and a curve that belongs to the performance profile (Surface's table: device
+// FAN0, "SAM FAN", without a method of its own). The system says which profile, and Windows and Linux both do. Up to 27.3-0.1.9 nobody
+// here did, nor asked how fast it turns. A SAM that has no profile yet gets "balanced", as Linux gives it on this model; one that has keeps it.
+// Some models take a profile and go on reporting none, so what was given is remembered.
+struct Fan {
+    enum Profile : unsigned { None, Quiet, Balanced, Better, Best };
+    static constexpr unsigned unknown = 255, testSpeed = leastSpeedMost, testMs = 20000, tries = 3;
+    unsigned rpm = 0, error = 0, misses = 0, readings = 0;  // the last reading
+    unsigned reported = unknown, given = None, failed = 0;  // FAILED: errors of the orders, 4 bits each: thermal, fan, least speed
+    unsigned least = 0, until = 0;                          // the test
+    bool begun = false;
+
+    // True when the fan has begun to turn or stopped, or an answer has turned into an error or back.
+    template<class Transport> __attribute__((noinline)) bool read(Transport &link)
+    {
+        if (misses >= tries) return false;                  // this SAM has no such question
+        Reply r{};
+        const unsigned oldError = error, old = rpm;
+        error = link.query(FanSpeed, r);
+        ++readings;
+        if (error) { ++misses; return !oldError; }
+        misses = 0;
+        rpm = le16(r.bytes);
+        return oldError || !old != !rpm;
+    }
+    template<class Transport> __attribute__((noinline)) void ask(Transport &link)
+    {
+        Reply r{};
+        reported = link.query(ThermalProfile, r) ? unknown : le32(r.bytes) < unknown ? le32(r.bytes) : unknown - 1;
+    }
+    template<class Transport> __attribute__((noinline)) bool set(Transport &link, unsigned profile)
+    {
+        // The two parts of the SAM number the same profiles differently.
+        static constexpr uint8_t thermal[] = {0, 2, 1, 3, 4};
+        if (!profile || profile > Best) return false;
+        const unsigned one = link.order(SetThermalProfile, thermal[profile]);
+        const unsigned two = one ? unsigned(Ok) : unsigned(link.order(SetFanProfile, profile));
+        failed = (failed & ~255u) | one | two << 4;
+        if (one || two) return false;
+        given = profile;
+        return true;
+    }
+    // Once, as soon as the SAM answers.
+    template<class Transport> __attribute__((noinline)) void begin(Transport &link)
+    {
+        begun = true;
+        read(link);
+        ask(link);
+        if (!reported) set(link, Balanced);
+    }
+    // Does it turn at all? A least speed for twenty seconds, then the SAM's own curve again.
+    template<class Transport> void test(Transport &link, unsigned ms)
+    {
+        if (order(link, testSpeed)) until = ms + testMs;
+    }
+    template<class Transport> bool testing(Transport &link, unsigned ms)
+    {
+        if (least && int(ms - until) >= 0) end(link);
+        return least != 0;
+    }
+    template<class Transport> void end(Transport &link) { if (least) order(link, 0); }
+private:
+    template<class Transport> bool order(Transport &link, unsigned speed)
+    {
+        const unsigned e = link.order(SetLeastSpeed, speed);
+        failed = (failed & 255u) | e << 8;
+        // An order without an answer may have arrived all the same: it is taken back until that is confirmed.
+        if (!e || speed) least = speed;
+        return !e;
     }
 };
 
@@ -263,7 +361,7 @@ struct Sample {
 
 // Bracket each live read with _PSR. Never combine observations from opposite sides of a plug event.
 template<class Transport>
-Error sample(Transport &link, Pack &pack, Sample &out, bool refresh)
+__attribute__((noinline)) Error sample(Transport &link, Pack &pack, Sample &out, bool refresh)
 {
     Reply r{}, live{};
     Error e;

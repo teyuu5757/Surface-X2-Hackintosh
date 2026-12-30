@@ -12,6 +12,7 @@
 #include "Journal.h"
 #include "../platform/DataNote.h"
 #include "../platform/Evidence.h"
+#include "../platform/PmicBus.h"
 #include "../platform/PowerLog.h"
 #include "../platform/Timeline.h"
 #include "../platform/Window.h"
@@ -281,21 +282,8 @@ void SurfaceJournal::resets()
     // Behind the reasons of PowerLog::Why: the last start ended here, no note can be written, no mapping.
     unsigned why = !err && strncmp(word, "ok", 2) ? 16u : err && (err != ENOENT || surface6::DataNote::write(note, "reading")) ? 17u : 0u;
     const bool begun = err && !why;
-    struct Bus {
-        surface6::Window registers, table, channels;
-        bool open()
-        {
-            using P = surface6::PowerLog<Bus>;
-            return registers.open(P::coreAt, P::coreSize) && table.open(P::mapAt, P::mapSize) &&
-                channels.open(P::channelsAt, P::channelsSize, true);
-        }
-        void close() { channels.close(); table.close(); registers.close(); }
-        unsigned core(unsigned at) const { return registers.get(at); }
-        unsigned map(unsigned at) const { return table.get(at); }
-        unsigned channel(unsigned at) const { return channels.get(at); }
-        void channel(unsigned at, unsigned v) { channels.set(at, v); }
-        static void pause(unsigned us) { IODelay(us); }
-    } bus{};
+    using Bus = surface6::PmicBus;
+    Bus bus{};
     surface6::PowerLog<Bus> chip(bus);
     using P = decltype(chip);
     const uint64_t begin = surface6::uptimeUs();

@@ -99,6 +99,8 @@ FIELDS = {
     "powerpin": "why kind state mode0 mode1",
     "poweroff": "why regions pages",
     "samstate": "awake",
+    "fan": "n at rpm why reported given orders least",
+    "buttons": "why powerkind upkind upmode powerbits upbits up down power given sent refused missed",
     "powerdata": "page at w0 w1 w2 w3 w4 w5 w6 w7",
     "cpugov": "n at sets fails slowest frames drain supply steps percent",
     "cputime": "n cluster mean now allowed decic low middle high most",
@@ -137,7 +139,7 @@ FIELDS = {
 HEX = set(("token attrs cmderr last scanerr window fault files mmu mhi boot bases id klass buses cap forms cfgstatus confirm enabled config msi bar event code subcode rc cached "
            "items rom patch bid before raised board pci fabric clocks caps mode intr scl pads gpio zones mask known levels gdsc lnk cmd "
            "acpi wrap fw busy pins cfg dfs version txerr rxerr proof reject flags lines general rid portid portcmd votes caplo caphi cc csts "
-           "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 awake").split())
+           "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 awake orders powerkind upkind upmode powerbits upbits").split())
 RAM_REASONS = ("none", "outside-ram", "kernel-overlap", "pool-overlap", "outside-efi-ranges",
                "descriptor-unavailable", "mapping-failed", "final-map-gap", "ineligible-final-type",
                "efi-owner-changed", "read-protected", "permission-unknown", "write-to-read-only",
@@ -159,6 +161,11 @@ SCMI = ("fine", "busy", "silent", "broken", "short", "odd", "denied", *[None]*9,
         "bad-table", "wrong-clock", "highest-below-middle", "bad-idle-account", "core-silent", "cores-elsewhere", "not-set")
 # platform/PowerLog.h and diagnostics/SurfaceJournal.cpp
 POWER_WHY = ("read", "another-arbiter", "no-peripherals", None, None, None, *[None]*10, "last-start-ended-here", "no-note", "no-map")
+# platform/sam/Sam.h, Error and Fan
+SAM_WHY = ("fine", "not-sent", "no-answer", "refused", "bad-size", "bad-version", "absent", "bad-info", "bad-adapter", "bad-capacity", "bad-state", "unstable", "not-received")
+FAN_PROFILE = ("none", "quiet", "balanced", "better", "best")
+# platform/PmicRead.h and drivers/buttons/SurfaceButtons.cpp
+BUTTONS_WHY = ("read", "another-arbiter", "no-peripherals", "bus-busy", "bus-refused", "no-channel", *[None]*10, "no-map", "not-as-expected", "no-device")
 SUPPLY = ("external", "battery", "nearly-empty")
 # platform/SurfaceOff.cpp
 OFF_WHY = ("by the firmware", "no word from the loader", "no mapping", "the loader's record is not whole", "the kernel's memory attributes differ", "no way before it")
@@ -474,6 +481,20 @@ def decode(message):
             return None
         # drivers/pinctrl/qcom/pinctrl-spmi-gpio.c: the input's level, input or output, on or off.
         row["high"]=bool(row["state"]&1)
+    elif tag == "fan":
+        orders = [row["orders"] >> 4 * i & 15 for i in range(3)]
+        if row["why"] >= len(SAM_WHY) or row["given"] > 4 or row["reported"] > 255 or row["rpm"] > 65535 or max(orders) >= len(SAM_WHY) or row["orders"] >> 12:
+            return None
+        # The SAM numbers the profiles in its own way: 1 normal, 2 battery saver.
+        row.update(reason=SAM_WHY[row["why"]], turning=bool(row["rpm"]) and not row["why"], profile=FAN_PROFILE[row["given"]],
+                   sam_profile={0: "none", 1: "balanced", 2: "quiet", 3: "better", 4: "best", 255: "unknown"}.get(row["reported"], str(row["reported"])),
+                   refused=[name for name, e in zip(("thermal", "fan", "least"), orders) if e])
+    elif tag == "buttons":
+        if row["why"] >= len(BUTTONS_WHY) or not BUTTONS_WHY[row["why"]] or row["given"] > 1 or row["refused"] > row["sent"]:
+            return None
+        way = row["upmode"] & 3 if row["upkind"] >> 8 >= 16 else row["upmode"] >> 4 & 7
+        row.update(reason=BUTTONS_WHY[row["why"]], volume_down=row["powerkind"] >> 8 in (8, 9),
+                   volume_up=row["upkind"] & 255 == 16 and bool(row["upmode"] & 0x8000) and way in (0, 2))
     elif tag == "poweroff":
         if row["why"]>=len(OFF_WHY):
             return None

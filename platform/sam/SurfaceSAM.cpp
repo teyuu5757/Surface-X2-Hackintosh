@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Surface 2076 only. IOPMPowerSource publication adapted from the MIT
-// X1EBattery.h in native-display. No GLINK, charge limits or fan control.
+// X1EBattery.h in native-display. No GLINK and no charge limits. The fan is the
+// SAM's: it is told the performance profile and asked how fast the fan turns
+// (Fan in Sam.h).
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
@@ -13,6 +15,8 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
 #include "Sam.h"
 #include "UartKernel.h"
 #include "../Evidence.h"
@@ -25,6 +29,21 @@
 namespace {
 using Port = sam::Uart<sam::Registers<>>;
 using Transport = sam::Link<Port>;
+
+// debug.surface_fan. Reading gives the fan's speed as it was last asked for, in turns a minute. Root may write: 1 quiet, 2 balanced, 3 better,
+// 4 best performance, 5 a test, in which the fan is to turn at 3000 at least for twenty seconds. The SAM's thread does it at its next round.
+unsigned fanSpeed, fanWanted;
+int fanSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    const int now = int(__atomic_load_n(&fanSpeed, __ATOMIC_RELAXED));
+    int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    if (wanted < 1 || wanted > 5) return EINVAL;
+    __atomic_store_n(&fanWanted, unsigned(wanted), __ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_fan, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, fanSwitch, "I", "Surface fan speed and profile");
 
 void logSerial(const surface6::PlatformClient &log, unsigned acpi, const M61Serial &v)
 {
@@ -137,6 +156,7 @@ bool SurfaceSAM::start(IOService *provider)
     evidence.read();
     setProperty("SurfaceACPIFlags", evidence.acpi, 32);
     if (!surface6::launch<SurfaceSAM, &SurfaceSAM::monitor>(this)) return false;
+    sysctl_register_oid(&sysctl__debug_surface_fan);
     if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceSAM::ending, this, nullptr);
     registerService();
     return true;
@@ -200,6 +220,11 @@ void SurfaceSAM::run()
     bool told = false, leave = false;
     const bool opened = port.open(acpi);
     sam::Thermal thermal{};
+    sam::Fan fan{};
+    auto tellFan = [&] {
+        log.line("Surface M61 fan n=%u at=%u rpm=%u why=%u reported=%u given=%u orders=%x least=%u\n",
+                 fan.readings, surface6::uptimeMs(), fan.rpm, fan.error, fan.reported, fan.given, fan.failed, fan.least);
+    };
     if (opened) {
         for (unsigned round = 0; !leave; ++round) {
             if (!version) {
@@ -213,6 +238,10 @@ void SurfaceSAM::run()
             if (version && !told) {
                 told = true;
                 log.line("Surface M61 samstate awake=%x\n", sam::notify(link, sam::Awake, sam::ScreenOn));
+            }
+            if (version && !fan.begun) {
+                fan.begin(link);
+                tellFan();
             }
             sam::Sample v{};
             if (version) error = sam::sample(link, pack, v, round % 20 == 0);
@@ -293,8 +322,18 @@ void SurfaceSAM::run()
             }
             lastAC = v.external; lastState = v.state; lastPercent = v.percent;
             failures = 0;
-            leave = rest(3000);
+            const unsigned order = __atomic_exchange_n(&fanWanted, 0u, __ATOMIC_RELAXED);
+            if (order == 5) fan.test(link, surface6::uptimeMs());
+            else if (order && fan.set(link, order)) fan.ask(link);
+            const bool was = fan.least != 0, testing = fan.testing(link, surface6::uptimeMs());
+            if (fan.read(link) || order || was || samples % 10 == 1) tellFan();
+            __atomic_store_n(&fanSpeed, fan.error ? 0 : fan.rpm, __ATOMIC_RELAXED);
+            if (fan.error) removeProperty("FanSpeedRPM");
+            else setProperty("FanSpeedRPM", fan.rpm, 32);
+            setProperty("FanProfile", fan.given ? fan.given : fan.reported, 32);
+            leave = rest(testing ? 1000 : 3000);
         }
+        fan.end(link);
         // Also when nothing has answered before: this is the last chance.
         if (leave || rest(0)) IOLog("Surface SAM told of the end: %x\n", sam::notify(link, sam::ScreenOff, sam::Asleep));
     }
