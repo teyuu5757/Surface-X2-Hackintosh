@@ -49,6 +49,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `platform/Aoss.h` 向常开处理器发送消息。`platform/PowerLog.h` 只读取出供电芯片记录的复位原因，由 `diagnostics/SurfaceJournal.cpp` 写进日志。读供电芯片的步骤在 `platform/PmicRead.h`，它只能读，不能写。
 - `drivers/buttons/` 是机身边上的三个按钮。`Buttons.h` 说明每个按钮在哪颗芯片的哪一位，以及怎样算按下一次；`SurfaceButtons.cpp` 把音量加减交给系统。电源键已经能读，但暂时只计数，不告诉系统，等睡眠和唤醒做好后把 `powerButtonGiven` 改成 `true`。
 - 风扇由 SAM 自己按温度控制。`platform/sam/Sam.h` 里的 `Fan` 读取转速，并在 SAM 没有性能档位时设成“平衡”。管理员可以用 `sysctl debug.surface_fan` 看转速、换档位，或让风扇试转二十秒。
+- 开机时间也来自 SAM。内核每次都从一个固定日期开始计时，`Sam.h` 里的 `Calendar` 在开机约五秒时读一次 SAM 的时钟（UTC，关机时也走）并设好系统时间。只读不写；已经由网络或用户设过的时间不会改。
 - `diagnostics/power_report.py` 翻译供电芯片的日志。
 - `drivers/storage/` 有两部分。`StorageMapper.inc` 和 `Media.h` 属于启动盘 T5。其余属于内置硬盘：`DiskBoot.h` 在引导程序里向固件问出它的位置，`NvmeStream.h` 给它建单独的内存权限表（用 `drivers/wifi/WifiSmmu.h` 的步骤），`NvmeDisk.h` 负责和它通信，并找出哪些分区是我们自己的（规则和命令清单都在这里，只有这些分区能写），`DiskRequest.h` 判断系统的请求能不能受理，`DiskBoard.h` 是这台机器上的寄存器和内存，`SurfaceNVMe.cpp` 是驱动，把硬盘交给系统，也负责从它启动。它和 Wi-Fi 共用的命令队列由 `platform/Shared.h` 里的 `SmmuTurn` 管理。`tests/storage/run_nvme.py` 让同一份代码在 QEMU 里读写一块虚拟硬盘。
 - 安装到内置硬盘：`installer/disk_layout.py` 定义三个分区，`installer/internal_image.py` 和 `apfs_ids.py` 从 T5 的系统做出带新标识的镜像，`installer/external_parts.py` 把它放进 T5 的空闲区，`installer/internal/` 是在 Surface 上运行的安装程序和两个 Windows 小工具。`boot/OwnPartition.h` 和 `OwnStart.h` 让菜单认出自己的分区并登记启动项。`tests/system/run_internal.py` 在虚拟机里走完整个流程。更新已装好的系统时，`installer/start_update.py` 打包新的启动分区，`installer/internal/start.sh` 在 Surface 上核对显卡驱动后写入。说明见[内置硬盘双系统](internal-disk.md)。

@@ -18,7 +18,7 @@ struct Wire {
     uint64_t clock = 0;
     std::deque<uint8_t> input;
     std::deque<unsigned> ac;
-    unsigned sensors = 0x8005, refused = 0, rpm = 0, profile = 0, silentOrders = 0;
+    unsigned sensors = 0x8005, refused = 0, rpm = 0, profile = 0, silentOrders = 0, time = 0;
     bool keeps = false;                     // reports the profile it was given
     std::vector<Bytes> writes;
     enum Mode { Good, Silent, Nak, Short, Wrong, Damaged, Missing, Garbage, NoTx } mode = Good;
@@ -57,9 +57,9 @@ struct Wire {
         const uint8_t cid = p[15];
         const bool temp = p[9] == 3;
         assert((temp && ((cid == 4 && !p[12]) || (cid == 2 && !p[12]) || (cid == 1 && p[12] && p[12] <= 16))) || (p[9] == 5 && cid == 1 && p[12] == 1) ||
-               (p[9] == 1 && !p[12] && (cid == 19 || cid == 0x34 || cid == 0x16 || cid == 0x15 || cid == 0x33)) ||
+               (p[9] == 1 && !p[12] && (cid == 0x10 || cid == 19 || cid == 0x34 || cid == 0x16 || cid == 0x15 || cid == 0x33)) ||
                (p[9] == 2 && p[12] == 1 && (cid == 1 || cid == 2 || cid == 3 || cid == 13)));
-        const bool notice = p[9] == 1 && cid != 19;
+        const bool notice = p[9] == 1 && cid != 19 && cid != 0x10;
         unsigned size = mode == Short ? (notice ? 4 : 1) : notice ? 1 : temp ? (cid == 2 ? 8 : 2) : p[9] == 5 ? 2 : cid == 2 ? 119 : cid == 3 ? 16 : 4;
         Bytes reply(18 + size);
         memcpy(reply.data() + 8, p + 8, 8);
@@ -72,6 +72,7 @@ struct Wire {
             put16(body, cid == 4 ? sensors : p[12] == 16 ? 0xffff : p[12] == 3 ? 2721 : 3015);
         } else if (mode != Short) {
             if (cid == 19) write32(body, 0x02010507);
+            if (cid == 0x10) write32(body, time);
             if (notice) body[0] = cid == refused;
             if (cid == 1) write32(body, mode == Missing ? 0x0f : 0x1f);
             if (cid == 2) {
@@ -245,6 +246,29 @@ int main()
         // Ordered all the same, the errors of both are kept.
         if (mode == Wire::Silent) assert(!fan.set(link, Fan::Best) && fan.failed == NoReply && !fan.given);
         if (mode == Wire::Nak) { assert(!fan.set(link, Fan::Best) && fan.failed == Rejected); fan.test(link, 1); assert(fan.failed == (Rejected | Rejected << 8)); }
+    }
+    // The time. Begin: 2026-12-02 08:26:40 UTC, where the kernel starts; five seconds after the start.
+    {
+        constexpr uint64_t begin = Calendar::begin;
+        auto result = [](Wire::Mode mode, uint32_t time, uint64_t now, uint64_t up) {
+            Wire f;
+            f.mode = mode;
+            f.time = time;
+            Link<Wire> link(f);
+            Calendar c{};
+            const bool set = c.start(link, now, up);
+            assert(set == (c.state == Calendar::Set) && f.clock <= 75100);
+            for (auto &m : f.writes) if (m.size() > 10) assert(m.size() == 18 && m[9] == 1 && m[10] == 1 && !m[12] && m[15] == 0x10);      // one question, never an order
+            if (set) assert(c.sam == time && !c.error);
+            return c.state;
+        };
+        assert(result(Wire::Good, 1798608000, begin + 5, 5) == Calendar::Set);          // 2026-12-30
+        assert(result(Wire::Good, 1798608000, begin + 7, 5) == Calendar::Set && result(Wire::Good, 1798608000, begin + 8, 5) == Calendar::Kept);
+        assert(result(Wire::Good, 1798608000, 1798607000, 5) == Calendar::Kept);        // the network was first
+        assert(result(Wire::Good, 1798608000, 1, 5) == Calendar::Kept);                 // another kernel, another beginning
+        for (uint32_t bad : {0u, 1u, 1577836800u, uint32_t(begin), uint32_t(begin + 5), Calendar::newest + 1, UINT32_MAX}) assert(result(Wire::Good, bad, begin + 5, 5) == Calendar::Implausible);
+        assert(result(Wire::Good, Calendar::newest, begin + 5, 5) == Calendar::Set && Calendar::newest > Calendar::begin);
+        for (auto mode : {Wire::Silent, Wire::Nak, Wire::Short, Wire::Wrong, Wire::Damaged, Wire::NoTx}) assert(result(mode, 1798608000, begin + 5, 5) == Calendar::Unanswered);
     }
     Pack pack{};
     Sample v{};

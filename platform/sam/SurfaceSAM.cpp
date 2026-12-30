@@ -22,6 +22,9 @@
 #include "../Evidence.h"
 #include "../Timeline.h"
 
+// osfmk/kern/clock.c: what settimeofday() ends in. Not in a list of exports, but the kernel is ours.
+extern "C" void clock_set_calendar_microtime(clock_sec_t, clock_usec_t);
+
 #if M5_PORT != 3
 #error "M6.1 requires the physical URS0 desktop"
 #endif
@@ -221,6 +224,18 @@ void SurfaceSAM::run()
     const bool opened = port.open(acpi);
     sam::Thermal thermal{};
     sam::Fan fan{};
+    sam::Calendar calendar{};
+    auto seconds = [] {
+        clock_sec_t s;
+        clock_usec_t us;
+        clock_get_calendar_microtime(&s, &us);
+        return uint64_t(s);
+    };
+    // Also every five minutes: once the network has given the time, the two numbers show how well the SAM keeps it.
+    auto tellTime = [&] {
+        log.line("Surface M61 clock state=%u why=%u sam=%u calendar=%u up=%u\n", calendar.state, calendar.error, calendar.sam,
+                 unsigned(seconds()), surface6::uptimeMs() / 1000);
+    };
     auto tellFan = [&] {
         log.line("Surface M61 fan n=%u at=%u rpm=%u why=%u reported=%u given=%u orders=%x least=%u\n",
                  fan.readings, surface6::uptimeMs(), fan.rpm, fan.error, fan.reported, fan.given, fan.failed, fan.least);
@@ -238,6 +253,10 @@ void SurfaceSAM::run()
             if (version && !told) {
                 told = true;
                 log.line("Surface M61 samstate awake=%x\n", sam::notify(link, sam::Awake, sam::ScreenOn));
+            }
+            if (version && !calendar.state) {
+                if (calendar.start(link, seconds(), surface6::uptimeMs() / 1000)) clock_set_calendar_microtime(calendar.sam, 500000);
+                tellTime();
             }
             if (version && !fan.begun) {
                 fan.begin(link);
@@ -331,6 +350,10 @@ void SurfaceSAM::run()
             if (fan.error) removeProperty("FanSpeedRPM");
             else setProperty("FanSpeedRPM", fan.rpm, 32);
             setProperty("FanProfile", fan.given ? fan.given : fan.reported, 32);
+            if (samples % 100 == 0) {
+                (void)calendar.ask(link);
+                tellTime();
+            }
             leave = rest(testing ? 1000 : 3000);
         }
         fan.end(link);

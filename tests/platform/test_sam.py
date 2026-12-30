@@ -103,6 +103,18 @@ class Logs(unittest.TestCase):
         for line in ("powerpin why=6 kind=0 state=0 mode0=0 mode1=0", "poweroff why=6 regions=0 pages=0"):
             self.assertIsNone(report.decode("Surface M61 " + line))
 
+    def test_clock(self):
+        line = "Surface M61 clock state=1 why=0 sam=1798608000 calendar=1798608001 up=5"
+        row = report.decode(line)[1]
+        self.assertEqual((row["result"], row["ahead"]), ("set", -1))
+        self.assertIsNone(report.decode(line.replace("why=0", "why=2").replace("state=1", "state=3"))[1]["ahead"])
+        self.assertIsNone(report.decode(line.replace("state=1", "state=5")))
+        # The driver takes the calendar for unset by the date at which the kernel begins: both have to name the same one.
+        root = HERE.parents[1]
+        patch = (root / "kernel/patches/drivers/ArmDTPlatform-x1e-rtc-clock.patch").read_text()
+        begin, = re.findall(r"\+  long fClockBaseSecs = (\d+)L;", patch)
+        self.assertIn(f"begin = {begin};", (root / "platform/sam/Sam.h").read_text())
+
     def test_fan(self):
         line = "Surface M61 fan n=1 at=9000 rpm=0 why=0 reported=0 given=2 orders=0 least=0"
         row = report.decode(line)[1]

@@ -99,6 +99,7 @@ FIELDS = {
     "powerpin": "why kind state mode0 mode1",
     "poweroff": "why regions pages",
     "samstate": "awake",
+    "clock": "state why sam calendar up",
     "fan": "n at rpm why reported given orders least",
     "buttons": "why powerkind upkind upmode powerbits upbits up down power given sent refused missed",
     "powerdata": "page at w0 w1 w2 w3 w4 w5 w6 w7",
@@ -163,6 +164,7 @@ SCMI = ("fine", "busy", "silent", "broken", "short", "odd", "denied", *[None]*9,
 POWER_WHY = ("read", "another-arbiter", "no-peripherals", None, None, None, *[None]*10, "last-start-ended-here", "no-note", "no-map")
 # platform/sam/Sam.h, Error and Fan
 SAM_WHY = ("fine", "not-sent", "no-answer", "refused", "bad-size", "bad-version", "absent", "bad-info", "bad-adapter", "bad-capacity", "bad-state", "unstable", "not-received")
+CLOCK_STATE = ("not-asked", "set", "kept", "no-answer", "implausible")
 FAN_PROFILE = ("none", "quiet", "balanced", "better", "best")
 # platform/PmicRead.h and drivers/buttons/SurfaceButtons.cpp
 BUTTONS_WHY = ("read", "another-arbiter", "no-peripherals", "bus-busy", "bus-refused", "no-channel", *[None]*10, "no-map", "not-as-expected", "no-device")
@@ -481,6 +483,10 @@ def decode(message):
             return None
         # drivers/pinctrl/qcom/pinctrl-spmi-gpio.c: the input's level, input or output, on or off.
         row["high"]=bool(row["state"]&1)
+    elif tag == "clock":
+        if row["state"] >= len(CLOCK_STATE) or row["why"] >= len(SAM_WHY):
+            return None
+        row.update(result=CLOCK_STATE[row["state"]], reason=SAM_WHY[row["why"]], ahead=None if row["why"] else row["sam"] - row["calendar"])
     elif tag == "fan":
         orders = [row["orders"] >> 4 * i & 15 for i in range(3)]
         if row["why"] >= len(SAM_WHY) or row["given"] > 4 or row["reported"] > 255 or row["rpm"] > 65535 or max(orders) >= len(SAM_WHY) or row["orders"] >> 12:

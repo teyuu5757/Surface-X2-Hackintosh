@@ -24,13 +24,13 @@ inline uint16_t crc(const uint8_t *p, unsigned n)
     return v;
 }
 
-enum Query : uint8_t { Version, Presence, Info, Status, Adapter, ThermalMask, Temperature, Awake, ScreenOn, ScreenOff, Asleep, FanSpeed, ThermalProfile };
+enum Query : uint8_t { Version, Presence, Info, Status, Adapter, ThermalMask, Temperature, Awake, ScreenOn, ScreenOff, Asleep, FanSpeed, ThermalProfile, UnixTime };
 struct Command { uint8_t category, instance, id, size; };
 static constexpr Command commands[] = {
     {1, 0, 0x13, 4}, {2, 1, 1, 4}, {2, 1, 2, 119}, {2, 1, 3, 16}, {2, 1, 13, 4},
     {3, 0, 4, 2}, {3, 0, 1, 2},
     {1, 0, 0x34, 1}, {1, 0, 0x16, 1}, {1, 0, 0x15, 1}, {1, 0, 0x33, 1},
-    {5, 1, 1, 2}, {3, 0, 2, 8}
+    {5, 1, 1, 2}, {3, 0, 2, 8}, {1, 0, 0x10, 4}
 };
 // Orders carry a value, and the SAM answers them with an acknowledgement alone (Linux: surface_platform_profile.c, surface_fan.c).
 enum Order : uint8_t { SetThermalProfile, SetFanProfile, SetLeastSpeed };
@@ -103,7 +103,7 @@ struct Link {
 
     Error query(Query q, Reply &out, unsigned sensor = 0)
     {
-        if (q > ThermalProfile || (q == Temperature ? (!sensor || sensor > 16) : sensor != 0))
+        if (q > UnixTime || (q == Temperature ? (!sensor || sensor > 16) : sensor != 0))
             return Rejected;
         Command c = commands[q];
         if (sensor) c.instance = uint8_t(sensor);
@@ -322,6 +322,33 @@ private:
         // An order without an answer may have arrived all the same: it is taken back until that is confirmed.
         if (!e || speed) least = speed;
         return !e;
+    }
+};
+
+// The time. This machine has no clock that the kernel knows: it begins every start at one fixed date (ArmDTPlatform-x1e-rtc-clock.patch) and has
+// the right one only when the network gives it. The SAM keeps the time, as seconds since 1970 in UTC, also while the machine is off (Linux:
+// rtc-surface.c; the Surface's table: SRTC, which depends on the SAM). It is only read here. Windows sets it.
+struct Calendar {
+    static constexpr uint32_t begin = 1796200000;               // the kernel's fixed date
+    static constexpr uint32_t newest = begin + 20u * 31557600;  // anything later, or before BEGIN, is not a time but a fault
+    enum State : unsigned { Unasked, Set, Kept, Unanswered, Implausible };
+    unsigned state = Unasked, error = 0;
+    uint32_t sam = 0;                                           // its last answer
+
+    template<class Transport> __attribute__((noinline)) bool ask(Transport &link)
+    {
+        Reply r{};
+        error = link.query(UnixTime, r);
+        if (!error) sam = le32(r.bytes);
+        return !error;
+    }
+    // Once. NOW: the system's calendar, UP: the time since the start, both in seconds. True: the calendar is to be set to SAM.
+    // A calendar that somebody has set already stays as it is.
+    template<class Transport> bool start(Transport &link, uint64_t now, uint64_t up)
+    {
+        const bool answered = ask(link);
+        state = now < begin || now - begin > up + 2 ? Kept : !answered ? Unanswered : sam <= now || sam > newest ? Implausible : Set;
+        return state == Set;
     }
 };
 
