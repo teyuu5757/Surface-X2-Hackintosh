@@ -28,7 +28,7 @@ struct VirtMap {
 inline bool diskWanted() { return true; }
 struct DiskLog {
     IOService *service = nullptr;
-    struct { surface6::SmmuTurn smmu; } none{};
+    struct { surface6::SmmuTurn smmu; unsigned disk; } none{};
     bool find(unsigned) { return true; }
     decltype(none) *shared() { return nullptr; }
     void line(const char *format, ...) const __attribute__((format(printf, 2, 3)))
@@ -46,6 +46,7 @@ struct DiskBoard {
     IOBufferMemoryDescriptor *memory = nullptr;
     void *buffer = nullptr, *tables = nullptr;
     uint64_t bufferAt = 0, tablesAt = 0;
+    unsigned big = 12, small = 30;
     bool noted = false;
     surface6::SmmuTurn *turns = nullptr;
     M6Disk found{};
@@ -92,10 +93,11 @@ struct DiskBoard {
     bool step(unsigned) const { return true; }
     static void pause(unsigned us) { us < 1000 ? IODelay(us) : IOSleep(us / 1000); }
     static uint64_t now() { return surface6::uptimeUs(); }
+    static void spin() { IODelay(3); }      // the emulated processors share those of the Mac
     void allocate()
     {
         memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous),
-            surface6::NvmeDisk<DiskBoard, VirtMap>::bytes, 0x0000fffffffc0000ULL);
+            surface6::NvmeDisk<DiskBoard, VirtMap>::bytes, 0x0000ffffffe00000ULL);
         IOByteCount length = 0;
         if (!memory) return;
         bufferAt = memory->getPhysicalSegment(0, &length, kIOMemoryMapperNone);

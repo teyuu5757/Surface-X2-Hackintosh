@@ -3,7 +3,9 @@
 // list below, at every command that is not one of the six, at every sector written outside the partitions that are ours by its own count,
 // and at every access of the disk that the SMMU would not let through. The SMMU of
 // the model goes by what it has read before until it is told that it has changed, and its tables are read with drivers/wifi's walker.
+// LAZY: the disk takes its time, and ends the commands that are under way in any order, as real ones do.
 #undef NDEBUG
+#include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -11,12 +13,14 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <random>
 #include <string>
+#include <thread>
 #include <vector>
 #define private public            // for the round through the end of a queue
 #include "../../drivers/storage/NvmeDisk.h"
 #undef private
-#include "../../drivers/storage/DiskRequest.h"
+#include "../../drivers/storage/DiskLanes.h"
 #include "../../platform/Shared.h"
 using namespace surface6;
 using A = DiskArea;
@@ -44,7 +48,7 @@ struct Machine {
     static constexpr unsigned who = 0x50100;
     std::vector<uint8_t> store;         // the buffer, with a guard on both sides
     void *buffer, *tables;
-    uint64_t bufferAt = 0x234540000ULL, tablesAt = 0x345678000ULL;
+    uint64_t bufferAt = 0x234600000ULL, tablesAt = 0x345678000ULL;
     std::vector<uint64_t> smmuMemory = std::vector<uint64_t>(2 * NvmeStream<Machine>::bytes / 8), queue = std::vector<uint64_t>(512);
     uint64_t cached[8]{};               // the disk's entry as the SMMU has it
     unsigned turns = 0, given_ = 0, syncs = 0, tagsFlushed = 0, answersSmmu = 0;
@@ -61,6 +65,13 @@ struct Machine {
     bool made[2]{};
     std::vector<unsigned> steps, commands;
     unsigned maps = 0, sets = 0, commandWrites = 0;
+    unsigned big = 12, small = 30;      // how large the buffer is
+    unsigned extent() const { return NvmeDisk<Machine>::bytesFor(big, small); }
+    bool lazy = false;
+    unsigned deep = 0, awaited[2]{}, seen[2]{};         // most commands at once; answers that nobody has fetched; the last bell for them
+    struct Entry { unsigned q; uint8_t b[64]; };
+    std::vector<Entry> pending;
+    std::minstd_rand dice{7};
     // What goes wrong.
     bool neverReady = false, neverStops = false, fatal = false, vanishes = false, noShutdown = false, blocked = false, foreign = false, noTables = false;
     bool busy = false, closedQueue = false, raced = false, expect0 = false, card401 = false, closed = false, deaf = false, errs = false, moves = false;
@@ -69,6 +80,7 @@ struct Machine {
     Machine()
     {
         store.assign(NvmeDisk<Machine>::bytes + 3 * 4096, 0xa5);
+        pending.reserve(64);
         buffer = reinterpret_cast<void *>((reinterpret_cast<uintptr_t>(store.data()) + 8191) & ~uintptr_t(4095));
         tables = reinterpret_cast<void *>((reinterpret_cast<uintptr_t>(smmuMemory.data()) + 16383) & ~uintptr_t(16383));
         clocks = {{0x004, 0x80222001}, {0x008, 0x10000}, {0x024, 0x80000002}, {0x01c, 1}, {0x038, 2}, {0x04c, 1}, {0x05c, 0x80000000}};
@@ -167,7 +179,7 @@ struct Machine {
         auto &m = a == A::Port ? port : card;
         m[4] = (m[4] & 0xffff0000) | v;
         // The disk may only reach the memory with its own queues set, and with the controller at rest.
-        if (a == A::Disk && v & 4) assert(!(cc & 1) && !(csts & 1) && asq == bufferAt && acq == bufferAt + 4096 && aqa == 0xf000f && syncs == 3 && steps.back() == 5);
+        if (a == A::Disk && v & 4) assert(!(cc & 1) && !(csts & 1) && asq == bufferAt && acq == bufferAt + 4096 && aqa == 0x3f003f && syncs == 3 && steps.back() == 5);
     }
     void set(A a, unsigned at, unsigned v)
     {
@@ -182,7 +194,8 @@ struct Machine {
             if (!(v & 1)) {
                 if (neverStops) return;
                 csts = 0;
-                for (int i = 0; i < 2; ++i) { made[i] = false; head[i] = tail[i] = 0; phase[i] = 1; }
+                for (int i = 0; i < 2; ++i) { made[i] = false; head[i] = tail[i] = awaited[i] = seen[i] = 0; phase[i] = 1; }
+                pending.clear(); order.clear();
             } else if (!(old & 1)) {
                 assert(v == 0x00460001 && card[4] & 4 && port[4] & 4 && steps.back() == 6 && !(card[0x50] >> 16 & 1) && !(card[0xb0] >> 31));
                 csts = fatal ? 2 : !neverReady;
@@ -250,7 +263,7 @@ struct Machine {
     uint8_t *memory(uint64_t at, unsigned n)
     {
         for (uint64_t p = at & ~4095ULL; p < at + n; p += 4096) assert(!refused(p));
-        assert(at >= bufferAt && at + n <= bufferAt + NvmeDisk<Machine>::bytes);
+        assert(at >= bufferAt && at + n <= bufferAt + extent());
         return static_cast<uint8_t *>(buffer) + (at - bufferAt);
     }
     void event(unsigned stream, uint64_t where)
@@ -263,28 +276,48 @@ struct Machine {
     void bell(unsigned n, unsigned v)
     {
         const unsigned q = n / 2;
-        assert(q < 2 && made[q] && v < 16 && csts & 1);
-        if (n & 1 || (silentFrom && commands.size() + 1 >= silentFrom)) return;
-        if (foreign) event(0x40100, 0x234540000ULL);
+        assert(q < 2 && made[q] && v < 64 && csts & 1);
+        if (n & 1) { const unsigned took = (v - seen[q]) & 63; assert(took && took <= awaited[q]); awaited[q] -= took; seen[q] = v; return; }
+        if (silentFrom && commands.size() + 1 >= silentFrom) return;
+        if (foreign) event(0x40100, 0x234600000ULL);
         if (blocked) return event(who, sq[q]);
         while (head[q] != v) {
-            const uint8_t *e = memory(sq[q] + 64 * head[q], 64);
-            const auto word = [e](unsigned i) { return unsigned(take(e + 4 * i, 4)); };
-            head[q] = (head[q] + 1) % 16;
-            commands.push_back(q << 8 | e[0]);
-            assert(!e[1] && !word(2) && !word(3) && !word(4) && !word(5) && !word(13) && !word(14) && !word(15));
-            const unsigned status = refuse && commands.size() >= refuse && commands.size() < refuse + refusals_ ? refuseWith : 0;
-            assert(q || !take(e + 32, 8));
-            if (!status) run(q, e[0], word(1), take(e + 24, 8), take(e + 32, 8), word(10), word(11), word(12));
-            uint8_t *back = memory(cq[q] + 16 * tail[q], 16);
-            put(back, 0, 8);
-            put(back + 8, head[q], 2);
-            put(back + 10, q, 2);
-            put(back + 12, take(e + 2, 2) ^ (commands.size() == wrongId), 2);
-            put(back + 14, status << 1 | phase[q], 2);
-            if (++tail[q] == 16) { tail[q] = 0; phase[q] ^= 1; }
+            Entry e{q, {}};
+            memcpy(e.b, memory(sq[q] + 64 * head[q], 64), 64);
+            head[q] = (head[q] + 1) % 64;
+            commands.push_back(q << 8 | e.b[0]);
+            order.push_back(unsigned(commands.size()));
+            // Flush comes alone, and nothing comes while it lasts.
+            for (const auto &p : pending) assert(!(q && (!e.b[0] || !p.b[0])));
+            pending.push_back(e);
+            assert(pending.size() + awaited[0] + awaited[1] < 64);
+            if (pending.size() > deep) deep = unsigned(pending.size());
         }
+        if (!lazy) while (!pending.empty()) end(0);
     }
+    std::vector<unsigned> order;        // the number of each command that is pending, as COMMANDS counts them
+    void end(unsigned k)
+    {
+        const Entry held = pending[k];
+        const unsigned nth = order[k], q = held.q;
+        pending.erase(pending.begin() + k);
+        order.erase(order.begin() + k);
+        const uint8_t *e = held.b;
+        const auto word = [e](unsigned i) { return unsigned(take(e + 4 * i, 4)); };
+        assert(!e[1] && !word(2) && !word(3) && !word(4) && !word(5) && !word(13) && !word(14) && !word(15));
+        const unsigned status = refuse && nth >= refuse && nth < refuse + refusals_ ? refuseWith : faults && q && dice() % faults == 0 ? 6 : 0;
+        assert(q || !take(e + 32, 8));
+        if (!status) run(q, e[0], word(1), take(e + 24, 8), take(e + 32, 8), word(10), word(11), word(12));
+        uint8_t *back = memory(cq[q] + 16 * tail[q], 16);
+        put(back, 0, 8);
+        put(back + 8, head[q], 2);
+        put(back + 10, q, 2);
+        put(back + 12, take(e + 2, 2) ^ (nth == wrongId), 2);
+        put(back + 14, status << 1 | phase[q], 2);
+        if (++tail[q] == 64) { tail[q] = 0; phase[q] ^= 1; }
+        assert(++awaited[q] < 64);
+    }
+    unsigned faults = 0;                // one in so many commands fails for now
     void run(unsigned q, unsigned op, unsigned space, uint64_t to, uint64_t more, unsigned a, unsigned b, unsigned c)
     {
         if (q && !op) {
@@ -297,10 +330,13 @@ struct Machine {
             if (op == 1) {
                 bool inside = false;
                 for (const auto &part : mine) inside |= all >= part.first && all + c <= part.last;
-                assert(inside && mine.size() == 3 && handed >= size);
-                handed = 0;
+                assert(inside && mine.size() == 3 && handed[to - bufferAt] >= size);
+                handed[to - bufferAt] = 0;
             }
-            assert((op == 1 || op == 2) && space == 1 && size <= 131072 && all + c < sectors && !(to & 4095) && (count > 1) == (more != 0) && !(more & 4095));
+            // Several pages: from the beginning of a lane, and no further than it goes.
+            const uint64_t in = to - bufferAt - NvmeDisk<Machine>::dataAt, bigs = big * 131072;
+            assert(to >= bufferAt + 4 * 4096 && (count == 1 || (to - bufferAt >= NvmeDisk<Machine>::dataAt && (in < bigs ? !(in % 131072) : !((in - bigs) % 16384) && count <= 4))));
+            assert((op == 1 || op == 2) && space == 1 && size <= 131072 && all + c < sectors && !(to & 4095) && (count > 1) == (more != 0) && !(more & (count > 2 ? 31 : 4095)));
             for (uint64_t i = 0; i <= c; ++i) {
                 const uint64_t n = i << shift, k = n / 4096;
                 const uint64_t base = !k ? to : count == 2 ? more : take(memory(more + 8 * (k - 1), 8), 8);
@@ -322,11 +358,11 @@ struct Machine {
                 p[128 + 2] = 9; p[132 + 2] = 12;
             }
         } else if (op == 5) {
-            assert(a == (15u << 16 | 1) && b == 1);
-            cq[1] = to; memory(to, 256);
+            assert(a == (63u << 16 | 1) && b == 1);
+            cq[1] = to; memory(to, 1024);
         } else if (op == 1) {
-            assert(a == (15u << 16 | 1) && b == (1u << 16 | 1) && cq[1]);
-            sq[1] = to; memory(to, 1024);
+            assert(a == (63u << 16 | 1) && b == (1u << 16 | 1) && cq[1]);
+            sq[1] = to; memory(to, 4096);
             made[1] = true;
         } else {
             assert(!"a command nobody may give");
@@ -356,14 +392,18 @@ struct Machine {
     // The queue to itself, and the word that it is done with: before the disk may reach the memory.
     bool turn() { assert(steps.back() == 3 && !(card[4] & 4) && !turns); return ++turns, !busy; }
     void given(bool made) { assert(turns == 1 && !(card[4] & 4) && !given_); given_ = 1 + made; }
-    unsigned handed = 0;                // bytes of the data that have left the processor's cache since the last command that writes
+    std::map<uint64_t, unsigned> handed;    // by lane: bytes of the data that have left the processor's cache since the last command that writes
     void sync(unsigned at, unsigned n)
     {
-        assert(n && at + n <= NvmeDisk<Machine>::bytes);
-        if (at == NvmeDisk<Machine>::dataAt && n > handed) handed = n;
+        assert(n && at + n <= extent());
+        if (at >= NvmeDisk<Machine>::dataAt && n > handed[at]) handed[at] = n;
     }
     void pause(unsigned n) { us += n; }
-    uint64_t now() { return us; }
+    uint64_t now()
+    {
+        if (lazy && !pending.empty() && !silentFrom && dice() % 3 == 0) end(unsigned(dice() % pending.size()));
+        return us;
+    }
     // Whatever happened: the disk is out of the memory, the port is as it was, and nothing around the buffer was touched.
     void after(unsigned holds, unsigned portWas)
     {
@@ -374,7 +414,7 @@ struct Machine {
         if (!buffer) return;
         const auto *b = static_cast<uint8_t *>(buffer);
         for (const uint8_t *p = store.data(); p < b; ++p) assert(*p == 0xa5);
-        for (const uint8_t *p = b + NvmeDisk<Machine>::bytes; p < store.data() + store.size(); ++p) assert(*p == 0xa5);
+        for (const uint8_t *p = b + extent(); p < store.data() + store.size(); ++p) assert(*p == 0xa5);
     }
 };
 using Reader = NvmeDisk<Machine>;
@@ -425,7 +465,7 @@ int main()
         // Its own entry: refusing instead of holding, a tag nobody has, and exactly the pages of the buffer.
         assert(!r.stream.why && r.stream.kind == 13 && r.stream.branches == 1 && r.stream.tag == 0xffde && m.syncs == 3 && m.tagsFlushed == 3);
         assert(m.cached[0] == 13 && m.cached[1] == 0x201f00000000ULL && m.cached[2] == (0x044a255800000000ULL | 0xffde));
-        for (uint64_t at = m.bufferAt - 131072; at < m.bufferAt + 393216; at += 4096) assert(!m.refused(at) == (at >= m.bufferAt && at < m.bufferAt + R::bytes));
+        for (uint64_t at = m.bufferAt - 131072; at < m.bufferAt + 2 * 2097152; at += 4096) assert(!m.refused(at) == (at >= m.bufferAt && at < m.bufferAt + R::bytes));
         for (uint64_t at : {0ull, 0x40000000ull, 0x98000000ull, 0x34540000ull, 0x1234540000ull, 0xff34540000ull}) assert(m.refused(at));
         for (unsigned i = 8; i < 2048; ++i) assert(static_cast<uint64_t *>(m.tables)[i] == m.level2[i]);
         assert(m.level1[Machine::who >> 8] == (m.tablesAt | 9));     // as many entries as before
@@ -512,7 +552,7 @@ int main()
     table("no branch", S::Entry, [](Machine &m) { m.level1[0x501] = 0; m.expect0 = true; });
     for (uint64_t kind : {0ull, 1ull, 9ull, 11ull, 15ull}) table("another kind of entry", S::Entry, [kind](Machine &m) { m.level2[0] = kind; });
     for (unsigned bit : {32u, 38u, 46u, 48u, 51u, 52u}) table("another form", S::Entry, [bit](Machine &m) { m.level2[2] ^= 1ULL << bit; });
-    table("a buffer across two tables", S::Alignment, [](Machine &m) { m.bufferAt = 0x2345e0000ULL; });
+    table("a buffer across two tables", S::Alignment, [](Machine &m) { m.bufferAt = 0x234500000ULL; });
     table("tables out of line", S::Alignment, [](Machine &m) { m.tablesAt += 4096; });
     table("no tables", S::Alignment, [](Machine &m) { m.tables = nullptr; });
     table("no tag left", S::Tag, [](Machine &m) { for (unsigned i = 0; i < 32; ++i) m.level2[8 * (40 + i) + 2] = 0xffde - i; });
@@ -565,17 +605,17 @@ int main()
     run("a list beyond the end", R::BadTable, 10, [](Machine &m, M6Disk &) { put(m.sector(1) + 72, 1000215210, 8); m.seal(); });
     run("a partition beyond the end", R::BadTable, 10, [](Machine &m, M6Disk &) { m.layout({{"EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", 2048, 1000215216}}); });
     {
-        // Three times round a queue: the mark of a new answer changes with each round.
+        // More than three times round a queue: the mark of a new answer changes with each round.
         Machine m;
         Reader r(m);
         assert(!r.look(Machine::found()) && !r.apart() && !r.talk());
-        for (unsigned i = 0; i < 48; ++i) {
+        for (unsigned i = 0; i < 200; ++i) {
             assert(!r.fetch(1, R::Read, 1, R::dataAt, 1 + i % 3) && !memcmp(r.at(R::dataAt), m.sector(1 + i % 3), 512));
             assert(!r.fetch(0, R::Identify, 1, R::dataAt, 0));
         }
-        assert(r.queue[1].tail == (5 + 48) % 16 && r.answers == 9 + 96);
-        assert(r.ask(1, 1, 1, R::dataAt, 1) == R::Refused && r.ask(0, 0x80, 1, R::dataAt) == R::Refused && r.answers == 9 + 96);
-        assert(r.ask(1, R::Read, 1, 4 * 4096, 1, 0, 15, 2) == R::Refused && r.ask(1, R::Read, 1, R::dataAt, 1, 0, 263, 33) == R::Refused && r.answers == 9 + 96);
+        assert(r.queue[1].tail == (5 + 200) % 64 && r.answers == 9 + 400);
+        assert(r.ask(1, 1, 1, R::dataAt, 1) == R::Refused && r.ask(0, 0x80, 1, R::dataAt) == R::Refused && r.answers == 9 + 400);
+        assert(r.ask(1, R::Read, 1, 4 * 4096, 1, 0, 15, 2) == R::Refused && r.ask(1, R::Read, 1, R::dataAt, 1, 0, 263, 33) == R::Refused && r.ask(1, R::Read, 1, r.dataOf(12), 1, 0, 39, 5) == R::Refused && r.ask(1, R::Read, 1, r.dataOf(12) + 4096, 1, 0, 15, 2) == R::Refused && r.answers == 9 + 400);
         r.close();
         m.after(r.holds, 7);
     }
@@ -657,6 +697,186 @@ int main()
         m.refuse = done + 5; m.refusals_ = 4;
         assert(r.write(600064, 8) == R::Failed && m.commands.size() == done + 8 && !r.why && !r.flush() && r.again == 6);
     });
+    // 27.3-0.2.5: several commands at once, on a disk that ends them in any order.
+    struct Size { unsigned big, small; };
+    for (Size size : {Size{12, 30}, {5, 22}, {1, 6}}) run("lanes", R::Fine, 11, [&, size](Machine &m, M6Disk &) { ours(m, good); m.big = size.big; m.small = size.small; }, [](Machine &, Reader &r) { assert(r.stopped == 1 && !r.holds && !r.under); },
+                                             [&, size](Machine &m, Reader &r) {
+        const unsigned lanes = size.big + size.small;
+        m.lazy = true;
+        auto lane = [&](unsigned i) { return static_cast<uint8_t *>(m.buffer) + r.dataOf(i); };
+        // The lanes lie behind each other, up to the end of the buffer.
+        assert(r.laneCount() == lanes && r.dataOf(0) == R::dataAt && r.dataOf(lanes - 1) + r.roomOf(lanes - 1) == r.extent() && r.extent() == m.extent());
+        for (unsigned i = 1; i < lanes; ++i) assert(r.dataOf(i) == r.dataOf(i - 1) + r.roomOf(i - 1) && r.listOf(i) >= r.listOf(i - 1) + (r.roomOf(i - 1) / 4096 - 1) * 8 && r.listOf(i) + (r.roomOf(i) / 4096 - 1) * 8 <= 6 * 4096);
+        const unsigned at = good[4].first;
+        std::vector<unsigned> busy(lanes), ended;
+        for (unsigned round = 0; round < 40; ++round) {
+            const bool writes = round & 1;
+            for (unsigned i = 0; i < lanes; ++i) {
+                const unsigned most = r.roomOf(i) / 512, n = 1 + (round * 37 + i * 91) % most;
+                if (writes) for (unsigned b = 0; b < n * 512; ++b) lane(i)[b] = uint8_t(round + i * 7 + b / 5);
+                assert(r.begin(i, R::Read, at, most + 1) == R::Address);    // more than the lane has room for
+                assert(!r.begin(i, writes ? unsigned(R::Write) : unsigned(R::Read), at + i * 300, n));
+                busy[i] = n;
+                assert(r.begin(i, R::Read, at, 1) == R::Refused);       // the lane is taken
+            }
+            assert(r.under == lanes && r.begin(lanes, R::Read, at, 1) == R::Refused && r.read(at, 1) == R::Refused);
+            for (unsigned left = lanes, i, rc; left;) {
+                if (!r.next(i, rc)) { m.pause(5); continue; }
+                assert(!rc && i < lanes && busy[i]);
+                for (unsigned k = 0; k < busy[i]; ++k) assert(!memcmp(m.sector(at + i * 300 + k), lane(i) + k * 512, 512));
+                busy[i] = 0;
+                --left;
+                ended.push_back(i);
+            }
+            unsigned i, rc;
+            assert(!r.under && !r.next(i, rc));
+        }
+        bool other = false;
+        for (unsigned k = 1; k < ended.size(); ++k) other |= ended[k] < ended[k - 1] && ended[k];
+        assert(m.deep * 2 >= lanes && other);
+        // Nothing gets past the last check in any lane, and a command has no more pages than its lane.
+        for (unsigned i = 0; i < lanes; ++i) assert(r.begin(i, R::Write, good[1].first, 1) == R::Refused && r.begin(i, R::Write, good[4].last, 2) == R::Refused && r.begin(i, 9, at, 1) == R::Refused && !r.under);
+        assert(r.ask(1, R::Read, 1, R::dataAt + 4096, at, 0, 15, 2) == R::Refused && r.ask(1, R::Read, 1, r.extent(), at, 0, 0, 1) == R::Refused);
+    });
+    // The disk goes silent with all lanes taken: each ends once, with the reason, and the disk is kept out of the memory.
+    for (unsigned k : {0u, 5u, 41u}) run("silent under load", R::Fine, 11, [&](Machine &m, M6Disk &) { ours(m, good); }, [](Machine &m, Reader &r) { assert(r.why == R::Silent && r.stopped == 2 && !r.holds && !(m.card[4] & 4)); },
+                                         [&, k](Machine &m, Reader &r) {
+        m.silentFrom = unsigned(m.commands.size()) + 1 + k;
+        for (unsigned i = 0; i < 42; ++i) assert(!r.begin(i, R::Read, good[4].first + i, 1));
+        unsigned good_ = 0, bad = 0;
+        for (unsigned i, rc; r.under;) { if (r.next(i, rc)) ++(rc ? bad : good_); else m.pause(1000); }
+        assert(good_ == k && bad == 42 - k && r.begin(0, R::Read, good[4].first, 1) == R::Silent);
+    });
+    run("an answer to nothing", R::Fine, 11, [&](Machine &m, M6Disk &) { ours(m, good); }, [](Machine &, Reader &r) { assert(r.why == R::Mixed && !r.holds); }, [&](Machine &m, Reader &r) {
+        m.wrongId = unsigned(m.commands.size()) + 3;
+        for (unsigned i = 0; i < 6; ++i) assert(!r.begin(i, R::Read, good[4].first + i, 1));
+        unsigned ends = 0;
+        for (unsigned i, rc; r.next(i, rc);) ++ends;
+        assert(ends == 6 && !r.under);
+    });
+    // The system's requests, 400 of them and all over each other, with commands that fail for now: what is read and what is left is as if
+    // each had been done alone, one after the other. HOW: no helpers; helpers that do their jobs at any time and in any order; three threads.
+    enum How { None, Late, Threads };
+    for (unsigned seed = 1; seed <= 12; ++seed) for (How how : {None, Late, Threads}) for (Size size : {Size{12, 30}, {1, 6}})
+        run("requests", R::Fine, 11, [&](Machine &m, M6Disk &) { ours(m, good); m.big = size.big; m.small = size.small; m.dice.seed(seed); }, {}, [&](Machine &m, Reader &r) {
+        struct Job : DiskRequest { std::vector<uint8_t> data, want; std::atomic<unsigned> ends{0}; unsigned ready = 0; bool broken = false; };
+        struct Host {
+            using Lanes = DiskLanes<Job, Reader, Host>;
+            DiskLine<Job> line;
+            Machine &m;
+            Reader &r;
+            How how;
+            std::vector<Lanes::Job> late{};
+            DiskCrew<Lanes::Job, 16> crew{};        // small, so that there is no room now and then
+            std::atomic<unsigned> over_{0}, copies{0};
+            std::atomic<bool> stop{false};
+            Job *pull() { return line.take(); }
+            bool prepare(Job &j) { ++j.ready; return true; }
+            uint8_t *lane(unsigned l) { return static_cast<uint8_t *>(m.buffer) + r.dataOf(l); }
+            bool hand(const Lanes::Job &j)
+            {
+                if (how == Threads) return crew.push(j);
+                if (how == None || late.size() == 20) return false;
+                late.push_back(j);
+                return true;
+            }
+            bool put(Job &j, uint64_t s, unsigned l, unsigned n) { ++copies; memcpy(lane(l), &j.data[s * 512], n * 512); return !j.broken || s < 256; }
+            bool take(Job &j, uint64_t s, unsigned l, unsigned n) { ++copies; memcpy(&j.data[s * 512], lane(l), n * 512); return !j.broken || s < 256; }
+            void over(Job &j) { assert(!j.open && j.ready == 1); assert(!j.ends++); ++over_; }
+        } host{{}, m, r, how};
+        host.crew.begin();
+        Host::Lanes queue{r, host};
+        std::minstd_rand dice(seed * 77);
+        std::vector<std::thread> helpers;
+        for (unsigned i = 0; how == Threads && i < 3; ++i) helpers.emplace_back([&] { for (Host::Lanes::Job j; !host.stop;) if (host.crew.pull(j)) queue.run(j); else std::this_thread::yield(); });
+        // One step of the driver, and of helpers that take their time.
+        auto step = [&](unsigned us) {
+            const bool any = queue.step();
+            if (!host.late.empty() && dice() % 3) {
+                const unsigned k = unsigned(dice() % host.late.size());
+                const auto j = host.late[k];
+                host.late.erase(host.late.begin() + k);
+                queue.run(j);
+            }
+            if (!any) m.pause(us);
+            if (!any && how == Threads) std::this_thread::yield();
+        };
+        m.lazy = true;
+        m.faults = 60;
+        const unsigned at = good[3].last - 1500, span = 1500;       // across nothing: the last sectors of one of ours
+        std::vector<uint8_t> truth(span * 512);
+        std::vector<std::unique_ptr<Job>> jobs;
+        unsigned flushes = 0;
+        for (unsigned i = 0; i < 400 || host.over_ < jobs.size();) {
+            if (i < 400 && dice() % 4 < (seed & 1 ? 1u : 3u)) {
+                auto j = std::make_unique<Job>();
+                const unsigned what = unsigned(dice() % 20);
+                j->kind = what < 9 ? Job::Read : what < 19 ? Job::Write : Job::Flush;
+                if (j->kind == Job::Flush) ++flushes;
+                else {
+                    j->first = dice() % span;
+                    j->count = 1 + dice() % (dice() % 3 ? 48 : 1400);
+                    if (j->count > span - j->first) j->count = span - j->first;
+                    j->through = dice() % 9 == 0;
+                    j->data.resize(j->count * 512);
+                    if (j->kind == Job::Write) {
+                        for (auto &b : j->data) b = uint8_t(dice() >> 3);
+                        memcpy(&truth[j->first * 512], j->data.data(), j->data.size());
+                    } else j->want.assign(&truth[j->first * 512], &truth[j->first * 512] + j->data.size());
+                    j->first += at;
+                }
+                host.line.add(j.get());
+                jobs.push_back(std::move(j));
+                ++i;
+            }
+            step(5);
+        }
+        // The model ends commands now and then while others are still being given out, so that not every round fills all lanes.
+        assert(queue.idle() && !r.under && host.over_ == 400 && m.flushes == flushes && r.again);
+        // Overlapping requests wait for each other here, so not every round fills all lanes.
+        assert(queue.deepest <= size.big + size.small && queue.deepest >= (size.big > 1 ? 8 : 3));
+        assert(how == None ? !queue.handed : queue.handed > 100);
+        for (const auto &j : jobs) assert(j->ends == 1 && !j->why && j->good == j->count && (j->kind != Job::Read || j->data == j->want));
+        for (unsigned i = 0; i < span; ++i) assert(!memcmp(m.sector(at + i), &truth[i * 512], 512));
+        // Requests that go wrong end once, with what is done up to the first fault. Those behind them are served.
+        m.faults = 0;
+        m.lazy = false;
+        auto one = [&](unsigned kind, uint64_t first, uint64_t count) { auto j = std::make_unique<Job>(); j->kind = kind; j->first = first; j->count = count; j->data.resize(count * 512); return j; };
+        auto a = one(Job::Read, at, 1000), b = one(Job::Read, at, 8), c = one(Job::Write, good[1].first, 700), d = one(Job::Write, at, 600), e = one(Job::Flush, 0, 0);
+        m.refuse = unsigned(m.commands.size()) + 2;     // the second piece of A, for good
+        d->broken = true;
+        for (Job *j : {a.get(), b.get(), c.get(), d.get(), e.get()}) host.line.add(j);
+        while (host.over_ < 405) step(5);
+        assert(a->why == R::Failed && a->good == 256 && !b->why && b->good == 8 && c->why == R::Refused && !c->good && d->why == queue.Memory && d->good == 256 && !e->why && queue.idle());
+        for (const Job *j : {a.get(), b.get(), c.get(), d.get(), e.get()}) assert(j->ends == 1);
+        // The disk is gone: everything that comes ends, and none waits.
+        m.silentFrom = unsigned(m.commands.size()) + 1;
+        auto f = one(Job::Read, at, 1000), g = one(Job::Flush, 0, 0), h = one(Job::Write, at, 8);
+        for (Job *j : {f.get(), g.get(), h.get()}) host.line.add(j);
+        while (host.over_ < 408) step(1000);
+        assert(f->why == R::Silent && !f->good && g->why == R::Silent && h->why == R::Silent && queue.idle());
+        host.stop = true;
+        for (auto &t : helpers) t.join();
+    });
+    {
+        // The helpers' jobs: each is taken once, by one of them, and none is lost, also when there is no room now and then.
+        static DiskCrew<unsigned, 8> crew;
+        crew.begin();
+        assert(crew.empty());
+        for (unsigned i = 0; i < 8; ++i) assert(crew.push(i));
+        unsigned got = 0;
+        assert(!crew.push(8) && !crew.empty());
+        for (unsigned i = 0; i < 8; ++i) assert(crew.pull(got) && got == i);
+        assert(!crew.pull(got) && crew.empty());
+        constexpr unsigned all = 200000;
+        static std::atomic<uint8_t> seen[all];
+        std::atomic<unsigned> done{0};
+        std::vector<std::thread> takers;
+        for (unsigned t = 0; t < 3; ++t) takers.emplace_back([&] { for (unsigned j; done < all;) if (crew.pull(j)) { assert(!seen[j]++); ++done; } else std::this_thread::yield(); });
+        for (unsigned i = 0; i < all;) if (crew.push(i)) ++i; else std::this_thread::yield();
+        for (auto &t : takers) t.join();
+        for (auto &n : seen) assert(n == 1);
+    }
     struct { const char *name; unsigned why; std::vector<Machine::P> parts; } wrong[] = {
         {"no partition of ours", R::NoneOfOurs, {good[0], good[1], good[5]}},
         {"somebody's APFS alone", R::NoneOfOurs, {good[0], good[4]}},
@@ -694,6 +914,11 @@ int main()
         assert(!line.take());
         line.add(&a); line.add(&b); assert(line.take() == &a); line.add(&c);
         assert(line.take() == &b && line.take() == &c && !line.take()); line.add(&a); assert(line.take() == &a && !line.head && !line.tail);
+        using W = DiskWait;
+        for (uint64_t us : {0ull, 49ull, 50ull, 299ull, 300ull, 1999ull, 2000ull, 30000000ull}) {
+            assert(W::how(true, us) == (us < 300 ? W::Spin : us < 2000 ? W::Delay : W::Rest));      // never asleep while the disk works
+            assert(W::how(false, us) == (us < 50 ? W::Spin : W::Sleep));
+        }
         SmmuTurn turn{};
         assert(turn.take() && !turn.take()); turn.give(SmmuTurn::Disk, 0x1000, 257);
         assert(turn.left == (257 | SmmuTurn::known) && turn.branch[SmmuTurn::Disk] == 0x1000 && turn.take() && !turn.take());

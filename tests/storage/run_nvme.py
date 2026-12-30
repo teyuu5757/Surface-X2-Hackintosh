@@ -127,6 +127,14 @@ def main(qemu):
     parts = re.findall(r"part type=(\d+) first=(\d+) sectors=(\d+)", text)
     assert [tuple(map(int, p)) for p in parts] == 2 * [(k, a, b - a + 1) for k, (_, a, b) in zip(KINDS, PARTS)]
     assert "own why=0 parts=3 bad=0 refused=14 different=0 events=0" in text
+    # The first MiB of these four is filled, the rest is empty.
+    filled = {f + i for f, n in FILLED for i in range(n)}
+    want = 0
+    for piece in range(32):
+        data = b"".join(sector(s) if s in filled else bytes(512) for s in range(599990 + piece * 256, 599990 + piece * 256 + 256))
+        want ^= zlib.crc32(data) * (2 * piece + 1) & 0xffffffff
+    lanes = [tuple(map(int, m)) for m in re.findall(r"lanes bad=(\d+) deep=(\d+) turned=\d+ sums=(\d+) events=(\d+)", text)]
+    assert lanes == 2 * [(0, 42, want, 0)], (lanes, want)
     # Sent beside its buffer, the disk gets nothing and says so (stuck or silent), and the SMMU has a line about it: no translation (0x10).
     assert astray["why"] in (16, 18) and astray["events"] >= 1 and astray["kind"] == 0x10 and not astray["answers"] and not astray["gerror"], astray
     print("PASS an NVMe disk: every sector as written, through a table of its own, whichever comes first, kept inside it, and only our own partitions written")

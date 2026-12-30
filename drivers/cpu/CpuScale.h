@@ -96,4 +96,20 @@ struct FrameWatch {
         return last && before && nowMs - last < 300 && last - before < 300;
     }
 };
+
+// 27.3-0.2.8. Whether programs wait for the internal disk. They and the disk's driver take turns then, no core is busy for long, and by the load
+// alone the clock goes down to its lowest, where each turn takes several times as long: 16 programs that wrote to one file got 23 MB/s, and
+// 84 with some cores kept busy (measured, 27.3-0.2.7). So a working disk counts like frames that are shown. FEW requests since the last
+// look, 8 to 20 ms ago: what the system writes now and then by itself does not count.
+struct DiskWatch {
+    static constexpr unsigned few = 4, holdMs = 100;
+    unsigned seen = 0, last = 0;
+    bool look(unsigned requests, unsigned nowMs)
+    {
+        const unsigned more = requests - seen;
+        seen = requests;
+        if (more >= few) last = nowMs ? nowMs : 1;
+        return last && nowMs - last < holdMs;
+    }
+};
 } // namespace surface6

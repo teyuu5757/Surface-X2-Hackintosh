@@ -44,6 +44,23 @@ int main() {
         // While frames are shown never below 3 GHz nor below the level of the start, on the mains.
         assert(a.run(0,50,true)>=3432 && a.run(0,3000,true)==3432);
     }
+    {
+        // 27.3-0.2.8: programs that wait for the disk, 8000 requests a second one after the other and no core busy for long: not below what frames
+        // get. It ends soon after, and what the system writes now and then, some every second or a few at once, changes nothing.
+        Plant a;DiskWatch d;unsigned asked=77;
+        const auto run=[&](unsigned eachTick,unsigned ms) {
+            unsigned least=~0u;
+            for (unsigned t=0;t<ms;t+=8) {asked+=eachTick;const unsigned got=a.run(150,8,d.look(asked,a.now));if (got<least) least=got;}
+            return least;
+        };
+        (void)d.look(asked,a.now);a.run(0,1000);
+        assert(run(0,500)<1200);
+        assert(run(64,24)>900 && run(64,3000)>=3432);
+        assert(run(0,600)<1200 && a.g.mhz[a.g.at]<1200);
+        for (unsigned i=0;i<20;i++) {assert(run(1,8)<1200 && run(0,992)<1200);assert(run(3,8)<1200 && run(0,992)<1200);}
+        // The counter goes round.
+        asked=~0u-10;(void)d.look(asked,a.now);a.run(0,400);assert(run(64,2000)>900 && a.g.mhz[a.g.at]>=3432);
+    }
     // Every steady load ends at a level that carries it, and stays.
     for (unsigned work=0;work<=4000;work+=25) {
         Plant a;const unsigned at=a.run(work,4000);

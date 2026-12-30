@@ -8,6 +8,116 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.2.8 (2026-12-31)
+
+It corrects small writes by many programs at once, which had become slower:
+
+- **The CPU's clock no longer drops to its lowest while the disk is busy.** The programs and the disk's driver wait for each other in turns, no core counts as busy, and so the clock went down to its lowest, where every step takes several times as long. A busy disk now counts like frames that are being shown: the clock does not go below the level of the start. About 0.1 s after the disk has stopped everything is as before. The few reads and writes of the system now and then do not count.
+- **Helper threads are no longer woken without need.** When one is awake and looks for work, no other is woken.
+- [measured] The reason (0.2.7, after the disk had rested, several programs writing 4 KiB anywhere in one file): 76, 32 and 23 MB/s with 1, 4 and 16 programs; 90, 86 and 84 MB/s with four cores kept busy. With a file for each program it was about 2700 MB/s, so the disk itself is not slow.
+- [inferred] The file system lets writes to one file go one at a time, so several programs that write to the same file are not faster than one.
+- [host] The driver's own lines that wake the helpers ran with real threads: 54,000 jobs, none forgotten, and the check for data races found none.
+
+**Results on the Surface**
+
+| Past the system's cache | 0.2.6 | 0.2.7 | 0.2.8 |
+| --- | ---: | ---: | ---: |
+| Random writes of 4 KiB in one file, 1 program | not measured | 76 MB/s | 112 MB/s |
+| The same, 4 programs | not measured | 32 MB/s | 107 MB/s |
+| The same, 16 programs | not measured | 23 MB/s | 101 MB/s |
+| Random writes after much reading and writing, 16 programs | 107–116 MB/s | 67–79 MB/s | 121–124 MB/s |
+| Written in order, 1 program, 8 MiB | 2140–2320 MB/s | 2780–2840 MB/s | 2869 MB/s |
+| Read in order, 1 program, 4 MiB | 3240–3420 MB/s | 3822 MB/s | 4695 MB/s |
+| Read in order, 4 programs, 1 MiB | 3710–3790 MB/s | 5530 MB/s | 6681 MB/s |
+| Random reads of 4 KiB, 1 program | 25–32 MB/s | 31–32 MB/s | 32 MB/s |
+| Random reads of 4 KiB, 32 programs | 315–331 MB/s | 416–460 MB/s | 383–433 MB/s |
+
+- [measured] It starts normally, and there was no error and no second try. Twice 2 GiB were written, read back and compared byte by byte: all the same.
+- [measured] After the disk has stopped, both groups of the CPU go down to 902 MHz again.
+- [measured] In the first minute after the start the same random writes (16 programs) gave only 70 MB/s, and 121 and 124 in the two runs after that. [inferred] The system was still busy then, and the disk had just been given several GB.
+
+**Not known yet:** how much more power it takes while the disk is busy.
+
+## 27.3-0.2.7 (2026-12-31)
+
+It brings the internal SSD closer to its own limit:
+
+- **Three helper threads copy the data and answer the system.** In 0.2.6 the driver's one thread did all of that, and it was the first to reach its limit, before the disk. Still only that one thread talks to the disk and decides the order; the helpers cannot reach the disk. For a single small request they are not called, for waking them takes longer than the copy.
+- **42 commands at once** instead of 15: 12 large ones of 128 KiB each and 30 small ones of 16 KiB, in the same 2 MiB as before.
+- The memory of a request is now made ready by whoever asks, and no longer by the driver's thread.
+- [measured] The reason: in 0.2.6, reading in order hardly got faster with more than 6 commands at once (6: 2902, 15: 3252, 48: 3242 MB/s). With commands of the same size, the system got more than 3700 MB/s when it asked for 1 MiB at a time, so the time was lost on our side.
+- [host] 241 rounds on the model of the disk pass, 24 of them with three real threads, and the check for data races found none. Six protections were taken out on purpose, and the tests noticed each one. On the emulated NVMe disk, with 42 commands at once, everything is right.
+- [host] The whole macOS under load on the emulated disk passed as well, with a clean file system.
+
+**Results on the Surface**
+
+| Past the system's cache | 0.2.4 | 0.2.6 | 0.2.7 |
+| --- | ---: | ---: | ---: |
+| Written in order, 1 program, 8 MiB | 965 MB/s | 2140–2320 MB/s | 2780–2840 MB/s |
+| Written in order, 4 programs, 1 MiB | not measured | 2822 MB/s | 5374 MB/s |
+| Read in order, 1 program, 4 MiB | 991 MB/s | 3240–3420 MB/s | 3822 MB/s |
+| Read in order, 4 programs, 1 MiB | 1035 MB/s | 3710–3790 MB/s | 5530 MB/s |
+| Read in order, 128 KiB, 15 at once | not measured | 3252 MB/s | 4889 MB/s |
+| Random reads of 4 KiB, 1 program | 31 MB/s | 25–32 MB/s | 31–32 MB/s |
+| Random reads of 4 KiB, 16 programs | 33 MB/s | 253–299 MB/s | 302–306 MB/s |
+| Random reads of 4 KiB, 32 programs | 30 MB/s | 315–331 MB/s | 416–460 MB/s |
+| Random writes of 4 KiB, 16 programs | 38 MB/s | 107–116 MB/s | 67–79 MB/s |
+
+- [measured] It starts normally, all 42 commands are in use, and there was no error and no second try. Before and after the measurements 2 GiB were written, read back and compared byte by byte: all the same.
+- [measured] Two figures are lower than with 0.2.6: random writes, and random reads by 48 programs at once (250 against 310 MB/s). The reason for the random writes was mainly the CPU's clock, see 0.2.8.
+- [upstream docs] A review measured about 5200 MB/s read and 4600 written for the PM9C1b of the same family (the 2280 one), so reading and writing in order are close to the limit of the disk itself.
+
+## 27.3-0.2.6 (2026-12-31)
+
+Only the way in which the disk's driver waits changes:
+
+- **It really stays on the processor while it waits for the disk.** 0.2.5 used the system's `IODelay(3)`, which on this machine puts the thread to sleep and wakes it again, some ten microseconds and more each time. Now it stays for the first 0.3 ms, and for 50 µs after a request has ended, for whoever waited for it usually asks for the next piece at once.
+- [measured] The reason: on 0.2.5 a single random read of 4 KiB took 150–180 µs, and 109–143 µs while two cores were kept awake.
+- [host] A test checks that the driver's thread never goes to sleep while commands are under way.
+- [host] The whole macOS under load on the emulated disk passed again.
+
+**Results on the Surface**
+
+| Past the system's cache | 0.2.4 | 0.2.5 | 0.2.6 |
+| --- | ---: | ---: | ---: |
+| 2 GiB written in order | 965 MB/s | 2830 MB/s | 2140–2320 MB/s |
+| Read in order, 1 program | 991 MB/s | 2460–3210 MB/s | 3240–3420 MB/s |
+| Read in order, 4 programs | 1035 MB/s | 3600–3920 MB/s | 3710–3790 MB/s |
+| Random reads of 4 KiB, 1 program | 31 MB/s | 23–28 MB/s | 25–32 MB/s |
+| Random reads of 4 KiB, 16 programs | 33 MB/s | 197–252 MB/s | 253–299 MB/s |
+| Random reads of 4 KiB, 32 programs | 30 MB/s | 240 MB/s | 315–331 MB/s |
+| Random writes of 4 KiB, 16 programs | 38 MB/s | 84–103 MB/s | 107–116 MB/s |
+
+- [measured] A single random read takes 129–131 µs again, as on 0.2.4; measured once more after the processor had gone down to a low clock, it was 162 µs.
+- [measured] It starts normally, with no error and no second try. 2 GiB written by 8 threads, read back and compared byte by byte: all the same.
+- [inferred] Writing in order is slower than in the one measurement of 0.2.5, perhaps because the earlier measurements had just written more than 30 GB, and the disk had not yet cleared its fast area. Not verified.
+
+## 27.3-0.2.5 (2026-12-31)
+
+The internal SSD gets faster:
+
+- **Up to 15 commands at once** instead of one at a time (`drivers/storage/NvmeDisk.h`, `DiskLanes.h`). Each has a place of 128 KiB of its own. The memory for the disk grows from 256 KiB to 2 MiB and is still one piece; if there is none that large, it is 7 commands or 1. Upstream sends one at a time as well; this part is our own.
+- **The checks for safety are the same:** every command still goes through one place, which still checks before a write that it is within our own three partitions. The disk can still reach nothing but this one piece of memory.
+- The order is kept: first come, first served; reads and writes of the same sectors are done one after the other; and when data has to be on the medium, everything before that ends first, and everything behind it waits.
+- [measured] Before the change, on the Surface: 991 MB/s read and 965 MB/s written in order; random reads of 4 KiB 31 MB/s with one program, and only 33 MB/s with 16. Copying 128 KiB takes about 9 µs, so the time was lost in waiting, not in the processor.
+- [host] The model of the disk ends commands late and out of order, with passing errors among them: in 24 rounds of 400 overlapping requests, the result is the same as if each had been done alone. Five protections were taken out on purpose, and the tests noticed each one.
+- [host] A whole macOS started from the emulated NVMe disk; six programs wrote at once, all was read back from the disk and compared, and the system shut down: every file is whole and the file system is clean. 3.0 GB were read, with 15 commands under way at once and no error.
+
+**Results on the Surface**
+
+| Past the system's cache | 0.2.4 | 0.2.5 |
+| --- | ---: | ---: |
+| 2 GiB written in order | 965 MB/s | 2830 MB/s |
+| Read in order, 1 program | 991 MB/s | 2460–3210 MB/s |
+| Read in order, 4 programs | 1035 MB/s | 3600–3920 MB/s |
+| Random reads of 4 KiB, 1 program | 31 MB/s | 23–28 MB/s |
+| Random reads of 4 KiB, 16 programs | 33 MB/s | 197–252 MB/s |
+| Random writes of 4 KiB, 16 programs | 38 MB/s | 84–103 MB/s |
+
+- [measured] It starts normally, all 15 commands are in use, and there was no error and no second try. 2 GiB written by 8 threads, read back and compared byte by byte, twice: all the same.
+- [measured] Random reads by a single program got slower: 150–180 µs instead of 131. The cause is the way of waiting, which 0.2.6 corrects.
+- [measured] A check of the file system in use found nothing wrong until it came to the encryption keys, where it stopped: `Device not configured`. [inferred] That needs Apple's security chip and has nothing to do with reading the disk.
+
 ## 27.3-0.2.4 (2026-12-31)
 
 It merges the work on the battery from the branch `surface-pro-x2e-next`:

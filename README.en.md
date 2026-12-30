@@ -26,7 +26,7 @@ This is a development project on one test machine, not something to install on a
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.2.4`: a charger is seen at once, the volume buttons work, and a picture that stands is shown at 30 Hz. Confirmed on the Surface on 2026-12-31 |
+| **Current version** | `27.3-0.2.8`: the internal SSD reads up to about 6.7 GB/s and writes 5.4 GB/s in sequence, a charger is seen at once, and the volume buttons work. Confirmed on the Surface on 2026-12-31 |
 
 > [!CAUTION]
 > `27.3-0.0.21` to `27.3-0.1.1` can suddenly restart when the GPU is kept busy for more than a second. Do not run SurfaceTurnip, games or anything else that keeps the GPU fully busy with them.
@@ -62,7 +62,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Battery and temperatures | Works | Charge level, full or not, capacity and cycles; a charger that comes or goes is seen within about half a second. With 2% left and no charger it shuts down in good order, which was tried in the emulator only. Battery life is not tested |
 | Wi-Fi | Works | Finds and joins networks, and connects by itself after the start. Long transfers are not tested |
 | Bluetooth | Partly | Receives the advertisements of nearby devices, and a search gets replies. Pairing is not tested |
-| Internal SSD | Works | The driver writes only to our own three partitions; the Windows partition is read-only. About 1–1.2 GB/s in sequence, random 4K reads about 26 MB/s. The disk itself can do more: the driver sends one command at a time |
+| Internal SSD | Works | The driver writes only to our own three partitions; the Windows partition is read-only. In sequence, one program reads about 4.7 and writes 2.9 GB/s, four together 6.7 and 5.4. Random 4K reads: about 30 MB/s for one program, 400 MB/s for 32 |
 | USB | Partly | The startup disk, and a mouse on a hub at the other port. A keyboard is recognised but not tested further |
 
 **Not working yet:** sleep and wake, the keyboard cover and its trackpad, automatic rotation, external displays, USB4, video decoding in hardware and the NPU.

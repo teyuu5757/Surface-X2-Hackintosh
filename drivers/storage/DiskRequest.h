@@ -24,6 +24,11 @@ struct DiskRequest {
     DiskRequest *next;
     uint64_t first, count;      // sectors
     unsigned kind;
+    bool through;               // to the medium itself
+    // While it is served (DiskLanes.h): the sectors given out, the first one that failed, those that are done; its pieces under way, and what
+    // went wrong, 0 nothing.
+    uint64_t sent, bad, good;
+    unsigned open, why;
     static constexpr Verdict judge(unsigned kind, uint64_t first, uint64_t count, uint64_t sectors, const DiskOwn &own)
     {
         if (kind == Flush) return Fine;
@@ -47,13 +52,14 @@ template<class T> struct DiskLine {
         return r;
     }
 };
-// What was asked and what came of it, for the journal.
+// What was asked and what came of it, for the journal. Several threads count.
 struct DiskCount {
-    unsigned reads, kib, writes, wrote, flushes, errors, refused, slowest;      // KIB read and WROTE; slowest in microseconds
+    unsigned reads, kib, writes, wrote, flushes, errors, refused, slowest, deepest, handed;     // KIB read and WROTE; slowest in microseconds; DEEPEST: commands at once; HANDED: jobs for helpers
+    static void add(unsigned &to, unsigned n = 1) { __atomic_add_fetch(&to, n, __ATOMIC_RELAXED); }
     bool same(const DiskCount &o) const
     {
         return reads == o.reads && kib == o.kib && writes == o.writes && wrote == o.wrote && flushes == o.flushes && errors == o.errors &&
-               refused == o.refused && slowest == o.slowest;
+               refused == o.refused && slowest == o.slowest && deepest == o.deepest;
     }
 };
 } // namespace surface6

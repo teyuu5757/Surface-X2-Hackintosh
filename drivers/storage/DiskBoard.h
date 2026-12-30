@@ -22,6 +22,7 @@ struct Piece {
     uint64_t at = 0;
     void allocate(unsigned bytes, uint64_t mask)
     {
+        OSSafeReleaseNULL(memory);
         memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
             IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), bytes, mask);
         if (!memory) return;
@@ -36,6 +37,7 @@ struct DiskBoard {
     Piece disk, smmu;
     void *buffer = nullptr, *tables = nullptr;
     uint64_t bufferAt = 0, tablesAt = 0;
+    unsigned big = 0, small = 0;        // how many lanes of each kind the buffer is for
     bool noted = true;          // each step has a note on the volume before it
     IOMemoryMap *writable[2]{};
     surface6::SmmuTurn *turns = nullptr;
@@ -103,10 +105,26 @@ struct DiskBoard {
     }
     static void pause(unsigned us) { us < 1000 ? IODelay(us) : IOSleep(us / 1000); }
     static uint64_t now() { return surface6::uptimeUs(); }
-    // The buffer's pages share one table of the last level: 256 KiB do not cross a multiple of 2 MiB.
+    // About a microsecond, without leaving the processor.
+    static void spin()
+    {
+        const uint64_t begin = now();
+        do __asm__ volatile("yield"); while (now() - begin < 1);
+    }
+    // The buffer's pages share one table of the last level: it does not cross a multiple of 2 MiB, for it begins at a multiple of a power of two
+    // that it fits in. In a memory without so large a piece it is a smaller one, with fewer lanes; the last is that of 27.3-0.2.4.
     void allocate()
     {
-        disk.allocate(surface6::NvmeDisk<DiskBoard, surface6::NvmeMap>::bytes, 0x000000fffffc0000ULL);
+        static constexpr struct { unsigned big, small; uint64_t mask; } sizes[] = {{12, 30, 0x000000ffffe00000ULL}, {5, 22, 0x000000fffff00000ULL}, {1, 6, 0x000000fffffc0000ULL}};
+        for (const auto &s : sizes) {
+            using Disk = surface6::NvmeDisk<DiskBoard, surface6::NvmeMap>;
+            static_assert(Disk::fits(12, 30) && Disk::bytesFor(12, 30) <= 0x200000 && Disk::fits(5, 22) && Disk::bytesFor(5, 22) <= 0x100000 &&
+                          Disk::fits(1, 6) && Disk::bytesFor(1, 6) <= 0x40000, "each within its power of two");
+            disk.allocate(Disk::bytesFor(s.big, s.small), s.mask);
+            big = s.big;
+            small = s.small;
+            if (disk.data) break;
+        }
         smmu.allocate(surface6::NvmeStream<DiskBoard>::bytes, 0x000000ffffffc000ULL);
         if (!disk.data || !smmu.data) return;
         buffer = disk.data; bufferAt = disk.at;

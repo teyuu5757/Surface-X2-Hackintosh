@@ -15,6 +15,7 @@ READER = (ROOT / "drivers/storage/NvmeDisk.h").read_text()
 STREAM = (ROOT / "drivers/storage/NvmeStream.h").read_text()
 DRIVER = (ROOT / "drivers/storage/SurfaceNVMe.cpp").read_text()
 BOARD = (ROOT / "drivers/storage/DiskBoard.h").read_text()
+LANES = (ROOT / "drivers/storage/DiskLanes.h").read_text()
 WIFI = (ROOT / "drivers/wifi/WifiBoard.h").read_text()
 
 
@@ -40,9 +41,12 @@ class Storage(unittest.TestCase):
                       "command == CreateSubmission || command == CreateCompletion || command == Identify;", text)
         self.assertEqual(len(re.findall(r"io\.set\(A::Registers, 0x1000", text)), 2)        # its bell, and that of the answers
         self.assertEqual(len(re.findall(r"what \| number << 16", text)), 1)
-        body = text[text.index("unsigned ask("):text.index("unsigned fetch(")]
+        body = text[text.index("unsigned send("):text.index("bool answered(")]
         order = [body.index(w) for w in ("if (!allowed(q, what, own.count)", "if (q && what == Write && !own.holds(uint64_t(b) << 32 | a, (c & 0xffff) + 1)) return Refused;", "io.set(")]
         self.assertEqual(order, sorted(order))
+        # The bell for commands is in SEND alone, and SEND is called in two places: for the start, and for a lane.
+        self.assertEqual(body.count("io.set("), 1)
+        self.assertEqual(re.findall(r"return send\(|= send\(", text), ["return send(", "= send("])
         # OWN is filled in one place, from the disk's table after both its sums were right, and emptied unless everything about it was.
         self.assertEqual(len(re.findall(r"own\.part\[", text)), 1)
         self.assertEqual(len(re.findall(r"\bown = ", text)), 1)
@@ -50,8 +54,12 @@ class Storage(unittest.TestCase):
         order = [table.index(w) for w in ("crc(p, size, 16) != word(p + 16)", "crc(at(dataAt), total) != want", "ownedWhy = owned(", "if (ownedWhy) own = {};")]
         self.assertEqual(order, sorted(order))
         asked = re.findall(r"(?:ask|fetch)\((\d), (\w+),", text)
-        self.assertEqual(sorted(set(asked)), [("0", "CreateCompletion"), ("0", "CreateSubmission"), ("0", "Identify"), ("1", "Read"), ("1", "what")])
-        self.assertEqual(sorted(re.findall(r"(?:data|tried)\((\w+), (?:lba|0)", text)), ["Flush", "Read", "Write"])
+        self.assertEqual(sorted(set(asked)), [("0", "CreateCompletion"), ("0", "CreateSubmission"), ("0", "Identify"), ("1", "Read")])
+        self.assertEqual(re.findall(r"alone\((\w+), (?:lba|0)", text), ["Read", "Write", "Flush"])
+        # What the system asks for goes through BEGIN of the reader, for one of these three.
+        self.assertEqual(sorted(set(re.findall(r"Reader::(Read|Write|Flush|Identify|Create\w+)", code(LANES)))), ["Flush", "Read", "Write"])
+        self.assertIn("(what != Read && what != Write && what != Flush)) return Refused;", text)
+        self.assertEqual(len(re.findall(r"reader\.begin\(", code(LANES))), 2)
         # The driver has no other way to the disk, and refuses before the queue what is not ours.
         driver = code(DRIVER)
         self.assertIn("reportWriteProtection(bool *is) override { *is = !writes;", driver)
@@ -74,10 +82,39 @@ class Storage(unittest.TestCase):
         self.assertLess(order.index("if (!why && Map::fenced) why = apart()"), order.index("why = talk()"))
         self.assertIn("static constexpr bool fenced = true;", text)
         self.assertIn('#if M5_PORT != 2\n#error "only for the emulator"', (ROOT / "tests/storage/VirtBoard.h").read_text())
-        self.assertIn("const unsigned rc = stream.set(Map::who, pages);\n        io.given(!rc);\n        if (rc) return Table;", text)
+        self.assertIn("const unsigned rc = stream.set(Map::who, extent() / page);\n        io.given(!rc);\n        if (rc) return Table;", text)
         # Registers of the controller that are written: its control word, its first queues, the bells.
         self.assertEqual(sorted(set(re.findall(r"io\.set\(A::(\w+), (0x\w+)", text))),
                          [("Registers", a) for a in ("0x1000", "0x14", "0x24", "0x28", "0x2c", "0x30", "0x34")])
+
+    def test_helpers(self):
+        """27.3-0.2.7: the threads that help copy and answer. None of them can reach the disk: one thread decides and talks to it."""
+        driver, lanes = code(DRIVER), code(LANES)
+        help_ = driver[driver.index("void SurfaceNVMe::help()"):]
+        help_ = help_[:help_.index("\n}\n")]
+        self.assertIn("do lanes.run(j); while (crew.pull(j));", help_)
+        for word in ("reader", "lanes.step", "board.set", "line."):
+            self.assertNotIn(word, help_)
+        run = lanes[lanes.index("void run(const Job &j)"):]
+        run = run[:run.index("\n    }\n")]
+        self.assertNotIn("reader", run)
+        # Counted as asleep before the last look for a job, with the lock held.
+        order = [help_.index(w) for w in ("IOLockLock(bench)", "count(sleepers, 1)", "if (crew.empty()) IOLockSleep(bench")]
+        self.assertEqual(order, sorted(order))
+        # Those lines themselves, with real threads.
+        hand = driver[driver.index("bool SurfaceNVMe::hand("):]
+        hand = hand[:hand.index("\n}\n")]
+        with tempfile.TemporaryDirectory() as work:
+            Path(work, "helpers.inc").write_text(f"{hand}\n}}\n{help_}\n}}\n")
+            for name, check in (("a", "-fsanitize=address,undefined"), ("t", "-fsanitize=thread")):
+                subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", check, "-I", work,
+                                str(Path(__file__).with_name("helpers.cpp")), "-o", f"{work}/{name}"], check=True)
+                print(subprocess.run([f"{work}/{name}"], check=True, timeout=60, capture_output=True, text=True).stdout, end="")
+        # The memory of a request is made ready by who asks, not by the thread that would have to bring it.
+        ask = driver[driver.index("IOReturn SurfaceNVMeDisk::doAsyncReadWrite"):driver.index("IOReturn SurfaceNVMeDisk::doSynchronize")]
+        self.assertLess(ask.index("buffer->prepare()"), ask.index("driver->ask(r)"))
+        self.assertEqual(driver.count("->prepare()"), 1)
+        self.assertEqual(driver.count("->complete()"), 1)
 
     def test_from_here(self):
         """When the system comes from this disk, nothing waits for another one: not the disk's driver, not the ports, not the others."""
@@ -92,7 +129,10 @@ class Storage(unittest.TestCase):
         self.assertIn("if (!powered(input) && startsFromDisk()) return false;", usb)
         self.assertLess(usb.index("if (!powered(input) && startsFromDisk())"), usb.index("state.cap = regs[0];"))
         # The last word to the disk comes after every request that is in the line.
-        self.assertIn("const bool end = closing && !r;", DRIVER)
+        self.assertIn("Wait::how(!lanes.idle(), surface6::uptimeUs() - moved)", DRIVER)
+        # It sleeps only when nothing is under way, and only then does it look whether the system ends.
+        self.assertLess(DRIVER.index("else if (how != Wait::Sleep)"), DRIVER.index("IOLockSleepDeadline(lock, &line"))
+        self.assertIn("end = closing && !line.head;", DRIVER)
 
     def test_tags(self):
         """The tag of the disk's table cannot be the Wi-Fi card's: each looks for a free one among 32, and these do not meet."""
@@ -144,7 +184,12 @@ class Storage(unittest.TestCase):
         self.assertEqual(report.decode("Surface M61 diskend why=18 place=7 answers=0 answer=0 slowest=0 stopped=2 holds=0 ms=2007 at=9500")[1]["reason"], "no-answer")
         self.assertEqual(report.decode("Surface M61 diskend why=27 place=3 answers=0 answer=0 slowest=0 stopped=0 holds=0 ms=0 at=1")[1]["reason"], "last-start-ended-here")
         self.assertEqual(report.decode("Surface M61 diskown why=0 parts=3 root=1")[1]["written"], "ours")
-        self.assertEqual(report.decode("Surface M61 diskio reads=1 kib=2 writes=3 wrote=4 flushes=5 errors=0 refused=0 again=0 slowest=9 why=0 at=1")[1]["wrote"], 4)
+        self.assertEqual(report.decode("Surface M61 diskio reads=1 kib=2 writes=3 wrote=4 flushes=5 errors=0 refused=0 again=0 slowest=9 lanes=42 deepest=12 handed=7 why=0 at=1")[1]["handed"], 7)
+        six = report.decode("Surface M61 diskio reads=1 kib=2 writes=3 wrote=4 flushes=5 errors=0 refused=0 again=0 slowest=9 lanes=15 deepest=12 why=0 at=1")[1]
+        self.assertEqual((six["lanes"], "handed" in six), (15, False))
+        # As it was before 27.3-0.2.5, with one command at a time.
+        old = report.decode("Surface M61 diskio reads=1 kib=2 writes=3 wrote=4 flushes=5 errors=0 refused=0 again=0 slowest=9 why=0 at=1")[1]
+        self.assertEqual((old["wrote"], "lanes" in old), (4, False))
         own = re.search(r"enum Own : unsigned \{([^}]*)\}", READER)[1].split(",")
         self.assertEqual(len(report.DISK_OWN), len(own))
         self.assertEqual(len(report.DISK_TYPE), 10)

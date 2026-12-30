@@ -3,9 +3,11 @@
 // written (NvmeDisk.h, OWNED), and the system can start from it. Everything else on it can only be read: DiskRequest.h refuses a request to
 // write there, and NvmeDisk.h, behind it, does not send one.
 //
-// After Guoguang's X1ENVMeBlock.cpp (eaa3489, MIT, third_party/snapdragon-hackintosh/stage1-kc/native-nvme): one command at a time, and what
-// is read or written is copied through one buffer; a request to synchronize becomes the disk's Flush; it appears after the system's BSD part
-// has started. Different here: a thread of its own serves the requests, because the one that asks may ask again from inside the answer.
+// After Guoguang's X1ENVMeBlock.cpp (eaa3489, MIT, third_party/snapdragon-hackintosh/stage1-kc/native-nvme): what is read or written is copied
+// through one buffer; a request to synchronize becomes the disk's Flush; it appears after the system's BSD part has started. Different here: a
+// thread of its own serves the requests, because the one that asks may ask again from inside the answer; and since 27.3-0.2.5 many
+// commands are under way at once (DiskLanes.h), where upstream has one; and since 27.3-0.2.7 three more threads help with copying and with the
+// answers. They never talk to the disk.
 //
 // Two ways to start. When the system comes from the external disk, this one begins as soon as there is a volume to write notes on, before
 // the Wi-Fi card makes its table (platform/Shared.h, SmmuTurn): a step that resets the machine is on the volume, and the next start leaves
@@ -22,10 +24,11 @@
 #include <IOKit/storage/IOBlockStorageDevice.h>
 #include <IOKit/storage/IOStorageDeviceCharacteristics.h>
 #include <IOKit/storage/IOStorageProtocolCharacteristics.h>
+#include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
-#include "DiskRequest.h"
+#include "DiskLanes.h"
 #if M5_PORT == 3
 #include "DiskBoard.h"
 #elif M5_PORT == 2
@@ -38,12 +41,13 @@ class SurfaceNVMe;
 namespace {
 // Behind the reader's own reasons.
 enum : unsigned { NoLoader = Reader::Reasons, NoVolume, NoNote, LastStart, NotShown };
-static_assert(Reader::bytes <= 256 * 1024, "the buffer's alignment");
+static_assert(Reader::bytes <= 2048 * 1024, "one table of the last level");
 struct Request : surface6::DiskRequest {
     IOMemoryDescriptor *buffer;
     IOStorageCompletion completion;
     IOReturn result;
-    bool through, waits, over;      // to the medium itself; somebody sleeps until it is OVER
+    uint64_t begun;
+    bool waits, finished;           // somebody sleeps until it is FINISHED
 };
 // Requests that need no new memory: the system may be writing memory out because it has none left.
 constexpr unsigned spares = 256;
@@ -94,13 +98,24 @@ public:
     void refuse();
     IOReturn flush();
     const surface6::DiskOwn &own() const { return reader.own; }
+    using Lanes = surface6::DiskLanes<Request, Reader, SurfaceNVMe>;
+    void done(Request *r);
+    // For DiskLanes.h: the first three on this driver's thread alone, which is the only one that talks to the disk.
+    Request *pull();
+    bool prepare(Request &r);
+    bool hand(const Lanes::Job &j);
+    bool put(Request &r, uint64_t sector, unsigned lane, unsigned n);
+    bool take(Request &r, uint64_t sector, unsigned lane, unsigned n);
+    void over(Request &r);
 private:
+    static constexpr unsigned most = 3;         // helpers
+    uint8_t *data(unsigned lane) const { return static_cast<uint8_t *>(board.buffer) + reader.dataOf(lane); }
+    void hire();
+    void help();
     void expect();
     unsigned wait();
     void tell(unsigned why, unsigned ms);
     bool publish();
-    void serve(Request &r);
-    void done(Request *r);
     void loop();
     static IOReturn ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t);
     DiskLog platform{};
@@ -110,6 +125,11 @@ private:
     IOLock *lock;
     surface6::DiskLine<Request> line{};
     surface6::DiskCount count{};
+    Lanes lanes{reader, *this};
+    surface6::DiskCrew<Lanes::Job, 128> crew{};
+    IOLock *bench;              // where helpers without a job sleep
+    unsigned helpers, sleepers, lookers;    // LOOKERS: awake and without a job
+    unsigned *asked;            // for the processor's clock (drivers/cpu/CpuScale.h)
     SurfaceNVMeDisk *disk;
     Request *spare, *unused;
     bool shown, closing, closed, root;
@@ -138,6 +158,7 @@ void SurfaceNVMe::expect()
     auto *shared = board.turns ? nullptr : platform.shared();
     if (!shared) return;
     board.turns = &shared->smmu;
+    asked = &shared->disk;
     __atomic_store_n(&board.turns->expected, 1u, __ATOMIC_RELEASE);
 }
 
@@ -236,6 +257,8 @@ IOReturn SurfaceNVMeDisk::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 fi
     r->through = attributes && attributes->options & kIOStorageOptionForceUnitAccess;
     r->buffer = buffer;
     if (completion) r->completion = *completion;
+    // Here and not on the driver's thread, for it may have to wait for memory that this very disk has to bring first.
+    if (const IOReturn rc = buffer->prepare()) { driver->done(r); return rc; }
     buffer->retain();
     driver->ask(r);
     return kIOReturnSuccess;
@@ -263,6 +286,7 @@ void SurfaceNVMe::done(Request *r)
 }
 void SurfaceNVMe::ask(Request *r)
 {
+    if (asked) __atomic_add_fetch(asked, 1, __ATOMIC_RELAXED);
     IOLockLock(lock);
     line.add(r);
     IOLockWakeup(lock, &line, true);
@@ -277,46 +301,105 @@ IOReturn SurfaceNVMe::flush()
     IOLockLock(lock);
     line.add(&r);
     IOLockWakeup(lock, &line, true);
-    while (!r.over) IOLockSleep(lock, &r, THREAD_UNINT);
+    while (!r.finished) IOLockSleep(lock, &r, THREAD_UNINT);
     IOLockUnlock(lock);
     return r.result;
 }
 
-// On this driver's thread alone, which is the only one that talks to the disk.
-void SurfaceNVMe::serve(Request &r)
+// The first of the line. It is looked at often while the disk works, hence without the lock as long as there is none.
+Request *SurfaceNVMe::pull()
 {
-    const uint64_t begin = surface6::uptimeUs();
-    auto kernel = [](unsigned rc) { return !rc ? kIOReturnSuccess : rc == Reader::Refused ? kIOReturnNotWritable : kIOReturnIOError; };
-    IOByteCount moved = 0;
-    if (r.kind == Request::Flush) {
-        r.result = closed ? kIOReturnOffline : kernel(reader.flush());
-        ++count.flushes;
-    } else {
-        const bool writes = r.kind == Request::Write;
-        const unsigned most = Reader::dataBytes / reader.sectorBytes;
-        auto *data = static_cast<uint8_t *>(board.buffer) + Reader::dataAt;
-        r.result = closed ? kIOReturnOffline : r.buffer->prepare();
-        if (!r.result) {
-            for (uint64_t at = r.first, left = r.count; left && !r.result;) {
-                const unsigned n = left < most ? unsigned(left) : most, size = n * reader.sectorBytes;
-                if (writes && r.buffer->readBytes(moved, data, size) != size) r.result = kIOReturnVMError;
-                else if ((r.result = kernel(writes ? reader.write(at, n, r.through) : reader.read(at, n)))) break;
-                else if (!writes && r.buffer->writeBytes(moved, data, size) != size) r.result = kIOReturnVMError;
-                else { at += n; left -= n; moved += size; }
-            }
-            r.buffer->complete();
+    if (!__atomic_load_n(&line.head, __ATOMIC_ACQUIRE)) return nullptr;
+    IOLockLock(lock);
+    Request *r = line.take();
+    IOLockUnlock(lock);
+    return r;
+}
+bool SurfaceNVMe::prepare(Request &r)
+{
+    r.begun = surface6::uptimeUs();
+    r.result = closed ? kIOReturnOffline : kIOReturnSuccess;
+    return !r.result;
+}
+// Gives a job to whoever of the helpers looks first, and wakes one if there are more jobs than helpers that look.
+bool SurfaceNVMe::hand(const Lanes::Job &j)
+{
+    if (!helpers || !crew.push(j)) return false;
+    if (__atomic_load_n(&sleepers, __ATOMIC_SEQ_CST) && crew.waiting() > __atomic_load_n(&lookers, __ATOMIC_SEQ_CST)) {
+        IOLockLock(bench);
+        IOLockWakeup(bench, &crew, true);
+        IOLockUnlock(bench);
+    }
+    return true;
+}
+void SurfaceNVMe::hire()
+{
+    crew.begin();
+    bench = IOLockAlloc();
+    for (unsigned i = 0; bench && i < most; ++i) {
+        thread_t t;
+        retain();
+        if (kernel_thread_start([](void *p, wait_result_t) { static_cast<SurfaceNVMe *>(p)->help(); }, this, &t) != KERN_SUCCESS) { release(); break; }
+        thread_deallocate(t);
+        ++helpers;
+    }
+}
+// One helper, for as long as the system runs. After a job it looks for the next one for a moment before it sleeps.
+void SurfaceNVMe::help()
+{
+    const auto count = [](unsigned &n, int by) { __atomic_add_fetch(&n, unsigned(by), __ATOMIC_SEQ_CST); };
+    count(lookers, 1);
+    for (uint64_t last = surface6::uptimeUs();;) {
+        Lanes::Job j;
+        if (crew.pull(j)) {
+            count(lookers, -1);
+            do lanes.run(j); while (crew.pull(j));
+            count(lookers, 1);
+            last = surface6::uptimeUs();
+            continue;
         }
-        ++(writes ? count.writes : count.reads);
-        (writes ? count.wrote : count.kib) += unsigned(moved >> 10);
+        if (surface6::uptimeUs() - last < 100) { board.spin(); continue; }
+        IOLockLock(bench);
+        count(lookers, -1);
+        // Counted before the last look: whoever hands out a job after that look sees that somebody sleeps, and waits for the lock.
+        count(sleepers, 1);
+        if (crew.empty()) IOLockSleep(bench, &crew, THREAD_UNINT);
+        count(sleepers, -1);
+        count(lookers, 1);
+        IOLockUnlock(bench);
+        last = surface6::uptimeUs();
+    }
+}
+bool SurfaceNVMe::put(Request &r, uint64_t sector, unsigned lane, unsigned n)
+{
+    const IOByteCount size = n * reader.sectorBytes;
+    return r.buffer->readBytes(sector * reader.sectorBytes, data(lane), size) == size;
+}
+bool SurfaceNVMe::take(Request &r, uint64_t sector, unsigned lane, unsigned n)
+{
+    const IOByteCount size = n * reader.sectorBytes;
+    return r.buffer->writeBytes(sector * reader.sectorBytes, data(lane), size) == size;
+}
+void SurfaceNVMe::over(Request &r)
+{
+    if (!r.result && r.why) r.result = r.why == Lanes::Memory ? kIOReturnVMError : r.why == Reader::Refused ? kIOReturnNotWritable : kIOReturnIOError;
+    const IOByteCount moved = r.kind == Request::Flush ? 0 : r.good * reader.sectorBytes;
+    using Count = surface6::DiskCount;
+    if (r.kind == Request::Flush) Count::add(count.flushes);
+    else {
+        r.buffer->complete();
+        const bool writes = r.kind == Request::Write;
+        Count::add(writes ? count.writes : count.reads);
+        Count::add(writes ? count.wrote : count.kib, unsigned(moved >> 10));
         r.buffer->release();
     }
-    const unsigned us = unsigned(surface6::uptimeUs() - begin);
-    if (r.result) ++count.errors;
-    if (us > count.slowest) count.slowest = us;
+    const unsigned us = unsigned(surface6::uptimeUs() - r.begun);
+    if (r.result) Count::add(count.errors);
+    if (us > __atomic_load_n(&count.slowest, __ATOMIC_RELAXED)) __atomic_store_n(&count.slowest, us, __ATOMIC_RELAXED);
     if (!r.waits) { IOStorage::complete(&r.completion, r.result, moved); return done(&r); }
     // The memory of this one belongs to who waits, and is gone as soon as the lock is free.
     IOLockLock(lock);
-    r.over = true;
+    r.finished = true;
     IOLockWakeup(lock, &r, true);
     IOLockUnlock(lock);
 }
@@ -340,25 +423,36 @@ void SurfaceNVMe::loop()
     surface6::DiskCount said{};
     const uint64_t begin = surface6::uptimeUs();
     uint64_t next = begin + 10000000;
+    uint64_t moved = begin;         // when something last went to the disk or came back
     for (bool noted = false;;) {
-        IOLockLock(lock);
-        if (!line.head && (!closing || closed)) {
-            AbsoluteTime until;
-            clock_interval_to_deadline(1000, kMillisecondScale, &until);
-            IOLockSleepDeadline(lock, &line, until, THREAD_UNINT);
+        using Wait = surface6::DiskWait;
+        const bool busy = lanes.step();
+        const auto how = Wait::how(!lanes.idle(), surface6::uptimeUs() - moved);
+        bool end = false;
+        if (busy) moved = surface6::uptimeUs();
+        else if (how == Wait::Spin) board.spin();
+        else if (how != Wait::Sleep) board.pause(how == Wait::Delay ? 20 : 1000);
+        else {
+            IOLockLock(lock);
+            if (!line.head && (!closing || closed)) {
+                AbsoluteTime until;
+                clock_interval_to_deadline(1000, kMillisecondScale, &until);
+                IOLockSleepDeadline(lock, &line, until, THREAD_UNINT);
+            }
+            end = closing && !line.head;        // first whatever is still in the line
+            IOLockUnlock(lock);
+            moved = surface6::uptimeUs();
         }
-        Request *r = line.take();
-        const bool end = closing && !r;     // first whatever is still in the line
-        IOLockUnlock(lock);
-        if (r) serve(*r);
+        count.deepest = lanes.deepest;
+        count.handed = lanes.handed;
         const uint64_t now = surface6::uptimeUs();
         // Twenty seconds with the disk in the system: the next start may have it, too.
         if (!root && !noted && shown && now - begin > 20000000 && !reader.why) { noted = true; (void)surface6::DataNote::write(diskNote, "ok"); }
         if ((now > next && (!shown || !count.same(said))) || (end && !closed)) {
             said = count;
             next = now + 60000000;
-            log.line("Surface M61 diskio reads=%u kib=%u writes=%u wrote=%u flushes=%u errors=%u refused=%u again=%u slowest=%u why=%u at=%u\n",
-                     said.reads, said.kib, said.writes, said.wrote, said.flushes, said.errors, said.refused, reader.again, said.slowest,
+            log.line("Surface M61 diskio reads=%u kib=%u writes=%u wrote=%u flushes=%u errors=%u refused=%u again=%u slowest=%u lanes=%u deepest=%u handed=%u why=%u at=%u\n",
+                     said.reads, said.kib, said.writes, said.wrote, said.flushes, said.errors, said.refused, reader.again, said.slowest, board.big + board.small, said.deepest, said.handed,
                      reader.why || shown ? reader.why : unsigned(NotShown), unsigned(now / 1000));
         }
         if (end && !closed) { if (shown && reader.own.count) (void)reader.flush(); reader.close(); __atomic_store_n(&closed, true, __ATOMIC_RELEASE); }
@@ -393,6 +487,7 @@ void SurfaceNVMe::run()
     // Only the ones with priority hear of the end (IOPMrootDomain::handlePlatformHaltRestart). Until 27.3-0.1.6 this was the other kind, and the
     // disk was never told.
     if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceNVMe::ending, this, nullptr);
+    hire();
     shown = publish();
     loop();
 }

@@ -20,6 +20,8 @@
                                               restart (the old way), fault and return (the firmware's call crashes, or comes back: off all the same).
                                               empty: the kernel ends the system by itself, as with an empty battery (platform/EndNow.h), while a
                                               program still writes; then the file system has to be clean.
+                                              load: 27.3-0.2.5, six programs write at once, all is read back from the disk and compared, and then as
+                                              with empty.
                                               Works on a copy of the disk with the present start files
 
 "Windows" is a small program in the places where Windows has its boot manager. kernel, loader: scripts/release/virt.sh."""
@@ -655,7 +657,18 @@ class Off:
 X2_AREA = 64 * 4096         # behind the record's pages
 
 
+LOAD = f"""cd /; for i in 1 2 3 4 5 6; do (dd if=/dev/urandom of=/{MARK}.$i bs=262144 count=48; shasum -a 256 /{MARK}.$i >/{MARK}.$i.txt) & done; wait
+sync; /usr/sbin/purge
+for i in 1 2 3 4 5 6; do shasum -a 256 -c /{MARK}.$i.txt >/{MARK}.$i.again 2>&1 & done; wait
+cat /{MARK}.?.again >/{MARK}.txt
+dd if=/dev/urandom of=/{MARK} bs=1048576 count=16; shasum -a 256 /{MARK} >>/{MARK}.txt
+/usr/sbin/sysctl debug.surface_end=1 >>/{MARK}.txt 2>&1
+while :; do date >>/{MARK}.txt; done
+"""
+
+
 def off(work, how):
+    load, how = how == "load", "empty" if how == "load" else how
     facts, disk = json.loads((work / "facts.json").read_text()), work / f"off-{how}"
     shutil.rmtree(disk, ignore_errors=True)
     disk.mkdir(mode=0o700)
@@ -670,7 +683,7 @@ def off(work, how):
 shasum -a 256 /{MARK} >/{MARK}.txt
 /usr/sbin/sysctl debug.surface_end=1 >>/{MARK}.txt 2>&1
 while :; do date >>/{MARK}.txt; done
-""" if how == "empty" else f"sleep 5; sync; /sbin/shutdown -{'r' if how == 'restart' else 'h'} now")
+""" if how == "empty" and not load else LOAD if load else f"sleep 5; sync; /sbin/shutdown -{'r' if how == 'restart' else 'h'} now")
         room = Path(tempfile.mkdtemp())
         with emptied(disk / "nvme.img", 2048):
             whole_system(disk, "off", False, Off(how, room, work / f"off-{how}-console.log"), 1800, more=("-no-reboot",))
@@ -685,12 +698,17 @@ while :; do date >>/{MARK}.txt; done
             with data_volume(disk / "nvme.img", "readOnly") as data:
                 said = (data / f"{MARK}.txt").read_text()
                 assert hashlib.sha256((data / MARK).read_bytes()).hexdigest() in said and "surface_end" in said, "what was written last is not there: " + said[:300]
+                if load:
+                    assert said.count(": OK") == 6, "read back as something else: " + said[:400]
+                    for i in range(1, 7):
+                        assert hashlib.sha256((data / f"{MARK}.{i}").read_bytes()).hexdigest() in (data / f"{MARK}.{i}.txt").read_text(), i
+                    print("  six files written at once, read back from the disk and compared, there and here", flush=True)
                 print(f"  the file is whole, and {len(said.splitlines()) - 2} lines were written until the program was ended", flush=True)
     finally:
         if (disk / "off.log").exists():
             shutil.copyfile(disk / "off.log", work / f"off-{how}.log")
         shutil.rmtree(disk, ignore_errors=True)
-    print(f"PASS {how}", flush=True)
+    print(f"PASS {'load' if load else how}", flush=True)
 
 
 if __name__ == "__main__":

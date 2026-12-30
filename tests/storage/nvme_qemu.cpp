@@ -33,7 +33,7 @@ struct Here {
     static constexpr bool fenced = true;
     static uint64_t bar(unsigned lo, unsigned) { return lo & ~15u; }
 };
-constexpr unsigned apart = 262144;
+constexpr unsigned apart = 2097152;
 alignas(apart) static uint8_t buffer[2 * apart];
 alignas(16384) static uint64_t tables[4096], shared[2048], card[2048];
 alignas(4096) static uint64_t directory[512], commands[512], events[512];
@@ -42,6 +42,7 @@ struct Board {
     void *buffer = ::buffer, *tables = ::tables;
     uint64_t bufferAt = uint64_t(::buffer), tablesAt = uint64_t(::tables);
     bool astray = false;
+    unsigned big = 12, small = 30;
     using A = DiskArea;
     static uint64_t place(A a)
     {
@@ -140,6 +141,40 @@ static unsigned round(unsigned number_, bool astray)
         }
         number("read first=", p.first); number(" count=", p.count); number(" piece=", p.piece); number(" rc=", rc); number(" crc=", ~x & 0xffffffff); say("\n");
     }
+    // 27.3-0.2.5. All big lanes at once, 4 MiB of what the runner has filled and of what it left empty: the sums of each piece, in whatever order they end.
+    if (!why) {
+        unsigned bad = 0, deep = 0, turned = 0, sums = 0;
+        const uint64_t from = 599990;
+        for (unsigned given = 0, back = 0, last = 0, of[12]; back < 32;) {
+            while (given < 32 && reader->under < 12) {
+                unsigned i = 0;
+                while (reader->begin(i, reader->Read, from + given * 256, 256)) if (++i == 12) { ++bad; break; }
+                if (i < 12) of[i] = given;
+                ++given;
+            }
+            if (reader->under > deep) deep = reader->under;
+            unsigned i, rc;
+            if (!reader->next(i, rc)) { io.pause(5); continue; }
+            ++back;
+            bad += rc != 0;
+            turned += of[i] < last;
+            last = of[i];
+            unsigned x = ~0u;
+            const uint8_t *b = static_cast<uint8_t *>(io.buffer) + reader->dataOf(i);
+            for (unsigned k = 0; k < 131072; ++k) { x ^= b[k]; for (unsigned n = 0; n < 8; ++n) x = x >> 1 ^ (0xedb88320u & (0u - (x & 1))); }
+            sums ^= ~x * (2 * of[i] + 1);
+        }
+        // The small ones: the same sectors again, 16 KiB each, against what a big lane brings of them.
+        for (unsigned k = 0; k < 30; ++k) bad += reader->begin(12 + k, reader->Read, from + k * 32, 32) != 0;
+        if (reader->under == 30) deep += 30;
+        for (unsigned i, rc; reader->under;) { if (reader->next(i, rc)) bad += rc != 0; else io.pause(5); }
+        for (unsigned k = 0; k < 30; ++k) {
+            if (!(k % 8)) bad += reader->read(from + k * 32, 256) != 0;
+            const auto *x = static_cast<uint8_t *>(io.buffer) + reader->dataOf(12 + k), *y = static_cast<uint8_t *>(io.buffer) + reader->dataOf(0) + k % 8 * 16384;
+            for (unsigned n = 0; n < 16384; ++n) bad += x[n] != y[n];
+        }
+        number("lanes bad=", bad); number(" deep=", deep); number(" turned=", turned); number(" sums=", sums & 0xffffffff); number(" events=", r.events); say("\n");
+    }
     // Our own partitions: written, on the medium, and read back; one sector further on either side and everything of Windows is refused.
     if (!why && number_ == 1) {
         number("own why=", r.ownedWhy); number(" parts=", r.own.count);
@@ -156,6 +191,26 @@ static unsigned round(unsigned number_, bool astray)
                 for (unsigned i = 0; i < n * 512; ++i) b[i] = 0;
                 bad += reader->read(lba, n) != 0;
                 for (unsigned i = 0; i < n * 512; ++i) sum += b[i] != uint8_t(i * 7 + (i >> 9) + lba + k);
+            }
+            // The same from all lanes at once, big and small, behind its first sectors, and back, each into another lane of its kind.
+            const auto place = [&](unsigned i) { return first + 1024 + (i < 12 ? i * 256 : 12 * 256 + (i - 12) * 32); };
+            const auto other = [](unsigned i) { return i < 12 ? 11 - i : 12 + 41 - i; };
+            for (unsigned i = 0; i < 42; ++i) {
+                auto *d = static_cast<uint8_t *>(io.buffer) + reader->dataOf(i);
+                for (unsigned x = 0; x < reader->roomOf(i); ++x) d[x] = uint8_t(x * 11 + (x >> 9) + i * 3 + k);
+                bad += reader->begin(i, reader->Write, place(i), reader->roomOf(i) / 512) != 0;
+            }
+            for (unsigned i, rc; reader->under;) { if (reader->next(i, rc)) bad += rc != 0; else io.pause(5); }
+            for (unsigned i = 0; i < 42; ++i) {
+                auto *d = static_cast<uint8_t *>(io.buffer) + reader->dataOf(i);
+                for (unsigned x = 0; x < reader->roomOf(i); x += 8) *reinterpret_cast<uint64_t *>(d + x) = 0;
+                bad += reader->begin(i, reader->Read, place(other(i)), reader->roomOf(i) / 512) != 0;
+            }
+            for (unsigned i, rc; reader->under;) {
+                if (!reader->next(i, rc)) { io.pause(5); continue; }
+                bad += rc != 0;
+                auto *d = static_cast<uint8_t *>(io.buffer) + reader->dataOf(i);
+                for (unsigned x = 0; x < reader->roomOf(i); ++x) sum += d[x] != uint8_t(x * 11 + (x >> 9) + other(i) * 3 + k);
             }
             bad += reader->flush() != 0;
             // The three touch each other: across a border nothing is written, beyond the first and the last neither.

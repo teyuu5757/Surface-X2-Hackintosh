@@ -97,6 +97,7 @@ private:
     surface6::CpuGovernor governor[clusters]{};
     surface6::PowerLimit power{};
     surface6::FrameWatch frames{};
+    surface6::DiskWatch disk{};
     Heat heat[clusters]{};
     int celsius[clusters]{};
     Tally tally[clusters]{};
@@ -432,7 +433,8 @@ unsigned SurfaceCPU::govern()
         const unsigned now = uptimeMs(), passed = now - last;
         last = now;
         shownFrames = shared ? surface6::Shared::read(shared->frames) : 0;
-        const bool moving = frames.look(shownFrames, now);
+        const bool shows = frames.look(shownFrames, now), works = disk.look(shared ? surface6::Shared::read(shared->disk) : 0, now);
+        const bool moving = shows || works;
         power.look(shared);
         const bool warm = now - warmth >= 500;
         if (warm) warmth = now;

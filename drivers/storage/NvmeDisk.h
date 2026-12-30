@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // The disk inside the machine: how it is started and divided, and its sectors. ALLOWED is the whole list of commands that can reach the
-// disk, and every command passes it in one place, ASK. None of them erases or sets anything. One writes, and ASK lets it through only for
+// disk, and every command passes it in one place, SEND. None of them erases or sets anything. One writes, and SEND lets it through only for
 // sectors of our own three partitions, which OWNED has found in the disk's table. Without them the disk is only read.
 //
 // After Guoguang's X1ENVMeProbe.cpp (eaa3489, MIT, third_party/snapdragon-hackintosh/stage1-kc/native-nvme): the order of the start, the
@@ -11,10 +11,16 @@
 //   - the disk gets a table of its own for what it may reach in the memory (NvmeStream.h). Without it, in 27.3-0.1.3, its first access
 //     reset the machine;
 //   - every action of the start has a note on the volume before it, and answers are waited for in the memory, not at the disk's registers.
-// Since 27.3-0.1.5 the disk stays on and READ brings its sectors, always into the same 128 KiB, as upstream's X1ENVMeBlock.cpp does it. At
+// Since 27.3-0.1.5 the disk stays on and READ brings its sectors, up to 27.3-0.2.4 always into the same 128 KiB, as upstream's
+// X1ENVMeBlock.cpp does it. At
 // the end, or when it does not answer, the disk is told that it will be switched off, and may not reach the memory any more.
 // 27.3-0.1.6: WRITE and FLUSH, with a list of partitions as X1ENVMeBlock.cpp has it. There the partitions of Apple's types within a range of
 // sectors that is compiled in; here one of each of three types, of which one is this project's own, and no other partition over them.
+// 27.3-0.2.5: several commands at once, 15 at first. Until then there was one at a time, and the disk, which can do several times more, gave 1 GB/s
+// however many asked. The memory for the disk has a lane of 128 KiB for each command that is under way; it is 2 MiB instead of 256 KiB, and
+// everything else about it is as it was: one piece, one table in the SMMU, and nothing beside it can be reached.
+// 27.3-0.2.7: the same 2 MiB, divided into 12 lanes of 128 KiB and 30 of 16 KiB, for requests in order do not get faster with more than eight
+// commands, and small ones do.
 // Written from the NVMe Base Specification, UEFI's description of the GPT, Arm IHI 0070 (SMMUv3) and glymur.dtsi.
 #pragma once
 #include <stdint.h>
@@ -53,7 +59,7 @@ struct NvmeMap {
 // IO: open(area[, address]), get(area, at), get64(area, at), set(area, at, value), set16, table(pa, bytes, slot) of the firmware's tables or
 // null, buffer (memory for the disk: its address BUFFERAT, size BYTES), sync(offset, n) before the disk reads and before the processor
 // does, step(n) into the trail, turn() to have the SMMU's queue to itself and given(ok) when it is done with it, pause(us), now() in
-// microseconds; and what NvmeStream.h asks for.
+// microseconds; BIG and SMALL, how many lanes of each kind the buffer is for; and what NvmeStream.h asks for.
 // MAP: where things are. tests/storage/nvme_qemu.cpp has the one of an emulated machine.
 template<class IO, class Map = NvmeMap> struct NvmeDisk {
     enum Why : unsigned {
@@ -69,9 +75,15 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
         return queue ? command == Read || (writes && (command == Write || command == Flush))
                      : command == CreateSubmission || command == CreateCompletion || command == Identify;
     }
-    static constexpr unsigned page = 4096, entries = 16;
-    // 0-3 queues, 4 answers, 5 the list of the pages that follow, and 32 of them for what is read.
-    static constexpr unsigned listAt = 5 * page, dataAt = 6 * page, dataBytes = 32 * page, bytes = dataAt + dataBytes, pages = bytes / page;
+    static constexpr unsigned page = 4096, entries = 64;        // of each queue: a page of commands, and more than there are lanes
+    // Pages 0-3 queues, 4 answers, 5 for each lane the list of its pages but the first, and behind them the lanes, the big ones first.
+    static constexpr unsigned listAt = 5 * page, dataAt = 6 * page, dataBytes = 32 * page, smallBytes = 4 * page;
+    static constexpr unsigned bigList = 256, smallList = 32;    // bytes for 31 addresses, and for three
+    static constexpr unsigned lanes = 42;                       // the most of both kinds
+    static constexpr unsigned bytesFor(unsigned big, unsigned small) { return dataAt + big * dataBytes + small * smallBytes; }
+    static constexpr bool fits(unsigned big, unsigned small) { return big && big + small <= lanes && big * bigList + small * smallList <= page; }
+    static constexpr unsigned bytes = bytesFor(12, 30);
+    static_assert(fits(12, 30) && bytes <= 512 * page && lanes < entries, "one table of the last level, and a queue that is never full");
     static constexpr unsigned most = 128, kept = 16;
     // Microseconds for an answer. A disk may tidy up for long before it takes more data; Linux gives it as much.
     static constexpr unsigned waits[2] = {2000000, 30000000};
@@ -100,46 +112,118 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
         if (why && begun) finish();
         return why;
     }
-    // N sectors from LBA on, to or from DATAAT in the buffer. One call at a time: the caller sees to that. A disk that does not answer once
-    // is left alone for the rest of the start. THROUGH: written to the medium, not only to the disk's own memory.
-    unsigned read(uint64_t lba, unsigned n)
+    unsigned under = 0;                         // commands under way
+    unsigned laneCount() const { return io.big + io.small; }       // lanes there are
+    unsigned dataOf(unsigned i) const { return dataAt + (i < io.big ? i * dataBytes : io.big * dataBytes + (i - io.big) * smallBytes); }
+    unsigned roomOf(unsigned i) const { return i < io.big ? dataBytes : smallBytes; }
+    unsigned listOf(unsigned i) const { return listAt + (i < io.big ? i * bigList : io.big * bigList + (i - io.big) * smallList); }
+    unsigned extent() const { return bytesFor(io.big, io.small); }
+    // Gives the disk one command: N sectors from LBA on, to or from DATAOF(I) in the buffer, or Flush for all that was written and answered
+    // before. All calls come from one thread. THROUGH: written to the medium, not only to the disk's own memory. Lane I is taken until NEXT has
+    // given it back, unless this returns why the command was not sent.
+    unsigned begin(unsigned i, unsigned what, uint64_t lba = 0, unsigned n = 0, bool through = false)
     {
-        const unsigned rc = data(Read, lba, n);
-        if (!rc) io.sync(dataAt, n * sectorBytes);
-        return rc;
+        if (!ready()) return failure();
+        if (i >= laneCount() || lane[i].busy || (what != Read && what != Write && what != Flush)) return Refused;
+        if (what == Flush) n = 0;
+        else if (!n || n > roomOf(i) / sectorBytes || lba >= sectors || n > sectors - lba) return Address;
+        if (what == Write) io.sync(dataOf(i), n * sectorBytes);
+        auto &l = lane[i];
+        l = {};
+        l.what = what;
+        l.lba = lba;
+        l.sectors = n;
+        l.through = through && what == Write;
+        if (const unsigned rc = give(i)) return rc;
+        l.busy = true;
+        ++under;
+        return Fine;
     }
-    unsigned write(uint64_t lba, unsigned n, bool through = false)
+    // One that has ended: its lane and how. Not in the order in which they were begun. False: none at this moment. What was read is in the
+    // lane. An error that the disk does not call final (the bit DNR of its answer) is worth another try. A disk that does not answer once is
+    // left alone for the rest of the start, and all that was under way ends with that.
+    bool next(unsigned &i, unsigned &rc)
     {
-        if (n && n <= dataBytes / sectorBytes) io.sync(dataAt, n * sectorBytes);
-        return data(Write, lba, n, through ? 1u << 30 : 0);
+        for (;;) {
+            if (!under) return false;
+            if (!ready()) {
+                for (i = 0; !lane[i].busy; ++i) {}
+                rc = failure();
+                return free(i);
+            }
+            unsigned number = 0;
+            const bool came = answered(1, number);
+            const uint64_t now = io.now();
+            if (!came) return late(now) ? next(i, rc) : false;
+            for (i = 0; i < laneCount() && !(lane[i].busy && !lane[i].rests && lane[i].number == number); ++i) {}
+            if (i == laneCount()) { lost(Mixed); continue; }
+            auto &l = lane[i];
+            if (now - l.since > slowest) slowest = unsigned(now - l.since);
+            if (answer && !(answer >> 14 & 1) && l.tries < 3) {
+                ++again;
+                ++l.tries;
+                l.rests = true;
+                l.since = now;
+                continue;
+            }
+            rc = answer ? Failed : Fine;
+            if (!rc && l.what == Read) io.sync(dataOf(i), l.sectors * sectorBytes);
+            return free(i);
+        }
     }
-    // What was written before is on the medium.
-    unsigned flush() { return ready() ? tried(Flush, 0, 0, 0, 1) : failure(); }
+    // One command alone, in the first lane, and its end. Not while others are under way.
+    unsigned read(uint64_t lba, unsigned n) { return alone(Read, lba, n, false); }
+    unsigned write(uint64_t lba, unsigned n, bool through = false) { return alone(Write, lba, n, through); }
+    unsigned flush() { return alone(Flush, 0, 0, false); }
+    // Only when nothing is under way.
     void close() { if (begun) finish(); }
 
 private:
     using A = DiskArea;
-    struct Queue { unsigned submit, complete, tail = 0, head = 0, phase = 1; } queue[2]{{0, page}, {2 * page, 3 * page}};
+    // OPEN: sent and not answered yet.
+    struct Queue { unsigned submit, complete, tail = 0, head = 0, phase = 1, open = 0; } queue[2]{{0, page}, {2 * page, 3 * page}};
+    // RESTS: the disk has refused it for now, and it is sent again a little later. SINCE: when it was sent, or refused.
+    struct Lane { bool busy, rests, through; uint8_t tries; unsigned number, what, sectors; uint64_t lba, since; } lane[lanes]{};
     bool begun = false, alive = false;
     bool ready() const { return !why && alive; }
     unsigned failure() const { return why ? why : unsigned(Stuck); }
-    unsigned data(unsigned what, uint64_t lba, unsigned n, unsigned flags = 0)
+    unsigned give(unsigned i)
     {
-        if (!ready()) return failure();
-        if (!n || n > dataBytes / sectorBytes || lba >= sectors || n > sectors - lba) return Address;
-        return tried(what, unsigned(lba), unsigned(lba >> 32), (n - 1) | flags, (n * sectorBytes + page - 1) / page);
+        auto &l = lane[i];
+        const bool bare = l.what == Flush;
+        l.since = io.now();
+        return send(1, l.what, 1, dataOf(i), unsigned(l.lba), unsigned(l.lba >> 32), bare ? 0 : (l.sectors - 1) | (l.through ? 1u << 30 : 0),
+                    bare ? 1 : (l.sectors * sectorBytes + page - 1) / page, l.number);
     }
-    // An error that the disk does not call final (the bit DNR of its answer) is worth another try.
-    unsigned tried(unsigned what, unsigned a, unsigned b, unsigned c, unsigned n)
+    bool free(unsigned i) { lane[i].busy = false; --under; return true; }
+    void lost(unsigned reason) { why = reason; finish(); }
+    // Nothing has come: one that rested long enough is sent again. True: the disk is given up.
+    bool late(uint64_t now)
     {
-        unsigned rc = ask(1, what, 1, dataAt, a, b, c, n);
-        for (unsigned i = 0; rc == Failed && !(answer >> 14 & 1) && i < 3; ++i) {
-            ++again;
-            io.pause(10000);
-            rc = ask(1, what, 1, dataAt, a, b, c, n);
+        for (unsigned i = 0; i < laneCount(); ++i) {
+            auto &l = lane[i];
+            if (!l.busy) continue;
+            if (l.rests) {
+                if (now - l.since < 10000) continue;
+                l.rests = false;
+                if (give(i)) { lost(Stuck); return true; }      // cannot be: it was sent before
+            } else if (now - l.since > waits[1]) {
+                status = io.get(A::Registers, 0x1c);
+                lost(status == UINT32_MAX || status & 2 ? Stuck : Silent);
+                return true;
+            }
         }
-        if (rc == Stuck || rc == Silent || rc == Mixed) { why = rc; finish(); }
-        return rc;
+        return false;
+    }
+    unsigned alone(unsigned what, uint64_t lba, unsigned n, bool through)
+    {
+        if (under) return Refused;
+        if (const unsigned rc = begin(0, what, lba, n, through)) return rc;
+        const uint64_t begun_ = io.now();
+        for (unsigned i = 0, rc = 0;;) {
+            if (next(i, rc)) return rc;
+            io.pause(io.now() - begun_ < 2000 ? 20 : 1000);
+        }
     }
     unsigned id = 1, stride = 4, patience = 0, express = 0, eventLog = 0, eventsBefore = 0;
     uint64_t eventRing = 0;
@@ -243,7 +327,7 @@ private:
     // The disk's own table, while the disk is kept away from the memory.
     unsigned apart()
     {
-        if (!io.buffer || !io.bufferAt || io.bufferAt % page) return NoMemory;
+        if (!io.buffer || !io.bufferAt || io.bufferAt % page || !fits(io.big, io.small)) return NoMemory;
         for (unsigned i = 0; io.get(A::Disk, express + 8) & 1u << 21; ++i) {
             if (i == 100) return Pending;
             io.pause(1000);
@@ -251,7 +335,7 @@ private:
         if (!io.open(A::Smmu) || !io.open(A::Events)) return Mapping;
         if (!io.step(place = 3)) return Trail;
         if (!io.turn()) return Turn;
-        const unsigned rc = stream.set(Map::who, pages);
+        const unsigned rc = stream.set(Map::who, extent() / page);
         io.given(!rc);
         if (rc) return Table;
         const uint64_t ring = io.get64(A::Smmu, 0xa0);
@@ -277,7 +361,7 @@ private:
                 const uint64_t flags = e[1], where = e[2];
                 refusal = unsigned(e[0] & 255);
                 refusalFlags = unsigned(flags >> 31 & 1) | unsigned(flags >> 35 & 1) << 1 | unsigned(flags >> 39 & 1) << 2;
-                refusalOurs = where >= io.bufferAt && where < io.bufferAt + bytes;
+                refusalOurs = where >= io.bufferAt && where < io.bufferAt + extent();
             }
         }
     }
@@ -297,18 +381,24 @@ private:
     static unsigned word(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | unsigned(p[3]) << 24; }
     static uint64_t two(const uint8_t *p) { return word(p) | uint64_t(word(p + 4)) << 32; }
 
-    // The one way to the disk. TO: where in the buffer its answer goes, and in how many pages, or which queue is meant.
-    unsigned ask(unsigned q, unsigned what, unsigned space, unsigned to, unsigned a = 0, unsigned b = 0, unsigned c = 0, unsigned n = 1)
+    // The one way to the disk. TO: where in the buffer its answer goes, and in how many pages, or which queue is meant. NUMBER: by which the
+    // answer is known.
+    unsigned send(unsigned q, unsigned what, unsigned space, unsigned to, unsigned a, unsigned b, unsigned c, unsigned n, unsigned &number)
     {
-        if (!allowed(q, what, own.count) || to >= bytes || to % page || !n || (n > 1 && (to != dataAt || n > dataBytes / page))) return Refused;
+        if (!allowed(q, what, own.count) || to >= extent() || to % page || !n) return Refused;
+        // Several pages are one lane, from its first page on, and no more than it has.
+        unsigned mine = 0;
+        while (n > 1 && mine < laneCount() && dataOf(mine) != to) ++mine;
+        if (n > 1 && (mine == laneCount() || n > roomOf(mine) / page)) return Refused;
         // No more than the pages that go with it; and the last word about where is written: the sectors as they stand in the command.
         if (q && what != Flush && ((c & 0xffff) + 1) * sectorBytes > n * page) return Refused;
         if (q && what == Write && !own.holds(uint64_t(b) << 32 | a, (c & 0xffff) + 1)) return Refused;
         Queue &line = queue[q];
+        if (line.open >= entries - 1) return Refused;       // one more would look like none at all
         const uint64_t where = io.bufferAt + to;
-        const unsigned number = id++ & 0xffff;
+        number = id++ & 0xffff;
         // The second page, or the list of all but the first.
-        const uint64_t more = n < 2 ? 0 : n == 2 ? where + page : io.bufferAt + listAt;
+        const uint64_t more = n < 2 ? 0 : n == 2 ? where + page : io.bufferAt + listOf(mine);
         const bool bare = q && what == Flush;       // it has no data
         const uint32_t entry[16] = {what | number << 16, space, 0, 0, 0, 0, bare ? 0 : uint32_t(where), bare ? 0 : uint32_t(where >> 32),
                                     uint32_t(more), uint32_t(more >> 32), a, b, c, 0, 0, 0};
@@ -316,23 +406,39 @@ private:
         for (unsigned i = 0; i < 16; ++i) slot[i] = entry[i];
         io.sync(line.submit + 64 * line.tail, 64);
         line.tail = (line.tail + 1) % entries;
+        ++line.open;
         io.set(A::Registers, 0x1000 + 2 * q * stride, line.tail);
-        const uint64_t begin = io.now();
+        return Fine;
+    }
+    // The next answer in the queue, if there is one: NUMBER, and what it says in ANSWER.
+    bool answered(unsigned q, unsigned &number)
+    {
+        Queue &line = queue[q];
         const unsigned back = line.complete + 16 * line.head;
-        for (;;) {
-            io.sync(back, 16);
-            const unsigned last = word(at(back) + 12);
-            if ((last >> 16 & 1) == line.phase) {
-                const unsigned took = unsigned(io.now() - begin);
-                if (took > slowest) slowest = took;
-                ++answers;
-                line.head = (line.head + 1) % entries;
-                if (!line.head) line.phase ^= 1;
-                io.set(A::Registers, 0x1000 + (2 * q + 1) * stride, line.head);
-                answer = last >> 17;
-                return (last & 0xffff) != number ? Mixed : answer ? Failed : Fine;
-            }
+        io.sync(back, 16);
+        const unsigned last = word(at(back) + 12);
+        if ((last >> 16 & 1) != line.phase) return false;
+        ++answers;
+        if (line.open) --line.open;
+        line.head = (line.head + 1) % entries;
+        if (!line.head) line.phase ^= 1;
+        io.set(A::Registers, 0x1000 + (2 * q + 1) * stride, line.head);
+        answer = last >> 17;
+        number = last & 0xffff;
+        return true;
+    }
+    // One command and its answer, for the start, when nothing else is under way.
+    unsigned ask(unsigned q, unsigned what, unsigned space, unsigned to, unsigned a = 0, unsigned b = 0, unsigned c = 0, unsigned n = 1)
+    {
+        unsigned number = 0, came = 0;
+        if (const unsigned rc = send(q, what, space, to, a, b, c, n, number)) return rc;
+        for (const uint64_t begin = io.now();;) {
+            const bool there = answered(q, came);
             const uint64_t waited = io.now() - begin;
+            if (there) {
+                if (waited > slowest) slowest = unsigned(waited);
+                return came != number ? Mixed : answer ? Failed : Fine;
+            }
             if (waited > waits[q]) {
                 status = io.get(A::Registers, 0x1c);
                 return status == UINT32_MAX || status & 2 ? Stuck : Silent;
@@ -356,10 +462,12 @@ private:
         // Whatever the firmware had set ends first; its memory belongs to the system now.
         io.set(A::Registers, 0x14, control & ~1u);
         if (!settled(false)) return Stuck;
-        for (unsigned i = 0; i < bytes; ++i) at(0)[i] = 0;
-        auto *list = reinterpret_cast<uint64_t *>(at(listAt));
-        for (unsigned i = 1; i < dataBytes / page; ++i) list[i - 1] = io.bufferAt + dataAt + i * page;
-        io.sync(0, bytes);
+        for (unsigned i = 0; i < extent(); ++i) at(0)[i] = 0;
+        for (unsigned l = 0; l < laneCount(); ++l) {
+            auto *list = reinterpret_cast<uint64_t *>(at(listOf(l)));
+            for (unsigned i = 1; i < roomOf(l) / page; ++i) list[i - 1] = io.bufferAt + dataOf(l) + i * page;
+        }
+        io.sync(0, extent());
         io.set(A::Registers, 0x24, (entries - 1) << 16 | (entries - 1));
         const uint64_t submit = io.bufferAt + queue[0].submit, complete = io.bufferAt + queue[0].complete;
         io.set(A::Registers, 0x28, unsigned(submit));

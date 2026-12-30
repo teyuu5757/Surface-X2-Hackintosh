@@ -54,7 +54,7 @@ PARTS = {
 # to such a disk and started from it (tests/system/run_internal.py).
 # 27.3-0.1.7: and the one that switches off, for the emulator's firmware does it by the same call.
 VIRT = ("SurfaceNVMe", "SurfaceOff")
-DISK_FILES = "SurfaceNVMe.cpp NvmeDisk.h NvmeStream.h NvmeArea.h DiskRequest.h"
+DISK_FILES = "SurfaceNVMe.cpp NvmeDisk.h NvmeStream.h NvmeArea.h DiskRequest.h DiskLanes.h"
 TABLET_BUNDLES = tuple("org.surfacedarwin.driver." + unit for unit in TABLET)
 DISPLAY = "org.surfacedarwin.driver.SurfaceDisplay"
 AES = "org.surfacedarwin.driver.SurfaceVirtualAES"
