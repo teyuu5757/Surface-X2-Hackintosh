@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/*
+ * 27.3-0.1.9. What SurfaceAudio.cpp in the kernel and the sound plug-in (hal/) agree on. Derived from Guoguang eaa3489,
+ * native-audio/X1EAudioAbi.h, adapted from UniXNU-sheng (package/ShengAudioAbi.h, BSD-2-Clause-Patent). Different here: one open per
+ * direction, pages of their own for either side, and the beat of the sound itself, by which the system keeps time.
+ */
+#pragma once
+#include <stdint.h>
+
+#define M8_AUDIO_CLASS "SurfaceAudio"
+#define M8_AUDIO_CLIENT "SurfaceAudioClient"
+#define M8_AUDIO_DIRECTIONS "SurfaceAudioDirections"
+#define M8_AUDIO_MAGIC 0x53413830u  /* SA80 */
+#define M8_AUDIO_ABI 2u
+#define M8_RATE 48000u
+#define M8_CHANNELS 2u
+#define M8_PERIOD 480u
+#define M8_BEAT (30u * M8_PERIOD)   /* frames between two time stamps */
+#define M8_CAPACITY 16384u
+#define M8_PCM_BYTES (M8_CAPACITY * M8_CHANNELS * sizeof(int16_t))
+#define M8_PAGE_BYTES 16384u
+enum { M8Playback = 0, M8Capture = 1 };
+enum { M8StatusPage = 0, M8ClientPage = 1, M8Samples = 2, M8RegionCount = 3 };
+enum { M8Start = 0, M8Stop = 1 };
+
+/* Cursors count frames since Start, never bytes. A producer publishes samples
+ * before advancing its cursor. The consumer publishes only after copying. */
+typedef struct {
+    uint32_t magic, version, direction, rate, channels, period, capacity, running;
+    uint64_t cursor;           /* kernel consumed (out) or produced (in) */
+    uint64_t shortFrames;      /* playback starvation / capture overrun */
+    uint64_t invalidCursors;
+    int32_t fault;
+    uint32_t generation;
+    /* The hardware had done BEATFRAMES, a multiple of M8_BEAT, at BEATTIME (mach_absolute_time). BEATTURN is odd while they are written. */
+    uint32_t beatTurn, reserved;
+    uint64_t beatFrames, beatTime;
+} M8AudioStatus;
+
+typedef struct {
+    uint64_t cursor;           /* HAL produced (out) or consumed (in) */
+    uint64_t shortFrames;      /* playback overrun / capture starvation */
+} M8AudioClient;
+
+#define M8_LOAD(p) __atomic_load_n((p), __ATOMIC_ACQUIRE)
+#define M8_STORE(p, v) __atomic_store_n((p), (v), __ATOMIC_RELEASE)
+#if (M8_CAPACITY & (M8_CAPACITY-1)) != 0
+#error Audio ring must have power-of-two capacity
+#endif

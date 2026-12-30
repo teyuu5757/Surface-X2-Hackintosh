@@ -300,10 +300,24 @@ def evidence(base, port, *, urs1=False, sam=False):
     return raw
 
 
-def header(base, tree, cache, args, own=None):
-    """OWN: tree and arguments for the internal disk. One loader serves both disks."""
+# 27.3-0.1.11. The system takes our camera extension, which nobody but this machine has signed, only in a start in which it accepts such parts
+# (CSR_ALLOW_UNTRUSTED_KEXTS, one more bit; measured by Guoguang on 27.3). Afterwards it stays accepted, and every other start has the
+# protection as before. So the menu has a second way into the same system while --camera-once is given; it is never the default.
+ONCE = ("lp-sip0=2050", "lp-sip0=2051")
+
+
+def once_args(args):
+    if args.split().count(ONCE[0]) != 1:
+        raise ValueError("unexpected protection in the start arguments")
+    return args.replace(ONCE[0], ONCE[1])
+
+
+def header(base, tree, cache, args, own=None, once=False):
+    """OWN: tree and arguments for the internal disk. One loader serves both disks. ONCE: also the start that registers the cameras."""
     second = "" if not own else (f'STATIC CONST CHAR16 SurfaceOwnArgs[] = L"{own[1]}";\n'
                                  f'#define SURFACE_OWN_TREE_CRC {zlib.crc32(own[0])}U\n')
+    if once:
+        second += f'#define SURFACE_OWN_ONCE 1\nSTATIC CONST CHAR16 SurfaceOnceArgs[] = L"{once_args(own[1])}";\n'
     return (pkg.m3.array("SurfaceM5Trust", cache) + "#define SURFACE_M5_DESKTOP 1\n" + second +
             f'STATIC CONST CHAR16 SurfaceM5Args[] = L"{args}";\n' +
             f'#define SURFACE_M5_KERNEL_CRC {zlib.crc32((base / "m5.kc").read_bytes())}U\n' +
@@ -321,7 +335,7 @@ enabled = true
 '''.encode("ascii")
 
 
-def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
+def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False, once=False):
     if sam != (SAM_ARG in args.split()) or (sam and (not urs1 or USB_TRACE_ARG in args.split())):
         raise ValueError("unmatched SAM desktop arguments")
     if urs1 and port != 3:
@@ -356,6 +370,11 @@ def stage(esp, base, port, tree, cache, args, *, urs1=False, sam=False):
     own = OWN_ARG in args.split()
     config += entry("windows", "Windows", "/EFI/Microsoft/Boot/bootmgfw.efi", "other") if own else entry(
         "own", title.decode() + " (internal disk)", "/EFI/BOOT/BOOTAA64.EFI", "own")
+    if once:
+        if not own or (once_args(args) + "\0").encode("utf-16-le") not in loader:
+            raise ValueError("the loader does not know the start for the cameras")
+        config += ('[[entry]]\nid = "camera"\ntitle = "macOS, once, to register the cameras (one protection off)"\ntype = "xnu"\npath = "m5.kc"\n'
+                   f'args = "{once_args(args)}"\nenabled = true\n').encode("ascii")
     kernel = (base / "m5.kc").read_bytes() if gpu else b""
     # The driver that WindowServer and the programs load, by a name with this version.
     if gpu and ("M7 r8 recovery".encode("utf-16-le") in loader or
@@ -390,6 +409,7 @@ if __name__ == "__main__":
     parser.add_argument("--sam", action="store_true", help="M6 tablet desktop including SAM battery and external power")
     parser.add_argument("--own", type=Path, help="ids.json of the copy for the internal disk: the loader serves both disks")
     parser.add_argument("--stage-own", type=Path, help="with --own: new local directory for the internal disk's own partition")
+    parser.add_argument("--camera-once", action="store_true", help="with --own: the internal disk's menu also has the start that registers the camera extension")
     parser.add_argument("--usb-trace", action="store_true", help="record verbose native 26C60 USB transfers for a diagnostic boot")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--verify", action="store_true")
@@ -423,6 +443,8 @@ if __name__ == "__main__":
     args = boot_args(layout, port, usb_trace=options.usb_trace, sam=options.sam)
     if options.stage_own and not options.own:
         parser.error("--stage-own requires --own")
+    if options.camera_once and not options.own:
+        parser.error("--camera-once requires --own")
     trees = {base / "m5.kc.adt": None}
     own = own_ids(options.own) if options.own else None
     if own:
@@ -437,12 +459,12 @@ if __name__ == "__main__":
         if tree != boot_tree(record, report, port, seed, radios=options.sam, own=ids):
             raise ValueError("rebuild the desktop boot inputs")
         made.append((tree, own_args(args, layout, ids) if ids else args))
-    text = header(base, made[0][0], cache, args, made[1] if own else None)
+    text = header(base, made[0][0], cache, args, made[1] if own else None, options.camera_once)
     if not (options.verify or options.stage or options.stage_own):
         (base / "SurfaceM5.h").write_text(text)
     elif (base / "SurfaceM5.h").read_text() != text:
         raise ValueError("rebuild the desktop boot inputs")
     for folder, (tree, words) in zip((options.stage, options.stage_own), made):
         if folder:
-            stage(folder, base, port, tree, cache, words, urs1=options.urs1, sam=options.sam)
+            stage(folder, base, port, tree, cache, words, urs1=options.urs1, sam=options.sam, once=options.camera_once and folder == options.stage_own)
     print("Verified original 26C60 desktop inputs for", base.name)

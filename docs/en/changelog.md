@@ -8,9 +8,114 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.1.14 (2026-12-30)
+
+It makes the speakers loud enough:
+
+- **The sound plug-in 1.1 processes the loudness** (`drivers/audio/hal/Loudness.h`): it takes out the low tones that small speakers cannot play, raises everything by 12 dB, and turns down the loudest moments with a limiter that looks 5 ms ahead, on both sides together and without distortion.
+- **The driver's speaker level goes from -3 to 0 dB.** [upstream docs] That is what Linux gives this model, provided there is a limiter in front. The amplifiers still use their lowest gain, and their protection is unchanged. The two parts have to be installed together.
+- [host] Tested: no input gets a peak above -0.5 dB; a pure tone at full scale stays pure (anything else is below -100 dB); a signal like music is 7.6 dB louder with the same peaks; it takes 0.05% of one core.
+- The installer leaves files alone that are the same already. If the camera app were replaced, the system would forget its extension.
+
+**Results on the Surface**
+
+- [measured] The user confirmed that the speakers, the microphones and the cameras work normally. The speakers, still very quiet in 0.1.13, are no longer a problem.
+- [measured] The audio processor was ready after 1.8 s and played twice without an error. The system's log notes one "IO Overload" whenever playback starts, and none after that. The cause was not looked for.
+- [measured] Up to the user's confirmation, the drivers' journal of this start has no record of the microphones or a camera being opened. The last records are from 0.1.12: the microphones twice, 915 pictures from the front camera. The cameras' code has not changed since then; the microphones' level has.
+
+**Not known yet:** the loudness compared with Windows ([upstream docs] Notebookcheck measured a maximum of about 84.9 dB for this model under Windows); how recordings sound at the microphones' new level; the rear camera in apps.
+
+## 27.3-0.1.13 (2026-12-30)
+
+Only the levels changed:
+
+- **The speakers are 9 dB louder.** The driver held them back by 12 dB for safety, and now by 3 dB. [upstream docs] That is the limit Linux gives all such machines as long as there is no active speaker protection. The amplifiers still use their lowest gain, and their protection is unchanged.
+- **The microphones are 16 dB louder**, as in Guoguang's settings. It was 0 before.
+- [host] A test checks that the level cannot go beyond this limit.
+
+**Results on the Surface**
+
+- [measured] Louder than 0.1.12, and no error from the driver. The user still found it very quiet at 100% system volume. 0.1.14 deals with that.
+
+## 27.3-0.1.12 (2026-12-30)
+
+It corrects two problems found with 0.1.11 and removes the temporary start for registering the cameras.
+
+- **All sound ended once the microphones were opened:** the audio processor stopped itself and left the words `Island SCID 12 is not configured`. [upstream docs] To save power it works from the system cache alone at times. Linux sets up its shares at boot (`llcc-qcom.c`; number 12 is ISLAND1), and we did not. The three shares that belong to audio are now set up before it starts (`drivers/audio/CacheShare.h`). Shares that are set up already, and those of other parts, are left alone.
+- **No picture from the cameras:** the driver asked for more alignment than needed for the picture memory. The system therefore looked for 38 MB in one physical piece, found none, and the driver could not be opened. It now uses scattered memory, mapped page by page. Memory pages are 4 KB on this machine, and the places that assumed 16 KB are corrected.
+- The menu is back to two entries, macOS and Windows, and the loader no longer accepts the arguments with relaxed protection.
+- [host] A new test simulates scattered memory and checks the mapping page by page. It also checks the values written for the cache shares.
+
+**Results on the Surface**
+
+- [measured] The three cache shares for audio were empty before and are set up now. The microphones were opened twice, and the audio processor did not stop again.
+- [measured] **A camera works in Photo Booth**: the front camera delivered 915 pictures without an error. After closing, it lost its power and its light went off.
+- [measured] The speakers work, but the user found them far too quiet. The system volume was at 46%. 0.1.13 adjusts this.
+
+**Not known yet:** how smooth the camera picture is and how its colours look (waiting for the user), and the rear camera in apps.
+
+## 27.3-0.1.11 (2026-12-30)
+
+Only two things changed:
+
+- **Ambient light:** right after its start, the sensor part of the audio processor is not ready and refuses the first question. It is now asked again every second, up to 30 times, but not while sound is playing or recording.
+- **A start for registering the cameras (optional):** the system accepts a camera extension signed only by us just in a start with one protection relaxed (`CSR_ALLOW_UNTRUSTED_KEXTS`). [upstream docs] Guoguang measured on 27.3 that normal starts can go on using it once it is registered. So the start partition can be built with `--camera-once`: the menu then has one more entry, chosen with the 3 key and never the default. Versions after the registration no longer have it.
+- [host] The same files that would be written were tried in QEMU: the normal start, Windows and the new entry all work.
+
+**Results on the Surface**
+
+- [measured] **The ambient light and automatic brightness work.** The driver opened the sensor at the first repeated question and read about 174 lux and 2900 K. The user confirmed automatic brightness.
+- [measured] The camera extension was registered. It stayed valid after a start with the usual protection, and both cameras are in the system's list.
+- [measured] Opening a camera failed: there was no picture, and the camera got no power.
+- [measured] The audio processor stopped once the microphones were opened. The speakers went silent with it until a restart.
+- The causes of the last two and their corrections are under 0.1.12.
+
+## 27.3-0.1.10 (2026-12-30)
+
+This version turns the **speakers, the microphones, the ambient light sensor and the two colour cameras** into real drivers and removes the debug interface of 0.1.9.
+
+- **Sound and ambient light** (`drivers/audio/SurfaceAudio.cpp`). It starts the audio processor, gives the speakers and the microphones to the system's sound service (the plug-in is in `drivers/audio/hal/`), and hands the light readings to the system as a sensor of Apple's own kind, for automatic brightness.
+- **Cameras** (`drivers/camera/SurfaceCamera.cpp` and `drivers/camera/cmio/`). Front and rear, 1280×720, up to 30 pictures a second, with the exposure following the light. One at a time.
+- [measured] The cores of both drivers first ran unchanged in the debug program of 0.1.9 on the Surface: playing and recording alone, together and switched off in turn, three rounds each, without an error; light at 171 lux and 2925 K; both cameras twice in turn, 60 pictures each time, without an error. The sound there was silence, and the pictures were the cameras' own colour bars.
+- **Privacy:** only the system's sound service gets at the microphones, and only its camera service at the cameras. For other programs the system asks the user as always. A camera gets power only after its light is on, the light goes off after the power, and the memory of the pictures is cleared after use.
+- **The speakers have an upper limit:** the amplifiers use their lowest gain, their protection is set to the published values for this model, and the digital volume is another 12 dB lower. [upstream docs] Linux allows this model up to -3 dB as long as there is no active protection.
+- Each driver has a switch: `surface-sound=0` and `surface-camera=0` in the boot arguments. If the machine stopped during the last start or use, the next start leaves that driver out once.
+- The firmware and settings come from the owner's own Microsoft driver package. `installer/internal/devices.sh` puts them on the Surface; they are not in this repository. Without them both drivers do nothing.
+- [upstream docs] To draw its dot for cameras and microphones the system needs a file that cannot be found on such systems, and the desktop ends because of it. The installer adds a link, as Guoguang does.
+- [host] New tests cover the sound buffers, the timing, the camera settings, the picture processing and the sensor files.
+
+**Results on the Surface**
+
+- [measured] The finished driver started the audio processor, which was ready after 1.7 seconds. The speakers and the microphones appear in System Settings and became the default devices.
+- [measured] **The speakers work.** The system's own player played test tones left, right and on both sides at 70% volume. The user heard all of them, and the sound was clean. The driver reported no error.
+- [measured] The system's sound services `coreaudiod` and `audiomxd` had been switched off when the system image was prepared, and had to be switched on once.
+- [measured] The ambient light did not work: the driver asked too early and did not try again after the refusal. 0.1.11 corrects this.
+- [measured] The driver of both cameras is ready. The extension is not registered yet, so apps do not see the cameras.
+
+**Not known yet:** the microphones within the system, music and louder volumes, automatic brightness, the cameras in apps, and whether the audio processor ends properly at shutdown.
+
+## 27.3-0.1.9 (2026-12-30)
+
+A version for development only, to get the speakers, the microphones, the cameras and the ambient light sensor going. **It brought nothing to use**; the drivers are in 0.1.10.
+
+- **A debug interface for development only** (`diagnostics/SurfaceLab.cpp`). A developer can try the hardware step by step over the network on the running system, without a new kernel each time. It opens a fixed list only, to root and administrators. **It lowers the security of the machine**, so 0.1.10 no longer has it.
+- The change of 0.1.8 (the graphics driver has its own number) is included; 0.1.8 was never installed by itself.
+
+**Results on the Surface**
+
+- [measured] The audio processor is ready after about 0.3 seconds. There is no hypervisor, so its way to the memory has to be set up by us.
+- [measured] Stopping the audio processor after it has begun to talk restarts the whole machine a few seconds later. It happened twice. Asking it to finish first prevents that.
+- [measured] The audio block must not be read before it has power and clocks: one read restarted the machine, once.
+- [measured] All 200 pieces of 2 seconds arrived from both microphones. The test only worked out the loudness and kept no recording.
+- [measured] The ambient light sensor read 171 lux and about 2900 K. It only accepts readings at certain fixed rates.
+- [measured] Front 3840×2640 and rear 4076×2806 at 30 pictures a second, 300 pictures of colour bars each without an error. The user looked at real pictures: direction and colours are right. The rear camera's dots are BGGR; GRBG, as earlier notes had it, is wrong.
+- [measured] If the next picture is asked for too late, the part that writes to memory stays idle. After two pictures without a result it is asked again, a method Guoguang already had.
+- [measured] Both amplifiers (WSA8845) were identified, and 68 protection registers match the published values. A 440 Hz tone of one second at -30 dB of full loudness was clearly heard by the microphones, about 15 dB above the noise. Nothing louder has been tried.
+- [measured] The gain register of the amplifiers is inverted: a higher number is quieter. The code says so, and a test watches it.
+
 ## 27.3-0.1.8 (2026-12-30)
 
-Not run on the Surface yet. The aim is that **the graphics driver has a number of its own** and is no longer renamed with every version, so that the first start of 27.3-0.1.7, which had no desktop, does not happen again. It does what 27.3-0.1.7 does.
+Never run on the Surface by itself. The aim is that **the graphics driver has a number of its own** and is no longer renamed with every version, so that the first start of 27.3-0.1.7, which had no desktop, does not happen again. It does what 27.3-0.1.7 does.
 
 - [host] The files of the graphics driver have not changed since 27.3-0.0.20, but each version gave them another name. Its number is now the version in which it last changed: `SurfaceTurnip_27_3_0_0_20`. [measured] That folder has long been on the Surface, with the same contents as the one in use, so this update needs no driver to be installed.
 - The number is `SURFACE_DRIVER_ID` in `platform/Version.h`; the kernel, the test program and the scripts read it there. The sums of the files are in `drivers/gpu/turnip/driver.sums`. A test fails when the driver has changed and its number has not.

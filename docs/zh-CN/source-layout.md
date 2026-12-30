@@ -48,6 +48,11 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果。
 - `platform/Aoss.h` 向常开处理器发送消息。`platform/PowerLog.h` 只读取出供电芯片记录的复位原因，由 `diagnostics/SurfaceJournal.cpp` 写进日志。
 - `diagnostics/power_report.py` 翻译供电芯片的日志。
+- `drivers/audio/` 是声音：`SurfaceAudio.cpp` 是内核驱动，`AdspStart.h`、`AdspLink.h` 启动音频处理器并与它通信，`SoundEngine.h` 是播放和录音，`Codec.cpp` 是功放和麦克风，`hal/` 是系统的音频插件。
+- `drivers/sensors/SensorHost.h`、`SensorFiles.h`、`LightSensor.h` 通过音频处理器读环境光。`pack.py` 打包传感器文件。
+- `drivers/camera/` 是摄像头：`SurfaceCamera.cpp` 是内核驱动，`CameraBoard.h` 管供电、指示灯和控制总线，`CameraPath.h` 接收图像，`CameraTake.h` 连续取帧和曝光，`SurfaceISP.c` 处理图像，`cmio/` 是给 App 用的扩展。`module.py` 从机主的微软驱动包里读出摄像头设置。
+- `platform/HardBoard.h` 是这两个驱动共用的硬件接口，`platform/DataFile.h` 读取固件文件。它们沿用国光 eaa3489 的协议和顺序，各文件开头写明出处和 X2 的不同。
+- `diagnostics/SurfaceLab.cpp` 和 `diagnostics/lab/` 只供开发：让程序通过网络逐步试硬件。只有 27.3-0.1.9 的内核里有它，之后的内核都没有，有测试检查。
 - `drivers/storage/` 有两部分。`StorageMapper.inc` 和 `Media.h` 属于启动盘 T5。其余属于内置硬盘：`DiskBoot.h` 在引导程序里向固件问出它的位置，`NvmeStream.h` 给它建单独的内存权限表（用 `drivers/wifi/WifiSmmu.h` 的步骤），`NvmeDisk.h` 负责和它通信，并找出哪些分区是我们自己的（规则和命令清单都在这里，只有这些分区能写），`DiskRequest.h` 判断系统的请求能不能受理，`DiskBoard.h` 是这台机器上的寄存器和内存，`SurfaceNVMe.cpp` 是驱动，把硬盘交给系统，也负责从它启动。它和 Wi-Fi 共用的命令队列由 `platform/Shared.h` 里的 `SmmuTurn` 管理。`tests/storage/run_nvme.py` 让同一份代码在 QEMU 里读写一块虚拟硬盘。
 - 安装到内置硬盘：`installer/disk_layout.py` 定义三个分区，`installer/internal_image.py` 和 `apfs_ids.py` 从 T5 的系统做出带新标识的镜像，`installer/external_parts.py` 把它放进 T5 的空闲区，`installer/internal/` 是在 Surface 上运行的安装程序和两个 Windows 小工具。`boot/OwnPartition.h` 和 `OwnStart.h` 让菜单认出自己的分区并登记启动项。`tests/system/run_internal.py` 在虚拟机里走完整个流程。更新已装好的系统时，`installer/start_update.py` 打包新的启动分区，`installer/internal/start.sh` 在 Surface 上核对显卡驱动后写入。说明见[内置硬盘双系统](internal-disk.md)。
 - `deprecated/gpu/` 是已弃用的 GPU 路线，不编译也不测试，见[那里的说明](../../deprecated/gpu/README.md)。其中 `vulkan/translator/` 是 GPL-2.0。

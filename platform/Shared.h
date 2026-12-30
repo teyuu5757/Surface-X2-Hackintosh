@@ -39,6 +39,7 @@ struct Shared {
     unsigned drain;             // mW out of the battery, 0 while it is charged or idle
     unsigned powerAt;           // when that was read, in milliseconds of uptime
     SmmuTurn smmu;
+    unsigned alone;             // 27.3-0.1.9: one driver at a time at the box for power votes and at the free entries of the other SMMU (HardBoard.h)
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
     static void store(unsigned &v, unsigned to) { __atomic_store_n(&v, to, __ATOMIC_RELEASE); }

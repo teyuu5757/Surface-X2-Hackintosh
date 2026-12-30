@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT
+"""27.3-0.1.10. The sound driver's parts that need no hardware, and what keeps the speakers and the microphones safe."""
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+FLAGS = ["-Wall", "-Wextra", "-Werror", "-g", "-fsanitize=address,undefined"]
+
+
+class Audio(unittest.TestCase):
+    def test_parts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            objects = []
+            for part in ():
+                objects.append(Path(tmp) / (Path(part).name + ".o"))
+                subprocess.run(["clang", "-c", "-Wall", "-g", "-fsanitize=address,undefined", ROOT / part, "-o", objects[-1]], check=True)
+            tool = Path(tmp) / "test"
+            subprocess.run(["clang++", "-std=c++20", *FLAGS, Path(__file__).with_name("test_sound.cpp"), *objects, "-o", tool], check=True)
+            done = subprocess.run([tool], capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout.splitlines()[-1:]), (0, ["PASS"]), done.stderr[-2000:])
+
+    def test_quiet(self):
+        """The gain of the amplifiers is the lowest there is, and the speaker block cannot be made louder than Linux lets it on this model. A
+        higher number in 0x34b1 is quieter: whoever lowers it makes the speakers louder (27.3-0.1.9 nearly did)."""
+        text = (ROOT / "drivers/audio/Codec.cpp").read_text()
+        self.assertIn("setByte(d, 0x34b1, 0x3f, (25 << 1) | 1)", text)
+        self.assertIn("io.volume > 0 ? 0 : io.volume", text)
+        driver = (ROOT / "drivers/audio/SurfaceAudio.cpp").read_text()
+        self.assertRegex(driver, r"constexpr int8_t speakers = (0|-[1-9][0-9]?);")
+        # With 0 dB only behind the limiter.
+        plugin = (ROOT / "drivers/audio/hal/SurfaceAudioPlugIn.c").read_text()
+        self.assertLess(plugin.index("loudness_run(&gLoudness"), plugin.index("floatToS16(pcm["))
+
+    def test_loudness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "test"
+            subprocess.run(["clang", "-O1", *FLAGS, Path(__file__).with_name("test_loudness.c"), "-o", tool], check=True)
+            done = subprocess.run([tool], capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stdout.splitlines()[-1:]), (0, ["PASS"]), done.stderr[-2000:])
+
+    def test_closed(self):
+        """Only the system's sound service, or root, gets at the microphones."""
+        driver = (ROOT / "drivers/audio/SurfaceAudio.cpp").read_text()
+        client = driver[driver.index("IOReturn SurfaceAudio::newUserClient"):]
+        self.assertLess(client.index("who != soundServer && who"), client.index("OSTypeAlloc"))
+        self.assertIn("uid_t soundServer = 202;", driver)
+
+
+if __name__ == "__main__":
+    unittest.main()

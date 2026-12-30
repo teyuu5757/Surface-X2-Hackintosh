@@ -378,9 +378,12 @@ def files(work, usb, own):
         esp = next(p for p in layout.read(f) if p[1] == ESP)
     for disk, first, sectors, label, folder in ((work / "nvme.img", first, sectors, "SURFACEX2", own), (work / "usb.img", esp[3], esp[4] - esp[3] + 1, "SURFACEM5", usb)):
         fat(disk, first, sectors, label, [(folder / n, n) for n in ("EFI", "License-corecrypto.txt")])
+    (work / "entries").write_text(str((own / "EFI/UniXNU/unixnu.toml").read_text().count("[[entry]]")))
 
 
 def menus(work):
+    # A third one is the start that registers the cameras (installer/desktop.py --camera-once).
+    entries = int((work / "entries").read_text())
     vars_ = work / "vars.fd"
     shutil.copyfile(FIRMWARE / "edk2-aarch64-vars.fd", vars_)
     with Machine(work, name="menus-1") as m:
@@ -390,7 +393,7 @@ def menus(work):
         m.key(b"2")
         at = m.until(b"boot: starting \\EFI\\BOOT\\BOOTAA64.EFI", since=at)
         first, n = menu(m, at)
-        assert n == 2, f"{n} entries in the internal disk's menu"
+        assert n == entries, f"{n} entries in the internal disk's menu"
         said = OWN.search(plain(m))
         assert said, "no word about the next start"
         number, kept, status = said.groups()
@@ -417,7 +420,7 @@ def menus(work):
         with Machine(work, usb=False, name=f"menus-{2 + i}") as m:
             at, n = menu(m)
             said = OWN.search(plain(m))
-            assert n == 2 and said and said.groups() == (number, b"1", b"Success"), (n, said and said.groups())
+            assert n == entries and said and said.groups() == (number, b"1", b"Success"), (n, said and said.groups())
             if i == 2:
                 m.key(b"2")
                 m.until(b"boot: starting \\EFI\\Microsoft\\Boot\\bootmgfw.efi", since=at)
@@ -425,6 +428,13 @@ def menus(work):
                 m.until(b"menu: timeout, booting default", since=at, seconds=30)
                 started(m, at)
     print("PASS three starts without the external disk: menu, macOS by itself, Windows by its key", flush=True)
+    if entries == 3:
+        with Machine(work, usb=False, name="menus-once") as m:
+            at, n = menu(m)
+            m.key(b"3")
+            started(m, at)
+            assert b"boot refused" not in m.log and b"menu: timeout" not in m.log[at:]
+        print("PASS the start that registers the cameras, by its key alone", flush=True)
     # The start partition is gone: the firmware goes on by itself to what it had before, Windows.
     with emptied(work / "nvme.img", json.loads((work / "facts.json").read_text())["ours"][0][0]), Machine(work, usb=False, name="menus-5") as m:
         m.until(b"Hello from the UniXNU test payload", seconds=60)

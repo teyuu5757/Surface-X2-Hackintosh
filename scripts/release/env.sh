@@ -14,7 +14,8 @@ V=build/surface-m5/26C60/storage-urs1-sam
 Q=build/surface-m2/toolchain/qemu-11.2/qemu/11.2.0
 export SURFACE_M7_FIRMWARE="$D/firmware"
 SOURCES=(boot kernel platform drivers userspace installer diagnostics
-         third_party/snapdragon-hackintosh/stage1-kc/native-display)   # the message link to the always-on processor (platform/Aoss.h)
+         third_party/snapdragon-hackintosh/stage1-kc/native-display    # the links to the always-on and the audio processor
+         third_party/snapdragon-hackintosh/stage1-kc/native-audio)
 container() {
   C=$(docker ps --filter name=surface-k27 --format '{{.Names}}')
   [[ "$C" = surface-k27-2076-* ]]

@@ -18,15 +18,15 @@
 
 ---
 
-There is no virtual machine. The Surface starts Apple's open-source XNU kernel from its own UEFI, and our drivers run the hardware directly. It boots to the macOS desktop from the internal SSD, beside Windows, or from an external one. The GPU draws the picture, and dragging a window at 120 Hz averages 119.7 frames a second. Touch, brightness, the battery and Wi-Fi work.
+There is no virtual machine. The Surface starts Apple's open-source XNU kernel from its own UEFI, and our drivers run the hardware directly. It boots to the macOS desktop from the internal SSD, beside Windows, or from an external one. The GPU draws the picture, and dragging a window at 120 Hz averages 119.7 frames a second. Sound, the cameras, touch, automatic brightness, the battery and Wi-Fi work.
 
-This is a development project on one test machine, not something to install on a computer you need: there is no sleep, no sound and no camera yet.
+This is a development project on one test machine, not something to install on a computer you need: it cannot sleep yet.
 
 | | |
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.1.7`: "Shut Down" switches the machine off; macOS starts from the internal SSD, with no external disk connected. Confirmed on the Surface on 2026-12-30 |
+| **Current version** | `27.3-0.1.14`: speakers, microphones, cameras and automatic brightness work. Confirmed on the Surface on 2026-12-30 |
 
 > [!CAUTION]
 > `27.3-0.0.21` to `27.3-0.1.1` can suddenly restart when the GPU is kept busy for more than a second. Do not run SurfaceTurnip, games or anything else that keeps the GPU fully busy with them.
@@ -53,20 +53,26 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Internal display | Works | 2880 × 1920 at 120 or 60 Hz, chosen in System Settings |
 | Touch | Works | To macOS it is the touch screen of the built-in display, for several fingers. Gestures with two fingers and touches after turning the picture were not tested by themselves, nor was the pen |
 | Safari | Works | The GPU draws the pages. How pages look has not been checked one by one since the change to the present GPU driver |
-| Brightness | Works | Adjusting it by hand has not been checked again since the driver changed in rc32 |
+| Speakers | Works | Left and right are correct. A limiter in the sound plug-in makes them loud enough without distortion. The loudness has not been compared with Windows |
+| Microphones | Works | Recordings are raised by 16 dB since 27.3-0.1.13; that level has not been tested by itself |
+| Cameras | Works | The front camera works in Photo Booth, and its light is on while it is in use. The rear camera has taken test pictures but has not been tried in an app. The CPU processes the picture |
+| Brightness | Works | Follows the light in the room. Adjusting it by hand has not been checked again since the driver changed in rc32 |
 | Battery and temperatures | Works | Charge level, charger connected or not. Battery life is not tested |
 | Wi-Fi | Works | Finds and joins networks, and connects by itself after the start. Long transfers are not tested |
 | Bluetooth | Partly | Receives the advertisements of nearby devices, and a search gets replies. Pairing is not tested |
 | Internal SSD | Works | The driver writes only to our own three partitions; the Windows partition is read-only. About 1–1.2 GB/s in sequence, random 4K reads about 26 MB/s. The disk itself can do more: the driver sends one command at a time |
 | USB | Partly | The startup disk, and a mouse on a hub at the other port. A keyboard is recognised but not tested further |
 
-**Not working yet:** sleep and wake, speakers and microphones, cameras, the keyboard cover and its trackpad, automatic rotation, external displays, USB4, video decoding in hardware and the NPU. Early work on sound and the cameras is on a branch of its own and not merged.
+**Not working yet:** sleep and wake, the keyboard cover and its trackpad, automatic rotation, external displays, USB4, video decoding in hardware and the NPU.
+
+Sound, the cameras and automatic brightness are installed only in the macOS on the internal disk so far, not on the external one.
 
 ### Known problems
 
 - **It does not come back from sleep.** Too many parts are involved, so this waits until the other hardware works. The system is set not to sleep by itself; please do not put it to sleep by hand.
 - **The GPU can use only one command ring; to be solved.** Switching between rings sets 41 registers to 0, and everything drawn afterwards is empty; why is not known. So all programs wait in one line: a very heavy job holds up the desktop, and a GPU that hangs cannot be recovered by itself.
 - **One start stood still at the text screen.** In the first start of 27.3-0.1.4 the logging service of macOS stopped and the desktop did not come up. The next start was normal. The cause is not known.
+- **The audio processor cannot be started again by itself once it has stopped.** Sound and automatic brightness then stop together until the next restart. 27.3-0.1.12 cured the one known case, and it has not happened since.
 - **Short pauses now and then.** Most come while another program is using the GPU; the cause of one is not known.
 
 ## Graphics performance
@@ -112,7 +118,7 @@ Surface UEFI
 ```
 
 - **The kernel** is Apple's open-source XNU with patches for this chip. macOS itself is Apple's.
-- **Devices** have drivers of their own for the display, GPU, battery, Bluetooth, touch, Wi-Fi and USB. They start side by side, so that one that fails does not hold up the rest.
+- **Devices** have drivers of their own for the display, GPU, sound, cameras, battery, Bluetooth, touch, Wi-Fi and USB. They start side by side, so that one that fails does not hold up the rest.
 - **Graphics**: [TurnipMetal](https://github.com/yzddmr6/TurnipMetal) turns Apple's Metal directly into GPU commands. We ported it from the Adreno 830 to the X2-85. The GPU's power, clocks and firmware are handled by our own driver.
 
 ## Versions

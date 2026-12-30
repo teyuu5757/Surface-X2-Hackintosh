@@ -1,6 +1,6 @@
 --- a/DarwinBootPkg/Driver/DarwinBoot.c
 +++ b/DarwinBootPkg/Driver/DarwinBoot.c
-@@ -18,6 +18,12 @@
+@@ -18,6 +18,16 @@
  #include "BootVideo.h"
  #include "SurfaceRanges.h"
  #include "SurfaceM5.h"
@@ -10,24 +10,28 @@
 +#define SurfaceOwnArgs SurfaceM5Args
 +#define SURFACE_OWN_TREE_CRC SURFACE_M5_TREE_CRC
 +#endif
++#ifndef SURFACE_OWN_ONCE
++// Nor a start for the registration of the camera extension (installer/desktop.py --camera-once).
++#define SurfaceOnceArgs SurfaceOwnArgs
++#endif
  #include "WindowSize.h"
  #include "MemoryWindow.h"
  #include "LoaderInputs.h"
-@@ -832,9 +838,11 @@
+@@ -832,9 +842,11 @@
    (VOID)This;
    if ((Request == NULL) || (Request->Volume == NULL) || (Request->KernelPath == NULL)) { return EFI_INVALID_PARAMETER; }
    if (Request->BootArgs == NULL) { return EFI_INVALID_PARAMETER; }
 -  // This binary accepts exactly one profile and one set of matched files.
 +  // This binary accepts one set of matched files. The internal disk has the same kernel with arguments and a tree of its own, for its
 +  // volumes have other identities.
-+  CONST BOOLEAN Own = Request->BootArgs != NULL && StrCmp (Request->BootArgs, SurfaceOwnArgs) == 0;
++  CONST BOOLEAN Own = StrCmp (Request->BootArgs, SurfaceOwnArgs) == 0 || StrCmp (Request->BootArgs, SurfaceOnceArgs) == 0;
    if ((Request->KextCount != 0) || (Request->DeviceTree != NULL) || (Request->DeviceTreeSize != 0) ||
 -      (StrCmp (Request->BootArgs, SurfaceM5Args) != 0) ||
 +      (!Own && StrCmp (Request->BootArgs, SurfaceM5Args) != 0) ||
        (Request->Ramdisk != NULL) || (Request->RamdiskSize != 0) ||
        (El != 8) || (READ_SYSREG (mpidr_el1) & 0xff00ffffffULL) ||
        (((Granules >> 28) & 15) > 1) || ((Granules & 15) < 2) || ((Granules & 15) > 6) ||
-@@ -897,7 +905,7 @@
+@@ -897,7 +909,7 @@
    {
      UINT32 Crc;
      if (EFI_ERROR (gBS->CalculateCrc32 (Tree, TreeSize, &Crc)) ||
@@ -36,7 +40,7 @@
        Status = EFI_CRC_ERROR;
        goto Fail;
      }
-@@ -1039,6 +1047,7 @@
+@@ -1039,6 +1051,7 @@
    CopyMem (Args->Video, Video, sizeof (Video));
    Args->DeviceTree = Kernel.Base + TreeAddress - Address;
    Args->DeviceTreeLength = (UINT32)TreeSize;
@@ -44,7 +48,7 @@
    CopyMem (Args->CommandLine, CommandLine, sizeof (CommandLine));
    // The on-disk ADT has zero placeholders. arm_init consumes the allocated
    // physical window, never a guessed start or memory beyond the allocation.
-@@ -1239,9 +1248,25 @@
+@@ -1239,9 +1252,25 @@
  
    (VOID)SystemTable;
    Status = gBS->LocateProtocol (&gUniXNULoaderProtocolGuid, NULL, &Existing);

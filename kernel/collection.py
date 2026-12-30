@@ -39,6 +39,15 @@ TABLET = {
     "SurfaceNVMe": "drivers/storage/SurfaceNVMe.cpp",
     "SurfaceOff": "platform/SurfaceOff.cpp",
     "SurfaceJournal": "diagnostics/SurfaceJournal.cpp",
+    "SurfaceAudio": "drivers/audio/SurfaceAudio.cpp",      # 27.3-0.1.9: the audio processor, its sound and its sensors
+    "SurfaceCamera": "drivers/camera/SurfaceCamera.cpp",
+}
+# The parts of a driver that are C, compiled for themselves.
+UPSTREAM = "third_party/snapdragon-hackintosh/stage1-kc/"
+PARTS = {
+    "SurfaceAudio": [UPSTREAM + "native-display/" + name + ".c" for name in ("QcomMdt", "QcomSmem", "QcomSmp2p", "QcomGlink", "QcomRpmh", "QcomQrtr", "X1EFastRpcCore")]
+                    + [UPSTREAM + "native-audio/X1EGpr.c", "drivers/audio/SurfaceReach.c", "drivers/audio/Codec.cpp"],
+    "SurfaceCamera": [UPSTREAM + "native-display/QcomRpmh.c", "drivers/touch/i2c-hid/geni-i2c.c"],
 }
 # 27.3-0.1.6: the driver of the internal disk also runs in the emulator, on tests/storage/VirtBoard.h, so that a whole macOS can be copied
 # to such a disk and started from it (tests/system/run_internal.py).
@@ -151,6 +160,13 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("platform/smmu", "WifiStage2.h")
         add("boot", "SamBoot.h patches/surface-sam/0001-sam-evidence.patch")
         add("diagnostics", "Journal.h SurfaceJournal.cpp")
+        add("platform", "HardBoard.h DataFile.h PowerVote.h smmu/AppsStream.h")
+        add("drivers/audio", "SurfaceAudio.cpp CacheShare.h SoundEngine.h SoundRing.h AudioAbi.h AdspStart.h AdspLink.h Codec.h Codec.cpp CodecRegisters.h SurfaceReach.h SurfaceReach.c")
+        add("drivers/camera", "SurfaceCamera.cpp CameraAbi.h CameraTake.h CameraPath.h CameraBoard.h")
+        add("drivers/sensors", "SensorHost.h SensorFiles.h LightSensor.h")
+        add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomMdt.c QcomMdt.h QcomSmem.c QcomSmem.h QcomSmp2p.c QcomSmp2p.h QcomGlink.c QcomGlink.h "
+            "QcomRpmh.c QcomRpmh.h QcomQrtr.c QcomQrtr.h QcomScm.h X1EFastRpcCore.c X1EFastRpcCore.h X1EQrtrProbe.h X1ESensors.h X1EAmbientLight.h")
+        add("third_party/snapdragon-hackintosh/stage1-kc/native-audio", "X1EGpr.c X1EGpr.h X1EAudioReach.c X1EAudioReach.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomQmp.c QcomQmp.h")
         add("drivers/battery", "X1EBatteryPolicy.h")
         add("drivers/cpu", "SurfaceCPU.cpp Scmi.h CpuScale.h")
@@ -324,6 +340,14 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
             sp.run(args + ["-o", dest, "-DSURFACE_2076=1", "-Wall", "-Werror", "-Wno-unused-parameter"],
                    cwd=rec["directory"], check=True)
             objects.append(dest)
+    for part in PARTS.get(unit, []):
+        src, dest = ROOT / part, str(path / (Path(part).stem + ".o"))
+        if src.suffix == ".cpp":
+            sp.run([str(src) if arg == str(source) else dest if arg == str(obj) else arg for arg in cmd], cwd=record["directory"], check=True)
+        else:
+            rec, args = object_recipe(recipe.parents[2] / "bsd/DEVELOPMENT/tty.o.json", src)
+            sp.run(args + ["-o", dest, "-Wall", "-Werror", "-Wno-unused-parameter"], cwd=rec["directory"], check=True)
+        objects.append(dest)
     (path / "objects.json").write_text(json.dumps(objects))
 
 
@@ -577,7 +601,7 @@ def compile_tablet(path, unit, port=3):
     deps = {"com.apple.kpi." + kpi: "18.0.0" for kpi in
             ("bsd", "iokit", "libkern", "mach", "private", "unsupported")}
     # 27.3-0.1.6: the internal disk's driver does not wait for the external one's controller, for the system may start from it.
-    match = {"SurfacePlatform": "IOKit", "SurfaceOff": "IOKit", "SurfaceNVMe": "IOBSD"}.get(unit, "SurfaceM5URS0")
+    match = {"SurfacePlatform": "IOKit", "SurfaceOff": "IOKit", "SurfaceNVMe": "IOBSD", "SurfaceAudio": "IOBSD", "SurfaceCamera": "IOBSD"}.get(unit, "SurfaceM5URS0")
     personalities = {unit: {"CFBundleIdentifier": bundle, "IOClass": unit, "IOProviderClass": "IOResources",
                             "IOResourceMatch": match, "IOMatchCategory": unit}}
     if unit == "SurfaceTouch":
@@ -590,6 +614,12 @@ def compile_tablet(path, unit, port=3):
             "DigitizerCollectionDispatch": True, "DisplayIntegrated": True, "HIDDefaultBehavior": "", "IOProbeScore": 3000}
     if unit == "SurfaceNVMe":
         deps["com.apple.iokit.IOStorageFamily"] = "2.1"
+    if unit == "SurfaceAudio":
+        # The light sensor is a HID device; what stands on it lets the system's own part for such sensors find it (X1EAmbientLight.h).
+        deps["com.apple.iokit.IOHIDFamily"] = "2.0.0"
+        personalities["SurfaceLight"] = {"CFBundleIdentifier": bundle, "IOClass": "X1EAmbientLightService", "IOProviderClass": "IOHIDInterface",
+            "VendorID": 0x05AC, "PrimaryUsagePage": 0x20, "PrimaryUsage": 0x41, "HIDServiceSupport": True,
+            "IOCFPlugInTypes": {"0516B563-B15B-11DA-96EB-0014519758EF": "AppleHIDALSService.kext/Contents/PlugIns/AppleHIDALS.plugin"}}
     spec = path / (name + ".json")
     spec.write_text(json.dumps({
         "name": unit, "bundle": bundle, "version": "1.0.0", "objects": str(path / "objects.json"),

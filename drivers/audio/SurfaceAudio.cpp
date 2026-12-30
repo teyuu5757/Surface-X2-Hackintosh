@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Surface 2076 only, since 27.3-0.1.9. The audio processor's owner: it starts it once, keeps the link to it, and gives the system the speakers
+// and the microphones (by the plug-in in hal/) and the light sensor (as Apple's own kind of sensor, by Guoguang's X1EAmbientLight.h).
+//
+// The firmware is the machine owner's, from Microsoft's driver package, and is read from the Data volume (platform/DataFile.h). Without it this
+// driver does nothing. It is switched off by surface-sound=0 in the start arguments, and by itself for one start after a start that broke off
+// (Trail). One thread does everything here; the clients only leave wishes. At the end of the system the processor is asked to go and then
+// stopped: one that is simply stopped takes the machine with it (AdspStart.h).
+#include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
+#include <IOKit/IOMessage.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IOUserClient.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
+#include <libkern/libkern.h>
+#include <mach/kmod.h>
+#include <pexpert/pexpert.h>
+#include <sys/kauth.h>
+#include "../../platform/DataFile.h"
+#include "../../platform/DataNote.h"
+#include "../../platform/Evidence.h"
+#include "../../platform/HardBoard.h"
+#include "../../platform/Version.h"
+#include "CacheShare.h"
+#include "SoundEngine.h"
+#include "../sensors/LightSensor.h"
+#include "../sensors/SensorFiles.h"
+#include "../sensors/SensorHost.h"
+#include "../../third_party/snapdragon-hackintosh/stage1-kc/native-display/X1EAmbientLight.h"
+#include "SoundRing.h"
+
+inline void *operator new(size_t, void *p) noexcept { return p; }
+namespace {
+using surface8::HardBoard;
+// The images of the audio processor beside the rest.
+struct Board : HardBoard {
+    static constexpr uint32_t workBytes = 256 * 1024;
+    uint8_t scratch[workBytes];
+    uint8_t *work() { return scratch; }
+    surface6::DataFile image[2];
+    int read(unsigned i, uint64_t at, void *to, size_t n) const { return image[i].read(at, to, n); }
+    uint64_t size(unsigned i) const { return image[i].bytes; }
+};
+using Dsp = surface8::AdspStart<Board>;
+using Link = surface8::AdspLink<Board>;
+using Begin = surface8::AdspBegin<Board>;
+using Engine = surface8::SoundEngine<Board>;
+using Sensors = surface8::SensorHost<Link, Dsp::Stream, Board::Memory>;
+constexpr const char *soundNote = "surface-sound-" SURFACE_VERSION ".txt";
+constexpr uint32_t places = 1u << Board::Smem | 1u << Board::Mutex | 1u << Board::Ipcc | 1u << Board::Rsc | 1u << Board::CmdDb | 1u << Board::Adsp |
+                            1u << Board::AdspDtb | 1u << Board::Smmu | 1u << Board::Lpass | 1u << Board::Tlmm | 1u << Board::Cache | 1u << Board::CacheAll;
+// Of the speaker block: what Linux gives this very model (omacom/omarchy-pkgs, 3068), with the amplifiers at their lowest gain and a limiter in
+// front. The limiter, which also takes out the lowest tones, is in the sound plug-in (hal/Loudness.h); both have to be there. -12 and -3 of
+// 27.3-0.1.12 and 0.1.13, without a limiter, were far too quiet.
+constexpr int8_t speakers = 0;
+constexpr uid_t soundServer = 202;              // _coreaudiod: nobody else gets at the microphones
+
+// Everything that is too large for a stack, made once.
+struct Parts {
+    Board board;
+    Dsp dsp{board};
+    Link talk{dsp};
+    uint32_t words[16384];
+    surface8::SensorFiles files;
+};
+template<class T, class... A> T *make(A &&...a) { void *p = IOMallocZero(sizeof(T)); return p ? new (p) T{static_cast<A &&>(a)...} : nullptr; }
+} // namespace
+
+class SurfaceAudio : public IOService {
+    OSDeclareDefaultStructors(SurfaceAudio)
+public:
+    bool start(IOService *provider) override;
+    IOReturn newUserClient(task_t task, void *token, UInt32 type, OSDictionary *properties, IOUserClient **out) override;
+    void run();
+    // The clients' wishes. TAKES: a direction to a client's ring, or away from it. Returns when it is so.
+    IOReturn want(unsigned side, surface8::SoundRing *ring);
+    bool ready;
+private:
+    int begin();
+    void sensors();
+    void loop();
+    void change(unsigned side);
+    void report(uint64_t now);
+    void finish();
+    static IOReturn ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t);
+    static bool pull(void *self, int16_t *to);
+    static void push(void *self, const int16_t *from, unsigned frames);
+    static void beat(void *self, unsigned side, uint64_t periods, uint64_t now);
+    static void light(void *self, const surface8::LightSensor::Reading &);
+    static void mark(void *self, const char *what);
+    Parts *p;
+    Dsp::Stream *own, *sensorWay;
+    Engine *engine;
+    Sensors *host;
+    surface8::LightSensor *eye;
+    X1EAmbientLightDevice *lamp;
+    IOLock *lock;
+    surface8::SoundRing *rings[2], *wishes[2];
+    bool asked[2], closing, closed, broken;
+    int answers[2], why;
+    uint64_t ticks, asking;
+    unsigned starts[2], faults, tries;
+    surface8::LightSensor::Reading last;
+};
+OSDefineMetaClassAndStructors(SurfaceAudio, IOService)
+
+// One direction for the sound plug-in: three pieces of memory and two calls.
+class SurfaceAudioClient : public IOUserClient {
+    OSDeclareDefaultStructors(SurfaceAudioClient)
+public:
+    bool initWithTask(task_t owner, void *token, UInt32 type, OSDictionary *properties) override
+    {
+        side = type;
+        return type < 2 && IOUserClient::initWithTask(owner, token, type, properties);
+    }
+    bool start(IOService *provider) override
+    {
+        if (!(driver = OSDynamicCast(SurfaceAudio, provider)) || !IOUserClient::start(provider)) return false;
+        for (unsigned i = 0; i < M8RegionCount; ++i) {
+            pages[i] = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryKernelUserShared),
+                                                                   i == M8Samples ? M8_PCM_BYTES : M8_PAGE_BYTES, PAGE_SIZE);
+            if (!pages[i]) return false;
+            bzero(pages[i]->getBytesNoCopy(), pages[i]->getLength());
+        }
+        ring.status = static_cast<M8AudioStatus *>(pages[M8StatusPage]->getBytesNoCopy());
+        ring.client = static_cast<const M8AudioClient *>(pages[M8ClientPage]->getBytesNoCopy());
+        ring.samples = static_cast<int16_t *>(pages[M8Samples]->getBytesNoCopy());
+        ring.status->magic = M8_AUDIO_MAGIC; ring.status->version = M8_AUDIO_ABI; ring.status->direction = side; ring.status->rate = M8_RATE;
+        ring.status->channels = M8_CHANNELS; ring.status->period = M8_PERIOD; ring.status->capacity = M8_CAPACITY;
+        return true;
+    }
+    void leave() { if (on && driver) (void)driver->want(side, nullptr); on = false; }
+    void stop(IOService *provider) override { leave(); IOUserClient::stop(provider); }
+    IOReturn clientClose() override { leave(); if (!isInactive()) terminate(); return kIOReturnSuccess; }
+    void free() override { for (auto *&m : pages) OSSafeReleaseNULL(m); IOUserClient::free(); }
+    IOReturn clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory) override
+    {
+        if (type >= M8RegionCount || !pages[type]) return kIOReturnBadArgument;
+        *options = type == M8StatusPage || (type == M8Samples && side == M8Capture) ? kIOMapReadOnly : 0;
+        pages[type]->retain();
+        *memory = pages[type];
+        return kIOReturnSuccess;
+    }
+    IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *a, IOExternalMethodDispatch *, OSObject *, void *) override
+    {
+        if (a->scalarInputCount || a->structureInputSize || a->scalarOutputCount || a->structureOutputSize) return kIOReturnBadArgument;
+        if (selector == M8Stop) { leave(); return kIOReturnSuccess; }
+        if (selector != M8Start || on) return kIOReturnBadArgument;
+        on = true;
+        const IOReturn rc = driver->want(side, &ring);
+        if (rc) on = false;
+        return rc;
+    }
+private:
+    SurfaceAudio *driver;
+    IOBufferMemoryDescriptor *pages[M8RegionCount];
+    surface8::SoundRing ring{};
+    unsigned side;
+    bool on;
+};
+OSDefineMetaClassAndStructors(SurfaceAudioClient, IOUserClient)
+
+bool SurfaceAudio::start(IOService *provider)
+{
+    unsigned v = 1;
+    if ((PE_parse_boot_argn("surface-sound", &v, sizeof(v)) && !v) || !IOService::start(provider)) return false;
+    return (lock = IOLockAlloc()) && surface6::launch<SurfaceAudio, &SurfaceAudio::run>(this);
+}
+
+IOReturn SurfaceAudio::newUserClient(task_t task, void *token, UInt32 type, OSDictionary *properties, IOUserClient **out)
+{
+    const uid_t who = kauth_cred_getuid(kauth_cred_get());
+    if (!ready || (who != soundServer && who)) return kIOReturnNotPermitted;
+    auto *c = OSTypeAlloc(SurfaceAudioClient);
+    if (!c || !c->initWithTask(task, token, type, properties)) { OSSafeReleaseNULL(c); return kIOReturnBadArgument; }
+    if (!c->attach(this)) { c->release(); return kIOReturnError; }
+    if (!c->start(this)) { c->detach(this); c->release(); return kIOReturnNoMemory; }
+    *out = c;
+    return kIOReturnSuccess;
+}
+
+IOReturn SurfaceAudio::want(unsigned side, surface8::SoundRing *ring)
+{
+    IOLockLock(lock);
+    while (asked[side]) IOLockSleep(lock, &answers[side], THREAD_UNINT);
+    if (broken || closing) {
+        // The thread is about to let go of every ring; only then may a client go.
+        while (!ring && rings[side]) { IOLockUnlock(lock); IOSleep(5); IOLockLock(lock); }
+        IOLockUnlock(lock);
+        return ring ? kIOReturnNotReady : kIOReturnSuccess;
+    }
+    if (ring && rings[side]) { IOLockUnlock(lock); return kIOReturnExclusiveAccess; }
+    wishes[side] = ring;
+    asked[side] = true;
+    IOLockWakeup(lock, &asked, true);
+    // Until the thread has done it: the ring must not go before it has let go of it.
+    while (asked[side]) IOLockSleep(lock, &answers[side], THREAD_UNINT);
+    const int rc = answers[side];
+    IOLockUnlock(lock);
+    return rc ? kIOReturnIOError : kIOReturnSuccess;
+}
+
+bool SurfaceAudio::pull(void *self, int16_t *to) { auto *r = static_cast<SurfaceAudio *>(self)->rings[M8Playback]; return r && r->pull(to); }
+void SurfaceAudio::push(void *self, const int16_t *from, unsigned frames) { if (auto *r = static_cast<SurfaceAudio *>(self)->rings[M8Capture]) r->push(from, frames); }
+void SurfaceAudio::beat(void *self, unsigned side, uint64_t periods, uint64_t now)
+{
+    uint64_t at;
+    nanoseconds_to_absolutetime(now * 1000, &at);
+    if (auto *r = static_cast<SurfaceAudio *>(self)->rings[side]) r->beat(periods, at);
+}
+void SurfaceAudio::mark(void *, const char *what) { surface8::Trail{soundNote}.step(what); }
+
+void SurfaceAudio::light(void *self, const surface8::LightSensor::Reading &r)
+{
+    auto &a = *static_cast<SurfaceAudio *>(self);
+    a.last = r;
+    if (!a.lamp) {
+        auto *d = OSTypeAlloc(X1EAmbientLightDevice);
+        if (d && d->initAls() && d->attach(&a)) {
+            if (d->start(&a)) { d->registerService(); a.lamp = d; } else d->detach(&a);
+        }
+        if (!a.lamp) { OSSafeReleaseNULL(d); a.eye->take = nullptr; return; }
+    }
+    (void)a.lamp->deliverSample(r.centilux, uint16_t(r.kelvin), uint16_t(r.x), uint16_t(r.y), 1);
+}
+
+int SurfaceAudio::begin()
+{
+    auto &b = p->board;
+    if (!b.open(places, 3u << 20)) return -1;
+    b.talks = true;
+    if (!surface8::Trail::wait()) return -2;
+    if (b.image[0].open("adsp_dtbs.elf") || b.image[1].open("qcadsp8480.mbn")) return -3;
+    if (!surface8::Trail{soundNote}.may()) return -4;
+    mark(this, "cach");
+    surface8::CacheShare<Board> cache;
+    const bool shared = cache.run(b);
+    b.say("cache version=%x banks=%u good=%d before=%x,%x,%x after=%x,%x,%x\n", cache.version, cache.banks, shared, cache.before[0], cache.before[1], cache.before[2],
+          cache.after[0], cache.after[1], cache.after[2]);
+    if (!shared) return -7;             // it would end itself sooner or later
+    const auto tables = b.memory(Dsp::tablePages * 4096);
+    own = make<Dsp::Stream>(p->dsp.registers, reinterpret_cast<volatile uint64_t *>(tables.data), tables.at, Dsp::tablePages);
+    if (!tables.data || !own) return -5;
+    const int rc = Begin::run(p->dsp, p->talk, *own, p->words, mark, this);
+    for (auto &f : b.image) f.close();
+    if (rc) {
+        char text[120];
+        p->dsp.reason(text, sizeof(text));
+        b.say("sound stopped=%s\n", text);
+        // One that has not begun to talk can be stopped at once.
+        if (!p->dsp.running) p->dsp.stop();
+        return rc;
+    }
+    const auto memory = b.memory(Engine::need);
+    const Engine::Ports ports{this, pull, push, beat};
+    engine = memory.data ? make<Engine>(p->dsp, p->talk, memory, ports, speakers) : nullptr;
+    return engine ? 0 : -6;
+}
+
+void SurfaceAudio::sensors()
+{
+    auto &b = p->board;
+    uint32_t bytes = 0;
+    uint8_t *pack = surface6::DataFile::whole("sensors.pack", 2u << 20, bytes);     // stays: the files are read in place
+    if (!pack) return;
+    p->files.grow = [](void *old, uint32_t had, uint32_t n) -> void * { if (old) IOFree(old, had); return n ? IOMallocZero(n) : nullptr; };
+    if (!p->files.load(pack, bytes)) { IOFree(pack, bytes + 1); return; }
+    const auto tables = b.memory(8 * 4096), memory = b.memory(256 * 1024);
+    if (!tables.data || !memory.data) return;
+    sensorWay = make<Dsp::Stream>(p->dsp.registers, reinterpret_cast<volatile uint64_t *>(tables.data), tables.at, 8u);
+    host = make<Sensors>(p->talk, p->files.ops, memory);
+    eye = make<surface8::LightSensor>(p->talk.router);
+    if (!sensorWay || !host || !eye) return;
+    int rc = int(sensorWay->map(Sensors::at, memory.at, memory.bytes, Dsp::Stream::Plain));
+    b.alone(true);
+    if (!rc && !(rc = int(sensorWay->open())) && !(rc = int(sensorWay->route(0x1003, 0x80)))) rc = int(sensorWay->route(0x1063, 0x20));
+    b.alone(false);
+    mark(this, "sens");
+    eye->context = this;
+    eye->take = light;
+    if (rc) b.say("sensors way=%d\n", rc); else tries = 30;
+}
+
+// A wish of a client, on this thread.
+void SurfaceAudio::change(unsigned side)
+{
+    auto *ring = wishes[side];
+    int rc = 0;
+    if (ring) {
+        uint64_t length, now;
+        nanoseconds_to_absolutetime(uint64_t(M8_BEAT) * 1000000000 / M8_RATE, &length);
+        ++starts[side];
+        rc = engine->on(Engine::Side(side));
+        // Until the amplifiers are on: from then on what the system gives is heard, and none of it waits longer than it has to.
+        for (unsigned i = 0; !rc && side == M8Playback && !engine->output && i < 300; ++i) { rc = engine->step(); IOSleep(1); }
+        if (!rc) { clock_get_uptime(&now); ring->begin(side, now, length); rings[side] = ring; }
+        else (void)engine->off(Engine::Side(side));
+    } else {
+        if (rings[side]) rings[side]->end(0);
+        rings[side] = nullptr;
+        (void)engine->off(Engine::Side(side));      // what it cannot do cleanly it does by the amplifiers' pin
+    }
+    if (rc) { ++faults; p->board.say("sound side=%u on=%d status=%x at=%llx\n", side, rc, p->talk.status, engine->codec.diagnostics().failingAddress); }
+    IOLockLock(lock);
+    answers[side] = rc;
+    asked[side] = false;
+    IOLockWakeup(lock, &answers[side], false);
+    IOLockUnlock(lock);
+}
+
+void SurfaceAudio::report(uint64_t now)
+{
+    const auto &d = engine->codec.diagnostics();
+    p->board.say("sound up=%u starts=%u,%u faults=%u bad=%llu,%llu empty=%llu bus=%x errors=%x,%x odd=%u light=%u.%02u kelvin=%u readings=%u refused=%u questions=%u writes=%u "
+                 "outside=%u why=%d\n", unsigned(now / 1000000), starts[0], starts[1], faults, engine->paths[0].bad, engine->paths[1].bad, engine->paths[0].empty, d.busFaults,
+                 d.paError[0], d.paError[1], p->talk.odd, last.centilux / 100, last.centilux % 100, last.kelvin, eye ? eye->readings : 0, eye ? eye->refused : 0,
+                 host ? host->asked : 0, p->files.written, p->board.outside, why);
+}
+
+void SurfaceAudio::loop()
+{
+    const uint64_t begun = Board::now();
+    uint64_t next = begun + 60000000, looked = 0;
+    bool noted = false;         // no note at the end of the system: the disk may be gone by then
+    while (!closing && !broken) {
+        int rc = engine->step();
+        const uint64_t now = Board::now();
+        if (!rc && host && host->listening && host->step()) { p->board.say("sensors ended=%d\n", host->why); host->listening = false; }
+        // The sensors' part of the processor needs a moment after the start before it can be asked, and nothing is asked while sound runs.
+        if (!rc && tries && now > asking && !engine->busy()) {
+            const int answer = host->open();
+            --tries;
+            asking = Board::now() + 1000000;
+            if (host->listening || !tries) { p->board.say("sensors files=%u open=%d result=%x left=%u\n", p->files.count, answer, unsigned(host->result), tries); tries = 0; asking = 0; }
+        }
+        // The sensors need some seconds to find each other.
+        if (eye && host && host->listening && !eye->readings && now > asking) { asking = now + 5000000; eye->ask(); }
+        if (now - looked > 200000) {
+            looked = now;
+            if (p->dsp.look() & Dsp::Fatal) {
+                char text[120];
+                p->dsp.reason(text, sizeof(text));
+                p->board.say("sound processor=%s\n", text);
+                broken = true;
+            }
+        }
+        if (rc && !broken) {
+            // A side that fails is switched off and says so to its client; without the link nothing is left to do.
+            ++faults;
+            why = rc;
+            const auto &d = engine->codec.diagnostics();
+            p->board.say("sound fault=%d first=%d at=%llx errors=%x,%x\n", rc, d.firstError, d.failingAddress, d.paError[0], d.paError[1]);
+            for (unsigned s = 0; s < 2; ++s) {
+                if (rings[s]) rings[s]->end(rc);
+                (void)engine->off(Engine::Side(s));
+            }
+            if (rc == Link::Broken) broken = true;
+        }
+        if (!noted && now - begun > 8000000) { noted = true; surface8::Trail{soundNote}.good(); }
+        if (now > next) { report(now); next = now + (now < 300000000 ? 60000000 : 600000000); }
+        IOLockLock(lock);
+        if (!asked[0] && !asked[1] && !closing) {
+            uint64_t due;
+            clock_interval_to_deadline(engine->busy() || now - begun < 20000000 ? 1 : 8, kMillisecondScale, &due);
+            (void)IOLockSleepDeadline(lock, &asked, due, THREAD_UNINT);
+        }
+        const bool wished[2] = {asked[0], asked[1]};
+        IOLockUnlock(lock);
+        for (unsigned s = 0; s < 2; ++s) if (wished[s]) change(s);
+    }
+}
+
+// Nobody waits for this thread any more afterwards.
+void SurfaceAudio::finish()
+{
+    IOLockLock(lock);
+    broken = true;
+    for (unsigned s = 0; s < 2; ++s) {
+        if (rings[s]) rings[s]->end(-1);
+        rings[s] = nullptr;
+        if (asked[s]) { answers[s] = -1; asked[s] = false; IOLockWakeup(lock, &answers[s], false); }
+    }
+    IOLockUnlock(lock);
+    if (engine) engine->end();
+    if (p->dsp.running && (p->dsp.look() & Dsp::Fatal || p->talk.leave())) {
+        p->dsp.stop();
+        if (sensorWay) { p->board.alone(true); sensorWay->close(); p->board.alone(false); }
+        p->dsp.running = false;
+    }
+}
+
+IOReturn SurfaceAudio::ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t)
+{
+    if (message != kIOMessageSystemWillPowerOff && message != kIOMessageSystemWillRestart) return kIOReturnSuccess;
+    auto *d = static_cast<SurfaceAudio *>(self);
+    IOLockLock(d->lock);
+    d->closing = true;
+    IOLockWakeup(d->lock, &d->asked, true);
+    IOLockUnlock(d->lock);
+    for (unsigned i = 0; i < 6000 && !__atomic_load_n(&d->closed, __ATOMIC_ACQUIRE); ++i) IOSleep(1);
+    return kIOReturnSuccess;
+}
+
+void SurfaceAudio::run()
+{
+    if (!(p = make<Parts>())) return;
+    const uint64_t from = Board::now();
+    why = begin();
+    p->board.say("sound ready=%d state=%x ms=%u memory=%u\n", why, p->talk.state, unsigned((Board::now() - from) / 1000), p->board.used);
+    if (why) return;
+    if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceAudio::ending, this, nullptr);
+    sensors();
+    ready = true;
+    setProperty(M8_AUDIO_DIRECTIONS, 3ULL, 32);
+    registerService();
+    loop();
+    finish();
+    __atomic_store_n(&closed, true, __ATOMIC_RELEASE);
+}
+
+extern "C" kern_return_t surface_audio_start(kmod_info_t *, void *) { return KERN_SUCCESS; }
+extern "C" kern_return_t surface_audio_stop(kmod_info_t *, void *) { return KERN_FAILURE; }
