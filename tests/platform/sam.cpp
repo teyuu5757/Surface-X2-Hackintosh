@@ -39,8 +39,8 @@ struct Wire {
             return true;
         }
         // 27.3-0.1.9 and before had questions alone. An order has a value behind the command, and gets an acknowledgement and no more.
-        const bool order = (p[9] == 3 && p[15] == 3) || (p[9] == 5 && (p[15] == 0x0e || p[15] == 0x0b));
-        const unsigned value = order ? p[9] == 3 ? 4 : p[15] == 0x0e ? 1 : 2 : 0;
+        const bool order = (p[9] == 3 && p[15] == 3) || (p[9] == 5 && p[15] == 0x0e);
+        const unsigned value = order ? p[9] == 3 ? 4 : 1 : 0;
         assert(n == 18 + value && le16(p + 3) == 8 + value && le16(p + 16 + value) == crc(p + 8, 8 + value));
         assert(p[2] == 0x80 && p[10] == 1 && p[11] == 0 && (!order || p[12] == (p[9] == 5)));
         if (mode == Silent) return true;
@@ -51,7 +51,6 @@ struct Wire {
         if (mode == Nak) return true;
         if (order) {
             if (p[9] == 3 && keeps) profile = le32(p + 16);
-            if (p[15] == 0x0b) rpm = le16(p + 16);
             return true;
         }
         const uint8_t cid = p[15];
@@ -205,31 +204,24 @@ int main()
         }
         f.writes.clear();
         assert(!fan.set(link, 0) && !fan.set(link, 5) && link.order(SetFanProfile, 0) == Rejected && link.order(SetThermalProfile, 5) == Rejected &&
-               link.order(SetLeastSpeed, 3001) == Rejected && f.writes.empty() && fan.given == Fan::Best);
-        // The test ends by itself, and the line is worth writing when the fan starts and when it stops.
-        assert(!fan.testing(link, 5000) && f.writes.empty());
-        fan.test(link, 5000);
-        assert(fan.least == 3000 && is(f.writes.back(), 5, 1, 0x0b, {0xb8, 0x0b}) && fan.read(link) && fan.rpm == 3000 && !fan.read(link));
-        assert(fan.testing(link, 24999) && !fan.testing(link, 25000) && !fan.least && is(f.writes.back(), 5, 1, 0x0b, {0, 0}) && fan.read(link) && !fan.rpm);
-        // Taking it back is tried until the SAM has confirmed it.
-        fan.test(link, 5000);
-        f.silentOrders = 6;
-        assert(fan.testing(link, 30000) && fan.testing(link, 31000) && !fan.testing(link, 32000) && !f.rpm);
-        fan.test(link, UINT32_MAX - 1000);                       // also when the clock begins anew
-        assert(fan.testing(link, 5) && !fan.testing(link, 19000));
-        fan.test(link, 1);
-        fan.end(link);
-        assert(!fan.least && !f.rpm);
+               link.order(Order(2), 1) == Rejected && f.writes.empty() && fan.given == Fan::Best);
+        // The line is worth writing when the fan starts and when it stops, and standing still is no fault. Nothing but questions meanwhile.
+        for (auto [speed, news] : {std::array<unsigned, 2>{0, 0}, {2900, 1}, {3100, 0}, {0, 1}, {0, 0}}) {
+            f.rpm = speed;
+            assert(fan.read(link) == bool(news) && fan.rpm == speed && !fan.error);
+        }
+        for (auto &m : f.writes) assert(m.size() == 10 || is(m, 5, 1, 1, {}));
     }
-    {   // A profile from before stays as it is.
+    for (unsigned before : {4u, 1u, 77u}) {   // Whatever is left from Windows or the last start: "balanced", in both parts, once.
         Wire f;
-        f.profile = 4; f.keeps = true; f.rpm = 2200;
+        f.profile = before; f.keeps = true; f.rpm = 2200;
         Link<Wire> link(f);
         Fan fan{};
         fan.begin(link);
-        assert(fan.reported == 4 && !fan.given && fan.rpm == 2200);
-        for (auto &m : f.writes) assert(m.size() <= 18);
-        assert(fan.set(link, Fan::Balanced));
+        assert(fan.reported == before && fan.given == Fan::Balanced && !fan.failed && fan.rpm == 2200 && f.profile == 1);
+        unsigned orders = 0;
+        for (auto &m : f.writes) orders += m.size() > 18;
+        assert(orders == 2);
         fan.ask(link);
         assert(fan.reported == 1);
     }
@@ -245,7 +237,7 @@ int main()
         assert(!fan.read(link) && f.writes.size() == asked && fan.misses == Fan::tries);
         // Ordered all the same, the errors of both are kept.
         if (mode == Wire::Silent) assert(!fan.set(link, Fan::Best) && fan.failed == NoReply && !fan.given);
-        if (mode == Wire::Nak) { assert(!fan.set(link, Fan::Best) && fan.failed == Rejected); fan.test(link, 1); assert(fan.failed == (Rejected | Rejected << 8)); }
+        if (mode == Wire::Nak) { assert(!fan.set(link, Fan::Best) && fan.failed == Rejected); }
     }
     // The time. Begin: 2026-12-02 08:26:40 UTC, where the kernel starts; five seconds after the start.
     {

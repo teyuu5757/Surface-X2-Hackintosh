@@ -32,10 +32,9 @@ static constexpr Command commands[] = {
     {1, 0, 0x34, 1}, {1, 0, 0x16, 1}, {1, 0, 0x15, 1}, {1, 0, 0x33, 1},
     {5, 1, 1, 2}, {3, 0, 2, 8}, {1, 0, 0x10, 4}
 };
-// Orders carry a value, and the SAM answers them with an acknowledgement alone (Linux: surface_platform_profile.c, surface_fan.c).
-enum Order : uint8_t { SetThermalProfile, SetFanProfile, SetLeastSpeed };
-static constexpr Command orders[] = {{3, 0, 3, 4}, {5, 1, 0x0e, 1}, {5, 1, 0x0b, 2}};
-static constexpr unsigned leastSpeedMost = 3000;        // what Linux's authors tried, on a Surface Pro 8
+// Orders carry a value, and the SAM answers them with an acknowledgement alone (Linux: surface_platform_profile.c).
+enum Order : uint8_t { SetThermalProfile, SetFanProfile };
+static constexpr Command orders[] = {{3, 0, 3, 4}, {5, 1, 0x0e, 1}};
 
 inline void seal(uint8_t *p, uint8_t type, uint8_t seq, unsigned size)
 {
@@ -113,8 +112,8 @@ struct Link {
 
     Error order(Order o, unsigned value)
     {
-        if (o > SetLeastSpeed || (o == SetLeastSpeed ? value > leastSpeedMost : !value || value > 4)) return Rejected;
-        const uint8_t bytes[4] = {uint8_t(value), uint8_t(value >> 8), 0, 0};
+        if (o > SetFanProfile || !value || value > 4) return Rejected;
+        const uint8_t bytes[4] = {uint8_t(value), 0, 0, 0};
         return exchange(orders[o], bytes, orders[o].size, 3, nullptr, false);
     }
 
@@ -255,14 +254,15 @@ struct Thermal {
 //
 // The fan. The SAM turns it by itself, after its own temperatures and a curve that belongs to the performance profile (Surface's table: device
 // FAN0, "SAM FAN", without a method of its own). The system says which profile, and Windows and Linux both do. Up to 27.3-0.1.9 nobody
-// here did, nor asked how fast it turns. A SAM that has no profile yet gets "balanced", as Linux gives it on this model; one that has keeps it.
-// Some models take a profile and go on reporting none, so what was given is remembered.
+// here did, nor asked how fast it turns. Every start gives "balanced", also when the SAM still has a profile from Windows (the user's choice, 2026-12-30;
+// Linux gives it only to a SAM that has none).
+// Some models take a profile and go on reporting none, so what was given is remembered. The SAM also takes a least speed; it is never given
+// one, so that the fan may stand still while there is little to do.
 struct Fan {
     enum Profile : unsigned { None, Quiet, Balanced, Better, Best };
-    static constexpr unsigned unknown = 255, testSpeed = leastSpeedMost, testMs = 20000, tries = 3;
+    static constexpr unsigned unknown = 255, tries = 3;
     unsigned rpm = 0, error = 0, misses = 0, readings = 0;  // the last reading
-    unsigned reported = unknown, given = None, failed = 0;  // FAILED: errors of the orders, 4 bits each: thermal, fan, least speed
-    unsigned least = 0, until = 0;                          // the test
+    unsigned reported = unknown, given = None, failed = 0;  // FAILED: errors of the two orders, 4 bits each: thermal, fan
     bool begun = false;
 
     // True when the fan has begun to turn or stopped, or an answer has turned into an error or back.
@@ -290,7 +290,7 @@ struct Fan {
         if (!profile || profile > Best) return false;
         const unsigned one = link.order(SetThermalProfile, thermal[profile]);
         const unsigned two = one ? unsigned(Ok) : unsigned(link.order(SetFanProfile, profile));
-        failed = (failed & ~255u) | one | two << 4;
+        failed = one | two << 4;
         if (one || two) return false;
         given = profile;
         return true;
@@ -301,27 +301,7 @@ struct Fan {
         begun = true;
         read(link);
         ask(link);
-        if (!reported) set(link, Balanced);
-    }
-    // Does it turn at all? A least speed for twenty seconds, then the SAM's own curve again.
-    template<class Transport> void test(Transport &link, unsigned ms)
-    {
-        if (order(link, testSpeed)) until = ms + testMs;
-    }
-    template<class Transport> bool testing(Transport &link, unsigned ms)
-    {
-        if (least && int(ms - until) >= 0) end(link);
-        return least != 0;
-    }
-    template<class Transport> void end(Transport &link) { if (least) order(link, 0); }
-private:
-    template<class Transport> bool order(Transport &link, unsigned speed)
-    {
-        const unsigned e = link.order(SetLeastSpeed, speed);
-        failed = (failed & 255u) | e << 8;
-        // An order without an answer may have arrived all the same: it is taken back until that is confirmed.
-        if (!e || speed) least = speed;
-        return !e;
+        if (reported != unknown) set(link, Balanced);
     }
 };
 

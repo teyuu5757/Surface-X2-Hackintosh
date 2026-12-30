@@ -34,7 +34,7 @@ using Port = sam::Uart<sam::Registers<>>;
 using Transport = sam::Link<Port>;
 
 // debug.surface_fan. Reading gives the fan's speed as it was last asked for, in turns a minute. Root may write: 1 quiet, 2 balanced, 3 better,
-// 4 best performance, 5 a test, in which the fan is to turn at 3000 at least for twenty seconds. The SAM's thread does it at its next round.
+// 4 best performance. The SAM's thread passes it on at its next round. When and how fast the fan turns stays the SAM's to decide.
 unsigned fanSpeed, fanWanted;
 int fanSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
@@ -42,7 +42,7 @@ int fanSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
     if (err || !req->newptr) return err;
     if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
-    if (wanted < 1 || wanted > 5) return EINVAL;
+    if (wanted < 1 || wanted > 4) return EINVAL;
     __atomic_store_n(&fanWanted, unsigned(wanted), __ATOMIC_RELAXED);
     return 0;
 }
@@ -237,8 +237,8 @@ void SurfaceSAM::run()
                  unsigned(seconds()), surface6::uptimeMs() / 1000);
     };
     auto tellFan = [&] {
-        log.line("Surface M61 fan n=%u at=%u rpm=%u why=%u reported=%u given=%u orders=%x least=%u\n",
-                 fan.readings, surface6::uptimeMs(), fan.rpm, fan.error, fan.reported, fan.given, fan.failed, fan.least);
+        log.line("Surface M61 fan n=%u at=%u rpm=%u why=%u reported=%u given=%u orders=%x\n",
+                 fan.readings, surface6::uptimeMs(), fan.rpm, fan.error, fan.reported, fan.given, fan.failed);
     };
     if (opened) {
         for (unsigned round = 0; !leave; ++round) {
@@ -342,10 +342,8 @@ void SurfaceSAM::run()
             lastAC = v.external; lastState = v.state; lastPercent = v.percent;
             failures = 0;
             const unsigned order = __atomic_exchange_n(&fanWanted, 0u, __ATOMIC_RELAXED);
-            if (order == 5) fan.test(link, surface6::uptimeMs());
-            else if (order && fan.set(link, order)) fan.ask(link);
-            const bool was = fan.least != 0, testing = fan.testing(link, surface6::uptimeMs());
-            if (fan.read(link) || order || was || samples % 10 == 1) tellFan();
+            if (order && fan.set(link, order)) fan.ask(link);
+            if (fan.read(link) || order || samples % 10 == 1) tellFan();
             __atomic_store_n(&fanSpeed, fan.error ? 0 : fan.rpm, __ATOMIC_RELAXED);
             if (fan.error) removeProperty("FanSpeedRPM");
             else setProperty("FanSpeedRPM", fan.rpm, 32);
@@ -354,9 +352,8 @@ void SurfaceSAM::run()
                 (void)calendar.ask(link);
                 tellTime();
             }
-            leave = rest(testing ? 1000 : 3000);
+            leave = rest(3000);
         }
-        fan.end(link);
         // Also when nothing has answered before: this is the last chance.
         if (leave || rest(0)) IOLog("Surface SAM told of the end: %x\n", sam::notify(link, sam::ScreenOff, sam::Asleep));
     }

@@ -100,7 +100,7 @@ FIELDS = {
     "poweroff": "why regions pages",
     "samstate": "awake",
     "clock": "state why sam calendar up",
-    "fan": "n at rpm why reported given orders least",
+    "fan": "n at rpm why reported given orders",
     "buttons": "why powerkind upkind upmode powerbits upbits up down power given sent refused missed",
     "powerdata": "page at w0 w1 w2 w3 w4 w5 w6 w7",
     "cpugov": "n at sets fails slowest frames drain supply steps percent",
@@ -488,13 +488,13 @@ def decode(message):
             return None
         row.update(result=CLOCK_STATE[row["state"]], reason=SAM_WHY[row["why"]], ahead=None if row["why"] else row["sam"] - row["calendar"])
     elif tag == "fan":
-        orders = [row["orders"] >> 4 * i & 15 for i in range(3)]
-        if row["why"] >= len(SAM_WHY) or row["given"] > 4 or row["reported"] > 255 or row["rpm"] > 65535 or max(orders) >= len(SAM_WHY) or row["orders"] >> 12:
+        orders = [row["orders"] >> 4 * i & 15 for i in range(2)]
+        if row["why"] >= len(SAM_WHY) or row["given"] > 4 or row["reported"] > 255 or row["rpm"] > 65535 or max(orders) >= len(SAM_WHY) or row["orders"] >> 8:
             return None
         # The SAM numbers the profiles in its own way: 1 normal, 2 battery saver.
         row.update(reason=SAM_WHY[row["why"]], turning=bool(row["rpm"]) and not row["why"], profile=FAN_PROFILE[row["given"]],
                    sam_profile={0: "none", 1: "balanced", 2: "quiet", 3: "better", 4: "best", 255: "unknown"}.get(row["reported"], str(row["reported"])),
-                   refused=[name for name, e in zip(("thermal", "fan", "least"), orders) if e])
+                   refused=[name for name, e in zip(("thermal", "fan"), orders) if e])
     elif tag == "buttons":
         if row["why"] >= len(BUTTONS_WHY) or not BUTTONS_WHY[row["why"]] or row["given"] > 1 or row["refused"] > row["sent"]:
             return None
