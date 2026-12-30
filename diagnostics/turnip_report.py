@@ -166,7 +166,7 @@ def main(arguments):
         print("  left: %s, writes without memory are %s, a list of %d bytes (%d registers unreadable for the first one, %d with another value for the second), %d registers changed by a switch, the list begins %s" % (
             "all jobs on ring 0" if left["alone"] else "four rings", {None: "not said", 0: "a fault each", 1: "lost"}[left.get("loses")], left["list"], left["blind"], left["differs"], left["lost"], " ".join("%x" % word for word in left["lock"])))
         if "kept" in left:
-            print("  the CP's microcode: started with %s; commands on the ring %s privilege; the list of registers %s; the CP has %s it" % (
+            print("  the CP's microcode: started with %s; commands on the ring %s privilege in its record; the list of registers %s; the CP has %s it" % (
                 ("no privilege", "the ring's own privilege", "all privileges")[left["privilege"]], "have" if left["level"] & 1 else "have NO",
                 "is known to it (at %x)" % left["kept"][0] if left["kept"][0] else "is NOT known to it", "read" if left["lock"][2] else "NOT read"))
     elif found["left"]:

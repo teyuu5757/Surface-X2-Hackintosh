@@ -26,7 +26,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.2.8`, confirmed on the Surface |
+| **Current version** | `27.3-0.3.0`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -92,22 +92,33 @@ The internal SSD is a Samsung PM9C1b with 512 GB. The first driver gave it one c
 
 ### Graphics
 
-[`SurfaceDrag`](diagnostics/drag.m) moves a window by itself for 15 seconds and records when each frame reaches the display. These are the results of 27.3-0.1.2 at 120 Hz.
+[`SurfaceDrag`](diagnostics/drag.m) moves a window by itself for 15 seconds and records when each frame reaches the display. These are the results of one run of 27.3-0.3.0 at 120 Hz.
 
 | | Measured | Basic goal | Ideal goal |
 | --- | ---: | ---: | ---: |
 | Average | **119.7 FPS** | ≥ 109.3 ✓ | ≥ 118 ✓ |
-| Slowest 1% of frames | **106.2 FPS** | ≥ 85.3 ✓ | ≥ 100 ✓ |
+| Slowest 1% of frames | **101.1 FPS** | ≥ 85.3 ✓ | ≥ 100 ✓ |
 | 95% of frames within | **8.7 ms** | ≤ 10.5 ✓ | ≤ 8.75 ✓ |
-| 99% of frames within | **9.3 ms** | ≤ 17.5 ✓ | ≤ 13.1 ✓ |
-| Refreshes missed | **0%** | — | ≤ 0.5% ✓ |
+| 99% of frames within | **9.4 ms** | ≤ 17.5 ✓ | ≤ 13.1 ✓ |
+| Refreshes missed | **0.06%** | — | ≤ 0.5% ✓ |
 
-Both goals are the standard of Guoguang's project, scaled to 120 Hz. This is the second of two runs in one start; the first averaged 119.5 FPS with 87.7 FPS for the slowest 1%, and met the basic goal only. In that start all 360 of TurnipMetal's own GPU test cases passed too, 26 of them skipped as not supported.
+Both goals are the standard of Guoguang's project, scaled to 120 Hz.
+
+The desktop also gets ahead of a program that keeps the GPU busy. Before 27.3-0.3.0 all programs had to wait in one line:
+
+| While another program keeps the GPU busy | 27.3-0.2.8 | 27.3-0.3.0 |
+| --- | ---: | ---: |
+| Average | 12.9 FPS | **110.3 FPS** |
+| Slowest 1% of frames | 10.9 FPS | **53.6 FPS** |
+| From handing in a frame to seeing it | 232 ms | **13 ms** |
+
+What an interrupted program draws and computes is right in every byte. All 360 of TurnipMetal's own GPU test cases pass too, 26 of them skipped as not supported.
 
 ## Known problems
 
 - **It does not come back from sleep.** Too many parts are involved, so this waits until the other hardware works. The system is set not to sleep by itself; please do not put it to sleep by hand.
-- **The GPU can use only one command ring.** All programs wait in one line: a very heavy job holds up the desktop, and a GPU that hangs cannot be recovered by itself. The cause is found: the command processor starts without a privilege it needs, and does not put its registers back after a switch of rings. The correction is in 27.3-0.3.0 and has not been tried on the Surface yet.
+- **A GPU that hangs cannot be recovered by itself.** The desktop then stops as well, until the next restart.
+- **A single very heavy GPU job still slows the desktop down.** With drawings and computations of about 46 ms each, one after the other, dragging a window averages about 53 FPS.
 - **The audio processor cannot be started again by itself once it has stopped.** Sound and automatic brightness then stop together until the next restart. 27.3-0.1.12 cured the one known case, and it has not happened since.
 - **One start stood still at the text screen.** In the first start of 27.3-0.1.4 the logging service of macOS stopped. The next start was normal. The cause is not known.
 - **Short pauses now and then.** Most come while another program is using the GPU; the cause of one is not known.
@@ -144,7 +155,7 @@ We tried four ways to have macOS use this GPU. The fourth one is in use.
 | **1. Drawing on the CPU**<br>Mesa's renderer for the CPU | before the GPU worked | not measured | not measured | A desktop, but very slow. Dropped |
 | **2. GPU commands of our own**<br>layers drawn from fixed templates | r1–rc5 | 1.1–1.9 FPS | — | Supported too few kinds of drawing: about nine tenths stayed with the CPU. Dropped |
 | **3. Metal translated to Vulkan**<br>then to Mesa's Turnip | rc6–27.3-0.0.15 | 59.6 FPS (60 Hz)<br>119.5 FPS (120 Hz) | 38.5 FPS<br>93.2 FPS | Smooth dragging, but many pauses while browsing, and some icons were drawn wrong. Dropped |
-| **4. TurnipMetal**<br>a native Metal driver | since 27.3-0.0.16 | 119.7 FPS (120 Hz) | 106.2 FPS | No Vulkan in between. **In use** |
+| **4. TurnipMetal**<br>a native Metal driver | since 27.3-0.0.16 | 119.7 FPS (120 Hz) | 101.1 FPS | No Vulkan in between. **In use** |
 
 On average the third and fourth drag almost equally fast, because both reach the limit of the 120 Hz display. The difference is in browsing and everyday use, which have not been compared with one and the same test. The code of the first three routes, all their figures and why they were dropped are in [`deprecated/gpu/`](deprecated/gpu/README.en.md).
 

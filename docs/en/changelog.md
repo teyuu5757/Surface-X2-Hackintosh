@@ -10,7 +10,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 
 ## 27.3-0.3.0 (2026-12-30)
 
-It has not run on the Surface yet. The GPU gets four command rings, so that the desktop can go ahead of other programs:
+The GPU gets four command rings, so that the desktop can go ahead of other programs:
 
 - **The reason for the lost registers is found.** Each switch of command rings used to set 41 registers to 0, and everything drawn afterwards was empty, so all programs had to share one ring. The cause is in the command processor's own microcode: when the ring has no privilege, it passes over the packet that sets it up (`CP_ME_INIT`) and does not know which registers to put back.
 - **One more bit is written before the command processor starts** (`RBPRIVLEVEL` of `CP_APRIV_CNTL`). The microcode itself sets this bit for a while in every switch, and the Surface has been through that at every start since 27.3-0.0.17.
@@ -18,10 +18,27 @@ It has not run on the Surface yet. The GPU gets four command rings, so that the 
 - **A switch may take up to 30 seconds.** Upstream allows 5 and then resets the GPU. We cannot reset it by itself yet, and a shorter limit would let one long computation take the desktop with it.
 - [host] The microcode ran on a Mac in Mesa's emulator, with our own setup packet and list of registers: without the privilege it puts back none, as measured on the Surface, and with it all 155. `build.py microcode` repeats this; the microcode stays out of the repository.
 - [host] The 17 tests of the rings pass, 15 of them for the ways in which a start and its checks can go.
-- [measured] For comparison, 0.2.8 at 120 Hz with a window that moves by itself: 119.7 FPS on average as a rule; with another program that keeps the GPU busy with jobs of about 40 ms only 12.9 FPS, every frame takes more than 50 ms, and a move is seen about 0.23 s later.
-- [inferred] On the Surface this bit really gives the privilege that the microcode asks for. `level=` in the journal of the start will tell.
 
-**Not known yet:** whether switches work on the Surface, whether a program can be interrupted in the middle of its drawing, and how much smoother the desktop gets under a heavy load. Recovering a GPU that hangs is not part of this version.
+**Results on the Surface**
+
+A window moves by itself for 15 seconds at 120 Hz. "GPU busy" means that another program keeps the GPU occupied with computations of about 36–38 ms each.
+
+| | 0.2.8 | 0.3.0 |
+| --- | ---: | ---: |
+| As a rule: average | 119.7 FPS | 119.7 FPS |
+| As a rule: slowest 1% | 103.5 FPS | 101.1 FPS |
+| GPU busy: average | 12.9 FPS | 110.3 FPS |
+| GPU busy: slowest 1% | 10.9 FPS | 53.6 FPS |
+| GPU busy: from handing in a frame to seeing it (median) | 232 ms | 13 ms |
+
+- [measured] Rings are switched as they should be: all 41 registers are there, the 6 checks of the start are right, there were 1262 switches in the first minute, and no GPU error. The microcode now knows where the list of registers is.
+- [measured] All 360 of TurnipMetal's own test cases pass.
+- [measured] A program that is interrupted gets the right results: while the window moved, another program drew 255 pictures of about 46 ms and did 255 computations of about 46 ms, all the same in every byte; the computed numbers are also the ones that an Apple Mac gets.
+- [measured] The gain is smaller when a single job is very heavy: during that comparison the window averaged 52.8 FPS, and 27.4 for the slowest 1%. 0.2.8 was not measured with it. [inferred] The GPU gives way only when a small part of the work is done, so the heavier each part, the longer the desktop waits.
+- [measured] The program that keeps the GPU busy got about 27% less done in the same time. [inferred] The desktop drew more than eight times as many frames, and their time comes from it.
+- [measured] `level=` in the journal is 0, which is not what was expected, but the microcode has taken the list and all registers come back. What this value of the saved record means is not clear.
+
+**Not known yet:** whether more complex programs such as games always stay right when they are interrupted, and whether it is stable over a long time. Recovering a GPU that hangs is not part of this version.
 
 ## 27.3-0.2.8 (2026-12-30)
 
