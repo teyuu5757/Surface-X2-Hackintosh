@@ -36,20 +36,21 @@ class Storage(unittest.TestCase):
         """One place rings the disk's bell for a command, behind the list of what may be asked and of where it may be written."""
         text = code(READER)
         self.assertEqual(re.findall(r"enum Command[^{]*\{([^}]*)\}", text), [" CreateSubmission = 1, CreateCompletion = 5, Identify = 6 "])
-        self.assertEqual(re.findall(r"enum Data[^{]*\{([^}]*)\}", text), [" Flush = 0, Write = 1, Read = 2 "])
-        self.assertIn("return queue ? command == Read || (writes && (command == Write || command == Flush))\n                     : "
+        self.assertEqual(re.findall(r"enum Data[^{]*\{([^}]*)\}", text), [" Flush = 0, Write = 1, Read = 2, Free = 9 "])
+        self.assertIn("return queue ? command == Read || (writes && (command == Write || command == Flush || command == Free))\n                     : "
                       "command == CreateSubmission || command == CreateCompletion || command == Identify;", text)
         self.assertEqual(len(re.findall(r"io\.set\(A::Registers, 0x1000", text)), 2)        # its bell, and that of the answers
         self.assertEqual(len(re.findall(r"what \| number << 16", text)), 1)
         body = text[text.index("unsigned send("):text.index("bool answered(")]
-        order = [body.index(w) for w in ("if (!allowed(q, what, own.count)", "if (q && what == Write && !own.holds(uint64_t(b) << 32 | a, (c & 0xffff) + 1)) return Refused;", "io.set(")]
+        order = [body.index(w) for w in ("if (!allowed(q, what, own.count)", "if (q && what == Write && !own.holds(uint64_t(b) << 32 | a, (c & 0xffff) + 1)) return Refused;",
+                                         "for (unsigned i = 0; i <= a; ++i) if (const uint8_t *r = at(to + 16 * i); word(r) || !own.holds(two(r + 8), word(r + 4))) return Refused;", "io.set(")]
         self.assertEqual(order, sorted(order))
-        # The bell for commands is in SEND alone, and SEND is called in two places: for the start, and for a lane.
+        # The bell for commands is in SEND alone, and SEND is called in two places: for the start, and for a lane (once for the list of free places).
         self.assertEqual(body.count("io.set("), 1)
-        self.assertEqual(re.findall(r"return send\(|= send\(", text), ["return send(", "= send("])
+        self.assertEqual(re.findall(r"return send\(|= send\(", text), ["return send(", "return send(", "= send("])
         # And once more for the kernel's last words, which knows only Write.
         self.assertEqual(re.findall(r"if \((send\(1, \w+),", text), ["send(1, Write"])
-        self.assertEqual(len(re.findall(r"\bsend\(", text)), 4)
+        self.assertEqual(len(re.findall(r"\bsend\(", text)), 5)
         # OWN is filled in one place, from the disk's table after both its sums were right, and emptied unless everything about it was.
         self.assertEqual(len(re.findall(r"own\.part\[", text)), 1)
         self.assertEqual(len(re.findall(r"\bown = ", text)), 1)
@@ -59,21 +60,27 @@ class Storage(unittest.TestCase):
         asked = re.findall(r"(?:ask|fetch)\((\d), (\w+),", text)
         self.assertEqual(sorted(set(asked)), [("0", "CreateCompletion"), ("0", "CreateSubmission"), ("0", "Identify"), ("1", "Read")])
         self.assertEqual(re.findall(r"alone\((\w+), (?:lba|0)", text), ["Read", "Write", "Flush"])
-        # What the system asks for goes through BEGIN of the reader, for one of these three.
-        self.assertEqual(sorted(set(re.findall(r"Reader::(Read|Write|Flush|Identify|Create\w+)", code(LANES)))), ["Flush", "Read", "Write"])
-        self.assertIn("(what != Read && what != Write && what != Flush)) return Refused;", text)
-        self.assertEqual(len(re.findall(r"reader\.begin\(", code(LANES))), 2)
+        # What the system asks for goes through BEGIN of the reader, for one of these four.
+        self.assertEqual(sorted(set(re.findall(r"Reader::(Read|Write|Flush|Free|Identify|Create\w+)", code(LANES)))), ["Flush", "Free", "Read", "Write"])
+        self.assertIn("(what != Read && what != Write && what != Flush && what != Free)) return Refused;", text)
+        self.assertEqual(len(re.findall(r"reader\.begin\(", code(LANES))), 3)
         # The driver has no other way to the disk, and refuses before the queue what is not ours.
         driver = code(DRIVER)
         self.assertIn("reportWriteProtection(bool *is) override { *is = !writes;", driver)
         self.assertIn("disk->writes = reader.own.count;", driver)
         ways = dict(re.findall(r"IOReturn (?:SurfaceNVMeDisk::)?(do\w+|setWriteCacheState)\([^)]*\)[^{;]*\{([^}]*)", driver))
         self.assertEqual(set(ways), {"doEjectMedia", "doFormatMedia", "setWriteCacheState", "doUnmap", "doSynchronize", "doAsyncReadWrite"})
-        for name in ("doUnmap", "setWriteCacheState", "doFormatMedia", "doEjectMedia"):
+        for name in ("setWriteCacheState", "doFormatMedia", "doEjectMedia"):
             self.assertIn("return kIOReturnUnsupported;", ways[name])
         body = driver[driver.index("IOReturn SurfaceNVMeDisk::doAsyncReadWrite"):driver.index("IOReturn SurfaceNVMeDisk::doSynchronize")]
         order = [body.index(w) for w in ("R::judge(kind, first, count, sectors, driver->own())", "if (verdict) {", "driver->ask(r)")]
         self.assertEqual(order, sorted(order))
+        # Places that are free: every one of them is judged before the first is sent, and by the rule for writes.
+        body = driver[driver.index("IOReturn SurfaceNVMeDisk::doUnmap"):driver.index("IOReturn SurfaceNVMeDisk::doSynchronize")]
+        order = [body.index(w) for w in ("if (!frees) return kIOReturnUnsupported;", "R::judge(R::Free, places[i].blockStart, places[i].blockCount, sectors, driver->own())", "if (verdict) return", "driver->free(")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("((kind == Write || kind == Free) && own.holds(first, count))", (ROOT / "drivers/storage/DiskRequest.h").read_text())
+        self.assertIn("disk->frees = disk->writes && reader.frees;", driver)
         for word in ("0x1000", "doorbell", "Registers, 0x"):
             self.assertNotIn(word, driver)
         # Of the SMMU one register is written: that there are commands.
@@ -202,6 +209,8 @@ class Storage(unittest.TestCase):
         self.assertEqual(report.decode("Surface M61 diskend why=27 place=3 answers=0 answer=0 slowest=0 stopped=0 holds=0 ms=0 at=1")[1]["reason"], "last-start-ended-here")
         self.assertEqual(report.decode("Surface M61 diskown why=0 parts=3 root=1")[1]["written"], "ours")
         self.assertEqual(report.decode("Surface M61 diskio reads=1 kib=2 writes=3 wrote=4 flushes=5 errors=0 refused=0 again=0 slowest=9 lanes=42 deepest=12 handed=7 why=0 at=1")[1]["handed"], 7)
+        new = report.decode("Surface M61 diskio reads=1 kib=2 writes=3 wrote=4 flushes=5 errors=0 refused=0 again=0 slowest=9 lanes=42 deepest=12 handed=7 why=0 at=1 frees=8 freed=900")[1]
+        self.assertEqual((new["frees"], new["freed"]), (8, 900))
         six = report.decode("Surface M61 diskio reads=1 kib=2 writes=3 wrote=4 flushes=5 errors=0 refused=0 again=0 slowest=9 lanes=15 deepest=12 why=0 at=1")[1]
         self.assertEqual((six["lanes"], "handed" in six), (15, False))
         # As it was before 27.3-0.2.5, with one command at a time.

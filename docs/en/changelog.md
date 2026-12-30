@@ -8,6 +8,39 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.8.1 (2026-12-31, not on the Surface yet)
+
+When memory runs out, the system now swaps a part of it to the disk as a Mac does, and no longer stands still.
+
+- **There are swap files.** macOS keeps them on a volume of their own. The Surface has none: in its place is an empty folder that cannot be written, so the system never had a swap file. Now they are on the Data volume, in `/private/var/vm`, and encrypted before they are written (`surface-desktop/0006`).
+- **The kernel is built with a Mac's options.** Upstream and we have used those for a small board like the Raspberry Pi. When memory was short it ended programs as an iPhone does, there could be 16 terminal windows at most, and so on. Now it swaps, ends nothing by itself, and has a Mac's limits. Apple's self-tests for the kernel are left out (`surface-desktop/0007`).
+- **Up to 32 GB of compressed memory instead of 4.** What is swapped out keeps its place there, so all programs together could not have more than the machine's memory and what fits into those 4 GB. The kernel's heap uses the layout that Apple has for its own processors, with 45 GB more addresses (`surface-desktop/0008`).
+- **The disk is told which places are free (TRIM).** Only within our own three partitions, and each place is checked once more right before the disk gets it.
+- The room that this made is just enough for two more extensions: UDF, the format of DVDs and of Windows' installation images, and WebDAV.
+
+**Results**
+
+- [emulator] A program that takes more memory than the machine has: the system made 3 swap files, swapped some 2 GB out, and went on working all the time. The emulator is slow, and in 30 minutes the program did not get as far as to read everything back and compare it.
+- [emulator] TRIM works: right after its start the system told the disk of some 3 GB that are free, without an error and without a request that was refused.
+- [host] The model of the disk knows TRIM now: many places and lengths on both sides of every partition's edges, and only what lies wholly within ours reaches the disk. All 8 faults made on purpose were found.
+- [measured] Nothing yet. This version changes the very first part of the kernel's start, and is to be started for the first time when somebody is at the machine.
+
+## 27.3-0.8.0 (2026-12-31)
+
+The kernel has more of Apple's own extensions. Until now it had 59 groups of them and all others were cut away, and with them many everyday functions. None of those added needs hardware of Apple's.
+
+- **Network volumes**: SMB, NFS, and what mounts them by itself.
+- **Discs**: ISO 9660, audio discs, USB drives for them, and card readers.
+- **USB**: sound cards and headsets, iPhones, Apple's keyboards, the service for cameras.
+- **Game controllers**, **Bluetooth keyboards, mice and trackpads**, **VPN by L2TP**, and volumes in memory (tmpfs).
+
+**Results on the Surface**
+
+- [measured] A volume in memory works. The image of a disc can be mounted, and what is on it is the same as the originals. `automountd` runs; until now it ended as soon as it was started.
+- [measured] The kernel's part of SMB loads and goes to look for the server. No shared folder was really mounted.
+- Game controllers, USB sound cards, Bluetooth keyboards and mice, disc drives and VPN are not tested: there is none at hand.
+- [measured] **A serious fault was found: when memory runs out the system stands still, and only a forced shutdown helps.** It happens when a program takes 5 GB more than what is in use, and in the versions before as well. Corrected in 27.3-0.8.1, which is not on the Surface yet.
+
 ## 27.3-0.7.11 (2026-12-31)
 
 - **The system's security services run.** The kernel now has Apple's extension `EndpointSecurity`. Until now `endpointsecurityd` and XProtect, which looks for malware, ended as soon as they were started, and the system tried again and again.

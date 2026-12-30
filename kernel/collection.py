@@ -748,6 +748,9 @@ def link_desktop(tmp, target, port, build=False, *, urs1=False, sam=False):
     if (("SurfaceInputHost" in personalities) != urs1 or
             personalities != json.loads(specs[0].read_text())["personalities"]):
         raise ValueError("26C60 USB personalities differ from the selected Surface profile")
+    # Our kernel is larger than Apple's and lies over the last extensions of the collection: these cannot be kept (com.apple.filesystems.udf and webdav).
+    if lost := [name for name in sorted(required) if kc.code(original, name) != kc.code(new, name)]:
+        raise ValueError(f"our kernel has taken the place of {lost}")
     for name in required:
         kc.check_code(kc.code(original, name), kc.code(new, name))
     record = dict(kernel=kc.digest(DESKTOP_KERNEL), source=DESKTOP_PIN, fileset=kc.digest(out),

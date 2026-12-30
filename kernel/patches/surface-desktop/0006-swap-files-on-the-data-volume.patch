@@ -1,0 +1,22 @@
+SPDX-License-Identifier: APSL-2.0
+
+vm: the swap files on the Data volume
+
+macOS has a volume of its own for swap files, at /System/Volumes/VM. The Surface has none: there is only the empty folder of the sealed system volume,
+nothing can be written there, and until 27.3-0.8.0 the system never had a swap file. Programs that together wanted more memory than the machine has made it
+stand still for good (measured, 27.3-0.8.0: 5 GB more than what was in use). /private/var/vm is where macOS had them before it got that volume.
+
+--- a/osfmk/vm/vm_compressor_backing_store_internal.h
++++ b/osfmk/vm/vm_compressor_backing_store_internal.h
+@@ -58,8 +58,9 @@
+ #endif /* !XNU_TARGET_OS_OSX */
+ 
+ #if defined(XNU_TARGET_OS_OSX)
+-#define SWAP_VOLUME_NAME        "/System/Volumes"
+-#define SWAP_FILE_NAME          SWAP_VOLUME_NAME "/VM/swapfile"
++/* The Surface has no volume for swap files at /System/Volumes/VM, only an empty folder that cannot be written. */
++#define SWAP_VOLUME_NAME        "/private/var"
++#define SWAP_FILE_NAME          SWAP_VOLUME_NAME "/vm/swapfile"
+ #else
+ #define SWAP_VOLUME_NAME        "/private/var"
+ #define SWAP_FILE_NAME          SWAP_VOLUME_NAME "/vm/swapfile"

@@ -287,8 +287,8 @@ struct Machine {
             head[q] = (head[q] + 1) % 64;
             commands.push_back(q << 8 | e.b[0]);
             order.push_back(unsigned(commands.size()));
-            // Flush comes alone, and nothing comes while it lasts.
-            for (const auto &p : pending) assert(!(q && (!e.b[0] || !p.b[0])));
+            // Flush comes alone, and nothing comes while it lasts. So does Dataset Management.
+            for (const auto &p : pending) assert(!(q && (!e.b[0] || !p.b[0] || e.b[0] == 9 || p.b[0] == 9)));
             pending.push_back(e);
             assert(pending.size() + awaited[0] + awaited[1] < 64);
             if (pending.size() > deep) deep = unsigned(pending.size());
@@ -318,11 +318,26 @@ struct Machine {
         assert(++awaited[q] < 64);
     }
     unsigned faults = 0;                // one in so many commands fails for now
+    bool knowsFree = true;
+    uint64_t freed = 0;
     void run(unsigned q, unsigned op, unsigned space, uint64_t to, uint64_t more, unsigned a, unsigned b, unsigned c)
     {
         if (q && !op) {
             assert(space == 1 && !to && !more && !a && !b && !c && mine.size() == 3);
             ++flushes;
+        } else if (q && op == 9) {
+            // Dataset Management: what is free reads as zeros from now on. As the disk understands it, not as the driver meant it.
+            assert(knowsFree && space == 1 && !more && !(to & 4095) && a < 256 && b == 4 && !c && mine.size() == 3 && handed[to - bufferAt] >= (a + 1) * 16);
+            handed[to - bufferAt] = 0;
+            const uint8_t *list = memory(to, (a + 1) * 16);
+            for (unsigned i = 0; i <= a; ++i, list += 16) {
+                const uint64_t n = take(list + 4, 4), first = take(list + 8, 8);
+                bool inside = false;
+                for (const auto &part : mine) inside |= n && first >= part.first && first + n - 1 <= part.last;
+                assert(inside && !take(list, 4));
+                freed += n;
+                for (uint64_t k = 0; k < n && k < 5000; ++k) memset(sector(unsigned(first + k)), 0, 1u << shift);
+            }
         } else if (q) {
             // The pages: the first, then the second or a list of all others.
             if (op == 1 && c >> 30 & 1) { ++through; c &= ~(1u << 30); }
@@ -352,6 +367,7 @@ struct Machine {
                 memcpy(p + 24, "MZ9L8512HFLU-00BMV-SAMSUNG              ", 40);
                 memcpy(p + 64, "NXA74M0Q", 8);
                 put(p + 516, 1, 4);
+                p[520] = uint8_t(0x5b | knowsFree << 2);
             } else {
                 put(p, sectors, 8);
                 p[25] = 1; p[26] = shift == 12;
@@ -442,14 +458,14 @@ static void run(const char *name, unsigned why, unsigned place, const std::funct
 int main()
 {
     using R = Reader;
-    // The list of what may be asked: of 512 pairs these four, and two more on a disk with partitions of ours.
+    // The list of what may be asked: of 512 pairs these four, and three more on a disk with partitions of ours.
     for (bool ours : {false, true}) {
         unsigned pairs = 0;
         for (unsigned q = 0; q < 2; ++q) for (unsigned op = 0; op < 256; ++op) pairs += R::allowed(q, op, ours);
-        assert(pairs == (ours ? 6 : 4) && R::allowed(0, 1, ours) && R::allowed(0, 5, ours) && R::allowed(0, 6, ours) && R::allowed(1, 2, ours));
-        assert(R::allowed(1, 0, ours) == ours && R::allowed(1, 1, ours) == ours);
-        // Of the data queue: Write Uncorrectable, Write Zeroes, Dataset Management. Of the other: Set Features, firmware, Format, Sanitize.
-        for (unsigned op : {4u, 8u, 9u}) assert(!R::allowed(1, op, ours));
+        assert(pairs == (ours ? 7 : 4) && R::allowed(0, 1, ours) && R::allowed(0, 5, ours) && R::allowed(0, 6, ours) && R::allowed(1, 2, ours));
+        assert(R::allowed(1, 0, ours) == ours && R::allowed(1, 1, ours) == ours && R::allowed(1, 9, ours) == ours);
+        // Of the data queue: Write Uncorrectable, Write Zeroes. Of the other: Set Features, firmware, Format, Sanitize.
+        for (unsigned op : {4u, 8u}) assert(!R::allowed(1, op, ours));
         for (unsigned op : {0u, 9u, 0x10u, 0x11u, 0x80u, 0x84u}) assert(!R::allowed(0, op, ours));
     }
 
@@ -740,6 +756,41 @@ int main()
         assert(r.ask(1, R::Read, 1, R::dataAt + 4096, at, 0, 15, 2) == R::Refused && r.ask(1, R::Read, 1, r.extent(), at, 0, 0, 1) == R::Refused);
     });
     // The disk goes silent with all lanes taken: each ends once, with the reason, and the disk is kept out of the memory.
+    // 27.3-0.8.1: places that are free. As with writes, exactly what is within one of ours passes, and one wrong place on the list stops all of it.
+    for (bool knows : {true, false}) run(knows ? "free places" : "a disk that cannot be told", R::Fine, 11, [&](Machine &m, M6Disk &) { ours(m, good); m.knowsFree = knows; }, {}, [&](Machine &m, Reader &r) {
+        auto *list = static_cast<uint8_t *>(m.buffer) + R::dataAt;
+        assert(r.frees == knows);
+        const auto free = [&](std::vector<std::pair<uint64_t, uint64_t>> places) {
+            for (unsigned i = 0; i < places.size(); ++i) R::range(list, i, places[i].first, places[i].second);
+            const size_t asked = m.commands.size();
+            const unsigned rc = r.begin(0, R::Free, 0, unsigned(places.size()));
+            assert(m.commands.size() == asked + !rc);
+            unsigned i = 9, end = 9;
+            if (!rc) assert(r.next(i, end) && !i && !end);
+            return rc;
+        };
+        if (!knows) return assert(free({{good[4].first, 8}}) == R::Refused);
+        unsigned refused = 0;
+        for (const auto &part : good) for (uint64_t edge : {uint64_t(part.first), uint64_t(part.last) + 1}) for (int off = -9; off <= 9; ++off) for (uint64_t n : {1ull, 8ull, 9ull, 4096ull, 0xffffffffull}) {
+            const uint64_t lba = edge + off;
+            bool inside = false;
+            for (unsigned k = 2; k < 5; ++k) inside |= lba >= good[k].first && lba + n - 1 <= good[k].last;
+            assert(free({{lba, n}}) == (inside ? R::Fine : R::Refused));
+            assert(free({{good[4].first + 64, 8}, {lba, n}, {good[4].first + 640, 8}}) == (inside ? R::Fine : R::Refused));
+            refused += !inside;
+        }
+        assert(refused > 100);
+        // A whole list, the whole of a partition, nothing, too many, and the numbers that go around.
+        std::vector<std::pair<uint64_t, uint64_t>> many;
+        for (unsigned i = 0; i < 256; ++i) many.push_back({good[4].first + 100 * i, 1 + i % 90});
+        const uint64_t was = m.freed;
+        assert(!free(many) && m.freed > was && !free({{good[4].first, good[4].last - good[4].first + 1}}));
+        many.push_back({good[4].first, 1});
+        assert(free(many) == R::Address && free({}) == R::Address && free({{good[4].first, 0}}) == R::Refused);
+        assert(free({{good[4].first + (1ull << 32), 1}}) == R::Refused && free({{~0ull, 1}}) == R::Refused && free({{0, ~0u}}) == R::Refused);
+        list[0] = 1;            // an attribute that nobody has asked for
+        assert(r.begin(0, R::Free, 0, 1) == R::Refused);
+    });
     // The kernel has crashed with commands under way: they end, and then its last words go to our own partition and nowhere else.
     run("last words", R::Fine, 11, [&](Machine &m, M6Disk &) { ours(m, good); }, {}, [&](Machine &m, Reader &r) {
         m.lazy = true;
@@ -777,7 +828,7 @@ int main()
     enum How { None, Late, Threads };
     for (unsigned seed = 1; seed <= 12; ++seed) for (How how : {None, Late, Threads}) for (Size size : {Size{12, 30}, {1, 6}})
         run("requests", R::Fine, 11, [&](Machine &m, M6Disk &) { ours(m, good); m.big = size.big; m.small = size.small; m.dice.seed(seed); }, {}, [&](Machine &m, Reader &r) {
-        struct Job : DiskRequest { std::vector<uint8_t> data, want; std::atomic<unsigned> ends{0}; unsigned ready = 0; bool broken = false; };
+        struct Job : DiskRequest { std::vector<std::pair<uint64_t, uint64_t>> places; std::vector<uint8_t> data, want; std::atomic<unsigned> ends{0}; unsigned ready = 0; bool broken = false; };
         struct Host {
             using Lanes = DiskLanes<Job, Reader, Host>;
             DiskLine<Job> line;
@@ -798,7 +849,11 @@ int main()
                 late.push_back(j);
                 return true;
             }
-            bool put(Job &j, uint64_t s, unsigned l, unsigned n) { ++copies; memcpy(lane(l), &j.data[s * 512], n * 512); return !j.broken || s < 256; }
+            bool put(Job &j, uint64_t s, unsigned l, unsigned n)
+            {
+                if (j.kind == Job::Free) { for (unsigned i = 0; i < n; ++i) Reader::range(lane(l), i, j.places[s + i].first, j.places[s + i].second); return !j.broken; }
+                ++copies; memcpy(lane(l), &j.data[s * 512], n * 512); return !j.broken || s < 256;
+            }
             bool take(Job &j, uint64_t s, unsigned l, unsigned n) { ++copies; memcpy(&j.data[s * 512], lane(l), n * 512); return !j.broken || s < 256; }
             void over(Job &j) { assert(!j.open && j.ready == 1); assert(!j.ends++); ++over_; }
         } host{{}, m, r, how};
@@ -829,9 +884,15 @@ int main()
             if (i < 400 && dice() % 4 < (seed & 1 ? 1u : 3u)) {
                 auto j = std::make_unique<Job>();
                 const unsigned what = unsigned(dice() % 20);
-                j->kind = what < 9 ? Job::Read : what < 19 ? Job::Write : Job::Flush;
+                j->kind = what < 9 ? Job::Read : what < 18 ? Job::Write : what < 19 ? Job::Free : Job::Flush;
                 if (j->kind == Job::Flush) ++flushes;
-                else {
+                else if (j->kind == Job::Free) {
+                    for (j->count = 1 + dice() % 40; j->places.size() < j->count;) {
+                        const unsigned from = unsigned(dice() % span), n = unsigned(1 + dice() % 20) , some = n > span - from ? span - from : n;
+                        j->places.push_back({at + from, some});
+                        memset(&truth[from * 512], 0, some * 512);
+                    }
+                } else {
                     j->first = dice() % span;
                     j->count = 1 + dice() % (dice() % 3 ? 48 : 1400);
                     if (j->count > span - j->first) j->count = span - j->first;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The disk inside the machine: how it is started and divided, and its sectors. ALLOWED is the whole list of commands that can reach the
-// disk, and every command passes it in one place, SEND. None of them erases or sets anything. One writes, and SEND lets it through only for
-// sectors of our own three partitions, which OWNED has found in the disk's table. Without them the disk is only read.
+// disk, and every command passes it in one place, SEND. None of them sets anything. One writes and one says which sectors are free, and SEND lets
+// both through only for sectors of our own three partitions, which OWNED has found in the disk's table. Without them the disk is only read.
 //
 // After Guoguang's X1ENVMeProbe.cpp (eaa3489, MIT, third_party/snapdragon-hackintosh/stage1-kc/native-nvme): the order of the start, the
 // queues of 16 entries, answers polled for. That is for a Yoga, where the disk is on segment 6 and nothing stands between it and the
@@ -21,6 +21,7 @@
 // everything else about it is as it was: one piece, one table in the SMMU, and nothing beside it can be reached.
 // 27.3-0.2.7: the same 2 MiB, divided into 12 lanes of 128 KiB and 30 of 16 KiB, for requests in order do not get faster with more than eight
 // commands, and small ones do.
+// 27.3-0.8.1: FREE (Dataset Management, "TRIM"): what the file system has given back, so that the disk need not keep it.
 // Written from the NVMe Base Specification, UEFI's description of the GPT, Arm IHI 0070 (SMMUv3) and glymur.dtsi.
 #pragma once
 #include <stdint.h>
@@ -67,12 +68,12 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
         Stuck, Failed, Silent, Mixed, Refused, Sectors, NoTable, BadTable, Reasons
     };
     enum Command : unsigned { CreateSubmission = 1, CreateCompletion = 5, Identify = 6 };
-    enum Data : unsigned { Flush = 0, Write = 1, Read = 2 };
+    enum Data : unsigned { Flush = 0, Write = 1, Read = 2, Free = 9 };
     enum Own : unsigned { Ours, NoneOfOurs, Incomplete, Overlaps, Shape };
     // By queue: 0 is the administrator's, 1 for data. The same number is another command on the other queue.
     static constexpr bool allowed(unsigned queue, unsigned command, bool writes)
     {
-        return queue ? command == Read || (writes && (command == Write || command == Flush))
+        return queue ? command == Read || (writes && (command == Write || command == Flush || command == Free))
                      : command == CreateSubmission || command == CreateCompletion || command == Identify;
     }
     static constexpr unsigned page = 4096, entries = 64;        // of each queue: a page of commands, and more than there are lanes
@@ -85,6 +86,13 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     static constexpr unsigned bytes = bytesFor(12, 30);
     static_assert(fits(12, 30) && bytes <= 512 * page && lanes < entries, "one table of the last level, and a queue that is never full");
     static constexpr unsigned most = 128, kept = 16;
+    // What goes with FREE: up to 256 places, 16 bytes each: attributes (none), how many sectors, the first one.
+    static constexpr unsigned ranges = page / 16, deallocate = 4;
+    static void range(uint8_t *list, unsigned i, uint64_t first, uint64_t n)
+    {
+        const uint32_t w[4] = {0, uint32_t(n), uint32_t(first), uint32_t(first >> 32)};
+        __builtin_memcpy(list + 16 * i, w, 16);
+    }
     // Microseconds for an answer. A disk may tidy up for long before it takes more data; Linux gives it as much.
     static constexpr unsigned waits[2] = {2000000, 30000000};
     struct Part { unsigned type, first, sectors; };
@@ -100,6 +108,7 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     unsigned tableCrc = 0, listCrc = 0, used = 0, count = 0, again = 0;
     DiskOwn own{};                              // stays empty unless OWNEDWHY is Ours
     unsigned ownedWhy = NoneOfOurs;
+    bool frees = false;                         // the disk knows FREE
     Part part[kept]{};
 
     NvmeStream<IO> stream{io};
@@ -118,14 +127,15 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     unsigned roomOf(unsigned i) const { return i < io.big ? dataBytes : smallBytes; }
     unsigned listOf(unsigned i) const { return listAt + (i < io.big ? i * bigList : io.big * bigList + (i - io.big) * smallList); }
     unsigned extent() const { return bytesFor(io.big, io.small); }
-    // Gives the disk one command: N sectors from LBA on, to or from DATAOF(I) in the buffer, or Flush for all that was written and answered
-    // before. All calls come from one thread. THROUGH: written to the medium, not only to the disk's own memory. Lane I is taken until NEXT has
+    // Gives the disk one command: N sectors from LBA on, to or from DATAOF(I) in the buffer, Flush for all that was written and answered
+    // before, or Free for the N places whose list is in DATAOF(I). All calls come from one thread. THROUGH: written to the medium, not only to the disk's own memory. Lane I is taken until NEXT has
     // given it back, unless this returns why the command was not sent.
     unsigned begin(unsigned i, unsigned what, uint64_t lba = 0, unsigned n = 0, bool through = false)
     {
         if (!ready()) return failure();
-        if (i >= laneCount() || lane[i].busy || (what != Read && what != Write && what != Flush)) return Refused;
+        if (i >= laneCount() || lane[i].busy || (what != Read && what != Write && what != Flush && what != Free)) return Refused;
         if (what == Flush) n = 0;
+        else if (what == Free) { if (!frees) return Refused; if (!n || n > ranges) return Address; io.sync(dataOf(i), n * 16); }
         else if (!n || n > roomOf(i) / sectorBytes || lba >= sectors || n > sectors - lba) return Address;
         if (what == Write) io.sync(dataOf(i), n * sectorBytes);
         auto &l = lane[i];
@@ -211,6 +221,7 @@ private:
         auto &l = lane[i];
         const bool bare = l.what == Flush;
         l.since = io.now();
+        if (l.what == Free) return send(1, Free, 1, dataOf(i), l.sectors - 1, deallocate, 0, 1, l.number);
         return send(1, l.what, 1, dataOf(i), unsigned(l.lba), unsigned(l.lba >> 32), bare ? 0 : (l.sectors - 1) | (l.through ? 1u << 30 : 0),
                     bare ? 1 : (l.sectors * sectorBytes + page - 1) / page, l.number);
     }
@@ -412,6 +423,11 @@ private:
         // No more than the pages that go with it; and the last word about where is written: the sectors as they stand in the command.
         if (q && what != Flush && ((c & 0xffff) + 1) * sectorBytes > n * page) return Refused;
         if (q && what == Write && !own.holds(uint64_t(b) << 32 | a, (c & 0xffff) + 1)) return Refused;
+        // Of each place on the list, as the disk will read it.
+        if (q && what == Free) {
+            if (a >= ranges || b != deallocate || c) return Refused;
+            for (unsigned i = 0; i <= a; ++i) if (const uint8_t *r = at(to + 16 * i); word(r) || !own.holds(two(r + 8), word(r + 4))) return Refused;
+        }
         Queue &line = queue[q];
         if (line.open >= entries - 1) return Refused;       // one more would look like none at all
         const uint64_t where = io.bufferAt + to;
@@ -508,6 +524,7 @@ private:
         for (unsigned i = 0; i < 40; ++i) model[i / 4] |= unsigned(p[24 + i]) << (24 - 8 * (i % 4));
         for (unsigned i = 0; i < 8; ++i) firmware[i / 4] |= unsigned(p[64 + i]) << (24 - 8 * (i % 4));
         namespaces = word(p + 516);
+        frees = p[520] >> 2 & 1;
         if (!io.step(place = 8)) return Trail;
         if ((rc = fetch(0, Identify, 1, 4 * page, 0))) return rc;
         const unsigned form = word(p + 128 + 4 * (p[26] & 15)), shift = form >> 16 & 255;

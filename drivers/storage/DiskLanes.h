@@ -3,7 +3,7 @@
 // as there are lanes, of one request or of several. What stays as with one command at a time:
 //   - first come, first served: a request is given out as a whole before the next one is looked at;
 //   - two requests that touch the same sectors, and one of them writes, are done one after the other, in the order in which they came;
-//   - Flush is sent when everything before it has ended, and nothing behind it is given out until it has ended, too.
+//   - Flush is sent when everything before it has ended, and nothing behind it is given out until it has ended, too. So is Free.
 // A request is answered once, when all of its pieces are back.
 //
 // 27.3-0.2.7: one thread, the driver's, still decides all of this and is the only one that talks to the disk. But it copied every byte and gave
@@ -100,6 +100,7 @@ private:
     unsigned taken = 0;         // lanes that are not free
     uint64_t helped = 0;        // a bit for each lane that a helper has
 
+    static bool alone(const R &r) { return r.kind == R::Flush || r.kind == R::Free; }
     // Nothing else is going on, nor about to: a helper would only have to be woken.
     bool alone() const { return taken <= 1 && (!now || now->sent == now->count); }
     void end(R &r)
@@ -122,7 +123,7 @@ private:
         --taken;
         --r.open;
         if (rc) fault(r, rc, p.at);
-        if (r.kind == R::Flush) { flushing = false; now = nullptr; }
+        if (alone(r)) { flushing = false; now = nullptr; }
         if (!r.open && now != &r) end(r);
     }
     // Fills or empties lane I, or has it done. True: it is done.
@@ -200,13 +201,15 @@ private:
             R &r = *now;
             r.sent = r.good = 0;
             r.open = r.why = 0;
-            r.bad = r.kind == R::Flush ? 0 : r.count;
+            r.bad = alone(r) ? 0 : r.count;
             if (!host.prepare(r)) { fault(r, Closed, 0); now = nullptr; end(r); return true; }
         }
         R &r = *now;
-        if (r.kind == R::Flush) {
+        if (alone(r)) {
             if (taken) return false;
-            if (const unsigned rc = reader.begin(0, Reader::Flush)) { fault(r, rc, 0); now = nullptr; end(r); return true; }
+            const bool frees = r.kind == R::Free;
+            const unsigned rc = !frees ? reader.begin(0, Reader::Flush) : host.put(r, 0, 0, unsigned(r.count)) ? reader.begin(0, Reader::Free, 0, unsigned(r.count)) : unsigned(Memory);
+            if (rc) { fault(r, rc, 0); now = nullptr; end(r); return true; }
             piece[0] = {&r, 0, 0, Sent, false};
             ++taken;
             ++r.open;

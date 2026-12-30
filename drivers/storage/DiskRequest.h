@@ -19,7 +19,7 @@ struct DiskOwn {
     }
 };
 struct DiskRequest {
-    enum Kind : unsigned { Read, Write, Flush };
+    enum Kind : unsigned { Read, Write, Flush, Free };         // FREE: COUNT places of a list, each judged like a write
     enum Verdict : unsigned { Fine, Foreign, Outside };
     DiskRequest *next;
     uint64_t first, count;      // sectors
@@ -33,7 +33,7 @@ struct DiskRequest {
     {
         if (kind == Flush) return Fine;
         if (!count || first >= sectors || count > sectors - first) return Outside;
-        return kind == Read || (kind == Write && own.holds(first, count)) ? Fine : Foreign;
+        return kind == Read || ((kind == Write || kind == Free) && own.holds(first, count)) ? Fine : Foreign;
     }
 };
 // First come, first served. The caller has the lock.
@@ -54,12 +54,12 @@ template<class T> struct DiskLine {
 };
 // What was asked and what came of it, for the journal. Several threads count.
 struct DiskCount {
-    unsigned reads, kib, writes, wrote, flushes, errors, refused, slowest, deepest, handed;     // KIB read and WROTE; slowest in microseconds; DEEPEST: commands at once; HANDED: jobs for helpers
+    unsigned reads, kib, writes, wrote, flushes, errors, refused, slowest, deepest, handed, frees, freed;      // KIB read and WROTE; FREED: MiB; slowest in microseconds; DEEPEST: commands at once; HANDED: jobs for helpers
     static void add(unsigned &to, unsigned n = 1) { __atomic_add_fetch(&to, n, __ATOMIC_RELAXED); }
     bool same(const DiskCount &o) const
     {
         return reads == o.reads && kib == o.kib && writes == o.writes && wrote == o.wrote && flushes == o.flushes && errors == o.errors &&
-               refused == o.refused && slowest == o.slowest && deepest == o.deepest;
+               refused == o.refused && slowest == o.slowest && deepest == o.deepest && frees == o.frees;
     }
 };
 } // namespace surface6

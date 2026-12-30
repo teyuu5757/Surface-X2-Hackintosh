@@ -30,7 +30,7 @@ class ProfileTests(unittest.TestCase):
                          [(2, 4), (2, 4), (8, 4), (12, 4), (12, 8), (12, 12)])
         for p in PROFILES:
             self.assertEqual(data.count(p.args.encode()), 1)
-            self.assertIn("vm_compression_limit=1048576", p.args)
+            self.assertIn("vm_compression_limit=8388608", p.args)       # 32 GB (surface-desktop/0008)
 
     def test_hardware(self):
         self.assertEqual(PROFILES[0].cores, (0, 1))

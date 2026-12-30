@@ -24,7 +24,7 @@ class Profile(NamedTuple):
 
     @property
     def args(self):
-        return f"-v cpus={len(self.cores)} sheng-smp=1 surface-m2=2 rd=md0 surface-m4={self.tag} m4-gib={self.gib} vm_compression_limit=1048576"
+        return f"-v cpus={len(self.cores)} sheng-smp=1 surface-m2=2 rd=md0 surface-m4={self.tag} m4-gib={self.gib} vm_compression_limit=8388608"
 
     @property
     def suffix(self):

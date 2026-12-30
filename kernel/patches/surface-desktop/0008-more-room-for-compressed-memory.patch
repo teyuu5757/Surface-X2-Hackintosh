@@ -1,0 +1,73 @@
+SPDX-License-Identifier: APSL-2.0
+
+vm: the heap below the kernel, and room for compressed memory
+
+With 4 KB pages and no configuration for much memory, all that the kernel takes for itself had to fit above its own image and the direct map of the memory:
+35 GB on this machine (measured in the emulator). The 64 GB below lay idle, and the pool for compressed memory was held at 4 GB. Compressed memory that is
+swapped out keeps its place in the pool, so all programs together could not have more than the machine's memory and what fits into 4 GB.
+
+Apple uses another layout for those of its processors that write-protect the kernel's image: the heap has the 80 GB below for itself. It does not need the
+protection, only the layout is taken here. The start argument vm_compression_limit gives 32 GB of it to the pool (platform/smp/profiles.py).
+
+--- a/osfmk/mach/arm/vm_param.h
++++ b/osfmk/mach/arm/vm_param.h
+@@ -255,8 +255,10 @@
+ #define VM_KERNEL_POINTER_SIGNIFICANT_BITS  38
+ #define VM_MIN_KERNEL_ADDRESS   ((vm_address_t) (0ULL - GiB(144)))
+ #else /* defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR) */
+-#define VM_KERNEL_POINTER_SIGNIFICANT_BITS  37
+-#define VM_MIN_KERNEL_ADDRESS   ((vm_address_t) 0xffffffe000000000ULL)
++/* The layout above without its write protection: the heap has the 80 GB below the kernel for itself. */
++#define XNU_HEAP_BELOW_KERNEL   1
++#define VM_KERNEL_POINTER_SIGNIFICANT_BITS  38
++#define VM_MIN_KERNEL_ADDRESS   ((vm_address_t) (0ULL - GiB(144)))
+ #endif /* defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR) */
+ #define VM_MAX_KERNEL_ADDRESS   ((vm_address_t) 0xfffffffbffffffffULL)
+ 
+--- a/osfmk/arm/pmap/pmap.h
++++ b/osfmk/arm/pmap/pmap.h
+@@ -246,7 +246,7 @@
+  * This indicates (roughly) where there is free space for the VM
+  * to use for the heap; this does not need to be precise.
+  */
+-#if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
++#if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR) || defined(XNU_HEAP_BELOW_KERNEL)
+ #if defined(ARM_LARGE_MEMORY)
+ #define KERNEL_PMAP_HEAP_RANGE_START (VM_MIN_KERNEL_AND_KEXT_ADDRESS+ARM_TT_L1_SIZE)
+ #else /* defined(ARM_LARGE_MEMORY) */
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -2632,7 +2632,7 @@
+ 	)
+ {
+ 	boolean_t       ret = FALSE;
+-#if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
++#if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR) || defined(XNU_HEAP_BELOW_KERNEL)
+ 	if (region_select == 0) {
+ 		/*
+ 		 * In this config, the bootstrap mappings should occupy their own L2
+--- a/osfmk/vm/vm_compressor.c
++++ b/osfmk/vm/vm_compressor.c
+@@ -829,9 +829,8 @@
+ 	compressor_pool_max_size = C_SEG_MAX_LIMIT;
+ 	compressor_pool_max_size *= c_seg_bufsize;
+ 
+-/* Adapted from UniXNU (BSD-2-Clause-Patent): small 4 KiB arm64 layout without ARM_LARGE_MEMORY
+- * cannot fit macOS's 16x compressor VA pool; keep embedded sizing. */
+-#if XNU_TARGET_OS_OSX && (!defined(__arm64__) || defined(ARM_LARGE_MEMORY))
++/* The small 4 KiB arm64 layout has no room for four times the memory: vm_compression_limit says how much. */
++#if XNU_TARGET_OS_OSX
+ 
+ 	if (vm_compression_limit == 0) {
+ 		if (max_mem <= (4ULL * 1024ULL * 1024ULL * 1024ULL)) {
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -2354,7 +2354,7 @@
+ 		cpu_l1_tte++;
+ 	}
+ 
+-#if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
++#if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR) || defined(XNU_HEAP_BELOW_KERNEL)
+ 	/*
+ 	 * In this configuration, the bootstrap mappings (arm_vm_init) and
+ 	 * the heap mappings occupy separate L1 regions.  Explicitly set up

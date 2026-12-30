@@ -26,7 +26,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.7.11`, confirmed on the Surface |
+| **Current version** | `27.3-0.8.0`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -70,6 +70,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Wi-Fi | 🟢 | Works. Finds and joins networks, connects by itself after the start, and learns its country. A speed test gave about 836 Mbit/s down and 91 up, which the network limits as well. Long transfers and AirDrop are not tested |
 | Bluetooth | 🟡 | Works in part. Finds nearby devices; the line to the Bluetooth chip runs at 3.2 Mbaud. Pairing is not tested |
 | USB | 🟡 | Works in part. The startup disk and a mouse work. A keyboard is recognised but not tested further |
+| Network volumes and discs | 🟡 | Works in part. Images of discs can be opened. The kernel's part for SMB and NFS is there, but no shared folder has been tried |
 
 ### Not working yet
 
@@ -150,6 +151,7 @@ Every picture of 20 test films is the same as when ffmpeg decodes them. It encod
 
 ## Known problems
 
+- **When memory runs out the system stands still**, and only a forced shutdown helps. Don't open more than the memory holds. 27.3-0.8.1 swaps to the disk as a Mac does; it is tested in the emulator and not on the Surface yet.
 - **It does not come back from sleep.** Too many parts are involved, so this waits until the other hardware works. The system is set not to sleep by itself; please do not put it to sleep by hand.
 - **A GPU that hangs cannot be recovered by itself.** The desktop then stops as well, until the next restart.
 - **A single very heavy GPU job still slows the desktop down.** With drawings and computations of about 46 ms each, one after the other, dragging a window averages about 53 FPS.

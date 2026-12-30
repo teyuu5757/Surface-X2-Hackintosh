@@ -60,6 +60,7 @@ struct Request : surface6::DiskRequest {
     IOReturn result;
     uint64_t begun;
     bool waits, finished;           // somebody sleeps until it is FINISHED
+    const IOBlockStorageDeviceExtent *places;       // of Free, COUNT of them
 };
 // Requests that need no new memory: the system may be writing memory out because it has none left.
 constexpr unsigned spares = 256;
@@ -77,7 +78,7 @@ public:
     SurfaceNVMe *driver;
     UInt64 sectors, sectorBytes;
     char product[41], revision[9], none[1];
-    bool writes;
+    bool writes, frees;
     void describe(bool root);
     IOReturn doEjectMedia() override { return kIOReturnUnsupported; }
     IOReturn doFormatMedia(UInt64) override { return kIOReturnUnsupported; }
@@ -94,7 +95,7 @@ public:
     IOReturn reportWriteProtection(bool *is) override { *is = !writes; return kIOReturnSuccess; }
     IOReturn getWriteCacheState(bool *) override { return kIOReturnUnsupported; }
     IOReturn setWriteCacheState(bool) override { return kIOReturnUnsupported; }
-    IOReturn doUnmap(IOBlockStorageDeviceExtent *, UInt32, IOStorageUnmapOptions) override { return kIOReturnUnsupported; }
+    IOReturn doUnmap(IOBlockStorageDeviceExtent *places, UInt32 n, IOStorageUnmapOptions) override;
     IOReturn doSynchronize(UInt64, UInt64, IOStorageSynchronizeOptions) override;
     IOReturn doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 first, UInt64 count, IOStorageAttributes *, IOStorageCompletion *completion) override;
 };
@@ -109,6 +110,8 @@ public:
     Request *request();
     void refuse();
     IOReturn flush();
+    IOReturn free(const IOBlockStorageDeviceExtent *places, unsigned n);
+    static constexpr unsigned atOnce = Reader::ranges;
     const surface6::DiskOwn &own() const { return reader.own; }
     using Lanes = surface6::DiskLanes<Request, Reader, SurfaceNVMe>;
     void done(Request *r);
@@ -122,6 +125,7 @@ public:
 private:
     static constexpr unsigned most = 3;         // helpers
     uint8_t *data(unsigned lane) const { return static_cast<uint8_t *>(board.buffer) + reader.dataOf(lane); }
+    IOReturn await(Request &r);
     void hire();
     void help();
     void expect();
@@ -280,6 +284,12 @@ void SurfaceNVMeDisk::describe(bool root)
         root ? kIOPropertyPhysicalInterconnectTypeVirtual : kIOPropertyPhysicalInterconnectTypePCIExpress,
         kIOPropertyPhysicalInterconnectLocationKey, kIOPropertyInternalKey);
     put(kIOPropertyDeviceCharacteristicsKey, kIOPropertyProductNameKey, product, kIOPropertyMediumTypeKey, kIOPropertyMediumTypeSolidStateKey);
+    if (!frees) return;
+    // For the file system, which asks before it says what is free (DKIOCGETFEATURES).
+    if (auto *d = OSDictionary::withCapacity(1)) {
+        if (d->setObject(kIOStorageFeatureUnmap, kOSBooleanTrue)) setProperty(kIOStorageFeaturesKey, d);
+        d->release();
+    }
 }
 bool SurfaceNVMe::publish()
 {
@@ -296,6 +306,7 @@ bool SurfaceNVMe::publish()
     text(disk->product, reader.model, 40);
     text(disk->revision, reader.firmware, 8);
     disk->writes = reader.own.count;
+    disk->frees = disk->writes && reader.frees;
     disk->describe(root);
     if (!disk->attach(this)) return false;
     if (!disk->start(this)) { disk->detach(this); return false; }
@@ -327,6 +338,21 @@ IOReturn SurfaceNVMeDisk::doAsyncReadWrite(IOMemoryDescriptor *buffer, UInt64 fi
     if (const IOReturn rc = buffer->prepare()) { driver->done(r); return rc; }
     buffer->retain();
     driver->ask(r);
+    return kIOReturnSuccess;
+}
+// What the file system does not need any more. All of it is looked at before anything is sent, and the reader looks once more at what the disk gets.
+IOReturn SurfaceNVMeDisk::doUnmap(IOBlockStorageDeviceExtent *places, UInt32 n, IOStorageUnmapOptions)
+{
+    using R = surface6::DiskRequest;
+    if (!frees) return kIOReturnUnsupported;
+    if (!places) return kIOReturnBadArgument;
+    for (UInt32 i = 0; i < n; ++i) {
+        const auto verdict = R::judge(R::Free, places[i].blockStart, places[i].blockCount, sectors, driver->own());
+        if (verdict == R::Foreign) driver->refuse();
+        if (verdict) return verdict == R::Foreign ? kIOReturnNotWritable : kIOReturnBadArgument;
+    }
+    for (UInt32 i = 0; i < n; i += SurfaceNVMe::atOnce)
+        if (const IOReturn rc = driver->free(places + i, n - i < SurfaceNVMe::atOnce ? n - i : SurfaceNVMe::atOnce)) return rc;
     return kIOReturnSuccess;
 }
 IOReturn SurfaceNVMeDisk::doSynchronize(UInt64, UInt64, IOStorageSynchronizeOptions) { return writes ? driver->flush() : kIOReturnSuccess; }
@@ -363,6 +389,18 @@ IOReturn SurfaceNVMe::flush()
 {
     Request r{};
     r.kind = Request::Flush;
+    return await(r);
+}
+IOReturn SurfaceNVMe::free(const IOBlockStorageDeviceExtent *places, unsigned n)
+{
+    Request r{};
+    r.kind = Request::Free;
+    r.places = places;
+    r.count = n;
+    return await(r);
+}
+IOReturn SurfaceNVMe::await(Request &r)
+{
     r.waits = true;
     IOLockLock(lock);
     line.add(&r);
@@ -438,6 +476,10 @@ void SurfaceNVMe::help()
 }
 bool SurfaceNVMe::put(Request &r, uint64_t sector, unsigned lane, unsigned n)
 {
+    if (r.kind == Request::Free) {
+        for (unsigned i = 0; i < n; ++i) Reader::range(data(lane), i, r.places[sector + i].blockStart, r.places[sector + i].blockCount);
+        return true;
+    }
     const IOByteCount size = n * reader.sectorBytes;
     return r.buffer->readBytes(sector * reader.sectorBytes, data(lane), size) == size;
 }
@@ -449,10 +491,15 @@ bool SurfaceNVMe::take(Request &r, uint64_t sector, unsigned lane, unsigned n)
 void SurfaceNVMe::over(Request &r)
 {
     if (!r.result && r.why) r.result = r.why == Lanes::Memory ? kIOReturnVMError : r.why == Reader::Refused ? kIOReturnNotWritable : kIOReturnIOError;
-    const IOByteCount moved = r.kind == Request::Flush ? 0 : r.good * reader.sectorBytes;
+    const IOByteCount moved = r.buffer ? r.good * reader.sectorBytes : 0;
     using Count = surface6::DiskCount;
     if (r.kind == Request::Flush) Count::add(count.flushes);
-    else {
+    else if (r.kind == Request::Free) {
+        uint64_t all = 0;
+        for (uint64_t i = 0; i < r.count; ++i) all += r.places[i].blockCount;
+        Count::add(count.frees);
+        if (!r.result) Count::add(count.freed, unsigned(all * reader.sectorBytes >> 20));
+    } else {
         r.buffer->complete();
         const bool writes = r.kind == Request::Write;
         Count::add(writes ? count.writes : count.reads);
@@ -517,9 +564,9 @@ void SurfaceNVMe::loop()
         if ((now > next && (!shown || !count.same(said))) || (end && !closed)) {
             said = count;
             next = now + 60000000;
-            log.line("Surface M61 diskio reads=%u kib=%u writes=%u wrote=%u flushes=%u errors=%u refused=%u again=%u slowest=%u lanes=%u deepest=%u handed=%u why=%u at=%u\n",
+            log.line("Surface M61 diskio reads=%u kib=%u writes=%u wrote=%u flushes=%u errors=%u refused=%u again=%u slowest=%u lanes=%u deepest=%u handed=%u why=%u at=%u frees=%u freed=%u\n",
                      said.reads, said.kib, said.writes, said.wrote, said.flushes, said.errors, said.refused, reader.again, said.slowest, board.big + board.small, said.deepest, said.handed,
-                     reader.why || shown ? reader.why : unsigned(NotShown), unsigned(now / 1000));
+                     reader.why || shown ? reader.why : unsigned(NotShown), unsigned(now / 1000), said.frees, said.freed);
         }
         if (end && !closed) { if (shown && reader.own.count) (void)reader.flush(); reader.close(); __atomic_store_n(&closed, true, __ATOMIC_RELEASE); }
     }

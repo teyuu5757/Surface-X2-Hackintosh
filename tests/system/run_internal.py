@@ -27,6 +27,9 @@
                                               with empty.
                                               crash: 27.3-0.7.4, a program asks the kernel to crash; its last words have to be on the start partition,
                                               and nothing else there may be different.
+                                              memory: 27.3-0.8.1, a program takes more memory than there is and reads it back: the system has to swap, and
+                                              to be alive afterwards. "memory old": the swap files where they were
+                                              before, to see it stand still.
                                               Works on a copy of the disk with the present start files
   run_internal.py turn WORK                   the picture turned to each side by WindowServer, asked by our program (userspace/rotation), on a copy of
                                               the disk. WORK/turn-*.ppm are the pictures, to be looked at
@@ -308,7 +311,7 @@ class Machine:
                "-monitor", "none", "-nic", "none", "-device", "ramfb", "-L", FIRMWARE,
                "-drive", f"if=pflash,format=raw,readonly=on,file={FIRMWARE}/edk2-aarch64-code.fd", "-drive", f"if=pflash,format=raw,file={work}/vars.fd",
                "-qmp", f"unix:{self.sock},server=on,wait=off", "-device", "qemu-xhci,id=usb,addr=2",
-               "-device", "pcie-root-port,id=rp,bus=pcie.0,addr=1.0,chassis=1", "-drive", f"if=none,id=own,format=raw,file={work}/nvme.img",
+               "-device", "pcie-root-port,id=rp,bus=pcie.0,addr=1.0,chassis=1", "-drive", f"if=none,id=own,format=raw,discard=unmap,file={work}/nvme.img",
                "-device", "nvme,bus=rp,drive=own,serial=none"]
         cmd += more
         if keyboard:
@@ -687,6 +690,9 @@ class Off:
             if time.monotonic() > look:
                 look = time.monotonic() + 20
                 said()
+                if self.how == "memory":
+                    print("  free {} active {} compressor {} pages, segments {} ({} out), swap files {}".format(*(read(name, 4) for name in (
+                        "_vm_page_free_count", "_vm_page_active_count", "_c_segment_pages_compressed", "_c_segment_count", "_c_swappedout_count", "_vm_num_swap_files"))), flush=True)
             if wrong and word(40) == 2:
                 # A place that nothing is mapped at, or a function that does nothing: "ret" in the record's own page.
                 request("stop")
@@ -709,8 +715,8 @@ class Off:
         print(f"  {self.how}: off with stage {stage}, processors {len(near)} in the firmware of {len(place)}", flush=True)
         assert used and not masters(), "the disk was not told of the end"
         # Hooked, called and not back, back.
-        assert stage == {"halt": 3, "empty": 3, "restart": 2, "fault": 4, "return": 4}[self.how]
-        assert (len(near) == 1) == (self.how in ("halt", "empty"))
+        assert stage == {"halt": 3, "memory": 3, "empty": 3, "restart": 2, "fault": 4, "return": 4}[self.how]
+        assert (len(near) == 1) == (self.how in ("halt", "empty", "memory"))
         return True
 
 
@@ -727,7 +733,7 @@ while :; do date >>/{MARK}.txt; done
 """
 
 
-def off(work, how):
+def off(work, how, old=False):
     load, how = how == "load", "empty" if how == "load" else how
     facts, disk = json.loads((work / "facts.json").read_text()), work / f"off-{how}"
     shutil.rmtree(disk, ignore_errors=True)
@@ -740,10 +746,20 @@ def off(work, how):
             for name in (MARK, MARK + ".txt"):
                 (data / name).unlink(missing_ok=True)
             program = "usr/local/libexec/surface-crash"
+            if how == "memory":
+                program = "usr/local/libexec/surface-fill"
+                (data / program).parent.mkdir(parents=True, exist_ok=True)
+                sp.run(["clang", "-arch", "arm64", "-O2", "-Wall", "-Wextra", "-Werror", ROOT / "diagnostics/fill.c", "-o", data / program], check=True)
+                place = "sysctl vm.swapfileprefix=/System/Volumes/VM/swapfile; " if old else ""
+                # The emulator is slow: swapping begins when a tenth of the memory is compressed, not only with more than a half.
+                service(data, f"""{place}sysctl vm.compressor_majorcompact_threshold_divisor=11 vm.compressor_minorcompact_threshold_divisor=10 vm.compressor_unthrottle_threshold_divisor=20 vm.compressor_catchup_threshold_divisor=30
+sysctl vm.swapfileprefix >/{MARK}.txt; /{program} 9 >>/{MARK}.txt 2>&1; echo "ended $?" >>/{MARK}.txt
+ls -la /private/var/vm >>/{MARK}.txt; sysctl vm.swapusage >>/{MARK}.txt; sync; /sbin/shutdown -h now""")
             if how == "crash":
                 (data / program).parent.mkdir(parents=True, exist_ok=True)
                 sp.run(["clang", "-arch", "arm64", "-Wall", "-Wextra", "-Werror", ROOT / "diagnostics/crash.c", "-o", data / program], check=True)
-            service(data, f"sleep 5; /{program} yes >/{MARK}.txt 2>&1; sync; /sbin/shutdown -h now" if how == "crash" else f"""cd /; dd if=/dev/urandom of=/{MARK} bs=1048576 count=16
+            if how != "memory":
+                service(data, f"sleep 5; /{program} yes >/{MARK}.txt 2>&1; sync; /sbin/shutdown -h now" if how == "crash" else f"""cd /; dd if=/dev/urandom of=/{MARK} bs=1048576 count=16
 shasum -a 256 /{MARK} >/{MARK}.txt
 /usr/sbin/sysctl debug.surface_end=1 >>/{MARK}.txt 2>&1
 while :; do date >>/{MARK}.txt; done
@@ -751,7 +767,7 @@ while :; do date >>/{MARK}.txt; done
         room = Path(tempfile.mkdtemp())
         before = partition(disk / "nvme.img", *facts["ours"][0]) if how == "crash" else b""
         with emptied(disk / "nvme.img", 2048):
-            whole_system(disk, "off", False, Off(how, room, work / f"off-{how}-console.log"), 1800, more=("-no-reboot",))
+            whole_system(disk, "off", False, Off(how, room, work / f"off-{how}-console.log"), 7200 if how == "memory" else 1800, more=("-no-reboot",))
         if how == "crash":
             first, sectors = facts["ours"][0]
             now, was = partition(disk / "nvme.img", first, sectors), before
@@ -761,6 +777,16 @@ while :; do date >>/{MARK}.txt; done
             facts_, text = last_words.words(io.BytesIO(now))
             assert facts_ and facts_["times"] == 1 and "a crash that was asked for" in text, (facts_, text[-2000:])
             print("  " + str(facts_), *text[max(text.find("panic("), 0):].split("\n")[:12], sep="\n  ", flush=True)
+        if how == "memory":
+            with data_volume(disk / "nvme.img", "readOnly") as data:
+                said = (data / f"{MARK}.txt").read_text()
+            print(said, flush=True)
+            assert "ended 0" in said and re.search(r"swap [1-9]\d* MB", said), "it did not swap"
+            # What the system has given back was told to the disk (TRIM), and nothing around our partitions is different.
+            nvme = disk / "nvme.img"
+            assert facts["rest"] == [print_of(nvme, 0, facts["ours"][0][0]), print_of(nvme, facts["end"], SECTORS - facts["end"])], "something outside of our partitions is different"
+            told = re.findall(rb"diskio .*? frees=(\d+) freed=(\d+)", (work / f"off-{how}-console.log").read_bytes().replace(b"\0", b""))
+            print("  free places told to the disk, and their MiB:", *(told[-1:] or [None]), flush=True)
         if how == "empty":
             # Nothing was written out by the program itself. Nothing may be lost, and nothing left half done.
             whole = image.attach(disk / "nvme.img")
@@ -858,7 +884,7 @@ if __name__ == "__main__":
     if options.what in ("prepare", "installed"):
         prepare(options.work, *map(Path, options.rest), installed=options.what == "installed")
     elif options.what == "off":
-        off(options.work, *options.rest)
+        off(options.work, options.rest[0], options.rest[1:] == ["old"])
     elif options.what == "files":
         files(options.work, *map(Path, options.rest))
     elif options.what == "trial":

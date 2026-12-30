@@ -57,3 +57,35 @@ com.apple.driver.AppleUSBHIDMouse
 com.apple.driver.AppleHIDKeyboard
 com.apple.driver.FairPlayIOKit
 com.apple.iokit.EndpointSecurity
+# 27.3-0.8.0: what everyday functions need and no hardware of Apple's. Network volumes and what mounts them by itself:
+com.apple.filesystems.smbfs
+com.apple.filesystems.nfs
+com.apple.filesystems.webdav
+com.apple.filesystems.autofs
+com.apple.filesystems.tmpfs
+# Discs, their images, and the drives and card readers for them:
+com.apple.filesystems.cd9660
+com.apple.filesystems.udf
+com.apple.filesystems.cddafs
+com.apple.driver.AppleUSBODD
+com.apple.driver.AppleUSBCardReader
+com.apple.iokit.SCSITaskUserClient
+# USB sound cards and headsets, cameras, iPhones, Apple's own keyboards:
+com.apple.driver.AppleUSBAudio
+com.apple.UVCService
+com.apple.iokit.IOVideoFamily
+com.apple.driver.usb.AppleUSBHostiOSDevice
+com.apple.driver.AppleUSBMergeNub
+com.apple.driver.AppleUSBTopCaseDriver
+# Game controllers, and Bluetooth keyboards, mice and trackpads:
+com.apple.iokit.IOGameControllerFamily
+com.apple.driver.AppleGameControllerPersonality
+com.apple.driver.AppleSyntheticGameController
+com.apple.driver.AppleBluetoothHIDKeyboard
+com.apple.driver.AppleBluetoothHIDMouse
+com.apple.driver.AppleBluetoothMultitouch
+com.apple.driver.AppleBluetoothRemote
+com.apple.driver.AppleActuatorDriver
+# VPN by L2TP:
+com.apple.nke.l2tp
+com.apple.nke.pppoe
