@@ -18,6 +18,16 @@ The NPU's matrix unit works, and products with numbers of 4 bits are right. Noth
 - `npu-check` has a step for numbers of 4 bits, and matrices of which half is zero. It makes sure that step 6 really used the matrix unit and no longer takes the vector units' result for it.
 - The sources of the module, the library and the speed test are still upstream's; these changes are applied when they are built.
 
+**Results on the Surface**
+
+- [measured] `npu-check` passed all seven steps. Not one number was wrong, and the largest error from 64×64 to 1024×1024 was 0.0156.
+- [measured] The matrix unit: 657–711 GFLOPS for a single product of 1024×1024, 783 GFLOPS for one after the other, 1.61 TFLOPS for a graph of eight layers, and no failure in a stress test of 500. In 27.3-0.4.3 the vector units made 77–87 GFLOPS for 512×512, now it is 245–384.
+- [measured] Products with numbers of 4 bits are the same as the processor's own, within 0.000002.
+- [measured] When two programs use the NPU at once, the first has the matrix unit and the second takes the vector units. Both results are right.
+- [measured] The compiler has another set of float instructions, which need no inner format and which Qualcomm uses from V79 on. All their results were 0 on this NPU, for a reason not known, so they are not used.
+- [measured] Products of 8-bit integers (W8A8) in upstream's speed test are still wrong. Loading the biases in the order that Qualcomm uses from V79 on did not help, and the reason is not known. Upstream uses them in the speed test only.
+- [measured] Installed and after a restart, `npu-check` passed all seven steps again. Sound, video, Wi-Fi, Bluetooth and the display started as they should, and the machine did not restart by itself.
+
 ## 27.3-0.4.3 (2026-12-31)
 
 It corrects that the NPU said nothing when a module was to be loaded, and that a program could not end.
