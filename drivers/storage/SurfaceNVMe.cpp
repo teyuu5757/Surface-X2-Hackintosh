@@ -390,7 +390,9 @@ void SurfaceNVMe::run()
     // On the screen, too: without this disk there is no system that could show a journal.
     if (root) IOLog("Surface NVMe: why=%u place=%u own=%u parts=%u ms=%u\n", why, reader.place, reader.ownedWhy, reader.own.count, ms);
     if (why) return board.close(reader.holds || reader.stream.domain.dirty);
-    if (getPMRootDomain()) (void)registerSleepWakeInterest(&SurfaceNVMe::ending, this, nullptr);
+    // Only the ones with priority hear of the end (IOPMrootDomain::handlePlatformHaltRestart). Until 27.3-0.1.6 this was the other kind, and the
+    // disk was never told.
+    if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceNVMe::ending, this, nullptr);
     shown = publish();
     loop();
 }

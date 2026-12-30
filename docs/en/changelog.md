@@ -8,6 +8,31 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.1.7 (2026-12-30)
+
+**"Shut Down" switches the machine off now.** Until now it started again at once. There was more than one reason, and four things are changed. Confirmed on the Surface on 2026-12-30: the screen goes dark and the machine stays off until the power button is pressed.
+
+- [measured] The power management chip's older records have two shutdowns. Both times the chip did switch off, and the next start came from the same input signal (`0x1910`). So macOS went through those shutdowns to the end, and the machine was woken afterwards.
+- [inferred] The signal is from the Surface's own controller (SAM). It has not heard that the system ends, and keeps the machine on.
+- **First fix: the controller is told.** At the start it hears that the system runs and the screen is on, at a shutdown that the screen is off and the system ends. [upstream docs] The four notices are those of Linux's `surface_aggregator` driver, which sends them on every Surface with a Qualcomm chip. A restart does not send the last two.
+- **Second fix: the machine's own firmware (UEFI) switches it off.** Until now the processor was asked directly (PSCI). The loader now leaves a map of the memory that the firmware needs, and a new driver, `platform/SurfaceOff.cpp`, calls the firmware as the very last step. [upstream docs] Linux does the same by default on arm64.
+- **Third fix: process 1 may end at a shutdown without a kernel panic.** The volumes are unmounted first, and sometimes `launchd` then cannot read a page of its own and ends; the kernel panicked and reset the machine. [host] Seen in QEMU, not every time. Guoguang's kernel patch `0028` is for the same problem. We did not have it until now, and use its first two parts as they are.
+- **Fourth fix: the disk does hear of the shutdown now.** "Before the machine is switched off, the disk is told to shut down normally", as 27.3-0.1.5 says, never happened there nor in 0.1.6. The kernel only tells the drivers that have registered with priority, and ours had used the other way. The file systems are unmounted and flushed before that point, and no damage to data was found.
+- When the firmware's call fails or comes back, the old way follows. A restart still goes the old way, which has always worked.
+- Each start also reads the state of that input signal once, for the journal. Should the machine still not stay off, that is direct evidence.
+
+- [host] Four cases with a real macOS in QEMU: the firmware switches off; a restart goes the old way; when the firmware's call crashes or comes back, the old way still switches off. Each time the disk had been told first. With the third fix four more shutdowns in a row went well, and in two of them process 1 did end. QEMU has no controller like the Surface's, so the four notices are only tested on a model.
+
+**On the Surface**
+
+- [measured] The shutdown works: the machine stays off until the user presses the power button. The chip's record says "shutdown", and the kernel did not panic. From the end of the old system to the start of the new kernel it took about 54 seconds, with the user's wait before the button in it; a restart takes about 28.
+- [measured] "Restart" works too: the new kernel starts about 25 seconds after the old system has ended, and the desktop is there about half a minute later, with no errors.
+- [measured] The controller accepted the notices at the start, and the firmware's way to switch off was ready.
+- [measured] When the user presses the power button, the chip records `0x1910` as well, and no power button of its own. So the signal alone does not tell a start by itself from a press of the button, and what is said above about its source stays inferred.
+- **The first start had no desktop.** The graphics driver's folder has the version in its name, and this update had only written the start partition, without the driver under its new name. The program that draws the screen found no graphics device within 30 seconds and ended, again and again. A copy of the same driver under the new name brought the desktop back at once, without a restart. From the next version on the graphics driver has a number of its own, which changes only when its contents do.
+
+**Not known:** which of the four fixes keeps the machine off. It has been shut down once on the Surface.
+
 ## 27.3-0.1.6 (2026-12-30)
 
 **macOS now starts from the internal SSD.** It took three tries; what went wrong in the first two is fixed.

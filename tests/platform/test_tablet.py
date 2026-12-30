@@ -141,7 +141,7 @@ class Tablet(unittest.TestCase):
         version, = re.findall(r'journal\.line\("(Surface M61 revision build=\d+)\\n"\);', source)
         self.assertEqual(report.decode(version), ("revision", {"build": 22}))
         found = {"revision"}
-        for literal in re.findall(r'(?:journal|log)\.line\(("Surface M61 [^;]*?")\s*,', source, re.S):
+        for literal in re.findall(r'(?:journal|log|platform)\.line\(("Surface M61 [^;]*?")\s*,', source, re.S):
             if ";" in literal:
                 continue
             fmt = ast.literal_eval("(" + literal + ")")

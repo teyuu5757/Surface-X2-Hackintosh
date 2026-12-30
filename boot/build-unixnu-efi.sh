@@ -175,8 +175,10 @@ if [ "${1:-}" = --surface-m2 ] || [ "$M3" = 1 ]; then
             if [[ "$M5_DESKTOP" == 1 ]]; then
               # 27.3-0.1.6: the system may also be on the internal disk, and the menu finds what is on other volumes.
               patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/boot/patches/surface-storage/0003-own-disk.patch"
+              # 27.3-0.1.7: and the firmware can switch the machine off at the end.
+              patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/boot/patches/surface-storage/0004-power-off.patch"
               patch -F 0 -p1 -d "$SRC_STAGE/package" -i "$ROOT_DIR/boot/patches/unixnu-find-volume.patch"
-              headers boot/OwnPartition.h boot/OwnStart.h
+              headers boot/OwnPartition.h boot/OwnStart.h boot/OffStart.h platform/handoff/PowerOff.h
               cp "$ROOT_DIR/boot/OwnPartition.h" "$SRC_STAGE/package/UniXNUPkg/Library/UniXNULib/"
             fi
             cp "$M5_ROOT/$M5/SurfaceM5.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"

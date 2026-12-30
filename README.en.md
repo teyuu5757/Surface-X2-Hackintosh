@@ -26,7 +26,7 @@ This is a development project on one test machine, not something to install on a
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.1.6`: macOS on the internal SSD, starting with no external disk connected, confirmed on the Surface on 2026-12-30 |
+| **Current version** | `27.3-0.1.7`: "Shut Down" switches the machine off; macOS starts from the internal SSD, with no external disk connected. Confirmed on the Surface on 2026-12-30 |
 
 > [!CAUTION]
 > `27.3-0.0.21` to `27.3-0.1.1` can suddenly restart when the GPU is kept busy for more than a second. Do not run SurfaceTurnip, games or anything else that keeps the GPU fully busy with them.

@@ -12,7 +12,7 @@ struct Bus {
     enum Case { Good, Older, Nothing, Silent, Denied } what = Good;
     unsigned regs[0x40000 / 4] = {}, us = 0, commands = 0;
     std::vector<unsigned> table = std::vector<unsigned>(8192);
-    unsigned char chip[16][256];
+    unsigned char chip[17][256];
     unsigned core(unsigned at) const
     {
         assert(at == 0 || at == 4);
@@ -26,23 +26,25 @@ struct Bus {
         assert(!(at & 0x1f) && v >> 27 == 1 && (v & 7) == 7 && !(v & 0x7fff008));
         ++commands;
         const unsigned served = table[at / 0x20] & 0x1fff, from = v >> 4 & 0xff;
-        assert(served >= 0x70 && served <= 0x7f && from <= 248);
+        assert(((served >= 0x70 && served <= 0x7f) || served == 0x191) && from <= 248);
         if (what == Silent) return;
         regs[at / 4 + 2] = what == Denied ? 1 | 1 << 5 : 1;
-        memcpy(&regs[at / 4 + 6], chip[served - 0x70] + from, 8);
+        memcpy(&regs[at / 4 + 6], chip[served == 0x191 ? 16 : served - 0x70] + from, 8);
     }
     void pause(unsigned n) { us += n; }
 };
 int main()
 {
     static Bus bus;
-    for (unsigned p = 0; p < 16; ++p) for (unsigned i = 0; i < 256; ++i) bus.chip[p][i] = (unsigned char)(p * 37 + i);
+    for (unsigned p = 0; p < 17; ++p) for (unsigned i = 0; i < 256; ++i) bus.chip[p][i] = (unsigned char)(p * 37 + i);
     // The channels as they may be: other chips' pages, one page twice, with the owner bit, most of the sixteen missing.
     bus.table[3] = 0x174;
     bus.table[17] = 0x80000074;
     bus.table[90] = 0x75;
     bus.table[120] = 0x74;
     bus.table[299] = 0x71;
+    bus.table[200] = 0x191;
+    bus.table[201] = 0x91;
     uint32_t w[2];
     {
         PowerLog<Bus> log(bus);
@@ -53,7 +55,8 @@ int main()
         assert(bus.commands == 96 && log.channel[4] == 17 && log.channel[5] == 90 && log.channel[1] == 299);
         // Never beyond the pages it is for, nor one that has no channel.
         assert(log.read(0x70, 0, w) == log.Absent && log.read(0x6f, 0, w) == log.Absent && log.read(0x80, 0, w) == log.Absent && log.read(0x74, 249, w) == log.Absent);
-        assert(bus.commands == 96);
+        assert(bus.commands == 96 && log.read(0x91, 0, w) == log.Absent && log.read(0x190, 0, w) == log.Absent);
+        assert(!log.read(0x191, 0x10, w) && !memcmp(w, bus.chip[16] + 0x10, 8) && bus.commands == 97);
     }
     memset(bus.regs, 0, sizeof(bus.regs));
     bus.what = Bus::Silent;

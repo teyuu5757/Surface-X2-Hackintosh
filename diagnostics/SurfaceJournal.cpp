@@ -318,6 +318,13 @@ void SurfaceJournal::resets()
         if (bad && bad != P::Absent) journal.line("Surface M61 powerpage page=%u why=%u status=%u\n", page, bad, answer);
         pages += !bad;
     }
+    if (!why) {
+        uint32_t kind[2], state[2], mode[2];
+        unsigned bad = chip.read(P::pin, 0, kind);
+        if (!bad) bad = chip.read(P::pin, 0x10, state);
+        if (!bad) bad = chip.read(P::pin, 0x40, mode);
+        journal.line("Surface M61 powerpin why=%u kind=%u state=%u mode0=%u mode1=%u\n", bad, bad ? 0 : kind[1], bad ? 0 : state[0], bad ? 0 : mode[0], bad ? 0 : mode[1]);
+    }
     journal.line("Surface M61 powerbus why=%u arbiter=%u count=%u pages=%u us=%u\n", why, chip.version, chip.count, pages,
                  unsigned(surface6::uptimeUs() - begin));
     bus.close();

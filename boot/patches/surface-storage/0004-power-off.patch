@@ -1,0 +1,18 @@
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -21,2 +21,3 @@
+ #include "OwnStart.h"
++#include "OffStart.h"
+ #ifndef SURFACE_OWN_TREE_CRC
+@@ -1076,2 +1077,3 @@
+   SurfaceOwnWord (CommandLine, sizeof (CommandLine));
++  SurfaceOffWord (CommandLine, sizeof (CommandLine));
+   CopyMem (Args->CommandLine, CommandLine, sizeof (CommandLine));
+@@ -1203,2 +1205,3 @@
+     // memory XNU gets and the free memory outside it.
++    SurfaceOffBuild (Map, MapSize, Stride);
+     if (OutsideOffset != MAX_UINTN) {
+@@ -1224,2 +1227,3 @@
+     if (!EFI_ERROR (Status)) {
++      SurfaceOffFlush ();
+       if (Excluded == NULL) {

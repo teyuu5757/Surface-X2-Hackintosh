@@ -32,7 +32,7 @@ class Host(unittest.TestCase):
     def test_transport_and_resource_guards(self):
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work) / "test"
-            for name in ("acpi.c", "tablet_acpi.c", "../wifi/wifi_boot.c", "wifi_reserve.c", "uart_aml.c", "uart.cpp", "votes.cpp", "logstore.cpp", "sam.cpp", "tablet.cpp", "../wifi/wifi_smmu.cpp", "../wifi/wifi_mhi.cpp"):
+            for name in ("acpi.c", "tablet_acpi.c", "../wifi/wifi_boot.c", "wifi_reserve.c", "uart_aml.c", "uart.cpp", "votes.cpp", "logstore.cpp", "sam.cpp", "poweroff.cpp", "tablet.cpp", "../wifi/wifi_smmu.cpp", "../wifi/wifi_mhi.cpp"):
                 with self.subTest(source=name):
                     cmd = ["clang", "-std=c11"] if name.endswith(".c") else ["clang++", "-std=c++17"]
                     subprocess.run([*cmd, "-O1", "-g", "-Wall", "-Wextra", "-Werror",
@@ -93,6 +93,16 @@ class Host(unittest.TestCase):
 
 
 class Logs(unittest.TestCase):
+    def test_end_of_the_system(self):
+        """27.3-0.1.7: what a start says of the way it will be switched off, and of the input that used to start it again."""
+        self.assertEqual(report.decode("Surface M61 samstate awake=b")[1]["awake"], 11)
+        pin = report.decode("Surface M61 powerpin why=0 kind=1808 state=1 mode0=0 mode1=128")[1]
+        self.assertTrue(pin["high"])
+        self.assertFalse(report.decode("Surface M61 powerpin why=0 kind=1808 state=128 mode0=0 mode1=128")[1]["high"])
+        self.assertEqual(report.decode("Surface M61 poweroff why=0 regions=7 pages=11")[1]["way"], "by the firmware")
+        for line in ("powerpin why=6 kind=0 state=0 mode0=0 mode1=0", "poweroff why=6 regions=0 pages=0"):
+            self.assertIsNone(report.decode("Surface M61 " + line))
+
     def test_uart_diagnostics(self):
         probe = PROBE.replace("acpi=1cf", "acpi=1df")
         good, = report.summaries(session(UART, probe, LINK, POWER))

@@ -37,11 +37,13 @@ TABLET = {
     "SurfaceRadio": "drivers/wifi/SurfaceRadio.cpp",
     "SurfaceCPU": "drivers/cpu/SurfaceCPU.cpp",
     "SurfaceNVMe": "drivers/storage/SurfaceNVMe.cpp",
+    "SurfaceOff": "platform/SurfaceOff.cpp",
     "SurfaceJournal": "diagnostics/SurfaceJournal.cpp",
 }
 # 27.3-0.1.6: the driver of the internal disk also runs in the emulator, on tests/storage/VirtBoard.h, so that a whole macOS can be copied
 # to such a disk and started from it (tests/system/run_internal.py).
-VIRT_DISK = "org.surfacedarwin.driver.SurfaceNVMe"
+# 27.3-0.1.7: and the one that switches off, for the emulator's firmware does it by the same call.
+VIRT = ("SurfaceNVMe", "SurfaceOff")
 DISK_FILES = "SurfaceNVMe.cpp NvmeDisk.h NvmeStream.h NvmeArea.h DiskRequest.h"
 TABLET_BUNDLES = tuple("org.surfacedarwin.driver." + unit for unit in TABLET)
 DISPLAY = "org.surfacedarwin.driver.SurfaceDisplay"
@@ -133,8 +135,8 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if desktop and port == 2:
         add("drivers/storage", DISK_FILES)
         add("drivers/wifi", "WifiSmmu.h")
-        add("platform", "Shared.h Platform.h Evidence.h DataNote.h DataVolume.h Version.h version.py")
-        add("platform/handoff", "WifiRam.h")
+        add("platform", "Shared.h Platform.h Evidence.h DataNote.h DataVolume.h Version.h version.py SurfaceOff.cpp")
+        add("platform/handoff", "WifiRam.h PowerOff.h")
         add("tests/storage", "VirtBoard.h")
     if port == 3:
         add("drivers/storage", "StorageMapper.inc")
@@ -142,9 +144,9 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")
-        add("platform", "Window.h Aoss.h X1EPlatformShared.h SurfacePlatform.cpp Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PowerLog.h Shared.h Tsens.h Evidence.h Timeline.h Version.h version.py")
+        add("platform", "Window.h Aoss.h X1EPlatformShared.h SurfacePlatform.cpp SurfaceOff.cpp Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PowerLog.h Shared.h Tsens.h Evidence.h Timeline.h Version.h version.py")
         add("platform/acpi", "SamAcpi.h TabletAcpi.h")
-        add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h WifiRam.h WifiReserve.h WifiHandoff.h")
+        add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h WifiRam.h WifiReserve.h WifiHandoff.h PowerOff.h")
         add("platform/sam", "SurfaceSAM.cpp Sam.h Uart.h UartKernel.h")
         add("platform/smmu", "WifiStage2.h")
         add("boot", "SamBoot.h patches/surface-sam/0001-sam-evidence.patch")
@@ -238,7 +240,7 @@ def resolve_slots(obj, slots):
 
 def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=False, tablet=False):
     if unit in TABLET:
-        if not desktop or not (port == 3 or (port == 2 and unit == "SurfaceNVMe")) or source is not None:
+        if not desktop or not (port == 3 or (port == 2 and unit in VIRT)) or source is not None:
             raise ValueError("invalid SAM build")
         source = ROOT / TABLET[unit]
     elif source is not None:
@@ -575,7 +577,7 @@ def compile_tablet(path, unit, port=3):
     deps = {"com.apple.kpi." + kpi: "18.0.0" for kpi in
             ("bsd", "iokit", "libkern", "mach", "private", "unsupported")}
     # 27.3-0.1.6: the internal disk's driver does not wait for the external one's controller, for the system may start from it.
-    match = {"SurfacePlatform": "IOKit", "SurfaceNVMe": "IOBSD"}.get(unit, "SurfaceM5URS0")
+    match = {"SurfacePlatform": "IOKit", "SurfaceOff": "IOKit", "SurfaceNVMe": "IOBSD"}.get(unit, "SurfaceM5URS0")
     personalities = {unit: {"CFBundleIdentifier": bundle, "IOClass": unit, "IOProviderClass": "IOResources",
                             "IOResourceMatch": match, "IOMatchCategory": unit}}
     if unit == "SurfaceTouch":
@@ -631,7 +633,7 @@ def link_desktop(tmp, target, port, build=False, *, urs1=False, sam=False):
              compile_display(tmp / "display", port, desktop=True, tablet=sam)]
     specs.extend(compile_desktop_driver(tmp / unit, unit, port, sam=sam) for unit in DESKTOP_DRIVERS)
     if port == 2:
-        specs.append(compile_tablet(tmp / "SurfaceNVMe", "SurfaceNVMe", port))
+        specs.extend(compile_tablet(tmp / unit, unit, port) for unit in VIRT)
     if sam:
         specs.extend(compile_tablet(tmp / unit, unit) for unit in TABLET)
         specs.append(compile_wifi(tmp / "wifi"))
@@ -666,7 +668,7 @@ def link_desktop(tmp, target, port, build=False, *, urs1=False, sam=False):
     required = mod["dependency_closure"](entries, roots) & set(original.entries)
     native = {BUNDLE, DISPLAY, AES_COMPAT, AES_EAN, CPU_METAL, ETHERNET}
     if port == 2:
-        native.add(VIRT_DISK)
+        native.update("org.surfacedarwin.driver." + unit for unit in VIRT)
     if sam:
         native.update((*TABLET_BUNDLES, WIFI))
     new = parse(out.read_bytes())

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Surface Serial Hub, one request in flight. See docs/en/surface-m6.md.
-// Deliberately no general command API, event subscription or EC policy writes.
+// Deliberately no general command API, event subscription or EC policy writes. 27.3-0.1.7: apart from the questions there are four notices,
+// about the system itself. Linux sends the same ones on every Surface of this kind (drivers/platform/surface/aggregator/controller.c and
+// core.c, read as a specification): the first two when it starts, the last two when it ends.
 #pragma once
 #include <stdint.h>
 #include "../../drivers/battery/X1EBatteryPolicy.h"
@@ -22,11 +24,12 @@ inline uint16_t crc(const uint8_t *p, unsigned n)
     return v;
 }
 
-enum Query : uint8_t { Version, Presence, Info, Status, Adapter, ThermalMask, Temperature };
+enum Query : uint8_t { Version, Presence, Info, Status, Adapter, ThermalMask, Temperature, Awake, ScreenOn, ScreenOff, Asleep };
 struct Command { uint8_t category, instance, id, size; };
 static constexpr Command commands[] = {
     {1, 0, 0x13, 4}, {2, 1, 1, 4}, {2, 1, 2, 119}, {2, 1, 3, 16}, {2, 1, 13, 4},
-    {3, 0, 4, 2}, {3, 0, 1, 2}
+    {3, 0, 4, 2}, {3, 0, 1, 2},
+    {1, 0, 0x34, 1}, {1, 0, 0x16, 1}, {1, 0, 0x15, 1}, {1, 0, 0x33, 1}
 };
 
 inline void seal(uint8_t *p, uint8_t type, uint8_t seq, unsigned size)
@@ -95,7 +98,7 @@ struct Link {
 
     Error query(Query q, Reply &out, unsigned sensor = 0)
     {
-        if (q > Temperature || (q == Temperature ? (!sensor || sensor > 16) : sensor != 0))
+        if (q > Asleep || (q == Temperature ? (!sensor || sensor > 16) : sensor != 0))
             return Rejected;
         Command c = commands[q];
         if (sensor) c.instance = uint8_t(sensor);
@@ -109,7 +112,7 @@ struct Link {
         seal(packet, 0x80, seq, 8);
         Error result = NoReply;
         // Optional temperature queries must never starve the power path.
-        for (unsigned attempt = 0; attempt < (q >= ThermalMask ? 1u : 3u); ++attempt) {
+        for (unsigned attempt = 0; attempt < (q == ThermalMask || q == Temperature ? 1u : 3u); ++attempt) {
             if (attempt) ++counts.retries;
             receiver.length = 0;
             if (!port.send(packet, sizeof(packet))) return TxFailed;
@@ -171,6 +174,19 @@ struct Link {
         return result;
     }
 };
+
+// Two notices, the second also when the first had no answer. Each is answered with a byte that is 0. The errors of both: 4 bits each.
+template<class Transport> unsigned notify(Transport &link, Query one, Query two)
+{
+    unsigned errors = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        Reply r{};
+        Error e = link.query(i ? two : one, r);
+        if (!e && r.bytes[0]) e = Rejected;
+        errors |= unsigned(e) << (4 * i);
+    }
+    return errors;
+}
 
 // Temperature is reported in tenths of kelvins. Channel numbers are SAM
 // instances. No inference about the CPU, cell or skin is made from an index.

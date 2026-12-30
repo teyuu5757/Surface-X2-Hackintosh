@@ -27,6 +27,7 @@ LIMITS = {
     "org.surfacedarwin.driver.SurfaceRadio": 1280,
     "org.surfacedarwin.driver.SurfaceCPU": 1280,
     "org.surfacedarwin.driver.SurfaceNVMe": 1280,
+    "org.surfacedarwin.driver.SurfaceOff": 1280,
     "org.surfacedarwin.driver.SurfaceJournal": 1280,
 }
 

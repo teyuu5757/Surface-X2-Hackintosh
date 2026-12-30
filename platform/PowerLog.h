@@ -17,11 +17,15 @@ template<class IO> struct PowerLog {
     static constexpr uint64_t coreAt = 0x0c400000, mapAt = 0x0c403000, channelsAt = 0x0c4c0000;
     static constexpr unsigned coreSize = 0x1000, mapSize = 0x8000, channelsSize = 0x40000;
     static constexpr unsigned most = 8192, pageBytes = 256, first = 0x70, last = 0x7f;
+    // 27.3-0.1.7. The input that had the machine started again after each shutdown, by that record (0x1910): chip 1, block 0x91, which is pin 10
+    // where such a chip has its pins (pinctrl-spmi-gpio.c). Its state is read as well, as one more page.
+    static constexpr unsigned pin = 0x191, all = last - first + 2;
     // VERSION: not the arbiter this was written for. EMPTY: it serves no peripherals.
     enum Why : unsigned { Fine, Version, Empty, Busy, Refused, Absent };
     IO &io;
     unsigned version = 0, count = 0, status = 0;
-    uint16_t channel[last - first + 1];     // of each page, 0xffff none
+    uint16_t channel[all];                  // of each page, the pin last, 0xffff none
+    static unsigned index(unsigned page) { return page >= first && page <= last ? page - first : page == pin ? all - 1 : all; }
     explicit PowerLog(IO &bus) : io(bus) { for (auto &c : channel) c = 0xffff; }
 
     // Which channel serves which page of the chip with the number 0 on the first bus.
@@ -33,7 +37,8 @@ template<class IO> struct PowerLog {
         if (!count || count > most) return Empty;
         for (unsigned i = 0; i < count; ++i) {
             const unsigned served = io.map(4 * i) & 0x1fff;
-            if (served >= first && served <= last && channel[served - first] == 0xffff) channel[served - first] = uint16_t(i);
+            const unsigned n = index(served);
+            if (n < all && channel[n] == 0xffff) channel[n] = uint16_t(i);
         }
         return Fine;
     }
@@ -41,8 +46,9 @@ template<class IO> struct PowerLog {
     unsigned read(unsigned page, unsigned at, uint32_t (&words)[2])
     {
         words[0] = words[1] = 0;
-        if (page < first || page > last || at > pageBytes - 8 || channel[page - first] == 0xffff) return Absent;
-        const unsigned c = 0x20u * channel[page - first];
+        const unsigned n = index(page);
+        if (n >= all || at > pageBytes - 8 || channel[n] == 0xffff) return Absent;
+        const unsigned c = 0x20u * channel[n];
         io.channel(c, 1u << 27 | at << 4 | 7);
         for (unsigned i = 0; i < 1000; ++i) {
             status = io.channel(c + 8);

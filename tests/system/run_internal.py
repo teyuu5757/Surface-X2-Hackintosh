@@ -16,6 +16,9 @@
                                               and without the external disk back to the menu, start after start
   run_internal.py boot WORK                   macOS from the internal disk alone, up to its desktop. A service there writes a file and
                                               switches the machine off; then the file system is checked and the file is looked at
+  run_internal.py off WORK HOW                27.3-0.1.7: what is on that disk starts and ends itself. HOW: halt (the machine's firmware has to do it),
+                                              restart (the old way), fault and return (the firmware's call crashes, or comes back: off all the same).
+                                              Works on a copy of the disk with the present start files
 
 "Windows" is a small program in the places where Windows has its boot manager. kernel, loader: scripts/release/virt.sh."""
 import argparse
@@ -275,7 +278,7 @@ sync
 
 
 class Machine:
-    def __init__(self, work, usb=True, name="run", keyboard=True):
+    def __init__(self, work, usb=True, name="run", keyboard=True, more=()):
         self.work, self.log = work, bytearray()
         self.path = work / f"{name}.log"
         self.sock = Path(tempfile.mkdtemp()) / "qmp"
@@ -286,6 +289,7 @@ class Machine:
                "-qmp", f"unix:{self.sock},server=on,wait=off", "-device", "qemu-xhci,id=usb,addr=2",
                "-device", "pcie-root-port,id=rp,bus=pcie.0,addr=1.0,chassis=1", "-drive", f"if=none,id=own,format=raw,file={work}/nvme.img",
                "-device", "nvme,bus=rp,drive=own,serial=none"]
+        cmd += more
         if keyboard:
             cmd += ["-device", "usb-kbd,bus=usb.0", "-device", "usb-mouse,bus=usb.0"]
         if usb:
@@ -493,11 +497,11 @@ class Desktop:
         return read("_surface_m5_apfs_stage") == 2 and read("_surface_m5_mounts") == 3 and not read("_debugger_panic_str", 8)
 
 
-def whole_system(work, name, usb, check, seconds, keyboard=True):
+def whole_system(work, name, usb, check, seconds, keyboard=True, more=()):
     from collection import DESKTOP_KERNEL, kc
     from k27_full import observe
     symbols = kc.check_surface_kernel(DESKTOP_KERNEL)
-    with Machine(work, usb=usb, name=name, keyboard=keyboard) as m:
+    with Machine(work, usb=usb, name=name, keyboard=keyboard, more=more) as m:
         m.until(b"SURFACE-M5 APFS before EBS EL2", seconds=150)
         ok = observe(m.sock, m.log, symbols, time.monotonic() + seconds, kc_test=check)
     assert ok, "the system did not get as far as it should"
@@ -546,9 +550,122 @@ def boot(work):
           said[0].decode(), counts[-1].decode(), flush=True)
 
 
+def poke(monitor, room, at, data):
+    """Physical memory, by the emulator's debugger: its monitor only reads."""
+    path = room / "gdb"
+    monitor(f"gdbserver unix:{path},server=on,wait=off")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(10)
+        s.connect(str(path))
+        for text in ("Qqemu.PhyMemMode:1", f"M{at:x},{len(data):x}:{data.hex()}", "D"):
+            s.sendall(b"$" + text.encode() + b"#%02x" % (sum(text.encode()) & 255))
+            answer = b""
+            while not re.search(rb"\$([^#]*)#..", answer):
+                answer += s.recv(4096)
+            s.sendall(b"+")
+            said = re.search(rb"\$([^#]*)#..", answer)[1]
+            assert said == b"OK", (text, said)
+    monitor("gdbserver none")
+
+
+class Off:
+    """Until the machine is off. The loader's record (platform/handoff/PowerOff.h) says how far the kernel has come, also after the end."""
+    def __init__(self, how, room, console):
+        self.how, self.room, self.console = how, room, console
+
+    def observe(self, request, monitor, read, log, symbols, deadline, sample):
+        # From the kernel's own arguments: the loader's console cuts long lines.
+        args = int(re.search(rb"DARWINBOOT: ARM64 .*? args=0x([0-9a-f]+)", log, re.I | re.S)[1], 16)
+        text = bytes(int(v, 16) for v in re.findall(r"0x([0-9a-f]{2})\b", monitor(f"xp /2048bx {args:#x}")))
+        found = re.search(rb" x2-off=0x([0-9a-f]+)", text)
+        assert found, "the loader has given no way back"
+        at = int(found[1], 16)
+
+        def word(offset, size=4):
+            line = monitor(f"xp /1{'w' if size == 4 else 'g'}x {at + offset:#x}")
+            return int(line.split(":")[1].strip(), 16)
+        assert word(0) == 0x46464F32, "no record of the loader"
+
+        def masters():
+            """Whether the internal disk (bus 1) may reach the memory: its driver takes that away when it has shut the disk down."""
+            return int(monitor("xp /1wx 0x3f100004").split(":")[1].strip(), 16) >> 2 & 1
+        used, look = False, 0
+        from kc_guest import console
+
+        def said():
+            with contextlib.suppress(ValueError, RuntimeError):
+                self.console.write_bytes(console(read, monitor))
+        print(f"  the loader's record at {at:#x}: {word(32)} regions, {word(36)} pages", flush=True)
+        reset = word(24, 8)
+        wrong = self.how in ("fault", "return")
+        while time.monotonic() < deadline:
+            status = request("query-status")
+            if not status["running"]:
+                break
+            if read("_debugger_panic_str", 8):
+                # Its words as they are in the program, and then what it writes itself, which takes a while on this machine.
+                va, pa = (int(re.search(rb"DARWINBOOT: ARM64 va=(0x[0-9a-f]+) pa=(0x[0-9a-f]+)", log, re.I)[i], 16) for i in (1, 2))
+                at_ = read("_debugger_panic_str", 8) - va + pa
+                print("  panic:", bytes(int(v, 16) for v in re.findall(r"0x([0-9a-f]{2})\b", monitor(f"xp /300bx {at_:#x}"))).split(b"\0")[0].decode("latin1"), flush=True)
+                time.sleep(25)
+                request("stop")
+                said()
+                words = self.console.read_bytes().replace(b"\0", b"").decode("latin1")
+                raise RuntimeError("a panic: " + words[max(words.find("panic("), 0):][:3000])
+            used = used or bool(masters())
+            if time.monotonic() > look:
+                look = time.monotonic() + 20
+                said()
+            if wrong and word(40) == 2:
+                # A place that nothing is mapped at, or a function that does nothing: "ret" in the record's own page.
+                request("stop")
+                if self.how == "return":
+                    poke(monitor, self.room, at + 256, struct.pack("<I", 0xD65F03C0))
+                poke(monitor, self.room, at + 24, struct.pack("<Q", at + (256 if self.how == "return" else X2_AREA)))
+                request("cont")
+                wrong = False
+                print(f"  the firmware's call now {'returns' if self.how == 'return' else 'crashes'}", flush=True)
+            time.sleep(1)
+        else:
+            raise RuntimeError(f"still running, stage {word(40)}")
+        said()
+        assert status["status"] == "shutdown" and not wrong, status
+        stage, place = word(40), [int(p, 16) for p in re.findall(r"PC=([0-9a-f]+)", monitor("info registers -a"))]
+        near = [p for p in place if abs(p - reset) < 1 << 20]
+        print(f"  {self.how}: off with stage {stage}, processors {len(near)} in the firmware of {len(place)}", flush=True)
+        assert used and not masters(), "the disk was not told of the end"
+        # Hooked, called and not back, back.
+        assert stage == {"halt": 3, "restart": 2, "fault": 4, "return": 4}[self.how]
+        assert (len(near) == 1) == (self.how == "halt")
+        return True
+
+
+X2_AREA = 64 * 4096         # behind the record's pages
+
+
+def off(work, how):
+    facts, disk = json.loads((work / "facts.json").read_text()), work / f"off-{how}"
+    shutil.rmtree(disk, ignore_errors=True)
+    disk.mkdir(mode=0o700)
+    try:
+        sp.run(["/bin/cp", "-c", work / "nvme.img", disk], check=True)
+        shutil.copyfile(FIRMWARE / "edk2-aarch64-vars.fd", disk / "vars.fd")
+        boot_part(disk / "nvme.img", *facts["ours"][0])
+        with data_volume(disk / "nvme.img") as data:
+            service(data, f"sleep 5; sync; /sbin/shutdown -{'r' if how == 'restart' else 'h'} now")
+        room = Path(tempfile.mkdtemp())
+        with emptied(disk / "nvme.img", 2048):
+            whole_system(disk, "off", False, Off(how, room, work / f"off-{how}-console.log"), 1800, more=("-no-reboot",))
+    finally:
+        if (disk / "off.log").exists():
+            shutil.copyfile(disk / "off.log", work / f"off-{how}.log")
+        shutil.rmtree(disk, ignore_errors=True)
+    print(f"PASS {how}", flush=True)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("prepare", "installed", "install", "files", "menus", "boot"))
+    ap.add_argument("what", choices=("prepare", "installed", "install", "files", "menus", "boot", "off"))
     ap.add_argument("work", type=Path)
     ap.add_argument("rest", nargs="*")
     options = ap.parse_args()
@@ -558,6 +675,8 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     if options.what in ("prepare", "installed"):
         prepare(options.work, *map(Path, options.rest), installed=options.what == "installed")
+    elif options.what == "off":
+        off(options.work, *options.rest)
     elif options.what == "files":
         files(options.work, *map(Path, options.rest))
     else:

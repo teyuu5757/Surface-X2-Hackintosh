@@ -1,0 +1,45 @@
+27.3-0.1.7. The first two parts of ../xnu-x1e/0028-x1e-reboot-pid1-and-panic-reset.patch, unchanged, for this tree, which has none of the
+reboot tracing that patch builds on. When the volumes are unmounted at a shutdown, a thread of launchd can still run into a page of its
+own that cannot be read any more (SIGBUS). The kernel took that for the loss of process 1 and panicked, so "Shut Down" ended in a reset.
+Seen in the emulator on 2026-12-30, not every time: "pid 1 exited -- exit reason namespace 2 subcode 0xa".
+
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1659,6 +1659,22 @@ exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate,
+ {
+ 	thread_t self = current_thread();
+ 	struct task *task = proc_task(p);
++
++#if defined(BCM2837)
++	extern int get_system_inshutdown(void);
++	if (get_system_inshutdown() && p == initproc) {
++		printf("[x1e-reboot] preventing pid 1 teardown during system shutdown (rv=0x%x)\n", rv);
++		os_reason_free(exit_reason);
++		if (current_proc() == p) {
++			thread_terminate(self);
++			if (thread_can_terminate) {
++				thread_exception_return();
++				/* NOTREACHED */
++			}
++		}
++		return 0;
++	}
++#endif
+ 	struct uthread *ut;
+ 	int error = 0;
+ 	bool proc_exiting = false;
+diff --git a/bsd/kern/kern_shutdown.c b/bsd/kern/kern_shutdown.c
+--- a/bsd/kern/kern_shutdown.c
++++ b/bsd/kern/kern_shutdown.c
+@@ -649,7 +649,9 @@ proc_shutdown(int only_non_dext)
+ 	if (p && p != self) {
+ 		psignal(p, SIGTERM);
+ 	}
+-	proc_rele(p);
++	if (p) {
++		proc_rele(p);
++	}
+ 
+ 	printf("Killing all processes ");
+ 

@@ -31,6 +31,7 @@ M numbers are kept for the roadmap, milestones, Git history and tags, test recor
 ## Files with more than one function
 
 - `platform/SurfacePlatform.cpp` keeps the loader's memory map and the shared clocks and passes on the lines of their journal, for the other drivers, which reach it through `platform/Platform.h`.
+- `platform/SurfaceOff.cpp` calls the machine's own firmware as the last step of a shutdown. The loader's half is `boot/OffStart.h`; both share `platform/handoff/PowerOff.h`.
 - `diagnostics/SurfaceJournal.cpp` writes the tablet's journal for SAM, Bluetooth, touch and the radio check, each of which is a driver of its own.
 - `drivers/usb/SurfaceHost.cpp` handles both USB and the storage mapping of the boot disk.
 - The GPU has two parts. `drivers/gpu/` is the Surface's own driver, and `drivers/gpu/turnip/` is TurnipMetal, ported to it:

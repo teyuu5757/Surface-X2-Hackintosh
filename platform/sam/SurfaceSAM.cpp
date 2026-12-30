@@ -3,8 +3,11 @@
 // X1EBattery.h in native-display. No GLINK, charge limits or fan control.
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
+#include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSSymbol.h>
 #include <libkern/c++/OSNumber.h>
@@ -114,6 +117,11 @@ public:
     bool start(IOService *provider) override;
     void monitor();
 private:
+    static IOReturn ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t);
+    void run();
+    bool rest(unsigned ms);             // true: the machine is about to be switched off
+    IOLock *lock;
+    bool leaving, over;
     surface6::PlatformClient platform{};
     surface6::Evidence evidence{};
     AppleSmartBattery *battery;
@@ -124,14 +132,51 @@ OSDefineMetaClassAndStructors(SurfaceSAM, IOService)
 bool SurfaceSAM::start(IOService *provider)
 {
     if (!surface6::Evidence::wanted() || !IOService::start(provider)) return false;
+    lock = IOLockAlloc();
+    if (!lock) return false;
     evidence.read();
     setProperty("SurfaceACPIFlags", evidence.acpi, 32);
     if (!surface6::launch<SurfaceSAM, &SurfaceSAM::monitor>(this)) return false;
+    if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceSAM::ending, this, nullptr);
     registerService();
     return true;
 }
 
+// 27.3-0.1.7. The SAM keeps the machine's supply on and starts the power management chip again as long as it takes the system for running: after
+// each shutdown the chip was off and had a signal to start at once (its own record, journals of 27.3-0.1.4 and 0.1.5). A restart is not told.
+IOReturn SurfaceSAM::ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t)
+{
+    if (message != kIOMessageSystemWillPowerOff) return kIOReturnSuccess;
+    auto *d = static_cast<SurfaceSAM *>(self);
+    IOLockLock(d->lock);
+    d->leaving = true;
+    IOLockWakeup(d->lock, &d->leaving, false);
+    IOLockUnlock(d->lock);
+    // A round of questions that is under way ends first; without any answers it takes about two seconds.
+    for (unsigned i = 0; i < 4000 && !__atomic_load_n(&d->over, __ATOMIC_ACQUIRE); ++i) IOSleep(1);
+    return kIOReturnSuccess;
+}
+
+bool SurfaceSAM::rest(unsigned ms)
+{
+    IOLockLock(lock);
+    if (!leaving) {
+        AbsoluteTime until;
+        clock_interval_to_deadline(ms, kMillisecondScale, &until);
+        IOLockSleepDeadline(lock, &leaving, until, THREAD_UNINT);
+    }
+    const bool now = leaving;
+    IOLockUnlock(lock);
+    return now;
+}
+
 void SurfaceSAM::monitor()
+{
+    run();
+    __atomic_store_n(&over, true, __ATOMIC_RELEASE);
+}
+
+void SurfaceSAM::run()
 {
     // rc31: the battery and the temperatures alone. Bluetooth, touch, Wi-Fi's survey
     // and the journal have drivers of their own, and none waits for this one.
@@ -152,10 +197,11 @@ void SurfaceSAM::monitor()
     bool lastAC = false;
     unsigned lastState = 0, lastPercent = 0;
     sam::Error error = sam::Ok;
+    bool told = false, leave = false;
     const bool opened = port.open(acpi);
     sam::Thermal thermal{};
     if (opened) {
-        for (unsigned round = 0; ; ++round) {
+        for (unsigned round = 0; !leave; ++round) {
             if (!version) {
                 sam::Reply response{};
                 error = link.query(sam::Version, response);
@@ -163,6 +209,10 @@ void SurfaceSAM::monitor()
                     version = sam::le32(response.bytes);
                     if (!version || version == UINT32_MAX) { version = 0; error = sam::BadVersion; }
                 }
+            }
+            if (version && !told) {
+                told = true;
+                log.line("Surface M61 samstate awake=%x\n", sam::notify(link, sam::Awake, sam::ScreenOn));
             }
             sam::Sample v{};
             if (version) error = sam::sample(link, pack, v, round % 20 == 0);
@@ -181,7 +231,7 @@ void SurfaceSAM::monitor()
                 }
                 if (failures <= 3 || failures % 10 == 0) diagnostic(log, acpi, serial, link, error, version);
                 if (!samples && failures >= 6) break;
-                IOSleep(failures < 3 ? 2000 : 10000);
+                leave = rest(failures < 3 ? 2000 : 10000);
                 continue;
             }
             const bool edge = samples && lastAC != v.external;
@@ -243,14 +293,16 @@ void SurfaceSAM::monitor()
             }
             lastAC = v.external; lastState = v.state; lastPercent = v.percent;
             failures = 0;
-            IOSleep(3000);
+            leave = rest(3000);
         }
+        // Also when nothing has answered before: this is the last chance.
+        if (leave || rest(0)) IOLog("Surface SAM told of the end: %x\n", sam::notify(link, sam::ScreenOff, sam::Asleep));
     }
     port.release();
     regs.unmap();
-    for (unsigned replay = 0; replay < 8; ++replay) {
+    for (unsigned replay = 0; replay < 8 && !leave; ++replay) {
         diagnostic(log, acpi, serial, link, error, version);
-        IOSleep(30000);
+        leave = rest(30000);
     }
 }
 

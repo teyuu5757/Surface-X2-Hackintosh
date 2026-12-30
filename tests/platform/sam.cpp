@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "../../platform/sam/Sam.h"
+#include <array>
 #include <cassert>
 #include <cstring>
 #include <deque>
@@ -17,7 +18,7 @@ struct Wire {
     uint64_t clock = 0;
     std::deque<uint8_t> input;
     std::deque<unsigned> ac;
-    unsigned sensors = 0x8005;
+    unsigned sensors = 0x8005, refused = 0;
     std::vector<Bytes> writes;
     enum Mode { Good, Silent, Nak, Short, Wrong, Damaged, Missing, Garbage, NoTx } mode = Good;
     uint64_t us() { return clock; }
@@ -45,9 +46,10 @@ struct Wire {
         const uint8_t cid = p[15];
         const bool temp = p[9] == 3;
         assert((temp && ((cid == 4 && !p[12]) || (cid == 1 && p[12] && p[12] <= 16))) ||
-               (p[9] == 1 && !p[12] && cid == 19) ||
+               (p[9] == 1 && !p[12] && (cid == 19 || cid == 0x34 || cid == 0x16 || cid == 0x15 || cid == 0x33)) ||
                (p[9] == 2 && p[12] == 1 && (cid == 1 || cid == 2 || cid == 3 || cid == 13)));
-        unsigned size = mode == Short ? 1 : temp ? 2 : cid == 2 ? 119 : cid == 3 ? 16 : 4;
+        const bool notice = p[9] == 1 && cid != 19;
+        unsigned size = mode == Short ? (notice ? 4 : 1) : notice ? 1 : temp ? 2 : cid == 2 ? 119 : cid == 3 ? 16 : 4;
         Bytes reply(18 + size);
         memcpy(reply.data() + 8, p + 8, 8);
         reply[10] = 0;
@@ -57,6 +59,7 @@ struct Wire {
             put16(body, cid == 4 ? sensors : p[12] == 16 ? 0xffff : p[12] == 3 ? 2721 : 3015);
         } else if (mode != Short) {
             if (cid == 19) write32(body, 0x02010507);
+            if (notice) body[0] = cid == refused;
             if (cid == 1) write32(body, mode == Missing ? 0x0f : 0x1f);
             if (cid == 2) {
                 write32(body + 5, 55000); write32(body + 9, 50000);
@@ -142,6 +145,28 @@ int main()
         if (mode == Wire::Damaged) assert(link.counts.badPayload == 3 && f.writes.back()[2] == 4);
         for (auto &msg : f.writes)
             if (msg.size() == 18) assert(msg == f.writes.front());
+    }
+    // 27.3-0.1.7. Linux's four notices, byte for byte, each once when all goes well, and the second whatever became of the first.
+    for (auto [one, two, a, b] : {std::array<unsigned, 4>{Awake, ScreenOn, 0x34, 0x16}, {ScreenOff, Asleep, 0x15, 0x33}}) {
+        for (auto mode : {Wire::Good, Wire::Silent, Wire::Nak, Wire::Short, Wire::NoTx}) {
+            Wire f;
+            f.mode = mode;
+            Link<Wire> link(f);
+            const unsigned errors = notify(link, Query(one), Query(two));
+            const unsigned each = mode == Wire::Silent ? NoReply : mode == Wire::Nak ? Rejected : mode == Wire::Short ? BadSize : mode == Wire::NoTx ? TxFailed : Ok;
+            assert(errors == (each | each << 4) && f.clock <= 2 * 225300);
+            std::vector<unsigned> seen;
+            for (auto &msg : f.writes)
+                if (msg.size() == 18) {
+                    assert(msg[8] == 0x80 && msg[9] == 1 && msg[10] == 1 && !msg[11] && !msg[12]);
+                    if (seen.empty() || seen.back() != msg[15]) seen.push_back(msg[15]);
+                }
+            assert(mode == Wire::NoTx ? seen.empty() : (seen == std::vector<unsigned>{a, b}));
+        }
+        Wire f;
+        f.refused = a;
+        Link<Wire> link(f);
+        assert(notify(link, Query(one), Query(two)) == Rejected);
     }
     Pack pack{};
     Sample v{};

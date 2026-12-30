@@ -96,6 +96,9 @@ FIELDS = {
     "diskio": "reads kib writes wrote flushes errors refused again slowest why at",
     "powerbus": "why arbiter count pages us",
     "powerpage": "page why status",
+    "powerpin": "why kind state mode0 mode1",
+    "poweroff": "why regions pages",
+    "samstate": "awake",
     "powerdata": "page at w0 w1 w2 w3 w4 w5 w6 w7",
     "cpugov": "n at sets fails slowest frames drain supply steps percent",
     "cputime": "n cluster mean now allowed decic low middle high most",
@@ -134,7 +137,7 @@ FIELDS = {
 HEX = set(("token attrs cmderr last scanerr window fault files mmu mhi boot bases id klass buses cap forms cfgstatus confirm enabled config msi bar event code subcode rc cached "
            "items rom patch bid before raised board pci fabric clocks caps mode intr scl pads gpio zones mask known levels gdsc lnk cmd "
            "acpi wrap fw busy pins cfg dfs version txerr rxerr proof reject flags lines general rid portid portcmd votes caplo caphi cc csts "
-           "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1").split())
+           "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 awake").split())
 RAM_REASONS = ("none", "outside-ram", "kernel-overlap", "pool-overlap", "outside-efi-ranges",
                "descriptor-unavailable", "mapping-failed", "final-map-gap", "ineligible-final-type",
                "efi-owner-changed", "read-protected", "permission-unknown", "write-to-read-only",
@@ -157,6 +160,8 @@ SCMI = ("fine", "busy", "silent", "broken", "short", "odd", "denied", *[None]*9,
 # platform/PowerLog.h and diagnostics/SurfaceJournal.cpp
 POWER_WHY = ("read", "another-arbiter", "no-peripherals", None, None, None, *[None]*10, "last-start-ended-here", "no-note", "no-map")
 SUPPLY = ("external", "battery", "nearly-empty")
+# platform/SurfaceOff.cpp
+OFF_WHY = ("by the firmware", "no word from the loader", "no mapping", "the loader's record is not whole", "the kernel's memory attributes differ", "no way before it")
 # drivers/storage/NvmeDisk.h (Why, kind) and SurfaceNVMe.cpp
 DISK_WHY = ("read", "firmware-knows-none", "on-another-segment", "no-note", "no-mapping", "port-has-no-power-or-clock", "port-not-as-expected",
             "no-link", "another-device", "disk-asleep", "address-not-as-expected", "controller-not-as-expected", "access-still-under-way",
@@ -464,6 +469,15 @@ def decode(message):
     elif tag == "powerpage":
         if not 0x70<=row["page"]<=0x7f or row["why"] not in (3,4):
             return None
+    elif tag == "powerpin":
+        if row["why"]>5:
+            return None
+        # drivers/pinctrl/qcom/pinctrl-spmi-gpio.c: the input's level, input or output, on or off.
+        row["high"]=bool(row["state"]&1)
+    elif tag == "poweroff":
+        if row["why"]>=len(OFF_WHY):
+            return None
+        row["way"]=OFF_WHY[row["why"]]
     elif tag == "disk":
         if row["segment"]>255 or row["rid"]>65535:
             return None

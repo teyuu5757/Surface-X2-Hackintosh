@@ -31,6 +31,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 ## 跨功能的文件
 
 - `platform/SurfacePlatform.cpp` 保管引导程序交接的内存表和共用时钟，并转交各驱动的日志行，别的驱动通过 `platform/Platform.h` 取用。
+- `platform/SurfaceOff.cpp` 在关机的最后一步调用机器自带的固件。引导程序那一半是 `boot/OffStart.h`，两边共用 `platform/handoff/PowerOff.h`。
 - `diagnostics/SurfaceJournal.cpp` 替 SAM、蓝牙、触控和无线检查写日志；这几项各是独立的驱动。
 - `drivers/usb/SurfaceHost.cpp` 同时处理 USB 和启动盘的存储映射。
 - GPU 分成两部分。`drivers/gpu/` 是 Surface 自己的驱动，`drivers/gpu/turnip/` 是移植过来的 TurnipMetal：
