@@ -8,6 +8,16 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.4.4 (2026-12-31)
+
+The NPU's matrix unit works, and products with numbers of 4 bits are right. Nothing changes in daily use yet: the system's Core ML and Live Text are still not connected.
+
+- **The matrix unit.** It is taken as Qualcomm's own code does it (ggml-hexagon): the fast memory and the unit are asked for in the cached mode, and the thread that uses the unit locks it. The 8 MB of fast memory have to be one page, for a calculation that crosses pages ends the program. While another program has the unit, the vector units calculate instead.
+- **Numbers of 4 bits.** The vector units' inner float format (qf32) has more bits in a register of this generation than in memory. A product that is zero has a very small exponent; when the compiler put such a value aside in memory, it came back 2²⁵⁶ times as large. Fourteen functions of upstream's module do that. Every step is turned back into an ordinary float at once now, and the compiled code is checked for places that were missed.
+- **"Unsupported" is `0x14`,** in the library and in the kernel, so that installed programs can load the module that calculates.
+- `npu-check` has a step for numbers of 4 bits, and matrices of which half is zero. It makes sure that step 6 really used the matrix unit and no longer takes the vector units' result for it.
+- The sources of the module, the library and the speed test are still upstream's; these changes are applied when they are built.
+
 ## 27.3-0.4.3 (2026-12-31)
 
 It corrects that the NPU said nothing when a module was to be loaded, and that a program could not end.

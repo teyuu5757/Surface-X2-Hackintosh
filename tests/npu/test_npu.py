@@ -36,7 +36,7 @@ class Model(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         cls.work = work = Path(folder.name)
-        parts = [UPSTREAM / f"native-display/{n}.c" for n in ("QcomMdt", "QcomRpmh", "QcomSmem", "QcomSmp2p", "QcomGlink", "X1EFastRpcCore")] + [UPSTREAM / "native-cdsp/X1ECdspCore.c"]
+        parts = [UPSTREAM / f"native-display/{n}.c" for n in ("QcomMdt", "QcomRpmh", "QcomSmem", "QcomSmp2p", "QcomGlink")] + [ROOT / "drivers/npu/Wishes.c", UPSTREAM / "native-cdsp/X1ECdspCore.c"]
         # npu-check as it is, but for the names of the functions of the system that user.cpp has in their place.
         names = {"main": "npu_check_main", "IOServiceGetMatchingService": "fake_matching", "IOServiceOpen": "fake_open", "IOServiceClose": "fake_close", "IOObjectRelease": "fake_release",
                  "IOConnectCallStructMethod": "fake_call", "IOConnectSetCFProperties": "fake_properties", "geteuid": "fake_root"}
@@ -75,6 +75,22 @@ class Model(unittest.TestCase):
 
 
 class Npu(unittest.TestCase):
+    def test_floats(self):
+        """The look at the compiled module (floats.py): what is made and put aside at once, around a loop or behind a jump, is found, and nothing else."""
+        sys.path.insert(0, str(ROOT / "drivers/npu/user"))
+        import floats
+
+        def places(*lines):
+            return [a for _, a, _ in floats.kept(["0 <f>:", *lines])]
+        made = " 4: { \tv1.qf32 = vadd(v2.sf,v3.sf) }"
+        self.assertEqual(places(made, " 8: { \tvmem(r29+#0x1) = v1 }"), [8])
+        self.assertEqual(places(made, " 8: { \tv1.sf = v1.qf32 }", " c: { \tvmem(r29+#0x1) = v1 }"), [])
+        self.assertEqual(places(" 4: { \tv1.qf32 = vadd(v2.sf,v3.sf)", " 8:   \tvmem(r0++#0x1) = v1.new }"), [4])
+        self.assertEqual(places(made, " 8: { \tv1.cur = vmem(r0+#0x0)", " c:   \tvmem(r1+#0x0) = v1 }"), [])
+        self.assertEqual(places(" 4: { \tv3:2.qf32 = vmpy(v0.hf,v1.hf) }", " 8: { \tjump 0x10 <f+0x10> }", " c: { \tv3 = v0 }", " 10: { \tvmemu(r0+#0x0) = v3 }"), [16])
+        self.assertEqual(places(" 0: { \tloop0(0x4,#0x4) }", " 4: { \tvmem(r29+#0x1) = v5 }", " 8: { \tv5.qf32 = vadd(v5.qf32,v1.qf32) }  :endloop0"), [4])
+        self.assertEqual(places(made, " 8: { \tcall 0x40 <g> }", " c: { \tvmem(r29+#0x1) = v1 }"), [])
+
     def test_order(self):
         """Not before the system has settled, and not after a start that broke off."""
         text = code("drivers/npu/SurfaceNpu.cpp")

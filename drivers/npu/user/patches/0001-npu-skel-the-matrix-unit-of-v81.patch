@@ -1,0 +1,67 @@
+--- a/npu_hmx_ops.h
++++ b/npu_hmx_ops.h
+@@ -33,14 +33,12 @@
+ 
+ static inline int x1e_hmx_hw_lock_scoped(void) {
+     if (!g_x1e_hmx_rctx) return -1;
+-    if (compute_resource_hmx_lock2) return compute_resource_hmx_lock2(g_x1e_hmx_rctx, 1u);
+-    if (compute_resource_hmx_lock)  return compute_resource_hmx_lock(g_x1e_hmx_rctx);
++    if (compute_resource_hmx_lock) return compute_resource_hmx_lock(g_x1e_hmx_rctx);
+     return -1;
+ }
+ static inline void x1e_hmx_hw_unlock_scoped(int mlrc) {
+     if (mlrc == 0 && g_x1e_hmx_rctx) {
+-        if (compute_resource_hmx_unlock2) (void)compute_resource_hmx_unlock2(g_x1e_hmx_rctx, 1u);
+-        else if (compute_resource_hmx_unlock) (void)compute_resource_hmx_unlock(g_x1e_hmx_rctx);
++        if (compute_resource_hmx_unlock) (void)compute_resource_hmx_unlock(g_x1e_hmx_rctx);
+     }
+ }
+ 
+--- a/npu_skel.c
++++ b/npu_skel.c
+@@ -253,14 +253,18 @@
+     if (compute_resource_query_VTCM) {
+         (void)compute_resource_query_VTCM(0u, &tot_vtcm, lay0, &avail_vtcm, lay1);
+     }
+-    if (avail_vtcm >= 64u * 1024u && avail_vtcm < tot_vtcm) tot_vtcm = avail_vtcm;
++    /* Surface: always all of it, for in the cached mode a program waits for its turn. */
+     if (tot_vtcm < 64u * 1024u) tot_vtcm = 2u * 1024u * 1024u;
+ 
+     compute_res_attr_raw_t attr;
+     __builtin_memset(&attr, 0, sizeof(attr));
+     compute_resource_attr_init(&attr);
++    /* Surface (V81), as Qualcomm's own code does it (ggml-hexagon): the memory and the matrix unit in the cached mode, so that the unit is locked
++     * by the thread that uses it, and the memory as one page, for a tile that crosses pages ends the program. */
++    if (compute_resource_attr_set_serialize) (void)compute_resource_attr_set_serialize(&attr, 0u);
++    if (compute_resource_attr_set_cache_mode) (void)compute_resource_attr_set_cache_mode(&attr, 1u);
+     if (compute_resource_attr_set_vtcm_param_v2) {
+-        compute_resource_attr_set_vtcm_param_v2(&attr, tot_vtcm, 2u * 1024u * 1024u, 0u);
++        compute_resource_attr_set_vtcm_param_v2(&attr, tot_vtcm, tot_vtcm, tot_vtcm);
+     } else if (compute_resource_attr_set_vtcm_param) {
+         compute_resource_attr_set_vtcm_param(&attr, tot_vtcm, 1u);
+     }
+@@ -274,7 +278,11 @@
+     int ac_rc = 0;
+     if (compute_resource_acquire_cached) {
+         ac_rc = compute_resource_acquire_cached(rctx, 1000000u);
+-        /* Note: ac_rc == 0xa on target indicates VTCM is already cached/held */
++        if (ac_rc != 0) {       /* another program has it: by the vector units, without it */
++            compute_resource_release(rctx);
++            g_pool.ac_rc = ac_rc;
++            return;
++        }
+     }
+     void *vptr = NULL;
+     uint32_t vsz = 0u;
+@@ -291,10 +299,7 @@
+     }
+ 
+     int lrc = -1;
+-    if (compute_resource_hmx_lock2) {
+-        lrc = compute_resource_hmx_lock2(rctx, 1u);
+-        if (lrc == 0 && compute_resource_hmx_unlock2) (void)compute_resource_hmx_unlock2(rctx, 1u);
+-    } else if (compute_resource_hmx_lock) {
++    if (compute_resource_hmx_lock) {
+         lrc = compute_resource_hmx_lock(rctx);
+         if (lrc == 0 && compute_resource_hmx_unlock) (void)compute_resource_hmx_unlock(rctx);
+     }

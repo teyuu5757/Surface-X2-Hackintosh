@@ -22,6 +22,7 @@
         uint32_t serial = 0, waiting = 0;       // the last wish that was told, until its answer
         std::vector<uint8_t> file;              // the module as it comes in
         uint32_t fd = 0;
+        bool newly = false;                     // asked by the newer function, whose answer must be that there is none
         X1ECdspMsg loading{};
         std::vector<X1ECdspMsg> hanging;        // calls that get no answer
     };
@@ -99,6 +100,11 @@
     {
         return wish(1, 19, 1, {words({20, 2, uint32_t(name.size() + 1), 2}), text("ADSP_LIBRARY_PATH"), text(";"), text(name), text("r")});
     }
+    // As V81's programs ask first; a method from 31 on stands in the first word (apps_std.idl: fopen_with_env_fd, 36).
+    static Wish wishFileNewly(const std::string &name)
+    {
+        return wish(1, 31, 1, {words({36, 20, 2, uint32_t(name.size() + 1), 2}), text("ADSP_LIBRARY_PATH"), text(";"), text(name), text("r")});
+    }
     // Wishes go out as soon as somebody asks for the next one.
     void speak()
     {
@@ -125,6 +131,11 @@
         const std::vector<uint8_t> v = bytes(m.in[1]);
         const auto w = [&](unsigned at) { uint32_t x; memcpy(&x, &v.at(at), 4); return x; };
         if (!p.loading.handle && !p.loading.ctx) { lastResult = result; lastAnswer = v; return; }
+        if (p.newly) {                                          // only this number leads to the older function (measured: 5 does not)
+            p.newly = false;
+            if (result == 0x14) { p.wishes.push_back(wishFile(library)); return; }
+            assert(result);
+        }
         if (!p.fd) {                                            // the file is open, or is not there
             if (result) { const uint32_t bad[2] = {0, 0x80000402}; put(open(p.loading).out[0], bad, 8); answer(p.loading.ctx, 0); p.loading = {}; return; }
             assert(w(0) == 4);
@@ -218,7 +229,8 @@
             p.loading = m;
             p.fd = 0;
             p.file.clear();
-            p.wishes.push_back(wishFile(library));
+            p.newly = true;
+            p.wishes.push_back(wishFileNewly(library));
         } else if (m.handle == 0 && x.method == 1) { const uint32_t r = 0; put(x.out[0], &r, 4); answer(m.ctx, 0); }
         else if (m.handle == registrar && m.client_id == 1) { assert(!m.sc); answer(m.ctx, 0); }
         else if (m.handle == module && p.opened) work(p, m, x);

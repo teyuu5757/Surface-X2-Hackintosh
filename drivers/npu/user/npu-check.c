@@ -2,9 +2,10 @@
 // npu-check: does the NPU calculate, and is what it says right? For the Surface, as root. It goes from the simplest to the hardest, says each step
 // before the next one begins, and ends with the first that is wrong, so that its last line tells where:
 //
-//   1 a program is made on the NPU          4 the same by the vector units
-//   2 a thousand small calls                5 and by the matrix unit
-//   3 what the module finds: units, memory  6 all of it without touching the caches ("coherent"), which would be faster
+//   1 a program is made on the NPU          5 weights of four bits
+//   2 a thousand small calls                6 products by the matrix unit, and that it was that unit
+//   3 what the module finds: units, memory  7 all of it without touching the caches ("coherent"), which would be faster
+//   4 products by the vector units
 //
 // The library and the module on the NPU are Guoguang's (cdsp-npu, eb4b443; BSD-2-Clause-Patent). His library is compiled in, for step 6 has to
 // reach its connection to the driver.
@@ -40,7 +41,9 @@ static int multiply(x1e_npu_session_t *s, uint32_t module, uint32_t n, uint32_t 
     __fp16 *A = a.cpu_ptr, *B = b.cpu_ptr, *C = c.cpu_ptr;
     float *want = malloc((size_t)n * n * 4);
     for (int k = 0; k < rounds && !rc; ++k) {
-        for (uint32_t i = 0; i < n * n; ++i) { A[i] = (__fp16)((float)(roll() % 200) * 0.01f - 1); B[i] = (__fp16)((float)(roll() % 200) * 0.01f - 1); C[i] = (__fp16)777; }
+        // In every second round half of the numbers are zero: a sum may not go wrong by a product that is zero (floats.h).
+        const uint32_t none = k & 1;
+        for (uint32_t i = 0; i < n * n; ++i) { A[i] = (__fp16)(none && roll() & 64 ? 0 : (float)(roll() % 200) * 0.01f - 1); B[i] = (__fp16)((float)(roll() % 200) * 0.01f - 1); C[i] = (__fp16)777; }
         uint32_t size[4] = {n, n, n, flags};
         x1e_npu_arg_t g[4] = {{size, sizeof size, 0, 0}, {NULL, bytes, a.buf_id, 0}, {NULL, bytes, b.buf_id, 0}, {NULL, bytes, c.buf_id, 0}};
         const double from = now();
@@ -52,6 +55,36 @@ static int multiply(x1e_npu_session_t *s, uint32_t module, uint32_t n, uint32_t 
     }
     printf("  %ux%u, %d times: rc=%d, %d wrong numbers, largest error %.4f, %.3f ms each, %.1f GFLOPS\n", n, n, rounds, rc, wrong, worst, spent / rounds, 2.0 * n * n * n * rounds / spent / 1e6);
     free(want);
+    x1e_npu_free(s, &a); x1e_npu_free(s, &b); x1e_npu_free(s, &c);
+    return rc || wrong ? -1 : 0;
+}
+
+// ROWS x K numbers by N x K weights of four bits, 32 of them with one scale (ggml's Q4_0).
+static int fourBits(x1e_npu_session_t *s, uint32_t module, uint32_t rows, uint32_t N, uint32_t K)
+{
+    typedef struct __attribute__((packed)) { __fp16 scale; uint8_t two[16]; } Block;
+    const size_t inBytes = (size_t)rows * K * 4, blocks = (size_t)N * (K / 32), outBytes = (size_t)rows * N * 4;
+    x1e_npu_buf_t a, b, c;
+    if (x1e_npu_alloc(s, inBytes, 0, &a) || x1e_npu_alloc(s, blocks * sizeof(Block), 0, &b) || x1e_npu_alloc(s, outBytes, 0, &c)) { printf("  no memory\n"); return -1; }
+    float *A = a.cpu_ptr, *C = c.cpu_ptr, worst = 0;
+    Block *B = b.cpu_ptr;
+    for (size_t i = 0; i < (size_t)rows * K; ++i) A[i] = (float)((int)(roll() % 100) - 50) * 0.02f;
+    for (size_t i = 0; i < blocks; ++i) { B[i].scale = (__fp16)(0.01f * (float)(i % 7 + 1)); for (int j = 0; j < 16; ++j) B[i].two[j] = (uint8_t)roll(); }
+    for (size_t i = 0; i < (size_t)rows * N; ++i) C[i] = 777;
+    uint32_t size[4] = {rows, N, K, 0};
+    x1e_npu_arg_t g[4] = {{size, sizeof size, 0, 0}, {NULL, inBytes, a.buf_id, 0}, {NULL, blocks * sizeof(Block), b.buf_id, 0}, {NULL, outBytes, c.buf_id, 0}};
+    const double from = now();
+    const int rc = x1e_npu_invoke(s, module, X1E_NPU_SCALARS_MAKE(X1E_NPU_SKEL_METHOD_GEMM_Q4_0, 3u, 1u), g, 15000);
+    const double spent = now() - from;
+    int wrong = 0;
+    for (uint32_t i = 0; i < rows; ++i) for (uint32_t n = 0; n < N; ++n) {
+        double want = 0;
+        for (uint32_t k = 0; k < K; ++k) { const Block *w = &B[(size_t)n * (K / 32) + k / 32]; const uint8_t two = w->two[k & 15]; want += (double)A[(size_t)i * K + k] * ((k & 16 ? two >> 4 : two & 15) - 8) * (double)(float)w->scale; }
+        const float d = fabsf(C[(size_t)i * N + n] - (float)want);
+        if (!(d <= worst)) worst = d;
+        wrong += !(d < 0.01f);
+    }
+    printf("  %u x %u by %u weights: rc=%d, %d wrong numbers, largest error %.5f, %.3f ms\n", rows, K, N, rc, wrong, worst, spent);
     x1e_npu_free(s, &a); x1e_npu_free(s, &b); x1e_npu_free(s, &c);
     return rc || wrong ? -1 : 0;
 }
@@ -93,10 +126,15 @@ int main(void)
         STEP("4 the vector units");
         if (multiply(s, module, 64, X1E_NPU_GEMM_FLAG_FORCE_HVX, 100) || multiply(s, module, 256, X1E_NPU_GEMM_FLAG_FORCE_HVX, 10)) break;
         at = 5;
-        STEP("5 the matrix unit");
-        if (multiply(s, module, 64, X1E_NPU_GEMM_FLAG_FORCE_HMX, 100) || multiply(s, module, 512, X1E_NPU_GEMM_FLAG_FORCE_HMX, 10)) break;
+        STEP("5 weights of four bits");
+        if (fourBits(s, module, 1, 256, 2048) || fourBits(s, module, 6, 256, 512)) break;
         at = 6;
-        STEP("6 coherent");
+        STEP("6 the matrix unit");
+        // Without it the module takes the vector units and says nothing, so its own word is asked for.
+        if (!(i[5] & 2)) { printf("  not to be had: %d. Another program may have it.\n", (int)i[6]); break; }
+        if (multiply(s, module, 64, X1E_NPU_GEMM_FLAG_FORCE_HMX, 100) || multiply(s, module, 512, X1E_NPU_GEMM_FLAG_FORCE_HMX, 10) || multiply(s, module, 1024, X1E_NPU_GEMM_FLAG_FORCE_HMX, 4)) break;
+        at = 7;
+        STEP("7 coherent");
         const void *key = CFSTR("Coherent"), *yes = kCFBooleanTrue;
         CFDictionaryRef d = CFDictionaryCreate(NULL, &key, &yes, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
         const kern_return_t kr = IOConnectSetCFProperties(s->conn, d);

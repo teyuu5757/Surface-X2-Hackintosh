@@ -51,7 +51,7 @@ PARTS = {
     "SurfaceAudio": [UPSTREAM + "native-display/" + name + ".c" for name in ("QcomMdt", "QcomSmem", "QcomSmp2p", "QcomGlink", "QcomRpmh", "QcomQrtr", "X1EFastRpcCore")]
                     + [UPSTREAM + "native-audio/X1EGpr.c", "drivers/audio/SurfaceReach.c", "drivers/audio/Codec.cpp"],
     "SurfaceCamera": [UPSTREAM + "native-display/QcomRpmh.c", "drivers/touch/i2c-hid/geni-i2c.c"],
-    "SurfaceNpu": [UPSTREAM + "native-display/" + name + ".c" for name in ("QcomMdt", "QcomSmem", "QcomSmp2p", "QcomGlink", "QcomRpmh", "X1EFastRpcCore")] + [UPSTREAM + "native-cdsp/X1ECdspCore.c"],
+    "SurfaceNpu": [UPSTREAM + "native-display/" + name + ".c" for name in ("QcomMdt", "QcomSmem", "QcomSmp2p", "QcomGlink", "QcomRpmh")] + ["drivers/npu/Wishes.c", UPSTREAM + "native-cdsp/X1ECdspCore.c"],
     "SurfaceVideo": [UPSTREAM + "native-display/QcomMdt.c", UPSTREAM + "native-display/QcomRpmh.c", UPSTREAM + "native-video/X1EVpu33Hfi.c"],
 }
 # 27.3-0.1.6: the driver of the internal disk also runs in the emulator, on tests/storage/VirtBoard.h, so that a whole macOS can be copied
@@ -170,7 +170,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/camera", "SurfaceCamera.cpp CameraAbi.h CameraTake.h CameraPath.h CameraBoard.h")
         add("drivers/video", "SurfaceVideo.cpp HeldSurfaces.h PictureCopy.h VideoEngine.h VideoPower.h VideoRoom.h VideoStart.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch "
             "patches/0002-x1evpu33decoder-sixteen-films.patch patches/0003-x1evideoparavirt-wide-films-and-a-full-queue.patch")
-        add("drivers/npu", "SurfaceNpu.cpp NpuStart.h NpuLink.h NpuCalls.h NpuSession.h NpuListener.h NpuBoard.h NpuDoor.h")
+        add("drivers/npu", "SurfaceNpu.cpp NpuStart.h NpuLink.h NpuCalls.h NpuSession.h NpuListener.h NpuBoard.h NpuDoor.h Wishes.c")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-cdsp", "X1ECdspCore.c X1ECdspCore.h X1ECdspAbi.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-video", "X1EVpu33Hfi.c X1EVpu33Hfi.h X1EVpu33Decoder.h X1EVpu33DecFixture.h X1EVideoParavirt.h X1EVideoParavirtAbi.h")
         add("drivers/sensors", "SensorHost.h SensorFiles.h SensorStream.h LightSensor.h MotionSensors.h MotionReport.h MotionDevice.h Posture.h")

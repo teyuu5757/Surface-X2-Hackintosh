@@ -221,6 +221,7 @@ int main()
         };
         const auto word = [&](unsigned at) { uint32_t v; memcpy(&v, &s.m.lastAnswer.at(at), 4); return v; };
         for (const char *path : {"oemconfig.so", "/dsp/cdsp/oemconfig.so", "../../oemconfig.so;/other/x"}) {
+            assert(ask(Machine::wishFileNewly(path)) && s.m.lastResult == 0x14);
             assert(!ask(Machine::wishFile(path)));
             const uint32_t fd = word(8);
             std::vector<uint8_t> got;

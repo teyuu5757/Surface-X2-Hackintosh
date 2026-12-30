@@ -143,13 +143,29 @@ int main(int argc, char **argv)
     std::thread looks([&] { while (!stop) { (void)r.calls.look(); m.pause(100); std::this_thread::sleep_for(std::chrono::microseconds(20)); } });
     std::thread listens([&] { listener.run(r.memory.data, r.memoryAt, [](void *s) { *static_cast<std::atomic<bool> *>(s) = true; }, &ready); });
     while (!ready) std::this_thread::sleep_for(std::chrono::microseconds(100));
-    unsigned calls[12] = {}, wrong = 0, misheard = 0;
+    unsigned calls[12] = {}, wrong = 0, misheard = 0, badWeight = 0;
+    bool matrixUnit = true;
     // The module's functions, as far as npu-check wants them: echo, what it finds, and a product of matrices.
     m.functions = [&](const X1ECdspMsg &, const Machine::Message &x) {
         ++calls[x.method % 12];
         if (x.method == 0) { const uint32_t v[4] = {m.number(x.in[0], 0) ^ 0x5a5a1234 ^ uint32_t(misheard && !--misheard), 4, 0, 0}; m.put(x.out[0], v, 16); return true; }
-        if (x.method == 6) { const uint32_t v[10] = {0x73, 4, 40000, 0, 8192, 3, 0, 1900, 0, 0}; assert(x.out[0].bytes == 40); m.put(x.out[0], v, 40); return true; }
+        if (x.method == 6) { const uint32_t v[10] = {0x73, 4, 40000, 0, 8192, matrixUnit ? 3u : 1u, matrixUnit ? 0u : 2u, 1900, 0, 0}; assert(x.out[0].bytes == 40); m.put(x.out[0], v, 40); return true; }
         if (x.method == 3) { const auto v = m.bytes(x.in[0]); m.put(x.out[0], v.data(), v.size()); return true; }
+        if (x.method == 2) {                    // by weights of four bits: a scale and 32 of them in 18 bytes
+            const uint32_t rows = m.number(x.in[0], 0), N = m.number(x.in[0], 1), K = m.number(x.in[0], 2);
+            const auto a = m.bytes(x.in[1]), b = m.bytes(x.in[2]);
+            assert(a.size() == size_t(rows) * K * 4 && b.size() == size_t(N) * (K / 32) * 18);
+            std::vector<float> c(size_t(rows) * N);
+            for (size_t i = 0; i < c.size(); ++i) for (uint32_t k = 0; k < K; ++k) {
+                const uint8_t *w = b.data() + (i % N * (K / 32) + k / 32) * 18, two = w[2 + (k & 15)];
+                __fp16 scale; float by;
+                memcpy(&scale, w, 2); memcpy(&by, a.data() + (i / N * K + k) * 4, 4);
+                c[i] += by * float((k & 16 ? two >> 4 : two & 15) - 8) * float(scale);
+            }
+            if (badWeight && !--badWeight) c[c.size() - 1] += 0x1p106f;         // as it was (floats.h)
+            m.put(x.out[0], c.data(), c.size() * 4);
+            return true;
+        }
         if (x.method != 1) return false;
         const uint32_t n = m.number(x.in[0], 0);
         const auto a = m.bytes(x.in[1]), b = m.bytes(x.in[2]);
@@ -177,7 +193,7 @@ int main(int argc, char **argv)
     const auto clean = [&] { assert(connections.empty() && !h.open && !h.numbers && !h.hungry && !pieces && Machine::taken == before && m.others.empty() && votes[0] == votes[1]); };
     assert(npu_check_main() == 0);
     clean();
-    assert(calls[0] == 2000 && calls[6] == 1 && calls[1] == 440 && votes[1] == 1 && m.endedCount == 1);
+    assert(calls[0] == 2000 && calls[6] == 1 && calls[1] == 444 && calls[2] == 2 && votes[1] == 1 && m.endedCount == 1);
     m.snoops = false;
     // One wrong number in one result is found.
     wrong = 150;
@@ -185,6 +201,14 @@ int main(int argc, char **argv)
     clean();
     misheard = 700;
     assert(npu_check_main() == 1 && !misheard);
+    clean();
+    badWeight = 2;
+    assert(npu_check_main() == 1 && !badWeight);
+    clean();
+    // The module without the matrix unit calculates all the same, by the others (27.3-0.4.3).
+    matrixUnit = false;
+    assert(npu_check_main() == 1);
+    matrixUnit = true;
     clean();
     // By the library: parts of lent memory, and a program that goes without having taken back its wish for speed.
     {
