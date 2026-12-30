@@ -12,7 +12,8 @@
 //
 // One case to a run, as the start is made once: privileged, ring (the ring's packets alone), plain (no privilege: every start up to
 // 27.3-0.2.4), keeps (an SMMU that has no page to lose writes in), no-walk, no-route, stuck, refused, blind, and with a fault every, never,
-// listed, hidden, framed.
+// listed, hidden, framed. And of the interrupt at the end of a job (SurfaceTurnip.h, heed): heard, deaf (jobs end and it does not come), storm (it
+// comes without a reason), held (its reason cannot be cleared), unwired (there is no line), masked (the GPU does not let it through).
 // Built and run by drivers/gpu/turnip/build.py rings.
 #include "GpuRig.h"                 // TurnipMetal's stand-ins for the kernel; its Rig is not used here
 #include "A830Regs.h"
@@ -73,6 +74,21 @@ struct Model : GpuModel {
     uint64_t wide=0;
     std::set<uint32_t> piped;                          // registers read with a pipe chosen
     std::vector<std::string> lines;                    // what the core had to say
+    // The interrupt: what the GPU has raised, whether the controller lets it through, and to whom. Never inside of a register access: the CPU has
+    // its interrupts off while the rings are locked.
+    uint32_t raised=0;
+    void (*handler)(void *)=nullptr;
+    void *whom=nullptr;
+    bool wired=true,through=false,deaf=false,stuck=false,held=false,masked=false;
+    unsigned listens=0,silences=0,calls=0;
+    void deliver()
+    {
+        for(unsigned i=0;through && (stuck || raised&gpu[A8XX_RBBM_INT_0_MASK]);++i) {
+            CHECK(i<1000);
+            if(i>=1000)return;
+            ++calls;handler(whom);
+        }
+    }
     static Model *self(void *c) {return static_cast<Model *>(c);}
     Model()
     {
@@ -88,7 +104,7 @@ struct Model : GpuModel {
         smmu[0x800+4*gpuSlot]=0x80000000;smmu[0xc00+4*gpuSlot]=0;
         smmu[0x800+4*lpacSlot]=0x80000001;smmu[0xc00+4*lpacSlot]=0;
         smmu[0x800+4*gmuSlot]=0x80000005;smmu[0xc00+4*gmuSlot]=1;
-        gpu[A8XX_CP_RB_WPTR]=gpu[A8XX_CP_APERTURE_CNTL_HOST]=gpu[A8XX_CP_CONTEXT_SWITCH_CNTL]=0;       // as they reset
+        gpu[A8XX_CP_RB_WPTR]=gpu[A8XX_CP_APERTURE_CNTL_HOST]=gpu[A8XX_CP_CONTEXT_SWITCH_CNTL]=gpu[A8XX_RBBM_INT_0_MASK]=0;      // as they reset
         gpu[0x8f00]=gpu[of(1,0x8f00)]=0x20006;                         // as Bus::prepare wrote it
     }
     // A register of the list reads as something only it has, and with a pipe chosen as something else again.
@@ -99,6 +115,7 @@ struct Model : GpuModel {
         ++reads;
         if(reg==A8XX_CP_RB_RPTR)return ring[loaded].at;
         if(reg==A8XX_RBBM_STATUS || reg==A8XX_GMUAO_AHB_FENCE_STATUS)return 0;
+        if(reg==A8XX_RBBM_INT_0_STATUS)return raised&gpu[A8XX_RBBM_INT_0_MASK];
         const uint32_t pipe=reg==A8XX_CP_APERTURE_CNTL_HOST?0:gpu[A8XX_CP_APERTURE_CNTL_HOST]>>12;
         if(pipe)piped.insert(reg);
         if(blind && !normal && reg==0x8b6)return 0xdeafbead;
@@ -110,6 +127,8 @@ struct Model : GpuModel {
     void wr(uint32_t reg,uint32_t value)
     {
         const uint32_t pipe=reg==A8XX_CP_APERTURE_CNTL_HOST?0:gpu[A8XX_CP_APERTURE_CNTL_HOST]>>12;
+        if(reg==A8XX_RBBM_INT_CLEAR_CMD) {if(!held)raised&=~value;return;}
+        if(reg==A8XX_RBBM_INT_0_MASK && masked)value=0;
         gpu[of(pipe,reg)]=value;
         if(!consumes)return;
         if(reg==A8XX_CP_RB_WPTR) {
@@ -136,6 +155,7 @@ struct Model : GpuModel {
         if(!left || !taken)return;
         left->rptr=left->wptr=ring[loaded].at;
         loaded=next;++switches;
+        raised|=A8XX_RBBM_INT_0_CP_SW;
         CHECK(taken->rptr==ring[loaded].at && taken->rbase==GpuRingIova+loaded*uint64_t(GpuRingBytes));
         ring[loaded].wptr=taken->wptr;
         gpu[A8XX_CP_CONTEXT_SWITCH_CNTL]=0x340;
@@ -201,7 +221,10 @@ struct Model : GpuModel {
         }
         if(opcode==0x1f)framed=true;                                   // CP_RESET_CONTEXT_STATE: a program's submission
         if(opcode==0x2c) {CHECK(p[0]==3);blitNow();}
-        if(opcode==0x46 && count==4 && p[0]&1u<<27) {store(to,p[3]);framed=framed && !(p[0]>>31);}   // a timestamp
+        if(opcode==0x46 && count==4 && p[0]&1u<<27) {                  // a timestamp, and with it the interrupt
+            store(to,p[3]);framed=framed && !(p[0]>>31);
+            if(p[0]>>31 && !deaf)raised|=A8XX_RBBM_INT_0_CP_CACHE_FLUSH_TS;
+        }
         if(opcode==0x3e && (p[0]&0x3ffff)==A8XX_CP_ALWAYS_ON_COUNTER) {
             const uint64_t ticks=counter(GpuNow())|1;                  // CP_REG_TO_MEM of the counter: the clock
             if(uint8_t *slot=cpu(to,true))std::memcpy(slot,&ticks,8);else CHECK(!"the clock's slot");
@@ -283,7 +306,16 @@ turnip::Setup setupOf(Model &m,turnip::Privilege privilege,const std::vector<uin
         [](void *c) {Model *m=Model::self(c);m->normal=true;m->readAtNormal=m->ring[0].at;return true;},
         [](void *c) {return Model::self(c)->healthy;},
         [](void *c,uint32_t step,uint64_t value) {Model::self(c)->steps.push_back(step);Model::self(c)->stepValues.push_back(value);},
-        [](void *c,const char *line) {Model::self(c)->lines.push_back(line);}};
+        [](void *c,const char *line) {Model::self(c)->lines.push_back(line);},
+        [](void *c,void (*handler)(void *),void *context) {
+            Model *m=Model::self(c);
+            ++m->listens;
+            // What was raised before has been forgotten, and nothing is let out yet.
+            CHECK(!m->gpu[A8XX_RBBM_INT_0_MASK] && !(m->raised&(A8XX_RBBM_INT_0_CP_CACHE_FLUSH_TS|A8XX_RBBM_INT_0_CP_SW)));
+            if(!m->wired)return false;
+            m->handler=handler;m->whom=context;m->through=true;
+            return true;},
+        [](void *c) {++Model::self(c)->silences;Model::self(c)->through=false;}};
     s.id0=m.walks?id0:id0&~(1u<<14);s.id1=id1;s.id2=id2;s.contexts=contexts;s.bank=0;s.asid=1;
     s.slot=m.routes?gpuSlot:gmuSlot;s.lpacSlot=lpacSlot;
     s.sqe=sqe.data();s.aqe=aqe.data();s.sqeBytes=sqeBytes;s.aqeBytes=aqeBytes;
@@ -393,6 +425,162 @@ void frames(Model &m)
     device.close(program);
     settle();
     CHECK(!load().served);
+}
+
+// The interrupt at the end of a job. A program draws what WindowServer waits for, on another ring: by looking, WindowServer's job starts only once
+// somebody looks; by the interrupt nobody has to.
+void interrupts(Model &m,const std::string &which)
+{
+    using namespace turnip;
+    GpuDevice &device=*lateDevice();
+    constexpr uint32_t Bits=A8XX_RBBM_INT_0_CP_CACHE_FLUSH_TS|A8XX_RBBM_INT_0_CP_SW;
+    const auto calls=[&] {while(HostRunCalls(false)) {}};
+    const auto pump=[&] {for(unsigned i=0;i<12;++i) {m.deliver();calls();}};
+    const auto settle=[&] {for(unsigned i=0;i<12;++i) {round();m.deliver();calls();}};
+    static GpuPage pages[2];
+    GpuConnection *const program=device.open(&pages[0],nullptr,7,"program",false),*const server=device.open(&pages[1],nullptr,8,"WindowServer",true);
+    surfaceMemory=new IOMemoryDescriptor(std::make_shared<Pages>(GpuPageSize),3);
+    struct Side {GpuConnection *who;GpuQueueCreated queue{};GpuBoCreated surface{},commands{};uint64_t value=0;} sides[2]={{program},{server}};
+    for(Side &s:sides) {
+        CHECK(s.who && !device.createQueue(s.who,&s.queue) && !device.createBo(s.who,nullptr,{9,0,GpuBoSurface,0},&s.surface) &&
+              !device.createBo(s.who,nullptr,{0,GpuPageSize,GpuBoNew,GpuBoCached|GpuBoNoCpu},&s.commands));
+        if(uint32_t *const at=reinterpret_cast<uint32_t *>(m.cpu(s.commands.iova,true))) {at[0]=m7::packet(0x10,1);at[1]=0;}
+    }
+    settle();
+    const auto work=[&](Side &s,uint32_t use) {
+        const struct {GpuSubmit submit;GpuIb ib;GpuSurfaceUse use;} job={{s.queue.handle,1,1,0,0},{s.commands.iova,2,GpuIbBegins},{s.surface.handle,use,0}};
+        CHECK(!device.submit(s.who,&job,sizeof job,&s.value));
+    };
+    const auto done=[&](const Side &s) {return s.who->slots.load(s.queue.value_slot)>=s.value;};
+    // The program's job is done on the GPU, WindowServer's waits for it, and nobody has looked since.
+    const auto both=[&] {
+        m.paused=true;
+        work(sides[0],GpuSurfaceWrite);work(sides[1],GpuSurfaceRead);
+        m.paused=false;
+        m.run();
+        CHECK(!done(sides[0]) && !done(sides[1]));
+    };
+    both();
+    m.deliver();calls();
+    CHECK(!m.calls && !done(sides[0]));                 // as always: nobody is called
+    settle();
+    CHECK(done(sides[0]) && done(sides[1]) && !heard().calls && heard().heed==HeedNot && !m.listens);
+
+    m.wired=which!="unwired";m.masked=which=="masked";
+    if(which=="unwired" || which=="masked") {
+        CHECK(heed(Listen) && heard().heed==HeedNot && heard().fault==(which=="masked"?NotTaken:NoLine) && !m.gpu[A8XX_RBBM_INT_0_MASK] && !m.through);
+        CHECK(heed(Rely)==uint32_t(kIOReturnNotPermitted) && m.listens==1);
+        both();settle();
+        CHECK(done(sides[1]) && !m.calls);
+        return;
+    }
+    CHECK((m.raised&Bits)==Bits);                       // many ends and switches so far, which nobody wants to hear of now
+    CHECK(!heed(Listen) && m.listens==1 && m.gpu[A8XX_RBBM_INT_0_MASK]==Bits && heard().heed==Listen);
+    m.deliver();
+    CHECK(!m.calls);
+    if(which=="held") {
+        // A job ends, and its bit stays whatever is written: the processor that has the line would never come out of it.
+        for(const auto how:{Listen,Rely}) {
+            CHECK(!heed(how));
+            both();m.deliver();settle();
+            CHECK(done(sides[1]) && !heard().fault);
+        }
+        const unsigned called=m.calls;
+        m.held=true;
+        both();
+        m.deliver();
+        CHECK(m.calls<=called+64+1 && !m.through && m.silences && !m.gpu[A8XX_RBBM_INT_0_MASK] && heard().fault==Storm && heard().heed==HeedNot);
+        settle();
+        CHECK(done(sides[1]) && heed(Rely)==uint32_t(kIOReturnNotPermitted));
+        both();settle();
+        CHECK(done(sides[1]));                              // by looking, as before
+        return;
+    }
+    if(which=="storm") {
+        // Now and then one without a reason is no storm.
+        for(unsigned i=0;i<100;++i) {
+            m.handler(m.whom);
+            both();m.deliver();settle();
+            CHECK(done(sides[1]) && !heard().fault);
+        }
+        const unsigned called=m.calls,empty=heard().empty;
+        m.stuck=true;
+        m.deliver();
+        CHECK(m.calls==called+64 && !m.through && m.silences && !m.gpu[A8XX_RBBM_INT_0_MASK] && heard().fault==Storm && heard().empty==empty+64 && empty==100 &&
+              heard().heed==HeedNot);
+        m.stuck=false;
+        both();settle();
+        CHECK(done(sides[1]) && heed(Listen)==uint32_t(kIOReturnNotPermitted) && !m.gpu[A8XX_RBBM_INT_0_MASK]);
+        return;
+    }
+    if(which=="deaf") {
+        // Lost ones are made good by looking, and after some of them nobody relies on it any more.
+        CHECK(!heed(Rely));
+        m.deaf=true;
+        unsigned times=0;
+        for(;times<20 && !heard().fault;++times) {both();settle();CHECK(done(sides[0]) && done(sides[1]));}
+        CHECK(heard().fault==LostSome && heard().lost==8 && !heard().ends && times<=8 && heard().heed==HeedNot && !m.through && !m.gpu[A8XX_RBBM_INT_0_MASK]);
+        m.deaf=false;
+        both();settle();
+        CHECK(done(sides[1]));
+        return;
+    }
+    // Listened to: it is counted, and how late the look came. The work goes on as before.
+    both();
+    m.deliver();calls();
+    CHECK(m.calls && heard().ends==1 && heard().moves && !heard().empty && !(m.raised&Bits) && !done(sides[0]) && !done(sides[1]));
+    // By the stand-in's clock, whose units need not be nanoseconds.
+    const uint64_t since=GpuNow();
+    usleep(3000);
+    CHECK(!heard().late[0].count);
+    const uint64_t passed=GpuAbsToNs(GpuNow()-since)/1000;
+    CHECK(passed);
+    settle();
+    CHECK(done(sides[0]) && done(sides[1]) && heard().late[0].count>=1 && heard().late[0].most>=passed && heard().late[0].sum>=passed && !heard().late[1].count);
+    // One that was looked at before the interrupt came is not late, however long nothing happens afterwards.
+    const uint32_t counted=heard().late[0].count;
+    m.paused=true;work(sides[0],GpuSurfaceWrite);m.paused=false;m.run();
+    round();
+    m.deliver();
+    usleep(3000);
+    CHECK(done(sides[0]));
+    m.paused=true;work(sides[0],GpuSurfaceWrite);m.paused=false;m.run();
+    m.deliver();round();calls();
+    CHECK(heard().late[0].count==counted+1 && heard().late[0].in[5]+heard().late[0].in[6]<=1);
+    settle();
+
+    // Relied on: both jobs end without anybody looking, a switch of rings there and back in between.
+    CHECK(!heed(Rely) && heard().heed==Rely && m.listens==1);
+    const Heard before=heard();
+    for(unsigned i=0;i<50;++i) {
+        both();
+        pump();
+        CHECK(done(sides[0]) && done(sides[1]) && !pending());
+    }
+    CHECK(heard().ends>=before.ends+100 && heard().late[1].count>=50 && heard().late[0].count==before.late[0].count && !heard().empty);
+    // The looks go on beside it and find nothing missing, in any order.
+    for(unsigned i=0;i<300;++i) {
+        both();
+        if(i%3==0) {round();pump();} else if(i%3==1) {pump();round();} else {m.deliver();round();pump();}
+        settle();
+        CHECK(done(sides[0]) && done(sides[1]));
+    }
+    CHECK(!heard().lost && !heard().fault && heard().heed==Rely);
+
+    // By hand there and back, also with one on its way: the line is still there.
+    CHECK(!heed(Listen));both();m.deliver();calls();CHECK(!done(sides[0]));settle();
+    both();CHECK(!heed(HeedNot) && !m.gpu[A8XX_RBBM_INT_0_MASK] && m.through);m.handler(m.whom);settle();
+    CHECK(done(sides[1]) && !heard().fault && m.through && !heed(Rely) && m.listens==1 && m.gpu[A8XX_RBBM_INT_0_MASK]==Bits);
+    both();pump();
+    CHECK(done(sides[1]) && !heard().fault);
+    // The end: nobody is called any more, and one that was on its way does nothing.
+    both();
+    stop();
+    CHECK(!m.through && m.silences==1 && !m.gpu[A8XX_RBBM_INT_0_MASK] && !running());
+    const size_t seen=m.reads+m.gpu.size();
+    const uint32_t raisedBefore=m.raised;
+    m.handler(m.whom);calls();
+    CHECK(m.reads+m.gpu.size()==seen && m.raised==raisedBefore && heed(Listen)==uint32_t(kIOReturnNotReady));
 }
 
 void started(Model &m,const turnip::Report &r,turnip::Privilege privilege,const std::vector<uint32_t> &sqe,const std::vector<uint32_t> &aqe)
@@ -590,6 +778,9 @@ int main(int argc,char **argv)
         CHECK(!start(setupOf(m,privilege,sqe,aqe),r));
         if(!failures)started(m,r,privilege,sqe,aqe);
         else std::printf("step %u status %#x detail %#x value %#x tables %u\n",r.step,r.status,r.detail,r.value,r.tablesStep);
+    } else if(which=="heard" || which=="deaf" || which=="storm" || which=="held" || which=="unwired" || which=="masked") {
+        CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running() && !r.alone);
+        if(!failures)interrupts(m,which);
     } else if(which=="no-walk") {
         // An SMMU that cannot read tables through the caches is left exactly as it was.
         m.walks=false;
@@ -614,7 +805,7 @@ int main(int argc,char **argv)
     }
     // What the Surface's driver does behind a start that failed, wherever it ended (GpuTrial.h, turnipRun). 27.3-0.0.16 took a lock
     // here that a start which ends before the rings has not made.
-    if(which!="privileged" && which!="ring" && which!="keeps" && !faults.count(which)) {
+    if(which=="no-walk" || which=="no-route" || which=="stuck" || which=="refused") {
         const size_t written=m.gpu.size(),translated=m.smmuWrites.size();
         stop();
         stop();

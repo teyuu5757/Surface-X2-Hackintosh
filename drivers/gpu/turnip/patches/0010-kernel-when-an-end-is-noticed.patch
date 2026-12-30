@@ -1,0 +1,62 @@
+SPDX-License-Identifier: MIT
+
+kernel: when an end is noticed
+
+A job ends on the GPU at one moment, and the CPU knows of it at a later one: with the fence interrupt some microseconds later, and without one
+when somebody looks next. A job of another ring that waits for it starts only then. The Surface's driver measures that time, for its journal and
+to decide whether its interrupt can be relied on.
+
+--- a/kernel/GpuDevice.h
++++ b/kernel/GpuDevice.h
+@@ -135,6 +135,8 @@
+      * its watch. run becomes that write's when it ended later than the run there. */
+     IOReturn waitSurface(const void *surface,uint64_t deadline,GpuRun *run);
+ 
++    /* GpuScheduler::whenNoticed. */
++    void whenNoticed(void (*noticed)()) {scheduler_.whenNoticed(noticed);}
+     /* The fence interrupt. */
+     void completed() {if(started_)scheduler_.complete();}
+     /* Soon after it, on a thread: references go, waiting jobs get their turn. */
+--- a/kernel/GpuScheduler.h
++++ b/kernel/GpuScheduler.h
+@@ -78,6 +78,8 @@
+     GpuJob *rewind(bool blame,Replay &replay);
+     template<class F> void eachPending(F f) {for(GpuJob *job=pending_.first;job;job=job->next)f(job);}
+     GpuSpin &completion() {return completion_;}
++    /* Called whenever complete() found that something was done: from any context, the fence interrupt's too, so it may take no lock. */
++    void whenNoticed(void (*noticed)()) {__atomic_store_n(&noticed_,noticed,__ATOMIC_RELEASE);}
+     /* Under completion(): the first job of the ring that has had work longest, and how many are on all of them. */
+     const GpuJob *oldest(unsigned *jobs,uint64_t *since) const
+     {
+@@ -108,6 +110,7 @@
+     GpuJobList done_;
+     uint64_t placed_=0;                                /* jobs put on the rings */
+     bool halted_=false;
++    void (*noticed_)()=nullptr;
+     unsigned ringFor(GpuJob *) const;
+     unsigned freeRing() const;
+     IOReturn emit(GpuJob *,unsigned ring);
+--- a/kernel/GpuScheduler.cpp
++++ b/kernel/GpuScheduler.cpp
+@@ -136,13 +136,16 @@
+ bool GpuScheduler::complete()
+ {
+     rings_->look();
+-    GpuHeld held(completion_);
+     bool any=false;
+-    for(unsigned ring=0;ring<GpuRings::Count;++ring) {
+-        Lane &lane=lanes_[ring];
+-        const uint32_t fence=rings_->completed(ring);
+-        for(;lane.running.first && passed(fence,lane.running.first->seq);any=true)finish(lane.running.pop(),ring);
++    {
++        GpuHeld held(completion_);
++        for(unsigned ring=0;ring<GpuRings::Count;++ring) {
++            Lane &lane=lanes_[ring];
++            const uint32_t fence=rings_->completed(ring);
++            for(;lane.running.first && passed(fence,lane.running.first->seq);any=true)finish(lane.running.pop(),ring);
++        }
+     }
++    if(any)if(void (*const noticed)()=__atomic_load_n(&noticed_,__ATOMIC_ACQUIRE))noticed();
+     return any;
+ }
+ 

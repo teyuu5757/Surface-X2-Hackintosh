@@ -17,11 +17,13 @@ namespace m7 {
 struct RingTrial {
     // What proves it: so long with the desktop, and so many switches. How many bad ends it takes.
     static constexpr unsigned proveMs=60000, prove=200, most=2;
+    // The driver's memory comes as zeros and no constructor runs: BEGIN sets all of it.
+    const char *name="rings ";      // six characters; LineTrial.h has a note of its own
+    unsigned times=prove;           // of what USED counts
     char state='.';
     unsigned ends=0;
 
     bool parse(const char *w) {
-        const char name[]="rings ";
         for (unsigned i=0;i<6;i++) if (w[i]!=name[i]) return false;
         if (w[6]<'0' || w[6]>char('0'+most)) return false;
         if (w[7]!='.' && w[7]!='s' && w[7]!='r' && w[7]!='+' && w[7]!='-') return false;
@@ -29,13 +31,13 @@ struct RingTrial {
         return true;
     }
     void print(char (&w)[9]) const {
-        const char all[9]={'r','i','n','g','s',' ',char('0'+ends),state,0};
-        for (unsigned i=0;i<9;i++) w[i]=all[i];
+        for (unsigned i=0;i<6;i++) w[i]=name[i];
+        w[6]=char('0'+ends);w[7]=state;w[8]=0;
     }
     bool trying() const {return state=='s' || state=='r';}
     // At a start, with the note of the last one, or null when there is none. True: the ring gets its privilege, and the note is written first.
-    bool begin(const char *note) {
-        *this={};
+    bool begin(const char *note,const char (&called)[7]="rings ",unsigned needs=prove) {
+        name=called;times=needs;state='.';ends=0;
         if (note && !parse(note)) state='-';
         if (state=='s') state='-';
         else if (state=='r') state=++ends<most ? 's':'-';
@@ -56,7 +58,7 @@ struct RingTrial {
     }
     // MS since the GPU runs, and its SWITCHES since then. True as above.
     bool used(unsigned ms,unsigned switches) {
-        if (state!='r' || ms<proveMs || switches<prove) return false;
+        if (state!='r' || ms<proveMs || switches<times) return false;
         state='+';ends=0;
         return true;
     }

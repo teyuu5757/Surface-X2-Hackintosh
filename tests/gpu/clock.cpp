@@ -8,6 +8,7 @@
 #include "../../drivers/gpu/GpuScale.h"
 #include "../../drivers/gpu/GpuLadder.h"
 #include "../../drivers/gpu/RingTrial.h"
+#include "../../drivers/gpu/LineTrial.h"
 #include "../../platform/Shared.h"
 #include <cassert>
 #include <cerrno>
@@ -16,18 +17,47 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 using namespace m7;
 namespace turnip {
 static Load now;
 static uint32_t switches;
 Load load() {return now;}
 uint32_t switched() {return switches;}
+// The interrupt as the core has it: it tells of every job that ends while it is heeded, or of none (DEAF).
+static Heard line;
+static bool deaf;
+static uint32_t refused;
+static unsigned heeds[3];
+uint32_t heed(Heed how) {
+    if (how!=HeedNot && refused) return refused;
+    if (how!=line.heed) ++heeds[how];
+    line.heed=how;
+    return 0;
+}
+Heard heard() {return line;}
 }
 static std::map<std::string,std::string> disk;
 static bool broken;
 namespace surface6 {
 Shared *shared;
-static unsigned uptimeMs() {return 0;}
+static unsigned upMs;
+static unsigned uptimeMs() {return upMs;}
+// The interrupt controller's words, as they read.
+struct Window {
+    static std::map<unsigned,unsigned> words;
+    static std::vector<std::pair<unsigned,unsigned>> written;
+    static uint64_t where;
+    static bool there;
+    bool data;
+    bool open(uint64_t at,unsigned size,bool write) {where=at;assert(size==4096 && write);return data=there;}
+    unsigned get(unsigned at) const {return words[at];}
+    void set(unsigned at,unsigned v) {written.push_back({at,v});}
+};
+std::map<unsigned,unsigned> Window::words;
+std::vector<std::pair<unsigned,unsigned>> Window::written;
+uint64_t Window::where;
+bool Window::there=true;
 struct DataVolume {static bool mounted(bool) {return true;}};
 struct DataNote {
     static constexpr unsigned size=8;
@@ -42,6 +72,21 @@ struct Aoss {static unsigned refuse;unsigned reached=0,steps=0;unsigned send(con
 unsigned Aoss::refuse;
 }
 static void IOSleep(unsigned) {}
+static unsigned argument=~0u;           // surface-gpuline=
+static bool PE_parse_boot_argn(const char *name,unsigned *v,size_t n) {
+    assert(!strcmp(name,"surface-gpuline") && n==4);
+    if (argument!=~0u) *v=argument;
+    return argument!=~0u;
+}
+using IOReturn=int;
+static struct {unsigned line,times,readback;IOReturn answer;void (*handler)(void *);} attached;
+static IOReturn armcpu_spi_attach(uint32_t line,bool edge,void (*handler)(void *),void *,uint32_t *readback,uint64_t *) {
+    assert(!edge);
+    attached.line=line;++attached.times;attached.handler=handler;*readback=attached.readback;
+    return attached.answer;
+}
+static unsigned lineWish=1;
+static int lineNow=-1;
 struct Driver {
     static constexpr unsigned page=4096;
     static unsigned clock;
@@ -80,8 +125,9 @@ struct Boot {
     void run(unsigned ms,unsigned share,unsigned jobs=240) {
         for (unsigned i=0;i<ms;i++) {
             Driver::clock+=1000;
+            surface6::upMs=Driver::clock/1000;
             turnip::now.busyUs+=share*10;
-            if (jobs && i%(1000/jobs)==0) ++turnip::now.jobs;
+            if (jobs && i%(1000/jobs)==0) {++turnip::now.jobs;if (turnip::line.heed!=turnip::HeedNot && !turnip::deaf) ++turnip::line.ends;}
             d.turnipTune(*this);
         }
     }
@@ -162,8 +208,119 @@ static void rings() {
     turnip::now={};
     printf("PASS rings may be switched: given up after a start that fails or two bad ends, proven by the desktop\n");
 }
+// The GPU's interrupt (LineTrial.h): when it is listened to and relied on, and what brings back the way without it.
+static void line() {
+    const auto note=[]() -> std::string {return disk.count(Driver::lineNote) ? disk[Driver::lineNote]:std::string("none");};
+    using turnip::line;
+    using turnip::heeds;
+    const auto fresh=[](const char *before=nullptr) {
+        disk.clear();
+        disk[Driver::ringNote]="rings 0+";
+        if (before) disk[Driver::lineNote]=before;
+    };
+    // A start with rings that are settled, and WindowServer there.
+    const auto start=[&](Boot &s,bool settled=true) {
+        line={};turnip::deaf=false;turnip::refused=0;heeds[0]=heeds[1]=heeds[2]=0;lineWish=1;
+        turnip::switches=0;
+        assert(s.d.prepareRings());
+        if (!settled) s.d.judgeRings(0,turnip::Running,false);
+        turnip::now.served=true;
+    };
+    fresh();
+    {
+        Boot s;start(s);
+        s.run(4900,10);assert(note()=="none" && !heeds[1] && lineNow==2);
+        s.run(300,10);assert(note()=="line  0s" && line.heed==turnip::Listen && lineNow==2);
+        s.run(9500,10);assert(line.heed==turnip::Listen);
+        s.run(700,10);assert(line.heed==turnip::Rely && note()=="line  0r" && lineNow==1);
+        s.run(55000,10);assert(note()=="line  0r");
+        s.run(6000,10);assert(note()=="line  0+");
+        // Compared by hand: there and back, and nothing on the disk changes.
+        lineWish=0;s.run(100,10);assert(line.heed==turnip::Listen && lineNow==0);
+        s.run(20000,10);assert(line.heed==turnip::Listen);
+        lineWish=1;s.run(100,10);assert(line.heed==turnip::Rely && lineNow==1 && note()=="line  0+" && heeds[1]==2 && heeds[2]==2 && !heeds[0]);
+    }
+    // Proven once, it is listened to again in each start, and then relied on; whatever ends that start says nothing about it any more.
+    for (unsigned i=0;i<2;i++) {Boot s;start(s);s.run(16000,10);assert(line.heed==turnip::Rely && note()=="line  0+");}
+    // Without enough work there is nothing to judge by.
+    fresh();
+    {Boot s;start(s);s.run(40000,0,5);assert(line.heed==turnip::Listen && note()=="line  0s");s.run(3000,10);assert(line.heed==turnip::Rely);}
+    // Not beside the trial of the rings, nor before WindowServer is there for a while.
+    fresh();disk.erase(Driver::ringNote);
+    {
+        Boot s;start(s,false);turnip::switches=5000;
+        s.run(59000,10);assert(note()=="none" && !heeds[1]);
+        s.run(8000,10);assert(disk[Driver::ringNote]=="rings 0+" && note()=="line  0s");
+    }
+    fresh();
+    {Boot s;start(s);for (unsigned i=0;i<20;i++) {turnip::now.served=true;s.run(4000,10);turnip::now.served=false;s.run(200,0,0);}assert(note()=="none" && !heeds[1]);}
+    // Jobs end and nothing is heard, the core gives it up, or it does not get the line: as before, and so it stays in the next starts.
+    for (const unsigned how:{0u,1u,2u,3u}) {
+        fresh();
+        {
+            Boot s;start(s);turnip::deaf=how==0;turnip::refused=how==3 ? 0xe00002c7:0;
+            s.run(9000,10);
+            if (how==1) line.fault=turnip::Storm;
+            if (how==2) {s.run(10000,10);assert(line.heed==turnip::Rely);line.fault=turnip::LostSome;}
+            s.run(100,10);
+            assert(note()=="line  0-" && line.heed==turnip::HeedNot && lineNow==-1);
+            const unsigned asked=heeds[1]+heeds[2];
+            lineWish=0;s.run(9000,10);lineWish=1;s.run(30000,10);
+            assert(heeds[1]+heeds[2]==asked && line.heed==turnip::HeedNot);
+        }
+        for (unsigned i=0;i<2;i++) {Boot s;start(s);s.run(40000,10);assert(!heeds[1] && !heeds[2] && note()=="line  0-" && lineNow==-1);}
+    }
+    // The machine ends without a word while it is only listened to: never again. While it is relied on: once more, and then never again.
+    fresh();
+    {Boot s;start(s);s.run(8000,10);assert(note()=="line  0s");}
+    {Boot s;start(s);s.run(30000,10);assert(note()=="line  0-" && !heeds[1]);}
+    fresh();
+    {Boot s;start(s);s.run(20000,10);assert(note()=="line  0r");}
+    {Boot s;start(s);s.run(20000,10);assert(note()=="line  1r" && line.heed==turnip::Rely);}
+    {Boot s;start(s);s.run(30000,10);assert(note()=="line  2-" && !heeds[1]);}
+    // Shut down in good order before it is proven: no blame; and WindowServer may come back.
+    fresh();
+    {
+        Boot s;start(s);s.run(20000,10);
+        turnip::now.served=false;s.run(100,0,0);assert(note()=="line  0.");
+        turnip::now.served=true;s.run(100,10);assert(note()=="line  0r");
+        s.d.turnipCool(s,false);assert(note()=="line  0.");
+    }
+    {Boot s;start(s);s.run(20000,10);assert(note()=="line  0r");s.d.turnipCool(s,true);assert(note()=="line  0r");}
+    // No volume for the note, an odd note, or switched off: the line is not touched.
+    fresh();
+    {Boot s;start(s);broken=true;s.run(40000,10);broken=false;assert(!heeds[1] && !heeds[2] && note()=="none" && lineNow==-1);}
+    fresh("rings 0+");
+    {Boot s;start(s);s.run(40000,10);assert(!heeds[1] && note()=="line  0-");}
+    fresh();argument=0;
+    {Boot s;start(s);s.run(40000,10);assert(!heeds[1] && note()=="none" && lineNow==-1);}
+    argument=~0u;
+
+    // The controller: what was asked for and written there. To silence the line is one word.
+    using surface6::Window;
+    static int called;
+    const auto handler=[](void *) {++called;};
+    const auto take=[&](unsigned type,unsigned readback,int answer) {
+        Boot s;
+        attached={};attached.readback=readback;attached.answer=answer;
+        Window::written.clear();Window::words={{4,type}};
+        const bool on=s.d.lineOn(handler,nullptr);
+        if (on) {assert(attached.handler==handler);s.d.lineOff();s.d.lineOff();}
+        return on;
+    };
+    assert(take(0x1f,0xa003,0) && attached.line==332 && attached.times==1 && Window::where==0x17000000);
+    assert(Window::written.size()==2 && Window::written[0]==std::make_pair(0x1a8u,1u<<12));
+    assert(!take(9,0xa003,0) && !attached.times);                   // a controller without so many lines
+    assert(!take(0x1f,0xa003,-1) && Window::written.empty());       // somebody else has it
+    assert(!take(0x1f,0xa002,0) && Window::written.size()==1);      // not in the group that reaches us: silenced at once
+    assert(!take(0x1f,0xa007,0) && Window::written.size()==1);
+    Window::there=false;assert(!take(0x1f,0xa003,0) && !attached.times);Window::there=true;
+    line={};turnip::now={};disk.clear();
+    printf("PASS the interrupt: first heard, then relied on, given up for good after silence, noise or a start that breaks off\n");
+}
 int main() {
     rings();
+    line();
     // As the Surface's volume has it: the version before has proven 1350 MHz under a full load, and this one goes on from there.
     disk={{Driver::before,"a+p9t0c9"}};
     {

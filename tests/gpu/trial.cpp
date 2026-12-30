@@ -303,6 +303,8 @@ struct Bus {
     }
     template<class T> void turnipCool(T &,bool lost) {assert(cooled<0 && turnip::running() && !pool.released);cooled=lost;}
     void turnipLine(const char *) {}
+    bool lineOn(void (*)(void *),void *) {assert(false);return false;}      // only the core asks for it
+    void lineOff() {assert(false);}
     unsigned heard=0;
     void turnipHeard() {++heard;}
     bool checkpoint(const Trial<Bus,Pool> &t) {
@@ -663,6 +665,7 @@ uint32_t start(const Setup &s,Report &r) {
 }
 bool round() {return on && (!failAt || ++rounds<failAt);}
 void faulted(uint64_t address) {faultAt=address;}
+Heard heard() {return {};}
 uint32_t pending() {return rounds&1;}
 size_t describe(char *out,size_t size) {return size_t(snprintf(out,size,"stand-in"));}
 void stop() {on=false;++stops;}

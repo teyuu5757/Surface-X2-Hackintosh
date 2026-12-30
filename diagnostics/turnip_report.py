@@ -33,9 +33,15 @@ DECIMAL = "step at route now tables streams bits list pairs triplets phase rptr 
 def journal(data):
     """The GPU's part of one start's journal."""
     text = data.decode("utf-8", "replace")
-    found = dict(asked=None, steps=[], begun=[], checks=[], lost=[], desk=[], flip=[], clock=[], long=[], waits=[], marks=[], pointer=None, show=None, left=None, beats=[], core=[], said=[], verdict=None)
+    found = dict(asked=None, steps=[], begun=[], checks=[], lost=[], desk=[], flip=[], clock=[], long=[], waits=[], marks=[], pointer=None, line=None, late=[None, None], show=None, left=None, beats=[], core=[], said=[], verdict=None)
     # Of the governor, of whoever waited, and of the pointer beside the frames (the last line of it).
     found["marks"] = re.findall(r"M7 ((?:acd|adaptive|heat|ladder|rings) [^\n\0]*)", text)
+    # The interrupt at the end of a job (LineTrial.h), and how late an end was noticed: while it was only listened to, and since it is relied on.
+    if lines := re.findall(r"M7 line (why=[^\n\0]*)", text):
+        found["line"] = {key: int(value, 16 if key in ("code", "read") else 10) for key, value in (part.split("=", 1) for part in lines[-1].split())}
+        for how, rest in re.findall(r"M7 late how=(\d) ([^\n\0]*)", text):
+            row = dict(part.split("=", 1) for part in rest.split())
+            found["late"][int(how) - 1] = {key: [int(n) for n in value.split(",")] if key == "in" else int(value) for key, value in row.items()}
     if pointer := re.findall(r"M7 pace ([^\n\0]*)", text):
         found["pointer"] = pointer[-1]
     for row in re.findall(r"M7 stall n=(\d+) at=(\d+) kind=(\d+) who=\d+ us=(\d+) ", text):
@@ -145,6 +151,24 @@ def groups(cases):
     return count
 
 
+# turnip::HeedFault, and what the driver found when it asked for the line (GpuDriver.h, lineOn).
+FAULTS = ("", "there is no such line", "the GPU's mask did not take", "it was raised without end", "jobs ended without it")
+STEPS_US = ("0.05", "0.2", "0.5", "1", "2", "4")
+
+
+def interrupt(line, late):
+    """The interrupt at the end of a job, in words."""
+    state = chr(line["state"]) if line["state"] else "?"
+    yield "the GPU's interrupt: %s; its note says %s after %d bad ends; called %d times, %d for ends, %d for switches, %d for nothing; %d ends without it%s" % (
+        ("not used", "listened to", "relied on")[line["heed"]], {"s": "being tried", "r": "relied on, not proven yet", "+": "works", "-": "not to be used", ".": "to be tried"}.get(state, state),
+        line["ends"], line["calls"], line["told"], line["moves"], line["empty"], line["lost"],
+        "" if not line["fault"] and not line["code"] else "; given up: %s (code %x, read %x)" % (FAULTS[line["fault"]] or "no line", line["code"], line["read"]))
+    for how, row in zip(("by looking", "by the interrupt"), late):
+        if row and row["count"]:
+            parts = ["under %s ms: %d %%" % (step, round(100 * sum(row["in"][:i + 1]) / row["count"])) for i, step in enumerate(STEPS_US)]
+            yield "  an end was noticed %s after %d us, %d at most, of %d; %s" % (how, row["mean"], row["most"], row["count"], ", ".join(parts))
+
+
 def main(arguments):
     if not 1 <= len(arguments) <= 2:
         sys.exit(__doc__)
@@ -189,6 +213,9 @@ def main(arguments):
             {0x80000001: "on"}.get(row["gate"], "NOT ON, %x" % row["gate"]), row["proof"] / 1000, row["full"] / 1000)      # since 27.3-0.0.23
         print("  clock: now %d MHz, at most %d%s; %.1f C, hottest %.1f; %d votes, %d refused; the GPU had work for %.1f s; %s%s" % (CLOCKS[row["level"] - 1],
               CLOCKS[row["most"] - 1], " (being tried)" if row["trying"] else "", row["heat"] / 10, row["hottest"] / 10, row["votes"], row["fails"], row["busy"] / 1000, spent, gate))
+    if found["line"]:
+        for text in interrupt(found["line"], found["late"]):
+            print("  " + text)
     for line in found["marks"]:
         print("  " + line)
     for row in found["waits"]:

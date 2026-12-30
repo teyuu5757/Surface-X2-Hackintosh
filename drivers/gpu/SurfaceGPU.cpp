@@ -10,6 +10,8 @@
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
 #include <pexpert/pexpert.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
 #include "../../platform/Window.h"
 #include "../../platform/Timeline.h"
 #include "../../platform/acpi/SamAcpi.h"
@@ -17,6 +19,20 @@
 #include "../../diagnostics/Journal.h"
 #include "SurfaceGPU.h"
 #include "GpuDriver.h"
+
+// debug.surface_gpu_interrupt. Reading: 1 the GPU's interrupt says when a job has ended, 0 the driver looks every millisecond, 2 the interrupt is being
+// tried and not relied on yet, -1 it is not to be had in this start. Root may write 0 or 1, to compare the two with the desktop on the screen.
+static int interruptSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
+{
+    const int now=__atomic_load_n(&m7::lineNow,__ATOMIC_ACQUIRE);
+    int wanted=0,err=SYSCTL_OUT(req,&now,sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err=SYSCTL_IN(req,&wanted,sizeof(wanted)))) return err;
+    if (wanted!=0 && wanted!=1) return EINVAL;
+    __atomic_store_n(&m7::lineWish,unsigned(wanted),__ATOMIC_RELEASE);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_interrupt,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,interruptSwitch,"I","Surface GPU: finished work by interrupt");
 
 namespace m7 {
 static Broker *shared;
@@ -85,6 +101,7 @@ OSDefineMetaClassAndStructors(SurfaceGPU,IOService)
 bool SurfaceGPU::start(IOService *provider)
 {
     if (!m7::makeBroker() || !IOService::start(provider)) return false;
+    sysctl_register_oid(&sysctl__debug_surface_gpu_interrupt);
     // The display's driver finds the same, whichever is first.
     m7::broker().console=m7::consoleFrame();
     began=surface6::uptimeMs();

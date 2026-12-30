@@ -9,6 +9,7 @@
 #include "GpuScale.h"
 #include "GpuLadder.h"
 #include "RingTrial.h"
+#include "LineTrial.h"
 #include "../../platform/Aoss.h"
 #include "../../platform/DataNote.h"
 #include "../../platform/Shared.h"
@@ -16,7 +17,15 @@
 #include "ScanStore.h"
 #include "../display/DisplayStats.h"
 
+// The kernel's part for the interrupt controller (ArmCpu.cpp): takes a line of the GIC, once, and calls HANDLER on the boot processor. READBACK: bit 0
+// group 1, 1 enabled, 2 edge. It has nothing to give a line back.
+extern "C" IOReturn armcpu_spi_attach(uint32_t line,bool edge,void (*handler)(void *),void *context,uint32_t *readback,uint64_t *router);
+
 namespace m7 {
+// debug.surface_gpu_interrupt (SurfaceGPU.cpp): what was asked for, and how it is: -1 not to be had, 0 by looking, 1 by the interrupt, 2 it is being
+// listened to first.
+inline unsigned lineWish=1;
+inline int lineNow=-1;
 struct Wired {
     IOBufferMemoryDescriptor *md=nullptr;
     uint8_t *data=nullptr;
@@ -180,7 +189,91 @@ struct Device {
         else if (status || alone) {if (rings.failed()) saveRings(Unproven);}
         else if (rings.started()) saveRings(Climbed);
     }
-    // From the service's loop. SERVED: WindowServer has the GPU open.
+    // The GPU's interrupt (LineTrial.h): GIC_SPI 300 in glymur.dtsi, 332 in this machine's DSDT, which is compared before the GPU is started
+    // (GpuBoot.h). The distributor's place is that of its MADT (kernel/surface_adt.py). To switch a line off takes one word there, ICENABLER.
+    static constexpr const char *lineNote="surface-gpuline-" SURFACE_VERSION ".txt";
+    static constexpr uint64_t distributor=0x17000000;
+    static constexpr unsigned lineId=332, lineWord=4*(lineId/32), lineBit=1u<<(lineId%32);
+    surface6::Window gic;
+    LineTrial line{};
+    unsigned lineCode=0, lineRead=0;
+    bool lineServed=false;
+    bool lineOn(void (*handler)(void *),void *context) {
+        if (!gic.open(distributor,page,true)) {lineCode=1;return false;}
+        const unsigned lines=((gic.get(4)&31)+1)*32;
+        if (lines<=lineId) {lineCode=2;return false;}
+        uint64_t router=0;
+        lineCode=unsigned(armcpu_spi_attach(lineId,false,handler,context,&lineRead,&router));
+        if (!lineCode && (lineRead&7)!=3) {lineOff();lineCode=3;}
+        return !lineCode;
+    }
+    // From any context.
+    void lineOff() {
+        if (!gic.data) return;
+        gic.set(0x180+lineWord,lineBit);
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    __attribute__((noinline)) int saveLine(unsigned why) {
+        char word[surface6::DataNote::size+1]={};
+        line.note.print(word);
+        const int err=surface6::DataNote::write(lineNote,word);
+        recordLine(why,err);
+        return err;
+    }
+    void recordLine(unsigned why,int err) {
+        const auto h=turnip::heard();
+        journal.line("M7 line why=%u state=%u ends=%u phase=%u heed=%u fault=%u code=%x read=%x calls=%u told=%u moves=%u empty=%u lost=%u error=%u at=%u\n",why,
+                     unsigned(line.note.state),line.note.ends,line.phase,h.heed,h.fault,lineCode,lineRead,h.calls,h.ends,h.moves,h.empty,h.lost,
+                     unsigned(err),surface6::uptimeMs());
+        for (unsigned i=0;i<2;i++) {
+            const auto &l=h.late[i];
+            journal.line("M7 late how=%u count=%u mean=%u most=%u in=%u,%u,%u,%u,%u,%u,%u\n",i+1,l.count,l.count ? l.sum/l.count:0,l.most,
+                         l.in[0],l.in[1],l.in[2],l.in[3],l.in[4],l.in[5],l.in[6]);
+        }
+        journal.flush();
+    }
+    // Before the line is touched. False: not in this start.
+    bool prepareLine() {
+        unsigned wanted=1;
+        if (PE_parse_boot_argn("surface-gpuline",&wanted,sizeof(wanted)) && !wanted) return false;
+        char word[surface6::DataNote::size+1]={};
+        const int err=surface6::DataNote::read(lineNote,word);
+        const bool use=line.begin(err==ENOENT ? nullptr:err ? "":word);
+        if (!saveLine(Began)) return use;
+        line.note.state='-';                            // nothing would tell the next start of this one
+        return false;
+    }
+    // From the service's loop, as watchRings. SERVED: WindowServer has the GPU open.
+    void watchLine(bool served,unsigned jobs) {
+        const auto h=turnip::heard();
+        const LineTrial::Seen seen={served,!rings.trying(),__atomic_load_n(&lineWish,__ATOMIC_ACQUIRE)!=0,h.heed==turnip::Rely,h.fault,h.ends,jobs,
+                                    surface6::uptimeMs()};
+        // At a shutdown, and back from one that did not come.
+        if (lineServed && !served && line.note.rest()) saveLine(Rested);
+        else if (!lineServed && served && line.phase!=LineTrial::Waits && line.phase!=LineTrial::Over && line.note.resume()) saveLine(Climbed);
+        lineServed=served;
+        bool bad=false;
+        switch (line.look(seen)) {
+            case LineTrial::Listen:
+                if (h.heed!=turnip::Rely && !prepareLine()) {line.phase=LineTrial::Over;break;}
+                bad=turnip::heed(turnip::Listen)!=0;
+                break;
+            case LineTrial::Rely:
+                recordLine(Climbed,0);                  // how late the looks were
+                bad=turnip::heed(turnip::Rely)!=0;
+                if (!bad && line.note.started()) saveLine(Climbed);
+                break;
+            case LineTrial::GiveUp: bad=true;break;
+            case LineTrial::Nothing: if (line.proven(seen)) saveLine(Climbed);break;
+        }
+        if (bad) {
+            (void)turnip::heed(turnip::HeedNot);
+            line.phase=LineTrial::Over;
+            if (line.note.failed()) saveLine(Unproven);
+        }
+        const auto now=turnip::heard().heed;
+        __atomic_store_n(&lineNow,line.phase==LineTrial::Over ? -1:now==turnip::Rely ? 1:line.phase==LineTrial::Relies ? 0:2,__ATOMIC_RELEASE);
+    }
     void watchRings(bool served,unsigned now) {
         if (seated && !served && rings.rest()) saveRings(Rested);
         else if (!seated && served && rings.resume()) {if (saveRings(Climbed)) rings.state='.';ringsFrom=now;}
@@ -295,6 +388,7 @@ struct Device {
         }
         Broker::store(b->trace.data->stats.v[Stats::Completed],load.jobs);
         watchRings(load.served,now);
+        watchLine(load.served,load.jobs);
         // WindowServer goes first at a shutdown, while there is a volume for the note.
         if (guarded && seated && !load.served && ladder.rest()) save(ladder,Rested);
         // One that has come back: the mark first, then the row.
@@ -310,6 +404,7 @@ struct Device {
         else if (guarded && !lost && ladder.rest()) save(ladder,Rested);
         // If it was lost while rings were being tried, the note stays as it is, and the next start counts that.
         if (!lost && rings.rest()) saveRings(Rested);
+        if (!lost && line.note.rest()) saveLine(Rested);
         if (tuned && !lost && !tuneFailed && governor.level!=Governor::safe && !t.otherVote(Governor::safe)) governor.level=Governor::safe;
     }
     // rc29: the display may start after the GPU.
@@ -445,6 +540,7 @@ struct Device {
             if (n>sizeof(text)-1) n=sizeof(text)-1;
             text[n]=0;
             journal.line("M7 turnip rounds=%llu faults=%u pending=%u\n",static_cast<unsigned long long>(value),t.otherFaults,turnip::pending());
+            if (line.phase!=LineTrial::Waits) recordLine(0,0);
             // 27.3-0.0.20: the desktop's frames, each copied to the screen by the CPU, and the waits for the GPU before that.
             const auto &d=surface6::displayStats;
             using S=surface6::DisplayStats;
