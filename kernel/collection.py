@@ -169,7 +169,8 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/audio", "SurfaceAudio.cpp CacheShare.h SoundEngine.h SoundRing.h AudioAbi.h AdspStart.h AdspLink.h Codec.h Codec.cpp CodecRegisters.h SurfaceReach.h SurfaceReach.c")
         add("drivers/camera", "SurfaceCamera.cpp CameraAbi.h CameraTake.h CameraPath.h CameraBoard.h")
         add("drivers/video", "SurfaceVideo.cpp HeldSurfaces.h PictureCopy.h VideoEngine.h VideoPower.h VideoRoom.h VideoStart.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch "
-            "patches/0002-x1evpu33decoder-sixteen-films.patch patches/0003-x1evideoparavirt-wide-films-and-a-full-queue.patch")
+            "patches/0002-x1evpu33decoder-sixteen-films.patch patches/0003-x1evideoparavirt-wide-films-and-a-full-queue.patch "
+            "patches/0004-x1evpu33decoder-memory-without-the-lock.patch")
         add("drivers/npu", "SurfaceNpu.cpp NpuStart.h NpuLink.h NpuCalls.h NpuSession.h NpuListener.h NpuBoard.h NpuDoor.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-cdsp", "X1ECdspCore.c X1ECdspCore.h X1ECdspAbi.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-video", "X1EVpu33Hfi.c X1EVpu33Hfi.h X1EVpu33Decoder.h X1EVpu33DecFixture.h X1EVideoParavirt.h X1EVideoParavirtAbi.h")

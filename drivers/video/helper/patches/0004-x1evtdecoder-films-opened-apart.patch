@@ -1,0 +1,161 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+X1EVtDecoder, x1e_vt_encoderd: a film is opened and ended apart from the others
+
+One thread hands out all messages, and it opened and ended the films itself. The driver needs some hundredths of a second for that, and meanwhile no other
+film heard that its picture has a place or has been taken. Now a film's own thread opens it, and one that is to go is ended by a thread of its own. The
+driver's side of it is drivers/video/patches/0004.
+
+--- a/X1EVtDecoder.h
++++ b/X1EVtDecoder.h
+@@ -1029,7 +1029,50 @@
+         (void)waitForGuestReply(cc("Demt"), reqId, 1500u, ackErr, dummySid, nullptr);
+     }
+ 
++    /* A film is opened by its own thread. The driver needs some hundredths of a second for it, and the thread that hands out the messages would let all other
++     * films wait for that long, whose answers it brings. */
++    X1EVtVpuDecOpenReq openReq{};
++    uint64_t startReq = 0;
++
++    bool openFilm() {
++        uint32_t slot = UINT32_MAX;
++        if (!bridge.decOpen(openReq, slot)) {
++            logSessionErr("dsta cid=%u pid=%d decOpen failed codec=%u %ux%u",
++                          clientId, pid, openReq.codec, openReq.width, openReq.height);
++            uint64_t invReqCopy = 0;
++            {
++                std::lock_guard<std::mutex> lk(mu);
++                workerRunning = false;
++                if (invalidatePending) { invReqCopy = invalidateReq; invalidatePending = false; invalidateReq = 0; }
++            }
++            sendStatusReply(cc("dsta"), startReq, -12900);
++            if (invReqCopy) sendStatusReply(cc("dinv"), invReqCopy, 0);
++            return false;
++        }
++        {
++            std::lock_guard<std::mutex> lk(mu);
++            vpuSlot = slot;
++            started = true;
++        }
++        @autoreleasepool {
++            NSDictionary *pba = @{
++                @"Width" : @(cfg.width),
++                @"Height" : @(cfg.height),
++                @"PixelFormatType" : @[@(cfg.pixelFormatFourcc())],
++                @"BytesPerRowAlignment" : @(64),
++                @"PlaneAlignment" : @(256),
++                @"IOSurfaceProperties" : @{},
++            };
++            WireBuilder wp(cc("Dpba"), 0, uuid, 0);
++            wp.plist(cc(",pba"), pba);
++            bridge.sendToGuest(clientId, wp.buf.data(), uint32_t(wp.buf.size()));
++        }
++        sendStatusReply(cc("dsta"), startReq, 0);
++        return true;
++    }
++
+     void workerLoop() {
++        if (!openFilm()) return;
+         bool vpuDrainedForFin = false;
+         auto lastMove = std::chrono::steady_clock::now();
+         while (true) {
+@@ -1288,36 +1331,21 @@
+             req.color_info   = parsed.colorInfo;
+             req.decode_order = 1u;
+ 
+-            uint32_t slot = UINT32_MAX;
+-            if (!bridge.decOpen(req, slot)) {
+-                logSessionErr("dsta cid=%u pid=%d decOpen failed codec=%u %ux%u",
+-                              clientId, pid, req.codec, req.width, req.height);
+-                sendStatusReply(h.type, h.request, -12900);
+-                return;
+-            }
+-
++            /* Once, or again after it has failed. */
+             {
+                 std::lock_guard<std::mutex> lk(mu);
+-                cfg = std::move(parsed);
+-                vpuSlot = slot;
+-                started = true;
+-                workerRunning = true;
+-                workerThread = std::thread(&DecoderSession::workerLoop, this);
+-            }
+-
+-            NSDictionary *pba = @{
+-                @"Width" : @(cfg.width),
+-                @"Height" : @(cfg.height),
+-                @"PixelFormatType" : @[@(cfg.pixelFormatFourcc())],
+-                @"BytesPerRowAlignment" : @(64),
+-                @"PlaneAlignment" : @(256),
+-                @"IOSurfaceProperties" : @{},
+-            };
+-            WireBuilder wp(cc("Dpba"), 0, uuid, 0);
+-            wp.plist(cc(",pba"), pba);
+-            bridge.sendToGuest(clientId, wp.buf.data(), uint32_t(wp.buf.size()));
+-
+-            sendStatusReply(h.type, h.request, 0);
++                if (workerRunning || started || stopping) {
++                    sendStatusReply(h.type, h.request, -12900);
++                    return;
++                }
++            }
++            if (workerThread.joinable()) workerThread.join();       /* it has said its last word already */
++            std::lock_guard<std::mutex> lk(mu);
++            cfg = std::move(parsed);
++            openReq = req;
++            startReq = h.request;
++            workerRunning = true;
++            workerThread = std::thread(&DecoderSession::workerLoop, this);
+             return;
+         }
+ 
+--- a/x1e_vt_encoderd.mm
++++ b/x1e_vt_encoderd.mm
+@@ -3007,6 +3007,11 @@
+     ];
+ }
+ 
++/* A film's end takes a moment, and one whose program has gone waits in vain for its answers, 1.5 seconds for each picture. Nobody else has to wait for that. */
++static void endApart(std::shared_ptr<x1e_vt_dec::DecoderSession> film) {
++    if (film) std::thread([film] { film->stopSession(); }).detach();
++}
++
+ static void handleGuestPacket(const X1EVtHostPacketHeader *hdr, const uint8_t *payload) {
+     if (hdr->kind == X1E_VTPV_PKT_CLIENT_CLOSED) {
+         std::vector<std::shared_ptr<EncoderSession>> doomed;
+@@ -3031,7 +3036,7 @@
+             }
+         }
+         for (auto &s : doomed) s->stopSession();
+-        for (auto &d : doomedDec) d->stopSession();
++        for (auto &d : doomedDec) endApart(std::move(d));
+         return;
+     }
+ 
+@@ -3055,7 +3060,7 @@
+             }
+         }
+         if (doomed) doomed->stopSession();
+-        if (doomedDec) doomedDec->stopSession();
++        endApart(std::move(doomedDec));
+         return;
+     }
+ 
+@@ -3160,7 +3165,7 @@
+             }
+             gDecSessions[key] = ds;
+         }
+-        if (oldDec) oldDec->stopSession();
++        endApart(std::move(oldDec));
+         NSString *hostVer = (codec == cc("hvc1")) ? @"X1E VPU33 HEVC"
+                           : (codec == cc("avc1")) ? @"X1E VPU33 AVC"
+                           : (codec == cc("vp09")) ? @"X1E VPU33 VP9"
+@@ -3220,7 +3225,7 @@
+                 gDecSessions.erase(it);
+             }
+         }
+-        if (doomed) doomed->stopSession();
++        endApart(std::move(doomed));
+         return;
+     }
+ 

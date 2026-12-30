@@ -42,7 +42,10 @@ struct Side : x1e_vt_dec::IDecBridge {
     std::mutex m;
     Film films[16];
     std::map<uint32_t, uint32_t> replies;
-    uint32_t next = 0;
+    std::map<uint32_t, int32_t> errors;         // the last one of each kind
+    uint32_t next = 0, opens = 0;
+    unsigned slow = 0;                          // milliseconds that the driver needs to open a film
+    bool refuses = false, deaf = false;         // it has no room; the program that watches does not answer
     // What the unit forgets with DRAIN: every picture after it is grey until a film begins anew. KEEPS: it holds the last one back until then.
     unsigned drains = 0, grey = 0;
     bool forgot = false, keeps = false;
@@ -52,6 +55,7 @@ struct Side : x1e_vt_dec::IDecBridge {
         WireHeader h;
         assert(parseHeader(data, len, h));
         if (h.type == cc("Dbuf") || h.type == cc("Demt")) {
+            if (deaf) return true;
             WireBuilder w(h.type, 8, h.uuid, h.request);
             const uint8_t surface[16] = {1};
             w.s32(cc(",err"), 0);
@@ -61,12 +65,24 @@ struct Side : x1e_vt_dec::IDecBridge {
             parseHeader(w.buf.data(), uint32_t(w.buf.size()), back);
             films[client].s->onGuestReply(back, w.buf.data(), uint32_t(w.buf.size()), &id, 1);
         } else {
+            WireParam e;
             std::lock_guard<std::mutex> lk(m);
+            if (findParam(data, len, cc(",err"), e)) errors[h.type] = int32_t(be32(e.value));
             ++replies[h.type];
         }
         return true;
     }
-    bool decOpen(const X1EVtVpuDecOpenReq &q, uint32_t &slot) override { assert(q.width == 6016 && q.height == 1384); std::lock_guard<std::mutex> lk(m); slot = next++; return true; }
+    bool decOpen(const X1EVtVpuDecOpenReq &q, uint32_t &slot) override
+    {
+        assert(q.width == 6016 && q.height == 1384);
+        usleep(1000 * slow);
+        std::lock_guard<std::mutex> lk(m);
+        ++opens;
+        if (refuses) return false;
+        slot = next++;
+        return true;
+    }
+    bool heard(uint32_t type, unsigned n) { for (unsigned i = 0; i < 4000; ++i) { { std::lock_guard<std::mutex> lk(m); if (replies[type] == n) return true; } usleep(500); } return false; }
     int decSubmit(uint32_t slot, const uint8_t *, uint32_t, uint64_t token) override
     {
         std::lock_guard<std::mutex> lk(m);
@@ -129,6 +145,7 @@ static void sixteen(const x1e_vt_dec::DecStreamConfig &c)
         WireBuilder w(cc("dsta"), kFlagRequest, name, 1);
         w.addPara(cc(",fds"), cc("=fds"), about.data(), uint32_t(about.size()));
         tell(i, w);
+        assert(side.heard(cc("dsta"), i + 1) && !side.errors[cc("dsta")]);
     }
     assert(side.next == 16);
     std::vector<std::thread> people;
@@ -172,6 +189,7 @@ static void goesOn(const x1e_vt_dec::DecStreamConfig &c, bool keeps)
     WireBuilder w(cc("dsta"), kFlagRequest, name, 1);
     w.addPara(cc(",fds"), cc("=fds"), about.data(), uint32_t(about.size()));
     tell(w);
+    assert(side.heard(cc("dsta"), 1));
     unsigned given = 0, ends = 0;
     for (unsigned part : {1u, 1u, 7u, 30u}) {
         for (unsigned k = 0; k < part; ++k) tell(shot(name, given++));
@@ -185,6 +203,85 @@ static void goesOn(const x1e_vt_dec::DecStreamConfig &c, bool keeps)
     tell(WireBuilder(cc("dinv"), kFlagRequest, name, 999));
 }
 
+// Opening a film takes the driver a while: whoever hands out the messages does not wait for it, and another film's picture goes on its way at once.
+static void apart(const x1e_vt_dec::DecStreamConfig &c)
+{
+    const std::vector<uint8_t> about = described(c);
+    const auto begin = [&](const uint8_t *name) { WireBuilder w(cc("dsta"), kFlagRequest, name, 1); w.addPara(cc(",fds"), cc("=fds"), about.data(), uint32_t(about.size())); return w; };
+    const auto tell = [](x1e_vt_dec::DecoderSession &s, const WireBuilder &w) {
+        WireHeader h;
+        parseHeader(w.buf.data(), uint32_t(w.buf.size()), h);
+        const auto from = Clock::now();
+        s.handleMessage(h, w.buf.data(), uint32_t(w.buf.size()));
+        const double took = std::chrono::duration<double>(Clock::now() - from).count();
+        if (took > 0.05) printf("a message held up the others for %.0f ms\n", 1000 * took);
+        assert(took < 0.05);
+    };
+    const uint8_t one[16] = {1}, two[16] = {2};
+    {
+        Side side;
+        x1e_vt_dec::DecoderSession runs(0, 1, one, cc("avc1"), side), comes(1, 1, two, cc("avc1"), side);
+        side.films[0].s = &runs; side.films[1].s = &comes;
+        tell(runs, begin(one));
+        assert(side.heard(cc("dsta"), 1));
+        side.slow = 200;
+        tell(comes, begin(two));
+        for (unsigned k = 0; k < 10; ++k) { { std::lock_guard<std::mutex> lk(side.m); side.films[0].handed = Clock::now(); } tell(runs, shot(one, k)); usleep(8000); }
+        { std::lock_guard<std::mutex> lk(side.m); assert(side.films[0].shown >= 8 && side.films[0].latest < 0.05 && side.replies[cc("dsta")] == 1); }
+        // Asked twice, it opens only once; and nothing can be decoded before it is open.
+        tell(comes, begin(two));
+        assert(side.heard(cc("dsta"), 2) && side.errors[cc("dsta")] == -12900);
+        assert(side.heard(cc("dsta"), 3) && !side.errors[cc("dsta")] && side.opens == 2);
+        tell(comes, shot(two, 0));
+        tell(comes, WireBuilder(cc("dfin"), kFlagRequest, two, 5));
+        assert(side.heard(cc("dfin"), 1) && side.films[1].shown == 1);
+        tell(comes, WireBuilder(cc("dinv"), kFlagRequest, two, 6));
+        assert(side.heard(cc("dinv"), 1) && side.films[1].closed && !side.films[0].closed);
+    }
+    // It is to end before it is open: it says that it was opened, and then that it has ended, and the driver has nothing left.
+    {
+        Side side;
+        side.slow = 100;
+        x1e_vt_dec::DecoderSession film(0, 1, one, cc("avc1"), side);
+        side.films[0].s = &film;
+        tell(film, begin(one));
+        tell(film, WireBuilder(cc("dinv"), kFlagRequest, one, 2));
+        assert(side.heard(cc("dinv"), 1) && side.replies[cc("dsta")] == 1 && side.films[0].closed);
+    }
+    // The driver has no room: that is said, and it may be tried again. Also when it was to end meanwhile.
+    for (const bool ends : {false, true}) {
+        Side side;
+        side.refuses = true; side.slow = 50;
+        x1e_vt_dec::DecoderSession film(0, 1, one, cc("avc1"), side);
+        side.films[0].s = &film;
+        tell(film, begin(one));
+        if (ends) tell(film, WireBuilder(cc("dinv"), kFlagRequest, one, 2));
+        assert(side.heard(cc("dsta"), 1) && side.errors[cc("dsta")] == -12900 && side.heard(cc("dinv"), ends) && !side.next);
+        if (ends) continue;
+        side.refuses = false;
+        tell(film, begin(one));
+        assert(side.heard(cc("dsta"), 2) && !side.errors[cc("dsta")] && side.next == 1);
+    }
+    // Its program has gone, and nobody answers any more: the others do not wait for its end.
+    {
+        static Side side;
+        auto film = std::make_shared<x1e_vt_dec::DecoderSession>(0, 1, one, cc("avc1"), side);
+        side.films[0].s = film.get();
+        tell(*film, begin(one));
+        assert(side.heard(cc("dsta"), 1));
+        side.deaf = true;
+        tell(*film, shot(one, 0));
+        usleep(20000);
+        const auto from = Clock::now();
+        endApart(std::move(film));
+        assert(Clock::now() - from < std::chrono::milliseconds(50) && !film);
+        for (unsigned i = 0; i < 8000; ++i) { { std::lock_guard<std::mutex> lk(side.m); if (side.films[0].closed) break; } usleep(1000); }
+        usleep(1700000);                // it still says good-bye for its picture
+        assert(side.films[0].closed);
+    }
+    puts("PASS films are opened and ended apart from the others");
+}
+
 int main()
 {
     x1e_vt_dec::DecStreamConfig c;
@@ -196,6 +293,7 @@ int main()
     sixteen(c);
     goesOn(c, false);
     goesOn(c, true);
+    apart(c);
     puts("PASS a film that is finished and goes on: 39 pictures, none refused, none without those before it");
     puts("PASS the sizes: 96 x 96 to 8192 x 4352 go to the unit, and nothing smaller or larger");
 }

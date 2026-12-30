@@ -99,6 +99,27 @@ static void hireCopiers()
         ++copyCrew.helpers;
     }
 }
+// And those that make a film's memory (VideoEngine.h, gPieces): a crew of its own, for a picture must not wait for a film that begins. One film at a time.
+static Copier maker;
+static CopyCrew<Copier> makers{maker};
+static IOLock *makersTurn;
+static void makePieces(void (*work)(void *, unsigned), void *context, unsigned pieces)
+{
+    IOLockLock(makersTurn);
+    makers.run(work, context, pieces);
+    IOLockUnlock(makersTurn);
+}
+static void hireMakers()
+{
+    if (!(maker.bench = IOLockAlloc()) || !(makersTurn = IOLockAlloc())) return;
+    for (unsigned i = 0; i < 3; ++i) {
+        thread_t t;
+        if (kernel_thread_start([](void *, wait_result_t) { makers.help([] { return false; }); }, nullptr, &t) != KERN_SUCCESS) break;
+        thread_deallocate(t);
+        ++makers.helpers;
+    }
+    x1e_vpu33::gPieces = makePieces;
+}
 // The caller has the unit's lock: one picture at a time.
 static void copyPicture(const Picture &p)
 {
@@ -171,6 +192,7 @@ void SurfaceVideo::run()
     if (why) return;
     (void)registerPrioritySleepWakeInterest(ending, this, nullptr);
     surface9::hireCopiers();
+    surface9::hireMakers();
     x1e_vtpv::publish();
     // What happened, whenever that was something. The unit stays on between two films (apiStop).
     uint64_t frames = 0, told = 0;

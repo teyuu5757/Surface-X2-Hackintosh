@@ -1,0 +1,542 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+X1EVpu33Decoder: a film that begins or ends does not stop the others
+
+Upstream makes a film's memory with the unit's lock in its hand, some hundred MB when the first picture has come. On one of Apple's pages, where clips
+begin while others run, a picture then took up to 346 ms and three were lost (27.3-0.4.1, measured). Now the lock is free while memory is made and
+given back; it is held only for as long as the pages of one buffer are entered into the unit's table. A film's own first picture comes sooner as well,
+for several threads make its memory (drivers/video/VideoEngine.h, gPieces). A film can therefore be ended while its memory is made, and all of it goes
+back then. The self-test before anybody else is there keeps the lock.
+
+--- a/X1EVpu33Decoder.h
++++ b/X1EVpu33Decoder.h
+@@ -73,8 +73,44 @@
+              filmGrain = 0, superBlock = 0;
+ };
+ 
++/* A film's buffers that are still to be made (decFillApart). */
++struct DecWant {
++    DecBufSlot *to = nullptr;
++    uint32_t    type = 0, index = 0, port = 0, bytes = 0;
++    DmaMemory   memory{};
++};
++struct DecWants {
++    DecWant  want[2u * kDecMaxN + 8u]{};
++    uint32_t count = 0;
++    void add(DecBufSlot &to, uint32_t type, uint32_t index, uint32_t port, uint32_t bytes) {
++        if (count < sizeof(want) / sizeof(*want)) { DecWant &w = want[count++]; w.to = &to; w.type = type; w.index = index; w.port = port; w.bytes = bytes; }
++    }
++};
++/* And those of one that has ended, which the unit does not know any more. */
++struct DecLeft {
++    DmaMemory memory[kDecNumBs + 1u + 8u + 2u * kDecMaxN]{};
++    uint32_t  count = 0;
++    ~DecLeft() { for (uint32_t i = 0; i < count; ++i) memory[i].drop(); }
++};
++/* Memory that somebody takes along from under the lock and drops when he has left it. */
++struct DecDone {
++    DmaMemory memory[4]{};
++    ~DecDone() { for (DmaMemory &m : memory) m.drop(); }
++    void take(DmaMemory (&from)[4], uint32_t &count) { for (uint32_t i = 0; i < count; ++i) { memory[i] = from[i]; from[i] = DmaMemory(); } count = 0; }
++};
++/* The first two are too large for a stack. */
++template <typename T> static T *decNew() { void *p = IOMalloc(sizeof(T)); return p ? new (p) T() : nullptr; }
++template <typename T> static void decDelete(T *p) { if (p) { p->~T(); IOFree(p, sizeof(T)); } }
++
+ struct DecSession {
+     bool       active = false;
++    bool       known = false;           /* the firmware has been told of it */
++    bool       apart = false;           /* its memory is made without the lock (apiDecOpen, apiDecPoll) */
++    bool       wantsMemory = false;     /* the firmware has said how many pictures it keeps, and waits for them */
++    bool       memoryAsked = false;
++    /* What the firmware has given back since the last look, for whoever looks next to drop without the lock (DecDone). */
++    DmaMemory  done[4]{};
++    uint32_t   doneCount = 0;
+     bool       quarantined = false;
+     bool       bwVoted = false;
+     DecStage   stage = DecStage::Closed;
+@@ -133,11 +169,21 @@
+     DecFrameEvent outRing[kDecOutRingCap]{};
+     uint32_t outHead = 0, outCount = 0;
+ 
+-    void freeBuffers() {
+-        for (uint32_t i = 0; i < kDecNumBs; ++i) bs[i].d.release();
+-        persist.d.release();
+-        for (uint32_t i = 0; i < 4u; ++i) { scr0[i].d.release(); scr1[i].d.release(); }
+-        for (uint32_t i = 0; i < kDecMaxN; ++i) { dpb[i].d.release(); raw[i].d.release(); }
++    /* With LEFT the memory itself is given back by the caller, without the lock. */
++    void freeBuffers(DecLeft *left = nullptr) {
++        const auto free = [left](DecBufSlot &b) {
++            if (!left || left->count == sizeof(left->memory) / sizeof(*left->memory)) b.d.release();
++            else left->memory[left->count++] = b.d.leave();
++        };
++        for (uint32_t i = 0; i < kDecNumBs; ++i) free(bs[i]);
++        free(persist);
++        for (uint32_t i = 0; i < doneCount; ++i) {
++            if (left && left->count < sizeof(left->memory) / sizeof(*left->memory)) { left->memory[left->count++] = done[i]; done[i] = DmaMemory(); }
++            else done[i].drop();
++        }
++        doneCount = 0;
++        for (uint32_t i = 0; i < 4u; ++i) { free(scr0[i]); free(scr1[i]); }
++        for (uint32_t i = 0; i < kDecMaxN; ++i) { free(dpb[i]); free(raw[i]); }
+     }
+ };
+ 
+@@ -203,7 +249,10 @@
+ /* Pictures have an address space of their own (iris_get_cb_dev of Linux). */
+ static bool decIsPicture(uint32_t type) { return type == X1E_HFI_BUF_DPB || type == X1E_HFI_BUF_RAW || type == X1E_HFI_BUF_PARTIAL; }
+ 
+-static bool decMapSlot(DecSession &s, DecBufSlot &b, uint32_t type, uint32_t index, uint32_t port, uint32_t bytes)
++static Used decUsed(uint32_t type) { return type == X1E_HFI_BUF_BITSTREAM || type == X1E_HFI_BUF_RAW ? Used::ByBoth : Used::ByUnit; }
++
++/* MEMORY: made before, or none, and then it is made here. */
++static bool decMapSlot(DecSession &s, DecBufSlot &b, uint32_t type, uint32_t index, uint32_t port, uint32_t bytes, DmaMemory *memory = nullptr)
+ {
+     const uint32_t span = (bytes + 4095u) & ~4095u;
+     const bool picture = decIsPicture(type);
+@@ -214,13 +263,46 @@
+               s.sid, cur, span, end);
+         return false;
+     }
+-    if (!allocAndMapDma(b.d, cur, span,
+-                        type == X1E_HFI_BUF_BITSTREAM || type == X1E_HFI_BUF_RAW ? Used::ByBoth : Used::ByUnit,
+-                        picture ? Side::Pictures : Side::Others)) return false;
++    const Side side = picture ? Side::Pictures : Side::Others;
++    if (memory ? memory->bytes != span || !dmaEnter(b.d, *memory, cur, side) : !allocAndMapDma(b.d, cur, span, decUsed(type), side)) return false;
+     cur += span;
+     b.type = type; b.index = index; b.port = port; b.size = bytes;
+     b.queued = b.pendingRelease = b.inConsumer = false;
+     return true;
++}
++
++/* All of WANTS while the caller has the lock: only for the self-test, when nobody else is there. */
++static bool decFillLocked(DecSession &s, const DecWants &l)
++{
++    for (uint32_t i = 0; i < l.count; ++i) {
++        const DecWant &w = l.want[i];
++        if (!decMapSlot(s, *w.to, w.type, w.index, w.port, w.bytes)) return false;
++    }
++    return true;
++}
++/* The same for everybody else. The lock is free while the memory is made, and is taken for each buffer anew, for as long as it takes to enter its pages into
++ * the unit's table: the films that run go on. 0; -12: no memory; -22: the film has ended meanwhile, by whomever, and has nothing of it any more. */
++static int decFillApart(uint32_t slot, uint32_t sid, DecWants &l)
++{
++    const uint64_t from = nowUs();
++    gPieces([](void *of, unsigned n) {
++        DecWant &w = static_cast<DecWants *>(of)->want[n];
++        (void)dmaMake(w.memory, w.bytes, decUsed(w.type));
++    }, &l, l.count);
++    const uint32_t us = static_cast<uint32_t>(nowUs() - from);
++    int rc = 0;
++    for (uint32_t i = 0; i < l.count; ++i) {
++        DecWant &w = l.want[i];
++        if (!rc) {
++            takeUnit();
++            DecSession &s = *gDecSess[slot];
++            if (!i) { ++gVpu.madeCount; if (us > gVpu.madeMost) gVpu.madeMost = us; }
++            rc = s.sid != sid || !s.active ? -22 : decMapSlot(s, *w.to, w.type, w.index, w.port, w.bytes, &w.memory) ? 0 : -12;
++            giveUnit();
++        }
++        w.memory.drop();
++    }
++    return rc;
+ }
+ 
+ static int decTx(uint32_t sid, uint32_t type, uint32_t flags, uint32_t port, uint32_t payloadType,
+@@ -446,7 +528,8 @@
+         if (v.flags & X1E_HFI_BUF_FW_FLAG_RELEASE_DONE) {
+             b->pendingRelease = false;
+             b->queued = false;
+-            b->d.release(); /* 及时归还 gen0 scratch 物理内存 */
++            if (s.apart && s.doneCount < 4u) s.done[s.doneCount++] = b->d.leave();
++            else b->d.release(); /* 及时归还 gen0 scratch 物理内存 */
+             ++s.releases;
+         }
+         return;
+@@ -681,9 +764,9 @@
+     return (s.stage == DecStage::Faulted) ? s.errCode : 0;
+ }
+ 
+-static int decCompleteFirstPscLocked(DecSession &s)
+-{
+-    if (s.outputStarted) return 0;
++/* What the film needs once the firmware has seen its first picture. */
++static int decMeasureLocked(DecSession &s, DecWants &l)
++{
+     const DecPscInfo &p = s.psc;
+     const uint32_t need = (1u << 1) | (1u << 3) | (1u << 5);
+     const uint32_t pw = p.res >> 16, ph = p.res & 0xFFFFu;
+@@ -712,25 +795,18 @@
+     if (s.rawCount > kDecMaxN) s.rawCount = kDecMaxN;
+ 
+     const uint32_t scCnt = decScratchCount(s.cfg.codec);
+-    for (uint32_t i = 0; i < scCnt; ++i) {
+-        if (!decMapSlot(s, s.scr1[i], decScratchType(s.cfg.codec, i), 1u, X1E_HFI_PORT_BITSTREAM,
+-                        decScratchBytes(s.cfg.codec, s.sz1, i))) {
+-            decSetFault(s, -12, "map scr1");
+-            return -12;
+-        }
+-    }
+-    for (uint32_t i = 0; i < p.n; ++i) {
+-        if (!decMapSlot(s, s.dpb[i], X1E_HFI_BUF_DPB, i, X1E_HFI_PORT_RAW, s.sz1.dpb_bytes)) {
+-            decSetFault(s, -12, "map dpb");
+-            return -12;
+-        }
+-    }
+-    for (uint32_t i = 0; i < s.rawCount; ++i) {
+-        if (!decMapSlot(s, s.raw[i], X1E_HFI_BUF_RAW, i, X1E_HFI_PORT_RAW, s.sz1.raw_bytes)) {
+-            decSetFault(s, -12, "map raw");
+-            return -12;
+-        }
+-    }
++    for (uint32_t i = 0; i < scCnt; ++i)
++        l.add(s.scr1[i], decScratchType(s.cfg.codec, i), 1u, X1E_HFI_PORT_BITSTREAM, decScratchBytes(s.cfg.codec, s.sz1, i));
++    for (uint32_t i = 0; i < p.n; ++i) l.add(s.dpb[i], X1E_HFI_BUF_DPB, i, X1E_HFI_PORT_RAW, s.sz1.dpb_bytes);
++    for (uint32_t i = 0; i < s.rawCount; ++i) l.add(s.raw[i], X1E_HFI_BUF_RAW, i, X1E_HFI_PORT_RAW, s.sz1.raw_bytes);
++    return 0;
++}
++
++/* And when it has it. */
++static int decStartOutputLocked(DecSession &s)
++{
++    const DecPscInfo &p = s.psc;
++    const uint32_t pw = p.res >> 16, ph = p.res & 0xFFFFu, scCnt = decScratchCount(s.cfg.codec);
+     s.iovaEnd = s.iovaCur;      /* that was the last buffer: what is left is free for other films */
+     s.picEnd  = s.picCur;
+ 
+@@ -780,10 +856,8 @@
+     if (!rc) rc = decSubscribeLocked(s, X1E_HFI_PORT_RAW, true);
+     if (!rc) rc = decCmd(s.sid, X1E_HFI_CMD_START, X1E_HFI_PORT_RAW, 3u);
+     for (uint32_t i = 0; i < p.n && !rc; ++i) rc = decQueueBufLocked(s, s.dpb[i], false);
+-    for (uint32_t i = 0; i < s.rawCount && !rc; ++i) {
+-        cacheInvRange(s.raw[i].d.va, s.raw[i].d.bytes);
+-        rc = decQueueBufLocked(s, s.raw[i], false);
+-    }
++    /* Nothing of them is in the caches: dmaMake has seen to it, or need not. */
++    for (uint32_t i = 0; i < s.rawCount && !rc; ++i) rc = decQueueBufLocked(s, s.raw[i], false);
+     if (rc) { decSetFault(s, rc, "reconfigure output"); return rc; }
+ 
+     s.outputStarted = true;
+@@ -792,6 +866,38 @@
+           s.sid, pw, ph, s.activeW, s.activeH, s.cfg.bitDepth, p.n, s.rawCount, s.sz1.raw_bytes,
+           p.filmGrain, p.superBlock, p.returned);
+     return 0;
++}
++
++static int decCompleteFirstPscLocked(DecSession &s)
++{
++    if (s.outputStarted) return 0;
++    DecWants *l = decNew<DecWants>();
++    int rc = l ? decMeasureLocked(s, *l) : -12;
++    if (!rc && !decFillLocked(s, *l)) rc = -12;
++    decDelete(l);
++    if (rc) { if (s.stage != DecStage::Faulted) decSetFault(s, rc, "memory for the pictures"); return rc; }
++    return decStartOutputLocked(s);
++}
++/* Without the lock, for a film that waits for its pictures' memory (wantsMemory). Whoever asks for its next picture brings it, for he has nothing else to
++ * wait for; one who hands in the next part does not, for others stand behind him (the bridge's lock for its shared memory). */
++static void decBringMemory(uint32_t slot)
++{
++    DecWants *l = decNew<DecWants>();
++    takeUnit();
++    DecSession *s = slot < kMaxDecSessions ? gDecSess[slot] : nullptr;
++    if (!s || !s->active || !s->wantsMemory || s->stage == DecStage::Faulted) { giveUnit(); decDelete(l); return; }
++    s->wantsMemory = false;
++    const uint32_t sid = s->sid;
++    int rc = l ? decMeasureLocked(*s, *l) : -12;
++    giveUnit();
++    if (!rc) rc = decFillApart(slot, sid, *l);
++    takeUnit();
++    if (s->sid == sid && s->active && s->stage != DecStage::Faulted) {
++        if (rc) decSetFault(*s, rc, "memory for the pictures");
++        else (void)decStartOutputLocked(*s);
++    }
++    giveUnit();
++    decDelete(l);
+ }
+ 
+ static int decPumpOnceLocked(DecSession &s, uint32_t timeoutMs)
+@@ -809,8 +915,12 @@
+         waitMs = 0u;
+         decProcessMsgLocked(s, raw, static_cast<uint32_t>(r));
+         if (s.gotPsc && !s.outputStarted && s.stage != DecStage::Faulted) {
+-            const int rc = decCompleteFirstPscLocked(s);
+-            if (rc != 0) return rc;
++            if (s.apart) {
++                if (!s.memoryAsked) s.memoryAsked = s.wantsMemory = true;
++            } else {
++                const int rc = decCompleteFirstPscLocked(s);
++                if (rc != 0) return rc;
++            }
+         } else if (s.av1ReplayPending && s.outputStarted && s.stage != DecStage::Faulted) {
+             s.av1ReplayPending = false;
+             const uint32_t pw = s.psc.res >> 16, ph = s.psc.res & 0xFFFFu;
+@@ -862,11 +972,17 @@
+     return got;
+ }
+ 
+-static void decCloseLocked(uint32_t slot)
++static void decCloseLocked(uint32_t slot, DecLeft *left = nullptr)
+ {
+     if (slot >= kMaxDecSessions || !gDecSess[slot]) return;
+     DecSession &s = *gDecSess[slot];
+     if (!s.active && !s.quarantined) return;
++    if (s.active && !s.known) {         /* the firmware has nothing of it */
++        s.active = false;
++        s.stage = DecStage::Closed;
++        s.freeBuffers(left);
++        return;
++    }
+     s.stage = DecStage::Closing;
+     s.draining = true;
+ 
+@@ -897,7 +1013,7 @@
+     s.active = false;
+     if (s.closed) {
+         s.quarantined = false;
+-        s.freeBuffers();
++        s.freeBuffers(left);
+         s.stage = DecStage::Closed;
+         IOLog("[x1e-vpu33] DEC closed slot=%u sid=%#x ebd=%u fbd=%u\n", slot, s.sid, s.ebdCount, s.fbdCount);
+     } else {
+@@ -967,7 +1083,10 @@
+     return true;
+ }
+ 
+-static int decOpenLocked(const DecOpenCfg &cfg, uint32_t &outSlot)
++static uint32_t decFirstCount(uint32_t codec) { return codec == X1E_HFI_CODEC_DEC_AV1 ? 11u : codec == X1E_HFI_CODEC_DEC_VP9 ? 9u : 4u; }
++
++/* Opening a film, the first part: its place, its sizes and the room for its addresses. From here on the place is taken. */
++static int decOpenBeginLocked(const DecOpenCfg &cfg, uint32_t &outSlot, DecWants &l)
+ {
+     const bool validDepth =
+         (cfg.bitDepth == 8u) ||
+@@ -1009,8 +1128,7 @@
+     s.sid      = gVpu.nextSid++;
+     if (gVpu.nextSid == 0u) gVpu.nextSid = 0x100u;
+ 
+-    const uint32_t initN = (cfg.codec == X1E_HFI_CODEC_DEC_AV1) ? 11u
+-                         : (cfg.codec == X1E_HFI_CODEC_DEC_VP9) ? 9u : 4u;
++    const uint32_t initN = decFirstCount(cfg.codec);
+     if (!x1e_hfi_calc_dec_buf_sizes(cfg.codec, s.cfg.codedW, s.cfg.codedH, cfg.bitDepth, initN, &s.sz0))
+         return -22;
+     s.inputSlotBytes = (cfg.codec == X1E_HFI_CODEC_DEC_VP9) ? s.sz0.bitstream_bytes
+@@ -1021,37 +1139,36 @@
+     if (!decTakeRoomLocked(s)) return -28;
+     s.cfg.codedH = told;
+ 
+-    for (uint32_t i = 0; i < kDecNumBs; ++i) {
+-        if (!decMapSlot(s, s.bs[i], X1E_HFI_BUF_BITSTREAM, i, X1E_HFI_PORT_BITSTREAM, s.inputSlotBytes)) {
+-            s.freeBuffers();
+-            return -12;
+-        }
+-    }
+-    if (!decMapSlot(s, s.persist, X1E_HFI_BUF_PERSIST, 0u, X1E_HFI_PORT_NONE, s.sz0.persist_bytes)) {
+-        s.freeBuffers();
+-        return -12;
+-    }
+-    const uint32_t scCnt = decScratchCount(cfg.codec);
+-    for (uint32_t i = 0; i < scCnt; ++i) {
+-        if (!decMapSlot(s, s.scr0[i], decScratchType(cfg.codec, i), 0u, X1E_HFI_PORT_BITSTREAM,
+-                        decScratchBytes(cfg.codec, s.sz0, i))) {
+-            s.freeBuffers();
+-            return -12;
+-        }
+-    }
+-
++    for (uint32_t i = 0; i < kDecNumBs; ++i) l.add(s.bs[i], X1E_HFI_BUF_BITSTREAM, i, X1E_HFI_PORT_BITSTREAM, s.inputSlotBytes);
++    l.add(s.persist, X1E_HFI_BUF_PERSIST, 0u, X1E_HFI_PORT_NONE, s.sz0.persist_bytes);
++    for (uint32_t i = 0; i < decScratchCount(cfg.codec); ++i)
++        l.add(s.scr0[i], decScratchType(cfg.codec, i), 0u, X1E_HFI_PORT_BITSTREAM, decScratchBytes(cfg.codec, s.sz0, i));
++    s.active = true;
++    outSlot = slot;
++    return 0;
++}
++
++/* The second part, when it has the memory for what the firmware needs before the first picture. */
++static int decOpenFinishLocked(uint32_t slot, DecLeft *left = nullptr)
++{
++    DecSession &s = *gDecSess[slot];
++    const DecOpenCfg cfg = s.cfg;
++    const uint32_t initN = decFirstCount(cfg.codec), scCnt = decScratchCount(cfg.codec);
++    int rc = 0;
++    /* Something may have happened to the unit since the first part. */
++    if (!gVpu.sysReady || gVpu.sysErrCode != 0u) { decCloseLocked(slot, left); return -5; }
+     mboxRegisterLocked(s.sid);
+-    s.active = true;
++    s.known = true;
+     {
+         uint8_t pkt[256];
+         const uint32_t n = x1e_hfi_build_session_open(pkt, sizeof(pkt), s.sid, cfg.codec, &gVpu.hdrId, &gVpu.pktId);
+-        if (sendHfiMsgLocked(pkt, n) != 0) { decCloseLocked(slot); return -5; }
++        if (sendHfiMsgLocked(pkt, n) != 0) { decCloseLocked(slot, left); return -5; }
+     }
+     const uint64_t openDl = nowUs() + 300000ULL;
+     while (nowUs() < openDl && !s.opened && s.stage != DecStage::Faulted) {
+         decPumpOnceLocked(s, 25u);
+     }
+-    if (s.stage == DecStage::Faulted) { decCloseLocked(slot); return -5; }
++    if (s.stage == DecStage::Faulted) { decCloseLocked(slot, left); return -5; }
+ 
+     rc = decProp(s.sid, X1E_HFI_PROP_CODEC, X1E_HFI_PORT_NONE, X1E_HFI_PAYLOAD_U32_ENUM, cfg.codec);
+     if (!rc) rc = decProp(s.sid, X1E_HFI_PROP_DEC_DEFAULT_HEADER, X1E_HFI_PORT_BITSTREAM, X1E_HFI_PAYLOAD_U32, 0u);
+@@ -1075,17 +1192,31 @@
+     if (!rc) rc = decSubscribeLocked(s, X1E_HFI_PORT_BITSTREAM, false);
+     if (!rc) rc = decSubscribeLocked(s, X1E_HFI_PORT_BITSTREAM, true);
+     if (!rc) rc = decCmd(s.sid, X1E_HFI_CMD_START, X1E_HFI_PORT_BITSTREAM, 3u);
+-    if (rc) { decCloseLocked(slot); return rc; }
++    if (rc) { decCloseLocked(slot, left); return rc; }
+ 
+     s.stage = DecStage::InputReady;
+     decPumpOnceLocked(s, 30u);
+-    if (s.stage == DecStage::Faulted) { const int e = s.errCode; decCloseLocked(slot); return e; }
++    if (s.stage == DecStage::Faulted) { const int e = s.errCode; decCloseLocked(slot, left); return e; }
+     vpuSyncBwFloor(s.bwVoted, true);
+-    outSlot = slot;
+     IOLog("[x1e-vpu33] DEC opened slot=%u sid=%#x %s %ux%u (coded %ux%u) %ubit\n",
+           slot, s.sid, decCodecTag(cfg.codec),
+           cfg.activeW, cfg.activeH, cfg.codedW, cfg.codedH, cfg.bitDepth);
+     return 0;
++}
++
++/* All of it with the lock: for the self-test. */
++static int decOpenLocked(const DecOpenCfg &cfg, uint32_t &outSlot)
++{
++    DecWants *l = decNew<DecWants>();
++    uint32_t slot = 0u;
++    int rc = l ? decOpenBeginLocked(cfg, slot, *l) : -12;
++    if (!rc) {
++        if (!decFillLocked(*gDecSess[slot], *l)) { decCloseLocked(slot); rc = -12; }
++        else rc = decOpenFinishLocked(slot);
++    }
++    if (!rc) outSlot = slot;
++    decDelete(l);
++    return rc;
+ }
+ 
+ static int decSubmitAuLocked(uint32_t slot, const uint8_t *au, uint32_t len, uint64_t token)
+@@ -1304,19 +1435,33 @@
+  * ========================================================================= */
+ static inline int apiDecOpen(const DecOpenCfg &cfg, uint32_t &outSlot)
+ {
+-    initLock();
+-    IOLockLock(gVpu.lock);
+-    int rc = decOpenLocked(cfg, outSlot);
+-    IOLockUnlock(gVpu.lock);
++    DecWants *l = decNew<DecWants>();
++    if (!l) return -12;
++    uint32_t slot = 0u, sid = 0u;
++    takeUnit();
++    int rc = decOpenBeginLocked(cfg, slot, *l);
++    if (!rc) { sid = gDecSess[slot]->sid; gDecSess[slot]->apart = true; }
++    giveUnit();
++    if (!rc) {
++        rc = decFillApart(slot, sid, *l);
++        DecLeft *left = decNew<DecLeft>();
++        takeUnit();
++        if (gDecSess[slot]->sid != sid || !gDecSess[slot]->active) rc = -22;    /* everything was ended meanwhile */
++        else if (rc) decCloseLocked(slot, left);
++        else rc = decOpenFinishLocked(slot, left);
++        giveUnit();
++        decDelete(left);
++    }
++    if (!rc) outSlot = slot;
++    decDelete(l);
+     return rc;
+ }
+ 
+ static inline int apiDecSubmitAu(uint32_t slot, const uint8_t *au, uint32_t len, uint64_t token)
+ {
+-    initLock();
+-    IOLockLock(gVpu.lock);
++    takeUnit();
+     int rc = decSubmitAuLocked(slot, au, len, token);
+-    IOLockUnlock(gVpu.lock);
++    giveUnit();
+     return rc;
+ }
+ 
+@@ -1325,19 +1470,23 @@
+     /* Upstream waits up to 20 ms for this film's next message with the lock in its hand, and nobody else gets to the unit meanwhile. Here the others
+      * go on while it waits. The more films there are in work, the longer each lets pass between two looks, so that all of them together look as often
+      * as one does. */
+-    initLock();
+     const uint64_t until = nowUs() + (timeoutMs > 20u ? timeoutMs : 20u) * 1000ULL;
+     uint32_t sid = 0u;
+     for (;;) {
+         uint32_t busy = 0u;
+-        IOLockLock(gVpu.lock);
++        bool memory = false;
++        DecDone done;
++        takeUnit();
+         /* While nobody held the lock, the film may have ended and another one may have its place: that one's pictures are not for this caller. */
+         const int rc = sid && sid != gDecSess[slot]->sid ? -22 : decPollEventLocked(slot, out, 0u);
+         if (!rc) {
+             sid = gDecSess[slot]->sid;
++            memory = gDecSess[slot]->wantsMemory;
++            done.take(gDecSess[slot]->done, gDecSess[slot]->doneCount);
+             for (uint32_t i = 0; i < kMaxDecSessions; ++i) busy += gDecSess[i] && gDecSess[i]->active && gDecSess[i]->inflightCount;
+         }
+-        IOLockUnlock(gVpu.lock);
++        giveUnit();
++        if (memory) { decBringMemory(slot); continue; }
+         if (rc || !timeoutMs || nowUs() >= until) return rc;
+         IODelay(50u * (busy ? busy : 1u));
+     }
+@@ -1346,8 +1495,7 @@
+ template <typename CopyFn>
+ static inline int apiDecConsumeRaw(uint32_t slot, uint32_t rawIdx, CopyFn copyFn)
+ {
+-    initLock();
+-    IOLockLock(gVpu.lock);
++    takeUnit();
+     int rc = -22;
+     if (slot < kMaxDecSessions && gDecSess[slot] && gDecSess[slot]->active &&
+         rawIdx < gDecSess[slot]->rawCount && gDecSess[slot]->raw[rawIdx].inConsumer) {
+@@ -1357,25 +1505,37 @@
+         rc = copyFn(rb.d.va, s.activeW, s.activeH, s.cropX, s.cropY, s.sz1.stride, s.sz1.uv_offset, s.cfg.bitDepth);
+         (void)decFinishRawLocked(slot, rawIdx);
+     }
+-    IOLockUnlock(gVpu.lock);
++    giveUnit();
+     return rc;
+ }
+ 
+ static inline int apiDecDrain(uint32_t slot, bool keepAlive)
+ {
+-    initLock();
+-    IOLockLock(gVpu.lock);
++    /* A film that has had no picture yet may still wait for its memory. */
++    const uint64_t until = nowUs() + 1000000ULL;
++    for (bool wait = true; wait;) {
++        takeUnit();
++        DecSession *s = slot < kMaxDecSessions ? gDecSess[slot] : nullptr;
++        wait = s && s->active && s->apart && !s->outputStarted && s->stage == DecStage::WaitFirstPsc && nowUs() < until;
++        if (wait) (void)decPumpOnceLocked(*s, 0u);
++        const bool memory = wait && s->wantsMemory;
++        giveUnit();
++        if (memory) decBringMemory(slot);
++        else if (wait) IODelay(50u);
++    }
++    takeUnit();
+     int rc = decDrainLocked(slot, keepAlive);
+-    IOLockUnlock(gVpu.lock);
++    giveUnit();
+     return rc;
+ }
+ 
+ static inline void apiDecClose(uint32_t slot)
+ {
+-    initLock();
+-    IOLockLock(gVpu.lock);
+-    decCloseLocked(slot);
+-    IOLockUnlock(gVpu.lock);
++    DecLeft *left = decNew<DecLeft>();
++    takeUnit();
++    decCloseLocked(slot, left);
++    giveUnit();
++    decDelete(left);
+ }
+ 
+ } /* namespace x1e_vpu33 */
