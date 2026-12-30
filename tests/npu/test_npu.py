@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: MIT
+"""The NPU: its start, its programs and their calls on a model of the chip, what the driver must keep to, and its installation."""
+from pathlib import Path
+import random
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+UPSTREAM = ROOT / "third_party/snapdragon-hackintosh/stage1-kc"
+FIRMWARE = ROOT / "build/surface-m7/npu/firmware"
+FLAGS = ["-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+sys.path.insert(0, str(ROOT / "installer"))
+import npu  # noqa: E402
+
+
+def code(path):
+    return re.sub(r"//[^\n]*|/\*.*?\*/", "", (ROOT / path).read_text(), flags=re.S)
+
+
+def image(at, room, more=b"", flags=0):
+    """An image with one piece, MORE, that takes ROOM bytes from AT on."""
+    head = 52 + 32
+    return (b"\x7fELF\1\1\1" + bytes(9) + struct.pack("<HHIIIIIHHHHHH", 2, 164, 1, at, 52, 0, flags, 52, 32, 1, 0, 0, 0)
+            + struct.pack("<8I", 1, head, at, at, len(more), room, 0x8000005, 4096) + more)
+
+
+class Model(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        """The three programs with the model, side by side."""
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.work = work = Path(folder.name)
+        parts = [UPSTREAM / f"native-display/{n}.c" for n in ("QcomMdt", "QcomRpmh", "QcomSmem", "QcomSmp2p", "QcomGlink", "X1EFastRpcCore")] + [UPSTREAM / "native-cdsp/X1ECdspCore.c"]
+        # npu-check as it is, but for the names of the functions of the system that user.cpp has in their place.
+        names = {"main": "npu_check_main", "IOServiceGetMatchingService": "fake_matching", "IOServiceOpen": "fake_open", "IOServiceClose": "fake_close", "IOObjectRelease": "fake_release",
+                 "IOConnectCallStructMethod": "fake_call", "IOConnectSetCFProperties": "fake_properties", "geteuid": "fake_root"}
+        jobs = [["clang", "-std=c11", *FLAGS, "-c", str(p), "-o", f"{work}/{p.stem}.o"] for p in parts]
+        jobs += [["clang++", "-std=c++17", *FLAGS, *(["-O2"] if t == "user" else []), "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-missing-field-initializers", "-Wno-unused-variable",
+                  "-c", str(ROOT / f"tests/npu/{t}.cpp"), "-o", f"{work}/{t}.o"] for t in ("start", "calls", "user")]
+        jobs += [["clang", "-O2", "-Wall", *(f"-D{a}={b}" for a, b in names.items()), "-c", str(ROOT / "drivers/npu/user/npu-check.c"), "-o", f"{work}/check.o"]]
+        running = [subprocess.Popen(j) for j in jobs]
+        if [r.wait() for r in running] != [0] * len(running):
+            raise RuntimeError("the model does not compile")
+        objects = [f"{work}/{p.stem}.o" for p in parts]
+        running = [subprocess.Popen(["clang++", *FLAGS, *objects, f"{work}/{t}.o", *more, "-o", f"{work}/{t}"])
+                   for t, more in (("start", []), ("calls", []), ("user", [f"{work}/check.o", "-framework", "CoreFoundation", "-framework", "IOKit"]))]
+        if [r.wait() for r in running] != [0] * 3:
+            raise RuntimeError("the model does not link")
+
+    def run_model(self, name, *args):
+        r = subprocess.run([f"{self.work}/{name}", *args], timeout=60, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        self.assertIn("PASS", r.stdout)
+
+    def test_start(self):
+        """Votes, secure world, SMMU, shared memory, link and one call, and every step failing; with the owner's firmware too where it is."""
+        real = [str(FIRMWARE / n) for n in npu.FILES]
+        self.run_model("start", *(real if all(Path(r).is_file() for r in real) else []))
+
+    def test_calls(self):
+        """Several programs and threads at once, files, caches, late answers, closing, the end of the NPU, no memory."""
+        self.run_model("calls")
+
+    def test_user(self):
+        """From npu-check with upstream's library through the driver's door to an NPU that calculates."""
+        for name in ("fastrpc_shell_unsigned_3", "libx1e_npu_skel.so"):
+            (self.work / name).write_bytes(random.Random(name).randbytes(200001))
+        self.run_model("user", str(self.work))
+
+
+class Npu(unittest.TestCase):
+    def test_order(self):
+        """Not before the system has settled, and not after a start that broke off."""
+        text = code("drivers/npu/SurfaceNpu.cpp")
+        begin = text[text.index("int SurfaceNpu::begin()"):text.index("void SurfaceNpu::refused(")]
+        order = [begin.index(w) for w in ("b.open(", "Trail::wait()", "image[0].open(", "uptimeMs() < after", ".may()", "Begin::run(", "p->can.ask(")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("after = 90000", text)
+        # One with an open link is never stopped (AdspStart.h).
+        run = text[text.index("void SurfaceNpu::run()"):text.index("IOReturn SurfaceNpu::ending(")]
+        self.assertEqual(text.count("dsp.stop()"), 1)
+        self.assertLess(run.index("!p->dsp.running"), run.index("dsp.stop()"))
+        # Programs find the door only when the NPU listens, and only root's get in.
+        self.assertEqual(text.count("registerService"), 1)
+        self.assertIn("l.run(memory.data, memoryAt, open, this)", text)
+        door = code("drivers/npu/NpuDoor.h")
+        door = door[door.index("IOReturn X1ECdspNpu::newUserClient"):]
+        self.assertLess(door.index("clientHasPrivilege(token, kIOClientPrivilegeAdministrator)"), door.index("OSTypeAlloc(X1ECdspUserClient)"))
+
+    def test_shared_rails(self):
+        """The rails that the display needs as well never lose their vote by the NPU."""
+        text = code("drivers/npu/NpuStart.h")
+        self.assertIn("rails = 3, stay = 2", text)
+        self.assertIn('i == 0 ? "cx.lvl" : i == 1 ? "mxc.lvl" : "nsp.lvl"', text)
+        self.assertIn("for (unsigned i = on ? 0 : Which::stay; i < Which::rails; ++i)", code("drivers/audio/AdspStart.h"))
+
+    def test_installation(self):
+        """The script on folders of its own instead of the system's: brings the files, notices a broken one, and takes only those away."""
+        with tempfile.TemporaryDirectory() as work:
+            work = Path(work)
+            owner, user, system = work / "owner", work / "user", work / "system"
+            owner.mkdir()
+            user.mkdir()
+            (owner / "cdsp_dtbs.elf").write_bytes(image(0x91900000, 0x1000))
+            for name in npu.SHELL:
+                (owner / name).write_bytes(image(0, 0x1000, name.encode(), 0x81))
+            (user / "libx1e_npu_skel.so").write_bytes(image(0, 0x1000, b"x", 0x73))
+            for name in npu.TOOLS:
+                shutil.copyfile("/usr/bin/true", user / name)
+                subprocess.run(["lipo", user / name, "-thin", "arm64e", "-output", user / name], check=True, capture_output=True)
+                subprocess.run(["codesign", "-f", "-s", "-", user / name], check=True, capture_output=True)
+            for wrong, says in ((image(0x8b900000, 0x1000, b"GLYMUR"), "not for this machine"), (image(0x8d900000, 0x4001000, b"GLYMUR"), "not for this machine"),
+                                (image(0x8d900000, 0x1000, b"HAMOA"), "another chip"), (b"MZ" + bytes(200), "not an image")):
+                (owner / "qccdsp8480.mbn").write_bytes(wrong)
+                with self.assertRaisesRegex(ValueError, says):
+                    npu.prepare(work, owner, user)
+            (owner / "qccdsp8480.mbn").write_bytes(image(0x8d900000, 0x4000000, b"GLYMUR"))
+            # The audio processor's library of the same name.
+            (owner / "libc++.so.1").write_bytes(image(0, 0x1000, b"", 0x79))
+            with self.assertRaisesRegex(ValueError, "generation 81"):
+                npu.prepare(work, owner, user)
+            (owner / "libc++.so.1").write_bytes(image(0, 0x1000, b"", 0x81))
+            self.assertEqual(npu.prepare(work, owner, user), 9)
+            folder = work / "npu"
+            text = (folder / "npu.sh").read_text()
+            for a, b in (("/private/var/db", f"{system}/db"), ("LOCAL=/usr/local", f"LOCAL={system}/local"), ('"$(id -u)" = 0', "0 = 0"), ("chown root:wheel", "true")):
+                self.assertIn(a, text)
+                text = text.replace(a, b)
+            (folder / "npu.sh").write_text(text)
+
+            def run(*args):
+                r = subprocess.run(["sh", folder / "npu.sh", *args], capture_output=True, text=True)
+                return r.returncode, r.stdout + r.stderr
+            self.assertEqual(run()[0], 0)
+            self.assertFalse(system.exists())
+            result, said = run("--install")
+            self.assertEqual((result, "PASS" in said), (0, True), said)
+            there = system / "db/surface-2076"
+            self.assertEqual(sorted(p.name for p in there.iterdir()), sorted(npu.FILES))
+            self.assertEqual(sorted(p.name for p in (system / "local/lib/dsp").iterdir()), sorted([*npu.SHELL, *npu.MADE]))
+            self.assertEqual(sorted(p.name for p in (system / "local/bin").iterdir()), ["npu-check", "x1e-npu-bench"])
+            self.assertEqual((system / "local/bin/npu-check").stat().st_mode & 0o777, 0o755)
+            (there / "qcadsp8480.mbn").write_bytes(b"of another driver")
+            self.assertEqual(run("--install")[1].count("the same already"), 9)
+            (folder / "qccdsp8480.mbn").write_bytes(b"x")
+            result, said = run("--install")
+            self.assertEqual((result, "did not arrive whole" in said), (1, True))
+            self.assertEqual((there / "qccdsp8480.mbn").read_bytes(), (owner / "qccdsp8480.mbn").read_bytes())
+            self.assertEqual(run("--remove")[0], 0)
+            self.assertEqual([p.name for p in there.iterdir()], ["qcadsp8480.mbn"])
+            self.assertEqual([p for p in (system / "local").rglob("*") if p.is_file()], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -122,9 +122,9 @@ class Video(unittest.TestCase):
         self.assertNotIn("DataFile", code("drivers/video/VideoEngine.h") + start)
 
     def test_secure_world(self):
-        """The calls that the kernel may make: the three images of the machine, and the video unit's three parts, word for word."""
+        """The calls that the kernel may make: the five images of the machine, and the video unit's three parts, word for word."""
         board = code("platform/HardBoard.h")
-        self.assertIn("what >> 8 == 2 && (a == 1 || a == 36 || a == 9)", board)
+        self.assertIn("what >> 8 == 2 && (a == 1 || a == 36 || a == 9 || a == 18 || a == 37)", board)
         self.assertIn("if (!image && !parts) return {-1, 0, 0, 0};", board)
         self.assertEqual(board.count("smc #0"), 1)
 

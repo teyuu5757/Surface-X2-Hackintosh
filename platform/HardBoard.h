@@ -15,7 +15,7 @@
 
 namespace surface8 {
 struct HardBoard {
-    enum Place : unsigned { Smem, Mutex, Ipcc, Rsc, CmdDb, Adsp, AdspDtb, Smmu, Lpass, Tlmm, Camera, Gcc, I2c5, Cache, CacheAll, Video, VideoCc, VideoRam, Places };
+    enum Place : unsigned { Smem, Mutex, Ipcc, Rsc, CmdDb, Adsp, AdspDtb, Smmu, Lpass, Tlmm, Camera, Gcc, I2c5, Cache, CacheAll, Video, VideoCc, VideoRam, Cdsp, CdspDtb, Places };
     enum Kind : unsigned { Look, Registers, Ram };              // RAM: reserved for another processor, written past the caches
     struct Window { uint64_t at; uint32_t bytes; Kind kind; };
     static constexpr Window windows[Places] = {
@@ -37,6 +37,8 @@ struct HardBoard {
         {0x0aa00000, 0xf0000, Registers},       // the video unit, its clocks, and what is reserved for its firmware
         {0x0aaf0000, 0x10000, Registers},
         {0x92900000, 0xc00000, Ram},
+        {0x8d900000, 0x4000000, Ram},           // the NPU's processor and its device tree
+        {0x91900000, 0x80000, Ram},
     };
     struct Memory { volatile uint8_t *data = nullptr; uint64_t at = 0; uint32_t bytes = 0; };
     struct Answer { int64_t x0; uint64_t x1, x2, x3; bool fine() const { return !x0 && !x1; } };
@@ -56,15 +58,7 @@ struct HardBoard {
     bool open(unsigned which, uint32_t bytes)
     {
         if (!platform.find(5) || !(shared = platform.shared())) return false;
-        for (unsigned i = 0; i < Places; ++i) if (which >> i & 1) {
-            const Window &w = windows[i];
-            auto *d = IOMemoryDescriptor::withPhysicalAddress(w.at, w.bytes, w.kind == Look ? kIODirectionIn : kIODirectionInOut);
-            if (!d) return false;
-            map[i] = d->createMappingInTask(kernel_task, 0, kIOMapAnywhere | (w.kind == Ram ? kIOMapWriteCombineCache : kIOMapInhibitCache) | (w.kind == Look ? kIOMapReadOnly : 0));
-            d->release();
-            if (!map[i] || map[i]->getLength() < w.bytes) return false;
-            base[i] = reinterpret_cast<volatile uint8_t *>(map[i]->getVirtualAddress());
-        }
+        for (unsigned i = 0; i < Places; ++i) if (which >> i & 1 && !show(Place(i))) return false;
         arena = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
             IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous) | IOOptionBits(kIOMapWriteCombineCache), bytes, 0xfffffff000ULL & ~uint64_t(16383));
         IOByteCount run = 0;
@@ -73,16 +67,18 @@ struct HardBoard {
         roomBytes = bytes;
         return true;
     }
-    // What belongs to the secure world while a firmware runs in it may have no place here meanwhile: the processor reads ahead wherever it may, and there
-    // it may not. (iris_firmware.c: memremap only while the firmware is brought.)
+    // One place, and away with it again. What belongs to the secure world while a firmware runs in it may have no place here meanwhile: the processor
+    // reads ahead wherever it may, and there it may not (iris_firmware.c: memremap only while the firmware is brought). And the NPU's 64 MiB are too
+    // much of the kernel's addresses for something that is written once (27.3-0.3.5).
     bool show(Place p)
     {
         const Window &w = windows[p];
         if (map[p]) return true;
-        auto *d = IOMemoryDescriptor::withPhysicalAddress(w.at, w.bytes, kIODirectionInOut);
+        auto *d = IOMemoryDescriptor::withPhysicalAddress(w.at, w.bytes, w.kind == Look ? kIODirectionIn : kIODirectionInOut);
         if (!d) return false;
-        map[p] = d->createMappingInTask(kernel_task, 0, kIOMapAnywhere | (w.kind == Ram ? kIOMapWriteCombineCache : kIOMapInhibitCache));
+        map[p] = d->createMappingInTask(kernel_task, 0, kIOMapAnywhere | (w.kind == Ram ? kIOMapWriteCombineCache : kIOMapInhibitCache) | (w.kind == Look ? kIOMapReadOnly : 0));
         d->release();
+        if (map[p] && map[p]->getLength() < w.bytes) OSSafeReleaseNULL(map[p]);
         if (map[p]) base[p] = reinterpret_cast<volatile uint8_t *>(map[p]->getVirtualAddress());
         return map[p];
     }
@@ -90,7 +86,7 @@ struct HardBoard {
     {
         __asm__ volatile("dsb sy" ::: "memory");
         base[p] = nullptr;
-        if (map[p]) { map[p]->release(); map[p] = nullptr; }
+        OSSafeReleaseNULL(map[p]);
     }
     bool within(Place p, uint32_t at) { if (base[p] && !(at % 4) && at <= windows[p].bytes - 4) return true; ++outside; return false; }
     volatile uint8_t *at(Place p) { return base[p]; }
@@ -136,11 +132,11 @@ struct HardBoard {
             IOSleep(1);
         }
     }
-    // Only for loading the audio processor (1), its device tree (36) and the video unit (9), and for the three parts of the video unit's addresses
+    // Only for loading the audio processor (1), its device tree (36), the video unit (9), the NPU's processor (18) and its device tree (37), and for the three parts of the video unit's addresses
     // (iris_glymur_tz_cp_config: its firmware, the protected ones, which nobody here uses, and all others). x0 = 1: to be called again, its session in x6 (Linux's qcom_scm-smc.c).
     Answer call(uint32_t what, uint32_t kinds, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0, uint64_t d = 0)
     {
-        const bool image = what >> 8 == 2 && (a == 1 || a == 36 || a == 9);
+        const bool image = what >> 8 == 2 && (a == 1 || a == 36 || a == 9 || a == 18 || a == 37);
         const bool parts = what == 0xc08 && !b && ((a == 0 && !c && d == 0x1000000) || (a == 1 && c == 0x1000000 && d == 0x24800000) ||
                                                    (a == 5 && c == 0x25800000 && d == 0xda600000));
         if (!image && !parts) return {-1, 0, 0, 0};

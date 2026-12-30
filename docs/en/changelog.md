@@ -8,6 +8,22 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.4.2 (2026-12-31)
+
+It has not run on the Surface yet. The NPU can start, and programs can calculate on it.
+
+- **Nothing changes in daily use yet.** This is the ground floor: the system's Core ML and Live Text are not connected, and only root's programs can use it.
+- 90 seconds after the system has started, the NPU's processor (Hexagon, CDSP) is started, connected and asked once for its abilities, and then it is open to programs. Upstream's Yoga restarted by itself three times when its NPU was started right after the desktop, for a reason that was not found, so this waits a while.
+- After a start that broke off, the next one goes without the NPU. The boot argument `surface-npu=0` switches it off.
+- Programs come in by upstream's interface, so Guoguang's library, his module that calculates and his speed test work unchanged. Each program has its own space of addresses, and the NPU reaches only the memory that it was lent.
+- `npu-check` goes in six steps from the simplest to the hardest and compares every result with the processor's own.
+- The firmware comes from the owner's own Microsoft driver package, by `installer/internal/npu.sh`, and is not in this repository. Without it the NPU is not started.
+- [Linux] The places in memory, the streams, the numbers of the firmware and the rails are those of the X2's device table and Linux's drivers. The rails CX and MXC are shared with the display and stay at their highest.
+
+[host] All tests pass. The NPU of the model runs programs, asks for files, and fails at any moment.
+
+**Not known yet:** whether it starts on the Surface. The module that calculates uses a matrix instruction that Qualcomm's own library for this generation never uses, and which may not be supported.
+
 ## 27.3-0.4.1 (2026-12-31)
 
 Improvements to touch, Wi-Fi and Bluetooth, and a correction of the GPU's interrupt.
