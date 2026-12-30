@@ -229,7 +229,7 @@ These pages come from the upstream project and describe a Lenovo Yoga Slim 7x, n
 
 ## Thanks and license
 
-This project builds on [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) by sqlsec (Guoguang): many drivers here started from that project. The GPU driver comes from TurnipMetal and onepluspad-2pro-macos by [yzddmr6](https://github.com/yzddmr6).
+Special thanks to [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) by sqlsec (Guoguang). This project started from it: many drivers were first modelled on its code or adapted from it, and parts such as hardware video and the NPU still use it. The GPU driver comes from TurnipMetal and onepluspad-2pro-macos by [yzddmr6](https://github.com/yzddmr6).
 
 It also uses the work of [UniXNU](https://github.com/UniXNU), [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM), [Snapintosh](https://github.com/Snapintosh), [xnulinux](https://github.com/AFK-surf/xnulinux), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [metal2vulkan](https://github.com/steelbrain/metal2vulkan), [Apple XNU](https://github.com/apple-oss-distributions/xnu), [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro), [CyberK1911](https://github.com/CyberK1911) and [mccding](https://github.com/mccding). [`scripts/fetch-refs.sh`](scripts/fetch-refs.sh) lists the sources.
 

@@ -229,7 +229,7 @@ zsh scripts/release/tests.sh
 
 ## 致谢与许可
 
-本项目建立在 sqlsec（国光）的 [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh) 之上，这里的许多驱动都从它起步。GPU 驱动来自 [yzddmr6](https://github.com/yzddmr6) 的 TurnipMetal 和 onepluspad-2pro-macos。
+特别感谢 sqlsec（国光）的 [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-Hackintosh)。本项目从它起步，许多驱动最初参考或改写自它的代码，视频编解码和 NPU 等部分至今仍在使用。GPU 驱动来自 [yzddmr6](https://github.com/yzddmr6) 的 TurnipMetal 和 onepluspad-2pro-macos。
 
 同时使用了这些项目和作者的成果：[UniXNU](https://github.com/UniXNU)、[macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)、[Snapintosh](https://github.com/Snapintosh)、[xnulinux](https://github.com/AFK-surf/xnulinux)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa)、[metal2vulkan](https://github.com/steelbrain/metal2vulkan)、[Apple XNU](https://github.com/apple-oss-distributions/xnu)、[lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[CyberK1911](https://github.com/CyberK1911) 和 [mccding](https://github.com/mccding)。完整来源见 [`scripts/fetch-refs.sh`](scripts/fetch-refs.sh)。
 
