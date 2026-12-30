@@ -7,7 +7,8 @@
 #include "../../platform/Timeline.h"
 #include "Touch.h"
 #include "TouchPower.h"
-#include "../sensors/Rotation.h"
+#include "Gestures.h"
+#include "TouchPace.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/hid/IOHIDDeviceKeys.h>
@@ -57,12 +58,13 @@ public:
         return report->writeBytes(0, most, sizeof(most)) == sizeof(most) ? kIOReturnSuccess : kIOReturnError;
     }
     using IOHIDDevice::getReport;
-    IOReturn show(const uint8_t *bytes)
+    // US: when it happened, on the clock of the system's uptime.
+    IOReturn show(const uint8_t *bytes, uint64_t us)
     {
         auto *md = IOBufferMemoryDescriptor::withBytes(bytes, x1etouch::kReportBytes, kIODirectionOutIn);
         if (!md) return kIOReturnNoMemory;
         uint64_t ticks;
-        clock_get_uptime(&ticks);
+        nanoseconds_to_absolutetime(us * 1000, &ticks);
         auto r = handleReportWithTime(ticks, md, kIOHIDReportTypeInput, 0);
         md->release();
         return r;
@@ -114,6 +116,11 @@ struct TouchDriver {
     TouchStats stats{};
     const PlatformClient *log = nullptr;    // for the journal
     LogPace pace{};
+    TouchPace looks{};
+    Touches::Point begun{};                 // the first finger since the panel was last untouched, and when it came
+    uint64_t begunAt = 0;
+    bool touched = false;
+    unsigned late = 0;                      // fingers at the right edge that the system heard of a little later
     SurfaceTouchScreen *screen = nullptr;
     IONotifier *above = nullptr;
     unsigned savedPads[2]{}, pinMask = 0;
@@ -142,7 +149,7 @@ struct TouchDriver {
     void snapshot()
     {
         stats.known = power.known;
-        stats.active = gestures.slider.active || pressed;
+        stats.active = touched || pressed;
         stats.before = power.before;
         stats.raised = power.raised;
         stats.state = hid.state;
@@ -198,13 +205,25 @@ struct TouchDriver {
                      s.dlen, s.maxInput, s.reports, s.errors, s.nacks);
         log.line("Surface M61 input contacts=%u lifts=%u sent=%u refused=%u lost=%u zones=%x turns=%u target=%u applied=%u\n",
                      s.contacts, s.lifts, s.sent, s.refused, s.lost, s.zones, s.rotations, s.requested,
-                     unsigned(numberResource("SurfaceRotationApplied")));
+                     shown());
+        log.line("Surface M61 touchrate most=%u quick=%u slow=%u late=%u repairs=%u\n",
+                     looks.most, looks.quick, looks.slow, late, hid.stats.reinits);
+        // What the panel's own description has besides fingers. PLACES: of its fingers, those with a bit for "not a palm".
+        unsigned kinds[5]{}, places = 0;
+        for (unsigned i = 0; i < hid.rinfo.napps && i < HID_RDESC_MAX_APPS; ++i) {
+            const auto &a = hid.rinfo.apps[i];
+            if (a.page == 0x0d) ++kinds[a.usage == 4 ? 0 : a.usage == 2 ? 1 : a.usage == 5 ? 2 : 3];
+            else ++kinds[4];
+        }
+        for (unsigned i = 0; i < finger.fingers; ++i) places += finger.every[i].sure.width != 0;
+        log.line("Surface M61 touchkinds screens=%u pens=%u trackpads=%u digitizers=%u others=%u places=%u unsure=%u\n",
+                     kinds[0], kinds[1], kinds[2], kinds[3], kinds[4], places, now.unsure);
     }
     // What the router made of the contacts, to macOS. The counts go by fingers.
-    void hand()
+    void hand(uint64_t us)
     {
         for (unsigned i = 0; i < out.count; ++i) {
-            if (screen->show(out.report[i]) == kIOReturnSuccess) ++stats.sent;
+            if (screen->show(out.report[i], us) == kIOReturnSuccess) ++stats.sent;
             else ++stats.refused;
         }
         stats.contacts = router.downs;
@@ -215,31 +234,44 @@ struct TouchDriver {
     void release()
     {
         x1etouch::cancelAll(router, out);
-        hand();
+        hand(nowUs(nullptr));
     }
     static bool request(const char *what, unsigned value)
     {
         auto *r = IOService::getResourceService();
         return r && r->setProperty(what, value, 32);
     }
+    // The picture's quarter turns, from the program that turns it (drivers/sensors/MotionDevice.h).
+    static unsigned shown() { return unsigned(numberResource("SurfaceRotation")) / 90 & 3; }
     // True: the finger is ours, and macOS is not told.
     bool ours(uint64_t stamp)
     {
         unsigned pct = 0;
-        switch (gestures.take(now.count, now.point[0].x, now.point[0].y, stamp, pct)) {
+        switch (gestures.take(now.count, now.point[0].x, now.point[0].y, stamp, pct, shown())) {
             case Gestures::System: return false;
+            case Gestures::Late: ++late; pass(&begun, 1, begunAt); return false;
             case Gestures::Bright: if (request("SurfaceEdgeLevel", pct)) request("SurfaceEdgeSteps", ++stats.edgeSteps); break;
-            case Gestures::Turn: {
-                const unsigned turn = (unsigned(numberResource("SurfaceRotationApplied")) + 1) & 3;
-                if (request("SurfaceRotationRequest", turn)) {
-                    stats.requested = turn;
-                    ++stats.rotations;
-                }
-                break;
-            }
             case Gestures::Kept: break;
         }
         return true;
+    }
+    // In the panel's own directions, however the picture stands: the system knows that itself (Gestures::place).
+    void pass(const Touches::Point *point, unsigned count, uint64_t stamp)
+    {
+        uint8_t slot[Finger::most * x1etouch::kGoodixFingerBytes];
+        for (unsigned i = 0; i < count; ++i) {
+            const unsigned x = point[i].x, y = point[i].y;
+            if (x < 6554 || x > 26213) {
+                if (y < 6554 || y > 26213) stats.zones |= 1u << ((x > 26213) | (unsigned(y > 26213) << 1));
+            }
+            uint8_t *s = slot + i * x1etouch::kGoodixFingerBytes;
+            s[0] = 1;
+            s[1] = uint8_t(point[i].number);
+            s[2] = uint8_t(x); s[3] = uint8_t(x >> 8);
+            s[4] = uint8_t(y); s[5] = uint8_t(y >> 8);
+        }
+        lastContact = nowUs(nullptr);
+        if (x1etouch::updateSlots(router, slot, count, touchAxes, out)) hand(stamp);
     }
     void event(const uint8_t *p, unsigned len)
     {
@@ -252,25 +284,9 @@ struct TouchDriver {
         }
         if (got != Touches::Whole) return;
         const uint64_t stamp = nowUs(nullptr);
-        if (ours(stamp)) return;
-        // The picture is turned here, not by macOS: the places go back to the desktop's.
-        const unsigned turn = unsigned(numberResource("SurfaceRotationApplied")) & 3;
-        uint8_t slot[Finger::most * x1etouch::kGoodixFingerBytes];
-        unsigned n = 0;
-        for (unsigned i = 0; i < now.count; ++i) {
-            unsigned x = now.point[i].x, y = now.point[i].y;
-            if (!Rotation::inverse(turn, x, y)) continue;   // on the black margin
-            if (x < 6554 || x > 26213) {
-                if (y < 6554 || y > 26213) stats.zones |= 1u << ((x > 26213) | (unsigned(y > 26213) << 1));
-            }
-            uint8_t *s = slot + n++ * x1etouch::kGoodixFingerBytes;
-            s[0] = 1;
-            s[1] = uint8_t(now.point[i].number);
-            s[2] = uint8_t(x); s[3] = uint8_t(x >> 8);
-            s[4] = uint8_t(y); s[5] = uint8_t(y >> 8);
-        }
-        lastContact = stamp;
-        if (x1etouch::updateSlots(router, slot, n, touchAxes, out)) hand();
+        if (now.count && !touched) { begun = now.point[0]; begunAt = stamp; }
+        touched = now.count != 0;
+        if (!ours(stamp)) pass(now.point, now.count, stamp);
     }
     static void deliver(void *ctx, const uint8_t *p, uint32_t n)
     {
@@ -338,7 +354,7 @@ struct TouchDriver {
         if (stats.result) return false;
         i2c_hid_config cfg{};
         i2c_hid_default_config(&cfg, 0x16, 1);
-        cfg.poll_us = 8000; cfg.max_reinit = 1; cfg.max_reads_per_tick = 2;
+        cfg.poll_us = TouchPace::idle; cfg.max_reinit = 3; cfg.max_reads_per_tick = 2;
         if (i2c_hid_begin(&hid, &bus, &cfg, deliver, this)) return false;
         i2c_hid_set_attention(&hid, attention, this);
         stats.stage = 6;
@@ -401,7 +417,14 @@ struct TouchDriver {
                 if (pressed && screen && (hid.state != I2C_HID_S_RUNNING || nowUs(nullptr) - lastContact > 10000000)) {
                     release(); ++stats.lost;
                 }
-                if (pace.due(nowUs(nullptr))) { snapshot(); report(); }
+                const uint64_t at = nowUs(nullptr);
+                if (hid.state == I2C_HID_S_RUNNING) {
+                    const unsigned pause = looks.next(at, hid.stats.reports);
+                    if (us == TouchPace::idle) us = pause;
+                    if (looks.healed(at, hid.stats.transfer_errors)) hid.reinits = 0;
+                    if (screen && gestures.due(at)) { ++late; pass(&begun, 1, begunAt); pass(now.point, now.count, at); }
+                }
+                if (pace.due(at)) { snapshot(); report(); }
                 waitUs(nullptr, us ? us : 1000);
             }
             if (hid.state == I2C_HID_S_FAILED) stats.stage = 10;

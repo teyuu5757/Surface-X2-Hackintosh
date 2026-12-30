@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: MIT
+"""What macOS hears of a finger, how often the panel is looked at, and the lines about it."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT / "diagnostics"))
+import report
+
+
+class Touch(unittest.TestCase):
+    def build(self, name, folder=None):
+        with tempfile.TemporaryDirectory() as scratch:
+            test = Path(scratch) / name
+            extra = ["-I", str(folder)] if folder else []
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=all", *extra, HERE / (name + ".cpp"), "-o", test], check=True)
+            subprocess.run([test], check=True, timeout=60)
+
+    def test_gestures(self):
+        """The driver's own code between the panel's report and the system's."""
+        text = (ROOT / "drivers/touch/TouchDriver.h").read_text()
+        ours = text[text.index("    // True: the finger is ours"):text.index("    void event(const uint8_t *p, unsigned len)")]
+        moved = text[text.index("        const uint64_t stamp = nowUs(nullptr);\n        if (now.count && !touched)"):]
+        moved = moved[:moved.index("\n    }\n")]
+        idle, = re.findall(r"if \(screen && (gestures\.due\(at\)\) \{.*\})", text)
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "touch_driver.inc").write_text(
+                ours + "    void moved()\n    {\n" + moved + "\n    }\n    void idle(uint64_t at)\n    {\n        if (" + idle + "\n    }\n")
+            self.build("gestures", folder)
+
+    def test_pace(self):
+        self.build("pace")
+
+    def test_repairs(self):
+        text = (ROOT / "drivers/touch/TouchDriver.h").read_text()
+        self.assertIn("cfg.max_reinit = 3;", text)
+        self.assertIn("if (looks.healed(at, hid.stats.transfer_errors)) hid.reinits = 0;", text)
+        step = (ROOT / "drivers/touch/i2c-hid/i2c-hid.c").read_text()
+        self.assertIn("if (++d->reinits > d->cfg.max_reinit)", step)
+
+    def test_journal(self):
+        rate = "touchrate most=118 quick=900 slow=4000 late=3 repairs=0"
+        self.assertEqual(report.decode("Surface M61 " + rate)[1]["most"], 118)
+        kinds = "touchkinds screens=1 pens=1 trackpads=0 digitizers=1 others=3 places=5 unsure=0"
+        row = report.decode("Surface M61 " + kinds)[1]
+        self.assertEqual((row["pen"], row["marks_palms"]), (True, True))
+        self.assertIsNone(report.decode("Surface M61 " + kinds.replace("places=5", "places=11")))
+
+
+if __name__ == "__main__":
+    unittest.main()

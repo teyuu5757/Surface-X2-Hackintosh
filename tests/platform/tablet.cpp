@@ -2,7 +2,6 @@
 #include "../../drivers/display/Panel.h"
 #include "../../drivers/touch/Touch.h"
 #include "../../drivers/touch/TouchPower.h"
-#include "../../drivers/sensors/Rotation.h"
 #include "../../drivers/touch/i2c-hid/touch-native.h"
 #include "../../drivers/wifi/Radio.h"
 #include "../../drivers/bluetooth/Bluetooth.h"
@@ -143,16 +142,6 @@ static void surfaceContact()
         r[1]=r[12]=0;
         assert(f.point(r,sizeof(r),down,x,y) && !down);
     }
-    EdgeSlider edge;
-    unsigned pct;
-    assert(!edge.feed(true,200,15000,pct));
-    assert(!edge.feed(true,32767,15000,pct));
-    assert(!edge.feed(false,0,0,pct));
-    assert(edge.feed(true,32760,16000,pct) && !pct);
-    assert(edge.feed(true,32600,16500,pct) && !pct);
-    assert(edge.feed(true,32600,0,pct) && pct==90);
-    assert(edge.feed(true,32600,32767,pct) && pct==15);
-    assert(edge.feed(false,0,0,pct) && !pct);
 }
 static void motion()
 {
@@ -215,20 +204,6 @@ static void digitizer()
             if (f.parse(altered,sizeof(altered))) f.point(r,sizeof(r),down,x,y);
         }
     }
-    Rotation g{};
-    assert(g.gesture(true,0,0,0)==Rotation::Ignore && g.gesture(false,0,0,9)==Rotation::Ignore);
-    assert(g.gesture(true,2000,0,0)==Rotation::Pointer && g.gesture(false,0,0,2)==Rotation::Pointer);
-    for (unsigned t = 1; t <= 4; ++t) {
-        assert(g.gesture(true,100,100,100)==Rotation::Ignore);
-        assert(g.gesture(false,0,0,4000100)==Rotation::Rotate && g.turn == t%4);
-    }
-    x = 0; y = 1;
-    assert(!Rotation::inverse(1,x,y));
-    x = 7282; y = 32767;
-    assert(Rotation::inverse(1,x,y) && x == 32767 && y == 32767);
-    assert(Rotation::inverse(2,x,y) && !x && !y);
-    x = 25485;
-    assert(Rotation::inverse(3,x,y) && x == 32767 && y == 32767);
 }
 
 // 27.3-0.0.8: a panel as the Surface's (its report: 61 bytes, X at bit 24 and Y at bit 56 of a finger's place, the number of
@@ -298,15 +273,6 @@ static void fingers()
         auto e=d;e[i]=uint8_t(v);Finger g{};Touches u{};
         if (g.parse(e.data(),e.size(),67)) {assert(g.fingers<=10);r=report({{1,9,9,true}},1);u.feed(g,r.data(),61);assert(u.count<=10);}
     }
-    // Whose finger it is.
-    Gestures g{};unsigned pct;
-    assert(g.take(1,9000,9000,0,pct)==Gestures::System && g.take(2,9000,9000,1,pct)==Gestures::System && g.take(1,32760,16000,2,pct)==Gestures::System);
-    assert(g.take(0,0,0,3,pct)==Gestures::System);
-    assert(g.take(1,32760,16000,4,pct)==Gestures::Kept && g.take(1,32600,0,5,pct)==Gestures::Bright && pct==90);
-    assert(g.take(2,32600,32767,6,pct)==Gestures::Bright && pct==15 && g.take(0,0,0,7,pct)==Gestures::Kept);
-    assert(g.take(1,100,100,1000,pct)==Gestures::Kept && g.take(0,0,0,4001000,pct)==Gestures::Turn);
-    assert(g.take(1,100,100,5000000,pct)==Gestures::Kept && g.take(1,2000,100,5000001,pct)==Gestures::System && g.take(0,0,0,5000002,pct)==Gestures::System);
-    assert(g.take(2,100,100,6000000,pct)==Gestures::System && g.take(0,0,0,6000001,pct)==Gestures::System);
 }
 
 static void scanout()

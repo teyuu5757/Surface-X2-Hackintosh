@@ -135,6 +135,8 @@ FIELDS = {
     "panel": "stage clocks caps mode level maximum writes intr",
     "screen": "given shown refused outs faults strange",
     "touchpower": "known before raised",
+    "touchrate": "most quick slow late repairs",
+    "touchkinds": "screens pens trackpads digitizers others places unsure",
     "touch": "stage clocks fw cfg scl pads gpio result state failure dlen maxin reports errors nacks",
     "input": "contacts lifts sent refused lost zones turns target applied",
     "temp": "scan mask channel raw decic error",
@@ -791,6 +793,10 @@ def decode(message):
             return None
         row["step"] = PANEL[row["stage"]]
         row["change_verified"] = row["stage"] == 11 and row["writes"] > 0
+    elif tag == "touchkinds":
+        if row["places"] > 10 or sum(row[k] for k in ("screens", "pens", "trackpads", "digitizers", "others")) > 16:
+            return None
+        row.update(pen=bool(row["pens"]), marks_palms=bool(row["places"]))
     elif tag == "touchpower":
         if row["known"] > 3 or (row["before"] | row["raised"]) & ~row["known"]:
             return None

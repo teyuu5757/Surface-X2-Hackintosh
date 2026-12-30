@@ -23,7 +23,7 @@ struct Finger {
     unsigned contactReport = 0;
     // 27.3-0.0.8: all fingers of the report, not the first alone.
     static constexpr unsigned most = 10;
-    struct Contact { Field tip, number, x, y; } every[most + 1]{};    // the last: no room for it
+    struct Contact { Field tip, number, x, y, sure; } every[most + 1]{};    // the last: no room for it
     unsigned fingers = 0;
     bool usable = false;
 
@@ -123,12 +123,14 @@ struct Finger {
                             if (one && g.id == from) {
                                 Contact &c = every[fingers];
                                 Field *f = usage[j] == 0xd0042 ? &c.tip : usage[j] == 0xd0051 ? &c.number :
-                                           usage[j] == 0x10030 ? &c.x : usage[j] == 0x10031 ? &c.y : nullptr;
+                                           usage[j] == 0x10030 ? &c.x : usage[j] == 0x10031 ? &c.y :
+                                           usage[j] == 0xd0047 ? &c.sure : nullptr;     // Confidence: 0 for a palm
                                 const bool axis = !g.lo && g.hi && g.hi < (1u << g.size);
-                                if (f && !f->width && (f == &c.tip ? g.size == 1 : f == &c.number || axis)) {
+                                const bool bit = f == &c.tip || f == &c.sure;
+                                if (f && !f->width && (bit ? g.size == 1 : f == &c.number || axis)) {
                                     f->offset = pos[g.id] + g.size * j;
                                     f->width = g.size;
-                                    f->maximum = f == &c.tip ? 1 : f == &c.number ? (1u << g.size) - 1 : g.hi;
+                                    f->maximum = bit ? 1 : f == &c.number ? (1u << g.size) - 1 : g.hi;
                                 }
                             }
                             if (!finger) continue;
@@ -193,6 +195,7 @@ struct Touches {
     struct Point { unsigned number, x, y; } point[Finger::most]{};
     unsigned count = 0;     // that touch the panel
     unsigned want = 0, have = 0;
+    unsigned unsure = 0;    // contacts that the panel itself did not take for fingers; only counted so far
     enum Result { Bad, More, Whole };
     Result feed(const Finger &f, const uint8_t *p, unsigned n)
     {
@@ -215,6 +218,7 @@ struct Touches {
             if (!c.tip.value(p, n, tip)) return drop();
             if (!tip) continue;
             if (!c.number.value(p, n, number) || !c.x.value(p, n, a) || !c.y.value(p, n, b)) return drop();
+            if (unsigned sure = 0; c.sure.value(p, n, sure) && !sure) ++unsure;
             point[count++] = {number, (a * 32767 + c.x.maximum / 2) / c.x.maximum, (b * 32767 + c.y.maximum / 2) / c.y.maximum};
         }
         return have < want ? More : Whole;

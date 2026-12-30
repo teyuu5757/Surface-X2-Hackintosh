@@ -176,8 +176,8 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/bluetooth", "SurfaceBluetooth.cpp BluetoothIdentity.h Bluetooth.h BluetoothDriver.h BluetoothService.h BluetoothDiscovery.h BluetoothSpeed.h BluetoothLine.h "
             "X1EBtTty.c X1EBtTty.h X1EBtH4.c X1EBtH4.h")
         add("drivers/display", "SurfacePanel.cpp SurfacePanel.h DisplayStats.h Panel.h PanelDriver.h DisplayMap.h X1EBacklight.h X1EEdpAux.h PanelColor.h X1EDpuPcc.h")
-        add("drivers/sensors", "Rotation.h Sensor.h Motion.h MotionDriver.h X1EAdspSurvey.h")
-        add("drivers/touch", "SurfaceTouch.cpp Touch.h TouchPower.h TouchDriver.h")
+        add("drivers/sensors", "Sensor.h Motion.h MotionDriver.h X1EAdspSurvey.h")
+        add("drivers/touch", "SurfaceTouch.cpp Touch.h Gestures.h TouchPace.h TouchPower.h TouchDriver.h")
         add("drivers/touch/i2c-hid", "include/IOKit/hid/IOHIDPrivateKeys.h geni-i2c.c geni-i2c.h "
             "hid-rdesc.c hid-rdesc.h i2c-hid.c i2c-hid.h touch-native.h")
         add("drivers/wifi", "SurfaceRadio.cpp Radio.h WifiBoot.h WifiRange.h WifiBoard.h WifiSmmu.h WifiPrivate.h WifiMhi.h MhiPort.h "
