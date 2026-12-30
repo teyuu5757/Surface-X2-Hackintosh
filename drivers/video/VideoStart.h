@@ -26,6 +26,10 @@ template<class IO> struct VideoTable {
     uint64_t at;
     unsigned pages, used = 1;
     Stream stream;
+    // Where the last entry was: the next one is nearly always in the same 2 MiB. The way there is four reads past the caches, and a film in 4K has
+    // some 50000 pages: to take them out took 75 ms (27.3-0.5.4, measured). A table once made stays where it is.
+    uint32_t near = ~0u;
+    volatile uint64_t *leaf = nullptr;
 
     VideoTable(IO &board, volatile uint64_t *memory, uint64_t where, unsigned count)
         : io(board), tables(memory), at(where), pages(count), stream(board, memory, where, 1) {}
@@ -33,10 +37,14 @@ template<class IO> struct VideoTable {
     bool put(uint32_t from, uint64_t to, bool present = true)
     {
         if (from % page || to % page || from < first || from >= end || to >> 40) return false;
-        volatile uint64_t *last = next(tables + (from >> 30));
-        if (last) last = next(last + (from >> 21 & 511));
-        if (!last) return false;
-        last[from >> 12 & 511] = present ? to | 0xc00 | 0x40 | 3u << 8 | Stream::Cached << 2 | 3 : 0;
+        if (from >> 21 != near) {
+            volatile uint64_t *last = next(tables + (from >> 30));
+            if (last) last = next(last + (from >> 21 & 511));
+            if (!last) return false;
+            leaf = last;
+            near = from >> 21;
+        }
+        leaf[from >> 12 & 511] = present ? to | 0xc00 | 0x40 | 3u << 8 | Stream::Cached << 2 | 3 : 0;
         return true;
     }
     bool forget()
@@ -46,7 +54,8 @@ template<class IO> struct VideoTable {
         if (!stream.bank) return true;
         io.set(b + 0x618, 0);
         io.set(b + 0x7f0, 0);
-        for (unsigned i = 0; i < 1000; ++i) { if (!(io.get(b + 0x7f4) & 1)) return true; io.pause(1); }
+        // It has forgotten within some microseconds, and even the shortest pause puts the thread to sleep: at first it only looks.
+        for (unsigned i = 0; i < 1064; ++i) { if (!(io.get(b + 0x7f4) & 1)) return true; if (i >= 64) io.pause(1); }
         return false;
     }
 private:

@@ -8,6 +8,53 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.5.5 (2026-12-31)
+
+- **A film's memory is entered and taken out faster.** A film in 4K has some 50,000 pages in the video unit's table of addresses. For each of them the way was looked up from the top, with four reads past the caches, so that closing a film had the lock for 75 ms. Now the driver remembers where it is and writes each page once.
+
+**Results on the Surface**
+
+[measured] A film in 1080p at 30 pictures a second, while every half second a large one is opened, decodes ten pictures and is closed:
+
+| | 0.5.2 | 0.5.3 | 0.5.4 | 0.5.5 |
+| --- | --- | --- | --- | --- |
+| Pictures more than one picture's time late, of 240 | 97 | 30 | 17 | 0 |
+| Longest wait | 205 ms | 98 ms | 83 ms | 18 ms |
+| First picture of a new film in 4K | 190–214 ms | 130–133 ms | 143–183 ms | 32–47 ms |
+
+- [measured] 18 films up to 8K are the same picture by picture. Stopping in the middle and going on, encoding, and eight films at once work.
+- [measured] Sound, the GPU and the NPU start as they should, text is recognised, and nothing crashed.
+- Apple's pages in Safari have not been compared yet, and nobody has judged the new brightness by eye.
+
+## 27.3-0.5.4 (2026-12-31)
+
+- **New steps for the brightness slider.** There are 17 from 2 to 600 nits with 140 in the middle, each a little larger than the one before, so that they look alike. There used to be a bend in the middle: every step below it doubled the light, and every step above it added a third. The least is 2 nits instead of 5, close to Windows.
+- **Other films no longer wait for one that is opened or closed.** 0.5.3 solved this only for the memory. When the driver asked the firmware to open, finish or close a film, it still had the video unit's lock until the answer came, up to 446 ms with 8K. Now the lock is free while it waits.
+
+**Results on the Surface**
+
+- [measured] The system uses our 17 steps. Whether they look alike has not been judged by eye yet.
+- [measured] In the same test with films, 17 pictures were late instead of 30. Most of those come when a film is closed; see 27.3-0.5.5 for the reason and the cure.
+
+## 27.3-0.5.3 (2026-12-31)
+
+- **The brightness goes by what was measured.** By the light sensor of a MacBook, the panel's light is not in proportion to its level. All levels but the highest were darker than the system had asked for; with the slider in the middle it was about a third. Now the measured curve is used.
+- **Automatic brightness no longer lowers the slider's upper end.** With automatic brightness on and a room that is not bright, a full slider gave only 300 nits on battery and 400 on mains.
+- **A film that begins takes less of the video unit's time.** Its memory, some ten to some hundred MB, is made and given back without the lock and by four threads. In the background service every film is opened by its own thread.
+
+**Results on the Surface**
+
+- [measured] The upper end is 600 nits, the levels follow the curve, and there were no write errors. It was not measured with the sensor again, nor compared with Windows side by side.
+- [measured] A film in 1080p at 30 pictures a second, while a large one is opened every half second:
+
+| | 0.5.2 | 0.5.3 |
+| --- | --- | --- |
+| Pictures more than one picture's time late, of 240 | 97 | 30 |
+| Longest wait | 205 ms | 98 ms |
+| First picture of a new film in 4K | 190–214 ms | 130–133 ms |
+
+- [measured] The films are the same as before, picture by picture. Two AV1 films in 8K with single pictures of about 3.5 MB still do not play, as before.
+
 ## 27.3-0.5.2 (2026-12-31)
 
 - Models that were used in the first 90 seconds go to the NPU as soon as it is ready. Before, that could take another 5 minutes.

@@ -164,6 +164,8 @@ struct EngineState {
     /* For the journal, since its last line: how long one had the lock at most, how often a film's memory was made, and how long that took. */
     uint64_t          heldFrom = 0u;
     uint32_t          heldMost = 0u;
+    char              heldBy = '-', heldMostBy = '-';   /* o: opens a film, f: enters its memory, m: gets its pictures' memory, s: hands in, p: asks for a picture, */
+                                                        /* c: copies one, d: finishes, e: ends, w: any of them again after it has waited */
     uint32_t          madeCount = 0u, madeMost = 0u;
     uint8_t           sampleHdr[24] = {};
     char              fwVersion[96] = {};
@@ -1304,16 +1306,22 @@ static inline void initLock()
 {
     if (!gVpu.lock) gVpu.lock = IOLockAlloc();
 }
-static inline void takeUnit()
+static uint32_t gWaiting;                       /* how many wait for the lock */
+static inline void takeUnit(char who)
 {
     initLock();
+    __atomic_add_fetch(&gWaiting, 1u, __ATOMIC_RELAXED);
     IOLockLock(gVpu.lock);
+    __atomic_sub_fetch(&gWaiting, 1u, __ATOMIC_RELAXED);
     gVpu.heldFrom = nowUs();
+    gVpu.heldBy = who;
 }
+/* For somebody who takes the lock many times in a row: it is his again at once, for he runs, and those who wait have to be woken first. Without the lock. */
+static inline void letOthers() { for (unsigned i = 0; i < 100u && __atomic_load_n(&gWaiting, __ATOMIC_RELAXED); ++i) IODelay(5u); }
 static inline void giveUnit()
 {
     const uint32_t us = static_cast<uint32_t>(nowUs() - gVpu.heldFrom);
-    if (us > gVpu.heldMost) gVpu.heldMost = us;
+    if (us > gVpu.heldMost) { gVpu.heldMost = us; gVpu.heldMostBy = gVpu.heldBy; }
     IOLockUnlock(gVpu.lock);
 }
 
@@ -1445,13 +1453,13 @@ static inline void formatStatus(char *buf, size_t cap)
     const uint64_t f = p->encFrames;
     const uint32_t avgUs = f ? static_cast<uint32_t>(p->encTotalUs / f) : 0u;
     snprintf(buf, cap,
-             "st=%d err=%d mvs0=%uMHz ctrl=%#x sysErr=%#x rst=%u fw='%s' enc=%llu avgUs=%u lastUs=%u lastSz=%u stOk=%u dec=%llu decOk=%u encOk=%u coherent=%u held=%u made=%u,%u [%s]",
+             "st=%d err=%d mvs0=%uMHz ctrl=%#x sysErr=%#x rst=%u fw='%s' enc=%llu avgUs=%u lastUs=%u lastSz=%u stOk=%u dec=%llu decOk=%u encOk=%u coherent=%u held=%u,%c made=%u,%u [%s]",
              p->stage, p->lastErr, p->mvs0Mhz, p->ctrlStatus, p->sysErrCode,
              __atomic_load_n(&p->resetCount, __ATOMIC_RELAXED),
              p->fwVersion[0] ? p->fwVersion : "-",
              (unsigned long long)f, avgUs, p->lastEncUs, p->lastEncSz,
              p->selfTestOk, (unsigned long long)p->decFrames, p->decSelfTestOk, p->encoderGood ? 1u : 0u, p->coherent == 3u,
-             __atomic_exchange_n(&p->heldMost, 0u, __ATOMIC_RELAXED), __atomic_exchange_n(&p->madeCount, 0u, __ATOMIC_RELAXED),
+             __atomic_exchange_n(&p->heldMost, 0u, __ATOMIC_RELAXED), p->heldMostBy, __atomic_exchange_n(&p->madeCount, 0u, __ATOMIC_RELAXED),
              __atomic_exchange_n(&p->madeMost, 0u, __ATOMIC_RELAXED), p->detail);
 }
 

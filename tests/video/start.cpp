@@ -89,6 +89,13 @@ int main(int argc, char **argv)
         assert(s.pictures->put(0x40000000, two.at + 4096) && s.pictures->forget() && m.walk(0x1943, 0x40000000) == two.at + 4096 && m.walk(0x1940, 0x40000000) == one.at);
         assert(s.table->forget() && m.walk(0x1940, 0x40000000) == two.at && m.walk(0x1943, 0x40000000) == two.at + 4096);
         assert(s.table->put(0x40000000, 0, false) && s.table->forget() && !m.walk(0x1940, 0x40000000) && m.walk(0x1943, 0x40000000));
+        // From one table of 512 pages into the next and back, in and out, and what is not possible in between changes nothing.
+        for (const uint32_t o : {0x401ff000u, 0x40200000u, 0x401fe000u, 0xa0200000u, 0x40201000u}) assert(s.table->put(o, one.at + (o >> 12 & 1) * 4096) && !s.table->put(0xe0000000, one.at));
+        assert(s.table->forget());
+        for (const uint32_t o : {0x401ff000u, 0x40200000u, 0x401fe000u, 0xa0200000u, 0x40201000u}) assert(m.walk(0x1940, o) == one.at + (o >> 12 & 1) * 4096);
+        assert(!m.walk(0x1940, 0x40202000) && !m.walk(0x1940, 0xa0201000));
+        for (const uint32_t o : {0xa0200000u, 0x401ff000u, 0x40200000u, 0x401fe000u, 0x40201000u}) assert(s.table->put(o, 0, false));
+        assert(s.table->forget() && !m.walk(0x1940, 0x401ff000) && !m.walk(0x1940, 0x40200000) && !m.walk(0x1940, 0xa0200000));
         assert(!s.table->put(0x25000000, one.at) && !s.table->put(0xe0000000, one.at) && !s.table->put(0x40000800, one.at) && !s.table->put(0x40000000, one.at + 16));
         assert(!m.walk(0x1947, 0x80000000) && !m.walk(0x1000, 0x80000000));
         assert(!s.faults());

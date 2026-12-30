@@ -26,7 +26,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.5.2`, confirmed on the Surface |
+| **Current version** | `27.3-0.5.5`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -53,7 +53,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Feature | State | Details |
 | --- | --- | --- |
 | Internal display | Works | 2880 × 1920 at 120 or 60 Hz. After a second without changes it goes down to 30 Hz, and back at once when something changes. Whether dark pictures flicker has not been looked at by itself |
-| Brightness | Works | Follows the light in the room and can be adjusted by hand, up to 600 nits |
+| Brightness | Works | Follows the light in the room and can be adjusted by hand, from 2 to 600 nits |
 | Touch | Works | Several fingers, up to 122 reports a second. One finger that slides up or down along the right edge sets the brightness. Gestures with two fingers and the pen are not tested |
 | Automatic rotation | Works | The picture turns in all four directions, and the touches and the volume buttons with it. Upside down the left and right speakers change places, which has not been listened to |
 | Motion sensors | Work | Accelerometer, gyroscope, compass, gravity and orientation, for programs that can read HID sensors |

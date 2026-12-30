@@ -129,16 +129,33 @@ struct Firmware {
             std::vector<uint8_t> b(n);
             for (uint32_t i = 0; i < n; i += 4) copy(q->start_addr + 4 * ((q->read_idx + i / 4) % q->q_size), &b[i], 4);
             q->read_idx = (q->read_idx + n / 4) % q->q_size;
-            X1EHfiMsgHeader h;
-            memcpy(&h, &b[0], 32);
-            uint32_t at = 32;
-            for (uint32_t i = 0; i < h.num_packets; ++i) {
-                X1EHfiPacket p;
-                memcpy(&p, &b[at], 32);
-                assert(p.size >= 32 && at + p.size <= n);
-                take(h.session_id, p, &b[at + 32], p.size - 32);
-                at += p.size;
-            }
+            if (deaf && about(b) == deaf) late.push_back(b); else read(b);
+        }
+    }
+    // It takes its time with this session.
+    uint32_t deaf = 0;
+    std::vector<std::vector<uint8_t>> late;
+    std::map<uint32_t, unsigned> stops;         // how often each session was told to stop, for both of its ports together
+    void hear() { deaf = 0; const auto l = late; late.clear(); for (const auto &b : l) read(b); }
+    static uint32_t about(const std::vector<uint8_t> &b)
+    {
+        X1EHfiMsgHeader h;
+        X1EHfiPacket p;
+        memcpy(&h, &b[0], 32); memcpy(&p, &b[32], 32);
+        if (!h.session_id && p.type == X1E_HFI_CMD_OPEN) memcpy(&h.session_id, &b[64], 4);
+        return h.session_id;
+    }
+    void read(const std::vector<uint8_t> &b)
+    {
+        X1EHfiMsgHeader h;
+        memcpy(&h, &b[0], 32);
+        uint32_t at = 32;
+        for (uint32_t i = 0; i < h.num_packets; ++i) {
+            X1EHfiPacket p;
+            memcpy(&p, &b[at], 32);
+            assert(p.size >= 32 && at + p.size <= b.size());
+            take(h.session_id, p, &b[at + 32], p.size - 32);
+            at += p.size;
         }
     }
     void take(uint32_t s, const X1EHfiPacket &p, const uint8_t *load, uint32_t n)
@@ -157,6 +174,7 @@ struct Firmware {
         else if (p.type == X1E_HFI_CMD_CLOSE) { for (auto *h : {&held, &heldPictures}) for (auto i = h->begin(); i != h->end();) i = i->second.second[0] == s ? h->erase(i) : std::next(i); films.erase(s); ++closed; answer(s, {{p.type, good, 0, 0}}); }
         else if (p.type == X1E_HFI_CMD_START || p.type == X1E_HFI_CMD_STOP) {
             answer(s, {{p.type, good, p.port, 0}});
+            if (p.type == X1E_HFI_CMD_STOP) ++stops[s];
             if (p.type == X1E_HFI_CMD_START && p.port == X1E_HFI_PORT_RAW) { films[s].runs = true; decode(s); }
         }
         else if (p.type == X1E_HFI_CMD_DRAIN) tell(s, {{X1E_HFI_INFO_DRAIN_LAST, 0, X1E_HFI_PORT_RAW, {}}, {p.type, good, X1E_HFI_PORT_BITSTREAM, {}}});
@@ -559,7 +577,7 @@ int main()
         formatStatus(line, sizeof line);
         assert(strstr(line, " made=2,"));
         formatStatus(line, sizeof line);
-        assert(strstr(line, " held=0 made=0,0 "));
+        assert(strstr(line, " held=0,") && strstr(line, " made=0,0 "));
         apiDecClose(opened);
         // Another one is opened at the same moment and gets a place and addresses of its own (Firmware::take looks that no two share any).
         for (unsigned at : {0u, 3u, 6u}) {
@@ -689,6 +707,147 @@ int main()
         }
         IOBufferMemoryDescriptor::mapped = 0;
         gVpuPtr->coherent = 0;
+        // Nobody waits for the firmware with the lock: it takes its time with a film that is opened, finished or closed, and another one goes on.
+        {
+            static std::function<bool()> between;       // whenever somebody waits and the lock is free; true: the next time again
+            static void (*plain)(unsigned);
+            static unsigned turns, first1, lets;
+            static uint32_t again;
+            plain = passing;
+            passing = [](unsigned us) {
+                plain(us);
+                if (first1 && !--first1) gDecSess[again]->waiting = false;
+                if (lets && !--lets) gWaiting = 0;
+                if (gVpuPtr->lock->held || !between) return;
+                const auto b = between;
+                between = nullptr;
+                if (b()) between = b;
+            };
+            const auto begin = [&](unsigned what) {     // to the moment from which on the firmware says nothing
+                if (what) { first(1920, 1088, 7); assert(!apiDecOpen(cfg(1920, 1088), opened) && !hand(opened, 81) && shows(opened, 81, 1920) == 1); }
+                f.deaf = what ? gDecSess[opened]->sid : gVpuPtr->nextSid;
+            };
+            const auto act = [&](unsigned what) { return !what ? apiDecOpen(cfg(1920, 1088), opened) : what == 1 ? apiDecDrain(opened, true) : (apiDecClose(opened), 0); };
+            first(1280, 736, 5);
+            assert(!apiDecOpen(cfg(1280, 736), runs) && !hand(runs, 1) && shows(runs, 1, 1280) == 1);
+            count = 1;
+            for (unsigned what = 0; what < 3; ++what) {
+                begin(what);
+                turns = 0;
+                formatStatus(line, sizeof line);
+                between = [&] {
+                    DecFrameEvent e{};
+                    ++count;
+                    assert(!hand(runs, count) && shows(runs, count, 1280) == 1);
+                    if (what == 1) assert(hand(opened, 82) == -11);
+                    if (what == 2) assert(hand(opened, 82) == -22 && apiDecPoll(opened, e, 1) == -22);
+                    if (++turns == 5) f.hear();
+                    return turns < 5;
+                };
+                const unsigned closes = f.closed;
+                assert(!act(what) && turns == 5 && f.closed == closes + (what == 2));
+                formatStatus(line, sizeof line);
+                unsigned most = 99999;
+                if (sscanf(strstr(line, " held="), " held=%u", &most) != 1 || most >= 50) { printf("%u: %s\n", what, line); assert(!"the lock was held"); }
+                if (what == 2) continue;
+                if (!what) first(1920, 1088, 7);
+                assert(!gDecSess[opened]->waiting && !hand(opened, 83) && shows(opened, 83, 1920) == 1);
+                apiDecClose(opened);
+            }
+            // It never answers: the film is given up as before, and its memory stays the unit's until that has been reset.
+            begin(2);
+            { const uint64_t from = clockNs; apiDecClose(opened); assert(clockNs - from > 1000000000ull && clockNs - from < 1200000000ull); }
+            assert(gDecSess[opened]->quarantined && !gDecSess[opened]->active && taken > idle);
+            f.deaf = 0; f.late.clear();         // nor has it heard anything: it is asked once more
+            apiDecClose(opened);
+            assert(!gDecSess[opened]->quarantined);
+            apiDecClose(runs);
+            assert(taken == idle);
+            // Everything is ended, or the unit is reset, while somebody waits, and another film may have the place by then: nobody touches it.
+            for (unsigned what = 0; what < 3; ++what) for (unsigned how = 0; how < 2; ++how) for (const bool other : {false, true}) {
+                watched = false;
+                begin(what);
+                turns = 0;
+                const uint32_t sid = f.deaf;
+                between = [&] {
+                    if (++turns < 3) return true;
+                    f.hear();
+                    ends[how](0);
+                    if (other) { assert(!apiDecOpen(cfg(640, 368), again)); for (const auto *d : gDecSess) assert(!d || !d->active || d->sid != sid); }
+                    return false;
+                };
+                const unsigned closes = f.closed;
+                assert(act(what) == (what == 2 ? 0 : -22) && turns == 3);
+                assert(f.closed == closes + !how && (how || f.stops[sid] == (what ? 2 : 1)));     // it was asked once, by whomever
+                if (other) {
+                    first(640, 368, 5);
+                    assert(gDecSess[again]->active && !gDecSess[again]->waiting && !gDecSess[again]->ending && !hand(again, 84) && shows(again, 84, 640) == 1);
+                    apiDecClose(again);
+                }
+                assert(taken == idle);
+                watched = true;
+            }
+            // The same in the middle of the opening, and when the first picture has come: there the firmware is asked for the stage, which this one never answers.
+            for (const bool later : {false, true}) for (unsigned how = 0; how < 2; ++how) for (const bool other : {false, true}) for (const unsigned at : {1u, 40u}) {
+                watched = false;
+                turns = 0;
+                const auto stop = [&] {
+                    if (++turns < at) return true;
+                    ends[how](0);
+                    if (other) assert(!apiDecOpen(cfg(640, 368), again));
+                    return false;
+                };
+                if (!later) between = stop;
+                const int opens = apiDecOpen(cfg(1920, 1088), opened);
+                assert(opens == (later ? 0 : -22));
+                if (later) {
+                    DecFrameEvent e{};
+                    first(1920, 1088, 7);
+                    assert(!hand(opened, 86));
+                    between = stop;
+                    assert(apiDecPoll(opened, e, 5) == -22);
+                }
+                assert(turns == at && !between);
+                if (other) {
+                    first(640, 368, 5);
+                    assert(gDecSess[again]->active && !gDecSess[again]->waiting && gDecSess[again]->stage != DecStage::Faulted && !hand(again, 87) && shows(again, 87, 640) == 1);
+                    apiDecClose(again);
+                }
+                assert(taken == idle);
+                watched = true;
+            }
+            // Two at once for one film: the second one waits until the first one has its answer.
+            for (const bool ends : {true, false}) {
+                begin(1);
+                turns = 0;
+                again = opened;
+                between = [&] {
+                    f.hear();
+                    first1 = 7;
+                    if (ends) apiDecClose(opened); else assert(!apiDecDrain(opened, true));
+                    assert(!first1);
+                    ++turns;
+                    return false;
+                };
+                assert(apiDecDrain(opened, true) == (ends ? -22 : 0) && turns == 1);
+                if (!ends) apiDecClose(opened);
+                assert(taken == idle);
+            }
+            // A film that is being closed gets no more memory.
+            first(1920, 1088, 7);
+            assert(!apiDecOpen(cfg(1920, 1088), opened) && !hand(opened, 85));
+            meanwhile = [&](unsigned i) { if (i == 3) gDecSess[opened]->ending = true; };
+            assert(shows(opened, 85, 1920) == -22);
+            for (const auto &b : gDecSess[opened]->raw) assert(!b.d.desc);
+            meanwhile = nullptr;
+            assert(gDecSess[opened]->stage != DecStage::Faulted);
+            apiDecClose(opened);
+            assert(taken == idle);
+            // Who takes the lock many times in a row lets the others go first, but does not wait for ever.
+            for (const unsigned n : {0u, 3u}) { gWaiting = n ? 1 : 0; lets = n; const uint64_t from = clockNs; letOthers(); assert(clockNs - from == 5000ull * n && !gWaiting); }
+            { gWaiting = 1; const uint64_t from = clockNs; letOthers(); assert(clockNs - from == 500000); gWaiting = 0; }
+            passing = plain;
+        }
         // Several threads make the memory.
         gPieces = [](void (*work)(void *, unsigned), void *context, unsigned n) {
             std::atomic<unsigned> next{0};
