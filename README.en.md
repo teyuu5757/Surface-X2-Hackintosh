@@ -71,7 +71,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Bluetooth | Partly | Finds nearby devices; the line to the Bluetooth chip runs at 3.2 Mbaud. Pairing is not tested |
 | USB | Partly | The startup disk and a mouse work. A keyboard is recognised but not tested further |
 
-**Not working yet:** sleep and wake, the keyboard cover and its trackpad, external displays and USB4.
+**Not working yet:** sleep and wake, the keyboard cover and its trackpad, external displays, USB4 and Live Text (recognising text in pictures).
 
 Sound, the cameras, automatic brightness and video in hardware are installed only in the macOS on the internal SSD so far, not on the external one.
 
