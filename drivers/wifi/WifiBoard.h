@@ -697,6 +697,11 @@ struct SurfaceRadio {
         r->setProperty("SurfaceWlanAirTime",s.pair(t.air,t.airMost),64);
         r->setProperty("SurfaceWlanWait",s.pair(t.wait,t.waitMost),64);
         r->setProperty("SurfaceWlanCountry",s.pair(t.country,t.spared),64);
+        char nation[3]={};
+        nw_wifi_channels_get(nullptr,0,nation);
+        gSurfaceTimes.known=surface6::WifiCountry::letter(uint8_t(nation[0]));
+        r->setProperty("SurfaceWlanNation",uint64_t(t.known&1) | (uint64_t(t.named&255)<<8) | (uint64_t(t.votes&255)<<16) |
+                       (uint64_t(t.networks&255)<<24) | (uint64_t(t.told&65535)<<32) | (uint64_t(t.later&65535)<<48),64);
         r->setProperty("SurfaceWlanRun",uint64_t(phase)|uint64_t(code)<<32,64);
         r->setProperty("SurfaceWlanScan",uint64_t(scans)|uint64_t(bss)<<32,64);
         r->setProperty("SurfaceWlanClient",uint64_t(connection)|(uint64_t(connected)<<32)|

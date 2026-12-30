@@ -756,9 +756,9 @@ bool X1EEthernet::start(IOService *provider)
         fInterface->setProperty("IO80211InterfaceRole", "Infrastructure");
     }
 #ifdef SURFACE_2076
-    // Surface k27 matches the entire property. Only the infrastructure
-    // interface has a system Wi-Fi owner. Leave AWDL at the system default.
-    if (!fIsAwdl && !fInterface->setProperty("NativeSandboxGrantProcess", surface6::wifiOwner))
+    // The Surface's kernel compares the whole property with one name. en0 has airportd as its owner, and awdl0 (AirDrop) wifip2pd,
+    // whose events come through its connection.
+    if (!fInterface->setProperty("NativeSandboxGrantProcess", fIsAwdl ? surface6::awdlOwner : surface6::wifiOwner))
         return false;
 #else
     fInterface->setProperty(

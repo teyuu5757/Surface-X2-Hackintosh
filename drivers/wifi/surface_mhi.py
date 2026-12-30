@@ -50,6 +50,39 @@ static void surface_11d_stopped(struct ath12k *ar)
 """
 
 
+# The way in for the board. What follows the firmware's own answer (ath12k_reg_11d_new_cc_event) follows this one too: the same work sends
+# the country to the firmware, and its new list of channels comes back as an event.
+NATION = """static struct ath12k *surface_country_radio;
+
+/* The access points around have named the country (WifiCountry.h). From the
+ * worker, while there is no connection.
+ */
+int surface_wifi_country(const char *code)
+{
+	struct ath12k *ar = surface_country_radio;
+	struct ath12k_base *ab = ar ? ar->ab : NULL;
+
+	if (!ab || ar->regdom_set_by_user || !ab->hw_params->current_cc_support)
+		return -ENODEV;
+	if (surface_11d_running)
+		return -EBUSY;
+
+	spin_lock_bh(&ab->base_lock);
+	ab->new_alpha2[0] = code[0];
+	ab->new_alpha2[1] = code[1];
+	spin_unlock_bh(&ab->base_lock);
+	ar->ah->regd_updated = false;
+	queue_work(ab->workqueue, &ab->update_11d_work);
+
+	/* Known now, as after a search of the firmware. */
+	surface_11d_known = true;
+	surface_11d_ended = jiffies;
+	return 0;
+}
+
+"""
+
+
 def country(text):
     def change(old, new):
         nonlocal text
@@ -59,9 +92,10 @@ def country(text):
 
     change('#include "mac.h"\n', '#include "mac.h"\n#include "MhiPort.h"\n')
     first = text.index("static void ath12k_scan_vdev_clean_work(")
-    text = text[:first] + COUNTRY + text[first:]
+    text = text[:first] + COUNTRY + NATION + text[first:]
     start = "\t\tath12k_mac_11d_scan_start(ar, arvif->vdev_id);\n"
     change(start, """\t{
+		surface_country_radio = ar;
 		if (surface_11d_wanted(n_channels, arvif->is_started)) {
 			ath12k_mac_11d_scan_start(ar, arvif->vdev_id);
 			surface_11d_running = ar->state_11d == ATH12K_11D_RUNNING;

@@ -55,6 +55,7 @@ extern "C" {
 #include "X1EWifiEthernet.h"
 #ifdef SURFACE_2076
 #include "WifiNotice.h"
+#include "WifiCountry.h"
 extern surface6::WifiScanBridge gSurfaceScans;
 extern surface6::WifiTimes gSurfaceTimes;
 #endif
@@ -795,9 +796,43 @@ bool hwSetup()
 }
 
 // ---------------------------------------------------------------- events
+#ifdef SURFACE_2076
+// For Bluetooth, which has the same 2.4 GHz.
+surface6::Shared *gShared = nullptr;
+extern "C" void surface_wifi_shares(unsigned who, unsigned on)
+{
+    if (!gShared) return;
+    if (on) __atomic_fetch_or(&gShared->air, who, __ATOMIC_RELEASE);
+    else __atomic_fetch_and(&gShared->air, ~who, __ATOMIC_RELEASE);
+}
+// Before the join, for then nothing depends on the channels yet. Three times at most, if the card does not take it.
+void learnCountry(int n)
+{
+    auto &t = gSurfaceTimes;
+    char now[3] = {};
+    nw_wifi_channels_get(nullptr, 0, now);
+    t.known = surface6::WifiCountry::letter(uint8_t(now[0]));
+    nw_wifi_status st;
+    nw_wifi_status_get(&st);
+    if (t.known || t.named >= 3 || st.state >= NW_STA_AUTH) return;
+    surface6::WifiCountry around;
+    nw_bss_info b;
+    for (int i = 0; i < n; ++i)
+        if (!nw_wifi_bss_get(i, &b)) around.add(b.ie, b.ie_len < sizeof(b.ie) ? b.ie_len : unsigned(sizeof(b.ie)));
+    char code[3] = {};
+    t.networks = around.networks;
+    t.votes = around.answer(code);
+    if (!t.votes) return;
+    t.told = unsigned(-surface_wifi_country(code));
+    if (!t.told) ++t.named;
+}
+#endif
 void evScanDone()
 {
     int n = nw_wifi_bss_count();
+#ifdef SURFACE_2076
+    learnCountry(n);
+#endif
     xlog("scan done: %d networks\n", n);
     for (int i = 0; i < n && i < 40; i++) {
         nw_bss_info b;
@@ -1533,6 +1568,11 @@ void worker(void *, wait_result_t)
 #ifdef SURFACE_2076
     // Here and not in start(): it waits for the volume with the firmware.
     if (!surfaceRadio.prepare()) return;
+    {
+        surface6::PlatformClient platform{};
+        if (platform.find(0)) gShared = platform.shared();  // it stays as long as the system runs
+        platform.close();
+    }
     gBoard.bar = const_cast<uint8_t *>(gBar.va);
 #endif
     xlog("worker: nw_wifi_start\n");
@@ -1648,6 +1688,7 @@ void worker(void *, wait_result_t)
             nextSurface=now+1000;
             surfaceRadio.snapshot(nw_wifi_stats.stage,nw_wifi_stats.last_err,nw_wifi_stats.scans,
                                   nw_wifi_stats.bss_seen,st.state,supplicant,gEthAttached);
+            surface_wifi_shares(surface6::Shared::Network, st.state == NW_STA_UP && st.freq_mhz && st.freq_mhz < 2500);
         }
 #endif
         if (supplicant != sawSupplicant) {

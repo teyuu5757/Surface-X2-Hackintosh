@@ -80,6 +80,19 @@ int main()
         assert(bus.own.r[0x18/4] == (0x100000 | 0x207800) && bus.own.r[0x40/4] == 1);
         assert(bus.r[Serial][0x48/4] == 0x41 && bus.r[Clock][0x674/4] == 384);
         assert(bus.r[Serial][0x25c/4] == 0);
+        // The numbers of x1e_geni_uart_set_baud() for 3.2 Mbaud, and back.
+        assert(bt.speed(true) && bus.r[Serial][0x48/4] == 0x11 && bus.r[Serial][0x4c/4] == 0x11);
+        assert(bus.r[Clock][0x674/4] == 64 && bus.r[Clock][0x67c/4] == (~375u & 65535) && bus.r[Clock][0x678/4] == (~(375u - 64) & 65535));
+        assert(bus.r[Serial][0x40/4] == 0x1000 && bus.r[Serial][0x630/4] == 1u << 27);
+        bt.flow(false);
+        assert(bus.r[Serial][0x25c/4] == 2 && bus.r[Serial][0x2ac/4] == 0x80000002);
+        bt.flow(true);
+        assert(!bus.r[Serial][0x25c/4] && !bus.r[Serial][0x2ac/4]);
+        assert(bt.speed(false) && bus.r[Serial][0x48/4] == 0x41 && bus.r[Clock][0x674/4] == 384);
+        bus.stuck = true;                       // a clock that does not take the change
+        assert(!bt.speed(true));
+        bus.stuck = false;
+        bus.r[Clock][0x66c/4] = 0;
         bt.release();
         assert(bus.own.r[0x18/4] == 0x100000 && bus.own.r[0x20/4] == 0x800000 && !bus.own.r[0x40/4]);
     }
@@ -101,6 +114,11 @@ int main()
         assert(port.read(b) == 1 && b == 0x55);
         bus.r[Serial][0x804/4] = 0;
         assert(port.read(b) == 0);
+        // The other engine has one speed, and none of this touches it.
+        const unsigned before = bus.writes;
+        assert(!port.speed(true));
+        port.flow(false);
+        assert(bus.writes == before);
         bus.own.r[0x20/4] |= 0x40;
         port.release();
         assert(bus.own.r[0x20/4] == 0x800040 && bus.r[Pins][0x2000/4] == 0);

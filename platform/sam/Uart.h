@@ -103,13 +103,51 @@ struct Uart {
                 masked(Clock, root + 20, 1, 0);
                 if (!cleared(Clock, root + 20, 1)) return false;
             }
-            masked(Clock, root + 8, 65535, m);
-            masked(Clock, root + 12, 65535, ~(n - m));
-            masked(Clock, root + 16, 65535, ~n);
-            masked(Clock, root + 4, 0x10371f, 0x2601);
-            if (!updateClock() || (get(Clock, root + 4) & 0x10371f) != 0x2601) return false;
+            return fraction(m, n);
         }
         return true;
+    }
+    bool fraction(unsigned m, unsigned n)
+    {
+        masked(Clock, root + 8, 65535, m);
+        masked(Clock, root + 12, 65535, ~(n - m));
+        masked(Clock, root + 16, 65535, ~n);
+        masked(Clock, root + 4, 0x10371f, 0x2601);
+        return updateClock() && (get(Clock, root + 4) & 0x10371f) == 0x2601;
+    }
+
+    // Bluetooth only, between two frames: 3.2 Mbaud, or back to 115200. As x1e_geni_uart_set_baud() of X1EGeniUart.c: 300 MHz x 64/375 =
+    // 51.2 MHz, 16 samples a bit, no further divider. What has come in and was not read yet is lost. FALSE: the engine did not follow.
+    bool speed(bool fast)
+    {
+        if (!Bluetooth || !started || !cleared(Serial, 0x40, 1)) return false;
+        for (unsigned order = 4; order >= 2; order /= 2) {          // cancel, then abort
+            if (!(get(Serial, 0x40) & 0x1000)) break;
+            set(Serial, 0x634, order);
+            (void)cleared(Serial, 0x40, 0x1000);
+        }
+        if (get(Serial, 0x40) & 0x1000) return false;
+        for (unsigned i = 0; i < 256 && (get(Serial, 0x804) & 0x1ffffff); ++i) (void)get(Serial, 0x780);
+        available = 0;
+        changed = true;
+        if (!fraction((fast ? 64 : 384) * s.divider, fast ? 375 : 15625)) return false;
+        const unsigned divide = fast ? 0x11 : 0x41;
+        set(Serial, 0x48, divide); set(Serial, 0x4c, divide);
+        set(Serial, 0x7c, 0);
+        set(Serial, 0x618, UINT32_MAX); set(Serial, 0x648, UINT32_MAX);
+        set(Serial, 0x630, 1u << 27);
+        for (unsigned i = 0; i < 500; ++i) {
+            if (get(Serial, 0x40) & 0x1000) return true;
+            bus.delay();
+        }
+        return false;
+    }
+    // While the speed changes: the other side is told to be silent, and is not asked whether it is ready.
+    void flow(bool on)
+    {
+        if (!Bluetooth || !started) return;
+        set(Serial, 0x25c, on ? 0 : 2);
+        set(Serial, 0x2ac, on ? 0 : 0x80000002);
     }
 
     // On a rejected probe release only our votes. Never reset another SE.
@@ -195,9 +233,12 @@ struct Uart {
         return false;
     }
 
-    bool send(const uint8_t *p, unsigned size)
+    // SIZE is 1 to room(). The bytes are on their way; sent() says when the last one has left, which can take long: the other side holds
+    // them up while it is busy.
+    unsigned room() const { return s.tx * 4; }
+    bool begin(const uint8_t *p, unsigned size)
     {
-        if (!started || size > s.tx * 4 || !cleared(Serial, 0x40, 1)) return false;
+        if (!started || size > room() || !cleared(Serial, 0x40, 1)) return false;
         set(Serial, 0x618, UINT32_MAX);
         set(Serial, 0x270, size);
         set(Serial, 0x600, 1u << 27);
@@ -206,15 +247,34 @@ struct Uart {
             for (unsigned j = 0; j < 4 && n < size; ++j) word |= uint32_t(p[n++]) << (8 * j);
             set(Serial, 0x700, word);
         }
+        return true;
+    }
+    bool sent() { return !(get(Serial, 0x40) & 1); }
+    bool sentWell()
+    {
+        const uint32_t err = get(Serial, 0x610) & 0x3000003e;
+        s.txErrors |= err;
+        return !err;
+    }
+    // Gives up what the other side does not take.
+    void forget()
+    {
+        for (unsigned order = 4; order >= 2; order /= 2) {
+            if (sent()) return;
+            set(Serial, 0x604, order);
+            (void)cleared(Serial, 0x40, 1);
+        }
+    }
+
+    bool send(const uint8_t *p, unsigned size)
+    {
+        if (!begin(p, size)) return false;
         // 10 wire bits/byte at 115200; a full H4 chunk takes more than 500 us.
         if (Bluetooth && size > 4) {
             unsigned remaining = size * 90;
             while (remaining-- && (get(Serial,0x40) & 1)) bus.delay();
         }
-        if (!cleared(Serial, 0x40, 1)) return false;
-        uint32_t err = get(Serial, 0x610) & 0x3000003e;
-        s.txErrors |= err;
-        return !err;
+        return cleared(Serial, 0x40, 1) && sentWell();
     }
 
     int read(uint8_t &value)

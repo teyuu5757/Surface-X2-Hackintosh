@@ -118,6 +118,10 @@ void SurfaceJournal::status()
         journal.line("Surface M61 wifiair scans=%u channels=%u air=%u longest=%u wait=%u waitmost=%u country=%u spared=%u\n",
                      unsigned(air),unsigned(air>>32),unsigned(took),unsigned(took>>32),unsigned(wait),unsigned(wait>>32),
                      unsigned(country),unsigned(country>>32));
+        const auto nation=surface6::numberResource("SurfaceWlanNation");
+        journal.line("Surface M61 wificountry learnt=%u told=%u agree=%u networks=%u error=%u later=%u\n",
+                     unsigned(nation&255),unsigned((nation>>8)&255),unsigned((nation>>16)&255),unsigned((nation>>24)&255),
+                     unsigned((nation>>32)&65535),unsigned(nation>>48));
     }
     const auto image=surface6::numberResource("SurfaceWifiImage"), usage=surface6::numberResource("SurfaceWifiUsage");
     journal.line("Surface M61 transfer segments=%u outside=%u kib=%u vector=%u peak=%u failures=%u\n",

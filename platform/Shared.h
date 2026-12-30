@@ -42,6 +42,10 @@ struct Shared {
     unsigned alone;             // 27.3-0.1.9: one driver at a time at the box for power votes and at the free entries of the other SMMU (HardBoard.h)
     unsigned disk;              // 27.3-0.2.8: requests that the internal disk was asked for (SurfaceNVMe.cpp, several threads)
 
+    // Who is on the air at 2.4 GHz besides Bluetooth: X1EWifi.cpp writes it, BluetoothDriver.h looks at it.
+    enum Air : unsigned { AirDrop = 1, Network = 2 };
+    unsigned air;
+
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
     static void store(unsigned &v, unsigned to) { __atomic_store_n(&v, to, __ATOMIC_RELEASE); }
     void power(bool ac, unsigned pct, unsigned mw, unsigned now)

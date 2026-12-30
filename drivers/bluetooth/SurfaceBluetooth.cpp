@@ -4,7 +4,9 @@
 // survey and before touch. It shares nothing with touch but clock votes, and
 // those are the platform's (platform/ClockVotes.h).
 #include <IOKit/IOLib.h>
+#include <IOKit/IOMessage.h>
 #include <IOKit/IOService.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
 #include "../../platform/Evidence.h"
@@ -24,6 +26,7 @@ public:
     void run();
 private:
     bool identify();
+    static IOReturn ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t);
     surface6::PlatformClient platform{};
     surface6::Evidence evidence{};
     surface6::BluetoothDriver<sam::Registers<true>> bluetooth{};
@@ -50,9 +53,16 @@ __attribute__((noinline)) bool SurfaceBluetooth::identify()
     auto &port = bluetooth.port;
     surface6::LocalVersion version{};
     surface6::QcaVersion qca{};
-    if (on && port.open(evidence.board) && qca.probe(port)) {
-        version.probe(port);
-        version.capabilities(port);
+    auto &speed = bluetooth.speed;
+    if (on && port.open(evidence.board)) {
+        // No answer at 115200: a start before this one may have left it at the high speed.
+        bool seen = qca.probe(port);
+        if (seen) speed.now = speed.found = speed.slow;
+        else if (speed.search(port)) seen = qca.probe(port);
+        if (seen) {
+            version.probe(port);
+            version.capabilities(port);
+        }
     }
     const auto &s = port.s;
     log.line("Surface M61 qca ver=%u bidresult=%u rom=%x patch=%x bid=%x\n",
@@ -69,8 +79,20 @@ __attribute__((noinline)) bool SurfaceBluetooth::identify()
     bool ready = surface6::Bluetooth::eligible(qca,version) && scan.prepare(port);
     log.line("Surface M61 receive identity=%u step=%u result=%u adverts=%u stopped=%u reset=%u\n",
                  scan.address,scan.step,scan.result,scan.advertisements,scan.stopped,scan.reset);
+    // Last, for a reset is part of it. A controller that stays at 115200 is as good as before.
+    if (ready) { (void)speed.raise(port); ready = speed.settle(port); }
     if (ready) surface6::btservice::set(surface6::btservice::revision, qca.patch);
     return ready;
+}
+
+// The system ends, and the controller stays powered. What starts next, Windows or this driver, expects it at 115200.
+IOReturn SurfaceBluetooth::ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t)
+{
+    if (message != kIOMessageSystemWillPowerOff && message != kIOMessageSystemWillRestart) return kIOReturnSuccess;
+    auto &b = static_cast<SurfaceBluetooth *>(self)->bluetooth;
+    __atomic_store_n(&b.leaving, 1u, __ATOMIC_RELEASE);
+    for (unsigned i = 0; i < 1500 && !b.read(b.left); ++i) IOSleep(1);
+    return kIOReturnSuccess;
 }
 
 void SurfaceBluetooth::run()
@@ -78,7 +100,11 @@ void SurfaceBluetooth::run()
     // Without the platform's driver there is no clock for the engine.
     if (platform.find(5)) evidence.read();
     bluetooth.regs.platform = bluetooth.log = &platform;
-    if (identify()) bluetooth.run(this);
+    bluetooth.shared = platform.shared();
+    if (identify()) {
+        if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceBluetooth::ending, this, nullptr);
+        bluetooth.run(this);
+    }
     bluetooth.close();
     bluetooth.report();
 }

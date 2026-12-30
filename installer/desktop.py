@@ -238,6 +238,8 @@ SAM_ARG = "surface-m61=1"
 # After a kernel panic the machine stands still for so many seconds before it restarts (kernel/patches/xnu-x1e/0002). Without this it
 # restarts at once and leaves no record, which looks like a loss of power: 27.3-0.0.22 to 27.3-0.1.1 looked for one.
 PANIC_ARG = "x1e-panic-wait=10"
+# AirDrop's interface, awdl0 (drivers/wifi/X1EWifiAwdl.cpp). Upstream starts with it as well.
+AIRDROP_ARG = "x1e-awdl=1"
 # The system comes from the internal disk (drivers/storage/SurfaceNVMe.cpp, drivers/usb/SurfaceHost.cpp).
 OWN_ARG = "surface-disk-root=1"
 
@@ -273,7 +275,7 @@ def boot_args(layout, port, *, usb_trace=False, sam=False):
     if sam:
         if port != 3 or usb_trace:
             raise ValueError("SAM requires physical storage with USB trace off")
-        return args + " " + SAM_ARG
+        return args + " " + SAM_ARG + " " + AIRDROP_ARG
     return args + (" " + USB_TRACE_ARG if usb_trace else "")
 
 

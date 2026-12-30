@@ -124,4 +124,21 @@ int main() {
         pkt[0]=4; pkt[1]=62; pkt[2]=n-3; pkt[3]=(i&1)?2:13; pkt[4]=i;
         assert(s.d.event(pkt,n,dst)<=sizeof(dst));
     }
+    {   // While AirDrop is on the same channels, upstream's limit on scans stands, and ours does not widen them again.
+        Stream t;
+        x1e_bt_h4_set_coex_enabled(&t.h,true);
+        t.d.quiet=true;
+        x1e_bt_h4_set_coex_2g(&t.h,true);
+        t.tx({1,11,32,7,1,0xe0,1,48,0,0,2});
+        const unsigned interval=t.wire[5]|t.wire[6]<<8, window=t.wire[7]|t.wire[8]<<8;
+        assert(window==16 && interval>=80 && window*5<=interval && !t.d.adjusted && t.d.spared==1);
+        // On a 2.4 GHz network alone they stay as the system wants them.
+        x1e_bt_h4_set_coex_2g(&t.h,false);
+        const std::vector<uint8_t> wanted={1,11,32,7,1,0xe0,1,48,0,0,2};
+        t.tx(wanted);
+        assert(t.wire==wanted && t.d.spared==2);
+        t.d.quiet=false;
+        t.tx(wanted);
+        assert(t.wire!=wanted && t.d.adjusted==1);
+    }
 }
