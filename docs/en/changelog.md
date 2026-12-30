@@ -12,6 +12,12 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 
 - Models that were used in the first 90 seconds go to the NPU as soon as it is ready. Before, that could take another 5 minutes.
 
+**Results on the Surface**
+
+- [measured] Text is recognised 40 seconds after a restart, by the CPU. When the NPU was ready after 90 seconds the models went to it at once; recognising takes about 360 ms then, and Live Text about 490–670 ms.
+- [measured] 20 models passed and run on the NPU, 306 calls without an error. Nothing crashed, and sound, the video unit and the GPU started as they should.
+- Not tried by hand in Preview and Photos yet.
+
 ## 27.3-0.5.1 (2026-12-31)
 
 The system recognises the neural engine, and Live Text works.
