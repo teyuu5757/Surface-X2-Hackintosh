@@ -88,6 +88,8 @@ M numbers are kept for the roadmap, milestones, Git history and tags, test recor
 - `drivers/display/SurfacePanel.cpp` handles the panel's brightness and the touch driver's requests, apart from the display's driver in the same extension.
 - Refresh rate: `drivers/display/PanelRate.h` changes between 60 and 120 Hz, and `PanelStill.h` shows a picture that stands at 30 Hz, after proving at every start that it works; `RateDriver.h` decides when.
   - Brightness: `Panel.h` writes to the panel and reads back. `X1EBacklight.h` is the service that the system sees; it also puts the panel out and lights it again, and goes on trying until it is lit.
+    - `PanelLight.h` is the light the panel gives at each level, as measured on the Surface. The two used to be taken as proportional, and every level but the highest was darker than the system had asked for: with the slider in the middle about a third of it.
+    - The service says that this display does not take part in saving energy (`energy-saving` is 0). Otherwise the system ends the slider at half of the light (on battery) or two thirds (on mains) while automatic brightness is on and the room is not bright.
   - Display off: `SurfaceScanout.h` makes the picture black and keeps the desktop, then the level goes to 0. Coming back, the picture is there before the light.
   - Colours: `SurfaceDisplay.cpp` tells the system the panel's own range of colours. `PanelColor.h` takes Night Shift's matrix, `X1EDpuPcc.h` (upstream's) converts it, and `tint` in `DisplayEngine.h` writes it to the display's hardware, which is not touched as long as Night Shift is off.
 

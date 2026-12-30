@@ -35,7 +35,8 @@ static void requests(void *arg, wait_result_t)
     while (!__atomic_load_n(&ending, __ATOMIC_ACQUIRE)) {
         const unsigned pct = unsigned(numberResource("SurfaceEdgeLevel"));
         if (pct >= 15 && pct <= 90 && pct != level) {
-            const uint64_t q = (uint64_t(pct) * x1e_bl::kMaxNitsDefault << 16) / 100;
+            // Along the edge the finger moves the panel's level, whose steps look alike to the eye, and not the light.
+            const uint64_t q = x1e_bl::levelToNitsQ16(pct * oled.panel.maxRaw / 100, x1e_bl::kMaxNitsDefault, oled.panel.maxRaw);
             if (b->requestNits(q, X1EBacklight::kSourceNits) == kIOReturnSuccess) level = pct;
         }
         // For the journal: matrices given and shown, how often the panel was put out, its faults, and matrices that were not taken.
