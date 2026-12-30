@@ -155,8 +155,9 @@ class Tablet(unittest.TestCase):
                 key, spec = pair.split("=")
                 self.assertEqual(key in report.HEX, spec == ("%s" if key == "states" else "%x"), pair)        # one is made of digits before
             self.assertLess(len(fmt % ((0xffffffff,) * len(parts))), 384)
-        # Automatic rotation was never started; its two lines ended with rc30.
-        self.assertEqual(set(report.FIELDS) - found, {"motion", "sources"})
+        # Only in older journals: automatic rotation was never started, and its two lines ended with rc30; 27.3-0.2.1 to 0.2.3 looked for
+        # the right volume button.
+        self.assertEqual(set(report.FIELDS) - found, {"motion", "sources", "buttonpins", "buttonsearch", "buttonmoves"})
 
     def test_drivers_are_independent(self):
         text = {unit: (ROOT / name).read_text() for unit, name in collection.TABLET.items()}

@@ -8,6 +8,21 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.2.4 (2026-12-31)
+
+It has not run on the Surface yet. It merges the work on the battery from the branch `surface-pro-x2e-next`:
+
+- **A charger** that comes or goes is seen within about half a second; it used to take about 3 s. The charger alone is asked for twice a second, and everything is read again at once when it has changed (`drivers/battery/Charge.h`).
+- **"Full"** follows the charge. The SAM calls a full battery "discharging", and that was passed on as it was. Short pauses in charging at 99% no longer change the symbol.
+- The system can read the design capacity, the capacity in mAh, the cycles and more, all of it from the SAM. The serial number is not passed on, only a number made from it.
+- A charge a little above full, other numbers for the charger and a charge that is limited on purpose are no longer treated as errors.
+- The SAM's temperature sensors are asked for their names. One that is named after the battery gives its temperature.
+- **With 2% left and no charger, the system shuts down by itself in good order.** It takes three readings in a row, and never happens in the first two minutes. Programs cannot ask whether something is to be saved. `sysctl debug.surface_lowest` changes the percentage, and 0 switches this off.
+- The search for the right volume button of 0.2.1 to 0.2.3 is gone; the buttons' driver reads three fixed places only.
+- [host] All 51 groups of tests pass. The shutdown was tried twice in a whole macOS in the emulator, with a clean file system afterwards.
+
+**Not known yet:** how each of these does on the Surface.
+
 ## 27.3-0.2.3 (2026-12-31)
 
 It corrects a mistake of 0.2.2:

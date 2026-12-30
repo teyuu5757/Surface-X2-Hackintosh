@@ -62,30 +62,6 @@ struct ButtonPages {
     }
 };
 
-// The inputs among the pins of all chips, only for the journal: which of them move while a button is pressed that does nothing. None of
-// this ever reaches the system.
-struct PinWatch {
-    static constexpr unsigned most = 112, told = 8;
-    struct Pin { uint16_t page, channel; bool now; uint8_t changes; } pins[most];
-    unsigned count = 0, left = 0;       // LEFT: inputs without a place here
-
-    // The chips' pins are in these blocks (glymur's device tree: 0x8800 and on, on the PMK8850 0xb800 and on).
-    static bool place(unsigned page) { const unsigned b = page & 0xff; return (b >= 0x88 && b <= 0x99) || (b >= 0xb8 && b <= 0xbf); }
-    void add(unsigned page, unsigned channel, bool level)
-    {
-        if (count == most) { ++left; return; }
-        pins[count++] = {uint16_t(page), uint16_t(channel), level, 0};
-    }
-    // True: it has moved, and that is worth a line. One that goes on moving is not.
-    bool look(unsigned i, bool level)
-    {
-        auto &p = pins[i];
-        if (level == p.now) return false;
-        p.now = level;
-        return p.changes < told && ++p.changes;
-    }
-};
-
 // A button counts as pressed or released when it has been so for a while. One that is held while the system starts, or a line that never
 // moves, counts only after it was released once.
 struct Buttons {

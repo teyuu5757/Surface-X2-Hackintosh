@@ -124,16 +124,6 @@ int main()
         Buttons dead;
         assert(play({{0, 7, false}, {3000, 7}}, 5000, dead).empty());       // no answer is no release
     }
-    {   // The other inputs: each is told of a few times, whatever it does, and that is all that comes of it.
-        PinWatch o;
-        for (unsigned i = 0; i < 130; ++i) o.add(0x188, i, i & 1);
-        assert(o.count == o.most && o.left == 130 - o.most && !o.look(0, false) && !o.look(1, true));
-        unsigned told = 0;
-        for (unsigned i = 0; i < 100; ++i) told += o.look(0, !(i & 1));
-        assert(told == o.told && o.look(1, false) && o.look(1, true) && !o.look(1, true));
-        for (unsigned page : {0x188u, 0x199u, 0x0b8u, 0x0bfu, 0x2288u}) assert(PinWatch::place(page));
-        for (unsigned page : {0x187u, 0x19au, 0x0b7u, 0x0c0u, 0x013u}) assert(!PinWatch::place(page));
-    }
     // What the system gets: never the power button while it is not given.
     assert(!powerButtonGiven);
     for (unsigned h = 0; h < 8; ++h) assert(buttonsReport(uint8_t(h), false) == (h & 3) && buttonsReport(uint8_t(h), true) == h);

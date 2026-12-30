@@ -145,7 +145,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if desktop and port == 2:
         add("drivers/storage", DISK_FILES)
         add("drivers/wifi", "WifiSmmu.h")
-        add("platform", "Shared.h Platform.h Evidence.h DataNote.h DataVolume.h Version.h version.py SurfaceOff.cpp")
+        add("platform", "Shared.h Platform.h Evidence.h DataNote.h DataVolume.h Version.h version.py SurfaceOff.cpp EndNow.h")
         add("platform/handoff", "WifiRam.h PowerOff.h")
         add("tests/storage", "VirtBoard.h")
     if port == 3:
@@ -154,7 +154,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")
-        add("platform", "Window.h Aoss.h X1EPlatformShared.h SurfacePlatform.cpp SurfaceOff.cpp Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PmicRead.h PmicBus.h PowerLog.h Shared.h Tsens.h Evidence.h Timeline.h Version.h version.py")
+        add("platform", "Window.h Aoss.h X1EPlatformShared.h SurfacePlatform.cpp SurfaceOff.cpp EndNow.h Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PmicRead.h PmicBus.h PowerLog.h Shared.h Tsens.h Evidence.h Timeline.h Version.h version.py")
         add("platform/acpi", "SamAcpi.h TabletAcpi.h")
         add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h WifiRam.h WifiReserve.h WifiHandoff.h PowerOff.h")
         add("platform/sam", "SurfaceSAM.cpp Sam.h Uart.h UartKernel.h")
@@ -169,7 +169,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
             "QcomRpmh.c QcomRpmh.h QcomQrtr.c QcomQrtr.h QcomScm.h X1EFastRpcCore.c X1EFastRpcCore.h X1EQrtrProbe.h X1ESensors.h X1EAmbientLight.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-audio", "X1EGpr.c X1EGpr.h X1EAudioReach.c X1EAudioReach.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomQmp.c QcomQmp.h")
-        add("drivers/battery", "X1EBatteryPolicy.h")
+        add("drivers/battery", "X1EBatteryPolicy.h Charge.h")
         add("drivers/buttons", "SurfaceButtons.cpp Buttons.h")
         add("drivers/cpu", "SurfaceCPU.cpp Scmi.h CpuScale.h")
         add("drivers/storage", DISK_FILES + " DiskBoard.h DiskBoot.h")

@@ -49,12 +49,10 @@ class Buttons(unittest.TestCase):
             self.assertNotIn(".set(", text)
             self.assertNotIn("channels", text)
         # 27.3-0.2.2 took a pin that moved by itself for a button, and the volume went up without end. What the system gets comes from the three
-        # fixed places alone, and what watches the other pins can only write to the journal.
+        # fixed places alone, and no other pin is read.
         self.assertEqual(driver.count("device->show("), 1)
         self.assertIn("buttonsReport(buttons.look(pages.pressed(state[0], state[1], state[2]), !bad, now)", driver)
-        watch = driver.split("SurfaceButtons::watch(")[1].split("\n}\n")[0]
-        for word in ("show", "buttons.", "pages.", "presses"):
-            self.assertNotIn(word, watch)
+        self.assertNotIn("readChannel", driver)
 
 
 if __name__ == "__main__":

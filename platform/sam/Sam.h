@@ -24,13 +24,13 @@ inline uint16_t crc(const uint8_t *p, unsigned n)
     return v;
 }
 
-enum Query : uint8_t { Version, Presence, Info, Status, Adapter, ThermalMask, Temperature, Awake, ScreenOn, ScreenOff, Asleep, FanSpeed, ThermalProfile, UnixTime };
+enum Query : uint8_t { Version, Presence, Info, Status, Adapter, ThermalMask, Temperature, Awake, ScreenOn, ScreenOff, Asleep, FanSpeed, ThermalProfile, UnixTime, SensorName };
 struct Command { uint8_t category, instance, id, size; };
 static constexpr Command commands[] = {
     {1, 0, 0x13, 4}, {2, 1, 1, 4}, {2, 1, 2, 119}, {2, 1, 3, 16}, {2, 1, 13, 4},
     {3, 0, 4, 2}, {3, 0, 1, 2},
     {1, 0, 0x34, 1}, {1, 0, 0x16, 1}, {1, 0, 0x15, 1}, {1, 0, 0x33, 1},
-    {5, 1, 1, 2}, {3, 0, 2, 8}, {1, 0, 0x10, 4}
+    {5, 1, 1, 2}, {3, 0, 2, 8}, {1, 0, 0x10, 4}, {3, 0, 0x0e, 21}
 };
 // Orders carry a value, and the SAM answers them with an acknowledgement alone (Linux: surface_platform_profile.c).
 enum Order : uint8_t { SetThermalProfile, SetFanProfile };
@@ -82,7 +82,8 @@ struct Receiver {
     }
 };
 
-// Only the numeric prefix is retained. Model, serial and OEM strings are never logged.
+// Only the numeric prefix is retained. Model, serial and OEM strings are never logged and never leave the frame they came in: all that is kept
+// of them is one number (Link::mark), by which the system knows this battery from another one.
 struct Reply { uint8_t bytes[33]; };
 enum Error : unsigned {
     Ok, TxFailed, NoReply, Rejected, BadSize, BadVersion, Absent, BadInfo,
@@ -97,12 +98,13 @@ struct Link {
     unsigned lastQuery = 0, lastSize = 0;
     uint16_t request = 0x100;
     uint8_t sequence = 0;
+    uint32_t mark = 0;
 
     explicit Link(Port &p) : port(p) {}
 
     Error query(Query q, Reply &out, unsigned sensor = 0)
     {
-        if (q > UnixTime || (q == Temperature ? (!sensor || sensor > 16) : sensor != 0))
+        if (q > SensorName || (q == Temperature || q == SensorName ? (!sensor || sensor > 16) : sensor != 0))
             return Rejected;
         Command c = commands[q];
         if (sensor) c.instance = uint8_t(sensor);
@@ -189,7 +191,12 @@ private:
                 *out = {};
                 for (unsigned j = 0; j < sizeof(out->bytes) && j < lastSize; ++j)
                     out->bytes[j] = f[16 + j];
-                if (wipe) __builtin_memset(receiver.frame, 0, sizeof(receiver.frame));
+                if (wipe) {
+                    // FNV-1a over the pack's model and serial number, 21 and 11 characters behind the numbers.
+                    mark = 2166136261u;
+                    for (unsigned j = 61; j < 93 && j < lastSize; ++j) mark = (mark ^ f[16 + j]) * 16777619u;
+                    __builtin_memset(receiver.frame, 0, sizeof(receiver.frame));
+                }
                 return Ok;
             }
             if (result == NoReply) ++counts.timeout;
@@ -247,6 +254,33 @@ struct Thermal {
             emit(cursor, raw, good ? deciC[cursor - 1] : 0, good ? 0u : (e ? unsigned(e) : 13u));
         }
         if (!(mask >> cursor)) cursor = 0;
+    }
+};
+
+// What the SAM calls its sensors, once for each start and one question a round (Linux: surface_temp.c; three bytes nobody knows, then up to 18
+// characters). A battery's temperature is only taken from a sensor that is named after it.
+struct SensorNames {
+    static constexpr unsigned length = 18;
+    char name[length + 1]{};            // the last one
+    unsigned asked = 0, battery = 0;    // a bit for each channel; the number of the battery's
+
+    // The channel that was asked for, 0 when there was none left.
+    template<class Transport> __attribute__((noinline)) unsigned next(Transport &link, unsigned mask, Error &error)
+    {
+        for (unsigned i = 1; i <= 16; ++i) {
+            const unsigned bit = 1u << (i - 1);
+            if (!(mask & bit) || (asked & bit)) continue;
+            asked |= bit;
+            Reply r{};
+            error = link.query(SensorName, r, i);
+            unsigned n = 0;
+            for (; !error && n < length && r.bytes[3 + n] > 32 && r.bytes[3 + n] < 127; ++n) name[n] = char(r.bytes[3 + n]);
+            for (unsigned k = n; k <= length; ++k) name[k] = 0;
+            for (unsigned k = 0; !battery && k + 2 < n; ++k)
+                if ((name[k] | 32) == 'b' && (name[k + 1] | 32) == 'a' && (name[k + 2] | 32) == 't') battery = i;
+            return i;
+        }
+        return 0;
     }
 };
 
@@ -347,17 +381,24 @@ struct Pack {
 };
 
 struct Sample {
-    uint32_t state, rate, remaining, mv, percent;
-    bool external;
+    uint32_t state, rate, remaining, mv, percent, adapter;
+    bool external, over;
     x1e_batt_policy::RateSample current;
 
     Error parse(const Pack &pack, const Reply &r, uint32_t ac)
     {
         state = le32(r.bytes); rate = le32(r.bytes + 4);
         remaining = le32(r.bytes + 8); mv = le32(r.bytes + 12);
-        if (ac > 1) return BadAdapter;
-        if (!pack.valid || remaining > pack.full) return BadCapacity;
-        if ((state & ~7u) || (state & 3) == 3) return BadState;
+        adapter = ac;
+        // Any number but 0 is a yes, as in Linux.
+        if (ac == UINT32_MAX) return BadAdapter;
+        // A little more than full: the pack's own figure for "full" is about to change, and is asked for again.
+        if (!pack.valid || remaining == UINT32_MAX || remaining > pack.full + uint64_t(pack.full) / 8) return BadCapacity;
+        over = remaining > pack.full;
+        if (over) remaining = pack.full;
+        // Bit 3: the charge is limited on purpose (ACPI). What the others may mean is nobody's business here.
+        if ((state & 3) == 3) return BadState;
+        state &= 15;
         percent = (uint64_t(remaining) * 100 + pack.full / 2) / pack.full;
         external = ac != 0;
         current = rate <= INT32_MAX ? x1e_batt_policy::decodeRate(rate, pack.unit, mv, state & 1)
@@ -365,6 +406,17 @@ struct Sample {
         return Ok;
     }
 };
+
+// On external power or not, and nothing else.
+template<class Transport>
+__attribute__((noinline)) Error adapter(Transport &link, bool &on)
+{
+    Reply r{};
+    const Error e = link.query(Adapter, r);
+    if (e) return e;
+    on = le32(r.bytes) != 0;
+    return le32(r.bytes) == UINT32_MAX ? BadAdapter : Ok;
+}
 
 // Bracket each live read with _PSR. Never combine observations from opposite sides of a plug event.
 template<class Transport>
@@ -384,7 +436,10 @@ __attribute__((noinline)) Error sample(Transport &link, Pack &pack, Sample &out,
         uint32_t before = le32(r.bytes);
         if ((e = link.query(Status, live))) return e;
         if ((e = link.query(Adapter, r))) return e;
-        if (before == le32(r.bytes)) return out.parse(pack, live, before);
+        if (before != le32(r.bytes)) continue;
+        e = out.parse(pack, live, before);
+        if (!e && out.over) pack.valid = false;
+        return e;
     }
     return Unstable;
 }

@@ -2,7 +2,7 @@
 // Surface 2076 only. IOPMPowerSource publication adapted from the MIT
 // X1EBattery.h in native-display. No GLINK and no charge limits. The fan is the
 // SAM's: it is told the performance profile and asked how fast the fan turns
-// (Fan in Sam.h).
+// (Fan in Sam.h). How often is asked and what the system is told: drivers/battery/Charge.h.
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
@@ -19,6 +19,8 @@
 #include <sys/sysctl.h>
 #include "Sam.h"
 #include "UartKernel.h"
+#include "../../drivers/battery/Charge.h"
+#include "../EndNow.h"
 #include "../Evidence.h"
 #include "../Timeline.h"
 
@@ -46,6 +48,20 @@ int fanSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     __atomic_store_n(&fanWanted, unsigned(wanted), __ATOMIC_RELAXED);
     return 0;
 }
+
+// debug.surface_lowest. At how many percent on the battery the machine is switched off, 0: never. Root may write, for this start.
+unsigned lowest = charge::Last::percent;
+int lowestSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    const int now = int(__atomic_load_n(&lowest, __ATOMIC_RELAXED));
+    int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    if (wanted < 0 || wanted > 100) return EINVAL;
+    __atomic_store_n(&lowest, unsigned(wanted), __ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_lowest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, lowestSwitch, "I", "Percent at which the Surface switches itself off");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_fan, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, fanSwitch, "I", "Surface fan speed and profile");
 
 void logSerial(const surface6::PlatformClient &log, unsigned acpi, const M61Serial &v)
@@ -73,16 +89,78 @@ void diagnostic(const surface6::PlatformClient &log, unsigned acpi, const M61Ser
 }
 } // namespace
 
+// What the system's programs read of a battery, apart from the state of charge: the names and the units are those of a Mac of today (its
+// registry, macOS 27.2), and the two objects below it are found by their class. Only what the SAM says is in here. Its serial number is not:
+// powerd wants one to keep the history of a battery, so it gets the number that was made of it (Link::mark).
+struct PackFacts {
+    unsigned design, full, remaining;   // mAh; 0: not known
+    unsigned mark;
+    int temperature;                    // hundredths of a degree, 0: not known
+
+    static void number(OSDictionary *d, const char *key, long long value)
+    {
+        OSNumber *n = OSNumber::withNumber((unsigned long long)value, 32);
+        if (n) d->setObject(key, n);
+        OSSafeReleaseNULL(n);
+    }
+    __attribute__((noinline)) OSDictionary *data(const sam::Pack &pack, const sam::Sample &v, bool charged) const
+    {
+        OSDictionary *d = OSDictionary::withCapacity(16);
+        if (!d) return nullptr;
+        char text[20];
+        snprintf(text, sizeof(text), "SURFACEX2E%08X", mark);       // 18 characters, as on a Mac
+        OSString *serial = OSString::withCString(text);
+        if (serial) d->setObject("Serial", serial);
+        OSSafeReleaseNULL(serial);
+        number(d, "CurrentCapacity", v.percent);
+        number(d, "MaxCapacity", 100);
+        number(d, "FullyCharged", charged);
+        if (design) number(d, "DesignCapacity", design);
+        if (full) {
+            number(d, "AppleRawMaxCapacity", full);
+            number(d, "NominalChargeCapacity", full);
+            number(d, "FullChargeCapacity", full);
+            number(d, "AppleRawCurrentCapacity", remaining);
+            number(d, "RemainingCapacity", remaining);
+        }
+        if (pack.cycles != UINT32_MAX) number(d, "CycleCount", pack.cycles);
+        if (v.mv && v.mv != UINT32_MAX) number(d, "Voltage", v.mv);
+        if (v.current.valid) {
+            number(d, "Amperage", v.current.milliamps);
+            number(d, "InstantAmperage", v.current.milliamps);
+        }
+        if (temperature) number(d, "Temperature", temperature);
+        return d;
+    }
+};
+
+class AppleSmartBatteryPack : public IOService {
+    OSDeclareDefaultStructors(AppleSmartBatteryPack)
+};
+OSDefineMetaClassAndStructors(AppleSmartBatteryPack, IOService)
+
+class AppleSmartBatteryBank : public IOService {
+    OSDeclareDefaultStructors(AppleSmartBatteryBank)
+};
+OSDefineMetaClassAndStructors(AppleSmartBatteryBank, IOService)
+
 class AppleSmartBattery : public IOPMPowerSource {
     OSDeclareDefaultStructors(AppleSmartBattery)
 public:
     IOReturn setProperties(OSObject *) override { return kIOReturnUnsupported; }
 
-    void flag(const char *name, bool value)
+    void put(const char *name, const OSObject *value)
     {
         const OSSymbol *key = OSSymbol::withCString(name);
-        if (key) setPSProperty(key, value ? kOSBooleanTrue : kOSBooleanFalse);
+        if (key && value) setPSProperty(key, const_cast<OSObject *>(value));
         OSSafeReleaseNULL(key);
+    }
+    void flag(const char *name, bool value) { put(name, value ? kOSBooleanTrue : kOSBooleanFalse); }
+    void number(const char *name, long long value)
+    {
+        OSNumber *n = OSNumber::withNumber((unsigned long long)value, 32);
+        put(name, n);
+        OSSafeReleaseNULL(n);
     }
 
     void forget(const char *name)
@@ -104,34 +182,116 @@ public:
         setAtWarnLevel(false);
         const char *keys[] = {"ExternalConnected", "ExternalChargeCapable", "AppleRawExternalConnected",
                               "CurrentCapacity", "MaxCapacity", "FullyCharged", "Voltage",
-                              "Amperage", "CycleCount"};
+                              "Amperage", "InstantAmperage", "CycleCount", "AvgTimeToEmpty", "AvgTimeToFull", "Temperature",
+                              "DesignCapacity", "AppleRawMaxCapacity", "NominalChargeCapacity", "AppleRawCurrentCapacity",
+                              "BatteryData", "ChargerData"};
         for (auto *key : keys) forget(key);
+        if (part) part->removeProperty("BatteryData");
+        if (bank) bank->removeProperty("BatteryData");
         updateStatus();
     }
 
-    void publish(const sam::Pack &pack, const sam::Sample &v, const x1e_batt_policy::Estimate &t)
+    // The part of upstream's X1EBattery.h (MIT) that a pack of number 0 and a bank below it are looked for.
+    template<class Part> static void below(Part *&part, IOService *above)
     {
+        if (part) return;
+        auto *p = OSTypeAlloc(Part);
+        if (!p) return;
+        if (!p->init()) { p->release(); return; }
+        p->setProperty("ID", 0ULL, 32);
+        p->setProperty("FeatureFlags", 1024ULL, 32);
+        if (!p->attach(above)) { p->release(); return; }
+        part = p;
+    }
+
+    __attribute__((noinline)) void publishPack(const sam::Pack &pack, const sam::Sample &v, const PackFacts &facts, bool charging, bool charged)
+    {
+        const bool first = !part;
+        below(part, this);
+        if (part) below(bank, part);
+        OSDictionary *data = facts.data(pack, v, charged);
+        if (data) {
+            put("BatteryData", data);
+            if (part) part->setProperty("BatteryData", data);
+            if (bank) bank->setProperty("BatteryData", data);
+            data->release();
+        }
+        if (first && part) part->registerService();
+        if (first && bank) bank->registerService();
+        if (facts.design) number("DesignCapacity", facts.design);
+        if (facts.full) {
+            number("AppleRawMaxCapacity", facts.full);
+            number("NominalChargeCapacity", facts.full);
+            number("AppleRawCurrentCapacity", facts.remaining);
+        }
+        if (facts.temperature) number("Temperature", facts.temperature);
+        else forget("Temperature");
+        // Why it is not charged: the SAM does not say, and 0 is "no reason known", as upstream has it.
+        OSDictionary *charger = OSDictionary::withCapacity(4);
+        if (charger) {
+            PackFacts::number(charger, "NotChargingReason", 0);
+            PackFacts::number(charger, "ChargerInhibitReason", 0);
+            PackFacts::number(charger, "IsCharging", charging);
+            PackFacts::number(charger, "ChargingCurrent", charging && v.current.valid && v.current.milliamps > 0 ? v.current.milliamps : 0);
+            put("ChargerData", charger);
+            charger->release();
+        }
+    }
+
+    __attribute__((noinline)) void publish(const sam::Pack &pack, const sam::Sample &v, const x1e_batt_policy::Estimate &t, const charge::View &view, const PackFacts &facts)
+    {
+        const unsigned toEmpty = x1e_batt_policy::secondsToMinutes(v.external ? x1e_batt_policy::kUnknownTime : t.tteSec);
+        const unsigned toFull = x1e_batt_policy::secondsToMinutes(v.external ? t.ttfSec : x1e_batt_policy::kUnknownTime);
         setBatteryInstalled(true);
         setExternalConnected(v.external);
         setExternalChargeCapable(v.external);
-        setIsCharging((v.state & 2) != 0);
+        setIsCharging(view.charging);
         setAtCriticalLevel(v.state & 4);
         setAtWarnLevel((v.state & 4) || (!v.external && v.percent <= 10));
         setMaxCapacity(100);
         setCurrentCapacity(v.percent);
         if (v.mv && v.mv != UINT32_MAX) setVoltage(v.mv);
         else forget("Voltage");
-        if (v.current.valid) setAmperage(v.current.milliamps);
-        else forget("Amperage");
+        if (v.current.valid) {
+            setAmperage(v.current.milliamps);
+            number("InstantAmperage", v.current.milliamps);
+        } else {
+            forget("Amperage");
+            forget("InstantAmperage");
+        }
         if (pack.cycles != UINT32_MAX) setCycleCount(pack.cycles);
         else forget("CycleCount");
-        flag("FullyCharged", v.external && !(v.state & 3) && v.remaining == pack.full);
+        flag("FullyCharged", view.full);
         flag("AppleRawExternalConnected", v.external);
-        setTimeRemaining(x1e_batt_policy::secondsToMinutes(v.external ? t.ttfSec : t.tteSec));
+        setTimeRemaining(v.external ? toFull : toEmpty);
+        number("AvgTimeToEmpty", toEmpty);
+        number("AvgTimeToFull", toFull);
+        publishPack(pack, v, facts, view.charging, view.full);
         updateStatus();
     }
+private:
+    AppleSmartBatteryPack *part;
+    AppleSmartBatteryBank *bank;
 };
 OSDefineMetaClassAndStructors(AppleSmartBattery, IOPMPowerSource)
+
+// Everything that the driver's thread keeps from one round to the next. It is part of the driver and not of the thread's stack, which is small.
+struct Rounds {
+    sam::Pack pack{};
+    sam::Thermal thermal{};
+    sam::SensorNames names{};
+    sam::Fan fan{};
+    sam::Calendar calendar{};
+    x1e_batt_policy::TimeState times{};
+    charge::Pace pace{};
+    charge::View view{};
+    charge::Notice notice{};
+    charge::Last last{};
+    PackFacts facts{};
+    unsigned version = 0, samples = 0, changes = 0, failures = 0, history = 0;
+    bool lastAC = false;
+    unsigned lastState = 0, lastPercent = 0;
+};
 
 class SurfaceSAM : public IOService {
     OSDeclareDefaultStructors(SurfaceSAM)
@@ -142,11 +302,17 @@ private:
     static IOReturn ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t);
     void run();
     bool rest(unsigned ms);             // true: the machine is about to be switched off
+    bool watch(Transport &link, unsigned ms);
+    void tellSystem(const sam::Sample &v, uint64_t us, bool edge);
+    void tellCharger(const sam::Sample &v, bool edge);
+    void askName(Transport &link);
+    void end(const sam::Sample &v);
     IOLock *lock;
     bool leaving, over;
     surface6::PlatformClient platform{};
     surface6::Evidence evidence{};
     AppleSmartBattery *battery;
+    Rounds kept{};
 };
 OSDefineMetaClassAndStructors(SurfaceSAM, IOService)
 
@@ -160,6 +326,7 @@ bool SurfaceSAM::start(IOService *provider)
     setProperty("SurfaceACPIFlags", evidence.acpi, 32);
     if (!surface6::launch<SurfaceSAM, &SurfaceSAM::monitor>(this)) return false;
     sysctl_register_oid(&sysctl__debug_surface_fan);
+    sysctl_register_oid(&sysctl__debug_surface_lowest);
     if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceSAM::ending, this, nullptr);
     registerService();
     return true;
@@ -193,6 +360,82 @@ bool SurfaceSAM::rest(unsigned ms)
     return now;
 }
 
+// Between two rounds only the adapter is asked for, and the next one begins at once when it has come or gone.
+__attribute__((noinline)) bool SurfaceSAM::watch(Transport &link, unsigned ms)
+{
+    return charge::watch(ms, kept.lastAC, [&](unsigned n) { return rest(n); }, [&](bool &on) { return !sam::adapter(link, on); });
+}
+
+// What the system is told of the battery, and when.
+__attribute__((noinline)) void SurfaceSAM::tellSystem(const sam::Sample &v, uint64_t us, bool edge)
+{
+    auto &r = kept;
+    const unsigned ms = surface6::uptimeMs();
+    r.view.look(v.external, v.state, v.percent, ms);
+    // While a short pause in charging is not shown (charge::View), the time to the end is not lost either.
+    int32_t ma = v.current.valid ? v.current.milliamps : 0;
+    if (r.view.charging && ma <= 0 && r.times.current.avgMa > 0) ma = r.times.current.avgMa;
+    r.times.observe(ma, us, us + 10000000, edge);
+    const auto estimate = x1e_batt_policy::computeEstimate({v.external, r.view.charging, r.view.full, v.remaining, r.pack.full, r.pack.unit, v.mv}, r.times);
+    r.facts.design = charge::milliampHours(r.pack.design, r.pack.unit, r.pack.nominalMv);
+    r.facts.full = charge::milliampHours(r.pack.full, r.pack.unit, r.pack.nominalMv);
+    r.facts.remaining = charge::milliampHours(v.remaining, r.pack.unit, r.pack.nominalMv);
+    if (r.names.battery) {
+        // Each scan begins with none. Until it comes to the battery, the reading of the last one stays.
+        const unsigned i = r.names.battery - 1;
+        if (r.thermal.valid & 1u << i) r.facts.temperature = r.thermal.deciC[i] * 10;
+        else if (r.thermal.failed & 1u << i) r.facts.temperature = 0;
+    }
+    if (!battery) {
+        auto *b = OSTypeAlloc(AppleSmartBattery);
+        if (b && b->init() && b->attach(this)) {
+            battery = b;
+            b->registerService();
+            IOLog("Surface battery ready at %u ms\n", ms);
+        } else if (b) b->release();
+    }
+    const bool timed = (v.external ? estimate.ttfSec : estimate.tteSec) != x1e_batt_policy::kUnknownTime;
+    const unsigned seen = v.percent | unsigned(v.external) << 8 | unsigned(r.view.charging) << 9 | unsigned(r.view.full) << 10 | (v.state & 4) << 9 | unsigned(timed) << 12;
+    if (battery && r.notice.due(seen, ms)) {
+        battery->publish(r.pack, v, estimate, r.view, r.facts);
+        surface6::milestone("SurfaceAtBattery");
+    }
+}
+
+// When a charger was seen, and when the battery began to be charged: how much of a wait is ours and how much is the SAM's.
+__attribute__((noinline)) void SurfaceSAM::tellCharger(const sam::Sample &v, bool edge)
+{
+    const unsigned ms = surface6::uptimeMs();
+    const auto step = kept.pace.look(edge, v.external, v.state, ms);
+    if (step == charge::Pace::None) return;
+    platform.line("Surface M61 charger n=%u at=%u ac=%u adapter=%u step=%u after=%u state=%u pct=%u ma=%d\n",
+                  kept.changes, ms, unsigned(v.external), v.adapter, unsigned(step), ms - kept.pace.since, v.state, v.percent, v.current.milliamps);
+}
+
+__attribute__((noinline)) void SurfaceSAM::askName(Transport &link)
+{
+    sam::Error error = sam::Ok;
+    const unsigned channel = kept.names.next(link, kept.thermal.mask, error);
+    if (!channel) return;
+    uint32_t w[5]{};
+    static_assert(sizeof(w) > sam::SensorNames::length, "a name fits, with its end");
+    __builtin_memcpy(w, kept.names.name, sam::SensorNames::length);
+    platform.line("Surface M61 tempname channel=%u error=%u n0=%x n1=%x n2=%x n3=%x n4=%x\n", channel, unsigned(error), w[0], w[1], w[2], w[3], w[4]);
+    char key[32];
+    snprintf(key, sizeof(key), "SAMTemperature%uName", channel);
+    if (kept.names.name[0]) setProperty(key, kept.names.name);
+}
+
+// The battery is nearly empty.
+__attribute__((noinline)) void SurfaceSAM::end(const sam::Sample &v)
+{
+    const unsigned limit = __atomic_load_n(&lowest, __ATOMIC_RELAXED);
+    if (!kept.last.look(v.external, v.percent, limit, surface6::uptimeMs())) return;
+    const bool begun = surface6::endNow();
+    platform.line("Surface M61 empty at=%u pct=%u limit=%u begun=%u\n", surface6::uptimeMs(), v.percent, limit, unsigned(begun));
+    if (begun) IOLog("Surface: %u percent left, the machine is switched off\n", v.percent);
+}
+
 void SurfaceSAM::monitor()
 {
     run();
@@ -214,17 +457,10 @@ void SurfaceSAM::run()
     regs.platform = &platform;
     Port port(regs);
     Transport link(port);
-    sam::Pack pack{};
-    x1e_batt_policy::TimeState times{};
-    unsigned version = 0, samples = 0, changes = 0, failures = 0, history = 0;
-    bool lastAC = false;
-    unsigned lastState = 0, lastPercent = 0;
+    auto &[pack, thermal, names, fan, calendar, times, pace, view, notice, last, facts, version, samples, changes, failures, history, lastAC, lastState, lastPercent] = kept;
     sam::Error error = sam::Ok;
     bool told = false, leave = false;
     const bool opened = port.open(acpi);
-    sam::Thermal thermal{};
-    sam::Fan fan{};
-    sam::Calendar calendar{};
     auto seconds = [] {
         clock_sec_t s;
         clock_usec_t us;
@@ -268,8 +504,12 @@ void SurfaceSAM::run()
                 ++failures;
                 pack.valid = false;
                 times = {};
+                last.seen = 0;
                 if (failures == 3) {
                     if (battery) battery->unavailable();
+                    notice = {};
+                    view = {};
+                    facts.temperature = 0;
                     for (unsigned i = 1; i <= 16; ++i) {
                         char key[32];
                         snprintf(key, sizeof(key), "SAMTemperature%uDeciC", i);
@@ -279,7 +519,8 @@ void SurfaceSAM::run()
                 }
                 if (failures <= 3 || failures % 10 == 0) diagnostic(log, acpi, serial, link, error, version);
                 if (!samples && failures >= 6) break;
-                leave = rest(failures < 3 ? 2000 : 10000);
+                // Unstable: the adapter changed between two questions. The next answer is the one that is waited for.
+                leave = rest(error == sam::Unstable && failures < 3 ? 200 : failures < 3 ? 2000 : 10000);
                 continue;
             }
             const bool edge = samples && lastAC != v.external;
@@ -293,23 +534,10 @@ void SurfaceSAM::run()
             if (edge) ++changes;
             if (!samples || edge) history = ((history << 1) | unsigned(v.external)) & 7;
             ++samples;
-            const uint64_t now = regs.us();
-            times.observe(v.current.valid ? v.current.milliamps : 0, now, now + 10000000, edge);
-            auto estimate = x1e_batt_policy::computeEstimate(
-                {v.external, bool(v.state & 2), v.remaining == pack.full && !(v.state & 3),
-                 v.remaining, pack.full, pack.unit, v.mv}, times);
-            if (!battery) {
-                auto *b = OSTypeAlloc(AppleSmartBattery);
-                if (b && b->init() && b->attach(this)) {
-                    battery = b;
-                    b->registerService();
-                    IOLog("Surface battery ready at %u ms\n", surface6::uptimeMs());
-                } else if (b) b->release();
-            }
-            if (battery) {
-                battery->publish(pack, v, estimate);
-                surface6::milestone("SurfaceAtBattery");
-            }
+            facts.mark = link.mark;
+            tellSystem(v, regs.us(), edge);
+            tellCharger(v, edge);
+            end(v);
             if (samples <= 2 || edge || failures || samples % 10 == 0)
                 diagnostic(log, acpi, serial, link, 0, version);
             if (tell) {
@@ -339,6 +567,7 @@ void SurfaceSAM::run()
                     }
                 });
             }
+            else askName(link);
             lastAC = v.external; lastState = v.state; lastPercent = v.percent;
             failures = 0;
             const unsigned order = __atomic_exchange_n(&fanWanted, 0u, __ATOMIC_RELAXED);
@@ -352,7 +581,7 @@ void SurfaceSAM::run()
                 (void)calendar.ask(link);
                 tellTime();
             }
-            leave = rest(3000);
+            leave = watch(link, pace.pause());
         }
         // Also when nothing has answered before: this is the last chance.
         if (leave || rest(0)) IOLog("Surface SAM told of the end: %x\n", sam::notify(link, sam::ScreenOff, sam::Asleep));

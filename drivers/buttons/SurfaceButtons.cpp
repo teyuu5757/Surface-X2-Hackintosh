@@ -54,13 +54,10 @@ private:
     using Chips = surface6::PmicRead<surface6::PmicBus, 3>;
     bool publish();
     unsigned sample(Chips &chips, unsigned (&state)[3]);
-    void survey(Chips &chips);
-    void watch(Chips &chips, unsigned now);
     surface6::PlatformClient platform{};
     surface6::PmicBus bus{};
     surface6::ButtonPages pages{};
     surface6::Buttons buttons{};
-    surface6::PinWatch others{};
     SurfaceButtonsDevice *device;
 };
 OSDefineMetaClassAndStructors(SurfaceButtons, IOService)
@@ -102,44 +99,6 @@ unsigned SurfaceButtons::sample(Chips &chips, unsigned (&state)[3])
     return 0;
 }
 
-// Every pin of every chip once: for the journal a line for each chip, a byte for each pin (bit 7 on, 6 and 5 its way, 0 an input, 4 its level, 2 to
-// 0 its pull, ff no answer).
-__attribute__((noinline)) void SurfaceButtons::survey(Chips &chips)
-{
-    using P = surface6::ButtonPages;
-    unsigned chip = ~0u, first = 0, n = 0;
-    char text[2 * 18 + 1];
-    auto tell = [&] {
-        if (n) platform.line("Surface M61 buttonpins pinpage=%x n=%u states=%s\n", first, n, text);
-        n = 0;
-    };
-    chips.each([&](unsigned page, unsigned channel) {
-        if (!surface6::PinWatch::place(page)) return;
-        uint32_t kind[2] = {}, how[2] = {}, state[2] = {};
-        if (chips.readChannel(channel, P::kind, kind) || (kind[1] & 0xff) != 0x10) return;
-        const bool bad = chips.readChannel(channel, P::mode, how) || chips.readChannel(channel, P::state, state);
-        const unsigned mode = P::modeOf(how), is = kind[1] & 0xffff, way = (is >> 8) >= 0x10 ? mode & 3 : mode >> 4 & 3;
-        if (page >> 8 != chip || n == 18) { tell(); chip = page >> 8; first = page; }
-        const unsigned byte = bad ? 0xffu : (mode >> 8 & 0x80) | way << 5 | (state[0] & 1) << 4 | (how[0] >> 16 & 7);
-        snprintf(text + 2 * n, 3, "%02x", byte);
-        ++n;
-        if (!bad && page != P::left && P::input(is, mode)) others.add(page, channel, state[0] & 1);
-    });
-    tell();
-    platform.line("Surface M61 buttonsearch inputs=%u leftover=%u pull=%u\n", others.count, others.left, pages.pins[0].pull);
-}
-
-// Until the right button has worked once, and for ten minutes at most: which inputs move, for the journal alone.
-__attribute__((noinline)) void SurfaceButtons::watch(Chips &chips, unsigned now)
-{
-    for (unsigned i = 0; i < others.count; ++i) {
-        uint32_t w[2] = {};
-        auto &p = others.pins[i];
-        if (chips.readChannel(p.channel, surface6::ButtonPages::state, w) || !others.look(i, w[0] & 1)) continue;
-        platform.line("Surface M61 buttonmoves pinpage=%x level=%u at=%u changes=%u\n", p.page, unsigned(p.now), now, p.changes);
-    }
-}
-
 void SurfaceButtons::run()
 {
     using P = surface6::ButtonPages;
@@ -163,7 +122,6 @@ void SurfaceButtons::run()
         }
         if (!pages.usable && !pages.pins[0].usable && !pages.pins[1].usable) why = one ? one : 17u;
     }
-    if (!why) survey(chips);
     if (!why && !publish()) why = 18;
     unsigned state[3] = {}, sent = 0, refused = 0, missed = 0, inRow = 0, told = 0, toldAt = 0;
     uint8_t shown = 0;
@@ -191,7 +149,6 @@ void SurfaceButtons::run()
             toldAt = now;
         }
         first = false;
-        if (!buttons.presses[1] && now < 600000) watch(chips, now);
         const unsigned total = buttons.presses[0] + buttons.presses[1] + buttons.presses[2];
         // At most every five seconds, and only after a press.
         if (total != told && !buttons.held && now - toldAt >= 5000) {
