@@ -16,6 +16,8 @@
 #include <machine/machine_routines.h>
 #include "DisplayMap.h"
 #include "PanelRate.h"
+#include "PanelStill.h"
+#include "SurfacePanel.h"
 #include "../../platform/DataNote.h"
 #include "../../platform/Platform.h"
 #include "DisplayStats.h"
@@ -34,6 +36,7 @@ struct RateHost {
     bool (*offer)(OSObject *);      // tells the system of both rates
     void (*told)(OSObject *);       // tells it the one that is now
     bool (*shown)(OSObject *);      // a desktop is on the panel
+    unsigned (*prove)(OSObject *);  // PanelStill.h: 0, or why not
 };
 
 struct RateDriver {
@@ -51,6 +54,12 @@ struct RateDriver {
     unsigned state = RateState::None, why = 0, hz = 60, booted = 0, milli = 0, back = 0, tries = 0, at = 0;
     bool both = false;              // the panel does 120 Hz too, and the system has been told
     unsigned wanted = 0;            // what the system has asked for, 0: nothing
+    // 27.3-0.2.1. Long refreshes while nothing changes. The boot argument surface-still=0 leaves them out.
+    m7::PanelStill<RateDriver> still{};
+    m7::StillClock rest{};
+    unsigned stillWhy = m7::StillWhy::Asked;
+    static bool follow(bool on) { return SurfacePanel::follow(on); }
+    static unsigned sink() { return SurfacePanel::sink(); }
 
     // For PanelRate.
     unsigned get(unsigned off) const { return regs.get(0x1000 + off); }
@@ -82,6 +91,10 @@ struct RateDriver {
         two("SurfaceRateLink", rate.seenTotal, rate.seenStart);
         two("SurfaceRateRoute", rate.seenActive, rate.seenRoute);
         two("SurfaceRateLatch", rate.latchUs, rate.atLine);
+        two("SurfaceStillState", stillWhy | unsigned(rest.ready) << 8 | (rest.off ? 1u << 9 : 0) | 1u << 31, still.milli);
+        two("SurfaceStillCut", still.cutUs, still.back);
+        two("SurfaceStillSink", still.before, still.during);
+        two("SurfaceStillUse", rest.times, rest.ms);
     }
     // Whether this start may try: 0, or why not. Waits for the volume.
     unsigned allowed()
@@ -148,6 +161,27 @@ private:
         }, host.who, &ask);
         return ask.result;
     }
+    void prove()
+    {
+        unsigned on = 1;
+        if (PE_parse_boot_argn("surface-still", &on, sizeof(on)) && !on) return;
+        stillWhy = m7::StillWhy::Fixed;
+        if (!SurfacePanel::follows()) return;
+        Ask ask = {this, 0, 0, false};
+        for (unsigned i = 0; i < 400; ++i) {
+            host.loop->runAction([](OSObject *who, void *p, void *, void *, void *) -> IOReturn {
+                auto &a = *static_cast<Ask *>(p);
+                a.result = a.self->host.prove(who);
+                return kIOReturnSuccess;
+            }, host.who, &ask);
+            if (ask.result != m7::StillWhy::Busy) break;
+            IOSleep(5);
+        }
+        stillWhy = ask.result;
+        rest.ready = !ask.result;
+        IOLog("Surface display: a still picture %s (%u, %u.%03u Hz, ends in %u us)\n", rest.ready ? "at 30 Hz" : "keeps the rate", stillWhy,
+              still.milli / 1000, still.milli % 1000, still.cutUs);
+    }
     void tellSystem()
     {
         host.loop->runAction([](OSObject *who, void *p, void *, void *, void *) -> IOReturn {
@@ -191,13 +225,16 @@ private:
         booted = 120;
         say(RateState::Changed, 0);
         IOLog("Surface display: 120 Hz, %u.%03u measured\n", milli / 1000, milli % 1000);
-        follow();
+        prove();
+        tell();
+        obey();
     }
     // The user's choice in System Settings, and the word for the next start.
-    void follow()
+    void obey()
     {
-        for (unsigned seen = 0;;) {
+        for (unsigned seen = 0, round = 0;; ++round) {
             IOSleep(100);
+            if (rest.ready && round % 300 == 299) tell();
             const unsigned asked = __atomic_exchange_n(&wanted, 0u, __ATOMIC_ACQ_REL);
             if (asked && asked != hz) {
                 why = change(asked, false);

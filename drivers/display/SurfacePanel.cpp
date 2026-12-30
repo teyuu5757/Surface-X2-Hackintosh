@@ -138,6 +138,10 @@ IOReturn SurfacePanel::matrix(unsigned, uint64_t (*m)[3][3])
 const PanelColor *SurfacePanel::colour() { return &colours; }
 void SurfacePanel::coloured(unsigned now, bool refused) { __atomic_store_n(&tinted, now | unsigned(refused), __ATOMIC_RELAXED); }
 
+bool SurfacePanel::follows() { return oled.follows(); }
+bool SurfacePanel::follow(bool on) { return oled.follow(on); }
+unsigned SurfacePanel::sink() { return oled.sink(); }
+
 unsigned SurfacePanel::turns() { return __atomic_load_n(&wanted, __ATOMIC_ACQUIRE); }
 void SurfacePanel::turned(unsigned now) { __atomic_store_n(&shown, now, __ATOMIC_RELEASE); }
 } // namespace surface6

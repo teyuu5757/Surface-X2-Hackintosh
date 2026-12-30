@@ -207,6 +207,45 @@ static void crossbarTest(bool shared) {
     assert(!d.flip(1) && !d.restore() && r.writes==writes);
 }
 // The colours: Night Shift's matrix from the system down to the registers.
+// 27.3-0.2.1: long refreshes. Whatever is flushed ends them, in every way that there is, after the flush and not before it.
+static void stillTest() {
+    static Registers r;
+    static uint8_t glyph[32*32*4];
+    for (auto &b:glyph) b=0xff;
+    SplitDisplay<Registers> d{r};
+    assert(d.inspect(0xb0000000));
+    d.first=0xc0000000;
+    constexpr unsigned longer=0x39270;
+    const auto rest=[&] {
+        r.pause();r.pause();
+        assert(d.stretch(true) && d.stretched && r.get(longer)==1);
+    };
+    const auto over=[&](unsigned flushes) {return !d.stretched && !r.get(longer) && r.flushes==flushes+1;};
+    rest();
+    unsigned n=r.flushes;
+    assert(d.post(1) && over(n) && d.sent==1);              // a frame
+    assert(!d.stretch(true) && !d.stretched);               // not while it is on its way
+    while (!d.retire(false)) r.pause();
+    rest();n=r.flushes;
+    assert(d.cursor(glyph,100,100,32,32,true,true) && over(n));     // the pointer
+    assert(!d.stretch(true));
+    while (!d.poll()) r.pause();
+    rest();n=r.flushes;
+    const unsigned words[9]={0x8000,0,0,0,0x7000,0,0,0,0x6000};
+    assert(d.tint(words,true)==1 && over(n) && !d.stretch(true));   // the colours
+    while (!d.poll()) r.pause();
+    rest();n=r.flushes;
+    assert(d.flip(2) && over(n));
+    r.get(0x15018)=1;assert(!d.stretch(true));r.get(0x15018)=0;     // somebody's flush under way
+    rest();
+    assert(d.stretch(false) && !r.get(longer));
+    rest();
+    assert(d.restore() && !d.stretched && !r.get(longer));          // back to the start's picture
+    rest();
+    r.powered=false;
+    assert(!d.restore() && !d.stretched);                           // no clocks: nothing is written
+    r.powered=true;
+}
 static void colourTest() {
     using surface6::PanelColor;
     PanelColor c{};
@@ -337,6 +376,7 @@ static void colourTest() {
 }
 int main() {
     colourTest();
+    stillTest();
     crossbarTest(true);crossbarTest(false);
     puts("PASS asynchronous DPU frame edge, cursor overlap, stalled flush and address takeover");
     puts("PASS v12.2 mixer ownership, shared and paired cursor across seam, untouched foreign layer");

@@ -25,6 +25,10 @@ struct SurfacePanel {
     static IOReturn matrix(unsigned where, uint64_t (*m)[3][3]);
     static const PanelColor *colour();
     static void coloured(unsigned shown, bool refused);
+    // For PanelStill.h: whether the panel follows refreshes that vary in length, telling it that they do, and what it says of the signal.
+    static bool follows();
+    static bool follow(bool on);
+    static unsigned sink();
     // The turn of the picture that was asked for, and the one that is shown.
     static unsigned turns();
     static void turned(unsigned now);

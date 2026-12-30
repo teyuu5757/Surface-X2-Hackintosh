@@ -4,6 +4,7 @@
 // the next refresh, counters of lines and frames that run by the timing that is
 // in force, and a link whose numbers must agree with the interface's.
 #include "../../drivers/display/PanelRate.h"
+#include "../../drivers/display/PanelStill.h"
 #include "../../drivers/display/PanelClock.h"
 #include "../../drivers/display/DisplayMap.h"
 #include <cassert>
@@ -21,6 +22,17 @@ struct Panel {
     bool stuck = false, dries = false, standing = false, always = true;     // ALWAYS: as on the Surface
     double lineNs = 4278.8;
     unsigned minimum = 0;           // of lines of blank that it needs before it runs dry
+    // Longer refreshes (PanelStill.h): the words in force, what the panel was told, and what may go wrong with it.
+    unsigned most = 0, dpcd = 0x01017777;
+    bool follows = false, deaf = false, short_ = false, blunt = false, looses = false, drops = false, thirsty = false, sticky = false;
+    bool follow(bool on) { run(900); if (deaf && on) return false; follows = on; return true; }
+    unsigned sink() { run(700); return dpcd; }
+    unsigned length0() const { return sticky ? lines + 40 : lines; }
+    unsigned length()
+    {
+        if (sticky && most && !(r[0x39270] & 1)) return lines + 40;
+        return (r[0x39270] & 1) && most && !short_ ? most : lines;
+    }
     using Rate = PanelRate<Panel>;
     explicit Panel(unsigned begin = (1976u << 16) | 80)
     {
@@ -32,13 +44,17 @@ struct Panel {
     void run(double us)
     {
         ns += us * 1000;
-        while (ns - line0 >= lines * lineNs) {
-            line0 += lines * lineNs;
+        while (ns - line0 >= length() * lineNs) {
+            line0 += length() * lineNs;
+            if ((r[0x39270] & 1) && !follows) dpcd = 0;
+            if ((r[0x39270] & 1) && looses) dpcd &= ~0x01000000u;
+            if ((r[0x39270] & 1) && thirsty) r[0x14] |= 1u << 22;
             if (standing) return;
             ++frames;
             if (pending && !stuck) {
                 pending = false; r[Rate::flush] &= ~(1u << 31);
                 lines = r[Rate::period] / 1520;
+                most = r[0x3927c] / 1520;
                 assert(r[Rate::end] == r[Rate::period] - 1 && r[Rate::start] == 1520 * (lines - 1920) + 80);
                 if (dries && lines == 1952) r[0x14] |= 1u << 22;
             }
@@ -61,9 +77,16 @@ struct Panel {
         run(0.1);
         ++writes;
         if (off == 0x18) { r[0x14] &= ~v; return; }
+        if (off == 0x39270 && blunt && !v && (r[off] & 1)) {       // only the end of the long one ends it
+            const double left = length() * lineNs - (ns - line0);
+            run(left / 1000 + 0.2);
+        }
+        // A long refresh that is behind its lines ends here.
+        if (off == 0x39270 && !v && (r[off] & 1) && ns - line0 > lines * lineNs) line0 = ns - length0() * lineNs;
+        if (off == 0x3927c && drops) v = 0;
         r[off] = v;
         if (off == Rate::countEnable) assert(!always);
-        if (off == Rate::flush) { assert(v == 1u << 31 && r[Rate::intfFlush] == 0x20 && held); pending = true; }
+        if (off == Rate::flush) { assert(v == 1u << 31 && r[Rate::intfFlush] == 0x20); pending = true; }
         if (off == Rate::period) assert(held && unsigned((ns - line0) / lineNs) < 14);
     }
     unsigned link(unsigned off) { assert(surface6::DisplayMap::covers(0xaf6d000 + off)); run(0.4); return l[off]; }
@@ -147,6 +170,48 @@ int main()
     {   // A panel whose lines are slower than thought is not at 120 Hz.
         Panel p; p.lineNs = 4600; Rate r{p}; assert(!r.inspect() && !r.change(r.fast));
         assert(!Rate::right(r.measure(400), 120));
+    }
+    // 27.3-0.2.1: a picture that stands. What each fault is called, and that nothing stays changed after one.
+    auto prove = [](auto spoil, bool fast = true) {
+        Panel p; Rate r{p};
+        assert(!r.inspect() && (!fast || !r.change(r.fast)));
+        spoil(p);
+        PanelStill<Panel> still;
+        const unsigned why = still.prove(p, r);
+        assert(!(p.r[0x39270] & 1) && p.follows == !why && (why == StillWhy::Busy || p.r[0x39274] == 0));
+        if (!why) {
+            assert(still.within(still.milli, 29932) && still.cutUs < 100 && Rate::right(still.back, fast ? 120 : 60));
+            // The user's change of the rate afterwards.
+            assert(!r.change(fast ? r.slow : r.fast) && !r.change(fast ? r.fast : r.slow) && Rate::right(r.measure(300), fast ? 120 : 60));
+        }
+        return why;
+    };
+    assert(prove([](Panel &) {}) == StillWhy::Fine);
+    assert(prove([](Panel &) {}, false) == StillWhy::Fine);
+    assert(prove([](Panel &p) { p.r[Rate::flush] = 3; }) == StillWhy::Busy);
+    assert(prove([](Panel &p) { p.deaf = true; }) == StillWhy::Told);
+    assert(prove([](Panel &p) { p.stuck = true; }) == StillWhy::Latch);
+    assert(prove([](Panel &p) { p.drops = true; }) == StillWhy::Kept);
+    assert(prove([](Panel &p) { p.short_ = true; }) == StillWhy::Long);
+    assert(prove([](Panel &p) { p.blunt = true; }) == StillWhy::Cut);
+    assert(prove([](Panel &p) { p.looses = true; }) == StillWhy::Lost);
+    assert(prove([](Panel &p) { p.thirsty = true; }) == StillWhy::Dry);
+    assert(prove([](Panel &p) { p.sticky = true; }) == StillWhy::Back);
+    {   // When: a second without a flush, at once over with one, never while something is under way or it is switched off.
+        StillClock c{};
+        unsigned sent = 5, now = 1000;
+        bool isLong = false;
+        auto ticks = [&](unsigned n, bool may = true) { bool any = false; for (; n; --n) { now += 8; if (c.tick(sent, may, isLong, 120, now)) { c.began(now); isLong = any = true; } } return any; };
+        assert(!ticks(1000));                               // not proven
+        c.ready = true;
+        assert(!ticks(120) && ticks(2) && c.times == 1);
+        assert(!ticks(500) && isLong);                      // it stays, and is asked for once
+        ++sent; isLong = false;                             // the engine has ended it with that flush
+        assert(!ticks(1) && c.ms >= 4000 && c.ms < 4100 && !c.counting);
+        for (unsigned i = 0; i < 40; ++i) { ++sent; assert(!ticks(100)); }      // a film, a caret that blinks
+        assert(!ticks(300, false) && !ticks(119) && ticks(3));
+        isLong = false; c.off = 1; assert(!ticks(1000));
+        c.off = 0; assert(ticks(125) && c.times == 3);
     }
     // The tick follows by the number of lines alone.
     PanelClock c{};

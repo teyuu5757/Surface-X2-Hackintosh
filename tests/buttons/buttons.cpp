@@ -8,58 +8,78 @@
 #include "../../platform/PmicRead.h"
 using namespace surface6;
 
-struct Chips {                              // the arbiter with both pages and others around them
+struct Chips {                              // the arbiter with the three pages and others around them
     unsigned regs[0x40000 / 4] = {}, commands = 0;
-    unsigned char power[256] = {}, up[256] = {};
+    unsigned char page[3][256] = {};        // power, left, right
     bool silent = false;
-    unsigned core(unsigned at) const { return at ? 40 : 0x80000002; }
-    unsigned map(unsigned at) const { return at / 4 == 7 ? 0x13 : at / 4 == 21 ? 0x18d : at / 4 == 22 ? 0x8d : at / 4 == 30 ? 0x113 : 0x200 + at / 4; }
+    unsigned core(unsigned at) const { return !at ? 0x80000002 : at == 4 ? 40 : at == 8 ? 5 : 0; }      // two buses
+    unsigned map(unsigned at) const
+    {
+        const unsigned n = at / 4;          // the right button's page on the first bus is another chip's, and the left one's on the second
+        return n == 7 ? 0x13 : n == 21 ? 0x18d : n == 22 ? 0xb8c : n == 30 ? 0x113 : n == 42 ? 0x18d : n == 43 ? 0xb8c : 0x200 + n;
+    }
     unsigned channel(unsigned at) const { return regs[at / 4]; }
     void channel(unsigned at, unsigned v)
     {
-        const unsigned c = at / 0x20;
-        assert(!(at & 0x1f) && v >> 27 == 1 && (v & 0x7fff00f) == 7 && (c == 7 || c == 21));       // reads only, of these two alone
+        const unsigned c = at / 0x20, n = c == 7 ? 0 : c == 21 ? 1 : 2;
+        assert(!(at & 0x1f) && v >> 27 == 1 && (v & 0x7fff00f) == 7 && (c == 7 || c == 21 || c == 43));     // reads only, of these three alone
         ++commands;
         regs[at / 4 + 2] = !silent;
-        if (!silent) __builtin_memcpy(&regs[at / 4 + 6], (c == 7 ? power : up) + (v >> 4 & 0xff), 8);
+        if (!silent) __builtin_memcpy(&regs[at / 4 + 6], page[n] + (v >> 4 & 0xff), 8);
     }
     void pause(unsigned) {}
 };
 
-static ButtonPages examined(Chips &bus, PmicRead<Chips, 2> &chips)
+static ButtonPages examined(PmicRead<Chips, 3> &chips)
 {
-    uint32_t a[2], b[2], c[2];
-    assert(!chips.read(ButtonPages::power, ButtonPages::kind, a) && !chips.read(ButtonPages::up, ButtonPages::kind, b) && !chips.read(ButtonPages::up, ButtonPages::mode, c));
+    uint32_t block[2], how[2];
     ButtonPages p;
-    p.examine(a, b, c);
-    (void)bus;
+    assert(!chips.read(ButtonPages::power, ButtonPages::kind, block));
+    p.examine(block);
+    for (unsigned side = 0; side < 2; ++side) {
+        assert(!chips.read(chips.pages[1 + side], ButtonPages::kind, block) && !chips.read(chips.pages[1 + side], ButtonPages::mode, how));
+        p.examine(side, block, how);
+    }
     return p;
 }
 
 int main()
 {
     static Chips bus;
-    PmicRead<Chips, 2> chips(bus);
+    PmicRead<Chips, 3> chips(bus);
     chips.pages[0] = ButtonPages::power;
-    chips.pages[1] = ButtonPages::up;
-    assert(!chips.survey() && chips.channel[0] == 7 && chips.channel[1] == 21);
-    bus.power[4] = 1; bus.power[5] = 9;
-    bus.up[4] = 0x10; bus.up[5] = 0x10; bus.up[0x40] = 0; bus.up[0x46] = 0x80; bus.up[0x10] = 1;
-    auto p = examined(bus, chips);
-    assert(p.usable && p.upUsable && p.powerKind == 0x901 && p.upKind == 0x1010 && p.upMode == 0x8000);
-    assert(!p.pressed(0, 1) && p.pressed(0x40, 1) == VolumeDown && p.pressed(0x80, 1) == PowerButton && p.pressed(0, 0) == VolumeUp && p.pressed(0xff, 0) == 7 && !p.pressed(0x3f, 0xff));
-    // An output, a pin that is off, something else than a pin: no volume up, and the others stay. The older layout of the mode.
-    bus.up[0x40] = 1; p = examined(bus, chips); assert(!p.upUsable && p.pressed(0x40, 0) == VolumeDown);
-    bus.up[0x40] = 2; assert(examined(bus, chips).upUsable);
-    bus.up[0x46] = 0; assert(!examined(bus, chips).upUsable);
-    bus.up[0x46] = 0x80; bus.up[4] = 0x11; assert(!examined(bus, chips).upUsable);
-    bus.up[4] = 0x10; bus.up[5] = 9; bus.up[0x40] = 0x21; assert(examined(bus, chips).upUsable);
-    bus.up[0x40] = 0x11; assert(!examined(bus, chips).upUsable);
-    bus.power[5] = 4; p = examined(bus, chips); assert(!p.usable && !p.pressed(0xff, 1));
+    chips.pages[1] = ButtonPages::left;
+    chips.pages[2] = ButtonPages::right;
+    assert(!chips.survey() && chips.channel[0] == 7 && chips.channel[1] == 21 && chips.channel[2] == 43);
+    auto *power = bus.page[0], *left = bus.page[1], *right = bus.page[2];
+    const auto pin = [](unsigned char *r) { r[4] = 0x10; r[5] = 0x13; r[0x40] = 0; r[0x42] = 0; r[0x46] = 0x80; r[0x10] = 1; };
+    power[4] = 1; power[5] = 9;
+    pin(left); pin(right);
+    auto p = examined(chips);
+    assert(p.usable && p.pins[0].usable && p.pins[1].usable && p.powerKind == 0x901 && p.pins[0].kind == 0x1310 && p.pins[0].mode == 0x8000);
+    // [measured, 27.3-0.2.0] Bit 4 stands by itself, and nothing comes with the right button, bit 6 included.
+    assert(!p.pressed(0x10, 1, 1) && !p.pressed(0x40, 1, 1) && p.pressed(0x80, 1, 1) == PowerButton && p.pressed(0x10, 0, 1) == LeftButton && p.pressed(0x10, 1, 0) == RightButton &&
+           p.pressed(0xff, 0, 0) == 7 && !p.pressed(0x7f, 0xff, 0xff));
+    {   // Every page of both buses, those of the second told apart from those of the first.
+        unsigned pages = 0, twin = 0;
+        chips.each([&](unsigned page, unsigned at) { assert(at == pages++ && page >> 13 == (at >= 40)); if (page == (0x18d | chips.bus)) twin = at; });
+        assert(pages == 45 && twin == 42);
+    }
+    // An output, a pin that is off, something else than a pin: no button, and the others stay. The older layout of the mode.
+    right[0x40] = 1; p = examined(chips); assert(!p.pins[1].usable && p.pressed(0x10, 0, 0) == LeftButton); right[0x40] = 0;
+    left[0x40] = 1; p = examined(chips); assert(!p.pins[0].usable && !p.pins[1].usable && p.pressed(0x80, 0, 0) == PowerButton);
+    left[0x40] = 2; assert(examined(chips).pins[0].usable);
+    left[0x46] = 0; assert(!examined(chips).pins[0].usable);
+    left[0x46] = 0x80; left[4] = 0x11; assert(!examined(chips).pins[0].usable);
+    left[4] = 0x10; left[5] = 9; left[0x40] = 0x21; assert(examined(chips).pins[0].usable);
+    left[0x40] = 0x11; assert(!examined(chips).pins[0].usable);
+    pin(left);
+    right[0x42] = 4; assert(!examined(chips).pins[1].usable && examined(chips).pins[0].usable); right[0x42] = 0;       // another pull: no button
+    power[5] = 4; p = examined(chips); assert(!p.usable && !p.pressed(0xff, 1, 1));
     const unsigned asked = bus.commands;
     bus.silent = true;
     uint32_t w[2];
-    assert(chips.read(ButtonPages::up, ButtonPages::state, w) == chips.Busy && bus.commands == asked + 1 && !w[0]);
+    assert(chips.read(ButtonPages::left, ButtonPages::state, w) == chips.Busy && bus.commands == asked + 1 && !w[0]);
 
     // Fingers. TIMES: from when on which buttons are down; every change the system sees comes out.
     struct Step { unsigned at; uint8_t down; bool valid = true; };
@@ -80,8 +100,8 @@ int main()
     };
     for (unsigned shift = 0; shift < 40; ++shift) {      // wherever the press falls between two looks
         Buttons b;
-        const auto seen = play({{2000 + shift, VolumeUp}, {2100 + shift, 0}, {2300, uint8_t(VolumeDown | PowerButton)}, {2900, 0}}, 4000, b);
-        assert(seen.size() == 4 && seen[0].second == VolumeUp && !seen[1].second && seen[2].second == (VolumeDown | PowerButton) && !seen[3].second);
+        const auto seen = play({{2000 + shift, LeftButton}, {2100 + shift, 0}, {2300, uint8_t(RightButton | PowerButton)}, {2900, 0}}, 4000, b);
+        assert(seen.size() == 4 && seen[0].second == LeftButton && !seen[1].second && seen[2].second == (RightButton | PowerButton) && !seen[3].second);
         assert(seen[0].first - 2000 - shift <= Buttons::idleMs + Buttons::settleMs + Buttons::quickMs && seen[1].first - 2100 - shift <= 40);
         assert(b.presses[0] == 1 && b.presses[1] == 1 && b.presses[2] == 1);
     }
@@ -92,10 +112,10 @@ int main()
     }
     {   // Held while the system starts, or a line that is always low: nothing, until it was released. No quick looks for it either.
         Buttons b;
-        const auto seen = play({{0, VolumeDown}, {5000, 0}, {6000, VolumeDown}, {6200, 0}}, 7000, b);
+        const auto seen = play({{0, RightButton}, {5000, 0}, {6000, RightButton}, {6200, 0}}, 7000, b);
         assert(seen.size() == 2 && seen[0].first >= 6000 && b.presses[1] == 1);
         Buttons stuck;
-        assert(play({{0, VolumeUp}}, 20000, stuck).empty() && !stuck.presses[0] && stuck.rest(20000) == Buttons::idleMs);
+        assert(play({{0, LeftButton}}, 20000, stuck).empty() && !stuck.presses[0] && stuck.rest(20000) == Buttons::idleMs);
     }
     {   // The bus fails while a button is held: it is let go, and is not pressed again by the end of the fault alone... unless a finger is still there.
         Buttons b;
@@ -103,6 +123,16 @@ int main()
         assert(seen.size() == 2 && !seen[1].second && seen[1].first < 2400 && b.presses[0] == 1);
         Buttons dead;
         assert(play({{0, 7, false}, {3000, 7}}, 5000, dead).empty());       // no answer is no release
+    }
+    {   // The other inputs: each is told of a few times, whatever it does, and that is all that comes of it.
+        PinWatch o;
+        for (unsigned i = 0; i < 130; ++i) o.add(0x188, i, i & 1);
+        assert(o.count == o.most && o.left == 130 - o.most && !o.look(0, false) && !o.look(1, true));
+        unsigned told = 0;
+        for (unsigned i = 0; i < 100; ++i) told += o.look(0, !(i & 1));
+        assert(told == o.told && o.look(1, false) && o.look(1, true) && !o.look(1, true));
+        for (unsigned page : {0x188u, 0x199u, 0x0b8u, 0x0bfu, 0x2288u}) assert(PinWatch::place(page));
+        for (unsigned page : {0x187u, 0x19au, 0x0b7u, 0x0c0u, 0x013u}) assert(!PinWatch::place(page));
     }
     // What the system gets: never the power button while it is not given.
     assert(!powerButtonGiven);
@@ -125,7 +155,7 @@ int main()
         assert(bits == 8 && !depth);
         return found;
     };
-    assert((usages(buttonsDescriptor, sizeof(buttonsDescriptor)) == std::vector<unsigned>{1, 0xe9, 0xea}));
-    assert((usages(buttonsDescriptorWithPower, sizeof(buttonsDescriptorWithPower)) == std::vector<unsigned>{1, 0xe9, 0xea, 0x30}));
-    puts("PASS the buttons: only read, one press for a press, nothing stuck, the power button counted and kept back");
+    assert((usages(buttonsDescriptor, sizeof(buttonsDescriptor)) == std::vector<unsigned>{1, 0xea, 0xe9}));        // left: quieter, right: louder
+    assert((usages(buttonsDescriptorWithPower, sizeof(buttonsDescriptorWithPower)) == std::vector<unsigned>{1, 0xea, 0xe9, 0x30}));
+    puts("PASS the buttons: only read, one press for a press, no other pin ever counts, nothing stuck, the power button counted and kept back");
 }

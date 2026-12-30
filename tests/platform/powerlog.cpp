@@ -15,10 +15,12 @@ struct Bus {
     unsigned char chip[17][256];
     unsigned core(unsigned at) const
     {
-        assert(at == 0 || at == 4);
+        // The version, and how many pages each of the three buses has. The second one has chips with the same numbers, behind the first one's.
+        assert(at == 0 || at == 4 || at == 8 || at == 12);
+        if (at > 4) return at == 8 && what != Nothing ? 20 : 0;
         return at ? what == Nothing ? 0 : 300 : what == Older ? 0x70000000 : 0x80050000;
     }
-    unsigned map(unsigned at) const { assert(!(at & 3) && at / 4 < 300); return table[at / 4]; }
+    unsigned map(unsigned at) const { assert(!(at & 3) && at / 4 < 320); return at / 4 >= 300 ? 0x70 + at / 4 - 300 : table[at / 4]; }
     unsigned channel(unsigned at) const { return regs[at / 4]; }
     void channel(unsigned at, unsigned v)
     {

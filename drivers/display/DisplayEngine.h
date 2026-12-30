@@ -102,6 +102,22 @@ template<class IO> struct SplitDisplay {
     }
     unsigned get(unsigned o) {return io.get(o);}
     void put(unsigned o,unsigned v) {io.set(o,v);}
+    // 27.3-0.2.1. Long refreshes while nothing changes (PanelStill.h). Whatever is flushed ends the long one at once, and is on the panel with
+    // the one that begins then. STRETCHED: they are long now. SENT: flushes so far.
+    static constexpr unsigned longer=0x39270;
+    unsigned sent=0;
+    bool stretched=false;
+    void send(unsigned mask) {
+        put(flush,mask);
+        ++sent;
+        if (stretched) stretch(false);
+    }
+    bool stretch(bool on) {
+        if (on && (queued || pending || issued || !owns() || get(flush))) return false;
+        put(longer,on);
+        stretched=on;
+        return true;
+    }
     // Glymur DPU 12.2 selects pipes on LM0/1. CTL_LAYER is not a
     // routing register on this revision. Keep every boot selection intact.
     Crossbar mux{};
@@ -203,7 +219,7 @@ template<class IO> struct SplitDisplay {
     // to drain, the independent INTF5 counter to move, and live readback.
     bool commit(unsigned mask) {
         unsigned before=get(frame);
-        put(flush,mask);
+        send(mask);
         for (unsigned i=0;i<500;i++) {
             if (!(get(flush)&mask) && get(frame)!=before) return true;
             io.pause();
@@ -256,7 +272,7 @@ template<class IO> struct SplitDisplay {
             put(vig+20,addr);put(vig+0x2000+20,addr+rightBase);
             active=queued;
             edge=get(frame);
-            put(flush,3|extra);
+            send(3|extra);
             issued=true;
             return 0;
         }
@@ -311,7 +327,7 @@ template<class IO> struct SplitDisplay {
         if (!bits) return true;
         posted=get(frame);
         pending=bits;
-        put(flush,pending);
+        send(pending);
         if (async) return true;
         for (unsigned i=0;i<500;i++) {
             int result=poll();
@@ -342,7 +358,7 @@ template<class IO> struct SplitDisplay {
         else {
             posted=get(frame);
             pending=colours;
-            put(flush,pending);
+            send(pending);
         }
         return kept ? 1:-1;
     }
@@ -415,6 +431,8 @@ template<class IO> struct SplitDisplay {
     // Even when a latch times out, never free or remap a possible live
     // fetch target. The private EFI allocation lasts for this boot.
     bool restore() {
+        if (stretched && io.live()) stretch(false);
+        stretched=false;
         if (!valid || !io.live()) return false;
         unsigned addr=active ? first+(active-1)*panelBytes:boot;
         for (unsigned i=0;i<2;i++) {

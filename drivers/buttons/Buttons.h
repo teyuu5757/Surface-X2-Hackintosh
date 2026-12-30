@@ -1,45 +1,88 @@
 // SPDX-License-Identifier: MIT
-// The three buttons on the edge of the Surface: volume up, volume down and power. What the power management chips say of them, and what the
+// The three buttons on the edge of the Surface: two for the volume, and power. What the power management chips say of them, and what the
 // system is told.
 //
-// Where they are, read as specifications: the Surface's own table lists two lines for the volume buttons, up first (SSDT, device MSHW0040:
-// 0x72 and 0x208 of PM01), and the device tree of the same model (arewearmyet, mahua-microsoft-surface-pro-12th-edition.dts) has them:
-//   volume up      pin 6 of the PMH0101 (chip 1, block 0x8d), low while it is pressed; pinctrl-spmi-gpio.c
-//   volume down    "resin" of the PMK8850 (chip 0, block 0x13), bit 6 of its state
-//   power          "pwrkey" of the same block, bit 7; pm8941-pwrkey.c, the third generation of that block
+//   left           pin 6 of the PMH0101 (chip 1, block 0x8d), low while it is pressed; pinctrl-spmi-gpio.c. [measured, 27.3-0.2.0]
+//   power          "pwrkey" of the PMK8850 (chip 0, block 0x13), bit 7 of its state; pm8941-pwrkey.c, the third generation of that block.
+//                  [measured, 27.3-0.2.0]
+//   right          pin 5 of the PMH0104 with the number 11 on the second bus, like the left one. [measured, 27.3-0.2.3: of the 104 inputs of all
+//                  chips it alone moved when the button was pressed.] The device tree of the same model (arewearmyet,
+//                  mahua-microsoft-surface-pro-12th-edition.dts) has "resin", bit 6 beside the power button, but only because Qualcomm's own
+//                  board is wired like that: on the Surface nothing in that register moves while the button is held [measured, 27.3-0.2.0].
+//
 // They are only looked at. Nothing is written to a chip, so holding the power button still switches the machine off by itself.
 #pragma once
 #include <stdint.h>
 
 namespace surface6 {
-enum Button : uint8_t { VolumeUp = 1, VolumeDown = 2, PowerButton = 4 };
+enum Button : uint8_t { LeftButton = 1, RightButton = 2, PowerButton = 4 };
 // The power button is read and counted, and the system is not told of it: it would put the Surface to sleep, and nothing wakes it yet.
 // To be set when sleep works.
 static constexpr bool powerButtonGiven = false;
 
 struct ButtonPages {
-    static constexpr uint16_t power = 0x013, up = 0x18d;
+    static constexpr uint16_t power = 0x013, left = 0x18d, right = 0x2b8c;
     static constexpr unsigned kind = 0x00, state = 0x10, mode = 0x40;       // eight registers from each
-    // type | subtype << 8, of both; the pin's mode | its switch << 8
-    unsigned powerKind = 0, upKind = 0, upMode = 0;
-    bool usable = false, upUsable = false;
+    // type | subtype << 8 of all three; a pin's mode | its switch << 8, and its pull
+    struct Pin { unsigned kind = 0, mode = 0, pull = 8; bool usable = false; } pins[2];      // left, right
+    unsigned powerKind = 0;
+    bool usable = false;
 
-    // From the registers 0 to 7 of both blocks and 0x40 to 0x47 of the pin.
-    void examine(const uint32_t (&block)[2], const uint32_t (&pin)[2], const uint32_t (&how)[2])
+    // A pin (type 0x10) that is on, and an input: two bits in the subtypes from 0x10 on, three higher ones before.
+    static bool input(unsigned kind, unsigned mode)
+    {
+        const unsigned way = (kind >> 8) >= 0x10 ? mode & 3 : mode >> 4 & 7;
+        return (kind & 0xff) == 0x10 && (mode & 0x8000) && (way == 0 || way == 2);
+    }
+    static unsigned modeOf(const uint32_t (&how)[2]) { return (how[0] & 0xff) | (how[1] >> 16 & 0xff) << 8; }
+    // From the registers 0 to 7 of the power button's block.
+    void examine(const uint32_t (&block)[2])
     {
         powerKind = block[1] & 0xffff;
-        upKind = pin[1] & 0xffff;
-        upMode = (how[0] & 0xff) | (how[1] >> 16 & 0xff) << 8;
-        // The state's bits 6 and 7 belong to the third generation: subtypes 8 and 9.
+        // The state's bit 7 belongs to the third generation: subtypes 8 and 9.
         const unsigned generation = powerKind >> 8;
         usable = generation == 8 || generation == 9;
-        // A pin (type 0x10) that is on, and an input: two bits in the subtypes from 0x10 on, three higher ones before.
-        const unsigned way = (upKind >> 8) >= 0x10 ? upMode & 3 : upMode >> 4 & 7;
-        upUsable = (upKind & 0xff) == 0x10 && (upMode & 0x8000) && (way == 0 || way == 2);
     }
-    uint8_t pressed(unsigned power, unsigned pin) const
+    // A pin's registers 0 to 7 and 0x40 to 0x47, the left one's first.
+    void examine(unsigned side, const uint32_t (&block)[2], const uint32_t (&how)[2])
     {
-        return uint8_t((usable && power & 0x40 ? VolumeDown : 0) | (usable && power & 0x80 ? PowerButton : 0) | (upUsable && !(pin & 1) ? VolumeUp : 0));
+        auto &p = pins[side];
+        p.kind = block[1] & 0xffff;
+        p.mode = modeOf(how);
+        p.pull = how[0] >> 16 & 7;
+        // The right one is known by being set up like the left one. If it is not, nothing takes its place: a pin that is something else moves by
+        // itself, and 27.3-0.2.2, which looked for another, turned the volume up without end.
+        p.usable = input(p.kind, p.mode) && (!side || (pins[0].usable && p.pull == pins[0].pull));
+    }
+    // From the state of the three blocks.
+    uint8_t pressed(unsigned power, unsigned leftPin, unsigned rightPin) const
+    {
+        return uint8_t((usable && power & 0x80 ? PowerButton : 0) | (pins[0].usable && !(leftPin & 1) ? LeftButton : 0) |
+                       (pins[1].usable && !(rightPin & 1) ? RightButton : 0));
+    }
+};
+
+// The inputs among the pins of all chips, only for the journal: which of them move while a button is pressed that does nothing. None of
+// this ever reaches the system.
+struct PinWatch {
+    static constexpr unsigned most = 112, told = 8;
+    struct Pin { uint16_t page, channel; bool now; uint8_t changes; } pins[most];
+    unsigned count = 0, left = 0;       // LEFT: inputs without a place here
+
+    // The chips' pins are in these blocks (glymur's device tree: 0x8800 and on, on the PMK8850 0xb800 and on).
+    static bool place(unsigned page) { const unsigned b = page & 0xff; return (b >= 0x88 && b <= 0x99) || (b >= 0xb8 && b <= 0xbf); }
+    void add(unsigned page, unsigned channel, bool level)
+    {
+        if (count == most) { ++left; return; }
+        pins[count++] = {uint16_t(page), uint16_t(channel), level, 0};
+    }
+    // True: it has moved, and that is worth a line. One that goes on moving is not.
+    bool look(unsigned i, bool level)
+    {
+        auto &p = pins[i];
+        if (level == p.now) return false;
+        p.now = level;
+        return p.changes < told && ++p.changes;
     }
 };
 
@@ -47,7 +90,7 @@ struct ButtonPages {
 // moves, counts only after it was released once.
 struct Buttons {
     static constexpr unsigned settleMs = 20, quickMs = 10, idleMs = 40;
-    unsigned since[3] = {}, presses[3] = {};        // up, down, power
+    unsigned since[3] = {}, presses[3] = {};        // left, right, power
     uint8_t seen = 0, held = 0, ready = 0;
     bool begun = false;
 
@@ -75,16 +118,17 @@ struct Buttons {
 };
 
 // One byte: a bit for each button, the volume as a consumer control. The power button has its bit in any case, and a meaning only when given.
+// The left button makes it quieter and the right one louder (the user's wish, 2026-12-30; 27.3-0.2.0 had it the other way round).
 static constexpr uint8_t buttonsDescriptor[] = {
     0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01,             // consumer page, consumer control, application
     0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, //   0 to 1, one bit, two of them
-    0x09, 0xe9, 0x09, 0xea, 0x81, 0x02,             //   volume increment, volume decrement: input
+    0x09, 0xea, 0x09, 0xe9, 0x81, 0x02,             //   volume decrement, volume increment: input
     0x95, 0x06, 0x81, 0x03,                         //   six bits without a meaning
     0xc0};
 static constexpr uint8_t buttonsDescriptorWithPower[] = {
     0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01,
     0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03,
-    0x09, 0xe9, 0x09, 0xea, 0x09, 0x30, 0x81, 0x02, //   and power
+    0x09, 0xea, 0x09, 0xe9, 0x09, 0x30, 0x81, 0x02, //   and power
     0x95, 0x05, 0x81, 0x03,
     0xc0};
 constexpr uint8_t buttonsReport(uint8_t held, bool withPower) { return held & (withPower ? 7 : 3); }

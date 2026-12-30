@@ -51,13 +51,16 @@ public:
     bool start(IOService *provider) override;
     void run();
 private:
-    using Chips = surface6::PmicRead<surface6::PmicBus, 2>;
+    using Chips = surface6::PmicRead<surface6::PmicBus, 3>;
     bool publish();
-    unsigned sample(Chips &chips, unsigned &power, unsigned &pin);
+    unsigned sample(Chips &chips, unsigned (&state)[3]);
+    void survey(Chips &chips);
+    void watch(Chips &chips, unsigned now);
     surface6::PlatformClient platform{};
     surface6::PmicBus bus{};
     surface6::ButtonPages pages{};
     surface6::Buttons buttons{};
+    surface6::PinWatch others{};
     SurfaceButtonsDevice *device;
 };
 OSDefineMetaClassAndStructors(SurfaceButtons, IOService)
@@ -86,15 +89,55 @@ bool SurfaceButtons::publish()
     return true;
 }
 
-unsigned SurfaceButtons::sample(Chips &chips, unsigned &power, unsigned &pin)
+// The state of the power button's block, and of the left and the right pin.
+unsigned SurfaceButtons::sample(Chips &chips, unsigned (&state)[3])
 {
     using P = surface6::ButtonPages;
-    uint32_t a[2] = {}, b[2] = {};
-    unsigned why = pages.usable ? chips.read(P::power, P::state, a) : 0;
-    if (!why && pages.upUsable) why = chips.read(P::up, P::state, b);
-    power = a[0] & 0xff;
-    pin = b[0] & 0xff;
-    return why;
+    const bool wanted[3] = {pages.usable, pages.pins[0].usable, pages.pins[1].usable};
+    for (unsigned i = 0; i < 3; ++i) {
+        uint32_t w[2] = {};
+        if (const unsigned why = wanted[i] ? chips.read(chips.pages[i], P::state, w) : 0) return why;
+        state[i] = w[0] & 0xff;
+    }
+    return 0;
+}
+
+// Every pin of every chip once: for the journal a line for each chip, a byte for each pin (bit 7 on, 6 and 5 its way, 0 an input, 4 its level, 2 to
+// 0 its pull, ff no answer).
+__attribute__((noinline)) void SurfaceButtons::survey(Chips &chips)
+{
+    using P = surface6::ButtonPages;
+    unsigned chip = ~0u, first = 0, n = 0;
+    char text[2 * 18 + 1];
+    auto tell = [&] {
+        if (n) platform.line("Surface M61 buttonpins pinpage=%x n=%u states=%s\n", first, n, text);
+        n = 0;
+    };
+    chips.each([&](unsigned page, unsigned channel) {
+        if (!surface6::PinWatch::place(page)) return;
+        uint32_t kind[2] = {}, how[2] = {}, state[2] = {};
+        if (chips.readChannel(channel, P::kind, kind) || (kind[1] & 0xff) != 0x10) return;
+        const bool bad = chips.readChannel(channel, P::mode, how) || chips.readChannel(channel, P::state, state);
+        const unsigned mode = P::modeOf(how), is = kind[1] & 0xffff, way = (is >> 8) >= 0x10 ? mode & 3 : mode >> 4 & 3;
+        if (page >> 8 != chip || n == 18) { tell(); chip = page >> 8; first = page; }
+        const unsigned byte = bad ? 0xffu : (mode >> 8 & 0x80) | way << 5 | (state[0] & 1) << 4 | (how[0] >> 16 & 7);
+        snprintf(text + 2 * n, 3, "%02x", byte);
+        ++n;
+        if (!bad && page != P::left && P::input(is, mode)) others.add(page, channel, state[0] & 1);
+    });
+    tell();
+    platform.line("Surface M61 buttonsearch inputs=%u leftover=%u pull=%u\n", others.count, others.left, pages.pins[0].pull);
+}
+
+// Until the right button has worked once, and for ten minutes at most: which inputs move, for the journal alone.
+__attribute__((noinline)) void SurfaceButtons::watch(Chips &chips, unsigned now)
+{
+    for (unsigned i = 0; i < others.count; ++i) {
+        uint32_t w[2] = {};
+        auto &p = others.pins[i];
+        if (chips.readChannel(p.channel, surface6::ButtonPages::state, w) || !others.look(i, w[0] & 1)) continue;
+        platform.line("Surface M61 buttonmoves pinpage=%x level=%u at=%u changes=%u\n", p.page, unsigned(p.now), now, p.changes);
+    }
 }
 
 void SurfaceButtons::run()
@@ -103,44 +146,52 @@ void SurfaceButtons::run()
     platform.find(5);
     Chips chips(bus);
     chips.pages[0] = P::power;
-    chips.pages[1] = P::up;
-    // Behind the reasons of PmicRead::Why: no mapping, neither block as expected, no device for the system.
+    chips.pages[1] = P::left;
+    chips.pages[2] = P::right;
+    // Behind the reasons of PmicRead::Why: no mapping, no block as expected, no device for the system.
     unsigned why = bus.open() ? chips.survey() : 16u;
     if (!why) {
-        uint32_t block[2] = {}, pin[2] = {}, how[2] = {};
-        const unsigned one = chips.read(P::power, P::kind, block);
-        unsigned two = chips.read(P::up, P::kind, pin);
-        if (!two) two = chips.read(P::up, P::mode, how);
-        if (two) how[0] = how[1] = 0;
-        pages.examine(block, pin, how);
-        if (!pages.usable && !pages.upUsable) why = one ? one : two ? two : 17u;
+        uint32_t block[2] = {}, how[2] = {};
+        unsigned one = chips.read(P::power, P::kind, block);
+        pages.examine(block);
+        for (unsigned side = 0; side < 2; ++side) {
+            unsigned two = chips.read(chips.pages[1 + side], P::kind, block);
+            if (!two) two = chips.read(chips.pages[1 + side], P::mode, how);
+            if (two) block[0] = block[1] = how[0] = how[1] = 0;
+            pages.examine(side, block, how);
+            if (!one) one = two;
+        }
+        if (!pages.usable && !pages.pins[0].usable && !pages.pins[1].usable) why = one ? one : 17u;
     }
+    if (!why) survey(chips);
     if (!why && !publish()) why = 18;
-    unsigned power = 0, pin = 0, sent = 0, refused = 0, missed = 0, inRow = 0, told = 0, toldAt = 0;
+    unsigned state[3] = {}, sent = 0, refused = 0, missed = 0, inRow = 0, told = 0, toldAt = 0;
     uint8_t shown = 0;
     bool first = true;
     auto tell = [&] {
-        platform.line("Surface M61 buttons why=%u powerkind=%x upkind=%x upmode=%x powerbits=%x upbits=%x up=%u down=%u power=%u given=%u sent=%u refused=%u missed=%u\n",
-                      why, pages.powerKind, pages.upKind, pages.upMode, power, pin, buttons.presses[0], buttons.presses[1], buttons.presses[2],
-                      unsigned(surface6::powerButtonGiven), sent, refused, missed);
+        platform.line("Surface M61 buttons why=%u powerkind=%x leftkind=%x leftmode=%x rightkind=%x rightmode=%x powerbits=%x leftbits=%x rightbits=%x left=%u right=%u power=%u "
+                      "given=%u sent=%u refused=%u missed=%u\n",
+                      why, pages.powerKind, pages.pins[0].kind, pages.pins[0].mode, pages.pins[1].kind, pages.pins[1].mode, state[0], state[1], state[2],
+                      buttons.presses[0], buttons.presses[1], buttons.presses[2], unsigned(surface6::powerButtonGiven), sent, refused, missed);
     };
     while (!why) {
-        const unsigned bad = sample(chips, power, pin);
+        const unsigned bad = sample(chips, state);
         const unsigned now = surface6::uptimeMs();
         inRow = bad ? inRow + 1 : 0;
         missed += bad != 0;
-        const uint8_t report = surface6::buttonsReport(buttons.look(pages.pressed(power, pin), !bad, now), surface6::powerButtonGiven);
+        const uint8_t report = surface6::buttonsReport(buttons.look(pages.pressed(state[0], state[1], state[2]), !bad, now), surface6::powerButtonGiven);
         if (report != shown) {
             ++sent;
             if (device->show(report) != kIOReturnSuccess) ++refused;
             shown = report;
         }
         if (first) {
-            IOLog("Surface buttons ready at %u ms, volume up %u, volume down %u\n", now, unsigned(pages.upUsable), unsigned(pages.usable));
+            IOLog("Surface buttons ready at %u ms, left %u, right %u, power %u\n", now, unsigned(pages.pins[0].usable), unsigned(pages.pins[1].usable), unsigned(pages.usable));
             tell();
             toldAt = now;
         }
         first = false;
+        if (!buttons.presses[1] && now < 600000) watch(chips, now);
         const unsigned total = buttons.presses[0] + buttons.presses[1] + buttons.presses[2];
         // At most every five seconds, and only after a press.
         if (total != told && !buttons.held && now - toldAt >= 5000) {

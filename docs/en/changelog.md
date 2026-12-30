@@ -8,9 +8,54 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.2.3 (2026-12-31)
+
+It corrects a mistake of 0.2.2:
+
+- **The volume no longer goes up by itself.** The driver takes three fixed places only: the left button, the right one and power. It no longer looks for a button by itself, and no other pin can change the volume, whatever it does. A test checks that.
+- The right button is still read from pin 5 of the chip with the number 11 on the second bus, and only if that pin is set up like the left button's. [inferred] For the same reasons as in 0.2.2.
+- Until the right button has worked once, for ten minutes at most, every change of every input pin goes to the journal, up to eight for each. So if this pin is the wrong one, a few presses show in the journal which one it is.
+
+**Results on the Surface**
+
+- [measured] **Both volume buttons work**, confirmed by the user. Each was pressed 10 times and read every time. The right button is on this pin: when it was pressed, it was the only one of the 104 inputs that changed.
+- [measured] The volume no longer changes by itself.
+- [measured] 30 Hz passed its proof at the start again, and the other devices had no error.
+
+**Not known yet:** whether dark pictures flicker when the rate changes; the frame rate while dragging a window has not been measured again since 0.2.0.
+
+## 27.3-0.2.2 (2026-12-30)
+
+Only the right volume button changes:
+
+- **The right button is read from pin 5 of the chip with the number 11 (a PMH0104) on the second bus.** [inferred] 0.2.1 read all 121 pins. Among the few that are set up like the left button's (an input with a pull-up that rests high), it is the only one that was not being looked at, and the others did not change while the right button was pressed.
+- Until it has been pressed once, the driver still looks at the few other inputs that rest high. If one of them is pressed twice within ten seconds, that one is used instead.
+- [host] The tests model the expected pin, another pin, a bouncing one, and too many pins.
+
+**Results on the Surface**
+
+- [measured] **This version is faulty and should not be used: the volume goes up to the maximum by itself.** Another pin (number 12 of the chip with the number 3 on the second bus) changed twice by itself 5 s after the start. The fallback took it for the right button, and from then on it raised the volume every few seconds. The right button therefore did nothing either.
+
+## 27.3-0.2.1 (2026-12-30)
+
+Two changes:
+
+- **Volume buttons:** the left one now makes it quieter and the right one louder. In 0.2.0 the left one was the wrong way round, and the right one was not read. [measured] While the right button is held, the bit that the documents name (RESIN) does not change; that device tree had only inferred it from Qualcomm's reference board. The driver now reads the pins of all power management chips once at the start, recognises the right button at its first press, and reads that pin from then on. The chips are only read, never written.
+- **30 Hz while the picture stands** (`drivers/display/PanelStill.h`): after a second without anything new, each refresh gets longer. A new picture, a move of the pointer or a change of the colours ends the wait at once, so nothing comes later than before. Scrolling and dragging stay at 120 Hz. The method is from yzddmr6/onepluspad-2pro-macos (c19de4b5). That panel is on DSI and this one on DisplayPort, so the panel also has to be told to follow refreshes that vary.
+- Nobody has used this on this chip, so every start proves it first, for about half a second: that refreshes get longer, that a long one ends early, that the panel does not lose the signal, and that everything is as before afterwards. If any of it fails, the panel stays at 120 Hz and the reason goes to the journal.
+- An administrator can switch it off with `sysctl debug.surface_still=0` and on with `=1`; reading 2 means that it is at 30 Hz now. The boot argument `surface-still=0` leaves it out altogether.
+- [host] The tests model every way in which the panel and the display engine can fail, and check that each kind of flush ends the wait.
+
+**Results on the Surface**
+
+- [measured] **30 Hz passed the proof at the start:** 29.93 Hz when made longer, 21 µs to end one early, 119.75 Hz afterwards, and the panel's word on the signal did not change. In the first minutes it was used 6 times, for 48 s in all, without an error.
+- [measured] The left button is read. The right one was not recognised: the firmware has 104 pins switched on as inputs, the driver had places for 48, and it was not among them. 0.2.2 corrects that.
+
+**Not known yet:** whether dark pictures flicker when the rate changes; how much power it saves; whether touch is affected.
+
 ## 27.3-0.2.0 (2026-12-30)
 
-It has not run on the Surface yet. It merges the work on buttons, fan, time and screen from the branch `surface-pro-x2e-next`:
+It merges the work on buttons, fan, time and screen from the branch `surface-pro-x2e-next`:
 
 - **The volume buttons** reach the system (`drivers/buttons/`). The power management chips are only read, never written. The power button can be read, but the system is not told of it yet: it would put the Surface to sleep, and nothing wakes it. Holding it still switches the machine off.
 - **Fan:** every start tells the SAM to use the "balanced" profile, and its speed is read. When and how fast it turns is up to the SAM, and it may stand still under a low load. `sysctl debug.surface_fan` shows the speed.
@@ -21,7 +66,15 @@ It has not run on the Surface yet. It merges the work on buttons, fan, time and 
 - **Variable refresh:** the start reads once whether the panel and the chip support it. That only goes to the journal; the display does not change.
 - [host] All 51 groups of tests pass.
 
-**Not known yet:** how each of these does on the Surface; whether the fan stood still because the machine was not hot enough or because it had no profile; whether the SAM's clock is in UTC; whether the new description of the colours changes the frame rate while dragging a window.
+**Results on the Surface**
+
+- [measured] Fan: it stands still when idle, began to turn after about 75 s with all 12 cores loaded, at about 3000 turns a minute, and stopped by itself once it had cooled down. The SAM's highest temperature was 47.6 °C.
+- [measured] Time: set 5 s after the start; the SAM's clock is in UTC.
+- [measured] Screen: 82 colour matrices came and all were shown, without an error. The user confirmed that the brightness can be adjusted.
+- [measured] Variable refresh: the panel says that it supports it; the chip's registers read 0.
+- [measured] Volume buttons: the left one made it louder, which is the wrong way round, and the right one did nothing. 0.2.1 corrects both.
+
+**Not known yet:** how the colours and Night Shift look; switching the display off; whether the new description of the colours changes the frame rate while dragging a window.
 
 ## 27.3-0.1.14 (2026-12-30)
 

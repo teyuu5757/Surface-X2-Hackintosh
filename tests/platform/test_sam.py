@@ -129,6 +129,21 @@ class Logs(unittest.TestCase):
         written = re.search(r'"Surface M61 vary ([^"]*)\\n"', source)[1]
         self.assertEqual([p.split("=")[0] for p in written.split()], report.FIELDS["vary"].split())
 
+    def test_still_picture(self):
+        """27.3-0.2.1: long refreshes, what the journal says of them, and that no flush goes past the one that ends them."""
+        row = report.decode("Surface M61 still result=0 ready=1 off=0 milli=29932 cut=4 back=119728 sinkbefore=1017777 sinklong=1017777 times=12 ms=90000")[1]
+        self.assertEqual((row["reason"], row["sinklong"]), ("proven", 0x1017777))
+        self.assertEqual(report.decode("Surface M61 still result=8 ready=0 off=0 milli=29932 cut=19000 back=0 sinkbefore=1017777 sinklong=1017777 times=0 ms=0")[1]["reason"], "does-not-end")
+        self.assertIsNone(report.decode("Surface M61 still result=8 ready=1 off=0 milli=0 cut=0 back=0 sinkbefore=0 sinklong=0 times=0 ms=0"))
+        source = (HERE.parents[1] / "diagnostics/SurfaceJournal.cpp").read_text()
+        written = re.search(r'"Surface M61 still ([^"]*)\\n"', source)[1]
+        self.assertEqual([p.split("=")[0] for p in written.split()], report.FIELDS["still"].split())
+        enum = (HERE.parents[1] / "drivers/display/PanelStill.h").read_text().split("enum : unsigned {", 1)[1].split("}", 1)[0]
+        self.assertEqual(len(enum.split(",")), len(report.STILL_WHY))
+        engine = (HERE.parents[1] / "drivers/display/DisplayEngine.h").read_text()
+        self.assertEqual(re.findall(r"put\(flush,\w+\)", engine), ["put(flush,mask)"])
+
+
     def test_fan(self):
         line = "Surface M61 fan n=1 at=9000 rpm=0 why=0 reported=0 given=2 orders=0"
         row = report.decode(line)[1]

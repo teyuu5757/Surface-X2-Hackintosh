@@ -44,6 +44,7 @@ struct PanelDriver {
     Panel panel;
     PanelVary vary;
     unsigned clocks = 0, intr = 0;
+    unsigned talking = 0;       // one message at a time: the backlight's thread, and that of the refresh rate
     X1EBacklight *control = nullptr;
     uint64_t pending = 0;
 
@@ -60,8 +61,15 @@ struct PanelDriver {
         return live() && (rd32(aux.data, kAuxCtrl) & 3) == 1 &&
                !(rd32(aux.data, kAuxTransCtrl) & kAuxTransGo);
     }
+    // A message takes at most some 20 ms, with every retry.
+    struct Turn {
+        unsigned &talking;
+        explicit Turn(unsigned &t) : talking(t) { while (__atomic_exchange_n(&talking, 1u, __ATOMIC_ACQUIRE)) delay(20); }
+        ~Turn() { __atomic_store_n(&talking, 0u, __ATOMIC_RELEASE); }
+    };
     bool read(unsigned off, uint8_t *data, unsigned bytes)
     {
+        Turn turn(talking);
         if (!idle()) return false;
         auto r = x1e_edp_aux::dpcdRead(aux.data, off, data, bytes, delay);
         intr = r.intrStatus;
@@ -69,10 +77,31 @@ struct PanelDriver {
     }
     bool writeLevel(const uint8_t *data, unsigned bytes)
     {
+        Turn turn(talking);
         if (!idle() || bytes != panel.bytes || (bytes != 1 && bytes != 2)) return false;
         auto r = x1e_edp_aux::dpcdWrite(aux.data, 0x722, data, bytes, delay);
         intr = r.intrStatus;
         return r.rc == 0;
+    }
+    // 27.3-0.2.1, PanelStill.h. The panel is told that a refresh may come later than its timing says, or that none will (0x107, bit 7; the other
+    // bits stay). Only a panel that says it can (0x007, bit 6). True: it took it.
+    bool follows() const { return !(vary.unread & 1) && vary.ports & 0x40; }
+    bool follow(bool on)
+    {
+        uint8_t old = 0, now = 0;
+        if (!follows() || !read(0x107, &old, 1)) return false;
+        const uint8_t want = uint8_t(on ? old | 0x80 : old & 0x7f);
+        if (want != old) {
+            Turn turn(talking);
+            if (!idle() || x1e_edp_aux::dpcdWrite(aux.data, 0x107, &want, 1, delay).rc) return false;
+        }
+        return read(0x107, &now, 1) && now == want;
+    }
+    // 0x202 to 0x205: the lanes, their alignment, and whether the picture is in step. 0: no answer.
+    unsigned sink()
+    {
+        uint8_t b[4]{};
+        return read(0x202, b, sizeof(b)) ? b[0] | unsigned(b[1]) << 8 | unsigned(b[2]) << 16 | unsigned(b[3]) << 24 : 0;
     }
     bool probe()
     {

@@ -153,7 +153,7 @@ class Tablet(unittest.TestCase):
             self.assertEqual(report.FIELDS[tag].split(), [p.split("=")[0] for p in parts])
             for pair in parts:
                 key, spec = pair.split("=")
-                self.assertEqual(key in report.HEX, spec == "%x", pair)
+                self.assertEqual(key in report.HEX, spec == ("%s" if key == "states" else "%x"), pair)        # one is made of digits before
             self.assertLess(len(fmt % ((0xffffffff,) * len(parts))), 384)
         # Automatic rotation was never started; its two lines ended with rc30.
         self.assertEqual(set(report.FIELDS) - found, {"motion", "sources"})

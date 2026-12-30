@@ -19,6 +19,8 @@
 #include <libkern/c++/OSString.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
 #ifdef M6_TABLET
 #include "SurfacePanel.h"
 #ifdef SURFACE_M7
@@ -160,6 +162,23 @@ static_assert(sizeof(FrameInfo) == 48, "IOMFB frame notification");
 surface6::DisplayStats surface6::displayStats;
 surface6::Shared *surface6::shared;
 
+#ifdef SURFACE_M7
+// debug.surface_still. Reading: 0 a still picture keeps the refresh rate, 1 it may be shown 30 times a second, 2 it is now. Root may write 0 or 1.
+static unsigned stillOff, stillNow, stillReady;
+static int stillSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    const auto read = [](const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_RELAXED); };
+    const int now = !read(stillReady) || read(stillOff) ? 0 : read(stillNow) ? 2 : 1;
+    int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    if (wanted != 0 && wanted != 1) return EINVAL;
+    __atomic_store_n(&stillOff, unsigned(!wanted), __ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_still, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, stillSwitch, "I", "Surface display: 30 Hz while the picture stands");
+#endif
+
 class SurfaceDisplay : public IOMobileFramebufferLegacy {
     OSDeclareDefaultStructors(SurfaceDisplay)
     PE_Video video = {};
@@ -172,6 +191,8 @@ class SurfaceDisplay : public IOMobileFramebufferLegacy {
     surface6::RateDriver *rate = nullptr;
     unsigned switchRate(unsigned hz, bool force);
     bool offerRates();
+    unsigned proveStill();
+    void rest();
 #endif
     unsigned hz = 60;
     bool pumping = false;
@@ -590,7 +611,8 @@ bool SurfaceDisplay::start_hardware()
             self->setProperty("DPTimingModeId", self->hz == 120 ? kFastTimingID : kTimingID, 32);
             iomfbSetDisplayRefreshProperties(self);
         },
-        [](OSObject *p) { return static_cast<SurfaceDisplay *>(p)->displayOn && surface6::displayStats.frames; }});
+        [](OSObject *p) { return static_cast<SurfaceDisplay *>(p)->displayOn && surface6::displayStats.frames; },
+        [](OSObject *p) { return static_cast<SurfaceDisplay *>(p)->proveStill(); }});
 #endif
     return true;
 }
@@ -605,9 +627,32 @@ unsigned SurfaceDisplay::switchRate(unsigned to, bool force)
     if (m7::Broker::read(transfers.dpu.enabled) &&
         (m7::Broker::read(transfers.dpu.phase) == m7::Broker::InFlight || scan.pending ||
          engine.display.queued || engine.display.pending)) return Why::Busy;
+    if (engine.display.stretched) engine.display.stretch(false);
     const unsigned why = rate->rate.change(to == 120 ? rate->rate.fast : rate->rate.slow, force);
     if (why == Why::Fine) hz = to;
     return why;
+}
+
+// Half a second on the display's own thread, once in a start and long before the desktop.
+unsigned SurfaceDisplay::proveStill()
+{
+    if (!rate || transfers.nativePending() || scan.pending || engine.display.queued || engine.display.pending) return m7::StillWhy::Busy;
+    return rate->still.prove(*rate, rate->rate);
+}
+
+// Once in a refresh: a picture that has not changed for a second is shown 30 times a second (PanelStill.h). The next flush ends that.
+void SurfaceDisplay::rest()
+{
+    if (!rate || !rate->rest.ready) return;
+    __atomic_store_n(&stillReady, 1u, __ATOMIC_RELAXED);
+    auto &d = engine.display;
+    const bool may = displayOn && scan.ready && !scan.out && !pumping && !scan.pending && !transfers.nativePending() &&
+        m7::Broker::read(transfers.dpu.enabled);
+    rate->rest.off = __atomic_load_n(&stillOff, __ATOMIC_RELAXED);
+    if (d.stretched && (!may || rate->rest.off)) d.stretch(false);
+    const unsigned now = surface6::uptimeMs();
+    if (rate->rest.tick(d.sent, may, d.stretched, hz, now) && d.stretch(true)) rate->rest.began(now);
+    __atomic_store_n(&stillNow, unsigned(d.stretched), __ATOMIC_RELAXED);
 }
 
 // The system hears of both rates, before anybody has opened the display.
@@ -708,6 +753,9 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
 #endif
 #ifdef SURFACE_M7
     if (self->transfers.nativePending() || (self->scan.ready && self->scan.pointerWaits())) turn(self, self->flipTimer);
+#endif
+#ifdef SURFACE_M7
+    self->rest();
 #endif
     iomfbNoteVBL(self, period);
     if (!at<uint16_t>(self, kSwapInfoHeld)) self->flushSwapInfo_gated();
@@ -1062,6 +1110,7 @@ extern "C" kern_return_t surface_display_start(kmod_info_t *, void *)
 {
 #ifdef SURFACE_M7
     if (!m7::makeBroker()) return KERN_FAILURE;
+    sysctl_register_oid(&sysctl__debug_surface_still);
 #endif
     return KERN_SUCCESS;
 }

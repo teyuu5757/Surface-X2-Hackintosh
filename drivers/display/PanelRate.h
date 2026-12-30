@@ -52,7 +52,7 @@ template<class IO> struct PanelRate {
     }
 
     // The interface's own way to wait with the next refresh until there is a picture (Qualcomm's name: adaptive variable refresh). Linux's
-    // dpu_hw_intf.c has the names and places, and intf_5 of this chip reaches beyond them (dpu_12_2_glymur.h). Only read, for the journal:
+    // dpu_hw_intf.c has the names and places, and intf_5 of this chip reaches beyond them (dpu_12_2_glymur.h). PanelStill.h uses it. Here they are:
     // control, mode, trigger, the longest refresh, and the word that says when changes are taken. 0x26c before them is read since rc22.
     static constexpr unsigned vary[5] = {intf + 0x270, intf + 0x274, intf + 0x278, intf + 0x27c, intf + 0x60};
 

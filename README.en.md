@@ -26,7 +26,7 @@ This is a development project on one test machine, not something to install on a
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.1.14`: speakers, microphones, cameras and automatic brightness work. Confirmed on the Surface on 2026-12-30 |
+| **Current version** | `27.3-0.2.3`: the volume buttons work, a picture that stands is shown at 30 Hz, and the fan and the time at the start are right. Confirmed on the Surface on 2026-12-31 |
 
 > [!CAUTION]
 > `27.3-0.0.21` to `27.3-0.1.1` can suddenly restart when the GPU is kept busy for more than a second. Do not run SurfaceTurnip, games or anything else that keeps the GPU fully busy with them.
@@ -50,13 +50,15 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Starting up | Works | The display is lit about 28 s after the kernel starts from the internal SSD, 33–38 s from an external Samsung T5. The menu at the start also has Windows (that choice is not tried on the Surface yet): see [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
 | Processor and memory | Works | All 12 cores. macOS gets 12 of the 16 GB. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores |
 | Graphics | Works | The desktop and apps use the GPU, whose clock follows load and temperature between 310 and 1350 MHz. See [Graphics performance](#graphics-performance) |
-| Internal display | Works | 2880 × 1920 at 120 or 60 Hz, chosen in System Settings |
+| Internal display | Works | 2880 × 1920 at 120 or 60 Hz, chosen in System Settings. After a second without changes it goes down to 30 Hz, and back at once when something changes. Whether dark pictures flicker has not been looked at by itself |
 | Touch | Works | To macOS it is the touch screen of the built-in display, for several fingers. Gestures with two fingers and touches after turning the picture were not tested by themselves, nor was the pen |
 | Safari | Works | The GPU draws the pages. How pages look has not been checked one by one since the change to the present GPU driver |
 | Speakers | Works | Left and right are correct. A limiter in the sound plug-in makes them loud enough without distortion. The loudness has not been compared with Windows |
 | Microphones | Works | Recordings are raised by 16 dB since 27.3-0.1.13; that level has not been tested by itself |
 | Cameras | Works | The front camera works in Photo Booth, and its light is on while it is in use. The rear camera has taken test pictures but has not been tried in an app. The CPU processes the picture |
-| Brightness | Works | Follows the light in the room. Adjusting it by hand has not been checked again since the driver changed in rc32 |
+| Brightness | Works | Follows the light in the room and can be adjusted by hand, up to 600 nits |
+| Volume buttons | Works | The left one makes it quieter, the right one louder. The power button does nothing for now; holding it still switches the machine off |
+| Fan | Works | The machine turns it by temperature. With all 12 cores loaded it starts after about 75 s, at about 3000 turns a minute, and stops once it has cooled down |
 | Battery and temperatures | Works | Charge level, charger connected or not. Battery life is not tested |
 | Wi-Fi | Works | Finds and joins networks, and connects by itself after the start. Long transfers are not tested |
 | Bluetooth | Partly | Receives the advertisements of nearby devices, and a search gets replies. Pairing is not tested |

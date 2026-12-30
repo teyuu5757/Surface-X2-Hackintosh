@@ -10,7 +10,7 @@ sys.path[:0] = [str(ROOT / "diagnostics"), str(ROOT / "kernel")]
 import collection
 import report
 
-LINE = ("Surface M61 buttons why=0 powerkind=901 upkind=1010 upmode=8000 powerbits=0 upbits=1 up=3 down=2 power=1 given=0 sent=10 refused=0 missed=0")
+LINE = ("Surface M61 buttons why=0 powerkind=901 leftkind=1310 leftmode=8000 rightkind=1310 rightmode=8000 powerbits=10 leftbits=1 rightbits=1 left=3 right=2 power=1 given=0 sent=10 refused=0 missed=0")
 
 
 class Buttons(unittest.TestCase):
@@ -23,9 +23,14 @@ class Buttons(unittest.TestCase):
 
     def test_journal(self):
         row = report.decode(LINE)[1]
-        self.assertEqual((row["reason"], row["volume_up"], row["volume_down"]), ("read", True, True))
-        off = report.decode(LINE.replace("upmode=8000", "upmode=0"))[1]
-        self.assertEqual((off["volume_up"], off["volume_down"]), (False, True))
+        self.assertEqual((row["reason"], row["left_readable"], row["power_readable"], row["right_readable"]), ("read", True, True, True))
+        off = report.decode(LINE.replace("leftmode=8000", "leftmode=0"))[1]
+        self.assertEqual((off["left_readable"], off["power_readable"], off["right_readable"]), (False, True, True))
+        pins = report.decode("Surface M61 buttonpins pinpage=188 n=3 states=90ff25")[1]["pins"]
+        self.assertEqual(pins, [dict(on=True, way="in", high=True, pull=0), None, dict(on=False, way="out", high=False, pull=5)])
+        self.assertEqual(len(report.decode("Surface M61 buttonpins pinpage=188 n=18 states=" + "90" * 18)[1]["pins"]), 18)
+        self.assertIsNone(report.decode("Surface M61 buttonpins pinpage=188 n=2 states=909090"))
+        self.assertEqual(report.decode("Surface M61 buttonmoves pinpage=2589 level=0 at=90000 changes=1")[1]["pinpage"], 0x2589)
         self.assertEqual(report.decode(LINE.replace("why=0", "why=16"))[1]["reason"], "no-map")
         for bad in (LINE.replace("why=0", "why=19"), LINE.replace("given=0", "given=2"), LINE.replace("refused=0", "refused=11")):
             self.assertIsNone(report.decode(bad), bad)
@@ -43,6 +48,13 @@ class Buttons(unittest.TestCase):
             text = (ROOT / name).read_text()
             self.assertNotIn(".set(", text)
             self.assertNotIn("channels", text)
+        # 27.3-0.2.2 took a pin that moved by itself for a button, and the volume went up without end. What the system gets comes from the three
+        # fixed places alone, and what watches the other pins can only write to the journal.
+        self.assertEqual(driver.count("device->show("), 1)
+        self.assertIn("buttonsReport(buttons.look(pages.pressed(state[0], state[1], state[2]), !bad, now)", driver)
+        watch = driver.split("SurfaceButtons::watch(")[1].split("\n}\n")[0]
+        for word in ("show", "buttons.", "pages.", "presses"):
+            self.assertNotIn(word, watch)
 
 
 if __name__ == "__main__":

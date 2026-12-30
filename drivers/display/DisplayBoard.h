@@ -56,6 +56,8 @@ struct ScanBoard {
         auto *d=owner ? owner->trace.data:nullptr;
         if (!d || !d->pointer.pace || !owner->trace.stamp || !Broker::read(owner->dpu.enabled) || !live()) return 0;
         auto &c=d->pointer.pace->clock;
+        // Long refreshes: the timer goes on at the old pace by itself, and what they measure is no period.
+        if (display.stretched) {c.baseAt=0;return 0;}
         const unsigned width=get(0x39008)>>16;
         // 27.3-0.0.2: 120 Hz has half the lines (PanelRate.h).
         const unsigned lines=width ? get(0x3900c)/width:0;
@@ -109,6 +111,8 @@ struct ScanBoard {
         // disabled timing engine before looking at the address domain.
         if ((d.tag>>16)!=0xc002) return 24;
         if (!(get(0x39000)&1)) return 25;
+        // Whoever left the refreshes long, the checks below count them.
+        if (get(SplitDisplay<ScanBoard>::longer)&1) set(SplitDisplay<ScanBoard>::longer,0);
         display.snapshot(d.beam,gop);
         d.counter=d.beam.prior&3;
         // Capture independent causes in one boot. A layout mismatch still

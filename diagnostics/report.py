@@ -75,6 +75,7 @@ FIELDS = {
     "wifiair": "scans channels air longest wait waitmost country spared",
     "rate": "state why hz start milli back underrun tries at",
     "ratelink": "total begin active route latch atline",
+    "still": "result ready off milli cut back sinkbefore sinklong times ms",
     "vary": "asked unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover",
     "cpu": "state step why scmi offers bin waited at",
     "cpudomain": "n why offers sustained top count left",
@@ -102,7 +103,10 @@ FIELDS = {
     "samstate": "awake",
     "clock": "state why sam calendar up",
     "fan": "n at rpm why reported given orders",
-    "buttons": "why powerkind upkind upmode powerbits upbits up down power given sent refused missed",
+    "buttons": "why powerkind leftkind leftmode rightkind rightmode powerbits leftbits rightbits left right power given sent refused missed",
+    "buttonpins": "pinpage n states",
+    "buttonsearch": "inputs leftover pull",
+    "buttonmoves": "pinpage level at changes",
     "powerdata": "page at w0 w1 w2 w3 w4 w5 w6 w7",
     "cpugov": "n at sets fails slowest frames drain supply steps percent",
     "cputime": "n cluster mean now allowed decic low middle high most",
@@ -142,7 +146,7 @@ FIELDS = {
 HEX = set(("token attrs cmderr last scanerr window fault files mmu mhi boot bases id klass buses cap forms cfgstatus confirm enabled config msi bar event code subcode rc cached "
            "items rom patch bid before raised board pci fabric clocks caps mode intr scl pads gpio zones mask known levels gdsc lnk cmd "
            "acpi wrap fw busy pins cfg dfs version txerr rxerr proof reject flags lines general rid portid portcmd votes caplo caphi cc csts "
-           "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 awake orders powerkind upkind upmode powerbits upbits "
+           "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 awake orders powerkind leftkind leftmode rightkind rightmode powerbits leftbits rightbits pinpage states sinkbefore sinklong "
            "unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover").split())
 RAM_REASONS = ("none", "outside-ram", "kernel-overlap", "pool-overlap", "outside-efi-ranges",
                "descriptor-unavailable", "mapping-failed", "final-map-gap", "ineligible-final-type",
@@ -169,6 +173,8 @@ POWER_WHY = ("read", "another-arbiter", "no-peripherals", None, None, None, *[No
 SAM_WHY = ("fine", "not-sent", "no-answer", "refused", "bad-size", "bad-version", "absent", "bad-info", "bad-adapter", "bad-capacity", "bad-state", "unstable", "not-received")
 CLOCK_STATE = ("not-asked", "set", "kept", "no-answer", "implausible")
 FAN_PROFILE = ("none", "quiet", "balanced", "better", "best")
+# drivers/display/PanelStill.h
+STILL_WHY = ("proven", "switched-off", "panel-does-not-follow", "busy", "panel-refused", "not-taken-over", "registers-refused", "not-longer", "does-not-end", "signal-lost", "underrun", "old-rate-lost")
 # platform/PmicRead.h and drivers/buttons/SurfaceButtons.cpp
 BUTTONS_WHY = ("read", "another-arbiter", "no-peripherals", "bus-busy", "bus-refused", "no-channel", *[None]*10, "no-map", "not-as-expected", "no-device")
 SUPPLY = ("external", "battery", "nearly-empty")
@@ -208,10 +214,11 @@ def decode(message):
     try:
         for key, item in zip(keys, items):
             name, value = item.split("=", 1)
-            if name != key or not re.fullmatch(r"-?[0-9a-fA-F]{1,10}", value):
+            wide = name == "states"             # two digits for each pin of a chip
+            if name != key or not re.fullmatch(r"-?[0-9a-fA-F]{1,%d}" % (36 if wide else 10), value):
                 return None
             number = int(value, 16 if name in HEX else 10)
-            if not (-(1 << 31) if name in ("ma", "decic") else 0) <= number <= 0xffffffff:
+            if not (-(1 << 31) if name in ("ma", "decic") else 0) <= number <= (1 << 144 if wide else 0xffffffff):
                 return None
             row[name] = number
     except ValueError:
@@ -501,9 +508,19 @@ def decode(message):
     elif tag == "buttons":
         if row["why"] >= len(BUTTONS_WHY) or not BUTTONS_WHY[row["why"]] or row["given"] > 1 or row["refused"] > row["sent"]:
             return None
-        way = row["upmode"] & 3 if row["upkind"] >> 8 >= 16 else row["upmode"] >> 4 & 7
-        row.update(reason=BUTTONS_WHY[row["why"]], volume_down=row["powerkind"] >> 8 in (8, 9),
-                   volume_up=row["upkind"] & 255 == 16 and bool(row["upmode"] & 0x8000) and way in (0, 2))
+        def pin(side):
+            kind, mode = row[side + "kind"], row[side + "mode"]
+            return kind & 255 == 16 and bool(mode & 0x8000) and (mode & 3 if kind >> 8 >= 16 else mode >> 4 & 7) in (0, 2)
+        row.update(reason=BUTTONS_WHY[row["why"]], power_readable=row["powerkind"] >> 8 in (8, 9), left_readable=pin("left"), right_readable=pin("right"))
+    elif tag == "buttonpins":
+        if not 0 < row["n"] <= 18 or row["states"] >> 8 * row["n"]:
+            return None
+        bytes_ = [row["states"] >> 8 * (row["n"] - 1 - i) & 255 for i in range(row["n"])]
+        row["pins"] = [None if b == 255 else dict(on=bool(b & 128), way=("in", "out", "both", "analog")[b >> 5 & 3], high=bool(b & 16), pull=b & 7) for b in bytes_]
+    elif tag == "still":
+        if row["result"] >= len(STILL_WHY) or row["ready"] > 1 or row["off"] > 1 or row["ready"] != (not row["result"]):
+            return None
+        row["reason"] = STILL_WHY[row["result"]]
     elif tag == "poweroff":
         if row["why"]>=len(OFF_WHY):
             return None

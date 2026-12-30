@@ -257,6 +257,12 @@ void SurfaceJournal::status()
         journal.line("Surface M61 vary asked=%u unread=%x dprev=%x ports=%x spread=%x psr=%x psrcaps=%x psron=%x replay=%x avrcontrol=%x avrmode=%x avrtrigger=%x avrtotal=%x takeover=%x\n",
                      unsigned(p>>63)|unsigned(v2>>32&1)<<1,unsigned(p>>56&127),unsigned(p&255),unsigned(p>>8&255),unsigned(p>>16&255),unsigned(p>>24&255),
                      unsigned(p>>32&255),unsigned(p>>40&255),unsigned(p>>48&255),unsigned(v0),unsigned(v0>>32),unsigned(v1),unsigned(v1>>32),unsigned(v2));
+        // 27.3-0.2.1, drivers/display/PanelStill.h.
+        const uint64_t s=surface6::numberResource("SurfaceStillState"),cut=surface6::numberResource("SurfaceStillCut");
+        const uint64_t sink=surface6::numberResource("SurfaceStillSink"),use=surface6::numberResource("SurfaceStillUse");
+        if (s>>31&1) journal.line("Surface M61 still result=%u ready=%u off=%u milli=%u cut=%u back=%u sinkbefore=%x sinklong=%x times=%u ms=%u\n",
+                     unsigned(s&255),unsigned(s>>8&1),unsigned(s>>9&1),unsigned(s>>32),unsigned(cut),unsigned(cut>>32),unsigned(sink),unsigned(sink>>32),
+                     unsigned(use),unsigned(use>>32));
         journal.line("Surface M61 ratelink total=%u begin=%u active=%u route=%u latch=%u atline=%u\n",
                      unsigned(link),unsigned(link>>32),unsigned(route),unsigned(route>>32),unsigned(latch),unsigned(latch>>32));
     }

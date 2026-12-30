@@ -90,6 +90,17 @@ int main()
     aux(x1e_edp_aux::kAhbIntrStatus) = 0;
     oled.vary.ask(oled);
     assert(oled.vary.unread < 32 && handled > before);
+    // 27.3-0.2.1. A panel that does not follow is not told to, and one that does is told in one byte of its own.
+    const unsigned quiet = handled;
+    oled.vary = {};
+    assert(!oled.follows() && !oled.follow(true) && handled == quiet);
+    oled.vary.ports = 0x40;
+    assert(oled.follows());
+    aux(x1e_edp_aux::kAhbIntrStatus) = 0;
+    (void)oled.follow(true);
+    aux(x1e_edp_aux::kAhbIntrStatus) = 0;
+    (void)oled.sink();
+    assert(handled > quiet && !oled.talking);
     // The last register of the AUX block is there. What rc26 read is not: that is
     // where X1E has its link.
     assert(!stops([&] { (void)oled.aux.get(0x3fc); }));
