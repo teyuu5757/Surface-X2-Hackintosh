@@ -10,7 +10,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 
 ## 27.3-0.4.0 (2026-12-31)
 
-It has not run on the Surface yet. The picture turns by itself, the motion sensors, and the GPU says when it has finished.
+The picture turns by itself, the motion sensors, and the GPU says when it has finished. The first two work on the Surface; the last one was not used.
 
 **The picture turns by itself**
 
@@ -36,7 +36,13 @@ It has not run on the Surface yet. The picture turns by itself, the motion senso
 
 [host] All tests pass. [emulator] On the branch the picture was turned by 90 and 180 degrees, with the pointer in its place.
 
-**Not known yet:** the directions of the sensor are inferred from Microsoft's settings, and this machine has never used such an interrupt. Both have to be seen on the Surface.
+**Results on the Surface**
+
+- [measured] The picture turns the right way in all four directions, within about a second. The user confirmed the places of the touches and the volume buttons as well.
+- [measured] All five sensors give readings: about 9.9 m/s² of gravity when standing in landscape, in the directions that were inferred. While no program reads them, all but the accelerometer are off.
+- [measured] The GPU's interrupt was not used; the driver went on looking by itself. The check after switching it on wanted to read back the interrupt's group, which the interrupt controller does not show on this machine with a secure world (it read `a002`). The interrupt itself was on.
+
+**Not known yet:** whether the speakers really change places upside down, for no sound was played. Whether scrolling gets smoother with the interrupt has to wait for the next version.
 
 ## 27.3-0.3.9 (2026-12-31)
 

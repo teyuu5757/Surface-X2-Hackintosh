@@ -308,12 +308,13 @@ static void line() {
         if (on) {assert(attached.handler==handler);s.d.lineOff();s.d.lineOff();}
         return on;
     };
-    assert(take(0x1f,0xa003,0) && attached.line==332 && attached.times==1 && Window::where==0x17000000);
+    assert(take(0x1f,0xa002,0) && attached.line==332 && attached.times==1 && Window::where==0x17000000);
     assert(Window::written.size()==2 && Window::written[0]==std::make_pair(0x1a8u,1u<<12));
     assert(!take(9,0xa003,0) && !attached.times);                   // a controller without so many lines
     assert(!take(0x1f,0xa003,-1) && Window::written.empty());       // somebody else has it
-    assert(!take(0x1f,0xa002,0) && Window::written.size()==1);      // not in the group that reaches us: silenced at once
-    assert(!take(0x1f,0xa007,0) && Window::written.size()==1);
+    assert(take(0x1f,0xa003,0));                                    // a virtual machine shows the group as well, the Surface does not (27.3-0.4.0: a002)
+    for (const unsigned read:{0u,0xa000u,0xa001u,0xa004u,0xa006u,0xa007u})      // not on, or no level: silenced at once
+        assert(!take(0x1f,read,0) && Window::written.size()==1);
     Window::there=false;assert(!take(0x1f,0xa003,0) && !attached.times);Window::there=true;
     line={};turnip::now={};disk.clear();
     printf("PASS the interrupt: first heard, then relied on, given up for good after silence, noise or a start that breaks off\n");

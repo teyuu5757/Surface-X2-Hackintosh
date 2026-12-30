@@ -205,7 +205,10 @@ struct Device {
         if (lines<=lineId) {lineCode=2;return false;}
         uint64_t router=0;
         lineCode=unsigned(armcpu_spi_attach(lineId,false,handler,context,&lineRead,&router));
-        if (!lineCode && (lineRead&7)!=3) {lineOff();lineCode=3;}
+        // It must be on (1) and a level (2). The group (0) always reads 0 here, for this machine has a secure world, and to everybody else the group is
+        // none of their business (Arm IHI 0069, GICD_IGROUPR); a line of the secure world's would not read as on either. 27.3-0.4.0 asked for the group
+        // as well, which only a virtual machine shows, and gave the line up (measured: a002).
+        if (!lineCode && (lineRead&6)!=2) {lineOff();lineCode=3;}
         return !lineCode;
     }
     // From any context.
