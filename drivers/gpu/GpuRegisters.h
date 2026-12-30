@@ -53,11 +53,15 @@ constexpr Reg clientRegs[]={
     {2,0x9741,0x00000001}
 };
 static_assert(sizeof(clientRegs)/sizeof(Reg)==53);
-// CP_APRIV_CNTL: what the CP may reach in privileged memory. rc7 reset the machine with it on a CP that had started, and since
-// then nobody writes it. It belongs before the CP's start, and only turnip::Setup::privileged asks for it there.
+// CP_APRIV_CNTL: what the CP does with privilege. rc7 reset the machine with all of it on a CP that had started. It belongs before the CP's
+// start, and turnip::Setup::privilege says how much is written there.
 constexpr Reg privilegedRegs[]={
     {1,0x084d,0x0000006f}, {2,0x084d,0x0000000f}
 };
+// RBPRIVLEVEL alone: the packets on the ring itself, not those of programs. The CP's microcode obeys CP_ME_INIT only with it, and it gives the
+// other pipes what it finds for BR. It sets this very bit for a while in every switch of rings, which the Surface has seen at each start since
+// 27.3-0.0.17 (measured: no harm). Fetching the ring and the microcode stays as it was.
+constexpr Reg ringLevelRegs[]={{1,0x084d,0x00000004}};
 constexpr Reg layoutRegs[]={
     {2,0x8700,layout::gras}, {1,0x8700,layout::gras},   // GRAS_NC_MODE_CNTL, BV and BR
     {1,0x8e08,layout::colorCache},                      // RB_CCU_NC_MODE_CNTL

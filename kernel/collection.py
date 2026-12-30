@@ -197,7 +197,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
             result.update(firmware)
             for folder, listed in (("platform/acpi", "AdrenoProbe.h"),
                                    ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuScale.h "
-                                    "GpuLadder.h GpuRegisters.h ScanStore.h SurfaceGPU.cpp SurfaceGPU.h Broker.h FrameClient.h firmware.py"),
+                                    "GpuLadder.h RingTrial.h GpuRegisters.h ScanStore.h SurfaceGPU.cpp SurfaceGPU.h Broker.h FrameClient.h firmware.py"),
                                    ("drivers/gpu/turnip", "SurfaceTurnip.cpp SurfaceTurnip.h RingChecks.h X285Lists.h kernel_objects.py"),
                                    ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h PanelStill.h RateDriver.h")):
                 for name in listed.split():

@@ -63,10 +63,14 @@ class TurnipReport(unittest.TestCase):
         self.assertEqual(ran["begun"][-1], "running")
         # 27.3-0.0.18: the checks of the rings, and what they led to. A start that ends in one says in which.
         checks = CHECK % (2, 0, 0x22222222, 0x22222222, 0xff123456, 0) + CHECK % (3, 0, 0, 0, 0, 384)
-        seen = read(asked + steps + checks + LOST % (0x18e07, 0, 0x40) + LEFT % (2356, 0, 3, 1, 1, 1, 0, 0, 1, 0x6b3054))
+        seen = read(asked + steps + checks + LOST % (0x18e07, 0, 0x40) + LEFT % (2356, 0, 3, 1, 1, 1, 0, 0, 1, 0x6b3054, 1, 1, 0x301000, 0, 0xc0000000))
         self.assertEqual([(row["check"], row["fill"], row["wrong"]) for row in seen["checks"]], [(2, 0x22222222, 0), (3, 0, 384)])
         self.assertEqual(seen["lost"], [(0x18e07, 0, 0x40)])
-        self.assertEqual(seen["left"], {"list": 2356, "blind": 0, "differs": 3, "lost": 1, "alone": 1, "loses": 1, "lock": [0, 0, 1, 0x6b3054]})
+        self.assertEqual(seen["left"], {"list": 2356, "blind": 0, "differs": 3, "lost": 1, "alone": 1, "loses": 1, "lock": [0, 0, 1, 0x6b3054],
+                                         "privilege": 1, "level": 1, "kept": [0x301000, 0, 0xc0000000]})
+        # As 27.3-0.0.19 to 27.3-0.2.4 wrote it.
+        self.assertEqual(read(asked + steps + "M7 turnip left list=2356 blind=0 differs=0 lost=41 alone=1 loses=1 lock=0,0,0,6b3054\n")["left"]["lock"], [0, 0, 0, 0x6b3054])
+        self.assertEqual(read(asked.replace("=2", "=3") + kernel_format("M7 rings why=") % (0, ord("s"), 0, 0, 0, 9000))["asked"], dict(mode="ring"))
         desk = read(asked + steps + kernel_format("M7 turnip desk ") % (900, 4100, 16000, 0, 900, 950, 2100, 9000, 0, 2))["desk"]
         self.assertEqual((desk[0]["frames"], desk[0]["wait"], desk[0]["waitpeak"], desk[0]["empty"]), (900, 2100, 9000, 2))
         flip = read(asked + steps + kernel_format("M7 turnip show open=") % (2, 0, 0x9c000000, 33000) +

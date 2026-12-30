@@ -145,7 +145,7 @@ def panel(frames, start, end, hz):
 
 
 def analyze(data):
-    require(isinstance(data, dict) and data.get("version") in range(30,92))
+    require(isinstance(data, dict) and data.get("version") in range(30,1000))
     start,end,manual,release,misses = (data.get(k) for k in ("start","end","manual","release","misses"))
     hz=data.get("hz")
     require(type(hz) in (int,float) and 1 < hz <= 240)

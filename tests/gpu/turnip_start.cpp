@@ -4,13 +4,15 @@
 // processor that reads its ring. What is checked is the order of the steps, every SMMU register written and no other, the ring's
 // registers, the first words on the ring, the list of registers for a switch, and that the core runs afterwards.
 //
-// The command processor of the model fills, copies and changes rings, so the checks of RingChecks.h run as on the GPU. As 27.3-0.0.18
-// left it to be inferred, it takes the lengths of the list's first two parts at CP_ME_INIT, loses the registers of the second at every
-// switch, and draws 0 as long as one of them is wrong. More can be put into it: every fill is 0; it never puts the second part back;
-// a register of the third is wrong behind a switch; a switch does harm that no register shows; a program's submission does.
+// The command processor of the model fills, copies and changes rings, so the checks of RingChecks.h run as on the GPU. As the microcode
+// does (drivers/gpu/turnip/microcode.c), it takes the list's address from CP_ME_INIT only if the ring has privilege; as the Surface does
+// (27.3-0.0.19, measured), it loses the registers of the 3D pipes at every switch, and draws 0 as long as one of them is wrong; and it puts
+// back what is in the list, if it knows of one. More can be put into it: every fill is 0; it never puts the registers back; one of them is
+// wrong behind a switch; a switch does harm that no register shows; a program's submission does.
 //
-// One case to a run, as the start is made once: privileged, plain, keeps (an SMMU that has no page to lose writes in), no-walk,
-// no-route, stuck, refused, blind, and with a fault every, never, listed, hidden, framed.
+// One case to a run, as the start is made once: privileged, ring (the ring's packets alone), plain (no privilege: every start up to
+// 27.3-0.2.8), keeps (an SMMU that has no page to lose writes in), no-walk, no-route, stuck, refused, blind, and with a fault every, never,
+// listed, hidden, framed.
 // Built and run by drivers/gpu/turnip/build.py rings.
 #include "GpuRig.h"                 // TurnipMetal's stand-ins for the kernel; its Rig is not used here
 #include "A830Regs.h"
@@ -60,12 +62,13 @@ struct Model : GpuModel {
     std::map<uint32_t,uint32_t> blit;                  // the registers that commands wrote
     bool framed=false;                                 // in a program's submission
     enum Fault {None,Every,Never,ByList,Hidden,ByFrame} fault=None;
-    uint32_t parts=0;                                  // the lengths of the list's first two parts, as CP_ME_INIT found them
+    uint64_t kept=0;                                   // the list's address, as the CP took it from CP_ME_INIT; 0 if it passed that over
     bool paused=false;                                 // the CP is busy with something else
     bool blind=false;                                  // before the CP runs, one register of the list cannot be read
     static uint32_t of(uint32_t pipe,uint32_t reg) {return pipe<<20|reg;}
     bool walks=true,routes=true,consumes=true,prepares=true,loses=true;
-    bool prepared=false,privileged=false,normal=false,healthy=true;
+    bool prepared=false,normal=false,healthy=true;
+    uint32_t privilege=turnip::NoPrivilege;
     uint32_t engineAtPrepare=~0u,baseAtPrepare=~0u,readAtNormal=0;
     uint64_t wide=0;
     std::set<uint32_t> piped;                          // registers read with a pipe chosen
@@ -136,24 +139,40 @@ struct Model : GpuModel {
         CHECK(taken->rptr==ring[loaded].at && taken->rbase==GpuRingIova+loaded*uint64_t(GpuRingBytes));
         ring[loaded].wptr=taken->wptr;
         gpu[A8XX_CP_CONTEXT_SWITCH_CNTL]=0x340;
-        uint32_t w[1024];
-        std::memcpy(w,cpu(GpuPwrupIova),sizeof w);
-        for(const uint32_t reg:turnip::x285Pwrup)gpu[reg]=0;
-        const uint32_t first=parts&0xff,second=parts>>8&0xff,third=w[3]>>16;
-        if(fault!=Never)
-        for(uint32_t i=first;i<first+second;++i)gpu[w[4+2*i]]=w[5+2*i];
-        const uint32_t *const t=w+4+2*((w[3]&0xff)+(w[3]>>8&0xff));
+        // What the microcode saves of its own registers.
+        auto *const words=reinterpret_cast<uint32_t *>(left);
+        words[0x10c/4]=privilege!=turnip::NoPrivilege;
+        words[0x2a4/4]=uint32_t(kept);words[0x2a8/4]=uint32_t(kept>>32);words[0x2ac/4]=kept?0xc0000000:0;
+        // A switch takes these from the 3D pipes (measured on the Surface), and what the CP knows of a list, it puts back.
+        lost([&](uint32_t pipe,uint32_t reg) {gpu[of(pipe,reg)]=0;});
+        if(!kept)return;
+        uint32_t *const list=reinterpret_cast<uint32_t *>(cpu(kept,true));
+        CHECK(list && !list[0] && !list[1]);
+        if(!list)return;
+        list[2]=1;                                                     // the CP's turn at the lock
+        if(fault==Never)return;
+        const uint32_t first=list[3]&0xff,second=list[3]>>8&0xff,third=list[3]>>16&0xff;
+        for(uint32_t i=first;i<first+second;++i)gpu[list[4+2*i]]=list[5+2*i];
+        const uint32_t *const t=list+4+2*(first+second);
         for(uint32_t i=0;i<third;++i)gpu[of(t[3*i]>>12,t[3*i+1])]=t[3*i+2];
         if(third && fault==ByList)gpu[of(1,0x8e07)]^=0x40;
     }
+    template<class F> static void lost(F each)
+    {
+        for(const uint32_t reg:{0xae6bu,0xae6du,0xae10u,0xae11u,0x8f00u})each(0,reg);
+        for(uint32_t pipe=1;pipe<=2;++pipe)
+            for(const turnip::PipeReg &r:turnip::x285Dynamic)if(r.reg>=0x8000 && r.pipes>>pipe&1)each(pipe,r.reg);
+    }
+    static uint32_t right(uint32_t pipe,uint32_t reg) {return reg==0x8f00?0x20006:reg==0x8e50?1:content(reg,pipe);}
+    static uint32_t losses() {uint32_t n=0;lost([&](uint32_t,uint32_t) {++n;});return n;}
     // Whether the 2D engine writes what it should now.
     bool draws()
     {
-        const auto kept=gpu.find(of(1,0x8e07));
-        for(const uint32_t reg:turnip::x285Pwrup)
-            if(const auto now=gpu.find(reg);now!=gpu.end() && now->second!=(reg==0x8f00?0x20006:content(reg,0)))return false;
-        return !(fault==Every || (fault==ByFrame && framed) || (fault==Hidden && switches) ||
-            (fault==ByList && kept!=gpu.end() && kept->second!=content(0x8e07,1)));
+        bool all=true;
+        lost([&](uint32_t pipe,uint32_t reg) {
+            if(const auto now=gpu.find(of(pipe,reg));now!=gpu.end() && reg!=0x8e50)all=all && now->second==right(pipe,reg);
+        });
+        return all && !(fault==Every || (fault==ByFrame && framed) || (fault==Hidden && switches));
     }
     void blitNow()
     {
@@ -177,7 +196,8 @@ struct Model : GpuModel {
         const uint64_t to=p[1]|uint64_t(p[2])<<32;
         if(opcode==0x48) {                                             // CP_ME_INIT
             CHECK(p[4]==GpuPwrupIova && !p[5]);
-            parts=load(GpuPwrupIova+12);
+            // The microcode passes the packet over where the ring has no privilege (microcode.c).
+            if(privilege!=turnip::NoPrivilege)kept=p[4]|uint64_t(p[5])<<32;
         }
         if(opcode==0x1f)framed=true;                                   // CP_RESET_CONTEXT_STATE: a program's submission
         if(opcode==0x2c) {CHECK(p[0]==3);blitNow();}
@@ -238,7 +258,7 @@ struct Model : GpuModel {
     }
 };
 
-turnip::Setup setupOf(Model &m,bool privileged,const std::vector<uint32_t> &sqe,const std::vector<uint32_t> &aqe)
+turnip::Setup setupOf(Model &m,turnip::Privilege privilege,const std::vector<uint32_t> &sqe,const std::vector<uint32_t> &aqe)
 {
     turnip::Setup s{};
     s.bus={&m,
@@ -254,9 +274,9 @@ turnip::Setup setupOf(Model &m,bool privileged,const std::vector<uint32_t> &sqe,
             CHECK(at==contexts+0x620);
             m->smmuWrites.push_back(at);m->wide=value;m->flushed(value);},
         [](void *,uint32_t) {},
-        [](void *c,bool privileged) {
+        [](void *c,uint32_t privilege) {
             Model *m=Model::self(c);
-            m->prepared=true;m->privileged=privileged;
+            m->prepared=true;m->privilege=privilege;
             m->engineAtPrepare=m->gpu.count(A8XX_CP_SQE_CNTL)?m->gpu[A8XX_CP_SQE_CNTL]:0;
             m->baseAtPrepare=m->gpu.count(A8XX_CP_RB_BASE)?m->gpu[A8XX_CP_RB_BASE]:0;
             return m->prepares;},
@@ -267,7 +287,7 @@ turnip::Setup setupOf(Model &m,bool privileged,const std::vector<uint32_t> &sqe,
     s.id0=m.walks?id0:id0&~(1u<<14);s.id1=id1;s.id2=id2;s.contexts=contexts;s.bank=0;s.asid=1;
     s.slot=m.routes?gpuSlot:gmuSlot;s.lpacSlot=lpacSlot;
     s.sqe=sqe.data();s.aqe=aqe.data();s.sqeBytes=sqeBytes;s.aqeBytes=aqeBytes;
-    s.privileged=privileged;
+    s.privilege=privilege;
     s.chip=0x44070031;s.gmemBytes=3*5376*1024;s.gmemBase=0x4000000;s.trapBase=0x1fffffffff000;
     s.highestBankBit=16;s.swizzle=0;s.ubwc=5;s.macrotile=1;s.cores=6;
     s.budget=UINT64_C(8)<<30;s.reserve=UINT64_C(1)<<30;s.compressor=0x20006;s.caches=0xcc900db0;
@@ -375,7 +395,7 @@ void frames(Model &m)
     CHECK(!load().served);
 }
 
-void started(Model &m,const turnip::Report &r,bool privileged,const std::vector<uint32_t> &sqe,const std::vector<uint32_t> &aqe)
+void started(Model &m,const turnip::Report &r,turnip::Privilege privilege,const std::vector<uint32_t> &sqe,const std::vector<uint32_t> &aqe)
 {
     using namespace turnip;
     const std::vector<uint32_t> order={Tables,Microcode,Hardware,Attach,Ring,List,Engine,Init,Normal,Checks,Checks,List,Switching,Checks,
@@ -383,8 +403,9 @@ void started(Model &m,const turnip::Report &r,bool privileged,const std::vector<
     CHECK(m.steps==order && r.step==Running && !r.status);
     // The checks: the first two before the list, on a GPU that knows of no switch; two switches, there and back; all right.
     CHECK(r.checked==6 && m.switches==2 && !m.loaded && !r.lost && !r.alone && !r.blind && m.gpu[Model::of(1,0x8e50)]==1);
-    // The list was there when CP_ME_INIT ran. Only the GMEM's two limits read something else later: Bus::normal of the model writes none.
-    CHECK(m.parts==(84u|48u<<8|107u<<16) && r.differs==2 && r.lock[3]==m.parts && !r.lock[0]);
+    // The CP knows the list, has read it, and says so. Only the GMEM's two limits read something else later: Bus::normal of the model writes none.
+    CHECK(m.kept==0x301000 && r.differs==2 && r.lock[3]==(84u|48u<<8|107u<<16) && !r.lock[0] && !r.lock[1] && r.lock[2]==1);
+    CHECK(r.level==1 && r.kept[0]==0x301000 && !r.kept[1] && r.kept[2]==0xc0000000 && switched()==2);
     for(uint32_t i=0;i<r.checked;++i)
         CHECK(r.checks[i].which==i && r.checks[i].good() && r.checks[i].fill==checkColor && r.checks[i].low==checkColor &&
               r.checks[i].copy==checkSource(5*64+5));
@@ -411,7 +432,7 @@ void started(Model &m,const turnip::Report &r,bool privileged,const std::vector<
           !m.smmu[0xc00+4*lpacSlot] && m.smmu[0xc00+4*gmuSlot]==1);
 
     // The Surface's own part came between the tables and the CP's start, and its second part after CP_ME_INIT was read.
-    CHECK(m.prepared && m.privileged==privileged && !m.engineAtPrepare && !m.baseAtPrepare && m.normal && m.readAtNormal==10);
+    CHECK(m.prepared && m.privilege==privilege && !m.engineAtPrepare && !m.baseAtPrepare && m.normal && m.readAtNormal==10);
 
     // The ring's registers: ring 0, its size as the Surface's one ring had it, the microcode at upstream's addresses.
     CHECK(m.gpu[A8XX_CP_RB_BASE]==0x200000 && !m.gpu[A8XX_CP_RB_BASE+1] && m.gpu[A8XX_CP_RB_CNTL]==0x20c);
@@ -450,7 +471,7 @@ void started(Model &m,const turnip::Report &r,bool privileged,const std::vector<
     if(list) {
         uint32_t w[4+2*132+3*107];
         std::memcpy(w,list,sizeof w);
-        CHECK(!w[0] && !w[1] && !w[2] && w[3]==(84u|48u<<8|107u<<16));
+        CHECK(!w[0] && !w[1] && w[2]==1 && w[3]==(84u|48u<<8|107u<<16));
         CHECK(w[4]==x285Ifpc[0] && w[5]==Model::content(x285Ifpc[0],0) && w[4+2*84]==x285Pwrup[0] &&
               w[5+2*131]==Model::content(x285Pwrup[47],0));
         const uint32_t *t=w+4+2*132;
@@ -466,7 +487,8 @@ void started(Model &m,const turnip::Report &r,bool privileged,const std::vector<
     }
     CHECK(m.piped.size()==45);
 
-    // With CP_APRIV_CNTL the CP's buffers are its own; without, they are mapped as every program's pages are.
+    // With all of CP_APRIV_CNTL the CP's buffers are its own; otherwise they are mapped as every program's pages are.
+    const bool privileged=privilege==AllPrivilege;
     const auto shared=[&](uint64_t iova) {return bool(m.entry(iova)&0x40);};
     CHECK(shared(0x200000)!=privileged && shared(0x310000)!=privileged && shared(0x10000000)!=privileged && shared(0x301000)!=privileged);
     CHECK(shared(0x100000) && m.entry(0x200000) && m.reach(0x10000000,true) && !m.reach(0x200000,true));
@@ -481,7 +503,7 @@ void started(Model &m,const turnip::Report &r,bool privileged,const std::vector<
     CHECK(turnip::drawn(&m,1000000));
     frames(m);
     Report again{};
-    CHECK(start(setupOf(m,privileged,sqe,aqe),again)==uint32_t(kIOReturnBusy));
+    CHECK(start(setupOf(m,privilege,sqe,aqe),again)==uint32_t(kIOReturnBusy));
     // Stopped: the Surface's driver takes the GPU's power next, so nothing asked later may reach the GPU or its SMMU.
     uint32_t value=0;
     CHECK(!lateRead(A8XX_CP_RB_RPTR,&value) && !lateWrite(A8XX_CP_SQE_INSTR_BASE+7,5) && m.gpu[A8XX_CP_SQE_INSTR_BASE+7]==5);
@@ -509,12 +531,13 @@ int main(int argc,char **argv)
     const std::vector<uint32_t> sqe=image(sqeBytes,0x51e00000),aqe=image(aqeBytes,0xa9e00000);
     Report r{};
     const std::map<std::string,Model::Fault> faults={{"every",Model::Every},{"never",Model::Never},{"listed",Model::ByList},
-        {"hidden",Model::Hidden},{"framed",Model::ByFrame},{"blind",Model::None}};
+        {"hidden",Model::Hidden},{"framed",Model::ByFrame},{"blind",Model::None},{"plain",Model::None}};
     if(const auto put=faults.find(which);put!=faults.end()) {
         // Fills that write 0 stop nothing: the start says in which state they do, and leaves the GPU in one where they do not.
         m.fault=put->second;
         m.blind=which=="blind";
-        CHECK(!start(setupOf(m,false,sqe,aqe),r) && r.step==Running && running() && !m.loaded);
+        // "plain" is every start on the Surface up to 27.3-0.2.8: no fault, but no privilege either.
+        CHECK(!start(setupOf(m,which=="plain"?NoPrivilege:RingPrivilege,sqe,aqe),r) && r.step==Running && running() && !m.loaded);
         std::string right;
         for(uint32_t i=0;i<r.checked;++i) {
             const Check &c=r.checks[i];
@@ -524,20 +547,22 @@ int main(int argc,char **argv)
             if(c.which>9)right+='.';
             if(!c.good())CHECK(!c.status && !c.fill && !c.low && !c.copy && c.wrong==3*2*64);
         }
-        const bool stays=which!="every" && which!="framed";
-        CHECK(right==(which=="every"?"0-1-2-3-4-5-":which=="framed"?"0+1+2+3+4-5+":which=="hidden"?"0+1+2+3-4-5-9-:-.":
+        const bool stays=which!="every" && which!="framed" && which!="blind",all=which=="never" || which=="plain";
+        CHECK(right==(which=="every"?"0-1-2-3-4-5-":which=="framed"?"0+1+2+3+4-5+":which=="blind"?"0+1+2+3+4+5+":which=="hidden"?"0+1+2+3-4-5-9-:-.":
             "0+1+2+3-4-5-9+:+."));
         CHECK(r.alone==stays && !m.loaded && m.switches==2 && m.gpu[Model::of(1,0x8e50)]==1);
         // What the switches left wrong is named, and has its value again.
-        CHECK(r.lost==(which=="listed"?1u:which=="never" || which=="blind"?48u:0u) && (r.blind==1)==(which=="blind"));
+        CHECK(r.lost==(which=="listed"?1u:all?Model::losses():0u) && (r.blind==1)==(which=="blind"));
+        // Whether the CP knew of the list, and read it: what tells the two apart that look the same.
+        CHECK(r.level==(which!="plain") && r.kept[0]==(which=="plain"?0u:0x301000u) && r.lock[2]==(which!="plain"));
         if(which=="listed")CHECK(r.losses[0].at==(1u<<16|0x8e07) && r.losses[0].from==Model::content(0x8e07,1) &&
             r.losses[0].to==(Model::content(0x8e07,1)^0x40) && m.gpu[Model::of(1,0x8e07)]==Model::content(0x8e07,1));
-        if(which=="never" || which=="blind") {
+        if(all) {
             CHECK(r.losses[0].at==0xae6b && r.losses[0].from==Model::content(0xae6b,0) && !r.losses[0].to && m.draws());
-            CHECK(m.gpu[0x8f00]==0x20006 && m.gpu[0xb619]==Model::content(0xb619,0));
+            CHECK(m.gpu[0x8f00]==0x20006 && m.gpu[Model::of(1,0x8e09)]==Model::content(0x8e09,1));
         }
-        // An unreadable register: the first list is empty, and the second has every value.
-        if(which=="blind")CHECK(!m.parts && r.listBytes==16+(84+48)*8+107*12);
+        // An unreadable register: the first list is empty. The CP reads the list at every switch, and by then it has every value.
+        if(which=="blind")CHECK(r.listBytes==16+(84+48)*8+107*12);
         // The jobs of all four rings run, in the order they come, and no switch is asked for where the CP stays.
         uint32_t number[6]={};
         for(unsigned i=0;i<6;++i) {
@@ -552,30 +577,36 @@ int main(int argc,char **argv)
             m.consumes=false;
             CHECK(round() && !lateJob(2,&number[0]) && round() && lateDone(2)!=number[0]);
             CHECK(!lateOverdue(UINT64_C(29000000000)) && lateOverdue(UINT64_C(31000000000)));
+        } else {
+            // Where rings are switched it is no sooner: a program's work that cannot be interrupted holds a switch up for as long as it takes,
+            // and nothing here brings a GPU back that was given up. Upstream's tablet can, after five seconds.
+            m.consumes=false;
+            CHECK(round() && !lateJob(2,&number[0]) && round() && lateDone(2)!=number[0]);
+            CHECK(!lateOverdue(UINT64_C(29000000000)) && lateOverdue(UINT64_C(31000000000)));
         }
-    } else if(which=="privileged" || which=="plain" || which=="keeps") {
+    } else if(which=="privileged" || which=="ring" || which=="keeps") {
         m.loses=which!="keeps";
-        const bool privileged=which=="privileged";
-        CHECK(!start(setupOf(m,privileged,sqe,aqe),r));
-        if(!failures)started(m,r,privileged,sqe,aqe);
+        const Privilege privilege=which=="privileged"?AllPrivilege:RingPrivilege;
+        CHECK(!start(setupOf(m,privilege,sqe,aqe),r));
+        if(!failures)started(m,r,privilege,sqe,aqe);
         else std::printf("step %u status %#x detail %#x value %#x tables %u\n",r.step,r.status,r.detail,r.value,r.tablesStep);
     } else if(which=="no-walk") {
         // An SMMU that cannot read tables through the caches is left exactly as it was.
         m.walks=false;
-        CHECK(start(setupOf(m,true,sqe,aqe),r)==uint32_t(kIOReturnUnsupported) && r.step==Tables && m.smmuWrites.empty() && !m.prepared);
+        CHECK(start(setupOf(m,AllPrivilege,sqe,aqe),r)==uint32_t(kIOReturnUnsupported) && r.step==Tables && m.smmuWrites.empty() && !m.prepared);
     } else if(which=="no-route") {
         // So is one whose stream does not lead to the GPU's bank.
         m.routes=false;
-        CHECK(start(setupOf(m,true,sqe,aqe),r)==uint32_t(kIOReturnNotReady) && r.step==Tables && m.smmuWrites.empty() && !m.prepared);
+        CHECK(start(setupOf(m,AllPrivilege,sqe,aqe),r)==uint32_t(kIOReturnNotReady) && r.step==Tables && m.smmuWrites.empty() && !m.prepared);
     } else if(which=="stuck") {
         // A CP that reads nothing: the start ends there, and nothing later was begun.
         m.consumes=false;
-        CHECK(start(setupOf(m,true,sqe,aqe),r)==uint32_t(kIOReturnTimeout) && r.step==Init && r.detail==10 && !r.value && !m.normal);
+        CHECK(start(setupOf(m,AllPrivilege,sqe,aqe),r)==uint32_t(kIOReturnTimeout) && r.step==Init && r.detail==10 && !r.value && !m.normal);
         CHECK(m.steps.back()==Init && !running() && !round());
     } else if(which=="refused") {
         // The Surface's own part says no: the CP is never started.
         m.prepares=false;
-        CHECK(start(setupOf(m,true,sqe,aqe),r)==uint32_t(kIOReturnIOError) && r.step==Hardware && !m.gpu.count(A8XX_CP_SQE_CNTL) &&
+        CHECK(start(setupOf(m,AllPrivilege,sqe,aqe),r)==uint32_t(kIOReturnIOError) && r.step==Hardware && !m.gpu.count(A8XX_CP_SQE_CNTL) &&
               !m.gpu.count(A8XX_CP_RB_BASE));
     } else {
         std::printf("unknown case %s\n",which.c_str());
@@ -583,7 +614,7 @@ int main(int argc,char **argv)
     }
     // What the Surface's driver does behind a start that failed, wherever it ended (GpuTrial.h, turnipRun). 27.3-0.0.16 took a lock
     // here that a start which ends before the rings has not made.
-    if(which!="privileged" && which!="plain" && which!="keeps" && !faults.count(which)) {
+    if(which!="privileged" && which!="ring" && which!="keeps" && !faults.count(which)) {
         const size_t written=m.gpu.size(),translated=m.smmuWrites.size();
         stop();
         stop();

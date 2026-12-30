@@ -42,7 +42,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Starting up | Works | The display is lit after about 28 s from the internal SSD, 33–38 s from an external Samsung T5. The menu at the start also has Windows; that choice is not tried on the Surface yet. See [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
 | Processor | Works | All 12 cores. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores |
 | Memory | Works | macOS gets 12 of the 16 GB |
-| Graphics | Works | The desktop and apps use the GPU, which runs at 310–1350 MHz as needed |
+| Graphics | Works | The GPU draws the desktop, apps and Safari's pages, and runs at 310–1350 MHz as needed. How pages look has not been checked one by one |
 | Internal SSD | Works | Only our own three partitions can be written; the Windows partition is read-only |
 | Fan | Works | The machine turns it by temperature |
 | Battery and temperatures | Works | Charge level, capacity and cycles; a charger that comes or goes is seen within about half a second. With 2% left and no charger it shuts down, which was tried in the emulator only. Battery life is not tested |
@@ -107,7 +107,7 @@ Both goals are the standard of Guoguang's project, scaled to 120 Hz. This is the
 ## Known problems
 
 - **It does not come back from sleep.** Too many parts are involved, so this waits until the other hardware works. The system is set not to sleep by itself; please do not put it to sleep by hand.
-- **The GPU can use only one command ring; to be solved.** All programs wait in one line: a very heavy job holds up the desktop, and a GPU that hangs cannot be recovered by itself. The reason is that switching between rings sets 41 registers to 0, and everything drawn afterwards is empty.
+- **The GPU can use only one command ring.** All programs wait in one line: a very heavy job holds up the desktop, and a GPU that hangs cannot be recovered by itself. The cause is found: the command processor starts without a privilege it needs, and does not put its registers back after a switch of rings. The correction is in 27.3-0.3.0 and has not been tried on the Surface yet.
 - **The audio processor cannot be started again by itself once it has stopped.** Sound and automatic brightness then stop together until the next restart. 27.3-0.1.12 cured the one known case, and it has not happened since.
 - **One start stood still at the text screen.** In the first start of 27.3-0.1.4 the logging service of macOS stopped. The next start was normal. The cause is not known.
 - **Short pauses now and then.** Most come while another program is using the GPU; the cause of one is not known.

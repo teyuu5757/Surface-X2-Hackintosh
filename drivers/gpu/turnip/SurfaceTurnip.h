@@ -21,18 +21,24 @@
 //   Clock      the GPU's counter at an instant of the CPU's
 //   Core       GpuDevice starts; programs may open it
 //
-// On the Surface (27.3-0.0.19, measured) the CP puts none of the list back: a switch leaves 41 registers of the 3D pipes at 0 (GRAS, PC, VFD,
+// Up to 27.3-0.2.8 the CP put none of the list back (measured in 27.3-0.0.19): a switch left 41 registers of the 3D pipes at 0 (GRAS, PC, VFD,
 // VPC, RB and three of SP_HLSQ; not those of UCHE, TPL1, RBBM and the CP), RB_GC_GMEM_PROTECT among them, and all that is drawn becomes 0.
-// Written back by the CPU, they are right again. It makes no difference whether the list is there when CP_ME_INIT runs. Why is not known;
-// so the CP stays on ring 0, and there the 360 cases of upstream's conformance program passed but for two of sparse textures.
+// The cause is in the CP's microcode, whose instructions microcode.c runs on a Mac with this start's own packet and list: CP_ME_INIT is passed
+// over unless the ring's packets have privilege (CP_APRIV_CNTL, RBPRIVLEVEL), so the CP never hears where the list is. Linux and upstream write
+// that register before the CP starts; here it was left as it resets. Setup::privilege says how much of it is written. If a switch still
+// loses registers, the CP stays on ring 0 as before, where the 360 cases of upstream's conformance program passed but for two.
 //
-// Not run on the Surface: CP_APRIV_CNTL before the CP starts (after it, rc7 reset the machine).
+// Not run on the Surface: AllPrivilege (written to a CP that ran already, it reset the machine in rc7).
 #pragma once
 #include "RingChecks.h"
 #include <stddef.h>
 #include <stdint.h>
 
 namespace turnip {
+// How much of CP_APRIV_CNTL is written before the CP starts: nothing; the ring's own packets alone; all that Linux and upstream have, with
+// which the CP's buffers are mapped for privileged access only.
+enum Privilege : uint32_t {NoPrivilege,RingPrivilege,AllPrivilege};
+
 struct Bus {
     void *cookie;
     uint32_t (*rd)(void *,uint32_t reg);                    // a register of the GPU or its GMU, counted in words
@@ -41,7 +47,7 @@ struct Bus {
     void (*mmuPut)(void *,uint32_t at,uint32_t value);
     void (*mmuWide)(void *,uint32_t at,uint64_t value);     // one store of 64 bits
     void (*delay)(void *,uint32_t us);
-    bool (*prepare)(void *,bool privileged);
+    bool (*prepare)(void *,uint32_t privilege);
     bool (*normal)(void *);
     bool (*healthy)(void *);                                // neither the GMU nor an SMMU context reports anything
     void (*step)(void *,uint32_t step,uint64_t value);      // a step begins; returns once that is on the disk
@@ -56,7 +62,7 @@ struct Setup {
     uint32_t slot,lpacSlot;             // the stream slots that already route streams 0 and 1 to that bank
     const void *sqe,*aqe;               // the microcode without its first word
     uint32_t sqeBytes,aqeBytes;
-    bool privileged;                    // CP_APRIV_CNTL before the CP starts, as Linux and upstream have it
+    Privilege privilege;
     uint32_t chip,gmemBytes,highestBankBit,swizzle,ubwc,macrotile,cores;
     uint32_t compressor;                // RB_CMP_NC_MODE_CNTL as Bus::prepare wrote it: it reads back without bit 17
     uint32_t caches;                    // RB_CCU_CACHE_CNTL as the Surface's driver has it in its own commands
@@ -83,7 +89,11 @@ struct Report {
     uint32_t differs;                   // registers that read something else for the second
     uint32_t lost;                      // registers of the list that the switches left with another value, and the first of them
     Lost losses[64];
-    uint32_t lock[4];                   // the list's first words behind the switches: the CP's lock, and the three lengths
+    uint32_t lock[4];                   // the list's first words behind the switches: the CP's lock, and the three lengths. The third is 1 once
+                                        // the CP has read the list
+    // What the microcode had of its own as it left ring 0 for the first time, from that ring's record: which levels of commands have privilege
+    // (bit 0 the ring's), and the list's address and mode as it took them from CP_ME_INIT, 0 if it did not.
+    uint32_t level,kept[3];
     uint32_t alone;                     // the CP stays on ring 0
     uint32_t loses;                     // 1: writes to pages without memory are lost; 0: each is a page fault
 };
@@ -112,6 +122,8 @@ bool drawn(const void *surface,uint64_t ns);
 // to the look that finds it done, and how many jobs have ended. Both wrap. SERVED: WindowServer has the GPU open.
 struct Load {uint32_t busyUs,jobs;bool served;};
 Load load();
+// How often the CP has gone from one ring to another since the start.
+uint32_t switched();
 // Who has the GPU at this moment, in one line of at most SIZE characters: for the journal, when a frame takes long.
 size_t busyWith(char *out,size_t size);
 uint32_t showOpen(uint64_t physical,uint32_t width,uint32_t height,uint32_t row);

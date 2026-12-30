@@ -7,6 +7,7 @@
 #include "../../drivers/gpu/GpuTrial.h"
 #include "../../drivers/gpu/GpuScale.h"
 #include "../../drivers/gpu/GpuLadder.h"
+#include "../../drivers/gpu/RingTrial.h"
 #include "../../platform/Shared.h"
 #include <cassert>
 #include <cerrno>
@@ -18,7 +19,9 @@
 using namespace m7;
 namespace turnip {
 static Load now;
+static uint32_t switches;
 Load load() {return now;}
+uint32_t switched() {return switches;}
 }
 static std::map<std::string,std::string> disk;
 static bool broken;
@@ -84,7 +87,83 @@ struct Boot {
     }
     const std::string &note() {return disk[Driver::note];}
 };
+// Rings may be switched: what the note says from start to start (RingTrial.h).
+static void rings() {
+    const auto note=[]() -> std::string & {return disk[Driver::ringNote];};
+    // Before the GPU starts, and when it runs with nothing lost.
+    const auto start=[&](Boot &s,bool runs=true) {
+        turnip::switches=0;
+        const bool use=s.d.prepareRings();
+        if (use && runs) {turnip::switches=2;s.d.judgeRings(0,turnip::Running,false);}
+        return use;
+    };
+    disk.clear();
+    {
+        Boot s;
+        // It is on the disk before the CP starts, and again when it has. A minute with the desktop and 200 switches prove it, neither alone does.
+        assert(start(s,false) && note()=="rings 0s");
+        s.d.judgeRings(0,turnip::Running,false);assert(note()=="rings 0r");
+        turnip::now.served=true;
+        s.run(70000,10);assert(note()=="rings 0r");
+        turnip::switches=199;s.run(100,10);assert(note()=="rings 0r");
+        turnip::switches=200;s.run(100,10);assert(note()=="rings 0+");
+        // From then on it stays, whatever ends the start.
+        s.d.turnipCool(s,true);assert(note()=="rings 0+");
+        turnip::now.served=false;s.run(100,0,0);assert(note()=="rings 0+");
+        for (unsigned i=0;i<2;i++) {Boot next;assert(start(next) && note()=="rings 0+");}
+    }
+    // The GPU does not start: the machine hangs or is reset in the middle of it, or the start says so. The very next start is as before.
+    for (const unsigned how:{0u,1u,2u}) {
+        disk.clear();
+        {Boot s;assert(start(s,false));
+         if (how==1) s.d.judgeRings(0xe00002d6,turnip::Init,false);
+         if (how==2) s.d.judgeRings(0,turnip::Running,true);            // registers are lost all the same
+         assert(note()==(how ? "rings 0-":"rings 0s"));}
+        for (unsigned i=0;i<3;i++) {
+            Boot s;assert(!start(s) && note()=="rings 0-");
+            turnip::now.served=true;turnip::switches=900;s.run(70000,10);
+            turnip::now.served=false;s.run(100,0,0);
+            s.d.turnipCool(s,false);assert(note()=="rings 0-");
+        }
+    }
+    // One that failed before the CP was started says nothing about it.
+    disk.clear();
+    for (const unsigned step:{turnip::Tables,turnip::Idle}) {
+        Boot s;assert(start(s,false));s.d.judgeRings(0xe00002bc,step,false);assert(note()=="rings 0.");
+        Boot next;assert(start(next) && note()=="rings 0r");
+    }
+    // It has started, and then the machine is reset or the GPU hangs: once more, and then never again.
+    disk.clear();
+    {
+        {Boot s;assert(start(s));turnip::now.served=true;turnip::switches=5000;s.run(30000,10);s.d.turnipCool(s,true);assert(note()=="rings 0r");}
+        {Boot s;assert(start(s,false) && note()=="rings 1s");s.d.judgeRings(0,turnip::Running,false);assert(note()=="rings 1r");}
+        Boot s;assert(!start(s) && note()=="rings 2-");
+    }
+    // The second time works, and the first is forgotten.
+    disk[Driver::ringNote]="rings 0r";
+    {Boot s;assert(start(s) && note()=="rings 1r");turnip::now.served=true;turnip::switches=900;s.run(61000,10);assert(note()=="rings 0+");}
+    // Switched off before it is proven: no blame. WindowServer alone may leave and come back, and the minute begins again.
+    disk[Driver::ringNote]="rings 0r";
+    {
+        Boot s;assert(start(s) && note()=="rings 1r");turnip::now.served=true;turnip::switches=5000;s.run(40000,10);
+        turnip::now.served=false;s.run(100,0,0);assert(note()=="rings 0.");
+        turnip::now.served=true;s.run(40000,10);assert(note()=="rings 0r");
+        s.run(21000,10);assert(note()=="rings 0+");
+        disk[Driver::ringNote]="rings 0.";
+        Boot next;assert(start(next) && note()=="rings 0r");next.d.turnipCool(next,false);assert(note()=="rings 0.");
+    }
+    // No volume for the note, or a note that nobody wrote: as before.
+    disk.clear();broken=true;
+    {Boot s;assert(!start(s) && !disk.count(Driver::ringNote));turnip::now.served=true;turnip::switches=900;s.run(70000,10);broken=false;
+     turnip::now.served=false;s.run(100,0,0);assert(!disk.count(Driver::ringNote));}
+    for (const char *odd:{"rings  1","rings 3r","ringz 0s","rings 0x","a+p9t0c9","        ","rings 0"}) {
+        disk[Driver::ringNote]=std::string(odd)+std::string(8-strlen(odd),' ');
+        Boot s;assert(!start(s) && note()=="rings 0-");}
+    turnip::now={};
+    printf("PASS rings may be switched: given up after a start that fails or two bad ends, proven by the desktop\n");
+}
 int main() {
+    rings();
     // As the Surface's volume has it: the version before has proven 1350 MHz under a full load, and this one goes on from there.
     disk={{Driver::before,"a+p9t0c9"}};
     {

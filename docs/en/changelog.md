@@ -8,6 +8,21 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.3.0 (2026-12-30)
+
+It has not run on the Surface yet. The GPU gets four command rings, so that the desktop can go ahead of other programs:
+
+- **The reason for the lost registers is found.** Each switch of command rings used to set 41 registers to 0, and everything drawn afterwards was empty, so all programs had to share one ring. The cause is in the command processor's own microcode: when the ring has no privilege, it passes over the packet that sets it up (`CP_ME_INIT`) and does not know which registers to put back.
+- **One more bit is written before the command processor starts** (`RBPRIVLEVEL` of `CP_APRIV_CNTL`). The microcode itself sets this bit for a while in every switch, and the Surface has been through that at every start since 27.3-0.0.17.
+- **There are two safeguards.** If the start's own checks find that a switch still loses registers, one ring is used as before. A note on the disk says that this way is being tried: if the GPU does not start with it, the next start goes back to one ring; if something ends the machine later, the second time does. It counts as working after a minute with the desktop and 200 switches.
+- **A switch may take up to 30 seconds.** Upstream allows 5 and then resets the GPU. We cannot reset it by itself yet, and a shorter limit would let one long computation take the desktop with it.
+- [host] The microcode ran on a Mac in Mesa's emulator, with our own setup packet and list of registers: without the privilege it puts back none, as measured on the Surface, and with it all 155. `build.py microcode` repeats this; the microcode stays out of the repository.
+- [host] The 17 tests of the rings pass, 15 of them for the ways in which a start and its checks can go.
+- [measured] For comparison, 0.2.8 at 120 Hz with a window that moves by itself: 119.7 FPS on average as a rule; with another program that keeps the GPU busy with jobs of about 40 ms only 12.9 FPS, every frame takes more than 50 ms, and a move is seen about 0.23 s later.
+- [inferred] On the Surface this bit really gives the privilege that the microcode asks for. `level=` in the journal of the start will tell.
+
+**Not known yet:** whether switches work on the Surface, whether a program can be interrupted in the middle of its drawing, and how much smoother the desktop gets under a heavy load. Recovering a GPU that hangs is not part of this version.
+
 ## 27.3-0.2.8 (2026-12-30)
 
 It corrects small writes by many programs at once, which had become slower:

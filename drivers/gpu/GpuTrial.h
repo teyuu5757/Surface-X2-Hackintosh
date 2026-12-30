@@ -479,9 +479,11 @@ template<class IO, class Pool> struct Trial {
         return ok && !aperture;
     }
     // 27.3-0.0.16, since 27.3-0.0.17 in every start: TurnipMetal's kernel core on four rings (drivers/gpu/turnip/SurfaceTurnip.h).
-    // The GPU is powered, the GMU runs and both SMMU banks are bound. ROUTE 1 has CP_APRIV_CNTL written before the CP starts, as
-    // Linux and upstream have it, and 2 leaves it as it resets, which every start on the Surface has taken.
+    // The GPU is powered, the GMU runs and both SMMU banks are bound. ROUTE 1 has all of CP_APRIV_CNTL written before the CP starts, as
+    // Linux and upstream have it (never run on the Surface); 2 leaves it as it resets, as every start did up to 27.3-0.2.8; 3 has the ring's
+    // own privilege alone (GpuRegisters.h, ringLevelRegs), with which rings can be switched (RingTrial.h).
     unsigned route=2;
+    turnip::Privilege privilege() const {return route==1 ? turnip::AllPrivilege:route==3 ? turnip::RingPrivilege:turnip::NoPrivilege;}
     turnip::Report other{};
     unsigned otherFaults=0, otherRounds=0, otherEnd=0, otherSaid=0;
     // The registers of the groups that did not read as they had been written: before the CP started, when it had, and after a
@@ -490,12 +492,13 @@ template<class IO, class Pool> struct Trial {
     // The registers of GpuRegisters.h, before the CP starts, where a8xx_hw_init and upstream write them. Nobody there reads one
     // back: 27.3-0.0.16 did, and ended the start for RB_CMP_NC_MODE_CNTL, which reads as 6 for 0x20006 in every start since rc9.
     // Now it is counted, and turnipNormal() looks again. EACH gets the pipe, the register and its value.
-    template<class F> bool turnipGroups(bool privileged,F each) {
+    template<class F> bool turnipGroups(unsigned privilege,F each) {
         const auto all=[&](const auto &table) {
             for (const auto &r:table) if (!onPipe(r.pipe,[&] {each(r.pipe,r.reg,r.value);return true;})) return false;
             return true;
         };
-        return all(clientRegs) && (!privileged || all(privilegedRegs)) && all(layoutRegs) && all(linuxRegs);
+        return all(clientRegs) && (privilege!=turnip::AllPrivilege || all(privilegedRegs)) &&
+            (privilege!=turnip::RingPrivilege || all(ringLevelRegs)) && all(layoutRegs) && all(linuxRegs);
     }
     bool turnipReads(unsigned when,unsigned pipe,unsigned reg,unsigned value) {
         const unsigned got=io.rd(reg);
@@ -504,7 +507,7 @@ template<class IO, class Pool> struct Trial {
         ++unset[when];
         return false;
     }
-    bool turnipPrepare(bool privileged) {
+    bool turnipPrepare(unsigned privilege) {
         phase=Inspect;
         initialRead=io.rd(0x806); initialWrite=io.rd(0x807);
         secure=io.rd(0xf400); irqMask=io.rd(0x62);
@@ -518,7 +521,7 @@ template<class IO, class Pool> struct Trial {
         phase=Program;
         address(0xf08,0x4000000); address(0xae10,0x4000000);
         if (!initCaches()) return false;
-        if (!turnipGroups(privileged,[&](unsigned pipe,unsigned reg,unsigned value) {
+        if (!turnipGroups(privilege,[&](unsigned pipe,unsigned reg,unsigned value) {
             io.wr(reg,value);
             // CP_APRIV_CNTL does not read back.
             if (reg!=0x84d) turnipReads(0,pipe,reg,value);
@@ -538,7 +541,7 @@ template<class IO, class Pool> struct Trial {
         }
         if (!wait(0xf400,~0u,0,100) || !idle()) return false;
         // On a CP that runs, in this mode and idle, all but that one have read back on the Surface; the last six were never written.
-        if (!turnipGroups(false,[&](unsigned pipe,unsigned reg,unsigned value) {
+        if (!turnipGroups(turnip::NoPrivilege,[&](unsigned pipe,unsigned reg,unsigned value) {
             if (turnipReads(1,pipe,reg,value)) return;
             io.wr(reg,value);
             turnipReads(2,pipe,reg,value);
@@ -715,7 +718,7 @@ template<class IO, class Pool> struct Trial {
             [](void *c,uint32_t at,uint32_t value) {static_cast<T *>(c)->domain.put(at,value);},
             [](void *c,uint32_t at,uint64_t value) {static_cast<T *>(c)->io.mmuWide(at,value);},
             [](void *c,uint32_t us) {static_cast<T *>(c)->io.delay(us);},
-            [](void *c,bool privileged) {return static_cast<T *>(c)->turnipPrepare(privileged);},
+            [](void *c,uint32_t privilege) {return static_cast<T *>(c)->turnipPrepare(privilege);},
             [](void *c) {return static_cast<T *>(c)->turnipNormal();},
             [](void *c) {T *t=static_cast<T *>(c);return t->healthy() && t->memoryOK();},
             [](void *c,uint32_t step,uint64_t value) {
@@ -730,7 +733,7 @@ template<class IO, class Pool> struct Trial {
         // Domain::bind gave its first two free slots to streams 0 and 1, the GPU's and LPAC's, both on the GPU's bank.
         s.slot=domain.slots[0]/4; s.lpacSlot=domain.slots[1]/4;
         s.sqe=images.sq+1; s.aqe=images.aq+1; s.sqeBytes=images.sqSize-4; s.aqeBytes=images.aqSize-4;
-        s.privileged=route==1;
+        s.privilege=privilege();
         // What Turnip has been told of this GPU since rc8: Mesa's id of it (shader_abi.h of drivers/gpu/turnip has the same), the
         // GMEM as measured, the layout of GpuRegisters.h. The shader cores are Mesa's count for the X2-85.
         s.chip=0x44070031; s.gmemBytes=gmem; s.gmemBase=0x4000000; s.trapBase=0x1fffffffff000ull;
