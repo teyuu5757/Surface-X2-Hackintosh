@@ -33,6 +33,7 @@ LIMITS = {
     "org.surfacedarwin.driver.SurfaceAudio": 1664,         # upstream's answers of the router
     "org.surfacedarwin.driver.SurfaceCamera": 1280,
     "org.surfacedarwin.driver.SurfaceVideo": 1280,
+    "org.surfacedarwin.driver.SurfaceUSB4": 1280,
 }
 
 

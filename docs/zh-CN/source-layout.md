@@ -67,7 +67,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - 安装到内置硬盘：`installer/disk_layout.py` 定义三个分区，`installer/internal_image.py` 和 `apfs_ids.py` 从 T5 的系统做出带新标识的镜像，`installer/external_parts.py` 把它放进 T5 的空闲区，`installer/internal/` 是在 Surface 上运行的安装程序和两个 Windows 小工具。`boot/OwnPartition.h` 和 `OwnStart.h` 让菜单认出自己的分区并登记启动项。`tests/system/run_internal.py` 在虚拟机里走完整个流程。更新已装好的系统时，`installer/start_update.py` 打包新的启动分区，`installer/internal/start.sh` 在 Surface 上核对显卡驱动后写入。说明见[内置硬盘双系统](internal-disk.md)。
 - `deprecated/gpu/` 是已弃用的 GPU 路线，不编译也不测试，见[那里的说明](../../deprecated/gpu/README.md)。其中 `vulkan/translator/` 是 GPL-2.0。
 - `drivers/video/` 是视频单元（27.3-0.3.1）：`VideoPower.h` 是供电和时钟，`VideoStart.h` 是它能访问的内存和固件的启动，`VideoEngine.h` 是编解码会话（来自上游，换掉了和芯片有关的部分），`SurfaceVideo.cpp` 是驱动。`helper/` 编译上游的用户态服务。固件由 `installer/video.py` 打包，`installer/internal/video.sh` 安装或撤掉。`tests/video/Machine.h` 是芯片模型，碰到没有供电或时钟的寄存器就判失败。
-- `drivers/usb4/` 是 USB4 的第一步（还不在内核里，没有上过机）：`Usb4Ports.h` 是两个 C 口的硬件表，`Usb4Phy.h` 是 PHY 的参数和顺序，`Usb4Router.h` 启动和停止路由器，`firmware.py` 从 Surface 自己的 Windows 驱动里取出两个固件。`diagnostics/lab/usb4.cpp` 是上机试验程序，`tests/usb4/` 在模型上检查这一切。硬件事实和后面的步骤见 [usb4.md](usb4.md)。
+- `drivers/usb4/` 是 USB4 的第一步，默认什么都不做，还没有上过机：`Usb4Ports.h` 是两个 C 口的硬件表，`Usb4Phy.h` 是 PHY 的参数和顺序，`Usb4Router.h` 启动和停止路由器，`Usb4Trial.h` 是查看和试跑，`SurfaceUSB4.cpp` 是内核驱动，只在 root 写 `debug.surface_usb4` 时工作。`firmware.py` 从 Surface 自己的 Windows 驱动里取出两个固件。可行性和后面的步骤见 [usb4.md](usb4.md)。
 - `drivers/cpu/` 是 CPU 调频：驱动和自检（`SurfaceCPU.cpp`）、按负载选档位（`CpuScale.h`）、与电源处理器通信的协议（`Scmi.h`）。
 - `platform/SecureCall.h` 是请求安全世界的唯一方式，一次一个驱动（27.3-0.3.2）。
 - `platform/Shared.h` 存放供调频使用的画面计数、磁盘请求计数和供电状态，`platform/Tsens.h` 读取芯片的温度探头。

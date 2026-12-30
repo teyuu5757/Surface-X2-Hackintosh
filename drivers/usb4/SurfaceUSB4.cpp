@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: MIT
+// Surface 2076 only. The first step of USB4 (docs/<lang>/usb4.md). It does nothing by itself: no register is touched, no memory taken and no
+// file read until root asks for it.
+//   sudo sysctl debug.surface_usb4=look      only reads: clocks, switches, pads, what is plugged in
+//   sudo sysctl debug.surface_usb4=0         starts the router of USB-C port 0, asks it for its configuration, and gives the port back to USB 3
+//   sudo sysctl debug.surface_usb4=1         the same for port 1
+//   sysctl debug.surface_usb4                what came of the last one
+// The last two need the owner's own firmware (usb4-port0.bin, usb4-port1.bin on the Data volume, drivers/usb4/firmware.py) and an empty port.
+//
+// Each step has its word on the disk before it is taken. If the machine stopped in one, the next request says where and is refused; the one after
+// that may try again. So nothing is ever tried by a start of the machine.
+#include <IOKit/IOLib.h>
+#include <IOKit/IOService.h>
+#include <libkern/crypto/sha2.h>
+#include <libkern/libkern.h>
+#include <mach/kmod.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
+#include "../../platform/DataFile.h"
+#include "../../platform/DataNote.h"
+#include "../../platform/Evidence.h"
+#include "../../platform/HardBoard.h"
+#include "../../platform/Version.h"
+#include "Usb4Trial.h"
+
+inline void *operator new(size_t, void *p) noexcept { return p; }
+
+namespace {
+constexpr const char *usb4Note = "surface-usb4-" SURFACE_VERSION ".txt";
+// What was said, for sysctl. Only one request writes at a time; READY is how much of it is whole.
+char said[6144];
+unsigned saidBytes, working, wanted;
+IOService *theService;
+bool (*begin)();                                  // a thread for the request
+
+struct Usb4Board : surface8::HardBoard {
+    static constexpr uint32_t places = 1u << Smem | 1u << Smmu | 1u << Tlmm | 1u << Gcc | 1u << Router0 | 1u << Router1 | 1u << UsbPhy | 1u << UsbAux | 1u << Tcsr |
+                                       1u << Usb0 | 1u << Usb1;
+    surface8::Trail trail{usb4Note};
+    unsigned number = 0, step = 0;                  // of the port, and of the step
+    void say(const char *format, ...) __attribute__((noinline, format(printf, 2, 3)))
+    {
+        char text[320];
+        va_list v;
+        va_start(v, format);
+        const int n = vsnprintf(text, sizeof(text), format, v);
+        va_end(v);
+        HardBoard::say("%s", text);
+        const unsigned have = saidBytes, more = n < 0 ? 0 : unsigned(n) < sizeof(text) ? unsigned(n) : unsigned(sizeof(text) - 1);
+        if (more > sizeof(said) - 1 - have) return;
+        memcpy(said + have, text, more);
+        __atomic_store_n(&saidBytes, have + more, __ATOMIC_RELEASE);
+    }
+    void mark(const char *what)
+    {
+        char word[5] = {char('0' + number), '-', char('0' + step / 10 % 10), char('0' + step % 10), 0};
+        trail.step(word);
+        say("usb4 port=%u step=%02u %s\n", number, step, what);
+        ++step;
+    }
+};
+using Usb4 = surface_usb4::Trial<Usb4Board>;
+Usb4Board *board;
+Usb4 *trial;
+
+// The board and the trial are kept for good, for their memory is what a router may have seen.
+const char *prepare()
+{
+    if (trial) return nullptr;
+    if (!board) {
+        if (!(board = static_cast<Usb4Board *>(IOMallocZero(sizeof(Usb4Board))))) return "no memory";
+        new (board) Usb4Board;                      // IOMallocZero() runs no constructors
+        if (!board->open(Usb4Board::places, Usb4::arena)) return "the places or the memory";
+        board->talks = true;
+    } else return "the places or the memory";       // as the last time
+    void *room = IOMallocZero(sizeof(Usb4));
+    if (!room) return "no memory";
+    trial = new (room) Usb4(*board);
+    return nullptr;
+}
+void sum(const uint8_t *data, size_t bytes, uint8_t *out)
+{
+    SHA256_CTX c;
+    SHA256_Init(&c);
+    SHA256_Update(&c, data, bytes);
+    SHA256_Final(out, &c);
+}
+const char *once(unsigned what)
+{
+    if (const char *why = prepare()) return why;
+    if (!what) { trial->look(); return nullptr; }
+    char name[] = "usb4-port0.bin", word[surface6::DataNote::size + 1];
+    name[9] = char('0' + what - 1);
+    if (!surface6::DataVolume::mounted(true)) return "no volume";
+    if (!surface6::DataNote::read(usb4Note, word) && !strncmp(word, "step", 4)) board->say("usb4 the machine stopped in \"%s\"\n", word);
+    if (!board->trail.may()) return "refused, for the last try did not come to its end; the next request may try again";
+    uint32_t bytes = 0;
+    uint8_t *program = surface6::DataFile::whole(name, 1u << 16, bytes);
+    if (!program) return "no firmware on the volume, or not root's alone";
+    board->number = what - 1;
+    board->step = 0;
+    const bool good = trial->attempt(what - 1, program, bytes, sum);
+    board->trail.good();
+    IOFree(program, bytes + 1);
+    return good ? nullptr : "not good";
+}
+int usb4Switch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    const unsigned have = __atomic_load_n(&saidBytes, __ATOMIC_ACQUIRE);
+    char word[8]{};
+    int err = have ? SYSCTL_OUT(req, said, have) : SYSCTL_OUT(req, "nothing yet", 11);
+    if (!err) err = SYSCTL_OUT(req, "", 1);
+    if (err || !req->newptr) return err;
+    if (!req->newlen || req->newlen >= sizeof(word)) return EINVAL;
+    if ((err = SYSCTL_IN(req, word, req->newlen))) return err;
+    const unsigned what = !strcmp(word, "look") ? 0 : !strcmp(word, "0") ? 1 : !strcmp(word, "1") ? 2 : 3;
+    if (what == 3) return EINVAL;
+    unsigned none = 0;
+    if (!__atomic_compare_exchange_n(&working, &none, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return EBUSY;
+    wanted = what;
+    if (begin()) return 0;
+    __atomic_store_n(&working, 0u, __ATOMIC_RELEASE);
+    return EAGAIN;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_usb4, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, usb4Switch, "A", "First step of USB4: look, 0 or 1");
+}
+
+class SurfaceUSB4 : public IOService {
+    OSDeclareDefaultStructors(SurfaceUSB4)
+public:
+    bool start(IOService *provider) override
+    {
+        if (theService || !IOService::start(provider)) return false;
+        theService = this;
+        begin = [] { return surface6::launch<SurfaceUSB4, &SurfaceUSB4::run>(static_cast<SurfaceUSB4 *>(theService)); };
+        sysctl_register_oid(&sysctl__debug_surface_usb4);
+        return true;
+    }
+    void run()
+    {
+        __atomic_store_n(&saidBytes, 0u, __ATOMIC_RELEASE);
+        const char *why = once(wanted);
+        if (board) board->say("usb4 end: %s\n", why ? why : "good");
+        __atomic_store_n(&working, 0u, __ATOMIC_RELEASE);
+    }
+};
+OSDefineMetaClassAndStructors(SurfaceUSB4, IOService)
+
+extern "C" {
+kern_return_t surface_usb4_start(kmod_info_t *, void *) { return KERN_SUCCESS; }
+kern_return_t surface_usb4_stop(kmod_info_t *, void *) { return KERN_FAILURE; }
+}

@@ -9,7 +9,7 @@
 enum LabKind : unsigned { LabRead, LabRegisters, LabMemory };       // LabMemory: RAM reserved for another processor, written through a buffer
 struct LabPlace { const char *name; uint64_t at; uint32_t bytes; LabKind kind; };
 enum LabWhich : unsigned { LabSmem, LabMutex, LabIpcc, LabRsc, LabCmdDb, LabAdsp, LabAdspDtb, LabSmmu, LabLpass, LabTlmm, LabCamera, LabGcc,
-                           LabI2c5, LabRouter0, LabRouter1, LabUsbPhy, LabUsbAux, LabTcsr, LabUsb0, LabUsb1, LabPlaces };
+                           LabI2c5, LabPlaces };
 static constexpr LabPlace labPlaces[LabPlaces] = {
     {"smem", 0xffe00000, 0x200000, LabRegisters},       // what the processors tell each other
     {"mutex", 0x01f43000, 0x1000, LabRegisters},        // the lock of its directory
@@ -24,13 +24,6 @@ static constexpr LabPlace labPlaces[LabPlaces] = {
     {"camera", 0x0ac00000, 0x200000, LabRegisters},
     {"gcc", 0x00100000, 0x1f9000, LabRegisters},        // the clocks that the cameras get from outside
     {"i2c5", 0x00b94000, 0x4000, LabRegisters},         // the cameras' power chip
-    {"router0", 0x15600000, 0x100000, LabRegisters},    // USB4 (drivers/usb4/Usb4Ports.h): the two routers,
-    {"router1", 0x15800000, 0x100000, LabRegisters},
-    {"usbphy", 0x00fd4000, 0x14000, LabRegisters},      // the PHYs of both USB-C ports and the block that they share,
-    {"usbaux", 0x088f0000, 0x4000, LabRegisters},       // the second port's own one,
-    {"tcsr", 0x01fd5000, 0xc000, LabRegisters},         // the reference clock and the route,
-    {"usb0", 0x0a600000, 0x10000, LabRead},             // and the two USB 3 controllers, to see whether something is plugged in
-    {"usb1", 0x0a800000, 0x10000, LabRead},
 };
 enum : unsigned { LabBuffers = 0x100, LabPage = 16384, LabMost = 32u << 20 };
 enum LabSelector : unsigned { LabHello, LabCall, LabBuffer, LabTell };

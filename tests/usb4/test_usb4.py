@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""USB4: the start and the stop of both routers on a model of the chip, the programs' way out of the Windows driver, and the trial program."""
+"""USB4: the start and the stop of both routers and all that the driver does on a model of the machine, the programs' way out of the Windows driver,
+and that the driver does nothing before it is asked."""
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -34,21 +35,60 @@ class Usb4(unittest.TestCase):
             subprocess.run(["clang++", "-std=c++17", "-O1", "-fsanitize=address,undefined", str(UPSTREAM / "test_usb4_r1.cpp"), "-o", f"{work}/r1"], check=True)
             self.assertIn("PASS", subprocess.run([f"{work}/r1"], check=True, capture_output=True, text=True, timeout=60).stdout)
 
-    def test_program(self):
-        """The trial program builds, asks what is plugged in before it touches anything, and writes each step down before it is taken."""
+    def test_trial(self):
+        """Looking writes nothing; a port is given back whether the router answers or not; and every refusal comes before the first write."""
         with tempfile.TemporaryDirectory() as work:
-            subprocess.run(["sh", str(ROOT / "diagnostics/lab/build.sh"), f"{work}/usb4", "usb4"], check=True, env={"PATH": "/usr/bin:/bin", "TMPDIR": work})
-            self.assertEqual(subprocess.run([f"{work}/usb4"], capture_output=True).returncode, 2)
-        text = code("diagnostics/lab/usb4.cpp")
-        begin = text[text.index("static int attempt("):text.index("int main(")]
-        order = [begin.index(w) for w in ("plugged(index)", "number()", 'open("usb4-trail.txt"', "signal(s, SIG_IGN)", "r.start(", "ask(h)", "r.stop()")]
+            flags = ["-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+            subprocess.run(["clang", "-std=c11", *flags, "-c", str(UPSTREAM.parent / "native-display/QcomSmem.c"), "-o", f"{work}/smem.o"], check=True)
+            subprocess.run(["clang++", "-std=c++17", *flags, "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", str(ROOT / "tests/usb4/trial.cpp"), f"{work}/smem.o",
+                            "-o", f"{work}/trial"], check=True)
+            done = subprocess.run([f"{work}/trial"], capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout), (0, "usb4 trial: looks, 4 tries, 12 refusals, 14 failures\n"), done.stderr)
+
+    def test_only_when_asked(self):
+        """The driver's start registers one switch that only root may write; a try has its word on the disk first, and is not repeated after a stop."""
+        text = code("drivers/usb4/SurfaceUSB4.cpp")
+        start = text[text.index("bool start(IOService *provider) override"):text.index("void run()")]
+        self.assertEqual(re.findall(r"(\w+)\(", start.split("{", 1)[1]), ["start", "sysctl_register_oid"])
+        self.assertNotIn("CTLFLAG_ANYBODY", text)
+        self.assertNotIn("PE_parse_boot_argn", text)
+        once = text[text.index("const char *once("):text.index("int usb4Switch(")]
+        order = [once.index(w) for w in ("trail.may()", "DataFile::whole(", "trial->attempt(", "trail.good()")]
         self.assertEqual(order, sorted(order))
-        self.assertIn("fcntl(trail, F_FULLFSYNC)", text)
-        self.assertNotRegex(text, r"printf\([^;]*serial")                       # the chip's number stays where it is
+        trial = code("drivers/usb4/Usb4Trial.h")
+        begin = trial[trial.index("bool attempt("):trial.index("private:")]
+        order = [begin.index(w) for w in ("plugged(i)", "number(false)", "b.memory(", "r.start(", "ask(i)", "r.stop()")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(re.findall(r"serial", trial), ["serial"] * 3)          # taken, looked at, given to the start: never said
+        self.assertNotIn("IOInterrupt", text + trial)
+
+    def test_same_places(self):
+        """The windows of the hardware layer are those of the table."""
+        board = (ROOT / "platform/HardBoard.h").read_text()
+        for at in ("0x15600000, 0x100000", "0x15800000, 0x100000", "0x00fd4000, 0x14000", "0x088f0000, 0x4000", "0x01fd5000, 0xc000", "0x0a600000, 0x10000", "0x0a800000, 0x10000"):
+            self.assertIn("{" + at + ",", board)
+        names = re.search(r"enum Place : unsigned \{(.*?)Places \};", board, re.S)[1].replace("\n", " ").split(",")
+        windows = re.findall(r"^        \{0x[0-9a-f]+, 0x[0-9a-f]+, \w+\},", board, re.M)
+        self.assertEqual(len([n for n in names if n.strip()]), len(windows))
+
+    def test_in_the_collection(self):
+        """The build knows every file of the driver."""
+        build = (ROOT / "kernel/collection.py").read_text()
+        for f in (ROOT / "drivers/usb4").glob("*.h"):
+            self.assertIn(f.name, build)
+        self.assertIn('"SurfaceUSB4": "drivers/usb4/SurfaceUSB4.cpp"', build)
+        used = set(re.findall(r'native-usb4/(\w+\.h)"', "".join((ROOT / "drivers/usb4" / n).read_text() for n in ("Usb4Router.h", "Usb4Trial.h"))))
+        while True:
+            more = used | {n for f in used for n in re.findall(r'#include "(X1EUsb4\w+\.h)"', (UPSTREAM / f).read_text())}
+            if more == used:
+                break
+            used = more
+        for name in used:
+            self.assertIn(name, build)
 
     def test_two_ports(self):
         """No connector leads to the third router: nothing knows its places (UBF0.PRT2, URS2, gcc_usb4_2_*)."""
-        text = "".join(code(f"drivers/usb4/{f}") for f in ("Usb4Ports.h", "Usb4Phy.h", "Usb4Router.h")) + code("diagnostics/lab/usb4.cpp")
+        text = "".join(code(f"drivers/usb4/{f}") for f in ("Usb4Ports.h", "Usb4Phy.h", "Usb4Router.h", "Usb4Trial.h", "SurfaceUSB4.cpp"))
         for word in ("0x15700000", "0x1573f000", "0x088e1000", "0x0a000000", "0xe0004", "0xe0008", "0x600c4", "0xbe000"):
             self.assertNotIn(word, text)
 

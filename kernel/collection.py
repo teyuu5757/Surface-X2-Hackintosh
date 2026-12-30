@@ -43,6 +43,7 @@ TABLET = {
     "SurfaceAudio": "drivers/audio/SurfaceAudio.cpp",      # 27.3-0.1.9: the audio processor, its sound and its sensors
     "SurfaceCamera": "drivers/camera/SurfaceCamera.cpp",
     "SurfaceVideo": "drivers/video/SurfaceVideo.cpp",      # 27.3-0.3.1
+    "SurfaceUSB4": "drivers/usb4/SurfaceUSB4.cpp",         # does nothing until root asks (sysctl debug.surface_usb4)
 }
 # The parts of a driver that are C, compiled for themselves.
 UPSTREAM = "third_party/snapdragon-hackintosh/stage1-kc/"
@@ -51,6 +52,7 @@ PARTS = {
                     + [UPSTREAM + "native-audio/X1EGpr.c", "drivers/audio/SurfaceReach.c", "drivers/audio/Codec.cpp"],
     "SurfaceCamera": [UPSTREAM + "native-display/QcomRpmh.c", "drivers/touch/i2c-hid/geni-i2c.c"],
     "SurfaceVideo": [UPSTREAM + "native-display/QcomMdt.c", UPSTREAM + "native-display/QcomRpmh.c", UPSTREAM + "native-video/X1EVpu33Hfi.c"],
+    "SurfaceUSB4": [UPSTREAM + "native-display/QcomSmem.c"],
 }
 # 27.3-0.1.6: the driver of the internal disk also runs in the emulator, on tests/storage/VirtBoard.h, so that a whole macOS can be copied
 # to such a disk and started from it (tests/system/run_internal.py).
@@ -167,6 +169,8 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/audio", "SurfaceAudio.cpp CacheShare.h SoundEngine.h SoundRing.h AudioAbi.h AdspStart.h AdspLink.h Codec.h Codec.cpp CodecRegisters.h SurfaceReach.h SurfaceReach.c")
         add("drivers/camera", "SurfaceCamera.cpp CameraAbi.h CameraTake.h CameraPath.h CameraBoard.h")
         add("drivers/video", "SurfaceVideo.cpp VideoEngine.h VideoPower.h VideoStart.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch")
+        add("drivers/usb4", "SurfaceUSB4.cpp Usb4Trial.h Usb4Router.h Usb4Phy.h Usb4Ports.h")
+        add("third_party/snapdragon-hackintosh/stage1-kc/native-usb4", "X1EUsb4Drom.h X1EUsb4Identity.h X1EUsb4Tlmm.h X1EUsb4Nhi.h X1EUsb4NhiRuntime.h X1EUsb4Root.h X1EUsb4Ctl.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-video", "X1EVpu33Hfi.c X1EVpu33Hfi.h X1EVpu33Decoder.h X1EVpu33DecFixture.h X1EVideoParavirt.h X1EVideoParavirtAbi.h")
         add("drivers/sensors", "SensorHost.h SensorFiles.h LightSensor.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomMdt.c QcomMdt.h QcomSmem.c QcomSmem.h QcomSmp2p.c QcomSmp2p.h QcomGlink.c QcomGlink.h "
