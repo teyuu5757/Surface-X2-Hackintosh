@@ -6,6 +6,12 @@
 
 Thanks for helping improve Surface X2 Hackintosh! So that every change can be **verified, rolled back and compared**, please follow these rules when you open a PR.
 
+## Branches
+
+- `main` is the default branch. Do not push to it directly, and do not force-push or delete it.
+- Start a branch of your own from `main` and open a pull request to `main` when it is done. The maintainer reviews and merges it.
+- `surface-pro-x2e` is the maintainer's development branch, from which finished versions are merged into `main`. Please do not push to it.
+
 ## Requirements for every PR
 
 ### 1. Before/after benchmarks (required)
