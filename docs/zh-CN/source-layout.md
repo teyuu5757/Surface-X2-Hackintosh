@@ -45,7 +45,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
   - `SurfaceTurnip.cpp`（以及 `SurfaceTurnip.h`、`X285Lists.h`、启动自测 `RingChecks.h`）在 GPU 上电之后接手：换到核心的页表、装微码、启动命令环和核心。
   - `build.py` 在 Mac 上编译驱动包、上游的测试程序和 `SurfaceTurnip.app`（`tool.m`），`build.py rings` 运行命令环的测试。`kernel_objects.py` 把内核部分编成目标文件，由 `kernel/collection.py` 链接进显示扩展。
   - `driver.sums` 是驱动包各文件的校验值。驱动有自己的编号（`platform/Version.h` 的 `SURFACE_DRIVER_ID`），只有文件变了才换编号，并同时更新这份校验值。
-- `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果。
+- `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度。
 - `platform/Aoss.h` 向常开处理器发送消息。`platform/PowerLog.h` 只读取出供电芯片记录的复位原因，由 `diagnostics/SurfaceJournal.cpp` 写进日志。读供电芯片的步骤在 `platform/PmicRead.h`，它只能读，不能写。
 - `drivers/buttons/` 是机身边上的三个按钮。`Buttons.h` 说明每个按钮在哪颗芯片的哪一位，以及怎样算按下一次；`SurfaceButtons.cpp` 把音量加减交给系统。电源键已经能读，但暂时只计数，不告诉系统，等睡眠和唤醒做好后把 `powerButtonGiven` 改成 `true`。
 - 电池由 SAM 读取。`platform/sam/Sam.h` 是协议，`drivers/battery/Charge.h` 是规则，`platform/sam/SurfaceSAM.cpp` 把结果交给系统：

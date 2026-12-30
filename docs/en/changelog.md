@@ -8,7 +8,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
-## 27.3-0.2.8 (2026-12-31)
+## 27.3-0.2.8 (2026-12-30)
 
 It corrects small writes by many programs at once, which had become slower:
 
@@ -25,20 +25,23 @@ It corrects small writes by many programs at once, which had become slower:
 | Random writes of 4 KiB in one file, 1 program | not measured | 76 MB/s | 112 MB/s |
 | The same, 4 programs | not measured | 32 MB/s | 107 MB/s |
 | The same, 16 programs | not measured | 23 MB/s | 101 MB/s |
-| Random writes after much reading and writing, 16 programs | 107–116 MB/s | 67–79 MB/s | 121–124 MB/s |
-| Written in order, 1 program, 8 MiB | 2140–2320 MB/s | 2780–2840 MB/s | 2869 MB/s |
-| Read in order, 1 program, 4 MiB | 3240–3420 MB/s | 3822 MB/s | 4695 MB/s |
-| Read in order, 4 programs, 1 MiB | 3710–3790 MB/s | 5530 MB/s | 6681 MB/s |
-| Random reads of 4 KiB, 1 program | 25–32 MB/s | 31–32 MB/s | 32 MB/s |
-| Random reads of 4 KiB, 32 programs | 315–331 MB/s | 416–460 MB/s | 383–433 MB/s |
+| Random writes after much reading and writing, 16 programs | 107–116 MB/s | 67–79 MB/s | 95–125 MB/s |
+| Written in order, 1 program, 8 MiB | 2140–2320 MB/s | 2780–2840 MB/s | 2800–3000 MB/s |
+| Written in order, 4 programs, 1 MiB | 2822 MB/s | 5374 MB/s | 4660–4740 MB/s |
+| Read in order, 1 program, 4 MiB | 3240–3420 MB/s | 3822 MB/s | 4640–4800 MB/s |
+| Read in order, 4 programs, 1 MiB | 3710–3790 MB/s | 5530 MB/s | 6510–6820 MB/s |
+| Random reads of 4 KiB, 1 program | 25–32 MB/s | 31–32 MB/s | 32–34 MB/s |
+| Random reads of 4 KiB, 32 programs | 315–331 MB/s | 416–460 MB/s | 380–460 MB/s |
 
 - [measured] It starts normally, and there was no error and no second try. Twice 2 GiB were written, read back and compared byte by byte: all the same.
 - [measured] After the disk has stopped, both groups of the CPU go down to 902 MHz again.
-- [measured] In the first minute after the start the same random writes (16 programs) gave only 70 MB/s, and 121 and 124 in the two runs after that. [inferred] The system was still busy then, and the disk had just been given several GB.
+- [measured] In the first minute after the start the same random writes (16 programs) gave only 70 MB/s, and 95–125 in the seven runs after that. [inferred] The system was still busy then, and the disk had just been given several GB.
+- [measured] Four programs that write in order get less than with 0.2.7, which was measured once, for 0.7 s; 0.2.8 was measured four times, for up to 1.5 s, and always gave about 4.7 GB/s. The cause was not looked for.
+- The measuring tool is in the repository now: `diagnostics/diskspeed.c`.
 
 **Not known yet:** how much more power it takes while the disk is busy.
 
-## 27.3-0.2.7 (2026-12-31)
+## 27.3-0.2.7 (2026-12-30)
 
 It brings the internal SSD closer to its own limit:
 
@@ -67,7 +70,7 @@ It brings the internal SSD closer to its own limit:
 - [measured] Two figures are lower than with 0.2.6: random writes, and random reads by 48 programs at once (250 against 310 MB/s). The reason for the random writes was mainly the CPU's clock, see 0.2.8.
 - [upstream docs] A review measured about 5200 MB/s read and 4600 written for the PM9C1b of the same family (the 2280 one), so reading and writing in order are close to the limit of the disk itself.
 
-## 27.3-0.2.6 (2026-12-31)
+## 27.3-0.2.6 (2026-12-30)
 
 Only the way in which the disk's driver waits changes:
 
@@ -92,7 +95,7 @@ Only the way in which the disk's driver waits changes:
 - [measured] It starts normally, with no error and no second try. 2 GiB written by 8 threads, read back and compared byte by byte: all the same.
 - [inferred] Writing in order is slower than in the one measurement of 0.2.5, perhaps because the earlier measurements had just written more than 30 GB, and the disk had not yet cleared its fast area. Not verified.
 
-## 27.3-0.2.5 (2026-12-31)
+## 27.3-0.2.5 (2026-12-30)
 
 The internal SSD gets faster:
 
@@ -118,7 +121,7 @@ The internal SSD gets faster:
 - [measured] Random reads by a single program got slower: 150–180 µs instead of 131. The cause is the way of waiting, which 0.2.6 corrects.
 - [measured] A check of the file system in use found nothing wrong until it came to the encryption keys, where it stopped: `Device not configured`. [inferred] That needs Apple's security chip and has nothing to do with reading the disk.
 
-## 27.3-0.2.4 (2026-12-31)
+## 27.3-0.2.4 (2026-12-30)
 
 It merges the work on the battery from the branch `surface-pro-x2e-next`:
 
@@ -139,7 +142,7 @@ It merges the work on the battery from the branch `surface-pro-x2e-next`:
 
 **Not known yet:** below 95%, how long it takes until the battery is really charged; the automatic shutdown on the Surface (it works in the emulator).
 
-## 27.3-0.2.3 (2026-12-31)
+## 27.3-0.2.3 (2026-12-30)
 
 It corrects a mistake of 0.2.2:
 
