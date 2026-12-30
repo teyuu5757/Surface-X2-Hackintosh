@@ -724,15 +724,15 @@ def turn(work):
         job = plistlib.loads((disk / "built/org.surfacedarwin.rotation.plist").read_bytes())
         # As the agent is started, but it turns once to each side. The login window comes before the desktop and is quick; a turn of the whole desktop
         # takes minutes here, where the processor draws everything (it was looked at once, on 2026-12-30), and is what happens when the login comes in between.
-        job["ProgramArguments"] = ["/bin/sh", "-c", f"""for a in 270 90 180 0; do /{program} turn $a
-until /{program} status | grep "^screen  *$a degrees"; do sleep 2; done; sleep 22; done; echo end"""]
+        job["ProgramArguments"] = ["/bin/sh", "-c", f"""for a in 270 90 180 0; do
+until /{program} status | grep "^screen  *$a degrees"; do /{program} turn $a; sleep 2; done; sleep 22; done; echo end"""]
         job["StandardOutPath"] = job["StandardErrorPath"] = f"/{said}"
         job["KeepAlive"] = False
         with data_volume(disk / "nvme.img") as data:
             for name in (program, folder):
                 (data / name).parent.mkdir(parents=True, exist_ok=True)
             (data / folder).mkdir(exist_ok=True)
-            shutil.copyfile(disk / "built/surface-rotation", data / program)
+            shutil.copy(disk / "built/surface-rotation", data / program)       # may be run from the beginning
             (data / folder / "org.surfacedarwin.rotation.plist").write_bytes(plistlib.dumps(job))
             # launchd takes only what belongs to root, and nobody but the running system can make it so.
             service(data, f"""touch /{said}; chmod 666 /{said}
