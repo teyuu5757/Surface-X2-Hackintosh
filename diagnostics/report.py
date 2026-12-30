@@ -112,6 +112,8 @@ FIELDS = {
     "buttonmoves": "pinpage level at changes",
     "powerdata": "page at w0 w1 w2 w3 w4 w5 w6 w7",
     "cpugov": "n at sets fails slowest frames drain supply steps percent",
+    "memclock": "n cache memory sets fails",
+    "memswitch": "fits cache memory unit0 width0 unit1 width1",
     "cputime": "n cluster mean now allowed decic low middle high most",
     "cpulevels": "n from a0 a1 a2 a3 a4 a5 a6 a7 k0 k1 k2 k3 k4 k5 k6 k7",
     "cpuplace": "timer p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11",

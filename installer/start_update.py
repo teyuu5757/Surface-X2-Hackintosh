@@ -20,6 +20,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import disk_layout  # noqa: E402
 import internal_image  # noqa: E402
+import last_words  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = runpy.run_path(str(ROOT / "platform/version.py"))
@@ -42,7 +43,9 @@ def trial_image(own, before, image):
     token = image.with_name("token")
     token.write_text(secrets.token_hex(16))
     mib, = (size for name, _, size in disk_layout.OWN if name == "boot")
-    internal_image.fat(image, mib, "SURFACEX2", [(menu, "EFI/BOOT/BOOTAA64.EFI"), (before / "EFI/UniXNU", "EFI/UniXNU"), (own / "EFI/UniXNU", "EFI/Trial"),
+    first = image.with_name(last_words.NAME)
+    first.write_bytes(last_words.content())
+    internal_image.fat(image, mib, "SURFACEX2", [(first, last_words.NAME), (menu, "EFI/BOOT/BOOTAA64.EFI"), (before / "EFI/UniXNU", "EFI/UniXNU"), (own / "EFI/UniXNU", "EFI/Trial"),
                                                  (token, "EFI/Trial/token"), (own / "License-corecrypto.txt", "License-corecrypto.txt")])
     return menu.parents[3].name
 
@@ -52,6 +55,9 @@ def prepare(image, kernel, out):
     size, = (mib * disk_layout.MIB for name, _, mib in disk_layout.OWN if name == "boot")
     if len(data) != size or code not in data:
         raise ValueError("the image is not the start partition with that kernel")
+    at = last_words.find(data)
+    if at is None or data[at:at + len(last_words.content())] != last_words.content():
+        raise ValueError("the file for the kernel's last words is not in one piece at the beginning")
     lines = dict(version=VERSION["VERSION"], image=hashlib.sha256(data).hexdigest(), driver=driver_of(code),
                  type=str(disk_layout.BOOT).upper(), size=size)
     out.mkdir(exist_ok=True)

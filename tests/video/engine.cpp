@@ -7,6 +7,7 @@
 #include <atomic>
 #include <functional>
 #include <new>
+#include <set>
 #include <thread>
 #include <sys/mman.h>
 namespace surface9 { using VideoBoard = Machine; static Machine *machine; inline VideoBoard &videoBoard() { return *machine; } }
@@ -111,6 +112,13 @@ struct Firmware {
             f.waiting.pop_front(); f.empty.pop_front();
             uint32_t mark[2] = {0, s};
             copy(uint32_t(in.base_address), &mark[0], 4);
+            if (damaged.count(mark[0]) || silent.count(mark[0])) {      // it says that something is damaged, or nothing, and there is no picture
+                f.empty.push_front(out);
+                in.data_size = 0;
+                if (damaged.count(mark[0])) tell(s, {{X1E_HFI_INFO_DATA_CORRUPT, 0, X1E_HFI_PORT_RAW, {}}});
+                tell(s, X1E_HFI_PORT_BITSTREAM, in);
+                continue;
+            }
             for (unsigned i = 0; i < 2; ++i) memcpy(this->at(uint32_t(out.base_address) + 4 * i, true), &mark[i], 4);
             memcpy(this->at(uint32_t(out.base_address) + out.buffer_size - 4, true), mark, 4);
             out.data_size = out.buffer_size; out.timestamp = in.timestamp; in.data_size = 0;
@@ -135,6 +143,7 @@ struct Firmware {
     // It takes its time with this session.
     uint32_t deaf = 0;
     std::vector<std::vector<uint8_t>> late;
+    std::multiset<uint32_t> damaged, silent;
     std::map<uint32_t, unsigned> stops;         // how often each session was told to stop, for both of its ports together
     void hear() { deaf = 0; const auto l = late; late.clear(); for (const auto &b : l) read(b); }
     static uint32_t about(const std::vector<uint8_t> &b)
@@ -843,6 +852,57 @@ int main()
             assert(gDecSess[opened]->stage != DecStage::Faulted);
             apiDecClose(opened);
             assert(taken == idle);
+            // Damaged parts that the unit gives no picture for, one or two in work: each has its answer, before the next picture and at the end.
+            {
+                const auto look = [&](std::vector<std::pair<uint32_t, bool>> want) {
+                    for (const auto &w : want) {
+                        DecFrameEvent e{};
+                        assert(apiDecPoll(opened, e, 5) == 1 && e.token == 100000 + w.first && e.dropped == !w.second);
+                        if (w.second) assert(!apiDecConsumeRaw(opened, e.rawIdx, [](const uint8_t *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) { return 0; }));
+                    }
+                    DecFrameEvent e{};
+                    assert(!apiDecPoll(opened, e, 1));
+                };
+                first(1280, 736, 5);
+                assert(!apiDecOpen(cfg(1280, 736), opened) && !hand(opened, 1));
+                look({{1, true}});
+                f.damaged = {2, 4, 5, 7, 8, 9};
+                assert(!hand(opened, 2));                           // alone
+                look({{2, false}});
+                assert(!hand(opened, 3));
+                look({{3, true}});
+                // Two in work: the unit is deaf until both have been handed in.
+                const auto both = [&](uint32_t a, uint32_t b) { f.deaf = gDecSess[opened]->sid; assert(!hand(opened, a) && !hand(opened, b)); f.hear(); };
+                both(4, 6);
+                look({{4, false}, {6, true}});
+                both(5, 7);
+                { DecFrameEvent e{}; while (apiDecPoll(opened, e, 1) == 1) assert(e.dropped); }
+                assert(!apiDecDrain(opened, true));                 // what is left is answered at the end
+                { DecFrameEvent e{}; while (apiDecPoll(opened, e, 1) == 1) assert(e.dropped); }
+                assert(!gDecSess[opened]->inflightCount && !gDecSess[opened]->unanswered);
+                both(10, 8);
+                look({{10, true}, {8, false}});
+                both(9, 11);
+                look({{9, false}, {11, true}});
+                f.damaged.clear();
+                apiDecClose(opened);
+                // One of which nothing is ever heard: with the next picture, or at the end.
+                auto ordered = cfg(1280, 736);
+                ordered.decodeOrder = true;
+                f.silent = {12, 14};
+                first(1280, 736, 5);
+                assert(!apiDecOpen(ordered, opened) && !hand(opened, 11));
+                look({{11, true}});
+                both(12, 13);
+                look({{12, false}, {13, true}});
+                assert(!hand(opened, 14));
+                look({});
+                assert(!apiDecDrain(opened, true));
+                look({{14, false}});
+                f.silent.clear();
+                apiDecClose(opened);
+                assert(taken == idle);
+            }
             // Who takes the lock many times in a row lets the others go first, but does not wait for ever.
             for (const unsigned n : {0u, 3u}) { gWaiting = n ? 1 : 0; lets = n; const uint64_t from = clockNs; letOthers(); assert(clockNs - from == 5000ull * n && !gWaiting); }
             { gWaiting = 1; const uint64_t from = clockNs; letOthers(); assert(clockNs - from == 500000); gWaiting = 0; }

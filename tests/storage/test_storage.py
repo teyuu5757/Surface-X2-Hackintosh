@@ -47,6 +47,9 @@ class Storage(unittest.TestCase):
         # The bell for commands is in SEND alone, and SEND is called in two places: for the start, and for a lane.
         self.assertEqual(body.count("io.set("), 1)
         self.assertEqual(re.findall(r"return send\(|= send\(", text), ["return send(", "= send("])
+        # And once more for the kernel's last words, which knows only Write.
+        self.assertEqual(re.findall(r"if \((send\(1, \w+),", text), ["send(1, Write"])
+        self.assertEqual(len(re.findall(r"\bsend\(", text)), 4)
         # OWN is filled in one place, from the disk's table after both its sums were right, and emptied unless everything about it was.
         self.assertEqual(len(re.findall(r"own\.part\[", text)), 1)
         self.assertEqual(len(re.findall(r"\bown = ", text)), 1)
@@ -86,6 +89,20 @@ class Storage(unittest.TestCase):
         # Registers of the controller that are written: its control word, its first queues, the bells.
         self.assertEqual(sorted(set(re.findall(r"io\.set\(A::(\w+), (0x\w+)", text))),
                          [("Registers", a) for a in ("0x1000", "0x14", "0x24", "0x28", "0x2c", "0x30", "0x34")])
+
+    def test_last_words(self):
+        """What the kernel says when it crashes: the file for it, the way there and the way back (last.cpp, installer/last_words.py)."""
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                            str(Path(__file__).with_name("last.cpp")), "-o", f"{work}/t"], check=True)
+            tool = [sys.executable, str(ROOT / "installer/last_words.py")]
+            subprocess.run([*tool, "make", f"{work}/file"], check=True)
+            self.assertNotEqual(subprocess.run([*tool, "read", f"{work}/file"], capture_output=True).returncode, 0)
+            print(subprocess.run([f"{work}/t", f"{work}/file", f"{work}/image"], check=True, timeout=60, capture_output=True, text=True).stdout, end="")
+            said = subprocess.run([*tool, "read", f"{work}/image"], check=True, capture_output=True, text=True).stdout.splitlines()
+            self.assertIn("'version': '27.3-0.7.4', 'times': 2", said[0])
+            self.assertEqual(said[-3:], ["panic(cpu 3 caller 0x1): life 2", "end", ""])
+            self.assertEqual(said[1:26], [f"[{n}] line" for n in range(59975, 60000)])
 
     def test_helpers(self):
         """27.3-0.2.7: the threads that help copy and answer. None of them can reach the disk: one thread decides and talks to it."""

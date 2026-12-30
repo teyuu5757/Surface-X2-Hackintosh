@@ -177,6 +177,25 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     unsigned flush() { return alone(Flush, 0, 0, false); }
     // Only when nothing is under way.
     void close() { if (begun) finish(); }
+    // N sectors from the first lane's memory to LBA, when the kernel has crashed (LastWords.h): the driver's thread stands wherever it was, and nobody sleeps
+    // or wakes any more. What was under way comes to its end first, for it may still write into that memory; its answers are nobody's business now.
+    // PATIENCE_: microseconds for everything. SETTLE has to come before the memory is filled.
+    bool settle(unsigned patience_)
+    {
+        const uint64_t from = io.now();
+        for (unsigned number = 0; alive && queue[1].open;) { if (io.now() - from > patience_) return false; if (!answered(1, number)) io.spin(); }
+        return alive;
+    }
+    bool last(uint64_t lba, unsigned n, unsigned patience_)
+    {
+        if (!alive || !n || n * sectorBytes > dataBytes || !own.holds(lba, n) || !settle(patience_)) return false;
+        const uint64_t from = io.now();
+        unsigned number = 0, mine = 0;
+        io.sync(dataOf(0), n * sectorBytes);
+        if (send(1, Write, 1, dataOf(0), unsigned(lba), unsigned(lba >> 32), (n - 1) | 1u << 30, (n * sectorBytes + page - 1) / page, mine)) return false;
+        while (!answered(1, number) || number != mine) { if (io.now() - from > patience_) return false; io.spin(); }
+        return !answer;
+    }
 
 private:
     using A = DiskArea;

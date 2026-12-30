@@ -181,6 +181,20 @@ struct Window {
 }
 #include "../../platform/Shared.h"
 namespace surface6 {
+// The memory's own part has its test in memory.cpp. Here: what it is told.
+static unsigned mostNeed;
+struct CorePick {
+    static inline unsigned turns, on;
+    int now = 0;
+    void begin() {}
+    void follow(bool can) { if (can != bool(now)) { now = can; on = can; ++turns; } }
+};
+struct MemoryClock {
+    struct { unsigned at[2]{12, 12}, address[2]{}, unit[2]{}, width[2]{}; } vote{};
+    unsigned sets = 0, fails = 0;
+    bool begin() { mostNeed = 0; CorePick::turns = CorePick::on = 0; return true; }
+    void follow(unsigned need, unsigned) { assert(need <= 4032); if (need > mostNeed) mostNeed = need; }
+};
 static Shared board;
 struct PlatformClient {
     bool find(unsigned) { return true; }

@@ -399,6 +399,7 @@ struct Machine {
         if (at >= NvmeDisk<Machine>::dataAt && n > handed[at]) handed[at] = n;
     }
     void pause(unsigned n) { us += n; }
+    void spin() { ++us; }
     uint64_t now()
     {
         if (lazy && !pending.empty() && !silentFrom && dice() % 3 == 0) end(unsigned(dice() % pending.size()));
@@ -739,6 +740,23 @@ int main()
         assert(r.ask(1, R::Read, 1, R::dataAt + 4096, at, 0, 15, 2) == R::Refused && r.ask(1, R::Read, 1, r.extent(), at, 0, 0, 1) == R::Refused);
     });
     // The disk goes silent with all lanes taken: each ends once, with the reason, and the disk is kept out of the memory.
+    // The kernel has crashed with commands under way: they end, and then its last words go to our own partition and nowhere else.
+    run("last words", R::Fine, 11, [&](Machine &m, M6Disk &) { ours(m, good); }, {}, [&](Machine &m, Reader &r) {
+        m.lazy = true;
+        for (unsigned i = 0; i < 20; ++i) assert(!r.begin(i, i % 3 ? R::Read : R::Write, good[4].first + 256 * i, i < m.big ? 256 : 32));
+        auto *data = static_cast<uint8_t *>(m.buffer) + R::dataAt;
+        assert(!r.last(4096, 8, 1000000) && !r.last(good[1].first, 8, 1000000) && !r.last(good[4].last, 2, 1000000) && !r.last(good[2].first, 257, 1000000) && !r.last(good[2].first, 0, 1000000));
+        const size_t asked = m.commands.size();
+        for (unsigned n : {256u, 8u}) {
+            // What a command under way still writes there must not be what is written.
+            assert(r.settle(60000000) && !r.queue[1].open);
+            memset(data, int(n), n * 512);
+            assert(r.last(good[2].first + 4096 + n, n, 60000000));
+            for (unsigned i = 0; i < n; ++i) assert(m.sector(good[2].first + 4096 + n + i)[17] == uint8_t(n));
+        }
+        assert(m.commands.size() == asked + 2 && m.commands.back() == 0x101 && !r.queue[1].open);
+        for (unsigned i = 0; i < 20; ++i) if (r.lane[i].busy) r.free(i);
+    });
     for (unsigned k : {0u, 5u, 41u}) run("silent under load", R::Fine, 11, [&](Machine &m, M6Disk &) { ours(m, good); }, [](Machine &m, Reader &r) { assert(r.why == R::Silent && r.stopped == 2 && !r.holds && !(m.card[4] & 4)); },
                                          [&, k](Machine &m, Reader &r) {
         m.silentFrom = unsigned(m.commands.size()) + 1 + k;

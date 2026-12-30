@@ -14,6 +14,13 @@ import services as svc
 
 
 class Radio(unittest.TestCase):
+    def test_line(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            test = Path(scratch) / "line"
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                            Path(__file__).with_name("line.cpp"), "-o", test], check=True)
+            print(subprocess.run([test], check=True, timeout=15, capture_output=True, text=True).stdout, end="")
+
     def test_trace(self):
         with tempfile.TemporaryDirectory() as scratch:
             test=Path(scratch)/"wifi-trace"

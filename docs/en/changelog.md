@@ -8,6 +8,70 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.7.9 (2026-12-31)
+
+Three improvements around the processors. Each was switched on by hand and measured in 27.3-0.7.8, and all are on by default in this version.
+
+- **The faster cores first.** The twelve cores are two groups, one up to 3.42 GHz and one up to 4.03 GHz. The system used to take the first free core, so that small work nearly always ended on the slower group. Now it takes a free fast core if there is one, and otherwise does as before. This is XNU's own interface (`sched_perfcontrol_edge_cpu_rotation_bitmasks_set`), an empty function in our configuration until now; `surface-desktop/0004` fills it in.
+- **The memory is faster while the processors work.** Until now nobody asked for a memory clock on their behalf. When the busiest core really uses 1200 MHz or more, the highest point is asked for, and 0.3 seconds after that the low one (`drivers/cpu/MemoryVote.h`). The points and the way to ask are from Linux's device tree for the X2, the idea from Guoguang's `X1EMemlat.h`.
+- **The Wi-Fi tells its driver by interrupts.** Until now the driver looked each millisecond. The card's messages did reach the PCIe port, but between the port and the interrupt controller is one more switch (`PARF_INT_ALL_MASK` in Linux), which the firmware leaves off.
+
+**Results on the Surface** (27.3-0.7.8, each switched on and off)
+
+| | Before | Now |
+| --- | ---: | ---: |
+| Calculating on one thread, median of 40 | 52.7 ms | 44.6 ms |
+| How often that was on a fast core | 0 times | 40 times |
+| Copying memory on one thread | 27 GB/s | 33 GB/s |
+| Large hash table, in and out | 7.1 million/s | 7.9 million/s |
+| Reading memory on 12 threads | about 82 GB/s | 97 GB/s |
+| Writing memory on 12 threads | about 48 GB/s | 72 GB/s |
+| Wi-Fi thread wakes up when idle | about 1700/s | about 50/s |
+
+- [measured] Dragging a window: 119.7 FPS on average, 1% low 101.4, tier A. With 12 busy threads beside it the 1% low is 101.8, tier A as well.
+- [measured] Speed and delay of the Wi-Fi are the same as before. With the memory at the low point the screen never went without data.
+- One thread still copies only about half as fast as on an M4 Mac. The memory's clock is not the whole reason.
+
+## 27.3-0.7.8 (2026-12-31)
+
+- Corrects the crash of 27.3-0.7.6. The three improvements above can be switched while it runs and are off by default, for the measurements.
+- [measured] Each works when switched on; the results are with 27.3-0.7.9.
+
+## 27.3-0.7.6 and 27.3-0.7.7 (2026-12-31, do not work)
+
+- [measured] The kernel crashes some 7 seconds after the start, and the machine went back to the version before by itself.
+- The reason: our drivers registered "permanent" system switches after the start, which the kernel does not allow. It was the first use of the crash record: it had the whole way to the crash, down to the line. A test now guards against it.
+
+## 27.3-0.7.5 (2026-12-31)
+
+- The crash record has the way to the crash, and the Wi-Fi's figures have every station of the interrupt.
+- [measured] The processors' wish for faster memory did not take effect: our check accepted a width of up to 64, and this machine has 128.
+- [measured] The Wi-Fi port had noted 11 messages, and the interrupt controller none, which led to the switch between them.
+
+## 27.3-0.7.4 (2026-12-31)
+
+- **The kernel leaves a record when it crashes.** Until now a crash stood on the screen for 10 seconds, and if nobody was there nothing was known about it. Now the kernel writes the last 512 KB of its log directly into a file on the start partition whose place is taken in advance, and the next start can read it (`installer/last_words.py`). The core of the kernel got two more of upstream's patches for it: 0019 (the ring for the log, and a call at a crash) and 0014 (a machine without memory set aside for crashes still gets to its restart).
+- **A part of a film that cannot be shown has an answer.** When the video unit reports that the data of a part is wrong, the program gets the error and no longer waits for ever.
+- The interrupt of the Wi-Fi is really switched on in this version, but none of the card's interrupts reaches the processor, so the driver goes on looking each millisecond. Solved in 27.3-0.7.9.
+
+**Results**
+
+- [emulator] A whole macOS was started, a program asked the kernel to crash, and the record was read from the image of the disk. Not one byte of the rest of the start partition was different.
+- [measured] It starts as it should; video, sound, NPU and text recognition work. It was not made to crash on the Surface.
+- [measured] AV1 films in 8K with pictures larger than about 2 MB still do not play (1.91 MB works, 2.24 MB does not). Such films have about 200 Mbit/s, several times what websites use. 3 of 60 parts still have no answer, exactly the 3 largest. The reason is not known.
+
+## 27.3-0.7.3 (2026-12-31)
+
+The same as 27.3-0.7.2, without `EndpointSecurity`.
+
+- [measured] It starts as it should. Confirmed and installed.
+- The interrupt of the Wi-Fi is written in this version, but not switched on.
+
+## 27.3-0.7.2 (2026-12-31, does not work)
+
+- Takes in Apple's extension `EndpointSecurity`, so that two security services that keep ending could run.
+- [measured] The kernel crashes some 18 to 20 seconds after the start, and the machine went back to 27.3-0.7.1 by itself. The cause is not known: no record was left at that time.
+
 ## 27.3-0.7.1 (2026-12-31)
 
 The core of the kernel has four more of upstream's patches, and every program calculates faster.

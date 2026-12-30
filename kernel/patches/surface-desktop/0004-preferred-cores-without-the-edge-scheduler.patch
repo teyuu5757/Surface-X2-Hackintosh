@@ -1,0 +1,39 @@
+SPDX-License-Identifier: APSL-2.0
+
+thread_group: preferred cores without the edge scheduler
+
+XNU has an interface for the platform to say which cores of a set should be taken first when they are idle, and which should be left when there is a better
+one. choose_processor() and the realtime scheduler honor both masks in every configuration, but only the edge scheduler's build has the function that sets
+them; otherwise it is empty. The Surface's twelve cores are one set for this kernel, and six of them are 18 percent faster (drivers/cpu/CorePick.h).
+
+--- a/osfmk/kern/thread_group.c
++++ b/osfmk/kern/thread_group.c
+@@ -1593,14 +1593,26 @@
+ {
+ }
+ 
++/*
++ * choose_processor() and sched_rt.c honor both masks without the edge scheduler, too.
++ */
+ void
+-sched_perfcontrol_edge_cpu_rotation_bitmasks_set(__unused uint32_t pset_id, __unused uint64_t preferred_bitmask, __unused uint64_t migration_bitmask)
++sched_perfcontrol_edge_cpu_rotation_bitmasks_set(uint32_t pset_id, uint64_t preferred_bitmask, uint64_t migration_bitmask)
+ {
++	assert(pset_id < MAX_PSETS);
++	assert((preferred_bitmask & migration_bitmask) == 0);
++	processor_set_t pset = pset_array[pset_id];
++	pset->perfcontrol_cpu_preferred_bitmask = preferred_bitmask;
++	pset->perfcontrol_cpu_migration_bitmask = migration_bitmask;
+ }
+ 
+ void
+-sched_perfcontrol_edge_cpu_rotation_bitmasks_get(__unused uint32_t pset_id, __unused uint64_t *preferred_bitmask, __unused uint64_t *migration_bitmask)
++sched_perfcontrol_edge_cpu_rotation_bitmasks_get(uint32_t pset_id, uint64_t *preferred_bitmask, uint64_t *migration_bitmask)
+ {
++	assert(pset_id < MAX_PSETS);
++	processor_set_t pset = pset_array[pset_id];
++	*preferred_bitmask = pset->perfcontrol_cpu_preferred_bitmask;
++	*migration_bitmask = pset->perfcontrol_cpu_migration_bitmask;
+ }
+ 
+ #endif /* CONFIG_SCHED_EDGE */

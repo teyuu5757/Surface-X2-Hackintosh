@@ -23,7 +23,9 @@
 #include "../../platform/Timeline.h"
 #include "../../platform/Version.h"
 #include "../../platform/Window.h"
+#include "CorePick.h"
 #include "CpuScale.h"
+#include "MemoryClock.h"
 #include "Scmi.h"
 
 #if M5_PORT != 3
@@ -98,6 +100,8 @@ private:
     surface6::PowerLimit power{};
     surface6::FrameWatch frames{};
     surface6::DiskWatch disk{};
+    surface6::MemoryClock memory{};         // 27.3-0.7.5
+    surface6::CorePick pick{};           // 27.3-0.7.6
     Heat heat[clusters]{};
     int celsius[clusters]{};
     Tally tally[clusters]{};
@@ -403,6 +407,7 @@ void SurfaceCPU::moves()
 void SurfaceCPU::record(unsigned n)
 {
     moves();
+    log.line("Surface M61 memclock n=%u cache=%u memory=%u sets=%u fails=%u\n", n, memory.vote.at[0] + 1, memory.vote.at[1] + 1, memory.sets, memory.fails);
     log.line("Surface M61 cpugov n=%u at=%u sets=%u fails=%u slowest=%u frames=%u drain=%u supply=%u steps=%u percent=%u\n",
              n, surface6::uptimeMs(), sets, fails, slowest, shownFrames, shared ? surface6::Shared::read(shared->drain) : 0,
              power.supply, power.steps, shared ? surface6::Shared::read(shared->percent) : 0);
@@ -436,6 +441,10 @@ unsigned SurfaceCPU::govern()
         const bool shows = frames.look(shownFrames, now), works = disk.look(shared ? surface6::Shared::read(shared->disk) : 0, now);
         const bool moving = shows || works;
         power.look(shared);
+        unsigned need = 0;
+        for (unsigned n = 0; n < clusters; ++n) { const unsigned works = governor[n].mhz[governor[n].at] * busy[n] / 100; if (works > need) need = works; }
+        memory.follow(need, now);
+        pick.follow(governed[1]);
         const bool warm = now - warmth >= 500;
         if (warm) warmth = now;
         for (unsigned n = 0; n < clusters; ++n) {
@@ -501,6 +510,10 @@ void SurfaceCPU::run()
         if (count != cores || work[i].place >> 16 != i * clusters / cores) return tell(Stopped, BadPlace);
     if (!known && !mark("ask")) return tell(NoVolume, 1);
     fuse();
+    pick.begin();
+    const bool faster = memory.begin();
+    log.line("Surface M61 memswitch fits=%u cache=%u memory=%u unit0=%u width0=%u unit1=%u width1=%u\n", faster,
+             memory.vote.address[0], memory.vote.address[1], memory.vote.unit[0], memory.vote.width[0], memory.vote.unit[1], memory.vote.width[1]);
     const bool answered = levels();
     tell(answered ? Read : Stopped, answer.why);
     if (!answered) return;
@@ -537,6 +550,7 @@ void SurfaceCPU::run()
         if (!why) why = NotSet;
         remember();         // the machine has survived it, and the next start will find the same
     }
+    pick.follow(false);
     // Left as the boot had them, or as near as can be told.
     for (unsigned n = 0; n < clusters; ++n) if (n == 0 || direct[n]) (void)set(n, of[n].place(booted[n]));
     if (why == BadAccount) log.line("Surface M61 cpuaccount core=%u rest=%u wall=%u\n", oddCore, oddRest, oddWall);

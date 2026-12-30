@@ -37,6 +37,23 @@ class CpuTests(unittest.TestCase):
     def test_levels(self):
         print(host(HERE / "scale.cpp"), end="")
 
+    def test_switches(self):
+        """No driver brings a permanent sysctl: SYSCTL_INT and its like make one, and the kernel ends itself when it comes after the start (27.3-0.7.6)."""
+        for folder in ("drivers", "platform", "diagnostics"):
+            for file in (ROOT / folder).rglob("*"):
+                if file.suffix in (".h", ".cpp", ".c", ".inc") and file.name != "surface_m4.inc":        # that is part of the kernel's core
+                    text = re.sub(r"//.*", "", file.read_text(errors="replace"))
+                    self.assertIsNone(re.search(r"\bSYSCTL_(INT|UINT|QUAD|STRING|OPAQUE|STRUCT|PROC|OID|NODE)\(_", text), file)
+
+    def test_memory(self):
+        """How fast the memory is to be; the packets are upstream's C."""
+        with tempfile.TemporaryDirectory() as directory:
+            binary = f"{directory}/memory"
+            subprocess.run(["clang", "-c", ROOT / "third_party/snapdragon-hackintosh/stage1-kc/native-display/QcomRpmh.c", "-o", f"{directory}/rpmh.o"], check=True)
+            subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                            HERE / "memory.cpp", f"{directory}/rpmh.o", "-o", binary], check=True)
+            print(subprocess.run([binary], check=True, stdout=subprocess.PIPE, text=True).stdout, end="")
+
     def test_driver(self):
         """And its lines are those that the decoder knows."""
         sys.path.insert(0, str(ROOT / "diagnostics"))
@@ -51,7 +68,7 @@ class CpuTests(unittest.TestCase):
         for line in lines:
             self.assertIsNotNone(report.decode(line), line)
         self.assertEqual({line.split()[2] for line in lines}, {"cpu", "cpuplace", "cpuclock", "cpudomain", "cpulimits", "cpulevels",
-                                                               "cputrial", "cpufast", "cpuruns", "cpumoves", "cpugov", "cputime"})
+                                                               "cputrial", "cpufast", "cpuruns", "cpumoves", "cpugov", "cputime", "memclock", "memswitch"})
 
     def test_numbers(self):
         """The messages by their numbers in Linux's scmi/perf.c, the places by glymur.dtsi and mahua.dtsi."""

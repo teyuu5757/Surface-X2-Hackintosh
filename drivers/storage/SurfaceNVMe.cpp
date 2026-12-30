@@ -28,7 +28,9 @@
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
+#include "../../platform/Version.h"
 #include "DiskLanes.h"
+#include "LastWords.h"
 #if M5_PORT == 3
 #include "DiskBoard.h"
 #elif M5_PORT == 2
@@ -37,6 +39,16 @@
 #error "The tablet's drivers require the physical URS0 desktop"
 #endif
 
+// Of the kernel's core (kernel/patches/xnu-x1e/0019): the ring of what went to the console, and who is called before the machine restarts or goes off.
+extern "C" {
+extern char x1e_klog_early[16384];
+extern char *volatile x1e_klog_buf;
+extern volatile uint32_t x1e_klog_cap, x1e_klog_pos;
+extern void (*volatile x1e_klog_flush_fn)(void);
+vm_size_t ml_nofault_copy(vm_offset_t from, vm_offset_t to, vm_size_t bytes);
+extern const char *debugger_panic_str;
+extern va_list *debugger_panic_args;
+}
 class SurfaceNVMe;
 namespace {
 // Behind the reader's own reasons.
@@ -118,6 +130,10 @@ private:
     bool publish();
     void loop();
     static IOReturn ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t);
+    void listen();
+    static void crashed();
+    static SurfaceNVMe *one;
+    surface6::LastWords words{};
     DiskLog platform{};
     surface6::Evidence evidence{};
     DiskBoard board{};
@@ -132,9 +148,59 @@ private:
     unsigned *asked;            // for the processor's clock (drivers/cpu/CpuScale.h)
     SurfaceNVMeDisk *disk;
     Request *spare, *unused;
-    bool shown, closing, closed, root;
+    bool shown, closing, closed, root, told;
 };
 OSDefineMetaClassAndStructors(SurfaceNVMe, IOService)
+SurfaceNVMe *SurfaceNVMe::one;
+
+// Before the system has the disk: is there a place for the last words? From then on they are kept.
+void SurfaceNVMe::listen()
+{
+    using W = surface6::LastWords;
+    constexpr unsigned piece = Reader::dataBytes / W::page;
+    static_assert(W::pages % piece == 0);
+    if (!reader.own.count || !words.find(reader.own.part[0].first, reader.own.part[0].count, reader.sectorBytes, data(0), piece,
+                                         [this](uint64_t at, unsigned n) { return !reader.read(at, n); })) return;
+    if (words.before.state == 2) platform.line("Surface M64 lastwords times=%u kind=%u at=%llu ms of %.23s\n", words.before.times, words.before.kind,
+                                               words.before.milliseconds, words.before.version);
+    auto *ring = static_cast<char *>(IOMallocZeroData(W::pages * W::page));
+    if (!ring) return;
+    // What was said until now comes along. A few characters that are said at this moment may be lost.
+    const uint32_t said = x1e_klog_pos, cap = sizeof(x1e_klog_early), n = said < cap ? said : cap;
+    for (uint32_t i = 0; i < n; ++i) ring[i] = x1e_klog_early[(said - n + i) % cap];
+    x1e_klog_cap = 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+    x1e_klog_buf = ring;
+    x1e_klog_pos = n;
+    __asm__ volatile("dsb sy" ::: "memory");
+    x1e_klog_cap = W::pages * W::page;
+    one = this;
+    x1e_klog_flush_fn = crashed;
+    platform.line("Surface M64 lastwords ready at=%llu\n", words.at);
+}
+// By the kernel's core, at the end of a crash, and also of every restart and halt: there the disk has been told already, and there is nothing to tell.
+void SurfaceNVMe::crashed()
+{
+    using W = surface6::LastWords;
+    auto *d = one;
+    if (!d || d->closing || __atomic_exchange_n(&d->told, true, __ATOMIC_ACQ_REL)) return;
+    const auto say = [](char c) { x1e_klog_buf[x1e_klog_pos % x1e_klog_cap] = c; x1e_klog_pos = x1e_klog_pos + 1; };
+    // The reason, for it may not have come to the console: whoever held the console's lock stands still.
+    if (debugger_panic_str && debugger_panic_args) {
+        static char text[512];
+        (void)vsnprintf(text, sizeof(text), debugger_panic_str, *debugger_panic_args);
+        for (const char *t = "\nSurface reason: "; *t; ++t) say(*t);
+        for (const char *t = text; *t; ++t) say(*t);
+        say('\n');
+    }
+    (void)W::trace(uint64_t(__builtin_frame_address(0)), uint64_t(&panic) | 0xffffff8000000000ULL,
+                   [](uint64_t from, void *to, unsigned n) { return unsigned(ml_nofault_copy(from, vm_offset_t(to), n)); },
+                   say);
+    (void)d->reader.settle(2000000);
+    (void)d->words.write(x1e_klog_buf, x1e_klog_cap, x1e_klog_pos, 1, surface6::uptimeMs(), SURFACE_VERSION, Reader::dataBytes / W::page,
+                         [d](unsigned i, const uint8_t *from) { memcpy(d->data(0) + i * W::page, from, W::page); },
+                         [d](uint64_t at, unsigned n) { return d->reader.last(at, n, 3000000); });
+}
 
 bool SurfaceNVMe::start(IOService *provider)
 {
@@ -487,6 +553,7 @@ void SurfaceNVMe::run()
     // Only the ones with priority hear of the end (IOPMrootDomain::handlePlatformHaltRestart). Until 27.3-0.1.6 this was the other kind, and the
     // disk was never told.
     if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceNVMe::ending, this, nullptr);
+    if (root) listen();
     hire();
     shown = publish();
     loop();

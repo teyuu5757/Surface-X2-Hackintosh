@@ -25,6 +25,8 @@
                                               program still writes; then the file system has to be clean.
                                               load: 27.3-0.2.5, six programs write at once, all is read back from the disk and compared, and then as
                                               with empty.
+                                              crash: 27.3-0.7.4, a program asks the kernel to crash; its last words have to be on the start partition,
+                                              and nothing else there may be different.
                                               Works on a copy of the disk with the present start files
   run_internal.py turn WORK                   the picture turned to each side by WindowServer, asked by our program (userspace/rotation), on a copy of
                                               the disk. WORK/turn-*.ppm are the pictures, to be looked at
@@ -34,6 +36,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -52,6 +55,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / folder) for folder in ("installer", "kernel", "userspace", "platform/smp", "tests/kernel", "tests/system")]
 import disk_layout as layout
 import internal_image as image
+import last_words
 
 BASE = ROOT / "build/surface-m5/26C60/virt-apfs"
 QEMU = ROOT / "build/surface-m2/toolchain/qemu-11.2"
@@ -143,7 +147,15 @@ def service(data, script):
 
 
 def boot_part(disk, first, sectors):
-    fat(disk, first, sectors, "SURFACEX2", [(BASE / "esp-own/EFI", "EFI"), (BASE / "esp-own/License-corecrypto.txt", "License-corecrypto.txt")])
+    words = disk.parent / last_words.NAME
+    words.write_bytes(last_words.content())
+    fat(disk, first, sectors, "SURFACEX2", [(words, last_words.NAME), (BASE / "esp-own/EFI", "EFI"), (BASE / "esp-own/License-corecrypto.txt", "License-corecrypto.txt")])
+
+
+def partition(disk, first, sectors):
+    with disk.open("rb") as f:
+        f.seek(first * 512)
+        return f.read(sectors * 512)
 
 
 def small(work, source):
@@ -661,7 +673,7 @@ class Off:
             status = request("query-status")
             if not status["running"]:
                 break
-            if read("_debugger_panic_str", 8):
+            if self.how != "crash" and read("_debugger_panic_str", 8):
                 # Its words as they are in the program, and then what it writes itself, which takes a while on this machine.
                 va, pa = (int(re.search(rb"DARWINBOOT: ARM64 va=(0x[0-9a-f]+) pa=(0x[0-9a-f]+)", log, re.I)[i], 16) for i in (1, 2))
                 at_ = read("_debugger_panic_str", 8) - va + pa
@@ -689,6 +701,9 @@ class Off:
             raise RuntimeError(f"still running, stage {word(40)}")
         said()
         assert status["status"] == "shutdown" and not wrong, status
+        if self.how == "crash":
+            assert read("_debugger_panic_str", 8), "it ended without a crash"
+            return True
         stage, place = word(40), [int(p, 16) for p in re.findall(r"PC=([0-9a-f]+)", monitor("info registers -a"))]
         near = [p for p in place if abs(p - reset) < 1 << 20]
         print(f"  {self.how}: off with stage {stage}, processors {len(near)} in the firmware of {len(place)}", flush=True)
@@ -724,14 +739,28 @@ def off(work, how):
         with data_volume(disk / "nvme.img") as data:
             for name in (MARK, MARK + ".txt"):
                 (data / name).unlink(missing_ok=True)
-            service(data, f"""cd /; dd if=/dev/urandom of=/{MARK} bs=1048576 count=16
+            program = "usr/local/libexec/surface-crash"
+            if how == "crash":
+                (data / program).parent.mkdir(parents=True, exist_ok=True)
+                sp.run(["clang", "-arch", "arm64", "-Wall", "-Wextra", "-Werror", ROOT / "diagnostics/crash.c", "-o", data / program], check=True)
+            service(data, f"sleep 5; /{program} yes >/{MARK}.txt 2>&1; sync; /sbin/shutdown -h now" if how == "crash" else f"""cd /; dd if=/dev/urandom of=/{MARK} bs=1048576 count=16
 shasum -a 256 /{MARK} >/{MARK}.txt
 /usr/sbin/sysctl debug.surface_end=1 >>/{MARK}.txt 2>&1
 while :; do date >>/{MARK}.txt; done
 """ if how == "empty" and not load else LOAD if load else f"sleep 5; sync; /sbin/shutdown -{'r' if how == 'restart' else 'h'} now")
         room = Path(tempfile.mkdtemp())
+        before = partition(disk / "nvme.img", *facts["ours"][0]) if how == "crash" else b""
         with emptied(disk / "nvme.img", 2048):
             whole_system(disk, "off", False, Off(how, room, work / f"off-{how}-console.log"), 1800, more=("-no-reboot",))
+        if how == "crash":
+            first, sectors = facts["ours"][0]
+            now, was = partition(disk / "nvme.img", first, sectors), before
+            at = last_words.find(was)
+            size = len(last_words.content())
+            assert now[:at] == was[:at] and now[at + size:] == was[at + size:], "it wrote somewhere else, too"
+            facts_, text = last_words.words(io.BytesIO(now))
+            assert facts_ and facts_["times"] == 1 and "a crash that was asked for" in text, (facts_, text[-2000:])
+            print("  " + str(facts_), *text[max(text.find("panic("), 0):].split("\n")[:12], sep="\n  ", flush=True)
         if how == "empty":
             # Nothing was written out by the program itself. Nothing may be lost, and nothing left half done.
             whole = image.attach(disk / "nvme.img")

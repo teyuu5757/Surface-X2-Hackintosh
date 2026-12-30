@@ -101,6 +101,7 @@ void nw_wifi_ring_state(char *text, int size);
 #include "../../platform/DataVolume.h"
 #include "../../platform/Timeline.h"
 #include "../../platform/Platform.h"
+#include "WifiLine.h"
 #endif
 
 namespace {
@@ -647,6 +648,10 @@ volatile uint32_t gMsiIrqEmpty = 0;
 uint32_t gMsiReadback = 0;
 uint64_t gMsiRouter = 0;
 
+#ifdef SURFACE_2076
+int gLineWish = 1, gLineOpen = 0;
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_line, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &gLineWish, 0, sysctl_handle_int, "I", "Surface: whether the Wi-Fi card may interrupt");
+#endif
 void msiIrq(void *)
 {
     const uint32_t status = gDbi.r32(0x830);
@@ -659,7 +664,13 @@ void msiIrq(void *)
     } else {
         const uint32_t empty = gMsiIrqEmpty + 1u;
         gMsiIrqEmpty = empty;
+#ifdef SURFACE_2076
+        // Nothing there, again and again: the switch between the port and the GIC is closed, whatever the port says.
+        if (empty > 1000u) { gParf.w32(0x22c, gParf.r32(0x22c) & ~0x7f800000u); gLineOpen = 0; }
+        if (empty > 1000u) {
+#else
         if (empty > 100000u) {
+#endif
             gDbi.w32(0x828, 0u);
             __atomic_store_n(&gMsiAttached, false, __ATOMIC_RELEASE);
             gMsiStormFallback = true;
@@ -668,10 +679,33 @@ void msiIrq(void *)
     wifiWake();
 }
 
+#ifdef SURFACE_2076
+surface6::WifiLine gLine;
+uint32_t gParfWas = 0;
+#endif
 void msiAttach()
 {
 #ifdef SURFACE_2076
     nw_wifi_irq_mode(0);
+    if (!gWantIrq || !gMsiAddr) return;
+    // As above for the first interrupts of the port (DWC internal MSI). glymur.dtsi, pcie@1bf0000: "msi0" is SPI 505, on a high level.
+    constexpr uint32_t line = 32u + 505u;
+    gDbi.w32(0x828, 0u);
+    gDbi.w32(0x820, gMsiAddr);
+    gDbi.w32(0x824, 0u);
+    gDbi.w32(0x82C, 0u);
+    gDbi.w32(0x830, 0xffffffffu);
+    if (gDbi.r32(0x820) != gMsiAddr || gDbi.r32(0x82C)) { xlog("MSI: the port does not take the address (%#x)\n", gDbi.r32(0x820)); return; }
+    const IOReturn rc = armcpu_spi_attach(line, false, msiIrq, nullptr, &gMsiReadback, &gMsiRouter);
+    if (rc != kIOReturnSuccess) { xlog("MSI: interrupt %u is not to be had (%#x), looking each millisecond\n", line, rc); return; }
+    // Between the port and the GIC there is one more switch, in the registers around the port (pcie-qcom.c, PARF_INT_ALL_MASK: a 1 lets an event through,
+    // bits 23 to 30 are the eight lines for messages). Windows' firmware leaves them off, for Windows has the messages sent elsewhere: in 27.3-0.7.5
+    // the port had noted eleven messages and no line of the GIC was up (measured).
+    if (!gParf.va && !gParf.open(0x1bf0000, 0x1000)) { xlog("MSI: the port's own registers cannot be reached\n"); return; }
+    gParfWas = gParf.r32(0x22c);
+    gDbi.w32(0x828, 0xffffffffu);
+    sysctl_register_oid(&sysctl__debug_surface_wifi_line);
+    xlog("MSI: interrupt %u is ours\n", line);
 #else
     if (!gWantIrq) {
         __atomic_store_n(&gMsiAttached, false, __ATOMIC_RELEASE);
@@ -698,10 +732,43 @@ void msiAttach()
 #endif
 }
 
+#ifdef SURFACE_2076
+// Once a second, by the worker.
+void lineLook()
+{
+    if (gParf.va && gLineWish != gLineOpen && !(gLineWish && gMsiStormFallback)) {
+        gLineOpen = gLineWish;
+        if (gLineOpen) {
+            gDbi.w32(0x830, 0xffffffffu);
+            gLine.begin(pNowMs(), __atomic_load_n(&gMsiIrqCount, __ATOMIC_RELAXED), nw_wifi_stats.frames);
+        } else {
+            gLine.phase = gLine.Off;
+            __atomic_store_n(&gMsiAttached, false, __ATOMIC_RELEASE);
+        }
+        gParf.w32(0x22c, (gParf.r32(0x22c) & ~0x7f800000u) | (gLineOpen ? 0x7f800000u : 0u));
+    }
+    if (!gLine.look(pNowMs(), __atomic_load_n(&gMsiIrqCount, __ATOMIC_RELAXED), nw_wifi_stats.frames)) return;
+    if (!gLine.relies()) gDbi.w32(0x828, 0u);
+    __atomic_store_n(&gMsiAttached, gLine.relies(), __ATOMIC_RELEASE);
+    xlog("MSI: %s\n", gLine.relies() ? "relied on" : "not relied on, looking each millisecond");
+}
+#endif
+
 void pPoll()
 {
 #ifdef SURFACE_2076
-    nw_wifi_irq_mode(0);
+    const bool relied = __atomic_load_n(&gMsiAttached, __ATOMIC_ACQUIRE);
+    const uint32_t pending = __atomic_exchange_n(&gMsiPending, 0u, __ATOMIC_ACQ_REL);
+    const bool all = !relied || gLine.sweep(pNowMs());
+    nw_wifi_irq_mode(all ? 0 : 1);
+    if (pending) { gMsiSeen++; if (!all) nw_wifi_irq_pending(pending & 0xffffu); }
+    if (relied && all) {
+        const uint32_t before = nw_wifi_stats.frames;
+        nw_wifi_poll();
+        gLine.found(!pending && !__atomic_load_n(&gMsiPending, __ATOMIC_ACQUIRE) && nw_wifi_stats.frames != before);
+        nw_wifi_irq_mode(1);
+        return;
+    }
 #else
     linkWatch("poll");
     const bool attached = __atomic_load_n(&gMsiAttached, __ATOMIC_ACQUIRE);
@@ -1474,6 +1541,16 @@ void updateStatsSnapshot(const nw_wifi_status &st, uint64_t activePermille, uint
         }
         IOFreeData(chans, sizeof(nw_wifi_channel) * NW_WIFI_CHANNELS_MAX);
     }
+    char message[240] = "";
+#ifdef SURFACE_2076
+    // How far the card's messages come: what the card was told, the root port's side, the page behind the address, and the lines 512 to 575 of the GIC
+    // (enabled, pending). 27.3-0.7.4 had none of them arrive.
+    static Map gic;
+    if (gMsiAddr && gDbi.va && gCfg.va && (gic.va || gic.open(0x17000000, 0x1000)))
+        snprintf(message, sizeof(message), "phase=%u missed=%u card=%#x,%#x,%#x port=%#x,%#x,%#x,%#x page=%#x lines=%#x,%#x switch=%#x,%#x", gLine.phase, gLine.missed,
+                 gCfg.r32(kMsiCap), gCfg.r32(kMsiCap + 4), gCfg.r32(kMsiCap + 8), gDbi.r32(0x820), gDbi.r32(0x828), gDbi.r32(0x82C), gDbi.r32(0x830),
+                 *reinterpret_cast<volatile uint32_t *>(surfaceRadio.address(gMsiAddr)), gic.r32(0x140), gic.r32(0x240), gParfWas, gParf.va ? gParf.r32(0x22c) : 0u);
+#endif
     const bool attached = __atomic_load_n(&gMsiAttached, __ATOMIC_ACQUIRE);
     const uint64_t irqTotal = __atomic_load_n(&gMsiIrqCount, __ATOMIC_RELAXED);
     const uint32_t irqBits = __atomic_load_n(&gMsiIrqBits, __ATOMIC_RELAXED);
@@ -1495,7 +1572,8 @@ void updateStatsSnapshot(const nw_wifi_status &st, uint64_t activePermille, uint
         "tx: refused=%llu wakes=%llu skipped=%llu %s\n"
         "txq: q=%u/%u peak=%u/%uK enq=%llu deq=%llu full=%llu down=%llu avg_batch=%llu.%llu nd_busy=%llu nd_full=%llu nd_peak=%llu\n"
         "rx: %s\n"
-        "rings: %s\n",
+        "rings: %s\n"
+        "message: %s\n",
         gWantIrq, attached ? 1u : 0u, gMsiStormFallback ? 1u : 0u, 32u + kWifiMsiSpi, gMsiReadback,
         static_cast<unsigned long long>(gMsiRouter), static_cast<unsigned long long>(irqTotal), irqBits, irqEmpty,
         static_cast<unsigned long long>(gMsiSeen),
@@ -1526,7 +1604,7 @@ void updateStatsSnapshot(const nw_wifi_status &st, uint64_t activePermille, uint
         static_cast<unsigned long long>(avgBatchTenths % 10ULL),
         static_cast<unsigned long long>(txq.netdev_busy), static_cast<unsigned long long>(txq.netdev_qfull),
         static_cast<unsigned long long>(txq.netdev_peak_packets),
-        rxs[0] ? rxs : "(none)", rings[0] ? rings : "(none)");
+        rxs[0] ? rxs : "(none)", rings[0] ? rings : "(none)", message);
     if (n <= 0)
         return;
     const size_t len = static_cast<size_t>(n) < sizeof(gStatsText) ? static_cast<size_t>(n) : sizeof(gStatsText) - 1;
@@ -1686,6 +1764,7 @@ void worker(void *, wait_result_t)
         static uint64_t nextSurface=0;
         if (now>=nextSurface) {
             nextSurface=now+1000;
+            lineLook();
             surfaceRadio.snapshot(nw_wifi_stats.stage,nw_wifi_stats.last_err,nw_wifi_stats.scans,
                                   nw_wifi_stats.bss_seen,st.state,supplicant,gEthAttached);
             surface_wifi_shares(surface6::Shared::Network, st.state == NW_STA_UP && st.freq_mhz && st.freq_mhz < 2500);
@@ -1794,7 +1873,11 @@ void worker(void *, wait_result_t)
                   gMsiSeen, gPoolUsed >> 10, gPoolPeak >> 10, gPoolFails, gLogDropped);
             nextReport = now + 10000;
         }
+#ifdef SURFACE_2076
+        const unsigned maxWait = __atomic_load_n(&gMsiAttached, __ATOMIC_ACQUIRE) ? surface6::WifiLine::sweepMs : 20u;
+#else
         const unsigned maxWait = __atomic_load_n(&gMsiAttached, __ATOMIC_ACQUIRE) ? 1000u : 20u;
+#endif
         const unsigned w = nw_wifi_wait_ms(maxWait);
         if (w)
             waitWake(w);
@@ -1846,7 +1929,7 @@ bool X1EWifi::start(IOService *provider)
     if (!enable)
         return true;
 #ifdef SURFACE_2076
-    gBhieBme=1; gBhieQuietMs=0; gWantIrq=0; gLinkWatch=0;
+    gBhieBme=1; gBhieQuietMs=0; gLinkWatch=0;
     gTrace=0; gDebug=0; gSelfScan=0;
     surface6::milestone("SurfaceAtWifi");
 #else

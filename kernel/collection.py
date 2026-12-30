@@ -50,6 +50,7 @@ UPSTREAM = "third_party/snapdragon-hackintosh/stage1-kc/"
 PARTS = {
     "SurfaceAudio": [UPSTREAM + "native-display/" + name + ".c" for name in ("QcomMdt", "QcomSmem", "QcomSmp2p", "QcomGlink", "QcomRpmh", "QcomQrtr", "X1EFastRpcCore")]
                     + [UPSTREAM + "native-audio/X1EGpr.c", "drivers/audio/SurfaceReach.c", "drivers/audio/Codec.cpp"],
+    "SurfaceCPU": [UPSTREAM + "native-display/QcomRpmh.c"],
     "SurfaceCamera": [UPSTREAM + "native-display/QcomRpmh.c", "drivers/touch/i2c-hid/geni-i2c.c"],
     "SurfaceNpu": [UPSTREAM + "native-display/" + name + ".c" for name in ("QcomMdt", "QcomSmem", "QcomSmp2p", "QcomGlink", "QcomRpmh")] + ["drivers/npu/Wishes.c", UPSTREAM + "native-cdsp/X1ECdspCore.c"],
     "SurfaceVideo": [UPSTREAM + "native-display/QcomMdt.c", UPSTREAM + "native-display/QcomRpmh.c", UPSTREAM + "native-video/X1EVpu33Hfi.c"],
@@ -58,7 +59,7 @@ PARTS = {
 # to such a disk and started from it (tests/system/run_internal.py).
 # 27.3-0.1.7: and the one that switches off, for the emulator's firmware does it by the same call.
 VIRT = ("SurfaceNVMe", "SurfaceOff")
-DISK_FILES = "SurfaceNVMe.cpp NvmeDisk.h NvmeStream.h NvmeArea.h DiskRequest.h DiskLanes.h"
+DISK_FILES = "SurfaceNVMe.cpp NvmeDisk.h NvmeStream.h NvmeArea.h DiskRequest.h DiskLanes.h LastWords.h"
 TABLET_BUNDLES = tuple("org.surfacedarwin.driver." + unit for unit in TABLET)
 DISPLAY = "org.surfacedarwin.driver.SurfaceDisplay"
 AES = "org.surfacedarwin.driver.SurfaceVirtualAES"
@@ -170,7 +171,8 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/camera", "SurfaceCamera.cpp CameraAbi.h CameraTake.h CameraPath.h CameraBoard.h")
         add("drivers/video", "SurfaceVideo.cpp HeldSurfaces.h PictureCopy.h VideoEngine.h VideoPower.h VideoRoom.h VideoStart.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch "
             "patches/0002-x1evpu33decoder-sixteen-films.patch patches/0003-x1evideoparavirt-wide-films-and-a-full-queue.patch "
-            "patches/0004-x1evpu33decoder-memory-without-the-lock.patch patches/0005-x1evpu33decoder-nobody-waits-with-the-lock.patch")
+            "patches/0004-x1evpu33decoder-memory-without-the-lock.patch patches/0005-x1evpu33decoder-nobody-waits-with-the-lock.patch "
+            "patches/0006-x1evpu33decoder-a-damaged-part-has-an-answer.patch")
         add("drivers/npu", "SurfaceNpu.cpp NpuStart.h NpuLink.h NpuCalls.h NpuSession.h NpuListener.h NpuBoard.h NpuDoor.h Wishes.c AneQueue.h AneBoard.h AneDoor.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-cdsp", "X1ECdspCore.c X1ECdspCore.h X1ECdspAbi.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-video", "X1EVpu33Hfi.c X1EVpu33Hfi.h X1EVpu33Decoder.h X1EVpu33DecFixture.h X1EVideoParavirt.h X1EVideoParavirtAbi.h")
@@ -181,7 +183,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomQmp.c QcomQmp.h")
         add("drivers/battery", "X1EBatteryPolicy.h Charge.h")
         add("drivers/buttons", "SurfaceButtons.cpp Buttons.h")
-        add("drivers/cpu", "SurfaceCPU.cpp Scmi.h CpuScale.h")
+        add("drivers/cpu", "SurfaceCPU.cpp Scmi.h CorePick.h CpuScale.h MemoryClock.h MemoryVote.h")
         add("drivers/storage", DISK_FILES + " DiskBoard.h DiskBoot.h")
         add("drivers/bluetooth", "SurfaceBluetooth.cpp BluetoothIdentity.h Bluetooth.h BluetoothDriver.h BluetoothService.h BluetoothDiscovery.h BluetoothSpeed.h BluetoothLine.h "
             "X1EBtTty.c X1EBtTty.h X1EBtH4.c X1EBtH4.h")
@@ -191,7 +193,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/touch/i2c-hid", "include/IOKit/hid/IOHIDPrivateKeys.h geni-i2c.c geni-i2c.h "
             "hid-rdesc.c hid-rdesc.h i2c-hid.c i2c-hid.h touch-native.h")
         add("drivers/wifi", "SurfaceRadio.cpp Radio.h WifiBoot.h WifiRange.h WifiBoard.h WifiSmmu.h WifiPrivate.h WifiMhi.h MhiPort.h "
-            "WifiTrace.h WifiScanBridge.h WifiNotice.h WifiCountry.h WifiScanCacheNotify.h build-ath12k-objs.py ath12k_awdl_restart.py surface_mhi.py surface_mhi_port.h "
+            "WifiTrace.h WifiScanBridge.h WifiNotice.h WifiCountry.h WifiLine.h WifiScanCacheNotify.h build-ath12k-objs.py ath12k_awdl_restart.py surface_mhi.py surface_mhi_port.h "
             "X1EWifi.cpp X1EApple80211.cpp X1EWifiAwdl.cpp X1EWifiAwdl.h WifiScan.h WifiScanPolicy.h WifiScanResult.h "
             "patches/Ath12kWifi-x1e-overlay.patch patches/Ath12kWifi-awdl-ba-deadline.patch "
             "patches/Ath12kWifi-awdl-ba-session.patch")

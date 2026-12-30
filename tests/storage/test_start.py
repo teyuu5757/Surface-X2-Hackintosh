@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "installer"), str(Path(__file__).resolve().parent)]
 import images
 import disk_layout as layout
+import last_words
 import start_update
 
 SUMS = ROOT / "drivers/gpu/turnip/driver.sums"
@@ -70,7 +71,7 @@ class Start(unittest.TestCase):
         shutil.copytree(self.first, self.second)
         # A disk with a partition of Windows on each side of ours.
         kernel = os.urandom(1 << 20) + b"\0" + DRIVER.encode() + b"\0" + os.urandom(1 << 20)
-        self.new, self.old = (kernel + os.urandom(1 << 20)).ljust(8 << 20, b"\0"), os.urandom(8 << 20)
+        self.new, self.old = (bytes(4096 * 3) + last_words.content() + kernel + os.urandom(1 << 20)).ljust(8 << 20, b"\0"), os.urandom(8 << 20)
         at, table = 2048, []
         for kind, mib in ((WINDOWS, 4), (layout.BOOT, 8), (WINDOWS, 4)):
             table.append(layout.entry(kind, at, at + mib * 2048 - 1))
@@ -86,6 +87,11 @@ class Start(unittest.TestCase):
         (self.room / "m5.kc").write_bytes(kernel)
         with mock.patch.object(layout, "OWN", (("boot", layout.BOOT, 8),)):
             start_update.prepare(self.room / "boot.img", self.room / "m5.kc", self.room / "update")
+            # An image without the place for the kernel's last words, or with a hole in it, does not get there.
+            for wrong in (self.new.replace(last_words.MARK, bytes(16)), self.new[:4096 * 50] + bytes(4096) + self.new[4096 * 51:]):
+                (self.room / "wrong.img").write_bytes(wrong)
+                with self.assertRaisesRegex(ValueError, "last words"):
+                    start_update.prepare(self.room / "wrong.img", self.room / "m5.kc", self.room / "wrong")
         (self.room / "update/driver.sums").write_text(sums(self.first))
         script = self.room / "update/start.sh"
         text = script.read_text()

@@ -1,0 +1,68 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+X1EVpu33Decoder: a damaged part of a film has an answer, too
+
+Upstream answers a damaged part for which the unit gives no picture back only if it is the only one in work. With two in work, as always when a film is
+decoded faster than it is shown, the program waited for that picture for ever (27.3-0.5.5: two AV1 films in 8K that the unit calls damaged). Now the
+parts before the next picture, and those that are left at the end, are answered without one.
+
+--- a/X1EVpu33Decoder.h
++++ b/X1EVpu33Decoder.h
+@@ -165,6 +165,7 @@
+     /* 在途输入 token（用于单帧损坏未带 FBD 时的安全归因） */
+     uint64_t bsTokens[kDecNumBs]{};
+     uint64_t inflightTokens[kDecMaxN]{};
++    uint32_t unanswered = 0;            /* parts that the unit called damaged without giving a picture back for them (decAnswerLost) */
+     uint32_t inflightCount = 0;
+ 
+     /* 就绪输出帧环 */
+@@ -511,6 +512,24 @@
+     s.outCount++;
+ }
+ 
++/* A damaged part may get no picture at all: only a word that something is damaged, which does not say what, or not even that. But the pictures come in the
++ * order of the parts (decode_order), so all parts before the one with this picture (UNTIL; 0: before the end) have none, and whoever waits for them has to
++ * be told: a program that has asked for all of its pictures would wait for ever (27.3-0.5.5 and 0.7.3, measured with AV1 in 8K). */
++static void decAnswerLost(DecSession &s, uint64_t until)
++{
++    bool there = until == 0u;
++    for (uint32_t i = 0; i < s.inflightCount; ++i) there = there || s.inflightTokens[i] == until;
++    while (there && s.inflightCount && s.inflightTokens[0] != until) {
++        DecFrameEvent ev{};
++        ev.token   = s.inflightTokens[0];
++        ev.rawIdx  = 0xFFFFFFFFu;
++        ev.dropped = true;
++        decTrackInflightRemove(s, ev.token);
++        decPushOut(s, ev);
++    }
++    if (there) s.unanswered = 0u;
++}
++
+ static void decSetFault(DecSession &s, int32_t code, const char *why)
+ {
+     if (s.stage == DecStage::Faulted) return;
+@@ -563,6 +582,7 @@
+         if (s.outputStarted && !s.draining && !s.pausedAfterDrain && !s.pscLastPaused && s.stage == DecStage::Streaming) (void)decQueueBufLocked(s, *b, false);
+         return;
+     }
++    if ((s.unanswered || s.cfg.decodeOrder) && v.timestamp != 0ULL) decAnswerLost(s, v.timestamp);
+     const bool dropFrame = noShow || s.curFrameError || (v.data_size == 0u);
+ 
+     if (!dropFrame) {
+@@ -735,6 +755,8 @@
+         ev.dropped = true;
+         ev.status  = 0;
+         decPushOut(s, ev);
++    } else if (s.curFrameError && !s.curHasFbd && s.inflightCount > 1u) {
++        ++s.unanswered;
+     }
+ }
+ 
+@@ -1363,6 +1385,7 @@
+         dumpHfiDiagLocked("dec-drain");
+         return -110;
+     }
++    decAnswerLost(s, 0u);       /* that was the last picture */
+     if (keepAlive) {
+         s.pausedAfterDrain = true;
+         s.draining = false;

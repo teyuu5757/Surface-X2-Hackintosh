@@ -23,9 +23,10 @@ python3 -B - "$O" <<'PY'
 import sys
 from pathlib import Path
 sys.path.insert(0, "installer")
-import disk_layout, internal_image
+import disk_layout, internal_image, last_words
 folder = Path(sys.argv[1])
+(folder / last_words.NAME).write_bytes(last_words.content())
 mib, = (size for name, _, size in disk_layout.OWN if name == "boot")
-internal_image.fat(folder / "boot.img", mib, "SURFACEX2", [(folder / "esp/EFI", "EFI"), (folder / "esp/License-corecrypto.txt", "License-corecrypto.txt")])
+internal_image.fat(folder / "boot.img", mib, "SURFACEX2", [(folder / last_words.NAME, last_words.NAME), (folder / "esp/EFI", "EFI"), (folder / "esp/License-corecrypto.txt", "License-corecrypto.txt")])
 print("PASS", folder / "boot.img")
 PY

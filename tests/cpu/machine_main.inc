@@ -42,7 +42,7 @@ int main(int argc, char **)
         assert(SAYS("cpudomain n=1 why=0 offers=3925868544 sustained=4032000 top=17 count=18 left=0"));
         assert(SAYS("cputrial n=1 place=17 want=4032 back=13 slow=40") && !hw.raises);
         // Little to do: at the floor, seldom changed.
-        assert(hw.mhz(0) >= 900 && hw.mhz(0) < 1200 && hw.mhz(6) >= 900 && hw.mhz(6) < 1200 && hw.sets < 20 && !hw.ignored);
+        assert(hw.mhz(0) >= 900 && hw.mhz(0) < 1200 && hw.mhz(6) >= 900 && hw.mhz(6) < 1200 && hw.sets < 20 && !hw.ignored && surface6::mostNeed < 400 && surface6::CorePick::on && surface6::CorePick::turns == 1);
     });
     if (argc > 1) for (auto &l : hw.lines) fputs(l.c_str(), stdout);
     // Again: no word is written, and nothing is left out.
@@ -55,7 +55,7 @@ int main(int argc, char **)
     run(M::Slow, nullptr, 80, [] { assert(SAYS("cpu state=6") && !SAYS("state=5")); });
     // The second cluster stays where it is, or its way is another: the first alone is governed.
     run(M::FastDeaf, nullptr, 80, [] { assert(SAYS("cpuruns first=1 second=0 nofast=0 why=17") && SAYS("cpu state=6") && hw.level[1] == 13 && hw.mhz(0) < 1200 && hw.trail == "ask set fast ok "); });
-    run(M::NoFast, nullptr, 80, [] { assert(SAYS("cpuruns first=1 second=0 nofast=0 why=0") && SAYS("cpu state=6") && !hw.rungs && hw.trail == "ask set ok "); });
+    run(M::NoFast, nullptr, 80, [] { assert(SAYS("cpuruns first=1 second=0 nofast=0 why=0") && SAYS("cpu state=6") && !surface6::CorePick::turns && !hw.rungs && hw.trail == "ask set ok "); });
     // The last start ended there: not again, neither now nor later, and the first cluster is governed.
     for (const char *w : {"fast", "nofast"})
         run(M::Good, w, 80, [] { assert(SAYS("cpuruns first=1 second=0 nofast=1") && SAYS("cpu state=6") && !hw.rungs && hw.trail == "nofast " && hw.mhz(0) < 1200); });
@@ -69,9 +69,9 @@ int main(int argc, char **)
     // A limit that somebody has left: raised, and the clocks follow.
     run(M::Lowered, nullptr, 80, [] { assert(hw.raises == 1 && SAYS("cpuraised n=0 why=0 status=0 was=0 now=18") && SAYS("cpu state=6") && SAYS("cputrial n=0 place=18 want=3417 back=18 slow=34")); });
     // The kernel's account is not what it was taken for; a core that does not answer.
-    run(M::Garbage, nullptr, 80, [] { assert(SAYS("cpu state=5 step=3 why=19") && SAYS("cpuaccount core=") && hw.level[0] == 16 && hw.level[1] == 13); });
+    run(M::Garbage, nullptr, 80, [] { assert(SAYS("cpu state=5 step=3 why=19") && SAYS("cpuaccount core=") && !surface6::CorePick::on && surface6::CorePick::turns == 2 && hw.level[0] == 16 && hw.level[1] == 13); });
     run(M::DeadCore, nullptr, 80, [] { assert(SAYS("cpu state=5 step=1 why=20") && hw.trail == "ask end" && !hw.sets); });
     // On the battery with much to do: the highest levels, as on the mains.
-    run(M::OnBattery, nullptr, 80, [] { assert(SAYS("supply=1") && hw.level[0] == 18 && hw.level[1] == 17); });
+    run(M::OnBattery, nullptr, 80, [] { assert(SAYS("supply=1") && hw.level[0] == 18 && hw.level[1] == 17 && surface6::mostNeed == 4032); });
     puts("PASS SurfaceCPU.cpp from its start to a minute of governing, and fourteen ways in which it ends or holds back");
 }
