@@ -94,17 +94,17 @@ struct Buttons {
 };
 
 // One byte: a bit for each button, the volume as a consumer control. The power button has its bit in any case, and a meaning only when given.
-// The left button makes it quieter and the right one louder (the user's wish, 2026-12-30; 27.3-0.2.0 had it the other way round).
+// The left button makes it louder and the right one quieter (the user's last word, 27.3-0.3.4; 27.3-0.2.1 to 27.3-0.3.3 had it the other way round).
 static constexpr uint8_t buttonsDescriptor[] = {
     0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01,             // consumer page, consumer control, application
     0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, //   0 to 1, one bit, two of them
-    0x09, 0xea, 0x09, 0xe9, 0x81, 0x02,             //   volume decrement, volume increment: input
+    0x09, 0xe9, 0x09, 0xea, 0x81, 0x02,             //   volume increment, volume decrement: input
     0x95, 0x06, 0x81, 0x03,                         //   six bits without a meaning
     0xc0};
 static constexpr uint8_t buttonsDescriptorWithPower[] = {
     0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01,
     0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03,
-    0x09, 0xea, 0x09, 0xe9, 0x09, 0x30, 0x81, 0x02, //   and power
+    0x09, 0xe9, 0x09, 0xea, 0x09, 0x30, 0x81, 0x02, //   and power
     0x95, 0x05, 0x81, 0x03,
     0xc0};
 constexpr uint8_t buttonsReport(uint8_t held, bool withPower) { return held & (withPower ? 7 : 3); }

@@ -26,7 +26,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.3.3`, confirmed on the Surface |
+| **Current version** | `27.3-0.3.9`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -45,7 +45,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Graphics | Works | The GPU draws the desktop, apps and Safari's pages, and runs at 310–1350 MHz as needed. How pages look has not been checked one by one |
 | Internal SSD | Works | Only our own three partitions can be written; the Windows partition is read-only |
 | Fan | Works | The machine turns it by temperature |
-| Battery and temperatures | Works | Charge level, capacity and cycles; a charger that comes or goes is seen within about half a second. With 2% left and no charger it shuts down, which was tried in the emulator only. Battery life is not tested |
+| Battery and temperatures | Works | Charge level, capacity and cycles; a charger that comes or goes is seen within about half a second. With 2% left and no charger it shuts down, which was tried in the emulator only. The whole machine draws about 8 W idle with the display on and 15 W with a film in 4K60, which would be about 6.5 and 3.5 hours; it has not been run until empty |
 
 ### Display, sound and cameras
 
@@ -57,8 +57,8 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Speakers | Works | Left and right are correct. The loudness has not been compared with Windows |
 | Microphones | Works | Recordings are raised by 16 dB; that level is not tested by itself |
 | Cameras | Works | The front camera works in Photo Booth, and its light is on while it is in use. The rear camera has taken test pictures but has not been tried in an app |
-| Video | Works | The chip's video unit does it, up to about 4K, for QuickTime and Safari alike. H.264 and HEVC are encoded and decoded, VP9 and AV1 only decoded. The pictures of VP9 and AV1 have not been compared one by one |
-| Volume buttons | Works | The left one makes it quieter, the right one louder. The power button does nothing for now; holding it still switches the machine off |
+| Video | Works | The chip's video unit does it, for QuickTime and Safari alike. It decodes H.264, HEVC, VP9 and AV1 up to 8K, up to 16 films at once; the CPU decodes the rest. It encodes H.264 and HEVC with 8 bits; HEVC with 10 bits is encoded by the CPU, slowly |
+| Volume buttons | Works | The left one makes it louder, the right one quieter. The power button does nothing for now; holding it still switches the machine off |
 
 ### Connections
 
@@ -126,7 +126,17 @@ A film is played at its own pace: whether it runs smoothly, and how much CPU tim
 | 4K60 HEVC with 10 bits, 3 s | 60 FPS | **60 FPS** | 14.8 s | **2.0 s** |
 | 1080p60 H.264, 4 s | 60 FPS | **60 FPS** | 3.4 s | **2.1 s** |
 
-"Decoded by the CPU" is 27.3-0.3.0, and "now" 27.3-0.3.2. The pictures are the same as when the CPU decodes them. It encodes 55–63 frames a second in 4K and about 180 in 1080p.
+"Decoded by the CPU" is 27.3-0.3.0, and "now" 27.3-0.3.2.
+
+How many frames a second it decodes at most when nothing holds it back (27.3-0.3.9):
+
+| | H.264 | HEVC | HEVC, 10 bits | AV1 | VP9 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1080p | 583 | 610 | | 403 | 592 |
+| 4K | 173 | 178 | 161 | 128 | 175 |
+| 8K | **85** | **82** | 58 | 41 | 55 |
+
+Every picture of 20 test films is the same as when ffmpeg decodes them. It encodes about 65 frames a second in 4K and 209 in 1080p.
 
 ## Known problems
 
@@ -206,7 +216,7 @@ Building a version also needs a Linux container and files that are not in this r
 
 A version names the macOS it is for, then our port, for example `27.3-0.2.8`. Earlier work was counted in milestones (M0–M8) and release candidates (rc1–rc32); `27.3-0.0.1` continues from rc32.
 
-Please use the latest one. Two faults in older versions matter most: `27.3-0.0.21` to `27.3-0.1.1` can suddenly restart when the GPU is kept fully busy, and `27.3-0.2.2` turns the volume up by itself.
+Please use the latest one. Three faults in older versions matter most: `27.3-0.0.21` to `27.3-0.1.1` can suddenly restart when the GPU is kept fully busy, `27.3-0.2.2` turns the volume up by itself, and `27.3-0.3.1` to `27.3-0.3.8` can suddenly restart when a film is played or show broken pictures in Safari.
 
 ### Records
 

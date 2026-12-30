@@ -8,6 +8,118 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.3.9 (2026-12-31)
+
+It corrects the broken pictures of films in Safari.
+
+- **A film that stands at its first picture and then goes on no longer falls apart.** Safari decodes the first picture, has the decoder hand over all that is on its way, and only then goes on. For that the helper program sent the unit a DRAIN command, with which it forgets the pictures it has decoded. The next ones had nothing to build on: grey with coloured remains, some of them missing, and sometimes the film stood still.
+- The unit hands over every picture at once in the order of decoding, and [measured, 0.3.8] H.264, HEVC, AV1 and VP9 do not need the command. Now the pictures are simply awaited, and it is only sent if nothing comes for a second.
+- This part is upstream's, whose present version has it too. [code] It has been there since 27.3-0.3.1.
+- Up to 32 pictures may wait to be decoded instead of 8. One more was refused before, and all that followed it were broken.
+- [host] A new test decodes a picture, finishes and goes on, and hands in 30 at once. Both old ways are noticed.
+
+**Results on the Surface**
+
+- [measured] Decoding one or a few pictures, finishing and going on: in 9 cases no picture was wrong or missing. With 27.3-0.3.8, 32 of 39 were wrong and 7 missing in the same test.
+- [measured] 21 pictures that Safari drew of three films while playing, looping and jumping were brought back, and all are right. The colours of the bars are within 1 of what the same web engine draws on a Mac.
+- [measured] Every picture of 20 films is still the same as ffmpeg's, and none was refused.
+- The user confirmed that films in Safari look right.
+- [measured] Twelve films at once on a web page: those with 30 frames a second show about 27, those with 60 show 50–52, and the page itself keeps 60. The test films begin again every 2–4 seconds, with a pause each time. A single film in 4K60 without a loop shows about 55. Played at its own rate by the system's player component, no frame is missing.
+- [measured] Power of the whole machine on battery: about 8.2 W idle with the display on, 15 W with one film in 4K60 on a web page and 20 W with twelve films at once.
+
+**Not known yet:** how much of that is the video unit, which stays on. It is never off, so there is nothing to compare with.
+
+## 27.3-0.3.8 (2026-12-31)
+
+It corrects the sudden restarts when a film is played. Films in Safari have broken pictures, see 27.3-0.3.9.
+
+- **The video unit is no longer switched off when idle.** Since 27.3-0.3.1, after 20 seconds without a film its firmware was unloaded and its power taken, and the next film started it anew. That step was ours: upstream never switches it off when idle, and Linux takes its power but leaves the firmware loaded. Now it is as upstream has it: on from the start, and off only when the system shuts down or restarts.
+- [measured, 0.3.7] The sudden restart happens in such a new start: at the 13th the whole machine stood still, the network with it, and about 7 seconds later the chip was reset. It was about 7 seconds with 27.3-0.3.6 too. A kernel crash waits 10 seconds first and an ordinary restart takes less than 2, so it was neither. [inferred] An access to the hardware was never answered. Which step it is has not been found; this way is not taken any more.
+- **27.3-0.3.1 to 27.3-0.3.7 all have this fault.**
+
+**Results on the Surface**
+
+- [measured] Ten rounds of 24 idle seconds and then a film were without a restart. The video unit was never started anew.
+- [measured] 20 films from 200×144 to 8K in H.264, HEVC, AV1 and VP9: every picture is the same as ffmpeg's.
+- [measured] Encoding runs at about 65 frames a second in 4K and 209 in 1080p. HEVC with 10 bits is still encoded by the CPU, and slowly.
+- [measured] Five films played at their own rate by the system's player component are right in every picture. The same films are broken in Safari.
+- The left volume button turns the volume up and the right one down, as the user confirmed.
+
+**Not known yet:** how much power it costs to leave the unit on. That has not been measured.
+
+## 27.3-0.3.7 (2026-12-31)
+
+**Do not use this version.** Playing a film after the video unit has rested can still restart the machine, which happened once in 13 times.
+
+- **Before memory goes back, the video unit can no longer find it.** When a film was over its memory went back to the system, but the old addresses stayed in the unit's table, as upstream has it. The unit keeps its registers while it has no power, and when it gets power again it may go on writing to the old addresses, where the system has its own memory by then. [inferred] This is why 27.3-0.3.4 and 27.3-0.3.6 restarted: all three times within a second or two after the unit had rested without power and was woken.
+- **While the firmware runs, the processor has no mapping of its memory any more,** as in Linux.
+- **AV1 films lose no pictures any more.** A part of an AV1 film often brings hidden pictures that are kept for later. They were taken for a part without a picture, and the one to be shown was lost. [measured, 0.3.6] 15 of 60 were missing, since 27.3-0.3.1.
+- **AV1 films whose height is a multiple of 16 no longer stand still** (1440p, 4K, 8K). [measured, 0.3.6] The unit answers only if the film is different from what it was told, and now it is told a size that the film never has. VP9 is treated alike.
+- **Copying costs less:** the few surfaces that a film uses again and again have their pages entered only once (`drivers/video/HeldSurfaces.h`). [measured, 0.3.6] Of the 17 ms for a picture in 8K most went into that.
+- [host] The firmware of the model sends hidden pictures now, says nothing to a size it already knows, and no memory may be given back that the unit can still find. All three old ways are noticed.
+
+**Results on the Surface**
+
+- [measured] What is inferred above about the restarts is wrong: the machine still restarted, see 27.3-0.3.8.
+- [measured] Nine films in AV1 and VP9 from 1080p to 8K: every picture is the same as ffmpeg's. 1080p runs at 400–550 frames a second, 4K at 125–170, 5K at about 77, AV1 in 8K at about 40 and VP9 in 8K at about 54.
+- [measured] HEVC in 8K60 went from about 63 to 80 frames a second, H.264 from about 66 to 84, HEVC with 10 bits from about 35 to 58, and all their pictures are right.
+- [measured] Two AV1 films in 8K with single pictures of about 3.5 MB do not play: the unit reports damaged data. One with pictures of 1.6 MB and 100 Mbit a second is fine. The cause is not known.
+
+## 27.3-0.3.6 (2026-12-31)
+
+**Do not use this version.** Playing a film after the video unit has rested can restart the machine, which happened twice.
+
+- **Films that are open at once are no longer limited by the kernel's address space.** In 27.3-0.3.5 all their buffers took addresses of the kernel, of which this port has few: they were full after about 690 MB, and the seventh film of the size on Apple's pages could not be opened. Most buffers are used by the video unit alone and have no such address any more. What goes in and the pictures that come out are now in the 1.5 GB that the kernel keeps for large buffers.
+- **Films in 8K are decoded.** Pictures and all other buffers had one address space, in which a film in 8K found no room. Now there are two, one of them for pictures alone, as in Linux (the patches for glymur of November 2026, v12). Pictures may be up to 8192×4352, and 7680×4320 fits with 8 and with 10 bits. A single picture of the film may have 13 MB instead of 4 MB.
+- **The video unit's codec runs at 655 MHz instead of 533,** the highest step that Linux has for this chip.
+- **Large pictures are copied by four threads together** (`drivers/video/PictureCopy.h`). [measured, 0.3.5] A picture in 4K takes 5.6 ms, most of it for entering the memory page by page. In 8K that would be about 21 ms, too long for 60 frames a second.
+- **All films together may take 2.5 GB of memory;** what is beyond that is decoded by the CPU.
+- [host] The model in the tests has the limits of the kernel's addresses and both address spaces. The buffers' sizes follow Linux's formulas; by calculation there is room for one film in 8K, six in 4K, four in 4K with 10 bits or 16 in 1080p. The threads that copy did 4500 pictures under each of two checkers without a fault.
+
+**Results on the Surface**
+
+- [measured] HEVC and H.264 in 8K60 are decoded at 62–66 frames a second, HEVC with 10 bits at 32–40. All 120 pictures are the same as ffmpeg's, and 18 rounds in a row were without a fault.
+- [measured] Open at once without a failure: 14 films of 2072×1264, 16 in 1080p, 6 of 6016×1384, 5 in 4K or 4 in 4K with 10 bits. The eight films with the banner among them are all decoded by the video unit, almost at their full rate.
+- [measured] What a picture costs the helper program: 1.3 ms instead of 1.7 in 1080p, 4.1 instead of 5.6 in 4K, 7.6 instead of 8.9 in 4K with 10 bits.
+- [measured] The chip keeps the video unit's and the processor's caches right by itself.
+
+Qualcomm gives 8K60 for decoding and 8K30 for encoding with this chip; only decoding is done here, and the encoder still ends at 4096×2176.
+
+## 27.3-0.3.5 (2026-12-31)
+
+It corrects a serious fault of 27.3-0.3.4: several films at once could all stand still, or even restart the machine.
+
+- **Buffers for films are no longer asked for in one piece of physical memory.** Upstream wants that for all up to 4 MB, and it is not needed, since the video unit's table names every page. When the free memory is in small pieces, the kernel goes through all of the memory and moves pages that are in use, about half a second for each buffer, and nobody gets to the video unit meanwhile.
+- **When the video unit is reset after an error, it is stopped before its memory is given back.** Upstream does it the other way round, and the unit could write into memory that already belongs to somebody else. Found by reading; it has not been seen on the machine.
+- [host] The memory in the tests is now all in separate pages, and nobody can ask for a piece in one run. The order of the reset is tested as well, and the old one is noticed.
+
+**Results on the Surface**
+
+- [measured] The same eight films about a minute after the start: nothing stood still, and there was no restart. Six were decoded by the video unit from beginning to end, almost all at their full rate. Two of 2072×1264 could not be opened, for the reason told under 27.3-0.3.6.
+- [measured] It does not depend on free memory: with 3 GB free only six could be opened, and with 20 MB left five were fine.
+- [measured] The pictures of the 6016×1384 banner are the same as ffmpeg's, point by point. Apple's own decoder for the CPU has wrong colours in the right half at this width, on an Apple Mac as well.
+
+**Not known yet:** whether the restart with 27.3-0.3.4 had the same cause. The time and the circumstances fit, but nothing was left of the journal from just before it.
+
+## 27.3-0.3.4 (2026-12-30)
+
+**Do not use this version.** Several films at once can all stand still, and once the machine restarted. The cause is told under 27.3-0.3.5.
+
+- **The volume buttons change places:** the left one makes it louder, the right one quieter. 27.3-0.2.1 had turned them round after what the user had reported then; now it is as before that.
+- **Up to 16 films are decoded at once instead of 2.** Each had a fixed place of almost 1 GB of addresses, however small it was. Now a film finds room by its size when it is opened, and gives back what it does not need after the first picture (`drivers/video/VideoRoom.h`). These are only addresses; the memory is still what the film uses.
+- **Pictures may be 8192 wide instead of 4096,** and 4352 high. The number, the size and the load altogether are limited as in Linux for this chip. What has no room (8K, for example) and films with a side below 96 are still decoded by the CPU.
+- **While one film waits for its next picture, others use the video unit.** Before, nobody could.
+- **A full queue makes the sender wait, and no message is lost.** One that was lost made its film stand still for good.
+- **A film that stands still asks for news four times a second** instead of two hundred times.
+- [host] Films opened, shrunk and closed at random more than ten thousand times never share an address, and 16 films decoded at once each get their own pictures; the helper program passes on all 960 pictures of 16 films. The size of every buffer was compared with Linux's formulas for 460,000 sizes, and none is too small. By calculation there is room for 5 in 4K with 8 bits, 3 in 4K with 10 bits, 14 of 2072×1264 or 16 in 1080p; each takes about 305, 523, 113 and 85 MB of memory.
+- [measured, 0.3.3 for comparison] Eight films at once (two of 200×144, one of 6016×1384, five of 2072×1264): all decoded by the CPU, with about 18 seconds of CPU time in 4 seconds.
+
+**Results on the Surface**
+
+- [measured] A banner of 6016×1384 is decoded by the video unit: four seconds of it take 2.5 seconds of CPU time instead of 6.5. The addresses from 0x25800000 on can be used.
+- [measured] Two small films and three of 2072×1264 at once: all in hardware and at their full rate, with 4.7 seconds of CPU time in 4 seconds for the whole machine. With six of 2072×1264 it is 54–57 frames a second on average, close to the limit of the unit.
+- [measured] Eight films with the banner among them: the first time the machine restarted after a few seconds, and by the power chip's record it did so itself, without a loss of power, heat or a watchdog. The second time all stood still after 57 pictures, and memory came at about half a second for every 4 MB.
+
 ## 27.3-0.3.3 (2026-12-30)
 
 Safari gets the video unit as well:
@@ -19,6 +131,7 @@ Safari gets the video unit as well:
 
 - [measured] Safari with a film of its own disk in H.264, 4K60: its process for films goes from 156% of a core to 6%; the helper program takes about 23%.
 - [measured] Safari with YouTube: the site sends AV1, and the video unit decodes it; the helper takes about 7%. In 0.3.2 the CPU decoded the same film, at about 60%.
+- [measured] The moving pictures on Apple's own pages are mostly films in H.264 and HEVC, but most of them are still decoded by the CPU. The video unit decodes two at once, and by the order in which they were opened both places were held by films of 200×144, so that the large ones after them (up to 2880×2160) found none; banners of 6016×1384 are wider than the limit of 4096. Both limits come from upstream's code. [upstream docs] Linux allows this video unit 16 films and pictures of up to 8K.
 
 **Not known yet:** the pictures of VP9 and AV1 have not been compared one by one, and VP9 has not been tried by itself in Safari.
 

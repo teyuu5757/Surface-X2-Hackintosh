@@ -1,0 +1,308 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+X1EVideoParavirt: wide films, and no message is lost in a full queue
+
+The size of a film is limited by the decoder alone (0002). The queue to the service held 4 MiB; what did not fit was dropped, and the program waited
+for an answer that never came. With more films at once that happens sooner. Now it holds 20 MiB, for a film in 8K, and the program waits until there is room, and if the service does not
+take anything for half a second, it gets an error for an answer.
+A picture is copied to the program's surface by several threads (copyPicture, drivers/video/PictureCopy.h), without which 60 pictures a second in 8K are
+out of reach. The surfaces are kept for as long as the film runs (HeldSurfaces.h) instead of being looked up, taken and
+mapped anew for each picture.
+
+--- a/X1EVideoParavirt.h
++++ b/X1EVideoParavirt.h
+@@ -61,7 +61,8 @@
+ }
+ 
+ static constexpr uint32_t kFirstSendBytes    = 0x4000u;
+-static constexpr uint32_t kMaxSendBytes      = 4u * 1024u * 1024u;
++static constexpr uint32_t kMaxSendBytes      = 14u * 1024u * 1024u; /* a picture of a film in 8K has up to 13 MB (VideoRoom.h) */
++static constexpr uint32_t kHostQueueBytes    = 20u * 1024u * 1024u;
+ static constexpr uint32_t kGuestQueueBytes   = 512u * 1024u;
+ static constexpr uint32_t kHeaderBytes       = 48u;
+ static constexpr uint32_t kMaxClients        = 64u;
+@@ -242,7 +243,7 @@
+     return rc;
+ }
+ 
+-static void enqueueHostPacket(uint32_t kind, uint32_t clientId, int32_t pid,
++static bool enqueueHostPacket(uint32_t kind, uint32_t clientId, int32_t pid,
+                               const uint32_t *surfIds, uint32_t surfCount,
+                               const uint8_t *payload, uint32_t payloadLen);
+ 
+@@ -272,6 +273,7 @@
+ 
+     IOUserClient *fSurfClient = nullptr;
+     uint8_t *fSurfScratch = nullptr;
++    surface9::HeldSurfaces fHeld;
+ 
+     IOReturn ensureBuffersLocked(uint64_t reqSize, uint64_t *out) {
+         if (reqSize > x1e_vtpv::kMaxSendBytes) return kIOReturnNoMemory;
+@@ -320,7 +322,19 @@
+         return kIOReturnSuccess;
+     }
+ 
++    /* What was kept of a surface goes back. LISTED: its place in the client of IOSurface as well, which is still there. */
++    void letGo(const surface9::HeldSurfaces::One &h, bool listed) {
++        static_cast<IOMemoryMap *>(h.map)->release();
++        static_cast<IOMemoryDescriptor *>(h.memory)->complete();
++        static_cast<IOMemoryDescriptor *>(h.memory)->release();
++        if (listed && fSurfClient) {
++            (void)x1e_vtpv::callSurfMethod(fSurfClient, x1e_vtpv::kSurfSelInvalidate, h.id);
++            (void)x1e_vtpv::callSurfMethod(fSurfClient, x1e_vtpv::kSurfSelRelease, h.id);
++        }
++    }
++
+     void closeSurfClientLocked() {
++        fHeld.dropAll([&](const surface9::HeldSurfaces::One &h) { letGo(h, false); });
+         if (fSurfClient) {
+             fSurfClient->clientClose();
+             OSSafeReleaseNULL(fSurfClient);
+@@ -343,6 +357,7 @@
+                                        uint8_t *dstBuf, uint32_t dstCap, X1EVtSurfaceInfo &outInfo) {
+         uint32_t bytes = x1e_vtpv::kSurfResultBytes;
+         bzero(fSurfScratch, x1e_vtpv::kSurfResultBytes);
++        if (ownedClient) fHeld.drop(surfaceId, [&](const surface9::HeldSurfaces::One &h) { letGo(h, true); });
+         IOReturn rc = x1e_vtpv::callSurfMethod(uc, x1e_vtpv::kSurfSelLookup, surfaceId, fSurfScratch, &bytes);
+         if (rc != kIOReturnSuccess || bytes != x1e_vtpv::kSurfResultBytes) {
+             return rc ? rc : kIOReturnError;
+@@ -571,10 +586,14 @@
+                                         uint32_t slotId, uint32_t rawIdx, bool &outConsumed) {
+         uint32_t bytes = x1e_vtpv::kSurfResultBytes;
+         bzero(fSurfScratch, x1e_vtpv::kSurfResultBytes);
+-        IOReturn rc = x1e_vtpv::callSurfMethod(uc, x1e_vtpv::kSurfSelLookup, surfaceId, fSurfScratch, &bytes);
+-        if (rc != kIOReturnSuccess || bytes != x1e_vtpv::kSurfResultBytes) {
+-            return rc ? rc : kIOReturnError;
++        surface9::HeldSurfaces::One *held = ownedClient ? fHeld.find(surfaceId) : nullptr;
++        if (!held) {
++            const IOReturn rc = x1e_vtpv::callSurfMethod(uc, x1e_vtpv::kSurfSelLookup, surfaceId, fSurfScratch, &bytes);
++            if (rc != kIOReturnSuccess || bytes != x1e_vtpv::kSurfResultBytes) {
++                return rc ? rc : kIOReturnError;
++            }
+         }
++        bool keep = held != nullptr;
+ 
+         bzero(fSurfScratch, x1e_vtpv::kSurfResultBytes);
+         bytes = x1e_vtpv::kSurfResultBytes;
+@@ -583,6 +602,7 @@
+             bytes == x1e_vtpv::kSurfResultBytes);
+ 
+         IOReturn copyRc = kIOReturnError;
++        if (!locked) keep = false;
+         if (locked) {
+             auto u64at = [&](uint32_t off) -> uint64_t {
+                 uint64_t v = 0; memcpy(&v, fSurfScratch + off, 8); return v;
+@@ -602,10 +622,14 @@
+             const uint64_t bpr1      = (nPlanes >= 2u) ? u64at(0x88u + 0x98u + 0x20u) : 0u;
+ 
+             if (gotId == surfaceId && base && allocSize && nPlanes >= 2u && nPlanes <= 4u) {
+-                IOMemoryDescriptor *mem = IOMemoryDescriptor::withAddressRange(
++                /* The same few surfaces come again and again. Their pages are taken and mapped once and kept until the film ends (HeldSurfaces.h); as long
++                 * as we have the surface, its number and its place are nobody else's. */
++                const bool same = held && held->base == base && held->bytes == allocSize;
++                if (held && !same) keep = false;
++                IOMemoryDescriptor *mem = same ? static_cast<IOMemoryDescriptor *>(held->memory) : IOMemoryDescriptor::withAddressRange(
+                     base, allocSize, kIODirectionInOut, fOwner);
+-                if (mem && mem->prepare() == kIOReturnSuccess) {
+-                    IOMemoryMap *map = mem->createMappingInTask(kernel_task, 0, kIOMapAnywhere);
++                if (mem && (same || mem->prepare() == kIOReturnSuccess)) {
++                    IOMemoryMap *map = same ? static_cast<IOMemoryMap *>(held->map) : mem->createMappingInTask(kernel_task, 0, kIOMapAnywhere);
+                     if (map && map->getLength() >= allocSize) {
+                         uint8_t *dst = reinterpret_cast<uint8_t *>(map->getVirtualAddress());
+                         const int vrc = x1e_vpu33::apiDecConsumeRaw(
+@@ -629,36 +653,24 @@
+                                 const uint8_t *srcUV = src + srcUvOff +
+                                                        static_cast<size_t>(cropY / 2u) * srcStride +
+                                                        static_cast<size_t>(cropX & ~1u) * bppY;
+-                                uint8_t *dstY = dst + off0;
+-                                uint8_t *dstUV = dst + off1;
+-                                for (uint32_t r = 0; r < activeH; ++r) {
+-                                    memcpy(dstY + static_cast<size_t>(r) * bpr0,
+-                                           srcY + static_cast<size_t>(r) * srcStride, rowBytesY);
+-                                }
+-                                for (uint32_t r = 0; r < uvRows; ++r) {
+-                                    memcpy(dstUV + static_cast<size_t>(r) * bpr1,
+-                                           srcUV + static_cast<size_t>(r) * srcStride, rowBytesUV);
+-                                }
+-                                uint64_t ctr = 0;
+-                                asm volatile("mrs %0, ctr_el0" : "=r"(ctr));
+-                                const uintptr_t line = uintptr_t(4) << ((ctr >> 16) & 15u);
+-                                auto cleanSpan = [&](const uint8_t *p, uint64_t len) {
+-                                    const uintptr_t end = uintptr_t(p) + len;
+-                                    for (uintptr_t a = uintptr_t(p) & ~(line - 1u); a < end; a += line) {
+-                                        asm volatile("dc cvac, %0" :: "r"(a) : "memory");
+-                                    }
+-                                };
+-                                cleanSpan(dstY, static_cast<uint64_t>(activeH) * bpr0);
+-                                cleanSpan(dstUV, static_cast<uint64_t>(uvRows) * bpr1);
+-                                asm volatile("dsb sy" ::: "memory");
++                                /* The same rows as before, by several threads when there are many (PictureCopy.h). */
++                                surface9::copyPicture({{dst + off0, dst + off1}, {srcY, srcUV}, {bpr0, bpr1}, srcStride,
++                                                       {rowBytesY, rowBytesUV}, {activeH, uvRows}});
+                                 return 0;
+                             });
+                         copyRc = (vrc == 0) ? kIOReturnSuccess : kIOReturnBadArgument;
+                     }
+-                    OSSafeReleaseNULL(map);
+-                    mem->complete();
++                    if (!same && !held && ownedClient && map && copyRc == kIOReturnSuccess &&
++                        fHeld.keep({surfaceId, base, allocSize, mem, map, 0u}, [&](const surface9::HeldSurfaces::One &old) { letGo(old, true); })) {
++                        keep = true;
++                    } else if (!same) {
++                        OSSafeReleaseNULL(map);
++                        mem->complete();
++                        OSSafeReleaseNULL(mem);
++                    }
++                } else if (!same) {
++                    OSSafeReleaseNULL(mem);
+                 }
+-                OSSafeReleaseNULL(mem);
+             } else {
+                 copyRc = kIOReturnBadArgument;
+             }
+@@ -672,7 +684,8 @@
+             }
+         }
+ 
+-        if (uc) {
++        if (held && !keep) fHeld.drop(surfaceId, [&](const surface9::HeldSurfaces::One &h) { letGo(h, false); });
++        if (uc && !keep) {
+             const IOReturn r1 = x1e_vtpv::callSurfMethod(uc, x1e_vtpv::kSurfSelInvalidate, surfaceId);
+             const IOReturn r2 = x1e_vtpv::callSurfMethod(uc, x1e_vtpv::kSurfSelRelease, surfaceId);
+             if ((r1 != kIOReturnSuccess || r2 != kIOReturnSuccess) && ownedClient) {
+@@ -748,28 +761,9 @@
+                         const uint8_t *srcUV = src + srcUvOff +
+                                                static_cast<size_t>(cropY / 2u) * srcStride +
+                                                static_cast<size_t>(cropX & ~1u) * bppY;
+-                        uint8_t *dstY = dst + off0;
+-                        uint8_t *dstUV = dst + off1;
+-                        for (uint32_t row = 0; row < activeH; ++row) {
+-                            memcpy(dstY + static_cast<size_t>(row) * bpr0,
+-                                   srcY + static_cast<size_t>(row) * srcStride, rowBytesY);
+-                        }
+-                        for (uint32_t row = 0; row < uvRows; ++row) {
+-                            memcpy(dstUV + static_cast<size_t>(row) * bpr1,
+-                                   srcUV + static_cast<size_t>(row) * srcStride, rowBytesUV);
+-                        }
+-                        uint64_t ctr = 0;
+-                        asm volatile("mrs %0, ctr_el0" : "=r"(ctr));
+-                        const uintptr_t line = uintptr_t(4) << ((ctr >> 16) & 15u);
+-                        auto cleanSpan = [&](const uint8_t *p, uint64_t len) {
+-                            const uintptr_t end = uintptr_t(p) + len;
+-                            for (uintptr_t a = uintptr_t(p) & ~(line - 1u); a < end; a += line) {
+-                                asm volatile("dc cvac, %0" :: "r"(a) : "memory");
+-                            }
+-                        };
+-                        cleanSpan(dstY, static_cast<uint64_t>(activeH) * bpr0);
+-                        cleanSpan(dstUV, static_cast<uint64_t>(uvRows) * bpr1);
+-                        asm volatile("dsb sy" ::: "memory");
++                        /* The same rows as before, by several threads when there are many (PictureCopy.h). */
++                        surface9::copyPicture({{dst + off0, dst + off1}, {srcY, srcUV}, {bpr0, bpr1}, srcStride,
++                                               {rowBytesY, rowBytesUV}, {activeH, uvRows}});
+                         return 0;
+                     });
+                 rc = (vrc == 0) ? kIOReturnSuccess : kIOReturnBadArgument;
+@@ -1010,6 +1004,10 @@
+                     memcpy(removed, fUuids[found], 16u);
+                     memcpy(fUuids[found], fUuids[--fUuidCount], 16u);
+                     IOLockUnlock(fLock);
++                    /* A film has ended: what was kept of the surfaces goes back, and another film of the program takes its own again. */
++                    IOLockLock(fSurfLock);
++                    fHeld.dropAll([&](const surface9::HeldSurfaces::One &h) { letGo(h, true); });
++                    IOLockUnlock(fSurfLock);
+                     x1e_vtpv::enqueueHostPacket(X1E_VTPV_PKT_UUID_REMOVED, fClientId, fPid, nullptr, 0u, removed, 16u);
+                     return kIOReturnSuccess;
+                 }
+@@ -1092,8 +1090,14 @@
+                     return kIOReturnSuccess;
+                 }
+ 
+-                x1e_vtpv::enqueueHostPacket(X1E_VTPV_PKT_MESSAGE, fClientId, fPid,
+-                                            surfIds, surfCount, snap, uint32_t(len));
++                if (!x1e_vtpv::enqueueHostPacket(X1E_VTPV_PKT_MESSAGE, fClientId, fPid,
++                                                 surfIds, surfCount, snap, uint32_t(len)) &&
++                    (mflags & x1e_vtpv::kFlagRequest)) {
++                    /* Nobody else will answer it. */
++                    uint8_t rep[96];
++                    const uint32_t rlen = x1e_vtpv::buildErrorReply(rep, sizeof(rep), mtype, muuid, mreq, -12912);
++                    if (rlen) sendToGuest(rep, rlen);
++                }
+                 IOFree(snap, len);
+                 a->scalarOutput[0] = 0u;
+                 a->scalarOutputCount = 1u;
+@@ -1131,11 +1135,18 @@
+     bool fClosed = false;
+ 
+ public:
++    /* The way to the service holds 20 MiB, which the first pictures of several films can fill. Then the program waits here for up to half a second, with no
++     * lock held: a message that is lost is a film that stands still. */
+     bool enqueueFromGuest(const void *data, uint32_t len) {
+         if (!fRxLock || !data || !len) return false;
+-        IOLockLock(fRxLock);
+-        const bool ok = (!fClosed && fRxQueue && fRxQueue->enqueue(const_cast<void *>(data), len));
+-        IOLockUnlock(fRxLock);
++        bool ok = false, gone = false;
++        for (uint32_t waited = 0u; !ok && !gone && waited < 500u; ++waited) {
++            if (waited) IOSleep(1);
++            IOLockLock(fRxLock);
++            gone = fClosed || !fRxQueue;
++            ok = !gone && fRxQueue->enqueue(const_cast<void *>(data), len);
++            IOLockUnlock(fRxLock);
++        }
+         if (!ok) __atomic_add_fetch(&x1e_vtpv::gState.drops, 1ULL, __ATOMIC_RELAXED);
+         return ok;
+     }
+@@ -1307,7 +1318,7 @@
+                 break;
+             }
+             if (!fRxQueue) {
+-                IOSharedDataQueue *q = IOSharedDataQueue::withCapacity(X1E_VTPV_HOST_RX_QUEUE_BYTES);
++                IOSharedDataQueue *q = IOSharedDataQueue::withCapacity(x1e_vtpv::kHostQueueBytes);
+                 if (!q) { rc = kIOReturnNoMemory; break; }
+                 IOMemoryDescriptor *md = q->getMemoryDescriptor();
+                 IOMemoryMap *qm = md ? md->createMappingInTask(fOwner, 0, kIOMapAnywhere) : nullptr;
+@@ -1454,7 +1465,7 @@
+                 X1EVtVpuDecOpenReq req{};
+                 memcpy(&req, a->structureInput, sizeof(req));
+                 if ((req.codec < 1u || req.codec > 4u) ||
+-                    req.width < 16u || req.width > 4096u || req.height < 16u || req.height > 2304u) {
++                    req.width < 16u || req.width > 8192u || req.height < 16u || req.height > 4352u) {
+                     rc = kIOReturnBadArgument;
+                     break;
+                 }
+@@ -1648,10 +1659,10 @@
+ 
+ namespace x1e_vtpv {
+ 
+-static void enqueueHostPacket(uint32_t kind, uint32_t clientId, int32_t pid,
++static bool enqueueHostPacket(uint32_t kind, uint32_t clientId, int32_t pid,
+                               const uint32_t *surfIds, uint32_t surfCount,
+                               const uint8_t *payload, uint32_t payloadLen) {
+-    if (!gState.lock) return;
++    if (!gState.lock) return false;
+     X1EVideoHostUserClient *host = nullptr;
+     IOLockLock(gState.lock);
+     if (gState.host) {
+@@ -1659,7 +1670,8 @@
+         host->retain();
+     }
+     IOLockUnlock(gState.lock);
+-    if (!host) return;
++    if (!host) return false;
++    bool sent = false;
+ 
+     const uint32_t total = uint32_t(sizeof(X1EVtHostPacketHeader)) + payloadLen;
+     uint8_t stackBuf[512];
+@@ -1674,10 +1686,11 @@
+         hdr.msg_len = payloadLen;
+         memcpy(pkt, &hdr, sizeof(hdr));
+         if (payloadLen && payload) memcpy(pkt + sizeof(hdr), payload, payloadLen);
+-        host->enqueueFromGuest(pkt, total);
++        sent = host->enqueueFromGuest(pkt, total);
+         if (pkt != stackBuf) IOFree(pkt, total);
+     }
+     host->release();
++    return sent;
+ }
+ 
+ static inline bool setArmIoParavirtCompat(bool enable) {

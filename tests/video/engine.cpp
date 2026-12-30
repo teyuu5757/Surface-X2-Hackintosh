@@ -3,7 +3,9 @@
 // table, takes what is in them, and answers. Its first words, sessions that open and close, a unit that reports an error or falls silent, and
 // the reset after it. What it cannot do is decode: that is upstream's part and is compared picture by picture on the Surface (apiSelfTest).
 #include "Machine.h"
+#include <deque>
 #include <new>
+#include <sys/mman.h>
 namespace surface9 { using VideoBoard = Machine; static Machine *machine; inline VideoBoard &videoBoard() { return *machine; } }
 #include "../../drivers/video/VideoEngine.h"
 using namespace x1e_vpu33;
@@ -23,6 +25,8 @@ static uint8_t *heapNow;
 static size_t taken;
 static std::multimap<size_t, uint8_t *> back;
 static bool noMemory;
+static bool writing;                         // the unit is in trouble, and may still write into what its films have
+static bool alone;                           // whoever waits now must not keep the others from the unit
 
 struct Firmware {
     Machine &m;
@@ -31,8 +35,19 @@ struct Firmware {
     uint32_t doorbells = 0;
     std::vector<uint32_t> sessions;
 
+    // What it finds in the films that it gets, and what it holds: no two buffers of all the films may share a byte.
+    struct Film { uint32_t size = 0, depth = 8, keeps = 4, hidden = 0; };       // HIDDEN: pictures for later that come with each part
+    struct State { Film film; uint32_t guessed = 0, guessedKeeps = 0; bool said = false, runs = false; std::deque<X1EHfiBuffer> waiting, empty; };
+    Film next;
+    std::map<uint32_t, State> films;
+    std::map<uint32_t, std::pair<uint32_t, std::array<uint32_t, 3>>> held, heldPictures;     // by address: the end, and whose it is
+    unsigned shown = 0;
+    std::map<std::pair<bool, uint32_t>, uint32_t> told;     // every place that it ever heard of: a picture's or not, and from where to where
+
     uint32_t base() { return m.reg[Machine::Video][0xa0064]; }
-    uint8_t *at(uint32_t address) { const uint64_t a = m.walk(0x1940, address); assert(a); return m.physical(a); }
+    // Pictures are looked for by their own stream, and by no other (iris_get_cb_dev).
+    static bool picture(uint32_t type) { return type == X1E_HFI_BUF_RAW || type == X1E_HFI_BUF_DPB || type == X1E_HFI_BUF_PARTIAL || type == X1E_HFI_BUF_VPSS; }
+    uint8_t *at(uint32_t address, bool shown = false) { const uint64_t a = m.walk(shown ? 0x1943 : 0x1940, address); assert(a); return m.physical(a); }
     X1EHfiQueueHeader *queue(unsigned q) { return &reinterpret_cast<X1EHfiQueueTable *>(at(base()))->q_hdr[q]; }
     void copy(uint32_t from, void *to, uint32_t n, bool out = false) { for (uint32_t i = 0; i < n; ++i) { uint8_t *p = at(from + i); if (out) *p = static_cast<uint8_t *>(to)[i]; else static_cast<uint8_t *>(to)[i] = *p; } }
     void answer(uint32_t session, const std::vector<std::array<uint32_t, 4>> &packets, const char *text = nullptr)
@@ -51,6 +66,53 @@ struct Firmware {
         for (size_t i = 0; i < w.size(); ++i) copy(q->start_addr + 4 * uint32_t((q->write_idx + i) % whole), &w[i], 4, true);
         q->write_idx = uint32_t((q->write_idx + w.size()) % whole);
         m.reg[Machine::Video][0xb000c] |= X1E_VPU_INTR_A2H;
+    }
+    struct Word { uint32_t type, flags, port; std::vector<uint32_t> load; };
+    void tell(uint32_t session, const std::vector<Word> &words)
+    {
+        std::vector<uint32_t> w(8);
+        for (const auto &p : words) {
+            const size_t from = w.size();
+            w.resize(from + 8);
+            w[from] = uint32_t(32 + 4 * p.load.size()); w[from + 1] = p.type; w[from + 2] = p.flags; w[from + 4] = p.port;
+            w.insert(w.end(), p.load.begin(), p.load.end());
+        }
+        w[0] = uint32_t(4 * w.size()); w[1] = session; w[7] = uint32_t(words.size());
+        auto *q = queue(X1E_HFI_Q_MSG);
+        for (size_t i = 0; i < w.size(); ++i) copy(q->start_addr + 4 * uint32_t((q->write_idx + i) % q->q_size), &w[i], 4, true);
+        q->write_idx = uint32_t((q->write_idx + w.size()) % q->q_size);
+        m.reg[Machine::Video][0xb000c] |= X1E_VPU_INTR_A2H;
+    }
+    void tell(uint32_t session, uint32_t port, const X1EHfiBuffer &x)
+    {
+        std::vector<uint32_t> load(sizeof x / 4);
+        memcpy(load.data(), &x, sizeof x);
+        tell(session, {{X1E_HFI_CMD_BUFFER, X1E_HFI_FW_FLAG_SUCCESS, port, load}});
+    }
+    // The first bytes of a film's part come out again in its picture, with the session's number behind them.
+    void decode(uint32_t s)
+    {
+        State &f = films[s];
+        while (f.runs && !f.waiting.empty() && f.empty.size() > f.film.hidden) {
+            for (uint32_t i = 0; i < f.film.hidden; ++i) {
+                X1EHfiBuffer x = f.empty.front();
+                f.empty.pop_front();
+                x.data_size = x.buffer_size; x.timestamp = f.waiting.front().timestamp;
+                std::vector<uint32_t> load(sizeof x / 4);
+                memcpy(load.data(), &x, sizeof x);
+                tell(s, {{X1E_HFI_PROP_PICTURE_TYPE, 0, X1E_HFI_PORT_RAW, {X1E_HFI_PIC_NOSHOW}}, {X1E_HFI_CMD_BUFFER, X1E_HFI_FW_FLAG_SUCCESS, X1E_HFI_PORT_RAW, load}});
+            }
+            X1EHfiBuffer in = f.waiting.front(), out = f.empty.front();
+            f.waiting.pop_front(); f.empty.pop_front();
+            uint32_t mark[2] = {0, s};
+            copy(uint32_t(in.base_address), &mark[0], 4);
+            for (unsigned i = 0; i < 2; ++i) memcpy(this->at(uint32_t(out.base_address) + 4 * i, true), &mark[i], 4);
+            memcpy(this->at(uint32_t(out.base_address) + out.buffer_size - 4, true), mark, 4);
+            out.data_size = out.buffer_size; out.timestamp = in.timestamp; in.data_size = 0;
+            tell(s, X1E_HFI_PORT_BITSTREAM, in);
+            tell(s, X1E_HFI_PORT_RAW, out);
+            ++shown;
+        }
     }
     void look()
     {
@@ -79,7 +141,7 @@ struct Firmware {
         const uint32_t good = X1E_HFI_FW_FLAG_SUCCESS;
         if (mood == "fails" && p.type == X1E_HFI_CMD_OPEN) { answer(0, {{X1E_HFI_SYSTEM_ERR_BEGIN, X1E_HFI_FW_FLAG_SYSTEM_ERR, 0, 0}}); mood = "failed"; return; }
         if (mood == "failed") return;
-        if (p.type == X1E_HFI_CMD_INIT) { ++inits; assert(!s && n == 4); answer(0, {{p.type, mood == "refuses" ? 0 : good, 0, 0}}); }
+        if (p.type == X1E_HFI_CMD_INIT) { held.clear(); heldPictures.clear(); films.clear(); ++inits; assert(!s && n == 4); answer(0, {{p.type, mood == "refuses" ? 0 : good, 0, 0}}); }
         else if (p.type == X1E_HFI_PROP_IMAGE_VERSION) answer(0, {{p.type, good, 0, 0}}, "vfw-3.6:model");
         else if (p.type == X1E_HFI_CMD_OPEN) {              // for the unit as a whole, with the new session's number inside
             uint32_t fresh = 0;
@@ -87,21 +149,52 @@ struct Firmware {
             memcpy(&fresh, load, 4);
             ++opened; sessions.push_back(fresh); answer(fresh, {{p.type, good, 0, 0}});
         }
-        else if (p.type == X1E_HFI_CMD_CLOSE) { ++closed; answer(s, {{p.type, good, 0, 0}}); }
-        else if (p.type == X1E_HFI_CMD_START || p.type == X1E_HFI_CMD_STOP) answer(s, {{p.type, good, p.port, 0}});
+        else if (p.type == X1E_HFI_CMD_CLOSE) { for (auto *h : {&held, &heldPictures}) for (auto i = h->begin(); i != h->end();) i = i->second.second[0] == s ? h->erase(i) : std::next(i); films.erase(s); ++closed; answer(s, {{p.type, good, 0, 0}}); }
+        else if (p.type == X1E_HFI_CMD_START || p.type == X1E_HFI_CMD_STOP) {
+            answer(s, {{p.type, good, p.port, 0}});
+            if (p.type == X1E_HFI_CMD_START && p.port == X1E_HFI_PORT_RAW) { films[s].runs = true; decode(s); }
+        }
         else if (p.type == X1E_HFI_CMD_BUFFER) {
             X1EHfiBuffer x;
             assert(n >= sizeof x);
             memcpy(&x, load, sizeof x);
             ++buffers;
             // Whatever the unit is given it can reach, to the last byte.
-            for (uint32_t o = 0; o < x.buffer_size; o += 4096) (void)this->at(uint32_t(x.base_address) + o);
-            if (x.buffer_size) (void)this->at(uint32_t(x.base_address) + x.buffer_size - 1);
+            const bool shown = picture(x.type);
+            auto &held = shown ? heldPictures : this->held;
+            for (uint32_t o = 0; o < x.buffer_size; o += 4096) (void)this->at(uint32_t(x.base_address) + o, shown);
+            if (x.buffer_size) (void)this->at(uint32_t(x.base_address) + x.buffer_size - 1, shown);
             // And it is this session's: what was given back to the system before has 0xdd in it.
             uint32_t first = 0;
-            copy(uint32_t(x.base_address), &first, 4);
+            memcpy(&first, this->at(uint32_t(x.base_address), shown), 4);
             assert(first != 0xdddddddd);
-        } else if (s && std::find(sessions.begin(), sessions.end(), s) == sessions.end()) ++strange;
+            const uint32_t from = uint32_t(x.base_address), to = from + x.buffer_size;
+            if (uint32_t &end = told[{shown, from}]; end < to) end = to;
+            const std::array<uint32_t, 3> whose{s, x.type, uint32_t(x.index)};
+            if (x.flags & X1E_HFI_BUF_FLAG_RELEASE) { assert(held.count(from) && held[from].second == whose); held.erase(from); x.flags = X1E_HFI_BUF_FW_FLAG_RELEASE_DONE; tell(s, p.port, x); return; }
+            auto after = held.lower_bound(from);
+            if (after != held.end() && after->first == from) assert(after->second.first == to && after->second.second == whose);
+            else {
+                assert(after == held.end() || after->first >= to);
+                assert(after == held.begin() || std::prev(after)->second.first <= from);
+                held[from] = {to, whose};
+            }
+            State &f = films[s];
+            if (x.type == X1E_HFI_BUF_RAW) { f.empty.push_back(x); decode(s); }
+            if (x.type == X1E_HFI_BUF_BITSTREAM && x.data_size) {
+                f.waiting.push_back(x);
+                if (!f.said) {
+                    f.said = true; f.film = next;
+                    // It speaks only of what is different from what it was told at the beginning.
+                    if (f.film.size == f.guessed && f.film.keeps == f.guessedKeeps) return;
+                    tell(s, {{X1E_HFI_PROP_BITSTREAM_RESOLUTION, 0, 1, {f.film.size}}, {X1E_HFI_PROP_BIT_DEPTH, 0, 1, {f.film.depth << 16 | f.film.depth}},
+                             {X1E_HFI_PROP_BUFFER_FW_MIN_OUTPUT_COUNT, 0, 1, {f.film.keeps}}, {X1E_HFI_CMD_SETTINGS_CHANGE, good, 1, {}}});
+                }
+                decode(s);
+            }
+        } else if (p.type == X1E_HFI_PROP_BITSTREAM_RESOLUTION && p.port == X1E_HFI_PORT_BITSTREAM && !films[s].said) memcpy(&films[s].guessed, load, 4);
+        else if (p.type == X1E_HFI_PROP_BUFFER_FW_MIN_OUTPUT_COUNT && p.port == X1E_HFI_PORT_BITSTREAM && !films[s].said) memcpy(&films[s].guessedKeeps, load, 4);
+        else if (s && std::find(sessions.begin(), sessions.end(), s) == sessions.end()) ++strange;
     }
 };
 
@@ -112,23 +205,34 @@ int main()
     surface9::machine = &m;
     static Firmware f{m};
     // The kernel's memory follows the driver's own in the machine's; every piece begins on a page.
-    static std::vector<uint8_t> heap((900u << 20) + 4096);
-    heapNow = reinterpret_cast<uint8_t *>((reinterpret_cast<uintptr_t>(heap.data()) + 4095) & ~uintptr_t(4095));
-    static uint8_t *const first = heapNow;
-    m.heap = first; m.heapBytes = 900u << 20;
-    placeOf = [](const void *p) { return Machine::heapAt + uint64_t(static_cast<const uint8_t *>(p) - first); };
+    // Only what is written takes memory of the test's, and it goes back with the piece.
+    constexpr size_t heapBytes = size_t(8) << 30;
+    static uint8_t *const first = static_cast<uint8_t *>(mmap(nullptr, heapBytes, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE, -1, 0));
+    assert(first != MAP_FAILED);
+    heapNow = first; m.heap = first; m.heapBytes = heapBytes;
+    placeOf = [](const void *p) { return Machine::heapAt + (uint64_t(static_cast<const uint8_t *>(p) - first) ^ 4096); };
     takeBytes = [](size_t n) -> uint8_t * {
         n = (n + 4095) & ~size_t(4095);
         if (noMemory) return nullptr;
         taken += n;
         if (auto i = back.find(n); i != back.end()) { uint8_t *p = i->second; back.erase(i); return p; }
         uint8_t *p = heapNow; heapNow += n;
-        assert(heapNow <= first + (900u << 20));
+        assert(heapNow <= first + heapBytes);
         return p;
     };
-    giveBytes = [](uint8_t *p, size_t n) { n = (n + 4095) & ~size_t(4095); taken -= n; memset(p, 0xdd, n < 65536 ? n : 65536); back.emplace(n, p); };
+    giveBytes = [](uint8_t *p, size_t n) { if (writing) assert(dark(m)); n = (n + 4095) & ~size_t(4095);
+        // Wherever it may still write to, this is no more behind it. (By the table itself: the codec keeps addresses while it has no power.)
+        for (const auto &t : f.told) for (const uint32_t at : {t.first.second, (t.first.second + t.second) / 2 & ~4095u, (t.second - 1) & ~4095u}) {
+            auto *table = t.first.first ? gVpuPtr->start.pictures : gVpuPtr->start.table;
+            uint64_t e = table->tables[at >> 30];
+            for (const unsigned shift : {21u, 12u}) if (e) e = table->tables[((e & 0xfffffff000ULL) - table->at) / 8 + (at >> shift & 511)];
+            if (!e) continue;
+            const uint8_t *behind = m.physical(e & 0xfffffff000ULL);
+            assert(behind < p || behind >= p + n);
+        }
+        taken -= n; if (n > 65536) (void)madvise(p, n, MADV_FREE); memset(p, 0xdd, n < 65536 ? n : 65536); back.emplace(n, p); };
     logged = [](const char *t) { journal += t; };
-    passing = [](unsigned us) { clockNs += 1000ull * us; m.now += us; f.look(); };
+    passing = [](unsigned us) { assert(!alone || !gVpuPtr->lock->held); clockNs += 1000ull * us; m.now += us; f.look(); };
     m.wrote = [](uint32_t o, uint32_t v) {
         if (o == X1E_VPU_CPU_IC_SOFTINT) { assert(v == 1); ++f.doorbells; f.look(); }
         if (o == X1E_VPU_CPU_A2HSOFTINTCLR) m.reg[Machine::Video][0xb000c] = 0;
@@ -148,16 +252,16 @@ int main()
     assert(apiDecOpen(film, slot) && dark(m));
     m.broken = "";
 
-    // Open, close; two at once; a third finds no room; other sizes and kinds take the same places after them.
+    // Open, close; two at once; other sizes and kinds take the same places after them.
     int rc = apiDecOpen(film, slot);
     if (rc) say();
     assert(!rc && isReady() && slot == 0 && m.booted && f.opened == 1);
     char line[600];
     formatStatus(line, sizeof line);
-    assert(strstr(line, "vfw-3.6:model") && strstr(line, "mvs0=533MHz"));
-    uint32_t second = 99, third = 99;
+    assert(strstr(line, "vfw-3.6:model") && strstr(line, "mvs0=655MHz") && strstr(line, "coherent=0"));
+    uint32_t second = 99;
     film.codec = X1E_HFI_CODEC_DEC_HEVC; film.bitDepth = 10; film.activeW = film.codedW = 3840; film.activeH = film.codedH = 2160;
-    assert(!apiDecOpen(film, second) && second == 1 && apiDecOpen(film, third) == -28);
+    assert(!apiDecOpen(film, second) && second == 1);
     const size_t both = taken;
     apiDecClose(slot); apiDecClose(second);
     assert(f.closed == 2 && taken < both);
@@ -172,6 +276,166 @@ int main()
         }
     if (taken != idle || f.opened != f.closed || f.strange) { say(); printf("%zu bytes, %zu before; %u opened, %u closed, %u strange\n", taken, idle, f.opened, f.closed, f.strange); }
     assert(taken == idle && f.opened == f.closed && !f.strange);
+    // Sixteen at once, each with its own pictures from the first to the last; a seventeenth has to wait until one has gone. Whatever the firmware asks
+    // for a film, there is room for it, and afterwards nothing is held that is not used.
+    {
+        const auto small = [](unsigned i) {
+            DecOpenCfg c{};
+            c.codec = i & 1 ? X1E_HFI_CODEC_DEC_HEVC : X1E_HFI_CODEC_DEC_AVC;
+            c.activeW = c.codedW = 208 + 16 * i; c.activeH = c.codedH = 144; c.bitDepth = 8;
+            return c;
+        };
+        uint32_t s[16], extra = 99;
+        for (unsigned i = 0; i < 16; ++i) { if ((rc = apiDecOpen(small(i), s[i]))) say(); assert(!rc && s[i] == i); }
+        assert(apiDecOpen(small(3), extra) == -28);
+        const auto give = [&](unsigned i, uint32_t mark, uint64_t token) { uint32_t au[64] = {mark}; return apiDecSubmitAu(s[i], reinterpret_cast<uint8_t *>(au), sizeof au, token); };
+        const auto see = [&](unsigned i, uint32_t mark, uint64_t token) {
+            DecFrameEvent e{};
+            int got = apiDecPoll(s[i], e, 5);
+            if (got != 1) { say(); printf("film %u: %d\n", i, got); }
+            assert(got == 1 && e.token == token && !e.dropped && e.width == small(i).activeW);
+            uint32_t seen = 0;
+            assert(!apiDecConsumeRaw(s[i], e.rawIdx, [&](const uint8_t *p, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) { memcpy(&seen, p, 4); return 0; }));
+            assert(seen == mark);
+        };
+        for (unsigned round = 0; round < 40; ++round) {
+            for (unsigned i = 0; i < 16; ++i) {
+                f.next = {small(i).codedW << 16 | small(i).codedH, 8, i % 18 + 1};
+                assert(!give(i, 1000 * round + i, 77 + 100 * round + i));
+            }
+            for (unsigned i = 16; i--;) see(i, 1000 * round + i, 77 + 100 * round + i);
+            if (round == 20) {                      // one goes, and another film takes its place among the fifteen that run
+                apiDecClose(s[5]);
+                assert(!apiDecOpen(small(5), s[5]) && s[5] == 5);
+            }
+        }
+        // Of the kernel's addresses they take only what the processor reads or writes, and nothing from its heap but the queues.
+        size_t pictures = 0;
+        for (unsigned i = 0; i < 16; ++i) { pictures += 2 * gDecSess[i]->inputSlotBytes + gDecSess[i]->rawCount * size_t((gDecSess[i]->sz1.raw_bytes + 4095) & ~4095u); }
+        assert(IOBufferMemoryDescriptor::mapped == pictures && IOBufferMemoryDescriptor::heap == X1E_HFI_UC_REGION_BYTES);
+        uint32_t used = 0;
+        for (unsigned i = 0; i < 16; ++i) { assert(gDecSess[i]->iovaEnd == gDecSess[i]->iovaCur && gDecSess[i]->picEnd == gDecSess[i]->picCur); used += gDecSess[i]->iovaEnd - gDecSess[i]->iovaBase + gDecSess[i]->picEnd - gDecSess[i]->picBase; }
+        // A film without a picture yet asks nobody to wait for longer than it was told, and no lock is held meanwhile.
+        DecFrameEvent none{};
+        const uint64_t before = clockNs;
+        alone = true;
+        assert(!apiDecPoll(s[0], none, 0) && clockNs == before && !apiDecPoll(s[0], none, 1) && clockNs - before < 25000000);
+        alone = false;
+        assert(f.shown == 16 * 40);       // and none was made twice
+        // Somebody still waits for a film's next picture when it ends and another one takes its place: he gets nothing of that one.
+        static uint32_t place, fresh;
+        static bool swapped;
+        place = s[7];
+        static DecOpenCfg other;
+        other = small(7);
+        f.next = {small(7).codedW << 16 | small(7).codedH, 8, 6};
+        static auto old = passing;
+        old = passing;
+        passing = [](unsigned us) {
+            old(us);
+            if (swapped || gVpuPtr->lock->held) return;
+            swapped = true;
+            apiDecClose(place);
+            assert(!apiDecOpen(other, fresh) && fresh == place);
+            uint32_t au[64] = {815};
+            assert(!apiDecSubmitAu(fresh, reinterpret_cast<uint8_t *>(au), sizeof au, 4242));
+        };
+        assert(apiDecPoll(s[7], none, 1) == -22 && swapped);
+        passing = old;
+        see(7, 815, 4242);
+        for (uint32_t i : s) apiDecClose(i);
+        if (taken != idle || !f.held.empty()) say();
+        assert(taken == idle && f.held.empty() && f.heldPictures.empty() && used < 900u << 20 && !IOBufferMemoryDescriptor::mapped);
+        // An AV1 film whose parts bring two hidden pictures each: every part is answered with the one that is to be seen, for longer than there are buffers.
+        {
+            DecOpenCfg hide{};
+            hide.codec = X1E_HFI_CODEC_DEC_AV1; hide.activeW = hide.codedW = 640; hide.activeH = hide.codedH = 368; hide.bitDepth = 8; hide.level = 5;
+            f.next = {640u << 16 | 368, 8, 11, 2};
+            assert(!apiDecOpen(hide, s[0]));
+            for (uint32_t i = 0; i < 50; ++i) {
+                uint32_t au[64] = {5000 + i};
+                assert(!apiDecSubmitAu(s[0], reinterpret_cast<uint8_t *>(au), sizeof au, 9000 + i));
+                DecFrameEvent e{};
+                assert(apiDecPoll(s[0], e, 5) == 1 && e.token == 9000 + i && !e.dropped);
+                uint32_t seen = 0;
+                assert(!apiDecConsumeRaw(s[0], e.rawIdx, [&](const uint8_t *p, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) { memcpy(&seen, p, 4); return 0; }));
+                assert(seen == 5000 + i && !apiDecPoll(s[0], e, 0));
+            }
+            apiDecClose(s[0]);
+            assert(taken == idle);
+            // Films of VP9 and AV1 whose size is the very one that they were opened with, and which keep as many pictures as expected.
+            for (const uint32_t codec : {X1E_HFI_CODEC_DEC_VP9, X1E_HFI_CODEC_DEC_AV1}) for (const uint32_t h : {352u, 360u, 368u, 384u}) {
+                const uint32_t whole = codec == X1E_HFI_CODEC_DEC_VP9 ? 32 : 16;
+                hide.codec = codec; hide.activeH = h; hide.codedH = (h + whole - 1) & ~(whole - 1);
+                f.next = {640u << 16 | h, 8, codec == X1E_HFI_CODEC_DEC_VP9 ? 9u : 11u};
+                assert(!apiDecOpen(hide, s[0]));
+                uint32_t au[64] = {77};
+                DecFrameEvent e{};
+                assert(!apiDecSubmitAu(s[0], reinterpret_cast<uint8_t *>(au), sizeof au, 5) && apiDecPoll(s[0], e, 5) == 1 && e.height == h);
+                apiDecClose(s[0]);
+            }
+        }
+        // One that is as wide as the banners on Apple's pages, with its pictures; what is too large for the addresses is refused and leaves nothing.
+        DecOpenCfg wide{};
+        wide.codec = X1E_HFI_CODEC_DEC_AVC; wide.activeW = wide.codedW = 6016; wide.activeH = 1384; wide.codedH = 1392; wide.bitDepth = 8; wide.level = 15;
+        f.next = {6016u << 16 | 1392, 8, 7};
+        assert(!apiDecOpen(wide, s[0]));
+        uint32_t au[64] = {4711};
+        assert(!apiDecSubmitAu(s[0], reinterpret_cast<uint8_t *>(au), sizeof au, 1));
+        DecFrameEvent e{};
+        assert(apiDecPoll(s[0], e, 5) == 1 && e.width == 6016);
+        apiDecClose(s[0]);
+        // One in 8K, with a part of 12 MB, and beside it a small one; not a second one in 8K, for which there is no memory.
+        wide.codec = X1E_HFI_CODEC_DEC_HEVC; wide.activeW = wide.codedW = 7680; wide.activeH = wide.codedH = 4320; wide.level = 11;
+        f.next = {7680u << 16 | 4320, 8, 8};
+        if ((rc = apiDecOpen(wide, s[0]))) say();
+        assert(!rc);
+        std::vector<uint32_t> large(3 << 20, 4712);
+        assert(apiDecSubmitAu(s[0], reinterpret_cast<uint8_t *>(large.data()), 13369345, 1) == -22 && !apiDecSubmitAu(s[0], reinterpret_cast<uint8_t *>(large.data()), 12 << 20, 1));
+        assert(apiDecPoll(s[0], e, 5) == 1 && e.width == 7680 && e.height == 4320);
+        assert(!apiDecOpen(small(3), s[1]) && apiDecOpen(wide, s[2]) == -28);
+        apiDecClose(s[0]); apiDecClose(s[1]);
+        wide.bitDepth = 10;
+        assert(!apiDecOpen(wide, s[0]));
+        apiDecClose(s[0]);
+        wide.activeW = wide.codedW = 8192; wide.activeH = wide.codedH = 4352;
+        assert(apiDecOpen(wide, s[0]) == -28);
+        wide.bitDepth = 8;
+        assert(!apiDecOpen(wide, s[0]));
+        apiDecClose(s[0]);
+        wide.codedW = 8208;
+        assert(apiDecOpen(wide, s[0]) == -22 && taken == idle);
+    }
+    // How many fit when each keeps as many pictures as on the Surface, by the sizes alone.
+    {
+        const auto fit = [&](uint32_t codec, uint32_t w, uint32_t h, uint32_t depth, uint32_t level, uint32_t keeps) {
+            static DecSession one[kMaxDecSessions];
+            DecSession *real[kMaxDecSessions];
+            memcpy(real, gDecSess, sizeof real);
+            for (auto &p : gDecSess) p = nullptr;
+            unsigned n = 0;
+            for (; n < kMaxDecSessions; ++n) {
+                DecSession &d = one[n];
+                d.~DecSession(); new (&d) DecSession();
+                d.cfg.codec = codec; d.cfg.codedW = w; d.cfg.codedH = h; d.cfg.bitDepth = depth; d.cfg.level = level;
+                assert(x1e_hfi_calc_dec_buf_sizes(codec, w, h, depth, 4, &d.sz0));
+                d.inputSlotBytes = w <= 1920 ? kDecAuMaxBytes : w > 4096 && h > 2304 ? 13369344u : d.sz0.bitstream_bytes;
+                if (!decTakeRoomLocked(d)) break;
+                uint32_t rest = 0, pictures = 0;
+                assert(decRoomBytes(d, keeps, rest, pictures) && d.iovaBase + rest <= d.iovaEnd && d.picBase + pictures <= d.picEnd);
+                d.iovaEnd = d.iovaBase + rest; d.picEnd = d.picBase + pictures;
+                d.active = true; gDecSess[n] = &d;
+            }
+            memcpy(gDecSess, real, sizeof real);
+            return n;
+        };
+        const unsigned uhd = fit(X1E_HFI_CODEC_DEC_AVC, 3840, 2160, 8, 16, 7), uhd10 = fit(X1E_HFI_CODEC_DEC_HEVC, 3840, 2160, 10, 9, 8);
+        const unsigned banner = fit(X1E_HFI_CODEC_DEC_AVC, 6016, 1392, 8, 15, 7), page = fit(X1E_HFI_CODEC_DEC_AVC, 2080, 1264, 8, 14, 7), hd = fit(X1E_HFI_CODEC_DEC_AVC, 1920, 1088, 8, 13, 7);
+        const unsigned huge = fit(X1E_HFI_CODEC_DEC_HEVC, 7680, 4320, 8, 11, 8), huge10 = fit(X1E_HFI_CODEC_DEC_HEVC, 7680, 4320, 10, 11, 8), hugeAv1 = fit(X1E_HFI_CODEC_DEC_AV1, 7680, 4320, 8, 17, 11);
+        printf("at once: %u in 8K, %u in 8K with 10 bits, %u in 8K with AV1, %u in 4K, %u in 4K with 10 bits, %u banners, %u of 2072 x 1264, %u in 1080p\n", huge, huge10, hugeAv1, uhd, uhd10, banner, page, hd);
+        assert(huge == 1 && huge10 == 1 && hugeAv1 == 1);
+        assert(uhd >= 4 && uhd10 >= 3 && banner >= 4 && page >= 10 && hd >= 14);
+    }
     // The encoder's sessions, up to four.
     uint32_t e[4];
     assert(apiOpenSession(1280, 720, 30, 4000000, 28, 18, 44, 60, true, e[0]) == -5);     // its self-test has not run
@@ -191,19 +455,37 @@ int main()
     if (rc) say();
     assert(!rc && f.inits == inits + 1 && gVpuPtr->resetCount == 1 && !gVpuPtr->sysErrCode);
     apiDecClose(slot);
+    // Trouble while three films run: what they have stays theirs until the unit is off, and only then a new film can begin.
+    {
+        uint32_t s[3];
+        for (uint32_t &i : s) assert(!apiDecOpen(film, i));
+        const size_t before = taken;
+        f.mood = "fails";
+        uint32_t extra = 99;
+        writing = true;
+        assert(apiDecOpen(film, extra) && apiDecOpen(film, extra));     // the second time the others do not know of it yet
+        assert(taken >= before);
+        DecFrameEvent e{};
+        for (uint32_t i : s) assert(apiDecPoll(i, e, 0) < 0);
+        for (uint32_t i : s) apiDecClose(i);
+        assert(taken >= before);
+        f.mood = "";
+        assert(!apiDecOpen(film, extra));
+        writing = false;
+        apiDecClose(extra);
+        assert(taken == idle);
+    }
     // By force, and with a secure world that does not let go: then it is off, or it says so.
     IOLockLock(gVpuPtr->lock);
-    assert(!resetVpuHardwareLocked(true) && gVpuPtr->resetCount == 2);
+    assert(!resetVpuHardwareLocked(true) && gVpuPtr->resetCount == 3);
     IOLockUnlock(gVpuPtr->lock);
-    // Nobody has watched for a while: off, and on again for the next film. While somebody does, it stays.
-    apiRest(false, 20);
-    clockNs += 19000000000ull; apiRest(false, 20);
-    assert(isReady());
-    clockNs += 2000000000ull; apiRest(false, 20);
-    assert(!isReady() && dark(m) && !m.initialized);
+    // Nobody has watched for hours: it is still on, and the next film needs no new start of the firmware.
     assert(!apiDecOpen(film, slot) && isReady());
-    clockNs += 60000000000ull; apiRest(false, 20); clockNs += 60000000000ull; apiRest(false, 20);
-    assert(isReady());
+    apiDecClose(slot);
+    const unsigned starts = f.inits;
+    clockNs += 7200000000000ull;
+    assert(isReady() && !dark(m));
+    assert(!apiDecOpen(film, slot) && isReady() && f.inits == starts);
     apiDecClose(slot);
     noMemory = true;
     assert(apiDecOpen(film, slot) && isReady());
@@ -213,7 +495,7 @@ int main()
     assert(taken == idle);
     // The system ends, with a film running: off, and nobody brings it back.
     assert(!apiDecOpen(film, slot));
-    apiRest(true);
+    apiStop();
     assert(!isReady() && dark(m) && !m.walk(0x1940, 0x80000000) && apiDecOpen(film, slot));
     printf("PASS the engine: %u sessions, %u buffers that the unit can reach, %u starts of the firmware, errors and resets\n", f.opened, f.buffers, f.inits);
 }

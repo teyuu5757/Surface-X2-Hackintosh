@@ -1,0 +1,256 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+X1EVpu33Decoder: up to sixteen films at once, and wide ones
+
+Two films at once and 4096 points of width were upstream's limits. On Apple's own pages two films of 200 x 144 took both places, and all the others
+were decoded by the CPU, among them banners of 6016 x 1384 (27.3-0.3.3, measured). Now a film gets room by its size when it is opened and gives back
+what it does not need after the first picture (drivers/video/VideoRoom.h). The largest picture, the number of films and what they may be together are
+those of Linux for this chip (mahua_data, iris_platform_vpu3x.c). While one film waits for its next picture, the others get to the unit. Only what
+goes in and the pictures that come out are mapped for the processor (VideoEngine.h, Used). Pictures have an address space of their own, as in Linux,
+without which a film in 8K finds no room. The hidden pictures of an AV1 film are no longer taken for the one to be shown. At the opening the unit is told a size that the film never
+has, so that it always answers to the first picture.
+
+--- a/X1EVpu33Decoder.h
++++ b/X1EVpu33Decoder.h
+@@ -84,6 +84,7 @@
+     uint32_t   inputSlotBytes = kDecAuMaxBytes;
+ 
+     uint32_t   iovaBase = 0, iovaEnd = 0, iovaCur = 0;
++    uint32_t   picBase = 0, picEnd = 0, picCur = 0;     /* the pictures' */
+     X1EHfiDecBufSizes sz0{}, sz1{};
+     DecBufSlot bs[kDecNumBs]{};
+     DecBufSlot persist{};
+@@ -199,16 +200,24 @@
+     return (mbs < 80u * 45u && w < 1280u && h < 1280u) ? 1u : 2u;
+ }
+ 
++/* Pictures have an address space of their own (iris_get_cb_dev of Linux). */
++static bool decIsPicture(uint32_t type) { return type == X1E_HFI_BUF_DPB || type == X1E_HFI_BUF_RAW || type == X1E_HFI_BUF_PARTIAL; }
++
+ static bool decMapSlot(DecSession &s, DecBufSlot &b, uint32_t type, uint32_t index, uint32_t port, uint32_t bytes)
+ {
+     const uint32_t span = (bytes + 4095u) & ~4095u;
+-    if (!span || s.iovaCur < s.iovaBase || span > s.iovaEnd - s.iovaCur) {
++    const bool picture = decIsPicture(type);
++    uint32_t &cur = picture ? s.picCur : s.iovaCur;
++    const uint32_t base = picture ? s.picBase : s.iovaBase, end = picture ? s.picEnd : s.iovaEnd;
++    if (!span || cur < base || span > end - cur) {
+         IOLog("[x1e-vpu33] DEC IOVA OOM sid=%#x cur=%#x need=%#x end=%#x\n",
+-              s.sid, s.iovaCur, span, s.iovaEnd);
++              s.sid, cur, span, end);
+         return false;
+     }
+-    if (!allocAndMapDma(b.d, s.iovaCur, span)) return false;
+-    s.iovaCur += span;
++    if (!allocAndMapDma(b.d, cur, span,
++                        type == X1E_HFI_BUF_BITSTREAM || type == X1E_HFI_BUF_RAW ? Used::ByBoth : Used::ByUnit,
++                        picture ? Side::Pictures : Side::Others)) return false;
++    cur += span;
+     b.type = type; b.index = index; b.port = port; b.size = bytes;
+     b.queued = b.pendingRelease = b.inConsumer = false;
+     return true;
+@@ -346,7 +355,7 @@
+     const uint32_t defN = isAv1 ? 11u : isVp9 ? 9u : 4u;
+     const uint32_t res = replay ? p.res : ((s.cfg.codedW << 16) | s.cfg.codedH);
+     const uint32_t c0 = replay ? p.crop0 : 0u;
+-    const uint32_t c1 = replay ? p.crop1 : (((s.cfg.codedW - s.cfg.activeW) << 16) | (s.cfg.codedH - s.cfg.activeH));
++    const uint32_t c1 = replay ? p.crop1 : (((s.cfg.codedW - s.cfg.activeW) << 16) | (s.cfg.codedH > s.cfg.activeH ? s.cfg.codedH - s.cfg.activeH : 0u));
+     const uint32_t depth = replay ? p.depth : ((s.cfg.bitDepth << 16) | s.cfg.bitDepth);
+     const uint32_t n = replay ? p.n : defN;
+     const uint32_t prof = replay ? p.profile : s.cfg.profile;
+@@ -459,6 +468,13 @@
+         IOLog("[x1e-vpu33] DEC PSC_LAST sid=%#x tok=%llu flags=%#x rawIdx=%u\n",
+               s.sid, (unsigned long long)v.timestamp, v.flags, v.index);
+         s.pscLastPaused = true;
++        return;
++    }
++    if (noShow && s.cfg.codec == X1E_HFI_CODEC_DEC_AV1 && !isLast) {
++        /* A part of an AV1 film may bring pictures that are kept for later beside the one that it shows, and the unit reports all of them with the
++         * part's number. Taken for the answer, a hidden one ended the part without a picture, and the one to be shown found nobody (27.3-0.3.6,
++         * measured: 15 of 60). There is always one to be shown (AV1 7.5), so nobody is told of the others. */
++        if (s.outputStarted && !s.draining && !s.pausedAfterDrain && !s.pscLastPaused && s.stage == DecStage::Streaming) (void)decQueueBufLocked(s, *b, false);
+         return;
+     }
+     const bool dropFrame = noShow || s.curFrameError || (v.data_size == 0u);
+@@ -673,7 +689,7 @@
+     const uint32_t pw = p.res >> 16, ph = p.res & 0xFFFFu;
+     const uint32_t lumaDepth = p.depth >> 16;
+     if ((p.returned & need) != need || !p.n || p.n > kDecMaxN || pw < 16u || ph < 16u ||
+-        pw > 4096u || ph > 2176u || (lumaDepth != 8u && lumaDepth != 10u)) {
++        pw > 8192u || ph > 4352u || (lumaDepth != 8u && lumaDepth != 10u)) {
+         decSetFault(s, -22, "unsupported PSC");
+         return -22;
+     }
+@@ -715,6 +731,8 @@
+             return -12;
+         }
+     }
++    s.iovaEnd = s.iovaCur;      /* that was the last buffer: what is left is free for other films */
++    s.picEnd  = s.picCur;
+ 
+     const uint32_t pixStride = (s.cfg.bitDepth == 10u) ? (s.sz1.stride / 2u) : s.sz1.stride;
+     const uint32_t colorFmt  = (s.cfg.bitDepth == 10u) ? X1E_HFI_COLOR_FMT_P010 : X1E_HFI_COLOR_FMT_NV12;
+@@ -889,12 +907,72 @@
+     }
+ }
+ 
++/* What S needs in both when the firmware keeps N pictures: the buffers of the opening, and those after the first picture. False: too much for any room. */
++static bool decRoomBytes(const DecSession &s, uint32_t n, uint32_t &others, uint32_t &pictures)
++{
++    X1EHfiDecBufSizes later{};
++    others = pictures = 0u;
++    if (!x1e_hfi_calc_dec_buf_sizes(s.cfg.codec, s.cfg.codedW, s.cfg.codedH, s.cfg.bitDepth, n, &later)) return false;
++    if (later.raw_bytes > 96u << 20) return false;      /* the kernel maps no larger piece (kIOPageableMaxAllocSize): 8192 x 4352 with 10 bits */
++    uint64_t sum[2] = {};
++    const auto add = [&](uint32_t type, uint64_t count, uint32_t bytes) { sum[decIsPicture(type)] += count * ((uint64_t(bytes) + 4095u) & ~4095ULL); };
++    add(X1E_HFI_BUF_BITSTREAM, kDecNumBs, s.inputSlotBytes);
++    add(X1E_HFI_BUF_PERSIST, 1u, s.sz0.persist_bytes);
++    for (uint32_t i = 0; i < decScratchCount(s.cfg.codec); ++i) {
++        const uint32_t type = decScratchType(s.cfg.codec, i);
++        add(type, 1u, decScratchBytes(s.cfg.codec, s.sz0, i));
++        add(type, 1u, decScratchBytes(s.cfg.codec, later, i));
++    }
++    add(X1E_HFI_BUF_DPB, n, later.dpb_bytes);
++    add(X1E_HFI_BUF_RAW, n + 2u < 4u ? 4u : n + 2u > kDecMaxN ? kDecMaxN : n + 2u, later.raw_bytes);
++    if (sum[0] > UINT32_MAX || sum[1] > UINT32_MAX) return false;
++    others = static_cast<uint32_t>(sum[0]);
++    pictures = static_cast<uint32_t>(sum[1]);
++    return true;
++}
++
++/* A place among the films that are open or whose memory the firmware has not given back (VideoRoom.h). */
++static bool decTakeRoomLocked(DecSession &s)
++{
++    using Rooms = surface9::FilmRooms;
++    static_assert(Rooms::pictures == kDecMaxN);
++    surface9::Room used[2][kMaxDecSessions], room[2];
++    uint32_t count = 0u, blocks = Rooms::blocksOf(s.cfg.codedW, s.cfg.codedH), want[2], least[2];
++    uint64_t held = 0u;
++    for (uint32_t i = 0; i < kMaxDecSessions; ++i) {
++        const DecSession *o = gDecSess[i];
++        if (!o || o == &s || (!o->active && !o->quarantined)) continue;
++        used[0][count] = {o->iovaBase, o->iovaEnd};
++        used[1][count] = {o->picBase, o->picEnd};
++        held += used[0][count].bytes() + uint64_t(used[1][count].bytes());
++        ++count;
++        if (o->active) blocks += Rooms::blocksOf(o->cfg.codedW, o->cfg.codedH);
++    }
++    const auto kind = s.cfg.codec == X1E_HFI_CODEC_DEC_AVC ? Rooms::Avc : s.cfg.codec == X1E_HFI_CODEC_DEC_HEVC ? Rooms::Hevc
++                    : s.cfg.codec == X1E_HFI_CODEC_DEC_VP9 ? Rooms::Vp9 : Rooms::Av1;
++    bool good = decRoomBytes(s, Rooms::usual(kind, s.cfg.codedW, s.cfg.codedH, s.cfg.level), least[0], least[1]) &&
++                blocks <= Rooms::blocks && held + least[0] + least[1] <= Rooms::memory;
++    if (good && (!decRoomBytes(s, kDecMaxN, want[0], want[1]) || held + want[0] + want[1] > Rooms::memory)) { want[0] = least[0]; want[1] = least[1]; }
++    good = good && Rooms::find(Rooms::others, used[0], count, want[0], least[0], room[0]) &&
++           Rooms::find(Rooms::pictureRooms, used[1], count, want[1], least[1], room[1]);
++    if (!good) {
++        IOLog("[x1e-vpu33] DEC no room for %ux%u beside %u others (%u + %u MiB, %u MiB held, %u blocks)\n",
++              s.cfg.codedW, s.cfg.codedH, count, least[0] >> 20, least[1] >> 20, static_cast<uint32_t>(held >> 20), blocks);
++        return false;
++    }
++    s.iovaBase = s.iovaCur = room[0].from;
++    s.iovaEnd  = room[0].to;
++    s.picBase  = s.picCur = room[1].from;
++    s.picEnd   = room[1].to;
++    return true;
++}
++
+ static int decOpenLocked(const DecOpenCfg &cfg, uint32_t &outSlot)
+ {
+     const bool validDepth =
+         (cfg.bitDepth == 8u) ||
+         ((cfg.codec == X1E_HFI_CODEC_DEC_HEVC || cfg.codec == X1E_HFI_CODEC_DEC_VP9) && cfg.bitDepth == 10u);
+-    if (cfg.activeW < 16u || cfg.activeH < 16u || cfg.codedW > 4096u || cfg.codedH > 2304u ||
++    if (cfg.activeW < 16u || cfg.activeH < 16u || cfg.codedW > 8192u || cfg.codedH > 4352u ||
+         cfg.activeW > cfg.codedW || cfg.activeH > cfg.codedH || !validDepth) {
+         return -22;
+     }
+@@ -922,21 +1000,26 @@
+     new (&s) DecSession();
+     s.slotIdx  = slot;
+     s.cfg      = cfg;
++    /* The unit answers to the first picture only if the film is different from what it is told now, and without that answer it gets no buffers for its
++     * pictures: both would wait for each other (27.3-0.3.6, measured: AV1 with 2160, 2880 and 4320 rows). So it is told a size that the film never has. */
++    const uint32_t told = cfg.codedH + 32u <= 4352u ? cfg.codedH + 32u : cfg.codedH - 32u;
++    if (told > cfg.codedH) s.cfg.codedH = told;     /* and has room for it */
+     s.activeW  = cfg.activeW;
+     s.activeH  = cfg.activeH;
+-    s.iovaBase = kDecSlotBase[slot];
+-    s.iovaEnd  = kDecSlotEnd[slot];
+-    s.iovaCur  = s.iovaBase;
+     s.sid      = gVpu.nextSid++;
+     if (gVpu.nextSid == 0u) gVpu.nextSid = 0x100u;
+ 
+     const uint32_t initN = (cfg.codec == X1E_HFI_CODEC_DEC_AV1) ? 11u
+                          : (cfg.codec == X1E_HFI_CODEC_DEC_VP9) ? 9u : 4u;
+-    if (!x1e_hfi_calc_dec_buf_sizes(cfg.codec, cfg.codedW, cfg.codedH, cfg.bitDepth, initN, &s.sz0))
++    if (!x1e_hfi_calc_dec_buf_sizes(cfg.codec, s.cfg.codedW, s.cfg.codedH, cfg.bitDepth, initN, &s.sz0))
+         return -22;
+     s.inputSlotBytes = (cfg.codec == X1E_HFI_CODEC_DEC_VP9) ? s.sz0.bitstream_bytes
+                      : (cfg.codedW <= 1920u && cfg.codedH <= 1088u) ? kDecAuMaxBytes
+                      : s.sz0.bitstream_bytes;
++    /* iris_buffer.c: a quarter of 8192 x 4352 for what is larger than 4096 x 2304. */
++    if (surface9::FilmRooms::blocksOf(cfg.codedW, cfg.codedH) > 4096u * 2304u / 256u && s.inputSlotBytes < 13369344u) s.inputSlotBytes = 13369344u;
++    if (!decTakeRoomLocked(s)) return -28;
++    s.cfg.codedH = told;
+ 
+     for (uint32_t i = 0; i < kDecNumBs; ++i) {
+         if (!decMapSlot(s, s.bs[i], X1E_HFI_BUF_BITSTREAM, i, X1E_HFI_PORT_BITSTREAM, s.inputSlotBytes)) {
+@@ -983,7 +1066,7 @@
+     if (!rc) rc = decProp(s.sid, X1E_HFI_PROP_LEVEL, X1E_HFI_PORT_RAW, X1E_HFI_PAYLOAD_U32_ENUM, cfg.level);
+     if (!rc) rc = decProp(s.sid, X1E_HFI_PROP_DEC_START_FROM_RAP, X1E_HFI_PORT_BITSTREAM, X1E_HFI_PAYLOAD_U32, 1u);
+     if (!rc) rc = decProp(s.sid, X1E_HFI_PROP_BUFFER_HOST_MAX_COUNT, X1E_HFI_PORT_BITSTREAM, X1E_HFI_PAYLOAD_U32, 64u);
+-    if (!rc) rc = decSendStageCheckedLocked(s, cfg.codedW, cfg.codedH);
++    if (!rc) rc = decSendStageCheckedLocked(s, s.cfg.codedW, s.cfg.codedH);
+     if (!rc) rc = decProp(s.sid, X1E_HFI_PROP_PIPE, X1E_HFI_PORT_NONE, X1E_HFI_PAYLOAD_U32, X1E_VPU33_NUM_VPP_PIPE);
+     if (!rc) rc = decQueueBufLocked(s, s.persist, false);
+     if (decUsesComv(cfg.codec) && !rc)
+@@ -1188,6 +1271,10 @@
+     DecSession &s = *gDecSess[slot];
+     if (pr == 1 && !ev.dropped && ev.token == tok && ev.rawIdx < s.rawCount) {
+         DecBufSlot &rb = s.raw[ev.rawIdx];
++        /* The processor has filled it with zeros a moment ago and still has them in its caches: if the picture is there all the same, the unit has
++         * put them right (EngineState::coherent). */
++        if (decHashActiveNv12(rb.d.va, ev.width, ev.height, ev.stride, ev.uvOffset) == golden) gVpu.coherent |= 1u << hevc;
++        else gVpu.coherent &= ~(1u << hevc);
+         cacheInvRange(rb.d.va, rb.d.bytes);
+         fnv = decHashActiveNv12(rb.d.va, ev.width, ev.height, ev.stride, ev.uvOffset);
+         match = (fnv == golden);
+@@ -1235,11 +1322,25 @@
+ 
+ static inline int apiDecPoll(uint32_t slot, DecFrameEvent &out, uint32_t timeoutMs)
+ {
++    /* Upstream waits up to 20 ms for this film's next message with the lock in its hand, and nobody else gets to the unit meanwhile. Here the others
++     * go on while it waits. The more films there are in work, the longer each lets pass between two looks, so that all of them together look as often
++     * as one does. */
+     initLock();
+-    IOLockLock(gVpu.lock);
+-    int rc = decPollEventLocked(slot, out, timeoutMs);
+-    IOLockUnlock(gVpu.lock);
+-    return rc;
++    const uint64_t until = nowUs() + (timeoutMs > 20u ? timeoutMs : 20u) * 1000ULL;
++    uint32_t sid = 0u;
++    for (;;) {
++        uint32_t busy = 0u;
++        IOLockLock(gVpu.lock);
++        /* While nobody held the lock, the film may have ended and another one may have its place: that one's pictures are not for this caller. */
++        const int rc = sid && sid != gDecSess[slot]->sid ? -22 : decPollEventLocked(slot, out, 0u);
++        if (!rc) {
++            sid = gDecSess[slot]->sid;
++            for (uint32_t i = 0; i < kMaxDecSessions; ++i) busy += gDecSess[i] && gDecSess[i]->active && gDecSess[i]->inflightCount;
++        }
++        IOLockUnlock(gVpu.lock);
++        if (rc || !timeoutMs || nowUs() >= until) return rc;
++        IODelay(50u * (busy ? busy : 1u));
++    }
+ }
+ 
+ template <typename CopyFn>
+@@ -1252,7 +1353,7 @@
+         rawIdx < gDecSess[slot]->rawCount && gDecSess[slot]->raw[rawIdx].inConsumer) {
+         DecSession &s = *gDecSess[slot];
+         DecBufSlot &rb = s.raw[rawIdx];
+-        cacheInvRange(rb.d.va, rb.d.bytes);
++        if (gVpu.coherent != 3u) cacheInvRange(rb.d.va, rb.d.bytes);
+         rc = copyFn(rb.d.va, s.activeW, s.activeH, s.cropX, s.cropY, s.sz1.stride, s.sz1.uv_offset, s.cfg.bitDepth);
+         (void)decFinishRawLocked(slot, rawIdx);
+     }

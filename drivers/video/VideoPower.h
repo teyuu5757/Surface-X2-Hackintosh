@@ -15,7 +15,7 @@ namespace surface9 {
 template<class Board> struct VideoPower {
     enum Why : unsigned { Fine, Names, Votes, Ahb, Controller, Pll, Source, ControllerClock, Codec, CodecClock };
     // MHz of the PLL; a third of it is the codec's clock, and half the controller's (measured by what the dividers say, not taken for granted).
-    static constexpr unsigned rates[] = {1600, 1332, 1098, 720};
+    static constexpr unsigned rates[] = {1965, 1600, 1332, 1098, 720};
     static constexpr unsigned gccAhb = 0x32004, gccXo = 0x32058, gccAxi = 0x3201c, gccAxiController = 0x32030;
     static constexpr unsigned gccQuality[] = {0x3200c, 0x32014};            // gcc_qmip_video_vcodec_ahb_clk and _v_cpu_
     static constexpr unsigned pll = 0, source = 0x8000, controllerSwitch = 0x8034, codecSwitch = 0x8068;

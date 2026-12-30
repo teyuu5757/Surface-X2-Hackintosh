@@ -73,6 +73,25 @@ struct HardBoard {
         roomBytes = bytes;
         return true;
     }
+    // What belongs to the secure world while a firmware runs in it may have no place here meanwhile: the processor reads ahead wherever it may, and there
+    // it may not. (iris_firmware.c: memremap only while the firmware is brought.)
+    bool show(Place p)
+    {
+        const Window &w = windows[p];
+        if (map[p]) return true;
+        auto *d = IOMemoryDescriptor::withPhysicalAddress(w.at, w.bytes, kIODirectionInOut);
+        if (!d) return false;
+        map[p] = d->createMappingInTask(kernel_task, 0, kIOMapAnywhere | (w.kind == Ram ? kIOMapWriteCombineCache : kIOMapInhibitCache));
+        d->release();
+        if (map[p]) base[p] = reinterpret_cast<volatile uint8_t *>(map[p]->getVirtualAddress());
+        return map[p];
+    }
+    void hide(Place p)
+    {
+        __asm__ volatile("dsb sy" ::: "memory");
+        base[p] = nullptr;
+        if (map[p]) { map[p]->release(); map[p] = nullptr; }
+    }
     bool within(Place p, uint32_t at) { if (base[p] && !(at % 4) && at <= windows[p].bytes - 4) return true; ++outside; return false; }
     volatile uint8_t *at(Place p) { return base[p]; }
     uint32_t get(Place p, uint32_t o) { return within(p, o) ? *reinterpret_cast<volatile uint32_t *>(base[p] + o) : 0; }

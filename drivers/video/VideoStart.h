@@ -5,9 +5,9 @@
 // IOMMU managed by Linux", iris_vpu_common.c), read as a specification; how an image is taken apart and given to the secure world is
 // Guoguang's (QcomMdt, BSD-2-Clause-Patent) and as in drivers/audio/AdspStart.h. The secure world checks the signature.
 //
-// Two tables. The firmware's own accesses (stream 0x19e2) see its 12 MiB at address 0 and nothing else. The streams of the data (0x1940, 0x1944,
-// 0x19e0; 0x1943 for pictures) share one table, in which only the memory of this driver's buffers is found, above 0x25800000: what is below
-// belongs to protected video, by the parts that the secure world is told.
+// Three tables. The firmware's own accesses (stream 0x19e2) see its 12 MiB at address 0 and nothing else. The streams of the data have one (0x1940,
+// 0x1944, 0x19e0) and pictures another (0x1943), as Linux has it since November 2026 (glymur.dtsi); in both only the memory of this driver's buffers is
+// found, above 0x25800000: what is below belongs to protected video, by the parts that the secure world is told.
 #pragma once
 #include "../../platform/smmu/AppsStream.h"
 extern "C" {
@@ -62,8 +62,8 @@ private:
 };
 
 template<class Board> struct VideoStart {
-    static constexpr unsigned number = 9, firmwareStream = 0x19e2, streams[] = {0x1940, 0x1944, 0x19e0, 0x1943};
-    static constexpr unsigned firmwarePages = 8, dataPages = 1400;      // of tables: the second is enough for all of 0x40000000 to 0xe0000000
+    static constexpr unsigned number = 9, firmwareStream = 0x19e2, streams[] = {0x1940, 0x1944, 0x19e0}, pictureStream = 0x1943;
+    static constexpr unsigned firmwarePages = 8, dataPages = 1500;      // of tables: the second is enough for all of 0x25800000 to 0xe0000000, twice
     enum Why : unsigned { Fine, Image, Memory, Known, Header, Place, Room, File, FirmwareStream, Start, Region, Silent, DataStream };
 
     struct Registers {
@@ -78,12 +78,12 @@ template<class Board> struct VideoStart {
 
     Board &b;
     Registers registers;
-    typename Board::Memory header{}, own{}, data{};
+    typename Board::Memory header{}, own{};
     QcomMdtImage image{};               // 4 KiB, which is too much for a kernel thread's stack
     alignas(Stream) unsigned char ownPlace[sizeof(Stream)];
-    alignas(Table) unsigned char dataPlace[sizeof(Table)];
+    alignas(Table) unsigned char dataPlace[sizeof(Table)], picturePlace[sizeof(Table)];
     Stream *firmware = nullptr;
-    Table *table = nullptr;
+    Table *table = nullptr, *pictures = nullptr;
     bool loaded = false, open = false;
     uint32_t status = 0;
     explicit VideoStart(Board &board) : b(board), registers{board} {}
@@ -101,23 +101,35 @@ template<class Board> struct VideoStart {
     // The table of the data, before the unit runs. Once.
     unsigned reach()
     {
-        if (table && open) return Fine;
-        if (!table) {
-            data = b.memory(dataPages * 4096);
-            if (!data.data) return Memory;
-            table = new (static_cast<void *>(dataPlace)) Table(registers, reinterpret_cast<volatile uint64_t *>(data.data), data.at, dataPages);
+        if (table && pictures && open) return Fine;
+        Table **const both[] = {&table, &pictures};
+        for (Table **t : both) if (!*t) {
+            const bool first = t == &table;
+            const auto m = b.memory(dataPages * 4096);
+            if (!m.data) return Memory;
+            *t = new (static_cast<void *>(first ? dataPlace : picturePlace)) Table(registers, reinterpret_cast<volatile uint64_t *>(m.data), m.at, dataPages);
         }
         b.alone(true);
         unsigned why = table->stream.open();
         for (const unsigned s : streams) if (!why) why = table->stream.route(s, 0);
-        if (why) table->stream.close();
+        if (!why) why = pictures->stream.open();
+        if (!why) why = pictures->stream.route(pictureStream, 0);
+        if (why) { table->stream.close(); pictures->stream.close(); }
         b.alone(false);
-        b.say("video streams: bank %u, number %u: %u\n", table->stream.bank, table->stream.tag, why);
+        b.say("video streams: bank %u, number %u; pictures: bank %u, number %u: %u\n", table->stream.bank, table->stream.tag, pictures->stream.bank, pictures->stream.tag, why);
         open = !why;
         return why ? DataStream : Fine;
     }
-    // iris_load_fw_to_memory and iris_fw_load.
+    // The firmware's place is ours only until the firmware is started (go), and again after it was stopped.
     unsigned load()
+    {
+        if (!b.show(Board::VideoRam)) return Memory;
+        const unsigned why = bring();
+        b.hide(Board::VideoRam);
+        return why;
+    }
+    // iris_load_fw_to_memory and iris_fw_load.
+    unsigned bring()
     {
         Reader r{&b};
         int rc = qcom_mdt_parse(&image, b.size(), read, &r);
@@ -216,6 +228,7 @@ template<class Board> struct VideoStart {
         bool any = false;
         if (firmware) if (const uint32_t f = firmware->fault(far)) { b.say("video firmware reached for %#llx: %#x\n", (unsigned long long)far, f); firmware->forgive(); any = true; }
         if (table) if (const uint32_t f = table->stream.fault(far)) { b.say("video unit reached for %#llx: %#x\n", (unsigned long long)far, f); table->stream.forgive(); any = true; }
+        if (pictures) if (const uint32_t f = pictures->stream.fault(far)) { b.say("video unit reached for a picture at %#llx: %#x\n", (unsigned long long)far, f); pictures->stream.forgive(); any = true; }
         return any;
     }
     // The clocks still run. Afterwards the unit reaches nothing.
@@ -229,6 +242,7 @@ template<class Board> struct VideoStart {
         b.alone(true);
         if (firmware) firmware->close();
         if (table) table->stream.close();
+        if (pictures) pictures->stream.close();
         b.alone(false);
         open = false;
     }

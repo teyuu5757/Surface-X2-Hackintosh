@@ -83,15 +83,18 @@ int main(int argc, char **argv)
         for (const unsigned stream : Start::streams) assert(!m.walk(stream, 0x40000000));
         assert(s.table->put(0x40000000, one.at) && s.table->put(0xdffff000, two.at));
         for (const unsigned stream : Start::streams) assert(m.walk(stream, 0x40000123) == one.at + 0x123 && m.walk(stream, 0xdffff000) == two.at);
-        assert(s.table->put(0x40000000, two.at) && m.walk(0x1943, 0x40000000) == one.at);        // still the old one
-        assert(s.table->forget() && m.walk(0x1943, 0x40000000) == two.at);
-        assert(s.table->put(0x40000000, 0, false) && s.table->forget() && !m.walk(0x1943, 0x40000000));
+        assert(s.table->put(0x40000000, two.at) && m.walk(0x1940, 0x40000000) == one.at);        // still the old one
+        // A picture at the same address is another one, and a change to the one side is none to the other.
+        assert(!m.walk(0x1943, 0x40000000) && !m.walk(0x1943, 0x80000000));
+        assert(s.pictures->put(0x40000000, two.at + 4096) && s.pictures->forget() && m.walk(0x1943, 0x40000000) == two.at + 4096 && m.walk(0x1940, 0x40000000) == one.at);
+        assert(s.table->forget() && m.walk(0x1940, 0x40000000) == two.at && m.walk(0x1943, 0x40000000) == two.at + 4096);
+        assert(s.table->put(0x40000000, 0, false) && s.table->forget() && !m.walk(0x1940, 0x40000000) && m.walk(0x1943, 0x40000000));
         assert(!s.table->put(0x25000000, one.at) && !s.table->put(0xe0000000, one.at) && !s.table->put(0x40000800, one.at) && !s.table->put(0x40000000, one.at + 16));
         assert(!m.walk(0x1947, 0x80000000) && !m.walk(0x1000, 0x80000000));
         assert(!s.faults());
         // It ends and begins again, in the same places.
         s.stop();
-        assert(!s.loaded && !m.walk(0x1940, 0x80000000) && !m.walk(0x19e2, 0));
+        assert(!s.loaded && !m.walk(0x1940, 0x80000000) && !m.walk(0x1943, 0x40000000) && !m.walk(0x19e2, 0));
         assert(p.stop() && dark(m) && !p.warnings);
         const uint32_t used = m.used;
         assert(p.start(1098) == Power::Fine && s.reach() == Start::Fine && s.load() == Start::Fine && s.go() == Start::Fine && s.boot(0x80000000, 4u << 20, 0x803f0001) == Start::Fine);
@@ -104,12 +107,14 @@ int main(int argc, char **argv)
         fresh(m);
         Start s(m);
         assert(s.reach() == Start::Fine);
-        for (uint64_t a = 0x40000000; a < 0xe0000000; a += 1u << 21) assert(s.table->put(uint32_t(a), 0x8c4000000));
-        assert(s.table->used <= Start::dataPages);
+        for (auto *t : {s.table, s.pictures}) {
+            for (uint64_t a = 0x25800000; a < 0xe0000000; a += 1u << 21) assert(t->put(uint32_t(a), 0x8c4000000));
+            assert(t->used <= Start::dataPages);
+        }
         ++cases;
     }
     static const struct { const char *what; unsigned why; } starts[] = {{"known", Start::Known}, {"header", Start::Header}, {"place", Start::Place}, {"start", Start::Start},
-        {"parts", Start::Region}, {"silent", Start::Silent}};
+        {"parts", Start::Region}, {"silent", Start::Silent}, {"show", Start::Memory}};
     for (const auto &c : starts) {
         Machine m;
         fresh(m);
@@ -132,7 +137,10 @@ int main(int argc, char **argv)
     { Machine m; fresh(m); m.file[0] = 0; Power p(m); Start s(m); assert(whole(m, p, s) == Start::Image && !m.smcs); ++cases; }
     { Machine m; fresh(m); m.poolBytes = 1u << 20; Power p(m); Start s(m); assert(!p.start(1600) && s.reach() == Start::Memory); ++cases; }
     // A stream that somebody else has: neither table is opened then.
-    { Machine m; fresh(m); m.reg[Machine::Smmu][0x800] = 1u << 31 | 0x1943; Start s(m); assert(s.reach() == Start::DataStream && !m.walk(0x1940, 0x80000000) && !s.open); ++cases; }
+    for (const unsigned taken : {0x1940u, 0x1943u}) {
+        Machine m; fresh(m); m.reg[Machine::Smmu][0x800] = 1u << 31 | taken; Start s(m);
+        assert(s.reach() == Start::DataStream && !m.walk(0x1944, 0x80000000) && !s.open && !s.table->stream.bank && !s.pictures->stream.bank); ++cases;
+    }
     if (argc > 1) {
         Machine m;
         fresh(m);

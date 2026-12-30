@@ -56,11 +56,13 @@ static void videoLog(const char *format, ...)
     (void)vsnprintf(text, sizeof(text), format, v);
     va_end(v);
     IOLog("%s", text);
-    if (surface9::theBoard && surface9::theBoard->talks && __atomic_fetch_add(&videoLines, 1, __ATOMIC_RELAXED) < 80) surface9::theBoard->say("%s", text);
+    if (surface9::theBoard && surface9::theBoard->talks && __atomic_fetch_add(&videoLines, 1, __ATOMIC_RELAXED) < 400) surface9::theBoard->say("%s", text);
 }
 #define IOLog videoLog
 #include "VideoEngine.h"
 #undef IOLog
+#include "HeldSurfaces.h"
+#include "PictureCopy.h"
 namespace surface9 {
 // Who may ask for films to be decoded. Every program may that its sandbox lets open this service. Safari's do not get that far, and are let in here by
 // name: 16 letters, which all of its processes have in common. Of those only the one for graphics and films gets in, by its entitlement (Leo Zhang's
@@ -77,6 +79,33 @@ static bool mayWatch(task_t task)
     OSSafeReleaseNULL(has);
     return yes;
 }
+// The threads that bring large pictures into the programs' surfaces (PictureCopy.h).
+struct Copier {
+    IOLock *bench = nullptr;
+    void lock() { IOLockLock(bench); }
+    void unlock() { IOLockUnlock(bench); }
+    void sleep(void *event) { (void)IOLockSleep(bench, event, THREAD_UNINT); }
+    void wake(void *event) { IOLockWakeup(bench, event, false); }
+};
+static Copier copier;
+static CopyCrew<Copier> copyCrew{copier};
+static void hireCopiers()
+{
+    if (!(copier.bench = IOLockAlloc())) return;
+    for (unsigned i = 0; i < 3; ++i) {
+        thread_t t;
+        if (kernel_thread_start([](void *, wait_result_t) { copyCrew.help([] { return false; }); }, nullptr, &t) != KERN_SUCCESS) break;
+        thread_deallocate(t);
+        ++copyCrew.helpers;
+    }
+}
+// The caller has the unit's lock: one picture at a time.
+static void copyPicture(const Picture &p)
+{
+    const auto piece = [](void *of, unsigned n) { static_cast<const Picture *>(of)->piece(n, [](const uint8_t *at, uint64_t bytes) { x1e_vpu33::cacheCleanRange(at, bytes); }); };
+    if (uint64_t(p.bytes[0]) * p.rows[0] >= 2u << 20) { copyCrew.run(piece, const_cast<Picture *>(&p), Picture::pieces); return; }
+    for (unsigned n = 0; n < Picture::pieces; ++n) piece(const_cast<Picture *>(&p), n);
+}
 } // namespace surface9
 #include "X1EVideoParavirt.h"       // upstream's with patches/, from the build's folder (kernel/collection.py)
 
@@ -85,8 +114,7 @@ using surface9::VideoBoard;
 constexpr const char *videoNote = "surface-video-" SURFACE_VERSION ".txt", *firmwareName = "qcvss8480.mbn";
 constexpr uint32_t places = 1u << VideoBoard::Rsc | 1u << VideoBoard::CmdDb | 1u << VideoBoard::Smmu | 1u << VideoBoard::Gcc | 1u << VideoBoard::Video |
                             1u << VideoBoard::VideoCc | 1u << VideoBoard::VideoRam;
-constexpr uint32_t arena = 6u << 20;            // the two tables and the image's header
-constexpr unsigned restAfter = 20;              // seconds without a session until the unit is switched off
+constexpr uint32_t arena = 12u << 20;           // the three tables and the image's header
 }
 
 class SurfaceVideo : public IOService {
@@ -126,7 +154,7 @@ const char *SurfaceVideo::begin()
     trail.good();
     if (!rc) return nullptr;
     const int stage = x1e_vpu33::reached();
-    x1e_vpu33::apiRest(true);
+    x1e_vpu33::apiStop();
     return stage < 20 ? "the unit did not start" : "the films were not decoded right";
 }
 void SurfaceVideo::run()
@@ -142,14 +170,14 @@ void SurfaceVideo::run()
     IOLog("Surface video: %s\n", why ? why : "ready");
     if (why) return;
     (void)registerPrioritySleepWakeInterest(ending, this, nullptr);
+    surface9::hireCopiers();
     x1e_vtpv::publish();
-    // Off while nobody watches anything; and what happened, whenever that was something.
+    // What happened, whenever that was something. The unit stays on between two films (apiStop).
     uint64_t frames = 0, told = 0;
-    for (unsigned second = 0;; ++second) {
-        IOSleep(1000);
-        x1e_vpu33::apiRest(false, restAfter);
+    for (;;) {
+        IOSleep(60000);
         const uint64_t now = x1e_vpu33::framesDone();
-        if (second % 60 || (now == frames && told)) continue;
+        if (now == frames && told) continue;
         frames = now;
         ++told;
         x1e_vpu33::formatStatus(line, sizeof(line));
@@ -161,7 +189,7 @@ void SurfaceVideo::run()
 // At the end of the system the unit must not write into memory any more.
 IOReturn SurfaceVideo::ending(void *, void *, UInt32 message, IOService *, void *, vm_size_t)
 {
-    if (message == kIOMessageSystemWillPowerOff || message == kIOMessageSystemWillRestart) x1e_vpu33::apiRest(true);
+    if (message == kIOMessageSystemWillPowerOff || message == kIOMessageSystemWillRestart) x1e_vpu33::apiStop();
     return kIOReturnSuccess;
 }
 extern "C" kern_return_t surface_video_start(kmod_info_t *, void *) { return KERN_SUCCESS; }

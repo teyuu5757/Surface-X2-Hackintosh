@@ -18,20 +18,70 @@ def code(path):
     return re.sub(r"//[^\n]*|/\*.*?\*/", "", (ROOT / path).read_text(), flags=re.S)
 
 
+def patched(work, folder, files):
+    """Upstream's files with our changes to them, which must fit to the letter."""
+    for p in files.iterdir():
+        if p.is_file():
+            shutil.copyfile(p, Path(work) / p.name)
+    for change in sorted((ROOT / folder).glob("*.patch")):
+        subprocess.run(["patch", "-s", "-F", "0", "-p1", "-d", work, "-i", str(change)], check=True)
+
+
 class Video(unittest.TestCase):
     def test_models(self):
         """Power, clocks, SMMU, firmware (start.cpp), and sessions, errors and resets with a firmware that answers (engine.cpp)."""
         flags = ["-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
         with tempfile.TemporaryDirectory() as work:
+            patched(work, "drivers/video/patches", UPSTREAM / "native-video")
             parts = [UPSTREAM / "native-display/QcomMdt.c", UPSTREAM / "native-display/QcomRpmh.c", UPSTREAM / "native-video/X1EVpu33Hfi.c"]
             running = [subprocess.Popen(["clang", "-std=c11", *flags, "-c", str(p), "-o", f"{work}/{p.stem}.o"]) for p in parts]
             for name, more in (("start", ["-Werror"]), ("engine", ["-Wno-unused-function", "-Wno-missing-field-initializers"])):
-                running.append(subprocess.Popen(["clang++", "-std=c++17", *flags, "-Wall", "-Wextra", "-Wno-unused-parameter", *more, "-I", str(ROOT / "tests/video/kernel"),
+                running.append(subprocess.Popen(["clang++", "-std=c++17", *flags, "-Wall", "-Wextra", "-Wno-unused-parameter", *more, "-I", str(ROOT / "tests/video/kernel"), "-I", work,
                                                  "-c", str(ROOT / f"tests/video/{name}.cpp"), "-o", f"{work}/{name}.o"]))
             self.assertEqual([r.wait() for r in running], [0] * 5)
             for name, objects in (("start", ("QcomMdt", "QcomRpmh")), ("engine", ("QcomMdt", "QcomRpmh", "X1EVpu33Hfi"))):
                 subprocess.run(["clang++", *flags, f"{work}/{name}.o", *(f"{work}/{o}.o" for o in objects), "-o", f"{work}/{name}"], check=True)
                 print(subprocess.run([f"{work}/{name}"], check=True, timeout=90, capture_output=True, text=True).stdout.splitlines()[-1])
+
+    def test_rooms(self):
+        """Films that come and go find room and never share any."""
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["clang++", "-std=c++17", "-O2", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-Wall", "-Wextra", "-Werror",
+                            str(ROOT / "tests/video/rooms.cpp"), "-o", f"{work}/rooms"], check=True)
+            print(subprocess.run([f"{work}/rooms"], check=True, timeout=60, capture_output=True, text=True).stdout.strip())
+
+    def test_copies(self):
+        """Pictures copied by several threads arrive whole."""
+        with tempfile.TemporaryDirectory() as work:
+            flags = ["-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror"]
+            running = [subprocess.Popen(["clang++", *flags, *kind, str(ROOT / "tests/video/copy.cpp"), "-o", f"{work}/{i}"])
+                       for i, kind in enumerate((["-fsanitize=address,undefined", "-fno-sanitize-recover=all"], ["-fsanitize=thread"]))]
+            self.assertEqual([r.wait() for r in running], [0, 0])
+            for i in range(2):
+                said = subprocess.run([f"{work}/{i}"], check=True, timeout=60, capture_output=True, text=True).stdout.strip()
+            print(said)
+
+    def test_held(self):
+        """Surfaces that come round again are kept, none is lost, and there is a limit for all programs."""
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-Wall", "-Wextra", "-Werror",
+                            str(ROOT / "tests/video/held.cpp"), "-o", f"{work}/held"], check=True)
+            print(subprocess.run([f"{work}/held"], check=True, timeout=60, capture_output=True, text=True).stdout.strip())
+
+    def test_sizes(self):
+        """The helper program takes the banners of Apple's pages, up to 8192 x 4352, and leaves what is tiny to the CPU."""
+        with tempfile.TemporaryDirectory() as work:
+            shutil.copyfile(UPSTREAM / "native-video/X1EVideoParavirtAbi.h", Path(work) / "X1EVideoParavirtAbi.h")
+            work = f"{work}/daemon"
+            Path(work).mkdir()
+            patched(work, "drivers/video/helper/patches", UPSTREAM / "native-video/daemon")
+            libraries = [w for name in ("Foundation", "IOKit", "CoreMedia", "CoreVideo", "VideoToolbox") for w in ("-framework", name)]
+            subprocess.run(["clang++", "-std=c++20", "-fobjc-arc", "-w", "-I", work, str(ROOT / "tests/video/sizes.mm"), *libraries, "-o", f"{work}/sizes"], check=True)
+            print(subprocess.run([f"{work}/sizes"], check=True, timeout=30, capture_output=True, text=True).stdout.strip())
+            text = (Path(work) / "x1e_vt_encoderd.mm").read_text()
+            self.assertIn("gDecSessions.size() >= x1e_vt_dec::kMaxDecSessions", text)
+        rooms = code("drivers/video/VideoRoom.h")
+        self.assertIn("most = 16,", rooms)
 
     def test_one_codec(self):
         """This chip has one codec: nothing knows a clock, a switch or a register of the second one (videocc-glymur.c, gcc-glymur.c)."""
@@ -53,11 +103,7 @@ class Video(unittest.TestCase):
         """Ours fit upstream's files to the letter; and of Safari's processes only the one with the entitlement gets in."""
         for folder, files in (("drivers/video/patches", UPSTREAM / "native-video"), ("drivers/video/helper/patches", UPSTREAM / "native-video/daemon")):
             with tempfile.TemporaryDirectory() as work:
-                for p in files.iterdir():
-                    if p.is_file():
-                        shutil.copyfile(p, Path(work) / p.name)
-                for change in sorted((ROOT / folder).glob("*.patch")):
-                    subprocess.run(["patch", "-s", "-F", "0", "-p1", "-d", work, "-i", str(change)], check=True)
+                patched(work, folder, files)
                 if "helper" not in folder:
                     text = (Path(work) / "X1EVideoParavirt.h").read_text()
                     door = text[text.index("IOReturn newUserClient("):]

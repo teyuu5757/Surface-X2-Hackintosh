@@ -1,0 +1,224 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+X1EVtDecoder, x1e_vt_encoderd: up to sixteen films at once, and wide ones
+
+The service's side of drivers/video/patches/0002: as many films and as large as the driver takes. Films with a side below 96 points, Linux's smallest,
+are left to the CPU; web pages have some of 2 x 2 and 16 x 16 (measured). A film that stands still asks four times a second for news instead of two
+hundred times, since on a web page there can be many of them. A picture may have as many bytes as
+the driver has room for, up to 13 MB in 8K, instead of 4 MB.
+
+To finish what is on its way no DRAIN is sent any more, for the unit forgets its pictures with it, and up to 32 pictures may wait instead of 8.
+
+--- a/X1EVtDecoder.h
++++ b/X1EVtDecoder.h
+@@ -16,9 +16,23 @@
+ 
+ namespace x1e_vt_dec {
+ 
+-constexpr uint32_t kMaxCredits      = 8u;
++constexpr uint32_t kMaxCredits      = 32u;   /* a picture that is refused is missing in all that follow, so only when something is quite wrong */
+ constexpr uint32_t kAsyncReplyCap   = 4u;
+-constexpr uint32_t kMaxDecAuBytes   = 4u * 1024u * 1024u;
++constexpr uint32_t kMaxDecAuBytes   = 13369344u;    /* iris_buffer.c: a quarter of 8192 x 4352 */
++/* What the unit decodes, as Linux has it for this chip: 16 films at once, pictures from 96 x 96 to 8192 x 4352. The driver says no to what has no room
++ * beside the others; the CPU decodes that, and all that is smaller. */
++constexpr uint32_t kMaxDecSessions  = 16u;
++constexpr uint32_t kMinDecSide      = 96u;
++constexpr uint32_t kMaxDecWidth     = 8192u;
++constexpr uint32_t kMaxDecHeight    = 4352u;
++/* The driver's buffer for one picture of a film of this size (X1EVpu33Decoder.h, inputSlotBytes). */
++constexpr uint32_t decAuBytes(uint32_t w, uint32_t h, uint32_t hfiCodec) {
++    return hfiCodec == 3u || ((w + 15u) / 16u) * ((h + 15u) / 16u) > 4096u * 2304u / 256u ? kMaxDecAuBytes
++         : w <= 1920u && h <= 1088u ? 4u * 1024u * 1024u : 7077888u;
++}
++constexpr bool decSizeOk(uint32_t w, uint32_t h) {
++    return w >= kMinDecSide && h >= kMinDecSide && w <= kMaxDecWidth && h <= kMaxDecHeight;
++}
+ constexpr int32_t  kVtInvCancelled  = -12911;
+ 
+ struct DecStreamConfig {
+@@ -179,7 +193,7 @@
+     if (!b.good || !mbw || !mbh || !frameMbsOnly) return false; /* 逐行扫描仅 */
+     const uint32_t cw = mbw * 16u;
+     const uint32_t ch = mbh * 16u;
+-    if (cw > 4096u || ch > 2304u) return false;
++    if (!decSizeOk(cw, ch)) return false;
+ 
+     b.read(1); /* direct_8x8_inference_flag */
+     uint32_t cl = 0, cr = 0, ct = 0, cb = 0;
+@@ -190,7 +204,7 @@
+     if (!b.good || cl + cr >= cw || ct + cb >= ch) return false;
+     const uint32_t aw = cw - cl - cr;
+     const uint32_t ah = ch - ct - cb;
+-    if (aw < 16u || ah < 16u || aw > 4096u || ah > 2176u) return false;
++    if (!decSizeOk(aw, ah)) return false;
+ 
+     cfg.codedW = cw;
+     cfg.codedH = ch;
+@@ -332,9 +346,9 @@
+     b.ue(15); /* sps_seq_parameter_set_id */
+     const uint32_t chroma = b.ue();
+     if (!b.good || chroma != 1u) return fail("sps_chroma");
+-    const uint32_t cw = b.ue(4096);
+-    const uint32_t ch = b.ue(2304);
+-    if (!b.good || cw < 16u || ch < 16u || cw > 4096u || ch > 2304u) return fail("sps_coded_dim");
++    const uint32_t cw = b.ue(kMaxDecWidth);
++    const uint32_t ch = b.ue(kMaxDecHeight);
++    if (!b.good || !decSizeOk(cw, ch)) return fail("sps_coded_dim");
+     uint32_t cl = 0, cr = 0, ct = 0, cb = 0;
+     if (b.read(1)) {
+         cl = b.ue() * 2u; cr = b.ue() * 2u;
+@@ -343,7 +357,7 @@
+     if (!b.good || cl + cr >= cw || ct + cb >= ch) return fail("sps_crop");
+     const uint32_t aw = cw - cl - cr;
+     const uint32_t ah = ch - ct - cb;
+-    if (aw < 16u || ah < 16u || aw > 4096u || ah > 2176u) return fail("sps_act_dim");
++    if (!decSizeOk(aw, ah)) return fail("sps_act_dim");
+ 
+     const uint32_t bitLuma = b.ue(2) + 8u;
+     const uint32_t bitChroma = b.ue(2) + 8u;
+@@ -476,7 +490,7 @@
+     if (lvlByte != 0u && (lvlByte < 10u || lvlByte > 62u ||
+         (lvlByte % 10u) > (lvlByte >= 50u ? 2u : 1u)))
+         return fail("vpcc_lvl");
+-    if (cfg.width < 16u || cfg.height < 16u || cfg.width > 4096u || cfg.height > 2176u)
++    if (!decSizeOk(cfg.width, cfg.height))
+         return fail("vpcc_dims");
+ 
+     uint32_t hfiLvl = 0u;
+@@ -516,7 +530,7 @@
+     if (p[3] & 0xE0u) return fail("av1c_rsv");
+     if (prof != 0u || high != 0u || twelve != 0u || mono != 0u || !subsX || !subsY || tier != 0u || level > 17u)
+         return fail("av1c_prof_lvl");
+-    if (cfg.width < 16u || cfg.height < 16u || cfg.width > 4096u || cfg.height > 2176u)
++    if (!decSizeOk(cfg.width, cfg.height))
+         return fail("av1c_dims");
+ 
+     cfg.codedW     = (cfg.width + 15u) & ~15u;
+@@ -615,7 +629,7 @@
+     } else {
+         return fail("unsupported_codec");
+     }
+-    if (cfg.width < 16u || cfg.height < 16u || cfg.width > 4096u || cfg.height > 2304u)
++    if (!decSizeOk(cfg.width, cfg.height))
+         return fail("dim_bounds");
+     return true;
+ }
+@@ -1017,6 +1031,7 @@
+ 
+     void workerLoop() {
+         bool vpuDrainedForFin = false;
++        auto lastMove = std::chrono::steady_clock::now();
+         while (true) {
+             uint32_t submitSlot = UINT32_MAX;
+             std::vector<uint8_t> submitAu;
+@@ -1047,7 +1062,11 @@
+                     finishReq = 0;
+                     vpuDrainedForFin = false;
+                     sendStatusReply(cc("dfin"), req, 0);
+-                } else if (finishWanted && submitSlot == UINT32_MAX && haveSubmitted && !vpuDrainedForFin) {
++                } else if (finishWanted && submitSlot == UINT32_MAX && haveSubmitted && !vpuDrainedForFin &&
++                           std::chrono::steady_clock::now() - lastMove > std::chrono::seconds(1)) {
++                    /* Whoever finishes wants what is on its way, and may go on with the next picture: Safari does, after the first one that it shows while
++                     * the film stands. The unit gives every picture at once (decode_order) and needs no command for it. DRAIN makes it forget the
++                     * pictures that the next ones are built from, and those came out as grey remains. So only if nothing comes for a second. */
+                     needDrainForFin = true;
+                 }
+             }
+@@ -1060,6 +1079,7 @@
+                         if (f.token == submitToken) { f.submitted = true; break; }
+                     }
+                     ++totalSubmitted;
++                    lastMove = std::chrono::steady_clock::now();
+                     vpuDrainedForFin = false;
+                 } else if (subRc < 0) {
+                     std::lock_guard<std::mutex> lk(mu);
+@@ -1077,6 +1097,7 @@
+             X1EVtVpuDecPollResp ev{};
+             const int pr = (vpuSlot != UINT32_MAX) ? bridge.decPoll(vpuSlot, ev, haveSubmitted ? 1u : 0u) : -1;
+             if (pr > 0) {
++                lastMove = std::chrono::steady_clock::now();
+                 uint32_t dfl = 1u;
+                 bool matched = false;
+                 uint64_t syncReq = 0;
+@@ -1162,7 +1183,9 @@
+ 
+             std::unique_lock<std::mutex> lk(mu);
+             if (!stopping && !faulted) {
+-                cv.wait_for(lk, std::chrono::milliseconds((!frames.empty() || haveSubmitted) ? 1 : 5));
++                /* Whoever has something new to say wakes it. A film that stands still, as most on a web page do, looks up four times a second and
++                 * not two hundred times. */
++                cv.wait_for(lk, std::chrono::milliseconds((!frames.empty() || haveSubmitted) ? 1 : 250));
+             }
+         }
+ 
+@@ -1381,7 +1404,8 @@
+             item.dfl = dfl;
+             item.dfrmReq = h.request;
+             const bool needPrefix = !firstAuSubmitted;
+-            if (!normalizeAuToAnnexB(sdat.body, sdat.size, cfg, needPrefix, item.annexB)) {
++            if (!normalizeAuToAnnexB(sdat.body, sdat.size, cfg, needPrefix, item.annexB) ||
++                item.annexB.size() > decAuBytes(cfg.codedW, cfg.codedH, cfg.hfiCodec)) {
+                 logSessionErr("dfrm reject normalize len=%u nalLen=%u", sdat.size, cfg.nalLenSize);
+                 sendStatusReply(h.type, h.request, -12902, true, 0u);
+                 return;
+@@ -1496,13 +1520,13 @@
+ static inline NSArray *buildDecoderInventory() {
+     NSDictionary *hevcSupport = @{
+         @"VTIsHardwareAccelerated" : @YES,
+-        @"VTMaxDecodeLevel" : @(183),
+-        @"VTMaxPlaybackLevel" : @(183),
++        @"VTMaxDecodeLevel" : @(186),
++        @"VTMaxPlaybackLevel" : @(186),
+     };
+     NSDictionary *avcSupport = @{
+         @"VTIsHardwareAccelerated" : @YES,
+-        @"VTMaxDecodeLevel" : @(60),
+-        @"VTMaxPlaybackLevel" : @(60),
++        @"VTMaxDecodeLevel" : @(62),
++        @"VTMaxPlaybackLevel" : @(62),
+     };
+     NSDictionary *vp9Support = @{
+         @"VTIsHardwareAccelerated" : @YES,
+@@ -1574,8 +1598,8 @@
+     if (codec == cc("hvc1")) {
+         NSDictionary *s = @{
+             @"VTIsHardwareAccelerated" : @YES,
+-            @"VTMaxDecodeLevel" : @(183),
+-            @"VTMaxPlaybackLevel" : @(183),
++            @"VTMaxDecodeLevel" : @(186),
++            @"VTMaxPlaybackLevel" : @(186),
+         };
+         return @{
+             @"VTSupportedProfiles" : @[@(1), @(2)],
+@@ -1585,8 +1609,8 @@
+     if (codec == cc("avc1")) {
+         NSDictionary *s = @{
+             @"VTIsHardwareAccelerated" : @YES,
+-            @"VTMaxDecodeLevel" : @(60),
+-            @"VTMaxPlaybackLevel" : @(60),
++            @"VTMaxDecodeLevel" : @(62),
++            @"VTMaxPlaybackLevel" : @(62),
+         };
+         return @{
+             @"VTSupportedProfiles" : @[@(66), @(77), @(100)],
+--- a/x1e_vt_encoderd.mm
++++ b/x1e_vt_encoderd.mm
+@@ -3152,7 +3152,7 @@
+                 oldDec = it->second;
+                 gDecSessions.erase(it);
+             }
+-            if (gDecSessions.size() >= 2u) {
++            if (gDecSessions.size() >= x1e_vt_dec::kMaxDecSessions) {
+                 WireBuilder w(h.type, kFlagReply, h.uuid, h.request);
+                 w.s32(cc(",err"), kVtUnsupported);
+                 gBridge.sendToGuest(hdr->client_id, w.buf.data(), uint32_t(w.buf.size()));
+@@ -3278,7 +3278,7 @@
+ }
+ 
+ static void drainRxQueue() {
+-    std::vector<uint8_t> tmp(X1E_VTPV_HOST_TX_BUF_BYTES);
++    static std::vector<uint8_t> tmp(15u * 1024u * 1024u);  /* as large as a message can be; taken once, not filled with zeros for each */
+     while (gRunning && IODataQueueDataAvailable(gBridge.rxQueue)) {
+         uint32_t sz = uint32_t(tmp.size());
+         IOReturn rc = IODataQueueDequeue(gBridge.rxQueue, tmp.data(), &sz);

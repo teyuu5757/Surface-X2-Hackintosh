@@ -145,7 +145,7 @@ int main()
         assert(bits == 8 && !depth);
         return found;
     };
-    assert((usages(buttonsDescriptor, sizeof(buttonsDescriptor)) == std::vector<unsigned>{1, 0xea, 0xe9}));        // left: quieter, right: louder
-    assert((usages(buttonsDescriptorWithPower, sizeof(buttonsDescriptorWithPower)) == std::vector<unsigned>{1, 0xea, 0xe9, 0x30}));
+    assert((usages(buttonsDescriptor, sizeof(buttonsDescriptor)) == std::vector<unsigned>{1, 0xe9, 0xea}));        // left: louder, right: quieter
+    assert((usages(buttonsDescriptorWithPower, sizeof(buttonsDescriptorWithPower)) == std::vector<unsigned>{1, 0xe9, 0xea, 0x30}));
     puts("PASS the buttons: only read, one press for a press, no other pin ever counts, nothing stuck, the power button counted and kept back");
 }

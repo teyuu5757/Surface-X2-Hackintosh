@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "VideoPower.h"
+#include "VideoRoom.h"
 #include "VideoStart.h"
 #include "../../third_party/snapdragon-hackintosh/stage1-kc/native-video/X1EVpu33Hfi.h"
 
@@ -29,21 +30,20 @@ using Board = surface9::VideoBoard;
 using Power = surface9::VideoPower<Board>;
 using Start = surface9::VideoStart<Board>;
 
-// Where the sessions' buffers lie for the unit, as upstream has it: all above 0x25800000, below 0xe0000000.
+// Where the encoder's buffers lie for the unit, as upstream has it. The films to decode share what is left, each by its size (VideoRoom.h).
 static constexpr uint32_t kMaxSessions    = 4u;
-static constexpr uint32_t kMaxDecSessions = 2u;
+static constexpr uint32_t kMaxDecSessions = surface9::FilmRooms::most;
 static constexpr uint32_t kNonPixSlotBase = 0x81000000u; /* [0x80000000..0x80400000) UC region */
 static constexpr uint32_t kNonPixSlotSpan = 0x06000000u; /* 96 MiB x 4 = 384 MiB (covers 4K AVC 84 MiB & HEVC 70 MiB) */
-static constexpr uint32_t kPixSlotBase    = 0x99000000u; /* [0x99000000..0xAA000000) 4x68 MiB pixel slots (covers 4K 60 MiB) */
-static constexpr uint32_t kPixSlotSpan    = 0x04400000u; /* 68 MiB per encoder slot */
-static constexpr uint32_t kDecSlotBase[kMaxDecSessions] = { 0x40000000u, 0xAA000000u };
-static constexpr uint32_t kDecSlotEnd[kMaxDecSessions]  = { 0x7E000000u, 0xE0000000u }; /* 992 MiB + 864 MiB */
+static constexpr uint32_t kPixSlotBase    = 0x99000000u; /* [0x99000000..0xAD000000) of the pictures: 4x80 MiB, with VPSS, which is one of them */
+static constexpr uint32_t kPixSlotSpan    = 0x05000000u;
 static_assert(X1E_VPU33_IOVA_WIN_BASE == 0x40000000u && X1E_VPU33_IOVA_WIN_END == 0xE0000000u);
-static_assert(kDecSlotEnd[0] <= X1E_VPU33_UC_IOVA_BASE);
+static_assert(surface9::FilmRooms::others[0].from == Start::Table::first && surface9::FilmRooms::others[0].to <= X1E_VPU33_UC_IOVA_BASE);
+static_assert(surface9::FilmRooms::pictureRooms[0].from == Start::Table::first && surface9::FilmRooms::pictureRooms[0].to <= kPixSlotBase);
 static_assert(X1E_VPU33_UC_IOVA_BASE + X1E_HFI_UC_REGION_BYTES <= kNonPixSlotBase);
-static_assert(kNonPixSlotBase + kMaxSessions * kNonPixSlotSpan <= kPixSlotBase);
-static_assert(kPixSlotBase + kMaxSessions * kPixSlotSpan <= kDecSlotBase[1]);
-static_assert(kDecSlotEnd[1] <= X1E_VPU33_IOVA_WIN_END);
+static_assert(kNonPixSlotBase + kMaxSessions * kNonPixSlotSpan <= surface9::FilmRooms::others[1].from);
+static_assert(kPixSlotBase + kMaxSessions * kPixSlotSpan <= surface9::FilmRooms::pictureRooms[1].from);
+static_assert(surface9::FilmRooms::others[1].to <= X1E_VPU33_IOVA_WIN_END && surface9::FilmRooms::pictureRooms[1].to <= X1E_VPU33_IOVA_WIN_END);
 
 /* The unit's registers under the names that the parts below use. */
 struct Unit {
@@ -57,8 +57,16 @@ struct DmaBuf {
     uint32_t                  iova  = 0;
     uint32_t                  bytes = 0;
     bool                      prepared = false;
+    Start::Table             *table = nullptr;      /* where the unit finds it; from the first page on that was entered */
 
+    /* First the unit may no longer find it, and only then somebody else gets the memory. Upstream leaves the entries until another buffer needs them. But
+     * until then whatever the unit still does there would go into memory of the system. An SMMU that does not answer keeps the pages from being used. */
     void release() {
+        if (table) {
+            for (uint32_t off = 0; off < bytes; off += 4096u) (void)table->put(iova + off, 0, false);
+            if (!table->forget()) { desc = nullptr; prepared = false; IOLog("[video] %u KiB at %#x are lost\n", bytes >> 10, iova); }
+            table = nullptr;
+        }
         if (desc) {
             if (prepared) {
                 desc->complete(kIODirectionInOut);
@@ -145,6 +153,9 @@ struct EngineState {
     bool     ucMapped  = false;
     bool     sysReady  = false;
     bool     encoderGood = false;   /* until its self-test says so nobody encodes with it */
+    /* A bit for each of the two built-in films whose picture was right without the processor's caches being emptied first: 3 = the unit keeps them right by
+     * itself, as Linux says of this chip, and nothing is lost on it for each picture shown. */
+    unsigned coherent = 0;
     uint32_t hdrId     = 1u;
     uint32_t pktId     = 1u;
     uint32_t nextSid   = 0x100u;
@@ -163,7 +174,7 @@ struct EngineState {
     EncSession sess[kMaxSessions]{};
 
     /* Per-session HFI RX mailboxes (prevents dropping packets across concurrent enc/dec) */
-    static constexpr uint32_t kMaxMailboxes = 8u;
+    static constexpr uint32_t kMaxMailboxes = 1u + kMaxSessions + kMaxDecSessions;
     static constexpr uint32_t kMboxCap      = 24u;
     struct HfiMailbox {
         bool     inUse = false;
@@ -243,33 +254,43 @@ static void setFail(int32_t st, int32_t err, const char *msg)
 /* =========================================================================
  * 1. The unit's memory
  * ========================================================================= */
-static bool smmuMapPage(uint32_t iova, uint64_t pa) { return gVpu.start.table && gVpu.start.table->put(iova, pa); }
+/* Who uses a buffer. The kernel of this machine has little room for addresses: with all buffers in its heap no film was opened any more after about
+ * 690 MB, however much memory was free (27.3-0.3.5, measured). So what only the unit reads and writes has no address here at all, and what the processor
+ * copies to or from is mapped in the 1.5 GB that the kernel keeps for that. */
+enum class Used { ByUnit, ByBoth, ByAll };     /* ByAll: the queues, which stay for good, in the kernel's heap */
+/* By which streams the unit reaches it: pictures have their own (VideoRoom.h). */
+enum class Side { Others, Pictures };
 
-static bool allocAndMapDma(DmaBuf &buf, uint32_t iovaBase, uint32_t bytes)
+static bool allocAndMapDma(DmaBuf &buf, uint32_t iovaBase, uint32_t bytes, Used used, Side side)
 {
     buf.release();
+    Start::Table *const table = side == Side::Pictures ? gVpu.start.pictures : gVpu.start.table;
+    if (!table) return false;
     bytes = (bytes + 4095u) & ~4095u;
-    if (bytes <= (4u * 1024u * 1024u)) {
-        buf.desc = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-            kernel_task,
-            static_cast<IOOptionBits>(kIODirectionInOut) | kIOMemoryPhysicallyContiguous,
-            bytes, 0x0000000FFFFFF000ULL);
-    }
-    if (!buf.desc) {
-        buf.desc = IOBufferMemoryDescriptor::inTaskWithOptions(
-            kernel_task, static_cast<IOOptionBits>(kIODirectionInOut), bytes, 4096u);
-    }
+    /* Any pages will do, since the unit's table names each of them. Upstream wants up to 4 MiB in one piece. When memory is in small pieces, the kernel then
+     * goes through all of it and moves pages that programs use, half a second for each buffer (27.3-0.3.4, measured: eight films stood still for good). */
+    buf.desc = IOBufferMemoryDescriptor::inTaskWithOptions(
+        used == Used::ByUnit ? nullptr : kernel_task,
+        static_cast<IOOptionBits>(kIODirectionInOut) | (used == Used::ByAll ? 0u : static_cast<IOOptionBits>(kIOMemoryPageable)), bytes, 4096u);
+    if (!buf.desc && used == Used::ByBoth) /* others have filled the 1.5 GB */
+        buf.desc = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut), bytes, 4096u);
     if (!buf.desc) return false;
     if (buf.desc->prepare(kIODirectionInOut) != kIOReturnSuccess) {
         buf.release();
         return false;
     }
     buf.prepared = true;
-    buf.va = static_cast<uint8_t *>(buf.desc->getBytesNoCopy());
-    if (!buf.va) { buf.release(); return false; }
-    memset(buf.va, 0, bytes);
-    cacheCleanRange(buf.va, bytes);
+    if (used != Used::ByUnit) {
+        buf.va = static_cast<uint8_t *>(buf.desc->getBytesNoCopy());
+        if (!buf.va) { buf.release(); return false; }
+        memset(buf.va, 0, bytes);
+        cacheCleanRange(buf.va, bytes);
+    }
+    /* What the unit alone uses comes from the kernel as zeros, and the unit sees the processor's caches (glymur.dtsi: dma-coherent). */
 
+    buf.iova  = iovaBase;
+    buf.bytes = bytes;
+    buf.table = table;
     uint32_t off = 0;
     while (off < bytes) {
         IOByteCount segLen = 0;
@@ -281,7 +302,7 @@ static bool allocAndMapDma(DmaBuf &buf, uint32_t iovaBase, uint32_t bytes)
         }
         uint32_t mapped = 0;
         while (mapped < segLen && off < bytes) {
-            if (!smmuMapPage(iovaBase + off, pa + mapped)) {
+            if (!table->put(iovaBase + off, pa + mapped)) {
                 buf.release();
                 return false;
             }
@@ -290,10 +311,7 @@ static bool allocAndMapDma(DmaBuf &buf, uint32_t iovaBase, uint32_t bytes)
         }
     }
 
-    if (!gVpu.start.table->forget()) { buf.release(); return false; }
-
-    buf.iova  = iovaBase;
-    buf.bytes = bytes;
+    if (!table->forget()) { buf.release(); return false; }
     return true;
 }
 
@@ -309,7 +327,7 @@ static int allocAndInitUcRegionLocked()
     }
 
     /* Map the entire 4 MiB UC Region contiguously in IOVA [0x80000000 .. 0x80400000) with zero holes */
-    if (!allocAndMapDma(gVpu.queueBuf, X1E_VPU33_UC_IOVA_BASE, X1E_HFI_UC_REGION_BYTES)) {
+    if (!allocAndMapDma(gVpu.queueBuf, X1E_VPU33_UC_IOVA_BASE, X1E_HFI_UC_REGION_BYTES, Used::ByAll, Side::Others)) {
         setFail(20, -12, "HFI UC region 4MiB DMA map failed");
         return -12;
     }
@@ -754,20 +772,19 @@ static int openSessionLocked(uint32_t width, uint32_t height, uint32_t fps,
     if (gVpu.nextSid == 0u) gVpu.nextSid = 0x100u;
 
     x1e_hfi_calc_enc_buf_sizes(width, height, isHevc, X1E_VPU33_NUM_VPP_PIPE, &s.sz);
-    if (static_cast<uint64_t>(s.sz.arp_bytes) + s.sz.vpss_bytes + s.sz.bin_bytes + s.sz.comv_bytes +
+    if (static_cast<uint64_t>(s.sz.arp_bytes) + s.sz.bin_bytes + s.sz.comv_bytes +
         s.sz.non_comv_bytes + s.sz.line_bytes +
         static_cast<uint64_t>(EncSession::kNumBitstreams) * s.sz.bitstream_bytes > kNonPixSlotSpan ||
-        static_cast<uint64_t>(s.sz.dpb_bytes) + s.sz.raw_bytes > kPixSlotSpan) return -28;
+        static_cast<uint64_t>(s.sz.dpb_bytes) + s.sz.raw_bytes + s.sz.vpss_bytes > kPixSlotSpan) return -28;
 
     /* Allocate & map Non-Pixel buffers within this slot's 112 MiB Non-Pixel window */
     uint32_t npCur = kNonPixSlotBase + slot * kNonPixSlotSpan;
-    auto mapNp = [&](DmaBuf &b, uint32_t sz) -> bool {
-        if (!allocAndMapDma(b, npCur, sz)) return false;
+    auto mapNp = [&](DmaBuf &b, uint32_t sz, Used used = Used::ByUnit) -> bool {
+        if (!allocAndMapDma(b, npCur, sz, used, Side::Others)) return false;
         npCur += (sz + 4095u) & ~4095u;
         return true;
     };
     if (!mapNp(s.arp,       s.sz.arp_bytes) ||
-        (s.sz.vpss_bytes > 0u && !mapNp(s.vpss, s.sz.vpss_bytes)) ||
         !mapNp(s.bin,       s.sz.bin_bytes) ||
         !mapNp(s.comv,      s.sz.comv_bytes) ||
         !mapNp(s.nonComv,   s.sz.non_comv_bytes) ||
@@ -776,20 +793,21 @@ static int openSessionLocked(uint32_t width, uint32_t height, uint32_t fps,
         return -12;
     }
     for (uint32_t i = 0; i < EncSession::kNumBitstreams; ++i) {
-        if (!mapNp(s.bitstream[i], s.sz.bitstream_bytes)) {
+        if (!mapNp(s.bitstream[i], s.sz.bitstream_bytes, Used::ByBoth)) {
             s.freeBuffers();
             return -12;
         }
     }
 
     uint32_t pxCur = kPixSlotBase + slot * kPixSlotSpan;
-    auto mapPx = [&](DmaBuf &b, uint32_t sz) -> bool {
-        if (!allocAndMapDma(b, pxCur, sz)) return false;
+    auto mapPx = [&](DmaBuf &b, uint32_t sz, Used used) -> bool {
+        if (!allocAndMapDma(b, pxCur, sz, used, Side::Pictures)) return false;
         pxCur += (sz + 4095u) & ~4095u;
         return true;
     };
-    if (!mapPx(s.dpb[0], s.sz.dpb_bytes) ||
-        !mapPx(s.raw,    s.sz.raw_bytes)) {
+    if (!mapPx(s.dpb[0], s.sz.dpb_bytes, Used::ByUnit) ||
+        (s.sz.vpss_bytes > 0u && !mapPx(s.vpss, s.sz.vpss_bytes, Used::ByUnit)) ||
+        !mapPx(s.raw,    s.sz.raw_bytes, Used::ByBoth)) {
         s.freeBuffers();
         return -12;
     }
@@ -1241,7 +1259,7 @@ static inline void initLock()
 
 } /* namespace x1e_vpu33 */
 
-#include "../../third_party/snapdragon-hackintosh/stage1-kc/native-video/X1EVpu33Decoder.h"
+#include "X1EVpu33Decoder.h"        // upstream's with patches/, from the folder of the build (kernel/collection.py, tests/video/test_video.py)
 
 namespace x1e_vpu33 {
 
@@ -1273,22 +1291,25 @@ static int resetVpuHardwareLocked(bool force)
         }
     }
 
+    /* Not as upstream, which gave the sessions' memory back first: the unit writes until it is off, and what it wrote then went into memory that already
+     * belonged to somebody else. If it does not go off, it keeps the memory. */
+    const bool off = restLocked();
     for (uint32_t i = 0; i < kMaxSessions; ++i) {
         EncSession &es = gVpu.sess[i];
         vpuSyncBwFloor(es.bwVoted, false);
-        es.freeBuffers();
+        es.quarantined = !off && (es.active || es.quarantined);
+        if (!es.quarantined) es.freeBuffers();
         es.active = false;
-        es.quarantined = false;
         es.inFlight = false;
     }
     for (uint32_t i = 0; i < kMaxDecSessions; ++i) {
         if (!gDecSess[i]) continue;
         DecSession &ds = *gDecSess[i];
         vpuSyncBwFloor(ds.bwVoted, false);
-        ds.freeBuffers();
+        ds.quarantined = !off && (ds.active || ds.quarantined);
+        if (!ds.quarantined) ds.freeBuffers();
         ds.active = false;
-        ds.quarantined = false;
-        ds.stage = DecStage::Closed;
+        ds.stage = ds.quarantined ? DecStage::Faulted : DecStage::Closed;
     }
     for (uint32_t i = 0; i < EngineState::kMaxMailboxes; ++i) {
         gVpu.mboxes[i].inUse = false;
@@ -1298,7 +1319,7 @@ static int resetVpuHardwareLocked(bool force)
         gVpu.mboxes[i].count = 0u;
     }
 
-    if (!restLocked()) {
+    if (!off) {
         gVpu.consecResetFail++;
         IOLog("[video] reset: the unit is not off\n");
         return -5;
@@ -1329,21 +1350,15 @@ static inline int handleSysctlCtrl(int32_t cmd)
     return 0;
 }
 
-/* Switches the unit off once nobody has had a session for SECONDS, or at once and whoever has one (END: the system stops). */
-static inline void apiRest(bool end, uint32_t seconds = 0u)
+/* Switches the unit off, whoever has a session: the system stops, or the unit does not work. Nobody starts it again. Between two films it stays on, as
+ * upstream has it. From 27.3-0.3.1 to 0.3.7 it was switched off after 20 seconds without a film and started anew for the next one, which neither upstream
+ * nor Linux does (Linux takes its power, but the firmware stays loaded), and at least twice the machine stood still in such a start and was reset. */
+static inline void apiStop()
 {
-    static uint64_t since = 0u;
     initLock();
     IOLockLock(gVpu.lock);
-    bool used = false;
-    for (uint32_t i = 0; i < kMaxSessions; ++i) used |= gVpu.sess[i].active;
-    for (uint32_t i = 0; i < kMaxDecSessions; ++i) used |= gDecSess[i] && gDecSess[i]->active;
-    if (used || !since) since = nowUs();
-    if (gVpu.sysReady && (end || (!used && nowUs() - since > seconds * 1000000ULL))) {
-        if (end) gVpu.consecResetFail = 3u; /* nobody starts it again */
-        (void)restLocked();
-        since = 0u;
-    }
+    gVpu.consecResetFail = 3u;
+    if (gVpu.sysReady) (void)restLocked();
     IOLockUnlock(gVpu.lock);
 }
 /* How far it has come: 20 and more with a firmware that answers. */
@@ -1370,12 +1385,12 @@ static inline void formatStatus(char *buf, size_t cap)
     const uint64_t f = p->encFrames;
     const uint32_t avgUs = f ? static_cast<uint32_t>(p->encTotalUs / f) : 0u;
     snprintf(buf, cap,
-             "st=%d err=%d mvs0=%uMHz ctrl=%#x sysErr=%#x rst=%u fw='%s' enc=%llu avgUs=%u lastUs=%u lastSz=%u stOk=%u dec=%llu decOk=%u encOk=%u [%s]",
+             "st=%d err=%d mvs0=%uMHz ctrl=%#x sysErr=%#x rst=%u fw='%s' enc=%llu avgUs=%u lastUs=%u lastSz=%u stOk=%u dec=%llu decOk=%u encOk=%u coherent=%u [%s]",
              p->stage, p->lastErr, p->mvs0Mhz, p->ctrlStatus, p->sysErrCode,
              __atomic_load_n(&p->resetCount, __ATOMIC_RELAXED),
              p->fwVersion[0] ? p->fwVersion : "-",
              (unsigned long long)f, avgUs, p->lastEncUs, p->lastEncSz,
-             p->selfTestOk, (unsigned long long)p->decFrames, p->decSelfTestOk, p->encoderGood ? 1u : 0u,
+             p->selfTestOk, (unsigned long long)p->decFrames, p->decSelfTestOk, p->encoderGood ? 1u : 0u, p->coherent == 3u,
              p->detail);
 }
 

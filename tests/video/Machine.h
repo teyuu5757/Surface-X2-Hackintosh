@@ -41,7 +41,11 @@ struct Machine {
     void alone(bool on) { assert(held != on); held = on; }
     void pause(unsigned us) { now += us; }
     void say(const char *f, ...) { char t[400]; va_list v; va_start(v, f); vsnprintf(t, sizeof t, f, v); va_end(v); said += t; }
-    volatile uint8_t *at(Place p) { assert(p == VideoRam); return ram.data(); }
+    // The firmware's place: seen by the processor only while nobody runs there.
+    bool shown = true;
+    bool show(Place p) { assert(p == VideoRam && !authenticated); return shown = broken != "show"; }
+    void hide(Place p) { assert(p == VideoRam); shown = false; }
+    volatile uint8_t *at(Place p) { assert(p == VideoRam && shown); return ram.data(); }
     static uint64_t address(Place p) { assert(p == VideoRam); return ramAt; }
     static uint64_t bytes(Place p) { assert(p == VideoRam); return 0xc00000; }
     uint64_t size() { return file.size(); }
@@ -60,7 +64,7 @@ struct Machine {
     uint8_t *physical(uint64_t a)
     {
         if (a >= ramAt && a < ramAt + ram.size()) return ram.data() + (a - ramAt);
-        if (a >= heapAt && a < heapAt + heapBytes) return heap + (a - heapAt);
+        if (a >= heapAt && a < heapAt + heapBytes) return heap + ((a - heapAt) ^ 4096);        // no two pages in a row, as engine.cpp gives them
         assert(a >= poolAt && a < poolAt + sizeof pool);
         return pool + (a - poolAt);
     }
@@ -218,7 +222,7 @@ struct Machine {
         case 7: return {0, broken != "known", 0, 0};
         case 1: assert(kinds == 0x82 && b >= poolAt && !memcmp(physical(b), "\x7f" "ELF", 4)); initialized = broken != "header"; return {initialized ? 0 : -1, 0, 0, 0};
         case 2: assert(initialized && b == ramAt && c <= ram.size()); placed = broken != "place"; return {0, placed ? 0ull : 5ull, 0, 0};
-        case 5: assert(initialized && codecUp() && firmwareSeen() && !reg[Video][0xb0088] && (reg[Video][0xb0010] & 12) == 12); authenticated = broken != "start"; return {authenticated ? 0 : -1, 0, 0, 0};
+        case 5: assert(!shown && initialized && codecUp() && firmwareSeen() && !reg[Video][0xb0088] && (reg[Video][0xb0010] & 12) == 12); authenticated = broken != "start"; return {authenticated ? 0 : -1, 0, 0, 0};
         case 6: assert(initialized); initialized = authenticated = placed = booted = false; parts = asked = 0; return {0, 0, 0, 0};
         }
         assert(!"an unknown call");
@@ -241,7 +245,7 @@ struct Machine {
         if (broken == "silent") return;
         const uint32_t at = v[0xa0064], n = v[0xa0068];
         bool good = authenticated && parts == 3 && at >= 0x25800000 && !(at & 0xfffff) && n && !(n & 0xfffff) && v[0xa0054] == at && v[0xa0050] == 1 && v[0xa0058] == 0;
-        for (uint32_t o = 0; good && o < n; o += 4096) good = walk(0x1940, at + o) && walk(0x1944, at + o) && walk(0x19e0, at + o) && walk(0x1943, at + o);
+        for (uint32_t o = 0; good && o < n; o += 4096) good = walk(0x1940, at + o) && walk(0x1944, at + o) && walk(0x19e0, at + o);
         if (good) good = (v[0xa005c] & 3) == 1 && walk(0x1940, v[0xa005c] & ~3u);
         booted = good;
         v[0xa004c] = good ? 1 : 4;

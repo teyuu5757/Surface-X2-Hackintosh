@@ -166,7 +166,8 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("platform", "HardBoard.h SecureCall.h DataFile.h PowerVote.h smmu/AppsStream.h")
         add("drivers/audio", "SurfaceAudio.cpp CacheShare.h SoundEngine.h SoundRing.h AudioAbi.h AdspStart.h AdspLink.h Codec.h Codec.cpp CodecRegisters.h SurfaceReach.h SurfaceReach.c")
         add("drivers/camera", "SurfaceCamera.cpp CameraAbi.h CameraTake.h CameraPath.h CameraBoard.h")
-        add("drivers/video", "SurfaceVideo.cpp VideoEngine.h VideoPower.h VideoStart.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch")
+        add("drivers/video", "SurfaceVideo.cpp HeldSurfaces.h PictureCopy.h VideoEngine.h VideoPower.h VideoRoom.h VideoStart.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch "
+            "patches/0002-x1evpu33decoder-sixteen-films.patch patches/0003-x1evideoparavirt-wide-films-and-a-full-queue.patch")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-video", "X1EVpu33Hfi.c X1EVpu33Hfi.h X1EVpu33Decoder.h X1EVpu33DecFixture.h X1EVideoParavirt.h X1EVideoParavirtAbi.h")
         add("drivers/sensors", "SensorHost.h SensorFiles.h LightSensor.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomMdt.c QcomMdt.h QcomSmem.c QcomSmem.h QcomSmp2p.c QcomSmp2p.h QcomGlink.c QcomGlink.h "
@@ -297,8 +298,8 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
         cmd.extend(["-I", str(ROOT / "drivers/touch/i2c-hid/include"),
                     "-isystem", str(WORK / "headers")])
     if unit == "SurfaceVideo":
-        # The bridge to VideoToolbox is upstream's with our patches; the copy is only for this build.
-        for name in ("X1EVideoParavirt.h", "X1EVideoParavirtAbi.h"):
+        # The bridge to VideoToolbox and the decoder are upstream's with our patches; the copies are only for this build.
+        for name in ("X1EVideoParavirt.h", "X1EVideoParavirtAbi.h", "X1EVpu33Decoder.h", "X1EVpu33DecFixture.h"):
             (path / name).write_bytes((ROOT / UPSTREAM / "native-video" / name).read_bytes())
         for change in sorted((ROOT / "drivers/video/patches").glob("*.patch")):
             sp.run(["patch", "-s", "-F", "0", "-p1", "-d", str(path), "-i", str(change)], check=True)

@@ -18,9 +18,10 @@ typedef uint64_t mach_vm_address_t;
 typedef int IOReturn;
 typedef uint32_t IODirection;
 enum : int { kIOReturnSuccess = 0 };
-enum : uint32_t { kIODirectionIn = 1, kIODirectionOut = 2, kIODirectionInOut = 3, kIOMemoryPhysicallyContiguous = 0x10, kIOMemoryMapperNone = 0x800 };
+enum : uint32_t { kIODirectionIn = 1, kIODirectionOut = 2, kIODirectionInOut = 3, kIOMemoryPhysicallyContiguous = 0x10, kIOMemoryPageable = 0x400, kIOMemoryMapperNone = 0x800 };
 struct task;
-static task *const kernel_task = nullptr;
+struct task { int x; };
+inline task theKernel{}, *kernel_task = &theKernel;
 extern unsigned outstanding;            // pieces of IOMalloc that nobody has given back
 extern void (*logged)(const char *);
 extern void (*passing)(unsigned us);    // time goes by: the unit's side does something
