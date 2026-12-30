@@ -74,7 +74,9 @@ def outside(disk, first, end):
 
 
 def main(qemu):
-    container, = subprocess.run(["docker", "ps", "--filter", "name=surface-k27", "--format", "{{.Names}}"], check=True, capture_output=True, text=True).stdout.split()
+    own = HERE.parents[1] / "build/container"              # of this worktree alone (scripts/release/env.sh)
+    name = f"name=^{own.read_text().strip()}$" if own.exists() else "name=surface-k27"
+    container, = subprocess.run(["docker", "ps", "--filter", name, "--format", "{{.Names}}"], check=True, capture_output=True, text=True).stdout.split()
     with tempfile.TemporaryDirectory() as work:
         work = Path(work)
         subprocess.run(["xcrun", "clang++", *FLAGS, "-c", str(HERE / "nvme_qemu.cpp"), "-o", str(work / "t.o")], check=True)

@@ -430,8 +430,12 @@ def rings():
 
 
 def container():
-    name = ask('docker', 'ps', '--filter', 'name=surface-k27', '--format', '{{.Names}}')
-    if not name.startswith('surface-k27-2076-') or '\n' in name:
+    own = ROOT / 'build/container'                         # of this worktree alone (scripts/release/env.sh)
+    wanted = own.read_text().strip() if own.exists() else None
+    name = ask('docker', 'ps', '--filter', f'name=^{wanted}$' if own.exists() else 'name=surface-k27', '--format', '{{.Names}}')
+    if own.exists() and (not wanted or name != wanted):
+        sys.exit(f'the container {wanted} of build/container is not running')
+    if not own.exists() and (not name.startswith('surface-k27-2076-') or '\n' in name):
         sys.exit('the container of kernel/prepare-linux.py is not running')
     inside = lambda *args, **kwargs: run('docker', 'exec', '-i', '-w', '/project', '-e', 'X1E_KC_PROFILE=26C60', name, 'bash', '-c',
                                          'export PATH=/usr/lib/llvm-21/bin:$PATH; exec "$@"', '--', *args, **kwargs)
