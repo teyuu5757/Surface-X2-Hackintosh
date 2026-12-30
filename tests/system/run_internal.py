@@ -18,6 +18,8 @@
                                               switches the machine off; then the file system is checked and the file is looked at
   run_internal.py off WORK HOW                27.3-0.1.7: what is on that disk starts and ends itself. HOW: halt (the machine's firmware has to do it),
                                               restart (the old way), fault and return (the firmware's call crashes, or comes back: off all the same).
+                                              empty: the kernel ends the system by itself, as with an empty battery (platform/EndNow.h), while a
+                                              program still writes; then the file system has to be clean.
                                               Works on a copy of the disk with the present start files
 
 "Windows" is a small program in the places where Windows has its boot manager. kernel, loader: scripts/release/virt.sh."""
@@ -645,8 +647,8 @@ class Off:
         print(f"  {self.how}: off with stage {stage}, processors {len(near)} in the firmware of {len(place)}", flush=True)
         assert used and not masters(), "the disk was not told of the end"
         # Hooked, called and not back, back.
-        assert stage == {"halt": 3, "restart": 2, "fault": 4, "return": 4}[self.how]
-        assert (len(near) == 1) == (self.how == "halt")
+        assert stage == {"halt": 3, "empty": 3, "restart": 2, "fault": 4, "return": 4}[self.how]
+        assert (len(near) == 1) == (self.how in ("halt", "empty"))
         return True
 
 
@@ -662,10 +664,28 @@ def off(work, how):
         shutil.copyfile(FIRMWARE / "edk2-aarch64-vars.fd", disk / "vars.fd")
         boot_part(disk / "nvme.img", *facts["ours"][0])
         with data_volume(disk / "nvme.img") as data:
-            service(data, f"sleep 5; sync; /sbin/shutdown -{'r' if how == 'restart' else 'h'} now")
+            for name in (MARK, MARK + ".txt"):
+                (data / name).unlink(missing_ok=True)
+            service(data, f"""cd /; dd if=/dev/urandom of=/{MARK} bs=1048576 count=16
+shasum -a 256 /{MARK} >/{MARK}.txt
+/usr/sbin/sysctl debug.surface_end=1 >>/{MARK}.txt 2>&1
+while :; do date >>/{MARK}.txt; done
+""" if how == "empty" else f"sleep 5; sync; /sbin/shutdown -{'r' if how == 'restart' else 'h'} now")
         room = Path(tempfile.mkdtemp())
         with emptied(disk / "nvme.img", 2048):
             whole_system(disk, "off", False, Off(how, room, work / f"off-{how}-console.log"), 1800, more=("-no-reboot",))
+        if how == "empty":
+            # Nothing was written out by the program itself. Nothing may be lost, and nothing left half done.
+            whole = image.attach(disk / "nvme.img")
+            try:
+                for n in (5, 6):
+                    image.run("/sbin/fsck_apfs", "-n", f"/dev/r{whole}s{n}")
+            finally:
+                sp.run(["hdiutil", "detach", "/dev/" + whole], capture_output=True)
+            with data_volume(disk / "nvme.img", "readOnly") as data:
+                said = (data / f"{MARK}.txt").read_text()
+                assert hashlib.sha256((data / MARK).read_bytes()).hexdigest() in said and "surface_end" in said, "what was written last is not there: " + said[:300]
+                print(f"  the file is whole, and {len(said.splitlines()) - 2} lines were written until the program was ended", flush=True)
     finally:
         if (disk / "off.log").exists():
             shutil.copyfile(disk / "off.log", work / f"off-{how}.log")

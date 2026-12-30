@@ -131,6 +131,9 @@ FIELDS = {
     "touch": "stage clocks fw cfg scl pads gpio result state failure dlen maxin reports errors nacks",
     "input": "contacts lifts sent refused lost zones turns target applied",
     "temp": "scan mask channel raw decic error",
+    "tempname": "channel error n0 n1 n2 n3 n4",
+    "charger": "n at ac adapter step after state pct ma",
+    "empty": "at pct limit begun",
     "radio": "known levels",
     "wifi": "stage gdsc clocks lnk mapped match cmd pm",
     "bt": "stage wrap fw busy pins div cfg dfs tx rx result hci status txerr rxerr",
@@ -143,7 +146,7 @@ HEX = set(("token attrs cmderr last scanerr window fault files mmu mhi boot base
            "items rom patch bid before raised board pci fabric clocks caps mode intr scl pads gpio zones mask known levels gdsc lnk cmd "
            "acpi wrap fw busy pins cfg dfs version txerr rxerr proof reject flags lines general rid portid portcmd votes caplo caphi cc csts "
            "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 awake orders powerkind upkind upmode powerbits upbits "
-           "unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover").split())
+           "unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover n0 n1 n2 n3 n4").split())
 RAM_REASONS = ("none", "outside-ram", "kernel-overlap", "pool-overlap", "outside-efi-ranges",
                "descriptor-unavailable", "mapping-failed", "final-map-gap", "ineligible-final-type",
                "efi-owner-changed", "read-protected", "permission-unknown", "write-to-read-only",
@@ -167,6 +170,8 @@ SCMI = ("fine", "busy", "silent", "broken", "short", "odd", "denied", *[None]*9,
 POWER_WHY = ("read", "another-arbiter", "no-peripherals", None, None, None, *[None]*10, "last-start-ended-here", "no-note", "no-map")
 # platform/sam/Sam.h, Error and Fan
 SAM_WHY = ("fine", "not-sent", "no-answer", "refused", "bad-size", "bad-version", "absent", "bad-info", "bad-adapter", "bad-capacity", "bad-state", "unstable", "not-received")
+# drivers/battery/Charge.h
+CHARGER_STEP = ("seen", "charging", "not-charging")
 CLOCK_STATE = ("not-asked", "set", "kept", "no-answer", "implausible")
 FAN_PROFILE = ("none", "quiet", "balanced", "better", "best")
 # platform/PmicRead.h and drivers/buttons/SurfaceButtons.cpp
@@ -498,6 +503,18 @@ def decode(message):
         row.update(reason=SAM_WHY[row["why"]], turning=bool(row["rpm"]) and not row["why"], profile=FAN_PROFILE[row["given"]],
                    sam_profile={0: "none", 1: "balanced", 2: "quiet", 3: "better", 4: "best", 255: "unknown"}.get(row["reported"], str(row["reported"])),
                    refused=[name for name, e in zip(("thermal", "fan"), orders) if e])
+    elif tag == "tempname":
+        text = b"".join(row[f"n{i}"].to_bytes(4, "little") for i in range(5)).rstrip(b"\0")
+        if not 1 <= row["channel"] <= 16 or row["error"] >= len(SAM_WHY) or len(text) > 18 or any(not 32 < c < 127 for c in text):
+            return None
+        row.update(reason=SAM_WHY[row["error"]], name=text.decode())
+    elif tag == "charger":
+        if not row["n"] or row["ac"] > 1 or bool(row["adapter"]) != bool(row["ac"]) or row["step"] >= len(CHARGER_STEP) or row["state"] > 15 or row["pct"] > 100:
+            return None
+        row["what"] = CHARGER_STEP[row["step"]] if row["ac"] else "gone"
+    elif tag == "empty":
+        if max(row["pct"], row["limit"]) > 100 or row["pct"] > row["limit"] or row["begun"] > 1:
+            return None
     elif tag == "buttons":
         if row["why"] >= len(BUTTONS_WHY) or not BUTTONS_WHY[row["why"]] or row["given"] > 1 or row["refused"] > row["sent"]:
             return None
@@ -804,7 +821,7 @@ def decode(message):
     if tag == "power":
         if (not row["n"] or not 0 < row["full"] < 0xffffffff or row["rem"] > row["full"] or
                 row["pct"] != (row["rem"] * 100 + row["full"] // 2) // row["full"] or
-                row["state"] > 7 or row["state"] & 3 == 3 or
+                row["state"] > 15 or row["state"] & 3 == 3 or
                 any(row[k] > 1 for k in ("ac", "unit", "validma", "published")) or
                 row["changes"] >= row["n"] or row["history"] > 7 or row["history"] & 1 != row["ac"]):
             return None
@@ -846,6 +863,10 @@ def summaries(rows):
                         t["failed"].pop(key, None)
         elif tag == "diskpart":
             record.setdefault("partitions",[]).append(values)
+        elif tag == "charger":
+            record.setdefault("charger", []).append(values)
+        elif tag == "tempname":
+            record.setdefault("sensor_names", {})[str(values["channel"])] = values["name"] or None
         elif tag in FIELDS and tag not in ("power", "uart", "probe", "link"):
             record[tag] = values
         elif tag == "power":

@@ -32,13 +32,37 @@ class Host(unittest.TestCase):
     def test_transport_and_resource_guards(self):
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work) / "test"
-            for name in ("acpi.c", "tablet_acpi.c", "../wifi/wifi_boot.c", "wifi_reserve.c", "uart_aml.c", "uart.cpp", "votes.cpp", "logstore.cpp", "sam.cpp", "poweroff.cpp", "tablet.cpp", "../wifi/wifi_smmu.cpp", "../wifi/wifi_mhi.cpp"):
+            for name in ("acpi.c", "tablet_acpi.c", "../wifi/wifi_boot.c", "wifi_reserve.c", "uart_aml.c", "uart.cpp", "votes.cpp", "logstore.cpp", "sam.cpp", "charge.cpp", "poweroff.cpp", "tablet.cpp", "../wifi/wifi_smmu.cpp", "../wifi/wifi_mhi.cpp"):
                 with self.subTest(source=name):
                     cmd = ["clang", "-std=c11"] if name.endswith(".c") else ["clang++", "-std=c++17"]
                     subprocess.run([*cmd, "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                                     "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                     HERE / name, "-o", exe], check=True)
                     subprocess.run([exe], timeout=15, check=True)
+
+    def test_battery_lines(self):
+        def said(line):
+            row = report.decode("Surface M61 " + line)
+            return row and row[1]
+        seen = "charger n=3 at=61250 ac=1 adapter=1 step=0 after=0 state=1 pct=57 ma=-910"
+        self.assertEqual((said(seen)["what"], said(seen)["ma"]), ("seen", -910))
+        self.assertEqual(said("charger n=3 at=64250 ac=1 adapter=2 step=1 after=3000 state=2 pct=57 ma=2100")["what"], "charging")
+        self.assertEqual(said("charger n=4 at=99000 ac=0 adapter=0 step=0 after=0 state=1 pct=58 ma=-900")["what"], "gone")
+        for bad in (("adapter=1", "adapter=0"), ("step=0", "step=3"), ("n=3", "n=0"), ("pct=57", "pct=101"), ("state=1", "state=16")):
+            self.assertIsNone(said(seen.replace(*bad)), bad)
+        words = [int.from_bytes(b"V_Batt1".ljust(20, b"\0")[i:i + 4], "little") for i in range(0, 20, 4)]
+        name = "tempname channel=9 error=0 " + " ".join(f"n{i}={w:x}" for i, w in enumerate(words))
+        self.assertEqual(said(name)["name"], "V_Batt1")
+        self.assertEqual(said("tempname channel=4 error=3 n0=0 n1=0 n2=0 n3=0 n4=0")["reason"], "refused")
+        for bad in (("channel=9", "channel=17"), ("n4=0", "n4=41414141"), (f"n0={words[0]:x}", "n0=20202020")):
+            self.assertIsNone(said(name.replace(*bad)), bad)
+        self.assertEqual(said("empty at=900000 pct=2 limit=2 begun=1")["pct"], 2)
+        self.assertIsNone(said("empty at=900000 pct=3 limit=2 begun=1"))
+        # Charging that is limited on purpose is a state (ACPI, bit 3).
+        self.assertFalse(said(POWER.replace("state=0", "state=8"))["charging"])
+        self.assertIsNone(said(POWER.replace("state=0", "state=16")))
+        a, = report.summaries(session(UART, PROBE, LINK, POWER, seen, name))
+        self.assertEqual((a["charger"][0]["what"], a["sensor_names"]), ("seen", {"9": "V_Batt1"}))
 
     def test_timeline(self):
         names = report.FIELDS["timeline"].split()

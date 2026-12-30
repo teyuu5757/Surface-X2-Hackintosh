@@ -15,6 +15,21 @@
 #include <pexpert/pexpert.h>
 #include "Evidence.h"
 #include "handoff/PowerOff.h"
+#if M5_PORT == 2
+#include <sys/errno.h>
+#include <sys/sysctl.h>
+#include "EndNow.h"
+
+// In the emulator only: root writes debug.surface_end=1, and the system ends as with an empty battery (tests/system/run_internal.py off WORK empty).
+static int endSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    int wanted = 0, err = SYSCTL_OUT(req, &wanted, sizeof(wanted));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    return wanted == 1 && surface6::endNow() ? 0 : EINVAL;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_end, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, endSwitch, "I", "Ends the system");
+#endif
 
 extern "C" __attribute__((noreturn)) void surface_off_enter(uint64_t root, uint64_t tcr, uint64_t sctlr, uint64_t reset, void *stack, uint64_t record);
 static_assert(offsetof(X2OffRecord, stage) == 40);
@@ -152,6 +167,9 @@ bool SurfaceOff::start(IOService *provider)
     why = prepare();
     setProperty("Why", why, 32);
     IOLog("Surface off: why=%u regions=%u pages=%u\n", why, why && why < Attributes ? 0 : record->regions, why && why < Attributes ? 0 : record->used);
+#if M5_PORT == 2
+    sysctl_register_oid(&sysctl__debug_surface_end);
+#endif
     return surface6::launch<SurfaceOff, &SurfaceOff::tell>(this);
 }
 
