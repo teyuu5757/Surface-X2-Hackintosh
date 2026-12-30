@@ -39,7 +39,7 @@ The system recognises the neural engine, and Live Text works.
 - [measured] Live Text gave the same text, letter for letter, eight times in a row. Before the NPU has started the CPU calculates, and recognising takes about 1–1.5 s.
 - [measured] Ten pictures and eight kinds of recognition compared with the neural engine of an M4 Mac: the confidence of the main classes differs by 0.006 at most, and the subjects that are cut out are the same.
 - [measured] Of 14 pictures of signs the Surface missed the large headline in 4; the Mac missed or misread it in 2. With the CPU in the NPU's place the results were the same letter for letter, so the NPU is not wrong. Apple's machines scale pictures with hardware that we do not have, which may be the reason; that is not proven.
-- [measured] The two services take 62 MB together when idle, and no CPU time. Right after recognising it can be several hundred MB, which are given back after about half a minute.
+- [measured] The two services take no CPU time when idle. Right after recognising they can have 560 MB of memory. After one or two models that goes down to 62 MB within half a minute, after twenty models to 220 MB within about three.
 - [measured] Two models that describe pictures cannot be translated and are left to the system.
 - The service that analyses photos (`mediaanalysisd`) has often crashed in the CPU's calculating library before, which has nothing to do with this. It has not been seen since 0.5.1 started, but that is not long.
 
