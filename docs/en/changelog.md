@@ -10,12 +10,22 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 
 ## 27.3-0.4.3 (2026-12-31)
 
-It has not run on the Surface yet. It corrects that the NPU said nothing when a module was to be loaded, and that a program could not end.
+It corrects that the NPU said nothing when a module was to be loaded, and that a program could not end.
 
 - **Every call has the number of its thread.** The NPU has a thread of its own for each thread that calls it, and calls with the same number wait for each other there. All of them had the number 1, and the call that waits for the NPU's own wishes is always open, so all others stood behind it for ever. Linux and Guoguang's driver give the real number.
 - **Programs can end.** The system puts a lock around every program's door, and to close it all calls have to be over, which the one above never is. The lock is left out now, and the driver itself sees to it that nobody is inside.
 - Making and ending a program have numbers of their own, so that one without an answer does not hold up the next.
 - [host] The NPU of the model has threads now, and the system of the model has that lock. Both old mistakes are noticed.
+
+**Results on the Surface**
+
+- [measured] Both corrections work: the NPU asks for its files, and programs end as they should.
+- [measured] The library that is installed on the Surface still cannot load the module that calculates. This generation asks for a file in a newer way, which the library does not know. It answered "unsupported" with 5, but Qualcomm's number is `0x14`, so the NPU did not go back to the old way.
+- [measured] With `0x14` in a test build the module was loaded in 10 ms and `npu-check` passed all six steps. Products of matrices from 64×64 to 512×512 are the same as the processor's own, with 0.0156 as the largest error, at about 77–87 GFLOPS for 512×512.
+- [measured] **The matrix unit is not used.** Locking it returns 2, and step 5 was really calculated by the vector units. Those parts of upstream's speed test that need the matrix unit fail or give wrong results. Products with numbers of 4 bits (Q4_0) are wrong, too, for a reason not looked into yet.
+- Video and the other devices are not affected, and the machine did not restart by itself.
+
+**Not done yet:** `0x14` in the library that is installed, and the matrix unit.
 
 ## 27.3-0.4.2 (2026-12-31)
 
