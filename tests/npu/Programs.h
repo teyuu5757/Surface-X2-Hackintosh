@@ -150,11 +150,37 @@
         p.opened = true;
     }
 
+    // For every thread that calls the NPU has one of its own: calls with the same number of a thread come one after the other, however long the one
+    // before takes (fastrpc.c: msg->tid = current->pid). Up to 27.3-0.4.2 all calls had the number 1, and the question for the next wish, which is
+    // open all the time, held up everything else (measured).
+    using Thread = std::pair<int32_t, int32_t>;
+    std::map<Thread, uint64_t> threads;
+    std::map<Thread, std::vector<X1ECdspMsg>> later;
+    std::vector<X1ECdspMsg> ready;
     void take(const uint8_t *data, uint32_t n)
     {
         X1ECdspMsg m;
         assert(n == sizeof(m));
         memcpy(&m, data, n);
+        assert(m.tid > 0);
+        const Thread t{m.client_id, m.tid};
+        if (threads.count(t)) { later[t].push_back(m); return; }
+        threads[t] = m.ctx;
+        run(m);
+    }
+    void released(uint64_t mark)
+    {
+        for (auto i = threads.begin(); i != threads.end(); ++i) if (i->second == mark) {
+            auto &l = later[i->first];
+            if (l.empty()) { threads.erase(i); return; }
+            i->second = l.front().ctx;
+            ready.push_back(l.front());
+            l.erase(l.begin());
+            return;
+        }
+    }
+    void run(const X1ECdspMsg &m)
+    {
         // Whose function it is stands in the lowest four bits, nothing in the next four, and every call has a mark of its own.
         assert(!(m.ctx & 0xf0) && (m.ctx & 15) <= 1 && m.ctx >> 16 && (m.ctx >> 8 & 255) && m.ctx != 0xabcdabcd && marks.insert(m.ctx).second);
         if (broken == "stray") { answer(0xabcdabcd, 0); answer(m.ctx + (1u << 16), 7); }
@@ -235,6 +261,8 @@
             for (const auto &h : p->second.hanging) for (const auto &o : open(h).out) { uint8_t v = 0xee; if (o.bytes) touch(o.at, &v, 1, true); }
             if (broken == "endless") return;
             p->second.ended = true;
+            for (auto i = threads.begin(); i != threads.end();) i = i->first.first == int32_t(p->first) ? threads.erase(i) : std::next(i);
+            for (auto &[t, l] : later) if (t.first == int32_t(p->first)) l.clear();
             ++endedCount;
             answer(0xabcdabcd, 0);
             answer(m.ctx, 0);

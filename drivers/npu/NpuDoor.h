@@ -71,7 +71,9 @@ IOReturn X1ECdspNpu::newUserClient(task_t task, void *token, UInt32 type, OSDict
 bool X1ECdspUserClient::initWithTask(task_t owner, void *token, UInt32 type, OSDictionary *properties)
 {
     task = owner;
-    return IOUserClient::initWithTask(owner, token, type, properties);
+    // Not the system's lock around every call (IOUserClient.cpp): the question for the next wish stays open as long as the program runs, and to close
+    // one would have to wait for it, for ever. enter(), leave() and end() of the session see to it that nobody is inside when it goes.
+    return IOUserClient::initWithTask(owner, token, type, properties) && setProperty("IOUserClientDefaultLocking", kOSBooleanFalse);
 }
 bool X1ECdspUserClient::start(IOService *provider)
 {

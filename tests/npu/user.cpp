@@ -5,6 +5,7 @@
 //   user FOLDER      which has fastrpc_shell_unsigned_3 and libx1e_npu_skel.so in it
 #include "Run.h"
 #include <cerrno>
+#include <shared_mutex>
 #include <mach/mach.h>
 
 // ---- as much of the kernel as NpuDoor.h uses
@@ -21,6 +22,7 @@ enum : int { kIOReturnSuccess = 0, kIOReturnError = 0x2bc, kIOReturnNoMemory, kI
 #define OSSafeReleaseNULL(o) do { if (o) (o)->release(); (o) = nullptr; } while (0)
 struct OSObject { void *operator new(size_t n) { return calloc(1, n); } void operator delete(void *p) { ::free(p); } int count = 1; virtual ~OSObject() {} virtual void free() {} void release() { if (!--count) { free(); delete this; } } };
 struct OSBoolean : OSObject { bool v = true; bool isTrue() const { return v; } };
+static OSBoolean no, *const kOSBooleanFalse = &no;
 struct OSDictionary : OSObject { OSBoolean yes; std::string key; OSObject *getObject(const char *k) { return key == k ? &yes : nullptr; } };
 struct IOUserClient;
 struct IOService : OSObject {
@@ -32,6 +34,11 @@ struct IOExternalMethodDispatch;
 struct IOUserClient : IOService {
     static inline bool root = true;
     bool gone = false;
+    // The system's own lock, if a driver does not say that it wants none (IOUserClient.cpp): calls share it, and to close and to set properties one has to
+    // be alone. Whoever has a call that stays open can never be closed then (measured, 27.3-0.4.2).
+    bool locks = true;
+    std::shared_mutex lock;
+    bool setProperty(const char *key, OSObject *v) { if (!strcmp(key, "IOUserClientDefaultLocking")) locks = v != kOSBooleanFalse; return true; }
     static IOReturn clientHasPrivilege(void *, const char *) { return root ? kIOReturnSuccess : kIOReturnNotPrivileged; }
     virtual bool initWithTask(task_t, void *, UInt32, OSDictionary *) { return true; }
     virtual IOReturn clientClose() { return 0; }
@@ -73,7 +80,7 @@ int fake_close(uint32_t c)
 {
     auto *u = found(c);
     assert(u);
-    (void)u->clientClose();
+    { std::unique_lock<std::shared_mutex> l(u->lock, std::defer_lock); if (u->locks) l.lock(); (void)u->clientClose(); }
     { std::lock_guard<std::mutex> l(table); connections.erase(c); }
     std::this_thread::sleep_for(std::chrono::milliseconds(20));     // calls that are on their way out hold it for a moment
     u->release();
@@ -87,6 +94,8 @@ int fake_call(uint32_t c, uint32_t selector, const void *in, size_t inBytes, voi
     // The system hands over copies.
     std::vector<uint8_t> i(static_cast<const uint8_t *>(in), static_cast<const uint8_t *>(in) + inBytes), o(outBytes ? *outBytes : 0, 0xee);
     IOExternalMethodArguments a{inBytes ? i.data() : nullptr, uint32_t(inBytes), o.empty() ? nullptr : o.data(), uint32_t(o.size())};
+    std::shared_lock<std::shared_mutex> l(u->lock, std::defer_lock);
+    if (u->locks) l.lock();
     const int rc = u->externalMethod(selector, &a, nullptr, nullptr, nullptr);
     if (!rc && outBytes) { assert(a.structureOutputSize <= o.size()); memcpy(out, o.data(), a.structureOutputSize); *outBytes = a.structureOutputSize; }
     return rc == kIOReturnTimeout ? int(0xe00002d6) : rc;

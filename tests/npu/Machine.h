@@ -134,6 +134,8 @@ struct Machine {
     }
     void pause(unsigned us) { pass(us); std::this_thread::yield(); }
     void spin(unsigned us) { pass(us); }
+    // The number of the calling thread.
+    static int32_t thread() { static std::atomic<int32_t> next{100}; thread_local const int32_t mine = ++next; return mine; }
     uint64_t clock() { return now; }
     uint64_t synced = 0;                        // bytes
     void sync(const void *data, uint64_t bytes)
@@ -501,6 +503,8 @@ struct Machine {
         assert(qcom_glink_poll(&far) >= 0);
         if (broken == "garbage" && far.rx_data) { volatile uint32_t *q = reinterpret_cast<volatile uint32_t *>(item(480)); for (unsigned i = 0; i < 4096; ++i) q[i] = 0xffffffff; w[3] = (w[3] + 64) % 16384; }
         speak();
+        // A thread of the NPU that is free again takes what has waited for it.
+        while (!ready.empty()) { const X1ECdspMsg m = ready.front(); ready.erase(ready.begin()); run(m); }
         for (size_t i = 0; i < answers.size();) {
             if (now < answers[i].at || qcom_glink_send(&far, service, answers[i].data, 16)) { ++i; continue; }
             answers.erase(answers.begin() + long(i));
@@ -510,6 +514,6 @@ struct Machine {
     static inline const QcomGlinkClient nobody{[](void *, QcomGlinkChannel *, int) {}, [](void *, QcomGlinkChannel *, const uint8_t *, uint32_t) {}};
     struct Reply { uint8_t data[16]; uint64_t at; };
     std::vector<Reply> answers;
-    void answer(uint64_t mark, int32_t result, uint64_t after = 0) { Reply r{}; memcpy(r.data, &mark, 8); memcpy(r.data + 8, &result, 4); r.at = now + after; answers.push_back(r); }
+    void answer(uint64_t mark, int32_t result, uint64_t after = 0) { Reply r{}; memcpy(r.data, &mark, 8); memcpy(r.data + 8, &result, 4); r.at = now + after; answers.push_back(r); released(mark); }
 #include "Programs.h"
 };

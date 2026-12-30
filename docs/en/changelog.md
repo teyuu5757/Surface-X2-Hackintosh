@@ -8,9 +8,18 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.4.3 (2026-12-31)
+
+It has not run on the Surface yet. It corrects that the NPU said nothing when a module was to be loaded, and that a program could not end.
+
+- **Every call has the number of its thread.** The NPU has a thread of its own for each thread that calls it, and calls with the same number wait for each other there. All of them had the number 1, and the call that waits for the NPU's own wishes is always open, so all others stood behind it for ever. Linux and Guoguang's driver give the real number.
+- **Programs can end.** The system puts a lock around every program's door, and to close it all calls have to be over, which the one above never is. The lock is left out now, and the driver itself sees to it that nobody is inside.
+- Making and ending a program have numbers of their own, so that one without an answer does not hold up the next.
+- [host] The NPU of the model has threads now, and the system of the model has that lock. Both old mistakes are noticed.
+
 ## 27.3-0.4.2 (2026-12-31)
 
-It has not run on the Surface yet. The NPU can start, and programs can calculate on it.
+The NPU starts, and a program can be made on it, but the module that calculates cannot be loaded; see 27.3-0.4.3.
 
 - **Nothing changes in daily use yet.** This is the ground floor: the system's Core ML and Live Text are not connected, and only root's programs can use it.
 - 90 seconds after the system has started, the NPU's processor (Hexagon, CDSP) is started, connected and asked once for its abilities, and then it is open to programs. Upstream's Yoga restarted by itself three times when its NPU was started right after the desktop, for a reason that was not found, so this waits a while.
@@ -22,7 +31,14 @@ It has not run on the Surface yet. The NPU can start, and programs can calculate
 
 [host] All tests pass. The NPU of the model runs programs, asks for files, and fails at any moment.
 
-**Not known yet:** whether it starts on the Surface. The module that calculates uses a matrix instruction that Qualcomm's own library for this generation never uses, and which may not be supported.
+**Results on the Surface**
+
+- [measured] The NPU's processor starts 90 seconds after the system, is ready in less than a second and stays so; the machine did not restart by itself. It says that it is a V81 with 8 MB of fast memory.
+- [measured] A program was made on the NPU in 30 ms.
+- [measured] Loading the module that calculates got no answer for 8 seconds, `npu-check` stopped at step 1, and it could not end.
+- Sound, cameras, video, touch and rotation are not affected.
+
+**Not known yet:** the module uses a matrix instruction that Qualcomm's own library for this generation never uses, and which may not be supported.
 
 ## 27.3-0.4.1 (2026-12-31)
 

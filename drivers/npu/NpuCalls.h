@@ -30,7 +30,7 @@ struct NpuSlot {
 };
 
 // BOARD, beside what the parts below want: Gate with lock(), unlock(), wait(event, microseconds, firm) while it is held (false: the thread is to end;
-// never when FIRM), wake(event); spin(microseconds) without sleep; clock() in microseconds; sync(memory, bytes): what the caches hold of it goes out.
+// never when FIRM), wake(event); thread() the number of the calling thread, above 0; spin(microseconds) without sleep; clock() in microseconds; sync(memory, bytes): what the caches hold of it goes out.
 template<class Board> struct NpuCalls {
     using Link = NpuLink<Board>;
     static constexpr unsigned places = 64;
@@ -63,7 +63,8 @@ template<class Board> struct NpuCalls {
     // No more calls, for everybody.
     void stop() { gate.lock(); if (!broken) broken = Closed; for (auto &p : place) gate.wake(&p); gate.unlock(); }
 
-    struct Whom { uint32_t client, handle, kinds; Program program; uint32_t owner; };
+    // THREAD: 0, the one that calls; or another number, for a call that must not wait behind one of the same thread that never ends.
+    struct Whom { uint32_t client, handle, kinds; Program program; uint32_t owner; int32_t thread = 0; };
     // The call in SLOT, whose arguments are filled in and which is the caller's (take()). LIMIT in milliseconds. PATIENT: for as long as it takes,
     // and it does not turn round for it. FIRM: also in a thread that is to end. Afterwards the slot is free again, or will be when the NPU is done with it.
     // RESULT: the function's own number.
@@ -77,7 +78,9 @@ template<class Board> struct NpuCalls {
         *p = {++serial << 16 | uint64_t(p - place + 1) << 8 | w.program, &s, w.owner, 0, Waiting};
         const uint64_t mark = p->mark;
         gate.unlock();
-        int rc = x1e_cdsp_pack_invoke(s.data, s.at, s.bytes, int32_t(w.client), 1, mark, w.handle, w.kinds, s.args, &s.form, &s.message) ? int(Bad) : int(Fine);
+        // The number of the thread that calls (fastrpc.c: msg->tid). The NPU has a thread of its own for each, and calls with the same number wait for each
+        // other there: up to 27.3-0.4.2 all of them had the number 1, and the question for the next wish, which is always open, held up all others.
+        int rc = x1e_cdsp_pack_invoke(s.data, s.at, s.bytes, int32_t(w.client), w.thread ? w.thread : Board::thread(), mark, w.handle, w.kinds, s.args, &s.form, &s.message) ? int(Bad) : int(Fine);
         if (!rc) b.sync(s.data, s.form.aligned_size);
 
         const uint64_t from = b.clock(), most = uint64_t(limit) * 1000;

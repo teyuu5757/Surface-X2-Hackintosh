@@ -5,6 +5,7 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
+#include <kern/thread.h>
 #include "../../platform/DataFile.h"
 #include "../../platform/HardBoard.h"
 
@@ -31,6 +32,7 @@ struct NpuBoard : surface8::HardBoard {
         void wake(void *event) { IOLockWakeup(l, event, false); }
         void free() { if (l) IOLockFree(l); l = nullptr; }
     };
+    static int32_t thread() { const int32_t n = int32_t(thread_tid(current_thread()) & 0x7fffffff); return n ? n : 1; }
     // Without sleep: IODelay gives the processor away on this machine.
     static void spin(unsigned us)
     {

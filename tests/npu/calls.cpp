@@ -369,11 +369,12 @@ int main()
         uint32_t id = 0;
         uint64_t at = 0;
         assert(!u.session->lend(pages, 16384, 0, id, at));
-        assert(u.call(Machine::module, Machine::Never, 0, 2, {{0, 0, 100, p + 100}, {id, 0, 16384, nullptr}}, result, 5) == TooLate);
+        // What never ends keeps its thread on the NPU: this one would wait for it with its next call, others go on.
+        std::thread([&] { assert(u.call(Machine::module, Machine::Never, 0, 2, {{0, 0, 100, p + 100}, {id, 0, 16384, nullptr}}, result, 5) == TooLate); }).join();
         assert(u.session->drop(id) == InUse && s.r.calls.left == 1);
         u.work(5, 10);
         // One slot is the listener's, one is owed; when the others are owed too there is no more, but the end still works.
-        for (unsigned i = 0; i < 6; ++i) assert(u.call(Machine::module, Machine::Never, 0, 1, {{0, 0, 4, &v}}, result, 5) == TooLate);
+        for (unsigned i = 0; i < 6; ++i) std::thread([&] { assert(u.call(Machine::module, Machine::Never, 0, 1, {{0, 0, 4, &v}}, result, 5) == TooLate); }).join();
         assert(u.call(Machine::module, Machine::Turn, 0, 0, {}, result, 5) == InUse && s.r.calls.left == 7);
         u.end();
         s.m.none(p, 16384);

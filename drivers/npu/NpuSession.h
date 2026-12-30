@@ -232,7 +232,7 @@ template<class Board> struct NpuSession {
                 s->args[1] = {own, head.name, 0, 0, 0, 0, 0};
                 s->args[2] = {nullptr, whole, shellAt, shellBytes, 0, 0, 1};
                 s->args[3] = {&pages, sizeof(pages), 0, 0, 0, 0, 0};
-                rc = calls.make(*s, {0, X1E_CDSP_HANDLE_INIT, x1e_cdsp_scalars(0, X1E_CDSP_RMID_INIT_CREATE_ATTR, 4, 0, 0, 0), Calls::User, client}, 10000, false, false, result);
+                rc = calls.make(*s, {0, X1E_CDSP_HANDLE_INIT, x1e_cdsp_scalars(0, X1E_CDSP_RMID_INIT_CREATE_ATTR, 4, 0, 0, 0), Calls::User, client, int32_t(0x20000000 | client)}, 10000, false, false, result);
             }
             // One that has not answered may still come to be: it is ended with the session, and its memory stays until then.
             if (rc == TooLate || rc == Closed || (!rc && !result)) program = true;
@@ -338,7 +338,7 @@ template<class Board> struct NpuSession {
             NpuSlot &s = slot[slots];
             s.busy = true;
             s.args[0] = {&who, sizeof(who), 0, 0, 0, 0, 0};
-            const int rc = calls.make(s, {0, X1E_CDSP_HANDLE_INIT, x1e_cdsp_scalars(0, X1E_CDSP_RMID_INIT_RELEASE, 1, 0, 0, 0), Calls::User, ~client}, 5000, false, true, result);
+            const int rc = calls.make(s, {0, X1E_CDSP_HANDLE_INIT, x1e_cdsp_scalars(0, X1E_CDSP_RMID_INIT_RELEASE, 1, 0, 0, 0), Calls::User, ~client, int32_t(0x40000000 | client)}, 5000, false, true, result);
             if (rc || result) b.say("npu session=%u end=%d result=%x\n", space.number, rc, unsigned(result));
         }
         // What the SMMU has not let through, for the journal.
