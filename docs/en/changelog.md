@@ -8,6 +8,21 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.7.11 (2026-12-31)
+
+- **The system's security services run.** The kernel now has Apple's extension `EndpointSecurity`. Until now `endpointsecurityd` and XProtect, which looks for malware, ended as soon as they were started, and the system tried again and again.
+- **Why 27.3-0.7.2 crashed:** the function pointers of a security extension are signed, and the signature depends on the type of the function. In the kernel that Apple has built for 27.3, `proc_notify_service_port_derive` returns a number; in the published source of the same version it does not. The signature did not fit, and the kernel ended itself at the first call. `surface-desktop/0005` corrects this one type.
+- A new test (`tests/kernel/test_hooks.py`) compares the kernel's whole table of hooks with the signatures in Apple's extensions: 90 of `EndpointSecurity`, 165 of the sandbox and 32 of the quarantine, all alike. It will find such a thing in advance when we move to another macOS.
+
+**Results on the Surface**
+
+- [measured] `endpointsecurityd` and `xprotectd` run from the start and have not ended once. Sound, video, NPU and Wi-Fi work.
+- What the number means is not published. As before, the kernel does not look at it.
+
+## 27.3-0.7.10 (2026-12-31, does not work)
+
+- Takes in `EndpointSecurity` once more, only for the crash record. [measured] It crashed 20.6 seconds after the start, the machine went back by itself, and the record has the whole way to the crash.
+
 ## 27.3-0.7.9 (2026-12-31)
 
 Three improvements around the processors. Each was switched on by hand and measured in 27.3-0.7.8, and all are on by default in this version.

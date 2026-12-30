@@ -56,3 +56,4 @@ com.apple.driver.AppleHIDMouse
 com.apple.driver.AppleUSBHIDMouse
 com.apple.driver.AppleHIDKeyboard
 com.apple.driver.FairPlayIOKit
+com.apple.iokit.EndpointSecurity

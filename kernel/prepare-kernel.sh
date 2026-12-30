@@ -101,6 +101,7 @@ if [ "$M5" -eq 1 ]; then
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0002-launchd-ends-with-the-machine.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0003-work-over-groups-of-cores.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0004-preferred-cores-without-the-edge-scheduler.patch"
+    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0005-the-type-of-one-hook-of-EndpointSecurity.patch"
     # Reproduce the upstream platform RTC/power preparation before its X1E patches.
     for patch in ArmDTPlatform-pl030-rtc ArmDTPlatform-power-hierarchy; do
       git -C "$ROOT/refs/Droid-VM_macOS-DroidVM" show "68afa90f8a39b41d1dfbfc30572a0a3b71986007:patches/drivers/$patch.patch" |

@@ -1,0 +1,20 @@
+SPDX-License-Identifier: APSL-2.0
+
+mac_policy: what Apple's own kernel takes proc_notify_service_port_derive for
+
+The hooks of a policy are signed pointers, and the signature depends on the type of the function. In the kernel of macOS 27.3 (26C60) this one returns a
+number, in the published source of the same version it does not. EndpointSecurity's is the only extension that has it: the signature did not fit, and the
+kernel ended itself at the first connection between two services (27.3-0.7.2, the way there measured with 27.3-0.7.10). All other hooks fit
+(tests/kernel/test_hooks.py). What the number means is not published; as before, the kernel does not look at it.
+
+--- a/security/mac_policy.h
++++ b/security/mac_policy.h
+@@ -3983,7 +3983,7 @@
+  *    this hook.
+  *  - Only called on macOS.
+  */
+-typedef void mpo_proc_notify_service_port_derive_t(
++typedef int mpo_proc_notify_service_port_derive_t(
+ 	kauth_cred_t cred,
+ 	struct mach_service_port_info *sp_info
+ 	);
