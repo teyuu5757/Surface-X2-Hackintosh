@@ -21,11 +21,25 @@ namespace surface8 {
 // caches; call(service and command, kinds, a, b, c, d) to the secure world; tell(text) to the always-on processor; read(image, offset, to, n)
 // and size(image) of the two files; work(), WORKBYTES of ordinary
 // memory for a moment; pause(microseconds); say(format, ...). Its names of the places are those of diagnostics/lab/LabMap.h.
-template<class Board> struct AdspStart {
-    enum Image : unsigned { DeviceTree, Main, Images };
-    static constexpr uint32_t numbers[Images] = {36, 1};        // of the secure world
+//
+// WHICH: the numbers and names of the processor. The NPU's processor starts in the same way with its own (drivers/npu/NpuStart.h).
+struct AdspNumbers {
+    static constexpr uint32_t images[2] = {36, 1};              // of the secure world: the device tree, the firmware
     static constexpr uint16_t itemOut = 429, itemIn = 443, itemReason = 423, processor = 2;
-    static constexpr unsigned lpass = 3, stateSignal = 2;       // the doorbell's client, and its signal for the states
+    static constexpr unsigned doorbell = 3;                     // the doorbell's client
+    static constexpr unsigned self = 0x1000, mask = 0;          // the stream of the processor itself
+    // The rails that it needs until it votes for itself; the first STAY of them have other users too, and keep their vote.
+    static constexpr unsigned rails = 2, stay = 0;
+    static const char *rail(unsigned i) { return i ? "lmx.lvl" : "lcx.lvl"; }
+    static const char *way() { return "LP0"; }
+    static const char *state(bool on) { return on ? "{class: image, res: load_state, name: adsp, val: on}" : "{class: image, res: load_state, name: adsp, val: off}"; }
+    template<class Board> static constexpr typename Board::Place place(unsigned i) { return i ? Board::Adsp : Board::AdspDtb; }
+};
+template<class Board, class Which = AdspNumbers> struct AdspStart {
+    enum Image : unsigned { DeviceTree, Main, Images };
+    static constexpr const uint32_t (&numbers)[Images] = Which::images;
+    static constexpr uint16_t itemOut = Which::itemOut, itemIn = Which::itemIn, itemReason = Which::itemReason, processor = Which::processor;
+    static constexpr unsigned stateSignal = 2;                  // the doorbell's signal for the states
     enum State : uint32_t { Fatal = 1, Ready = 2, Handover = 4, StopAck = 8, ShutdownAck = 128 };
 
     Board &b;
@@ -48,9 +62,9 @@ template<class Board> struct AdspStart {
     bool loaded[Images]{}, voted = false, running = false;
     uint32_t value = 0;
 
-    static constexpr typename Board::Place places[Images] = {Board::AdspDtb, Board::Adsp};
+    static constexpr typename Board::Place places[Images] = {Which::template place<Board>(0), Which::template place<Board>(1)};
 
-    void ring(unsigned signal) { b.set(Board::Ipcc, 0xc, lpass << 16 | signal); }
+    void ring(unsigned signal) { b.set(Board::Ipcc, 0xc, Which::doorbell << 16 | signal); }
     volatile uint8_t *item(uint16_t id, uint32_t *bytes = nullptr)
     {
         uint32_t at = 0, n = 0;
@@ -70,7 +84,7 @@ template<class Board> struct AdspStart {
         b.set(Board::Mutex, 0, 0);
         return rc == QcomSmemExists ? 0 : rc;
     }
-    // What the processor needs until it votes for itself: two rails, the way from the audio system to the memory (the switch LP0, all it can give:
+    // What the processor needs until it votes for itself: its rails, its way to the memory (the audio system's is the switch LP0; all it can give:
     // interconnect/qcom/glymur.c, and bcm-voter.c for the word), and the main clock. The other switches on that way serve the running system as
     // well and are on; a vote of ours for them, and its end, would replace the firmware's. For the same reason the clock's stays.
     bool vote(bool on)
@@ -78,18 +92,18 @@ template<class Board> struct AdspStart {
         constexpr unsigned dbBytes = 0x20000;
         uint8_t *copy = b.work();
         for (unsigned i = 0; i < dbBytes; i += 4) { const uint32_t w = b.get(Board::CmdDb, i); __builtin_memcpy(copy + i, &w, 4); }
-        uint32_t address[2]{}, level[2]{};
-        const char *names[2] = {"lcx.lvl", "lmx.lvl"};
-        for (unsigned i = 0; i < 2; ++i) {
+        uint32_t address[Which::rails]{}, level[Which::rails]{};
+        unsigned count = 0;
+        for (unsigned i = on ? 0 : Which::stay; i < Which::rails; ++i) {
             QcomRpmhResource r{};
-            if (qcom_cmd_db_find(copy, dbBytes, names[i], &r) || qcom_rpmh_level_index(&r, on ? ~0u : 0, &level[i])) return false;
-            address[i] = r.address;
+            if (qcom_cmd_db_find(copy, dbBytes, Which::rail(i), &r) || qcom_rpmh_level_index(&r, on ? ~0u : 0, &level[count])) return false;
+            address[count++] = r.address;
         }
         QcomRpmhResource way{}, clock{};
-        if (qcom_cmd_db_find(copy, dbBytes, "LP0", &way) || qcom_cmd_db_find(copy, dbBytes, "xo.lvl", &clock)) return false;
+        if (qcom_cmd_db_find(copy, dbBytes, Which::way(), &way) || qcom_cmd_db_find(copy, dbBytes, "xo.lvl", &clock)) return false;
         const uint32_t full = on ? 1u << 30 | 1u << 29 | 0x3fff : 1u << 30, ticks = 3;
         if (on && !request(&clock.address, &ticks, 1)) return false;
-        return request(address, level, 2) && request(&way.address, &full, 1);
+        return request(address, level, count) && request(&way.address, &full, 1);
     }
     bool request(const uint32_t *address, const uint32_t *data, unsigned count) { return powerVote(b, address, data, count); }
     struct Reader { Board *b; unsigned image; };
@@ -124,7 +138,7 @@ template<class Board> struct AdspStart {
             if (n > Board::workBytes || qcom_mdt_metadata(&image[i], read, &r, copy, Board::workBytes)) return 4;
             put(header[i].data, copy, uint32_t(n));
         }
-        const unsigned told = b.tell("{class: image, res: load_state, name: adsp, val: on}");
+        const unsigned told = b.tell(Which::state(true));
         voted = vote(true);
         b.say("prepared: always-on processor %u, votes %u\n", told, voted);
         return told || !voted ? 5 : 0;
@@ -189,9 +203,9 @@ template<class Board> struct AdspStart {
             return unsigned(r.x3 / 4);
         }
     }
-    // What stream 0x1000, the processor itself, may reach: its two images, and what WANTS has read, each place at its own address. As Linux does
+    // What the processor itself (the audio processor is stream 0x1000) may reach: its two images, and what WANTS has read, each place at its own address. As Linux does
     // it without a hypervisor (rproc_handle_devmem, qcom_pas_map_carveout), also in the kind of memory.
-    static constexpr unsigned self = 0x1000, tablePages = 96;
+    static constexpr unsigned self = Which::self, tablePages = 96;
     int allow(Stream &s, const uint32_t *w, unsigned n)
     {
         unsigned why = 0, count = 0;
@@ -205,7 +219,7 @@ template<class Board> struct AdspStart {
         }
         b.alone(true);
         if (!why) why = s.open();
-        if (!why) why = s.route(self, 0);
+        if (!why) why = s.route(self, Which::mask);
         b.alone(false);
         b.say("stream %#x: %u places, %u of %u pages, bank %u, number %u: %u\n", self, count, s.used, s.pages, s.bank, s.tag, why);
         return why ? 3 : 0;
@@ -244,7 +258,7 @@ template<class Board> struct AdspStart {
             loaded[i] = !r.fine();
         }
         if (voted) voted = !vote(false);
-        (void)b.tell("{class: image, res: load_state, name: adsp, val: off}");
+        (void)b.tell(Which::state(false));
     }
 };
 } // namespace surface8
