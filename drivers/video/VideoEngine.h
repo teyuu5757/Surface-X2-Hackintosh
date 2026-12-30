@@ -51,33 +51,48 @@ struct Unit {
     void wr32(uint32_t off, uint32_t v) const { surface9::videoBoard().set(Board::Video, off, v); }
 };
 
+/* Who uses a buffer. The kernel of this machine has little room for addresses: with all buffers in its heap no film was opened any more after about
+ * 690 MB, however much memory was free (27.3-0.3.5, measured). So what only the unit reads and writes has no address here at all, and what the processor
+ * copies to or from is mapped in the 1.5 GB that the kernel keeps for that. */
+enum class Used { ByUnit, ByBoth, ByAll };     /* ByAll: the queues, which stay for good, in the kernel's heap */
+
+/* Memory that the unit does not know, or not any more. To make it and to give it back takes the longest of all when a film begins or ends, 1 to 2 GB a
+ * second (27.3-0.4.1, by the time to a film's first picture), and is nobody else's business: that is done without the unit's lock. */
+struct DmaMemory {
+    IOBufferMemoryDescriptor *desc = nullptr;
+    uint8_t                  *va   = nullptr;
+    uint32_t                  bytes = 0;
+
+    void drop() {
+        if (desc) { desc->complete(kIODirectionInOut); desc->release(); }
+        *this = DmaMemory();
+    }
+};
+
 struct DmaBuf {
     IOBufferMemoryDescriptor *desc  = nullptr;
     uint8_t                  *va    = nullptr;
     uint32_t                  iova  = 0;
     uint32_t                  bytes = 0;
-    bool                      prepared = false;
     Start::Table             *table = nullptr;      /* where the unit finds it; from the first page on that was entered */
 
     /* First the unit may no longer find it, and only then somebody else gets the memory. Upstream leaves the entries until another buffer needs them. But
      * until then whatever the unit still does there would go into memory of the system. An SMMU that does not answer keeps the pages from being used. */
-    void release() {
+    void release() { leave().drop(); }
+    /* The first half of it, for which the unit's lock is needed. The memory is the caller's then. */
+    DmaMemory leave() {
+        DmaMemory m;
         if (table) {
             for (uint32_t off = 0; off < bytes; off += 4096u) (void)table->put(iova + off, 0, false);
-            if (!table->forget()) { desc = nullptr; prepared = false; IOLog("[video] %u KiB at %#x are lost\n", bytes >> 10, iova); }
+            if (!table->forget()) { desc = nullptr; IOLog("[video] %u KiB at %#x are lost\n", bytes >> 10, iova); }
             table = nullptr;
         }
-        if (desc) {
-            if (prepared) {
-                desc->complete(kIODirectionInOut);
-                prepared = false;
-            }
-            desc->release();
-            desc = nullptr;
-        }
+        if (desc) { m.desc = desc; m.va = va; m.bytes = bytes; }
+        desc = nullptr;
         va = nullptr;
         iova = 0;
         bytes = 0;
+        return m;
     }
 };
 
@@ -146,6 +161,10 @@ struct EngineState {
     volatile uint32_t sysErrCode = 0u;
     uint32_t          resetCount = 0u;
     uint32_t          consecResetFail = 0u;
+    /* For the journal, since its last line: how long one had the lock at most, how often a film's memory was made, and how long that took. */
+    uint64_t          heldFrom = 0u;
+    uint32_t          heldMost = 0u;
+    uint32_t          madeCount = 0u, madeMost = 0u;
     uint8_t           sampleHdr[24] = {};
     char              fwVersion[96] = {};
     char              detail[192]   = {};
@@ -254,43 +273,57 @@ static void setFail(int32_t st, int32_t err, const char *msg)
 /* =========================================================================
  * 1. The unit's memory
  * ========================================================================= */
-/* Who uses a buffer. The kernel of this machine has little room for addresses: with all buffers in its heap no film was opened any more after about
- * 690 MB, however much memory was free (27.3-0.3.5, measured). So what only the unit reads and writes has no address here at all, and what the processor
- * copies to or from is mapped in the 1.5 GB that the kernel keeps for that. */
-enum class Used { ByUnit, ByBoth, ByAll };     /* ByAll: the queues, which stay for good, in the kernel's heap */
 /* By which streams the unit reaches it: pictures have their own (VideoRoom.h). */
 enum class Side { Others, Pictures };
 
-static bool allocAndMapDma(DmaBuf &buf, uint32_t iovaBase, uint32_t bytes, Used used, Side side)
+/* Without the lock. False: there is none. */
+static bool dmaMake(DmaMemory &m, uint32_t bytes, Used used)
+{
+    m.drop();
+    bytes = (bytes + 4095u) & ~4095u;
+    bool fresh = used != Used::ByAll;
+    /* Any pages will do, since the unit's table names each of them. Upstream wants up to 4 MiB in one piece. When memory is in small pieces, the kernel then
+     * goes through all of it and moves pages that programs use, half a second for each buffer (27.3-0.3.4, measured: eight films stood still for good). */
+    m.desc = IOBufferMemoryDescriptor::inTaskWithOptions(
+        used == Used::ByUnit ? nullptr : kernel_task,
+        static_cast<IOOptionBits>(kIODirectionInOut) | (fresh ? static_cast<IOOptionBits>(kIOMemoryPageable) : 0u), bytes, 4096u);
+    if (!m.desc && used == Used::ByBoth) { /* others have filled the 1.5 GB */
+        fresh = false;
+        m.desc = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut), bytes, 4096u);
+    }
+    if (!m.desc) return false;
+    if (m.desc->prepare(kIODirectionInOut) != kIOReturnSuccess) {
+        m.desc->release();
+        m.desc = nullptr;
+        return false;
+    }
+    m.bytes = bytes;
+    if (used != Used::ByUnit) {
+        m.va = static_cast<uint8_t *>(m.desc->getBytesNoCopy());
+        if (!m.va) { m.drop(); return false; }
+        /* Pages that come one by one are zeros already, and the unit sees them if it sees the processor's caches (EngineState::coherent). */
+        if (!fresh || gVpu.coherent != 3u) {
+            memset(m.va, 0, bytes);
+            cacheInvRange(m.va, bytes);
+        }
+    }
+    /* What the unit alone uses comes from the kernel as zeros, and the unit sees the processor's caches (glymur.dtsi: dma-coherent). */
+    return true;
+}
+
+/* With the lock: the unit finds M at IOVABASE from now on. What did not become the buffer's is still the caller's. */
+static bool dmaEnter(DmaBuf &buf, DmaMemory &m, uint32_t iovaBase, Side side)
 {
     buf.release();
     Start::Table *const table = side == Side::Pictures ? gVpu.start.pictures : gVpu.start.table;
-    if (!table) return false;
-    bytes = (bytes + 4095u) & ~4095u;
-    /* Any pages will do, since the unit's table names each of them. Upstream wants up to 4 MiB in one piece. When memory is in small pieces, the kernel then
-     * goes through all of it and moves pages that programs use, half a second for each buffer (27.3-0.3.4, measured: eight films stood still for good). */
-    buf.desc = IOBufferMemoryDescriptor::inTaskWithOptions(
-        used == Used::ByUnit ? nullptr : kernel_task,
-        static_cast<IOOptionBits>(kIODirectionInOut) | (used == Used::ByAll ? 0u : static_cast<IOOptionBits>(kIOMemoryPageable)), bytes, 4096u);
-    if (!buf.desc && used == Used::ByBoth) /* others have filled the 1.5 GB */
-        buf.desc = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, static_cast<IOOptionBits>(kIODirectionInOut), bytes, 4096u);
-    if (!buf.desc) return false;
-    if (buf.desc->prepare(kIODirectionInOut) != kIOReturnSuccess) {
-        buf.release();
-        return false;
-    }
-    buf.prepared = true;
-    if (used != Used::ByUnit) {
-        buf.va = static_cast<uint8_t *>(buf.desc->getBytesNoCopy());
-        if (!buf.va) { buf.release(); return false; }
-        memset(buf.va, 0, bytes);
-        cacheCleanRange(buf.va, bytes);
-    }
-    /* What the unit alone uses comes from the kernel as zeros, and the unit sees the processor's caches (glymur.dtsi: dma-coherent). */
-
+    if (!table || !m.desc) return false;
+    const uint32_t bytes = m.bytes;
+    buf.desc  = m.desc;
+    buf.va    = m.va;
     buf.iova  = iovaBase;
     buf.bytes = bytes;
     buf.table = table;
+    m = DmaMemory();
     uint32_t off = 0;
     while (off < bytes) {
         IOByteCount segLen = 0;
@@ -314,6 +347,21 @@ static bool allocAndMapDma(DmaBuf &buf, uint32_t iovaBase, uint32_t bytes, Used 
     if (!table->forget()) { buf.release(); return false; }
     return true;
 }
+
+static bool allocAndMapDma(DmaBuf &buf, uint32_t iovaBase, uint32_t bytes, Used used, Side side)
+{
+    DmaMemory m;
+    buf.release();
+    const bool good = dmaMake(m, bytes, used) && dmaEnter(buf, m, iovaBase, side);
+    m.drop();
+    return good;
+}
+
+/* Does PIECES of WORK, in any order, and returns when all are done. The driver has threads for it (SurfaceVideo.cpp): a film's first picture waits for its
+ * memory, up to some hundred MB in forty pieces. */
+using Pieces = void (*)(void (*work)(void *context, unsigned piece), void *context, unsigned pieces);
+static void oneByOne(void (*work)(void *, unsigned), void *context, unsigned pieces) { for (unsigned i = 0; i < pieces; ++i) work(context, i); }
+static Pieces gPieces = oneByOne;
 
 /* =========================================================================
  * 2. The firmware's start and the messages
@@ -1256,6 +1304,18 @@ static inline void initLock()
 {
     if (!gVpu.lock) gVpu.lock = IOLockAlloc();
 }
+static inline void takeUnit()
+{
+    initLock();
+    IOLockLock(gVpu.lock);
+    gVpu.heldFrom = nowUs();
+}
+static inline void giveUnit()
+{
+    const uint32_t us = static_cast<uint32_t>(nowUs() - gVpu.heldFrom);
+    if (us > gVpu.heldMost) gVpu.heldMost = us;
+    IOLockUnlock(gVpu.lock);
+}
 
 } /* namespace x1e_vpu33 */
 
@@ -1385,13 +1445,14 @@ static inline void formatStatus(char *buf, size_t cap)
     const uint64_t f = p->encFrames;
     const uint32_t avgUs = f ? static_cast<uint32_t>(p->encTotalUs / f) : 0u;
     snprintf(buf, cap,
-             "st=%d err=%d mvs0=%uMHz ctrl=%#x sysErr=%#x rst=%u fw='%s' enc=%llu avgUs=%u lastUs=%u lastSz=%u stOk=%u dec=%llu decOk=%u encOk=%u coherent=%u [%s]",
+             "st=%d err=%d mvs0=%uMHz ctrl=%#x sysErr=%#x rst=%u fw='%s' enc=%llu avgUs=%u lastUs=%u lastSz=%u stOk=%u dec=%llu decOk=%u encOk=%u coherent=%u held=%u made=%u,%u [%s]",
              p->stage, p->lastErr, p->mvs0Mhz, p->ctrlStatus, p->sysErrCode,
              __atomic_load_n(&p->resetCount, __ATOMIC_RELAXED),
              p->fwVersion[0] ? p->fwVersion : "-",
              (unsigned long long)f, avgUs, p->lastEncUs, p->lastEncSz,
              p->selfTestOk, (unsigned long long)p->decFrames, p->decSelfTestOk, p->encoderGood ? 1u : 0u, p->coherent == 3u,
-             p->detail);
+             __atomic_exchange_n(&p->heldMost, 0u, __ATOMIC_RELAXED), __atomic_exchange_n(&p->madeCount, 0u, __ATOMIC_RELAXED),
+             __atomic_exchange_n(&p->madeMost, 0u, __ATOMIC_RELAXED), p->detail);
 }
 
 /* For the driver's first use after a start: the two built-in films, each picture compared (X1EVpu33DecFixture.h), and then two short films to encode.
