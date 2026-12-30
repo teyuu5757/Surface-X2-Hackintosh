@@ -1,0 +1,22 @@
+SPDX-License-Identifier: MIT
+
+a830rings: a switch may take half a minute, where nothing recovers the GPU
+
+The CP leaves a program's ring where it can, and a workgroup that computes for seconds is no such place. Upstream gives a switch five seconds,
+then takes the GPU for hung and brings it back. The Surface's driver cannot bring it back: the device is lost, and the desktop with it. On one
+ring (0004) such work has always had half a minute, so it has as long here.
+
+--- a/adreno830/A830Rings.h
++++ b/adreno830/A830Rings.h
+@@ -20,8 +20,9 @@
+      * switch in the middle of a job costs the GPU 0.6 ms on the tablet, there and back; whoever it is made for pays, or a program that
+      * waits for each of its small jobs would leave the others nothing. */
+     static constexpr uint64_t AheadNs=4000000,InterruptNs=1000000;
+-    /* What does not make room in that time is hung. One workgroup can need seconds: MLX finds the largest of 2 GiB in one. */
+-    static constexpr uint64_t SwitchNs=5000000000;
++    /* What does not make room in that time is hung. One workgroup can need seconds: MLX finds the largest of 2 GiB in one. No less than
++     * AloneNs while a hung GPU stays lost; upstream, which recovers it, has 5 s. */
++    static constexpr uint64_t SwitchNs=30000000000;
+     /* The same where no switch can tell (stay): the ring's oldest job has not ended in that time. */
+     static constexpr uint64_t AloneNs=30000000000;
+ 

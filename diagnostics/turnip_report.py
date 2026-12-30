@@ -23,7 +23,7 @@ CHECKS = ("ring 0, nothing of a switch set up", "ring 0, GMEM save and restore o
 # GpuTrial.h, turnipServe.
 ENDS = {1: "the display's driver was stopped, or the system went to sleep", 2: "the rings failed or a job was overdue",
         3: "the GMU or an SMMU context reported a fault"}
-MODES = {0: None, 1: "privileged", 2: "plain"}
+MODES = {0: None, 1: "privileged", 2: "plain", 3: "ring"}
 CLOCKS = (310, 410, 572, 760, 820, 915, 1070, 1185, 1350)      # MHz, GpuProtocol.h, Votes::points
 WAITS = ("", "a frame for its commands", "a submission for a frame", "a frame for a buffer", "the panel", "WindowServer", "the GPU", "a record",
          "lending a buffer", "lending, for the GPU", "mapping a buffer")      # Stalls (drivers/gpu/Broker.h); older journals have the others
@@ -35,7 +35,7 @@ def journal(data):
     text = data.decode("utf-8", "replace")
     found = dict(asked=None, steps=[], begun=[], checks=[], lost=[], desk=[], flip=[], clock=[], long=[], waits=[], marks=[], pointer=None, show=None, left=None, beats=[], core=[], said=[], verdict=None)
     # Of the governor, of whoever waited, and of the pointer beside the frames (the last line of it).
-    found["marks"] = re.findall(r"M7 ((?:acd|adaptive|heat|ladder) [^\n\0]*)", text)
+    found["marks"] = re.findall(r"M7 ((?:acd|adaptive|heat|ladder|rings) [^\n\0]*)", text)
     if pointer := re.findall(r"M7 pace ([^\n\0]*)", text):
         found["pointer"] = pointer[-1]
     for row in re.findall(r"M7 stall n=(\d+) at=(\d+) kind=(\d+) who=\d+ us=(\d+) ", text):
@@ -62,8 +62,8 @@ def journal(data):
             found["checks"].append(row)
         elif rest.startswith("left "):
             fields = dict(part.split("=", 1) for part in rest[5:].split())
-            lock = [int(value, 16) for value in fields.pop("lock", "").split(",") if value]      # since 27.3-0.0.19
-            found["left"] = {key: int(value, 16 if key in ("at", "from", "to") else 10) for key, value in fields.items()} | (dict(lock=lock) if lock else {})
+            words = {key: [int(value, 16) for value in fields.pop(key).split(",") if value] for key in ("lock", "kept") if key in fields}      # since 27.3-0.0.19
+            found["left"] = {key: int(value, 16 if key in ("at", "from", "to", "level") else 10) for key, value in fields.items()} | words
         elif rest.startswith("desk "):
             found["desk"].append({key: int(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
         elif rest.startswith("flip "):
@@ -165,6 +165,10 @@ def main(arguments):
         left = found["left"]
         print("  left: %s, writes without memory are %s, a list of %d bytes (%d registers unreadable for the first one, %d with another value for the second), %d registers changed by a switch, the list begins %s" % (
             "all jobs on ring 0" if left["alone"] else "four rings", {None: "not said", 0: "a fault each", 1: "lost"}[left.get("loses")], left["list"], left["blind"], left["differs"], left["lost"], " ".join("%x" % word for word in left["lock"])))
+        if "kept" in left:
+            print("  the CP's microcode: started with %s; commands on the ring %s privilege; the list of registers %s; the CP has %s it" % (
+                ("no privilege", "the ring's own privilege", "all privileges")[left["privilege"]], "have" if left["level"] & 1 else "have NO",
+                "is known to it (at %x)" % left["kept"][0] if left["kept"][0] else "is NOT known to it", "read" if left["lock"][2] else "NOT read"))
     elif found["left"]:
         print("  left: GMEM save and restore %(saves)d, a list of %(list)d bytes; %(changed)d registers changed by a switch, the first %(at)x from %(from)x to %(to)x" % found["left"])
     if found["beats"]:

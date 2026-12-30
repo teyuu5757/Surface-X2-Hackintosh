@@ -420,6 +420,10 @@ IOReturn checksBegun(turnip::Report &report)
        (status=check(report,turnip::CheckFramed,1)) || (status=check(report,turnip::CheckBack,Desktop)))return status;
     const auto *const list=static_cast<const volatile uint32_t *>(g->buffers[GpuBufferPwrup].cpu);
     for(uint32_t i=0;i<4;++i)report.lock[i]=list[i];
+    /* The microcode's own registers 0x0a4 and 0x401 to 0x403, where it saves them (gen80100_sqe.fw; microcode.c). */
+    const auto *const record=static_cast<const volatile uint32_t *>(g->buffers[unsigned(GpuBufferRecord)+Desktop].cpu);
+    report.level=record[0x10c/4];
+    for(uint32_t i=0;i<3;++i)report.kept[i]=record[0x2a4/4+i];
     repairList(report);
     /* The switch is not what does it, or it does no harm. */
     if(!good(turnip::CheckBegun) || (good(turnip::CheckOther) && good(turnip::CheckBack) && !report.lost))return kIOReturnSuccess;
@@ -448,7 +452,7 @@ uint32_t start(const Setup &setup,Report &report)
     g->io={nullptr,SmmuBytes,smmuRead,nullptr,smmuWrite,smmuWide,ioBarrier};
     g->programmer={nullptr,&g->io,setup.id0,setup.id1,setup.id2,claim,program,route,verify,fault,disable,discard};
     NativeAdrenoGmuContextReport tables{};
-    status=g->context.bringUp({&g->programmer,setup.bank,setup.asid,setup.slot,setup.lpacSlot,0,1,!setup.privileged},&tables);
+    status=g->context.bringUp({&g->programmer,setup.bank,setup.asid,setup.slot,setup.lpacSlot,0,1,setup.privilege!=AllPrivilege},&tables);
     report.tablesStep=tables.step;report.streams=tables.streams;report.outputBits=tables.output_bits;
     report.mismatch=tables.program.mismatch;report.ttbr0=tables.program.want.ttbr0;
     if(status)return fail(report,status,tables.program.step,tables.program.fsr);
@@ -463,8 +467,8 @@ uint32_t start(const Setup &setup,Report &report)
     memset(const_cast<void *>(g->buffers[GpuBufferPwrup].cpu),0,size_t(g->buffers[GpuBufferPwrup].bytes));
     barrier();
 
-    begin(Hardware,setup.privileged);
-    if(!bus.prepare(bus.cookie,setup.privileged))return fail(report,kIOReturnIOError);
+    begin(Hardware,setup.privilege);
+    if(!bus.prepare(bus.cookie,setup.privilege))return fail(report,kIOReturnIOError);
 
     begin(Attach,report.ttbr0);
     const NativeAdrenoRingIo ringIo={nullptr,ringWrite,ringRead,ioBarrier,nullptr,fenceStatus,ringDelay,nullptr,nullptr};
@@ -609,6 +613,14 @@ Load load()
 {
     if(!g || !g->running)return {};
     return {uint32_t(GpuAbsToNs(g->rings.worked())/1000),g->rings.retired(),g->device.served()};
+}
+
+uint32_t switched()
+{
+    if(!g || !g->running)return 0;
+    uint32_t all=0;
+    for(const uint32_t &count:g->rings.switches().counts)all+=__atomic_load_n(&count,__ATOMIC_RELAXED);
+    return all;
 }
 
 size_t busyWith(char *out,size_t size) {return g && g->running?g->device.busyWith(out,size):0;}

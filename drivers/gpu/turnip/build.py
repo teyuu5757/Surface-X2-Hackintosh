@@ -19,6 +19,9 @@
                             hardware/series, in work/hw), and tests/gpu/turnip_context.cpp; not part of "all"
   build.py kernel           the core of kernel/ and those rings as objects for the Surface's kernel, in work/kernel
                             (kernel_objects.py); needs the container the Surface's kernel is built in; not part of "all"
+  build.py microcode        the command processor's own program (gen80100_sqe.fw in $SURFACE_M7_FIRMWARE) in Mesa's emulator, with the
+                            Surface's own packet and list (microcode.c), and its listing for reading, which stays in work/;
+                            needs "backend" or $MESA_SOURCE; not part of "all"
   build.py sources          only brings the two trees to that container, with the stamp that has kernel/collection.py build
                             them into the kernel collection (scripts/release/kernel.sh); not part of "all"
 
@@ -405,7 +408,7 @@ def rings():
 
     def compiled(source, made):
         run(*(('cc', '-std=c11') if source.suffix == '.c' else ('c++', '-std=c++23')), *flags, '-c', source, '-o', made)
-    cases = {'turnip_start': ('privileged', 'plain', 'keeps', 'no-walk', 'no-route', 'stuck', 'refused', 'blind', 'every', 'never', 'listed', 'hidden', 'framed')}
+    cases = {'turnip_start': ('privileged', 'ring', 'plain', 'keeps', 'no-walk', 'no-route', 'stuck', 'refused', 'blind', 'every', 'never', 'listed', 'hidden', 'framed')}
     tests = (TREE / 'tests/kernel/gpu-device.cpp', TREE / 'tests/kernel/sparse-memory.cpp', ROOT / 'tests/gpu/turnip_context.cpp',
              ROOT / 'tests/gpu/turnip_start.cpp')
 
@@ -480,11 +483,77 @@ def kernel():
                                                            check=True, capture_output=True).stdout)
 
 
+# The list of X285Lists.h, for microcode.c.
+MICROCODE_LIST = """#include "X285Lists.h"
+extern "C" unsigned makeList(uint32_t *list,uint32_t *want,unsigned *wants)
+{
+    using namespace turnip;
+    const unsigned ifpc=sizeof x285Ifpc/4,pwrup=sizeof x285Pwrup/4;
+    unsigned n=4,w=0;
+    uint32_t value=0x5a000000;
+    const auto entry=[&](uint32_t pipe,uint32_t reg,bool back) {
+        if(pipe)list[n++]=pipe<<12;
+        list[n++]=reg;list[n++]=value;
+        if(back) {want[w*3]=pipe;want[w*3+1]=reg;want[w*3+2]=value;++w;}
+        ++value;
+    };
+    for(const uint32_t reg:x285Ifpc)entry(0,reg,false);
+    for(const uint32_t reg:x285Pwrup)entry(0,reg,true);
+    for(uint32_t pipe=FirstPipe;pipe<=LastPipe;++pipe)for(const PipeReg &r:x285Dynamic)if(r.pipes>>pipe&1)entry(pipe,r.reg,true);
+    list[0]=list[1]=list[2]=0;list[3]=ifpc|pwrup<<8|x285Triplets<<16;
+    *wants=w;
+    return n;
+}
+"""
+
+
+def microcode():
+    mesa, out = Path(os.environ.get('MESA_SOURCE') or MESA), WORK / 'microcode'
+    firmware = Path(os.environ.get('SURFACE_M7_FIRMWARE') or 'none').resolve() / 'gen80100_sqe.fw'
+    freedreno, util = mesa / 'src/freedreno', mesa / 'src/util'
+    if not firmware.is_file() or not (freedreno / 'qrisc').is_dir():
+        sys.exit('this needs $SURFACE_M7_FIRMWARE with gen80100_sqe.fw, and the Mesa of "backend" or in $MESA_SOURCE')
+    shutil.rmtree(out, ignore_errors=True)
+    (out / 'obj').mkdir(parents=True)
+    run(VENV / 'python3', '-B', mesa / 'src/compiler/isaspec/decode.py', '--xml', freedreno / 'qrisc/qrisc.xml', '--out-c', out / 'qrisc-isa.c', '--out-h', out / 'qrisc-isa.h')
+    (out / 'adreno_pm4.xml.h').write_text(ask(VENV / 'python3', '-B', freedreno / 'registers/gen_header.py', '--rnn', freedreno / 'registers', '--no-validate',
+                                              '--xml', freedreno / 'registers/adreno/adreno_pm4.xml', 'c-defines'))
+    (out / 'paths.h').write_text('#define RNN_DEF_PATH "%s"\n#define RNN_PATH RNN_DEF_PATH\n' % (freedreno / 'registers'))
+    (out / 'list.cpp').write_text(MICROCODE_LIST)
+    names = [*(freedreno / 'qrisc' / f'{n}.c' for n in ('disasm', 'emu', 'emu-ds', 'emu-regs', 'emu-ui', 'util')), out / 'qrisc-isa.c',
+             mesa / 'src/compiler/isaspec/isaspec.c', *(freedreno / 'rnn' / f'{n}.c' for n in ('rnn', 'rnndec', 'colors', 'path')),
+             *(util / f'{n}.c' for n in ('ralloc', 'hash_table', 'set', 'os_file', 'u_printf', 'strtod', 'blob', 'string_buffer', 'u_debug', 'log', 'os_misc',
+                                         'u_math', 'simple_mtx', 'u_call_once', 'os_time', 'half_float', 'double', 'softfloat', 'u_process', 'u_cpu_detect',
+                                         'u_thread')),
+             mesa / 'src/c11/impl/threads_posix.c', mesa / 'src/c11/impl/time.c', HERE / 'microcode.c', out / 'list.cpp']
+    has = [f'-DHAVE___BUILTIN_{n}' for n in ('FFS', 'FFSLL', 'CLZ', 'CLZLL', 'CTZ', 'POPCOUNT', 'POPCOUNTLL', 'EXPECT', 'UNREACHABLE')]
+    flags = ['-O1', '-w', '-include', out / 'paths.h', '-DHAVE_STRUCT_TIMESPEC', '-DHAVE_PTHREAD', '-DUTIL_ARCH_LITTLE_ENDIAN=1', '-DUTIL_ARCH_BIG_ENDIAN=0', *has,
+             *(flag for folder in (HERE, out, mesa / 'include', mesa / 'src', util, freedreno, freedreno / 'common', freedreno / 'rnn', freedreno / 'qrisc',
+                                   mesa / 'src/compiler/isaspec', Path(ask('xcrun', '--show-sdk-path')) / 'usr/include/libxml2') for flag in ('-I', folder))]
+
+    def compiled(source):
+        made = out / 'obj' / f'{source.parent.name}-{source.stem}.o'
+        run(*(('clang++', '-std=c++20') if source.suffix == '.cpp' else ('clang', '-std=gnu11')), *flags, '-c', source, '-o', made)
+        return made
+    with concurrent.futures.ThreadPoolExecutor(int(JOBS)) as pool:
+        made = dict(zip(names, pool.map(compiled, names)))
+    tool, own = made.pop(names[0]), [made.pop(n) for n in names[-2:]]
+    run('clang', tool, *made.values(), '-lxml2', '-lz', '-o', out / 'listing')
+    run('clang', *own, *made.values(), '-lxml2', '-lz', '-lc++', '-o', out / 'microcode')
+    listing = ask(out / 'listing', '-u', firmware)
+    (out / 'gen80100_sqe.asm').write_text(listing)
+    end = re.search(r'CP_ME_INIT:\n(?:\w+:\n)*(?:.*\n){0,4}?brne \$\w+, b0, #l(\d+)', listing)
+    routine = re.search(r'\nfxn(\d+):\ncread \$\w+, \[\$00 \+ 0x401\]', listing)
+    if not end or not routine:
+        sys.exit('this program is another one: its CP_ME_INIT or its routine for the list is not where it was')
+    run(out / 'microcode', firmware, end[1], routine[1])
+
+
 STEPS = {'tree': tree, 'backend': backend, 'llvm': llvm, 'compiler': compiler, 'driver': driver}
 
 if __name__ == '__main__':
     wanted = sys.argv[1:]
-    if not wanted or (wanted[0] != 'test' and set(wanted) - {'all', 'kernel', 'rings', 'sources', 'programs', *STEPS}):
+    if not wanted or (wanted[0] != 'test' and set(wanted) - {'all', 'kernel', 'rings', 'sources', 'programs', 'microcode', *STEPS}):
         sys.exit(__doc__)
     environment()
     if wanted[0] == 'test':
@@ -497,4 +566,4 @@ if __name__ == '__main__':
         if step == 'rings' and rings():
             sys.exit(1)
         if step != 'rings':
-            ({'kernel': kernel, 'sources': sources, 'programs': programs}.get(step) or STEPS[step])()
+            ({'kernel': kernel, 'sources': sources, 'programs': programs, 'microcode': microcode}.get(step) or STEPS[step])()

@@ -8,6 +8,7 @@
 #include "GpuTrial.h"
 #include "GpuScale.h"
 #include "GpuLadder.h"
+#include "RingTrial.h"
 #include "../../platform/Aoss.h"
 #include "../../platform/DataNote.h"
 #include "../../platform/Shared.h"
@@ -151,6 +152,40 @@ struct Device {
         journal.flush();
         return guarded=use;
     }
+    // Whether rings may be switched in this start, and the note of it (RingTrial.h). Like the clock's: without a volume for the note, no trial.
+    static constexpr const char *ringNote="surface-rings-" SURFACE_VERSION ".txt";
+    RingTrial rings{};
+    unsigned ringsFrom=0;
+    __attribute__((noinline)) int saveRings(unsigned why) {
+        char word[surface6::DataNote::size+1];
+        rings.print(word);
+        const int err=surface6::DataNote::write(ringNote,word);
+        journal.line("M7 rings why=%u state=%u ends=%u switches=%u error=%u at=%u\n",why,unsigned(rings.state),rings.ends,turnip::switched(),
+            unsigned(err),surface6::uptimeMs());
+        journal.flush();
+        return err;
+    }
+    __attribute__((noinline)) bool prepareRings() {
+        char word[surface6::DataNote::size+1];
+        const int err=surface6::DataNote::read(ringNote,word);
+        const bool use=rings.begin(err==ENOENT ? nullptr:err ? "":word);
+        if (!saveRings(Began)) return use;
+        rings.state='-';                                // nothing would tell the next start of this one
+        return false;
+    }
+    // The start has ended, at STEP with STATUS; ALONE: its checks have left one ring. A failure before the CP was started, or before all of
+    // this (STEP is Idle then), has other causes, and the next start tries again.
+    void judgeRings(unsigned status,unsigned step,bool alone) {
+        if (status && step<turnip::Engine) {if (rings.rest()) saveRings(Rested);}
+        else if (status || alone) {if (rings.failed()) saveRings(Unproven);}
+        else if (rings.started()) saveRings(Climbed);
+    }
+    // From the service's loop. SERVED: WindowServer has the GPU open.
+    void watchRings(bool served,unsigned now) {
+        if (seated && !served && rings.rest()) saveRings(Rested);
+        else if (!seated && served && rings.resume()) {if (saveRings(Climbed)) rings.state='.';ringsFrom=now;}
+        else if (served && rings.trying() && rings.used((now-ringsFrom)/1000,turnip::switched())) saveRings(Climbed);
+    }
     // What the GPU's firmware said to it, once the GPU runs.
     __attribute__((noinline)) void answered() {
         if (!acd) return;
@@ -255,9 +290,11 @@ struct Device {
         const auto load=turnip::load();
         if (!tuned) {
             governor={};tuneFailed=counted=0;seated=false;power={};
+            ringsFrom=now;
             answered();
         }
         Broker::store(b->trace.data->stats.v[Stats::Completed],load.jobs);
+        watchRings(load.served,now);
         // WindowServer goes first at a shutdown, while there is a volume for the note.
         if (guarded && seated && !load.served && ladder.rest()) save(ladder,Rested);
         // One that has come back: the mark first, then the row.
@@ -271,6 +308,8 @@ struct Device {
     template<class T> void turnipCool(T &t,bool lost) {
         if (guarded && lost && ladder.trying && governor.level==ladder.trying) {ladder.lock(governor.level);save(ladder,Hung);}
         else if (guarded && !lost && ladder.rest()) save(ladder,Rested);
+        // If it was lost while rings were being tried, the note stays as it is, and the next start counts that.
+        if (!lost && rings.rest()) saveRings(Rested);
         if (tuned && !lost && !tuneFailed && governor.level!=Governor::safe && !t.otherVote(Governor::safe)) governor.level=Governor::safe;
     }
     // rc29: the display may start after the GPU.
@@ -392,8 +431,10 @@ struct Device {
         }
         if (step==turnip::Idle) {
             if (!r.status) surface6::milestone("SurfaceAtGPUReady");
-            journal.line("M7 turnip left list=%u blind=%u differs=%u lost=%u alone=%u loses=%u lock=%x,%x,%x,%x\n",r.listBytes,r.blind,
-                r.differs,r.lost,r.alone,r.loses,r.lock[0],r.lock[1],r.lock[2],r.lock[3]);
+            journal.line("M7 turnip left list=%u blind=%u differs=%u lost=%u alone=%u loses=%u lock=%x,%x,%x,%x privilege=%u level=%x kept=%x,%x,%x\n",
+                r.listBytes,r.blind,r.differs,r.lost,r.alone,r.loses,r.lock[0],r.lock[1],r.lock[2],r.lock[3],unsigned(t.privilege()),r.level,
+                r.kept[0],r.kept[1],r.kept[2]);
+            if (t.route==3) judgeRings(r.status,r.step,r.alone);
             unsigned wrong=0;
             for (unsigned i=0;i<r.checked;i++) wrong+=!r.checks[i].good();
             journal.show(r.alone ? "Surface GPU: %u of %u checks right, one ring\n":"Surface GPU: %u of %u checks right\n",r.checked-wrong,r.checked);
@@ -680,12 +721,14 @@ struct Device {
         // prepareClock() has waited for the volume. From here on what the journal says is on the disk before the next step begins.
         // ROUTE: how the CP is started (GpuTrial.h, route).
         journal.hard=true;
+        trial.route=prepareRings() ? 3:2;
         journal.line("M7 other wanted=%u\n",trial.route);
         journal.flush();
         // Whoever opens the GPU meanwhile waits for it (SurfaceGPU.cpp); run() returns when it has ended.
         Broker::store(broker->core,1);
         surface6::milestone("SurfaceAtGPU");
         const bool passed=trial.run(facts);
+        if (rings.state=='s') judgeRings(1,turnip::Idle,false);
         IOLog("Surface GPU ended: pass=%u stage=%u journal=%d\n",unsigned(passed),trial.stopped,journal.previousError);
     }
 };

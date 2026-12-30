@@ -646,10 +646,10 @@ uint32_t start(const Setup &s,Report &r) {
         match[i]=b.mmu(b.cookie,0x800+4*slot); bank[i]=b.mmu(b.cookie,0xc00+4*slot);
     }
     b.step(b.cookie,Tables,0);
-    b.step(b.cookie,Hardware,s.privileged);
+    b.step(b.cookie,Hardware,s.privilege);
     r.step=Hardware;
     if (refuse) return r.status=0xe00002bc;
-    if (!b.prepare(b.cookie,s.privileged)) return r.status=0xe00002ca;
+    if (!b.prepare(b.cookie,s.privilege)) return r.status=0xe00002ca;
     b.step(b.cookie,Engine,0);
     b.wr(b.cookie,0x815,1);
     b.wr(b.cookie,0x807,10);
@@ -804,13 +804,16 @@ static void check(Fault f,unsigned evidence=M7_REQUIRED,ClockMode mode=Echo) {
     assert(bus.transitions==unsigned(mode!=AlreadyNormal) && t.phase==Verified && t.rptr==10);
 }
 static void core() {
-    // 1: with CP_APRIV_CNTL, until the system ends it. 2: without, and the rings fail. 3: a program's page fault on the way.
-    for (unsigned test:{1u,2u,3u}) {
+    // 1: with CP_APRIV_CNTL, until the system ends it. 2: without, and the rings fail. 3: a program's page fault on the way. 4: as 1, with the
+    // ring's own privilege alone.
+    for (unsigned number:{1u,2u,3u,4u}) {
+        const unsigned test=number==4 ? 1:number;
+        const bool all=number==1 || number==3,ring=number==4;
         Pool pool{};
         Bus bus(pool);
         bus.test=test;
         Trial<Bus,Pool> t(bus,pool,images());
-        t.route=test==2 ? 2:1;
+        t.route=test==2 ? 2:ring ? 3:1;
         turnip::failAt=test==2 ? 7:0;
         // The governor may ask for any row the firmware's table has, and for none beside them.
         bus.vote=test==1 ? 2:test==3 ? 99:0;
@@ -822,7 +825,7 @@ static void core() {
         assert(s.id0==0x7c017e19 && s.id1==0x40000019 && s.id2==0x5522 && s.contexts==0x20000 && !s.bank && s.asid==1);
         assert(turnip::match[0]==0x80000000 && turnip::match[1]==0x80000001 && !turnip::bank[0] && !turnip::bank[1] && s.slot!=s.lpacSlot);
         assert(s.sqeBytes==119828-4 && s.aqeBytes==31940-4 && s.sqe==mainSQ.data()+1 && s.aqe==auxAQ.data()+1);
-        assert(s.privileged==(test!=2) && s.chip==0x44070031 && s.gmemBytes==3*5376*1024 && s.gmemBase==0x4000000 && s.cores==6);
+        assert(s.privilege==(all ? turnip::AllPrivilege:ring ? turnip::RingPrivilege:turnip::NoPrivilege) && s.chip==0x44070031 && s.gmemBytes==3*5376*1024 && s.gmemBase==0x4000000 && s.cores==6);
         assert(s.highestBankBit==16 && !s.swizzle && s.ubwc==5 && s.macrotile==1 && s.budget==(24ull<<30) && s.service==&bus);
         // Before the CP started: the bus released, the GMEM's place, the caches, then the groups of GpuRegisters.h in their order,
         // and the one register a switch of rings needs.
@@ -837,8 +840,10 @@ static void core() {
         assert(has(0x814) && has(0x8) && has(0x9d) && has(0x460) && has(0x500) && at(0xae0f)==long(bus.early.size())-1 && at(0xb604)<at(0x814));
         assert(bus.regs[0x814]==0x101 && bus.regs[0x8]==0x22122212 && !has(0x100000|0x8e50) && s.caches==0xcc900db0);
         // CP_APRIV_CNTL for BR and BV only where it was asked for, behind BV's group; never the protected ranges.
-        assert(has(0x100000|0x84d)==(test!=2) && has(0x200000|0x84d)==(test!=2) && !has(0x850) && !has(0x100000|0x84e) && !has(0x100000|0x8e07));
-        if (test!=2) assert(at(0x200000|0x9741)<at(0x100000|0x84d) && at(0x200000|0x84d)<at(0x200000|0x8700));
+        assert(has(0x100000|0x84d)==(test!=2) && has(0x200000|0x84d)==all && !has(0x850) && !has(0x100000|0x84e) && !has(0x100000|0x8e07));
+        if (test!=2) assert(at(0x200000|0x9741)<at(0x100000|0x84d) && at(all ? 0x200000|0x84d:0x100000|0x84d)<at(0x200000|0x8700));
+        // The ring's own is one bit of one register, written once, before the CP starts and never behind that.
+        if (ring) assert(bus.regs[0x84d]==4 && std::count(bus.early.begin(),bus.early.end(),0x100000|0x84d)==1);
         // What did not read as written: one register always, which ends nothing (27.3-0.0.16 stopped here); in test 3 every one of
         // the shader core's as well, but for the two that are 0 and what is read behind the CP's start.
         assert(t.unset[0]==(test==3 ? 27u:1u) && t.unset[1]==1 && t.unset[2]==1);

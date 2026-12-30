@@ -5,3 +5,4 @@
 0002-a830rings-the-tablet-s-trace-only-where-its-header-is.patch
 0003-nativeadrenogpucontext-the-cp-s-buffers-without-privilege.patch
 0004-a830rings-all-jobs-on-one-ring.patch
+0005-a830rings-a-switch-may-take-half-a-minute.patch
