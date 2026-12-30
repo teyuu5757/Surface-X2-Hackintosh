@@ -8,6 +8,10 @@
 // It begins 90 seconds after the system. Guoguang's Yoga restarted by itself within a minute of the desktop when its NPU was started right after it, three
 // times, and not once in three starts with the NPU a minute later (docs/zh-CN/npu.md, eb4b443); the reason was not found.
 //
+// Long before, as soon as the Data volume is there, it offers the system a neural engine (AneDoor.h), if the owner has installed the service that
+// answers for it: the file "neural-engine" in the owner's folder says so (installer/internal/ane.sh). surface-ane=0 in the start arguments hides it, and
+// a start that broke off within a minute of it is followed by one without it (Trail).
+//
 // At the end of the system the processor is left as it is and nobody talks to it any more, as with Linux: the restart ends it. One with an open
 // link that is stopped takes the machine with it (AdspStart.h).
 #include <IOKit/IOLib.h>
@@ -22,11 +26,13 @@
 #include "../../platform/DataNote.h"
 #include "../../platform/Evidence.h"
 #include "../../platform/Version.h"
-#include "NpuBoard.h"
+#include "AneBoard.h"
+#include "AneDoor.h"
 #include "NpuDoor.h"
 #include "NpuListener.h"
 
 surface12::NpuHost surface12::npuHost;
+surface12::AneHost surface12::aneHost;
 namespace {
 using Board = surface12::NpuBoard;
 using Dsp = surface12::NpuStart<Board>;
@@ -35,7 +41,7 @@ using Calls = surface12::NpuCalls<Board>;
 using Begin = surface12::NpuBegin<Board>;
 using Listener = surface12::NpuListener<Board, surface12::NpuFiles>;
 using surface12::NpuAbilities;
-constexpr const char *npuNote = "surface-npu-" SURFACE_VERSION ".txt", *files[2] = {"cdsp_dtbs.elf", "qccdsp8480.mbn"};
+constexpr const char *engine = "neural-engine", *aneNote = "surface-ane-" SURFACE_VERSION ".txt", *npuNote = "surface-npu-" SURFACE_VERSION ".txt", *files[2] = {"cdsp_dtbs.elf", "qccdsp8480.mbn"};
 constexpr uint32_t places = 1u << Board::Smem | 1u << Board::Mutex | 1u << Board::Ipcc | 1u << Board::Rsc | 1u << Board::CmdDb | 1u << Board::Smmu;
 constexpr uint32_t arena = 2u << 20;            // tables, headers, and what it may reach
 constexpr uint64_t after = 90000, proven = 60000;       // milliseconds since the system's start; and of running until the start counts as good
@@ -64,6 +70,9 @@ public:
     void listen();
 private:
     int begin();
+    void offer();
+    void settle(bool now);
+    template<class T> bool show();
     void refused(const char *name, uint32_t why, uint64_t far, unsigned base);
     void trouble();
     void loop();
@@ -78,7 +87,7 @@ private:
     IOLock *votes;
     X1ECdspNpu *door;
     int32_t result;
-    bool closing, closed, listening;
+    bool closing, closed, listening, offered;
 };
 OSDefineMetaClassAndStructors(SurfaceNpu, IOService)
 
@@ -89,6 +98,39 @@ bool SurfaceNpu::start(IOService *provider)
     return (votes = IOLockAlloc()) && surface6::launch<SurfaceNpu, &SurfaceNpu::run>(this);
 }
 
+// The neural engine that programs see, and the door of the service that answers for it.
+template<class T> bool SurfaceNpu::show()
+{
+    auto *s = OSTypeAlloc(T);
+    if (!s || !s->init() || !s->attach(this)) { OSSafeReleaseNULL(s); return false; }
+    if (!s->start(this)) { s->detach(this); s->release(); return false; }
+    s->registerService();
+    return true;                        // for good
+}
+void SurfaceNpu::offer()
+{
+    unsigned v = 1;
+    surface6::DataFile there;
+    if ((PE_parse_boot_argn("surface-ane", &v, sizeof(v)) && !v) || there.open(engine)) return;
+    there.close();
+    if (!surface8::Trail{aneNote}.may()) { p->board.say("ane open=skipped\n"); return; }
+    surface8::Trail{aneNote}.step("open");
+    offered = true;
+    surface12::aneHost.queue = make<surface12::Ane>(p->board);
+    if (!surface12::aneHost.queue || !surface12::aneHost.queue->gate.l) return;
+    const bool all = show<X1EAneTunnel>() && show<ANEDriver>() && show<H11ANEIn>();
+    p->board.say("ane open=%d ms=%u\n", all, surface6::uptimeMs());
+}
+
+// The system has lived with it for a minute; NOW: or has to have done so when this returns.
+void SurfaceNpu::settle(bool now)
+{
+    if (!offered) return;
+    for (unsigned i = 0; !now && i < 240 && !__atomic_load_n(&closing, __ATOMIC_ACQUIRE); ++i) IOSleep(250);
+    if (!__atomic_load_n(&closing, __ATOMIC_ACQUIRE)) surface8::Trail{aneNote}.good();
+    offered = false;
+}
+
 int SurfaceNpu::begin()
 {
     auto &b = p->board;
@@ -96,9 +138,11 @@ int SurfaceNpu::begin()
     if (!b.open(places, arena)) return -1;
     b.talks = true;
     if (!surface8::Trail::wait()) return -2;
+    offer();
     if (b.image[0].open(files[0]) || b.image[1].open(files[1])) return -3;
     while (surface6::uptimeMs() < after && !__atomic_load_n(&closing, __ATOMIC_ACQUIRE)) IOSleep(250);
     if (__atomic_load_n(&closing, __ATOMIC_ACQUIRE)) return -5;
+    settle(true);
     if (!surface8::Trail{npuNote}.may()) return -4;
     const auto tables = b.memory(Dsp::tablePages * 4096);
     memory = Board::pages(Listener::memoryBytes, true);
@@ -181,6 +225,8 @@ void SurfaceNpu::loop()
             const auto &l = p->listener;
             b.say("npu up=%llu state=%x calls=%llu programs=%u,%u late=%u odd=%u left=%u wishes=%u files=%u missed=%u outside=%u\n", (now - from) / 1000, p->dsp.value,
                   p->calls.made, h.open, h.next - 100, p->calls.late, p->calls.odd, p->calls.left, l.wishes, l.opened, l.misses, b.outside);
+            if (const auto *q = surface12::aneHost.queue)
+                b.say("ane services=%u asked=%llu answered=%llu late=%llu lost=%llu strange=%u\n", q->served, q->asked, q->answered, q->late, q->lost, surface12::aneHost.strange);
             trouble();
             next = now + 600000;
         }
@@ -214,7 +260,7 @@ void SurfaceNpu::run()
         setProperty("Abilities", p->can.words, 32 * sizeof(uint32_t));
         listening = surface6::launch<SurfaceNpu, &SurfaceNpu::listen>(this);
     }
-    if (p->dsp.running) loop();
+    if (p->dsp.running) loop(); else settle(false);
     p->calls.stop();
     __atomic_store_n(&closed, true, __ATOMIC_RELEASE);
 }

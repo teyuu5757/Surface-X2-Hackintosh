@@ -4,58 +4,12 @@
 //
 //   user FOLDER      which has fastrpc_shell_unsigned_3 and libx1e_npu_skel.so in it
 #include "Run.h"
-#include <cerrno>
-#include <shared_mutex>
-#include <mach/mach.h>
-
-// ---- as much of the kernel as NpuDoor.h uses
-typedef int IOReturn;
-typedef uint32_t UInt32;
-typedef uint64_t user_addr_t;
-enum : int { kIOReturnSuccess = 0, kIOReturnError = 0x2bc, kIOReturnNoMemory, kIOReturnNoResources, kIOReturnNotPrivileged, kIOReturnBadArgument, kIOReturnUnsupported, kIOReturnBusy, kIOReturnTimeout,
-             kIOReturnNotReady, kIOReturnNotPermitted, kIOReturnAborted, kIOReturnVMError, kIOReturnNotOpen };
-#define kIOClientPrivilegeAdministrator "root"
-#define OSDeclareDefaultStructors(c)
-#define OSDefineMetaClassAndStructors(c, s)
-#define OSTypeAlloc(c) new c
-#define OSDynamicCast(c, o) dynamic_cast<c *>(o)
-#define OSSafeReleaseNULL(o) do { if (o) (o)->release(); (o) = nullptr; } while (0)
-struct OSObject { void *operator new(size_t n) { return calloc(1, n); } void operator delete(void *p) { ::free(p); } int count = 1; virtual ~OSObject() {} virtual void free() {} void release() { if (!--count) { free(); delete this; } } };
-struct OSBoolean : OSObject { bool v = true; bool isTrue() const { return v; } };
-static OSBoolean no, *const kOSBooleanFalse = &no;
-struct OSDictionary : OSObject { OSBoolean yes; std::string key; OSObject *getObject(const char *k) { return key == k ? &yes : nullptr; } };
-struct IOUserClient;
-struct IOService : OSObject {
-    virtual bool start(IOService *) { return true; } virtual void stop(IOService *) {} bool attach(IOService *) { return true; } void detach(IOService *) {}
-    virtual IOReturn newUserClient(task_t, void *, UInt32, OSDictionary *, IOUserClient **) { return 0; }
-};
-struct IOExternalMethodArguments { const void *structureInput; uint32_t structureInputSize; void *structureOutput; uint32_t structureOutputSize; };
-struct IOExternalMethodDispatch;
-struct IOUserClient : IOService {
-    static inline bool root = true;
-    bool gone = false;
-    // The system's own lock, if a driver does not say that it wants none (IOUserClient.cpp): calls share it, and to close and to set properties one has to
-    // be alone. Whoever has a call that stays open can never be closed then (measured, 27.3-0.4.2).
-    bool locks = true;
-    std::shared_mutex lock;
-    bool setProperty(const char *key, OSObject *v) { if (!strcmp(key, "IOUserClientDefaultLocking")) locks = v != kOSBooleanFalse; return true; }
-    static IOReturn clientHasPrivilege(void *, const char *) { return root ? kIOReturnSuccess : kIOReturnNotPrivileged; }
-    virtual bool initWithTask(task_t, void *, UInt32, OSDictionary *) { return true; }
-    virtual IOReturn clientClose() { return 0; }
-    virtual IOReturn setProperties(OSObject *) { return 0; }
-    virtual IOReturn externalMethod(uint32_t, IOExternalMethodArguments *, IOExternalMethodDispatch *, OSObject *, void *) { return 0; }
-    bool isInactive() const { return gone; }
-    void terminate() { gone = true; stop(nullptr); }
-};
-static std::atomic<int> pieces{0};
-static void *IOMallocZero(size_t n) { ++pieces; return calloc(1, n); }
-static void IOFree(void *p, size_t) { --pieces; ::free(p); }
-static bool lies;                               // a program that gives addresses of nothing
-static int copyin(user_addr_t from, void *to, size_t n) { if (lies) return EFAULT; memcpy(to, reinterpret_cast<const void *>(from), n); return 0; }
-static int copyout(const void *from, user_addr_t to, size_t n) { memcpy(reinterpret_cast<void *>(to), from, n); return 0; }
-namespace surface12 { using NpuBoard = Machine; }
+#include "Kernel.h"
+#include <CoreFoundation/CoreFoundation.h>
+#include "../../drivers/npu/AneDoor.h"
 #include "../../drivers/npu/NpuDoor.h"
 surface12::NpuHost surface12::npuHost;
+surface12::AneHost surface12::aneHost;
 
 // ---- the functions of the system that the program calls, by the names that it is compiled with
 extern "C" {
@@ -100,11 +54,12 @@ int fake_call(uint32_t c, uint32_t selector, const void *in, size_t inBytes, voi
     if (!rc && outBytes) { assert(a.structureOutputSize <= o.size()); memcpy(out, o.data(), a.structureOutputSize); *outBytes = a.structureOutputSize; }
     return rc == kIOReturnTimeout ? int(0xe00002d6) : rc;
 }
-int fake_properties(uint32_t c, const void *)
+int fake_properties(uint32_t c, const void *what)
 {
     OSDictionary d;
     d.key = "Coherent";
-    { Machine::Lock l(Machine::core); Machine::Gate::machine->snoops = true; }
+    d.value.v = CFBooleanGetValue(static_cast<CFBooleanRef>(CFDictionaryGetValue(static_cast<CFDictionaryRef>(what), CFSTR("Coherent"))));
+    { Machine::Lock l(Machine::core); Machine::Gate::machine->snoops = d.value.v; }
     return found(c)->setProperties(&d);
 }
 unsigned fake_root(void) { return 0; }
@@ -194,7 +149,6 @@ int main(int argc, char **argv)
     assert(npu_check_main() == 0);
     clean();
     assert(calls[0] == 2000 && calls[6] == 1 && calls[1] == 444 && calls[2] == 2 && votes[1] == 1 && m.endedCount == 1);
-    m.snoops = false;
     // One wrong number in one result is found.
     wrong = 150;
     assert(npu_check_main() == 1 && !wrong);
@@ -245,6 +199,40 @@ int main(int argc, char **argv)
         m.broken = "";
         clean();
     }
+    // A picture that a request to the neural engine names: the NPU reads and writes it in its place, and it is there no longer than the request.
+    {
+        static Ane queue(m);
+        surface12::aneHost.queue = &queue;
+        auto *const from = AneSurfaces::make(21, 5, 65536), *const to = AneSurfaces::make(22, 5, 65536);
+        for (unsigned i = 0; i < 65536; ++i) from->data[i] = uint8_t(i * 5 + (i >> 8));
+        X1ECdspAneReq r;
+        assert(queue.ask(&queue, 0, r) == TooLate);
+        Ane::Slot *slot;
+        assert(!queue.take(slot) && queue.name(*slot, 21, AneSurfaces::of(21, 5)) && queue.name(*slot, 22, AneSurfaces::of(22, 5)));
+        std::thread program([&] { assert(!queue.wait(*slot)); queue.give(*slot); });
+        while (queue.ask(&queue, 5, r)) {}
+        x1e_npu_session_t *s = nullptr;
+        uint32_t module = 0;
+        char error[64] = {};
+        assert(!x1e_npu_open(&s, 1) && !x1e_npu_module_open(s, "file:///libx1e_npu_skel.so?x1e_npu_skel_handle_invoke", &module, error, sizeof error));
+        x1e_npu_buf_t a, b, c;
+        assert(!x1e_npu_import_iosurface(s, 21, 0, &a) && !x1e_npu_import_iosurface(s, 22, 65536, &b) && x1e_npu_import_iosurface(s, 23, 0, &c) && x1e_npu_import_iosurface(s, 22, 65537, &c));
+        assert(a.aligned_size == 65536 && from->held == 2);
+        const x1e_npu_arg_t copy[2] = {{nullptr, 65536, a.buf_id, 0}, {nullptr, 65536, b.buf_id, 0}};
+        assert(!x1e_npu_invoke(s, module, X1E_NPU_SCALARS_MAKE(3, 1, 1), copy, 5000) && !memcmp(from->data, to->data, 65536));
+        x1e_npu_free(s, &a);
+        x1e_npu_free(s, &b);
+        X1ECdspAneResp done{};
+        done.reqId = r.reqId;
+        assert(!queue.done(&queue, done));
+        program.join();
+        assert(x1e_npu_import_iosurface(s, 21, 0, &a) && from->held == 1);
+        x1e_npu_close(s);
+        AneSurfaces::give(from);
+        AneSurfaces::give(to);
+        clean();
+        surface12::aneHost.queue = nullptr;
+    }
     // Programs that ask for nonsense.
     {
         uint32_t c = 0;
@@ -274,7 +262,7 @@ int main(int argc, char **argv)
         n = sizeof(made);
         for (const X1ECdspBufImportIn bad : {X1ECdspBufImportIn{0, 4096, 0, 0}, {4097, 4096, 0, 0}, {4096, 0, 0, 0}, {4096, (1u << 30) + 1, 0, 0}}) assert(fake_call(c, X1ECdspMethodBufImport, &bad, sizeof(bad), &made, &n) == kIOReturnBadArgument);
         const X1ECdspBufImportIn picture{5, 4096, X1E_CDSP_IMPORT_IOSURFACE, 0};
-        assert(fake_call(c, X1ECdspMethodBufImport, &picture, sizeof(picture), &made, &n) == kIOReturnUnsupported);
+        assert(fake_call(c, X1ECdspMethodBufImport, &picture, sizeof(picture), &made, &n) == kIOReturnNotFound);
         const X1ECdspBufFreeIn nothing{9, 0};
         assert(fake_call(c, X1ECdspMethodBufFree, &nothing, sizeof(nothing), nullptr, nullptr) == kIOReturnBadArgument);
         X1ECdspCreateArgs shell{};

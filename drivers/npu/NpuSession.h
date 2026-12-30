@@ -152,10 +152,10 @@ private:
 template<class Board> struct NpuSession {
     using Calls = NpuCalls<Board>;
     using Pages = typename Board::Pages;
-    static constexpr unsigned slots = 8, slotBytes = 128 * 1024, buffers = 256, arguments = X1E_CDSP_MAX_ARGS, inside = 120 * 1024;
+    static constexpr unsigned slots = 8, slotBytes = 128 * 1024, buffers = 512, arguments = X1E_CDSP_MAX_ARGS, inside = 120 * 1024;
     static constexpr uint32_t unsignedModule = 1u << 3;
-    // Of a buffer: the NPU only reads it, and it is written once; or only the NPU touches it.
-    enum Kind : uint32_t { ReadOnly = 1u << 1, NpuOnly = 1u << 2 };
+    // Of a buffer: the NPU only reads it, and it is written once; or only the NPU touches it; or others than the processor write it past its caches.
+    enum Kind : uint32_t { ReadOnly = 1u << 1, NpuOnly = 1u << 2, Foreign = 1u << 3 };
     struct Buffer { uint32_t id, kind; uint64_t at, bytes; Pages pages; unsigned users; bool clean; };
     struct Argument { uint32_t buffer; uint64_t offset, bytes; void *data; };       // BUFFER 0: DATA, in the kernel's memory
 
@@ -170,7 +170,7 @@ template<class Board> struct NpuSession {
     uint32_t next = 1, client = 0;
     uint64_t mapped = 0;
     unsigned within = 0;            // threads in here
-    bool program = false, closing = false, coherent = false;
+    bool program = false, closing = false, coherent = true;         // COHERENT: the NPU sees the processor's caches (glymur.dtsi: dma-coherent)
     explicit NpuSession(Calls &c) : calls(c), b(c.b), space(c.b) {}
 
     // N: the number of the session. WHO: a number for its program on the NPU, never used twice.
@@ -251,7 +251,7 @@ template<class Board> struct NpuSession {
     int lend(Pages &pages, uint64_t bytes, uint32_t kind, uint32_t &id, uint64_t &at)
     {
         if (pages.fixed) kind |= ReadOnly;
-        if ((kind & ~(ReadOnly | NpuOnly)) || kind == (ReadOnly | NpuOnly) || !bytes || bytes > pages.bytes) { pages.drop(); return Bad; }
+        if ((kind & ~(ReadOnly | NpuOnly | Foreign)) || (kind & (ReadOnly | NpuOnly)) == (ReadOnly | NpuOnly) || (kind & Foreign && kind != Foreign) || !bytes || bytes > pages.bytes) { pages.drop(); return Bad; }
         gate.lock();
         Buffer *f = nullptr;
         for (auto &x : buffer) if (!x.id) { f = &x; break; }
@@ -290,6 +290,7 @@ template<class Board> struct NpuSession {
         NpuSlot *s = pick();
         if (!s) return InUse;
         uint32_t used[arguments]{};
+        bool by[arguments]{};           // whose caches are to be seen to by hand
         int rc = Fine;
         gate.lock();
         for (unsigned i = 0; i < all && !rc; ++i) {
@@ -304,14 +305,15 @@ template<class Board> struct NpuSession {
             s->args[i] = {nullptr, a[i].bytes, f->at + skip, i < pieces ? touched : f->bytes, int32_t(f->id), a[i].offset - skip, 1};
             ++f->users;
             used[i] = f->id;
+            by[i] = i < pieces && a[i].bytes && (!coherent || f->kind & Foreign);
         }
         gate.unlock();
-        for (unsigned i = 0; i < pieces && !rc && !coherent; ++i) if (used[i] && a[i].bytes) rc = out(used[i], a[i].offset, a[i].bytes);
-        if (coherent) __asm__ volatile("dsb ish" ::: "memory");
+        for (unsigned i = 0; i < pieces && !rc; ++i) if (by[i]) rc = out(used[i], a[i].offset, a[i].bytes);
+        __asm__ volatile("dsb ish" ::: "memory");
         const bool wish = (handle == X1E_CDSP_HANDLE_LISTENER && method == 4) || (handle == 7 && method == 6);
         if (rc) s->give();
         else rc = calls.make(*s, {client, handle, kinds, Calls::User, client}, limit, wish, false, result);
-        for (unsigned i = in; i < pieces && !rc && !coherent; ++i) if (used[i] && a[i].bytes) rc = back(used[i], a[i].offset, a[i].bytes);
+        for (unsigned i = in; i < pieces && !rc; ++i) if (by[i]) rc = back(used[i], a[i].offset, a[i].bytes);
         // The NPU may still write to the buffers of a call that nobody waits for any more: they stay until the program ends.
         if (rc != TooLate && rc != Closed) {
             gate.lock();
@@ -372,7 +374,7 @@ private:
     {
         gate.lock();
         Buffer *f = find(id);
-        const bool once = f->kind, done = f->clean;
+        const bool once = f->kind & (ReadOnly | NpuOnly), done = f->clean;
         Pages pages = f->pages;                         // stays, for the buffer has a user
         const uint64_t all = f->bytes;
         gate.unlock();

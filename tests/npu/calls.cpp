@@ -84,7 +84,7 @@ struct User {
     unsigned fetched = 0;
     int listened = 0;
     std::map<int, std::pair<const std::vector<uint8_t> *, size_t>> open;
-    User(System &sys, unsigned n, uint32_t who) : s(sys), session(new Session(sys.r.calls)) { assert(!session->open(n, who)); }
+    User(System &sys, unsigned n, uint32_t who) : s(sys), session(new Session(sys.r.calls)) { session->coherent = false; assert(!session->open(n, who)); }
     using A = Session::Argument;
     int call(uint32_t handle, uint32_t method, unsigned in, unsigned out, std::vector<A> a, int32_t &result, unsigned limit = 20000, unsigned handles = 0)
     {

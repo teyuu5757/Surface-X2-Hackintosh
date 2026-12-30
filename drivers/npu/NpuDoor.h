@@ -2,10 +2,10 @@
 // The way in for programs: Guoguang's service X1ECdspNpu with his numbers and structures (X1ECdspAbi.h, eb4b443; BSD-2-Clause-Patent), so that his
 // library, his tests and what stands on them run unchanged. What is behind it is NpuSession.h.
 //
-// Only root may come in. Not here yet, and answered with "unsupported": pictures of other programs (IOSurface), and what the system's own
-// neural engine service needs.
+// Only root may come in. Pictures (IOSurface) can be lent to the NPU only while a program's request to the neural engine names them (AneDoor.h).
+// What the neural engine's service needs otherwise is not here but at a door of its own.
 //
-// Whoever includes it has included IOKit and NpuBoard.h before; the test (tests/npu/user.cpp) has others in their place.
+// Whoever includes it has included IOKit, NpuBoard.h and AneDoor.h before; the test (tests/npu/user.cpp) has others in their place.
 #pragma once
 #include "../../third_party/snapdragon-hackintosh/stage1-kc/native-cdsp/X1ECdspAbi.h"
 #include "NpuSession.h"
@@ -132,7 +132,8 @@ IOReturn X1ECdspUserClient::speed(bool on)
     if (now == unsigned(on)) h.speed(h.self, on);
     return kIOReturnSuccess;
 }
-// "Coherent": the caches are left alone, for the NPU sees them (glymur.dtsi says so: dma-coherent). To be tried before it is relied upon.
+// "Coherent": the caches are left alone, for the NPU sees them (glymur.dtsi says so: dma-coherent). That is how it is from the start; npu-check
+// tries both.
 IOReturn X1ECdspUserClient::setProperties(OSObject *properties)
 {
     auto *d = OSDynamicCast(OSDictionary, properties);
@@ -163,7 +164,18 @@ IOReturn X1ECdspUserClient::begin(const X1ECdspCreateArgs &in, X1ECdspCreateArgs
 IOReturn X1ECdspUserClient::lend(const X1ECdspBufImportIn &in, X1ECdspBufImportOut &out)
 {
     out = {};
-    if (in.flags & X1E_CDSP_IMPORT_IOSURFACE) return kIOReturnUnsupported;
+    if (in.flags & X1E_CDSP_IMPORT_IOSURFACE) {
+        auto *q = surface12::aneHost.queue;
+        auto *picture = q ? q->find(uint32_t(in.userVaOrSurfaceId)) : nullptr;
+        if (!picture) return kIOReturnNotFound;
+        auto pages = surface12::AneSurfaces::pages(picture, in.size);
+        surface12::AneSurfaces::give(picture);          // its memory stays as long as it is lent
+        if (!pages.valid()) return kIOReturnVMError;
+        const uint64_t bytes = pages.bytes;
+        const int rc = session->lend(pages, bytes, surface12::Session::Foreign, out.bufId, out.dspIova);
+        if (!rc) out.alignedSize = bytes;
+        return said(rc);
+    }
     if (!in.userVaOrSurfaceId || in.userVaOrSurfaceId & 4095 || !in.size || in.size > 1u << 30) return kIOReturnBadArgument;
     const uint64_t bytes = (in.size + 4095) & ~4095ull;
     auto pages = surface12::NpuBoard::Pages::of(task, in.userVaOrSurfaceId, bytes);

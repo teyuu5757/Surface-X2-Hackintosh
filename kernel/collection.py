@@ -170,7 +170,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/camera", "SurfaceCamera.cpp CameraAbi.h CameraTake.h CameraPath.h CameraBoard.h")
         add("drivers/video", "SurfaceVideo.cpp HeldSurfaces.h PictureCopy.h VideoEngine.h VideoPower.h VideoRoom.h VideoStart.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch "
             "patches/0002-x1evpu33decoder-sixteen-films.patch patches/0003-x1evideoparavirt-wide-films-and-a-full-queue.patch")
-        add("drivers/npu", "SurfaceNpu.cpp NpuStart.h NpuLink.h NpuCalls.h NpuSession.h NpuListener.h NpuBoard.h NpuDoor.h Wishes.c")
+        add("drivers/npu", "SurfaceNpu.cpp NpuStart.h NpuLink.h NpuCalls.h NpuSession.h NpuListener.h NpuBoard.h NpuDoor.h Wishes.c AneQueue.h AneBoard.h AneDoor.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-cdsp", "X1ECdspCore.c X1ECdspCore.h X1ECdspAbi.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-video", "X1EVpu33Hfi.c X1EVpu33Hfi.h X1EVpu33Decoder.h X1EVpu33DecFixture.h X1EVideoParavirt.h X1EVideoParavirtAbi.h")
         add("drivers/sensors", "SensorHost.h SensorFiles.h SensorStream.h LightSensor.h MotionSensors.h MotionReport.h MotionDevice.h Posture.h")
@@ -640,7 +640,7 @@ def compile_tablet(path, unit, port=3):
             "HIDDefaultBehavior": "", "IOProbeScore": 3000}
     if unit == "SurfaceNVMe":
         deps["com.apple.iokit.IOStorageFamily"] = "2.1"
-    if unit == "SurfaceVideo":
+    if unit in ("SurfaceVideo", "SurfaceNpu"):
         deps["com.apple.iokit.IOSurface"] = "1.0"
     if unit == "SurfaceAudio":
         # The light sensor is a HID device; what stands on it lets the system's own part for such sensors find it (X1EAmbientLight.h).

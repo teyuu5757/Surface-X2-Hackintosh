@@ -4,7 +4,7 @@
 //
 //   1 a program is made on the NPU          5 weights of four bits
 //   2 a thousand small calls                6 products by the matrix unit, and that it was that unit
-//   3 what the module finds: units, memory  7 all of it without touching the caches ("coherent"), which would be faster
+//   3 what the module finds: units, memory  7 all of it without touching the caches ("coherent"), as other programs do it (27.3-0.5.0)
 //   4 products by the vector units
 //
 // The library and the module on the NPU are Guoguang's (cdsp-npu, eb4b443; BSD-2-Clause-Patent). His library is compiled in, for step 6 has to
@@ -89,6 +89,17 @@ static int fourBits(x1e_npu_session_t *s, uint32_t module, uint32_t rows, uint32
     return rc || wrong ? -1 : 0;
 }
 
+// Whether the driver leaves the caches alone.
+static int coherent(x1e_npu_session_t *s, int yes)
+{
+    const void *key = CFSTR("Coherent"), *value = yes ? kCFBooleanTrue : kCFBooleanFalse;
+    CFDictionaryRef d = CFDictionaryCreate(NULL, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    const kern_return_t kr = IOConnectSetCFProperties(s->conn, d);
+    CFRelease(d);
+    if (kr) printf("  coherent %d: %#x\n", yes, kr);
+    return kr;
+}
+
 #define STEP(...) do { printf(__VA_ARGS__); printf("\n"); } while (0)
 int main(void)
 {
@@ -113,6 +124,7 @@ int main(void)
     int at = 2;
     do {
         STEP("2 small calls");
+        if (coherent(s, 0)) break;
         const double t = small(s, module, 1000);
         if (t < 0) break;
         printf("  1000 right, %.1f microseconds each\n", t);
@@ -135,11 +147,7 @@ int main(void)
         if (multiply(s, module, 64, X1E_NPU_GEMM_FLAG_FORCE_HMX, 100) || multiply(s, module, 512, X1E_NPU_GEMM_FLAG_FORCE_HMX, 10) || multiply(s, module, 1024, X1E_NPU_GEMM_FLAG_FORCE_HMX, 4)) break;
         at = 7;
         STEP("7 coherent");
-        const void *key = CFSTR("Coherent"), *yes = kCFBooleanTrue;
-        CFDictionaryRef d = CFDictionaryCreate(NULL, &key, &yes, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        const kern_return_t kr = IOConnectSetCFProperties(s->conn, d);
-        CFRelease(d);
-        if (kr) { printf("  not switched on: %#x\n", kr); break; }
+        if (coherent(s, 1)) break;
         const double u = small(s, module, 1000);
         if (u < 0) break;
         printf("  1000 right, %.1f microseconds each\n", u);

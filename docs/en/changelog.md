@@ -8,6 +8,19 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.5.0 (2026-12-31)
+
+The system's Core ML and Live Text are connected to the NPU.
+
+- **Why.** Apple's models for recognising text accept only a neural engine and fail without one; they do not go back to the CPU or GPU. So with 27.3-0.4.4 text in pictures and Live Text do not work at all (measured).
+- **The system sees a neural engine.** The driver offers it as soon as the Data volume is there and does not wait for the NPU, for a program usually asks only once. The NPU starts 90 seconds after the system, and until then the CPU calculates.
+- **Two services, upstream's.** `x1e-npud` has the NPU and calculates for all programs. `x1e-aned` is there in place of Apple's service for the neural engine and translates models for the NPU. Each model is calculated three times by both the NPU and the CPU, and goes to the NPU only when the results are the same; otherwise it stays with the CPU.
+- **Not as upstream:** a request reaches only pictures of the program that asks, which the system looks up as that program, and no internal table of the system is read. The service reads and writes pictures through a door of its own that does not need the NPU. No model is given to the CPU for ever because the NPU was not there. The services no longer write a file every two or three seconds.
+- The NPU sees the processor's caches, so a program's memory is no longer synchronised by hand. Pictures still are, for the GPU may have written them.
+- The installation switches Apple's `com.apple.aned` and `com.apple.aneuserd` off and changes no system files. `ane.sh --remove` brings everything back, and the boot argument `surface-ane=0` hides the neural engine.
+
+[host] There are model tests of requests there and back, whose pictures they are, services that end in between and answers that come too late, and tests of installation and removal.
+
 ## 27.3-0.4.4 (2026-12-31)
 
 The NPU's matrix unit works, and products with numbers of 4 bits are right. Nothing changes in daily use yet: the system's Core ML and Live Text are still not connected.

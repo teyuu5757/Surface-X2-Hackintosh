@@ -39,7 +39,7 @@ static std::vector<uint8_t> image(uint32_t at, uint32_t bytes)
     fclose(h);
     return f;
 }
-static void images(Machine &m) { m.file[0] = image(uint32_t(m.kind.treeAt), 0x20000); m.file[1] = image(uint32_t(m.kind.at), m.kind.bytes); }
+[[maybe_unused]] static void images(Machine &m) { m.file[0] = image(uint32_t(m.kind.treeAt), 0x20000); m.file[1] = image(uint32_t(m.kind.at), m.kind.bytes); }
 
 struct Run {
     Machine &m;

@@ -15,6 +15,7 @@ UPSTREAM = ROOT / "third_party/snapdragon-hackintosh/stage1-kc"
 FIRMWARE = ROOT / "build/surface-m7/npu/firmware"
 FLAGS = ["-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
 sys.path.insert(0, str(ROOT / "installer"))
+import ane  # noqa: E402
 import npu  # noqa: E402
 
 
@@ -42,15 +43,15 @@ class Model(unittest.TestCase):
                  "IOConnectCallStructMethod": "fake_call", "IOConnectSetCFProperties": "fake_properties", "geteuid": "fake_root"}
         jobs = [["clang", "-std=c11", *FLAGS, "-c", str(p), "-o", f"{work}/{p.stem}.o"] for p in parts]
         jobs += [["clang++", "-std=c++17", *FLAGS, *(["-O2"] if t == "user" else []), "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-missing-field-initializers", "-Wno-unused-variable",
-                  "-c", str(ROOT / f"tests/npu/{t}.cpp"), "-o", f"{work}/{t}.o"] for t in ("start", "calls", "user")]
+                  "-c", str(ROOT / f"tests/npu/{t}.cpp"), "-o", f"{work}/{t}.o"] for t in ("start", "calls", "user", "engine")]
         jobs += [["clang", "-O2", "-Wall", *(f"-D{a}={b}" for a, b in names.items()), "-c", str(ROOT / "drivers/npu/user/npu-check.c"), "-o", f"{work}/check.o"]]
         running = [subprocess.Popen(j) for j in jobs]
         if [r.wait() for r in running] != [0] * len(running):
             raise RuntimeError("the model does not compile")
         objects = [f"{work}/{p.stem}.o" for p in parts]
         running = [subprocess.Popen(["clang++", *FLAGS, *objects, f"{work}/{t}.o", *more, "-o", f"{work}/{t}"])
-                   for t, more in (("start", []), ("calls", []), ("user", [f"{work}/check.o", "-framework", "CoreFoundation", "-framework", "IOKit"]))]
-        if [r.wait() for r in running] != [0] * 3:
+                   for t, more in (("start", []), ("calls", []), ("engine", []), ("user", [f"{work}/check.o", "-framework", "CoreFoundation", "-framework", "IOKit"]))]
+        if [r.wait() for r in running] != [0] * 4:
             raise RuntimeError("the model does not link")
 
     def run_model(self, name, *args):
@@ -66,6 +67,10 @@ class Model(unittest.TestCase):
     def test_calls(self):
         """Several programs and threads at once, files, caches, late answers, closing, the end of the NPU, no memory."""
         self.run_model("calls")
+
+    def test_engine(self):
+        """The neural engine's requests: to the service and back, pictures and whose they are, services that end, answers that come too late."""
+        self.run_model("engine")
 
     def test_user(self):
         """From npu-check with upstream's library through the driver's door to an NPU that calculates."""
@@ -103,7 +108,7 @@ class Npu(unittest.TestCase):
         self.assertEqual(text.count("dsp.stop()"), 1)
         self.assertLess(run.index("!p->dsp.running"), run.index("dsp.stop()"))
         # Programs find the door only when the NPU listens, and only root's get in.
-        self.assertEqual(text.count("registerService"), 1)
+        self.assertEqual(text.count("d->registerService"), 1)
         self.assertIn("l.run(memory.data, memoryAt, open, this)", text)
         door = code("drivers/npu/NpuDoor.h")
         door = door[door.index("IOReturn X1ECdspNpu::newUserClient"):]
@@ -115,6 +120,78 @@ class Npu(unittest.TestCase):
         self.assertIn("rails = 3, stay = 2", text)
         self.assertIn('i == 0 ? "cx.lvl" : i == 1 ? "mxc.lvl" : "nsp.lvl"', text)
         self.assertIn("for (unsigned i = on ? 0 : Which::stay; i < Which::rails; ++i)", code("drivers/audio/AdspStart.h"))
+
+    def test_engine_order(self):
+        """The neural engine is shown before the 90 seconds, only with the owner's sign, after the service's door, and can be hidden."""
+        text = code("drivers/npu/SurfaceNpu.cpp")
+        begin = text[text.index("int SurfaceNpu::begin()"):text.index("void SurfaceNpu::refused(")]
+        self.assertLess(begin.index("Trail::wait()"), begin.index("offer();"))
+        self.assertLess(begin.index("offer();"), begin.index("uptimeMs() < after"))
+        offer = text[text.index("void SurfaceNpu::offer()"):text.index("int SurfaceNpu::begin()")]
+        order = [offer.index(w) for w in ('"surface-ane"', "there.open(engine)", "show<X1EAneTunnel>", "show<ANEDriver>", "show<H11ANEIn>")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn('engine = "neural-engine"', text)
+        self.assertIn("SIGN=$DATA/neural-engine", (ROOT / "installer/internal/ane.sh").read_text())
+        # Pictures are asked for as the program that names them, never by their place in the system's table.
+        self.assertIn("AneSurfaces::of(number, task)", code("drivers/npu/AneDoor.h"))
+        self.assertIn("clientHasPrivilege(token, kIOClientPrivilegeAdministrator)", code("drivers/npu/AneDoor.h"))
+
+    def test_engine_installation(self):
+        """The script on folders of its own, with a launchctl that only remembers: all or nothing of it, and all of it back."""
+        with tempfile.TemporaryDirectory() as work:
+            work = Path(work)
+            user, system, tools = work / "user", work / "system", work / "tools"
+            user.mkdir()
+            tools.mkdir()
+            for name in ane.TOOLS:
+                shutil.copyfile("/usr/bin/true", user / name)
+                subprocess.run(["lipo", user / name, "-thin", "arm64e", "-output", user / name], check=True, capture_output=True)
+                subprocess.run(["codesign", "-f", "-s", "-", user / name], check=True, capture_output=True)
+            self.assertEqual(ane.prepare(work, user), 5)
+            folder = work / "ane"
+            state = work / "state"
+            state.mkdir()
+            (tools / "launchctl").write_text(f'''#!/bin/sh
+case $1 in
+    disable) [ -e {state}/stubborn ] || touch "{state}/${{2#system/}}" ;;
+    enable) rm -f "{state}/${{2#system/}}" ;;
+    print-disabled) echo "disabled services = {{"; for f in {state}/com.*; do [ -e "$f" ] && echo "        \\"${{f##*/}}\\" => disabled"; done; echo "}}" ;;
+    bootout) echo "$2" >> {state}/out; exit 3 ;;
+esac
+''')
+            (tools / "launchctl").chmod(0o755)
+            text = (folder / "ane.sh").read_text()
+            for a, b in (("DATA=/private/var/db", f"DATA={system}/db"), ("LOCAL=/usr/local", f"LOCAL={system}/local"), ("JOBS=/Library", f"JOBS={system}/Library"), ("chown root:wheel", "true"),
+                         ("PATH=/usr/bin", f"PATH={tools}:/usr/bin")):
+                self.assertIn(a, text)
+                text = text.replace(a, b)
+            (folder / "ane.sh").write_text(text.replace('"$(id -u)" = 0', "0 = 0"))
+
+            def run(*args):
+                r = subprocess.run(["sh", folder / "ane.sh", *args], capture_output=True, text=True)
+                return r.returncode, r.stdout + r.stderr
+            self.assertEqual(run()[0], 0)
+            self.assertIn("npu.sh comes first", run("--install")[1])
+            self.assertFalse(system.exists())
+            for name in ("db/surface-2076/x", "local/lib/libcdsprpc.dylib", "local/lib/dsp/libx1e_npu_skel.so"):
+                (system / name).parent.mkdir(parents=True, exist_ok=True)
+                (system / name).write_bytes(b"x")
+            before = sorted(p.relative_to(system) for p in system.rglob("*") if p.is_file())
+            # Apple's service that cannot be switched off: no sign, so that the system sees no neural engine.
+            (state / "stubborn").touch()
+            self.assertIn("could not be switched off", run("--install")[1])
+            self.assertFalse((system / "db/surface-2076/neural-engine").exists())
+            (state / "stubborn").unlink()
+            result, said = run("--install")
+            self.assertEqual((result, "PASS" in said, said.count("  off: com.apple")), (0, True, 2), said)
+            self.assertTrue((system / "db/surface-2076/neural-engine").is_file())
+            self.assertEqual((system / "local/libexec/x1e-aned").stat().st_mode & 0o777, 0o755)
+            self.assertEqual(run("--install")[1].count("the same already"), 5)
+            result, said = run("--remove")
+            self.assertEqual((result, "PASS" in said, said.count("  on: com.apple")), (0, True, 2), said)
+            self.assertEqual(sorted(p.relative_to(system) for p in system.rglob("*") if p.is_file()), before)
+            (folder / "x1e-aned").write_bytes(b"broken")
+            self.assertIn("did not arrive whole", run("--install")[1])
 
     def test_installation(self):
         """The script on folders of its own instead of the system's: brings the files, notices a broken one, and takes only those away."""

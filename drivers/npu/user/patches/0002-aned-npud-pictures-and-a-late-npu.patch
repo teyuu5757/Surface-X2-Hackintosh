@@ -1,0 +1,222 @@
+--- a/ane_bridge/X1EAneCore.hpp
++++ b/ane_bridge/X1EAneCore.hpp
+@@ -286,9 +286,13 @@
+     std::vector<x1e_npu_buf_t> buf_ins;
+     std::vector<x1e_npu_buf_t> buf_outs;
+ };
++
++/* Surface: a door of the kernel's to the pictures of the requests that the service is working on. It does not need the NPU, which comes later. */
++static int (*g_picture_rw)(uint32_t sid, bool write, uint64_t off, uint64_t len, void *data, uint64_t *cap) = nullptr;
+ 
+ struct BridgeState {
+     std::mutex mu;
++    bool gone = false;  /* the NPU's service has ended, and with it every buffer: the processor calculates until this one starts again */
+     NpuRpcApi rpc;
+     x1e_npu_session_t *sess = nullptr;
+     uint32_t skel_mod = 0;
+@@ -297,7 +301,17 @@
+     x1e_npu_buf_t xfer_dummy = {};
+     x1e_npu_buf_t xfer_stage = {};
+ 
++    /* After an error: is it the calculation's or has the service gone? */
++    bool lost() {
++        std::lock_guard<std::mutex> lk(mu);
++        if (!gone && sess && rpc.perf_vote && rpc.perf_vote(sess, 1u, 0u) != 0) {
++            gone = true;
++            fprintf(stderr, "[x1e-ane] the NPU's service has gone\n");
++        }
++        return gone;
++    }
+     bool ensure_dsp() {
++        if (gone) return false;
+         if (sess && skel_mod) return true;
+         if (!rpc.ensure()) return false;
+         if (!sess) {
+@@ -4505,7 +4519,7 @@
+                         release_owned();
+                         record_bridge_stats(0u, 0u, nullptr, 0u, 1u, 0u);
+                         if (out_copy_bytes) *out_copy_bytes = 0u;
+-                        if (err_msg) *err_msg = "CDSP EXEC_GRAPH execution error";
++                        if (err_msg) *err_msg = st.lost() ? "dsp re-prepare failed" : "CDSP EXEC_GRAPH execution error";
+                         return false;
+                     }
+                     if (raw_layouts) {
+@@ -4701,7 +4715,7 @@
+         release_owned();
+         record_bridge_stats(0u, 0u, nullptr, 0u, 1u, copy_bytes);
+         if (out_copy_bytes) *out_copy_bytes = copy_bytes;
+-        if (err_msg) *err_msg = "CDSP EXEC_GRAPH execution error";
++        if (err_msg) *err_msg = st.lost() ? "dsp re-prepare failed" : "CDSP EXEC_GRAPH execution error";
+         return false;
+     }
+ 
+@@ -4851,6 +4865,12 @@
+ [[maybe_unused]] static bool dsp_query_iosurface_size(uint32_t sid, size_t &out_aligned_bytes) {
+     out_aligned_bytes = 0u;
+     if (!sid) return false;
++    if (g_picture_rw) {
++        uint64_t cap = 0ULL;
++        if (g_picture_rw(sid, false, 0ULL, 0ULL, nullptr, &cap) != 0 || cap == 0ULL || cap > 512ULL * 1024ULL * 1024ULL) return false;
++        out_aligned_bytes = static_cast<size_t>(cap);
++        return true;
++    }
+     auto &st = g_state();
+     std::lock_guard<std::mutex> lk(st.mu);
+     if (!st.ensure_dsp()) return false;
+@@ -4878,6 +4898,19 @@
+                                             const uint8_t *write_in, size_t write_len,
+                                             size_t *out_cap) {
+     if (out_cap) *out_cap = 0u;
++    if (sid && g_picture_rw) {
++        uint64_t cap = 0ULL;
++        if (!is_read) {
++            const bool ok = g_picture_rw(sid, true, 0ULL, write_len, const_cast<uint8_t *>(write_in), &cap) == 0;
++            if (out_cap) *out_cap = (size_t)cap;
++            return ok;
++        }
++        if (g_picture_rw(sid, false, 0ULL, 0ULL, nullptr, &cap) != 0 || cap == 0ULL || cap > 512ULL * 1024ULL * 1024ULL) return false;
++        if (out_cap) *out_cap = (size_t)cap;
++        if (!read_out) return true;
++        read_out->resize((size_t)cap);
++        return g_picture_rw(sid, false, 0ULL, cap, read_out->data(), &cap) == 0;
++    }
+     if (!sid || !st.ensure_dsp()) return false;
+ 
+     if (st.rpc.surface_rw && !g_surface_rw_unsupported.load(std::memory_order_relaxed)) {
+--- a/ane_system/x1e_aned.mm
++++ b/ane_system/x1e_aned.mm
+@@ -1300,8 +1300,17 @@
+     return nullptr;
+ }
+ 
++/* Surface: while the NPU is not there (the first 90 seconds, or for good) a model is chosen for as if it were, and nothing is prepared. The request
++ * finds out by itself, takes the processor and tries the NPU again later (npu_backoff). Upstream's choice would be the processor for ever. */
++static bool npu_online() {
++    auto &st = x1e_ane::g_state();
++    std::lock_guard<std::mutex> lk(st.mu);
++    return st.ensure_dsp();
++}
++
+ static void select_mode_from_gate(const std::shared_ptr<DaemonProgram> &prog, bool prepareDsp) {
+     if (!prog) return;
++    if (prepareDsp && !npu_online()) prepareDsp = false;
+     if (prog->esp_plan && prog->esp_plan->ready && (!prog->cpu_plan || !prog->cpu_plan->valid)) {
+         if (!prog->npu_plan || !prog->npu_plan->supported) {
+             prog->mode = BackendMode::EspressoCpu;
+@@ -1725,8 +1734,12 @@
+ }
+ 
+ static void memory_reaper_loop() {
++    uint64_t rounds = 0u;
+     while (!g_stopTunnel.load(std::memory_order_relaxed)) {
+         sleep(3);
++        /* Surface: the journal begins anew when it is large. */
++        struct stat journal{};
++        if (++rounds % 20u == 0u && fstat(STDERR_FILENO, &journal) == 0 && S_ISREG(journal.st_mode) && journal.st_size > (4 << 20)) (void)ftruncate(STDERR_FILENO, 0);
+         if (g_stopTunnel.load(std::memory_order_relaxed)) break;
+ 
+         const uint64_t now = steady_now_ms();
+@@ -1861,10 +1874,10 @@
+         if (didFree) {
+             g_reclaimEvictions.fetch_add(1u, std::memory_order_relaxed);
+             purge_all_malloc_zones();
+-        } else if (daemonIdle && safeIdleReclaim) {
++        } else if (daemonIdle && safeIdleReclaim && now - lastAct < 19000ULL) {     /* Surface: once, not every three seconds */
+             purge_all_malloc_zones();
+         }
+-        write_memstats_snapshot(didFree ? "reclaimed" : "tick");
++        if (didFree || rounds % 20u == 0u) write_memstats_snapshot(didFree ? "reclaimed" : "tick");     /* and no file every three seconds */
+     }
+ }
+ 
+@@ -2744,9 +2757,22 @@
+         resp.asyncRefs[4] = static_cast<uint64_t>(progHandle & 0xffffffffULL);
+         resp.asyncRefs[7] = ok ? 4ULL : 0ULL;
+     }
++}
++
++static std::atomic<io_connect_t> g_tunnel{0};
++static int picture_rw(uint32_t sid, bool write, uint64_t off, uint64_t len, void *data, uint64_t *cap) {
++    const X1ECdspSurfaceRWIn in = {sid, write ? 1u : 0u, off, len, reinterpret_cast<uint64_t>(data)};
++    X1ECdspSurfaceRWOut out = {};
++    size_t n = sizeof(out);
++    const io_connect_t conn = g_tunnel.load();
++    const kern_return_t kr = conn ? IOConnectCallStructMethod(conn, X1ECdspMethodSurfaceRW, &in, sizeof(in), &out, &n) : KERN_FAILURE;
++    if (kr != KERN_SUCCESS) return -1;
++    if (cap) *cap = out.surfaceCap;
++    return out.bytesDone == len ? 0 : -1;
+ }
+ 
+ static void tunnel_worker_loop() {
++    bool said = false;
+     dispatch_queue_t npuQueue = dispatch_queue_create("com.x1e.aned.npu", DISPATCH_QUEUE_SERIAL);
+     dispatch_queue_t cpuQueue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+     while (!g_stopTunnel.load()) {
+@@ -2754,20 +2780,23 @@
+             usleep(200000);
+             continue;
+         }
+-        io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("X1ECdspNpu"));
++        io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("X1EAneTunnel"));
+         if (!svc) {
+-            fprintf(stderr, "[x1e-aned] waiting for X1ECdspNpu service...\n");
+-            sleep(1);
++            if (!said) fprintf(stderr, "[x1e-aned] waiting for X1EAneTunnel\n");
++            said = true;
++            sleep(2);
+             continue;
+         }
+         io_connect_t conn = 0;
+         kern_return_t kr = IOServiceOpen(svc, mach_task_self(), 0u, &conn);
+         IOObjectRelease(svc);
+         if (kr != KERN_SUCCESS || !conn) {
+-            fprintf(stderr, "[x1e-aned] IOServiceOpen(X1ECdspNpu) failed: 0x%x\n", kr);
++            fprintf(stderr, "[x1e-aned] IOServiceOpen(X1EAneTunnel) failed: 0x%x\n", kr);
+             sleep(1);
+             continue;
+         }
++        g_tunnel.store(conn);
++        x1e_ane::g_picture_rw = picture_rw;
+         fprintf(stderr, "[x1e-aned] ANEDriver IOKit tunnel connected (conn=0x%x)\n", conn);
+         fflush(stderr);
+ 
+@@ -2871,6 +2900,7 @@
+         while (inflight->load(std::memory_order_acquire) > 0u) {
+             usleep(1000);
+         }
++        g_tunnel.store(0);
+         IOServiceClose(conn);
+         if (!g_stopTunnel.load()) sleep(1);
+     }
+--- a/npud/x1e_npud.c
++++ b/npud/x1e_npud.c
+@@ -11,6 +11,7 @@
+ #include "x1e_npud_proto.h"
+ #include "../../stage1-kc/native-cdsp/X1ECdspAbi.h"
+ 
++#include <IOKit/IOKitLib.h>
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <grp.h>
+@@ -1222,6 +1223,11 @@
+         return 1;
+     }
+ 
++    /* Surface: the driver opens its door 90 seconds after the system has started. */
++    io_service_t there;
++    while (!(there = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(X1E_CDSP_SERVICE_NAME)))) sleep(2);
++    IOObjectRelease(there);
++
+     dsp_job_t init_job;
+     memset(&init_job, 0, sizeof(init_job));
+     init_job.op = DSP_JOB_INIT;
+@@ -1273,7 +1279,8 @@
+         pthread_mutex_lock(&g_stat_mu);
+         uint64_t cur_inv = g_total_invokes;
+         pthread_mutex_unlock(&g_stat_mu);
+-        if (cur_inv != last_stats_inv || (now_s >= last_stats_sec && now_s - last_stats_sec >= 2u)) {
++        /* Surface: not a file every two seconds while nothing happens. */
++        if (cur_inv != last_stats_inv && now_s - last_stats_sec >= 2u) {
+             write_npud_stats_file();
+             last_stats_inv = cur_inv;
+             last_stats_sec = now_s;
