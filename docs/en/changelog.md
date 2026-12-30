@@ -10,7 +10,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 
 ## 27.3-0.2.4 (2026-12-31)
 
-It has not run on the Surface yet. It merges the work on the battery from the branch `surface-pro-x2e-next`:
+It merges the work on the battery from the branch `surface-pro-x2e-next`:
 
 - **A charger** that comes or goes is seen within about half a second; it used to take about 3 s. The charger alone is asked for twice a second, and everything is read again at once when it has changed (`drivers/battery/Charge.h`).
 - **"Full"** follows the charge. The SAM calls a full battery "discharging", and that was passed on as it was. Short pauses in charging at 99% no longer change the symbol.
@@ -21,7 +21,13 @@ It has not run on the Surface yet. It merges the work on the battery from the br
 - The search for the right volume button of 0.2.1 to 0.2.3 is gone; the buttons' driver reads three fixed places only.
 - [host] All 51 groups of tests pass. The shutdown was tried twice in a whole macOS in the emulator, with a clean file system afterwards.
 
-**Not known yet:** how each of these does on the Surface.
+**Results on the Surface**
+
+- [measured] The user took the magnetic charger off and put it back: both changes were read, and the system's power log went to the battery and back to external power within the same second. No reading failed.
+- [measured] At 100% the system says that charging is complete, and no longer that the battery is discharging. The design capacity is 6791 mAh, a full charge now is 7171 mAh, with 1 cycle. The errors about the battery that the system's power service wrote every 3 s are gone.
+- [measured] The 9 temperature sensors are named `I_RTS1` to `I_RTS5`. None is named after the battery, so no battery temperature is shown.
+
+**Not known yet:** below 95%, how long it takes until the battery is really charged; the automatic shutdown on the Surface (it works in the emulator).
 
 ## 27.3-0.2.3 (2026-12-31)
 
