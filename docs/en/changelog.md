@@ -8,6 +8,17 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.7.0 (2026-12-31)
+
+- **A new version is tried first, and goes by itself if it does not work.** The start partition has the version that is known to work and the new one. The loader starts each new version once, after it has written that down in a variable of the firmware (`boot/TrialStart.h`). Unless somebody confirms the new kernel within 8 minutes, it restarts by itself and the version before comes back (`x1e-boot-wdog`, with the argument and the switch of upstream's patch 0029). Only somebody who gets into the system can confirm it, so a version that crashes, has no network or does not reach the desktop goes. `BootOrder` is not touched, and the menu has no more entries than before.
+- **Upstream's stand-in `x1e-absentd` is installed.** Two of the system's services cannot run on this machine, and the kernel stops them. The system used to try again every 10 seconds, and programs that asked them something waited in vain. Now the stand-in refuses at once. The service that feeds a security processor with random numbers failed all the time as well and is switched off.
+
+**Results on the Surface**
+
+- [measured] Left unconfirmed on purpose, the machine restarted by itself after 8 minutes and came back with 27.3-0.5.5, with nobody touching it.
+- [measured] Once confirmed it works as usual. Sound, video, the GPU, the NPU and Wi-Fi are fine.
+- [emulator] Checked with the very image that was written: the first start takes the new version and the second the one before. With a damaged new kernel the machine restarts by itself and takes the one before.
+
 ## 27.3-0.5.5 (2026-12-31)
 
 - **A film's memory is entered and taken out faster.** A film in 4K has some 50,000 pages in the video unit's table of addresses. For each of them the way was looked up from the top, with four reads past the caches, so that closing a film had the lock for 75 ms. Now the driver remembers where it is and writes each page once.

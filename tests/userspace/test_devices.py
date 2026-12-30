@@ -27,7 +27,7 @@ class Devices(unittest.TestCase):
         (self.data / "front.txt").write_text("size old")
         stubs = Path(self.folder.name) / "stubs"
         stubs.mkdir()
-        for name, does in (("id", "echo 0"), ("chown", "exit 0"), ("stat", "echo 0 644")):
+        for name, does in (("id", "echo 0"), ("chown", "exit 0"), ("stat", "echo 0 644"), ("launchctl", f'echo "$@" >> "{self.folder.name}/asked"')):
             (stubs / name).write_text(f"#!/bin/sh\n{does}\n")
             (stubs / name).chmod(0o755)
         self.stubs = stubs
@@ -36,7 +36,7 @@ class Devices(unittest.TestCase):
         out = self.work / "devices"
         module(ROOT / "installer/devices.py").prepare(self.work, out)
         script = (out / "devices.sh").read_text().replace("export PATH=", f"export PATH={self.stubs}:")
-        for place in ("DATA=", "HAL=", "JOB=", "TURN=", "ASSETS=", "LINK="):
+        for place in ("DATA=", "HAL=", "JOB=", "TURN=", "ABSENT=", "ASSETS=", "LINK="):
             self.assertIn(place + "/", script)
             script = script.replace(place + "/", f"{place}{self.system}/")
         script = script.replace('APP="/', f'APP="{self.system}/')
@@ -72,6 +72,20 @@ class Devices(unittest.TestCase):
         self.assertEqual((self.data / "qcvss8480.mbn").read_text(), "the video unit's")
         self.assertEqual((self.data / "front.txt").read_bytes(), b"size new")
         self.assertEqual(len(list(self.data.iterdir())), 6)
+
+    def test_the_stand_in(self):
+        """Upstream's program for services that cannot run, and the one service that is switched off with it, and on again without it."""
+        (self.work / "absent").mkdir(parents=True)
+        subprocess.run(["xcrun", "clang", "-target", "arm64-apple-macos15.0", "-Os", "-Wall", "-Wextra", "-Werror", "-fblocks", "-framework", "CoreFoundation",
+                        "-o", str(self.work / "absent/x1e-absentd"), str(ROOT / "third_party/snapdragon-hackintosh/stage4-absentd/absentd.c")], check=True)
+        script = self.pack()
+        self.assertIn("PASS: installed", self.run_it(script, "--install").stdout)
+        there = self.system / "usr/local/libexec/x1e-absentd"
+        self.assertEqual(there.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(self.run_it(script, "--remove").returncode, 0)
+        self.assertFalse(there.exists())
+        self.assertEqual((Path(self.folder.name) / "asked").read_text().splitlines(),
+                         ["disable system/com.apple.prngseedd", "bootout system/com.apple.prngseedd", "enable system/com.apple.prngseedd"])
 
     def test_nothing_and_damaged(self):
         self.work.mkdir()

@@ -79,3 +79,18 @@ SurfaceOwnWord (CHAR8 *CommandLine, UINTN Size)
   UINTN At = AsciiStrLen (CommandLine);
   if (mSurfaceOwnStart != 0 && At + 24 < Size) { AsciiSPrint (CommandLine + At, Size - At, " x2-own=0x%x", mSurfaceOwnStart); }
 }
+
+// 27.3-0.7.0: the version on trial comes from a folder of its own (TrialStart.h), and its kernel restarts by itself unless somebody confirms it in
+// time (platform/SurfaceOff.cpp). Without room for the word there is no trial, and the start ends here.
+STATIC BOOLEAN
+SurfaceTrialWord (CONST CHAR16 *Kernel, CHAR8 *CommandLine, UINTN Size)
+{
+  CONST CHAR16 Folder[] = L"\\EFI\\Trial\\";
+  UINTN At = AsciiStrLen (CommandLine);
+
+  if (StrnCmp (Kernel, Folder, ARRAY_SIZE (Folder) - 1) != 0) { return TRUE; }
+  if (At + 20 >= Size) { return FALSE; }
+  AsciiSPrint (CommandLine + At, Size - At, " x1e-boot-wdog=480");
+  Print (L"SURFACE-X2 this version is on trial\n");
+  return TRUE;
+}

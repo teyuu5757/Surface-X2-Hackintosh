@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: MIT
 """27.3-0.1.10. The folder that installer/internal/devices.sh installs from:
 
-  devices.py WORK        WORK/data (the owner's firmware and settings), WORK/hal, WORK/camera-app, WORK/rotation -> WORK/devices
+  devices.py WORK        WORK/data (the owner's firmware and settings), WORK/hal, WORK/camera-app, WORK/rotation, WORK/absent -> WORK/devices
 
-What is not in WORK is not in the folder either, and stays on the Surface as it is. WORK/rotation is made by userspace/rotation/build.py. WORK/data needs adsp_dtbs.elf and qcadsp8480.mbn (Microsoft's audio firmware package for the Surface Pro 2076), sensors.pack (drivers/sensors/
+What is not in WORK is not in the folder either, and stays on the Surface as it is. WORK/rotation is made by userspace/rotation/build.py. WORK/absent has x1e-absentd (third_party/
+snapdragon-hackintosh/stage4-absentd/build.sh), which stands in for two services of the system that cannot run here. WORK/data needs adsp_dtbs.elf and qcadsp8480.mbn (Microsoft's audio firmware package for the Surface Pro 2076), sensors.pack (drivers/sensors/
 pack.py) and front.txt and rear.txt (drivers/camera/module.py). None of them is in this repository, and none may be put there."""
 import hashlib
 from pathlib import Path
@@ -17,7 +18,7 @@ DATA = {"adsp_dtbs.elf": b"\x7fELF", "qcadsp8480.mbn": b"\x7fELF", "sensors.pack
 
 
 def prepare(work, out):
-    has = {name for name in ("data", "hal", "camera-app", "rotation") if (work / name).is_dir()}
+    has = {name for name in ("data", "hal", "camera-app", "rotation", "absent") if (work / name).is_dir()}
     if not has:
         raise ValueError(f"there is nothing to bring in {work}")
     for name, begins in DATA.items() if "data" in has else ():
@@ -37,6 +38,8 @@ def prepare(work, out):
         shutil.copytree(work / "camera-app/Surface Camera.app", files / "Surface Camera.app", symlinks=True)
     for name in ROTATION if "rotation" in has else ():
         shutil.copy2(work / "rotation" / name, files / name)
+    if "absent" in has:
+        shutil.copy2(work / "absent/x1e-absentd", files / "x1e-absentd")
     lines = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(files).as_posix()}\n" for p in sorted(files.rglob("*")) if not p.is_dir()]
     (out / "devices.sums").write_text("".join(lines))
     shutil.copyfile(ROOT / "installer/internal/devices.sh", out / "devices.sh")

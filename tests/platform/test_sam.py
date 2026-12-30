@@ -123,7 +123,8 @@ class Logs(unittest.TestCase):
         pin = report.decode("Surface M61 powerpin why=0 kind=1808 state=1 mode0=0 mode1=128")[1]
         self.assertTrue(pin["high"])
         self.assertFalse(report.decode("Surface M61 powerpin why=0 kind=1808 state=128 mode0=0 mode1=128")[1]["high"])
-        self.assertEqual(report.decode("Surface M61 poweroff why=0 regions=7 pages=11")[1]["way"], "by the firmware")
+        for watch in ("", " watch=480"):
+            self.assertEqual(report.decode("Surface M61 poweroff why=0 regions=7 pages=11" + watch)[1]["way"], "by the firmware")
         for line in ("powerpin why=6 kind=0 state=0 mode0=0 mode1=0", "poweroff why=6 regions=0 pages=0"):
             self.assertIsNone(report.decode("Surface M61 " + line))
 

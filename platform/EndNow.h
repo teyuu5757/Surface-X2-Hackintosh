@@ -14,15 +14,17 @@
 extern "C" int reboot_kernel(int how, char *message);
 
 namespace surface6 {
-inline bool endNow()
+// HOW: RB_HALT for off, RB_AUTOBOOT to start again (a version on trial that nobody has confirmed, SurfaceOff.cpp).
+inline bool endNow(int how = RB_HALT)
 {
     thread_t t;
-    if (kernel_thread_start([](void *, wait_result_t) {
+    if (kernel_thread_start([](void *what, wait_result_t) {
+            const int how = int(reinterpret_cast<intptr_t>(what));
+            static char empty[] = "the battery is empty", trial[] = "nobody has confirmed this version";
             IOSleep(3000);      // for the journal
-            static char why[] = "the battery is empty";
-            (void)reboot_kernel(RB_HALT, why);      // comes back only when the system is ending already
+            (void)reboot_kernel(how, how == RB_HALT ? empty : trial);       // comes back only when the system is ending already
             thread_terminate(current_thread());
-        }, nullptr, &t) != KERN_SUCCESS) return false;
+        }, reinterpret_cast<void *>(intptr_t(how)), &t) != KERN_SUCCESS) return false;
     thread_deallocate(t);
     return true;
 }

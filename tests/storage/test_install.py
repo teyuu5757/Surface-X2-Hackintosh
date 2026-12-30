@@ -68,7 +68,7 @@ class Layout(unittest.TestCase):
 
     def test_menu(self):
         """The firmware's own order is nobody's but the user's: no loader of ours names it."""
-        for name in ("OwnStart.h", "OwnPartition.h"):
+        for name in ("OwnStart.h", "OwnPartition.h", "TrialStart.h"):
             code = re.sub(r"//.*", "", (ROOT / "boot" / name).read_text())
             self.assertNotIn("BootOrder", code)
         self.assertEqual(re.findall(r'SetVariable \((L"\w+"|\w+),', re.sub(r"//.*", "", (ROOT / "boot/OwnStart.h").read_text())), ["Name", 'L"BootNext"'])

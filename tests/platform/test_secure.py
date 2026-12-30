@@ -29,6 +29,19 @@ class Secure(unittest.TestCase):
             self.assertEqual(found[name].count("SecureCall::make("), 1)
             self.assertLess(found[name].index("SecureCall::make("), found[name].index("smc #0"))
 
+    def test_trial(self):
+        """A version on trial: loader, kernel and installer mean the same by it, and it touches nothing of the firmware's but a variable of its own."""
+        loader, menu, kernel, upstream = ((ROOT / f).read_text() for f in ("boot/OwnStart.h", "boot/TrialStart.h", "platform/SurfaceOff.cpp", "kernel/patches/xnu-x1e/0029-x1e-boot-hang-watchdog.patch"))
+        self.assertIn('" x1e-boot-wdog=480"', loader)
+        for text in (kernel, upstream):
+            self.assertIn('PE_parse_boot_argn("x1e-boot-wdog"', text)
+            self.assertIn("debug.x1e_boot_wdog=0", text)
+        self.assertIn(r'L"\\EFI\\Trial\\"', loader)
+        self.assertIn(r'SURFACE_TRIAL_DIR     L"\\EFI\\Trial"', menu)
+        code = re.sub(r"//.*", "", menu)
+        self.assertEqual(re.findall(r"SetVariable \((\w+)", code), ["SURFACE_TRIAL_NAME"])
+        self.assertNotIn("Boot", "".join(re.findall(r'L"[^"]*"', code)))
+
 
 if __name__ == "__main__":
     unittest.main()

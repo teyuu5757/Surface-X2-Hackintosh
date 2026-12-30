@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: MIT
 """27.3-0.1.8. The folder that takes a new version to a Surface whose macOS is on the internal disk, for installer/internal/start.sh:
 
-  start_update.py WORK        WORK/own/{esp,boot.img} of scripts/release/own.sh -> WORK/update
+  start_update.py WORK                  WORK/own/{esp,boot.img} of scripts/release/own.sh -> WORK/update
+  start_update.py WORK --trial BEFORE   the same start files as a version on trial -> WORK/trial. BEFORE is the folder WORK of the version that the
+                                        Surface starts now, which stays in its place. The new one is started once; whoever finds that it works
+                                        says so with debug.x1e_boot_wdog=0 (platform/SurfaceOff.cpp) and then writes WORK/update
 
 The name of the Metal driver is read from the kernel that is in the image, and has to be the one that driver.sums is about."""
 import gzip
@@ -10,11 +13,13 @@ import hashlib
 from pathlib import Path
 import re
 import runpy
+import secrets
 import shutil
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import disk_layout  # noqa: E402
+import internal_image  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = runpy.run_path(str(ROOT / "platform/version.py"))
@@ -25,6 +30,21 @@ def driver_of(kernel):
     if names != {VERSION["TURNIP"].encode()}:
         raise ValueError(f"the kernel asks for {sorted(names)}, this version's driver is {VERSION['TURNIP']}")
     return VERSION["TURNIP"]
+
+
+def trial_image(own, before, image):
+    """The start partition with two versions. The menu's program is the one that is there already, if it knows trials: it is nowhere on trial itself."""
+    menu = before / "EFI/BOOT/BOOTAA64.EFI"
+    if "SurfaceX2Trial".encode("utf-16-le") not in menu.read_bytes():
+        menu = own / "EFI/BOOT/BOOTAA64.EFI"
+    if "SurfaceX2Trial".encode("utf-16-le") not in menu.read_bytes():
+        raise ValueError("the menu's program does not know trials")
+    token = image.with_name("token")
+    token.write_text(secrets.token_hex(16))
+    mib, = (size for name, _, size in disk_layout.OWN if name == "boot")
+    internal_image.fat(image, mib, "SURFACEX2", [(menu, "EFI/BOOT/BOOTAA64.EFI"), (before / "EFI/UniXNU", "EFI/UniXNU"), (own / "EFI/UniXNU", "EFI/Trial"),
+                                                 (token, "EFI/Trial/token"), (own / "License-corecrypto.txt", "License-corecrypto.txt")])
+    return menu.parents[3].name
 
 
 def prepare(image, kernel, out):
@@ -44,4 +64,10 @@ def prepare(image, kernel, out):
 
 if __name__ == "__main__":
     own = Path(sys.argv[1]) / "own"
-    print(prepare(own / "boot.img", own / "esp/EFI/UniXNU/m5.kc", own.parent / "update"))
+    out, image = own.parent / "update", own / "boot.img"
+    if sys.argv[2:3] == ["--trial"]:
+        out = own.parent / "trial"
+        out.mkdir()                     # each trial has a folder of its own, with letters that no other one had
+        image = out / "boot.img"
+        trial_image(own / "esp", Path(sys.argv[3]) / "own/esp", image)
+    print(prepare(image, own / "esp/EFI/UniXNU/m5.kc", out))

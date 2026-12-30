@@ -1,0 +1,91 @@
+--- a/UniXNUPkg/Library/UniXNULib/Config.c
++++ b/UniXNUPkg/Library/UniXNULib/Config.c
+@@ -10,7 +10,7 @@
+ #include "Internal.h"
+ 
+ #include <Library/FdtLib.h>
+-#include "OwnPartition.h"
++#include "TrialStart.h"
+ 
+ //
+ // UniXNU targets AArch64 UEFI only.
+@@ -22,7 +22,12 @@
+ #define UNIXNU_ARCH_NAME        "AARCH64"
+ #define UNIXNU_FALLBACK_LOADER  L"\\EFI\\BOOT\\BOOTAA64.EFI"
+ 
+-#define UNIXNU_CONFIG_DIR  L"\\EFI\\UniXNU"
++//
++// The folder of the start files: \EFI\UniXNU, or the one with the version
++// that is on trial (TrialStart.h).
++//
++STATIC CONST CHAR16  *mConfigDir = L"\\EFI\\UniXNU";
++#define UNIXNU_CONFIG_DIR  mConfigDir
+ #define UNIXNU_KITS_DIR    "Kits"
+ #define UNIXNU_KIT_MANIFEST  L"Kit.toml"
+ 
+@@ -1576,6 +1581,28 @@
+   TOML_NODE   *Root;
+   CHAR8       Error[96];
+ 
++  if (SurfaceTrialTurn (Volume)) {
++    //
++    // A menu that does not get any further than this is ended by the
++    // firmware after five minutes; ExitBootServices takes the clock away.
++    //
++    Status = UniXNUReadFile (Volume, SURFACE_TRIAL_CONFIG, (VOID **)&Text, &Size);
++    if (!EFI_ERROR (Status)) {
++      Status = TomlParse (Text, Size, &Root, Error, sizeof (Error));
++      FreePool (Text);
++      if (!EFI_ERROR (Status)) {
++        gBS->SetWatchdogTimer (300, 0, 0, NULL);
++        Config->Trial  = TRUE;
++        Config->Volume = Volume;
++        mConfigDir     = SURFACE_TRIAL_DIR;
++        UniXNULog ("config: loaded %s", SURFACE_TRIAL_CONFIG);
++        ApplyRoot (Config, Root);
++        TomlFree (Root);
++        return TRUE;
++      }
++    }
++  }
++
+   Status = UniXNUReadFile (Volume, (CONST CHAR16 *)PcdGetPtr (PcdUniXNUConfigPath), (VOID **)&Text, &Size);
+   if (EFI_ERROR (Status)) {
+     return FALSE;
+--- a/UniXNUPkg/Library/UniXNULib/Internal.h
++++ b/UniXNUPkg/Library/UniXNULib/Internal.h
+@@ -297,6 +297,7 @@
+   // Provenance and diagnostics shown on screen.
+   //
+   EFI_HANDLE     Volume;           ///< Volume the config came from (NULL = built-in).
++  BOOLEAN        Trial;            ///< The version on trial (TrialStart.h).
+   CHAR16         *SourceLabel;
+   CHAR8          Error[160];       ///< First config/kit error, empty if none.
+   CHAR8          Notice[96];       ///< Note for the menu that is not an error, empty if none.
+--- a/UniXNUPkg/Library/UniXNULib/Main.c
++++ b/UniXNUPkg/Library/UniXNULib/Main.c
+@@ -7,6 +7,8 @@
+ 
+ #include "Internal.h"
+ 
++#include <Library/UefiRuntimeServicesTableLib.h>
++
+ #include <Protocol/SerialIo.h>
+ 
+ STATIC EFI_SERIAL_IO_PROTOCOL  *mSerial;
+@@ -165,6 +167,15 @@
+     //
+     UnicodeSPrint (Ui.Notice, sizeof (Ui.Notice), L"'%s' returned: %r", Entry->Title, Status);
+     UniXNULog ("menu: entry %u returned %r", (UINT32)Index, Status);
++    if (Config.Trial && EFI_ERROR (Status)) {
++      //
++      // The version on trial does not even start. Nobody may be there to
++      // choose: the next start takes the version before.
++      //
++      gBS->Stall (3000000);
++      gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
++    }
++
+     gBS->SetWatchdogTimer (0, 0, 0, NULL);
+     Countdown = FALSE;
+   }

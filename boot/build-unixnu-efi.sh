@@ -178,8 +178,11 @@ if [ "${1:-}" = --surface-m2 ] || [ "$M3" = 1 ]; then
               # 27.3-0.1.7: and the firmware can switch the machine off at the end.
               patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/boot/patches/surface-storage/0004-power-off.patch"
               patch -F 0 -p1 -d "$SRC_STAGE/package" -i "$ROOT_DIR/boot/patches/unixnu-find-volume.patch"
+              # 27.3-0.7.0: and a new version is tried once before it is the one that always starts.
+              patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/boot/patches/surface-storage/0005-trial.patch"
+              patch -F 0 -p1 -d "$SRC_STAGE/package" -i "$ROOT_DIR/boot/patches/unixnu-trial.patch"
               headers boot/OwnPartition.h boot/OwnStart.h boot/OffStart.h platform/handoff/PowerOff.h
-              cp "$ROOT_DIR/boot/OwnPartition.h" "$SRC_STAGE/package/UniXNUPkg/Library/UniXNULib/"
+              cp "$ROOT_DIR/boot/OwnPartition.h" "$ROOT_DIR/boot/TrialStart.h" "$SRC_STAGE/package/UniXNUPkg/Library/UniXNULib/"
             fi
             cp "$M5_ROOT/$M5/SurfaceM5.h" "$SRC_STAGE/DarwinBoot/DarwinBootPkg/Driver/"
           else

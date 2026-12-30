@@ -13,12 +13,43 @@
 #include <IOKit/IOService.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
-#include "Evidence.h"
-#include "handoff/PowerOff.h"
-#if M5_PORT == 2
 #include <sys/errno.h>
 #include <sys/sysctl.h>
 #include "EndNow.h"
+#include "Evidence.h"
+#include "handoff/PowerOff.h"
+
+// 27.3-0.7.0: x1e-boot-wdog=SECONDS among the kernel's arguments, which the loader adds for a version on trial (boot/TrialStart.h): the machine
+// restarts by itself after that time, unless root has written debug.x1e_boot_wdog=0. Only somebody who gets into the system can do that, over the
+// network or at the screen, so a version whose Wi-Fi, login or whole system does not come up goes, and the loader takes the version before.
+//
+// Argument, switch and limits are those of Guoguang's patch 0029 (kernel/patches/xnu-x1e, BSD-2-Clause-Patent), which our kernel's core, built
+// before it, does not have. Here the system first gets a minute to end in good order.
+static int armed;
+static uint32_t armedSeconds;
+static void bootWatch(void *, wait_result_t)
+{
+    for (uint32_t s = 0; s < armedSeconds; ++s) { if (!__atomic_load_n(&armed, __ATOMIC_ACQUIRE)) thread_terminate(current_thread()); IOSleep(1000); }
+    if (__atomic_exchange_n(&armed, 0, __ATOMIC_ACQ_REL)) {
+        IOLog("Surface: nobody has confirmed this version within %u s\n", armedSeconds);
+        (void)surface6::endNow(RB_AUTOBOOT);
+        IOSleep(60000);
+        if (PE_halt_restart) (void)PE_halt_restart(kPERestartCPU);
+        panic("Surface: this version was not confirmed and does not end");
+    }
+    thread_terminate(current_thread());
+}
+static int watchSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    int now = __atomic_load_n(&armed, __ATOMIC_ACQUIRE), wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    if (wanted) return EINVAL;
+    __atomic_store_n(&armed, 0, __ATOMIC_RELEASE);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, x1e_boot_wdog, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, watchSwitch, "I", "1: restarts unless 0 is written");
+#if M5_PORT == 2
 
 // In the emulator only: root writes debug.surface_end=1, and the system ends as with an empty battery (tests/system/run_internal.py off WORK empty).
 static int endSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
@@ -170,15 +201,27 @@ bool SurfaceOff::start(IOService *provider)
 #if M5_PORT == 2
     sysctl_register_oid(&sysctl__debug_surface_end);
 #endif
+    if (PE_parse_boot_argn("x1e-boot-wdog", &armedSeconds, sizeof(armedSeconds)) && armedSeconds) {
+        thread_t t;
+        armedSeconds = armedSeconds < 60 ? 60 : armedSeconds > 600 ? 600 : armedSeconds;
+        armed = 1;
+        if (kernel_thread_start(bootWatch, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t); else armed = 0;
+    }
     return surface6::launch<SurfaceOff, &SurfaceOff::tell>(this);
 }
 
-// One line for the journal.
+// One line for the journal, and the switch, which needs the system's other half.
 void SurfaceOff::tell()
 {
+    if (auto *match = IOService::resourceMatching("IOBSD")) {
+        auto *there = IOService::waitForMatchingService(match, 120ULL * NSEC_PER_SEC);
+        match->release();
+        if (there) { there->release(); sysctl_register_oid(&sysctl__debug_x1e_boot_wdog); }
+    }
     surface6::PlatformClient platform;
     if (!platform.find(30)) return;
-    platform.line("Surface M61 poweroff why=%u regions=%u pages=%u\n", why, why && why < Attributes ? 0 : record->regions, why && why < Attributes ? 0 : record->used);
+    platform.line("Surface M61 poweroff why=%u regions=%u pages=%u watch=%u\n", why, why && why < Attributes ? 0 : record->regions, why && why < Attributes ? 0 : record->used,
+                  armed ? armedSeconds : 0);
     platform.close();
 }
 

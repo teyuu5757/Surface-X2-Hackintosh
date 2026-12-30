@@ -7,29 +7,35 @@
 #   devices.sh --remove     takes all of it away again (as root)
 #
 # Next to it are devices.sums and the folder files. Only what is in files is brought, and nothing else is touched. It can hold data/ (firmware and settings of the machine's owner, from Microsoft's driver package),
-# SurfaceAudio.driver, "Surface Camera.app", and surface-rotation with its launch agent (userspace/rotation/build.py). It writes to these places only:
+# SurfaceAudio.driver, "Surface Camera.app", surface-rotation with its launch agent (userspace/rotation/build.py), and x1e-absentd. It writes to these places only:
 #   /private/var/db/surface-2076                      data/, for the kernel's drivers, which read nothing that others than root can write. The video
 #                                                     unit's firmware lies there, too (video.sh), so it is filled file by file
 #   /Library/Audio/Plug-Ins/HAL/SurfaceAudio.driver   the speakers and the microphones for the system's sound service
 #   /Applications/Surface Camera.app                  the camera extension; the system takes it only when the user starts this app
 #   /usr/local/libexec/surface-rotation               turns the picture when the machine is held another way
 #   /Library/LaunchAgents/org.surfacedarwin.rotation.plist   starts it, in the login window and for every user
+#   /usr/local/libexec/x1e-absentd                    27.3-0.7.0: Guoguang's stand-in for mobileactivationd and ospredictiond, which the kernel does not
+#                                                     let run (k27-deny-exec) and starts this for: their clients get an answer at once, and the
+#                                                     system does not try again every ten seconds. Also, com.apple.prngseedd is switched off, which
+#                                                     feeds a security processor that is not there and did the same
 #   /System/Volumes/Preboot/Cryptexes/ExclaveOS/...   one link: the system draws its light for cameras and microphones with a part that it looks
 #                                                     for there, and its desktop ends without it (measured by Guoguang on 27.3)
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 cd "$(dirname "$0")" || exit 1
 stop() { echo "STOP: $*"; exit 1; }
 DATA=/private/var/db/surface-2076 HAL=/Library/Audio/Plug-Ins/HAL/SurfaceAudio.driver APP="/Applications/Surface Camera.app"
+ABSENT=/usr/local/libexec/x1e-absentd SEED=com.apple.prngseedd
 TURN=/usr/local/libexec/surface-rotation JOB=/Library/LaunchAgents/org.surfacedarwin.rotation.plist
 ASSETS=/System/Library/PrivateFrameworks/SILManagerAssets.framework
 LINK=/System/Volumes/Preboot/Cryptexes/ExclaveOS/System/ExclaveKit$ASSETS
 
 have() { [ -e "$1" ] && echo "  there: $1" || echo "  not there: $1"; }
-look() { have "$DATA"; have "$HAL"; have "$APP"; have "$TURN"; have "$JOB"; have "$LINK"; }
+look() { have "$DATA"; have "$HAL"; have "$APP"; have "$TURN"; have "$JOB"; have "$ABSENT"; have "$LINK"; }
 
 if [ "$1" = --remove ]; then
     [ "$(id -u)" = 0 ] || stop "as root"
-    rm -rf "$HAL" "$APP" "$TURN" "$JOB"
+    rm -rf "$HAL" "$APP" "$TURN" "$JOB" "$ABSENT"
+    launchctl enable "system/$SEED"
     for f in adsp_dtbs.elf front.txt qcadsp8480.mbn rear.txt sensors.pack; do rm -f "$DATA/$f"; done
     [ -L "$LINK" ] && rm "$LINK"
     look
@@ -42,7 +48,7 @@ fi
 [ "$(cd files && find . ! -type d | sed 's|^\./||' | sort)" = "$(sed 's/^[0-9a-f]*  //' devices.sums | sort)" ] || stop "files does not hold what devices.sums says"
 (cd files && shasum -a 256 -c ../devices.sums >/dev/null 2>&1) || stop "the files did not arrive whole"
 signed() { [ ! -e "$1" ] || codesign --verify --strict --deep "$1" || stop "the signature of $1 is not good"; }
-signed files/SurfaceAudio.driver; signed "files/Surface Camera.app"; signed files/surface-rotation
+signed files/SurfaceAudio.driver; signed "files/Surface Camera.app"; signed files/surface-rotation; signed files/x1e-absentd
 echo "the files are whole"
 look
 [ "$1" = --install ] || exit 0
@@ -64,12 +70,14 @@ bring files/SurfaceAudio.driver "$HAL"
 bring "files/Surface Camera.app" "$APP"
 bring files/surface-rotation "$TURN"
 bring files/org.surfacedarwin.rotation.plist "$JOB"
+bring files/x1e-absentd "$ABSENT"
+[ ! -e files/x1e-absentd ] || { chmod 755 "$ABSENT" && launchctl disable "system/$SEED"; launchctl bootout "system/$SEED" 2>/dev/null; }
 if [ -e "files/Surface Camera.app" ] && [ ! -e "$LINK" ]; then
     [ -d "$ASSETS" ] || stop "$ASSETS is not in this system"
     mkdir -p "$(dirname "$LINK")" && ln -s "$ASSETS" "$LINK" || stop "the link for the system's camera light could not be made"
 fi
 [ ! -d "$DATA" ] || (cd "$DATA" && for f in *; do [ "$(stat -f '%u %Lp' "$f")" = "0 644" ] || exit 1; done) || stop "the owner or the rights in $DATA are wrong"
-signed "$HAL"; signed "$APP"; signed "$TURN"
+signed "$HAL"; signed "$APP"; signed "$TURN"; signed "$ABSENT"
 sync
 look
 echo "PASS: installed; the system finds it after the next start"

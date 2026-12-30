@@ -102,7 +102,7 @@ FIELDS = {
     "powerbus": "why arbiter count pages us",
     "powerpage": "page why status",
     "powerpin": "why kind state mode0 mode1",
-    "poweroff": "why regions pages",
+    "poweroff": "why regions pages watch",
     "samstate": "awake",
     "clock": "state why sam calendar up",
     "fan": "n at rpm why reported given orders",
@@ -219,6 +219,8 @@ def decode(message):
     keys, items = FIELDS.get(tag, "").split(), payload.split()
     if tag == "timeline" and len(items) == len(keys)-1:
         keys.remove("scanout")      # rc28
+    if tag == "poweroff" and len(items) == len(keys)-1:
+        keys.remove("watch")        # up to 27.3-0.5.5
     if tag == "diskio" and len(items) in (len(keys) - 1, len(keys) - 3):
         # Up to 27.3-0.2.6 without helpers, up to 27.3-0.2.4 with one command at a time.
         keys = [k for k in keys if k not in (("handed",) if len(items) == len(keys) - 1 else ("lanes", "deepest", "handed"))]

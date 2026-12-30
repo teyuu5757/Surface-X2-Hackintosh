@@ -14,6 +14,9 @@
                                               hardware, but it has to run: a start partition that crashed in the firmware went there twice.
   run_internal.py menus WORK                  what the firmware and the menus do: from the external disk to the internal one, to "Windows",
                                               and without the external disk back to the menu, start after start
+  run_internal.py trial WORK IMAGE            27.3-0.7.0: IMAGE, a start partition with a version on trial (installer/start_update.py --trial), on the
+                                              internal disk. The first start takes the new version, the second the one before; and a new version
+                                              whose kernel is damaged ends by itself and is not started again
   run_internal.py boot WORK                   macOS from the internal disk alone, up to its desktop. A service there writes a file and
                                               switches the machine off; then the file system is checked and the file is looked at
   run_internal.py off WORK HOW                27.3-0.1.7: what is on that disk starts and ends itself. HOW: halt (the machine's firmware has to do it),
@@ -385,6 +388,46 @@ def files(work, usb, own):
     for disk, first, sectors, label, folder in ((work / "nvme.img", first, sectors, "SURFACEX2", own), (work / "usb.img", esp[3], esp[4] - esp[3] + 1, "SURFACEM5", usb)):
         fat(disk, first, sectors, label, [(folder / n, n) for n in ("EFI", "License-corecrypto.txt")])
     (work / "entries").write_text(str((own / "EFI/UniXNU/unixnu.toml").read_text().count("[[entry]]")))
+
+
+def trial(work, source):
+    """Exactly the image that goes to the Surface."""
+    first, sectors = json.loads((work / "facts.json").read_text())["ours"][0]
+    vars_ = work / "vars.fd"
+    for damaged in (False, True):
+        shutil.copyfile(FIRMWARE / "edk2-aarch64-vars.fd", vars_)
+        with source.open("rb") as f, open(work / "nvme.img", "r+b") as g:
+            assert os.fstat(f.fileno()).st_size == sectors * 512
+            image.copy(f, g, 0, first * 512, sectors * 512)
+        if damaged:
+            # The second of the two kernels: a file of several (Mach-O, 12), at the beginning of a cluster. The new one was copied last.
+            with open(work / "nvme.img", "r+b") as g:
+                g.seek(first * 512)
+                data = g.read(512 << 20)
+                kernels = [m.start() for m in re.finditer(rb"\xcf\xfa\xed\xfe.{8}\x0c\0\0\0", data, re.S) if m.start() % 512 == 0]
+                assert len(kernels) == 2, kernels
+                g.seek(first * 512 + kernels[1] + (1 << 20))
+                g.write(b"damaged")
+        # The firmware knows nothing yet, so the first start is by the external disk's menu. The second is without it, as when nobody is there.
+        for turn in (1, 2):
+            with Machine(work, usb=turn == 1, name=f"trial-{int(damaged)}{turn}") as m:
+                if turn == 1:
+                    menu(m)
+                    m.key(b"2")
+                at = m.until(b"trial: ", seconds=120)
+                m.until(b"\n", since=at)
+                said = plain(m, at).split(b"\r")[0]
+                assert said == (b"its turn" if turn == 1 else b"had its turn, the version before starts"), said
+                at = m.until(b"menu: timeout, booting default", since=at, seconds=60)
+                if turn == 1 and damaged:
+                    m.until(b"returned", since=at, seconds=60)
+                    # It resets the machine: the menu comes again, now with the version before.
+                    at = m.until(b"trial: had its turn", since=at, seconds=120)
+                    at = m.until(b"menu: timeout, booting default", since=at, seconds=60)
+                started(m, at)
+                new = turn == 1 and not damaged
+                assert (b"SURFACE-X2 this version is on trial" in plain(m, at)) == new, "the kernel does not know what it is"
+        print("PASS " + ("a damaged version on trial restarts, and the one before runs" if damaged else "a version on trial runs once, then the one before"), flush=True)
 
 
 def menus(work):
@@ -775,7 +818,7 @@ sync; /sbin/shutdown -h now""")
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("prepare", "installed", "install", "files", "menus", "boot", "off", "turn"))
+    ap.add_argument("what", choices=("prepare", "installed", "install", "files", "menus", "trial", "boot", "off", "turn"))
     ap.add_argument("work", type=Path)
     ap.add_argument("rest", nargs="*")
     options = ap.parse_args()
@@ -789,5 +832,7 @@ if __name__ == "__main__":
         off(options.work, *options.rest)
     elif options.what == "files":
         files(options.work, *map(Path, options.rest))
+    elif options.what == "trial":
+        trial(options.work, *map(Path, options.rest))
     else:
         {"install": install, "menus": menus, "boot": boot, "turn": turn}[options.what](options.work)
