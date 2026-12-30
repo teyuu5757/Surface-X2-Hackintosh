@@ -10,7 +10,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 
 ## 27.3-0.4.1 (2026-12-31)
 
-It has not run on the Surface yet. Improvements to touch, Wi-Fi and Bluetooth, and a correction of the GPU's interrupt.
+Improvements to touch, Wi-Fi and Bluetooth, and a correction of the GPU's interrupt.
 
 **The GPU's interrupt**
 
@@ -37,7 +37,16 @@ It has not run on the Surface yet. Improvements to touch, Wi-Fi and Bluetooth, a
 
 [host] All tests pass, among them 336 modelled Bluetooth controllers and a modelled panel with 120 reports a second.
 
-**Not known yet:** none of this has been tried on the Surface.
+**Results on the Surface**
+
+- The user found nothing wrong with scrolling in System Settings, the Apple menu in the upper left corner and the right edge.
+- [measured] The GPU's interrupt is used: about 15,000 in 4 minutes, none missing. The driver knows 0.016 ms after the GPU has finished on average, and 0.09 ms at most. By looking it was 0.087 ms on average and 0.68 ms at most. The difference is smaller than expected, so this may not have been the main reason for the choppy scrolling.
+- [measured] Up to 122 touch reports a second, without an error or a repair. The panel says that it supports a pen.
+- [measured] Wi-Fi joined by itself after the start and learnt its country, on which 2 of 3 networks agreed. The system's own speed test gave about 836 Mbit/s down and 91 up; it was not compared with older versions.
+- [measured] Bluetooth went to 3.2 Mbaud, which the controller keeps after a reset, without an error.
+- [measured] Six films are still right in every picture.
+
+**Not known yet:** pairing over Bluetooth, AirDrop, and whether Bluetooth is fine in Windows after a restart have not been tried.
 
 ## 27.3-0.4.0 (2026-12-31)
 

@@ -20,13 +20,13 @@
 
 macOS runs directly on the Surface, not in a virtual machine. The Surface starts Apple's open-source XNU kernel from its own UEFI, our drivers run the hardware, and the GPU draws the picture.
 
-It now starts from the internal SSD to the desktop, beside Windows. The display, touch, sound, cameras, Wi-Fi, battery, fan and video in hardware work. It cannot sleep yet.
+It now starts from the internal SSD to the desktop, beside Windows. The display, touch, automatic rotation, sound, cameras, Wi-Fi, battery, fan and video in hardware work. It cannot sleep yet.
 
 | | |
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.3.9`, confirmed on the Surface |
+| **Current version** | `27.3-0.4.1`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -53,7 +53,9 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | --- | --- | --- |
 | Internal display | Works | 2880 × 1920 at 120 or 60 Hz. After a second without changes it goes down to 30 Hz, and back at once when something changes. Whether dark pictures flicker has not been looked at by itself |
 | Brightness | Works | Follows the light in the room and can be adjusted by hand, up to 600 nits |
-| Touch | Works | Several fingers. Gestures with two fingers, touches after turning the picture, and the pen are not tested |
+| Touch | Works | Several fingers, up to 122 reports a second. One finger that slides up or down along the right edge sets the brightness. Gestures with two fingers and the pen are not tested |
+| Automatic rotation | Works | The picture turns in all four directions, and the touches and the volume buttons with it. Upside down the left and right speakers change places, which has not been listened to |
+| Motion sensors | Work | Accelerometer, gyroscope, compass, gravity and orientation, for programs that can read HID sensors |
 | Speakers | Works | Left and right are correct. The loudness has not been compared with Windows |
 | Microphones | Works | Recordings are raised by 16 dB; that level is not tested by itself |
 | Cameras | Works | The front camera works in Photo Booth, and its light is on while it is in use. The rear camera has taken test pictures but has not been tried in an app |
@@ -64,11 +66,11 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 
 | Feature | State | Details |
 | --- | --- | --- |
-| Wi-Fi | Works | Finds and joins networks, and connects by itself after the start. Long transfers are not tested |
-| Bluetooth | Partly | Finds nearby devices. Pairing is not tested |
+| Wi-Fi | Works | Finds and joins networks, connects by itself after the start, and learns its country. A speed test gave about 836 Mbit/s down and 91 up, which the network limits as well. Long transfers and AirDrop are not tested |
+| Bluetooth | Partly | Finds nearby devices; the line to the Bluetooth chip runs at 3.2 Mbaud. Pairing is not tested |
 | USB | Partly | The startup disk and a mouse work. A keyboard is recognised but not tested further |
 
-**Not working yet:** sleep and wake, the keyboard cover and its trackpad, automatic rotation, external displays, USB4 and the NPU.
+**Not working yet:** sleep and wake, the keyboard cover and its trackpad, external displays, USB4 and the NPU.
 
 Sound, the cameras, automatic brightness and video in hardware are installed only in the macOS on the internal SSD so far, not on the external one.
 
