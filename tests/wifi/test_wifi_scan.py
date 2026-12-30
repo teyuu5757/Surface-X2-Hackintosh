@@ -37,18 +37,28 @@ class ScanBridge(unittest.TestCase):
 
     def test_country(self):
         # The code that surface_mhi.py puts into ath12k's mac.c, with a clock of its own.
-        code = runpy.run_path(str(ROOT / "drivers/wifi/surface_mhi.py"))["COUNTRY"]
+        parts = runpy.run_path(str(ROOT / "drivers/wifi/surface_mhi.py"))
+        code = parts["COUNTRY"] + parts["NATION"]
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "country.c"
             source.write_text("""#include <assert.h>
 #include <stdbool.h>
+#include <stddef.h>
 #define ATH12K_SCAN_11D_INTERVAL 600000
 #define msecs_to_jiffies(x) ((unsigned long)(x))
 #define time_after(a, b) ((long)((b) - (a)) < 0)
 #define time_before(a, b) time_after(b, a)
 enum { ATH12K_11D_IDLE, ATH12K_11D_PREPARING, ATH12K_11D_RUNNING };
-struct ath12k { int state_11d; };
+#include <errno.h>
+#define spin_lock_bh(x) assert(!(*(x))++)
+#define spin_unlock_bh(x) assert(!--(*(x)))
+struct ath12k_hw_params { bool current_cc_support; };
+struct ath12k_base { int base_lock, workqueue, update_11d_work; char new_alpha2[2]; struct ath12k_hw_params *hw_params; };
+struct ath12k_hw { bool regd_updated; };
+struct ath12k { int state_11d; bool regdom_set_by_user; struct ath12k_base *ab; struct ath12k_hw *ah; };
 static unsigned long jiffies = 1000;
+static int queued;
+#define queue_work(queue, work) ((void)(queue), ++*(work), ++queued)
 """ + code + """
 static void begin(struct ath12k *ar) { ar->state_11d = ATH12K_11D_RUNNING; surface_11d_running = true; surface_11d_began = jiffies; }
 int main(void)
@@ -65,12 +75,47 @@ int main(void)
     surface_11d_known = false; begin(&ar); ar.state_11d = ATH12K_11D_IDLE; jiffies += 100;     /* an answer */
     surface_11d_stopped(&ar); assert(!surface_11d_wanted(41, true));
     surface_11d_stopped(&ar);
+
+    /* The access points know it, too. */
+    struct ath12k_hw_params hw = {true}; struct ath12k_base ab = {.hw_params = &hw}; struct ath12k_hw ah = {true};
+    surface_11d_known = false;
+    assert(surface_wifi_country("AU") == -ENODEV);                              /* no scan yet */
+    ar.ab = &ab; ar.ah = &ah; surface_country_radio = &ar;
+    begin(&ar); assert(surface_wifi_country("AU") == -EBUSY && !queued);        /* the firmware is about to say it */
+    surface_11d_running = false; ar.regdom_set_by_user = true;
+    assert(surface_wifi_country("AU") == -ENODEV); ar.regdom_set_by_user = false;
+    hw.current_cc_support = false; assert(surface_wifi_country("AU") == -ENODEV && !queued); hw.current_cc_support = true;
+    assert(!surface_wifi_country("AU") && queued == 1 && ab.update_11d_work == 1 && !ab.base_lock);
+    assert(ab.new_alpha2[0] == 'A' && ab.new_alpha2[1] == 'U' && !ah.regd_updated);
+    assert(!surface_11d_wanted(41, false)); jiffies += 601000; assert(surface_11d_wanted(41, false));   /* later the firmware may check */
     return 0;
 }
 """)
             subprocess.run(["clang", "-std=gnu11", "-Wall", "-Werror", "-fsanitize=address,undefined", source,
                             "-o", Path(tmp)/"country"], check=True)
             subprocess.run([Path(tmp)/"country"], check=True, timeout=15)
+
+    def test_country_vote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("country", "scan_cache_notify"):
+                subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                                "-fno-sanitize-recover=all", Path(__file__).with_name(name + ".cpp"), "-o", Path(tmp)/name], check=True)
+                subprocess.run([Path(tmp)/name], check=True, timeout=15)
+        row = report.decode("Surface M61 wificountry learnt=1 told=1 agree=5 networks=7 error=0 later=3")[1]
+        self.assertEqual((row["agree"], row["networks"]), (5, 7))
+        for bad in ("agree=3", "agree=8"):
+            self.assertIsNone(report.decode(f"Surface M61 wificountry learnt=1 told=1 {bad} networks=7 error=0 later=3"))
+
+    def test_country_in_the_component(self):
+        # Every place in upstream's file that the code goes into is there once, and the way of the firmware's own answer is as it was read.
+        ath = ROOT / "build/ath12k/src/deps/linux/drivers/net/wireless/ath/ath12k"
+        if not (ath / "mac.c").is_file():
+            self.skipTest("the Wi-Fi component is not here")
+        text = runpy.run_path(str(ROOT / "drivers/wifi/surface_mhi.py"))["country"]((ath / "mac.c").read_text())
+        self.assertLess(text.index("surface_wifi_country(const char *code)"), text.index("surface_country_radio = ar;"))
+        event = (ath / "wmi.c").read_text().split("static int ath12k_reg_11d_new_cc_event(")[1].split("\n}\n")[0]
+        for step in ("&ab->new_alpha2", "ar->ah->regd_updated = false;", "queue_work(ab->workqueue, &ab->update_11d_work);"):
+            self.assertEqual(event.count(step) > 0, True, step)
 
     def test_summary(self):
         lines = ["tablet board=100ff pci=46b3804 fabric=ff", "revision build=15",

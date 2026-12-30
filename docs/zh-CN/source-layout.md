@@ -72,7 +72,6 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
   - 旋转后的画面和触摸位置由 WindowServer 处理，所以触摸驱动始终报告面板自己的坐标。
   - 画面倒过来时左右声道对调；横着拿时始终是左边的音量键加大音量，竖着拿时是上面的那个。
   - 手动旋转过的画面会保持，直到换一个方向拿。`surface-rotation lock` 锁定，`unlock` 解锁，`status` 查看状态，`turn 90` 手动旋转。
-  - `drivers/touch/Gestures.h` 是两个单指手势：沿画面右边缘滑动调亮度，在左上角按住 3 到 8 秒后松开转 90 度。
 - `drivers/camera/` 是摄像头：`SurfaceCamera.cpp` 是内核驱动，`CameraBoard.h` 管供电、指示灯和控制总线，`CameraPath.h` 接收图像，`CameraTake.h` 连续取帧和曝光，`SurfaceISP.c` 处理图像，`cmio/` 是给 App 用的扩展。`module.py` 从机主的微软驱动包里读出摄像头设置。
 - `platform/HardBoard.h` 是这两个驱动共用的硬件接口，`platform/DataFile.h` 读取固件文件。它们沿用国光 eaa3489 的协议和顺序，各文件开头写明出处和 X2 的不同。
 - `diagnostics/SurfaceLab.cpp` 和 `diagnostics/lab/` 只供开发：让程序通过网络逐步试硬件。只有 27.3-0.1.9 的内核里有它，之后的内核都没有，有测试检查。
@@ -83,6 +82,9 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `drivers/cpu/` 是 CPU 调频：驱动和自检（`SurfaceCPU.cpp`）、按负载选档位（`CpuScale.h`）、与电源处理器通信的协议（`Scmi.h`）。
 - `platform/SecureCall.h` 是请求安全世界的唯一方式，一次一个驱动（27.3-0.3.2）。
 - `platform/Shared.h` 存放供调频使用的画面计数、磁盘请求计数和供电状态，`platform/Tsens.h` 读取芯片的温度探头。
+- 蓝牙串口：`drivers/bluetooth/BluetoothSpeed.h` 把速度从 115200 提到 320 万波特，不行就退回，关机前调回原速；`BluetoothLine.h` 让发送和接收同时进行，并在芯片休眠时先唤醒再发。谁在用 2.4 GHz 由 `platform/Shared.h` 的 `air` 告诉蓝牙。
+- 触控：`drivers/touch/Touch.h` 从面板的报告里取出每根手指，`TouchDriver.h` 交给系统。`Gestures.h` 只认一个手势：单指沿右边缘上下滑动调亮度；边缘上的点击和向里滑会把按下的时间和位置补给系统。`TouchPace.h` 决定多久看一次面板（有手指时 2 毫秒，否则 8 毫秒），以及出错后可以重新启动几次。
+- `drivers/wifi/WifiCountry.h` 从附近路由器的广播里得出国家码，再由 `surface_mhi.py` 交给无线组件。`WifiScanCacheNotify.h` 来自国光的项目，在系统取走扫描结果后再通知一次。隔空投送的接口 `awdl0` 由启动参数 `x1e-awdl=1` 打开（`installer/desktop.py`）。
 - `drivers/display/SurfacePanel.cpp` 处理面板亮度和触控驱动的请求，与同一扩展里的显示驱动分开。
 - 刷新率：`drivers/display/PanelRate.h` 在 60 和 120 Hz 之间切换，`PanelStill.h` 让静止的画面降到 30 Hz，并在每次开机时先验证；`RateDriver.h` 决定什么时候做这些事。
   - 亮度：`Panel.h` 写面板并读回核对，`X1EBacklight.h` 是交给系统的亮度服务，也负责熄屏和重新点亮。点亮失败会一直重试。

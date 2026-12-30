@@ -8,6 +8,37 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.4.1 (2026-12-31)
+
+It has not run on the Surface yet. Improvements to touch, Wi-Fi and Bluetooth, and a correction of the GPU's interrupt.
+
+**The GPU's interrupt**
+
+- After switching it on, the check only asks whether it is on and a level, and no longer for its group. 27.3-0.4.0 gave it up wrongly for that.
+
+**Touch**
+
+- A tap in the upper left corner goes to the system, so the Apple menu opens. That corner was ours before, for a long hold there turned the picture; now that the picture turns by itself, the hold is gone.
+- Taps, drags and swipes from the side within 35 points of the right edge go to the system, too. Only one finger that slides up or down along that edge sets the brightness.
+- While a finger is on the screen the panel is read every 2 ms; it was always 8 ms before.
+- After an error it is repaired up to three times, counted anew after a minute without one. It was once before, and with a second error touch was gone until a restart.
+
+**Wi-Fi**
+
+- The card takes its country from what the access points around announce, if more than half of them agree, and only before it joins a network. Until now the country was unknown, with the most careful rules.
+- The system is told once more after it has fetched the results of a scan. This part is from Guoguang's project (287888c).
+- The interface `awdl0`, which AirDrop needs, is switched on as upstream has it (boot argument `x1e-awdl=1`).
+
+**Bluetooth**
+
+- The serial line goes from 115200 to 3.2 Mbaud, by upstream's command and without loading firmware. A controller that refuses stays at 115200, and before the system shuts down or restarts it goes back to 115200, at which Windows looks for it.
+- It receives while it sends, wakes a sleeping controller before a command, and loses no events while the system is slow to read.
+- Bluetooth searches less while AirDrop uses 2.4 GHz.
+
+[host] All tests pass, among them 336 modelled Bluetooth controllers and a modelled panel with 120 reports a second.
+
+**Not known yet:** none of this has been tried on the Surface.
+
 ## 27.3-0.4.0 (2026-12-31)
 
 The picture turns by itself, the motion sensors, and the GPU says when it has finished. The first two work on the Surface; the last one was not used.

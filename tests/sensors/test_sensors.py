@@ -33,15 +33,12 @@ class Sensors(unittest.TestCase):
         read = lambda name: (ROOT / name).read_text()
         device, audio, program = read("drivers/sensors/MotionDevice.h"), read("drivers/audio/SurfaceAudio.cpp"), read("userspace/rotation/SurfaceRotation.m")
         self.assertIn('@"SurfaceMotionDevice"', program)
-        for name in ("SurfaceEdge", "SurfaceTurns"):
-            self.assertIn(f'say("{name}"', audio)
-            self.assertIn(f'number(@"{name}"', program)
+        self.assertIn('say("SurfaceEdge"', audio)
+        self.assertIn('number(@"SurfaceEdge"', program)
         self.assertIn('IORegistryEntrySetCFProperty(gDriver, CFSTR("SurfaceRotation")', program)
         self.assertIn('r->setProperty("SurfaceRotation", to, 32)', device)
         for reader in ("drivers/audio/SurfaceAudio.cpp", "drivers/buttons/SurfaceButtons.cpp", "drivers/touch/TouchDriver.h"):
             self.assertIn('numberResource("SurfaceRotation")', read(reader))
-        self.assertIn('request("SurfaceTurnAsked"', read("drivers/touch/TouchDriver.h"))
-        self.assertIn('numberResource("SurfaceTurnAsked")', audio)
         # The angle comes from a program: whoever may not set it is refused before it is looked at.
         body = device[device.index("IOReturn setProperties"):]
         self.assertLess(body.index("kIOReturnNotPrivileged"), body.index("unsigned64BitValue"))

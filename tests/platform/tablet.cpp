@@ -2,7 +2,6 @@
 #include "../../drivers/display/Panel.h"
 #include "../../drivers/touch/Touch.h"
 #include "../../drivers/touch/TouchPower.h"
-#include "../../drivers/touch/Gestures.h"
 #include "../../drivers/touch/i2c-hid/touch-native.h"
 #include "../../drivers/wifi/Radio.h"
 #include "../../drivers/bluetooth/Bluetooth.h"
@@ -142,16 +141,6 @@ static void surfaceContact()
         r[1]=r[12]=0;
         assert(f.point(r,sizeof(r),down,x,y) && !down);
     }
-    EdgeSlider edge;
-    unsigned pct;
-    assert(!edge.feed(true,200,15000,pct));
-    assert(!edge.feed(true,32767,15000,pct));
-    assert(!edge.feed(false,0,0,pct));
-    assert(edge.feed(true,32760,16000,pct) && !pct);
-    assert(edge.feed(true,32600,16500,pct) && !pct);
-    assert(edge.feed(true,32600,0,pct) && pct==90);
-    assert(edge.feed(true,32600,32767,pct) && pct==15);
-    assert(edge.feed(false,0,0,pct) && !pct);
 }
 static void digitizer()
 {
@@ -178,21 +167,6 @@ static void digitizer()
             memcpy(altered,d,sizeof(d)); altered[i] = v;
             if (f.parse(altered,sizeof(altered))) f.point(r,sizeof(r),down,x,y);
         }
-    }
-    CornerHold g{};
-    assert(g.gesture(true,0,0,0)==CornerHold::Ignore && g.gesture(false,0,0,9)==CornerHold::Ignore);
-    assert(g.gesture(true,2000,0,0)==CornerHold::Pointer && g.gesture(false,0,0,2)==CornerHold::Pointer);
-    for (unsigned t = 1; t <= 4; ++t) {
-        assert(g.gesture(true,100,100,100)==CornerHold::Ignore);
-        assert(g.gesture(false,0,0,4000100)==CornerHold::Turn);
-    }
-    // The corners of the panel in a turned picture. By a quarter clockwise the panel's lower left corner is the picture's upper left one.
-    const unsigned most = 32767, corners[4][4][2] = {{{0,0},{most,0},{most,most},{0,most}}, {{most,0},{most,most},{0,most},{0,0}},
-                                                     {{most,most},{0,most},{0,0},{most,0}}, {{0,most},{0,0},{most,0},{most,most}}};
-    for (unsigned t = 0; t < 4; ++t) for (unsigned c = 0; c < 4; ++c) {
-        x = corners[0][c][0]; y = corners[0][c][1];
-        Gestures::place(t, x, y);
-        assert(x == corners[t][c][0] && y == corners[t][c][1]);
     }
 }
 
@@ -263,21 +237,6 @@ static void fingers()
         auto e=d;e[i]=uint8_t(v);Finger g{};Touches u{};
         if (g.parse(e.data(),e.size(),67)) {assert(g.fingers<=10);r=report({{1,9,9,true}},1);u.feed(g,r.data(),61);assert(u.count<=10);}
     }
-    // Whose finger it is.
-    Gestures g{};unsigned pct;
-    assert(g.take(1,9000,9000,0,pct)==Gestures::System && g.take(2,9000,9000,1,pct)==Gestures::System && g.take(1,32760,16000,2,pct)==Gestures::System);
-    assert(g.take(0,0,0,3,pct)==Gestures::System);
-    assert(g.take(1,32760,16000,4,pct)==Gestures::Kept && g.take(1,32600,0,5,pct)==Gestures::Bright && pct==90);
-    assert(g.take(2,32600,32767,6,pct)==Gestures::Bright && pct==15 && g.take(0,0,0,7,pct)==Gestures::Kept);
-    assert(g.take(1,100,100,1000,pct)==Gestures::Kept && g.take(0,0,0,4001000,pct)==Gestures::Turn);
-    assert(g.take(1,100,100,5000000,pct)==Gestures::Kept && g.take(1,2000,100,5000001,pct)==Gestures::System && g.take(0,0,0,5000002,pct)==Gestures::System);
-    assert(g.take(2,100,100,6000000,pct)==Gestures::System && g.take(0,0,0,6000001,pct)==Gestures::System);
-    // Turned by a quarter: the picture's right edge is the panel's upper one, its top the panel's left end. It counts as it was when the finger came.
-    assert(g.take(1,16000,10,7000000,pct,1)==Gestures::Kept && g.take(1,0,200,7000001,pct,1)==Gestures::Bright && pct==90);
-    assert(g.take(1,32767,200,7000002,pct,0)==Gestures::Bright && pct==15 && g.take(0,0,0,7000003,pct,0)==Gestures::Kept);
-    assert(g.take(1,100,32700,8000000,pct,1)==Gestures::Kept && g.take(0,0,0,12000000,pct,1)==Gestures::Turn);
-    assert(g.take(1,32760,16000,13000000,pct,2)==Gestures::System && g.take(0,0,0,13000001,pct,2)==Gestures::System);
-    assert(g.take(1,10,16000,14000000,pct,2)==Gestures::Kept && g.take(0,0,0,14000001,pct,2)==Gestures::Kept);
 }
 
 static void scanout()

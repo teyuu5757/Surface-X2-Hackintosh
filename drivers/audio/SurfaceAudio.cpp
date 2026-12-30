@@ -108,7 +108,7 @@ private:
     bool asked[2], closing, closed, broken;
     int answers[2], why;
     uint64_t ticks, asking;
-    unsigned starts[2], faults, tries, turnsAsked;
+    unsigned starts[2], faults, tries;
     bool tested, upsideDown;            // the motion sensors were all tried once; the picture stands on its head
     surface8::LightSensor::Reading last;
 };
@@ -407,8 +407,6 @@ void SurfaceAudio::loop()
         if (now - looked > 200000) {
             looked = now;
             upsideDown = surface6::numberResource("SurfaceRotation") == 180;
-            const unsigned turns = unsigned(surface6::numberResource("SurfaceTurnAsked"));
-            if (body && turns != turnsAsked) body->say("SurfaceTurns", turnsAsked = turns);
             if (p->dsp.look() & Dsp::Fatal) {
                 char text[120];
                 p->dsp.reason(text, sizeof(text));

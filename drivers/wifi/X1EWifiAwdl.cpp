@@ -41,6 +41,9 @@ extern "C" {
 
 extern "C" void x1e_wifi_wake(void);
 extern "C" void x1e_wifi_log(const char *line);
+#ifdef SURFACE_2076
+extern "C" void surface_wifi_shares(unsigned who, unsigned on);
+#endif
 extern "C" int x1e_awdl_kev_post(struct kev_msg *) __asm__("_kev_post_msg");
 // KERNEL_PRIVATE in <net/kpi_interface.h>; signatures as in bsd/net/kpi_interface.c.
 extern "C" errno_t ifnet_notice_node_presence(ifnet_t ifp, struct sockaddr *sa, int32_t rssi, int lqm, int npm,
@@ -386,6 +389,9 @@ void onAwdlBtCoexChanged(int ch6_active)
 {
     const uint32_t active = ch6_active ? 1u : 0u;
     __atomic_store_n(&gAwdlCoex2g, active, __ATOMIC_RELEASE);
+#ifdef SURFACE_2076
+    surface_wifi_shares(1, active);     // surface6::Shared::AirDrop
+#endif
     if (X1EPlatformShared *shared = x1ePlatformShared()) {
         __atomic_store_n(&shared->wifiBtCoex2gActive, active, __ATOMIC_RELEASE);
         void (*notifyFn)(uint32_t) = __atomic_load_n(&shared->wifiBtCoexNotifyFn, __ATOMIC_ACQUIRE);

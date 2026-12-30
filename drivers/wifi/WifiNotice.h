@@ -34,6 +34,9 @@ struct WifiTimes {
     unsigned scans, channels, air, airMost; // on the air: how many, channels and time of the last, the longest
     unsigned asked, wait, waitMost;         // from the system's request to its end
     unsigned country, spared;               // scans for the country's code begun, and left out
+    unsigned named, votes, networks, told;  // the code from the access points (WifiCountry.h): how often told to the card, by how many of
+                                            // how many, and what the card said at last; no letters
+    unsigned known, later;                  // the card has a country; notices of a scan's results after they were fetched
     unsigned begun, requested;              // when the scan and the request under way began, 0: none
     static void most(unsigned &v, unsigned x) { if (x > v) v = x; }
     void request(unsigned now) { if (!requested) requested = now ? now : 1; ++asked; }

@@ -9,6 +9,8 @@
 #include "Bluetooth.h"
 #include "BluetoothService.h"
 #include "BluetoothDiscovery.h"
+#include "BluetoothSpeed.h"
+#include "BluetoothLine.h"
 #include "../../platform/Platform.h"
 #include "../../platform/Timeline.h"
 
@@ -21,6 +23,11 @@ struct BluetoothDriver {
     const PlatformClient *log = nullptr;
     LogPace pace{};
     M6Discovery discovery{};
+    BluetoothSpeed speed{};
+    const Shared *shared = nullptr;
+    BluetoothLine<sam::Uart<Registers,true>> line{};
+    bool renewing = false;                              // the system has reset the controller, and with it the speed
+    unsigned leaving = 0, left = 0;                     // the system ends; the line is slow again
     unsigned state = 0, failures = 0, sent = 0, received = 0, drops = 0, generation = 0, events = 0;
     static void add(unsigned &v, unsigned n = 1) { __atomic_fetch_add(&v,n,__ATOMIC_RELAXED); }
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v,__ATOMIC_ACQUIRE); }
@@ -41,13 +48,10 @@ struct BluetoothDriver {
             b.discovery.command(frame,len);
             p=frame;
         }
-        while (len) {
-            const unsigned n = len > 16 ? 16 : unsigned(len);
-            if (!b.port.send(p,n)) { add(b.failures); return -1; }
-            p += n;
-            len -= n;
-            add(b.sent,n);
-        }
+        const bool resets = len == 4 && p[0] == 1 && p[1] == 3 && p[2] == 0x0c && b.speed.again();
+        if (!b.line.put(b.port,p,unsigned(len),!resets)) { add(b.failures); return -1; }
+        add(b.sent,unsigned(len));
+        if (resets) b.renewing = true;
         return 0;
     }
     static int deliver(void *arg, const uint8_t *p, size_t n)
@@ -65,10 +69,10 @@ struct BluetoothDriver {
     }
     bool publish()
     {
-        uint32_t encoding = 1, speed = 115200;
+        uint32_t encoding = 1, rate = speed.now;
         auto props = [&](IORegistryEntry *e) {
             return e->setProperty("transport-encoding",&encoding,sizeof(encoding)) &&
-                   e->setProperty("transport-speed",&speed,sizeof(speed)) &&
+                   e->setProperty("transport-speed",&rate,sizeof(rate)) &&
                    e->setProperty("local-mac-address",check.local,sizeof(check.local));
         };
         auto *platform = IOService::getPlatform();
@@ -93,29 +97,30 @@ struct BluetoothDriver {
         auto &h4 = *storage;
         x1e_bt_h4_ops ops{this,send,deliver,now,nullptr,nullptr,nullptr};
         x1e_bt_h4_init(&h4,&ops,true,true,false);
-        x1e_bt_h4_set_coex_enabled(&h4,false);
+        // As upstream: while AirDrop is on the same 2.4 GHz channels, the search for devices takes a tenth or a fifth of the time.
+        x1e_bt_h4_set_coex_enabled(&h4,true);
         // Never use a shared fallback address from the reference platform.
         for (unsigned i=0; i<6; ++i) h4.fallback_rand_addr[i]=check.local[5-i];
         h4.fallback_rand_addr[5] |= 0xc0;
         if (x1e_bt_tty_init(nullptr,nullptr,nullptr,nullptr)) { IODelete(storage,x1e_bt_h4,1); stage(1); return; }
-        x1e_bt_tty_set_ready(0,115200);
+        x1e_bt_tty_set_ready(0,speed.now);
         stage(2);
         if (publish()) stage(3);
         milestone("SurfaceAtBluetooth");
         IOLog("Surface Bluetooth ready at %u ms\n",uptimeMs());
-        while (!owner->isInactive()) {
+        while (!owner->isInactive() && !read(leaving)) {
             if (pace.due(port.us())) report();
             const unsigned gen = x1e_bt_tty_open_gen();
             if (gen != generation) { generation=gen; discovery.reset(); x1e_bt_h4_reset(&h4); }
+            const unsigned air = shared ? Shared::read(shared->air) : 0;
+            discovery.quiet = air != 0;
+            if (bool(air & Shared::AirDrop) != h4.coex_2g_active && !h4.peer_asleep) x1e_bt_h4_set_coex_2g(&h4, air & Shared::AirDrop);
             // Read even while closed for in-band sleep/wake acknowledgements.
             uint8_t bytes[128];
-            unsigned n = 0;
-            while (n < sizeof(bytes)) {
-                int rc = port.read(bytes[n]);
-                if (rc < 0) { add(failures); break; }
-                if (!rc) break;
-                ++n;
-            }
+            line.pull(port);
+            // As upstream: with no room for a whole frame the rest waits here, then in the engine, and then the controller stops.
+            const unsigned n = x1e_bt_tty_is_open() && x1e_bt_tty_rx_space() < 1200 ? 0 : line.take(bytes,sizeof(bytes));
+            bool moved = n != 0;
             if (n) {
                 add(received,n);
                 const auto before = h4.stats.rx_evts;
@@ -123,12 +128,24 @@ struct BluetoothDriver {
                 if (generation && x1e_bt_tty_is_open()) add(events,unsigned(h4.stats.rx_evts-before));
             }
             const bool open = x1e_bt_tty_is_open();
-            if (open && x1e_bt_tty_tx_pending()) {
+            if (open && x1e_bt_tty_tx_pending() && line.awake(port,h4.peer_asleep)) {
                 const auto amount = x1e_bt_tty_tx_pop(bytes,sizeof(bytes));
                 if (amount && gen == x1e_bt_tty_open_gen()) x1e_bt_h4_feed_tx(&h4,bytes,amount);
+                moved |= amount != 0;
             }
-            IOSleep(open || n ? 1 : 10);
+            if (renewing) {
+                renewing = false;
+                uint8_t event[7];
+                speed.renew(port, event);
+                line.held = 0;
+                h4.rx_pos = h4.rx_expected = 0;
+                x1e_bt_h4_feed_rx(&h4,event,sizeof(event));
+            }
+            // At the high speed much can follow at once.
+            if (!moved) IOSleep(open ? 1 : 10);
         }
+        speed.lower(port);
+        __atomic_store_n(&left, 1u, __ATOMIC_RELEASE);
         x1e_bt_tty_set_ready(EIO,115200);
         IODelete(storage,x1e_bt_h4,1);
         stage(4);
@@ -156,6 +173,12 @@ struct BluetoothDriver {
         log.line("Surface M61 btsecurity outgoing=%u incoming=%u requests=%u responses=%u rejected=%u security=%u smperr=%u pinreq=%u confirms=%u declined=%u\n",
                      get(d.smpTx),get(d.smpRx),get(d.request),get(d.response),get(d.rejection),get(d.security),
                      get(d.smpError),get(d.pin),get(d.compares),get(d.decline));
+        const auto &v = speed;
+        log.line("Surface M61 btspeed now=%u found=%u answer=%u reset=%u changed=%u refused=%u resets=%u lost=%u garbage=%u tx=%u rx=%u\n",
+                     v.now,v.found,v.answer,v.reset,v.raised,v.refused,v.resets,v.lost,v.garbage,port.s.tx,port.s.rx);
+        log.line("Surface M61 btflow wakes=%u deaf=%u stuck=%u longest=%u air=%u quiet=%u\n",
+                     line.wakes,line.deaf,line.stuck,line.longest,
+                     shared ? Shared::read(shared->air) : 0u,get(d.spared));
         const unsigned state = h.read(h.state);
         namespace service=btservice;
         auto counterBT = [](unsigned i){ return service::value(service::events[i]); };
@@ -168,7 +191,7 @@ struct BluetoothDriver {
             log.line("Surface M61 transport state=%u node=%u opened=%u opens=%u writes=%u reads=%u outbound=%u inbound=%u events=%u drops=%u errors=%u\n",
                          state,unsigned(tty.node_created),unsigned(tty.is_open),unsigned(tty.opens),
                          unsigned(tty.tx_popped),unsigned(tty.rx_pushed),h.read(h.sent),h.read(h.received),h.read(h.events),
-                         h.read(h.drops)+unsigned(tty.rx_dropped),h.read(h.failures));
+                         h.read(h.drops)+unsigned(tty.rx_dropped),h.read(h.failures)+line.errors);
         }
     }
     void close() { port.release(); regs.unmap(); }

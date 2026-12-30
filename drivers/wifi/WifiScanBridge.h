@@ -6,7 +6,7 @@
 #include <sys/errno.h>
 
 namespace surface6 {
-constexpr char wifiOwner[] = "airportd"; // k27 compares one name, not a list.
+constexpr char wifiOwner[] = "airportd", awdlOwner[] = "wifip2pd"; // k27 compares one name, not a list.
 constexpr unsigned scanRecordBytes = 0x8e8;
 constexpr unsigned scanHeaderBytes = 0x8c;
 constexpr unsigned scanLimit = 128;  // upper bound of the radio's exported UI cache

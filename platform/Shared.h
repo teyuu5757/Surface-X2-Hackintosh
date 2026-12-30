@@ -43,6 +43,10 @@ struct Shared {
     unsigned disk;              // 27.3-0.2.8: requests that the internal disk was asked for (SurfaceNVMe.cpp, several threads)
     unsigned secure;            // 27.3-0.3.2: one driver at a time asks the secure world (SecureCall.h)
 
+    // Who is on the air at 2.4 GHz besides Bluetooth: X1EWifi.cpp writes it, BluetoothDriver.h looks at it.
+    enum Air : unsigned { AirDrop = 1, Network = 2 };
+    unsigned air;
+
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
     static void store(unsigned &v, unsigned to) { __atomic_store_n(&v, to, __ATOMIC_RELEASE); }
     void power(bool ac, unsigned pct, unsigned mw, unsigned now)

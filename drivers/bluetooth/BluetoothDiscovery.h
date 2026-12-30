@@ -19,6 +19,9 @@ struct M6Discovery {
     // found, 2: it can be called), and whether LE is announced to other devices.
     unsigned length=0, limit=0, strongest=0, reachable=0, leHost=0, leAnnounced=0;
     bool legacyHost=false, legacyMask=false;
+    // Wi-Fi is on 2.4 GHz as well: scans stay as the host wants them, and how many did.
+    bool quiet=false;
+    unsigned spared=0;
     void heard(uint8_t rssi) {
         const int dbm=int8_t(rssi);
         const unsigned x=dbm<0 ? unsigned(-dbm):0;
@@ -38,6 +41,7 @@ struct M6Discovery {
     // listening window only, never change a host filter list or own-address mode.
     void timing(uint8_t *s) {
         if (*s!=1) return;
+        if (quiet) { add(spared); return; }
         unsigned interval=u16(s+1), window=u16(s+3);
         if (window<4 || interval>0x4000 || window>interval || window*2>=interval) return;
         if (interval>160 && window<80) interval=160;

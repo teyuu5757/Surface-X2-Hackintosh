@@ -121,7 +121,6 @@ static void tell(int degrees)
 // ---- the agent
 static Turner gTurner;
 static CFRunLoopTimerRef gTimer;
-static long gTurns = -1;        // how often a finger in the corner has asked for a quarter turn
 
 static bool locked(void)
 {
@@ -153,13 +152,10 @@ static void look(void)
         again = false;
         const CGDirectDisplayID d = panel();
         const int edge = (int)number(@"SurfaceEdge", kEdgeNone), shown = degreesShown(d);
-        const long turns = number(@"SurfaceTurns", 0);
         const bool keep = locked();
         if (!d || CGDisplayIsAsleep(d) || !inFront()) { rest = edge == gTurner.followed ? 1e9 : 5; break; }
         tell(shown);
-        int to = turner_step(&gTurner, edge, shown, keep, nowMs());
-        if (gTurns >= 0 && turns != gTurns) to = (shown + 90) % 360;
-        gTurns = turns;
+        const int to = turner_step(&gTurner, edge, shown, keep, nowMs());
         if (to >= 0) {
             say(@"edge %d is up%@", edge, keep ? @" (locked)" : @"");
             (void)turn(d, to);
@@ -180,7 +176,6 @@ static void heard(void *ctx, io_service_t service, natural_t type, void *argumen
         IOObjectRelease(gInterest);
         IOObjectRelease(gDriver);
         gInterest = gDriver = 0;
-        gTurns = -1;
     } else if (type == kIOMessageServicePropertyChange) look();
 }
 

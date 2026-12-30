@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * When the picture is turned. The kernel's driver says which edge of the panel is up, once that has held for a while (drivers/sensors/Posture.h);
- * this decides what follows from it. An edge is followed once: whoever turns the picture by hand (System Settings, the finger in the corner)
+ * this decides what follows from it. An edge is followed once: whoever turns the picture by hand (System Settings)
  * keeps it until the machine is held in another way. What was asked for has to be seen, or it is asked for again, ever more rarely. The rules are
  * those of yzddmr6/onepluspad-2pro-macos (7e6ee045, Sm8750Rotate/AutoRotate.h) without the keyboard cover.
  *

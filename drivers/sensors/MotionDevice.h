@@ -2,7 +2,6 @@
 // The motion sensors as the system sees them (MotionReport.h), and what the program that turns the picture goes by (userspace/rotation):
 //
 //   SurfaceEdge       which edge of the panel is up: 0 top, 1 left, 2 bottom, 3 right. Not there before the first is known
-//   SurfaceTurns      how often a finger held in the corner has asked for a quarter turn (drivers/touch)
 //   SurfaceRotation   from that program: the degrees that are shown. The other drivers find it at the resource service: which speaker is left, which
 //                     volume button is up, where the corners of the picture are
 //

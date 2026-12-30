@@ -44,6 +44,7 @@ extern "C" {
 #include "X1EWifiAwdl.h"
 #ifdef SURFACE_2076
 #include "WifiNotice.h"
+#include "WifiScanCacheNotify.h"
 #include "../../platform/Timeline.h"
 #endif
 
@@ -258,11 +259,48 @@ int post_event(uint32_t code, const void *payload, size_t length)
         log("a80211: event %u (%u bytes) -> %d\n", code, static_cast<unsigned>(length), error);
     return error;
 }
+#ifdef SURFACE_2076
+// Upstream's WifiScanCacheNotify.h: event 15 tells CoreWiFi and locationd to read the system's list of networks. Ours goes out before event
+// 10 (WifiScanBridge.h), and airportd fills that list only after it, so whoever read at once got the list of the scan before. The second
+// one comes 50 ms later.
+thread_call_t gScanCacheEv;
+IOSimpleLock *gScanCacheLock;
+x1e_wifi_scan_cache_notify_state gScanCacheNotify;
+void scan_cache_updated(thread_call_param_t, thread_call_param_t)
+{
+    IOSimpleLockLock(gScanCacheLock);
+    const bool emit = x1e_wifi_scan_cache_notify_on_fire(&gScanCacheNotify, __atomic_load_n(&gPower, __ATOMIC_ACQUIRE));
+    IOSimpleLockUnlock(gScanCacheLock);
+    if (emit && !post_event(X1E_A80211_EV_SCAN_CACHE_UPDATED, nullptr, 0)) ++gSurfaceTimes.later;
+}
+void scan_cache_soon()
+{
+    if (!gScanCacheEv || !gScanCacheLock) return;
+    uint32_t delay = 0;
+    IOSimpleLockLock(gScanCacheLock);
+    const bool arm = x1e_wifi_scan_cache_notify_on_scan_done(&gScanCacheNotify, __atomic_load_n(&gPower, __ATOMIC_ACQUIRE), false,
+                                                             continuous_ms(), &delay);
+    IOSimpleLockUnlock(gScanCacheLock);
+    if (!arm) return;
+    uint64_t at;
+    clock_interval_to_deadline(delay, kMillisecondScale, &at);
+    thread_call_enter_delayed(gScanCacheEv, at);
+}
+void scan_cache_never()
+{
+    if (!gScanCacheEv || !gScanCacheLock) return;
+    IOSimpleLockLock(gScanCacheLock);
+    const bool cancel = x1e_wifi_scan_cache_notify_on_power_off(&gScanCacheNotify);
+    IOSimpleLockUnlock(gScanCacheLock);
+    if (cancel) thread_call_cancel(gScanCacheEv);
+}
+#endif
 void scan_notification(bool fresh)
 {
 #ifdef SURFACE_2076
     gSurfaceTimes.answered(surface6::uptimeMs());
     gSurfaceScans.notify(fresh, [](unsigned event) { return post_event(event, nullptr, 0); });
+    scan_cache_soon();
 #else
     (void)fresh;
     post_event(kEvScanDone, nullptr, 0);
@@ -958,6 +996,9 @@ int apple80211(bool set, apple80211req &rq, unsigned &cursor)
                 gUsedPassphrase = false;
                 gAssocResult = kAssocFailed;
                 __atomic_store_n(&gJoinPending, false, __ATOMIC_RELEASE);
+#ifdef SURFACE_2076
+                scan_cache_never();
+#endif
                 nw_wifi_disconnect();
                 post_link_down(false, 0);
                 log("a80211: radio off (%s)\n", board ? "the board's join pauses until power on" : "no board join");
@@ -1235,6 +1276,9 @@ extern "C" void x1e_a80211_init(void)
         rq.req_data = reinterpret_cast<user_addr_t>(data);
         return handle(X1E_SIOCGA80211, rq, true, position);
     };
+    x1e_wifi_scan_cache_notify_init(&gScanCacheNotify);
+    gScanCacheLock = IOSimpleLockAlloc();
+    gScanCacheEv = thread_call_allocate(scan_cache_updated, nullptr);
 #else
     gRing = static_cast<char *>(IOMallocData(kRingBytes));
     gRingLock = IOSimpleLockAlloc();

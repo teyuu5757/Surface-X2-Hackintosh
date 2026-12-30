@@ -66,6 +66,8 @@ FIELDS = {
     "backlight": "ready nits slider iomfb swaps applied unchanged errors edge",
     "finger": "why item forms parsed tipbits expected lastid length rejected",
     "hid": "countat countbits polls wrong oversized",
+    "btspeed": "now found answer reset changed refused resets lost garbage tx rx",
+    "btflow": "wakes deaf stuck longest air quiet",
     "btos": "queries granted listening scripts ok failed restarted refused",
     "wlan": "window aperture stage fault files gate sidbits mmu mhi",
     "wifiuc": "opened selected dispatched fallback rejected lasterror",
@@ -73,6 +75,7 @@ FIELDS = {
     "wifijoin": "joins accepted linked lost outcome eventerror",
     "wifiway": "up posts error join link mac",
     "wifiair": "scans channels air longest wait waitmost country spared",
+    "wificountry": "learnt told agree networks error later",
     "rate": "state why hz start milli back underrun tries at",
     "ratelink": "total begin active route latch atline",
     "still": "result ready off milli cut back sinkbefore sinklong times ms",
@@ -132,6 +135,8 @@ FIELDS = {
     "panel": "stage clocks caps mode level maximum writes intr",
     "screen": "given shown refused outs faults strange",
     "touchpower": "known before raised",
+    "touchrate": "most quick slow late repairs",
+    "touchkinds": "screens pens trackpads digitizers others places unsure",
     "touch": "stage clocks fw cfg scl pads gpio result state failure dlen maxin reports errors nacks",
     "input": "contacts lifts sent refused lost zones turns target applied",
     "temp": "scan mask channel raw decic error",
@@ -466,6 +471,9 @@ def decode(message):
     elif tag == "wifiair":
         if row["air"]>row["longest"] or row["wait"]>row["waitmost"]:
             return None
+    elif tag == "wificountry":
+        if row["learnt"]>1 or row["agree"]>row["networks"] or (row["agree"] and 2*row["agree"]<=row["networks"]):
+            return None
     elif tag == "rate":
         if row["state"]>=len(RATE) or row["why"]>=len(RATE_WHY) or row["hz"] not in (60,120):
             return None
@@ -613,6 +621,13 @@ def decode(message):
             return None
     elif tag == "btpair":
         if row["last"] > 65535 or row["reason"] > 255:
+            return None
+    elif tag == "btspeed":
+        if not {row["now"], row["found"]} <= {0, 115200, 3200000} or row["answer"] > 2 or row["reset"] > 3:
+            return None
+        row["after_reset"] = ("untried", "stays", "falls-after-the-answer", "falls-before-the-answer")[row["reset"]]
+    elif tag == "btflow":
+        if row["air"] > 3:
             return None
     elif tag == "btos":
         if row["granted"] > row["queries"]:
@@ -778,6 +793,10 @@ def decode(message):
             return None
         row["step"] = PANEL[row["stage"]]
         row["change_verified"] = row["stage"] == 11 and row["writes"] > 0
+    elif tag == "touchkinds":
+        if row["places"] > 10 or sum(row[k] for k in ("screens", "pens", "trackpads", "digitizers", "others")) > 16:
+            return None
+        row.update(pen=bool(row["pens"]), marks_palms=bool(row["places"]))
     elif tag == "touchpower":
         if row["known"] > 3 or (row["before"] | row["raised"]) & ~row["known"]:
             return None
