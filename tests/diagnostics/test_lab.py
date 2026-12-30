@@ -68,8 +68,8 @@ class Lab(unittest.TestCase):
         def places(path):
             found = re.findall(r"^\s*\{(?:\"\w+\", )?(0x[0-9a-f]+), (0x[0-9a-f]+), \w+\},", path.read_text(), re.M)
             return [(int(at, 16), int(size, 16)) for at, size in found]
-        self.assertEqual(len(places(MAP)), 13)
-        self.assertEqual(places(MAP), places(ROOT / "platform/HardBoard.h")[:13])
+        self.assertEqual(len(places(MAP)), 20)              # the last seven are USB4's, which has no driver yet
+        self.assertEqual(places(MAP)[:13], places(ROOT / "platform/HardBoard.h")[:13])
 
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,9 @@ file's header or in the upstream project, for example:
 - drivers/video/VideoEngine.h: from Snapdragon Hackintosh's X1EVpu33Engine.h (eaa3489, BSD-2-Clause-Patent); drivers/video/patches/ and
   drivers/video/helper/patches/ are to its native-video (BSD-2-Clause-Patent), whose side towards VideoToolbox follows Leo Zhang's PianoVideo
   (BSD-2-Clause-Patent). The video unit's firmware is Qualcomm's and is not here
+- drivers/usb4/Usb4Router.h, Usb4Phy.h: from Snapdragon Hackintosh's native-usb4 (eaa3489, BSD-2-Clause-Patent); register values and their
+  order from the USB4 work for Linux in omarchy-pkgs (72b9136, GPL-2.0), read as a specification, no code. The routers' firmware is
+  Qualcomm's and is not here
 
 No Apple, Qualcomm or Lenovo binaries are included or licensed here.
 
