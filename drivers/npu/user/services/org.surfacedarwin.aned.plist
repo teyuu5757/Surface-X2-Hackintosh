@@ -27,8 +27,9 @@
         <!-- Never the NPU by itself: x1e-npud has the one program there. -->
         <key>X1E_NPU_DAEMON</key>
         <string>1</string>
+        <!-- 1: a line for every request. -->
         <key>X1E_ANED_LOG</key>
-        <string>1</string>
+        <string>0</string>
         <key>MallocSpaceEfficient</key>
         <string>1</string>
     </dict>

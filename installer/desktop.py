@@ -214,6 +214,10 @@ def boot_tree(record, report, port, seed=None, *, radios=False, own=None):
         source["children"][name] = hardware["children"][name]
     source["children"]["arm-io"]["children"]["gpu"] = profiles.parse_adt(
         adt_node("gpu", [("compatible", cstr("paravirtualizedgraphics,gpu")), ("surface-gop", u32(1))]))
+    # 27.3-0.5.1: programs ask MobileGestalt whether there is a neural engine, and it looks here. The entry is upstream's (Guoguang, build_x1e_adt.py). The
+    # NPU's driver takes it away again where nobody answers for the engine (drivers/npu/SurfaceNpu.cpp).
+    source["children"]["arm-io"]["children"]["ane"] = profiles.parse_adt(
+        adt_node("ane", [("device_type", cstr("ane")), ("compatible", cstr("ane,t8132")), ("ane-type", u32(0xd0))]))
 
     if radios:
         if port != 3 or len(chosen.get("mac-address-bluetooth0", b"")) != 6:

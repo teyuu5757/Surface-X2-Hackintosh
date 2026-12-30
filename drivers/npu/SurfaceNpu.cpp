@@ -14,6 +14,7 @@
 //
 // At the end of the system the processor is left as it is and nobody talks to it any more, as with Linux: the restart ends it. One with an open
 // link that is stopped takes the machine with it (AdspStart.h).
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/IOService.h>
@@ -70,7 +71,8 @@ public:
     void listen();
 private:
     int begin();
-    void offer();
+    bool offer();
+    static void hide();
     void settle(bool now);
     template<class T> bool show();
     void refused(const char *name, uint32_t why, uint64_t far, unsigned base);
@@ -94,7 +96,7 @@ OSDefineMetaClassAndStructors(SurfaceNpu, IOService)
 bool SurfaceNpu::start(IOService *provider)
 {
     unsigned v = 1;
-    if ((PE_parse_boot_argn("surface-npu", &v, sizeof(v)) && !v) || !IOService::start(provider)) return false;
+    if ((PE_parse_boot_argn("surface-npu", &v, sizeof(v)) && !v) || !IOService::start(provider)) { hide(); return false; }
     return (votes = IOLockAlloc()) && surface6::launch<SurfaceNpu, &SurfaceNpu::run>(this);
 }
 
@@ -107,19 +109,31 @@ template<class T> bool SurfaceNpu::show()
     s->registerService();
     return true;                        // for good
 }
-void SurfaceNpu::offer()
+// Programs believe the device tree (MobileGestalt), where the engine always has an entry (installer/desktop.py): without a service it has to go.
+void SurfaceNpu::hide()
+{
+    OSDictionary *m = IOService::nameMatching("ane");
+    IOService *entry = m ? IOService::waitForMatchingService(m, 1000000000ULL) : nullptr;
+    OSSafeReleaseNULL(m);
+    if (!entry) return;
+    entry->detachAll(gIODTPlane);
+    (void)entry->terminate();
+    entry->release();
+}
+bool SurfaceNpu::offer()
 {
     unsigned v = 1;
     surface6::DataFile there;
-    if ((PE_parse_boot_argn("surface-ane", &v, sizeof(v)) && !v) || there.open(engine)) return;
+    if ((PE_parse_boot_argn("surface-ane", &v, sizeof(v)) && !v) || there.open(engine)) return false;
     there.close();
-    if (!surface8::Trail{aneNote}.may()) { p->board.say("ane open=skipped\n"); return; }
+    if (!surface8::Trail{aneNote}.may()) { p->board.say("ane open=skipped\n"); return false; }
     surface8::Trail{aneNote}.step("open");
     offered = true;
     surface12::aneHost.queue = make<surface12::Ane>(p->board);
-    if (!surface12::aneHost.queue || !surface12::aneHost.queue->gate.l) return;
+    if (!surface12::aneHost.queue || !surface12::aneHost.queue->gate.l) return false;
     const bool all = show<X1EAneTunnel>() && show<ANEDriver>() && show<H11ANEIn>();
     p->board.say("ane open=%d ms=%u\n", all, surface6::uptimeMs());
+    return all;
 }
 
 // The system has lived with it for a minute; NOW: or has to have done so when this returns.
@@ -138,7 +152,7 @@ int SurfaceNpu::begin()
     if (!b.open(places, arena)) return -1;
     b.talks = true;
     if (!surface8::Trail::wait()) return -2;
-    offer();
+    if (!offer()) hide();
     if (b.image[0].open(files[0]) || b.image[1].open(files[1])) return -3;
     while (surface6::uptimeMs() < after && !__atomic_load_n(&closing, __ATOMIC_ACQUIRE)) IOSleep(250);
     if (__atomic_load_n(&closing, __ATOMIC_ACQUIRE)) return -5;
@@ -241,6 +255,7 @@ void SurfaceNpu::run()
     if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceNpu::ending, this, nullptr);
     auto &b = p->board;
     const int rc = begin();
+    if (rc == -1 || rc == -2) hide();           // it has not come to offer()
     for (auto &f : b.image) f.close();
     b.say("npu ready=%d result=%x memory=%u ms=%u\n", rc, unsigned(result), b.used, surface6::uptimeMs());
     if (rc) {

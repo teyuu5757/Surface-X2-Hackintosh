@@ -125,12 +125,16 @@ class Npu(unittest.TestCase):
         """The neural engine is shown before the 90 seconds, only with the owner's sign, after the service's door, and can be hidden."""
         text = code("drivers/npu/SurfaceNpu.cpp")
         begin = text[text.index("int SurfaceNpu::begin()"):text.index("void SurfaceNpu::refused(")]
-        self.assertLess(begin.index("Trail::wait()"), begin.index("offer();"))
-        self.assertLess(begin.index("offer();"), begin.index("uptimeMs() < after"))
-        offer = text[text.index("void SurfaceNpu::offer()"):text.index("int SurfaceNpu::begin()")]
+        self.assertLess(begin.index("Trail::wait()"), begin.index("if (!offer()) hide();"))
+        self.assertLess(begin.index("offer()"), begin.index("uptimeMs() < after"))
+        offer = text[text.index("bool SurfaceNpu::offer()"):text.index("int SurfaceNpu::begin()")]
         order = [offer.index(w) for w in ('"surface-ane"', "there.open(engine)", "show<X1EAneTunnel>", "show<ANEDriver>", "show<H11ANEIn>")]
         self.assertEqual(order, sorted(order))
         self.assertIn('engine = "neural-engine"', text)
+        # 27.3-0.5.1: programs look into the device tree. The entry is there from the start and goes where nobody answers.
+        self.assertIn('adt_node("ane", [("device_type", cstr("ane"))', (ROOT / "installer/desktop.py").read_text())
+        self.assertIn('nameMatching("ane")', text)
+        self.assertIn("{ hide(); return false; }", text)
         self.assertIn("SIGN=$DATA/neural-engine", (ROOT / "installer/internal/ane.sh").read_text())
         # Pictures are asked for as the program that names them, never by their place in the system's table.
         self.assertIn("AneSurfaces::of(number, task)", code("drivers/npu/AneDoor.h"))
