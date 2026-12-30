@@ -45,7 +45,7 @@ struct RateDriver {
     using Why = m7::RateWhy;
     static_assert(DisplayMap::covers(linkAt + Rate::linkTotal) && DisplayMap::covers(linkAt + Rate::linkActive) &&
                   DisplayMap::covers(DisplayMap::dpu + Rate::clear) && DisplayMap::covers(DisplayMap::dpu + Rate::intfFlush) &&
-                  DisplayMap::covers(DisplayMap::dpu + Rate::fetch));
+                  DisplayMap::covers(DisplayMap::dpu + Rate::fetch) && DisplayMap::covers(DisplayMap::dpu, Rate::vary));
     Window regs{}, port{};
     Rate rate{*this};
     unsigned state = RateState::None, why = 0, hz = 60, booted = 0, milli = 0, back = 0, tries = 0, at = 0;
@@ -167,6 +167,11 @@ private:
         say(RateState::Changing, 0);
         if (const unsigned no = rate.inspect()) { close(); return say(RateState::Stays, no); }
         tell();
+        if (auto *r = IOService::getResourceService()) {
+            r->setProperty("SurfaceRateVary0", uint64_t(get(Rate::vary[0])) | uint64_t(get(Rate::vary[1])) << 32, 64);
+            r->setProperty("SurfaceRateVary1", uint64_t(get(Rate::vary[2])) | uint64_t(get(Rate::vary[3])) << 32, 64);
+            r->setProperty("SurfaceRateVary2", uint64_t(get(Rate::vary[4])) | 1ull << 32, 64);
+        }
         unsigned no = change(120, false);
         // Not a register was written.
         if (no == Why::Busy || no == Why::Edge || no == Why::Late) { close(); return say(RateState::Stays, no); }

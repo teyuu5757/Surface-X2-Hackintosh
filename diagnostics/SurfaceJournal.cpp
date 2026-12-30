@@ -251,6 +251,12 @@ void SurfaceJournal::status()
         journal.line("Surface M61 rate state=%u why=%u hz=%u start=%u milli=%u back=%u underrun=%u tries=%u at=%u\n",
                      unsigned(state&255),unsigned((state>>8)&255),now ? now:60u,unsigned((state>>32)&65535),
                      unsigned(time),unsigned(time>>32),unsigned(state>>48),unsigned(tries),unsigned(tries>>32));
+        // Read once, before the first change; ASKED: 1 the panel, 2 the interface.
+        const uint64_t p=surface6::numberResource("SurfacePanelVary"),v0=surface6::numberResource("SurfaceRateVary0");
+        const uint64_t v1=surface6::numberResource("SurfaceRateVary1"),v2=surface6::numberResource("SurfaceRateVary2");
+        journal.line("Surface M61 vary asked=%u unread=%x dprev=%x ports=%x spread=%x psr=%x psrcaps=%x psron=%x replay=%x avrcontrol=%x avrmode=%x avrtrigger=%x avrtotal=%x takeover=%x\n",
+                     unsigned(p>>63)|unsigned(v2>>32&1)<<1,unsigned(p>>56&127),unsigned(p&255),unsigned(p>>8&255),unsigned(p>>16&255),unsigned(p>>24&255),
+                     unsigned(p>>32&255),unsigned(p>>40&255),unsigned(p>>48&255),unsigned(v0),unsigned(v0>>32),unsigned(v1),unsigned(v1>>32),unsigned(v2));
         journal.line("Surface M61 ratelink total=%u begin=%u active=%u route=%u latch=%u atline=%u\n",
                      unsigned(link),unsigned(link>>32),unsigned(route),unsigned(route>>32),unsigned(latch),unsigned(latch>>32));
     }

@@ -18,7 +18,10 @@ bool SurfacePanel::probe()
 {
     const unsigned board = [] { unsigned v = 0; return PE_parse_boot_argn("m6-board", &v, sizeof(v)) ? v : 0; }();
     const bool known = M6Has(board, M6_DISPLAY) && oled.probe();
-    if (!known) oled.close();
+    if (known) {
+        oled.vary.ask(oled);
+        if (auto *r = IOService::getResourceService()) r->setProperty("SurfacePanelVary", oled.vary.packed(), 64);
+    } else oled.close();
     oled.snapshot();
     return known;
 }

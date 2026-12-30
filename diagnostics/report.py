@@ -75,6 +75,7 @@ FIELDS = {
     "wifiair": "scans channels air longest wait waitmost country spared",
     "rate": "state why hz start milli back underrun tries at",
     "ratelink": "total begin active route latch atline",
+    "vary": "asked unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover",
     "cpu": "state step why scmi offers bin waited at",
     "cpudomain": "n why offers sustained top count left",
     "cpulimits": "n highest lowest start",
@@ -141,7 +142,8 @@ FIELDS = {
 HEX = set(("token attrs cmderr last scanerr window fault files mmu mhi boot bases id klass buses cap forms cfgstatus confirm enabled config msi bar event code subcode rc cached "
            "items rom patch bid before raised board pci fabric clocks caps mode intr scl pads gpio zones mask known levels gdsc lnk cmd "
            "acpi wrap fw busy pins cfg dfs version txerr rxerr proof reject flags lines general rid portid portcmd votes caplo caphi cc csts "
-           "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 awake orders powerkind upkind upmode powerbits upbits").split())
+           "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 awake orders powerkind upkind upmode powerbits upbits "
+           "unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover").split())
 RAM_REASONS = ("none", "outside-ram", "kernel-overlap", "pool-overlap", "outside-efi-ranges",
                "descriptor-unavailable", "mapping-failed", "final-map-gap", "ineligible-final-type",
                "efi-owner-changed", "read-protected", "permission-unknown", "write-to-read-only",
@@ -722,6 +724,13 @@ def decode(message):
             row["celsius"] = row["decic"] / 10
         elif row["decic"]:
             return None
+    elif tag == "vary":
+        if row["asked"] > 3 or row["unread"] > 31 or max(row[k] for k in ("dprev", "ports", "spread", "psr", "psrcaps", "psron", "replay")) > 255:
+            return None
+        # None: not known. The panel follows refreshes of any length if it may ignore the timing in the stream.
+        asked = lambda bit, value: value if row["asked"] & 1 and not row["unread"] & bit else None
+        row.update(follows=asked(1, bool(row["ports"] & 64)), told=asked(2, bool(row["spread"] & 128)), self_refresh=asked(4, row["psr"]),
+                   panel_replay=asked(16, bool(row["replay"] & 1)))
     elif tag == "screen":
         if max(row.values()) > 4095 or row["refused"] > 1 or row["shown"] > row["given"]:
             return None

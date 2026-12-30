@@ -115,6 +115,20 @@ class Logs(unittest.TestCase):
         begin, = re.findall(r"\+  long fClockBaseSecs = (\d+)L;", patch)
         self.assertIn(f"begin = {begin};", (root / "platform/sam/Sam.h").read_text())
 
+    def test_refresh_that_varies(self):
+        line = ("Surface M61 vary asked=3 unread=0 dprev=14 ports=41 spread=10 psr=4 psrcaps=3b psron=0 replay=1 avrcontrol=0 avrmode=0 avrtrigger=0 "
+                "avrtotal=0 takeover=1000000")
+        row = report.decode(line)[1]
+        self.assertEqual((row["follows"], row["told"], row["self_refresh"], row["panel_replay"], row["takeover"]), (True, False, 4, True, 1 << 24))
+        row = report.decode(line.replace("unread=0", "unread=3"))[1]
+        self.assertEqual((row["follows"], row["told"], row["panel_replay"]), (None, None, True))
+        self.assertIsNone(report.decode(line.replace("asked=3", "asked=2"))[1]["follows"])
+        for bad in (line.replace("asked=3", "asked=4"), line.replace("unread=0", "unread=20"), line.replace("ports=41", "ports=141")):
+            self.assertIsNone(report.decode(bad), bad)
+        source = (HERE.parents[1] / "diagnostics/SurfaceJournal.cpp").read_text()
+        written = re.search(r'"Surface M61 vary ([^"]*)\\n"', source)[1]
+        self.assertEqual([p.split("=")[0] for p in written.split()], report.FIELDS["vary"].split())
+
     def test_fan(self):
         line = "Surface M61 fan n=1 at=9000 rpm=0 why=0 reported=0 given=2 orders=0"
         row = report.decode(line)[1]
