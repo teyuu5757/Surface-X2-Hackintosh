@@ -38,47 +38,47 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 ### Basics
 
 | Feature | State | Details |
-| --- | --- | --- |
-| Starting up | 🟢&nbsp;Works | The display is lit after about 28 s from the internal SSD, 33–38 s from an external Samsung T5. The menu at the start also has Windows; that choice is not tried on the Surface yet. See [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
-| Processor | 🟢&nbsp;Works | All 12 cores. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores |
-| Memory | 🟢&nbsp;Works | macOS gets 12 of the 16 GB |
-| Graphics | 🟢&nbsp;Works | The GPU draws the desktop, apps and Safari's pages, and runs at 310–1350 MHz as needed. How pages look has not been checked one by one |
-| NPU | 🟢&nbsp;Works | The system's Core ML calculates with it. Recognising text takes about 0.4 s and Live Text about 0.5 s, with nearly the same results as an M4 Mac; very large letters are missed now and then. In the first 90 seconds after the start the CPU does it |
-| Internal SSD | 🟢&nbsp;Works | Only our own three partitions can be written; the Windows partition is read-only |
-| Fan | 🟢&nbsp;Works | The machine turns it by temperature |
-| Battery and temperatures | 🟢&nbsp;Works | Charge level, capacity and cycles; a charger that comes or goes is seen within about half a second. With 2% left and no charger it shuts down, which was tried in the emulator only. The whole machine draws about 8 W idle with the display on and 15 W with a film in 4K60, which would be about 6.5 and 3.5 hours; it has not been run until empty |
+| --- | :---: | --- |
+| Starting up | 🟢 | Works. The display is lit after about 28 s from the internal SSD, 33–38 s from an external Samsung T5. The menu at the start also has Windows; that choice is not tried on the Surface yet. See [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
+| Processor | 🟢 | Works. All 12 cores. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores |
+| Memory | 🟢 | Works. macOS gets 12 of the 16 GB |
+| Graphics | 🟢 | Works. The GPU draws the desktop, apps and Safari's pages, and runs at 310–1350 MHz as needed. How pages look has not been checked one by one |
+| NPU | 🟢 | Works. The system's Core ML calculates with it. Recognising text takes about 0.4 s and Live Text about 0.5 s, with nearly the same results as an M4 Mac; very large letters are missed now and then. In the first 90 seconds after the start the CPU does it |
+| Internal SSD | 🟢 | Works. Only our own three partitions can be written; the Windows partition is read-only |
+| Fan | 🟢 | Works. The machine turns it by temperature |
+| Battery and temperatures | 🟢 | Works. Charge level, capacity and cycles; a charger that comes or goes is seen within about half a second. With 2% left and no charger it shuts down, which was tried in the emulator only. The whole machine draws about 8 W idle with the display on and 15 W with a film in 4K60, which would be about 6.5 and 3.5 hours; it has not been run until empty |
 
 ### Display, sound and cameras
 
 | Feature | State | Details |
-| --- | --- | --- |
-| Internal display | 🟢&nbsp;Works | 2880 × 1920 at 120 or 60 Hz. After a second without changes it goes down to 30 Hz, and back at once when something changes. Whether dark pictures flicker has not been looked at by itself |
-| Brightness | 🟢&nbsp;Works | Follows the light in the room and can be adjusted by hand, from 2 to 600 nits |
-| Touch | 🟢&nbsp;Works | Several fingers, up to 122 reports a second. One finger that slides up or down along the right edge sets the brightness. Gestures with two fingers and the pen are not tested |
-| Automatic rotation | 🟢&nbsp;Works | The picture turns in all four directions, and the touches and the volume buttons with it. Upside down the left and right speakers change places, which has not been listened to |
-| Motion sensors | 🟢&nbsp;Work | Accelerometer, gyroscope, compass, gravity and orientation, for programs that can read HID sensors |
-| Speakers | 🟢&nbsp;Works | Left and right are correct. The loudness has not been compared with Windows |
-| Microphones | 🟢&nbsp;Works | Recordings are raised by 16 dB; that level is not tested by itself |
-| Cameras | 🟢&nbsp;Works | The front camera works in Photo Booth, and its light is on while it is in use. The rear camera has taken test pictures but has not been tried in an app |
-| Video | 🟢&nbsp;Works | The chip's video unit does it, for QuickTime and Safari alike. It decodes H.264, HEVC, VP9 and AV1 up to 8K, up to 16 films at once; the CPU decodes the rest. It encodes H.264 and HEVC with 8 bits; HEVC with 10 bits is encoded by the CPU, slowly |
-| Volume buttons | 🟢&nbsp;Works | The left one makes it louder, the right one quieter. The power button does nothing for now; holding it still switches the machine off |
+| --- | :---: | --- |
+| Internal display | 🟢 | Works. 2880 × 1920 at 120 or 60 Hz. After a second without changes it goes down to 30 Hz, and back at once when something changes. Whether dark pictures flicker has not been looked at by itself |
+| Brightness | 🟢 | Works. Follows the light in the room and can be adjusted by hand, from 2 to 600 nits |
+| Touch | 🟢 | Works. Several fingers, up to 122 reports a second. One finger that slides up or down along the right edge sets the brightness. Gestures with two fingers and the pen are not tested |
+| Automatic rotation | 🟢 | Works. The picture turns in all four directions, and the touches and the volume buttons with it. Upside down the left and right speakers change places, which has not been listened to |
+| Motion sensors | 🟢 | Works. Accelerometer, gyroscope, compass, gravity and orientation, for programs that can read HID sensors |
+| Speakers | 🟢 | Works. Left and right are correct. The loudness has not been compared with Windows |
+| Microphones | 🟢 | Works. Recordings are raised by 16 dB; that level is not tested by itself |
+| Cameras | 🟢 | Works. The front camera works in Photo Booth, and its light is on while it is in use. The rear camera has taken test pictures but has not been tried in an app |
+| Video | 🟢 | Works. The chip's video unit does it, for QuickTime and Safari alike. It decodes H.264, HEVC, VP9 and AV1 up to 8K, up to 16 films at once; the CPU decodes the rest. It encodes H.264 and HEVC with 8 bits; HEVC with 10 bits is encoded by the CPU, slowly |
+| Volume buttons | 🟢 | Works. The left one makes it louder, the right one quieter. The power button does nothing for now; holding it still switches the machine off |
 
 ### Connections
 
 | Feature | State | Details |
-| --- | --- | --- |
-| Wi-Fi | 🟢&nbsp;Works | Finds and joins networks, connects by itself after the start, and learns its country. A speed test gave about 836 Mbit/s down and 91 up, which the network limits as well. Long transfers and AirDrop are not tested |
-| Bluetooth | 🟡&nbsp;Partly | Finds nearby devices; the line to the Bluetooth chip runs at 3.2 Mbaud. Pairing is not tested |
-| USB | 🟡&nbsp;Partly | The startup disk and a mouse work. A keyboard is recognised but not tested further |
+| --- | :---: | --- |
+| Wi-Fi | 🟢 | Works. Finds and joins networks, connects by itself after the start, and learns its country. A speed test gave about 836 Mbit/s down and 91 up, which the network limits as well. Long transfers and AirDrop are not tested |
+| Bluetooth | 🟡 | Works in part. Finds nearby devices; the line to the Bluetooth chip runs at 3.2 Mbaud. Pairing is not tested |
+| USB | 🟡 | Works in part. The startup disk and a mouse work. A keyboard is recognised but not tested further |
 
 ### Not working yet
 
 | Feature | State | Details |
-| --- | --- | --- |
-| Sleep and wake | 🔴&nbsp;No | The system is set not to sleep by itself. Please do not put it to sleep by hand, see [Known problems](#known-problems) |
-| Keyboard cover and its trackpad | 🔴&nbsp;No | Not adapted to the Surface yet |
-| External displays | 🔴&nbsp;No | Not adapted to the Surface yet |
-| USB4 | 🔴&nbsp;No | In development, not tried on the Surface yet |
+| --- | :---: | --- |
+| Sleep and wake | 🔴 | Does not work. The system is set not to sleep by itself. Please do not put it to sleep by hand, see [Known problems](#known-problems) |
+| Keyboard cover and its trackpad | 🔴 | Does not work. Not adapted to the Surface yet |
+| External displays | 🔴 | Does not work. Not adapted to the Surface yet |
+| USB4 | 🔴 | Does not work. In development, not tried on the Surface yet |
 
 Sound, the cameras, automatic brightness, video in hardware and the NPU are installed only in the macOS on the internal SSD so far, not on the external one.
 
