@@ -17,7 +17,8 @@
  * Coalesces hardware writes on its own IOWorkLoop (<= 30 Hz) to x1eEdpSetRaw() (11-bit DPCD 0x722/0x723).
  *
  * Changed for the Surface Pro 12th Edition (Samsung ATNA30DW05-0, SDC423A): 600 nits over the whole picture by its EDID, power(), which
- * puts the panel out and on from the same thread as every other level, and another try for a level that did not arrive.
+ * puts the panel out and on from the same thread as every other level, and another try for a level that did not arrive. Nits become a level by
+ * the light the panel was measured to give (PanelLight.h), and the service says that the system is not to save energy with it (start()).
  */
 #pragma once
 
@@ -29,6 +30,7 @@
 #include <kern/clock.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSNumber.h>
+#include "PanelLight.h"
 
 extern int x1eEdpSetRaw(uint16_t raw, bool saveForWake);
 extern void x1eEdpEnsureInited(uint16_t *outRaw, uint16_t *outMaxRaw);
@@ -39,7 +41,7 @@ static constexpr uint32_t kSliderMax      = 65536u;
 static constexpr uint32_t kMinNitsDefault = 5u;
 static constexpr uint32_t kMidNitsDefault = 140u;
 static constexpr uint32_t kMaxNitsDefault = 600u;
-static constexpr uint32_t kRawFloor       = 20u;     // ~1% of 2047 (~5 nits on OLED)
+static constexpr uint32_t kRawFloor       = 20u;     // what is left when no light is asked for; 5 nits are level 134
 static constexpr uint32_t kMinIntervalMs  = 33u;     // <= ~30 DPCD AUX writes/sec
 static constexpr uint32_t kRetryMs        = 200u;    // after a level that did not arrive
 static constexpr uint32_t kRetries        = 3u;      // but without end for the one that lights the panel again
@@ -87,9 +89,7 @@ static inline uint64_t q16ToMilli(uint64_t q16)
 
 static inline uint64_t levelToNitsQ16(uint32_t level, uint32_t maxNits, uint32_t maxRaw)
 {
-    if (!maxRaw) return 0;
-    uint64_t num = (uint64_t)level * ((uint64_t)maxNits << 16);
-    return (num + (maxRaw / 2u)) / maxRaw;
+    return (uint64_t)surface6::PanelLight::share(level, maxRaw) * maxNits;
 }
 
 static inline uint32_t nitsQ16ToLevel(uint64_t nitsQ16, uint32_t maxNits, uint32_t floorRaw, uint32_t maxRaw)
@@ -97,7 +97,7 @@ static inline uint32_t nitsQ16ToLevel(uint64_t nitsQ16, uint32_t maxNits, uint32
     if (nitsQ16 == 0) return 0u;
     uint64_t topQ16 = (uint64_t)maxNits << 16;
     if (nitsQ16 >= topQ16) return maxRaw;
-    uint64_t lvl = (nitsQ16 * (uint64_t)maxRaw + (topQ16 / 2u)) / topQ16;
+    uint64_t lvl = surface6::PanelLight::level((uint32_t)((nitsQ16 + maxNits / 2u) / maxNits), maxRaw);
     if (lvl < floorRaw) lvl = floorRaw;
     if (lvl > maxRaw) lvl = maxRaw;
     return (uint32_t)lvl;
@@ -194,6 +194,11 @@ public:
         if (mid < fMinQ16) mid = fMinQ16;
         if (mid > top) mid = top;
         setProperty("backlight-control", kOSBooleanTrue);
+        // Four bytes, as in Apple's own device tree; the system takes a display that does not say it for one that saves energy. Then, with automatic
+        // brightness on, the slider ends at half of 600 nits on battery and at two thirds on mains until it is as bright as outdoors (measured on
+        // 27.3-0.4.3: BrightnessLimit 300, and 600 with automatic brightness off).
+        uint32_t saving = 0;
+        setProperty("energy-saving", static_cast<void *>(&saving), unsigned(sizeof(saving)));
         setProperty("LminProduct", (unsigned long long)fMinQ16, 32);
         setProperty("LmidProduct", (unsigned long long)mid, 32);
         setProperty("LmaxProduct", (unsigned long long)top, 32);

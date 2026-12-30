@@ -9,6 +9,9 @@ KERNEL = r"""
 #pragma once
 #include <cstdint>
 #include <cstddef>
+#include <map>
+#include <string>
+#include <vector>
 inline uint64_t kernelNow;
 using IOReturn = int;
 enum { kIOReturnSuccess = 0, kIOReturnBadArgument = 1, kIOReturnUnsupported = 2, kIOReturnNotReady = 3, kMillisecondScale = 1000000 };
@@ -32,6 +35,8 @@ struct IOService : OSObject {
     virtual bool init(OSDictionary *) { return true; } bool attach(IOService *) { return true; } void detach(IOService *) {}
     virtual bool start(IOService *) { return true; } virtual void stop(IOService *) {} virtual void free() {} void registerService() {}
     virtual IOReturn setProperties(OSObject *) { return 0; }
+    static inline std::map<std::string, std::vector<uint8_t>> bytes;      // what was published as bytes
+    bool setProperty(const char *name, void *from, unsigned n) { auto *b = static_cast<uint8_t *>(from); bytes[name] = {b, b + n}; return true; }
     template<class T> bool setProperty(const char *, T, unsigned = 0) { return true; } };
 struct IOEventSource : OSObject {};
 struct IOTimerEventSource : IOEventSource {

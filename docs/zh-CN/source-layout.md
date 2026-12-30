@@ -89,6 +89,8 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `drivers/display/SurfacePanel.cpp` 处理面板亮度和触控驱动的请求，与同一扩展里的显示驱动分开。
 - 刷新率：`drivers/display/PanelRate.h` 在 60 和 120 Hz 之间切换，`PanelStill.h` 让静止的画面降到 30 Hz，并在每次开机时先验证；`RateDriver.h` 决定什么时候做这些事。
   - 亮度：`Panel.h` 写面板并读回核对，`X1EBacklight.h` 是交给系统的亮度服务，也负责熄屏和重新点亮。点亮失败会一直重试。
+    - `PanelLight.h` 是在 Surface 上量出的“档位 → 亮度”曲线。以前按正比换算，除了最高档都比系统要的暗，滑块一半时只有应有亮度的三分之一左右。
+    - 亮度服务声明这块屏不参与省电（`energy-saving` 为 0）。否则自动亮度开着、环境又不亮时，系统会把滑块上限压到一半（电池）或三分之二（插电）。
   - 熄屏：`SurfaceScanout.h` 先把画面变黑并保留桌面，再把亮度降到 0；唤醒时先还原画面再点亮。
   - 颜色：`SurfaceDisplay.cpp` 报告面板自己的色域。`PanelColor.h` 接收夜览的调色矩阵，`X1EDpuPcc.h`（上游）换算，`DisplayEngine.h` 的 `tint` 写进显示硬件。没有开夜览就不碰这部分硬件。
 
