@@ -18,7 +18,8 @@
  *
  * Changed for the Surface Pro 12th Edition (Samsung ATNA30DW05-0, SDC423A): 600 nits over the whole picture by its EDID, power(), which
  * puts the panel out and on from the same thread as every other level, and another try for a level that did not arrive. Nits become a level by
- * the light the panel was measured to give (PanelLight.h), and the service says that the system is not to save energy with it (start()).
+ * the light the panel was measured to give (PanelLight.h), the slider has steps of its own (kSliderNits), down to 2 nits, and the service says that
+ * the system is not to save energy with it (start()).
  */
 #pragma once
 
@@ -38,10 +39,16 @@ extern void x1eEdpEnsureInited(uint16_t *outRaw, uint16_t *outMaxRaw);
 namespace x1e_bl {
 
 static constexpr uint32_t kSliderMax      = 65536u;
-static constexpr uint32_t kMinNitsDefault = 5u;
+static constexpr uint32_t kMinNitsDefault = 2u;
 static constexpr uint32_t kMidNitsDefault = 140u;
 static constexpr uint32_t kMaxNitsDefault = 600u;
-static constexpr uint32_t kRawFloor       = 20u;     // what is left when no light is asked for; 5 nits are level 134
+static constexpr uint32_t kRawFloor       = 20u;     // what is left when no light is asked for; 2 nits are level 53
+// The slider from one end to the other, in nits: what the sixteen steps of the brightness keys give. Each step is larger than the one before, by
+// 5 nits from the middle on, and the share of what is there already gets smaller all the way, so that they look alike. The curve that the system
+// makes of the least, the middle and the most by itself has a bend in the middle: it doubles with every tenth below and grows by a third above.
+// Windows on a Surface was measured by Galaxus at 5, 20 and 51 % of the light for 25, 50 and 75 %; this is 5, 23 and 55.
+// The system takes a table as it is if it has 17 entries with the middle one next to LmidProduct, as those of Apple's displays.
+static constexpr uint32_t kSliderNits[17] = {kMinNitsDefault, 4, 8, 16, 30, 50, 75, 105, kMidNitsDefault, 180, 225, 275, 330, 390, 455, 525, kMaxNitsDefault};
 static constexpr uint32_t kMinIntervalMs  = 33u;     // <= ~30 DPCD AUX writes/sec
 static constexpr uint32_t kRetryMs        = 200u;    // after a level that did not arrive
 static constexpr uint32_t kRetries        = 3u;      // but without end for the one that lights the panel again
@@ -200,6 +207,10 @@ public:
         uint32_t saving = 0;
         setProperty("energy-saving", static_cast<void *>(&saving), unsigned(sizeof(saving)));
         setProperty("LminProduct", (unsigned long long)fMinQ16, 32);
+        uint32_t steps[17], use = 1;
+        for (unsigned i = 0; i < 17; i++) steps[i] = x1e_bl::kSliderNits[i] << 16;
+        setProperty("backlight-marketing-table", static_cast<void *>(steps), unsigned(sizeof(steps)));
+        setProperty("backlight-marketing-table-force", static_cast<void *>(&use), unsigned(sizeof(use)));
         setProperty("LmidProduct", (unsigned long long)mid, 32);
         setProperty("LmaxProduct", (unsigned long long)top, 32);
         publish();
