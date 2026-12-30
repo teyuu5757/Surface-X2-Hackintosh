@@ -2,21 +2,32 @@
 // A Snapdragon X2 as far as the start of one of its Hexagon processors needs one: votes, the always-on processor, the secure world, the SMMU, the
 // shared memory, and the processor itself, which reads and writes only what the SMMU gives it and answers calls. What the real machine would not
 // survive, or would silently do wrong, ends the test.
+//
+// The processor of the kernel has caches, and the NPU does not see into them: what a program writes reaches the memory only with sync(), and
+// what the NPU has written is seen only after it, unless something newer was in the caches: then that goes over it.
 #pragma once
 #undef NDEBUG
+#include <atomic>
 #include <cassert>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <chrono>
+#include <condition_variable>
+#include <functional>
 #include <map>
+#include <mutex>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 extern "C" {
 #include "../../third_party/snapdragon-hackintosh/stage1-kc/native-cdsp/X1ECdspCore.h"
 #include "../../third_party/snapdragon-hackintosh/stage1-kc/native-display/QcomGlink.h"
 #include "../../third_party/snapdragon-hackintosh/stage1-kc/native-display/QcomSmem.h"
 #include "../../third_party/snapdragon-hackintosh/stage1-kc/native-display/QcomSmp2p.h"
+#include "../../third_party/snapdragon-hackintosh/stage1-kc/native-display/X1EFastRpcCore.h"
 }
 
 // What a processor of this kind must be started with, written down here a second time: glymur.dtsi, qcom_q6v5_pas.c.
@@ -40,11 +51,15 @@ struct Machine {
     std::map<uint32_t, uint32_t> reg[Places];
     std::vector<uint8_t> ram, tree = std::vector<uint8_t>(0x80000, 0xa5), names = std::vector<uint8_t>(0x20000), file[2], scratch = std::vector<uint8_t>(workBytes);
     std::vector<uint64_t> shared = std::vector<uint64_t>(0x200000 / 8);
-    alignas(4096) static inline uint8_t pool[4u << 20];
-    uint32_t used = 0, poolBytes = sizeof pool;
+    // The kernel's memory: first what lies past the caches (memory()), then the rest, of which DRAM is what the NPU finds and SEEN what the
+    // caches had when they last agreed with it. Its pages of 16 KiB lie in another order than their addresses.
+    static constexpr uint32_t plain = 4u << 20, poolSize = 64u << 20, leaf = 16384;
+    alignas(16384) static inline uint8_t pool[poolSize], dram[poolSize], seen[poolSize];
+    uint32_t used = 0, poolBytes = plain;
     static constexpr uint64_t poolAt = 0x8c4000000;
     std::string said, broken;                   // BROKEN: what does not work this time
-    uint64_t now = 0, startedAt = 0;
+    std::atomic<uint64_t> now{0};
+    uint64_t startedAt = 0;
     bool held = false, on = false, header[2]{}, placed[2]{}, started[2]{}, shown[2]{}, handed = false, opens = true, done = false;
     unsigned lastNumber = 0, answered = 0, rings[3]{};
     std::map<std::string, uint32_t> votes;
@@ -86,8 +101,116 @@ struct Machine {
 
     // ---- what a driver is given
     uint8_t *work() { return scratch.data(); }
-    void alone(bool yes) { assert(held != yes); held = yes; }
-    void pause(unsigned us) { now += us; step(); }
+    // One lock for the whole machine, in place of all of the kernel's.
+    static inline std::recursive_mutex core;
+    static inline std::condition_variable_any bell;
+    static inline thread_local bool ending = false;             // the thread is to end: its waits are cut short
+    static inline unsigned depth = 0;
+    using Lock = std::lock_guard<std::recursive_mutex>;
+    struct Gate {
+        static inline Machine *machine = nullptr;
+        void lock() { core.lock(); ++depth; }
+        void unlock() { assert(depth); --depth; core.unlock(); }
+        // Time goes by for the NPU as well; another thread may come in.
+        bool wait(void *, unsigned us, bool firm)
+        {
+            assert(depth == 1);
+            if (ending && !firm) return false;
+            if (machine) machine->pass(us < 1000 ? us : 1000);
+            depth = 0;
+            { std::unique_lock<std::recursive_mutex> l(core, std::adopt_lock); (void)bell.wait_for(l, std::chrono::microseconds(us < 50 ? us : 50)); l.release(); }
+            depth = 1;
+            return true;
+        }
+        void wake(void *) { bell.notify_all(); }
+        void *l = this;
+        void free() {}
+    };
+    void pass(uint64_t us) { Lock l(core); now += us; step(); }
+    void alone(bool yes)
+    {
+        // Several drivers and threads want it.
+        for (;;) { { Lock l(core); if (held != yes) { held = yes; return; } assert(yes); } std::this_thread::yield(); }
+    }
+    void pause(unsigned us) { pass(us); std::this_thread::yield(); }
+    void spin(unsigned us) { pass(us); }
+    uint64_t clock() { return now; }
+    uint64_t synced = 0;                        // bytes
+    void sync(const void *data, uint64_t bytes)
+    {
+        Lock l(core);
+        synced += bytes;
+        const auto *p = static_cast<const uint8_t *>(data);
+        assert(p >= pool + plain && p + bytes <= pool + poolSize);
+        for (size_t a = size_t(p - pool) & ~size_t(63); a < size_t(p - pool) + bytes; a += 64) {
+            if (memcmp(pool + a, seen + a, 64)) memcpy(dram + a, pool + a, 64); else memcpy(pool + a, dram + a, 64);
+            memcpy(seen + a, pool + a, 64);
+        }
+    }
+    // Pieces of whole 16 KiB, kept apart by size when they come back, full of 0xdd.
+    static inline size_t heapAt = plain;
+    static inline std::multimap<size_t, size_t> back;
+    static inline size_t taken = 0;
+    size_t leaves = ~size_t(0);                 // so many more there are
+    uint8_t *some(uint64_t bytes)
+    {
+        Lock l(core);
+        const size_t n = (size_t(bytes) + leaf - 1) & ~size_t(leaf - 1);
+        if (n / leaf > leaves) return nullptr;
+        if (leaves != ~size_t(0)) leaves -= n / leaf;
+        size_t at;
+        if (auto i = back.find(n); i != back.end()) { at = i->second; back.erase(i); }
+        else { at = heapAt; heapAt += n; assert(heapAt <= poolSize); }
+        taken += n;
+        // The zeros are in the caches only.
+        memset(pool + at, 0, n);
+        memset(dram + at, 0xdd, n);
+        memset(seen + at, 0xdd, n);
+        return pool + at;
+    }
+    void none(uint8_t *p, uint64_t bytes)
+    {
+        Lock l(core);
+        const size_t n = (size_t(bytes) + leaf - 1) & ~size_t(leaf - 1), at = size_t(p - pool);
+        taken -= n;
+        for (auto *m : {pool, dram, seen}) memset(m + at, 0xdd, n);
+        back.emplace(n, at);
+    }
+    static uint64_t placeOf(size_t at) { return poolAt + ((at / leaf) ^ (at >= plain ? 7 : 0)) * leaf + at % leaf; }
+    struct Held { uint8_t *data; uint64_t at; uint32_t bytes; };
+    Held grab(uint32_t bytes) { assert(bytes == leaf); uint8_t *p = some(bytes); if (p) sync(p, bytes); return p ? Held{p, placeOf(size_t(p - pool)), bytes} : Held{}; }
+    void drop(Held &h) { if (h.data) none(h.data, h.bytes); h = {}; }
+    struct Pages {
+        Machine *m;
+        uint8_t *data;
+        uint64_t bytes;
+        bool fixed;
+        bool whole;                             // a piece of its own, which goes back with it
+        bool valid() const { return m; }
+        uint64_t at(uint64_t o, uint64_t &run) const
+        {
+            if (foreign) { run = leaf - o % leaf; return foreign + o; }
+            const size_t p = size_t(data - pool) + o; run = leaf - p % leaf; return placeOf(p);
+        }
+        bool sync(uint64_t o, uint64_t n) const { if (o > bytes || n > bytes - o) return false; if (!foreign) m->sync(data + o, n); return true; }
+        // Memory of the test's own program, which has no part in the game of the caches: it is found at places of its own.
+        uint64_t foreign = 0;
+        static Pages of(uint32_t, uint64_t at, uint64_t bytes)
+        {
+            Lock l(core);
+            auto *m = Gate::machine;
+            const uint64_t place = m->others.empty() ? 0x900000000 : (m->others.rbegin()->first + m->others.rbegin()->second.second + 0x3fff) & ~0x3fffull;
+            m->others[place] = {reinterpret_cast<uint8_t *>(at), bytes};
+            ++m->lent;
+            return {m, reinterpret_cast<uint8_t *>(at), bytes, false, false, place};
+        }
+        void drop() { if (m && foreign) { Lock l(core); m->others.erase(foreign); } if (m && whole) m->none(data, bytes); if (m) { Lock l(core); --m->lent; } *this = {}; }
+    };
+    std::map<uint64_t, std::pair<uint8_t *, uint64_t>> others;
+    bool snoops = false;                        // the NPU sees the caches after all
+    int lent = 0;
+    Pages pages(uint64_t bytes, bool) { uint8_t *p = some(bytes); if (p) { Lock l(core); ++lent; } return p ? Pages{this, p, bytes, false, true, 0} : Pages{}; }
+    Pages of(uint8_t *data, uint64_t bytes, bool fixed = false) { Lock l(core); ++lent; return {this, data, bytes, fixed, false, 0}; }
     void say(const char *f, ...) { char t[400]; va_list v; va_start(v, f); vsnprintf(t, sizeof t, f, v); va_end(v); said += t; }
     unsigned place(Place p) { assert(p >= Adsp); return p == Cdsp || p == Adsp; }           // 1: the firmware's, 0: the device tree's
     bool show(Place p) { if (broken == "addresses") return false; shown[place(p)] = true; return true; }
@@ -122,6 +245,7 @@ struct Machine {
     }
     uint32_t get(Place p, uint32_t o)
     {
+        Lock l(core);
         if (p == CmdDb) { uint32_t v; memcpy(&v, &names[o], 4); return v; }
         if (p == Mutex) return broken == "mutex" ? 7 : reg[p][o];
         if (p == Rsc) return o == 0 ? 0x00030000 : (done ? 2 : 0) | (o == 0xd00 ? reg[Rsc][o] : 0);
@@ -130,6 +254,7 @@ struct Machine {
     }
     void set(Place p, uint32_t o, uint32_t v)
     {
+        Lock l(core);
         if (p == Smmu) return smmu(o, v);
         if (p == Rsc) return rsc(o, v);
         if (p == Mutex) { assert(o == 0 && v <= 1); reg[p][o] = v; return; }
@@ -179,11 +304,16 @@ struct Machine {
         if (a >= kind.at && a < kind.at + ram.size()) return ram.data() + (a - kind.at);
         if (a >= kind.treeAt && a < kind.treeAt + tree.size()) return tree.data() + (a - kind.treeAt);
         if (a >= 0xffe00000 && a < 0x100000000) return smem() + (a - 0xffe00000);
+        if (auto i = others.upper_bound(a); i != others.begin() && a < (--i)->first + i->second.second) return i->second.first + (a - i->first);
         assert(a >= poolAt && a < poolAt + sizeof pool);
-        return pool + (a - poolAt);
+        const size_t at = size_t(a - poolAt);
+        return at < plain ? pool + at : dram + ((at / leaf) ^ 7) * leaf + at % leaf;
     }
+    // It remembers where a page led until it is told to forget; what led nowhere is not remembered.
+    std::map<std::pair<unsigned, uint64_t>, std::pair<uint64_t, uint64_t>> known;
     uint64_t walk(unsigned stream, uint64_t address, uint64_t *leaf = nullptr)
     {
+        Lock l(core);
         auto &s = reg[Smmu];
         unsigned hits = 0;
         uint64_t found = 0;
@@ -195,6 +325,7 @@ struct Machine {
             if (!(s[base] & 1)) continue;
             uint64_t t = (s[base + 0x20] | uint64_t(s[base + 0x24]) << 32) & 0xfffffff000ULL, e64 = 0;
             if (address >> 36) continue;
+            if (const auto k = known.find({base, address >> 12}); k != known.end()) { if (leaf) *leaf = k->second.second; found = k->second.first + (address & 4095); continue; }
             bool block = false;
             for (int shift = 30; t && shift >= 12; shift -= 9) {
                 memcpy(&e64, physical(t + 8 * (address >> shift & 511)), 8);
@@ -204,6 +335,7 @@ struct Machine {
             }
             if (leaf) *leaf = e64;
             found = t ? t + (address & (block ? 0x1fffff : 4095)) : 0;
+            if (t) known[{base, address >> 12}] = {found & ~4095ull, e64};
         }
         assert(hits < 2);
         return found;
@@ -223,6 +355,7 @@ struct Machine {
     {
         if (o >= 0x800 && o < 0x1400) assert(held);         // shared with other drivers
         if (o >= 0x80000 && (o & 0xfff) == 0x58) { reg[Smmu][o] &= ~v; return; }
+        if (o >= 0x80000 && ((o & 0xfff) == 0x618 || !(o & 0xfff))) for (auto k = known.begin(); k != known.end();) k = k->first.first == (o & ~0xfffu) ? known.erase(k) : std::next(k);
         reg[Smmu][o] = v;
     }
 
@@ -340,7 +473,7 @@ struct Machine {
         if (t < 30000) return;
         uint32_t v = 2;
         if (t >= 50000) { v |= 4; handed = true; }
-        if (broken == "dies" && linked && far.rx_data) v |= 1;
+        if ((broken == "dies" && linked && far.rx_data) || dying) v |= 1;
         const auto *ours = reinterpret_cast<volatile uint32_t *>(item(kind.out));
         assert(ours && ours[0] == QCOM_SMP2P_MAGIC && ours[2] == kind.pid << 16 && rings[2]);
         state(v);
@@ -367,47 +500,16 @@ struct Machine {
         }
         assert(qcom_glink_poll(&far) >= 0);
         if (broken == "garbage" && far.rx_data) { volatile uint32_t *q = reinterpret_cast<volatile uint32_t *>(item(480)); for (unsigned i = 0; i < 4096; ++i) q[i] = 0xffffffff; w[3] = (w[3] + 64) % 16384; }
-        for (auto &a : answers) if (!a.sent && !qcom_glink_send(&far, service, a.data, 16)) a.sent = true;
+        speak();
+        for (size_t i = 0; i < answers.size();) {
+            if (now < answers[i].at || qcom_glink_send(&far, service, answers[i].data, 16)) { ++i; continue; }
+            answers.erase(answers.begin() + long(i));
+        }
     }
     uint8_t extra[64]{};
     static inline const QcomGlinkClient nobody{[](void *, QcomGlinkChannel *, int) {}, [](void *, QcomGlinkChannel *, const uint8_t *, uint32_t) {}};
-    struct Reply { uint8_t data[16]; bool sent; };
+    struct Reply { uint8_t data[16]; uint64_t at; };
     std::vector<Reply> answers;
-    void answer(uint64_t mark, int32_t result) { Reply r{}; memcpy(r.data, &mark, 8); memcpy(r.data + 8, &result, 4); answers.push_back(r); }
-    // One number of eight bytes at an address of a call: the session in bits 56 and up, the rest as one of its three kinds of streams finds it.
-    uint8_t *reach(uint64_t address, unsigned kindOf)
-    {
-        const unsigned n = unsigned(address >> 56);
-        assert(n && !(address >> 34 & 0x3fffff));
-        const unsigned streams[6] = {0x2400 | n, 0x2440 | n, 0x2000 | n, 0x2040 | n, 0x1960 | n, 0x19c0 | n};
-        const uint64_t a = address & 0xffffffffffffffULL;
-        for (const unsigned s : streams) assert(walk(s, a) == walk(streams[0], a));
-        const uint64_t p = walk(streams[kindOf % 6], a);
-        assert(p && !walk(0x2400 | (n + 1), a));
-        return physical(p);
-    }
-    void take(const uint8_t *data, uint32_t n)
-    {
-        X1ECdspMsg m;
-        assert(n == sizeof(m));
-        memcpy(&m, data, n);
-        // Whose program answers stands in the low bits, and bit 4 would mean that nobody waits for it.
-        assert(m.client_id == 0 && m.handle == 2 && m.sc == 0x00010100 && !(m.ctx & 0xff) && m.ctx >> 8 && m.ctx != 0xabcdabcd && m.size == 4096 && !(m.addr & 4095));
-        if (broken == "silent" || broken == "dies") return;
-        if (broken == "stray") { answer(0xabcdabcd, 0); answer(m.ctx + (1u << 16), 7); }
-        if (broken == "refuse") { answer(m.ctx, int32_t(0x80000414)); return; }
-        uint64_t in[2], out[2], page[2];
-        uint32_t list[4], count;
-        memcpy(in, reach(m.addr, 0), 16); memcpy(out, reach(m.addr + 16, 1), 16); memcpy(list, reach(m.addr + 32, 2), 16); memcpy(page, reach(m.addr + 48 + 16, 3), 16);
-        assert(in[1] == 4 && out[1] == 1020 && list[0] == 1 && list[1] == 0 && list[2] == 1 && list[3] == 1);
-        assert(page[0] == (out[0] & ~4095ULL) && page[1] == 4096);
-        memcpy(&count, reach(in[0], 4), 4);
-        assert(count == 255);
-        uint32_t can[255] = {};
-        can[0] = 1; can[2] = 4; can[3] = 4u << 20; can[4] = 2; can[5] = 0x81; can[6] = 1; can[7] = 1; can[254] = 0x12345678;
-        memcpy(reach(out[0], 5), can, sizeof can);
-        assert((out[0] & 4095) + sizeof can <= 4096);
-        ++answered;
-        answer(m.ctx, 0);
-    }
+    void answer(uint64_t mark, int32_t result, uint64_t after = 0) { Reply r{}; memcpy(r.data, &mark, 8); memcpy(r.data + 8, &result, 4); r.at = now + after; answers.push_back(r); }
+#include "Programs.h"
 };

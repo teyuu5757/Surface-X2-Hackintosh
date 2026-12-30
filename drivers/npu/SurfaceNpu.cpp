@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Surface 2076 only. The NPU's owner. First stage: it starts the NPU's processor, opens the link, and asks it once what it can do; the answer goes
-// to the journal and to this driver's properties. No program can use the NPU yet.
+// Surface 2076 only. The NPU's owner: it starts the NPU's processor, opens the link, asks it once what it can do, listens to its wishes, and then
+// lets programs in (NpuDoor.h).
 //
 // The firmware is the machine owner's, from Microsoft's driver package, and is read from the Data volume (platform/DataFile.h). Without it this
 // driver does nothing. It is switched off by surface-npu=0 in the start arguments, and by itself for one start after a start that broke off (Trail).
@@ -13,6 +13,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMessage.h>
 #include <IOKit/IOService.h>
+#include <IOKit/IOUserClient.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
@@ -20,34 +21,37 @@
 #include "../../platform/DataFile.h"
 #include "../../platform/DataNote.h"
 #include "../../platform/Evidence.h"
-#include "../../platform/HardBoard.h"
 #include "../../platform/Version.h"
-#include "NpuLink.h"
+#include "NpuBoard.h"
+#include "NpuDoor.h"
+#include "NpuListener.h"
 
-inline void *operator new(size_t, void *p) noexcept { return p; }
+surface12::NpuHost surface12::npuHost;
 namespace {
-struct Board : surface8::HardBoard {
-    static constexpr uint32_t workBytes = 256 * 1024;
-    uint8_t scratch[workBytes];
-    uint8_t *work() { return scratch; }
-    surface6::DataFile image[2];
-    int read(unsigned i, uint64_t at, void *to, size_t n) const { return image[i].read(at, to, n); }
-    uint64_t size(unsigned i) const { return image[i].bytes; }
-};
+using Board = surface12::NpuBoard;
 using Dsp = surface12::NpuStart<Board>;
 using Link = surface12::NpuLink<Board>;
+using Calls = surface12::NpuCalls<Board>;
 using Begin = surface12::NpuBegin<Board>;
+using Listener = surface12::NpuListener<Board, surface12::NpuFiles>;
+using surface12::NpuAbilities;
 constexpr const char *npuNote = "surface-npu-" SURFACE_VERSION ".txt", *files[2] = {"cdsp_dtbs.elf", "qccdsp8480.mbn"};
 constexpr uint32_t places = 1u << Board::Smem | 1u << Board::Mutex | 1u << Board::Ipcc | 1u << Board::Rsc | 1u << Board::CmdDb | 1u << Board::Smmu;
-constexpr uint32_t arena = 2u << 20;            // tables, headers, what it may reach, and the memory of a call
+constexpr uint32_t arena = 2u << 20;            // tables, headers, and what it may reach
 constexpr uint64_t after = 90000, proven = 60000;       // milliseconds since the system's start; and of running until the start counts as good
 
 // Everything that is too large for a stack, made once.
 struct Parts {
     Board board;
     Dsp dsp{board};
-    Link talk{dsp};
-    uint32_t words[16384], can[Link::Abilities];
+    Link link{dsp};
+    Calls calls{link};
+    surface12::NpuSpace<Board> space{board};            // of the processor's own part
+    surface12::NpuFiles shelf;
+    Listener listener{calls, shelf};
+    surface12::NpuSlot first;
+    NpuAbilities can;
+    uint32_t words[16384];
 };
 template<class T, class... A> T *make(A &&...a) { void *p = IOMallocZero(sizeof(T)); return p ? new (p) T{static_cast<A &&>(a)...} : nullptr; }
 } // namespace
@@ -57,16 +61,24 @@ class SurfaceNpu : public IOService {
 public:
     bool start(IOService *provider) override;
     void run();
+    void listen();
 private:
     int begin();
-    void refused(const char *name, Dsp::Stream *s);
+    void refused(const char *name, uint32_t why, uint64_t far, unsigned base);
+    void trouble();
     void loop();
     static void mark(void *, const char *what) { surface8::Trail{npuNote}.step(what); }
+    static void open(void *self);
+    static void speed(void *self, bool on);
     static IOReturn ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t);
     Parts *p;
-    Dsp::Stream *own, *mine;
+    Dsp::Stream *own;
+    Board::Pages memory;            // of the processor's own part
+    uint64_t memoryAt;
+    IOLock *votes;
+    X1ECdspNpu *door;
     int32_t result;
-    bool closing, closed;
+    bool closing, closed, listening;
 };
 OSDefineMetaClassAndStructors(SurfaceNpu, IOService)
 
@@ -74,7 +86,7 @@ bool SurfaceNpu::start(IOService *provider)
 {
     unsigned v = 1;
     if ((PE_parse_boot_argn("surface-npu", &v, sizeof(v)) && !v) || !IOService::start(provider)) return false;
-    return surface6::launch<SurfaceNpu, &SurfaceNpu::run>(this);
+    return (votes = IOLockAlloc()) && surface6::launch<SurfaceNpu, &SurfaceNpu::run>(this);
 }
 
 int SurfaceNpu::begin()
@@ -88,50 +100,92 @@ int SurfaceNpu::begin()
     while (surface6::uptimeMs() < after && !__atomic_load_n(&closing, __ATOMIC_ACQUIRE)) IOSleep(250);
     if (__atomic_load_n(&closing, __ATOMIC_ACQUIRE)) return -5;
     if (!surface8::Trail{npuNote}.may()) return -4;
-    const auto tables = b.memory(Dsp::tablePages * 4096), few = b.memory(Link::sessionPages * 4096), memory = b.memory(Link::room);
-    if (!memory.data) return -6;
+    const auto tables = b.memory(Dsp::tablePages * 4096);
+    memory = Board::pages(Listener::memoryBytes, true);
+    if (!tables.data || !memory.valid() || !p->calls.gate.l) return -6;
     own = make<Dsp::Stream>(p->dsp.registers, reinterpret_cast<volatile uint64_t *>(tables.data), tables.at, Dsp::tablePages);
-    mine = make<Dsp::Stream>(p->dsp.registers, reinterpret_cast<volatile uint64_t *>(few.data), few.at, Link::sessionPages);
-    if (!own || !mine) return -6;
-    return Begin::run(p->dsp, p->talk, *own, *mine, memory, p->words, p->can, &result, mark, this);
+    if (!own) return -6;
+    int rc = Begin::run(p->dsp, p->link, *own, p->words, mark, this);
+    if (rc) return rc;
+    mark(this, "asks");
+    if ((rc = p->space.open(Listener::client)) || (rc = p->space.put(memory, Listener::memoryBytes, memoryAt))) return rc;
+    p->first.data = memory.data;
+    p->first.at = memoryAt;
+    p->first.bytes = Listener::memoryBytes;
+    return p->can.ask(p->calls, p->first, result);
 }
 
 // What the SMMU has not let through.
-void SurfaceNpu::refused(const char *name, Dsp::Stream *s)
+void SurfaceNpu::refused(const char *name, uint32_t why, uint64_t far, unsigned base)
 {
-    auto &b = p->board;
+    if (why) p->board.say("npu %s refused=%x at=%llx syndrome=%x\n", name, why, far, p->board.get(Board::Smmu, base + 0x68));
+}
+void SurfaceNpu::trouble()
+{
     uint64_t far = 0;
-    const uint32_t why = s ? s->fault(far) : 0;
-    if (!why) return;
-    b.say("npu %s refused=%x at=%llx syndrome=%x\n", name, why, far, b.get(Board::Smmu, s->base() + 0x68));
-    s->forgive();
+    if (own) { refused("processor", own->fault(far), far, own->base()); own->forgive(); }
+    refused("part", p->space.fault(far), far, p->space.way.base());
+    p->space.way.forgive();
+}
+
+// The door, once the NPU's processor has said what it can do and its wishes are heard.
+void SurfaceNpu::open(void *self)
+{
+    auto &n = *static_cast<SurfaceNpu *>(self);
+    auto &h = surface12::npuHost;
+    h.calls = &n.p->calls;
+    h.next = 100;
+    h.self = self;
+    h.speed = speed;
+    auto *d = OSTypeAlloc(X1ECdspNpu);
+    if (!d || !d->init() || !d->attach(&n)) { OSSafeReleaseNULL(d); return; }
+    if (!d->start(&n)) { d->detach(&n); d->release(); return; }
+    n.door = d;
+    __atomic_store_n(&h.ready, true, __ATOMIC_RELEASE);
+    d->registerService();
+    n.p->board.say("npu open=1 ms=%u\n", surface6::uptimeMs());
+}
+void SurfaceNpu::listen()
+{
+    auto &l = p->listener;
+    l.run(memory.data, memoryAt, open, this);
+    p->board.say("npu listener step=%u why=%d result=%x wishes=%u files=%u missed=%u %s\n", l.step, l.why, unsigned(l.result), l.wishes, l.opened, l.misses, l.missed);
+}
+// While a program wants it: the NPU's rail and its way to the memory at their highest, which it asks for itself only as far as it thinks it needs.
+void SurfaceNpu::speed(void *self, bool on)
+{
+    auto &n = *static_cast<SurfaceNpu *>(self);
+    IOLockLock(n.votes);
+    if (on == (surface12::npuHost.hungry != 0)) (void)n.p->dsp.vote(on);
+    IOLockUnlock(n.votes);
 }
 
 void SurfaceNpu::loop()
 {
     auto &b = p->board;
+    auto &h = surface12::npuHost;
     const uint64_t from = surface6::uptimeMs();
     uint64_t next = from + proven;
     bool noted = false;             // no note at the end of the system: the disk may be gone by then
     while (!__atomic_load_n(&closing, __ATOMIC_ACQUIRE)) {
-        if (const int rc = p->talk.poll()) {
+        if (const int rc = p->calls.look()) {
             char text[120];
             p->dsp.reason(text, sizeof(text));
             b.say("npu ended=%d reason=%s\n", rc, text);
-            refused("processor", own);
-            refused("session", mine);
+            trouble();
             return;
         }
         const uint64_t now = surface6::uptimeMs();
         if (now >= next) {
             if (!noted) { noted = true; surface8::Trail{npuNote}.good(); }
-            b.say("npu up=%llu state=%x messages=%u,%u odd=%u unknown=%s outside=%u\n", (now - from) / 1000, p->dsp.value, p->talk.glink.rx_messages, p->talk.glink.tx_messages,
-                  p->talk.odd, p->talk.glink.last_unknown, b.outside);
-            refused("processor", own);
-            refused("session", mine);
+            const auto &l = p->listener;
+            b.say("npu up=%llu state=%x calls=%llu programs=%u,%u late=%u odd=%u left=%u wishes=%u files=%u missed=%u outside=%u\n", (now - from) / 1000, p->dsp.value,
+                  p->calls.made, h.open, h.next - 100, p->calls.late, p->calls.odd, p->calls.left, l.wishes, l.opened, l.misses, b.outside);
+            trouble();
             next = now + 600000;
         }
-        IOSleep(100);
+        // Those who wait for an answer look for it themselves; this is for the NPU's own wishes in between.
+        IOSleep(h.open ? 10 : 100);
     }
 }
 
@@ -146,21 +200,22 @@ void SurfaceNpu::run()
     if (rc) {
         char text[120];
         if (own) { p->dsp.reason(text, sizeof(text)); b.say("npu stopped=%s\n", text); }
-        refused("processor", own);
-        refused("session", mine);
+        trouble();
         // One that has not begun to talk can be stopped at once.
         if (own && !p->dsp.running) {
             p->dsp.stop();
             if (!p->dsp.loaded[0] && !p->dsp.loaded[1]) { b.alone(true); own->close(); b.alone(false); surface8::Trail{npuNote}.good(); }
         }
     } else {
-        const auto &can = p->can;
-        b.say("npu generation=%x vectors=%u matrix=%u,%u vtcm=%u*%u unsigned=%u\n", can[Link::Generation], can[Link::Vectors128], can[Link::MatrixDepth],
-              can[Link::MatrixSpatial], can[Link::VtcmCount], can[Link::VtcmPage], can[Link::Unsigned]);
-        setProperty("Generation", can[Link::Generation], 32);
-        setProperty("Abilities", p->can, 32 * sizeof(uint32_t));
+        const auto &can = p->can.words;
+        b.say("npu generation=%x vectors=%u matrix=%u,%u vtcm=%u*%u unsigned=%u\n", can[NpuAbilities::Generation], can[NpuAbilities::Vectors128], can[NpuAbilities::MatrixDepth],
+              can[NpuAbilities::MatrixSpatial], can[NpuAbilities::VtcmCount], can[NpuAbilities::VtcmPage], can[NpuAbilities::Unsigned]);
+        setProperty("Generation", can[NpuAbilities::Generation], 32);
+        setProperty("Abilities", p->can.words, 32 * sizeof(uint32_t));
+        listening = surface6::launch<SurfaceNpu, &SurfaceNpu::listen>(this);
     }
     if (p->dsp.running) loop();
+    p->calls.stop();
     __atomic_store_n(&closed, true, __ATOMIC_RELEASE);
 }
 
