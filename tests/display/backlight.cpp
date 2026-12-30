@@ -46,16 +46,34 @@ using V = std::vector<unsigned>;
 
 int main()
 {
-    {   // The scale: 600 nits at the top, 300 far above the middle, 5 at the bottom, and never out by asking for no light.
+    {   // The scale: 600 nits at the top, 300 far above the middle, 2 at the bottom, and never out by asking for no light.
         auto *b = fresh();
         b->requestNits(nits(600), X1EBacklight::kSourceSwap); pass(50);
         b->requestNits(nits(300), X1EBacklight::kSourceSwap); pass(50);
         b->requestNits(nits(1), X1EBacklight::kSourceSwap); pass(50);
         b->requestNits(nits(900), X1EBacklight::kSourceSwap); pass(50);
         b->requestNits(0, X1EBacklight::kSourceNits); pass(50);
-        assert((levels == V{4095, 2868, 134, 4095, 20}));
+        assert((levels == V{4095, 2868, 53, 4095, 20}));
         // The system keeps its hands off the top of the slider: four bytes, all zero.
         assert((IOService::bytes["energy-saving"] == std::vector<uint8_t>{0, 0, 0, 0}));
+    }
+    {   // The slider's own steps, as the system reads them: 17 numbers of 16.16 nits, and a byte that is not zero to have them used.
+        const auto &raw = IOService::bytes["backlight-marketing-table"], &use = IOService::bytes["backlight-marketing-table-force"];
+        assert(raw.size() == 68 && use.size() == 4 && use[0] == 1);
+        double step[17];
+        for (unsigned i = 0; i < 17; ++i) step[i] = (raw[4 * i] | raw[4 * i + 1] << 8 | raw[4 * i + 2] << 16 | uint32_t(raw[4 * i + 3]) << 24) / 65536.;
+        assert(step[0] == 2 && step[8] == 140 && step[16] == 600);              // the least, the middle and the most of the service
+        for (unsigned i = 1; i < 16; ++i) {
+            assert(step[i + 1] - step[i] > step[i] - step[i - 1]);              // no step is smaller than the one before,
+            assert(step[i + 1] / step[i] <= step[i] / step[i - 1]);             // and none looks larger
+        }
+        // Each is a level of its own on the panel.
+        unsigned before = 0;
+        for (const double n : step) {
+            const unsigned level = x1e_bl::nitsQ16ToLevel(uint64_t(n * 65536), 600, 20, 4095);
+            assert(level >= before + 30);
+            before = level;
+        }
     }
     {   // The light at a level, as it was measured (level, share of the light at the highest one): within a fifth, and 9 % on average.
         struct { unsigned level; double share; } seen[] = {{97, .0066}, {179, .0117}, {305, .0175}, {561, .0339}, {956, .0717}, {991, .0813}, {1278, .1201},
