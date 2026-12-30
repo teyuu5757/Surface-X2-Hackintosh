@@ -1,0 +1,24 @@
+SPDX-License-Identifier: APSL-2.0
+
+bsdthread_ctl: how many groups of cores there are
+
+Apple's library for neural networks on the processor (BNNS, for Core ML) spreads its work over the groups of cores, by an attribute of dispatch_apply. A
+kernel that was not built for processors with SME answers that there are none, and libdispatch ends the program: "attribute's properties are invalid or
+meaningless on this system" (82 reports of mediaanalysisd until 27.3-0.5.0, measured). The groups are there without SME as well, so they are counted.
+A worker is then bound to its group by thread_soft_bind_pset_id, as in every kernel without the edge scheduler.
+
+--- a/bsd/pthread/pthread_workqueue.c
++++ b/bsd/pthread/pthread_workqueue.c
+@@ -2788,9 +2788,10 @@
+ 	}
+ 
+ #if !HAS_ARM_FEAT_SME
+-	/* No units are present */
+ 	if (flags & QOS_PARALLELISM_CLUSTER_SHARED_RESOURCE) {
+-		return ENOTSUP;
++		extern unsigned int ml_get_cluster_count(void);
++		*retval = (int)ml_get_cluster_count();
++		return 0;
+ 	}
+ #endif /* !HAS_ARM_FEAT_SME */
+ 

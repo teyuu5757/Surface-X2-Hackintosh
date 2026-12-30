@@ -8,6 +8,29 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.7.1 (2026-12-31)
+
+The core of the kernel has four more of upstream's patches, and every program calculates faster.
+
+- **What has just been written can be read at once (0032).** A switch of the processor decides whether a program may read ahead of writes that are not finished. It is on in every Mac and was off here, which made programs that write and read all the time a lot slower.
+- **The user interface's threads go first (0024)**, **less work for caches and idle processors (0025)**, and **the drivers can read the load of each core (0037)**.
+- **One kind of crash is cured.** Apple's library for neural networks on the processor spreads its work over the groups of cores. Our kernel answered that there are none, and the system ended the program; the service that analyses photos had crashed more than 80 times. Now the kernel tells how many there are.
+
+**Results on the Surface**
+
+[measured] One thread, the best of 7 runs each:
+
+| | 27.3-0.7.0 | 27.3-0.7.1 |
+| --- | ---: | ---: |
+| Counting bytes | 301 MB/s | 2559 MB/s |
+| Compressing (zlib) | 18 MB/s | 29 MB/s |
+| Decompressing (zlib) | 450 MB/s | 571 MB/s |
+| Hash table, in and out | 3.8 million/s | 8.1 million/s |
+| Sorting | 34.7 million/s | 57.8 million/s |
+
+- [measured] The small test program that used to crash ends as it should. Video, sound, the NPU and text recognition work.
+- [emulator] Before it went to the Surface, a whole macOS was started and restarted with the new core.
+
 ## 27.3-0.7.0 (2026-12-31)
 
 - **A new version is tried first, and goes by itself if it does not work.** The start partition has the version that is known to work and the new one. The loader starts each new version once, after it has written that down in a variable of the firmware (`boot/TrialStart.h`). Unless somebody confirms the new kernel within 8 minutes, it restarts by itself and the version before comes back (`x1e-boot-wdog`, with the argument and the switch of upstream's patch 0029). Only somebody who gets into the system can confirm it, so a version that crashes, has no network or does not reach the desktop goes. `BootOrder` is not touched, and the menu has no more entries than before.

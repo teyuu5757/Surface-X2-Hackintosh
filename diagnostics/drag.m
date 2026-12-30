@@ -89,7 +89,9 @@ static uint64_t usec(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000
     if (!self.ready && now>=self.begin+15000000) [self stopAndExitWithElapsed:15];
     if (!self.ready) return;
     if (self.manual && !self.releaseTime && !(NSEvent.pressedMouseButtons&1)) self.releaseTime=now;
-    if ((self.releaseTime && now-self.releaseTime>=2000000) || now-self.end>=60000000) [self save];
+    // Nobody is there to drag the window by hand: open --env SURFACE_DRAG_AUTO=1.
+    const uint64_t patience=getenv("SURFACE_DRAG_AUTO") ? 500000 : 60000000;
+    if ((self.releaseTime && now-self.releaseTime>=2000000) || now-self.end>=patience) [self save];
 }
 - (void)step {
     // Move only the controlled background before timing. A frozen blur

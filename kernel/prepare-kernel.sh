@@ -90,8 +90,15 @@ if [ "$M5" -eq 1 ]; then
                  0042-x1e-enable-config-volfs 0043-x1e-dev-no-assertions; do
       patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/xnu-x1e/$patch.patch"
     done
+    # 27.3-0.7.1: programs' threads may read what they have just written before it has left the store buffer, as on every Mac (0032); the user
+    # interface's threads go first (0024); caches and the clock of an idle processor (0025); each processor's load for the drivers (0037).
+    for patch in 0024-x1e-ui-critical-tg-and-strict-timers 0025-x1e-arm64-hotpath-cache-idle 0032-x1e-user-ssbs-default \
+                 0037-x1e-export-per-cpu-load-ticks; do
+      patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/xnu-x1e/$patch.patch"
+    done
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0001-page-size-in-a-sandbox.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0002-launchd-ends-with-the-machine.patch"
+    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0003-work-over-groups-of-cores.patch"
     # Reproduce the upstream platform RTC/power preparation before its X1E patches.
     for patch in ArmDTPlatform-pl030-rtc ArmDTPlatform-power-hierarchy; do
       git -C "$ROOT/refs/Droid-VM_macOS-DroidVM" show "68afa90f8a39b41d1dfbfc30572a0a3b71986007:patches/drivers/$patch.patch" |

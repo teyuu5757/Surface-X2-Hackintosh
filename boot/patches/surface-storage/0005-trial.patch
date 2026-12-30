@@ -1,8 +1,6 @@
 --- a/DarwinBootPkg/Driver/DarwinBoot.c
 +++ b/DarwinBootPkg/Driver/DarwinBoot.c
-@@ -871,4 +871,5 @@
-     }
-   }
-+  if (!SurfaceTrialWord (Request->KernelPath, CommandLine, sizeof (CommandLine))) { return EFI_BAD_BUFFER_SIZE; }
-   // Appended only after exact profile matching. Zero evidence keeps SAM offline.
-   M66Record Snapshot = {0};
+@@ -1076,2 +1076,3 @@
++  if (!SurfaceTrialWord (Request->KernelPath, CommandLine, sizeof (CommandLine))) { Status = EFI_BAD_BUFFER_SIZE; goto Fail; }
+   SurfaceOwnWord (CommandLine, sizeof (CommandLine));
+   SurfaceOffWord (CommandLine, sizeof (CommandLine));
