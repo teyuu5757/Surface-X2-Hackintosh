@@ -42,7 +42,7 @@
 #include "../native-usb4/X1EUsb4Lease.h"
 #endif
 #endif
-#include "X1EDpuPcc.h"
+#include "../../../../drivers/display/X1EDpuPcc.h"
 #include "X1EDpu10Bit.h"
 #include "X1ECpuFreq.h"
 #include "X1ECpuTopology.h"

@@ -4,6 +4,8 @@
 // offset taken from another chip stops the test, as it stops the machine.
 // Test_registers.py sets up the tree with stand-ins for the kernel's headers.
 #include <cassert>
+#include <tuple>
+#include <vector>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -63,6 +65,31 @@ int main()
     aux(x1e_edp_aux::kAhbIntrStatus) = 0;
     oled.panel.bytes = 2;
     assert(oled.writeLevel(raw, 2) && handled == 2 && maps == 2);
+    // The questions about refreshes that vary: five transfers and nothing written to the panel, answers in their places, and none is no answer.
+    struct Questions {
+        std::vector<unsigned> asked;
+        unsigned refuse = ~0u;
+        bool read(unsigned off, uint8_t *to, unsigned n)
+        {
+            asked.push_back(off);
+            if (off == refuse) { for (unsigned i = 0; i < n; ++i) to[i] = 0xee; return false; }
+            for (unsigned i = 0; i < n; ++i) to[i] = uint8_t(off + i == 0 ? 0x14 : off + i == 7 ? 0x41 : off + i == 0x107 ? 0x90 : off + i == 0x70 ? 4 : off + i == 0x71 ? 0x3b : off + i == 0xb0 ? 1 : 0);
+            return true;
+        }
+    } bus;
+    surface6::PanelVary v;
+    v.ask(bus);
+    assert((bus.asked == std::vector<unsigned>{0, 0x107, 0x70, 0x170, 0xb0}) && v.packed() == 0x8001003b04904114ull && !v.unread);
+    for (auto [off, bit, left] : {std::tuple<unsigned, unsigned, uint64_t>{0, 1, 0x8101003b04900000ull}, {0x107, 2, 0x8201003b04004114ull}, {0x70, 4, 0x8401000000904114ull},
+                                  {0x170, 8, 0x8801003b04904114ull}, {0xb0, 16, 0x9000003b04904114ull}}) {
+        bus.refuse = off;
+        v.ask(bus);
+        assert(v.unread == bit && v.packed() == left);
+    }
+    const unsigned before = handled;
+    aux(x1e_edp_aux::kAhbIntrStatus) = 0;
+    oled.vary.ask(oled);
+    assert(oled.vary.unread < 32 && handled > before);
     // The last register of the AUX block is there. What rc26 read is not: that is
     // where X1E has its link.
     assert(!stops([&] { (void)oled.aux.get(0x3fc); }));

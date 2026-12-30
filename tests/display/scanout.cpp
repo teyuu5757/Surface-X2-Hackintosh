@@ -38,4 +38,27 @@ int main()
     assert(output[20] == 40);
     s.present(nullptr, &cursor, INT32_MIN, INT32_MAX);
     assert(memcmp(output, main, 8) == 0 && memcmp(output+16, main+12, 8) == 0);
+    // The display is put out: black, also for frames and a pointer that still come, and the padding of the rows is not picture.
+    s.present(nullptr, &cursor, 0, 0);
+    s.goOut();
+    auto black = [&] { for (unsigned i = 0; i < 32; ++i) if (output[i]) return false; return true; };
+    assert(black());
+    main[0] = 77;
+    s.present(&frame, nullptr, 0, 0);
+    s.moveCursor(-1, -1, true);
+    s.present(nullptr, &cursor, 0, 0);
+    s.goOut();
+    assert(black() && desktop[0] == 77);
+    s.comeBack();
+    assert(output[0] == 77 && output[16] == 90 && output[20] == 84);     // the newest frame, with the pointer
+    s.present(nullptr, &hidden, 0, 0);
+    s.comeBack();
+    assert(!memcmp(output, main, 8) && !memcmp(output + 16, main + 12, 8));
+    // Before there was any picture the console is not touched when it comes back.
+    uint8_t text[32], none[16];
+    memset(text, 0x55, sizeof(text));
+    SurfaceScanout early{2, 2, 16, text, none, sprite, false, 0, 0, 0, 0};
+    early.goOut();
+    early.comeBack();
+    assert(text[0] == 0x55 && text[31] == 0x55);
 }

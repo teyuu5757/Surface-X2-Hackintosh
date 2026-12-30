@@ -320,6 +320,32 @@ template<class IO> struct SplitDisplay {
         }
         return false;
     }
+    // The colours of the finished picture: the matrix behind each of the two mixers. Block and offsets from Linux's own table of this chip
+    // (dpu_12_2_glymur.h: dspp_0 and dspp_1, each belonging to the mixer of its number; dpu_hw_dspp.c; dpu_hw_ctl.c for the flush).
+    // 1: under way, in a flush of its own or in that of the flip that is being written; 0: not now; -1: the registers do not keep it.
+    static constexpr unsigned pcc=0x54000+0x1700,pccNext=0x2000,pccFlush=ctl+0x13c,pccBit=1u<<4,colours=1u<<29;
+    int tint(const unsigned *words,bool on) {
+        const bool rides=loading;
+        if (!io.live() || (rides ? (extra&colours)!=0:(queued || pending || !owns() || get(flush)))) return 0;
+        bool kept=true;
+        for (unsigned side=0;side<2;side++) {
+            const unsigned at=pcc+side*pccNext;
+            if (on) for (unsigned i=0;i<9;i++) {
+                put(at+0x10+4*i,words[i]);
+                kept&=(get(at+0x10+4*i)&0x3ffff)==words[i];
+            }
+            for (unsigned i=4;i<16 && on;i+=4) put(at+i,0);
+        }
+        for (unsigned side=0;side<2;side++) put(pcc+side*pccNext,on && kept);
+        for (unsigned side=0;side<2;side++) put(pccFlush+4*side,pccBit);
+        if (rides) extra|=colours;
+        else {
+            posted=get(frame);
+            pending=colours;
+            put(flush,pending);
+        }
+        return kept ? 1:-1;
+    }
     // Writes the registers of the pointer and says which bits of a flush make
     // them count: none where it was hidden and stays so.
     bool place(const uint8_t *pixels,int x,int y,unsigned w,unsigned h,bool show,unsigned &out) {

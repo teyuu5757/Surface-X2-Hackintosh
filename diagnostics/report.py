@@ -75,6 +75,7 @@ FIELDS = {
     "wifiair": "scans channels air longest wait waitmost country spared",
     "rate": "state why hz start milli back underrun tries at",
     "ratelink": "total begin active route latch atline",
+    "vary": "asked unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover",
     "cpu": "state step why scmi offers bin waited at",
     "cpudomain": "n why offers sustained top count left",
     "cpulimits": "n highest lowest start",
@@ -99,6 +100,9 @@ FIELDS = {
     "powerpin": "why kind state mode0 mode1",
     "poweroff": "why regions pages",
     "samstate": "awake",
+    "clock": "state why sam calendar up",
+    "fan": "n at rpm why reported given orders",
+    "buttons": "why powerkind upkind upmode powerbits upbits up down power given sent refused missed",
     "powerdata": "page at w0 w1 w2 w3 w4 w5 w6 w7",
     "cpugov": "n at sets fails slowest frames drain supply steps percent",
     "cputime": "n cluster mean now allowed decic low middle high most",
@@ -122,6 +126,7 @@ FIELDS = {
     "sensor": "stage items",
     "qca": "ver bidresult rom patch bid",
     "panel": "stage clocks caps mode level maximum writes intr",
+    "screen": "given shown refused outs faults strange",
     "touchpower": "known before raised",
     "touch": "stage clocks fw cfg scl pads gpio result state failure dlen maxin reports errors nacks",
     "input": "contacts lifts sent refused lost zones turns target applied",
@@ -137,7 +142,8 @@ FIELDS = {
 HEX = set(("token attrs cmderr last scanerr window fault files mmu mhi boot bases id klass buses cap forms cfgstatus confirm enabled config msi bar event code subcode rc cached "
            "items rom patch bid before raised board pci fabric clocks caps mode intr scl pads gpio zones mask known levels gdsc lnk cmd "
            "acpi wrap fw busy pins cfg dfs version txerr rxerr proof reject flags lines general rid portid portcmd votes caplo caphi cc csts "
-           "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 awake").split())
+           "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 awake orders powerkind upkind upmode powerbits upbits "
+           "unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover").split())
 RAM_REASONS = ("none", "outside-ram", "kernel-overlap", "pool-overlap", "outside-efi-ranges",
                "descriptor-unavailable", "mapping-failed", "final-map-gap", "ineligible-final-type",
                "efi-owner-changed", "read-protected", "permission-unknown", "write-to-read-only",
@@ -159,6 +165,12 @@ SCMI = ("fine", "busy", "silent", "broken", "short", "odd", "denied", *[None]*9,
         "bad-table", "wrong-clock", "highest-below-middle", "bad-idle-account", "core-silent", "cores-elsewhere", "not-set")
 # platform/PowerLog.h and diagnostics/SurfaceJournal.cpp
 POWER_WHY = ("read", "another-arbiter", "no-peripherals", None, None, None, *[None]*10, "last-start-ended-here", "no-note", "no-map")
+# platform/sam/Sam.h, Error and Fan
+SAM_WHY = ("fine", "not-sent", "no-answer", "refused", "bad-size", "bad-version", "absent", "bad-info", "bad-adapter", "bad-capacity", "bad-state", "unstable", "not-received")
+CLOCK_STATE = ("not-asked", "set", "kept", "no-answer", "implausible")
+FAN_PROFILE = ("none", "quiet", "balanced", "better", "best")
+# platform/PmicRead.h and drivers/buttons/SurfaceButtons.cpp
+BUTTONS_WHY = ("read", "another-arbiter", "no-peripherals", "bus-busy", "bus-refused", "no-channel", *[None]*10, "no-map", "not-as-expected", "no-device")
 SUPPLY = ("external", "battery", "nearly-empty")
 # platform/SurfaceOff.cpp
 OFF_WHY = ("by the firmware", "no word from the loader", "no mapping", "the loader's record is not whole", "the kernel's memory attributes differ", "no way before it")
@@ -474,6 +486,24 @@ def decode(message):
             return None
         # drivers/pinctrl/qcom/pinctrl-spmi-gpio.c: the input's level, input or output, on or off.
         row["high"]=bool(row["state"]&1)
+    elif tag == "clock":
+        if row["state"] >= len(CLOCK_STATE) or row["why"] >= len(SAM_WHY):
+            return None
+        row.update(result=CLOCK_STATE[row["state"]], reason=SAM_WHY[row["why"]], ahead=None if row["why"] else row["sam"] - row["calendar"])
+    elif tag == "fan":
+        orders = [row["orders"] >> 4 * i & 15 for i in range(2)]
+        if row["why"] >= len(SAM_WHY) or row["given"] > 4 or row["reported"] > 255 or row["rpm"] > 65535 or max(orders) >= len(SAM_WHY) or row["orders"] >> 8:
+            return None
+        # The SAM numbers the profiles in its own way: 1 normal, 2 battery saver.
+        row.update(reason=SAM_WHY[row["why"]], turning=bool(row["rpm"]) and not row["why"], profile=FAN_PROFILE[row["given"]],
+                   sam_profile={0: "none", 1: "balanced", 2: "quiet", 3: "better", 4: "best", 255: "unknown"}.get(row["reported"], str(row["reported"])),
+                   refused=[name for name, e in zip(("thermal", "fan"), orders) if e])
+    elif tag == "buttons":
+        if row["why"] >= len(BUTTONS_WHY) or not BUTTONS_WHY[row["why"]] or row["given"] > 1 or row["refused"] > row["sent"]:
+            return None
+        way = row["upmode"] & 3 if row["upkind"] >> 8 >= 16 else row["upmode"] >> 4 & 7
+        row.update(reason=BUTTONS_WHY[row["why"]], volume_down=row["powerkind"] >> 8 in (8, 9),
+                   volume_up=row["upkind"] & 255 == 16 and bool(row["upmode"] & 0x8000) and way in (0, 2))
     elif tag == "poweroff":
         if row["why"]>=len(OFF_WHY):
             return None
@@ -693,6 +723,16 @@ def decode(message):
                 return None
             row["celsius"] = row["decic"] / 10
         elif row["decic"]:
+            return None
+    elif tag == "vary":
+        if row["asked"] > 3 or row["unread"] > 31 or max(row[k] for k in ("dprev", "ports", "spread", "psr", "psrcaps", "psron", "replay")) > 255:
+            return None
+        # None: not known. The panel follows refreshes of any length if it may ignore the timing in the stream.
+        asked = lambda bit, value: value if row["asked"] & 1 and not row["unread"] & bit else None
+        row.update(follows=asked(1, bool(row["ports"] & 64)), told=asked(2, bool(row["spread"] & 128)), self_refresh=asked(4, row["psr"]),
+                   panel_replay=asked(16, bool(row["replay"] & 1)))
+    elif tag == "screen":
+        if max(row.values()) > 4095 or row["refused"] > 1 or row["shown"] > row["given"]:
             return None
     elif tag == "panel":
         if row["stage"] >= len(PANEL) or row["clocks"] > 15 or row["maximum"] > 65535:

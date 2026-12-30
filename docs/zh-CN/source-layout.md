@@ -46,7 +46,10 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
   - `build.py` 在 Mac 上编译驱动包、上游的测试程序和 `SurfaceTurnip.app`（`tool.m`），`build.py rings` 运行命令环的测试。`kernel_objects.py` 把内核部分编成目标文件，由 `kernel/collection.py` 链接进显示扩展。
   - `driver.sums` 是驱动包各文件的校验值。驱动有自己的编号（`platform/Version.h` 的 `SURFACE_DRIVER_ID`），只有文件变了才换编号，并同时更新这份校验值。
 - `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果。
-- `platform/Aoss.h` 向常开处理器发送消息。`platform/PowerLog.h` 只读取出供电芯片记录的复位原因，由 `diagnostics/SurfaceJournal.cpp` 写进日志。
+- `platform/Aoss.h` 向常开处理器发送消息。`platform/PowerLog.h` 只读取出供电芯片记录的复位原因，由 `diagnostics/SurfaceJournal.cpp` 写进日志。读供电芯片的步骤在 `platform/PmicRead.h`，它只能读，不能写。
+- `drivers/buttons/` 是机身边上的三个按钮。`Buttons.h` 说明每个按钮在哪颗芯片的哪一位，以及怎样算按下一次；`SurfaceButtons.cpp` 把音量加减交给系统。电源键已经能读，但暂时只计数，不告诉系统，等睡眠和唤醒做好后把 `powerButtonGiven` 改成 `true`。
+- 风扇由 SAM 自己按温度控制。`platform/sam/Sam.h` 里的 `Fan` 读取转速，并在每次开机时把性能档位设成“平衡”。管理员可以用 `sysctl debug.surface_fan` 看转速或换档位。我们从不要求最低转速，低负载时风扇可以停转。
+- 开机时间也来自 SAM。内核每次都从一个固定日期开始计时，`Sam.h` 里的 `Calendar` 在开机约五秒时读一次 SAM 的时钟（UTC，关机时也走）并设好系统时间。只读不写；已经由网络或用户设过的时间不会改。
 - `diagnostics/power_report.py` 翻译供电芯片的日志。
 - `drivers/audio/` 是声音：`SurfaceAudio.cpp` 是内核驱动，`AdspStart.h`、`AdspLink.h` 启动音频处理器并与它通信，`SoundEngine.h` 是播放和录音，`Codec.cpp` 是功放和麦克风，`hal/` 是系统的音频插件。
 - `drivers/sensors/SensorHost.h`、`SensorFiles.h`、`LightSensor.h` 通过音频处理器读环境光。`pack.py` 打包传感器文件。
@@ -59,6 +62,9 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `drivers/cpu/` 是 CPU 调频：驱动和自检（`SurfaceCPU.cpp`）、按负载选档位（`CpuScale.h`）、与电源处理器通信的协议（`Scmi.h`）。
 - `platform/Shared.h` 存放供调频使用的画面计数和供电状态，`platform/Tsens.h` 读取芯片的温度探头。
 - `drivers/display/SurfacePanel.cpp` 处理面板亮度和触控驱动的请求，与同一扩展里的显示驱动分开。
+  - 亮度：`Panel.h` 写面板并读回核对，`X1EBacklight.h` 是交给系统的亮度服务，也负责熄屏和重新点亮。点亮失败会一直重试。
+  - 熄屏：`SurfaceScanout.h` 先把画面变黑并保留桌面，再把亮度降到 0；唤醒时先还原画面再点亮。
+  - 颜色：`SurfaceDisplay.cpp` 报告面板自己的色域。`PanelColor.h` 接收夜览的调色矩阵，`X1EDpuPcc.h`（上游）换算，`DisplayEngine.h` 的 `tint` 写进显示硬件。没有开夜览就不碰这部分硬件。
 
 ## 上游代码
 

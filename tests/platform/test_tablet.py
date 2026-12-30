@@ -127,7 +127,7 @@ class Tablet(unittest.TestCase):
                             str(ROOT / "tests/platform/powerlog.cpp"), "-o", str(binary)], check=True)
             print(subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout, end="")
         # The addresses are those of Linux's glymur.dtsi, inside what the Surface's own table gives the bus (0x0c400000, 0x900000).
-        source = (ROOT / "platform/PowerLog.h").read_text()
+        source = (ROOT / "platform/PmicRead.h").read_text()
         for name, base, size in (("core", 0x0c400000, 0x1000), ("map", 0x0c403000, 0x8000), ("channels", 0x0c4c0000, 0x40000)):
             self.assertIn(f"{name}At = 0x{base:08x}", source)
             self.assertIn(f"{name}Size = 0x{size:x}", source)

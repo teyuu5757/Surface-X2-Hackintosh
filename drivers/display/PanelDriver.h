@@ -14,9 +14,35 @@ extern "C" {
 }
 
 namespace surface6 {
+// What the panel says about refreshes that vary in length. Only read, once in a start, for the journal: whether it follows a picture that comes
+// later than its timing says is the first question before anything of that kind can be tried. Registers of the DisplayPort standard, as Linux's
+// drm_dp.h has them.
+struct PanelVary {
+    uint8_t revision = 0, ports = 0;    // 0x000; 0x007, bit 6: the timing in the stream may be ignored
+    uint8_t spread = 0;                 // 0x107, bit 7: it is told to ignore it
+    uint8_t psr[2] = {}, psrOn = 0;     // 0x070 and 0x071, 0x170: it can show a picture that stands by itself
+    uint8_t replay = 0;                 // 0x0b0: and in the newer way
+    uint8_t unread = 0;                 // a bit for each of the five questions that had no answer
+    template<class Bus> void ask(Bus &bus)
+    {
+        *this = {};
+        uint8_t first[8]{};
+        if (bus.read(0x000, first, sizeof(first))) { revision = first[0]; ports = first[7]; } else unread |= 1;
+        if (!bus.read(0x107, &spread, 1)) { spread = 0; unread |= 2; }
+        if (!bus.read(0x070, psr, 2)) { psr[0] = psr[1] = 0; unread |= 4; }
+        if (!bus.read(0x170, &psrOn, 1)) { psrOn = 0; unread |= 8; }
+        if (!bus.read(0x0b0, &replay, 1)) { replay = 0; unread |= 16; }
+    }
+    uint64_t packed() const
+    {
+        return uint64_t(revision) | uint64_t(ports) << 8 | uint64_t(spread) << 16 | uint64_t(psr[0]) << 24 | uint64_t(psr[1]) << 32 |
+            uint64_t(psrOn) << 40 | uint64_t(replay) << 48 | uint64_t(unread | 0x80) << 56;        // the highest bit: it was asked at all
+    }
+};
 struct PanelDriver {
     Window cc, aux;
     Panel panel;
+    PanelVary vary;
     unsigned clocks = 0, intr = 0;
     X1EBacklight *control = nullptr;
     uint64_t pending = 0;

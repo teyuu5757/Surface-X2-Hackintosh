@@ -16,9 +16,10 @@
 using namespace surface6;
 struct Aux {
     uint8_t settings[3] = {2, 3, 0x21};
-    bool lost = false;
+    bool lost = false, deaf = false;
     unsigned writes = 0;
     bool read(unsigned off, uint8_t *b, unsigned n) {
+        if (deaf) return false;
         assert((off == 0x721 || off == 0x722) && n <= 3);
         memcpy(b, settings + (off - 0x721), n);
         return true;
@@ -39,17 +40,38 @@ static void panel()
         a.settings[1] = 4; a.settings[2] = 0xa4;
         assert(p.accept(oled,initial) && p.level==1188 && p.maxRaw==4095);
         assert(p.change(a,768) && p.change(a,1188) && p.writes==2);
+        // Out and on again. Between them lies nothing: 1 to 19 are no levels.
+        p.stage = Published;
+        assert(p.change(a,0) && !p.level && !a.settings[1] && !a.settings[2] && !p.change(a,1) && !p.change(a,19) && p.change(a,1188) && p.level==1188);
+        // Any fault is over with the next request: no answer, a level that does not arrive, one that somebody else has set.
+        a.deaf = true;
+        assert(!p.change(a,900) && p.stage==Verify && p.faults==1);
+        a.deaf = false; a.lost = true;
+        assert(!p.change(a,900) && p.stage==Verify && p.faults==2 && p.level==1188);
+        a.lost = false;
+        assert(p.change(a,900) && p.stage==Published && p.level==900 && p.faults==2);
+        a.settings[1] = 0; a.settings[2] = 0;
+        const unsigned writes = a.writes;
+        assert(p.change(a,901) && p.level==901 && a.writes==writes+1);
+        a.deaf = true;
+        assert(!p.change(a,0));
+        a.deaf = false;
+        assert(p.change(a,901) && p.stage==Published && a.writes==writes+1);     // it never went out: nothing to write
+        a.settings[0] = 1;                              // another mode of control: hands off, for as long as it lasts
+        assert(!p.change(a,1000) && a.writes==writes+1);
+        a.settings[0] = 2;
+        assert(p.change(a,1000));
     }
     uint8_t cap[] = {3,5,6}, cfg[] = {1,2,3,0x21,11};
     Panel p{};
     Aux bus;
     assert(!p.change(bus,100) && p.accept(cap,cfg));
     assert(p.maxRaw == 2047 && p.level == 0x321);
-    assert(!p.change(bus,0) && !p.change(bus,2048) && !bus.writes);
+    assert(!p.change(bus,19) && !p.change(bus,2048) && !bus.writes);
     assert(p.change(bus,256) && p.level == 256 && p.writes == 1);
     bus.lost = true;
     assert(!p.change(bus,80) && p.level == 256 && p.stage == Verify);
-    assert(!p.change(bus,200) && bus.writes == 2);
+    assert(!p.change(bus,200) && bus.writes == 3 && p.faults == 2);
     cfg[1] = 1;
     assert(!p.accept(cap,cfg) && p.stage == Mode);
     cfg[1] = 2; cfg[4] = 0;
@@ -61,7 +83,7 @@ static void panel()
     bus.lost = false; bus.settings[1] = 144;
     assert(p.change(bus,88) && p.level == 88);
     bus.settings[0] = 0;
-    assert(!p.change(bus,100) && bus.writes == 3);
+    assert(!p.change(bus,100) && bus.writes == 4);
 }
 
 static void power()

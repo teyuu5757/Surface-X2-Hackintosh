@@ -103,7 +103,7 @@ struct ScanBoard {
         d.clockMask=(cc.get(0x1000)>>31) | (unsigned((cc.get(0x10)&0x80000001u)==1)<<1) |
             (unsigned((cc.get(0xb0)&0x80000001u)==1)<<2);
         if (d.clockMask!=7 || !clocks()) return 3;
-        if (!regs.open(0x0ae00000,0x48000,true)) return 4;
+        if (!regs.open(0x0ae00000,0x59000,true)) return 4;
         d.tag=regs.get(0); d.layout=get(0x150fc); d.fmt=get(0x4030);
         // HW_VERSION major/minor 12.2. Reject any different panel or a
         // disabled timing engine before looking at the address domain.
@@ -135,6 +135,9 @@ struct ScanBoard {
         if (!display.timing(d.beam)) return d.beam.attempt ? 26:27;
         d.counter=(d.beam.after&3)|4;
         static_assert(surface6::DisplayMap::covers(surface6::DisplayMap::dpu+0x39000,PointerPace::intfRegs));
+        using D=SplitDisplay<ScanBoard>;
+        static_assert(surface6::DisplayMap::covers(surface6::DisplayMap::dpu+D::pcc) && surface6::DisplayMap::covers(surface6::DisplayMap::dpu+D::pcc+D::pccNext+0x30) &&
+                      surface6::DisplayMap::covers(surface6::DisplayMap::dpu+D::pccFlush+4) && 0x1000+D::pcc+D::pccNext+0x34<=0x59000);
         if (auto *pace=owner->trace.data ? owner->trace.data->pointer.pace:nullptr)
             for (unsigned i=0;i<14;i++) pace->intf[i]=get(0x39000+PointerPace::intfRegs[i]);
         d.base=display.first;
@@ -169,6 +172,7 @@ struct ScanBoard {
         if (link) link->edge=[](void *p) {return static_cast<ScanBoard *>(p)->display.edgeIn();};
         if (link) link->due=[](void *p) {return static_cast<ScanBoard *>(p)->display.dueIn();};
         if (link) link->tick=[](void *p) {return static_cast<ScanBoard *>(p)->tick();};
+        if (link) link->tint=[](void *p,const unsigned *words,bool on) {return static_cast<ScanBoard *>(p)->display.tint(words,on);};
         d.flip=[](void *p,unsigned n) {return static_cast<ScanBoard *>(p)->display.flip(n);};
         d.post=[](void *p,unsigned n) {return static_cast<ScanBoard *>(p)->display.post(n);};
         d.retire=[](void *p,bool wait) {return static_cast<ScanBoard *>(p)->display.retire(wait);};

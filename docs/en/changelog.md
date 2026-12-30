@@ -8,6 +8,21 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.2.0 (2026-12-30)
+
+It has not run on the Surface yet. It merges the work on buttons, fan, time and screen from the branch `surface-pro-x2e-next`:
+
+- **The volume buttons** reach the system (`drivers/buttons/`). The power management chips are only read, never written. The power button can be read, but the system is not told of it yet: it would put the Surface to sleep, and nothing wakes it. Holding it still switches the machine off.
+- **Fan:** every start tells the SAM to use the "balanced" profile, and its speed is read. When and how fast it turns is up to the SAM, and it may stand still under a low load. `sysctl debug.surface_fan` shows the speed.
+- **The time at the start** comes from the SAM. Every start used to begin on 2026-12-02 until the network gave the right time.
+- **Colours of the screen:** it is described with the colours that this OLED reports, not as sRGB, which made them too strong. Night Shift now really changes the picture. [upstream docs] The registers' addresses are from Linux's table for this chip.
+- **Brightness:** the maximum goes from 500 to 600 nits, the panel's own figure for a full picture. A write that fails counts for that time alone; it used to end all changes until the next start.
+- **When the display is switched off**, the panel really goes dark. The system is set not to switch it off by itself, so this does not happen in everyday use.
+- **Variable refresh:** the start reads once whether the panel and the chip support it. That only goes to the journal; the display does not change.
+- [host] All 51 groups of tests pass.
+
+**Not known yet:** how each of these does on the Surface; whether the fan stood still because the machine was not hot enough or because it had no profile; whether the SAM's clock is in UTC; whether the new description of the colours changes the frame rate while dragging a window.
+
 ## 27.3-0.1.14 (2026-12-30)
 
 It makes the speakers loud enough:

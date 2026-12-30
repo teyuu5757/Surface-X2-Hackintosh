@@ -4,6 +4,7 @@
 // driver did this in the tick that also shows the frames.
 #pragma once
 #include <IOKit/IOService.h>
+#include "PanelColor.h"
 
 namespace surface6 {
 struct SurfacePanel {
@@ -16,6 +17,14 @@ struct SurfacePanel {
     // The brightness that a swap carries, 16.16 nits, 0: none. SET it once the swap is accepted.
     static uint64_t brightness(const void *swap);
     static void set(uint64_t nits);
+    // The system puts the display out and on. The backlight's thread does it, and goes on until the panel is lit again.
+    static void power(bool on);
+    // The matrix for the colours (PanelColor.h), as the system gives it and asks for it. SHOWN: the number of the one on the panel, and whether
+    // the hardware does not take any.
+    static IOReturn matrix(unsigned where, const uint64_t (*m)[3][3]);
+    static IOReturn matrix(unsigned where, uint64_t (*m)[3][3]);
+    static const PanelColor *colour();
+    static void coloured(unsigned shown, bool refused);
     // The turn of the picture that was asked for, and the one that is shown.
     static unsigned turns();
     static void turned(unsigned now);

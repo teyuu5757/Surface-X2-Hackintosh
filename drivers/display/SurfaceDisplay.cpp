@@ -190,6 +190,9 @@ class SurfaceDisplay : public IOMobileFramebufferLegacy {
 #ifdef M6_TABLET
     bool panelVerified = false;
     bool panelChecked = false;
+#ifdef SURFACE_M7
+    unsigned tintTold = 0;
+#endif
     IOReturn set_brightness_gated(int) override;
     IOReturn swap_submit(IOMFBSwapRec *, IOUserClient *, unsigned *) override;
 #endif
@@ -233,6 +236,17 @@ public:
         *mode = colorRemap;
         return kIOReturnSuccess;
     }
+#ifdef M6_TABLET
+    IOReturn set_matrix(unsigned where, const unsigned long long (*m)[3][3]) override
+    {
+        static_assert(sizeof(unsigned long long) == sizeof(uint64_t));
+        return surface6::SurfacePanel::matrix(where, reinterpret_cast<const uint64_t (*)[3][3]>(m));
+    }
+    IOReturn get_matrix(unsigned where, unsigned long long (*m)[3][3]) const override
+    {
+        return surface6::SurfacePanel::matrix(where, reinterpret_cast<uint64_t (*)[3][3]>(m));
+    }
+#endif
     IOReturn swap_set_color_matrix(IOMFBColorFixedMatrix *, IOMFBColorMatrixFunction, unsigned) override
     {
         return kIOReturnSuccess;
@@ -275,6 +289,7 @@ public:
 OSDefineMetaClassWithInit(SurfaceDisplay, IOMobileFramebufferLegacy, )
 SurfaceDisplay::MetaClass::MetaClass() :
     OSMetaClass("AppleParavirtDisplay", SurfaceDisplay::superClass, sizeof(SurfaceDisplay)) {}
+static_assert(sizeof(SurfaceDisplay) <= 16384, "the kernel's largest typed allocation (Broker.h)");
 OSDefineDefaultStructors(SurfaceDisplay, IOMobileFramebufferLegacy)
 
 bool SurfaceDisplay::publishMode()
@@ -310,7 +325,14 @@ bool SurfaceDisplay::publishMode()
     auto *limits = OSDictionary::withCapacity(5);
     auto *scaling = OSDictionary::withCapacity(2);
     auto *rgb = OSDictionary::withCapacity(3);
-    auto *white = point(20493, 21561);
+    // What the panel shows, for the system's colours. Built-in: the values of its own EDID (SDC423A, Samsung ATNA30DW05-0, as two owners of this
+    // model have published it): red 0.6836 0.3164, green 0.2402 0.7139, blue 0.1396 0.0439, white 0.3125 0.3291. Until 27.3-0.1.14 it
+    // was described as sRGB, which it goes far beyond, so all colours came out too strong. Anything else is sRGB.
+    bool wide = false;
+#ifdef M6_TABLET
+    wide = panelVerified;
+#endif
+    auto *white = wide ? point(20480, 21568) : point(20493, 21561);
     auto *prefs = OSDictionary::withCapacity(1);
     bool ok = false;
     do {
@@ -332,9 +354,9 @@ bool SurfaceDisplay::publishMode()
             ioavTimingSetColorElements(second, timingColors);
         }
         // Upstream XnuDisplay's single GOP mode, with this panel's size.
-        if (!(appendDictionary(rgb, "Red", point(41943, 21627)) &&
-              appendDictionary(rgb, "Green", point(19661, 39322)) &&
-              appendDictionary(rgb, "Blue", point(9830, 3932)) &&
+        if (!(appendDictionary(rgb, "Red", wide ? point(44800, 20736) : point(41943, 21627)) &&
+              appendDictionary(rgb, "Green", wide ? point(15744, 46784) : point(19661, 39322)) &&
+              appendDictionary(rgb, "Blue", wide ? point(9152, 2880) : point(9830, 3932)) &&
               appendNumber(white, "Gamma", 144179) &&
               attrs->setObject("DefaultWhitePoint", white) &&
               attrs->setObject("Chromaticity", rgb) &&
@@ -465,6 +487,9 @@ bool SurfaceDisplay::start(IOService *provider)
 #ifdef SURFACE_M7
     scan.broker=&transfers;
     scan.follow();
+#ifdef M6_TABLET
+    scan.colour=surface6::SurfacePanel::colour();
+#endif
     if (transfers.console) engine.connect(transfers);
     scan.layer=static_cast<m7::CursorLayer *>(IOMallocZero(sizeof(m7::CursorLayer)));
     __atomic_store_n(&transfers.layer,scan.layer,__ATOMIC_RELEASE);
@@ -618,6 +643,11 @@ IOReturn SurfaceDisplay::stop_hardware_gated()
         OSSafeReleaseNULL(timer);
     }
     at<uint8_t>(this, kHardwareStarted) = 0;
+    // Nobody is left who could light it again.
+    scan.comeBack();
+#ifdef M6_TABLET
+    surface6::SurfacePanel::power(true);
+#endif
     return kIOReturnSuccess;
 }
 
@@ -635,6 +665,11 @@ IOReturn SurfaceDisplay::do_power_state_change_gated()
         if (enabled) surface6::milestone("SurfaceAtLit");
 #endif
         surface6::DisplayStats::add(enabled ? surface6::displayStats.on : surface6::displayStats.off);
+        // Out: a black picture, then no light. On: first the picture. Until 27.3-0.1.14 the panel stayed lit with the last one.
+        enabled ? scan.comeBack() : scan.goOut();
+#ifdef M6_TABLET
+        surface6::SurfacePanel::power(enabled);
+#endif
         powerstate_notify(true, enabled);
     }
     return kIOReturnSuccess;
@@ -658,6 +693,11 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
         self->scan.serviceCursor();
         if (layer->advertised && layer->applyMotion(self->scan)) {
             __asm__ volatile("dsb oshst" ::: "memory");
+        }
+        self->scan.recolour();
+        if (self->scan.tinted != self->tintTold || self->scan.tintless) {
+            self->tintTold = self->scan.tinted;
+            surface6::SurfacePanel::coloured(self->tintTold, self->scan.tintless);
         }
     }
 #endif

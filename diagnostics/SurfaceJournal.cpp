@@ -12,6 +12,7 @@
 #include "Journal.h"
 #include "../platform/DataNote.h"
 #include "../platform/Evidence.h"
+#include "../platform/PmicBus.h"
 #include "../platform/PowerLog.h"
 #include "../platform/Timeline.h"
 #include "../platform/Window.h"
@@ -222,6 +223,9 @@ void SurfaceJournal::status()
     journal.line("Surface M61 panel stage=%u clocks=%x caps=%x mode=%x level=%u maximum=%u writes=%u intr=%x\n",
         unsigned(a & 255), unsigned(b & 255), unsigned((b >> 8) & 65535), unsigned((b >> 24) & 255),
         unsigned((a >> 8) & 65535), unsigned((a >> 24) & 65535), unsigned(a >> 40), unsigned(b >> 32));
+    const uint64_t s = surface6::numberResource("SurfacePanelScreen");
+    journal.line("Surface M61 screen given=%u shown=%u refused=%u outs=%u faults=%u strange=%u\n", unsigned(s & 4095), unsigned(s >> 12 & 4095),
+                 unsigned(s >> 24 & 1), unsigned(s >> 28 & 4095), unsigned(s >> 40 & 4095), unsigned(s >> 52 & 4095));
     // rc32: from the backlight itself. The display's driver copied it once in a second.
     auto *match = serviceMatching("X1EBacklight");
     auto *backlight = match ? copyMatchingService(match) : nullptr;
@@ -247,6 +251,12 @@ void SurfaceJournal::status()
         journal.line("Surface M61 rate state=%u why=%u hz=%u start=%u milli=%u back=%u underrun=%u tries=%u at=%u\n",
                      unsigned(state&255),unsigned((state>>8)&255),now ? now:60u,unsigned((state>>32)&65535),
                      unsigned(time),unsigned(time>>32),unsigned(state>>48),unsigned(tries),unsigned(tries>>32));
+        // Read once, before the first change; ASKED: 1 the panel, 2 the interface.
+        const uint64_t p=surface6::numberResource("SurfacePanelVary"),v0=surface6::numberResource("SurfaceRateVary0");
+        const uint64_t v1=surface6::numberResource("SurfaceRateVary1"),v2=surface6::numberResource("SurfaceRateVary2");
+        journal.line("Surface M61 vary asked=%u unread=%x dprev=%x ports=%x spread=%x psr=%x psrcaps=%x psron=%x replay=%x avrcontrol=%x avrmode=%x avrtrigger=%x avrtotal=%x takeover=%x\n",
+                     unsigned(p>>63)|unsigned(v2>>32&1)<<1,unsigned(p>>56&127),unsigned(p&255),unsigned(p>>8&255),unsigned(p>>16&255),unsigned(p>>24&255),
+                     unsigned(p>>32&255),unsigned(p>>40&255),unsigned(p>>48&255),unsigned(v0),unsigned(v0>>32),unsigned(v1),unsigned(v1>>32),unsigned(v2));
         journal.line("Surface M61 ratelink total=%u begin=%u active=%u route=%u latch=%u atline=%u\n",
                      unsigned(link),unsigned(link>>32),unsigned(route),unsigned(route>>32),unsigned(latch),unsigned(latch>>32));
     }
@@ -281,21 +291,8 @@ void SurfaceJournal::resets()
     // Behind the reasons of PowerLog::Why: the last start ended here, no note can be written, no mapping.
     unsigned why = !err && strncmp(word, "ok", 2) ? 16u : err && (err != ENOENT || surface6::DataNote::write(note, "reading")) ? 17u : 0u;
     const bool begun = err && !why;
-    struct Bus {
-        surface6::Window registers, table, channels;
-        bool open()
-        {
-            using P = surface6::PowerLog<Bus>;
-            return registers.open(P::coreAt, P::coreSize) && table.open(P::mapAt, P::mapSize) &&
-                channels.open(P::channelsAt, P::channelsSize, true);
-        }
-        void close() { channels.close(); table.close(); registers.close(); }
-        unsigned core(unsigned at) const { return registers.get(at); }
-        unsigned map(unsigned at) const { return table.get(at); }
-        unsigned channel(unsigned at) const { return channels.get(at); }
-        void channel(unsigned at, unsigned v) { channels.set(at, v); }
-        static void pause(unsigned us) { IODelay(us); }
-    } bus{};
+    using Bus = surface6::PmicBus;
+    Bus bus{};
     surface6::PowerLog<Bus> chip(bus);
     using P = decltype(chip);
     const uint64_t begin = surface6::uptimeUs();

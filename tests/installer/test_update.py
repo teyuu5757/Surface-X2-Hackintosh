@@ -962,7 +962,12 @@ def test_real_fat32_image_integration_on_darwin():
 
             # Catastrophic FAT32 ESP wipe recovery test: delete entire `EFI/` tree (both UniXNU & Microsoft)
             # and recover onto the wiped mounted FAT32 volume using `--from-backup`!
-            shutil.rmtree(mnt / "EFI")
+            # On FAT macOS keeps extended attributes in "._" files, which go with the file they belong to: one that is gone already is no error.
+            def gone(_, path, failure):
+                if not issubclass(failure[0], FileNotFoundError) or os.path.lexists(path):
+                    raise failure[1]
+
+            shutil.rmtree(mnt / "EFI", onerror=gone)
             assert not (mnt / "EFI").exists()
             assert (
                 MOD.main(

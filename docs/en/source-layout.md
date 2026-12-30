@@ -46,7 +46,10 @@ M numbers are kept for the roadmap, milestones, Git history and tags, test recor
   - `build.py` builds the driver bundle, upstream's test programs and `SurfaceTurnip.app` (`tool.m`) on a Mac, and `build.py rings` runs the tests of the rings. `kernel_objects.py` compiles the kernel part to objects, which `kernel/collection.py` links into the display's extension.
   - `driver.sums` has the sums of the driver bundle's files. The driver has a number of its own (`SURFACE_DRIVER_ID` in `platform/Version.h`), which changes only when the files do, and these sums with it.
 - `diagnostics/turnip_report.py` reads the GPU's journal and the output of `SurfaceTurnip.app`, and `diagnostics/drag_report.py` reads SurfaceDrag's results.
-- `platform/Aoss.h` sends a message to the always-on processor. `platform/PowerLog.h` reads, and only reads, why the power management chip saw the machine reset; `diagnostics/SurfaceJournal.cpp` puts that into the journal.
+- `platform/Aoss.h` sends a message to the always-on processor. `platform/PowerLog.h` reads, and only reads, why the power management chip saw the machine reset; `diagnostics/SurfaceJournal.cpp` puts that into the journal. How the power management chips are read is in `platform/PmicRead.h`, which can read and not write.
+- `drivers/buttons/` has the three buttons on the edge. `Buttons.h` says which bit of which chip each button is, and what counts as one press; `SurfaceButtons.cpp` gives volume up and down to the system. The power button is read already, but only counted and kept from the system, until sleep and wake work: then `powerButtonGiven` becomes `true`.
+- The fan is run by the SAM, by its own temperatures. `Fan` in `platform/sam/Sam.h` asks how fast it turns, and gives the SAM the profile "balanced" at every start. With `sysctl debug.surface_fan` an administrator can see the speed or choose a profile. We never ask for a least speed, so the fan may stand still while there is little to do.
+- The time at the start comes from the SAM too. The kernel begins every start at one fixed date; about five seconds in, `Calendar` in `Sam.h` reads the SAM's clock (UTC, it also runs while the machine is off) and sets the system's. It is only read, and a time that the network or the user has set already stays.
 - `diagnostics/power_report.py` puts the power chip's record into words.
 - `drivers/audio/` is the sound: `SurfaceAudio.cpp` is the kernel driver, `AdspStart.h` and `AdspLink.h` start the audio processor and talk to it, `SoundEngine.h` plays and records, `Codec.cpp` has the amplifiers and microphones, and `hal/` is the system's sound plug-in.
 - `drivers/sensors/SensorHost.h`, `SensorFiles.h` and `LightSensor.h` read the ambient light through the audio processor. `pack.py` packs the sensor files.
@@ -59,6 +62,9 @@ M numbers are kept for the roadmap, milestones, Git history and tags, test recor
 - `drivers/cpu/` is the CPU's clock: the driver and its self-test (`SurfaceCPU.cpp`), the choice of a level by load (`CpuScale.h`) and the protocol to the power processor (`Scmi.h`).
 - `platform/Shared.h` has what the clocks need to know from other drivers, frames and power, and `platform/Tsens.h` reads the chip's temperature sensors.
 - `drivers/display/SurfacePanel.cpp` handles the panel's brightness and the touch driver's requests, apart from the display's driver in the same extension.
+  - Brightness: `Panel.h` writes to the panel and reads back. `X1EBacklight.h` is the service that the system sees; it also puts the panel out and lights it again, and goes on trying until it is lit.
+  - Display off: `SurfaceScanout.h` makes the picture black and keeps the desktop, then the level goes to 0. Coming back, the picture is there before the light.
+  - Colours: `SurfaceDisplay.cpp` tells the system the panel's own range of colours. `PanelColor.h` takes Night Shift's matrix, `X1EDpuPcc.h` (upstream's) converts it, and `tint` in `DisplayEngine.h` writes it to the display's hardware, which is not touched as long as Night Shift is off.
 
 ## Upstream code
 

@@ -137,6 +137,7 @@ struct PointerLink {
     // rc26. DUE: until a pointer sent alone may have landed. TICK: PanelClock.h.
     unsigned (*due)(void *);
     unsigned (*tick)(void *);
+    int (*tint)(void *,const unsigned *,bool);  // the colours of the finished picture (DisplayEngine.h)
     unsigned landed;        // when the last flip was seen on the panel, 0 none
     unsigned since;         // when the oldest move in the pointer under way came
     PointerPace *pace;      // may be null

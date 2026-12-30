@@ -11,7 +11,8 @@
 
 using namespace m7;
 struct Registers {
-    unsigned regs[0x46000/4]{};
+    unsigned regs[0x57800/4]{};
+    bool forgets=false;     // the colours' registers
     bool stuck=false, ticking=true, powered=true, arm=false, frozenLine=false;
     unsigned writes=0,uploads=0,flushes=0,last=0;
     unsigned &get(unsigned i) {assert(i<sizeof(regs) && surface6::DisplayMap::covers(surface6::DisplayMap::dpu+i));return regs[i/4];}
@@ -31,6 +32,7 @@ struct Registers {
     void set(unsigned off,unsigned val) {
         ++writes;
         if (off==0x15018) {++flushes;last=val;}
+        if (forgets && off>=0x55700) val=0;
         get(off)=off==0x15018 && !stuck ? 0:val;
     }
     unsigned glyphAddress(unsigned i) const {return 0x90000000+65536*i;}
@@ -204,7 +206,137 @@ static void crossbarTest(bool shared) {
     r.get(sel)=0xc004;
     assert(!d.flip(1) && !d.restore() && r.writes==writes);
 }
+// The colours: Night Shift's matrix from the system down to the registers.
+static void colourTest() {
+    using surface6::PanelColor;
+    PanelColor c{};
+    unsigned w[9];
+    bool on=true;
+    assert(!c.read(w,on) && !c.newer(0));
+    constexpr uint64_t one=1ull<<32;
+    uint64_t plain[3][3]={{one,0,0},{0,one,0},{0,0,one}};
+    assert(c.take(plain) && c.newer(0) && c.read(w,on)==2 && !on && w[0]==0x8000 && !w[1] && w[4]==0x8000 && w[8]==0x8000);
+    // Warm: white keeps its red, loses some green and most blue. As the display applies it, light is the number to the power of 2.2.
+    uint64_t warm[3][3]={{one,0,0},{0,one*3/4,0},{0,0,one/3}};
+    assert(c.take(warm) && c.read(w,on)==4 && on && w[0]==0x8000);
+    const auto light=[](unsigned v) {return __builtin_pow(v/32768.0,2.2);};
+    assert(__builtin_fabs(light(w[4])-0.75)<0.001 && __builtin_fabs(light(w[8])-1.0/3)<0.001 && !w[3] && !w[5]);
+    // The same in the older form of the numbers.
+    uint64_t old[3][3]={{65536,0,0},{0,49152,0},{0,0,21845}};
+    unsigned v[9];
+    PanelColor o{};
+    assert(o.take(old) && o.read(v,on)==2 && on && v[4]==w[4] && (v[8]>w[8] ? v[8]-w[8]:w[8]-v[8])<=1);
+    // Nothing that leaves no picture, and the one before stays.
+    uint64_t dark[3][3]={},bright[3][3]={{3*one,0,0},{0,one,0},{0,0,one}},minus[3][3]={{one,0,0},{0,0-one,0},{0,0,one}},half[3][3]={{one,0,0},{0,one,0},{0,0,0}};
+    assert(!c.take(dark) && !c.take(bright) && !c.take(minus) && !c.take(half) && c.read(v,on)==4 && on && v[8]==w[8]);
+    // Red into green goes to the register of red's second output.
+    uint64_t mixed[3][3]={{one,0,0},{one/4,one*3/4,0},{0,0,one}};
+    assert(c.take(mixed) && c.read(v,on)==6 && v[1] && !v[3] && v[4]<0x8000);
+
+    static Registers r;
+    SplitDisplay<Registers> d{r};
+    r.get(0x15130)=3;r.get(0x1512c)=0x30000;
+    r.get(0x15000)=r.get(0x15004)=0;
+    for (unsigned i=0;i<2;i++) {
+        for (unsigned j=0;j<=11;j++) r.get(d.selector(i,j))=d.vacant;
+        r.get(d.selector(i,4))=0x4140;
+    }
+    assert(d.inspect(0xb0000000,true));
+    d.first=0x94020000;
+    static uint8_t output[4],desktop[4],sprite[SurfaceScanout::cursorBytes];
+    static Broker b;
+    static PresentationLog::Data data{};
+    static SurfaceScanout s{1,1,4,output,desktop,sprite,true,0,0,0,0};
+    b.trace.data=&data;
+    b.dpu.board=&d;
+    b.dpu.poll=[](void *p) {return static_cast<SplitDisplay<Registers> *>(p)->poll();};
+    data.pointer.tint=[](void *p,const unsigned *words,bool use) {return static_cast<SplitDisplay<Registers> *>(p)->tint(words,use);};
+    s.broker=&b;
+    static PanelColor system{};
+    s.recolour();                                       // nobody asked for colours
+    s.colour=&system;
+    s.recolour();
+    assert(!r.writes);
+    assert(system.take(plain));
+    s.recolour();
+    assert(!r.writes && !s.tinted);                     // the display's hardware is not ours yet
+    b.dpu.enabled=1;b.dpu.tries=1;
+    b.powered(true,false);
+    s.recolour();
+    assert(!r.writes && !s.tinted);                     // nor while the display is out
+    b.powered(true,true);
+    s.recolour();
+    assert(!r.writes && s.tinted==2 && !s.tintOn);      // a matrix that changes nothing, where nothing is changed
+    assert(system.take(warm) && system.read(w,on)==4);
+    s.recolour();
+    for (unsigned side:{0x55700u,0x57700u}) {
+        for (unsigned i=0;i<9;i++) assert(r.get(side+0x10+4*i)==w[i]);
+        assert(r.get(side)==1 && !r.get(side+4) && !r.get(side+8) && !r.get(side+12));
+    }
+    assert(r.get(0x1513c)==16 && r.get(0x15140)==16 && r.last==1u<<29 && s.pending && s.tinting && s.tintOn && s.tinted==4);
+    unsigned writes=r.writes;
+    s.recolour();
+    assert(r.writes==writes);                           // once
+    s.serviceCursor();
+    assert(s.pending);                                  // not before the refresh
+    r.pause();
+    s.serviceCursor();
+    assert(!s.pending && !s.tinting && r.writes==writes && b.dpu.enabled && !b.dpu.moves && !b.dpu.hidden);
+    // While the pointer's flush is under way nothing is written; and a flip takes over a flush of colours that has not landed.
+    uint8_t glyph[16*16*4]={255};
+    assert(d.cursor(glyph,100,1,16,16,true,true) && system.take(mixed) && system.read(w,on)==6);
+    writes=r.writes;
+    s.recolour();
+    assert(r.writes==writes && s.tinted==4);
+    r.pause();
+    assert(d.poll()==1);
+    s.recolour();
+    assert(s.tinted==6 && s.pending && d.pending==1u<<29 && d.post(1) && r.last==(3|1u<<29) && !d.retire(false));
+    r.pause();
+    assert(d.retire(false)==1);
+    s.serviceCursor();
+    assert(!s.pending && b.dpu.enabled);
+    // In the flip's own flush: with frames at every refresh there is no other moment.
+    r.aim=&s;
+    r.carrier=[](void *p) {auto &x=*static_cast<SurfaceScanout *>(p);x.carrying=true;x.recolour();x.recolour();x.carrying=false;};
+    assert(system.take(warm));
+    const unsigned flushes=r.flushes;
+    assert(d.post(2) && r.flushes==flushes+1 && r.last==(3|1u<<29) && s.tinted==8 && !s.pending);
+    r.pause();
+    assert(d.retire(false)==1 && d.owns());
+    // Off again: only the switch.
+    r.carrier=nullptr;
+    assert(system.take(plain));
+    s.recolour();
+    assert(!r.get(0x55700) && !r.get(0x57700) && r.last==1u<<29 && !s.tintOn);
+    r.pause();
+    s.serviceCursor();
+    // The route was lost and is back: written again, but only colours that change something.
+    writes=r.writes;
+    b.dpu.tries=2;
+    s.recolour();
+    assert(r.writes==writes && s.tintedAt==2);
+    assert(system.take(warm));
+    s.recolour();r.pause();s.serviceCursor();
+    writes=r.writes;
+    b.dpu.tries=3;
+    s.recolour();r.pause();s.serviceCursor();
+    assert(r.writes>writes && s.tintedAt==3 && r.get(0x55700)==1);
+    // Hardware that does not keep the numbers: switched off, and never asked again.
+    r.forgets=true;
+    assert(system.take(mixed));
+    s.recolour();
+    assert(s.tintless && !s.tintOn && !r.get(0x55700) && s.pending);
+    r.pause();
+    s.serviceCursor();
+    writes=r.writes;
+    assert(system.take(warm));
+    s.recolour();
+    assert(r.writes==writes && !s.pending && b.dpu.enabled && d.owns());
+    puts("PASS colours: light and numbers, one flush, with the pointer and with flips, nothing without need, hardware that refuses");
+}
 int main() {
+    colourTest();
     crossbarTest(true);crossbarTest(false);
     puts("PASS asynchronous DPU frame edge, cursor overlap, stalled flush and address takeover");
     puts("PASS v12.2 mixer ownership, shared and paired cursor across seam, untouched foreign layer");

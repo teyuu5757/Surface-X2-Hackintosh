@@ -103,6 +103,41 @@ class Logs(unittest.TestCase):
         for line in ("powerpin why=6 kind=0 state=0 mode0=0 mode1=0", "poweroff why=6 regions=0 pages=0"):
             self.assertIsNone(report.decode("Surface M61 " + line))
 
+    def test_clock(self):
+        line = "Surface M61 clock state=1 why=0 sam=1798608000 calendar=1798608001 up=5"
+        row = report.decode(line)[1]
+        self.assertEqual((row["result"], row["ahead"]), ("set", -1))
+        self.assertIsNone(report.decode(line.replace("why=0", "why=2").replace("state=1", "state=3"))[1]["ahead"])
+        self.assertIsNone(report.decode(line.replace("state=1", "state=5")))
+        # The driver takes the calendar for unset by the date at which the kernel begins: both have to name the same one.
+        root = HERE.parents[1]
+        patch = (root / "kernel/patches/drivers/ArmDTPlatform-x1e-rtc-clock.patch").read_text()
+        begin, = re.findall(r"\+  long fClockBaseSecs = (\d+)L;", patch)
+        self.assertIn(f"begin = {begin};", (root / "platform/sam/Sam.h").read_text())
+
+    def test_refresh_that_varies(self):
+        line = ("Surface M61 vary asked=3 unread=0 dprev=14 ports=41 spread=10 psr=4 psrcaps=3b psron=0 replay=1 avrcontrol=0 avrmode=0 avrtrigger=0 "
+                "avrtotal=0 takeover=1000000")
+        row = report.decode(line)[1]
+        self.assertEqual((row["follows"], row["told"], row["self_refresh"], row["panel_replay"], row["takeover"]), (True, False, 4, True, 1 << 24))
+        row = report.decode(line.replace("unread=0", "unread=3"))[1]
+        self.assertEqual((row["follows"], row["told"], row["panel_replay"]), (None, None, True))
+        self.assertIsNone(report.decode(line.replace("asked=3", "asked=2"))[1]["follows"])
+        for bad in (line.replace("asked=3", "asked=4"), line.replace("unread=0", "unread=20"), line.replace("ports=41", "ports=141")):
+            self.assertIsNone(report.decode(bad), bad)
+        source = (HERE.parents[1] / "diagnostics/SurfaceJournal.cpp").read_text()
+        written = re.search(r'"Surface M61 vary ([^"]*)\\n"', source)[1]
+        self.assertEqual([p.split("=")[0] for p in written.split()], report.FIELDS["vary"].split())
+
+    def test_fan(self):
+        line = "Surface M61 fan n=1 at=9000 rpm=0 why=0 reported=0 given=2 orders=0"
+        row = report.decode(line)[1]
+        self.assertEqual((row["turning"], row["profile"], row["sam_profile"], row["refused"]), (False, "balanced", "none", []))
+        row = report.decode(line.replace("rpm=0", "rpm=2900").replace("reported=0", "reported=1").replace("orders=0", "orders=2"))[1]
+        self.assertEqual((row["turning"], row["sam_profile"], row["refused"]), (True, "balanced", ["thermal"]))
+        for bad in (line.replace("why=0", "why=13"), line.replace("given=2", "given=5"), line.replace("orders=0", "orders=100"), line + " least=0", line.replace("rpm=0", "rpm=65536")):
+            self.assertIsNone(report.decode(bad), bad)
+
     def test_uart_diagnostics(self):
         probe = PROBE.replace("acpi=1cf", "acpi=1df")
         good, = report.summaries(session(UART, probe, LINK, POWER))
