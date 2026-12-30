@@ -7,7 +7,7 @@
 #include "../../platform/Timeline.h"
 #include "Touch.h"
 #include "TouchPower.h"
-#include "../sensors/Rotation.h"
+#include "Gestures.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/hid/IOHIDDeviceKeys.h>
@@ -198,7 +198,7 @@ struct TouchDriver {
                      s.dlen, s.maxInput, s.reports, s.errors, s.nacks);
         log.line("Surface M61 input contacts=%u lifts=%u sent=%u refused=%u lost=%u zones=%x turns=%u target=%u applied=%u\n",
                      s.contacts, s.lifts, s.sent, s.refused, s.lost, s.zones, s.rotations, s.requested,
-                     unsigned(numberResource("SurfaceRotationApplied")));
+                     shown());
     }
     // What the router made of the contacts, to macOS. The counts go by fingers.
     void hand()
@@ -222,21 +222,19 @@ struct TouchDriver {
         auto *r = IOService::getResourceService();
         return r && r->setProperty(what, value, 32);
     }
+    // The picture's quarter turns, from the program that turns it (drivers/sensors/MotionDevice.h).
+    static unsigned shown() { return unsigned(numberResource("SurfaceRotation")) / 90 & 3; }
     // True: the finger is ours, and macOS is not told.
     bool ours(uint64_t stamp)
     {
         unsigned pct = 0;
-        switch (gestures.take(now.count, now.point[0].x, now.point[0].y, stamp, pct)) {
+        switch (gestures.take(now.count, now.point[0].x, now.point[0].y, stamp, pct, shown())) {
             case Gestures::System: return false;
             case Gestures::Bright: if (request("SurfaceEdgeLevel", pct)) request("SurfaceEdgeSteps", ++stats.edgeSteps); break;
-            case Gestures::Turn: {
-                const unsigned turn = (unsigned(numberResource("SurfaceRotationApplied")) + 1) & 3;
-                if (request("SurfaceRotationRequest", turn)) {
-                    stats.requested = turn;
-                    ++stats.rotations;
-                }
+            case Gestures::Turn:
+                stats.requested = (shown() + 1) & 3;
+                request("SurfaceTurnAsked", ++stats.rotations);
                 break;
-            }
             case Gestures::Kept: break;
         }
         return true;
@@ -253,13 +251,11 @@ struct TouchDriver {
         if (got != Touches::Whole) return;
         const uint64_t stamp = nowUs(nullptr);
         if (ours(stamp)) return;
-        // The picture is turned here, not by macOS: the places go back to the desktop's.
-        const unsigned turn = unsigned(numberResource("SurfaceRotationApplied")) & 3;
+        // In the panel's own directions, however the picture stands: the system knows that itself (Gestures::place).
         uint8_t slot[Finger::most * x1etouch::kGoodixFingerBytes];
         unsigned n = 0;
         for (unsigned i = 0; i < now.count; ++i) {
-            unsigned x = now.point[i].x, y = now.point[i].y;
-            if (!Rotation::inverse(turn, x, y)) continue;   // on the black margin
+            const unsigned x = now.point[i].x, y = now.point[i].y;
             if (x < 6554 || x > 26213) {
                 if (y < 6554 || y > 26213) stats.zones |= 1u << ((x > 26213) | (unsigned(y > 26213) << 1));
             }

@@ -1039,8 +1039,8 @@ static void desktop() {
                     };
                     Broker::store(b.dpu.enabled,2);
                     recovered=0;
-                    // The screen turned, and put out, while it shows a picture of the GPU's: the CPU goes on from that picture.
-                    for (const bool turn:{true,false}) {
+                    // The screen put out, and given up, while it shows a picture of the GPU's: the CPU goes on from that picture.
+                    for (const bool dark:{true,false}) {
                         Broker::store(b.dpu.enabled,2);
                         turnip::there=0;
                         assert(shows());
@@ -1049,15 +1049,18 @@ static void desktop() {
                         latch=false;
                         (void)b.turnNative();
                         assert(b.dpu.slot && slot==b.dpu.slot);
-                        scanned[slot]=uint8_t(30+turn);
+                        scanned[slot]=uint8_t(30+dark);
                         const unsigned before=recovered;
-                        if (turn) {
-                            assert(scan.rotate(2) && recovered==before+1 && output[panelBytes-1]==31 && scan.rotate(0) && recovered==before+1);
+                        if (dark) {
+                            scan.goOut();
+                            assert(recovered==before+1 && !output[0] && !output[panelBytes-1]);
+                            scan.comeBack();
+                            assert(recovered==before+1 && output[panelBytes-1]==31);
                         } else {
                             scan.leaveHardware();
                             assert(recovered==before+1);
                         }
-                        assert(output[0]==30+turn && !Broker::read(b.dpu.enabled) && !b.dpu.slot && !b.p.error);
+                        assert(output[0]==30+dark && !Broker::read(b.dpu.enabled) && !b.dpu.slot && !b.p.error);
                     }
                     Broker::store(b.dpu.enabled,2);
                     turnip::there=0;

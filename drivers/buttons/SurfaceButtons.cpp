@@ -58,6 +58,7 @@ private:
     surface6::PmicBus bus{};
     surface6::ButtonPages pages{};
     surface6::Buttons buttons{};
+    surface6::VolumeSides sides{};
     SurfaceButtonsDevice *device;
 };
 OSDefineMetaClassAndStructors(SurfaceButtons, IOService)
@@ -137,7 +138,8 @@ void SurfaceButtons::run()
         const unsigned now = surface6::uptimeMs();
         inRow = bad ? inRow + 1 : 0;
         missed += bad != 0;
-        const uint8_t report = surface6::buttonsReport(buttons.look(pages.pressed(state[0], state[1], state[2]), !bad, now), surface6::powerButtonGiven);
+        const uint8_t held = buttons.look(pages.pressed(state[0], state[1], state[2]), !bad, now);
+        const uint8_t report = surface6::buttonsReport(sides.look(held, [] { return unsigned(surface6::numberResource("SurfaceRotation")); }), surface6::powerButtonGiven);
         if (report != shown) {
             ++sent;
             if (device->show(report) != kIOReturnSuccess) ++refused;

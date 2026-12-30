@@ -87,7 +87,7 @@ def containers(whole):
     """By number of the partition: identity and volumes, as macOS sees them now."""
     found = {}
     for c in plist("diskutil", "apfs", "list", "-plist")["Containers"]:
-        for store in c["PhysicalStores"]:
+        for store in c.get("PhysicalStores", ()):       # none while another image is just being taken away
             m = re.fullmatch(whole + r"s(\d+)", store["DeviceIdentifier"])
             if m:
                 found[int(m[1])] = c

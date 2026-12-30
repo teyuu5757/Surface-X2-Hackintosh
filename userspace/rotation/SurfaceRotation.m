@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026, Leo Zhang (the way to WindowServer's rotation). All rights reserved.
+// Turns the picture when the Surface is held another way. A launch agent, in the login window and in each user's session; it sleeps until the
+// kernel's driver (drivers/sensors/MotionDevice.h) says that another edge of the panel is up.
+//
+//   surface-rotation                 the agent
+//   surface-rotation status          what it sees; changes nothing
+//   surface-rotation turn DEGREES    turns the picture once: 0, 90, 180 or 270, clockwise
+//   surface-rotation lock | unlock   keeps the picture as it is, or lets it turn again
+//
+// WindowServer draws the turned picture itself and converts the touches, as for any display; the driver of the screen notices nothing. No public
+// function sets the angle, CoreGraphics only reads it. As in yzddmr6/onepluspad-2pro-macos (7e6ee045, Sm8750Rotate/daemon/sm8750-rotated.m,
+// BSD-2-Clause-Patent) it is set by MonitorPanel, a private framework, the way System Settings does; its methods are looked up by name and
+// compared with the types they have there before any is called. If something differs, nothing is turned and the log says so.
+//
+// The log: log show --last 10m --predicate 'subsystem == "org.surfacedarwin.rotation"'
+#import <Foundation/Foundation.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <IOKit/IOKitLib.h>
+#include <IOKit/IOMessage.h>
+#include <dlfcn.h>
+#include <notify.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include <os/log.h>
+#include <time.h>
+#include "Turner.h"
+
+#define NAME "org.surfacedarwin.rotation"
+static NSString *const kDriver = @"SurfaceMotionDevice";
+static os_log_t gLog;
+static bool gLoud;      // also to the terminal
+#define say(...) do { NSString *line_ = [NSString stringWithFormat:__VA_ARGS__]; os_log(gLog, "%{public}@", line_); if (gLoud) puts(line_.UTF8String); } while (0)
+
+static uint64_t nowMs(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000; }
+
+// ---- the display
+// The built-in one. A panel that the display's driver does not know it calls external (SurfaceDisplay.cpp): then the only display there is.
+static CGDirectDisplayID panel(void)
+{
+    CGDirectDisplayID ids[8];
+    uint32_t n = 0;
+    if (CGGetOnlineDisplayList(8, ids, &n) != kCGErrorSuccess) return kCGNullDirectDisplay;
+    for (uint32_t i = 0; i < n; ++i) if (CGDisplayIsBuiltin(ids[i])) return ids[i];
+    return n == 1 ? ids[0] : kCGNullDirectDisplay;
+}
+
+static int degreesShown(CGDirectDisplayID d) { return d ? ((int)(CGDisplayRotation(d) + 0.5) % 360 + 360) % 360 : -1; }
+
+// Another user may be in front of this session. The login window has no such entry, and is in front.
+static bool inFront(void)
+{
+    NSDictionary *s = CFBridgingRelease(CGSessionCopyCurrentDictionary());
+    NSNumber *on = s[(__bridge NSString *)kCGSessionOnConsoleKey];
+    return !on || on.boolValue;
+}
+
+static bool typed(Method m, const char *want)
+{
+    char s[32];
+    size_t n = 0;
+    for (const char *t = m ? method_getTypeEncoding(m) : ""; *t && n + 1 < sizeof(s); ++t) if (*t < '0' || *t > '9') s[n++] = *t;
+    s[n] = 0;
+    return !strcmp(s, want);
+}
+
+// The panel as MonitorPanel knows it, or nil and WHY.
+static id monitor(CGDirectDisplayID d, NSString **why)
+{
+    static Class manager, display;
+    static bool looked, good;
+    if (!looked) {
+        looked = true;
+        if (dlopen("/System/Library/PrivateFrameworks/MonitorPanel.framework/MonitorPanel", RTLD_LAZY)) {
+            manager = objc_getClass("MPDisplayMgr");
+            display = objc_getClass("MPDisplay");
+            good = manager && display && typed(class_getClassMethod(manager, sel_registerName("sharedMgr")), "@@:") &&
+                   typed(class_getInstanceMethod(manager, sel_registerName("displayWithID:")), "@@:i") &&
+                   typed(class_getInstanceMethod(display, sel_registerName("canChangeOrientation")), "B@:") &&
+                   typed(class_getInstanceMethod(display, sel_registerName("setOrientation:")), "v@:i");
+        }
+    }
+    if (!good) { *why = @"this system's MonitorPanel is another one"; return nil; }
+    id all = ((id (*)(Class, SEL))objc_msgSend)(manager, sel_registerName("sharedMgr"));
+    id one = ((id (*)(id, SEL, int))objc_msgSend)(all, sel_registerName("displayWithID:"), (int)d);
+    if (!one || ![one isKindOfClass:display]) { *why = @"MonitorPanel does not know the panel"; return nil; }
+    if (!((BOOL (*)(id, SEL))objc_msgSend)(one, sel_registerName("canChangeOrientation"))) { *why = @"WindowServer does not turn this display"; return nil; }
+    return one;
+}
+
+static bool turn(CGDirectDisplayID d, int degrees)
+{
+    NSString *why = nil;
+    const int before = degreesShown(d);
+    id one = d ? monitor(d, &why) : nil;
+    if (!one) { say(@"not turned to %d degrees: %@", degrees, why ?: @"no display of ours"); return false; }
+    ((void (*)(id, SEL, int))objc_msgSend)(one, sel_registerName("setOrientation:"), degrees);
+    say(@"asked for %d degrees, %d are shown", degrees, before);
+    return true;
+}
+
+// ---- the driver
+static io_service_t gDriver;
+static io_object_t gInterest;
+static IONotificationPortRef gPort;
+
+static long number(NSString *key, long none)
+{
+    NSNumber *n = gDriver ? CFBridgingRelease(IORegistryEntryCreateCFProperty(gDriver, (__bridge CFStringRef)key, NULL, 0)) : nil;
+    return [n isKindOfClass:NSNumber.class] ? n.longValue : none;
+}
+
+// The other drivers go by it: which speaker is left, which volume button is up.
+static void tell(int degrees)
+{
+    if (!gDriver || number(@"SurfaceRotation", -1) == degrees) return;
+    const kern_return_t rc = IORegistryEntrySetCFProperty(gDriver, CFSTR("SurfaceRotation"), (__bridge CFNumberRef)@(degrees));
+    if (rc) say(@"the driver did not take %d degrees: %#x", degrees, rc);
+}
+
+// ---- the agent
+static Turner gTurner;
+static CFRunLoopTimerRef gTimer;
+static long gTurns = -1;        // how often a finger in the corner has asked for a quarter turn
+
+static bool locked(void)
+{
+    CFPreferencesAppSynchronize(CFSTR(NAME));
+    return CFPreferencesGetAppBooleanValue(CFSTR("Locked"), CFSTR(NAME), NULL);
+}
+
+// Another order of the four angles, for the edges top, left, bottom and right: defaults write org.surfacedarwin.rotation Map -array 0 90 180 270
+static void readMap(void)
+{
+    NSArray *map = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("Map"), CFSTR(NAME)));
+    if (![map isKindOfClass:NSArray.class] || map.count != 4) return;
+    int to[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        to[i] = [map[i] respondsToSelector:@selector(intValue)] ? [map[i] intValue] : -1;
+        if (!turner_angle(to[i])) return;
+    }
+    memcpy(gTurner.map, to, sizeof(to));
+    say(@"the angles are %d, %d, %d, %d", to[0], to[1], to[2], to[3]);
+}
+
+static void look(void)
+{
+    static bool inside, again;
+    if (inside) { again = true; return; }       // a turn calls back while it is being made
+    inside = true;
+    double rest = 1e9;
+    for (unsigned i = 0; i < 4; ++i) {
+        again = false;
+        const CGDirectDisplayID d = panel();
+        const int edge = (int)number(@"SurfaceEdge", kEdgeNone), shown = degreesShown(d);
+        const long turns = number(@"SurfaceTurns", 0);
+        const bool keep = locked();
+        if (!d || CGDisplayIsAsleep(d) || !inFront()) { rest = edge == gTurner.followed ? 1e9 : 5; break; }
+        tell(shown);
+        int to = turner_step(&gTurner, edge, shown, keep, nowMs());
+        if (gTurns >= 0 && turns != gTurns) to = (shown + 90) % 360;
+        gTurns = turns;
+        if (to >= 0) {
+            say(@"edge %d is up%@", edge, keep ? @" (locked)" : @"");
+            (void)turn(d, to);
+            again = again || degreesShown(d) != shown;
+        }
+        const uint64_t due = turner_due(&gTurner, edge, keep), now = nowMs();
+        rest = !due ? 1e9 : due <= now ? 0.05 : (double)(due - now) / 1000;
+        if (!again) break;
+    }
+    inside = false;
+    if (gTimer) CFRunLoopTimerSetNextFireDate(gTimer, CFAbsoluteTimeGetCurrent() + rest);
+}
+
+static void heard(void *ctx, io_service_t service, natural_t type, void *argument)
+{
+    (void)ctx; (void)service; (void)argument;
+    if (type == kIOMessageServiceIsTerminated) {
+        IOObjectRelease(gInterest);
+        IOObjectRelease(gDriver);
+        gInterest = gDriver = 0;
+        gTurns = -1;
+    } else if (type == kIOMessageServicePropertyChange) look();
+}
+
+static void found(void *ctx, io_iterator_t all)
+{
+    (void)ctx;
+    for (io_service_t s; (s = IOIteratorNext(all));) {
+        if (gDriver) { IOObjectRelease(s); continue; }
+        gDriver = s;
+        if (gPort) IOServiceAddInterestNotification(gPort, s, kIOGeneralInterest, heard, NULL, &gInterest);
+    }
+    if (gPort) look();
+}
+
+static void changed(CGDirectDisplayID d, CGDisplayChangeSummaryFlags flags, void *ctx)
+{
+    (void)d; (void)ctx;
+    if (!(flags & kCGDisplayBeginConfigurationFlag)) look();
+}
+
+static int agent(void)
+{
+    turner_begin(&gTurner);
+    readMap();
+    gTimer = CFRunLoopTimerCreateWithHandler(NULL, CFAbsoluteTimeGetCurrent() + 1e9, 1e9, 0, 0, ^(CFRunLoopTimerRef t) { (void)t; look(); });
+    CFRunLoopAddTimer(CFRunLoopGetMain(), gTimer, kCFRunLoopDefaultMode);
+    CGDisplayRegisterReconfigurationCallback(changed, NULL);
+    int token;
+    notify_register_dispatch(NAME ".look", &token, dispatch_get_main_queue(), ^(int t) { (void)t; look(); });
+    IONotificationPortRef port = IONotificationPortCreate(kIOMainPortDefault);
+    CFRunLoopAddSource(CFRunLoopGetMain(), IONotificationPortGetRunLoopSource(port), kCFRunLoopDefaultMode);
+    gPort = port;
+    io_iterator_t all;
+    if (IOServiceAddMatchingNotification(port, kIOFirstMatchNotification, IOServiceMatching(kDriver.UTF8String), found, NULL, &all)) return 1;
+    say(@"begun, %d degrees are shown", degreesShown(panel()));
+    found(NULL, all);
+    CFRunLoopRun();
+    return 0;
+}
+
+// ---- the commands
+static int status(void)
+{
+    NSString *why = nil;
+    const CGDirectDisplayID d = panel();
+    const bool can = d && monitor(d, &why);
+    static const char *const edges[] = {"none, or the machine lies flat", "top", "left", "bottom", "right"};
+    const long edge = number(@"SurfaceEdge", kEdgeNone);
+    printf("screen    %d degrees, %.0f x %.0f, %s\n", degreesShown(d), d ? CGDisplayBounds(d).size.width : 0, d ? CGDisplayBounds(d).size.height : 0,
+           can ? "can be turned" : (why ?: @"no display of ours").UTF8String);
+    printf("sensor    %s\n", gDriver ? "there" : "not there");
+    printf("edge up   %s\n", edges[edge >= kEdgeTop && edge <= kEdgeRight ? edge + 1 : 0]);
+    printf("drivers   %ld degrees\n", number(@"SurfaceRotation", 0));
+    printf("locked    %s\n", locked() ? "yes" : "no");
+    return can ? 0 : 1;
+}
+
+static int turnOnce(int degrees)
+{
+    const CGDirectDisplayID d = panel();
+    if (!turner_angle(degrees)) { fprintf(stderr, "0, 90, 180 or 270\n"); return 2; }
+    if (!turn(d, degrees)) return 1;
+    for (unsigned i = 0; i < 50 && degreesShown(d) != degrees; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, false);
+    const int shown = degreesShown(d);
+    say(@"%d degrees are shown, %.0f x %.0f", shown, CGDisplayBounds(d).size.width, CGDisplayBounds(d).size.height);
+    if (shown == degrees) tell(shown);
+    return shown == degrees ? 0 : 1;
+}
+
+static int lock(bool on)
+{
+    CFPreferencesSetAppValue(CFSTR("Locked"), on ? kCFBooleanTrue : kCFBooleanFalse, CFSTR(NAME));
+    if (!CFPreferencesAppSynchronize(CFSTR(NAME))) return 1;
+    notify_post(NAME ".look");
+    puts(on ? "locked" : "unlocked");
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    @autoreleasepool {
+        gLog = os_log_create(NAME, "agent");
+        if (argc == 1) return agent();
+        gLoud = true;
+        gDriver = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kDriver.UTF8String));
+        const char *what = argv[1];
+        if (argc == 2 && !strcmp(what, "status")) return status();
+        if (argc == 3 && !strcmp(what, "turn")) return turnOnce(atoi(argv[2]));
+        if (argc == 2 && (!strcmp(what, "lock") || !strcmp(what, "unlock"))) return lock(what[0] == 'l');
+        fprintf(stderr, "surface-rotation [status | turn DEGREES | lock | unlock]\n");
+        return 2;
+    }
+}

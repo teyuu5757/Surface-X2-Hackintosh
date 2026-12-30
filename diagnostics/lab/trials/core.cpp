@@ -69,7 +69,11 @@ static int light(Bench &b)
         b.kept[3] = way;
         b.tick = [](Bench &b) { auto *h = static_cast<Host *>(b.kept[2]); return h->listening ? h->step() : 0; };
         sensor = new surface8::LightSensor{b.talk.router};
-        sensor->take = [](void *, const surface8::LightSensor::Reading &r) {
+        auto *desk = new surface8::SensorDesk;
+        desk->add(*sensor);
+        desk->open(b.talk.router);
+        sensor->take = [](void *, surface8::SensorStream &s) {
+            const auto r = surface8::LightSensor::work(s);
             if (sensor->readings < 6 || !(sensor->readings % 10)) printf("%8.0f reading %u: %u.%02u lux, %u K, colour %u %u (%u values)\n", now(), sensor->readings, r.centilux / 100, r.centilux % 100, r.kelvin, r.x, r.y, sensor->count);
         };
     }

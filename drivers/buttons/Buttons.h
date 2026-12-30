@@ -108,4 +108,21 @@ static constexpr uint8_t buttonsDescriptorWithPower[] = {
     0x95, 0x05, 0x81, 0x03,
     0xc0};
 constexpr uint8_t buttonsReport(uint8_t held, bool withPower) { return held & (withPower ? 7 : 3); }
+
+// The two volume buttons are on the upper edge in landscape. When the machine is held another way, the one farther right, or higher up, is still the
+// louder one: with the left edge up the upper edge is on the right and its left end on top, so they change places, and upside down, too. As in
+// yzddmr6/onepluspad-2pro-macos (7e6ee045, ErhaiButtons/Buttons.h) a button that is held keeps its meaning, and so does one that joins it.
+struct VolumeSides {
+    static constexpr uint8_t both = LeftButton | RightButton;
+    bool changed = false;
+    uint8_t before = 0;
+    // TURNED: () -> how the picture stands, in degrees clockwise. Only asked when a first button goes down.
+    template<class Turned> uint8_t look(uint8_t held, Turned turned)
+    {
+        const uint8_t now = held & both;
+        if (now && !before) { const unsigned degrees = turned(); changed = degrees == 90 || degrees == 180; }
+        before = now;
+        return changed && now && now != both ? held ^ both : held;
+    }
+};
 } // namespace surface6

@@ -307,7 +307,7 @@ struct Broker {
     // checked.
     unsigned slots=0;
     struct CursorLayer *layer=nullptr;     // the display's, 0 until it has started
-    unsigned state=Cold, missed=0, cpuFrames=0, closing=0, rotated=0, failed=0;
+    unsigned state=Cold, missed=0, cpuFrames=0, closing=0, failed=0;
     unsigned suspended=0, terminating=0;
     // 1: the kernel core of turnip/ starts or runs. 2: it has ended, or did not get there, and does not come back in this session.
     unsigned core=0;
@@ -465,7 +465,7 @@ struct Broker {
         if (trace.data->view.scan) pumpNative();
         return !p.error;
     }
-    // Before the CPU copies a surface itself (a rotated screen, or any frame the GPU did not take): no copy of the GPU's comes
+    // Before the CPU copies a surface itself (any frame the GPU did not take): no copy of the GPU's comes
     // behind it.
     void finishNative() {
         if (!onNative() || !enter(16000)) return;

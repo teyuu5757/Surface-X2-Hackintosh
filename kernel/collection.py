@@ -164,7 +164,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("platform", "HardBoard.h DataFile.h PowerVote.h smmu/AppsStream.h")
         add("drivers/audio", "SurfaceAudio.cpp CacheShare.h SoundEngine.h SoundRing.h AudioAbi.h AdspStart.h AdspLink.h Codec.h Codec.cpp CodecRegisters.h SurfaceReach.h SurfaceReach.c")
         add("drivers/camera", "SurfaceCamera.cpp CameraAbi.h CameraTake.h CameraPath.h CameraBoard.h")
-        add("drivers/sensors", "SensorHost.h SensorFiles.h LightSensor.h")
+        add("drivers/sensors", "SensorHost.h SensorFiles.h SensorStream.h LightSensor.h MotionSensors.h MotionReport.h MotionDevice.h Posture.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomMdt.c QcomMdt.h QcomSmem.c QcomSmem.h QcomSmp2p.c QcomSmp2p.h QcomGlink.c QcomGlink.h "
             "QcomRpmh.c QcomRpmh.h QcomQrtr.c QcomQrtr.h QcomScm.h X1EFastRpcCore.c X1EFastRpcCore.h X1EQrtrProbe.h X1ESensors.h X1EAmbientLight.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-audio", "X1EGpr.c X1EGpr.h X1EAudioReach.c X1EAudioReach.h")
@@ -176,8 +176,8 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/bluetooth", "SurfaceBluetooth.cpp BluetoothIdentity.h Bluetooth.h BluetoothDriver.h BluetoothService.h BluetoothDiscovery.h "
             "X1EBtTty.c X1EBtTty.h X1EBtH4.c X1EBtH4.h")
         add("drivers/display", "SurfacePanel.cpp SurfacePanel.h DisplayStats.h Panel.h PanelDriver.h DisplayMap.h X1EBacklight.h X1EEdpAux.h PanelColor.h X1EDpuPcc.h")
-        add("drivers/sensors", "Rotation.h Sensor.h Motion.h MotionDriver.h X1EAdspSurvey.h")
-        add("drivers/touch", "SurfaceTouch.cpp Touch.h TouchPower.h TouchDriver.h")
+        add("drivers/sensors", "Sensor.h X1EAdspSurvey.h")
+        add("drivers/touch", "SurfaceTouch.cpp Touch.h Gestures.h TouchPower.h TouchDriver.h")
         add("drivers/touch/i2c-hid", "include/IOKit/hid/IOHIDPrivateKeys.h geni-i2c.c geni-i2c.h "
             "hid-rdesc.c hid-rdesc.h i2c-hid.c i2c-hid.h touch-native.h")
         add("drivers/wifi", "SurfaceRadio.cpp Radio.h WifiBoot.h WifiRange.h WifiBoard.h WifiSmmu.h WifiPrivate.h WifiMhi.h MhiPort.h "

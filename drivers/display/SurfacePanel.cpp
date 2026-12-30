@@ -9,7 +9,7 @@
 #include "../../platform/Platform.h"
 
 namespace surface6 {
-static unsigned wanted, shown, ending;
+static unsigned ending;
 static PanelColor colours;
 static uint64_t given[3][3];
 static unsigned giving, tinted, outs, strange;     // strange: matrices that were not taken
@@ -30,19 +30,13 @@ bool SurfacePanel::probe()
 static void requests(void *arg, wait_result_t)
 {
     auto *b = static_cast<X1EBacklight *>(arg);
-    unsigned level = 0, told = 0;
+    unsigned level = 0;
     uint64_t screen = 0;
     while (!__atomic_load_n(&ending, __ATOMIC_ACQUIRE)) {
         const unsigned pct = unsigned(numberResource("SurfaceEdgeLevel"));
         if (pct >= 15 && pct <= 90 && pct != level) {
             const uint64_t q = (uint64_t(pct) * x1e_bl::kMaxNitsDefault << 16) / 100;
             if (b->requestNits(q, X1EBacklight::kSourceNits) == kIOReturnSuccess) level = pct;
-        }
-        __atomic_store_n(&wanted, unsigned(numberResource("SurfaceRotationRequest")), __ATOMIC_RELEASE);
-        const unsigned now = __atomic_load_n(&shown, __ATOMIC_ACQUIRE);
-        if (now != told) {
-            auto *r = IOService::getResourceService();
-            if (r && r->setProperty("SurfaceRotationApplied", now, 32)) told = now;
         }
         // For the journal: matrices given and shown, how often the panel was put out, its faults, and matrices that were not taken.
         const auto part = [](unsigned v, unsigned at) { return uint64_t(v > 4095 ? 4095 : v) << at; };
@@ -141,7 +135,4 @@ void SurfacePanel::coloured(unsigned now, bool refused) { __atomic_store_n(&tint
 bool SurfacePanel::follows() { return oled.follows(); }
 bool SurfacePanel::follow(bool on) { return oled.follow(on); }
 unsigned SurfacePanel::sink() { return oled.sink(); }
-
-unsigned SurfacePanel::turns() { return __atomic_load_n(&wanted, __ATOMIC_ACQUIRE); }
-void SurfacePanel::turned(unsigned now) { __atomic_store_n(&shown, now, __ATOMIC_RELEASE); }
 } // namespace surface6

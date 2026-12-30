@@ -59,7 +59,15 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - 开机时间也来自 SAM。内核每次都从一个固定日期开始计时，`Sam.h` 里的 `Calendar` 在开机约五秒时读一次 SAM 的时钟（UTC，关机时也走）并设好系统时间。只读不写；已经由网络或用户设过的时间不会改。
 - `diagnostics/power_report.py` 翻译供电芯片的日志。
 - `drivers/audio/` 是声音：`SurfaceAudio.cpp` 是内核驱动，`AdspStart.h`、`AdspLink.h` 启动音频处理器并与它通信，`SoundEngine.h` 是播放和录音，`Codec.cpp` 是功放和麦克风，`hal/` 是系统的音频插件。
-- `drivers/sensors/SensorHost.h`、`SensorFiles.h`、`LightSensor.h` 通过音频处理器读环境光。`pack.py` 打包传感器文件。
+- `drivers/sensors/` 通过音频处理器读传感器。`SensorHost.h` 和 `SensorFiles.h` 提供它要的配置文件，`pack.py` 打包这些文件，`SensorStream.h` 负责找到一个传感器并要数据：
+  - `LightSensor.h` 是环境光和颜色。
+  - `MotionSensors.h` 是加速度计、陀螺仪、磁力计、重力和朝向。加速度计一直低速运行；其他几个开机时各试一次并把结果写进日志，之后只在有程序读取时才打开。
+  - `MotionReport.h` 和 `MotionDevice.h` 把它们作为一个标准的 HID 传感器设备交给系统。macOS 没有给 Mac 应用读取这些传感器的专用接口，能读 HID 传感器的程序可以用。`diagnostics/motion.c` 显示实时数值。
+- 自动旋转分三步。`drivers/sensors/Posture.h` 判断屏幕哪条边朝上，`userspace/rotation/` 里的后台程序请 WindowServer 旋转画面，再把当前角度告诉驱动。
+  - 旋转后的画面和触摸位置由 WindowServer 处理，所以触摸驱动始终报告面板自己的坐标。
+  - 画面倒过来时左右声道对调；音量键始终是靠右或靠上的那个加大音量。
+  - 手动旋转过的画面会保持，直到换一个方向拿。`surface-rotation lock` 锁定，`unlock` 解锁，`status` 查看状态，`turn 90` 手动旋转。
+  - `drivers/touch/Gestures.h` 是两个单指手势：沿画面右边缘滑动调亮度，在左上角按住 3 到 8 秒后松开转 90 度。
 - `drivers/camera/` 是摄像头：`SurfaceCamera.cpp` 是内核驱动，`CameraBoard.h` 管供电、指示灯和控制总线，`CameraPath.h` 接收图像，`CameraTake.h` 连续取帧和曝光，`SurfaceISP.c` 处理图像，`cmio/` 是给 App 用的扩展。`module.py` 从机主的微软驱动包里读出摄像头设置。
 - `platform/HardBoard.h` 是这两个驱动共用的硬件接口，`platform/DataFile.h` 读取固件文件。它们沿用国光 eaa3489 的协议和顺序，各文件开头写明出处和 X2 的不同。
 - `diagnostics/SurfaceLab.cpp` 和 `diagnostics/lab/` 只供开发：让程序通过网络逐步试硬件。只有 27.3-0.1.9 的内核里有它，之后的内核都没有，有测试检查。

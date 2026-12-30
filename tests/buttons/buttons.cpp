@@ -124,6 +124,23 @@ int main()
         Buttons dead;
         assert(play({{0, 7, false}, {3000, 7}}, 5000, dead).empty());       // no answer is no release
     }
+    // Held another way: the button farther right or higher up is the louder one. A button that is held keeps its meaning.
+    {
+        VolumeSides sides;
+        unsigned degrees = 0, looks = 0;
+        const auto turned = [&] { ++looks; return degrees; };
+        for (degrees = 0; degrees < 360; degrees += 90) {
+            const bool other = degrees == 90 || degrees == 180;
+            assert(sides.look(LeftButton, turned) == (other ? RightButton : LeftButton) && sides.look(LeftButton | PowerButton, turned) == ((other ? RightButton : LeftButton) | PowerButton));
+            assert(sides.look(VolumeSides::both, turned) == VolumeSides::both && !sides.look(0, turned) && sides.look(RightButton, turned) == (other ? LeftButton : RightButton) && sides.look(PowerButton, turned) == PowerButton);
+        }
+        assert(looks == 8);
+        degrees = 180;
+        assert(sides.look(LeftButton, turned) == RightButton);
+        degrees = 0;
+        assert(sides.look(LeftButton, turned) == RightButton && sides.look(VolumeSides::both, turned) == VolumeSides::both && sides.look(RightButton, turned) == LeftButton);
+        assert(!sides.look(0, turned) && sides.look(RightButton, turned) == RightButton && looks == 10);
+    }
     // What the system gets: never the power button while it is not given.
     assert(!powerButtonGiven);
     for (unsigned h = 0; h < 8; ++h) assert(buttonsReport(uint8_t(h), false) == (h & 3) && buttonsReport(uint8_t(h), true) == h);

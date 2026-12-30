@@ -2,12 +2,11 @@
 #include "../../drivers/display/Panel.h"
 #include "../../drivers/touch/Touch.h"
 #include "../../drivers/touch/TouchPower.h"
-#include "../../drivers/sensors/Rotation.h"
+#include "../../drivers/touch/Gestures.h"
 #include "../../drivers/touch/i2c-hid/touch-native.h"
 #include "../../drivers/wifi/Radio.h"
 #include "../../drivers/bluetooth/Bluetooth.h"
 #include "../../drivers/sensors/Sensor.h"
-#include "../../drivers/sensors/Motion.h"
 #define M6_TABLET 1
 #include "../../drivers/display/SurfaceScanout.h"
 #include <cassert>
@@ -154,41 +153,6 @@ static void surfaceContact()
     assert(edge.feed(true,32600,32767,pct) && pct==15);
     assert(edge.feed(false,0,0,pct) && !pct);
 }
-static void motion()
-{
-    const uint8_t d[]={5,32,9,0x73,0xa1,1,0x85,2,0x16,0,0x80,0x26,255,127,0x75,16,0x95,3,
-                       10,0x53,4,10,0x54,4,10,0x55,4,0x81,2,0xc0};
-    Acceleration accel{};
-    for (unsigned i=0;i<sizeof(d);++i) assert(!accel.parse(d,i));
-    assert(accel.parse(d,sizeof(d)) && accel.bytes==7);
-    auto turn=[&](int x,int y,int z) {
-        uint8_t r[]={2,uint8_t(x),uint8_t(x>>8),uint8_t(y),uint8_t(y>>8),uint8_t(z),uint8_t(z>>8)};
-        assert(accel.orientation(r,6)==4);
-        return accel.orientation(r,7);
-    };
-    assert(turn(0,100,0)==0 && turn(100,0,0)==1 && turn(0,-100,0)==2 && turn(-100,0,0)==3);
-    assert(turn(0,0,100)==4 && turn(10,11,3)==4 && turn(0,0,0)==4 && turn(32767,0,0)==4);
-    std::vector<uint8_t> gravity(d,d+sizeof(d));
-    gravity[3]=0x7b;
-    assert(accel.parse(gravity.data(),gravity.size()) && accel.kind==2 && turn(100,0,0)==1);
-    const uint8_t orientation[]={5,32,9,1,0xa1,1,9,0x8f,0xa1,0,0x85,5,0x15,1,0x25,6,
-        0x75,8,0x95,1,10,0x89,4,0xa1,2,0x1a,0xf0,8,0x2a,0xf5,8,0x81,0,0xc0,0xc0,0xc0};
-    for (unsigned n=0;n<sizeof(orientation);++n) assert(!accel.parse(orientation,n));
-    assert(accel.parse(orientation,sizeof(orientation)) && accel.kind==3 && accel.id==5);
-    for (unsigned i=0;i<256;++i) {
-        uint8_t data[]={5,uint8_t(i)};
-        assert(accel.orientation(data,2)==(i && i<5 ? i-1 : 4));
-        data[0]=4;
-        assert(accel.orientation(data,2)==4);
-    }
-    Attitude a{};
-    for (unsigned t=0;t<4;++t) {
-        for (int i=0;i<3;++i) assert(!a.observe(t));
-        assert(!a.observe(4));
-        for (int i=0;i<4;++i) assert(!a.observe(t));
-        assert(a.observe(t) && !a.observe(t));
-    }
-}
 static void digitizer()
 {
     const uint8_t d[] = {5,13,9,4,0xa1,1, 0x85,5,9,0x22,0xa1,2,9,0x42,0x15,0,0x25,1,
@@ -215,20 +179,21 @@ static void digitizer()
             if (f.parse(altered,sizeof(altered))) f.point(r,sizeof(r),down,x,y);
         }
     }
-    Rotation g{};
-    assert(g.gesture(true,0,0,0)==Rotation::Ignore && g.gesture(false,0,0,9)==Rotation::Ignore);
-    assert(g.gesture(true,2000,0,0)==Rotation::Pointer && g.gesture(false,0,0,2)==Rotation::Pointer);
+    CornerHold g{};
+    assert(g.gesture(true,0,0,0)==CornerHold::Ignore && g.gesture(false,0,0,9)==CornerHold::Ignore);
+    assert(g.gesture(true,2000,0,0)==CornerHold::Pointer && g.gesture(false,0,0,2)==CornerHold::Pointer);
     for (unsigned t = 1; t <= 4; ++t) {
-        assert(g.gesture(true,100,100,100)==Rotation::Ignore);
-        assert(g.gesture(false,0,0,4000100)==Rotation::Rotate && g.turn == t%4);
+        assert(g.gesture(true,100,100,100)==CornerHold::Ignore);
+        assert(g.gesture(false,0,0,4000100)==CornerHold::Turn);
     }
-    x = 0; y = 1;
-    assert(!Rotation::inverse(1,x,y));
-    x = 7282; y = 32767;
-    assert(Rotation::inverse(1,x,y) && x == 32767 && y == 32767);
-    assert(Rotation::inverse(2,x,y) && !x && !y);
-    x = 25485;
-    assert(Rotation::inverse(3,x,y) && x == 32767 && y == 32767);
+    // The corners of the panel in a turned picture. By a quarter clockwise the panel's lower left corner is the picture's upper left one.
+    const unsigned most = 32767, corners[4][4][2] = {{{0,0},{most,0},{most,most},{0,most}}, {{most,0},{most,most},{0,most},{0,0}},
+                                                     {{most,most},{0,most},{0,0},{most,0}}, {{0,most},{0,0},{most,0},{most,most}}};
+    for (unsigned t = 0; t < 4; ++t) for (unsigned c = 0; c < 4; ++c) {
+        x = corners[0][c][0]; y = corners[0][c][1];
+        Gestures::place(t, x, y);
+        assert(x == corners[t][c][0] && y == corners[t][c][1]);
+    }
 }
 
 // 27.3-0.0.8: a panel as the Surface's (its report: 61 bytes, X at bit 24 and Y at bit 56 of a finger's place, the number of
@@ -307,6 +272,12 @@ static void fingers()
     assert(g.take(1,100,100,1000,pct)==Gestures::Kept && g.take(0,0,0,4001000,pct)==Gestures::Turn);
     assert(g.take(1,100,100,5000000,pct)==Gestures::Kept && g.take(1,2000,100,5000001,pct)==Gestures::System && g.take(0,0,0,5000002,pct)==Gestures::System);
     assert(g.take(2,100,100,6000000,pct)==Gestures::System && g.take(0,0,0,6000001,pct)==Gestures::System);
+    // Turned by a quarter: the picture's right edge is the panel's upper one, its top the panel's left end. It counts as it was when the finger came.
+    assert(g.take(1,16000,10,7000000,pct,1)==Gestures::Kept && g.take(1,0,200,7000001,pct,1)==Gestures::Bright && pct==90);
+    assert(g.take(1,32767,200,7000002,pct,0)==Gestures::Bright && pct==15 && g.take(0,0,0,7000003,pct,0)==Gestures::Kept);
+    assert(g.take(1,100,32700,8000000,pct,1)==Gestures::Kept && g.take(0,0,0,12000000,pct,1)==Gestures::Turn);
+    assert(g.take(1,32760,16000,13000000,pct,2)==Gestures::System && g.take(0,0,0,13000001,pct,2)==Gestures::System);
+    assert(g.take(1,10,16000,14000000,pct,2)==Gestures::Kept && g.take(0,0,0,14000001,pct,2)==Gestures::Kept);
 }
 
 static void scanout()
@@ -318,23 +289,18 @@ static void scanout()
     s.width=w; s.height=h; s.row=w*4;
     s.output=reinterpret_cast<uint8_t *>(&target[1]);
     s.desktop=reinterpret_cast<uint8_t *>(desktop.data());
-    assert(!s.rotate(1)); s.ready=true;
-    assert(!s.rotate(4));
+    s.ready=true;
     uint8_t cursor[] = {1,2,3,255};
     s.cursor=cursor; s.cw=s.ch=1;
-    for (unsigned t = 1; t <= 4; ++t) {
-        assert(s.rotate(t%4));
-        unsigned i = t==1 ? 2079 : t==2 ? w*h-1 : t==3 ? w*(h-1)+800 : 0;
-        assert(target[1+i]==0xff030201);
-        s.moveCursor(-1,-1,false);
-        assert(target[1+i]==1);
-        if (t%2) {
-            assert(!target[1] && !target[w*h]);
-            assert(target[801]!=0 && target[2080]!=0);
-        }
-        s.moveCursor(0,0,true);
-        assert(target.front()==0xaabbccdd && target.back()==0xaabbccdd);
-    }
+    s.goOut();
+    assert(!target[1] && !target[w*h] && target.front()==0xaabbccdd && target.back()==0xaabbccdd);
+    s.comeBack();
+    s.moveCursor(0,0,true);
+    assert(target[1]==0xff030201 && target[2]==2);
+    s.moveCursor(-1,-1,false);
+    assert(target[1]==1);
+    s.moveCursor(0,0,true);
+    assert(target.front()==0xaabbccdd && target.back()==0xaabbccdd);
     s.moveCursor(0,0,false);
     assert(!memcmp(&target[1],desktop.data(),desktop.size()*4));
 }
@@ -580,5 +546,5 @@ static void receive()
 int main()
 {
     receive();
-    panel(); power(); digitizer();fingers(); surfaceContact(); scanout(); radios(); shared(); motion();
+    panel(); power(); digitizer();fingers(); surfaceContact(); scanout(); radios(); shared();
 }

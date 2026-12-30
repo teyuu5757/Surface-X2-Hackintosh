@@ -21,6 +21,8 @@
                                               empty: the kernel ends the system by itself, as with an empty battery (platform/EndNow.h), while a
                                               program still writes; then the file system has to be clean.
                                               Works on a copy of the disk with the present start files
+  run_internal.py turn WORK                   the picture turned to each side by WindowServer, asked by our program (userspace/rotation), on a copy of
+                                              the disk. WORK/turn-*.ppm are the pictures, to be looked at
 
 "Windows" is a small program in the places where Windows has its boot manager. kernel, loader: scripts/release/virt.sh."""
 import argparse
@@ -693,9 +695,69 @@ while :; do date >>/{MARK}.txt; done
     print(f"PASS {how}", flush=True)
 
 
+class Turned(Desktop):
+    """Every picture that differs from the one before is kept."""
+    def observe(self, request, monitor, read, log, symbols, deadline, sample):
+        last, begin, shots = [b""], time.monotonic(), self.work
+
+        def asked(what, **more):
+            answer = request(what, **more)
+            if what == "screendump":
+                now = Path(more["filename"]).read_bytes()
+                if now != last[0]:
+                    last[0] = now
+                    (shots / f"turn-{time.monotonic() - begin:04.0f}.ppm").write_bytes(now)
+            return answer
+        return super().observe(asked, monitor, read, log, symbols, deadline, sample)
+
+
+def turn(work):
+    facts, disk = json.loads((work / "facts.json").read_text()), work / "turn"
+    shutil.rmtree(disk, ignore_errors=True)
+    disk.mkdir(mode=0o700)
+    program, folder, said = "usr/local/libexec/surface-rotation", "Library/LaunchAgents", "Users/Shared/surface-turned.txt"
+    try:
+        sp.run([sys.executable, "-B", ROOT / "userspace/rotation/build.py", disk / "built"], check=True)
+        sp.run(["/bin/cp", "-c", work / "nvme.img", disk], check=True)
+        shutil.copyfile(FIRMWARE / "edk2-aarch64-vars.fd", disk / "vars.fd")
+        boot_part(disk / "nvme.img", *facts["ours"][0])
+        job = plistlib.loads((disk / "built/org.surfacedarwin.rotation.plist").read_bytes())
+        # As the agent is started, but it turns once to each side. The login window comes before the desktop and is quick; a turn of the whole desktop
+        # takes minutes here, where the processor draws everything (it was looked at once, on 2026-12-30), and is what happens when the login comes in between.
+        job["ProgramArguments"] = ["/bin/sh", "-c", f"""for a in 270 90 180 0; do /{program} turn $a
+until /{program} status | grep "^screen  *$a degrees"; do sleep 2; done; sleep 22; done; echo end"""]
+        job["StandardOutPath"] = job["StandardErrorPath"] = f"/{said}"
+        job["KeepAlive"] = False
+        with data_volume(disk / "nvme.img") as data:
+            for name in (program, folder):
+                (data / name).parent.mkdir(parents=True, exist_ok=True)
+            (data / folder).mkdir(exist_ok=True)
+            shutil.copyfile(disk / "built/surface-rotation", data / program)
+            (data / folder / "org.surfacedarwin.rotation.plist").write_bytes(plistlib.dumps(job))
+            # launchd takes only what belongs to root, and nobody but the running system can make it so.
+            service(data, f"""touch /{said}; chmod 666 /{said}
+chown root:wheel /{program} /{folder} /{folder}/org.surfacedarwin.rotation.plist; chmod 755 /{program}; chmod 644 /{folder}/org.surfacedarwin.rotation.plist
+until grep -q "^end" /{said}; do sleep 5; done
+sync; /sbin/shutdown -h now""")
+        with emptied(disk / "nvme.img", 2048):
+            whole_system(disk, "turn", False, Turned(disk, "turn", 0, off=True), 3600)
+        with data_volume(disk / "nvme.img", "readOnly") as data:
+            text = (data / said).read_text()
+        print(text, flush=True)
+        for angle, size in ((90, "600 x 800"), (180, "800 x 600"), (270, "600 x 800"), (0, "800 x 600")):
+            assert re.search(rf"^screen +{angle} degrees, {size}, can be turned$", text, re.M), f"not turned to {angle}"
+    finally:
+        for f in (*disk.glob("turn-*.ppm"), *disk.glob("turn*.log")):
+            shutil.copyfile(f, work / f.name)
+        with contextlib.suppress(Exception), data_volume(disk / "nvme.img", "readOnly") as data:
+            print("said:", (data / said).read_text(), flush=True)
+        shutil.rmtree(disk, ignore_errors=True)
+    print("PASS turned to each side", flush=True)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("prepare", "installed", "install", "files", "menus", "boot", "off"))
+    ap.add_argument("what", choices=("prepare", "installed", "install", "files", "menus", "boot", "off", "turn"))
     ap.add_argument("work", type=Path)
     ap.add_argument("rest", nargs="*")
     options = ap.parse_args()
@@ -710,4 +772,4 @@ if __name__ == "__main__":
     elif options.what == "files":
         files(options.work, *map(Path, options.rest))
     else:
-        {"install": install, "menus": menus, "boot": boot}[options.what](options.work)
+        {"install": install, "menus": menus, "boot": boot, "turn": turn}[options.what](options.work)

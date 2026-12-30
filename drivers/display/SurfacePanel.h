@@ -29,8 +29,5 @@ struct SurfacePanel {
     static bool follows();
     static bool follow(bool on);
     static unsigned sink();
-    // The turn of the picture that was asked for, and the one that is shown.
-    static unsigned turns();
-    static void turned(unsigned now);
 };
 } // namespace surface6

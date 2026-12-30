@@ -746,10 +746,6 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
         }
     }
 #endif
-    if (self->ticks % 12 == 0 && self->scan.ready && !self->pumping) {
-        const unsigned turns = surface6::SurfacePanel::turns();
-        if (turns != self->scan.turns && self->scan.rotate(turns)) surface6::SurfacePanel::turned(self->scan.turns);
-    }
 #endif
 #ifdef SURFACE_M7
     if (self->transfers.nativePending() || (self->scan.ready && self->scan.pointerWaits())) turn(self, self->flipTimer);
@@ -924,7 +920,7 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
         }
     }
 #ifdef SURFACE_M7
-    bool mainReady = desktop && main.open(desktop, scan.width, scan.height, transfers.nativeReady() && !scan.turns);
+    bool mainReady = desktop && main.open(desktop, scan.width, scan.height, transfers.nativeReady());
 #else
     const bool mainReady = desktop && main.open(desktop, scan.width, scan.height);
 #endif

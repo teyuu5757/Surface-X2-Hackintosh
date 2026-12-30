@@ -51,7 +51,8 @@ class Buttons(unittest.TestCase):
         # 27.3-0.2.2 took a pin that moved by itself for a button, and the volume went up without end. What the system gets comes from the three
         # fixed places alone, and no other pin is read.
         self.assertEqual(driver.count("device->show("), 1)
-        self.assertIn("buttonsReport(buttons.look(pages.pressed(state[0], state[1], state[2]), !bad, now)", driver)
+        self.assertIn("held = buttons.look(pages.pressed(state[0], state[1], state[2]), !bad, now);", driver)
+        self.assertIn("report = surface6::buttonsReport(sides.look(held, ", driver)
         self.assertNotIn("readChannel", driver)
 
 
