@@ -223,6 +223,9 @@ void SurfaceJournal::status()
     journal.line("Surface M61 panel stage=%u clocks=%x caps=%x mode=%x level=%u maximum=%u writes=%u intr=%x\n",
         unsigned(a & 255), unsigned(b & 255), unsigned((b >> 8) & 65535), unsigned((b >> 24) & 255),
         unsigned((a >> 8) & 65535), unsigned((a >> 24) & 65535), unsigned(a >> 40), unsigned(b >> 32));
+    const uint64_t s = surface6::numberResource("SurfacePanelScreen");
+    journal.line("Surface M61 screen given=%u shown=%u refused=%u outs=%u faults=%u strange=%u\n", unsigned(s & 4095), unsigned(s >> 12 & 4095),
+                 unsigned(s >> 24 & 1), unsigned(s >> 28 & 4095), unsigned(s >> 40 & 4095), unsigned(s >> 52 & 4095));
     // rc32: from the backlight itself. The display's driver copied it once in a second.
     auto *match = serviceMatching("X1EBacklight");
     auto *backlight = match ? copyMatchingService(match) : nullptr;

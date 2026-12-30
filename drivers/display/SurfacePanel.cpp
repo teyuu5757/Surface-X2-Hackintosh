@@ -10,6 +10,9 @@
 
 namespace surface6 {
 static unsigned wanted, shown, ending;
+static PanelColor colours;
+static uint64_t given[3][3];
+static unsigned giving, tinted, outs, strange;     // strange: matrices that were not taken
 
 bool SurfacePanel::probe()
 {
@@ -25,6 +28,7 @@ static void requests(void *arg, wait_result_t)
 {
     auto *b = static_cast<X1EBacklight *>(arg);
     unsigned level = 0, told = 0;
+    uint64_t screen = 0;
     while (!__atomic_load_n(&ending, __ATOMIC_ACQUIRE)) {
         const unsigned pct = unsigned(numberResource("SurfaceEdgeLevel"));
         if (pct >= 15 && pct <= 90 && pct != level) {
@@ -36,6 +40,15 @@ static void requests(void *arg, wait_result_t)
         if (now != told) {
             auto *r = IOService::getResourceService();
             if (r && r->setProperty("SurfaceRotationApplied", now, 32)) told = now;
+        }
+        // For the journal: matrices given and shown, how often the panel was put out, its faults, and matrices that were not taken.
+        const auto part = [](unsigned v, unsigned at) { return uint64_t(v > 4095 ? 4095 : v) << at; };
+        const uint64_t state = part(__atomic_load_n(&colours.serial, __ATOMIC_RELAXED) / 2, 0) | part(__atomic_load_n(&tinted, __ATOMIC_RELAXED) / 2, 12) |
+            uint64_t(__atomic_load_n(&tinted, __ATOMIC_RELAXED) & 1) << 24 | part(__atomic_load_n(&outs, __ATOMIC_RELAXED), 28) |
+            part(oled.panel.faults, 40) | part(__atomic_load_n(&strange, __ATOMIC_RELAXED), 52);
+        if (state != screen) {
+            auto *r = IOService::getResourceService();
+            if (r && r->setProperty("SurfacePanelScreen", state, 64)) screen = state;
         }
         IOSleep(100);
     }
@@ -89,6 +102,38 @@ void SurfacePanel::set(uint64_t nits)
     auto *b = nits ? __atomic_load_n(&oled.control, __ATOMIC_ACQUIRE) : nullptr;
     if (b) b->requestNits(nits, X1EBacklight::kSourceSwap);
 }
+
+void SurfacePanel::power(bool on)
+{
+    auto *b = __atomic_load_n(&oled.control, __ATOMIC_ACQUIRE);
+    if (!b) return;
+    if (!on) __atomic_fetch_add(&outs, 1u, __ATOMIC_RELAXED);
+    b->power(on);
+}
+
+IOReturn SurfacePanel::matrix(unsigned where, const uint64_t (*m)[3][3])
+{
+    if (!m) return kIOReturnBadArgument;
+    // The other places belong to parts of Apple's display hardware that are not here. As upstream, they are accepted.
+    if (where != PanelColor::where) return kIOReturnSuccess;
+    while (__atomic_exchange_n(&giving, 1u, __ATOMIC_ACQUIRE)) IODelay(1);
+    const bool taken = colours.take(*m);
+    if (taken) __builtin_memcpy(given, *m, sizeof(given));
+    __atomic_store_n(&giving, 0u, __ATOMIC_RELEASE);
+    if (!taken) __atomic_fetch_add(&strange, 1u, __ATOMIC_RELAXED);
+    return kIOReturnSuccess;
+}
+IOReturn SurfacePanel::matrix(unsigned, uint64_t (*m)[3][3])
+{
+    if (!m) return kIOReturnBadArgument;
+    while (__atomic_exchange_n(&giving, 1u, __ATOMIC_ACQUIRE)) IODelay(1);
+    if (__atomic_load_n(&colours.serial, __ATOMIC_RELAXED)) __builtin_memcpy(*m, given, sizeof(given));
+    else for (unsigned i = 0; i < 9; ++i) (*m)[i / 3][i % 3] = i % 4 ? 0 : 1ull << 32;
+    __atomic_store_n(&giving, 0u, __ATOMIC_RELEASE);
+    return kIOReturnSuccess;
+}
+const PanelColor *SurfacePanel::colour() { return &colours; }
+void SurfacePanel::coloured(unsigned now, bool refused) { __atomic_store_n(&tinted, now | unsigned(refused), __ATOMIC_RELAXED); }
 
 unsigned SurfacePanel::turns() { return __atomic_load_n(&wanted, __ATOMIC_ACQUIRE); }
 void SurfacePanel::turned(unsigned now) { __atomic_store_n(&shown, now, __ATOMIC_RELEASE); }

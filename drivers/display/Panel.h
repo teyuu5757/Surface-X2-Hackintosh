@@ -9,6 +9,7 @@ enum PanelStage : unsigned {
 struct Panel {
     unsigned stage = NoPanel, bytes = 0, maxRaw = 0, level = 0, writes = 0;
     unsigned caps = 0, mode = 0, depth = 0;
+    unsigned good = Ready, faults = 0;       // the stage without a fault, and how many there were
     bool accept(const uint8_t *cap, const uint8_t *cfg)
     {
         stage = Caps;
@@ -29,22 +30,28 @@ struct Panel {
         return true;
     }
     unsigned decode(const uint8_t *b) const { return bytes == 2 ? (unsigned(b[0]) << 8) | b[1] : b[0]; }
+    // TARGET: 0 puts the panel out, 20 and more are levels. Whatever goes wrong counts for this time alone: the next request looks at the panel
+    // anew. Until 27.3-0.1.9 one answer that was not as expected ended all changes until the next start.
     template<class Bus> bool change(Bus &bus, unsigned target)
     {
-        if ((stage != Ready && stage != Published) || target < 20 || target > maxRaw) return false;
-        if (target == level) return true;
+        if ((stage != Ready && stage != Published && stage != Verify) || (target && target < 20) || target > maxRaw) return false;
+        if (stage != Verify) {
+            if (target == level) return true;
+            good = stage;
+        }
+        stage = Verify;
         uint8_t read[3]{};
-        if (!bus.read(0x721, read, bytes + 1) || read[0] != mode || decode(read + 1) != level) {
-            stage = Verify;
-            return false;
+        // Another mode of control is not ours to change.
+        if (!bus.read(0x721, read, bytes + 1) || read[0] != mode) { ++faults; return false; }
+        level = decode(read + 1);           // whoever has set it
+        if (level != target) {
+            uint8_t b[2] = {uint8_t(bytes == 2 ? target >> 8 : target), uint8_t(target)};
+            if (!bus.writeLevel(b, bytes) || !bus.read(0x722, read, bytes)) { ++faults; return false; }
+            level = decode(read);
+            if (level != target) { ++faults; return false; }
+            ++writes;
         }
-        uint8_t b[2] = {uint8_t(bytes == 2 ? target >> 8 : target), uint8_t(target)};
-        if (!bus.writeLevel(b, bytes) || !bus.read(0x722, read, bytes) || decode(read) != target) {
-            stage = Verify;
-            return false;
-        }
-        ++writes;
-        level = target;
+        stage = good;
         return true;
     }
 };

@@ -20,6 +20,7 @@ struct DisplayMap {
         {dpu + 0x15000, 0x1000},                            // CTL0
         {dpu + 0x44000, 0x400}, {dpu + 0x45000, 0x400},     // LM0, LM1
         {dpu + 0x39000, 0x400},                             // INTF5
+        {dpu + 0x54000, 0x1800}, {dpu + 0x56000, 0x1800},   // DSPP0, DSPP1
         {dispcc, 0x20000},
         // DisplayPort 3. The link is at +0x1000; X1E has it at +0x400.
         {dp3, 0x200}, {dp3 + 0x200, 0x200}, {dp3 + 0x1000, 0xc00},

@@ -125,6 +125,7 @@ FIELDS = {
     "sensor": "stage items",
     "qca": "ver bidresult rom patch bid",
     "panel": "stage clocks caps mode level maximum writes intr",
+    "screen": "given shown refused outs faults strange",
     "touchpower": "known before raised",
     "touch": "stage clocks fw cfg scl pads gpio result state failure dlen maxin reports errors nacks",
     "input": "contacts lifts sent refused lost zones turns target applied",
@@ -720,6 +721,9 @@ def decode(message):
                 return None
             row["celsius"] = row["decic"] / 10
         elif row["decic"]:
+            return None
+    elif tag == "screen":
+        if max(row.values()) > 4095 or row["refused"] > 1 or row["shown"] > row["given"]:
             return None
     elif tag == "panel":
         if row["stage"] >= len(PANEL) or row["clocks"] > 15 or row["maximum"] > 65535:

@@ -57,6 +57,9 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `drivers/cpu/` 是 CPU 调频：驱动和自检（`SurfaceCPU.cpp`）、按负载选档位（`CpuScale.h`）、与电源处理器通信的协议（`Scmi.h`）。
 - `platform/Shared.h` 存放供调频使用的画面计数和供电状态，`platform/Tsens.h` 读取芯片的温度探头。
 - `drivers/display/SurfacePanel.cpp` 处理面板亮度和触控驱动的请求，与同一扩展里的显示驱动分开。
+  - 亮度：`Panel.h` 写面板并读回核对，`X1EBacklight.h` 是交给系统的亮度服务，也负责熄屏和重新点亮。点亮失败会一直重试。
+  - 熄屏：`SurfaceScanout.h` 先把画面变黑并保留桌面，再把亮度降到 0；唤醒时先还原画面再点亮。
+  - 颜色：`SurfaceDisplay.cpp` 报告面板自己的色域。`PanelColor.h` 接收夜览的调色矩阵，`X1EDpuPcc.h`（上游）换算，`DisplayEngine.h` 的 `tint` 写进显示硬件。没有开夜览就不碰这部分硬件。
 
 ## 上游代码
 

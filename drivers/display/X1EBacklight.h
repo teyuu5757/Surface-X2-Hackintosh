@@ -15,6 +15,9 @@
  *   - IOMobileFramebuffer::set_brightness_gated (parameter 1)
  *   - setProperties({"brightness-nits": Q16.16}) and setProperties({"brightness": 0..65536})
  * Coalesces hardware writes on its own IOWorkLoop (<= 30 Hz) to x1eEdpSetRaw() (11-bit DPCD 0x722/0x723).
+ *
+ * Changed for the Surface Pro 12th Edition (Samsung ATNA30DW05-0, SDC423A): 600 nits over the whole picture by its EDID, power(), which
+ * puts the panel out and on from the same thread as every other level, and another try for a level that did not arrive.
  */
 #pragma once
 
@@ -35,9 +38,11 @@ namespace x1e_bl {
 static constexpr uint32_t kSliderMax      = 65536u;
 static constexpr uint32_t kMinNitsDefault = 5u;
 static constexpr uint32_t kMidNitsDefault = 140u;
-static constexpr uint32_t kMaxNitsDefault = 500u;
+static constexpr uint32_t kMaxNitsDefault = 600u;
 static constexpr uint32_t kRawFloor       = 20u;     // ~1% of 2047 (~5 nits on OLED)
 static constexpr uint32_t kMinIntervalMs  = 33u;     // <= ~30 DPCD AUX writes/sec
+static constexpr uint32_t kRetryMs        = 200u;    // after a level that did not arrive
+static constexpr uint32_t kRetries        = 3u;      // but without end for the one that lights the panel again
 
 static constexpr size_t   kSwapRecordSize        = 0x6e0u;
 static constexpr size_t   kSwapBrightnessPresent = 0x354u;
@@ -137,7 +142,7 @@ static inline bool putDict(OSDictionary *d, const char *k, OSDictionary *sub)
 class X1EBacklight : public IOService {
     OSDeclareDefaultStructors(X1EBacklight)
 public:
-    enum Source : uint32_t { kSourceNits = 0, kSourceSlider, kSourceIOMFB, kSourceSwap, kSources };
+    enum Source : uint32_t { kSourceNits = 0, kSourceSlider, kSourceIOMFB, kSourceSwap, kSourcePower, kSources };
 
     static X1EBacklight *create(IOService *display)
     {
@@ -244,7 +249,7 @@ public:
     IOReturn requestNits(uint64_t nitsQ16, Source source)
     {
         uint32_t level = (nitsQ16 == 0)
-            ? 0u
+            ? (fDisplayOff ? 0u : fFloor)    // only power() puts the panel out
             : x1e_bl::nitsQ16ToLevel(nitsQ16 < fMinQ16 ? fMinQ16 : nitsQ16, fMaxNits, fFloor, fMaxRaw);
         IOLockLock(fLock);
         if (fStopped) {
@@ -267,6 +272,7 @@ public:
         }
         if (fPending) fCoalesced++;
         fPending = true;
+        fTries = 0;
         fPendingLevel = level;
         fPendingNits = nitsQ16;
         fPendingSource = source;
@@ -280,6 +286,31 @@ public:
             fTimer->wakeAtTime((last && last + interval > now) ? (last + interval) : now);
         }
         return kIOReturnSuccess;
+    }
+
+    // The system puts the display out or on. Out is level 0, which leaves the brightness that the system knows as it is; what it asks for
+    // meanwhile is what the panel comes back with.
+    void power(bool on)
+    {
+        IOLockLock(fLock);
+        if (fStopped || fDisplayOff == !on) {
+            IOLockUnlock(fLock);
+            return;
+        }
+        if (!on && fPending && fPendingLevel) {
+            fLevel = fPendingLevel;
+            fLastNitsQ16 = fPendingNits;
+        }
+        fDisplayOff = !on;
+        fPending = true;
+        fPendingLevel = on ? fLevel : 0u;
+        fPendingNits = fLastNitsQ16;
+        fPendingSource = kSourcePower;
+        fTries = 0;
+        const bool arm = !fArmed;
+        fArmed = true;
+        IOLockUnlock(fLock);
+        if (arm && fTimer) fTimer->wakeAtTime(mach_absolute_time());
     }
 
     void syncFromRaw(uint16_t raw)
@@ -338,6 +369,7 @@ private:
         uint64_t nits = fPendingNits;
         Source src = fPendingSource;
         fPending = false;
+        if (!level) fOut = true;                 // perhaps, even if the panel does not say so
         IOLockUnlock(fLock);
 
         int rc = x1eEdpSetRaw((uint16_t)level, true);
@@ -345,19 +377,29 @@ private:
         IOLockLock(fLock);
         fLastApply = mach_absolute_time();
         if (rc == 0) {
-            fLevel = level;
+            if (level) {
+                fLevel = level;
+                fLastNitsQ16 = nits;
+                fOut = false;
+            }
             fShownLevel = level;
-            fLastNitsQ16 = nits;
             fApplied++;
         } else {
             fErrors++;
+            // A newer request goes first. A panel that is out and should not be is asked until it answers.
+            if (!fPending && ((level && fOut) || ++fTries <= x1e_bl::kRetries)) {
+                fPending = true;
+                fPendingLevel = level;
+                fPendingNits = nits;
+                fPendingSource = src;
+            }
         }
         bool again = fPending && !fStopped;
         if (!again) fArmed = false;
         uint64_t calls = fApplied + fErrors;
         IOLockUnlock(fLock);
 
-        static const char *const kSrcNames[kSources] = {"brightness-nits", "brightness", "IOMFB", "swap"};
+        static const char *const kSrcNames[kSources] = {"brightness-nits", "brightness", "IOMFB", "swap", "power"};
         if (rc != 0 || calls <= 16 || !(calls & 63)) {
             IOLog("X1EBacklight: apply raw=%u/%u from %s (%llu.%03llu nits) rc=%d calls=%llu\n",
                   level, fMaxRaw, kSrcNames[src], nits >> 16, x1e_bl::q16ToMilli(nits & 0xFFFFu), rc, calls);
@@ -365,7 +407,7 @@ private:
         publish();
         if (again && fTimer) {
             uint64_t interval = 0;
-            clock_interval_to_absolutetime_interval(x1e_bl::kMinIntervalMs, kMillisecondScale, &interval);
+            clock_interval_to_absolutetime_interval(rc ? x1e_bl::kRetryMs : x1e_bl::kMinIntervalMs, kMillisecondScale, &interval);
             fTimer->wakeAtTime(fLastApply + interval);
         }
     }
@@ -428,8 +470,8 @@ private:
     uint32_t fFloor = 20u, fMaxRaw = 2047u, fLevel = 1024u, fShownLevel = 1024u;
     uint32_t fMinNits = 5u, fMaxNits = 500u;
     uint64_t fMinQ16 = 5ULL << 16;
-    bool fPending = false, fArmed = false, fStopped = false, fDisplayOff = false;
-    uint32_t fPendingLevel = 0;
+    bool fPending = false, fArmed = false, fStopped = false, fDisplayOff = false, fOut = false;
+    uint32_t fPendingLevel = 0, fTries = 0;
     uint64_t fPendingNits = 0, fLastNitsQ16 = 0, fLastApply = 0;
     Source fPendingSource = kSourceSwap;
     uint64_t fRequests[kSources] = {};
