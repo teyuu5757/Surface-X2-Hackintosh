@@ -285,6 +285,11 @@ def digest(file):
     return hashlib.sha256(file.read_bytes()).hexdigest()
 
 
+def numbered():
+    """The driver's files as they are known under its number: driver.sums, in the form of shasum."""
+    return {name: value for value, name in (line.split(None, 1) for line in (HERE / 'driver.sums').read_text().splitlines())}
+
+
 def driver():
     """Upstream's compile and link, and its bundle signed ad hoc by codesign where the container has rcodesign."""
     md, mb = upstream()['driver'], upstream()['backend']
@@ -312,6 +317,9 @@ def driver():
         'toolchain': os.environ['TOOLCHAIN'],
         'files': {str(file.relative_to(bundle)): digest(file) for file in sorted(bundle.rglob('*')) if file.is_file()}}
     (OUT / 'TurnipMetal.json').write_text(json.dumps(record, indent=2) + '\n')
+    if record['files'] != numbered():
+        print('These are not the files of SURFACE_DRIVER_ID (platform/Version.h). To put them on the Surface, give them the number of the version '
+              'that brings them, and their sums to driver.sums: (cd TurnipMetal.bundle && find Contents -type f | LC_ALL=C sort | xargs shasum -a 256)')
     print(bundle, sum(f.stat().st_size for f in bundle.rglob('*') if f.is_file()))
 
 
@@ -341,7 +349,7 @@ def programs():
     (contents / 'MacOS').mkdir(parents=True)
     (contents / 'Resources').mkdir()
     run('xcrun', 'clang', '-arch', 'arm64', '-mmacosx-version-min=27.0', '-Wall', '-Wextra', '-Werror', '-O2', '-fobjc-arc',
-        f'-DSURFACE_VERSION="{version["VERSION"]}"', f'-DSURFACE_VERSION_ID="{version["ID"]}"', '-framework', 'Cocoa', '-framework', 'IOKit', HERE / 'tool.m', '-o', contents / 'MacOS/SurfaceTurnip')
+        f'-DSURFACE_VERSION="{version["VERSION"]}"', f'-DSURFACE_DRIVER_ID="{version["DRIVER"]}"', '-framework', 'Cocoa', '-framework', 'IOKit', HERE / 'tool.m', '-o', contents / 'MacOS/SurfaceTurnip')
     for name in ('metal-conformance', 'metal-bench'):
         shutil.copyfile(out / name, contents / 'Resources' / name)
         (contents / 'Resources' / name).chmod(0o755)

@@ -11,7 +11,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-#if !defined(SURFACE_VERSION) || !defined(SURFACE_VERSION_ID)
+#if !defined(SURFACE_VERSION) || !defined(SURFACE_DRIVER_ID)
 #error the version is given by build.py
 #endif
 
@@ -20,7 +20,7 @@ enum { TurnipOpenType = 0x41330002 };   // gpu_abi.h of TurnipMetal: GpuOpenType
 // asks for a device, these included. The compiler service's sandbox maps code from /System/Library alone (com.apple.mtlcompilerservice.sb),
 // so the same bundle is in /System/Library/Caches for it, on the Data volume (patches/0007). Until 27.3-0.0.19 it was only there, and the
 // programs were told to load it.
-static NSString *const Places[] = {@"/Library/GPUBundles/SurfaceTurnip_" SURFACE_VERSION_ID ".bundle", @"/System/Library/Caches/TurnipMetal.bundle"};
+static NSString *const Places[] = {@"/Library/GPUBundles/SurfaceTurnip_" SURFACE_DRIVER_ID ".bundle", @"/System/Library/Caches/TurnipMetal.bundle"};
 static NSString *const LogPath = @"/private/var/tmp/SurfaceTurnip-" SURFACE_VERSION ".log";
 
 static int logFile = -1;

@@ -8,6 +8,19 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.1.8 (2026-12-30)
+
+Not run on the Surface yet. The aim is that **the graphics driver has a number of its own** and is no longer renamed with every version, so that the first start of 27.3-0.1.7, which had no desktop, does not happen again. It does what 27.3-0.1.7 does.
+
+- [host] The files of the graphics driver have not changed since 27.3-0.0.20, but each version gave them another name. Its number is now the version in which it last changed: `SurfaceTurnip_27_3_0_0_20`. [measured] That folder has long been on the Surface, with the same contents as the one in use, so this update needs no driver to be installed.
+- The number is `SURFACE_DRIVER_ID` in `platform/Version.h`; the kernel, the test program and the scripts read it there. The sums of the files are in `drivers/gpu/turnip/driver.sums`. A test fails when the driver has changed and its number has not.
+- [upstream docs] Guoguang's project and TurnipMetal give the driver a fixed name and replace it in place. We keep a number: an older kernel then never loads a newer driver, and going back to an older version is safer.
+- **An update looks for the driver before it writes the start partition.** The new `installer/internal/start.sh` first makes sure that the driver which the new kernel asks for is on the system, whole and with a good signature. If anything is wrong it stops and writes nothing. `installer/start_update.py` reads the driver's name from the very kernel that is to be written.
+- [host] Tried on a disk image: with the driver missing, with other contents, with an extra file and with an incomplete image it refused, and nothing on the disk changed. With the right driver it wrote and read back the same, the partitions on both sides stayed as they were, and the old start partition was kept.
+- [host] The same files that are to be written start in QEMU: the menu, macOS and Windows, from the external and from the internal disk. QEMU does not have this GPU, so that the graphics driver loads can only be seen on the Surface.
+
+**Not known:** the result on the Surface.
+
 ## 27.3-0.1.7 (2026-12-30)
 
 **"Shut Down" switches the machine off now.** Until now it started again at once. There was more than one reason, and four things are changed. Confirmed on the Surface on 2026-12-30: the screen goes dark and the machine stays off until the power button is pressed.

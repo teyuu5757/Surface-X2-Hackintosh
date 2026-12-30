@@ -7,7 +7,12 @@
 //   SURFACE_VERSION_ID  the same as a part of a name in code
 //   SURFACE_REVISION    of the GPU's journal, one more each time; the loader
 //                       and the kernel recognize each other by it (GpuBoot.h)
+// Not one of the three: SURFACE_DRIVER_ID is the version in which the files of
+// the Metal driver (TurnipMetal.bundle) last changed. Its folder on the system
+// volume has it in its name, and the kernel asks for that folder. It gets the
+// new version's id only together with new sums in drivers/gpu/turnip/driver.sums.
 #pragma once
-#define SURFACE_VERSION "27.3-0.1.7"
-#define SURFACE_VERSION_ID "27_3_0_1_7"
-#define SURFACE_REVISION 93
+#define SURFACE_VERSION "27.3-0.1.8"
+#define SURFACE_VERSION_ID "27_3_0_1_8"
+#define SURFACE_REVISION 94
+#define SURFACE_DRIVER_ID "27_3_0_0_20"

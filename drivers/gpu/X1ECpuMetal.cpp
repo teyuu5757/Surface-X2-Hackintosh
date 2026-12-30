@@ -100,9 +100,10 @@ bool XnuCpuMetalAccelerator::start(IOService *provider)
 	unsigned evidence=0;
 	if (PE_parse_boot_argn("m7-gpu",&evidence,sizeof(evidence)) && evidence==M7_REQUIRED) {
 		// 27.3-0.0.20: TurnipMetal's driver is the device of WindowServer and of every program, as upstream's Sm8750Gpu.json has it.
-		// The name has the version, as those of the plug-ins before: an older kernel never loads a newer driver.
+		// The name has the driver's own number (Version.h): an older kernel never loads a newer driver, and a new version of the
+		// port needs no new folder while the driver stays the same. Up to 27.3-0.1.7 it was the port's version.
 		fSurface=true;
-		setProperty("MetalPluginName","SurfaceTurnip_" SURFACE_VERSION_ID);
+		setProperty("MetalPluginName","SurfaceTurnip_" SURFACE_DRIVER_ID);
 		setProperty("MetalPluginClassName","TurnipMetalDevice");
 	} else
 #endif

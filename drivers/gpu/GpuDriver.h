@@ -99,7 +99,7 @@ struct Device {
                   Votes::startLevel==Ladder::base);
     static constexpr const char *note="surface-clock-" SURFACE_VERSION ".txt";
     // The version before, and whether its rows were proven by the GPU's work, as since 27.3-0.0.23 (GpuLadder.h).
-    static constexpr const char *before="surface-clock-27.3-0.1.6.txt";
+    static constexpr const char *before="surface-clock-27.3-0.1.7.txt";
     static constexpr bool loadedBefore=true;
     enum : unsigned { Began, Climbed, Rested, Hung, NoVote, NoAnswer, Unproven };
     Governor governor{};
