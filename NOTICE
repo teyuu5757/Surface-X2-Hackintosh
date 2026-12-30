@@ -17,6 +17,9 @@ file's header or in the upstream project, for example:
 - deprecated/gpu/vulkan/translator/: a separate component under GPL-2.0-or-later (its LICENSE-GPL-2.0), loaded as a library of its own.
   bridge/ follows xnulinux's xnu-m2v-bridge (GPL-2.0-or-later) and UniXNU's AdrenoMetal (MIT); patches/ are to
   steelbrain/metal2vulkan (GPL-2.0-or-later OR LGPL-3.0-or-later, 1273da0), which build.sh fetches and which is not here
+- drivers/video/VideoEngine.h: from Snapdragon Hackintosh's X1EVpu33Engine.h (eaa3489, BSD-2-Clause-Patent); drivers/video/patches/ and
+  drivers/video/helper/patches/ are to its native-video (BSD-2-Clause-Patent), whose side towards VideoToolbox follows Leo Zhang's PianoVideo
+  (BSD-2-Clause-Patent). The video unit's firmware is Qualcomm's and is not here
 
 No Apple, Qualcomm or Lenovo binaries are included or licensed here.
 

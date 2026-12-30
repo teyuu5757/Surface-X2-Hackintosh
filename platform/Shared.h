@@ -41,6 +41,7 @@ struct Shared {
     SmmuTurn smmu;
     unsigned alone;             // 27.3-0.1.9: one driver at a time at the box for power votes and at the free entries of the other SMMU (HardBoard.h)
     unsigned disk;              // 27.3-0.2.8: requests that the internal disk was asked for (SurfaceNVMe.cpp, several threads)
+    unsigned secure;            // 27.3-0.3.2: one driver at a time asks the secure world (SecureCall.h)
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
     static void store(unsigned &v, unsigned to) { __atomic_store_n(&v, to, __ATOMIC_RELEASE); }

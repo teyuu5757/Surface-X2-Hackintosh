@@ -20,13 +20,13 @@
 
 macOS runs directly on the Surface, not in a virtual machine. The Surface starts Apple's open-source XNU kernel from its own UEFI, our drivers run the hardware, and the GPU draws the picture.
 
-It now starts from the internal SSD to the desktop, beside Windows. The display, touch, sound, cameras, Wi-Fi, battery and fan work. It cannot sleep yet.
+It now starts from the internal SSD to the desktop, beside Windows. The display, touch, sound, cameras, Wi-Fi, battery, fan and video in hardware work. It cannot sleep yet.
 
 | | |
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.3.0`, confirmed on the Surface |
+| **Current version** | `27.3-0.3.3`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -57,6 +57,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Speakers | Works | Left and right are correct. The loudness has not been compared with Windows |
 | Microphones | Works | Recordings are raised by 16 dB; that level is not tested by itself |
 | Cameras | Works | The front camera works in Photo Booth, and its light is on while it is in use. The rear camera has taken test pictures but has not been tried in an app |
+| Video | Works | The chip's video unit does it, up to about 4K, for QuickTime and Safari alike. H.264 and HEVC are encoded and decoded, VP9 and AV1 only decoded. The pictures of VP9 and AV1 have not been compared one by one |
 | Volume buttons | Works | The left one makes it quieter, the right one louder. The power button does nothing for now; holding it still switches the machine off |
 
 ### Connections
@@ -67,9 +68,9 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Bluetooth | Partly | Finds nearby devices. Pairing is not tested |
 | USB | Partly | The startup disk and a mouse work. A keyboard is recognised but not tested further |
 
-**Not working yet:** sleep and wake, the keyboard cover and its trackpad, automatic rotation, external displays, USB4, video decoding in hardware and the NPU.
+**Not working yet:** sleep and wake, the keyboard cover and its trackpad, automatic rotation, external displays, USB4 and the NPU.
 
-Sound, the cameras and automatic brightness are installed only in the macOS on the internal SSD so far, not on the external one.
+Sound, the cameras, automatic brightness and video in hardware are installed only in the macOS on the internal SSD so far, not on the external one.
 
 ## Performance
 
@@ -113,6 +114,19 @@ The desktop also gets ahead of a program that keeps the GPU busy. Before 27.3-0.
 | From handing in a frame to seeing it | 232 ms | **13 ms** |
 
 What an interrupted program draws and computes is right in every byte. All 360 of TurnipMetal's own GPU test cases pass too, 26 of them skipped as not supported.
+
+### Video
+
+A film is played at its own pace: whether it runs smoothly, and how much CPU time the whole machine takes for it.
+
+| Film | Frame rate, decoded by the CPU | Frame rate, now | CPU time, decoded by the CPU | CPU time, now |
+| --- | ---: | ---: | ---: | ---: |
+| 4K60 H.264, 3 s | 23 FPS | **60 FPS** | 9.0 s | **1.9 s** |
+| 4K60 HEVC, 3 s | 60 FPS | **60 FPS** | 7.5 s | **1.9 s** |
+| 4K60 HEVC with 10 bits, 3 s | 60 FPS | **60 FPS** | 14.8 s | **2.0 s** |
+| 1080p60 H.264, 4 s | 60 FPS | **60 FPS** | 3.4 s | **2.1 s** |
+
+"Decoded by the CPU" is 27.3-0.3.0, and "now" 27.3-0.3.2. The pictures are the same as when the CPU decodes them. It encodes 55–63 frames a second in 4K and about 180 in 1080p.
 
 ## Known problems
 
@@ -183,7 +197,7 @@ The tests need Python 3.9 or later and Xcode's command line tools:
 zsh scripts/release/tests.sh
 ```
 
-Building a version also needs a Linux container and files that are not in this repository: macOS from Apple, and the firmware from your own Surface.
+Building a version also needs a Linux container and files that are not in this repository: macOS from Apple, the firmware from your own Surface, and the video unit's firmware from Qualcomm's graphics driver for Windows.
 
 > [!CAUTION]
 > Try this only on a machine you can afford to lose, first from an external disk, with a way back to Windows. Back up the files in Windows before installing on the internal SSD. Never write to the firmware's partitions or change the boot order. The upstream project's partitioning and deployment scripts are for another laptop: do not run them on a Surface.

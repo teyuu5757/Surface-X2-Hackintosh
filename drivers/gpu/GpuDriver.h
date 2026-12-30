@@ -11,6 +11,7 @@
 #include "RingTrial.h"
 #include "../../platform/Aoss.h"
 #include "../../platform/DataNote.h"
+#include "../../platform/SecureCall.h"
 #include "../../platform/Shared.h"
 #include "../../platform/Timeline.h"
 #include "ScanStore.h"
@@ -509,20 +510,27 @@ struct Device {
     // Ask the platform for the documented GPU_INIT_REGS service. No writes
     // to fuse registers, trusted memory or security policy on error.
     bool initPlatform() {
+        // In its turn with the other drivers that ask the secure world (27.3-0.3.2).
+        static unsigned alone;
         auto call=[](uint64_t fn,uint64_t arg,uint64_t &value) {
-            register uint64_t a0 __asm__("x0")=fn;
-            register uint64_t a1 __asm__("x1")=1;
-            register uint64_t a2 __asm__("x2")=arg;
-            register uint64_t a3 __asm__("x3")=0;
-            register uint64_t a4 __asm__("x4")=0;
-            register uint64_t a5 __asm__("x5")=0;
-            register uint64_t a6 __asm__("x6")=0;
-            register uint64_t a7 __asm__("x7")=0;
-            __asm__ volatile("smc #0" : "+r"(a0),"+r"(a1),"+r"(a2),"+r"(a3),
-                "+r"(a4),"+r"(a5),"+r"(a6),"+r"(a7) : :
-                "x8","x9","x10","x11","x12","x13","x14","x15","x16","x17","cc","memory");
-            value=a1;
-            return a0;
+            auto *const shared=__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE);
+            const auto r=surface6::SecureCall::make(shared ? shared->secure:alone,
+                [](uint64_t f,uint32_t kinds,uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t session) {
+                register uint64_t a0 __asm__("x0")=f;
+                register uint64_t a1 __asm__("x1")=kinds;
+                register uint64_t a2 __asm__("x2")=a;
+                register uint64_t a3 __asm__("x3")=b;
+                register uint64_t a4 __asm__("x4")=c;
+                register uint64_t a5 __asm__("x5")=d;
+                register uint64_t a6 __asm__("x6")=session;
+                register uint64_t a7 __asm__("x7")=0;
+                __asm__ volatile("smc #0" : "+r"(a0),"+r"(a1),"+r"(a2),"+r"(a3),
+                    "+r"(a4),"+r"(a5),"+r"(a6),"+r"(a7) : :
+                    "x8","x9","x10","x11","x12","x13","x14","x15","x16","x17","cc","memory");
+                return surface6::SecureCall::Answer{int64_t(a0),a1,a2,a3,a6};
+            },[](unsigned ms) {IOSleep(ms);},uint32_t(fn),1,arg,0,0,0);
+            value=r.x1;
+            return uint64_t(r.x0);
         };
         uint64_t result=0;
         scmStatus=unsigned(call(0xc2000601,0x02002801,result));

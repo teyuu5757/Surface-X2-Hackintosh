@@ -1,0 +1,27 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+X1EVideoParavirt: the video process of Safari may open the unit
+
+The sandbox of Safari's processes does not let them open this service (27.3-0.3.2, measured: deny iokit-open-service), so Safari decoded every film
+by the CPU. The kernel has a way for a driver to say whom it lets in all the same (NativeSandboxGrantProcess, UniXNU). It compares 16 letters of a
+name, and that is all of Safari's processes; among them the one that decodes films is told by its entitlement, as Leo Zhang's PianoVideo does it. The
+one that runs what web pages bring stays outside (SurfaceVideo.cpp, mayWatch).
+
+--- a/X1EVideoParavirt.h
++++ b/X1EVideoParavirt.h
+@@ -1614,6 +1614,7 @@
+     bool start(IOService *provider) override {
+         if (!IOService::start(provider)) return false;
+         setProperty("IOUserClientClass", "AppleVideoToolboxParavirtualizationUserClient");
++        setProperty("NativeSandboxGrantProcess", surface9::granted);
+         registerService(kIOServiceSynchronous);
+         IOLog("X1EVideoParavirt: AppleVideoToolboxParavirtualizationDriver published\n");
+         return true;
+@@ -1624,6 +1625,7 @@
+         if (!handler) return kIOReturnBadArgument;
+         IOUserClient *uc = nullptr;
+         if (type == X1E_VTPV_GUEST_CLIENT_TYPE) {
++            if (!surface9::mayWatch(owningTask)) return kIOReturnNotPermitted;
+             uc = OSTypeAlloc(AppleVideoToolboxParavirtualizationUserClient);
+         } else if (type == X1E_VTPV_HOST_CLIENT_TYPE) {
+             uc = OSTypeAlloc(X1EVideoHostUserClient);

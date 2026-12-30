@@ -26,12 +26,13 @@ template<class IO> struct AppsStream {
     AppsStream(IO &board, volatile uint64_t *memory, uint64_t where, unsigned count) : io(board), tables(memory), at(where), pages(count) {}
 
     unsigned base() const { return page * (128 + bank); }
-    // AT and TO: whole pages. Blocks of 2 MiB where they fit. Before or after open(); not for something that is mapped already.
-    unsigned map(uint64_t from, uint64_t to, uint64_t bytes, Kind kind, bool write = true)
+    // AT and TO: whole pages. Blocks of 2 MiB where they fit. Before or after open(); not for something that is mapped already. OWN (27.3-0.3.1): only for
+    // the device's privileged accesses. A processor's program needs that: what anybody may write is never fetched as privileged code (Arm ARM, D8.4).
+    unsigned map(uint64_t from, uint64_t to, uint64_t bytes, Kind kind, bool write = true, bool own = false)
     {
         if ((from | to | bytes) % page || !bytes || from >> reach || (from + bytes - 1) >> reach || to >> 40) return Range;
-        // Accessed, not global, for all privileges; shared as far as the caches go.
-        const uint64_t leaf = 0xc00 | 0x40 | (write ? 0 : 0x80) | (kind == Cached ? 3u : 2u) << 8 | kind << 2;
+        // Accessed, not global; shared as far as the caches go.
+        const uint64_t leaf = 0xc00 | (own ? 0 : 0x40) | (write ? 0 : 0x80) | (kind == Cached ? 3u : 2u) << 8 | kind << 2;
         while (bytes) {
             volatile uint64_t *middle = next(tables + (from >> 30));
             if (!middle) return NoTables;

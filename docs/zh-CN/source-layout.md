@@ -66,7 +66,9 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `drivers/storage/` 有两部分。`StorageMapper.inc` 和 `Media.h` 属于启动盘 T5。其余属于内置硬盘：`DiskBoot.h` 在引导程序里向固件问出它的位置，`NvmeStream.h` 给它建单独的内存权限表（用 `drivers/wifi/WifiSmmu.h` 的步骤），`NvmeDisk.h` 负责和它通信，并找出哪些分区是我们自己的（规则和命令清单都在这里，只有这些分区能写），`DiskRequest.h` 判断系统的请求能不能受理，`DiskLanes.h` 把请求分成同时进行的多条命令并保证先后顺序，复制数据和答复系统的活由帮手线程分担，`DiskBoard.h` 是这台机器上的寄存器和内存，`SurfaceNVMe.cpp` 是驱动，把硬盘交给系统，也负责从它启动。它和 Wi-Fi 共用的命令队列由 `platform/Shared.h` 里的 `SmmuTurn` 管理。`tests/storage/run_nvme.py` 让同一份代码在 QEMU 里读写一块虚拟硬盘。
 - 安装到内置硬盘：`installer/disk_layout.py` 定义三个分区，`installer/internal_image.py` 和 `apfs_ids.py` 从 T5 的系统做出带新标识的镜像，`installer/external_parts.py` 把它放进 T5 的空闲区，`installer/internal/` 是在 Surface 上运行的安装程序和两个 Windows 小工具。`boot/OwnPartition.h` 和 `OwnStart.h` 让菜单认出自己的分区并登记启动项。`tests/system/run_internal.py` 在虚拟机里走完整个流程。更新已装好的系统时，`installer/start_update.py` 打包新的启动分区，`installer/internal/start.sh` 在 Surface 上核对显卡驱动后写入。说明见[内置硬盘双系统](internal-disk.md)。
 - `deprecated/gpu/` 是已弃用的 GPU 路线，不编译也不测试，见[那里的说明](../../deprecated/gpu/README.md)。其中 `vulkan/translator/` 是 GPL-2.0。
+- `drivers/video/` 是视频单元（27.3-0.3.1）：`VideoPower.h` 是供电和时钟，`VideoStart.h` 是它能访问的内存和固件的启动，`VideoEngine.h` 是编解码会话（来自上游，换掉了和芯片有关的部分），`SurfaceVideo.cpp` 是驱动。`helper/` 编译上游的用户态服务。固件由 `installer/video.py` 打包，`installer/internal/video.sh` 安装或撤掉。`tests/video/Machine.h` 是芯片模型，碰到没有供电或时钟的寄存器就判失败。
 - `drivers/cpu/` 是 CPU 调频：驱动和自检（`SurfaceCPU.cpp`）、按负载选档位（`CpuScale.h`）、与电源处理器通信的协议（`Scmi.h`）。
+- `platform/SecureCall.h` 是请求安全世界的唯一方式，一次一个驱动（27.3-0.3.2）。
 - `platform/Shared.h` 存放供调频使用的画面计数、磁盘请求计数和供电状态，`platform/Tsens.h` 读取芯片的温度探头。
 - `drivers/display/SurfacePanel.cpp` 处理面板亮度和触控驱动的请求，与同一扩展里的显示驱动分开。
 - 刷新率：`drivers/display/PanelRate.h` 在 60 和 120 Hz 之间切换，`PanelStill.h` 让静止的画面降到 30 Hz，并在每次开机时先验证；`RateDriver.h` 决定什么时候做这些事。

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.surfacedarwin.video</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/libexec/x1e-vt-encoderd</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- It waits half a minute for the driver and ends if there is none. Only after a crash it is started again. -->
+    <key>KeepAlive</key>
+    <dict>
+        <key>Crashed</key>
+        <true/>
+    </dict>
+    <key>StandardErrorPath</key>
+    <string>/var/log/surface-video.log</string>
+    <key>StandardOutPath</key>
+    <string>/var/log/surface-video.log</string>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+</dict>
+</plist>

@@ -10,11 +10,12 @@
 #include <IOKit/IOLib.h>
 #include "Aoss.h"
 #include "Platform.h"
+#include "SecureCall.h"
 #include "Timeline.h"
 
 namespace surface8 {
 struct HardBoard {
-    enum Place : unsigned { Smem, Mutex, Ipcc, Rsc, CmdDb, Adsp, AdspDtb, Smmu, Lpass, Tlmm, Camera, Gcc, I2c5, Cache, CacheAll, Places };
+    enum Place : unsigned { Smem, Mutex, Ipcc, Rsc, CmdDb, Adsp, AdspDtb, Smmu, Lpass, Tlmm, Camera, Gcc, I2c5, Cache, CacheAll, Video, VideoCc, VideoRam, Places };
     enum Kind : unsigned { Look, Registers, Ram };              // RAM: reserved for another processor, written past the caches
     struct Window { uint64_t at; uint32_t bytes; Kind kind; };
     static constexpr Window windows[Places] = {
@@ -33,6 +34,9 @@ struct HardBoard {
         {0x00b94000, 0x4000, Registers},        // the cameras' power chip
         {0x21800000, 0x100000, Look},           // the system cache's first bank
         {0x20400000, 0x100000, Registers},      // and all of its banks at once
+        {0x0aa00000, 0xf0000, Registers},       // the video unit, its clocks, and what is reserved for its firmware
+        {0x0aaf0000, 0x10000, Registers},
+        {0x92900000, 0xc00000, Ram},
     };
     struct Memory { volatile uint8_t *data = nullptr; uint64_t at = 0; uint32_t bytes = 0; };
     struct Answer { int64_t x0; uint64_t x1, x2, x3; bool fine() const { return !x0 && !x1; } };
@@ -113,32 +117,28 @@ struct HardBoard {
             IOSleep(1);
         }
     }
-    // Only for loading the audio processor (1) and its device tree (36). x0 = 1: to be called again, its session in x6 (Linux's qcom_scm-smc.c).
+    // Only for loading the audio processor (1), its device tree (36) and the video unit (9), and for the three parts of the video unit's addresses
+    // (iris_glymur_tz_cp_config: its firmware, the protected ones, which nobody here uses, and all others). x0 = 1: to be called again, its session in x6 (Linux's qcom_scm-smc.c).
     Answer call(uint32_t what, uint32_t kinds, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0, uint64_t d = 0)
     {
-        if (what >> 8 != 2 || (a != 1 && a != 36)) return {-1, 0, 0, 0};
-        for (unsigned tries = 0;; ++tries) {
-            uint64_t fn = 0x42000000u | what, session = 0;
-            Answer r{};
-            for (unsigned again = 0;; ++again) {
-                register uint64_t x0 __asm__("x0") = fn;
-                register uint64_t x1 __asm__("x1") = kinds;
-                register uint64_t x2 __asm__("x2") = a;
-                register uint64_t x3 __asm__("x3") = b;
-                register uint64_t x4 __asm__("x4") = c;
-                register uint64_t x5 __asm__("x5") = d;
-                register uint64_t x6 __asm__("x6") = session;
-                register uint64_t x7 __asm__("x7") = 0;
-                __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7) :
-                                 : "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "cc", "memory");
-                r = {int64_t(x0), x1, x2, x3};
-                if (x0 != 1 || again == 100000) break;
-                fn = 1;
-                session = x6;
-            }
-            if (r.x0 != -12 || tries == 20) return r;           // busy
-            IOSleep(30);
-        }
+        const bool image = what >> 8 == 2 && (a == 1 || a == 36 || a == 9);
+        const bool parts = what == 0xc08 && !b && ((a == 0 && !c && d == 0x1000000) || (a == 1 && c == 0x1000000 && d == 0x24800000) ||
+                                                   (a == 5 && c == 0x25800000 && d == 0xda600000));
+        if (!image && !parts) return {-1, 0, 0, 0};
+        const auto r = surface6::SecureCall::make(shared->secure, [](uint64_t fn, uint32_t k, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t session) {
+            register uint64_t x0 __asm__("x0") = fn;
+            register uint64_t x1 __asm__("x1") = k;
+            register uint64_t x2 __asm__("x2") = a;
+            register uint64_t x3 __asm__("x3") = b;
+            register uint64_t x4 __asm__("x4") = c;
+            register uint64_t x5 __asm__("x5") = d;
+            register uint64_t x6 __asm__("x6") = session;
+            register uint64_t x7 __asm__("x7") = 0;
+            __asm__ volatile("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3), "+r"(x4), "+r"(x5), "+r"(x6), "+r"(x7) :
+                             : "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "cc", "memory");
+            return surface6::SecureCall::Answer{int64_t(x0), x1, x2, x3, x6};
+        }, [](unsigned ms) { IOSleep(ms); }, 0x42000000u | what, kinds, a, b, c, d);
+        return {r.x0, r.x1, r.x2, r.x3};
     }
     unsigned tell(const char *text)
     {

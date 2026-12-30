@@ -1,0 +1,49 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+x1e_vt_encoderd: a film that is exported waits, and only a live one loses pictures
+
+More than six pictures that wait for the encoder, or 32 that wait for the program to take them, are answered with kVTVideoEncoderNotAvailableNowErr.
+For a screen recording that is right: what comes too late is worth nothing. A program that writes a film takes it for the end: on the Surface
+(27.3-0.3.2, measured) every export in 4K stopped with "The encoder required for this media is busy" after 94 to 155 pictures, since it hands out
+pictures faster than 64 a second. Which of the two it is a program says with VideoToolbox's property RealTime.
+
+--- a/x1e_vt_encoderd.mm
++++ b/x1e_vt_encoderd.mm
+@@ -1205,6 +1205,7 @@
+     bool invalidated = false;
+     std::atomic<bool> invalidatedAtomic{false};
+     std::atomic<uint32_t> pendingEncodes{0};
++    std::atomic<bool> live{false};      // the program has said RealTime: a picture that comes too soon is dropped, not kept waiting
+ 
+     std::mutex mu;
+     NSMutableDictionary *props = nil;
+@@ -2273,7 +2274,7 @@
+             const bool realtimeTiles = isHighPerfScreenTile();
+             const uint32_t maxPending = realtimeTiles ? kMaxPendingTile : kMaxPendingSingle;
+             const uint32_t queued = pendingEncodes.fetch_add(1u, std::memory_order_acq_rel);
+-            if (queued >= maxPending) {
++            if (queued >= maxPending && live) {
+                 pendingEncodes.fetch_sub(1u, std::memory_order_acq_rel);
+                 framesDropped.fetch_add(1u, std::memory_order_relaxed);
+                 sendReply(cc("efrm"), req, kVTVideoEncoderNotAvailableNowErr, true, 0);
+@@ -2318,7 +2319,11 @@
+                 uint64_t seq = 0;
+                 int32_t admissionError = 0;
+                 {
+-                    std::lock_guard<std::mutex> lock(self->emitMu);
++                    std::unique_lock<std::mutex> lock(self->emitMu);
++                    if (!self->live)
++                        self->emitCv.wait(lock, [&] {
++                            return self->emitStop || self->emitWindow.submitted - self->emitWindow.completed < self->emitWindow.capacity;
++                        });
+                     if (self->emitStop)
+                         admissionError = kVtInvalidSession;
+                     else if (!self->emitWindow.reserve(seq))
+@@ -2800,6 +2805,7 @@
+                               !vpuProfileSupported(codec, nil, v, tileCfg.mode == 6 && isHighPerfScreenTile()))))
+                 return kVtUnsupported;
+             if (v) props[k] = v;
++            if ([k isEqualToString:@"RealTime"]) live = [v respondsToSelector:@selector(boolValue)] && [v boolValue];
+             if (tileVts[0]) {
+                 if (isHighPerfScreenTile() && tileCfg.mode >= 1) {
+                     /* 高性能条带模式下核心控码与 GOP 参数已在创建时钉死，忽略运行期外部覆写，

@@ -19,6 +19,6 @@ wait
 bad=0
 for f in $logs/*.rc; do
   t=${f%.rc}.txt
-  if [[ $(<$f) == 0 ]]; then echo "ok   ${f:t:r} $(grep -a '^Ran' $t)"; else echo "FAIL ${f:t:r}"; grep -aE 'Error|error:|assert' $t | head -5; bad=1; fi
+  if [[ $(<$f) == 0 ]]; then echo "ok   ${f:t:r} $(grep -a '^Ran' $t)"; else echo "FAIL ${f:t:r}"; grep -aE 'Error|error:|assert|Expired' $t | head -5; bad=1; fi
 done
 exit $bad

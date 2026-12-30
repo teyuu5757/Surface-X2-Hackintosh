@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: MIT
+"""Calls to the secure world: one at a time (secure.cpp), and in every driver by the same way."""
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class Secure(unittest.TestCase):
+    def test_turns(self):
+        with tempfile.TemporaryDirectory() as work:
+            for name, check in (("a", "-fsanitize=address,undefined"), ("t", "-fsanitize=thread")):
+                subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", check, str(Path(__file__).with_name("secure.cpp")), "-o", f"{work}/{name}"], check=True)
+                print(subprocess.run([f"{work}/{name}"], check=True, timeout=60, capture_output=True, text=True).stdout, end="")
+
+    def test_one_way(self):
+        """27.3-0.3.1 had two drivers that called at the same moment, and both were left without an answer. The machine's end is the only other call."""
+        found = {}
+        for folder in ("platform", "drivers"):
+            for p in (ROOT / folder).rglob("*"):
+                if p.suffix in (".h", ".cpp", ".c", ".inc") and "smc #0" in (text := re.sub(r"//.*", "", p.read_text(errors="replace"))):
+                    found[p.relative_to(ROOT).as_posix()] = text
+        self.assertEqual(set(found), {"platform/HardBoard.h", "platform/SurfaceOff.cpp", "drivers/gpu/GpuDriver.h"})
+        for name in ("platform/HardBoard.h", "drivers/gpu/GpuDriver.h"):
+            self.assertEqual(found[name].count("smc #0"), 1)
+            self.assertEqual(found[name].count("SecureCall::make("), 1)
+            self.assertLess(found[name].index("SecureCall::make("), found[name].index("smc #0"))
+
+
+if __name__ == "__main__":
+    unittest.main()

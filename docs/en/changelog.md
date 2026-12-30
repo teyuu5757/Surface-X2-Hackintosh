@@ -8,6 +8,68 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.3.3 (2026-12-30)
+
+Safari gets the video unit as well:
+
+- [measured] In 0.3.2 Safari still has its films decoded by the CPU (one and a half cores for H.264 in 4K60), since its sandbox does not let it open the video unit.
+- **Only Safari's process for films is let in.** The kernel lets in by name, and all of Safari's processes begin with the same one, so the driver also asks for the mark that Apple has given to this process alone. The one that runs what web pages bring does not have it and stays outside. This is the way of UniXNU and of Leo Zhang's PianoVideo.
+
+**Results on the Surface**
+
+- [measured] Safari with a film of its own disk in H.264, 4K60: its process for films goes from 156% of a core to 6%; the helper program takes about 23%.
+- [measured] Safari with YouTube: the site sends AV1, and the video unit decodes it; the helper takes about 7%. In 0.3.2 the CPU decoded the same film, at about 60%.
+
+**Not known yet:** the pictures of VP9 and AV1 have not been compared one by one, and VP9 has not been tried by itself in Safari.
+
+## 27.3-0.3.2 (2026-12-30)
+
+Video in hardware works on the Surface. This version corrects 27.3-0.3.1, in which the video unit did not start and sound and automatic brightness stopped as well.
+
+- **The secure world is asked by one at a time.** In 0.3.1 the video unit and the audio processor called it at the same moment. It deals with one call at a time and told the other to wait (2), an answer that we did not know and took for a failure. The call that was left behind then kept the audio processor from starting. Now all drivers stand in one line, and "wait" is dealt with as Linux does it. The two calls at the GPU's start stand in the same line.
+- What the video unit does during its self-test is written to the journal in detail.
+- [host] Four threads make 1200 calls at once, and each gets its own answer. A call that comes in front without standing in the line is waited for by number.
+
+**Results on the Surface**
+
+Sound and automatic brightness are back. The built-in H.264 and HEVC films are decoded right, and the encoder passes its self-test. The films below are decoded at their own pace, and the CPU time is that of the whole machine:
+
+| | Frames a second, 0.3.0 | Frames a second, 0.3.2 | CPU time, 0.3.0 | CPU time, 0.3.2 |
+| --- | ---: | ---: | ---: | ---: |
+| 4K60 H.264, 3 s | 23 | 60 | 9.0 s | 1.9 s |
+| 4K60 HEVC, 3 s | 60 | 59–60 | 7.5 s | 1.9 s |
+| 4K60 HEVC with 10 bits, 3 s | 60 | 60 | 14.8 s | 2.0 s |
+| 1080p60 H.264, 4 s | 60 | 60 | 3.4 s | 2.1 s |
+| 1080p60 HEVC, 4 s | 60 | 60 | 4.9 s | 1.9 s |
+
+- [measured] Without a pace: 158 pictures a second for H.264 in 4K, 167 for HEVC, 121 with 10 bits, and 319–433 in 1080p.
+- [measured] Five films with 1020 pictures: the pixels that were compared are the same as when the CPU decodes them. The three in 4K are also the same as from an Apple Mac's hardware.
+- [measured] Encoding: 55 and 63 pictures a second in 4K with H.264 and HEVC, about 180 in 1080p with H.264. Of 600 to 900 pictures each none is missing, and all can be decoded.
+- [measured] The moving wallpaper of the desktop (4K HEVC with 10 bits) uses it by itself. It goes off after 20 seconds without a film and starts again for the next one.
+- **Two changes to the helper program** (`drivers/video/helper/patches/`), without a new kernel. Upstream's answers "busy" when the encoder cannot keep up, which ended every export in 4K; now only a live recording loses pictures. When a large key picture filled the queue to the program, it was given up with the next one, 8 to 12 of 600; now the rest waits for room.
+- [measured] Safari still decodes by the CPU, see 0.3.3.
+
+## 27.3-0.3.1 (2026-12-30)
+
+On the Surface the video unit did not start, see the end of this section. Do not use this version any more: sound and automatic brightness do not work either. Video in hardware: films and screen recordings go to the chip's video unit (Iris, VPU 3.6) and no longer to the CPU.
+
+- **Ported from Guoguang's project** (Snapdragon Hackintosh `eaa3489`, `stage1-kc/native-video`, BSD-2-Clause-Patent); its side towards macOS goes back to Leo Zhang's PianoVideo. The protocol, the decoder, the encoder and the helper program are used as they are. H.264 and HEVC are encoded and decoded, VP9 and AV1 only decoded, up to about 4K, two films at once at most.
+- **What knows this chip is new:** power, clocks, access to the memory, and the firmware's start (`drivers/video/VideoPower.h`, `VideoStart.h`). The X2 has another kind of PLL, other places for nearly every clock, and another order for on and off, and without a hypervisor on this machine we arrange ourselves what the firmware may reach.
+- **First the proof, then the use.** Every start decodes two small built-in films first and compares each picture; only when all are right does the system see the unit. The encoder has a self-test as well; if that fails, the unit only decodes. If a start stops in this step, the next one leaves it out.
+- **Off when nobody uses it.** After 20 seconds without a film the firmware and the power go off, and on again for the next one.
+- **It needs a file that is not in this repository:** the video firmware from Qualcomm's graphics driver for Windows, v2026.10.1. The one in Microsoft's driver (built on January 5, 2026) takes a chip with one codec for one without [upstream docs], and the installation refuses it.
+- [host] Power and start ran on a model of the chip in 27 cases; each step failed once on purpose, and nothing was left on afterwards. One of the cases has the real firmware. During development the model found two faults that would have stopped the whole machine.
+- [host] The engine ran 30 sessions with a model firmware that answers by the protocol: the unit can reach all 162 pieces of memory that it is given, and errors, resets, and going off and on again work.
+- [host] Every buffer size of the decoder was compared with Linux's rules for this generation, and none is too small.
+
+**Results on the Surface**
+
+- [measured] The video unit got its power, its clock runs at 533 MHz, and its access to the memory is set up, all at the first try. It stopped where the secure world is asked about the firmware (answer 2), so the system never saw the unit, and the CPU decodes films as before.
+- [measured] In the same start the audio processor did not come up: no speakers, microphones or automatic brightness. The reason and the correction are in 0.3.2.
+- [measured] For comparison, decoded by the CPU at the pace of the film: 4K60 H.264 reaches only 23 frames a second; 3 seconds of 4K60 HEVC take 7.5 seconds of CPU time, and 14.8 with 10 bits.
+
+**Not known yet:** whether QuickTime and Safari use it, and how much work it takes from the CPU. Linux has had it running on the X2 Plus variant of this model [upstream docs].
+
 ## 27.3-0.3.0 (2026-12-30)
 
 The GPU gets four command rings, so that the desktop can go ahead of other programs:

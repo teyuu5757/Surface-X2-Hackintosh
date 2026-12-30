@@ -1,0 +1,43 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+x1e_vt_encoderd: a large picture waits for room
+
+An encoded picture goes to the program in parts of 16 KiB through a queue of 512 KiB. A key picture in 4K can be larger than that (up to 1.5 MiB,
+measured), and when the queue was full the rest was given up, with the next picture. On the Surface a film of 600 pictures lost 8 to 12, always
+around a key picture (27.3-0.3.2, measured). The kernel says when the queue is full (kIOReturnOverrun); then the part is sent again a little later.
+
+--- a/x1e_vt_encoderd.mm
++++ b/x1e_vt_encoderd.mm
+@@ -588,6 +588,23 @@
+         kern_return_t kr = IOConnectCallScalarMethod(conn, X1E_VTPV_HOST_SEL_REPLY, in, 2, nullptr, nullptr);
+         return kr == KERN_SUCCESS;
+     }
++    /* A part of a large picture. The way to the program holds 512 KiB, which a key picture in 4K fills: then the rest waits until the program has taken
++     * some of it. GIVEUP: nobody wants it any more. A program that takes nothing for a second and a half is gone. */
++    template<class Stop> bool sendPart(uint32_t clientId, const uint8_t *data, uint32_t len, Stop giveUp) {
++        if (!conn || !txBuf || len > X1E_VTPV_HOST_TX_BUF_BYTES) return false;
++        for (unsigned waited = 0;; ++waited) {
++            kern_return_t kr;
++            {
++                std::lock_guard<std::mutex> lk(txMu);
++                memcpy(txBuf, data, len);
++                uint64_t in[2] = {clientId, len};
++                kr = IOConnectCallScalarMethod(conn, X1E_VTPV_HOST_SEL_REPLY, in, 2, nullptr, nullptr);
++            }
++            if (kr != kIOReturnOverrun) return kr == KERN_SUCCESS;
++            if (waited == 3000 || giveUp()) return false;
++            usleep(500);
++        }
++    }
+ 
+     bool vpuOpen(const X1EVtVpuOpenReq &req, uint32_t &outSlot) {
+         if (!conn) return false;
+@@ -1491,7 +1508,7 @@
+                     w.sampleChunk(cc(",sbf"), item.sbuf.data() + off, chunk);
+                     off += chunk;
+                 }
+-                if (!gBridge.sendToGuest(clientId, w.buf.data(), uint32_t(w.buf.size()))) {
++                if (!gBridge.sendPart(clientId, w.buf.data(), uint32_t(w.buf.size()), [this] { return isInvalidated(); })) {
+                     sentOk = false;
+                     break;
+                 }

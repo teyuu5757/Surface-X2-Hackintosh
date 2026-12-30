@@ -42,6 +42,7 @@ TABLET = {
     "SurfaceJournal": "diagnostics/SurfaceJournal.cpp",
     "SurfaceAudio": "drivers/audio/SurfaceAudio.cpp",      # 27.3-0.1.9: the audio processor, its sound and its sensors
     "SurfaceCamera": "drivers/camera/SurfaceCamera.cpp",
+    "SurfaceVideo": "drivers/video/SurfaceVideo.cpp",      # 27.3-0.3.1
 }
 # The parts of a driver that are C, compiled for themselves.
 UPSTREAM = "third_party/snapdragon-hackintosh/stage1-kc/"
@@ -49,6 +50,7 @@ PARTS = {
     "SurfaceAudio": [UPSTREAM + "native-display/" + name + ".c" for name in ("QcomMdt", "QcomSmem", "QcomSmp2p", "QcomGlink", "QcomRpmh", "QcomQrtr", "X1EFastRpcCore")]
                     + [UPSTREAM + "native-audio/X1EGpr.c", "drivers/audio/SurfaceReach.c", "drivers/audio/Codec.cpp"],
     "SurfaceCamera": [UPSTREAM + "native-display/QcomRpmh.c", "drivers/touch/i2c-hid/geni-i2c.c"],
+    "SurfaceVideo": [UPSTREAM + "native-display/QcomMdt.c", UPSTREAM + "native-display/QcomRpmh.c", UPSTREAM + "native-video/X1EVpu33Hfi.c"],
 }
 # 27.3-0.1.6: the driver of the internal disk also runs in the emulator, on tests/storage/VirtBoard.h, so that a whole macOS can be copied
 # to such a disk and started from it (tests/system/run_internal.py).
@@ -161,9 +163,11 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("platform/smmu", "WifiStage2.h")
         add("boot", "SamBoot.h patches/surface-sam/0001-sam-evidence.patch")
         add("diagnostics", "Journal.h SurfaceJournal.cpp")
-        add("platform", "HardBoard.h DataFile.h PowerVote.h smmu/AppsStream.h")
+        add("platform", "HardBoard.h SecureCall.h DataFile.h PowerVote.h smmu/AppsStream.h")
         add("drivers/audio", "SurfaceAudio.cpp CacheShare.h SoundEngine.h SoundRing.h AudioAbi.h AdspStart.h AdspLink.h Codec.h Codec.cpp CodecRegisters.h SurfaceReach.h SurfaceReach.c")
         add("drivers/camera", "SurfaceCamera.cpp CameraAbi.h CameraTake.h CameraPath.h CameraBoard.h")
+        add("drivers/video", "SurfaceVideo.cpp VideoEngine.h VideoPower.h VideoStart.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch")
+        add("third_party/snapdragon-hackintosh/stage1-kc/native-video", "X1EVpu33Hfi.c X1EVpu33Hfi.h X1EVpu33Decoder.h X1EVpu33DecFixture.h X1EVideoParavirt.h X1EVideoParavirtAbi.h")
         add("drivers/sensors", "SensorHost.h SensorFiles.h LightSensor.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomMdt.c QcomMdt.h QcomSmem.c QcomSmem.h QcomSmp2p.c QcomSmp2p.h QcomGlink.c QcomGlink.h "
             "QcomRpmh.c QcomRpmh.h QcomQrtr.c QcomQrtr.h QcomScm.h X1EFastRpcCore.c X1EFastRpcCore.h X1EQrtrProbe.h X1ESensors.h X1EAmbientLight.h")
@@ -292,6 +296,13 @@ def compile_object(path, port, unit, source=None, *, desktop=False, input_hub=Fa
     if unit in TABLET and unit != "SurfacePlatform":
         cmd.extend(["-I", str(ROOT / "drivers/touch/i2c-hid/include"),
                     "-isystem", str(WORK / "headers")])
+    if unit == "SurfaceVideo":
+        # The bridge to VideoToolbox is upstream's with our patches; the copy is only for this build.
+        for name in ("X1EVideoParavirt.h", "X1EVideoParavirtAbi.h"):
+            (path / name).write_bytes((ROOT / UPSTREAM / "native-video" / name).read_bytes())
+        for change in sorted((ROOT / "drivers/video/patches").glob("*.patch")):
+            sp.run(["patch", "-s", "-F", "0", "-p1", "-d", str(path), "-i", str(change)], check=True)
+        cmd.extend(["-I", str(path)])
     if tablet:
         if unit not in ("SurfaceDisplay", "X1EEthernet", "X1ECpuMetal") or not desktop or port != 3:
             raise ValueError("tablet driver on unsupported profile")
@@ -603,7 +614,7 @@ def compile_tablet(path, unit, port=3):
     deps = {"com.apple.kpi." + kpi: "18.0.0" for kpi in
             ("bsd", "iokit", "libkern", "mach", "private", "unsupported")}
     # 27.3-0.1.6: the internal disk's driver does not wait for the external one's controller, for the system may start from it.
-    match = {"SurfacePlatform": "IOKit", "SurfaceOff": "IOKit", "SurfaceNVMe": "IOBSD", "SurfaceAudio": "IOBSD", "SurfaceCamera": "IOBSD"}.get(unit, "SurfaceM5URS0")
+    match = {"SurfacePlatform": "IOKit", "SurfaceOff": "IOKit", "SurfaceNVMe": "IOBSD", "SurfaceAudio": "IOBSD", "SurfaceCamera": "IOBSD", "SurfaceVideo": "IOBSD"}.get(unit, "SurfaceM5URS0")
     personalities = {unit: {"CFBundleIdentifier": bundle, "IOClass": unit, "IOProviderClass": "IOResources",
                             "IOResourceMatch": match, "IOMatchCategory": unit}}
     if unit == "SurfaceTouch":
@@ -624,6 +635,8 @@ def compile_tablet(path, unit, port=3):
             "HIDDefaultBehavior": "", "IOProbeScore": 3000}
     if unit == "SurfaceNVMe":
         deps["com.apple.iokit.IOStorageFamily"] = "2.1"
+    if unit == "SurfaceVideo":
+        deps["com.apple.iokit.IOSurface"] = "1.0"
     if unit == "SurfaceAudio":
         # The light sensor is a HID device; what stands on it lets the system's own part for such sensors find it (X1EAmbientLight.h).
         deps["com.apple.iokit.IOHIDFamily"] = "2.0.0"

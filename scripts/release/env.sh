@@ -15,7 +15,8 @@ Q=build/surface-m2/toolchain/qemu-11.2/qemu/11.2.0
 export SURFACE_M7_FIRMWARE="$D/firmware"
 SOURCES=(boot kernel platform drivers userspace installer diagnostics
          third_party/snapdragon-hackintosh/stage1-kc/native-display    # the links to the always-on and the audio processor
-         third_party/snapdragon-hackintosh/stage1-kc/native-audio)
+         third_party/snapdragon-hackintosh/stage1-kc/native-audio
+         third_party/snapdragon-hackintosh/stage1-kc/native-video)
 # Two worktrees must not build in one container, for each build replaces the sources there. A worktree with a container of its own has that
 # one's name in build/container; it must not have "surface-k27" in it, by which the others find theirs.
 container() {
