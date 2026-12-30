@@ -46,6 +46,11 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
   - `build.py` 在 Mac 上编译驱动包、上游的测试程序和 `SurfaceTurnip.app`（`tool.m`），`build.py rings` 运行命令环的测试。`kernel_objects.py` 把内核部分编成目标文件，由 `kernel/collection.py` 链接进显示扩展。
   - `microcode.c` 和 `build.py microcode` 在 Mac 上用 Mesa 的模拟器执行命令处理器自己的微码，检查它怎样处理我们的初始化包和寄存器清单。微码和它的反汇编不进仓库。
   - 命令环能不能切换由 `drivers/gpu/RingTrial.h` 逐次启动记在磁盘上（`/private/var/log/surface-rings-<版本>.txt`）：和桌面一起运行一分钟并切换 200 次才算可用。GPU 启动时失败，下次开机就改回一个命令环；启动成功以后出事，第二次才改回。
+  - GPU 每画完一个任务会发一次中断。以前驱动不接中断，每 1 到 4 毫秒看一次；一个程序的画面要等另一个程序画完时，这段时间就白等了。现在的步骤在 `drivers/gpu/LineTrial.h`：
+    - 桌面出现 5 秒后开始接收，但先只记录中断来的时间，以及原来的查看晚了多少；10 秒后才依靠它。
+    - 中断不来、漏掉太多、无故不停地响，或者机器在试用时意外停机，就退回定时查看。结果记在 `/private/var/log/surface-gpuline-<版本>.txt`。
+    - `sysctl debug.surface_gpu_interrupt` 可以看状态，管理员写 0 或 1 可以在两种方式之间切换来比较。启动参数 `surface-gpuline=0` 完全不用它。
+    - 处理中断的代码在 `SurfaceTurnip.cpp`，步骤参照上游的 `A830Irq.cpp`。
   - `driver.sums` 是驱动包各文件的校验值。驱动有自己的编号（`platform/Version.h` 的 `SURFACE_DRIVER_ID`），只有文件变了才换编号，并同时更新这份校验值。
 - `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度。
 - `platform/Aoss.h` 向常开处理器发送消息。`platform/PowerLog.h` 只读取出供电芯片记录的复位原因，由 `diagnostics/SurfaceJournal.cpp` 写进日志。读供电芯片的步骤在 `platform/PmicRead.h`，它只能读，不能写。
@@ -59,7 +64,15 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - 开机时间也来自 SAM。内核每次都从一个固定日期开始计时，`Sam.h` 里的 `Calendar` 在开机约五秒时读一次 SAM 的时钟（UTC，关机时也走）并设好系统时间。只读不写；已经由网络或用户设过的时间不会改。
 - `diagnostics/power_report.py` 翻译供电芯片的日志。
 - `drivers/audio/` 是声音：`SurfaceAudio.cpp` 是内核驱动，`AdspStart.h`、`AdspLink.h` 启动音频处理器并与它通信，`SoundEngine.h` 是播放和录音，`Codec.cpp` 是功放和麦克风，`hal/` 是系统的音频插件。
-- `drivers/sensors/SensorHost.h`、`SensorFiles.h`、`LightSensor.h` 通过音频处理器读环境光。`pack.py` 打包传感器文件。
+- `drivers/sensors/` 通过音频处理器读传感器。`SensorHost.h` 和 `SensorFiles.h` 提供它要的配置文件，`pack.py` 打包这些文件，`SensorStream.h` 负责找到一个传感器并要数据：
+  - `LightSensor.h` 是环境光和颜色。
+  - `MotionSensors.h` 是加速度计、陀螺仪、磁力计、重力和朝向。加速度计一直低速运行；其他几个开机时各试一次并把结果写进日志，之后只在有程序读取时才打开。
+  - `MotionReport.h` 和 `MotionDevice.h` 把它们作为一个标准的 HID 传感器设备交给系统。macOS 没有给 Mac 应用读取这些传感器的专用接口，能读 HID 传感器的程序可以用。`diagnostics/motion.c` 显示实时数值。
+- 自动旋转分三步。`drivers/sensors/Posture.h` 判断屏幕哪条边朝上，`userspace/rotation/` 里的后台程序请 WindowServer 旋转画面，再把当前角度告诉驱动。
+  - 旋转后的画面和触摸位置由 WindowServer 处理，所以触摸驱动始终报告面板自己的坐标。
+  - 画面倒过来时左右声道对调；横着拿时始终是左边的音量键加大音量，竖着拿时是上面的那个。
+  - 手动旋转过的画面会保持，直到换一个方向拿。`surface-rotation lock` 锁定，`unlock` 解锁，`status` 查看状态，`turn 90` 手动旋转。
+  - `drivers/touch/Gestures.h` 是两个单指手势：沿画面右边缘滑动调亮度，在左上角按住 3 到 8 秒后松开转 90 度。
 - `drivers/camera/` 是摄像头：`SurfaceCamera.cpp` 是内核驱动，`CameraBoard.h` 管供电、指示灯和控制总线，`CameraPath.h` 接收图像，`CameraTake.h` 连续取帧和曝光，`SurfaceISP.c` 处理图像，`cmio/` 是给 App 用的扩展。`module.py` 从机主的微软驱动包里读出摄像头设置。
 - `platform/HardBoard.h` 是这两个驱动共用的硬件接口，`platform/DataFile.h` 读取固件文件。它们沿用国光 eaa3489 的协议和顺序，各文件开头写明出处和 X2 的不同。
 - `diagnostics/SurfaceLab.cpp` 和 `diagnostics/lab/` 只供开发：让程序通过网络逐步试硬件。只有 27.3-0.1.9 的内核里有它，之后的内核都没有，有测试检查。

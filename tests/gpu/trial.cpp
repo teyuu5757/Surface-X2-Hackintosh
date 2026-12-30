@@ -303,6 +303,8 @@ struct Bus {
     }
     template<class T> void turnipCool(T &,bool lost) {assert(cooled<0 && turnip::running() && !pool.released);cooled=lost;}
     void turnipLine(const char *) {}
+    bool lineOn(void (*)(void *),void *) {assert(false);return false;}      // only the core asks for it
+    void lineOff() {assert(false);}
     unsigned heard=0;
     void turnipHeard() {++heard;}
     bool checkpoint(const Trial<Bus,Pool> &t) {
@@ -663,6 +665,7 @@ uint32_t start(const Setup &s,Report &r) {
 }
 bool round() {return on && (!failAt || ++rounds<failAt);}
 void faulted(uint64_t address) {faultAt=address;}
+Heard heard() {return {};}
 uint32_t pending() {return rounds&1;}
 size_t describe(char *out,size_t size) {return size_t(snprintf(out,size,"stand-in"));}
 void stop() {on=false;++stops;}
@@ -1039,8 +1042,8 @@ static void desktop() {
                     };
                     Broker::store(b.dpu.enabled,2);
                     recovered=0;
-                    // The screen turned, and put out, while it shows a picture of the GPU's: the CPU goes on from that picture.
-                    for (const bool turn:{true,false}) {
+                    // The screen put out, and given up, while it shows a picture of the GPU's: the CPU goes on from that picture.
+                    for (const bool dark:{true,false}) {
                         Broker::store(b.dpu.enabled,2);
                         turnip::there=0;
                         assert(shows());
@@ -1049,15 +1052,18 @@ static void desktop() {
                         latch=false;
                         (void)b.turnNative();
                         assert(b.dpu.slot && slot==b.dpu.slot);
-                        scanned[slot]=uint8_t(30+turn);
+                        scanned[slot]=uint8_t(30+dark);
                         const unsigned before=recovered;
-                        if (turn) {
-                            assert(scan.rotate(2) && recovered==before+1 && output[panelBytes-1]==31 && scan.rotate(0) && recovered==before+1);
+                        if (dark) {
+                            scan.goOut();
+                            assert(recovered==before+1 && !output[0] && !output[panelBytes-1]);
+                            scan.comeBack();
+                            assert(recovered==before+1 && output[panelBytes-1]==31);
                         } else {
                             scan.leaveHardware();
                             assert(recovered==before+1);
                         }
-                        assert(output[0]==30+turn && !Broker::read(b.dpu.enabled) && !b.dpu.slot && !b.p.error);
+                        assert(output[0]==30+dark && !Broker::read(b.dpu.enabled) && !b.dpu.slot && !b.p.error);
                     }
                     Broker::store(b.dpu.enabled,2);
                     turnip::there=0;

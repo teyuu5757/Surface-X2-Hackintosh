@@ -52,6 +52,8 @@ template<class Board> struct SoundEngine {
     enum Side : unsigned { Play, Take, Sides };
     enum Why : int { Fine = 0, Late = -661 };
     enum : unsigned { period = 480, periodBytes = period * 4, stride = 2048, slots = 8, flight = 4, tablePages = 4 };
+    // Left to right, in one period.
+    static void swap(int16_t *of) { for (unsigned i = 0; i < period; ++i) { const int16_t left = of[2 * i]; of[2 * i] = of[2 * i + 1]; of[2 * i + 1] = left; } }
     static constexpr uint32_t dataAt = 0x10000000, half = 16384, need = tablePages * 4096 + 2 * half;
     static constexpr uint64_t dataFor = 1ull << 32 | dataAt;        // with the number of the stream, 0x1001, in front
     static constexpr X1EArFormat stereo = {48000, 16, 2};

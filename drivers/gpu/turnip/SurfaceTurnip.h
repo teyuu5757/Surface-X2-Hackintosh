@@ -52,6 +52,10 @@ struct Bus {
     bool (*healthy)(void *);                                // neither the GMU nor an SMMU context reports anything
     void (*step)(void *,uint32_t step,uint64_t value);      // a step begins; returns once that is on the disk
     void (*log)(void *,const char *line);                   // what the core has to say, a line at a time: from any thread
+    // The GPU's interrupt line, for heed(). LISTEN: from now on HANDLER is called with CONTEXT whenever the GPU raises it; asked once, and false:
+    // there is no such line. SILENCE: from now on it is not called, whatever the GPU does; from any context, the handler's too. Both may be null.
+    bool (*listen)(void *,void (*handler)(void *),void *context);
+    void (*silence)(void *);
 };
 
 struct Setup {
@@ -100,9 +104,31 @@ struct Report {
 
 // Once. 0, or the IOReturn of the step in report.step.
 uint32_t start(const Setup &,Report &);
-// From the service thread, about every millisecond while there is work and more rarely without. Stands in for the interrupts the
-// Surface's driver does not take: jobs that ended, a switch of rings that is done. false: the rings failed, and the device is lost.
+// From the service thread, about every millisecond while there is work and more rarely without, or if the interrupt is relied on. Stands in for
+// it: jobs that ended, a switch of rings that is done. false: the rings failed, and the device is lost.
 bool round();
+// The interrupt that the GPU raises at the end of each job and of each switch of rings. The Surface's driver never took it: it looks every
+// millisecond while there is work and every 4 without, and a program that waits looks every millisecond. With four rings a job that waits for
+// another program's, as WindowServer's do for what a program has drawn, only starts when that look has come.
+//
+// HeedNot is how every start begins. Listen: the interrupt is taken, but only its time is noted, and all goes on by looking: so the journal shows
+// how late the looks are. Rely: jobs go on by the interrupt. The service thread still looks, for one that gets lost; if some do, or if the line
+// stays raised whatever is done, it is given up and all is as before (fault).
+enum Heed : uint32_t {HeedNot,Listen,Rely};
+enum HeedFault : uint32_t {HeedFine,NoLine,NotTaken,Storm,LostSome};       // no such line, the mask did not take, raised without end, missing
+struct Late {                           // from the interrupt to the moment the end is noticed, in microseconds
+    static constexpr uint32_t steps[6]={50,200,500,1000,2000,4000};
+    uint32_t count,sum,most,in[7];      // IN: below each of STEPS, and more
+};
+struct Heard {
+    uint32_t heed,fault;
+    uint32_t calls,ends,moves,empty;    // of the handler; with a job's end; with a switch; with neither, or one that stayed
+    uint32_t lost;                      // ends without an interrupt
+    Late late[2];                       // while listening, and while relying
+};
+// From the service thread. 0, or an IOReturn: then it is HeedNot.
+uint32_t heed(Heed);
+Heard heard();
 // A page fault of the GPU's context, already recorded and cleared by the caller.
 void faulted(uint64_t address);
 // Jobs on the rings that have not ended.

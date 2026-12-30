@@ -8,6 +8,36 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.4.0 (2026-12-31)
+
+It has not run on the Surface yet. The picture turns by itself, the motion sensors, and the GPU says when it has finished.
+
+**The picture turns by itself**
+
+- Held upright or upside down, the picture follows. The system's WindowServer turns the picture and the places of the touches; we only tell it which edge is up, as in [yzddmr6/onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) (7e6ee045).
+- Lying flat nothing changes, and another way of holding it counts after 0.6 seconds. A picture turned by hand stays until the machine is held another way.
+- Upside down, the left and right speakers change places. In landscape the left volume button is the louder one, in portrait the upper one.
+- It needs a program in the background as well. After the first installation it is locked until the directions of the sensor have been checked: `/usr/local/libexec/surface-rotation unlock`.
+- One finger held in the top left corner for 3 to 8 seconds and lifted turns the picture by 90 degrees; sliding along the picture's right edge changes the brightness.
+
+**Motion sensors**
+
+- The accelerometer, the gyroscope, the compass, gravity and orientation are read through the audio processor and given to the system as one standard HID sensor. The accelerometer always runs, slowly; the others only while a program reads them.
+
+**The GPU says when it has finished**
+
+- The driver looked only every 1 to 4 ms whether the GPU had finished. When one program's picture has to wait for another's, that time was lost. Now the GPU's interrupt at the end of a job is used. [inferred] The choppy scrolling in System Settings may have to do with it.
+- It is tried 5 seconds after the desktop has come, first only noted, and relied on after 10 seconds. If it does not come, too many are missing or it never stops, the driver looks by itself again and remembers that for the next start. `sysctl debug.surface_gpu_interrupt` shows and switches it.
+
+**Corrected while merging**
+
+- The volume buttons of a turned picture were made for "the right one is louder", the opposite of what holds since 27.3-0.3.4.
+- The installer `devices.sh` replaced all of `/private/var/db/surface-2076`, and the video unit's firmware in it would have been lost. It now brings only what is in its folder, file by file.
+
+[host] All tests pass. [emulator] On the branch the picture was turned by 90 and 180 degrees, with the pointer in its place.
+
+**Not known yet:** the directions of the sensor are inferred from Microsoft's settings, and this machine has never used such an interrupt. Both have to be seen on the Surface.
+
 ## 27.3-0.3.9 (2026-12-31)
 
 It corrects the broken pictures of films in Safari.

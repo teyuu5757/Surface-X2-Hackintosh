@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MIT
+// When the GPU's interrupt is taken, and when it is relied on (turnip/SurfaceTurnip.h, heed). No device of this machine has had one of the kind
+// before (a shared line of the GIC), so it is tried with the desktop on the screen, never while the machine starts, and every step can be taken back:
+//
+//   5 s after WindowServer has come, and only once the switch of rings is settled (RingTrial.h), the interrupt is listened to. The GPU's work goes on
+//   as before, by looking; the journal gets how late the looks were.
+//   After 10 s with enough jobs it is relied on. If jobs end and nothing is heard, or something is wrong with the line, all is as before again,
+//   and the note on the volume keeps it so in the next starts, too.
+//
+// The note is RingTrial's, with another name: a machine that ends without a word while the line is being tried does without it next time.
+#pragma once
+#include "RingTrial.h"
+
+namespace m7 {
+struct LineTrial {
+    static constexpr unsigned restMs=5000, listenMs=10000, enough=200, deafMs=3000, deafJobs=100, proof=5000;
+    enum Phase : unsigned {Waits,Listens,Relies,Over};
+    enum Act : unsigned {Nothing,Listen,Rely,GiveUp};
+    // SERVED: WindowServer has the GPU. SETTLED: no other trial is under way. WISHED: debug.surface_gpu_interrupt. RELIED: as it is now. FAULT: of the
+    // line. ENDS: jobs it has told of; JOBS: that have ended.
+    struct Seen {bool served,settled,wished,relied;unsigned fault,ends,jobs,now;};
+    // All zeros at the beginning (RingTrial.h).
+    RingTrial note{};
+    unsigned phase=Waits,from=0,jobs=0,ends=0;
+    bool waiting=false;
+
+    bool begin(const char *word) {return note.begin(word,"line  ",proof);}
+    Act look(const Seen &s) {
+        if (phase==Listens || phase==Relies) if (s.fault) {phase=Over;return GiveUp;}
+        switch (phase) {
+            case Waits:
+                if (!s.served || !s.settled || !s.wished) {waiting=false;return Nothing;}
+                if (!waiting) {waiting=true;from=s.now;}
+                if (s.now-from<restMs) return Nothing;
+                enter(Listens,s);
+                return Listen;
+            case Listens:
+                if (s.ends==ends && s.jobs-jobs>=deafJobs && s.now-from>=deafMs) {phase=Over;return GiveUp;}
+                if (!s.wished || s.now-from<listenMs || s.ends-ends<enough) return Nothing;
+                enter(Relies,s);
+                return Rely;
+            case Relies:
+                // By hand, to compare the two: it is listened to all the time.
+                return s.wished==s.relied ? Nothing:s.wished ? Rely:Listen;
+        }
+        return Nothing;
+    }
+    // The line did what it should for long enough.
+    bool proven(const Seen &s) {return phase==Relies && note.used(s.now-from,s.ends-ends);}
+
+private:
+    void enter(unsigned to,const Seen &s) {phase=to;from=s.now;jobs=s.jobs;ends=s.ends;}
+};
+} // namespace m7

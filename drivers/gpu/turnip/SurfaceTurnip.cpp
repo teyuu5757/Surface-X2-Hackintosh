@@ -50,6 +50,17 @@ struct Turnip {
     bool rung=false,core=false,running=false,stopped=false,failed=false;     /* rung: the rings are attached */
     bool loses=false;                                   /* the SMMU drops what is written where there is no memory */
     uint32_t closed=0,inside=0;
+    /* The interrupt (SurfaceTurnip.h, heed). seen: since when an end has been told and not noticed; known: the rings' numbers when an end was
+     * noticed last. The rest is the service thread's: the numbers and the handler's count at its last look, whether an end was without its
+     * interrupt then, and how many of the lost ones are long ago. */
+    struct {
+        GpuCall *retire=nullptr;
+        turnip::Heard heard{};
+        uint32_t how=0,fault=0,idle=0,known=0;
+        uint64_t seen=0;
+        uint32_t numbers=0,ends=0,from=0,past=0;
+        bool listens=false,alone=false;
+    } line;
 };
 Turnip *g;
 
@@ -237,7 +248,8 @@ IOReturn acquire(void *) {return g->stopped?kIOReturnNotResponding:kIOReturnSucc
 void release(void *) {}
 bool awake(void *) {return !g->stopped;}
 void placed(void *) {}
-bool polled(void *) {return true;}                     /* no interrupt: whoever waits looks, and round() does */
+/* Whoever waits looks by itself, unless the interrupt is relied on. */
+bool polled(void *) {return __atomic_load_n(&g->line.how,__ATOMIC_ACQUIRE)!=turnip::Rely;}
 void ringFailed(void *) {g->failed=true;}
 void logLine(const char *line)
 {
@@ -262,6 +274,97 @@ IOMemoryDescriptor *hostOrPhysical(uint64_t physical,uint64_t bytes)
     return IOMemoryDescriptor::withPhysicalAddress(physical,bytes,kIODirectionInOut);
 }
 #endif
+
+/* ---- The interrupt -------------------------------------------------------------------------------------------------------- */
+enum : uint32_t {LineBits=A8XX_RBBM_INT_0_CP_CACHE_FLUSH_TS|A8XX_RBBM_INT_0_CP_SW};    /* a job's end, a switch's */
+enum : uint32_t {LineIdle=64,LineLost=8,LineRound=4096};   /* so many calls in a row that got nothing out of the way; so many ends without a call, among so many */
+void add(uint32_t &counter,uint32_t n=1) {__atomic_add_fetch(&counter,n,__ATOMIC_RELAXED);}
+/* The GPU raises it no more. */
+void hush() {wr(A8XX_RBBM_INT_0_MASK,0);barrier();(void)rd(A8XX_RBBM_INT_0_MASK);}
+/* For good: at the interrupt controller first, for that works whatever the GPU is at. */
+void giveUp(uint32_t fault)
+{
+    auto &l=g->line;
+    uint32_t none=0;
+    __atomic_compare_exchange_n(&l.fault,&none,fault,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+    __atomic_store_n(&l.how,uint32_t(turnip::HeedNot),__ATOMIC_RELEASE);
+    if(g->setup.bus.silence)g->setup.bus.silence(g->setup.bus.cookie);
+    hush();
+}
+/* The number of the newest job that has ended, of all rings together: it only tells whether there is a new one. */
+uint32_t numbers()
+{
+    uint32_t all=0;
+    for(unsigned ring=0;ring<GpuRings::Count;++ring)all+=g->rings.completed(ring);
+    return all;
+}
+/* An end was noticed, by whomever (patches/0010). */
+void noticed()
+{
+    auto &l=g->line;
+    __atomic_store_n(&l.known,numbers(),__ATOMIC_SEQ_CST);
+    const uint64_t told=__atomic_exchange_n(&l.seen,uint64_t(0),__ATOMIC_ACQ_REL);
+    if(!told)return;
+    const uint64_t now=GpuNow();
+    const uint32_t us=now>told?uint32_t(GpuAbsToNs(now-told)/1000):0;
+    turnip::Late &late=l.heard.late[__atomic_load_n(&l.how,__ATOMIC_RELAXED)==turnip::Rely];
+    uint32_t in=0;
+    while(in<sizeof late.steps/sizeof late.steps[0] && us>=late.steps[in])++in;
+    add(late.count);add(late.sum,us);add(late.in[in]);
+    for(uint32_t most=__atomic_load_n(&late.most,__ATOMIC_RELAXED);us>most &&
+        !__atomic_compare_exchange_n(&late.most,&most,us,true,__ATOMIC_RELAXED,__ATOMIC_RELAXED);) {}
+}
+/* The handler, on whichever CPU has it, with interrupts off. As A830Irq::primary of upstream (onepluspad-2pro-macos, adreno830/A830Irq.cpp): read,
+ * clear what was read, then act; what needs a thread goes to one. Only the two bits that are let through are ever cleared. */
+void raised(void *)
+{
+    auto &l=g->line;
+    add(l.heard.calls);
+    const Inside in;
+    if(!in.open)return;                                 /* stop() came while this was on its way, and has silenced the line */
+    const uint32_t why=rd(A8XX_RBBM_INT_0_STATUS)&LineBits;
+    if(why) {wr(A8XX_RBBM_INT_CLEAR_CMD,why);barrier();}
+    /* The line is a level: with no reason, or one that stays although it was cleared, it is raised again at once, and this CPU would do nothing
+     * else any more. So what counts is whether a bit went, as in upstream's A830IrqGuard::note. A new end may have set it again meanwhile: that is
+     * not so many times in a row. */
+    if(why && (rd(A8XX_RBBM_INT_0_STATUS)&why)!=why)l.idle=0;
+    else {
+        add(l.heard.empty);
+        if(++l.idle>=LineIdle) {giveUp(turnip::Storm);return;}
+        if(!why)return;
+    }
+    if(why&A8XX_RBBM_INT_0_CP_SW)add(l.heard.moves);
+    if(why&A8XX_RBBM_INT_0_CP_CACHE_FLUSH_TS) {
+        /* Whoever looked at the same moment may have been first: then there is nothing left to be noticed. */
+        const auto open=[&] {return numbers()!=__atomic_load_n(&l.known,__ATOMIC_SEQ_CST);};
+        uint64_t none=0;
+        if(open()) {
+            __atomic_compare_exchange_n(&l.seen,&none,GpuNow()|1,false,__ATOMIC_SEQ_CST,__ATOMIC_RELAXED);
+            if(!open())__atomic_store_n(&l.seen,uint64_t(0),__ATOMIC_SEQ_CST);
+        }
+        add(l.heard.ends);
+    }
+    if(__atomic_load_n(&l.how,__ATOMIC_ACQUIRE)!=turnip::Rely)return;
+    /* completed() also ends a switch and has the rings go on. */
+    g->device.completed();
+    GpuCallEnter(l.retire);
+}
+/* From the service thread's look, before it notices anything itself: whether the ends since the last one came with an interrupt. One that is on
+ * its way has come by the next look. */
+void lineWatched()
+{
+    auto &l=g->line;
+    if(__atomic_load_n(&l.how,__ATOMIC_RELAXED)==turnip::HeedNot)return;
+    /* In this order: an end that comes in between is then in the numbers alone, and its interrupt in the next look's count. */
+    const uint32_t ends=__atomic_load_n(&l.heard.ends,__ATOMIC_ACQUIRE),now=numbers();
+    if(ends-l.from>=LineRound) {l.from=ends;l.past=l.heard.lost;}
+    if(ends==l.ends && l.alone) {
+        add(l.heard.lost);
+        l.alone=false;
+        if(l.heard.lost-l.past>=LineLost) {giveUp(turnip::LostSome);return;}
+    } else l.alone=ends==l.ends && now!=l.numbers;
+    l.numbers=now;l.ends=ends;
+}
 
 uint32_t fail(turnip::Report &report,IOReturn status,uint32_t detail=0,uint32_t value=0)
 {
@@ -573,6 +676,7 @@ uint32_t start(const Setup &setup,Report &report)
     if(status)return fail(report,status);
     g->core=true;
     g->device.setClock(pair.gpu,pair.cpu);
+    g->device.whenNoticed(noticed);
     g->ticked=GpuNow();
     g->running=true;
     begin(Running);
@@ -582,6 +686,7 @@ uint32_t start(const Setup &setup,Report &report)
 bool round()
 {
     if(!g || !g->running)return false;
+    lineWatched();
     /* What a fence interrupt would do (Adreno830Start.cpp, fenceSignalled and irqRetire), and A830Rings::look for a switch. */
     g->rings.look();
     g->device.completed();
@@ -590,6 +695,49 @@ bool round()
     if(now-g->ticked>=GpuNsToAbs(1000000000)) {g->ticked=now;g->device.tick();}
     if(g->failed || g->rings.failed() || g->rings.overdue(now)) {stop();return false;}
     return true;
+}
+
+uint32_t heed(Heed how)
+{
+    if(!g || !g->running)return uint32_t(kIOReturnNotReady);
+    auto &l=g->line;
+    const Bus &bus=g->setup.bus;
+    if(how==HeedNot) {
+        /* The line stays with the controller: the GPU just does not raise it. */
+        if(__atomic_exchange_n(&l.how,uint32_t(HeedNot),__ATOMIC_ACQ_REL)!=HeedNot)hush();
+        return 0;
+    }
+    if(__atomic_load_n(&l.fault,__ATOMIC_ACQUIRE))return uint32_t(kIOReturnNotPermitted);
+    if(__atomic_load_n(&l.how,__ATOMIC_ACQUIRE)!=HeedNot) {__atomic_store_n(&l.how,uint32_t(how),__ATOMIC_RELEASE);return 0;}
+    if(!bus.listen || !bus.silence)return uint32_t(kIOReturnUnsupported);
+    if(rd(A8XX_RBBM_INT_0_MASK))return uint32_t(kIOReturnBusy);     /* somebody else's */
+    if(!l.retire && !(l.retire=GpuCallAllocate([](void *,void *) {if(g->running)g->device.retired();},nullptr)))return uint32_t(kIOReturnNoMemory);
+    /* What the GPU has raised unheard until now is forgotten before anything can hear it. */
+    wr(A8XX_RBBM_INT_CLEAR_CMD,LineBits);
+    barrier();
+    l.idle=0;l.alone=false;l.from=l.ends=l.heard.ends;l.past=l.heard.lost;l.numbers=numbers();
+    __atomic_store_n(&l.seen,uint64_t(0),__ATOMIC_RELEASE);
+    __atomic_store_n(&l.how,uint32_t(Listen),__ATOMIC_RELEASE);
+    if(!l.listens) {
+        if(!bus.listen(bus.cookie,raised,nullptr)) {giveUp(NoLine);return uint32_t(kIOReturnUnsupported);}
+        l.listens=true;
+    }
+    wr(A8XX_RBBM_INT_0_MASK,LineBits);
+    barrier();
+    if(rd(A8XX_RBBM_INT_0_MASK)!=LineBits) {giveUp(NotTaken);return uint32_t(kIOReturnIOError);}
+    /* Another word if the handler has given it up meanwhile. */
+    uint32_t still=Listen;
+    __atomic_compare_exchange_n(&l.how,&still,uint32_t(how),false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+    return __atomic_load_n(&l.fault,__ATOMIC_ACQUIRE)?uint32_t(kIOReturnIOError):0;
+}
+
+Heard heard()
+{
+    if(!g)return {};
+    Heard all=g->line.heard;
+    all.heed=__atomic_load_n(&g->line.how,__ATOMIC_ACQUIRE);
+    all.fault=__atomic_load_n(&g->line.fault,__ATOMIC_ACQUIRE);
+    return all;
 }
 
 void faulted(uint64_t address) {if(g && g->running)g->device.faulted(address);}
@@ -602,6 +750,12 @@ void stop()
 {
     if(!g || g->stopped)return;
     g->stopped=true;g->running=false;
+    /* First of all nobody is called any more: the line at the controller, then the GPU's part, while its registers may still be touched. */
+    if(g->line.listens) {
+        __atomic_store_n(&g->line.how,uint32_t(HeedNot),__ATOMIC_RELEASE);
+        g->setup.bus.silence(g->setup.bus.cookie);
+        hush();
+    }
     /* The rings make their lock in attach(), and a start can end before it: 27.3-0.0.16 took the lock all the same, which on the Surface
      * is a store to address 0 and a reset without a record. */
     if(g->rung)g->rings.stop();

@@ -3,8 +3,8 @@
 #include <stdint.h>
 
 namespace surface6 {
-// A physical right-edge swipe remains available if the system slider is
-// absent. Do not capture drags that started elsewhere or corner taps.
+// A swipe along the right edge of the picture remains available if the system
+// slider is absent. Do not capture drags that started elsewhere or corner taps.
 struct EdgeSlider {
     bool active = false, edge = false, dragging = false;
     unsigned start = 0, previous = 0;
@@ -31,27 +31,12 @@ struct EdgeSlider {
     }
 };
 
-// The physical panel stays 2880 x 1920. Quarter turns fit the complete
-// landscape desktop into the middle 1280 columns with black margins.
-struct Rotation {
-    static bool inverse(unsigned turns, unsigned &x, unsigned &y)
-    {
-        unsigned a = x, b = y;
-        if (turns & 1) {
-            if (a < 7282 || a > 25485) return false;
-            a = ((a - 7282) * 32767 + 9101) / 18203;
-            x = turns == 1 ? b : 32767 - b;
-            y = turns == 1 ? 32767 - a : a;
-        } else if (turns == 2) { x = 32767 - a; y = 32767 - b; }
-        return true;
-    }
-
-    // Small physical corner reserved for a deliberate hold then release.
-    // Idle HID devices may only send the initial contact and final lift.
-    unsigned turn = 0;
+// One finger held in the upper left corner for three to eight seconds and then lifted turns the picture by a quarter. Idle HID devices may only
+// send the first contact and the lift.
+struct CornerHold {
     bool active = false, corner = false;
     uint64_t start = 0;
-    enum Event { Ignore, Pointer, Rotate };
+    enum Event { Ignore, Pointer, Turn };
     Event gesture(bool down, unsigned x, unsigned y, uint64_t us)
     {
         if (down && !active) {
@@ -63,10 +48,7 @@ struct Rotation {
         if (down && (x > 1050 || y > 1050)) { corner = false; return Pointer; }
         if (!down) {
             corner = false;
-            if (us - start >= 3000000 && us - start <= 8000000) {
-                turn = (turn + 1) & 3;
-                return Rotate;
-            }
+            if (us - start >= 3000000 && us - start <= 8000000) return Turn;
         }
         return Ignore;
     }
@@ -78,18 +60,31 @@ struct Rotation {
 // fingers come. Everything else goes to the system, however many fingers.
 struct Gestures {
     EdgeSlider slider{};
-    Rotation rotate{};
+    CornerHold hold{};
+    unsigned turns = 0;         // how the picture stands, in quarter turns clockwise, since the panel was last untouched
     bool several = false;       // more than one finger since the panel was last untouched
     enum Owner { System, Kept, Bright, Turn };
-    Owner take(unsigned count, unsigned x, unsigned y, uint64_t us, unsigned &pct)
+    // A place on the panel to the one in the picture. Only for the two gestures: the system converts the touches that it gets itself, and wants
+    // them in the panel's own directions (measured by lenzhang/UniXNU-xiaomipad8pro, docs/drivers/touch.md, 18.7).
+    static void place(unsigned turns, unsigned &x, unsigned &y)
+    {
+        const unsigned a = x, b = y;
+        if (turns == 1) { x = 32767 - b; y = a; }
+        if (turns == 2) { x = 32767 - a; y = 32767 - b; }
+        if (turns == 3) { x = b; y = 32767 - a; }
+    }
+    // SHOWN: how the picture stands now. It counts from the first finger on.
+    Owner take(unsigned count, unsigned x, unsigned y, uint64_t us, unsigned &pct, unsigned shown = 0)
     {
         pct = 0;
-        if (count > 1 && !slider.edge && !rotate.corner) several = true;
+        if (!several && !slider.active && !hold.active) turns = shown & 3;
+        place(turns, x, y);
+        if (count > 1 && !slider.edge && !hold.corner) several = true;
         if (several && count) return System;
         several = false;
         if (slider.feed(count != 0, x, y, pct)) return pct ? Bright : Kept;
-        const auto what = rotate.gesture(count != 0, x, y, us);
-        return what == Rotation::Pointer ? System : what == Rotation::Rotate ? Turn : Kept;
+        const auto what = hold.gesture(count != 0, x, y, us);
+        return what == CornerHold::Pointer ? System : what == CornerHold::Turn ? Turn : Kept;
     }
 };
 } // namespace surface6

@@ -228,10 +228,6 @@ struct SurfaceScanout {
         if (!out) return;
         out = false;
         if (!ready || !output || !desktop) return;
-#ifdef M6_TABLET
-        if (turns) rotatedFrame();
-        else
-#endif
         for (unsigned j = 0; j < height; ++j) __builtin_memcpy(output + j * row, desktop + j * width * 4, width * 4);
         drawCursor(false);
     }
@@ -244,44 +240,6 @@ struct SurfaceScanout {
         m7::FrameSource source{};
 #endif
     };
-
-#ifdef M6_TABLET
-    unsigned turns = 0;
-    void rotatedFrame()
-    {
-        // 3:2 panel. In portrait sample two of every three source pixels
-        // on both axes. Write complete contiguous rows to the GOP mapping.
-        const auto *src = reinterpret_cast<const uint32_t *>(desktop);
-        for (unsigned j = 0; j < height; ++j) {
-            auto *dst = reinterpret_cast<uint32_t *>(output + j * row);
-            if (turns == 2) {
-                for (unsigned i = 0; i < width; ++i)
-                    dst[i] = src[(height - 1 - j) * width + width - 1 - i];
-            } else {
-                const unsigned x0 = turns == 1 ? j : height - 1 - j;
-                for (unsigned i = 0; i < 1280; ++i) {
-                    unsigned y0 = turns == 1 ? 1279 - i : i;
-                    dst[800 + i] = src[(y0 * 3 / 2) * width + x0 * 3 / 2];
-                }
-            }
-        }
-    }
-    bool rotate(unsigned next)
-    {
-        if (!ready || out || next > 3 || width != 2880 || height != 1920 || row != width * 4) return false;
-        if (turns == next) return true;
-#ifdef SURFACE_M7
-        leaveHardware();
-        gpuShadow = false;
-#endif
-        turns = next;
-        if (turns & 1) __builtin_memset(output, 0, row * height);
-        if (turns) rotatedFrame();
-        else __builtin_memcpy(output, desktop, row * height);
-        drawCursor(false);
-        return true;
-    }
-#endif
 
     void drawCursor(bool restore)
     {
@@ -324,15 +282,6 @@ struct SurfaceScanout {
                 if (dx < 0 || dx >= width) continue;
                 const auto *bg = desktop + (dy * width + dx) * 4;
                 auto *out = output + dy * row + dx * 4;
-#ifdef M6_TABLET
-                if (turns == 2) out = output + (height - 1 - dy) * row + (width - 1 - dx) * 4;
-                if (turns & 1) {
-                    if (dx % 3 == 2 || dy % 3 == 2) continue;
-                    const unsigned sx = (dx * 2 + 1) / 3, sy = (dy * 2 + 1) / 3;
-                    out = output + (turns == 1 ? sx : 1919 - sx) * row +
-                          (800 + (turns == 1 ? 1279 - sy : sy)) * 4;
-                }
-#endif
                 const auto *fg = cursor + (j * cw + i) * 4;
                 if (restore || !fg[3]) {
                     __builtin_memcpy(out, bg, 4);
@@ -367,9 +316,6 @@ struct SurfaceScanout {
     bool presentQueued(const Pixels &frame, const Pixels *pointer)
     {
         if (!broker || !ready || !frame.source.memory) return false;
-#ifdef M6_TABLET
-        if (turns) return false;
-#endif
         const bool visible = pointer ? (pointer->w && pointer->h) : (cursorVisible && cw && ch);
         return broker->presentNative(&frame.source, visible);
     }
@@ -389,9 +335,6 @@ struct SurfaceScanout {
                 // shadow remains cursor-free, including after sparse draws.
                 const bool previous = ready && gpuShadow;
                 copied = queued;
-#ifdef M6_TABLET
-                if (turns) m7::Broker::add(broker->rotated);
-#endif
                 if (previous && copied && cursorVisible && cw && ch) drawCursor(true);
                 if (!copied) {
                     // A busy GPU must not tear down the display's pictures.
@@ -414,14 +357,8 @@ struct SurfaceScanout {
                     uint8_t *dst = desktop + j * bytes;
                     __builtin_memcpy(dst, frame->bytes + j * frame->stride, bytes);
                     if (out) continue;
-#ifdef M6_TABLET
-                    if (turns) continue;
-#endif
                     __builtin_memcpy(output + j * row, dst, bytes);
                 }
-#ifdef M6_TABLET
-                if (turns && !out) rotatedFrame();
-#endif
 #ifdef SURFACE_M7
                 if (broker && broker->dpu.slot && m7::Broker::read(broker->dpu.enabled)) {
                     auto &d=broker->dpu;

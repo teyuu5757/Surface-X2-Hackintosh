@@ -9,3 +9,4 @@
 0007-driver-the-compiler-of-a-bundle-in-library-gpubundles.patch
 0008-kernel-a-surface-for-a-driver-that-has-its-memory.patch
 0009-kernel-who-has-the-gpu.patch
+0010-kernel-when-an-end-is-noticed.patch

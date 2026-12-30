@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Surface 2076 only, since 27.3-0.1.9. The audio processor's owner: it starts it once, keeps the link to it, and gives the system the speakers
-// and the microphones (by the plug-in in hal/) and the light sensor (as Apple's own kind of sensor, by Guoguang's X1EAmbientLight.h).
+// and the microphones (by the plug-in in hal/), the light sensor (as Apple's own kind of sensor, by Guoguang's X1EAmbientLight.h) and the motion
+// sensors (drivers/sensors/MotionDevice.h).
 //
 // The firmware is the machine owner's, from Microsoft's driver package, and is read from the Data volume (platform/DataFile.h). Without it this
 // driver does nothing. It is switched off by surface-sound=0 in the start arguments, and by itself for one start after a start that broke off
@@ -24,6 +25,8 @@
 #include "CacheShare.h"
 #include "SoundEngine.h"
 #include "../sensors/LightSensor.h"
+#include "../sensors/MotionDevice.h"
+#include "../sensors/MotionSensors.h"
 #include "../sensors/SensorFiles.h"
 #include "../sensors/SensorHost.h"
 #include "../../third_party/snapdragon-hackintosh/stage1-kc/native-display/X1EAmbientLight.h"
@@ -86,20 +89,27 @@ private:
     static bool pull(void *self, int16_t *to);
     static void push(void *self, const int16_t *from, unsigned frames);
     static void beat(void *self, unsigned side, uint64_t periods, uint64_t now);
-    static void light(void *self, const surface8::LightSensor::Reading &);
+    static void light(void *self, surface8::SensorStream &);
+    static void motion(void *self, surface8::MotionReport::Kind, const surface8::SensorStream &);
+    static void held(void *self, int edge);
+    void moves(uint64_t now);
     static void mark(void *self, const char *what);
     Parts *p;
     Dsp::Stream *own, *sensorWay;
     Engine *engine;
     Sensors *host;
+    surface8::SensorDesk *desk;
     surface8::LightSensor *eye;
+    surface8::MotionSensors *ear;       // of the balance
+    SurfaceMotionDevice *body;
     X1EAmbientLightDevice *lamp;
     IOLock *lock;
     surface8::SoundRing *rings[2], *wishes[2];
     bool asked[2], closing, closed, broken;
     int answers[2], why;
     uint64_t ticks, asking;
-    unsigned starts[2], faults, tries;
+    unsigned starts[2], faults, tries, turnsAsked;
+    bool tested, upsideDown;            // the motion sensors were all tried once; the picture stands on its head
     surface8::LightSensor::Reading last;
 };
 OSDefineMetaClassAndStructors(SurfaceAudio, IOService)
@@ -200,7 +210,15 @@ IOReturn SurfaceAudio::want(unsigned side, surface8::SoundRing *ring)
     return rc ? kIOReturnIOError : kIOReturnSuccess;
 }
 
-bool SurfaceAudio::pull(void *self, int16_t *to) { auto *r = static_cast<SurfaceAudio *>(self)->rings[M8Playback]; return r && r->pull(to); }
+// With the picture on its head the left speaker is the right one. Turned by a quarter they are above each other, and stay as they are.
+bool SurfaceAudio::pull(void *self, int16_t *to)
+{
+    auto &a = *static_cast<SurfaceAudio *>(self);
+    auto *r = a.rings[M8Playback];
+    if (!r || !r->pull(to)) return false;
+    if (a.upsideDown) Engine::swap(to);
+    return true;
+}
 void SurfaceAudio::push(void *self, const int16_t *from, unsigned frames) { if (auto *r = static_cast<SurfaceAudio *>(self)->rings[M8Capture]) r->push(from, frames); }
 void SurfaceAudio::beat(void *self, unsigned side, uint64_t periods, uint64_t now)
 {
@@ -210,10 +228,10 @@ void SurfaceAudio::beat(void *self, unsigned side, uint64_t periods, uint64_t no
 }
 void SurfaceAudio::mark(void *, const char *what) { surface8::Trail{soundNote}.step(what); }
 
-void SurfaceAudio::light(void *self, const surface8::LightSensor::Reading &r)
+void SurfaceAudio::light(void *self, surface8::SensorStream &s)
 {
     auto &a = *static_cast<SurfaceAudio *>(self);
-    a.last = r;
+    const auto r = a.last = surface8::LightSensor::work(s);
     if (!a.lamp) {
         auto *d = OSTypeAlloc(X1EAmbientLightDevice);
         if (d && d->initAls() && d->attach(&a)) {
@@ -222,6 +240,46 @@ void SurfaceAudio::light(void *self, const surface8::LightSensor::Reading &r)
         if (!a.lamp) { OSSafeReleaseNULL(d); a.eye->take = nullptr; return; }
     }
     (void)a.lamp->deliverSample(r.centilux, uint16_t(r.kelvin), uint16_t(r.x), uint16_t(r.y), 1);
+}
+
+// A reading, while a program wants them.
+void SurfaceAudio::motion(void *self, surface8::MotionReport::Kind kind, const surface8::SensorStream &s)
+{
+    using Report = surface8::MotionReport;
+    if (auto *d = static_cast<SurfaceAudio *>(self)->body) (void)d->show(kind == Report::Orient ? Report::held(s.raw[0]) : Report::of(kind, s.raw));
+}
+
+// Another edge of the panel is up.
+void SurfaceAudio::held(void *self, int edge) { if (auto *d = static_cast<SurfaceAudio *>(self)->body) d->say("SurfaceEdge", unsigned(edge)); }
+
+// The motion sensors, on every turn of the loop.
+void SurfaceAudio::moves(uint64_t now)
+{
+    using Report = surface8::MotionReport;
+    if (!body) {
+        // As soon as the accelerometer speaks: without it there is nothing to see.
+        if (ear->way[Report::Accel].s.readings) {
+            auto *d = OSTypeAlloc(SurfaceMotionDevice);
+            if (d && d->init(nullptr) && d->attach(this)) {
+                if (d->start(this)) { d->registerService(); body = d; } else d->detach(this);
+            }
+            if (!body) { OSSafeReleaseNULL(d); ear = nullptr; return; }
+            if (ear->posture.edge >= 0) held(this, ear->posture.edge);
+        }
+    } else ear->wanted = body->wanted();
+    ear->look(now);
+    if (tested) return;
+    for (const auto &w : ear->way) if (!w.tested) return;
+    tested = true;
+    // What each of them gave, as it said it: thousandths of m/s², rad/s, µT, m/s², and how the machine is held. Zeros and "none" are readings that did not come.
+    auto say = [&](const char *name, unsigned i) {
+        const auto &w = ear->way[i];
+        auto v = [&](unsigned k) { return int(Report::millionths(w.first[k]) / 1000); };
+        p->board.say("motion %s=%s at=%d,%d,%d raw=%x trust=%u rate=%x readings=%u refused=%u errors=%u asked=%u last=%u\n", name, w.tried ? "good" : w.s.known ? "silent" : "none",
+                     v(0), v(1), v(2), w.first[0], w.s.trust, w.s.rate, w.s.readings, w.s.refused, w.s.errors, w.s.tries, w.s.last);
+    };
+    say("accel", Report::Accel); say("gyro", Report::Gyro); say("mag", Report::Mag); say("gravity", Report::Gravity); say("orient", Report::Orient);
+    p->board.say("motion edge=%d\n", ear->posture.edge);
 }
 
 int SurfaceAudio::begin()
@@ -269,15 +327,22 @@ void SurfaceAudio::sensors()
     if (!tables.data || !memory.data) return;
     sensorWay = make<Dsp::Stream>(p->dsp.registers, reinterpret_cast<volatile uint64_t *>(tables.data), tables.at, 8u);
     host = make<Sensors>(p->talk, p->files.ops, memory);
+    desk = make<surface8::SensorDesk>();
     eye = make<surface8::LightSensor>(p->talk.router);
-    if (!sensorWay || !host || !eye) return;
+    ear = make<surface8::MotionSensors>(p->talk.router);
+    if (!sensorWay || !host || !desk || !eye || !ear) return;
     int rc = int(sensorWay->map(Sensors::at, memory.at, memory.bytes, Dsp::Stream::Plain));
     b.alone(true);
     if (!rc && !(rc = int(sensorWay->open())) && !(rc = int(sensorWay->route(0x1003, 0x80)))) rc = int(sensorWay->route(0x1063, 0x20));
     b.alone(false);
     mark(this, "sens");
-    eye->context = this;
+    eye->context = ear->context = this;
     eye->take = light;
+    ear->give = motion;
+    ear->turned = held;
+    desk->add(*eye);
+    ear->open(*desk);
+    desk->open(p->talk.router);
     if (rc) b.say("sensors way=%d\n", rc); else tries = 30;
 }
 
@@ -315,6 +380,9 @@ void SurfaceAudio::report(uint64_t now)
                  "outside=%u why=%d\n", unsigned(now / 1000000), starts[0], starts[1], faults, engine->paths[0].bad, engine->paths[1].bad, engine->paths[0].empty, d.busFaults,
                  d.paError[0], d.paError[1], p->talk.odd, last.centilux / 100, last.centilux % 100, last.kelvin, eye ? eye->readings : 0, eye ? eye->refused : 0,
                  host ? host->asked : 0, p->files.written, p->board.outside, why);
+    if (ear) p->board.say("motion edge=%d reads=%u readings=%u,%u,%u,%u,%u errors=%u,%u,%u,%u,%u\n", ear->posture.edge, ear->wanted, ear->way[0].s.readings, ear->way[1].s.readings,
+                          ear->way[2].s.readings, ear->way[3].s.readings, ear->way[4].s.readings, ear->way[0].s.errors, ear->way[1].s.errors, ear->way[2].s.errors,
+                          ear->way[3].s.errors, ear->way[4].s.errors);
 }
 
 void SurfaceAudio::loop()
@@ -335,8 +403,12 @@ void SurfaceAudio::loop()
         }
         // The sensors need some seconds to find each other.
         if (eye && host && host->listening && !eye->readings && now > asking) { asking = now + 5000000; eye->ask(); }
+        if (ear && host && host->listening && (eye->readings || eye->tries > 6)) moves(now);
         if (now - looked > 200000) {
             looked = now;
+            upsideDown = surface6::numberResource("SurfaceRotation") == 180;
+            const unsigned turns = unsigned(surface6::numberResource("SurfaceTurnAsked"));
+            if (body && turns != turnsAsked) body->say("SurfaceTurns", turnsAsked = turns);
             if (p->dsp.look() & Dsp::Fatal) {
                 char text[120];
                 p->dsp.reason(text, sizeof(text));

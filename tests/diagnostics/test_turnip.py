@@ -85,6 +85,20 @@ class TurnipReport(unittest.TestCase):
                       kernel_format("M7 ladder why=") % (0, ord("+"), 8, 9, 9, 3, 0, 9000))
         self.assertEqual(waited["waits"], [dict(n=3, at=41000000, us=52000, what="the panel")])
         self.assertEqual(waited["marks"], ["ladder why=0 adaptive=43 proven=8 trying=9 ceiling=9 level=3 error=0 at=9000"])
+        # The interrupt at the end of a job: the last word about it, and how late the ends were noticed without it and with it.
+        said = kernel_format("M7 line why=")
+        late = kernel_format("M7 late how=")
+        heard = read(asked + steps + said % (0, ord("s"), 0, 1, 1, 0, 0, 0xa003, 10, 9, 1, 0, 0, 0, 30000) + said % (1, ord("r"), 0, 2, 2, 0, 0, 0xa003, 900, 700, 210, 1, 0, 0, 41000) +
+                     late % (1, 200, 700, 4100, 10, 30, 60, 60, 30, 8, 2) + late % (2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        self.assertEqual((heard["line"]["heed"], heard["line"]["read"], heard["late"][0]["in"], heard["late"][0]["most"]), (2, 0xa003, [10, 30, 60, 60, 30, 8, 2], 4100))
+        words = list(REPORT["interrupt"](heard["line"], heard["late"]))
+        self.assertEqual(len(words), 2)
+        self.assertIn("relied on; its note says relied on, not proven yet after 0 bad ends; called 900 times, 700 for ends, 210 for switches, 1 for nothing", words[0])
+        self.assertIn("noticed by looking after 700 us, 4100 at most, of 200; under 0.05 ms: 5 %, under 0.2 ms: 20 %, under 0.5 ms: 50 %, under 1 ms: 80 %", words[1])
+        given = read(asked + steps + said % (6, ord("-"), 0, 3, 0, 3, 0, 0xa003, 64, 0, 0, 64, 0, 0, 41000))
+        self.assertIn("not used; its note says not to be used", next(REPORT["interrupt"](given["line"], given["late"])))
+        self.assertIn("given up: it was raised without end (code 0, read a003)", next(REPORT["interrupt"](given["line"], given["late"])))
+        self.assertIsNone(read(asked + steps)["line"])
         # As 27.3-0.0.18 wrote it.
         older = read(asked + steps + checks + "M7 turnip left saves=1 list=2356 changed=41 at=ae6b from=80 to=0\n")
         self.assertEqual(older["left"], {"saves": 1, "list": 2356, "changed": 41, "at": 0xae6b, "from": 0x80, "to": 0})

@@ -169,7 +169,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/video", "SurfaceVideo.cpp HeldSurfaces.h PictureCopy.h VideoEngine.h VideoPower.h VideoRoom.h VideoStart.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch "
             "patches/0002-x1evpu33decoder-sixteen-films.patch patches/0003-x1evideoparavirt-wide-films-and-a-full-queue.patch")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-video", "X1EVpu33Hfi.c X1EVpu33Hfi.h X1EVpu33Decoder.h X1EVpu33DecFixture.h X1EVideoParavirt.h X1EVideoParavirtAbi.h")
-        add("drivers/sensors", "SensorHost.h SensorFiles.h LightSensor.h")
+        add("drivers/sensors", "SensorHost.h SensorFiles.h SensorStream.h LightSensor.h MotionSensors.h MotionReport.h MotionDevice.h Posture.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomMdt.c QcomMdt.h QcomSmem.c QcomSmem.h QcomSmp2p.c QcomSmp2p.h QcomGlink.c QcomGlink.h "
             "QcomRpmh.c QcomRpmh.h QcomQrtr.c QcomQrtr.h QcomScm.h X1EFastRpcCore.c X1EFastRpcCore.h X1EQrtrProbe.h X1ESensors.h X1EAmbientLight.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-audio", "X1EGpr.c X1EGpr.h X1EAudioReach.c X1EAudioReach.h")
@@ -181,8 +181,8 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/bluetooth", "SurfaceBluetooth.cpp BluetoothIdentity.h Bluetooth.h BluetoothDriver.h BluetoothService.h BluetoothDiscovery.h "
             "X1EBtTty.c X1EBtTty.h X1EBtH4.c X1EBtH4.h")
         add("drivers/display", "SurfacePanel.cpp SurfacePanel.h DisplayStats.h Panel.h PanelDriver.h DisplayMap.h X1EBacklight.h X1EEdpAux.h PanelColor.h X1EDpuPcc.h")
-        add("drivers/sensors", "Rotation.h Sensor.h Motion.h MotionDriver.h X1EAdspSurvey.h")
-        add("drivers/touch", "SurfaceTouch.cpp Touch.h TouchPower.h TouchDriver.h")
+        add("drivers/sensors", "Sensor.h X1EAdspSurvey.h")
+        add("drivers/touch", "SurfaceTouch.cpp Touch.h Gestures.h TouchPower.h TouchDriver.h")
         add("drivers/touch/i2c-hid", "include/IOKit/hid/IOHIDPrivateKeys.h geni-i2c.c geni-i2c.h "
             "hid-rdesc.c hid-rdesc.h i2c-hid.c i2c-hid.h touch-native.h")
         add("drivers/wifi", "SurfaceRadio.cpp Radio.h WifiBoot.h WifiRange.h WifiBoard.h WifiSmmu.h WifiPrivate.h WifiMhi.h MhiPort.h "
@@ -202,7 +202,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
             result.update(firmware)
             for folder, listed in (("platform/acpi", "AdrenoProbe.h"),
                                    ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuScale.h "
-                                    "GpuLadder.h RingTrial.h GpuRegisters.h ScanStore.h SurfaceGPU.cpp SurfaceGPU.h Broker.h FrameClient.h firmware.py"),
+                                    "GpuLadder.h RingTrial.h LineTrial.h GpuRegisters.h ScanStore.h SurfaceGPU.cpp SurfaceGPU.h Broker.h FrameClient.h firmware.py"),
                                    ("drivers/gpu/turnip", "SurfaceTurnip.cpp SurfaceTurnip.h RingChecks.h X285Lists.h kernel_objects.py"),
                                    ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h PanelStill.h RateDriver.h")):
                 for name in listed.split():

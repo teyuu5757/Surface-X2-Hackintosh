@@ -670,8 +670,8 @@ template<class IO, class Pool> struct Trial {
         showing=Tried;
         screen=nullptr;
     }
-    // The service thread stands in for the interrupts this driver does not take. A page fault of a program's is the core's to
-    // deal with; one of the GMU's, or the GMU's own alarm, ends the service.
+    // The service thread stands in for the interrupts this driver does not take, and looks after the one it does (LineTrial.h). A page fault
+    // of a program's is the core's to deal with; one of the GMU's, or the GMU's own alarm, ends the service.
     bool turnipServe() {
         unsigned said=io.ticks();
         serving=true;
@@ -698,7 +698,8 @@ template<class IO, class Pool> struct Trial {
                 said=now;++otherSaid;
                 io.recordTurnip(*this,turnip::Running,otherRounds);
             }
-            io.pause(turnip::pending() ? 1:4);
+            // With the interrupt this look is only for one that gets lost.
+            io.pause(turnip::pending() && turnip::heard().heed!=turnip::Rely ? 1:4);
         }
         turnipHide();
         io.turnipCool(*this,otherEnd!=1);
@@ -727,7 +728,9 @@ template<class IO, class Pool> struct Trial {
                 if (step>=turnip::Engine) t->engine=true;
                 t->durable=t->io.recordTurnip(*t,step,value) && t->durable;
             },
-            [](void *c,const char *line) {static_cast<T *>(c)->io.turnipLine(line);}};
+            [](void *c,const char *line) {static_cast<T *>(c)->io.turnipLine(line);},
+            [](void *c,void (*handler)(void *),void *context) {return static_cast<T *>(c)->io.lineOn(handler,context);},
+            [](void *c) {static_cast<T *>(c)->io.lineOff();}};
         s.id0=domain.id0; s.id1=domain.id1; s.id2=domain.id2; s.contexts=domain.cb;
         s.bank=Gfx; s.asid=Gfx+1;
         // Domain::bind gave its first two free slots to streams 0 and 1, the GPU's and LPAC's, both on the GPU's bank.
