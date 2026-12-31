@@ -281,6 +281,8 @@ void SurfaceNVMeDisk::describe(bool root)
         OSSafeReleaseNULL(d);
     };
     // As upstream's X1ENVMeBlock.cpp and drivers/usb/SurfaceHost.cpp have it for the disk that the system starts from.
+    // It has to be: from a disk on PCI Express APFS wants the root hash that iBoot hands over ("failed to find named root snapshot: Need authenticator"),
+    // and the machine restarts. Tried in the emulator on 2026-12-31. The price is that the system calls the internal disk a disk image.
     put(kIOPropertyProtocolCharacteristicsKey, kIOPropertyPhysicalInterconnectTypeKey,
         root ? kIOPropertyPhysicalInterconnectTypeVirtual : kIOPropertyPhysicalInterconnectTypePCIExpress,
         kIOPropertyPhysicalInterconnectLocationKey, kIOPropertyInternalKey);

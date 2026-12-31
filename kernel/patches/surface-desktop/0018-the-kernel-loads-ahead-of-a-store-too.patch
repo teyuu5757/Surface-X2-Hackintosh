@@ -1,0 +1,72 @@
+SPDX-License-Identifier: APSL-2.0
+
+arm64: the kernel loads ahead of a store too (PSTATE.SSBS)
+
+A processor may run a load before an earlier store whose address it does not know yet, and take it back if both turn out to be the same place. With
+SSBS=0 it has to wait. Programs have had it on since the X1E patch 0032; the kernel had it off, as Linux does, and paid 14 to 25 % for it in measured
+kernel work (docs/en/changelog.md, 27.3-0.9.22). XNU on Apple's processors from H13 on has it on, by the same definition as here.
+
+What it costs: the protection against Spectre variant 4 inside the kernel, the same as on a Mac. The owner of the machine decided it, 2026-12-31.
+
+A new stack begins with it as well. A thread of a driver never comes from an exception, so SCTLR_ELx.DSSBS alone would never reach it.
+
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -25,6 +25,8 @@
+ #define __ARM64_PMAP_SUBPAGE_L1__ 1
+ /* As from H13 on. pmap.c asks the processor before it uses them. */
+ #define __ARM_RANGE_TLBI__        1
++/* As from H13 on: the kernel too may load ahead of a store whose address is not known yet. Every core of the Surface has the bit. */
++#define HAS_ARM_FEAT_SSBS2        1
+ 
+ /* Explicit native ARMv8.1+ bring-up; the original A53 target has no PAN. */
+ #if defined(XNU_NATIVE_PAN) && XNU_NATIVE_PAN
+--- a/osfmk/arm64/proc_reg.h
++++ b/osfmk/arm64/proc_reg.h
+@@ -738,9 +738,13 @@
+ 
+ #if __ARM_ARCH_8_5__
+ #define SCTLR_EIS_DEFAULT         (0)
+-#define SCTLR_DSSBS_DEFAULT       SCTLR_DSSBS
+ #else
+ #define SCTLR_EIS_DEFAULT         (SCTLR_EIS)
++#endif
++
++#if __ARM_ARCH_8_5__ || HAS_ARM_FEAT_SSBS2
++#define SCTLR_DSSBS_DEFAULT       SCTLR_DSSBS
++#else
+ #define SCTLR_DSSBS_DEFAULT       (0)
+ #endif
+ 
+--- a/osfmk/arm64/pcb.c
++++ b/osfmk/arm64/pcb.c
+@@ -1012,6 +1012,10 @@
+ 	savestate->fp = 0;
+ 	savestate->sp = (uint64_t)kstackptr;
+ 	savestate->pc_was_in_userspace = false;
++#if HAS_ARM_FEAT_SSBS2
++	/* A thread that never comes from an exception would keep what is here: also for the threads of drivers. */
++	savestate->ssbs = 1;
++#endif
+ #if defined(HAS_APPLE_PAC)
+ 	/* Sign the initial kernel stack saved state */
+ 	uint64_t intr = ml_pac_safe_interrupts_disable();
+--- a/osfmk/arm/commpage/commpage.c
++++ b/osfmk/arm/commpage/commpage.c
+@@ -95,11 +95,11 @@
+ #undef ARM_FEATURE_FLAG
+ 
+ /*
+- * X1E: Oryon implements FEAT_SSBS. The BCM2837 board config does not define HAS_ARM_FEAT_SSBS2,
+- * so user threads used to start with PSTATE.SSBS=0, which forbids speculative store bypass and
+- * halves throughput of store/load-heavy code (zlib, histograms). Like real Macs (H13+) and Linux,
+- * start EL0 threads with SSBS=1; the kernel keeps SSBS=0 (SCTLR_EL1.DSSBS=0). Boot-arg
+- * x1e-ssbs=0 restores the old behaviour for A/B runs. Read by machine_thread_state_initialize().
++ * X1E: Oryon implements FEAT_SSBS. User threads used to start with PSTATE.SSBS=0, which forbids
++ * speculative store bypass and halves throughput of store/load-heavy code (zlib, histograms). Like
++ * real Macs (H13+) and Linux, start EL0 threads with SSBS=1. Read by machine_thread_state_initialize().
++ * Surface: since 27.3-0.9.27 the board defines HAS_ARM_FEAT_SSBS2, as Apple's from H13 on, and the
++ * kernel has it on as well; the boot-arg x1e-ssbs=0 changes nothing any more.
+  */
+ uint32_t x1e_user_ssbs64 = 0;
+ 

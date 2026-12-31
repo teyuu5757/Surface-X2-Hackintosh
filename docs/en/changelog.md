@@ -8,6 +8,37 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.27 (2026-12-31)
+
+The kernel runs with SSBS on, and its everyday work takes 6 to 28 % less time.
+
+- **The kernel may load ahead of a store too.** While an earlier store is not finished, the processor may already read what comes after it, and repeats that if it was wrong. Programs have run like this since 27.3-0.7.0, the kernel did not.
+- **The price:** one layer of protection against Spectre v4 inside the kernel. [upstream docs] XNU has it like this on Apple's chips, Linux leaves it off by default. The owner of the machine decided it.
+- The drivers' own threads have it as well. They never take the path that switches it on by itself.
+
+**Results**
+
+[measured] Medians of 5 runs each, in nanoseconds:
+
+| Job | 27.3-0.9.26 | 27.3-0.9.27 | Change |
+| --- | --- | --- | --- |
+| System call | 149 | 140 | −6 % |
+| Mach call | 334 | 295 | −12 % |
+| Look up a file (stat) | 3376 | 2887 | −14 % |
+| Open and close a file | 6018 | 5251 | −13 % |
+| Read 16 KB from the cache | 814 | 675 | −17 % |
+| 16 KB of new memory | 1000 | 722 | −28 % |
+| Two threads, there and back, pipe | 3016 | 2650 | −12 % |
+| Two threads, there and back, condition variable | 2529 | 2312 | −9 % |
+| New thread | 12011 | 11231 | −6 % |
+| Start a new program | 1334057 | 1122320 | −16 % |
+
+- [host] 63 groups of tests pass, and the whole system starts and restarts in the emulator.
+
+**Tried and not taken**
+
+- The system calls the internal disk a disk image. [host] Reported as a disk on PCI Express in the emulator, APFS wants the hash of the system volume that iBoot hands over; there is none, and the machine restarts. So it stays as it is, and only the name on the screen is affected.
+
 ## 27.3-0.9.26 (2026-12-31)
 
 USB works again: from 27.3-0.8.1 to 0.9.24 neither of the two ports started. "About This Mac" shows 16 GB of memory. This entry includes 27.3-0.9.25.
