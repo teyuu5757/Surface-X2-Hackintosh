@@ -20,6 +20,7 @@ A swipe up from the lower edge brings the Dock every time, pictures are made at 
 
 **Results**
 
+- [measured] A real finger, several swipes in a row: the driver recognised 8, and the system's log has the Dock coming 8 times.
 - [measured] With a finger simulated by the driver, the standard swipe brought the Dock at all 13 places and speeds tried along the edge. Fingers handed to the system as they were gave the same result every time: of the swipes repeated six times, those that work worked six times and those that do not failed six times.
 - [measured] The beat that programs get from the system went from 8.333 ms to 8.352, the same as the panel's. The panel's flips no longer move against it (the drift in 5 s went from about 3 ms to nothing measurable).
 - [measured] Dragging a window twice: 119.5 and 119.7 FPS, 1% low 94.0 and 114.4, and 8.8 ms for the longest frame of the second run, the best so far. The window is moved halfway between two refreshes here (`SURFACE_DRAG_SYNC=link`). With the old 120 Hz timer the same display code gives 118.1 FPS, because the timer and the panel do not have the same beat.
@@ -32,7 +33,7 @@ A swipe up from the lower edge brings the Dock every time, pictures are made at 
 
 **Not known**
 
-- Swipes by a real finger have not been counted yet, and a simulated one stands in for neither the frame nor the shape of a finger. `touchedge docks=` in the journal says how many were recognised.
+- A real finger has only been tried in this one round, by one person and with the picture upright. A swipe that is not recognised is not noted separately. `touchedge docks=` in the journal says how many were recognised.
 - Why that flip failed, and which register was different, is not known. It is the only case in 124 journals, and the cure has been checked only on a Mac with a simulated display.
 
 ## 27.3-0.9.11 (2026-12-31)
