@@ -19,7 +19,7 @@ int main(int c, char **v)
 {
     if (c > 1 && !strcmp(v[1], "nothing")) return 0;
     const char *k = v[1]; double end = now() + atof(v[2]), t = now(); long n = 0; int p[2], q[2]; pthread_t th; char b = 0;
-    if (!strcmp(k, "pipe")) { pipe(p); pipe(q); if (!fork()) { while (read(p[0], &b, 1) == 1) write(q[1], &b, 1); _exit(0); } }
+    if (!strcmp(k, "pipe")) { pipe(p); pipe(q); if (!fork()) { close(p[1]); while (read(p[0], &b, 1) == 1) write(q[1], &b, 1); _exit(0); } }
     for (; now() < end; ++n) {
         if (!strcmp(k, "stat")) { struct stat s; for (int i = 0; i < 100; ++i) stat("/System/Library/CoreServices/SystemVersion.plist", &s); n += 99; }
         else if (!strcmp(k, "open")) { for (int i = 0; i < 100; ++i) close(open("/System/Library/CoreServices/SystemVersion.plist", O_RDONLY)); n += 99; }

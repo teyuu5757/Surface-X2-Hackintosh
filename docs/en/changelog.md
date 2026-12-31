@@ -8,6 +8,22 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.56 (2027-01-01)
+
+- **No more useless overflow checks in the kernel.** 27.3-0.8.1 had switched off only one half: what answers the checks was gone, but the compiler still put them in, in 436 of 985 files. Now there are none, as in a Mac's kernel. The kernel also builds from an empty folder again; until now it did only because of an old file.
+- **Corrected: the USB4 and NPU drivers used too much stack.** A kernel thread has 16 KB of it. Three functions of the USB4 driver took 4208 bytes each and one of the NPU driver 1344, and the limit is 1280. Nothing has happened, but in a bad moment it could have crashed the machine.
+- Every build now checks how much stack all drivers use, and stops if it is too much.
+
+**Results**
+
+- [host] The kernel builds from an empty folder in 2 minutes 34 seconds; none of its 974 files has the checks, and it is 138 KB smaller. All 64 test groups pass.
+- [host] The USB4 driver takes at most 880 bytes of stack and the NPU driver 1136; every driver is below its limit.
+- [emulator] A whole macOS started on the new kernel and ran for 200 seconds without a crash. It was ended by hand then, before the desktop.
+- [measured] On the Surface it starts as before, and animation, video, sound and the NPU work.
+- [measured] The kernel's everyday work is 1 to 2 % faster, new memory 5 %, and opening and closing a file 0.7 % slower; medians of seven runs each. That is little, and close to the error of the measurement.
+- [measured] The main results were taken again, and the tables of the README are the new ones. The internal SSD reads 6.6 GB/s and writes 5.6 GB/s (average of three runs); dragging a window averages 119.6 FPS with 103 FPS in the slowest 1% (the middle one of three runs, all of tier A); making a thread takes 12.3 µs, and a pipe and back 4.2 µs.
+- The changed USB4 code was not tried with a disk case yet.
+
 ## 27.3-0.9.55 (2027-01-01)
 
 - **Corrected: sometimes the NPU did not start.** The GPU, the sound and the NPU all send a message to the always-on processor 1.6 seconds after the start, and there is one box for it. When two met, the second was refused, and that start went without the NPU; the same could have happened to the sound. The drivers take turns now.

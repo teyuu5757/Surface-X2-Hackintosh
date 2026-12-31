@@ -105,6 +105,9 @@ struct DownstreamRouterInfo {
     const char *step = "idle";
 };
 
+// Surface 改动（27.3-0.9.56）：`out = {}` 会先在栈上造一个 4 KB 的临时对象，而内核线程的栈只有 16 KB；改为从常量拷贝。
+static constexpr DownstreamRouterInfo kBlankDownstreamRouter{};
+
 inline void dsStrCopy(char *dst, size_t cap, const char *src)
 {
     if (!dst || cap == 0u) return;
@@ -180,7 +183,7 @@ template <class Ctl>
 inline bool enumerateDownstreamRouter(Ctl &ctl, uint64_t route, DownstreamRouterInfo &out,
                                       uint32_t timeoutUs = 200000u)
 {
-    out = {};
+    out = kBlankDownstreamRouter;
     out.route = route;
     out.step = "read-cs";
     if (route == 0ULL) return false;
@@ -465,7 +468,7 @@ template <class Ctl, class DelayFn>
 inline bool readDownstreamDrom(Ctl &ctl, DownstreamRouterInfo &dev, DelayFn delayMs,
                                uint32_t timeoutUs = 150000u)
 {
-    uint8_t buf[1024] = {};
+    uint8_t (&buf)[1024] = dev.dromRaw;     // Surface 改动（27.3-0.9.56）：直接读到最终的位置，不在内核栈上另放 1 KB
     dev.dromFailStep = "none";
     dev.dromLastOp = 0u;
     dev.dromRawLen = 0u;
@@ -497,7 +500,6 @@ inline bool readDownstreamDrom(Ctl &ctl, DownstreamRouterInfo &dev, DelayFn dela
     if (parseDrom(buf, totalBytes, parsed)) {
         dev.drom = parsed;
         dev.dromValid = true;
-        memcpy(dev.dromRaw, buf, bodyEnd);
         dev.dromRawLen = uint16_t(bodyEnd);
         dev.dromFailStep = "ok";
         if (parsed.hasUid && dev.uid == 0ULL) dev.uid = parsed.uid;

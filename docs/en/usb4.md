@@ -105,7 +105,7 @@ Since 27.3-0.9.50, when the system starts from the internal disk, a USB4 or Thun
 
 - **Plug the disk in first, and the rest after it.** The firmware gives both USB-C ports together 22.5 W for what is plugged in: the first can have 15 W, and 7.5 W are left for the second [measured]. Without 15 W the Ugreen case does not say that it knows Thunderbolt, and works by USB 3 only. `plug` shows it: a port with `short=1` got too little.
 - **Eject it before you unplug it**, like any other external disk.
-- **Disks only.** If there is no NVMe disk behind the device, or three tries fail, the driver leaves it alone until it is unplugged. The firmware hears only once after a start whether the system takes tunnels [measured], so one device cannot be sent back to USB 3. A dock that knows USB4 or Thunderbolt therefore does not work for now. `surface-cable=0` in the boot arguments turns all of this off, and the dock works by USB 3 as before.
+- **Disks only.** If there is no NVMe disk behind the device, or three tries fail, the driver leaves it alone until it is unplugged. The firmware hears only once after a start whether the system takes tunnels [measured], so one device cannot be sent back to USB 3. A dock that knows USB4 or Thunderbolt therefore does not work for now. `surface-cable=0` in the boot arguments turns all of this off, and the dock should work by USB 3 as before [inferred].
 - `ro` makes the Thunderbolt disk read only, `rw` ends that. After a restart it can always be written.
 
 ## Measured on the Surface

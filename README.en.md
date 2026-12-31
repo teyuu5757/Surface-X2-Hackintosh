@@ -18,23 +18,38 @@
 </p>
 
 <p align="center">
-  <a href="#native-el2">Native EL2</a> · <a href="#what-works">What works</a> · <a href="#performance">Performance</a> · <a href="#known-problems">Known problems</a> · <a href="#how-it-works">How it works</a> · <a href="#working-on-it">Working on it</a> · <a href="docs/en/changelog.md">Changelog</a>
+  <a href="#at-a-glance">At a glance</a> · <a href="#native-el2">Native EL2</a> · <a href="#what-works">What works</a> · <a href="#performance">Performance</a> · <a href="#known-problems">Known problems</a> · <a href="#how-it-works">How it works</a> · <a href="#working-on-it">Working on it</a> · <a href="docs/en/changelog.md">Changelog</a>
 </p>
 
 ---
 
 macOS runs directly on the Surface, not in a virtual machine. The Surface starts Apple's open-source XNU kernel from its own UEFI, our drivers run the hardware, and the GPU draws the picture.
 
-It now starts from the internal SSD to the desktop, beside Windows. The display, touch, automatic rotation, sound, cameras, Wi-Fi, battery, fan and video in hardware work. Sleep is on trial.
+It now starts from the internal SSD to the desktop, beside Windows. The display, touch, automatic rotation, sound, cameras, Wi-Fi, Bluetooth, USB, Thunderbolt disks, the NPU, video in hardware, battery and fan work. Sleep is on trial. The keyboard cover, external displays and Thunderbolt docks do not work yet.
 
 | | |
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.9.55`, confirmed on the Surface |
+| **Current version** | `27.3-0.9.56`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
+
+## At a glance
+
+All measured on this Surface; how, and compared with what, is under [Performance](#performance).
+
+| | Result |
+| --- | --- |
+| Start | the desktop **6.2 s** after the kernel starts |
+| Dragging a window | **119.6 FPS** on average, **103 FPS** in the slowest 1% (120 Hz display) |
+| Internal SSD | reads **6.6 GB/s**, writes **5.6 GB/s** |
+| Thunderbolt disk | reads **3.0 GB/s**, writes **2.6 GB/s** |
+| Video in hardware | decodes **173 frames** a second in 4K and **85** in 8K (H.264) |
+| NPU | ready after **2 s**, reads the text in a picture in about **0.4 s** |
+| Kernel | makes a thread in **12.3 µs**, level with an M4 Pro |
+| Power when idle | **4.7 W** for the whole machine, with the display on |
 
 ## Native EL2
 
@@ -56,7 +71,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 
 | Feature | State | Details |
 | --- | :---: | --- |
-| Starting up | 🟢 | Works. From the internal SSD the desktop is there 6.2 s after the kernel has started (22.2 s with 27.3-0.8.0), not counting the firmware and the loader. The menu at the start also has Windows; that choice is not tried on the Surface yet. See [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
+| Starting up | 🟢 | Works. From the internal SSD the desktop is there 6.2 s after the kernel has started, not counting the firmware and the loader. The menu at the start also has Windows; that choice is not tried on the Surface yet. See [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
 | Processor | 🟢 | Works. All 12 cores. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores, and the faster group is taken first |
 | Memory | 🟢 | Works. macOS gets 12.9 of the 16 GB, "About This Mac" shows the 16 that are installed, and it swaps to the disk when that is not enough, up to about 32 GB |
 | Graphics | 🟢 | Works. The GPU draws the desktop, apps and Safari's pages, and runs at 310–1350 MHz as needed. How pages look has not been checked one by one |
@@ -88,6 +103,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Wi-Fi | 🟢 | Works. Finds and joins networks, connects by itself after the start, and learns its country. A speed test gave about 836 Mbit/s down and 91 up, which the network limits as well. Long transfers and AirDrop are not tested |
 | Bluetooth | 🟢 | Works. Tested on the machine by its user. The line to the Bluetooth chip runs at 3.2 Mbaud |
 | USB | 🟢 | Works. Both USB-C ports work with the plug either way round. USB 3 runs at 10 Gb/s, and a T5 reads at 565 MB/s. A startup disk, a mouse, a keyboard and a USB-C adapter have been tried, other devices have not |
+| Thunderbolt and USB4 disks | 🟢 | Works. In both USB-C ports a Thunderbolt 3 case works when plugged in, like any external disk: 2.5–3.0 GB/s reading and 2.6 GB/s writing. **Plug the disk in first and the rest after it**, for the reason under [Known problems](#known-problems). A USB4 case takes the same code, but none was tried yet |
 | Network volumes and discs | 🟡 | Works in part. Images of discs can be opened. The kernel's part for SMB and NFS is there, but no shared folder has been tried |
 
 ### Not working yet
@@ -95,34 +111,47 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Feature | State | Details |
 | --- | :---: | --- |
 | Keyboard cover and its trackpad | 🔴 | Does not work. The driver is written (27.3-0.9.0), but has not been tried on the Surface |
-| External displays | 🔴 | Does not work. Not adapted to the Surface yet |
-| USB4 and Thunderbolt | 🟢 | Works. In both USB-C ports a Thunderbolt 3 disk works when plugged in, at 2.5 GB/s reading and 2.6 GB/s writing; plug it in before anything else. No USB4 disk was tried yet, and Thunderbolt docks and displays are not supported yet |
+| External displays | 🔴 | Does not work. The display driver only handles the built-in display so far |
+| Thunderbolt and USB4 docks | 🔴 | Does not work. Only devices with a disk in them are supported so far, see [Known problems](#known-problems) |
 
 Sound, the cameras, automatic brightness, video in hardware and the NPU are installed only in the macOS on the internal SSD so far, not on the external one.
 
 ## Performance
 
+Where nothing else is said, these are the results of 27.3-0.9.56.
+
 ### Processor and kernel
 
-The kernel came with several habits meant for virtual machines and for old processors. 27.3-0.9.4 to 0.9.9 replaced some of them with what suits this machine. Below is the same set of tests before and after; the last column is a Mac with an M4 Pro.
+The kernel came with several habits meant for virtual machines and for old processors. Since 27.3-0.9.4 we have been replacing them one by one with what suits this machine. The last column is a Mac with an M4 Pro.
 
-| Test | 27.3-0.9.3 | 27.3-0.9.9 | Change | M4 Pro |
+| Test | 27.3-0.9.3 | Now | Change | M4 Pro |
 | --- | ---: | ---: | ---: | ---: |
-| Make a thread and wait for its end | 57.1 µs | **14.1 µs** | 4.0 × faster | 12.4 µs |
-| Wake another thread and wait for its answer | 9.9 µs | **2.9 µs** | 3.4 × faster | 4.5 µs |
-| Two programs, through a pipe and back | 11.4 µs | **5.5 µs** | 2.1 × faster | 4.6 µs |
-| 16 KB of new memory, used for the first time | 1.06 µs | **0.96 µs** | 10% faster | 0.66 µs |
-| Start a small program and wait for its end | 1.64 ms | **1.60 ms** | hardly any | 1.06 ms |
-| One system call | 154 ns | **152 ns** | none | 67 ns |
-| From the processor's reset to the kernel | 22.0 s | **14.8 s** | 7.2 s less | — |
+| Make a thread and wait for its end | 57.1 µs | **12.3 µs** | 4.6 × faster | 12.4 µs |
+| Wake another thread and wait for its answer | 9.9 µs | **2.3 µs** | 4.3 × faster | 4.5 µs |
+| Two programs, through a pipe and back | 11.4 µs | **4.2 µs** | 2.7 × faster | 4.6 µs |
+| 16 KB of new memory, used for the first time | 1.06 µs | **0.76 µs** | 28% less | 0.66 µs |
+| Start a small program and wait for its end | 1.64 ms | **1.31 ms** | 20% less | 1.06 ms |
+| One system call | 154 ns | **140 ns** | 9% less | 67 ns |
 
-The figures are the middle ones of five runs with a still picture, by [`smallwork`](diagnostics/smallwork.c); the second row is the best of nine rounds, by [`smallwork_best`](diagnostics/smallwork_best.c).
+The first three are level with the M4 Pro or ahead of it. A system call still takes twice as long, because the way into the kernel and back alone takes about 600 cycles here, and 241 on the M4 Pro.
 
-The largest one: whenever a processor had nothing to do, the kernel went into the firmware to wait, and it took about 8 µs until it was back. Now it waits with an ordinary instruction. Of the 7.2 seconds saved at the start, 7 are the boot menu, which waits 3 seconds instead of 10. Of the 14.8 that are left, the firmware takes about 10.3, which is not ours to change.
+Each figure is the middle one of five runs, by [`smallwork`](diagnostics/smallwork.c); the second row is the best of nine rounds, by [`smallwork_best`](diagnostics/smallwork_best.c).
 
-An earlier step: from the start of the kernel to the desktop it took 22.2 seconds with 27.3-0.8.0, and 6.2 since 27.3-0.9.3.
+What helped most:
 
-With SSBS on since 27.3-0.9.27, everyday work of the kernel takes another 6 to 28% less time; see the [changelog](docs/en/changelog.md).
+- **Waiting no longer goes through the firmware.** Whenever a processor had nothing to do, the kernel asked the firmware to let it rest, and it took about 8 µs until it was back. Now it waits with an ordinary instruction.
+- **SSBS is on (27.3-0.9.27).** Everyday work of the kernel takes 6 to 28% less time.
+- **Useless overflow checks are gone (27.3-0.9.56).** Another 1 to 2%.
+
+### Starting up
+
+| From | Before | Now |
+| --- | ---: | ---: |
+| the processor's reset to the kernel | 22.0 s | **14.8 s** |
+| the kernel's start to the desktop | 22.2 s | **6.2 s** |
+| the kernel's start to the NPU being ready | 90 s | **1.9 s** |
+
+Of the 14.8 seconds in the first row the firmware takes about 10.3 and the boot menu 3, so there is little left for us to change. The first two rows were measured with 27.3-0.9.9 and 0.9.3.
 
 ### Power and heat
 
@@ -138,32 +167,44 @@ About 1.8 W of it comes from the PCI Express link to the internal SSD, which res
 
 ### Internal SSD
 
-The internal SSD is a Samsung PM9C1b with 512 GB. The first driver gave it one command at a time; now it works on up to 42 at once.
+A Samsung PM9C1b with 512 GB. The first driver gave it one command at a time; now it works on up to 42 at once.
 
 | Test | At first | Now | Gain |
 | --- | ---: | ---: | ---: |
-| Read in order, 4 programs | 1035 MB/s | **6600 MB/s** | 6.4× |
-| Read in order, 1 program | 991 MB/s | **4690 MB/s** | 4.7× |
-| Written in order, 4 programs | not measured | **4720 MB/s** | — |
-| Written in order, 1 program | 965 MB/s | **2920 MB/s** | 3.0× |
-| Random reads of 4 KB, 32 programs | 30 MB/s | **410 MB/s** | 14× |
-| Random reads of 4 KB, 16 programs | 33 MB/s | **320 MB/s** | 9.7× |
-| Random reads of 4 KB, 1 program | 31 MB/s | **33 MB/s** | about the same |
-| Random writes of 4 KB, 16 programs | 38 MB/s | **118 MB/s** | 3.1× |
+| Read in order, 4 programs | 1035 MB/s | **6570 MB/s** | 6.3× |
+| Read in order, 1 program | 991 MB/s | **5070 MB/s** | 5.1× |
+| Written in order, 4 programs | not measured | **5620 MB/s** | — |
+| Written in order, 1 program | 965 MB/s | **3650 MB/s** | 3.8× |
+| Random reads of 4 KB, 32 programs | 30 MB/s | **420 MB/s** | 14× |
+| Random reads of 4 KB, 16 programs | 33 MB/s | **370 MB/s** | 11× |
+| Random reads of 4 KB, 1 program | 31 MB/s | **45 MB/s** | 1.5× |
+| Random writes of 4 KB, 16 programs | 38 MB/s | **136 MB/s** | 3.6× |
 
-"At first" is 27.3-0.2.4, and "now" the average of three runs of 27.3-0.2.8, one after the other. The test goes past the system's cache and uses a file of 2 GB; the tool is [`diskspeed`](diagnostics/diskspeed.c). 2 GB that were written and read back were the same in every byte. It has not been compared with Windows.
+"At first" is 27.3-0.2.4, and "now" the average of three runs, one after the other. The test goes past the system's cache and uses a file of 2 GB; the tool is [`diskspeed`](diagnostics/diskspeed.c). It has not been compared with Windows.
+
+### Thunderbolt disk
+
+A Ugreen Thunderbolt 3 case with a KLEVV C910 of 4 TB in it, on a link of 40 Gb/s (27.3-0.9.52).
+
+| Test | Upper port | Lower port | The same case by USB 3 |
+| --- | ---: | ---: | ---: |
+| Read, 1 program | **2553 MB/s** | **2491 MB/s** | 585 MB/s |
+| Read, 4 programs | **3041 MB/s** | **3042 MB/s** | 1020 MB/s |
+| Written to a file, 1 program | **2576 MB/s** | **2376 MB/s** | not measured |
+
+144 files had the sums that they have on the Mac. 4 GB in large files and 2000 small ones were written and came back the same after the disk had been connected anew.
 
 ### Graphics
 
-[`SurfaceDrag`](diagnostics/drag.m) moves a window by itself for 15 seconds and records when each frame reaches the display. These are the results of one run of 27.3-0.3.0 at 120 Hz.
+[`SurfaceDrag`](diagnostics/drag.m) moves a window by itself for 15 seconds and records when each frame reaches the display. These are the middle ones of three runs at 120 Hz, with the window moving on the system's own beat.
 
 | | Measured | Basic goal | Ideal goal |
 | --- | ---: | ---: | ---: |
-| Average | **119.7 FPS** | ≥ 109.3 ✓ | ≥ 118 ✓ |
-| Slowest 1% of frames | **101.1 FPS** | ≥ 85.3 ✓ | ≥ 100 ✓ |
-| 95% of frames within | **8.7 ms** | ≤ 10.5 ✓ | ≤ 8.75 ✓ |
-| 99% of frames within | **9.4 ms** | ≤ 17.5 ✓ | ≤ 13.1 ✓ |
-| Refreshes missed | **0.06%** | — | ≤ 0.5% ✓ |
+| Average | **119.6 FPS** | ≥ 109.3 ✓ | ≥ 118 ✓ |
+| Slowest 1% of frames | **103.0 FPS** | ≥ 85.3 ✓ | ≥ 100 ✓ |
+| 95% of frames within | **8.5 ms** | ≤ 10.5 ✓ | ≤ 8.75 ✓ |
+| 99% of frames within | **8.8 ms** | ≤ 17.5 ✓ | ≤ 13.1 ✓ |
+| Refreshes missed | **0.11%** | — | ≤ 0.5% ✓ |
 
 Both goals are the standard of Guoguang's project, scaled to 120 Hz.
 
@@ -176,6 +217,17 @@ The desktop also gets ahead of a program that keeps the GPU busy. Before 27.3-0.
 | From handing in a frame to seeing it | 232 ms | **13 ms** |
 
 What an interrupted program draws and computes is right in every byte. All 360 of TurnipMetal's own GPU test cases pass too, 26 of them skipped as not supported.
+
+### NPU
+
+| Test | Processor only | With the NPU |
+| --- | ---: | ---: |
+| Reading the text in a picture | 1–1.5 s | **0.41–0.49 s** |
+| The text model for searching photos, once | 182 ms | **132 ms** |
+
+It multiplies two matrices of 1024 × 1024 in 1.46 ms, reaches about 780 GFLOPS in a row and about 1.6 TFLOPS in a graph of eight layers, and the results are those of the processor. A Mac's neural engine is still far ahead: the text model above takes an M4 Pro 16.5 ms.
+
+The processor's time for reading text is from 27.3-0.5.2, the text model from 0.9.11, and the matrices from 0.4.4 and 0.9.42.
 
 ### Video
 
@@ -202,6 +254,8 @@ Every picture of 20 test films is the same as when ffmpeg decodes them. It encod
 
 ## Known problems
 
+- **A Thunderbolt disk has to be plugged in first.** The firmware gives both USB-C ports together only 22.5 W for what is plugged in: the first can have 15 W, and 7.5 W are left for the second. Some cases stay at USB 3 without their 15 W, which is much slower but works.
+- **A dock that knows Thunderbolt or USB4 does not work for now.** Once plugged in it stays in Thunderbolt mode and does not go back to USB 3 by itself. `surface-cable=0` in the boot arguments turns Thunderbolt and USB4 off, and the dock should then work by USB 3; that was not tried with a real one.
 - **Sleep is on trial and off by itself.** With 27.3-0.9.42 the Surface sleeps and wakes, but what it draws asleep has not been measured, and it does not wake when the battery runs out. How to switch it on is in the [changelog](docs/en/changelog.md). While it is off, please do not put the machine to sleep by hand.
 - **When a program hangs the GPU, everything stops for 5 to 7 seconds.** Then only that program's work is given up, and the desktop and all others go on.
 - **A single very heavy GPU job still slows the desktop down.** With drawings and computations of about 46 ms each, one after the other, dragging a window averages about 53 FPS.
