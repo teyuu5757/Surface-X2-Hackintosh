@@ -10,6 +10,7 @@
 #include "GpuRegisters.h"
 #include "Broker.h"
 #include "turnip/SurfaceTurnip.h"
+#include "../../platform/QuietPace.h"
 
 namespace m7 {
 enum Stage : unsigned {
@@ -797,6 +798,8 @@ template<class IO, class Pool> struct Trial {
     // of a program's is the core's to deal with; one of the GMU's, or the GMU's own alarm, ends the service.
     bool turnipServe() {
         unsigned said=io.ticks();
+        surface6::QuietPace quiet{4,4,20,100,250};
+        unsigned ended=0;
         serving=true;
         for (;;otherRounds++) {
             if (io.leaving()) {otherEnd=1;break;}
@@ -831,8 +834,14 @@ template<class IO, class Pool> struct Trial {
                 said=now;++otherSaid;
                 io.recordTurnip(*this,turnip::Running,otherRounds);
             }
-            // With the interrupt this look is only for one that gets lost.
-            io.pause(turnip::pending() && turnip::heard().heed!=turnip::Rely ? 1:4);
+            // With the interrupt this look is only for one that gets lost, and for the clock. 27.3-0.9.18: a GPU that has done nothing for a quarter of a
+            // second is looked at 50 times a second, if the interrupt tells of the next job's end. The first job after that does not wait for it, the first change of the clock up to 16 ms.
+            const bool waits=turnip::pending();
+            const auto line=turnip::heard();
+            const bool worked=waits || line.ends!=ended;
+            ended=line.ends;
+            const unsigned rest=quiet.rest(now/1000,worked);
+            io.pause(line.heed==turnip::Rely ? rest:waits ? 1:4);
         }
         turnipHide();
         io.turnipCool(*this,otherEnd!=1);

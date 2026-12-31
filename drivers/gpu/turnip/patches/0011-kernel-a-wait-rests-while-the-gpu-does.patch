@@ -1,0 +1,24 @@
+SPDX-License-Identifier: MIT
+
+kernel: a wait rests while the GPU does
+
+Every Metal queue of every program has a thread that waits in the kernel for the next job's end. As long as the fence interrupt is not relied on, each
+of them looked every millisecond, also with nothing on the GPU at all. On the Surface the interrupt is listened to first, until 200 jobs have ended, and
+a machine that nobody touches has two or three jobs a minute: so for the first ten to twenty minutes of every start WindowServer and four other
+programs woke a core about 6000 times a second between them (measured with 27.3-0.9.18), and the fan never stopped.
+
+A GPU without a job has nothing to look for. The next job is found by the driver's own service (turnip::round), which looks all the time as long as
+there is no interrupt, and wakes who waits.
+
+--- a/kernel/GpuDevice.h
++++ b/kernel/GpuDevice.h
+@@ -253,7 +253,8 @@
+         const bool polled=power.polled(power.context);
+         if(polled)retired();
+         const uint64_t now=GpuNow();
+-        const uint64_t slice=!polled && !scheduler_.running()?UINT64_MAX:
++        /* Without the interrupt, too: with an idle GPU nothing ends but by a call, and that wakes. Who looks for the machine finds the next job. */
++        const uint64_t slice=!scheduler_.running()?UINT64_MAX:
+             now+GpuNsToAbs(polled?PollNs:LostNs);
+         int result=GpuAssertWait(waiting,slice<deadline?slice:deadline,closed!=nullptr,deadline<slice && !closed);
+         scheduler_.complete();

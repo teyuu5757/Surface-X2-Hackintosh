@@ -32,6 +32,7 @@ static const uint32_t window = M5_PORT == 2 ? 0x4000 : 0x8000;
 #if M5_PORT == 3
 #include "Stream.h"
 #include "Resume.h"
+#include "../../platform/QuietPace.h"
 
 struct SurfaceMMIO {
     volatile unsigned *p = nullptr;
@@ -543,6 +544,15 @@ IOReturn SurfaceHost::unregisterInterrupt(int i)
     while (__atomic_load_n(&slots[i].inFlight, __ATOMIC_ACQUIRE)) IOSleep(1);
     return kIOReturnSuccess;
 }
+#if M5_PORT == 3
+static uint64_t uptimeNs()
+{
+    uint64_t ticks, ns;
+    clock_get_uptime(&ticks);
+    absolutetime_to_nanoseconds(ticks, &ns);
+    return ns;
+}
+#endif
 void SurfaceHost::service(void *object, wait_result_t)
 {
     auto *self = static_cast<SurfaceHost *>(object);
@@ -608,7 +618,11 @@ void SurfaceHost::service(void *object, wait_result_t)
             __atomic_store_n(&slot.inFlight, 0u, __ATOMIC_RELEASE);
             ml_set_interrupts_enabled(flags);
         }
+#if M5_PORT == 3
+        IOSleep(surface6::usbRest(regs, state.ports, unsigned(uptimeNs() / 1000000)));
+#else
         IOSleep(1);
+#endif
     }
 }
 

@@ -13,6 +13,7 @@ using namespace m7;
 struct Registers {
     unsigned regs[0x57800/4]{};
     bool forgets=false;     // the colours' registers
+    unsigned never=0;       // bits of the flush that the panel does not take
     bool stuck=false, ticking=true, powered=true, arm=false, frozenLine=false;
     unsigned writes=0,uploads=0,flushes=0,last=0;
     unsigned &get(unsigned i) {assert(i<sizeof(regs) && surface6::DisplayMap::covers(surface6::DisplayMap::dpu+i));return regs[i/4];}
@@ -33,7 +34,7 @@ struct Registers {
         ++writes;
         if (off==0x15018) {++flushes;last=val;}
         if (forgets && off>=0x55700) val=0;
-        get(off)=off==0x15018 && !stuck ? 0:val;
+        get(off)=off==0x15018 && !stuck ? (get(off)|val)&never:val;
     }
     unsigned glyphAddress(unsigned i) const {return 0x90000000+65536*i;}
     void upload(unsigned i,const uint8_t *p,unsigned w,unsigned h,unsigned) {
@@ -132,7 +133,7 @@ static void mendTest(bool shared) {
         const bool same=d.inspect(0xb0000000,true);
         assert(same==(what==0 || what==7));                             // a pointer's register alone is nobody's business
         const unsigned strange=d.strange(),writes=r.writes,flushes=r.flushes;
-        assert(!strange==(what==0 || what>=9));
+        assert(!strange==(what==0 || what==9 || what==10) && (what!=11 || strange==64));
         if (what>=9) {
             assert((d.mend() && !d.inspect(0xb0000000,true)) || what==11);
             assert(what==11 || (r.get(what==9 ? 0x4024:0x4030)==(what==9)));
@@ -146,6 +147,38 @@ static void mendTest(bool shared) {
         r.powered=false;
         assert(!d.mend());
     }
+}
+// The colours' bit alone stays: the pictures and the pointer go on without it, once it has been asked for again, and the colours are left alone.
+static void deadTest(bool wakes) {
+    Registers r;
+    SplitDisplay<Registers> d{r};
+    r.get(0x15130)=3;r.get(0x1512c)=0x30000;r.get(0x15000)=r.get(0x15004)=0;
+    for (unsigned i=0;i<2;i++) {
+        for (unsigned j=0;j<=11;j++) r.get(d.selector(i,j))=d.vacant;
+        r.get(d.selector(i,0))=0xc040+i;
+    }
+    assert(d.inspect(0xb0000000,true));
+    d.keep();
+    d.first=0x94020000;
+    const unsigned words[9]={0x8000,0,0,0,0x8000,0,0,0,0x8000};
+    r.never=d.colours;
+    assert(d.tint(words,true)==1 && d.pending==d.colours);
+    for (unsigned i=0;i<9;i++) {r.pause();assert(!d.poll());}
+    assert(d.restore() && d.gave[0]==d.colours && (d.gave[3]&1u<<13));  // content, and yet
+    assert(!d.inspect(0xb0000000,true) && d.mismatch==4 && d.strange()==64);
+    if (wakes) r.never=0;
+    assert(d.mend() && d.inspect(0xb0000000,true) && d.dead==(wakes ? 0:d.colours));
+    assert(d.strange()==(wakes ? 0u:128u));
+    uint8_t glyph[16*16*4]={255};
+    d.first=0x94020000;
+    for (unsigned n=0;n<4;n++) assert(d.flip(1+n%2) && d.cursor(glyph,1432,1,16,16,true));
+    assert(d.post(1) && !d.retire(false));
+    r.pause();
+    assert(d.retire(false)==1 && d.tint(words,true)==(wakes ? 1:-1));
+    r.pause();
+    assert(d.poll()==1);
+    r.get(0x15018)|=1u<<20;                                             // any other bit is still not ours to pass over
+    assert(!d.flip(1) && !d.cursor(glyph,1432,1,16,16,true));
 }
 static void crossbarTest(bool shared) {
     Registers r;
@@ -429,7 +462,7 @@ static void colourTest() {
 int main() {
     colourTest();
     stillTest();
-    mendTest(false);mendTest(true);
+    mendTest(false);mendTest(true);deadTest(false);deadTest(true);
     crossbarTest(true);crossbarTest(false);
     puts("PASS asynchronous DPU frame edge, cursor overlap, stalled flush and address takeover");
     puts("PASS v12.2 mixer ownership, shared and paired cursor across seam, untouched foreign layer");

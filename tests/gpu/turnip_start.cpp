@@ -25,6 +25,7 @@
 #include <unistd.h>
 #include <functional>
 #include <set>
+#include <thread>
 
 // Of SurfaceTurnip.cpp, for this test: what a program's thread may ask at any time.
 namespace turnip {extern uint64_t lateBy;GpuDevice *lateDevice();int lateJob(uint32_t,uint32_t *);uint32_t lateDone(uint32_t);bool lateOverdue(uint64_t);int lateRead(uint32_t,uint32_t *);int lateWrite(uint32_t,uint32_t);int lateTlb(uint32_t,uint64_t);void lateLog(const char *);}
@@ -483,6 +484,22 @@ void interrupts(Model &m,const std::string &which)
     CHECK(!m.calls && !done(sides[0]));                 // as always: nobody is called
     settle();
     CHECK(done(sides[0]) && done(sides[1]) && !heard().calls && heard().heed==HeedNot && !m.listens);
+
+    // 27.3-0.9.19 (0011): who waits for a job that is not there yet, sleeps without looking, also without the interrupt. The service's look wakes it.
+    for(unsigned again=0;again<20;++again) {
+        const struct {GpuWait wait;GpuPoint point;} next={{UINT64_MAX,1,0},{sides[1].queue.handle,sides[1].value+1}};
+        IOReturn ended=kIOReturnIOError;
+        std::thread sleeper([&] {ended=device.wait(server,&next,sizeof next);});
+        while(!__atomic_load_n(&server->slots.waiting,__ATOMIC_SEQ_CST))std::this_thread::yield();
+        for(unsigned i=0;i<again;++i)std::this_thread::yield();         // about to sleep, or asleep: it looks once itself before
+        m.paused=true;
+        work(sides[0],GpuSurfaceWrite);work(sides[1],GpuSurfaceRead);
+        m.paused=false;
+        m.run();
+        settle();
+        sleeper.join();
+        CHECK(!ended && done(sides[1]) && !server->slots.waiting);
+    }
 
     m.wired=which!="unwired";m.masked=which=="masked";
     if(which=="unwired" || which=="masked") {

@@ -13,6 +13,7 @@
 #include "BluetoothLine.h"
 #include "../../platform/Platform.h"
 #include "../../platform/Timeline.h"
+#include "../../platform/QuietPace.h"
 
 namespace surface6 {
 template<class Registers>
@@ -108,6 +109,7 @@ struct BluetoothDriver {
         if (publish()) stage(3);
         milestone("SurfaceAtBluetooth");
         IOLog("Surface Bluetooth ready at %u ms\n",uptimeMs());
+        QuietPace quiet{1, 5, 10, 20, 3000};
         while (!owner->isInactive() && !read(leaving)) {
             if (pace.due(port.us())) report();
             const unsigned gen = x1e_bt_tty_open_gen();
@@ -141,8 +143,11 @@ struct BluetoothDriver {
                 h4.rx_pos = h4.rx_expected = 0;
                 x1e_bt_h4_feed_rx(&h4,event,sizeof(event));
             }
-            // At the high speed much can follow at once.
-            if (!moved) IOSleep(open ? 1 : 10);
+            // At the high speed much can follow at once. 27.3-0.9.20: with nothing for 20 ms it is looked at every 5 ms instead of every one, after
+            // three seconds every 10, as with nobody listening. A mouse or headphones send something every 7 to 15 ms and are served as before; what
+            // comes all day are the calls of devices nearby, five to ten a second. The controller waits meanwhile (RTS), nothing gets lost.
+            const unsigned rest = quiet.rest(uptimeMs(), moved);
+            if (!moved) IOSleep(open ? rest : 10);
         }
         speed.lower(port);
         __atomic_store_n(&left, 1u, __ATOMIC_RELEASE);

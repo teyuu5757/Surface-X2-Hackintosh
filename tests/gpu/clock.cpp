@@ -242,6 +242,8 @@ static void line() {
     }
     // Proven once, it is listened to again in each start, and then relied on; whatever ends that start says nothing about it any more.
     for (unsigned i=0;i<2;i++) {Boot s;start(s);s.run(16000,10);assert(line.heed==turnip::Rely && note()=="line  0+");}
+    // 27.3-0.9.19: and that does not take long, for a machine that nobody touches has only a few jobs a minute.
+    {Boot s;start(s);s.run(5200,10);assert(line.heed==turnip::Listen);s.run(1200,10);assert(line.heed==turnip::Rely && note()=="line  0+");}
     // Without enough work there is nothing to judge by.
     fresh();
     {Boot s;start(s);s.run(40000,0,5);assert(line.heed==turnip::Listen && note()=="line  0s");s.run(3000,10);assert(line.heed==turnip::Rely);}

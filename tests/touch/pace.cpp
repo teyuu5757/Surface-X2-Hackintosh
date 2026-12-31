@@ -28,10 +28,11 @@ int main()
     TouchPace p;
     uint64_t t = 5000000;
     unsigned reports = 0;
-    for (unsigned i = 0; i < 1000; ++i, t += 8000) assert(p.next(t, 0) == p.idle);        // nobody is there
+    for (unsigned i = 0; i < 1000; ++i, t += 16000) assert(p.next(t, 0) == p.resting);    // nobody is there
     assert(p.slow == 1000 && !p.quick && !p.most);
     assert(p.next(t, ++reports) == p.active);
     assert(p.next(t + 499999, reports) == p.active && p.next(t + 500000, reports) == p.idle);
+    assert(p.next(t + 9999999, reports) == p.idle && p.next(t + 10000000, reports) == p.resting && p.next(t + 10016000, ++reports) == p.active);
     uint64_t late, before;
     const unsigned now = rate(8333, false, late), old = rate(8333, true, before);
     printf("a panel of 120 Hz: %u reports a second, at most %u us late; before %u and %u us\n", now, unsigned(late), old, unsigned(before));

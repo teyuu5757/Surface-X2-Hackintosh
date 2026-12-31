@@ -10,3 +10,4 @@
 0008-kernel-a-surface-for-a-driver-that-has-its-memory.patch
 0009-kernel-who-has-the-gpu.patch
 0010-kernel-when-an-end-is-noticed.patch
+0011-kernel-a-wait-rests-while-the-gpu-does.patch

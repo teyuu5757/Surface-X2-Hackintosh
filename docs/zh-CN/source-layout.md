@@ -53,6 +53,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
     - 处理中断的代码在 `SurfaceTurnip.cpp`，步骤参照上游的 `A830Irq.cpp`。
   - `driver.sums` 是驱动包各文件的校验值。驱动有自己的编号（`platform/Version.h` 的 `SURFACE_DRIVER_ID`），只有文件变了才换编号，并同时更新这份校验值。
 - `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/smallwork.c` 和 `smallwork_best.c` 测系统调用、新建线程这类小操作，`diagnostics/forget.c` 检查各核心有没有真的忘掉作废的地址，`diagnostics/gpuhang.m` 故意把 GPU 卡死。
+- `platform/QuietPace.h` 规定不能用中断的循环多久看一次：有事时照常，安静后放慢。
 - `platform/Aoss.h` 向常开处理器发送消息。`platform/PowerLog.h` 只读取出供电芯片记录的复位原因，由 `diagnostics/SurfaceJournal.cpp` 写进日志。读供电芯片的步骤在 `platform/PmicRead.h`，它只能读，不能写。
 - `drivers/buttons/` 是机身边上的三个按钮。`Buttons.h` 说明每个按钮在哪颗芯片的哪一位，以及怎样算按下一次；`SurfaceButtons.cpp` 把音量加减交给系统。电源键已经能读，但暂时只计数，不告诉系统，等睡眠和唤醒做好后把 `powerButtonGiven` 改成 `true`。
 - 电池由 SAM 读取。`platform/sam/Sam.h` 是协议，`drivers/battery/Charge.h` 是规则，`platform/sam/SurfaceSAM.cpp` 把结果交给系统：
@@ -61,7 +62,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
   - SAM 会把传感器的名称告诉我们，名称里带“bat”的那个当作电池温度，没有就不提供。
   - 不接电源且只剩 2% 时，`platform/EndNow.h` 让内核正常关机：结束程序、写完数据、卸载磁盘。开机头两分钟不会触发。`sysctl debug.surface_lowest` 可以看或改这个百分比，0 表示关闭，重启后恢复为 2。
 - 键盘盖也在 SAM 后面。`platform/sam/Cover.h` 判断盖子在不在、读取键盘和触控板的描述并接收它们的报告，`drivers/cover/CoverDevice.h` 把两者作为 HID 设备交给系统，`drivers/cover/CoverMail.h` 传递大写锁定灯的状态。都由 `SurfaceSAM.cpp` 的线程执行，因为只有它和 SAM 通话。
-- 风扇由 SAM 自己按温度控制。`platform/sam/Sam.h` 里的 `Fan` 读取转速，并在每次开机时把性能档位设成“平衡”。管理员可以用 `sysctl debug.surface_fan` 看转速或换档位。我们从不要求最低转速，低负载时风扇可以停转。
+- 风扇由 SAM 自己按机身温度控制，约 40 °C 开始转，约 39 °C 停。`platform/sam/Sam.h` 里的 `Fan` 读取转速，并在每次开机时把性能档位设成“平衡”。管理员可以用 `sysctl debug.surface_fan` 看转速或换档位。我们从不要求最低转速，低负载时风扇可以停转。
 - 开机时间也来自 SAM。内核每次都从一个固定日期开始计时，`Sam.h` 里的 `Calendar` 在开机约五秒时读一次 SAM 的时钟（UTC，关机时也走）并设好系统时间。只读不写；已经由网络或用户设过的时间不会改。
 - `diagnostics/power_report.py` 翻译供电芯片的日志。
 - `drivers/audio/` 是声音：`SurfaceAudio.cpp` 是内核驱动，`AdspStart.h`、`AdspLink.h` 启动音频处理器并与它通信，`SoundEngine.h` 是播放和录音，`Codec.cpp` 是功放和麦克风，`hal/` 是系统的音频插件。

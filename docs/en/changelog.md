@@ -8,6 +8,27 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.20 (2026-12-31)
+
+Our drivers no longer keep waking the processors of a machine that nobody touches. It began with a fan that would not stop on an idle Surface. This entry includes 27.3-0.9.17 to 0.9.20.
+
+- **Every program that uses the GPU looked every millisecond, also with nothing on the GPU at all.** In each start the GPU's interrupt is listened to first and used only after 200 jobs; until then each program's waiting thread looked by itself. A machine that nobody touches has two or three jobs a minute, so that went on for ten to twenty minutes, and WindowServer and four other programs woke the processors about 6000 times a second between them. Now nobody looks while the GPU is idle, and a version that has proven its interrupt before uses it after 5 jobs.
+- **Fewer looks when there is nothing to do:** Bluetooth's serial line every 5 ms instead of every one once it has been quiet for 20 ms, and every 10 after three seconds; the GPU's driver every 20 ms instead of 4 while the GPU is idle; the NPU's every 100 instead of 10 after two seconds without a calculation; the touch panel every 16 instead of 8 when it has not been touched for ten seconds; USB every 20 instead of 1 with nothing plugged in. As soon as something happens they are as quick as before.
+- **A processor chooses its rest by how long it will probably wait.** Since 27.3-0.9.7 processors always wait by themselves. That made threads four times as fast, but a core with nothing to do for long never got a deeper rest. Now it is as in Linux: only when the last wait took more than a millisecond, and the next timer is as far away, does the firmware put that one core to sleep (PSCI state 4). The state for a whole cluster is not used; Linux took it out because machines froze.
+- **The display's way back covers one more case:** if only the bit for the colour matrix is never taken by the panel, it is asked for once more, and then the pictures go on without waiting for it. This would explain everything seen in the fault of 0.9.15, but it is only inferred.
+- **The kernel answers one more question** (operation 10 of `persona(2)`). The system's library in macOS 27 asks it. The answer used to be "function not implemented", and is now the same as a Mac's, case by case.
+
+**Results**
+
+- [measured] About ten minutes after the start and with nobody at the machine, all cores together went to rest about 6500 times a second before and 1270 times now, 830 of them into the deeper rest of a single core. WindowServer went from 1569 times a second to a few, our own drivers from about 1750 to 1120.
+- [measured] A new thread takes 12.0 us instead of 13.9, and other everyday work is as fast as before. If the firmware is asked for every wait, a new thread takes 40.6 us, which is why that is not done.
+- [measured] **The fan still does not stop on an idle machine.** 46 journals show that the machine's own controller (SAM) goes by the temperature of the body: each time the fan stopped, sensor 12 was between 38.9 and 39.3 °C. Idle it now stays between 40 and 42 °C, so the fan keeps turning at its lowest speed, about 3000 turns a minute. With 80 % fewer wakeups the temperature hardly changed, so most of the heat comes from elsewhere.
+- [host] A waiting thread is woken by the next job, run many times together with upstream's kernel tests. 62 groups of tests pass, and the whole system starts and restarts in the emulator.
+
+**Not known**
+
+- That the fan no longer stopped after 27.3-0.9.7 fits the change of 0.9.7 only in time. With the old way of resting, in the same start, the processors were less than 1 °C cooler. The machine had been working for many hours on the day of the measurement, and the temperature of the room was not noted.
+
 ## 27.3-0.9.16 (2026-12-31)
 
 A swipe up from the lower edge brings the Dock every time, pictures are made at the panel's true rate, and a display fault that made the fan race is cured. This entry includes 27.3-0.9.12 to 0.9.15.

@@ -1,0 +1,97 @@
+SPDX-License-Identifier: APSL-2.0
+
+cpu: a processor that waits long rests deeper
+
+Since 27.3-0.9.7 a processor with nothing to do waits by itself (0013), whatever it is waiting for. That made threads four times as fast, but a core
+that has nothing to do for long never gets the rest in which its supply goes down. Linux decides by how long it will probably be (glymur.dtsi, cpu_c4:
+PSCI state 4, from 1 ms on). So does this: when the last wait of a processor took a millisecond, and its next timer is as far away.
+
+Measured on the Surface with 27.3-0.9.17, four minutes of quiet each, in one start: a new thread takes 13.9 us with this as without any help of the
+firmware, 32.8 with its state 0 for every wait and 40.6 with its state 4. State 0x04000000, the port's default, the firmware refuses.
+
+machdep.idle_psci (0 by itself, 1 in the firmware, 2 as above), machdep.idle_psci_state and machdep.idle_deep_us change it while the system runs, and
+the firmware's answers are counted.
+
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -55,6 +55,7 @@
+ #include <vm/vm_map.h>
+ #include <pexpert/arm/protos.h>
+ #include <pexpert/device_tree.h>
++#include <pexpert/pexpert.h>
+ #include <sys/kdebug.h>
+ #include <arm/machine_routines.h>
+ #include <machine/atomic.h>
+@@ -182,8 +183,15 @@
+ #define VIRT_PSCI_CPU_SUSPEND32 0x84000001ULL
+ #define VIRT_PSCI_CPU_SUSPEND64 0xC4000001ULL
+ 
+-static uint32_t idle_psci_suspend = 0; /* Surface: there is no other system that wants the processor back. idle-psci=1 as before */
+-static uint32_t idle_psci_state = 0x04000000U;
++/*
++ * Surface. How a processor with nothing to do waits: 0 by itself (WFI), 1 in the firmware (PSCI CPU_SUSPEND with idle_psci_state), 2 in the firmware
++ * when it will probably be long: its last wait took idle_deep_us at least, and its next timer is as far away. idle-psci= at the start, machdep.idle_psci later.
++ * State 4 and 1000 us are those of glymur.dtsi (cpu_c4). Its cluster state (0x01000054) must not be used: Linux took it out because machines froze.
++ */
++uint32_t idle_psci_suspend = 2;
++uint32_t idle_psci_state = 0x4;
++uint32_t idle_deep_us = 1000;
++static bool idle_was_long[MAX_CPUS];
+ static uint64_t idle_psci_fn = VIRT_PSCI_CPU_SUSPEND64;
+ static uint32_t idle_psci_conduit = 1; /* 1 = hvc, 2 = smc */
+ static uint32_t idle_psci_fallback_done = 0;
+@@ -693,7 +701,10 @@
+ 			os_atomic_inc(&virt_idle_entries, relaxed);
+ 			os_atomic_inc(&virt_idle_exit[3], relaxed);
+ #if defined(ARM64_BOARD_CONFIG_BCM2837)
+-			if (__probable(os_atomic_load(&idle_psci_suspend, relaxed) != 0)) {
++			const uint32_t idle_how = os_atomic_load(&idle_psci_suspend, relaxed);
++			const uint64_t idle_long = (uint64_t)os_atomic_load(&idle_deep_us, relaxed) * gPEClockFrequencyInfo.timebase_frequency_hz / USEC_PER_SEC;
++			bool *was_long = &idle_was_long[cpu_data_ptr->cpu_number];
++			if (idle_how == 1 || (idle_how == 2 && *was_long && cpu_data_ptr->rtcPop > before + idle_long)) {
+ 				uint64_t fn = os_atomic_load(&idle_psci_fn, relaxed);
+ 				uint32_t st = os_atomic_load(&idle_psci_state, relaxed);
+ 				int64_t psci_ret = virt_psci_call(fn, (uint64_t)st, 0, 0, idle_psci_conduit);
+@@ -740,7 +751,11 @@
+ #else
+ 			__builtin_arm_wfi();
+ #endif
+-			os_atomic_add(&virt_wfi_ticks, mach_absolute_time() - before, relaxed);
++			const uint64_t idle_took = mach_absolute_time() - before;
++			os_atomic_add(&virt_wfi_ticks, idle_took, relaxed);
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++			*was_long = idle_took >= idle_long;
++#endif
+ 		}
+ 
+ #if defined(APPLETYPHOON)
+@@ -1340,7 +1355,7 @@
+ #if defined(ARM64_BOARD_CONFIG_BCM2837)
+ 		uint32_t idle_psci = 1;
+ 		if (PE_parse_boot_argn("idle-psci", &idle_psci, sizeof(idle_psci))) {
+-			os_atomic_store(&idle_psci_suspend, idle_psci != 0 ? 1U : 0U, relaxed);
++			os_atomic_store(&idle_psci_suspend, idle_psci, relaxed);
+ 		}
+ 		boolean_t state_overridden = FALSE;
+ 		uint32_t idle_psci_arg = 0;
+--- a/bsd/dev/arm64/sysctl.c
++++ b/bsd/dev/arm64/sysctl.c
+@@ -61,6 +61,18 @@
+ SYSCTL_INT(_machdep, OID_AUTO, idle_io_wfe_unmasked,
+     CTLFLAG_RW, &idle_proximate_io_wfe_unmasked, 0,
+     "");
++
++/* Surface: how a processor with nothing to do waits (osfmk/arm64/cpu.c), and how often the firmware agreed. */
++extern uint32_t idle_psci_suspend, idle_psci_state, idle_deep_us;
++extern uint64_t virt_psci_ok, virt_psci_err, virt_wfi_entries;
++extern int64_t virt_psci_last_ret;
++SYSCTL_INT(_machdep, OID_AUTO, idle_psci, CTLFLAG_RW, &idle_psci_suspend, 0, "");
++SYSCTL_INT(_machdep, OID_AUTO, idle_psci_state, CTLFLAG_RW, &idle_psci_state, 0, "");
++SYSCTL_INT(_machdep, OID_AUTO, idle_deep_us, CTLFLAG_RW, &idle_deep_us, 0, "");
++SYSCTL_QUAD(_machdep, OID_AUTO, idle_psci_ok, CTLFLAG_RD, &virt_psci_ok, "");
++SYSCTL_QUAD(_machdep, OID_AUTO, idle_psci_refused, CTLFLAG_RD, &virt_psci_err, "");
++SYSCTL_QUAD(_machdep, OID_AUTO, idle_psci_last, CTLFLAG_RD, &virt_psci_last_ret, "");
++SYSCTL_QUAD(_machdep, OID_AUTO, idle_entries, CTLFLAG_RD, &virt_wfi_entries, "");
+ 
+ static
+ SYSCTL_INT(_machdep, OID_AUTO, wfe_rec_none,

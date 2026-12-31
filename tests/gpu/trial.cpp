@@ -323,7 +323,7 @@ struct Bus {
     template<class T> void recordShow(const T &) {shows++;}
     void pauseLayer() {assert(false);}      // nobody holds the lease between two rounds here
     void pause(unsigned ms) {
-        assert(ms==1 || ms==4);
+        assert(ms==1 || ms==4 || (ms==20 && !turnip::pending()));     // 27.3-0.9.18: seldom only with nothing under way
         // The display's thread waits for a copy (otherDrain), which ends meanwhile.
         if (inside) {us+=ms*1000;if (++waits==busyFor) turnip::ended();return;}
         pauses++;

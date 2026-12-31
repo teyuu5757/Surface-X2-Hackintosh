@@ -4,7 +4,8 @@
 //
 //   5 s after WindowServer has come, and only once the switch of rings is settled (RingTrial.h), the interrupt is listened to. The GPU's work goes on
 //   as before, by looking; the journal gets how late the looks were.
-//   After 10 s with enough jobs it is relied on. If jobs end and nothing is heard, or something is wrong with the line, all is as before again,
+//   After 10 s with enough jobs it is relied on; 27.3-0.9.19: after 1 s and 5 jobs if an earlier start of this version has proven it.
+//   If jobs end and nothing is heard, or something is wrong with the line, all is as before again,
 //   and the note on the volume keeps it so in the next starts, too.
 //
 // The note is RingTrial's, with another name: a machine that ends without a word while the line is being tried does without it next time.
@@ -13,7 +14,7 @@
 
 namespace m7 {
 struct LineTrial {
-    static constexpr unsigned restMs=5000, listenMs=10000, enough=200, deafMs=3000, deafJobs=100, proof=5000;
+    static constexpr unsigned restMs=5000, listenMs=10000, enough=200, knownMs=1000, knownEnough=5, deafMs=3000, deafJobs=100, proof=5000;
     enum Phase : unsigned {Waits,Listens,Relies,Over};
     enum Act : unsigned {Nothing,Listen,Rely,GiveUp};
     // SERVED: WindowServer has the GPU. SETTLED: no other trial is under way. WISHED: debug.surface_gpu_interrupt. RELIED: as it is now. FAULT: of the
@@ -36,7 +37,7 @@ struct LineTrial {
                 return Listen;
             case Listens:
                 if (s.ends==ends && s.jobs-jobs>=deafJobs && s.now-from>=deafMs) {phase=Over;return GiveUp;}
-                if (!s.wished || s.now-from<listenMs || s.ends-ends<enough) return Nothing;
+                if (!s.wished || s.now-from<(note.state=='+' ? knownMs:listenMs) || s.ends-ends<(note.state=='+' ? knownEnough:enough)) return Nothing;
                 enter(Relies,s);
                 return Rely;
             case Relies:

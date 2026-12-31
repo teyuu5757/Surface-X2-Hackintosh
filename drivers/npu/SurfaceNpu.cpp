@@ -26,6 +26,7 @@
 #include "../../platform/DataFile.h"
 #include "../../platform/DataNote.h"
 #include "../../platform/Evidence.h"
+#include "../../platform/QuietPace.h"
 #include "../../platform/Version.h"
 #include "AneBoard.h"
 #include "AneDoor.h"
@@ -225,6 +226,8 @@ void SurfaceNpu::loop()
     const uint64_t from = surface6::uptimeMs();
     uint64_t next = from + proven;
     bool noted = false;             // no note at the end of the system: the disk may be gone by then
+    surface6::QuietPace quiet{10, 10, 100, 1000, 2000};
+    uint64_t asked = 0;
     while (!__atomic_load_n(&closing, __ATOMIC_ACQUIRE)) {
         if (const int rc = p->calls.look()) {
             char text[120];
@@ -244,8 +247,12 @@ void SurfaceNpu::loop()
             trouble();
             next = now + 600000;
         }
-        // Those who wait for an answer look for it themselves; this is for the NPU's own wishes in between.
-        IOSleep(h.open ? 10 : 100);
+        // Those who wait for an answer look for it themselves; this is for the NPU's own wishes in between. 27.3-0.9.20: a program that has the NPU open
+        // and asks nothing of it for two seconds is no reason to look oftener; the system's own service has it open all day.
+        const uint64_t made = p->calls.made;
+        const unsigned rest = quiet.rest(unsigned(now), h.open && made != asked);
+        asked = made;
+        IOSleep(h.open ? rest : 100);
     }
 }
 

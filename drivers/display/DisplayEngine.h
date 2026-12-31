@@ -60,10 +60,10 @@ template<class IO> struct SplitDisplay {
         return !countOwned;
     }
     bool timing(Beam &b) {
-        if (!owns() || get(flush) || b.total<panelHeight || b.total>=8192 ||
+        if (!owns() || waiting() || b.total<panelHeight || b.total>=8192 ||
             (b.prior&~3u) || b.status==~0u || countOwned) return false;
         if (observe(b,1200)) return owns();
-        if (b.prior==3 || get(countEnable)!=b.prior || !owns() || get(flush)) return false;
+        if (b.prior==3 || get(countEnable)!=b.prior || !owns() || waiting()) return false;
         // Only arm the counters on our verified boot route. Never touch
         // timing, clocks, IRQ enables, stream tables, or other interfaces.
         originalCount=b.prior;
@@ -101,6 +101,10 @@ template<class IO> struct SplitDisplay {
         return 1;
     }
     unsigned get(unsigned o) {return io.get(o);}
+    // 27.3-0.9.17. What the panel has still to take. DEAD: a bit that it did not take in mend(), however long it was given, though it takes the others.
+    // Only the one of the colours can become that; then the colours stay as they are (tint), and the pictures do not wait for it.
+    unsigned dead=0;
+    unsigned waiting() {return get(flush)&~dead;}
     void put(unsigned o,unsigned v) {io.set(o,v);}
     // 27.3-0.2.1. Long refreshes while nothing changes (PanelStill.h). Whatever is flushed ends the long one at once, and is on the panel with
     // the one that begins then. STRETCHED: they are long now. SENT: flushes so far.
@@ -113,7 +117,7 @@ template<class IO> struct SplitDisplay {
         if (stretched) stretch(false);
     }
     bool stretch(bool on) {
-        if (on && (queued || pending || issued || !owns() || get(flush))) return false;
+        if (on && (queued || pending || issued || !owns() || waiting())) return false;
         put(longer,on);
         stretched=on;
         return true;
@@ -194,7 +198,7 @@ template<class IO> struct SplitDisplay {
             !get(vig+0x2000+8) && get(vig+0x2000)==((panelHeight<<16)|panelWidth/2))
             rightBase=packedRow/2;
         valid=false;
-        mismatch=unsigned(!boot) | (unsigned(fetch!=0x30000)<<1) | (unsigned(!!get(flush))<<2) |
+        mismatch=unsigned(!boot) | (unsigned(fetch!=0x30000)<<1) | (unsigned(!!waiting())<<2) |
             (unsigned((fmt|256)!=0x237ff)<<3) | (unsigned(unpack!=0x03020001)<<4);
         for (unsigned i=0;i<2;i++) {
             unsigned p=vig+i*0x2000, m=lm+i*0x1000;
@@ -233,9 +237,10 @@ template<class IO> struct SplitDisplay {
         }
         kept.boot=boot;
     }
-    // Which of them are not as kept, for the journal: 1 and 2 the picture's place, 4 the pipes fetched, 8 the pipes shown, 16 a layer, 32 the pointer's.
+    // Which of them are not as kept, for the journal: 1 and 2 the picture's place, 4 the pipes fetched, 8 the pipes shown, 16 a layer, 32 the pointer's, 64 something that the
+    // panel has still to take, 128 one that it never takes (DEAD).
     unsigned strange() {
-        unsigned out=(get(ctl+0xfc)!=kept.fetch)<<2 | (get(ctl+0x12c)!=kept.pipes)<<3;
+        unsigned out=(get(ctl+0xfc)!=kept.fetch)<<2 | (get(ctl+0x12c)!=kept.pipes)<<3 | unsigned(!!waiting())<<6 | unsigned(!!dead)<<7;
         for (unsigned i=0;i<2;i++) {
             out|=unsigned(get(vig+i*0x2000+20)!=kept.base[i])<<i;
             for (unsigned j=0;j<12;j++) if (get(selector(i,j))!=kept.selected[i][j]) out|=16;
@@ -255,7 +260,14 @@ template<class IO> struct SplitDisplay {
         }
         put(ctl+0x12c,kept.pipes);
         put(ctl+0xfc,kept.fetch);
-        return commit(3|(1u<<17)|(3u<<11)|(3u<<6));
+        if (!commit(3|(1u<<17)|(3u<<11)|(3u<<6))) return false;
+        // [inferred] That start is explained by the colours' bit alone, the only one that is ever sent and that restore() does not wait for: flips
+        // would have waited for it, restore() would have been content, and each look after it not. So it is asked for once more.
+        if (get(flush)==colours) {
+            for (unsigned side=0;side<2;side++) put(pccFlush+4*side,pccBit);
+            if (!commit(colours)) dead=colours;
+        }
+        return true;
     }
     // A write posted to CTL is not a completed frame. Require the flush
     // to drain, the independent INTF5 counter to move, and live readback.
@@ -299,13 +311,13 @@ template<class IO> struct SplitDisplay {
             const int done=pending ? poll():1;
             if (done<0) return done;
             if (done) {
-                if (!owns() || get(flush)) return -1;
+                if (!owns() || waiting()) return -1;
                 extra=0;
                 loading=true;
                 io.carry();
                 loading=false;
             } else {
-                if (get(flush)&~pending) return -1;
+                if (waiting()&~pending) return -1;
                 extra=pending;
                 pending=0;
                 io.saw(Joined,0);
@@ -356,14 +368,14 @@ template<class IO> struct SplitDisplay {
             if (result) break;
             io.pause();
         }
-        if (pending || !first || slot>2 || !owns() || get(flush)) return false;
+        if (pending || !first || slot>2 || !owns() || waiting()) return false;
         unsigned addr=slot ? first+(slot-1)*panelBytes:boot;
         put(vig+20,addr);put(vig+0x2000+20,addr+rightBase);
         active=slot;
         return commit(3) && owns();
     }
     bool cursor(const uint8_t *pixels,int x,int y,unsigned w,unsigned h,bool show,bool async=false) {
-        if (queued || pending || !owns() || get(flush) || w>256 || h>256 || (show && w && h && !pixels)) return false;
+        if (queued || pending || !owns() || waiting() || w>256 || h>256 || (show && w && h && !pixels)) return false;
         unsigned bits=0;
         if (!place(pixels,x,y,w,h,show,bits)) return false;
         if (!bits) return true;
@@ -384,7 +396,8 @@ template<class IO> struct SplitDisplay {
     static constexpr unsigned pcc=0x54000+0x1700,pccNext=0x2000,pccFlush=ctl+0x13c,pccBit=1u<<4,colours=1u<<29;
     int tint(const unsigned *words,bool on) {
         const bool rides=loading;
-        if (!io.live() || (rides ? (extra&colours)!=0:(queued || pending || !owns() || get(flush)))) return 0;
+        if (dead&colours) return -1;
+        if (!io.live() || (rides ? (extra&colours)!=0:(queued || pending || !owns() || waiting()))) return 0;
         bool kept=true;
         for (unsigned side=0;side<2;side++) {
             const unsigned at=pcc+side*pccNext;

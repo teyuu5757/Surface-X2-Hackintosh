@@ -1,0 +1,80 @@
+SPDX-License-Identifier: APSL-2.0
+
+persona: the operation that asks by an audit token
+
+macOS 27's library asks for the persona of a process with an audit token (persona(2), operation 10). The published source has no such operation, so
+the answer was "function not implemented", and the services that ask wrote that to the log each time. The answers here are the ones that a Mac with
+27.2 gives (tested there from outside): for a process without a persona, which is every one of ours, "no such process".
+
+--- a/bsd/kern/sys_persona.c
++++ b/bsd/kern/sys_persona.c
+@@ -396,7 +396,49 @@
+ 	return error;
+ }
+ 
++/*
++ * As kpersona_pidinfo_syscall(), for the process of an audit token. The system's library of macOS 27 asks this way
++ * (kpersona_pidinfo_audit_token). What a Mac with 27.2 answers: EFAULT without a token, EPERM for a token of another process,
++ * also of an earlier one with the same number, and ESRCH for a process that has no persona.
++ */
+ static int
++kpersona_pidinfo_audit_token_syscall(user_addr_t idp, user_addr_t infop)
++{
++	int error;
++	audit_token_t token;
++	struct proc *p;
++	struct persona *persona;
++	struct kpersona_info kinfo;
++
++	error = copyin(idp, &token, sizeof(token));
++	if (error) {
++		return error;
++	}
++
++	/* val[5] is the number of the process, and proc_find_audit_token() looks whether it is still the same one. */
++	const bool any = kauth_cred_issuser(kauth_cred_get());
++	if (!any && (pid_t)token.val[5] != proc_getpid(current_proc())) {
++		return EPERM;
++	}
++
++	p = proc_find_audit_token(token);
++	if (!p) {
++		return any ? ESRCH : EPERM;
++	}
++	persona = persona_proc_get(proc_getpid(p));
++	proc_rele(p);
++	if (!persona) {
++		return ESRCH;
++	}
++
++	kpersona_populate(&kinfo, persona);
++
++	persona_put(persona);
++
++	return kpersona_copyout(&kinfo, infop);
++}
++
++static int
+ kpersona_find_syscall(user_addr_t infop, user_addr_t idp, user_addr_t idlenp)
+ {
+ 	int error;
+@@ -496,6 +538,9 @@
+ 	case PERSONA_OP_PIDINFO:
+ 		error = kpersona_pidinfo_syscall(idp, infop);
+ 		break;
++	case PERSONA_OP_PIDINFO_AUDIT_TOKEN:
++		error = kpersona_pidinfo_audit_token_syscall(idp, infop);
++		break;
+ 	case PERSONA_OP_FIND:
+ 	case PERSONA_OP_FIND_BY_TYPE:
+ 		error = kpersona_find_syscall(infop, idp, pargs->idlen);
+--- a/bsd/sys/persona.h
++++ b/bsd/sys/persona.h
+@@ -87,6 +87,7 @@
+ #define PERSONA_OP_FIND     7
+ #define PERSONA_OP_GETPATH  8
+ #define PERSONA_OP_FIND_BY_TYPE  9
++#define PERSONA_OP_PIDINFO_AUDIT_TOKEN  10
+ 
+ #define PERSONA_MGMT_ENTITLEMENT "com.apple.private.persona-mgmt"
+ 

@@ -9,7 +9,7 @@
 
 namespace surface6 {
 struct TouchPace {
-    static constexpr unsigned idle = 8000, active = 2000, hold = 500000, second = 1000000, calm = 60000000;     // us
+    static constexpr unsigned idle = 8000, active = 2000, resting = 16000, hold = 500000, untouched = 10000000, second = 1000000, calm = 60000000;     // us
     uint64_t last = 0, window = 0, wrongAt = 0;
     unsigned reports = 0, inWindow = 0, wrong = 0;
     // For the journal: the most reports in one second, and the looks of both kinds.
@@ -26,7 +26,8 @@ struct TouchPace {
         if (came) last = now ? now : 1;
         const bool busy = last && now - last < hold;
         ++(busy ? quick : slow);
-        return busy ? active : idle;
+        // 27.3-0.9.18: untouched for ten seconds, half as often. The first touch is then heard of up to 8 ms later, and with its real time.
+        return busy ? active : !last || now - last >= untouched ? resting : idle;
     }
     // ERRORS: transfers that failed since the start. True, once, after a minute without one: what was repaired before does not count any more.
     // Until now the panel had one repair for as long as the system runs, and with the second one touch was gone.
