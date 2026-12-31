@@ -501,20 +501,25 @@ struct Device {
     }
     void *service() {return owner;}
     static uint64_t memoryBytes() {return max_mem;}
-    // The display's driver is stopped, or the system really sleeps (Broker.h, FirstLight). The GPU's power may go then, so the core ends before it, and does not come back in this start.
+    // The display's driver is stopped, or the system goes down: then the core ends before the GPU's power may go, and does not come back in this start.
+    // The display's power says "suspended" in sleep, too, but there the GPU keeps its power (suspend-to-idle) and has to be there afterwards. On
+    // 27.3-0.9.40 this thread looked in the few milliseconds between that word and the processors' stop, and the desktop woke without a GPU.
+    bool ends() {return light.ends(broker->dark(),Broker::read(broker->suspended) && IOPMRootDomainGetWillShutdown());}
     bool leaving() {
         if (!broker || Broker::read(broker->terminating)) return true;
-        return light.ends(broker->dark(),Broker::read(broker->suspended));
+        return ends();
     }
     static void pause(unsigned ms) {IOSleep(ms);}
     // 27.3-0.0.21: the display is lit and shows pictures by itself. It gives that up when it goes dark, or when a flip fails
     // (resetDisplay); lit again, its hardware is looked at anew, as at the first light. Not without an end where it keeps failing.
-    unsigned relit=0,unlitAt=0;
+    // LOST: how often in a row without the display having been dark in between; that is somebody's wish, every time that the machine sleeps.
+    unsigned relit=0,unlitAt=0,lostInRow=0;
     bool lit(Broker &b) {
         // Not at once: somebody else of the display's may still be in the middle of something that he began before it was given up.
-        if (!attached || relit>=20 || !b.unused() || b.dark() || Broker::read(b.dpu.lost) || ticks()-tryAt<1000000) unlitAt=0;
+        if (b.dark()) lostInRow=0;
+        if (!attached || lostInRow>=20 || !b.unused() || b.dark() || Broker::read(b.dpu.lost) || ticks()-tryAt<1000000) unlitAt=0;
         else if (!unlitAt) unlitAt=ticks()|1;
-        else if (ticks()-unlitAt>=100000) {attached=false;tries=0;++relit;unlitAt=0;}
+        else if (ticks()-unlitAt>=100000) {attached=false;tries=0;++relit;++lostInRow;unlitAt=0;}
         attach(b);
         return Broker::read(b.dpu.enabled)==2 && b.dpu.base;
     }
@@ -842,7 +847,7 @@ struct Device {
             unsigned(!!broker->console),surface6::uptimeMs(),began,unsigned(journal.loud));
         journal.flush();
         if (!journal.kept()) return;
-        if (light.ends(broker->dark(),Broker::read(broker->suspended))) {leave(1);return;}
+        if (ends()) {leave(1);return;}
         // The trial and its page pool are on the heap: start() is above every
         // journal write. No memory: the CPU desktop stays, before any MMIO.
         struct Run {

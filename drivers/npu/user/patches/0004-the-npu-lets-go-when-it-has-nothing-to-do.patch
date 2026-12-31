@@ -1,0 +1,57 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+The NPU lets go when it has nothing to do (27.3-0.9.38).
+
+The module on the NPU wishes for its highest clock, 25 GB/s of memory and both of its calculating units when it is opened, and gave none of it back
+before it was closed; and the service has it open from the start of the machine to its end. So the NPU's processor never slept again: the power
+processor's own record says 25 sleeps before the service had opened the module, and none in the thirteen minutes after. The service already withdrew
+the wish of our driver after ten seconds without work. Now it asks the module first (method 12): its threads end, its fast memory and its wishes go
+back. The next call that calculates takes them again by itself, as the first one after opening does.
+
+--- a/npu_skel.c
++++ b/npu_skel.c
+@@ -220,6 +220,12 @@
+     req.type = X1E_HAP_PWR_SET_HVX;
+     req.hvx.power_up = 0u;
+     (void)HAP_power_set(&g_hap_pwr_ctx, &req);
++    /* And the wishes for clock and memory of hap_power_init: without this they stay as long as the module is open. */
++    __builtin_memset(&req, 0, sizeof(req));
++    req.type = X1E_HAP_PWR_SET_MIPS_BW;
++    req.raw[0] = 1u; /* set_mips: none */
++    req.raw[12] = 1u; /* set_bus_bw: none */
++    (void)HAP_power_set(&g_hap_pwr_ctx, &req);
+ }
+ #endif
+ 
+@@ -1653,6 +1659,10 @@
+         }
+         return -3;
+     }
++
++    case 12u: /* REST: gives back threads, VTCM and every wish for power. The next call that calculates takes them again (pool_init_once). */
++        pool_shutdown();
++        return 0;
+ 
+     default:
+         return -99;
+--- a/npud/x1e_npud.c
++++ b/npud/x1e_npud.c
+@@ -362,6 +362,8 @@
+                     if (now_s >= g_last_dsp_active_sec &&
+                         (now_s - g_last_dsp_active_sec) >= (uint64_t)g_idle_unvote_sec) {
+                         pthread_mutex_unlock(&g_job_mu);
++                        /* The module on the NPU lets go first: what it wished for would keep the processor awake and the memory fast all day. */
++                        if (g_builtin_mod) (void)x1e_npu_invoke(g_sess, g_builtin_mod, X1E_NPU_SCALARS_MAKE(X1E_NPU_SKEL_METHOD_REST, 0u, 0u), NULL, 3000u);
+                         if (x1e_npu_perf_vote(g_sess, 0, 0) == 0) {
+                             g_perf_voted = 0;
+                             atomic_store(&g_perf_voted_stat, 0u);
+--- a/x1e_npu.h
++++ b/x1e_npu.h
+@@ -101,6 +101,7 @@
+ #define X1E_NPU_SKEL_METHOD_PREPACK_HMX_F16 9u
+ #define X1E_NPU_SKEL_METHOD_EXEC_GRAPH      10u
+ #define X1E_NPU_SKEL_METHOD_PROF_CTRL       11u
++#define X1E_NPU_SKEL_METHOD_REST            12u /* nothing to do: threads, VTCM and power go back until the next call */
+ 
+ /* GEMM_FP16 / CONV2D flags */
+ #define X1E_NPU_GEMM_FLAG_TRANSB            (1u << 0)

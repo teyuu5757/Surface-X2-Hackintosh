@@ -110,13 +110,14 @@ FIELDS = {
     "clock": "state why sam calendar up",
     "fan": "n at rpm why reported given orders",
     "cover": "state there given arrivals error why at keyid keybytes country padid padbytes keyreports keylong padreports padlong refused events other rxerr",
-    "buttons": "why powerkind leftkind leftmode rightkind rightmode powerbits leftbits rightbits left right power given sent refused missed",
+    "buttons": "why powerkind leftkind leftmode rightkind rightmode powerbits leftbits rightbits left right power given sleeps lights sent refused missed",
     "buttonpins": "pinpage n states",
     "buttonsearch": "inputs leftover pull",
     "buttonmoves": "pinpage level at changes",
     "powerdata": "page at w0 w1 w2 w3 w4 w5 w6 w7",
     "cpugov": "n at sets fails slowest frames drain supply steps percent",
     "memclock": "n cache memory sets fails",
+    "unused": "there ran off stuck",
     "memswitch": "fits cache memory unit0 width0 unit1 width1",
     "cputime": "n cluster mean together now allowed decic low middle high most",
     "cpulevels": "n from a0 a1 a2 a3 a4 a5 a6 a7 k0 k1 k2 k3 k4 k5 k6 k7",
@@ -231,6 +232,10 @@ def decode(message):
         keys.remove("watch")        # up to 27.3-0.5.5
     if tag == "cputime" and len(items) == len(keys)-1:
         keys.remove("together")     # up to 27.3-0.9.7
+    if tag == "buttons" and len(items) == len(keys)-1:
+        keys.remove("lights")       # up to 27.3-0.9.39
+    if tag == "buttons" and len(items) == len(keys)-2:
+        keys = [k for k in keys if k not in ("sleeps", "lights")]       # up to 27.3-0.9.36
     if tag == "diskio" and "frees=" not in payload:
         keys = keys[:-3]            # up to 27.3-0.8.0
     if tag == "diskio" and len(items) in (len(keys) - 1, len(keys) - 3):
@@ -609,6 +614,9 @@ def decode(message):
         if row["supply"]>2 or row["steps"]>6 or row["percent"]>100:
             return None
         row["power"]=SUPPLY[row["supply"]]
+    elif tag == "unused":
+        if row["there"] > 1 or max(row["ran"], row["off"], row["stuck"]) > 7 or row["off"] & row["stuck"] or row["off"] | row["stuck"] != row["ran"]:
+            return None
     elif tag == "cputime":
         if row["cluster"]>1 or row["mean"]>100 or row["now"]>6000 or row["decic"]>1500:
             return None

@@ -48,6 +48,8 @@ struct Shared {
     // Who is on the air at 2.4 GHz besides Bluetooth: X1EWifi.cpp writes it, BluetoothDriver.h looks at it.
     enum Air : unsigned { AirDrop = 1, Network = 2 };
     unsigned air;
+    // 27.3-0.9.40. The display is out (SurfaceDisplay.cpp), and how many fingers have been lifted from it (TouchDriver.h). SurfaceButtons.cpp looks.
+    unsigned dark, taps;
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
     static void store(unsigned &v, unsigned to) { __atomic_store_n(&v, to, __ATOMIC_RELEASE); }

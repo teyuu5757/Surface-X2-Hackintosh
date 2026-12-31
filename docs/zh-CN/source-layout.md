@@ -55,7 +55,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/smallwork.c` 和 `smallwork_best.c` 测系统调用、新建线程这类小操作，`diagnostics/forget.c` 检查各核心有没有真的忘掉作废的地址，`diagnostics/gpuhang.m` 故意把 GPU 卡死。
 - `platform/QuietPace.h` 规定不能用中断的循环多久看一次：有事时照常，安静后放慢。
 - `platform/Aoss.h` 向常开处理器发送消息。`platform/PowerLog.h` 只读取出供电芯片记录的复位原因，由 `diagnostics/SurfaceJournal.cpp` 写进日志。读供电芯片的步骤在 `platform/PmicRead.h`，它只能读，不能写。
-- `drivers/buttons/` 是机身边上的三个按钮。`Buttons.h` 说明每个按钮在哪颗芯片的哪一位，以及怎样算按下一次；`SurfaceButtons.cpp` 把音量加减交给系统。电源键已经能读，但暂时只计数，不告诉系统，等睡眠和唤醒做好后把 `powerButtonGiven` 改成 `true`。
+- `drivers/buttons/` 是机身边上的三个按钮。`Buttons.h` 说明每个按钮在哪颗芯片的哪一位，以及怎样算按下一次；`SurfaceButtons.cpp` 把音量加减交给系统。电源键只有在打开休眠（`debug.x1e_sleep_enable`，默认关）时才交给系统；睡着后由它唤醒，见 `WakeKey.h`。
 - 电池由 SAM 读取。`platform/sam/Sam.h` 是协议，`drivers/battery/Charge.h` 是规则，`platform/sam/SurfaceSAM.cpp` 把结果交给系统：
   - 每 0.5 秒只问一次充电器，每 3 秒读一次全部数据；充电器插拔后立即重读，之后 15 秒内每秒读一次。
   - 看得见的变化立刻告诉系统，电压和电流每 30 秒更新一次。系统的电源服务需要的电池包数据也由它提供，都来自 SAM；序列号不外传，只换成一个无法直接读出原号的标识。
@@ -85,7 +85,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `drivers/video/` 是视频单元（27.3-0.3.1）：`VideoPower.h` 是供电和时钟，`VideoStart.h` 是它能访问的内存和固件的启动，`VideoRoom.h` 给同时解码的每段视频分配地址，`PictureCopy.h` 让几个线程一起复制大画面，`HeldSurfaces.h` 在播放期间留住目标画面，`VideoEngine.h` 是编解码会话（来自上游，换掉了和芯片有关的部分），`SurfaceVideo.cpp` 是驱动。`helper/` 编译上游的用户态服务。固件由 `installer/video.py` 打包，`installer/internal/video.sh` 安装或撤掉。`tests/video/Machine.h` 是芯片模型，碰到没有供电或时钟的寄存器就判失败。打开和关闭动画时，内存在锁外面由几个线程准备和归还（`VideoEngine.h` 的 `DmaMemory`，补丁 0004），正在播放的不受影响；用户态服务里每段动画由自己的线程打开。
 - `drivers/npu/` 是 NPU。内核部分：`NpuStart.h` 是编号和供电（启动流程与音频处理器共用 `drivers/audio/AdspStart.h`），`NpuLink.h` 是通信，`NpuCalls.h` 让多个调用同时进行，`NpuSession.h` 是一个程序的地址空间、借出的内存和调用，`NpuListener.h` 给 NPU 自己提供文件，`Wishes.c` 是上游对这些请求的回答，改正了一个数，`NpuDoor.h` 是程序的入口（沿用上游的接口，只允许 root），`AneDoor.h` 是系统看到的神经引擎和替它回答的服务的入口（27.3-0.5.0），`AneQueue.h` 在两者之间传递请求，`AneBoard.h` 是共享图片和事件，`SurfaceNpu.cpp` 是驱动，开机 90 秒后才开始，`surface-npu=0` 关闭。`user/build.sh` 编译上游的库、NPU 上的运算模块和测试程序，以及我们自己逐步检查用的 `npu-check`。运算模块为 X2 改了两处：`user/floats.h` 不让向量单元的内部格式进内存（`floats.py` 检查编译结果），`user/patches/0001` 换了占用矩阵单元的方式。它还编译上游的两个服务：`x1e-npud` 占用 NPU，`x1e-aned` 代替 Apple 的神经引擎服务，改动在 `user/patches/0002`，启动项在 `user/services/`。`installer/ane.py` 打包这两个服务，`installer/internal/ane.sh` 安装或撤掉。`installer/npu.py` 打包，`installer/internal/npu.sh` 安装或撤掉。`tests/npu/` 有硬件模型 `Machine.h` 和模型里的 NPU `Programs.h`，`Kernel.h` 代替内核的接口。
 - `drivers/usb4/` 是 USB4 的头两步，默认什么都不做：`Usb4Ports.h` 是两个 C 口的硬件表，`Usb4Phy.h` 是 PHY 的参数和顺序，`Usb4Router.h` 启动和停止路由器，`Usb4Trial.h` 是查看和试跑，`PlugLink.h` 向 SOCCP 处理器询问插着什么，`SurfaceUSB4.cpp` 是内核驱动，只在 root 写 `debug.surface_usb4` 时工作。`firmware.py` 从 Surface 自己的 Windows 驱动里取出两个固件。可行性和后面的步骤见 [usb4.md](usb4.md)。
-- `drivers/cpu/` 是 CPU 调频：驱动和自检（`SurfaceCPU.cpp`）、按负载选档位（`CpuScale.h`）、与电源处理器通信的协议（`Scmi.h`）。`CorePick.h` 让系统先用快的那组核心，`MemoryVote.h` 和 `MemoryClock.h` 在处理器忙时申请更高的内存频率。
+- `drivers/cpu/` 是 CPU 调频：驱动和自检（`SurfaceCPU.cpp`）、按负载选档位（`CpuScale.h`）、与电源处理器通信的协议（`Scmi.h`）。`CorePick.h` 让系统先用快的那组核心，`MemoryVote.h` 和 `MemoryClock.h` 在处理器忙时申请更高的内存频率。`UnusedParts.h` 在开机时关掉固件留着、平板却用不到的部件。
 - `platform/SecureCall.h` 是请求安全世界的唯一方式，一次一个驱动（27.3-0.3.2）。
 - `platform/Shared.h` 存放供调频使用的画面计数、磁盘请求计数和供电状态，`platform/Tsens.h` 读取芯片的温度探头。
 - 蓝牙串口：`drivers/bluetooth/BluetoothSpeed.h` 把速度从 115200 提到 320 万波特，不行就退回，关机前调回原速；`BluetoothLine.h` 让发送和接收同时进行，并在芯片休眠时先唤醒再发。谁在用 2.4 GHz 由 `platform/Shared.h` 的 `air` 告诉蓝牙。

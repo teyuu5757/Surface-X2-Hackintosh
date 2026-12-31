@@ -38,8 +38,10 @@ struct ScanBoard {
         return cc.data && (cc.get(0x1000)&(1u<<31)) &&
             (cc.get(0x10)&0x80000001u)==1 && (cc.get(0xb0)&0x80000001u)==1;
     }
+    // AWAKE: the display's registers may be used, and its pictures go on. LIVE: and the way to the memory was found as it has to be.
+    bool awake() {return clocks() && regs.data && (get(0x39000)&1);}
     bool live() {
-        return clocks() && smmu.data && (get(0x39000)&1) && domain.live();
+        return awake() && smmu.data && domain.live();
     }
     // The object that holds all this has no room for pointers of its own.
     void carry() {

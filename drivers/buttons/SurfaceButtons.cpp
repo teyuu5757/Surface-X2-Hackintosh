@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Surface 2076 only. The buttons on the edge, a driver of its own: it asks the power management chips (platform/PmicRead.h) and gives the
-// volume buttons to the system as a small HID device. What they mean is in Buttons.h. The power button is only counted for now.
+// buttons to the system as a small HID device. What they mean is in Buttons.h. While the system sleeps the power button wakes it (WakeKey.h).
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/hid/IOHIDDeviceKeys.h>
+#include <IOKit/pwr_mgt/IOPM.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/clock.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
@@ -13,10 +15,17 @@
 #include "../../platform/PmicBus.h"
 #include "../../platform/Timeline.h"
 #include "Buttons.h"
+#include "WakeKey.h"
 
 #if M5_PORT != 3
 #error "The tablet's drivers require the physical URS0 desktop"
 #endif
+
+// Of the kernel's sleep (osfmk/arm64/x1e_s2idle.c).
+extern "C" {
+extern int (*volatile x1e_sleep_woken_fn)(void);
+bool x1e_sleep_enabled(void);
+}
 
 class SurfaceButtonsDevice : public IOHIDDevice {
     OSDeclareDefaultStructors(SurfaceButtonsDevice)
@@ -27,9 +36,7 @@ public:
     OSString *newTransportString() const override { return OSString::withCString("SPMI"); }
     IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override
     {
-        *out = surface6::powerButtonGiven
-            ? IOBufferMemoryDescriptor::withBytes(surface6::buttonsDescriptorWithPower, sizeof(surface6::buttonsDescriptorWithPower), kIODirectionOutIn)
-            : IOBufferMemoryDescriptor::withBytes(surface6::buttonsDescriptor, sizeof(surface6::buttonsDescriptor), kIODirectionOutIn);
+        *out = IOBufferMemoryDescriptor::withBytes(surface6::buttonsDescriptor, sizeof(surface6::buttonsDescriptor), kIODirectionOutIn);
         return *out ? kIOReturnSuccess : kIOReturnNoMemory;
     }
     IOReturn show(uint8_t report)
@@ -59,9 +66,44 @@ private:
     surface6::ButtonPages pages{};
     surface6::Buttons buttons{};
     surface6::VolumeSides sides{};
+    surface6::PowerPress power{};
     SurfaceButtonsDevice *device;
 };
 OSDefineMetaClassAndStructors(SurfaceButtons, IOService)
+
+inline void *operator new(size_t, void *p) noexcept { return p; }
+namespace {
+uint64_t counter() { uint64_t v; __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(v)); return v; }
+uint64_t frequency() { uint64_t v; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v)); return v; }
+
+// The same registers for a processor whose interrupts are off: it waits on the clock (IODelay would put the thread to sleep here).
+struct StillBus {
+    surface6::PmicBus &bus;
+    unsigned core(unsigned at) const { return bus.core(at); }
+    unsigned map(unsigned at) const { return bus.map(at); }
+    unsigned channel(unsigned at) const { return bus.channel(at); }
+    void channel(unsigned at, unsigned v) { bus.channel(at, v); }
+    static void pause(unsigned us) { const uint64_t from = counter(), ticks = frequency() / 1000000 * us; while (counter() - from < ticks) {} }
+};
+struct Waker {
+    StillBus bus;
+    surface6::PmicRead<StillBus, 1> chip{bus};
+    surface6::WakeKey key;
+};
+Waker *waker;
+
+int wokenByKey()
+{
+    using P = surface6::ButtonPages;
+    uint32_t w[2] = {};
+    const bool answered = !waker->chip.read(P::power, P::state, w);
+    switch (waker->key.look(answered, w[0] & 0x80, counter(), frequency())) {
+    case surface6::WakeKey::Wake: return 2;             // X1E_WAKE_POWER_KEY
+    case surface6::WakeKey::Deaf: return 5;             // X1E_WAKE_TIMER
+    default: return 0;
+    }
+}
+}
 
 bool SurfaceButtons::start(IOService *provider)
 {
@@ -124,26 +166,55 @@ void SurfaceButtons::run()
         if (!pages.usable && !pages.pins[0].usable && !pages.pins[1].usable) why = one ? one : 17u;
     }
     if (!why && !publish()) why = 18;
+    if (!why && pages.usable) {
+        alignas(Waker) static uint8_t room[sizeof(Waker)];
+        waker = new (room) Waker{{bus}};
+        waker->chip.pages[0] = P::power;
+        waker->chip.channel[0] = chips.channel[0];
+        __atomic_store_n(&x1e_sleep_woken_fn, wokenByKey, __ATOMIC_RELEASE);
+    }
+    unsigned slept = 0;
     unsigned state[3] = {}, sent = 0, refused = 0, missed = 0, inRow = 0, told = 0, toldAt = 0;
     uint8_t shown = 0;
     bool first = true;
     auto tell = [&] {
         platform.line("Surface M61 buttons why=%u powerkind=%x leftkind=%x leftmode=%x rightkind=%x rightmode=%x powerbits=%x leftbits=%x rightbits=%x left=%u right=%u power=%u "
-                      "given=%u sent=%u refused=%u missed=%u\n",
+                      "given=%u sleeps=%u lights=%u sent=%u refused=%u missed=%u\n",
                       why, pages.powerKind, pages.pins[0].kind, pages.pins[0].mode, pages.pins[1].kind, pages.pins[1].mode, state[0], state[1], state[2],
-                      buttons.presses[0], buttons.presses[1], buttons.presses[2], unsigned(surface6::powerButtonGiven), sent, refused, missed);
+                      buttons.presses[0], buttons.presses[1], buttons.presses[2], unsigned(x1e_sleep_enabled()), slept, power.lights, sent, refused, missed);
     };
     while (!why) {
         const unsigned bad = sample(chips, state);
+        if (const unsigned n = waker ? __atomic_load_n(&waker->key.sleeps, __ATOMIC_ACQUIRE) : 0; n != slept) {
+            slept = n;                      // the system has slept meanwhile, perhaps in the middle of this look
+            buttons.afterSleep();
+            power.afterSleep();
+            IOSleep(surface6::Buttons::quickMs);
+            continue;
+        }
         const unsigned now = surface6::uptimeMs();
         inRow = bad ? inRow + 1 : 0;
         missed += bad != 0;
         const uint8_t held = buttons.look(pages.pressed(state[0], state[1], state[2]), !bad, now);
-        const uint8_t report = surface6::buttonsReport(sides.look(held, [] { return unsigned(surface6::numberResource("SurfaceRotation")); }), surface6::powerButtonGiven);
+        const uint8_t report = surface6::buttonsReport(sides.look(held, [] { return unsigned(surface6::numberResource("SurfaceRotation")); }));
         if (report != shown) {
             ++sent;
             if (device->show(report) != kIOReturnSuccess) ++refused;
             shown = report;
+        }
+        const auto *all = platform.shared();
+        const auto read = [](const unsigned &v) { return surface6::Shared::read(v); };
+        switch (power.look(held & surface6::PowerButton, all && read(all->dark), all ? read(all->taps) : 0, x1e_sleep_enabled(), now)) {
+        case surface6::PowerPress::Light:
+            // A key's press and its end, which macOS takes for somebody who is there.
+            (void)device->show(shown | surface6::PowerButton);
+            IOSleep(30);
+            (void)device->show(shown);
+            break;
+        case surface6::PowerPress::Sleep:
+            if (auto *root = getPMRootDomain()) (void)root->receivePowerNotification(kIOPMSleepNow);
+            break;
+        default: break;
         }
         if (first) {
             IOLog("Surface buttons ready at %u ms, left %u, right %u, power %u\n", now, unsigned(pages.pins[0].usable), unsigned(pages.pins[1].usable), unsigned(pages.usable));
@@ -163,6 +234,7 @@ void SurfaceButtons::run()
         IOSleep(bad ? unsigned(surface6::Buttons::idleMs) : buttons.rest(now));
     }
     tell();
+    if (waker) { __atomic_store_n(&x1e_sleep_woken_fn, nullptr, __ATOMIC_RELEASE); IOSleep(100); }
     bus.close();
 }
 

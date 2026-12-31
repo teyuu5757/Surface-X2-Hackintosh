@@ -212,6 +212,14 @@ struct SurfaceScanout {
     }
 #endif
 
+    // Pair by pair. The screen's memory is mapped past the caches, and there memset()'s own instruction for zeros (DC ZVA) is a fault: the first time
+    // that the display went dark, 27.3-0.9.38 on the Surface, it stopped the kernel.
+    static void blacken(uint8_t *to, uint64_t bytes)
+    {
+        for (uint64_t at = 0; at + 16 <= bytes; at += 16) __asm__ volatile("stp xzr, xzr, [%0]" :: "r"(to + at) : "memory");
+        for (uint64_t at = bytes & ~15ull; at < bytes; ++at) reinterpret_cast<volatile uint8_t *>(to)[at] = 0;
+        __asm__ volatile("dsb oshst" ::: "memory");
+    }
     // The display is out: an OLED that shows black gives no light and does not wear. The desktop is kept, and is there again at once.
     void goOut()
     {
@@ -220,8 +228,7 @@ struct SurfaceScanout {
         leaveHardware();
 #endif
         out = true;
-        if (ready && output) __builtin_memset(output, 0, row * height);
-        __asm__ volatile("" ::: "memory");
+        if (ready && output) blacken(output, row * height);
     }
     void comeBack()
     {

@@ -54,6 +54,14 @@ class CpuTests(unittest.TestCase):
                             HERE / "memory.cpp", f"{directory}/rpmh.o", "-o", binary], check=True)
             print(subprocess.run([binary], check=True, stdout=subprocess.PIPE, text=True).stdout, end="")
 
+    def test_unused(self):
+        """What the firmware has left on for nobody: only these registers, only their bits, once."""
+        with tempfile.TemporaryDirectory() as directory:
+            binary = f"{directory}/unused"
+            subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                            HERE / "unused.cpp", "-o", binary], check=True)
+            print(subprocess.run([binary], check=True, stdout=subprocess.PIPE, text=True).stdout, end="")
+
     def test_driver(self):
         """And its lines are those that the decoder knows."""
         sys.path.insert(0, str(ROOT / "diagnostics"))

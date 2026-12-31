@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <vector>
 #include "../../drivers/buttons/Buttons.h"
+#include "../../drivers/buttons/WakeKey.h"
 #include "../../platform/PmicRead.h"
 using namespace surface6;
 
@@ -141,10 +142,53 @@ int main()
         assert(sides.look(LeftButton, turned) == RightButton && sides.look(VolumeSides::both, turned) == VolumeSides::both && sides.look(RightButton, turned) == LeftButton);
         assert(!sides.look(0, turned) && sides.look(RightButton, turned) == RightButton && looks == 10);
     }
-    // What the system gets: never the power button while it is not given.
-    assert(!powerButtonGiven);
-    for (unsigned h = 0; h < 8; ++h) assert(buttonsReport(uint8_t(h), false) == (h & 3) && buttonsReport(uint8_t(h), true) == h);
-    // Both descriptors: a report of eight bits, and which usages it has.
+    for (unsigned h = 0; h < 8; ++h) assert(buttonsReport(uint8_t(h)) == (h & 3));
+    {   // The power button and a finger. Every ten milliseconds a look, as the driver does while something moves.
+        using P = PowerPress;
+        P p;
+        unsigned t = 1000, taps = 7;
+        bool dark = false, may = true;
+        const auto go = [&](bool held, unsigned ms) {
+            std::vector<P::Act> acts;
+            for (unsigned end = t + ms; t < end; t += 10) if (const auto a = p.look(held, dark, taps, may, t)) acts.push_back(a);
+            return acts;
+        };
+        const std::vector<P::Act> none, light = {P::Light}, sleep = {P::Sleep};
+        assert(go(true, 300) == none && go(false, 1000) == none);               // held when it all began
+        assert(go(true, 200) == none && go(false, 100) == sleep);               // a short press, when it ends
+        assert(go(true, 3000) == none && go(false, 100) == none);               // a long one is the power chip's
+        may = false;
+        assert(go(true, 200) == none && go(false, 100) == none);                // sleep is switched off
+        dark = true;
+        assert(go(false, 2000) == none);
+        assert(go(true, 200) == light && go(false, 100) == none);               // light at once, and once; still dark
+        ++taps;
+        assert(go(false, 500) == light);
+        dark = false;
+        ++taps;
+        assert(go(false, 500) == none);                                         // a finger on the lit display is nobody's here
+        may = true;
+        dark = true;
+        assert(go(false, 300) == none);
+        ++taps;                                                                 // it was on the display while that went out
+        assert(go(false, 1000) == none);
+        assert(go(true, 100) == light);
+        dark = false;                                                           // lit while the button is still down: that press is used up
+        assert(go(true, 300) == none && go(false, 1000) == none && go(true, 100) == none && go(false, 100) == sleep);
+        // The press that woke the machine does not send it to sleep again, and fingers meanwhile do not count.
+        p.afterSleep();
+        taps += 3;
+        assert(go(true, 400) == none && go(false, 1000) == none && go(true, 100) == none && go(false, 50) == sleep);
+        assert(p.lights == 3 && p.sleeps == 3);
+        // The clock's turn.
+        p = P{};
+        t = ~0u - 105;
+        const unsigned end = 60;
+        bool slept = false;
+        for (unsigned i = 0; i < 30; ++i, t += 10) slept |= p.look(i > 2 && t > end, false, 0, true, t) == P::Sleep;
+        assert(slept);
+    }
+    // The descriptor: a report of eight bits, and which usages it has.
     auto usages = [](const uint8_t *d, unsigned n) {
         std::vector<unsigned> found;
         unsigned size = 0, count = 0, bits = 0, depth = 0;
@@ -162,7 +206,41 @@ int main()
         assert(bits == 8 && !depth);
         return found;
     };
-    assert((usages(buttonsDescriptor, sizeof(buttonsDescriptor)) == std::vector<unsigned>{1, 0xe9, 0xea}));        // left: louder, right: quieter
-    assert((usages(buttonsDescriptorWithPower, sizeof(buttonsDescriptorWithPower)) == std::vector<unsigned>{1, 0xe9, 0xea, 0x30}));
-    puts("PASS the buttons: only read, one press for a press, no other pin ever counts, nothing stuck, the power button counted and kept back");
+    assert((usages(buttonsDescriptor, sizeof(buttonsDescriptor)) == std::vector<unsigned>{1, 0xe9, 0xea, 0x30}));  // left: louder, right: quieter
+    {   // Asleep: a look every 50 ms, of a clock with 19.2 MHz that has run for long.
+        constexpr uint64_t hz = 19200000, step = hz / 20;
+        for (const uint64_t start : {uint64_t(0), uint64_t(1) << 40}) {
+            WakeKey k;
+            uint64_t t = start;
+            const auto look = [&](bool answered, bool pressed) { t += step; return k.look(answered, pressed, t, hz); };
+            for (unsigned i = 0; i < 100; ++i) assert(look(true, true) == WakeKey::Stay);           // the press that sent it to sleep, held for five seconds
+            for (unsigned i = 0; i < 1000; ++i) assert(look(true, false) == WakeKey::Stay);
+            assert(k.sleeps == 1 && look(true, true) == WakeKey::Wake);                             // one look is enough
+            // The next sleep begins anew, and one after hours too.
+            for (const uint64_t gap : {2 * hz, 40000 * hz}) {
+                t += gap;
+                const unsigned before = k.sleeps;
+                assert(look(true, true) == WakeKey::Stay && look(true, true) == WakeKey::Stay && look(true, false) == WakeKey::Stay);
+                assert(look(true, true) == WakeKey::Wake && k.sleeps == before + 1);
+            }
+            // A chip that does not answer: some misses do not matter, two seconds of them wake the machine.
+            t += 5 * hz;
+            assert(look(true, false) == WakeKey::Stay);
+            for (unsigned i = 0; i < 39; ++i) assert(look(false, true) == WakeKey::Stay);
+            assert(look(true, false) == WakeKey::Stay);
+            for (unsigned i = 0; i < 39; ++i) assert(look(false, false) == WakeKey::Stay);
+            assert(look(false, false) == WakeKey::Deaf);
+        }
+    }
+    {   // The press that woke the machine is not told, the next one is.
+        Buttons b;
+        unsigned t = 0;
+        const auto go = [&](uint8_t now, unsigned ms) { uint8_t held = 0; for (unsigned end = t + ms; t < end; t += 10) held |= b.look(now, true, t); return held; };
+        go(0, 100);
+        assert(go(PowerButton, 100) == PowerButton && b.held == PowerButton);           // asleep before it is let go of
+        t += 5000;
+        b.afterSleep();
+        assert(!go(PowerButton, 800) && !go(0, 100) && go(PowerButton, 100) == PowerButton && b.presses[2] == 2);
+    }
+    puts("PASS the buttons: only read, one press for a press, no other pin ever counts, nothing stuck, the power button wakes and does not send to sleep again");
 }

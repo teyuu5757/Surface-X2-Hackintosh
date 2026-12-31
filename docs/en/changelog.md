@@ -8,6 +8,48 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.42 (2027-01-01)
+
+The Surface has slept and woken for the first time. The NPU no longer runs at full speed for nothing. This entry includes 27.3-0.9.37 to 0.9.41.
+
+**Sleep (off by itself, still on trial)**
+
+- **How:** the memory keeps its power and all processors stand still, but for one that looks every 50 ms whether to wake (suspend-to-idle). It is built on Guoguang's and yzddmr6's work, changed for our kernel at EL2.
+- **The step that matters had never been taken.** Our compiler made the kernel believe that no driver cares when a change of power is done, so the system went through all of falling asleep and the processors did not stop. Upstream's EL2 branch has the same correction.
+- **The power button:** a short press sends the lit machine to sleep and wakes it again. macOS by itself takes the button only for the display. Holding it still switches the machine off.
+- **A finger lights the dark display.** macOS took no notice of it before.
+- **If it does not wake, it restarts by itself.** Another processor keeps watch and has the firmware restart the machine after 15 seconds without a sign. If the power chip does not answer for two seconds, the machine wakes at once.
+- To switch it on: `sudo sysctl debug.x1e_sleep_enable=1`, until the next start. `sysctl machdep.x1e_sleep` tells what came of it.
+
+**The display going dark**
+
+- **It used to stop the kernel.** Painting the picture black used an instruction that this kind of memory does not allow. The code had never run on the machine.
+- **The graphics driver stays through a sleep.** It took the system's "no power" for the end and left for good, and the desktop woke without a GPU. Now it leaves only when the system shuts down.
+- **The picture stays smooth after the display comes back.** Once, with 27.3-0.9.41, the display hardware missed the bit for "the colours have changed", and the processor had to carry the pictures from then on: scrolling was no longer smooth. The step for exactly this has been there since 27.3-0.9.16, but it checked too early and gave up every time. Now it runs.
+- **There is no limit to how often the display may go dark.** After 20 times the fast way to the display used to stay off until the next start.
+
+**Power**
+
+- **The NPU lets go when it is done.** The program on it asks for the highest clock, 25 GB/s of memory and all of its units as soon as it is opened, and the system's service has it open from the start. So the NPU never slept again from about 105 seconds after the start. Now it gives everything back after 10 seconds without work and takes it again for the next calculation.
+- **Parts that the firmware leaves on for nobody are switched off:** a third USB controller with its two PHYs, the UFS controller, the SD card's clocks and the PHY of a third USB-C port. Linux switches unused parts off as well.
+
+**Results**
+
+- [measured] 27.3-0.9.41 slept and woke ten times in a row, 8 seconds each, without a failure: the network was back after about 1 second, and the picture, the GPU, a USB keyboard and its adapter were all there. No crash reports.
+- [measured] With 27.3-0.9.42 the display went dark and came back 25 times, the fast way was there again every time, and of 240 pictures after that none was late. The missed bit did not appear again, so that correction is proven only in the tests.
+- [measured] The power button wakes it (once each with 27.3-0.9.39 and 0.9.40). A USB keyboard plugged in during sleep works afterwards.
+- [measured] The NPU's processor falls asleep about 10 seconds after the last calculation and stays asleep. After that `npu-check` passes, and it is as fast as before: 1.46 ms for a 1024×1024 matrix product.
+- [measured] All three groups of unused parts go off at the start, and the machine runs as before.
+- [measured] With the rest of the Wi-Fi link on, four minutes of download ran at 695 Mbit/s, with a longest standstill of 81 ms. Linux reports stalled downloads on this model; they did not appear here.
+- [emulator] The whole system slept and woke twice and shut down in order. With the first processor made to stand still, the machine restarted by itself after 18 seconds.
+- [host] 64 groups of tests pass.
+
+**Not known**
+
+- How much it draws asleep, and whether it lasts a night. The GPU, the disk and USB still have power then.
+- What happens when the battery runs out in sleep: nothing wakes the machine for that yet.
+- How many watts the NPU and the unused parts save. There has been no chance to measure it.
+
 ## 27.3-0.9.36 (2026-12-31)
 
 Idle, the machine draws a third less, and the fan stops. "Battery" in System Settings begins to have a history. This entry includes 27.3-0.9.31 to 0.9.35.

@@ -1,0 +1,45 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+ArmCpu: the lines of all devices are quiet while the machine sleeps
+
+--- a/ArmCpu.cpp
++++ b/ArmCpu.cpp
+@@ -140,6 +140,8 @@
+ // only needs the virtual addresses and its own redistributor frame.
+ static OSSharedPtr<IOMemoryMap> gDistMap, gRedistMap;
+ static uintptr_t gDist = 0, gFrames = 0;
++extern "C" void (*volatile x1e_sleep_lines_fn) (bool rest);
++static void linesRest (bool rest);
+ static uint64_t gFramesSize = 0;
+ static IOCPUInterruptController *gController = nullptr;
+ static volatile uint32_t gGicShared = 0;
+@@ -250,6 +252,7 @@
+   gDistMap = distributor;
+   gRedistMap = redistributors;
+   gDist = dist;
++  x1e_sleep_lines_fn = linesRest;
+   gFrames = redistBase;
+   gFramesSize = redistSize;
+   return true;
+@@ -766,6 +769,21 @@
+ const OSSymbol *ArmCpu::getCPUName (void)
+ {
+   return cpuName;
++}
++
++// While the machine sleeps (x1e_s2idle.c) no line of a device interrupts, and afterwards each is as it was. The processors' own interrupts are not
++// among these; nor is the last word, which has the lines that stand for them on another machine (kIpiSpiBase).
++static uint32_t gRested[31];
++static void linesRest (bool rest)
++{
++  if (gDist == 0) { return; }
++  const unsigned words = (read32 (gDist, 4) & 31) + 1;
++  for (unsigned i = 1; i < words && i < 31; i++) {
++    if (rest) { gRested[i] = read32 (gDist, 0x100 + 4 * i); write32 (gDist, 0x180 + 4 * i, gRested[i]); }
++    else { write32 (gDist, 0x100 + 4 * i, gRested[i]); }
++  }
++  (void)waitClear (gDist, 0, 1U << 31);
++  __asm__ volatile ("dsb sy" ::: "memory");
+ }
+ 
+ // Readback after configuration: bit 0 group 1, bit 1 enabled, bit 2 edge, bits 8..15 priority; IROUTER separately.

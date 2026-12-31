@@ -148,6 +148,7 @@ struct Window {
     uint64_t at = 0;
     bool open(uint64_t a, unsigned size, bool write = false)
     {
+        if (a == 0x00100000) { assert(write && size == 0xf4000); return false; }        // the clock controller: unused.cpp
         assert(write == (a == 0x81e08780 || a == 0x19980000 || a == 0x1a980000));
         assert((a == 0x81e08780 && size == 0x180) || (a == 0x19980000 && size == 0x8000) || (a == 0x361c8000 && size == 0x1000) || (a == 0x1a980000 && size == 0x1000) ||
                ((a == 0x0c22c000 || a == 0x0c222000 || a == 0x0c22e000 || a == 0x0c224000) && size == 0x1000));
@@ -180,6 +181,7 @@ struct Window {
 };
 }
 #include "../../platform/Shared.h"
+#include "../../drivers/cpu/UnusedParts.h"
 namespace surface6 {
 // The memory's own part has its test in memory.cpp. Here: what it is told.
 static unsigned mostNeed;
@@ -207,6 +209,8 @@ struct PlatformClient {
         const int n = vsnprintf(t, sizeof(t), format, ap);
         va_end(ap);
         assert(n > 0 && n < 512);
+        // The first word of every start; this machine has no clock controller.
+        if (hw.lines.empty() && !strcmp(t, "Surface M61 unused there=0 ran=0 off=0 stuck=0\n")) return;
         hw.lines.push_back(t);
     }
 };

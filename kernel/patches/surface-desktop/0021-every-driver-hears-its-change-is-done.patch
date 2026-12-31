@@ -1,0 +1,31 @@
+SPDX-License-Identifier: APSL-2.0
+
+power: a driver's own powerChangeDone counts with this compiler too
+
+IOKit asks for a function's address through an object to see whether its class has its own. Apple's clang answers with the vtable's
+entry; ours answers with one thunk for every class, so nothing ever looked overridden. Upstream has corrected the two other places
+(IOWorkLoop::eventSourcePerformsWork, IOService::registerPowerDriver). This is the third and last: the root domain's powerChangeDone is
+what stops the processors, so no Mac built this way could sleep. The default implementation is empty. Found here with the emulator; the
+same correction is in upstream's branch exp/el2-v5 (patches/xnu-v4/0055-s2idle.patch, ee61975).
+
+--- a/iokit/Kernel/IOServicePM.cpp
++++ b/iokit/Kernel/IOServicePM.cpp
+@@ -507,12 +507,18 @@
+ 		assert(fDriverCallEntry);
+ 
+ 		// Check for powerChangeDone override.
++#if !__has_builtin(__builtin_load_member_function_pointer) && __has_feature(ptrauth_member_function_pointer_type_discrimination)
++		// This compiler returns the same virtual thunk for every receiver, so nothing ever looked
++		// overridden and the root domain never put the processors to sleep. The default does nothing.
++		fPCDFunctionOverride = true;
++#else
+ 		if (OSMemberFunctionCast(void (*)(void),
+ 		    getResourceService(), &IOService::powerChangeDone) !=
+ 		    OSMemberFunctionCast(void (*)(void),
+ 		    this, &IOService::powerChangeDone)) {
+ 			fPCDFunctionOverride = true;
+ 		}
++#endif
+ 
+ #if PM_VARS_SUPPORT
+ 		IOPMprot * prot = new IOPMprot;

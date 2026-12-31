@@ -260,5 +260,26 @@ esac
             self.assertEqual([p for p in (system / "local").rglob("*") if p.is_file()], [])
 
 
+class Rest(unittest.TestCase):
+    def test_the_service_lets_the_npu_go(self):
+        """27.3-0.9.38: with nothing to do the module gives back what it wished for, and that comes before our own vote is withdrawn."""
+        patches = sorted((ROOT / "drivers/npu/user/patches").glob("*.patch"))
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "cdsp-npu"
+            shutil.copytree(ROOT / "third_party/snapdragon-hackintosh/cdsp-npu", folder)
+            for patch in patches:
+                subprocess.run(["patch", "-s", "-F", "0", "-d", folder, "-p1", "-i", patch], check=True)
+            module, service = (folder / "npu_skel.c").read_text(), (folder / "npud/x1e_npud.c").read_text()
+        self.assertIn("pool_shutdown();\n        return 0;", module.split("case 12u:")[1])
+        gone = module.split("static void hap_power_shutdown(void) {")[1].split("\n}")[0]
+        for word in ("X1E_HAP_PWR_SET_HMX", "X1E_HAP_PWR_SET_HVX", "X1E_HAP_PWR_SET_MIPS_BW", "req.raw[0] = 1u;", "req.raw[12] = 1u;"):
+            self.assertIn(word, gone)
+        rest = service.split("ETIMEDOUT")[1]
+        self.assertLess(rest.index("X1E_NPU_SKEL_METHOD_REST"), rest.index("x1e_npu_perf_vote(g_sess, 0, 0)"))
+        # Every call that calculates takes the units first.
+        for number in (1, 2, 3, 4, 7, 8, 9, 10):
+            self.assertIn("pool_init_once();", module.split(f"case {number}u: ")[1].split("\n    case ")[0] if number != 1 else module.split("case 5u: ")[1].split("\n    case ")[0], number)
+
+
 if __name__ == "__main__":
     unittest.main()

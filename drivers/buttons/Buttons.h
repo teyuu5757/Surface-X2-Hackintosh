@@ -16,9 +16,6 @@
 
 namespace surface6 {
 enum Button : uint8_t { LeftButton = 1, RightButton = 2, PowerButton = 4 };
-// The power button is read and counted, and the system is not told of it: it would put the Surface to sleep, and nothing wakes it yet.
-// To be set when sleep works.
-static constexpr bool powerButtonGiven = false;
 
 struct ButtonPages {
     static constexpr uint16_t power = 0x013, left = 0x18d, right = 0x2b8c;
@@ -85,6 +82,8 @@ struct Buttons {
         seen = now;
         return held;
     }
+    // After a sleep: what is held now, the press that woke the machine, counts only when it was let go of once.
+    void afterSleep() { seen = held = ready = 0; begun = false; }
     // Until the next look: soon while anything is moving.
     unsigned rest(unsigned ms) const
     {
@@ -97,17 +96,47 @@ struct Buttons {
 // The left button makes it louder and the right one quieter (the user's last word, 27.3-0.3.4; 27.3-0.2.1 to 27.3-0.3.3 had it the other way round).
 static constexpr uint8_t buttonsDescriptor[] = {
     0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01,             // consumer page, consumer control, application
-    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, //   0 to 1, one bit, two of them
-    0x09, 0xe9, 0x09, 0xea, 0x81, 0x02,             //   volume increment, volume decrement: input
-    0x95, 0x06, 0x81, 0x03,                         //   six bits without a meaning
+    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03, //   0 to 1, one bit, three of them
+    0x09, 0xe9, 0x09, 0xea, 0x09, 0x30, 0x81, 0x02, //   volume increment, volume decrement, power: input
+    0x95, 0x05, 0x81, 0x03,                         //   five bits without a meaning
     0xc0};
-static constexpr uint8_t buttonsDescriptorWithPower[] = {
-    0x05, 0x0c, 0x09, 0x01, 0xa1, 0x01,
-    0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x03,
-    0x09, 0xe9, 0x09, 0xea, 0x09, 0x30, 0x81, 0x02, //   and power
-    0x95, 0x05, 0x81, 0x03,
-    0xc0};
-constexpr uint8_t buttonsReport(uint8_t held, bool withPower) { return held & (withPower ? 7 : 3); }
+constexpr uint8_t buttonsReport(uint8_t held) { return held & (LeftButton | RightButton); }
+
+// What the power button means, and a finger on the dark display. For macOS a power key among the keys of a keyboard only switches the display off and on
+// [measured, 27.3-0.9.39], so it is told of the key for the light alone, and of sleep in the way that a power chip would take.
+//
+//   lit, a short press      sleep, when it is let go of. Only while sleep is switched on (debug.x1e_sleep_enable)
+//   dark, a press           light, at once
+//   dark, a finger lifted   light
+//
+// Whoever holds it wants the machine off, which the power chip does by itself: nothing happens here then.
+struct PowerPress {
+    enum Act : uint8_t { None, Light, Sleep };
+    static constexpr unsigned shortMs = 1500;
+    static constexpr unsigned darkMs = 700;         // the finger that was still on the display when it went out does not count
+    unsigned downAt = 0, darkAt = 0, taps = 0, lights = 0, sleeps = 0;
+    bool begun = false, down = false, counts = false, wasDark = false;
+
+    Act look(bool held, bool dark, unsigned lifted, bool may, unsigned ms)
+    {
+        if (!begun) { begun = true; down = held; counts = false; wasDark = dark; darkAt = ms; taps = lifted; }
+        if (dark && !wasDark) darkAt = ms;
+        wasDark = dark;
+        Act act = None;
+        if (held && !down) {
+            downAt = ms;
+            counts = !dark;
+            if (dark) act = Light;
+        } else if (!held && down && counts && !dark && may && ms - downAt < shortMs) act = Sleep;
+        down = held;
+        if (lifted != taps && dark && ms - darkAt >= darkMs) act = Light;
+        taps = lifted;
+        lights += act == Light;
+        sleeps += act == Sleep;
+        return act;
+    }
+    void afterSleep() { begun = false; }
+};
 
 // The two volume buttons are on the upper edge in landscape, and the left one is the louder one (the user's wish, 27.3-0.3.4). Upside down it is still the
 // one farther left, so they change places. In portrait it is the higher one: with the left edge up the upper edge is on the right and its left end on

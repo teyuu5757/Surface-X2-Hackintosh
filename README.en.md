@@ -25,13 +25,13 @@
 
 macOS runs directly on the Surface, not in a virtual machine. The Surface starts Apple's open-source XNU kernel from its own UEFI, our drivers run the hardware, and the GPU draws the picture.
 
-It now starts from the internal SSD to the desktop, beside Windows. The display, touch, automatic rotation, sound, cameras, Wi-Fi, battery, fan and video in hardware work. It cannot sleep yet.
+It now starts from the internal SSD to the desktop, beside Windows. The display, touch, automatic rotation, sound, cameras, Wi-Fi, battery, fan and video in hardware work. Sleep is on trial.
 
 | | |
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.9.36`, confirmed on the Surface |
+| **Current version** | `27.3-0.9.42`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -78,22 +78,22 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Microphones | 🟢 | Works. Recordings are raised by 16 dB; that level is not tested by itself |
 | Cameras | 🟢 | Works. The front camera works in Photo Booth, and its light is on while it is in use. The rear camera has taken test pictures but has not been tried in an app |
 | Video | 🟢 | Works. The chip's video unit does it, for QuickTime and Safari alike. It decodes H.264, HEVC, VP9 and AV1 up to 8K, up to 16 films at once; the CPU decodes the rest. It encodes H.264 and HEVC with 8 bits; HEVC with 10 bits is encoded by the CPU, slowly |
-| Volume buttons | 🟢 | Works. The left one makes it louder, the right one quieter. The power button does nothing for now; holding it still switches the machine off |
+| Volume buttons | 🟢 | Works. The left one makes it louder, the right one quieter. The power button lights a dark display and, with sleep switched on, puts the machine to sleep and wakes it; holding it still switches the machine off |
+| Sleep and wake | 🟡 | Works in part. It slept and woke ten times in a row. Still on trial and off by itself, see [Known problems](#known-problems) |
 
 ### Connections
 
 | Feature | State | Details |
 | --- | :---: | --- |
 | Wi-Fi | 🟢 | Works. Finds and joins networks, connects by itself after the start, and learns its country. A speed test gave about 836 Mbit/s down and 91 up, which the network limits as well. Long transfers and AirDrop are not tested |
-| Bluetooth | 🟡 | Works in part. Finds nearby devices; the line to the Bluetooth chip runs at 3.2 Mbaud. Pairing is not tested |
-| USB | 🟡 | Partly works. A startup disk, a mouse and a keyboard have all been tried before. From 27.3-0.8.1 to 0.9.24 the ports did not start when the system came from the internal disk; 27.3-0.9.26 repaired that, and nothing has been plugged in since |
+| Bluetooth | 🟢 | Works. Tested on the machine by its user. The line to the Bluetooth chip runs at 3.2 Mbaud |
+| USB | 🟡 | Works in part. A startup disk, a mouse, a keyboard and a USB-C adapter work, also after a sleep. Nothing else has been tried |
 | Network volumes and discs | 🟡 | Works in part. Images of discs can be opened. The kernel's part for SMB and NFS is there, but no shared folder has been tried |
 
 ### Not working yet
 
 | Feature | State | Details |
 | --- | :---: | --- |
-| Sleep and wake | 🔴 | Does not work. The system is set not to sleep by itself. Please do not put it to sleep by hand, see [Known problems](#known-problems) |
 | Keyboard cover and its trackpad | 🔴 | Does not work. The driver is written (27.3-0.9.0), but has not been tried on the Surface |
 | External displays | 🔴 | Does not work. Not adapted to the Surface yet |
 | USB4 | 🔴 | Does not work. The routers of both ports start, and whether something is plugged in can be read, but no USB4 device was connected yet |
@@ -202,7 +202,7 @@ Every picture of 20 test films is the same as when ffmpeg decodes them. It encod
 
 ## Known problems
 
-- **It does not come back from sleep.** Too many parts are involved, so this waits until the other hardware works. The system is set not to sleep by itself; please do not put it to sleep by hand.
+- **Sleep is on trial and off by itself.** With 27.3-0.9.42 the Surface sleeps and wakes, but what it draws asleep has not been measured, and it does not wake when the battery runs out. How to switch it on is in the [changelog](docs/en/changelog.md). While it is off, please do not put the machine to sleep by hand.
 - **When a program hangs the GPU, everything stops for 5 to 7 seconds.** Then only that program's work is given up, and the desktop and all others go on.
 - **A single very heavy GPU job still slows the desktop down.** With drawings and computations of about 46 ms each, one after the other, dragging a window averages about 53 FPS.
 - **The audio processor cannot be started again by itself once it has stopped.** Sound and automatic brightness then stop together until the next restart. 27.3-0.1.12 cured the one known case, and it has not happened since.

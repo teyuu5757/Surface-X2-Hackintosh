@@ -60,6 +60,12 @@ class AdrenoTests(unittest.TestCase):
         self.assertEqual(setup.count("if (!held("), 3)
         self.assertIn("if (!owner->unused() ||", setup)
         driver = (ROOT / "drivers/gpu/GpuDriver.h").read_text()
+        # It stays through a sleep, and ends only when the system goes down (27.3-0.9.40).
+        self.assertEqual(driver.count("light.ends("), 1)
+        # And however often the display was dark, the fast way comes back.
+        self.assertNotIn("relit>=", driver)
+        self.assertIn("if (b.dark()) lostInRow=0;\n        if (!attached || lostInRow>=20 ||", driver)
+        self.assertIn("Broker::read(broker->suspended) && IOPMRootDomainGetWillShutdown());}", driver)
         self.assertIn("!b.unused()", driver[driver.index("    bool lit(Broker &b) {"):driver.index("    template<class T> void recordShow")])
 
     def test_page_size_in_a_sandbox(self):

@@ -23,6 +23,8 @@ class Buttons(unittest.TestCase):
 
     def test_journal(self):
         row = report.decode(LINE)[1]
+        self.assertEqual(report.decode(LINE.replace("given=0", "given=1 sleeps=2"))[1]["sleeps"], 2)
+        self.assertEqual(report.decode(LINE.replace("given=0", "given=1 sleeps=2 lights=3"))[1]["lights"], 3)
         self.assertEqual((row["reason"], row["left_readable"], row["power_readable"], row["right_readable"]), ("read", True, True, True))
         off = report.decode(LINE.replace("leftmode=8000", "leftmode=0"))[1]
         self.assertEqual((off["left_readable"], off["power_readable"], off["right_readable"]), (False, True, True))
@@ -50,10 +52,20 @@ class Buttons(unittest.TestCase):
             self.assertNotIn("channels", text)
         # 27.3-0.2.2 took a pin that moved by itself for a button, and the volume went up without end. What the system gets comes from the three
         # fixed places alone, and no other pin is read.
-        self.assertEqual(driver.count("device->show("), 1)
+        self.assertEqual(driver.count("device->show("), 3)                              # the volume, and the power key's press and its end
         self.assertIn("held = buttons.look(pages.pressed(state[0], state[1], state[2]), !bad, now);", driver)
         self.assertIn("report = surface6::buttonsReport(sides.look(held, ", driver)
         self.assertNotIn("readChannel", driver)
+        # The power button is no key of the volume's report. Sleep is asked of the kernel, and only while it is switched on.
+        self.assertIn("power.look(held & surface6::PowerButton, all && read(all->dark), all ? read(all->taps) : 0, x1e_sleep_enabled(), now)", driver)
+        self.assertIn("case surface6::PowerPress::Sleep:\n            if (auto *root = getPMRootDomain()) (void)root->receivePowerNotification(kIOPMSleepNow);", driver)
+        display = (ROOT / "drivers/display/SurfaceDisplay.cpp").read_text()
+        self.assertIn("surface6::Shared::store(s->dark, !enabled);\n        powerstate_notify(true, enabled);", display)
+        # A processor whose interrupts are off must not sleep.
+        still = driver.split("struct StillBus {")[1].split("\n};")[0]
+        self.assertIn("counter() - from < ticks", still)
+        self.assertNotIn("IODelay", still)
+        self.assertIn("StillBus, 1> chip", driver.split("struct Waker {")[1].split("\n};")[0])
 
 
 if __name__ == "__main__":

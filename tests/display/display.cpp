@@ -17,7 +17,9 @@ struct Registers {
     bool stuck=false, ticking=true, powered=true, arm=false, frozenLine=false;
     unsigned writes=0,uploads=0,flushes=0,last=0;
     unsigned &get(unsigned i) {assert(i<sizeof(regs) && surface6::DisplayMap::covers(surface6::DisplayMap::dpu+i));return regs[i/4];}
-    bool live() {return powered;}
+    bool found=true;        // the way to the memory was looked at (DisplayBoard.h)
+    bool awake() {return powered;}
+    bool live() {return powered && found;}
     void (*carrier)(void *)=nullptr;
     void *aim=nullptr;
     void carry() {if (carrier) carrier(aim);}
@@ -130,6 +132,9 @@ static void mendTest(bool shared) {
             case 10: r.get(0x4030)=0;break;                             // its format
             case 11: r.stuck=true;r.get(0x15018)=3;break;               // the panel takes nothing any more
         }
+        // As setup() does it: nothing is known of the way to the memory yet. And the frames may be counted or not.
+        r.found=false;
+        if (what%2) {r.arm=true;r.get(0x390a8)=0;}
         const bool same=d.inspect(0xb0000000,true);
         assert(same==(what==0 || what==7));                             // a pointer's register alone is nobody's business
         const unsigned strange=d.strange(),writes=r.writes,flushes=r.flushes;
@@ -142,6 +147,9 @@ static void mendTest(bool shared) {
         if (what!=0 && what!=7) assert(r.writes==writes);
         assert(d.mend() && r.flushes==flushes+1 && !d.strange());
         assert(d.inspect(0xb0000000,true) && r.get(0x4014)==0xb0000000 && r.get(0x6014)==0xb0000000);
+        assert(r.get(0x390a8)==0);                                      // the counter as it was
+        r.found=true;
+        r.arm=false;
         d.first=0x94020000;
         assert(d.flip(2) && d.cursor(glyph,1432,1,16,16,true) && !d.mend() && d.restore() && !d.strange());
         r.powered=false;
@@ -167,8 +175,12 @@ static void deadTest(bool wakes) {
     assert(d.restore() && d.gave[0]==d.colours && (d.gave[3]&1u<<13));  // content, and yet
     assert(!d.inspect(0xb0000000,true) && d.mismatch==4 && d.strange()==64);
     if (wakes) r.never=0;
+    r.found=false;
+    r.arm=true;
     assert(d.mend() && d.inspect(0xb0000000,true) && d.dead==(wakes ? 0:d.colours));
     assert(d.strange()==(wakes ? 0u:128u));
+    r.found=true;
+    r.arm=false;
     uint8_t glyph[16*16*4]={255};
     d.first=0x94020000;
     for (unsigned n=0;n<4;n++) assert(d.flip(1+n%2) && d.cursor(glyph,1432,1,16,16,true));

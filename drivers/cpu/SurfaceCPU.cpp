@@ -27,6 +27,7 @@
 #include "CpuScale.h"
 #include "MemoryClock.h"
 #include "Scmi.h"
+#include "UnusedParts.h"
 
 #if M5_PORT != 3
 #error "The tablet's drivers require the physical URS0 desktop"
@@ -83,6 +84,7 @@ private:
     void remember();
     bool load(unsigned (&busy)[clusters], unsigned (&together)[clusters]);
     unsigned govern();
+    void clearUnused();
     void record(unsigned n);
     void moved(unsigned n);
     void moves();
@@ -482,10 +484,22 @@ unsigned SurfaceCPU::govern()
     }
 }
 
+// 27.3-0.9.38. Once, at the start: what the firmware has left on for nobody (UnusedParts.h).
+void SurfaceCPU::clearUnused()
+{
+    struct Clocks : surface6::Window { static void pause(unsigned us) { IODelay(us); } } clocks;
+    surface6::UnusedParts<Clocks> parts{clocks};
+    const bool there = clocks.open(parts.place, parts.bytes, true);
+    if (there) parts.clear();
+    clocks.close();
+    log.line("Surface M61 unused there=%u ran=%u off=%u stuck=%u\n", there, parts.ran, parts.off, parts.stuck);
+}
+
 void SurfaceCPU::run()
 {
     bin = ~0u;
     if (log.find(5)) shared = log.shared();
+    clearUnused();
     unsigned wanted = 1;
     if (PE_parse_boot_argn("surface-cpu", &wanted, sizeof(wanted)) && !wanted) return tell(Off, 0);
     for (; !surface6::DataVolume::mounted(true); ++waited) {

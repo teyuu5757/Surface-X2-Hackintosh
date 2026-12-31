@@ -665,7 +665,7 @@ class Off:
         def masters():
             """Whether the internal disk (bus 1) may reach the memory: its driver takes that away when it has shut the disk down."""
             return int(monitor("xp /1wx 0x3f100004").split(":")[1].strip(), 16) >> 2 & 1
-        used, look = False, 0
+        used, look, slept = False, 0, 0
         from kc_guest import console
 
         def said():
@@ -690,8 +690,10 @@ class Off:
                 raise RuntimeError("a panic: " + words[max(words.find("panic("), 0):][:3000])
             used = used or bool(masters())
             if time.monotonic() > look:
-                look = time.monotonic() + 20
+                look = time.monotonic() + (2 if self.how == "guard" else 20)
                 said()
+                if self.how == "guard" and not slept and self.console.exists() and b"[x1e-sleep] suspend 1 enter" in self.console.read_bytes():
+                    slept = time.monotonic()
                 if self.how == "memory":
                     print("  free {} active {} compressor {} pages, segments {} ({} out), swap files {}".format(*(read(name, 4) for name in (
                         "_vm_page_free_count", "_vm_page_active_count", "_c_segment_pages_compressed", "_c_segment_count", "_c_swappedout_count", "_vm_num_swap_files"))), flush=True)
@@ -712,17 +714,36 @@ class Off:
         if self.how == "crash":
             assert read("_debugger_panic_str", 8), "it ended without a crash"
             return True
+        if self.how == "guard":
+            # A restart that no driver knew of: the disk still works, and the loader's way out was not taken.
+            stage, reach, seconds = word(40), masters(), time.monotonic() - slept if slept else None
+            print(f"  ended {seconds} s after it fell asleep: stage {stage}, the disk may still reach the memory: {reach}", flush=True)
+            # Three seconds until the first processor stands still, fifteen until the guard has had enough. The loader's way out (stage 3) was not taken.
+            assert 16 < seconds < 40 and reach and stage < 3, f"the system ended in its own way: {seconds}, {stage}, {reach}"
+            return True
         stage, place = word(40), [int(p, 16) for p in re.findall(r"PC=([0-9a-f]+)", monitor("info registers -a"))]
         near = [p for p in place if abs(p - reset) < 1 << 20]
         print(f"  {self.how}: off with stage {stage}, processors {len(near)} in the firmware of {len(place)}", flush=True)
         assert used and not masters(), "the disk was not told of the end"
         # Hooked, called and not back, back.
-        assert stage == {"halt": 3, "memory": 3, "empty": 3, "restart": 2, "fault": 4, "return": 4}[self.how]
-        assert (len(near) == 1) == (self.how in ("halt", "empty", "memory"))
+        assert stage == {"halt": 3, "sleep": 3, "memory": 3, "empty": 3, "restart": 2, "fault": 4, "return": 4}[self.how]
+        assert (len(near) == 1) == (self.how in ("halt", "empty", "memory", "sleep"))
         return True
 
 
 X2_AREA = 64 * 4096         # behind the record's pages
+
+
+# 27.3-0.9.37. Asleep and awake again, twice, by the way that a user's wish takes (pmset, powerd, IOPMrootDomain), each time until the time is over. What
+# the kernel says of each goes into the file. GUARD: the processor that should look when to wake stands still, and the other one restarts the machine.
+SLEEP = f"""sleep 20; cd /; say() {{ echo "== $*" >>/{MARK}.txt; date +%s >>/{MARK}.txt; /usr/sbin/sysctl machdep.x1e_sleep kern.waketime kern.sleeptime >>/{MARK}.txt 2>&1; }}
+/usr/sbin/sysctl debug.x1e_sleep_max=12 debug.x1e_sleep_enable=1 >/{MARK}.txt 2>&1
+# The system refuses until it has come up, which takes this machine five minutes.
+for i in 1 2; do say before $i; for t in `seq 1 90`; do case "`/usr/bin/pmset sleepnow 2>&1`" in *Unable*) sleep 5;; *) echo "asked after $t" >>/{MARK}.txt; break;; esac; done; sleep 60; say after $i; done
+/usr/bin/pmset -g log | grep -E "Sleep  |Wake  |DarkWake|Failure" | tail -12 >>/{MARK}.txt
+dd if=/dev/urandom of=/{MARK} bs=1048576 count=16; shasum -a 256 /{MARK} >>/{MARK}.txt
+sync; /sbin/shutdown -h now"""
+GUARD = """sleep 20; /usr/sbin/sysctl debug.x1e_sleep_max=600 debug.x1e_sleep_enable=1 debug.x1e_sleep_stuck=1; sync; while :; do /usr/bin/pmset sleepnow; sleep 5; done"""
 
 
 LOAD = f"""cd /; for i in 1 2 3 4 5 6; do (dd if=/dev/urandom of=/{MARK}.$i bs=262144 count=48; shasum -a 256 /{MARK}.$i >/{MARK}.$i.txt) & done; wait
@@ -766,7 +787,7 @@ ls -la /private/var/vm >>/{MARK}.txt; sysctl vm.swapusage >>/{MARK}.txt; sync; /
 shasum -a 256 /{MARK} >/{MARK}.txt
 /usr/sbin/sysctl debug.surface_end=1 >>/{MARK}.txt 2>&1
 while :; do date >>/{MARK}.txt; done
-""" if how == "empty" and not load else LOAD if load else f"sleep 5; sync; /sbin/shutdown -{'r' if how == 'restart' else 'h'} now")
+""" if how == "empty" and not load else SLEEP if how == "sleep" else GUARD if how == "guard" else LOAD if load else f"sleep 5; sync; /sbin/shutdown -{'r' if how == 'restart' else 'h'} now")
         room = Path(tempfile.mkdtemp())
         before = partition(disk / "nvme.img", *facts["ours"][0]) if how == "crash" else b""
         with emptied(disk / "nvme.img", 2048):
@@ -786,6 +807,11 @@ while :; do date >>/{MARK}.txt; done
             facts_, text = last_words.words(io.BytesIO(now))
             assert facts_ and facts_["times"] == 1 and "a crash that was asked for" in text, (facts_, text[-2000:])
             print("  " + str(facts_), *text[max(text.find("panic("), 0):].split("\n")[:12], sep="\n  ", flush=True)
+        if how == "sleep":
+            with data_volume(disk / "nvme.img", "readOnly") as data:
+                said = (data / f"{MARK}.txt").read_text()
+            print(said, flush=True)
+            assert "count=2 aborts=0 last_reason=timer(5)" in said, "it did not sleep twice, or did not wake by the time"
         if how == "memory":
             with data_volume(disk / "nvme.img", "readOnly") as data:
                 said = (data / f"{MARK}.txt").read_text()

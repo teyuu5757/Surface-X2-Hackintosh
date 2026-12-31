@@ -239,7 +239,10 @@ struct TouchDriver {
             else ++stats.refused;
         }
         stats.contacts = router.downs;
-        stats.lifts = router.ups;
+        if (stats.lifts != router.ups) {
+            stats.lifts = router.ups;
+            if (auto *s = platform.shared()) Shared::store(s->taps, router.ups);      // macOS lights the display for a button, and not for a finger
+        }
         pressed = x1etouch::anyTouching(router);
     }
     // The panel is gone or says nothing: no finger stays down.

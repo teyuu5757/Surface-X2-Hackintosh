@@ -727,6 +727,7 @@ IOReturn SurfaceDisplay::do_power_state_change_gated()
 #ifdef M6_TABLET
         surface6::SurfacePanel::power(enabled);
 #endif
+        if (auto *s = __atomic_load_n(&surface6::shared, __ATOMIC_ACQUIRE)) surface6::Shared::store(s->dark, !enabled);
         powerstate_notify(true, enabled);
     }
     return kIOReturnSuccess;

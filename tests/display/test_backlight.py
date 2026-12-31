@@ -80,6 +80,10 @@ class Backlight(unittest.TestCase):
         change = text[text.index("IOReturn SurfaceDisplay::do_power_state_change_gated()"):]
         change = change[:change.index("\n}\n")]
         self.assertLess(change.index("enabled ? scan.comeBack() : scan.goOut();"), change.index("SurfacePanel::power(enabled);"))
+        # The screen is mapped past the caches: memset() stopped the kernel there (27.3-0.9.38).
+        scanout = (ROOT / "drivers/display/SurfaceScanout.h").read_text()
+        self.assertIn("if (ready && output) blacken(output, row * height);", scanout)
+        self.assertNotRegex(scanout + text, r"(memset|bzero)\(\s*(scan\.)?output")
         stop = text[text.index("IOReturn SurfaceDisplay::stop_hardware_gated()"):]
         self.assertIn("SurfacePanel::power(true);", stop[:stop.index("\n}\n")])
         x = lambda v: round(v * 65536 / 64) * 64 // 64 * 64

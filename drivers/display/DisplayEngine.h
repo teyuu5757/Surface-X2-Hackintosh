@@ -248,9 +248,18 @@ template<class IO> struct SplitDisplay {
         }
         return out;
     }
-    // Only while nobody uses the display (Broker::unused).
+    // Only while nobody uses the display (Broker::unused). Its place is before the way to the memory is looked at (DisplayBoard.h, setup()), so not
+    // live() is asked but awake(): with live() it gave up at once, every time, until 27.3-0.9.41, and one lost bit left the CPU with all pictures.
+    // The frames are counted meanwhile, for commit() goes by them.
     bool mend() {
-        if (!kept.boot || kept.boot!=boot || active || visible || queued || pending || !io.live()) return false;
+        if (!kept.boot || kept.boot!=boot || active || visible || queued || pending || countOwned || !io.awake()) return false;
+        const unsigned counted=get(countEnable);
+        if ((counted&3)!=3) put(countEnable,3);
+        const bool done=rewrite();
+        if ((counted&3)!=3) put(countEnable,counted);
+        return done;
+    }
+    bool rewrite() {
         for (unsigned i=0;i<2;i++) {
             for (unsigned j=0;j<9;j++) put(dma+i*0x2000+fields[j],kept.pointer[i][j]);
             const unsigned at=selector(i,kept.stage);
