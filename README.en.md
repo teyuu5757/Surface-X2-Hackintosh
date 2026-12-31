@@ -31,7 +31,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.9.9`, confirmed on the Surface |
+| **Current version** | `27.3-0.9.11`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -60,7 +60,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Processor | 🟢 | Works. All 12 cores. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores, and the faster group is taken first |
 | Memory | 🟢 | Works. macOS gets 12.9 of the 16 GB, and swaps to the disk when that is not enough, up to about 32 GB |
 | Graphics | 🟢 | Works. The GPU draws the desktop, apps and Safari's pages, and runs at 310–1350 MHz as needed. How pages look has not been checked one by one |
-| NPU | 🟢 | Works. The system's Core ML calculates with it. Recognising text takes about 0.4 s and Live Text about 0.5 s, with nearly the same results as an M4 Mac; very large letters are missed now and then. In the first 90 seconds after the start the CPU does it |
+| NPU | 🟢 | Works. The system's Core ML calculates with it, and so does the model that reads text for searching photos. Recognising text takes about 0.4 s and Live Text about 0.5 s, with nearly the same results as an M4 Mac; very large letters are missed now and then. In the first 90 seconds after the start the CPU does it |
 | Internal SSD | 🟢 | Works. Only our own three partitions can be written; the Windows partition is read-only |
 | Fan | 🟢 | Works. The machine turns it by temperature |
 | Battery and temperatures | 🟢 | Works. Charge level, capacity and cycles; a charger that comes or goes is seen within about half a second. With 2% left and no charger it shuts down, which was tried in the emulator only. The whole machine draws about 8 W idle with the display on and 15 W with a film in 4K60, which would be about 6.5 and 3.5 hours; it has not been run until empty |

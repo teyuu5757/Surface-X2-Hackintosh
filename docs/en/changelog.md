@@ -8,6 +8,27 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.11 (2026-12-31)
+
+The model that reads text for searching photos runs on the NPU now and no longer keeps a core busy for nothing. This entry includes 27.3-0.9.10. The kernel is unchanged.
+
+- **The system asked the NPU's service again and again to compile the same model, and was refused each time.** The model turns up to 512 words into what the Photos library is searched with. Every picture brought the question again: one core for about 3 seconds, and 67 MB written to the disk. The log had 244 of them, and 20 minutes after a start the service had used 4 minutes and 50 seconds of processor time. Now it runs on the NPU, and compiling it once is enough.
+- What it needed: weights packed into 6 bits, up to 4096 operations (it was 1024), another GELU curve, convolutions of more than 2048 channels, and two operations on the processor's side, where results are checked.
+- **A mistake of upstream's is corrected:** what an `einsum` needs was not counted as still needed, and could be overwritten before its turn. Every model with `einsum` could come out wrong.
+- **Some very slow places on the NPU are faster,** and other models have them too: data that do not fill a vector were read number by number, which from the NPU's own memory took about 80 times as long; turns that only move an axis of length 1 are left out; the exponentials of softmax are no longer calculated twice.
+
+**Results**
+
+- [measured] This model on the NPU: 1050 ms when it first ran, 132 ms now, 0.9999986 like the calculation on the processor.
+- [measured] Through the system's Core ML: 182 ms with the processor alone, 132 with the NPU allowed; with 27.3-0.9.9 allowing it made it 581. For comparison, an M4 Pro takes 31 ms on its processor and 16.5 on its neural engine, so there is still a long way to go.
+- [host] The calculation on the processor's side against Apple's Core ML on a Mac: 0.99989 alike. 61 groups of tests pass.
+- [measured] Text recognition and Live Text work as before.
+
+**Not known**
+
+- When 0.9.11 was first tried, the video unit's firmware reported a fatal error once (0x5000003), and the films that were being opened had no picture until the next start. It has not been seen before. Films were then shown 37 more times, 18 of them with the NPU at work, and it did not come back. The cause is unknown.
+- Two runs of the window-dragging test came out at 110 and 114 FPS, while the screen really changed 119.1 and 119.3 times a second. That is the matter of the test's timer described at 27.3-0.9.9. It happens nearly every time now, and why it became frequent has not been looked into.
+
 ## 27.3-0.9.9 (2026-12-31)
 
 Threads are made 4 times as fast, and the start is 7 seconds shorter. This entry has everything from 27.3-0.9.4 to 0.9.9.
