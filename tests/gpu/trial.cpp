@@ -1057,9 +1057,9 @@ static void desktop() {
         *log={};
         b.trace.data=log.get();
         auto &view=log->view;
-        static unsigned posted,slot,flips,clock;
+        static unsigned posted,slot,flips,clock,restores;
         static bool latch,plane;
-        posted=slot=flips=0;clock=1000;latch=plane=false;
+        posted=slot=flips=restores=0;clock=1000;latch=plane=false;
         b.console=0xb0000000;b.slots=0x94020000;
         b.dpu.board=&bus;b.dpu.base=0x94020000;
         b.dpu.post=[](void *,unsigned n) {assert(!latch && n!=slot);slot=n;++posted;latch=true;return true;};
@@ -1071,7 +1071,8 @@ static void desktop() {
         static uint8_t scanned[3];
         recovered=0;
         b.dpu.recover=[](void *,unsigned n,uint8_t *dst) {assert(n==slot && n && n<3 && dst);++recovered;memset(dst,scanned[n],panelBytes);};
-        b.dpu.restore=[](void *) {slot=0;return true;};
+        // While the hardware is given back it is not free, though nobody uses it any more: the service must not begin anew.
+        b.dpu.restore=[](void *context) {auto &b=static_cast<Bus *>(context)->bridge;assert(!Broker::read(b.dpu.enabled) && !b.unused());++restores;slot=0;return true;};
         b.dpu.pointer=[](void *,const uint8_t *,int,int,unsigned,unsigned,bool) {return plane;};
         b.trace.stamp=[] {return ++clock;};
         // The display's thread sleeps. BUSY: a program has the GPU for so many microseconds more, with the copy behind it.
@@ -1258,6 +1259,7 @@ static void desktop() {
         // The end: the display's side first, then the core.
         assert(step>4 && t.showing==t.Tried && turnip::stops==1 && !b.trace.data->gate && !b.context);
         assert(Broker::read(b.state)==(lose ? Broker::Failed:Broker::Closed) && !held && t.released && t.otherEnd==1);
+        assert((how || restores>=2) && !Broker::read(b.dpu.leaving) && b.unused()==!Broker::read(b.dpu.enabled));
         // A second is what the end of the service gives a copy.
         assert(!t.showLost==!how && (!stuck || (b.p.error==60 && bus.pauses>=1000 && bus.pauses<1100)));
     }

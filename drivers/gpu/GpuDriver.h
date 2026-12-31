@@ -505,11 +505,12 @@ struct Device {
     static void pause(unsigned ms) {IOSleep(ms);}
     // 27.3-0.0.21: the display is lit and shows pictures by itself. It gives that up when it goes dark, or when a flip fails
     // (resetDisplay); lit again, its hardware is looked at anew, as at the first light. Not without an end where it keeps failing.
-    unsigned relit=0;
+    unsigned relit=0,unlitAt=0;
     bool lit(Broker &b) {
-        if (attached && relit<20 && !Broker::read(b.dpu.enabled) && !b.dark() && !Broker::read(b.dpu.lost) && ticks()-tryAt>=1000000) {
-            attached=false;tries=0;++relit;
-        }
+        // Not at once: somebody else of the display's may still be in the middle of something that he began before it was given up.
+        if (!attached || relit>=20 || !b.unused() || b.dark() || Broker::read(b.dpu.lost) || ticks()-tryAt<1000000) unlitAt=0;
+        else if (!unlitAt) unlitAt=ticks()|1;
+        else if (ticks()-unlitAt>=100000) {attached=false;tries=0;++relit;unlitAt=0;}
         attach(b);
         return Broker::read(b.dpu.enabled)==2 && b.dpu.base;
     }

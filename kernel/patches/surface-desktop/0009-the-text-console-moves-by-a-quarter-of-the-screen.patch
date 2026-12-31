@@ -1,0 +1,68 @@
+SPDX-License-Identifier: APSL-2.0
+
+video_console: at the lower edge the text moves up by a quarter of the screen
+
+The console keeps the characters on the screen in memory and paints those that change when the text moves, one pixel after the other. The Surface's panel has
+360 columns and 120 rows of them, and its memory is written past the caches. A line that anybody prints while the system starts took about 10 ms that way
+(measured with 27.3-rc29: 9.5 s for the GPU's journal alone), and whoever prints waits. Now one line in thirty has that price.
+
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -857,7 +857,29 @@
+ 			gc_y = gc_scrreg_top;
+ 		}
+ 		break;
++	}
++}
++
++/*
++ * Surface: at the lower edge the text moves up by a quarter of the screen, not by a line. Every move paints all characters that change, pixel by
++ * pixel, and on this panel (360 x 120 characters) that took some 10 ms for each line that anybody printed while the system started. Programs that
++ * draw on the console have it to themselves in single-user mode, and there it moves by a line as before.
++ */
++static void
++gc_next_line(void)
++{
++	extern int boothowto;
++	unsigned int lines = 1;
++
++	if (gc_y < gc_scrreg_bottom - 1) {
++		gc_y++;
++		return;
++	}
++	if (gc_scrreg_top == 0 && gc_scrreg_bottom == vinfo.v_rows && vinfo.v_rows >= 16 && !(boothowto & 0x2 /* RB_SINGLE */)) {
++		lines = vinfo.v_rows / 4;
+ 	}
++	gc_scroll_up((int)lines, gc_scrreg_top, gc_scrreg_bottom);
++	gc_y = gc_scrreg_bottom - lines;
+ }
+ 
+ static void
+@@ -888,12 +910,7 @@
+ 	case 0x0b:
+ 	case 0x0c:
+ 	case '\n':              /* Line feed		 */
+-		if (gc_y >= gc_scrreg_bottom - 1) {
+-			gc_scroll_up(1, gc_scrreg_top, gc_scrreg_bottom);
+-			gc_y = gc_scrreg_bottom - 1;
+-		} else {
+-			gc_y++;
+-		}
++		gc_next_line();
+ 		break;
+ 	case '\r':              /* Carriage return	 */
+ 		gc_x = 0;
+@@ -917,12 +934,7 @@
+ 		if (ch >= ' ') {
+ 			if (gc_hanging_cursor) {
+ 				gc_x = 0;
+-				if (gc_y >= gc_scrreg_bottom - 1) {
+-					gc_scroll_up(1, gc_scrreg_top, gc_scrreg_bottom);
+-					gc_y = gc_scrreg_bottom - 1;
+-				} else {
+-					gc_y++;
+-				}
++				gc_next_line();
+ 				gc_hanging_cursor = 0;
+ 			}
+ 			gc_paint_char(gc_x, gc_y, (ch >= 0x60 && ch <= 0x7f) ? ch + gc_charset[gc_charset_select]

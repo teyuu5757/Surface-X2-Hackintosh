@@ -52,6 +52,16 @@ class AdrenoTests(unittest.TestCase):
     def test_cursor_layer(self):
         self.run_host(HERE / "layer.cpp")
 
+    def test_display_registers_stay_mapped(self):
+        """27.3-0.9.2: a second look at the display's hardware unmapped its registers under the display's own thread, and the kernel crashed."""
+        board = (ROOT / "drivers/display/DisplayBoard.h").read_text()
+        setup = board[board.index("    unsigned setup(unsigned session) {"):board.index("    void connect(Broker &b) {")]
+        self.assertNotIn(".close()", setup)
+        self.assertEqual(setup.count("if (!held("), 3)
+        self.assertIn("if (!owner->unused() ||", setup)
+        driver = (ROOT / "drivers/gpu/GpuDriver.h").read_text()
+        self.assertIn("!b.unused()", driver[driver.index("    bool lit(Broker &b) {"):driver.index("    template<class T> void recordShow")])
+
     def test_page_size_in_a_sandbox(self):
         """27.3-0.0.9: the kernel answers two names, only to be read, whatever a sandbox says. Nothing else passes by its policy."""
         patch = (ROOT / "kernel/patches/surface-desktop/0001-page-size-in-a-sandbox.patch").read_text()

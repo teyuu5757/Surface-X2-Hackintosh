@@ -86,6 +86,7 @@ struct DisplayLink {
     unsigned base=0,tag=0,proof=0,room=0,sids=0,walk=0,layout=0,fmt=0,mode=0;
     unsigned copy=0,low=0,cover=0,clockMask=0,counter=0,checks=0,tries=0;
     unsigned enabled=0,fail=0,slot=0,moves=0,hidden=0,restored=0,lost=0;
+    unsigned leaving=0;                     // somebody is giving the hardware back (Broker::unused)
 };
 // rc26. The tick of the panel, and what the journal says of it and of the
 // pointer. Allocated by itself: PresentationLog::Data has no room left.
@@ -292,15 +293,23 @@ struct Broker {
         else ++p.cancelled;
         p.waiting=0;
     }
+    // 27.3-0.9.2. ENABLED goes to 0 first, and then it takes up to 25 ms until the display's hardware is as it was. Meanwhile the GPU's service saw it
+    // free, looked at the hardware anew and unmapped its registers under whoever was still waiting here: the kernel crashed (measured, 15 s after
+    // the start). So who gives it back says so before and until it is done, and unused() is asked, not ENABLED.
     void resetDisplay(unsigned why) {
-        if (!__atomic_exchange_n(&dpu.enabled,0u,__ATOMIC_ACQ_REL)) return;
-        if (read(dpu.phase)==InFlight) store(dpu.phase,Cancelled);
-        if (why) store(dpu.fail,why);
-        if (dpu.restore && dpu.restore(dpu.board)) add(dpu.restored);
-        else add(dpu.lost);
-        dpu.slot=0;
-        if (trace.data) trace.data->pointer.riding=0;
+        __atomic_add_fetch(&dpu.leaving,1u,__ATOMIC_ACQ_REL);
+        if (__atomic_exchange_n(&dpu.enabled,0u,__ATOMIC_ACQ_REL)) {
+            if (read(dpu.phase)==InFlight) store(dpu.phase,Cancelled);
+            if (why) store(dpu.fail,why);
+            if (dpu.restore && dpu.restore(dpu.board)) add(dpu.restored);
+            else add(dpu.lost);
+            dpu.slot=0;
+            if (trace.data) trace.data->pointer.riding=0;
+        }
+        __atomic_sub_fetch(&dpu.leaving,1u,__ATOMIC_ACQ_REL);
     }
+    // In this order: whoever sees ENABLED at 0 because of a reset sees LEAVING until that has ended.
+    bool unused() const {return !read(dpu.enabled) && !read(dpu.leaving);}
     enum : unsigned { Cold, Open, Leased, Failed, Closed };
     uint64_t console=0; // Set once, by whichever of the two services starts first.
     // rc29: the place of the display's two pictures (ScanStore.h). dpu.base has the same once the display's hardware has been

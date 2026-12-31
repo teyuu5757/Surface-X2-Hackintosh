@@ -8,7 +8,42 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
-## 27.3-0.9.0 (2026-12-31, not on the Surface yet)
+## 27.3-0.9.3 (2026-12-31)
+
+From the start of the kernel to the desktop it takes 6.2 seconds instead of 22.2.
+
+- **All cores check the shared library cache.** macOS signs its files in blocks of 16 KB, and our kernel has pages of 4 KB. So when a file is used for the first time, the kernel reads all of it, compares it with its signature and works out a digest for every page. One core did that, some 800 MB in a second; the shared library cache, which every start needs, has 84 files with about 7 GB, and took 10 seconds. Now up to 12 cores take a megabyte each until none is left. What is checked is the same, and nothing counts before all of it has passed. Programs that are opened for the first time gain from it, too.
+- The two corrections of 27.3-0.9.2 are in here as well, see below.
+
+**Results**
+
+- [measured] From the start of the kernel to the desktop: 22.2 s with 27.3-0.8.0, 12.5 s with 0.9.1, 6.2 s with 0.9.3 (one start each). Graphics, sound, video, NPU and Wi-Fi work.
+- [measured] Accepting the signatures of 9 files of the cache (625 MB): 789 ms → 197 ms.
+- [measured] Once more on this version: 16 GB of memory filled and read back, every byte right; the GPU hung twice and was back after about 0.13 s each time; dragging a window 119.5 FPS on average, 1% low 92.8 (tier B).
+- [host] These functions of the kernel, taken as they are and run on a Mac: the same digests as one core gives, 660 faults put in on purpose all found, nothing from the thread checker. The test also found a mistake, since corrected: when the helping threads were fast, whoever had asked might read nothing himself, and then nobody had checked whether he may read the file.
+
+## 27.3-0.9.2 (2026-12-31, tried and not kept)
+
+- **A race that could crash the start is gone.** Now and then a change of the picture takes too long, and the display driver gives the hardware back, which takes up to 25 ms. But it said at the very beginning that the hardware was free. The GPU's thread took it at once and unmapped its registers, and whoever was still clearing up read an address that was not there: the kernel crashed. Now the hardware is free only when the clearing up is done, and the registers stay mapped. This has been there for a long time, and may be why a start failed now and then.
+- **100 swap files instead of 5, as on a Mac.** The port had cut the number to save address space, and a program that needed the sixth gigabyte of swap was ended although the disk had 107 GB free.
+
+**Results**
+
+- [measured] The first start crashed after 15 seconds, the machine went back to 0.9.1 by itself, and the crash record pointed at the race above. With the correction it started; the corrected version is called 0.9.3, so that a number stands for one content.
+
+## 27.3-0.9.1 (2026-12-31)
+
+The start should be a good deal faster.
+
+- With each line of text that the system prints while it starts, everything on the screen moved up by one line, and every character that changed was painted again, pixel by pixel. This panel has 360 columns and 120 rows of them, and its memory is written past the caches, so that a line took about 10 ms, and whoever printed it waited. When the drivers' own journals were taken off the screen the desktop came 18 seconds sooner, but the system's own text has paid that price all along.
+- Now the text moves up by a quarter of the screen when it has reached the last row. The text and its order are the same, and it can still be photographed when something goes wrong. In single-user mode, where programs draw on the whole screen, it moves by a line as before.
+
+**Results**
+
+- [host] The kernel's own code with the text of a real start: 726 characters painted for a line instead of 16409, and the same text on the screen at the end.
+- [measured] From the start of the kernel to the desktop: 22.2 s → 12.5 s. The drivers are ready after 1.3 s instead of 4.3.
+
+## 27.3-0.9.0 (2026-12-31, not put on the Surface by itself, part of 0.9.1)
 
 First support for the keyboard cover and its touchpad.
 
@@ -23,9 +58,9 @@ The protocol follows what Linux does on every Surface Pro from the 8th on, the S
 **Results**
 
 - [host] On a model of the controller: a cover that is there at the start, put on and taken off later, taken off while it is read, 11 wrong answers, keys in the middle of questions about the battery, and noise on the line are all dealt with as intended, and the battery's figures do not suffer.
-- [measured] Nothing yet. Whether the cover of the 12th edition is the same has to be seen on the machine.
+- [measured] The controller knows the question and says that no cover is there; the battery's figures are as before. Not tried with a cover yet.
 
-## 27.3-0.8.2 (2026-12-31, not on the Surface yet)
+## 27.3-0.8.2 (2026-12-31, not put on the Surface by itself, part of 0.9.1)
 
 When a program hangs the GPU, only that program's work is given up, and the desktop and all other programs go on. Until now the whole desktop stood still, and only a restart helped.
 
@@ -42,9 +77,10 @@ The order of the steps follows `A830Recovery` and `A830Gmu` of upstream's driver
 
 - [host] On a model of the hardware the eight ways in which it may answer are dealt with as intended: a bus that does not answer, power that does not go off, a processor that is not reset or does not come up again, and so on. No register without power is touched, which would restart the whole machine. All 14 faults put in on purpose were found.
 - [host] On a model of the command processor: the job at fault is skipped, all others run to their end, the interrupt works as before, the program is refused after its third hang, and every wait ends if the GPU does not come back.
-- [measured] Nothing yet.
+- [measured] The GPU hung on purpose four times with `gpuhang`, and came back each time. It took 0.11 to 0.14 s from the moment the hang was noticed; with the five seconds of waiting, the program was told after 6 to 7 seconds that its job had hung the GPU. The job on another queue ended as usual, and the same program could go on using the GPU. The desktop's process was not restarted.
+- [measured] Dragging a window three times afterwards: 119.5 to 119.7 FPS on average, 1% low 88.7 to 105.4, about as much as it varied before.
 
-## 27.3-0.8.1 (2026-12-31, not on the Surface yet)
+## 27.3-0.8.1 (2026-12-31, not put on the Surface by itself, part of 0.9.1)
 
 When memory runs out, the system now swaps a part of it to the disk as a Mac does, and no longer stands still.
 
@@ -62,7 +98,8 @@ When memory runs out, the system now swaps a part of it to the disk as a Mac doe
 - [emulator] When the firmware has no piece of 12.9 GB, the loader takes 12: a whole macOS was started and restarted that way.
 - [emulator] TRIM works: right after its start the system told the disk of some 3 GB that are free, without an error and without a request that was refused.
 - [host] The model of the disk knows TRIM now: many places and lengths on both sides of every partition's edges, and only what lies wholly within ours reaches the disk. All 8 faults made on purpose were found.
-- [measured] Nothing yet. This version changes the very first part of the kernel's start, and is to be started for the first time when somebody is at the machine.
+- [measured] It started at the first try, and macOS has 12.94 GB. With 14 GB asked for, the system swapped about 5 GB out and did not stand still, but it ended the program at the 13th gigabyte; the reason is under 0.9.2.
+- [measured] Without that limit: 20 GB filled and read back, every byte right, 12 GB swapped out, everything working meanwhile. With 40 GB asked for, the system ended that one program at 32 GB; the desktop, the Dock and the Finder went on.
 
 ## 27.3-0.8.0 (2026-12-31)
 
@@ -78,7 +115,7 @@ The kernel has more of Apple's own extensions. Until now it had 59 groups of the
 - [measured] A volume in memory works. The image of a disc can be mounted, and what is on it is the same as the originals. `automountd` runs; until now it ended as soon as it was started.
 - [measured] The kernel's part of SMB loads and goes to look for the server. No shared folder was really mounted.
 - Game controllers, USB sound cards, Bluetooth keyboards and mice, disc drives and VPN are not tested: there is none at hand.
-- [measured] **A serious fault was found: when memory runs out the system stands still, and only a forced shutdown helps.** It happens when a program takes 5 GB more than what is in use, and in the versions before as well. Corrected in 27.3-0.8.1, which is not on the Surface yet.
+- [measured] **A serious fault was found: when memory runs out the system stands still, and only a forced shutdown helps.** It happens when a program takes 5 GB more than what is in use, and in the versions before as well. Corrected from 27.3-0.8.1 on, confirmed on the Surface with 0.9.3.
 
 ## 27.3-0.7.11 (2026-12-31)
 

@@ -7,8 +7,9 @@
 #import <Metal/Metal.h>
 #include <stdatomic.h>
 
+// It counts, or a compiler would take the loop for one that does nothing, and leave it out.
 static NSString *const source = @"#include <metal_stdlib>\nusing namespace metal;\n"
-    "kernel void spin(device atomic_uint *go [[buffer(0)]]) {while (!atomic_load_explicit(go,memory_order_relaxed)) {}}\n"
+    "kernel void spin(device atomic_uint *go [[buffer(0)]]) {while (!atomic_load_explicit(go,memory_order_relaxed)) atomic_fetch_add_explicit(go+1,1,memory_order_relaxed);}\n"
     "kernel void add(device uint *v [[buffer(0)]],uint i [[thread_position_in_grid]]) {v[i]=i*3+1;}\n";
 
 static id<MTLCommandBuffer> give(id<MTLCommandQueue> queue, id<MTLComputePipelineState> state, id<MTLBuffer> buffer, NSUInteger threads)
@@ -34,7 +35,7 @@ int main(int argc, char **argv)
                                      add = [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"add"] error:&error];
         if (!spin || !add) {fprintf(stderr, "no program: %s\n", error.localizedDescription.UTF8String); return 2;}
         id<MTLCommandQueue> first = [device newCommandQueue], second = [device newCommandQueue];
-        id<MTLBuffer> go = [device newBufferWithLength:4 options:MTLResourceStorageModeShared], values = [device newBufferWithLength:4096 * 4 options:MTLResourceStorageModeShared];
+        id<MTLBuffer> go = [device newBufferWithLength:8 options:MTLResourceStorageModeShared], values = [device newBufferWithLength:4096 * 4 options:MTLResourceStorageModeShared];
         BOOL (^right)(id<MTLCommandQueue>) = ^BOOL(id<MTLCommandQueue> queue) {
             memset(values.contents, 0, values.length);
             id<MTLCommandBuffer> c = give(queue, add, values, 4096);
@@ -53,7 +54,7 @@ int main(int argc, char **argv)
         [beside waitUntilCompleted];
         printf("beside it: %s after %.2f s\n", said(beside).UTF8String, CFAbsoluteTimeGetCurrent() - began);
         [hangs waitUntilCompleted];
-        printf("the job:   %s after %.2f s\n", said(hangs).UTF8String, CFAbsoluteTimeGetCurrent() - began);
+        printf("the job:   %s after %.2f s, %u times round\n", said(hangs).UTF8String, CFAbsoluteTimeGetCurrent() - began, ((const uint32_t *)go.contents)[1]);
         [behind waitUntilCompleted];
         printf("behind it: %s after %.2f s\n", said(behind).UTF8String, CFAbsoluteTimeGetCurrent() - began);
         const BOOL again = right(second), new = right([device newCommandQueue]);

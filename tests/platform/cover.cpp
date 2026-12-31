@@ -25,7 +25,7 @@ struct Wire {
     std::vector<Request> requests;
     std::map<unsigned, bool> subscribed;                // category << 8 | instance
     std::function<void(Request &, Bytes &)> spoil;      // changes an answer before it goes out
-    std::function<void()> between;                      // something happens between the acknowledgement and the answer
+    std::function<void()> before, between;              // something comes before the acknowledgement, or between it and the answer
     unsigned naks = 0;
 
     Wire()
@@ -80,6 +80,7 @@ struct Wire {
         const bool cover = r.category == 0x15 || r.category == 0x21;
         if (!knows && r.category == 0x0e) { frame(4, p[5], {}); return true; }
         if (cover && !attached) return true;            // there is nobody to answer
+        if (before) before();
         frame(0x40, p[5], {});
         if (between) between();
         Bytes data;
@@ -186,8 +187,11 @@ int main()
         m.wire.report[1].assign(length, 0);
         for (unsigned i = 0; i < length; ++i) m.wire.report[1][i] = uint8_t(i * 13 + (i >> 8));
         m.wire.attached = true;
-        m.run(200);
-        assert(!m.host.made);                           // it needs a moment
+        // Reports of an earlier life of the subscription, before there is anybody for them.
+        m.wire.event(0x15, 2, 1, 0, {1, 2, 3});
+        m.run(260);
+        assert(!m.host.made && m.link.counts.events == 1);      // it needs a moment
+        m.link.counts.events = 0;
         m.run(600);
         assert(m.host.made == 2 && m.cover.given == 3 && m.cover.state == Cover::Here && m.cover.arrivals == 1);
         for (unsigned p = 0; p < 2; ++p) {
@@ -219,7 +223,15 @@ int main()
         m.link.listen();
         for (auto b : rest) m.wire.input.push_back(b);
         assert(m.battery());
-        assert(m.host.devices[0]->reports == std::vector<Bytes>({{1, 1}, {1, 2}, {1, 3}}));
+        // The same with a question that goes out in the middle of it.
+        m.wire.key({1, 9});
+        rest.assign(m.wire.input.begin() + 11, m.wire.input.end());
+        m.wire.input.resize(11);
+        m.wire.before = [&] { for (auto b : rest) m.wire.input.push_back(b); };
+        assert(m.battery());
+        m.wire.before = nullptr;
+        assert(m.host.devices[0]->reports == std::vector<Bytes>({{1, 1}, {1, 2}, {1, 3}, {1, 9}}));
+        m.host.devices[0]->reports.pop_back();
         // One whose acknowledgement got lost comes again, and is acknowledged again, but it is one key.
         const auto seq = m.wire.event(0x15, 2, 1, 0, {1, 4});
         m.run(4);
@@ -281,7 +293,7 @@ int main()
             m.wire.spoil = nullptr;
             m.wire.plug(true);
             m.run(3000);
-            assert(m.cover.given == 3);
+            assert(m.cover.given == 3 && (at > 4 || m.host.made == 2));      // the first four are the keyboard's descriptors
         }
     }
     {   // A cover without a touchpad has a keyboard all the same.

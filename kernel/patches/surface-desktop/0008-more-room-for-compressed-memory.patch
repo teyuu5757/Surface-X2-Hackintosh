@@ -9,6 +9,9 @@ swapped out keeps its place in the pool, so all programs together could not have
 Apple uses another layout for those of its processors that write-protect the kernel's image: the heap has the 80 GB below for itself. It does not need the
 protection, only the layout is taken here. The start argument vm_compression_limit gives 32 GB of it to the pool (platform/smp/profiles.py).
 
+With that a Mac's number of swap files fits, too: the port had cut it from 100 to 5, and a program that needed the sixth gigabyte was ended while the disk
+had 107 GB free (measured on the Surface with 27.3-0.9.1).
+
 --- a/osfmk/mach/arm/vm_param.h
 +++ b/osfmk/mach/arm/vm_param.h
 @@ -255,8 +255,10 @@
@@ -71,3 +74,14 @@ protection, only the layout is taken here. The start argument vm_compression_lim
  	/*
  	 * In this configuration, the bootstrap mappings (arm_vm_init) and
  	 * the heap mappings occupy separate L1 regions.  Explicitly set up
+--- a/osfmk/vm/vm_compressor_backing_store.c
++++ b/osfmk/vm/vm_compressor_backing_store.c
+@@ -172,7 +172,7 @@
+ 
+ #else /* !XNU_TARGET_OS_OSX */
+ 
+-#define VM_MAX_SWAP_FILE_NUM            5 /* port: 100 swap files reserve ~150 GB of kernel VA for the compressor, more than this 4 KiB-page layout has */
++#define VM_MAX_SWAP_FILE_NUM            100 /* the pool, held by vm_compression_limit, is full long before */
+ /* port: the macOS-target code at vm_swap_init() still scales by these; values as the !XNU_TARGET_OS_OSX branch gives a non-large-memory device */
+ #define VM_MAX_SWAP_FILE_SWAP_ENABLED_NUM (4ULL * (1ULL << 30) / MAX_SWAP_FILE_SIZE)
+ #define VM_MIN_SWAP_FILE_SWAP_ENABLED_NUM (4ULL * (1ULL << 30) / MAX_SWAP_FILE_SIZE)

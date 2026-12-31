@@ -83,14 +83,19 @@ struct ScanBoard {
         return reinterpret_cast<const volatile uint64_t *>(
             surface6::ProbeMemory::view(&proof,pa,n,slot));
     }
+    static bool held(surface6::Window &w,uint64_t address,unsigned size,bool write=false) {
+        if (w.data) return true;
+        w.close();
+        return w.open(address,size,write);
+    }
     unsigned setup(unsigned session) {
         auto &d=owner->dpu;
         // The worker may retry a restored route. Do not reuse live glyphs,
         // an incomplete restore or a stream-table result across power loss.
         ++d.tries;
-        if (display.visible || display.active || display.queued || display.pending || display.countOwned || Broker::read(d.lost)) return 15;
+        if (!owner->unused() || display.visible || display.active || display.queued || display.pending || display.countOwned || Broker::read(d.lost)) return 15;
         OSSafeReleaseNULL(glyphs);
-        regs.close();smmu.close();cc.close();
+        // The registers stay mapped until close(): the display's own threads read them, too.
         OSSafeReleaseNULL(recovery);
         display.valid=false;
         d.base=display.first=d.mode=d.sids=d.walk=d.proof=d.room=d.copy=d.cover=0;
@@ -101,11 +106,11 @@ struct ScanBoard {
         d.paths[0]={};d.paths[1]={};
         if (const unsigned why=scanStore(proof,*owner,session,store)) return why;
         const unsigned size=proof.ram->displayBytes, gop=unsigned(owner->console);
-        if (!cc.open(0x0af08000,8192)) return 23;
+        if (!held(cc,0x0af08000,8192)) return 23;
         d.clockMask=(cc.get(0x1000)>>31) | (unsigned((cc.get(0x10)&0x80000001u)==1)<<1) |
             (unsigned((cc.get(0xb0)&0x80000001u)==1)<<2);
         if (d.clockMask!=7 || !clocks()) return 3;
-        if (!regs.open(0x0ae00000,0x59000,true)) return 4;
+        if (!held(regs,0x0ae00000,0x59000,true)) return 4;
         d.tag=regs.get(0); d.layout=get(0x150fc); d.fmt=get(0x4030);
         // HW_VERSION major/minor 12.2. Reject any different panel or a
         // disabled timing engine before looking at the address domain.
@@ -119,7 +124,7 @@ struct ScanBoard {
         // permits the read-only display-stream checks below.
         if (!display.inspect(gop,true)) d.checks=display.mismatch;
         d.mux=display.mux;
-        if (!smmu.open(0x15000000,0x100000)) return 6;
+        if (!held(smmu,0x15000000,0x100000)) return 6;
         unsigned reason=domain.inspect(d,gop,store,size);
         if (reason) return reason;
         if (d.checks || !display.owns()) return 5;

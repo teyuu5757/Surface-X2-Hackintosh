@@ -26,7 +26,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.8.0`, confirmed on the Surface |
+| **Current version** | `27.3-0.9.3`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -39,9 +39,9 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 
 | Feature | State | Details |
 | --- | :---: | --- |
-| Starting up | 🟢 | Works. The display is lit after about 28 s from the internal SSD, 33–38 s from an external Samsung T5. The menu at the start also has Windows; that choice is not tried on the Surface yet. See [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
+| Starting up | 🟢 | Works. From the internal SSD the desktop is there 6.2 s after the kernel has started (22.2 s with 27.3-0.8.0), not counting the firmware and the loader. The menu at the start also has Windows; that choice is not tried on the Surface yet. See [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
 | Processor | 🟢 | Works. All 12 cores. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores, and the faster group is taken first |
-| Memory | 🟢 | Works. macOS gets 12 of the 16 GB |
+| Memory | 🟢 | Works. macOS gets 12.9 of the 16 GB, and swaps to the disk when that is not enough, up to about 32 GB |
 | Graphics | 🟢 | Works. The GPU draws the desktop, apps and Safari's pages, and runs at 310–1350 MHz as needed. How pages look has not been checked one by one |
 | NPU | 🟢 | Works. The system's Core ML calculates with it. Recognising text takes about 0.4 s and Live Text about 0.5 s, with nearly the same results as an M4 Mac; very large letters are missed now and then. In the first 90 seconds after the start the CPU does it |
 | Internal SSD | 🟢 | Works. Only our own three partitions can be written; the Windows partition is read-only |
@@ -151,9 +151,8 @@ Every picture of 20 test films is the same as when ffmpeg decodes them. It encod
 
 ## Known problems
 
-- **When memory runs out the system stands still**, and only a forced shutdown helps. Don't open more than the memory holds. 27.3-0.8.1 swaps to the disk as a Mac does; it is tested in the emulator and not on the Surface yet.
 - **It does not come back from sleep.** Too many parts are involved, so this waits until the other hardware works. The system is set not to sleep by itself; please do not put it to sleep by hand.
-- **A GPU that hangs cannot be recovered by itself.** The desktop then stops as well, until the next restart.
+- **When a program hangs the GPU, everything stops for 5 to 7 seconds.** Then only that program's work is given up, and the desktop and all others go on.
 - **A single very heavy GPU job still slows the desktop down.** With drawings and computations of about 46 ms each, one after the other, dragging a window averages about 53 FPS.
 - **The audio processor cannot be started again by itself once it has stopped.** Sound and automatic brightness then stop together until the next restart. 27.3-0.1.12 cured the one known case, and it has not happened since.
 - **One start stood still at the text screen.** In the first start of 27.3-0.1.4 the logging service of macOS stopped. The next start was normal. The cause is not known.
