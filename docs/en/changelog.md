@@ -94,7 +94,8 @@ When memory runs out, the system now swaps a part of it to the disk as a Mac doe
 
 **Results**
 
-- [emulator] A program that takes more memory than the machine has: the system made 3 swap files, swapped some 2 GB out, and went on working all the time. The emulator is slow, and in 30 minutes the program did not get as far as to read everything back and compare it.
+- [emulator] A program that takes more memory than the machine has: the system made 3 swap files, swapped some 2 GB out, and went on working all the time. The whole test with 6 GB took about an hour: every byte came back right, the system shut down in good order, and nothing on the disk outside our partitions had changed.
+- [emulator] In one of three long memory tests the system restarted after some 20 minutes and left no crash message. It has not happened again, and the reason is not known.
 - [emulator] When the firmware has no piece of 12.9 GB, the loader takes 12: a whole macOS was started and restarted that way.
 - [emulator] TRIM works: right after its start the system told the disk of some 3 GB that are free, without an error and without a request that was refused.
 - [host] The model of the disk knows TRIM now: many places and lengths on both sides of every partition's edges, and only what lies wholly within ours reaches the disk. All 8 faults made on purpose were found.
