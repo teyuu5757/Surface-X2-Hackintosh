@@ -1,0 +1,56 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+The service ends when it is told (27.3-0.9.54).
+
+While it waited for the NPU it did not look whether it had been told to end, so a restart in the first 90 seconds after the start stood still until the
+NPU was there. And when it ends, it says so to the driver: a start of the NPU counts as good after a minute, and one that ends in good order before that
+is not one that broke off.
+
+--- a/npud/x1e_npud.c
++++ b/npud/x1e_npud.c
+@@ -26,6 +26,7 @@
+ #include <sys/mman.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
++#include <sys/sysctl.h>
+ #include <sys/un.h>
+ #include <time.h>
+ #include <unistd.h>
+@@ -298,6 +299,12 @@
+     g_stop = 1;
+ }
+ 
++/* Surface: told to end while there is still a disk: the driver takes back what it has noted there of a start that has not proven itself yet. */
++static void tell_driver(void) {
++    int ends = 1;
++    (void)sysctlbyname("debug.surface_npu_end", NULL, NULL, &ends, sizeof(ends));
++}
++
+ static int submit_dsp_job_sync(dsp_job_t *j, pthread_mutex_t *ext_mu, pthread_cond_t *ext_cv) {
+     pthread_mutex_t *mu = ext_mu ? ext_mu : &j->mu;
+     pthread_cond_t  *cv = ext_cv ? ext_cv : &j->cv;
+@@ -1225,9 +1232,13 @@
+         return 1;
+     }
+ 
+-    /* Surface: the driver opens its door 90 seconds after the system has started. */
+-    io_service_t there;
+-    while (!(there = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(X1E_CDSP_SERVICE_NAME)))) sleep(2);
++    /* Surface: the driver opens its door some seconds after the system has started, or never. Whoever ends the system before does not have to wait. */
++    io_service_t there = IO_OBJECT_NULL;
++    while (!g_stop && !(there = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(X1E_CDSP_SERVICE_NAME)))) sleep(1);
++    if (!there) {
++        tell_driver();
++        return 0;
++    }
+     IOObjectRelease(there);
+ 
+     dsp_job_t init_job;
+@@ -1305,6 +1316,7 @@
+         pthread_attr_destroy(&pat);
+     }
+ 
++    if (g_stop) tell_driver();
+     unlink(X1E_NPUD_SOCK_PATH);
+     close(lsock);
+     dsp_job_t sd_job;

@@ -1,6 +1,6 @@
 # USB4: feasibility, state and plan
 
-**State: the USB4 routers of both USB-C ports start and answer on the Surface, and what is plugged in can be read (27.3-0.9.30, measured on 2026-12-31). No USB4 device was ever connected, so no data goes through it yet. It does nothing by default.**
+**State: a Thunderbolt 3 disk works when it is plugged in, at 2.5 GB/s reading and 2.6 GB/s writing (27.3-0.9.52, measured on 2027-01-01 with a Ugreen case, in both ports). A USB4 case takes the same code, but none was tried yet. Docks and displays do not work.**
 
 Marks: [measured] on this Surface; [documented] from upstream, Linux or the ACPI tables; [inferred] no evidence yet.
 
@@ -15,11 +15,11 @@ Marks: [measured] on this Surface; [documented] from upstream, Linux or the ACPI
 | Item | State |
 | --- | --- |
 | Port 0 (USB controller 0x0a600000, the lower port) | USB 3 works; the T5 boot disk is on this port [measured]. When the system starts from the internal disk, a keyboard and an adapter work since 27.3-0.9.44 [measured] |
-| Port 1 (0x0a800000, the upper port) | the USB controller works, with a mouse and a keyboard on a hub [measured]; USB 3 speed was never tested |
+| Port 1 (0x0a800000, the upper port) | the USB controller works, with a mouse and a keyboard on a hub [measured]; a disk case reads 585 MB/s by USB 3, and 1020 MB/s with four readers [measured, 27.3-0.9.48] |
 | External display | none; the display driver only handles the internal panel |
 | Charging and power negotiation | done by the firmware and the SAM; we have no code for it and do not change it |
 | What is plugged in, and which way round | can be read: the SOCCP processor reports two connectors (UCSI 2.1) and has accepted that it tells of plugs by itself [measured]. With an adapter plugged in, both ports report it, and that it offers USB and a display output [measured, 27.3-0.9.42] |
-| PCIe for tunnels (PCI0 and PCI1 in ACPI) | never used; the internal disk and Wi-Fi are on two other PCIe ports and work [measured] |
+| PCIe for tunnels (PCI0 and PCI1 in ACPI) | both have carried the Thunderbolt disk [measured, 27.3-0.9.52]. The internal disk and Wi-Fi are on two other PCIe ports |
 | Access to memory (SMMU) | the one for ordinary devices is in use for sound, cameras and video [measured], and the routers belong to it [documented]. The one for PCIe has a second stage from the firmware that stalls unmapped accesses, so it needs tables of our own [measured, internal disk] |
 
 ## Who drives it in macOS
@@ -76,12 +76,46 @@ Written again, `plug` shows what is known now. `pan` has the SOCCP tell by itsel
 sudo sysctl debug.surface_usb4=0
 ```
 
-- **Nothing may be plugged into the port**, or the driver refuses.
+- **With `0` or `1`, nothing may be plugged into the port**, or the driver refuses.
 - **It needs two firmware files**, which are Qualcomm's and must not be committed. They are inside the Surface's own Windows driver `QcUsb4Filter8480.sys`. `python3 drivers/usb4/firmware.py DRIVER FOLDER` takes them out; they go to `/private/var/db/surface-2076` and belong to root. The driver checks their length and SHA-256.
 - **Each step is on the disk before it is taken.** If the machine stopped in one, the next request says where and is refused, and only the one after that tries again. Nothing is ever tried when the system starts.
 - It uses no interrupt, and changes no charging, no power setting and no chip's firmware.
 
+When something does not come up (since 27.3-0.9.52), `open` does the same as `tunnel` below, but stays where it failed for 15 minutes. Registers can be read and written with `get` and `put`, and `go` tries it again. The start of `drivers/usb4/SurfaceUSB4.cpp` says how.
+
+To bring up the link to a USB4 or Thunderbolt 3 device (since 27.3-0.9.47):
+
+```bash
+sudo sysctl debug.surface_usb4=link
+```
+
+Write `link` first and plug the device in afterwards. The driver waits five minutes, for either port. It starts that port's router, brings up both lanes, reads what the device is, watches the link for 20 seconds, then disconnects and gives the port back to USB 3. **It makes no tunnel, so a disk behind the device is neither read nor written.**
+
+One step further, to the NVMe disk behind the device (since 27.3-0.9.48):
+
+```bash
+sudo sysctl debug.surface_usb4=tunnel
+```
+
+It is used like `link`. With the link up it reads the disk's model and the types of its partitions, measures how fast it reads, and compares the same part read twice. **The disk is only read, and the system does not see it.** Do not pull the cable while it runs.
+
+## Disks that work when plugged in
+
+Since 27.3-0.9.50, when the system starts from the internal disk, a USB4 or Thunderbolt 3 disk comes up by itself and is there like any external one, for reading and writing. 27.3-0.9.52 is the first version that did it with a real one.
+
+- **Plug the disk in first, and the rest after it.** The firmware gives both USB-C ports together 22.5 W for what is plugged in: the first can have 15 W, and 7.5 W are left for the second [measured]. Without 15 W the Ugreen case does not say that it knows Thunderbolt, and works by USB 3 only. `plug` shows it: a port with `short=1` got too little.
+- **Eject it before you unplug it**, like any other external disk.
+- **Disks only.** If there is no NVMe disk behind the device, or three tries fail, the driver leaves it alone until it is unplugged. The firmware hears only once after a start whether the system takes tunnels [measured], so one device cannot be sent back to USB 3. A dock that knows USB4 or Thunderbolt therefore does not work for now. `surface-cable=0` in the boot arguments turns all of this off, and the dock works by USB 3 as before.
+- `ro` makes the Thunderbolt disk read only, `rw` ends that. After a restart it can always be written.
+
 ## Measured on the Surface
+
+[measured, 27.3-0.9.52, a KLEVV C910 4 TB in a Ugreen Thunderbolt 3 case (Intel JHL7440), with its own cable]
+
+- Two lanes of 20 Gb/s each, joined into one. 1000 questions to the device were all answered right.
+- Upper port: one reader gets 2553 MB/s, four together 3041 MB/s, and 4 GiB are written to the file system at 2576 MB/s. Lower port: 2491, 3042 and 2376 MB/s.
+- In both ports, 144 files had the sums that they have on the Mac, and 4 GiB and 2000 small files that were written came back the same after the disk was taken anew. There was no error and no access to memory that was not its own.
+- It comes up by itself when it was plugged in before the start, and also when it is moved from the upper port to the lower one while the system runs (nothing was being read or written then, and nothing was mounted).
 
 [measured, 27.3-0.9.28 to 0.9.30]
 
@@ -93,6 +127,7 @@ sudo sysctl debug.surface_usb4=0
 
 ## Not known
 
-- Whether a link comes up with a USB4 device or another computer at the other end.
-- Whether a USB 3 device works in the port after the stop. All of the port's registers are written back, but nothing was plugged in.
-- Whether the port's USB 3 controller is disturbed while USB4 has the PHY.
+- Whether a real USB4 case works, one with an ASM2464 for instance.
+- Whether the disk always keeps its 15 W when it is plugged in first and the adapter second.
+- What a real cable that is pulled during a transfer does. In the model it ends well.
+- Whether the power for both ports is the same on the charger and on the battery.

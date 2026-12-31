@@ -229,12 +229,13 @@ template<class Bus> struct Router {
         if (!running) return -1;
         if (value = b.rtrRd(box); value) return -2;
         b.rtrWr(box, what);
-        return wait([&] { return b.rtrRd(box); }, ~0u, 0, ms * 1000) ? 0 : -3;
+        return wait([&] { return b.rtrRd(box); }, ~0u, 0, ms * 1000, ms > 100 ? 1000 : 10) ? 0 : -3;
     }
-    // The other end speaks USB4 or Thunderbolt 3. FAST: 20 Gbit/s a lane and not 10. RETIMER: of the cable; the board has one anyway.
-    static constexpr uint32_t connected(bool thunderbolt3, bool turned, bool fast, bool retimer)
+    // The other end speaks USB4 or Thunderbolt 3. FAST: 20 Gbit/s a lane and not 10. CABLE: 0 a plain one, 1 with a retimer, 3 with one that is only for
+    // Thunderbolt 3's own rates. Bit 10: the board has a retimer.
+    static constexpr uint32_t connected(bool thunderbolt3, bool turned, bool fast, uint32_t cable)
     {
-        return 1u | uint32_t(!thunderbolt3) << 8 | uint32_t(turned) << 9 | 1u << 10 | uint32_t(retimer) << 11 | uint32_t(fast) << 13;
+        return 1u | uint32_t(!thunderbolt3) << 8 | uint32_t(turned) << 9 | 1u << 10 | (cable & 3) << 11 | uint32_t(fast) << 13;
     }
     static constexpr uint32_t gone = 6, halt = 4;
 

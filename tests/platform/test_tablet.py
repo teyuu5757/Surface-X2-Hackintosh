@@ -154,7 +154,8 @@ class Tablet(unittest.TestCase):
             for pair in parts:
                 key, spec = pair.split("=")
                 self.assertEqual(key in report.HEX, spec == ("%s" if key == "states" else "%x"), pair)        # one is made of digits before
-            self.assertLess(len(fmt % ((0xffffffff,) * len(parts))), 384)
+            values = tuple(0xffffffffffffffff if "%ll" in part else 0xffffffff for part in parts)
+            self.assertLess(len(fmt.replace("%ll", "%") % values), 384)
         # Only in older journals: automatic rotation was never started, and its two lines ended with rc30; 27.3-0.2.1 to 0.2.3 looked for
         # the right volume button.
         self.assertEqual(set(report.FIELDS) - found, {"motion", "sources", "buttonpins", "buttonsearch", "buttonmoves"})

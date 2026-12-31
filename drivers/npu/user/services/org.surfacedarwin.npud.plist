@@ -8,7 +8,7 @@
     <array>
         <string>/usr/local/libexec/x1e-npud</string>
     </array>
-    <!-- It waits until the driver has started the NPU, 90 seconds after the system. -->
+    <!-- It waits until the driver has started the NPU, some seconds after the system. -->
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

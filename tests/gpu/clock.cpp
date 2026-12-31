@@ -68,7 +68,7 @@ struct DataNote {
     }
     static int write(const char *name,const char (&w)[size+1]) {if (broken) return EIO;disk[name]=w;return 0;}
 };
-struct Aoss {static unsigned refuse;unsigned reached=0,steps=0;unsigned send(const char *) {return refuse;}};
+struct Aoss {static unsigned refuse;unsigned reached=0,steps=0;unsigned send(const char *,unsigned &turn) {if (turn) abort();return refuse;}};
 unsigned Aoss::refuse;
 }
 static void IOSleep(unsigned) {}

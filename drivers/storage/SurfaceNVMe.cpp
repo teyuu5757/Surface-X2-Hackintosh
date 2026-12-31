@@ -306,13 +306,13 @@ __attribute__((noinline)) void SurfaceNVMe::tell(unsigned why, unsigned ms)
     if (r.version) log.line("Surface M61 diskregs caplo=%x caphi=%x version=%x cc=%x csts=%x\n", r.capLo, r.capHi, r.version, r.control, r.status);
     if (r.place >= 3 && why < Reader::Reasons) log.line("Surface M61 diskmap why=%u old=%u branches=%u phase=%u syncs=%u cause=%u events=%u kind=%u flags=%x ours=%u\n",
              r.stream.why, r.stream.kind, r.stream.branches, d.managed.phase, d.synced, d.cause, r.events, r.refusal, r.refusalFlags, r.refusalOurs);
-    if (r.model[0]) log.line("Surface M61 diskid m0=%x m1=%x m2=%x m3=%x m4=%x m5=%x m6=%x m7=%x m8=%x m9=%x f0=%x f1=%x spaces=%u sectors=%u bytes=%u\n",
+    if (r.model[0]) log.line("Surface M61 diskid m0=%x m1=%x m2=%x m3=%x m4=%x m5=%x m6=%x m7=%x m8=%x m9=%x f0=%x f1=%x spaces=%u sectors=%llu bytes=%u\n",
              r.model[0], r.model[1], r.model[2], r.model[3], r.model[4], r.model[5], r.model[6], r.model[7], r.model[8], r.model[9],
-             r.firmware[0], r.firmware[1], r.namespaces, r.sectors, r.sectorBytes);
+             r.firmware[0], r.firmware[1], r.namespaces, (unsigned long long)r.sectors, r.sectorBytes);
     if (r.sectors) log.line("Surface M61 disktable header=%u list=%u places=%u used=%u\n", r.tableCrc, r.listCrc, r.count, r.used);
     if (r.listCrc) log.line("Surface M61 diskown why=%u parts=%u root=%u\n", r.ownedWhy, r.own.count, root);
     for (unsigned i = 0; i < r.used && i < Reader::kept; ++i)
-        log.line("Surface M61 diskpart n=%u type=%u first=%u sectors=%u\n", i + 1, r.part[i].type, r.part[i].first, r.part[i].sectors);
+        log.line("Surface M61 diskpart n=%u type=%u first=%llu sectors=%llu\n", i + 1, r.part[i].type, (unsigned long long)r.part[i].first, (unsigned long long)r.part[i].sectors);
     log.line("Surface M61 diskend why=%u place=%u answers=%u answer=%u slowest=%u stopped=%u holds=%u ms=%u at=%u\n",
              why, r.place, r.answers, r.answer, r.slowest, r.stopped, r.holds, ms, surface6::uptimeMs());
 }

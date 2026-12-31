@@ -25,6 +25,9 @@ template<class IO> struct NvmeStream {
     static constexpr uint64_t held = 1ULL << 57;                    // S2S
     // The Wi-Fi driver takes the highest free number of 0xffdf to 0xfffe.
     static constexpr unsigned highestTag = 0xffde, tags = 32;
+    // A disk behind a tunnel (drivers/usb4) takes the 32 below those: it comes after the other two, and cannot see which of them they took.
+    static constexpr unsigned visitorsTag = highestTag - tags;
+    unsigned top = highestTag;
 
     IO &io;
     explicit NvmeStream(IO &board) : io(board) {}
@@ -95,14 +98,14 @@ private:
             if (!entry) return Unreadable;
             for (unsigned j = 0; j < entries; ++j) {
                 const unsigned used = unsigned(entry[8 * j + 2] & 0xffff);
-                if ((entry[8 * j] & 1) && (entry[8 * j] & 4) && used <= highestTag && highestTag - used < tags) taken |= 1u << (highestTag - used);
+                if ((entry[8 * j] & 1) && (entry[8 * j] & 4) && used <= top && top - used < tags) taken |= 1u << (top - used);
             }
         }
         d.span = unsigned(d.origin & 31);
         const uint64_t shared = M6LeafBase(d.origin);
         if (!shared || d.span != 9 || io.ours(shared)) return Entry;
         if (taken == UINT32_MAX) return Tag;
-        tag = highestTag - unsigned(__builtin_ctz(~taken));
+        tag = top - unsigned(__builtin_ctz(~taken));
 
         auto *t = static_cast<uint64_t *>(io.tables);
         if (!t || io.tablesAt % leaf || io.tablesAt >> 40 || io.bufferAt % page || (io.bufferAt + pages * page) >> 40 ||

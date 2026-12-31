@@ -8,6 +8,115 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.55 (2027-01-01)
+
+- **Corrected: sometimes the NPU did not start.** The GPU, the sound and the NPU all send a message to the always-on processor 1.6 seconds after the start, and there is one box for it. When two met, the second was refused, and that start went without the NPU; the same could have happened to the sound. The drivers take turns now.
+- They also take turns when they ask for shared memory. The hardware's lock for it keeps other processors out, but not two of our own drivers.
+
+**Results**
+
+- [measured] In nine starts in a row the NPU, the neural engine and the sound were there every time, the NPU after about 1.9 seconds. With 0.9.54 one start in six went without the NPU.
+- [measured] Seven of them were restarted 15 seconds after the start; each time the system was back after 22 to 24 seconds, and nothing crashed.
+- [host] All 64 test groups pass.
+
+## 27.3-0.9.54 (2027-01-01)
+
+- **The NPU starts with the system, and no longer 90 seconds later.** The delay was there because upstream's Yoga restarted by itself when its NPU was started right after the desktop. If something goes wrong within a minute of the NPU's start, the next start still leaves it off by itself.
+- **Corrected: a restart or shutdown right after the start took very long.** Asked for within 90 seconds of the start, it stood still until those 90 seconds were over, and looked as if the machine hung. The NPU service waited for the NPU and did not look whether it had been told to end. Now it ends when it is told. This has been so since 27.3-0.5.0.
+- **Corrected: a restart in good order was taken for a failure.** The NPU's start counts as good after a minute. After a normal restart before that, the next start took the last one for a broken one and did without the neural engine. A normal shutdown is noted as one now.
+
+**Results**
+
+- [measured] The NPU is ready 1.9 seconds after the start, and text was recognised at 22 seconds. Each time takes 0.41 to 0.49 s, as before.
+- [measured] A restart 15 seconds after a start takes 23 seconds; it was 92 before the correction. The neural engine is there afterwards.
+- [measured] In six starts the machine never restarted by itself; four of them ran for more than 70 seconds. In one of the six the NPU did not start; see 27.3-0.9.55.
+
+## 27.3-0.9.53 (2027-01-01)
+
+- **Corrected: after some starts a Thunderbolt disk did not come up by itself.** The part that looks at the plugs and the part that brings up disks use the same note on the disk. The second sometimes read it before the first had finished, took that for a start that had stopped there, and did nothing until the next one. It waits for the first now.
+- **Corrected: ejecting a Thunderbolt disk said that it had failed.** The volumes were unmounted and everything was written, but the driver answered "not supported" to the eject at the end. It says yes now, as with Apple's external NVMe disks.
+
+**Results**
+
+- [measured] With 0.9.52 three of five starts were misjudged and went without the automatic part; from 0.9.53 on, 19 starts in a row were right.
+- [host] All 64 test groups pass. The eject was not tried on the Surface with a real disk yet.
+
+## 27.3-0.9.52 (2027-01-01)
+
+Why the Thunderbolt 3 case did not go into Thunderbolt is known now, and three things that came after it are corrected.
+
+- **It was the power.** The firmware gives both USB-C ports together 22.5 W for what is plugged in. The first one gets 15 W, and 7.5 W are left for the second. This Ugreen case wants 15 W; without them it refuses to say which modes it knows, and the firmware takes it for USB 3. With the adapter in the other port unplugged it went into Thunderbolt at once. **Plug the disk in first, and the rest after it.** `plug` now marks a port that got too little with `short=1`.
+- **Corrected.** 0.9.50 said that asking as an "installer" forbids Thunderbolt, and 0.9.51 that the firmware was the reason. Neither is true: the case was short of power every time.
+- **A Thunderbolt 3 device has to be told by which of its adapters it is reached.** It says 0 itself, and the number is only in the address of its answers. Upstream's device is a USB4 one and says it, so upstream has no such step, and with this case the driver stopped at "ask the device". It is written down for the device now, as Linux does.
+- **The second lane and the buffers of a Thunderbolt 3 device** follow Linux's rules too: lanes go in pairs, 1 and 2 or 3 and 4, and one path gets 32 buffers, or 16 if the lanes are not joined.
+- **No more pretending to go back to USB 3.** The firmware hears only once after a start whether the system takes tunnels and ignores every later word, so after a reset of the connector it went into Thunderbolt again. Now there are three tries, with a reset of the connector before the last one. If they fail, or if there is no disk behind the device, it is left alone until it is unplugged. **A dock that knows Thunderbolt or USB4 therefore does not work for now**; `surface-cable=0` in the boot arguments turns all of this off.
+- **`open`**, for root only: what does not come up stays as it is for 15 minutes, its registers can be read and written one by one, and then it is tried again.
+
+**Results**
+
+- [measured] The Ugreen Thunderbolt 3 case comes up at 40 Gb/s, and the KLEVV 4 TB disk in it is there by itself. In the upper port one reader gets 2553 MB/s, four together 3041 MB/s, and writing 2576 MB/s; in the lower port 2491, 3042 and 2376 MB/s. By USB 3, reading was 585 and 1020 MB/s.
+- [measured] 144 files have the sums that they have on the Mac. 4 GiB in large files and 2000 small ones were written and came back the same after the disk was taken anew; the check of the file system finds nothing. No crash, and everything else works as before.
+- [measured] Unplugged from one port and plugged into the other while the system runs, it comes up by itself (nothing was being read or written at that moment).
+- [measured] At the first start after the installation it did not come up by itself; see 27.3-0.9.53.
+- [host] The model of the link now behaves like the real case, and the old code fails on it as it did on the machine. 76 links, 64 failures and 48 refusals pass, and all fourteen faults put in on purpose were caught. All 64 test groups pass.
+
+**Not known**
+
+- A real USB4 case, and a cable pulled during a transfer, were not tried yet.
+
+## 27.3-0.9.51 (2027-01-01)
+
+Ways to see why the firmware does not let a Thunderbolt 3 device into Thunderbolt. They do nothing by themselves and are for root only.
+
+- `log` reads the diary of the processor that looks after the plugs (SOCCP); `sysctl -n debug.surface_usb4_log` shows it.
+- `ucsi N` asks it one question and shows the answer. Only questions and a new agreement are let through, never a firmware update or a change of who gives power.
+- `pan N` changes for the time being what it is asked for.
+
+**Results**
+
+- [measured] With 0.9.50, which asks as Windows does, the Ugreen Thunderbolt 3 case still gets only USB 3, so the code for the link has not had a chance to run. By USB 3 it works.
+
+## 27.3-0.9.50 (2027-01-01)
+
+USB4 and Thunderbolt 3 disks work when they are plugged in. The link comes up by itself, and the disk is there like any external one. This entry includes 27.3-0.9.49.
+
+- **By itself.** Only when the system starts from the internal disk. Every step is on the disk before it is taken, and after a start that stopped here the next one leaves it alone. `surface-cable=0` in the boot arguments turns it off.
+- **Reading and writing.** Before the system gets the disk, its first 32 MiB are read twice and compared; if they differ, the system does not get it. The whole disk can be read and written, with any partition table or none. `ro` and `rw` switch between read only and writable.
+- **A pulled cable ends well.** Every request that is under way returns an error, the disk leaves the system, the port goes back to USB 3, and the next plug works again. The PCIe controller now returns ones when nobody answers, and does not pass an error to the processor.
+- **Devices without a disk go back to USB 3.** For a dock, or for whatever does not come up in three tries, the driver has the firmware keep USB4 away and resets the connector, so the device works by USB 3 as before. That ends when it is unplugged.
+- **Corrected: the firmware kept Thunderbolt away.** 0.9.48 asked the firmware as an "installer", and that value forbids USB4 and Thunderbolt. It has to be "an installed system", as Windows says. The bytes for direction and use also carry the number of the message's form, which is taken off now.
+
+**Results**
+
+- [measured] With 0.9.48 a Ugreen Thunderbolt 3 case (Intel JHL7440) got only USB 3 from the firmware. By USB 3 it works: 585 MB/s for one reader, 1020 MB/s for four.
+- [host] 24 plugs with four threads reading and writing at once: every request had exactly one answer, and the contents were right.
+- [host] The NVMe model passes 260 rounds, the PCIe model 16 disks and 142 ways to fail.
+
+## 27.3-0.9.48 (2027-01-01)
+
+The first try to bring up the link to a real USB4 or Thunderbolt 3 device and to read the disk behind it. This entry includes 27.3-0.9.47. It does nothing by itself and runs only when root writes `link` or `tunnel`.
+
+- **The link (`link`).** Once a USB4 or Thunderbolt 3 device is plugged in, the driver starts that port's router, tells its microcontroller, waits for both lanes, joins them into one, and reads what the device at the other end is. After 20 seconds it disconnects and gives the port back to USB 3.
+- **To the disk (`tunnel`).** With the link up it makes a PCIe tunnel, starts the router's own PCIe port, finds the NVMe disk behind the bridges, reads its model and the types of its partitions, measures how fast it reads, and compares the same part read twice.
+- **No list of brands.** How many bridges there are and which branch the disk is on, the driver finds out by itself.
+- **Read only.** Commands that write are stopped at the one place that all commands pass, even if the disk's table looks like that of the internal one. The system does not see the disk either.
+- **Its own buffer and nothing else.** Like the internal disk, a disk behind the tunnel has a memory table of its own and cannot reach any other memory.
+- **The NVMe part takes disks of more than 2 TiB.** The number of sectors had only 32 bits, and a 4 TB disk was refused.
+- **Different from upstream.** Upstream takes every version byte that is not 0 for USB4, but Intel's Thunderbolt 3 chip JHL7440 says 16. Used as it is, that would have written wrong things into its registers. As in Linux, only 32 and above count as USB4 now. The PCIe port is started in the order of the Linux driver for this chip; its clocks and addresses are not those of the X1E.
+
+**Results**
+
+- [measured] On the Surface everything else works as before. The internal disk reads 3.3 GB/s, and 1 GiB written came back the same twice. No Thunderbolt or USB4 device has been plugged in yet.
+- [host] The link: Thunderbolt 3 and USB4 devices, both ports, both ways round, with 64 links, 64 failures and 48 refusals, and the port given back every time.
+- [host] PCIe: the disk was found in four kinds of cases and docks, 142 ways to fail all ended cleanly, and nothing at the other end is touched once the cable has gone, at any moment of the search.
+- [host] NVMe: 256 rounds pass, 12 of them with a 4 TB disk behind a tunnel. The 244 rounds of the internal disk are as before.
+- [host] Nineteen faults put into the code on purpose were all caught. All 64 test groups pass.
+
+**Not known**
+
+- Whether the link comes up on the machine. I found no record of anybody using a Thunderbolt 3 device with this chip.
+- What happens when the cable is pulled while the disk is being read. The driver looks at the link before every access, but a very short gap remains in which the machine may restart.
+
 ## 27.3-0.9.46 (2027-01-01)
 
 USB 3 works whichever way round the USB-C plug is. This entry includes 27.3-0.9.45.

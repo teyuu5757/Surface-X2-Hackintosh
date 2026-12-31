@@ -169,7 +169,7 @@ struct HardBoard {
         auto *a = IONew(surface6::Aoss, 1);
         if (!a) return 99;
         *a = {};
-        const unsigned rc = a->send(text);
+        const unsigned rc = a->send(text, shared->always);
         IODelete(a, surface6::Aoss, 1);
         return rc;
     }

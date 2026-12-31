@@ -44,7 +44,7 @@ TABLET = {
     "SurfaceCamera": "drivers/camera/SurfaceCamera.cpp",
     "SurfaceVideo": "drivers/video/SurfaceVideo.cpp",      # 27.3-0.3.1
     "SurfaceNpu": "drivers/npu/SurfaceNpu.cpp",
-    "SurfaceUSB4": "drivers/usb4/SurfaceUSB4.cpp",         # does nothing until root asks (sysctl debug.surface_usb4)
+    "SurfaceUSB4": "drivers/usb4/SurfaceUSB4.cpp",         # the plugs, and disks behind USB4 and Thunderbolt
 }
 # The parts of a driver that are C, compiled for themselves.
 UPSTREAM = "third_party/snapdragon-hackintosh/stage1-kc/"
@@ -178,8 +178,9 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
             "patches/0006-x1evpu33decoder-a-damaged-part-has-an-answer.patch")
         add("drivers/npu", "SurfaceNpu.cpp NpuStart.h NpuLink.h NpuCalls.h NpuSession.h NpuListener.h NpuBoard.h NpuDoor.h Wishes.c AneQueue.h AneBoard.h AneDoor.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-cdsp", "X1ECdspCore.c X1ECdspCore.h X1ECdspAbi.h")
-        add("drivers/usb4", "SurfaceUSB4.cpp Usb4Trial.h Usb4Router.h Usb4Phy.h Usb4Ports.h PlugLink.h")
-        add("third_party/snapdragon-hackintosh/stage1-kc/native-usb4", "X1EUsb4Drom.h X1EUsb4Identity.h X1EUsb4Tlmm.h X1EUsb4Nhi.h X1EUsb4NhiRuntime.h X1EUsb4Root.h X1EUsb4Ctl.h")
+        add("drivers/usb4", "SurfaceUSB4.cpp Cable.h CableDisk.h Usb4Trial.h Usb4Link.h Usb4Disk.h Usb4Pcie.h TunnelBoard.h Usb4Router.h Usb4Phy.h Usb4Ports.h PlugLink.h")
+        add("third_party/snapdragon-hackintosh/stage1-kc/native-usb4", "X1EUsb4Drom.h X1EUsb4Identity.h X1EUsb4Tlmm.h X1EUsb4Nhi.h X1EUsb4NhiRuntime.h X1EUsb4Root.h X1EUsb4Ctl.h "
+            "X1EUsb4Downstream.h X1EUsb4XDomain.h X1EUsb4Ip.h X1EUsb4NhiDataRing.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-video", "X1EVpu33Hfi.c X1EVpu33Hfi.h X1EVpu33Decoder.h X1EVpu33DecFixture.h X1EVideoParavirt.h X1EVideoParavirtAbi.h")
         add("drivers/sensors", "SensorHost.h SensorFiles.h SensorStream.h LightSensor.h MotionSensors.h MotionReport.h MotionDevice.h Posture.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomMdt.c QcomMdt.h QcomSmem.c QcomSmem.h QcomSmp2p.c QcomSmp2p.h QcomGlink.c QcomGlink.h "
@@ -646,7 +647,7 @@ def compile_tablet(path, unit, port=3):
             "IOParentMatch": {"IOProviderClass": "SurfaceButtonsDevice"},
             "DeviceUsagePairs": [{"DeviceUsagePage": 12, "DeviceUsage": 1}],
             "HIDDefaultBehavior": "", "IOProbeScore": 3000}
-    if unit == "SurfaceNVMe":
+    if unit in ("SurfaceNVMe", "SurfaceUSB4"):
         deps["com.apple.iokit.IOStorageFamily"] = "2.1"
     if unit in ("SurfaceVideo", "SurfaceNpu"):
         deps["com.apple.iokit.IOSurface"] = "1.0"

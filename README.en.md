@@ -31,7 +31,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.9.46`, confirmed on the Surface |
+| **Current version** | `27.3-0.9.55`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -60,7 +60,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Processor | 🟢 | Works. All 12 cores. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores, and the faster group is taken first |
 | Memory | 🟢 | Works. macOS gets 12.9 of the 16 GB, "About This Mac" shows the 16 that are installed, and it swaps to the disk when that is not enough, up to about 32 GB |
 | Graphics | 🟢 | Works. The GPU draws the desktop, apps and Safari's pages, and runs at 310–1350 MHz as needed. How pages look has not been checked one by one |
-| NPU | 🟢 | Works. The system's Core ML calculates with it, and so does the model that reads text for searching photos. Recognising text takes about 0.4 s and Live Text about 0.5 s, with nearly the same results as an M4 Mac; very large letters are missed now and then. In the first 90 seconds after the start the CPU does it |
+| NPU | 🟢 | Works. The system's Core ML calculates with it, and so does the model that reads text for searching photos. Recognising text takes about 0.4 s and Live Text about 0.5 s, with nearly the same results as an M4 Mac; very large letters are missed now and then. It is ready about 2 seconds after the start |
 | Internal SSD | 🟢 | Works. Only our own three partitions can be written; the Windows partition is read-only |
 | Fan | 🟢 | Works. The machine turns it by temperature, and it stops after a while without work |
 | Battery and temperatures | 🟢 | Works. Charge level, capacity and cycles; a charger that comes or goes is seen within about half a second. With 2% left and no charger it shuts down, which was tried in the emulator only. The whole machine draws about 4.7 W idle with the display on, which would be about 11 hours; about 15 W with a film in 4K60, measured before the savings. It has not been run until empty |
@@ -87,7 +87,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | --- | :---: | --- |
 | Wi-Fi | 🟢 | Works. Finds and joins networks, connects by itself after the start, and learns its country. A speed test gave about 836 Mbit/s down and 91 up, which the network limits as well. Long transfers and AirDrop are not tested |
 | Bluetooth | 🟢 | Works. Tested on the machine by its user. The line to the Bluetooth chip runs at 3.2 Mbaud |
-| USB | 🟡 | Works in part. Both USB-C ports work with the plug either way round. USB 3 runs at 10 Gb/s, and a T5 reads at 565 MB/s. A startup disk, a mouse, a keyboard and a USB-C adapter have been tried, other devices have not |
+| USB | 🟢 | Works. Both USB-C ports work with the plug either way round. USB 3 runs at 10 Gb/s, and a T5 reads at 565 MB/s. A startup disk, a mouse, a keyboard and a USB-C adapter have been tried, other devices have not |
 | Network volumes and discs | 🟡 | Works in part. Images of discs can be opened. The kernel's part for SMB and NFS is there, but no shared folder has been tried |
 
 ### Not working yet
@@ -96,7 +96,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | --- | :---: | --- |
 | Keyboard cover and its trackpad | 🔴 | Does not work. The driver is written (27.3-0.9.0), but has not been tried on the Surface |
 | External displays | 🔴 | Does not work. Not adapted to the Surface yet |
-| USB4 | 🔴 | Does not work. The routers of both ports start, and whether something is plugged in can be read, but no USB4 device was connected yet |
+| USB4 and Thunderbolt | 🟢 | Works. In both USB-C ports a Thunderbolt 3 disk works when plugged in, at 2.5 GB/s reading and 2.6 GB/s writing; plug it in before anything else. No USB4 disk was tried yet, and Thunderbolt docks and displays are not supported yet |
 
 Sound, the cameras, automatic brightness, video in hardware and the NPU are installed only in the macOS on the internal SSD so far, not on the external one.
 

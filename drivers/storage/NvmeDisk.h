@@ -22,6 +22,8 @@
 // 27.3-0.2.7: the same 2 MiB, divided into 12 lanes of 128 KiB and 30 of 16 KiB, for requests in order do not get faster with more than eight
 // commands, and small ones do.
 // 27.3-0.8.1: FREE (Dataset Management, "TRIM"): what the file system has given back, so that the disk need not keep it.
+// 27.3-0.9.49: VISIT, for a disk at the other end of a Thunderbolt cable (drivers/usb4). It is somebody's whole disk, with any table or none, and is
+// written only if the caller says so. GONE, when its cable was pulled. Disks of more than 2 TiB, and those that take less than 128 KiB at once.
 // Written from the NVMe Base Specification, UEFI's description of the GPT, Arm IHI 0070 (SMMUv3) and glymur.dtsi.
 #pragma once
 #include <stdint.h>
@@ -96,7 +98,7 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     }
     // Microseconds for an answer. A disk may tidy up for long before it takes more data; Linux gives it as much.
     static constexpr unsigned waits[2] = {2000000, 30000000};
-    struct Part { unsigned type, first, sectors; };
+    struct Part { unsigned type; uint64_t first, sectors; };
 
     IO &io;
     explicit NvmeDisk(IO &board) : io(board) {}
@@ -105,7 +107,8 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     unsigned capLo = 0, capHi = 0, version = 0, status = 0, control = 0;
     unsigned signals = 0, events = 0, refusal = 0, refusalFlags = 0, refusalOurs = 0;
     unsigned answers = 0, answer = 0, slowest = 0, stopped = 0, holds = 0;
-    unsigned model[10]{}, firmware[2]{}, sectors = 0, sectorBytes = 0, namespaces = 0;
+    unsigned model[10]{}, firmware[2]{}, sectorBytes = 0, namespaces = 0;
+    uint64_t sectors = 0;
     unsigned tableCrc = 0, listCrc = 0, used = 0, count = 0, again = 0;
     DiskOwn own{};                              // stays empty unless OWNEDWHY is Ours
     unsigned ownedWhy = NoneOfOurs;
@@ -118,11 +121,28 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     Part part[kept]{};
 
     NvmeStream<IO> stream{io};
+    unsigned who = Map::who;                    // the number the SMMU has for the disk
+    bool visitor = false, whole = false;        // not the one inside the machine; and then, whether all of it may be written, or nothing
+    unsigned atOnce = dataBytes;                // the most that it takes with one command
 
     unsigned run(const M6Disk &disk)
     {
         why = look(disk);
         if (!why && Map::fenced) why = apart();
+        if (!why) why = talk();
+        if (why && begun) finish();
+        return why;
+    }
+    // A disk behind a tunnel. The caller has started its port, given the disk its address BAR and shown both of their configuration spaces; ID is what the
+    // disk said it is. FENCED: the SMMU has the table for WHO already, from the last time.
+    unsigned visit(unsigned who_, unsigned id_, uint64_t bar, bool fenced, bool writes)
+    {
+        visitor = true;
+        whole = writes;
+        who = who_;
+        stream.top = NvmeStream<IO>::visitorsTag;
+        why = meet(id_, bar);
+        if (!why && !fenced) why = apart();
         if (!why) why = talk();
         if (why && begun) finish();
         return why;
@@ -168,7 +188,7 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     unsigned under = 0;                         // commands under way
     unsigned laneCount() const { return io.big + io.small; }       // lanes there are
     unsigned dataOf(unsigned i) const { return dataAt + (i < io.big ? i * dataBytes : io.big * dataBytes + (i - io.big) * smallBytes); }
-    unsigned roomOf(unsigned i) const { return i < io.big ? dataBytes : smallBytes; }
+    unsigned roomOf(unsigned i) const { const unsigned room = i < io.big ? dataBytes : smallBytes; return room < atOnce ? room : atOnce; }
     unsigned listOf(unsigned i) const { return listAt + (i < io.big ? i * bigList : io.big * bigList + (i - io.big) * smallList); }
     unsigned extent() const { return bytesFor(io.big, io.small); }
     // Gives the disk one command: N sectors from LBA on, to or from DATAOF(I) in the buffer, Flush for all that was written and answered
@@ -231,6 +251,8 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     unsigned flush() { return alone(Flush, 0, 0, false); }
     // Only when nothing is under way.
     void close() { if (begun) finish(); }
+    // The way to it is cut. What is under way ends as failed (NEXT), and nobody waits for it.
+    void gone() { if (!why) lost(Stuck); }
     // N sectors from the first lane's memory to LBA, when the kernel has crashed (LastWords.h): the driver's thread stands wherever it was, and nobody sleeps
     // or wakes any more. What was under way comes to its end first, for it may still write into that memory; its answers are nobody's business now.
     // PATIENCE_: microseconds for everything. SETTLE has to come before the memory is filled.
@@ -354,13 +376,7 @@ private:
         link = io.get(A::Port, above + 16) >> 16;
         if ((link & 0x2800) != 0x2000 || !(link & 0x3f0) || !(link & 15)) return Unlinked;
         if (!io.open(A::Disk)) return Mapping;
-        if (io.get(A::Disk, 0) != disk.id || io.get(A::Disk, 8) >> 8 != 0x010802) return Another;
-        diskCommand = io.get(A::Disk, 4) & 0xffff;
-        const unsigned power = capability(A::Disk, 1);
-        if (power) pm = io.get(A::Disk, power + 4) & 3;
-        if (pm) return Sleeping;
-        express = capability(A::Disk, 16);
-        if (!express) return Another;
+        if (const unsigned rc = itself(disk.id)) return rc;
         // Inside what the port passes on, too: a window of the first kind (at 0x20) or the second (0x24, 0x28, 0x2c).
         const unsigned w = io.get(A::Port, 0x20), p = io.get(A::Port, 0x24);
         const uint64_t up = uint64_t(io.get(A::Port, 0x28)) << 32, top = uint64_t(io.get(A::Port, 0x2c)) << 32, end = bar + 16383;
@@ -368,6 +384,29 @@ private:
                    second = bar >= (up | uint64_t(p & 0xfff0) << 16) && end <= (top | (p & 0xfff00000u) | 0xfffff);
         if (Map::bar(io.get(A::Disk, 0x10), io.get(A::Disk, 0x14)) != bar || !(first || second)) return Address;
         return registers(bar);
+    }
+    unsigned meet(unsigned id_, uint64_t bar)
+    {
+        if (!io.step(place = 1)) return Trail;
+        if (!io.open(A::Port)) return Mapping;
+        port = io.get(A::Port, 0);
+        portCommand = io.get(A::Port, 4) & 0xffff;
+        if ((port & 0xffff) != 0x17cb || (io.get(A::Port, 12) >> 16 & 127) != 1) return Port;
+        if (!io.open(A::Disk)) return Mapping;
+        if (const unsigned rc = itself(id_)) return rc;
+        if (!bar || (io.get(A::Disk, 0x10) & 7) != 4 || (io.get(A::Disk, 0x10) & ~15u) != unsigned(bar) || io.get(A::Disk, 0x14) != unsigned(bar >> 32)) return Address;
+        return registers(bar);
+    }
+    // The same disk as was found, awake.
+    unsigned itself(unsigned id_)
+    {
+        if (io.get(A::Disk, 0) != id_ || io.get(A::Disk, 8) >> 8 != 0x010802) return Another;
+        diskCommand = io.get(A::Disk, 4) & 0xffff;
+        const unsigned power = capability(A::Disk, 1);
+        if (power) pm = io.get(A::Disk, power + 4) & 3;
+        if (pm) return Sleeping;
+        express = capability(A::Disk, 16);
+        return express ? Fine : Another;
     }
     void command(A a, unsigned value) { io.set16(a, 4, value); }
     unsigned registers(uint64_t bar)
@@ -409,7 +448,7 @@ private:
         if (!io.open(A::Smmu) || !io.open(A::Events)) return Mapping;
         if (!io.step(place = 3)) return Trail;
         if (!io.turn()) return Turn;
-        const unsigned rc = stream.set(Map::who, extent() / page);
+        const unsigned rc = stream.set(who, extent() / page);
         io.given(!rc);
         if (rc) return Table;
         const uint64_t ring = io.get64(A::Smmu, 0xa0);
@@ -430,7 +469,7 @@ private:
             const volatile uint64_t *e = io.table(at / page * page, page, 0);
             if (!e) return;
             e += at % page / 8;
-            if (e[0] >> 32 != Map::who) continue;
+            if (e[0] >> 32 != who) continue;
             if (!events++) {
                 const uint64_t flags = e[1], where = e[2];
                 refusal = unsigned(e[0] & 255);
@@ -459,7 +498,7 @@ private:
     // answer is known.
     unsigned send(unsigned q, unsigned what, unsigned space, unsigned to, unsigned a, unsigned b, unsigned c, unsigned n, unsigned &number)
     {
-        if (!allowed(q, what, own.count) || to >= extent() || to % page || !n) return Refused;
+        if (!allowed(q, what, own.count && (!visitor || whole)) || to >= extent() || to % page || !n) return Refused;
         if (!q && what == SetFeatures && (a != restByItself || b > 1 || c || n != 1)) return Refused;
         // Several pages are one lane, from its first page on, and no more than it has.
         unsigned mine = 0;
@@ -571,6 +610,7 @@ private:
         namespaces = word(p + 516);
         frees = p[520] >> 2 & 1;
         byItself = p[265] & 1;
+        if (p[77] && p[77] < 5) atOnce = page << p[77];     // MDTS, in pages of 4 KiB (the disk's smallest, or REGISTERS had refused it)
         states = p[263] < 8 ? p[263] + 1u : 0;              // more than anybody has; then it is left alone
         for (unsigned i = 0; i < states; ++i) state[i] = {word(p + 2052 + 32 * i), word(p + 2056 + 32 * i), (p[2051 + 32 * i] >> 1 & 1) != 0};
         if (!io.step(place = 8)) return Trail;
@@ -578,14 +618,15 @@ private:
         const unsigned form = word(p + 128 + 4 * (p[26] & 15)), shift = form >> 16 & 255;
         const uint64_t size = two(p);
         sectorBytes = shift < 32 ? 1u << shift : 0;
-        sectors = size > UINT32_MAX ? UINT32_MAX : unsigned(size);
-        if ((shift != 9 && shift != 12) || form & 0xffff || size < 256 || size > UINT32_MAX) return Sectors;
+        sectors = size;
+        if ((shift != 9 && shift != 12) || form & 0xffff || size < 256 || size >> 40) return Sectors;
         if (!io.step(place = 9)) return Trail;
         if ((rc = ask(0, CreateCompletion, 0, queue[1].complete, (entries - 1) << 16 | 1, 1))) return rc;
         if ((rc = ask(0, CreateSubmission, 0, queue[1].submit, (entries - 1) << 16 | 1, 1 << 16 | 1))) return rc;
         if (!io.step(place = 10)) return Trail;
         if ((rc = fetch(1, Read, 1, 4 * page, 1))) return rc;
-        return table(shift);
+        rc = table(shift);
+        return visitor ? theirs(rc) : rc;
     }
 
     static unsigned crc(const uint8_t *p, unsigned n, unsigned skip = 1u << 30)
@@ -624,7 +665,7 @@ private:
         count = word(p + 80);
         if (size < 92 || size > 512 || two(p + 24) != 1 || crc(p, size, 16) != word(p + 16)) return BadTable;
         tableCrc = 1;
-        if (each != 128 || !count || count > most || first < 2 || first > sectors - 64) return BadTable;
+        if (each != 128 || !count || count > most || first < 2 || first > sectors - 64 || first >> 31) return BadTable;
         const unsigned want = word(p + 88), total = count * each, step = page >> shift;
         for (unsigned done = 0; done < total; done += page) {
             const unsigned lba = unsigned(first) + (done >> shift);
@@ -638,13 +679,24 @@ private:
             if (!two(e) && !two(e + 8)) continue;
             const uint64_t from = two(e + 32), to = two(e + 40);
             if (from > to || to >= sectors) return BadTable;
-            if (used < kept) part[used] = {kind(e), unsigned(from), unsigned(to - from + 1)};
+            if (used < kept) part[used] = {kind(e), from, to - from + 1};
             ++used;
         }
         ownedWhy = owned(two(p + 40), two(p + 48), total);
         if (ownedWhy) own = {};
         place = 11;
         return Fine;
+    }
+    // Of a visitor nothing is ours, whatever its table looks like, and it need not have one. RC: what TABLE said.
+    unsigned theirs(unsigned rc)
+    {
+        if (rc == NoTable || rc == BadTable) { rc = Fine; used = 0; }
+        own = {};
+        frees = false;
+        ownedWhy = whole ? Ours : NoneOfOurs;
+        if (!rc && whole) { own.part[0] = {0, sectors}; own.count = 1; }
+        place = 11;
+        return rc;
     }
     // Which partitions may be written: exactly one of each of the types 9, 7 and 6, whole pages, where partitions may be at all, and with no
     // other partition over them. The list lies at DATAAT.

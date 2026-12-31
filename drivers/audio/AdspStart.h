@@ -75,13 +75,16 @@ template<class Board, class Which = AdspNumbers> struct AdspStart {
     // The directory of the shared memory has a lock in hardware: whoever's number can be read back has it.
     int allocate(uint16_t id, uint32_t bytes)
     {
+        // The lock knows only processors, and for it all of our drivers are the same one. Among themselves they take turns.
+        b.alone(true);
         unsigned tries = 0;
-        for (b.set(Board::Mutex, 0, 1); b.get(Board::Mutex, 0) != 1; b.set(Board::Mutex, 0, 1)) {
-            if (++tries == 1000) return -100;
-            b.pause(10);
+        int rc = -100;
+        for (b.set(Board::Mutex, 0, 1); b.get(Board::Mutex, 0) != 1 && ++tries < 1000; b.set(Board::Mutex, 0, 1)) b.pause(10);
+        if (tries < 1000) {
+            rc = qcom_smem_alloc(&smem, &part, id, bytes);
+            b.set(Board::Mutex, 0, 0);
         }
-        const int rc = qcom_smem_alloc(&smem, &part, id, bytes);
-        b.set(Board::Mutex, 0, 0);
+        b.alone(false);
         return rc == QcomSmemExists ? 0 : rc;
     }
     // What the processor needs until it votes for itself: its rails, its way to the memory (the audio system's is the switch LP0; all it can give:

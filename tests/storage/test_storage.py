@@ -42,7 +42,7 @@ class Storage(unittest.TestCase):
         self.assertEqual(len(re.findall(r"io\.set\(A::Registers, 0x1000", text)), 2)        # its bell, and that of the answers
         self.assertEqual(len(re.findall(r"what \| number << 16", text)), 1)
         body = text[text.index("unsigned send("):text.index("bool answered(")]
-        order = [body.index(w) for w in ("if (!allowed(q, what, own.count)", "if (q && what == Write && !own.holds(uint64_t(b) << 32 | a, (c & 0xffff) + 1)) return Refused;",
+        order = [body.index(w) for w in ("if (!allowed(q, what, own.count && (!visitor || whole))", "if (q && what == Write && !own.holds(uint64_t(b) << 32 | a, (c & 0xffff) + 1)) return Refused;",
                                          "for (unsigned i = 0; i <= a; ++i) if (const uint8_t *r = at(to + 16 * i); word(r) || !own.holds(two(r + 8), word(r + 4))) return Refused;", "io.set(")]
         self.assertEqual(order, sorted(order))
         # The bell for commands is in SEND alone, and SEND is called in two places: for the start, and for a lane (once for the list of free places).
@@ -52,9 +52,15 @@ class Storage(unittest.TestCase):
         self.assertEqual(re.findall(r"if \((send\(1, \w+),", text), ["send(1, Write"])
         self.assertEqual(len(re.findall(r"\bsend\(", text)), 5)
         # OWN is filled in one place, from the disk's table after both its sums were right, and emptied unless everything about it was.
-        self.assertEqual(len(re.findall(r"own\.part\[", text)), 1)
-        self.assertEqual(len(re.findall(r"\bown = ", text)), 1)
-        table = text[text.index("unsigned table(unsigned shift)"):text.index("unsigned owned(")]
+        # And in THEIRS, for a disk behind a cable, of which all may be written or nothing, as its caller says.
+        self.assertEqual(len(re.findall(r"own\.part\[", text)), 2)
+        self.assertEqual(len(re.findall(r"\bown = ", text)), 2)
+        theirs = text[text.index("unsigned theirs(unsigned rc)"):text.index("unsigned owned(")]
+        self.assertIn("own = {};", theirs)
+        self.assertIn("if (!rc && whole) { own.part[0] = {0, sectors}; own.count = 1; }", theirs)
+        self.assertEqual(re.findall(r"(?<!unsigned )\bwhole = (\w+)", text), ["false", "writes"])
+        self.assertIn("return visitor ? theirs(rc) : rc;", text)
+        table = text[text.index("unsigned table(unsigned shift)"):text.index("unsigned theirs(")]
         order = [table.index(w) for w in ("crc(p, size, 16) != word(p + 16)", "crc(at(dataAt), total) != want", "ownedWhy = owned(", "if (ownedWhy) own = {};")]
         self.assertEqual(order, sorted(order))
         asked = re.findall(r"(?:ask|fetch)\((\d), (\w+),", text)
@@ -96,7 +102,10 @@ class Storage(unittest.TestCase):
         self.assertLess(order.index("if (!why && Map::fenced) why = apart()"), order.index("why = talk()"))
         self.assertIn("static constexpr bool fenced = true;", text)
         self.assertIn('#if M5_PORT != 2\n#error "only for the emulator"', (ROOT / "tests/storage/VirtBoard.h").read_text())
-        self.assertIn("const unsigned rc = stream.set(Map::who, extent() / page);\n        io.given(!rc);\n        if (rc) return Table;", text)
+        self.assertIn("const unsigned rc = stream.set(who, extent() / page);\n        io.given(!rc);\n        if (rc) return Table;", text)
+        # The number is the inside disk's unless VISIT gives another one, and VISIT is called by drivers/usb4 alone.
+        self.assertEqual(re.findall(r"\bwho = (\w+(?:::\w+)?);", text), ["Map::who", "who_"])
+        self.assertNotIn(".visit(", (ROOT / "drivers/storage/SurfaceNVMe.cpp").read_text())
         # Registers of the controller that are written: its control word, its first queues, the bells.
         self.assertEqual(sorted(set(re.findall(r"io\.set\(A::(\w+), (0x\w+)", text))),
                          [("Registers", a) for a in ("0x1000", "0x14", "0x24", "0x28", "0x2c", "0x30", "0x34")])

@@ -139,6 +139,13 @@ struct Device {
         journal.flush();
         return err;
     }
+    // In its turn with the sound and the NPU, whose messages go into the same box (27.3-0.9.54).
+    static surface6::Shared *others() {return __atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE);}
+    static unsigned tellAlways(surface6::Aoss &aoss,const char *text) {
+        static unsigned own;
+        auto *const all=others();
+        return aoss.send(text,all ? all->always:own);
+    }
     // Before the GPU starts. The note says that the adaptive clock is being
     // tried before the always-on processor or the GPU's firmware hears of it; a start
     // without a volume for the note does without, as until 27.3-0.0.2.
@@ -154,11 +161,11 @@ struct Device {
         surface6::Aoss aoss;
         const unsigned begin=ticks();
         if (use) {
-            why=aoss.send("{class: gpu, res: acd, val: 1}");
+            why=tellAlways(aoss,"{class: gpu, res: acd, val: 1}");
             if (why) {use=false;ladder.plain();save(ladder,NoAnswer);}
         }
-        journal.line("M7 acd use=%u why=%u reached=%u steps=%u waited=%u read=%u us=%u\n",unsigned(use),why,
-            unsigned(aoss.reached)&15,aoss.steps,waited*100,unsigned(err),ticks()-begin);
+        journal.line("M7 acd use=%u why=%u reached=%u steps=%u waited=%u read=%u us=%u turns=%u\n",unsigned(use),why,
+            unsigned(aoss.reached)&15,aoss.steps,waited*100,unsigned(err),ticks()-begin,unsigned(others()!=nullptr));
         journal.flush();
         return guarded=use;
     }
@@ -297,7 +304,7 @@ struct Device {
         if (guarded && *acd!=AcdOn) {
             guarded=false;ladder.plain();save(ladder,NoAnswer);
             surface6::Aoss aoss;
-            (void)aoss.send("{class: gpu, res: acd, val: 0}");
+            (void)tellAlways(aoss,"{class: gpu, res: acd, val: 0}");
         }
         ladder.limit(*levels);
     }

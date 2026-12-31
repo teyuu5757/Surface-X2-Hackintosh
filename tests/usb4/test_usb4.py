@@ -46,6 +46,27 @@ class Usb4(unittest.TestCase):
             done = subprocess.run([f"{work}/trial"], capture_output=True, text=True, timeout=60)
             self.assertEqual((done.returncode, done.stdout), (0, "usb4 trial: looks, 4 tries, 12 refusals, 14 failures\n"), done.stderr)
 
+    def test_link(self):
+        """A device at the other end, Thunderbolt 3 and USB4, both ways round: it says what it is, nothing is written that it does not have, and the
+        port is USB 3's again whatever happened."""
+        with tempfile.TemporaryDirectory() as work:
+            flags = ["-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+            for name in ("QcomSmem", "QcomGlink"):
+                subprocess.run(["clang", "-std=c11", *flags, "-c", str(UPSTREAM.parent / f"native-display/{name}.c"), "-o", f"{work}/{name}.o"], check=True)
+            subprocess.run(["clang++", "-std=c++17", *flags, "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", str(ROOT / "tests/usb4/link.cpp"), f"{work}/QcomSmem.o", f"{work}/QcomGlink.o",
+                            "-o", f"{work}/link"], check=True)
+            done = subprocess.run([f"{work}/link"], capture_output=True, text=True, timeout=120)
+            self.assertEqual((done.returncode, done.stdout), (0, "usb4 link: 76 devices, 64 failures, 48 refusals\n"), done.stderr)
+
+    def test_pcie(self):
+        """The root port of a tunnel and the disk behind it, in cases of several kinds: found by the numbers and windows alone, and nothing is touched once the
+        cable has gone."""
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=all", str(ROOT / "tests/usb4/pcie.cpp"), "-o", f"{work}/pcie"], check=True)
+            done = subprocess.run([f"{work}/pcie"], capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout), (0, "usb4 pcie: 16 disks, 142 failures\n"), done.stderr)
+
     def test_turn(self):
         """A plug that is turned over: USB 3 on the other pair of lanes."""
         with tempfile.TemporaryDirectory() as work:
@@ -64,12 +85,20 @@ class Usb4(unittest.TestCase):
             done = subprocess.run([f"{work}/plug"], capture_output=True, text=True, timeout=60)
             self.assertEqual((done.returncode, done.stdout), (0, "usb4 plug: two versions, two connectors, one dock, two silences, one unknown\n"), done.stderr)
 
-    def test_only_when_asked(self):
-        """The driver's start registers one switch that only root may write, and from the internal disk it follows the plugs. Whatever is tried has its word on
-        the disk first, and is not repeated after a stop."""
+    def test_by_itself(self):
+        """What the driver does without being asked: from the internal disk alone it follows the plugs and takes disks behind cables, each with a word on the
+        disk before every step, and not again after a start that stopped in one. All else is for root."""
         text = code("drivers/usb4/SurfaceUSB4.cpp")
         start = text[text.index("bool start(IOService *provider) override"):text.index("void run()")]
-        self.assertEqual(re.findall(r"(\w+)\(", start[:start.index("static bool mayFollow()")].split("{", 1)[1]), ["start", "sysctl_register_oid", "follows", "begin"])
+        self.assertLess(start.index("sysctl_register_oid("), start.index("if (follows())"))
+        self.assertIn("if (cableWanted() && served.begin())", start)
+        self.assertIn("return v && follows();", text)
+        self.assertIn('return plugs && PE_parse_boot_argn("surface-disk-root", &disk, sizeof(disk)) && disk == 1;', text)
+        keep = text[text.index("void keep()"):text.index("static bool mayFollow()")]
+        order = [keep.index(w) for w in ("trial->talking", "!programmed(k)", "board->trail.may()", "keeper->begin()", "keeper->due(", "serveCable(", "board->trail.good()", "keeper->ended(")]
+        self.assertEqual(order, sorted(order))
+        # Not while the look at the plugs has its own step on the disk (27.3-0.9.52 took that for a start that had stopped).
+        self.assertLess(keep.index("!__atomic_load_n(&working, __ATOMIC_ACQUIRE)"), keep.index("!programmed(k)"))
         may = start[start.index("static bool mayFollow()"):]
         order = [may.index(w) for w in ("Trail::wait()", "uptimeMs() < early", "trail.may()", "trail.step(")]
         self.assertEqual(order, sorted(order))
@@ -77,17 +106,32 @@ class Usb4(unittest.TestCase):
         order = [run.index(w) for w in ("!mayFollow()", "once(wanted)", "Trail{plugNote}.good()", "plugged_.poll()")]
         self.assertEqual(order, sorted(order))
         self.assertIn("wanted = Follow;", start)
-        self.assertIn('return plugs && PE_parse_boot_argn("surface-disk-root", &disk, sizeof(disk)) && disk == 1;', text)
         self.assertNotIn("CTLFLAG_ANYBODY", text)
         once = text[text.index("const char *once("):text.index("int usb4Switch(")]
-        order = [once.rindex(w) for w in ("trail.may()", "DataFile::whole(", "trial->attempt(", "trail.good()")]
+        order = [once.rindex(w) for w in ("trail.may()", "programmed(k)", "trial->attempt(", "trail.good()")]
+        self.assertEqual(order, sorted(order))
+        # What root asks for only reads. The system's own disk is looked at twice before the system has it.
+        self.assertEqual(re.findall(r"withReader\(port, ([^,]+),", text), ["false", "__atomic_load_n(&writing"])
+        serve = text[text.index("Keeper::Outcome serveCable("):text.index("const char *once(")]
+        self.assertLess(serve.index("__atomic_store_n(&renew, 0u"), serve.index("&writing"))
+        order = [serve.index(w) for w in ("256, true, false)", "256, true, true)", "served.run(")]
         self.assertEqual(order, sorted(order))
         trial = code("drivers/usb4/Usb4Trial.h")
         begin = trial[trial.index("bool attempt("):trial.index("private:")]
-        order = [begin.index(w) for w in ("plugged(i)", "number(false)", "b.memory(", "r.start(", "ask(i)", "r.stop()")]
+        self.assertLess(begin.index("plugged(i)"), begin.index("runs(i,"))
+        runs = trial[trial.index("bool runs("):]
+        order = [runs.index(w) for w in ("number(false)", "b.memory(", "take(i)", "r.start(", "converse(i, work)", "r.stop()", "leave(i)")]
         self.assertEqual(order, sorted(order))
         self.assertEqual(re.findall(r"serial", trial), ["serial"] * 3)          # taken, looked at, given to the start: never said
         self.assertNotIn("IOInterrupt", text + trial)
+
+    def test_serve(self):
+        """The disk behind a cable as the system has it: several threads, and a cable that goes at any moment. And what is tried again, and when no more."""
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=all", str(ROOT / "tests/usb4/serve.cpp"), "-o", f"{work}/serve"], check=True)
+            done = subprocess.run([f"{work}/serve"], capture_output=True, text=True, timeout=120)
+            self.assertEqual((done.returncode, done.stdout), (0, "usb4 serve: 24 plugs, every request answered once, and what does not work is left alone until it is pulled\n"), done.stderr)
 
     def test_same_places(self):
         """The windows of the hardware layer are those of the table."""
@@ -104,7 +148,7 @@ class Usb4(unittest.TestCase):
         for f in (ROOT / "drivers/usb4").glob("*.h"):
             self.assertIn(f.name, build)
         self.assertIn('"SurfaceUSB4": "drivers/usb4/SurfaceUSB4.cpp"', build)
-        used = set(re.findall(r'native-usb4/(\w+\.h)"', "".join((ROOT / "drivers/usb4" / n).read_text() for n in ("Usb4Router.h", "Usb4Trial.h"))))
+        used = set(re.findall(r'native-usb4/(\w+\.h)"', "".join((ROOT / "drivers/usb4" / n).read_text() for n in ("Usb4Router.h", "Usb4Trial.h", "Usb4Link.h"))))
         while True:
             more = used | {n for f in used for n in re.findall(r'#include "(X1EUsb4\w+\.h)"', (UPSTREAM / f).read_text())}
             if more == used:
@@ -115,7 +159,7 @@ class Usb4(unittest.TestCase):
 
     def test_two_ports(self):
         """No connector leads to the third router: nothing knows its places (UBF0.PRT2, URS2, gcc_usb4_2_*)."""
-        text = "".join(code(f"drivers/usb4/{f}") for f in ("Usb4Ports.h", "Usb4Phy.h", "Usb4Router.h", "Usb4Trial.h", "SurfaceUSB4.cpp"))
+        text = "".join(code(f"drivers/usb4/{f}") for f in ("Usb4Ports.h", "Usb4Phy.h", "Usb4Router.h", "Usb4Link.h", "Usb4Trial.h", "SurfaceUSB4.cpp"))
         for word in ("0x15700000", "0x1573f000", "0x088e1000", "0x0a000000", "0xe0004", "0xe0008", "0x600c4", "0xbe000"):
             self.assertNotIn(word, text)
 

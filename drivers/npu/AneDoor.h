@@ -5,7 +5,7 @@
 // Upstream's (Guoguang, eb4b443, X1ECdspService.cpp: H11ANEIn, ANEDriver, their clients, handleAneDequeue, handleAneComplete, handleSurfaceRW;
 // BSD-2-Clause-Patent). Not as there:
 // - The service has a door of its own, X1EAneTunnel, which is there before the NPU is, so that models are calculated by the processor meanwhile:
-//   a program asks only once whether there is a neural engine, and the NPU comes 90 seconds after the system.
+//   a program asks only once whether there is a neural engine, and the NPU may come later, or not at all.
 // - Through it the service also reads and writes the pictures of the requests it is working on, without the NPU.
 //
 // Whoever includes it has included IOKit, NpuBoard.h and the types Surfaces and Events (AneBoard.h) before; the test (tests/npu/engine.cpp) has

@@ -97,12 +97,19 @@ class Npu(unittest.TestCase):
         self.assertEqual(places(made, " 8: { \tcall 0x40 <g> }", " c: { \tvmem(r29+#0x1) = v1 }"), [])
 
     def test_order(self):
-        """Not before the system has settled, and not after a start that broke off."""
+        """Not after a start that broke off; and one that ends in good order is none of those."""
         text = code("drivers/npu/SurfaceNpu.cpp")
         begin = text[text.index("int SurfaceNpu::begin()"):text.index("void SurfaceNpu::refused(")]
-        order = [begin.index(w) for w in ("b.open(", "Trail::wait()", "image[0].open(", "uptimeMs() < after", ".may()", "Begin::run(", "p->can.ask(")]
+        order = [begin.index(w) for w in ("b.open(", "Trail::wait()", "image[0].open(", "&closing", ".may()", "&begun, true", "Begin::run(", "p->can.ask(")]
         self.assertEqual(order, sorted(order))
-        self.assertIn("after = 90000", text)
+        # Its note goes after a minute, or when the service says that the system ends (while there is a disk), whichever comes first, and does not come back.
+        good = text[text.index("void SurfaceNpu::good()"):text.index("void SurfaceNpu::settle()")]
+        order = [good.index(w) for w in ("exchange_n(&noted, true", "&begun", "{npuNote}.good()", "&offered", "{aneNote}.good()")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("if (!__atomic_load_n(&static_cast<SurfaceNpu *>(self)->noted, __ATOMIC_ACQUIRE)) surface8::Trail{npuNote}.step(what);", text)
+        self.assertIn("if (now >= next) {\n            good();", text)
+        self.assertIn("uint64_t next = from + proven;", text)
+        self.assertIn("d && req->newptr) d->good();", text)
         # One with an open link is never stopped (AdspStart.h).
         run = text[text.index("void SurfaceNpu::run()"):text.index("IOReturn SurfaceNpu::ending(")]
         self.assertEqual(text.count("dsp.stop()"), 1)
@@ -128,11 +135,11 @@ class Npu(unittest.TestCase):
         self.assertNotIn("powerVote", code("drivers/gpu/GpuProtocol.h"))
 
     def test_engine_order(self):
-        """The neural engine is shown before the 90 seconds, only with the owner's sign, after the service's door, and can be hidden."""
+        """The neural engine is shown before the NPU starts, only with the owner's sign, after the service's door, and can be hidden."""
         text = code("drivers/npu/SurfaceNpu.cpp")
         begin = text[text.index("int SurfaceNpu::begin()"):text.index("void SurfaceNpu::refused(")]
         self.assertLess(begin.index("Trail::wait()"), begin.index("if (!offer()) hide();"))
-        self.assertLess(begin.index("offer()"), begin.index("uptimeMs() < after"))
+        self.assertLess(begin.index("offer()"), begin.index("Begin::run("))
         offer = text[text.index("bool SurfaceNpu::offer()"):text.index("int SurfaceNpu::begin()")]
         order = [offer.index(w) for w in ('"surface-ane"', "there.open(engine)", "show<X1EAneTunnel>", "show<ANEDriver>", "show<H11ANEIn>")]
         self.assertEqual(order, sorted(order))
@@ -261,6 +268,20 @@ esac
 
 
 class Rest(unittest.TestCase):
+    def test_the_service_ends(self):
+        """27.3-0.9.54: told to end, it does, also while it waits for an NPU that is not there yet, and tells the driver."""
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "cdsp-npu"
+            shutil.copytree(ROOT / "third_party/snapdragon-hackintosh/cdsp-npu", folder)
+            for patch in sorted((ROOT / "drivers/npu/user/patches").glob("*.patch")):
+                subprocess.run(["patch", "-s", "-F", "0", "-d", folder, "-p1", "-i", patch], check=True)
+            service = (folder / "npud/x1e_npud.c").read_text()
+        main = service[service.index("int main(void) {"):]
+        order = [main.index(w) for w in ("sigaction(SIGTERM", "while (!g_stop && !(there = ", "if (!there) {\n        tell_driver();\n        return 0;", "while (!g_stop) {", "if (g_stop) tell_driver();", "close(lsock);\n    dsp_job_t sd_job;")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn('sysctlbyname("debug.surface_npu_end"', service)
+        self.assertIn("surface_npu_end, CTLTYPE_INT | CTLFLAG_WR", code("drivers/npu/SurfaceNpu.cpp"))
+
     def test_the_service_lets_the_npu_go(self):
         """27.3-0.9.38: with nothing to do the module gives back what it wished for, and that comes before our own vote is withdrawn."""
         patches = sorted((ROOT / "drivers/npu/user/patches").glob("*.patch"))

@@ -14,7 +14,7 @@ namespace surface6 {
 // The disk goes first, for the system may one day start from it, and the card's firmware is read from a disk. EXPECTED says that it is
 // still to come. The card waits for that, but only for a while.
 struct SmmuTurn {
-    enum Who : unsigned { Disk, Card, Count };
+    enum Who : unsigned { Disk, Card, Tunnel, Count };      // TUNNEL: a disk behind USB4 (drivers/usb4), later than both
     static constexpr unsigned known = 1u << 31;
     unsigned held;
     unsigned expected;
@@ -50,6 +50,7 @@ struct Shared {
     unsigned air;
     // 27.3-0.9.40. The display is out (SurfaceDisplay.cpp), and how many fingers have been lifted from it (TouchDriver.h). SurfaceButtons.cpp looks.
     unsigned dark, taps;
+    unsigned always;            // 27.3-0.9.54: one driver at a time writes to the always-on processor (Aoss.h)
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
     static void store(unsigned &v, unsigned to) { __atomic_store_n(&v, to, __ATOMIC_RELEASE); }
