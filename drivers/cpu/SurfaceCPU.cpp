@@ -88,6 +88,8 @@ private:
     void record(unsigned n);
     void moved(unsigned n);
     void moves();
+    static uint64_t identity(unsigned n);
+    void features();
     void tell(unsigned state, unsigned why);
     void domain(unsigned n);
     surface6::PlatformClient log{};
@@ -152,10 +154,38 @@ void SurfaceCPU::measure(void *p)
     __atomic_store_n(&w.done, 1u, __ATOMIC_RELEASE);
 }
 
+// What the processor says about itself. Every one of these encodings is allocated, and reads as nought where there is no such feature.
+uint64_t SurfaceCPU::identity(unsigned n)
+{
+    uint64_t v = 0;
+    switch (n) {
+    case 0: __asm__ volatile("mrs %0, midr_el1" : "=r"(v)); break;
+    case 1: __asm__ volatile("mrs %0, S3_0_C0_C4_0" : "=r"(v)); break;     // ID_AA64PFR0_EL1
+    case 2: __asm__ volatile("mrs %0, S3_0_C0_C4_1" : "=r"(v)); break;     // ID_AA64PFR1_EL1: bits 27:24 for matrices
+    case 3: __asm__ volatile("mrs %0, S3_0_C0_C4_4" : "=r"(v)); break;     // ID_AA64ZFR0_EL1
+    case 4: __asm__ volatile("mrs %0, S3_0_C0_C4_5" : "=r"(v)); break;     // ID_AA64SMFR0_EL1
+    case 5: __asm__ volatile("mrs %0, S3_0_C0_C6_0" : "=r"(v)); break;     // ID_AA64ISAR0_EL1
+    case 6: __asm__ volatile("mrs %0, S3_0_C0_C6_1" : "=r"(v)); break;     // ID_AA64ISAR1_EL1
+    case 7: __asm__ volatile("mrs %0, S3_0_C0_C6_2" : "=r"(v)); break;     // ID_AA64ISAR2_EL1
+    case 8: __asm__ volatile("mrs %0, S3_0_C0_C7_0" : "=r"(v)); break;     // ID_AA64MMFR0_EL1
+    case 9: __asm__ volatile("mrs %0, S3_0_C0_C7_1" : "=r"(v)); break;     // ID_AA64MMFR1_EL1
+    case 10: __asm__ volatile("mrs %0, S3_0_C0_C7_2" : "=r"(v)); break;    // ID_AA64MMFR2_EL1
+    }
+    return v;
+}
+
 bool SurfaceCPU::mark(const char *name)
 {
     ++step;
     return !surface6::DataNote::write(note, name);
+}
+
+void SurfaceCPU::features()
+{
+    unsigned long long v[11];
+    for (unsigned n = 0; n < 11; ++n) v[n] = identity(n);
+    log.line("Surface M61 cpufeatures midr=%llx pfr0=%llx pfr1=%llx zfr0=%llx smfr0=%llx isar0=%llx isar1=%llx isar2=%llx mmfr0=%llx mmfr1=%llx mmfr2=%llx\n",
+             v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10]);
 }
 
 void SurfaceCPU::tell(unsigned state, unsigned why)
@@ -506,6 +536,7 @@ void SurfaceCPU::run()
         if (waited == 600) return tell(NoVolume, 0);
         IOSleep(100);
     }
+    features();
     char word[surface6::DataNote::size + 1];
     const int err = surface6::DataNote::read(note, word);
     known = !err && !strncmp(word, "ok", 2);

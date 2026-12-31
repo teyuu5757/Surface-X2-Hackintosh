@@ -24,6 +24,9 @@
 // 27.3-0.8.1: FREE (Dataset Management, "TRIM"): what the file system has given back, so that the disk need not keep it.
 // 27.3-0.9.49: VISIT, for a disk at the other end of a Thunderbolt cable (drivers/usb4). It is somebody's whole disk, with any table or none, and is
 // written only if the caller says so. GONE, when its cable was pulled. Disks of more than 2 TiB, and those that take less than 128 KiB at once.
+// 27.3-0.10.15: LEND. This disk has no memory of its own. What it needs to know of where things are it reads from its flash, unless the machine lends it some
+// memory (Host Memory Buffer); Windows does, and upstream does for disks behind a cable (X1EUsb4NvmeBlock.h, setHmb). It gets what it wishes for, once, and
+// keeps it until the machine restarts.
 // Written from the NVMe Base Specification, UEFI's description of the GPT, Arm IHI 0070 (SMMUv3) and glymur.dtsi.
 #pragma once
 #include <stdint.h>
@@ -70,7 +73,7 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
         Stuck, Failed, Silent, Mixed, Refused, Sectors, NoTable, BadTable, Reasons
     };
     enum Command : unsigned { CreateSubmission = 1, CreateCompletion = 5, Identify = 6, SetFeatures = 9 };
-    static constexpr unsigned restByItself = 0x0c;              // the one feature that is ever set
+    static constexpr unsigned restByItself = 0x0c, lentMemory = 0x0d;       // the two features that are ever set
     enum Data : unsigned { Flush = 0, Write = 1, Read = 2, Free = 9 };
     enum Own : unsigned { Ours, NoneOfOurs, Incomplete, Overlaps, Shape };
     // By queue: 0 is the administrator's, 1 for data. The same number is another command on the other queue.
@@ -88,6 +91,8 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     static constexpr bool fits(unsigned big, unsigned small) { return big && big + small <= lanes && big * bigList + small * smallList <= page; }
     static constexpr unsigned bytes = bytesFor(12, 30);
     static_assert(fits(12, 30) && bytes <= 512 * page && lanes < entries, "one table of the last level, and a queue that is never full");
+    static constexpr unsigned lentListAt = listAt + page - 64, mostLent = 32768;        // behind the lanes' lists; pages, 128 MiB as with Linux
+    static_assert(12 * bigList + 30 * smallList <= page - 64, "room for one more line");
     static constexpr unsigned most = 128, kept = 16;
     // What goes with FREE: up to 256 places, 16 bytes each: attributes (none), how many sectors, the first one.
     static constexpr unsigned ranges = page / 16, deallocate = 4;
@@ -118,6 +123,8 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     struct State { unsigned enter, leave; bool rest; } state[8]{};
     unsigned states = 0;
     bool byItself = false;
+    unsigned wishes = 0, least = 0, piece = 0, lent = 0;       // pages of 4 KiB that it would like to have, needs, and in one piece; and that it was given
+    bool borrows = false;                       // it uses them
     Part part[kept]{};
 
     NvmeStream<IO> stream{io};
@@ -184,6 +191,35 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
         }
         io.sync(4 * page, page);
         return ask(0, SetFeatures, 0, 4 * page, restByItself, on);
+    }
+    // Once, when nothing is under way. IO.lend(bytes): the address of so much memory in one piece at a multiple of 2 MiB and within one GiB, that nobody
+    // else has nor will have, out of the processor's cache; or 0. Not Fine: it goes on without, as before.
+    unsigned lend()
+    {
+        if (!ready()) return failure();
+        if (under || lent || visitor) return Refused;
+        if (!wishes || least > mostLent) return Nothing;
+        constexpr unsigned step = NvmeStream<IO>::block / page;
+        unsigned n = wishes < mostLent ? wishes : mostLent;
+        uint64_t from = 0;
+        for (n = (n + step - 1) / step * step; n && n >= least && n >= piece; n = n / 2 / step * step) if ((from = io.lend(n * page))) break;
+        if (!from) return NoMemory;
+        if (Map::fenced && !stream.lend(from, uint64_t(n) * page)) return Table;
+        lent = n < wishes ? n : wishes;
+        // One line: where it begins, and how many pages. It stays as it is as long as the disk has the memory.
+        const uint32_t w[4] = {uint32_t(from), uint32_t(from >> 32), lent, 0};
+        __builtin_memcpy(at(lentListAt), w, 16);
+        io.sync(lentListAt, 16);
+        return borrow(true);
+    }
+    // Whether it uses what it was lent.
+    unsigned borrow(bool on)
+    {
+        if (!ready()) return failure();
+        if (under || !lent) return Refused;
+        const unsigned rc = ask(0, SetFeatures, 0, 4 * page, lentMemory, on, on ? lent : 0);
+        if (!rc) borrows = on;
+        return rc;
     }
     unsigned under = 0;                         // commands under way
     unsigned laneCount() const { return io.big + io.small; }       // lanes there are
@@ -499,7 +535,8 @@ private:
     unsigned send(unsigned q, unsigned what, unsigned space, unsigned to, unsigned a, unsigned b, unsigned c, unsigned n, unsigned &number)
     {
         if (!allowed(q, what, own.count && (!visitor || whole)) || to >= extent() || to % page || !n) return Refused;
-        if (!q && what == SetFeatures && (a != restByItself || b > 1 || c || n != 1)) return Refused;
+        const bool lends = !q && what == SetFeatures && a == lentMemory && lent;
+        if (!q && what == SetFeatures && ((a != restByItself && !lends) || b > 1 || c != (lends && b ? lent : 0) || n != 1)) return Refused;
         // Several pages are one lane, from its first page on, and no more than it has.
         unsigned mine = 0;
         while (n > 1 && mine < laneCount() && dataOf(mine) != to) ++mine;
@@ -518,9 +555,10 @@ private:
         number = id++ & 0xffff;
         // The second page, or the list of all but the first.
         const uint64_t more = n < 2 ? 0 : n == 2 ? where + page : io.bufferAt + listOf(mine);
-        const bool bare = q && what == Flush;       // it has no data
+        const bool bare = lends || (q && what == Flush);        // it has no data
+        const uint64_t list = lends && b ? io.bufferAt + lentListAt : 0;
         const uint32_t entry[16] = {what | number << 16, space, 0, 0, 0, 0, bare ? 0 : uint32_t(where), bare ? 0 : uint32_t(where >> 32),
-                                    uint32_t(more), uint32_t(more >> 32), a, b, c, 0, 0, 0};
+                                    uint32_t(more), uint32_t(more >> 32), a, b, c, uint32_t(list), uint32_t(list >> 32), list ? 1u : 0};
         auto *slot = reinterpret_cast<uint32_t *>(at(line.submit + 64 * line.tail));
         for (unsigned i = 0; i < 16; ++i) slot[i] = entry[i];
         io.sync(line.submit + 64 * line.tail, 64);
@@ -611,6 +649,9 @@ private:
         frees = p[520] >> 2 & 1;
         byItself = p[265] & 1;
         if (p[77] && p[77] < 5) atOnce = page << p[77];     // MDTS, in pages of 4 KiB (the disk's smallest, or REGISTERS had refused it)
+        wishes = word(p + 272);
+        least = word(p + 276);
+        piece = word(p + 332);
         states = p[263] < 8 ? p[263] + 1u : 0;              // more than anybody has; then it is left alone
         for (unsigned i = 0; i < states; ++i) state[i] = {word(p + 2052 + 32 * i), word(p + 2056 + 32 * i), (p[2051 + 32 * i] >> 1 & 1) != 0};
         if (!io.step(place = 8)) return Trail;

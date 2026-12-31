@@ -15,12 +15,12 @@
 #include "../wifi/WifiSmmu.h"
 
 namespace surface6 {
-// IO, beside what NvmeDisk.h asks for: tables (32 KiB for the SMMU alone, at the address TABLESAT, a multiple of 16 KiB), clean(p, n),
+// IO, beside what NvmeDisk.h asks for: tables (BYTES for the SMMU alone, at the address TABLESAT, a multiple of 16 KiB), clean(p, n),
 // quiet() (the disk may not and does not reach the memory), command(at, n) (memory of the firmware's that may be written, or null),
 // ours(at) (the Wi-Fi card's branch of the table, if it has one already).
 template<class IO> struct NvmeStream {
     enum Why : unsigned { Fine, Registers, Layout, Unreadable, Entry, Alignment, Tag, Closed, Command, Readback };
-    static constexpr unsigned page = 4096, leaf = 16384, bytes = 32768, rootAt = 16384, middleAt = 24576, lastAt = 28672;
+    static constexpr unsigned page = 4096, leaf = 16384, bytes = 36864, rootAt = 16384, middleAt = 24576, lastAt = 28672, moreAt = 32768, block = 2u << 20;
     static constexpr uint64_t normal = 0x00400000000007fcULL;       // not to be executed, accessed, shared, read and write, normal memory
     static constexpr uint64_t held = 1ULL << 57;                    // S2S
     // The Wi-Fi driver takes the highest free number of 0xffdf to 0xfffe.
@@ -35,6 +35,24 @@ template<class IO> struct NvmeStream {
     unsigned why = 0, kind = 0, tag = 0, branches = 0;
 
     unsigned set(unsigned who, unsigned pages) { return why = change(who, pages); }
+    // 27.3-0.10.15. Memory that the disk may reach as well, for itself alone (LEND of NvmeDisk.h), in pieces of 2 MiB and within one GiB, for which there is one
+    // more table. Only after SET, and only where there was nothing until now: the SMMU does not keep a place that led nowhere, so it has nothing to forget.
+    bool lend(uint64_t at, uint64_t size)
+    {
+        auto *t = static_cast<volatile uint64_t *>(io.tables);
+        const uint64_t last = at + size - 1;
+        if (why || !tag || !size || at % block || size % block || last >> 40 || at >> 30 != last >> 30) return false;
+        const bool same = at >> 30 == io.bufferAt >> 30;
+        const unsigned middle = (same ? middleAt : moreAt) / 8, n = unsigned(size / block);
+        volatile uint64_t *root = t + rootAt / 8 + (at >> 30), *place = t + middle + (at >> 21 & 511);
+        if (!same && *root) return false;
+        for (unsigned i = 0; i < n; ++i) if (place[i]) return false;
+        for (unsigned i = 0; i < n; ++i) place[i] = (at + uint64_t(i) * block) | normal | 1;
+        io.clean(t + middle, page);
+        if (!same) { *root = (io.tablesAt + moreAt) | 3; io.clean(root, 8); }
+        for (unsigned i = 0; i < n; ++i) if (place[i] != ((at + uint64_t(i) * block) | normal | 1)) return false;
+        return *root == ((io.tablesAt + middle * 8) | 3);
+    }
     // What the SMMU will find for AT, by the tables as they are in the memory: the output, or 0.
     uint64_t walk(uint64_t at) const
     {

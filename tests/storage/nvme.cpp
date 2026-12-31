@@ -229,6 +229,46 @@ int main()
         r.close();
         m.after(r.holds, 7);
     }
+    {
+        // Memory for the disk itself: as much as it wishes for, once; it is taken back and given again when it is asked for.
+        Machine m;
+        m.wishes = 16384; m.least = 4096; m.piece = 512;
+        Reader r(m);
+        assert(!r.run(Machine::found()) && r.wishes == 16384 && r.least == 4096 && !m.lendings && r.borrow(true) == R::Refused);
+        assert(r.ask(0, R::SetFeatures, 0, 4 * 4096, 0x0d, 1, 16384) == R::Refused && !m.lendings);      // there is none yet
+        assert(!r.lend() && r.lent == 16384 && r.borrows && m.borrowed == 16384 && m.lendings == 1 && r.lend() == R::Refused);
+        assert(r.ask(0, R::SetFeatures, 0, 4 * 4096, 0x0d, 1, 16383) == R::Refused && r.ask(0, R::SetFeatures, 0, 4 * 4096, 0x0d, 0, 1) == R::Refused && m.lendings == 1);
+        assert(!r.read(4096, 1) && !r.borrow(false) && !r.borrows && !m.borrowed && !r.read(4096, 1) && !r.borrow(true) && m.borrowed == 16384 && m.lendings == 3);
+        assert(!r.rest(true) && m.restOn && !r.read(4096, 1));
+        m.lazy = true;
+        assert(!r.begin(0, R::Read, 4096, 1) && r.borrow(false) == R::Refused);
+        unsigned i, rc;
+        while (!r.next(i, rc)) { m.end(0); }
+        r.close();
+        m.after(r.holds, 7);
+    }
+    for (int kind = 0; kind < 10; ++kind) {
+        // No wish; an odd one; more than anybody gives; less memory than it wishes for, and less than it needs; in the GiB of the buffer; memory at a wrong
+        // place, over the end of a GiB and over the buffer; and a disk that says no.
+        Machine m;
+        m.wishes = kind == 0 ? 0 : kind == 1 ? 1000 : kind == 2 ? 100000 : 16384;
+        m.least = kind == 4 ? 8000 : 2000 * (kind != 1);
+        if (kind == 3 || kind == 4) m.lentRoom = 16 << 20;
+        if (kind == 5) m.lentAt = 0x220000000ULL;
+        if (kind == 6) m.lentAt += 4096;
+        if (kind == 7) m.lentAt = 0x2be000000ULL;
+        if (kind == 8) m.lentAt = m.bufferAt & ~0x1fffffULL;
+        Reader r(m);
+        assert(!r.run(Machine::found()));
+        if (kind == 9) m.refuse = unsigned(m.commands.size()) + 1;
+        const unsigned want[] = {R::Nothing, R::Fine, R::Fine, R::Fine, R::NoMemory, R::Fine, R::Table, R::Table, R::Table, R::Failed};
+        const unsigned got[] = {0, 1000, 32768, 4096, 0, 16384, 0, 0, 0, 16384};
+        const unsigned rc = r.lend();
+        assert(rc == want[kind] && r.lent == got[kind] && m.borrowed == (kind == 9 ? 0 : got[kind]) && r.borrows == !rc && !r.why);
+        for (unsigned i = 0; i < 100; ++i) assert(!r.read(4096 + i, 1));
+        r.close();
+        m.after(r.holds, 7);
+    }
     for (int kind = 0; kind < 4; ++kind) {
         // A disk that cannot, one whose rest costs too much, one with a deep rest only, and one with more states than there may be.
         Machine m;

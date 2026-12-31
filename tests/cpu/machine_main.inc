@@ -1,3 +1,4 @@
+uint64_t SurfaceCPU::identity(unsigned n) { return n; }
 void SurfaceCPU::measure(void *p)
 {
     auto &w = *static_cast<Work *>(p);
@@ -37,7 +38,7 @@ int main(int argc, char **)
     // The first start: three words on the disk, the clocks measured before the power processor is asked, then governed.
     run(M::Good, nullptr, 100, [] {
         assert(hw.trail == "ask set fast ok " && SAYS("cpu state=6 step=3 why=0") && SAYS("cpuruns first=1 second=1 nofast=0 why=0") && !SAYS("state=5"));
-        assert(hw.lines[1].find("cpuclock round=1") != std::string::npos && hw.lines[1].find("c0=30") != std::string::npos);
+        assert(hw.lines[2].find("cpuclock round=1") != std::string::npos && hw.lines[2].find("c0=30") != std::string::npos);
         assert(SAYS("cpulimits n=0 highest=0 lowest=0 start=16") && SAYS("cpulimits n=1 highest=0 lowest=0 start=13") && SAYS("cpudomain n=0 why=0 offers=3925868544 sustained=3417600 top=18 count=19 left=0"));
         assert(SAYS("cpudomain n=1 why=0 offers=3925868544 sustained=4032000 top=17 count=18 left=0"));
         assert(SAYS("cputrial n=1 place=17 want=4032 back=13 slow=40") && !hw.raises);

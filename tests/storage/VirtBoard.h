@@ -94,6 +94,7 @@ struct DiskBoard {
     static void pause(unsigned us) { us < 1000 ? IODelay(us) : IOSleep(us / 1000); }
     static uint64_t now() { return surface6::uptimeUs(); }
     static void spin() { IODelay(3); }      // the emulated processors share those of the Mac
+    uint64_t lend(unsigned) { return 0; }       // the emulator's disk does not wish for any
     void allocate()
     {
         memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous),

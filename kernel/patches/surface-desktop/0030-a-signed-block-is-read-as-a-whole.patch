@@ -1,0 +1,49 @@
+SPDX-License-Identifier: APSL-2.0
+
+vm_object, decmpfs: a signed block is read as a whole
+
+0029 compares a compressed file with its signature when a block of 16 KB comes into memory. What is read at a page fault began and ended at any page of
+4 KB, so a third of the blocks came in parts and were read and unpacked a second time (43446 of 130954 in the first two minutes, measured with
+27.3-0.10.13). Now the range that is read grows to whole blocks if the file is signed. On a Mac a page is as large as a block.
+
+A compressed file that somebody opens for writing is unpacked and written back as an ordinary one, and its pages come in by another way from then on. So
+all of its blocks are compared while it is unpacked. Before, a program of it that was started once more could have been refused.
+
+--- a/bsd/kern/decmpfs.c
++++ b/bsd/kern/decmpfs.c
+@@ -2200,6 +2200,8 @@
+ 			/* we're done reading data */
+ 			break;
+ 		}
++		/* its pages will not come through here any more */
++		DECMPFS_CHECK_SIGNATURE(vp, cp, hdr, offset, data, bytes_read);
+ 
+ 		uio_reset(uio_w, offset, UIO_SYSSPACE, UIO_WRITE);
+ 		err = uio_addiov(uio_w, CAST_USER_ADDR_T(data), (user_size_t)bytes_read);
+--- a/osfmk/vm/vm_object.c	2027-01-01 04:43:22
++++ b/osfmk/vm/vm_object.c	2027-01-01 09:42:45
+@@ -7272,8 +7272,24 @@
+ 				 */
+ 				break;
+ 			}
++			*length += PAGE_SIZE;
++		}
++	}
++	/*
++	 * Surface: a file is signed in blocks of 16 KB, and pages are 4 KB here. A block of which only a part comes has to be read once more to be
++	 * compared (ubc_cs_native4k_fill): so all of it comes at once, as on a Mac, where that is one page.
++	 */
++	if (PAGE_SIZE < 16384 && object->code_signed && !object->internal && *length + 2 * 16384 <= max_length) {
++		const vm_object_offset_t first = *start & ~(vm_object_offset_t)16383;
++		const vm_object_offset_t last = MIN((*start + *length + 16383) & ~(vm_object_offset_t)16383, object_size);
++
++		while (*start > first && vm_page_lookup(object, *start - PAGE_SIZE_64) == VM_PAGE_NULL) {
++			*start -= PAGE_SIZE_64;
+ 			*length += PAGE_SIZE;
+ 		}
++		while (*start + *length < last && vm_page_lookup(object, *start + *length) == VM_PAGE_NULL) {
++			*length += PAGE_SIZE;
++		}
+ 	}
+ out:
+ 	if (*length > max_length) {

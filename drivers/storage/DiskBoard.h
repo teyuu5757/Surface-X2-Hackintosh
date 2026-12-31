@@ -34,7 +34,7 @@ struct Piece {
 struct DiskBoard {
     surface6::Window area[unsigned(surface6::DiskArea::Count)];
     surface6::ProbeMemory loader;
-    Piece disk, smmu;
+    Piece disk, smmu, lent;
     void *buffer = nullptr, *tables = nullptr;
     uint64_t bufferAt = 0, tablesAt = 0;
     unsigned big = 0, small = 0;        // how many lanes of each kind the buffer is for
@@ -129,6 +129,16 @@ struct DiskBoard {
         if (!disk.data || !smmu.data) return;
         buffer = disk.data; bufferAt = disk.at;
         tables = smmu.data; tablesAt = smmu.at;
+    }
+    // Memory for the disk itself (NvmeDisk.h, LEND). It is never given back. What the processor's cache holds of it has to leave before the disk writes there.
+    uint64_t lend(unsigned size)
+    {
+        uint64_t power = 0x200000;
+        while (power < size) power *= 2;            // so it lies within one GiB
+        lent.allocate(size, 0x000000ffffffffffULL & ~(power - 1));
+        if (!lent.data) { OSSafeReleaseNULL(lent.memory); return 0; }
+        clean(lent.data, size);
+        return lent.at;
     }
     // KEEP: the SMMU goes by these tables from now on, for as long as the system runs.
     void close(bool keep)

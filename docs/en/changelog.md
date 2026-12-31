@@ -8,6 +8,45 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.15 (2027-01-01)
+
+- **Random reads from the internal SSD are more than twice as fast.** This Samsung PM9C1b has no memory of its own. Before it can read anything it has to look up where that is, and it keeps that table in its flash, so every random read took a second look at the flash. NVMe lets such a disk borrow a little of the computer's memory for the table. Windows lends it some; we did not. Now it gets the 64 MB it wishes for at the start. Guoguang's upstream project does the same for disks on the Thunderbolt port.
+- **What the disk can reach in the memory is still limited.** The SMMU lets it into this one piece more, and nobody else uses that piece. If the disk refuses, it works as before.
+- A new switch, `debug.surface_disk_memory`: with 0 the disk does not use this memory, for comparisons. The journal has a new line, `disklent`.
+
+**Results**
+
+| Test | Before 27.3-0.10.14 | 27.3-0.10.15 |
+| --- | ---: | ---: |
+| Random reads of 4 KB, 1 program | 45 MB/s | **93 MB/s** |
+| Random reads of 4 KB, 16 programs | 370 MB/s | **987 MB/s** |
+| Random reads of 4 KB, 32 programs | 420 MB/s | **1200 MB/s** |
+| Random writes of 4 KB, 16 programs | 136 MB/s | **232 MB/s** |
+| Read in order, 4 programs | 6570 MB/s | **6950 MB/s** |
+| Read in order, 1 program | 5070 MB/s | **5440 MB/s** |
+| Written in order, 1 program | 3650 MB/s | **3990 MB/s** |
+
+- [measured] The table is the average of three runs of `diskspeed`. The left column was recorded earlier, and other things have changed since then, so not all of the difference comes from this version.
+- [measured] Within one start, with only the switch changed: a read of 4 KB takes 43 µs instead of 106, and 32 threads get 290 000 a second instead of 116 000.
+- [measured] 16 threads wrote 4 GB of numbered blocks in random order. After the cache was emptied all 816 000 of them were read back, and none was wrong. The check with 13 kinds of disk images passes.
+- [measured] The memory check, animation, video, sound and the NPU are fine, nothing crashed, and no system file failed its check.
+- [host] 65 groups of tests pass, with 11 new cases such as a disk that refuses, too little memory and a wrong address. The emulator's disk does not ask for memory, so this cannot be tried there.
+- Not tried: whether the disk goes on using this memory after the machine has slept.
+
+## 27.3-0.10.14 (2027-01-01)
+
+- **A signed block is always read as a whole.** 27.3-0.10.13 checks a block of 16 KB when it comes into memory, but what is read at a page fault could begin at any page. So about a third of the blocks were read and unpacked a second time. Now the range grows to whole blocks. Patch `0030`.
+- **A program that was unpacked still runs.** When something opens a compressed file for writing, the system turns it into an ordinary one. Now all of it is checked while it is unpacked. Before, such a program could have been refused when it was started again.
+- The journal has a new line, `cpufeatures`, with what the processor says about itself. It has the first version of the matrix extension SME, and SVE2. macOS uses neither of them here so far.
+
+**Results**
+
+- [measured] 262 blocks had to be read a second time instead of 43446.
+- [measured] The desktop is there 2.68 s after the kernel's start. It was 2.69 and 2.71 s with 27.3-0.10.13.
+- [measured] A compressed program that was opened for writing is unpacked and still runs completely. A changed program is still ended where it was changed.
+- [measured] The memory check, animation, video, sound and the NPU are fine, and nothing crashed.
+- [host] 65 groups of tests pass. [emulator] The complete macOS starts up to the login window.
+
 ## 27.3-0.10.13 (2027-01-01)
 
 - **Starting up is another 1.7 s faster: signatures are checked when something is used.** macOS signs its files in blocks of 16 KB, and this processor uses memory pages of 4 KB. So every signed file used to be read as a whole when its signature was added, compared, and a digest noted for every page. The system's shared libraries are 84 files with 7 GB. Every start waited until they had been read, and most of that was never used. Now a compressed file, as all of the system's are, is checked block by block at the moment a block comes into memory. A Mac does the same, page by page. Patch `0029`.

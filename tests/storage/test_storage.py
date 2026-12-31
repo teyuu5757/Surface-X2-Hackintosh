@@ -65,9 +65,10 @@ class Storage(unittest.TestCase):
         self.assertEqual(order, sorted(order))
         asked = re.findall(r"(?:ask|fetch)\((\d), (\w+),", text)
         self.assertEqual(sorted(set(asked)), [("0", "CreateCompletion"), ("0", "CreateSubmission"), ("0", "Identify"), ("0", "SetFeatures"), ("1", "Read")])
-        # Of the features only the disk's own rest, on or off; nothing that outlives the start.
-        self.assertIn("if (!q && what == SetFeatures && (a != restByItself || b > 1 || c || n != 1)) return Refused;", body)
-        self.assertIn("restByItself = 0x0c;", text)
+        # Of the features only the disk's own rest and the memory it was lent, on or off; nothing that outlives the start.
+        self.assertIn("const bool lends = !q && what == SetFeatures && a == lentMemory && lent;\n        "
+                      "if (!q && what == SetFeatures && ((a != restByItself && !lends) || b > 1 || c != (lends && b ? lent : 0) || n != 1)) return Refused;", body)
+        self.assertIn("restByItself = 0x0c, lentMemory = 0x0d;", text)
         self.assertEqual(re.findall(r"alone\((\w+), (?:lba|0)", text), ["Read", "Write", "Flush"])
         # What the system asks for goes through BEGIN of the reader, for one of these four.
         self.assertEqual(sorted(set(re.findall(r"Reader::(Read|Write|Flush|Free|Identify|Create\w+)", code(LANES)))), ["Flush", "Free", "Read", "Write"])

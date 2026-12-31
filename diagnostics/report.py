@@ -99,6 +99,7 @@ FIELDS = {
     "diskpart": "n type first sectors",
     "diskend": "why place answers answer slowest stopped holds ms at",
     "diskown": "why parts root",
+    "disklent": "wish least piece given on why answer us at",
     "disklink": "rests why",
     "diskrest": "on why answer alone kinds enter leave deepenter deepleave",
     "diskio": "reads kib writes wrote flushes errors refused again slowest lanes deepest handed why at frees freed kept",
@@ -119,6 +120,7 @@ FIELDS = {
     "memclock": "n cache memory sets fails",
     "unused": "there ran off stuck",
     "memswitch": "fits cache memory unit0 width0 unit1 width1",
+    "cpufeatures": "midr pfr0 pfr1 zfr0 smfr0 isar0 isar1 isar2 mmfr0 mmfr1 mmfr2",
     "cputime": "n cluster mean together now allowed decic low middle high most",
     "cpulevels": "n from a0 a1 a2 a3 a4 a5 a6 a7 k0 k1 k2 k3 k4 k5 k6 k7",
     "cpuplace": "timer p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11",
@@ -246,10 +248,10 @@ def decode(message):
     try:
         for key, item in zip(keys, items):
             name, value = item.split("=", 1)
-            wide = name == "states"             # two digits for each pin of a chip
+            wide = name == "states" or tag == "cpufeatures"    # two digits for each pin of a chip; whole registers
             if name != key or not re.fullmatch(r"-?[0-9a-fA-F]{1,%d}" % (36 if wide else 10), value):
                 return None
-            number = int(value, 16 if name in HEX else 10)
+            number = int(value, 16 if name in HEX or tag == "cpufeatures" else 10)
             if not (-(1 << 31) if name in ("ma", "decic") else 0) <= number <= (1 << 144 if wide else 0xffffffff):
                 return None
             row[name] = number

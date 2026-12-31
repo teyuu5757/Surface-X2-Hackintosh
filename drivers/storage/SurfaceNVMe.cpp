@@ -156,8 +156,9 @@ private:
     SurfaceNVMeDisk *disk;
     Request *spare, *unused;
     bool shown, closing, closed, root, told;
-    int links, rests;           // what was last asked of the link and of the disk (diskLink, diskRest)
+    int links, rests, lends;    // what was last asked of the link and of the disk (diskLink, diskRest, diskMemory)
     void rest();
+    void lend(bool first);
 };
 OSDefineMetaClassAndStructors(SurfaceNVMe, IOService)
 SurfaceNVMe *SurfaceNVMe::one;
@@ -166,7 +167,8 @@ SurfaceNVMe *SurfaceNVMe::one;
 //   debug.surface_disk_link   the link to it (NvmeDisk::linkRest): 1 always, 0 never
 //   debug.surface_disk_rest   the disk itself (NvmeDisk::rest): 1 on the battery, 2 always, 0 never. The first read after a pause takes 4 ms then, and up
 //                             to 30 after a long one, instead of half a millisecond; so not on the charger
-static int diskLink = 1, diskRest = 1;
+//   debug.surface_disk_memory whether the disk uses the memory that it was lent at the start (NvmeDisk::lend)
+static int diskLink = 1, diskRest = 1, diskMemory = 1;
 static int diskSwitch(struct sysctl_oid *, void *which, int most, struct sysctl_req *req)
 {
     int *const v = static_cast<int *>(which);
@@ -180,6 +182,15 @@ static int diskSwitch(struct sysctl_oid *, void *which, int most, struct sysctl_
 SYSCTL_DECL(_debug);
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_link, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &diskLink, 1, diskSwitch, "I", "Surface: the link to the internal disk rests");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_rest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &diskRest, 2, diskSwitch, "I", "Surface: the internal disk rests by itself");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_memory, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &diskMemory, 1, diskSwitch, "I", "Surface: the internal disk uses the memory it was lent");
+// The memory for the disk itself, once before the system has the disk; later whether it uses it.
+void SurfaceNVMe::lend(bool first)
+{
+    const uint64_t from = surface6::uptimeUs();
+    const unsigned rc = first ? reader.lend() : reader.borrow(lends);
+    platform.line("Surface M61 disklent wish=%u least=%u piece=%u given=%u on=%u why=%u answer=%u us=%u at=%u\n", reader.wishes, reader.least, reader.piece,
+                  reader.lent, unsigned(reader.borrows), rc, reader.answer, unsigned(surface6::uptimeUs() - from), surface6::uptimeMs());
+}
 // By the thread that has the disk, while nothing is under way. A disk or a link that has refused once is not asked again for the same.
 void SurfaceNVMe::rest()
 {
@@ -189,6 +200,7 @@ void SurfaceNVMe::rest()
         links = link;
         platform.line("Surface M61 disklink rests=%u why=%u\n", unsigned(link), reader.linkRest(link));
     }
+    if (const int memory = __atomic_load_n(&diskMemory, __ATOMIC_RELAXED); memory != lends && reader.lent) { lends = memory; lend(false); }
     using surface6::Shared;
     const Shared *shared = platform.shared();
     const bool battery = shared && Shared::read(shared->powerAt) && !Shared::read(shared->external);
@@ -264,6 +276,7 @@ bool SurfaceNVMe::start(IOService *provider)
     board.noted = !root;
     sysctl_register_oid(&sysctl__debug_surface_disk_link);
     sysctl_register_oid(&sysctl__debug_surface_disk_rest);
+    sysctl_register_oid(&sysctl__debug_surface_disk_memory);
     // The card's driver may already be on its way.
     if (platform.find(0)) expect();
     if (!surface6::launch<SurfaceNVMe, &SurfaceNVMe::run>(this)) { board.over(); return false; }
@@ -656,6 +669,8 @@ void SurfaceNVMe::run()
     // Only the ones with priority hear of the end (IOPMrootDomain::handlePlatformHaltRestart). Until 27.3-0.1.6 this was the other kind, and the
     // disk was never told.
     if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceNVMe::ending, this, nullptr);
+    lends = 1;
+    lend(true);
     if (root) listen();
     hire();
     shown = publish();

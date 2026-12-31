@@ -317,7 +317,10 @@ struct Machine {
         order.erase(order.begin() + k);
         const uint8_t *e = held.b;
         const auto word = [e](unsigned i) { return unsigned(take(e + 4 * i, 4)); };
-        assert(!e[1] && !word(2) && !word(3) && !word(4) && !word(5) && !word(13) && !word(14) && !word(15));
+        assert(!e[1] && !word(2) && !word(3) && !word(4) && !word(5));
+        const bool lending = !q && e[0] == 9 && word(10) == 0x0d;
+        assert(lending || (!word(13) && !word(14) && !word(15)));
+        if (lending) lentList = take(e + 52, 8), lentLines = word(15);
         const unsigned status = refuse && nth >= refuse && nth < refuse + refusals_ ? refuseWith : faults && q && dice() % faults == 0 ? 6 : 0;
         assert(q || !take(e + 32, 8));
         if (!status) run(q, e[0], word(1), take(e + 24, 8), take(e + 32, 8), word(10), word(11), word(12));
@@ -381,6 +384,7 @@ struct Machine {
                 op == 1 ? memcpy(there, here, 1u << shift) : memcpy(here, there, 1u << shift);
             }
         } else if (op == 9) {
+            if (a == 0x0d) return borrow(b, c, to, more, space);
             // Set Features: only the disk's own rest, with its table of 32 places.
             assert(a == 0x0c && b <= 1 && !c && !space && !more && restsAlone);
             const uint8_t *t = memory(to, 256);
@@ -400,6 +404,9 @@ struct Machine {
                 p[263] = uint8_t(restStates.size() - 1);
                 p[265] = restsAlone;
                 p[77] = uint8_t(mdts);
+                put(p + 272, wishes, 4);
+                put(p + 276, least, 4);
+                put(p + 332, piece, 4);
                 for (size_t i = 0; i < restStates.size() && i < 32; ++i) {
                     p[2048 + 32 * i + 3] = uint8_t(restStates[i][2] << 1);
                     put(p + 2052 + 32 * i, restStates[i][0], 4);
@@ -420,6 +427,25 @@ struct Machine {
         } else {
             assert(!"a command nobody may give");
         }
+    }
+    // Memory of the machine's for the disk itself. What it wishes for, needs, and in one piece, in pages; where the machine has some, and how much.
+    unsigned wishes = 0, least = 0, piece = 0, lentLines = 0, borrowed = 0, lendings = 0, asked = 0;
+    uint64_t lentAt = 0x280000000ULL, lentRoom = 1ULL << 40, lentList = 0;
+    uint64_t lend(unsigned size) { ++asked; assert(size && !(size & 0x1fffff)); return size <= lentRoom ? lentAt : 0; }
+    void borrow(unsigned on, unsigned pages, uint64_t to, uint64_t more, unsigned space)
+    {
+        assert(wishes && on <= 1 && !to && !more && !space);
+        ++lendings;
+        if (!on) { assert(!pages && !lentList && !lentLines); borrowed = 0; return; }
+        assert(!borrowed && pages >= least && pages <= wishes && lentLines == 1 && !(lentList & 15) && handed.count(lentList - bufferAt) == 0);
+        const uint8_t *line = memory(lentList, 16);
+        const uint64_t from = take(line, 8);
+        assert(from == lentAt && take(line + 8, 4) == pages && !take(line + 12, 4) && pages >= piece);
+        // All of it can be reached, and nothing beside it; and the buffer as before.
+        for (uint64_t p = from; p < from + pages * 4096ULL; p += 4096) assert(!refused(p));
+        const uint64_t end = from + (pages * 4096ULL + 0x1fffff) / 0x200000 * 0x200000;
+        assert(refused(from - 4096) && refused(end) && !refused(bufferAt) && refused(bufferAt + extent()) && refused(bufferAt - 4096));
+        borrowed = pages;
     }
     const volatile uint64_t *table(uint64_t at, unsigned size, unsigned slot)
     {

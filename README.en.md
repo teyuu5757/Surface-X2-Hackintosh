@@ -31,7 +31,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.10.13`, confirmed on the Surface |
+| **Current version** | `27.3-0.10.15`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -44,7 +44,7 @@ All measured on this Surface; how, and compared with what, is under [Performance
 | --- | --- |
 | Start | the desktop **2.7 s** after the kernel starts |
 | Dragging a window | **119.6 FPS** on average, **103 FPS** in the slowest 1% (120 Hz display) |
-| Internal SSD | reads **6.6 GB/s**, writes **5.6 GB/s** |
+| Internal SSD | reads **6.9 GB/s**, writes **5.6 GB/s** |
 | Thunderbolt disk | reads **3.0 GB/s**, writes **2.6 GB/s** |
 | Video in hardware | decodes **173 frames** a second in 4K and **85** in 8K (H.264) |
 | NPU | ready after **2 s**, reads the text in a picture in about **0.4 s** |
@@ -170,20 +170,20 @@ About 1.8 W of it comes from the PCI Express link to the internal SSD, which res
 
 ### Internal SSD
 
-A Samsung PM9C1b with 512 GB. The first driver gave it one command at a time; now it works on up to 42 at once.
+A Samsung PM9C1b with 512 GB. The first driver gave it one command at a time; now it works on up to 42 at once. It has no memory of its own. Since 27.3-0.10.15 it borrows 64 MB from the computer for its table of addresses, which made random reads more than twice as fast.
 
 | Test | At first | Now | Gain |
 | --- | ---: | ---: | ---: |
-| Read in order, 4 programs | 1035 MB/s | **6570 MB/s** | 6.3× |
-| Read in order, 1 program | 991 MB/s | **5070 MB/s** | 5.1× |
+| Read in order, 4 programs | 1035 MB/s | **6950 MB/s** | 6.7× |
+| Read in order, 1 program | 991 MB/s | **5440 MB/s** | 5.5× |
 | Written in order, 4 programs | not measured | **5620 MB/s** | — |
-| Written in order, 1 program | 965 MB/s | **3650 MB/s** | 3.8× |
-| Random reads of 4 KB, 32 programs | 30 MB/s | **420 MB/s** | 14× |
-| Random reads of 4 KB, 16 programs | 33 MB/s | **370 MB/s** | 11× |
-| Random reads of 4 KB, 1 program | 31 MB/s | **45 MB/s** | 1.5× |
-| Random writes of 4 KB, 16 programs | 38 MB/s | **136 MB/s** | 3.6× |
+| Written in order, 1 program | 965 MB/s | **3990 MB/s** | 4.1× |
+| Random reads of 4 KB, 32 programs | 30 MB/s | **1200 MB/s** | 40× |
+| Random reads of 4 KB, 16 programs | 33 MB/s | **987 MB/s** | 30× |
+| Random reads of 4 KB, 1 program | 31 MB/s | **93 MB/s** | 3× |
+| Random writes of 4 KB, 16 programs | 38 MB/s | **232 MB/s** | 6.1× |
 
-"At first" is 27.3-0.2.4, and "now" the average of three runs, one after the other. The test goes past the system's cache and uses a file of 2 GB; the tool is [`diskspeed`](diagnostics/diskspeed.c). It has not been compared with Windows.
+"At first" is 27.3-0.2.4, and "now" the average of three runs with 27.3-0.10.15, one after the other. Only the line with four programs that write in order is from before. The test goes past the system's cache and uses a file of 2 GB; the tool is [`diskspeed`](diagnostics/diskspeed.c). It has not been compared with Windows.
 
 ### Thunderbolt disk
 
