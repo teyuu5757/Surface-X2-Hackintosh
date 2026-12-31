@@ -104,7 +104,7 @@
 -  if (DramBase == MAX_UINTN || DramSize == MAX_UINTN || ((RamdiskOffset != MAX_UINTN) != HasDisk) || KeepPacked ||
 -      (WindowSize != (Profile != NULL ? Profile->Size : SURFACE_WINDOW)) || (ExcludedOffset != MAX_UINTN) ||
 +  if (DramBase == MAX_UINTN || DramSize == MAX_UINTN || (RamdiskOffset == MAX_UINTN) || KeepPacked ||
-+      (WindowSize != (12ULL << 30)) || (ExcludedOffset != MAX_UINTN) ||
++      (WindowSize != SURFACE_LARGE) || (ExcludedOffset != MAX_UINTN) ||
        (OutsideOffset != MAX_UINTN) || (InputsOffset != MAX_UINTN) ||
 -      ((TrustCacheOffset != MAX_UINTN) != HasDisk) || (AddonOffset != MAX_UINTN) || (PolicyOffset != MAX_UINTN)) {
 +      (TrustCacheOffset == MAX_UINTN) || (AddonOffset != MAX_UINTN) || (PolicyOffset != MAX_UINTN)) {

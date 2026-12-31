@@ -998,6 +998,16 @@ int main()
             assert(W::how(true, us) == (us < 300 ? W::Spin : us < 2000 ? W::Delay : W::Rest));      // never asleep while the disk works
             assert(W::how(false, us) == (us < 50 ? W::Spin : W::Sleep));
         }
+        // Free places: a disk that is quick gets all of them, one that is slow has 20 times as long to itself afterwards.
+        FreePace pace{};
+        assert(pace.may(0));
+        pace.took(1000, 3000);
+        assert(pace.may(3000));
+        pace.took(5000, 7001);
+        assert(!pace.may(7001) && !pace.may(7001 + 2001 * 20 - 1) && pace.may(7001 + 2001 * 20));
+        uint64_t now = 0, busy = 0;
+        for (FreePace slow{}; now < 60000000; now += 100) if (slow.may(now)) { const uint64_t from = now; now += 80000; busy += 80000; slow.took(from, now); }
+        assert(busy * 20 < now);
         SmmuTurn turn{};
         assert(turn.take() && !turn.take()); turn.give(SmmuTurn::Disk, 0x1000, 257);
         assert(turn.left == (257 | SmmuTurn::known) && turn.branch[SmmuTurn::Disk] == 0x1000 && turn.take() && !turn.take());

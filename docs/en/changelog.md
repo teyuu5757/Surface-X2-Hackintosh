@@ -14,13 +14,16 @@ When memory runs out, the system now swaps a part of it to the disk as a Mac doe
 
 - **There are swap files.** macOS keeps them on a volume of their own. The Surface has none: in its place is an empty folder that cannot be written, so the system never had a swap file. Now they are on the Data volume, in `/private/var/vm`, and encrypted before they are written (`surface-desktop/0006`).
 - **The kernel is built with a Mac's options.** Upstream and we have used those for a small board like the Raspberry Pi. When memory was short it ended programs as an iPhone does, there could be 16 terminal windows at most, and so on. Now it swaps, ends nothing by itself, and has a Mac's limits. Apple's self-tests for the kernel are left out (`surface-desktop/0007`).
+- **macOS gets 12.9 GB of memory instead of 12.** The largest free piece that the firmware has is 13 GB, and 64 MB of it stay with the firmware. Should there be no such piece at some start, the loader takes 12 GB as before, and the system starts all the same.
 - **Up to 32 GB of compressed memory instead of 4.** What is swapped out keeps its place there, so all programs together could not have more than the machine's memory and what fits into those 4 GB. The kernel's heap uses the layout that Apple has for its own processors, with 45 GB more addresses (`surface-desktop/0008`).
-- **The disk is told which places are free (TRIM).** Only within our own three partitions, and each place is checked once more right before the disk gets it.
+- **The disk is told which places are free (TRIM).** Only within our own three partitions, and each place is checked once more right before the disk gets it. A disk that is slow at it is told less, so that it does not hold up the start or other work.
+- **The watchdog can be started at any time.** Until now only a version on trial had it. Root writes the seconds (`sysctl debug.x1e_boot_wdog=300`), and the machine restarts if nobody renews them: for tests that could make it stand still.
 - The room that this made is just enough for two more extensions: UDF, the format of DVDs and of Windows' installation images, and WebDAV.
 
 **Results**
 
 - [emulator] A program that takes more memory than the machine has: the system made 3 swap files, swapped some 2 GB out, and went on working all the time. The emulator is slow, and in 30 minutes the program did not get as far as to read everything back and compare it.
+- [emulator] When the firmware has no piece of 12.9 GB, the loader takes 12: a whole macOS was started and restarted that way.
 - [emulator] TRIM works: right after its start the system told the disk of some 3 GB that are free, without an error and without a request that was refused.
 - [host] The model of the disk knows TRIM now: many places and lengths on both sides of every partition's edges, and only what lies wholly within ours reaches the disk. All 8 faults made on purpose were found.
 - [measured] Nothing yet. This version changes the very first part of the kernel's start, and is to be started for the first time when somebody is at the machine.

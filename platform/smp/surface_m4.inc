@@ -114,7 +114,12 @@ surface_m4_check(void)
 		printf("M4 CPU startup: registered=%u available=%u polls=%u\n",
 		    M4_READ(&real_ncpus), M4_READ(&processor_avail_count), waited);
 	}
+	// 27.3-0.8.1: macOS has a little more than the largest of these tests.
 	uint64_t bytes = (uint64_t)gib << 30;
+	unsigned mib = 0;
+	if (tag[0] == 'f' && PE_parse_boot_argn("m4-mib", &mib, sizeof(mib)) && mib == 13248) {
+		bytes = (uint64_t)mib << 20;
+	}
 	printf("M4-%s RAM [%llx,%llx) pages=%u free=%u CPUs=%u/%u\n",
 	    tag, (uint64_t)gPhysBase, real_avail_end, vm_pages_count, vm_page_free_count, M4_READ(&real_ncpus), n);
 	if (!surface_m4_online(n) || ml_get_max_cpu_number() + 1 != (int)n ||

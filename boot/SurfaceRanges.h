@@ -15,7 +15,7 @@ static inline int
 SurfaceRangeBegin (SURFACE_RANGES *R, unsigned long long Base, unsigned long long Size,
                    unsigned long long Video, unsigned long long VideoBytes)
 {
-  if (Size != (4ULL << 30) && Size != (8ULL << 30) && Size != (12ULL << 30)) return 0;
+  if (Size != (4ULL << 30) && Size != (8ULL << 30) && Size != (12ULL << 30) && Size != SURFACE_LARGE) return 0;
   if (Base < SURFACE_WINDOW || (Base & 4095) || Base > SURFACE_LIMIT - Size ||
       !Video || !VideoBytes || Video >= SURFACE_LIMIT || VideoBytes > SURFACE_LIMIT - Video) return 0;
   R->First = Base & ~(SURFACE_BLOCK - 1);

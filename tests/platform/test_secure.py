@@ -29,6 +29,12 @@ class Secure(unittest.TestCase):
             self.assertEqual(found[name].count("SecureCall::make("), 1)
             self.assertLess(found[name].index("SecureCall::make("), found[name].index("smc #0"))
 
+    def test_watch(self):
+        """How long the machine goes on without a word from root (27.3-0.7.0 for a version on trial, 27.3-0.8.1 at any time)."""
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=thread", Path(__file__).with_name("watch.cpp"), "-o", f"{work}/t"], check=True)
+            print(subprocess.run([f"{work}/t"], check=True, timeout=60, capture_output=True, text=True).stdout, end="")
+
     def test_trial(self):
         """A version on trial: loader, kernel and installer mean the same by it, and it touches nothing of the firmware's but a variable of its own."""
         loader, menu, kernel, upstream = ((ROOT / f).read_text() for f in ("boot/OwnStart.h", "boot/TrialStart.h", "platform/SurfaceOff.cpp", "kernel/patches/xnu-x1e/0029-x1e-boot-hang-watchdog.patch"))

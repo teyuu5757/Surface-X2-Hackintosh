@@ -79,6 +79,7 @@ class Storage(unittest.TestCase):
         body = driver[driver.index("IOReturn SurfaceNVMeDisk::doUnmap"):driver.index("IOReturn SurfaceNVMeDisk::doSynchronize")]
         order = [body.index(w) for w in ("if (!frees) return kIOReturnUnsupported;", "R::judge(R::Free, places[i].blockStart, places[i].blockCount, sectors, driver->own())", "if (verdict) return", "driver->free(")]
         self.assertEqual(order, sorted(order))
+        self.assertIn("if (!pace.may(from)) {", driver)
         self.assertIn("((kind == Write || kind == Free) && own.holds(first, count))", (ROOT / "drivers/storage/DiskRequest.h").read_text())
         self.assertIn("disk->frees = disk->writes && reader.frees;", driver)
         for word in ("0x1000", "doorbell", "Registers, 0x"):
@@ -209,8 +210,8 @@ class Storage(unittest.TestCase):
         self.assertEqual(report.decode("Surface M61 diskend why=27 place=3 answers=0 answer=0 slowest=0 stopped=0 holds=0 ms=0 at=1")[1]["reason"], "last-start-ended-here")
         self.assertEqual(report.decode("Surface M61 diskown why=0 parts=3 root=1")[1]["written"], "ours")
         self.assertEqual(report.decode("Surface M61 diskio reads=1 kib=2 writes=3 wrote=4 flushes=5 errors=0 refused=0 again=0 slowest=9 lanes=42 deepest=12 handed=7 why=0 at=1")[1]["handed"], 7)
-        new = report.decode("Surface M61 diskio reads=1 kib=2 writes=3 wrote=4 flushes=5 errors=0 refused=0 again=0 slowest=9 lanes=42 deepest=12 handed=7 why=0 at=1 frees=8 freed=900")[1]
-        self.assertEqual((new["frees"], new["freed"]), (8, 900))
+        new = report.decode("Surface M61 diskio reads=1 kib=2 writes=3 wrote=4 flushes=5 errors=0 refused=0 again=0 slowest=9 lanes=42 deepest=12 handed=7 why=0 at=1 frees=8 freed=900 kept=3")[1]
+        self.assertEqual((new["frees"], new["freed"], new["kept"]), (8, 900, 3))
         six = report.decode("Surface M61 diskio reads=1 kib=2 writes=3 wrote=4 flushes=5 errors=0 refused=0 again=0 slowest=9 lanes=15 deepest=12 why=0 at=1")[1]
         self.assertEqual((six["lanes"], "handed" in six), (15, False))
         # As it was before 27.3-0.2.5, with one command at a time.

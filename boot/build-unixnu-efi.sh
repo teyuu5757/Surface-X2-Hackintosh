@@ -180,6 +180,8 @@ if [ "${1:-}" = --surface-m2 ] || [ "$M3" = 1 ]; then
               patch -F 0 -p1 -d "$SRC_STAGE/package" -i "$ROOT_DIR/boot/patches/unixnu-find-volume.patch"
               # 27.3-0.7.0: and a new version is tried once before it is the one that always starts.
               patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/boot/patches/surface-storage/0005-trial.patch"
+              # 27.3-0.8.1: nearly 13 GiB for macOS, or 12 if the firmware does not have them this time.
+              patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/boot/patches/surface-storage/0006-less-memory.patch"
               patch -F 0 -p1 -d "$SRC_STAGE/package" -i "$ROOT_DIR/boot/patches/unixnu-trial.patch"
               headers boot/OwnPartition.h boot/OwnStart.h boot/OffStart.h platform/handoff/PowerOff.h
               cp "$ROOT_DIR/boot/OwnPartition.h" "$ROOT_DIR/boot/TrialStart.h" "$SRC_STAGE/package/UniXNUPkg/Library/UniXNULib/"

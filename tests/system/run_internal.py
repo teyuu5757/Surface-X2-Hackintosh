@@ -73,6 +73,8 @@ FOLDER = "Library/SurfaceInstall"
 MARK = "Users/Shared/surface-internal"
 JOB = "Library/LaunchDaemons/org.droidvm.run.0.plist"
 PIECE = 8 << 20
+# 27.3-0.8.1: enough for the 12.9 GiB that macOS gets on the Surface. With 16384 the firmware has no such piece, and the loader takes 12.
+MEMORY = os.environ.get("SURFACE_MEMORY", "17408")
 
 
 def fat(disk, first, sectors, label, folders):
@@ -307,7 +309,7 @@ class Machine:
         self.path = work / f"{name}.log"
         self.sock = Path(tempfile.mkdtemp()) / "qmp"
         cmd = [QEMU / "qemu-test", "-M", "virt,gic-version=4,virtualization=on,highmem-ecam=off,highmem-mmio=off", "-cpu", "max,cntfrq=19200000",
-               "-smp", "12", "-accel", "tcg", "-m", "16384", "-nodefaults", "-no-shutdown", "-display", "none", "-serial", "stdio",
+               "-smp", "12", "-accel", "tcg", "-m", MEMORY, "-nodefaults", "-no-shutdown", "-display", "none", "-serial", "stdio",
                "-monitor", "none", "-nic", "none", "-device", "ramfb", "-L", FIRMWARE,
                "-drive", f"if=pflash,format=raw,readonly=on,file={FIRMWARE}/edk2-aarch64-code.fd", "-drive", f"if=pflash,format=raw,file={work}/vars.fd",
                "-qmp", f"unix:{self.sock},server=on,wait=off", "-device", "qemu-xhci,id=usb,addr=2",
@@ -753,7 +755,7 @@ def off(work, how, old=False):
                 place = "sysctl vm.swapfileprefix=/System/Volumes/VM/swapfile; " if old else ""
                 # The emulator is slow: swapping begins when a tenth of the memory is compressed, not only with more than a half.
                 service(data, f"""{place}sysctl vm.compressor_majorcompact_threshold_divisor=11 vm.compressor_minorcompact_threshold_divisor=10 vm.compressor_unthrottle_threshold_divisor=20 vm.compressor_catchup_threshold_divisor=30
-sysctl vm.swapfileprefix >/{MARK}.txt; /{program} 9 >>/{MARK}.txt 2>&1; echo "ended $?" >>/{MARK}.txt
+sysctl vm.swapfileprefix >/{MARK}.txt; /{program} 10 >>/{MARK}.txt 2>&1; echo "ended $?" >>/{MARK}.txt
 ls -la /private/var/vm >>/{MARK}.txt; sysctl vm.swapusage >>/{MARK}.txt; sync; /sbin/shutdown -h now""")
             if how == "crash":
                 (data / program).parent.mkdir(parents=True, exist_ok=True)

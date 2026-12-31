@@ -9,6 +9,8 @@
 #define SURFACE_LIMIT  (1ULL << 39)
 #define SURFACE_WINDOW (4ULL << 30)
 #define SURFACE_BLOCK  (2ULL << 20)
+// 27.3-0.8.1, for macOS: the largest free piece of memory that the firmware has is 13 GiB (measured, docs/zh-CN/surface-probe.md); 64 MiB stay with it.
+#define SURFACE_LARGE  (13248ULL << 20)
 
 static inline int
 SurfaceVideoFits (unsigned long long Base, unsigned long long RowBytes,
@@ -26,7 +28,7 @@ SurfaceCandidateForSize (unsigned long long Start, unsigned long long Pages,
                   unsigned long long VideoBytes, unsigned long long Size)
 {
   unsigned long long End, Candidate;
-  if (Size != SURFACE_WINDOW && Size != (8ULL << 30) && Size != (12ULL << 30)) return 0;
+  if (Size != SURFACE_WINDOW && Size != (8ULL << 30) && Size != (12ULL << 30) && Size != SURFACE_LARGE) return 0;
   if ((Start & 4095) || Start >= SURFACE_LIMIT || !Pages ||
       Pages > (SURFACE_LIMIT - Start) / 4096 || (KernelBase & 4095) ||
       !Video || !VideoBytes || Video >= SURFACE_LIMIT || VideoBytes > SURFACE_LIMIT - Video) {

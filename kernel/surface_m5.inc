@@ -7,6 +7,13 @@ volatile unsigned int surface_m5_data_stage;
 static bool surface_m5_clone;
 static bool surface_m5_desktop;
 
+// What the loader asks the firmware for (boot/SurfaceWindow.h, SURFACE_LARGE), or what it takes if there is no such piece.
+static bool
+surface_m5_window(uint64_t bytes)
+{
+    return bytes == (13248ULL << 20) || bytes == (12ULL << 30);
+}
+
 static bool
 surface_m5_check_apfs(void)
 {
@@ -18,17 +25,17 @@ surface_m5_check_apfs(void)
     if (!PE_parse_boot_argn("surface-m5", &mode, sizeof(mode)) || (mode != 5 && mode != 6)) {
         return false;
     }
-    // Only the dedicated virt-data loader requests mode 6. Its 12 GiB
+    // Only the dedicated virt-data loader requests mode 6. Its 12.9 GiB
     // window must fit entirely inside the QEMU virt 16 GiB RAM aperture.
     // The measured tablet allocation starts above the end of this range.
     surface_m5_clone = mode == 6 && gPhysBase >= 0x40000000ULL &&
-        real_avail_end <= 0x440000000ULL && real_avail_end - gPhysBase == (12ULL << 30);
+        real_avail_end <= 0x440000000ULL && surface_m5_window(real_avail_end - gPhysBase);
     // Both desktop builds name the prepared APFS stores. On the tablet,
     // permit this only in the same measured window as the URS0 mapper.
     char store[37] = {0}, isc[37] = {0};
     surface_m5_desktop = mode == 6 &&
         (surface_m5_clone || (gPhysBase == 0x8c0004000ULL &&
-        real_avail_end - gPhysBase == (12ULL << 30))) &&
+        surface_m5_window(real_avail_end - gPhysBase))) &&
         PE_parse_boot_arg_str("surface-m5-root-media", store, sizeof(store)) &&
         PE_parse_boot_arg_str("surface-m5-isc-media", isc, sizeof(isc)) &&
         strnlen(store, sizeof(store)) == 36 && strnlen(isc, sizeof(isc)) == 36 &&

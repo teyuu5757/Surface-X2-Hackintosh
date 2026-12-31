@@ -19,7 +19,7 @@ import collection as col
 import package as pkg
 import system_image as system
 from board import ROOT, WORK, profile
-from build_x1e_adt import adt_node, build_adt, cstr, u32
+from build_x1e_adt import adt_node, build_adt, cstr, u32, u64
 from desktop_disk import fingerprint
 from package import F, profiles
 
@@ -208,6 +208,7 @@ def boot_tree(record, report, port, seed=None, *, radios=False, own=None):
     chosen = source["children"]["chosen"]["props"]
     for name in ("random-seed", "dram-base", "dram-size", "darwinboot-memory-size"):
         chosen[name] = hardware["children"]["chosen"]["props"][name]
+    chosen["darwinboot-memory-size"] = u64(WINDOW_MIB << 20)
     chosen.pop("darwinboot-memory-outside", None)
     source["props"]["compatible"] = hardware["props"]["compatible"]
     for name in ("cpus", "psci", "arm-io"):
@@ -242,6 +243,8 @@ SAM_ARG = "surface-m61=1"
 # After a kernel panic the machine stands still for so many seconds before it restarts (kernel/patches/xnu-x1e/0002). Without this it
 # restarts at once and leaves no record, which looks like a loss of power: 27.3-0.0.22 to 27.3-0.1.1 looked for one.
 PANIC_ARG = "x1e-panic-wait=10"
+# The memory that macOS gets, in MiB (boot/SurfaceWindow.h, SURFACE_LARGE).
+WINDOW_MIB = 13248
 # AirDrop's interface, awdl0 (drivers/wifi/X1EWifiAwdl.cpp). Upstream starts with it as well.
 AIRDROP_ARG = "x1e-awdl=1"
 # The system comes from the internal disk (drivers/storage/SurfaceNVMe.cpp, drivers/usb/SurfaceHost.cpp).
@@ -266,7 +269,7 @@ def boot_args(layout, port, *, usb_trace=False, sam=False):
     timeouts = " ml-timeout-lock-scale=40 ml-timeout-debug-ack-scale=100" if port == 2 else ""
     if usb_trace and port != 3:
         raise ValueError("USB trace requires Surface boot storage")
-    args = (F.args.replace(" rd=md0", "") + " surface-m5=6 vc-text=1 rootauth=0"
+    args = (F.args.replace(" rd=md0", "") + f" m4-mib={WINDOW_MIB} surface-m5=6 vc-text=1 rootauth=0"
             " amfi_get_out_of_my_way=1 lp-sip0=2050 droidvm-display-hz=60"
             f" droidvm-timebase-hz=19200000{timeouts}"
             " k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond"

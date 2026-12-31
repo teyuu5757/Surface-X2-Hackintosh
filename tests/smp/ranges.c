@@ -33,6 +33,13 @@ int main(void)
         assert(!SurfaceCandidateForSize(ram, pages, bias, ram, frame, size));
         assert(!SurfaceRangeBegin(&r, SURFACE_LIMIT - size + 4096, size, video, frame));
     }
+    // What macOS gets (27.3-0.8.1): it fits into the piece that the firmware leaves, with 64 MiB to spare, and into no smaller one.
+    {
+        const uint64_t offset = 0x7004000 & (SURFACE_BLOCK - 1), base = SurfaceCandidateForSize(ram, pages, 0x7004000, video, frame, SURFACE_LARGE);
+        assert(base == ram + offset && base + SURFACE_LARGE <= ram + pages * 4096 - (63ULL << 20) && SURFACE_LARGE == 0x33c000000ULL);
+        assert(!SurfaceCandidateForSize(ram, (12ULL << 30) >> 12, 0x7004000, video, frame, SURFACE_LARGE));
+        assert(SurfaceRangeBegin(&r, base, SURFACE_LARGE, video, frame) && SurfaceRangeAdd(&r, ram, pages, 1) && r.Owners == 1);
+    }
     assert(!SurfaceRangeBegin(&r, ram, 0, video, frame));
     assert(!SurfaceRangeBegin(&r, ram, 16ULL << 30, video, frame));
     assert(!SurfaceRangeBegin(&r, ram + 1, SURFACE_WINDOW, video, frame));

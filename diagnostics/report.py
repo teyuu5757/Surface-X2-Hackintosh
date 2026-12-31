@@ -98,7 +98,7 @@ FIELDS = {
     "diskpart": "n type first sectors",
     "diskend": "why place answers answer slowest stopped holds ms at",
     "diskown": "why parts root",
-    "diskio": "reads kib writes wrote flushes errors refused again slowest lanes deepest handed why at frees freed",
+    "diskio": "reads kib writes wrote flushes errors refused again slowest lanes deepest handed why at frees freed kept",
     "powerbus": "why arbiter count pages us",
     "powerpage": "page why status",
     "powerpin": "why kind state mode0 mode1",
@@ -224,7 +224,7 @@ def decode(message):
     if tag == "poweroff" and len(items) == len(keys)-1:
         keys.remove("watch")        # up to 27.3-0.5.5
     if tag == "diskio" and "frees=" not in payload:
-        keys = keys[:-2]            # up to 27.3-0.8.0
+        keys = keys[:-3]            # up to 27.3-0.8.0
     if tag == "diskio" and len(items) in (len(keys) - 1, len(keys) - 3):
         # Up to 27.3-0.2.6 without helpers, up to 27.3-0.2.4 with one command at a time.
         keys = [k for k in keys if k not in (("handed",) if len(items) == len(keys) - 1 else ("lanes", "deepest", "handed"))]

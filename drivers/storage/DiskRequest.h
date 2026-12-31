@@ -36,6 +36,15 @@ struct DiskRequest {
         return kind == Read || ((kind == Write || kind == Free) && own.holds(first, count)) ? Fine : Foreign;
     }
 };
+// How much of the disk's time FREE may take. Nothing else is under way while the disk does it, some disks take long (known of Samsung's with APFS, which
+// names all that is free when a volume is mounted), and it is only advice: what is left out the system says again at the next start. So a command that took
+// more than SHORT is followed by a pause of twenty times as long, in which free places are not passed on.
+struct FreePace {
+    static constexpr uint64_t shortUs = 2000, times = 20;
+    uint64_t until;
+    bool may(uint64_t now) const { return now >= __atomic_load_n(&until, __ATOMIC_RELAXED); }
+    void took(uint64_t from, uint64_t now) { if (now - from > shortUs) __atomic_store_n(&until, now + times * (now - from), __ATOMIC_RELAXED); }
+};
 // First come, first served. The caller has the lock.
 template<class T> struct DiskLine {
     T *head = nullptr, *tail = nullptr;
@@ -54,7 +63,7 @@ template<class T> struct DiskLine {
 };
 // What was asked and what came of it, for the journal. Several threads count.
 struct DiskCount {
-    unsigned reads, kib, writes, wrote, flushes, errors, refused, slowest, deepest, handed, frees, freed;      // KIB read and WROTE; FREED: MiB; slowest in microseconds; DEEPEST: commands at once; HANDED: jobs for helpers
+    unsigned reads, kib, writes, wrote, flushes, errors, refused, slowest, deepest, handed, frees, freed, kept;      // KIB read and WROTE; FREED: MiB; KEPT: free places that were not passed on; slowest in microseconds; DEEPEST: commands at once; HANDED: jobs for helpers
     static void add(unsigned &to, unsigned n = 1) { __atomic_add_fetch(&to, n, __ATOMIC_RELAXED); }
     bool same(const DiskCount &o) const
     {

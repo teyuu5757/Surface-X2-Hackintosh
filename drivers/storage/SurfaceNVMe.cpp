@@ -126,6 +126,7 @@ private:
     static constexpr unsigned most = 3;         // helpers
     uint8_t *data(unsigned lane) const { return static_cast<uint8_t *>(board.buffer) + reader.dataOf(lane); }
     IOReturn await(Request &r);
+    surface6::FreePace pace{};
     void hire();
     void help();
     void expect();
@@ -393,11 +394,15 @@ IOReturn SurfaceNVMe::flush()
 }
 IOReturn SurfaceNVMe::free(const IOBlockStorageDeviceExtent *places, unsigned n)
 {
+    const uint64_t from = surface6::uptimeUs();
+    if (!pace.may(from)) { surface6::DiskCount::add(count.kept, n); return kIOReturnSuccess; }
     Request r{};
     r.kind = Request::Free;
     r.places = places;
     r.count = n;
-    return await(r);
+    const IOReturn rc = await(r);
+    pace.took(from, surface6::uptimeUs());
+    return rc;
 }
 IOReturn SurfaceNVMe::await(Request &r)
 {
@@ -564,9 +569,9 @@ void SurfaceNVMe::loop()
         if ((now > next && (!shown || !count.same(said))) || (end && !closed)) {
             said = count;
             next = now + 60000000;
-            log.line("Surface M61 diskio reads=%u kib=%u writes=%u wrote=%u flushes=%u errors=%u refused=%u again=%u slowest=%u lanes=%u deepest=%u handed=%u why=%u at=%u frees=%u freed=%u\n",
+            log.line("Surface M61 diskio reads=%u kib=%u writes=%u wrote=%u flushes=%u errors=%u refused=%u again=%u slowest=%u lanes=%u deepest=%u handed=%u why=%u at=%u frees=%u freed=%u kept=%u\n",
                      said.reads, said.kib, said.writes, said.wrote, said.flushes, said.errors, said.refused, reader.again, said.slowest, board.big + board.small, said.deepest, said.handed,
-                     reader.why || shown ? reader.why : unsigned(NotShown), unsigned(now / 1000), said.frees, said.freed);
+                     reader.why || shown ? reader.why : unsigned(NotShown), unsigned(now / 1000), said.frees, said.freed, said.kept);
         }
         if (end && !closed) { if (shown && reader.own.count) (void)reader.flush(); reader.close(); __atomic_store_n(&closed, true, __ATOMIC_RELEASE); }
     }
