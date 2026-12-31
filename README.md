@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/cover.webp" alt="一块写着 Surface X2 Hackintosh 的芯片，电路从四边亮起，十二个核心分成两组" width="100%">
+  <img src="docs/assets/cover.webp" alt="电路板上的 Snapdragon X2 Elite 芯片，电路从四边亮起" width="100%">
 </p>
 
 <h1 align="center">Surface X2 Hackintosh</h1>

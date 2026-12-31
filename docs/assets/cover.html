@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent
      The picture at the top of README.md, drawn by this page. docs/assets/cover.webp is a screenshot of it, made smaller.
-     Twelve tiles for the twelve cores, in their two groups of six. No logo and no picture of anybody else. -->
+     No logo and no picture of anybody else: the plume on the chip is our own drawing. -->
 <meta charset="utf-8"><style>html,body{margin:0;background:#000}canvas{display:block}</style>
 <canvas id="c" width="2400" height="1350"></canvas>
 <script>
@@ -86,19 +86,19 @@ framed(chip, x => {
 });
 put(chip);
 
-// Twelve cores, two groups of six.
-const tile = 84, gap = 13, left = 60, above = -52, cores = []; for (let r = 0; r < 4; ++r) for (let c = 0; c < 3; ++c) cores.push([left + c * (tile + gap), above + r * (tile + gap) + (r > 1 ? 24 : 0)]);
-const shine = layer(); framed(shine, x => { x.fillStyle = ramp(x, left, above, left + 290, above + 410, '#8ff6ff', '#3fa9ff', '#7a62ff', '#ff5fae'); cores.forEach(([a, b]) => { box(x, a, b, tile, tile, 13); x.fill(); }); });
-put(shine, { mode: 'lighter', blur: 40, alpha: .75 }); put(shine);
-const glass = layer(); framed(glass, x => cores.forEach(([a, b], i) => {
-  x.save(); box(x, a, b, tile, tile, 13); x.clip(); x.fillStyle = ramp(x, a, b, a + tile, b + tile, 'rgba(255,255,255,.42)', 'rgba(255,255,255,.04)', 'rgba(0,0,30,.38)'); x.fillRect(a, b, tile, tile);
-  x.fillStyle = 'rgba(255,255,255,.15)'; x.beginPath(); x.moveTo(a, b); x.lineTo(a + tile, b); x.lineTo(a, b + tile); x.fill();
-  x.strokeStyle = 'rgba(255,255,255,.34)'; x.lineWidth = 1.6; box(x, a + 20, b + 20, tile - 40, tile - 40, 6); x.stroke(); for (let k = 0; k < 3; ++k) { const q = 30 + k * 12; x.beginPath(); x.moveTo(a + q, b + 6); x.lineTo(a + q, b + 20); x.moveTo(a + q, b + tile - 20); x.lineTo(a + q, b + tile - 6); x.moveTo(a + 6, b + q); x.lineTo(a + 20, b + q); x.moveTo(a + tile - 20, b + q); x.lineTo(a + tile - 6, b + q); x.stroke(); }
-  x.restore(); x.strokeStyle = 'rgba(255,255,255,.62)'; x.lineWidth = 2; box(x, a + 1, b + 1, tile - 2, tile - 2, 12); x.stroke(); })); put(glass);
+// A plume of curved blades out of the corner of the lid: ours, not the mark of the chip's maker.
+const plume = (x, paint) => framed(x, () => { x.save(); box(x, -S + 25, -S + 25, 2 * S - 50, 2 * S - 50, 17); x.clip(); for (let i = 0; i < 8; ++i) {
+  const t = i / 7, a = (-172 + t * 88) * Math.PI / 180, l = 372 + 262 * Math.pow(t, 1.25), px = 424, py = 418, c = Math.cos(a), n = Math.sin(a), at = (u, v) => [px + c * u - n * v, py + n * u + c * v];
+  const tip = at(l, 66), blade = new Path2D(); blade.moveTo(...at(0, -46)); blade.bezierCurveTo(...at(l * .34, -96), ...at(l * .74, -62), ...tip); blade.bezierCurveTo(...at(l * .70, 6), ...at(l * .36, 10), ...at(0, 52)); blade.closePath(); paint(blade, i, t, at, l, tip); } x.restore(); });
+const blades = layer(), hue = (t, l) => { const a = [[104, 236, 255], [58, 150, 255], [122, 98, 255], [255, 92, 176]], q = t * 2.999, i = Math.floor(q), f = q - i; return 'rgb(' + a[i].map((v, k) => Math.min(255, (v + (a[i + 1][k] - v) * f) * l)).join(',') + ')'; };
+plume(blades, (b, i, t, at, l) => { const x = blades, h = 1 - t; x.save(); x.shadowColor = 'rgba(0,0,12,.85)'; x.shadowBlur = 26; x.shadowOffsetX = 8; x.shadowOffsetY = 10; x.fillStyle = hue(h, .5); x.fill(b); x.restore();
+  x.save(); x.clip(b); x.fillStyle = ramp(x, ...at(0, 0), ...at(l, 40), hue(h, .22), hue(h, .72), hue(h, 1.12)); x.fillRect(-S, -S, 2 * S, 2 * S); x.fillStyle = ramp(x, ...at(l * .5, -84), ...at(l * .5, 34), [0, 'rgba(255,255,255,.55)'], [.22, 'rgba(255,255,255,.10)'], [.55, 'rgba(255,255,255,0)'], [1, 'rgba(0,0,30,.55)']); x.fillRect(-S, -S, 2 * S, 2 * S); x.restore();
+  x.strokeStyle = ramp(x, ...at(0, 0), ...at(l, 60), 'rgba(255,255,255,.05)', 'rgba(255,255,255,.95)'); x.lineWidth = 2.4; x.stroke(b); });
+put(blades, { mode: 'lighter', blur: 34, alpha: .45 }); put(blades);
 
-// The name.
+// What chip it is.
 const words = layer(); framed(words, x => { x.textBaseline = 'alphabetic'; x.fillStyle = '#fff'; const say = (t, a, b, size, weight, space) => { x.font = `${weight} ${size}px "Avenir Next", "Helvetica Neue", sans-serif`; x.letterSpacing = space + 'px'; x.fillText(t, a, b); };
-  say('Surface', -322, -208, 142, 600, -3); say('X2', -330, 196, 232, 700, -8); say('Hackintosh', -320, 280, 65, 600, -.5); say('XNU AT EL2  ·  12 CORES', -318, 338, 21, 600, 3.4); });
+  say('Snapdragon', -326, -232, 122, 600, -3); say('X2', -330, 214, 214, 700, -8); say('Elite', -321, 322, 104, 600, -2); });
 const metal = layer(); metal.drawImage(words.canvas, 0, 0); metal.globalCompositeOperation = 'source-in'; metal.fillStyle = ramp(metal, 760, 300, 1300, 1100, '#ffffff', '#cfe6ff', '#ffffff', '#b9c4ff', '#ffd3ea'); metal.fillRect(0, 0, W, H);
 put(metal, { mode: 'lighter', blur: 22, alpha: .38 }); { out.save(); out.shadowColor = 'rgba(0,0,0,.8)'; out.shadowBlur = 5; out.shadowOffsetY = 4; out.drawImage(metal.canvas, 0, 0); out.restore(); }
 

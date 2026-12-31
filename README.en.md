@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/cover.webp" alt="A chip that says Surface X2 Hackintosh, with lit traces on all sides and twelve cores in two groups" width="100%">
+  <img src="docs/assets/cover.webp" alt="A Snapdragon X2 Elite chip on its board, with lit traces on all sides" width="100%">
 </p>
 
 <h1 align="center">Surface X2 Hackintosh</h1>
