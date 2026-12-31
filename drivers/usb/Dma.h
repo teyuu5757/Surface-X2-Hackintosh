@@ -17,10 +17,17 @@ struct M5Domain {
         uint16_t skip, count;
     } runs[pages];
 
+    // The memory that macOS has, as the loader gives it: 12 GiB, and 13248 MiB since 27.3-0.8.1. Until 27.3-0.9.24 this asked for 12 GiB to the byte,
+    // here and in StorageMapper.inc. Nobody had changed it with the window, and no USB controller started any more, without a word of it anywhere.
+    // tests/usb compares it with what installer/desktop.py really asks for.
+    static bool window(uint64_t ram, uint64_t size)
+    {
+        return ram && !(ram % 4096) && ram < (1ull << 36) && size >= (4ull << 30) && !(size % (1ull << 20)) && size <= (1ull << 36) - ram;
+    }
+
     bool init(uint64_t *base, uint64_t pa, uint64_t ram, uint64_t size)
     {
-        if (!base || pa % 4096 || ram % 4096 || ram >= (1ull << 36) ||
-            size != (12ull << 30) || size > (1ull << 36) - ram ||
+        if (!base || pa % 4096 || !window(ram, size) ||
             pa < ram || pa > ram + size - tables * 4096) return false;
         first = ram;
         limit = ram + size;

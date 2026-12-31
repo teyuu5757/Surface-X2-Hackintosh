@@ -12,7 +12,10 @@
 
 static M5Domain domain;
 static uint64_t tables[M5Domain::tables * 512];
-static constexpr uint64_t ram=0x8c0004000, table=ram+0x100000, size=12ull<<30;
+#ifndef WINDOW_MIB
+#define WINDOW_MIB 12288
+#endif
+static constexpr uint64_t ram=0x8c0004000, table=ram+0x100000, size=uint64_t(WINDOW_MIB)<<20;
 static unsigned registers[0x100000/4],original[0x100000/4];
 static unsigned writes,block;
 static unsigned target,targetRoute,forceTcr2;
@@ -457,6 +460,8 @@ static void v33_control()
 
 static void mapping()
 {
+    assert(M5Domain::window(ram,size) && !M5Domain::window(ram+1,size) && !M5Domain::window(ram,size+4096) && !M5Domain::window(0,size) && !M5Domain::window(ram,0));
+    assert(!M5Domain::window(ram,(1ull<<36)-ram+(1ull<<20)) && !M5Domain::window(1ull<<36,size));
     assert(!domain.init(tables,table+1,ram,size));
     assert(!domain.init(tables,ram+size-4096,ram,size));
     assert(domain.init(tables,table,ram,size));

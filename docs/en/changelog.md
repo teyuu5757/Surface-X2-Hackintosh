@@ -8,6 +8,26 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.26 (2026-12-31)
+
+USB works again: from 27.3-0.8.1 to 0.9.24 neither of the two ports started. "About This Mac" shows 16 GB of memory. This entry includes 27.3-0.9.25.
+
+- **The USB ports can be used again.** 27.3-0.8.1 gave macOS 12.9 GB of memory instead of 12, but two places in the USB driver still asked for exactly 12. If that did not fit they did not start, and said so nowhere. A keyboard, a mouse or a disk did nothing during that time, while the README went on saying that USB works. That was our oversight.
+- **A port that was empty at the start can be used later.** When the system started from the internal disk, one of the ports only came up if the startup disk was in it. That dates from 27.3-0.1.6, which changed two of three checks.
+- **So that it cannot break unnoticed again:** the test now takes the size of memory from the installer itself, and no driver may ask for a fixed size any more; the USB driver says in the system's log why it does not start; and the look at every new version counts the USB controllers that run.
+- **"About This Mac" shows 16 GB.** A real Mac reports how much memory is installed, and separately how much of it can be used. We reported 12.9 GB for both. There is no more usable memory than before, and the limit for memory that programs may lock still goes by the 12.9 GB.
+
+**Results**
+
+- [measured] Started from the internal disk with both ports empty, both USB controllers run; with 27.3-0.9.24 neither did.
+- [measured] The system reports 16 GB installed and 12.9 GB usable, and programs may lock 9.4 GB at most.
+- [host] 63 groups of tests pass, and the whole system starts and restarts in the emulator.
+
+**Not known**
+
+- No real USB device has been plugged in since the repair.
+- [inferred] Starting from an external USB disk must have failed with 27.3-0.8.1 to 0.9.24 too, for the same reason. That was not tried, neither then nor now.
+
 ## 27.3-0.9.24 (2026-12-31)
 
 The touch driver is woken as soon as the panel has something, and no longer looks at fixed times.

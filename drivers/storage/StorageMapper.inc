@@ -78,9 +78,14 @@ public:
         if (!controller) return false;
         auto &state = controller->state;
         auto &stream = controller->stream;
-        const bool allowed = role == M5Route::Storage ? m5_storage_route(state) : m5_urs1_route(state);
-        if (!allowed || gPhysBase!=0x8c0004000ull ||
-            gPhysSize!=(12ull<<30)) return false;
+        // 27.3-0.9.26: with the system on the internal disk this port may be empty, or have anything in it. SurfaceHost::probeHost and M5Stream::activate
+        // have allowed that since 27.3-0.1.6, and this did not: a port that was empty at the start stayed dead.
+        const bool allowed = role == M5Route::Storage ? (startsFromDisk() ? m5_storage_identity(state) : m5_storage_route(state)) : m5_urs1_route(state);
+        if (!allowed || gPhysBase!=0x8c0004000ull || !M5Domain::window(gPhysBase,gPhysSize)) {
+            IOLog("Surface USB: %s, memory %llx + %llx: this controller stays off\n",allowed ? "the memory is not as expected" : "another route",
+                  static_cast<unsigned long long>(gPhysBase),static_cast<unsigned long long>(gPhysSize));
+            return false;
+        }
         state.stage=6;
         guard=IOSimpleLockAlloc();
         domain=static_cast<M5Domain *>(IOMallocZero(sizeof(M5Domain)));

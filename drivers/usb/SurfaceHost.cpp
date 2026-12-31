@@ -91,6 +91,7 @@ static SurfaceController inputController;
 #include <IOKit/storage/IOStorageProtocolCharacteristics.h>
 #include <pexpert/pexpert.h>
 #if M5_PORT == 3
+static bool startsFromDisk();
 #include "../storage/StorageMapper.inc"
 struct ControllerPort {
     SurfaceController &controller;

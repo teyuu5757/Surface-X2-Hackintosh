@@ -31,7 +31,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.9.24`, confirmed on the Surface |
+| **Current version** | `27.3-0.9.26`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -58,7 +58,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | --- | :---: | --- |
 | Starting up | 🟢 | Works. From the internal SSD the desktop is there 6.2 s after the kernel has started (22.2 s with 27.3-0.8.0), not counting the firmware and the loader. The menu at the start also has Windows; that choice is not tried on the Surface yet. See [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
 | Processor | 🟢 | Works. All 12 cores. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores, and the faster group is taken first |
-| Memory | 🟢 | Works. macOS gets 12.9 of the 16 GB, and swaps to the disk when that is not enough, up to about 32 GB |
+| Memory | 🟢 | Works. macOS gets 12.9 of the 16 GB, "About This Mac" shows the 16 that are installed, and it swaps to the disk when that is not enough, up to about 32 GB |
 | Graphics | 🟢 | Works. The GPU draws the desktop, apps and Safari's pages, and runs at 310–1350 MHz as needed. How pages look has not been checked one by one |
 | NPU | 🟢 | Works. The system's Core ML calculates with it, and so does the model that reads text for searching photos. Recognising text takes about 0.4 s and Live Text about 0.5 s, with nearly the same results as an M4 Mac; very large letters are missed now and then. In the first 90 seconds after the start the CPU does it |
 | Internal SSD | 🟢 | Works. Only our own three partitions can be written; the Windows partition is read-only |
@@ -86,7 +86,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | --- | :---: | --- |
 | Wi-Fi | 🟢 | Works. Finds and joins networks, connects by itself after the start, and learns its country. A speed test gave about 836 Mbit/s down and 91 up, which the network limits as well. Long transfers and AirDrop are not tested |
 | Bluetooth | 🟡 | Works in part. Finds nearby devices; the line to the Bluetooth chip runs at 3.2 Mbaud. Pairing is not tested |
-| USB | 🟢 | Works. The boot disk, a mouse and a keyboard all work |
+| USB | 🟡 | Partly works. A startup disk, a mouse and a keyboard have all been tried before. From 27.3-0.8.1 to 0.9.24 the ports did not start when the system came from the internal disk; 27.3-0.9.26 repaired that, and nothing has been plugged in since |
 | Network volumes and discs | 🟡 | Works in part. Images of discs can be opened. The kernel's part for SMB and NFS is there, but no shared folder has been tried |
 
 ### Not working yet

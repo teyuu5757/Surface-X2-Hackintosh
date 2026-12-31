@@ -1,0 +1,46 @@
+SPDX-License-Identifier: APSL-2.0
+
+vm: the memory that is installed
+
+On a Mac hw.memsize says how much memory is installed, and "About This Mac" shows that; hw.memsize_usable says how much of it the system has. The loader
+hands over one piece of 13248 MiB, and both said 12.9 GB. Now the first is the next multiple of 8 GiB, 16 here.
+
+The limit for memory that programs may lock goes by hw.memsize on a Mac, where little is kept back. Here it stays with what can be used.
+
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1868,6 +1868,11 @@
+ 	} else {
+ 		max_mem_actual = mem_actual;
+ 	}
++	/*
++	 * Surface: hw.memsize is the memory that is installed, hw.memsize_usable what the system has of it (kern_mib.c). The loader knows only the
++	 * piece that it hands over; the firmware, the radio, the display and others keep the rest. These machines are sold with multiples of 8 GiB.
++	 */
++	max_mem_actual = (max_mem_actual + (8ULL << 30) - 1) & ~((8ULL << 30) - 1);
+ #if !defined(ARM_LARGE_MEMORY)
+ 	if (mem_size >= ((VM_MAX_KERNEL_ADDRESS - VM_MIN_KERNEL_ADDRESS) / 2)) {
+ 		panic("Unsupported memory configuration %lx", mem_size);
+--- a/osfmk/vm/vm_kern.c
++++ b/osfmk/vm/vm_kern.c
+@@ -2744,7 +2744,8 @@
+ 	vm_map_size_t limit;
+ 	uint64_t config_memsize = max_mem;
+ #if defined(XNU_TARGET_OS_OSX)
+-	config_memsize = max_mem_actual;
++	/* Surface: of what there is to use. Three of sixteen GiB are not, and the limit must leave some of the others. */
++	config_memsize = MIN(max_mem_actual, max_mem);
+ #endif /* defined(XNU_TARGET_OS_OSX) */
+ 
+ 	available_mem_log = bit_floor(config_memsize);
+--- a/bsd/kern/kern_sysctl.c
++++ b/bsd/kern/kern_sysctl.c
+@@ -4516,7 +4516,7 @@
+ 	int error;
+ 	uint64_t config_memsize = max_mem;
+ #if defined(XNU_TARGET_OS_OSX)
+-	config_memsize = max_mem_actual;
++	config_memsize = MIN(max_mem_actual, max_mem); /* Surface: as kmem_set_user_wire_limits() */
+ #endif /* defined(XNU_TARGET_OS_OSX) */
+ 
+ 	old_value = (vm_map_size_t)(config_memsize - vm_global_user_wire_limit);
