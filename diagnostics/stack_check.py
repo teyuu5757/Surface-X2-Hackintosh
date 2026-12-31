@@ -34,6 +34,7 @@ LIMITS = {
     "org.surfacedarwin.driver.SurfaceCamera": 1280,
     "org.surfacedarwin.driver.SurfaceVideo": 1280,
     "org.surfacedarwin.driver.SurfaceNpu": 1280,
+    "org.surfacedarwin.driver.SurfaceUSB4": 1280,
 }
 
 

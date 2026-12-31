@@ -44,6 +44,7 @@ TABLET = {
     "SurfaceCamera": "drivers/camera/SurfaceCamera.cpp",
     "SurfaceVideo": "drivers/video/SurfaceVideo.cpp",      # 27.3-0.3.1
     "SurfaceNpu": "drivers/npu/SurfaceNpu.cpp",
+    "SurfaceUSB4": "drivers/usb4/SurfaceUSB4.cpp",         # does nothing until root asks (sysctl debug.surface_usb4)
 }
 # The parts of a driver that are C, compiled for themselves.
 UPSTREAM = "third_party/snapdragon-hackintosh/stage1-kc/"
@@ -54,6 +55,7 @@ PARTS = {
     "SurfaceCamera": [UPSTREAM + "native-display/QcomRpmh.c", "drivers/touch/i2c-hid/geni-i2c.c"],
     "SurfaceNpu": [UPSTREAM + "native-display/" + name + ".c" for name in ("QcomMdt", "QcomSmem", "QcomSmp2p", "QcomGlink", "QcomRpmh")] + ["drivers/npu/Wishes.c", UPSTREAM + "native-cdsp/X1ECdspCore.c"],
     "SurfaceVideo": [UPSTREAM + "native-display/QcomMdt.c", UPSTREAM + "native-display/QcomRpmh.c", UPSTREAM + "native-video/X1EVpu33Hfi.c"],
+    "SurfaceUSB4": [UPSTREAM + "native-display/QcomSmem.c", UPSTREAM + "native-display/QcomGlink.c"],
 }
 # 27.3-0.1.6: the driver of the internal disk also runs in the emulator, on tests/storage/VirtBoard.h, so that a whole macOS can be copied
 # to such a disk and started from it (tests/system/run_internal.py).
@@ -176,10 +178,12 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
             "patches/0006-x1evpu33decoder-a-damaged-part-has-an-answer.patch")
         add("drivers/npu", "SurfaceNpu.cpp NpuStart.h NpuLink.h NpuCalls.h NpuSession.h NpuListener.h NpuBoard.h NpuDoor.h Wishes.c AneQueue.h AneBoard.h AneDoor.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-cdsp", "X1ECdspCore.c X1ECdspCore.h X1ECdspAbi.h")
+        add("drivers/usb4", "SurfaceUSB4.cpp Usb4Trial.h Usb4Router.h Usb4Phy.h Usb4Ports.h PlugLink.h")
+        add("third_party/snapdragon-hackintosh/stage1-kc/native-usb4", "X1EUsb4Drom.h X1EUsb4Identity.h X1EUsb4Tlmm.h X1EUsb4Nhi.h X1EUsb4NhiRuntime.h X1EUsb4Root.h X1EUsb4Ctl.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-video", "X1EVpu33Hfi.c X1EVpu33Hfi.h X1EVpu33Decoder.h X1EVpu33DecFixture.h X1EVideoParavirt.h X1EVideoParavirtAbi.h")
         add("drivers/sensors", "SensorHost.h SensorFiles.h SensorStream.h LightSensor.h MotionSensors.h MotionReport.h MotionDevice.h Posture.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomMdt.c QcomMdt.h QcomSmem.c QcomSmem.h QcomSmp2p.c QcomSmp2p.h QcomGlink.c QcomGlink.h "
-            "QcomRpmh.c QcomRpmh.h QcomQrtr.c QcomQrtr.h QcomScm.h X1EFastRpcCore.c X1EFastRpcCore.h X1EQrtrProbe.h X1ESensors.h X1EAmbientLight.h")
+            "QcomRpmh.c QcomRpmh.h QcomQrtr.c QcomQrtr.h QcomScm.h X1EFastRpcCore.c X1EFastRpcCore.h X1EQrtrProbe.h X1ESensors.h X1EAmbientLight.h X1EUcsi.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-audio", "X1EGpr.c X1EGpr.h X1EAudioReach.c X1EAudioReach.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomQmp.c QcomQmp.h")
         add("drivers/battery", "X1EBatteryPolicy.h Charge.h")

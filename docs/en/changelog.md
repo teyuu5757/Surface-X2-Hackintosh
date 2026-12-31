@@ -8,6 +8,22 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.30 (2026-12-31)
+
+USB4 has run on the Surface for the first time: the routers of both USB-C ports start, and what is plugged in can be asked for. This entry includes 27.3-0.9.28 and 0.9.29.
+
+- **The USB4 routers.** The new driver does nothing by itself and works only when root asks: it gives a router power, loads the Surface's own firmware, starts it, reads its configuration, and gives the USB-C port back to USB 3.
+- **What is plugged in.** On this chip another processor (the SOCCP) knows that. The driver can talk to it: how many ports there are, whether something is in them, and whether a plug is used for USB 3, a display or USB4.
+- **USB4 devices do not work yet.** Next the link has to come up, and that takes a USB4 device, or a Mac and a Thunderbolt cable.
+- How to use it, and more: [usb4.md](usb4.md).
+
+**Results**
+
+- [measured] Both routers are up after 65 to 70 ms and report PCIe, USB 3 and two DisplayPort adapters. 2010 questions after each start had no wrong and no late answer.
+- [measured] Both USB controllers go on running after the stop.
+- [measured] The SOCCP reports two USB-C ports, both empty, and has accepted that it tells of plugs by itself.
+- [host] 64 groups of tests pass.
+
 ## 27.3-0.9.27 (2026-12-31)
 
 The kernel runs with SSBS on, and its everyday work takes 6 to 28 % less time.

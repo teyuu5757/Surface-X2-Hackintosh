@@ -15,7 +15,8 @@
 
 namespace surface8 {
 struct HardBoard {
-    enum Place : unsigned { Smem, Mutex, Ipcc, Rsc, CmdDb, Adsp, AdspDtb, Smmu, Lpass, Tlmm, Camera, Gcc, I2c5, Cache, CacheAll, Video, VideoCc, VideoRam, Cdsp, CdspDtb, Places };
+    enum Place : unsigned { Smem, Mutex, Ipcc, Rsc, CmdDb, Adsp, AdspDtb, Smmu, Lpass, Tlmm, Camera, Gcc, I2c5, Cache, CacheAll, Video, VideoCc, VideoRam,
+                            Cdsp, CdspDtb, Router0, Router1, UsbPhy, UsbAux, Tcsr, Usb0, Usb1, Places };
     enum Kind : unsigned { Look, Registers, Ram };              // RAM: reserved for another processor, written past the caches
     struct Window { uint64_t at; uint32_t bytes; Kind kind; };
     static constexpr Window windows[Places] = {
@@ -39,6 +40,13 @@ struct HardBoard {
         {0x92900000, 0xc00000, Ram},
         {0x8d900000, 0x4000000, Ram},           // the NPU's processor and its device tree
         {0x91900000, 0x80000, Ram},
+        {0x15600000, 0x100000, Registers},      // USB4 (drivers/usb4/Usb4Ports.h): the routers of both USB-C ports,
+        {0x15800000, 0x100000, Registers},
+        {0x00fd4000, 0x14000, Registers},       // the PHYs of both with the block that they share, and the second one's own block,
+        {0x088f0000, 0x4000, Registers},
+        {0x01fd5000, 0xc000, Registers},        // a reference clock and the route,
+        {0x0a600000, 0x10000, Look},            // and the USB 3 controllers, to see whether something is plugged in
+        {0x0a800000, 0x10000, Look},
     };
     struct Memory { volatile uint8_t *data = nullptr; uint64_t at = 0; uint32_t bytes = 0; };
     struct Answer { int64_t x0; uint64_t x1, x2, x3; bool fine() const { return !x0 && !x1; } };

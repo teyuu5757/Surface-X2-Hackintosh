@@ -31,7 +31,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.9.27`, confirmed on the Surface |
+| **Current version** | `27.3-0.9.30`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -96,7 +96,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Sleep and wake | 🔴 | Does not work. The system is set not to sleep by itself. Please do not put it to sleep by hand, see [Known problems](#known-problems) |
 | Keyboard cover and its trackpad | 🔴 | Does not work. The driver is written (27.3-0.9.0), but has not been tried on the Surface |
 | External displays | 🔴 | Does not work. Not adapted to the Surface yet |
-| USB4 | 🔴 | Does not work. In development, not tried on the Surface yet |
+| USB4 | 🔴 | Does not work. The routers of both ports start, and whether something is plugged in can be read, but no USB4 device was connected yet |
 
 Sound, the cameras, automatic brightness, video in hardware and the NPU are installed only in the macOS on the internal SSD so far, not on the external one.
 

@@ -17,7 +17,8 @@ SOURCES=(boot kernel platform drivers userspace installer diagnostics
          third_party/snapdragon-hackintosh/stage1-kc/native-display    # the links to the always-on and the audio processor
          third_party/snapdragon-hackintosh/stage1-kc/native-audio
          third_party/snapdragon-hackintosh/stage1-kc/native-cdsp
-         third_party/snapdragon-hackintosh/stage1-kc/native-video)
+         third_party/snapdragon-hackintosh/stage1-kc/native-video
+         third_party/snapdragon-hackintosh/stage1-kc/native-usb4)
 # Two worktrees must not build in one container, for each build replaces the sources there. A worktree with a container of its own has that
 # one's name in build/container; it must not have "surface-k27" in it, by which the others find theirs.
 container() {
