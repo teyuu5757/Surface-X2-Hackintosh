@@ -1,21 +1,27 @@
 // SPDX-License-Identifier: MIT
-// Surface 2076 only. The first step of USB4 (docs/<lang>/usb4.md). It does nothing by itself: no register is touched, no memory taken and no
-// file read until root asks for it.
+// Surface 2076 only. The first step of USB4 (docs/<lang>/usb4.md), and since 27.3-0.9.46 what USB 3 needs of the plugs.
+//
+// By itself it does one thing, and only when the system comes from the internal disk: some seconds after the start it asks the processor that knows
+// the plugs, and turns the PHY of a port to the pair of lanes that the plug has in use (Usb4Phy.h, turn()). Without that a USB 3 device came up as
+// USB 2 whenever its plug was turned over. surface-plugs=0 in the boot arguments leaves it off. All else waits until root asks for it:
 //   sudo sysctl debug.surface_usb4=look      only reads: clocks, switches, pads, what is plugged in
 //   sudo sysctl debug.surface_usb4=0         starts the router of USB-C port 0, asks it for its configuration, and gives the port back to USB 3
 //   sudo sysctl debug.surface_usb4=1         the same for port 1
 //   sudo sysctl debug.surface_usb4=plug      asks the processor that knows what is in both ports, and goes on listening; again: what it knows now
+//   sudo sysctl debug.surface_usb4=follow    as after the start: the PHYs go with the plugs
+//   sudo sysctl debug.surface_usb4=turn01    port 0 turned over by hand (turn00: back; turn10, turn11: port 1). Nothing fast may be plugged in
 //   sudo sysctl debug.surface_usb4=pan       and has it tell by itself what a plug is used for. With this a dock may go from USB 3 to USB4
 //   sysctl debug.surface_usb4                what came of the last one
 // 0 and 1 need the owner's own firmware (usb4-port0.bin, usb4-port1.bin on the Data volume, drivers/usb4/firmware.py) and an empty port.
 //
 // Each step has its word on the disk before it is taken. If the machine stopped in one, the next request says where and is refused; the one after
-// that may try again. So nothing is ever tried by a start of the machine.
+// that may try again. The same goes for what is done by itself, with a word of its own (surface-plug-VERSION.txt).
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
 #include <libkern/crypto/sha2.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
+#include <pexpert/pexpert.h>
 #include <sys/errno.h>
 #include <sys/sysctl.h>
 #include "../../platform/DataFile.h"
@@ -28,12 +34,20 @@
 inline void *operator new(size_t, void *p) noexcept { return p; }
 
 namespace {
-constexpr const char *usb4Note = "surface-usb4-" SURFACE_VERSION ".txt";
+constexpr const char *usb4Note = "surface-usb4-" SURFACE_VERSION ".txt", *plugNote = "surface-plug-" SURFACE_VERSION ".txt";
 // What was said, for sysctl. Only one request writes at a time; READY is how much of it is whole.
 char said[6144];
 unsigned saidBytes, working, wanted;
 thread_t scribe;                                   // whose words are for sysctl too
-enum : unsigned { Look, Port0, Port1, Plugs, Pan, Words };
+enum : unsigned { Look, Port0, Port1, Plugs, Pan, Follow, Turn, Words = Turn + 4 };      // TURN: of port 0 normal and turned over, of port 1 the same
+unsigned following, automatic;
+constexpr unsigned early = 7000;                   // ms: not before the desktop is there
+bool follows()
+{
+    unsigned disk = 0, plugs = 1;
+    (void)PE_parse_boot_argn("surface-plugs", &plugs, sizeof(plugs));
+    return plugs && PE_parse_boot_argn("surface-disk-root", &disk, sizeof(disk)) && disk == 1;
+}
 IOService *theService;
 bool (*begin)();                                  // a thread for the request
 
@@ -94,7 +108,19 @@ const char *once(unsigned what)
 {
     if (const char *why = prepare()) return why;
     if (what == Look) { trial->look(); return nullptr; }
-    if (what == Plugs) return trial->plugs() ? nullptr : "not good";
+    if (what == Plugs || what == Follow) {
+        if (what == Follow) __atomic_store_n(&following, 1u, __ATOMIC_RELEASE);
+        const bool good = trial->plugs();
+        board->trail.good();
+        return good ? nullptr : "not good";
+    }
+    if (what >= Turn) {
+        const unsigned i = (what - Turn) / 2;
+        const int rc = trial->turn(i, (what - Turn) & 1);
+        board->say("usb4 turn port=%u rc=%d lost=%u phy=%02x\n", i, rc, trial->router[i].phy.lost, trial->router[i].phy.status & 255);
+        (void)trial->plugged(i);
+        return rc < 0 ? "not good" : nullptr;
+    }
     if (what == Pan) {
         if (!trial->talking) return "ask for \"plug\" first";
         __atomic_store_n(&trial->plugged_.wantsPan, 1u, __ATOMIC_RELEASE);
@@ -125,7 +151,7 @@ int usb4Switch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     if (err || !req->newptr) return err;
     if (!req->newlen || req->newlen >= sizeof(word)) return EINVAL;
     if ((err = SYSCTL_IN(req, word, req->newlen))) return err;
-    static const char *const words[Words] = {"look", "0", "1", "plug", "pan"};
+    static const char *const words[Words] = {"look", "0", "1", "plug", "pan", "follow", "turn00", "turn01", "turn10", "turn11"};
     unsigned what = 0;
     while (what < Words && strcmp(word, words[what])) ++what;
     if (what == Words) return EINVAL;
@@ -148,19 +174,43 @@ public:
         theService = this;
         begin = [] { return surface6::launch<SurfaceUSB4, &SurfaceUSB4::run>(static_cast<SurfaceUSB4 *>(theService)); };
         sysctl_register_oid(&sysctl__debug_surface_usb4);
+        if (follows()) {
+            working = automatic = 1;
+            wanted = Follow;
+            if (!begin()) working = automatic = 0;
+        }
+        return true;
+    }
+    // Only if the last start that did this was well afterwards.
+    static bool mayFollow()
+    {
+        surface8::Trail trail{plugNote};
+        if (!surface8::Trail::wait()) return false;
+        while (surface6::uptimeMs() < early) IOSleep(100);
+        if (!trail.may()) { IOLog("Surface USB4: the last start stopped at the plugs, so they are left alone\n"); return false; }
+        trail.step("plug");
         return true;
     }
     void run()
     {
+        const bool self = automatic;
+        automatic = 0;
+        if (self && !mayFollow()) { __atomic_store_n(&working, 0u, __ATOMIC_RELEASE); return; }
         __atomic_store_n(&saidBytes, 0u, __ATOMIC_RELEASE);
         scribe = current_thread();
         const bool before = trial && trial->talking;
         const char *why = once(wanted);
         if (board) board->say("usb4 end: %s\n", why ? why : "good");
         scribe = nullptr;
+        if (self) surface8::Trail{plugNote}.good();
         __atomic_store_n(&working, 0u, __ATOMIC_RELEASE);
         // The thread that has opened the link is the one that listens, for good: a queue that nobody empties would hold the other side up.
-        if (trial && trial->talking && !before) while (trial->plugged_.poll()) IOSleep(50);
+        if (trial && trial->talking && !before) while (trial->plugged_.poll()) {
+            const bool goes = __atomic_load_n(&following, __ATOMIC_ACQUIRE);
+            if (goes) trial->follow();
+            // Nothing announces itself here. A device tries its fast side for some tenths of a second after it was plugged in, and then falls back.
+            IOSleep(goes && trial->plugged_.busy() ? 2 : 50);
+        }
     }
 };
 OSDefineMetaClassAndStructors(SurfaceUSB4, IOService)

@@ -54,7 +54,7 @@ Suggested order: router start, plug events, link, Thunderbolt networking, PCIe, 
 
 ## Running it
 
-The driver is `drivers/usb4/SurfaceUSB4.cpp`. When the system starts it only registers a switch; it touches no hardware and reads no file. Only root can make it work:
+The driver is `drivers/usb4/SurfaceUSB4.cpp`. Since 27.3-0.9.46 it makes USB 3 follow the direction of the plugs in both ports by itself after the start (`follow`, see the changelog). Nothing that has to do with USB4 runs by itself; only root can make it work:
 
 ```bash
 sudo sysctl debug.surface_usb4=look

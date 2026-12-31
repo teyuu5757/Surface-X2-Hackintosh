@@ -256,5 +256,35 @@ int main()
         bad("adapter=6 00000000 000e0101", [&](Machine &m) { m.odd = true; });
         bad("at=\"microcontroller\"", [&](Machine &m) { m.chip[i].fault = "microcontroller"; });
     }
+    for (unsigned i = 0; i < ports; ++i) {
+        // The PHY goes with the plug, but never under a device on the fast side, nor without power.
+        auto m = std::make_unique<Machine>();
+        m->acting = i;
+        auto &phy = m->chip[i].phy;
+        auto t = std::make_unique<Trial<Machine>>(*m);
+        t->follow();                                                    // nothing is known yet
+        auto &l = t->plugged_;
+        l.ucsi.step = x1e_batt::UcsiSession::Idle;
+        l.ucsi.numConn = 2;
+        t->asked = 2;
+        auto plug = [&](bool there, bool over) { l.state[i][0] = there ? 1u << 19 : 0; l.state[i][2] = over ? 1u << 22 : 0; m->us += 50000; t->follow(); };
+        plug(true, false);
+        must(phy[0x10] == 2);
+        plug(false, false); plug(true, true);
+        must(phy[0x10] == 3 && m->has("turned=1 rc=1"));
+        plug(false, true);
+        must(phy[0x10] == 3);                                           // it stays until the next plug
+        const auto before = m->writes;
+        plug(true, true); plug(true, true);
+        must(m->writes == before);
+        plug(false, true); m->usb[i][0x440] |= 1; plug(true, true);         // the firmware or we had it right already
+        must(m->writes == before && !m->has("rc=-11"));
+        plug(false, true); plug(true, false);
+        must(phy[0x10] == 3 && m->writes == before && m->has("rc=-11"));
+        plug(false, false); m->usb[i][0x440] &= ~1u; m->chip[i].gcc[port[i].phyGdscr] = 0; plug(true, false);
+        must(phy[0x10] == 3 && m->writes == before && m->has("rc=-10"));
+        m->chip[i].gcc[port[i].phyGdscr] = 1u << 31; plug(false, false); plug(true, false);
+        must(phy[0x10] == 2 && t->turn(2, true) == -10);
+    }
     printf("usb4 trial: looks, 4 tries, 12 refusals, 14 failures\n");
 }

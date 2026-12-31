@@ -54,7 +54,7 @@
 
 ## 怎样运行
 
-驱动是 `drivers/usb4/SurfaceUSB4.cpp`。开机时它只登记一个开关，不碰硬件，不读文件。只有 root 能让它工作：
+驱动是 `drivers/usb4/SurfaceUSB4.cpp`。从 27.3-0.9.46 起，它在开机后自动让两个口的 USB 3 跟随插头方向（`follow`，见更新记录）。和 USB4 有关的部分不会自己运行，只有 root 能让它工作：
 
 ```bash
 sudo sysctl debug.surface_usb4=look

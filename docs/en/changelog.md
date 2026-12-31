@@ -8,6 +8,27 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.46 (2027-01-01)
+
+USB 3 works whichever way round the USB-C plug is. This entry includes 27.3-0.9.45.
+
+- **The driver follows the plug.** A USB-C plug has two sets of fast lines, one for each way round. Until now we always used the set that the firmware had left, so a plug that was turned over had only USB 2. Now the driver asks the processor that looks after the plugs (the SOCCP) which way round it is and switches the PHY to that set, as Linux does.
+- **It happens by itself after the start**, only when the system comes from the internal disk. The boot argument `surface-plugs=0` switches it off. If the last start stopped at this step, it is left out this time.
+- **Devices that were plugged in before the start are now seen.** The first question about them was always answered with "nothing is plugged in".
+
+**Results**
+
+- [measured] Before, a T5 on the same cable had 480 Mb/s when the plug was turned over. Now it has 10 Gb/s in both ports and both ways round. Each switch takes about 5 ms.
+- [measured] Reading from the T5: 420 to 447 MB/s with one program and 565 MB/s with four at once, which is the T5's own limit.
+- [measured] Slept and woke three times with both ports empty.
+- [host] 64 groups of tests pass.
+
+**Not known**
+
+- With a USB-C to USB-A cable, the T5 in the lower port had transfer errors and resets under heavy reading; the upper port had none. With a USB-C cable plugged in directly, the lower port had none either. The cause is not known yet. For disks, a direct USB-C cable is the better choice.
+- Whether a device that was plugged in the other way round before the start gets the fast lines. Plugging it in again always works.
+- Writing speed has not been measured.
+
 ## 27.3-0.9.44 (2027-01-01)
 
 The lower USB-C port works. This entry includes 27.3-0.9.43.

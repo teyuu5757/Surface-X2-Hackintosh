@@ -21,7 +21,7 @@ struct Far {                                            // the SOCCP
     unsigned rings = 0, commands = 0;
     uint32_t cci = 0, version = 0x210, panArg = 0, taken = 0;
     uint8_t message[16]{};
-    bool silent = false, pan = false;
+    bool silent = false, pan = false, over = false, early = false;       // OVER: the plug is turned over; EARLY: as after our start, nothing is there yet
     static uint32_t w(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
     void send(const std::vector<uint32_t> &v) { must(qcom_glink_send(&glink, channel, v.data(), uint32_t(4 * v.size())) == QcomGlinkOk); }
     void control(uint64_t c)
@@ -33,7 +33,7 @@ struct Far {                                            // the SOCCP
         if (what == 1) cci = 1u << 27;
         else if (what == 4) cci = 1u << 29;
         else if (what == 6) { message[4] = 2; cci |= 16u << 8; }
-        else if (what == 0x12) { must(one == 1 || one == 2); if (one == 2) { message[2] = 8 | 1 << 5; message[3] = 1 << 5; } cci |= (version >= 0x200 ? 19u : 9u) << 8; }
+        else if (what == 0x12) { must(one == 1 || one == 2); if (one == 2 && !early) { message[2] = 8 | 1 << 5; message[3] = 1 << 5; if (over) message[10] = 1 << 6; } cci |= (version >= 0x200 ? 19u : 9u) << 8; }
         else if (what == 0xc) { message[0] = 0x87; message[1] = 0x80; cci |= 6u << 8; }
         else must(what == 5);
     }
@@ -144,5 +144,23 @@ int main()
     must(!link->open(words, there, sizeof(there), back, sizeof(back)));
     for (unsigned i = 0; i < 8000 && !link->settled(); ++i) { must(link->poll()); b.pause(1000); }
     must(link->ucsi.step == x1e_batt::UcsiSession::Failed && !far->commands);
+    // What was plugged in before our start is not told the first time, but when it is asked for again; and which way round it is.
+    memset(words, 0, sizeof(words));
+    far = std::make_unique<Far>();
+    b.far = far.get();
+    far->early = true;
+    far->begin();
+    link = std::make_unique<Link>(b);
+    must(!link->again() && !link->open(words, there, sizeof(there), back, sizeof(back)));
+    auto settle = [&] { for (unsigned i = 0; i < 8000 && !link->settled(); ++i) { must(link->poll()); b.pause(1000); } must(link->ucsi.step == x1e_batt::UcsiSession::Idle); };
+    settle();
+    must(!link->there(0) && !link->there(1) && !link->there(9) && !link->turned(9));
+    far->early = false;
+    for (const bool over : {false, true, false}) {
+        far->over = over;
+        must(link->again() && !link->again());
+        settle();
+        must(!link->there(0) && link->there(1) && link->turned(1) == over && !link->turned(0));
+    }
     puts("usb4 plug: two versions, two connectors, one dock, two silences, one unknown");
 }

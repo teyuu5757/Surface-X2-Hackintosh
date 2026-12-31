@@ -31,7 +31,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.9.44`, confirmed on the Surface |
+| **Current version** | `27.3-0.9.46`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -87,7 +87,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | --- | :---: | --- |
 | Wi-Fi | 🟢 | Works. Finds and joins networks, connects by itself after the start, and learns its country. A speed test gave about 836 Mbit/s down and 91 up, which the network limits as well. Long transfers and AirDrop are not tested |
 | Bluetooth | 🟢 | Works. Tested on the machine by its user. The line to the Bluetooth chip runs at 3.2 Mbaud |
-| USB | 🟡 | Works in part. Both USB-C ports work; a startup disk, a mouse, a keyboard and a USB-C adapter have been tried, also after a sleep. The speed of USB 3 and other devices have not |
+| USB | 🟡 | Works in part. Both USB-C ports work with the plug either way round. USB 3 runs at 10 Gb/s, and a T5 reads at 565 MB/s. A startup disk, a mouse, a keyboard and a USB-C adapter have been tried, other devices have not |
 | Network volumes and discs | 🟡 | Works in part. Images of discs can be opened. The kernel's part for SMB and NFS is there, but no shared folder has been tried |
 
 ### Not working yet

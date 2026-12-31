@@ -46,6 +46,14 @@ class Usb4(unittest.TestCase):
             done = subprocess.run([f"{work}/trial"], capture_output=True, text=True, timeout=60)
             self.assertEqual((done.returncode, done.stdout), (0, "usb4 trial: looks, 4 tries, 12 refusals, 14 failures\n"), done.stderr)
 
+    def test_turn(self):
+        """A plug that is turned over: USB 3 on the other pair of lanes."""
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=all", str(ROOT / "tests/usb4/turn.cpp"), "-o", f"{work}/turn"], check=True)
+            done = subprocess.run([f"{work}/turn"], capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout), (0, "usb4 turn: both ways round, what a reset takes comes back, a side that does not start is left\n"), done.stderr)
+
     def test_plug(self):
         """What is plugged in, from the processor that knows it; and its own messages only when root has asked for them."""
         with tempfile.TemporaryDirectory() as work:
@@ -57,14 +65,22 @@ class Usb4(unittest.TestCase):
             self.assertEqual((done.returncode, done.stdout), (0, "usb4 plug: two versions, two connectors, one dock, two silences, one unknown\n"), done.stderr)
 
     def test_only_when_asked(self):
-        """The driver's start registers one switch that only root may write; a try has its word on the disk first, and is not repeated after a stop."""
+        """The driver's start registers one switch that only root may write, and from the internal disk it follows the plugs. Whatever is tried has its word on
+        the disk first, and is not repeated after a stop."""
         text = code("drivers/usb4/SurfaceUSB4.cpp")
         start = text[text.index("bool start(IOService *provider) override"):text.index("void run()")]
-        self.assertEqual(re.findall(r"(\w+)\(", start.split("{", 1)[1]), ["start", "sysctl_register_oid"])
+        self.assertEqual(re.findall(r"(\w+)\(", start[:start.index("static bool mayFollow()")].split("{", 1)[1]), ["start", "sysctl_register_oid", "follows", "begin"])
+        may = start[start.index("static bool mayFollow()"):]
+        order = [may.index(w) for w in ("Trail::wait()", "uptimeMs() < early", "trail.may()", "trail.step(")]
+        self.assertEqual(order, sorted(order))
+        run = text[text.index("void run()"):]
+        order = [run.index(w) for w in ("!mayFollow()", "once(wanted)", "Trail{plugNote}.good()", "plugged_.poll()")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("wanted = Follow;", start)
+        self.assertIn('return plugs && PE_parse_boot_argn("surface-disk-root", &disk, sizeof(disk)) && disk == 1;', text)
         self.assertNotIn("CTLFLAG_ANYBODY", text)
-        self.assertNotIn("PE_parse_boot_argn", text)
         once = text[text.index("const char *once("):text.index("int usb4Switch(")]
-        order = [once.index(w) for w in ("trail.may()", "DataFile::whole(", "trial->attempt(", "trail.good()")]
+        order = [once.rindex(w) for w in ("trail.may()", "DataFile::whole(", "trial->attempt(", "trail.good()")]
         self.assertEqual(order, sorted(order))
         trial = code("drivers/usb4/Usb4Trial.h")
         begin = trial[trial.index("bool attempt("):trial.index("private:")]

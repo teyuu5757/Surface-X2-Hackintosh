@@ -142,6 +142,38 @@ template<class Board> struct Trial {
         return good && !after;
     }
 
+    // The PHY of a port for a plug that is turned over, or not. Only while nothing is on its fast side.
+    int turn(unsigned i, bool turned)
+    {
+        if (i >= ports || router[i].taken || !powered(port[i].phyGdscr)) return -10;
+        if (router[i].phy.is(turned)) return 0;
+        const int there = plugged(i);
+        if (there < 0 || there & 2) return -11;
+        return router[i].phy.turn(turned);
+    }
+    // After every poll(): the PHYs go with the plugs. A plug is known here before the system has begun to ask the device in it.
+    void follow()
+    {
+        auto &l = plugged_;
+        const uint64_t now = b.now();
+        if (l.ucsi.step != x1e_batt::UcsiSession::Idle || l.ucsi.numConn < ports) return;
+        if (!since) since = now;
+        if (asked < 2 && now - since > 700000u * (1 + 3 * asked) && l.again()) { ++asked; return; }
+        for (unsigned i = 0; i < ports; ++i) {
+            if (later[i] && now >= later[i]) { later[i] = 0; (void)plugged(i); }
+            const uint8_t is = l.there(i) ? uint8_t(1 | l.turned(i) << 1) : 0;
+            if (is == seen[i]) continue;
+            seen[i] = is;
+            if (!is) continue;
+            const int rc = turn(i, is & 2);
+            b.say("usb4 follow port=%u turned=%u rc=%d lost=%u phy=%02x us=%llu at=%llu\n", i, is >> 1, rc, router[i].phy.lost, router[i].phy.status & 255,
+                  (unsigned long long)(b.now() - now), (unsigned long long)now / 1000);
+            later[i] = b.now() + 600000;
+        }
+    }
+    uint64_t since = 0, later[ports]{};
+    unsigned asked = 0;
+    uint8_t seen[ports]{};
     // The first time it opens the link, and then somebody has to go on calling plugged_.poll() for as long as the machine runs.
     bool plugs()
     {

@@ -83,6 +83,23 @@ template<class Board> struct PlugLink {
         if (channel->up) { ask(); pan(); }
         return true;
     }
+    // Asks for both connectors once more. The first answers after our start say that nothing is there, whatever is plugged in, and only what changes
+    // afterwards is told [measured, 27.3-0.9.42 and 0.9.44].
+    bool again()
+    {
+        using S = x1e_batt::UcsiSession;
+        if (ucsi.step != S::Idle || ucsi.reading || ucsi.writing || ucsi.notified || !ucsi.numConn) return false;
+        ucsi.index = 0;
+        ucsi.cci = S::kAck;
+        ucsi.step = S::StatusAck;
+        return true;
+    }
+    // In the middle of a question, or told that there is something to ask: then it is worth looking again soon.
+    bool busy() const { return ucsi.reading || ucsi.writing || ucsi.notified || !settled(); }
+    // As UCSI said it last: whether something is in the connector, and whether its plug is turned over (bits 19 and 86 of the connector's status;
+    // the second one is new in UCSI 2, and was right for both ways round on the Surface).
+    bool there(unsigned i) const { return i < connectors && state[i][0] >> 19 & 1; }
+    bool turned(unsigned i) const { return i < connectors && state[i][2] >> 22 & 1; }
     // Every question about the connectors has its answer, or there will be none.
     bool settled() const { return ucsi.step == x1e_batt::UcsiSession::Idle || ucsi.step == x1e_batt::UcsiSession::Failed; }
     void tell()

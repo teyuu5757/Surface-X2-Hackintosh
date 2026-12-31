@@ -176,18 +176,12 @@ template<class Bus> struct Phy {
         bits(Usb4 + Start, 3, 0);
         bits(Usb4 + PowerDown, 1, 0);
     }
-    // After another pulse of the resets. How many registers had to be written back, or -1.
-    int restore()
+    uint8_t was(unsigned at) const { for (unsigned i = 0; i < keptCount; ++i) if (kept[i] == at) return before[i]; return 0; }
+    // USB 3's registers as they were kept, but for the four that start and stop it. How many were otherwise.
+    int rewrite(uint8_t &reset, uint8_t &power, uint8_t &go)
     {
-        if (!saved) return -1;
-        auto was = [this](unsigned at) { for (unsigned i = 0; i < keptCount; ++i) if (kept[i] == at) return before[i]; return uint8_t(0); };
-        set(Power, was(Power) | 1);
-        set(Override, 0x3f);
-        set(Reset, 1);
-        set(Usb3, 1);
         int written = 0;
         unsigned n = 0;
-        uint8_t reset = 0, power = 0, go = 0;
         for (const Range &r : common) for (unsigned i = 0; i < r.bytes; i += 4, ++n) {
             const unsigned at = r.from + i;
             if (control(at)) { (at == Usb3 ? reset : at == Usb3 + PowerDown ? power : at == Usb3 + Start ? go : status8) = shared[n]; continue; }
@@ -195,6 +189,60 @@ template<class Bus> struct Phy {
             set(at, shared[n]);
             ++written;
         }
+        return written;
+    }
+    // USB 3 on the other pair of lanes, for a plug that is the other way round (UCSI says which). A plug has two of them, USB 3 has one in use, and
+    // until 27.3-0.9.44 it was always the same: turned over, a disk came up as USB 2 [measured]. The order is that of Linux's
+    // qmp_combo_typec_switch_set: off, the side, on. There the whole PHY is reset and set up from tables. Here only USB 3's part is, and what it had
+    // is written back. The caller knows that nothing uses the fast side of the port.
+    // 0: it was so already. 1: turned. Below 0: refused, or it did not start; then it is as it was.
+    bool is(bool turned) { return (get(Side) & 3) == (turned ? 3 : 2); }
+    int turn(bool turned)
+    {
+        const uint8_t side = turned ? 3 : 2, now = get(Side) & 3;
+        lost = 0;
+        if (now == side) return 0;
+        if (saved || !keep()) return -1;
+        const int rc = swing(side);
+        if (rc < 0) (void)swing(now);
+        saved = false;
+        return rc;
+    }
+    int swing(uint8_t side)
+    {
+        constexpr uint8_t ours = 3 << 2;                // USB 3's reset, and that it is ours and not the hardware's
+        uint8_t reset = 0, power = 0, go = 0;
+        set(Usb3, 1);
+        bits(Usb3 + Start, 3, 0);
+        bits(Usb3 + PowerDown, 1, 0);
+        bits(Override, ours, ours);
+        set(Side, side);
+        b.udelay(10);
+        set(Override, was(Override));
+        lost += unsigned(rewrite(reset, power, go));
+        set(Usb3 + PowerDown, power);
+        b.udelay(20);
+        set(Usb3, reset);
+        set(Usb3 + Start, go);
+        for (unsigned i = 0; i < 100; ++i) {
+            status = b.phyRd(Usb3 + Status);
+            if (status != UINT32_MAX && !(status & 1 << 6)) return (get(Side) & 3) == side ? 1 : -2;
+            b.udelay(200);
+        }
+        return -3;
+    }
+    unsigned lost = 0;                                  // registers that turn() had to write again
+
+    // After another pulse of the resets. How many registers had to be written back, or -1.
+    int restore()
+    {
+        if (!saved) return -1;
+        set(Power, was(Power) | 1);
+        set(Override, 0x3f);
+        set(Reset, 1);
+        set(Usb3, 1);
+        uint8_t reset = 0, power = 0, go = 0;
+        const int written = rewrite(reset, power, go);
         static constexpr unsigned back[] = {Clamp3, Clamp4, Toggle3, Toggle4, ToggleDp, Side, Mode, Switch, Override};
         for (const unsigned at : back) set(at, was(at));
         // The microcontroller takes the USB4 part out of the hardware's hands and leaves it so, which outlasts everything but a restart: USB 3
