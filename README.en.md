@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/cover.webp" alt="A chip that says Surface X2 Hackintosh, with lit traces on all sides and twelve cores in two groups" width="100%">
+</p>
+
 <h1 align="center">Surface X2 Hackintosh</h1>
 
 <p align="center">
@@ -82,7 +86,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | --- | :---: | --- |
 | Wi-Fi | 🟢 | Works. Finds and joins networks, connects by itself after the start, and learns its country. A speed test gave about 836 Mbit/s down and 91 up, which the network limits as well. Long transfers and AirDrop are not tested |
 | Bluetooth | 🟡 | Works in part. Finds nearby devices; the line to the Bluetooth chip runs at 3.2 Mbaud. Pairing is not tested |
-| USB | 🟡 | Works in part. The startup disk and a mouse work. A keyboard is recognised but not tested further |
+| USB | 🟢 | Works. The boot disk, a mouse and a keyboard all work |
 | Network volumes and discs | 🟡 | Works in part. Images of discs can be opened. The kernel's part for SMB and NFS is there, but no shared folder has been tried |
 
 ### Not working yet

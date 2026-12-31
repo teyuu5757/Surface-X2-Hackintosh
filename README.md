@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/cover.webp" alt="一块写着 Surface X2 Hackintosh 的芯片，电路从四边亮起，十二个核心分成两组" width="100%">
+</p>
+
 <h1 align="center">Surface X2 Hackintosh</h1>
 
 <p align="center">
@@ -82,7 +86,7 @@ macOS 直接运行在 Surface 上，不是虚拟机。机器从自己的 UEFI �
 | --- | :---: | --- |
 | Wi-Fi | 🟢 | 可用。能搜索和加入网络，开机后自动连接，自动识别所在国家。测速下行约 836 Mbit/s、上行约 91 Mbit/s，也受网络本身限制。长时间传输和隔空投送没测过 |
 | 蓝牙 | 🟡 | 部分可用。能搜到附近的设备，和蓝牙芯片之间的传输为 3.2 Mbaud。配对没测过 |
-| USB | 🟡 | 部分可用。启动盘和鼠标可用。键盘已识别，没专门测过 |
+| USB | 🟢 | 可用。启动盘、鼠标和键盘都能用 |
 | 网络共享和光盘 | 🟡 | 部分可用。光盘镜像能打开。SMB 和 NFS 的内核部分已经有了，没有试过真正的共享文件夹 |
 
 ### 还不能用

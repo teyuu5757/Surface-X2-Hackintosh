@@ -1,0 +1,109 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: BSD-2-Clause-Patent
+     The picture at the top of README.md, drawn by this page. docs/assets/cover.webp is a screenshot of it, made smaller.
+     Twelve tiles for the twelve cores, in their two groups of six. No logo and no picture of anybody else. -->
+<meta charset="utf-8"><style>html,body{margin:0;background:#000}canvas{display:block}</style>
+<canvas id="c" width="2400" height="1350"></canvas>
+<script>
+const W = 2400, H = 1350, TILT = -10 * Math.PI / 180, S = 400;           // S: half the chip
+let seed = 20261231;
+const rnd = (a = 1, b) => { seed = (seed * 1664525 + 1013904223) >>> 0; const r = seed / 4294967296; return b === undefined ? r * a : a + r * (b - a); };
+const layer = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); return x; };
+const out = document.getElementById('c').getContext('2d');
+const framed = (x, f) => { x.save(); x.translate(W / 2, H / 2 - 14); x.rotate(TILT); f(x); x.restore(); };
+const put = (l, o = {}) => { out.save(); out.globalCompositeOperation = o.mode || 'source-over'; out.globalAlpha = o.alpha ?? 1; out.filter = o.blur ? `blur(${o.blur}px)` : 'none'; out.drawImage(l.canvas, 0, 0); out.restore(); };
+const ramp = (x, x0, y0, x1, y1, ...stops) => { const g = x.createLinearGradient(x0, y0, x1, y1); stops.forEach((s, i) => g.addColorStop(Array.isArray(s) ? s[0] : i / (stops.length - 1), Array.isArray(s) ? s[1] : s)); return g; };
+const box = (x, l, t, w, h, r) => { x.beginPath(); x.roundRect(l, t, w, h, r); };
+
+// The board.
+{ const g = out.createRadialGradient(W / 2, H / 2, 200, W / 2, H / 2, 1500); g.addColorStop(0, '#0d1a33'); g.addColorStop(.45, '#070d1c'); g.addColorStop(1, '#020308'); out.fillStyle = g; out.fillRect(0, 0, W, H); }
+
+// Lines from each side of the chip. The further from the middle of a side, the earlier a line turns and the further it goes: so none crosses another.
+const lines = [], pads = [], vias = [], T = Math.tan(Math.PI / 8);
+for (let side = 0; side < 4; ++side) {
+  const pins = []; for (let y = -330; y <= 330; y += 20) pins.push(y);
+  for (let i = 0; i < pins.length;) {
+    const n = Math.min(pins.length - i, 2 + Math.floor(rnd(5))), mid = (pins[i] + pins[i + n - 1]) / 2, a = Math.abs(mid) / 330, lit = rnd() < .55;
+    const up = mid < 0 ? -1 : 1, first = 470 + (1 - a) * 330 + rnd(24), rise = 40 + a * a * 430, second = first + rise + 190 + (1 - a) * 160, more = 60 + a * 330;
+    for (let k = 0; k < n; ++k) {
+      const y = pins[i + k], o = -up * (y - mid) * T * 1.0, stop = rnd() < .22 ? rnd(560, 1150) : 2600;
+      const p = [[S + 26, y], [first + o, y], [first + o + rise, y + up * rise], [second + 2 * o, y + up * rise], [second + 2 * o + more, y + up * (rise + more)], [2600, y + up * (rise + more)]];
+      const cut = []; for (const q of p) { if (q[0] < stop) { cut.push(q); continue; } const b = cut[cut.length - 1], t = (stop - b[0]) / (q[0] - b[0]); cut.push([stop, b[1] + (q[1] - b[1]) * t]); if (stop < 2600) vias.push([side, stop, cut[cut.length - 1][1], lit]); break; }
+      lines.push({ side, p: cut, lit, w: lit ? rnd(3, 5.2) : rnd(1.6, 2.8) }); pads.push([side, y, lit]);
+    }
+    i += n;
+  }
+}
+const drawLines = (x, only, f = 1) => framed(x, () => lines.forEach(l => { if (only !== undefined && l.lit !== only) return; x.save(); x.rotate(l.side * Math.PI / 2); x.lineWidth = l.w * f; x.lineJoin = 'round'; x.strokeStyle = '#fff'; x.beginPath(); l.p.forEach((q, i) => i ? x.lineTo(...q) : x.moveTo(...q)); x.stroke(); x.restore(); }));
+const tint = (x, near, far) => { x.globalCompositeOperation = 'source-in'; x.fillStyle = ramp(x, 200, H, W - 200, 0, '#ff4fa3', '#8a5bff', '#2f7bff', '#2fd6ff', '#a8fff0'); x.fillRect(0, 0, W, H);
+  x.globalCompositeOperation = 'destination-in'; const g = x.createRadialGradient(W / 2, H / 2, 380, W / 2, H / 2, 1330); g.addColorStop(0, `rgba(0,0,0,${near})`); g.addColorStop(.5, `rgba(0,0,0,${(near + far) / 2.6})`); g.addColorStop(1, `rgba(0,0,0,${far})`); x.fillStyle = g; x.fillRect(0, 0, W, H); x.globalCompositeOperation = 'source-over'; };
+
+// Small parts between the lines, out of focus towards the edges.
+const parts = layer(), far = layer(), taken = [], spin = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+const near = (px, py) => Math.min(...lines.flatMap(l => { const [c, n] = spin[l.side]; const q = l.p.map(([a, b]) => [a * c - b * n, a * n + b * c]); return q.slice(1).map((b, i) => { const a = q[i], dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((px - a[0]) * dx + (py - a[1]) * dy) / (dx * dx + dy * dy))); return Math.hypot(px - a[0] - dx * t, py - a[1] - dy * t); }); }));
+for (const [x, count, light] of [[parts, 74, 1], [far, 90, .8]]) framed(x, () => { for (let i = 0, tries = 0; i < count && tries < 6000; ++tries) {
+  const r = rnd(x === far ? 860 : 560, x === far ? 1500 : 1240), a = rnd(Math.PI * 2), px = Math.round(Math.cos(a) * r / 22) * 22, py = Math.round(Math.sin(a) * r * .8 / 22) * 22, turn = rnd() < .5, large = rnd() < .16, room = large ? 92 : 27;
+  if (Math.max(Math.abs(px), Math.abs(py)) < S + 90 || (x === parts && near(px, py) < room) || taken.some(t => Math.hypot(t[0] - px, t[1] - py) < (t[2] + room) * 1.05)) continue;
+  taken.push([px, py, room]); ++i; x.save(); x.translate(px, py); if (turn) x.rotate(Math.PI / 2);
+  if (!large) { const w = rnd(24, 44), h = w * .5; x.fillStyle = 'rgba(0,0,0,.55)'; x.fillRect(-w / 2 + 4, -h / 2 + 5, w, h); x.fillStyle = ramp(x, 0, -h / 2, 0, h / 2, '#39435a', '#171c28'); x.fillRect(-w / 2, -h / 2, w, h); x.fillStyle = ramp(x, 0, -h / 2, 0, h / 2, `rgba(210,225,255,${.85 * light})`, 'rgba(80,95,130,.9)'); x.fillRect(-w / 2, -h / 2, w * .24, h); x.fillRect(w / 2 - w * .24, -h / 2, w * .24, h); }
+  else { const w = rnd(80, 130), h = w * .62; x.fillStyle = 'rgba(150,170,210,.5)'; for (let k = 0; k < 7; ++k) { x.fillRect(-w / 2 + 8 + k * (w - 16) / 7, -h / 2 - 9, 6, h + 18); } x.fillStyle = 'rgba(0,0,0,.6)'; box(x, -w / 2 + 5, -h / 2 + 7, w, h, 5); x.fill(); x.fillStyle = ramp(x, 0, -h / 2, 0, h / 2, '#1d2434', '#0b0e16'); box(x, -w / 2, -h / 2, w, h, 5); x.fill(); x.strokeStyle = 'rgba(140,165,220,.28)'; x.lineWidth = 1.5; x.stroke(); }
+  x.restore(); } });
+put(far, { blur: 5, alpha: .55 });
+
+const dim = layer(); drawLines(dim, undefined, .9); tint(dim, .55, .16); put(dim);
+put(parts, { blur: .8, alpha: .8 });
+const bright = layer(); drawLines(bright, true, 1.1); tint(bright, 1, .1);
+const wide = layer(); drawLines(wide, true, 3.2); tint(wide, 1, 0);
+put(wide, { mode: 'lighter', blur: 46, alpha: .85 }); put(wide, { mode: 'lighter', blur: 16, alpha: .5 }); put(bright, { mode: 'lighter' });
+const core = layer(); drawLines(core, true, .38); core.globalCompositeOperation = 'destination-in'; { const g = core.createRadialGradient(W / 2, H / 2, 400, W / 2, H / 2, 900); g.addColorStop(0, 'rgba(0,0,0,.95)'); g.addColorStop(1, 'rgba(0,0,0,0)'); core.fillStyle = g; core.fillRect(0, 0, W, H); } put(core, { mode: 'lighter' });
+
+// Ends of lines, and light that travels along them.
+const dots = layer(); framed(dots, x => { vias.forEach(([side, vx, vy, lit]) => { x.save(); x.rotate(side * Math.PI / 2); x.fillStyle = '#050810'; x.strokeStyle = '#fff'; x.lineWidth = lit ? 4 : 2.6; x.beginPath(); x.arc(vx, vy, lit ? 9 : 7, 0, 7); x.stroke(); x.restore(); });
+  lines.filter(l => l.lit).forEach(l => { if (rnd() > .42) return; const i = 1 + Math.floor(rnd(l.p.length - 2)), a = l.p[i], b = l.p[i + 1] || a, t = rnd(), r = rnd(3.5, 8); x.save(); x.rotate(l.side * Math.PI / 2); x.fillStyle = '#fff'; x.beginPath(); x.arc(a[0] + (Math.min(b[0], 1200) - a[0]) * t, a[1] + (b[1] - a[1]) * t * (b[0] > 1200 ? (1200 - a[0]) / (b[0] - a[0]) : 1), r, 0, 7); x.fill(); x.restore(); }); });
+tint(dots, 1, .5); put(dots, { mode: 'lighter', blur: 14, alpha: .9 }); put(dots, { mode: 'lighter' });
+
+// Light from below the chip.
+const halo = layer(); framed(halo, x => { x.fillStyle = '#fff'; box(x, -S - 14, -S - 14, 2 * S + 28, 2 * S + 28, 40); x.fill(); }); tint(halo, 1, 1);
+put(halo, { mode: 'lighter', blur: 110, alpha: .8 }); put(halo, { mode: 'lighter', blur: 34, alpha: .75 });
+
+// Contacts.
+const feet = layer(); framed(feet, x => pads.forEach(([side, y, lit]) => { x.save(); x.rotate(side * Math.PI / 2); x.fillStyle = ramp(x, S - 6, 0, S + 34, 0, '#6d7fa8', '#f4f8ff', '#8fa2cc'); x.fillRect(S - 6, y - 5, 38, 10); x.fillStyle = 'rgba(5,8,16,.55)'; x.fillRect(S + 14, y - 5, 3, 10); x.restore(); })); put(feet);
+
+// The chip: layers for its thickness, then the lid.
+const chip = layer(), down = [Math.sin(TILT) * -1, Math.cos(TILT)];
+framed(chip, x => {
+  x.save(); x.shadowColor = 'rgba(0,0,0,.95)'; x.shadowBlur = 60; x.shadowOffsetY = 46; x.fillStyle = '#04060b'; box(x, -S, -S, 2 * S, 2 * S, 34); x.fill(); x.restore();
+  for (let k = 34; k >= 0; --k) { x.save(); x.translate(-down[0] * k * -1 * .0 + Math.sin(-TILT) * -k, Math.cos(TILT) * k); x.fillStyle = [34, 33, 25, 24, 15, 14, 5, 4].includes(k) ? ramp(x, -S, S, S, -S, '#ff7dbb', '#a58bff', '#6fb1ff', '#8ff0ff') : k > 24 ? '#0a0e18' : k > 14 ? '#121829' : '#0b101c'; box(x, -S, -S, 2 * S, 2 * S, 34); x.fill(); x.restore(); }
+  x.fillStyle = ramp(x, -S, -S, S, S, '#1b2030', '#0c0f18', '#06070c', '#0a0b14'); box(x, -S, -S, 2 * S, 2 * S, 34); x.fill();
+  x.save(); x.clip();
+  x.globalCompositeOperation = 'lighter'; { const g = x.createRadialGradient(-S * .7, -S, 0, -S * .7, -S, 900); g.addColorStop(0, 'rgba(120,160,255,.20)'); g.addColorStop(1, 'rgba(0,0,0,0)'); x.fillStyle = g; x.fillRect(-S, -S, 2 * S, 2 * S); }
+  { const g = x.createRadialGradient(200, 160, 0, 200, 160, 430); g.addColorStop(0, 'rgba(120,90,255,.26)'); g.addColorStop(1, 'rgba(0,0,0,0)'); x.fillStyle = g; x.fillRect(-S, -S, 2 * S, 2 * S); }
+  x.fillStyle = ramp(x, -S, -S, S * .4, S, [0, 'rgba(255,255,255,.07)'], [.34, 'rgba(255,255,255,.015)'], [.345, 'rgba(255,255,255,0)'], [1, 'rgba(255,255,255,0)']); x.fillRect(-S, -S, 2 * S, 2 * S);
+  x.globalCompositeOperation = 'source-over'; for (let i = 0; i < 26000; ++i) { x.fillStyle = rnd() < .5 ? 'rgba(255,255,255,.022)' : 'rgba(0,0,0,.10)'; x.fillRect(rnd(-S, S), rnd(-S, S), 2, 2); }
+  x.restore();
+  x.lineWidth = 5; x.strokeStyle = ramp(x, -S, S, S, -S, '#ff8fc6', '#9d86ff', '#5aa8ff', '#9af6ff', '#ffffff'); box(x, -S + 2, -S + 2, 2 * S - 4, 2 * S - 4, 32); x.stroke();
+  x.lineWidth = 1.6; x.strokeStyle = 'rgba(170,195,255,.20)'; box(x, -S + 24, -S + 24, 2 * S - 48, 2 * S - 48, 18); x.stroke();
+});
+put(chip);
+
+// Twelve cores, two groups of six.
+const tile = 84, gap = 13, left = 60, above = -52, cores = []; for (let r = 0; r < 4; ++r) for (let c = 0; c < 3; ++c) cores.push([left + c * (tile + gap), above + r * (tile + gap) + (r > 1 ? 24 : 0)]);
+const shine = layer(); framed(shine, x => { x.fillStyle = ramp(x, left, above, left + 290, above + 410, '#8ff6ff', '#3fa9ff', '#7a62ff', '#ff5fae'); cores.forEach(([a, b]) => { box(x, a, b, tile, tile, 13); x.fill(); }); });
+put(shine, { mode: 'lighter', blur: 40, alpha: .75 }); put(shine);
+const glass = layer(); framed(glass, x => cores.forEach(([a, b], i) => {
+  x.save(); box(x, a, b, tile, tile, 13); x.clip(); x.fillStyle = ramp(x, a, b, a + tile, b + tile, 'rgba(255,255,255,.42)', 'rgba(255,255,255,.04)', 'rgba(0,0,30,.38)'); x.fillRect(a, b, tile, tile);
+  x.fillStyle = 'rgba(255,255,255,.15)'; x.beginPath(); x.moveTo(a, b); x.lineTo(a + tile, b); x.lineTo(a, b + tile); x.fill();
+  x.strokeStyle = 'rgba(255,255,255,.34)'; x.lineWidth = 1.6; box(x, a + 20, b + 20, tile - 40, tile - 40, 6); x.stroke(); for (let k = 0; k < 3; ++k) { const q = 30 + k * 12; x.beginPath(); x.moveTo(a + q, b + 6); x.lineTo(a + q, b + 20); x.moveTo(a + q, b + tile - 20); x.lineTo(a + q, b + tile - 6); x.moveTo(a + 6, b + q); x.lineTo(a + 20, b + q); x.moveTo(a + tile - 20, b + q); x.lineTo(a + tile - 6, b + q); x.stroke(); }
+  x.restore(); x.strokeStyle = 'rgba(255,255,255,.62)'; x.lineWidth = 2; box(x, a + 1, b + 1, tile - 2, tile - 2, 12); x.stroke(); })); put(glass);
+
+// The name.
+const words = layer(); framed(words, x => { x.textBaseline = 'alphabetic'; x.fillStyle = '#fff'; const say = (t, a, b, size, weight, space) => { x.font = `${weight} ${size}px "Avenir Next", "Helvetica Neue", sans-serif`; x.letterSpacing = space + 'px'; x.fillText(t, a, b); };
+  say('Surface', -322, -208, 142, 600, -3); say('X2', -330, 196, 232, 700, -8); say('Hackintosh', -320, 280, 65, 600, -.5); say('XNU AT EL2  ·  12 CORES', -318, 338, 21, 600, 3.4); });
+const metal = layer(); metal.drawImage(words.canvas, 0, 0); metal.globalCompositeOperation = 'source-in'; metal.fillStyle = ramp(metal, 760, 300, 1300, 1100, '#ffffff', '#cfe6ff', '#ffffff', '#b9c4ff', '#ffd3ea'); metal.fillRect(0, 0, W, H);
+put(metal, { mode: 'lighter', blur: 22, alpha: .38 }); { out.save(); out.shadowColor = 'rgba(0,0,0,.8)'; out.shadowBlur = 5; out.shadowOffsetY = 4; out.drawImage(metal.canvas, 0, 0); out.restore(); }
+
+// Darker towards the edges, and a grain that keeps the dark parts smooth.
+{ const g = out.createRadialGradient(W / 2, H / 2, 620, W / 2, H / 2, 1440); g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.72)'); out.fillStyle = g; out.fillRect(0, 0, W, H); }
+{ const d = out.getImageData(0, 0, W, H), p = d.data; for (let i = 0; i < p.length; i += 4) { const n = (rnd() - .5) * 5; p[i] += n; p[i + 1] += n; p[i + 2] += n; } out.putImageData(d, 0, 0); }
+document.title = 'done';
+</script>
