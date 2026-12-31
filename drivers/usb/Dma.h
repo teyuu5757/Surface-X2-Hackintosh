@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 // One URS0 domain. 32 MiB IOVA aperture, zero valid mappings at startup.
 // The caller serializes operations. No identity map or global invalidation.

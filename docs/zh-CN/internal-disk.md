@@ -44,7 +44,7 @@
 
 ## 平时怎么用
 
-- 开机先出菜单。不按键，10 秒后进 macOS；按 `2` 进 Windows。
+- 开机先出菜单。不按键，3 秒后进 macOS；按 `2` 进 Windows。
 - Windows 自动更新重启时也会经过这个菜单。需要连续更新时，请在菜单里选 Windows。
 - 如果哪次开机没有菜单、直接进了 Windows，在 Windows 里打开 `next-start-menu.cmd`，下一次就会回到菜单。建议把这个文件和同名的 `.ps1` 一起存到 Windows 桌面。
 

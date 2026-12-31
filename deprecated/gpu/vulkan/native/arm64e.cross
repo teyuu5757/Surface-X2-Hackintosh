@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # rc15: the Adreno driver once more for arm64e, the architecture of
 # WindowServer and of the system's other processes. A Mac that builds it
 # cannot run such a program of its own, so meson is told that it is a cross build.

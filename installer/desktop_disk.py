@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Append the boot ESP to a separate regular-file copy of the prepared disk."""
 import argparse
 import hashlib

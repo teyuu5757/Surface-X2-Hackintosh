@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """No display driver may touch an address where X2 Elite has no register."""
 import os
 from pathlib import Path

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 #include "IOLib.h"
 struct IOLock { std::mutex m; bool held = false; };

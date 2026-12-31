@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Local-only Gen8 payloads. linux-firmware 0364daaa28a266252de482995109d7baff1959e8."""
 import hashlib
 from pathlib import Path

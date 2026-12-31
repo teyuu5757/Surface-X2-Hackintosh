@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.0.9. The plug-in inside the limits that WebKit sets the process that
 // draws Safari's pages. On the Surface with 27.3-0.0.8 the Adreno driver did
 // not open there, and the pages were drawn by the CPU: the size of a memory page

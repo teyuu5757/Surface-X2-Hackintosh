@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Which sensors the processor knows, and SECONDS of what the light sensor says (default 3).
 #include "../Trial.h"
 #include "../../../third_party/snapdragon-hackintosh/stage1-kc/native-display/X1ESensors.h"

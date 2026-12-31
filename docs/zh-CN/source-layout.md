@@ -31,7 +31,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 ## 跨功能的文件
 
 - `platform/SurfacePlatform.cpp` 保管引导程序交接的内存表和共用时钟，并转交各驱动的日志行，别的驱动通过 `platform/Platform.h` 取用。
-- `platform/SurfaceOff.cpp` 在关机的最后一步调用机器自带的固件。引导程序那一半是 `boot/OffStart.h`，两边共用 `platform/handoff/PowerOff.h`。
+- `platform/SurfaceOff.cpp` 在关机的最后一步调用机器自带的固件。引导程序那一半是 `boot/OffStart.h`，两边共用 `platform/handoff/PowerOff.h`。`boot/StartClock.h` 把固件、菜单和引导程序各用了多久写进内核参数。
 - `diagnostics/SurfaceJournal.cpp` 替 SAM、蓝牙、触控和无线检查写日志；这几项各是独立的驱动。
 - `drivers/usb/SurfaceHost.cpp` 同时处理 USB 和启动盘的存储映射。
 - GPU 分成两部分。`drivers/gpu/` 是 Surface 自己的驱动，`drivers/gpu/turnip/` 是移植过来的 TurnipMetal：
@@ -52,7 +52,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
     - `sysctl debug.surface_gpu_interrupt` 可以看状态，管理员写 0 或 1 可以在两种方式之间切换来比较。启动参数 `surface-gpuline=0` 完全不用它。
     - 处理中断的代码在 `SurfaceTurnip.cpp`，步骤参照上游的 `A830Irq.cpp`。
   - `driver.sums` 是驱动包各文件的校验值。驱动有自己的编号（`platform/Version.h` 的 `SURFACE_DRIVER_ID`），只有文件变了才换编号，并同时更新这份校验值。
-- `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/gpuhang.m` 故意把 GPU 卡死。
+- `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/smallwork.c` 和 `smallwork_best.c` 测系统调用、新建线程这类小操作，`diagnostics/forget.c` 检查各核心有没有真的忘掉作废的地址，`diagnostics/gpuhang.m` 故意把 GPU 卡死。
 - `platform/Aoss.h` 向常开处理器发送消息。`platform/PowerLog.h` 只读取出供电芯片记录的复位原因，由 `diagnostics/SurfaceJournal.cpp` 写进日志。读供电芯片的步骤在 `platform/PmicRead.h`，它只能读，不能写。
 - `drivers/buttons/` 是机身边上的三个按钮。`Buttons.h` 说明每个按钮在哪颗芯片的哪一位，以及怎样算按下一次；`SurfaceButtons.cpp` 把音量加减交给系统。电源键已经能读，但暂时只计数，不告诉系统，等睡眠和唤醒做好后把 `powerButtonGiven` 改成 `true`。
 - 电池由 SAM 读取。`platform/sam/Sam.h` 是协议，`drivers/battery/Charge.h` 是规则，`platform/sam/SurfaceSAM.cpp` 把结果交给系统：

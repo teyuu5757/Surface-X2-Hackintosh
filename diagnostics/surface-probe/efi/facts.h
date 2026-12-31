@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 #ifndef SURFACE_FACTS_H
 #define SURFACE_FACTS_H
 #include <stdbool.h>

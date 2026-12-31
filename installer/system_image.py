@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Check an offline Virtualization.framework disk, never a physical drive.
 Return the exact Apple volume group and System volume, not host disk numbers.
 """

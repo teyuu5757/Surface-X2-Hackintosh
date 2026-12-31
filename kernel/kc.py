@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Local fileset for Surface M2 (QEMU) or M3/M4 diagnostics. Use the pinned macOS VM providers."""
 import argparse
 import hashlib

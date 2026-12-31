@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Whether the GPU may go from one command ring to another on this machine, kept from start to start like the rows of its clock (GpuLadder.h).
 //
 // Until 27.3-0.2.8 every job ran on one ring, for a switch lost registers of the 3D pipes. The cause is in the command processor's microcode:

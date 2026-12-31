@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Surface-only boot tree. The emulator may substitute just its interrupt map."""
 import hashlib
 from pathlib import Path

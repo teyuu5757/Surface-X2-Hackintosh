@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // rc25. A second of a desktop at 60 Hz, several times over: the code of the
 // scanout, of the broker and of the display engine as they are, on a clock of
 // this test's own. The panel takes a flush at its refresh and nowhere else, the

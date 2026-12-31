@@ -9,7 +9,7 @@
 #define CTL cntv_ctl_el0
 #define COUNTER cntvct_el0
 #endif
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // QEMU virt only. Synthetic Mach-O entry, independent of XNU and its symbols.
 // No stack or firmware calls. Only this test knows the virt PL011 and GIC map.
 .text

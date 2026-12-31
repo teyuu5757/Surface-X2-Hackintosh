@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.7.2. When the Wi-Fi card's interrupt is relied on. The card writes a word for each interrupt, and the root port, which knows the address, turns
 // it into a line of the GIC. Upstream has relied on that from the beginning; here the driver used to look at everything each millisecond instead.
 //

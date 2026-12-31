@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Check captured Adreno command streams against Mesa's register description.
 
 Input is a capture of mock_kmd.cpp (Mesa's redump sections). Every submitted

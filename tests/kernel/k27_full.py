@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Observe the unmodified linked kernel in TCG through a private QMP socket."""
 import hashlib
 import json

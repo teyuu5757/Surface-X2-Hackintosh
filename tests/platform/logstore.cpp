@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The lines of several drivers on their way to the journal: whole, in order,
 // counted if lost, and none that blocks those behind it.
 #include <cstdint>

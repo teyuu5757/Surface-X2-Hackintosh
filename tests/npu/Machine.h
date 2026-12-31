@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // A Snapdragon X2 as far as the start of one of its Hexagon processors needs one: votes, the always-on processor, the secure world, the SMMU, the
 // shared memory, and the processor itself, which reads and writes only what the SMMU gives it and answers calls. What the real machine would not
 // survive, or would silently do wrong, ends the test.

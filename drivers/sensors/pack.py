@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """pack.py FOLDER OUT: one piece of the sensors' files for the kernel (SensorFiles.h). FOLDER has config/ (from Microsoft's sensor package of the
 machine's owner), soc0/ (what kind of machine this is) and keep/ (what the audio processor has written itself). None of it is in this repository."""
 import struct

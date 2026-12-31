@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.8.1. fill GB: takes that much memory with contents that cannot be compressed, and then compares all of it. With more than the machine has, the
 // system has to swap. Says how long each GB took, how much is free and how much is swapped.
 #include <mach/mach_time.h>

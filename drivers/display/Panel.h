@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Surface OLED eDP policy. Values are DPCD register values, not measured nits.
 #pragma once
 #include <stdint.h>

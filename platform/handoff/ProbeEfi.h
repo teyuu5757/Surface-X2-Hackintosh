@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Included after SamBoot.h. Never relax the RAM policy for a reserved
 // descriptor. AT S1E2R reports a CPU translation, not DMA authorization.
 #pragma once

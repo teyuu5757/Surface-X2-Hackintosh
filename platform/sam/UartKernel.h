@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The registers of the two serial engines, for Uart.h: the SAM's and Bluetooth's.
 #pragma once
 #include <IOKit/IODeviceMemory.h>

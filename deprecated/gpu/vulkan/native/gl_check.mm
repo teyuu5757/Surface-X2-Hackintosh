@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.0.8. macOS's own OpenGL renderer over the plug-in's device, on the host.
 //
 // CGL loads AppleMetalOpenGLRenderer.bundle for an accelerator that names it

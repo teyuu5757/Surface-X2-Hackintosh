@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """27.3-0.1.6. The way of the system to the internal disk, in the emulator, with the driver and the programs that the Surface gets.
 
   run_internal.py prepare WORK SYSTEM IMAGE   WORK gets two disks. usb.img is like the external one: the system of SYSTEM (a whole disk),
@@ -481,7 +481,7 @@ def menus(work):
         started(m, at)
         assert b"boot refused" not in m.log
     print("PASS from the external disk to macOS on the internal one", flush=True)
-    # Without the external disk, three times: the menu comes by itself, keeps its entry, and macOS after ten seconds.
+    # Without the external disk, three times: the menu comes by itself, keeps its entry, and macOS after three seconds.
     for i in range(3):
         with Machine(work, usb=False, name=f"menus-{2 + i}") as m:
             at, n = menu(m)

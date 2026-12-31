@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Offline M4 tests. Synthetic data only. No firmware or KC input needed."""
 from pathlib import Path
 import struct

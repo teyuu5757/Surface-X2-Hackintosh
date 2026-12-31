@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Offline 26C60 radio payload. The disk installer owns disk identity, mount and GPT/ESP checks."""
 import hashlib
 import json

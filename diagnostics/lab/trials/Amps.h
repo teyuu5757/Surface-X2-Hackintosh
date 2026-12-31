@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // What amps.cpp and play.cpp share: the amplifiers' and microphones' surroundings (drivers/audio/Codec.h), and the audio system's votes.
 #pragma once
 #include "../Trial.h"

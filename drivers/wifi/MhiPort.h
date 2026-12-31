@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Numeric board ABI shared with the separately built MHI transport.
 #pragma once
 enum M6BootEvent {

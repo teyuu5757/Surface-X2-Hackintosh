@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """The core of TurnipMetal's kernel/, and the rings and contexts of its hardware driver, as objects for the Surface's kernel.
 
 Run where the Surface's drivers are compiled (the Linux container of kernel/prepare-linux.py), from the root of the project:

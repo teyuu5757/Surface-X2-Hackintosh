@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Boot an offline image in TCG. Only disposable clones may be writable."""
 import argparse
 import os

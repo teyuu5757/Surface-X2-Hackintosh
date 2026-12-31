@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Read-only Wi-Fi walk for the Non-secure PCI4 STE. Arm IHI 0070 G.a
 // section 5.2, A-profile VTCR_EL2 and VMSAv8-64 stage 2 descriptors.
 // Never change the firmware's VMID, stream, table entries or command queue.

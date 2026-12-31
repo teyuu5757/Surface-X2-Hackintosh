@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Surface 2076, QUP2 SE6 (SAM) and QUP1 SE6 (Bluetooth H4). Static board resources only. No DMA, IRQ routing,
 // firmware downloads, USB register writes or changes to power policies.
 // Hardware references and the host register model are listed in surface-m6.md.

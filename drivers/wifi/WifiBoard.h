@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Included only by the Surface build of the BSD native-wifi board adapter.
 // Require the exact measured ECAM, a verified EFI BAR and a private low
 // allocation. Keep the global SMMU policy and the interrupt controller intact.

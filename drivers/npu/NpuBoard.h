@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // What the NPU's parts stand on in the kernel, beside platform/HardBoard.h: locks that threads can sleep at, memory that a program has lent, and the
 // caches.
 #pragma once

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build SurfaceNative_<version>.bundle, the Metal plug-in of the native route.
 
 It is the front end of the CPU plug-in (xnulinux, XnuCpuMetalPlugin.mm at the

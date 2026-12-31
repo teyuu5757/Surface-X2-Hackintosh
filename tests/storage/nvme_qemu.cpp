@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // drivers/storage/NvmeDisk.h and NvmeStream.h without a system, on QEMU's NVMe disk behind QEMU's SMMUv3: other people's reading of the two
 // specifications. run_nvme.py builds and starts it. What is the Surface's alone, power, clocks and the numbers of the port, is made up here.
 // The SMMU is set up first as the Surface's firmware leaves it: one entry for everything, with the bit S2S, which QEMU does not accept.

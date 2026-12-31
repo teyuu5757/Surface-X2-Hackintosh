@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The ring between the kernel and the sound plug-in, and the beat, without any hardware.
 #include "../../drivers/audio/SoundRing.h"
 #include <assert.h>

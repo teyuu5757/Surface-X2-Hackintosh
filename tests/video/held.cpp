@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // drivers/video/HeldSurfaces.h: programs whose films come and go; nothing is kept twice, lost or forgotten, and never more than there are addresses for.
 #undef NDEBUG
 #include <cassert>

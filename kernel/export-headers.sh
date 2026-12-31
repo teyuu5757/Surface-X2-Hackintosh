@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # Materialize the local SDK's USB interfaces in build/ for the Linux compile.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"

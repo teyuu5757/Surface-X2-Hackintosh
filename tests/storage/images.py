@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """One test at a time has disk images attached. The installer looks at every disk that is there, as on the Surface, and stops when it finds two
 of a kind: with another test's container next to its own it did (2026-12-30)."""
 import fcntl

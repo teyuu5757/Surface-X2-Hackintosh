@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Boot the prepared 26C60 disk via its own USB ESP using an offline clone."""
 import argparse
 import json

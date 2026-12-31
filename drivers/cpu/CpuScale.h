@@ -67,14 +67,27 @@ struct CpuGovernor {
         return atMost(most > coolest + less ? most - less : coolest);
     }
     // BUSY: percent of the time that the busiest core of the cluster has worked
-    // since the last call, at the level that is set. FRAMES: some were shown lately.
-    unsigned next(unsigned busy, bool frames, const PowerLimit &power, unsigned nowMs)
+    // since the last call, at the level that is set. TOGETHER: the same of all its
+    // cores, added up. FRAMES: some were shown lately.
+    //
+    // 27.3-0.9.8. Programs that wait for each other (a script and what it starts, a
+    // thread and the one that made it, both ends of a pipe) keep one core's worth of
+    // work going on two or more, and none of them is busy for long. By the busiest
+    // alone the clock went down to 900 MHz, and starting a program took 3.3 ms instead
+    // of 1.6 (measured, 27.3-0.9.7). So what they do together counts as well, up to
+    // the level that frames get.
+    unsigned next(unsigned busy, unsigned together, bool frames, const PowerLimit &power, unsigned nowMs)
     {
         const unsigned most = powered(power) < cap ? powered(power) : cap;
-        unsigned want = busy >= 90 ? count - 1 : least(mhz[at] * busy / 80);
-        unsigned floor = least(!frames ? idle : power.mode == PowerLimit::Mains ? shown : shownBattery);
         // On the mains frames never get less than they had without all this.
-        if (frames && power.mode == PowerLimit::Mains && floor < boot) floor = boot;
+        unsigned lively = least(power.mode == PowerLimit::Mains ? shown : shownBattery);
+        if (power.mode == PowerLimit::Mains && lively < boot) lively = boot;
+        unsigned want = busy >= 90 ? count - 1 : least(mhz[at] * busy / 80);
+        if (together > busy + busy / 4) {
+            const unsigned turns = together >= 75 ? lively : least(mhz[at] * together / 60);
+            if (want < turns) want = turns < lively ? turns : lively;
+        }
+        const unsigned floor = frames ? lively : least(idle);
         if (want < floor) want = floor;
         if (want > most) want = most;
         if (want >= at || at > most) { wish = 0; since = nowMs; return want; }

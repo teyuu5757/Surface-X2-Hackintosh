@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // drivers/cpu/MemoryVote.h: the words that the power processor gets, and that it gets none if its table of names is another one.
 #undef NDEBUG
 #include "../../drivers/cpu/MemoryVote.h"

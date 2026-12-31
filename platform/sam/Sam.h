@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Surface Serial Hub, one request in flight. See docs/en/surface-m6.md.
 // Deliberately no general command API. What is written is the fan's part alone (Fan, at the end), with values from a short list, and since
 // 27.3-0.9.0 what the keyboard cover needs (Link::ask, Cover.h): it is the only one that has the SAM speak unasked. 27.3-0.1.7: apart from the questions there are four notices, about the system itself. Linux sends the same ones on every Surface of this kind (drivers/platform/surface/aggregator/controller.c and

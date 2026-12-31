@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Serves the sensor part of the processor from ~/sns: config/ is only read, keep/ is its own to write. Stays when the trial is over.
 #include <dirent.h>
 #include <errno.h>

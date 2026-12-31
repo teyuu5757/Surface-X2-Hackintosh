@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // QEMU-only link partners for the real k27 cold path. No C arm_init or OS.
 // A high-VA fetch through TTBR1 must work before the UART result is possible.
 .text

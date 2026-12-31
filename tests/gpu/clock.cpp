@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The governor (drivers/gpu/GpuDriver.h, turnipTune and turnipCool) over a stand-in for the core, the GPU's sensors and
 // the volume. The functions themselves are the driver's: test_gpu.py takes them out of GpuDriver.h and puts them into driver.inc.
 #define SURFACE_M7 1

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // PSCI CPU_ON starts at the physical reset vector, not at DarwinBoot. Enter
 // EL2 host mode before touching VBAR_EL1, TPIDR_EL1 or any page table.
     msr     DAIFSet, #15

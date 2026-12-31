@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Surface k27. Shared by the en0 user client and the radio worker. Never put
 // scan payloads, interface identifiers or authentication material in counters.
 #pragma once

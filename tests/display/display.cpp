@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // State, geometry and memory-isolation tests. No device mappings.
 #define SURFACE_M7 1
 #define M6_TABLET 1

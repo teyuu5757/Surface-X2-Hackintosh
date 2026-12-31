@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The rows of the GPU's frequency table, tried from the highest down and proven by the GPU's work (GpuLadder.h).
 #undef NDEBUG
 #include <cassert>

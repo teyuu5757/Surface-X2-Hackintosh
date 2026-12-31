@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # 27.3-0.1.6. After kernel.sh and installer/internal_image.py: the start files for the internal disk, with the identities in $2 (ids.json).
 # The kernel is the same; the loader and the tree know the volumes there. Leaves $D/own/esp and, as it goes to the disk, $D/own/boot.img.
 source scripts/release/env.sh

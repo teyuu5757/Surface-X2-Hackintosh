@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Offline regression tests. No VM binaries, Mac installation or keys required."""
 import hashlib
 from pathlib import Path

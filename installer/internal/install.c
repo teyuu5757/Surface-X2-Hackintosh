@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.1.6. Runs on the Surface, in the macOS from the external disk, as root: copies the prepared system from there to our own three
 // partitions of the internal disk, byte by byte, and reads everything back.
 //

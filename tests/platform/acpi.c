@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Connect the loader's own AML recognition to iasl output or a minimal test DeviceOp.
 #include "../../platform/acpi/SamAcpi.h"
 #include <assert.h>

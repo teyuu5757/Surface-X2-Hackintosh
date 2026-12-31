@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "../../platform/acpi/AdrenoProbe.h"
 #include "../../third_party/snapdragon-hackintosh/stage1-kc/native-gpu/NativeAdrenoABI.h"
 #include <cassert>

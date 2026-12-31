@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Additional Surface 2076 evidence, independent of the SAM decision.
 // Only fixed board resources are eligible. AML is never executed here.
 #pragma once

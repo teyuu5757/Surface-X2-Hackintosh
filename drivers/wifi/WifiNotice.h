@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.0.2. When airportd is told that the radio's driver is there, and what
 // the journal says of a boot's way to its network.
 //

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Read-only M2/M3 mount diagnostics. No access to raw disk memory.
 volatile unsigned int surface_m2_root_stage;
 volatile int surface_m2_root_error;

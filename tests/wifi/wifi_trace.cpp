@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <cassert>
 #include <cstdint>
 #include "../../drivers/wifi/WifiTrace.h"

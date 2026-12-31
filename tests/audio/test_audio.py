@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """27.3-0.1.10. The sound driver's parts that need no hardware, and what keeps the speakers and the microphones safe."""
 from pathlib import Path
 import subprocess

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Sparse test-only USB GPT disk. No host devices, identities or system files."""
 import hashlib
 import shutil

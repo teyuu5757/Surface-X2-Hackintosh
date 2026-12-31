@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build the standalone AArch64 EFI probe and package only its public files."""
 import argparse
 from hashlib import sha256

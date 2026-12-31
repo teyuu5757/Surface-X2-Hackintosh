@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # The development tool for the Surface: build.sh OUT makes the program, build.sh OUT TRIAL.cpp a trial for `lab serve`.
 set -e
 cd "$(dirname "$0")"

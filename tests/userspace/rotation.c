@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // When the picture is turned (userspace/rotation/Turner.h), against a WindowServer made here.
 #undef NDEBUG
 #include "../../userspace/rotation/Turner.h"

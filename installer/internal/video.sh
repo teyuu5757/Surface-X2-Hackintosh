@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # 27.3-0.3.1. Runs on the Surface, in the macOS of its internal disk: what the video unit needs beside the kernel.
 #
 #   video.sh              says what is there

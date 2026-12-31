@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // rc24. Windows that open and close quickly, as on the Surface before rc22
 // and rc23 froze: each has an IOSurface, a shadow of its own and a buffer.
 // They are drawn like a compositor draws them, over a blurred copy of what is

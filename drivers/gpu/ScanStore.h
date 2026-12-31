@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The two pictures that the display engine can show directly, and the pointer's:
 // memory that the loader set aside, in its map (platform/handoff/WifiRam.h). Its
 // place is known from the start of the system. rc29: so the GPU maps it when it

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Stage the upstream 26C60 live APFS boot for QEMU or the measured Surface."""
 import argparse
 import json

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.0.7. What WindowServer does when a frame comes late.
 //
 // The logs up to 27.3-0.0.6 say that WindowServer is busy for 47 ms whenever a

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """List the stack frames of the project's drivers in a linked kernel collection.
 
 Kernel threads have a 16 KB stack and no host test runs under that limit, so

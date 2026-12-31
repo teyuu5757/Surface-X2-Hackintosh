@@ -1,0 +1,81 @@
+SPDX-License-Identifier: APSL-2.0
+
+pmap: the cores forget a range of addresses at once
+
+When memory goes or changes its rights, every core has to forget the addresses. This kernel was built for a processor of 2016 and told them page by page:
+137 broadcasts for the stack of a thread, twice for each thread that ends, and more than 40 percent of the 45 us that a thread took (sampled on the Surface
+with 27.3-0.9.3; an M4 Pro takes 12 us). From 256 pages on it had them forget everything the program has.
+
+XNU has the instructions for a range, for Apple's processors from H13 on. The architecture asks for them from Armv8.4 on; the processor is asked all the same.
+
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -136,6 +136,8 @@
+ static void free_asid(pmap_t pmap);
+ static void flush_mmu_tlb_region_asid_async(vm_offset_t va, size_t length, pmap_t pmap, bool last_level_only, bool strong);
+ static void flush_mmu_tlb_full_asid_async(pmap_t pmap);
++/* Surface: the processor can forget a range of addresses at one instruction (FEAT_TLBIRANGE). Until pmap_bootstrap() has asked it, page by page. */
++static SECURITY_READ_ONLY_LATE(bool) arm64_tlb_ranges = false;
+ static pt_entry_t wimg_to_pte(unsigned int wimg, pmap_paddr_t pa);
+ 
+ const struct page_table_ops native_pt_ops =
+@@ -2258,6 +2260,11 @@
+ #if defined(__arm64__)
+ 	arm64_icache_check_cpu_ctr();
+ 	{
++		const uint64_t isar0 = __builtin_arm_rsr64("ID_AA64ISAR0_EL1");
++		arm64_tlb_ranges = ((isar0 >> 56) & 15) == 2;
++		kprintf("pmap_bootstrap: ID_AA64ISAR0_EL1=0x%llx ranges=%d\n", isar0, arm64_tlb_ranges);
++	}
++	{
+ 		uint64_t ctr = __builtin_arm_rsr64("CTR_EL0");
+ 		kprintf("pmap_bootstrap: CTR_EL0=0x%llx L1Ip=%llu IminLine=%u icache_pipt_state=%d\n",
+ 		    ctr, (ctr & CTR_EL0_L1Ip_MASK) >> CTR_EL0_L1Ip_OFFSET,
+@@ -4781,7 +4788,7 @@
+ 		 * with the incoming pmap's nested region.  However, the ARMv8 ARM is not crystal clear
+ 		 * on whether such a global/inactive-nonglobal overlap is acceptable, so we may need
+ 		 * to consider additional invalidation here in the future. */
+-		if ((npages_prev >= ARM64_TLB_RANGE_MIN_PAGES) && (npages_prev <= ARM64_TLB_RANGE_MAX_PAGES)) {
++		if (arm64_tlb_ranges && (npages_prev >= ARM64_TLB_RANGE_MIN_PAGES) && (npages_prev <= ARM64_TLB_RANGE_MAX_PAGES)) {
+ 			flush_core_tlb_allrange_async(generate_rtlbi_param((ppnum_t)npages_prev, 0, last_nested_region_addr, page_shift_prev));
+ 		} else {
+ 			/*
+@@ -7762,6 +7769,9 @@
+ {
+ #if __ARM_RANGE_TLBI__
+ 	unsigned int    bits;
++	if (!arm64_tlb_ranges) {
++		return false;
++	}
+ 	bits = pmap_clear_refmod_mask_to_modified_bits(mask);
+ 	phys_attribute_clear_range(pmap, start, end, bits, options);
+ 	return true;
+@@ -10577,7 +10587,7 @@
+ 
+ 	asid = pmap->hw_asid;
+ 
+-	if (npages > ARM64_FULL_TLB_FLUSH_THRESHOLD) {
++	if (npages > (arm64_tlb_ranges ? ARM64_FULL_TLB_FLUSH_THRESHOLD : 256)) {
+ 		boolean_t       flush_all = FALSE;
+ 
+ 		if ((asid == 0) || (pmap->type == PMAP_TYPE_NESTED)) {
+@@ -10591,7 +10601,7 @@
+ 		return;
+ 	}
+ #if __ARM_RANGE_TLBI__
+-	if (npages > ARM64_RANGE_TLB_FLUSH_THRESHOLD) {
++	if (arm64_tlb_ranges && npages > ARM64_RANGE_TLB_FLUSH_THRESHOLD) {
+ 		/**
+ 		 * Note that casting npages to 32 bits here is always safe thanks to
+ 		 * the ARM64_FULL_TLB_FLUSH_THRESHOLD check above.
+--- a/pexpert/pexpert/arm64/BCM2837.h
++++ b/pexpert/pexpert/arm64/BCM2837.h
+@@ -23,6 +23,8 @@
+ #define __ARM_COHERENT_CACHE__    1
+ #define __ARM_DEBUG__             7
+ #define __ARM64_PMAP_SUBPAGE_L1__ 1
++/* As from H13 on. pmap.c asks the processor before it uses them. */
++#define __ARM_RANGE_TLBI__        1
+ 
+ /* Explicit native ARMv8.1+ bring-up; the original A53 target has no PAN. */
+ #if defined(XNU_NATIVE_PAN) && XNU_NATIVE_PAN

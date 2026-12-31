@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Subset of UEFI 2.11, AArch64 ABI. Unused protocol slots deliberately opaque.
 #ifndef PROBE_UEFI_H
 #define PROBE_UEFI_H

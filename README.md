@@ -1,11 +1,12 @@
 <h1 align="center">Surface X2 Hackintosh</h1>
 
 <p align="center">
-  让搭载骁龙 X2 的微软 Surface 设备原生运行 macOS。
+  让搭载骁龙 X2 的微软 Surface 设备原生运行 macOS。<br>
+  <b>纯原生 EL2：XNU 直接运行在 EL2 上，下面没有虚拟机监控器。</b>
 </p>
 
 <p align="center">
-  <code>ARM64</code> <code>Snapdragon X2</code> <code>macOS 27</code> <a href="LICENSE"><code>MIT License</code></a>
+  <code>ARM64</code> <code>Snapdragon X2</code> <code>macOS 27</code> <a href="LICENSE"><code>BSD-2-Clause-Patent</code></a>
 </p>
 
 <p align="center">
@@ -13,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="#现在能用什么">现在能用什么</a> · <a href="#性能">性能</a> · <a href="#已知问题">已知问题</a> · <a href="#工作原理">工作原理</a> · <a href="#参与开发">参与开发</a> · <a href="docs/zh-CN/changelog.md">更新记录</a>
+  <a href="#纯原生-el2">纯原生 EL2</a> · <a href="#现在能用什么">现在能用什么</a> · <a href="#性能">性能</a> · <a href="#已知问题">已知问题</a> · <a href="#工作原理">工作原理</a> · <a href="#参与开发">参与开发</a> · <a href="docs/zh-CN/changelog.md">更新记录</a>
 </p>
 
 ---
@@ -26,10 +27,22 @@ macOS 直接运行在 Surface 上，不是虚拟机。机器从自己的 UEFI �
 | --- | --- |
 | **测试机** | Surface Pro 13 英寸第 12 版（SKU 2076）· 骁龙 X2 Elite、Adreno X2-85、16 GB |
 | **macOS** | 27.3（26C60） |
-| **当前版本** | `27.3-0.9.3`，已在 Surface 上确认 |
+| **当前版本** | `27.3-0.9.9`，已在 Surface 上确认 |
 
 > [!WARNING]
 > 这个项目还在开发，只在一台测试机上运行过。请不要装在你要用的电脑上，也不要拿到其他机型上尝试。
+
+## 纯原生 EL2
+
+在 ARM64 处理器上，普通操作系统运行在 EL1，虚拟机监控器运行在更高一级的 EL2。很多在 ARM 电脑上运行 macOS 的做法，要么把它装进虚拟机，要么让它运行在厂商的监控器之上。这里不是：
+
+- **XNU 自己占据 EL2。** Surface 的固件在 EL2 把机器交给引导程序，引导程序打开 VHE（`HCR_EL2` 的 E2H 和 TGE）后直接跳进内核，从不降到 EL1。12 个核心都这样启动。
+- **下面没有监控器，旁边没有别的系统。** 内存、中断、定时器和设备都由 XNU 和我们的驱动直接管理，不经过谁转手。
+- **条件不满足就不启动。** 如果固件交接时不在 EL2，或者处理器不支持 VHE，引导程序会拒绝加载内核，退回固件。
+
+仍然由固件负责的是安全世界（EL3 和 TrustZone）：启动其他核心、给部分硬件单元的固件验签，都要向它请求，Windows 和 Linux 也是这样。
+
+实现在 [`boot/patches/surface-handoff/`](boot/patches/surface-handoff/) 和 [`kernel/patches/surface-el2/`](kernel/patches/surface-el2/)，过程见[内核](docs/zh-CN/surface-m2.md)。
 
 ## 现在能用什么
 
@@ -84,6 +97,26 @@ macOS 直接运行在 Surface 上，不是虚拟机。机器从自己的 UEFI �
 声音、摄像头、自动亮度、视频编解码和 NPU 目前只装在内置硬盘的 macOS 里，外接硬盘上的还没有。
 
 ## 性能
+
+### 处理器和内核
+
+内核最初带着不少为虚拟机和旧处理器写的做法。27.3-0.9.4 到 0.9.9 把其中几处换成了适合这台机器的，下面是同一套测试前后的结果，最后一列是一台 M4 Pro 的 Mac。
+
+| 测试 | 27.3-0.9.3 | 27.3-0.9.9 | 变化 | M4 Pro |
+| --- | ---: | ---: | ---: | ---: |
+| 新建一个线程并等它结束 | 57.1 微秒 | **14.1 微秒** | 快 4.0 倍 | 12.4 微秒 |
+| 叫醒另一个线程并等它答复 | 9.9 微秒 | **2.9 微秒** | 快 3.4 倍 | 4.5 微秒 |
+| 两个程序用管道来回一次 | 11.4 微秒 | **5.5 微秒** | 快 2.1 倍 | 4.6 微秒 |
+| 第一次用到 16 KB 新内存 | 1.06 微秒 | **0.96 微秒** | 快 10% | 0.66 微秒 |
+| 启动一个小程序并等它结束 | 1.64 毫秒 | **1.60 毫秒** | 基本不变 | 1.06 毫秒 |
+| 一次系统调用 | 154 纳秒 | **152 纳秒** | 不变 | 67 纳秒 |
+| 处理器复位到内核开始运行 | 22.0 秒 | **14.8 秒** | 少 7.2 秒 | — |
+
+画面静止时测五次取中位数，工具是 [`smallwork`](diagnostics/smallwork.c)；第二行是九轮里最快的一轮，用 [`smallwork_best`](diagnostics/smallwork_best.c)。
+
+最大的一处：处理器没事做时，内核以前每次都绕到固件里去等，回来一趟约 8 微秒，现在用一条普通的等待指令。开机少掉的 7.2 秒里，有 7 秒是启动菜单从等 10 秒改成等 3 秒；剩下的 14.8 秒中，约 10.3 秒是固件在工作，我们改不了。
+
+更早的一次改进：从内核开始运行到桌面出现，27.3-0.8.0 要 22.2 秒，27.3-0.9.3 起是 6.2 秒。
 
 ### 内置硬盘
 
@@ -171,7 +204,7 @@ macOS 直接运行在 Surface 上，不是虚拟机。机器从自己的 UEFI �
 ```
 Surface UEFI
   └─ UniXNU、DarwinBoot     先是启动菜单，再由引导程序加载内核，并交给它固件掌握的硬件信息
-       └─ XNU               运行在 EL2，使用全部 12 个核心
+       └─ XNU               原生运行在 EL2，使用全部 12 个核心
                  ├─ 我们的驱动     每个设备一个，互不等待
                  └─ macOS 27.3     WindowServer 和应用
                       └─ Metal → TurnipMetal → GPU
@@ -241,4 +274,4 @@ zsh scripts/release/tests.sh
 
 同时使用了这些项目和作者的成果：[UniXNU](https://github.com/UniXNU)、[macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM)、[Snapintosh](https://github.com/Snapintosh)、[xnulinux](https://github.com/AFK-surf/xnulinux)、[Mesa](https://gitlab.freedesktop.org/mesa/mesa)、[metal2vulkan](https://github.com/steelbrain/metal2vulkan)、[Apple XNU](https://github.com/apple-oss-distributions/xnu)、[lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro)、[CyberK1911](https://github.com/CyberK1911) 和 [mccding](https://github.com/mccding)。完整来源见 [`scripts/fetch-refs.sh`](scripts/fetch-refs.sh)。
 
-我们自己的代码采用 [MIT 许可证](LICENSE)，其他人的代码保留原许可证，见 [NOTICE](NOTICE)。仓库不含苹果系统文件和厂商固件。本项目与苹果、微软、高通均无关联。
+我们自己的代码采用 [BSD-2-Clause-Patent 许可证](LICENSE)，国光项目和其他人的代码保留原许可证，见 [NOTICE](NOTICE)。仓库不含苹果系统文件和厂商固件。本项目与苹果、微软、高通均无关联。

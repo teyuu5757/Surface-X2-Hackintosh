@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Keep the APFS write test confined to one disposable regular-file clone."""
 import json
 import os

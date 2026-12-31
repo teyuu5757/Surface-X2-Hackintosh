@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Exercise the very same interval predicates as DarwinBoot, in both passes.
 #include <assert.h>
 #include <stdint.h>

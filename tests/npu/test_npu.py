@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """The NPU: its start, its programs and their calls on a model of the chip, what the driver must keep to, and its installation."""
 from pathlib import Path
 import random

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The program's side of diagnostics/SurfaceLab.cpp. Development only.
 #pragma once
 #include <IOKit/IOKitLib.h>

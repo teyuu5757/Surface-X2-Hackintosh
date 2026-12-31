@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // How long the machine may go on without a word from root, for SurfaceOff.cpp: from the loader for a version on trial (27.3-0.7.0), and since 27.3-0.8.1
 // at any time, before something is tried that could make the system stand still. debug.x1e_boot_wdog: 60 to 600, so many seconds from now on, as often as
 // one likes; 0, no longer; read, how many are left.

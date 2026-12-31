@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Exercise the production selector and request methods with wired-page mocks.
 #include "../../drivers/wifi/WifiScanBridge.h"
 #include "../../drivers/wifi/WifiScanResult.h"

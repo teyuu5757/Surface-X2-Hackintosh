@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // For upstream's module (npu_skel.c) on V81: between two steps every sum is an ordinary float, never the vector units' inner format, qf32.
 //
 // On V81 a qf32 has more bits in a register than in memory: the exponent of a product that is zero lies below what 8 bits hold. Whenever the

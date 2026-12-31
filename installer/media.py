@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Assemble the local Surface diagnostic menu. Never open a device for writing."""
 import argparse
 import json

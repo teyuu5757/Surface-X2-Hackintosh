@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The comparison uses the same Metal functions twice. The reference is
 // rendered natively. Only the overlay pass runs through the AIR lowerer.
 #import <Foundation/Foundation.h>

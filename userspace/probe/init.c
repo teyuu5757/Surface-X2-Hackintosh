@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 #define DARWIN_SYSCALL_USE_SDK_TYPES
 #include "common.h"
 #include <sys/mount.h>

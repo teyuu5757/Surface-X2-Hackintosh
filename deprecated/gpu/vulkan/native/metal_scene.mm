@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Runs the existing Metal front end (XnuCpuMetal: Metal -> metal2vulkan ->
 // Vulkan) over whatever Vulkan driver XNU_CPU_METAL_ICD names. With Mesa's
 // Adreno driver and the stand-in kernel of mock_kmd.cpp nothing is drawn, so

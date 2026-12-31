@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Single-owner polled GENI transport for the upstream BSD H4 / cu.BLTH front end.
 // Only create it for an already running controller with a usable public identity.
 #pragma once

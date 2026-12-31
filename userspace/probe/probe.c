@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "common.h"
 
 // Touch the same two file pages that XNU reads via vn_rdwr at offset 4092.

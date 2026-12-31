@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.7.4. Root asks the kernel to crash, to see that its last words are kept (drivers/storage/LastWords.h). The machine starts again.
 #include <errno.h>
 #include <stdio.h>

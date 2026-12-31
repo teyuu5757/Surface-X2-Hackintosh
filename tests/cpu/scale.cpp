@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The CPU's levels by load, temperature and power (CpuScale.h, platform/Shared.h).
 #undef NDEBUG
 #include <cassert>
@@ -11,11 +11,11 @@ static unsigned khz[18];
 struct Plant {
     CpuGovernor g;PowerLimit p;unsigned now=1000,changes=0;
     Plant() {g.table(18,khz,13);}
-    // WORK: MHz that the busiest core needs. Returns the clock after MS milliseconds.
-    unsigned run(unsigned work,unsigned ms,bool frames=false) {
+    // WORK: MHz that the busiest core needs; CORES of them do as much each. Returns the clock after MS milliseconds.
+    unsigned run(unsigned work,unsigned ms,bool frames=false,unsigned cores=1) {
         for (unsigned t=0;t<ms;t+=8) {
             now+=8;
-            const unsigned have=g.mhz[g.at],busy=work>=have ? 100:work*100/have,want=g.next(busy,frames,p,now);
+            const unsigned have=g.mhz[g.at],busy=work>=have ? 100:work*100/have,want=g.next(busy,busy*cores,frames,p,now);
             assert(want<g.count);
             if (want!=g.at) {g.at=want;++changes;}
         }
@@ -60,6 +60,27 @@ int main() {
         for (unsigned i=0;i<20;i++) {assert(run(1,8)<1200 && run(0,992)<1200);assert(run(3,8)<1200 && run(0,992)<1200);}
         // The counter goes round.
         asked=~0u-10;(void)d.look(asked,a.now);a.run(0,400);assert(run(64,2000)>900 && a.g.mhz[a.g.at]>=3432);
+    }
+    {
+        // 27.3-0.9.8: two or more that take turns. They have one core's worth of work whatever the clock is, 95 percent with the pauses between.
+        for (unsigned cores=2;cores<=6;cores++) for (int battery=0;battery<2;battery++) {
+            Plant a;if (battery) a.p.mode=PowerLimit::Battery;
+            a.run(0,1000);assert(a.g.mhz[a.g.at]<1200);
+            const auto turns=[&](unsigned all,unsigned ms) {
+                for (unsigned t=0;t<ms;t+=8) {a.now+=8;const unsigned want=a.g.next(all/cores,all,false,a.p,a.now);if (want!=a.g.at) {a.g.at=want;++a.changes;}}
+                return a.g.mhz[a.g.at];
+            };
+            const unsigned goal=battery ? 2200:3432,got=turns(95,16);
+            assert(got>=goal && got<goal+300);a.changes=0;assert(turns(95,5000)==got && !a.changes);
+            // It ends 100 ms after they do.
+            assert(a.run(0,300)<1200);
+        }
+        // A little here and there is not that: six cores with 60 MHz each.
+        Plant a;a.run(60,1000,false,6);assert(a.g.mhz[a.g.at]<1200);
+        // Two halves of a core need no more than what they do together, and it does not swing.
+        const unsigned at=a.run(600,3000,false,2);assert(at>=1500 && at<2400);a.changes=0;a.run(600,5000,false,2);assert(!a.changes);
+        // Never above what frames get by this alone, and one core that needs more still gets it.
+        assert(a.run(1500,3000,false,6)<=3432 && a.run(5000,16,false,6)==4032);
     }
     // Every steady load ends at a level that carries it, and stays.
     for (unsigned work=0;work<=4000;work+=25) {

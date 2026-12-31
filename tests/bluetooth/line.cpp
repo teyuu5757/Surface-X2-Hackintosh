@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // BluetoothLine.h: a controller that takes nothing before it has sent, one that sleeps, and one that has died.
 #include "../../drivers/bluetooth/BluetoothLine.h"
 #include <cassert>

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The shaders of copies.mm.
 #include <metal_stdlib>
 using namespace metal;

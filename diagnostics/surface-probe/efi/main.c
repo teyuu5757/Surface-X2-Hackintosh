@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Standalone ARM64 UEFI application. Keep boot services active and return to
 // the caller. No files, variables, device registers, or changes of video mode.
 #include "uefi.h"

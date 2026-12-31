@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The sensors behind the audio processor, against a processor made here: which sensors it has, which rates it takes, and when it says nothing. Then
 // which edge of the panel is up, and what programs read.
 extern "C" {

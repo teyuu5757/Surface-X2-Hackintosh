@@ -1,5 +1,5 @@
 #!/bin/zsh
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # Stage 1 of the native route, the part a Mac can check. The driver of
 # stage0.sh runs against the kernel's own code for the interface, the window's
 # page tables and the ring frame (kmd_host.cpp), three ways:

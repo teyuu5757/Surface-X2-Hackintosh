@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // PCI4 on Surface 2076. High ECAM occupies 0x780000000..0x78fffffff.
 // Slot numbers are one-based. Do not accept an address from a boot argument.
 #pragma once

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Create matched M5 inputs, then stage a fresh menu without writing a device."""
 import argparse
 import hashlib
@@ -41,8 +41,8 @@ def menu(port, *, urs1=False):
         title = "Surface URS1 input + URS0 storage" if urs1 else "Surface URS0 - active USB - T5 read v3.5"
     return f'''version = 1
 [boot]
-timeout = 10
-fallback_timeout = 10
+timeout = 3
+fallback_timeout = 3
 default = "m5"
 [ui]
 console = "text"

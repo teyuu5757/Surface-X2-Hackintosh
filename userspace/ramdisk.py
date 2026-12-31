@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Compile M4 PID 1 and reuse the exact M3 child without modifying M3."""
 import hashlib
 from pathlib import Path

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../Collect-Surface.ps1"
 function Assert-That($Condition, $Message) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build or verify the Surface 2076 nine-entry diagnostic in build/. No device I/O."""
 import argparse
 import json

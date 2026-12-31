@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """27.3-0.5.0. The folder that installer/internal/ane.sh installs from:
 
   ane.py WORK USER        what drivers/npu/user/build.sh has made in USER, and the two jobs -> WORK/ane"""

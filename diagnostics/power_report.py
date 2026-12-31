@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Why the Surface was reset, as the power management chip has it.
 
   power_report.py JOURNAL [JOURNAL...]

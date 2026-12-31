@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 // Only the measured T5 layout: 512-byte sectors, second partition starts at
 // 16 MiB, exactly 512 MiB, FAT32 with two mirrors and 4 KiB clusters.

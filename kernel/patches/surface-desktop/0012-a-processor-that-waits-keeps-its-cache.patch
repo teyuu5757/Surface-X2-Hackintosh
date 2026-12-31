@@ -1,0 +1,36 @@
+SPDX-License-Identifier: APSL-2.0
+
+cpu: a processor that waits keeps its cache
+
+On processors that are not Apple's, XNU wrote the whole first level cache back and emptied it, line by line, each time a processor had nothing to do. That was
+for chips whose caches lose their contents. WFI and the standby of PSCI keep them, and these are coherent. (Alone it made no difference that could be measured:
+27.3-0.9.5. What took the time then was the firmware, see 0013.)
+
+For the same chips there was a shortcut: to write back a piece of memory as large as the second level cache, empty the whole cache. A processor can do that
+to its own caches only. This machine has two clusters, and what lay in the other one's cache would not have been written back. Now it is always done by address.
+
+--- a/osfmk/arm/cpuid.c
++++ b/osfmk/arm/cpuid.c
+@@ -537,6 +537,9 @@
+ 		cpuid_cache_info_p->c_bulksize_op = cpuid_cache_info_p->c_dsize;
+ 	}
+ 
++	/* Surface: never the whole cache instead of a large piece of memory. By set and way a processor reaches its own caches alone, and there are two clusters. */
++	cpuid_cache_info_p->c_bulksize_op = 0;
++
+ 	if (cpuid_cache_info_p->c_unified == 0) {
+ 		machine_write_csselr(CSSELR_L1, CSSELR_INSTR);
+ 		uint32_t c_linesz = 64, c_assoc = 1, c_nsets = 1, c_ctype = 0x4;
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -664,9 +664,7 @@
+ #endif /* CONFIG_CPU_COUNTERS */
+ 
+ 	if (wfi) {
+-#if !defined(APPLE_ARM64_ARCH_FAMILY)
+-		platform_cache_idle_enter();
+-#endif
++		/* Surface: no flush of the caches here. They keep their contents in WFI, and the other processors see them. */
+ 
+ #if HAS_MTE
+ 		/* Preserve MTE tag generator state across S2R and hibernation */

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Static PID 1 for the M5 diagnostic. There is no persistent write syscall
 // in the test. The two route builds have no block I/O code at all.
 #define DARWIN_SYSCALL_USE_SDK_TYPES

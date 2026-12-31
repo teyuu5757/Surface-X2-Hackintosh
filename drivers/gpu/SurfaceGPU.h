@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // rc29. The GPU has a service of its own (SurfaceGPU.cpp). Until rc28 its worker
 // belonged to the display's driver and began once the display was lit.
 // The Broker is what the GPU, the display and the clients of Metal share. It is

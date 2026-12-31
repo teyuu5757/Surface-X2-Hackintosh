@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // EFI only. No firmware writes, no raw tables or device serials. Keep M6.6 data private.
 #include <Guid/Acpi.h>
 #include "../platform/acpi/SamAcpi.h"

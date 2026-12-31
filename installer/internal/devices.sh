@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # 27.3-0.1.10. Runs on the Surface, in the macOS of its internal disk: what the sound, the sensors and the cameras need beside the kernel.
 #
 #   devices.sh              says what is there and what would come

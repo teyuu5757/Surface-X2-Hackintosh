@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <assert.h>
 #include <stdio.h>
 #include "../../boot/SurfaceWindow.h"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // rc31. Lines of the drivers on their way to the one that writes the file: whole
 // lines in their order, counted if there is no room. The caller serializes.
 #pragma once

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Synthetic backing only. Model the observed SID, stream-table geometry,
 // concatenated L1 and 128 MiB allocation without copying vendor memory.
 #include <assert.h>

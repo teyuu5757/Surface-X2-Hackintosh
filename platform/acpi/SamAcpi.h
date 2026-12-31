@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Bounded recognition of static AML resources for Surface 2076. No AML execution.
 // Both the bound loader and the kernel side use these evidence bits.
 #pragma once

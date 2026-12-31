@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // As much of IOKit as drivers/video/VideoEngine.h uses, for a test in a program.
 #pragma once
 #include <cassert>

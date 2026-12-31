@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Development only: the steps to sound, sensors and cameras, one by one, on the running Surface (diagnostics/SurfaceLab.cpp).
 //   lab survey          looks, and changes nothing
 //   lab names           all names of the power processor's directory

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // WifiNotice.h against airportd as its code has it (_initInterface and
 // _bsd_80211_event_callback): an interface that appears after airportd is
 // unavailable until an event says otherwise, and nothing else changes that.

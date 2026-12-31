@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Offline tests, with synthetic data only. No firmware, SDK or network."""
 import contextlib
 import io

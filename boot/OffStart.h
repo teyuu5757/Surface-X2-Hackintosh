@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.1.7. EFI. Before the kernel starts, the loader writes down how to get back to the firmware when the machine is to be switched off
 // (platform/handoff/PowerOff.h). Without room, or with a map that does not fit, there is no x2-off= for the kernel and it goes on as before.
 #include "PowerOff.h"

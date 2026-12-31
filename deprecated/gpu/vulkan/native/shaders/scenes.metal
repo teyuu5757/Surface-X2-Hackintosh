@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The scenes of native_test.m in Metal: the same rectangles, texels and
 // source-over as rect.vert, flat.frag and texel.frag. Pixels count from the
 // top left, as there.

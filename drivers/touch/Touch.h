@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Recover each contact's Tip, number, X and Y from a validated HID touchscreen
 // descriptor. No vendor report layouts, pen events or key fields are forwarded.
 #pragma once

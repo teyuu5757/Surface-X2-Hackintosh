@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Reduce native 26C60 USB traces without exporting addresses or input reports."""
 import argparse
 import json

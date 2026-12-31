@@ -1,5 +1,5 @@
 #!/bin/zsh
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # Every unit test, each file and each GPU test in a process of its own.
 # With a candidate's folder as $1 the tests of its firmware run too.
 cd ${0:A:h:h:h}

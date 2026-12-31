@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Inside of Machine: what runs on the NPU. Its own part answers questions, makes and ends programs, and has wishes; a program loads its module by
 // asking for the file piece by piece, and then calculates. All of it reads and writes memory only as the SMMU lets it, by all of a session's streams
 // in turn, and only what it has been told of.

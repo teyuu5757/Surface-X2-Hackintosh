@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The existing native-display helpers own the slider and AUX protocol.
 // X2 DP3, its clock checks and write/readback policy are local to this board.
 #pragma once

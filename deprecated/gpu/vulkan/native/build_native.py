@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build SurfaceNative.app, the off-screen test of the native route (rc22).
 
 It is opened by hand on the Surface. No login item, no installer. The app

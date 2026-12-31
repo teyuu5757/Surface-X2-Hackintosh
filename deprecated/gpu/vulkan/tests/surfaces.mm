@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.0.14. Pictures of the sizes the Surface's desktop has, each read as the window system reads it, and the driver's own
 // count of its copies (native/patches/0007) before and after. 27.3-0.0.13 copied 24 to 38 MiB in each frame on the Surface and
 // none in tests/gpu/copies.mm, whose one size, 300 x 200, is whole in every respect: a surface ends with its last page, a video's

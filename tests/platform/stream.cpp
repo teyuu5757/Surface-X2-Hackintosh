@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // AppsStream.h: memory in scattered pages, as a program's pictures lie (27.3-0.1.12), is found by the device at one run of addresses; and the
 // audio processor's shares of the system cache (CacheShare.h).
 #include "../../platform/smmu/AppsStream.h"

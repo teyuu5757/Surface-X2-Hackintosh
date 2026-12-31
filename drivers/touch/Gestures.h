@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // What is ours of the touches, and what is macOS's: one finger that slides up or down along the right edge of the picture sets the
 // brightness. Everything else goes to the system, however many fingers.
 //

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // rc32. What the display's driver counts of itself. It prints nothing of this and
 // leaves nothing at the resource service: until rc31 it did both on the thread
 // that shows the frames. The GPU's journal reads it (GpuDriver.h, "M7 screen").

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Included only in the Surface 2076 M4 DEVELOPMENT profile, before PID 1.
 #include <sys/sysctl.h>
 #include <kern/processor.h>

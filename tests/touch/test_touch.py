@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """What macOS hears of a finger, how often the panel is looked at, and the lines about it."""
 from pathlib import Path
 import re

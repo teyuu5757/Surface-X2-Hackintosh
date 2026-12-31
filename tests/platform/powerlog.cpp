@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // platform/PowerLog.h on a model of the arbiter: what is asked of the bus, and what comes of answers that are not the expected ones.
 #undef NDEBUG
 #include <cassert>

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // SurfaceTurnip.app, for the device rounds of TurnipMetal's kernel core under the Surface's GPU (SurfaceTurnip.h). Opened by hand,
 // nothing starts it. It runs upstream's programs from its Resources on the system's own device:
 // metal-conformance, then one section of metal-bench. Every line they print goes to

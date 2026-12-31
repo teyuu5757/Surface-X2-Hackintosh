@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // drivers/video/PictureCopy.h with real threads: every row of every picture is where it belongs, nothing beside it is touched, and no helper works on a
 // picture that is finished.
 #undef NDEBUG

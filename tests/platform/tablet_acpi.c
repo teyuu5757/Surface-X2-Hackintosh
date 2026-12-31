@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Synthetic DeviceOps exercise the same bounded tablet scan as the EFI loader.
 #include "../../platform/acpi/SamAcpi.h"
 #include "../../platform/acpi/TabletAcpi.h"

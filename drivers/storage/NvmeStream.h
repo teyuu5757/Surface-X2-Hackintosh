@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.1.4. A table of its own for what the internal disk may reach in the memory: one small buffer, page by page.
 //
 // Measured with 27.3-0.1.3: the firmware leaves one entry in the SMMU for everything on PCIe. Its table is in memory nobody may read, and

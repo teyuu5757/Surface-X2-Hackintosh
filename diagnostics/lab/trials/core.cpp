@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The later drivers' own parts on the real machine, as they will run in the kernel: core sound | light | bars. No sound: what would be heard is
 // zeros. No picture of the room: the camera's own bars.
 #include "../Trial.h"

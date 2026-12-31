@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Boot only the artifact on a temporary read-only FAT volume. No host drives."""
 import argparse
 import os

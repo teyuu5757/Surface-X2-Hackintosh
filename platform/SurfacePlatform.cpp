@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // rc28, Surface 2076 only. The first driver of this machine to start. It reads
 // what the loader left in memory before a driver that owns those pages starts,
 // and is the only one to change the clock votes that devices share. It starts no

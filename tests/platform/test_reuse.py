@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Exercise unchanged driver components on the host, without any device I/O."""
 
 from pathlib import Path

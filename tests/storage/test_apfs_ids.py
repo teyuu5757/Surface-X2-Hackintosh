@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """27.3-0.1.6. installer/apfs_ids.py on small containers that this Mac's own APFS has made, and checks again afterwards."""
 import hashlib
 import io

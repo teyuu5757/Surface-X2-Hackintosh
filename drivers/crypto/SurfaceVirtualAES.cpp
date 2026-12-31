@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Software AES-CBC for the disposable QEMU APFS profile. No device keys.
 #if !defined(M5_PORT) || M5_PORT != 2
 #error "Virtual AES is for QEMU only"

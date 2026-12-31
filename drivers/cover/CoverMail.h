@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.9.0. What the system wants to tell the keyboard cover: the light in the caps lock key. The system asks from a thread of its own, and only the
 // SAM's thread speaks to the SAM, so it waits here for that. Whoever uses it holds a lock.
 #pragma once

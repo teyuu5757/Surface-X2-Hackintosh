@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 #include "../../platform/sam/Uart.h"
 #include "../../platform/ClockVotes.h"
 #include <cassert>

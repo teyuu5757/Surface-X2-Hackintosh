@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Mock of the measured M5 APPS registers. No writes exposed to the driver.
 #include "../../drivers/display/DisplayDomain.h"
 #include <cassert>

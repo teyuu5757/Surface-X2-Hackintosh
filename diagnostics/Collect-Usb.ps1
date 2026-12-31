@@ -1,5 +1,5 @@
 #requires -Version 5.1
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # Windows, read-only. Keep the IORT, PnP paths and disk IDs on the machine.
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\..\surface-probe\Collect-Surface.ps1"

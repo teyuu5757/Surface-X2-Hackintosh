@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // What the driver of the internal disk (SurfaceNVMe.cpp) has under it on the Surface: the mapped registers, the memory for the disk and for
 // the SMMU, the turn at the SMMU's queue and the notes on the volume. tests/storage/VirtBoard.h has the same for the emulator.
 #pragma once

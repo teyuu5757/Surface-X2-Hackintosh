@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Host doubles for descriptor lifetime and selector tests. These do not
 // emulate IOKit service matching, authentication or the macOS sandbox.
 #pragma once

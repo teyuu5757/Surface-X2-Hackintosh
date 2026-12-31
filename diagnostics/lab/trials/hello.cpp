@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The state of the audio system, and what else the processor offers and asks for.
 #include "../Trial.h"
 

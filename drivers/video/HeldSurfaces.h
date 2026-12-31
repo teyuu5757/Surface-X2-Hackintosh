@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The surfaces of a program into which its film's pictures are copied. They are a handful that come round again and again, and to find one, take hold of
 // its pages, map them and give everything back cost more for each picture than the copying itself (27.3-0.3.6, measured: 17 ms of 1/60 s in 8K). So they
 // are kept while the film runs. The kernel has few addresses, so there is a limit for all programs together; what is beyond it goes the long way.

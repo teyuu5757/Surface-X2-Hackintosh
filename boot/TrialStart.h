@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.7.0. EFI, in the menu's program. A new version is tried once before it becomes the one that always starts. Our partition of the internal
 // disk then has two sets of start files: \EFI\UniXNU is the one that is known to work, \EFI\Trial the new one, and \EFI\Trial\token has 32
 // letters that no other trial had. The first start with these letters takes the new set, after the firmware has written them down; every later

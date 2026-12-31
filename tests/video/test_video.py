@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """The video unit: its start and its engine on a model of the chip, the parts of the driver that must stay as they are, and its installation."""
 from pathlib import Path
 import re

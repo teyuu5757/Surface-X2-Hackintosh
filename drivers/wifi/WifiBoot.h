@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // EFI PCI I/O, segment 4, 01:00.0 only. Use the firmware's BAR translation
 // while it owns the host bridge. Never set MASTER, reassign resources, touch
 // doorbells or read the BHI serial. All post-enable exits restore MEM decode.

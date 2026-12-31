@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Synthetic AML for a zero-speed UART ResourceTemplate. No firmware required.
 #include "../../platform/acpi/SamAcpi.h"
 #include <assert.h>

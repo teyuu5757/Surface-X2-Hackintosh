@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Development only. What `lab serve` keeps while it runs, for the trials that are sent to it (dynamic libraries, trials/*.cpp): the audio
 // processor is started once and stays, as it will with the later driver. A trial has the entry `trial`.
 #pragma once

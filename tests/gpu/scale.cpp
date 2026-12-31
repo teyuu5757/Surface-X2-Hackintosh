@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The GPU's frequency by load and temperature (GpuScale.h).
 #undef NDEBUG
 #include <cassert>

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // drivers/wifi/WifiLine.h: an interrupt that comes, one that never does, one that is lost now and then, and one that fails later.
 #include "../../drivers/wifi/WifiLine.h"
 #include <cassert>

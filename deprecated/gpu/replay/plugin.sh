@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # The Metal plug-in of the first route: build it, and run it against a stand-in for the kernel.
 source scripts/release/env.sh
 here="$PWD/$D"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The pointer as WindowServer sends it, by images and by moves, drawn on the CPU's picture: SurfaceScanout.h with CursorLayer.h, without
 // the display engine.
 #define M6_TABLET 1

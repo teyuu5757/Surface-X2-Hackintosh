@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """diagnostics/Journal.h against a volume that is mounted late."""
 from pathlib import Path
 import subprocess

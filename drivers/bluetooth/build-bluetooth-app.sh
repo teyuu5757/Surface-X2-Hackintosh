@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # Local, ad-hoc signed foreground app. The hardware-free check never initializes a radio.
 set -eu
 root="$(cd "$(dirname "$0")" && pwd)"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The country whose rules for channels and power apply here, as the access points around announce it (IEEE 802.11, Country element, 7).
 //
 // The card asks for it only once for each interface that it makes, with the first scan. Since 27.3-0.0.2 that scan is one of a single channel

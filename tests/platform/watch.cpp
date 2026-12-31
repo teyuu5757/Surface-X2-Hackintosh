@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // platform/Watch.h: the time runs out only if nobody renews it, there is one thread at the most, and none is missing when it is wanted.
 #include "../../platform/Watch.h"
 #include <atomic>

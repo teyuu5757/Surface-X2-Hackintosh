@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """turnip_report.py on lines made from the kernel's own formats (drivers/gpu/GpuDriver.h) and on a log as SurfaceTurnip.app writes it."""
 from pathlib import Path
 import re

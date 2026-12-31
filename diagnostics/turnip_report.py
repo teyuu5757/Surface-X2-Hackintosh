@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """What a start of the GPU left behind: its lines of the kernel's journal (drivers/gpu/GpuDriver.h, since 27.3-0.0.16), and the log of
 SurfaceTurnip.app. Older journals are read by deprecated/gpu/diagnostics/gpu_report.py.
 

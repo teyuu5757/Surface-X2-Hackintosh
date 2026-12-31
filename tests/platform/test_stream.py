@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """27.3-0.1.12. The way of a device to scattered memory, and the audio processor's shares of the system cache."""
 from pathlib import Path
 import subprocess

@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # Runs on the Surface, in the macOS of its internal disk: what the NPU needs beside the kernel.
 #
 #   npu.sh              says what is there

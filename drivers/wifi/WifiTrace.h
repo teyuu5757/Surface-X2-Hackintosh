@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // PCIe capability and Arm IHI 0070 event observations for the one verified
 // Surface PCI4 link. All public results are counts, categories or masks.
 #pragma once

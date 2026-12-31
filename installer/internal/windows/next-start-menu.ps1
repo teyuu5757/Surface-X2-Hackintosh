@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # 27.3-0.1.6. The next start goes to the menu with macOS and Windows, without the external disk. The menu does this by itself at every start
 # (boot/OwnStart.h); this is for the case that it was left out once. It uses the entry that the firmware has for the menu, once
 # (bootsequence is BootNext); the order in which the firmware starts by itself (displayorder is BootOrder) stays as it is.

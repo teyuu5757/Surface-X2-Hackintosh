@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // platform/SecureCall.h with a secure world that deals with one call at a time: whoever comes meanwhile is told to wait and gets a number; when it is
 // called by that number and the way is free, the call is done. Several drivers at once each get their own answer, and nobody is told to wait.
 #undef NDEBUG

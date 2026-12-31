@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // When frames reached the panel, for SurfaceDrag (diagnostics/drag.m): read only, no pixels, no names, no addresses. Opened through
 // the accelerator with the type 0x4d37, as since M7, when this was the whole interface of the first GPU route (deprecated/gpu/replay).
 //

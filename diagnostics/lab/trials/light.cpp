@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Every message of one kind of sensor (default "color"), asked for by change and at a rate: light [KIND [SECONDS [RATE]]]
 #include "../Trial.h"
 #include "../../../third_party/snapdragon-hackintosh/stage1-kc/native-display/X1ESensors.h"

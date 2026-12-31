@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The questions to the CPU's power processor (Scmi.h), against a stand-in that
 // answers as DEN0056 says. The numbers of the messages are written out here, as in
 // Linux's scmi/perf.c: 27.3-0.0.3 had one of them wrong in the header and, taken

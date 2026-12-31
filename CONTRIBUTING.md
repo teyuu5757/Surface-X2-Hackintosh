@@ -51,6 +51,7 @@
 
 ### 5. 遵守许可与净室规则
 
+- 本项目采用 [BSD-2-Clause-Patent](LICENSE)。新写的文件第一行写 `SPDX-License-Identifier: BSD-2-Clause-Patent`，提交即表示同意按它授权。
 - Linux / Windows 驱动和 ACPI 表只能当作规格参考，**不要把它们的代码复制进 Darwin 源码**。
 - 改写 MIT / BSD / APSL 代码时，保留原版权头，并注明出处。GPL 代码只能作为独立组件使用。
 - 不要提交 Apple 系统文件（IPSW、kernelcache、KDK、dyld cache），也不要提交高通或联想的固件。

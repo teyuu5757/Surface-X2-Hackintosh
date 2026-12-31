@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """27.3-0.1.9. The development driver SurfaceLab: what it opens to a program, that it goes by nothing else, and that no kernel has it."""
 from pathlib import Path
 import re

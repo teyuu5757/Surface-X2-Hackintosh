@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // rc24. SurfaceDrag itself, opened on this Mac against the driver's own code
 // (drag_broker.cpp): from rc15 to rc23 it could not open on the Surface and
 // no check here had ever tried. Its windows show for about four seconds.

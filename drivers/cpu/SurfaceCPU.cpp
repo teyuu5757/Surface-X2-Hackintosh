@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.0.4, Surface 2076 only. The CPU's clocks by load, temperature and power.
 // CpuScale.h decides, Scmi.h asks the power processor for the level; the voltage of a
 // level is the firmware's. 27.3-0.0.3 measured only, and by a wrong message number
@@ -67,7 +67,7 @@ private:
     };
     struct Heat { surface6::Window tm, rom; };
     // Of one cluster while it is governed, since the last record.
-    struct Tally { unsigned busy, samples, ms[4]; };
+    struct Tally { unsigned busy, together, samples, ms[4]; };
     static void measure(void *);
     bool mark(const char *step);
     unsigned ask(Scmi::Ask what, const uint32_t *send, unsigned n);
@@ -81,7 +81,7 @@ private:
     void limits(unsigned n);
     bool fast(unsigned n);
     void remember();
-    bool load(unsigned (&busy)[clusters]);
+    bool load(unsigned (&busy)[clusters], unsigned (&together)[clusters]);
     unsigned govern();
     void record(unsigned n);
     void moved(unsigned n);
@@ -355,13 +355,13 @@ void SurfaceCPU::remember()
 }
 
 // How much of the time since the last call the busiest core of each cluster has
-// worked, in percent. False: the kernel's account makes no sense.
-bool SurfaceCPU::load(unsigned (&busy)[clusters])
+// worked, in percent, and all its cores together. False: the kernel's account makes no sense.
+bool SurfaceCPU::load(unsigned (&busy)[clusters], unsigned (&together)[clusters])
 {
     const uint64_t now = mach_absolute_time(), wall = now - looked;
     const bool first = !looked;
     bool right = true;
-    for (auto &b : busy) b = 0;
+    for (unsigned n = 0; n < clusters; ++n) busy[n] = together[n] = 0;
     for (unsigned i = 0; i < count; ++i) {
         uint64_t total = 0;
         auto *core = static_cast<uint8_t *>(processor_array[i]);
@@ -380,6 +380,7 @@ bool SurfaceCPU::load(unsigned (&busy)[clusters])
         const unsigned share = rest >= wall ? 0 : unsigned((wall - rest) * 100 / wall);
         unsigned &most = busy[i * clusters / cores];
         if (share > most) most = share;
+        together[i * clusters / cores] += share;
     }
     looked = now;
     return right;
@@ -414,8 +415,8 @@ void SurfaceCPU::record(unsigned n)
     for (unsigned c = 0; c < clusters; ++c) {
         auto &t = tally[c];
         const auto &g = governor[c];
-        log.line("Surface M61 cputime n=%u cluster=%u mean=%u now=%u allowed=%u decic=%u low=%u middle=%u high=%u most=%u\n",
-                 n, c, t.samples ? t.busy / t.samples : 0, g.mhz[g.at], g.mhz[g.cap],
+        log.line("Surface M61 cputime n=%u cluster=%u mean=%u together=%u now=%u allowed=%u decic=%u low=%u middle=%u high=%u most=%u\n",
+                 n, c, t.samples ? t.busy / t.samples : 0, t.samples ? t.together / t.samples : 0, g.mhz[g.at], g.mhz[g.cap],
                  celsius[c] == surface6::Tsens::none ? 0u : unsigned(celsius[c] < 0 ? 0 : celsius[c]), t.ms[0], t.ms[1], t.ms[2], t.ms[3]);
         t = {};
     }
@@ -426,12 +427,12 @@ unsigned SurfaceCPU::govern()
 {
     using surface6::uptimeMs;
     const unsigned begin = uptimeMs();
-    unsigned busy[clusters], strange = 0, inRow = 0, last = begin, told = begin, warmth = 0, clocked = begin, clocks = 0;
-    (void)load(busy);
+    unsigned busy[clusters], together[clusters], strange = 0, inRow = 0, last = begin, told = begin, warmth = 0, clocked = begin, clocks = 0;
+    (void)load(busy, together);
     for (;;) {
         const bool rest = frames.last == 0 || uptimeMs() - frames.last > 1000;
         IOSleep(rest && tally[0].samples && busy[0] < 20 && busy[1] < 20 ? 20 : 8);
-        const bool right = load(busy);
+        const bool right = load(busy, together);
         strange = right ? 0 : strange + 1;
         if (strange == 50) return BadAccount;
         if (!right) continue;
@@ -452,10 +453,11 @@ unsigned SurfaceCPU::govern()
             if (warm) g.heat(celsius[n] = surface6::Tsens::hottest(heat[n].tm, heat[n].rom, 1, 12));
             auto &t = tally[n];
             t.busy += busy[n];
+            t.together += together[n];
             ++t.samples;
             const unsigned is = g.mhz[g.at];
             t.ms[is < 1500 ? 0 : is < 2500 ? 1 : is < 3450 ? 2 : 3] += passed;
-            const unsigned want = g.next(busy[n], moving, power, now);
+            const unsigned want = g.next(busy[n], together[n], moving, power, now);
             if (want == g.at || !governed[n]) continue;
             if (const unsigned why = set(n, want)) {
                 ++fails;

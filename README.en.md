@@ -1,11 +1,12 @@
 <h1 align="center">Surface X2 Hackintosh</h1>
 
 <p align="center">
-  Bringing native macOS to Snapdragon X2-powered Microsoft Surface devices.
+  Bringing native macOS to Snapdragon X2-powered Microsoft Surface devices.<br>
+  <b>Native EL2: XNU itself runs at EL2, with no hypervisor below.</b>
 </p>
 
 <p align="center">
-  <code>ARM64</code> <code>Snapdragon X2</code> <code>macOS 27</code> <a href="LICENSE"><code>MIT License</code></a>
+  <code>ARM64</code> <code>Snapdragon X2</code> <code>macOS 27</code> <a href="LICENSE"><code>BSD-2-Clause-Patent</code></a>
 </p>
 
 <p align="center">
@@ -13,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="#what-works">What works</a> · <a href="#performance">Performance</a> · <a href="#known-problems">Known problems</a> · <a href="#how-it-works">How it works</a> · <a href="#working-on-it">Working on it</a> · <a href="docs/en/changelog.md">Changelog</a>
+  <a href="#native-el2">Native EL2</a> · <a href="#what-works">What works</a> · <a href="#performance">Performance</a> · <a href="#known-problems">Known problems</a> · <a href="#how-it-works">How it works</a> · <a href="#working-on-it">Working on it</a> · <a href="docs/en/changelog.md">Changelog</a>
 </p>
 
 ---
@@ -26,10 +27,22 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.9.3`, confirmed on the Surface |
+| **Current version** | `27.3-0.9.9`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
+
+## Native EL2
+
+On an ARM64 processor an ordinary operating system runs at EL1, and a hypervisor one level above it, at EL2. Many ways to run macOS on ARM computers put it in a virtual machine, or run it on top of the vendor's hypervisor. This one does not:
+
+- **XNU itself holds EL2.** The Surface's firmware hands the machine to the loader at EL2. The loader switches VHE on (E2H and TGE of `HCR_EL2`) and jumps straight into the kernel, never going down to EL1. All 12 cores start that way.
+- **There is no hypervisor below and no other system beside it.** XNU and our drivers manage memory, interrupts, timers and devices directly, with nobody in between.
+- **Otherwise it does not start.** If the firmware does not hand over at EL2, or the processor has no VHE, the loader refuses to load the kernel and goes back to the firmware.
+
+What stays with the firmware is the secure world (EL3 and TrustZone): it is asked to start the other cores and to check the firmware of some units, as Windows and Linux ask it too.
+
+The code is in [`boot/patches/surface-handoff/`](boot/patches/surface-handoff/) and [`kernel/patches/surface-el2/`](kernel/patches/surface-el2/); how it came about is in [Kernel](docs/en/surface-m2.md).
 
 ## What works
 
@@ -84,6 +97,26 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 Sound, the cameras, automatic brightness, video in hardware and the NPU are installed only in the macOS on the internal SSD so far, not on the external one.
 
 ## Performance
+
+### Processor and kernel
+
+The kernel came with several habits meant for virtual machines and for old processors. 27.3-0.9.4 to 0.9.9 replaced some of them with what suits this machine. Below is the same set of tests before and after; the last column is a Mac with an M4 Pro.
+
+| Test | 27.3-0.9.3 | 27.3-0.9.9 | Change | M4 Pro |
+| --- | ---: | ---: | ---: | ---: |
+| Make a thread and wait for its end | 57.1 µs | **14.1 µs** | 4.0 × faster | 12.4 µs |
+| Wake another thread and wait for its answer | 9.9 µs | **2.9 µs** | 3.4 × faster | 4.5 µs |
+| Two programs, through a pipe and back | 11.4 µs | **5.5 µs** | 2.1 × faster | 4.6 µs |
+| 16 KB of new memory, used for the first time | 1.06 µs | **0.96 µs** | 10% faster | 0.66 µs |
+| Start a small program and wait for its end | 1.64 ms | **1.60 ms** | hardly any | 1.06 ms |
+| One system call | 154 ns | **152 ns** | none | 67 ns |
+| From the processor's reset to the kernel | 22.0 s | **14.8 s** | 7.2 s less | — |
+
+The figures are the middle ones of five runs with a still picture, by [`smallwork`](diagnostics/smallwork.c); the second row is the best of nine rounds, by [`smallwork_best`](diagnostics/smallwork_best.c).
+
+The largest one: whenever a processor had nothing to do, the kernel went into the firmware to wait, and it took about 8 µs until it was back. Now it waits with an ordinary instruction. Of the 7.2 seconds saved at the start, 7 are the boot menu, which waits 3 seconds instead of 10. Of the 14.8 that are left, the firmware takes about 10.3, which is not ours to change.
+
+An earlier step: from the start of the kernel to the desktop it took 22.2 seconds with 27.3-0.8.0, and 6.2 since 27.3-0.9.3.
 
 ### Internal SSD
 
@@ -171,7 +204,7 @@ Every picture of 20 test films is the same as when ffmpeg decodes them. It encod
 ```
 Surface UEFI
   └─ UniXNU, DarwinBoot     the boot menu, then the loader: it hands the kernel what the firmware knows
-       └─ XNU               runs at EL2, on all 12 cores
+       └─ XNU               runs natively at EL2, on all 12 cores
                  ├─ our drivers     one for each device, none waits for another
                  └─ macOS 27.3      WindowServer and apps
                       └─ Metal → TurnipMetal → GPU
@@ -241,4 +274,4 @@ Special thanks to [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-H
 
 It also uses the work of [UniXNU](https://github.com/UniXNU), [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM), [Snapintosh](https://github.com/Snapintosh), [xnulinux](https://github.com/AFK-surf/xnulinux), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [metal2vulkan](https://github.com/steelbrain/metal2vulkan), [Apple XNU](https://github.com/apple-oss-distributions/xnu), [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro), [CyberK1911](https://github.com/CyberK1911) and [mccding](https://github.com/mccding). [`scripts/fetch-refs.sh`](scripts/fetch-refs.sh) lists the sources.
 
-Our own code is under the [MIT License](LICENSE). Code from others keeps its license, see [NOTICE](NOTICE). The repository contains no Apple system files and no vendor firmware. The project is not affiliated with Apple, Microsoft or Qualcomm.
+Our own code is under the [BSD-2-Clause-Patent license](LICENSE). Code from sqlsec's project and from others keeps its license, see [NOTICE](NOTICE). The repository contains no Apple system files and no vendor firmware. The project is not affiliated with Apple, Microsoft or Qualcomm.

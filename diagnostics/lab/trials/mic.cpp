@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // S seconds of the two microphones (default 2): how loud, how high. No sound is kept or sent: only numbers leave this trial.
 #include <math.h>
 #include "../Trial.h"

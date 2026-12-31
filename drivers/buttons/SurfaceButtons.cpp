@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Surface 2076 only. The buttons on the edge, a driver of its own: it asks the power management chips (platform/PmicRead.h) and gives the
 // volume buttons to the system as a small HID device. What they mean is in Buttons.h. The power button is only counted for now.
 #include <IOKit/IOBufferMemoryDescriptor.h>

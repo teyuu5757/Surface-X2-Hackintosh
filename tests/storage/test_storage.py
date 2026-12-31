@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """The disk inside the machine: the loader's question, the reader on a model, the driver's lines, and that only our own partitions can be written."""
 from pathlib import Path
 import re

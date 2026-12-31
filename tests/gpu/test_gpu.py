@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """The GPU's driver and the display's frames on this Mac, on models of the hardware."""
 import os
 from pathlib import Path

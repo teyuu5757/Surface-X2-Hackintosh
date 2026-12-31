@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Surface 2076, M7.1. Static evidence only. No AML evaluation, MMIO or DMA.
 // See docs/en/surface-m7.md for the scope of each match.
 #pragma once

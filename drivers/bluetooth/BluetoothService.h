@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // BlueTool observes the same readiness format as the reference H4 transport.
 // A root-only event counter cannot change the link, a UART or any controller.
 #pragma once

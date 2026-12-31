@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Exact loaded USB volume only. No create, resize, partition I/O, volume
 // search or EFI variable. One preallocated 1 KiB slot per desktop boot.
 #pragma once

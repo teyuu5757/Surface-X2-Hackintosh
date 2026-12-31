@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The cameras' parts that need no camera: the list of settings, the header of a picture, and the picture made from raw dots.
 #include "../../drivers/camera/CameraTake.h"
 extern "C" {

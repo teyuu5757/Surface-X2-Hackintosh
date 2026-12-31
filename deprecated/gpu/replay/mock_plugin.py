@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """The plug-in's sources with the kernel calls answered on the host, for plugin.sh."""
 from pathlib import Path
 from shutil import copyfile

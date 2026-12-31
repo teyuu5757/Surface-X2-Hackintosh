@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.2.5. The system's requests on the lanes of the disk (NvmeDisk.h): a request is cut into pieces of one lane, and as many are under way
 // as there are lanes, of one request or of several. What stays as with one command at a time:
 //   - first come, first served: a request is given out as a whole before the next one is looked at;

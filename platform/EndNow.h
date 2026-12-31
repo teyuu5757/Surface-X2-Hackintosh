@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Switches the machine off in good order, without a program of the system: for a battery that is nearly empty. It is the kernel's own part of
 // every shutdown (bsd/kern/kern_shutdown.c): all programs are asked to end and get three seconds, everything is written and every volume
 // unmounted, and then come the drivers' notices and SurfaceOff.cpp as always. What the system does before that when somebody chooses "Shut

@@ -8,6 +8,34 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.9 (2026-12-31)
+
+Threads are made 4 times as fast, and the start is 7 seconds shorter. This entry has everything from 27.3-0.9.4 to 0.9.9.
+
+- **A processor waits by itself, not in the firmware** (0.9.7). A core with nothing to do used to ask the firmware to let it rest. In a virtual machine that gives the processor back to the host. On the Surface it is a trip to the secure world each time, and it took about 8 µs until the core was back; whatever needs an answer of all cores waited for that too. Now it waits with an ordinary instruction (WFI), as Linux does on this chip for short waits.
+- **The cores forget a whole range of addresses at once** (0.9.4). When memory is given back, the kernel has to tell every core. It did so page by page, for a processor of 2016: 137 times for the stack of one thread. Now one instruction names the range. The processor is asked first whether it can do that.
+- **The first level cache is no longer emptied before each rest** (0.9.5). This was for old processors as well; this chip keeps its caches. In the same place there was a mistake: to write back more than 12 MB of memory, the kernel emptied the whole cache instead, but a core reaches only the caches of its own group, and what lay in the other group's could be left out. Now it always goes by address.
+- **The processor's clock no longer drops to its lowest when programs take turns** (0.9.8, 0.9.9). A script and what it starts keep each core less than half busy, and with a still picture the clock went down to 900 MHz. Now the work of a group of cores is added up, and they get up to the clock that moving pictures get.
+- **The boot menu waits 3 seconds**, not 10 (0.9.4). The loader also notes how long the firmware, the menu and the loader itself took.
+- Our own code is now under the BSD-2-Clause-Patent license instead of MIT. Code from others keeps its license, see [NOTICE](../../NOTICE).
+- The driver for the keyboard cover is unchanged and still has not been tried on the Surface.
+
+**Results**
+
+- [measured] A thread made and waited for: 57.1 µs → 14.1 µs (12.4 on an M4 Pro). Two programs through a pipe and back: 11.4 → 5.5 µs. 16 KB of new memory used for the first time: 1.06 → 0.96 µs. Each is the middle one of five runs with a still picture; the thread on 0.9.3 had three.
+- [measured] Not faster: starting a small program 1.64 → 1.60 ms, a system call 154 → 152 ns, asking about a file 1.17 → 1.20 µs.
+- [measured] The slowest 1% when memory is given back: about 10 µs → about 2.3 µs, compared by switching between the two ways of waiting in one kernel (0.9.6).
+- [measured] From the processor's reset to the kernel: 22.0 s → 14.8 s. The firmware takes about 10.3 s of it, the menu 3.0, and the loader about 0.4 to read and check its files.
+- [measured] The test for forgotten addresses (`diagnostics/forget.c`) ran 60 seconds and about 12,000 rounds on 0.9.4, and 20 seconds on 0.9.7: no core knew an old address. 6 GB of memory filled and read back, every byte right.
+- [measured] A window dragged five times: the screen changed 119.3 to 119.7 times a second in all of them. Two of the runs count as 119.7 FPS with a 1% low of 101 and 104 (tier A). The other three come out at only about 110 FPS, because the test's own timer fell on the very moment when a picture is handed over, so that one picture had two moves and the next one none. It happened with 0.7.0 and 0.7.1 too. It was more frequent this time, and why has not been looked into.
+- [host] 61 groups of tests pass. The three versions that change the kernel were first started and restarted completely in the emulator.
+
+**Wrong turns**
+
+- 0.9.5 alone made no test faster. I had taken the emptied cache for those 8 µs; it was the trip to the firmware.
+- 0.9.6 was only for measuring and was not kept.
+- With 0.9.7 waiting got shorter, so each core looked less busy, and the clock went down further: with a still picture, starting a program took 3.3 ms instead of 1.6. 0.9.8 repaired most of it, and 0.9.9 the rest.
+
 ## 27.3-0.9.3 (2026-12-31)
 
 From the start of the kernel to the desktop it takes 6.2 seconds instead of 22.2.

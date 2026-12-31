@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Negative cases for the host observer. Only QEMU can establish runtime success."""
 from pathlib import Path
 import struct

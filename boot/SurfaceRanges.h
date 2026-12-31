@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Half-open intervals. One eligible descriptor must cover both the requested
 // window and the prefix mapped by the first 2 MiB block. Before allocation
 // it must be conventional RAM. After allocation it must be loader code.

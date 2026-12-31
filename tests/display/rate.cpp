@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // PanelRate.h against a panel that behaves as the Surface's was measured, and
 // against others that must be left alone: registers that a flush takes over at
 // the next refresh, counters of lines and frames that run by the timing that is

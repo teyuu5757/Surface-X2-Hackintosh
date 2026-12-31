@@ -1,0 +1,22 @@
+SPDX-License-Identifier: APSL-2.0
+
+cpu: a processor waits by itself, not in the firmware
+
+When a processor has nothing to do, the port asked the firmware to let it wait (PSCI CPU_SUSPEND, standby). In a virtual machine that gives the processor
+back to the other system. On the Surface the call goes to the secure world, for every one of thousands of waits a second, and it takes about 8 us until the processor
+is back. Whoever needs an answer of all processors waits for that too (dsb ish after a tlbi). Linux waits with a plain WFI here and asks the firmware for
+a deeper state only from 1 ms on (glymur.dtsi, cpu_c4).
+
+Measured with both ways in one kernel (27.3-0.9.6): the slowest one of 100 munmap calls 10.0 -> 2.3 us, a thread made and joined 36-54 -> 14-16 us at best.
+
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -182,7 +182,7 @@
+ #define VIRT_PSCI_CPU_SUSPEND32 0x84000001ULL
+ #define VIRT_PSCI_CPU_SUSPEND64 0xC4000001ULL
+ 
+-static uint32_t idle_psci_suspend = 1;
++static uint32_t idle_psci_suspend = 0; /* Surface: there is no other system that wants the processor back. idle-psci=1 as before */
+ static uint32_t idle_psci_state = 0x04000000U;
+ static uint64_t idle_psci_fn = VIRT_PSCI_CPU_SUSPEND64;
+ static uint32_t idle_psci_conduit = 1; /* 1 = hvc, 2 = smc */

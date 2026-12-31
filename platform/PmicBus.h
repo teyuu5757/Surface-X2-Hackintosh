@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The arbiter's registers for PmicRead.h, in the kernel. Only the channels can be written, for the read commands.
 #pragma once
 #include <IOKit/IOLib.h>

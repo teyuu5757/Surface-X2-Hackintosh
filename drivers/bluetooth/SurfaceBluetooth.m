@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Desktop foreground discovery. The OS owns trust, keys and pairing.
 #import <Cocoa/Cocoa.h>
 #import <CoreBluetooth/CoreBluetooth.h>

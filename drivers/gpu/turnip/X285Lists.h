@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The registers the command processor of the Surface's Adreno X2-85 puts back by itself: the first list after it slept between
 // frames (which the Surface's GMU is never asked to let it do), the second also after it went to another ring, the third likewise
 // and one pipe at a time. Which registers these are is read from mainline Linux as a specification (drivers/gpu/drm/msm/adreno/

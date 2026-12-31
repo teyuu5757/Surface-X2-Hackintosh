@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // As much of the kernel as the NPU's doors use (NpuDoor.h, AneDoor.h), with pictures that programs share and events that they wait for.
 #pragma once
 #include "Machine.h"

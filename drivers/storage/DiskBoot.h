@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.1.3. EFI only. Which PCIe segment the disk inside the machine is on, asked of the firmware's own PCI driver while it still
 // owns the bus. Only reads of configuration space: nothing is enabled, moved or written, and no register of the disk is touched.
 #pragma once

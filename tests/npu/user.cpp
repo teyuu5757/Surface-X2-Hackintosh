@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // From a program down to the NPU: npu-check with upstream's library as they are, compiled with other names for the few functions of the system that
 // they call; the driver's door (NpuDoor.h) as it is, with the least of IOKit around it; and an NPU that calculates (Programs.h).
 //

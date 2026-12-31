@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // X2 Surface touch D0. Relative to GPIO32. The interrupt stays input-only.
 // Set each output latch high before enabling output. Never pulse reset.
 #pragma once

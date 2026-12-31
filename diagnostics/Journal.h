@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // One writer on the SAM worker only. Numeric summaries go to a new bounded
 // Data file. No open vnodes survive a poll or hold up disk unmount.
 #pragma once

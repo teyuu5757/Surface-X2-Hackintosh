@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Local verification only. Use a separately obtained Apple source checkout.
 
 No downloads, KEXT extraction or changes to the input repositories. Compile

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // rc15. Which Vulkan driver the Metal front end opens in this process.
 //
 // The plug-in built by build_route.py is the CPU plug-in's own front end

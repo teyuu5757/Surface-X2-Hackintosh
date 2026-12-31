@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """27.3-0.9.3: kernel/patches/surface-desktop/0010, the part that a Mac can run."""
 import re
 import subprocess

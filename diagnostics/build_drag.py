@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build the opt-in drag test. No login item or automatic installer."""
 import argparse
 from pathlib import Path

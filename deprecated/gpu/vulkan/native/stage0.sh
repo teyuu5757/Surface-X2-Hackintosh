@@ -1,5 +1,5 @@
 #!/bin/zsh
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # Stage 0 of the native route, on the Mac only: build Mesa's Adreno Vulkan
 # driver (Turnip) with the Darwin kernel backend. stage1.sh runs it.
 # Nothing here touches a GPU, the T5 or the network: meson may not download.

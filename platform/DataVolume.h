@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The Data volume of the running system, at its place. Before it is mounted the
 // lookup finds nothing or another mount, which is no error to the caller.
 #pragma once

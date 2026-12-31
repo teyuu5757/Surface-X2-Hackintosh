@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.2.8. The driver's own lines that give work to the helpers and let them sleep (hand() and help() of SurfaceNVMe.cpp, put into
 // helpers.inc by test_storage.py), with real threads. A job that nobody is woken for would hold up the system's disk: every job must be
 // done soon after it was handed out, whatever the helpers were doing at that moment, and a helper that looks already is not joined by another.

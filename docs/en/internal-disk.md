@@ -44,7 +44,7 @@ The three new partitions: start (1 GB), iSC (500 MB), macOS' system (150 GiB).
 
 ## Every day
 
-- A start begins with the menu. Without a key it goes on to macOS after ten seconds; `2` starts Windows.
+- A start begins with the menu. Without a key it goes on to macOS after three seconds; `2` starts Windows.
 - When Windows restarts by itself for an update, it passes this menu too. Choose Windows there while it is updating.
 - If a start had no menu and went straight to Windows, open `next-start-menu.cmd` in Windows; the next start is the menu again. Keep that file and the `.ps1` of the same name on Windows' desktop.
 

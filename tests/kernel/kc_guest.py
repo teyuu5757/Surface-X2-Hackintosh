@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Measure real kext registration and signed EL0 execution through QEMU."""
 import re
 import struct

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """27.3-0.3.1. The folder that installer/internal/video.sh installs from:
 
   video.py WORK FIRMWARE        WORK/video/x1e-vt-encoderd (drivers/video/helper/build.sh) and the firmware -> WORK/video

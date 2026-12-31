@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Survey the APPS/ADSP directory and validated queue indices. No GLINK endpoints opened,
 // no payloads inspected, no attempt to start, stop or patch a processor.
 #pragma once

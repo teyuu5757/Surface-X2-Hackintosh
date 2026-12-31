@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The cameras' power chip (PM8010 on the engine at 0xb94000), step by step: campower look | id | off. No camera gets power here.
 #include "../Trial.h"
 extern "C" {

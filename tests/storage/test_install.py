@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """27.3-0.1.6. Our own partitions: the same types in every place that has them, and the installer on disk images of this Mac."""
 import hashlib
 import io

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // drivers/battery/Charge.h with a clock of its own: a charger that comes at any moment, a full battery, one that is nearly empty.
 #include "../../drivers/battery/Charge.h"
 #include <cassert>

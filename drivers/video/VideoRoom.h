@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Where the buffers of a film lie for the video unit. Upstream has two places of almost 1 GiB, whatever is in them, and so two films; here a film
 // gets what its size needs, and up to sixteen fit beside each other. These are addresses: the memory behind them is only what the buffers take.
 //

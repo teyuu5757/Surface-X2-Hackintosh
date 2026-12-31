@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Private, versioned handoff at the start of the allocation. Never publish
 // memory addresses or descriptors to the journal.
 #pragma once

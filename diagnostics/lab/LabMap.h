@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // What diagnostics/SurfaceLab.cpp opens to a program, for the kernel and for the program. Development only.
 //
 // The addresses are the X2's own: Linux's glymur.dtsi (which mahua.dtsi, this chip, leaves as it is here) and, for the cameras, the CAMSS

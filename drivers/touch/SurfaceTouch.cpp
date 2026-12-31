@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // rc31, Surface 2076 only. The touch panel behind QUP1's SE0, a driver of its
 // own: until rc30 it was a part of the SAM's and waited for Bluetooth's and
 // Wi-Fi's checks.

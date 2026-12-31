@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # Sourced by the other scripts here, from the root of the repository, with the
 # candidate's folder as $1 (build/surface-m7/<version>). It holds firmware/,
 # and gets everything that is built. The loader and the kernel collection are

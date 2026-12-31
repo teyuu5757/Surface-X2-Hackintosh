@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // After the normal root selection and authentication.
 // M4's CPU-work test requires mockfs and cannot validate the APFS root.
 volatile unsigned int surface_m5_apfs_stage;

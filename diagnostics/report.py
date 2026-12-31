@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Read numeric Surface M6 tablet and power records. Keep boots separate and omit raw identifiers."""
 import argparse
 import json
@@ -115,7 +115,7 @@ FIELDS = {
     "cpugov": "n at sets fails slowest frames drain supply steps percent",
     "memclock": "n cache memory sets fails",
     "memswitch": "fits cache memory unit0 width0 unit1 width1",
-    "cputime": "n cluster mean now allowed decic low middle high most",
+    "cputime": "n cluster mean together now allowed decic low middle high most",
     "cpulevels": "n from a0 a1 a2 a3 a4 a5 a6 a7 k0 k1 k2 k3 k4 k5 k6 k7",
     "cpuplace": "timer p0 p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11",
     "cpuclock": "round at set0 set1 c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 c10 c11",
@@ -224,6 +224,8 @@ def decode(message):
         keys.remove("scanout")      # rc28
     if tag == "poweroff" and len(items) == len(keys)-1:
         keys.remove("watch")        # up to 27.3-0.5.5
+    if tag == "cputime" and len(items) == len(keys)-1:
+        keys.remove("together")     # up to 27.3-0.9.7
     if tag == "diskio" and "frees=" not in payload:
         keys = keys[:-3]            # up to 27.3-0.8.0
     if tag == "diskio" and len(items) in (len(keys) - 1, len(keys) - 3):

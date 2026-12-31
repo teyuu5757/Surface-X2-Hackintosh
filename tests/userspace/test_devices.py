@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """installer/internal/devices.sh with other places than the system's: what is not in its folder stays as it is, the video unit's firmware too."""
 import importlib.util
 from pathlib import Path

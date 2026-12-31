@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The least stack that a kernel thread has had left. Kernel threads of this
 // kernel have 16 KB (KERNEL_STACK_SIZE of the DEVELOPMENT configuration), the
 // platform keeps no panic log, and no host test runs under that limit. So the

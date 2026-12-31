@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // BluetoothSpeed.h against controllers that take the order to change in every way that is known or can be feared. What counts: both sides
 // always end at the same speed, and the system gets its answer to a reset.
 #include "../../drivers/bluetooth/BluetoothSpeed.h"

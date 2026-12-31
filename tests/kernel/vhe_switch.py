@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Exercise DarwinEnter with the Surface's measured HCR, without firmware or disks."""
 import argparse
 import os

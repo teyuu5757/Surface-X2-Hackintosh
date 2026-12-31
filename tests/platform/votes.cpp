@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The clock votes that the SAM's UART, Bluetooth and touch share: in every order
 // of starting and ending, whoever still runs keeps its clocks, bits of others
 // are left alone, and the firmware's word is back at the end.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // First instructions of k27 start_first_cpu. Preserve x0 (boot_args PA).
 // No firmware calls, no stack, no hard-coded framebuffer or UART addresses.
     mrs     x9, CurrentEL

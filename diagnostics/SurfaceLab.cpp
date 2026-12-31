@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.1.9, for development only: the way to the registers of sound, sensors and cameras for a program on the Surface (diagnostics/lab/),
 // so that the code of the later drivers can be tried over the network, step by step, without a new kernel and a restart for each step.
 // Guoguang's drivers have sysctls for single steps of the same kind (X1EAdspPas.h, runIsolatedStep). It leaves the collection again

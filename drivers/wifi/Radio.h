@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // X2 PCIe4 read-only endpoint survey. The Wi-Fi data path is not started.
 #pragma once
 #include <stdint.h>

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.8.2. gpuhang [SECONDS]: gives the GPU a job that never ends, and says what becomes of it, of the program's other queue, and of the jobs
 // behind it. With SECONDS the job is let go after that time, which is no hang where nobody else wants the GPU.
 // On a Mac the system ends such a job, too. While it lasts the desktop may stand still: about five seconds on the Surface.

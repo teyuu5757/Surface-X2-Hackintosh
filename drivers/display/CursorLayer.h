@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The pointer between WindowServer's requests and the display's thread. Never put pixels or positions in the registry or the log.
 #pragma once
 #include <stdint.h>

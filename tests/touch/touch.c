@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Synthetic digitizer with a different report ID and length from the Yoga Goodix.
 #include "i2c-hid.h"
 #include <assert.h>

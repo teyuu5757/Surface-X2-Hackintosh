@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Only for QEMU virt. PPI enable, wait up to one counter second, verify IAR.
     mov x4, #0x080a0000
     ldr w5, [x4, #0x14]

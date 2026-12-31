@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Reads and writes an emulated NVMe disk through an emulated SMMUv3 with the code of drivers/storage (nvme_qemu.cpp).
 
   run_nvme.py QEMU       QEMU: the emulator (scripts/release/loader.sh has its place)

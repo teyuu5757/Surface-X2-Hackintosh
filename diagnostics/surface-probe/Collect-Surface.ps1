@@ -1,5 +1,5 @@
 #requires -Version 5.1
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # M0. Query only public hardware fields. Do not log exception text or instance paths.
 [CmdletBinding()]
 param([string] $OutputPath = (Join-Path (Get-Location) ("surface-m0-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))))

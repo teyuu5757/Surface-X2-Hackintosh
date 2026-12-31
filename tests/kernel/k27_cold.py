@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build only the cold CPU assembly from the staged k27 tree with Xcode.
 
 Use the real headers and macro bodies. Stop at the arm_init ABI with a

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Gives each camera power, with its light on, asks it what it is, and takes the power away again. No picture is taken: the receivers stay off.
 #include "../Trial.h"
 #include "../../../drivers/camera/CameraBoard.h"

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // drivers/storage/DiskBoot.h on a model of the firmware's PCI driver. Only the header of a device may be read, and nothing written.
 #undef NDEBUG
 #include <assert.h>

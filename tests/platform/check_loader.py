@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Exercise the M6.1 EFI loader in QEMU. Stop at the pre-EBS marker."""
 import argparse
 import os

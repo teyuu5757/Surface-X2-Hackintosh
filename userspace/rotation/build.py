@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """build.py OUT: the program that turns the picture, and its launch agent, in the new folder OUT. Installs nothing (installer/internal/devices.sh)."""
 from pathlib import Path
 import shutil

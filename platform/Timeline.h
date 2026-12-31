@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // rc28. When the parts of the system got ready, in milliseconds of uptime. Each
 // driver notes its own points, the first time only, as a number at the resource
 // service, where the SAM's worker reads them for its journal. No driver waits

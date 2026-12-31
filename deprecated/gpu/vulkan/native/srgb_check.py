@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """The format scenes of native_test.m, summed in exact arithmetic.
 
 A format scene draws the blending scene into a texture of the format and then

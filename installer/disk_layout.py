@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """27.3-0.1.6. The three partitions on the internal disk that are ours, and tables of partitions (GPT) as such.
 
 Everything that has to know them reads this file, or is compared with it by tests/storage/test_install.py: the driver

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Calls to the secure world: one at a time (secure.cpp), and in every driver by the same way."""
 from pathlib import Path
 import re

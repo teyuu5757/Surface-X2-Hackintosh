@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Single-CPU Apple Device Tree for Surface Pro 13-inch 12th Edition Snapdragon.
 
 [measured] M0 MADT and M1 v1.1 agree on the ordered (MPIDR, GICR) pairs.

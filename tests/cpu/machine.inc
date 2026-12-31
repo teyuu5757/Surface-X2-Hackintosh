@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // What SurfaceCPU.cpp needs of the kernel and of the Surface, for test_cpu.py: a
 // clock that only moves when somebody waits, twelve cores whose speed follows the
 // levels, the power processor behind its channel, and the note's file.

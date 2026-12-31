@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Build the ARM64 radio services on macOS. Never mount a volume or run a target executable."""
 import argparse
 from pathlib import Path

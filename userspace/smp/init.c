@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // A separate test PID 1 for M4. No persistent storage or system binaries.
 #define DARWIN_SYSCALL_USE_SDK_TYPES
 #include "../probe/common.h"

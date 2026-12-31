@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """The sensors behind the audio processor: the files it gets (27.3-0.1.10), and what is asked of them and heard."""
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # build.sh OUT: the helper program of the video unit for the Surface, OUT/x1e-vt-encoderd. It is Guoguang's (Snapdragon Hackintosh,
 # stage1-kc/native-video/daemon, BSD-2-Clause-Patent) with patches/: what VideoToolbox asks the "video unit outside of the virtual machine" for, it has the
 # driver do (SurfaceVideo.cpp). Both kinds of code, as upstream builds it.

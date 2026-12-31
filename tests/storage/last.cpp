@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // drivers/storage/LastWords.h: the file is found wherever it begins, used only if it is in one piece, written to its own sectors alone, and read again
 // at the next start. ARGV: the file as installer/last_words.py makes it, and where to leave a partition with a record for its reader.
 #include "../../drivers/storage/LastWords.h"

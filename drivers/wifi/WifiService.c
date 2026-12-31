@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // launchd owns retries. Do not start the client until the kernel control
 // socket and en0 are attached. Never print or pass credentials here.
 #include <errno.h>

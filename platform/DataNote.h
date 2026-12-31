@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.0.2. One word of eight characters in a file on the Data volume, that a
 // driver leaves for the next start. Written through to the disk before it goes on:
 // since 27.3-0.1.1 with what the drive itself holds back (Journal.h, HARD), for a

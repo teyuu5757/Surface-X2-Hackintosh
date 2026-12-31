@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """One immutable mapping from menu selection to CPUs, affinity and owned memory."""
 from pathlib import Path
 import struct

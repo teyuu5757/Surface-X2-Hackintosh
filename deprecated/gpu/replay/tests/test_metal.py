@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Independent host checks for the private M7 SnapMetal workload."""
 import hashlib
 import os

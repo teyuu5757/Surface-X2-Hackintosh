@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Host model for the read-only BAR survey, including partial firmware failures.
 #include <stdint.h>
 #include <stddef.h>

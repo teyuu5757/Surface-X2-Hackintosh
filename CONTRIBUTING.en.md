@@ -51,6 +51,7 @@ Model and RAM, macOS version and build, boot entry and boot args, commit hashes,
 
 ### 5. Licensing and clean-room rules
 
+- This project is under [BSD-2-Clause-Patent](LICENSE). New files say `SPDX-License-Identifier: BSD-2-Clause-Patent` in their first line, and by contributing you agree to license your work that way.
 - Linux / Windows drivers and ACPI tables are specifications only. **Do not copy their code into the Darwin sources.**
 - When adapting MIT / BSD / APSL code, keep the original copyright header and credit the source. GPL code may only be used as a separate component.
 - Never commit Apple system files (IPSW, kernelcache, KDK, dyld cache) or Qualcomm / Lenovo firmware.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Use a real emulated PCI xHCI, USB mass storage and HID devices in TCG."""
 import argparse
 import os

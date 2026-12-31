@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // rc28. What the drivers of this machine have in common, kept by one small
 // driver that starts before all of them (SurfacePlatform.cpp): what the loader
 // handed over, and the clocks that several devices share. A driver finds it by

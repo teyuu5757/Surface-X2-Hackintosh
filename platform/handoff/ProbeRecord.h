@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // M6.6 private record. Fixed LE words, no pointers to follow in the reader.
 // Keep the on-disk ABI in sync with probe.py. Word 127 is CRC32 of words 0..126.
 #pragma once

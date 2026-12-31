@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Stage the optional, manually launched Bluetooth picker on offline Data."""
 import hashlib
 import os

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # Applied in this order to drivers/soc/gpu/Sm8750Gpu of onepluspad-2pro-macos at the commit of pin.toml ([hardware]); the paths
 # are relative to that folder.
 0001-adreno830-the-records-and-the-microcode-of-the-surface-s-x2-85.patch

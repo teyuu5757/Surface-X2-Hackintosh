@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Surface Gen8 lowering target. Uniforms and six gathered vertices are
 // data only. Nothing from the caller can select code or address a GPU VA.
 #include <metal_stdlib>

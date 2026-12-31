@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // What the firmware says about the chip and the board (item 137 of the shared memory; the serial number is left out).
 #include "../Trial.h"
 extern "C" int trial(Bench &b, int, char **)

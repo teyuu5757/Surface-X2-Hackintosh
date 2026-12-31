@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """The serial line to the Bluetooth controller: its speed, and reading while something is sent."""
 from pathlib import Path
 import subprocess

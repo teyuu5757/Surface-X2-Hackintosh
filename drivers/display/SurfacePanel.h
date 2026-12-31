@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // rc32. The panel behind the picture: its identity, its brightness, and what the
 // touch driver asks of it at the edge of the glass. Until rc31 the display's
 // driver did this in the tick that also shows the frames.

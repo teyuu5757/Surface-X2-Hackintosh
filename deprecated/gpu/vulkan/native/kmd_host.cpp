@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The kernel side of the native route, on the host. Inserted into a test
 // process (DYLD_INSERT_LIBRARIES), it answers the IOKit calls of Mesa's Darwin
 // backend with the code the kernel runs: NativeService.h for the interface,

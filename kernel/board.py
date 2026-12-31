@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Admit only the two measured USB-C paths. An IORT stream alone is not a port."""
 import json
 from pathlib import Path

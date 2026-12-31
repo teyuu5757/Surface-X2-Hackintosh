@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // drivers/video/VideoRoom.h: films that come, shrink and go in any order, against a map of the addresses in pieces of 1 MiB.
 #undef NDEBUG
 #include <cassert>

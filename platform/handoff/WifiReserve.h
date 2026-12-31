@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // EFI only. Keep the private, post-allocation map and its scratch space
 // inside the CPU-only part of the pool. No other memory is dereferenced.
 #pragma once

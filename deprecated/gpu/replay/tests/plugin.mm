@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Instantiate our own device directly. Port zero means no kernel access.
 #include "../../platform/Version.h"
 #import <Foundation/Foundation.h>

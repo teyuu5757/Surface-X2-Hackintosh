@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # Boot the candidate's ESP in the emulator from a USB disk image, with the log slot of the EFI.
 source scripts/release/env.sh
 container

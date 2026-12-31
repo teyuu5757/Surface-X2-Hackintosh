@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 // All offsets are byte offsets into the one advertised host window.
 #if defined(M5_PORT) && M5_PORT == 3

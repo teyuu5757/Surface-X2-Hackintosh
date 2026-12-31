@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Synthetic descriptors and ACPI tables. Contains no firmware dumps.
 #include "facts.h"
 #include <assert.h>

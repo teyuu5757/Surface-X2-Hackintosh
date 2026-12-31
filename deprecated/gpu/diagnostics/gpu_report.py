@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Decode an M7 r1–r30 or rc1–rc32 journal, or one of a version (27.3-0.0.1 and later). A completed CP readback never implies Metal support."""
 import argparse
 import json

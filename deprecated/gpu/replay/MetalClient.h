@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 26C60. The IOAccelerator is the provider. No PM4, mappings or addresses
 // cross the user boundary. The display holds the only GPU worker.
 #pragma once

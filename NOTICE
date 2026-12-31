@@ -1,10 +1,17 @@
-Third-party code
+Licences in this repository
 
-This license covers the original work of this project. Files adapted from or
-patching third-party projects keep their own licenses, as stated in each
-file's header or in the upstream project, for example:
+LICENSE (BSD-2-Clause-Patent) covers the original work of the Surface X2 Hackintosh project: the files that say so in their first lines and,
+where a file says nothing, what is not named below. Until 27.3-0.9.8 this work was under the MIT license.
 
-- kernel/patches/xnu-x1e/*: patches to Apple XNU (APSL-2.0)
+The project started from Snapdragon Hackintosh by sqlsec and its contributors (https://github.com/sqlsec/Snapdragon-Hackintosh, MIT and
+BSD-2-Clause-Patent). Its files, in third_party/snapdragon-hackintosh/ and in many other places, and what has been adapted from them keep their
+license: LICENSES/MIT-snapdragon-hackintosh.txt.
+
+Files adapted from or patching third-party projects keep their own licenses, as stated in each file's header or in the upstream project,
+for example:
+
+- kernel/patches/surface-*/: patches to Apple XNU (APSL-2.0, LICENSES/APSL-2.0.txt)
+- kernel/patches/xnu-x1e/*: patches to Apple XNU (APSL-2.0, LICENSES/APSL-2.0.txt)
 - drivers/touch/i2c-hid/: based on Snapintosh SnapI2CHID (MIT, see its LICENSE)
 - files adapted from xnulinux / UniXNU (BSD-2-Clause-Patent, APSL-2.0, MIT)
 - third_party/snapdragon-hackintosh/stage4-native-metal/: patches to UniXNU NativeMetal (MIT, NativeMetal-x1e-v59.patch
@@ -14,6 +21,9 @@ file's header or in the upstream project, for example:
   Ath12kWifi-x1e-overlay.patch against 61c3fac), built as a separate component
   under its own license; drivers/wifi/prepare-ath12k.sh fetches upstream
   and applies them
+- drivers/wifi/surface_mhi.py, surface_mhi_port.h and ath12k_awdl_restart.py: parts of that component (GPL-2.0-only)
+- drivers/gpu/turnip/patches/ and hardware/: patches to TurnipMetal and onepluspad-2pro-macos by yzddmr6 (MIT); neither is here
+- drivers/gpu/GpuRegisters.h and other files that name Snapintosh: from its MIT code (drivers/gpu/LICENSE-Snapintosh.txt)
 - deprecated/gpu/vulkan/translator/: a separate component under GPL-2.0-or-later (its LICENSE-GPL-2.0), loaded as a library of its own.
   bridge/ follows xnulinux's xnu-m2v-bridge (GPL-2.0-or-later) and UniXNU's AdrenoMetal (MIT); patches/ are to
   steelbrain/metal2vulkan (GPL-2.0-or-later OR LGPL-3.0-or-later, 1273da0), which build.sh fetches and which is not here

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // How much light the panel (Samsung ATNA30DW05-0, SDC423A) gives at which level of DPCD 0x722. Up to 27.3-0.4.3 the light was taken to be in
 // proportion to the level, and all levels but the highest were much darker than the system had asked for: 140 nits gave some 50.
 //

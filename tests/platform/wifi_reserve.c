@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Exercise the same allocator and EFI handoff used by the loader.
 #include <assert.h>
 #include <stdint.h>

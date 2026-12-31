@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Bracket up to three ExitBootServices calls in memory already owned by the
 // loader. No file, allocation, boot-service call or Stage 2 table access here.
 #pragma once

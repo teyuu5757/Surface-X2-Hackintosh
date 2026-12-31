@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Bluetooth Core, Vol 4, Part E. Only before handing this UART to the OS.
 // A passive, controller-timed LE receive check. Keep counts, never peers.
 #pragma once

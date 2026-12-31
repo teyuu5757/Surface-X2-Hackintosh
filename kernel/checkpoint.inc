@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Single CPU internal diagnostic. Stop at setconf before any root search.
 volatile unsigned int surface_m2_checkpoint;
 extern volatile unsigned int surface_m2_stage, surface_m2_crypto_stage;

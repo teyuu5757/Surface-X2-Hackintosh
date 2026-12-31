@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Bounded per-pixel arithmetic for the pipelines Layer.metal cannot express.
 // The caller supplies operations, constants, vertices and texels as data. The
 // loop count, registers and every index are limited here, so nothing from the

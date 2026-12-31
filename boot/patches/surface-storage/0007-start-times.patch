@@ -1,0 +1,30 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+27.3-0.9.4. The kernel's arguments say how long the firmware, the menu and the loader took (boot/StartClock.h).
+
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -21,4 +21,5 @@
+ #include "OwnStart.h"
+ #include "OffStart.h"
++#include "StartClock.h"
+ #ifndef SURFACE_OWN_TREE_CRC
+ // This build knows the external disk only.
+@@ -844,4 +845,5 @@
+ 
+   (VOID)This;
++  mSurfaceChosen = SurfaceClock ();
+   if ((Request == NULL) || (Request->Volume == NULL) || (Request->KernelPath == NULL)) { return EFI_INVALID_PARAMETER; }
+   if (Request->BootArgs == NULL) { return EFI_INVALID_PARAMETER; }
+@@ -1087,4 +1089,5 @@
+   SurfaceOwnWord (CommandLine, sizeof (CommandLine));
+   SurfaceOffWord (CommandLine, sizeof (CommandLine));
++  SurfaceClockWord (CommandLine, sizeof (CommandLine));
+   CopyMem (Args->CommandLine, CommandLine, sizeof (CommandLine));
+   // The on-disk ADT has zero placeholders. arm_init consumes the allocated
+@@ -1291,4 +1294,5 @@
+ 
+   (VOID)SystemTable;
++  mSurfaceLoaded = SurfaceClock ();
+   Status = gBS->LocateProtocol (&gUniXNULoaderProtocolGuid, NULL, &Existing);
+   if (!EFI_ERROR (Status)) {

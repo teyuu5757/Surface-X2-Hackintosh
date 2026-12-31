@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // What the display's driver counts of itself.
 #include "../../drivers/display/DisplayStats.h"
 #include <cassert>

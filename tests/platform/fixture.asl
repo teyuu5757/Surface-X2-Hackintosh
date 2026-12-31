@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Synthetic resources for QEMU loader tests only. No DSDT or vendor AML.
 DefinitionBlock ("", "SSDT", 2, "TEST", "SAMTEST", 1)
 {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.1.9. The files that the sensor part of the audio processor asks for (SensorHost.h), in memory: they come in one piece, made by pack.py
 // from Microsoft's sensor package of the machine's owner, and what the processor writes is kept until the system ends. Nothing of the
 // running system's files can be reached from there.

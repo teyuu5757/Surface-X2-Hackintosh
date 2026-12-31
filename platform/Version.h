@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The version, in this one place: the kernel, the loader, the plug-ins and the
 // test programs include it, and the scripts read it with version.py. A new
 // version changes the three lines below, and gets an entry in
@@ -12,7 +12,7 @@
 // volume has it in its name, and the kernel asks for that folder. It gets the
 // new version's id only together with new sums in drivers/gpu/turnip/driver.sums.
 #pragma once
-#define SURFACE_VERSION "27.3-0.9.3"
-#define SURFACE_VERSION_ID "27_3_0_9_3"
-#define SURFACE_REVISION 149
+#define SURFACE_VERSION "27.3-0.9.9"
+#define SURFACE_VERSION_ID "27_3_0_9_9"
+#define SURFACE_REVISION 155
 #define SURFACE_DRIVER_ID "27_3_0_0_20"

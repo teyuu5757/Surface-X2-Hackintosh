@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The journal before, while and after the Data volume is mounted. The kernel's
 // file calls are answered from memory (test_journal.py writes the headers).
 #include "../../diagnostics/Journal.h"

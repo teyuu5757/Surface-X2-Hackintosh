@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // drivers/display/X1EBacklight.h as it is, on a kernel made of a clock and one timer (test_backlight.py has its headers): the levels that reach
 // the panel when the system puts it out and on, asks for a brightness meanwhile, and when the panel does not answer.
 #undef NDEBUG

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // 27.3-0.7.6. Which cores work goes to first. The second group reaches 4.03 GHz and the first 3.42, and until now the system took the first free core,
 // so that little work always ended on the slower ones. Now it takes a free fast one; if none is free the slower ones work as before. The masks are
 // XNU's own (sched_perfcontrol_edge_cpu_rotation_bitmasks_set, by which Apple's power management moves work between cores).

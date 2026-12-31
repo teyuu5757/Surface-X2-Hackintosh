@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """What power_report.py makes of the power chip's record."""
 from pathlib import Path
 import runpy

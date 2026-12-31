@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // High half of the EFI journal board word. Never contains an address.
 #pragma once
 #include "../../platform/acpi/AdrenoProbe.h"

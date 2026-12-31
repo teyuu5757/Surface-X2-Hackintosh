@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Programs use the NPU (drivers/npu: NpuCalls.h, NpuSession.h, NpuListener.h) on the machine of Machine.h, whose NPU runs their programs, asks them
 // for files, and calculates (Programs.h). Several at once, with threads; then everything that may go wrong. After each case all memory is back,
 // and the SMMU knows no session any more.

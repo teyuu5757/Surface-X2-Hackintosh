@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Reading and writing on the serial line at the same time, and waking a controller that sleeps. For one thread.
 //
 // Each side holds the other one up while it is busy (RTS and CTS). A frame that is only written, and nothing read meanwhile, can wait for a

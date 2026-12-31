@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // UEFI 2.11 memory descriptors and ACPI 6.6 section 5.2. No AML evaluation,
 // device access, or dereferencing of addresses *described* by ACPI devices.
 #include "facts.h"

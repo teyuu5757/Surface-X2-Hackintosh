@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Exercise a temporary, read-only copy of the three-entry diagnostic in TCG."""
 import argparse
 import os

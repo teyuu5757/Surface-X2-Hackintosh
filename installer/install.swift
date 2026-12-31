@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Create a new, local sparse Mac VM disk using Apple's installer. Never attach
 // a block device or replace an existing directory. Run on Apple silicon.
 import Foundation

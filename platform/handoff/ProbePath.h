@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Read-only, target-specific M6.6 sampler shared by DarwinBoot and SurfaceSAM.
 // Arm IHI 0070 G.a 5.2, 6.3. Do not use the snapshot to authorize DMA.
 // No polling, command submission, PCI writes, arbitrary MMIO or RAM dumps.

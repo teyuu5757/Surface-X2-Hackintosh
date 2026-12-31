@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # 27.3-0.1.6. Makes room for macOS on the internal disk, with Windows' own tools: C: becomes smaller by 152 GB, and behind it come three
 # empty partitions of our own types. Nothing else is touched. It shows what it will do first and goes on only after JA/YES is typed.
 # The sizes and types are those of installer/disk_layout.py (tests/storage/test_install.py compares them).

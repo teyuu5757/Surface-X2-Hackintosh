@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """The versions of Version.h, for scripts: python3 platform/version.py [version|id|revision|driver|turnip]"""
 from pathlib import Path
 import re

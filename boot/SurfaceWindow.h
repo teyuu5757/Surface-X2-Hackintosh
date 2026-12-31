@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // Shared by the opt-in DarwinBoot build and host tests. Inputs are bytes except
 // for UEFI pages. The returned address is only a candidate for AllocatePages.
 #ifndef SURFACE_WINDOW_H

@@ -31,7 +31,7 @@ M numbers are kept for the roadmap, milestones, Git history and tags, test recor
 ## Files with more than one function
 
 - `platform/SurfacePlatform.cpp` keeps the loader's memory map and the shared clocks and passes on the lines of their journal, for the other drivers, which reach it through `platform/Platform.h`.
-- `platform/SurfaceOff.cpp` calls the machine's own firmware as the last step of a shutdown. The loader's half is `boot/OffStart.h`; both share `platform/handoff/PowerOff.h`.
+- `platform/SurfaceOff.cpp` calls the machine's own firmware as the last step of a shutdown. The loader's half is `boot/OffStart.h`; both share `platform/handoff/PowerOff.h`. `boot/StartClock.h` puts into the kernel's arguments how long the firmware, the menu and the loader took.
 - `diagnostics/SurfaceJournal.cpp` writes the tablet's journal for SAM, Bluetooth, touch and the radio check, each of which is a driver of its own.
 - `drivers/usb/SurfaceHost.cpp` handles both USB and the storage mapping of the boot disk.
 - The GPU has two parts. `drivers/gpu/` is the Surface's own driver, and `drivers/gpu/turnip/` is TurnipMetal, ported to it:
@@ -52,7 +52,7 @@ M numbers are kept for the roadmap, milestones, Git history and tags, test recor
     - `sysctl debug.surface_gpu_interrupt` shows the state, and an administrator can write 0 or 1 to compare the two ways. The boot argument `surface-gpuline=0` leaves it out altogether.
     - The code that handles the interrupt is in `SurfaceTurnip.cpp`; its steps follow upstream's `A830Irq.cpp`.
   - `driver.sums` has the sums of the driver bundle's files. The driver has a number of its own (`SURFACE_DRIVER_ID` in `platform/Version.h`), which changes only when the files do, and these sums with it.
-- `diagnostics/turnip_report.py` reads the GPU's journal and the output of `SurfaceTurnip.app`, and `diagnostics/drag_report.py` reads SurfaceDrag's results. `diagnostics/diskspeed.c` measures how fast a disk is, `diagnostics/fill.c` takes all memory, and `diagnostics/gpuhang.m` hangs the GPU on purpose.
+- `diagnostics/turnip_report.py` reads the GPU's journal and the output of `SurfaceTurnip.app`, and `diagnostics/drag_report.py` reads SurfaceDrag's results. `diagnostics/diskspeed.c` measures how fast a disk is, `diagnostics/fill.c` takes all memory, `diagnostics/smallwork.c` and `smallwork_best.c` time small work such as system calls and new threads, `diagnostics/forget.c` checks that every core really forgets an address, and `diagnostics/gpuhang.m` hangs the GPU on purpose.
 - `platform/Aoss.h` sends a message to the always-on processor. `platform/PowerLog.h` reads, and only reads, why the power management chip saw the machine reset; `diagnostics/SurfaceJournal.cpp` puts that into the journal. How the power management chips are read is in `platform/PmicRead.h`, which can read and not write.
 - `drivers/buttons/` has the three buttons on the edge. `Buttons.h` says which bit of which chip each button is, and what counts as one press; `SurfaceButtons.cpp` gives volume up and down to the system. The power button is read already, but only counted and kept from the system, until sleep and wake work: then `powerButtonGiven` becomes `true`.
 - The battery is read from the SAM. `platform/sam/Sam.h` has the protocol, `drivers/battery/Charge.h` the rules, and `platform/sam/SurfaceSAM.cpp` gives the result to the system:

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The parts of the driver, put together on the machine of Machine.h as SurfaceNpu.cpp does it, and images like the firmware's (start.cpp, calls.cpp).
 #pragma once
 #include "Machine.h"

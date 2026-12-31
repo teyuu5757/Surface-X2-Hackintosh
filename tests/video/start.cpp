@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // The video unit of the X2 is given power, its firmware and its memory (drivers/video/VideoPower.h, VideoStart.h) on the machine of Machine.h, which
 // ends the test at the first access that the real one would not survive. Every step may fail, and then nothing is left on. With a file as the
 // argument: the real firmware is taken apart and put in its place as well.

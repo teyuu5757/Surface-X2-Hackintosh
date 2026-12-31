@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // rc31. What the loader found in this machine's tables, from the boot arguments.
 // Each driver of the tablet reads it for itself (until rc30 the SAM's did for all).
 #pragma once

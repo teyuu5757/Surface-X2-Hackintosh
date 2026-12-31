@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Prepare only the Linux inputs for the standalone Surface M2 k27 build."""
 import argparse
 import json

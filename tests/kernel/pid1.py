@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 """Stage only signed arm64e slices and the matching Apple OS trust cache locally."""
 import hashlib
 from pathlib import Path

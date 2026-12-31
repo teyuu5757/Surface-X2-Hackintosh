@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // QEMU virt only, raw -kernel payload. Replay the observed HCR with MMU off.
 // DarwinEnter is linked from the same patched source as the normal EFI loader.
 .text

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: BSD-2-Clause-Patent
 # The same pictures with the system's Metal, r30c's plug-in and this one, compared pixel by pixel.
 source scripts/release/env.sh
 H=$D

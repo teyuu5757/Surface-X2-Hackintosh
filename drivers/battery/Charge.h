@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // What the driver of the SAM (platform/sam/SurfaceSAM.cpp) makes of the battery's readings, apart from the wire and from IOKit:
 // how often to ask, what the system is told and when, and when the machine has to be switched off. Times are milliseconds of uptime.
 #pragma once

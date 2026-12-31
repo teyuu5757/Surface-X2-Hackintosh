@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
 // SurfaceNative: the off-screen test of the native route, stage 1.
 //
 // Opened as an app it runs four parts, each in a process of its own so that
