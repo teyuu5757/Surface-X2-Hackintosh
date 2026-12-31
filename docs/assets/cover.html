@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: BSD-2-Clause-Patent
      The picture at the top of README.md, drawn by this page. docs/assets/cover.webp is a screenshot of it, made smaller.
-     No logo and no picture of anybody else: the plume on the chip is our own drawing. -->
+     Snapdragon, its name and its flame, is a trademark of Qualcomm. It says here which chip this is about, and nothing else. -->
 <meta charset="utf-8"><style>html,body{margin:0;background:#000}canvas{display:block}</style>
 <canvas id="c" width="2400" height="1350"></canvas>
 <script>
@@ -86,15 +86,15 @@ framed(chip, x => {
 });
 put(chip);
 
-// A plume of curved blades out of the corner of the lid: ours, not the mark of the chip's maker.
-const plume = (x, paint) => framed(x, () => { x.save(); box(x, -S + 25, -S + 25, 2 * S - 50, 2 * S - 50, 17); x.clip(); for (let i = 0; i < 8; ++i) {
-  const t = i / 7, a = (-172 + t * 88) * Math.PI / 180, l = 372 + 262 * Math.pow(t, 1.25), px = 424, py = 418, c = Math.cos(a), n = Math.sin(a), at = (u, v) => [px + c * u - n * v, py + n * u + c * v];
-  const tip = at(l, 66), blade = new Path2D(); blade.moveTo(...at(0, -46)); blade.bezierCurveTo(...at(l * .34, -96), ...at(l * .74, -62), ...tip); blade.bezierCurveTo(...at(l * .70, 6), ...at(l * .36, 10), ...at(0, 52)); blade.closePath(); paint(blade, i, t, at, l, tip); } x.restore(); });
-const blades = layer(), hue = (t, l) => { const a = [[104, 236, 255], [58, 150, 255], [122, 98, 255], [255, 92, 176]], q = t * 2.999, i = Math.floor(q), f = q - i; return 'rgb(' + a[i].map((v, k) => Math.min(255, (v + (a[i + 1][k] - v) * f) * l)).join(',') + ')'; };
-plume(blades, (b, i, t, at, l) => { const x = blades, h = 1 - t; x.save(); x.shadowColor = 'rgba(0,0,12,.85)'; x.shadowBlur = 26; x.shadowOffsetX = 8; x.shadowOffsetY = 10; x.fillStyle = hue(h, .5); x.fill(b); x.restore();
-  x.save(); x.clip(b); x.fillStyle = ramp(x, ...at(0, 0), ...at(l, 40), hue(h, .22), hue(h, .72), hue(h, 1.12)); x.fillRect(-S, -S, 2 * S, 2 * S); x.fillStyle = ramp(x, ...at(l * .5, -84), ...at(l * .5, 34), [0, 'rgba(255,255,255,.55)'], [.22, 'rgba(255,255,255,.10)'], [.55, 'rgba(255,255,255,0)'], [1, 'rgba(0,0,30,.55)']); x.fillRect(-S, -S, 2 * S, 2 * S); x.restore();
-  x.strokeStyle = ramp(x, ...at(0, 0), ...at(l, 60), 'rgba(255,255,255,.05)', 'rgba(255,255,255,.95)'); x.lineWidth = 2.4; x.stroke(b); });
-put(blades, { mode: 'lighter', blur: 34, alpha: .45 }); put(blades);
+// The flame of the chip's maker, cut off by the edges of the lid.
+const flame = new Path2D('M886 317C762 322 664 386 627 480C616 455 616 427 627 401C572 440 545 492 547 537C551 592 592 622 642 641C692 659 742 676 771 723C802 772 804 818 780 868C771 820 746 776 700 751C640 721 556 716 513 647C524 742 582 852 698 925L1010 925L1010 616C930 572 862 562 812 526C774 498 752 464 754 420C757 372 797 328 886 317Z');
+const burn = (x, f) => framed(x, () => { x.save(); box(x, -S + 5, -S + 5, 2 * S - 10, 2 * S - 10, 30); x.clip(); x.translate(S - 6, S - 6); x.scale(.86, .86); x.translate(-1000, -920); f(); x.restore(); });
+const fire = layer(); burn(fire, () => { const x = fire; x.fillStyle = ramp(x, 560, 940, 960, 330, [0, '#ff4d9e'], [.24, '#b45cff'], [.5, '#5a6dff'], [.76, '#2fb4ff'], [1, '#a6fbff']); x.fill(flame);
+  x.save(); x.clip(flame); { const g = x.createRadialGradient(850, 640, 10, 850, 640, 330); g.addColorStop(0, 'rgba(255,255,255,.42)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(500, 300, 520, 640); }
+  for (const [dx, dy, w, blur, c] of [[13, 9, 30, 15, 'rgba(8,6,46,.72)'], [-7, -5, 12, 8, 'rgba(255,255,255,.35)']]) { x.save(); x.filter = `blur(${blur}px)`; x.translate(dx * .5, dy * .5); x.strokeStyle = c; x.lineWidth = w; x.stroke(flame); x.restore(); }
+  x.restore(); x.strokeStyle = 'rgba(255,255,255,.9)'; x.lineWidth = 3.4; x.lineJoin = 'round'; x.stroke(flame); });
+const edge = layer(); edge.drawImage(fire.canvas, 0, 0);
+put(edge, { mode: 'lighter', blur: 46, alpha: .5 }); put(fire);
 
 // What chip it is.
 const words = layer(); framed(words, x => { x.textBaseline = 'alphabetic'; x.fillStyle = '#fff'; const say = (t, a, b, size, weight, space) => { x.font = `${weight} ${size}px "Avenir Next", "Helvetica Neue", sans-serif`; x.letterSpacing = space + 'px'; x.fillText(t, a, b); };
