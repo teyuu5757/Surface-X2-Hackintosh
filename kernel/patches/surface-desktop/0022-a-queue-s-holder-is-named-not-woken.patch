@@ -1,0 +1,32 @@
+SPDX-License-Identifier: APSL-2.0
+
+kevent: a thread that is named as the holder of a queue is not woken
+
+The dispatch library of macOS 27 belongs to xnu-13432, the newest published kernel is xnu-12377. When a thread waits for a queue that has another
+queue below it, the library now first says who holds the upper one: an EVFILT_WORKLOOP event for that thread with fflags 0x388, of which 0x200 is
+new. We took it for a NOTE_WL_SYNC_WAKE. If the holder was waiting itself, it was woken before its turn, went on, and left a record in the queue that
+lay on its stack: crashes in _dispatch_lane_serial_drain and threads that wait for ever. Three threads and two queues on a common one were enough,
+within two seconds. locationd is built that way: it crashed once in every start, and again and again once location was switched on.
+
+What Apple's kernel does was asked from outside, with the same requests on a Mac (diagnostics/workloop.m): it accepts the event and wakes nobody, a
+later wait of that thread waits, its priority stays, and no event is kept. For the one case that the library does not use, such an event alone for a
+thread that does not wait, Apple's kernel answers EINVAL and we do not.
+
+--- a/bsd/kern/kern_event.c
++++ b/bsd/kern/kern_event.c
+@@ -4031,6 +4031,15 @@
+ 		kev->flags &= ~EV_ENABLE;
+ 	}
+ 
++	/*
++	 * Surface: macOS 27 tells the kernel who holds a queue before it waits for it (fflags 0x388). Bit 0x200 is of xnu-13432 and has no name in
++	 * the published xnu-12377. Taken for an ordinary NOTE_WL_SYNC_WAKE it wakes that thread, which may be waiting itself, or lets its next wait
++	 * return at once. Apple's kernel wakes nobody and keeps nothing of it.
++	 */
++	if (kev->filter == EVFILT_WORKLOOP && (kev->fflags & (NOTE_WL_SYNC_WAKE | 0x200)) == (NOTE_WL_SYNC_WAKE | 0x200)) {
++		goto out;
++	}
++
+ 	if (kq->kq_state & KQ_WORKLOOP) {
+ 		KDBG_DEBUG(KEV_EVTID(BSD_KEVENT_KQWL_REGISTER),
+ 		    ((struct kqworkloop *)kq)->kqwl_dynamicid,
