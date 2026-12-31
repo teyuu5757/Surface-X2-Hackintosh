@@ -111,6 +111,13 @@ template<class F> static unsigned refused(F spoil)
 }
 int main()
 {
+    // 27.3-0.9.13: what the system is told of a refresh is what a journal's PanelClock has measured, and what the change to that rate looks for.
+    for (unsigned hz : {60u, 120u}) {
+        const double ns = PanelClock::refresh(hz), lines = hz == 120 ? Rate::fastLines : Rate::slowLines;
+        assert(ns && Rate::right(unsigned(1e12 / ns), hz) && ns / lines > 4278.7 && ns / lines < 4278.8);
+    }
+    assert(!PanelClock::refresh(90));
+
     for (unsigned begin : {(1976u << 16) | 80, (1984u << 16) | 80, (1960u << 16) | 48, (16u << 16) | 80}) {
         Panel p(begin);
         Rate r{p};

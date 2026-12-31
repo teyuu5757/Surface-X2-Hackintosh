@@ -231,6 +231,7 @@ public:
     IOReturn swap_begin_gated() override;
     IOReturn swap_wait(IOMobileFramebufferUserClient *, unsigned, unsigned, unsigned) override;
     IOReturn do_power_state_change_gated() override;
+    uint64_t refreshNs(unsigned) const;
     IOReturn get_timing_attributes_gated(IOMFB::RefreshTimingAttributes *, bool) const override;
     IOReturn set_digital_out_mode(unsigned, unsigned) override;
     IOReturn get_dot_pitch(unsigned *pitch) override
@@ -329,8 +330,8 @@ bool SurfaceDisplay::publishMode()
     auto element = [&](uint32_t rateHz) {
         const uint32_t timingData[20] = {
             0, w + 160, w, 32, 80, 48, 0, 1,
-            0, h + 23, h, 6, 14, 3, rateHz << 16, 0,
-            0, (w + 160) * (h + 23) * rateHz, 0, 0
+            0, h + 23, h, 6, 14, 3, uint32_t((1000000000ULL << 16) / refreshNs(rateHz)), 0,
+            0, uint32_t(uint64_t(w + 160) * (h + 23) * 1000000000ULL / refreshNs(rateHz)), 0, 0
         };
         return ioavTimingWithData(timingData, 2, 4);
     };
@@ -456,13 +457,24 @@ IOReturn SurfaceDisplay::set_digital_out_mode(unsigned color, unsigned timing)
     return kIOReturnSuccess;
 }
 
+// 27.3-0.9.12 and 0.9.13. How long a refresh is that is called WANTED Hz. The system times its pictures by the mode's rate (measured, 27.3-0.9.12: not by
+// get_timing_attributes). Only for the panel whose timing has been read and is as measured (PanelRate.h); any other is taken at its word.
+uint64_t SurfaceDisplay::refreshNs(unsigned wanted) const
+{
+#ifdef SURFACE_M7
+    if (rate && rate->both && m7::PanelClock::refresh(wanted)) return m7::PanelClock::refresh(wanted);
+#endif
+    return 1000000000ULL / wanted;
+}
+
 IOReturn SurfaceDisplay::get_timing_attributes_gated(IOMFB::RefreshTimingAttributes *attrs, bool) const
 {
     if (!attrs) return 0;
     auto *values = reinterpret_cast<uint64_t *>(attrs);
+    const uint64_t ns = refreshNs(hz);
     uint64_t period;
-    nanoseconds_to_absolutetime(1000000000ULL / hz, &period);
-    values[0] = values[2] = (1ULL << 32) / hz;
+    nanoseconds_to_absolutetime(ns, &period);
+    values[0] = values[2] = (ns << 32) / 1000000000ULL;
     values[1] = values[3] = period;
     values[4] = values[5] = 0;
     return 1;

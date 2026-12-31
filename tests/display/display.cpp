@@ -95,6 +95,58 @@ static void counterTest() {
     assert(d.timing(b) && d.flip(1) && r.get(0x6014)==d.first+packedRow/2);
     assert(d.restore() && !r.get(0x390a8) && r.get(0x6014)==boot+packedRow/2);
 }
+// 27.3-0.9.16: given back, and then found otherwise than at the first light. Everything that is ever written here comes back, one refresh later, and
+// the look after that accepts it; what nobody here writes is not touched, and still refused.
+static void mendTest(bool shared) {
+    for (unsigned what=0;what<12;what++) {
+        Registers r;
+        SplitDisplay<Registers> d{r};
+        r.get(0x15130)=3;r.get(0x1512c)=0x30000;r.get(0x15000)=r.get(0x15004)=0;
+        for (unsigned i=0;i<2;i++) {
+            for (unsigned j=0;j<=11;j++) r.get(d.selector(i,j))=d.vacant;
+            r.get(d.selector(i,shared ? 4:0))=shared ? 0x4140:(0xc040+i);
+        }
+        assert(!d.mend() && !r.writes);                                 // nothing kept yet
+        assert(d.inspect(0xb0000000,true));
+        d.keep();
+        assert(!d.strange());
+        uint8_t glyph[16*16*4]={255};
+        d.first=0x94020000;
+        assert(d.flip(1) && d.cursor(glyph,1432,1,16,16,true) && d.restore() && !d.strange());
+        assert(d.gave[1]==0x94020000 && (d.gave[3]&15)==1);
+        const unsigned top=shared ? 5:1;
+        switch (what) {
+            case 0: break;
+            case 1: r.get(0x4014)=0x94020000;break;                     // still a picture of ours
+            case 2: r.get(0x6014)=0x94020000;break;
+            case 3: r.get(0x150fc)=0x30001;break;                       // the pointer's pipe
+            case 4: r.get(0x1512c)=0x30003;break;
+            case 5: r.get(d.selector(0,top))=0xc000;break;              // and its layer
+            case 6: r.get(d.selector(1,top))=0xc001;r.get(d.selector(0,top))=0xc000;r.get(0x150fc)=r.get(0x1512c)=0x30003;break;
+            case 7: r.get(0x24014)=0x90000000;break;
+            case 8: r.get(0x4014)=r.get(0x6014)=0x94020000;r.get(0x150fc)=r.get(0x1512c)=0x30001;r.get(d.selector(0,top))=0xc000;break;
+            case 9: r.get(0x4024)=1;break;                              // the picture's row: not ours
+            case 10: r.get(0x4030)=0;break;                             // its format
+            case 11: r.stuck=true;r.get(0x15018)=3;break;               // the panel takes nothing any more
+        }
+        const bool same=d.inspect(0xb0000000,true);
+        assert(same==(what==0 || what==7));                             // a pointer's register alone is nobody's business
+        const unsigned strange=d.strange(),writes=r.writes,flushes=r.flushes;
+        assert(!strange==(what==0 || what>=9));
+        if (what>=9) {
+            assert((d.mend() && !d.inspect(0xb0000000,true)) || what==11);
+            assert(what==11 || (r.get(what==9 ? 0x4024:0x4030)==(what==9)));
+            continue;
+        }
+        if (what!=0 && what!=7) assert(r.writes==writes);
+        assert(d.mend() && r.flushes==flushes+1 && !d.strange());
+        assert(d.inspect(0xb0000000,true) && r.get(0x4014)==0xb0000000 && r.get(0x6014)==0xb0000000);
+        d.first=0x94020000;
+        assert(d.flip(2) && d.cursor(glyph,1432,1,16,16,true) && !d.mend() && d.restore() && !d.strange());
+        r.powered=false;
+        assert(!d.mend());
+    }
+}
 static void crossbarTest(bool shared) {
     Registers r;
     SplitDisplay<Registers> d{r};
@@ -377,6 +429,7 @@ static void colourTest() {
 int main() {
     colourTest();
     stillTest();
+    mendTest(false);mendTest(true);
     crossbarTest(true);crossbarTest(false);
     puts("PASS asynchronous DPU frame edge, cursor overlap, stalled flush and address takeover");
     puts("PASS v12.2 mixer ownership, shared and paired cursor across seam, untouched foreign layer");

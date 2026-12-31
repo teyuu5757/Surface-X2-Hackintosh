@@ -87,6 +87,8 @@ struct DisplayLink {
     unsigned copy=0,low=0,cover=0,clockMask=0,counter=0,checks=0,tries=0;
     unsigned enabled=0,fail=0,slot=0,moves=0,hidden=0,restored=0,lost=0;
     unsigned leaving=0;                     // somebody is giving the hardware back (Broker::unused)
+    // 27.3-0.9.16: what a later look found otherwise, by SplitDisplay::inspect and by strange(); how often mend() cured it; and restore()'s own notes.
+    unsigned found=0,strange=0,mended=0,gave[4]{};
 };
 // rc26. The tick of the panel, and what the journal says of it and of the
 // pointer. Allocated by itself: PresentationLog::Data has no room left.

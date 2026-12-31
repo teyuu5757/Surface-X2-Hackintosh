@@ -14,14 +14,15 @@ static constexpr x1etouch::Axes touchAxes{32767, 32767, 2743, 1829};
 struct Heard { uint64_t us; unsigned slot; bool down; double x, y; };
 struct Driver {
     Gestures gestures{};
+    Rise rise{};
     Touches now{};
     x1etouch::Router router{};
     x1etouch::Out out{};
     struct { unsigned zones, edgeSteps; } stats{};
     Touches::Point begun{};
-    uint64_t begunAt = 0, lastContact = 0, time = 1000000;
+    uint64_t begunAt = 0, lastContact = 0, told = 0, time = 1000000;
     bool touched = false;
-    unsigned late = 0, turn = 0;
+    unsigned late = 0, docks = 0, turn = 0;
     std::vector<Heard> heard;
     std::vector<unsigned> bright;
     bool is[10]{};
@@ -68,6 +69,7 @@ static Driver stroke(Driver::At a, Driver::At b, unsigned ms, bool talks = true,
     }
     d.time = 1000000 + ms * 1000ull;
     d.frame({});
+    if (d.docks) for (unsigned i = 0; i < 60; ++i) d.pass_time(2000);   // the swipe for the Dock goes on by itself
     assert(!d.down() && d.gestures.state == Gestures::Free);
     return d;
 }
@@ -85,7 +87,7 @@ int main()
         const auto d = stroke(t, t, ms, talks);
         assert(whole(d, t, ms));
         // At the edge a tap comes with its lift; a finger that rests is told after a quarter of a second, whether the panel speaks or not.
-        const bool edge = t.x > 1405 && t.y > 96 && t.y < 864;
+        const bool edge = (t.x > 1405 && t.y > 96 && t.y < 864) || t.y > 912;
         assert(d.late == edge);
     }
     {   // A finger that rests at the edge: the system knows it while it is still down, for a long press needs that.
@@ -151,6 +153,59 @@ int main()
     assert(stroke({700,2}, {300,2}, 400, true, 1).heard.empty() && whole(stroke({700,2}, {700,2}, 80, true, 1), {700,2}, 80));
     assert(whole(stroke({1430,480}, {1430,100}, 400, true, 2), {1430,480}, 400));
 
+    // 27.3-0.9.15: from below into the picture. However fast, slow or aslant, and however the picture stands, the system hears of one swipe that it takes.
+    auto turned = [](Driver::At p, unsigned t) {                        // a place of the picture, in points as the panel has it
+        const double w = t & 1 ? 960 : 1440, h = t & 1 ? 1440 : 960;
+        unsigned x = unsigned(p.x / w * 32767), y = unsigned(p.y / h * 32767);
+        Gestures::back(t, x, y);
+        return Driver::At{x * 1440. / 32767, y * 960. / 32767};
+    };
+    for (unsigned t = 0; t < 4; ++t) for (double from : {1., 6., 14., 25.}) for (unsigned ms : {40u, 90u, 160u, 640u, 1500u}) for (double lean : {0., 60.}) {
+        const double h = t & 1 ? 1440 : 960;
+        const auto d = stroke(turned({500, h - from}, t), turned({500 + lean, h - from - 170}, t), ms, true, t);
+        assert(d.docks == 1 && !d.late && d.heard.size() == 10 && d.heard[0].down && !d.heard[9].down);
+        for (unsigned i = 0; i < 10; ++i) {
+            const auto at = turned({500, h - 14 - 6. * (i < 9 ? i : 8)}, t);
+            assert(d.heard[i].x - at.x < 1.5 && at.x - d.heard[i].x < 1.5 && d.heard[i].y - at.y < 1.5 && at.y - d.heard[i].y < 1.5);
+        }
+        const uint64_t took = d.heard[9].us - d.heard[0].us;
+        assert(took >= 63000 && took <= 130000);
+    }
+    assert(stroke({700,920}, {700,600}, 80).docks == 1);                // seen late, but it moves as if it came from below
+    assert(whole(stroke({700,920}, {700,700}, 500), {700,920}, 500));   // the same start, slowly: a scroll
+    assert(whole(stroke({700,905}, {700,600}, 80), {700,905}, 80));     // too high up for one from below
+    assert(whole(stroke({700,950}, {900,945}, 300), {700,950}, 300));   // along the edge, over the Dock
+    assert(whole(stroke({700,940}, {700,958}, 200), {700,940}, 200));   // down and out
+    {   // A finger that rests on the Dock is told while it is down: after a quarter of a second, and higher up at once.
+        Driver d;
+        d.frame({{700,945}});
+        for (unsigned i = 0; i < 124; ++i) d.pass_time(2000);
+        assert(d.heard.empty());
+        for (unsigned i = 0; i < 3; ++i) d.pass_time(2000);
+        assert(d.is[0] && d.heard[0].us == 1000000 && near(d.heard[0].y, 945) && d.late == 1 && !d.docks);
+        Driver e;
+        e.frame({{700,920}});
+        for (unsigned i = 0; i < 14; ++i) e.pass_time(2000);
+        assert(e.is[0] && near(e.heard[0].y, 920));
+    }
+    {   // The finger stays down and moves on: nothing more of it, and the next one is as any other.
+        Driver d;
+        d.frame({{700,955}});
+        for (unsigned i = 1; i < 100; ++i) { d.pass_time(8000); d.frame({{700,955. - i * 5}}); }
+        assert(d.docks == 1 && !d.down() && d.heard.size() == 10);
+        d.frame({}); d.pass_time(2000); d.frame({{300,300}});
+        assert(d.is[0] && d.heard.size() == 11 && near(d.heard[10].x, 300));
+        d.frame({});
+    }
+    {   // Another finger in the middle of the swipe: that one is up first, and the times go on.
+        Driver d;
+        d.frame({{700,955}}); d.pass_time(8000); d.frame({{700,930}}); d.pass_time(8000); d.frame({}); d.pass_time(2000);
+        assert(d.docks == 1 && d.down() && d.rise.left);
+        d.frame({{300,300}});
+        size_t ups = 0; for (auto &h : d.heard) ups += !h.down;
+        assert(ups == 1 && !d.rise.left && d.is[0] + d.is[1] == 1 && near(d.heard.back().x, 300));
+    }
+
     // Whatever fingers do: what goes down comes up, in the order of time, and with the brightness the system hears nothing.
     srand(7);
     for (unsigned run = 0; run < 3000; ++run) {
@@ -167,10 +222,11 @@ int main()
             const size_t heard = d.heard.size(), bright = d.bright.size();
             d.frame(f);
             assert(heard == d.heard.size() || bright == d.bright.size());
-            assert(!f.empty() || !d.down());
+            assert(!f.empty() || !d.down() || d.rise.left);
         }
         d.frame({});
+        for (unsigned i = 0; i < 60; ++i) d.pass_time(2000);
         assert(!d.down());
     }
-    printf("PASS every tap and stroke reaches the system whole, only a slide along the edge is ours\n");
+    printf("PASS every tap and stroke reaches the system whole, a slide along the edge is ours, and one from below brings the Dock\n");
 }

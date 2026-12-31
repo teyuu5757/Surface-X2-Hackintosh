@@ -28,10 +28,11 @@ class Touch(unittest.TestCase):
         ours = text[text.index("    // True: the finger is ours"):text.index("    void event(const uint8_t *p, unsigned len)")]
         moved = text[text.index("        const uint64_t stamp = nowUs(nullptr);\n        if (now.count && !touched)"):]
         moved = moved[:moved.index("\n    }\n")]
+        self.assertIn("                    if (screen) climb(at);\n", text)
         idle, = re.findall(r"if \(screen && (gestures\.due\(at\)\) \{.*\})", text)
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "touch_driver.inc").write_text(
-                ours + "    void moved()\n    {\n" + moved + "\n    }\n    void idle(uint64_t at)\n    {\n        if (" + idle + "\n    }\n")
+                ours + "    void moved()\n    {\n" + moved + "\n    }\n    void idle(uint64_t at)\n    {\n        if (" + idle + "\n        climb(at);\n    }\n")
             self.build("gestures", folder)
 
     def test_pace(self):
@@ -47,6 +48,7 @@ class Touch(unittest.TestCase):
     def test_journal(self):
         rate = "touchrate most=118 quick=900 slow=4000 late=3 repairs=0"
         self.assertEqual(report.decode("Surface M61 " + rate)[1]["most"], 118)
+        self.assertEqual(report.decode("Surface M61 touchedge docks=4 late=9")[1]["docks"], 4)
         kinds = "touchkinds screens=1 pens=1 trackpads=0 digitizers=1 others=3 places=5 unsure=0"
         row = report.decode("Surface M61 " + kinds)[1]
         self.assertEqual((row["pen"], row["marks_palms"]), (True, True))

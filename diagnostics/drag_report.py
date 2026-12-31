@@ -49,7 +49,7 @@ def path(data):
     The path of native_window_drag.m (eaa3489). The height that the Dock and the menu bar leave is not in the file: the
     whole screen's is taken, which makes the window seem faster than it is, never slower.
     """
-    if data.get("motion") != "native-eaa3489-timer-v1" or not data.get("screen_pt"):
+    if data.get("motion") not in ("native-eaa3489-timer-v1", "native-eaa3489-link-v1") or not data.get("screen_pt"):
         return None
     width, height = data["screen_pt"][0]-640-40, data["screen_pt"][1]-480-40
     def at(us):

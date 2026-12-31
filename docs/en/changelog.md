@@ -8,6 +8,33 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.16 (2026-12-31)
+
+A swipe up from the lower edge brings the Dock every time, pictures are made at the panel's true rate, and a display fault that made the fan race is cured. This entry includes 27.3-0.9.12 to 0.9.15.
+
+- **When the Dock hides, a swipe from the lower edge brings it.** The gesture is macOS 27's own, but it is particular: the finger has to come down about 4 to 25 points above the edge, must not be faster than about 1300 points a second at first, and has to be up again within about half a second. A real finger that comes in over the frame is often too fast, too slow, or already too high when it is first seen, so it worked only now and then. The touch driver now only finds out whether a finger comes in over the lower edge, and hands the system a standard swipe for it. Fast, slow, aslant or with the picture turned, it is the same.
+  - Taps in the lowest 5 mm work as before, but the system hears of them when the finger is lifted, or after a quarter of a second.
+  - If the Dock is always visible, a swipe up that begins in the lowest 5 mm becomes that short standard swipe as well, and cannot be used for a long scroll.
+- **The system knows the panel's true rate.** The panel runs at 119.73 Hz and we had always said 120. The system made 0.27 pictures a second too many, so about every 3.7 s one was made for nothing, and the moment of drawing kept drifting against the panel. The place changed in 0.9.12 is one the system does not use; it took effect when 0.9.13 put the true value into the display mode.
+- **The display finds its way back from the slow path.** In one start of 0.9.15 a flip failed after 7 seconds. After that the driver found the display's registers different from the start at every look, and gave up after five. So until the next start the processor copied every picture, WindowServer took 70 % of a core, and the fan turned fast because of it. The driver now keeps what those registers were at first, writes them back when it finds them different, and looks again. If that does not help, it tries again every 10 seconds. The journal says what was different.
+
+**Results**
+
+- [measured] With a finger simulated by the driver, the standard swipe brought the Dock at all 13 places and speeds tried along the edge. Fingers handed to the system as they were gave the same result every time: of the swipes repeated six times, those that work worked six times and those that do not failed six times.
+- [measured] The beat that programs get from the system went from 8.333 ms to 8.352, the same as the panel's. The panel's flips no longer move against it (the drift in 5 s went from about 3 ms to nothing measurable).
+- [measured] Dragging a window twice: 119.5 and 119.7 FPS, 1% low 94.0 and 114.4, and 8.8 ms for the longest frame of the second run, the best so far. The window is moved halfway between two refreshes here (`SURFACE_DRAG_SYNC=link`). With the old 120 Hz timer the same display code gives 118.1 FPS, because the timer and the panel do not have the same beat.
+- [host] Touch: four orientations, five speeds, swipes aslant, and 3000 rounds of random fingers. Display: every register that we write was spoiled in turn, and each one came back. 61 groups of tests pass; one of them could fail wrongly on a busy Mac and has been corrected.
+
+**Corrections**
+
+- From 27.3-0.7.0 to 0.9.13 the window-dragging figures "with nothing else running" were not that. A mistake in our test script started two programs beside it that kept two cores busy. The figures of that time are too low, and the fan ran faster for it. Earlier versions are not affected.
+- 27.3-0.9.11 asked why runs with 110 FPS had become frequent. The test's timer and the system both went by the same 120 Hz, so the window was moved at a good moment for a whole run, or for a whole run just when WindowServer reads where it is. That is the test's doing; no pictures were missing.
+
+**Not known**
+
+- Swipes by a real finger have not been counted yet, and a simulated one stands in for neither the frame nor the shape of a finger. `touchedge docks=` in the journal says how many were recognised.
+- Why that flip failed, and which register was different, is not known. It is the only case in 124 journals, and the cure has been checked only on a Mac with a simulated display.
+
 ## 27.3-0.9.11 (2026-12-31)
 
 The model that reads text for searching photos runs on the NPU now and no longer keeps a core busy for nothing. This entry includes 27.3-0.9.10. The kernel is unchanged.

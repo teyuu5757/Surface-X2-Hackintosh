@@ -215,6 +215,48 @@ template<class IO> struct SplitDisplay {
         sourceSplit=valid && (v12 ? mux.mode==1:((layers[0]&0xffffff)==0x2d && (layers[1]&0xffffff)==0x2d));
         return valid;
     }
+    // 27.3-0.9.16. In one start of 124 a flip failed 7 s after the kernel, the display was given back, and every look at it after that found something
+    // other than at the first light. So the CPU copied all pictures until the next start: WindowServer took 70 % of a processor for it, and the
+    // fan turned. What was different is not known. So the registers that are ever written here are kept as they were at the first light, and written
+    // again when a later look finds them otherwise. Nothing else is touched, and the look that follows decides, as strictly as the first.
+    struct Kept {
+        unsigned boot,fetch,pipes,stage,base[2],selected[2][12],blend[2][2],pointer[2][9];
+    } kept{};
+    void keep() {
+        if (!v12 || kept.boot) return;
+        kept.fetch=fetch;kept.pipes=mux.pipes;kept.stage=mux.stage;
+        for (unsigned i=0;i<2;i++) {
+            kept.base[i]=boot+i*rightBase;
+            for (unsigned j=0;j<12;j++) kept.selected[i][j]=initial[i][j];
+            for (unsigned j=0;j<2;j++) kept.blend[i][j]=savedBlend[i][j];
+            for (unsigned j=0;j<9;j++) kept.pointer[i][j]=original[i][j];
+        }
+        kept.boot=boot;
+    }
+    // Which of them are not as kept, for the journal: 1 and 2 the picture's place, 4 the pipes fetched, 8 the pipes shown, 16 a layer, 32 the pointer's.
+    unsigned strange() {
+        unsigned out=(get(ctl+0xfc)!=kept.fetch)<<2 | (get(ctl+0x12c)!=kept.pipes)<<3;
+        for (unsigned i=0;i<2;i++) {
+            out|=unsigned(get(vig+i*0x2000+20)!=kept.base[i])<<i;
+            for (unsigned j=0;j<12;j++) if (get(selector(i,j))!=kept.selected[i][j]) out|=16;
+            for (unsigned j=0;j<9;j++) if (get(dma+i*0x2000+fields[j])!=kept.pointer[i][j]) out|=32;
+        }
+        return out;
+    }
+    // Only while nobody uses the display (Broker::unused).
+    bool mend() {
+        if (!kept.boot || kept.boot!=boot || active || visible || queued || pending || !io.live()) return false;
+        for (unsigned i=0;i<2;i++) {
+            for (unsigned j=0;j<9;j++) put(dma+i*0x2000+fields[j],kept.pointer[i][j]);
+            const unsigned at=selector(i,kept.stage);
+            put(at-4,kept.blend[i][0]);put(at+4,kept.blend[i][1]);
+            for (unsigned j=0;j<12;j++) if (get(selector(i,j))!=kept.selected[i][j]) put(selector(i,j),kept.selected[i][j]);
+            put(vig+i*0x2000+20,kept.base[i]);
+        }
+        put(ctl+0x12c,kept.pipes);
+        put(ctl+0xfc,kept.fetch);
+        return commit(3|(1u<<17)|(3u<<11)|(3u<<6));
+    }
     // A write posted to CTL is not a completed frame. Require the flush
     // to drain, the independent INTF5 counter to move, and live readback.
     bool commit(unsigned mask) {
@@ -430,7 +472,13 @@ template<class IO> struct SplitDisplay {
     }
     // Even when a latch times out, never free or remap a possible live
     // fetch target. The private EFI allocation lasts for this boot.
+    // For the journal, how it was when it was given back: what the panel had still to take, the picture's place, the pipes fetched, and what was going on.
+    unsigned gave[4]{};
     bool restore() {
+        if (io.live()) {
+            gave[0]=get(flush);gave[1]=get(vig+20);gave[2]=get(ctl+0xfc);
+            gave[3]=active|visible<<4|queued<<8|unsigned(issued)<<12|unsigned(pending!=0)<<13|unsigned(extra!=0)<<14|1u<<31;
+        }
         if (stretched && io.live()) stretch(false);
         stretched=false;
         if (!valid || !io.live()) return false;

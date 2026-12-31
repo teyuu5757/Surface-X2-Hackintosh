@@ -318,13 +318,17 @@ struct Device {
     // changes nothing that a frame uses until ENABLED is set, as its last step.
     __attribute__((noinline)) void attach(Broker &b) {
         auto &d=b.dpu;
-        if (attached || tries>=5 || !d.prepare || b.dark() || Broker::read(d.lost) || Broker::read(b.suspended)) return;
+        if (attached || !d.prepare || b.dark() || Broker::read(d.lost) || Broker::read(b.suspended)) return;
         const unsigned begin=ticks();
-        if (tries && begin-tryAt<1000000) return;
+        // Five times a second apart, then every ten seconds: until 27.3-0.9.15 not at all, and the CPU copied every picture until the next start.
+        if (tries && begin-tryAt<(tries<5 ? 1000000u:10000000u)) return;
         d.prepare(d.board,session);
         ++tries;tryAt=ticks();
         attached=Broker::read(d.enabled);
         if (attached) surface6::milestone("SurfaceAtScanout");
+        if (tries>5 && !attached && tries%30) return;
+        if (relit) journal.line("M7 again n=%u found=%x strange=%x mended=%u flush=%x base=%x fetch=%x state=%x restored=%u\n",relit,d.found,d.strange,d.mended,
+            d.gave[0],d.gave[1],d.gave[2],d.gave[3],Broker::read(d.restored));
         journal.line("M7 attach try=%u route=%u reason=%u same=%u us=%u at=%u unsettled=%u\n",tries,attached,Broker::read(d.fail),
             unsigned(attached && d.base==b.slots),tryAt-begin,surface6::uptimeMs(),light.held*20);
         journal.flush();

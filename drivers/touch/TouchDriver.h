@@ -113,6 +113,7 @@ struct TouchDriver {
     x1etouch::Router router{};
     x1etouch::Out out{};
     Gestures gestures{};
+    Rise rise{};
     TouchStats stats{};
     const PlatformClient *log = nullptr;    // for the journal
     LogPace pace{};
@@ -120,7 +121,9 @@ struct TouchDriver {
     Touches::Point begun{};                 // the first finger since the panel was last untouched, and when it came
     uint64_t begunAt = 0;
     bool touched = false;
-    unsigned late = 0;                      // fingers at the right edge that the system heard of a little later
+    unsigned late = 0;                      // fingers at the right or the lower edge that the system heard of a little later
+    unsigned docks = 0;                     // swipes for the Dock
+    uint64_t told = 0;                      // the time of the last touch that the system has heard of
     SurfaceTouchScreen *screen = nullptr;
     IONotifier *above = nullptr;
     unsigned savedPads[2]{}, pinMask = 0;
@@ -208,6 +211,7 @@ struct TouchDriver {
                      shown());
         log.line("Surface M61 touchrate most=%u quick=%u slow=%u late=%u repairs=%u\n",
                      looks.most, looks.quick, looks.slow, late, hid.stats.reinits);
+        log.line("Surface M61 touchedge docks=%u late=%u\n", docks, late);
         // What the panel's own description has besides fingers. PLACES: of its fingers, those with a bit for "not a palm".
         unsigned kinds[5]{}, places = 0;
         for (unsigned i = 0; i < hid.rinfo.napps && i < HID_RDESC_MAX_APPS; ++i) {
@@ -233,6 +237,7 @@ struct TouchDriver {
     // The panel is gone or says nothing: no finger stays down.
     void release()
     {
+        rise.left = 0;
         x1etouch::cancelAll(router, out);
         hand(nowUs(nullptr));
     }
@@ -249,15 +254,34 @@ struct TouchDriver {
         unsigned pct = 0;
         switch (gestures.take(now.count, now.point[0].x, now.point[0].y, stamp, pct, shown())) {
             case Gestures::System: return false;
-            case Gestures::Late: ++late; pass(&begun, 1, begunAt); return false;
+            case Gestures::Late: ++late; settle(stamp); pass(&begun, 1, begunAt); return false;
             case Gestures::Bright: if (request("SurfaceEdgeLevel", pct)) request("SurfaceEdgeSteps", ++stats.edgeSteps); break;
+            case Gestures::Dock: ++docks; rise.begin(begun.number, gestures.x0, gestures.turns, stamp); climb(stamp); break;
             case Gestures::Kept: break;
         }
         return true;
     }
+    // The next step of the swipe for the Dock, if it is time for one.
+    void climb(uint64_t at)
+    {
+        unsigned count = 0;
+        Touches::Point p{};
+        if (!rise.next(at, count, p.x, p.y)) return;
+        p.number = rise.number;
+        pass(&p, count, at);
+    }
+    // Before the system hears of a real finger again: the one of the swipe is up.
+    void settle(uint64_t at)
+    {
+        if (!rise.left) return;
+        rise.left = 0;
+        pass(nullptr, 0, at);
+    }
     // In the panel's own directions, however the picture stands: the system knows that itself (Gestures::place).
     void pass(const Touches::Point *point, unsigned count, uint64_t stamp)
     {
+        if (stamp < told) stamp = told;     // a finger that is told late, while the swipe for the Dock has not ended
+        told = stamp;
         uint8_t slot[Finger::most * x1etouch::kGoodixFingerBytes];
         for (unsigned i = 0; i < count; ++i) {
             const unsigned x = point[i].x, y = point[i].y;
@@ -286,7 +310,7 @@ struct TouchDriver {
         const uint64_t stamp = nowUs(nullptr);
         if (now.count && !touched) { begun = now.point[0]; begunAt = stamp; }
         touched = now.count != 0;
-        if (!ours(stamp)) pass(now.point, now.count, stamp);
+        if (!ours(stamp)) { settle(stamp); pass(now.point, now.count, stamp); }
     }
     static void deliver(void *ctx, const uint8_t *p, uint32_t n)
     {
@@ -422,7 +446,8 @@ struct TouchDriver {
                     const unsigned pause = looks.next(at, hid.stats.reports);
                     if (us == TouchPace::idle) us = pause;
                     if (looks.healed(at, hid.stats.transfer_errors)) hid.reinits = 0;
-                    if (screen && gestures.due(at)) { ++late; pass(&begun, 1, begunAt); pass(now.point, now.count, at); }
+                    if (screen && gestures.due(at)) { ++late; settle(at); pass(&begun, 1, begunAt); pass(now.point, now.count, at); }
+                    if (screen) climb(at);
                 }
                 if (pace.due(at)) { snapshot(); report(); }
                 waitUs(nullptr, us ? us : 1000);

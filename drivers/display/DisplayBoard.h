@@ -122,7 +122,14 @@ struct ScanBoard {
         d.counter=d.beam.prior&3;
         // Capture independent causes in one boot. A layout mismatch still
         // permits the read-only display-stream checks below.
-        if (!display.inspect(gop,true)) d.checks=display.mismatch;
+        if (!display.inspect(gop,true)) {
+            d.checks=d.found=display.mismatch;
+            if (display.kept.boot) {
+                d.strange=display.strange();
+                if (display.mend() && display.inspect(gop,true)) {d.checks=0;++d.mended;}
+            }
+        }
+        if (display.valid) display.keep();
         d.mux=display.mux;
         if (!held(smmu,0x15000000,0x100000)) return 6;
         unsigned reason=domain.inspect(d,gop,store,size);
@@ -186,7 +193,12 @@ struct ScanBoard {
         d.post=[](void *p,unsigned n) {return static_cast<ScanBoard *>(p)->display.post(n);};
         d.retire=[](void *p,bool wait) {return static_cast<ScanBoard *>(p)->display.retire(wait);};
         d.recover=[](void *p,unsigned slot,uint8_t *dst) {static_cast<ScanBoard *>(p)->recover(slot,dst);};
-        d.restore=[](void *p) {return static_cast<ScanBoard *>(p)->display.restore();};
+        d.restore=[](void *p) {
+            auto &dev=*static_cast<ScanBoard *>(p);
+            const bool done=dev.display.restore();
+            for (unsigned i=0;i<4;i++) dev.owner->dpu.gave[i]=dev.display.gave[i];
+            return done;
+        };
     }
     void close() {
         if (owner) owner->resetDisplay(0);

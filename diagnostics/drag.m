@@ -9,6 +9,10 @@
 #import <IOKit/IOKitLib.h>
 
 static uint64_t usec(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000; }
+// 27.3-0.9.15: open --env SURFACE_DRAG_SYNC=link moves the window halfway between two refreshes, by the system's own call for each of them. The timer goes
+// by 120 Hz exactly, and since 27.3-0.9.13 the system by the panel's 119.73: every 3.7 s the timer meets the moment at which WindowServer looks where the
+// window is, and a few pictures come out the same. That is the test's doing, not the system's.
+static BOOL byLink(void) { const char *how=getenv("SURFACE_DRAG_SYNC"); return how && !strcmp(how,"link"); }
 
 @interface SurfaceDrag : DragBenchController
 @property io_connect_t port;
@@ -66,7 +70,7 @@ static uint64_t usec(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000
         @"screen_pt":@[@(self.targetScreen.frame.size.width),@(self.targetScreen.frame.size.height)],
         @"scale":@(self.targetScreen.backingScaleFactor),
         @"window_pt":@[@(self.window.frame.size.width),@(self.window.frame.size.height)],
-        @"motion":@"native-eaa3489-timer-v1",@"initially_active":@(self.initiallyActive)};
+        @"motion":byLink() ? @"native-eaa3489-link-v1":@"native-eaa3489-timer-v1",@"initially_active":@(self.initiallyActive)};
     NSURL *dir=[[[NSFileManager defaultManager] URLsForDirectory:NSLibraryDirectory
         inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"Logs"];
     NSString *name=[NSString stringWithFormat:@"SurfaceDrag-" SURFACE_VERSION "-%llu.json",(unsigned long long)self.begin];
@@ -123,10 +127,16 @@ static uint64_t usec(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000
     self.ready=YES;
     self.end=self.begin+15000000;
     atomic_store(&_stopping,true);
-    dispatch_source_cancel(self.timer);
+    if (self.timer) dispatch_source_cancel(self.timer);
+    [self.caDisplayLink invalidate];
     self.window.title=@"请按住标题栏往返拖动约 15 秒，然后松手";
     self.label.stringValue=@"往返拖动约 15 秒，松手后自动保存";
     [self.window makeKeyAndOrderFront:nil];
+}
+- (void)onCADisplayLink:(CADisplayLink *)link {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)((link.targetTimestamp-link.timestamp)*NSEC_PER_SEC/2)),dispatch_get_main_queue(),^{
+        if (!self.ready) [super onCADisplayLink:link];
+    });
 }
 - (BOOL)launch {
     io_service_t provider=IOServiceGetMatchingService(kIOMainPortDefault,IOServiceMatching("XnuCpuMetalAccelerator"));
@@ -158,7 +168,7 @@ static uint64_t usec(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000
     }
     [self.backdrop orderFront:nil];
     // 27.3-0.0.2: the window moves as often as the panel shows, 60 or 120 times a second.
-    [self startWithSyncMode:SyncModeTimer hz:(self.targetScreen.maximumFramesPerSecond>=100 ? 120:60) seconds:15 updateLabel:NO];
+    [self startWithSyncMode:(byLink() ? SyncModeCADisplayLink:SyncModeTimer) hz:(self.targetScreen.maximumFramesPerSecond>=100 ? 120:60) seconds:15 updateLabel:NO];
     self.label.stringValue=@"自动移动 15 秒，随后请手动拖动";
     self.window.title=@"Surface · WindowServer " SURFACE_VERSION;
     self.window.styleMask&=~NSWindowStyleMaskResizable;

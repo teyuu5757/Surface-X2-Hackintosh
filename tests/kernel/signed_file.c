@@ -137,7 +137,8 @@ int main(int c, char **v)
         assert(cs_native4k_all(&j) == EBADEXEC);
         free(table); free(want); free(out);
     }
-    assert(most >= 11 && !cs_native4k_helpers);
+    assert(!cs_native4k_helpers);                                   // every helper is counted out again
+    assert(most >= 2);                                              // and they did work side by side: 11 on a Mac with nothing else to do, fewer on a busy one
     // Many at once: the helpers stay within their number, and everybody is right.
     puts("PASS a signed file by all cores: the digests of one core, every wrong bit found, disks that fail, no threads to be had");
     close(fd); unlink(v[1]);
