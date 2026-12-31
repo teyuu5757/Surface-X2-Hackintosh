@@ -11,41 +11,13 @@
 #include "BluetoothDiscovery.h"
 #include "BluetoothSpeed.h"
 #include "BluetoothLine.h"
-#include "BluetoothWake.h"
 #include "../../platform/Platform.h"
 #include "../../platform/Timeline.h"
 #include "../../platform/QuietPace.h"
+#include "../../platform/LineWake.h"
+#include "../../platform/WakeLine.h"
 
 namespace surface6 {
-// What BluetoothWake needs of the kernel: a wait of the driver's thread, and the serial engine's line of the interrupt controller (GIC_SPI 363 in glymur.dtsi,
-// uart14). To switch it is one word of the distributor (GpuDriver.h).
-extern "C" IOReturn armcpu_spi_attach(uint32_t line, bool edge, void (*handler)(void *), void *context, uint32_t *readback, uint64_t *router);
-struct WakeLine {
-    static constexpr unsigned id = 32 + 363, word = 4 * (id / 32), bit = 1u << (id % 32);
-    Window gic{};
-    uint32_t event = 0, code = 0, readback = 0;
-    void arm(unsigned ms) { assert_wait_timeout(reinterpret_cast<event_t>(&event), THREAD_UNINT, ms, NSEC_PER_MSEC); }
-    void cancel() { clear_wait(current_thread(), THREAD_AWAKENED); }
-    bool block() { return thread_block(THREAD_CONTINUE_NULL) == THREAD_TIMED_OUT; }
-    void wake() { thread_wakeup(reinterpret_cast<event_t>(&event)); }
-    void let(bool on)
-    {
-        if (!gic.data) return;
-        gic.set((on ? 0x100 : 0x180) + word, bit);
-        __asm__ volatile("dsb sy" ::: "memory");
-    }
-    // The line is on when this returns true. It is taken once and never given back.
-    bool take(void (*handler)(void *), void *context)
-    {
-        if (!gic.open(0x17000000, 4096, true)) { code = 1; return false; }
-        if (((gic.get(4) & 31) + 1) * 32 <= id) { code = 2; return false; }
-        uint64_t router = 0;
-        code = unsigned(armcpu_spi_attach(id, false, handler, context, &readback, &router));
-        // On, and a level.
-        if (!code && (readback & 6) != 2) { let(false); code = 3; }
-        return !code;
-    }
-};
 template<class Registers>
 struct BluetoothDriver {
     Registers regs{};
@@ -57,7 +29,7 @@ struct BluetoothDriver {
     BluetoothSpeed speed{};
     const Shared *shared = nullptr;
     BluetoothLine<sam::Uart<Registers,true>> line{};
-    BluetoothWake<WakeLine> wake{};
+    LineWake<WakeLine<32 + 363>> wake{};                // uart14 in glymur.dtsi
     static void rang(void *arg) { static_cast<BluetoothDriver *>(arg)->wake.ring(); }
     static void kicked(void *arg) { static_cast<BluetoothDriver *>(arg)->wake.kick(); }
     bool renewing = false;                              // the system has reset the controller, and with it the speed
@@ -181,7 +153,7 @@ struct BluetoothDriver {
             // At the high speed much can follow at once. 27.3-0.9.20: with nothing for 20 ms it is looked at every 5 ms instead of every one, after
             // three seconds every 10, as with nobody listening. A mouse or headphones send something every 7 to 15 ms and are served as before; what
             // comes all day are the calls of devices nearby, five to ten a second. The controller waits meanwhile (RTS), nothing gets lost.
-            // 27.3-0.9.23: all this is only for as long as the interrupt is not relied on (BluetoothWake.h).
+            // 27.3-0.9.23: all this is only for as long as the interrupt is not relied on (LineWake.h).
             const unsigned rest = quiet.rest(uptimeMs(), moved);
             if (!moved) wake.rest(uptimeMs(), open ? rest : 10, open && x1e_bt_tty_tx_pending(), line.held != 0, [&] {
                 const unsigned had = line.held;

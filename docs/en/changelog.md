@@ -8,6 +8,23 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.24 (2026-12-31)
+
+The touch driver is woken as soon as the panel has something, and no longer looks at fixed times.
+
+- **The pin by which the panel says that it has data is an interrupt now.** The driver used to look at that pin from time to time: every 2 ms while a finger was on the panel, every 8 for a while after, and every 16 when it had not been touched for ten seconds. So the first touch was noticed latest. Now the pin wakes the driver when it changes.
+- **The rules are those of Bluetooth:** the interrupt has to come 50 times before it is relied on, the driver still looks every 250 ms after that, and it goes back to fixed times if the interrupt turns out to be unreliable. The code for sleeping and waking has moved from Bluetooth to `platform/LineWake.h` and `platform/WakeLine.h`, and both use it.
+- If the pin keeps saying that there is data, and three reads in a row bring none, the driver goes back to fixed times as well, so that it does not read without end.
+
+**Results**
+
+- [host] With a model of the panel: a touch report waits 5 microseconds instead of 1.05 ms on average and 9.3 ms at most. With nobody touching it there are four looks a second. In both bad cases, an interrupt that never comes and a pin that is never let go, touch works as it did with fixed times. 62 groups of tests pass.
+- [measured] The interrupt is connected, none came without a reason, and everything else works as before.
+
+**Not known**
+
+- **No real finger has been tried yet.** Nobody touched the panel during the trial, so the driver is still checking the interrupt and looks at fixed times as before. It relies on the interrupt after about half a second of touching. In the journal `touchwake phase=2` means that it does, and `missed=` is how many were lost.
+
 ## 27.3-0.9.23 (2026-12-31)
 
 The Bluetooth driver is woken when data comes, and no longer goes to look for it.

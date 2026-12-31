@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// 27.3-0.9.23. The driver's thread sleeps until something comes over the serial line, or the system has something to send.
+// A driver's thread sleeps until something comes, or somebody wants something of it. 27.3-0.9.23 for the serial line of the Bluetooth controller, 27.3-0.9.24
+// for the touch panel.
 //
-// Until then it looked: every millisecond at first, since 27.3-0.9.20 every five or ten once it was quiet, and what came in between waited as long. The
-// serial engine can tell by itself: an interrupt when a word is there, and one for the last word of what came (geni-se.h of Linux, S_RX_FIFO_WATERMARK and
-// S_RX_FIFO_LAST). LineTrust.h decides when that is relied on; until then, and if it turns out not to come, the thread looks as before.
+// Until then these drivers looked, at fixed times, and what came in between waited as long. The hardware can tell by itself: the serial engine has an
+// interrupt when a word is there, and one for the last word of what came (geni-se.h of Linux, S_RX_FIFO_WATERMARK and S_RX_FIFO_LAST); the panel has a pin
+// that is low as long as a report waits. LineTrust.h decides when that is relied on; until then, and if it turns out not to come, the thread looks as before.
 //
 // The interrupt only wakes. It is let through while the thread sleeps and shut off by the first one, so it can never come twice without the thread having
-// run in between, whatever the engine says. For one thread; ring() from the interrupt, kick() from anywhere.
+// run in between, whatever the hardware says. For one thread; ring() from the interrupt, kick() from anywhere.
 //
 // IO: arm(MS), then cancel() or block(), which is true when the time ran out; wake(); let(ON), whether the interrupt may come.
 #pragma once
-#include "../../platform/LineTrust.h"
+#include "LineTrust.h"
 #include <stdint.h>
 
 namespace surface6 {
-template<class IO> struct BluetoothWake {
+template<class IO> struct LineWake {
     static constexpr unsigned nothing = 1000;       // interrupts in a row with nothing there
     IO io{};
     LineTrust trust{};

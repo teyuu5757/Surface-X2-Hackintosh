@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
-"""How often the loops look that cannot be told (platform/QuietPace.h)."""
+"""How often the loops look that cannot be told (platform/QuietPace.h), and the sleep of those that can (platform/LineWake.h)."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,12 +10,18 @@ ROOT = HERE.parents[1]
 
 
 class Quiet(unittest.TestCase):
-    def test_pace(self):
+    def run_host(self, name):
         with tempfile.TemporaryDirectory() as scratch:
-            test = Path(scratch) / "quiet"
+            test = Path(scratch) / name
             subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                            "-fno-sanitize-recover=all", HERE / "quiet.cpp", "-o", test], check=True)
+                            "-fno-sanitize-recover=all", HERE / (name + ".cpp"), "-o", test], check=True)
             subprocess.run([test], check=True, timeout=60)
+
+    def test_pace(self):
+        self.run_host("quiet")
+
+    def test_wake(self):
+        self.run_host("wake")
 
     def test_used(self):
         """Every loop that has been slowed down still takes its rest from the rule."""

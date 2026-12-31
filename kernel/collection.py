@@ -159,7 +159,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")
-        add("platform", "Window.h QuietPace.h LineTrust.h Aoss.h X1EPlatformShared.h SurfacePlatform.cpp SurfaceOff.cpp Watch.h EndNow.h Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PmicRead.h PmicBus.h PowerLog.h Shared.h Tsens.h Evidence.h Timeline.h Version.h version.py")
+        add("platform", "Window.h QuietPace.h LineTrust.h LineWake.h WakeLine.h Aoss.h X1EPlatformShared.h SurfacePlatform.cpp SurfaceOff.cpp Watch.h EndNow.h Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PmicRead.h PmicBus.h PowerLog.h Shared.h Tsens.h Evidence.h Timeline.h Version.h version.py")
         add("platform/acpi", "SamAcpi.h TabletAcpi.h")
         add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h WifiRam.h WifiReserve.h WifiHandoff.h PowerOff.h")
         add("platform/sam", "SurfaceSAM.cpp Sam.h Cover.h Uart.h UartKernel.h")
@@ -186,11 +186,11 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/buttons", "SurfaceButtons.cpp Buttons.h")
         add("drivers/cpu", "SurfaceCPU.cpp Scmi.h CorePick.h CpuScale.h MemoryClock.h MemoryVote.h")
         add("drivers/storage", DISK_FILES + " DiskBoard.h DiskBoot.h")
-        add("drivers/bluetooth", "SurfaceBluetooth.cpp BluetoothIdentity.h Bluetooth.h BluetoothDriver.h BluetoothService.h BluetoothDiscovery.h BluetoothSpeed.h BluetoothLine.h BluetoothWake.h "
+        add("drivers/bluetooth", "SurfaceBluetooth.cpp BluetoothIdentity.h Bluetooth.h BluetoothDriver.h BluetoothService.h BluetoothDiscovery.h BluetoothSpeed.h BluetoothLine.h "
             "X1EBtTty.c X1EBtTty.h X1EBtH4.c X1EBtH4.h")
         add("drivers/display", "SurfacePanel.cpp SurfacePanel.h DisplayStats.h Panel.h PanelDriver.h DisplayMap.h X1EBacklight.h PanelLight.h X1EEdpAux.h PanelColor.h X1EDpuPcc.h")
         add("drivers/sensors", "Sensor.h X1EAdspSurvey.h")
-        add("drivers/touch", "SurfaceTouch.cpp Touch.h Gestures.h TouchPace.h TouchPower.h TouchDriver.h")
+        add("drivers/touch", "SurfaceTouch.cpp Touch.h Gestures.h TouchPace.h TouchPin.h TouchPower.h TouchDriver.h")
         add("drivers/touch/i2c-hid", "include/IOKit/hid/IOHIDPrivateKeys.h geni-i2c.c geni-i2c.h "
             "hid-rdesc.c hid-rdesc.h i2c-hid.c i2c-hid.h touch-native.h")
         add("drivers/wifi", "SurfaceRadio.cpp Radio.h WifiBoot.h WifiRange.h WifiBoard.h WifiSmmu.h WifiPrivate.h WifiMhi.h MhiPort.h "

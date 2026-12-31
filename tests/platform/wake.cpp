@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// drivers/bluetooth/BluetoothWake.h on a clock of its own: a controller that sends when it likes, a system that writes, and an interrupt that comes, never
+// platform/LineWake.h on a clock of its own: a device that sends when it likes, a system that writes, and an interrupt that comes, never
 // comes, is lost now and then, or comes without a reason.
-#include "../../drivers/bluetooth/BluetoothWake.h"
+#include "../../platform/LineWake.h"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -15,7 +15,7 @@ struct Io {
     void arm(unsigned ms); void cancel(); bool block(); void wake(); void let(bool on);
 };
 struct World {
-    BluetoothWake<Io> wake;
+    LineWake<Io> wake;
     Kind kind;
     int every = 50;                                                     // Loses: one of so many
     uint64_t us = 1000000, due = 0;                                     // the clock, and the end of the sleep

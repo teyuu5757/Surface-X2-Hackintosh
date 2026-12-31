@@ -141,6 +141,7 @@ FIELDS = {
     "touchpower": "known before raised",
     "touchrate": "most quick slow late repairs",
     "touchedge": "docks late",
+    "touchwake": "phase rang missed empty rounds code config",
     "touchkinds": "screens pens trackpads digitizers others places unsure",
     "touch": "stage clocks fw cfg scl pads gpio result state failure dlen maxin reports errors nacks",
     "input": "contacts lifts sent refused lost zones turns target applied",

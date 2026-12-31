@@ -38,6 +38,9 @@ class Touch(unittest.TestCase):
     def test_pace(self):
         self.build("pace")
 
+    def test_pin(self):
+        self.build("pin")
+
     def test_repairs(self):
         text = (ROOT / "drivers/touch/TouchDriver.h").read_text()
         self.assertIn("cfg.max_reinit = 3;", text)
@@ -49,6 +52,7 @@ class Touch(unittest.TestCase):
         rate = "touchrate most=118 quick=900 slow=4000 late=3 repairs=0"
         self.assertEqual(report.decode("Surface M61 " + rate)[1]["most"], 118)
         self.assertEqual(report.decode("Surface M61 touchedge docks=4 late=9")[1]["docks"], 4)
+        self.assertEqual(report.decode("Surface M61 touchwake phase=2 rang=90 missed=0 empty=0 rounds=88 code=0 config=a002")[1]["rang"], 90)
         kinds = "touchkinds screens=1 pens=1 trackpads=0 digitizers=1 others=3 places=5 unsure=0"
         row = report.decode("Surface M61 " + kinds)[1]
         self.assertEqual((row["pen"], row["marks_palms"]), (True, True))

@@ -9,6 +9,9 @@
 #include "TouchPower.h"
 #include "Gestures.h"
 #include "TouchPace.h"
+#include "TouchPin.h"
+#include "../../platform/LineWake.h"
+#include "../../platform/WakeLine.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/hid/IOHIDDeviceKeys.h>
@@ -118,6 +121,9 @@ struct TouchDriver {
     const PlatformClient *log = nullptr;    // for the journal
     LogPace pace{};
     TouchPace looks{};
+    TouchPin pin{};
+    LineWake<WakeLine<32 + 208>> wake{};    // of all pins together (tlmm in glymur.dtsi); only the panel's is switched on here
+    static void rang(void *arg) { static_cast<TouchDriver *>(arg)->wake.ring(); }
     Touches::Point begun{};                 // the first finger since the panel was last untouched, and when it came
     uint64_t begunAt = 0;
     bool touched = false;
@@ -147,7 +153,7 @@ struct TouchDriver {
     }
     static uint32_t read(void *ctx, uint32_t off) { return static_cast<TouchDriver *>(ctx)->se.get(off); }
     static void write(void *ctx, uint32_t off, uint32_t v) { static_cast<TouchDriver *>(ctx)->se.set(off, v); }
-    static int attention(void *ctx) { return !(static_cast<TouchDriver *>(ctx)->pads.get(11 * 4096 + 4) & 1); }
+    static int attention(void *ctx) { return !(static_cast<TouchDriver *>(ctx)->pads.get(TouchPin::level) & 1); }
 
     void snapshot()
     {
@@ -211,6 +217,8 @@ struct TouchDriver {
                      shown());
         log.line("Surface M61 touchrate most=%u quick=%u slow=%u late=%u repairs=%u\n",
                      looks.most, looks.quick, looks.slow, late, hid.stats.reinits);
+        log.line("Surface M61 touchwake phase=%u rang=%u missed=%u empty=%u rounds=%u code=%x config=%x\n",
+                     wake.trust.phase, wake.rang, wake.trust.missed, wake.empty, wake.rounds, wake.io.code, wake.io.readback);
         log.line("Surface M61 touchedge docks=%u late=%u\n", docks, late);
         // What the panel's own description has besides fingers. PLACES: of its fingers, those with a bit for "not a palm".
         unsigned kinds[5]{}, places = 0;
@@ -386,6 +394,7 @@ struct TouchDriver {
     }
     void close()
     {
+        if (pin.on) { wake.end(); pin.end(pads); }
         if (screen) release();
         if (bus.started) geni_i2c_stop(&bus);
         if (configured && !(se.get(GENI_STATUS) & (GENI_M_ACTIVE | GENI_S_ACTIVE))) {
@@ -432,25 +441,36 @@ struct TouchDriver {
     {
         if (open(powerMatched)) {
             for (;;) {
+                const uint32_t had = hid.stats.reports;
                 uint32_t us = i2c_hid_step(&hid);
                 if (hid.state == I2C_HID_S_READY) {
                     if (!publish(service)) break;
                     us = 8000;
+                    if (!wake.trust.phase && pin.begin(pads)) {
+                        if (wake.io.take(rang, this)) wake.begin(uptimeMs());
+                        else pin.end(pads);
+                    }
                 }
                 if (us == I2C_HID_NO_WAKE) break;
                 if (pressed && screen && (hid.state != I2C_HID_S_RUNNING || nowUs(nullptr) - lastContact > 10000000)) {
                     release(); ++stats.lost;
                 }
                 const uint64_t at = nowUs(nullptr);
+                bool looked = false;
                 if (hid.state == I2C_HID_S_RUNNING) {
                     const unsigned pause = looks.next(at, hid.stats.reports);
-                    if (us == TouchPace::idle) us = pause;
+                    if (us == TouchPace::idle) { us = pause; looked = true; }
                     if (looks.healed(at, hid.stats.transfer_errors)) hid.reinits = 0;
                     if (screen && gestures.due(at)) { ++late; settle(at); pass(&begun, 1, begunAt); pass(now.point, now.count, at); }
                     if (screen) climb(at);
                 }
                 if (pace.due(at)) { snapshot(); report(); }
-                waitUs(nullptr, us ? us : 1000);
+                // 27.3-0.9.24: a pause between two looks ends when the panel has a report. Not longer than before while the driver itself waits for a moment:
+                // whether a finger at the edge rests, and the steps of the swipe for the Dock.
+                if (looked && pin.on) {
+                    const bool soon = gestures.state == Gestures::Watched || gestures.state == Gestures::Low || rise.left;
+                    wake.rest(uptimeMs(), (us + 999) / 1000, soon, pin.stuck(pads, hid.stats.reports != had), [&] { return pin.waits(pads); });
+                } else waitUs(nullptr, us ? us : 1000);
             }
             if (hid.state == I2C_HID_S_FAILED) stats.stage = 10;
         }

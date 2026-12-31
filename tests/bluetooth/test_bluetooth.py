@@ -25,9 +25,6 @@ class Bluetooth(unittest.TestCase):
     def test_line(self):
         self.build("line")
 
-    def test_wake(self):
-        self.build("wake")
-
     def test_journal(self):
         wake = "btwake phase=2 rang=120 missed=0 empty=3 rounds=118 code=0 config=a002"
         self.assertEqual(report.decode("Surface M61 " + wake)[1]["rang"], 120)
