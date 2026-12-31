@@ -670,6 +670,129 @@ template<class IO, class Pool> struct Trial {
         showing=Tried;
         screen=nullptr;
     }
+    // 27.3-0.8.2. The GPU does not go on: a program's work never ends, or its power processor has given up. Until now that was the end of it, and of
+    // the desktop. The order is that of upstream's for its tablet (A830Recovery::recoverLocked and A830Gmu::forceOff of onepluspad-2pro-macos),
+    // whose GMU and registers are of the same generation, and of Linux's (a8xx_recover, a6xx_gmu_force_off): nothing goes on the rings; the CP and
+    // the bus are halted; the GMU is reset; the graphics part loses its power, and with it all that the GPU was at; then both start as the first
+    // time, by the same code. The part of the chip around them, with the SMMU, stays on, so the programs' memory stays where they have it.
+    // Linux takes the power of that part too, which would need the SMMU set up anew.
+    struct Revival {
+        enum : unsigned { Power=8 };        // WHY, beside those of turnip::Hang: the GMU, or the SMMU, has reported a fault
+        enum : unsigned { Halted=1, Reset, Dark, Awake, Micro, Command, Done };
+        unsigned why=0, step=0, us=0, powered=0;
+        unsigned busy=0, read=0, written=0, fault=0, irq=0;                             // what the GPU was at
+        unsigned late=0, votes=0, rail=0, asleep=0, awake=0, reset=0;                   // LATE: of the bus's four answers, those that did not come
+        turnip::Given given{};
+        turnip::Report report{};
+    } revival{};
+    unsigned revivals=0, recent=0, recentAt=0;
+    static constexpr unsigned mostRecent=8;     // in a minute. A program is shut out after three
+    // The registers of the graphics rail's switch (gxclkctl at 0x3d64000 in glymur.dtsi, GDSC at 0x4024 of it as in Linux's gxclkctl-kaanapali.c),
+    // and of the GPU's own power sequencer (RSCC at 0x3d50000).
+    enum : unsigned { GxSwitch=0x68024/4, GxState=0x68028/4, Rscc=0x50000/4, RsccStatus=Rscc+4, RsccBusy=Rscc+0x101, RsccVote=Rscc+0x34a, RsccVotes=10, RsccStride=0xa8 };
+    bool turnipRevive(unsigned why) {
+        const unsigned begin=io.ticks();
+        if (!revivals || begin-recentAt>=60000000) {recent=0;recentAt=begin;}
+        ++revivals;
+        auto &r=revival;
+        r={};
+        r.why=why;
+        // Once the graphics part is off, a look at its registers ends the machine.
+        const bool on=!(io.rd(0x1f7e8)&3);
+        r.powered=on;
+        if (on) {
+            r.busy=io.rd(0x12);r.read=io.rd(0x806);r.written=io.rd(0x807);r.fault=io.rd(0x8b5);r.irq=io.rd(0x6a);
+        }
+        turnip::halt(on);
+        const bool ok=++recent<=mostRecent && turnipDark(on) && turnipAgain();
+        r.us=io.ticks()-begin;
+        if (ok) r.step=Revival::Done;
+        durable=io.recordRevival(*this) && durable;
+        return ok;
+    }
+    bool turnipDark(bool on) {
+        auto &r=revival;
+        r.step=Revival::Halted;
+        const auto late=[&](unsigned word,unsigned bits,unsigned bit) {
+            unsigned got=0;
+            if (!pollStop(word,bits,bits,got)) r.late|=1u<<bit;
+        };
+        if (on) {
+            io.wr(0x815,3);
+            late(0x815,3,0);
+            io.wr(0xa,1);
+            late(0xb,1,1);
+        }
+        io.wr(0x3c45,1); late(0x3c46,1,2);
+        io.wr(0x3c45,2); late(0x3c46,2,3);
+        // The GMU: no interrupt, no hold on its power, and its votes for the rails have gone out. Then it is reset.
+        io.wr(0x1f993,~0u); io.wr(0x23b06,~0u);
+        io.wr(0x1f991,~0u); io.wr(0x23b04,~0u);
+        io.wr(0x1f7ed,1); io.wr(0x1f7e4,0);
+        for (unsigned i=0;i<RsccVotes;i++) {
+            unsigned got=0;
+            if (!pollStop(RsccVote+i*RsccStride,1,1,got)) r.votes|=1u<<i;
+        }
+        io.wr(0x23b14,7); io.wr(0x23b10,0);
+        io.wr(0x1f800,1);
+        if (!pollStop(0x1f800,1,1,r.reset)) return false;
+        ready=oob=false;                    // it answers no message any more
+        r.step=Revival::Reset;
+        // The GMU switches the graphics rail; only now that it cannot, this does.
+        if ((io.rd(0x1f7e8)&1)==0) {
+            io.wr(GxSwitch,io.rd(GxSwitch)|1);
+            (void)pollStop(GxState,1u<<15,1u<<15,r.rail);
+        }
+        io.wr(0x23b07,1);
+        const bool slept=pollStop(RsccStatus,1u<<16,1u<<16,r.asleep);
+        io.wr(0x23b07,0);
+        io.wr(0x3c45,0);
+        // As long as it is on, the GPU may still write where it wrote last.
+        if (!(io.rd(0x1f7e8)&1)) return false;
+        engine=false; cpStopped=true;
+        r.step=Revival::Dark;
+        if (slept) {
+            unsigned still=0;
+            io.wr(0x23b07,2);
+            const bool woke=pollStop(0x23b08,2,2,r.awake) && pollStop(RsccBusy,~0u,0,still);
+            io.wr(0x23b07,0);
+            if (!woke) return false;
+        }
+        r.step=Revival::Awake;
+        return true;
+    }
+    // From here on as in the first start: startMicro() finds the GMU as it was then, and turnip::revive() the GPU.
+    bool turnipAgain() {
+        auto &r=revival;
+        restoreWords();
+        io.wr(0x1f993,prevMasks[0]); io.wr(0x23b06,prevMasks[1]);
+        // What it had reported until it was reset, and that the GPU is off (KGSL's gen8_gmu_register_config, as upstream has it).
+        io.wr(0x1f991,~0u); io.wr(0x23b04,~0u);
+        io.wr(0x1f7e9,15);
+        for (unsigned bank=Gfx;bank<=Micro;bank++) {
+            (void)domain.capture(bank,mem,faults[bank]);
+            if (faults[bank].raw) domain.forget(bank,faults[bank]);
+        }
+        mmuFault=gmuFault=global=ao=0;
+        drain={};
+        configured=armed=false;
+        slumber=halted=controlRestored=true;
+        q={};
+        q.init(mem.at(hfi));
+        io.clean(mem.at(hfi),4*page);
+        acks=0; acdAcks=0;
+        if (acd==AcdOn) acd=AcdWanted;
+        stage=Firmware;
+        if (!startMicro()) return false;
+        r.step=Revival::Micro;
+        io.turnipAnew();
+        if (!mark(Engine)) return false;
+        // The job is at fault if it keeps the shader cores busy, or has the CP report an error: A830FaultBlamesClient of upstream. A CP that just
+        // stands still can be the driver's fault, and the core blames a job that this happens to twice.
+        const bool blame=r.why!=turnip::RingFailed && r.why!=Revival::Power && ((r.busy&1u<<22) || r.fault);
+        r.step=Revival::Command;
+        return !turnip::revive(blame,r.report,r.given);
+    }
     // The service thread stands in for the interrupts this driver does not take, and looks after the one it does (LineTrial.h). A page fault
     // of a program's is the core's to deal with; one of the GMU's, or the GMU's own alarm, ends the service.
     bool turnipServe() {
@@ -677,7 +800,12 @@ template<class IO, class Pool> struct Trial {
         serving=true;
         for (;;otherRounds++) {
             if (io.leaving()) {otherEnd=1;break;}
-            if (!turnip::round()) {otherEnd=2;break;}
+            if (!turnip::round()) {
+                if (turnipRevive(turnip::hang())) continue;
+                turnip::stop();
+                otherEnd=2;
+                break;
+            }
             io.turnipHeard();
             if (domain.capture(Gfx,mem,faults[Gfx])) {
                 if (++otherFaults<=8) durable=io.trap(stage,Gfx,faults[Gfx]) && durable;
@@ -689,7 +817,12 @@ template<class IO, class Pool> struct Trial {
                 mmuFault|=faults[Micro].error();
                 durable=io.trap(stage,Micro,faults[Micro]) && durable;
             }
-            if (mmuFault || global || !healthy()) {otherEnd=3;break;}
+            if (mmuFault || global || !healthy()) {
+                if (turnipRevive(Revival::Power)) continue;
+                turnip::stop();
+                otherEnd=3;
+                break;
+            }
             turnipShow();
             io.turnipTune(*this);
             // What the core says of itself: every ten seconds in the first minute, every minute after.
@@ -791,11 +924,11 @@ template<class IO, class Pool> struct Trial {
     bool finishRing() {
         if (!engine) return true;
         cpStopped=false;
+        if (io.rd(0x1f7e8)&3) return drain.error(SqeHalt);
         (void)snapshot(StopCp);
         rptr=io.rd(0x806); gpuFault=io.rd(0x8b5); status=io.rd(0x6a);
         drain.first=drain.last=cp.sqe;
         drain.path=2;
-        if (io.rd(0x1f7e8)&3) return drain.error(SqeHalt);
         io.wr(0x815,3);
         drain.first=io.rd(0x815);
         drain.last=drain.first;
@@ -931,7 +1064,7 @@ template<class IO, class Pool> struct Trial {
         io.wr(word,value);
         if (io.rd(word)!=value) drain.mismatch|=1u<<bit;
     }
-    void restoreControls() {
+    void restoreWords() {
         restoreWord(0x1f986,0,0);
         restoreWord(0x1f984,0,1);
         restoreWord(0x1f985,0,2);
@@ -946,6 +1079,9 @@ template<class IO, class Pool> struct Trial {
         }
         restoreWord(0x1f7ec,fal[1],13);
         restoreWord(0x1f7ed,fal[0],14);
+    }
+    void restoreControls() {
+        restoreWords();
         // Restore interrupt masks last, only if the device is quiet.
         if (faultFree() && slumber && !drain.mismatch) {
             restoreWord(0x1f993,prevMasks[0],15);

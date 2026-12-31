@@ -8,6 +8,25 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.8.2 (2026-12-31, not on the Surface yet)
+
+When a program hangs the GPU, only that program's work is given up, and the desktop and all other programs go on. Until now the whole desktop stood still, and only a restart helped.
+
+- **What counts as a hang**: the desktop or another program wants the GPU, and the job that runs does not make room for five seconds; or the GPU has work and has not moved for five seconds. As long as nobody else is waiting, a job may compute for as long as it likes. The limit was 30 seconds, because a hung GPU could not be saved; now it is upstream's five again.
+- **How it comes back**: the GPU and its bus are halted, its power processor is reset, the graphics part loses its power, and then both start with the same steps as when the machine starts. The part with the address tables stays on, so the programs' data stays where it is.
+- **Who pays for it**: the job that hung and those behind it in the same queue are skipped, and the program is told. The jobs of all others run again from their beginning. A program that hangs the GPU three times within a minute gets no more of it.
+- If the power processor itself fails, the same steps are taken.
+- At most eight recoveries in a minute. If one fails it is as before: the desktop stands still, and the machine has to be restarted.
+- New: `diagnostics/gpuhang.m` gives the GPU a job that never ends, for tests.
+
+The order of the steps follows `A830Recovery` and `A830Gmu` of upstream's driver for its tablet (the same generation of GPU), compared with `a8xx_recover` of Linux. Who is skipped and who runs again was upstream's code all along and is used as it is.
+
+**Results**
+
+- [host] On a model of the hardware the eight ways in which it may answer are dealt with as intended: a bus that does not answer, power that does not go off, a processor that is not reset or does not come up again, and so on. No register without power is touched, which would restart the whole machine. All 14 faults put in on purpose were found.
+- [host] On a model of the command processor: the job at fault is skipped, all others run to their end, the interrupt works as before, the program is refused after its third hang, and every wait ends if the GPU does not come back.
+- [measured] Nothing yet.
+
 ## 27.3-0.8.1 (2026-12-31, not on the Surface yet)
 
 When memory runs out, the system now swaps a part of it to the disk as a Mac does, and no longer stands still.

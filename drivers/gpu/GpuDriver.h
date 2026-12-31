@@ -198,8 +198,14 @@ struct Device {
     surface6::Window gic;
     LineTrial line{};
     unsigned lineCode=0, lineRead=0;
-    bool lineServed=false;
+    bool lineServed=false, lineTaken=false;
+    // The kernel takes a line once and keeps it, with the core's one handler: after a recovery (GpuTrial.h, turnipRevive) it is only let through again.
     bool lineOn(void (*handler)(void *),void *context) {
+        if (lineTaken) {
+            gic.set(0x100+lineWord,lineBit);
+            __asm__ volatile("dsb sy" ::: "memory");
+            return (gic.get(0x100+lineWord)&lineBit)!=0;
+        }
         if (!gic.open(distributor,page,true)) {lineCode=1;return false;}
         const unsigned lines=((gic.get(4)&31)+1)*32;
         if (lines<=lineId) {lineCode=2;return false;}
@@ -209,7 +215,7 @@ struct Device {
         // none of their business (Arm IHI 0069, GICD_IGROUPR); a line of the secure world's would not read as on either. 27.3-0.4.0 asked for the group
         // as well, which only a virtual machine shows, and gave the line up (measured: a002).
         if (!lineCode && (lineRead&6)!=2) {lineOff();lineCode=3;}
-        return !lineCode;
+        return lineTaken=!lineCode;
     }
     // From any context.
     void lineOff() {
@@ -411,6 +417,16 @@ struct Device {
         if (!lost && line.note.rest()) saveLine(Rested);
         if (tuned && !lost && !tuneFailed && governor.level!=Governor::safe && !t.otherVote(Governor::safe)) governor.level=Governor::safe;
     }
+    // After a recovery the GPU runs at the row that every start begins with (Votes::start). One that was still being tried is not used again: it may
+    // be what the GPU stood still for.
+    void turnipAnew() {
+        if (guarded && ladder.trying && governor.level==ladder.trying) {
+            ladder.lock(governor.level);save(ladder,Hung);
+            seated=false;                   // turnipTune() opens the row below
+        }
+        governor.level=Governor::safe;tuneFailed=0;
+        if (broker && broker->trace.data) broker->trace.data->stats.v[Stats::Level]=governor.level;
+    }
     // rc29: the display may start after the GPU.
     CursorLayer *cursor() {
         if (!layer && broker) layer=__atomic_load_n(&broker->layer,__ATOMIC_ACQUIRE);
@@ -512,11 +528,14 @@ struct Device {
         if (step==turnip::Idle) journal.show(r.status ? "Surface GPU: failed in step %u, %x\n":"Surface GPU: started\n",r.step,r.status);
         else if (step==turnip::Checks) journal.show("Surface GPU: %u %s %u\n",step,names[step],unsigned(value));
         else if (step!=turnip::Running && step<sizeof(names)/sizeof(names[0])) journal.show("Surface GPU: %u %s\n",step,names[step]);
+        // The end of a recovery that failed can find the graphics part without power, and then a look at it would end the machine.
+        const bool on=!(rd(0x1f7e8)&3);
+        const auto seen=[&](unsigned word) {return on ? rd(word):~0u;};
         journal.line("M7 turnip step=%u value=%llx at=%u route=%u now=%u status=%x detail=%x read=%x tables=%u streams=%u bits=%u mismatch=%x "
             "ttbr0=%llx list=%u pairs=%u triplets=%u clock=%llx phase=%u mode=%x rptr=%u wptr=%u busy=%x fault=%x early=%u late=%u unset=%u first=%x got=%x sync=%x\n",
             step,static_cast<unsigned long long>(value),surface6::uptimeMs(),t.route,r.step,r.status,r.detail,r.value,r.tablesStep,
             r.streams,r.outputBits,r.mismatch,static_cast<unsigned long long>(r.ttbr0),r.listBytes,r.pairs,r.triplets,
-            static_cast<unsigned long long>(r.gpuClock),t.phase,rd(0xf400),rd(0x806),rd(0x807),rd(0x12),rd(0x8b5),
+            static_cast<unsigned long long>(r.gpuClock),t.phase,seen(0xf400),seen(0x806),seen(0x807),seen(0x12),seen(0x8b5),
             t.unset[0],t.unset[1],t.unset[2],t.unsetAt,t.unsetRead,unsigned(journal.hardError));
         // 27.3-0.0.18: what the checks found (turnip/RingChecks.h), each before the next one begins; and at the end what they led to.
         for (;checksSaid<r.checked;checksSaid++) {
@@ -584,6 +603,16 @@ struct Device {
                 at=end<n && text[end]=='\n' ? end+1:end;
             }
         }
+        journal.flush();
+        return journal.kept();
+    }
+    template<class T> bool recordRevival(const T &t) {
+        const auto &r=t.revival;
+        const auto &c=r.report;
+        turnipHeard();
+        journal.line("M7 revive n=%u why=%u step=%u us=%u at=%u powered=%u busy=%x rptr=%u wptr=%u fault=%x irq=%x late=%x votes=%x reset=%x rail=%x asleep=%x awake=%x "
+            "sub=%u skipped=%u again=%u core=%u status=%x detail=%x read=%x\n",t.revivals,r.why,r.step,r.us,surface6::uptimeMs(),r.powered,r.busy,r.read,r.written,
+            r.fault,r.irq,r.late,r.votes,r.reset,r.rail,r.asleep,r.awake,t.sub,r.given.skipped,r.given.again,c.step,c.status,c.detail,c.value);
         journal.flush();
         return journal.kept();
     }

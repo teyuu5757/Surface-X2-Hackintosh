@@ -105,8 +105,22 @@ struct Report {
 // Once. 0, or the IOReturn of the step in report.step.
 uint32_t start(const Setup &,Report &);
 // From the service thread, about every millisecond while there is work and more rarely without, or if the interrupt is relied on. Stands in for
-// it: jobs that ended, a switch of rings that is done. false: the rings failed, and the device is lost.
+// it: jobs that ended, a switch of rings that is done. false: the GPU does not go on (hang), and either halt() and revive() follow, or stop().
 bool round();
+// 27.3-0.8.2. Why round() was false: a register did not take a write of the driver's; a switch of rings has taken five seconds, for a program's work
+// does not make room; the command processor stood still for as long with nothing busy behind it.
+enum Hang : uint32_t {NoHang,RingFailed,Overdue,StoodStill};
+Hang hang();
+// A recovery, in the order of upstream's (adreno830/A830Recovery.cpp of onepluspad-2pro-macos): halt(); the Surface's driver takes the power of all
+// of the GPU but its SMMU, brings the GMU and the GPU up as in the start, and revive() starts the command processor. The programs keep their
+// memory and their queues: between the two their jobs wait, and changes of the page tables go on.
+//
+// Behind halt() no register of the GPU's is touched and its interrupt is off. POWERED: they can still be touched.
+void halt(bool powered);
+// BLAME: the job that the GPU stood in can be at fault, so it is skipped, and with it the rest of its queue; its program is told so. All others run
+// again from their beginning. 0, or as start(): then only stop() is left. After three hangs within a minute a program gets no more of the GPU.
+struct Given {uint32_t skipped,again;};
+uint32_t revive(bool blame,Report &,Given &);
 // The interrupt that the GPU raises at the end of each job and of each switch of rings. The Surface's driver never took it: it looks every
 // millisecond while there is work and every 4 without, and a program that waits looks every millisecond. With four rings a job that waits for
 // another program's, as WindowServer's do for what a program has drawn, only starts when that look has come.

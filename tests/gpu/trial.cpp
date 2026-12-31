@@ -148,7 +148,7 @@ enum Fault {Good,
             RouteLost,SyncLost,ReleaseLost,ClockUndoLost,DrainLogLost,
             GxTimeout,GxReadFault,GxReqHeld,GxAckHeld,GxClearFault,GxBusy,CxNoLatch,CxTaken,Reacquired,LatePartial,PostFault,Last};
 enum ClockMode {Echo,SurfaceR1,NoCOn,ExistingPll,SurfaceR2,SurfaceR4,AlreadyNormal,SlowStop,Ifpc,AckAfterDrop,RearmAck,Primed,IdleHigh,Modes};
-namespace turnip {static void ended();}
+namespace turnip {static void ended();static unsigned halts;}
 struct Pool {
     static constexpr uint64_t base=0x910000000ull;
     Words data;
@@ -242,6 +242,57 @@ struct Bus {
         if (mode==SurfaceR4) regs[0x12]=1; // measured CX master activity on r5
         if (f==WrongMmu) mm[0x20]^=0x10000;
         for (unsigned i=0;i<4;i++) regs[0x3c03+i]=0x12300+i;
+        regs[0x1a009]=0x8000;
+    }
+    // The recovery (GpuTrial.h, turnipRevive). REVIVE: 1 all goes well, 2 the bus does not answer, 3 the GMU does not stay in its reset, 4 the
+    // graphics part keeps its power, 5 the power sequencer does not go to sleep, 6 it does not wake, 7 the GMU does not come up again, 8 the
+    // graphics part had no power when the GMU failed.
+    unsigned revive=0, revivals=0, anew=0;
+    bool dark=false, down=false;
+    std::vector<unsigned> order;                        // the writes of the way down, a word and its value
+    // What only answers while the graphics part has its power: all but the bus, the power sequencer, its switch, the GMU and the chip's fuses.
+    static bool graphics(unsigned dw) {return dw<0x14000 && !(dw>=0x3c00 && dw<=0x3c46);}
+    template<class T> bool recordRevival(const T &t) {
+        ++revivals;down=false;
+        assert(t.revivals==revivals && t.revival.why);
+        return true;
+    }
+    void turnipAnew() {++anew;assert(requests==5 && turnip::halts==1);}
+    bool recovers(unsigned dw,unsigned v) {
+        if (!turnip::halts || down) return false;
+        order.push_back(dw);order.push_back(v);
+        if (dw==0x815) {assert(v==3);regs[dw]=3;}
+        else if (dw==0xa && revive!=2) regs[0xb]=v;
+        else if (dw==0x3c45) {
+            if (revive!=2) regs[0x3c46]=v;
+            if (!v && revive==5) down=true;                 // not asleep, so it is not woken either
+        }
+        else if (dw==0x1f800) {
+            assert(v==1);
+            if (revive!=3) {regs[dw]=1;regs[0x1f992]|=1u<<31;regs[0x23b05]|=8;}     // it is cut short, and says so once more
+        }
+        else if (dw==0x1a009) {
+            assert(regs[0x1f800]==1 && v==0x8001);          // the switch's other bits stay
+            if (revive!=4) powerless();
+        } else if (dw==0x23b07) {
+            assert(v<3 && regs[0x1f800]==1);
+            if (v==1) {regs[0x23b08]=0;regs[0x14004]=revive==5 ? 0:1u<<16;}
+            if (v==2) {assert(dark && regs[0x14004]);if (revive!=6) regs[0x23b08]=2;}
+            // From here on it is a start like the first.
+            if (!v && regs[0x23b08]) down=true;
+        } else if (dw==0x1f991) regs[0x1f992]&=~v;
+        else if (dw==0x23b04) regs[0x23b05]&=~v;
+        else regs[dw]=v;
+        return true;
+    }
+    // What the graphics part held is gone; a new life of the GMU begins.
+    void powerless() {
+        dark=true;
+        for (auto &r:regs) if (graphics(r.first)) r.second=0;
+        regs[0xf400]=1;regs[0x1f7e8]=3;regs[0x1a00a]=1u<<15;regs[0x1f7e9]=0;
+        arms=requests=replies=transitions=samples=acdSeen=0;
+        early.clear();gating.clear();
+        preparing=true;
     }
     unsigned polls=0;
     void delay(unsigned n) {us+=n;polls+=n;assert(polls<900000);}
@@ -281,7 +332,7 @@ struct Bus {
         if (test==3 && pauses==5) inject(0,0x402,0x7123456000ull,0x11);
     }
     template<class T> bool recordTurnip(const T &t,unsigned which,uint64_t) {
-        assert(t.route && t.stage==Engine && !pool.released);
+        assert(t.route && (t.stage==Engine || t.revivals) && !pool.released);
         if (which==turnip::Tables) preparing=true;
         records++;step=which;
         return true;
@@ -301,7 +352,7 @@ struct Bus {
         assert(t.acks==kept && votesSeen==unsigned(vote==2));
         voting=false;vote=0;
     }
-    template<class T> void turnipCool(T &,bool lost) {assert(cooled<0 && turnip::running() && !pool.released);cooled=lost;}
+    template<class T> void turnipCool(T &,bool lost) {assert(cooled<0 && turnip::running()!=lost && !pool.released);cooled=lost;}
     void turnipLine(const char *) {}
     bool lineOn(void (*)(void *),void *) {assert(false);return false;}      // only the core asks for it
     void lineOff() {assert(false);}
@@ -322,7 +373,7 @@ struct Bus {
     }
     bool recordCp(const Trial<Bus,Pool> &t,unsigned event) {
         ++samples;
-        assert(!pool.released && t.ready && t.acks==5+t.acdAcks && t.el==2 && event==(samples==1 ? Entry:StopCp));
+        assert(!pool.released && (t.ready || t.revivals) && t.acks==5+t.acdAcks && t.el==2 && event==(samples==1 ? Entry:StopCp));
         return true;
     }
     bool recordDrain(const Trial<Bus,Pool> &t,unsigned event) {
@@ -331,7 +382,7 @@ struct Bus {
         if (event==1 && (mode==RearmAck || mode==IdleHigh || fault>=Reacquired)) regs[0x3c46]=3;
         if (event==1 && fault==GxBusy) regs[0xa]=1;
         if (event==1 && fault==CxTaken) regs[0x3c45]=1;
-        if (t.engine) {
+        if (t.engine && t.ready) {
             assert(drops==unsigned(event>=2));
             if (event>=2) {
                 assert(regs[0x3c45]==unsigned(fault==CxTaken || (fault==Reacquired && event>=3)));
@@ -429,6 +480,8 @@ struct Bus {
     unsigned rd(unsigned dw) {
         // The Surface's RB_CMP_NC_MODE_CNTL reads back without bit 17. In test 3 the shader core's registers read nothing at all
         // before the CP runs, which the Surface has not been asked.
+        assert(!dark || !graphics(dw));
+        if (dw>=0x1434a && dw<0x14a00) return 1;            // the votes have gone out
         if (dw==0x8f00) return regs[dw]&~0x20000u;
         if (test==3 && preparing && dw>=0xae00 && dw<0xb700 && dw!=0xae10 && dw!=0xae11) return 0;
         if (drops) assert(dw>=0x1b400 || (dw>=0x3c00 && dw<=0x3c46));
@@ -449,6 +502,8 @@ struct Bus {
     }
     void wr(unsigned dw,unsigned v) {
         assert(dw<0x90000/4);
+        assert(!dark || !graphics(dw));
+        if (recovers(dw,v)) return;
         if (dw==0x81c) {
             assert(fault!=ApertureBusy && (v==0 || v==0x1000 || v==0x2000));
             if (fault==ApertureLost && v) return;
@@ -521,6 +576,8 @@ struct Bus {
         if (dw==0x1f985 && v==hfi && fault==TableLost) regs[dw]=0;
         if (dw==0x1f800 && v==0) {
             assert(arms==1 && fault!=ArmLost);
+            const auto *queues=pool.translate(1,hfi);
+            assert(!queues[16] && !queues[17] && !queues[28] && !queues[29]);       // it finds no message of an earlier life
             assert((pool.pte(1,hfi)&0xfff)==0xe43 && !pool.pte(0,hfi));
             assert((pool.pte(1,dummy)&0xfff)==0xe03 && (pool.pte(1,debug)&0xfff)==0xe03);
             // Replay the r2 syndrome with a synthetic IOVA. r2 did not log FAR.
@@ -533,7 +590,7 @@ struct Bus {
             }
             if (fault==BadFsr) {mm[0x21058]=~0u;return;}
             if (fault==AddressHigh) {inject(1,0x402,0x112345678ull,3);return;}
-            if (fault!=NoInit) regs[0x1f81c]=256;
+            if (fault!=NoInit && !(revive==7 && revivals+dark)) regs[0x1f81c]=256;
             if (fault==FirmwareFault) regs[0x1f992]=1<<23;
         }
         if (dw==0x1f800 && v==1 && requests && fault==StopFail) regs[dw]=0;
@@ -543,9 +600,10 @@ struct Bus {
         if (dw==0x1f994 && v==1) reply();
         if (dw==0x1f994 && v==(1u<<30) && fault!=NoGx) {
             regs[0x1f992]=1u<<31;
-            if (fault==Good) regs[0x1f7e8]=0; // OOB powers GX back on
+            if (fault==Good) {regs[0x1f7e8]=regs[0x1f7e9]=0;dark=false;} // OOB powers GX back on
         }
         if (dw==0x1f991) regs[0x1f992]&=~v;
+        if (dw==0x23b04) regs[0x23b05]&=~v;
         if (dw==0x807) regs[0x806]=v;         // the CP reads what its ring has
     }
     // A vote while the core runs, and the adaptive clock: 1 accepted, 2 refused, 3 its table refused, 4 the table not answered.
@@ -636,7 +694,9 @@ struct Bus {
 namespace turnip {
 static Setup given;
 static bool on;
-static unsigned rounds, stops, failAt;
+static unsigned rounds, stops, failAt, revives, dead;
+static bool poweredThen, blamed;
+static Hang why;
 static bool refuse;
 static uint64_t faultAt;
 static unsigned match[2], bank[2];
@@ -663,12 +723,28 @@ uint32_t start(const Setup &s,Report &r) {
     on=true;
     return 0;
 }
-bool round() {return on && (!failAt || ++rounds<failAt);}
+bool round() {return on && !halts && (!failAt || ++rounds<failAt);}
+Hang hang() {return why;}
+void halt(bool powered) {assert(on && !halts);halts=1;poweredThen=powered;given.bus.silence ? (void)0:assert(false);}
+// As SurfaceTurnip.cpp does it: the start's own steps, on a GPU that comes from no power.
+uint32_t revive(bool blame,Report &r,Given &g) {
+    assert(on && halts==1);
+    const Bus &b=given.bus;
+    blamed=blame;++revives;
+    r={};g={blame,2};
+    if (dead) return r.status=0xe00002ca;
+    assert(b.prepare(b.cookie,given.privilege));
+    b.step(b.cookie,Engine,0);
+    b.wr(b.cookie,0x815,1);b.wr(b.cookie,0x807,10);
+    assert(b.normal(b.cookie) && b.healthy(b.cookie));
+    halts=0;failAt=0;
+    return 0;
+}
 void faulted(uint64_t address) {faultAt=address;}
 Heard heard() {return {};}
 uint32_t pending() {return rounds&1;}
 size_t describe(char *out,size_t size) {return size_t(snprintf(out,size,"stand-in"));}
-void stop() {on=false;++stops;}
+void stop() {if (!stops) ++stops;on=false;halts=0;}        // once: the second finds nothing left to do
 bool running() {return on;}
 static uint64_t shownAt;
 static unsigned asked[4], askedCount, answer, openCode;
@@ -818,6 +894,7 @@ static void core() {
         Trial<Bus,Pool> t(bus,pool,images());
         t.route=test==2 ? 2:ring ? 3:1;
         turnip::failAt=test==2 ? 7:0;
+        if (test==2) {t.revivals=bus.revivals=1;t.recent=t.mostRecent;turnip::why=turnip::RingFailed;}       // too many recoveries already: it ends as until 27.3-0.8.1
         // The governor may ask for any row the firmware's table has, and for none beside them.
         bus.vote=test==1 ? 2:test==3 ? 99:0;
         assert(t.run(M7_REQUIRED)==(test!=2));
@@ -881,6 +958,77 @@ static void core() {
         turnip::refuse=false;
     }
     puts("PASS the core's start: what the driver hands over, its registers before and after the CP's start, its service loop");
+}
+// The GPU does not go on, and is brought back (turnipRevive), or that fails at some step (Bus::revive).
+static void recovery() {
+    for (unsigned how=1;how<=8;how++) {
+        Pool pool{};
+        Bus bus(pool);
+        bus.revive=how;
+        Trial<Bus,Pool> t(bus,pool,images());
+        t.route=3;
+        t.acd=AcdWanted;bus.acdTest=1;
+        turnip::failAt=7;turnip::why=turnip::Overdue;turnip::revives=0;turnip::dead=0;
+        bus.vote=0;
+        // A shader that never ends keeps the cores busy; a GMU that fails is found by the service itself.
+        bus.display=[&] {
+            if (bus.pauses==3) bus.regs[0x12]=1u<<22|1;
+            if (how==8 && bus.pauses==4) {turnip::failAt=0;bus.powerless();bus.regs[0x23b05]=1;}
+        };
+        const bool ok=t.run(M7_REQUIRED);
+        const auto &r=t.revival;
+        const bool back=how==1 || how==2 || how==5 || how==8;
+        if (ok!=back) fprintf(stderr,"recovery %u: ok %u step %u sub %u why %u late %x end %u stop %u drain %x %x %x %x clear %x acks %x %x %x\n",how,ok,r.step,t.sub,t.drain.why,r.late,t.otherEnd,t.stopped,t.drain.request,t.drain.initialAck,t.drain.gxRequest,t.drain.gxInitial,t.drain.clear,t.drain.gxAck,t.drain.client,t.drain.arbiter);
+        assert(ok==back && t.revivals==1 && bus.revivals==1 && turnip::stops==1);
+        assert(turnip::poweredThen==(how!=8) && r.powered==unsigned(how!=8) && r.why==(how==8 ? 8u:2u));
+        assert(r.late==(how==2 ? 14u:0u) && !r.votes);
+        // The way down, word for word: the CP, the two halves of the bus, the GMU, the power of the graphics part, its sequencer.
+        const std::vector<unsigned> gpu={0x815,3,0xa,1},bits={0x3c45,1,0x3c45,2,0x1f993,~0u,0x23b06,~0u,0x1f991,~0u,0x23b04,~0u,0x1f7ed,1,0x1f7e4,0,
+            0x23b14,7,0x23b10,0,0x1f800,1},rail={0x1a009,0x8001},sleep={0x23b07,1,0x23b07,0,0x3c45,0},wake={0x23b07,2,0x23b07,0};
+        std::vector<unsigned> want;
+        const auto then=[&](const std::vector<unsigned> &more) {want.insert(want.end(),more.begin(),more.end());};
+        if (how!=8) then(gpu);
+        then(bits);
+        if (how!=3) {
+            if (how!=8) then(rail);
+            then(sleep);
+            if (how!=4 && how!=5) then(wake);
+        }
+        assert(bus.order.size()>=want.size() && std::equal(want.begin(),want.end(),bus.order.begin()));
+        const unsigned steps[]={0,7,7,1,2,7,3,4,7};
+        assert(r.step==steps[how]);
+        if (back) {
+            // A start like the first, but for the core, which only starts the CP: the tables, the adaptive clock again, the same vote, the same
+            // registers before the CP runs, out of its first mode, the clocks' gating. Then the service goes on to its end.
+            assert(turnip::revives==1 && turnip::blamed==(how!=8) && bus.anew==1 && bus.arms==1 && t.acd==AcdOn && t.acdAcks==2);
+            assert(t.otherEnd==1 && bus.cooled==0 && !bus.dark && bus.regs[0x8e09]==0xfc00000 && bus.gating.size()==8 && bus.early.size()>50);
+            assert(t.stage==Complete && t.released && t.restored && !t.drain.why && pool.released && bus.transitions==1);
+        } else {
+            // The device is lost, as before. The pages go back only if nothing can write to them any more.
+            assert(!turnip::revives && t.otherEnd==2 && bus.cooled==1 && t.released==pool.released && pool.released==(how==6 || how==7));
+        }
+    }
+    // A core that does not come back, and a program that hangs the GPU again and again: nine times in a minute is once too often.
+    {
+        Pool pool{};
+        Bus bus(pool);
+        bus.revive=1;
+        Trial<Bus,Pool> t(bus,pool,images());
+        t.route=3;turnip::failAt=7;turnip::why=turnip::StoodStill;turnip::dead=1;turnip::revives=0;
+        assert(!t.run(M7_REQUIRED) && turnip::revives==1 && !turnip::blamed && t.revival.step==6 && t.otherEnd==2 && turnip::stops==1);
+        turnip::dead=0;
+    }
+    {
+        Pool pool{};
+        Bus bus(pool);
+        bus.revive=1;bus.test=2;
+        Trial<Bus,Pool> t(bus,pool,images());
+        t.route=3;turnip::failAt=2;turnip::revives=0;
+        bus.display=[&] {if (!turnip::failAt) {turnip::failAt=2;turnip::rounds=0;}};
+        assert(!t.run(M7_REQUIRED) && turnip::revives==8 && t.revivals==9 && t.otherEnd==2);
+    }
+    turnip::failAt=0;
+    puts("PASS a GPU that hangs comes back: the order of the way down, eight ways it may answer, no look at a part without power, an end to it");
 }
 // The display's thread, SurfaceScanout.h over the Broker, whose gate is turnipShow()'s.
 static void desktop() {
@@ -1136,6 +1284,7 @@ int main(int argc,char **argv) {
     assert(images().valid());
     votesCheck();
     core();
+    recovery();
     desktop();
     // 27.3-0.0.3: the adaptive clock. Firmware that refuses it still gives a GPU;
     // firmware that does not answer gives none, and everything is put back.

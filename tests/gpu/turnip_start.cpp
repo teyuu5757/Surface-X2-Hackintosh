@@ -14,6 +14,7 @@
 // 27.3-0.2.8), keeps (an SMMU that has no page to lose writes in), no-walk, no-route, stuck, refused, blind, and with a fault every, never,
 // listed, hidden, framed. And of the interrupt at the end of a job (SurfaceTurnip.h, heed): heard, deaf (jobs end and it does not come), storm (it
 // comes without a reason), held (its reason cannot be cleared), unwired (there is no line), masked (the GPU does not let it through).
+// Of the recovery (halt and revive): hung.
 // Built and run by drivers/gpu/turnip/build.py rings.
 #include "GpuRig.h"                 // TurnipMetal's stand-ins for the kernel; its Rig is not used here
 #include "A830Regs.h"
@@ -26,7 +27,7 @@
 #include <set>
 
 // Of SurfaceTurnip.cpp, for this test: what a program's thread may ask at any time.
-namespace turnip {GpuDevice *lateDevice();int lateJob(uint32_t,uint32_t *);uint32_t lateDone(uint32_t);bool lateOverdue(uint64_t);int lateRead(uint32_t,uint32_t *);int lateWrite(uint32_t,uint32_t);int lateTlb(uint32_t,uint64_t);void lateLog(const char *);}
+namespace turnip {extern uint64_t lateBy;GpuDevice *lateDevice();int lateJob(uint32_t,uint32_t *);uint32_t lateDone(uint32_t);bool lateOverdue(uint64_t);int lateRead(uint32_t,uint32_t *);int lateWrite(uint32_t,uint32_t);int lateTlb(uint32_t,uint64_t);void lateLog(const char *);}
 
 // What IOKit and IOSurface would do for the core: one surface, number 9. And the memory that the loader keeps for the display.
 static IOMemoryDescriptor *surfaceMemory,*displayMemory;
@@ -79,6 +80,8 @@ struct Model : GpuModel {
     uint32_t raised=0;
     void (*handler)(void *)=nullptr;
     void *whom=nullptr;
+    bool powered=true;                                 // whether the GPU's registers can be touched: without power that ends the machine
+    uint32_t busy=0;                                   // what works behind the CP
     bool wired=true,through=false,deaf=false,stuck=false,held=false,masked=false;
     unsigned listens=0,silences=0,calls=0;
     void deliver()
@@ -113,8 +116,10 @@ struct Model : GpuModel {
     uint32_t rd(uint32_t reg)
     {
         ++reads;
+        CHECK(powered);
         if(reg==A8XX_CP_RB_RPTR)return ring[loaded].at;
-        if(reg==A8XX_RBBM_STATUS || reg==A8XX_GMUAO_AHB_FENCE_STATUS)return 0;
+        if(reg==A8XX_RBBM_STATUS)return busy;
+        if(reg==A8XX_GMUAO_AHB_FENCE_STATUS)return 0;
         if(reg==A8XX_RBBM_INT_0_STATUS)return raised&gpu[A8XX_RBBM_INT_0_MASK];
         const uint32_t pipe=reg==A8XX_CP_APERTURE_CNTL_HOST?0:gpu[A8XX_CP_APERTURE_CNTL_HOST]>>12;
         if(pipe)piped.insert(reg);
@@ -124,8 +129,20 @@ struct Model : GpuModel {
         if(const auto found=gpu.find(of(pipe,reg));found!=gpu.end())return reg==0x8f00?found->second&~0x20000u:found->second;
         return content(reg,pipe);
     }
+    // The power goes, and with it all that the GPU held. What is in memory stays.
+    void powerless()
+    {
+        powered=false;
+        gpu.clear();blit.clear();
+        gpu[A8XX_CP_RB_WPTR]=gpu[A8XX_CP_APERTURE_CNTL_HOST]=gpu[A8XX_CP_CONTEXT_SWITCH_CNTL]=gpu[A8XX_RBBM_INT_0_MASK]=0;
+        gpu[0x8f00]=gpu[of(1,0x8f00)]=0x20006;
+        for(At &r:ring)r={};
+        loaded=0;kept=0;raised=busy=0;
+        framed=normal=prepared=paused=false;
+    }
     void wr(uint32_t reg,uint32_t value)
     {
+        CHECK(powered);
         const uint32_t pipe=reg==A8XX_CP_APERTURE_CNTL_HOST?0:gpu[A8XX_CP_APERTURE_CNTL_HOST]>>12;
         if(reg==A8XX_RBBM_INT_CLEAR_CMD) {if(!held)raised&=~value;return;}
         if(reg==A8XX_RBBM_INT_0_MASK && masked)value=0;
@@ -137,7 +154,8 @@ struct Model : GpuModel {
             ring[loaded].wptr=value;
             run();
         }
-        if(reg==A8XX_CP_CONTEXT_SWITCH_CNTL && value&1) {change();run();}
+        // It does not leave a job that never ends.
+        if(reg==A8XX_CP_CONTEXT_SWITCH_CNTL && value&1 && ring[loaded].at==ring[loaded].wptr) {change();run();}
     }
     // a6xx_preempt_record's head, as far as it is used here.
     struct Record {uint32_t magic,info,error,data,cntl,rptr,wptr,pad;uint64_t rptr_addr,rbase;};
@@ -583,6 +601,125 @@ void interrupts(Model &m,const std::string &which)
     CHECK(m.reads+m.gpu.size()==seen && m.raised==raisedBefore && heed(Listen)==uint32_t(kIOReturnNotReady));
 }
 
+// A program's job never ends. The GPU loses its power, comes back, and everybody else's jobs run again (SurfaceTurnip.h, halt and revive).
+void recovery(Model &m)
+{
+    using namespace turnip;
+    GpuDevice &device=*lateDevice();
+    const uint64_t second=GpuNsToAbs(1000000000);
+    const auto calls=[&] {while(HostRunCalls(false)) {}};
+    const auto settle=[&] {for(unsigned i=0;i<12;++i) {CHECK(round());m.deliver();calls();}};
+    struct Side {const char *name;bool server;GpuPage *page;GpuConnection *who=nullptr;GpuQueueCreated queue{};GpuBoCreated commands{};uint64_t value=0;};
+    static GpuPage pages[3];
+    Side bad{"bad",false,&pages[0]},good{"good",false,&pages[1]},server{"WindowServer",true,&pages[2]};
+    int number=7;
+    for(Side *s:{&bad,&good,&server}) {
+        s->who=device.open(s->page,nullptr,number++,s->name,s->server);
+        CHECK(s->who && !device.createQueue(s->who,&s->queue) && !device.createBo(s->who,nullptr,{0,GpuPageSize,GpuBoNew,GpuBoCached|GpuBoNoCpu},&s->commands));
+        if(uint32_t *const at=reinterpret_cast<uint32_t *>(m.cpu(s->commands.iova,true))) {at[0]=m7::packet(0x10,1);at[1]=0;}
+    }
+    settle();
+    const auto work=[&](Side &s) {
+        const struct {GpuSubmit submit;GpuIb ib;} job={{s.queue.handle,1,0,0,0},{s.commands.iova,2,GpuIbBegins}};
+        return device.submit(s.who,&job,sizeof job,&s.value);
+    };
+    const auto done=[&](const Side &s) {return s.who->slots.load(s.queue.value_slot)>=s.value;};
+    const auto skipped=[&](const Side &s) {return s.who->slots.load(s.queue.fault_slot)==s.value;};
+    CHECK(!heed(Listen) && !heed(Rely) && m.listens==1);
+    // Everybody's jobs run, on their rings, before and after.
+    const auto alive=[&](bool all) {
+        for(Side *s:{&bad,&good,&server})if(all || s!=&bad)CHECK(!work(*s));
+        settle();
+        for(Side *s:{&bad,&good,&server})if(all || s!=&bad)CHECK(done(*s) && !skipped(*s));
+        CHECK(!pending());
+    };
+    alive(true);
+    const std::vector<uint32_t> order={Hardware,Attach,Ring,List,Engine,Init,Normal,List,Switching,Clock};
+    const auto back=[&](bool blame,Given want,bool on=true) {
+        const unsigned listened=m.listens;
+        halt(on);
+        CHECK(!m.through && m.calls && running());
+        m.powerless();
+        // Nobody touches the GPU now, whatever programs do: they submit, wait and look, an interrupt that was on its way comes late, memory comes
+        // and goes, and the SMMU is told.
+        const size_t reads=m.reads;
+        m.handler(m.whom);
+        CHECK(!work(good));
+        device.completed();device.retired();calls();
+        CHECK(!done(good));
+        GpuBoCreated more{};
+        CHECK(!device.createBo(good.who,nullptr,{0,GpuPageSize,GpuBoNew,GpuBoCached|GpuBoNoCpu},&more) && !device.closeHandle(good.who,more.handle));
+        calls();
+        CHECK(m.reads==reads);
+        m.powered=true;                                 // the Surface's own part of the way up
+        m.steps.clear();
+        Report r{};
+        Given given{};
+        const uint32_t code=revive(blame,r,given);
+        CHECK(!code && m.steps==order && r.step==Running && !r.blind && r.differs==2 && r.gpuClock && r.listBytes==16+(84+48)*8+107*12);
+        CHECK(given.skipped==want.skipped && given.again==want.again && hang()==NoHang && running());
+        if(given.skipped!=want.skipped || given.again!=want.again)std::printf("skipped %u again %u\n",given.skipped,given.again);
+        CHECK(m.prepared && m.normal && m.kept==0x301000 && m.gpu[A8XX_CP_RB_BASE]==0x200000 && m.gpu[A8XX_CP_SQE_CNTL]==1 && !m.engineAtPrepare);
+        // The interrupt is taken again as before.
+        CHECK(m.listens==listened+1 && m.through && heard().heed==Rely && !heard().fault);
+        settle();
+        CHECK(done(bad) && skipped(bad)==blame && done(good) && !skipped(good) && done(server) && !skipped(server) && !pending());
+    };
+    // The program's job keeps the shader cores busy; WindowServer wants the GPU. For five seconds that is no hang.
+    m.paused=true;m.busy=1u<<22|1;
+    CHECK(!work(bad) && !work(good) && !work(server));
+    for(unsigned i=0;i<12;++i) {CHECK(round());calls();}
+    CHECK(!done(bad) && !done(good) && !done(server));
+    lateBy=4*second;CHECK(round());
+    lateBy+=2*second;CHECK(!round() && hang()==Overdue);
+    back(true,{1,2});
+    alive(true);
+    // It is alone on the GPU, and computes for a minute: nobody is kept waiting, so nothing is done about it.
+    m.paused=true;m.busy=1u<<22;
+    CHECK(!work(bad));
+    for(unsigned i=0;i<60;++i) {lateBy+=second;CHECK(round());}
+    m.busy=0;m.paused=false;m.run();
+    settle();
+    CHECK(done(bad) && !skipped(bad));
+    // The CP stands still, with nothing at work behind it: after five seconds that is a hang, and nobody is blamed for the first time. The power is
+    // gone already here, so not even the interrupt's mask is written.
+    m.paused=true;
+    CHECK(!work(bad));
+    unsigned n=0;
+    for(;n<40 && round();++n)lateBy+=second/4;
+    CHECK(n>=20 && n<=22 && hang()==StoodStill);
+    m.powered=false;
+    back(false,{0,1},false);
+    alive(true);
+    // Again and again: at the third time within a minute the program gets no more of the GPU, and the others do not notice.
+    for(unsigned i=0;i<2;++i) {
+        m.paused=true;m.busy=1u<<22;
+        CHECK(!work(bad) && !work(server));
+        for(n=0;n<40 && round();++n) {lateBy+=second/4;calls();}
+        CHECK(hang()==Overdue);
+        back(true,{1,1});
+    }
+    CHECK(work(bad)==kIOReturnNotPermitted);
+    alive(false);
+    // It does not come back: the device is lost, every wait ends, and nobody touches the GPU.
+    m.paused=true;
+    CHECK(!work(server) && !work(good));
+    for(n=0;n<40 && round();++n)lateBy+=second/4;
+    halt(true);
+    m.powerless();
+    m.powered=true;m.prepares=false;
+    Report r{};
+    Given given{};
+    CHECK(revive(true,r,given)==uint32_t(kIOReturnIOError) && r.step==Hardware);
+    m.powered=false;
+    const size_t reads=m.reads;
+    stop();
+    CHECK(!running() && !round() && m.reads==reads && m.lines.back().find("LOST")!=std::string::npos && work(good)==kIOReturnNotResponding);
+    m.handler(m.whom);calls();
+    CHECK(m.reads==reads && revive(true,r,given)==uint32_t(kIOReturnNotReady));
+    lateBy=0;
+}
+
 void started(Model &m,const turnip::Report &r,turnip::Privilege privilege,const std::vector<uint32_t> &sqe,const std::vector<uint32_t> &aqe)
 {
     using namespace turnip;
@@ -766,11 +903,11 @@ int main(int argc,char **argv)
             CHECK(round() && !lateJob(2,&number[0]) && round() && lateDone(2)!=number[0]);
             CHECK(!lateOverdue(UINT64_C(29000000000)) && lateOverdue(UINT64_C(31000000000)));
         } else {
-            // Where rings are switched it is no sooner: a program's work that cannot be interrupted holds a switch up for as long as it takes,
-            // and nothing here brings a GPU back that was given up. Upstream's tablet can, after five seconds.
+            // Where rings are switched it is after five seconds, as for upstream: a program's work that cannot be interrupted holds a switch up for
+            // as long as it takes.
             m.consumes=false;
             CHECK(round() && !lateJob(2,&number[0]) && round() && lateDone(2)!=number[0]);
-            CHECK(!lateOverdue(UINT64_C(29000000000)) && lateOverdue(UINT64_C(31000000000)));
+            CHECK(!lateOverdue(UINT64_C(4000000000)) && lateOverdue(UINT64_C(6000000000)));
         }
     } else if(which=="privileged" || which=="ring" || which=="keeps") {
         m.loses=which!="keeps";
@@ -781,6 +918,9 @@ int main(int argc,char **argv)
     } else if(which=="heard" || which=="deaf" || which=="storm" || which=="held" || which=="unwired" || which=="masked") {
         CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running() && !r.alone);
         if(!failures)interrupts(m,which);
+    } else if(which=="hung") {
+        CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running() && !r.alone);
+        if(!failures)recovery(m);
     } else if(which=="no-walk") {
         // An SMMU that cannot read tables through the caches is left exactly as it was.
         m.walks=false;

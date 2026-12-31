@@ -389,6 +389,20 @@ int main() {
         next.run(100,0,0);next.run(500,60);
         assert(next.level==8 && next.note()=="a+p3t8c8");
     }
+    // 27.3-0.8.2: hung while it is being tried, and brought back. The GPU runs at the row of every start, and the governor goes on from there, to
+    // the row below. A proven one stays, whatever a program does.
+    for (const bool proven:{false,true}) {
+        disk=surface;
+        if (proven) disk[Driver::note]="a+p9t0c9";
+        Boot s;turnip::now.served=true;
+        s.run(200,0,0);s.run(5000,60);
+        assert(s.level==9 && s.note()==(proven ? "a+p9t0c9":"a+p3t9c9"));
+        s.level=3;s.d.tuneFailed=1;
+        s.d.turnipAnew();
+        assert(s.d.governor.level==3 && s.log->stats.v[Stats::Level]==3 && s.note()==(proven ? "a+p9t0c9":"a+p3t0c8"));
+        s.run(5000,60);
+        assert(s.level==(proven ? 9u:8u));
+    }
     // Reset while it is being tried: nobody could write anything, and the next start knows by the mark.
     disk=surface;
     {

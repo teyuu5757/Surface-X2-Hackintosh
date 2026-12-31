@@ -409,7 +409,7 @@ def rings():
     def compiled(source, made):
         run(*(('cc', '-std=c11') if source.suffix == '.c' else ('c++', '-std=c++23')), *flags, '-c', source, '-o', made)
     cases = {'turnip_start': ('privileged', 'ring', 'plain', 'keeps', 'no-walk', 'no-route', 'stuck', 'refused', 'blind', 'every', 'never', 'listed', 'hidden', 'framed',
-                              'heard', 'deaf', 'storm', 'held', 'unwired', 'masked')}
+                              'heard', 'deaf', 'storm', 'held', 'unwired', 'masked', 'hung')}
     tests = (TREE / 'tests/kernel/gpu-device.cpp', TREE / 'tests/kernel/sparse-memory.cpp', ROOT / 'tests/gpu/turnip_context.cpp',
              ROOT / 'tests/gpu/turnip_start.cpp')
 

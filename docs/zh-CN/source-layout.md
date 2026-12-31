@@ -36,13 +36,13 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `drivers/usb/SurfaceHost.cpp` 同时处理 USB 和启动盘的存储映射。
 - GPU 分成两部分。`drivers/gpu/` 是 Surface 自己的驱动，`drivers/gpu/turnip/` 是移植过来的 TurnipMetal：
   - `SurfaceGPU.cpp` 是 GPU 的服务，启动它的工作线程；程序打开 GPU 也经过它。它链接在显示扩展里，因为两者共用 `Broker.h` 里的结构。
-  - `GpuTrial.h` 负责上电、时钟、SMMU、GMU 固件和关闭，`GpuMemory.h`、`GpuProtocol.h` 和 `GpuRegisters.h` 是它用到的页表、消息和寄存器表。`GpuDriver.h` 把它接到真实硬件上，写日志，并按负载和温度调频（规则在 `GpuScale.h`，可用的档位由 `GpuLadder.h` 决定）。
+  - `GpuTrial.h` 负责上电、时钟、SMMU、GMU 固件、卡死后的恢复（`turnipRevive`）和关闭，`GpuMemory.h`、`GpuProtocol.h` 和 `GpuRegisters.h` 是它用到的页表、消息和寄存器表。`GpuDriver.h` 把它接到真实硬件上，写日志，并按负载和温度调频（规则在 `GpuScale.h`，可用的档位由 `GpuLadder.h` 决定）。
   - `Broker.h` 把桌面的每一帧从显示驱动交给 GPU，再交给屏幕。`FrameClient.h` 让 SurfaceDrag 读取每一帧到达屏幕的时间。
   - `X1ECpuMetal.cpp` 向系统登记显卡，写明由哪个驱动绘制。
 - `drivers/gpu/turnip/` 把 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)（提交 9800a18；BSD-2-Clause-Patent，内核部分和 Mesa 补丁为 MIT）编给 Adreno X2-85：
   - `pin.toml` 记录两个上游提交：TurnipMetal，以及它的内核核心所配的硬件驱动 [onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（提交 c19de4b，MIT，为 Adreno 830 写的）。
   - `patches/` 把芯片从 Adreno 830 换成 X2-85，并让上游的测试能在 Mac 上运行。`hardware/` 换成 Surface 这颗 GPU 的命令环和地址布局。
-  - `SurfaceTurnip.cpp`（以及 `SurfaceTurnip.h`、`X285Lists.h`、启动自测 `RingChecks.h`）在 GPU 上电之后接手：换到核心的页表、装微码、启动命令环和核心。
+  - `SurfaceTurnip.cpp`（以及 `SurfaceTurnip.h`、`X285Lists.h`、启动自测 `RingChecks.h`）在 GPU 上电之后接手：换到核心的页表、装微码、启动命令环和核心。GPU 卡死时由 `halt` 和 `revive` 让核心停下、再接着跑。
   - `build.py` 在 Mac 上编译驱动包、上游的测试程序和 `SurfaceTurnip.app`（`tool.m`），`build.py rings` 运行命令环的测试。`kernel_objects.py` 把内核部分编成目标文件，由 `kernel/collection.py` 链接进显示扩展。
   - `microcode.c` 和 `build.py microcode` 在 Mac 上用 Mesa 的模拟器执行命令处理器自己的微码，检查它怎样处理我们的初始化包和寄存器清单。微码和它的反汇编不进仓库。
   - 命令环能不能切换由 `drivers/gpu/RingTrial.h` 逐次启动记在磁盘上（`/private/var/log/surface-rings-<版本>.txt`）：和桌面一起运行一分钟并切换 200 次才算可用。GPU 启动时失败，下次开机就改回一个命令环；启动成功以后出事，第二次才改回。
@@ -52,7 +52,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
     - `sysctl debug.surface_gpu_interrupt` 可以看状态，管理员写 0 或 1 可以在两种方式之间切换来比较。启动参数 `surface-gpuline=0` 完全不用它。
     - 处理中断的代码在 `SurfaceTurnip.cpp`，步骤参照上游的 `A830Irq.cpp`。
   - `driver.sums` 是驱动包各文件的校验值。驱动有自己的编号（`platform/Version.h` 的 `SURFACE_DRIVER_ID`），只有文件变了才换编号，并同时更新这份校验值。
-- `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度。
+- `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/gpuhang.m` 故意把 GPU 卡死。
 - `platform/Aoss.h` 向常开处理器发送消息。`platform/PowerLog.h` 只读取出供电芯片记录的复位原因，由 `diagnostics/SurfaceJournal.cpp` 写进日志。读供电芯片的步骤在 `platform/PmicRead.h`，它只能读，不能写。
 - `drivers/buttons/` 是机身边上的三个按钮。`Buttons.h` 说明每个按钮在哪颗芯片的哪一位，以及怎样算按下一次；`SurfaceButtons.cpp` 把音量加减交给系统。电源键已经能读，但暂时只计数，不告诉系统，等睡眠和唤醒做好后把 `powerButtonGiven` 改成 `true`。
 - 电池由 SAM 读取。`platform/sam/Sam.h` 是协议，`drivers/battery/Charge.h` 是规则，`platform/sam/SurfaceSAM.cpp` 把结果交给系统：

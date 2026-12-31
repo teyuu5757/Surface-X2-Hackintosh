@@ -754,8 +754,9 @@ def off(work, how, old=False):
                 sp.run(["clang", "-arch", "arm64", "-O2", "-Wall", "-Wextra", "-Werror", ROOT / "diagnostics/fill.c", "-o", data / program], check=True)
                 place = "sysctl vm.swapfileprefix=/System/Volumes/VM/swapfile; " if old else ""
                 # The emulator is slow: swapping begins when a tenth of the memory is compressed, not only with more than a half.
+                # The copy of the disk has room for 1.8 GB of swap files; with 10 GB instead of 6 it was full, and the system ended the program.
                 service(data, f"""{place}sysctl vm.compressor_majorcompact_threshold_divisor=11 vm.compressor_minorcompact_threshold_divisor=10 vm.compressor_unthrottle_threshold_divisor=20 vm.compressor_catchup_threshold_divisor=30
-sysctl vm.swapfileprefix >/{MARK}.txt; /{program} 10 >>/{MARK}.txt 2>&1; echo "ended $?" >>/{MARK}.txt
+sysctl vm.swapfileprefix >/{MARK}.txt; /{program} 6 >>/{MARK}.txt 2>&1; echo "ended $?" >>/{MARK}.txt
 ls -la /private/var/vm >>/{MARK}.txt; sysctl vm.swapusage >>/{MARK}.txt; sync; /sbin/shutdown -h now""")
             if how == "crash":
                 (data / program).parent.mkdir(parents=True, exist_ok=True)

@@ -59,10 +59,27 @@ struct Turnip {
         uint32_t how=0,fault=0,idle=0,known=0;
         uint64_t seen=0;
         uint32_t numbers=0,ends=0,from=0,past=0;
+        uint32_t inside=0,barred=0,before=0;            /* handlers under way; none is to touch the GPU; how it was before halt() */
         bool listens=false,alone=false;
     } line;
+    /* Whether the CP gets on while there is work (stands): what it was at when somebody looked last. */
+    struct {
+        uint64_t at=0,moved=0,commands=0;
+        uint32_t ended=0,read=0,left=0;
+        bool armed=false;
+    } pace;
+    turnip::Hang hang=turnip::NoHang;
+    bool halted=false;                                  /* between halt() and revive(): the GPU's registers are not there */
 };
 Turnip *g;
+#ifdef GPU_HOST_TEST
+}
+namespace turnip {uint64_t lateBy;}              /* by how much the test has the service thread's clock ahead */
+namespace {
+using turnip::lateBy;
+#else
+constexpr uint64_t lateBy=0;
+#endif
 
 /* After stop() nothing here touches the GPU or its SMMU again, nor calls the Surface's driver: that takes the GPU's power next, and may
  * be gone later. stop() waits for whoever is inside. The programs' threads come here through the rings, the walker and the core's log,
@@ -320,6 +337,13 @@ void raised(void *)
 {
     auto &l=g->line;
     add(l.heard.calls);
+    /* halt() waits until nobody is in here any more, and then takes the GPU's power. */
+    struct Under {
+        uint32_t &n;
+        explicit Under(uint32_t &of):n(of) {__atomic_add_fetch(&n,1u,__ATOMIC_SEQ_CST);}
+        ~Under() {__atomic_sub_fetch(&n,1u,__ATOMIC_SEQ_CST);}
+    } const under(l.inside);
+    if(__atomic_load_n(&l.barred,__ATOMIC_SEQ_CST))return;
     const Inside in;
     if(!in.open)return;                                 /* stop() came while this was on its way, and has silenced the line */
     const uint32_t why=rd(A8XX_RBBM_INT_0_STATUS)&LineBits;
@@ -535,47 +559,24 @@ IOReturn checksBegun(turnip::Report &report)
     report.alone=1;
     return check(report,turnip::CheckAlone,Desktop);
 }
-}
-
-namespace turnip {
-uint32_t start(const Setup &setup,Report &report)
+/* From the Surface's own registers to a CP that may leave its ring, in the order of a8xx_hw_init. FIRST: the start, with what is made once and with
+ * the checks; otherwise after a recovery, when all of the GPU has been without power and everything in memory is still there. */
+uint32_t bring(turnip::Report &report,bool first)
 {
-    report={};
-    if(g)return fail(report,kIOReturnBusy);
+    using namespace turnip;
+    const Setup &setup=g->setup;
     const Bus &bus=setup.bus;
-    if(!bus.rd || !bus.wr || !bus.mmu || !bus.mmuPut || !bus.mmuWide || !bus.delay || !bus.prepare || !bus.normal || !bus.healthy ||
-        !bus.step || !setup.sqe || !setup.aqe || !setup.sqeBytes || !setup.aqeBytes)return fail(report,kIOReturnBadArgument);
-    g=new Turnip;
-    if(!g)return fail(report,kIOReturnNoMemory);
-    g->setup=setup;
     IOReturn status=kIOReturnSuccess;
     const auto begin=[&](Step step,uint64_t value=0) {report.step=step;bus.step(bus.cookie,step,value);};
 
-    begin(Tables);
-    g->io={nullptr,SmmuBytes,smmuRead,nullptr,smmuWrite,smmuWide,ioBarrier};
-    g->programmer={nullptr,&g->io,setup.id0,setup.id1,setup.id2,claim,program,route,verify,fault,disable,discard};
-    NativeAdrenoGmuContextReport tables{};
-    status=g->context.bringUp({&g->programmer,setup.bank,setup.asid,setup.slot,setup.lpacSlot,0,1,setup.privilege!=AllPrivilege},&tables);
-    report.tablesStep=tables.step;report.streams=tables.streams;report.outputBits=tables.output_bits;
-    report.mismatch=tables.program.mismatch;report.ttbr0=tables.program.want.ttbr0;
-    if(status)return fail(report,status,tables.program.step,tables.program.fsr);
-    if((status=g->context.buffers(g->buffers)))return fail(report,status);
-    g->context.setPower({nullptr,smmuBegin,smmuEnd,smmuStill});
-
-    begin(Microcode,setup.sqeBytes|uint64_t(setup.aqeBytes)<<32);
-    const NativeAdrenoGpuBuffer &sqe=g->buffers[GpuBufferSqe],&aqe=g->buffers[GpuBufferAqe];
-    if(setup.sqeBytes>sqe.bytes || setup.aqeBytes>aqe.bytes)return fail(report,kIOReturnBadArgument,setup.sqeBytes,setup.aqeBytes);
-    memcpy(const_cast<void *>(sqe.cpu),setup.sqe,setup.sqeBytes);
-    memcpy(const_cast<void *>(aqe.cpu),setup.aqe,setup.aqeBytes);
     memset(const_cast<void *>(g->buffers[GpuBufferPwrup].cpu),0,size_t(g->buffers[GpuBufferPwrup].bytes));
     barrier();
-
     begin(Hardware,setup.privilege);
     if(!bus.prepare(bus.cookie,setup.privilege))return fail(report,kIOReturnIOError);
 
     begin(Attach,report.ttbr0);
     const NativeAdrenoRingIo ringIo={nullptr,ringWrite,ringRead,ioBarrier,nullptr,fenceStatus,ringDelay,nullptr,nullptr};
-    if((status=g->rings.attach(ringIo,g->buffers,g->context.ttbr0())))return fail(report,status);
+    if(first && (status=g->rings.attach(ringIo,g->buffers,g->context.ttbr0())))return fail(report,status);
     g->rung=true;
     g->rings.restart();
 
@@ -622,13 +623,15 @@ uint32_t start(const Setup &setup,Report &report)
     if(!bus.normal(bus.cookie))return fail(report,kIOReturnIOError);
 
     /* A page where programs' memory is, for the checks. The first two, before anything of a switch is set up. */
-    if((status=g->canvas.allocate(GpuPageSize,g->context.outputBits(),true)) || (status=g->canvas.makeWriteCombined()) ||
-       (status=g->context.space().reserve(&g->canvasAt,GpuPageSize)) ||
-       (status=g->context.space().map(&g->canvasAt,g->canvas,{ArmSmmu4KRead|ArmSmmu4KWrite,false})))return fail(report,status);
-    pipeWrite(1,GmemSaveRestore,0);
-    if((status=check(report,CheckPlain,A830Rings::Desktop)))return fail(report,status);
-    pipeWrite(1,GmemSaveRestore,1);
-    if((status=check(report,CheckSaves,A830Rings::Desktop)))return fail(report,status);
+    if(first) {
+        if((status=g->canvas.allocate(GpuPageSize,g->context.outputBits(),true)) || (status=g->canvas.makeWriteCombined()) ||
+           (status=g->context.space().reserve(&g->canvasAt,GpuPageSize)) ||
+           (status=g->context.space().map(&g->canvasAt,g->canvas,{ArmSmmu4KRead|ArmSmmu4KWrite,false})))return fail(report,status);
+        pipeWrite(1,GmemSaveRestore,0);
+        if((status=check(report,CheckPlain,A830Rings::Desktop)))return fail(report,status);
+        pipeWrite(1,GmemSaveRestore,1);
+        if((status=check(report,CheckSaves,A830Rings::Desktop)))return fail(report,status);
+    } else pipeWrite(1,GmemSaveRestore,1);
 
     begin(List,1);
     if(rd(A8XX_CP_APERTURE_CNTL_HOST))return fail(report,kIOReturnBusy);
@@ -640,7 +643,74 @@ uint32_t start(const Setup &setup,Report &report)
     if((status=ring.begin()))return fail(report,status,ring.writeIndex());
     if((status=settled(ring.writeIndex(),&seen)))return fail(report,status,ring.writeIndex(),seen);
 
-    if((status=checksBegun(report)))return fail(report,status);
+    if(first && (status=checksBegun(report)))return fail(report,status);
+    return 0;
+}
+/* The GPU's counter at an instant of the CPU's. */
+uint32_t paired(turnip::Report &report,A830ClockPair &pair)
+{
+    report.step=turnip::Clock;
+    g->setup.bus.step(g->setup.bus.cookie,turnip::Clock,0);
+    NativeAdrenoRing &ring=g->rings[A830Rings::Desktop];
+    constexpr size_t at=GpuPageSize-sizeof(uint64_t);
+    auto *slot=reinterpret_cast<volatile uint64_t *>(static_cast<volatile uint8_t *>(const_cast<void *>(g->buffers[GpuBufferScratch].cpu))+at);
+    IOReturn status;
+    uint32_t seen=0;
+    if((status=a830PairClocks(ring,slot,GpuScratchIova+at,GpuNsToAbs(10000000),GpuNow,&pair)))return fail(report,status);
+    if((status=settled(ring.writeIndex(),&seen)))return fail(report,status,ring.writeIndex(),seen);
+    report.gpuClock=pair.gpu;report.cpuClock=pair.cpu;
+    return 0;
+}
+/* Whether the CP has stood still for StandsNs with work on its rings and nothing busy behind it: A830Recovery::watchdogTick of upstream, which has
+ * half a second for that. What a program computes for long is busy; what does not make room for another ring in time is overdue (A830Rings). */
+enum : uint64_t {LookNs=250000000,StandsNs=5000000000};
+bool stands(uint64_t now)
+{
+    auto &p=g->pace;
+    if(g->rings.submitted()==g->rings.retired()) {p.armed=false;return false;}
+    if(p.armed && now-p.at<GpuNsToAbs(LookNs))return false;
+    p.at=now;
+    const uint32_t ended=numbers(),read=rd(A8XX_CP_RB_RPTR),left=pipeRead(A8XX_PIPE_BR,A8XX_CP_IB1_REM_SIZE);
+    const uint64_t commands=pipeRead(A8XX_PIPE_BR,A8XX_CP_IB1_BASE)|uint64_t(pipeRead(A8XX_PIPE_BR,A8XX_CP_IB1_BASE_HI))<<32;
+    const bool same=p.armed && ended==p.ended && read==p.read && left==p.left && commands==p.commands;
+    p.armed=true;p.ended=ended;p.read=read;p.left=left;p.commands=commands;
+    if(!same || rd(A8XX_RBBM_STATUS)&A8XX_RBBM_STATUS_GPU_BUSY_IGN_AHB_CP)p.moved=now;
+    return now-p.moved>=GpuNsToAbs(StandsNs);
+}
+}
+
+namespace turnip {
+uint32_t start(const Setup &setup,Report &report)
+{
+    report={};
+    if(g)return fail(report,kIOReturnBusy);
+    const Bus &bus=setup.bus;
+    if(!bus.rd || !bus.wr || !bus.mmu || !bus.mmuPut || !bus.mmuWide || !bus.delay || !bus.prepare || !bus.normal || !bus.healthy ||
+        !bus.step || !setup.sqe || !setup.aqe || !setup.sqeBytes || !setup.aqeBytes)return fail(report,kIOReturnBadArgument);
+    g=new Turnip;
+    if(!g)return fail(report,kIOReturnNoMemory);
+    g->setup=setup;
+    IOReturn status=kIOReturnSuccess;
+    const auto begin=[&](Step step,uint64_t value=0) {report.step=step;bus.step(bus.cookie,step,value);};
+
+    begin(Tables);
+    g->io={nullptr,SmmuBytes,smmuRead,nullptr,smmuWrite,smmuWide,ioBarrier};
+    g->programmer={nullptr,&g->io,setup.id0,setup.id1,setup.id2,claim,program,route,verify,fault,disable,discard};
+    NativeAdrenoGmuContextReport tables{};
+    status=g->context.bringUp({&g->programmer,setup.bank,setup.asid,setup.slot,setup.lpacSlot,0,1,setup.privilege!=AllPrivilege},&tables);
+    report.tablesStep=tables.step;report.streams=tables.streams;report.outputBits=tables.output_bits;
+    report.mismatch=tables.program.mismatch;report.ttbr0=tables.program.want.ttbr0;
+    if(status)return fail(report,status,tables.program.step,tables.program.fsr);
+    if((status=g->context.buffers(g->buffers)))return fail(report,status);
+    g->context.setPower({nullptr,smmuBegin,smmuEnd,smmuStill});
+
+    begin(Microcode,setup.sqeBytes|uint64_t(setup.aqeBytes)<<32);
+    const NativeAdrenoGpuBuffer &sqe=g->buffers[GpuBufferSqe],&aqe=g->buffers[GpuBufferAqe];
+    if(setup.sqeBytes>sqe.bytes || setup.aqeBytes>aqe.bytes)return fail(report,kIOReturnBadArgument,setup.sqeBytes,setup.aqeBytes);
+    memcpy(const_cast<void *>(sqe.cpu),setup.sqe,setup.sqeBytes);
+    memcpy(const_cast<void *>(aqe.cpu),setup.aqe,setup.aqeBytes);
+
+    if(const uint32_t code=bring(report,true))return code;
     g->context.space().release(&g->canvasAt);
     g->canvas.release();
 
@@ -649,13 +719,8 @@ uint32_t start(const Setup &setup,Report &report)
     if((status=g->context.space().reserve(&g->hollow,GpuPageSize)) || (status=g->context.space().hollow(&g->hollow)))return fail(report,status);
     report.loses=g->loses;
 
-    begin(Clock);
-    constexpr size_t at=GpuPageSize-sizeof(uint64_t);
-    auto *slot=reinterpret_cast<volatile uint64_t *>(static_cast<volatile uint8_t *>(const_cast<void *>(g->buffers[GpuBufferScratch].cpu))+at);
     A830ClockPair pair{};
-    if((status=a830PairClocks(ring,slot,GpuScratchIova+at,GpuNsToAbs(10000000),GpuNow,&pair)))return fail(report,status);
-    if((status=settled(ring.writeIndex(),&seen)))return fail(report,status,ring.writeIndex(),seen);
-    report.gpuClock=pair.gpu;report.cpuClock=pair.cpu;
+    if(const uint32_t code=paired(report,pair))return code;
 
     begin(Core,pair.gpu);
     GpuDeviceConfig config{};
@@ -691,10 +756,50 @@ bool round()
     g->rings.look();
     g->device.completed();
     g->device.retired();
-    const uint64_t now=GpuNow();
+    const uint64_t now=GpuNow()+lateBy;
     if(now-g->ticked>=GpuNsToAbs(1000000000)) {g->ticked=now;g->device.tick();}
-    if(g->failed || g->rings.failed() || g->rings.overdue(now)) {stop();return false;}
-    return true;
+    g->hang=g->failed || g->rings.failed()?RingFailed:g->rings.overdue(now)?Overdue:stands(now)?StoodStill:NoHang;
+    return !g->hang;
+}
+
+Hang hang() {return g?g->hang:NoHang;}
+
+void halt(bool powered)
+{
+    if(!g || !g->running || g->halted)return;
+    auto &l=g->line;
+    g->halted=true;
+    /* No job goes on a ring any more, and the rings leave their registers alone. */
+    g->device.halt(true);
+    __atomic_store_n(&l.barred,1u,__ATOMIC_SEQ_CST);
+    l.before=__atomic_exchange_n(&l.how,uint32_t(HeedNot),__ATOMIC_ACQ_REL);
+    if(l.listens)g->setup.bus.silence(g->setup.bus.cookie);
+    l.listens=false;
+    if(powered)hush();
+    /* On another CPU, with its interrupts off: it is a matter of microseconds. */
+    while(__atomic_load_n(&l.inside,__ATOMIC_SEQ_CST))delay(1);
+}
+
+uint32_t revive(bool blame,Report &report,Given &given)
+{
+    report={};given={};
+    if(!g || !g->halted || g->stopped)return fail(report,kIOReturnNotReady);
+    /* The order of A830Recovery::recoverLocked: what the GPU was at leaves the records, and who is to blame leaves the queue, before the CP runs
+     * again. Everybody else's jobs are put back on the rings at the end. */
+    g->rings.wipe();
+    given.skipped=g->device.rewind(blame,&given.again);
+    if(const uint32_t code=bring(report,false))return code;
+    A830ClockPair pair{};
+    if(const uint32_t code=paired(report,pair))return code;
+    g->device.setClock(pair.gpu,pair.cpu);
+    g->failed=false;g->hang=NoHang;g->pace.armed=false;g->halted=false;
+    auto &l=g->line;
+    __atomic_store_n(&l.barred,0u,__ATOMIC_SEQ_CST);
+    if(l.before!=HeedNot)(void)heed(Heed(l.before));         /* if it fails, it says so in fault, and all goes on by looking */
+    report.step=Running;
+    g->device.halt(false);
+    g->device.retired();
+    return 0;
 }
 
 uint32_t heed(Heed how)
