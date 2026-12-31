@@ -770,7 +770,13 @@ while :; do date >>/{MARK}.txt; done
         room = Path(tempfile.mkdtemp())
         before = partition(disk / "nvme.img", *facts["ours"][0]) if how == "crash" else b""
         with emptied(disk / "nvme.img", 2048):
-            whole_system(disk, "off", False, Off(how, room, work / f"off-{how}-console.log"), 7200 if how == "memory" else 1800, more=("-no-reboot",))
+            try:
+                whole_system(disk, "off", False, Off(how, room, work / f"off-{how}-console.log"), 7200 if how == "memory" else 1800, more=("-no-reboot",))
+            except BaseException:
+                # What the kernel said if it crashed, for the disk goes at the end.
+                said, text = last_words.words(io.BytesIO(partition(disk / "nvme.img", *facts["ours"][0])))
+                print("  the kernel's last words:", said, text[-6000:], sep="\n", flush=True)
+                raise
         if how == "crash":
             first, sectors = facts["ours"][0]
             now, was = partition(disk / "nvme.img", first, sectors), before

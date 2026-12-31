@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Surface Serial Hub, one request in flight. See docs/en/surface-m6.md.
-// Deliberately no general command API and no event subscription. What is written is the fan's part alone (Fan, at the end), with values from a
-// short list. 27.3-0.1.7: apart from the questions there are four notices, about the system itself. Linux sends the same ones on every Surface of this kind (drivers/platform/surface/aggregator/controller.c and
+// Deliberately no general command API. What is written is the fan's part alone (Fan, at the end), with values from a short list, and since
+// 27.3-0.9.0 what the keyboard cover needs (Link::ask, Cover.h): it is the only one that has the SAM speak unasked. 27.3-0.1.7: apart from the questions there are four notices, about the system itself. Linux sends the same ones on every Surface of this kind (drivers/platform/surface/aggregator/controller.c and
 // core.c, read as a specification): the first two when it starts, the last two when it ends.
 #pragma once
 #include <stdint.h>
@@ -46,8 +46,11 @@ inline void seal(uint8_t *p, uint8_t type, uint8_t seq, unsigned size)
 }
 
 struct Counters {
-    unsigned tx, rx, ack, nak, badHeader, badPayload, other, mismatch, timeout, retries, shortReply;
+    unsigned tx, rx, ack, nak, badHeader, badPayload, other, mismatch, timeout, retries, shortReply, events, again;
 };
+// What the SAM says unasked, once it has been told to. Its request number is the category it is about, 1 to 38 (Linux: ssh_rqid_is_event). TARGET is
+// the part of the SAM it comes from. Valid until the listener returns; the listener must not ask the SAM anything.
+struct Event { uint8_t category, target, instance, id; const uint8_t *data; unsigned size; };
 
 struct Receiver {
     uint8_t frame[266];  // 256-byte payload limit, plus framing. Longest reply here is 137 bytes.
@@ -99,6 +102,10 @@ struct Link {
     uint16_t request = 0x100;
     uint8_t sequence = 0;
     uint32_t mark = 0;
+    void (*heard)(void *, const Event &) = nullptr;
+    void *whom = nullptr;
+    uint16_t recent[8] = {0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff};  // the events of late: one whose acknowledgement got lost comes again
+    unsigned turn = 0;
 
     explicit Link(Port &p) : port(p) {}
 
@@ -119,15 +126,104 @@ struct Link {
         return exchange(orders[o], bytes, orders[o].size, 3, nullptr, false);
     }
 
+    // For the cover alone: one of its orders and questions, to the SAM (target 1) or the cover's own controller (2), with SIZE bytes behind it. GOT: how
+    // many bytes the answer has, of which ROOM are kept. Without OUT the acknowledgement is all that comes back.
+    struct Ask { uint8_t category, target, instance, id; };
+    Error ask(const Ask &a, const uint8_t *value, unsigned size, uint8_t *out, unsigned room, unsigned &got)
+    {
+        const bool known = (a.category == 0x0e && a.target == 1 && a.id == 0x2c) || (a.category == 1 && a.target == 1 && a.id == 0x0b) ||
+                           (a.target == 2 && ((a.category == 0x21 && a.id == 1) || (a.category == 0x15 && a.id >= 1 && a.id <= 4)));
+        got = 0;
+        if (!known || size > most) return Rejected;
+        const Command c = {a.category, a.instance, a.id, 0};
+        return talk(c, a.target, value, size, 3, out != nullptr, [&](const uint8_t *data, unsigned n) {
+            got = n;
+            for (unsigned i = 0; i < n && i < room; ++i) out[i] = data[i];
+            return n > room ? BadSize : Ok;
+        });
+    }
+
+    // Reads what has come by itself, and passes the events on. How many there were.
+    unsigned listen()
+    {
+        const unsigned before = counts.events;
+        for (unsigned i = 0, dry = 0; i < 4096 && dry < 40;) {
+            uint8_t b;
+            const int ready = port.read(b);
+            if (ready < 0) { receiver.length = 0; break; }
+            if (!ready) {
+                if (!receiver.length) break;
+                port.wait(0);                               // the rest of a frame is on its way
+                ++dry;
+                continue;
+            }
+            ++i;
+            dry = 0;
+            const auto got = receiver.push(b, counts);
+            if (got == Receiver::More) continue;
+            if (!answer(got)) break;
+            if (got == Receiver::Complete && !event()) ++counts.other;
+        }
+        return counts.events - before;
+    }
+
 private:
+    static constexpr unsigned most = 24;                    // bytes behind a command
+    // Every frame with a command wants to be acknowledged, or asked for once more. FALSE: nothing can be sent.
+    bool answer(typename Receiver::Result got)
+    {
+        const auto *f = receiver.frame;
+        if (f[2] != 0x80) return true;
+        uint8_t control[10];
+        seal(control, got == Receiver::Complete ? 0x40 : 4, got == Receiver::Complete ? f[5] : 0, 0);
+        return port.send(control, sizeof(control));
+    }
+    // Whether the frame is an event, or one that has come before.
+    bool event()
+    {
+        const auto *f = receiver.frame;
+        const unsigned n = le16(f + 3), number = n < 8 ? 0 : le16(f + 13);
+        if (!heard || (f[2] != 0x80 && f[2] != 0) || !number || number > 38 || f[8] != 0x80 || f[10] != 0) return false;
+        if (f[2] == 0x80) {
+            for (const uint16_t seq : recent)
+                if (seq == f[5]) { ++counts.again; return true; }
+            recent[turn++ & 7] = f[5];
+        }
+        ++counts.events;
+        heard(whom, {f[9], f[11], f[12], f[15], f + 16, n - 8});
+        return true;
+    }
+
     // One request, with BYTES of a value behind it. Without OUT the acknowledgement is all that comes back.
     __attribute__((noinline)) Error exchange(const Command &c, const uint8_t *value, unsigned bytes, unsigned attempts, Reply *out, bool wipe)
     {
+        return talk(c, 1, value, bytes, attempts, out != nullptr, [&](const uint8_t *data, unsigned n) {
+            lastSize = n;
+            if (n != c.size) {
+                ++counts.shortReply;
+                return BadSize;
+            }
+            *out = {};
+            for (unsigned j = 0; j < sizeof(out->bytes) && j < n; ++j) out->bytes[j] = data[j];
+            if (wipe) {
+                // FNV-1a over the pack's model and serial number, 21 and 11 characters behind the numbers.
+                mark = 2166136261u;
+                for (unsigned j = 61; j < 93 && j < n; ++j) mark = (mark ^ data[j]) * 16777619u;
+                __builtin_memset(receiver.frame, 0, sizeof(receiver.frame));
+            }
+            return Ok;
+        });
+    }
+    template<class Take>
+    __attribute__((noinline)) Error talk(const Command &c, uint8_t target, const uint8_t *value, unsigned bytes, unsigned attempts, bool replies, Take take)
+    {
         lastQuery = c.id;
         lastSize = 0;
+        // What came by itself until now goes first; without a listener nothing does, and what is left over is noise.
+        if (heard) (void)listen();
         if (++request < 0x100) request = 0x100;
         const uint8_t seq = sequence++;
-        uint8_t packet[22] = {0xaa, 0x55, 0, 0, 0, 0, 0, 0, 0x80, c.category, 1, 0, c.instance};
+        uint8_t packet[18 + most] = {0xaa, 0x55, 0, 0, 0, 0, 0, 0, 0x80, c.category, target, 0, c.instance};
         put16(packet + 13, request);
         packet[15] = c.id;
         for (unsigned i = 0; i < bytes; ++i) packet[16 + i] = value[i];
@@ -135,7 +231,7 @@ private:
         Error result = NoReply;
         for (unsigned attempt = 0; attempt < attempts; ++attempt) {
             if (attempt) ++counts.retries;
-            receiver.length = 0;
+            if (!heard) receiver.length = 0;
             if (!port.send(packet, 18 + bytes)) return TxFailed;
             ++counts.tx;
             const uint64_t start = port.us();
@@ -153,51 +249,33 @@ private:
                 if (got == Receiver::More) continue;
                 const auto *f = receiver.frame;
                 const unsigned n = le16(f + 3);
-                uint8_t control[10];
                 if (got == Receiver::BadPayload) {
-                    if (f[2] == 0x80) {
-                        seal(control, 4, 0, 0);
-                        if (!port.send(control, sizeof(control))) return TxFailed;
-                    }
+                    if (!answer(got)) return TxFailed;
                     continue;
                 }
                 if (!n && f[2] == 4) { ++counts.nak; result = Rejected; break; }
                 if (!n && f[2] == 0x40 && f[5] == seq) {
                     ++counts.ack;
-                    if (!out) return Ok;
+                    if (!replies) return Ok;
                     continue;
                 }
                 if (f[2] == 0x80) {
-                    seal(control, 0x40, f[5], 0);
-                    if (!port.send(control, sizeof(control))) return TxFailed;
+                    if (!answer(got)) return TxFailed;
                 } else if (f[2] != 0) {
                     ++counts.other;
                     continue;
                 }
-                if (!out || n < 8 || f[8] != 0x80 || le16(f + 13) != request) {
+                if (event()) continue;
+                if (!replies || n < 8 || f[8] != 0x80 || le16(f + 13) != request) {
                     ++counts.other;
                     continue;
                 }
-                if (f[9] != c.category || f[10] != 0 || f[11] != 1 ||
+                if (f[9] != c.category || f[10] != 0 || f[11] != target ||
                     f[12] != c.instance || f[15] != c.id) {
                     ++counts.mismatch;
                     continue;
                 }
-                lastSize = n - 8;
-                if (lastSize != c.size) {
-                    ++counts.shortReply;
-                    return BadSize;
-                }
-                *out = {};
-                for (unsigned j = 0; j < sizeof(out->bytes) && j < lastSize; ++j)
-                    out->bytes[j] = f[16 + j];
-                if (wipe) {
-                    // FNV-1a over the pack's model and serial number, 21 and 11 characters behind the numbers.
-                    mark = 2166136261u;
-                    for (unsigned j = 61; j < 93 && j < lastSize; ++j) mark = (mark ^ f[16 + j]) * 16777619u;
-                    __builtin_memset(receiver.frame, 0, sizeof(receiver.frame));
-                }
-                return Ok;
+                return take(f + 16, n - 8);
             }
             if (result == NoReply) ++counts.timeout;
         }

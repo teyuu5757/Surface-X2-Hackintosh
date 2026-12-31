@@ -106,6 +106,7 @@ FIELDS = {
     "samstate": "awake",
     "clock": "state why sam calendar up",
     "fan": "n at rpm why reported given orders",
+    "cover": "state there given arrivals error why at keyid keybytes country padid padbytes keyreports keylong padreports padlong refused events other rxerr",
     "buttons": "why powerkind leftkind leftmode rightkind rightmode powerbits leftbits rightbits left right power given sent refused missed",
     "buttonpins": "pinpage n states",
     "buttonsearch": "inputs leftover pull",
@@ -157,7 +158,7 @@ HEX = set(("token attrs cmderr last scanerr window fault files mmu mhi boot base
            "items rom patch bid before raised board pci fabric clocks caps mode intr scl pads gpio zones mask known levels gdsc lnk cmd "
            "acpi wrap fw busy pins cfg dfs version txerr rxerr proof reject flags lines general rid portid portcmd votes caplo caphi cc csts "
            "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 awake orders powerkind leftkind leftmode rightkind rightmode powerbits leftbits rightbits pinpage states sinkbefore sinklong "
-           "unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover n0 n1 n2 n3 n4").split())
+           "unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover n0 n1 n2 n3 n4 keyid padid").split())
 RAM_REASONS = ("none", "outside-ram", "kernel-overlap", "pool-overlap", "outside-efi-ranges",
                "descriptor-unavailable", "mapping-failed", "final-map-gap", "ineligible-final-type",
                "efi-owner-changed", "read-protected", "permission-unknown", "write-to-read-only",
@@ -527,6 +528,12 @@ def decode(message):
         row.update(reason=SAM_WHY[row["why"]], turning=bool(row["rpm"]) and not row["why"], profile=FAN_PROFILE[row["given"]],
                    sam_profile={0: "none", 1: "balanced", 2: "quiet", 3: "better", 4: "best", 255: "unknown"}.get(row["reported"], str(row["reported"])),
                    refused=[name for name, e in zip(("thermal", "fan"), orders) if e])
+    elif tag == "cover":
+        # platform/sam/Cover.h: the state, and which of the two the system has.
+        if row["state"] > 4 or row["there"] > 1 or row["given"] > 3 or max(row["error"], row["why"]) >= len(SAM_WHY) or max(row["keybytes"], row["padbytes"]) > 2048:
+            return None
+        row.update(phase=("unasked", "unknown", "away", "settling", "here")[row["state"]], has=[name for i, name in enumerate(("keyboard", "touchpad")) if row["given"] >> i & 1],
+                   reason=SAM_WHY[row["why"]])
     elif tag == "tempname":
         text = b"".join(row[f"n{i}"].to_bytes(4, "little") for i in range(5)).rstrip(b"\0")
         if not 1 <= row["channel"] <= 16 or row["error"] >= len(SAM_WHY) or len(text) > 18 or any(not 32 < c < 127 for c in text):

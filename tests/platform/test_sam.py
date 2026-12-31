@@ -32,13 +32,26 @@ class Host(unittest.TestCase):
     def test_transport_and_resource_guards(self):
         with tempfile.TemporaryDirectory() as work:
             exe = Path(work) / "test"
-            for name in ("acpi.c", "tablet_acpi.c", "../wifi/wifi_boot.c", "wifi_reserve.c", "uart_aml.c", "uart.cpp", "votes.cpp", "logstore.cpp", "sam.cpp", "charge.cpp", "poweroff.cpp", "tablet.cpp", "../wifi/wifi_smmu.cpp", "../wifi/wifi_mhi.cpp"):
+            for name in ("acpi.c", "tablet_acpi.c", "../wifi/wifi_boot.c", "wifi_reserve.c", "uart_aml.c", "uart.cpp", "votes.cpp", "logstore.cpp", "sam.cpp", "cover.cpp", "charge.cpp", "poweroff.cpp", "tablet.cpp", "../wifi/wifi_smmu.cpp", "../wifi/wifi_mhi.cpp"):
                 with self.subTest(source=name):
                     cmd = ["clang", "-std=c11"] if name.endswith(".c") else ["clang++", "-std=c++17"]
                     subprocess.run([*cmd, "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                                     "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                     HERE / name, "-o", exe], check=True)
                     subprocess.run([exe], timeout=15, check=True)
+
+    def test_cover_line(self):
+        line = ("Surface M61 cover state=4 there=1 given=3 arrivals=1 error=0 why=0 at=5200 keyid=c10 keybytes=119 country=33 padid=c11 padbytes=700 "
+                "keyreports=12 keylong=9 padreports=340 padlong=6 refused=0 events=353 other=0 rxerr=0")
+        row = report.decode(line)[1]
+        self.assertEqual((row["phase"], row["has"], row["keyid"], row["reason"]), ("here", ["keyboard", "touchpad"], 0xc10, "fine"))
+        for bad in (("state=4", "state=5"), ("given=3", "given=4"), ("why=0", "why=13"), ("keybytes=119", "keybytes=4000"), (" rxerr=0", "")):
+            self.assertIsNone(report.decode(line.replace(*bad)), bad)
+        # The driver's own line has these names, in this order.
+        source = (Path(__file__).resolve().parents[2] / "platform/sam/SurfaceSAM.cpp").read_text()
+        said = "".join(re.findall(r'"([^"]*)"', source[source.index('"Surface M61 cover '):source.index("c.state, unsigned(c.wanted)")]))
+        self.assertEqual(re.findall(r"(\w+)=%", said), report.FIELDS["cover"].split())
+        self.assertEqual({n for n, f in re.findall(r"(\w+)=%([ux])", said) if f == "x"}, {n for n in report.FIELDS["cover"].split() if n in report.HEX})
 
     def test_battery_lines(self):
         def said(line):

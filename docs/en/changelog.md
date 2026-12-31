@@ -8,6 +8,23 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.0 (2026-12-31, not on the Surface yet)
+
+First support for the keyboard cover and its touchpad.
+
+- The cover is behind the Surface's own controller (SAM). The driver asks whether one is there, reads how the keyboard and the touchpad describe themselves, and gives both to macOS' own keyboard and mouse driver. It can be put on and taken off at any time.
+- The touchpad works as a mouse for now: moving and clicking. Gestures of several fingers need another mode of it, and come later.
+- The light in the caps lock key is the system's to switch.
+- The journal has how many reports came and how long the longest was, never which keys were pressed.
+- Without a cover nothing changes, apart from a question at the start and one every ten seconds.
+
+The protocol follows what Linux does on every Surface Pro from the 8th on, the Surface Pro 11 with a Snapdragon among them. Upstream's Lenovo laptop has no such part.
+
+**Results**
+
+- [host] On a model of the controller: a cover that is there at the start, put on and taken off later, taken off while it is read, 11 wrong answers, keys in the middle of questions about the battery, and noise on the line are all dealt with as intended, and the battery's figures do not suffer.
+- [measured] Nothing yet. Whether the cover of the 12th edition is the same has to be seen on the machine.
+
 ## 27.3-0.8.2 (2026-12-31, not on the Surface yet)
 
 When a program hangs the GPU, only that program's work is given up, and the desktop and all other programs go on. Until now the whole desktop stood still, and only a restart helped.

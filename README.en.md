@@ -77,7 +77,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Feature | State | Details |
 | --- | :---: | --- |
 | Sleep and wake | 🔴 | Does not work. The system is set not to sleep by itself. Please do not put it to sleep by hand, see [Known problems](#known-problems) |
-| Keyboard cover and its trackpad | 🔴 | Does not work. Not adapted to the Surface yet |
+| Keyboard cover and its trackpad | 🔴 | Does not work. The driver is written (27.3-0.9.0), but has not been tried on the Surface |
 | External displays | 🔴 | Does not work. Not adapted to the Surface yet |
 | USB4 | 🔴 | Does not work. In development, not tried on the Surface yet |
 

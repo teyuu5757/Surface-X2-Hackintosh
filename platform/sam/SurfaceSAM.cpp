@@ -18,8 +18,10 @@
 #include <sys/errno.h>
 #include <sys/sysctl.h>
 #include "Sam.h"
+#include "Cover.h"
 #include "UartKernel.h"
 #include "../../drivers/battery/Charge.h"
+#include "../../drivers/cover/CoverDevice.h"
 #include "../EndNow.h"
 #include "../Evidence.h"
 #include "../Timeline.h"
@@ -288,6 +290,8 @@ struct Rounds {
     charge::Notice notice{};
     charge::Last last{};
     PackFacts facts{};
+    sam::Cover cover{};
+    CoverHost host{};
     unsigned version = 0, samples = 0, changes = 0, failures = 0, history = 0;
     bool lastAC = false;
     unsigned lastState = 0, lastPercent = 0;
@@ -301,7 +305,10 @@ public:
 private:
     static IOReturn ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t);
     void run();
-    bool rest(unsigned ms);             // true: the machine is about to be switched off
+    bool sleep(unsigned ms);            // true: the machine is about to be switched off
+    bool rest(unsigned ms);             // the same, and meanwhile the cover is looked after
+    static void heard(void *self, const sam::Event &event);
+    void tellCover();
     bool watch(Transport &link, unsigned ms);
     void tellSystem(const sam::Sample &v, uint64_t us, bool edge);
     void tellCharger(const sam::Sample &v, bool edge);
@@ -309,6 +316,7 @@ private:
     void end(const sam::Sample &v);
     IOLock *lock;
     bool leaving, over;
+    Transport *line;                    // while the SAM can be asked, and of its thread alone
     surface6::PlatformClient platform{};
     surface6::Evidence evidence{};
     AppleSmartBattery *battery;
@@ -347,7 +355,49 @@ IOReturn SurfaceSAM::ending(void *self, void *, UInt32 message, IOService *, voi
     return kIOReturnSuccess;
 }
 
+void SurfaceSAM::heard(void *self, const sam::Event &event)
+{
+    auto &k = static_cast<SurfaceSAM *>(self)->kept;
+    k.cover.hear(event, surface6::uptimeMs(), k.host);
+}
+
+// Never what was typed: how many reports there were, and the length of the longest.
+__attribute__((noinline)) void SurfaceSAM::tellCover()
+{
+    const auto &c = kept.cover;
+    const auto &h = kept.host;
+    platform.line("Surface M61 cover state=%u there=%u given=%u arrivals=%u error=%u why=%u at=%u keyid=%x keybytes=%u country=%u padid=%x padbytes=%u "
+                  "keyreports=%u keylong=%u padreports=%u padlong=%u refused=%u events=%u other=%u rxerr=%x\n",
+                  c.state, unsigned(c.wanted), c.given, c.arrivals, c.error, c.why, surface6::uptimeMs(), h.seen[0].product, h.seen[0].bytes,
+                  h.seen[0].country, h.seen[1].product, h.seen[1].bytes, c.reports[0], c.sizes[0], c.reports[1], c.sizes[1], h.refused, line ? line->counts.events : 0,
+                  line ? line->counts.other : 0, line ? line->port.s.rxErrors : 0);
+}
+
+// Without a cover the SAM is listened to at every step of the battery's rounds, about four times a second. With one, every four milliseconds: the
+// serial engine keeps no more than 64 bytes in between.
 bool SurfaceSAM::rest(unsigned ms)
+{
+    if (!line || !kept.version) return sleep(ms);
+    auto &cover = kept.cover;
+    const unsigned begun = surface6::uptimeMs();
+    for (;;) {
+        (void)line->listen();
+        const unsigned now = surface6::uptimeMs();
+        if (cover.step(*line, kept.host, now)) tellCover();
+        for (surface6::CoverMail::Letter letter;;) {
+            IOLockLock(lock);
+            const bool any = kept.host.mail.take(letter);
+            IOLockUnlock(lock);
+            if (!any) break;
+            (void)cover.tell(*line, letter.part, letter.feature, letter.bytes, letter.size);
+        }
+        const unsigned gone = now - begun, step = cover.given || cover.state == sam::Cover::Settling ? 4 : 250;
+        if (gone >= ms) return sleep(0);
+        if (sleep(ms - gone < step ? ms - gone : step)) return true;
+    }
+}
+
+bool SurfaceSAM::sleep(unsigned ms)
 {
     IOLockLock(lock);
     if (!leaving) {
@@ -457,7 +507,7 @@ void SurfaceSAM::run()
     regs.platform = &platform;
     Port port(regs);
     Transport link(port);
-    auto &[pack, thermal, names, fan, calendar, times, pace, view, notice, last, facts, version, samples, changes, failures, history, lastAC, lastState, lastPercent] = kept;
+    auto &[pack, thermal, names, fan, calendar, times, pace, view, notice, last, facts, cover, host, version, samples, changes, failures, history, lastAC, lastState, lastPercent] = kept;
     sam::Error error = sam::Ok;
     bool told = false, leave = false;
     const bool opened = port.open(acpi);
@@ -477,6 +527,11 @@ void SurfaceSAM::run()
                  fan.readings, surface6::uptimeMs(), fan.rpm, fan.error, fan.reported, fan.given, fan.failed);
     };
     if (opened) {
+        kept.host.above = this;
+        kept.host.lock = lock;
+        link.whom = this;
+        link.heard = &SurfaceSAM::heard;
+        line = &link;
         for (unsigned round = 0; !leave; ++round) {
             if (!version) {
                 sam::Reply response{};
@@ -540,6 +595,7 @@ void SurfaceSAM::run()
             end(v);
             if (samples <= 2 || edge || failures || samples % 10 == 0)
                 diagnostic(log, acpi, serial, link, 0, version);
+            if (kept.cover.given && samples % 10 == 0) tellCover();
             if (tell) {
                 log.line("Surface M61 power n=%u ac=%u state=%u pct=%u rem=%u full=%u unit=%u rate=%u mv=%u validma=%u ma=%d changes=%u history=%u published=%u\n",
                       samples, unsigned(v.external), v.state, v.percent, v.remaining,
@@ -586,6 +642,8 @@ void SurfaceSAM::run()
         // Also when nothing has answered before: this is the last chance.
         if (leave || rest(0)) IOLog("Surface SAM told of the end: %x\n", sam::notify(link, sam::ScreenOff, sam::Asleep));
     }
+    line = nullptr;
+    kept.cover.leave(kept.host);
     port.release();
     regs.unmap();
     for (unsigned replay = 0; replay < 8 && !leave; ++replay) {

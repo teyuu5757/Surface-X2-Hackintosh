@@ -60,6 +60,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
   - 看得见的变化立刻告诉系统，电压和电流每 30 秒更新一次。系统的电源服务需要的电池包数据也由它提供，都来自 SAM；序列号不外传，只换成一个无法直接读出原号的标识。
   - SAM 会把传感器的名称告诉我们，名称里带“bat”的那个当作电池温度，没有就不提供。
   - 不接电源且只剩 2% 时，`platform/EndNow.h` 让内核正常关机：结束程序、写完数据、卸载磁盘。开机头两分钟不会触发。`sysctl debug.surface_lowest` 可以看或改这个百分比，0 表示关闭，重启后恢复为 2。
+- 键盘盖也在 SAM 后面。`platform/sam/Cover.h` 判断盖子在不在、读取键盘和触控板的描述并接收它们的报告，`drivers/cover/CoverDevice.h` 把两者作为 HID 设备交给系统，`drivers/cover/CoverMail.h` 传递大写锁定灯的状态。都由 `SurfaceSAM.cpp` 的线程执行，因为只有它和 SAM 通话。
 - 风扇由 SAM 自己按温度控制。`platform/sam/Sam.h` 里的 `Fan` 读取转速，并在每次开机时把性能档位设成“平衡”。管理员可以用 `sysctl debug.surface_fan` 看转速或换档位。我们从不要求最低转速，低负载时风扇可以停转。
 - 开机时间也来自 SAM。内核每次都从一个固定日期开始计时，`Sam.h` 里的 `Calendar` 在开机约五秒时读一次 SAM 的时钟（UTC，关机时也走）并设好系统时间。只读不写；已经由网络或用户设过的时间不会改。
 - `diagnostics/power_report.py` 翻译供电芯片的日志。
