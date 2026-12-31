@@ -131,6 +131,7 @@ struct HardBoard {
     static uint64_t now() { return surface6::uptimeUs(); }
     static uint64_t clock() { return now(); }
     // One driver at a time at what they share: the box for power votes, and the free entries of the SMMU.
+    surface6::RailWishes &rails() { return shared->rails; }
     void alone(bool on)
     {
         if (!on) { __atomic_store_n(&shared->alone, 0u, __ATOMIC_RELEASE); return; }

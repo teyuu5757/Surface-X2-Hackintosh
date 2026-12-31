@@ -28,6 +28,8 @@
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
 #include <pexpert/pexpert.h>
+#include <sys/errno.h>
+#include <sys/sysctl.h>
 #include "../../platform/Version.h"
 #include "DiskLanes.h"
 #include "LastWords.h"
@@ -154,9 +156,53 @@ private:
     SurfaceNVMeDisk *disk;
     Request *spare, *unused;
     bool shown, closing, closed, root, told;
+    int links, rests;           // what was last asked of the link and of the disk (diskLink, diskRest)
+    void rest();
 };
 OSDefineMetaClassAndStructors(SurfaceNVMe, IOService)
 SurfaceNVMe *SurfaceNVMe::one;
+
+// How the disk may rest while nobody wants anything of it, for root:
+//   debug.surface_disk_link   the link to it (NvmeDisk::linkRest): 1 always, 0 never
+//   debug.surface_disk_rest   the disk itself (NvmeDisk::rest): 1 on the battery, 2 always, 0 never. The first read after a pause takes 4 ms then, and up
+//                             to 30 after a long one, instead of half a millisecond; so not on the charger
+static int diskLink = 1, diskRest = 1;
+static int diskSwitch(struct sysctl_oid *, void *which, int most, struct sysctl_req *req)
+{
+    int *const v = static_cast<int *>(which);
+    int now = __atomic_load_n(v, __ATOMIC_RELAXED), to = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &to, sizeof(to)))) return err;
+    if (to < 0 || to > most) return EINVAL;
+    __atomic_store_n(v, to, __ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_DECL(_debug);
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_link, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &diskLink, 1, diskSwitch, "I", "Surface: the link to the internal disk rests");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_rest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &diskRest, 2, diskSwitch, "I", "Surface: the internal disk rests by itself");
+// By the thread that has the disk, while nothing is under way. A disk or a link that has refused once is not asked again for the same.
+void SurfaceNVMe::rest()
+{
+    if (!shown || reader.why) return;
+    const int link = __atomic_load_n(&diskLink, __ATOMIC_RELAXED), wish = __atomic_load_n(&diskRest, __ATOMIC_RELAXED);
+    if (link != links) {
+        links = link;
+        platform.line("Surface M61 disklink rests=%u why=%u\n", unsigned(link), reader.linkRest(link));
+    }
+    using surface6::Shared;
+    const Shared *shared = platform.shared();
+    const bool battery = shared && Shared::read(shared->powerAt) && !Shared::read(shared->external);
+    const int to = wish == 2 || (wish == 1 && battery);
+    if (to == rests) return;
+    rests = to;
+    const unsigned rc = reader.rest(to);
+    // The first state in which it rests, and the deepest: microseconds to go there and to come back.
+    const auto &all = reader.state;
+    unsigned first = 0, last = 0;
+    for (unsigned i = 0; i < reader.states; ++i) if (all[i].rest) { if (!first) first = i; last = i; }
+    platform.line("Surface M61 diskrest on=%u why=%u answer=%u alone=%u kinds=%u enter=%u leave=%u deepenter=%u deepleave=%u\n", unsigned(to), rc, reader.answer,
+                  unsigned(reader.byItself), reader.states, all[first].enter, all[first].leave, all[last].enter, all[last].leave);
+}
 
 // Before the system has the disk: is there a place for the last words? From then on they are kept.
 void SurfaceNVMe::listen()
@@ -216,6 +262,8 @@ bool SurfaceNVMe::start(IOService *provider)
     for (unsigned i = 0; i < spares; ++i) { spare[i].next = unused; unused = spare + i; }
     root = startsHere();
     board.noted = !root;
+    sysctl_register_oid(&sysctl__debug_surface_disk_link);
+    sysctl_register_oid(&sysctl__debug_surface_disk_rest);
     // The card's driver may already be on its way.
     if (platform.find(0)) expect();
     if (!surface6::launch<SurfaceNVMe, &SurfaceNVMe::run>(this)) { board.over(); return false; }
@@ -549,6 +597,7 @@ void SurfaceNVMe::loop()
         const bool busy = lanes.step();
         const auto how = Wait::how(!lanes.idle(), surface6::uptimeUs() - moved);
         bool end = false;
+        if (!busy && lanes.idle()) rest();
         if (busy) moved = surface6::uptimeUs();
         else if (how == Wait::Spin) board.spin();
         else if (how != Wait::Sleep) board.pause(how == Wait::Delay ? 20 : 1000);

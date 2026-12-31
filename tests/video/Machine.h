@@ -4,6 +4,7 @@
 // this chip does not have, memory that no table gives.
 #pragma once
 #undef NDEBUG
+#include "../../platform/RailVotes.h"
 #include <cassert>
 #include <cstdarg>
 #include <cstdint>
@@ -39,6 +40,8 @@ struct Machine {
     // ---- what a driver is given
     uint8_t *work() { return scratch.data(); }
     void alone(bool on) { assert(held != on); held = on; }
+    surface6::RailWishes wishes{};
+    surface6::RailWishes &rails() { assert(held); return wishes; }
     void pause(unsigned us) { now += us; }
     void say(const char *f, ...) { char t[400]; va_list v; va_start(v, f); vsnprintf(t, sizeof t, f, v); va_end(v); said += t; }
     // The firmware's place: seen by the processor only while nobody runs there.

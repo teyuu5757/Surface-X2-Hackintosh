@@ -191,6 +191,7 @@ struct EngineState {
     DmaBuf sfrBuf{};
     X1EHfiQueueCtx qctx{};
 
+    uint64_t usedUs = 0;        /* when a film last began (apiRest) */
     /* Active sessions */
     EncSession sess[kMaxSessions]{};
 
@@ -658,6 +659,9 @@ static int sendSysInitLocked()
  * (no HW_CONTROL), as upstream has it. */
 static int ensureReadyLocked()
 {
+    // Every film begins here: the supplies first, for the unit's clock is not lowered while it rests.
+    gVpu.usedUs = nowUs();
+    if (gVpu.power.voted && !gVpu.power.high && !gVpu.power.vote()) return -5;
     if (gVpu.sysReady) return 0;
     if (gVpu.consecResetFail >= 3u) return -5;
     Power &power = gVpu.power;
@@ -1435,6 +1439,19 @@ static inline int reached()
     EngineState *p = __atomic_load_n(&gVpuPtr, __ATOMIC_ACQUIRE);
     const int s = p ? p->stage : 0;
     return s < 0 ? -s : s;
+}
+/* Now and then: without a film for five seconds the supplies go down to what the rest of the chip needs. True: they are down. */
+static inline bool apiRest()
+{
+    if (!__atomic_load_n(&gVpuPtr, __ATOMIC_ACQUIRE)) return false;
+    IOLockLock(gVpu.lock);
+    bool films = !gVpu.sysReady || nowUs() - gVpu.usedUs < 5000000ULL;
+    for (uint32_t i = 0; i < kMaxSessions; ++i) films |= gVpu.sess[i].active;
+    for (uint32_t i = 0; i < kMaxDecSessions; ++i) films |= gDecSess[i] != nullptr;
+    if (!films && gVpu.power.high) (void)gVpu.power.vote(false);
+    const bool down = !gVpu.power.high;
+    IOLockUnlock(gVpu.lock);
+    return down;
 }
 static inline uint64_t framesDone()
 {

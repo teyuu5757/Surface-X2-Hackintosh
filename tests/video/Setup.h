@@ -33,7 +33,7 @@ static void names(Machine &m)
         strncpy(reinterpret_cast<char *>(&m.names[e]), all[i], 8);
         Machine::put32(m.names, e + 16, 0x30000 + 0x10 * i);
         Machine::put16(m.names, e + 20, 8); Machine::put16(m.names, e + 22, uint16_t(8 * i));
-        for (unsigned l = 0; l < 4; ++l) Machine::put16(m.names, 144 + 96 + 8 * i + 2 * l, uint16_t(64 * (l + 1)));
+        for (unsigned l = 0; l < 4; ++l) Machine::put16(m.names, 144 + 96 + 8 * i + 2 * l, uint16_t(l ? 128 * (l + 1) : 0));
     }
 }
 static bool dark(Machine &m) { return !m.powered(0x8034) && !m.powered(0x8068) && !m.locked && !m.runs(Machine::Gcc, 0x3201c) && !m.runs(Machine::Gcc, 0x32030); }

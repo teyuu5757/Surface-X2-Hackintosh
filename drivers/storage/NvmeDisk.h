@@ -67,14 +67,15 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
         Fine, Nothing, Elsewhere, Trail, Mapping, Asleep, Port, Unlinked, Another, Sleeping, Address, Features, Pending, Turn, Table, NoMemory,
         Stuck, Failed, Silent, Mixed, Refused, Sectors, NoTable, BadTable, Reasons
     };
-    enum Command : unsigned { CreateSubmission = 1, CreateCompletion = 5, Identify = 6 };
+    enum Command : unsigned { CreateSubmission = 1, CreateCompletion = 5, Identify = 6, SetFeatures = 9 };
+    static constexpr unsigned restByItself = 0x0c;              // the one feature that is ever set
     enum Data : unsigned { Flush = 0, Write = 1, Read = 2, Free = 9 };
     enum Own : unsigned { Ours, NoneOfOurs, Incomplete, Overlaps, Shape };
     // By queue: 0 is the administrator's, 1 for data. The same number is another command on the other queue.
     static constexpr bool allowed(unsigned queue, unsigned command, bool writes)
     {
         return queue ? command == Read || (writes && (command == Write || command == Flush || command == Free))
-                     : command == CreateSubmission || command == CreateCompletion || command == Identify;
+                     : command == CreateSubmission || command == CreateCompletion || command == Identify || command == SetFeatures;
     }
     static constexpr unsigned page = 4096, entries = 64;        // of each queue: a page of commands, and more than there are lanes
     // Pages 0-3 queues, 4 answers, 5 for each lane the list of its pages but the first, and behind them the lanes, the big ones first.
@@ -109,6 +110,11 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     DiskOwn own{};                              // stays empty unless OWNEDWHY is Ours
     unsigned ownedWhy = NoneOfOurs;
     bool frees = false;                         // the disk knows FREE
+    // Its states of rest as it describes them: microseconds to go there and to come back, and whether it is one in which it takes no commands (it
+    // comes back by itself for one). BYITSELF: it can go there alone.
+    struct State { unsigned enter, leave; bool rest; } state[8]{};
+    unsigned states = 0;
+    bool byItself = false;
     Part part[kept]{};
 
     NvmeStream<IO> stream{io};
@@ -120,6 +126,44 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
         if (!why) why = talk();
         if (why && begun) finish();
         return why;
+    }
+    // After how long without a command the disk goes to rest by itself, and where (Autonomous Power State Transition, NVMe 2.0, 8.1.17). For each state
+    // the next deeper one that is worth it, by the rule of Linux (nvme_configure_apst): one that costs up to 15 ms there and back after 100 ms, one
+    // that costs up to 100 ms after two seconds, and none that costs more. Until 27.3-0.9.30 nobody asked for it, and the disk never rested.
+    static constexpr unsigned quick = 15000, quickAfter = 100, slow = 100000, slowAfter = 2000;
+    static uint64_t nextRest(const State (&all)[8], unsigned n, unsigned from)
+    {
+        for (unsigned i = from + 1; i < n; ++i) {
+            const uint64_t both = uint64_t(all[i].enter) + all[i].leave;
+            if (all[i].rest && both <= slow) return i << 3 | (both <= quick ? quickAfter : slowAfter) << 8;
+        }
+        return 0;
+    }
+    // Whether the link between the port and the disk may rest while nothing goes over it (ASPM L1, PCI Express 5.4.1). The firmware has set up the deeper
+    // kinds of it at both ends (L1 substates) and left this off. The port first, and the other way round on the way back. A read right after others
+    // takes as long as before; one after a pause of 20 ms and more half a millisecond longer (measured on the Surface).
+    unsigned linkRest(bool on)
+    {
+        if (!ready()) return failure();
+        const unsigned above = capability(A::Port, 16), below = capability(A::Disk, 16);
+        if (!above || !below || !(io.get(A::Port, above + 12) >> 11 & 1) || !(io.get(A::Disk, below + 12) >> 11 & 1)) return Refused;
+        const auto set = [&](A a, unsigned at) { io.set16(a, at, (io.get(a, at) & 0xfffc) | (on ? 2 : 0)); return (io.get(a, at) & 3) == (on ? 2u : 0u); };
+        const bool first = on ? set(A::Port, above + 16) : set(A::Disk, below + 16);
+        return first && (on ? set(A::Disk, below + 16) : set(A::Port, above + 16)) ? Fine : Stuck;
+    }
+    // Only when nothing is under way. Not Fine: the disk has refused it (ANSWER), and goes on as before.
+    unsigned rest(bool on)
+    {
+        if (!ready()) return failure();
+        if (under || !byItself || !states) return Refused;
+        uint8_t *table = at(4 * page);
+        for (unsigned i = 0; i < page; ++i) table[i] = 0;
+        for (unsigned i = 0; on && i < states; ++i) {
+            const uint64_t v = nextRest(state, states, i);
+            for (unsigned k = 0; k < 8; ++k) table[8 * i + k] = uint8_t(v >> 8 * k);
+        }
+        io.sync(4 * page, page);
+        return ask(0, SetFeatures, 0, 4 * page, restByItself, on);
     }
     unsigned under = 0;                         // commands under way
     unsigned laneCount() const { return io.big + io.small; }       // lanes there are
@@ -416,6 +460,7 @@ private:
     unsigned send(unsigned q, unsigned what, unsigned space, unsigned to, unsigned a, unsigned b, unsigned c, unsigned n, unsigned &number)
     {
         if (!allowed(q, what, own.count) || to >= extent() || to % page || !n) return Refused;
+        if (!q && what == SetFeatures && (a != restByItself || b > 1 || c || n != 1)) return Refused;
         // Several pages are one lane, from its first page on, and no more than it has.
         unsigned mine = 0;
         while (n > 1 && mine < laneCount() && dataOf(mine) != to) ++mine;
@@ -525,6 +570,9 @@ private:
         for (unsigned i = 0; i < 8; ++i) firmware[i / 4] |= unsigned(p[64 + i]) << (24 - 8 * (i % 4));
         namespaces = word(p + 516);
         frees = p[520] >> 2 & 1;
+        byItself = p[265] & 1;
+        states = p[263] < 8 ? p[263] + 1u : 0;              // more than anybody has; then it is left alone
+        for (unsigned i = 0; i < states; ++i) state[i] = {word(p + 2052 + 32 * i), word(p + 2056 + 32 * i), (p[2051 + 32 * i] >> 1 & 1) != 0};
         if (!io.step(place = 8)) return Trail;
         if ((rc = fetch(0, Identify, 1, 4 * page, 0))) return rc;
         const unsigned form = word(p + 128 + 4 * (p[26] & 15)), shift = form >> 16 & 255;

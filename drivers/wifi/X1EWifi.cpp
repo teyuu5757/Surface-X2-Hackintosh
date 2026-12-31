@@ -104,6 +104,9 @@ void nw_wifi_ring_state(char *text, int size);
 #include "../../platform/LineTrust.h"
 #endif
 
+#ifdef SURFACE_2076
+extern "C" void surface_wifi_rest(int on);     // surface_mhi.py
+#endif
 namespace {
 
 static constexpr uint64_t kCfgPhys     = 0x7C100000ULL;
@@ -651,6 +654,23 @@ uint64_t gMsiRouter = 0;
 #ifdef SURFACE_2076
 int gLineWish = 1, gLineOpen = 0;
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_line, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &gLineWish, 0, sysctl_handle_int, "I", "Surface: whether the Wi-Fi card may interrupt");
+// 27.3-0.9.31: whether the radio sleeps between packets. -1: as macOS wants it, which is on the battery only; 0 never, 1 always. For root.
+static int gRestWish = -1, gRestLevel;
+static void restTold() { const int wish = __atomic_load_n(&gRestWish, __ATOMIC_RELAXED); surface_wifi_rest(wish < 0 ? __atomic_load_n(&gRestLevel, __ATOMIC_RELAXED) : wish); }
+static int restSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    int now = __atomic_load_n(&gRestWish, __ATOMIC_RELAXED), to = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &to, sizeof(to)))) return err;
+    if (to < -1 || to > 1) return EINVAL;
+    __atomic_store_n(&gRestWish, to, __ATOMIC_RELAXED);
+    restTold();
+    return 0;
+}
+// Whether the link to the card rests while nothing goes over it (WifiBoard::linkRest), 1 or 0. On the charger too: it is heat that nobody needs.
+int gLinkWish = 1;
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_link, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &gLinkWish, 0, sysctl_handle_int, "I", "Surface: whether the link to the Wi-Fi card rests");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_rest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, restSwitch, "I", "Surface: whether the radio sleeps between packets");
 #endif
 void msiIrq(void *)
 {
@@ -705,6 +725,8 @@ void msiAttach()
     gParfWas = gParf.r32(0x22c);
     gDbi.w32(0x828, 0xffffffffu);
     sysctl_register_oid(&sysctl__debug_surface_wifi_line);
+    sysctl_register_oid(&sysctl__debug_surface_wifi_rest);
+    sysctl_register_oid(&sysctl__debug_surface_wifi_link);
     xlog("MSI: interrupt %u is ours\n", line);
 #else
     if (!gWantIrq) {
@@ -962,6 +984,28 @@ extern "C" { unsigned int nw_board_debug_mask_sink; }
 // x1e-wifi-bhie-quiet ms (default 2000) while only the root port / PARF are watched.
 uint32_t gBhieQuietMs = 0;
 } // namespace
+
+#ifdef SURFACE_2076
+// LEVEL: what macOS has said, or -1 to ask for it.
+int x1e_wifi_rest(int level)
+{
+    if (level >= 0) { __atomic_store_n(&gRestLevel, level, __ATOMIC_RELAXED); restTold(); }
+    return __atomic_load_n(&gRestLevel, __ATOMIC_RELAXED);
+}
+// On the driver's own thread, every two seconds. The link is left awake for the first half minute, in which the card gets its firmware and its network.
+// One that has refused is not asked again for the same.
+void x1e_wifi_link_look(void)
+{
+    static int now = 0;
+    static uint32_t rounds;
+    const int wish = __atomic_load_n(&gLinkWish, __ATOMIC_RELAXED);
+    if (rounds < 15) { ++rounds; return; }
+    if (wish == now) return;
+    now = wish;
+    const bool good = surfaceRadio.linkRest(wish);
+    xlog("the link to the card %s: %s\n", wish ? "may rest" : "stays awake", good ? "done" : "not possible");
+}
+#endif
 #ifdef SURFACE_2076
 extern "C" void surface_wifi_pci(unsigned phase)
 {

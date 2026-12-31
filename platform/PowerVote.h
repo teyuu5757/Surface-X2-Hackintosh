@@ -3,16 +3,19 @@
 // Guoguang's QcomRpmh.c (eaa3489, BSD-2-Clause-Patent); that the boxes of the X2 lie 0xd00 further is glymur.dtsi's. BOARD: get and set for
 // the place Rsc, pause(microseconds), and alone(bool): nobody else is at the box in between.
 #pragma once
+#include "RailVotes.h"
 extern "C" {
 #include "../third_party/snapdragon-hackintosh/stage1-kc/native-display/QcomRpmh.h"
 }
 
 namespace surface8 {
-template<class Board> bool powerVote(Board &b, const uint32_t *address, const uint32_t *data, unsigned count)
+// FILL writes DATA when nobody else is at it any more: for what depends on the wishes of others (RailVotes.h).
+template<class Board, class Fill> bool powerVote(Board &b, const uint32_t *address, uint32_t *data, unsigned count, Fill fill)
 {
     constexpr unsigned box = 1, offset = 0xd00;
     QcomRpmhWrite w[24]{};
     b.alone(true);
+    fill(data);
     const QcomRscLayout l = qcom_rsc_layout(b.get(Board::Rsc, 0));
     const unsigned n = qcom_rpmh_active_request(&l, box, address, data, count, w, 24);
     bool done = false;
@@ -26,5 +29,12 @@ template<class Board> bool powerVote(Board &b, const uint32_t *address, const ui
     }
     b.alone(false);
     return done;
+}
+template<class Board> bool powerVote(Board &b, const uint32_t *address, const uint32_t *data, unsigned count)
+{
+    uint32_t copy[4]{};
+    if (count > 4) return false;
+    for (unsigned i = 0; i < count; ++i) copy[i] = data[i];
+    return powerVote(b, address, copy, count, [](uint32_t *) {});
 }
 } // namespace surface8

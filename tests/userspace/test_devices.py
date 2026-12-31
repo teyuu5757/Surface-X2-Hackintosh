@@ -27,7 +27,8 @@ class Devices(unittest.TestCase):
         (self.data / "front.txt").write_text("size old")
         stubs = Path(self.folder.name) / "stubs"
         stubs.mkdir()
-        for name, does in (("id", "echo 0"), ("chown", "exit 0"), ("stat", "echo 0 644"), ("launchctl", f'echo "$@" >> "{self.folder.name}/asked"')):
+        for name, does in (("id", "echo 0"), ("chown", "exit 0"), ("stat", "echo 0 644"), ("launchctl", f'echo "$@" >> "{self.folder.name}/asked"'),
+                           ("defaults", f'echo "defaults $@" >> "{self.folder.name}/asked"')):
             (stubs / name).write_text(f"#!/bin/sh\n{does}\n")
             (stubs / name).chmod(0o755)
         self.stubs = stubs
@@ -36,7 +37,7 @@ class Devices(unittest.TestCase):
         out = self.work / "devices"
         module(ROOT / "installer/devices.py").prepare(self.work, out)
         script = (out / "devices.sh").read_text().replace("export PATH=", f"export PATH={self.stubs}:")
-        for place in ("DATA=", "HAL=", "JOB=", "TURN=", "ABSENT=", "ASSETS=", "LINK="):
+        for place in ("DATA=", "HAL=", "JOB=", "TURN=", "ABSENT=", "PACE=", "ASSETS=", "LINK="):
             self.assertIn(place + "/", script)
             script = script.replace(place + "/", f"{place}{self.system}/")
         script = script.replace('APP="/', f'APP="{self.system}/')
@@ -58,6 +59,10 @@ class Devices(unittest.TestCase):
         self.assertTrue((self.system / "Library/LaunchAgents/org.surfacedarwin.rotation.plist").is_file())
         self.assertFalse((self.system / "Library/Audio").exists())
         self.assertEqual({p.name: p.read_text() for p in self.data.iterdir()}, {"qcvss8480.mbn": "the video unit's", "front.txt": "size old"})
+        # The record of the battery, without the questions to a Mac's SMC first.
+        asked = (Path(self.folder.name) / "asked").read_text().splitlines()
+        self.assertEqual(asked[:3], [f"defaults write {self.system}/Library/Preferences/com.apple.powerlogd.plist SMCMonitorCadence -int 0",
+                                     "enable system/com.apple.PerfPowerServices", "enable system/com.apple.PerfPowerServicesExtended"])
         got = self.run_it(script, "--remove")
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertFalse((self.system / "usr/local/libexec/surface-rotation").exists())
@@ -84,7 +89,7 @@ class Devices(unittest.TestCase):
         self.assertEqual(there.stat().st_mode & 0o777, 0o755)
         self.assertEqual(self.run_it(script, "--remove").returncode, 0)
         self.assertFalse(there.exists())
-        self.assertEqual((Path(self.folder.name) / "asked").read_text().splitlines(),
+        self.assertEqual([line for line in (Path(self.folder.name) / "asked").read_text().splitlines() if "prngseedd" in line],
                          ["disable system/com.apple.prngseedd", "bootout system/com.apple.prngseedd", "enable system/com.apple.prngseedd"])
 
     def test_nothing_and_damaged(self):

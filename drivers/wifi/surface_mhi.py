@@ -14,7 +14,8 @@ PIN = {"boot": "4cc32c9af2312e9651730cff66820e944ab2ac2a2ba1a5a66dba1aca928cb4c2
        "pci": "8fa3019421b65b983371596f8c2bf7f0ce73797fe2cbdcdddacc175a2261e892",
        "mac": "abb68ec4247b8c5a4f0013381ad10c138a463e2bca1c1ce117c575dd954bc201",
        "core": "a2a0cd02e05ff3b8b24b496289353634d56c9960cf1e1010dfe358440c2b5131",
-       "qmi": "0d108d0c48e43c965a5e270897e95923ee2c56f1e2db1c5efc2d0ac038001b0e"}
+       "qmi": "0d108d0c48e43c965a5e270897e95923ee2c56f1e2db1c5efc2d0ac038001b0e",
+       "nw_mainline": "42e1c2a38e18c16a90c0b2a2a77aa1582934ec855965fc8baacb00231e766604"}
 
 
 COUNTRY = """/* Surface, 27.3-0.0.2. Until the card is connected every scan makes an interface
@@ -118,6 +119,44 @@ def country(text):
     return text
 
 
+REST = """/* Surface, 27.3-0.9.31. Whether the radio may sleep between packets while it is connected: the access point keeps what comes meanwhile.
+ * mac80211 and ath12k do all of it, for each connection anew, once somebody has asked cfg80211 for it. Nobody had, so the receiver was on all the
+ * time. The one who wants it is another thread; it is done here, with the locks that nl80211 takes for the same. */
+static int surface_rest_wanted, surface_rest_now;
+void surface_wifi_rest(int on) { __atomic_store_n(&surface_rest_wanted, !!on, __ATOMIC_RELAXED); }
+static void surface_rest(struct net_device *dev)
+{
+	struct cfg80211_registered_device *rdev = wiphy_to_rdev(dev->ieee80211_ptr->wiphy);
+	int on = __atomic_load_n(&surface_rest_wanted, __ATOMIC_RELAXED), result;
+
+	surface_wifi_air(4, 0);
+	if (on == surface_rest_now || !rdev->ops->set_power_mgmt)
+		return;
+	rtnl_lock();
+	wiphy_lock(&rdev->wiphy);
+	result = rdev->ops->set_power_mgmt(&rdev->wiphy, dev, on, -1);
+	if (!result)
+		dev->ieee80211_ptr->ps = on;
+	wiphy_unlock(&rdev->wiphy);
+	rtnl_unlock();
+	surface_rest_now = on;
+	lx_log(6, "wifi: the radio %s between packets: %d", on ? "sleeps" : "stays awake", result);
+}
+
+"""
+
+
+def rest(text):
+    """For src/nw_mainline.c, where the driver's own thread comes by every two seconds."""
+    for old, new in (('#include "nw_mainline.h"\n', '#include "nw_mainline.h"\n#include "MhiPort.h"\n'),
+                     ("static struct work_struct transmit_work;\n", REST + "static struct work_struct transmit_work;\n"),
+                     ("    if (dev) channels_snapshot(dev);\n", "    if (dev) channels_snapshot(dev);\n    if (dev) surface_rest(dev);\n")):
+        if text.count(old) != 1:
+            raise ValueError("unmatched rest hook: " + old)
+        text = text.replace(old, new)
+    return text
+
+
 def unit(name, raw):
     if hashlib.sha256(raw).hexdigest() != PIN[name]:
         raise ValueError("unexpected prepared MHI source: " + name)
@@ -132,6 +171,8 @@ def unit(name, raw):
     def after(anchor, addition):
         change(anchor, anchor + "\n\t" + addition)
 
+    if name == "nw_mainline":
+        return rest(text)
     if name == "mac":
         # The common build patches this file in memory too.
         return country(runpy.run_path(str(Path(__file__).with_name("ath12k_awdl_restart.py")))["patch"](text))
@@ -263,10 +304,10 @@ def build(output, objects):
     recipe = runpy.run_path(str(script.with_name("build-ath12k-objs.py")))
     result = list(objects)
     for name in PIN:
-        tree = "mhi" if name in ("pm", "boot") else "ath12k"
-        src, original, flags = recipe["job"](tree + ":" + name + ".c")
+        tree = "src/" if name == "nw_mainline" else "mhi:" if name in ("pm", "boot") else "ath12k:"
+        src, original, flags = recipe["job"](tree + name + ".c")
         if result.count(str(original)) != 1:
-            raise ValueError("expected one common MHI object: " + name)
+            raise ValueError("expected one common object: " + name)
         obj = output / original.name
         subprocess.run([recipe["CLANG"], "-c", *flags, *recipe["FLAGS"],
                         "-I", str(script.parent),

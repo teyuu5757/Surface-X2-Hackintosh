@@ -41,27 +41,32 @@ template<class Board> struct VideoPower {
         }
     }
 
-    // The two rails and the way to the memory (the switch MM1). The display has them too, by the firmware's vote, and a vote of ours takes the
-    // place of that one: so the highest level, and it stays when the video unit rests, as on Guoguang's Yoga.
-    bool vote()
+    // The two rails, at their highest while there are films, and the way to the memory (MM1, which the display has too; a switch, on or off: its
+    // enable_mask in interconnect/qcom/glymur.c). Until 27.3-0.9.32 the rails stayed there for good, as on Guoguang's Yoga (platform/RailVotes.h).
+    bool vote(bool works = true)
     {
-        constexpr unsigned dbBytes = 0x20000;
-        uint8_t *copy = b.work();
-        for (unsigned i = 0; i < dbBytes; i += 4) { const uint32_t w = b.get(Board::CmdDb, i); __builtin_memcpy(copy + i, &w, 4); }
         const char *names[2] = {"mxc.lvl", "mmcx.lvl"};
-        uint32_t address[2]{}, level[2]{};
-        for (unsigned i = 0; i < 2; ++i) {
-            QcomRpmhResource r{};
-            if (qcom_cmd_db_find(copy, dbBytes, names[i], &r) || !r.address || qcom_rpmh_level_index(&r, ~0u, &level[i])) return false;
-            address[i] = r.address;
+        if (!voted) {                                                   // the names' table is 128 KiB past the caches: once is enough
+            constexpr unsigned dbBytes = 0x20000;
+            uint8_t *copy = b.work();
+            for (unsigned i = 0; i < dbBytes; i += 4) { const uint32_t w = b.get(Board::CmdDb, i); __builtin_memcpy(copy + i, &w, 4); }
+            for (unsigned i = 0; i < 2; ++i) if (qcom_cmd_db_find(copy, dbBytes, names[i], &rail[i]) || !rail[i].address) return false;
+            if (qcom_cmd_db_find(copy, dbBytes, "MM1", &way) || !way.address) return false;
         }
-        QcomRpmhResource way{};
-        if (qcom_cmd_db_find(copy, dbBytes, "MM1", &way) || !way.address) return false;
-        const uint32_t full = 1u << 30 | 1u << 29 | 0x3fff;             // bcm-voter.c: a commit, valid, all it can give
-        voted = surface8::powerVote(b, address, level, 2) && surface8::powerVote(b, &way.address, &full, 1);
-        return voted;
+        const uint32_t address[2] = {rail[0].address, rail[1].address};
+        uint32_t level[2]{};
+        const uint32_t open = 1u << 30 | 1u << 29 | 1;                  // bcm-voter.c: a commit, valid, on
+        const bool first = !voted, done = surface8::powerVote(b, address, level, 2, [&](uint32_t *to) {
+            using surface6::RailWishes;
+            for (unsigned i = 0; i < 2; ++i)
+                (void)qcom_rpmh_level_index(&rail[i], b.rails().ask(RailWishes::find(names[i]), RailWishes::Video, works ? RailWishes::most : 0), &to[i]);
+        });
+        if (first) voted = done && surface8::powerVote(b, &way.address, &open, 1);
+        high = done ? works : high;
+        return done && voted;
     }
-    bool voted = false;
+    QcomRpmhResource rail[2]{}, way{};
+    bool voted = false, high = false;           // HIGH: the rails are as films need them
 
     // VOTED clocks do not say reliably that they run; for the others it is awaited.
     bool clock(typename Board::Place p, unsigned at, bool sure)

@@ -59,6 +59,10 @@ static_assert(surface6::scanRecordBytes == SHENG_WIFI_SCAN_RESULT_BYTES &&
 
 // X1EWifi.cpp
 extern "C" void x1e_wifi_wake(void);
+#ifdef SURFACE_2076
+int x1e_wifi_rest(int level);              // X1EWifi.cpp
+void x1e_wifi_link_look(void);
+#endif
 extern "C" void x1e_wifi_log(const char *line);
 extern "C" void x1e_wifi_en0_link(int up);
 // IOKit's private event post (com.apple.kpi.unsupported): kev_msg_post refuses Apple's vendor code.
@@ -1018,7 +1022,20 @@ int apple80211(bool set, apple80211req &rq, unsigned &cursor)
             log("a80211: leave request %d\n", type);
             leave();
             return 0;
-        case kScanCacheClear: case kLocale: case kCountryCode: case kPowerSave: case kAuthType: case kCipherKey: case kAbortScan:
+#ifdef SURFACE_2076
+        case kPowerSave: {
+            // {version, level}: 0 on the charger, and something else on the battery (airportd's psCallback).
+            uint32_t in[2];
+            if (copy_in(rq, in, sizeof in))
+                return EFAULT;
+            log("a80211: power saving %u\n", in[1]);
+            x1e_wifi_rest(static_cast<int>(in[1]));
+            return 0;
+        }
+#else
+        case kPowerSave: return 0;
+#endif
+        case kScanCacheClear: case kLocale: case kCountryCode: case kAuthType: case kCipherKey: case kAbortScan:
             return 0;
         case kAfterJoin450: case kAfterLeave560: {
             // 4.33b: airportd sends 450 (56 bytes, ioctl) ~4 s after every association and gives up the join when it is
@@ -1063,7 +1080,11 @@ int apple80211(bool set, apple80211req &rq, unsigned &cursor)
         w[0] = 1; w[1] = 1; w[2] = authUpper; w[3] = 0;
         return copy_out(rq, w, 16);
     }
+#ifdef SURFACE_2076
+    case kPowerSave: return answer_value(rq, static_cast<uint32_t>(x1e_wifi_rest(-1)));
+#else
     case kPowerSave: return answer_value(rq, 0);
+#endif
     case kCardCaps:
         sheng_wifi_caps_fill(out.raw);
         // 4.33f: TKIP/WPA1 (1, 12, 13, 15).
@@ -1261,6 +1282,7 @@ extern "C" void surface_wifi_air(unsigned step, unsigned n)
     auto &t = gSurfaceTimes;
     if (!step) t.air0(surface6::uptimeMs(), n);
     else if (step == 1) t.air1(surface6::uptimeMs());
+    else if (step == 4) x1e_wifi_link_look();
     else ++(step == 2 ? t.country : t.spared);
 }
 #endif

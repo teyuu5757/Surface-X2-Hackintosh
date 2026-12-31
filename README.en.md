@@ -31,7 +31,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.9.30`, confirmed on the Surface |
+| **Current version** | `27.3-0.9.36`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -62,8 +62,8 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Graphics | 🟢 | Works. The GPU draws the desktop, apps and Safari's pages, and runs at 310–1350 MHz as needed. How pages look has not been checked one by one |
 | NPU | 🟢 | Works. The system's Core ML calculates with it, and so does the model that reads text for searching photos. Recognising text takes about 0.4 s and Live Text about 0.5 s, with nearly the same results as an M4 Mac; very large letters are missed now and then. In the first 90 seconds after the start the CPU does it |
 | Internal SSD | 🟢 | Works. Only our own three partitions can be written; the Windows partition is read-only |
-| Fan | 🟢 | Works. The machine turns it by temperature |
-| Battery and temperatures | 🟢 | Works. Charge level, capacity and cycles; a charger that comes or goes is seen within about half a second. With 2% left and no charger it shuts down, which was tried in the emulator only. The whole machine draws about 8 W idle with the display on and 15 W with a film in 4K60, which would be about 6.5 and 3.5 hours; it has not been run until empty |
+| Fan | 🟢 | Works. The machine turns it by temperature, and it stops after a while without work |
+| Battery and temperatures | 🟢 | Works. Charge level, capacity and cycles; a charger that comes or goes is seen within about half a second. With 2% left and no charger it shuts down, which was tried in the emulator only. The whole machine draws about 4.7 W idle with the display on, which would be about 11 hours; about 15 W with a film in 4K60, measured before the savings. It has not been run until empty |
 
 ### Display, sound and cameras
 
@@ -121,6 +121,20 @@ The figures are the middle ones of five runs with a still picture, by [`smallwor
 The largest one: whenever a processor had nothing to do, the kernel went into the firmware to wait, and it took about 8 µs until it was back. Now it waits with an ordinary instruction. Of the 7.2 seconds saved at the start, 7 are the boot menu, which waits 3 seconds instead of 10. Of the 14.8 that are left, the firmware takes about 10.3, which is not ours to change.
 
 An earlier step: from the start of the kernel to the desktop it took 22.2 seconds with 27.3-0.8.0, and 6.2 since 27.3-0.9.3.
+
+With SSBS on since 27.3-0.9.27, everyday work of the kernel takes another 6 to 28% less time; see the [changelog](docs/en/changelog.md).
+
+### Power and heat
+
+With the display on and nothing going on:
+
+| Test | Before | 27.3-0.9.36 | Change |
+| --- | ---: | ---: | ---: |
+| The whole machine | about 6.9 W | **4.7 W** | 32% less |
+| Fan | 3000 turns a minute, never stops | **stops after about 8 minutes** | — |
+| Wakeups of the processors each second | about 6500 | **about 1060** | 84% less |
+
+About 1.8 W of it comes from the PCI Express link to the internal SSD, which rests now when it has nothing to carry.
 
 ### Internal SSD
 

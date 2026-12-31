@@ -115,11 +115,17 @@ class Npu(unittest.TestCase):
         self.assertLess(door.index("clientHasPrivilege(token, kIOClientPrivilegeAdministrator)"), door.index("OSTypeAlloc(X1ECdspUserClient)"))
 
     def test_shared_rails(self):
-        """The rails that the display needs as well never lose their vote by the NPU."""
+        """The rails that the display needs as well never go below what it needs by the NPU, nor by the video unit: everybody's wish goes through one place."""
         text = code("drivers/npu/NpuStart.h")
         self.assertIn("rails = 3, stay = 2", text)
         self.assertIn('i == 0 ? "cx.lvl" : i == 1 ? "mxc.lvl" : "nsp.lvl"', text)
-        self.assertIn("for (unsigned i = on ? 0 : Which::stay; i < Which::rails; ++i)", code("drivers/audio/AdspStart.h"))
+        self.assertIn("if (i < Which::stay) want = b.rails().ask(RailWishes::find(Which::rail(i)), RailWishes::Npu, want);", code("drivers/audio/AdspStart.h"))
+        self.assertIn("b.rails().ask(RailWishes::find(names[i]), RailWishes::Video,", code("drivers/video/VideoPower.h"))
+        # Nobody else names one of them.
+        users = [p for folder in ("drivers", "platform") for p in (ROOT / folder).rglob("*") if p.suffix in (".h", ".cpp") and re.search(r'"(?:cx|mxc|mmcx)\.lvl"', code(p.relative_to(ROOT)))]
+        # The GPU's processor has a voice of its own: its driver only tells it the levels.
+        self.assertEqual(sorted(p.name for p in users), ["GpuProtocol.h", "NpuStart.h", "RailVotes.h", "VideoPower.h"])
+        self.assertNotIn("powerVote", code("drivers/gpu/GpuProtocol.h"))
 
     def test_engine_order(self):
         """The neural engine is shown before the 90 seconds, only with the owner's sign, after the service's door, and can be hidden."""

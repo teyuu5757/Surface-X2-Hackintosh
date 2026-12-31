@@ -524,6 +524,28 @@ struct SurfaceRadio {
         }
         return 0;
     }
+    // Whether the link to the card may rest while nothing goes over it (ASPM L1, with the deeper kinds of it that the firmware has set up at both ends
+    // and samplePath(M6Armed) takes away at the card). The driver starts without (x1e_wifi_link_look). The port first,
+    // and the other way round on the way back. The upper half of the port's word has bits that are cleared by a 1, so it is written as 0.
+    unsigned linkRests=0;
+    bool linkRest(bool on)
+    {
+        if (!owned || !link()) return false;
+        const unsigned port=gDbi.r32(0x80), card=gCfg.r32(kPcieCap+16), l1=trace.ep.caps.l1;
+        if (port==~0u || card==~0u || !(gDbi.r32(0x7c)>>11&1) || !(gCfg.r32(kPcieCap+12)>>11&1)) return false;
+        if (on) {
+            if (l1 && l1Saved) gCfg.w32(l1+8,gCfg.r32(l1+8)|l1Saved);
+            gDbi.w32(0x80,(port&0xfffc)|2);
+            bCfgWrite(kPcieCap+16,2,(card&0xfffc)|2);
+        } else {
+            bCfgWrite(kPcieCap+16,2,card&0xfffc);
+            gDbi.w32(0x80,port&0xfffc);
+            if (l1 && l1Saved) gCfg.w32(l1+8,gCfg.r32(l1+8)&~12u);
+        }
+        const bool good=(gDbi.r32(0x80)&3)==(on ? 2u : 0u) && (gCfg.r32(kPcieCap+16)&3)==(on ? 2u : 0u);
+        linkRests=good && on;
+        return good;
+    }
     bool link() const
     {
         const unsigned l=gDbi.r32(0x80)>>16;
@@ -592,6 +614,7 @@ struct SurfaceRadio {
     {
         if (owned && gCfg.va && gCfg.r32(0)==0x110717cb) {
             if (trace.seen && link()) {
+                if (linkRests) (void)linkRest(false);
                 samplePath(M6Shutdown);
                 pciRaised|=trace.raised;
                 publishBoot();

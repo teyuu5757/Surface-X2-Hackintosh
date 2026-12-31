@@ -28,7 +28,7 @@ struct VirtMap {
 inline bool diskWanted() { return true; }
 struct DiskLog {
     IOService *service = nullptr;
-    struct { surface6::SmmuTurn smmu; unsigned disk; } none{};
+    surface6::Shared none{};
     bool find(unsigned) { return true; }
     decltype(none) *shared() { return nullptr; }
     void line(const char *format, ...) const __attribute__((format(printf, 2, 3)))

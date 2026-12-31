@@ -5,6 +5,7 @@
 // the model goes by what it has read before until it is told that it has changed, and its tables are read with drivers/wifi's walker.
 // LAZY: the disk takes its time, and ends the commands that are under way in any order, as real ones do.
 #undef NDEBUG
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cstdio>
@@ -87,8 +88,8 @@ struct Machine {
         bus = {{0x4f8, 0x80000002}};
         parf = {{0x350, 0xa0000000}, {0x354, 7}, {0x380, 0xa0000000}, {0x384, 7}, {0x1b0, 0x100}};
         port = {{0, 0x012017cb}, {4, 0x00100007}, {12, 0x10000}, {0x18, 0x10100}, {0x20, 0x7a407a40}, {0x24, 0x0000fff0}, {0x34, 0x40},
-                {0x40, 0x7001}, {0x70, 0x10}, {0x80, 0x20440000}};
-        card = {{0, 0xa80d144d}, {4, 0x00100006}, {8, 0x01080200}, {0x10, 0x7a400004}, {0x34, 0x40}, {0x40, 0x5001}, {0x44, 8}, {0x50, 0x7005}, {0x70, 0xb010}, {0xb0, 0x00070011}};
+                {0x40, 0x7001}, {0x70, 0x10}, {0x7c, 0x7ad845}, {0x80, 0x20440040}};
+        card = {{0, 0xa80d144d}, {4, 0x00100006}, {8, 0x01080200}, {0x10, 0x7a400004}, {0x34, 0x40}, {0x40, 0x5001}, {0x44, 8}, {0x50, 0x7005}, {0x70, 0xb010}, {0x7c, 0x477844}, {0x80, 0x10440040}, {0xb0, 0x00070011}};
         smmu = {{0, 0x080e723b}, {0x14, 0x600012}, {0x20, 13}, {0x24, 13}, {0x44, 0}, {0x60, 0}, {0x64, 0}, {0x88, 0x10213}, {0x80, unsigned(streams)}, {0x84, 1},
                 {0x90, unsigned(ring) | 8}, {0x94, 1}, {0x98, 0xfe}, {0x9c, 0xfe}, {0xa0, unsigned(refusals) | 7}, {0xa4, 1}};
         for (auto &w : level1) w = branch | 0x2000 | 9;     // one branch for all, not aligned to its size, as measured
@@ -169,6 +170,14 @@ struct Machine {
     void set16(A a, unsigned at, unsigned v)
     {
         assert((a == A::Port || a == A::Disk) && !(v >> 16));
+        if (at == 0x80) {
+            // The link's rest: nothing but its two bits, the port before the disk and the disk before the port.
+            auto &m = a == A::Port ? port : card;
+            assert(!((v ^ m[0x80]) & 0xfffc) && !(v & 1) && (v & 2 ? port[0x80] & 2 || a == A::Port : !(card[0x80] & 2) || a == A::Disk));
+            if (!(linkStuck && a == A::Disk)) m[0x80] = (m[0x80] & 0xffff0000) | v;
+            ++linkWrites;
+            return;
+        }
         ++commandWrites;
         if (at != 4) {
             // Interrupts off, and nothing else of these two.
@@ -318,7 +327,13 @@ struct Machine {
         assert(++awaited[q] < 64);
     }
     unsigned faults = 0;                // one in so many commands fails for now
-    bool knowsFree = true;
+    bool knowsFree = true, linkStuck = false;
+    unsigned linkWrites = 0;
+    // As a disk of this family describes itself: three states in which it works, and two of rest.
+    std::vector<std::array<unsigned, 3>> restStates = {{{0, 0, 0}}, {{0, 0, 0}}, {{0, 0, 0}}, {{5000, 10000, 1}}, {{3900, 45700, 1}}};
+    bool restsAlone = true, restOn = false;
+    uint64_t restTable[32]{};
+    unsigned restSets = 0;
     uint64_t freed = 0;
     void run(unsigned q, unsigned op, unsigned space, uint64_t to, uint64_t more, unsigned a, unsigned b, unsigned c)
     {
@@ -358,6 +373,13 @@ struct Machine {
                 uint8_t *here = memory(base + n % 4096, 1u << shift), *there = sector(unsigned(all + i));
                 op == 1 ? memcpy(there, here, 1u << shift) : memcpy(here, there, 1u << shift);
             }
+        } else if (op == 9) {
+            // Set Features: only the disk's own rest, with its table of 32 places.
+            assert(a == 0x0c && b <= 1 && !c && !space && !more && restsAlone);
+            const uint8_t *t = memory(to, 256);
+            for (unsigned i = 0; i < 32; ++i) restTable[i] = take(t + 8 * i, 8);
+            restOn = b;
+            ++restSets;
         } else if (op == 6) {
             uint8_t *p = memory(to, 4096);
             memset(p, 0, 4096);
@@ -368,6 +390,13 @@ struct Machine {
                 memcpy(p + 64, "NXA74M0Q", 8);
                 put(p + 516, 1, 4);
                 p[520] = uint8_t(0x5b | knowsFree << 2);
+                p[263] = uint8_t(restStates.size() - 1);
+                p[265] = restsAlone;
+                for (size_t i = 0; i < restStates.size() && i < 32; ++i) {
+                    p[2048 + 32 * i + 3] = uint8_t(restStates[i][2] << 1);
+                    put(p + 2052 + 32 * i, restStates[i][0], 4);
+                    put(p + 2056 + 32 * i, restStates[i][1], 4);
+                }
             } else {
                 put(p, sectors, 8);
                 p[25] = 1; p[26] = shift == 12;
@@ -462,11 +491,12 @@ int main()
     for (bool ours : {false, true}) {
         unsigned pairs = 0;
         for (unsigned q = 0; q < 2; ++q) for (unsigned op = 0; op < 256; ++op) pairs += R::allowed(q, op, ours);
-        assert(pairs == (ours ? 7 : 4) && R::allowed(0, 1, ours) && R::allowed(0, 5, ours) && R::allowed(0, 6, ours) && R::allowed(1, 2, ours));
+        assert(pairs == (ours ? 8 : 5) && R::allowed(0, 9, ours) && R::allowed(0, 1, ours) && R::allowed(0, 5, ours) && R::allowed(0, 6, ours) && R::allowed(1, 2, ours));
         assert(R::allowed(1, 0, ours) == ours && R::allowed(1, 1, ours) == ours && R::allowed(1, 9, ours) == ours);
-        // Of the data queue: Write Uncorrectable, Write Zeroes. Of the other: Set Features, firmware, Format, Sanitize.
+        // Of the data queue: Write Uncorrectable, Write Zeroes. Of the other: firmware, Format, Sanitize, Get Log Page.
+        // Set Features is let through for the disk's own rest alone (below).
         for (unsigned op : {4u, 8u}) assert(!R::allowed(1, op, ours));
-        for (unsigned op : {0u, 9u, 0x10u, 0x11u, 0x80u, 0x84u}) assert(!R::allowed(0, op, ours));
+        for (unsigned op : {0u, 2u, 0x10u, 0x11u, 0x80u, 0x84u}) assert(!R::allowed(0, op, ours));
     }
 
     run("as it should be", R::Fine, 11, {}, [](Machine &m, Reader &r) {
@@ -621,6 +651,56 @@ int main()
     run("too many entries", R::BadTable, 10, [](Machine &m, M6Disk &) { put(m.sector(1) + 80, 129, 4); m.seal(); });
     run("a list beyond the end", R::BadTable, 10, [](Machine &m, M6Disk &) { put(m.sector(1) + 72, 1000215210, 8); m.seal(); });
     run("a partition beyond the end", R::BadTable, 10, [](Machine &m, M6Disk &) { m.layout({{"EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", 2048, 1000215216}}); });
+    {
+        // The link's rest, with what the Surface's port and disk say they can.
+        Machine m;
+        Reader r(m);
+        assert(!r.run(Machine::found()) && !m.linkWrites);
+        assert(!r.linkRest(true) && m.linkWrites == 2 && (m.port[0x80] & 0xffff) == 0x42 && (m.card[0x80] & 0xffff) == 0x42 && !r.read(4096, 1));
+        assert(!r.linkRest(false) && m.linkWrites == 4 && (m.port[0x80] & 0xffff) == 0x40 && (m.card[0x80] & 0xffff) == 0x40);
+        m.linkStuck = true;
+        assert(r.linkRest(true) == R::Stuck && !r.why);
+        m.card[0x7c] &= ~(1u << 11);
+        const unsigned writes = m.linkWrites;
+        assert(r.linkRest(true) == R::Refused && m.linkWrites == writes);
+        r.close();
+        m.after(r.holds, 7);
+    }
+    {
+        // The disk's own rest. Never at the start, only when it is asked for, and not while something is under way.
+        Machine m;
+        Reader r(m);
+        assert(!r.run(Machine::found()) && r.byItself && r.states == 5 && !m.restSets);
+        assert(!r.rest(true) && m.restOn && m.restSets == 1);
+        // From every working state to the quick rest after 100 ms, from there to the deep one after two seconds, and from that nowhere.
+        for (unsigned i = 0; i < 32; ++i) assert(m.restTable[i] == (i < 3 ? 3u << 3 | 100u << 8 : i == 3 ? 4u << 3 | 2000u << 8 : 0u));
+        assert(!r.rest(false) && !m.restOn && m.restSets == 2);
+        for (const auto v : m.restTable) assert(!v);
+        assert(r.ask(0, R::SetFeatures, 0, 4 * 4096, 2, 1) == R::Refused && r.ask(0, R::SetFeatures, 0, 4 * 4096, 0x0c, 2) == R::Refused && m.restSets == 2);
+        m.refuse = unsigned(m.commands.size()) + 1;
+        assert(r.rest(true) == R::Failed && !r.why && m.restSets == 2 && !r.read(4096, 1));     // refused: the disk goes on as before
+        m.lazy = true;
+        assert(!r.begin(0, R::Read, 4096, 1) && r.rest(true) == R::Refused);
+        unsigned i, rc;
+        while (!r.next(i, rc)) { m.end(0); }
+        r.close();
+        m.after(r.holds, 7);
+    }
+    for (int kind = 0; kind < 4; ++kind) {
+        // A disk that cannot, one whose rest costs too much, one with a deep rest only, and one with more states than there may be.
+        Machine m;
+        if (kind == 0) m.restsAlone = false;
+        if (kind == 1) m.restStates = {{{0, 0, 0}}, {{60000, 60000, 1}}};
+        if (kind == 2) m.restStates = {{{0, 0, 0}}, {{10000, 30000, 1}}};
+        if (kind == 3) m.restStates.assign(9, {0, 0, 0});
+        Reader r(m);
+        assert(!r.run(Machine::found()));
+        const unsigned rc = r.rest(true);
+        assert(rc == (kind == 0 || kind == 3 ? R::Refused : R::Fine) && m.restSets == (kind == 1 || kind == 2));
+        assert(m.restTable[0] == (kind == 2 ? 1u << 3 | 2000u << 8 : 0u));
+        r.close();
+        m.after(r.holds, 7);
+    }
     {
         // More than three times round a queue: the mark of a new answer changes with each round.
         Machine m;
@@ -1012,5 +1092,5 @@ int main()
         assert(turn.take() && !turn.take()); turn.give(SmmuTurn::Disk, 0x1000, 257);
         assert(turn.left == (257 | SmmuTurn::known) && turn.branch[SmmuTurn::Disk] == 0x1000 && turn.take() && !turn.take());
     }
-    printf("PASS NvmeDisk.h: %u rounds, and only Identify, the two queues' set-up, Read, Flush and writes to our own three partitions reach the disk\n", rounds);
+    printf("PASS NvmeDisk.h: %u rounds, and only Identify, the two queues' set-up, its own rest, Read, Flush and writes to our own three partitions reach the disk\n", rounds);
 }

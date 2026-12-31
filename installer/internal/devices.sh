@@ -18,6 +18,9 @@
 #                                                     let run (k27-deny-exec) and starts this for: their clients get an answer at once, and the
 #                                                     system does not try again every ten seconds. Also, com.apple.prngseedd is switched off, which
 #                                                     feeds a security processor that is not there and did the same
+#   com.apple.PerfPowerServices and ...Extended       27.3-0.9.35: switched on. They record how the battery is used, for "Battery" in System Settings.
+#                                                     The image has them off, for without a Mac's SMC they asked for it without end; SMCMonitorCadence 0
+#                                                     ends that (Guoguang's x1e-powerlog.sh)
 #   /System/Volumes/Preboot/Cryptexes/ExclaveOS/...   one link: the system draws its light for cameras and microphones with a part that it looks
 #                                                     for there, and its desktop ends without it (measured by Guoguang on 27.3)
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
@@ -25,6 +28,7 @@ cd "$(dirname "$0")" || exit 1
 stop() { echo "STOP: $*"; exit 1; }
 DATA=/private/var/db/surface-2076 HAL=/Library/Audio/Plug-Ins/HAL/SurfaceAudio.driver APP="/Applications/Surface Camera.app"
 ABSENT=/usr/local/libexec/x1e-absentd SEED=com.apple.prngseedd
+RECORD="com.apple.PerfPowerServices com.apple.PerfPowerServicesExtended" PACE=/Library/Preferences/com.apple.powerlogd.plist
 TURN=/usr/local/libexec/surface-rotation JOB=/Library/LaunchAgents/org.surfacedarwin.rotation.plist
 ASSETS=/System/Library/PrivateFrameworks/SILManagerAssets.framework
 LINK=/System/Volumes/Preboot/Cryptexes/ExclaveOS/System/ExclaveKit$ASSETS
@@ -36,6 +40,8 @@ if [ "$1" = --remove ]; then
     [ "$(id -u)" = 0 ] || stop "as root"
     rm -rf "$HAL" "$APP" "$TURN" "$JOB" "$ABSENT"
     launchctl enable "system/$SEED"
+    for s in $RECORD; do launchctl disable "system/$s"; done
+    defaults delete "$PACE" SMCMonitorCadence 2>/dev/null
     for f in adsp_dtbs.elf front.txt qcadsp8480.mbn rear.txt sensors.pack; do rm -f "$DATA/$f"; done
     [ -L "$LINK" ] && rm "$LINK"
     look
@@ -72,6 +78,7 @@ bring files/surface-rotation "$TURN"
 bring files/org.surfacedarwin.rotation.plist "$JOB"
 bring files/x1e-absentd "$ABSENT"
 [ ! -e files/x1e-absentd ] || { chmod 755 "$ABSENT" && launchctl disable "system/$SEED"; launchctl bootout "system/$SEED" 2>/dev/null; }
+defaults write "$PACE" SMCMonitorCadence -int 0 && for s in $RECORD; do launchctl enable "system/$s"; done || stop "the record of the battery could not be switched on"
 if [ -e "files/Surface Camera.app" ] && [ ! -e "$LINK" ]; then
     [ -d "$ASSETS" ] || stop "$ASSETS is not in this system"
     mkdir -p "$(dirname "$LINK")" && ln -s "$ASSETS" "$LINK" || stop "the link for the system's camera light could not be made"

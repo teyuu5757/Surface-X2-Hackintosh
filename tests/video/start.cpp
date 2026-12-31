@@ -55,6 +55,25 @@ int main(int argc, char **argv)
     }
     { Machine m; fresh(m); m.broken = "votes"; Power p(m); assert(!p.vote() && !p.voted); ++cases; }
     { Machine m; fresh(m); m.names[144 + 24] = 'x'; Power p(m); assert(!p.vote()); ++cases; }
+    {
+        // The supplies that others need too: at their highest while there are films, and nominal without, unless somebody else wants more.
+        using Rails = surface6::RailWishes;
+        Machine m;
+        fresh(m);
+        Power p(m);
+        assert(p.vote() && p.high && m.wishes.wish[Rails::Mxc][Rails::Video] == Rails::most && m.wishes.wish[Rails::Mmcx][Rails::Video] == Rails::most);
+        m.names.assign(m.names.size(), 0);              // the table of the names is read once
+        assert(p.vote(false) && !p.high && p.voted && !m.wishes.wish[Rails::Mxc][Rails::Video] && !m.wishes.wish[Rails::Mmcx][Rails::Video]);
+        m.held = true;
+        assert(m.rails().ask(Rails::Mxc, Rails::Video, 0) == Rails::rest);
+        assert(m.rails().ask(Rails::Mxc, Rails::Npu, Rails::most) == Rails::most && m.rails().ask(Rails::Mxc, Rails::Video, 0) == Rails::most);
+        assert(m.rails().ask(Rails::Mxc, Rails::Npu, 0) == Rails::rest && m.rails().ask(Rails::Mxc, Rails::Video, 384) == 384 && m.rails().ask(Rails::Mmcx, Rails::Npu, 64) == Rails::rest);
+        assert(Rails::find("cx.lvl") == Rails::Cx && Rails::find("nsp.lvl") == Rails::Count);
+        m.held = false;
+        m.broken = "votes";
+        assert(!p.vote() && !p.high);                   // not granted: the film does not begin
+        ++cases;
+    }
 
     const auto whole = [&](Machine &m, Power &p, Start &s) -> unsigned {
         if (p.start(1600)) return 100;

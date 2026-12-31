@@ -18,7 +18,7 @@ int main(int argc, char **argv)
         assert(r.can.words[0] == 0 && r.can.words[NpuAbilities::Unsigned] == 1 && r.can.words[NpuAbilities::Generation] == 0x81 && r.can.words[NpuAbilities::Vectors128] == 4 && r.can.words[NpuAbilities::VtcmPage] == 4u << 20 &&
                r.can.words[NpuAbilities::VtcmCount] == 2 && r.can.words[NpuAbilities::MatrixDepth] == 1 && r.can.words[NpuAbilities::MatrixSpatial] == 1 && r.can.words[255] == 0x12345678);
         // It votes for itself, and ours are gone, but for the two rails that others need.
-        assert(m.handed && !r.dsp.voted && m.dark() && m.votes["cx.lvl"] == 3 && m.votes["mxc.lvl"] == 3 && !m.votes["nsp.lvl"] && m.on);
+        assert(m.handed && !r.dsp.voted && m.dark() && m.votes["cx.lvl"] == 1 && m.votes["mxc.lvl"] == 1 && !m.votes["nsp.lvl"] && m.on);
         // Four banks and entries at the most that are not free any more: itself and session 1.
         unsigned entries = 0;
         for (unsigned i = 0; i < 64; ++i) entries += m.reg[Machine::Smmu][0x800 + 4 * i] >> 31;

@@ -28,7 +28,7 @@ struct AdspNumbers {
     static constexpr uint16_t itemOut = 429, itemIn = 443, itemReason = 423, processor = 2;
     static constexpr unsigned doorbell = 3;                     // the doorbell's client
     static constexpr unsigned self = 0x1000, mask = 0;          // the stream of the processor itself
-    // The rails that it needs until it votes for itself; the first STAY of them have other users too, and keep their vote.
+    // The rails that it needs until it votes for itself; the first STAY of them have other users too (RailVotes.h).
     static constexpr unsigned rails = 2, stay = 0;
     static const char *rail(unsigned i) { return i ? "lmx.lvl" : "lcx.lvl"; }
     static const char *way() { return "LP0"; }
@@ -93,17 +93,23 @@ template<class Board, class Which = AdspNumbers> struct AdspStart {
         uint8_t *copy = b.work();
         for (unsigned i = 0; i < dbBytes; i += 4) { const uint32_t w = b.get(Board::CmdDb, i); __builtin_memcpy(copy + i, &w, 4); }
         uint32_t address[Which::rails]{}, level[Which::rails]{};
-        unsigned count = 0;
-        for (unsigned i = on ? 0 : Which::stay; i < Which::rails; ++i) {
-            QcomRpmhResource r{};
-            if (qcom_cmd_db_find(copy, dbBytes, Which::rail(i), &r) || qcom_rpmh_level_index(&r, on ? ~0u : 0, &level[count])) return false;
-            address[count++] = r.address;
+        QcomRpmhResource rail[Which::rails]{};
+        for (unsigned i = 0; i < Which::rails; ++i) {
+            if (qcom_cmd_db_find(copy, dbBytes, Which::rail(i), &rail[i]) || qcom_rpmh_level_index(&rail[i], 0, &level[i])) return false;
+            address[i] = rail[i].address;
         }
         QcomRpmhResource way{}, clock{};
         if (qcom_cmd_db_find(copy, dbBytes, Which::way(), &way) || qcom_cmd_db_find(copy, dbBytes, "xo.lvl", &clock)) return false;
         const uint32_t full = on ? 1u << 30 | 1u << 29 | 0x3fff : 1u << 30, ticks = 3;
         if (on && !request(&clock.address, &ticks, 1)) return false;
-        return request(address, level, count) && request(&way.address, &full, 1);
+        return powerVote(b, address, level, Which::rails, [&](uint32_t *to) {
+            using surface6::RailWishes;
+            for (unsigned i = 0; i < Which::rails; ++i) {
+                unsigned want = on ? RailWishes::most : 0;
+                if (i < Which::stay) want = b.rails().ask(RailWishes::find(Which::rail(i)), RailWishes::Npu, want);
+                (void)qcom_rpmh_level_index(&rail[i], want, &to[i]);
+            }
+        }) && request(&way.address, &full, 1);
     }
     bool request(const uint32_t *address, const uint32_t *data, unsigned count) { return powerVote(b, address, data, count); }
     struct Reader { Board *b; unsigned image; };

@@ -7,6 +7,7 @@
 // what the NPU has written is seen only after it, unless something newer was in the caches: then that goes over it.
 #pragma once
 #undef NDEBUG
+#include "../../platform/RailVotes.h"
 #include <atomic>
 #include <cassert>
 #include <cstdarg>
@@ -36,7 +37,7 @@ struct Kind {
     unsigned tree, main, out, in, reason, pid, client, streams[2];
     uint64_t at, treeAt;
     uint32_t bytes;
-    std::vector<std::string> rails;     // the first STAY keep their vote for ever
+    std::vector<std::string> rails;     // the first STAY have other users too, and never go below nominal
     unsigned stay;
     std::string way;
 };
@@ -90,7 +91,7 @@ struct Machine {
             put32(names, e + 16, 0x30000 + 0x10 * i);
             called[0x30000 + 0x10 * i] = list[i];
             put16(names, e + 20, 8); put16(names, e + 22, uint16_t(8 * i));
-            for (unsigned l = 0; l < 4; ++l) put16(names, 144 + 24 * n + 8 * i + 2 * l, uint16_t(64 * (l + 1)));
+            for (unsigned l = 0; l < 4; ++l) put16(names, 144 + 24 * n + 8 * i + 2 * l, uint16_t(l ? 128 * (l + 1) : 0));       // off, nominal, and two above
         }
     }
 
@@ -101,6 +102,8 @@ struct Machine {
 
     // ---- what a driver is given
     uint8_t *work() { return scratch.data(); }
+    surface6::RailWishes wishes{};
+    surface6::RailWishes &rails() { return wishes; }
     // One lock for the whole machine, in place of all of the kernel's.
     static inline std::recursive_mutex core;
     static inline std::condition_variable_any bell;
@@ -283,7 +286,7 @@ struct Machine {
         votes[what] = v;
         const bool rail = what.find(".lvl") != std::string::npos;
         if (started[1] && !handed && broken != "late" && broken != "fatal") assert(!"a vote is changed before the processor has its own");
-        for (unsigned i = 0; i < kind.rails.size(); ++i) if (kind.rails[i] == what) assert(v == 3 || (i >= kind.stay && v == 0));
+        for (unsigned i = 0; i < kind.rails.size(); ++i) if (kind.rails[i] == what) assert(v == 3 || v == (i >= kind.stay ? 0u : 1u));
         if (what == kind.way) assert(v == (1u << 30 | 1u << 29 | 0x3fff) || v == 1u << 30);
         else if (what == "xo.lvl") assert(v == 3);
         else assert(rail && std::string("mx.lvl SH0").find(what) == std::string::npos);     // nobody else's
@@ -293,10 +296,10 @@ struct Machine {
         for (const auto &r : kind.rails) if (votes[r] != 3) return false;
         return on && votes[kind.way] >> 29 == 3 && votes["xo.lvl"] == 3;
     }
-    // Afterwards: what is the processor's alone is off, the rest as high as before.
+    // Afterwards: what is the processor's alone is off, the rest at nominal.
     bool dark()
     {
-        for (unsigned i = 0; i < kind.rails.size(); ++i) if (votes[kind.rails[i]] != (i < kind.stay && votes.count(kind.rails[i]) ? 3u : 0u) && votes[kind.rails[i]]) return false;
+        for (unsigned i = 0; i < kind.rails.size(); ++i) if (votes[kind.rails[i]] != (i < kind.stay && votes.count(kind.rails[i]) ? 1u : 0u) && votes[kind.rails[i]]) return false;
         return !(votes[kind.way] >> 29 & 1);
     }
 

@@ -196,8 +196,10 @@ void SurfaceVideo::run()
     x1e_vtpv::publish();
     // What happened, whenever that was something. The unit stays on between two films (apiStop).
     uint64_t frames = 0, told = 0;
-    for (;;) {
-        IOSleep(60000);
+    for (unsigned round = 0;; ++round) {
+        IOSleep(5000);
+        (void)x1e_vpu33::apiRest();
+        if (round % 12 != 11) continue;
         const uint64_t now = x1e_vpu33::framesDone();
         if (now == frames && told) continue;
         frames = now;

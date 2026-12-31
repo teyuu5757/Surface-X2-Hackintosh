@@ -8,6 +8,31 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.36 (2026-12-31)
+
+Idle, the machine draws a third less, and the fan stops. "Battery" in System Settings begins to have a history. This entry includes 27.3-0.9.31 to 0.9.35.
+
+- **The link to the internal SSD rests now, and that is the largest part.** The PCI Express link between the processor and the disk stood ready at full speed even with nothing to carry. The firmware had set up its deep rest at both ends; only the last switch was off (ASPM L1).
+- **Three supplies go down when nobody needs them.** The NPU and the video unit each asked for the highest level of CX, MXC and MMCX and never let go. Now all wishes are kept in one place and the highest counts; otherwise it is the "nominal" level that the rest of the chip needs. A film or work on the NPU raises them as before.
+- **The link to the Wi-Fi card rests as well.**
+- **On the battery the Wi-Fi radio sleeps between packets, and the disk goes to a low power state by itself.** For the radio macOS says when; until now we ignored it. On the charger neither changes, because both make the first answer after a pause a little slower.
+- **The battery page.** The system image had macOS's record of power use switched off, so "Battery" had no history. It is on now, Guoguang's way. It takes some use until there is a curve.
+- Each has a switch for root: `debug.surface_disk_link`, `surface_disk_rest`, `surface_wifi_link`, `surface_wifi_rest`.
+
+**Results**
+
+- [measured] With the display on and nothing going on, the whole machine draws 4.7 W instead of about 6.9, by the battery's gauge and at the same brightness.
+- [measured] Switching the rest of the disk's link off and on again made a difference of about 1.8 W, twice. The supplies are about 0.3 W. The Wi-Fi link and the two things on the battery have not been measured by themselves.
+- [measured] About 8 minutes after the start the fan went from 3000 turns a minute to 0, and stayed there for the 6 minutes that were watched. Before, it never stopped when idle.
+- [measured] Reading from the disk without a pause is as fast as before. The first small read after a pause of 0.15 seconds takes 1.0 ms instead of 0.5. With the disk itself at rest it is 4 ms, and up to about 30 after more than 2 seconds, so that is for the battery only.
+- [measured] Wi-Fi is as fast as before, about 590 and 540 Mbit/s for the two directions.
+- [host] 64 groups of tests pass.
+
+**Not known**
+
+- How much is saved while a film plays.
+- How long the battery really lasts. From 4.7 W it would be about 11 hours idle with the display on.
+
 ## 27.3-0.9.30 (2026-12-31)
 
 USB4 has run on the Surface for the first time: the routers of both USB-C ports start, and what is plugged in can be asked for. This entry includes 27.3-0.9.28 and 0.9.29.

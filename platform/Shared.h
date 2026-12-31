@@ -4,6 +4,7 @@
 // has one writer, and nobody waits for one. 0 in POWERAT: no battery reading yet.
 #pragma once
 #include <stdint.h>
+#include "RailVotes.h"
 
 namespace surface6 {
 // 27.3-0.1.5. The SMMU of the PCIe ports has one queue for its commands. The internal disk and the Wi-Fi card each get an entry of their own
@@ -42,6 +43,7 @@ struct Shared {
     unsigned alone;             // 27.3-0.1.9: one driver at a time at the box for power votes and at the free entries of the other SMMU (HardBoard.h)
     unsigned disk;              // 27.3-0.2.8: requests that the internal disk was asked for (SurfaceNVMe.cpp, several threads)
     unsigned secure;            // 27.3-0.3.2: one driver at a time asks the secure world (SecureCall.h)
+    RailWishes rails;           // 27.3-0.9.32: who wants how much of the supplies that several need; with ALONE
 
     // Who is on the air at 2.4 GHz besides Bluetooth: X1EWifi.cpp writes it, BluetoothDriver.h looks at it.
     enum Air : unsigned { AirDrop = 1, Network = 2 };

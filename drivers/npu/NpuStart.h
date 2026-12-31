@@ -14,8 +14,8 @@ struct NpuNumbers {
     static constexpr uint16_t itemOut = 432, itemIn = 94, itemReason = 601, processor = 5;
     static constexpr unsigned doorbell = 6;
     static constexpr unsigned self = 0x2400, mask = 0x400;
-    // CX and MXC feed the display, the video unit and more, by the firmware's vote. Ours takes its place, so it is the highest and stays, as in
-    // VideoPower.h; what that costs on the battery is not known. NSP is the NPU's alone.
+    // CX and MXC feed the display, the video unit and more (platform/RailVotes.h): the highest until the NPU votes for itself, and while a program wants
+    // it to be fast. NSP is the NPU's alone.
     static constexpr unsigned rails = 3, stay = 2;
     static const char *rail(unsigned i) { return i == 0 ? "cx.lvl" : i == 1 ? "mxc.lvl" : "nsp.lvl"; }
     static const char *way() { return "CO0"; }

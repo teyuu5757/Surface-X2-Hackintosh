@@ -99,6 +99,8 @@ FIELDS = {
     "diskpart": "n type first sectors",
     "diskend": "why place answers answer slowest stopped holds ms at",
     "diskown": "why parts root",
+    "disklink": "rests why",
+    "diskrest": "on why answer alone kinds enter leave deepenter deepleave",
     "diskio": "reads kib writes wrote flushes errors refused again slowest lanes deepest handed why at frees freed kept",
     "powerbus": "why arbiter count pages us",
     "powerpage": "page why status",
