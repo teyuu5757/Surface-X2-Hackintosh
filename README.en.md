@@ -31,7 +31,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.10.11`, confirmed on the Surface |
+| **Current version** | `27.3-0.10.13`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -42,7 +42,7 @@ All measured on this Surface; how, and compared with what, is under [Performance
 
 | | Result |
 | --- | --- |
-| Start | the desktop **5.9 s** after the kernel starts |
+| Start | the desktop **2.7 s** after the kernel starts |
 | Dragging a window | **119.6 FPS** on average, **103 FPS** in the slowest 1% (120 Hz display) |
 | Internal SSD | reads **6.6 GB/s**, writes **5.6 GB/s** |
 | Thunderbolt disk | reads **3.0 GB/s**, writes **2.6 GB/s** |
@@ -71,7 +71,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 
 | Feature | State | Details |
 | --- | :---: | --- |
-| Starting up | 🟢 | Works. From the internal SSD the desktop is there 5.9 s after the kernel has started, not counting the firmware and the loader. The menu at the start also has Windows; that choice is not tried on the Surface yet. See [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
+| Starting up | 🟢 | Works. From the internal SSD the desktop is there 2.7 s after the kernel has started, not counting the firmware and the loader. The menu at the start also has Windows; that choice is not tried on the Surface yet. See [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
 | Processor | 🟢 | Works. All 12 cores. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores, and the faster group is taken first |
 | Memory | 🟢 | Works. macOS gets 12.9 of the 16 GB, "About This Mac" shows the 16 that are installed, and it swaps to the disk when that is not enough, up to about 32 GB |
 | Graphics | 🟢 | Works. The GPU draws the desktop, apps and Safari's pages, and runs at 310–1350 MHz as needed. How pages look has not been checked one by one |
@@ -151,10 +151,10 @@ What helped most:
 | From | Before | Now |
 | --- | ---: | ---: |
 | the processor's reset to the kernel | 22.0 s | **14.8 s** |
-| the kernel's start to the desktop | 22.2 s | **5.9 s** |
-| the kernel's start to the NPU being ready | 90 s | **1.9 s** |
+| the kernel's start to the desktop | 22.2 s | **2.7 s** |
+| the kernel's start to the NPU being ready | 90 s | **0.9 s** |
 
-Of the 14.8 seconds in the first row the firmware takes about 10.3 and the boot menu 3, so there is little left for us to change. The first two rows were measured with 27.3-0.9.9 and 0.10.11.
+Of the 14.8 seconds in the first row the firmware takes about 10.3 and the boot menu 3, so there is little left for us to change. The first two rows were measured with 27.3-0.9.9 and 0.10.13.
 
 ### Power and heat
 

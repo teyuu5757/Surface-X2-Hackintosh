@@ -1,0 +1,565 @@
+SPDX-License-Identifier: APSL-2.0
+
+ubc_subr, decmpfs: a compressed file is checked when it is used
+
+macOS signs its files in blocks of 16 KB, and this kernel has pages of 4 KB. So the port read every signed file as a whole when its signature was added,
+compared it, and kept a digest for every page (cs_native4k_prepare; 0010 let all cores do it). The shared library cache has 84 files with 7 GB, and every
+start waited for that: launchd said its first word at 3.29 s although the system's volume was there at 0.59 (measured with 27.3-0.10.12, desktop at 4.4 s).
+
+Now a compressed file, as all of the system's are, gets an empty table, and each block of 16 KB is compared with the signature when it comes into memory,
+by a page fault or by read(). A block of which only a part comes is read once more by itself. The rule stays the same: a page is used only if its digest is
+in the table, and a digest gets there only from a block that was as it had been signed. Pages that were in memory before the signature came are checked
+before the file has it. Other files are read as a whole, as before. vm.cs_native4k_on_use = 0 switches back.
+
+What is different: the table of such a file stays writable for the kernel, and a file that was tampered with is refused at the block that is wrong and not
+as a whole, as on a Mac.
+
+--- a/bsd/kern/ubc_subr.c
++++ b/bsd/kern/ubc_subr.c
+@@ -44,6 +44,8 @@
+ #include <sys/mount_internal.h>
+ #include <sys/vnode_internal.h>
+ #include <sys/ubc_internal.h>
++#include <sys/sysctl.h>
++#include <sys/stat.h>
+ #include <sys/ucred.h>
+ #include <sys/proc_internal.h>
+ #include <sys/kauth.h>
+@@ -106,7 +108,31 @@
+ static kern_return_t ubc_cs_convert_to_multilevel_hash(struct cs_blob *blob);
+ #if defined(XNU_NATIVE_CS_HASH_CACHE) && XNU_NATIVE_CS_HASH_CACHE
+ #include <mach/mach_vm.h>   /* mach_vm_protect */
+-static int cs_native4k_prepare(vnode_t vp, struct cs_blob *blob);
++struct cs_native4k_pending;
++static int cs_native4k_prepare(vnode_t vp, struct cs_blob *blob, struct cs_native4k_pending *pending);
++static void cs_native4k_end(struct cs_native4k_pending *pending);
++
++/*
++ * Surface: the table that a signed file gets here. For each 16 KB that was signed there are the digests of its four pages, and one byte that says whether
++ * they are there: it is set only after the 16 KB have been compared with the signature.
++ */
++struct cs_native4k_table {
++	uint8_t                 *hashes;
++	uint8_t                 *ready;
++	const CS_CodeDirectory  *cd;
++	const struct cs_hash    *md;
++	const char              *lower;
++	const char              *upper;
++	uint64_t                limit;
++	off_t                   base;
++};
++
++/* A signature that is being added: its table has to be filled before the file has it. */
++struct cs_native4k_pending {
++	LIST_ENTRY(cs_native4k_pending) list;
++	vnode_t                 vp;
++	struct cs_native4k_table table;
++};
+ #endif
+ 
+ ZONE_DEFINE_TYPE(ubc_info_zone, "ubc_info zone", struct ubc_info,
+@@ -4774,6 +4800,9 @@
+ 	boolean_t record_mtime = false;
+ 	kern_return_t kr = KERN_DENIED;
+ 	errno_t error = -1;
++#if defined(XNU_NATIVE_CS_HASH_CACHE) && XNU_NATIVE_CS_HASH_CACHE
++	struct cs_native4k_pending native4k = { .vp = NULLVP };
++#endif
+ 
+ #if HAS_APPLE_PAC
+ 	void *signed_entitlements = NULL;
+@@ -4985,7 +5014,7 @@
+ 
+ #if defined(XNU_NATIVE_CS_HASH_CACHE) && XNU_NATIVE_CS_HASH_CACHE
+ 	/* Authenticate before publishing the signed object or taking its locks. */
+-	error = cs_native4k_prepare(vp, &tmp_blob);
++	error = cs_native4k_prepare(vp, &tmp_blob, &native4k);
+ 	if (error != 0) {
+ 		goto out;
+ 	}
+@@ -5186,6 +5215,9 @@
+ 	error = 0;      /* success ! */
+ 
+ out:
++#if defined(XNU_NATIVE_CS_HASH_CACHE) && XNU_NATIVE_CS_HASH_CACHE
++	cs_native4k_end(&native4k);
++#endif
+ 	if (error) {
+ 		if (error != EAGAIN) {
+ 			printf("check_signature[pid: %d]: error = %d\n", proc_getpid(current_proc()), error);
+@@ -5864,6 +5896,58 @@
+ unsigned long cs_native4k_full_blocks = 0;
+ unsigned long cs_native4k_page_checks = 0;
+ unsigned long cs_native4k_ready_blobs = 0;
++unsigned long cs_native4k_on_use_blobs = 0;     /* whose blocks are checked when they come into memory */
++unsigned long cs_native4k_on_use_blocks = 0;    /* that were, from the pages that came */
++unsigned long cs_native4k_on_use_apart = 0;     /* and those read once more by themselves, because only a part of them came */
++unsigned long cs_native4k_missed = 0;           /* pages in memory whose block was never checked: refused */
++int cs_native4k_on_use = 1;
++SYSCTL_ULONG(_vm, OID_AUTO, cs_native4k_full_blocks, CTLFLAG_RD | CTLFLAG_LOCKED, &cs_native4k_full_blocks, "");
++SYSCTL_ULONG(_vm, OID_AUTO, cs_native4k_page_checks, CTLFLAG_RD | CTLFLAG_LOCKED, &cs_native4k_page_checks, "");
++SYSCTL_ULONG(_vm, OID_AUTO, cs_native4k_ready_blobs, CTLFLAG_RD | CTLFLAG_LOCKED, &cs_native4k_ready_blobs, "");
++SYSCTL_ULONG(_vm, OID_AUTO, cs_native4k_on_use_blobs, CTLFLAG_RD | CTLFLAG_LOCKED, &cs_native4k_on_use_blobs, "");
++SYSCTL_ULONG(_vm, OID_AUTO, cs_native4k_on_use_blocks, CTLFLAG_RD | CTLFLAG_LOCKED, &cs_native4k_on_use_blocks, "");
++SYSCTL_ULONG(_vm, OID_AUTO, cs_native4k_on_use_apart, CTLFLAG_RD | CTLFLAG_LOCKED, &cs_native4k_on_use_apart, "");
++SYSCTL_ULONG(_vm, OID_AUTO, cs_native4k_missed, CTLFLAG_RD | CTLFLAG_LOCKED, &cs_native4k_missed, "");
++SYSCTL_ULONG(_vm, OID_AUTO, cs_native4k_bad, CTLFLAG_RD | CTLFLAG_LOCKED, &cs_validate_page_bad_hash, "");
++SYSCTL_INT(_vm, OID_AUTO, cs_native4k_on_use, CTLFLAG_RW | CTLFLAG_LOCKED, &cs_native4k_on_use, 0, "");
++
++static inline vm_size_t
++cs_native4k_ready_offset(vm_size_t count, size_t cs_size)
++{
++	return (count * cs_size + 15) & ~(vm_size_t)15;
++}
++
++/* Compares one signed block with the signature, and then notes the digests of its pages from the same buffer. */
++static int
++cs_native4k_block(const struct cs_native4k_table *table, uint64_t block, const uint8_t *data, size_t length)
++{
++	const struct cs_hash *md = table->md;
++	union cs_hash_union ctx;
++	uint8_t digest[CS_HASH_MAX_SIZE];
++	const uint8_t *expected = hashes(table->cd, (uint32_t)block, md->cs_size, table->lower, table->upper);
++
++	if (expected == NULL) {
++		return EBADEXEC;
++	}
++	md->cs_init(&ctx);
++	md->cs_update(&ctx, data, length);
++	md->cs_final(digest, &ctx);
++	if (bcmp(expected, digest, md->cs_size)) {
++		os_atomic_inc(&cs_validate_page_bad_hash, relaxed);
++		return EBADEXEC;
++	}
++	os_atomic_inc(&cs_native4k_full_blocks, relaxed);
++	for (size_t sub = 0; sub < length; sub += PAGE_SIZE) {
++		const vm_size_t index = (vm_size_t)(block << 2) + (sub >> PAGE_SHIFT);
++
++		md->cs_init(&ctx);
++		md->cs_update(&ctx, data + sub, MIN((size_t)PAGE_SIZE, length - sub));
++		md->cs_final(digest, &ctx);
++		memcpy(table->hashes + index * md->cs_size, digest, md->cs_size);
++	}
++	os_atomic_store(&table->ready[block], 1, release);
++	return 0;
++}
+ 
+ /*
+  * Surface: every signed file passes through here when it is used for the first time, and the shared library cache does at every start, 7 GB of it. One
+@@ -5877,10 +5961,7 @@
+ 
+ struct cs_native4k_job {
+ 	vnode_t                 vp;
+-	const struct cs_blob    *blob;
+-	const CS_CodeDirectory  *cd;
+-	const struct cs_hash    *md;
+-	uint8_t                 *storage;
++	struct cs_native4k_table table;
+ 	kauth_cred_t            cred;
+ 	uint64_t                limit;
+ 	uint64_t                next;           /* the first byte that nobody has taken */
+@@ -5898,13 +5979,10 @@
+ static int
+ cs_native4k_piece(const struct cs_native4k_job *job, uint8_t *buffer, uint64_t offset, size_t length, int flags, proc_t p)
+ {
+-	const struct cs_hash *md = job->md;
+-	const char *lower = job->blob->csb_mem_kaddr;
+-	const char *upper = lower + job->blob->csb_mem_size;
+ 	int resid = 0;
+ 	off_t position;
+ 
+-	if (os_add_overflow(job->blob->csb_base_offset, (off_t)offset, &position)) {
++	if (os_add_overflow(job->table.base, (off_t)offset, &position)) {
+ 		return EOVERFLOW;
+ 	}
+ 	int error = vn_rdwr(UIO_READ, job->vp, (caddr_t)buffer, (int)length, position, UIO_SYSSPACE, flags, job->cred, &resid, p);
+@@ -5912,30 +5990,10 @@
+ 		return error ? error : EIO;
+ 	}
+ 	for (size_t at = 0; at < length; at += 16384) {
+-		union cs_hash_union ctx;
+-		uint8_t digest[CS_HASH_MAX_SIZE];
+-		size_t block = MIN((size_t)16384, length - at);
+-		const uint8_t *expected = hashes(job->cd, (uint32_t)((offset + at) >> 14), md->cs_size, lower, upper);
+-
+-		if (expected == NULL) {
+-			return EBADEXEC;
++		error = cs_native4k_block(&job->table, (offset + at) >> 14, buffer + at, MIN((size_t)16384, length - at));
++		if (error) {
++			return error;
+ 		}
+-		md->cs_init(&ctx);
+-		md->cs_update(&ctx, buffer + at, block);
+-		md->cs_final(digest, &ctx);
+-		if (bcmp(expected, digest, md->cs_size)) {
+-			os_atomic_inc(&cs_validate_page_bad_hash, relaxed);
+-			return EBADEXEC;
+-		}
+-		os_atomic_inc(&cs_native4k_full_blocks, relaxed);
+-		for (size_t sub = 0; sub < block; sub += PAGE_SIZE) {
+-			vm_size_t index = (offset + at + sub) >> PAGE_SHIFT;
+-
+-			md->cs_init(&ctx);
+-			md->cs_update(&ctx, buffer + at + sub, MIN((size_t)PAGE_SIZE, block - sub));
+-			md->cs_final(digest, &ctx);
+-			memcpy(job->storage + index * md->cs_size, digest, md->cs_size);
+-		}
+ 	}
+ 	return 0;
+ }
+@@ -6008,8 +6066,166 @@
+ 		(void)thread_block(THREAD_CONTINUE_NULL);
+ 	}
+ 	return job->error;
++}
++
++/*
++ * Surface: a compressed file is checked block by block, when a block comes into memory, as a Mac does it page by page.
++ *
++ * Until 27.3-0.10.12 every signed file was read and checked as a whole when its signature was added. The shared library cache has 84 of them with 7 GB: of
++ * the 4.4 s from the kernel's start to the desktop, 2.6 were that, at every start, and most of it was never used. The files of the system are
++ * compressed, and those come into memory in only two ways, by a page fault and by read(), both through decmpfs.c. There the whole block is at hand or can
++ * be read, before its pages can be used (ubc_cs_native4k_fill). cs_validate_hash() still compares each page with its digest when it is used, and refuses
++ * one whose block was never checked.
++ *
++ * Pages may be in memory already when the signature comes. So the table is known to decmpfs.c first; then the blocks are checked that have a page in
++ * memory, or one that is on its way (its reader may not have seen the table); only then does the file get its signature.
++ */
++static LIST_HEAD(, cs_native4k_pending) cs_native4k_pendings = LIST_HEAD_INITIALIZER(cs_native4k_pendings);
++static uint32_t cs_native4k_pending_count;
++static LCK_GRP_DECLARE(cs_native4k_lck_grp, "cs_native4k");
++static LCK_RW_DECLARE(cs_native4k_lck, &cs_native4k_lck_grp);
++
++/* osfmk/vm/memory_object.c */
++extern kern_return_t memory_object_resident_blocks(memory_object_control_t control, memory_object_offset_t base, unsigned int shift, uint8_t *blocks,
++    uint64_t count);
++
++static void
++cs_native4k_fill(const struct cs_native4k_table *table, off_t offset, const uint8_t *data, size_t size, ubc_cs_native4k_fetch_t fetch, void *context,
++    uint8_t **buffer)
++{
++	if (offset + (off_t)size <= table->base) {
++		return;
++	}
++	for (uint64_t block = offset > table->base ? (uint64_t)(offset - table->base) >> 14 : 0; (block << 14) < table->limit; block++) {
++		const off_t start = table->base + (off_t)(block << 14);
++		const size_t length = (size_t)MIN((uint64_t)16384, table->limit - (block << 14));
++
++		if (start >= offset + (off_t)size) {
++			break;
++		}
++		if (os_atomic_load(&table->ready[block], relaxed)) {
++			continue;
++		}
++		if (start >= offset && start + (off_t)length <= offset + (off_t)size) {
++			(void)cs_native4k_block(table, block, data + (start - offset), length);
++			os_atomic_inc(&cs_native4k_on_use_blocks, relaxed);
++			continue;
++		}
++		if (*buffer == NULL) {
++			*buffer = kalloc_data(16384, Z_WAITOK);
++		}
++		if (fetch(context, start, *buffer, length) == 0) {
++			(void)cs_native4k_block(table, block, *buffer, length);
++			os_atomic_inc(&cs_native4k_on_use_apart, relaxed);
++		}
++	}
+ }
+ 
++/* DATA is what the file has at OFFSET, about to go into its pages. FETCH reads another part of it, without the pages of the file. */
++void
++ubc_cs_native4k_fill(struct vnode *vp, off_t offset, const void *data, size_t size, ubc_cs_native4k_fetch_t fetch, void *context)
++{
++	const struct cs_blob *blob;
++	struct cs_native4k_pending *pending;
++	uint8_t *buffer = NULL;
++
++	if (PAGE_SHIFT != 12 || size == 0 || !UBCINFOEXISTS(vp)) {
++		return;
++	}
++	for (blob = ubc_get_cs_blobs(vp); blob != NULL; blob = blob->csb_next) {
++		if (blob->csb_native4k_hashes != NULL && blob->csb_mem_kaddr != NULL) {
++			const struct cs_native4k_table table = {
++				.hashes = (uint8_t *)(uintptr_t)blob->csb_native4k_hashes,
++				.ready = (uint8_t *)(uintptr_t)blob->csb_native4k_hashes +
++			    cs_native4k_ready_offset(blob->csb_native4k_hash_count, blob->csb_hashtype->cs_size),
++				.cd = blob->csb_cd, .md = blob->csb_hashtype,
++				.lower = blob->csb_mem_kaddr, .upper = (const char *)blob->csb_mem_kaddr + blob->csb_mem_size,
++				.limit = ntohl(blob->csb_cd->codeLimit), .base = blob->csb_base_offset,
++			};
++			cs_native4k_fill(&table, offset, data, size, fetch, context, &buffer);
++		}
++	}
++	if (os_atomic_load(&cs_native4k_pending_count, acquire)) {
++		lck_rw_lock_shared(&cs_native4k_lck);
++		LIST_FOREACH(pending, &cs_native4k_pendings, list) {
++			if (pending->vp == vp) {
++				cs_native4k_fill(&pending->table, offset, data, size, fetch, context, &buffer);
++			}
++		}
++		lck_rw_unlock_shared(&cs_native4k_lck);
++	}
++	if (buffer != NULL) {
++		kfree_data(buffer, 16384);
++	}
++}
++
++static void
++cs_native4k_end(struct cs_native4k_pending *pending)
++{
++	if (pending->vp != NULLVP) {
++		lck_rw_lock_exclusive(&cs_native4k_lck);
++		LIST_REMOVE(pending, list);
++		os_atomic_dec(&cs_native4k_pending_count, relaxed);
++		lck_rw_unlock_exclusive(&cs_native4k_lck);
++		pending->vp = NULLVP;
++	}
++}
++
++static bool
++cs_native4k_compressed(vnode_t vp)
++{
++	struct vnode_attr va;
++
++	VATTR_INIT(&va);
++	VATTR_WANTED(&va, va_flags);
++	return vnode_getattr(vp, &va, vfs_context_kernel()) == 0 && VATTR_IS_SUPPORTED(&va, va_flags) && (va.va_flags & UF_COMPRESSED);
++}
++
++/* Makes the table known, and checks what is in memory already. */
++static int
++cs_native4k_begin(struct cs_native4k_job *job, struct cs_native4k_pending *pending)
++{
++	const uint64_t blocks = (job->table.limit + 16383) >> 14;
++	uint8_t *present = kalloc_data(blocks, Z_WAITOK | Z_ZERO), *buffer = NULL;
++	uint64_t some = 0;
++	int error = 0;
++
++	if (present == NULL) {
++		return ENOMEM;
++	}
++	pending->table = job->table;
++	lck_rw_lock_exclusive(&cs_native4k_lck);
++	pending->vp = job->vp;
++	LIST_INSERT_HEAD(&cs_native4k_pendings, pending, list);
++	os_atomic_inc(&cs_native4k_pending_count, release);
++	lck_rw_unlock_exclusive(&cs_native4k_lck);
++	if (memory_object_resident_blocks(ubc_getobject(job->vp, UBC_FLAGS_NONE), (memory_object_offset_t)job->table.base, 14, present, blocks) !=
++	    KERN_SUCCESS) {
++		error = ENOENT;
++	}
++	for (uint64_t block = 0; block < blocks && !error; block++) {
++		some += present[block];
++	}
++	if (!error && some > 1024) {
++		/* A good part of it is there: all of it, by all cores. */
++		error = cs_native4k_all(job);
++	} else if (!error && some) {
++		buffer = kalloc_data(16384, Z_WAITOK);
++		for (uint64_t block = 0; block < blocks && !error; block++) {
++			if (present[block] && !os_atomic_load(&job->table.ready[block], relaxed)) {
++				error = cs_native4k_piece(job, buffer, block << 14, (size_t)MIN((uint64_t)16384, job->table.limit - (block << 14)), 0,
++				    current_proc());
++			}
++		}
++		kfree_data(buffer, 16384);
++	}
++	kfree_data(present, blocks);
++	if (error) {
++		cs_native4k_end(pending);
++	}
++	return error;
++}
++
+ /* The original signed 16K hash authenticates the whole immutable input
+  * buffer first. Only then derive native-page digests from that same buffer.
+  * Publish nothing until every original block has passed, and make the
+@@ -6018,7 +6234,7 @@
+  */
+ __attribute__((noinline))
+ static int
+-cs_native4k_prepare(vnode_t vp, struct cs_blob *blob)
++cs_native4k_prepare(vnode_t vp, struct cs_blob *blob, struct cs_native4k_pending *pending)
+ {
+ 	const CS_CodeDirectory *cd = blob->csb_cd;
+ 	const struct cs_hash *md = blob->csb_hashtype;
+@@ -6046,6 +6262,7 @@
+ 	}
+ 	count = (limit + PAGE_MASK) >> PAGE_SHIFT;
+ 	if (os_mul_overflow(count, (vm_size_t)md->cs_size, &allocation) ||
++	    os_add_overflow(cs_native4k_ready_offset(count, md->cs_size), (vm_size_t)((limit + 16383) >> 14), &allocation) ||
+ 	    round_page_overflow(allocation, &allocation)) {
+ 		return EOVERFLOW;
+ 	}
+@@ -6056,19 +6273,32 @@
+ 	}
+ 	{
+ 		struct cs_native4k_job job = {
+-			.vp = vp, .blob = blob, .cd = cd, .md = md, .storage = (uint8_t *)storage,
++			.vp = vp,
++			.table = {
++				.hashes = (uint8_t *)storage, .ready = (uint8_t *)storage + cs_native4k_ready_offset(count, md->cs_size), .cd = cd, .md = md,
++				.lower = blob->csb_mem_kaddr, .upper = (const char *)blob->csb_mem_kaddr + blob->csb_mem_size, .limit = limit,
++				.base = blob->csb_base_offset,
++			},
+ 			.cred = vfs_context_ucred(vfs_context_current()), .limit = limit,
+ 		};
+-		error = cs_native4k_all(&job);
+-		if (error) {
+-			goto out;
++		if (cs_native4k_on_use && limit > CS_NATIVE4K_PIECE && cs_native4k_compressed(vp)) {
++			error = cs_native4k_begin(&job, pending);
++			if (error) {
++				goto out;
++			}
++			os_atomic_inc(&cs_native4k_on_use_blobs, relaxed);
++		} else {
++			error = cs_native4k_all(&job);
++			if (error) {
++				goto out;
++			}
++			kr = mach_vm_protect(kernel_map, storage, allocation, TRUE, VM_PROT_READ);
++			if (kr != KERN_SUCCESS) {
++				error = EPERM;
++				goto out;
++			}
+ 		}
+ 	}
+-	kr = mach_vm_protect(kernel_map, storage, allocation, TRUE, VM_PROT_READ);
+-	if (kr != KERN_SUCCESS) {
+-		error = EPERM;
+-		goto out;
+-	}
+ 	blob->csb_native4k_hashes = (const uint8_t *)storage;
+ 	blob->csb_native4k_hashes_size = allocation;
+ 	blob->csb_native4k_hash_count = count;
+@@ -6166,6 +6396,14 @@
+ 					*tainted = CS_VALIDATE_TAINTED;
+ 					return FALSE;
+ 				}
++				if (os_atomic_load(&blob->csb_native4k_hashes[cs_native4k_ready_offset(blob->csb_native4k_hash_count,
++				    hashtype->cs_size) + (index >> 2)], acquire) == 0) {
++					/* Its block did not pass, or it came into memory by a way that nobody knows. */
++					os_atomic_inc(&cs_native4k_missed, relaxed);
++					*bytes_processed = PAGE_SIZE;
++					*tainted = CS_VALIDATE_TAINTED;
++					return FALSE;
++				}
+ 				hash = blob->csb_native4k_hashes + index * hashtype->cs_size;
+ 				native4k_cached = TRUE;
+ 				os_atomic_inc(&cs_native4k_page_checks, relaxed);
+--- a/bsd/kern/decmpfs.c
++++ b/bsd/kern/decmpfs.c
+@@ -67,6 +67,7 @@
+ #include <sys/user.h>
+ #include <sys/mount_internal.h>
+ #include <sys/ubc.h>
++#include <sys/ubc_internal.h>
+ #include <sys/decmpfs.h>
+ #include <sys/uio_internal.h>
+ #include <libkern/OSByteOrder.h>
+@@ -1273,7 +1274,31 @@
+ 	}
+ 	return kr;
+ }
++
++
++#if defined(XNU_NATIVE_CS_HASH_CACHE) && XNU_NATIVE_CS_HASH_CACHE
++/* Surface: for ubc_cs_native4k_fill(), which compares what comes into memory with the file's signature (ubc_subr.c). */
++struct decmpfs_source {
++	vnode_t         vp;
++	decmpfs_cnode   *cp;
++	decmpfs_header  *hdr;
++};
++
++static int
++decmpfs_fetch_for_signature(void *context, off_t offset, void *buffer, size_t length)
++{
++	const struct decmpfs_source *source = context;
++	decmpfs_vector vec = { .buf = buffer, .size = (user_ssize_t)length };
++	uint64_t did_read = 0;
++	const int err = decmpfs_fetch_uncompressed_data(source->vp, source->cp, source->hdr, offset, (user_ssize_t)length, 1, &vec, &did_read);
+ 
++	return err ? err : did_read == length ? 0 : EIO;
++}
++#define DECMPFS_CHECK_SIGNATURE(vp, cp, hdr, offset, data, size) \
++    ubc_cs_native4k_fill((vp), (offset), (data), (size_t)(size), decmpfs_fetch_for_signature, &(struct decmpfs_source){ (vp), (cp), (hdr) })
++#else
++#define DECMPFS_CHECK_SIGNATURE(vp, cp, hdr, offset, data, size) ((void)0)
++#endif
+ 
+ errno_t
+ decmpfs_pagein_compressed(struct vnop_pagein_args *ap, int *is_compressed, decmpfs_cnode *cp)
+@@ -1603,6 +1628,10 @@
+ 		/* XXX : If the verify block size changes, redo the read */
+ 	}
+ 
++	if (!err && did_read) {
++		DECMPFS_CHECK_SIGNATURE(vp, cp, hdr, uplPos, vec.buf, MIN(did_read, (uint64_t)uplSize));
++	}
++
+ #if CONFIG_IOSCHED
+ 	upl_unmark_decmp(pl);
+ #endif /* CONFIG_IOSCHED */
+@@ -1863,6 +1892,9 @@
+ 			}
+ 			/* XXX : If the verify block size changes, redo the read */
+ 		}
++		if (!err && did_read) {
++			DECMPFS_CHECK_SIGNATURE(vp, cp, hdr, curUplPos, data, MIN(did_read, (uint64_t)curUplSize));
++		}
+ 
+ 		kr = ubc_upl_unmap(upl);
+ 		if (kr != KERN_SUCCESS) {
+--- a/bsd/sys/ubc_internal.h
++++ b/bsd/sys/ubc_internal.h
+@@ -273,6 +273,10 @@
+ 
+ kern_return_t   ubc_cs_validation_bitmap_allocate( vnode_t );
+ void            ubc_cs_validation_bitmap_deallocate( struct ubc_info * );
++/* Surface: see ubc_subr.c. A part of a file is about to go into its pages: its signed blocks are compared with the signature. */
++typedef int (*ubc_cs_native4k_fetch_t)(void *context, off_t offset, void *buffer, size_t length);
++void    ubc_cs_native4k_fill(struct vnode *vp, off_t offset, const void *data, size_t size, ubc_cs_native4k_fetch_t fetch, void *context);
++
+ __END_DECLS
+ 
+ 
+--- a/osfmk/vm/memory_object.c
++++ b/osfmk/vm/memory_object.c
+@@ -1584,7 +1584,36 @@
+  * state handling allows the caller to avoid the overhead of the upl structures.
+  */
+ 
++/*
++ * Surface: sets a byte for every block of a file that has a page in memory, or one on its way (those are in the object's list as well, busy or absent).
++ */
++extern kern_return_t memory_object_resident_blocks(memory_object_control_t control, memory_object_offset_t base, unsigned int shift, uint8_t *blocks,
++    uint64_t count);
+ kern_return_t
++memory_object_resident_blocks(
++	memory_object_control_t control,
++	memory_object_offset_t  base,
++	unsigned int            shift,
++	uint8_t                 *blocks,
++	uint64_t                count)
++{
++	vm_object_t             object = memory_object_control_to_vm_object(control);
++	vm_page_t               m;
++
++	if (object == VM_OBJECT_NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	vm_object_lock_shared(object);
++	vm_page_queue_iterate(&object->memq, m, vmp_listq) {
++		if (m->vmp_offset >= base && ((m->vmp_offset - base) >> shift) < count) {
++			blocks[(m->vmp_offset - base) >> shift] = 1;
++		}
++	}
++	vm_object_unlock(object);
++	return KERN_SUCCESS;
++}
++
++kern_return_t
+ memory_object_range_op(
+ 	memory_object_control_t control,
+ 	memory_object_offset_t  offset_beg,

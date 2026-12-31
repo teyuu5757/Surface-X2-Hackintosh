@@ -8,6 +8,34 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.13 (2027-01-01)
+
+- **Starting up is another 1.7 s faster: signatures are checked when something is used.** macOS signs its files in blocks of 16 KB, and this processor uses memory pages of 4 KB. So every signed file used to be read as a whole when its signature was added, compared, and a digest noted for every page. The system's shared libraries are 84 files with 7 GB. Every start waited until they had been read, and most of that was never used. Now a compressed file, as all of the system's are, is checked block by block at the moment a block comes into memory. A Mac does the same, page by page. Patch `0029`.
+- **The rule is as strict as before:** a page can be used only after its 16 KB were found to be as signed. Pages that were in memory before the signature came are checked first. Files that are not compressed are still checked as a whole beforehand.
+- A new set of read-only counters, `vm.cs_native4k_*`, shows how many blocks were checked and whether any was wrong. `vm.cs_native4k_on_use=0` brings the old way back.
+
+**Results**
+
+- [measured] The desktop is there 2.69 and 2.71 s after the kernel's start (two starts). It was 4.41 s with 27.3-0.10.12, and 6.2 s yesterday morning. launchd begins at 0.90 s instead of 3.29.
+- [measured] One byte was changed in a signed, compressed program. The rest of it still runs, and the process is ended at once when it gets to that block. The same test on an M4 Pro gives the same result.
+- [measured] After a restart Calculator opens in 428 ms the first time and TextEdit in 365. That is about the same as before or faster (492 and 390).
+- [measured] The memory check, animation, video, sound and the NPU are fine, nothing crashed, and no block of a system file was wrong.
+- [host] 65 groups of tests pass. [emulator] The complete macOS starts up to the login window in 88 s instead of 149.
+- About a third of the blocks are read twice, because what is read at a page fault is not aligned to 16 KB. The next version changes that.
+- The tests confirmed a difference that has been there for long: the start options have `amfi_get_out_of_my_way=1`, so an ordinary program that does not ask to be ended on an error still runs after it was changed. A Mac ends it. This version does not change that.
+
+## 27.3-0.10.12 (2027-01-01)
+
+- **Starting up is almost a second and a half faster.** While it starts, the kernel paints lines of text on the screen. Each character was painted three times: the cursor was taken away, the character painted, and the cursor put back. It went pixel by pixel into screen memory that is not cached, about 2 ms for a line, and whoever printed had to wait. Now there is no cursor, and eight pixels are written at once. The text is still there, so a photo of it can still help when something goes wrong. Patch `0028`.
+- **Your display settings are no longer changed at every start.** Two background items left from the early port set "turn display off" to never at every start, and the screen saver to never at every login. Now the values chosen in System Settings stay. System sleep is still off by default.
+
+**Results**
+
+- [measured] The desktop is there 4.41 s after the kernel's start. It was 5.86 s with 27.3-0.10.11. The first driver starts at 0.44 s instead of 1.29, and the NPU is ready at 0.93 s instead of 1.9.
+- [measured] The display was turned off and on five times in a row, without a problem.
+- [measured] The memory check, animation, video, sound and the NPU are fine, and nothing crashed.
+- [host] 65 groups of tests pass. [emulator] The complete macOS starts up to the login window.
+
 ## 27.3-0.10.11 (2027-01-01)
 
 - **New threads are faster.** Since 27.3-0.10.8 new memory is prepared 16 KB at a time, and so were the stacks of threads, although most threads use only a page or two. Stacks are left out now (27.3-0.10.10).

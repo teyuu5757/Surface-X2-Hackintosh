@@ -1,0 +1,60 @@
+SPDX-License-Identifier: APSL-2.0
+
+video_console: the text of a start is painted quickly
+
+While the system starts, a line of text took about 2 ms to print (seen in the unified log of a start: messages that only read a start option and print a
+line follow each other at 2 ms), and whoever prints waits. The console painted each character three times, for it took the cursor away before it and put it
+back after it, and it wrote pixel by pixel into memory that is not cached. Now there is no cursor, and eight pixels go in two stores.
+
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -1247,9 +1247,11 @@
+ 	if (gc_initialized && gc_enabled) {
+ 		VCPUTC_LOCK_LOCK();
+ 		if (gc_enabled) {
+-			gc_hide_cursor(gc_x, gc_y);
++			/*
++			 * Surface: no cursor. It was painted over and painted again around every character, and nobody types here. The text is what
++			 * a start prints, and whoever prints waits until it is on the screen.
++			 */
+ 			gc_putchar(c);
+-			gc_show_cursor(gc_x, gc_y);
+ 		}
+ #if SCHED_HYGIENE_DEBUG
+ 		abandon_preemption_disable_measurement();
+@@ -1604,17 +1606,28 @@
+ 	    (xx * ISO_CHAR_WIDTH * 4));
+ 
+ 	if (!attrs) {
++		/*
++		 * Surface: the eight pixels of a row at once. The memory of the screen is written past the caches, and there every store takes its
++		 * time by itself, whether it has four bytes or sixteen.
++		 */
+ 		for (i = 0; i < ISO_CHAR_HEIGHT; i++) {         /* No attrs ? FLY ! */
+-			uint32_t *store = where;
++			uint32_t pixels[8] __attribute__((aligned(16)));
++			bool same = theCharPrevious != NULL;
+ 			int x;
+ 			for (x = 0; x < 8; x++) {
+-				uint32_t val = *theChar++;
+-				if (theCharPrevious == NULL || val != *theCharPrevious++) {
+-					val = (vc_color_back & ~val) | (vc_color_fore & val);
+-					*store++ = val;
+-				} else {
+-					store++;
++				const uint32_t val = theChar[x];
++				if (same && val != theCharPrevious[x]) {
++					same = false;
+ 				}
++				pixels[x] = (vc_color_back & ~val) | (vc_color_fore & val);
++			}
++			if (!same) {
++				((volatile __uint128_t *)(void *)where)[0] = ((const __uint128_t *)(const void *)pixels)[0];
++				((volatile __uint128_t *)(void *)where)[1] = ((const __uint128_t *)(const void *)pixels)[1];
++			}
++			theChar += 8;
++			if (theCharPrevious != NULL) {
++				theCharPrevious += 8;
+ 			}
+ 
+ 			where = (uint32_t *)(((unsigned char*)where) + vinfo.v_rowbytes);
