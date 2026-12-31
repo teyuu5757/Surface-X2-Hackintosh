@@ -42,6 +42,7 @@ public:
 private:
     static constexpr uint32_t inputsAt = 0x20, numbersAt = 0x24, outputsAt = 0x81c, eventsAt = 0xc30;      // of a request to calculate (26C60)
     IOReturn fill(surface12::Ane::Slot &s, uint32_t selector, IOExternalMethodArguments *a, surface12::AneEvents &events);
+    void tell(const IOExternalMethodArguments *a, const X1ECdspAneResp &r);
     task_t task;
     UInt32 kind;
     uint64_t callback, context;
@@ -138,6 +139,17 @@ IOReturn H11ANEInUserClient::fill(surface12::Ane::Slot &s, uint32_t selector, IO
     if (at && current_task() != task) return kIOReturnNotPrivileged;
     return events.take(at, task, surface12::Ane::limit);
 }
+// Apart from externalMethod, whose frame already holds the events (1 KB; diagnostics/stack_check.py).
+__attribute__((noinline)) void H11ANEInUserClient::tell(const IOExternalMethodArguments *a, const X1ECdspAneResp &r)
+{
+    OSAsyncReference64 to{};
+    if (a->asyncReference) __builtin_memcpy(to, a->asyncReference, sizeof(to));
+    if (callback) { to[kIOAsyncCalloutFuncIndex] = callback; to[kIOAsyncCalloutRefconIndex] = context; }
+    uint64_t values[16];
+    const uint32_t n = r.asyncRefCnt <= 16 ? r.asyncRefCnt : 16;
+    for (uint32_t i = 0; i < n; ++i) values[i] = r.asyncRefs[i];
+    (void)sendAsyncResult64(to, r.asyncStatus, reinterpret_cast<io_user_reference_t *>(values), n);
+}
 IOReturn H11ANEInUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *a, IOExternalMethodDispatch *, OSObject *, void *)
 {
     auto &q = *surface12::aneHost.queue;
@@ -161,15 +173,7 @@ IOReturn H11ANEInUserClient::externalMethod(uint32_t selector, IOExternalMethodA
         a->structureOutputSize = n;
     }
     if (result == kIOReturnSuccess) events.set();
-    if (later && r.sendAsync) {
-        OSAsyncReference64 to{};
-        if (a->asyncReference) __builtin_memcpy(to, a->asyncReference, sizeof(to));
-        if (callback) { to[kIOAsyncCalloutFuncIndex] = callback; to[kIOAsyncCalloutRefconIndex] = context; }
-        uint64_t values[16];
-        const uint32_t n = r.asyncRefCnt <= 16 ? r.asyncRefCnt : 16;
-        for (uint32_t i = 0; i < n; ++i) values[i] = r.asyncRefs[i];
-        (void)sendAsyncResult64(to, r.asyncStatus, reinterpret_cast<io_user_reference_t *>(values), n);
-    }
+    if (later && r.sendAsync) tell(a, r);
     q.give(*s);
     return result;
 }
