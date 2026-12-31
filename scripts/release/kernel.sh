@@ -21,3 +21,5 @@ desktop --stage "$V/esp"
 # What goes to the disk is always what was built last.
 if [[ -e "$D/esp" ]]; then mv "$D/esp" "$(mktemp -d "$D/check.XXXXXX")/esp"; fi
 cp -cR "$V/esp" "$D/esp"
+# Kernel threads have 16 KB of stack, and no test on this Mac sees one that is used up: a function over its driver's limit does not go to the disk.
+python3 -B diagnostics/stack_check.py "$D/esp/EFI/UniXNU/m5.kc" > "$D/stack.json" || { sed -n '/"over"/,$p' "$D/stack.json"; exit 1; }

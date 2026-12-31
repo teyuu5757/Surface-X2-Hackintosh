@@ -9,6 +9,10 @@ medium sizes; attributes of files on volumes that know none (AppleDouble), quota
 threads; the NFS server; bond, gif and stf. Without the checks for undefined behavior, which only cost
 time here, and without the self-tests, whose place the extensions for network volumes need.
 
+The checks have two switches: the option ubsan_minimal compiles what answers them, MakeInc.def has the compiler put them in, for every DEVELOPMENT
+kernel of an iPhone's SDK. Until 27.3-0.9.46 only the first was off: the checks were still in the kernel and in our drivers, nobody listened to them,
+and a build from an empty folder did not link, for want of what they call. Both are off now, as in a Mac's kernel.
+
 Not taken: counters and energy figures of Apple's processors, and what belongs to its secure boot.
 
 --- a/config/MASTER.arm64.bcm2837
@@ -122,3 +126,14 @@ Not taken: counters and energy figures of Apple's processors, and what belongs t
  
  
  bsd/net/skywalk_stubs.c				standard bound-checks
+--- a/makedefs/MakeInc.def
++++ b/makedefs/MakeInc.def
+@@ -774,7 +774,7 @@
+ # CFLAGS_DEVELOPMENT is folded into CFLAGS_KASAN. For the time being we leave this check here,
+ # as we work (independently) to both break the CFLAGS direct dependency and commonize the
+ # sanitizer runtimes.
+-UBSAN_MINIMAL_RUNTIME := DEVELOPMENT DEBUG
++UBSAN_MINIMAL_RUNTIME := DEBUG
+ ifneq ($(filter $(CURRENT_KERNEL_CONFIG), $(UBSAN_MINIMAL_RUNTIME)),)
+ 
+ # This is (unfortunately) intentional. Currently the "kasan" denylist, which folds both
