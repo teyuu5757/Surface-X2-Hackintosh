@@ -122,6 +122,7 @@ struct ControllerPort {
         const auto &state = controller.state;
         const auto &stream = controller.stream;
         const bool expectedHost = &controller == &inputController ? m5_urs1_route(state) :
+            startsFromDisk() ? m5_storage_identity(state) :
             state.host==0x0a600000 && state.sid==0x1420 && state.cap==0x01200030 &&
             state.connected==2 && !enumerated();
         return expectedHost && stream.bank && stream.cb && stream.step==0x30 &&
@@ -214,16 +215,18 @@ static unsigned property(IORegistryEntry *s, const char *key, unsigned fallback)
 #include "VirtInput.inc"
 #ifdef M5_INPUT_HUB
 #ifdef M5_INPUT_FLOOR
-static unsigned inputRootSC()
+static unsigned plugRootSC(SurfaceController &controller, bool usb3)
 {
-    return ControllerPort{inputController}.read(M5USB2Resume::port);
+    return ControllerPort{controller}.read(usb3 ? M5Resume::port : M5USB2Resume::port);
 }
 
-static bool inputRootReady()
+// Connected, enabled and powered, of any speed; beside the USB disk of high speed only.
+static bool plugRootReady(SurfaceController &controller, bool usb3)
 {
-    ControllerPort io{inputController};
+    ControllerPort io{controller};
+    const unsigned sc = plugRootSC(controller, usb3);
     return io.owned() && M5Resume::running(io.read(M5Resume::command), io.read(M5Resume::status)) &&
-           (inputRootSC() & 0x3e1fu) == M5USB2Resume::highSpeed;
+           (startsFromDisk() ? (sc & 0x21fu) == 0x203u : (sc & 0x3e1fu) == M5USB2Resume::highSpeed);
 }
 #endif
 #ifdef M5_INPUT_EP0
@@ -265,9 +268,9 @@ static void finishInputEP0(unsigned n, unsigned before, unsigned after, uint64_t
     __atomic_store_n(&e.ready, 1u, __ATOMIC_RELEASE);
 }
 #endif
-static bool settleInputRoot()
+static bool settleRoot(SurfaceController &controller)
 {
-    ControllerPort io{inputController};
+    ControllerPort io{controller};
     return M5USB2Resume::settle(io, [] { IOSleep(1); });
 }
 #include "InputHub.inc"
@@ -592,7 +595,7 @@ void SurfaceHost::service(void *object, wait_result_t)
                               port.enumerated());
                     }
                 }
-            } else if (!port.enumerated()) controller.wake.poll(port);
+            } else if (!startsFromDisk() && !port.enumerated()) controller.wake.poll(port);
         }
 #endif
         for (unsigned i = 0; i < 3; i++) {
@@ -719,11 +722,11 @@ bool SurfaceHost::probeHost()
     auto &io = controller->stream.io;
     io.p = s;
     io.host = regs;
-    if (input && !m5_urs1_route(state)) {
+    if (input ? !m5_urs1_route(state) : startsFromDisk() && !m5_storage_identity(state)) {
         const unsigned before = state.sts;
-        const bool reset = m5_reset_urs1(state, io);
+        const bool reset = input ? m5_reset_urs1(state, io) : m5_reset_urs0(state, io);
         samplePorts();
-        IOLog("Surface M5 URS1 recovery ready=%u USBSTS=%x -> %x\n", reset, before, state.sts);
+        IOLog("Surface M5 URS%u recovery ready=%u USBSTS=%x -> %x\n", input, reset, before, state.sts);
         if (!reset || regs[0] != state.cap || regs[1] != state.hcs || regs[4] != state.hcc ||
             regs[6] != state.runtime || !m5_scan(&state, s, 4096)) return false;
     }

@@ -324,6 +324,45 @@ static void urs1_reset()
     assert(!m5_reset_urs1(input, timedOut) && timedOut.resets == 1 && timedOut.waits == 1000);
 }
 
+// The lower socket's controller, left halted with an error by the firmware because something was plugged in at the start (USBSTS 1019): the record of
+// 27.3-0.9.43, word for word. It is reset once and is then as it has to be; nothing else is.
+static void lower_recovery()
+{
+    struct Host {
+        unsigned cmd = 0, sts = 0x1019, resets = 0;
+        unsigned command() const { return cmd; }
+        unsigned status() const { return sts; }
+        void resetHost() { ++resets; cmd = 2; }
+        void waitForReset() { cmd = 0; sts = m5Halted | 0x10; }
+    };
+    M5Report s = sample();
+    assert(m5_scan(&s, registers, 4096) && m5_storage_identity(s) && m5_urs0_identity(s));
+    s.sts = 0x1019;
+    s.connected = 1;
+    s.portsc[0] = 0x020206e1;
+    s.portsc[1] = 0x020002a0;
+    assert(!m5_storage_identity(s) && !m5_storage_route(s) && m5_urs0_identity(s));
+    for (unsigned what = 0; what < 5; ++what) {
+        auto other = s;
+        Host io;
+        if (what == 0) other.slot = 4;
+        if (what == 1) other.cmd = 1;
+        if (what == 2) io.cmd = 1;                                      // it runs meanwhile
+        if (what == 3) other.sts = io.sts = 0x1000;                     // not halted
+        if (what == 4) other.sts = io.sts = 1;                          // nothing wrong with it
+        assert(!m5_reset_urs0(other, io) && !io.resets);
+    }
+    Host io;
+    assert(!m5_reset_urs1(s, io) && !io.resets);
+    assert(m5_reset_urs0(s, io) && io.resets == 1);
+    s.sts = io.status();
+    assert(m5_storage_identity(s) && !m5_reset_urs0(s, io) && io.resets == 1);
+    s.connected = 0;                                                    // gone again meanwhile: the same
+    s.sts = 0x1019;
+    Host empty;
+    assert(m5_reset_urs0(s, empty));
+}
+
 // The v3.1 terminal reported six referenced and 0x68 nonzero-TTBR
 // banks. It did not report the TTBR contents. Replay both possibilities
 // using synthetic values: preserve real RAM, admit only an unused bank.
@@ -855,6 +894,7 @@ static void usb2_resume()
 
 int main(int argc, char **argv)
 {
+    lower_recovery();
     routes(); disabled(); independent_urs1_route(); urs1_reset(); v31_counts(); rollback(); v32_readback();
     v33_control(); v34_resume(); usb2_startup(); captured_usb2_resume(); usb2_resume(); mapping(); composite_input();
     if (argc==1) return 0;

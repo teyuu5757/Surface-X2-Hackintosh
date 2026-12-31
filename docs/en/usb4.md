@@ -14,11 +14,11 @@ Marks: [measured] on this Surface; [documented] from upstream, Linux or the ACPI
 
 | Item | State |
 | --- | --- |
-| Port 0 (USB controller 0x0a600000) | USB 3 works; the T5 boot disk is on this port [measured] |
-| Port 1 (0x0a800000) | the USB controller works, with a mouse and a keyboard on a hub [measured]; USB 3 speed was never tested |
+| Port 0 (USB controller 0x0a600000, the lower port) | USB 3 works; the T5 boot disk is on this port [measured]. When the system starts from the internal disk, a keyboard and an adapter work since 27.3-0.9.44 [measured] |
+| Port 1 (0x0a800000, the upper port) | the USB controller works, with a mouse and a keyboard on a hub [measured]; USB 3 speed was never tested |
 | External display | none; the display driver only handles the internal panel |
 | Charging and power negotiation | done by the firmware and the SAM; we have no code for it and do not change it |
-| What is plugged in, and which way round | can be read: the SOCCP processor reports two connectors (UCSI 2.1), both empty, and has accepted that it tells of plugs by itself [measured]. No plug has been put in to see such a message |
+| What is plugged in, and which way round | can be read: the SOCCP processor reports two connectors (UCSI 2.1) and has accepted that it tells of plugs by itself [measured]. With an adapter plugged in, both ports report it, and that it offers USB and a display output [measured, 27.3-0.9.42] |
 | PCIe for tunnels (PCI0 and PCI1 in ACPI) | never used; the internal disk and Wi-Fi are on two other PCIe ports and work [measured] |
 | Access to memory (SMMU) | the one for ordinary devices is in use for sound, cameras and video [measured], and the routers belong to it [documented]. The one for PCIe has a second stage from the firmware that stalls unmapped accesses, so it needs tables of our own [measured, internal disk] |
 

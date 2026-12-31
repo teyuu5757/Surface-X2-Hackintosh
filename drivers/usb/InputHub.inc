@@ -1,20 +1,45 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Adapted from X1EUsbXhci (Leo Zhang, BSD-2-Clause-Patent).
-// URS1 only. A running root port says nothing about PORT_SUSPEND on the
-// external USB2 hub. Use the synchronous enumeration path, never the IRQ poller.
+// A running root port says nothing about PORT_SUSPEND on the external USB2 hub.
+// Use the synchronous enumeration path, never the IRQ poller.
+//
+// With the system on the USB disk this is for URS1 alone, and URS0 is the disk's.
+// With the system on the internal disk (startsFromDisk) both are for whatever is
+// plugged in, and are treated alike since 27.3-0.9.43. Before that URS0 was left
+// as it was: right after a device had got its address macOS suspended the port,
+// without Apple's own parts for USB-C nothing resumed it, and every request to
+// the device timed out [measured, 27.3-0.9.42: PORTSC 0e000e63 on URS0, 0e000e03
+// on URS1]. Upstream resumes such a port again and again (X1EUsbXhci.cpp). On this
+// machine that was not enough: 24 requests failed after three resumes that had
+// worked (docs/<lang>/surface-m5.md). So the port is kept from being suspended,
+// for as long as the device is there.
 static uint32_t usbProperty(IOService *s, const char *key)
 {
     return property(s, key, 0);
 }
 #include "X1EHubResume.hpp"
 
-static bool inputRootPort(IOService *port)
+// Which of our two controllers this is, if it is for whatever is plugged in.
+static SurfaceController *plugController(IOService *host)
 {
-    auto *host = port ? port->getProvider() : nullptr;
-    return host && __atomic_load_n(&inputController.published, __ATOMIC_ACQUIRE) &&
-        inputController.active && host->getProvider() == inputController.active &&
-        !host->isInactive() && !port->isInactive() && port->metaCast("AppleUSB20XHCIPort") &&
-        usbProperty(port, "locationID") == 0x02100000u;
+    if (!host || host->isInactive()) return nullptr;
+    SurfaceController *const both[] = {&inputController, &bootController};
+    for (auto *c : both)
+        if ((c == &inputController || startsFromDisk()) && __atomic_load_n(&c->published, __ATOMIC_ACQUIRE) &&
+            c->active && host->getProvider() == c->active) return c;
+    return nullptr;
+}
+
+// The controller of a root port, and whether it is the one for USB 3.
+static SurfaceController *plugRoot(IOService *port, bool &usb3)
+{
+    usb3 = false;
+    auto *c = port && !port->isInactive() ? plugController(port->getProvider()) : nullptr;
+    if (!c) return nullptr;
+    const unsigned bus = c == &inputController ? 0x02000000u : 0x01000000u, at = usbProperty(port, "locationID");
+    if (at == (bus | 0x100000u)) return port->metaCast("AppleUSB20XHCIPort") ? c : nullptr;
+    usb3 = at == (bus | 0x200000u) && startsFromDisk() && port->metaCast("AppleUSB30XHCIPort");
+    return usb3 ? c : nullptr;
 }
 
 #ifdef M5_INPUT_FLOOR
@@ -41,8 +66,7 @@ static bool inputHub(IOService *hub)
     auto *port = hub->getProvider();
     auto *host = port ? port->getProvider() : nullptr;
     const unsigned usb = usbProperty(hub, "bcdUSB");
-    return host && inputController.active && host->getProvider() == inputController.active &&
-        !host->isInactive() && !port->isInactive() && !hub->isInactive() &&
+    return host && plugController(host) && !port->isInactive() && !hub->isInactive() &&
         usbProperty(hub, "idVendor") == 0x05e3 && usbProperty(hub, "idProduct") == 0x0608 &&
         usbProperty(hub, "bDeviceClass") == 9 && usbProperty(hub, "bDeviceProtocol") == 1 &&
         usb >= 0x200 && usb < 0x300;
@@ -81,7 +105,7 @@ private:
         if (!port) return;
         const auto rc = port->setPowerFloor(0);
         port->release();
-        IOLog("Surface M5 URS1 root floor release rc=%x\n", unsigned(rc));
+        IOLog("Surface USB root floor release rc=%x\n", unsigned(rc));
     }
 #endif
 public:
@@ -95,17 +119,18 @@ public:
 #ifdef M5_INPUT_FLOOR
     bool start(IOService *provider) override
     {
-        // Only a high-speed device directly on bus 2, port 1 is eligible.
-        // The VID/PID are unknown until the first EP0 request completes.
-        if (provider == getProvider() && !isInactive() && inputRootPort(provider) &&
-            inputRootReady() && !__atomic_load_n(&heldPort, __ATOMIC_ACQUIRE)) {
+        // Only a device directly on a root port is eligible. The VID/PID are
+        // unknown until the first EP0 request completes.
+        bool usb3 = false;
+        auto *c = provider == getProvider() && !isInactive() ? plugRoot(provider, usb3) : nullptr;
+        if (c && plugRootReady(*c, usb3) && !__atomic_load_n(&heldPort, __ATOMIC_ACQUIRE)) {
             auto *port = static_cast<AppleUSBHostPort *>(provider);
             const auto rc = port->setPowerFloor(3); // port on
             if (!rc) {
                 port->retain();
                 __atomic_store_n(&heldPort, port, __ATOMIC_RELEASE);
             }
-            IOLog("Surface M5 URS1 root floor request rc=%x\n", unsigned(rc));
+            IOLog("Surface USB%u port=%u root floor request rc=%x\n", usb3 ? 3 : 2, unsigned(c == &inputController), unsigned(rc));
         }
         const bool ok = IOUSBHostDevice::start(provider);
         if (!ok) releaseFloor();
@@ -122,38 +147,39 @@ public:
     {
         // The hub itself is the first device on port 1. It has no VID/PID
         // at this point. Its parent is the root port, not a hub driver.
-        if (type != 1 || selectors.index || isInactive() || getProperty("idVendor") ||
-            !inputRootPort(getProvider()))
-            return IOUSBHostDevice::getDescriptorGated(type, length, selectors, result);
-        const bool settled = settleInputRoot();
+        bool usb3 = false;
+        auto *c = type != 1 || selectors.index || isInactive() || getProperty("idVendor") ? nullptr : plugRoot(getProvider(), usb3);
+        if (!c) return IOUSBHostDevice::getDescriptorGated(type, length, selectors, result);
+        const bool settled = usb3 || settleRoot(*c);
 #ifdef M5_INPUT_FLOOR
         const bool held = __atomic_load_n(&heldPort, __ATOMIC_ACQUIRE) != nullptr;
-        const unsigned before = inputRootSC();
+        const unsigned before = plugRootSC(*c, usb3);
 #endif
 #ifdef M5_INPUT_EP0
         const uint64_t started = ControllerPort{inputController}.now();
-        const unsigned trace = inputMapper ? inputMapper->beginEP0() : 0;
+        const unsigned trace = c == &inputController && inputMapper ? inputMapper->beginEP0() : 0;
 #endif
         const auto rc = IOUSBHostDevice::getDescriptorGated(type, length, selectors, result);
 #ifdef M5_INPUT_FLOOR
-        const unsigned after = inputRootSC();
+        const unsigned after = plugRootSC(*c, usb3);
 #ifdef M5_INPUT_EP0
         finishInputEP0(trace, before, after, started, length, held);
 #endif
-        // Keep the floor while the measured hub is attached. A zero-length
-        // result can have rc == 0, so success requires a whole descriptor.
+        // Beside the USB disk: keep the floor while the measured hub is attached. A
+        // zero-length result can have rc == 0, so success requires a whole descriptor.
+        // Otherwise it stays for every device, also for its next try. detach() ends it.
         const bool matched = !rc && length == sizeof(StandardUSB::DeviceDescriptor) &&
             inputHubDescriptor(result);
-        if (!matched) releaseFloor();
+        if (!matched && !startsFromDisk()) releaseFloor();
 #endif
         static unsigned reports;
         if (__atomic_fetch_add(&reports, 1u, __ATOMIC_RELAXED) < 32) {
 #ifdef M5_INPUT_FLOOR
-            IOLog("Surface M5 URS1 root descriptor stable=%u size=%u rc=%x held=%u sc=%x->%x hub=%u\n",
-                  unsigned(settled), unsigned(length), unsigned(rc), unsigned(held), before, after,
+            IOLog("Surface USB%u port=%u root descriptor stable=%u size=%u rc=%x held=%u sc=%x->%x hub=%u\n",
+                  usb3 ? 3 : 2, unsigned(c == &inputController), unsigned(settled), unsigned(length), unsigned(rc), unsigned(held), before, after,
                   unsigned(matched));
 #else
-            IOLog("Surface M5 URS1 root descriptor stable=%u size=%u rc=%x\n",
+            IOLog("Surface USB root descriptor stable=%u size=%u rc=%x\n",
                   unsigned(settled), unsigned(length), unsigned(rc));
 #endif
         }
@@ -182,10 +208,9 @@ static_assert(sizeof(SurfaceHubDevice) == sizeof(IOUSBHostDevice), "unexpected U
 IOUSBHostDevice *SurfaceXHCI::opaque299_226219(unsigned speed, unsigned short address, unsigned flags)
 {
     // Slot 299 takes the internal speed enum, where Low is zero.
-    if (!flags && speed <= kUSBHostConnectionSpeedHigh &&
-        __atomic_load_n(&inputController.published, __ATOMIC_ACQUIRE) && inputController.active &&
-        getProvider() == inputController.active &&
-        (speed == kUSBHostConnectionSpeedHigh || hasInputHub(this))) {
+    if (!flags && plugController(this) &&
+        (startsFromDisk() || speed == kUSBHostConnectionSpeedHigh ||
+         (speed < kUSBHostConnectionSpeedHigh && hasInputHub(this)))) {
         if (auto *dev = SurfaceHubDevice::create(this, speed, address)) return dev;
     }
     return AppleUSBXHCI::opaque299_226219(speed, address, flags);

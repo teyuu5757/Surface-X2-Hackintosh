@@ -8,6 +8,26 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.44 (2027-01-01)
+
+The lower USB-C port works. This entry includes 27.3-0.9.43.
+
+- **Devices could not be read.** After a device has its address macOS suspends the port. On this machine nothing resumes it, and every request after that timed out. The upper port has long been protected: while a device is plugged in, the port may not be suspended. The lower one was made for the startup disk alone and had no such protection. Now both ports treat every device alike.
+- **With something plugged in at the start, the lower port did not start at all.** The firmware leaves the controller stopped with an error. The upper port resets it first, and now the lower one does as well.
+- When the system starts from an external disk, the lower port still serves only that disk.
+
+**Results**
+
+- [measured] Before, an adapter in the lower port left it suspended, and it was reset about every 8 seconds. Now the adapter and a keyboard behind it work, and the port stays active.
+- [measured] Plugged in at the start, unplugged and plugged in again, and moved to the other port: all work.
+- [measured] Slept and woke three times with the devices in the lower port, and they were still there.
+- [host] 64 groups of tests pass.
+
+**Not known**
+
+- Fast USB 3 devices in either port, when the system starts from the internal disk.
+- How much more is drawn while a device is plugged in, now that its port does not rest. Without a device nothing changes.
+
 ## 27.3-0.9.42 (2027-01-01)
 
 The Surface has slept and woken for the first time. The NPU no longer runs at full speed for nothing. This entry includes 27.3-0.9.37 to 0.9.41.

@@ -19,14 +19,18 @@ static inline bool m5_input_enabled(unsigned mode, bool desktopInput, bool bootM
 }
 
 // URS0 as measured, whatever is plugged into it.
-static inline bool m5_storage_identity(const M5Report &s)
+static inline bool m5_urs0_identity(const M5Report &s)
 {
     return s.matches == 1 && s.host == 0x0a600000 && s.sid == 0x1420 &&
         s.cap == 0x01200030 && s.hcs == 0x02000340 && s.hcc == 0x0118ffc5 &&
-        s.runtime == 0x1000 && s.page == 1 && s.ports == 2 && !s.cmd && (s.sts & m5StatusMask) == m5Halted &&
+        s.runtime == 0x1000 && s.page == 1 && s.ports == 2 &&
         s.id0 == 0x7c017eba && s.id1 == 0x6000006f && s.id2 == 0x5222 &&
         s.groups == 186 && s.cr0 == 0x00250406 && s.slot == 3 && s.smr == 0x80001420 &&
         s.s2cr == 0x03000003 && s.shared == 4;
+}
+static inline bool m5_storage_identity(const M5Report &s)
+{
+    return m5_urs0_identity(s) && !s.cmd && (s.sts & m5StatusMask) == m5Halted;
 }
 // And with the disk that the system starts from.
 static inline bool m5_storage_route(const M5Report &s)
@@ -89,11 +93,15 @@ struct M5InputPhy {
 
 // xHCI 5.4.1 and 5.4.2 allow HCRST on a halted controller. Recheck the
 // live state, then wait for both reset completion and readiness.
+//
+// The firmware leaves a controller like that when something is plugged in at the
+// start: seen on URS1 with a hub, and on URS0 with a USB-C adapter (USBSTS 1019),
+// which stayed off for that start [measured, 27.3-0.9.43].
 template<class IO>
-static bool m5_reset_urs1(const M5Report &s, IO &io)
+static bool m5_reset_halted(const M5Report &s, IO &io, bool ours)
 {
     constexpr unsigned haltedWithError = m5Halted | m5ControllerError;
-    if (!m5_urs1_identity(s) || !s.connected || s.cmd || (s.sts & m5StatusMask) != haltedWithError ||
+    if (!ours || s.cmd || (s.sts & m5StatusMask) != haltedWithError ||
         io.command() || (io.status() & m5StatusMask) != haltedWithError) return false;
     io.resetHost();
     for (unsigned attempt = 0; attempt < 1000; ++attempt) {
@@ -102,6 +110,10 @@ static bool m5_reset_urs1(const M5Report &s, IO &io)
     }
     return false;
 }
+
+template<class IO> static bool m5_reset_urs1(const M5Report &s, IO &io) { return m5_reset_halted(s, io, m5_urs1_identity(s) && s.connected); }
+// Only with the system on the internal disk: otherwise this is the controller of the disk that it starts from.
+template<class IO> static bool m5_reset_urs0(const M5Report &s, IO &io) { return m5_reset_halted(s, io, m5_urs0_identity(s)); }
 
 enum class M5Route { Storage, Input };
 

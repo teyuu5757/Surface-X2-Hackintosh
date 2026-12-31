@@ -40,12 +40,12 @@ struct IOService : OSObject {
     IOService *up = nullptr;
     OSData number;
     bool gone = false;
-    bool isRoot = false;
+    bool isRoot = false, isRoot3 = false;
     bool startOK = true;
     unsigned starts = 0, detaches = 0;
     virtual bool start(IOService *) { ++starts; return startOK; }
     virtual void detach(IOService *s) { assert(up == s); ++detaches; up = nullptr; }
-    bool metaCast(const char *type) { return isRoot && !strcmp(type, "AppleUSB20XHCIPort"); }
+    bool metaCast(const char *type) { return (isRoot && !strcmp(type, "AppleUSB20XHCIPort")) || (isRoot3 && !strcmp(type, "AppleUSB30XHCIPort")); }
     std::vector<OSObject *> children;
     std::map<std::string, unsigned> properties;
     IOService *getProvider() { return up; }
@@ -100,19 +100,22 @@ struct AppleUSBXHCI : AppleUSBHostController {
 struct SurfaceXHCI : AppleUSBXHCI {
     IOUSBHostDevice *opaque299_226219(unsigned, unsigned short, unsigned) override;
 };
-static struct { IOService *active; bool published; } inputController;
+struct SurfaceController { IOService *active; bool published; };
+static SurfaceController inputController, bootController;
+static bool fromDisk;       // the system is on the internal disk
+static bool startsFromDisk() { return fromDisk; }
 static unsigned rootWaits;
-static bool settleInputRoot() { ++rootWaits; return true; }
+static bool settleRoot(SurfaceController &) { ++rootWaits; return true; }
 static bool ready = true;
-static bool inputRootReady() { return ready; }
-static unsigned inputRootSC() { return 0x0e000e03; }
+static bool plugRootReady(SurfaceController &, bool) { return ready; }
+static unsigned plugRootSC(SurfaceController &, bool) { return 0x0e000e03; }
 #include "../../drivers/usb/InputHub.inc"
 
 static unsigned holds, drops, requests;
 static int floorError;
 IOReturn AppleUSBHostPort::setPowerFloor(unsigned long state)
 {
-    assert(isRoot);
+    assert(isRoot || isRoot3);
     if (state == 3) {
         ++requests;
         if (floorError) return floorError;
@@ -146,6 +149,77 @@ struct Hub : IOUSBHostDevice {
         return 0;
     }
 };
+
+// 27.3-0.9.43. From the internal disk, both sockets and both of their ports: whatever is plugged in, its port is kept on from before its first request
+// until it is gone, also when that request fails. The lower socket had nothing of this, and no device worked in it.
+static void bothSockets()
+{
+    IOService lower, upper, elsewhere;
+    fromDisk = true;
+    bootController = {&lower, true};
+    inputController = {&upper, true};
+    for (auto *at : {&lower, &upper}) for (const bool usb3 : {false, true}) for (unsigned speed = 0; speed < 5; ++speed) for (unsigned what = 0; what < 8; ++what) {
+        AppleUSBHostPort root;
+        SurfaceXHCI host;
+        host.up = at;
+        root.up = &host;
+        (usb3 ? root.isRoot3 : root.isRoot) = true;
+        root.properties["locationID"] = (at == &lower ? 0x01000000 : 0x02000000) | (usb3 ? 0x200000 : 0x100000);
+        if (what == 3) host.up = &elsewhere;                                    // a controller that is not ours
+        if (what == 4) root.properties["locationID"] ^= 0x03000000;             // the other socket's place
+        auto *device = host.opaque299_226219(speed, 1, 0);
+        if (what == 3) { assert(device == &host.native); continue; }
+        assert(dynamic_cast<SurfaceHubDevice *>(device));
+        device->up = &root;
+        ready = what != 5;                                                      // not enabled yet, or not our route any more
+        const auto held = holds, dropped = drops, waits = rootWaits;
+        const bool ours = what != 4, keeps = ours && ready;
+        assert(device->start(&root) && holds == held + keeps && drops == dropped);
+        StandardUSB::DeviceDescriptor data;
+        data.idVendor = 0x3000 + what;                                          // of any maker
+        data.bDeviceClass = uint8_t(what);
+        const StandardUSB::Descriptor *descriptor = what == 2 ? nullptr : &data;
+        IOUSBHostDevice::tDescriptorSelectors sel{0};
+        for (unsigned again = 0; again < 3; ++again) {
+            uint16_t length = what == 1 ? 0 : 18;
+            device->descriptorRC = what == 6 ? 17 : 0;
+            assert(device->getDescriptorGated(1, length, sel, descriptor) == device->descriptorRC);
+        }
+        assert(drops == dropped && holds == held + keeps && root.refs == 1 + keeps);
+        assert(rootWaits == waits + (ours && !usb3 ? 3 : 0));                   // the time after a resume is USB 2's
+        device->detach(&root);
+        assert(drops == dropped + keeps && root.refs == 1);
+        device->release();
+        // A device that does not start does not keep its port.
+        if (what == 7) {
+            auto *bad = host.opaque299_226219(speed, 1, 0);
+            bad->up = &root;
+            bad->startOK = false;
+            assert(!bad->start(&root) && drops == holds && root.refs == 1);
+            bad->detach(&root);
+            bad->release();
+        }
+        ready = true;
+    }
+    // Behind a hub nothing is held.
+    AppleUSBHostPort inner;
+    SurfaceXHCI host;
+    IOService hubDriver;
+    host.up = &lower;
+    inner.up = &hubDriver;
+    inner.properties["locationID"] = 0x01110000;
+    auto *device = host.opaque299_226219(1, 3, 0);
+    device->up = &inner;
+    const auto before = requests;
+    assert(device->start(&inner) && requests == before);
+    device->detach(&inner);
+    device->release();
+    assert(host.opaque299_226219(1, 99, 0) == &host.native && host.opaque299_226219(2, 1, 1) == &host.native);
+    // With the system on the USB disk the lower socket is the disk's, as before.
+    fromDisk = false;
+    assert(host.opaque299_226219(2, 1, 0) == &host.native && host.opaque299_226219(3, 1, 0) == &host.native);
+    bootController = inputController = {};
+}
 
 int main()
 {
@@ -269,4 +343,5 @@ int main()
         device->detach(&port);
         device->release();
     }
+    bothSockets();
 }
