@@ -1,0 +1,46 @@
+SPDX-License-Identifier: APSL-2.0
+
+clock: a read of the clock that waits by itself
+
+A plain read of the counter may be done ahead of what stands before it, so the kernel and every program's mach_absolute_time() put an isb before it. On
+this processor the pair takes 27.5 ns in a program and 28.8 in the kernel; on a Mac's it takes 5.5. Armv8.6 has a read that does not run ahead
+(FEAT_ECV). XNU and the system's library know it, but the kernel uses it, and tells programs of it, only when it is built for Armv8.6. Now the
+processor is asked. The same read takes 20.7 ns in a program.
+
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -508,6 +508,12 @@
+ 
+ extern uint32_t ml_timebase_scale_num, ml_timebase_scale_den;   /* the timebase's scale (below, droidvm-timebase-hz) */
+ 
++/*
++ * Surface: the processor has a read of the counter that cannot run ahead (FEAT_ECV, ID_AA64MMFR0_EL1 bits 63:60; Arm ARM D23, CNTPCTSS_EL0 and
++ * CNTVCTSS_EL0). XNU knows it, but only for what is built for Armv8.6. An isb and the plain read take 27.5 ns here, the other 20.7 [measured].
++ */
++static uint32_t timebase_waits_itself = 0;
++
+ uint8_t
+ user_timebase_type(void)
+ {
+@@ -523,7 +529,10 @@
+ #elif __ARM_ARCH_8_6__
+ 	return USER_TIMEBASE_NOSPEC;
+ #else
+-	return USER_TIMEBASE_SPEC;
++	/* For the commpage, and by each processor as it starts; all are alike. Before that the kernel reads as it always did. */
++	const uint32_t waits_itself = (__builtin_arm_rsr64("ID_AA64MMFR0_EL1") >> 60) != 0;
++	os_atomic_store(&timebase_waits_itself, waits_itself, relaxed);
++	return waits_itself ? USER_TIMEBASE_NOSPEC : USER_TIMEBASE_SPEC;
+ #endif
+ }
+ 
+@@ -2557,6 +2566,9 @@
+ #if   __ARM_ARCH_8_6__
+ 	return timebase_from_counter(__builtin_arm_rsr64(KERNEL_CNTVCTSS_EL0));
+ #else
++	if (__probable(os_atomic_load(&timebase_waits_itself, relaxed))) {
++		return timebase_from_counter(__builtin_arm_rsr64("S3_3_C14_C0_5")); /* CNTPCTSS_EL0 */
++	}
+ 	// ISB required by ARMV7C.b section B8.1.2 & ARMv8 section D6.1.2
+ 	// "Reads of CNT[PV]CT[_EL0] can occur speculatively and out of order relative
+ 	// to other instructions executed on the same processor."

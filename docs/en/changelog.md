@@ -8,6 +8,25 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.22 (2026-12-31)
+
+Reading the time is faster, and it is known now why a call into the kernel takes twice as long as on a Mac. This entry includes 27.3-0.9.21, which was only for measuring.
+
+- **The time is read with the processor's own single instruction** (FEAT_ECV). Until now the kernel, and `mach_absolute_time()` in every program, stopped for a moment before each read. XNU knows the newer instruction but uses it only when it is built for Armv8.6; now the processor is asked whether it has it.
+
+**Results**
+
+- [measured] `mach_absolute_time()` takes 23.4 ns instead of 27.5 (5.5 on an M4 Pro). An exact read of the counter alone takes this chip about 21 ns, so little more can be gained.
+- [measured] From one thread to another and back: 2966 ns instead of 3204 through a pipe, 2516 instead of 2667 with a condition variable. A new thread takes 11.3 us instead of 12.0. Other everyday work is about as fast as before.
+- [host] 62 groups of tests pass, and the whole system starts and restarts in the emulator.
+
+**Why a call into the kernel is slow**
+
+- [measured] Going into the kernel and back alone takes about 600 cycles, against 241 on an M4 Pro. No single instruction on the way is expensive; it is the kernel's ordinary code that is slow.
+- [measured] The kernel runs with SSBS off: nothing may be read ahead of a write that has not finished. With it on for a moment, in the measuring code alone, allocating and freeing memory took 43.7 ns instead of 57.2, looking up a path 158 instead of 183, a lock and unlock 9.0 instead of 11.1, and finding a process by its number 20.8 instead of 27.9.
+- **It has not been switched on.** Being off is a protection against Spectre v4. [upstream docs] XNU has it on by default on Apple's chips, and Linux has it off in the kernel by default. Programs have run with it on since 27.3-0.7.0.
+- The kernel's heavier self-checks were never compiled in, so a release configuration would bring little. Its atomic operations already use the newer single instructions.
+
 ## 27.3-0.9.20 (2026-12-31)
 
 Our drivers no longer keep waking the processors of a machine that nobody touches. It began with a fan that would not stop on an idle Surface. This entry includes 27.3-0.9.17 to 0.9.20.
