@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// drivers/wifi/WifiLine.h: an interrupt that comes, one that never does, one that is lost now and then, and one that fails later.
-#include "../../drivers/wifi/WifiLine.h"
+// platform/LineTrust.h: an interrupt that comes, one that never does, one that is lost now and then, and one that fails later.
+#include "../../platform/LineTrust.h"
 #include <cassert>
 #include <cstdio>
-using Line = surface6::WifiLine;
+using Line = surface6::LineTrust;
 
 int main()
 {

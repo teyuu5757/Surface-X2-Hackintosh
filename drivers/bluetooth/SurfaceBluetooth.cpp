@@ -91,6 +91,7 @@ IOReturn SurfaceBluetooth::ending(void *self, void *, UInt32 message, IOService 
     if (message != kIOMessageSystemWillPowerOff && message != kIOMessageSystemWillRestart) return kIOReturnSuccess;
     auto &b = static_cast<SurfaceBluetooth *>(self)->bluetooth;
     __atomic_store_n(&b.leaving, 1u, __ATOMIC_RELEASE);
+    b.wake.kick();
     for (unsigned i = 0; i < 1500 && !b.read(b.left); ++i) IOSleep(1);
     return kIOReturnSuccess;
 }

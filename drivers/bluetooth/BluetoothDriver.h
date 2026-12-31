@@ -11,11 +11,41 @@
 #include "BluetoothDiscovery.h"
 #include "BluetoothSpeed.h"
 #include "BluetoothLine.h"
+#include "BluetoothWake.h"
 #include "../../platform/Platform.h"
 #include "../../platform/Timeline.h"
 #include "../../platform/QuietPace.h"
 
 namespace surface6 {
+// What BluetoothWake needs of the kernel: a wait of the driver's thread, and the serial engine's line of the interrupt controller (GIC_SPI 363 in glymur.dtsi,
+// uart14). To switch it is one word of the distributor (GpuDriver.h).
+extern "C" IOReturn armcpu_spi_attach(uint32_t line, bool edge, void (*handler)(void *), void *context, uint32_t *readback, uint64_t *router);
+struct WakeLine {
+    static constexpr unsigned id = 32 + 363, word = 4 * (id / 32), bit = 1u << (id % 32);
+    Window gic{};
+    uint32_t event = 0, code = 0, readback = 0;
+    void arm(unsigned ms) { assert_wait_timeout(reinterpret_cast<event_t>(&event), THREAD_UNINT, ms, NSEC_PER_MSEC); }
+    void cancel() { clear_wait(current_thread(), THREAD_AWAKENED); }
+    bool block() { return thread_block(THREAD_CONTINUE_NULL) == THREAD_TIMED_OUT; }
+    void wake() { thread_wakeup(reinterpret_cast<event_t>(&event)); }
+    void let(bool on)
+    {
+        if (!gic.data) return;
+        gic.set((on ? 0x100 : 0x180) + word, bit);
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    // The line is on when this returns true. It is taken once and never given back.
+    bool take(void (*handler)(void *), void *context)
+    {
+        if (!gic.open(0x17000000, 4096, true)) { code = 1; return false; }
+        if (((gic.get(4) & 31) + 1) * 32 <= id) { code = 2; return false; }
+        uint64_t router = 0;
+        code = unsigned(armcpu_spi_attach(id, false, handler, context, &readback, &router));
+        // On, and a level.
+        if (!code && (readback & 6) != 2) { let(false); code = 3; }
+        return !code;
+    }
+};
 template<class Registers>
 struct BluetoothDriver {
     Registers regs{};
@@ -27,6 +57,9 @@ struct BluetoothDriver {
     BluetoothSpeed speed{};
     const Shared *shared = nullptr;
     BluetoothLine<sam::Uart<Registers,true>> line{};
+    BluetoothWake<WakeLine> wake{};
+    static void rang(void *arg) { static_cast<BluetoothDriver *>(arg)->wake.ring(); }
+    static void kicked(void *arg) { static_cast<BluetoothDriver *>(arg)->wake.kick(); }
     bool renewing = false;                              // the system has reset the controller, and with it the speed
     unsigned leaving = 0, left = 0;                     // the system ends; the line is slow again
     unsigned state = 0, failures = 0, sent = 0, received = 0, drops = 0, generation = 0, events = 0;
@@ -103,13 +136,15 @@ struct BluetoothDriver {
         // Never use a shared fallback address from the reference platform.
         for (unsigned i=0; i<6; ++i) h4.fallback_rand_addr[i]=check.local[5-i];
         h4.fallback_rand_addr[5] |= 0xc0;
-        if (x1e_bt_tty_init(nullptr,nullptr,nullptr,nullptr)) { IODelete(storage,x1e_bt_h4,1); stage(1); return; }
+        if (x1e_bt_tty_init(kicked,nullptr,nullptr,this)) { IODelete(storage,x1e_bt_h4,1); stage(1); return; }
         x1e_bt_tty_set_ready(0,speed.now);
         stage(2);
         if (publish()) stage(3);
         milestone("SurfaceAtBluetooth");
         IOLog("Surface Bluetooth ready at %u ms\n",uptimeMs());
         QuietPace quiet{1, 5, 10, 20, 3000};
+        // The system's end waits for this thread: kick() in SurfaceBluetooth::ending.
+        if (wake.io.take(rang, this)) { port.interrupts(true); wake.begin(uptimeMs()); }
         while (!owner->isInactive() && !read(leaving)) {
             if (pace.due(port.us())) report();
             const unsigned gen = x1e_bt_tty_open_gen();
@@ -146,9 +181,16 @@ struct BluetoothDriver {
             // At the high speed much can follow at once. 27.3-0.9.20: with nothing for 20 ms it is looked at every 5 ms instead of every one, after
             // three seconds every 10, as with nobody listening. A mouse or headphones send something every 7 to 15 ms and are served as before; what
             // comes all day are the calls of devices nearby, five to ten a second. The controller waits meanwhile (RTS), nothing gets lost.
+            // 27.3-0.9.23: all this is only for as long as the interrupt is not relied on (BluetoothWake.h).
             const unsigned rest = quiet.rest(uptimeMs(), moved);
-            if (!moved) IOSleep(open ? rest : 10);
+            if (!moved) wake.rest(uptimeMs(), open ? rest : 10, open && x1e_bt_tty_tx_pending(), line.held != 0, [&] {
+                const unsigned had = line.held;
+                line.pull(port);
+                return line.held != had;
+            });
         }
+        wake.end();
+        port.interrupts(false);
         speed.lower(port);
         __atomic_store_n(&left, 1u, __ATOMIC_RELEASE);
         x1e_bt_tty_set_ready(EIO,115200);
@@ -181,6 +223,8 @@ struct BluetoothDriver {
         const auto &v = speed;
         log.line("Surface M61 btspeed now=%u found=%u answer=%u reset=%u changed=%u refused=%u resets=%u lost=%u garbage=%u tx=%u rx=%u\n",
                      v.now,v.found,v.answer,v.reset,v.raised,v.refused,v.resets,v.lost,v.garbage,port.s.tx,port.s.rx);
+        log.line("Surface M61 btwake phase=%u rang=%u missed=%u empty=%u rounds=%u code=%x config=%x\n",
+                     wake.trust.phase,get(wake.rang),wake.trust.missed,wake.empty,wake.rounds,wake.io.code,wake.io.readback);
         log.line("Surface M61 btflow wakes=%u deaf=%u stuck=%u longest=%u air=%u quiet=%u\n",
                      line.wakes,line.deaf,line.stuck,line.longest,
                      shared ? Shared::read(shared->air) : 0u,get(d.spared));

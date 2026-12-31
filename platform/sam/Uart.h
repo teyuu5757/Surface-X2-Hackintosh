@@ -277,6 +277,14 @@ struct Uart {
         return cleared(Serial, 0x40, 1) && sentWell();
     }
 
+    // Bluetooth only: whether the engine asks for an interrupt when something has come: a word is there, or the last one of what came. read() clears it.
+    void interrupts(bool on)
+    {
+        if (!Bluetooth || !started) return;
+        set(Serial, 0x644, on ? 3u << 26 : 0);
+        set(Serial, 0xe1c, on ? 1u << 3 : 0);
+    }
+
     int read(uint8_t &value)
     {
         if (!available) {

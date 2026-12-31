@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// 27.3-0.7.2. When the Wi-Fi card's interrupt is relied on. The card writes a word for each interrupt, and the root port, which knows the address, turns
+// When an interrupt is relied on. 27.3-0.7.2 for the Wi-Fi card, 27.3-0.9.23 for the Bluetooth controller's serial line as well.
+//
+// Wi-Fi: The card writes a word for each interrupt, and the root port, which knows the address, turns
 // it into a line of the GIC. Upstream has relied on that from the beginning; here the driver used to look at everything each millisecond instead.
 //
 // First the interrupt is only listened to, while the driver goes on looking. When enough have come it is relied on, and the driver sleeps until something
@@ -10,7 +12,7 @@
 #include <stdint.h>
 
 namespace surface6 {
-struct WifiLine {
+struct LineTrust {
     static constexpr unsigned enough = 50, deafFrames = 400, deafMs = 10000, sweepMs = 250, most = 8;
     enum Phase : unsigned { Off, Listens, Relies, Over };
     unsigned phase = Off, missed = 0;

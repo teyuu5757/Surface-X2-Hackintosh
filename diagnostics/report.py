@@ -68,6 +68,7 @@ FIELDS = {
     "hid": "countat countbits polls wrong oversized",
     "btspeed": "now found answer reset changed refused resets lost garbage tx rx",
     "btflow": "wakes deaf stuck longest air quiet",
+    "btwake": "phase rang missed empty rounds code config",
     "btos": "queries granted listening scripts ok failed restarted refused",
     "wlan": "window aperture stage fault files gate sidbits mmu mhi",
     "wifiuc": "opened selected dispatched fallback rejected lasterror",

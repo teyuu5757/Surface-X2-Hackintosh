@@ -101,7 +101,7 @@ void nw_wifi_ring_state(char *text, int size);
 #include "../../platform/DataVolume.h"
 #include "../../platform/Timeline.h"
 #include "../../platform/Platform.h"
-#include "WifiLine.h"
+#include "../../platform/LineTrust.h"
 #endif
 
 namespace {
@@ -680,7 +680,7 @@ void msiIrq(void *)
 }
 
 #ifdef SURFACE_2076
-surface6::WifiLine gLine;
+surface6::LineTrust gLine;
 uint32_t gParfWas = 0;
 #endif
 void msiAttach()
@@ -1874,7 +1874,7 @@ void worker(void *, wait_result_t)
             nextReport = now + 10000;
         }
 #ifdef SURFACE_2076
-        const unsigned maxWait = __atomic_load_n(&gMsiAttached, __ATOMIC_ACQUIRE) ? surface6::WifiLine::sweepMs : 20u;
+        const unsigned maxWait = __atomic_load_n(&gMsiAttached, __ATOMIC_ACQUIRE) ? surface6::LineTrust::sweepMs : 20u;
 #else
         const unsigned maxWait = __atomic_load_n(&gMsiAttached, __ATOMIC_ACQUIRE) ? 1000u : 20u;
 #endif

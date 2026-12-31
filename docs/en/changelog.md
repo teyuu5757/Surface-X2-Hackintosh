@@ -8,6 +8,24 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.9.23 (2026-12-31)
+
+The Bluetooth driver is woken when data comes, and no longer goes to look for it.
+
+- **The serial line of the Bluetooth controller uses its interrupt.** The driver used to look every millisecond, and since 27.3-0.9.20 every 5 to 10 while it was quiet; what came in between had to wait. Now it wakes at once when something has come, or when the system has something to send.
+- **It is checked before it is relied on.** The interrupt has to come 50 times first, and after that the driver still looks every 250 ms. If too many are lost it goes back to looking at fixed times. An interrupt only wakes, and cannot come again before the driver has run, so one that comes without a reason cannot hold up a processor.
+- The rule for checking an interrupt was Wi-Fi's alone. It is now `platform/LineTrust.h`, and both use it.
+
+**Results**
+
+- [measured] In use from the first start: 2521 interrupts in 9 minutes, none lost, and no errors on the line.
+- [measured] With nobody at the machine our own drivers wake the processors 899 times a second instead of 1120. The temperature of the body and the fan are unchanged.
+- [host] Five cases on a model of the serial line: an interrupt that works, one that never comes, one that gets lost, one that keeps coming without a reason, and data that nobody has taken away yet. In the good case nothing waits longer than 0.2 ms, in the worst as long as with looking at fixed times. 62 groups of tests pass.
+
+**Not known**
+
+- No device has been paired, so how a mouse, a keyboard or headphones feel has not been tried. What was measured are the announcements of devices nearby.
+
 ## 27.3-0.9.22 (2026-12-31)
 
 Reading the time is faster, and it is known now why a call into the kernel takes twice as long as on a Mac. This entry includes 27.3-0.9.21, which was only for measuring.

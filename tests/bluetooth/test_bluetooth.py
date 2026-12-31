@@ -25,7 +25,12 @@ class Bluetooth(unittest.TestCase):
     def test_line(self):
         self.build("line")
 
+    def test_wake(self):
+        self.build("wake")
+
     def test_journal(self):
+        wake = "btwake phase=2 rang=120 missed=0 empty=3 rounds=118 code=0 config=a002"
+        self.assertEqual(report.decode("Surface M61 " + wake)[1]["rang"], 120)
         speed = "btspeed now=3200000 found=115200 answer=1 reset=2 changed=1 refused=0 resets=4 lost=0 garbage=0 tx=16 rx=16"
         self.assertEqual(report.decode("Surface M61 " + speed)[1]["after_reset"], "falls-after-the-answer")
         flow = "btflow wakes=2 deaf=0 stuck=0 longest=5000 air=2 quiet=1"
