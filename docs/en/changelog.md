@@ -8,6 +8,22 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.11 (2027-01-01)
+
+- **New threads are faster.** Since 27.3-0.10.8 new memory is prepared 16 KB at a time, and so were the stacks of threads, although most threads use only a page or two. Stacks are left out now (27.3-0.10.10).
+- **Fewer atomic operations on the way into the kernel and out.** Each time, the system books the time that has passed to the thread, the program and the processor. Each of the three accounts has only one writer at a time, but they were written with atomic instructions and full barriers. Ordinary reads and writes do. Patch `0027`.
+
+**Results**
+
+- [measured] Making a thread and waiting for its end takes 9.7 µs. It was 11.2 with 27.3-0.10.9.
+- [measured] A system call takes 109 ns. It was 122 with 27.3-0.10.9, and 140 with yesterday's 27.3-0.10.7. A mach call takes 230 ns and waking a thread 1.76 µs, faster as well.
+- [measured] The desktop is there 5.86 s after the kernel's start. It was 6.2 s.
+- [measured] All kinds of disks were tried for the first time: APFS (with and without case), HFS+, FAT32, exFAT, UDF, ISO, a sparse image and three kinds of compressed images. Each was made, written, mounted again and compared, and all were right.
+- [measured] A folder shared over NFS on the machine itself: 200 MB read and written, and right. Only v3; the server in macOS does not know v4.
+- [measured] The memory check, animation, video, sound and the NPU are fine, and nothing crashed.
+- [host] 65 groups of tests pass. [emulator] The complete macOS starts up to the login window.
+- One thing is now certain: pages of 4 KB do not slow down ordinary programs. This processor's address cache is large. Reaching 8192 pages in random order within 32 MB takes 1.3 ns each time, about the same as with 64 pages. So there is no need for larger pages.
+
 ## 27.3-0.10.9 (2027-01-01)
 
 This version does one thing: the kernel gets faster. It is one piece of work from 27.3-0.10.7 to here.

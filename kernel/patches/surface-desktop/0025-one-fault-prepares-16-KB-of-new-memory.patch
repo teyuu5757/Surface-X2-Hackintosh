@@ -5,10 +5,11 @@ vm: one fault prepares 16 KB of new memory
 A page is 16 KB on a Mac and 4 KB here, because the processor does not know pages of 16 KB. Programs and the memory allocator reckon with 16 KB, so new memory
 costs up to four times the faults. Recorded on the Surface with 27.3-0.10.7: the Calculator takes 21025 faults to open, 9146 of them for new memory, and 6688
 of those were for a neighbour in the same 16 KB. The first write now prepares the whole block; vm.zero_fill_around = 1 switches that off, 4 on.
+The stacks of threads are left out: they use a page or two (27.3-0.10.9: a new thread took 10 percent longer with it).
 
---- a/osfmk/vm/vm_fault.c	2027-01-01 04:43:22
-+++ b/osfmk/vm/vm_fault.c	2027-01-01 07:03:07
-@@ -4330,6 +4330,91 @@
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -4330,6 +4330,93 @@
  }
  
  /*
@@ -22,6 +23,7 @@ of those were for a neighbour in the same 16 KB. The first write now prepares th
 + * a Mac has one, and the way into the kernel and to the page is most of a fault. So the first write to new memory prepares the other pages of its 16 KB as
 + * well. Only the plain case, everything else takes the usual way page by page: private memory of a program that belongs to no shadow, copy, shared map,
 + * purgeable or tagged object, that is neither code nor wired, and whose neighbours were never there (not in memory, not compressed, not swapped).
++ * Not the stack of a thread: most threads use one page of it or two, and the others made each new thread a tenth slower.
 + *
 + * The entry of the map is locked and so is the object, exclusively. A page that finds no room is left out; that is never an error.
 + */
@@ -46,7 +48,8 @@ of those were for a neighbour in the same 16 KB. The first write now prepares th
 +	    !HAS_DEFAULT_CACHEABILITY(object->wimg_bits & VM_WIMG_MASK) ||
 +	    (prot & (VM_PROT_WRITE | VM_PROT_EXECUTE)) != VM_PROT_WRITE ||
 +	    fault_info->cs_bypass || fault_info->fi_change_wiring || fault_info->fi_used_for_tpro || fault_info->fi_xnu_user_debug ||
-+	    fault_info->no_cache || fault_info->pmap_options != 0) {
++	    fault_info->no_cache || fault_info->pmap_options != 0 ||
++	    fault_info->user_tag == VM_MEMORY_STACK) {
 +		return;
 +	}
 +	vm_object_lock_assert_exclusive(object);
@@ -100,11 +103,10 @@ of those were for a neighbour in the same 16 KB. The first write now prepares th
   * Cleanup after a vm_fault_enter.
   * At this point, the fault should either have failed (kr != KERN_SUCCESS)
   * or the page should be in the pmap and on the correct paging queue.
-@@ -6417,6 +6502,14 @@
- 						VM_COUNTER_INC(&vm_page_realtime_count);
+@@ -6418,6 +6505,14 @@
  					}
  					vm_page_unlock_queues();
-+				}
+ 				}
 +				if (kr == KERN_SUCCESS && !need_retry && type_of_fault == DBG_ZERO_FILL_FAULT &&
 +				    (fault_type & VM_PROT_WRITE) && !wired && !rtfault && !resilient_media_retry &&
 +				    caller_pmap == PMAP_NULL && physpage_p == NULL && vml_ctx_for_vaddr == NULL &&
@@ -112,9 +114,10 @@ of those were for a neighbour in the same 16 KB. The first write now prepares th
 +				    pmap != kernel_pmap && fault_page_size == PAGE_SIZE) {
 +					vm_fault_zero_fill_around(pmap, vaddr, object, offset, prot, caller_prot, grab_options,
 +					    fault_info, &object_lock_type);
- 				}
++				}
  				vm_fault_complete(
  					object,
+ 					m_object,
 --- a/bsd/vm/vm_unix.c
 +++ b/bsd/vm/vm_unix.c
 @@ -4540,3 +4540,24 @@

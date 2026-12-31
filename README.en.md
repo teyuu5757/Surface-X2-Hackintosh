@@ -31,7 +31,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.10.9`, confirmed on the Surface |
+| **Current version** | `27.3-0.10.11`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -42,7 +42,7 @@ All measured on this Surface; how, and compared with what, is under [Performance
 
 | | Result |
 | --- | --- |
-| Start | the desktop **6.2 s** after the kernel starts |
+| Start | the desktop **5.9 s** after the kernel starts |
 | Dragging a window | **119.6 FPS** on average, **103 FPS** in the slowest 1% (120 Hz display) |
 | Internal SSD | reads **6.6 GB/s**, writes **5.6 GB/s** |
 | Thunderbolt disk | reads **3.0 GB/s**, writes **2.6 GB/s** |
@@ -71,7 +71,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 
 | Feature | State | Details |
 | --- | :---: | --- |
-| Starting up | 🟢 | Works. From the internal SSD the desktop is there 6.2 s after the kernel has started, not counting the firmware and the loader. The menu at the start also has Windows; that choice is not tried on the Surface yet. See [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
+| Starting up | 🟢 | Works. From the internal SSD the desktop is there 5.9 s after the kernel has started, not counting the firmware and the loader. The menu at the start also has Windows; that choice is not tried on the Surface yet. See [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
 | Processor | 🟢 | Works. All 12 cores. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores, and the faster group is taken first |
 | Memory | 🟢 | Works. macOS gets 12.9 of the 16 GB, "About This Mac" shows the 16 that are installed, and it swaps to the disk when that is not enough, up to about 32 GB |
 | Graphics | 🟢 | Works. The GPU draws the desktop, apps and Safari's pages, and runs at 310–1350 MHz as needed. How pages look has not been checked one by one |
@@ -105,7 +105,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Bluetooth | 🟢 | Works. Tested on the machine by its user. The line to the Bluetooth chip runs at 3.2 Mbaud |
 | USB | 🟢 | Works. Both USB-C ports work with the plug either way round. USB 3 runs at 10 Gb/s, and a T5 reads at 565 MB/s. A startup disk, a mouse, a keyboard and a USB-C adapter have been tried, other devices have not |
 | Thunderbolt and USB4 disks | 🟢 | Works. In both USB-C ports a Thunderbolt 3 case works when plugged in, like any external disk: 2.5–3.0 GB/s reading and 2.6 GB/s writing. **Plug the disk in first and the rest after it**, for the reason under [Known problems](#known-problems). A USB4 case takes the same code, but none was tried yet |
-| Network volumes and discs | 🟡 | Works in part. Images of discs can be opened. The kernel's part for SMB and NFS is there, but no shared folder has been tried |
+| Network volumes and discs | 🟡 | Works in part. APFS, HFS+, FAT32, exFAT, UDF, ISO and all kinds of dmg images were tried, and reading and writing are right. NFS was tried on the machine itself, as server and client, and is right too. SMB has not been tried with a real shared folder yet |
 
 ### Not working yet
 
@@ -127,32 +127,34 @@ The kernel came with several habits meant for virtual machines and for old proce
 
 | Test | 27.3-0.9.3 | Now | Change | M4 Pro |
 | --- | ---: | ---: | ---: | ---: |
-| Make a thread and wait for its end | 57.1 µs | **12.3 µs** | 4.6 × faster | 12.4 µs |
-| Wake another thread and wait for its answer | 9.9 µs | **2.3 µs** | 4.3 × faster | 4.5 µs |
-| Two programs, through a pipe and back | 11.4 µs | **4.2 µs** | 2.7 × faster | 4.6 µs |
-| 16 KB of new memory, used for the first time | 1.06 µs | **0.76 µs** | 28% less | 0.66 µs |
-| Start a small program and wait for its end | 1.64 ms | **1.31 ms** | 20% less | 1.06 ms |
-| One system call | 154 ns | **140 ns** | 9% less | 67 ns |
+| Make a thread and wait for its end | 57.1 µs | **9.6 µs** | 5.9 × faster | 12.5 µs |
+| Wake another thread and wait for its answer | 9.9 µs | **1.8 µs** | 5.6 × faster | 4.2 µs |
+| Two programs, through a pipe and back | 11.4 µs | **3.7 µs** | 3.1 × faster | 4.5 µs |
+| Open and close a file | not measured | **2.7 µs** | — | 2.9 µs |
+| Start a small program and wait for its end | 1.64 ms | **1.17 ms** | 29% less | 1.09 ms |
+| One system call | 154 ns | **108 ns** | 30% less | 72 ns |
+| 256 MB of new memory, for each 16 KB of it | 3.7 µs (27.3-0.10.7) | **2.6 µs** | 30% less | 0.7 µs |
 
-The first three are level with the M4 Pro or ahead of it. A system call still takes twice as long, because the way into the kernel and back alone takes about 600 cycles here, and 241 on the M4 Pro.
+The first four are ahead of the M4 Pro, and starting a program is 7% behind. A system call still takes half as long again; most of that is the processor's own way into the kernel and back. New memory is much slower, because this processor has pages of 4 KB where a Mac has 16 KB, so the same memory means four times the pages.
 
-Each figure is the middle one of five runs, by [`smallwork`](diagnostics/smallwork.c); the second row is the best of nine rounds, by [`smallwork_best`](diagnostics/smallwork_best.c).
+This table is of 27.3-0.10.11. Each figure is the middle one of five runs, by [`smallwork`](diagnostics/smallwork.c); the second row is the best of nine rounds, by [`smallwork_best`](diagnostics/smallwork_best.c).
 
 What helped most:
 
 - **Waiting no longer goes through the firmware.** Whenever a processor had nothing to do, the kernel asked the firmware to let it rest, and it took about 8 µs until it was back. Now it waits with an ordinary instruction.
 - **SSBS is on (27.3-0.9.27).** Everyday work of the kernel takes 6 to 28% less time.
 - **Useless overflow checks are gone (27.3-0.9.56).** Another 1 to 2%.
+- **Compiled the way XNU is written (27.3-0.10.9).** To save time, the upstream build script did not let the linker merge small functions. With that, everyday work of the kernel takes another 11 to 20% less time.
 
 ### Starting up
 
 | From | Before | Now |
 | --- | ---: | ---: |
 | the processor's reset to the kernel | 22.0 s | **14.8 s** |
-| the kernel's start to the desktop | 22.2 s | **6.2 s** |
+| the kernel's start to the desktop | 22.2 s | **5.9 s** |
 | the kernel's start to the NPU being ready | 90 s | **1.9 s** |
 
-Of the 14.8 seconds in the first row the firmware takes about 10.3 and the boot menu 3, so there is little left for us to change. The first two rows were measured with 27.3-0.9.9 and 0.9.3.
+Of the 14.8 seconds in the first row the firmware takes about 10.3 and the boot menu 3, so there is little left for us to change. The first two rows were measured with 27.3-0.9.9 and 0.10.11.
 
 ### Power and heat
 
