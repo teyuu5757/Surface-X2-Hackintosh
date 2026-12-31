@@ -1,0 +1,67 @@
+SPDX-License-Identifier: APSL-2.0
+
+sched_prim: a processor that works after a pause says so
+
+While there is little to do the clock is at 900 MHz, and the driver that governs it (drivers/cpu) looks at the load every 20 ms. What began in the middle
+of such a time counts for little, so it took 18 ms until the clock went up: the first four milliseconds of work after a pause of half a second took 4.5
+times as long as at full speed (measured with 27.3-0.10.15; an M4 Pro needs 9 ms for the same).
+
+Now a processor whose clock is low sets a timer when it leaves its rest. When it has worked for 3 ms without another rest, and not for something in the
+background, it wakes the driver, which goes to the level that frames get. XNU has this timer for Apple's own governor (RUNNING_TIMER_PERFCONTROL); it only
+runs while the processor works, so a machine at rest is not woken by it. Nobody else uses it here. Without the driver nothing changes.
+
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -5956,6 +5956,29 @@
+ 	thread_unlock(thread);
+ 
+ 	KDBG_RELEASE(MACHDBG_CODE(DBG_MACH_SCHED, MACH_SCHED_PREEMPT_TIMER_ACTIVE), preempt);
++}
++
++/*
++ * Surface: the driver that governs the clock looks fifty times a second while there is little to do, so work that began after a pause went on for 18 ms at the
++ * lowest clock. Now a processor that has a low clock (its bit in SURFACE_CLOCK_SLOW, set by the driver) and works for 3 ms after its rest, for a program
++ * that is not in the background, says so in SURFACE_CLOCK_WANTED and wakes the driver. The timer is the one that XNU has for Apple's own governor; it
++ * runs only while the processor works.
++ */
++volatile uint32_t surface_clock_slow;
++volatile uint32_t surface_clock_wanted;
++static uint64_t surface_clock_patience;
++
++static void
++surface_clock_watch(processor_t processor, thread_t thread, uint64_t now)
++{
++	if ((surface_clock_slow & (1u << processor->cpu_id)) == 0 || thread == THREAD_NULL || thread == processor->idle_thread) {
++		running_timer_clear(processor, RUNNING_TIMER_PERFCONTROL);
++		return;
++	}
++	if (surface_clock_patience == 0) {
++		clock_interval_to_absolutetime_interval(3, NSEC_PER_MSEC, &surface_clock_patience);
++	}
++	running_timer_setup(processor, RUNNING_TIMER_PERFCONTROL, NULL, now + surface_clock_patience, now);
+ }
+ 
+ void
+@@ -5969,6 +5992,14 @@
+ 	/* Default behavior is to cancel the timer */
+ 	uint64_t timeout_ticks = EndOfAllTime;
+ 	machine_perfcontrol_running_timer_expire(now, 0, processor->cpu_id, &timeout_ticks);
++	if (surface_clock_slow & (1u << processor->cpu_id)) {
++		if (current_thread()->sched_pri < BASEPRI_DEFAULT) {
++			timeout_ticks = surface_clock_patience;         /* in the background: look again later */
++		} else {
++			os_atomic_or(&surface_clock_wanted, 1u << processor->cpu_id, release);
++			thread_wakeup((event_t)&surface_clock_wanted);
++		}
++	}
+ 	if (timeout_ticks == EndOfAllTime) {
+ 		running_timer_clear(processor, RUNNING_TIMER_PERFCONTROL);
+ 	} else {
+@@ -6582,6 +6613,7 @@
+ 
+ 	assert(processor->running_timers_active == false);
+ 	assert(break_reason != IDLE_BREAK_INVALID);
++	surface_clock_watch(processor, new_thread, snap.rsn_time_mach);
+ 	KERNEL_DEBUG_CONSTANT_IST(KDEBUG_TRACE,
+ 	    MACHDBG_CODE(DBG_MACH_SCHED, MACH_IDLE) | DBG_FUNC_END,
+ 	    (uintptr_t)thread_tid(thread), processor->state, (uintptr_t)thread_tid(new_thread),

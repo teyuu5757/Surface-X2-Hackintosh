@@ -8,6 +8,28 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.17 (2027-01-01)
+
+- **The clock goes up sooner when work begins after a pause.** With little to do the processor runs at 900 MHz, and the driver that governs the clock looks at the load every 20 ms. Work that began in the middle of such a time did not look like much, and the clock went up only at the next look, so the first milliseconds after a click were very slow. Now a core that has worked for 3 ms for something in the foreground wakes the driver at once. The clock goes to 3.4 GHz, and 8 ms later to the highest level. Work in the background does not do that. Kernel patch `0031` uses the timer that XNU has for Apple's own governor. It does not run while a core rests.
+- 27.3-0.10.16 had this first. 27.3-0.10.17 corrects one thing: after the change the load is counted anew, without the rest before it, so the highest level comes about 10 ms earlier.
+- **Wi-Fi 7 is shown correctly** (27.3-0.10.16). On a Wi-Fi 7 network with 160 MHz, System Information said 802.11ax and 80 MHz. Today's access points announce 160 MHz in another way, which we did not know, and 802.11be was not recognized at all. Only the display was wrong, never the connection.
+
+**Results**
+
+Work that begins after a pause of half a second, compared with full speed:
+
+| Test | 27.3-0.10.15 | 27.3-0.10.17 | M4 Pro |
+| --- | ---: | ---: | ---: |
+| 4 ms of work at full speed | 17.9 ms | **7.0 ms** | 9.2 ms |
+| 40 ms of work at full speed | 55.4 ms | **44.0 ms** | 68.9 ms |
+
+- [measured] Calculator, TextEdit, Terminal and other apps each open about 10 ms faster.
+- [measured] With the display off and nobody using the machine it happens once in 8 seconds on average, so it should cost little power (inferred; the watts were not measured).
+- [measured] 8 GB went over Wi-Fi from the Surface in one go. The sums at both ends agree, and there were no transfer errors.
+- [measured] The memory check, animation, video, sound and the NPU are fine, and nothing crashed.
+- [host] 65 groups of tests pass, with one new test each for the clock and for Wi-Fi. [emulator] The kernel of 27.3-0.10.16 starts up to the login window; 27.3-0.10.17 has the same kernel.
+- A few things were looked into and need no change: the graphics reach their theoretical limit in calculations (4.1 TFLOPS in single and 8.1 in half precision), memory is compressed by Apple's assembly code, and the network's delay is the same as that of a Mac on the same router.
+
 ## 27.3-0.10.15 (2027-01-01)
 
 - **Random reads from the internal SSD are more than twice as fast.** This Samsung PM9C1b has no memory of its own. Before it can read anything it has to look up where that is, and it keeps that table in its flash, so every random read took a second look at the flash. NVMe lets such a disk borrow a little of the computer's memory for the table. Windows lends it some; we did not. Now it gets the 64 MB it wishes for at the start. Guoguang's upstream project does the same for disks on the Thunderbolt port.

@@ -22,7 +22,7 @@ struct IOService { virtual ~IOService() {} virtual bool start(IOService *) { ret
 
 struct Done {};
 struct Machine {
-    enum Case { Good, Capped, Deaf, NoTable, Skipped, Falls, Lowered, Garbage, DeadCore, OnBattery, Slow, FastDeaf, NoFast } what = Good;
+    enum Case { Good, Capped, Deaf, NoTable, Skipped, Falls, Lowered, Garbage, DeadCore, OnBattery, Slow, FastDeaf, NoFast, Burst } what = Good;
     uint64_t us = 9000000, limit = 0;
     std::string file, trail;
     bool have = false;
@@ -112,6 +112,10 @@ struct Machine {
 static Machine hw;
 static void IODelay(unsigned n) { hw.pass(n); }
 static void IOSleep(unsigned n) { hw.pass(uint64_t(n) * 1000); }
+struct IOLock {} static theLock;
+static IOLock *IOLockAlloc() { return &theLock; }
+volatile uint32_t surface_clock_slow, surface_clock_wanted;
+static unsigned bursts, burstFrom, burstTo, burstOther;     // the clocks before and after the second cluster's third core has asked, and the first cluster's
 static uint64_t mach_absolute_time() { return hw.us * 192 / 10; }
 static bool PE_parse_boot_argn(const char *, void *, unsigned) { return false; }
 static bool ml_set_interrupts_enabled(bool) { return true; }

@@ -66,6 +66,22 @@ struct CpuGovernor {
         const unsigned most = p.mode == PowerLimit::Low ? low : battery, less = p.steps * step;
         return atMost(most > coolest + less ? most - less : coolest);
     }
+    // What frames get: on the mains never less than they had without all this.
+    unsigned lively(const PowerLimit &p) const
+    {
+        const unsigned n = least(p.mode == PowerLimit::Mains ? shown : shownBattery);
+        return p.mode == PowerLimit::Mains && n < boot ? boot : n;
+    }
+    // 27.3-0.10.16. Somebody works after a pause: at once as much as frames get, for as long as anything is held. What it really needs is seen at the next look.
+    unsigned quick(const PowerLimit &p, unsigned nowMs)
+    {
+        const unsigned most = powered(p) < cap ? powered(p) : cap, want = lively(p) < most ? lively(p) : most;
+        if (want <= at) return at;
+        wish = 0;
+        since = nowMs;
+        return want;
+    }
+    bool slow(const PowerLimit &p) const { return at < lively(p) && at < cap && at < powered(p); }
     // BUSY: percent of the time that the busiest core of the cluster has worked
     // since the last call, at the level that is set. TOGETHER: the same of all its
     // cores, added up. FRAMES: some were shown lately.
@@ -79,9 +95,7 @@ struct CpuGovernor {
     unsigned next(unsigned busy, unsigned together, bool frames, const PowerLimit &power, unsigned nowMs)
     {
         const unsigned most = powered(power) < cap ? powered(power) : cap;
-        // On the mains frames never get less than they had without all this.
-        unsigned lively = least(power.mode == PowerLimit::Mains ? shown : shownBattery);
-        if (power.mode == PowerLimit::Mains && lively < boot) lively = boot;
+        const unsigned lively = this->lively(power);
         unsigned want = busy >= 90 ? count - 1 : least(mhz[at] * busy / 80);
         if (together > busy + busy / 4) {
             const unsigned turns = together >= 75 ? lively : least(mhz[at] * together / 60);

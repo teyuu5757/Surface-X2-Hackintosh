@@ -1,4 +1,20 @@
 uint64_t SurfaceCPU::identity(unsigned n) { return n; }
+// Sleeps to the end. In Burst a core asks every ten seconds, if it was told to.
+uint32_t SurfaceCPU::nap(unsigned ms)
+{
+    static uint64_t next, asked;
+    if (hw.what != Machine::Burst) { next = asked = 0; IOSleep(ms); return 0; }
+    if (asked && hw.us - asked < 1000) { if (hw.mhz(8) > burstTo) burstTo = hw.mhz(8); burstOther = hw.mhz(2); }
+    if (!next) next = hw.us + 30000000;
+    if (hw.us < next) { IOSleep(ms); return 0; }
+    next = hw.us + 10000000;
+    if (!(surface_clock_slow >> 8 & 1)) return 0;
+    IOSleep(3);
+    burstFrom = hw.mhz(8);
+    asked = hw.us;
+    ++bursts;
+    return 1u << 8;
+}
 void SurfaceCPU::measure(void *p)
 {
     auto &w = *static_cast<Work *>(p);
@@ -74,5 +90,11 @@ int main(int argc, char **)
     run(M::DeadCore, nullptr, 80, [] { assert(SAYS("cpu state=5 step=1 why=20") && hw.trail == "ask end" && !hw.sets); });
     // On the battery with much to do: the highest levels, as on the mains.
     run(M::OnBattery, nullptr, 80, [] { assert(SAYS("supply=1") && hw.level[0] == 18 && hw.level[1] == 17 && surface6::mostNeed == 4032); });
+    // A core that works after a pause: its cluster has as much as frames get before the next look, the other stays, and it comes down again.
+    run(M::Burst, nullptr, 100, [] {
+        assert(bursts >= 5 && burstFrom < 1200 && burstTo >= 3000 && burstOther < 1200 && hw.mhz(6) < 1200 && SAYS("quick=") && !SAYS("quick=1 "));
+        assert(surface_clock_slow == 0xfff);
+    });
+    run(M::OnBattery, nullptr, 80, [] { assert(!surface_clock_slow); });        // at the highest level nobody has to ask
     puts("PASS SurfaceCPU.cpp from its start to a minute of governing, and fourteen ways in which it ends or holds back");
 }

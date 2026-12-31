@@ -31,7 +31,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.10.15`, confirmed on the Surface |
+| **Current version** | `27.3-0.10.17`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -101,7 +101,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 
 | Feature | State | Details |
 | --- | :---: | --- |
-| Wi-Fi | 🟢 | Works. Finds and joins networks, connects by itself after the start, and learns its country. A speed test gave about 836 Mbit/s down and 91 up, which the network limits as well. Long transfers and AirDrop are not tested |
+| Wi-Fi | 🟢 | Works. Finds and joins networks, connects by itself after the start, and learns its country. A speed test gave about 836 Mbit/s down and 91 up, which the network limits as well. 8 GB sent from the Surface in one go arrived without an error. AirDrop is not tested |
 | Bluetooth | 🟢 | Works. Tested on the machine by its user. The line to the Bluetooth chip runs at 3.2 Mbaud |
 | USB | 🟢 | Works. Both USB-C ports work with the plug either way round. USB 3 runs at 10 Gb/s, and a T5 reads at 565 MB/s. A startup disk, a mouse, a keyboard and a USB-C adapter have been tried, other devices have not |
 | Thunderbolt and USB4 disks | 🟢 | Works. In both USB-C ports a Thunderbolt 3 case works when plugged in, like any external disk: 2.5–3.0 GB/s reading and 2.6 GB/s writing. **Plug the disk in first and the rest after it**, for the reason under [Known problems](#known-problems). A USB4 case takes the same code, but none was tried yet |

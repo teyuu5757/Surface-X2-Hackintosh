@@ -40,6 +40,7 @@ extern "C" {
 #include "WifiScan.h"
 #include "WifiScanResult.h"
 #include "WifiScanPolicy.h"
+#include "WifiLink.h"
 #include "X1EWifiEthernet.h"
 #include "X1EWifiAwdl.h"
 #ifdef SURFACE_2076
@@ -408,64 +409,6 @@ void cached_scan_done(thread_call_param_t, thread_call_param_t)
 }
 
 // ---- Apple80211 structures
-// W8: Parse 802.11 Information Elements (HT/VHT/HE Capabilities & Operation) to report real PHY mode and channel width.
-// Apple80211 channel width flags: 0x2 = 20 MHz, 0x4 = 40 MHz, 0x400 = 80 MHz, 0x800 = 160 MHz.
-// Apple80211 PHY mode flags: 0x2 = 11a, 0x4 = 11b, 0x8 = 11g, 0x10 = 11n, 0x80 = 11ac, 0x100 = 11ax.
-void parse_bss_phy_and_width(const uint8_t *ie, uint16_t ie_len, uint32_t mhz, uint32_t &phy_mode, uint32_t &width_flag)
-{
-    bool has_ht = false, has_vht = false, has_he = false;
-    uint32_t bw = 0x2;   // 20 MHz default
-    for (unsigned o = 0; o + 2 <= ie_len && o + 2 + ie[o + 1] <= ie_len; o += 2 + ie[o + 1]) {
-        const uint8_t id = ie[o];
-        const uint8_t len = ie[o + 1];
-        const uint8_t *d = ie + o + 2;
-        if (id == 45 && len >= 26) {
-            has_ht = true;
-        } else if (id == 61 && len >= 2) {
-            // HT Operation: d[1] bits 0..1 = secondary channel offset (1 above, 3 below), bit 2 = STA channel width (40 MHz)
-            if ((d[1] & 0x4) && (d[1] & 0x3) && bw == 0x2)
-                bw = 0x4;
-        } else if (id == 191 && len >= 12) {
-            has_vht = true;
-        } else if (id == 192 && len >= 3) {
-            // VHT Operation: d[0] = channel width (0 = 20/40, 1 = 80, 2 = 160, 3 = 80+80)
-            if (d[0] == 2 || d[0] == 3)
-                bw = 0x800;
-            else if (d[0] == 1 && bw != 0x800)
-                bw = 0x400;
-        } else if (id == 255 && len >= 1) {
-            if (d[0] == 35) {
-                has_he = true;   // HE Capabilities (802.11ax)
-            } else if (d[0] == 36 && len >= 7) {
-                // HE Operation: parse 6 GHz Operation Information bandwidth when present (IEEE 802.11ax)
-                has_he = true;
-                const bool vht_present = (d[2] & 0x40u) != 0;
-                const bool cohosted = (d[2] & 0x80u) != 0;
-                const bool op6g_present = (d[3] & 0x02u) != 0;
-                const unsigned pos = 7u + (vht_present ? 3u : 0u) + (cohosted ? 1u : 0u);
-                if (op6g_present && pos + 5u <= len) {
-                    const uint32_t ch_width = d[pos + 1] & 0x03u;
-                    if (ch_width == 3u)
-                        bw = kChanWidth160;
-                    else if (ch_width == 2u && bw != kChanWidth160)
-                        bw = kChanWidth80;
-                    else if (ch_width == 1u && bw == kChanWidth20)
-                        bw = kChanWidth40;
-                }
-            }
-        }
-    }
-    if (has_he)
-        phy_mode = 0x100;
-    else if (has_vht)
-        phy_mode = 0x80;
-    else if (has_ht)
-        phy_mode = 0x10;
-    else
-        phy_mode = mhz >= 5925u ? 0x100u : mhz >= 4900u ? 0x2u : 0x8u;
-    width_flag = bw;
-}
-
 void parse_bss_rsn_akms(const uint8_t *ie, uint16_t ie_len, bool &has_psk, bool &has_sae)
 {
     has_psk = false;
@@ -1102,9 +1045,9 @@ int apple80211(bool set, apple80211req &rq, unsigned &cursor)
             post_event(kEvDriverAvailable, &ev, sizeof ev);
         }
         return answer_bytes(rq, out.raw, kCardCapsBytes);
-    case kPhyMode: { // {version, supported, active}: 0x2 a, 0x4 b, 0x8 g, 0x10 n, 0x80 ac, 0x100 ax (W8)
+    case kPhyMode: { // {version, supported, active}: 0x2 a, 0x4 b, 0x8 g, 0x10 n, 0x80 ac, 0x100 ax, 0x200 be (W8)
         w[0] = 1;
-        w[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x80 | 0x100;
+        w[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x80 | 0x100 | 0x200;
         uint32_t active = 0;
         if (st.state == NW_STA_UP) {
             nw_bss_info b;

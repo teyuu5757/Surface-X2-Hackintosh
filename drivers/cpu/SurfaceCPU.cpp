@@ -39,6 +39,8 @@
 extern "C" {
 void recount_processor_usage(void *account, void *usage, uint64_t *idle);
 extern void *processor_array[];
+// Of the kernel's core (kernel/patches/surface-desktop/0031): a bit for each core whose clock is low, and for each that has worked for 3 ms since its rest.
+extern volatile uint32_t surface_clock_slow, surface_clock_wanted;
 }
 static constexpr unsigned recountAt = 0x5b8;
 
@@ -90,6 +92,11 @@ private:
     void moves();
     static uint64_t identity(unsigned n);
     void features();
+    uint32_t nap(unsigned ms);
+    void watch();
+    static constexpr uint32_t coresOf(unsigned n) { return ((1u << cores / clusters) - 1) << n * (cores / clusters); }     // the cores of a cluster
+    IOLock *bed;
+    unsigned quicks;            // how often a core has asked for a higher clock
     void tell(unsigned state, unsigned why);
     void domain(unsigned n);
     surface6::PlatformClient log{};
@@ -172,6 +179,21 @@ uint64_t SurfaceCPU::identity(unsigned n)
     case 10: __asm__ volatile("mrs %0, S3_0_C0_C7_2" : "=r"(v)); break;    // ID_AA64MMFR2_EL1
     }
     return v;
+}
+
+// Sleeps for so long, or until a core has worked for 3 ms since its rest: then which ones.
+uint32_t SurfaceCPU::nap(unsigned ms)
+{
+    if (!bed) IOSleep(ms);
+    else {
+        AbsoluteTime until;
+        clock_interval_to_deadline(ms, kMillisecondScale, &until);
+        IOLockLock(bed);
+        if (!__atomic_load_n(&surface_clock_wanted, __ATOMIC_ACQUIRE))
+            IOLockSleepDeadline(bed, const_cast<uint32_t *>(&surface_clock_wanted), until, THREAD_UNINT);
+        IOLockUnlock(bed);
+    }
+    return __atomic_exchange_n(&surface_clock_wanted, 0u, __ATOMIC_ACQ_REL);
 }
 
 bool SurfaceCPU::mark(const char *name)
@@ -441,9 +463,9 @@ void SurfaceCPU::record(unsigned n)
 {
     moves();
     log.line("Surface M61 memclock n=%u cache=%u memory=%u sets=%u fails=%u\n", n, memory.vote.at[0] + 1, memory.vote.at[1] + 1, memory.sets, memory.fails);
-    log.line("Surface M61 cpugov n=%u at=%u sets=%u fails=%u slowest=%u frames=%u drain=%u supply=%u steps=%u percent=%u\n",
+    log.line("Surface M61 cpugov n=%u at=%u sets=%u fails=%u slowest=%u frames=%u drain=%u supply=%u steps=%u percent=%u quick=%u\n",
              n, surface6::uptimeMs(), sets, fails, slowest, shownFrames, shared ? surface6::Shared::read(shared->drain) : 0,
-             power.supply, power.steps, shared ? surface6::Shared::read(shared->percent) : 0);
+             power.supply, power.steps, shared ? surface6::Shared::read(shared->percent) : 0, quicks);
     for (unsigned c = 0; c < clusters; ++c) {
         auto &t = tally[c];
         const auto &g = governor[c];
@@ -455,15 +477,39 @@ void SurfaceCPU::record(unsigned n)
 }
 
 // Until something fails; returns why.
+// Which cores are to tell when they have work.
+void SurfaceCPU::watch()
+{
+    uint32_t slow = 0;
+    for (unsigned n = 0; n < clusters; ++n) if (governed[n] && governor[n].slow(power)) slow |= coresOf(n);
+    __atomic_store_n(&surface_clock_slow, slow, __ATOMIC_RELEASE);
+}
+
 unsigned SurfaceCPU::govern()
 {
     using surface6::uptimeMs;
     const unsigned begin = uptimeMs();
     unsigned busy[clusters], together[clusters], strange = 0, inRow = 0, last = begin, told = begin, warmth = 0, clocked = begin, clocks = 0;
     (void)load(busy, together);
-    for (;;) {
+    bed = IOLockAlloc();
+    for (bool eager = false;;) {
         const bool rest = frames.last == 0 || uptimeMs() - frames.last > 1000;
-        IOSleep(rest && tally[0].samples && busy[0] < 20 && busy[1] < 20 ? 20 : 8);
+        watch();
+        const uint32_t asked = nap(!eager && rest && tally[0].samples && busy[0] < 20 && busy[1] < 20 ? 20 : 8);
+        eager = false;
+        for (unsigned n = 0; n < clusters; ++n) {
+            auto &g = governor[n];
+            const unsigned want = governed[n] && asked & coresOf(n) ? g.quick(power, uptimeMs()) : g.at;
+            if (want == g.at) continue;
+            eager = true;
+            if (set(n, want)) { ++fails; continue; }        // the look below finds out whether that is the end
+            ++sets;
+            ++quicks;
+            g.at = want;
+            moved(n);
+        }
+        // The next look counts from here: with the rest before it even a core that never stops would seem half busy, and stay below its highest level.
+        if (eager) { (void)load(busy, together); continue; }
         const bool right = load(busy, together);
         strange = right ? 0 : strange + 1;
         if (strange == 50) return BadAccount;
@@ -593,6 +639,7 @@ void SurfaceCPU::run()
     if (governed[0] || governed[1]) {
         tell(Governs, 0);
         why = govern();
+        __atomic_store_n(&surface_clock_slow, 0u, __ATOMIC_RELEASE);
     } else {
         if (!why) why = NotSet;
         remember();         // the machine has survived it, and the next start will find the same

@@ -97,7 +97,7 @@ int main(void)
 
     def test_country_vote(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for name in ("country", "scan_cache_notify"):
+            for name in ("country", "scan_cache_notify", "link"):
                 subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                                 "-fno-sanitize-recover=all", Path(__file__).with_name(name + ".cpp"), "-o", Path(tmp)/name], check=True)
                 subprocess.run([Path(tmp)/name], check=True, timeout=15)

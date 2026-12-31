@@ -717,6 +717,8 @@ _query_trust_cache_with_length
 _reboot_kernel
 _recount_processor_usage
 _set_compilation_service_cdhash_with_length
+_surface_clock_slow
+_surface_clock_wanted
 _task_coalition_role_for_type
 _task_get_sanitizer_config
 _thread_get_runtime_self
