@@ -120,6 +120,10 @@ if [ "$M5" -eq 1 ]; then
     patch -F 0 -s -p1 -d "$STAGE/platform/ArmCpu" < "$ROOT/kernel/patches/surface-desktop/0020-armcpu-quiet-lines.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0021-every-driver-hears-its-change-is-done.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0022-a-queue-s-holder-is-named-not-woken.patch"
+    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0023-what-programs-ask-for-and-are-refused.patch"
+    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0024-the-other-cores-are-told-only-what-they-need.patch"
+    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0025-one-fault-prepares-16-KB-of-new-memory.patch"
+    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0026-without-the-counters-of-a-kernel-developer.patch"
     # Reproduce the upstream platform RTC/power preparation before its X1E patches.
     for patch in ArmDTPlatform-pl030-rtc ArmDTPlatform-power-hierarchy; do
       git -C "$ROOT/refs/Droid-VM_macOS-DroidVM" show "68afa90f8a39b41d1dfbfc30572a0a3b71986007:patches/drivers/$patch.patch" |

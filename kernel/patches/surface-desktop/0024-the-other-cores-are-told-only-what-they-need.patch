@@ -1,0 +1,123 @@
+SPDX-License-Identifier: APSL-2.0
+
+pmap: the other cores are told only what they need to know
+
+Whenever an entry of an address table changed, all twelve cores were told to forget the address and were waited for. Sampled on the Surface with 27.3-0.10.7
+while small programs started and ended: 350 of 4726 samples stood in that wait. Three cases do not need it:
+
+- A change of the rights that changes no entry, most often because nobody has touched the range yet (dyld does that with its data). Nothing can be out of date.
+- A page that a program could read and may now write. A core with the old entry faults when it writes, sees that the entry in memory allows it, and forgets the
+  old one by itself. Linux does so on arm64 as well.
+- A new mapping of a program: there was no entry, so there is nothing to forget, and the barrier after it only waited for the zeros of the page to be written.
+  Linux leaves it out for programs (arch/arm64, set_pte and update_mmu_cache).
+
+Everything that takes rights or pages away tells all cores as before, and so does everything about the kernel's own memory, shared tables and wired pages.
+
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -5567,6 +5567,7 @@
+ 	const uint64_t pmap_page_size = PAGE_RATIO * pt_attr_page_size(pt_attr);
+ 	vm_map_address_t va = start;
+ 	unsigned int npages = 0;
++	bool changed = false; /* Surface: see below */
+ 
+ 	pmap_lock(pmap, PMAP_LOCK_EXCLUSIVE);
+ 
+@@ -5725,15 +5726,24 @@
+ 			}
+ #endif /* HAS_FEAT_XS */
+ 
+-			write_pte_fast(pte_p, tmplate);
++			if (tmplate != spte) {
++				write_pte_fast(pte_p, tmplate);
++				changed = true;
++			}
+ 
+ 			if (managed) {
+ 				pvh_assert_locked(pai);
+ 				pvh_unlock(pai);
+ 			}
+ 		}
+-		FLUSH_PTE_STRONG();
+-		PMAP_UPDATE_TLBS(pmap, start, va, need_strong_sync, true);
++		/*
++		 * Surface: a range where no entry changed (most often one that nobody has touched yet: dyld changes the rights of its data before it
++		 * uses them) leaves nothing to forget. The broadcast to all cores and the wait for their answers cost more than the rest of the call.
++		 */
++		if (changed) {
++			FLUSH_PTE_STRONG();
++			PMAP_UPDATE_TLBS(pmap, start, va, need_strong_sync, true);
++		}
+ 	} else {
+ 		va = end;
+ 	}
+@@ -5935,6 +5945,28 @@
+ }
+ 
+ /*
++ * Surface: this core alone forgets one address of a program. Preemption is off (the pmap lock is held).
++ */
++static inline void
++pmap_forget_here(pmap_t pmap, vm_map_address_t v)
++{
++	const uint64_t entry = tlbi_asid(pmap->hw_asid) | tlbi_addr(v);
++
++	__asm__ volatile ("dsb nshst\n" "tlbi vale1, %0\n" "dsb nsh\n" "isb" :: "r"(entry) : "memory");
++}
++
++/*
++ * Surface: the same page, which a program may now write and could only read before; nothing else changes.
++ */
++static inline bool
++pte_only_gains_write(const pt_attr_t *pt_attr, pt_entry_t old_pte, pt_entry_t new_pte)
++{
++	return ((old_pte ^ new_pte) & ~(ARM_PTE_APMASK | ARM_PTE_AF | ARM_PTE_WRITEABLE)) == 0 &&
++	       (old_pte & ARM_PTE_APMASK) == pt_attr_leaf_ro(pt_attr) &&
++	       (new_pte & ARM_PTE_APMASK) == pt_attr_leaf_rw(pt_attr);
++}
++
++/*
+  * Attempt to commit the pte.
+  * Succeeds iff able to change *pte_p from old_pte to new_pte.
+  * Performs no page table or accounting writes on failures.
+@@ -5969,11 +6001,28 @@
+ 		success = os_atomic_cmpxchgv(pte_p, *old_pte, new_pte, old_pte, acq_rel);
+ 	}
+ 	__unreachable_ok_pop
++
++	/*
++	 * Surface: where a program's mapping only gains, the other cores need not be told. A core that still has the old, narrower entry faults,
++	 * finds here or in arm_fast_fault() that the mapping is as it should be, and forgets the old entry by itself. Linux does the same on arm64
++	 * for a page that becomes writable, and leaves out the barrier after a new mapping of a program (arch/arm64: set_pte, update_mmu_cache):
++	 * the exception return synchronizes, and at worst the program faults once more. The exchange above releases, so nobody sees the entry
++	 * before the zeros in its page.
++	 */
++	const bool of_a_program = pmap->type == PMAP_TYPE_USER && pmap != kernel_pmap && !(new_pte & ARM_PTE_WIRED);
+ 
++	if (success && *old_pte == new_pte && of_a_program && pte_is_valid(new_pte)) {
++		pmap_forget_here(pmap, v);
++	}
++
+ 	if (success && *old_pte != new_pte) {
+ 		uint64_t amount = pt_attr_page_size(pt_attr) * PAGE_RATIO;
+ 
+-		if (pte_is_valid(*old_pte)) {
++		if (of_a_program && pte_is_valid(*old_pte) && pte_only_gains_write(pt_attr, *old_pte, new_pte)) {
++			pmap_forget_here(pmap, v);
++		} else if (of_a_program && !pte_is_valid(*old_pte)) {
++			/* nothing to forget, nothing to wait for */
++		} else if (pte_is_valid(*old_pte)) {
+ 			bool need_strong_sync = false;
+ 			FLUSH_PTE_STRONG();
+ #if HAS_FEAT_XS
+@@ -8742,6 +8791,10 @@
+ 		    (!(fault_type & VM_PROT_WRITE) && ((spte & ARM_PTE_APMASK) == ap_ro))) {
+ 			if (!(fault_type & VM_PROT_EXECUTE) || ((spte & ARM_PTE_XMASK) == ap_x)) {
+ 				result = KERN_SUCCESS;
++				/* Surface: this core may hold the entry from before the program could write, see pmap_enter_pte(). */
++				if (pmap->type == PMAP_TYPE_USER && pmap != kernel_pmap) {
++					pmap_forget_here(pmap, va & ~(pmap_page_size - 1));
++				}
+ 			}
+ 		}
+ 	}

@@ -1,0 +1,275 @@
+SPDX-License-Identifier: APSL-2.0
+
+kernel: count what programs ask for and are refused
+
+The system of macOS 27.3 is newer than the published kernel that we build. What is new since then is refused, or taken for something else, and nobody
+says so: location services failed on such a flag for a whole version (0022). While debug.surface_refused is 1, each kind of refused call, Mach trap and
+message to the kernel is counted once, with the argument that says what was asked for and the first program that met it. Off, it costs one look at a word
+after a call that has failed.
+
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -87,6 +87,188 @@
+  *
+  * Outputs:	none
+  */
++/*
++ * Surface: what programs ask for and this kernel refuses. The system of macOS 27.3 belongs to xnu-13432, and we build the published xnu-12377: a flag or
++ * a command that is new since then is refused, or taken for something else, and nobody says so. While debug.surface_refused is 1 each kind of refusal
++ * is counted once with the first program that met it; debug.surface_refused_list reads them. 0, as after the start: one word is looked at after a
++ * call that has failed, and nothing else.
++ */
++#include <sys/sysctl.h>
++#define SURFACE_REFUSED 2048u
++struct surface_refusal {
++	uint64_t key, a, b;
++	uint32_t kind, count;
++	int error;
++	char who[MAXCOMLEN + 1], text[47];
++};
++int surface_refused_on;
++static struct surface_refusal *surface_refusals;
++static uint32_t surface_refused_lost;
++
++/* KIND: 0 a call by number, 1 a Mach trap, 2 a message to the kernel; with the number in the lower bits. */
++__attribute__((noinline)) void
++surface_refused(uint32_t kind, uint64_t a, uint64_t b, int error, const char *text)
++{
++	struct surface_refusal *list = os_atomic_load(&surface_refusals, acquire);
++	if (list == NULL) {
++		return;
++	}
++	uint64_t key = 0xcbf29ce484222325ull;
++	const uint64_t words[] = {kind, a, b, (uint32_t)error};
++	for (unsigned i = 0; i < 4; ++i) {
++		key = (key ^ words[i]) * 0x100000001b3ull;
++		key ^= key >> 29;
++	}
++	for (const char *c = text; c && *c; ++c) {
++		key = (key ^ (uint8_t)*c) * 0x100000001b3ull;
++	}
++	key |= 1;
++	for (unsigned i = 0, at = (unsigned)(key >> 17) % SURFACE_REFUSED; i < 64; ++i, at = (at + 1) % SURFACE_REFUSED) {
++		struct surface_refusal *r = &list[at];
++		uint64_t have = os_atomic_load(&r->key, relaxed);
++		if (have == 0 && os_atomic_cmpxchgv(&r->key, 0, key, &have, relaxed)) {
++			proc_t p = current_proc();
++			r->a = a;
++			r->b = b;
++			r->error = error;
++			strlcpy(r->who, p ? p->p_comm : "?", sizeof(r->who));
++			strlcpy(r->text, text ? text : "", sizeof(r->text));
++			os_atomic_store(&r->kind, kind, release);
++			have = key;
++		}
++		if (have == key) {
++			os_atomic_inc(&r->count, relaxed);
++			return;
++		}
++	}
++	os_atomic_inc(&surface_refused_lost, relaxed);
++}
++
++/* Which arguments say what was asked for. */
++static __attribute__((noinline)) void
++surface_refused_unix(unsigned code, struct uthread *uthread, int error)
++{
++	const uint64_t *v = (const uint64_t *)(void *)&uthread->uu_arg[0];
++	uint64_t a = 0, b = 0;
++	char name[47] = "";
++	switch (code) {
++	case 92: case 406: case 54: case 169: case 170: case 502: case 523: case 446: case 242: case 245:
++		a = v[1];
++		break;
++	case 105: case 118:
++		a = v[1];
++		b = v[2];
++		break;
++	case 440: case 336: case 494:
++		a = v[0];
++		b = code == 494 ? v[1] : v[2];
++		break;
++	case 322: {
++		uint32_t w[3] = {};
++		a = v[0];
++		b = copyin((user_addr_t)v[1], w, sizeof(w)) ? ~0ull : ((uint64_t)w[1] << 32 | w[2]);
++		break;
++	}
++	case 478: case 515: case 516: case 544: case 499: case 456: case 458: case 459: case 373: case 186: case 483: case 439: case 368: case 518: case 454:
++		a = v[0];
++		break;
++	case 323:
++		a = v[0] << 32 | (uint32_t)v[1];
++		b = v[2] << 32 | (uint32_t)v[3];
++		break;
++	case 5: case 398:
++		a = v[1];
++		break;
++	case 463: case 464:
++		a = v[2];
++		break;
++	case 197:
++		a = v[2];
++		b = v[3];
++		break;
++	case 488: case 462:
++		a = v[4 - (code == 462)];
++		break;
++	case 220: case 221: case 228: case 461: case 476: {
++		uint32_t w[6] = {};
++		const unsigned at = code == 476 ? 2 : 1;
++		if (copyin((user_addr_t)v[at], w, sizeof(w)) == 0) {
++			a = (uint64_t)w[1] << 32 | w[4];
++			b = (uint64_t)(w[2] | w[3]) << 32 | w[5];
++		}
++		snprintf(name, sizeof(name), "options %llx", (unsigned long long)v[at + 3]);
++		break;
++	}
++	case 202: {
++		int w[4] = {};
++		const size_t n = v[1] < 4 ? (size_t)v[1] : 4;
++		if (copyin((user_addr_t)v[0], w, n * sizeof(int)) == 0) {
++			a = (uint64_t)(uint32_t)w[0] << 32 | (uint32_t)w[1];
++			b = (uint64_t)(uint32_t)w[2] << 32 | (uint32_t)w[3];
++		}
++		break;
++	}
++	case 274: {
++		size_t n = 0;
++		(void)copyinstr((user_addr_t)v[0], name, sizeof(name), &n);
++		name[sizeof(name) - 1] = 0;
++		break;
++	}
++	default:
++		a = v[0] < 0x10000 ? v[0] : ~0ull;
++		b = v[1] < 0x10000 ? v[1] : ~0ull;
++	}
++	surface_refused(code, a, b, error, name);
++}
++
++static int
++surface_refused_switch SYSCTL_HANDLER_ARGS
++{
++#pragma unused(arg1, arg2, oidp)
++	int on = os_atomic_load(&surface_refused_on, relaxed), changed = 0;
++	int error = sysctl_io_number(req, on, sizeof(on), &on, &changed);
++	if (error || !changed) {
++		return error;
++	}
++	if (on && surface_refusals == NULL) {
++		struct surface_refusal *list = kalloc_data(SURFACE_REFUSED * sizeof(*list), Z_WAITOK | Z_ZERO);
++		if (list == NULL) {
++			return ENOMEM;
++		}
++		if (!os_atomic_cmpxchg(&surface_refusals, NULL, list, release)) {
++			kfree_data(list, SURFACE_REFUSED * sizeof(*list));
++		}
++	}
++	os_atomic_store(&surface_refused_on, on != 0, relaxed);
++	return 0;
++}
++SYSCTL_PROC(_debug, OID_AUTO, surface_refused, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, surface_refused_switch, "I", "Surface: count what programs ask for and the kernel refuses");
++
++static int
++surface_refused_read SYSCTL_HANDLER_ARGS
++{
++#pragma unused(arg1, arg2, oidp)
++	char line[176];
++	int error = 0;
++	struct surface_refusal *list = os_atomic_load(&surface_refusals, acquire);
++	for (unsigned i = 0; list && i < SURFACE_REFUSED && !error; ++i) {
++		const struct surface_refusal *r = &list[i];
++		if (r->count == 0 || os_atomic_load(&r->key, relaxed) == 0) {
++			continue;
++		}
++		const uint32_t kind = os_atomic_load(&r->kind, acquire);
++		snprintf(line, sizeof(line), "%s %u %llx %llx error %d count %u %s %s\n", kind >> 30 == 2 ? "message" : kind >> 30 == 1 ? "trap" : "call",
++		    kind & 0x3fffffff, (unsigned long long)r->a, (unsigned long long)r->b, r->error, r->count, r->who, r->text);
++		error = SYSCTL_OUT(req, line, strlen(line));
++	}
++	if (!error) {
++		snprintf(line, sizeof(line), "not noted %u\n", surface_refused_lost);
++		error = SYSCTL_OUT(req, line, strlen(line) + 1);
++	}
++	return error;
++}
++SYSCTL_PROC(_debug, OID_AUTO, surface_refused_list, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, 0, 0, surface_refused_read, "A", "Surface: what programs asked for and the kernel refused");
++
+ TUNABLE(bool, virt_syscall_err_log, "syscall-err-log", false);
+ static char virt_sc_trace_name[96];   /* comma-separated process names */
+ static int virt_sc_trace_state;
+@@ -225,6 +407,13 @@
+ 				(void)copyinstr((user_addr_t)uthread->uu_arg[idx], virt_p, sizeof(virt_p), &virt_l);
+ 			}
+ 			printf("sc: %s %d err %d a0 %llx '%s'\n", proc->p_comm, code, error, (unsigned long long)uthread->uu_arg[0], virt_p);
++		}
++	}
++
++	if (__improbable(error > 0 && surface_refused_on)) {
++		if (error == EINVAL || error == ENOTSUP || error == EOPNOTSUPP || error == ENOSYS || error == ENOPROTOOPT || error == ENOTTY ||
++		    error == EPROTONOSUPPORT || error == EAFNOSUPPORT || (error == ENOENT && (code == 274 || code == 202))) {
++			surface_refused_unix(code, uthread, error);
+ 		}
+ 	}
+ 
+--- a/osfmk/arm64/bsd_arm64.c
++++ b/osfmk/arm64/bsd_arm64.c
+@@ -190,6 +190,8 @@
+ extern bool debug_syscall_rejection_handle(int syscall_mach_trap_number);
+ #endif /* CONFIG_DEBUG_SYSCALL_REJECTION */
+ 
++extern int surface_refused_on;
++extern void surface_refused(uint32_t kind, uint64_t a, uint64_t b, int error, const char *text);
+ void
+ mach_syscall(struct arm_saved_state *state)
+ {
+@@ -296,6 +298,11 @@
+ 
+ 
+ 	retval = mach_call(&args);
++	/* Surface: see surface_refused() in bsd/dev/arm/systemcalls.c. Ports and errors of a transfer are answers, not refusals. */
++	if (__improbable(surface_refused_on) && !mach_trap_table[call_number].mach_trap_returns_port &&
++	    (retval == KERN_INVALID_ARGUMENT || retval == KERN_NOT_SUPPORTED || retval == KERN_INVALID_VALUE || retval == MACH_SEND_INVALID_OPTIONS)) {
++		surface_refused(1u << 30 | (uint32_t)call_number, call_number == 47 ? args.arg2 : args.arg2 < 0x100000 ? args.arg2 : ~0ull, 0, retval, NULL);
++	}
+ 
+ skip_machcall:
+ 
+--- a/osfmk/kern/ipc_kobject.c
++++ b/osfmk/kern/ipc_kobject.c
+@@ -454,6 +454,9 @@
+  *	Conditions:
+  *		Nothing locked.
+  */
++extern int surface_refused_on;
++extern void surface_refused(uint32_t kind, uint64_t a, uint64_t b, int error, const char *text);   /* bsd/dev/arm/systemcalls.c */
++
+ static kern_return_t
+ ipc_kobject_server_internal(
+ 	__unused ipc_port_t port,
+@@ -506,6 +509,9 @@
+ 		    req_hdr->msgh_id);
+ #endif  /* DEVELOPMENT || DEBUG */
+ 		_MIG_MSGID_INVALID(req_hdr->msgh_id);
++		if (__improbable(surface_refused_on)) {
++			surface_refused(2u << 30 | ((uint32_t)req_hdr->msgh_id & 0x3fffffff), 0, 0, MIG_BAD_ID, NULL);
++		}
+ 
+ 		ipc_kobject_init_reply(reply, request, MIG_BAD_ID);
+ 
+@@ -587,6 +593,15 @@
+ 	counter_inc(&kernel_task->messages_received);
+ 
+ 	kern_return_t reply_status = ipc_kobject_reply_status(reply);
++
++	if (__improbable(reply_status != KERN_SUCCESS && surface_refused_on) && reply_status != MIG_NO_REPLY) {
++		/* The first word after the header and the NDR record is a flavor in most of them. */
++		uint32_t first = 0;
++		if (!(req_hdr->msgh_bits & MACH_MSGH_BITS_COMPLEX) && req_hdr->msgh_size >= sizeof(*req_hdr) + 12) {
++			first = ((const uint32_t *)req_data)[2];
++		}
++		surface_refused(2u << 30 | ((uint32_t)request_msgh_id & 0x3fffffff), first, 0, reply_status, NULL);
++	}
+ 
+ 	if (reply_status == MIG_NO_REPLY) {
+ 		/*

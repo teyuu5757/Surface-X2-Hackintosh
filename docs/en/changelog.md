@@ -8,6 +8,41 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.9 (2027-01-01)
+
+This version does one thing: the kernel gets faster. It is one piece of work from 27.3-0.10.7 to here.
+
+- **The kernel is now compiled the way it is written.** XNU keeps many tiny functions in files of their own, such as "which thread am I" or "which core am I on", and counts on the linker to merge each into a single instruction. Apple builds its kernels that way. The upstream script that we use had that step switched off, to build faster. So each of these functions was really called, and each call signed and checked a pointer. The step is on now, and 4515 such calls became 775. This is why entering the kernel took twice as long as on an M4, which we could not explain before.
+- Merging makes the kernel larger, too large for its place between the extensions. So code that nobody uses is taken out. The names that Apple's extensions and our drivers need are listed in `kernel/keep-symbols.exp` and always stay.
+- **Other cores are disturbed less** (27.3-0.10.8). When the rights of a page changed, the kernel told all 12 cores and waited for their answers, about 0.5 µs each time. Three cases no longer need that: nothing really changed, a read-only page becomes writable, or the page is new. Taking away rights or memory still tells every core. Linux does the same on arm64. Patch `0024`.
+- **New memory is prepared 16 KB at a time** (27.3-0.10.8). This processor knows pages of 4 KB and 64 KB. A Mac has 16 KB, and programs are written for that. The same program therefore enters the kernel more often here: opening the Calculator takes 21025 page faults, and 6688 of them only for a neighbour in the same 16 KB. The first write now prepares the whole block. Patch `0025`; `sudo sysctl vm.zero_fill_around=1` switches it off.
+- Counters that only kernel developers look at are gone, such as the statistics kept at every lock and a list of refused calls (27.3-0.10.8). Patch `0026`.
+- New: `debug.surface_refused` (27.3-0.10.7, off by default) notes which system calls the kernel refuses. macOS 27.3 is newer than the kernel source that Apple has published, and this finds where the two do not match. Nearly everything it found is refused on a real Mac as well; there was no new problem. Patch `0023`.
+- New tool: `diagnostics/pages.c`. Many threads ask for, write, copy and give back memory at the same time. It checks that the contents are right and that a write protection holds on all cores at once.
+
+**Results**
+
+The middle one of seven runs each, on the same Surface, 27.3-0.10.7 against 27.3-0.10.9.
+
+| Test | 27.3-0.10.7 | 27.3-0.10.9 | Change |
+| --- | ---: | ---: | ---: |
+| One system call | 140 ns | 122 ns | −13 % |
+| One mach call | 291 ns | 247 ns | −15 % |
+| Asking about a file | 2.87 µs | 2.55 µs | −11 % |
+| Opening and closing a file | 5.27 µs | 4.65 µs | −12 % |
+| Reading 16 KB from the cache | 670 ns | 586 ns | −13 % |
+| Waking another thread and waiting for its answer | 2.30 µs | 1.83 µs | −20 % |
+| Starting a small program and waiting for its end | 1.17 ms | 1.02 ms | −13 % |
+| Using 256 MB of new memory, for each 16 KB | 3.70 µs | 2.60 µs | −30 % |
+
+- [measured] The three patches of 27.3-0.10.8 made large new memory about a fifth faster. Nearly all the rest comes from this version's way of compiling.
+- [measured] One thing got slower: a program that touches one byte in every 16 KB takes 2.4 µs instead of 0.9 µs, because the whole block is prepared. A Mac prepares the whole block too. In the recording of a real program, 92 % of the pages were used.
+- [measured] `pages` ran for 20 seconds with 12 threads: 23,000 pieces of memory, 646 forks and 129,000 changes of rights, and nothing was wrong.
+- [measured] 240 pictures of an animation were all right. Video, sound, NPU and Wi-Fi work as before, and nothing crashed.
+- [host] 65 groups of tests pass, and the 156 extensions of the boot collection were checked. The kernel's file is 4 % smaller.
+- [emulator] The complete macOS starts on the new kernel up to the login window.
+- New memory is still much slower than on an M4 Pro (0.70 µs for 16 KB), mostly because pages of 4 KB are handled one by one (inferred). Making a thread did not get faster: its stack now gets more pages than it needs. The next version changes that.
+
 ## 27.3-0.10.6 (2027-01-01)
 
 The first work on external displays, from 27.3-0.10.1 to this version. **There is no picture yet.** It is about ordinary USB-C docks and adapters, which pass DisplayPort through; Thunderbolt and USB4 docks are not part of it.

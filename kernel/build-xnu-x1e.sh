@@ -147,7 +147,16 @@ case "${1:-}" in
   *) echo "usage: $0 [--surface-m2|--surface-m3|--surface-m4|--surface-m5]" >&2; exit 2 ;;
 esac
 T="$X1E_SOURCE/xnu"
+# XNU is written for optimization at link time: current_thread(), cpu_number() or the switch for preemption live in files of their own and become one
+# instruction only when the linker may merge them. Without it every one of them is a call. KERNEL_LTO=0 builds the old way (faster, for a quick look).
+LTO="${KERNEL_LTO:-1}"
 OBJ="$WORK/obj"
+[[ "$LTO" == 1 ]] || OBJ="$WORK/obj-plain"
+# How large a function may be to be merged into its callers in other files. Apple's 100 makes too much code: between the last extension of the collection and
+# the kernel's end there is room for 9.2 MB. 50 makes 9.05 after the last step below, 25 8.86; the kernel without merging had 8.95.
+KEEP_ALL="LDFLAGS_KERNEL_STRIP_LTO="
+MERGE="LDFLAGS_KERNEL_LTO=-Wl,-mllvm,-inline-threshold=50"
+[[ "$LTO" == 1 ]] || MERGE="LDFLAGS_KERNEL_LTO="
 SYM="$WORK/sym"
 DST="$WORK/dst"
 PLAT="$X1E_SOURCE/platform"
@@ -240,7 +249,7 @@ run_kbuild() {
     DEPLOYMENT_TARGET_FLAGS="-miphoneos-version-min=26.0 -DXNU_TARGET_OS_OSX" \
     DEPLOYMENT_LINKER_FLAGS="-Wl,-ios_version_min,26.0" \
     RC_DARWIN_KERNEL_VERSION="$DARWIN_VERSION" RC_ProjectSourceVersion=12377.121.6 \
-    BUILD_LTO=0 BOUND_CHECKS=0 BUILD_WERROR=0 MAKEJOBS="-j$JOBS" -k \
+    BUILD_LTO="$LTO" "$KEEP_ALL" "$MERGE" BOUND_CHECKS=0 BUILD_WERROR=0 MAKEJOBS="-j$JOBS" -k \
     OBJROOT="$OBJ" SYMROOT="$SYM" DSTROOT="$DST"
 }
 
@@ -280,7 +289,8 @@ def compile_cpp(name: str, src: Path, obj: Path):
             idx += 1
         elif v == "-Xclang" and args[idx + 1].startswith("-W"):
             idx += 1
-        elif v not in ("-MD", "-MMD", "-MP", "-g") and not v.startswith("-W"):
+        # Machine code, not for the merging: these come in at the last link, which keeps only what the lists of exports name.
+        elif v not in ("-MD", "-MMD", "-MP", "-g") and not v.startswith(("-W", "-flto")):
             cmd.append(v)
         idx += 1
     cmd += [
@@ -333,6 +343,21 @@ grep -aqF "Darwin Kernel Version $DARWIN_VERSION:" "$MACH_OUT" || {
   echo "ERROR: unexpected Darwin release in $MACH_OUT" >&2
   exit 1
 }
+if [[ "$LTO" == 1 ]]; then
+  # The link again (.LDFLAGS is the command of the first, as XNU's makefiles leave it), without what nobody uses: what the kernel's own code calls stays, and so do the names in XNU's lists of exports and in keep-symbols.exp.
+  echo "==> Taking out what nobody uses..."
+  link="$OBJDIR/mach.${KCONF_LC}.bcm2837.link/mach.${KCONF_LC}.bcm2837"
+  llvm-nm -g --defined-only "$MACH_OUT" | awk '{print $3}' | LC_ALL=C sort -u > "$OBJDIR/have.names"
+  { awk 'NF {print $NF}' "$OBJDIR/all-kpi.exp"; grep -v '^#' "$ROOT/kernel/keep-symbols.exp"; } | LC_ALL=C sort -u |
+    LC_ALL=C comm -12 "$OBJDIR/have.names" - > "$OBJDIR/kept.exp"
+  # shellcheck disable=SC2046
+  ( cd "$OBJDIR" && $(tr -d '\0' < .LDFLAGS) -filelist nonltolink.filelist "$OBJDIR/justlto.o" -Wl,-exported_symbols_list,"$OBJDIR/kept.exp" \
+      -Wl,-dead_strip,-no_dead_strip_inits_and_terms -o "$MACH_OUT.kept" $(cat "$link.linkarchives") ) > "$WORK/build-kept.log" 2>&1 || {
+    grep -v "warning:" "$WORK/build-kept.log" | head -20 | cut -c1-200 >&2
+    exit 1
+  }
+  MACH_OUT="$MACH_OUT.kept"
+fi
 KERNEL_OUT="${KERNEL_OUT:-$OUT_EFI/kernel-x1e.macho}"
 mkdir -p "$(dirname "$KERNEL_OUT")"
 if [[ "${1:-}" == --surface-m2 ]]; then

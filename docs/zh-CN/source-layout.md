@@ -53,6 +53,8 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
     - 处理中断的代码在 `SurfaceTurnip.cpp`，步骤参照上游的 `A830Irq.cpp`。
   - `driver.sums` 是驱动包各文件的校验值。驱动有自己的编号（`platform/Version.h` 的 `SURFACE_DRIVER_ID`），只有文件变了才换编号，并同时更新这份校验值。
 - `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/smallwork.c` 和 `smallwork_best.c` 测系统调用、新建线程这类小操作，`diagnostics/forget.c` 检查各核心有没有真的忘掉作废的地址，`diagnostics/gpuhang.m` 故意把 GPU 卡死。
+- `diagnostics/pages.c` 用很多线程核对内存的内容和写保护，改过内核的缺页或页表代码后要跑。
+- `kernel/build-xnu-x1e.sh` 编译内核时在链接阶段合并小函数（`KERNEL_LTO=0` 关掉，只用来快速试编），再去掉没人使用的代码。必须保留的名字在 `kernel/keep-symbols.exp`，由 `kernel/keep-symbols.py` 生成；驱动用到新名字时，编译会报 “unresolved symbol”，把它加进去就行。
 - `platform/QuietPace.h` 规定不能用中断的循环多久看一次：有事时照常，安静后放慢。
 - `platform/Aoss.h` 向常开处理器发送消息。`platform/PowerLog.h` 只读取出供电芯片记录的复位原因，由 `diagnostics/SurfaceJournal.cpp` 写进日志。读供电芯片的步骤在 `platform/PmicRead.h`，它只能读，不能写。
 - `drivers/buttons/` 是机身边上的三个按钮。`Buttons.h` 说明每个按钮在哪颗芯片的哪一位，以及怎样算按下一次；`SurfaceButtons.cpp` 把音量加减交给系统。电源键只有在打开休眠（`debug.x1e_sleep_enable`，默认关）时才交给系统；睡着后由它唤醒，见 `WakeKey.h`。

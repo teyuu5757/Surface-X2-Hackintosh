@@ -11,6 +11,7 @@ import runpy
 import subprocess as sp
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 
 from board import HERE, ROOT, WORK, profile
@@ -392,7 +393,7 @@ def object_recipe(recipe, source):
                 cmd.extend([arg, value])
         elif arg == record["file"]:
             cmd.append(str(source))
-        elif not (arg in ("-MD", "-MMD", "-MP", "-g") or arg.startswith("-W")):
+        elif not (arg in ("-MD", "-MMD", "-MP", "-g", "-DBUILT_LTO=1") or arg.startswith(("-W", "-flto"))):   # drivers are machine code at once
             cmd.append(arg)
     if cmd.count(str(source)) != 1:
         raise ValueError("unexpected kernel compile recipe")
@@ -684,10 +685,19 @@ def link_desktop(tmp, target, port, build=False, *, urs1=False, sam=False):
     if build:
         initial = DESKTOP_KERNEL if DESKTOP_KERNEL.is_file() else kc.M4_KERNEL
         layout(initial)
-        for _ in range(2):
-            sp.run(["bash", "kernel/build-xnu-x1e.sh", "--surface-m5"], cwd=ROOT,
-                   env=dict(os.environ, X1E_KC_PROFILE="26C60",
-                            XNU_KC_SEGADDRS=kc.linker_args(tmp)), check=True)
+        for attempt in range(3):
+            before = time.time()
+            built = sp.run(["bash", "kernel/build-xnu-x1e.sh", "--surface-m5"], cwd=ROOT,
+                           env=dict(os.environ, X1E_KC_PROFILE="26C60",
+                                    XNU_KC_SEGADDRS=kc.linker_args(tmp)))
+            if built.returncode:
+                # A kernel that grew much overlaps in the places counted for the old one. It is linked all the same: count again with it, once.
+                linked = max((DESKTOP_KERNEL.parent / "kernel-el2").glob("obj*/*/mach.*.unstripped.noctf*"),
+                             key=lambda p: p.stat().st_mtime, default=None)
+                if attempt or not linked or linked.stat().st_mtime < before:
+                    raise ValueError("the kernel did not build")
+                layout(linked)
+                continue
             layout(DESKTOP_KERNEL)
             if kc.matches(kc.addresses(DESKTOP_KERNEL), kc.linker_args(tmp)):
                 break

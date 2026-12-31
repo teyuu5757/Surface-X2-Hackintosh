@@ -1,0 +1,144 @@
+SPDX-License-Identifier: APSL-2.0
+
+vm: one fault prepares 16 KB of new memory
+
+A page is 16 KB on a Mac and 4 KB here, because the processor does not know pages of 16 KB. Programs and the memory allocator reckon with 16 KB, so new memory
+costs up to four times the faults. Recorded on the Surface with 27.3-0.10.7: the Calculator takes 21025 faults to open, 9146 of them for new memory, and 6688
+of those were for a neighbour in the same 16 KB. The first write now prepares the whole block; vm.zero_fill_around = 1 switches that off, 4 on.
+
+--- a/osfmk/vm/vm_fault.c	2027-01-01 04:43:22
++++ b/osfmk/vm/vm_fault.c	2027-01-01 07:03:07
+@@ -4330,6 +4330,91 @@
+ }
+ 
+ /*
++ * Surface: how many pages of new memory one fault prepares, in a block of that size: 4 pages are 16 KB, what a page is on a Mac. 1: only the page that
++ * was asked for. vm.zero_fill_around sets it.
++ */
++unsigned int vm_zero_fill_around = 4;
++
++/*
++ * The processor of this machine knows pages of 4 KB and of 64 KB, not those of 16 KB for which programs are made here: new memory costs four faults where
++ * a Mac has one, and the way into the kernel and to the page is most of a fault. So the first write to new memory prepares the other pages of its 16 KB as
++ * well. Only the plain case, everything else takes the usual way page by page: private memory of a program that belongs to no shadow, copy, shared map,
++ * purgeable or tagged object, that is neither code nor wired, and whose neighbours were never there (not in memory, not compressed, not swapped).
++ *
++ * The entry of the map is locked and so is the object, exclusively. A page that finds no room is left out; that is never an error.
++ */
++static void
++vm_fault_zero_fill_around(
++	pmap_t                  pmap,
++	vm_map_offset_t         vaddr,
++	vm_object_t             object,
++	vm_object_offset_t      offset,
++	vm_prot_t               prot,
++	vm_prot_t               caller_prot,
++	vm_grab_options_t       grab_options,
++	vm_object_fault_info_t  fault_info,
++	uint8_t                 *object_lock_type)
++{
++	const unsigned int pages = os_atomic_load(&vm_zero_fill_around, relaxed);
++
++	if (pages < 2 ||
++	    !object->internal || object->shadow != VM_OBJECT_NULL || object->vo_copy != VM_OBJECT_NULL ||
++	    object->purgable != VM_PURGABLE_DENY || object->vo_ledger_tag || object->phys_contiguous || object->code_signed ||
++	    !object->alive || object->terminating ||
++	    !HAS_DEFAULT_CACHEABILITY(object->wimg_bits & VM_WIMG_MASK) ||
++	    (prot & (VM_PROT_WRITE | VM_PROT_EXECUTE)) != VM_PROT_WRITE ||
++	    fault_info->cs_bypass || fault_info->fi_change_wiring || fault_info->fi_used_for_tpro || fault_info->fi_xnu_user_debug ||
++	    fault_info->no_cache || fault_info->pmap_options != 0) {
++		return;
++	}
++	vm_object_lock_assert_exclusive(object);
++
++	const vm_map_size_t      block = ptoa_64(pages);
++	const vm_map_offset_t    first = vaddr & ~(block - 1);
++	const vm_object_offset_t here  = vm_object_trunc_page(offset);
++
++	for (vm_map_offset_t va = first; va < first + block; va += PAGE_SIZE_64) {
++		vm_object_offset_t  at;
++		vm_external_state_t state = VM_EXTERNAL_STATE_UNKNOWN;
++		vm_page_t           m;
++		bool                need_retry = false, page_sleep_needed = false;
++		int                 type_of_fault = DBG_ZERO_FILL_FAULT;
++		kern_return_t       kr;
++
++		if (va == vaddr || (va < vaddr && here < vaddr - va)) {
++			continue;
++		}
++		at = here + va - vaddr;
++		if (at < fault_info->lo_offset || at + PAGE_SIZE_64 > fault_info->hi_offset || at + PAGE_SIZE_64 > object->vo_size) {
++			continue;
++		}
++		if (vm_page_lookup(object, at) != VM_PAGE_NULL ||
++		    (object->pager_created && MUST_ASK_PAGER(object, at, state))) {
++			continue;
++		}
++		if (vm_page_free_count < vm_page_free_min) {
++			break;
++		}
++		m = vm_page_grab_options(grab_options | VM_PAGE_GRAB_NOPAGEWAIT | VM_PAGE_GRAB_ZERO_FILL);
++		if (m == VM_PAGE_NULL) {
++			break;
++		}
++		vm_page_insert(m, object, at);
++		vm_fault_cs_clear(m);
++		vm_fault_enqueue_throttled(object, m);
++		kr = vm_fault_enter(m, pmap, va, PAGE_SIZE, 0, prot, caller_prot, FALSE, VM_KERN_MEMORY_NONE,
++		    fault_info, &need_retry, &type_of_fault, object_lock_type, &page_sleep_needed);
++		if (m->vmp_busy) {
++			vm_page_wakeup_done(object, m);
++		}
++		if (kr != KERN_SUCCESS || need_retry || page_sleep_needed) {
++			/* The page stays, empty; whoever needs it finds it. */
++			break;
++		}
++	}
++}
++
++/*
+  * Cleanup after a vm_fault_enter.
+  * At this point, the fault should either have failed (kr != KERN_SUCCESS)
+  * or the page should be in the pmap and on the correct paging queue.
+@@ -6417,6 +6502,14 @@
+ 						VM_COUNTER_INC(&vm_page_realtime_count);
+ 					}
+ 					vm_page_unlock_queues();
++				}
++				if (kr == KERN_SUCCESS && !need_retry && type_of_fault == DBG_ZERO_FILL_FAULT &&
++				    (fault_type & VM_PROT_WRITE) && !wired && !rtfault && !resilient_media_retry &&
++				    caller_pmap == PMAP_NULL && physpage_p == NULL && vml_ctx_for_vaddr == NULL &&
++				    map == original_map && real_map == original_map && !vm_map_lock_ctx_is_descended(ctx) &&
++				    pmap != kernel_pmap && fault_page_size == PAGE_SIZE) {
++					vm_fault_zero_fill_around(pmap, vaddr, object, offset, prot, caller_prot, grab_options,
++					    fault_info, &object_lock_type);
+ 				}
+ 				vm_fault_complete(
+ 					object,
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -4540,3 +4540,24 @@
+     sysctl_vm_compressor_scavenger_enabled, "IU",
+     "Whether the VM compressor scavenger is enabled, allowing \"ripe\" "
+     "segments to be swapped out");
++
++/* Surface: how many pages of new memory one fault prepares, see vm_fault_zero_fill_around(). */
++extern unsigned int vm_zero_fill_around;
++static int
++sysctl_vm_zero_fill_around SYSCTL_HANDLER_ARGS
++{
++	int changed = 0;
++	unsigned int pages = vm_zero_fill_around;
++	const int ret = sysctl_io_number(req, pages, sizeof(pages), &pages, &changed);
++
++	if (ret || !changed) {
++		return ret;
++	}
++	if (pages < 1 || pages > 16 || (pages & (pages - 1)) != 0) {
++		return EINVAL;
++	}
++	os_atomic_store(&vm_zero_fill_around, pages, relaxed);
++	return 0;
++}
++SYSCTL_PROC(_vm, OID_AUTO, zero_fill_around, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_vm_zero_fill_around, "IU",
++    "pages of new memory that one fault prepares");

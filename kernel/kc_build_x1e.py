@@ -48,11 +48,15 @@ module.KEPT_POINTER_REBINDS = [(page_shift_slot(Path(sys.argv[1])), "_k27_amfi_p
 module.kc_native.PLACEMENT.setdefault(('__TEXT', '__ustring'), ('__TEXT', '__const'))
 
 natives = {}
+asked = set()
 orig_link = module.kc_native.link
 
 
-def recording_link(*args, **kwargs):
-    linked = orig_link(*args, **kwargs)
+def recording_link(objects, resolve, *args, **kwargs):
+    def noted(name):
+        asked.add(name)
+        return resolve(name)
+    linked = orig_link(objects, noted, *args, **kwargs)
     natives.update(linked["symbols"])
     return linked
 
@@ -123,3 +127,5 @@ pos_args = [a for a in sys.argv[1:] if not a.startswith("-")]
 output = Path(pos_args[2])
 output.with_suffix(".natives.json").write_text(json.dumps(natives, indent=2) + "\n")
 print(f"Wrote native kext symbol map: {output.with_suffix('.natives.json')}")
+# For kernel/keep-symbols.py: what our drivers ask of the kernel.
+Path(os.environ.get("ASKED", os.devnull)).write_text("".join(name + "\n" for name in sorted(asked - set(natives))))
