@@ -15,9 +15,14 @@
 //   sudo sysctl debug.surface_usb4=follow    as after the start: the PHYs go with the plugs
 //   sudo sysctl debug.surface_usb4=turn01    port 0 turned over by hand (turn00: back; turn10, turn11: port 1). Nothing fast may be plugged in
 //   sudo sysctl debug.surface_usb4=pan       and has it tell by itself what a plug is used for. With this a dock may go from USB 3 to USB4
+//   sudo sysctl debug.surface_usb4=screen    asks the display in a port what it is and what it can show (Screen.h). No picture is sent to it
+//   sudo sysctl debug.surface_usb4=picture   and shows it a chequered test picture for half a minute (ScreenLink.h). "picture N" (hexadecimal): with these
+//                                            changes (ScreenLink.h, Way), and the display is asked something after every step. "picture 80": nothing is done,
+//                                            and "screen KIND r|w AT N|VALUES" says for five minutes what is (Usb4Trial.h, byHand; hexadecimal)
 //   sudo sysctl debug.surface_usb4=link      the same as pan, and waits five minutes for a USB4 or Thunderbolt 3 device in either port. Then it starts that
 //                                            port's router, brings the cable up, asks the device what it is, watches the link for 20 seconds and
 //                                            gives the port back. No tunnel is made: nothing on a disk behind it is read or written
+//   sudo sysctl debug.surface_usb4="display N"  whether displays are looked for by themselves: 0 no (the one that is there goes), 1 yes, as after the start
 //   sudo sysctl debug.surface_usb4=ro        the disk behind a cable may not be written, from now on (rw: it may). The one that is there is let go of and
 //                                            taken again, so nothing on it may be in use
 //   sudo sysctl debug.surface_usb4=log       reads the diary of the processor that agrees with the other end what the plug is used for, from now on:
@@ -30,6 +35,8 @@
 //                                            (Usb4Link.h, wait()): "get ROUTE SPACE ADAPTER AT WORDS", "put ROUTE SPACE ADAPTER AT WORD ...", up to four words,
 //                                            hexadecimal; "go" tries it once more. For finding out why a device does not work, by hand
 //   sysctl debug.surface_usb4                what came of the last one, or has come so far
+// Since 27.3-0.10.2 a display in a socket gets the desktop by itself (ScreenLink.h, ../display/ScreenHead.h), with words of its own on the disk
+// (surface-screen-VERSION.txt). surface-screens=0 in the boot arguments leaves it out.
 // 0, 1, link, tunnel and open need the owner's own firmware (usb4-port0.bin, usb4-port1.bin on the Data volume, drivers/usb4/firmware.py); 0 and 1 an empty port.
 //
 // Each step has its word on the disk before it is taken. If the machine stopped in one, the next request says where and is refused; the one after
@@ -60,13 +67,14 @@
 inline void *operator new(size_t, void *p) noexcept { return p; }
 
 namespace {
+constexpr const char *screenNote = "surface-screen-" SURFACE_VERSION ".txt";
 constexpr const char *usb4Note = "surface-usb4-" SURFACE_VERSION ".txt", *plugNote = "surface-plug-" SURFACE_VERSION ".txt";
 // What was said, for sysctl. Only one request writes at a time; READY is how much of it is whole.
 char said[49152];
 unsigned saidBytes, working, wanted;
 thread_t scribe;                                   // whose words are for sysctl too
-enum : unsigned { Look, Port0, Port1, Plugs, Pan, Follow, LinkUp, TunnelUp, OpenUp, Turn, Words = Turn + 4 };      // TURN: of port 0 normal and turned over, of port 1 the same
-unsigned following, automatic;
+enum : unsigned { Look, Port0, Port1, Plugs, Pan, Follow, LinkUp, TunnelUp, OpenUp, Shown, Picture, Turn, Words = Turn + 4 };      // TURN: of port 0 normal and turned over, of port 1 the same
+unsigned following, automatic, pictureWays, pictureAsks;
 constexpr unsigned early = 7000;                   // ms: not before the desktop is there
 bool follows()
 {
@@ -79,7 +87,7 @@ bool (*begin)();                                  // a thread for the request
 
 struct Usb4Board : surface8::HardBoard {
     static constexpr uint32_t places = 1u << Smem | 1u << Smmu | 1u << Tlmm | 1u << Gcc | 1u << Router0 | 1u << Router1 | 1u << UsbPhy | 1u << UsbAux | 1u << Tcsr |
-                                       1u << Usb0 | 1u << Usb1 | 1u << Ipcc;
+                                       1u << Usb0 | 1u << Usb1 | 1u << Ipcc | 1u << DispCc | 1u << Screens;
     surface8::Trail trail{usb4Note};
     unsigned number = 0, step = 0;                  // of the port, and of the step
     void say(const char *format, ...) __attribute__((noinline, format(printf, 2, 3)))
@@ -96,8 +104,19 @@ struct Usb4Board : surface8::HardBoard {
         memcpy(said + have, text, more);
         __atomic_store_n(&saidBytes, have + more, __ATOMIC_RELEASE);
     }
+    // The display's thread has a note and steps of its own: a disk may be in use at the other socket.
+    surface8::Trail screens{screenNote};
+    thread_t screener = nullptr;
+    unsigned screenPort = 0, screenStep = 0;
     void mark(const char *what)
     {
+        if (current_thread() == screener) {
+            const char word[5] = {char('0' + screenPort), '-', char('0' + screenStep / 10 % 10), char('0' + screenStep % 10), 0};
+            screens.step(word);
+            HardBoard::say("screen port=%u step=%02u %s\n", screenPort, screenStep, what);
+            ++screenStep;
+            return;
+        }
         char word[5] = {char('0' + number), '-', char('0' + step / 10 % 10), char('0' + step % 10), 0};
         trail.step(word);
         say("usb4 port=%u step=%02u %s\n", number, step, what);
@@ -210,6 +229,14 @@ bool programmed(unsigned i)
 using Keeper = surface_usb4::Cable<surface_usb4::PlugLink<Usb4Board>>;
 CableServe served;
 unsigned writing = 1, renew;
+// By itself, since 27.3-0.10.2: a display. SHOWING: whether they are looked for.
+unsigned showing = 1;
+bool screensWanted()
+{
+    unsigned v = 1;
+    (void)PE_parse_boot_argn("surface-screens", &v, sizeof(v));
+    return v && follows();
+}
 bool cableWanted()
 {
     unsigned v = 1;
@@ -267,10 +294,19 @@ const char *once(unsigned what)
     unsigned i = what - Port0;
     const bool waits = what == LinkUp || what == TunnelUp || what == OpenUp;
     char word[surface6::DataNote::size + 1];
-    if (waits && !trial->talking) return "ask for \"plug\" first";
+    if ((waits || what == Shown || what == Picture) && !trial->talking) return "ask for \"plug\" first";
     if (!surface6::DataVolume::mounted(true)) return "no volume";
     if (!surface6::DataNote::read(usb4Note, word) && !strncmp(word, "step", 4)) board->say("usb4 the machine stopped in \"%s\"\n", word);
     if (!board->trail.may()) return "refused, for the last try did not come to its end; the next request may try again";
+    if (what == Shown || what == Picture) {
+        for (i = 0; i < surface_usb4::ports && !trial->plugged_.shows(i); ++i) ;
+        if (i == surface_usb4::ports) return "no display in either port";
+        board->number = i;
+        board->step = 0;
+        const bool seen = what == Picture ? trial->picture(i, pictureAsks ? 10 : 30, pictureWays, pictureAsks) : trial->screen(i);
+        board->trail.good();
+        return seen ? nullptr : "not good";
+    }
     // Both before anything is waited for: some enclosures give the tunnel up after ten seconds.
     for (unsigned k = 0; k < surface_usb4::ports; ++k) if ((waits || k == i) && !programmed(k)) return "no firmware on the volume, or not root's alone";
     if (waits) {
@@ -343,6 +379,32 @@ int asking(const char *word)
 int looking(const char *word)
 {
     if (const int rc = asking(word); rc >= 0) return rc;
+    // One step of a link that is made by hand.
+    if (!strncmp(word, "screen ", 7)) {
+        if (!trial || !trial->holds) return EAGAIN;
+        auto &w = trial->word;
+        const char *s = word + 7;
+        w.kind = *s;
+        if (*s) ++s;
+        while (*s == ' ') ++s;
+        w.writes = *s == 'w';
+        if (*s == 'r' || *s == 'w') ++s;
+        w.at = uint32_t(number(s));
+        w.n = 0;
+        if (w.writes || w.kind == 'l') { while (*s == ' ' && w.n < 16) w.v[w.n++] = uint32_t(number(s)); }
+        else if (*s) w.n = uint32_t(number(s));
+        if (*s) return EINVAL;
+        if (!w.n) w.n = 1;
+        if (w.kind == 'l') w.at = w.at == 0x5400 ? 5400 : w.at == 0x2700 ? 2700 : w.at == 0x8100 ? 8100 : 1620;
+        __atomic_store_n(&w.state, uint32_t(w.Asked), __ATOMIC_RELEASE);
+        for (unsigned i = 0; i < 600 && __atomic_load_n(&w.state, __ATOMIC_ACQUIRE) != w.Done; ++i) IOSleep(10);
+        return __atomic_load_n(&w.state, __ATOMIC_ACQUIRE) == w.Done ? 0 : EIO;
+    }
+    if (!strncmp(word, "display ", 8)) {
+        if ((word[8] != '0' && word[8] != '1') || word[9]) return EINVAL;
+        __atomic_store_n(&showing, unsigned(word[8] == '1'), __ATOMIC_RELEASE);
+        return 0;
+    }
     if (!trial || !trial->talking) return !strncmp(word, "log", 3) || !strncmp(word, "ucsi ", 5) || !strncmp(word, "pan ", 4) ? EAGAIN : -1;
     auto &l = trial->plugged_;
     if (!strncmp(word, "log", 3)) {
@@ -409,7 +471,10 @@ int usb4Switch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
         __atomic_store_n(&renew, 1u, __ATOMIC_RELEASE);
         return 0;
     }
-    static const char *const words[Words] = {"look", "0", "1", "plug", "pan", "follow", "link", "tunnel", "open", "turn00", "turn01", "turn10", "turn11"};
+    pictureAsks = !strncmp(word, "picture ", 8);
+    pictureWays = 0;
+    if (pictureAsks) { const char *s = word + 8; pictureWays = unsigned(number(s)); if (*s) return EINVAL; word[7] = 0; }
+    static const char *const words[Words] = {"look", "0", "1", "plug", "pan", "follow", "link", "tunnel", "open", "screen", "picture", "turn00", "turn01", "turn10", "turn11"};
     unsigned what = 0;
     while (what < Words && strcmp(word, words[what])) ++what;
     if (what == Words) return EINVAL;
@@ -442,6 +507,7 @@ public:
             if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceUSB4::ending, this, nullptr);
             (void)surface6::launch<SurfaceUSB4, &SurfaceUSB4::keep>(this);
         }
+        if (screensWanted()) (void)surface6::launch<SurfaceUSB4, &SurfaceUSB4::display>(this);
         return true;
     }
     // The system ends: the disk is told, as the one inside is.
@@ -477,6 +543,34 @@ public:
             board->say("usb4 end: %s%s\n", how == Keeper::Served ? "good" : how == Keeper::Nothing ? "no disk behind it" : "not good", back ? ", and is left alone until it is pulled" : "");
             scribe = nullptr;
             __atomic_store_n(&working, 0u, __ATOMIC_RELEASE);
+        }
+    }
+    // For as long as the system runs. A display that does not come up is left alone until its plug says something new, or after a while, three times.
+    void display()
+    {
+        for (unsigned i = 0; !(__atomic_load_n(&following, __ATOMIC_ACQUIRE) && !__atomic_load_n(&working, __ATOMIC_ACQUIRE) && trial && trial->talking); ++i) { if (i == 6000) return; IOSleep(100); }
+        if (!board->screens.may()) { board->say("screen: the last start stopped at a display, so they stay dark until the next one\n"); return; }
+        // Who tells of them. Without the cable's thread nobody has asked for that yet.
+        __atomic_store_n(&trial->plugged_.wantsPan, 1u, __ATOMIC_RELEASE);
+        board->screener = current_thread();
+        auto &share = board->shared->screen;
+        unsigned failed[surface_usb4::ports]{}, said[surface_usb4::ports]{};
+        for (;; IOSleep(200)) for (unsigned i = 0; i < surface_usb4::ports; ++i) {
+            const uint32_t events = trial->plugged_.plug[i].events;
+            if (!trial->plugged_.shows(i)) { failed[i] = 0; continue; }
+            if (events != said[i]) { said[i] = events; if (failed[i] == 3) failed[i] = 2; }
+            if (!__atomic_load_n(&showing, __ATOMIC_ACQUIRE) || failed[i] == 3 || !share.there()) continue;
+            board->screenPort = i;
+            board->screenStep = 0;
+            bool well = false;
+            const int rc = trial->desktop(i, share, [&](uint64_t us) {
+                if (!well && us > 10000000) { board->screens.good(); well = true; }
+                return __atomic_load_n(&showing, __ATOMIC_ACQUIRE) != 0;
+            });
+            board->screens.good();
+            failed[i] = rc < 0 ? failed[i] + 1 : 0;
+            board->say("screen port=%u end=%d%s\n", i, rc, failed[i] == 3 ? ", and is left alone until its plug says something new" : "");
+            if (rc < 0) IOSleep(3000);
         }
     }
     // Only if the last start that did this was well afterwards.

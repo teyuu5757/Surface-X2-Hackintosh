@@ -315,6 +315,14 @@ STATIC UINT32 M6ReserveWifi (M6ReserveTrace *T)
             }
           } else gBS->FreePages(Disp,Length>>12);
         }
+        // 27.3-0.10.2: and for an external display, where there is room. Without it only that display is missing. It is of the type that nobody touches,
+        // and comes after the map above: so it takes nothing of the pages that may be looked at there, and is in no other driver's way.
+        for (UINT32 A=0xf8000000u; Ok && Length==M7_DISPLAY_STORE && !Ram->screenBytes && A>=0x90000000u; A-=0x1000000u) {
+          EFI_PHYSICAL_ADDRESS Got=A;
+          if (EFI_ERROR(gBS->AllocatePages(AllocateAddress,EfiReservedMemoryType,M7_SCREEN_STORE>>12,&Got))) continue;
+          if (Got==A) { Ram->screenBase=A; Ram->screenBytes=M7_SCREEN_STORE; }
+          else gBS->FreePages(Got,M7_SCREEN_STORE>>12);
+        }
 #endif
         if (Ok) return (Order<<24)|(Base<<16);
         ZeroMem(Ram,sizeof(*Ram));

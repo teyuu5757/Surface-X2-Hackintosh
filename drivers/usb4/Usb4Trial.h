@@ -19,9 +19,11 @@
 // BOARD: as platform/HardBoard.h; and mark(text), which is on the disk before it returns, SUM(bytes, count, out): SHA-256.
 #pragma once
 #include "PlugLink.h"
+#include "ScreenLink.h"
 #include "Usb4Disk.h"
 #include "Usb4Link.h"
 #include "Usb4Router.h"
+#include "../../platform/ScreenShare.h"
 #include "../../platform/smmu/AppsStream.h"
 #include "../../third_party/snapdragon-hackintosh/stage1-kc/native-usb4/X1EUsb4NhiRuntime.h"
 #include "../../third_party/snapdragon-hackintosh/stage1-kc/native-usb4/X1EUsb4Root.h"
@@ -55,6 +57,10 @@ template<class Board> struct Bus {
     uint32_t phyRd(uint32_t at) { return b.get(Board::UsbPhy, uint32_t(p.phy - phys) + at); }
     void phyWr(uint32_t at, uint32_t v) { b.set(Board::UsbPhy, uint32_t(p.phy - phys) + at, v); }
     void auxWr(unsigned which, uint32_t at, uint32_t v) { if (which) b.set(Board::UsbAux, at, v); else b.set(Board::UsbPhy, uint32_t(p.aux - phys) + at, v); }
+    uint32_t dispRd(uint32_t at) { return b.get(Board::DispCc, at); }
+    void dispWr(uint32_t at, uint32_t v) { b.set(Board::DispCc, at, v); }
+    uint32_t dpRd(uint32_t at) { return b.get(Board::Screens, at); }
+    void dpWr(uint32_t at, uint32_t v) { b.set(Board::Screens, at, v); }
     void udelay(unsigned us) { b.pause(us); }
     void mark(const char *what) { b.mark(what); }
 
@@ -215,6 +221,283 @@ template<class Board> struct Trial {
         leave(i);
         return rc;
     }
+    // The display in a port says what it is (Screen.h). USB 2 goes on beside it; with something on USB 3's fast side it is refused, for the PHY's mode changes.
+    unsigned pictureLanes(unsigned i) const { const unsigned pins = plugged_.plug[i].flags & 63; return pins == 4 || pins == 6 ? 2 : 4; }     // D and F leave two to USB 3
+    // Nothing is in the way, and the port is ours from now on.
+    bool screenFree(unsigned i)
+    {
+        const Port &p = port[i];
+        const uint32_t aux = b.get(Board::Gcc, p.usb3Aux);
+        const char *why = !plugged_.shows(i) ? "no display in it" : !powered(p.phyGdscr) || !powered(p.usb30Gdscr) || !(aux & 1) || aux >> 31 ? "the PHY has no power" :
+                          b.get(Board::Gcc, p.dpPhyBcr) & 1 ? "the PHY is in its reset" : nullptr;
+        const int there = why ? 0 : plugged(i, false);
+        if (there < 0) why = "USB 3 cannot be asked";
+        if (there & 2) why = "something is on USB 3's fast side";
+        if (!why && !take(i)) why = "the port is in use";
+        if (why) { b.say("screen port=%u refused: %s\n", i, why); return false; }
+        return true;
+    }
+    bool screenAsked(unsigned i)
+    {
+        auto &s = screen_[i];
+        s.edidBytes = 0;
+        const int rc = s.open();
+        const bool good = rc == s.Fine && s.read();
+        b.say("screen port=%u rc=%d version=%08x pins=%u lanes=%u interrupt=%08x phy was mode=%02x override=%02x display=%02x\n", i, rc, s.version, plugged_.plug[i].flags & 63,
+              pictureLanes(i), s.interrupt, s.mode, s.over, s.toggle);
+        return good;
+    }
+    bool screen(unsigned i)
+    {
+        if (!screenFree(i)) return false;
+        const bool good = screenAsked(i);
+        screen_[i].close();
+        leave(i);
+        tell(i, screen_[i], pictureLanes(i));
+        return good;
+    }
+    // A test picture for SECONDS, or until the display is gone (ScreenLink.h). USB 3 has its part of the PHY back afterwards.
+    Screen<Bus<Board>> &s_(unsigned i) { return screen_[i]; }
+    static void asked_(ScreenLink<Bus<Board>> &l, const char *after)
+    {
+        uint8_t v = 0, w = 1;
+        uint32_t in = 0, out = 0;
+        const int r = x1e_typec_dp::dpAuxTransfer(l.s.io, x1e_typec_dp::kAuxNativeRd, 0, &v, 1, false, &in);
+        const int o = x1e_typec_dp::dpAuxTransfer(l.s.io, x1e_typec_dp::kAuxNativeWr, 0x600, &w, 1, false, &out);
+        l.b.b.say("screen asked after %s: read rc=%d %02x %08x, write rc=%d %08x, channel=%x phy=%02x.%02x.%02x lost=%02x\n", after, r, v, in, o, out, l.s.io.rd32(l.s.io.ctx, 0x230),
+                  l.b.phyRd(0x2418) & 255, l.b.phyRd(0x2428) & 255, l.b.phyRd(0x2514) & 255, l.s.io.rd32(l.s.io.ctx, 0x2bc) & 255);
+    }
+    // For finding out by hand why a display does not get its picture: the link stands without having been agreed on, and root says what is done with it,
+    // word by word (SurfaceUSB4.cpp, "screen ..."). KIND: a the display's own registers by the side channel, c the controller's, p the PHY's, d the clocks';
+    // t agrees on the link, s shows the test picture, l another rate (Mbit/s, lanes), e ends.
+    struct Word { enum : unsigned { None, Asked, Done }; uint32_t state = None; char kind = 0; bool writes = false; uint32_t at = 0, n = 0, v[16]{}; } word;
+    bool holds = false;
+    void byHand(unsigned i)
+    {
+        auto &s = screen_[i];
+        auto &l = link_dp[i];
+        holds = true;
+        for (unsigned idle = 0; idle < 6000 && plugged_.shows(i); ++idle) {
+            b.pause(50000);
+            if (__atomic_load_n(&word.state, __ATOMIC_ACQUIRE) != Word::Asked) continue;
+            idle = 0;
+            auto &w = word;
+            uint8_t d[16]{};
+            uint32_t in = 0;
+            int rc = 0;
+            const uint32_t n = w.n < 16 ? w.n : 16;
+            if (w.kind == 'e') { __atomic_store_n(&w.state, uint32_t(Word::Done), __ATOMIC_RELEASE); break; }
+            if (w.kind == 'a') {
+                for (unsigned k = 0; k < n; ++k) d[k] = uint8_t(w.v[k]);
+                rc = x1e_typec_dp::dpAuxTransfer(s.io, w.writes ? x1e_typec_dp::kAuxNativeWr : x1e_typec_dp::kAuxNativeRd, w.at, d, n, false, &in);
+                b.say("hand a %x %c rc=%d %08x: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", w.at, w.writes ? 'w' : 'r', rc, in, d[0], d[1], d[2], d[3], d[4],
+                      d[5], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]);
+            } else if (w.kind == 'c' || w.kind == 'p' || w.kind == 'd') {
+                for (unsigned k = 0; k < n; ++k) {
+                    const uint32_t at = w.at + 4 * k;
+                    if (w.writes) { if (w.kind == 'c') l.wr(at, w.v[k]); else if (w.kind == 'p') bus[i].phyWr(at, w.v[k]); else bus[i].dispWr(at, w.v[k]); }
+                    else b.say("hand %c %x: %08x\n", w.kind, at, w.kind == 'c' ? l.rd(at) : w.kind == 'p' ? bus[i].phyRd(at) : bus[i].dispRd(at));
+                }
+            } else if (w.kind == 't') {
+                l.trained = x1e_typec_dp::dpLinkTrain(s.io, l.swing, l.rate, uint8_t(l.lanes), s.caps, uint8_t(w.at ? l.repeaters.count : 0));
+                const auto &t = l.trained;
+                l.linked = true;
+                b.say("hand t rc=%d stage=%d cr=%u eq=%u pattern=%u v=%u p=%u lanes=%02x.%02x.%02x.%02x.%02x.%02x ready=%x repeaters=%u segment=%u aux=%d/%08x\n", t.rc, t.stage, t.crLoops, t.eqLoops, t.tps, t.v,
+                      t.p, t.status[0], t.status[1], t.status[2], t.status[3], t.status[4], t.status[5], t.readyFail, t.repeaters, t.segment, t.auxRc, t.auxIntr);
+            } else if (w.kind == 's') {
+                rc = l.show(l.mode);
+                b.say("hand s rc=%d %ux%u video=%08x lanes=%08x\n", rc, l.mode.hdisplay, l.mode.vdisplay, l.video, l.lane());
+            } else if (w.kind == 'l') {
+                l.unlink();
+                l.lanes = w.v[0] == 4 || w.v[0] == 1 ? w.v[0] : 2;
+                rc = x1e_typec_dp::dpRateFor(uint16_t(w.at), l.rate) ? l.light(plugged_.plug[i].turned) : -1;
+                const int fed = rc ? rc : l.feed();
+                b.say("hand l rc=%d fed=%d phy=%02x.%02x.%02x repeaters=%u\n", rc, fed, l.ready, l.common, l.state, l.repeaters.count);
+            }
+            __atomic_store_n(&w.state, uint32_t(Word::Done), __ATOMIC_RELEASE);
+        }
+        holds = false;
+    }
+    bool picture(unsigned i, unsigned seconds, unsigned ways = 0, bool asks = false)
+    {
+        if (!screenFree(i)) return false;
+        link_dp[i].ways = ways;
+        link_dp[i].asks = asks ? asked_ : nullptr;
+        auto &phy = router[i].phy;
+        auto &l = link_dp[i];
+        bool good = false;
+        if (!phy.keep()) b.say("screen port=%u refused: the PHY is not USB 3's\n", i);
+        else {
+            int rc = 0;
+            if (screenAsked(i) && testMode(i, l.mode)) {
+                l.tries = 0;
+                if (ways & 0x80) { l.repeaters = x1e_typec_dp::dpLttprInit(s_(i).io); byHand(i); }
+                rc = ways & 0x80 ? -1 : l.up(plugged_.plug[i].turned, pictureLanes(i), 5400);
+                const auto &t = l.trained;
+                b.say("screen port=%u link rc=%d %u Mbit/s x%u tries=%u stage=%d cr=%u eq=%u pattern=%u v=%u p=%u lanes=%02x.%02x.%02x repeaters=%u segment=%u aux=%d/%x strange=%u\n", i, rc,
+                      l.rate.mbps, l.lanes, l.tries, t.stage, t.crLoops, t.eqLoops, t.tps, t.v, t.p, t.status[0], t.status[1], t.status[2], t.repeaters, t.segment, t.auxRc, t.auxIntr, l.strange);
+                b.say("screen port=%u phy ready=%02x common=%02x state=%02x clocks %08x %08x %08x half=%08x\n", i, l.ready, l.common, l.state, bus[i].dispRd(l.c.link), bus[i].dispRd(l.c.half),
+                      bus[i].dispRd(l.c.pixel), bus[i].dispRd(l.c.linkRoot + 0x18));
+                if (!rc) {
+                    rc = l.show(l.mode);
+                    b.say("screen port=%u picture rc=%d %ux%u %u mHz video=%08x m=%u n=%u lanes=%08x\n", i, rc, l.mode.hdisplay, l.mode.vdisplay, x1e_typec_dp::modeMilliHz(l.mode), l.video, l.m,
+                          l.n, l.lane());
+                    good = !rc;
+                    if (good) { b.mark("picture stays"); for (unsigned k = 0; k < seconds * 10 && plugged_.shows(i); ++k) b.pause(100000); }
+                    b.say("screen port=%u at the end lanes=%08x\n", i, l.lane());
+                }
+                l.down();
+            }
+            screen_[i].close();
+            b.mark("usb again");
+            rc = phy.renew();
+            b.say("screen port=%u usb again rc=%d lost=%u state=%02x\n", i, rc, phy.lost, phy.status & 255);
+            b.mark("done");
+        }
+        link_dp[i].ways = 0;
+        link_dp[i].asks = nullptr;
+        leave(i);
+        return good;
+    }
+    // The desktop on the display in port I, until it is gone (0) or its link is not good any more (1). Below 0: it never came to that. SHARE: the driver that
+    // has the pictures. STAYS: whether to go on. All that is changed for it is changed back.
+    template<class Stays> int desktop(unsigned i, surface6::ScreenShare &share, Stays stays)
+    {
+        if (!share.there()) return share.NoOne;
+        if (!screenFree(i)) return share.Busy;
+        auto &phy = router[i].phy;
+        auto &l = link_dp[i];
+        int rc = -50;
+        if (phy.keep()) {
+            if (screenAsked(i)) {
+                l.tries = 0;
+                rc = l.up(plugged_.plug[i].turned, pictureLanes(i), 5400);
+                const auto &t = l.trained;
+                b.say("screen port=%u link rc=%d %u Mbit/s x%u tries=%u stage=%d cr=%u eq=%u pattern=%u v=%u p=%u lanes=%02x.%02x.%02x repeaters=%u segment=%u phy=%02x.%02x.%02x\n", i, rc,
+                      l.rate.mbps, l.lanes, l.tries, t.stage, t.crLoops, t.eqLoops, t.tps, t.v, t.p, t.status[0], t.status[1], t.status[2], t.repeaters, t.segment, l.ready, l.common, l.state);
+                if (!rc) rc = offers(i) ? pictures(i, share, stays) : -51;
+                l.down();
+            }
+            screen_[i].close();
+            b.mark("usb again");
+            const int back = phy.renew();
+            b.say("screen port=%u usb again rc=%d lost=%u state=%02x\n", i, back, phy.lost, phy.status & 255);
+            b.mark("done");
+        }
+        leave(i);
+        return rc;
+    }
+    surface6::ScreenOffer offer{};
+    static surface6::ScreenMode plain(const x1e_typec_dp::VideoMode &m)
+    {
+        return {m.pclkKhz, m.hdisplay, m.hsyncStart, m.hsyncEnd, m.htotal, m.vdisplay, m.vsyncStart, m.vsyncEnd, m.vtotal, m.hNeg, m.vNeg};
+    }
+    static x1e_typec_dp::VideoMode theirs(const surface6::ScreenMode &m)
+    {
+        x1e_typec_dp::VideoMode v{};
+        v.pclkKhz = m.kHz; v.hdisplay = m.width; v.hsyncStart = m.hStart; v.hsyncEnd = m.hEnd; v.htotal = m.hTotal;
+        v.vdisplay = m.height; v.vsyncStart = m.vStart; v.vsyncEnd = m.vEnd; v.vtotal = m.vTotal; v.hNeg = m.hLow; v.vNeg = m.vLow;
+        return v;
+    }
+    // What the display and this link can do, for the system: its own size first, then larger before smaller and faster before slower.
+    bool offers(unsigned i)
+    {
+        using namespace x1e_typec_dp;
+        const auto &s = screen_[i];
+        const auto &l = link_dp[i];
+        offer = {};
+        VideoMode best{};
+        if (!bestExternalMode(s.edid, s.edidBytes, l.rate.mbps, l.lanes, 120, best)) return false;
+        offer.mode[offer.count++] = plain(best);
+        while (offer.count < offer.most) {
+            surface6::ScreenMode next{};
+            uint64_t most = 0;
+            forEachEdidMode(s.edid, s.edidBytes, [&](const VideoMode &m) {
+                const auto p = plain(m);
+                const unsigned hz = p.hz();
+                if (!externalModeFits(m, l.rate.mbps, l.lanes) || hz < 24 || hz > 120 || m.vdisplay < 720) return;
+                for (unsigned k = 0; k < offer.count; ++k) if (offer.mode[k].width == p.width && offer.mode[k].height == p.height && offer.mode[k].hz() == hz) return;
+                const uint64_t score = uint64_t(p.width) * p.height << 16 | hz;
+                if (score > most) { most = score; next = p; }
+            });
+            if (!most) break;
+            offer.mode[offer.count++] = next;
+        }
+        ExternalIdentity id{};
+        if (!externalIdentity(s.edid, s.edidBytes, id)) return false;
+        memcpy(offer.maker, id.mfg, sizeof(offer.maker));
+        memcpy(offer.name, id.name, sizeof(offer.name));
+        offer.product = id.product; offer.year = id.year; offer.week = uint8_t(id.week); offer.serial = id.serial;
+        offer.widthMm = id.widthMm; offer.heightMm = id.heightMm;
+        for (unsigned k = 0; k < 2; ++k) { offer.red[k] = id.red[k]; offer.green[k] = id.green[k]; offer.blue[k] = id.blue[k]; offer.white[k] = id.white[k]; }
+        offer.intf = i ? 4 : 0;
+        for (unsigned k = 0; k < offer.count; ++k)
+            b.say("screen port=%u offers %u: %ux%u %u mHz\n", i, k, offer.mode[k].width, offer.mode[k].height, offer.mode[k].milliHz());
+        return true;
+    }
+    template<class Stays> int pictures(unsigned i, surface6::ScreenShare &share, Stays stays)
+    {
+        auto &l = link_dp[i];
+        unsigned at = 0;
+        (void)share.asked();
+        for (bool first = true;; first = false) {
+            int rc = l.stream(theirs(offer.mode[at]));
+            if (!rc) { b.mark("engine"); rc = share.begin(share.who, &offer, at); }
+            const bool runs = !rc;
+            for (unsigned k = 0; runs && k < 50 && !l.sends(); ++k) b.pause(2000);
+            const uint32_t lanes = l.lane();
+            b.say("screen port=%u picture rc=%d mode=%u %ux%u %u mHz video=%08x m=%u n=%u lanes=%08x\n", i, rc, at, l.mode.hdisplay, l.mode.vdisplay, x1e_typec_dp::modeMilliHz(l.mode), l.video,
+                  l.m, l.n, lanes);
+            if (runs && !(l.video & 1)) rc = l.NoVideo;
+            if (!rc) { b.mark("system"); rc = share.online(share.who, &offer, at); }
+            if (rc) { if (runs || !first) share.end(share.who, !first); return rc; }      // the system knows of it once the first mode ran
+            b.mark("in use");
+            unsigned wanted = 0;
+            const int end = watch(i, share, stays, wanted);
+            b.mark("engine off");
+            share.end(share.who, end != 2);
+            if (end != 2) return end;
+            at = wanted;
+            l.hush();
+        }
+    }
+    // 0: the display is gone. 1: its lanes are not what they were, twice in a row. 2: the system wants another mode.
+    template<class Stays> int watch(unsigned i, surface6::ScreenShare &share, Stays stays, unsigned &wanted)
+    {
+        const uint64_t from = b.now();
+        uint64_t looked = from;
+        for (unsigned bad = 0, told = 0;;) {
+            b.pause(100000);
+            if (!plugged_.shows(i) || !stays(b.now() - from)) return 0;
+            if (const unsigned w = share.asked(); w && w <= offer.count) { wanted = w - 1; return 2; }
+            if (b.now() - looked < 2000000) continue;
+            looked = b.now();
+            if (const uint64_t s = (looked - from) / 1000000; s / 2 == 5 || s / 60 > told) {
+                told = unsigned(s / 60);
+                b.say("screen port=%u after %llu s pictures=%u copy us=%u most=%u waited=%u late=%u\n", i, (unsigned long long)s, share.pictures, share.copied, share.most, share.waited, share.late);
+            }
+            const uint32_t v = link_dp[i].lane();
+            const uint32_t need = link_dp[i].lanes > 2 ? 0x017777 : link_dp[i].lanes > 1 ? 0x010077 : 0x010007;
+            bad = (v & need) == need ? 0 : bad + 1;
+            if (bad == 2) { b.say("screen port=%u lanes=%08x: once more\n", i, v); return 1; }
+        }
+    }
+    // 1920x1080 at 60 Hz, which about every display has, or the largest that the controller can draw by itself.
+    bool testMode(unsigned i, x1e_typec_dp::VideoMode &to) const
+    {
+        const auto &s = screen_[i];
+        to = {};
+        uint64_t best = 0;
+        x1e_typec_dp::forEachEdidMode(s.edid, s.edidBytes, [&](const x1e_typec_dp::VideoMode &m) {
+            if (m.pclkKhz > 300000 || !x1e_typec_dp::externalModeFits(m, s.rate(), s.lanes(pictureLanes(i)))) return;
+            const uint32_t hz = x1e_typec_dp::modeMilliHz(m);
+            const uint64_t score = m.hdisplay == 1920 && m.vdisplay == 1080 && hz > 59900 && hz < 60100 ? UINT64_MAX : uint64_t(m.pclkKhz);
+            if (score > best) { best = score; to = m; }
+        });
+        return best;
+    }
+    Screen<Bus<Board>> screen_[ports] = {{bus[0], 0}, {bus[1], 1}};
+    ScreenLink<Bus<Board>> link_dp[ports] = {{screen_[0], 0}, {screen_[1], 1}};
     // After every poll(): the PHYs go with the plugs. A plug is known here before the system has begun to ask the device in it.
     void follow()
     {
@@ -265,6 +548,27 @@ template<class Board> struct Trial {
     }
 
 private:
+    void tell(unsigned i, const Screen<Bus<Board>> &s, unsigned most)
+    {
+        if (s.capsRc) { b.say("screen port=%u says nothing: %d\n", i, s.capsRc); return; }
+        const auto words = [](const uint8_t *d) { return x1e_usb4::readBE(d); };
+        b.say("screen port=%u revision=%02x rate=%u lanes=%u caps %08x %08x %08x %08x state=%d %08x %08x\n", i, s.caps[0], s.rate(), s.caps[2] & 31, words(s.caps), words(s.caps + 4),
+              words(s.caps + 8), words(s.caps + 12), s.stateRc, words(s.state), words(s.state + 4));
+        b.say("screen port=%u adapter=%d %08x %08x %08x repeaters=%d %08x %08x power=%u extended=%d %08x compression=%d %02x correction=%d %02x\n", i, s.branchRc, words(s.branch),
+              words(s.branch + 4), words(s.branch + 8), s.repeatersRc, words(s.repeaters), words(s.repeaters + 4), s.power, s.more.extendedRc, words(s.more.extended), s.more.dscRc, s.more.dsc[0],
+              s.more.fecRc, s.more.fec);
+        x1e_typec_dp::EdidSummary e{};
+        if (!s.edidBytes || !x1e_typec_dp::parseEdidBlock0(s.edid, e)) { b.say("screen port=%u no description: %d\n", i, s.edidRc); return; }
+        b.say("screen port=%u maker=%s product=%04x name=\"%s\" year=%u bytes=%u more=%u\n", i, e.mfg, e.product, e.monitorName, 1990u + s.edid[17], s.edidBytes, s.edid[126]);
+        unsigned n = 0;
+        x1e_typec_dp::forEachEdidMode(s.edid, s.edidBytes, [&](const x1e_typec_dp::VideoMode &m) {
+            if (n++ < 40) b.say("screen port=%u mode %ux%u %u mHz %u kHz total %ux%u%s\n", i, m.hdisplay, m.vdisplay, x1e_typec_dp::modeMilliHz(m), m.pclkKhz, m.htotal, m.vtotal,
+                                x1e_typec_dp::externalModeFits(m, s.rate(), s.lanes(most)) ? "" : ", too much for the cable");
+        });
+        x1e_typec_dp::VideoMode best{};
+        if (x1e_typec_dp::bestExternalMode(s.edid, s.edidBytes, s.rate(), s.lanes(most), 120, best))
+            b.say("screen port=%u would show %ux%u %u mHz\n", i, best.hdisplay, best.vdisplay, x1e_typec_dp::modeMilliHz(best));
+    }
     void look(unsigned i)
     {
         const Port &p = port[i];

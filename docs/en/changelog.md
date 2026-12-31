@@ -8,6 +8,41 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.6 (2027-01-01)
+
+The first work on external displays, from 27.3-0.10.1 to this version. **There is no picture yet.** It is about ordinary USB-C docks and adapters, which pass DisplayPort through; Thunderbolt and USB4 docks are not part of it.
+
+- **The display's model and modes can be read** (27.3-0.10.1): `sudo sysctl debug.surface_usb4=screen`, and `sysctl -n debug.surface_usb4` shows the answer. This uses only the narrow channel beside the picture's lanes, and everything is put back afterwards. The display's serial number goes to the system and is never written to the log.
+- **The system sees a second display** (27.3-0.10.3). The display driver registers one more screen, which stays empty while nothing is plugged in. The loader sets 128 MB aside for its pictures below 4 GB, where macOS has no memory of its own. `surface-screens=0` leaves all this out.
+- **The code for the picture's link is written**: the PHY, the clocks, the training, a second way through the display engine, and plugging, unplugging and changing the mode. Each step is noted on the disk first; if a start stopped at one, the next start skips it.
+- **Corrected: talking to the display worked only now and then** (found in 27.3-0.10.4, corrected here). A setting that Linux uses for older chips is wrong for the X2.
+- **Corrected: 27.3-0.10.2 crashed while starting.** The system sends a pointer to a screen with nothing plugged in, too, and the lock for it did not exist yet. The machine went back to the version before by itself.
+- 27.3-0.10.4 and 0.10.5 were only for finding faults: the link can be made by hand, step by step, without a restart for every try.
+
+**Results**
+
+- [measured] It reads a 27-inch 4K display and the HDMI dock before it. That dock has only two lanes of 5.4 Gb/s for the picture: at most 4K at 30 Hz, or 1080p at 120 Hz.
+- [measured] The picture's clock locks, but the display receives nothing on the lanes, at any speed. The cause is not known yet.
+- [measured] With no display connected, the built-in screen, animation, video, sound and the NPU work as before.
+- [host] All 65 test groups pass. On a model of the chip, 34 displays were connected and removed, 22 of them with a fault on purpose; USB 3 was put back every time.
+- Tried in the upper USB-C port, not in the lower one.
+
+## 27.3-0.10.0 (2027-01-01)
+
+- **Corrected: location services could not be switched on.** With location on, `locationd` crashed within a second, again and again, so the switch in System Settings seemed to do nothing. The cause is in our kernel and has nothing to do with location: the dispatch library of macOS 27 is newer than the kernel source that Apple has published. It first tells the kernel who holds a queue, with a flag that the published source does not know. Our kernel took that for "wake this thread", so a thread that was still waiting went on before its turn, its place in the queue was no longer valid, and the program crashed or stood still.
+- The kernel now accepts such a message and wakes nobody, as Apple's does. The patch is `0022-a-queue-s-holder-is-named-not-woken`.
+- This was not only about location. Any program could run into it with three threads that wait for two small queues on a common one.
+- New tool: `diagnostics/workloop.m`. It puts the same questions to the kernel from a program. Run on a Mac and on the Surface, it shows whether both kernels answer alike.
+
+**Results**
+
+- [measured] The same stress test always crashed 27.3-0.9.56 within seconds. Now it makes 1.96 million waits in 5 seconds without an error.
+- [measured] `locationd` runs from the start without a crash. It gets a position from Wi-Fi, and the system confirmed its time zone with it.
+- [host] Four kinds of request now have the same answers on a Mac (27.2.1) and on the Surface. One case that the library does not use still differs: for such a message alone, for a thread that does not wait, Apple's kernel gives an error and ours does not.
+- [host] All 64 test groups pass. [emulator] A whole macOS starts on the new kernel up to the login window.
+- Guoguang's upstream project has the same crash of `locationd`, and this patch should work there too (inferred, not tried on that machine).
+- Nobody has looked yet in an app such as Maps whether the position is accurate.
+
 ## 27.3-0.9.56 (2027-01-01)
 
 - **No more useless overflow checks in the kernel.** 27.3-0.8.1 had switched off only one half: what answers the checks was gone, but the compiler still put them in, in 436 of 985 files. Now there are none, as in a Mac's kernel. The kernel also builds from an empty folder again; until now it did only because of an old file.

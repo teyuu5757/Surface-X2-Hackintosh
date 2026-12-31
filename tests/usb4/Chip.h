@@ -2,6 +2,7 @@
 // The model of the chip around one USB4 router, for router.cpp and trial.cpp. It is as strict as the real one is known to be: what hangs or
 // restarts the machine there ends the test here. It is ours, and proves the order, not the hardware's answers.
 #pragma once
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -160,6 +161,8 @@ struct Chip {
         must(at % 4 == 0 && at < phyBytes);
         uint32_t v = phy[at];
         if (at == 0x3814) v = fault == "phy" ? 0x41 : 0x01;
+        if (at == 0x2514) v = phy[0x2118] == 0x20 && (phy[0x2410] == 0x19 || phy[0x2410] == 9) && fault != "display" ? 3 : 0;     // the display's PLL and its lanes
+        if (at == 0x233c || at == 0x2314) v = phy[0x2118] == 0x20 ? 3 : 0;
         if (at == 0x381c) v = recalibrate ? 6 : 0;
         if (at == 0x4728 || at == 0x5728) v = fault == "calibration" ? 0x11 : pcsResets > 2 ? 0x20 : 0x10;
         return quadruple && at >= 0x1000 ? (v & 255) * 0x01010101u : v;
@@ -174,7 +177,9 @@ struct Chip {
         if (at == 0x3844 && v == 3) must(phy[0x41a4] == receiver && phy[0x51a4] == receiver && phy[0x5898] == 0x77 && phy[0x3800] == 0);
         if (at == 0x3800 && v == 1) { ++pcsResets; taken4 = true; }
         phy[at] = v;
+        if (at >= 0x2000 && at < 0x2800 && shown) shown();
     }
+    std::function<void()> shown;                            // a test looks whether a clock has lost its source
     void auxWr(unsigned which, uint32_t at, uint32_t v)
     {
         alive();

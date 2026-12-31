@@ -136,7 +136,7 @@ class AdrenoTests(unittest.TestCase):
         display = (ROOT / "drivers/display/SurfaceDisplay.cpp").read_text()
         for word in ("getResourceService", "copyProperty", "Backlight", "PanelDriver", "oled", "Journal", "snprintf(key"):
             self.assertNotIn(word, display)
-        self.assertEqual(display.count("IOLog("), 5)
+        self.assertEqual(display.count("IOLog("), 7)            # two of them when the external display is registered, once in a start
         for name in ("refresh(OSObject *owner", "turn(OSObject *owner", "blit(IOMFBSwapIORequest *request)", "swap_begin_gated()"):
             body = display.split("SurfaceDisplay::" + name)[1].split("\n}")[0]
             self.assertLessEqual(body.count("IOLog("), 1 if name.startswith("blit") else 0, name)

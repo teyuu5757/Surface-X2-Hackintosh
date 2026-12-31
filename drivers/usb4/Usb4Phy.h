@@ -232,6 +232,15 @@ template<class Bus> struct Phy {
         return -3;
     }
     unsigned lost = 0;                                  // registers that turn() had to write again
+    // After somebody has written over what USB 3 shares with a display (ScreenLink.h): as keep() found it, on the side that it has. As turn().
+    int renew()
+    {
+        if (!saved) return -1;
+        lost = 0;
+        const int rc = swing(get(Side) & 3);
+        saved = false;
+        return rc;
+    }
 
     // After another pulse of the resets. How many registers had to be written back, or -1.
     int restore()

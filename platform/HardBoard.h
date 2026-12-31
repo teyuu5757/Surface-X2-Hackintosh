@@ -16,7 +16,7 @@
 namespace surface8 {
 struct HardBoard {
     enum Place : unsigned { Smem, Mutex, Ipcc, Rsc, CmdDb, Adsp, AdspDtb, Smmu, Lpass, Tlmm, Camera, Gcc, I2c5, Cache, CacheAll, Video, VideoCc, VideoRam,
-                            Cdsp, CdspDtb, Router0, Router1, UsbPhy, UsbAux, Tcsr, Usb0, Usb1, Places };
+                            Cdsp, CdspDtb, Router0, Router1, UsbPhy, UsbAux, Tcsr, Usb0, Usb1, DispCc, Screens, Places };
     enum Kind : unsigned { Look, Registers, Ram };              // RAM: reserved for another processor, written past the caches
     struct Window { uint64_t at; uint32_t bytes; Kind kind; };
     static constexpr Window windows[Places] = {
@@ -47,6 +47,8 @@ struct HardBoard {
         {0x01fd5000, 0xc000, Registers},        // a reference clock and the route,
         {0x0a600000, 0x10000, Look},            // and the USB 3 controllers, to see whether something is plugged in
         {0x0a800000, 0x10000, Look},
+        {0x0af00000, 0x20000, Registers},       // the display's clocks, and the DisplayPort controllers of both USB-C ports (drivers/usb4/Screen.h)
+        {0x0af54000, 0x10000, Registers},
     };
     struct Memory { volatile uint8_t *data = nullptr; uint64_t at = 0; uint32_t bytes = 0; };
     struct Answer { int64_t x0; uint64_t x1, x2, x3; bool fine() const { return !x0 && !x1; } };

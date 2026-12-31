@@ -152,7 +152,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if desktop and port == 2:
         add("drivers/storage", DISK_FILES)
         add("drivers/wifi", "WifiSmmu.h")
-        add("platform", "Shared.h RailVotes.h Platform.h Evidence.h DataNote.h DataVolume.h Version.h version.py SurfaceOff.cpp Watch.h EndNow.h")
+        add("platform", "Shared.h ScreenShare.h RailVotes.h Platform.h Evidence.h DataNote.h DataVolume.h Version.h version.py SurfaceOff.cpp Watch.h EndNow.h")
         add("platform/handoff", "WifiRam.h PowerOff.h")
         add("tests/storage", "VirtBoard.h")
     if port == 3:
@@ -178,7 +178,8 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
             "patches/0006-x1evpu33decoder-a-damaged-part-has-an-answer.patch")
         add("drivers/npu", "SurfaceNpu.cpp NpuStart.h NpuLink.h NpuCalls.h NpuSession.h NpuListener.h NpuBoard.h NpuDoor.h Wishes.c AneQueue.h AneBoard.h AneDoor.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-cdsp", "X1ECdspCore.c X1ECdspCore.h X1ECdspAbi.h")
-        add("drivers/usb4", "SurfaceUSB4.cpp Cable.h CableDisk.h Usb4Trial.h Usb4Link.h Usb4Disk.h Usb4Pcie.h TunnelBoard.h Usb4Router.h Usb4Phy.h Usb4Ports.h PlugLink.h")
+        add("drivers/usb4", "SurfaceUSB4.cpp Cable.h CableDisk.h Usb4Trial.h Usb4Link.h Usb4Disk.h Usb4Pcie.h TunnelBoard.h Usb4Router.h Usb4Phy.h Usb4Ports.h PlugLink.h Screen.h ScreenLink.h")
+        add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "X1ETypecDp.h X1EPanPort.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-usb4", "X1EUsb4Drom.h X1EUsb4Identity.h X1EUsb4Tlmm.h X1EUsb4Nhi.h X1EUsb4NhiRuntime.h X1EUsb4Root.h X1EUsb4Ctl.h "
             "X1EUsb4Downstream.h X1EUsb4XDomain.h X1EUsb4Ip.h X1EUsb4NhiDataRing.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-video", "X1EVpu33Hfi.c X1EVpu33Hfi.h X1EVpu33Decoder.h X1EVpu33DecFixture.h X1EVideoParavirt.h X1EVideoParavirtAbi.h")
@@ -217,7 +218,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
                                    ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuScale.h "
                                     "GpuLadder.h RingTrial.h LineTrial.h GpuRegisters.h ScanStore.h SurfaceGPU.cpp SurfaceGPU.h Broker.h FrameClient.h firmware.py"),
                                    ("drivers/gpu/turnip", "SurfaceTurnip.cpp SurfaceTurnip.h RingChecks.h X285Lists.h kernel_objects.py"),
-                                   ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h PanelStill.h RateDriver.h")):
+                                   ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h PanelStill.h RateDriver.h ScreenHead.h ScreenPipe.h")):
                 for name in listed.split():
                     result[folder + "/" + name] = kc.digest(ROOT / folder / name)
             result["turnip-trees"] = kc.digest(turnip_stamp())

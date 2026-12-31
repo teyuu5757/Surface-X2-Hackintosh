@@ -31,7 +31,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.9.56`, confirmed on the Surface |
+| **Current version** | `27.3-0.10.6`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -89,6 +89,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Touch | 🟢 | Works. Several fingers, up to 122 reports a second. One finger that slides up or down along the right edge sets the brightness, and a swipe up from the lower edge brings a hidden Dock. Gestures with two fingers and the pen are not tested |
 | Automatic rotation | 🟢 | Works. The picture turns in all four directions, and the touches and the volume buttons with it. Upside down the left and right speakers change places, which has not been listened to |
 | Motion sensors | 🟢 | Works. Accelerometer, gyroscope, compass, gravity and orientation, for programs that can read HID sensors |
+| Location | 🟢 | Works. The position comes from Wi-Fi, and the time zone follows it. Nobody has looked in Maps yet whether it is accurate. There is no GPS |
 | Speakers | 🟢 | Works. Left and right are correct. The loudness has not been compared with Windows |
 | Microphones | 🟢 | Works. Recordings are raised by 16 dB; that level is not tested by itself |
 | Cameras | 🟢 | Works. The front camera works in Photo Booth, and its light is on while it is in use. The rear camera has taken test pictures but has not been tried in an app |
@@ -111,7 +112,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Feature | State | Details |
 | --- | :---: | --- |
 | Keyboard cover and its trackpad | 🔴 | Does not work. The driver is written (27.3-0.9.0), but has not been tried on the Surface |
-| External displays | 🔴 | Does not work. The display driver only handles the built-in display so far |
+| External displays | 🔴 | Does not work. With an ordinary USB-C dock, the display's model and modes can be read and the system sees a second screen, but there is no picture yet |
 | Thunderbolt and USB4 docks | 🔴 | Does not work. Only devices with a disk in them are supported so far, see [Known problems](#known-problems) |
 
 Sound, the cameras, automatic brightness, video in hardware and the NPU are installed only in the macOS on the internal SSD so far, not on the external one.

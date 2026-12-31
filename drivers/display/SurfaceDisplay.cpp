@@ -7,6 +7,7 @@
 #include "SurfaceScanout.h"
 #include "DisplayStats.h"
 #include "../../platform/Shared.h"
+#include <IOKit/IOCommandGate.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOTimerEventSource.h>
@@ -28,6 +29,11 @@
 #include "../gpu/SurfaceGPU.h"
 #include "DisplayBoard.h"
 #include "RateDriver.h"
+#include "ScreenHead.h"
+#include "../../platform/Evidence.h"
+#if M5_PORT == 3
+#define SURFACE_SCREENS 1           // an external display beside the panel (ScreenHead.h)
+#endif
 #endif
 #endif
 
@@ -140,13 +146,28 @@ static OSDictionary *point(uint32_t x, uint32_t y)
 }
 
 
+namespace surface6 {
+// surface-screens=0 in the boot arguments leaves the external display out.
+static bool screens()
+{
+#ifdef SURFACE_SCREENS
+    unsigned v = 1;
+    (void)PE_parse_boot_argn("surface-screens", &v, sizeof(v));
+    return v;
+#else
+    return false;
+#endif
+}
+}
+
 class AppleParavirtGPU : public IOService {
     OSDeclareDefaultStructors(AppleParavirtGPU)
 public:
     bool start(IOService *provider) override
     {
         if (!provider->getProperty("surface-gop") || !IOService::start(provider)) return false;
-        setProperty("DisplayPortCount", 1ULL, 32);
+        // IOMobileFramebuffer.framework waits for as many displays, also for one with nothing in its socket (upstream, X1EExternalDisplay.h).
+        setProperty("DisplayPortCount", surface6::screens() ? 2ULL : 1ULL, 32);
         registerService();
         return true;
     }
@@ -194,6 +215,14 @@ class SurfaceDisplay : public IOMobileFramebufferLegacy {
     unsigned proveStill();
     void rest();
 #endif
+    bool isFar() const
+    {
+#ifdef SURFACE_SCREENS
+        return far;
+#else
+        return false;
+#endif
+    }
     unsigned hz = 60;
     bool pumping = false;
     bool displayOn = false;
@@ -202,6 +231,21 @@ class SurfaceDisplay : public IOMobileFramebufferLegacy {
     void stop(IOService *) override;
     m7::Broker &transfers = m7::broker();     // the GPU's service has it too (SurfaceGPU.h)
     m7::ScanBoard engine{};
+#endif
+#ifdef SURFACE_SCREENS
+    // 27.3-0.10.2. FAR: this one is not the panel but the external display. The panel's makes it, once.
+    m7::ScreenHead *far = nullptr;
+    IOCommandGate *farGate = nullptr;
+    bool farSeen = false;           // the system knows of it
+    void makeFar(IOService *);
+    bool startFar(IOService *);
+    void joinFar();
+    void offerFar();
+    int farCall(unsigned what, const surface6::ScreenOffer *, unsigned mode);
+    static IOReturn farDo(OSObject *, void *, void *, void *, void *);
+    bool publishFar();
+    bool blitFar(IOMFBSwapIORequest *);
+    void tickFar();
 #endif
     DisplayColorRemapMode colorRemap = static_cast<DisplayColorRemapMode>(0);
     static constexpr unsigned kSwapInfoRing = 6;
@@ -237,6 +281,9 @@ public:
     IOReturn get_dot_pitch(unsigned *pitch) override
     {
         if (!pitch) return kIOReturnBadArgument;
+#ifdef SURFACE_SCREENS
+        if (far) { const auto &o = far->offer; *pitch = o.widthMm ? unsigned((far->now().width * 254ull / 10 + o.widthMm / 2) / o.widthMm) : 96; return kIOReturnSuccess; }
+#endif
         *pitch = M5_PORT == 2 ? 96 : 267;
         return kIOReturnSuccess;
     }
@@ -262,10 +309,16 @@ public:
     IOReturn set_matrix(unsigned where, const unsigned long long (*m)[3][3]) override
     {
         static_assert(sizeof(unsigned long long) == sizeof(uint64_t));
+#ifdef SURFACE_SCREENS
+        if (far) return IOMobileFramebufferLegacy::set_matrix(where, m);
+#endif
         return surface6::SurfacePanel::matrix(where, reinterpret_cast<const uint64_t (*)[3][3]>(m));
     }
     IOReturn get_matrix(unsigned where, unsigned long long (*m)[3][3]) const override
     {
+#ifdef SURFACE_SCREENS
+        if (far) return IOMobileFramebufferLegacy::get_matrix(where, m);
+#endif
         return surface6::SurfacePanel::matrix(where, reinterpret_cast<uint64_t (*)[3][3]>(m));
     }
 #endif
@@ -279,6 +332,9 @@ public:
         if (static_cast<uint32_t>(name) != UINT32_MAX)
             return IOMobileFramebufferLegacy::set_parameter(name, values, count);
         if (!values || count != 4) return kIOReturnBadArgument;
+#ifdef SURFACE_SCREENS
+        if (far) { far->move(static_cast<int16_t>(values[1]), static_cast<int16_t>(values[2]), !!values[3]); return kIOReturnSuccess; }
+#endif
 #ifdef SURFACE_M7
         if (scan.layer && scan.layer->advertised) {
             // rc26: nobody looks at a pointer that rests, so its first move wakes the
@@ -316,6 +372,9 @@ OSDefineDefaultStructors(SurfaceDisplay, IOMobileFramebufferLegacy)
 
 bool SurfaceDisplay::publishMode()
 {
+#ifdef SURFACE_SCREENS
+    if (far) return publishFar();
+#endif
     const uint32_t w = video.v_width, h = video.v_height;
     const uint32_t dpi = M5_PORT == 2 ? 96 : 267;
     const uint32_t displaySerial = (w << 16) | h;
@@ -439,6 +498,25 @@ bool SurfaceDisplay::publishMode()
 
 IOReturn SurfaceDisplay::set_digital_out_mode(unsigned color, unsigned timing)
 {
+#ifdef SURFACE_SCREENS
+    if (far) {
+        const unsigned i = timing - kTimingID;
+        if (color != kColorID || timing < kTimingID || i >= far->offer.count) return kIOReturnBadArgument;
+        // Another mode: the link's driver changes it, for the timing is its part. No picture until it is there.
+        if (i != far->mode && farSeen && far->pipe.runs) {
+            far->stay();
+            if (auto *s = __atomic_load_n(&surface6::shared, __ATOMIC_ACQUIRE)) surface6::Shared::store(s->screen.wanted, i + 1);
+        }
+        far->mode = i;
+        const auto &m = far->now();
+        at<uint32_t>(this, kDisplayWidth) = m.width;
+        at<uint32_t>(this, kDisplayHeight) = m.height;
+        setProperty("DisplayWidth", m.width, 32);
+        setProperty("DisplayHeight", m.height, 32);
+        setProperty("DPTimingModeId", timing, 32);
+        return kIOReturnSuccess;
+    }
+#endif
     bool known = timing == (hz == 120 ? kFastTimingID : kTimingID);
 #ifdef SURFACE_M7
     if (rate && rate->both && (timing == kTimingID || timing == kFastTimingID)) {
@@ -471,7 +549,10 @@ IOReturn SurfaceDisplay::get_timing_attributes_gated(IOMFB::RefreshTimingAttribu
 {
     if (!attrs) return 0;
     auto *values = reinterpret_cast<uint64_t *>(attrs);
-    const uint64_t ns = refreshNs(hz);
+    uint64_t ns = refreshNs(hz);
+#ifdef SURFACE_SCREENS
+    if (far && far->now().milliHz()) ns = 1000000000000ull / far->now().milliHz();
+#endif
     uint64_t period;
     nanoseconds_to_absolutetime(ns, &period);
     values[0] = values[2] = (ns << 32) / 1000000000ULL;
@@ -483,6 +564,9 @@ IOReturn SurfaceDisplay::get_timing_attributes_gated(IOMFB::RefreshTimingAttribu
 #ifdef SURFACE_M7
 void SurfaceDisplay::stop(IOService *provider)
 {
+#ifdef SURFACE_SCREENS
+    if (far) { far->end(); IOMobileFramebufferLegacy::stop(provider); return; }
+#endif
     m7::Broker::store(transfers.terminating,1);
     scan.leaveHardware();
     transfers.powered(false,false,true);
@@ -493,6 +577,9 @@ void SurfaceDisplay::stop(IOService *provider)
 
 bool SurfaceDisplay::start(IOService *provider)
 {
+#ifdef SURFACE_SCREENS
+    if (far) return startFar(provider);
+#endif
     if (getPlatform()->getConsoleInfo(&video) != kIOReturnSuccess) return false;
     const uint64_t base = video.v_baseAddr & ~3ULL;
     const uint64_t w = video.v_width, h = video.v_height, stride = video.v_rowBytes;
@@ -535,17 +622,26 @@ bool SurfaceDisplay::start(IOService *provider)
     surface6::milestone("SurfaceAtDisplay");
 #endif
     IOLog("Surface display online %ux%u at %u Hz\n", display_width(), display_height(), hz);
+#ifdef SURFACE_SCREENS
+    if (surface6::screens()) makeFar(provider);
+#endif
     return true;
 }
 
 #ifdef M6_TABLET
 IOReturn SurfaceDisplay::set_brightness_gated(int value)
 {
+#ifdef SURFACE_SCREENS
+    if (far) return IOMobileFramebufferLegacy::set_brightness_gated(value);
+#endif
     return surface6::SurfacePanel::nits(value);
 }
 
 IOReturn SurfaceDisplay::swap_submit(IOMFBSwapRec *rec, IOUserClient *client, unsigned *out)
 {
+#ifdef SURFACE_SCREENS
+    if (far) return IOMobileFramebufferLegacy::swap_submit(rec, client, out);
+#endif
     const uint64_t nits = surface6::SurfacePanel::brightness(rec);
     const IOReturn result = IOMobileFramebufferLegacy::swap_submit(rec, client, out);
     if (result == kIOReturnSuccess) surface6::SurfacePanel::set(nits);
@@ -555,6 +651,15 @@ IOReturn SurfaceDisplay::swap_submit(IOMFBSwapRec *rec, IOUserClient *client, un
 
 void SurfaceDisplay::free()
 {
+#ifdef SURFACE_SCREENS
+    if (far) {
+        far->close();
+        IODelete(far, m7::ScreenHead, 1);
+        OSSafeReleaseNULL(farGate);
+        IOMobileFramebufferLegacy::free();
+        return;
+    }
+#endif
 #ifdef M6_TABLET
     surface6::SurfacePanel::close(this);
 #endif
@@ -579,6 +684,9 @@ bool SurfaceDisplay::start_hardware()
 {
 #ifdef M6_TABLET
     // Publish the identity before WindowServer enumerates the framebuffer.
+#ifdef SURFACE_SCREENS
+    if (far) panelChecked = true;
+#endif
     if (!panelChecked) {
         panelChecked = true;
         panelVerified = surface6::SurfacePanel::probe();
@@ -596,7 +704,7 @@ bool SurfaceDisplay::start_hardware()
 #ifdef SURFACE_M7
     // Without it a frame of the native route waits for the next refresh.
     // Made once and kept until free(): set_parameter() sets it from other threads.
-    if (!flipTimer) __atomic_store_n(&flipTimer, IOTimerEventSource::timerEventSource(this, turn), __ATOMIC_RELEASE);
+    if (!flipTimer && !isFar()) __atomic_store_n(&flipTimer, IOTimerEventSource::timerEventSource(this, turn), __ATOMIC_RELEASE);
     if (flipTimer && getWorkLoop()->addEventSource(flipTimer) != kIOReturnSuccess)
         IOLog("Surface display: flips wait for the refresh\n");
 #endif
@@ -604,7 +712,10 @@ bool SurfaceDisplay::start_hardware()
     PMinit();
     getPlatform()->PMRegisterDevice(getProvider(), this);
     registerPowerDriver(this, powerStates, 2);
-    hotPlug_notify(1);
+    hotPlug_notify(!isFar());
+#ifdef SURFACE_SCREENS
+    if (far) { timer->enable(); joinFar(); return true; }       // it ticks once a display is there
+#endif
 #ifdef M6_TABLET
     if (panelVerified) surface6::SurfacePanel::publish(this);
 #endif
@@ -680,6 +791,19 @@ bool SurfaceDisplay::offerRates()
 
 IOReturn SurfaceDisplay::stop_hardware_gated()
 {
+#ifdef SURFACE_SCREENS
+    if (far) {
+        far->end();
+        if (timer) {
+            timer->cancelTimeout();
+            timer->disable();
+            getWorkLoop()->removeEventSource(timer);
+            OSSafeReleaseNULL(timer);
+        }
+        at<uint8_t>(this, kHardwareStarted) = 0;
+        return kIOReturnSuccess;
+    }
+#endif
 #ifdef SURFACE_M7
     scan.leaveHardware();
     // rc17: the GPU's service outlives a display that its client has put
@@ -711,6 +835,16 @@ IOReturn SurfaceDisplay::stop_hardware_gated()
 IOReturn SurfaceDisplay::do_power_state_change_gated()
 {
     const bool enabled = at<uint32_t>(this, kSystemPower) && at<uint32_t>(this, kClientPower);
+#ifdef SURFACE_SCREENS
+    if (far) {
+        if (enabled == displayOn) return kIOReturnSuccess;
+        displayOn = enabled;
+        at<uint32_t>(this, kPowered) = enabled;
+        far->lit(enabled);                                      // black; the link stays, so the display need not look for it again
+        powerstate_notify(true, enabled);
+        return kIOReturnSuccess;
+    }
+#endif
 #ifdef SURFACE_M7
     if (!enabled) scan.leaveHardware();
     transfers.powered(at<uint32_t>(this, kSystemPower) != 0, at<uint32_t>(this, kClientPower) != 0);
@@ -737,6 +871,9 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
 {
     auto *self = static_cast<SurfaceDisplay *>(owner);
     if (!source || source != self->timer) return;
+#ifdef SURFACE_SCREENS
+    if (self->far) { self->tickFar(); return; }
+#endif
     unsigned next = 1000000 / self->hz, period = 1000000000 / self->hz;
 #ifdef SURFACE_M7
     auto *link = self->transfers.trace.data ? &self->transfers.trace.data->pointer : nullptr;
@@ -914,8 +1051,224 @@ struct SurfaceLayer {
     }
 };
 
+#ifdef SURFACE_SCREENS
+// debug.surface_screen: how it is with the external display (ScreenHead.h, dump). Root reads it.
+static m7::ScreenHead *theFar;
+static int screenSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    constexpr size_t room = 8192;
+    auto *far = __atomic_load_n(&theFar, __ATOMIC_ACQUIRE);
+    if (!far) return SYSCTL_OUT(req, "none", 5);
+    if (proc_suser(current_proc())) return EPERM;
+    auto *text = static_cast<char *>(IOMallocZero(room));
+    if (!text) return ENOMEM;
+    const size_t n = far->dump(text, room);
+    const int err = SYSCTL_OUT(req, text, (n < room ? n : room - 1) + 1);
+    IOFree(text, room);
+    return err;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_screen, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, screenSwitch, "A", "Surface display: the external one");
+// The external display's part of all that. How it is described follows upstream's createDisplayAttributes for its second screen (X1EGopDisplay.cpp,
+// X1EExternalDisplay.h, sqlsec eaa3489).
+void SurfaceDisplay::makeFar(IOService *provider)
+{
+    auto *display = OSTypeAlloc(SurfaceDisplay);
+    auto *properties = OSDictionary::withCapacity(8);
+    bool good = display && properties && display->init(properties);
+    OSSafeReleaseNULL(properties);
+    if (good && (display->far = IONew(m7::ScreenHead, 1))) {
+        bzero(static_cast<void *>(display->far), sizeof(m7::ScreenHead));
+        display->far = new (display->far) m7::ScreenHead;
+        display->far->board = &engine;
+    } else good = false;
+    if (good) {
+        display->setProperty("IOClass", "AppleParavirtDisplay");
+        display->setProperty("IOProviderClass", "AppleParavirtGPU");
+        display->setProperty("IOMatchCategory", "SurfaceScreen");
+        display->setLocation("1");
+        good = display->attach(provider);
+        if (good && !display->start(provider)) { display->detach(provider); good = false; }
+    }
+    // The system would wait for the second one for ever.
+    if (good) IOLog("Surface display: a second one is registered, %s\n", display->getWorkLoop() == getWorkLoop() ? "on the panel's thread" : "on a thread of its own");
+    if (!good) { IOLog("Surface display: no external display in this start\n"); provider->setProperty("DisplayPortCount", 1ULL, 32); OSSafeReleaseNULL(display); }
+}
+bool SurfaceDisplay::startFar(IOService *provider)
+{
+    if (!far->ready()) return false;
+    // Until there is one: something to be described by.
+    auto &o = far->offer;
+    o.mode[0] = {148500, 1920, 2008, 2052, 2200, 1080, 1084, 1089, 1125, false, false};
+    o.count = 1;
+    strlcpy(o.maker, "SFD", sizeof(o.maker));
+    strlcpy(o.name, "Display", sizeof(o.name));
+    o.serial = 2;
+    hz = 60;
+    if (!IOMobileFramebufferLegacy::start(provider)) return false;
+    __atomic_store_n(&theFar, far, __ATOMIC_RELEASE);
+    return true;
+}
+// Now the link's driver may call. The words that both share are there when the platform's driver is.
+void SurfaceDisplay::joinFar()
+{
+    if (!farGate) {
+        farGate = IOCommandGate::commandGate(this);
+        if (!farGate || getWorkLoop()->addEventSource(farGate) != kIOReturnSuccess) { OSSafeReleaseNULL(farGate); return; }
+        farGate->enable();
+    }
+    (void)surface6::launch<SurfaceDisplay, &SurfaceDisplay::offerFar>(this);
+}
+void SurfaceDisplay::offerFar()
+{
+    surface6::Shared *s = nullptr;
+    for (unsigned i = 0; i < 600 && !(s = __atomic_load_n(&surface6::shared, __ATOMIC_ACQUIRE)); ++i) IOSleep(100);
+    if (!s) return;
+    far->told = &s->screen;
+    s->screen.begin = [](void *p, const surface6::ScreenOffer *o, unsigned i) { return static_cast<SurfaceDisplay *>(p)->farCall(0, o, i); };
+    s->screen.online = [](void *p, const surface6::ScreenOffer *o, unsigned i) { return static_cast<SurfaceDisplay *>(p)->farCall(1, o, i); };
+    s->screen.end = [](void *p, bool gone) { (void)static_cast<SurfaceDisplay *>(p)->farCall(gone ? 3 : 2, nullptr, 0); };
+    __atomic_store_n(&s->screen.who, static_cast<void *>(this), __ATOMIC_RELEASE);
+}
+int SurfaceDisplay::farCall(unsigned what, const surface6::ScreenOffer *o, unsigned i)
+{
+    int result = surface6::ScreenShare::NoOne;
+    (void)farGate->runAction(farDo, reinterpret_cast<void *>(uintptr_t(what)), const_cast<surface6::ScreenOffer *>(o), reinterpret_cast<void *>(uintptr_t(i)), &result);
+    return result;
+}
+IOReturn SurfaceDisplay::farDo(OSObject *owner, void *a, void *b, void *c, void *d)
+{
+    auto *self = static_cast<SurfaceDisplay *>(owner);
+    auto &f = *self->far;
+    auto &result = *static_cast<int *>(d);
+    const auto *o = static_cast<const surface6::ScreenOffer *>(b);
+    const unsigned i = unsigned(uintptr_t(c));
+    result = 0;
+    switch (unsigned(uintptr_t(a))) {
+    case 0:
+        result = f.begin(*o, i);
+        break;
+    case 1: {
+        const bool before = self->farSeen;
+        self->farSeen = false;                                  // publishFar() chooses the mode that runs already
+        const bool good = self->publishFar();
+        self->farSeen = true;
+        if (!good) { result = surface6::ScreenShare::Refused; break; }
+        if (!before) self->hotPlug_notify(1);
+        f.go();
+        if (!self->displayOn && before) f.lit(false);
+        if (self->timer) self->timer->setTimeoutUS(1000);
+        break;
+    }
+    default:
+        if (unsigned(uintptr_t(a)) == 3 && self->farSeen) { self->farSeen = false; self->hotPlug_notify(0); }
+        f.end();
+        if (self->timer) self->timer->cancelTimeout();
+    }
+    return kIOReturnSuccess;
+}
+bool SurfaceDisplay::publishFar()
+{
+    const auto &o = far->offer;
+    const auto &now = far->now();
+    const bool coloured = o.red[0] && o.green[1] && o.blue[0] && o.blue[1] && o.white[1];
+    auto *color = ioavColorWithCapabilities(2, 8, 0, 0, 0, 16, false, nullptr, nullptr, nullptr, nullptr);
+    auto *colors = OSArray::withCapacity(1), *timingColors = OSArray::withCapacity(1), *modes = OSArray::withCapacity(o.count);
+    auto *attrs = OSDictionary::withCapacity(16), *product = OSDictionary::withCapacity(8), *transport = OSDictionary::withCapacity(2);
+    auto *limits = OSDictionary::withCapacity(5), *scaling = OSDictionary::withCapacity(2), *rgb = OSDictionary::withCapacity(3), *prefs = OSDictionary::withCapacity(1);
+    auto *white = coloured ? point(o.white[0], o.white[1]) : point(20493, 21561);
+    bool ok = color && colors && timingColors && modes && attrs && product && transport && limits && scaling && rgb && prefs && white;
+    if (ok) {
+        at<uint64_t>(color, 16) = kColorID;
+        at<uint32_t>(color, 24) = kColorID;
+        ok = colors->setObject(color) && timingColors->setObject(color);
+    }
+    for (unsigned i = 0; ok && i < o.count; ++i) {
+        const auto &m = o.mode[i];
+        const uint32_t data[20] = {
+            0, m.hTotal, m.width, uint32_t(m.hEnd - m.hStart), uint32_t(m.hTotal - m.hEnd), uint32_t(m.hStart - m.width), 0, !m.hLow,
+            0, m.vTotal, m.height, uint32_t(m.vEnd - m.vStart), uint32_t(m.vTotal - m.vEnd), uint32_t(m.vStart - m.height),
+            uint32_t((uint64_t(m.milliHz()) << 16) / 1000), !m.vLow, 0, m.kHz * 1000, 0, 0};
+        auto *timing = ioavTimingWithData(data, 2, 4);
+        if (!(ok = timing)) break;
+        at<uint64_t>(timing, 16) = kTimingID + i;
+        at<uint32_t>(timing, 24) = 2000 - i * 100;
+        ioavTimingSetColorElements(timing, timingColors);
+        ok = modes->setObject(timing);
+        timing->release();
+    }
+    char uuid[40];
+    snprintf(uuid, sizeof(uuid), "44726F69-6456-4D01-%04x-%012x", o.product, o.serial ? o.serial : 1);
+    ok = ok && appendDictionary(rgb, "Red", coloured ? point(o.red[0], o.red[1]) : point(41943, 21627)) &&
+         appendDictionary(rgb, "Green", coloured ? point(o.green[0], o.green[1]) : point(19661, 39322)) &&
+         appendDictionary(rgb, "Blue", coloured ? point(o.blue[0], o.blue[1]) : point(9830, 3932)) && appendNumber(white, "Gamma", 144179) &&
+         appendString(product, "ManufacturerID", o.maker) && appendNumber(product, "ProductID", o.product) && appendNumber(product, "SerialNumber", o.serial) &&
+         appendString(product, "ProductName", o.name) && appendNumber(product, "WeekOfManufacture", o.week) && appendNumber(product, "YearOfManufacture", o.year) &&
+         attrs->setObject("ProductAttributes", product) && attrs->setObject("DefaultWhitePoint", white) && attrs->setObject("Chromaticity", rgb) &&
+         attrs->setObject("DefaultColorSpaceIsSRGB", kOSBooleanFalse) && attrs->setObject("SupportsPQEOTF", kOSBooleanFalse) && attrs->setObject("SupportsStandby", kOSBooleanTrue) &&
+         appendNumber(attrs, "ContinuousFrequencySupport", 3) && appendNumber(attrs, "NativeFormatHorizontalPixels", o.mode[0].width) &&
+         appendNumber(attrs, "NativeFormatVerticalPixels", o.mode[0].height) && appendNumber(attrs, "MaxHorizontalImageSize", (o.widthMm + 5) / 10) &&
+         appendNumber(attrs, "MaxVerticalImageSize", (o.heightMm + 5) / 10) && appendNumber(attrs, "PreciseAspectRatio", (uint64_t(o.mode[0].width) << 16) / o.mode[0].height) &&
+         appendString(transport, "Upstream", "DisplayPort") && appendString(transport, "Downstream", "DisplayPort") && appendNumber(limits, "MaxSrcBufferWidth", 16384) &&
+         appendNumber(limits, "MaxSrcBufferHeight", 16384) && appendNumber(limits, "MaxSrcRectWidth", 8192) && appendNumber(limits, "MaxSrcRectTotal", 0) &&
+         appendNumber(limits, "IOMFBMaxCompressedSizeInBytes", 0) && appendNumber(scaling, "RGBLayer_MinScaleFraction", 1) && appendNumber(scaling, "RGBLayer_MaxScale", 1) &&
+         setProperty("DisplayAttributes", attrs) && setProperty("Transport", transport) && setProperty("ColorElements", colors) && setProperty("TimingElements", modes) &&
+         setProperty("IOMFBMaxSrcPixels", limits) && setProperty("IOMFBScalingLimits", scaling) && setProperty("IOMFBUUID", uuid) && setProperty("ParavirtDisplayPrefs", prefs) &&
+         setProperty("IOMFBSupportsICC", kOSBooleanFalse) && setProperty("external", true) && setProperty("primary", 1ULL, 32);
+    OSSafeReleaseNULL(color); OSSafeReleaseNULL(colors); OSSafeReleaseNULL(timingColors); OSSafeReleaseNULL(modes); OSSafeReleaseNULL(attrs); OSSafeReleaseNULL(product);
+    OSSafeReleaseNULL(transport); OSSafeReleaseNULL(limits); OSSafeReleaseNULL(scaling); OSSafeReleaseNULL(rgb); OSSafeReleaseNULL(prefs); OSSafeReleaseNULL(white);
+    hz = now.hz() ? now.hz() : 60;
+    return ok && set_digital_out_mode(kColorID, kTimingID + far->mode) == kIOReturnSuccess && iomfbSetDisplayRefreshProperties(this);
+}
+bool SurfaceDisplay::blitFar(IOMFBSwapIORequest *request)
+{
+    const uint8_t layers = at<uint8_t>(request, kSwapLayers);
+    const auto &m = far->now();
+    bool any = false;
+    if (layers & 2u) {
+        auto *image = at<IOSurface *>(request, kMainSurface + 8);
+        SurfaceLayer cursor;
+        int32_t x = 0, y = 0;
+        const auto *p = reinterpret_cast<const uint8_t *>(request);
+        memcpy(&x, p + 97, sizeof(x));
+        memcpy(&y, p + 101, sizeof(y));
+        const bool there = image && cursor.open(image, scan.cursorMax, scan.cursorMax);
+        if (there) awaitGpu(transfers, image);
+        far->draw(there ? cursor.pixels.bytes : nullptr, cursor.pixels.w, cursor.pixels.h, cursor.pixels.stride);
+        far->move(x, y, there);
+        any = true;
+    }
+    for (unsigned layer = 0; layer < kSwapLayerCount; ++layer) {
+        if (layer == 1 || !(layers & (1u << layer))) continue;
+        auto *image = at<IOSurface *>(request, kMainSurface + layer * sizeof(IOSurface *));
+        if (!image || ioSurfaceWidth(image) != m.width || ioSurfaceHeight(image) != m.height) continue;
+        SurfaceLayer main;
+        if (!far->live || !displayOn || !main.open(image, m.width, m.height)) break;
+        awaitGpu(transfers, image);
+        any = far->show(main.pixels.bytes, main.pixels.stride);
+        break;
+    }
+    return any;
+}
+void SurfaceDisplay::tickFar()
+{
+    if (!farSeen) return;
+    far->look();
+    const auto &m = far->now();
+    const unsigned mHz = m.milliHz() ? m.milliHz() : 60000, period = unsigned(1000000000ull / mHz);
+    iomfbNoteVBL(this, unsigned(1000000000000ull / mHz));
+    if (!at<uint16_t>(this, kSwapInfoHeld)) flushSwapInfo_gated();
+    swap_begin_gated();
+    unsigned next = far->live ? far->pipe.left() + 100 : period;
+    if (next < period / 4) next += period;
+    timer->setTimeoutUS(next);
+}
+#endif
+
 bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
 {
+#ifdef SURFACE_SCREENS
+    if (far) return blitFar(request);
+#endif
     const uint8_t layers = at<uint8_t>(request, kSwapLayers);
     surface6::displayStats.swapped(layers);
     SurfaceLayer main, cursor;
@@ -1035,7 +1388,7 @@ IOReturn SurfaceDisplay::swap_begin_gated()
         if (!(at<uint32_t>(request, kSwapDrop) & ~8u)) {
             // Upstream completes even a swap with no desktop or cursor
             // surface. Only drop requests the family marked as dropped.
-            if (!blit(request)) surface6::DisplayStats::add(surface6::displayStats.empty);
+            if (!blit(request) && !isFar()) surface6::DisplayStats::add(surface6::displayStats.empty);
             swap_complete_gated();
         } else {
             dropSwap_gated(request, false);
@@ -1054,7 +1407,7 @@ IOReturn SurfaceDisplay::swap_wait(IOMobileFramebufferUserClient *client, unsign
     if (result == kIOReturnBusy && timeout == 0 &&
         (swapID == at<uint32_t>(this, kOnScreenSwapID) ||
          (!at<IOMFBSwapIORequest *>(this, kCurrentSwap) && !at<IOMFBSwapIORequest *>(this, kQueueFirst)))) {
-        surface6::DisplayStats::add(surface6::displayStats.reused);
+        if (!isFar()) surface6::DisplayStats::add(surface6::displayStats.reused);
         return kIOReturnSuccess;
     }
     return result;
@@ -1120,6 +1473,9 @@ extern "C" kern_return_t surface_display_start(kmod_info_t *, void *)
 #ifdef SURFACE_M7
     if (!m7::makeBroker()) return KERN_FAILURE;
     sysctl_register_oid(&sysctl__debug_surface_still);
+#endif
+#ifdef SURFACE_SCREENS
+    sysctl_register_oid(&sysctl__debug_surface_screen);
 #endif
     return KERN_SUCCESS;
 }

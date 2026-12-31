@@ -11,7 +11,7 @@
 namespace surface6 {
 struct DisplayMap {
     struct Range { unsigned at, size; };
-    static constexpr unsigned mdss = 0xae00000, dpu = 0xae01000, dispcc = 0xaf00000, dp3 = 0xaf6c000;
+    static constexpr unsigned mdss = 0xae00000, dpu = 0xae01000, dispcc = 0xaf00000, dp3 = 0xaf6c000, vbif = 0xaeb0000;
     static constexpr Range ranges[] = {
         {mdss, 0x1000},
         {dpu, 0x494},                                       // top
@@ -21,6 +21,10 @@ struct DisplayMap {
         {dpu + 0x44000, 0x400}, {dpu + 0x45000, 0x400},     // LM0, LM1
         {dpu + 0x39000, 0x400},                             // INTF5
         {dpu + 0x54000, 0x1800}, {dpu + 0x56000, 0x1800},   // DSPP0, DSPP1
+        // The second picture's (ScreenPipe.h): VIG2 and VIG3 with their scalers, DMA2, CTL1, LM2, LM3, INTF0, INTF4, MERGE_3D_1; and the engine's way to the
+        // memory (VBIF)
+        {dpu + 0x8000, 0x344}, {dpu + 0x8a00, 0xa0}, {dpu + 0xa000, 0x344}, {dpu + 0xaa00, 0xa0}, {dpu + 0x28000, 0x344}, {dpu + 0x16000, 0x1000},
+        {dpu + 0x46000, 0x400}, {dpu + 0x47000, 0x400}, {dpu + 0x34000, 0x400}, {dpu + 0x38000, 0x400}, {dpu + 0x4f000, 0x1c}, {vbif, 0x3000},
         {dispcc, 0x20000},
         // DisplayPort 3. The link is at +0x1000; X1E has it at +0x400.
         {dp3, 0x200}, {dp3 + 0x200, 0x200}, {dp3 + 0x1000, 0xc00},

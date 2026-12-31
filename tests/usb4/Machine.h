@@ -91,7 +91,7 @@ struct Peer {
 };
 
 struct Machine {
-    enum Place : unsigned { Smem, Smmu, Tlmm, Gcc, Router0, Router1, UsbPhy, UsbAux, Tcsr, Usb0, Usb1 };
+    enum Place : unsigned { Smem, Smmu, Tlmm, Gcc, Router0, Router1, UsbPhy, UsbAux, Tcsr, Usb0, Usb1, DispCc, Screens };
     struct Memory { volatile uint8_t *data = nullptr; uint64_t at = 0; uint32_t bytes = 0; };
     static constexpr uint32_t smemBytes = 0x20000;
     static constexpr uint64_t ramAt = 0x8d0000000;
@@ -111,6 +111,8 @@ struct Machine {
     uint32_t place[2]{};                            // of our router in its tree
     size_t told[2]{};
     std::map<uint32_t, uint32_t> path[2], pcie[2];  // the root's paths, and whether its PCIe takes part
+    // The display's clocks (true) and controllers, where a test has them (screen.cpp). Nobody else may come near them.
+    struct { std::function<uint32_t(bool, uint32_t)> get; std::function<void(bool, uint32_t, uint32_t)> set; } screens;
     std::function<void()> tick = [] {};
     unsigned acting = 0;                            // the port that is being started
 
@@ -178,6 +180,7 @@ struct Machine {
         case Router0: case Router1: return routerGet(p - Router0, at);
         case UsbPhy: must(at < 0x14000); return at >= 0xa000 ? chip[1].phyRd(at - 0xa000) : chip[0].phyRd(at - 0x1000);
         case Usb0: case Usb1: must(chip[p - Usb0].gcc[port[p - Usb0].usb30Gdscr] >> 31); return usb[p - Usb0][at];
+        case DispCc: case Screens: must(screens.get); return screens.get(p == DispCc, at);
         default: must(false);
         }
         return 0;
@@ -204,6 +207,7 @@ struct Machine {
         // Both PHYs' block beside them is written by whoever starts.
         case UsbPhy: if (at >= 0x12000) { chip[acting].auxWr(0, at - 0x12000, v); return; } at >= 0xa000 ? chip[1].phyWr(at - 0xa000, v) : chip[0].phyWr(at - 0x1000, v); return;
         case UsbAux: chip[1].auxWr(1, at, v); return;
+        case DispCc: case Screens: must(screens.set); --writes; screens.set(p == DispCc, at, v); return;
         default: must(false);
         }
     }

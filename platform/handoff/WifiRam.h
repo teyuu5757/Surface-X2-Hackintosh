@@ -32,9 +32,12 @@ typedef struct {
     // stream/table walks. The original ABI offsets above remain unchanged.
     unsigned displayBase, displayBytes, displayProof, displayTag;
     M6Disk disk;
+    // 27.3-0.10.2. For the pictures of an external display, below 4 GiB, where the display engine reaches and macOS has nothing. 0: no room.
+    unsigned screenBase, screenBytes;
 } M6Ram;
 #define M7_CURSOR_STORE (2u*128u*128u*4u)
 #define M7_DISPLAY_STORE (2u*2880u*1920u*4u+M7_CURSOR_STORE)
+#define M7_SCREEN_STORE (128u<<20)
 typedef struct {
     unsigned reason, kind, access, pieces, nc;
 } M6Access;
@@ -156,6 +159,8 @@ static inline M6Access M6CheckRam(const M6Ram *ram,unsigned long long p,unsigned
     if (p<ram->pool+ram->bytes && p+length>ram->pool) { fail.reason=3; return fail; }
     if (ram->displayBytes && p<(unsigned long long)ram->displayBase+ram->displayBytes &&
         p+length>ram->displayBase) { fail.reason=3; return fail; }
+    if (ram->screenBytes && p<(unsigned long long)ram->screenBase+ram->screenBytes &&
+        p+length>ram->screenBase) { fail.reason=3; return fail; }
     return M6Cover(ram,p,length,write,0);
 }
 static inline int M6RamAllows(const M6Ram *ram,unsigned long long p,unsigned long long length,

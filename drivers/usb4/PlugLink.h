@@ -144,6 +144,8 @@ template<class Board> struct PlugLink {
     bool turned(unsigned i) const { return i < connectors && state[i][2] >> 22 & 1; }
     // The plug is used for a tunnel: USB4 or Thunderbolt 3. Known only once the processor tells by itself (wantsPan).
     static constexpr uint8_t tunnel = 4;
+    // A display, and it has said that it is there (HPD). USE: 2 display alone, 3 with USB 3 beside it.
+    bool shows(unsigned i) const { return i < connectors && (plug[i].use == 2 || plug[i].use == 3) && plug[i].mode == 0xff01 && plug[i].flags >> 6 & 1; }
     bool tunnels(unsigned i) const { return i < connectors && __atomic_load_n(&plug[i].use, __ATOMIC_ACQUIRE) == tunnel; }
     // Every question about the connectors has its answer, or there will be none.
     bool settled() const { return ucsi.step == x1e_batt::UcsiSession::Idle || ucsi.step == x1e_batt::UcsiSession::Failed; }

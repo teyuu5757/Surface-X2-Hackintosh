@@ -29,6 +29,26 @@ struct ScanBoard {
         memcpy(dst,src,panelBytes);
     }
     unsigned store=0;
+    // The memory for an external display's pictures (ScreenHead.h), once it is known that the engine reaches all of it. SCREENWHY: why not.
+    unsigned screenAt=0,screenBytes=0,screenWhy=1;
+    void screenStore(unsigned gop) {
+        const auto *ram=proof.ram;
+        if (screenAt) return;
+        const unsigned at=ram->screenBase,bytes=ram->screenBytes;
+        if (!at || bytes!=M7_SCREEN_STORE) {screenWhy=2;return;}
+        // Of the type that nobody else touches, still in the map that the firmware gave last.
+        const auto *run=ram->sealed ? M6FindRun(ram->finalMap,ram->finalCount,at):nullptr;
+        if ((at&0xffffff) || at<0x90000000u || at>0x100000000ULL-bytes || !run || run->kind || !M6Inside(at,bytes,run->base,run->bytes) ||
+            M6Stage2::intersect(at,bytes,ram->pool,ram->bytes) || M6Stage2::intersect(at,bytes,gop,panelBytes) ||
+            M6Stage2::intersect(at,bytes,ram->displayBase,ram->displayBytes)) {screenWhy=3;return;}
+        for (auto &r:domain.r) {
+            if (r.kind==1 || r.kind==2) continue;       // nothing is translated
+            DisplayPath e{};
+            if (const unsigned why=domain.identity(r,e,gop,at,bytes)) {screenWhy=16+why;return;}
+        }
+        screenWhy=0;screenBytes=bytes;
+        __atomic_store_n(&screenAt,at,__ATOMIC_RELEASE);
+    }
     DisplayDomain<ScanBoard> domain{*this};
     unsigned readMMU(unsigned offset) {return smmu.get(offset);}
     unsigned get(unsigned off) {return regs.get(0x1000+off);}
@@ -158,6 +178,7 @@ struct ScanBoard {
                       surface6::DisplayMap::covers(surface6::DisplayMap::dpu+D::pccFlush+4) && 0x1000+D::pcc+D::pccNext+0x34<=0x59000);
         if (auto *pace=owner->trace.data ? owner->trace.data->pointer.pace:nullptr)
             for (unsigned i=0;i<14;i++) pace->intf[i]=get(0x39000+PointerPace::intfRegs[i]);
+        screenStore(gop);
         d.base=display.first;
         d.mode=d.room;
         return 0;

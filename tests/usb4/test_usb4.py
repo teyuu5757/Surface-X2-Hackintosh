@@ -122,7 +122,10 @@ class Usb4(unittest.TestCase):
         runs = trial[trial.index("bool runs("):]
         order = [runs.index(w) for w in ("number(false)", "b.memory(", "take(i)", "r.start(", "converse(i, work)", "r.stop()", "leave(i)")]
         self.assertEqual(order, sorted(order))
-        self.assertEqual(re.findall(r"serial", trial), ["serial"] * 3)          # taken, looked at, given to the start: never said
+        # The chip's: taken, looked at, given to the start. A display's: from its description to the system. Never said.
+        self.assertEqual(re.findall(r"serial", trial), ["serial"] * 5)
+        for said in re.findall(r"b\.say\((.*?)\);", trial, re.S):
+            self.assertNotIn("serial", said)
         self.assertNotIn("IOInterrupt", text + trial)
 
     def test_serve(self):
@@ -133,10 +136,24 @@ class Usb4(unittest.TestCase):
             done = subprocess.run([f"{work}/serve"], capture_output=True, text=True, timeout=120)
             self.assertEqual((done.returncode, done.stdout), (0, "usb4 serve: 24 plugs, every request answered once, and what does not work is left alone until it is pulled\n"), done.stderr)
 
+    def test_screen(self):
+        """A display says what it is, in both ports, without a touch of the picture's link; and it gets the desktop: every clock has its source for as long as it
+        runs, the link is never told to be idle, all is as before afterwards, and its serial number stays unsaid."""
+        with tempfile.TemporaryDirectory() as work:
+            flags = ["-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+            for name in ("QcomSmem", "QcomGlink"):
+                subprocess.run(["clang", "-std=c11", *flags, "-c", str(UPSTREAM.parent / f"native-display/{name}.c"), "-o", f"{work}/{name}.o"], check=True)
+            subprocess.run(["clang++", "-std=c++17", *flags, "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-function",
+                            str(ROOT / "tests/usb4/screen.cpp"), f"{work}/QcomSmem.o", f"{work}/QcomGlink.o",
+                            "-o", f"{work}/screen"], check=True)
+            done = subprocess.run([f"{work}/screen"], capture_output=True, text=True, timeout=120)
+            self.assertEqual((done.returncode, done.stdout), (0, "usb4 screen: 6 displays, 16 refusals, 10 failures; 34 desktops, 22 of them lost or never there\n"), done.stderr)
+
     def test_same_places(self):
         """The windows of the hardware layer are those of the table."""
         board = (ROOT / "platform/HardBoard.h").read_text()
-        for at in ("0x15600000, 0x100000", "0x15800000, 0x100000", "0x00fd4000, 0x14000", "0x088f0000, 0x4000", "0x01fd5000, 0xc000", "0x0a600000, 0x10000", "0x0a800000, 0x10000"):
+        for at in ("0x15600000, 0x100000", "0x15800000, 0x100000", "0x00fd4000, 0x14000", "0x088f0000, 0x4000", "0x01fd5000, 0xc000", "0x0a600000, 0x10000", "0x0a800000, 0x10000", "0x0af00000, 0x20000",
+                   "0x0af54000, 0x10000"):
             self.assertIn("{" + at + ",", board)
         names = re.search(r"enum Place : unsigned \{(.*?)Places \};", board, re.S)[1].replace("\n", " ").split(",")
         windows = re.findall(r"^        \{0x[0-9a-f]+, 0x[0-9a-f]+, \w+\},", board, re.M)

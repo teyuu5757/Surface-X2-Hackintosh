@@ -5,6 +5,7 @@
 #pragma once
 #include <stdint.h>
 #include "RailVotes.h"
+#include "ScreenShare.h"
 
 namespace surface6 {
 // 27.3-0.1.5. The SMMU of the PCIe ports has one queue for its commands. The internal disk and the Wi-Fi card each get an entry of their own
@@ -51,6 +52,7 @@ struct Shared {
     // 27.3-0.9.40. The display is out (SurfaceDisplay.cpp), and how many fingers have been lifted from it (TouchDriver.h). SurfaceButtons.cpp looks.
     unsigned dark, taps;
     unsigned always;            // 27.3-0.9.54: one driver at a time writes to the always-on processor (Aoss.h)
+    ScreenShare screen;         // 27.3-0.10.2: the external display
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
     static void store(unsigned &v, unsigned to) { __atomic_store_n(&v, to, __ATOMIC_RELEASE); }
