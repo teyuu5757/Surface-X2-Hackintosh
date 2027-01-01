@@ -2,6 +2,21 @@ uint64_t SurfaceCPU::identity(unsigned n) { return n; }
 // Sleeps to the end. In Burst a core asks every ten seconds, if it was told to.
 uint32_t SurfaceCPU::nap(unsigned ms)
 {
+    // Three sleeps, 20 s apart and a second long. The share is still there after the first. After the second it is off, after the third its settings are gone as well.
+    if (static unsigned turn; hw.what == Machine::Sleeps || hw.what == Machine::Refuses) {
+        if (hw.us < 29000000) turn = 0;
+        if (hw.us >= 29000000 + 20000000ull * (turn / 2) + turn % 2 * 1000000 && turn < 6) {
+            using P = surface6::PlatformClient;
+            const auto tell = [](UInt32 m) { assert(!hears(hearer, nullptr, m, nullptr, nullptr, 0)); };
+            if (turn++ % 2 == 0) tell(kIOMessageSystemWillSleep);
+            else {
+                if (turn > 2) P::state = 2;
+                if (turn > 4) P::size = 0;
+                tell(kIOMessageSystemWillPowerOn);
+                tell(kIOMessageSystemHasPoweredOn);
+            }
+        }
+    } else turn = 0;
     static uint64_t next, asked;
     if (hw.what != Machine::Burst) { next = asked = 0; IOSleep(ms); return 0; }
     if (asked && hw.us - asked < 1000) { if (hw.mhz(8) > burstTo) burstTo = hw.mhz(8); burstOther = hw.mhz(2); }
@@ -38,6 +53,9 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
     if (what == Machine::Lowered) { hw.limited[0] = true; hw.level[0] = 0; }
     for (unsigned i = 0; i < 12; ++i) processor_array[i] = coreMemory[i];
     surface6::board = {};
+    surface6::PlatformClient::size = surface6::PlatformClient::looks = 0;
+    surface6::PlatformClient::state = 2;
+    hears = nullptr;
     surface6::HeatNote::now = -1;
     for (unsigned n = 0; n < 2; ++n) surface6::ClockNote::say(n, 0, 0);
     if (what == Machine::OnBattery) surface6::board.power(false, 60, 9000, 1);
@@ -55,7 +73,7 @@ int main(int argc, char **)
     using M = Machine;
     // The first start: three words on the disk, the clocks measured before the power processor is asked, then governed.
     run(M::Good, nullptr, 100, [] {
-        assert(hw.trail == "ask set fast ok " && SAYS("cpu state=6 step=3 why=0") && SAYS("cpuruns first=1 second=1 nofast=0 why=0") && !SAYS("state=5") && SAYS("cpucache why=0 size=2800 state=1"));
+        assert(hw.trail == "ask set fast ok " && SAYS("cpu state=6 step=3 why=0") && SAYS("cpuruns first=1 second=1 nofast=0 why=0") && !SAYS("state=5") && SAYS("cpucache why=0 size=2800 state=1") && !SAYS("cpucachewake") && surface6::PlatformClient::looks == 1);
         assert(hw.lines[2].find("cpuclock round=1") != std::string::npos && hw.lines[2].find("c0=30") != std::string::npos);
         assert(surface6::HeatNote::now == 450);
         // What is told is what the model's groups run at, and no more than they may.
@@ -69,6 +87,14 @@ int main(int argc, char **)
     if (argc > 1) for (auto &l : hw.lines) fputs(l.c_str(), stdout);
     // Again: no word is written, and nothing is left out.
     run(M::Good, "ok", 80, [] { assert(hw.trail.empty() && SAYS("cpu state=6")); });
+    // After a sleep the processors' share is looked at once, and turned on again where it is off.
+    run(M::Sleeps, nullptr, 100, [] {
+        assert(SAYS("cpucachewake why=0 size=2800 state=1 lost=0") && SAYS("cpucachewake why=0 size=2800 state=1 lost=1") && SAYS("cpucachewake why=0 size=2800 state=1 lost=2"));
+        assert(surface6::PlatformClient::looks == 4 && SAYS("cpu state=6") && hw.trail == "ask set fast ok ");
+    });
+    if (argc > 1) for (auto &l : hw.lines) if (l.find("cpucachewake") != std::string::npos) fputs(l.c_str(), stdout);
+    // It does not come on again: said, and everything else goes on.
+    run(M::Refuses, nullptr, 100, [] { assert(SAYS("cpucachewake why=5 size=2800 state=2 lost=1") && SAYS("cpucachewake why=5 size=0 state=2 lost=2") && SAYS("cpu state=6")); });
     // The highest level is not reached; that is the firmware's to decide.
     run(M::Capped, nullptr, 80, [] { assert(SAYS("cpu state=6") && hw.trail == "ask set fast ok "); });
     // The clocks do not follow: the boot's levels again, and hands off.

@@ -13,11 +13,25 @@ struct ProcessorCache {
     // The reasons of CacheAsk come first; then these.
     enum Why : unsigned { LeftOff = 16, EndedHere, NoNote, NoPlatform };
     static constexpr unsigned number = 1;
-    unsigned why, size, state;
+    unsigned why, size, state, lost;                       // LOST: how often it was off after a sleep
     template<class Note, class Client> void begin(const Client &client, const char *note, bool wanted)
     {
-        size = state = 0;
+        size = state = lost = 0;
         why = wanted ? turnOn<Note>(client, note) : unsigned(LeftOff);
+    }
+    // The system has slept. Nothing is known to take the share away: Linux's driver does nothing for a sleep. Without it the processors are slower and not wrong, so it is looked
+    // at once, and turned on again if it is off. WHY is what came of that.
+    template<class Client> void woken(const Client &client)
+    {
+        CacheAsk a{};
+        bool there = client.lookCache(number, a);
+        if (there && !a.why && !(a.size && a.state & 1)) {
+            ++lost;
+            there = client.changeCache(CacheAsk::SetUp, number, a) && (a.why || client.changeCache(CacheAsk::On, number, a));
+        }
+        size = a.size;
+        state = a.state;
+        why = there ? a.why : unsigned(NoPlatform);
     }
 
 private:
