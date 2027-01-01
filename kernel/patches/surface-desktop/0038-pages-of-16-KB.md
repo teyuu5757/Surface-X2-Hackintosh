@@ -19,6 +19,7 @@ How sure a row is: **followed** = the call was followed to its end and every con
 | `0024`, `pmap_enter_pte()` | four plain stores instead of an exchange that releases: another core could see a page before its zeros | followed | in 0038, with the argument |
 | Apple's `write_pte_fast()` | wrote the first of the four first. A page that is taken away under its own lock (`pmap_page_protect`) could then overwrite three entries of the page that came next: a program would fault for ever | followed | in 0038: the first is written last |
 | `vm_compression_limit=8388608` in the start line | Apple counts it in pages: 128 GB of addresses for compressed memory instead of 32, of 80 there are. The kernel ended before its zones were made | found in the emulator | in 0038: counted in 4 KB. The other arguments in the start line count megabytes, processors or nothing |
+| `io_map.c`, devices before the memory is managed | counted the size of a device and not where it begins in its page: the next could have come over its end. Here that place was always 0 with 4 KB | followed | in 0038 |
 | `0025`, `0032`, memory prepared around a fault | counted in pages what was meant in bytes | followed | in 0038 |
 | `0036`, `pmap_adopt_outside_page()` | tried the first 4 KB of a page only | followed | in 0038 |
 | `platform/smp/surface_m4.inc` | took the number of pages for units of 4 KB and called the start incomplete | followed | done, harmless with 4 KB |
