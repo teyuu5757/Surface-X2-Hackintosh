@@ -6,6 +6,10 @@
 //             GPU's walker of page tables. What the GPU reads and writes keeps its place there only under a share's number.
 //   Prefetch  the GPU's SMMU fetches the next entries of the page tables ahead. Our tables have an entry for each 4 KiB.
 //
+// NOT IN USE (farAllowed). On 27.3-1.0.8 each of the two first tries, only looking and turning prefetch on, had the Surface stand still and start
+// again by itself, without a word of why. Both touch the GPU's registers while it has no work, and may have found it without power; or a place here is
+// not ours to touch. Until that is known every wish is refused, nothing is read or written, and the journal says so.
+//
 // Both are off at every start, and nothing here is read before root asks: debug.surface_gpu_cache (0 off, 1 the GPU's share, 2 the walker's too),
 // debug.surface_gpu_prefetch (0, 1), debug.surface_gpu_far (a write looks, a read tells what was seen). The GPU's service thread does it, when the GPU
 // has no work. Each write is read back; what does not take is undone and not tried again before the wish changes.
@@ -28,6 +32,13 @@ namespace m7 {
 inline char farText[400];
 inline unsigned cacheWish=0, prefetchWish=0, farLook=0;
 inline int cacheNow=0, prefetchNow=0;
+constexpr bool farAllowed=false;
+constexpr char farRefusal[]="refused, nothing was touched: on 27.3-1.0.8 looking and prefetch each restarted the machine";
+// The answer to wishes while they are not allowed: -1 for what was asked for, 0 for what is off as it was.
+inline void farRefuse(unsigned cache,unsigned prefetch) {
+    __atomic_store_n(&cacheNow,cache ? -1:0,__ATOMIC_RELEASE);
+    __atomic_store_n(&prefetchNow,prefetch ? -1:0,__ATOMIC_RELEASE);
+}
 
 // IO: far(place,offset) and far(place,offset,value) for the windows below, farOpen(), rd and wr for the GPU's registers counted in words, mmu(offset)
 // and mmu(offset,value) for its SMMU, delay(us).

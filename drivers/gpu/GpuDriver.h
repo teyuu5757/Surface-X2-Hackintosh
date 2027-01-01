@@ -659,6 +659,13 @@ struct Device {
         const unsigned cache=__atomic_load_n(&cacheWish,__ATOMIC_ACQUIRE),ahead=__atomic_load_n(&prefetchWish,__ATOMIC_ACQUIRE),
             look=__atomic_load_n(&farLook,__ATOMIC_ACQUIRE);
         if (cache==far_.triedCache && ahead==far_.triedPrefetch && look==far_.lookedFor) return;
+        if (!farAllowed) {
+            far_.triedCache=cache;far_.triedPrefetch=ahead;far_.lookedFor=look;
+            farRefuse(cache,ahead);
+            strlcpy(farText,farRefusal,sizeof(farText));
+            journal.line("M7 far %s\n",farText);
+            return;
+        }
         if (turnip::pending()) return;
         far_.bank=bank;
         if (!far_.serve(cache,ahead,look)) return;
