@@ -19,8 +19,10 @@ class Memory(unittest.TestCase):
         for page in (4096, 16384):
             with self.subTest(page=page), tempfile.TemporaryDirectory() as tmp:
                 out = str(Path(tmp) / "memory")
+                (Path(tmp) / "IOKit").mkdir()
+                (Path(tmp) / "IOKit/IOLib.h").write_text("#pragma once\n#include <cstddef>\n#include <cstdint>\nusing vm_offset_t = uintptr_t;\n")
                 subprocess.run(["clang++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                                f"-DKERNEL_PAGE={page}", str(ROOT / "tests/platform/memory.cpp"), "-o", out], check=True)
+                                f"-DKERNEL_PAGE={page}", "-I", tmp, str(ROOT / "tests/platform/memory.cpp"), "-o", out], check=True)
                 self.assertIn(f"pages of {page}: ok", subprocess.run([out], check=True, capture_output=True, text=True, timeout=120).stdout)
 
     def test_pieces(self):
