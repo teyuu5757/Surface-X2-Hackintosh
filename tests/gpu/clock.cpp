@@ -387,6 +387,22 @@ int main() {
         for (const unsigned most:{4u,6u,1u}) {mostWish=most;s.run(3000,60);assert(s.level==most && GpuNote::top==Votes::points[most-1].khz/1000 && s.note()==kept);}
         mostWish=6;Driver::celsius=Heat::none;s.run(100,60);assert(s.level==3);Driver::celsius=450;
         mostWish=9;s.run(3000,60);assert(s.level==9 && GpuNote::top==1350 && s.note()==kept && !s.d.ladder.trying);
+        // The performance mode, as whoever asks for it leaves it in Shared, and the charger.
+        {
+            static surface6::Shared all{};
+            auto *const before=surface6::shared;
+            surface6::shared=&all;
+            all.power(true,80,0,1);
+            s.run(3000,60);assert(s.level==9 && s.d.governor.mode==0);
+            surface6::Shared::store(all.wantedMode,1);s.run(100,60);assert(s.level==3 && GpuNote::top==572);      // saver
+            s.run(3000,0,0);assert(s.level==1);
+            surface6::Shared::store(all.wantedMode,2);s.run(3000,6);assert(s.level==9 && GpuNote::top==1350);      // performance: 6 % of work are enough
+            all.power(false,80,9000,2);s.run(3000,6);assert(s.level==1 && s.d.governor.mode==0);                 // from the battery it is balanced
+            all.power(true,80,0,3);s.run(3000,6);assert(s.level==9 && s.d.governor.mode==2);                     // and performance again with the charger
+            surface6::Shared::store(all.wantedMode,1);Driver::celsius=Heat::none;s.run(100,60);assert(s.level==3);Driver::celsius=450;
+            surface6::Shared::store(all.wantedMode,0);s.run(3000,60);assert(s.level==9 && s.note()==kept && !s.d.ladder.trying);
+            surface6::shared=before;
+        }
         Driver::celsius=Heat::none;s.run(100,60);assert(GpuNote::heat==-1 && GpuNote::mhz==572);
         Driver::celsius=450;s.run(3000,0,0);assert(GpuNote::heat==450 && GpuNote::mhz==310 && GpuNote::busy==turnip::now.busyUs);
         s.d.turnipCool(s,false);assert(!GpuNote::mhz && !GpuNote::busy && GpuNote::heat==-1);

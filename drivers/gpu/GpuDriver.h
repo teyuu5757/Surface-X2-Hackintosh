@@ -135,8 +135,8 @@ struct Device {
     }
     unsigned top() const {
         const unsigned most=guarded ? ladder.most():Governor::trusted,may=powered(power),asked=__atomic_load_n(&mostWish,__ATOMIC_RELAXED);
-        const unsigned least=most<may ? most:may;
-        return least<asked ? least:asked;
+        const unsigned least=most<may ? most:may,mode=Governor::most(governor.mode);
+        return least<asked ? least<mode ? least:mode:asked<mode ? asked:mode;
     }
     __attribute__((noinline)) int save(const Ladder &to,unsigned why) {
         char word[surface6::DataNote::size+1];
@@ -411,12 +411,17 @@ struct Device {
         if (!b || !b->trace.data) return;
         const unsigned now=ticks(),wall=now-tuned;
         const auto load=turnip::load();
+        // debug.surface_mode, asked for at every look: it counts from the window that is running.
+        static_assert(unsigned(surface6::Shared::Balanced)==Governor::Balanced && unsigned(surface6::Shared::Saver)==Governor::Saver &&
+            unsigned(surface6::Shared::Performance)==Governor::Performance);
+        const unsigned mode=surface6::Shared::mode(__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE));
+        governor.set(mode);
         const bool over=!tuned || wall>=Governor::window;
         const bool rouse=!over && !tuneFailed && governor.roused(int(load.busyUs-tunedBusy)>0 ? load.busyUs-tunedBusy:0,top());
         const bool lift=turnip::lifted() && tuned && !tuneFailed && governor.lifts(top());
         if (!over && !rouse && !lift) return;
         if (!tuned) {
-            governor={};tuneFailed=counted=0;seated=false;power={};
+            governor={};governor.set(mode);tuneFailed=counted=0;seated=false;power={};
             ringsFrom=now;
             answered();
         }
@@ -621,11 +626,11 @@ struct Device {
                     b->p.fallback,S::read(d.unqueued),Broker::read(b->dpu.moves),Broker::read(b->dpu.fail),relit,t.showLost,b->p.error);
                 // 27.3-0.0.22: the clock, with the milliseconds at each row; and frames that took more than 50 ms from the swap to the
                 // end of their copy, with who had the GPU when that was noticed.
-                journal.line("M7 turnip clock level=%u most=%u trying=%u proven=%u heat=%u hottest=%u votes=%u fails=%u busy=%u ms=%u,%u,%u,%u,%u,%u,%u,%u,%u proof=%u full=%u gate=%x lifts=%u\n",
+                journal.line("M7 turnip clock level=%u most=%u trying=%u proven=%u heat=%u hottest=%u votes=%u fails=%u busy=%u ms=%u,%u,%u,%u,%u,%u,%u,%u,%u proof=%u full=%u gate=%x lifts=%u mode=%u\n",
                     governor.level,top(),ladder.trying,ladder.proven,Broker::read(v[Stats::Heat]),Broker::read(v[Stats::MostHeat]),
                     Broker::read(v[Stats::Votes]),Broker::read(v[Stats::VoteFails]),tunedBusy/1000,
                     v[Stats::LevelMs],v[Stats::LevelMs+1],v[Stats::LevelMs+2],v[Stats::LevelMs+3],v[Stats::LevelMs+4],
-                    v[Stats::LevelMs+5],v[Stats::LevelMs+6],v[Stats::LevelMs+7],v[Stats::LevelMs+8],ladder.busyMs,ladder.fullMs,t.gated,turnip::lifts());
+                    v[Stats::LevelMs+5],v[Stats::LevelMs+6],v[Stats::LevelMs+7],v[Stats::LevelMs+8],ladder.busyMs,ladder.fullMs,t.gated,turnip::lifts(),governor.mode);
                 const unsigned all=__atomic_load_n(&t.longCount,__ATOMIC_ACQUIRE);
                 for (unsigned i=longTold+T::longKept<all ? all-T::longKept:longTold;i!=all;i++) {
                     const auto &l=t.longs[i%T::longKept];
