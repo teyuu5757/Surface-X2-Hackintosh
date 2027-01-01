@@ -34,6 +34,7 @@ private:
     void timeline();
     void resets();
     sam::Journal *file;
+    sam::Thin *thin;
     char *lines;
     unsigned lost, polls;
     surface6::PlatformClient platform{};
@@ -47,6 +48,7 @@ bool SurfaceJournal::start(IOService *provider)
 {
     if (!surface6::Evidence::wanted() || !IOService::start(provider)) return false;
     file = IONewZero(sam::Journal, 1);
+    thin = IONewZero(sam::Thin, 1);                         // without it every line goes in, as before
     lines = static_cast<char *>(IOMallocData(chunk + 1));
     if (!file || !lines || !surface6::launch<SurfaceJournal, &SurfaceJournal::run>(this)) return false;
     registerService();
@@ -348,6 +350,7 @@ void SurfaceJournal::run()
     journal.clock = [] { return unsigned(surface6::uptimeUs()); };
     journal.loud = surface6::Evidence::arg("surface-echo") == 1;
     journal.rolls = true;
+    if (thin) { thin->now = surface6::uptimeMs; journal.thin = thin; }
     journal.line("Surface M61 loaded\n");
     journal.line("Surface M61 revision build=22\n");
     const bool found = platform.find(5);
@@ -355,7 +358,7 @@ void SurfaceJournal::run()
     journal.line("Surface M61 platform found=%u held=%u\n", unsigned(found), unsigned(held));
     journal.line("Surface M61 tablet board=%x pci=%x fabric=%x\n", evidence.board, evidence.pci, evidence.fabric);
     surface6::LogPace pace{};
-    bool stored = false;
+    bool stored = false, spaced = false;
     for (unsigned i = 0; !isInactive(); ++i) {
         collect();
         if (pace.due(surface6::uptimeUs())) status();
@@ -366,6 +369,11 @@ void SurfaceJournal::run()
             surface6::milestone("SurfaceAtData");
             journal.line("Surface M61 held dropped=%u\n", journal.dropped + lost);
             resets();
+        }
+        // From the second file on: what counts since its last line has to come less often by itself (Thin.h).
+        if (journal.turn && !spaced) {
+            spaced = true;
+            if (auto *s = platform.shared()) surface6::Shared::store(s->seldom, 1);
         }
         IOSleep(250);
     }

@@ -32,7 +32,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 
 - `platform/SurfacePlatform.cpp` 保管引导程序交接的内存表和共用时钟，并转交各驱动的日志行，别的驱动通过 `platform/Platform.h` 取用。
 - `platform/SurfaceOff.cpp` 在关机的最后一步调用机器自带的固件。引导程序那一半是 `boot/OffStart.h`，两边共用 `platform/handoff/PowerOff.h`。`boot/StartClock.h` 把固件、菜单和引导程序各用了多久写进内核参数。
-- `diagnostics/SurfaceJournal.cpp` 替 SAM、蓝牙、触控和无线检查写日志；这几项各是独立的驱动。
+- `diagnostics/SurfaceJournal.cpp` 替 SAM、蓝牙、触控和无线检查写日志；这几项各是独立的驱动。第一份 `surface-devices-….log` 写到 512 KB 为止，每一行都在。写满以后轮流写 `surface-later-…-a.log` 和 `-b.log`，反复出现的固定行少得多：每份开头写一遍，出错的计数或状态变了马上写，其余有变化的最多 5 分钟一次（`diagnostics/Thin.h`）。事件总会写。从上一行开始数的量要由驱动自己拉长间隔，所以新的固定行要先看清它怎么数，再加进那张表。
 - `drivers/usb/SurfaceHost.cpp` 同时处理 USB 和启动盘的存储映射。
 - GPU 分成两部分。`drivers/gpu/` 是 Surface 自己的驱动，`drivers/gpu/turnip/` 是移植过来的 TurnipMetal：
   - `SurfaceGPU.cpp` 是 GPU 的服务，启动它的工作线程；程序打开 GPU 也经过它。它链接在显示扩展里，因为两者共用 `Broker.h` 里的结构。

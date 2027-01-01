@@ -99,6 +99,7 @@ private:
     void record(unsigned n);
     void moved(unsigned n);
     void moves();
+    bool seldom() const { return shared && surface6::Shared::read(shared->seldom); }       // the journal wants lines that come again and again less often
     static uint64_t identity(unsigned n);
     void features();
     uint32_t nap(unsigned ms);
@@ -456,8 +457,10 @@ bool SurfaceCPU::load(unsigned (&busy)[clusters], unsigned (&together)[clusters]
 // TO: the cluster times 100 and the place in its table.
 void SurfaceCPU::moved(unsigned n)
 {
+    // When lines are wanted seldom there is one of the last eight moves with each record, and no more.
+    if (stepped == 8) { memmove(steps, steps + 1, 7 * sizeof(steps[0])); stepped = 7; }
     steps[stepped++] = {surface6::uptimeMs(), n * 100 + governor[n].at};
-    if (stepped == 8) moves();
+    if (stepped == 8 && !seldom()) moves();
 }
 
 void SurfaceCPU::moves()
@@ -465,7 +468,7 @@ void SurfaceCPU::moves()
     if (!stepped) return;
     for (; stepped < 8; ++stepped) steps[stepped] = {};
     stepped = 0;
-    if (stepLines++ >= 1000) return;
+    if (!seldom() && stepLines++ >= 1000) return;
     const auto &s = steps;
     log.line("Surface M61 cpumoves t0=%u p0=%u t1=%u p1=%u t2=%u p2=%u t3=%u p3=%u t4=%u p4=%u t5=%u p5=%u t6=%u p6=%u t7=%u p7=%u\n",
              s[0].at, s[0].to, s[1].at, s[1].to, s[2].at, s[2].to, s[3].at, s[3].to, s[4].at, s[4].to, s[5].at, s[5].to,
@@ -600,7 +603,7 @@ unsigned SurfaceCPU::govern()
             }
         }
         if (now - begin >= 60000) remember();
-        if (now - told >= (records < 90 ? 10000u : 60000u)) {
+        if (now - told >= (seldom() ? 300000u : records < 90 ? 10000u : 60000u)) {
             told = now;
             record(++records);
         }

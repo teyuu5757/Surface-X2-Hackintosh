@@ -36,6 +36,7 @@ static void modes(const surface6::CpuGovernor *g)
     }
     ++stepsDone;
 }
+static unsigned seldomFrom;         // from so many seconds on the journal wants few lines
 // Sleeps to the end. In Burst a core asks every ten seconds, if it was told to.
 uint32_t SurfaceCPU::nap(unsigned ms)
 {
@@ -56,6 +57,7 @@ uint32_t SurfaceCPU::nap(unsigned ms)
         }
     } else turn = 0;
     if (hw.what == Machine::Modes) modes(governor);
+    if (seldomFrom && hw.us > seldomFrom * 1000000ull) surface6::board.seldom = 1;
     static uint64_t next, asked;
     if (hw.what != Machine::Burst) { next = asked = 0; IOSleep(ms); return 0; }
     if (asked && hw.us - asked < 1000) { if (hw.mhz(8) > burstTo) burstTo = hw.mhz(8); burstOther = hw.mhz(2); }
@@ -132,6 +134,36 @@ int main(int argc, char **)
     if (argc > 1) for (auto &l : hw.lines) fputs(l.c_str(), stdout);
     // Again: no word is written, and nothing is left out.
     run(M::Good, "ok", 80, [] { assert(hw.trail.empty() && SAYS("cpu state=6")); });
+    // 27.3-1.1.5. The journal's first file is full: one record in five minutes, and its times are those of all the five minutes, not of the last ten seconds.
+    seldomFrom = 100;
+    run(M::Good, "ok", 1100, [] {
+        std::vector<unsigned> sums;
+        unsigned moves = 0, records = 0;
+        for (auto &l : hw.lines) {
+            unsigned n, low, middle, high, most;
+            if (const char *t = strstr(l.c_str(), "cputime n="); t && strstr(t, "cluster=0") && sscanf(t, "cputime n=%u", &n) == 1 && sscanf(strstr(t, "low="), "low=%u middle=%u high=%u most=%u", &low, &middle, &high, &most) == 4)
+                sums.push_back(low + middle + high + most);
+            if (sums.size() > 9) { moves += l.find("cpumoves") != std::string::npos; records += l.find("cpugov") != std::string::npos; }
+        }
+        assert(sums.size() >= 12 && sums.size() <= 14 && records == 2 && moves <= 3);
+        for (size_t i = 1; i < sums.size(); ++i) assert(sums[i] > 9000 && sums[i] < 11000 ? i < 9 : sums[i] > 295000 && sums[i] < 305000);
+    });
+    // A clock that moves every few seconds: of all the moves of five minutes the last eight, in one line before the record.
+    run(M::Burst, "ok", 1100, [] {
+        unsigned lines = 0, records = 0, at = 0;
+        for (auto &l : hw.lines) {
+            unsigned when = 0, v[16]{};
+            if (const char *g = strstr(l.c_str(), "cpugov n="); g && sscanf(strstr(g, "at="), "at=%u", &when) == 1 && when > 110000) ++records, at = when;
+            const char *m = strstr(l.c_str(), "cpumoves t0=");
+            if (!m || sscanf(m, "cpumoves t0=%u p0=%u t1=%u p1=%u t2=%u p2=%u t3=%u p3=%u t4=%u p4=%u t5=%u p5=%u t6=%u p6=%u t7=%u p7=%u", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7, v + 8, v + 9, v + 10,
+                             v + 11, v + 12, v + 13, v + 14, v + 15) != 16 || v[0] < 120000) continue;
+            ++lines;
+            for (unsigned i = 2; i < 16; i += 2) assert(v[i] >= v[i - 2]);
+            assert(v[14] > at + 280000);                // the newest, just before the next record
+        }
+        assert(records == 3 && lines >= 2 && lines <= 3);
+    });
+    seldomFrom = 0;
     // After a sleep the processors' share is looked at once, and turned on again where it is off.
     run(M::Sleeps, nullptr, 100, [] {
         assert(SAYS("cpucachewake why=0 size=2800 state=1 lost=0") && SAYS("cpucachewake why=0 size=2800 state=1 lost=1") && SAYS("cpucachewake why=0 size=2800 state=1 lost=2"));
