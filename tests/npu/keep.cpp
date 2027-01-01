@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// Which translated networks the neural engine's service deletes (drivers/npu/user/patches/0008): in a folder of its own full of things that look alike.
+// Which translated networks the neural engine's service deletes (drivers/npu/user/patches/0008, 0009): in a folder of its own full of things that look alike.
 #undef NDEBUG
 #include "ane_bridge/X1EAneKeep.hpp"
 #include <cassert>
@@ -74,6 +74,14 @@ int main(int, char **argv)
     { const int fd = folder(AT_FDCWD, root.c_str()); remove(fd, "../outside/precious"); remove(fd, ""); remove(fd, "link"); close(fd); struct stat s; assert(!lstat((outside + "/precious.bin").c_str(), &s) && !lstat((outside + "/precious.mil").c_str(), &s)); }
     // A copy with something strange in it loses what is ours, and the folder stays.
     assert(!mkdir((root + "/odd.mil").c_str(), 0755)); file("odd.mil/model.mil", 10, old); file("odd.mil/notes.txt", 10, old); { const int fd = folder(AT_FDCWD, root.c_str()); remove(fd, "odd"); close(fd); } assert(!there("odd.x1ec") && !there("odd.mil/model.mil") && there("odd.mil/notes.txt"));
+    // Folders for a copy that never came: all that are a day old, in one round, and no network less for it. Not a younger one, none with anything in it, no link, nothing that is not ours.
+    for (const char *f : {"esp_01.mil", "esp_02.mil", "esp_03.mil", "young.mil", "hidden.mil", "inner.mil", "not ours.mil", "esp_04.d", "used.mil"}) assert(!mkdir((root + "/" + f).c_str(), 0755));
+    file("hidden.mil/.x", 0, today); assert(!mkdir((root + "/inner.mil/deep").c_str(), 0755)); file("used.x1ec", 10, today); file("used.url", 10, today);
+    for (const char *f : {"esp_01.mil", "esp_02.mil", "esp_03.mil", "hidden.mil", "inner.mil", "not ours.mil", "esp_04.d", "used.mil"}) dated(f, today - day);
+    dated("young.mil", today - day + 60); assert(!symlink((root + "/esp_04.d").c_str(), (root + "/to.mil").c_str())); dated("to.mil", today - day);
+    auto rest = all(); assert(once(root.c_str(), 1796200123, nobody).empty() && all() == rest);
+    for (const char *f : {"esp_01.mil", "esp_02.mil", "esp_03.mil", "used.mil"}) assert(rest.erase(f));
+    assert(once(root.c_str(), today, nobody).empty() && all() == rest); assert(once(root.c_str(), today, nobody).empty() && all() == rest);
     assert(once("/nowhere/at/all", now, nobody).empty());
     puts("PASS the translated networks: 30 days, 2 GiB, one at a time, never a loaded one, nothing but networks, and no harm from a wrong clock");
 }

@@ -316,6 +316,21 @@ class Keep(unittest.TestCase):
         self.assertEqual((service.count("keep::once("), service.count("keep_few_networks();"), service.count("keep::used(")), (1, 1, 1))
         self.assertIn("for (const auto &kv : g_cache().byId) if (sanitize_cache_id(kv.first) == name) return true;", service)
 
+    def test_the_copy_of_a_temporary_one(self):
+        """112 of 127 folders were empty (27.3-1.1.3): one for every start, of a network that has nothing to copy."""
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "cdsp-npu"
+            shutil.copytree(ROOT / "third_party/snapdragon-hackintosh/cdsp-npu", folder)
+            for patch in sorted((ROOT / "drivers/npu/user/patches").glob("*.patch")):
+                subprocess.run(["patch", "-s", "-F", "0", "-d", folder, "-p1", "-i", patch], check=True)
+            service = (folder / "ane_system/x1e_aned.mm").read_text()
+            begin = service.index("static std::string persist_tmp_mil_dir(")
+            Path(directory, "persist.inc").write_text(service[begin:service.index("\n}\n", begin) + 3])
+            subprocess.run(["xcrun", "clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-fobjc-arc", "-I", directory, ROOT / "tests/npu/copy.mm", "-framework", "Foundation", "-o", f"{directory}/copy"],
+                           check=True)
+            Path(directory, "room").mkdir()
+            self.assertIn("PASS", subprocess.run([f"{directory}/copy", f"{directory}/room"], check=True, capture_output=True, text=True, timeout=60).stdout)
+
 
 class Rest(unittest.TestCase):
     def test_the_service_ends(self):

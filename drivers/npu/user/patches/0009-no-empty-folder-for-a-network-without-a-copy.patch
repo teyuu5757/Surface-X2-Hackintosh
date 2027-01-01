@@ -1,0 +1,54 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+the neural engine: no empty folder for a network that has nothing to copy
+
+Of a network in a temporary place the service keeps a copy, NAME.mil in /var/db/x1e-ane. It made the folder first and then looked for what to copy. An Espresso network has neither
+.mil nor .bin files, and its name is made from the temporary path, so it is another one each time: 112 of the 127 folders on the Surface were empty (27.3-1.1.3, measured), one for
+about every start. Nothing ever used or deleted them. Now there is a folder only if there is a network to put into it.
+
+The empty ones that are there go when they are a day old, all at once and apart from the one network an hour: rmdir() takes nothing that has anything in it.
+
+tests/npu/copy.mm and tests/npu/keep.cpp.
+
+--- a/ane_bridge/X1EAneKeep.hpp
++++ b/ane_bridge/X1EAneKeep.hpp
+@@ -117,10 +117,22 @@
+     close(in);
+     (void)unlinkat(fd, copy.c_str(), AT_REMOVEDIR);     /* only if nothing else is in it */
+ }
++/* Folders for a copy that never came, a day old: all of them, for nothing is lost with them. One that has anything in it is not empty, and rmdir() leaves it. */
++inline void emptied(int fd, int64_t now) {
++    if (now < firstTime) return;
++    std::map<std::string, bool> old;
++    files(fd, [&](const char *file, const struct stat &st) {
++        std::string name;
++        const int64_t when = st.st_mtimespec.tv_sec;
++        if (kindOf(file, name) == 3 && S_ISDIR(st.st_mode) && possible(when, now) && now - when >= spared) old[file] = true;
++    });
++    for (const auto &f : old) (void)unlinkat(fd, f.first.c_str(), AT_REMOVEDIR);
++}
+ /* Once: the name of the network that went, or nothing. */
+ template<class Loaded> inline std::string once(const char *path, int64_t now, Loaded loaded) {
+     const int fd = folder(AT_FDCWD, path);
+     if (fd < 0) return {};
++    emptied(fd, now);
+     const std::string name = choose(read(fd, now, loaded), now);
+     if (!name.empty() && !loaded(name)) remove(fd, name);
+     close(fd);
+--- a/ane_system/x1e_aned.mm
++++ b/ane_system/x1e_aned.mm
+@@ -245,9 +245,12 @@
+     NSFileManager *fm = [NSFileManager defaultManager];
+     NSString *srcNS = [NSString stringWithUTF8String:src_dir.c_str()];
+     NSString *dstNS = [NSString stringWithUTF8String:dst_dir.c_str()];
+-    [fm createDirectoryAtPath:dstNS withIntermediateDirectories:YES attributes:nil error:nil];
+     NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:srcNS error:nil];
+-    bool copiedMil = false;
++    /* Surface: an Espresso network has no such file, and the folder would stay empty for ever. */
++    bool any = false, copiedMil = false;
++    for (NSString *it in items) any = any || [it hasSuffix:@".mil"];
++    if (!any) return src_dir;
++    [fm createDirectoryAtPath:dstNS withIntermediateDirectories:YES attributes:nil error:nil];
+     for (NSString *it in items) {
+         if ([it hasSuffix:@".mil"] || [it hasSuffix:@".bin"]) {
+             NSString *sp = [srcNS stringByAppendingPathComponent:it];
