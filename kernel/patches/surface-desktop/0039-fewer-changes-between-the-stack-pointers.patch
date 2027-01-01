@@ -1,0 +1,303 @@
+SPDX-License-Identifier: APSL-2.0
+
+arm64: fewer changes between the two stack pointers, as a trial
+
+For one call of a program the processor changed between SP1, the exception stack, and SP0 five times: it arrives on SP1, went to SP0, to SP1 for signing the saved
+state, back to SP0, and on the way out to SP1 for the check and back. There and back costs 28 cycles in a loop, of about 436 for a whole call (measured on the Surface
+with 27.3-1.0.5). With debug.surface_stay_sp1=1, or surface-stay=1 from the start, it is two: it stays on SP1 from the exception until the state is signed, and from the
+check until the return. Both ways are in this kernel and read the same switch at the same places, so that they can be measured in turn.
+
+What SP1 protects: every synchronous fault there ends the kernel, where on SP0 it could be handled and the code go on. Apple signs and checks there "as a backstop", for
+machines without Panic Lockdown. Both of these times lie whole within the longer ones, and ml_sign_thread_state() and ml_check_signed_state() still look whether it is so.
+
+  Who can change the frame between saving and signing?   As before. PC, state, LR, x16 and x17 are signed from registers, and on the way out checked and used from
+                                                         registers. The order of saving, signing and checking is the same.
+  Interrupts                                             All masked: by the processor on the way in, by DAIFSet on the way out.
+  A fault while signing                                  Ends the kernel, as before.
+  A fault while the other registers are saved or loaded  Ends the kernel now. Nothing is known that was handled there: these frames are wired memory.
+  The stack's limits                                     Nothing is stored on SP1's stack meanwhile; a fatal fault finds the same room as before.
+
+What had to be got right:
+1. The handler's address is signed with the stack pointer before the registers are saved and checked with it afterwards: with SP_EL0 both times.
+2. The kernel's stack is written to SP_EL0, for sp is SP1's.
+3. On the way out everything is loaded through x0, and the program's stack pointer, or that of the kernel that was interrupted, goes to SP_EL0 last.
+4. Only calls and faults of programs go to SP0 after signing. What was fatal on SP1 stays there, and interrupts come in as before.
+
+Left alone: writing ELR and SPSR only when they differ. It needs a branch, and a processor that guesses it wrong could run ahead to an old address of the kernel with the
+program's registers. That this one never does so cannot be shown.
+
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -102,6 +102,9 @@
+ 	char who[MAXCOMLEN + 1], text[47];
+ };
+ int surface_refused_on;
++/* A trial: the processor stays on its exception stack from the exception until the state is signed, and from the check of it until the return (osfmk/arm64/locore.s). */
++TUNABLE_WRITEABLE(uint32_t, surface_stay_sp1, "surface-stay", 0);
++SYSCTL_UINT(_debug, OID_AUTO, surface_stay_sp1, CTLFLAG_RW | CTLFLAG_LOCKED, &surface_stay_sp1, 0, "Surface: fewer changes between the two stack pointers");
+ static struct surface_refusal *surface_refusals;
+ static uint32_t surface_refused_lost;
+ 
+--- a/osfmk/arm64/exception_asm.h
++++ b/osfmk/arm64/exception_asm.h
+@@ -167,7 +167,7 @@
+ 
+ #define FLEH_DISPATCH64_OPTION_NONE 0
+ 
+-.macro SPILL_REGISTERS	mode options_register=
++.macro SPILL_REGISTERS	mode, options_register=, on_sp1=0
+ 	/* Spill remaining GPRs */
+ 	.if \mode != KERNEL_MODE
+ 	stp		x2, x3, [x0, SS64_X2]
+@@ -242,8 +242,10 @@
+ 
+ #if !CONFIG_SPTM
+ 	/* We don't have Panic Lockdown, so as a backstop switch to SP1 */
++.if \on_sp1==0
+ 	mrs		x19, SPSel
+ 	msr		SPSel, #1
++.endif
+ #endif /* !CONFIG_SPTM */
+ 
+ 	bl		_ml_sign_thread_state
+@@ -252,9 +254,11 @@
+ 
+ #if !CONFIG_SPTM
+ 	/* If we called in on SP0, switch back */
++.if \on_sp1==0
+ 	cbnz	x19, Lspill_registers_was_on_sp1_\@
+ 	msr		SPSel, #0
+ Lspill_registers_was_on_sp1_\@:
++.endif
+ #endif /* !CONFIG_SPTM */
+ 
+ 	mov		lr, x20
+--- a/osfmk/arm64/locore.s
++++ b/osfmk/arm64/locore.s
+@@ -946,6 +946,11 @@
+ #if __ARM_KERNEL_PROTECT__
+ 	mov		x18, #0 						// Zero x18 to avoid leaking data to user SS
+ #endif
++.ifc \guest_label, sync
++	adrp	x1, EXT(surface_stay_sp1)@page		// Surface: a trial, see el0_synchronous_stay
++	ldr		w1, [x1, EXT(surface_stay_sp1)@pageoff]
++	cbnz	w1, el0_synchronous_stay
++.endif
+ 	mrs		x0, TPIDR_EL1						// Load the thread register
+ 	LOAD_USER_PCB	dst=x0, src=x0, tmp=x1		// Load the user context pointer
+ 	mrs		x1, SP_EL0							// Load the user stack pointer
+@@ -1023,6 +1028,35 @@
+ 	mov		x2, #(FLEH_DISPATCH64_OPTION_SYNC_EXCEPTION)
+ 	b		fleh_dispatch64
+ 
++/*
++ * Surface, a trial (debug.surface_stay_sp1=1, both ways in one kernel). The same as above and as fleh_dispatch64, but the processor stays on SP1 from the exception until the
++ * state is signed, where it goes to SP0 and back to SP1 otherwise. x0 and x1 are on the exception stack.
++ * On SP1 every synchronous fault ends the kernel: that is why the state is signed there (SPILL_REGISTERS, "as a backstop"). The time on SP1 begins earlier here and ends at the same
++ * place, so what was strict stays so, and the saving of the registers is strict as well. Nothing is stored on the exception stack meanwhile.
++ */
++el0_synchronous_stay:
++	mrs		x0, TPIDR_EL1
++	LOAD_USER_PCB	dst=x0, src=x0, tmp=x1
++	mrs		x1, SP_EL0
++	str		x1, [x0, SS64_SP]
++	stp		x2, x3, [x0, SS64_X2]
++	ldp		x2, x3, [sp], #16					// the program's x0 and x1
++	stp		x2, x3, [x0, SS64_X0]
++	mrs		x1, TPIDR_EL1
++	LOAD_KERN_STACK_TOP	dst=x3, src=x1, tmp=x2
++	msr		SP_EL0, x3
++	adrp	x1, EXT(fleh_synchronous)@page
++	add		x1, x1, EXT(fleh_synchronous)@pageoff
++	mov		x2, #(FLEH_DISPATCH64_OPTION_SYNC_EXCEPTION)
++#if HAS_APPLE_PAC
++	pacia	x1, x3								// with the stack pointer that fleh_dispatch64 will check it against
++#endif
++	SPILL_REGISTERS KERNEL_MODE, options_register=x2, on_sp1=1	// ml_sign_thread_state looks whether that is so
++	msr		SPSel, #0
++	and		x23, x23, #(PSR64_MODE_EL_MASK)
++	SANITIZE_FPCR x25, x2, 2
++	b		Lfleh_dispatch64_from_el0
++
+ el0_irq_vector_64_long:
+ 	EL0_64_VECTOR	irq
+ 	EL0_64_VECTOR_SWITCH_TO_INT_STACK
+@@ -1113,6 +1147,7 @@
+ 
+ 
+ 2:
++Lfleh_dispatch64_from_el0:
+ #if HAS_MTE
+ 	/*
+ 	 * Exception came from userspace, so there's some gatekeeping that we
+@@ -1936,65 +1971,19 @@
+ 
+ 	b		exception_return_unint_tpidr_x3
+ 
+-exception_return:
+-	msr		DAIFSet, #DAIFSC_ALL				// Disable exceptions
+-exception_return_unint:
+-	mrs		x3, TPIDR_EL1					// Load thread pointer
+-exception_return_unint_tpidr_x3:
+-	mov		sp, x21						// Reload the pcb pointer
+-
+-#if !__ARM_KERNEL_PROTECT__
+-	/*
+-	 * Restore x18 only if the task has the entitlement that allows
+-	 * usage. Those are very few, and can move to something else
+-	 * once we use x18 for something more global.
+-	 *
+-	 * This is not done here on devices with __ARM_KERNEL_PROTECT__, as
+-	 * that uses x18 as one of the global use cases (and will reset
+-	 * x18 later down below).
+-	 *
+-	 * It's also unconditionally skipped for translated threads,
+-	 * as those are another use case, one where x18 must be preserved.
+-	 */
+-
+-	mov		x18, #0
+-	mrs		x1, TPIDR_EL0
+-	tbz		x1, MACHDEP_TPIDR_FLAG_PRESERVE_X18_SHIFT, Lexception_return_restore_registers
+-
+-exception_return_unint_tpidr_x3_restore_x18:
+-	ldr		x18, [sp, SS64_X18]
+-
+-#else /* !__ARM_KERNEL_PROTECT__ */
+-	/*
+-	 * If we are going to eret to userspace, we must return through the EL0
+-	 * eret mapping.
+-	 */
+-	ldr		w1, [sp, SS64_CPSR]									// Load CPSR
+-	tbnz		w1, (PSR64_MODE_EL_SHIFT + 1), Lskip_el0_eret_mapping	// EL2t/h
+-
+-	/* We need to switch to the EL0 mapping of this code to eret to EL0. */
+-	adrp		x0, EXT(ExceptionVectorsBase)@page				// Load vector base
+-	adrp		x1, Lexception_return_restore_registers@page	// Load target PC
+-	add		x1, x1, Lexception_return_restore_registers@pageoff
+-	MOV64		x2, ARM_KERNEL_PROTECT_EXCEPTION_START			// Load EL0 vector address
+-	sub		x1, x1, x0											// Calculate delta
+-	add		x0, x2, x1											// Convert KVA to EL0 vector address
+-	br		x0
+-
+-Lskip_el0_eret_mapping:
+-#endif /* !__ARM_KERNEL_PROTECT__ */
+-
+-Lexception_return_restore_registers:
+-	mov 	x0, sp								// x0 = &pcb
++/*
++ * Surface, a trial: with STAY the processor goes to SP1 before the state is checked and stays there until the eret, which selects the stack by SPSR as ever.
++ */
++.macro RESTORE_AND_RETURN stay
+ 	// Loads authed $x0->ss_64.pc into x1 and $x0->ss_64.cpsr into w2
+-	AUTH_THREAD_STATE_IN_X0	x20, x21, x22, x23, x24, x25, el0_state_allowed=1
++	AUTH_THREAD_STATE_IN_X0	x20, x21, x22, x23, x24, x25, el0_state_allowed=1, stay_on_sp1=\stay
+ 
+ 	msr		ELR_EL1, x1							// Load the return address into ELR
+ 	msr		SPSR_EL1, x2						// Load the return CPSR into SPSR
+ 
+ /* Restore special register state */
+-	ldr		w3, [sp, NS64_FPSR]
+-	ldr		w4, [sp, NS64_FPCR]
++	ldr		w3, [x0, NS64_FPSR]
++	ldr		w4, [x0, NS64_FPCR]
+ 
+ 	msr		FPSR, x3
+ 	mrs		x5, FPCR
+@@ -2138,7 +2127,11 @@
+ 
+ 	// Restore stack pointer and our last two GPRs
+ 	ldr		x1, [x0, SS64_SP]
++.if \stay
++	msr		SP_EL0, x1							// of the program or of the kernel that was interrupted; SP1 was not touched
++.else
+ 	mov		sp, x1
++.endif
+ 
+ #if __ARM_KERNEL_PROTECT__
+ 	ldr		w18, [x0, SS64_CPSR]				// Stash CPSR
+@@ -2176,6 +2169,64 @@
+ #endif /* __ARM_KERNEL_PROTECT__ */
+ 
+ 	ERET_NO_STRAIGHT_LINE_SPECULATION
++.endmacro
++
++exception_return:
++	msr		DAIFSet, #DAIFSC_ALL				// Disable exceptions
++exception_return_unint:
++	mrs		x3, TPIDR_EL1					// Load thread pointer
++exception_return_unint_tpidr_x3:
++	mov		sp, x21						// Reload the pcb pointer
++
++#if !__ARM_KERNEL_PROTECT__
++	/*
++	 * Restore x18 only if the task has the entitlement that allows
++	 * usage. Those are very few, and can move to something else
++	 * once we use x18 for something more global.
++	 *
++	 * This is not done here on devices with __ARM_KERNEL_PROTECT__, as
++	 * that uses x18 as one of the global use cases (and will reset
++	 * x18 later down below).
++	 *
++	 * It's also unconditionally skipped for translated threads,
++	 * as those are another use case, one where x18 must be preserved.
++	 */
++
++	mov		x18, #0
++	mrs		x1, TPIDR_EL0
++	tbz		x1, MACHDEP_TPIDR_FLAG_PRESERVE_X18_SHIFT, Lexception_return_restore_registers
++
++exception_return_unint_tpidr_x3_restore_x18:
++	ldr		x18, [sp, SS64_X18]
++
++#else /* !__ARM_KERNEL_PROTECT__ */
++	/*
++	 * If we are going to eret to userspace, we must return through the EL0
++	 * eret mapping.
++	 */
++	ldr		w1, [sp, SS64_CPSR]									// Load CPSR
++	tbnz		w1, (PSR64_MODE_EL_SHIFT + 1), Lskip_el0_eret_mapping	// EL2t/h
++
++	/* We need to switch to the EL0 mapping of this code to eret to EL0. */
++	adrp		x0, EXT(ExceptionVectorsBase)@page				// Load vector base
++	adrp		x1, Lexception_return_restore_registers@page	// Load target PC
++	add		x1, x1, Lexception_return_restore_registers@pageoff
++	MOV64		x2, ARM_KERNEL_PROTECT_EXCEPTION_START			// Load EL0 vector address
++	sub		x1, x1, x0											// Calculate delta
++	add		x0, x2, x1											// Convert KVA to EL0 vector address
++	br		x0
++
++Lskip_el0_eret_mapping:
++#endif /* !__ARM_KERNEL_PROTECT__ */
++
++Lexception_return_restore_registers:
++	mov 	x0, sp								// x0 = &pcb
++	adrp	x1, EXT(surface_stay_sp1)@page
++	ldr		w1, [x1, EXT(surface_stay_sp1)@pageoff]
++	cbnz	w1, Lexception_return_stay
++	RESTORE_AND_RETURN stay=0
++Lexception_return_stay:
++	RESTORE_AND_RETURN stay=1
+ 
+ user_take_ast:
+ 	PUSH_FRAME
+--- a/osfmk/arm64/machine_routines_asm.h
++++ b/osfmk/arm64/machine_routines_asm.h
+@@ -53,7 +53,7 @@
+  * tmp6 - scratch register 6
+  */
+ /* BEGIN IGNORE CODESTYLE */
+-.macro AUTH_THREAD_STATE_IN_X0 tmp1, tmp2, tmp3, tmp4, tmp5, tmp6, el0_state_allowed=0
++.macro AUTH_THREAD_STATE_IN_X0 tmp1, tmp2, tmp3, tmp4, tmp5, tmp6, el0_state_allowed=0, stay_on_sp1=0
+ #if __has_feature(ptrauth_calls)
+ 	msr		SPSel, #1
+ #endif
+@@ -95,7 +95,9 @@
+ 	mov		x2, \tmp2
+ 	mov		x16, x4
+ 	mov		x17, x5
++.if \stay_on_sp1==0
+ 	msr		SPSel, #0
++.endif
+ 
+ .if \el0_state_allowed==0
+ 	and		\tmp2, \tmp2, #PSR64_MODE_MASK

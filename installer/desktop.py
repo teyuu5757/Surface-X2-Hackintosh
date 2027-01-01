@@ -282,6 +282,12 @@ def page_args(port):
     return " surface-pages=16" if wish == "16" else ""
 
 
+def stay_args(port):
+    """SURFACE_STAY=1 in the environment: the emulator starts with the shorter way into the kernel (kernel/patches/surface-desktop/0039). On the Surface it is switched
+    while the system runs, debug.surface_stay_sp1, and is off at the start."""
+    return " surface-stay=1" if os.environ.get("SURFACE_STAY") == "1" and port == 2 else ""
+
+
 def boot_args(layout, port, *, usb_trace=False, sam=False):
     # The upstream compatibility arguments, with the Surface counter frequency
     # and UUIDs of the two prepared APFS physical stores.
@@ -297,7 +303,7 @@ def boot_args(layout, port, *, usb_trace=False, sam=False):
             f" droidvm-timebase-hz=19200000{timeouts}"
             " k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond"
             f" surface-m5-root-media={layout['system']['partition']}"
-            f" surface-m5-isc-media={layout['isc']['partition']}") + page_args(port)
+            f" surface-m5-isc-media={layout['isc']['partition']}") + page_args(port) + stay_args(port)
     if port == 3:
         args += " " + PANIC_ARG
     # On 26C60 this emits the prepared TRBs and transfer events for every

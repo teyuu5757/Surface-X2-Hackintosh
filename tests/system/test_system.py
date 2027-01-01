@@ -185,6 +185,10 @@ class SystemImage(unittest.TestCase):
         for arg in ("ml-timeout-lock-scale=40", "ml-timeout-lock-panic-scale=40", "ml-timeout-ticket-lock-scale=40", "ml-timeout-debug-ack-scale=100"):
             self.assertIn(arg, virt)
         self.assertFalse([arg for arg in surface if "timeout" in arg])
+        with patch.dict(os.environ, {"SURFACE_STAY": "1"}):
+            self.assertIn("surface-stay=1", boot_args(layout, 2).split())
+            self.assertFalse([arg for arg in boot_args(layout, 3).split() if arg.startswith("surface-stay")])
+        self.assertFalse([arg for arg in virt + surface if arg.startswith("surface-stay")])
         self.assertLess(len(boot_args(layout, 2)) + 352, 1024)
         self.assertIn("surface-m5-root-media=" + layout["system"]["partition"], virt)
         self.assertIn("surface-m5-isc-media=" + layout["isc"]["partition"], virt)
