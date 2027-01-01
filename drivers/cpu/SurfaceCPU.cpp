@@ -14,7 +14,9 @@
 // second cluster's way (Scmi.h, FastChannel) has a word of its own: a start that
 // finds "fast" governs the first cluster only, and leaves "nofast" for the next.
 #include <IOKit/IOLib.h>
+#include <IOKit/IOMessage.h>
 #include <IOKit/IOService.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <arm/machine_routines.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
@@ -53,6 +55,7 @@ class SurfaceCPU : public IOService {
 public:
     bool start(IOService *provider) override;
     void run();
+    static IOReturn woken(void *self, void *, UInt32 message, IOService *, void *, vm_size_t);
 private:
     using Scmi = surface6::Scmi;
     static constexpr unsigned cores = 12, clusters = Scmi::domains, tries = 4, rounds = 4000;
@@ -116,6 +119,8 @@ private:
     surface6::FrameWatch frames{};
     surface6::DiskWatch disk{};
     surface6::MemoryClock memory{};         // 27.3-0.7.5
+    surface6::ProcessorCache cache{};    // 27.3-1.0.19
+    unsigned slept;                      // the system has, and nobody has looked yet
     surface6::CorePick pick{};           // 27.3-0.7.6
     Heat heat[clusters]{};
     int celsius[clusters]{};
@@ -491,6 +496,13 @@ void SurfaceCPU::watch()
     __atomic_store_n(&surface_clock_slow, slow, __ATOMIC_RELEASE);
 }
 
+// The system is awake again. GOVERN looks at what may have changed: this comes on a thread of the system's, which has others to tell.
+IOReturn SurfaceCPU::woken(void *self, void *, UInt32 message, IOService *, void *, vm_size_t)
+{
+    if (message == kIOMessageSystemHasPoweredOn) __atomic_store_n(&static_cast<SurfaceCPU *>(self)->slept, 1u, __ATOMIC_RELEASE);
+    return kIOReturnSuccess;
+}
+
 unsigned SurfaceCPU::govern()
 {
     using surface6::uptimeMs;
@@ -517,6 +529,10 @@ unsigned SurfaceCPU::govern()
         }
         // The next look counts from here: with the rest before it even a core that never stops would seem half busy, and stay below its highest level.
         if (eager) { (void)load(busy, together); continue; }
+        if (__atomic_exchange_n(&slept, 0u, __ATOMIC_ACQUIRE)) {
+            cache.woken(log);
+            log.line("Surface M61 cpucachewake why=%u size=%x state=%x lost=%u\n", cache.why, cache.size, cache.state, cache.lost);
+        }
         const bool right = load(busy, together);
         strange = right ? 0 : strange + 1;
         if (strange == 50) return BadAccount;
@@ -649,9 +665,9 @@ void SurfaceCPU::run()
     log.line("Surface M61 cpuruns first=%u second=%u nofast=%u why=%u\n", governed[0], governed[1], noFast, why);
     unsigned share = 1;
     (void)PE_parse_boot_argn("surface_cpu_cache", &share, sizeof(share));
-    surface6::ProcessorCache cache{};
     cache.begin<surface6::DataNote>(log, cacheNote, share);
     log.line("Surface M61 cpucache why=%u size=%x state=%x\n", cache.why, cache.size, cache.state);
+    if (!cache.why && getPMRootDomain()) (void)registerSleepWakeInterest(&SurfaceCPU::woken, this, nullptr);
     if (governed[0] || governed[1]) {
         tell(Governs, 0);
         why = govern();

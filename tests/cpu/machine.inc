@@ -18,11 +18,22 @@ struct kmod_info_t;
 #define M5_PORT 3
 #define OSDeclareDefaultStructors(x)
 #define OSDefineMetaClassAndStructors(x, y)
+typedef int IOReturn;
+typedef uint32_t UInt32;
+typedef size_t vm_size_t;
+enum : UInt32 { kIOReturnSuccess = 0, kIOMessageSystemWillSleep = 0xe0000280, kIOMessageSystemHasPoweredOn = 0xe0000300, kIOMessageSystemWillPowerOn = 0xe0000320 };
+struct IOService;
+typedef IOReturn (*IOServiceInterestHandler)(void *, void *, UInt32, IOService *, void *, vm_size_t);
+// Who wants to hear of sleep and waking.
+static IOServiceInterestHandler hears;
+static void *hearer;
+static inline bool getPMRootDomain() { return true; }
+static inline int registerSleepWakeInterest(IOServiceInterestHandler h, void *who, void *) { hears = h; hearer = who; return 1; }
 struct IOService { virtual ~IOService() {} virtual bool start(IOService *) { return true; } void registerService() {} };
 
 struct Done {};
 struct Machine {
-    enum Case { Good, Capped, Deaf, NoTable, Skipped, Falls, Lowered, Garbage, DeadCore, OnBattery, Slow, FastDeaf, NoFast, Burst } what = Good;
+    enum Case { Good, Capped, Deaf, NoTable, Skipped, Falls, Lowered, Garbage, DeadCore, OnBattery, Slow, FastDeaf, NoFast, Burst, Sleeps, Refuses } what = Good;
     uint64_t us = 9000000, limit = 0;
     std::string file, trail;
     bool have = false;
@@ -217,8 +228,18 @@ static Shared board;
 struct PlatformClient {
     bool find(unsigned) { return true; }
     Shared *shared() const { return &board; }
-    bool lookCache(unsigned n, CacheAsk &a) const { assert(n == 1); a.state = 2; return true; }
-    bool changeCache(CacheAsk::What, unsigned n, CacheAsk &a) const { assert(n == 1); a.size = 0x2800; a.state = 1; return true; }
+    static inline unsigned size, state, looks;              // of the processors' share, as the cache has it
+    bool lookCache(unsigned n, CacheAsk &a) const { assert(n == 1); ++looks; a.why = 0; a.size = size; a.state = state; return true; }
+    bool changeCache(CacheAsk::What what, unsigned n, CacheAsk &a) const
+    {
+        assert(n == 1);
+        a.why = hw.what == Machine::Refuses && looks > 1 ? unsigned(CacheAsk::NotDone) : 0;
+        if (!a.why && what == CacheAsk::SetUp) size = 0x2800;
+        if (!a.why && what == CacheAsk::On) { assert(size); state = 1; }
+        a.size = size;
+        a.state = state;
+        return true;
+    }
     void line(const char *format, ...) const
     {
         char t[512];

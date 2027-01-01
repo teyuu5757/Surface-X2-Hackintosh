@@ -91,6 +91,7 @@ FIELDS = {
     "cpuaccount": "core rest wall",
     "cpuruns": "first second nofast why",
     "cpucache": "why size state",
+    "cpucachewake": "why size state lost",
     "cpumoves": "t0 p0 t1 p1 t2 p2 t3 p3 t4 p4 t5 p5 t6 p6 t7 p7",
     "disk": "found segment rid id klass cmd portid portcmd buses",
     "diskway": "route gdsc cfg clocks votes lnk portid portcmd cmd pm signals",
@@ -226,7 +227,7 @@ BOARD_POINTS = ("pending", "target", "exact", "default", "reference-3378", "miss
 
 def hexa(tag, name):
     """Whether a line has this number in hex: everywhere the same, but for the line on the system cache."""
-    return name != "why" if tag == "cpucache" else name in HEX
+    return name in ("size", "state") if tag in ("cpucache", "cpucachewake") else name in HEX
 
 
 def decode(message):
