@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
+// Whether two Metal drivers get each other's shaders from Metal's cache on the disk (drivers/gpu/turnip/patches/0014). To be run with a new driver
+// beside the one in use, before the kernel asks for the new one: a driver that is handed the code of another compiler cannot draw.
+//
+//   clang++ -std=c++20 -O2 -fobjc-arc gpucache.mm -framework Metal -framework Foundation -framework IOKit -o gpucache
+//   gpucache BUNDLE BUNDLE            "-" is the system's own driver
+//
+// Each round has kernels that were never compiled before: one driver makes and runs them, then the other, then the first again, each in a process
+// of its own.
+#import <IOKit/IOKitLib.h>
+#import <Metal/Metal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+
+extern char **environ;
+extern "C" void MTLAddDevice(id<MTLDevice>);
+@interface NSObject (Driver)
+- (id)initWithAcceleratorPort:(io_service_t)port;
+@end
+
+static id<MTLDevice> deviceOf(const char *path) {
+    NSArray<id<MTLDevice>> *all = MTLCopyAllDevices();       // Metal is set up before a device is added to it
+    if (!strcmp(path, "-")) return MTLCreateSystemDefaultDevice() ?: all.firstObject;
+    NSBundle *bundle = [NSBundle bundleWithPath:@(path)];
+    Class driver = [bundle load] ? bundle.principalClass : nil;
+    const io_service_t port = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"));
+    id<MTLDevice> made = driver && port ? [[driver alloc] initWithAcceleratorPort:port] : nil;
+    if (port) IOObjectRelease(port);
+    if (made) MTLAddDevice(made);
+    return made;
+}
+
+// Two kernels that the number tells from all others. The second reads a buffer that it does not write.
+static int compute(const char *path, uint32_t number) {
+    id<MTLDevice> device = deviceOf(path);
+    if (!device) return puts("  no device"), 1;
+    const uint32_t factor = number * 2 + 1;
+    NSString *source = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void counts(device uint *out [[buffer(0)]], uint id [[thread_position_in_grid]]) { out[id] = id * %uu + %uu; }\n"
+        "kernel void reads(device uint *out [[buffer(0)]], device const uint *in [[buffer(1)]], uint id [[thread_position_in_grid]]) {\n"
+        "    out[id] = in[id] * %uu + %uu;\n}",
+        factor, number, factor, number];
+    NSError *error;
+    id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&error];
+    if (!library) return printf("  %s\n", error.localizedDescription.UTF8String), 1;
+    int failed = 0;
+    for (NSString *name in @[@"counts", @"reads"]) {
+        id<MTLComputePipelineState> pipeline = [device newComputePipelineStateWithFunction:[library newFunctionWithName:name] error:&error];
+        if (!pipeline) {
+            printf("  %s: %s\n", name.UTF8String, error.localizedDescription.UTF8String), failed = 1;
+            continue;
+        }
+        id<MTLBuffer> out = [device newBufferWithLength:4096 options:0], in = [device newBufferWithLength:4096 options:0];
+        for (uint32_t i = 0; i < 1024; i++) static_cast<uint32_t *>(in.contents)[i] = i;
+        id<MTLCommandBuffer> commands = [[device newCommandQueue] commandBuffer];
+        id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+        [encoder setComputePipelineState:pipeline];
+        [encoder setBuffer:out offset:0 atIndex:0];
+        [encoder setBuffer:in offset:0 atIndex:1];
+        [encoder dispatchThreads:MTLSizeMake(1024, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [encoder endEncoding];
+        [commands commit];
+        [commands waitUntilCompleted];
+        bool right = !commands.error;
+        for (uint32_t i = 0; i < 1024; i++) right &= static_cast<uint32_t *>(out.contents)[i] == i * factor + number;
+        if (!right) printf("  %s: wrong numbers\n", name.UTF8String), failed = 1;
+    }
+    return failed;
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        if (argc == 4 && !strcmp(argv[1], "--one")) return compute(argv[2], uint32_t(strtoul(argv[3], nullptr, 10)));
+        if (argc != 3) return puts("gpucache BUNDLE BUNDLE"), 2;
+        int failed = 0;
+        for (int round = 0; round < 4; round++) {
+            char number[16];
+            snprintf(number, sizeof number, "%u", arc4random() >> 1);
+            for (int step = 0; step < 3; step++) {
+                char *driver = argv[1 + ((round + step) & 1)], *arguments[] = {argv[0], const_cast<char *>("--one"), driver, number, nullptr};
+                printf("round %d, %s %s\n", round + 1, step == 0 ? "first" : step == 1 ? "behind it" : "again", driver);
+                fflush(stdout);
+                const char *self = NSBundle.mainBundle.executablePath.fileSystemRepresentation;
+                pid_t child;
+                int status = -1;
+                if (posix_spawn(&child, self, nullptr, nullptr, arguments, environ) || waitpid(child, &status, 0) < 0 || status) failed++;
+            }
+        }
+        printf("%d of 12 failed\n", failed);
+        return failed != 0;
+    }
+}

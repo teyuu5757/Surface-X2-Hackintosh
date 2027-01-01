@@ -1,0 +1,103 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+driver: a shader is compiled again by another compiler
+
+Metal keeps compiled shaders on the disk. Its key is made of the function, the pipeline and what the driver adds, and of nothing that names the
+compiler: the identity that the driver gives to MTLCompiler as its cacheUUID does not get there. So after a change of the compiler a driver
+was handed the code of the one before it, and the other way round after going back.
+
+Measured on 27.3-1.0.7 with the driver of then and the next one (patches/0013 changed what the two parts of the driver share, shader_abi.h), and
+kernels that the Surface had never seen: the driver that compiled a kernel could use it, and the other one failed with "out of memory for the
+pipeline", whichever came first. With the new one installed, that would have been every shader that any program had in its cache.
+
+The first eight bytes of the identity are part of the driver's key now. They come back with the code, as the whole key does, so code of another
+compiler would also be refused for what it is. A driver without this field has a shorter key and finds nothing of these.
+diagnostics/gpucache tries it with any two drivers.
+
+diff --git a/driver/Compiler.mm b/driver/Compiler.mm
+index 3872099..592b2a7 100644
+--- a/driver/Compiler.mm
++++ b/driver/Compiler.mm
+@@ -20,6 +20,21 @@ bool neverViews() {
+     return never;
+ }
+ 
++// Metal's cache key covers the function, the pipeline and the driver's key, and nothing of the compiler. See metal_driver.py.
++NSData *compilerIdentity() {
++    static NSData *const identity = [NSData dataWithContentsOfURL:[[NSBundle bundleForClass:AdrenoDevice.class] URLForResource:@"compiler"
++                                                                                                                 withExtension:@"identity"]];
++    return identity.length == CC_SHA256_DIGEST_LENGTH ? identity : nil;
++}
++uint64_t compilerInKey() {
++    static const uint64_t first = [] {
++        uint64_t bytes = 0;
++        [compilerIdentity() getBytes:&bytes length:sizeof bytes];
++        return bytes;
++    }();
++    return first;
++}
++
+ void *copyKey(const shader::CompileKey &key, NSData *libraries, NSUInteger *size) {
+     *size = sizeof key + libraries.length;
+     void *copy = malloc(*size);
+@@ -61,6 +76,7 @@ static shader::CompileKey stageKey(shader::Stage stage, MTLRenderPipelineDescrip
+         .amplification = uint8_t(std::clamp<NSUInteger>(descriptor.maxVertexAmplificationCount, 1, 2)),
+         .takesCommands = descriptor.supportIndirectCommandBuffers && takesCommands,
+         .deeperCalls = deeperCalls(callStackDepth),
++        .compiler = compilerInKey(),
+     };
+ }
+ 
+@@ -113,6 +129,7 @@ shader::CompileKey tileKey(MTLTileRenderPipelineDescriptor *descriptor) {
+         .stage = shader::Stage::Compute,
+         .samples = uint8_t(std::max<NSUInteger>(descriptor.rasterSampleCount, 1)),
+         .deeperCalls = deeperCalls(descriptor.maxCallStackDepth),
++        .compiler = compilerInKey(),
+     };
+     setThreads(key, descriptor.requiredThreadsPerThreadgroup);
+     for (unsigned i = 0; i < 8; i++) {
+@@ -133,6 +150,7 @@ shader::CompileKey compileKey(MTLComputePipelineDescriptor *descriptor) {
+         .deeperCalls = deeperCalls(descriptor.maxCallStackDepth),
+         .plainLoads = wantedPlainLoads || neverViews(),
+         .codedTextures = wantedCodedTextures,
++        .compiler = compilerInKey(),
+     };
+ }
+ 
+@@ -223,9 +241,8 @@ static NSString *acceptedPath(NSString *path) {
+ - (MTLCompiler *)newCompilerWithFlags:(uint64_t)flags {
+     NSBundle *bundle = [NSBundle bundleForClass:AdrenoDevice.class];
+     NSString *plugin = acceptedPath([bundle pathForResource:@"libAdrenoCompiler" ofType:@"dylib"]);
+-    // Metal's cache key covers the function, the pipeline and the driver's key; this identity covers the compiler. See metal_driver.py.
+-    NSData *identity = [NSData dataWithContentsOfURL:[bundle URLForResource:@"compiler" withExtension:@"identity"]];
+-    if (!plugin || identity.length != CC_SHA256_DIGEST_LENGTH) return nil;
++    NSData *identity = compilerIdentity();
++    if (!plugin || !identity) return nil;
+     static constexpr uint32_t chip = shader::chipID;
+     dispatch_data_t target = dispatch_data_create(&chip, sizeof chip, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+     return [[AdrenoCompiler alloc] initWithTargetData:target
+diff --git a/shader_abi.h b/shader_abi.h
+index e1b10cf..0094580 100644
+--- a/shader_abi.h
++++ b/shader_abi.h
+@@ -62,6 +62,7 @@ struct CompileKey {                                    // and after it the files
+     uint32_t colorCodes : 24;      // fragment, tile function: a ColorCode of three bits per colour attachment
+     Tessellation tessellation;     // vertex
+     uint64_t codedTextures;        // fragment, compute: the textures of index 0 to 63 that TextureCodes describes
++    uint64_t compiler;             // the first bytes of its identity: Metal's cache on the disk tells the code of two compilers apart by this alone
+     uint32_t varyings[32];         // vertex, mesh: CompiledStage::varyings of the fragment function
+ 
+     constexpr ColorCode colorCode(unsigned attachment) const { return ColorCode(colorCodes >> 3 * attachment & 7); }
+diff --git a/tests/compiler/lab.py b/tests/compiler/lab.py
+index 6781edb..0132d00 100644
+--- a/tests/compiler/lab.py
++++ b/tests/compiler/lab.py
+@@ -17,7 +17,7 @@ class Refused(Exception):
+ 
+ class CompileKey(c.Structure):
+     _fields_ = [('stage', c.c_uint8), ('samples', c.c_uint8, 4), ('amplification', c.c_uint8, 2), ('meshed', c.c_uint8, 1), ('flipsPointCoord', c.c_uint8, 1), ('threads', c.c_uint16 * 3),
+-                ('takesCommands', c.c_uint32, 1), ('deeperCalls', c.c_uint32, 6), ('plainLoads', c.c_uint32, 1), ('colorCodes', c.c_uint32, 24), ('tessellation', c.c_uint8 * 4), ('codedTextures', c.c_uint64), ('varyings', c.c_uint32 * 32)]
++                ('takesCommands', c.c_uint32, 1), ('deeperCalls', c.c_uint32, 6), ('plainLoads', c.c_uint32, 1), ('colorCodes', c.c_uint32, 24), ('tessellation', c.c_uint8 * 4), ('codedTextures', c.c_uint64), ('compiler', c.c_uint64), ('varyings', c.c_uint32 * 32)]
+ 
+ 
+ class SamplerState(c.Structure):

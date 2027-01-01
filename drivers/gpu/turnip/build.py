@@ -129,8 +129,8 @@ def patched():
     if not stamp.is_file() or stamp.read_text() != wanted:
         if changes() not in ('', applied.read_text() if applied.is_file() else ''):
             sys.exit(f'{TREE} has changes that patches/ does not account for: make them a patch, or check the tree out again')
-        run('git', '-C', TREE, 'checkout', '-q', '--detach', PIN['commit'])
-        run('git', '-C', TREE, 'checkout', '-q', '--', '.')
+        run('git', '-C', TREE, 'checkout', '-q', '-f', '--detach', PIN['commit'])
+        run('git', '-C', TREE, 'clean', '-fdq')            # the files that a patch of the last series brought
         for patch in patches():
             run('git', '-C', TREE, 'apply', '--whitespace=nowarn', patch)
         applied.write_text(changes())
