@@ -138,7 +138,7 @@ These are the results of 27.3-1.0.17, measured anew on this Surface on 2 January
 
 Waking a thread, pipes, opening files and `fork` are faster than on the M4 Pro, and making a thread takes about as long. Starting a program and new memory take nearly 30% longer, a system call 60%. Of a system call the processor's own way into the kernel and back is only about an eighth; the rest is saving registers, signing and checking the thread's state, booking the time that has passed, and the kernel's own code.
 
-Since 27.3-1.0.17 a page of memory has 16 KB, as on a Mac, instead of 4. The system keeps account of a quarter of the pages, which is why new memory and starting programs are faster. `fork` went from 0.38 to 0.21 ms, most likely for the same reason [inferred]. Making a thread has not become faster: the best is still 10.7 µs, but mostly it takes about 12, where it was between 11 and 12 before, and the reason is not known yet.
+Since 27.3-1.0.17 a page of memory has 16 KB, as on a Mac, instead of 4. The system keeps account of a quarter of the pages, which is why new memory and starting programs are faster. `fork` went from 0.38 to 0.21 ms, most likely for the same reason [inferred]. Making a thread has not become faster: the best is still 10.7 µs, but mostly it takes about 12, where it was between 11 and 12 before, most likely because each new thread has two pages of stack to clear, and a page now has 16 KB instead of 4 [inferred].
 
 The best of the runs for both computers, here five minutes after the start. The tool is [`smallwork`](diagnostics/smallwork.c); making and waking a thread and starting a program are by [`smallwork_best`](diagnostics/smallwork_best.c), and `fork` by another small program.
 

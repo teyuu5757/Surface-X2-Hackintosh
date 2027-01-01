@@ -24,7 +24,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 
 - **Once open, programs should run as fast as before** [inferred]. The processor's own tables still have one entry for each 4 KB; what changed is how much the system prepares and keeps account of at a time.
 - **Memory:** the kernel itself needs about 270 to 300 MB less, for it has a quarter of the pages to keep account of. Each program takes a little more, `osascript` 26.4 MB instead of 20.8. Apple counts in pages how much background programs may hold before they are compressed: 195 MB with 4 KB and 655 MB with 16 KB, as on a Mac.
-- **Making a thread has become a little slower:** mostly about 12 µs, where it was 11 to 12, perhaps because a larger piece of each thread's stack has to be cleared [inferred]. The quickest run is still 10.7 µs.
+- **Making a thread has become a little slower:** mostly about 12 µs, where it was 11 to 12, most likely because each new thread has two pages of stack to clear, and a page is larger now [inferred]; on average it is only about 0.4 µs. The quickest run is still 10.7 µs.
 - Small reads from the disk by one program are as before: 91 to 92 MB/s in three runs, 93 with 27.3-0.10.15.
 - **The way back to 4 KB** is 27.3-1.0.15. Changing the argument by hand in the start menu does not work, because the boot loader refuses a changed line.
 
