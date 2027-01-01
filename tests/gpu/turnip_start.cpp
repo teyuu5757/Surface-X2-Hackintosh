@@ -493,7 +493,7 @@ void interrupts(Model &m,const std::string &which)
     settle();
     CHECK(done(sides[0]) && done(sides[1]) && !heard().calls && heard().heed==HeedNot && !m.listens);
 
-    // 27.3-1.0.22 (0030), for the desktop's own clock: whether it is alone, how long the GPU has been at its job, and the cycles of the longest that is over.
+    // 27.3-1.1.0 (0030), for the desktop's own clock: whether it is alone, how long the GPU has been at its job, and the cycles of the longest that is over.
     {
         constexpr uint64_t Hour=3600000000000,Ghz=1000000;
         // By the stand-in's clock, which goes on by a tenth of a millisecond at the most when it is read.

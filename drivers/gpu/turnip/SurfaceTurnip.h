@@ -113,7 +113,7 @@ constexpr uint64_t RestNs=150000000;
 void rest(uint32_t ms);
 bool lifted();
 uint32_t lifts();                   // how often, since the start
-// 27.3-1.0.22, for debug.surface_gpu_desk (GpuScale.h, Desk). ALONE: no program has a job on the rings or has had one for QUIETNS. RUN: for how many
+// 27.3-1.1.0, for debug.surface_gpu_desk (GpuScale.h, Desk). ALONE: no program has a job on the rings or has had one for QUIETNS. RUN: for how many
 // microseconds the GPU has been at the desktop's job that it is at. LONGEST: the cycles of the desktop's longest that has ended since the last call with TAKE,
 // in thousandths (microseconds times kHz); for that the core has to be told of every change of the clock. At 0, as at the start, nothing is counted.
 struct Desk {uint64_t longest;uint32_t run;bool alone;};
