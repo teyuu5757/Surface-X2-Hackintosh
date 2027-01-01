@@ -27,7 +27,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - **The switches for the system cache and for reading ahead are out of use.** At the first try each of the two that came with 27.3-1.0.8 had the machine start again, back by itself in about a minute, with nothing damaged. Whatever is written to them is refused now and no register is touched, until the cause is known.
 - **A shader that cannot be read says why.** It used to be called a lack of memory in every case.
 - In preparation for trying memory pages of 16 KB: the graphics part inside the kernel works with both sizes, and the start counts what lies beside the firmware's page tables. With the 4 KB pages of today none of this changes anything.
-- [Measured] Upstream's conformance program passes all 372 tests, and 86 groups of random kernels give the same results as an M4 Pro. Desktop, films and text recognition work. A dragged window averages 119.7 frames a second, the slowest 1% are 110 and 113; in the first run just after the start one frame took 34 ms.
+- [Measured] One of the 372 tests of upstream's conformance program passes only sometimes, the others always; 86 groups of random kernels give the same results as an M4 Pro. The unsteady one: a program that asks only after the commit to be told that its picture was shown is not told for 1 to 4 of 1000 pictures, in 8 of 12 runs. By upstream's description such a program was never told before this version. The cause is being looked for. Desktop, films and text recognition work. A dragged window averages 119.7 frames a second, the slowest 1% are 110 and 113; in the first run just after the start one frame took 34 ms.
 - [Host] 68 tests pass.
 
 ## 27.3-1.0.8 (2027-01-02)
