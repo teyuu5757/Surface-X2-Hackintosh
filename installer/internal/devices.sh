@@ -7,13 +7,15 @@
 #   devices.sh --remove     takes all of it away again (as root)
 #
 # Next to it are devices.sums and the folder files. Only what is in files is brought, and nothing else is touched. It can hold data/ (firmware and settings of the machine's owner, from Microsoft's driver package),
-# SurfaceAudio.driver, "Surface Camera.app", surface-rotation with its launch agent (userspace/rotation/build.py), and x1e-absentd. It writes to these places only:
+# SurfaceAudio.driver, "Surface Camera.app", surface-rotation with its launch agent (userspace/rotation/build.py), surface-quit with its job, and x1e-absentd. It writes to these places only:
 #   /private/var/db/surface-2076                      data/, for the kernel's drivers, which read nothing that others than root can write. The video
 #                                                     unit's firmware lies there, too (video.sh), so it is filled file by file
 #   /Library/Audio/Plug-Ins/HAL/SurfaceAudio.driver   the speakers and the microphones for the system's sound service
 #   /Applications/Surface Camera.app                  the camera extension; the system takes it only when the user starts this app
 #   /usr/local/libexec/surface-rotation               turns the picture when the machine is held another way
 #   /Library/LaunchAgents/org.surfacedarwin.rotation.plist   starts it, in the login window and for every user
+#   /usr/local/libexec/surface-quit                   27.3-0.10.30: when the system goes down, ends two helpers of the system that do not listen
+#   /Library/LaunchDaemons/org.surfacedarwin.quit.plist      (userspace/quit); without it every restart waits five seconds for them
 #   /usr/local/libexec/x1e-absentd                    27.3-0.7.0: Guoguang's stand-in for mobileactivationd and ospredictiond, which the kernel does not
 #                                                     let run (k27-deny-exec) and starts this for: their clients get an answer at once, and the
 #                                                     system does not try again every ten seconds. Also, com.apple.prngseedd is switched off, which
@@ -30,15 +32,16 @@ DATA=/private/var/db/surface-2076 HAL=/Library/Audio/Plug-Ins/HAL/SurfaceAudio.d
 ABSENT=/usr/local/libexec/x1e-absentd SEED=com.apple.prngseedd
 RECORD="com.apple.PerfPowerServices com.apple.PerfPowerServicesExtended" PACE=/Library/Preferences/com.apple.powerlogd.plist
 TURN=/usr/local/libexec/surface-rotation JOB=/Library/LaunchAgents/org.surfacedarwin.rotation.plist
+QUIT=/usr/local/libexec/surface-quit QUITJOB=/Library/LaunchDaemons/org.surfacedarwin.quit.plist
 ASSETS=/System/Library/PrivateFrameworks/SILManagerAssets.framework
 LINK=/System/Volumes/Preboot/Cryptexes/ExclaveOS/System/ExclaveKit$ASSETS
 
 have() { [ -e "$1" ] && echo "  there: $1" || echo "  not there: $1"; }
-look() { have "$DATA"; have "$HAL"; have "$APP"; have "$TURN"; have "$JOB"; have "$ABSENT"; have "$LINK"; }
+look() { have "$DATA"; have "$HAL"; have "$APP"; have "$TURN"; have "$JOB"; have "$QUIT"; have "$QUITJOB"; have "$ABSENT"; have "$LINK"; }
 
 if [ "$1" = --remove ]; then
     [ "$(id -u)" = 0 ] || stop "as root"
-    rm -rf "$HAL" "$APP" "$TURN" "$JOB" "$ABSENT"
+    rm -rf "$HAL" "$APP" "$TURN" "$JOB" "$QUIT" "$QUITJOB" "$ABSENT"
     launchctl enable "system/$SEED"
     for s in $RECORD; do launchctl disable "system/$s"; done
     defaults delete "$PACE" SMCMonitorCadence 2>/dev/null
@@ -76,6 +79,8 @@ bring files/SurfaceAudio.driver "$HAL"
 bring "files/Surface Camera.app" "$APP"
 bring files/surface-rotation "$TURN"
 bring files/org.surfacedarwin.rotation.plist "$JOB"
+bring files/surface-quit "$QUIT"
+bring files/org.surfacedarwin.quit.plist "$QUITJOB"
 bring files/x1e-absentd "$ABSENT"
 [ ! -e files/x1e-absentd ] || { chmod 755 "$ABSENT" && launchctl disable "system/$SEED"; launchctl bootout "system/$SEED" 2>/dev/null; }
 defaults write "$PACE" SMCMonitorCadence -int 0 && for s in $RECORD; do launchctl enable "system/$s"; done || stop "the record of the battery could not be switched on"

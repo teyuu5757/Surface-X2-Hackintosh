@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# 27.3-0.10.30. /usr/local/libexec/surface-quit, started by org.surfacedarwin.quit.plist (installer/internal/devices.sh).
+#
+# When the system goes down: the helpers that looked for FAT and exFAT on the partitions of Windows do not end when they are told to, and launchd waits five
+# seconds for them each time. They have nothing to lose while no such volume is in use. Waits without waking up until launchd ends it.
+# ps and not pkill, which asks a service that is gone by then.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+end() { mount | grep -qE '\((msdos|exfat),' || kill -9 $(ps -axo pid=,comm= | awk '$2 ~ /\/com\.apple\.fskit\.(msdos|exfat)$/ {print $1}') 2>/dev/null; exit 0; }
+trap end TERM
+while :; do sleep 86400 & wait $!; done

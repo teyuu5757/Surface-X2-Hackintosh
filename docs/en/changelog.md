@@ -8,6 +8,20 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.30 (2027-01-01)
+
+- **Shutting down and restarting takes 4.5 s less.** The internal disk has Windows' partitions with FAT and NTFS, so at every start the system runs two helpers that recognize the formats of USB sticks. When the system goes down they are told to end, and do not. The system waits for 5 seconds and then ends them by force. On a Mac this happens only after a USB stick has been used; here it was every time. Now a very small service ends them as soon as the system goes down, but not while a volume with FAT or exFAT is in use. The rest of the time it sleeps and costs nothing. The files are in `userspace/quit`; install them once with `installer/internal/devices.sh --install`.
+
+**Results**
+
+| Test | 27.3-0.10.29 | 27.3-0.10.30 |
+| --- | ---: | ---: |
+| From the command to restart until the machine resets | 7.4 s | **about 2.9 s** |
+
+- [Measured] While a disk with FAT or exFAT is in use, the two helpers are left alone, and files are read and written as usual.
+- [Measured] A restart within the first half minute after a start still waits 5 seconds, because some of the system's own services are not ready yet.
+- [Host] 65 groups of tests pass, one of them with a test of this service.
+
 ## 27.3-0.10.29 (2027-01-01)
 
 - **A new process is made almost four times as fast, and shell scripts take a third less time.** After `fork()`, parent and child write to the same pages of memory at once, for example to the locks of malloc. The kernel copies each page first. The one that came too late used to sleep, 50 µs at least for every page, although the other needs a few microseconds for its copy. More than half of the 1.9 ms of a `fork()` went by like this. Now it looks again every 2 µs and sleeps only if it really takes long. Nobody waits like this for a page that is read from a disk. The kernel patch is `0034` (27.3-0.10.28).
