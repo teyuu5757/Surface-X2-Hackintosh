@@ -13,6 +13,7 @@
 // then has to compile them.
 #import <IOKit/IOKitLib.h>
 #import <Metal/Metal.h>
+#import <objc/runtime.h>
 #include <spawn.h>
 #include <sys/wait.h>
 
@@ -25,12 +26,16 @@ extern "C" void MTLAddDevice(id<MTLDevice>);
 static id<MTLDevice> deviceOf(const char *path) {
     NSArray<id<MTLDevice>> *all = MTLCopyAllDevices();       // Metal is set up before a device is added to it
     if (!strcmp(path, "-")) return MTLCreateSystemDefaultDevice() ?: all.firstObject;
-    NSBundle *bundle = [NSBundle bundleWithPath:@(path)];
-    Class driver = [bundle load] ? bundle.principalClass : nil;
+    // From the bundle's own image: the system's driver, which Metal has loaded by now, has a class of the same name, and NSBundle gives that one.
+    CFBundleRef bundle = CFBundleCreate(nullptr, (__bridge CFURLRef)[NSURL fileURLWithPath:@(path) isDirectory:YES]);
+    NSString *name = bundle && CFBundleLoadExecutable(bundle) ? (__bridge id)CFBundleGetValueForInfoDictionaryKey(bundle, CFSTR("NSPrincipalClass")) : nil;
+    NSString *symbol = [@"OBJC_CLASS_$_" stringByAppendingString:name ?: @""];
+    Class driver = name ? (__bridge Class)CFBundleGetDataPointerForName(bundle, (__bridge CFStringRef)symbol) : nil;
     const io_service_t port = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"));
     id<MTLDevice> made = driver && port ? [[driver alloc] initWithAcceleratorPort:port] : nil;
     if (port) IOObjectRelease(port);
     if (made) MTLAddDevice(made);
+    if (made) printf("  %s\n", class_getImageName(driver));
     return made;
 }
 

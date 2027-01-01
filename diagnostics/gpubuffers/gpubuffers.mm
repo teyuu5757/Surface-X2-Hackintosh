@@ -12,6 +12,7 @@
 // With --driver it is that bundle's driver, in this program only: a new one can be tried before the kernel asks for it.
 #import <IOKit/IOKitLib.h>
 #import <Metal/Metal.h>
+#import <objc/runtime.h>
 #include <random>
 #include <string>
 #include <vector>
@@ -280,12 +281,16 @@ void edges(bool huge) {
 
 id<MTLDevice> deviceOf(NSString *path) {
     (void)MTLCopyAllDevices();      // Metal is set up before a device is added to it
-    NSBundle *bundle = [NSBundle bundleWithPath:path];
-    Class driver = [bundle load] ? bundle.principalClass : nil;
+    // From the bundle's own image: the system's driver, which Metal has loaded by now, has a class of the same name, and NSBundle gives that one.
+    CFBundleRef bundle = CFBundleCreate(nullptr, (__bridge CFURLRef)[NSURL fileURLWithPath:path isDirectory:YES]);
+    NSString *name = bundle && CFBundleLoadExecutable(bundle) ? (__bridge id)CFBundleGetValueForInfoDictionaryKey(bundle, CFSTR("NSPrincipalClass")) : nil;
+    NSString *symbol = [@"OBJC_CLASS_$_" stringByAppendingString:name ?: @""];
+    Class driver = name ? (__bridge Class)CFBundleGetDataPointerForName(bundle, (__bridge CFStringRef)symbol) : nil;
     const io_service_t port = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"));
     id<MTLDevice> made = driver && port ? [[driver alloc] initWithAcceleratorPort:port] : nil;
     if (port) IOObjectRelease(port);
     if (made) MTLAddDevice(made);
+    if (made) printf("%s\n", class_getImageName(driver));
     return made;
 }
 
