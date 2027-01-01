@@ -35,5 +35,12 @@ struct Tsens {
         }
         return most;
     }
+    // What a reader gets of COUNT such answers: the highest, -1 if none is known, and 0 for what is below zero.
+    static int shown(const int *each, unsigned count)
+    {
+        int most = none;
+        for (unsigned i = 0; i < count; ++i) if (each[i] > most) most = each[i];
+        return most == none ? -1 : most < 0 ? 0 : most;
+    }
 };
 } // namespace surface6

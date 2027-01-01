@@ -40,7 +40,7 @@ The machine has 16 GB, in two parts. Until now only the largest free piece of th
 - **What is in use is not taken.** The firmware set up both of the units that translate addresses for devices (SMMU), and the hardware goes on reading their tables. All of these are looked up before anything is taken, once at the very start and once more when our drivers run, and they stay. On this machine they turned out to lie in memory that the firmware keeps for itself, which is never taken anyway. 524288 entries name only 146 tables.
 - **The last part is watched first.** For 3 minutes the firmware's data is compared with what it was, every 5 seconds. What changes stays, with 1 MB on both sides. Measured: not one page ever changed.
 - Of the remaining 0.8 GB, 128 MB are kept for Wi-Fi, 128 MB for an external display and 44 MB for the built-in one. The rest belongs to the firmware, the secure system and other processors.
-- `sysctl debug.surface_memory` shows what each step brought. `surface-memory=0` in the boot arguments turns all of it off.
+- `sysctl debug.surface_more_memory` shows what each step brought. `surface-memory=0` in the boot arguments turns all of it off.
 
 **Results**
 

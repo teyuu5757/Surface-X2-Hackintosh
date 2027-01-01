@@ -131,5 +131,9 @@ int main() {
         for (unsigned i=0;i<10;i++) {++n;t+=1000;assert(!f.look(n,t) && !f.look(n,t+50));}
         ++n;t+=2000;f.look(n,t);++n;t+=16;assert(f.look(n,t) && f.look(n,t+200) && !f.look(n,t+400));
     }
+    {   // What debug.surface_heat gives: the hotter group, whatever is known, and never a -1 that is a temperature.
+        const int none[2]={Tsens::none,Tsens::none},one[2]={Tsens::none,431},both[2]={655,431},cold[2]={-1,-37};
+        assert(Tsens::shown(none,2)==-1 && Tsens::shown(one,2)==431 && Tsens::shown(both,2)==655 && Tsens::shown(cold,2)==0);
+    }
     puts("PASS the CPU's levels: up at once, down after a while, held by heat, battery and budget, 161 steady loads carried");
 }

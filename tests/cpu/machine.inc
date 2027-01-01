@@ -195,6 +195,11 @@ struct CorePick {
     void begin() {}
     void follow(bool can) { if (can != bool(now)) { now = can; on = can; ++turns; } }
 };
+struct HeatNote {
+    static inline int now = -1;
+    static void begin() {}
+    static void say(int tenths) { now = tenths; }
+};
 struct MemoryClock {
     struct { unsigned at[2]{12, 12}, address[2]{}, unit[2]{}, width[2]{}; } vote{};
     unsigned sets = 0, fails = 0;

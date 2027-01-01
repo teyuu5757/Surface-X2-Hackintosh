@@ -2,9 +2,9 @@
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // What MoreMemory.h has under it in the kernel, and when it does what. Included by SurfacePlatform.cpp alone, which holds the loader's map.
 //
-//   sysctl debug.surface_memory              how many pages of each kind there are, stay and were taken
-//   sudo sysctl debug.surface_memory=wait    nothing more is taken from now on
-//   sudo sysctl debug.surface_memory=go      it goes on
+//   sysctl debug.surface_more_memory              how many pages of each kind there are, stay and were taken
+//   sudo sysctl debug.surface_more_memory=wait    nothing more is taken from now on
+//   sudo sysctl debug.surface_more_memory=go      it goes on
 // surface-memory=0 in the start arguments leaves everything beside the window alone, 1 takes what the firmware calls free, 2 programs too, 3 (as without
 // it) all of it.
 #pragma once
@@ -121,14 +121,14 @@ static int moreSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     __atomic_store_n(&moreReport.hold, unsigned(wait), __ATOMIC_RELEASE);
     return 0;
 }
-SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_memory, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, moreSwitch, "A", "Surface: the memory beside the loader's window");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_more_memory, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, moreSwitch, "A", "Surface: the memory beside the loader's window");
 
 // SAY(text): a line for the journal. DESKTOP(): the display has shown pictures. For a thread of its own; it is done in some minutes.
 template<class Desktop, class Say> void haveMore(const M6Ram *ram, const Beside::Piece (&pieces)[2], uint64_t window, uint64_t windowEnd, Desktop desktop, Say say)
 {
     static constexpr unsigned settle = 1000;                // the desktop's first second is its own
     auto &r = moreReport;
-    sysctl_register_oid(&sysctl__debug_surface_memory);
+    sysctl_register_oid(&sysctl__debug_surface_more_memory);
     if (PE_parse_boot_argn("surface-memory", &r.level, sizeof(r.level)) && !r.level) return;
     const auto tell = [&] { char text[320]; r.print(text, sizeof(text)); say(text); };
     auto *board = IONewZero(MoreBoard, 1);
