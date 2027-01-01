@@ -164,9 +164,9 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")
-        add("platform", "Window.h QuietPace.h LineTrust.h LineWake.h WakeLine.h Aoss.h X1EPlatformShared.h MoreMemory.h MoreBoard.h SurfacePlatform.cpp SurfaceOff.cpp Watch.h EndNow.h Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PmicRead.h PmicBus.h PowerLog.h Shared.h RailVotes.h Tsens.h Evidence.h Timeline.h Version.h version.py")
+        add("platform", "Window.h QuietPace.h LineTrust.h LineWake.h WakeLine.h Aoss.h X1EPlatformShared.h MoreMemory.h MoreBoard.h TableNeighbours.h SurfacePlatform.cpp SurfaceOff.cpp Watch.h EndNow.h Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PmicRead.h PmicBus.h PowerLog.h Shared.h RailVotes.h Tsens.h Evidence.h Timeline.h Version.h version.py")
         add("platform/acpi", "SamAcpi.h TabletAcpi.h")
-        add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h WifiRam.h WifiReserve.h WifiHandoff.h PowerOff.h")
+        add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h ExactWindow.h WifiRam.h WifiReserve.h WifiHandoff.h PowerOff.h")
         add("platform/sam", "SurfaceSAM.cpp Sam.h Cover.h Uart.h UartKernel.h")
         add("drivers/cover", "CoverDevice.h CoverMail.h")
         add("platform/smmu", "WifiStage2.h")

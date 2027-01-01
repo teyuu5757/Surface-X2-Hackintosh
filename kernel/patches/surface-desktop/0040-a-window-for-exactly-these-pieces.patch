@@ -1,0 +1,166 @@
+SPDX-License-Identifier: APSL-2.0
+
+pmap, arm64: a place for exactly the pieces of 4 KB that a driver asks for
+
+Our drivers look at tables and queues that the firmware made for the SMMUs. With pages of 16 KB (surface-pages=16) every way to map memory shows all four pieces of a page,
+and a cacheable place lets the processor read ahead. On the Surface (measured with 27.3-1.0.10) two of the pieces beside the SMMU's queues are closed by the firmware itself,
+and seven beside the tables of the PCI Express ports lie in reserved memory: for whom, the map does not say. Reading ahead into memory of the hypervisor's or the secure
+world's can stop the machine (inferred). A wider check alone would refuse the queue that the internal disk needs.
+
+ml_exact_window_open() writes the entries for the wanted pieces one by one and leaves the others empty. It refuses memory that the VM manages, more than 64 KB, and a piece that
+is open in another exact window in another way of caching. What foreign memory is mapped as elsewhere the kernel does not note down, so it cannot compare that.
+With pages of 4 KB such a window shows the same as IOMemoryDescriptor does.
+
+tests/kernel/test_exact_window.py runs these lines on a model of the page tables, with both sizes.
+
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -8027,7 +8027,69 @@
+ 		}
+ 	}
+ 	os_atomic_or(&vm_outside_valid[page / 64], bit, release);
++	return KERN_SUCCESS;
++}
++
++/*
++ * Surface: exact windows, COUNT pieces of 4 KB from PA on and nothing beside them, for a driver that looks at tables of the firmware's. With pages of 16 KB
++ * (surface-pages=16) every other way to map memory shows all four pieces of a page. The processor may read ahead wherever a cacheable place is, and what lies
++ * beside such a table can belong to the hypervisor or the secure world. Here the entries of the other pieces stay empty.
++ *
++ * VA is memory with addresses only (ml_exact_window_open), so nobody else has an entry there. The entries are written one by one and not by write_pte(), which
++ * writes the four of a page together. pmap_find_phys() and the like do not know these places: they ask the first of four.
++ * Refused: memory that the VM manages (of the kernel's window, or adopted), and what is not on 4 KB. What foreign memory is mapped as elsewhere the kernel does not
++ * note down; only other exact windows are compared (ml_exact_window_open).
++ */
++kern_return_t
++pmap_exact_window_enter(vm_map_address_t va, pmap_paddr_t pa, unsigned int count, bool write, unsigned int wimg)
++{
++	const pt_attr_t * const pt_attr = pmap_get_pt_attr(kernel_pmap);
++	const vm_map_address_t end = va + round_page((vm_map_address_t)count * ARM_PGBYTES);
++
++	if (count == 0 || (va & PAGE_MASK) != 0 || (pa & ARM_PGMASK) != 0) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	for (unsigned int i = 0; i < count; i++) {
++		const pmap_paddr_t at = pa + i * ARM_PGBYTES;
++		if ((at >= gPhysBase && at < gPhysBase + gPhysSize) || pmap_valid_page((ppnum_t)atop(at))) {
++			return KERN_PROTECTION_FAILURE;
++		}
++	}
++	/* All entries of these pages first, also those that stay empty. */
++	for (vm_map_address_t at = va; at < end; at += ARM_PGBYTES) {
++		pt_entry_t *ptep;
++		while ((ptep = pmap_pte(kernel_pmap, at)) == PT_ENTRY_NULL) {
++			const kern_return_t kr = pmap_expand(kernel_pmap, at & ~(vm_map_address_t)PAGE_MASK, 0, pt_attr_leaf_level(pt_attr));
++			if (kr != KERN_SUCCESS) {
++				return kr;
++			}
++		}
++		if (*ptep != ARM_PTE_EMPTY) {
++			return KERN_MEMORY_PRESENT;
++		}
++	}
++	for (unsigned int i = 0; i < count; i++) {
++		const pmap_paddr_t at = pa + i * ARM_PGBYTES;
++		pt_entry_t pte = pa_to_pte(at) | ARM_PTE_TYPE_VALID | ARM_PTE_AF | ARM_PTE_NX | ARM_PTE_PNX | ARM_PTE_AP(write ? AP_RWNA : AP_RONA) | wimg_to_pte(wimg, at);
++#if __ARM_KERNEL_PROTECT__
++		pte |= ARM_PTE_NG;
++#endif /* __ARM_KERNEL_PROTECT__ */
++		*pmap_pte(kernel_pmap, va + i * ARM_PGBYTES) = pte;
++	}
++	FLUSH_PTE_STRONG();
+ 	return KERN_SUCCESS;
++}
++
++/* After this no processor has a place for it any more. */
++void
++pmap_exact_window_remove(vm_map_address_t va, unsigned int count)
++{
++	__builtin_arm_dsb(DSB_SY);              /* what was written there is through */
++	for (unsigned int i = 0; i < count; i++) {
++		*pmap_pte(kernel_pmap, va + i * ARM_PGBYTES) = ARM_PTE_EMPTY;
++	}
++	FLUSH_PTE_STRONG();
++	flush_mmu_tlb_region(va, count * ARM_PGBYTES);
+ }
+ 
+ /*
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -2242,8 +2242,76 @@
+ ml_outside_page_adopted(ppnum_t page)
+ {
+ 	return (ptoa(page) < gPhysBase) && pmap_valid_page(page);
++}
++
++/*
++ * Surface: an exact window onto BYTES of memory that is not the kernel's, both on 4 KB, 64 KB at the most; see pmap_exact_window_enter(). The address, or 0: refused, or
++ * no room. COMBINED: past the caches. A part of it may be open in another window only in the same way, for the processor must not know memory in two ways. To be closed
++ * by ml_exact_window_close() with the same address. May block.
++ */
++#define EXACT_WINDOWS   32u
++#define EXACT_MOST      16u
++static struct exact_window {
++	vm_offset_t     va;
++	pmap_paddr_t    pa;
++	unsigned int    count;
++	bool            combined;
++} exact_windows[EXACT_WINDOWS];
++static LCK_GRP_DECLARE(exact_window_grp, "surface exact windows");
++static LCK_MTX_DECLARE(exact_window_lock, &exact_window_grp);
++
++vm_offset_t
++ml_exact_window_open(uint64_t pa, uint32_t bytes, bool write, bool combined)
++{
++	extern kern_return_t pmap_exact_window_enter(vm_map_address_t va, pmap_paddr_t pa, unsigned int count, bool write, unsigned int wimg);
++	const unsigned int count = bytes / ARM_PGBYTES;
++	struct exact_window *free = NULL;
++	vm_offset_t va = 0;
++
++	if (count == 0 || count > EXACT_MOST || (bytes & ARM_PGMASK) != 0) {
++		return 0;
++	}
++	lck_mtx_lock(&exact_window_lock);
++	for (unsigned int i = 0; i < EXACT_WINDOWS; i++) {
++		struct exact_window *w = &exact_windows[i];
++		if (w->count == 0) {
++			free = free ? free : w;
++		} else if (w->combined != combined && pa < w->pa + w->count * ARM_PGBYTES && w->pa < pa + bytes) {
++			free = NULL;
++			break;
++		}
++	}
++	if (free != NULL && kmem_alloc(kernel_map, &va, round_page(bytes), KMA_KOBJECT | KMA_VAONLY, VM_KERN_MEMORY_IOKIT) == KERN_SUCCESS) {
++		if (pmap_exact_window_enter(va, pa, count, write, combined ? VM_WIMG_WCOMB : VM_WIMG_DEFAULT) == KERN_SUCCESS) {
++			*free = (struct exact_window){ .va = va, .pa = pa, .count = count, .combined = combined };
++		} else {
++			kmem_free(kernel_map, va, round_page(bytes));
++			va = 0;
++		}
++	}
++	lck_mtx_unlock(&exact_window_lock);
++	return va;
+ }
+ 
++void
++ml_exact_window_close(vm_offset_t va)
++{
++	extern void pmap_exact_window_remove(vm_map_address_t va, unsigned int count);
++
++	lck_mtx_lock(&exact_window_lock);
++	for (unsigned int i = 0; i < EXACT_WINDOWS; i++) {
++		struct exact_window *w = &exact_windows[i];
++		if (w->count != 0 && w->va == va) {
++			pmap_exact_window_remove(va, w->count);
++			kmem_free(kernel_map, va, round_page(w->count * ARM_PGBYTES));
++			*w = (struct exact_window){ };
++			lck_mtx_unlock(&exact_window_lock);
++			return;
++		}
++	}
++	panic("%s: no window at %p", __func__, (void *)va);
++}
++
+ /*
+  *	Routine:        ml_static_mfree
+  *	Function:

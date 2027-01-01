@@ -5,6 +5,7 @@
 // rc28: the loader's map is read once, by SurfacePlatform; the others copy it.
 #pragma once
 #include "ProbePath.h"
+#include "ExactWindow.h"
 #include "../Platform.h"
 #include <libkern/c++/OSData.h>
 #include <IOKit/IODeviceTreeSupport.h>
@@ -12,7 +13,7 @@
 namespace surface6 {
 struct ProbeMemory {
     M66Record pair[2]{};
-    IOMemoryMap *maps[8]{}; // Independent four-level S1 and S2 read windows.
+    ExactWindow maps[8]{}; // Independent four-level S1 and S2 read windows.
     M6Ram *ram=nullptr;
     M66Word kernel=0, span=0;
     static M66Word us(void *)
@@ -22,6 +23,7 @@ struct ProbeMemory {
         absolutetime_to_nanoseconds(t,&n);
         return n/1000;
     }
+    // Whole pages of the processor: only for the loader's pools, and for the firmware's data that may be read all around (MoreBoard.h, sum).
     static IOMemoryMap *readMap(M66Word pa,unsigned n,bool nc)
     {
         auto *d=IOMemoryDescriptor::withPhysicalAddress(pa,n,kIODirectionOut);
@@ -39,10 +41,7 @@ struct ProbeMemory {
         if (!p.ram || !v[M66_sealed] || slot>=sizeof(p.maps)/sizeof(p.maps[0])) return nullptr;
         M6Access a=M6CheckRam(p.ram,pa,n,p.kernel,p.span,false);
         if (!a.reason) {
-            OSSafeReleaseNULL(p.maps[slot]);
-            auto *m=readMap(pa,n,a.nc);
-            p.maps[slot]=m;
-            if (m) return reinterpret_cast<M66View>(m->getVirtualAddress());
+            if (auto *m=p.maps[slot].open(pa,n,false,a.nc)) return reinterpret_cast<M66View>(const_cast<uint64_t *>(m));
         }
         v[M66_fault_reason]=a.reason ? a.reason : 6;
         v[M66_fault_rights]=a.access;
@@ -100,7 +99,7 @@ struct ProbeMemory {
         return true;
     }
     void releaseMaps() {
-        for (auto &m : maps) OSSafeReleaseNULL(m);
+        for (auto &m : maps) m.close();
         if (ram) { IOFreeData(ram,sizeof(*ram)); ram=nullptr; }
     }
 };
