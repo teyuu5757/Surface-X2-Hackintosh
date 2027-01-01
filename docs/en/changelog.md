@@ -8,6 +8,28 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.10 (2027-01-02)
+
+**The first picture after a pause takes half the time.** The graphics driver's part inside the kernel is TurnipMetal 1.2.0 now as well, the same version as the driver and the compiler again.
+
+- **A picture that stood still for some seconds no longer has its memory laid out anew.** The memory of windows and layers used to be taken from the GPU as soon as it was idle, and was given back page by page when it was needed. Now it stays, and is taken back only when the system runs short of memory.
+- A submission no longer waits for another program to lay out a large picture.
+
+| | 27.3-1.0.9 | 27.3-1.0.10 |
+| --- | ---: | ---: |
+| 12 pictures as large as the screen, after 3 s without use | 19-23 ms | **9-12 ms** |
+| Clearing a picture of 204 MB, after 3 s without use | 21 ms | **11 ms** |
+| The first use of such pictures while memory is short | 90 ms | **26 ms** |
+
+- The 7 to 8 ms that remain have nothing to do with memory: ordinary textures take them too. Most likely the GPU's clock is still at its lowest step after the rest.
+- **The switches for the system cache and for reading ahead can be tried again,** but each step touches one register only, and says so in the journal on the disk before it does. What has not been tried step by step is still refused, and by default nothing is touched.
+- The count at the start of what lies beside the firmware's page tables is finer, in preparation for memory pages of 16 KB.
+- [Measured] The contents of 379 pictures, at rest and while memory was short, were compared pixel by pixel, and none differed; 155 more after sleeping and waking were right too. The GPU is back 0.05 s after a hang. Upstream's conformance program is as before: of 372 tests only the known one is unsteady. A dragged window averages 119.6 frames a second, the slowest 1% between 101 and 114.
+- [Measured] Beside a heavy job of 1.5 s a small job takes 0.50 ms (median), and 0.48 ms without it.
+- **Memory:** the pictures' memory stays in use now, 86 MB at rest, and 0 after memory ran short. How much it is after hours with many windows is not known yet.
+- **A known limit:** a job that is running on the GPU does not see what the processor writes into memory meanwhile. To wait for the processor it has to use `MTLSharedEvent`. It was always so; now it is understood.
+- [Host] 68 tests pass.
+
 ## 27.3-1.0.9 (2027-01-02)
 
 **The graphics driver is TurnipMetal 1.2.0 now; Geekbench 7's Metal score is 21186, 20720 before.** The driver and its compiler are new, the part inside the kernel is as before.
