@@ -761,7 +761,10 @@ uint32_t start(const Setup &setup,Report &report)
     info.gmem_base=setup.gmemBase;info.gmem_bytes=setup.gmemBytes;info.uche_trap_base=setup.trapBase;
     info.highest_bank_bit=setup.highestBankBit;info.ubwc_swizzle=setup.swizzle;info.ubwc_version=setup.ubwc;
     info.macrotile_mode=setup.macrotile;info.cores=setup.cores;
-    info.max_bo_bytes=GpuMemoryMaxBytes;info.budget_bytes=setup.budget;
+    /* The most that a program is promised for one buffer (maxBufferLength). Its side of TurnipMetal asks for whole pieces of 16 KB (backend/memory.cc, allocateWhole), so the
+     * promise is a multiple of them: 4 GiB less 4 KB, the most that the kernel's side takes, became 4 GiB there and was refused (27.3-1.0.21). */
+    constexpr uint64_t Piece=16384;
+    info.max_bo_bytes=GpuMemoryMaxBytes&~(Piece-1);info.budget_bytes=setup.budget;
 #ifndef GPU_HOST_TEST
     status=GpuStart(&g->device,static_cast<IOService *>(setup.service),config);
 #else
