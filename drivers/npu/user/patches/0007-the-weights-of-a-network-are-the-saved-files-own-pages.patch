@@ -10,7 +10,7 @@ it needs memory and reads them again by itself. That holds for a network that is
 and renamed, never shortened, so what is mapped stays whole, also after the file has gone. A file that is too short for what it says is refused as before.
 
 The NPU gets them by reading the file, which is kept open, and not by copying through the mapping: when the pages have gone after a pause, 163 MiB take 26 ms so and 163 ms the
-other way (60 with MADV_WILLNEED), on a Mac. While they are there all ways take 10. /var/run/x1e-aned.memstats says how much there is (tmpl_wt_mib) and how much of it is mapped
+other way (60 with MADV_WILLNEED), on a Mac. While they are there all three take 5 to 10. /var/run/x1e-aned.memstats says how much there is (tmpl_wt_mib) and how much of it is mapped
 (tmpl_mapped_mib).
 
 Large blocks for a translation come from the system and go back to it at once: malloc would keep them for the service, and malloc_zone_pressure_relief() does not change that
@@ -119,7 +119,7 @@ tests/npu/weights.mm, with the service's own code on a Mac: 200 MB of weights ar
 +        return true;
 +    }
 +    /* All of them to TO. Read from the file and not through the mapping: after a pause the pages may have gone, and then 163 MiB take 26 ms so, 163 ms page by page, and 60 with
-+     * MADV_WILLNEED before (a Mac; 10 in all three ways while they are there). What the file does not give comes from the mapping. */
++     * MADV_WILLNEED before (a Mac; 5 to 10 in all three ways while they are there). What the file does not give comes from the mapping. */
 +    void copyTo(void *to) const { if (const View v = view()) give(*v, 0, v->bytes, static_cast<uint8_t *>(to)); }
 +    /* All of them in order, a MiB at a time, for the same reason. */
 +    template<class Take> void each(Take take) const {
