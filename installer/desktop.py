@@ -268,6 +268,17 @@ def own_args(args, layout, own):
     return args + " " + OWN_ARG
 
 
+def page_args(port):
+    """SURFACE_PAGES=16 in the environment: a start with pages of 16 KB (kernel/patches/surface-desktop/0038). Only for the emulator as long as the
+    Surface's own drivers have not all been made ready for them (0038-pages-of-16-KB.md beside the patch has the list)."""
+    wish = os.environ.get("SURFACE_PAGES", "")
+    if wish not in ("", "4", "16"):
+        raise ValueError("SURFACE_PAGES is 4 or 16")
+    if wish == "16" and port != 2:
+        raise ValueError("pages of 16 KB only in the emulator: the Surface's drivers are not ready for them")
+    return " surface-pages=16" if wish == "16" else ""
+
+
 def boot_args(layout, port, *, usb_trace=False, sam=False):
     # The upstream compatibility arguments, with the Surface counter frequency
     # and UUIDs of the two prepared APFS physical stores.
@@ -281,7 +292,7 @@ def boot_args(layout, port, *, usb_trace=False, sam=False):
             f" droidvm-timebase-hz=19200000{timeouts}"
             " k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond"
             f" surface-m5-root-media={layout['system']['partition']}"
-            f" surface-m5-isc-media={layout['isc']['partition']}")
+            f" surface-m5-isc-media={layout['isc']['partition']}") + page_args(port)
     if port == 3:
         args += " " + PANIC_ARG
     # On 26C60 this emits the prepared TRBs and transfer events for every

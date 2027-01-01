@@ -125,8 +125,8 @@ surface_m4_check(void)
 	if (!surface_m4_online(n) || ml_get_max_cpu_number() + 1 != (int)n ||
 	    surface_m2_root_stage != 4 ||
 	    real_avail_end <= gPhysBase || real_avail_end - gPhysBase != bytes ||
-	    max_mem != bytes || vm_pages_count <= ((gib - 1) << 18) || !vm_page_free_count ||
-	    vm_pages_count > (bytes >> 12) || vm_page_free_count > vm_pages_count) {
+	    max_mem != bytes || ptoa_64(vm_pages_count) <= (uint64_t)(gib - 1) << 30 || !vm_page_free_count ||
+	    ptoa_64(vm_pages_count) > bytes || vm_page_free_count > vm_pages_count) {
 		printf("M4 incomplete startup: APs=%u root=%u MiB=%llu\n",
 		    M4_READ(&armcpu_smp_running), surface_m2_root_stage, (uint64_t)(max_mem >> 20));
 		return;

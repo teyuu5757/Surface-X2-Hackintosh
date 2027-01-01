@@ -146,6 +146,23 @@ class SystemImage(unittest.TestCase):
         # The loader adds what it has found out (boot/patches/surface-sam/0001), and nothing at all where 352 bytes no longer fit.
         self.assertLess(len(boot_args(layout, 3, sam=True)) + 352, 1024)
 
+    def test_pages_of_16_KB_only_for_the_emulator(self):
+        """Nothing is different without the wish, and the Surface does not get them while its drivers are not ready (0038-pages-of-16-KB.md)."""
+        layout = {role: {"partition": str(uuid4())} for role in ("isc", "system")}
+        with patch.dict(os.environ):
+            os.environ.pop("SURFACE_PAGES", None)
+            plain = boot_args(layout, 2), boot_args(layout, 3, sam=True)
+            self.assertNotIn("surface-pages", " ".join(plain))
+            os.environ["SURFACE_PAGES"] = "4"
+            self.assertEqual(plain, (boot_args(layout, 2), boot_args(layout, 3, sam=True)))
+            os.environ["SURFACE_PAGES"] = "16"
+            self.assertEqual(sorted(boot_args(layout, 2).split()), sorted(plain[0].split() + ["surface-pages=16"]))
+            with self.assertRaises(ValueError):
+                boot_args(layout, 3, sam=True)
+            os.environ["SURFACE_PAGES"] = "64"
+            with self.assertRaises(ValueError):
+                boot_args(layout, 2)
+
     def test_internal_disk_arguments_and_menu(self):
         """27.3-0.1.6: the same arguments with the containers of the other disk, and the word that the system comes from there."""
         layout = {"system": {"partition": "11111111-2222-3333-4444-555555555555"}, "isc": {"partition": "66666666-7777-8888-9999-AAAAAAAAAAAA"}}
