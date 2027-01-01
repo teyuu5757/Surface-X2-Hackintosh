@@ -8,6 +8,20 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.20 (2027-01-02)
+
+**Two useless things are no longer done when a program starts.**
+
+- **A block of memory is not compared with itself byte by byte any more.** For each part of the system's libraries the kernel looks for the pager that belongs to it whenever a program starts. It used to compare two descriptions from beginning to end, and they are nearly always the very same one. Now the addresses are compared first.
+- **Debugging words are read once, when the kernel starts.** Four places left over from bringing the port up searched the whole start line each time a program started or ended, a file system was asked for or a mapping failed.
+- Only six functions of the kernel have other instructions, and all of them are for starting, ending and mapping programs.
+- **After a sleep the processors' share of the system cache is looked at,** and turned on again if it is off; the journal has a line `cpucachewake`.
+- [Measured] `/usr/bin/true` from its start to its end: 936 → 898 µs (one round, 400 times). An M4 Mac takes 701–739 µs.
+- [Measured] Dragging a window twice: 119.6 and 119.7 pictures a second, no worse. 240 pictures all right, memory complete, no crash.
+- [Measured] Three sleeps in a row, each with a clean wake and the network back after 1–2 s. The processors' share of the cache was still on after each of them (`why=0 state=1 lost=0`), so it did not have to be turned on again.
+- Not known: whether a longer sleep loses the share. It would be turned on again by itself, but that path has not run on the machine yet.
+- [Host] 75 tests pass. [Emulator] Start, restart and the tests of memory pages pass.
+
 ## 27.3-1.0.19 (2027-01-02)
 
 **The processors' own share of the system cache is on from the start.** Working on 12 to 40 MB of data, they wait 20% to 50% less for memory.
