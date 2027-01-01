@@ -644,7 +644,7 @@ struct Device {
         return journal.kept();
     }
     // The system cache and the SMMU's prefetch, as root asks (FarMemory.h). Its windows are opened with the first wish.
-    FarMemory<Device> far_{*this};
+    FarMemory<Device> far_;
     bool farOpen() {
         using Far=FarMemory<Device>;
         for (unsigned i=0;i<Far::Places;i++)
@@ -668,7 +668,7 @@ struct Device {
         if (cache==far_.triedCache && ahead==far_.triedPrefetch && look==far_.lookedFor) return;
         if (turnip::pending()) return;
         far_.bank=bank;
-        if (!far_.serve(cache,ahead,look)) return;
+        if (!far_.serve(*this,cache,ahead,look)) return;
         __atomic_store_n(&cacheNow,far_.cache(),__ATOMIC_RELEASE);
         __atomic_store_n(&prefetchNow,far_.prefetch(),__ATOMIC_RELEASE);
         // Only what serve() has read: nothing is touched for this line.

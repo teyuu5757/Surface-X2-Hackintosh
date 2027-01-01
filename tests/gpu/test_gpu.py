@@ -3,6 +3,7 @@
 """The GPU's driver and the display's frames on this Mac, on models of the hardware."""
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import tempfile
@@ -104,6 +105,30 @@ class AdrenoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "far_driver.cpp"
             source.write_text((HERE / "far_driver.inc").read_text().replace("    // turnipFar", text[text.index(begin):text.index(end)]))
+            self.run_host(source, flags=["-I", str(ROOT / "drivers/gpu")])
+
+    def test_zeroed(self):
+        """No constructor runs for the driver's Device: nothing in it may count on one."""
+        text = (ROOT / "drivers/gpu/GpuDriver.h").read_text()
+        device = text[text.index("\nstruct Device {"):]
+        device = device[:device.index("\n};")]
+        found = set(re.findall(r"^    (?:\w+::)?([A-Z]\w+)(?:<\w+>)? \w+(?:\[[^\]]*\])?(?:, *\w+)*(?:\{[^;()]*\}|=[^;()]*)?;", device, re.M))
+        # Seen by reading, for they need the kernel's own headers: all zero.
+        read = {"Window", "Journal", "StackGauge"}
+        # These do not begin with zeros, and are set as a whole before they are used: by begin(), or at the first call of turnipTune().
+        assigned = {"Governor": "if (!tuned) {\n            governor={};", "Ladder": "ladder.begin(", "RingTrial": "rings.begin(", "LineTrial": "line.begin("}
+        here = {"FarMemory": "FarMemory.h", "FirstLight": "Broker.h", "PowerLimit": "../../platform/Shared.h"}
+        self.assertEqual(found, read | set(assigned) | set(here))
+        for name, words in assigned.items():
+            self.assertIn(words, text, name)
+        self.assertNotRegex(device, r"^    [\w:<>]+ &\w+", "a reference as a member")
+        self.assertNotIn("{*this}", device)
+        names = {name: "m7::FarMemory<AnyDevice>" if name == "FarMemory" else name for name in here}
+        types = "".join(f'    good&=zero<{names[name]}>("{name}");\n' for name in sorted(here))
+        headers = "".join(f'#include "{file}"\n' for file in sorted(set(here.values()))) + "using namespace m7;\nusing namespace surface6;"
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "zeroed.cpp"
+            source.write_text((HERE / "zeroed.inc").read_text().replace("    // types\n", types).replace("// headers", headers))
             self.run_host(source, flags=["-I", str(ROOT / "drivers/gpu")])
 
     def test_clock(self):

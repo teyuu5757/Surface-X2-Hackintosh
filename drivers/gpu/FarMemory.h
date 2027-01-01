@@ -8,14 +8,14 @@
 //
 // Both are off at every start, and nothing here is read or written before root asks. The GPU's service thread does it, when the GPU has no work.
 //
-// One step at a time. On 27.3-1.0.8 the first two tries, to look at everything and to turn prefetch on, each had the Surface stand still and start again
-// by itself, and nothing said why. So root has each place read by its number (steps, below) with debug.surface_gpu_far=N, one register for a number, and
-// the journal has the step on the disk before the register is touched: after a restart its last line names the one. What the disk did not take is not done. The switches,
+// One step at a time. Linux sets all of this, but nobody has on a Surface, and a place that is not ours to touch ends in a restart without a word. So
+// root has each place read by its number (steps, below) with debug.surface_gpu_far=N, one register for a number, and the journal has the step on the disk
+// before the register is touched: after such a restart its last line names the one. What the disk did not take is not done. The switches,
 // debug.surface_gpu_cache (0 off, 1 the GPU's share, 2 the walker's too) and debug.surface_gpu_prefetch (0, 1), refuse until the places on their way
 // have been read in this start, and say in the same manner what they are about to write.
 //
-// What the two tries had in common, and no start had done before, is that they read the GPU's SCACHE registers. Linux only writes them on this family
-// of GPUs, and so does the switch now; the steps that read them come last, and no switch asks for them. That they are the cause is not measured.
+// Linux only writes the GPU's SCACHE registers on this family of GPUs, and so does the switch; the steps that read them come last, and no switch asks
+// for them. The restarts of 27.3-1.0.8 to 1.0.10 had nothing to do with any place here: see io, below.
 //
 // Where the numbers are from. All read as specifications, for this chip: glymur.dtsi, which mahua.dtsi (this chip) leaves as it is in this.
 //   the cache's places    glymur.dtsi, system-cache-controller@21800000, "qcom,glymur-llcc": the first bank 0x21800000, all banks 0x20400000, and
@@ -78,7 +78,9 @@ template<class IO> struct FarMemory {
     static constexpr unsigned count=sizeof(steps)/sizeof(steps[0]);
     static constexpr unsigned prefetchNeeds=1, cacheNeeds=0x3fe;      // bit n: step n+1
 
-    IO &io;
+    // All of this is zero at first. The device it is a part of is made of zeroed memory and no constructor runs (SurfaceGPU::worker), so a reference here
+    // would be null: 27.3-1.0.8 to 1.0.10 had one, and every wish ended the kernel before anything was touched.
+    IO *io=nullptr;                     // whose registers; serve() says it each time
     unsigned bank=0;                    // the GPU's context bank in its SMMU, in bytes
     bool opened=false, ahead=false, numbered=false;
     unsigned level=0;                   // of the cache, as it is
@@ -86,12 +88,12 @@ template<class IO> struct FarMemory {
     unsigned why=Fine, mmuWhy=Fine, stepWhy=Fine;
     unsigned seen=0, step=0, value[count]{}, actlr=0, actlrBefore=0;
 
-    explicit FarMemory(IO &board) : io(board) {}
     static constexpr unsigned first(unsigned scid) {return scid<<22|scid<<16|scid<<10|1u<<8;}
     static constexpr unsigned second(unsigned scid) {return scid<<24|scid<<18|scid<<12|scid<<6|scid;}
 
     // The GPU has no work. True when something was asked for, for the journal.
-    bool serve(unsigned wantCache,unsigned wantPrefetch,unsigned wantLook) {
+    bool serve(IO &board,unsigned wantCache,unsigned wantPrefetch,unsigned wantLook) {
+        io=&board;
         bool said=false;
         if (wantLook!=lookedFor) {lookedFor=wantLook;take(wantLook&0xff);said=true;}
         if (wantCache!=triedCache) {triedCache=wantCache;setCache(wantCache);said=true;}
@@ -113,9 +115,9 @@ private:
         stepWhy=n && n<=count ? Fine:NoStep;
         if (stepWhy) return;
         const Step &s=steps[n-1];
-        if (s.place<Places && !opened && !(opened=io.farOpen())) {stepWhy=NoWindow;return;}
-        if (!io.next(s.name,n)) {stepWhy=NotSaid;return;}
-        value[n-1]=s.place==Mmu ? io.mmu(bank+s.at):s.place==Gpu ? io.rd(s.at):io.far(s.place,s.at);
+        if (s.place<Places && !opened && !(opened=io->farOpen())) {stepWhy=NoWindow;return;}
+        if (!io->next(s.name,n)) {stepWhy=NotSaid;return;}
+        value[n-1]=s.place==Mmu ? io->mmu(bank+s.at):s.place==Gpu ? io->rd(s.at):io->far(s.place,s.at);
         seen|=1u<<(n-1);
     }
     void setCache(unsigned want) {
@@ -127,70 +129,70 @@ private:
         // First the GPU uses no number, as none may be in use while its share changes. Zero is taken for what the registers have after a reset: nobody
         // reads them, so this is not known.
         if (numbered) {
-            io.next("the GPU uses no number",0);        // the way back is open also when the journal is full: all of it has been written in this start
-            io.wr(Scache0,0);io.wr(Scache1,0);
+            io->next("the GPU uses no number",0);        // the way back is open also when the journal is full: all of it has been written in this start
+            io->wr(Scache0,0);io->wr(Scache1,0);
             numbered=false;
         }
         for (unsigned i=2;i-->0;) if (level>i && want<=i) {
-            io.next("a share is turned off",shares[i].number);
+            io->next("a share is turned off",shares[i].number);
             if (!turn(shares[i].number,Deactivate)) {why=NotOff;return;}
             level=i;
         }
         for (unsigned i=0;i<2 && i<want;i++) if (level<=i) {
-            if (!io.next("a share is set up",shares[i].number)) {why=NotSaid;return;}
+            if (!io->next("a share is set up",shares[i].number)) {why=NotSaid;return;}
             if (!prepare(shares[i],shares[i].kib*1024/banks>>6)) {why=NotSetUp;return;}
-            if (!io.next("a share is turned on",shares[i].number)) {why=NotSaid;return;}
+            if (!io->next("a share is turned on",shares[i].number)) {why=NotSaid;return;}
             if (!turn(shares[i].number,Activate)) {why=NotOn;return;}
             level=i+1;
         }
         if (!level) return;
         constexpr unsigned scid=shares[0].number;
-        if (!io.next("the GPU uses its number",scid)) {why=NotSaid;return;}
-        io.wr(Scache1,second(scid));io.wr(Scache0,first(scid));
+        if (!io->next("the GPU uses its number",scid)) {why=NotSaid;return;}
+        io->wr(Scache1,second(scid));io->wr(Scache0,first(scid));
         numbered=true;
     }
     void setPrefetch(bool want) {
         mmuWhy=Fine;
         if (!want && !ahead) return;
         if (!(seen&prefetchNeeds)) {mmuWhy=NotRead;return;}
-        const unsigned at=bank+Actlr, old=io.mmu(at);
+        const unsigned at=bank+Actlr, old=io->mmu(at);
         if (want) actlrBefore=old;
         const unsigned now=(old&~unsigned(Ahead))|(want ? unsigned(Ahead):actlrBefore&Ahead);
-        if (!io.next(want ? "ACTLR with prefetch":"ACTLR as it was",now) && want) {mmuWhy=NotSaid;return;}
-        io.mmu(at,now);
-        actlr=io.mmu(at);
+        if (!io->next(want ? "ACTLR with prefetch":"ACTLR as it was",now) && want) {mmuWhy=NotSaid;return;}
+        io->mmu(at,now);
+        actlr=io->mmu(at);
         if (actlr==now) {ahead=want;return;}
-        io.mmu(at,old);
+        io->mmu(at,old);
         mmuWhy=NotTaken;
     }
     // A share that somebody has set up stays as it is.
     bool prepare(const Share &s,unsigned lines) {
         const unsigned at=Table+ShareBytes*s.number, bit=1u<<s.number;
-        if (io.far(First,at+0x14)) return true;
-        io.far(All,at,0);
-        io.far(All,at+8,0xfff);
-        io.far(All,at+0x10,unsigned(s.fixed)<<8|s.priority<<12);
-        io.far(All,at+0x14,lines);
+        if (io->far(First,at+0x14)) return true;
+        io->far(All,at,0);
+        io->far(All,at+8,0xfff);
+        io->far(All,at+0x10,unsigned(s.fixed)<<8|s.priority<<12);
+        io->far(All,at+0x14,lines);
         // The GPU's: what it writes goes by its number, also what may be cached elsewhere, and stale lines leave first. Both may take others' places.
         const auto rule=[&](unsigned offset,bool on) {
-            const unsigned old=io.far(All,Rules+offset);
-            io.far(All,Rules+offset,on ? old|bit:old&~bit);
+            const unsigned old=io->far(All,Rules+offset);
+            io->far(All,Rules+offset,on ? old|bit:old&~bit);
         };
         rule(0x80,s.own);rule(0x88,s.own);rule(0x08,s.own);
         for (unsigned offset=0x10;offset<=0x38;offset+=8) rule(offset,false);
         rule(0x40,true);
-        return io.far(First,at+0x14)==lines && (io.far(All,Rules+0x40)&bit);
+        return io->far(First,at+0x14)==lines && (io->far(All,Rules+0x40)&bit);
     }
     bool turn(unsigned number,unsigned how) {
         const unsigned at=number*ShareStep;
-        io.far(All,at+Turn,how|Trigger);
-        io.far(All,at+Turn,how);
+        io->far(All,at+Turn,how|Trigger);
+        io->far(All,at+Turn,how);
         const unsigned wrong=how==Activate ? unsigned(IsOff):1u;
         bool done=false;
-        for (unsigned i=0;i<200 && !(done=io.far(Every,at+State)&Done);i++) io.delay(5);
+        for (unsigned i=0;i<200 && !(done=io->far(Every,at+State)&Done);i++) io->delay(5);
         bool good=false;
-        for (unsigned i=0;done && i<200 && !(good=!(io.far(All,at+State)&wrong));i++) io.delay(5);
-        io.far(All,at+Clear,1);
+        for (unsigned i=0;done && i<200 && !(good=!(io->far(All,at+State)&wrong));i++) io->delay(5);
+        io->far(All,at+Clear,1);
         return good;
     }
 };

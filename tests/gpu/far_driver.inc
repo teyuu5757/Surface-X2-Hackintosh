@@ -6,7 +6,9 @@
 #include <cassert>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <new>
 #include <string>
 #include "FarMemory.h"
 
@@ -48,7 +50,7 @@ struct Device {
     unsigned mmu(unsigned at) {assert(at==0x10004);++touched;assert(!working);return actlr;}
     void mmu(unsigned at,unsigned value) {assert(at==0x10004);touch();actlr=value;}
     void delay(unsigned) {}
-    FarMemory<Device> far_{*this};
+    FarMemory<Device> far_;
     // turnipFar
 };
 }
@@ -56,7 +58,11 @@ static bool ends(const std::string &text,const char *with) {return text.size()>=
 
 int main()
 {
-    m7::Device d;
+    // As SurfaceGPU::worker makes it (IONewZero): zeroed memory, and no constructor. What a constructor would have set is null there. 27.3-1.0.8 to
+    // 1.0.10 kept a reference to the device in FarMemory, and every wish ended the kernel.
+    auto &d=*static_cast<m7::Device *>(calloc(1,sizeof(m7::Device)));
+    new (&d.journal) decltype(d.journal);          // of this test alone: strings
+    d.actlr=0x21;                                  // the register
     d.turnipFar(0x10000);
     assert(!d.touched && d.journal.disk.empty());
     m7::prefetchWish=1;m7::cacheWish=2;

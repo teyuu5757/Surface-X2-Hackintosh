@@ -72,7 +72,7 @@ using Far=m7::FarMemory<Model>;
 
 static unsigned asked=0;
 static unsigned step(unsigned n) {return ++asked<<8|n;}
-static bool ask(Model &m,Far &f,unsigned cache,unsigned prefetch,unsigned look) {m.announced=false;return f.serve(cache,prefetch,look);}
+static bool ask(Model &m,Far &f,unsigned cache,unsigned prefetch,unsigned look) {m.announced=false;return f.serve(m,cache,prefetch,look);}
 // Every step that a switch asks for, one after the other.
 static unsigned readAll(Model &m,Far &f) {
     unsigned look=f.lookedFor;
@@ -86,11 +86,11 @@ int main() {
     for (auto [text,number] : std::initializer_list<std::pair<const char *,unsigned>>{{"1",1},{"13",13},{"99",99},{"0",0},{"",0},{"100",0},{"1x",0},{"-1",0},{" 1",0}})
         assert(m7::farNumber(text)==number);
     {   // Nobody asked: nothing is touched.
-        Model m;Far f(m);f.bank=0x10000;
+        Model m;Far f;f.bank=0x10000;
         assert(!ask(m,f,0,0,0) && !m.writes && !m.reads && !m.told && !f.opened);
     }
     for (unsigned n=1;n<=Far::count;n++) {   // A step reads one register, after the journal has it, and writes nothing.
-        Model m;Far f(m);f.bank=0x10000;
+        Model m;Far f;f.bank=0x10000;
         m.mayRead=n>10;
         const unsigned look=step(n);
         assert(ask(m,f,0,0,look) && m.reads==1 && !m.writes && m.told==1 && m.last==Far::steps[n-1].name && f.seen==1u<<(n-1) && !f.stepWhy);
@@ -100,20 +100,20 @@ int main() {
         assert(ask(m,f,0,0,step(n)) && m.reads==2);
     }
     for (unsigned n:{0u,14u,255u}) {
-        Model m;Far f(m);
+        Model m;Far f;
         assert(ask(m,f,0,0,step(n)) && !m.reads && !m.told && f.stepWhy==Far::NoStep && !f.seen);
     }
     {   // No window: the step says so, and the SMMU's works all the same.
-        Model m;m.there=false;Far f(m);f.bank=0x10000;
+        Model m;m.there=false;Far f;f.bank=0x10000;
         assert(ask(m,f,0,0,step(2)) && f.stepWhy==Far::NoWindow && !m.reads && !f.seen);
         assert(ask(m,f,0,0,step(1)) && !f.stepWhy && f.seen==1);
     }
     {   // The switches refuse until each place on their way was read, and touch nothing until then.
-        Model m;Far f(m);f.bank=0x10000;
+        Model m;Far f;f.bank=0x10000;
         assert(ask(m,f,0,1,0) && f.prefetch()==-1 && f.mmuWhy==Far::NotRead && !m.reads && !m.writes);
         assert(ask(m,f,2,1,0) && f.cache()==-1 && f.why==Far::NotRead && !m.reads && !m.writes);
         for (unsigned left=2;left<=10;left++) {
-            Model o;Far g(o);g.bank=0x10000;
+            Model o;Far g;g.bank=0x10000;
             unsigned look=0;
             for (unsigned n=1;n<=10;n++) if (n!=left) assert(ask(o,g,0,0,look=step(n)));
             const unsigned reads=o.reads;
@@ -122,7 +122,7 @@ int main() {
         }
     }
     {   // On, the walker's too, back to the GPU's alone, off. The other shares stay as they are. Nobody reads the GPU's registers.
-        Model m;Far f(m);f.bank=0x10000;
+        Model m;Far f;f.bank=0x10000;
         const auto others=m.cache;
         const unsigned look=readAll(m,f);
         assert(ask(m,f,1,0,look) && f.cache()==1 && f.numbered && m.gpu[0x3c01]==0x02492500 && m.gpu[0x3c02]==0x09249249 && m.last=="the GPU uses its number");
@@ -142,7 +142,7 @@ int main() {
         assert(ask(m,f,1,0,look) && f.cache()==1 && m.writes-before==5);
     }
     {   // The prefetch keeps the other bits, and goes back to what was there.
-        Model m;Far f(m);f.bank=0x10000;
+        Model m;Far f;f.bank=0x10000;
         const unsigned look=step(1);
         assert(ask(m,f,0,0,look) && ask(m,f,0,1,look) && f.prefetch()==1 && m.smmu[0x10004]==0x323 && f.actlr==0x323 && f.actlrBefore==0x21);
         assert(ask(m,f,0,0,look) && f.prefetch()==0 && m.smmu[0x10004]==0x21);
@@ -151,7 +151,7 @@ int main() {
         assert(ask(m,f,0,0,look) && f.prefetch()==0);
     }
     for (int how=0;how<4;how++) {   // What does not go as it should is left alone, and not tried again before the wish changes.
-        Model m;Far f(m);f.bank=0x10000;
+        Model m;Far f;f.bank=0x10000;
         if (how==0) m.cache[0x64000]=0x05000000;
         const unsigned look=readAll(m,f);
         m.lockedTable=how==1;m.deaf=how==2;m.stuck=how==3;
@@ -163,11 +163,11 @@ int main() {
         assert(ask(m,f,0,0,look) && f.cache()==0 && m.writes==writes);
     }
     {   // What the journal does not take is not done: no step, and a switch stops where it is. The way back stays open.
-        Model m;Far f(m);f.bank=0x10000;
+        Model m;Far f;f.bank=0x10000;
         m.full=0;
         assert(ask(m,f,0,0,step(1)) && f.stepWhy==Far::NotSaid && !f.seen && !m.reads && !m.writes);
         for (unsigned lines=0;lines<3;lines++) {
-            Model o;Far g(o);g.bank=0x10000;
+            Model o;Far g;g.bank=0x10000;
             const unsigned look=readAll(o,g);
             o.full=o.told+lines;
             assert(ask(o,g,1,0,look) && g.cache()==-1 && g.why==Far::NotSaid && !g.numbered && !o.gpu[0x3c01] && !o.gpu[0x3c02]);
@@ -175,7 +175,7 @@ int main() {
             o.back=true;
             assert(ask(o,g,0,0,look) && g.cache()==0 && o.cache[0x9004]==2);
         }
-        Model o;Far g(o);g.bank=0x10000;
+        Model o;Far g;g.bank=0x10000;
         const unsigned look=readAll(o,g);
         o.full=o.told;
         assert(ask(o,g,0,1,look) && g.prefetch()==-1 && g.mmuWhy==Far::NotSaid && !o.writes && o.smmu[0x10004]==0x21);
@@ -185,7 +185,7 @@ int main() {
         assert(ask(o,g,0,0,look) && !g.cache() && !g.prefetch() && o.smmu[0x10004]==0x21 && !o.gpu[0x3c01] && o.cache[0x9004]==2);
     }
     {   // The GPU lost its power: its registers are as after a reset, and both come back.
-        Model m;Far f(m);f.bank=0x10000;
+        Model m;Far f;f.bank=0x10000;
         const unsigned look=readAll(m,f);
         assert(ask(m,f,1,1,look) && f.cache()==1 && f.prefetch()==1);
         m.gpu[0x3c01]=m.gpu[0x3c02]=0;m.smmu[0x10004]=0x21;
