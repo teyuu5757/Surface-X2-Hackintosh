@@ -30,7 +30,7 @@ static int priced=-1;
 static void price(bool on) {priced=on;}
 static size_t price(char *text,size_t room) {return size_t(snprintf(text,room,"on=%d",priced));}
 }
-namespace m7 { inline unsigned lineWish=0; inline int lineNow=0; }
+namespace m7 { inline unsigned lineWish=0,mostWish=9; inline int lineNow=0; }
 // switches
 
 static bool closed;                 // whether the zero goes with the text
@@ -48,7 +48,7 @@ static int ask(const char *name,const char *value,std::string *out=nullptr)
 
 int main()
 {
-    assert(all.size()==5);
+    assert(all.size()==6);
     std::string text;
     for (bool zero:{true,false}) {
     closed=zero;turnip::priced=-1;
@@ -61,5 +61,7 @@ int main()
     assert(!ask("surface_gpu_cache","1") && m7::cacheWish==1 && !ask("surface_gpu_cache","2") && m7::cacheWish==2 && ask("surface_gpu_cache","3")==EINVAL && m7::cacheWish==2);
     assert(!ask("surface_gpu_prefetch","1") && m7::prefetchWish==1 && ask("surface_gpu_prefetch","2")==EINVAL && !ask("surface_gpu_prefetch","0") && !m7::prefetchWish);
     assert(!ask("surface_gpu_interrupt","1") && m7::lineWish==1 && ask("surface_gpu_interrupt","2")==EINVAL);
+    for (const char *row:{"1","4","9"}) assert(!ask("surface_gpu_most",row) && m7::mostWish==unsigned(atoi(row)));
+    for (const char *wrong:{"0","10","-1"}) assert(ask("surface_gpu_most",wrong)==EINVAL && m7::mostWish==9);
     puts("the GPU's switches take what sysctl(8) writes: ok");
 }

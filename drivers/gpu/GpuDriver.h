@@ -31,6 +31,9 @@ namespace m7 {
 // listened to first.
 inline unsigned lineWish=1;
 inline int lineNow=-1;
+// debug.surface_gpu_most: the highest row of the clock that may be used, 1 to 9 (310 410 572 760 820 915 1070 1185 1350 MHz). To find out what a row costs and is
+// worth; 9, which is no limit, unless root writes something else. What the temperature and the ladder allow still counts.
+inline unsigned mostWish=9;
 struct Wired {
     IOBufferMemoryDescriptor *md=nullptr;
     uint8_t *data=nullptr;
@@ -131,8 +134,9 @@ struct Device {
         return most-p.steps/2>Governor::safe ? most-p.steps/2:Governor::safe;
     }
     unsigned top() const {
-        const unsigned most=guarded ? ladder.most():Governor::trusted,may=powered(power);
-        return most<may ? most:may;
+        const unsigned most=guarded ? ladder.most():Governor::trusted,may=powered(power),asked=__atomic_load_n(&mostWish,__ATOMIC_RELAXED);
+        const unsigned least=most<may ? most:may;
+        return least<asked ? least:asked;
     }
     __attribute__((noinline)) int save(const Ladder &to,unsigned why) {
         char word[surface6::DataNote::size+1];
