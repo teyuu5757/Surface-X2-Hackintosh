@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// The GPU's switches as SurfaceGPU.cpp has them (test_gpu.py puts them in), asked as sysctl(8) asks: what is registered as text gets the characters
-// without a zero behind them, what is registered as a number gets four bytes. In 27.3-1.0.15 one of them mixed the two up, and could not be used.
+// The GPU's switches as SurfaceGPU.cpp has them (test_gpu.py puts them in), asked as sysctl(8) asks. What that sends was read in its source
+// (apple-oss-distributions/system_cmds, sysctl/sysctl.c, parse(), case CTLTYPE_STRING: strlen(newvalstr)+1): text goes with the zero behind it, a number
+// as four bytes. This test once left the zero out, by guess, and so passed what refused everybody in 27.3-1.0.17. A program may leave it out: both are taken.
 #undef NDEBUG
 #include <cassert>
 #include <cerrno>
@@ -32,13 +33,14 @@ static size_t price(char *text,size_t room) {return size_t(snprintf(text,room,"o
 namespace m7 { inline unsigned lineWish=0; inline int lineNow=0; }
 // switches
 
+static bool closed;                 // whether the zero goes with the text
 static int ask(const char *name,const char *value,std::string *out=nullptr)
 {
     const Oid &o=all.at(name);
     sysctl_req r{};
     const int number=value ? atoi(value):0;
     if (value && o.type==CTLTYPE_INT) {r.newptr=&number;r.newlen=sizeof(number);}
-    if (value && o.type==CTLTYPE_STRING) {r.newptr=value;r.newlen=strlen(value);}
+    if (value && o.type==CTLTYPE_STRING) {r.newptr=value;r.newlen=strlen(value)+closed;}
     const int err=o.serve(nullptr,o.one,o.two,&r);
     if (out) *out=r.out.c_str();
     return err;
@@ -48,13 +50,16 @@ int main()
 {
     assert(all.size()==5);
     std::string text;
+    for (bool zero:{true,false}) {
+    closed=zero;turnip::priced=-1;
     assert(!ask("surface_gpu_price","1",&text) && turnip::priced==1 && text=="on=-1");
     assert(!ask("surface_gpu_price",nullptr,&text) && text=="on=1" && turnip::priced==1);
     assert(!ask("surface_gpu_price","0") && turnip::priced==0);
     for (const char *wrong:{"2","","10","x"," 1"}) assert(ask("surface_gpu_price",wrong)==EINVAL && turnip::priced==0);
+    assert(!ask("surface_gpu_far","2") && (m7::farLook&255)==2 && !ask("surface_gpu_far","8") && (m7::farLook&255)==8 && ask("surface_gpu_far","x")==EINVAL);
+    }
     assert(!ask("surface_gpu_cache","1") && m7::cacheWish==1 && !ask("surface_gpu_cache","2") && m7::cacheWish==2 && ask("surface_gpu_cache","3")==EINVAL && m7::cacheWish==2);
     assert(!ask("surface_gpu_prefetch","1") && m7::prefetchWish==1 && ask("surface_gpu_prefetch","2")==EINVAL && !ask("surface_gpu_prefetch","0") && !m7::prefetchWish);
-    assert(!ask("surface_gpu_far","2") && (m7::farLook&255)==2 && !ask("surface_gpu_far","8") && (m7::farLook&255)==8 && ask("surface_gpu_far","x")==EINVAL);
     assert(!ask("surface_gpu_interrupt","1") && m7::lineWish==1 && ask("surface_gpu_interrupt","2")==EINVAL);
     puts("the GPU's switches take what sysctl(8) writes: ok");
 }

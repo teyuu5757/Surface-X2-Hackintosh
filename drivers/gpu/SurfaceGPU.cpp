@@ -138,11 +138,12 @@ static int priceSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
     int err=SYSCTL_OUT(req,text,used+1);
     IOFreeData(text,room);
     if (err || !req->newptr) return err;
-    // What is read is text, so sysctl(8) writes text, too: in 27.3-1.0.15 a number was expected here, and nobody could turn this on.
+    // What is read is text, so sysctl(8) writes text, too, and with the zero behind it. 27.3-1.0.15 expected a number here and 27.3-1.0.17 one character:
+    // nobody could turn this on with either.
     char word[2]={};
-    if (req->newlen!=1) return EINVAL;
-    if ((err=SYSCTL_IN(req,word,1))) return err;
-    if (word[0]!='0' && word[0]!='1') return EINVAL;
+    if (!req->newlen || req->newlen>sizeof(word)) return EINVAL;
+    if ((err=SYSCTL_IN(req,word,req->newlen))) return err;
+    if ((word[0]!='0' && word[0]!='1') || word[1]) return EINVAL;
     turnip::price(word[0]=='1');
     return 0;
 }
