@@ -108,6 +108,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `platform/Shared.h` 存放供调频使用的画面计数、磁盘请求计数和供电状态，`platform/Tsens.h` 读取芯片的温度探头。
 - 蓝牙串口：`drivers/bluetooth/BluetoothSpeed.h` 把速度从 115200 提到 320 万波特，不行就退回，关机前调回原速；`BluetoothLine.h` 让发送和接收同时进行，并在芯片休眠时先唤醒再发。谁在用 2.4 GHz 由 `platform/Shared.h` 的 `air` 告诉蓝牙。
 - 触控：`drivers/touch/Touch.h` 从面板的报告里取出每根手指，`TouchDriver.h` 交给系统。`Gestures.h` 只认一个手势：单指沿右边缘上下滑动调亮度；边缘上的点击和向里滑会把按下的时间和位置补给系统。`TouchPace.h` 决定多久看一次面板（有手指时 2 毫秒，否则 8 毫秒），以及出错后可以重新启动几次。
+  - 驱动在 `SurfaceTouchScreen` 上公开一个数 `SurfaceTaps`：开机后一共放下过几次手指，没有位置，也不进日志。订阅它的程序会收到通知，屏幕键盘用它知道“刚刚有手指碰了屏幕”。
 - `platform/LineTrust.h` 让 Wi-Fi、蓝牙和触屏用中断通知驱动，并核对中断是否可靠；不可靠时照旧定时查看。
 - `drivers/wifi/WifiCountry.h` 从附近路由器的广播里得出国家码，再由 `surface_mhi.py` 交给无线组件。`WifiLink.h` 从网络的广播里看出它是第几代 Wi-Fi、频道多宽，只用于显示。`WifiScanCacheNotify.h` 来自国光的项目，在系统取走扫描结果后再通知一次。隔空投送的接口 `awdl0` 由启动参数 `x1e-awdl=1` 打开（`installer/desktop.py`）。
 - `drivers/display/SurfacePanel.cpp` 处理面板亮度和触控驱动的请求，与同一扩展里的显示驱动分开。
