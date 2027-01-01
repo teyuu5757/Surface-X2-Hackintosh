@@ -29,15 +29,18 @@ struct TableNeighbours {
     enum Kind : unsigned {
         Free,           // free, or a program of the start: macOS takes these pages
         Data,           // the firmware's data of the start, which its own tables let anybody read
-        Same,           // of another kind, but in one part of the map with the table beside it
+        Same,           // in one part of the map with the table beside it, and not to be read by our check: WHAT says more. That part may be reserved
         Runtime,        // the firmware's services
-        Reserved,       // reserved: this does not say for whom
+        Reserved,       // another part, which is reserved: this does not say for whom
         Acpi,
         NoEntry,        // the map does not know it
         Others,         // in one of the pieces above, whatever the map says
         Kinds
     };
-    struct Count { unsigned blocks = 0, clean = 0, of[Kinds]{}; } count[Places];
+    // SAME: each pair of the map's kind and the reason of M6Cover once, and how often.
+    static constexpr unsigned pairs = 4;
+    struct What { unsigned kind = 0, reason = 0, times = 0; };
+    struct Count { unsigned blocks = 0, clean = 0, of[Kinds]{}; What what[pairs]; } count[Places];
     static constexpr unsigned most = 4096;
     struct Entry { uint64_t at : 52, place : 12; } entry[most];          // pages of 4 KB with a table
     unsigned used = 0, more = 0;                                         // MORE: had no room
@@ -64,6 +67,17 @@ struct TableNeighbours {
         if (M6Inside(table, 4096, run->base, run->bytes)) return Same;
         return run->kind == 5 || run->kind == 6 || run->kind == M6Runtime ? Runtime : run->kind == 9 || run->kind == 10 ? Acpi : Reserved;
     }
+    static void explain(const M6Ram *ram, Count &c, uint64_t at)
+    {
+        const unsigned kind = M6FindRun(ram->finalMap, ram->finalCount, at)->kind, reason = M6Cover(ram, at, 4096, 0, 0).reason;
+        for (auto &w : c.what) {
+            if (w.times && (w.kind != kind || w.reason != reason)) continue;
+            w.kind = kind;
+            w.reason = reason;
+            ++w.times;
+            return;
+        }
+    }
     void sum(const M6Ram *ram)
     {
         for (auto &c : count) c = {};
@@ -84,12 +98,14 @@ struct TableNeighbours {
                 if (own >> k & 1) continue;
                 const Kind kind = kindOf(ram, (block << 2 | k) << 12, uint64_t(entry[i].at) << 12);
                 ++c.of[kind];
+                if (kind == Same) explain(ram, c, (block << 2 | k) << 12);
                 clean &= kind == Free || kind == Data;
             }
             c.clean += clean;
         }
     }
-    // "apps=12/14:f3,d37,o0,r0,s6,a0,n0,x0": 12 of 14 blocks are clean; then the neighbours in pages of 4 KB, in the order of Kind.
+    // "apps=12/14:f3,d37,o2,r0,s6,a0,n0,x0(4/11x2)": 12 of 14 blocks are clean; then the neighbours in pages of 4 KB, in the order of Kind. In brackets what Same are:
+    // kind in the map / reason of M6Cover x times.
     int print(char *text, unsigned room) const
     {
         static const char *const names[Places] = {"apps", "ports", "queues", "directory", "devices", "contexts"};
@@ -98,6 +114,7 @@ struct TableNeighbours {
             const Count &c = count[p];
             n += snprintf(text + n, room - unsigned(n), " %s=%u/%u:f%u,d%u,o%u,r%u,s%u,a%u,n%u,x%u", names[p], c.clean, c.blocks, c.of[Free], c.of[Data], c.of[Same], c.of[Runtime],
                           c.of[Reserved], c.of[Acpi], c.of[NoEntry], c.of[Others]);
+            for (const What &w : c.what) if (w.times && n > 0 && unsigned(n) < room) n += snprintf(text + n, room - unsigned(n), "(%u/%ux%u)", w.kind, w.reason, w.times);
         }
         return n;
     }

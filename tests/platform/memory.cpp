@@ -366,6 +366,27 @@ int main()
         flat(8, 0x919fd000);                                // the microcode, twice, and once the same part of the map
         flat(10, 0x96042000);                               // reserved, and twice data
         assert(b.survey() && is(Near::Apps, 2, 9, {2, 10, 4, 1, 1, 2, 1, 5}));
+        {   // All four are reserved, in the part where the table is as well: a table alone in start data that our check may not read is the other case.
+            const auto &w = near->count[Near::Apps].what;
+            assert(w[0].kind == Reserved && w[0].reason == 8 && w[0].times == 4 && !w[1].times);
+        }
+        {   // Start data of which the firmware's own tables say nothing: kind 4, reason 4.
+            Bench u;
+            Machine &n = u.m;
+            n.run(BootData, 0x96000000, 0x4000);
+            n.ram->runs[0].bytes = 0x2000;
+            auto two = std::make_unique<Near>();
+            n.mark(0x96001000, 4096);
+            bank(n, 0, 0x1f300, true, 25 | 1u << 23, 0x96001000);
+            auto &v = u.start();
+            v.beside = two.get();
+            const auto &c = two->count[Near::Apps];
+            assert(v.survey() && c.blocks == 1 && !c.clean && c.of[Near::Data] == 1 && c.of[Near::Same] == 2);
+            assert(c.what[0].kind == BootData && c.what[0].reason == 4 && c.what[0].times == 2);
+            char said[480];
+            two->print(said, sizeof(said));
+            assert(strstr(said, "apps=0/1:f0,d1,o2,r0,s0,a0,n0,x0(4/4x2) ports"));
+        }
         // The other SMMU: a queue of 16 KB fills its block, a directory of one page has data around it, one entry for devices and a context share a block.
         m.pcieRegs[0x20] = 1 | 8; m.pcieRegs[0x88] = 1u << 16 | 8u << 6 | 17;
         m.setPcie64(0x80, 0x96021000); m.setPcie64(0x90, 0x96024000 | 10);
