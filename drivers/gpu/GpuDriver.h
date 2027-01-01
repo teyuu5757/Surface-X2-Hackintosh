@@ -472,6 +472,13 @@ struct Device {
         __asm__ volatile("mrs %0, CurrentEL":"=r"(el));
         return unsigned(el>>2);
     }
+    // Of the clock on the wall.
+    static uint64_t seconds() {
+        clock_sec_t s;
+        clock_usec_t us;
+        clock_get_calendar_microtime(&s,&us);
+        return s;
+    }
     static unsigned ticks() {
         uint64_t t,ns;
         clock_get_uptime(&t);

@@ -94,6 +94,14 @@ struct SurfaceScanout {
         layer->taken=0;
     }
     // From the engine, before it writes a flip.
+    // The distance of the picture that the panel has or is getting (PanelShift.h), and the one with which the pointer was last placed.
+    int asideX=0, asideY=0;
+    bool aside() {
+        const int right=broker->shift.right(),down=broker->shift.down();
+        const bool other=right!=asideX || down!=asideY;
+        asideX=right;asideY=down;
+        return other;
+    }
     void carry() {
         if (carrying || !broker || !broker->onNative() || !ready || !hwCursor) return;
         auto &d=broker->dpu;
@@ -110,7 +118,8 @@ struct SurfaceScanout {
         if (layer && layer->advertised) layer->applyMotion(*this);
         const bool show=cursorVisible && cw && ch;
         auto &link=broker->trace.data->pointer;
-        if (newer && link.load && link.load(d.board,cursor,x,y,cw,ch,show)) {
+        if (aside()) newer=true;                    // this frame stands elsewhere, and the pointer goes along
+        if (newer && link.load && link.load(d.board,cursor,x+asideX,y+asideY,cw,ch,show)) {
             newer=false;
             link.riding=show ? 1:2;
             sent();
@@ -203,7 +212,12 @@ struct SurfaceScanout {
         if (broker->advanceDisplay(true)<0) why=12;
         if (broker->dpu.slot && ready && desktop && output) {
             auto &d=broker->dpu;
-            if (d.recover) d.recover(d.board,d.slot,desktop);
+            if (d.recover) {
+                d.recover(d.board,d.slot,desktop);
+                // The picture comes back from the panel, and the processor shows it at its own place.
+                const unsigned was=d.slot<3 ? d.slot:0;
+                m7::PanelShift::undo(desktop,width,height,width*4,broker->shift.x[was],broker->shift.y[was]);
+            }
             __builtin_memcpy(output,desktop,row*height);
         }
         broker->resetDisplay(why);
@@ -262,7 +276,8 @@ struct SurfaceScanout {
                     (hwCursor && held())) {newer=true;return;}
                 const bool show=cursorVisible && cw && ch;
                 newer=false;
-                if (d.pointer(d.board,cursor,x,y,cw,ch,show)) {
+                aside();
+                if (d.pointer(d.board,cursor,x+asideX,y+asideY,cw,ch,show)) {
                     if (d.poll) {
                         pending=true;
                         sent();

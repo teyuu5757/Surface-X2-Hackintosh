@@ -45,6 +45,9 @@ class AdrenoTests(unittest.TestCase):
     def test_pointer_and_frames_keep_pace_at_120(self):
         self.run_host(ROOT / "tests/display/pace.cpp", flags=["-DFAST"])
 
+    def test_picture_beside_its_place(self):
+        self.run_host(ROOT / "tests/display/shift.cpp")
+
     def test_rate_change(self):
         self.run_host(ROOT / "tests/display/rate.cpp")
 

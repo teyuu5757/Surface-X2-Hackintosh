@@ -180,7 +180,8 @@ uint32_t showOpen(uint64_t physical,uint32_t width,uint32_t height,uint32_t row)
 // draws it and before anything drawn to it later. One at a time. The answers are FrameGate's (Broker.h): taken, not this surface, the
 // GPU is lost, not now.
 enum ShowCode : uint32_t {ShowTaken=0,ShowRefused=1,ShowLost=3,ShowBusy=4};
-uint32_t show(void *memory,uint64_t offset,uint32_t picture);
+// RIGHT, DOWN: so many pixels beside its place, less than 64 each way.
+uint32_t show(void *memory,uint64_t offset,uint32_t picture,int right=0,int down=0);
 // Of the last one: 1 it is there, 0 not yet, -1 it never will be.
 int shown();
 // A program opens the GPU: what the accelerator, which IOKit asks, hands to the GPU's service ("SurfaceTurnipClient"). `type`

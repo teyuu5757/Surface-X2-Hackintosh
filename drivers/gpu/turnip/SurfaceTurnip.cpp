@@ -940,11 +940,11 @@ uint32_t showOpen(uint64_t physical,uint32_t width,uint32_t height,uint32_t row)
     return 0;
 }
 
-uint32_t show(void *memory,uint64_t offset,uint32_t picture)
+uint32_t show(void *memory,uint64_t offset,uint32_t picture,int right,int down)
 {
     if(!g || !g->running)return ShowLost;
     auto &s=g->show;
-    if(!s.client || picture<1 || picture>2)return ShowRefused;
+    if(!s.client || picture<1 || picture>2 || right<=-64 || right>=64 || down<=-64 || down>=64)return ShowRefused;
     if(const int last=shown();last<=0)return last?uint32_t(ShowLost):uint32_t(ShowBusy);
     const uint64_t bytes=uint64_t(s.height)*s.row;
     GpuBoCreated from{};
@@ -953,7 +953,7 @@ uint32_t show(void *memory,uint64_t offset,uint32_t picture)
     constexpr uint32_t room=GpuPageSize/8;
     const uint32_t place=s.turn++&1;
     auto *const words=static_cast<uint32_t *>(s.words.mapping())+place*room;
-    const uint32_t count=frameWords(words,room,from.iova,s.at.iova+(picture-1)*bytes,s.width,s.height,s.row,g->setup.caches);
+    const uint32_t count=frameWords(words,room,from.iova,s.at.iova+(picture-1)*bytes,s.width,s.height,s.row,g->setup.caches,right,down);
     barrier();
     /* It only reads the frame. That it counts as a writer has whoever draws to it next wait for the copy. */
     const struct {GpuSubmit submit;GpuIb ib;GpuSurfaceUse use;} request={{s.queue.handle,1,1,0,0},
