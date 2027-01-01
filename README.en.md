@@ -138,7 +138,7 @@ The kernel came with several habits meant for virtual machines and for old proce
 | One system call | 154 ns | **108 ns** | 30% less | 67 ns |
 | 256 MB of new memory, for each 16 KB of it | 3.7 µs (27.3-0.10.7) | **2.0 µs** | 46% less | 0.6 µs |
 
-The first four and `fork` are ahead of the M4 Pro, and starting a program is 17% behind. A system call still takes 60% longer; most of that is the processor's own way into the kernel and back. New memory is much slower, because this processor has pages of 4 KB where a Mac has 16 KB, so the same memory means four times the pages.
+The first four and `fork` are ahead of the M4 Pro, and starting a program is 17% behind. A system call still takes 60% longer. The processor's own way into the kernel and back is only about an eighth of it; the rest is saving registers, signing and checking the thread's state, booking the time that has passed, and the kernel's own code. New memory is much slower, because this processor has pages of 4 KB where a Mac has 16 KB, so the same memory means four times the pages.
 
 This table is of 27.3-0.10.31, measured a few minutes after the start, when the work in the background was done. Each figure is the middle one of seven runs, by [`smallwork`](diagnostics/smallwork.c); the second row is the best of nine rounds, by [`smallwork_best`](diagnostics/smallwork_best.c). Making a thread differs by about a tenth from one start to the next, and new memory takes somewhat longer when much of the memory holds files.
 

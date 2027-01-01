@@ -8,6 +8,36 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.7 (2027-01-02)
+
+Includes 27.3-1.0.6, which was not kept.
+
+- **The processor's temperature can be read.** `sysctl debug.surface_heat` gives the hottest sensor in tenths of a degree, -1 while it is not known, and needs no administrator. A small tool for the menu bar that is being made, the Surface Control Center, uses it. The clock driver has the value anyway, so reading it touches no sensor.
+- **Two switches had one name.** Since 27.3-1.0.4 there were two called `debug.surface_memory`, and only one of them was found by name. The one about the memory beside the window is now `debug.surface_more_memory`.
+- [Host] 66 tests pass. The core kernel is the same as in 27.3-1.0.5.
+- [Measured] 51-62 °C just after the start and about 38 °C at rest, readable by an ordinary user. Both switches are found by name. A system call, a file query, a new thread and new memory take the same time as with 27.3-1.0.5; all devices work, and nothing crashed.
+
+**Where the time of a system call goes**
+
+The README used to say that most of the gap to a Mac was the processor's own way into the kernel and back. That was wrong and is corrected. [Measured] step by step inside the kernel of 27.3-1.0.5, with a driver that was only ever on trial; 436 cycles in all:
+
+| Step | Cycles |
+| --- | ---: |
+| The processor's own way in and out | 53 |
+| Changing between two stacks | 20 |
+| Saving and restoring 31 registers and the state of the crossing | 36 |
+| Saving and restoring 32 vector registers | 34 |
+| Signing and checking the thread's state | 84 |
+| Pointer authentication on and off (only for programs that are not arm64e) | 48 |
+| Booking the time, and the kernel's own code | about 128 |
+| In the program | about 32 |
+
+The signature and pointer authentication are protections; they stay.
+
+**Not kept**
+
+- **27.3-1.0.6 was to make system calls 5% faster, and did not.** Every way into the kernel and out of it books the time that has passed, with two memory barriers. In a loop of its own, `dmb ish` takes 3.0 cycles after a store and the `dmb ishst` we use takes 10.7, so it was changed. On the Surface a system call then took 111 ns, against 108-109 before: slightly slower. What a loop of its own showed does not hold on the real path. Patch `0037` is out again.
+
 ## 27.3-1.0.5 (2027-01-01)
 
 - **All of the 15.2 GB can be used a few seconds after the start, and not only after 3 minutes.** The 465 MB that the firmware had used for its start were taken only after the desktop had been there for 3 minutes, in which they were watched. Now the kernel remembers what they are as soon as it starts, compares them one second after the desktop is there, and takes what has not changed. That covers the time in which every driver starts its device, when one is most likely to write there.
