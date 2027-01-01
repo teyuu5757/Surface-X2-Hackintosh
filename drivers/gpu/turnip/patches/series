@@ -17,4 +17,3 @@
 0015-kernel-the-processor-s-page-may-be-16-kb.patch
 0020-bench-tests-a-driver-beside-the-one-that-the-system-uses.patch
 0021-driver-code-that-cannot-be-read-is-no-lack-of-memory.patch
-0022-kernel-brief-jobs-of-one-program-wait-on-the-ring.patch
