@@ -93,6 +93,7 @@ private:
     void remember();
     bool load(unsigned (&busy)[clusters], unsigned (&together)[clusters]);
     unsigned govern();
+    void turn(unsigned mode, bool again = false);
     void clearUnused();
     void record(unsigned n);
     void moved(unsigned n);
@@ -503,6 +504,27 @@ IOReturn SurfaceCPU::woken(void *self, void *, UInt32 message, IOService *, void
     return kIOReturnSuccess;
 }
 
+// 27.3-1.0.21. Another mode (Shared::mode). Work leaves the cores that are to rest before their clock falls, and comes back to them when it has risen. They rest only while the clock of
+// the others can be changed: those do all the work then. AGAIN: after a sleep. XNU keeps what it was told (sched_restore_available_cores_after_sleep), but the power processor may have given
+// the cores another level, and a cluster that rests would never be set again by load.
+void SurfaceCPU::turn(unsigned mode, bool again)
+{
+    const bool rests = mode == surface6::Shared::Saver && governed[0];
+    const unsigned now = surface6::uptimeMs(), before = fails;
+    if (rests) pick.rest(true);
+    for (unsigned n = 0; n < clusters; ++n) {
+        auto &g = governor[n];
+        const unsigned want = g.turn(mode, rests && n == 1, power, now);
+        if ((want == g.at && !again) || !governed[n]) continue;
+        if (set(n, want)) { ++fails; continue; }        // the next look tries it again
+        ++sets;
+        g.at = want;
+        moved(n);
+    }
+    if (!rests) pick.rest(false);
+    log.line("Surface M61 cpumode at=%u now=%u rests=%u first=%u second=%u fails=%u\n", now, mode, rests, governor[0].mhz[governor[0].at], governor[1].mhz[governor[1].at], fails - before);
+}
+
 unsigned SurfaceCPU::govern()
 {
     using surface6::uptimeMs;
@@ -532,7 +554,9 @@ unsigned SurfaceCPU::govern()
         if (__atomic_exchange_n(&slept, 0u, __ATOMIC_ACQUIRE)) {
             cache.woken(log);
             log.line("Surface M61 cpucachewake why=%u size=%x state=%x lost=%u\n", cache.why, cache.size, cache.state, cache.lost);
+            if (governor[0].mode == surface6::Shared::Saver) turn(surface6::Shared::Saver, true);
         }
+        if (const unsigned mode = surface6::Shared::mode(shared); mode != governor[0].mode) turn(mode);
         const bool right = load(busy, together);
         strange = right ? 0 : strange + 1;
         if (strange == 50) return BadAccount;
@@ -678,6 +702,7 @@ void SurfaceCPU::run()
         if (!why) why = NotSet;
         remember();         // the machine has survived it, and the next start will find the same
     }
+    pick.rest(false);
     pick.follow(false);
     // Left as the boot had them, or as near as can be told.
     for (unsigned n = 0; n < clusters; ++n) if (n == 0 || direct[n]) (void)set(n, of[n].place(booted[n]));

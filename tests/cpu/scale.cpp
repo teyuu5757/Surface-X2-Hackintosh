@@ -4,6 +4,7 @@
 #undef NDEBUG
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 #include "../../drivers/cpu/CpuScale.h"
 using namespace surface6;
 
@@ -134,6 +135,38 @@ int main() {
     {   // What debug.surface_heat gives: the hotter group, whatever is known, and never a -1 that is a temperature.
         const int none[2]={Tsens::none,Tsens::none},one[2]={Tsens::none,431},both[2]={655,431},cold[2]={-1,-37};
         assert(Tsens::shown(none,2)==-1 && Tsens::shown(one,2)==431 && Tsens::shown(both,2)==655 && Tsens::shown(cold,2)==0);
+    }
+    {
+        // 27.3-1.0.21, the modes. Three quarters of a core: performance gives the top, the others what carries it. A core that stops: how long its level stays.
+        const auto mode=[](unsigned m) {Plant a;a.g.at=a.g.turn(m,false,a.p,a.now);return a;};
+        for (unsigned m=0;m<Shared::Modes;m++) {
+            Plant a=mode(m);a.run(0,4000);
+            const unsigned low=a.g.mhz[a.g.at],some=a.run(low*3/4,8);
+            assert(m==2 ? low>=1800 && some==4032:low<1200 && some==low);
+            const unsigned top=a.run(5000,40);assert(m==1 ? top<=2920 && top>2600:top==4032);
+            const unsigned held=m==2 ? 1000:100;
+            assert(a.run(0,held-24)==top && a.run(0,48)==low);
+            // With frames: never below what they get, and longer.
+            a.run(5000,40,true);
+            const unsigned heldShown=m==0 ? 300:m==1 ? 100:1500,floor=a.run(0,heldShown+24,true);
+            assert(m==1 ? floor>=2200 && floor<2600:floor==3432);
+            a.run(5000,40,true);assert(a.run(0,heldShown-24,true)==top);
+            // After a pause: as much as frames get, or all at once.
+            a.run(0,4000);assert(a.g.slow(a.p));
+            const unsigned woken=a.g.mhz[a.g.quick(a.p,a.now)];assert(woken==(m==2 ? 4032:floor));
+        }
+        // To each from each, in the middle of much work and of little: at once within what the new one allows, and a cluster that rests stays at the bottom whatever is said of it.
+        for (unsigned from=0;from<Shared::Modes;from++) for (unsigned to=0;to<Shared::Modes;to++) for (unsigned work:{0u,1500u,5000u}) for (int rest=0;rest<2;rest++) {
+            Plant a=mode(from);
+            if (rest) a.g.at=a.g.turn(from,true,a.p,a.now);
+            a.run(work,2000,true);if (rest) assert(!a.g.at && !a.g.slow(a.p) && !a.g.quick(a.p,a.now));
+            const unsigned before=a.g.at,got=a.g.turn(to,false,a.p,a.now);
+            assert(a.g.mhz[got]<=(to==1 ? 2920u:4032u) && (rest ? a.g.mhz[got]>=2200:got==before || to==1));
+            a.g.at=got;Plant b=mode(to);assert(a.run(work,4000,true)==b.run(work,4000,true));
+        }
+        // Heat comes before every mode, and a number that is none is the first.
+        for (unsigned m=0;m<Shared::Modes;m++) {Plant a=mode(m);a.run(5000,100);for (unsigned i=0;i<30;i++) a.g.heat(1050);const unsigned cold=a.run(5000,16,true);assert(cold>=1000 && cold<1300 && a.g.quick(a.p,a.now)==a.g.at);}
+        Plant a=mode(7);assert(!a.g.mode);
     }
     puts("PASS the CPU's levels: up at once, down after a while, held by heat, battery and budget, 161 steady loads carried");
 }

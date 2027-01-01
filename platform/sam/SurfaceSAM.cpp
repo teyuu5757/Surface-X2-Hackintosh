@@ -631,7 +631,9 @@ void SurfaceSAM::run()
             failures = 0;
             const unsigned order = __atomic_exchange_n(&fanWanted, 0u, __ATOMIC_RELAXED);
             if (order && fan.set(link, order)) fan.ask(link);
-            if (fan.read(link) || order || samples % 10 == 1) tellFan();
+            const bool followed = fan.follow(link, surface6::Shared::mode(log.shared()) == surface6::Shared::Performance);
+            if (followed) fan.ask(link);
+            if (fan.read(link) || order || followed || samples % 10 == 1) tellFan();
             __atomic_store_n(&fanSpeed, fan.error ? 0 : fan.rpm, __ATOMIC_RELAXED);
             if (fan.error) removeProperty("FanSpeedRPM");
             else setProperty("FanSpeedRPM", fan.rpm, 32);

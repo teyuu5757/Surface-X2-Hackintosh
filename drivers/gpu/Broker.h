@@ -6,6 +6,7 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
+#include "../display/PanelShift.h"
 #include "../display/CursorLayer.h"
 #include "../display/PanelClock.h"
 #include "../../diagnostics/StackGauge.h"
@@ -306,6 +307,7 @@ struct Broker {
             if (dpu.restore && dpu.restore(dpu.board)) add(dpu.restored);
             else add(dpu.lost);
             dpu.slot=0;
+            shift.posted=0;
             if (trace.data) trace.data->pointer.riding=0;
         }
         __atomic_sub_fetch(&dpu.leaving,1u,__ATOMIC_ACQ_REL);
@@ -318,6 +320,7 @@ struct Broker {
     // checked.
     unsigned slots=0;
     struct CursorLayer *layer=nullptr;     // the display's, 0 until it has started
+    PanelShift shift{};                    // 27.3-1.0.21: how far beside its place the picture stands on the panel
     unsigned state=Cold, missed=0, cpuFrames=0, closing=0, failed=0;
     unsigned suspended=0, terminating=0;
     // 1: the kernel core of turnip/ starts or runs. 2: it has ended, or did not get there, and does not come back in this session.
@@ -418,6 +421,7 @@ struct Broker {
             v.scan=0;
             if (g->unscan(context)) return;
             const unsigned sent=time();
+            shift.posted=slot;
             if (read(dpu.enabled) && dpu.post(dpu.board,slot)) {
                 p.postUs+=time()-sent;
                 dpu.slot=slot;

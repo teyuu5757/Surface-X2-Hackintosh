@@ -28,6 +28,7 @@ def driver_program():
     body = body.replace(measure, "").replace("private:", "public:").replace('__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));', "hz = 19200000;")
     body = re.sub(r'__asm__ volatile\("dsb sy".*?;', "", body)
     program = f'#include "{HERE}/machine.inc"\n#include "{ROOT}/drivers/cpu/CpuScale.h"\n#include "{ROOT}/drivers/cpu/Scmi.h"\n#include <cstdlib>\n#include <new>\n'
+    program += re.sub(r'#include <.*|extern "C" void sched.*', "", (ROOT / "drivers/cpu/CorePick.h").read_text()).replace("#pragma once", "")
     return program + body + "\nstatic void *workBase;\n" + (HERE / "machine_main.inc").read_text()
 
 
@@ -79,7 +80,7 @@ class CpuTests(unittest.TestCase):
         self.assertGreater(len(lines), 30)
         for line in lines:
             self.assertIsNotNone(report.decode(line), line)
-        self.assertEqual({line.split()[2] for line in lines}, {"cpu", "cpuplace", "cpucache", "cpuclock", "cpudomain", "cpulimits", "cpulevels",
+        self.assertEqual({line.split()[2] for line in lines}, {"cpu", "cpuplace", "cpucache", "cpumode", "cpuclock", "cpudomain", "cpulimits", "cpulevels",
                                                                "cpufeatures", "cputrial", "cpufast", "cpuruns", "cpumoves", "cpugov", "cputime", "memclock", "memswitch", "cpucachewake"})
 
     def test_numbers(self):
