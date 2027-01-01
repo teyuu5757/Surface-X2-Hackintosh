@@ -54,9 +54,19 @@ struct Shared {
     unsigned dark, taps;
     unsigned always;            // 27.3-0.9.54: one driver at a time writes to the always-on processor (Aoss.h)
     ScreenShare screen;         // 27.3-0.10.2: the external display
+    unsigned wantedMode;        // 27.3-1.0.20: a Mode, as somebody has asked for it (ModeSwitch.h). Zero at every start
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
     static void store(unsigned &v, unsigned to) { __atomic_store_n(&v, to, __ATOMIC_RELEASE); }
+    // 27.3-1.0.20. How the machine is to run. BALANCED is what it did before there were modes, in every point. The drivers ask for it at their usual rounds, through MODE() alone.
+    enum Mode : unsigned { Balanced, Saver, Performance, Modes };
+    // What counts now: PERFORMANCE only while there is external power, at once and by itself, and again when it is back. Without the platform's driver: balanced.
+    static unsigned mode(const Shared *s)
+    {
+        const unsigned wanted = s ? read(s->wantedMode) : unsigned(Balanced);
+        if (wanted == Performance) return read(s->external) ? Performance : Balanced;
+        return wanted == Saver ? Saver : Balanced;
+    }
     void power(bool ac, unsigned pct, unsigned mw, unsigned now)
     {
         store(external, ac);
