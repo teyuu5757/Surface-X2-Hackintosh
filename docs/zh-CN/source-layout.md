@@ -64,7 +64,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
     - `sysctl debug.surface_gpu_price=1` 开始统计把一个任务交给 GPU 要花处理器多少时间，`=0` 停止，读取可以看到结果：途中每把锁等了多久、拿了多久，每个寄存器花了多久，提交和中断各在哪个核上（`turnip/patches/0025`）。启动时是关的。
     - `sysctl debug.surface_gpu_most=N` 把 GPU 的时钟限制在九档中的某一档以内（1 是 310 MHz，4 是 760，9 是 1350，即不限制），用来量每一档的代价。启动时是 9。
     - `drivers/display/PanelShift.h` 每三分钟把整个画面移动一点，最多三个像素，减少 OLED 的损耗。这是 GPU 在为面板复制每一帧时做的，不为它写任何显示引擎的寄存器，鼠标指针跟着一起走。`sysctl debug.surface_shift=1` 打开，0 关闭，启动时是关的。
-    - 比面板小的画面：`drivers/display/FramePlace.h` 把它逐像素放在正中，四周为黑，GPU 拷贝和处理器拷贝都一样，指针随之移动。系统在面板本身的尺寸之外还提供这样一档（1434 × 896）。其他尺寸的画面不显示；两种情况日志都计数（`M7 turnip other`）。
+    - 与面板尺寸不同的画面：`drivers/display/FramePlace.h` 决定它放在哪里。较小的逐像素放在正中；如果系统给它在面板上的尺寸不同，GPU 在拷贝时缩放（`RingChecks.h`），没有 GPU 时由处理器缩放（`Stretch.h`）；指针所在的图层没有缩放器，由处理器缩放。其余为黑。`sysctl debug.surface_sizes=1`（只有 root 能改，每次开机都是关的）告诉系统显示器能缩放，系统才会提供更大的文字或更多空间；画面能否显示与它无关。日志会计数（`M7 turnip other`）。
   - `driver.sums` 是驱动包各文件的校验值。驱动有自己的编号（`platform/Version.h` 的 `SURFACE_DRIVER_ID`），只有文件变了才换编号，并同时更新这份校验值。
 - `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/smallwork.c` 和 `smallwork_best.c` 测系统调用、新建线程这类小操作，`diagnostics/forget.c` 检查各核心有没有真的忘掉作废的地址，`diagnostics/gpuhang.m` 故意把 GPU 卡死，`diagnostics/deepfilm.m` 编码一段 10 位 HDR 视频并检查结果。`diagnostics/energy.sh` 在空闲、全部处理器和 GPU 有负载时读芯片的电量计数，也可以和电池的计量对比，`diagnostics/gpuwork.m` 是其中的 GPU 负载。
 - `diagnostics/pages.c` 用很多线程核对内存的内容和写保护，改过内核的缺页或页表代码后要跑。

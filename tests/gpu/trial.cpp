@@ -763,9 +763,9 @@ uint32_t showOpen(uint64_t at,uint32_t w,uint32_t h,uint32_t row) {
     return openCode;
 }
 static int besideX, besideY;
-static Smaller smallerIs;
-uint32_t show(void *memory,uint64_t offset,uint32_t picture,int right,int down,const Smaller *smaller) {
-    smallerIs=smaller ? *smaller:Smaller{};
+static Placed placedIs;
+uint32_t show(void *memory,uint64_t offset,uint32_t picture,int right,int down,const Placed *placed) {
+    placedIs=placed ? *placed:Placed{};
     assert(memory && offset==4096);
     besideX=right;besideY=down;
     if (answer) return answer;
@@ -1191,14 +1191,14 @@ static void desktop() {
                         auto &f=frame.source;
                         f.width=2868;f.height=1792;f.row=11520;
                         scan.coming=surface6::FramePlace::middle(2868,1792,panelWidth,panelHeight,{6,128,2868,1792});
-                        f.left=unsigned(scan.coming.left);f.top=unsigned(scan.coming.top);
-                        assert(shows(&pointer) && turnip::smallerIs.width==2868 && turnip::smallerIs.height==1792 && turnip::smallerIs.row==11520 &&
-                               turnip::smallerIs.left==6 && turnip::smallerIs.top==64 && scan.x==40 && scan.y==40-64);
+                        f.left=unsigned(scan.coming.left);f.top=unsigned(scan.coming.top);f.shownWidth=2868;f.shownHeight=1792;
+                        assert(shows(&pointer) && turnip::placedIs.width==2868 && turnip::placedIs.height==1792 && turnip::placedIs.row==11520 &&
+                               turnip::placedIs.left==6 && turnip::placedIs.top==64 && turnip::placedIs.shownWidth==2868 && turnip::placedIs.shownHeight==1792 && scan.x==40 && scan.y==40-64);
                         turnip::there=1;(void)b.turnNative();latch=false;(void)b.turnNative();
                         scan.moveCursor(6,128,true);
                         assert(scan.x==6 && scan.y==64);
                         frame=before;scan.coming={};
-                        assert(shows() && !turnip::smallerIs.width && scan.x==6 && scan.y==128);
+                        assert(shows() && !turnip::placedIs.width && scan.x==6 && scan.y==128);
                         turnip::there=1;(void)b.turnNative();latch=false;(void)b.turnNative();
                     }
                     turnip::there=0;assert(shows());

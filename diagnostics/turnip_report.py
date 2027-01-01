@@ -74,7 +74,7 @@ def journal(data):
         elif rest.startswith("desk "):
             found["desk"].append({key: int(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
         elif rest.startswith("other "):       # since 27.3-1.1.4: pictures of another size than the panel's
-            found["other"].append({key: int(value, 10 if key in ("centred", "refused") else 16) for key, value in (part.split("=", 1) for part in rest[6:].split())})
+            found["other"].append({key: int(value, 10 if key in ("centred", "scaled", "refused") else 16) for key, value in (part.split("=", 1) for part in rest[6:].split())})
         elif rest.startswith("flip "):
             found["flip"].append({key: int(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
         elif rest.startswith("clock "):
@@ -204,8 +204,8 @@ def main(arguments):
         print("  desktop: %(frames)d frames, %(mean)d us each, %(peak)d at most, %(slow)d over 16.7 ms; waits for the GPU %(wait)d us each, %(waitpeak)d at most, %(late)d given up; %(empty)d swaps without a picture" % row
               + (" (%d frames since the line before)" % (row["frames"] - before["frames"]) if before else ""))
     for row in found["other"][-1:]:
-        print("  pictures of another size than the panel's: %d shown in its middle, %d not shown; the last %d x %d, format %s, for the system at %d, %d" % (
-              row["centred"], row["refused"], row["size"] >> 16, row["size"] & 65535, row["format"].to_bytes(4, "big").decode("latin-1") if row["format"] >> 24 > 31 else hex(row["format"]),
+        print("  pictures of another size than the panel's: %d shown in its middle, %d scaled, %d not shown; the last %d x %d, format %s, for the system at %d, %d" % (
+              row["centred"], row.get("scaled", 0), row["refused"], row["size"] >> 16, row["size"] & 65535, row["format"].to_bytes(4, "big").decode("latin-1") if row["format"] >> 24 > 31 else hex(row["format"]),
               row["told"] >> 16, row["told"] & 65535))
     if found["show"]:
         print("  the display's own pictures: %s at %d ms (code %x, at %x)" % ({1: "not used", 2: "in use"}.get(found["show"]["open"], "?"), found["show"]["at"],

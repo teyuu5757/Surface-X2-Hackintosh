@@ -111,4 +111,43 @@ int main()
         p.present(&whole, nullptr, 0, 0);
         assert(shown(false, 5, 6));
     }
+
+    // At another size, by the processor. The same size is the same picture, and one colour stays that colour.
+    using surface6::Stretch;
+    for (uint32_t to = 1; to < 40; ++to) for (uint32_t from = 1; from < 80; ++from) for (uint32_t i = 0; i < to; ++i) {
+        const auto s = Stretch::step(i, to, from);
+        const double at = (i + 0.5) * from / to - 0.5, got = s.at + s.weight / 256.0, want = at < 0 ? 0 : at > from - 1 ? from - 1 : at;
+        assert(s.at < from && s.next < from && (s.next == s.at || s.next == s.at + 1) && s.weight < 256 && got - want < 0.005 && want - got < 0.005);
+        if (to == from) assert(s.at == i && !s.weight);
+    }
+    assert(Stretch::mix(0xff00ff00, 0xff00ff00, 77) == 0xff00ff00 && Stretch::mix(0, 0xffffffff, 128) == 0x80808080 && Stretch::mix(0x12345678, 0xffffffff, 0) == 0x12345678);
+    // A ramp of twice the width and height, and one of half of them: each comes out as a ramp over the whole panel, with the pointer at the size that it has there.
+    for (const uint32_t twice : {2u, 1u}) {
+        const uint32_t sw = W * twice / (twice == 1 ? 2 : 1), sh = H * twice / (twice == 1 ? 2 : 1);
+        std::vector<uint8_t> ramp(sw * 4 * sh);
+        for (uint32_t j = 0; j < sh; ++j) for (uint32_t i = 0; i < sw; ++i) {
+            uint8_t *o = &ramp[(j * sw + i) * 4];
+            o[0] = uint8_t((2 * i + 1) * 100 / sw); o[1] = uint8_t((2 * j + 1) * 100 / sh); o[2] = 9; o[3] = 255;
+        }
+        SurfaceScanout::Pixels scaled{ramp.data(), sw * 4, sw, sh};
+        std::vector<uint8_t> solid(8 * 8 * 4, 255);
+        SurfaceScanout::Pixels big{solid.data(), 32, 8, 8};
+        big.shownW = 4; big.shownH = 3;
+        p.coming = FramePlace::of(sw, sh, W, H, {0, 0, int(W), int(H)});
+        assert(p.coming.scaled);
+        p.present(&scaled, &big, 6, 5);
+        assert(p.cw == 4 && p.ch == 3 && p.x == 6 && p.y == 5);
+        for (uint32_t j = 0; j < H; ++j) for (uint32_t i = 0; i < W; ++i) {
+            const uint8_t *o = &panel[j * R + i * 4];
+            if (i >= 6 && i < 10 && j >= 5 && j < 8) { assert(o[0] == 255 && o[1] == 255); continue; }
+            const int x = int((2 * i + 1) * 100 / W), y = int((2 * j + 1) * 100 / H);
+            assert(o[0] - x <= 5 && x - o[0] <= 5 && o[1] - y <= 9 && y - o[1] <= 9 && o[2] == 9 && o[3] == 255);
+        }
+        big.shownW = SurfaceScanout::cursorMax + 1;                 // larger than there is room for: as it is
+        p.present(nullptr, &big, 6, 5);
+        assert(p.cw == 8 && p.ch == 8);
+        p.coming = FramePlace{};
+        p.present(&whole, &point, 5, 6);
+        assert(shown(false, 5, 6));
+    }
 }

@@ -47,8 +47,8 @@ enum CheckKind : uint32_t {
     CheckMost=8                         // so many run in one start
 };
 
-// Where in the picture a frame goes, its size and the bytes of its rows.
-struct Place {uint32_t left,top,width,height,row;};
+// Where in the picture a frame goes, its own size, the bytes of its rows, and its size in the picture.
+struct Place {uint32_t left,top,width,height,row,shownWidth,shownHeight;};
 
 namespace detail {
 constexpr uint32_t oddOnes(uint32_t v) {v^=v>>16;v^=v>>8;v^=v>>4;return ~0x6996u>>(v&15)&1;}
@@ -110,8 +110,9 @@ struct Words {
     // side. Few pixels, and less than the picture has. Without them it is picture(), word for word.
     // 27.3-1.1.4: a frame smaller than the picture goes to its place the same way, and a whole one is a smaller one that has the picture's size.
     void picture(uint64_t from,uint64_t to,uint32_t width,uint32_t height,uint32_t row,int right,int down,const Place &f) {
-        if(!right && !down && f.width==width && f.height==height && f.row==row) {picture(from,to,width,height,row);return;}
-        const int x=int(f.left)+right,y=int(f.top)+down,endX=x+int(f.width),endY=y+int(f.height);
+        const bool scaled=f.shownWidth!=f.width || f.shownHeight!=f.height;
+        if(!right && !down && !scaled && f.width==width && f.height==height && f.row==row) {picture(from,to,width,height,row);return;}
+        const int x=int(f.left)+right,y=int(f.top)+down,endX=x+int(f.shownWidth),endY=y+int(f.shownHeight);
         const uint32_t l=x>0?uint32_t(x):0,t=y>0?uint32_t(y):0,cutL=uint32_t(int(l)-x),cutT=uint32_t(int(t)-y);
         const uint32_t r=endX<int(width)?uint32_t(endX):width,b=endY<int(height)?uint32_t(endY):height;     // of the part that is still seen: L to R, T to B
         target(to,true,row);
@@ -122,8 +123,11 @@ struct Words {
         if(b<height)part(l,b,r,height);
         idle();
         target(to,false,row);
-        regs(0xb2c0,5);word(0x30|1u<<20|1u<<22);word(f.width|f.height<<15);word(uint32_t(from));word(uint32_t(from>>32));word(f.row<<3);
-        regs(0x8501,4);word(cutL<<8);word((cutL+r-l-1)<<8);word(cutT<<8);word((cutT+b-t-1)<<8);
+        // Of what is seen, the place in the frame: in whole pixels, as Mesa describes these registers. Where the shift cuts some off, that moves the rest by half a pixel at most.
+        const auto inX=[&](uint32_t v) {return uint32_t((uint64_t(v)*f.width+f.shownWidth/2)/f.shownWidth);};
+        const auto inY=[&](uint32_t v) {return uint32_t((uint64_t(v)*f.height+f.shownHeight/2)/f.shownHeight);};
+        regs(0xb2c0,5);word(0x30|1u<<20|1u<<22|(scaled ? 1u<<16:0));word(f.width|f.height<<15);word(uint32_t(from));word(uint32_t(from>>32));word(f.row<<3);
+        regs(0x8501,4);word(inX(cutL)<<8);word((inX(cutL+r-l)-1)<<8);word(inY(cutT)<<8);word((inY(cutT+b-t)-1)<<8);
         part(l,t,r,b);
     }
     void fill(uint64_t page) {
@@ -167,7 +171,7 @@ inline uint32_t frameWords(uint32_t *to,uint32_t room,uint64_t from,uint64_t int
 inline uint32_t frameWords(uint32_t *to,uint32_t room,uint64_t from,uint64_t into,uint32_t width,uint32_t height,uint32_t row,uint32_t caches,
     int right=0,int down=0)
 {
-    return frameWords(to,room,from,into,width,height,row,caches,right,down,{0,0,width,height,row});
+    return frameWords(to,room,from,into,width,height,row,caches,right,down,{0,0,width,height,row,width,height});
 }
 inline void checkPaint(volatile uint32_t *page) {for(uint32_t i=0;i<CanvasWords;++i)page[i]=checkBefore(i);}
 inline void checkJudge(const volatile uint32_t *page,const volatile uint32_t *low,Check &c)

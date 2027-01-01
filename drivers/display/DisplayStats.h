@@ -16,16 +16,17 @@ struct DisplayStats {
     unsigned waits, waitPeak, late;
     unsigned unqueued;          // 27.3-0.0.21: frames the GPU could have copied and did not take
     uint64_t waited;            // us
-    // 27.3-1.1.4: pictures smaller than the panel, shown in its middle (FramePlace.h), and those that were not shown, for their size or their format;
-    // of the last of either its size, width in the upper half, the format, and where the system believed the smaller one to be, x in the upper half.
-    unsigned centred, refused, size, format, told;
-    void other(bool shown, uint64_t w, uint64_t h, unsigned code, int x, int y)
+    // 27.3-1.1.4: pictures of another size than the panel, shown in its middle or scaled (FramePlace.h), and those that were not shown, for their size or their format;
+    // of the last of them its size, width in the upper half, the format, and where the system believed it to be, x in the upper half.
+    unsigned centred, scaled, refused, size, format, told;
+    // HOW: 0 not shown, 1 pixel for pixel, 2 scaled.
+    void other(unsigned how, uint64_t w, uint64_t h, unsigned code, int x, int y)
     {
         const auto half = [](uint64_t v) { return unsigned(v > 65535 ? 65535 : v); };
         __atomic_store_n(&size, half(w) << 16 | half(h), __ATOMIC_RELAXED);
         __atomic_store_n(&format, code, __ATOMIC_RELAXED);
         __atomic_store_n(&told, unsigned(x) << 16 | (unsigned(y) & 65535), __ATOMIC_RELAXED);
-        add(shown ? centred : refused);
+        add(how == 2 ? scaled : how ? centred : refused);
     }
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_RELAXED); }

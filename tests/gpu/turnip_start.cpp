@@ -447,12 +447,16 @@ void frames(Model &m)
     CHECK(show(surfaceMemory,4096,1)==ShowRefused && show(surfaceMemory,0,3)==ShowRefused && running() && m.faults.empty());
     // 27.3-1.1.4: a frame that is smaller than the picture, in its middle; and what the blitter cannot take, or what would not lie in the picture, is not asked for.
     {
-        const Smaller good={48,32,Row,8,16};
+        const Placed good={48,32,Row,8,16,48,32},large={64,64,Row,8,16,48,40};
         CHECK(show(surfaceMemory,0,2,0,0,&good)==ShowTaken);
         settle();
-        CHECK(shown()==1 && m.blit[0x8505]==(16u<<16|8) && m.blit[0x8506]==(47u<<16|55) && m.blit[0x8501]==0 && m.blit[0x8502]==47u<<8 && m.blit[0x8504]==31u<<8 && m.blit[0xb2c1]==(48|32<<15));
-        for(const Smaller &bad:{Smaller{0,32,Row,8,16},Smaller{48,0,Row,8,16},Smaller{65,32,320,0,16},Smaller{48,65,Row,8,0},Smaller{48,32,Row,17,16},Smaller{48,32,Row,8,33},
-                                Smaller{48,32,128,8,16},Smaller{48,32,Row+4,8,16},Smaller{48,32,1u<<20,8,16},Smaller{48,32,Row*4,8,16},Smaller{~0u,~0u,~0u,~0u,~0u}})
+        CHECK(shown()==1 && m.blit[0x8505]==(16u<<16|8) && m.blit[0x8506]==(47u<<16|55) && m.blit[0x8501]==0 && m.blit[0x8502]==47u<<8 && m.blit[0x8504]==31u<<8 && m.blit[0xb2c1]==(48|32<<15) && !(m.blit[0xb2c0]>>16&1));
+        CHECK(show(surfaceMemory,0,2,0,0,&large)==ShowTaken);
+        settle();
+        CHECK(shown()==1 && m.blit[0x8505]==(16u<<16|8) && m.blit[0x8506]==(55u<<16|55) && m.blit[0x8502]==63u<<8 && m.blit[0x8504]==63u<<8 && (m.blit[0xb2c0]>>16&1));
+        for(const Placed &bad:{Placed{0,32,Row,8,16,48,32},Placed{48,0,Row,8,16,48,32},Placed{48,32,Row,0,16,65,32},Placed{48,32,Row,8,0,48,65},Placed{48,32,Row,17,16,48,32},Placed{48,32,Row,8,33,48,32},
+                               Placed{48,32,Row,8,16,0,32},Placed{48,32,Row,8,16,48,0},Placed{1u<<14,32,1u<<16,8,16,48,32},Placed{48,32,128,8,16,48,32},Placed{48,32,Row+4,8,16,48,32},
+                               Placed{48,32,1u<<20,8,16,48,32},Placed{48,32,Row*4,8,16,48,32},Placed{~0u,~0u,~0u,~0u,~0u,~0u,~0u}})
             CHECK(show(surfaceMemory,0,1,0,0,&bad)==ShowRefused);
         CHECK(show(surfaceMemory,4,1,0,0,&good)==ShowRefused && running() && m.faults.empty());
     }

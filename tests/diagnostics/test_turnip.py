@@ -74,8 +74,8 @@ class TurnipReport(unittest.TestCase):
         self.assertEqual(read(asked.replace("=2", "=3") + kernel_format("M7 rings why=") % (0, ord("s"), 0, 0, 0, 9000))["asked"], dict(mode="ring"))
         desk = read(asked + steps + kernel_format("M7 turnip desk ") % (900, 4100, 16000, 0, 900, 950, 2100, 9000, 0, 2))["desk"]
         self.assertEqual((desk[0]["frames"], desk[0]["wait"], desk[0]["waitpeak"], desk[0]["empty"]), (900, 2100, 9000, 2))
-        other = read(asked + steps + kernel_format("M7 turnip other ") % (12, 1, 2868 << 16 | 1792, 0x42475241, 6 << 16 | 128))["other"]
-        self.assertEqual(other, [dict(centred=12, refused=1, size=0xb340700, format=0x42475241, told=0x60080)])
+        other = read(asked + steps + kernel_format("M7 turnip other ") % (12, 3, 1, 2868 << 16 | 1792, 0x42475241, 6 << 16 | 128))["other"]
+        self.assertEqual(other, [dict(centred=12, scaled=3, refused=1, size=0xb340700, format=0x42475241, told=0x60080)])
         flip = read(asked + steps + kernel_format("M7 turnip show open=") % (2, 0, 0x9c000000, 33000) +
                     kernel_format("M7 turnip flip ") % (2, 1000, 998, 2500, 40, 120000, 9000, 700, 1, 2, 300, 0, 0, 0, 0))
         self.assertEqual((flip["show"], flip["flip"][0]["shown"], flip["flip"][0]["copy"]), (dict(open=2, code=0, base=0x9c000000, at=33000), 998, 2500))
