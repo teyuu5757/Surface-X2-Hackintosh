@@ -93,7 +93,7 @@ private:
     void remember();
     bool load(unsigned (&busy)[clusters], unsigned (&together)[clusters]);
     unsigned govern();
-    void turn(unsigned mode);
+    void turn(unsigned mode, bool again = false);
     void clearUnused();
     void record(unsigned n);
     void moved(unsigned n);
@@ -505,8 +505,9 @@ IOReturn SurfaceCPU::woken(void *self, void *, UInt32 message, IOService *, void
 }
 
 // 27.3-1.0.20. Another mode (Shared::mode). Work leaves the cores that are to rest before their clock falls, and comes back to them when it has risen. They rest only while the clock of
-// the others can be changed: those do all the work then.
-void SurfaceCPU::turn(unsigned mode)
+// the others can be changed: those do all the work then. AGAIN: after a sleep. XNU keeps what it was told (sched_restore_available_cores_after_sleep), but the power processor may have given
+// the cores another level, and a cluster that rests would never be set again by load.
+void SurfaceCPU::turn(unsigned mode, bool again)
 {
     const bool rests = mode == surface6::Shared::Saver && governed[0];
     const unsigned now = surface6::uptimeMs(), before = fails;
@@ -514,7 +515,7 @@ void SurfaceCPU::turn(unsigned mode)
     for (unsigned n = 0; n < clusters; ++n) {
         auto &g = governor[n];
         const unsigned want = g.turn(mode, rests && n == 1, power, now);
-        if (want == g.at || !governed[n]) continue;
+        if ((want == g.at && !again) || !governed[n]) continue;
         if (set(n, want)) { ++fails; continue; }        // the next look tries it again
         ++sets;
         g.at = want;
@@ -553,6 +554,7 @@ unsigned SurfaceCPU::govern()
         if (__atomic_exchange_n(&slept, 0u, __ATOMIC_ACQUIRE)) {
             cache.woken(log);
             log.line("Surface M61 cpucachewake why=%u size=%x state=%x lost=%u\n", cache.why, cache.size, cache.state, cache.lost);
+            if (governor[0].mode == surface6::Shared::Saver) turn(surface6::Shared::Saver, true);
         }
         if (const unsigned mode = surface6::Shared::mode(shared); mode != governor[0].mode) turn(mode);
         const bool right = load(busy, together);
