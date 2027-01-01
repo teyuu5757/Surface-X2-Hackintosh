@@ -107,7 +107,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `platform/SecureCall.h` 是请求安全世界的唯一方式，一次一个驱动（27.3-0.3.2）。
 - `platform/Shared.h` 存放供调频使用的画面计数、磁盘请求计数和供电状态，`platform/Tsens.h` 读取芯片的温度探头。
 - 蓝牙串口：`drivers/bluetooth/BluetoothSpeed.h` 把速度从 115200 提到 320 万波特，不行就退回，关机前调回原速；`BluetoothLine.h` 让发送和接收同时进行，并在芯片休眠时先唤醒再发。谁在用 2.4 GHz 由 `platform/Shared.h` 的 `air` 告诉蓝牙。
-- 芯片电量计数：`platform/EnergyMeter.h` 读芯片自己的能量计数器，两次读数之差除以时间就是功率，接着电源也能读；`EnergySwitch.h` 是它的开关 `debug.surface_power`，每次开机都是关的，由 root 打开。只读，不碰旁边存放功率上限的那一块。第一次读每个位置之前，先把地址写进磁盘上的文件。
+- 芯片电量计数：`platform/EnergyMeter.h` 读芯片自己的能量计数器，两次读数之差除以时间就是功率，接着电源也能读；`EnergySwitch.h` 是它的开关 `debug.surface_power`，每次开机都是关的。第一次由 root 打开，全部读取都通过后在磁盘上留下记号，以后普通用户也能打开，例如控制中心；只读这个名字不会打开它。只读，不碰旁边存放功率上限的那一块。第一次读每个位置之前，先把地址写进磁盘上的文件。
 - 触控：`drivers/touch/Touch.h` 从面板的报告里取出每根手指，`TouchDriver.h` 交给系统。`Gestures.h` 只认一个手势：单指沿右边缘上下滑动调亮度；边缘上的点击和向里滑会把按下的时间和位置补给系统。`TouchPace.h` 决定多久看一次面板（有手指时 2 毫秒，否则 8 毫秒），以及出错后可以重新启动几次。
   - 驱动在 `SurfaceTouchScreen` 上公开一个数 `SurfaceTaps`：开机后一共放下过几次手指，没有位置，也不进日志。订阅它的程序会收到通知，屏幕键盘用它知道“刚刚有手指碰了屏幕”。
 - `platform/LineTrust.h` 让 Wi-Fi、蓝牙和触屏用中断通知驱动，并核对中断是否可靠；不可靠时照旧定时查看。

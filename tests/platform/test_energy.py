@@ -2,6 +2,7 @@
 # Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """What the chip counts of its energy (platform/EnergyMeter.h, EnergySwitch.h): read only, each place written down before the first look, and nothing at all before root asks."""
 from pathlib import Path
+import hashlib
 import re
 import subprocess
 import tempfile
@@ -36,12 +37,21 @@ class Energy(unittest.TestCase):
             self.assertIsNone(re.search(r"0x0*ef3d[0-9a-f]{3}\b", re.sub(r"//.*", "", path.read_text(errors="replace")), re.I), path)
 
     def test_nothing_before_root_asks(self):
-        """The start only makes the lock and the name; the windows are opened in one place, behind the switch, and only root may write to it."""
+        """The start only makes the lock and the name; the windows are opened in one place, behind the switch, and reading the name does not get there."""
         start = code("platform/SurfacePlatform.cpp")
         self.assertEqual(re.findall(r"\benergy\.(\w+)", start), ["guard", "guard", "guard", "guard"])
         switch = code("platform/EnergySwitch.h")
-        self.assertEqual(len(re.findall(r"meter\.begin\(", switch)), 1)
-        self.assertRegex(switch, r"surface_power, CTLTYPE_STRING \| CTLFLAG_RW \| CTLFLAG_LOCKED,")
+        self.assertEqual(re.findall(r".*meter\.turn\(.*", switch), ["        const unsigned answer = word[0] ? board->meter.turn(*board, word[0] == '1', !proc_suser(current_proc())) : EnergyMeter::Done;"])
+        self.assertRegex(switch, r"char word\[3\]\{\};\s+int err;\s+if \(req->newptr\) \{[^}]*SYSCTL_IN\(req, word, req->newlen\)")          # a word only comes from who writes
+        self.assertEqual(switch.count("SYSCTL_IN("), 1)
+
+    def test_the_mark_is_for_these_places(self):
+        """Who changes what is read has to give the mark another number: then root goes first again, one word on the disk for each read."""
+        meter = code("platform/EnergyMeter.h")
+        places = "".join(re.search(rf"\b{name}\[[^\]]*\] = \{{(.*?)\}};", meter, re.S).group(1) for name in ("places", "domains", "config"))
+        print_ = hashlib.sha256(re.sub(r"\s+", "", places).encode()).hexdigest()[:16]
+        mark = re.search(r'mark = "(.*?)"', meter).group(1)
+        self.assertEqual({"fine 1": "abf433b746fce44f"}.get(mark), print_)
 
 
 if __name__ == "__main__":
