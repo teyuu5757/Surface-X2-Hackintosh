@@ -107,6 +107,18 @@ class AdrenoTests(unittest.TestCase):
             source.write_text((HERE / "far_driver.inc").read_text().replace("    // turnipFar", text[text.index(begin):text.index(end)]))
             self.run_host(source, flags=["-I", str(ROOT / "drivers/gpu")])
 
+    def test_switches(self):
+        """Each switch of SurfaceGPU.cpp, asked as sysctl(8) asks."""
+        text = (ROOT / "drivers/gpu/SurfaceGPU.cpp").read_text()
+        begin = text.index("// debug.surface_gpu_interrupt. Reading:")
+        middle, other = text.index("SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_far"), text.index("// debug.surface_gpu_price: what")
+        parts = text[begin:text.index("\n", middle) + 1] + text[other:text.index("bool SurfaceGPU::start(")]
+        self.assertEqual(parts.count("SYSCTL_OID_MANUAL("), text.count("SYSCTL_OID_MANUAL("))
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "switches.cpp"
+            source.write_text((HERE / "switches.inc").read_text().replace("// switches\n", parts))
+            self.run_host(source, flags=["-I", str(ROOT / "drivers/gpu")])
+
     def test_sysmem_trial(self):
         """Mesa's class as the patch brings it: a patch for Mesa inside one for TurnipMetal."""
         text = next((ROOT / "drivers/gpu/turnip/patches").glob("0024-*.patch")).read_text()

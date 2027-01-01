@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
+// The GPU's switches as SurfaceGPU.cpp has them (test_gpu.py puts them in), asked as sysctl(8) asks: what is registered as text gets the characters
+// without a zero behind them, what is registered as a number gets four bytes. In 27.3-1.0.15 one of them mixed the two up, and could not be used.
+#undef NDEBUG
+#include <cassert>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include "FarMemory.h"
+
+struct sysctl_oid;
+struct sysctl_req { const void *newptr; size_t newlen, taken; std::string out; };
+static int give(sysctl_req *r,const void *from,size_t n) {r->out.append(static_cast<const char *>(from),n);return 0;}
+static int take(sysctl_req *r,void *to,size_t n) {if (r->newlen-r->taken<n) return EINVAL;memcpy(to,static_cast<const char *>(r->newptr)+r->taken,n);r->taken+=n;return 0;}
+#define SYSCTL_OUT(r,p,n) give(r,p,n)
+#define SYSCTL_IN(r,p,n) take(r,p,n)
+#define IOMallocData(n) malloc(n)
+#define IOFreeData(p,n) free(p)
+enum {CTLTYPE_INT=2,CTLTYPE_STRING=3,CTLFLAG_RW=0,CTLFLAG_LOCKED=0};
+struct Oid {int type;void *one;int two;int (*serve)(sysctl_oid *,void *,int,sysctl_req *);};
+static std::map<std::string,Oid> all;
+#define SYSCTL_OID_MANUAL(parent,number,name,kind,arg,most,serve,format,what) static const bool name##_=[] {all[#name]={kind,(void *)(arg),most,serve};return true;}()
+namespace turnip {
+static int priced=-1;
+static void price(bool on) {priced=on;}
+static size_t price(char *text,size_t room) {return size_t(snprintf(text,room,"on=%d",priced));}
+}
+namespace m7 { inline unsigned lineWish=0; inline int lineNow=0; }
+// switches
+
+static int ask(const char *name,const char *value,std::string *out=nullptr)
+{
+    const Oid &o=all.at(name);
+    sysctl_req r{};
+    const int number=value ? atoi(value):0;
+    if (value && o.type==CTLTYPE_INT) {r.newptr=&number;r.newlen=sizeof(number);}
+    if (value && o.type==CTLTYPE_STRING) {r.newptr=value;r.newlen=strlen(value);}
+    const int err=o.serve(nullptr,o.one,o.two,&r);
+    if (out) *out=r.out.c_str();
+    return err;
+}
+
+int main()
+{
+    assert(all.size()==5);
+    std::string text;
+    assert(!ask("surface_gpu_price","1",&text) && turnip::priced==1 && text=="on=-1");
+    assert(!ask("surface_gpu_price",nullptr,&text) && text=="on=1" && turnip::priced==1);
+    assert(!ask("surface_gpu_price","0") && turnip::priced==0);
+    for (const char *wrong:{"2","","10","x"," 1"}) assert(ask("surface_gpu_price",wrong)==EINVAL && turnip::priced==0);
+    assert(!ask("surface_gpu_cache","1") && m7::cacheWish==1 && !ask("surface_gpu_cache","2") && m7::cacheWish==2 && ask("surface_gpu_cache","3")==EINVAL && m7::cacheWish==2);
+    assert(!ask("surface_gpu_prefetch","1") && m7::prefetchWish==1 && ask("surface_gpu_prefetch","2")==EINVAL && !ask("surface_gpu_prefetch","0") && !m7::prefetchWish);
+    assert(!ask("surface_gpu_far","2") && (m7::farLook&255)==2 && !ask("surface_gpu_far","8") && (m7::farLook&255)==8 && ask("surface_gpu_far","x")==EINVAL);
+    assert(!ask("surface_gpu_interrupt","1") && m7::lineWish==1 && ask("surface_gpu_interrupt","2")==EINVAL);
+    puts("the GPU's switches take what sysctl(8) writes: ok");
+}
