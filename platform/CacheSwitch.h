@@ -3,10 +3,11 @@
 // The platform driver's part of the system cache (SystemCache.h): the registers, the lock, and a switch for root.
 //
 //   sysctl debug.surface_cache="look 12"   how large share 12 is and whether it is on; nothing is changed
-//   sysctl debug.surface_cache="on 1"      the processors' share is set up and turned on, until the next start. There is no way to turn it off
+//   sysctl debug.surface_cache="on 1"      the processors' share is set up and turned on, if the start has left it off. There is no way to turn it off before a restart
 //   sysctl debug.surface_cache             what came of the last one
 //
-// Everything is off at the start. Before a register is touched the step is in /private/var/log/surface-cache-VERSION.txt, on the disk and not only on its way there:
+// The shares are turned on by those whom they serve: the processors' since 27.3-1.0.19 by drivers/cpu/ProcessorCache.h, the GPU's and the sound's by their drivers. This is for
+// looking, and for a start that had surface_cpu_cache=0. Before a register is touched here the step is in /private/var/log/surface-cache-VERSION.txt, on the disk and not only on its way there:
 // if the machine ends by it, the file says at what. A step that could not be written down is not done. The shares of the sound and the GPU are only to be looked at here; their
 // drivers ask for them by themselves (PlatformClient::cache).
 #pragma once
@@ -38,7 +39,7 @@ struct CacheBoard {
 struct CacheSwitch {
     static constexpr const char *note = "surface-cache-" SURFACE_VERSION ".txt";
     static inline CacheBoard *board = nullptr;
-    static inline char answer[120] = "nothing yet";
+    static inline char answer[120] = "nothing was asked here yet. \"look 1\": the processors' share, 9: the GPU's, 12: the sound's";
     // The place of each register that is about to be written, or the number that is looked at, in the eight characters of a note.
     static bool next(void *, uint32_t at, uint32_t)
     {
