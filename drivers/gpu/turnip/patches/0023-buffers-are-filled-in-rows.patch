@@ -1,0 +1,124 @@
+SPDX-License-Identifier: MIT
+
+buffers are filled in rows
+
+fillBuffer wrote 32 GB/s on the Surface's X2-85, where a kernel writes 71. The 2D engine was given lines of a single pixel's height; mesa/0071 gives it
+rows. Measured on 27.3-1.0.11, this driver beside the one of 27.3-1.0.9: 256 MiB 32.3 and 70.0 GB/s, 16 MiB 32.3 and 68.9, 1 MiB 31.5 and 59.5,
+64 KiB 23.0 and 38.0. 3000 fills and copies of random length and place, with every byte looked at, those around them too: none wrong.
+
+Copies are as they were (36 GB/s): rows of 1 to 64 KiB gave 35 to 40.
+
+On 27.3-1.0.12, installed beside the driver in use: metal-conformance 372 passed, 0 failed; gpubuffers 86 right, 0 wrong, and the sums of all random
+kernels as with the other driver.
+
+diff --git a/mesa/0071-tu-Fill-buffers-in-rows.patch b/mesa/0071-tu-Fill-buffers-in-rows.patch
+new file mode 100644
+index 0000000..018f856
+--- /dev/null
++++ b/mesa/0071-tu-Fill-buffers-in-rows.patch
+@@ -0,0 +1,89 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: teyuu5757 <245126855+teyuu5757@users.noreply.github.com>
++Date: Sat, 2 Jan 2027 00:00:00 +1100
++Subject: [PATCH] tu: Fill buffers in rows
++
++vkCmdFillBuffer gave the 2D engine lines of 16384 pixels. It works on
++parts of several lines at once, and most of each was empty. An Adreno
++X2-85 filled 256 MiB at 32 GB/s so, and does at 70 when the same bytes are
++a picture of many rows; 1 MiB at 60 instead of 31, 64 KiB at 38 instead
++of 23.
++
++Copies stay as they are: no length of a row between 1 and 64 KiB made them
++more than 5 percent faster.
++
++Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
++---
++ src/freedreno/vulkan/tu_clear_blit.cc | 41 ++++++++++++++++++++++++++++++-----
++ 1 file changed, 35 insertions(+), 6 deletions(-)
++
++diff --git a/src/freedreno/vulkan/tu_clear_blit.cc b/src/freedreno/vulkan/tu_clear_blit.cc
++index 9e7412d..623155d 100644
++--- a/src/freedreno/vulkan/tu_clear_blit.cc
+++++ b/src/freedreno/vulkan/tu_clear_blit.cc
++@@ -4069,6 +4069,34 @@ tu_CmdUpdateBuffer(VkCommandBuffer commandBuffer,
++ }
++ TU_GENX(tu_CmdUpdateBuffer);
++ 
+++/* The next part of a buffer that is filled: one line, as the 2D engine takes
+++ * it, or a picture of whole rows. It works on parts of several lines at once,
+++ * and with one line in all most of each such part is empty: an X2-85 wrote
+++ * 32 GB/s so, and writes 70 in rows, which is what its way to the memory takes.
+++ *
+++ * Every 64 bytes of memory have to be in one place of the picture, for the
+++ * CCUs keep what they write by its place. So the rows begin at a multiple of
+++ * 64 bytes and are as long as their pitch, and what is in front of that, and
+++ * too little for rows behind them, is a line.
+++ */
+++static uint32_t
+++fill_buffer_part(uint64_t dst_va, uint64_t blocks, uint32_t *width, uint32_t *height)
+++{
+++   const uint32_t row = blocks >= 64 * 1024 ? 8192 : 2048, columns = row / 4;
+++
+++   *height = 1;
+++   *width = MIN2(blocks, 0x4000 - (dst_va & 63) / 4);
+++   if (blocks < 4 * columns)
+++      return 0;
+++   if (dst_va & 63) {
+++      *width = (64 - (dst_va & 63)) / 4;
+++      return 0;
+++   }
+++   *width = columns;
+++   *height = MIN2(blocks / columns, 0x3ff8);
+++   return row;
+++}
+++
++ template <chip CHIP>
++ static void
++ tu_cmd_fill_buffer(VkCommandBuffer commandBuffer,
++@@ -4082,7 +4110,7 @@ tu_cmd_fill_buffer(VkCommandBuffer commandBuffer,
++ 
++    trace_start_fill_buffer(&cmd->trace, &cmd->cs, cmd);
++ 
++-   uint32_t blocks = fillSize / 4;
+++   uint64_t blocks = fillSize / 4;
++ 
++    bool unaligned_store = false;
++    handle_buffer_unaligned_store<CHIP>(cmd, dstAddr, fillSize, &unaligned_store);
++@@ -4097,14 +4125,15 @@ tu_cmd_fill_buffer(VkCommandBuffer commandBuffer,
++ 
++    while (blocks) {
++       uint32_t dst_x = (dstAddr & 63) / 4;
++-      uint32_t width = MIN2(blocks, 0x4000 - dst_x);
+++      uint32_t width, height;
+++      const uint32_t pitch = fill_buffer_part(dstAddr, blocks, &width, &height);
++ 
++-      ops->dst_buffer(cs, PIPE_FORMAT_R32_UINT, dstAddr & ~63, 0, PIPE_FORMAT_R32_UINT);
++-      ops->coords(cmd, cs, (VkOffset2D) {dst_x}, blt_no_coord, (VkExtent2D) {width, 1});
+++      ops->dst_buffer(cs, PIPE_FORMAT_R32_UINT, dstAddr & ~63, pitch, PIPE_FORMAT_R32_UINT);
+++      ops->coords(cmd, cs, (VkOffset2D) {dst_x}, blt_no_coord, (VkExtent2D) {width, height});
++       ops->run(cmd, cs);
++ 
++-      dstAddr += width * 4;
++-      blocks -= width;
+++      dstAddr += (uint64_t) width * height * 4;
+++      blocks -= (uint64_t) width * height;
++    }
++ 
++    ops->teardown(cmd, cs);
++-- 
+diff --git a/mesa/0071-tu-Fill-buffers-in-rows.patch.license b/mesa/0071-tu-Fill-buffers-in-rows.patch.license
+new file mode 100644
+index 0000000..59d7f40
+--- /dev/null
++++ b/mesa/0071-tu-Fill-buffers-in-rows.patch.license
+@@ -0,0 +1 @@
++SPDX-License-Identifier: MIT
+diff --git a/mesa/series b/mesa/series
+index 5ee46a4..5399d15 100644
+--- a/mesa/series
++++ b/mesa/series
+@@ -66,3 +66,4 @@
+ 0068-tu-autotune-Do-not-charge-pixel-bandwidth-for-UBWC-c.patch
+ 0069-ir3-Batch-independent-texture-fetches-and-guard-if-c.patch
+ 0070-ir3-Load-from-buffers-through-the-texture-unit.patch
++0071-tu-Fill-buffers-in-rows.patch
