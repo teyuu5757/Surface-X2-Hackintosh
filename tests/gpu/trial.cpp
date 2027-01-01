@@ -196,6 +196,7 @@ struct Pool {
 };
 
 struct Bus {
+    static Bus *here;               // the one that the route runs on
     Pool &pool;
     Fault fault;
     std::map<unsigned,unsigned> clocks,regs,mm;
@@ -204,7 +205,7 @@ struct Bus {
     unsigned transitions=0, samples=0;
     unsigned drops=0, drains=0, halts=0, gbifStep=0, gxWrites=0, gxDelay=0, cycles=0, offReads=0, pending=0;
     ClockMode mode;
-    Bus(Pool &p,Fault f=Good,ClockMode m=Echo):pool(p),fault(f),mode(m) {
+    Bus(Pool &p,Fault f=Good,ClockMode m=Echo):pool(p),fault(f),mode(m) {here=this;
         mm[0x20]=0x7c017e19; mm[0x24]=0x40000019; mm[0x28]=0x5522;
         regs[0x9e000/4+0x87]=7;
         if (f==ApertureBusy) regs[0x81c]=0x2000;
@@ -693,6 +694,7 @@ struct Bus {
     }
 };
 // In the place of SurfaceTurnip.cpp.
+Bus *Bus::here;
 namespace turnip {
 static Setup given;
 static bool on;
@@ -702,6 +704,7 @@ static Hang why;
 static bool refuse;
 static uint64_t faultAt;
 static unsigned match[2], bank[2];
+void rest(uint32_t ms) {::Bus::here->pause(ms);}
 uint32_t start(const Setup &s,Report &r) {
     given=s; r={}; on=false; rounds=stops=0; faultAt=0;
     const Bus &b=s.bus;

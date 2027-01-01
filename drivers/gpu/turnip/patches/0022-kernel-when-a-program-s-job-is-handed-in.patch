@@ -1,0 +1,94 @@
+SPDX-License-Identifier: MIT
+
+kernel: when a program's job is handed in
+
+The Surface's driver lowers the GPU's clock while there is little to do, and its thread looks seldom then. A program's first job after a rest ran at the
+lowest step for its whole length if it was short: 5 times as long for one of 2 ms. The driver has to hear of such a job when it comes, and only of
+programs' jobs: the desktop's own small ones are no reason for a higher clock.
+
+diff --git a/kernel/GpuDevice.h b/kernel/GpuDevice.h
+index 2cdbb28..f2febd5 100644
+--- a/kernel/GpuDevice.h
++++ b/kernel/GpuDevice.h
+@@ -157,6 +157,8 @@ public:
+ 
+     /* GpuScheduler::whenNoticed. */
+     void whenNoticed(void (*noticed)()) {scheduler_.whenNoticed(noticed);}
++    /* GpuScheduler::whenHanded. */
++    void whenHanded(void (*handed)()) {scheduler_.whenHanded(handed);}
+     /* The fence interrupt. */
+     void completed() {if(started_)scheduler_.complete();}
+     /* Soon after it, on a thread: references go, waiting jobs get their turn. */
+diff --git a/kernel/GpuScheduler.cpp b/kernel/GpuScheduler.cpp
+index 2bcb0fe..a3373e5 100644
+--- a/kernel/GpuScheduler.cpp
++++ b/kernel/GpuScheduler.cpp
+@@ -78,6 +78,7 @@ IOReturn GpuScheduler::emit(GpuJob *job,unsigned on)
+         lane.running.add(job);
+         __atomic_fetch_add(&lane.jobs,1,__ATOMIC_RELAXED);
+     }
++    if(on!=GpuRings::Desktop)if(void (*const handed)()=__atomic_load_n(&handed_,__ATOMIC_ACQUIRE))handed();
+     return kIOReturnSuccess;
+ }
+ 
+diff --git a/kernel/GpuScheduler.h b/kernel/GpuScheduler.h
+index a001e0c..23591f3 100644
+--- a/kernel/GpuScheduler.h
++++ b/kernel/GpuScheduler.h
+@@ -87,6 +87,8 @@ public:
+     GpuSpin &completion() {return completion_;}
+     /* Called whenever complete() found that something was done: from any context, the fence interrupt's too, so it may take no lock. */
+     void whenNoticed(void (*noticed)()) {__atomic_store_n(&noticed_,noticed,__ATOMIC_RELEASE);}
++    /* Called for each job that emit() put on a program's ring, not for the desktop's: on the program's thread, under the caller's lock. */
++    void whenHanded(void (*handed)()) {__atomic_store_n(&handed_,handed,__ATOMIC_RELEASE);}
+     /* Under completion(): the first job of the ring that has had work longest, and how many are on all of them. */
+     const GpuJob *oldest(unsigned *jobs,uint64_t *since) const
+     {
+@@ -120,6 +122,7 @@ private:
+     uint64_t placed_=0;                                /* jobs put on the rings */
+     bool halted_=false;
+     void (*noticed_)()=nullptr;
++    void (*handed_)()=nullptr;
+     unsigned ringFor(GpuJob *) const;
+     unsigned freeRing() const;
+     unsigned sharedRing(const GpuJob *) const;
+diff --git a/tests/kernel/gpu-device.cpp b/tests/kernel/gpu-device.cpp
+index d5971e6..8277c2b 100644
+--- a/tests/kernel/gpu-device.cpp
++++ b/tests/kernel/gpu-device.cpp
+@@ -788,6 +788,26 @@ static void brief()
+     }
+ }
+ 
++/* Who asked is told of every job that goes on a program's ring, when it does, and of none of the desktop's. */
++static void handedIn()
++{
++    static unsigned told;
++    told=0;
++    Rig rig;
++    rig.device.whenHanded([] {++told;});
++    Client a(rig,"a"),server(rig,"server",true);
++    const auto aq=a.queue(),sq=server.queue();
++    for(uint32_t i=0;i<3;++i)server.submit(sq.handle,{{server.ib(1+i)}});
++    rig.work();
++    CHECK(!told);
++    a.submit(aq.handle,{{a.ib(10)}});
++    CHECK(told==1);
++    for(uint32_t i=0;i<4;++i)a.submit(aq.handle,{{a.ib(11+i)}});
++    CHECK(told==2);                                    /* the others wait in the line */
++    rig.work();
++    CHECK(told==5);
++}
++
+ /* The desktop's jobs go in the middle of everybody's, and never behind one. */
+ static void desktop()
+ {
+@@ -1415,7 +1435,7 @@ int main()
+     std::setvbuf(stdout,nullptr,_IONBF,0);
+     memory();closing();imports();budget();idleOrder();youngerThanAWait();purgeable();purgeRace();closedInTheSweep();surfaces();surfacePages();
+     besideALargeSurface();idleSurfaces();renderServerFirst();
+-    order();surfaceOrder();promises();governor();limits();fairness();brief();desktop();awaited();across();zeros();cpuLocks();surfacePurge();
++    order();surfaceOrder();promises();governor();limits();fairness();brief();handedIn();desktop();awaited();across();zeros();cpuLocks();surfacePurge();
+     waiting();polledFence();sharedEvents();dying();
+     recoveryOfQueues();skippedWriter();recoveryLimits();recovery();recoveryOfBoth();endless();lostWriters();asleep();recovering();refusals();clocks();
+     HostShutdown();

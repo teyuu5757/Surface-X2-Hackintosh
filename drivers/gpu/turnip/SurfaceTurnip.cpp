@@ -68,6 +68,8 @@ struct Turnip {
         uint32_t ended=0,read=0,left=0;
         bool armed=false;
     } pace;
+    /* A program's job after a rest (handed): when the last one came, whether the service thread has not taken note yet, how often. */
+    struct {uint64_t last=0;uint32_t wish=0,count=0;} lift;
     turnip::Hang hang=turnip::NoHang;
     bool halted=false;                                  /* between halt() and revive(): the GPU's registers are not there */
 };
@@ -330,6 +332,15 @@ void noticed()
     add(late.count);add(late.sum,us);add(late.in[in]);
     for(uint32_t most=__atomic_load_n(&late.most,__ATOMIC_RELAXED);us>most &&
         !__atomic_compare_exchange_n(&late.most,&most,us,true,__ATOMIC_RELAXED,__ATOMIC_RELAXED);) {}
+}
+/* A program's job is on its ring (patches/0022). On the program's thread and under the core's lock: short, and it takes none. */
+void handed()
+{
+    const uint64_t now=GpuNow(),last=__atomic_exchange_n(&g->lift.last,now,__ATOMIC_ACQ_REL);
+    if(last && now-last<GpuNsToAbs(turnip::RestNs))return;
+    add(g->lift.count);
+    __atomic_store_n(&g->lift.wish,1u,__ATOMIC_SEQ_CST);
+    GpuWakeup(&g->lift.wish);
 }
 /* The handler, on whichever CPU has it, with interrupts off. As A830Irq::primary of upstream (onepluspad-2pro-macos, adreno830/A830Irq.cpp): read,
  * clear what was read, then act; what needs a thread goes to one. Only the two bits that are let through are ever cleared. */
@@ -742,11 +753,22 @@ uint32_t start(const Setup &setup,Report &report)
     g->core=true;
     g->device.setClock(pair.gpu,pair.cpu);
     g->device.whenNoticed(noticed);
+    g->device.whenHanded(handed);
     g->ticked=GpuNow();
     g->running=true;
     begin(Running);
     return 0;
 }
+
+void rest(uint32_t ms)
+{
+    if(!g) {GpuSleepUs(ms*1000);return;}
+    /* First the wait, then the look: a job that comes between the two ends it. */
+    GpuAssertWait(&g->lift.wish,GpuDeadlineAfterNs(uint64_t(ms)*1000000),false);
+    if(__atomic_load_n(&g->lift.wish,__ATOMIC_SEQ_CST))GpuClearWait();else GpuBlock();
+}
+bool lifted() {return g && g->running && __atomic_exchange_n(&g->lift.wish,0u,__ATOMIC_ACQ_REL);}
+uint32_t lifts() {return g?__atomic_load_n(&g->lift.count,__ATOMIC_RELAXED):0;}
 
 bool round()
 {

@@ -480,7 +480,14 @@ void interrupts(Model &m,const std::string &which)
         m.run();
         CHECK(!done(sides[0]) && !done(sides[1]));
     };
+    CHECK(!turnip::lifted() && !turnip::lifts());
     both();
+    // The program's job, the first after a rest, lifts the clock once, and WindowServer's does not. Until it is asked for the service thread does not rest.
+    const uint64_t rested=GpuNow();
+    turnip::rest(3000);
+    CHECK(GpuNow()-rested<GpuNsToAbs(1000000000) && turnip::lifts()==1 && turnip::lifted() && !turnip::lifted());
+    turnip::rest(20);
+    CHECK(GpuNow()-rested>=GpuNsToAbs(20000000) && !turnip::lifted());
     m.deliver();calls();
     CHECK(!m.calls && !done(sides[0]));                 // as always: nobody is called
     settle();

@@ -46,6 +46,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
     - `patches/0014` 把编译器的标识放进每个着色器的键里。Metal 存在硬盘上的缓存自己分不清两个编译器，换了编译器后会拿到旧编译器的代码，反过来也一样。`diagnostics/gpucache/` 用两个驱动互相检查，也检查二进制归档。编译器有改动的驱动，安装前要先运行它。
     - `patches/0020` 让上游的测试程序可以使用系统还没有启用的驱动：`TURNIPMETAL_DRIVER=/Library/GPUBundles/NAME.bundle`，同时在 `/System/Library/Caches` 放一份同名的。
     - `patches/0021` 在存下来的着色器代码不能用时写明原因。以前这类失败一律报成“内存不足”。
+    - `patches/0022` 把程序交来的每个任务告诉 Surface 的驱动。隔了 150 ms 以上才来的第一个任务会立刻把 GPU 时钟升到最高，50 ms 后再由负载决定（`GpuScale.h` 的 `lifts`）。桌面自己的任务不会。
     - `diagnostics/gpusurfaces.mm` 检查表面的内容是否完好：内核会在停顿之后、内存紧张时、主人放手时收回表面的内存页，再交还给 GPU。
   - `SurfaceTurnip.cpp`（以及 `SurfaceTurnip.h`、`X285Lists.h`、启动自测 `RingChecks.h`）在 GPU 上电之后接手：换到核心的页表、装微码、启动命令环和核心。GPU 卡死时由 `halt` 和 `revive` 让核心停下、再接着跑。
   - `build.py` 在 Mac 上编译驱动包、上游的测试程序和 `SurfaceTurnip.app`（`tool.m`），`build.py rings` 运行命令环的测试。`kernel_objects.py` 把内核部分编成目标文件，由 `kernel/collection.py` 链接进显示扩展。

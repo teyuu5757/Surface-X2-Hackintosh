@@ -843,7 +843,7 @@ template<class IO, class Pool> struct Trial {
             const bool worked=waits || line.ends!=ended;
             ended=line.ends;
             const unsigned rest=quiet.rest(now/1000,worked);
-            io.pause(line.heed==turnip::Rely ? rest:waits ? 1:4);
+            turnip::rest(line.heed==turnip::Rely ? rest:waits ? 1:4);
         }
         turnipHide();
         io.turnipCool(*this,otherEnd!=1);

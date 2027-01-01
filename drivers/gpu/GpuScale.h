@@ -37,6 +37,12 @@ struct Governor {
     // has for it. So work of SOON microseconds within a window that is not over yet is enough. Less is what a blinking cursor or a clock takes.
     static constexpr unsigned soon=5000;
     bool roused(unsigned worked,unsigned most) const { return !held && worked>=soon && level<(cap<most ? cap:most); }
+    // 27.3-1.0.11. A program's job after a rest found the lowest row, and a short one was over before the work above was enough: one of 0.5 or 2 ms took 5
+    // times as long as at full clock, one of 8 ms 2 to 2.5 times (measured on 27.3-1.0.10). So such a job lifts the clock as it is handed in
+    // (SurfaceTurnip.cpp, handed), and a window begins. At its end the work decides as ever: after a single short job the row falls again, 50 ms later, as
+    // in Guoguang's driver. Before, one of 2 ms every 300 ms was enough to hold the highest row for good, by the rule for what takes 5 ms at the lowest.
+    // Jobs of the desktop's own do not lift: a clock in the menu bar or a blinking cursor is no reason.
+    bool lifts(unsigned most) const { return !held && level<(cap<most ? cap:most); }
     // Up to and with this temperature a row is allowed, in tenths of a degree.
     // All but the lowest two below the 90 C at which Linux begins to throttle the
     // GPU, the second at Snapintosh's 95 C.
@@ -52,14 +58,16 @@ struct Governor {
     }
     // What the row should be after a window of WALL microseconds of which the
     // GPU worked BUSY. NOW is any clock in microseconds.
-    unsigned next(unsigned busy,unsigned wall,unsigned now,int heat,unsigned most,const unsigned *khz,bool rouse=false) {
+    unsigned next(unsigned busy,unsigned wall,unsigned now,int heat,unsigned most,const unsigned *khz,bool rouse=false,bool lift=false) {
         const unsigned hot=allowed(heat);
         if (hot<cap || heat==Heat::none) cap=hot;
         else if (allowed(heat+back)>cap) cap=allowed(heat+back);
         const unsigned top=cap<most ? cap:most;
         if (!top || !wall) return level;
         const unsigned share=busy>=wall ? 100:unsigned(uint64_t(busy)*100/wall);
-        if (share>=15 || rouse) {held=true;until=now+hold;}
+        // At a lift the time since the last look may be a millisecond, of which the job has a part already: that says nothing.
+        if (lift) {}
+        else if (share>=15 || rouse) {held=true;until=now+hold;}
         else if (held && int(now-until)>=0) held=false;
         unsigned want=top;
         if (!held) {
@@ -67,7 +75,7 @@ struct Governor {
             const uint64_t need=uint64_t(khz[level<=most ? level:most])*share/50;
             for (want=1;want<top && khz[want]<need;) ++want;
         }
-        return want;
+        return lift ? top:want;
     }
 };
 static_assert(Governor::trusted==Governor::safe);
