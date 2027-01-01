@@ -40,7 +40,7 @@ class Devices(unittest.TestCase):
         out = self.work / "devices"
         module(ROOT / "installer/devices.py").prepare(self.work, out)
         script = (out / "devices.sh").read_text().replace("export PATH=", f"export PATH={self.stubs}:")
-        for place in ("DATA=", "HAL=", "JOB=", "TURN=", "QUIT=", "ABSENT=", "PACE=", "ASSETS=", "LINK="):
+        for place in ("DATA=", "HAL=", "JOB=", "TURN=", "QUIT=", "TIDY=", "ABSENT=", "PACE=", "ASSETS=", "LINK="):
             self.assertIn(place + "/", script)
             script = script.replace(place + "/", f"{place}{self.system}/")
         script = script.replace('APP="/', f'APP="{self.system}/')
@@ -57,11 +57,13 @@ class Devices(unittest.TestCase):
             got = self.run_it(script, "--install")
             self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
             self.assertIn("PASS: installed", got.stdout)
-            self.assertEqual(got.stdout.count("the same already"), 4 * turn)
+            self.assertEqual(got.stdout.count("the same already"), 6 * turn)
         self.assertTrue((self.system / "usr/local/libexec/surface-rotation").is_file())
         self.assertTrue((self.system / "Library/LaunchAgents/org.surfacedarwin.rotation.plist").is_file())
         self.assertTrue((self.system / "usr/local/libexec/surface-quit").is_file())
         self.assertTrue((self.system / "Library/LaunchDaemons/org.surfacedarwin.quit.plist").is_file())
+        self.assertTrue((self.system / "usr/local/libexec/surface-tidy").is_file())
+        self.assertTrue((self.system / "Library/LaunchDaemons/org.surfacedarwin.tidy.plist").is_file())
         self.assertFalse((self.system / "Library/Audio").exists())
         self.assertEqual({p.name: p.read_text() for p in self.data.iterdir()}, {"qcvss8480.mbn": "the video unit's", "front.txt": "size old"})
         # The record of the battery, without the questions to a Mac's SMC first.
@@ -73,6 +75,8 @@ class Devices(unittest.TestCase):
         self.assertFalse((self.system / "usr/local/libexec/surface-rotation").exists())
         self.assertFalse((self.system / "usr/local/libexec/surface-quit").exists())
         self.assertFalse((self.system / "Library/LaunchDaemons/org.surfacedarwin.quit.plist").exists())
+        self.assertFalse((self.system / "usr/local/libexec/surface-tidy").exists())
+        self.assertFalse((self.system / "Library/LaunchDaemons/org.surfacedarwin.tidy.plist").exists())
         self.assertEqual([p.name for p in self.data.iterdir()], ["qcvss8480.mbn"])
 
     def test_data_beside_the_video_unit(self):
