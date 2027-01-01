@@ -877,7 +877,11 @@ uint32_t heed(Heed how)
         return 0;
     }
     if(__atomic_load_n(&l.fault,__ATOMIC_ACQUIRE))return uint32_t(kIOReturnNotPermitted);
-    if(__atomic_load_n(&l.how,__ATOMIC_ACQUIRE)!=HeedNot) {__atomic_store_n(&l.how,uint32_t(how),__ATOMIC_RELEASE);return 0;}
+    if(__atomic_load_n(&l.how,__ATOMIC_ACQUIRE)!=HeedNot) {
+        /* An end that was heard while it was otherwise would count as one of the new kind, and a late one. */
+        if(__atomic_exchange_n(&l.how,uint32_t(how),__ATOMIC_ACQ_REL)!=uint32_t(how))__atomic_store_n(&l.seen,uint64_t(0),__ATOMIC_RELEASE);
+        return 0;
+    }
     if(!bus.listen || !bus.silence)return uint32_t(kIOReturnUnsupported);
     if(rd(A8XX_RBBM_INT_0_MASK))return uint32_t(kIOReturnBusy);     /* somebody else's */
     if(!l.retire && !(l.retire=GpuCallAllocate([](void *,void *) {if(g->running)g->device.retired();},nullptr)))return uint32_t(kIOReturnNoMemory);

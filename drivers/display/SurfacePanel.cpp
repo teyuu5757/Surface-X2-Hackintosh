@@ -130,6 +130,17 @@ IOReturn SurfacePanel::matrix(unsigned, uint64_t (*m)[3][3])
     __atomic_store_n(&giving, 0u, __ATOMIC_RELEASE);
     return kIOReturnSuccess;
 }
+template<class Take> static IOReturn filtered(Take take)
+{
+    while (__atomic_exchange_n(&giving, 1u, __ATOMIC_ACQUIRE)) IODelay(1);
+    const bool taken = take();
+    __atomic_store_n(&giving, 0u, __ATOMIC_RELEASE);
+    if (taken) return kIOReturnSuccess;
+    __atomic_fetch_add(&strange, 1u, __ATOMIC_RELAXED);
+    return kIOReturnUnsupported;
+}
+IOReturn SurfacePanel::filter(const void *fixed) { return filtered([&] { return colours.takeFilter(static_cast<const PanelColor::Fixed *>(fixed)); }); }
+IOReturn SurfacePanel::filterFactor(uint64_t factor) { return filtered([&] { return colours.takeFactor(factor); }); }
 const PanelColor *SurfacePanel::colour() { return &colours; }
 void SurfacePanel::coloured(unsigned now, bool refused) { __atomic_store_n(&tinted, now | unsigned(refused), __ATOMIC_RELAXED); }
 

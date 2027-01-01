@@ -347,6 +347,7 @@ void SurfaceJournal::run()
     const bool held = journal.hold(96 * 1024);
     journal.clock = [] { return unsigned(surface6::uptimeUs()); };
     journal.loud = surface6::Evidence::arg("surface-echo") == 1;
+    journal.rolls = true;
     journal.line("Surface M61 loaded\n");
     journal.line("Surface M61 revision build=22\n");
     const bool found = platform.find(5);

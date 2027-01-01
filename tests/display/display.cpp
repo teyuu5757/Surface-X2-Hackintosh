@@ -344,6 +344,73 @@ static void stillTest() {
     assert(!d.restore() && !d.stretched);                           // no clocks: nothing is written
     r.powered=true;
 }
+// 27.3-1.1.2: the colour filters of Accessibility. The matrices are those that MediaAccessibility makes on a Mac for full strength, in WindowServer's form.
+static void filterTest() {
+    using surface6::PanelColor;
+    constexpr double one=4294967296.0;
+    struct Filter {const char *name;double m[3][3];};
+    static const Filter gray={"greyscale",{{0.30,0.59,0.11},{0.30,0.59,0.11},{0.30,0.59,0.11}}},none={"none",{{1,0,0},{0,1,0},{0,0,1}}},
+        red={"red",{{1.1233,-0.1233,0},{-0.12,1.12,0},{0.7325,-0.7325,1}}},green={"green",{{0.7643,0.9881,-0.7524},{-0.072,1.1307,-0.0587},{0.8301,-0.8926,1.0625}}},
+        blue={"blue",{{1.1333,0,-0.1333},{0,1.5245,-0.5245},{0,0,1}}};
+    const auto fixed=[](const Filter &f) {PanelColor::Fixed x{};for (unsigned r=0;r<3;r++) for (unsigned c=0;c<3;c++) x.m[r][c]=int64_t(float(f.m[r][c])*one);return x;};
+    const auto number=[](unsigned w) {return int32_t(w<<14)>>14;};
+    // What comes out for numbers IN, by the words in the order of the registers.
+    const auto shown=[&](const unsigned (&w)[9],const double (&in)[3],unsigned to) {double v=0;for (unsigned i=0;i<3;i++) v+=in[i]*number(w[3*i+to])/32768.0;return v;};
+    unsigned w[9],v[9];bool on=false,use=false;
+    // Without a filter every number is that of Night Shift alone, whether WindowServer has said "no filter" before, after, or not at all; and it is no news.
+    unsigned dice=7;const auto roll=[&](unsigned n) {dice=dice*1103515245+12345;return (dice>>8)%n;};
+    for (unsigned k=0;k<20000;k++) {
+        uint64_t m[3][3];uint32_t made[3][3];
+        for (unsigned r=0;r<3;r++) for (unsigned c=0;c<3;c++) m[r][c]=uint64_t(int64_t((k ? r==c ? 0.2+roll(1000)/1000.0:(int(roll(400))-200)/2000.0:double(r==c))*one));
+        const bool plain=x1e_pcc::linearToGamma22Pcc(m,true,true,made);
+        PanelColor c{};
+        const PanelColor::Fixed no=fixed(none);
+        if (k&1) assert(c.takeFilter(&no) && c.takeFactor(65536) && !c.newer(0));
+        if (!c.take(m)) {assert(k);continue;}
+        const unsigned was=c.read(w,on);
+        assert(was==2 && on==!plain);
+        for (unsigned in=0;in<3;in++) for (unsigned to=0;to<3;to++) assert(w[3*in+to]==made[to][in]);
+        assert(c.takeFilter(&no) && c.takeFactor(65536) && c.takeFilter(nullptr) && !c.newer(was));
+        // A filter that comes and goes leaves nothing behind.
+        const PanelColor::Fixed some=fixed(k%3 ? k%3==1 ? green:gray:blue);
+        assert(c.takeFilter(&some) && c.newer(was) && c.read(v,use) && use && c.takeFilter(k&2 ? &no:nullptr) && c.read(v,use)==was+4 && use==on);
+        for (unsigned i=0;i<9;i++) assert(v[i]==w[i]);
+    }
+    for (const Filter &f:{gray,red,green,blue}) {
+        PanelColor c{};
+        const PanelColor::Fixed x=fixed(f);
+        assert(c.takeFilter(&x) && c.read(w,on)==2 && on);
+        for (unsigned r=0;r<3;r++) for (unsigned i=0;i<3;i++) assert(__builtin_fabs(number(w[3*i+r])/32768.0-f.m[r][i])<0.0001);
+        // Every grey stays: 256 of them, to less than half a step of 8 bits.
+        for (unsigned g=0;g<256;g++) for (unsigned to=0;to<3;to++) assert(__builtin_fabs(shown(w,{double(g),double(g),double(g)},to)-g)<0.5);
+        // With Night Shift: the filter first, and then white is as warm as without a filter.
+        uint64_t warm[3][3]={{1ull<<32,0,0},{0,3ull<<30,0},{0,0,(1ull<<32)/3}};
+        PanelColor alone{};
+        assert(alone.take(warm) && alone.read(v,use) && c.take(warm) && c.read(w,on)==4 && on);
+        for (unsigned to=0;to<3;to++) {
+            assert(__builtin_fabs(shown(w,{255,255,255},to)-shown(v,{255,255,255},to))<0.05);
+            const double in[3]={200,40,90};double mid[3];
+            for (unsigned r=0;r<3;r++) mid[r]=f.m[r][0]*in[0]+f.m[r][1]*in[1]+f.m[r][2]*in[2];
+            assert(__builtin_fabs(shown(w,in,to)-shown(v,mid,to))<0.1);
+        }
+    }
+    {
+        // Greyscale leaves no colour, to the last bit; and half the light is half the light, whichever of the two comes first.
+        PanelColor c{},o{};
+        const PanelColor::Fixed x=fixed(gray);
+        assert(c.takeFilter(&x) && c.read(w,on));
+        for (unsigned i=0;i<3;i++) assert(w[3*i]==w[3*i+1] && w[3*i]==w[3*i+2]);
+        assert(c.takeFactor(32768) && c.read(w,on) && o.takeFactor(32768) && o.takeFilter(&x) && o.read(v,use));
+        for (unsigned i=0;i<9;i++) assert(w[i]==v[i]);
+        assert(__builtin_fabs(__builtin_pow(shown(w,{1,1,1},1),2.2)-0.5)<0.001);
+        assert(c.takeFilter(nullptr) && c.takeFactor(65536) && c.read(w,on) && !on && w[0]==0x8000 && !w[1] && w[4]==0x8000 && w[8]==0x8000);
+        // What cannot be had: no filter then, and it is said.
+        PanelColor::Fixed dark{},shifted=x,huge=x;
+        shifted.after[1]=1;huge.m[0][0]=INT64_MAX;
+        for (const auto *bad:{&dark,&shifted,&huge}) assert(c.takeFilter(&x) && !c.takeFilter(bad) && c.read(w,on) && !on && w[0]==0x8000 && !w[3]);
+        assert(!c.takeFactor(0) && !c.takeFactor(~0ull) && c.read(w,on) && !on && w[4]==0x8000);
+    }
+}
 static void colourTest() {
     using surface6::PanelColor;
     PanelColor c{};
@@ -404,6 +471,9 @@ static void colourTest() {
     b.powered(true,true);
     s.recolour();
     assert(!r.writes && s.tinted==2 && !s.tintOn);      // a matrix that changes nothing, where nothing is changed
+    {const PanelColor::Fixed no={{},{{1ll<<32,0,0},{0,1ll<<32,0},{0,0,1ll<<32}},{}};assert(system.takeFilter(&no) && system.takeFactor(65536));}
+    s.recolour();
+    assert(!r.writes && s.tinted==2 && !s.tintOn);      // nor does WindowServer's "no filter", which comes at every start
     assert(system.take(warm) && system.read(w,on)==4);
     s.recolour();
     for (unsigned side:{0x55700u,0x57700u}) {
@@ -474,6 +544,7 @@ static void colourTest() {
 }
 int main() {
     colourTest();
+    filterTest();
     stillTest();
     mendTest(false);mendTest(true);deadTest(false);deadTest(true);
     crossbarTest(true);crossbarTest(false);

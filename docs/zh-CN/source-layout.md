@@ -65,7 +65,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
     - `sysctl debug.surface_gpu_most=N` 把 GPU 的时钟限制在九档中的某一档以内（1 是 310 MHz，4 是 760，9 是 1350，即不限制），用来量每一档的代价。启动时是 9。
     - `drivers/display/PanelShift.h` 每三分钟把整个画面移动一点，最多三个像素，减少 OLED 的损耗。这是 GPU 在为面板复制每一帧时做的，不为它写任何显示引擎的寄存器，鼠标指针跟着一起走。`sysctl debug.surface_shift=1` 打开，0 关闭，启动时是关的。
   - `driver.sums` 是驱动包各文件的校验值。驱动有自己的编号（`platform/Version.h` 的 `SURFACE_DRIVER_ID`），只有文件变了才换编号，并同时更新这份校验值。
-- `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/smallwork.c` 和 `smallwork_best.c` 测系统调用、新建线程这类小操作，`diagnostics/forget.c` 检查各核心有没有真的忘掉作废的地址，`diagnostics/gpuhang.m` 故意把 GPU 卡死，`diagnostics/deepfilm.m` 编码一段 10 位 HDR 视频并检查结果。`diagnostics/energy.sh` 在空闲、全部处理器和 GPU 有负载时读芯片的电量计数，也可以和电池的计量对比，`diagnostics/gpuwork.m` 是其中的 GPU 负载。`diagnostics/modepower.sh` 量三档性能模式各用多少电，以及放影片时用多少，`diagnostics/filmpower.m` 是它用的解码程序，不开窗口。
+- `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/smallwork.c` 和 `smallwork_best.c` 测系统调用、新建线程这类小操作，`diagnostics/forget.c` 检查各核心有没有真的忘掉作废的地址，`diagnostics/gpuhang.m` 故意把 GPU 卡死，`diagnostics/deepfilm.m` 编码一段 10 位 HDR 视频并检查结果。`diagnostics/energy.sh` 在空闲、全部处理器和 GPU 有负载时读芯片的电量计数，也可以和电池的计量对比，`diagnostics/gpuwork.m` 是其中的 GPU 负载。
 - `diagnostics/pages.c` 用很多线程核对内存的内容和写保护，改过内核的缺页或页表代码后要跑。
 - `kernel/build-xnu-x1e.sh` 编译内核时在链接阶段合并小函数（`KERNEL_LTO=0` 关掉，只用来快速试编），再去掉没人使用的代码。必须保留的名字在 `kernel/keep-symbols.exp`，由 `kernel/keep-symbols.py` 生成；驱动用到新名字时，编译会报 “unresolved symbol”，把它加进去就行。
 - `platform/QuietPace.h` 规定不能用中断的循环多久看一次：有事时照常，安静后放慢。
@@ -88,6 +88,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
   - `MotionReport.h` 和 `MotionDevice.h` 把它们作为一个标准的 HID 传感器设备交给系统。macOS 没有给 Mac 应用读取这些传感器的专用接口，能读 HID 传感器的程序可以用。`diagnostics/motion.c` 显示实时数值。
 - 自动旋转分三步。`drivers/sensors/Posture.h` 判断屏幕哪条边朝上，`userspace/rotation/` 里的后台程序请 WindowServer 旋转画面，再把当前角度告诉驱动。
 - `userspace/quit/` 是一个很小的服务：关机时结束两个不理会退出信号的系统小程序，省下 5 秒（27.3-0.10.30）。
+- `userspace/tidy/` 是一个很小的任务：每天一次，删除 `/private/var/log` 里驱动的旧日志。最近 60 次开机的和 30 天以内的都会保留（27.3-1.1.3）。
   - 旋转后的画面和触摸位置由 WindowServer 处理，所以触摸驱动始终报告面板自己的坐标。
   - 画面倒过来时左右声道对调；横着拿时始终是左边的音量键加大音量，竖着拿时是上面的那个。
   - 手动旋转过的画面会保持，直到换一个方向拿。`surface-rotation lock` 锁定，`unlock` 解锁，`status` 查看状态，`turn 90` 手动旋转。
@@ -108,6 +109,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `platform/Shared.h` 存放供调频使用的画面计数、磁盘请求计数和供电状态，`platform/Tsens.h` 读取芯片的温度探头。
 - 蓝牙串口：`drivers/bluetooth/BluetoothSpeed.h` 把速度从 115200 提到 320 万波特，不行就退回，关机前调回原速；`BluetoothLine.h` 让发送和接收同时进行，并在芯片休眠时先唤醒再发。谁在用 2.4 GHz 由 `platform/Shared.h` 的 `air` 告诉蓝牙。
 - 芯片电量计数：`platform/EnergyMeter.h` 读芯片自己的能量计数器，两次读数之差除以时间就是功率，接着电源也能读；`EnergySwitch.h` 是它的开关 `debug.surface_power`，每次开机都是关的。第一次由 root 打开，全部读取都通过后在磁盘上留下记号，以后普通用户也能打开，例如控制中心；只读这个名字不会打开它。只读，不碰旁边存放功率上限的那一块。第一次读每个位置之前，先把地址写进磁盘上的文件。
+- 链路休息的比例：`platform/LinkSleep.h` 在大约二十秒内、以不均匀的间隔看 4000 次内置硬盘或 Wi-Fi 卡所在 PCI Express 端口的状态，给出每种状态出现的次数。`LinkSwitch.h` 是提问的入口：`sysctl debug.surface_links=disk` 或 `=radio`，只有 root 能用。提问之前不映射也不读任何寄存器；只读这个名字，得到的是上一次的结果。只读不写，每次看之前先确认端口的时钟在运行，第一次看每一页之前先在磁盘上的文件里写一个字。
 - 触控：`drivers/touch/Touch.h` 从面板的报告里取出每根手指，`TouchDriver.h` 交给系统。`Gestures.h` 只认一个手势：单指沿右边缘上下滑动调亮度；边缘上的点击和向里滑会把按下的时间和位置补给系统。`TouchPace.h` 决定多久看一次面板（有手指时 2 毫秒，否则 8 毫秒），以及出错后可以重新启动几次。
   - 驱动在 `SurfaceTouchScreen` 上公开一个数 `SurfaceTaps`：开机后一共放下过几次手指，没有位置，也不进日志。订阅它的程序会收到通知，屏幕键盘用它知道“刚刚有手指碰了屏幕”。
 - `platform/LineTrust.h` 让 Wi-Fi、蓝牙和触屏用中断通知驱动，并核对中断是否可靠；不可靠时照旧定时查看。

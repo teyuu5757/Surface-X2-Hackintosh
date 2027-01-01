@@ -21,14 +21,16 @@ VNODE = r"""
 inline struct Disk { bool mounted = false, readOnly = false; const char *name = ""; int open = 0;
     std::map<std::string, std::string> files; } disk;
 inline int live;
+inline bool full;                   // no room for another file
 inline void *IOMallocData(size_t n) { ++live; return malloc(n); }
 inline void IOFreeData(void *p, size_t) { --live; free(p); }
 inline unsigned shown, screen;      // calls and characters that reached the text console
 #define IOLog(...) (++shown, screen += unsigned(snprintf(nullptr, 0, __VA_ARGS__)))
-struct Node { bool root; std::string path; };
+struct Node { bool root; std::string path; int flags = 0; };
 using vnode_t = Node *; using mount_t = Disk *; using vfs_context_t = int; using u_int64 = uint64_t;
 struct Statfs { char f_mntonname[64]; };
-struct vnode_attr { uint64_t va_fileid, va_data_size, va_nlink; };
+struct vnode_attr { uint64_t va_fileid, va_data_size, va_nlink; bool sized; };
+#define VATTR_SET(a, f, v) ((a)->f = (v), (a)->sized = true)    // only the size is ever set
 #define VATTR_INIT(a) (*(a) = {})
 #define VATTR_WANTED(a, f) ((void)0)
 #define VATTR_IS_SUPPORTED(a, f) true
@@ -47,16 +49,26 @@ inline bool vnode_isvroot(vnode_t v) { return v->root; }
 inline bool vnode_isreg(vnode_t v) { return !v->root; }
 inline bool vfs_isrdonly(mount_t m) { return m->readOnly; }
 inline Statfs *vfs_statfs(mount_t m) { static Statfs s; snprintf(s.f_mntonname, sizeof(s.f_mntonname), "%s", m->name); return &s; }
+// As in XNU (vfs_vnops.c, vn_open_auth): O_TRUNC empties nothing here; that is the system call's work, or vnode_setattr()'s.
 inline int vnode_open(const char *path, int flags, int, int, vnode_t *out, int) {
     const bool there = disk.files.count(path);
     if ((flags & O_EXCL) && there) return EEXIST;
     if (!(flags & O_CREAT) && !there) return ENOENT;
-    disk.files[path]; ++disk.open; *out = new Node{false, path}; return 0; }
-inline int vnode_close(vnode_t v, int, int) { vnode_put(v); return 0; }
+    if (full && (flags & O_CREAT) && !there) return ENOSPC;
+    disk.files[path]; ++disk.open; *out = new Node{false, path, flags & (FREAD | FWRITE)}; return 0; }
+// What was opened for writing is closed for writing: the kernel counts the writers of a file.
+inline int vnode_close(vnode_t v, int flags, int) { if ((flags & (FREAD | FWRITE)) != v->flags) abort(); vnode_put(v); return 0; }
 inline int vnode_getattr(vnode_t v, vnode_attr *a, int) {
     a->va_nlink = 1; a->va_fileid = std::hash<std::string>()(v->path) | 1; a->va_data_size = disk.files[v->path].size(); return 0; }
+inline int resize, writes;          // what the next calls answer, 0: they do it
+inline int vnode_setattr(vnode_t v, vnode_attr *a, int) {
+    if (disk.readOnly) return EROFS;
+    if (resize) return resize;
+    if (v->root || !a->sized) return EINVAL;
+    disk.files[v->path].resize(a->va_data_size); return 0; }
 inline int vn_rdwr(int, vnode_t v, char *p, int n, uint64_t at, int, int, int, int *left, int) {
     auto &f = disk.files[v->path];
+    if (writes) { f.append(p, size_t(n) / 2); return writes; }     // it may have got some way
     if (f.size() != at) return EIO;
     f.append(p, size_t(n)); *left = 0; return 0; }
 inline int VNOP_FSYNC(vnode_t, int, int) { return 0; }
@@ -76,7 +88,7 @@ class JournalTests(unittest.TestCase):
             subprocess.run(["clang++", "-std=c++17", "-O1", "-g", "-Wall", "-Wextra", "-fsanitize=address,undefined",
                             "-fno-sanitize-recover=all", "-include", str(root / "mock.h"), "-I", str(root),
                             str(HERE / "journal.cpp"), "-o", str(root / "journal")], check=True)
-            out = subprocess.run([str(root / "journal")], check=True, capture_output=True, text=True, timeout=30).stdout
+            out = subprocess.run([str(root / "journal")], check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout
             self.assertIn("PASS", out)
 
 

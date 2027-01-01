@@ -181,12 +181,12 @@ const char *SurfaceVideo::begin()
 }
 void SurfaceVideo::run()
 {
-    const uint64_t from = surface6::uptimeMs();
+    const unsigned from = surface6::uptimeMs();
     const char *why = begin();
     char line[360];
     x1e_vpu33::formatStatus(line, sizeof(line));
     if (surface9::theBoard && surface9::theBoard->talks) {
-        surface9::theBoard->say("video ready=%u ms=%llu %s\n", !why, surface6::uptimeMs() - from, why ? why : "");
+        surface9::theBoard->say("video ready=%u ms=%u %s\n", !why, surface6::uptimeMs() - from, why ? why : "");
         surface9::theBoard->say("video %s\n", line);
     }
     IOLog("Surface video: %s\n", why ? why : "ready");

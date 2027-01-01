@@ -5,7 +5,7 @@
 
   devices.py WORK        WORK/data (the owner's firmware and settings), WORK/hal, WORK/camera-app, WORK/rotation, WORK/absent -> WORK/devices
 
-What is not in WORK is not in the folder either, and stays on the Surface as it is; only the two small files of userspace/quit are always there. WORK/rotation is made by userspace/rotation/build.py. WORK/absent has x1e-absentd (third_party/
+What is not in WORK is not in the folder either, and stays on the Surface as it is; only the small files of userspace/quit and userspace/tidy are always there. WORK/rotation is made by userspace/rotation/build.py. WORK/absent has x1e-absentd (third_party/
 snapdragon-hackintosh/stage4-absentd/build.sh), which stands in for two services of the system that cannot run here. WORK/data needs adsp_dtbs.elf and qcadsp8480.mbn (Microsoft's audio firmware package for the Surface Pro 2076), sensors.pack (drivers/sensors/
 pack.py) and front.txt and rear.txt (drivers/camera/module.py). None of them is in this repository, and none may be put there."""
 import hashlib
@@ -15,7 +15,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 ROTATION = ("surface-rotation", "org.surfacedarwin.rotation.plist")
-QUIT = ("surface-quit", "org.surfacedarwin.quit.plist")       # from this repository, always
+SMALL = {"quit": ("surface-quit", "org.surfacedarwin.quit.plist"), "tidy": ("surface-tidy", "org.surfacedarwin.tidy.plist")}       # from this repository, always
 DATA = {"adsp_dtbs.elf": b"\x7fELF", "qcadsp8480.mbn": b"\x7fELF", "sensors.pack": b"SNSPACK1", "front.txt": b"size ", "rear.txt": b"size "}
 
 
@@ -40,8 +40,9 @@ def prepare(work, out):
         shutil.copytree(work / "camera-app/Surface Camera.app", files / "Surface Camera.app", symlinks=True)
     for name in ROTATION if "rotation" in has else ():
         shutil.copy2(work / "rotation" / name, files / name)
-    for name in QUIT:
-        shutil.copyfile(ROOT / "userspace/quit" / name, files / name)
+    for folder, names in SMALL.items():
+        for name in names:
+            shutil.copyfile(ROOT / "userspace" / folder / name, files / name)
     if "absent" in has:
         shutil.copy2(work / "absent/x1e-absentd", files / "x1e-absentd")
     lines = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(files).as_posix()}\n" for p in sorted(files.rglob("*")) if not p.is_dir()]

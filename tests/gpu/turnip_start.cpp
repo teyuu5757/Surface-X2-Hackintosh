@@ -68,6 +68,7 @@ struct Model : GpuModel {
     enum Fault {None,Every,Never,ByList,Hidden,ByFrame} fault=None;
     uint64_t kept=0;                                   // the list's address, as the CP took it from CP_ME_INIT; 0 if it passed that over
     bool paused=false;                                 // the CP is busy with something else
+    bool leaves=false;                                 // and when it is through it goes to the other ring that it was asked for meanwhile
     bool blind=false;                                  // before the CP runs, one register of the list cannot be read
     static uint32_t of(uint32_t pipe,uint32_t reg) {return pipe<<20|reg;}
     bool walks=true,routes=true,consumes=true,prepares=true,loses=true;
@@ -157,7 +158,7 @@ struct Model : GpuModel {
             run();
         }
         // It does not leave a job that never ends.
-        if(reg==A8XX_CP_CONTEXT_SWITCH_CNTL && value&1 && ring[loaded].at==ring[loaded].wptr) {change();run();}
+        if(reg==A8XX_CP_CONTEXT_SWITCH_CNTL && value&1 && !leaves && ring[loaded].at==ring[loaded].wptr) {change();run();}
     }
     // a6xx_preempt_record's head, as far as it is used here.
     struct Record {uint32_t magic,info,error,data,cntl,rptr,wptr,pad;uint64_t rptr_addr,rbase;};
@@ -272,6 +273,8 @@ struct Model : GpuModel {
         };
         while(r.at!=r.wptr)packet(next);
         if(gpu[A8XX_CP_SQE_CNTL]==1)store(GpuMemptrsIova+loaded*UINT64_C(4096),r.at);
+        // The end of the job is heard before the other ring's number is out.
+        if(leaves && gpu[A8XX_CP_CONTEXT_SWITCH_CNTL]&1 && !(raised&A8XX_RBBM_INT_0_CP_CACHE_FLUSH_TS)) {change();run();}
     }
     void put(uint32_t at,uint32_t value)
     {
@@ -620,8 +623,14 @@ void interrupts(Model &m,const std::string &which)
     CHECK(heard().late[0].count==counted+1 && heard().late[0].in[5]+heard().late[0].in[6]<=1);
     settle();
 
-    // Relied on: both jobs end without anybody looking, a switch of rings there and back in between.
+    // Relied on: both jobs end without anybody looking, a switch of rings there and back in between. An end that was heard before, while nobody acted on it,
+    // is none of those.
+    m.paused=true;work(sides[1],GpuSurfaceRead);m.paused=false;m.run();m.deliver();
+    CHECK(!done(sides[1]));
     CHECK(!heed(Rely) && heard().heed==Rely && m.listens==1);
+    for(const uint64_t from=GpuNow();GpuNow()-from<GpuNsToAbs(5000000);)usleep(20);
+    settle();
+    CHECK(done(sides[1]) && !heard().late[1].count);
     const Heard before=heard();
     for(unsigned i=0;i<50;++i) {
         both();
@@ -629,6 +638,28 @@ void interrupts(Model &m,const std::string &which)
         CHECK(done(sides[0]) && done(sides[1]) && !pending());
     }
     CHECK(heard().ends>=before.ends+100 && heard().late[1].count>=50 && heard().late[0].count==before.late[0].count && !heard().empty);
+    // (0031) A job of more than a second: the core sends a number without a job to another ring (GpuScheduler::tick). Its end was taken for that of a job
+    // which nobody noticed until the next one ended, however long that was: 650 ms in a journal of 27.3-1.0.17.
+    {
+        work(sides[1],GpuSurfaceRead);m.run();pump();       // so that the GPU is on its ring
+        const Late then=heard().late[1];
+        m.paused=true;work(sides[1],GpuSurfaceRead);
+        for(unsigned i=0;i<3;++i) {lateBy+=GpuNsToAbs(1000000000);CHECK(round());calls();}
+        CHECK(pending()>=2);                                // the job, and at least one such number
+        // It ends, and then the other ring's number, each with an interrupt of its own.
+        m.paused=false;m.leaves=true;
+        m.run();pump();
+        CHECK(done(sides[1]) && pending());
+        m.run();pump();
+        m.leaves=false;
+        CHECK(!pending());
+        // By the stand-in's clock, which goes on by a tenth of a millisecond at the most when it is read.
+        for(const uint64_t from=GpuNow();GpuNow()-from<GpuNsToAbs(5000000);)usleep(20);
+        work(sides[1],GpuSurfaceRead);m.run();pump();
+        const Late now=heard().late[1];
+        CHECK(done(sides[1]) && now.count>then.count && now.in[5]+now.in[6]==then.in[5]+then.in[6]);
+        lateBy=0;round();
+    }
     // The looks go on beside it and find nothing missing, in any order.
     for(unsigned i=0;i<300;++i) {
         both();

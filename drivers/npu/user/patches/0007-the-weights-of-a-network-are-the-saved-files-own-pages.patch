@@ -1,0 +1,341 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+the neural engine: the weights of a network are the saved file's own pages
+
+The service keeps up to 24 networks translated, so that the next program has not to wait, and with each of them a full copy of its weights, for ever: 307 MB of its own after a
+rest on the Surface (27.3-1.1.1, 15 networks). Every network is also saved in /var/db/x1e-ane, with the same bytes: 24 files of 904 MiB there, the four largest 162 and 163.
+
+Now the bytes in memory are let go of as soon as the file is written, and the file is mapped for reading in their place. Its pages are clean, so the system takes them back when
+it needs memory and reads them again by itself. That holds for a network that is loaded from its file, too. Copies of a plan share one piece. The file is only ever written anew
+and renamed, never shortened, so what is mapped stays whole, also after the file has gone. A file that is too short for what it says is refused as before.
+
+The NPU gets them by reading the file, which is kept open, and not by copying through the mapping: when the pages have gone after a pause, 163 MiB take 26 ms so and 163 ms the
+other way (60 with MADV_WILLNEED), on a Mac. While they are there all three take 5 to 10. /var/run/x1e-aned.memstats says how much there is (tmpl_wt_mib) and how much of it is mapped
+(tmpl_mapped_mib).
+
+Large blocks for a translation come from the system and go back to it at once: malloc would keep them for the service, and malloc_zone_pressure_relief() does not change that
+(measured on macOS 27.2).
+
+tests/npu/weights.mm, with the service's own code on a Mac: 200 MB of weights are 200 MB of the program's own before they are saved, and 0 after.
+
+--- a/ane_bridge/X1EAneCore.hpp
++++ b/ane_bridge/X1EAneCore.hpp
+@@ -25,9 +25,12 @@
+ #include <deque>
+ #include <dlfcn.h>
+ #include <fcntl.h>
++#include <memory>
+ #include <mutex>
+ #include <string>
+ #include <sys/file.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
+ #include <time.h>
+ #include <unistd.h>
+ #include <unordered_map>
+@@ -246,6 +249,115 @@
+     x1e_npu_buf_t buf_scratch = {};
+     std::vector<x1e_npu_buf_t> buf_ins;
+     std::vector<x1e_npu_buf_t> buf_outs;
++};
++
++/* Surface: a network's weights. While it is translated they are bytes in memory (building). From then on nobody writes into them: seal() makes them one piece that every copy of the
++ * plan shares, and once the plan is saved that piece is the saved file itself, mapped for reading. So the system can take the pages back whenever it wants them, and reads them again
++ * by itself. The file is only ever written anew and renamed (save_plan_cache), so what is mapped stays whole, also after the file has gone. */
++template<class T> struct PagesAllocator {      /* large blocks from the system and back to it at once: malloc keeps them for the service after they are freed (seen on macOS 27.2) */
++    using value_type = T;
++    static constexpr size_t large = 1u << 20;
++    PagesAllocator() = default;
++    template<class U> PagesAllocator(const PagesAllocator<U> &) {}
++    T *allocate(size_t n) {
++        const size_t bytes = n * sizeof(T);
++        void *p = bytes < large ? malloc(bytes) : mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
++        if (!p || p == MAP_FAILED) throw std::bad_alloc();
++        return static_cast<T *>(p);
++    }
++    void deallocate(T *p, size_t n) { if (n * sizeof(T) < large) free(p); else munmap(p, n * sizeof(T)); }
++    template<class U> bool operator==(const PagesAllocator<U> &) const { return true; }
++    template<class U> bool operator!=(const PagesAllocator<U> &) const { return false; }
++};
++using WeightBytes = std::vector<uint8_t, PagesAllocator<uint8_t>>;
++class PlanWeights {
++    struct Piece {
++        const uint8_t *at = nullptr;
++        size_t bytes = 0;
++        void *map = nullptr;
++        size_t mapped = 0;
++        int fd = -1;            /* the file, and where in it */
++        off_t place = 0;
++        WeightBytes own;
++        ~Piece() { if (map) munmap(map, mapped); if (fd >= 0) close(fd); }
++    };
++    static void give(const Piece &p, size_t from, size_t bytes, uint8_t *to) {
++        size_t done = 0;
++        while (p.fd >= 0 && done < bytes) {
++            const ssize_t n = pread(p.fd, to + done, std::min<size_t>(bytes - done, 1u << 30), p.place + static_cast<off_t>(from + done));
++            if (n < 0 && errno == EINTR) continue;
++            if (n <= 0) break;
++            done += static_cast<size_t>(n);
++        }
++        if (done < bytes) memcpy(to + done, p.at + from + done, bytes - done);
++    }
++    WeightBytes making;
++    std::shared_ptr<const Piece> piece;
++public:
++    using View = std::shared_ptr<const Piece>;
++    PlanWeights() = default;
++    PlanWeights(const PlanWeights &o) : making(o.making), piece(o.view()) {}
++    PlanWeights &operator=(const PlanWeights &o) { if (this != &o) { making = o.making; std::atomic_store(&piece, o.view()); } return *this; }
++    WeightBytes &building() { return making; }
++    void seal() {
++        auto p = std::make_shared<Piece>();
++        p->own = std::move(making);
++        making = {};
++        p->at = p->own.data();
++        p->bytes = p->own.size();
++        std::atomic_store(&piece, View(std::move(p)));
++    }
++    /* Whoever reads holds this meanwhile: the piece may be exchanged for the file's at any time. Null: there are none. */
++    View view() const { return std::atomic_load(&piece); }
++    size_t size() const { const View v = view(); return v ? v->bytes : making.size(); }
++    bool empty() const { return !size(); }
++    bool inFile() const { const View v = view(); return v && v->map; }
++    /* The piece of another plan with the same weights; others may be reading. */
++    void share(const PlanWeights &o) { std::atomic_store(&piece, o.view()); }
++    /* BYTES at OFFSET of the open file, which has LENGTH. */
++    bool map(int fd, uint64_t offset, size_t bytes, uint64_t length) {
++        if (!bytes || offset > length || bytes > length - offset) return false;
++        void *m = mmap(nullptr, size_t(length), PROT_READ, MAP_PRIVATE, fd, 0);
++        if (m == MAP_FAILED) return false;
++        auto p = std::make_shared<Piece>();
++        p->map = m;
++        p->mapped = size_t(length);
++        p->at = static_cast<const uint8_t *>(m) + offset;
++        p->bytes = bytes;
++        p->fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
++        p->place = static_cast<off_t>(offset);
++        making = {};
++        std::atomic_store(&piece, View(std::move(p)));
++        return true;
++    }
++    /* All of them to TO. Read from the file and not through the mapping: after a pause the pages may have gone, and then 163 MiB take 26 ms so, 163 ms page by page, and 60 with
++     * MADV_WILLNEED before (a Mac; 5 to 10 in all three ways while they are there). What the file does not give comes from the mapping. */
++    void copyTo(void *to) const { if (const View v = view()) give(*v, 0, v->bytes, static_cast<uint8_t *>(to)); }
++    /* All of them in order, a MiB at a time, for the same reason. */
++    template<class Take> void each(Take take) const {
++        const View v = view();
++        if (!v) return;
++        if (!v->map) { take(v->at, v->bytes); return; }
++        std::vector<uint8_t> some(std::min<size_t>(v->bytes, 1u << 20));
++        for (size_t at = 0; at < v->bytes; at += some.size()) {
++            const size_t n = std::min(some.size(), v->bytes - at);
++            give(*v, at, n, some.data());
++            take(some.data(), n);
++        }
++    }
++    /* The same bytes from the file that was just written, if they are the same. */
++    bool moveTo(const char *path, uint64_t offset) {
++        const View old = view();
++        if (!old || old->map || !old->bytes) return false;
++        const int fd = open(path, O_RDONLY | O_CLOEXEC);
++        if (fd < 0) return false;
++        struct stat st {};
++        PlanWeights file;
++        const bool same = fstat(fd, &st) == 0 && st.st_size > 0 && file.map(fd, offset, old->bytes, uint64_t(st.st_size)) && !memcmp(file.view()->at, old->at, old->bytes);
++        close(fd);
++        if (same) std::atomic_store(&piece, file.view());
++        return same;
++    }
+ };
+ 
+ struct CompiledModelPlan {
+@@ -264,7 +376,7 @@
+     uint32_t total_ext_scratch_bytes = 4096u;
+ 
+     /* Initial host copies of constant weights (packed + prepacked on DSP once in loadModel) */
+-    std::vector<uint8_t> host_wt_init;
++    PlanWeights host_wt_init;
+     struct PrepackJob {
+         uint32_t raw_off;
+         uint32_t packed_off;
+@@ -802,7 +914,7 @@
+ }
+ 
+ struct WtDedupState {
+-    std::vector<uint8_t> &wt_buf;
++    WeightBytes &wt_buf;
+     std::vector<CompiledModelPlan::PrepackJob> &prepacks;
+     struct WtEntry { uint32_t off; uint32_t raw_bytes; };
+     struct PkEntry {
+@@ -4104,7 +4216,7 @@
+                 funcs.size(), jobs.size(), url_cstr.c_str());
+     }
+ 
+-    WtDedupState wt_dedup{ plan->host_wt_init, plan->prepacks };
++    WtDedupState wt_dedup{ plan->host_wt_init.building(), plan->prepacks };
+     const bool multi_proc = (jobs.size() > 1u);
+     for (const auto &jb : jobs) {
+         SubProc sp;
+@@ -4129,6 +4241,7 @@
+         }
+     }
+ 
++    plan->host_wt_init.seal();
+     plan->total_wt_bytes = (uint32_t)std::max<size_t>(4096u, plan->host_wt_init.size());
+     plan->supported = true;
+     if (ane_log_enabled()) {
+@@ -4181,9 +4294,7 @@
+     }
+ 
+     memset(plan->buf_wt.cpu_ptr, 0, wt_sz);
+-    if (!plan->host_wt_init.empty()) {
+-        memcpy(plan->buf_wt.cpu_ptr, plan->host_wt_init.data(), plan->host_wt_init.size());
+-    }
++    plan->host_wt_init.copyTo(plan->buf_wt.cpu_ptr);
+     plan->buf_ins.assign(plan->inputs.size(), x1e_npu_buf_t{});
+     plan->buf_outs.assign(plan->outputs.size(), x1e_npu_buf_t{});
+ 
+@@ -5197,7 +5308,7 @@
+         mix(sp.name.data(), sp.name.size());
+         if (!sp.exec_plan.empty()) mix(sp.exec_plan.data(), sp.exec_plan.size());
+     }
+-    if (!plan.host_wt_init.empty()) mix(plan.host_wt_init.data(), plan.host_wt_init.size());
++    plan.host_wt_init.each(mix);
+     char buf[32];
+     snprintf(buf, sizeof(buf), "x1e_%016llx", (unsigned long long)h);
+     return std::string(buf);
+@@ -5212,7 +5323,7 @@
+  * v30: Espresso static convolution IG3 plans. */
+ static constexpr uint32_t kX1ePlanCacheVer   = 1035u /* Surface */;
+ 
+-[[maybe_unused]] static bool save_plan_cache(const char *path, const CompiledModelPlan &plan) {
++[[maybe_unused]] static bool save_plan_cache(const char *path, const CompiledModelPlan &plan, PlanWeights *toFile = nullptr) {
+     if (!path || !plan.supported) return false;
+     std::string tmp = std::string(path) + ".tmp";
+     FILE *fp = fopen(tmp.c_str(), "wb");
+@@ -5242,7 +5353,9 @@
+ 
+     uint32_t magic = kX1ePlanCacheMagic, ver = kX1ePlanCacheVer;
+     uint32_t nPre = static_cast<uint32_t>(plan.prepacks.size());
+-    uint32_t wtSz = static_cast<uint32_t>(plan.host_wt_init.size());
++    const auto weights = plan.host_wt_init.view();
++    uint32_t wtSz = weights ? static_cast<uint32_t>(weights->bytes) : 0u;
++    off_t wtAt = -1;
+     uint32_t epSz = static_cast<uint32_t>(plan.exec_plan.size());
+     uint32_t nProcs = static_cast<uint32_t>(plan.procs.size());
+     bool ok = wr(&magic, sizeof(magic)) && wr(&ver, sizeof(ver)) &&
+@@ -5252,7 +5365,7 @@
+               wr(&plan.total_ext_scratch_bytes, sizeof(plan.total_ext_scratch_bytes)) &&
+               wr_td(plan.inputs) && wr_td(plan.outputs) &&
+               wr(&nPre, sizeof(nPre)) && wr(plan.prepacks.data(), nPre * sizeof(CompiledModelPlan::PrepackJob)) &&
+-              wr(&wtSz, sizeof(wtSz)) && wr(plan.host_wt_init.data(), wtSz) &&
++              wr(&wtSz, sizeof(wtSz)) && (wtAt = ftello(fp)) > 0 && wr(weights ? weights->at : nullptr, wtSz) &&
+               wr(&epSz, sizeof(epSz)) && wr(plan.exec_plan.data(), epSz) &&
+               wr_str(plan.proc_name) && wr(&nProcs, sizeof(nProcs));
+     for (uint32_t pi = 0u; ok && pi < nProcs; ++pi) {
+@@ -5268,11 +5381,12 @@
+              wr_td(sp.inputs) && wr_td(sp.outputs) &&
+              wr(&spEpSz, sizeof(spEpSz)) && wr(sp.exec_plan.data(), spEpSz);
+     }
+-    fclose(fp);
++    ok = fclose(fp) == 0 && ok;     /* the last bytes are written only now */
+     if (!ok || rename(tmp.c_str(), path) != 0) {
+         unlink(tmp.c_str());
+         return false;
+     }
++    if (toFile) (void)toFile->moveTo(path, static_cast<uint64_t>(wtAt));
+     return true;
+ }
+ 
+@@ -5325,9 +5439,11 @@
+              rd(&wtSz, sizeof(wtSz)) && wtSz <= (512u << 20);
+     }
+     if (ok) {
+-        plan->host_wt_init.resize(wtSz);
+-        ok = rd(plan->host_wt_init.data(), wtSz) &&
+-             rd(&epSz, sizeof(epSz)) && epSz <= (64u << 20);
++        const off_t at = ftello(fp);
++        struct stat st {};
++        if (wtSz) ok = at > 0 && fstat(fileno(fp), &st) == 0 && plan->host_wt_init.map(fileno(fp), static_cast<uint64_t>(at), wtSz, static_cast<uint64_t>(st.st_size)) &&
++                       fseeko(fp, at + static_cast<off_t>(wtSz), SEEK_SET) == 0;
++        ok = ok && rd(&epSz, sizeof(epSz)) && epSz <= (64u << 20);
+     }
+     if (ok) {
+         plan->exec_plan.resize(epSz);
+--- a/ane_bridge/X1EAneEspressoCompiler.hpp
++++ b/ane_bridge/X1EAneEspressoCompiler.hpp
+@@ -1444,7 +1444,7 @@
+         }
+     }
+ 
+-    WtDedupState wt_dedup{plan->host_wt_init, plan->prepacks};
++    WtDedupState wt_dedup{plan->host_wt_init.building(), plan->prepacks};
+     auto intern_scalar_f16 = [&](float v) -> uint32_t {
+         uint16_t h = f32_to_f16_bits(v);
+         return wt_dedup.intern_raw(&h, 2u);
+@@ -1924,6 +1924,7 @@
+         std::vector<float>().swap(L.bn_shift_f32);
+     }
+ 
++    plan->host_wt_init.seal();
+     plan->total_wt_bytes = std::max<uint32_t>(4096u, static_cast<uint32_t>(plan->host_wt_init.size()));
+ 
+     SubProc initial_sp;
+--- a/ane_system/x1e_aned.mm
++++ b/ane_system/x1e_aned.mm
+@@ -293,7 +293,8 @@
+     }
+     mkdir(kCacheDirPath, 0755);
+     if (ent.npu_tmpl) {
+-        (void)x1e_ane::save_plan_cache(cache_file_path(cid).c_str(), *ent.npu_tmpl);
++        /* Surface: from here on the weights are the saved file's, for the template and for the program that waits. */
++        if (x1e_ane::save_plan_cache(cache_file_path(cid).c_str(), *ent.npu_tmpl, &ent.npu_tmpl->host_wt_init)) prog->npu_plan->host_wt_init.share(ent.npu_tmpl->host_wt_init);
+     }
+     if (!ent.url_str.empty()) {
+         FILE *fp = fopen(cache_url_path(cid).c_str(), "w");
+@@ -358,7 +359,7 @@
+                 auto np = x1e_ane::compile_mil_from_url_impl(u);
+                 if (np && np->supported) {
+                     ent.npu_tmpl = x1e_ane::clone_compiled_plan_template(*np);
+-                    (void)x1e_ane::save_plan_cache(cache_file_path(cid).c_str(), *ent.npu_tmpl);
++                    (void)x1e_ane::save_plan_cache(cache_file_path(cid).c_str(), *ent.npu_tmpl, &ent.npu_tmpl->host_wt_init);
+                     fprintf(stderr, "[x1e-aned] plan cache rebuilt cid=%s -> %s (procs=%zu)\n",
+                             cid.c_str(), x1e_ane::compute_plan_cache_id(*ent.npu_tmpl).c_str(),
+                             ent.npu_tmpl->procs.size());
+@@ -1704,7 +1705,7 @@
+         active_conns = g_programs().connToHandles.size();
+     }
+     size_t cache_cnt = 0u, npu_prep_cnt = 0u, npu_tmpl_cnt = 0u, cpu_cnt = 0u, esp_cnt = 0u, esp_sub_cnt = 0u;
+-    uint64_t npu_wt_bytes = 0u;
++    uint64_t npu_wt_bytes = 0u, tmpl_wt_bytes = 0u, tmpl_mapped_bytes = 0u;
+     {
+         std::lock_guard<std::mutex> lk(g_cache().mu);
+         cache_cnt = g_cache().byId.size();
+@@ -1714,7 +1715,11 @@
+                 ++npu_prep_cnt;
+                 npu_wt_bytes += e.npu_prepared->total_wt_bytes;
+             }
+-            if (e.npu_tmpl) ++npu_tmpl_cnt;
++            if (e.npu_tmpl) {
++                ++npu_tmpl_cnt;
++                tmpl_wt_bytes += e.npu_tmpl->host_wt_init.size();       /* Surface: how much of it is the saved files' own pages */
++                if (e.npu_tmpl->host_wt_init.inFile()) tmpl_mapped_bytes += e.npu_tmpl->host_wt_init.size();
++            }
+             if (e.cpu_plan) ++cpu_cnt;
+             if (e.esp_plan) {
+                 ++esp_cnt;
+@@ -1727,12 +1732,12 @@
+         fprintf(fp,
+                 "tag=%s\npid=%d\nrss_mib=%.2f\nphys_mib=%.2f\npeak_mib=%.2f\nfd_count=%d\n"
+                 "active_progs=%zu\nactive_conns=%zu\ncache_entries=%zu\n"
+-                "npu_prepared=%zu\nnpu_tmpl=%zu\nnpu_wt_mib=%.2f\n"
++                "npu_prepared=%zu\nnpu_tmpl=%zu\nnpu_wt_mib=%.2f\ntmpl_wt_mib=%.2f\ntmpl_mapped_mib=%.2f\n"
+                 "cpu_plans=%zu\nesp_plans=%zu\nesp_subplans=%zu\nreclaim_evictions=%llu\n",
+                 tag ? tag : "snap", getpid(),
+                 rss / 1048576.0, phys / 1048576.0, peak / 1048576.0, fd_cnt,
+                 active_progs, active_conns, cache_cnt,
+-                npu_prep_cnt, npu_tmpl_cnt, npu_wt_bytes / 1048576.0,
++                npu_prep_cnt, npu_tmpl_cnt, npu_wt_bytes / 1048576.0, tmpl_wt_bytes / 1048576.0, tmpl_mapped_bytes / 1048576.0,
+                 cpu_cnt, esp_cnt, esp_sub_cnt,
+                 (unsigned long long)g_reclaimEvictions.load(std::memory_order_relaxed));
+         fclose(fp);

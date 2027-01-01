@@ -16,6 +16,7 @@ inline uint64_t uptimeUs()
     absolutetime_to_nanoseconds(t, &ns);
     return ns / 1000;
 }
+// It begins again after 49.7 days: for differences only. A moment to come, or a time that is kept in 64 bits, is for uptimeUs() (tests/platform/test_clocks.py).
 inline unsigned uptimeMs() { return unsigned(uptimeUs() / 1000); }
 // NAME: "SurfaceAt" and one of the fields of the journal's timeline line.
 inline void milestone(const char *name)

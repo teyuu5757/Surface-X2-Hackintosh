@@ -1,0 +1,215 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+the neural engine: a network that nobody uses leaves the disk
+
+The service saves every network that it has translated in /var/db/x1e-ane, and nobody deleted any: 24 of 904 MiB on the Surface after a few days (27.3-1.1.1). Now one that no
+program has used for 30 days goes, and above 2 GiB the one that has been unused for longest, if that is a day at least. What the service has loaded stays.
+
+It looks a quarter of an hour after it has started and then every hour, and deletes one network at the most each time, so that a wrong clock or a fault in this costs one
+translation and not all. When a network was last used is the date of its file. A date to come counts as now, and so does one from before the machine knew the time. While the clock
+itself says such a time nothing is deleted. Only NAME.x1ec, NAME.url and the folder NAME.mil are touched, no links and nothing else.
+
+Not touched, for they are small: the history of the comparisons with the processor, and the parts of older networks (esp_sub_*.d).
+
+tests/npu/keep.cpp: in a folder full of things that look alike.
+
+--- /dev/null
++++ b/ane_bridge/X1EAneKeep.hpp
+@@ -0,0 +1,130 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
++/* Which translated networks stay on the disk. Nobody deleted any: 24 of 904 MiB after a few days (27.3-1.1.1). One that no program has used for 30 days goes, and above 2 GiB the
++ * one that has been unused for longest. Never one that the service has loaded, and never more than one at a time (once an hour): should the clock or anything in here be wrong, that
++ * costs one translation and not all of them.
++ *
++ * When a network was last used is the date of its file, set anew at a use, once an hour at the most. It is on the disk with the file itself, so nothing is lost when the service or
++ * the machine ends in the middle. A date that cannot be counts as now: one to come, and one from before anybody had told this machine the time (the kernel begins every start at a
++ * fixed date until the clock is set; platform/sam/Sam.h, Calendar::begin). With such a clock nothing is deleted at all.
++ *
++ * A network is NAME.x1ec, NAME.url and perhaps the folder NAME.mil with the copy of a temporary one. NAME has letters, digits, _ and - only, as sanitize_cache_id() makes it. Whatever
++ * else is in the folder, links above all, is not touched. */
++#pragma once
++#include <cstdint>
++#include <cstring>
++#include <dirent.h>
++#include <fcntl.h>
++#include <map>
++#include <string>
++#include <sys/stat.h>
++#include <sys/time.h>
++#include <unistd.h>
++
++namespace x1e_ane {
++namespace keep {
++static constexpr int64_t day = 86400, firstTime = 1796200000 + day, unusedFor = 30 * day, spared = day, between = 3600;
++static constexpr uint64_t mostBytes = 2ull << 30;
++
++struct Network { uint64_t bytes = 0; int64_t used = 0; bool loaded = false, dated = false; };
++using Networks = std::map<std::string, Network>;
++
++inline bool possible(int64_t when, int64_t now) { return when >= firstTime && when <= now; }
++/* The one that has to go now, or none. */
++inline std::string choose(const Networks &all, int64_t now) {
++    if (now < firstTime) return {};
++    uint64_t bytes = 0;
++    const Networks::value_type *oldest = nullptr;
++    for (const auto &n : all) {
++        bytes += n.second.bytes;
++        if (!n.second.loaded && n.second.dated && possible(n.second.used, now) && (!oldest || n.second.used < oldest->second.used)) oldest = &n;
++    }
++    if (!oldest) return {};
++    const int64_t unused = now - oldest->second.used;
++    return unused >= unusedFor || (bytes > mostBytes && unused >= spared) ? oldest->first : std::string();
++}
++
++/* NAME and what it is the name of: 1 .x1ec, 2 .url, 3 .mil; 0: not ours. */
++inline int kindOf(const char *file, std::string &name) {
++    static const char *const ends[] = {".x1ec", ".url", ".mil"};
++    const size_t n = strlen(file);
++    for (int k = 0; k < 3; ++k) {
++        const size_t e = strlen(ends[k]);
++        if (n <= e || strcmp(file + n - e, ends[k])) continue;
++        name.assign(file, n - e);
++        for (const unsigned char c : name) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-')) return 0;
++        return k + 1;
++    }
++    return 0;
++}
++/* Every plain file in the folder that FD is, without going into another one. */
++template<class Each> inline void files(int fd, Each each) {
++    const int mine = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++    DIR *d = mine < 0 ? nullptr : fdopendir(mine);
++    if (!d) { if (mine >= 0) close(mine); return; }
++    while (const dirent *e = readdir(d)) {
++        struct stat st {};
++        if (!fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW)) each(e->d_name, st);
++    }
++    closedir(d);
++}
++inline int folder(int at, const char *path) { return openat(at, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); }
++
++inline void stamp(int fd, const std::string &file) { (void)utimensat(fd, file.c_str(), nullptr, AT_SYMLINK_NOFOLLOW); }
++/* A program uses it. */
++inline void used(const char *path, const std::string &name) {
++    std::string same;
++    if (kindOf((name + ".url").c_str(), same) != 2) return;
++    const int fd = folder(AT_FDCWD, path);
++    if (fd < 0) return;
++    stamp(fd, name + ".x1ec");
++    stamp(fd, name + ".url");
++    close(fd);
++}
++/* Reads the folder and dates what has no possible date. LOADED says whether the service has a network. */
++template<class Loaded> inline Networks read(int fd, int64_t now, Loaded loaded) {
++    Networks all;
++    files(fd, [&](const char *file, const struct stat &st) {
++        std::string name;
++        const int kind = kindOf(file, name);
++        if (!kind || (kind == 3 ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode))) return;
++        auto &n = all[name];
++        n.loaded = loaded(name);
++        int64_t when = st.st_mtimespec.tv_sec;
++        if (kind == 3) {
++            const int in = folder(fd, file);
++            if (in >= 0) { files(in, [&](const char *, const struct stat &s) { if (S_ISREG(s.st_mode)) n.bytes += uint64_t(s.st_blocks) * 512; }); close(in); }
++        } else n.bytes += uint64_t(st.st_blocks) * 512;
++        if (!possible(when, now)) { if (now >= firstTime) stamp(fd, file); when = now; }
++        if (!n.dated || when > n.used) n.used = when;
++        n.dated = true;
++    });
++    return all;
++}
++/* First where it came from, for without the translation that would lead to a copy that is going, too. */
++inline void remove(int fd, const std::string &name) {
++    std::string same;
++    if (kindOf((name + ".url").c_str(), same) != 2) return;
++    (void)unlinkat(fd, (name + ".url").c_str(), 0);
++    (void)unlinkat(fd, (name + ".x1ec").c_str(), 0);
++    const std::string copy = name + ".mil";
++    const int in = folder(fd, copy.c_str());
++    if (in < 0) return;
++    files(in, [&](const char *file, const struct stat &st) {
++        const size_t n = strlen(file);
++        if (S_ISREG(st.st_mode) && n > 4 && (!strcmp(file + n - 4, ".mil") || !strcmp(file + n - 4, ".bin"))) (void)unlinkat(in, file, 0);
++    });
++    close(in);
++    (void)unlinkat(fd, copy.c_str(), AT_REMOVEDIR);     /* only if nothing else is in it */
++}
++/* Once: the name of the network that went, or nothing. */
++template<class Loaded> inline std::string once(const char *path, int64_t now, Loaded loaded) {
++    const int fd = folder(AT_FDCWD, path);
++    if (fd < 0) return {};
++    const std::string name = choose(read(fd, now, loaded), now);
++    if (!name.empty() && !loaded(name)) remove(fd, name);
++    close(fd);
++    return name;
++}
++}  // namespace keep
++}  // namespace x1e_ane
+--- a/ane_system/x1e_aned.mm
++++ b/ane_system/x1e_aned.mm
+@@ -41,6 +41,7 @@
+ 
+ #include "../../stage1-kc/native-cdsp/X1ECdspAbi.h"
+ #include "../ane_bridge/X1EAneCore.hpp"
++#include "../ane_bridge/X1EAneKeep.hpp"
+ #include "../ane_bridge/X1EAneCpuRef.hpp"
+ #include "../ane_bridge/X1EAneEspressoCpu.hpp"
+ #include "../ane_bridge/X1EAneEspressoCompiler.hpp"
+@@ -176,6 +177,7 @@
+     std::string url_str;
+     std::string seg_key;
+     uint64_t last_used_ms = 0u;
++    uint64_t last_noted_ms = 0u;        /* Surface: when that was last written down (X1EAneKeep.hpp) */
+ };
+ 
+ struct CacheRegistry {
+@@ -309,11 +311,17 @@
+     if (cid.empty()) return;
+     const uint64_t now = steady_now_ms();
+     g_lastActivityMs.store(now, std::memory_order_relaxed);
+-    std::lock_guard<std::mutex> lk(g_cache().mu);
+-    auto it = g_cache().byId.find(cid);
+-    if (it != g_cache().byId.end()) {
+-        it->second.last_used_ms = now;
++    bool note = false;
++    {
++        std::lock_guard<std::mutex> lk(g_cache().mu);
++        auto it = g_cache().byId.find(cid);
++        if (it != g_cache().byId.end()) {
++            it->second.last_used_ms = now;
++            note = !it->second.last_noted_ms || now - it->second.last_noted_ms >= 1000u * uint64_t(x1e_ane::keep::between);
++            if (note) it->second.last_noted_ms = now;
++        }
+     }
++    if (note) x1e_ane::keep::used(kCacheDirPath, sanitize_cache_id(cid));
+ }
+ 
+ static std::string lookup_cid_by_url_seg(const std::string &urlPath, const std::string &segKey) {
+@@ -1743,6 +1751,17 @@
+         fclose(fp);
+         rename("/var/run/x1e-aned.memstats.tmp", "/var/run/x1e-aned.memstats");
+     }
++}
++
++/* Surface: an unused network leaves the disk, one at a time. What is loaded stays, whoever has loaded it. */
++static void keep_few_networks() {
++    const auto loaded = [](const std::string &name) {
++        std::lock_guard<std::mutex> lk(g_cache().mu);
++        for (const auto &kv : g_cache().byId) if (sanitize_cache_id(kv.first) == name) return true;
++        return false;
++    };
++    const std::string gone = x1e_ane::keep::once(kCacheDirPath, int64_t(time(nullptr)), loaded);
++    if (!gone.empty()) fprintf(stderr, "[x1e-aned] not used for long, deleted: %s\n", gone.c_str());
+ }
+ 
+ static void memory_reaper_loop() {
+@@ -1753,6 +1772,8 @@
+         struct stat journal{};
+         if (++rounds % 20u == 0u && fstat(STDERR_FILENO, &journal) == 0 && S_ISREG(journal.st_mode) && journal.st_size > (4 << 20)) (void)ftruncate(STDERR_FILENO, 0);
+         if (g_stopTunnel.load(std::memory_order_relaxed)) break;
++        /* Surface: a quarter of an hour after the start, and then every hour. */
++        if (rounds % (uint64_t(x1e_ane::keep::between) / 3u) == 300u) keep_few_networks();
+ 
+         const uint64_t now = steady_now_ms();
+         const uint64_t lastAct = g_lastActivityMs.load(std::memory_order_relaxed);
