@@ -59,6 +59,54 @@ def gpt(sector):
     return disk
 
 
+class PagesInTheEmulator(unittest.TestCase):
+    def test_what_pages_sh_says(self):
+        """tests/system/run_internal.py off WORK pages: a test that is wrong, missing or not finished is noticed, and so are pages of another size."""
+        import run_internal
+        said = "hw.pagesize: 16384\n17179869184\n17131503616\n" + "== 10:00:00 a test\nPASS 5 rounds\nended 0\n" * 4 + "== 10:00:09 end\n"
+        run_internal.pages(said, 16384)
+        for old, new in (("PASS 5", "WRONG 5"), ("PASS 5", "FAIL 5"), ("PASS 5", ""), ("ended 0", "ended 137"), (" end\n", "\n"), ("16384", "4096"), ("17131503616", "13956546560")):
+            with self.subTest(old=old, new=new), self.assertRaises(AssertionError):
+                run_internal.pages(said.replace(old, new, 1), 16384)
+
+    def test_what_fill_says(self):
+        """off WORK compress: it counts only if pages were compressed while the memory was filled, and restored while it was read."""
+        import run_internal
+        said = "hw.pagesize: 16384\nfill 16 GB\ncompressed 300000 restored 20 pages since\nread 16 GB\ncompressed 400000 restored 300000 pages since\nended 0\n"
+        run_internal.compressed(said, 16384)
+        for old, new in (("16384", "4096"), ("ended 0", "ended 137"), ("read 16 GB", "WRONG at 3 GB"), ("compressed 300000", "compressed 0"), ("restored 300000", "restored 20"),
+                         ("compressed 400000 restored 300000 pages since\n", "")):
+            with self.subTest(old=old, new=new), self.assertRaises(AssertionError):
+                run_internal.compressed(said.replace(old, new, 1), 16384)
+
+
+class InputsOfTheCollection(unittest.TestCase):
+    def test_includes_are_followed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, text in {"drivers/a/Main.cpp": '#include <IOKit/IOLib.h>\n#include "Near.h"\n  #  include "../../platform/Far.h"\n#include "made_by_the_build.h"\n// #include "Comment.h"\n',
+                               "drivers/a/Near.h": '#pragma once\n#include "Main.h"\n#include "../../tests/Model.h"\n', "drivers/a/Main.h": '#include "Near.h"\n', "drivers/a/Comment.h": "",
+                               "platform/Far.h": '#include "deep/Deeper.inc"\n#include "../../outside.h"\n', "platform/deep/Deeper.inc": "", "tests/Model.h": '#include "More.h"\n', "tests/More.h": ""}.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            near = ["drivers/a/Main.h", "drivers/a/Near.h", "platform/Far.h", "platform/deep/Deeper.inc"]
+            self.assertEqual(collection.included(["drivers/a/Main.cpp"], root, leave=("tests/",)), near)
+            self.assertEqual(collection.included(["drivers/a/Main.cpp"], root), sorted(near + ["tests/Model.h", "tests/More.h"]))
+            self.assertEqual(collection.included(["drivers/a/Main.cpp", *near[:2], "not/there.cpp"], root, leave=("tests/",)), near[2:])
+
+    def test_every_driver(self):
+        """What a driver of the Surface includes is among the inputs, so that a change in it makes an old collection known as old."""
+        sources = [*collection.TABLET.values(), "drivers/display/SurfaceDisplay.cpp", "drivers/usb/SurfaceHost.cpp", "drivers/gpu/SurfaceGPU.cpp"]
+        headers = collection.included(sources, leave=("tests/",))
+        for name in ("platform/handoff/ExactWindow.h", "platform/TableNeighbours.h", "drivers/gpu/FarMemory.h", "drivers/cpu/HeatNote.h"):
+            self.assertIn(name, headers)
+        with patch.object(collection, "gpu_firmware", return_value={}), patch.object(collection, "NET_PIN", "pin", create=True), patch.object(collection, "ATH_PIN", "pin", create=True), \
+                patch.object(collection.kc, "digest", side_effect=lambda path: str(path)):
+            listed = collection.inputs(3, display=True, desktop=True, sam=True)
+        missing = [name for name in collection.included([n for n in listed if (collection.ROOT / n).is_file()], leave=("tests/",)) if name not in listed]
+        self.assertEqual(missing, [])
+
+
 class SystemImage(unittest.TestCase):
     def test_urs1_uses_device_factory_without_controller_register_override(self):
         header = "virtual void opaque299_340410();\nvirtual void opaque420_269576();"
@@ -134,9 +182,10 @@ class SystemImage(unittest.TestCase):
         layout = {role: {"partition": str(uuid4())} for role in ("isc", "system")}
         virt = boot_args(layout, 2).split()
         surface = boot_args(layout, 3).split()
-        for arg in ("ml-timeout-lock-scale=40", "ml-timeout-debug-ack-scale=100"):
+        for arg in ("ml-timeout-lock-scale=40", "ml-timeout-lock-panic-scale=40", "ml-timeout-ticket-lock-scale=40", "ml-timeout-debug-ack-scale=100"):
             self.assertIn(arg, virt)
-            self.assertNotIn(arg, surface)
+        self.assertFalse([arg for arg in surface if "timeout" in arg])
+        self.assertLess(len(boot_args(layout, 2)) + 352, 1024)
         self.assertIn("surface-m5-root-media=" + layout["system"]["partition"], virt)
         self.assertIn("surface-m5-isc-media=" + layout["isc"]["partition"], virt)
         self.assertNotIn("rd=md0", virt)
@@ -145,6 +194,26 @@ class SystemImage(unittest.TestCase):
         self.assertNotIn("x1e-panic-wait=10", virt)
         # The loader adds what it has found out (boot/patches/surface-sam/0001), and nothing at all where 352 bytes no longer fit.
         self.assertLess(len(boot_args(layout, 3, sam=True)) + 352, 1024)
+
+    def test_pages_of_16_KB_unless_4_are_asked_for(self):
+        """16 KB is what a start has since 27.3-1.0.17, in the emulator as on the Surface; 4 KB takes a word, and there is no third size."""
+        layout = {role: {"partition": str(uuid4())} for role in ("isc", "system")}
+        with patch.dict(os.environ):
+            os.environ.pop("SURFACE_PAGES", None)
+            usual = boot_args(layout, 2), boot_args(layout, 3, sam=True)
+            for line in usual:
+                self.assertEqual(line.split().count("surface-pages=16"), 1)
+            self.assertLess(len(usual[1]) + 352, 1024)
+            for wish in ("", "16"):
+                os.environ["SURFACE_PAGES"] = wish
+                self.assertEqual(usual, (boot_args(layout, 2), boot_args(layout, 3, sam=True)))
+            os.environ["SURFACE_PAGES"] = "4"
+            for line, small in zip(usual, (boot_args(layout, 2), boot_args(layout, 3, sam=True))):
+                self.assertNotIn("surface-pages", small)
+                self.assertEqual(sorted(line.split()), sorted(small.split() + ["surface-pages=16"]))
+            os.environ["SURFACE_PAGES"] = "64"
+            with self.assertRaises(ValueError):
+                boot_args(layout, 2)
 
     def test_internal_disk_arguments_and_menu(self):
         """27.3-0.1.6: the same arguments with the containers of the other disk, and the word that the system comes from there."""

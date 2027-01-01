@@ -23,6 +23,8 @@
 #include "TableNeighbours.h"
 
 namespace surface6 {
+// A page here is one of the processor's, 4 KB, as in the firmware's map. The kernel's may be UNIT of them (surface-pages=16): it gets only whole ones of its
+// own, of which every part may be taken.
 // IO: view(at, bytes, slot) memory of the firmware to be read, null where it may not be; plain(at): the firmware itself could read and write there; apps(at) and pcie(at), pcie64(at) registers of the SMMUs;
 // letGo() no memory of the firmware has a place any more; adopt(page, count) how many became macOS's; sum(at) of a page's contents; rest(milliseconds).
 template<class IO> struct MoreMemory {
@@ -42,6 +44,8 @@ template<class IO> struct MoreMemory {
     uint64_t *held = nullptr, *seen = nullptr;              // a bit for each page of both pieces: it stays; it is a table that has been looked at
     TableNeighbours *beside = nullptr;                      // only counts; may be missing
     uint32_t *sums = nullptr;
+    unsigned unit = 1;                                      // pages to one of the kernel's, 1 or 4. With more than 1:
+    uint64_t *ready = nullptr;                              // a bit for each page that may be taken and has not been
     uint32_t room = 0;                                      // of SUMS
     Count of[Steps];
     uint32_t odd = 0;                                       // pages that would be one of these, but for their attributes
@@ -50,6 +54,7 @@ template<class IO> struct MoreMemory {
     struct Root { uint64_t at; unsigned bits, shift, first; } roots[mostRoots]{};
     unsigned known = 0;                                     // of them, in this look
     TableNeighbours::Place place = TableNeighbours::Apps;   // whose tables are looked at now
+    uint64_t picture = 0, pictureBytes = 0;                 // of the start, for BESIDE
     uint64_t window = 0, windowEnd = 0;                     // macOS's own; a table there is one of our drivers'
 
     MoreMemory(IO &board, const M6Ram *map) : io(board), ram(map) {}
@@ -259,6 +264,7 @@ template<class IO> struct MoreMemory {
         hold(ram->displayBase, ram->displayBytes);
         hold(ram->screenBase, ram->screenBytes);
         if (beside) beside->begin();
+        if (beside && (picture < window || picture >= windowEnd)) beside->ends(TableNeighbours::Picture, picture, pictureBytes);
         place = TableNeighbours::Apps;
         const bool first = appsTables();
         place = TableNeighbours::Ports;
@@ -302,26 +308,44 @@ template<class IO> struct MoreMemory {
         // A page that somebody has a place for when it becomes macOS's ends the system when that place is taken away: the kernel finds no note of it. In
         // 27.3-1.0.3 that was the piece that had been looked at last.
         io.letGo();
+        // WHOLE: what is given at once at the least. FROM and BARRED are addresses, COUNT is in the kernel's pages.
+        const uint64_t whole = uint64_t(unit) * page;
         uint64_t from = 0, barred = 0;
         uint32_t count = 0, gives = 0;
         const auto give = [&] {
             if (!count) return;
-            const uint32_t got = io.adopt(uint32_t(from / page), count);
-            of[step].taken += got;
-            of[step].refused += count - got;
-            if (got < count) barred = from + uint64_t(count) * page;    // another owner's: the rest of this part is not asked for
+            const uint32_t got = io.adopt(uint32_t(from / whole), count);
+            of[step].taken += got * unit;
+            of[step].refused += (count - got) * unit;
+            if (got < count) barred = from + count * whole;             // another owner's: the rest of this part is not asked for
             count = 0;
             if (!(++gives % breath)) io.rest(1);
         };
+        // One of the kernel's pages may have parts that come in different steps. It is given with the last of them, and counted there.
+        if (unit > 1) {
+            if (!ready) return;
+            pagesIn([&](uint64_t at, Step s) { if (s == step && !isHeld(at)) (void)mark(ready, at); });
+        }
         pagesIn([&](uint64_t at, Step s) {
             if (s != step || isHeld(at)) return;
-            if (count && (at != from + uint64_t(count) * page || count == chunk)) give();
-            if (barred && at == barred) { ++of[step].refused; barred += page; return; }
+            if (unit > 1 && !gather(at &= ~(whole - 1))) return;
+            if (count && (at != from + count * whole || count == chunk / unit)) give();
+            if (barred && at == barred) { of[step].refused += unit; barred += whole; return; }
             barred = 0;
             if (!count) from = at;
             ++count;
         });
         give();
+    }
+    // Whether all of the kernel's page at AT may be taken. Once: it is not ready any more afterwards.
+    bool gather(uint64_t at)
+    {
+        for (unsigned i = 0; i < unit; ++i) {
+            const uint32_t n = number(at + i * page);
+            if (n == ~0u || !(ready[n / 64] >> n % 64 & 1) || (held[n / 64] >> n % 64 & 1)) return false;
+        }
+        for (unsigned i = 0; i < unit; ++i) { const uint32_t n = number(at + i * page); ready[n / 64] &= ~(1ull << n % 64); }
+        return true;
     }
 };
 } // namespace surface6

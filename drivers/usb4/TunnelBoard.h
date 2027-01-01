@@ -89,7 +89,7 @@ struct TunnelBoard : DiskBoard {
         // The memory of a table that did not come to be is not used again: nobody knows whether the SMMU has seen it.
         fence[fences++].made = made;
         turns->give(surface6::SmmuTurn::Tunnel, made ? tablesAt : 0, get(A::Smmu, 0x98) & (size - 1));
-        for (auto &m : writable) OSSafeReleaseNULL(m);
+        for (auto &w : writable) w.close();
     }
     void leave() { registers.close(); smmuPage.close(); eventPage.close(); loader.releaseMaps(); }
 };

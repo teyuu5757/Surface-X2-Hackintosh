@@ -107,6 +107,12 @@ uint32_t start(const Setup &,Report &);
 // From the service thread, about every millisecond while there is work and more rarely without, or if the interrupt is relied on. Stands in for
 // it: jobs that ended, a switch of rings that is done. false: the GPU does not go on (hang), and either halt() and revive() follow, or stop().
 bool round();
+// 27.3-1.0.12. The service thread's rest between two calls of round(), MS at most. A program's job that comes after RestNs without one ends it, and
+// lifted() is true once then: its work would find the GPU's clock at the lowest step (GpuScale.h, lifts). The desktop's own jobs do neither.
+constexpr uint64_t RestNs=150000000;
+void rest(uint32_t ms);
+bool lifted();
+uint32_t lifts();                   // how often, since the start
 // 27.3-0.8.2. Why round() was false: a register did not take a write of the driver's; a switch of rings has taken five seconds, for a program's work
 // does not make room; the command processor stood still for as long with nothing busy behind it.
 enum Hang : uint32_t {NoHang,RingFailed,Overdue,StoodStill};
@@ -147,6 +153,9 @@ Heard heard();
 void faulted(uint64_t address);
 // Jobs on the rings that have not ended.
 uint32_t pending();
+// What a submission costs the processor, by place (patches/0025, GpuPrice.h). Switched on it begins anew; any thread. price(text,room) returns the bytes.
+void price(bool on);
+size_t price(char *text,size_t room);
 // What the core says of itself, for the journal: the length written.
 size_t describe(char *out,size_t size);
 // Every program is refused, and when this returns no register is touched any more and nothing of Bus is called: the caller may

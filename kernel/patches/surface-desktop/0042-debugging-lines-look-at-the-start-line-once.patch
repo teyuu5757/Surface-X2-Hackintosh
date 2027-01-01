@@ -1,0 +1,115 @@
+SPDX-License-Identifier: APSL-2.0
+
+Debugging lines of the port look at the start line once
+
+Some lines from the time when the port was brought up say more when a word is among the boot arguments. Four of them searched the whole start line, a kilobyte long, each time:
+when a program starts, when it ends, when it asks for a file system, and when it maps memory in vain, which dyld and malloc do on purpose. Sampled on the Surface with
+27.3-1.0.18: 1.3 percent of the samples while small programs are started, 10 to 14 us of each start. Now XNU reads these words when it starts, with its own TUNABLE(), and each
+place looks at a number. The words do what they did: exec-log=1 and =2, mount-log=1, vm-err-log=1. Two places that only run when a volume is mounted or a symbolic link
+fails are as before.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -200,6 +200,9 @@
+ 
+ /* enable crash reports on various exec failures */
+ static TUNABLE(bool, bootarg_execfailurereports, "execfailurecrashes", false);
++/* Surface: looked at once, when the kernel starts. Each start and each end of a program used to search the boot arguments for it. kern_exit.c has it, too. */
++extern int x1e_exec_log;
++TUNABLE(int, x1e_exec_log, "exec-log", 0);
+ 
+ #if XNU_TARGET_OS_OSX
+ #if DEBUG || DEVELOPMENT
+@@ -2783,16 +2786,8 @@
+ 	proc_setexecutableuuid(p, &load_result.uuid[0]);
+ 
+ 	/* UniXNU virt boards: exec-log=1 reports every image activation on the console. */
+-	{
+-		static int exec_log = -1;
+-		if (exec_log < 0) {
+-			int value = 0;
+-			PE_parse_boot_argn("exec-log", &value, sizeof(value));
+-			exec_log = value;
+-		}
+-		if (exec_log) {
+-			printf("exec: pid %d %s\n", proc_getpid(p), p->p_comm);
+-		}
++	if (x1e_exec_log) {
++		printf("exec: pid %d %s\n", proc_getpid(p), p->p_comm);
+ 	}
+ 
+ #if CONFIG_DTRACE
+@@ -3047,11 +3042,8 @@
+ 	DTRACE_PROC1(exec, uintptr_t, excpath);
+ 
+ 	/* UniXNU virt boards: exec-log=2 also reports the start of every activation (an exec that never returns) */
+-	{
+-		int value = 0;
+-		if (PE_parse_boot_argn("exec-log", &value, sizeof(value)) && value >= 2) {
+-			printf("exec-begin: pid %d %s path %s\n", proc_getpid(current_proc()), current_proc()->p_comm, excpath);
+-		}
++	if (x1e_exec_log >= 2) {
++		printf("exec-begin: pid %d %s path %s\n", proc_getpid(current_proc()), current_proc()->p_comm, excpath);
+ 	}
+ 
+ 	ndp = kalloc_type(struct nameidata, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2379,8 +2379,8 @@
+ 	exitval = p->p_xstat;
+ 	/* UniXNU virt boards: exec-log=1 also reports every exit with its wait status. */
+ 	{
+-		int exec_log = 0;
+-		if (PE_parse_boot_argn("exec-log", &exec_log, sizeof(exec_log)) && exec_log) {
++		extern int x1e_exec_log;        /* kern_exec.c */
++		if (x1e_exec_log) {
+ 			os_reason_t reason = p->p_exit_reason;
+ 			if (reason != OS_REASON_NULL) {
+ 				char *desc = exit_reason_get_string_desc(reason);
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -3825,6 +3825,9 @@
+ 
+ 	return error;
+ }
++
++/* Surface: looked at once, when the kernel starts, and not at each fstatfs(). vfs_subr.c still looks by itself, when a volume is mounted. */
++static TUNABLE(uint32_t, virt_mount_log, "mount-log", 0);
+ 
+ void
+ vfs_get_statfs64(struct mount *mp, struct statfs64 *sfs)
+@@ -3851,8 +3854,7 @@
+ 	strlcpy(&sfs->f_mntfromname[0], &vsfs->f_mntfromname[0], MAXPATHLEN);
+ 
+ 	/* Bring-up diagnostic (boot-arg mount-log=1): the fsid a process sees; see virt-mount-log.patch. */
+-	uint32_t virt_mount_log = 0;
+-	if (PE_parse_boot_argn("mount-log", &virt_mount_log, sizeof(virt_mount_log)) && virt_mount_log) {
++	if (virt_mount_log) {
+ 		printf("mount-log: statfs64 pid %d %s: %s fsid %#x %#x flags %#x ext %#x subtype %u\n", proc_selfpid(), proc_best_name(current_proc()),
+ 		    vsfs->f_mntonname, vsfs->f_fsid.val[0], vsfs->f_fsid.val[1], sfs->f_flags, sfs->f_flags_ext, sfs->f_fssubtype);
+ 	}
+--- a/osfmk/vm/vm_user.c
++++ b/osfmk/vm/vm_user.c
+@@ -814,6 +814,9 @@
+ 	return kr;
+ }
+ 
++/* Surface: looked at once, when the kernel starts, and not at each mapping that fails. */
++static TUNABLE(uint32_t, virt_vm_err_log, "vm-err-log", 0);
++
+ /*
+  * mach_vm_map -
+  * Map some range of an object into an address space.
+@@ -854,11 +857,9 @@
+ 	    cur_protection, max_protection,
+ 	    inheritance);
+ 	/* Bring-up diagnostic (boot-arg vm-err-log=1): a failed mach_vm_map, e.g. libmalloc's xzone range reservation. */
+-	uint32_t virt_vm_err_log = 0;
+-	extern boolean_t PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_len);
+ 	extern int proc_selfpid(void);
+ 	extern char *proc_name_address(void *p);
+-	if (virt_kr != KERN_SUCCESS && PE_parse_boot_argn("vm-err-log", &virt_vm_err_log, sizeof(virt_vm_err_log)) && virt_vm_err_log) {
++	if (virt_kr != KERN_SUCCESS && virt_vm_err_log) {
+ 		printf("vm-err: pid %d %s mach_vm_map addr 0x%llx size 0x%llx mask 0x%llx flags 0x%x prot %d/%d port %d map 0x%llx-0x%llx kr %d\n",
+ 		    proc_selfpid(), get_bsdtask_info(current_task()) ? proc_name_address(get_bsdtask_info(current_task())) : "?", (unsigned long long)virt_requested, (unsigned long long)VM_SANITIZE_UNSAFE_UNWRAP(initial_size),
+ 		    (unsigned long long)VM_SANITIZE_UNSAFE_UNWRAP(mask), flags, cur_protection, max_protection, port != IPC_PORT_NULL,

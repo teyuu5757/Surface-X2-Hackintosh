@@ -46,6 +46,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
     - `patches/0014` 把编译器的标识放进每个着色器的键里。Metal 存在硬盘上的缓存自己分不清两个编译器，换了编译器后会拿到旧编译器的代码，反过来也一样。`diagnostics/gpucache/` 用两个驱动互相检查，也检查二进制归档。编译器有改动的驱动，安装前要先运行它。
     - `patches/0020` 让上游的测试程序可以使用系统还没有启用的驱动：`TURNIPMETAL_DRIVER=/Library/GPUBundles/NAME.bundle`，同时在 `/System/Library/Caches` 放一份同名的。
     - `patches/0021` 在存下来的着色器代码不能用时写明原因。以前这类失败一律报成“内存不足”。
+    - `patches/0022` 把程序交来的每个任务告诉 Surface 的驱动。隔了 150 ms 以上才来的第一个任务会立刻把 GPU 时钟升到最高，50 ms 后再由负载决定（`GpuScale.h` 的 `lifts`）。桌面自己的任务不会。
     - `diagnostics/gpusurfaces.mm` 检查表面的内容是否完好：内核会在停顿之后、内存紧张时、主人放手时收回表面的内存页，再交还给 GPU。
   - `SurfaceTurnip.cpp`（以及 `SurfaceTurnip.h`、`X285Lists.h`、启动自测 `RingChecks.h`）在 GPU 上电之后接手：换到核心的页表、装微码、启动命令环和核心。GPU 卡死时由 `halt` 和 `revive` 让核心停下、再接着跑。
   - `build.py` 在 Mac 上编译驱动包、上游的测试程序和 `SurfaceTurnip.app`（`tool.m`），`build.py rings` 运行命令环的测试。`kernel_objects.py` 把内核部分编成目标文件，由 `kernel/collection.py` 链接进显示扩展。
@@ -58,8 +59,10 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
   - `drivers/gpu/GpuNote.h` 是 `sysctl debug.surface_gpu_now`：驱动设定的频率、最高允许的频率、GPU 累计工作的微秒数和温度，任何程序都可以读，读它不碰硬件。
     - 处理中断的代码在 `SurfaceTurnip.cpp`，步骤参照上游的 `A830Irq.cpp`。
   - `drivers/gpu/FarMemory.h` 给 GPU 分一份系统缓存，并让它的 SMMU 提前读页表，做法与 Linux 对这颗芯片的设置相同。两项每次开机都是关的，管理员不开就完全不碰相关寄存器。在 27.3-1.0.8 上头两次尝试都让 Surface 重启，所以现在一次只碰一个寄存器：
-    - 向 `debug.surface_gpu_far` 写 1 到 13 的数字，只读取对应的那一个寄存器；读取它可以看到上一次的结果。碰寄存器之前，这一步已经写进日志并落盘，所以重启之后，日志里最后一行 `M7 far next` 就是出问题的那一个。这一行没能落盘时，这一步就不做。
-    - `sysctl debug.surface_gpu_prefetch=1` 打开提前读页表，要先做第 1 步。`debug.surface_gpu_cache=1` 打开 GPU 的份额，`=2` 连页表读取的份额也打开，要先做第 2 到 10 步。写 0 关闭。读取可以看现状；-1 表示被拒绝，原因以数字写在 `surface_gpu_far` 那一行里（含义见文件里的 `Why`）。
+    - 向 `debug.surface_gpu_far` 写 1 到 8 的数字，只读取对应的那一个寄存器或系统缓存的那一个份额（从 27.3-1.0.15 起，一个份额只占一个数字，结果里有大小和状态）；读取它可以看到上一次的结果。碰寄存器之前，这一步已经写进日志并落盘，所以重启之后，日志里最后一行 `M7 far next` 就是出问题的那一个。这一行没能落盘时，这一步就不做。
+    - `sysctl debug.surface_gpu_prefetch=1` 打开提前读页表，要先做第 1 步。`debug.surface_gpu_cache=1` 打开 GPU 的份额，`=2` 连页表读取的份额也打开；还没有看过这两个份额时，它会先自己看一遍（第 2、3 步）。从 27.3-1.0.15 起，日志落盘之后它会自己变成 2，启动参数 `surface_gpu_cache=0` 可以让它保持关闭。份额的表由平台驱动写（`platform/SystemCache.h`），它在写每个寄存器之前都会先问一声。写 0 关闭。读取可以看现状；-1 表示被拒绝，原因以数字写在 `surface_gpu_far` 那一行里（含义见文件里的 `Why`）。
+    - `sysctl debug.surface_gpu_price=1` 开始统计把一个任务交给 GPU 要花处理器多少时间，`=0` 停止，读取可以看到结果：途中每把锁等了多久、拿了多久，每个寄存器花了多久，提交和中断各在哪个核上（`turnip/patches/0025`）。启动时是关的。
+    - `sysctl debug.surface_gpu_most=N` 把 GPU 的时钟限制在九档中的某一档以内（1 是 310 MHz，4 是 760，9 是 1350，即不限制），用来量每一档的代价。启动时是 9。
   - `driver.sums` 是驱动包各文件的校验值。驱动有自己的编号（`platform/Version.h` 的 `SURFACE_DRIVER_ID`），只有文件变了才换编号，并同时更新这份校验值。
 - `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/smallwork.c` 和 `smallwork_best.c` 测系统调用、新建线程这类小操作，`diagnostics/forget.c` 检查各核心有没有真的忘掉作废的地址，`diagnostics/gpuhang.m` 故意把 GPU 卡死，`diagnostics/deepfilm.m` 编码一段 10 位 HDR 视频并检查结果。
 - `diagnostics/pages.c` 用很多线程核对内存的内容和写保护，改过内核的缺页或页表代码后要跑。
@@ -99,7 +102,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `drivers/video/` 是视频单元（27.3-0.3.1）：`VideoPower.h` 是供电和时钟，`VideoStart.h` 是它能访问的内存和固件的启动，`VideoRoom.h` 给同时解码的每段视频分配地址，`PictureCopy.h` 让几个线程一起复制大画面，`HeldSurfaces.h` 在播放期间留住目标画面，`VideoEngine.h` 是编解码会话（来自上游，换掉了和芯片有关的部分），`DeepEncoder.h` 是 10 位画面的排列和颜色（27.3-0.10.25），`SurfaceVideo.cpp` 是驱动。`helper/` 编译上游的用户态服务。固件由 `installer/video.py` 打包，`installer/internal/video.sh` 安装或撤掉。`tests/video/Machine.h` 是芯片模型，碰到没有供电或时钟的寄存器就判失败。打开和关闭动画时，内存在锁外面由几个线程准备和归还（`VideoEngine.h` 的 `DmaMemory`，补丁 0004），正在播放的不受影响；用户态服务里每段动画由自己的线程打开。
 - `drivers/npu/` 是 NPU。内核部分：`NpuStart.h` 是编号和供电（启动流程与音频处理器共用 `drivers/audio/AdspStart.h`），`NpuLink.h` 是通信，`NpuCalls.h` 让多个调用同时进行，`NpuSession.h` 是一个程序的地址空间、借出的内存和调用，`NpuListener.h` 给 NPU 自己提供文件，`Wishes.c` 是上游对这些请求的回答，改正了一个数，`NpuDoor.h` 是程序的入口（沿用上游的接口，只允许 root），`AneDoor.h` 是系统看到的神经引擎和替它回答的服务的入口（27.3-0.5.0），`AneQueue.h` 在两者之间传递请求，`AneBoard.h` 是共享图片和事件，`SurfaceNpu.cpp` 是驱动，数据卷就绪后马上开始，`surface-npu=0` 关闭。`user/build.sh` 编译上游的库、NPU 上的运算模块和测试程序，以及我们自己逐步检查用的 `npu-check`。运算模块为 X2 改了两处：`user/floats.h` 不让向量单元的内部格式进内存（`floats.py` 检查编译结果），`user/patches/0001` 换了占用矩阵单元的方式。它还编译上游的两个服务：`x1e-npud` 占用 NPU，`x1e-aned` 代替 Apple 的神经引擎服务，改动在 `user/patches/0002`，启动项在 `user/services/`。`installer/ane.py` 打包这两个服务，`installer/internal/ane.sh` 安装或撤掉。`installer/npu.py` 打包，`installer/internal/npu.sh` 安装或撤掉。`tests/npu/` 有硬件模型 `Machine.h` 和模型里的 NPU `Programs.h`，`Kernel.h` 代替内核的接口。
 - `drivers/usb4/` 是 USB4 和雷电硬盘，以及 USB 3 跟随插头方向：`Usb4Ports.h` 是两个 C 口的硬件表，`Usb4Phy.h` 是 PHY 的参数和顺序，`Usb4Router.h` 启动和停止路由器，`Usb4Trial.h` 是查看和试跑，`Usb4Link.h` 接通线路并读出对端设备，`Usb4Pcie.h` 启动隧道的 PCIe 端口并找出硬盘，`Usb4Disk.h` 和 `TunnelBoard.h` 把它接到 NVMe 驱动上，`Cable.h` 决定插上后自动做什么，`CableDisk.h` 是系统里看到的硬盘，`PlugLink.h` 向 SOCCP 处理器询问插着什么，`SurfaceUSB4.cpp` 是内核驱动，从内置硬盘启动时自动工作，查看和试跑只给 root 用。`firmware.py` 从 Surface 自己的 Windows 驱动里取出两个固件。可行性和后面的步骤见 [usb4.md](usb4.md)。
-- `drivers/cpu/` 是 CPU 调频：驱动和自检（`SurfaceCPU.cpp`）、按负载选档位（`CpuScale.h`）、与电源处理器通信的协议（`Scmi.h`）。`CorePick.h` 让系统先用快的那组核心，`MemoryVote.h` 和 `MemoryClock.h` 在处理器忙时申请更高的内存频率。`HeatNote.h` 是 `sysctl debug.surface_heat`：处理器里最热的传感器，单位 0.1 度，任何程序都可以读，还不知道时为 −1。`ClockNote.h` 是 `sysctl debug.surface_cpu_clocks`：驱动给每组六个核心设定的频率，和温度、供电此刻允许的最高频率。`UnusedParts.h` 在开机时关掉固件留着、平板却用不到的部件。
+- `drivers/cpu/` 是 CPU 调频：驱动和自检（`SurfaceCPU.cpp`）、按负载选档位（`CpuScale.h`）、与电源处理器通信的协议（`Scmi.h`）。`CorePick.h` 让系统先用快的那组核心，`MemoryVote.h` 和 `MemoryClock.h` 在处理器忙时申请更高的内存频率。`ProcessorCache.h` 在开机时打开处理器的那份系统缓存。`HeatNote.h` 是 `sysctl debug.surface_heat`：处理器里最热的传感器，单位 0.1 度，任何程序都可以读，还不知道时为 −1。`ClockNote.h` 是 `sysctl debug.surface_cpu_clocks`：驱动给每组六个核心设定的频率，和温度、供电此刻允许的最高频率。`UnusedParts.h` 在开机时关掉固件留着、平板却用不到的部件。
 - `platform/SecureCall.h` 是请求安全世界的唯一方式，一次一个驱动（27.3-0.3.2）。
 - `platform/Shared.h` 存放供调频使用的画面计数、磁盘请求计数和供电状态，`platform/Tsens.h` 读取芯片的温度探头。
 - 蓝牙串口：`drivers/bluetooth/BluetoothSpeed.h` 把速度从 115200 提到 320 万波特，不行就退回，关机前调回原速；`BluetoothLine.h` 让发送和接收同时进行，并在芯片休眠时先唤醒再发。谁在用 2.4 GHz 由 `platform/Shared.h` 的 `air` 告诉蓝牙。

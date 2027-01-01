@@ -11,13 +11,14 @@
 #include "ClockVotes.h"
 #include "LogStore.h"
 #include "Shared.h"
+#include "SystemCache.h"
 #include "handoff/WifiRam.h"
 
 namespace surface6 {
 struct PlatformClient {
     static constexpr const char *mapCall = "SurfacePlatformMap", *clockCall = "SurfacePlatformClocks",
                           *logCall = "SurfacePlatformLog", *drainCall = "SurfacePlatformLines",
-                          *shareCall = "SurfacePlatformShared";
+                          *shareCall = "SurfacePlatformShared", *cacheCall = "SurfacePlatformCache";
     IOService *service = nullptr;
 
     // Never from start(): it may wait.
@@ -65,8 +66,13 @@ struct PlatformClient {
         return service && service->callPlatformFunction(shareCall, false, &at, nullptr, nullptr, nullptr) ==
                kIOReturnSuccess ? at : nullptr;
     }
+    // The shares of the system cache (SystemCache.h), which the platform's driver alone writes to. False: it is not there, and nothing was done. To look changes nothing; WHAT: set
+    // up, on or off.
+    bool lookCache(unsigned number, CacheAsk &a) const { a.what = CacheAsk::Look; a.number = number; return askCache(a); }
+    bool changeCache(CacheAsk::What what, unsigned number, CacheAsk &a) const { a.what = what; a.number = number; return what != CacheAsk::Look && askCache(a); }
     void close() { OSSafeReleaseNULL(service); }
 private:
+    bool askCache(CacheAsk &a) const { return service && service->callPlatformFunction(cacheCall, false, &a, nullptr, nullptr, nullptr) == kIOReturnSuccess; }
     bool clocks(unsigned owner, bool on) const
     {
         return service && service->callPlatformFunction(clockCall, false, reinterpret_cast<void *>(uintptr_t(owner)),

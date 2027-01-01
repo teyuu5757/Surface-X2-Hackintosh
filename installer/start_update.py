@@ -34,6 +34,11 @@ def driver_of(kernel):
     return VERSION["TURNIP"]
 
 
+def pages(esp):
+    """How large the pages of memory are that these start files ask for, in KB."""
+    return 16 if "surface-pages=16" in (esp / "EFI/UniXNU/unixnu.toml").read_text() else 4
+
+
 def trial_image(own, before, image):
     """The start partition with two versions. The menu's program is the one that is there already, if it knows trials: it is nowhere on trial itself."""
     menu = before / "EFI/BOOT/BOOTAA64.EFI"
@@ -77,4 +82,7 @@ if __name__ == "__main__":
         out.mkdir()                     # each trial has a folder of its own, with letters that no other one had
         image = out / "boot.img"
         trial_image(own / "esp", Path(sys.argv[3]) / "own/esp", image)
+        print(f"on trial: pages of {pages(own / 'esp')} KB; the version to fall back to: {pages(Path(sys.argv[3]) / 'own/esp')} KB")
+    else:
+        print(f"pages of {pages(own / 'esp')} KB")
     print(prepare(image, own / "esp/EFI/UniXNU/m5.kc", out))

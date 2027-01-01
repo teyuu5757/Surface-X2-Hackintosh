@@ -3,6 +3,7 @@
 """Offline regression tests. No VM binaries, Mac installation or keys required."""
 import hashlib
 from pathlib import Path
+import re
 import struct
 import sys
 import unittest
@@ -13,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "kernel"))
 import kc
 import checkpoint
 from k27_full import virt_adt
-from kc_guest import check_state, dyld_entry, round_trips
+from kc_guest import check_state, dyld_entry, last_text, round_trips
 from pid1 import bundle, disk
 from surface_adt import build_surface_adt
 from verify_stage1 import parse_adt
@@ -175,6 +176,26 @@ class TraceTests(unittest.TestCase):
                 dyld_entry(invalid)
         with self.assertRaises(ValueError):
             dyld_entry(self.image[:20])
+
+
+
+class ScreenText(unittest.TestCase):
+    def test_the_end_of_the_ring(self):
+        """What the kernel wrote last, from a ring that is not full, just full, and written over."""
+        base, room = 0xfffffff00a000000, 64
+        for text in (b"", b"short", b"x" * 64, bytes(range(65, 91)) * 4):
+            ring = bytearray(room)
+            for i, c in enumerate(text):
+                ring[i % room] = c
+            state = {"_x1e_klog_buf": base, "_x1e_klog_cap": room, "_x1e_klog_pos": len(text)}
+
+            def monitor(command):
+                count, at = re.fullmatch(r"x /(\d+)bx (0x[0-9a-f]+)", command).groups()
+                at = int(at, 16) - base
+                return " ".join(f"{v:#04x}" for v in ring[at:at + int(count)])
+            for most in (8192, 50, 64):
+                with self.subTest(text=text, most=most):
+                    self.assertEqual(last_text(lambda name, size=4: state[name], monitor, most), text[-min(most, room):])
 
 
 if __name__ == "__main__":

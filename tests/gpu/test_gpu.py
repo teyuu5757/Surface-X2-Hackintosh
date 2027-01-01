@@ -3,6 +3,7 @@
 """The GPU's driver and the display's frames on this Mac, on models of the hardware."""
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import tempfile
@@ -104,6 +105,55 @@ class AdrenoTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "far_driver.cpp"
             source.write_text((HERE / "far_driver.inc").read_text().replace("    // turnipFar", text[text.index(begin):text.index(end)]))
+            self.run_host(source, flags=["-I", str(ROOT / "drivers/gpu")])
+
+    def test_switches(self):
+        """Each switch of SurfaceGPU.cpp, asked as sysctl(8) asks."""
+        text = (ROOT / "drivers/gpu/SurfaceGPU.cpp").read_text()
+        begin = text.index("// debug.surface_gpu_interrupt. Reading:")
+        middle, other = text.index("SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_far"), text.index("// debug.surface_gpu_most (GpuDriver.h)")
+        parts = text[begin:text.index("\n", middle) + 1] + text[other:text.index("bool SurfaceGPU::start(")]
+        self.assertEqual(parts.count("SYSCTL_OID_MANUAL("), text.count("SYSCTL_OID_MANUAL("))
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "switches.cpp"
+            source.write_text((HERE / "switches.inc").read_text().replace("// switches\n", parts))
+            self.run_host(source, flags=["-I", str(ROOT / "drivers/gpu")])
+
+    def test_sysmem_trial(self):
+        """Mesa's class as the patch brings it: a patch for Mesa inside one for TurnipMetal."""
+        text = next((ROOT / "drivers/gpu/turnip/patches").glob("0024-*.patch")).read_text()
+        lines = text[text.index("++++ b/src/freedreno/vulkan/tu_sysmem_trial.h\n"):].split("\n")[2:]
+        header = []
+        for line in lines:
+            if not line.startswith("++"):
+                break
+            header.append(line[2:])
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "tu_sysmem_trial.h").write_text("\n".join(header) + "\n")
+            self.run_host(HERE / "sysmem_trial.cpp", flags=["-I", directory])
+
+    def test_zeroed(self):
+        """No constructor runs for the driver's Device: nothing in it may count on one."""
+        text = (ROOT / "drivers/gpu/GpuDriver.h").read_text()
+        device = text[text.index("\nstruct Device {"):]
+        device = device[:device.index("\n};")]
+        found = set(re.findall(r"^    (?:\w+::)?([A-Z]\w+)(?:<\w+>)? \w+(?:\[[^\]]*\])?(?:, *\w+)*(?:\{[^;()]*\}|=[^;()]*)?;", device, re.M))
+        # Seen by reading, for they need the kernel's own headers: all zero.
+        read = {"Window", "Journal", "StackGauge", "PlatformClient"}
+        # These do not begin with zeros, and are set as a whole before they are used: by begin(), or at the first call of turnipTune().
+        assigned = {"Governor": "if (!tuned) {\n            governor={};", "Ladder": "ladder.begin(", "RingTrial": "rings.begin(", "LineTrial": "line.begin("}
+        here = {"FarMemory": "FarMemory.h", "FirstLight": "Broker.h", "PowerLimit": "../../platform/Shared.h"}
+        self.assertEqual(found, read | set(assigned) | set(here))
+        for name, words in assigned.items():
+            self.assertIn(words, text, name)
+        self.assertNotRegex(device, r"^    [\w:<>]+ &\w+", "a reference as a member")
+        self.assertNotIn("{*this}", device)
+        names = {name: "m7::FarMemory<AnyDevice>" if name == "FarMemory" else name for name in here}
+        types = "".join(f'    good&=zero<{names[name]}>("{name}");\n' for name in sorted(here))
+        headers = "".join(f'#include "{file}"\n' for file in sorted(set(here.values()))) + "using namespace m7;\nusing namespace surface6;"
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "zeroed.cpp"
+            source.write_text((HERE / "zeroed.inc").read_text().replace("    // types\n", types).replace("// headers", headers))
             self.run_host(source, flags=["-I", str(ROOT / "drivers/gpu")])
 
     def test_clock(self):

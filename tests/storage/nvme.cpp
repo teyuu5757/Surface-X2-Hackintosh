@@ -154,7 +154,7 @@ int main()
     table("the queue does not answer", S::Command, [](Machine &m) { m.deaf = true; });
     table("a command is refused", S::Command, [](Machine &m) { m.errs = true; });
     table("somebody changes the others", S::Command, [](Machine &m) { m.moves = true; });
-    run("before the Wi-Fi card has its table", R::Fine, 11, [](Machine &m, M6Disk &) { m.level1[0x401] = Machine::branch | 0x2000 | 9; m.card401 = true; });
+    run("before the Wi-Fi card has its table", R::Fine, 11, [](Machine &m, M6Disk &) { m.level1[0x401] = Machine::branch | 0x2000 | 9; m.others.clear(); m.shared = {}; });
     run("somebody else keeps the queue", R::Turn, 3, [](Machine &m, M6Disk &) { m.busy = true; }, [](Machine &m, Reader &r) { assert(!m.answersSmmu && !r.holds && !m.sets); });
     run("the first tags are taken", R::Fine, 11, [](Machine &m, M6Disk &) { m.level2[8 * 40 + 2] = 0xffde; m.level2[8 * 41 + 2] = 0xffdd; },
         [](Machine &, Reader &r) { assert(r.stream.tag == 0xffdc); });
@@ -390,6 +390,50 @@ int main()
             if (wrong == 3) n.port[0] = 0x1234;
             assert(r.visit(0x10300, wrong == 0 ? 0x577210ec : 0xa80d144d, wrong == 1 ? 0x42000000 : 0x41000000, false, true) == (wrong == 0 ? R::Another : wrong == 1 ? R::Address : wrong == 2 ? R::Sleeping : R::Port));
             assert(!n.commandWrites && !n.sets && !n.answersSmmu && n.commands.empty());
+            ++rounds;
+        }
+    }
+    // When a disk comes by cable, the one inside has long had a branch of the stream table in macOS's own memory, where no driver may look (27.3-1.0.14 stumbled over that place in
+    // another driver). The visitor knows whose it is and leaves it alone. 0: that. 1: an earlier visitor's table is there, too. Refused, and nothing has changed: 2, a branch in
+    // macOS's memory that nobody has told of; 3, one in memory that is in no map; 4, the word of the one inside is missing.
+    for (unsigned way = 0; way < 5; ++way) {
+        constexpr uint64_t insideAt = 0x345600000ULL, earlierAt = 0x345610000ULL, strangers = 0x345620000ULL;
+        const auto visitor = [](Machine &m) {
+            m.who = 0x10300;
+            m.topTag = 0xffbe;
+            m.barAt = 0x41000000;
+            m.card[0] = 0x577210ec;
+            m.card[0x10] = 0x41000004;
+            m.port[0x18] = 0x0f0100;
+            m.parf.clear(); m.clocks.clear();
+            m.branchOf(Machine::inside >> 8, insideAt);
+            m.shared.branch[SmmuTurn::Disk] = insideAt;
+        };
+        // Each of the directory's 2048 words is a look, then come the firmware's branch twice, the queue, and the word that is exchanged. Some of them the kernel refuses for want of room.
+        constexpr unsigned all = 2052;
+        for (const unsigned refused : {0u, 1u, 1282u, 2048u, 2049u, 2050u, 2051u, all}) {
+            Machine m;
+            visitor(m);
+            if (way == 1) { m.branchOf(0x104, earlierAt); m.visitor.fence[0] = {0x10400, earlierAt, true}; m.visitor.fences = 1; }
+            if (way == 2) m.branchOf(0x600, strangers);
+            if (way == 3) m.branchOf(0x600, 0x190000000ULL);
+            if (way == 4) m.shared.branch[SmmuTurn::Disk] = 0;
+            m.refusedLook = refused;
+            const auto before = m.level1;
+            const unsigned portWas = m.port[4] & 0xffff;
+            Reader r(m);
+            const unsigned got = r.visit(0x10300, 0x577210ec, 0x41000000, false, false);
+            using S = NvmeStream<Machine>;
+            if (way < 2 && !refused) {
+                assert(!got && !r.stream.why && r.stream.tag == 0xffbe && r.stream.branches == 1 && m.level1[0x103] == (m.tablesAt | 9) && m.given_ == 2);
+                if (m.looks != all) { printf("%u looks\n", m.looks); return 1; }
+            } else {
+                // Whatever was not to be seen, the disk has not reached the memory, and nobody's place has changed.
+                if (got != R::Table || (r.stream.why != S::Unreadable && r.stream.why != S::Closed)) { printf("way %u, look %u: %u, %u\n", way, refused, got, r.stream.why); return 1; }
+                assert(m.level1 == before && !m.answersSmmu && !m.sets && m.commands.empty() && !(m.card[4] & 4) && m.given_ == 1);
+            }
+            if (!got) r.close();
+            m.after(r.holds, portWas);
             ++rounds;
         }
     }

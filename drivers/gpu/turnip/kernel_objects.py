@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / 'kernel'))
 import collection  # noqa: E402
 
 C = ('ArmSmmu4K/ArmSmmu4KContext.c', 'ArmSmmu4K/ArmSmmu4KPaged.c', 'ArmSmmu4K/ArmSmmu4KProgram.c')
-CXX = ('GpuCache.cpp', 'GpuDevice.cpp', 'GpuMemory.cpp', 'GpuResidency.cpp', 'GpuScheduler.cpp', 'GpuSpace.cpp', 'GpuSurfaceCache.cpp',
+CXX = ('GpuCache.cpp', 'GpuDevice.cpp', 'GpuMemory.cpp', 'GpuPrice.cpp', 'GpuResidency.cpp', 'GpuScheduler.cpp', 'GpuSpace.cpp', 'GpuSurfaceCache.cpp',
        'GpuUserClient.cpp', 'GpuWindows.cpp')
 # Of the hardware driver: what hardware/series is about. Its power, firmware and start are the tablet's.
 DRIVER_C = ('kits/AdrenoPM4/AdrenoPM4.c',)

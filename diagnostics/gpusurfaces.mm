@@ -7,7 +7,9 @@
 //   clang++ -std=c++20 -O2 -fobjc-arc diagnostics/gpusurfaces.mm -framework Foundation -framework Metal -framework IOSurface -o gpusurfaces
 //   gpusurfaces              the pause, both directions between the processor and the GPU, purgeable surfaces
 //   gpusurfaces pressure     that, and memory filled until the system says it is short, at most MOST, never beyond 2 GiB of swap
-//   gpusurfaces beside N     for N seconds a small job 60 times a second: how long each takes, for a run beside a long one (gpuhang.m)
+//   gpusurfaces beside N     for N seconds a small job 60 times a second: how long each takes, for a run beside a long one. Start it first: it fills its
+//                            surfaces before it measures, and a long job that holds the GPU would hold that up, too
+//   gpusurfaces busy MS N    the long one: about so many milliseconds (2500 at most) in N parts, one behind the other, which ends by itself
 //
 // Each pixel is made of its place, the surface's number and how often it was written, so a page that belongs elsewhere or is old shows.
 #import <Foundation/Foundation.h>
@@ -39,6 +41,11 @@ kernel void fill(texture2d<float, access::write> to [[texture(0)]], constant uin
 kernel void look(texture2d<float, access::read> from [[texture(0)]], constant uint &salt [[buffer(0)]], device atomic_uint &wrong [[buffer(1)]],
                  uint2 at [[thread_position_in_grid]]) {
     if (any(uint4(round(from.read(at) * 255)) != pixel(at, salt))) atomic_fetch_add_explicit(&wrong, 1, memory_order_relaxed);
+}
+kernel void work(device uint *v [[buffer(0)]], constant uint &n [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    uint x = v[i];
+    for (uint k = 0; k < n; k++) x = x * 1664525 + 1013904223 + (x >> 7);
+    v[i] = x;
 }
 )METAL";
 
@@ -167,6 +174,30 @@ int beside(double seconds) {
     return wrong != 0;
 }
 
+int busy(id<MTLLibrary> library, double ms, int parts) {
+    id<MTLComputePipelineState> working = [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"work"] error:nil];
+    id<MTLBuffer> values = [device newBufferWithLength:4 << 20 options:0];
+    const auto work = [&](uint32_t rounds, int times) {
+        id<MTLCommandBuffer> commands = [queue commandBuffer];
+        id<MTLComputeCommandEncoder> encoder = [commands computeCommandEncoder];
+        [encoder setComputePipelineState:working];
+        [encoder setBuffer:values offset:0 atIndex:0];
+        [encoder setBytes:&rounds length:4 atIndex:1];
+        for (int i = 0; i < times; i++) [encoder dispatchThreads:MTLSizeMake(1 << 20, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [encoder endEncoding];
+        [commands commit];
+        [commands waitUntilCompleted];
+        judge(!commands.error, commands.error.localizedDescription ?: @"");
+        return (commands.GPUEndTime - commands.GPUStartTime) * 1e3;
+    };
+    double one = 1;
+    for (int i = 0; i < 6; i++) one = work(2000, 1);       // the GPU's clock has to come up first
+    ms = std::min(ms, 2500.0), parts = std::max(parts, 1);
+    const double took = work(uint32_t(std::clamp(2000 * ms / parts / one, 1.0, 4e9)), parts);
+    printf("a long job: %d parts of %.1f ms wanted, %.0f ms from first to last\n", parts, ms / parts, took);
+    return wrong != 0;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -178,6 +209,7 @@ int main(int argc, char **argv) {
         filling = library ? [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"fill"] error:&error] : nil;
         looking = filling ? [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"look"] error:&error] : nil;
         if (!looking) return printf("%s\n", error.localizedDescription.UTF8String ?: "no device"), 1;
+        if (argc > 3 && !strcmp(argv[1], "busy")) return busy(library, atof(argv[2]), atoi(argv[3]));
         for (uint32_t i = 0; i < Count; i++) {
             NSDictionary *shape = @{(id)kIOSurfaceWidth: @(Width), (id)kIOSurfaceHeight: @(Height), (id)kIOSurfaceBytesPerElement: @4,
                                     (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')};

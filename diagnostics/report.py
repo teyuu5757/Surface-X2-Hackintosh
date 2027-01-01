@@ -90,6 +90,8 @@ FIELDS = {
     "cpufast": "n why status count w0 w1 w2 w3 w4 w5 w6 w7 w8 w9",
     "cpuaccount": "core rest wall",
     "cpuruns": "first second nofast why",
+    "cpucache": "why size state",
+    "cpucachewake": "why size state lost",
     "cpumoves": "t0 p0 t1 p1 t2 p2 t3 p3 t4 p4 t5 p5 t6 p6 t7 p7",
     "disk": "found segment rid id klass cmd portid portcmd buses",
     "diskway": "route gdsc cfg clocks votes lnk portid portcmd cmd pm signals",
@@ -223,6 +225,11 @@ BOARD_POINTS = ("pending", "target", "exact", "default", "reference-3378", "miss
                 "regulatory", "upload", "rfkill-quirk", "legacy")
 
 
+def hexa(tag, name):
+    """Whether a line has this number in hex: everywhere the same, but for the line on the system cache."""
+    return name in ("size", "state") if tag in ("cpucache", "cpucachewake") else name in HEX
+
+
 def decode(message):
     match = re.search(r"\bSurface M61 (loaded|worker failed|" + "|".join(FIELDS) + r")\b(.*)$", message.strip())
     if not match:
@@ -255,7 +262,7 @@ def decode(message):
             wide = name == "states" or tag == "cpufeatures"    # two digits for each pin of a chip; whole registers
             if name != key or not re.fullmatch(r"-?[0-9a-fA-F]{1,%d}" % (36 if wide else 10), value):
                 return None
-            number = int(value, 16 if name in HEX or tag == "cpufeatures" else 10)
+            number = int(value, 16 if hexa(tag, name) or tag == "cpufeatures" else 10)
             if not (-(1 << 31) if name in ("ma", "decic") else 0) <= number <= (1 << 144 if wide else 0xffffffff):
                 return None
             row[name] = number

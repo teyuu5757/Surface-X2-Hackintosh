@@ -102,6 +102,7 @@ void nw_wifi_ring_state(char *text, int size);
 #include "../../platform/Timeline.h"
 #include "../../platform/Platform.h"
 #include "../../platform/LineTrust.h"
+#include "../../platform/handoff/ExactWindow.h"
 #endif
 
 #ifdef SURFACE_2076

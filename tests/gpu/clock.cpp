@@ -25,6 +25,11 @@ static Load now;
 static uint32_t switches;
 Load load() {return now;}
 uint32_t switched() {return switches;}
+// A program's job after a rest, as the core tells of it: once for each.
+static bool wish;
+static uint32_t lifted_;
+bool lifted() {const bool was=wish;wish=false;return was;}
+uint32_t lifts() {return lifted_;}
 // The interrupt as the core has it: it tells of every job that ends while it is heeded, or of none (DEAF).
 static Heard line;
 static bool deaf;
@@ -86,7 +91,7 @@ static IOReturn armcpu_spi_attach(uint32_t line,bool edge,void (*handler)(void *
     attached.line=line;++attached.times;attached.handler=handler;*readback=attached.readback;
     return attached.answer;
 }
-static unsigned lineWish=1;
+static unsigned lineWish=1, mostWish=9;
 static int lineNow=-1;
 // What everybody may read (GpuNote.h).
 struct GpuNote {
@@ -329,7 +334,41 @@ static void line() {
     line={};turnip::now={};disk.clear();
     printf("PASS the interrupt: first heard, then relied on, given up for good after silence, noise or a start that breaks off\n");
 }
+// A program's job after a rest: the vote goes out at once, without a window's end, and falls after one if that was all.
+static void lift() {
+    disk[Driver::note]="a+p9t0c9";
+    Boot s;
+    const auto most=[&] {s.run(3000,0,0);return s.level;};
+    assert(most()==1);
+    s.run(7,0,0);
+    unsigned votes=s.votes;
+    turnip::wish=true;s.run(1,0,1);
+    assert(s.level==9 && s.votes==votes+1);
+    // 2 ms of work, and then nothing: 50 ms at the top.
+    s.run(2,100,500);
+    unsigned high=3;
+    while (s.level==9) {s.run(1,0,0);++high;assert(high<200);}
+    assert(high>=50 && high<=52);
+    // One every 300 ms: a sixth of the time, where it was all of it.
+    high=0;
+    for (unsigned i=0;i<20;i++) {turnip::wish=true;s.run(2,100,500);high+=2*(s.level==9);for (unsigned k=0;k<298;k++) {s.run(1,0,0);high+=s.level==9;}}
+    assert(high>=20*48 && high<=20*53);
+    // Work that goes on keeps it for as long as ever, and a wish meanwhile changes nothing.
+    turnip::wish=true;s.run(60,80);assert(s.level==9 && s.d.governor.held);
+    votes=s.votes;turnip::wish=true;s.run(1000,40);assert(s.level==9 && s.votes==votes);
+    assert(most()==1);
+    // The desktop's own small work does not do it: 1 ms in 100.
+    for (unsigned i=0;i<30;i++) {s.run(1,100,500);assert(s.level<=2);s.run(99,0,0);}
+    assert(s.level==1);
+    // Hot, or a firmware that took no vote: no more than is allowed.
+    Driver::celsius=955;turnip::wish=true;s.run(1,0,1);assert(s.level==1);Driver::celsius=450;
+    s.run(200,0,0);
+    s.refuseFrom=2;turnip::wish=true;s.run(1,0,1);assert(s.level==1 && s.d.tuneFailed);
+    votes=s.votes;turnip::wish=true;s.run(100,0,1);assert(s.votes==votes);
+}
+
 int main() {
+    lift();disk.clear();turnip::line={};
     rings();
     line();
     // As the Surface's volume has it: the version before has proven 1350 MHz under a full load, and this one goes on from there.
@@ -343,6 +382,11 @@ int main() {
         assert(s.level==9 && s.note()=="a+p9t0c9" && !s.d.ladder.trying);
         // What is told is what the GPU has been set to, what it has done, and how warm it is; a reading that cannot be trusted is none.
         assert(GpuNote::mhz==1350 && GpuNote::top==1350 && GpuNote::busy==turnip::now.busyUs && GpuNote::heat==450);
+        // A limit by root holds under a full load, gives way to what the temperature allows, and is gone when it is taken back. Nothing is written for it.
+        const std::string kept=s.note();
+        for (const unsigned most:{4u,6u,1u}) {mostWish=most;s.run(3000,60);assert(s.level==most && GpuNote::top==Votes::points[most-1].khz/1000 && s.note()==kept);}
+        mostWish=6;Driver::celsius=Heat::none;s.run(100,60);assert(s.level==3);Driver::celsius=450;
+        mostWish=9;s.run(3000,60);assert(s.level==9 && GpuNote::top==1350 && s.note()==kept && !s.d.ladder.trying);
         Driver::celsius=Heat::none;s.run(100,60);assert(GpuNote::heat==-1 && GpuNote::mhz==572);
         Driver::celsius=450;s.run(3000,0,0);assert(GpuNote::heat==450 && GpuNote::mhz==310 && GpuNote::busy==turnip::now.busyUs);
         s.d.turnipCool(s,false);assert(!GpuNote::mhz && !GpuNote::busy && GpuNote::heat==-1);

@@ -1,0 +1,350 @@
+SPDX-License-Identifier: APSL-2.0
+
+vm, pmap: pages of 16 KB on tables of 4 KB, by boot argument
+
+surface-pages=16 gives the kernel and every program pages of 16 KB, as on a Mac. Without it everything is as it was. The processor of the Surface knows tables with
+pages of 4 and 64 KB, so each page is four entries. Apple's kernel has done that by itself on the processors of 2013 and 2014 with more than 1 GB ("older 4K
+devices that emulate 16K pages", pmap.c), and everything for it is still there; upstream's port for 4 KB switched it off in five places, which follow
+the size now.
+
+Why: new memory costs about 430 ns for each page of 4 KB beyond the first in one fault, measured on the Surface with 27.3-1.0.5: accounts, lists and locks are
+paid for each page, and a Mac pays them once for 16 KB. What is signed in blocks of 16 KB is checked page by page then, as on a Mac.
+
+What our own patches had wrong for four entries:
+- 0024 forgot one address. A core can hold the old entry of any of the four.
+- 0024 relied on an exchange that releases, so that nobody sees an entry before the zeros in its page. Four entries are plain stores: a barrier stands before them.
+  Why a core that sees only some of the four does no harm is written down in pmap_enter_pte().
+- 0025 and 0032 counted in pages what they meant in bytes.
+- 0036 tried the first 4 KB of a page, and each may have an owner of its own.
+
+io_map(), before the memory is managed, counted only the size of a device and not where it begins in its page. With 4 KB that is always 0 here; with 16 KB the next
+device could have been mapped over the end of the one before.
+
+And the start line: vm_compression_limit is counted in pages by Apple. With four times the page it asked for 128 GB of addresses, and the kernel ended before its
+zones were made (found in the emulator). It is counted in 4 KB now, for both.
+
+One thing is different from Apple's code for four entries: the first is written last. It alone is looked at to learn how the page stands, and a page that is taken
+away from everybody is taken away under another lock than the one under which pages are entered. Apple's comment on that race is about the accounts only.
+
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -233,6 +233,11 @@
+ 
+ #if __arm64__
+ unsigned int page_shift_user32; /* for page_size as seen by a 32-bit task */
++/*
++ * Surface: what the boot argument surface-pages asked for. 16 is the only value that changes anything; 0, 4 and whatever else leave pages of 4 KB. It is looked at
++ * once, in arm_init(); everything else goes by PAGE_SHIFT. platform/smp/surface_m4.inc says in the log which it was.
++ */
++uint32_t surface_pages_asked = 0;
+ 
+ extern void configure_misc_apple_boot_args(void);
+ extern void configure_misc_apple_regs(bool is_boot_cpu);
+@@ -467,6 +472,13 @@
+ 		/* Native non-Apple 4K builds expose the hardware page size at any RAM size. */
+ #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+ 		PAGE_SHIFT_CONST = ARM_PGSHIFT;
++		/*
++		 * Surface: surface-pages=16 gives the kernel and every program pages of 16 KB, as on a Mac, each of them four entries of this
++		 * processor's tables. It is what Apple's kernel chose by itself on its processors with tables of 4 KB (below).
++		 */
++		if (PE_parse_boot_argn("surface-pages", &surface_pages_asked, sizeof(surface_pages_asked)) && surface_pages_asked == 16) {
++			PAGE_SHIFT_CONST = PAGE_MAX_SHIFT;
++		}
+ #else
+ 		/*
+ 		 * Select the advertised kernel page size.
+@@ -489,7 +501,7 @@
+ #endif
+ 
+ #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-		page_shift_user32 = ARM_PGSHIFT;
++		page_shift_user32 = PAGE_SHIFT_CONST;
+ #else
+ 		/* 32-bit apps always see 16KB page size */
+ 		page_shift_user32 = PAGE_MAX_SHIFT;
+--- a/osfmk/arm/commpage/commpage.c
++++ b/osfmk/arm/commpage/commpage.c
+@@ -165,8 +165,8 @@
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_32_LEGACY + _COMM_PAGE_RW_OFFSET)) = (uint8_t) page_shift_user32;
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_32 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) page_shift_user32;
+ #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64_LEGACY + _COMM_PAGE_RW_OFFSET)) = (uint8_t) FOURK_PAGE_SHIFT;
+-	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) FOURK_PAGE_SHIFT;
++	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64_LEGACY + _COMM_PAGE_RW_OFFSET)) = (uint8_t) PAGE_SHIFT;
++	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) PAGE_SHIFT;
+ #else
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64_LEGACY + _COMM_PAGE_RW_OFFSET)) = (uint8_t) SIXTEENK_PAGE_SHIFT;
+ 	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) SIXTEENK_PAGE_SHIFT;
+--- a/osfmk/arm/io_map.c
++++ b/osfmk/arm/io_map.c
+@@ -89,7 +89,7 @@
+ 		virtual_space_start = round_page(virtual_space_start);
+ 
+ 		start = virtual_space_start;
+-		virtual_space_start += round_page(size);
++		virtual_space_start += alloc_size;              /* Surface: with what lies before the first byte, or the next device comes over the end */
+ 
+ 		assert(flags == VM_WIMG_WCOMB || flags == VM_WIMG_IO);
+ 
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -704,34 +704,40 @@
+ 	__unreachable_ok_push
+ 	if (TEST_PAGE_RATIO_4) {
+ 		if (((uintptr_t)ptep) & 0x1f) {
+ 			panic("%s: PTE write is unaligned, ptep=%p, pte=%p",
+ 			    __func__, ptep, (void*)pte);
+ 		}
+ 
+ 		if ((pte & ~ARM_PTE_COMPRESSED_MASK) == ARM_PTE_EMPTY) {
+ 			/**
+ 			 * If we're writing an empty/compressed PTE value, then don't
+ 			 * auto-increment the address for each PTE write.
+ 			 */
+-			*ptep = pte;
+ 			*(ptep + 1) = pte;
+ 			*(ptep + 2) = pte;
+ 			*(ptep + 3) = pte;
+ 		} else {
+-			*ptep = pte;
+ 			*(ptep + 1) = pte | 0x1000;
+ 			*(ptep + 2) = pte | 0x2000;
+ 			*(ptep + 3) = pte | 0x3000;
+ 		}
++		/*
++		 * Surface: the first entry comes last, for it alone is looked at to learn how the page stands. Most writers hold the pmap's lock, but who takes a page
++		 * away from everybody (pmap_page_protect) holds only the lock of the page. Written first, the first entry could tell another core that the page is gone
++		 * while the other three were still to be written: that core would clear all four, enter a new page there, and the late three would take
++		 * three quarters of it away again. The program would fault on them for ever, for the first entry is in order.
++		 */
++		__builtin_arm_dmb(DMB_ISH);
++		*ptep = pte;
+ 	} else {
+ 		*ptep = pte;
+ 	}
+ 	__unreachable_ok_pop
+ }
+ 
+ /**
+  * Writes enough page table entries to map a single VM page and then ensures
+  * those writes complete by executing a Data Memory Barrier.
+  *
+  * @note The DMB issued by this function is not strong enough to protect against
+  *       TLB invalidates from being reordered above the PTE writes. If a TLBI
+@@ -5958,32 +5964,37 @@
+ 	vm_map_address_t v,
+ 	ppnum_t pn,
+ 	vm_prot_t prot,
+ 	vm_prot_t fault_type,
+ 	unsigned int flags,
+ 	boolean_t wired,
+ 	__unused pmap_mapping_type_t mapping_type)
+ {
+ 	return pmap_enter_addr(pmap, v, ((pmap_paddr_t)pn) << PAGE_SHIFT, prot, fault_type, flags, wired);
+ }
+ 
+ /*
+- * Surface: this core alone forgets one address of a program. Preemption is off (the pmap lock is held).
++ * Surface: this core alone forgets one page of a program, which begins at V. Preemption is off (the pmap lock is held). With pages of 16 KB these are four
++ * entries, and the core may hold the old one of any of them: if only the first were forgotten, a program that writes to the second would fault for ever.
+  */
+ static inline void
+ pmap_forget_here(pmap_t pmap, vm_map_address_t v)
+ {
+ 	const uint64_t entry = tlbi_asid(pmap->hw_asid) | tlbi_addr(v);
+ 
+-	__asm__ volatile ("dsb nshst\n" "tlbi vale1, %0\n" "dsb nsh\n" "isb" :: "r"(entry) : "memory");
++	__asm__ volatile ("dsb nshst" ::: "memory");
++	for (unsigned int i = 0; i < PAGE_RATIO; i++) {
++		__asm__ volatile ("tlbi vale1, %0" :: "r"(entry + i) : "memory");
++	}
++	__asm__ volatile ("dsb nsh\n" "isb" ::: "memory");
+ }
+ 
+ /*
+  * Surface: the same page, which a program may now write and could only read before; nothing else changes.
+  */
+ static inline bool
+ pte_only_gains_write(const pt_attr_t *pt_attr, pt_entry_t old_pte, pt_entry_t new_pte)
+ {
+ 	return ((old_pte ^ new_pte) & ~(ARM_PTE_APMASK | ARM_PTE_AF | ARM_PTE_WRITEABLE)) == 0 &&
+ 	       (old_pte & ARM_PTE_APMASK) == pt_attr_leaf_ro(pt_attr) &&
+ 	       (new_pte & ARM_PTE_APMASK) == pt_attr_leaf_rw(pt_attr);
+ }
+@@ -6007,38 +6018,62 @@
+ 		 * As a result we require the exclusive pmap lock.
+ 		 */
+ 		pmap_assert_locked(pmap, PMAP_LOCK_EXCLUSIVE);
+ 		*old_pte = *pte_p;
+ 		if (*old_pte == new_pte) {
+ 			/* Another thread completed this operation. Nothing to do here. */
+ 			success = true;
+ 		} else if (pa_valid(pte_to_pa(new_pte)) && pte_to_pa(*old_pte) != pte_to_pa(new_pte) &&
+ 		    pte_is_valid(*old_pte)) {
+ 			/* pte has been modified by another thread and we hold the wrong PVH lock. Retry. */
+ 			success = false;
+ 		} else {
++			/*
++			 * Surface: the exchange below releases, four plain stores do not. Without this another core could find an entry, and behind it what
++			 * was in the page before the zeros.
++			 */
++			__builtin_arm_dmb(DMB_ISH);
+ 			write_pte_fast(pte_p, new_pte);
+ 			success = true;
+ 		}
+ 	} else {
+ 		success = os_atomic_cmpxchgv(pte_p, *old_pte, new_pte, old_pte, acq_rel);
+ 	}
+ 	__unreachable_ok_pop
+ 
+ 	/*
+ 	 * Surface: where a program's mapping only gains, the other cores need not be told. A core that still has the old, narrower entry faults,
+ 	 * finds here or in arm_fast_fault() that the mapping is as it should be, and forgets the old entry by itself. Linux does the same on arm64
+ 	 * for a page that becomes writable, and leaves out the barrier after a new mapping of a program (arch/arm64: set_pte, update_mmu_cache):
+ 	 * the exception return synchronizes, and at worst the program faults once more. The exchange above releases, so nobody sees the entry
+ 	 * before the zeros in its page.
++	 *
++	 * With pages of 16 KB (surface-pages=16) the four entries are written one after the other, the first last (write_pte_fast). Why that is right:
++	 *
++	 * - All four say the same, but for the address, whenever no writer is at work: everybody writes them by write_pte_fast(), all four, with the same rights
++	 *   (but for the kernel's own image, ml_static_protect). ARM_PTE_WIRED is a note of the kernel's that the processor does not read: pte_set_wired() keeps it
++	 *   in the first entry alone, and nobody looks for it in another.
++	 *   They differ only while one writes, and each is a store that is seen whole.
++	 * - Two cores that fault on two quarters of one page at the same time both enter the whole page. With four entries pmap_enter_options_internal()
++	 *   takes the pmap's lock for itself alone, so the second comes when all four are there, finds what it wanted to write, and writes nothing.
++	 * - A core whose table walk sees a part of them: what was there before is nothing, or the same page. With nothing it faults, waits for the lock, and
++	 *   finds all four. With the same page and fewer rights likewise, and it forgets all four of its old entries. With the same page and more rights, one
++	 *   quarter longer than another, it has what it had a moment ago: rights are gone for certain only when the writer has told all cores and has
++	 *   their answer, and that is done for all four before it gives the lock back (PMAP_UPDATE_TLBS with AMOUNT, here and in pmap_protect).
++	 * - Another page is never written over a page: pmap_enter_options_internal() removes it first (pmap_remove_range), all four, and tells every core. Or
++	 *   somebody took it away from everybody before (pmap_page_protect); then he tells the cores, as with one entry.
++	 * - Every pmap has entries of 4 KB and the same number for a page. There are no others: __ARM_MIXED_PAGE_SIZE__ and guests (PMAP_CREATE_STAGE2) are
++	 *   not built for this board, the commpage's pmap and the shared region's are made and written in the same way, and no map is made with pages of
++	 *   4 KB under a kernel with 16 (vm_map_create_with_page_shift), but by the kernel's own tests. One that were would end in write_pte_fast(), which refuses an entry that is not
++	 *   the first of four.
+ 	 */
+ 	const bool of_a_program = pmap->type == PMAP_TYPE_USER && pmap != kernel_pmap && !(new_pte & ARM_PTE_WIRED);
+ 
+ 	if (success && *old_pte == new_pte && of_a_program && pte_is_valid(new_pte)) {
+ 		pmap_forget_here(pmap, v);
+ 	}
+ 
+ 	if (success && *old_pte != new_pte) {
+ 		uint64_t amount = pt_attr_page_size(pt_attr) * PAGE_RATIO;
+ 
+ 		if (of_a_program && pte_is_valid(*old_pte) && pte_only_gains_write(pt_attr, *old_pte, new_pte)) {
+ 			pmap_forget_here(pmap, v);
+@@ -7973,30 +8008,32 @@
+ 			return kr;
+ 		}
+ 	}
+ 	if (__improbable(*ptep != ARM_PTE_EMPTY)) {
+ 		panic("%s: aperture address %p of page 0x%x is mapped: 0x%llx", __func__, (void *)va, pn, (unsigned long long)*ptep);
+ 	}
+ 	pt_entry_t pte = pa_to_pte(pa) | ARM_PTE_TYPE_VALID | ARM_PTE_AF | ARM_PTE_SH(SH_OUTER_MEMORY) |
+ 	    ARM_PTE_ATTRINDX(CACHE_ATTRINDX_DEFAULT) | ARM_PTE_AP(AP_RWNA) | ARM_PTE_NX | ARM_PTE_PNX;
+ #if __ARM_KERNEL_PROTECT__
+ 	pte |= ARM_PTE_NG;
+ #endif /* __ARM_KERNEL_PROTECT__ */
+ 	write_pte_strong(ptep, pte);
+-	/* The loader's map called the page free; a load the system refuses says it is another owner's. */
++	/* The loader's map called the page free; a load the system refuses says it is another owner's. Each 4 KB of it may have an owner of its own. */
+ 	extern bool ml_memory_probe(vm_offset_t va);
+-	if (!ml_memory_probe(va)) {
+-		write_pte_strong(ptep, ARM_PTE_EMPTY);
+-		flush_mmu_tlb_region(va, PAGE_SIZE);
+-		return KERN_PROTECTION_FAILURE;
++	for (vm_offset_t at = va; at < va + PAGE_SIZE; at += ARM_PGBYTES) {
++		if (!ml_memory_probe(at)) {
++			write_pte_strong(ptep, ARM_PTE_EMPTY);
++			flush_mmu_tlb_region(va, PAGE_SIZE);
++			return KERN_PROTECTION_FAILURE;
++		}
+ 	}
+ 	os_atomic_or(&vm_outside_valid[page / 64], bit, release);
+ 	return KERN_SUCCESS;
+ }
+ 
+ /*
+  * The state maintained by the noencrypt functions is used as a
+  * debugging aid on ARM.  This incurs some overhead on the part
+  * of the caller.  A special case check in phys_attribute_clear
+  * (the most expensive path) currently minimizes this overhead,
+  * but stubbing these functions out on RELEASE kernels yields
+  * further wins.
+--- a/osfmk/vm/vm_compressor.c
++++ b/osfmk/vm/vm_compressor.c
+@@ -823,7 +823,8 @@
+ 
+ 	vm_compressor_swap_init_swap_file_limit();
+ 	if (vm_compression_limit) {
+-		compressor_pool_size = ptoa_64(vm_compression_limit);
++		/* Surface: counted in 4 KB, whatever the size of a page is. The start line is the same for both, and 128 GB instead of 32 have no room. */
++		compressor_pool_size = (uint64_t)vm_compression_limit << 12;
+ 	}
+ 
+ 	compressor_pool_max_size = C_SEG_MAX_LIMIT;
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -4338,8 +4338,8 @@
+ }
+ 
+ /*
+- * Surface: how many pages of new memory one fault prepares, in a block of that size: 4 pages are 16 KB, what a page is on a Mac. 1: only the page that
+- * was asked for. vm.zero_fill_around sets it.
++ * Surface: how much new memory one fault prepares, in units of 4 KB and in a block of that size: 4 are 16 KB, what a page is on a Mac. 1: only the page that
++ * was asked for. vm.zero_fill_around sets it. With pages of 16 KB (surface-pages=16) 4 is one page, and only pictures have neighbours.
+  */
+ unsigned int vm_zero_fill_around = 4;
+ 
+@@ -4382,6 +4382,10 @@
+ 	vm_object_lock_assert_exclusive(object);
+ 	if (fault_info->user_tag == VM_MEMORY_IOSURFACE && pages < 16) {
+ 		pages = 16;             /* a picture: whoever paints the first of it paints all of it */
++	}
++	pages >>= PAGE_SHIFT - 12;
++	if (pages < 2) {
++		return;
+ 	}
+ 
+ 	const vm_map_size_t      block = ptoa_64(pages);
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -788,7 +788,7 @@
+ #endif /* CODE_SIGNING_MONITOR */
+ 			int vm_map_pageshift = PAGE_SHIFT;
+ #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-			vm_map_pageshift = FOURK_PAGE_SHIFT;
++			vm_map_pageshift = PAGE_SHIFT;
+ #else
+ 			if (is_64bit ||
+ 			    page_shift_user32 == SIXTEENK_PAGE_SHIFT) {
+--- a/bsd/kern/mach_loader.c
++++ b/bsd/kern/mach_loader.c
+@@ -801,7 +801,7 @@
+ #if defined(__arm64__)
+ 	if (result->is_64bit_addr) {
+ #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-		vm_map_pageshift = FOURK_PAGE_SHIFT;
++		vm_map_pageshift = PAGE_SHIFT;
+ #else
+ 		/* enforce 16KB alignment of VM map entries */
+ 		vm_map_pageshift = SIXTEENK_PAGE_SHIFT;
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -4541,7 +4541,7 @@
+     "Whether the VM compressor scavenger is enabled, allowing \"ripe\" "
+     "segments to be swapped out");
+ 
+-/* Surface: how many pages of new memory one fault prepares, see vm_fault_zero_fill_around(). */
++/* Surface: how much new memory one fault prepares, in units of 4 KB, see vm_fault_zero_fill_around(). */
+ extern unsigned int vm_zero_fill_around;
+ static int
+ sysctl_vm_zero_fill_around SYSCTL_HANDLER_ARGS
+@@ -4560,4 +4560,4 @@
+ 	return 0;
+ }
+ SYSCTL_PROC(_vm, OID_AUTO, zero_fill_around, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0, sysctl_vm_zero_fill_around, "IU",
+-    "pages of new memory that one fault prepares");
++    "new memory that one fault prepares, in units of 4 KB");

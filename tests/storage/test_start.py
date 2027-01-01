@@ -47,6 +47,15 @@ class Driver(unittest.TestCase):
             start_update.driver_of(b"\0" + DRIVER.encode() + b"\0SurfaceTurnip_27_3_0_1_7\0")
         self.assertEqual(start_update.driver_of(b"\0" + DRIVER.encode() + b"\0"), DRIVER)
 
+    def test_says_the_size_of_a_page(self):
+        """Each packing says it, for a version can have either (installer/desktop.py, page_args)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, args, size in (("small", "cpus=12", 4), ("large", "cpus=12 surface-pages=16", 16)):
+                folder = Path(tmp) / name / "EFI/UniXNU"
+                folder.mkdir(parents=True)
+                (folder / "unixnu.toml").write_text(f'args = "{args}"\n')
+                self.assertEqual(start_update.pages(Path(tmp) / name), size)
+
     def test_files(self):
         """What was built last is what the number stands for. Another driver needs a new number and new sums."""
         self.assertEqual([line.split("  ")[1] for line in SUMS.read_text().splitlines()],

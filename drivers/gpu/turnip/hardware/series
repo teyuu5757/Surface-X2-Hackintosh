@@ -6,3 +6,7 @@
 0003-nativeadrenogpucontext-the-cp-s-buffers-without-privilege.patch
 0004-a830rings-all-jobs-on-one-ring.patch
 0005-nativeadrenosmmucontext-large-ranges-are-forgotten-at-once.patch
+0006-a830rings-what-the-lock-and-the-registers-cost.patch
+0007-a830rings-a-ring-gets-another-program-without-the-lock.patch
+0008-a830rings-a-ring-that-has-nothing-to-say-is-not-asked.patch
+0009-a830rings-two-more-names-for-what-a-look-takes.patch

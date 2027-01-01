@@ -405,7 +405,7 @@ def rings(page=4096):
     flags = ['-O1', '-DGPU_HOST_TEST', f'-DGPU_CPU_PAGE={page}', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
              '-isystem', out / 'host', *(flag for folder in folders for flag in ('-I', folder))]
     sources = [*sorted((core / 'ArmSmmu4K').glob('*.c')), HWTREE / 'kits/AdrenoPM4/AdrenoPM4.c',
-               *(core / f'Gpu{name}.cpp' for name in ('Device', 'Memory', 'Residency', 'Scheduler', 'Space', 'SurfaceCache')),
+               *(core / f'Gpu{name}.cpp' for name in ('Device', 'Memory', 'Price', 'Residency', 'Scheduler', 'Space', 'SurfaceCache')),
                TREE / 'tests/kernel/HostSched.cpp',
                *(driver / f'{name}.cpp' for name in HARDWARE_UNITS)]
     objects = [out / 'obj' / (source.stem + '.o') for source in sources]
@@ -416,7 +416,8 @@ def rings(page=4096):
     cases = {'turnip_start': ('privileged', 'ring', 'plain', 'keeps', 'no-walk', 'no-route', 'stuck', 'refused', 'blind', 'every', 'never', 'listed', 'hidden', 'framed',
                               'heard', 'deaf', 'storm', 'held', 'unwired', 'masked', 'hung')}
     tests = (TREE / 'tests/kernel/gpu-device.cpp', TREE / 'tests/kernel/sparse-memory.cpp', ROOT / 'tests/gpu/turnip_context.cpp',
-             ROOT / 'tests/gpu/turnip_start.cpp')
+             ROOT / 'tests/gpu/turnip_start.cpp', ROOT / 'tests/gpu/price.cpp', ROOT / 'tests/gpu/enter.cpp',
+             ROOT / 'tests/gpu/numbers.cpp')
 
     def linked(test):
         run('c++', '-std=c++23', *flags, out / 'obj' / f'{test.stem}.o', *objects, *([start] if test.stem in cases else []), '-pthread',
@@ -460,7 +461,7 @@ def sources():
     name, inside = container()
     inside('bash', '-c', f'rm -rf {THERE} && mkdir -p {THERE}/tm {THERE}/hw {THERE}/out')
     for source, to, paths in ((TREE, 'tm', ('kernel', 'gpu_abi.h')), (HWTREE, 'hw', ('adreno830', 'kits'))):
-        files = ask('git', '-C', source, 'ls-files', *paths).splitlines()
+        files = ask('git', '-C', source, 'ls-files', '--cached', '--others', '--exclude-standard', *paths).splitlines()      # a patch may bring new ones
         packed = subprocess.run(['tar', '--no-xattrs', '-C', str(source), '-cf', '-', *files], check=True, capture_output=True,
                                 env={**os.environ, 'COPYFILE_DISABLE': '1'}).stdout
         inside('tar', '--no-same-owner', '-C', f'{THERE}/{to}', '-xf', '-', input=packed)

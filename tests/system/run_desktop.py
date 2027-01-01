@@ -102,7 +102,7 @@ class DesktopCheck:
         return (frame and gui_ready and bool(read("_rootvnode", 8)) and
                 read("_surface_m5_apfs_stage") == 2 and read("_surface_m5_mounts") == 3 and
                 read("_surface_m5_data_stage") == 4 and read("_processor_avail_count") == 12 and
-                read("_page_size") == 4096 and not read("_debugger_panic_str", 8))
+                read("_page_size") == (4096 if os.environ.get("SURFACE_PAGES") == "4" else 16384) and not read("_debugger_panic_str", 8))
 
 
 def run(cfg):

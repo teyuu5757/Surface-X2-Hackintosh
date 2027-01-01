@@ -1,0 +1,40 @@
+SPDX-License-Identifier: MIT
+
+a830rings: two more names for what a look takes
+
+The places of ../patches/0029: the read of a ring's number, where it is not spared, and turn().
+
+diff --git a/adreno830/A830Rings.cpp b/adreno830/A830Rings.cpp
+index 002531d..0dffa4a 100644
+--- a/adreno830/A830Rings.cpp
++++ b/adreno830/A830Rings.cpp
+@@ -152,6 +152,7 @@ void A830Rings::charge(uint64_t now)
+ /* The ring the CP is to be on; again: when to ask next, for time alone changes the answer. */
+ unsigned A830Rings::turn(uint64_t *again)
+ {
++    const GpuTimed time(GpuPrice::Turn);
+     const uint64_t now=GpuNow(),ahead=GpuNsToAbs(AheadNs);
+     charge(now);
+     const bool desktop=busy(Desktop),here=busy(current_);
+diff --git a/adreno830/NativeAdrenoRing.h b/adreno830/NativeAdrenoRing.h
+index f738130..1a1563f 100644
+--- a/adreno830/NativeAdrenoRing.h
++++ b/adreno830/NativeAdrenoRing.h
+@@ -2,6 +2,7 @@
+ #ifndef NATIVE_ADRENO_RING_H
+ #define NATIVE_ADRENO_RING_H
+ #include <IOKit/IOTypes.h>
++#include "GpuPrice.h"
+ #include <stddef.h>
+ #include <stdint.h>
+ 
+@@ -139,7 +140,8 @@ public:
+     {
+         const uint32_t issued=lastSubmitted(),seen=__atomic_load_n(&seen_,__ATOMIC_ACQUIRE);
+         if(seen==issued)return seen;
+-        const uint32_t now=__atomic_load_n(&fence_[1],__ATOMIC_ACQUIRE);
++        uint32_t now;
++        {const GpuTimed time(GpuPrice::Number);now=__atomic_load_n(&fence_[1],__ATOMIC_ACQUIRE);}
+         __atomic_store_n(&seen_,now,__ATOMIC_RELEASE);     /* an older one by a slower CPU only means one more read */
+         return now;
+     }

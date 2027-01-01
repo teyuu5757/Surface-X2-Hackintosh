@@ -1,0 +1,130 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+private memory may use the system cache
+
+Private memory was not cacheable for anybody, and what is not never gets into the system cache. It is mapped as shared memory is now: write-back, and the
+GPU asks the processors' caches. With the system cache off that cost nothing that could be measured.
+
+Measured on 27.3-1.0.15, beside the driver in use, 256 MiB in rows of 256 bytes for a thread: reading 51.9 and 67.6 GB/s, writing 22.0 and 38.8. 4 million
+tiny triangles drawn without tiles: 14.1 and 9.8 ms. The test scene is as it was (5.63 and 5.61 ms, the same sums). Making 1, 16 and 256 MB: 0.18 and 0.14,
+3.0 and 2.0, 71 and 66 ms; giving it back 0.01 ms at the most with both.
+
+The backend's test says where private memory lies now: with the cached pieces, no longer with the write-combined ones.
+
+Installed beside the driver in use on 27.3-1.0.15: metal-conformance 371 passed, and commands.presented-handler-after-the-commit failed, as now and then with
+every driver; gpubuffers 86 right, 0 wrong.
+
+diff --git a/backend/memory.cc b/backend/memory.cc
+index 5480aab..6132b26 100644
+--- a/backend/memory.cc
++++ b/backend/memory.cc
+@@ -55,12 +55,20 @@ static tu_device_memory *takeKept(Device *d, VkDeviceSize bytes, uint32_t type)
+     return memory;
+ }
+ 
++// Private memory is write-back, too, where that is to be had: the GPU's pages say who may use the system cache, and what was not cacheable never got
++// there. Asking the CPU's caches as well cost nothing that could be measured on an X2-85.
++static Storage kindOf(Device *d, Storage storage, bool keeps) {
++    if (storage != Storage::Private || !keeps)
++        return storage;
++    return d->limits.cachedMemory ? Storage::Cached : Storage::Shared;
++}
++
+ static bool allocateWhole(Device *d, VkDeviceSize bytes, Storage storage, Allocation *out) {
+     bytes = align64(bytes, kernelPage);
+     // The CPU zeroes what is used again, so it gets to see private memory too.
+     const bool keeps = storage != Storage::Memoryless && bytes <= largestKept;
+     const auto &types = state(d).tu->physical_device->memory;
+-    const auto wanted = properties(keeps && storage == Storage::Private ? Storage::Shared : storage);
++    const auto wanted = properties(kindOf(d, storage, keeps));
+     const uint32_t type = std::find(types.types, types.types + types.type_count, wanted) - types.types;
+     if (type == types.type_count)
+         return false;
+@@ -96,7 +104,8 @@ static void reuse(Device *d, Pool &pool) {
+ }
+ 
+ static bool allocateRange(Device *d, VkDeviceSize bytes, VkDeviceSize alignment, Storage storage, Allocation *out) {
+-    Pool &pool = storage == Storage::Cached ? state(d).cached : state(d).writeCombined;
++    const Storage kind = kindOf(d, storage, true);
++    Pool &pool = kind == Storage::Cached ? state(d).cached : state(d).writeCombined;
+     std::unique_lock lock(pool.mutex);
+     reuse(d, pool);
+ 
+@@ -109,9 +118,9 @@ static bool allocateRange(Device *d, VkDeviceSize bytes, VkDeviceSize alignment,
+     }
+     if (!address) {
+         Allocation whole;
+-        if (!allocateWhole(d, blockBytes, storage == Storage::Cached ? storage : Storage::Shared, &whole))
++        if (!allocateWhole(d, blockBytes, kind == Storage::Cached ? kind : Storage::Shared, &whole))
+             return false;
+-        block = new Block{.whole = whole, .cached = storage == Storage::Cached};
++        block = new Block{.whole = whole, .cached = kind == Storage::Cached};
+         util_vma_heap_init(&block->ranges, whole.address, blockBytes);
+         pool.blocks.push_back(block);
+         address = util_vma_heap_alloc(&block->ranges, taken, std::max(alignment, cacheLine));
+diff --git a/backend/tu_knl_darwin.cc b/backend/tu_knl_darwin.cc
+index 126a2fb..2ec6011 100644
+--- a/backend/tu_knl_darwin.cc
++++ b/backend/tu_knl_darwin.cc
+@@ -62,7 +62,8 @@ static VkResult bo_init(struct tu_device *dev, struct vk_object_base *base, stru
+     uint32_t wanted = 0;
+     if (!(property & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+         wanted |= GpuBoNoCpu;
+-    if (property & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
++    // What no CPU sees as well: see kindOf() in memory.cc.
++    if (property & VK_MEMORY_PROPERTY_HOST_CACHED_BIT || (wanted & GpuBoNoCpu && dev->physical_device->has_cached_coherent_memory))
+         wanted |= GpuBoCached;
+     if (flags & TU_BO_ALLOC_GPU_READ_ONLY)
+         wanted |= GpuBoGpuReadOnly;
+diff --git a/tests/backend/backend_test.cpp b/tests/backend/backend_test.cpp
+index 6b26f8e..4fae9f4 100644
+--- a/tests/backend/backend_test.cpp
++++ b/tests/backend/backend_test.cpp
+@@ -71,7 +71,7 @@ static void smallAllocationsShareMemory() {
+     const unsigned before = fake::calls[GpuMethodBoCreate];
+     const Allocation a = allocation(100), b = allocation(100, Storage::Private), c = allocation(100, Storage::Cached), d = allocation(100);
+     CHECK(fake::calls[GpuMethodBoCreate] == before + 2);
+-    CHECK(a.memory == b.memory && a.memory == d.memory && a.memory != c.memory);
++    CHECK(b.memory == c.memory && a.memory == d.memory && a.memory != c.memory);      // private memory is write-back, too
+     CHECK(a.contents && !b.contents && zeroed(a) && zeroed(c));
+     CHECK(a.address / 64 != d.address / 64 && a.address % 64 == 0);
+     CHECK(fake::find(a.address)->iova + a.offset == a.address);
+@@ -115,7 +115,7 @@ static void aRangeIsReusedOnceTheGpuIsDone(Queue *queue) {
+ static void largeAllocationsAreTheKernels(Queue *queue) {
+     const Allocation a = allocation(33 << 20, Storage::Private);
+     const fake::Bo *bo = fake::find(a.address);
+-    CHECK(bo->iova == a.address && !a.offset && !a.contents && bo->flags == GpuBoNoCpu);
++    CHECK(bo->iova == a.address && !a.offset && !a.contents && bo->flags == (GpuBoNoCpu | GpuBoCached));
+     CHECK(setPurgeable(device, a, Purgeable::Volatile) == Purgeable::Keep && bo->state == GpuBoVolatile);
+     CHECK(setPurgeable(device, a, Purgeable::Keep) == Purgeable::Volatile);
+     CHECK(setPurgeable(device, a, Purgeable::Empty) == Purgeable::Keep);
+@@ -143,8 +143,8 @@ static void largeAllocationsAreTheKernels(Queue *queue) {
+ 
+ static void whatIsKeptIsUsedAgain(Queue *queue) {
+     constexpr VkDeviceSize page = 16 << 10, piece = 1 << 20;
+-    const Allocation a = allocation(piece + 1), b = allocation(piece + 5 * page, Storage::Private), c = allocation(piece, Storage::Cached);
+-    CHECK(a.bytes == piece + page && fake::find(a.address)->bytes == a.bytes && !b.contents);
++    const Allocation a = allocation(piece + 1), b = allocation(piece + 5 * page), c = allocation(piece, Storage::Cached);
++    CHECK(a.bytes == piece + page && fake::find(a.address)->bytes == a.bytes);
+     memset(a.contents, 1, a.bytes);
+     memset(fake::find(b.address)->memory, 1, b.bytes);
+     fake::finishAtOnce(false);
+@@ -157,14 +157,14 @@ static void whatIsKeptIsUsedAgain(Queue *queue) {
+     CHECK(early.address != a.address && early.address != b.address);
+     fake::finish(1);
+     unsigned made = fake::calls[GpuMethodBoCreate];
+-    const Allocation best = allocation(piece, Storage::Private), next = allocation(piece);
+-    CHECK(best.address == a.address && best.bytes == a.bytes && !best.contents);
++    const Allocation best = allocation(piece), next = allocation(piece);
++    CHECK(best.address == a.address && best.bytes == a.bytes);
+     CHECK(next.address == b.address && zeroed(next) && fake::calls[GpuMethodBoCreate] == made);
+     const char *memory = fake::find(best.address)->memory;
+     CHECK(std::all_of(memory, memory + best.bytes, [](char byte) { return !byte; }));
+     const Allocation smaller = allocation(piece - 9 * page, Storage::Cached);           // of 55 pages: 64 are too many
+-    const Allocation fits = allocation(piece - 7 * page, Storage::Cached);
+-    CHECK(smaller.address != c.address && fits.address == c.address);
++    const Allocation fits = allocation(piece - 7 * page, Storage::Private);             // of the same kind
++    CHECK(smaller.address != c.address && fits.address == c.address && !fits.contents);
+ 
+     CHECK(!keep(device, allocation(33 << 20)) && !keep(device, allocation(100)));
+     const uint64_t before = fake::liveBytes();

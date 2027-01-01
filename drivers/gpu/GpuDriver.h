@@ -15,6 +15,7 @@
 #include "LineTrial.h"
 #include "../../platform/Aoss.h"
 #include "../../platform/DataNote.h"
+#include "../../platform/Platform.h"
 #include "../../platform/SecureCall.h"
 #include "../../platform/Shared.h"
 #include "../../platform/Timeline.h"
@@ -30,6 +31,9 @@ namespace m7 {
 // listened to first.
 inline unsigned lineWish=1;
 inline int lineNow=-1;
+// debug.surface_gpu_most: the highest row of the clock that may be used, 1 to 9 (310 410 572 760 820 915 1070 1185 1350 MHz). To find out what a row costs and is
+// worth; 9, which is no limit, unless root writes something else. What the temperature and the ladder allow still counts.
+inline unsigned mostWish=9;
 struct Wired {
     IOBufferMemoryDescriptor *md=nullptr;
     uint8_t *data=nullptr;
@@ -63,7 +67,6 @@ static_assert(surface6::ClockVotes::offset[0]!=0x38 && surface6::ClockVotes::off
               surface6::ClockVotes::offset[2]!=0x38 && surface6::ClockVotes::words==3);
 struct Device {
     surface6::Window regs, iommu, gate, vote, cc, db, heat, heatRom;
-    surface6::Window farWindow[3];
     sam::Journal journal{};
     unsigned facts=0,session=0,scm=0,first=0,step=0;
     unsigned scmStatus=0,available=0,fuses=0;
@@ -131,8 +134,9 @@ struct Device {
         return most-p.steps/2>Governor::safe ? most-p.steps/2:Governor::safe;
     }
     unsigned top() const {
-        const unsigned most=guarded ? ladder.most():Governor::trusted,may=powered(power);
-        return most<may ? most:may;
+        const unsigned most=guarded ? ladder.most():Governor::trusted,may=powered(power),asked=__atomic_load_n(&mostWish,__ATOMIC_RELAXED);
+        const unsigned least=most<may ? most:may;
+        return least<asked ? least:asked;
     }
     __attribute__((noinline)) int save(const Ladder &to,unsigned why) {
         char word[surface6::DataNote::size+1];
@@ -357,7 +361,7 @@ struct Device {
     unsigned tuned=0,tunedBusy=0,tuneFailed=0;
     unsigned felt=0;                // the last temperature in tenths of a degree, and one more; 0: not known. For turnipNote(), and the Device begins as zeros
     // A window of WALL us is over, and the GPU has worked BUSY us in all. The row it should be at, or 0 at the first call.
-    unsigned weigh(Broker &b,unsigned busy,unsigned now,unsigned wall,bool rouse=false) {
+    unsigned weigh(Broker &b,unsigned busy,unsigned now,unsigned wall,bool rouse=false,bool lift=false) {
         auto &v=b.trace.data->stats.v;
         if (!tuned) {
             // The address is that of the chip's sibling (GpuScale.h) and has
@@ -388,7 +392,7 @@ struct Device {
             Votes::points[3].khz,Votes::points[4].khz,Votes::points[5].khz,
             Votes::points[6].khz,Votes::points[7].khz,Votes::points[8].khz};
         power.look(__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE));
-        const unsigned want=governor.next(worked,wall,now,t,top(),khz,rouse);
+        const unsigned want=governor.next(worked,wall,now,t,top(),khz,rouse,lift);
         tuned=now ? now:1;tunedBusy=busy;
         return want;
     }
@@ -409,7 +413,8 @@ struct Device {
         const auto load=turnip::load();
         const bool over=!tuned || wall>=Governor::window;
         const bool rouse=!over && !tuneFailed && governor.roused(int(load.busyUs-tunedBusy)>0 ? load.busyUs-tunedBusy:0,top());
-        if (!over && !rouse) return;
+        const bool lift=turnip::lifted() && tuned && !tuneFailed && governor.lifts(top());
+        if (!over && !rouse && !lift) return;
         if (!tuned) {
             governor={};tuneFailed=counted=0;seated=false;power={};
             ringsFrom=now;
@@ -423,7 +428,7 @@ struct Device {
         // One that has come back: the mark first, then the row.
         if (guarded && !seated && load.served && ladder.open() && save(ladder,Climbed)) ladder.trying=0;
         seated=load.served;
-        const unsigned want=weigh(*b,load.busyUs,now,wall,rouse);
+        const unsigned want=weigh(*b,load.busyUs,now,wall,rouse,lift);
         if (want && want!=governor.level && !tuneFailed) voted(b->trace.data->stats.v,t.otherVote(want),want);
     }
     // What everybody may read (GpuNote.h), at each round of the service.
@@ -616,11 +621,11 @@ struct Device {
                     b->p.fallback,S::read(d.unqueued),Broker::read(b->dpu.moves),Broker::read(b->dpu.fail),relit,t.showLost,b->p.error);
                 // 27.3-0.0.22: the clock, with the milliseconds at each row; and frames that took more than 50 ms from the swap to the
                 // end of their copy, with who had the GPU when that was noticed.
-                journal.line("M7 turnip clock level=%u most=%u trying=%u proven=%u heat=%u hottest=%u votes=%u fails=%u busy=%u ms=%u,%u,%u,%u,%u,%u,%u,%u,%u proof=%u full=%u gate=%x\n",
+                journal.line("M7 turnip clock level=%u most=%u trying=%u proven=%u heat=%u hottest=%u votes=%u fails=%u busy=%u ms=%u,%u,%u,%u,%u,%u,%u,%u,%u proof=%u full=%u gate=%x lifts=%u\n",
                     governor.level,top(),ladder.trying,ladder.proven,Broker::read(v[Stats::Heat]),Broker::read(v[Stats::MostHeat]),
                     Broker::read(v[Stats::Votes]),Broker::read(v[Stats::VoteFails]),tunedBusy/1000,
                     v[Stats::LevelMs],v[Stats::LevelMs+1],v[Stats::LevelMs+2],v[Stats::LevelMs+3],v[Stats::LevelMs+4],
-                    v[Stats::LevelMs+5],v[Stats::LevelMs+6],v[Stats::LevelMs+7],v[Stats::LevelMs+8],ladder.busyMs,ladder.fullMs,t.gated);
+                    v[Stats::LevelMs+5],v[Stats::LevelMs+6],v[Stats::LevelMs+7],v[Stats::LevelMs+8],ladder.busyMs,ladder.fullMs,t.gated,turnip::lifts());
                 const unsigned all=__atomic_load_n(&t.longCount,__ATOMIC_ACQUIRE);
                 for (unsigned i=longTold+T::longKept<all ? all-T::longKept:longTold;i!=all;i++) {
                     const auto &l=t.longs[i%T::longKept];
@@ -651,23 +656,21 @@ struct Device {
         journal.flush();
         return journal.kept();
     }
-    // The system cache and the SMMU's prefetch, as root asks (FarMemory.h). Its windows are opened with the first wish.
-    FarMemory<Device> far_{*this};
-    bool farOpen() {
-        using Far=FarMemory<Device>;
-        for (unsigned i=0;i<Far::Places;i++)
-            if (!farWindow[i].data && !farWindow[i].open(Far::windows[i],Far::windowBytes,i==Far::All)) return false;
-        return true;
+    // The system cache and the SMMU's prefetch, as root asks (FarMemory.h). The cache's tables are the platform's: found with the first wish.
+    FarMemory<Device> far_;
+    surface6::PlatformClient keeper;
+    bool cache(surface6::CacheAsk::What what,unsigned number,surface6::CacheAsk &a) {
+        if (!keeper.find(0)) return false;
+        return what==surface6::CacheAsk::Look ? keeper.lookCache(number,a):keeper.changeCache(what,number,a);
     }
-    unsigned far(unsigned place,unsigned offset) {return farWindow[place].get(offset);}
-    void far(unsigned place,unsigned offset,unsigned value) {farWindow[place].set(offset,value);}
     // What is about to be touched, on the disk before it is: a machine that restarts leaves this line as its last. flush() waits for the volume and for the
     // drive's cache (Journal::hard, run()). False when that did not happen: the journal is full, still in memory only, or the disk did not take it.
     bool next(const char *what,unsigned number) {
         journal.line("M7 far next %s (%x)\n",what,number);
         journal.flush();
-        return journal.hard && !journal.early && journal.kept() && journal.offset<journal.limit && !journal.hardError;
+        return onDisk();
     }
+    bool onDisk() const {return journal.hard && !journal.early && journal.kept() && journal.offset<journal.limit && !journal.hardError;}
     // From the service thread in each of its rounds. BANK: the GPU's context bank in its SMMU.
     void turnipFar(unsigned bank,bool revived=false) {
         if (revived) far_.revived();
@@ -675,15 +678,17 @@ struct Device {
             look=__atomic_load_n(&farLook,__ATOMIC_ACQUIRE);
         if (cache==far_.triedCache && ahead==far_.triedPrefetch && look==far_.lookedFor) return;
         if (turnip::pending()) return;
+        // By itself at the start: not before the journal can say what is done. What root looks at does not wait, and hears why it cannot be.
+        if (!far_.begun && look==far_.lookedFor && !onDisk()) return;
         far_.bank=bank;
-        if (!far_.serve(cache,ahead,look)) return;
+        if (!far_.serve(*this,cache,ahead,look)) return;
         __atomic_store_n(&cacheNow,far_.cache(),__ATOMIC_RELEASE);
         __atomic_store_n(&prefetchNow,far_.prefetch(),__ATOMIC_RELEASE);
         // Only what serve() has read: nothing is touched for this line.
         const auto &f=far_;
         const bool read=f.step && !f.stepWhy;
-        snprintf(farText,sizeof(farText),"step=%u of %u: %s = %x why=%u read=%x cache=%d why=%u numbered=%u prefetch=%d why=%u actlr=%x was=%x",f.step,f.count,
-            read ? f.steps[f.step-1].name:"nothing",read ? f.value[f.step-1]:0,f.stepWhy,f.seen,f.cache(),f.why,unsigned(f.numbered),f.prefetch(),f.mmuWhy,
+        snprintf(farText,sizeof(farText),"step=%u of %u: %s = %x state=%x why=%u read=%x cache=%d why=%u numbered=%u prefetch=%d why=%u actlr=%x was=%x",f.step,f.count,
+            read ? f.steps[f.step-1].name:"nothing",read ? f.value[f.step-1]:0,read ? f.state[f.step-1]:0,f.stepWhy,f.seen,f.cache(),f.why,unsigned(f.numbered),f.prefetch(),f.mmuWhy,
             f.actlr,f.actlrBefore);
         journal.line("M7 far %s\n",farText);
         journal.flush();

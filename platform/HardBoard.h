@@ -16,7 +16,7 @@
 
 namespace surface8 {
 struct HardBoard {
-    enum Place : unsigned { Smem, Mutex, Ipcc, Rsc, CmdDb, Adsp, AdspDtb, Smmu, Lpass, Tlmm, Camera, Gcc, I2c5, Cache, CacheAll, Video, VideoCc, VideoRam,
+    enum Place : unsigned { Smem, Mutex, Ipcc, Rsc, CmdDb, Adsp, AdspDtb, Smmu, Lpass, Tlmm, Camera, Gcc, I2c5, Video, VideoCc, VideoRam,
                             Cdsp, CdspDtb, Router0, Router1, UsbPhy, UsbAux, Tcsr, Usb0, Usb1, DispCc, Screens, Places };
     enum Kind : unsigned { Look, Registers, Ram };              // RAM: reserved for another processor, written past the caches
     struct Window { uint64_t at; uint32_t bytes; Kind kind; };
@@ -34,8 +34,6 @@ struct HardBoard {
         {0x0ac00000, 0x200000, Registers},
         {0x00100000, 0x1f9000, Registers},      // the clocks that the cameras get from outside
         {0x00b94000, 0x4000, Registers},        // the cameras' power chip
-        {0x21800000, 0x100000, Look},           // the system cache's first bank
-        {0x20400000, 0x100000, Registers},      // and all of its banks at once
         {0x0aa00000, 0xf0000, Registers},       // the video unit, its clocks, and what is reserved for its firmware
         {0x0aaf0000, 0x10000, Registers},
         {0x92900000, 0xc00000, Ram},

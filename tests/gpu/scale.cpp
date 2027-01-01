@@ -79,5 +79,29 @@ int main() {
         assert((r.level=r.next(5000,40000,now,955,9,all,true))==1 && (r.held=false,!r.roused(9000,9)));
         assert(r.next(5000,40000,now,Heat::none,9,all,true)<=Governor::safe);
     }
+    {   // A program's job after a rest: the highest row at once, and only for that window if there is no more.
+        constexpr unsigned all[]={0,310000,410000,572000,760000,820000,915000,1070000,1185000,1350000};
+        Governor r;
+        const auto idle=[&](unsigned n) {for (unsigned i=0;i<n;i++) {now+=50000;r.level=r.next(0,50000,now,400,9,all);}};
+        idle(30);
+        assert(r.level==1 && !r.held && r.lifts(9) && !r.lifts(1));
+        assert((r.level=r.next(0,20000,now,400,9,all,false,true))==9 && !r.held && !r.lifts(9));
+        now+=50000;
+        assert((r.level=r.next(2000,50000,now,400,9,all))<=2 && !r.held && r.lifts(9));       // 2 ms of work, and it falls
+        // One of 2 ms every 300 ms: a sixth of the time at the highest row and not all of it.
+        unsigned high=0;
+        for (unsigned i=0;i<40;i++) {r.level=r.next(0,1000,now,400,9,all,false,true);high+=r.level==9;now+=50000;r.level=r.next(2000,50000,now,400,9,all);assert(r.level<=2);idle(5);}
+        assert(high==40 && r.level==1);
+        // Lifted just behind a look, with the job under way: still only for the window.
+        assert((r.level=r.next(900,1000,now,400,9,all,false,true))==9 && !r.held);now+=50000;
+        assert((r.level=r.next(2000,50000,now,400,9,all))<=2 && !r.held);idle(3);
+        // One that goes on: it stays, and then for as long as ever.
+        r.level=r.next(0,1000,now,400,9,all,false,true);now+=50000;
+        assert((r.level=r.next(45000,50000,now,400,9,all))==9 && r.held && !r.lifts(9));
+        for (unsigned i=0;i<29;i++) {now+=50000;assert((r.level=r.next(0,50000,now,400,9,all))==9);}
+        idle(2);assert(r.level==1);
+        // Heat and the proven rows hold it down as ever.
+        assert(r.next(0,1000,now,955,9,all,false,true)==1 && r.next(0,1000,now+1,400,5,all,false,true)==5 && r.next(0,1000,now+2,Heat::none,9,all,false,true)<=Governor::safe);
+    }
     puts("PASS frequency by load, held through a drag, capped by temperature with 3 degrees back, 572 MHz without a reading");
 }

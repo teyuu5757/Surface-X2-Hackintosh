@@ -268,12 +268,26 @@ def own_args(args, layout, own):
     return args + " " + OWN_ARG
 
 
+VIRT_TIMEOUTS = (("lock", 40), ("lock-panic", 40), ("ticket-lock", 40), ("debug-ack", 100))
+
+
+def page_args(port):
+    """Pages of 16 KB since 27.3-1.0.17, as on a Mac (kernel/patches/surface-desktop/0038); 27.3-1.0.16 had shown them on the Surface. SURFACE_PAGES=4 in the
+    environment makes a start with 4 KB. 0038-pages-of-16-KB.md beside the patch has the list of what was made ready."""
+    wish = os.environ.get("SURFACE_PAGES", "")
+    if wish not in ("", "4", "16"):
+        raise ValueError("SURFACE_PAGES is 4 or 16")
+    return "" if wish == "4" else " surface-pages=16"
+
+
 def boot_args(layout, port, *, usb_trace=False, sam=False):
     # The upstream compatibility arguments, with the Surface counter frequency
     # and UUIDs of the two prepared APFS physical stores.
     # DroidVM's host-scheduled vCPUs use longer lock and debugger IPI timeouts.
     # QEMU TCG needs the same allowance; Surface runs directly on its CPUs.
-    timeouts = " ml-timeout-lock-scale=40 ml-timeout-debug-ack-scale=100" if port == 2 else ""
+    # Each limit has a name of its own. Until 27.3-1.0.8 only the first was longer, and a mutex (lock-panic) or a ticket lock that waited for a processor the
+    # Mac did not run for 0.7 s ended the emulator's system. A lock that never comes free still does, after half a minute.
+    timeouts = "".join(f" ml-timeout-{name}-scale={times}" for name, times in VIRT_TIMEOUTS) if port == 2 else ""
     if usb_trace and port != 3:
         raise ValueError("USB trace requires Surface boot storage")
     args = (F.args.replace(" rd=md0", "") + f" m4-mib={WINDOW_MIB} surface-m5=6 vc-text=1 rootauth=0"
@@ -281,7 +295,7 @@ def boot_args(layout, port, *, usb_trace=False, sam=False):
             f" droidvm-timebase-hz=19200000{timeouts}"
             " k27-deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/ospredictiond"
             f" surface-m5-root-media={layout['system']['partition']}"
-            f" surface-m5-isc-media={layout['isc']['partition']}")
+            f" surface-m5-isc-media={layout['isc']['partition']}") + page_args(port)
     if port == 3:
         args += " " + PANIC_ARG
     # On 26C60 this emits the prepared TRBs and transfer events for every

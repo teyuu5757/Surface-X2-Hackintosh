@@ -1,0 +1,308 @@
+SPDX-License-Identifier: MIT
+
+kernel: what a submission costs the processor, by place
+
+Handing one small job to the GPU takes the Surface 42 us, an M4 Pro 13. A sampler showed that most of it is spent where a spinlock is let go, which only
+says that no interrupt comes while it is held. So each lock on the way tells how long it was waited for and how long it was held, by who took it; the
+registers are timed one by one, and the CPUs counted on which programs submit and interrupts are served.
+
+Off unless asked for, and then only the clock is read more often: nothing is done otherwise or in another order.
+
+diff --git a/kernel/GpuDevice.cpp b/kernel/GpuDevice.cpp
+index 30d49bf..b2bf979 100644
+--- a/kernel/GpuDevice.cpp
++++ b/kernel/GpuDevice.cpp
+@@ -429,8 +429,9 @@ IOReturn GpuDevice::submit(GpuConnection *c,const void *input,size_t bytes,uint6
+     if(!job)return kIOReturnNoMemory;
+     GpuJob *writers=nullptr;
+     IOReturn status;
++    gpuPrice.job();
+     {
+-        GpuHeld held(lock_);
++        GpuPriced held(lock_,GpuPrice::DeviceSubmit);
+         status=resolveLocked(c,job,request,at);
+         if(status)letGoLocked(job);
+         else {
+@@ -490,7 +491,7 @@ void GpuDevice::drive()
+     IOReturn status;
+     bool placed;
+     {
+-        GpuHeld held(lock_);
++        GpuPriced held(lock_,GpuPrice::DeviceDrive);
+         config_.space->settle();
+         status=scheduler_.place(&placed);
+         if(scheduler_.bindable())GpuCallEnter(binder_);
+@@ -516,7 +517,7 @@ void GpuDevice::retired()
+     scheduler_.complete();
+     bool work=false;
+     for(GpuJob *done=scheduler_.takeDone();done;) {
+-        GpuHeld held(lock_);
++        GpuPriced held(lock_,GpuPrice::DeviceRetire);
+         for(unsigned batch=0;done && batch<16;++batch) {
+             GpuJob *job=done;
+             done=job->next;
+diff --git a/kernel/GpuDevice.h b/kernel/GpuDevice.h
+index f2febd5..5673e69 100644
+--- a/kernel/GpuDevice.h
++++ b/kernel/GpuDevice.h
+@@ -160,7 +160,7 @@ public:
+     /* GpuScheduler::whenHanded. */
+     void whenHanded(void (*handed)()) {scheduler_.whenHanded(handed);}
+     /* The fence interrupt. */
+-    void completed() {if(started_)scheduler_.complete();}
++    void completed() {if(started_)scheduler_.complete(GpuPrice::RingsInterrupt);}
+     /* Soon after it, on a thread: references go, waiting jobs get their turn. */
+     void retired();
+     /* About once a second, whether the GPU sleeps or not: when the system is short of memory, surfaces nothing used since the last tick give
+diff --git a/kernel/GpuHardware.h b/kernel/GpuHardware.h
+index 2a0f45d..2f2d85d 100644
+--- a/kernel/GpuHardware.h
++++ b/kernel/GpuHardware.h
+@@ -2,6 +2,7 @@
+ #ifndef GPU_HARDWARE_H
+ #define GPU_HARDWARE_H
+ #include "GpuPlatform.h"
++#include "GpuPrice.h"
+ #include "../gpu_abi.h"
+ 
+ /* What the core asks of a GPU. The driver of one implements GpuRings, GpuWalker and GpuPower, gives them to GpuDevice::start(), and calls
+@@ -24,6 +25,7 @@ public:
+     /* Any context, after every submission and every interrupt, and by whoever waits, should an interrupt get lost: has the GPU go to another
+      * ring when that one's turn has come. */
+     virtual void look()=0;
++    virtual void lookFrom(GpuPrice::Place) {look();}   /* the same, by somebody whose time is counted by itself */
+     virtual unsigned current() const=0;
+     /* An idle ring other than Desktop gets a program that has had so much of the GPU's time; how much that is by now. */
+     virtual void enter(unsigned ring,uint64_t used)=0;
+diff --git a/kernel/GpuPrice.cpp b/kernel/GpuPrice.cpp
+new file mode 100644
+index 0000000..758efb1
+--- /dev/null
++++ b/kernel/GpuPrice.cpp
+@@ -0,0 +1,60 @@
++/* SPDX-License-Identifier: MIT */
++/* Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors */
++#include "GpuPrice.h"
++#include <stdarg.h>
++#if defined(GPU_HOST_TEST)
++#include <stdio.h>
++#endif
++
++GpuPrice gpuPrice;
++
++void GpuPrice::turn(bool now)
++{
++    __atomic_store_n(&on,0u,__ATOMIC_SEQ_CST);
++    if(!now)return;
++    /* Who is in the middle of something adds to the new sums: one among many thousand. */
++    const auto zero=[](uint64_t &of) {__atomic_store_n(&of,uint64_t(0),__ATOMIC_RELAXED);};
++    const auto none=[&](Sum &of) {zero(of.count);zero(of.wait);zero(of.held);};
++    for(Sum &of:locks)none(of);
++    for(Sum &of:steps)none(of);
++    for(Sum &of:ways)none(of);
++    for(uint64_t &of:submits)zero(of);
++    for(uint64_t &of:interrupts)zero(of);
++    zero(jobs);
++    const uint64_t began=GpuNow();
++    for(unsigned i=0;i<1000;++i)(void)GpuNow();
++    clock=GpuNow()-began;
++    __atomic_store_n(&on,1u,__ATOMIC_SEQ_CST);
++}
++
++size_t GpuPrice::tell(char *text,size_t room) const
++{
++    static const char *const places[Places]={"rings: look after the words","rings: look at the end of a submission","rings: look in the handler","rings: enter",
++        "rings: everybody else","device: submit","device: drive","device: retire","running: a job goes on","running: complete"};
++    static const char *const names[Steps]={"the GPU's pointer is written","the barrier behind it","the GMU is asked whether it came","the handler reads why",
++        "the handler clears it","the whole handler"};
++    static const char *const who[Ways]={"rings: the same CPU had it last","rings: one of the same six","rings: one of the other six"};
++    size_t at=0;
++    const auto say=[&](const char *format,...) __attribute__((format(printf,2,3))) {
++        va_list ap;
++        va_start(ap,format);
++        const int n=at<room?vsnprintf(text+at,room-at,format,ap):0;
++        va_end(ap);
++        if(n>0)at=at+size_t(n)<room?at+size_t(n):room-1;
++    };
++    const auto of=[](const uint64_t &value) {return __atomic_load_n(&value,__ATOMIC_RELAXED);};
++    const auto mean=[&](uint64_t ticks,uint64_t n) {return static_cast<unsigned long long>(n?GpuAbsToNs(ticks)/n:0);};
++    say("on=%u clock=%lluns jobs=%llu\n",on,static_cast<unsigned long long>(GpuAbsToNs(clock)/1000),static_cast<unsigned long long>(of(jobs)));
++    const auto lines=[&](const Sum *sums,const char *const *what,unsigned count) {
++        for(unsigned i=0;i<count;++i)if(const uint64_t n=of(sums[i].count))
++            say("%-40s n=%llu wait=%lluns held=%lluns\n",what[i],static_cast<unsigned long long>(n),mean(of(sums[i].wait),n),mean(of(sums[i].held),n));
++    };
++    lines(locks,places,Places);lines(ways,who,Ways);lines(steps,names,Steps);
++    const auto cpus=[&](const char *what,const uint64_t *counts) {
++        say("%s",what);
++        for(unsigned i=0;i<Cpus;++i)say(" %llu",static_cast<unsigned long long>(of(counts[i])));
++        say("\n");
++    };
++    cpus("submissions by CPU:",submits);cpus("interrupts by CPU:",interrupts);
++    return at;
++}
+diff --git a/kernel/GpuPrice.h b/kernel/GpuPrice.h
+new file mode 100644
+index 0000000..7671345
+--- /dev/null
++++ b/kernel/GpuPrice.h
+@@ -0,0 +1,96 @@
++/* SPDX-License-Identifier: MIT */
++/* Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors */
++#ifndef GPU_PRICE_H
++#define GPU_PRICE_H
++#include "GpuPlatform.h"
++#if defined(GPU_HOST_TEST)
++inline unsigned HostCpu=0;                             /* a test's */
++#else
++#include <machine/machine_routines.h>
++#endif
++
++/* What it costs the processor to hand a job to the GPU, by place: how long a lock was waited for and how long it was held, what the registers
++ * take, and which CPU had what. Off unless somebody asks, and then each place reads the clock two or three times; tell() says how long that
++ * takes. Nothing here changes what is done, or in which order. */
++struct GpuPrice {
++    /* Locks: of the rings (a spinlock, no interrupts while it is held), of the device and of the list of what runs. Else is everybody who is
++     * not named. */
++    enum Place : unsigned {
++        RingsGive,RingsPlaced,RingsInterrupt,RingsEnter,RingsElse,    /* look() after the words of a job; at the end of place(); in the handler */
++        DeviceSubmit,DeviceDrive,DeviceRetire,RunningEmit,RunningComplete,Places};
++    /* And what stands still on a register: the GPU's pointer, the barrier behind it, the GMU's answer whether it came through; the handler's. */
++    enum Step : unsigned {Pointer,Barrier,Answer,HandlerReads,HandlerClears,Handler,Steps};
++    /* The lock of the rings again, by who had it last: the same CPU, one of the same six, one of the other six. */
++    enum Way : unsigned {Same,Near,Far,Ways};
++    enum : unsigned {Cpus=12,Group=6};
++    struct Sum {uint64_t count,wait,held;};
++    Sum locks[Places],steps[Steps],ways[Ways];
++    uint64_t jobs,submits[Cpus],interrupts[Cpus];
++    uint64_t clock;                                    /* a thousand looks at the clock */
++    uint32_t on,holder;                                /* holder: the last CPU that had the rings' lock, and one */
++
++    static unsigned cpu()
++    {
++#if defined(GPU_HOST_TEST)
++        return HostCpu;
++#else
++        const unsigned n=unsigned(ml_get_cpu_number_local());
++        return n<Cpus?n:unsigned(Cpus)-1;
++#endif
++    }
++    static void add(uint64_t &to,uint64_t n) {__atomic_fetch_add(&to,n,__ATOMIC_RELAXED);}
++    bool counts() const {return __atomic_load_n(&on,__ATOMIC_RELAXED);}
++    void job() {if(counts()) {add(jobs,1);add(submits[cpu()],1);}}
++    void interrupt() {if(counts())add(interrupts[cpu()],1);}
++    /* Begins anew each time it is switched on. */
++    void turn(bool now);
++    /* One line for each place that anybody was at, in ns on average. Returns the bytes, without the zero. */
++    size_t tell(char *text,size_t room) const;
++};
++extern GpuPrice gpuPrice;
++
++/* As GpuHeld. */
++template<class Lock> class GpuPriced {
++    Lock &lock_;
++    const GpuPrice::Place place_;
++    unsigned way_=GpuPrice::Ways;
++    uint64_t got_=0;
++public:
++    GpuPriced(Lock &lock,GpuPrice::Place place):lock_(lock),place_(place)
++    {
++        if(!gpuPrice.counts()) {lock_.lock();return;}
++        const uint64_t asked=GpuNow();
++        lock_.lock();
++        got_=GpuNow();
++        GpuPrice::Sum &sum=gpuPrice.locks[place_];
++        GpuPrice::add(sum.count,1);GpuPrice::add(sum.wait,got_-asked);
++        if(place_<=GpuPrice::RingsElse) {
++            const unsigned here=GpuPrice::cpu(),last=gpuPrice.holder;
++            gpuPrice.holder=here+1;
++            way_=!last || last-1==here?GpuPrice::Same:(last-1)/GpuPrice::Group==here/GpuPrice::Group?GpuPrice::Near:GpuPrice::Far;
++            GpuPrice::add(gpuPrice.ways[way_].count,1);GpuPrice::add(gpuPrice.ways[way_].wait,got_-asked);
++        }
++    }
++    ~GpuPriced()
++    {
++        if(got_) {
++            const uint64_t held=GpuNow()-got_;
++            GpuPrice::add(gpuPrice.locks[place_].held,held);
++            if(way_<GpuPrice::Ways)GpuPrice::add(gpuPrice.ways[way_].held,held);
++        }
++        lock_.unlock();
++    }
++    GpuPriced(const GpuPriced &)=delete;
++    GpuPriced &operator=(const GpuPriced &)=delete;
++};
++/* How long this block takes. */
++class GpuTimed {
++    const GpuPrice::Step step_;
++    const uint64_t began_;
++public:
++    explicit GpuTimed(GpuPrice::Step step):step_(step),began_(gpuPrice.counts()?GpuNow():0) {}
++    ~GpuTimed() {if(began_) {GpuPrice::add(gpuPrice.steps[step_].count,1);GpuPrice::add(gpuPrice.steps[step_].held,GpuNow()-began_);}}
++    GpuTimed(const GpuTimed &)=delete;
++    GpuTimed &operator=(const GpuTimed &)=delete;
++};
++#endif
+diff --git a/kernel/GpuScheduler.cpp b/kernel/GpuScheduler.cpp
+index a3373e5..0039037 100644
+--- a/kernel/GpuScheduler.cpp
++++ b/kernel/GpuScheduler.cpp
+@@ -64,7 +64,7 @@ IOReturn GpuScheduler::emit(GpuJob *job,unsigned on)
+     }
+     job->queue->served=++placed_;
+     {
+-        GpuHeld held(completion_);
++        GpuPriced held(completion_,GpuPrice::RunningEmit);
+         Lane &lane=lanes_[on];
+         if(!lane.running.first) {
+             lane.busy_since=GpuNow();
+@@ -113,7 +113,7 @@ IOReturn GpuScheduler::place(bool *placed)
+         if(!next)pending_.last=best;
+         *placed=true;
+     }
+-    complete();                                        /* a short one may have passed before it was on the list */
++    complete(GpuPrice::RingsPlaced);                   /* a short one may have passed before it was on the list */
+     return status==kIOReturnBusy?kIOReturnSuccess:status;   /* a full ring: its next completion places more */
+ }
+ 
+@@ -170,12 +170,12 @@ void GpuScheduler::bound(GpuJob *job)
+     end(job);
+ }
+ 
+-bool GpuScheduler::complete()
++bool GpuScheduler::complete(GpuPrice::Place from)
+ {
+-    rings_->look();
++    rings_->lookFrom(from);
+     bool any=false;
+     {
+-        GpuHeld held(completion_);
++        GpuPriced held(completion_,GpuPrice::RunningComplete);
+         for(unsigned ring=0;ring<GpuRings::Count;++ring) {
+             Lane &lane=lanes_[ring];
+             const uint32_t fence=rings_->completed(ring);
+diff --git a/kernel/GpuScheduler.h b/kernel/GpuScheduler.h
+index 23591f3..5327a4b 100644
+--- a/kernel/GpuScheduler.h
++++ b/kernel/GpuScheduler.h
+@@ -66,7 +66,7 @@ public:
+     void bound(GpuJob *);
+     void halt(bool halted) {halted_=halted;}
+     /* Any context, the fence interrupt's included: publishes what the rings finished; whether that was anything. */
+-    bool complete();
++    bool complete(GpuPrice::Place from=GpuPrice::RingsElse);
+     bool running() const
+     {
+         for(const Lane &lane:lanes_)if(lane.depth())return true;
+diff --git a/tests/host-tests.toml b/tests/host-tests.toml
+index 8195959..77dddf0 100644
+--- a/tests/host-tests.toml
++++ b/tests/host-tests.toml
+@@ -13,7 +13,7 @@ mkdir -p "$OUT/host/IOKit" "$OUT/host/libkern/c++" "$OUT/obj"
+ for h in IOKit/{IOTypes,IOReturn,IOLib,IOBufferMemoryDescriptor}.h libkern/c++/OSObject.h; do echo '#include "GpuHost.h"' > "$OUT/host/$h"; done
+ flags="-O1 -DGPU_HOST_TEST -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -isystem $OUT/host -Itests/kernel/fake -Itests/kernel -Ikernel -Ikernel/ArmSmmu4K -I."
+ for f in kernel/ArmSmmu4K/*.c; do cc -std=c11 $flags -c "$f" -o "$OUT/obj/$(basename "$f" .c).o"; done
+-for f in kernel/Gpu{Device,Memory,Residency,Scheduler,Space,SurfaceCache}.cpp tests/kernel/HostSched.cpp; do
++for f in kernel/Gpu{Device,Memory,Price,Residency,Scheduler,Space,SurfaceCache}.cpp tests/kernel/HostSched.cpp; do
+   c++ -std=c++23 $flags -c "$f" -o "$OUT/obj/$(basename "$f" .cpp).o"
+ done
+ for t in gpu-device sparse-memory; do

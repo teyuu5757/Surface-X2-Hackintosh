@@ -12,7 +12,7 @@
 #include <sys/sysctl.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <pexpert/pexpert.h>
-#include "MoreMemory.h"
+#include "TableViews.h"
 #include "Timeline.h"
 #include "Window.h"
 #include "handoff/ProbeKernel.h"
@@ -21,18 +21,28 @@ extern "C" uint32_t ml_adopt_outside_pages(uint32_t first, uint32_t count);
 inline void *operator new(size_t, void *p) noexcept { return p; }
 
 namespace surface6 {
+// Memory of macOS's own, as it is.
+struct OwnPlace {
+    IOMemoryMap *map = nullptr;
+    const volatile uint64_t *open(uint64_t at, unsigned bytes)
+    {
+        close();
+        map = ProbeMemory::readMap(at, bytes, false);
+        return map ? reinterpret_cast<const volatile uint64_t *>(map->getVirtualAddress()) : nullptr;
+    }
+    void close() { OSSafeReleaseNULL(map); }
+};
 struct MoreBoard {
     static constexpr unsigned piece = 256u << 10;
     const M6Ram *ram;
-    uint64_t window, windowEnd;
-    unsigned lost = ~0u;                                    // the kind of memory that a table was not read from, and why
+    TableViews<OwnPlace> tables;
     Window appsPage, pciePage;
-    struct View { IOMemoryMap *map = nullptr; uint64_t at = 0; unsigned bytes = 0; } views[4], page;
-    MoreBoard(const M6Ram *map, uint64_t from, uint64_t to) : ram(map), window(from), windowEnd(to) {}
+    struct Page { IOMemoryMap *map = nullptr; uint64_t at = 0; unsigned bytes = 0; } page;                  // plain pages that are added up
+    MoreBoard(const M6Ram *map, uint64_t from, uint64_t to) : ram(map), tables(map, from, to) {}
     bool open() { return appsPage.open(0x15000000, 0x100000) && pciePage.open(0x15480000, 4096); }
     void letGo()
     {
-        for (auto &v : views) OSSafeReleaseNULL(v.map);
+        tables.close();
         OSSafeReleaseNULL(page.map);
     }
     void close()
@@ -44,36 +54,20 @@ struct MoreBoard {
     uint32_t apps(unsigned at) const { return appsPage.get(at); }
     uint32_t pcie(unsigned at) const { return pciePage.get(at); }
     uint64_t pcie64(unsigned at) const { return *reinterpret_cast<const volatile uint64_t *>(pciePage.data + at); }
-    static const volatile uint64_t *show(View &v, uint64_t at, unsigned bytes, bool nc)
-    {
-        if (!v.map || v.at != at || v.bytes != bytes) {
-            OSSafeReleaseNULL(v.map);
-            v.map = ProbeMemory::readMap(at, bytes, nc);
-            v.at = at;
-            v.bytes = bytes;
-        }
-        return v.map ? reinterpret_cast<const volatile uint64_t *>(v.map->getVirtualAddress()) : nullptr;
-    }
-    // Memory of the firmware that its own tables let it read: the processor reads ahead wherever there is a place, so nothing else gets one.
-    const volatile uint64_t *view(uint64_t at, unsigned bytes, unsigned slot)
-    {
-        if (slot >= 4) return nullptr;
-        if (at >= window && at + bytes <= windowEnd) return show(views[slot], at, bytes, false);       // one of our drivers' directories
-        if (!MoreMemory<MoreBoard>::readable(ram, at, bytes)) {
-            const M6RamRun *run = M6FindRun(ram->finalMap, ram->finalCount, at);
-            lost = run ? run->kind | M6Cover(ram, at, bytes, 0, 0).reason << 8 : M6Other;
-            return nullptr;
-        }
-        return show(views[slot], at, bytes, M6Cover(ram, at, bytes, 0, 0).nc);
-    }
-    bool plain(uint64_t at) const { const M6Access may = M6Cover(ram, at, 4096, 1, 0); return !may.reason && !may.nc; }
+    const volatile uint64_t *view(uint64_t at, unsigned bytes, unsigned slot) { return tables.view(at, bytes, slot); }
+    // All of the kernel's page that AT is in: that much gets a place when it is added up.
+    bool plain(uint64_t at) const { const M6Access may = M6Cover(ram, trunc_page_64(at), PAGE_SIZE, 1, 0); return !may.reason && !may.nc; }
     // PLAIN pages alone. As much of the run around the page as is plain is shown at once.
     uint32_t sum(uint64_t at)
     {
         if (!page.map || at < page.at || at + 4096 > page.at + page.bytes) {
-            unsigned bytes = 4096;
-            while (bytes < piece && !M6Cover(ram, at, bytes * 2, 1, 0).reason) bytes *= 2;
-            if (!show(page, at, bytes, false)) return 0;
+            const uint64_t from = trunc_page_64(at);
+            unsigned bytes = PAGE_SIZE;
+            while (bytes < piece && !M6Cover(ram, from, bytes * 2, 1, 0).reason) bytes *= 2;
+            OSSafeReleaseNULL(page.map);
+            if (!(page.map = ProbeMemory::readMap(from, bytes, false))) return 0;
+            page.at = from;
+            page.bytes = bytes;
         }
         const auto *p = reinterpret_cast<const volatile uint64_t *>(page.map->getVirtualAddress() + (at - page.at));
         uint64_t a = 0x9e3779b97f4a7c15ull;
@@ -97,14 +91,14 @@ struct MoreReport {
     void from(const Beside &b)
     {
         for (unsigned i = 0; i < Beside::Steps; ++i) of[i] = b.of[i];
-        lost = b.io.lost; odd = b.odd; why = b.why; banks = b.banks; streams = b.streams; tables = b.tables;
+        lost = b.io.tables.lost; odd = b.odd; why = b.why; banks = b.banks; streams = b.streams; tables = b.tables;
     }
     // In MiB, but for what is held and moved, which are pages. LOOKED, FROM and TO: milliseconds since the kernel started.
     int print(char *text, unsigned room) const
     {
-        return snprintf(text, room, "stage=%u why=%u banks=%u streams=%u tables=%u free=%u/%u/%u code=%u/%u/%u data=%u/%u/%u/%u odd=%u refused=%u looks=%u looked=%u from=%u to=%u lost=%x", stage, why, banks,
+        return snprintf(text, room, "stage=%u why=%u banks=%u streams=%u tables=%u free=%u/%u/%u code=%u/%u/%u data=%u/%u/%u/%u odd=%u refused=%u looks=%u looked=%u from=%u to=%u lost=%x windows=%u", stage, why, banks,
                         streams, tables, of[0].taken >> 8, of[0].pages >> 8, of[0].held, of[1].taken >> 8, of[1].pages >> 8, of[1].held, of[2].taken >> 8, of[2].pages >> 8,
-                        of[2].held, of[2].moved, odd, of[0].refused + of[1].refused + of[2].refused, looks, looked, began, done, lost);
+                        of[2].held, of[2].moved, odd, of[0].refused + of[1].refused + of[2].refused, looks, looked, began, done, lost, __atomic_load_n(&ExactWindow::held, __ATOMIC_RELAXED));
     }
 };
 static MoreReport moreReport;
@@ -144,59 +138,67 @@ template<class Desktop, class Say, class SayBeside> void haveMore(const M6Ram *r
     b->windowEnd = windowEnd;
     b->held = static_cast<uint64_t *>(IOMallocZeroData(bits));
     b->seen = static_cast<uint64_t *>(IOMallocZeroData(bits));
-    const bool opened = board->open();
-    // The picture of the start, in which the kernel writes what it says at its end.
-    PE_Video video{};
-    if (b->held && IOService::getPlatform() && IOService::getPlatform()->getConsoleInfo(&video) == kIOReturnSuccess)
-        b->hold(video.v_baseAddr & ~uint64_t(3), uint64_t(video.v_rowBytes) * video.v_height);
-    // Before our drivers have their devices: the firmware's tables, and what its data is now. Until 27.3-1.0.4 the data was looked at only after the
-    // desktop was there, and then for three minutes. Nothing ever changed in them, and what the drivers set going at the start was over.
-    bool known = false;
-    if (b->held && b->seen && opened) {
-        // With the firmware's tables, and before those of our drivers.
-        auto *beside = b->beside = static_cast<TableNeighbours *>(IOMallocZeroData(sizeof(TableNeighbours)));     // only numbers, all from 0
-        const bool fine = b->survey();
-        b->beside = nullptr;
-        if (beside) {
-            char text[480];
-            beside->print(text, sizeof(text));
-            sayBeside(text);
-            IOFreeData(beside, sizeof(TableNeighbours));
+    b->unit = PAGE_SIZE / Beside::page;
+    if (b->unit > 1) b->ready = static_cast<uint64_t *>(IOMallocZeroData(bits));
+    {
+        const ExactClose<MoreBoard> closing(*board);            // on every way out of here
+        const bool opened = board->open();
+        // The picture of the start, in which the kernel writes what it says at its end.
+        PE_Video video{};
+        if (b->held && IOService::getPlatform() && IOService::getPlatform()->getConsoleInfo(&video) == kIOReturnSuccess) {
+            b->picture = video.v_baseAddr & ~uint64_t(3);
+            b->pictureBytes = uint64_t(video.v_rowBytes) * video.v_height;
+            b->hold(b->picture, b->pictureBytes);
         }
-        b->room = b->of[Beside::Data].pages;
-        if (fine && r.level > 2 && b->room) b->sums = static_cast<uint32_t *>(IOMallocZeroData(b->room * sizeof(uint32_t)));
-        known = b->sums && b->remember();
-    }
-    r.looked = uptimeMs();
-    r.from(*b);
-    r.stage = 1;
-    for (unsigned i = 0; i < 3000 && !desktop(); ++i) IOSleep(20);
-    IOSleep(settle);
-    while (__atomic_load_n(&r.hold, __ATOMIC_ACQUIRE)) IOSleep(500);
-    r.began = r.done = uptimeMs();
-    r.stage = 2;
-    if (b->held && b->seen && opened) {
-        // And with our drivers' tables. Of each step what the map calls so, and of the data what nobody has touched all the while, up to the last moment.
-        (void)b->survey();
-        r.stage = 3;
-        for (unsigned s = Beside::Free; s < Beside::Steps && s < r.level; ++s) {
-            if (s == Beside::Data) {
-                if (!known || b->why || b->of[s].pages != b->room) break;
-                b->compare();
-                ++r.looks;
+        // Before our drivers have their devices: the firmware's tables, and what its data is now. Until 27.3-1.0.4 the data was looked at only after the
+        // desktop was there, and then for three minutes. Nothing ever changed in them, and what the drivers set going at the start was over.
+        bool known = false;
+        if (b->held && b->seen && opened) {
+            // With the firmware's tables, and before those of our drivers.
+            auto *beside = b->beside = static_cast<TableNeighbours *>(IOMallocZeroData(sizeof(TableNeighbours)));     // only numbers, all from 0
+            const bool fine = b->survey();
+            b->beside = nullptr;
+            if (beside) {
+                char text[480];
+                beside->print(text, sizeof(text));
+                sayBeside(text);
+                IOFreeData(beside, sizeof(TableNeighbours));
             }
-            b->take(Beside::Step(s));
-            r.from(*b);
+            b->room = b->of[Beside::Data].pages;
+            if (fine && r.level > 2 && b->room) b->sums = static_cast<uint32_t *>(IOMallocZeroData(b->room * sizeof(uint32_t)));
+            known = b->sums && b->remember();
+        }
+        r.looked = uptimeMs();
+        r.from(*b);
+        r.stage = 1;
+        for (unsigned i = 0; i < 3000 && !desktop(); ++i) IOSleep(20);
+        IOSleep(settle);
+        while (__atomic_load_n(&r.hold, __ATOMIC_ACQUIRE)) IOSleep(500);
+        r.began = r.done = uptimeMs();
+        r.stage = 2;
+        if (b->held && b->seen && opened) {
+            // And with our drivers' tables. Of each step what the map calls so, and of the data what nobody has touched all the while, up to the last moment.
+            (void)b->survey();
+            r.stage = 3;
+            for (unsigned s = Beside::Free; s < Beside::Steps && s < r.level; ++s) {
+                if (s == Beside::Data) {
+                    if (!known || b->why || b->of[s].pages != b->room) break;
+                    b->compare();
+                    ++r.looks;
+                }
+                b->take(Beside::Step(s));
+                r.from(*b);
+            }
         }
     }
     if (b->sums) IOFreeData(b->sums, b->room * sizeof(uint32_t));
     r.from(*b);
     r.done = uptimeMs();
     r.stage = 4;
-    tell();
-    board->close();
+    tell();                     // windows=0: nothing of the firmware's has a place any more
     if (b->held) IOFreeData(b->held, bits);
     if (b->seen) IOFreeData(b->seen, bits);
+    if (b->ready) IOFreeData(b->ready, bits);
     IODelete(b, Beside, 1);
     IODelete(board, MoreBoard, 1);
 }
