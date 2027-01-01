@@ -9,7 +9,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "diagnostics"))
+sys.path[:0] = [str(ROOT / "diagnostics"), str(ROOT / "tests/storage")]
+import real_lines
 import report
 
 READER = (ROOT / "drivers/storage/NvmeDisk.h").read_text()
@@ -27,10 +28,11 @@ def code(text):
 class Storage(unittest.TestCase):
     def test_models(self):
         with tempfile.TemporaryDirectory() as work:
+            real_lines.ours(work)
             for name in ("nvme.cpp", "health.cpp", "disk_boot.c"):
                 cc = ["clang++", "-std=c++17"] if name.endswith("cpp") else ["clang", "-std=c11"]
                 subprocess.run([*cc, "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                                str(Path(__file__).with_name(name)), "-o", f"{work}/t"], check=True)
+                                "-I", work, str(Path(__file__).with_name(name)), "-o", f"{work}/t"], check=True)
                 print(subprocess.run([f"{work}/t"], check=True, timeout=60, capture_output=True, text=True).stdout, end="")
 
     def test_writes_only_ours(self):
