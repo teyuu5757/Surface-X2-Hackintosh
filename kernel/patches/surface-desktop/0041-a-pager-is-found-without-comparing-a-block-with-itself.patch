@@ -1,0 +1,171 @@
+SPDX-License-Identifier: APSL-2.0
+
+vm: a pager is found without comparing a block with itself
+
+Every program that starts asks for a pager for each part of the system's libraries that has signed pointers. The list of pagers is searched for one with the same
+description, and at last the two descriptions are compared byte by byte. Nearly always it is the very same one: shared_region_pager_setup() keeps the region's own, and
+vm_shared_region_auth_remap() asks with the region's own (both followed). Sampled on the Surface with 27.3-1.0.18: 2.3 percent of the samples while small programs are started
+stood at the return of that memcmp(), some 20 us of each start. Now the addresses are compared first. What is found is the same as before.
+
+tests/kernel/test_program_start.py runs the whole function on a model.
+
+--- a/osfmk/vm/vm_shared_region_pager.c
++++ b/osfmk/vm/vm_shared_region_pager.c
+@@ -1386,151 +1386,156 @@
+ 	vm_object_offset_t      backing_offset,
+ 	struct vm_shared_region_slide_info *slide_info,
+ 	uint64_t                jop_key)
+ {
+ 	shared_region_pager_t   pager;
+ 
+ 	/* create new pager */
+ 	pager = shared_region_pager_create(backing_object,
+ 	    backing_offset, slide_info, jop_key);
+ 	if (pager == SHARED_REGION_PAGER_NULL) {
+ 		/* could not create a new pager */
+ 		return MEMORY_OBJECT_NULL;
+ 	}
+ 
+ 	lck_mtx_lock(&shared_region_pager_lock);
+ 	while (!pager->srp_is_ready) {
+ 		lck_mtx_sleep(&shared_region_pager_lock,
+ 		    LCK_SLEEP_DEFAULT,
+ 		    &pager->srp_is_ready,
+ 		    THREAD_UNINT);
+ 	}
+ 	lck_mtx_unlock(&shared_region_pager_lock);
+ 
+ 	return (memory_object_t) pager;
+ }
+ 
+ #if __has_feature(ptrauth_calls)
+ /*
+  * shared_region_pager_match()
+  *
+  * Provide the caller with a memory object backed by the provided
+  * "backing_object" VM object.
+  */
+ memory_object_t
+ shared_region_pager_match(
+ 	vm_object_t                   backing_object,
+ 	vm_object_offset_t            backing_offset,
+ 	vm_shared_region_slide_info_t slide_info,
+ 	uint64_t                      jop_key)
+ {
+ 	shared_region_pager_t         pager;
+ 	vm_shared_region_slide_info_t si;
+ 
+ 	lck_mtx_lock(&shared_region_pager_lock);
+ 	queue_iterate(&shared_region_pager_queue, pager, shared_region_pager_t, srp_queue) {
+ 		if (pager->srp_backing_object != backing_object->vo_copy) {
+ 			continue;
+ 		}
+ 		if (pager->srp_backing_offset != backing_offset) {
+ 			continue;
+ 		}
+ 		si = pager->srp_slide_info;
+ 
+ 		/* If there's no AUTH section then it can't match (slide_info is always !NULL) */
+ 		if (!si->si_ptrauth) {
+ 			continue;
+ 		}
+ 		if (pager->srp_jop_key != jop_key) {
+ 			continue;
+ 		}
+ 		if (si->si_slide != slide_info->si_slide) {
+ 			continue;
+ 		}
+ 		if (si->si_start != slide_info->si_start) {
+ 			continue;
+ 		}
+ 		if (si->si_end != slide_info->si_end) {
+ 			continue;
+ 		}
+ 		if (si->si_slide_object != slide_info->si_slide_object) {
+ 			continue;
+ 		}
+ 		if (si->si_slide_info_size != slide_info->si_slide_info_size) {
+ 			continue;
+ 		}
+-		if (memcmp(si->si_slide_info_entry, slide_info->si_slide_info_entry, si->si_slide_info_size) != 0) {
++		/*
++		 * Surface: nearly always this is the very same description, for a pager keeps the one of the region that it was made for. Then there is nothing
++		 * to compare. It is long, and every program that starts asks for a pager for each part of the libraries that has signed pointers.
++		 */
++		if (si->si_slide_info_entry != slide_info->si_slide_info_entry &&
++		    memcmp(si->si_slide_info_entry, slide_info->si_slide_info_entry, si->si_slide_info_size) != 0) {
+ 			continue;
+ 		}
+ 		/* the caller expects a reference on this */
+ 		os_ref_retain_locked_raw(&pager->srp_ref_count, NULL);
+ 		lck_mtx_unlock(&shared_region_pager_lock);
+ 		return (memory_object_t)pager;
+ 	}
+ 
+ 	/*
+ 	 * We didn't find a pre-existing pager, so create one.
+ 	 *
+ 	 * Note slight race condition here since we drop the lock. This could lead to more than one
+ 	 * thread calling setup with the same arguments here. That shouldn't break anything, just
+ 	 * waste a little memory.
+ 	 */
+ 	lck_mtx_unlock(&shared_region_pager_lock);
+ 	return shared_region_pager_setup(backing_object->vo_copy, backing_offset, slide_info, jop_key);
+ }
+ 
+ void
+ shared_region_pager_match_task_key(memory_object_t memobj, __unused task_t task)
+ {
+ 	__unused shared_region_pager_t  pager = (shared_region_pager_t)memobj;
+ 
+ 	assert(pager->srp_jop_key == task->jop_pid);
+ }
+ #endif /* __has_feature(ptrauth_calls) */
+ 
+ void
+ shared_region_pager_trim(void)
+ {
+ 	shared_region_pager_t   pager, prev_pager;
+ 	queue_head_t            trim_queue;
+ 	int                     num_trim;
+ 	int                     count_unmapped;
+ 
+ 	lck_mtx_lock(&shared_region_pager_lock);
+ 
+ 	/*
+ 	 * We have too many pagers, try and trim some unused ones,
+ 	 * starting with the oldest pager at the end of the queue.
+ 	 */
+ 	queue_init(&trim_queue);
+ 	num_trim = 0;
+ 
+ 	for (pager = (shared_region_pager_t)queue_last(&shared_region_pager_queue);
+ 	    !queue_end(&shared_region_pager_queue, (queue_entry_t) pager);
+ 	    pager = prev_pager) {
+ 		/* get prev elt before we dequeue */
+ 		prev_pager = (shared_region_pager_t)queue_prev(&pager->srp_queue);
+ 
+ 		if (os_ref_get_count_raw(&pager->srp_ref_count) == 2 &&
+ 		    pager->srp_is_ready &&
+ 		    !pager->srp_is_mapped) {
+ 			/* this pager can be trimmed */
+ 			num_trim++;
+ 			/* remove this pager from the main list ... */
+ 			shared_region_pager_dequeue(pager);
+ 			/* ... and add it to our trim queue */
+ 			queue_enter_first(&trim_queue,
+ 			    pager,
+ 			    shared_region_pager_t,
+ 			    srp_queue);
+ 
+ 			/* do we have enough pagers to trim? */
+ 			count_unmapped = (shared_region_pager_count - shared_region_pager_count_mapped);
+ 			if (count_unmapped <= shared_region_pager_cache_limit) {
+ 				break;
+ 			}
+ 		}
+ 	}
+ 	if (num_trim > shared_region_pager_num_trim_max) {
+ 		shared_region_pager_num_trim_max = num_trim;
+ 	}
+ 	shared_region_pager_num_trim_total += num_trim;
