@@ -8,6 +8,27 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.11 (2027-01-02)
+
+**The system cache is really on for the first time.** That 27.3-1.0.8 to 1.0.10 started again as soon as a switch was touched was a null pointer of ours and had nothing to do with the hardware.
+
+- **The cause:** the graphics driver's main object is made of zeroed memory in the kernel, and no constructor runs. The new code had a reference that only a constructor sets, so it was always null, and the kernel stopped before any register was touched. The "cause" that earlier entries were waiting for is this one.
+- **Why no test saw it:** the tests made the object in the ordinary way, and its constructor ran. Now they make it of zeroed memory too, and fail on the old code with the same null pointer. They also look at the first value of every member of the object; nothing else was found.
+- **The switches are still off by default,** and off again after a restart. Before they can be on by default, recovery of the GPU, sleeping and waking, and the order with the sound driver have to be looked at.
+
+| [Measured] 256 bytes in a row per thread, in one start | Off | Reading ahead only | Reading ahead and system cache |
+| --- | ---: | ---: | ---: |
+| Reading shared memory | 49.7 GB/s | 50.3 GB/s | **67.6 GB/s** |
+| Writing shared memory | 21.8 GB/s | 21.8 GB/s | **39.2 GB/s** |
+| Copying by a kernel | 42.1 GB/s | 42.1 GB/s | **45.0 GB/s** |
+| Random reads within 256 MB, a second | 230 million | 230 million | **300 million** |
+| Random reads within 16 MB, a second | 690 million | 690 million | 690 million |
+
+- The reads and writes of this table are of a slow kind; not everything gains that much. Reading ahead by itself showed no gain.
+- [Measured] With both on, Geekbench 7's Metal score is 21518 and 21596. The best before was 21186, with both off. It was not run with them off on this version, so how much of these not quite 2% is chance is not known.
+- [Measured] As it starts, with both off, a dragged window averages 119.7 frames a second and the slowest 1% are 108 and 115, as before. With the system cache on the average is 119.5 to 119.6 and the slowest 1% fall to 98 and 102, with reading ahead as well to 93. These are few runs, but each was lower, so it is not on by default yet.
+- [Host] 69 tests pass.
+
 ## 27.3-1.0.10 (2027-01-02)
 
 **The first picture after a pause takes half the time.** The graphics driver's part inside the kernel is TurnipMetal 1.2.0 now as well, the same version as the driver and the compiler again.
