@@ -49,15 +49,19 @@ static int farSwitch(struct sysctl_oid *,void *arg,int most,struct sysctl_req *r
 }
 static int farSeen(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
-    int ignored=0,err=SYSCTL_OUT(req,m7::farText,strnlen(m7::farText,sizeof(m7::farText)-1)+1);
+    char text[4]={};
+    int err=SYSCTL_OUT(req,m7::farText,strnlen(m7::farText,sizeof(m7::farText)-1)+1);
     if (err || !req->newptr) return err;
-    if ((err=SYSCTL_IN(req,&ignored,1))) return err;
-    __atomic_add_fetch(&m7::farLook,1u,__ATOMIC_ACQ_REL);
+    if (!req->newlen || req->newlen>=sizeof(text)) return EINVAL;
+    if ((err=SYSCTL_IN(req,text,req->newlen))) return err;
+    const unsigned number=m7::farNumber(text);
+    if (!number) return EINVAL;
+    __atomic_store_n(&m7::farLook,((__atomic_load_n(&m7::farLook,__ATOMIC_ACQUIRE)>>8)+1)<<8|number,__ATOMIC_RELEASE);
     return 0;
 }
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_cache,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,&m7::cacheWish,2,farSwitch,"I","Surface GPU: 1 its share of the system cache, 2 its page walker's too");
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_prefetch,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,&m7::prefetchWish,1,farSwitch,"I","Surface GPU: its SMMU reads page tables ahead");
-SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_far,CTLTYPE_STRING|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,farSeen,"A","Surface GPU: system cache and prefetch as they are; a write looks");
+SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_far,CTLTYPE_STRING|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,farSeen,"A","Surface GPU: the last step for its system cache and prefetch; a number reads that one register");
 
 namespace m7 {
 static Broker *shared;

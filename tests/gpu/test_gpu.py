@@ -96,14 +96,14 @@ class AdrenoTests(unittest.TestCase):
     def test_far_memory(self):
         self.run_host(HERE / "far.cpp")
 
-    def test_far_refused(self):
-        """The driver's own function, as it stands in GpuDriver.h, on a board where every register ends the program."""
+    def test_far_driver(self):
+        """The driver's own functions, as they stand in GpuDriver.h, on a board that looks at the journal at every touch."""
         text = (ROOT / "drivers/gpu/GpuDriver.h").read_text()
-        begin, end = "    void turnipFar(", "    // The core speaks from any thread"
+        begin, end = "    // What is about to be touched, on the disk before it is", "    // The core speaks from any thread"
         self.assertEqual((text.count(begin), text.count(end)), (1, 1))
         with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / "refused.cpp"
-            source.write_text((HERE / "far_refused.inc").read_text().replace("    // turnipFar", text[text.index(begin):text.index(end)]))
+            source = Path(directory) / "far_driver.cpp"
+            source.write_text((HERE / "far_driver.inc").read_text().replace("    // turnipFar", text[text.index(begin):text.index(end)]))
             self.run_host(source, flags=["-I", str(ROOT / "drivers/gpu")])
 
     def test_clock(self):

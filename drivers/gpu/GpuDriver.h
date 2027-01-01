@@ -653,30 +653,30 @@ struct Device {
     }
     unsigned far(unsigned place,unsigned offset) {return farWindow[place].get(offset);}
     void far(unsigned place,unsigned offset,unsigned value) {farWindow[place].set(offset,value);}
+    // What is about to be touched, on the disk before it is (Journal::hard, run()): a machine that restarts leaves this line as its last.
+    void next(const char *what,unsigned number) {
+        journal.line("M7 far next %s (%x)\n",what,number);
+        journal.flush();
+    }
     // From the service thread in each of its rounds. BANK: the GPU's context bank in its SMMU.
     void turnipFar(unsigned bank,bool revived=false) {
         if (revived) far_.revived();
         const unsigned cache=__atomic_load_n(&cacheWish,__ATOMIC_ACQUIRE),ahead=__atomic_load_n(&prefetchWish,__ATOMIC_ACQUIRE),
             look=__atomic_load_n(&farLook,__ATOMIC_ACQUIRE);
         if (cache==far_.triedCache && ahead==far_.triedPrefetch && look==far_.lookedFor) return;
-        if (!farAllowed) {
-            far_.triedCache=cache;far_.triedPrefetch=ahead;far_.lookedFor=look;
-            farRefuse(cache,ahead);
-            strlcpy(farText,farRefusal,sizeof(farText));
-            journal.line("M7 far %s\n",farText);
-            return;
-        }
         if (turnip::pending()) return;
         far_.bank=bank;
         if (!far_.serve(cache,ahead,look)) return;
         __atomic_store_n(&cacheNow,far_.cache(),__ATOMIC_RELEASE);
         __atomic_store_n(&prefetchNow,far_.prefetch(),__ATOMIC_RELEASE);
+        // Only what serve() has read: nothing is touched for this line.
         const auto &f=far_;
-        snprintf(farText,sizeof(farText),"cache=%d prefetch=%d why=%u,%u version=%x banks=%u cpu=%x,%x,%x,%x:%x gpu=%x,%x,%x,%x:%x walker=%x,%x,%x,%x:%x scache=%x,%x was=%x,%x actlr=%x was=%x",
-            f.cache(),f.prefetch(),f.why,f.mmuWhy,f.version,f.banks,f.table[0][0],f.table[0][1],f.table[0][2],f.table[0][3],f.state[0],
-            f.table[1][0],f.table[1][1],f.table[1][2],f.table[1][3],f.state[1],f.table[2][0],f.table[2][1],f.table[2][2],f.table[2][3],f.state[2],
-            rd(0x3c01),rd(0x3c02),f.before[0],f.before[1],mmu(f.bank+4),f.actlrBefore);
+        const bool read=f.step && !f.stepWhy;
+        snprintf(farText,sizeof(farText),"step=%u of %u: %s = %x why=%u read=%x cache=%d why=%u numbered=%u prefetch=%d why=%u actlr=%x was=%x",f.step,f.count,
+            read ? f.steps[f.step-1].name:"nothing",read ? f.value[f.step-1]:0,f.stepWhy,f.seen,f.cache(),f.why,unsigned(f.numbered),f.prefetch(),f.mmuWhy,
+            f.actlr,f.actlrBefore);
         journal.line("M7 far %s\n",farText);
+        journal.flush();
     }
     // The core speaks from any thread, and the journal is the worker's: a line waits here for the worker, and one that comes
     // before the worker took it is counted only.
