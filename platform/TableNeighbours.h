@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-1.0.9. What lies in the same 16 KB as the tables and queues of the SMMUs. Our drivers look at these, and with pages of 16 KB in the processor
-// (kernel/patches/surface-desktop/0038, not used on the Surface yet) the neighbours would get a place as well: the processor could read ahead into memory that belongs to
+// (kernel/patches/surface-desktop/0038, since 27.3-1.0.17) the neighbours would get a place as well: the processor could read ahead into memory that belongs to
 // somebody else. This only counts, by MoreMemory's look at the start, and tells the journal. No address leaves it.
 #pragma once
 #include "handoff/WifiRam.h"

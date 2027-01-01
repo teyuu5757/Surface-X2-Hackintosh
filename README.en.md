@@ -136,11 +136,11 @@ The kernel came with several habits meant for virtual machines and for old proce
 | Start a small program and wait for its end | 1.64 ms | **1.18 ms** | 28% less | 1.01 ms |
 | Copy the running process (`fork`) | 1.87 ms (27.3-0.10.27) | **0.38 ms** | 4.9 × faster | 0.43 ms |
 | One system call | 154 ns | **108 ns** | 30% less | 67 ns |
-| 256 MB of new memory, for each 16 KB of it | 3.7 µs (27.3-0.10.7) | **2.0 µs** | 46% less | 0.6 µs |
+| 256 MB of new memory, for each 16 KB of it | 3.7 µs (27.3-0.10.7) | **0.82 µs** (27.3-1.0.16) | 78% less | 0.6 µs |
 
-The first four and `fork` are ahead of the M4 Pro, and starting a program is 17% behind. A system call still takes 60% longer. The processor's own way into the kernel and back is only about an eighth of it; the rest is saving registers, signing and checking the thread's state, booking the time that has passed, and the kernel's own code. New memory is much slower, because this processor has pages of 4 KB where a Mac has 16 KB, so the same memory means four times the pages.
+The first four and `fork` are ahead of the M4 Pro, and starting a program is 17% behind. A system call still takes 60% longer. The processor's own way into the kernel and back is only about an eighth of it; the rest is saving registers, signing and checking the thread's state, booking the time that has passed, and the kernel's own code. New memory takes a good third longer. It used to take three to four times as long, because the system kept account of it in pages of 4 KB; since 27.3-1.0.17 they have 16 KB, as on a Mac.
 
-This table is of 27.3-0.10.31, measured a few minutes after the start, when the work in the background was done. Each figure is the middle one of seven runs, by [`smallwork`](diagnostics/smallwork.c); the second row is the best of nine rounds, by [`smallwork_best`](diagnostics/smallwork_best.c). Making a thread differs by about a tenth from one start to the next, and new memory takes somewhat longer when much of the memory holds files.
+This table is of 27.3-0.10.31, measured a few minutes after the start, when the work in the background was done. Each figure is the middle one of seven runs, by [`smallwork`](diagnostics/smallwork.c); the second row is the best of nine rounds, by [`smallwork_best`](diagnostics/smallwork_best.c). Making a thread differs by about a tenth from one start to the next, and new memory takes somewhat longer when much of the memory holds files. New memory was measured again with pages of 16 KB, the middle one of three runs; the other rows have not been since.
 
 What helped most:
 
