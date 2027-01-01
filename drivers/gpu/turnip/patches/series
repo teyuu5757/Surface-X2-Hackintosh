@@ -20,3 +20,4 @@
 0022-kernel-when-a-program-s-job-is-handed-in.patch
 0023-buffers-are-filled-in-rows.patch
 0024-a-pass-of-two-tiles-may-be-faster-without-them.patch
+0025-kernel-what-a-submission-costs-by-place.patch

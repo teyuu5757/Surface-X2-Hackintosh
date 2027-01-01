@@ -153,6 +153,9 @@ Heard heard();
 void faulted(uint64_t address);
 // Jobs on the rings that have not ended.
 uint32_t pending();
+// What a submission costs the processor, by place (patches/0025, GpuPrice.h). Switched on it begins anew; any thread. price(text,room) returns the bytes.
+void price(bool on);
+size_t price(char *text,size_t room);
 // What the core says of itself, for the journal: the length written.
 size_t describe(char *out,size_t size);
 // Every program is refused, and when this returns no register is touched any more and nothing of Bus is called: the caller may

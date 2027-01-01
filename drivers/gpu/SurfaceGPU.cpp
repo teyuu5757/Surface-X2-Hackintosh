@@ -127,6 +127,24 @@ private:
 };
 OSDefineMetaClassAndStructors(SurfaceGPU,IOService)
 
+// debug.surface_gpu_price: what handing a job to the GPU costs the processor, lock by lock and register by register (turnip/patches/0025). 1 begins to
+// count, 0 stops; reading it shows the sums. Off at the start: then each place has one branch more and nothing else.
+static int priceSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
+{
+    constexpr size_t room=3072;
+    auto *const text=static_cast<char *>(IOMallocData(room));
+    if (!text) return ENOMEM;
+    const size_t used=turnip::price(text,room);
+    int wanted=0,err=SYSCTL_OUT(req,text,used+1);
+    IOFreeData(text,room);
+    if (err || !req->newptr) return err;
+    if ((err=SYSCTL_IN(req,&wanted,sizeof(wanted)))) return err;
+    if (wanted!=0 && wanted!=1) return EINVAL;
+    turnip::price(wanted==1);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_price,CTLTYPE_STRING|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,priceSwitch,"A","Surface GPU: what a submission costs (1 counts, 0 stops)");
+
 bool SurfaceGPU::start(IOService *provider)
 {
     if (!m7::makeBroker() || !IOService::start(provider)) return false;
@@ -134,6 +152,7 @@ bool SurfaceGPU::start(IOService *provider)
     sysctl_register_oid(&sysctl__debug_surface_gpu_cache);
     sysctl_register_oid(&sysctl__debug_surface_gpu_prefetch);
     sysctl_register_oid(&sysctl__debug_surface_gpu_far);
+    sysctl_register_oid(&sysctl__debug_surface_gpu_price);
     // 27.3-1.0.15. Before the worker, which turns the cache on by itself.
     unsigned share=0;
     if (PE_parse_boot_argn("surface_gpu_cache",&share,sizeof(share)) && share<=2) __atomic_store_n(&m7::cacheWish,share,__ATOMIC_RELEASE);

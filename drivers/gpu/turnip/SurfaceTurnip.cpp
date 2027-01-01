@@ -357,12 +357,15 @@ void raised(void *)
     if(__atomic_load_n(&l.barred,__ATOMIC_SEQ_CST))return;
     const Inside in;
     if(!in.open)return;                                 /* stop() came while this was on its way, and has silenced the line */
-    const uint32_t why=rd(A8XX_RBBM_INT_0_STATUS)&LineBits;
-    if(why) {wr(A8XX_RBBM_INT_CLEAR_CMD,why);barrier();}
+    gpuPrice.interrupt();
+    const GpuTimed all(GpuPrice::Handler);
+    const auto reads=[] {const GpuTimed time(GpuPrice::HandlerReads);return rd(A8XX_RBBM_INT_0_STATUS);};
+    const uint32_t why=reads()&LineBits;
+    if(why) {const GpuTimed time(GpuPrice::HandlerClears);wr(A8XX_RBBM_INT_CLEAR_CMD,why);barrier();}
     /* The line is a level: with no reason, or one that stays although it was cleared, it is raised again at once, and this CPU would do nothing
      * else any more. So what counts is whether a bit went, as in upstream's A830IrqGuard::note. A new end may have set it again meanwhile: that is
      * not so many times in a row. */
-    if(why && (rd(A8XX_RBBM_INT_0_STATUS)&why)!=why)l.idle=0;
+    if(why && (reads()&why)!=why)l.idle=0;
     else {
         add(l.heard.empty);
         if(++l.idle>=LineIdle) {giveUp(turnip::Storm);return;}
@@ -869,6 +872,8 @@ Heard heard()
 
 void faulted(uint64_t address) {if(g && g->running)g->device.faulted(address);}
 
+void price(bool on) {gpuPrice.turn(on);}
+size_t price(char *text,size_t room) {return gpuPrice.tell(text,room);}
 uint32_t pending() {return g && g->running?g->rings.submitted()-g->rings.retired():0;}
 
 size_t describe(char *out,size_t size) {return g && g->core?g->device.describe(out,size):0;}
