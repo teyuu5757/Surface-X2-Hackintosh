@@ -16,7 +16,7 @@ Marks: [measured] on this Surface; [documented] from upstream, Linux or the ACPI
 | --- | --- |
 | Port 0 (USB controller 0x0a600000, the lower port) | USB 3 works; the T5 boot disk is on this port [measured]. When the system starts from the internal disk, a keyboard and an adapter work since 27.3-0.9.44 [measured] |
 | Port 1 (0x0a800000, the upper port) | the USB controller works, with a mouse and a keyboard on a hub [measured]; a disk case reads 585 MB/s by USB 3, and 1020 MB/s with four readers [measured, 27.3-0.9.48] |
-| External display | none; the display driver only handles the internal panel |
+| External display | works with an ordinary USB-C dock in both ports [measured, 27.3-0.10.39]; not through Thunderbolt or USB4 |
 | Charging and power negotiation | done by the firmware and the SAM; we have no code for it and do not change it |
 | What is plugged in, and which way round | can be read: the SOCCP processor reports two connectors (UCSI 2.1) and has accepted that it tells of plugs by itself [measured]. With an adapter plugged in, both ports report it, and that it offers USB and a display output [measured, 27.3-0.9.42] |
 | PCIe for tunnels (PCI0 and PCI1 in ACPI) | both have carried the Thunderbolt disk [measured, 27.3-0.9.52]. The internal disk and Wi-Fi are on two other PCIe ports |

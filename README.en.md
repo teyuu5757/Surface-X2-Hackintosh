@@ -25,13 +25,13 @@
 
 macOS runs directly on the Surface, not in a virtual machine. The Surface starts Apple's open-source XNU kernel from its own UEFI, our drivers run the hardware, and the GPU draws the picture.
 
-It now starts from the internal SSD to the desktop, beside Windows. The display, touch, automatic rotation, sound, cameras, Wi-Fi, Bluetooth, USB, Thunderbolt disks, the NPU, video in hardware, battery and fan work. Sleep is on trial. The keyboard cover, external displays and Thunderbolt docks do not work yet.
+It now starts from the internal SSD to the desktop, beside Windows. The display, touch, automatic rotation, sound, cameras, Wi-Fi, Bluetooth, USB, Thunderbolt disks, the NPU, video in hardware, battery and fan work, and an ordinary USB-C dock can drive one external display. Sleep is on trial, the keyboard cover has not been tried, and Thunderbolt docks do not work yet.
 
 | | |
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.10.39`, confirmed on the Surface |
+| **Current version** | `27.3-1.0.0`, the first official version. Its code is that of `27.3-0.10.39`, which is confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -106,13 +106,13 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | USB | 🟢 | Works. Both USB-C ports work with the plug either way round. USB 3 runs at 10 Gb/s, and a T5 reads at 565 MB/s. A startup disk, a mouse, a keyboard and a USB-C adapter have been tried, other devices have not |
 | Thunderbolt and USB4 disks | 🟢 | Works. In both USB-C ports a Thunderbolt 3 case works when plugged in, like any external disk: 2.5–3.0 GB/s reading and 2.6 GB/s writing. **Plug the disk in first and the rest after it**, for the reason under [Known problems](#known-problems). A USB4 case takes the same code, but none was tried yet |
 | Network volumes and discs | 🟡 | Works in part. APFS, HFS+, FAT32, exFAT, UDF, ISO and all kinds of dmg images were tried, and reading and writing are right. NFS was tried on the machine itself, as server and client, and is right too. SMB has not been tried with a real shared folder yet |
+| External displays | 🟡 | Partly works. With an ordinary USB-C dock or adapter in either USB-C port the display comes on with the start, extends the desktop and can change its resolution. It also comes back by itself when it is pulled and plugged while the system runs. The HDMI dock used for the tests has 4K at 30 Hz or 1080p at 120 Hz at most. Only this dock and one display have been tried, two displays at once do not work, and there is no sound through them yet |
 
 ### Not working yet
 
 | Feature | State | Details |
 | --- | :---: | --- |
 | Keyboard cover and its trackpad | 🔴 | Does not work. The driver is written (27.3-0.9.0), but has not been tried on the Surface |
-| External displays | 🟡 | Partly works. With an ordinary USB-C dock or adapter in either USB-C port the display comes on with the start, extends the desktop and can change its resolution. It also comes back by itself when it is pulled and plugged while the system runs. The HDMI dock used for the tests has 4K at 30 Hz or 1080p at 120 Hz at most. Only this dock and one display have been tried, two displays at once do not work, and there is no sound through them yet |
 | Thunderbolt and USB4 docks | 🔴 | Does not work. Only devices with a disk in them are supported so far, see [Known problems](#known-problems) |
 
 Sound, the cameras, automatic brightness, video in hardware and the NPU are installed only in the macOS on the internal SSD so far, not on the external one.
@@ -261,6 +261,8 @@ Every picture of 20 test films is the same as when ffmpeg decodes them. It encod
 - **A Thunderbolt disk has to be plugged in first.** The firmware gives both USB-C ports together only 22.5 W for what is plugged in: the first can have 15 W, and 7.5 W are left for the second. Some cases stay at USB 3 without their 15 W, which is much slower but works.
 - **A dock that knows Thunderbolt or USB4 does not work for now.** Once plugged in it stays in Thunderbolt mode and does not go back to USB 3 by itself. `surface-cable=0` in the boot arguments turns Thunderbolt and USB4 off, and the dock should then work by USB 3; that was not tried with a real one.
 - **Sleep is on trial and off by itself.** With 27.3-0.9.42 the Surface sleeps and wakes, but what it draws asleep has not been measured, and it does not wake when the battery runs out. How to switch it on is in the [changelog](docs/en/changelog.md). While it is off, please do not put the machine to sleep by hand.
+- **Intel programs do not run.** Only programs built for Apple silicon do; Rosetta is not connected yet.
+- **Do not update macOS.** The kernel and the drivers are made for 27.3 (26C60). Another version has not been tried and will most likely not start. Please turn automatic updates off.
 
 ## Device roadmap
 

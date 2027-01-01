@@ -8,6 +8,19 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.0 (2027-01-01)
+
+**The first official version.** The code is that of 27.3-0.10.39; only the version number is new.
+
+- macOS 27.3 starts from the internal SSD, beside Windows. The display, touch, sound, cameras, Wi-Fi, Bluetooth, USB, Thunderbolt disks, the GPU, the NPU, video in hardware, battery and fan work, and so does one external display. The [README](../../README.en.md) has the details and the results of each.
+- The 499 source files that we wrote ourselves say their license and whose they are. Eight of them said MIT by mistake and are now under BSD-2-Clause-Patent. Files that follow or adapt the code of others go on naming them.
+- The README no longer says that external displays do not work, and has two more known problems: Intel programs do not run, and macOS must not be updated.
+- [Host] 65 groups of tests pass, and did so in a fresh clone of the repository when the copyright lines were in. Compared with 27.3-0.10.39, only the version number and comments differ in the source, and the XNU kernel itself is the same to the byte.
+
+**Not working or not tried:** sleep is on trial and off by itself. The keyboard cover has not been tried. Thunderbolt and USB4 docks, sound through a display, and two displays at once do not work. Windows has not been started from the start menu on the Surface yet. There is no record of 24 hours without a restart.
+
+This is source code for developers. It has only been verified on one Surface Pro (SKU 2076), and there is no guide yet for installing it on a Surface from the beginning.
+
 ## 27.3-0.10.39 (2027-01-01)
 
 - **After a plug the display is dark for a shorter time when the dock makes it go on, off and on.** When the picture has just come up, a dock sometimes lets the link go for a moment and then asks for it again. That was noticed only after some seconds, and the whole display was taken from the system and added again. Now it is looked at ten times a second, only the link is made anew, and the system does not hear of it: no window is moved, and the last picture goes on.
