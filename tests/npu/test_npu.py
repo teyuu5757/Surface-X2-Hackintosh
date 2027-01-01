@@ -418,6 +418,29 @@ class Shapes(unittest.TestCase):
         self.assertEqual(service.count("prog->esp_plan->other_shapes(procIdx)"), 1)
 
 
+class Contexts(unittest.TestCase):
+    """27.3-1.1.5: 26 of the system's 462 Espresso networks left the service's one context in a state in which 49 others could not be loaded."""
+    LEAVES, HIT = ("/System/Library/PrivateFrameworks/VisionCore.framework/Versions/A/Resources/HyperDETR-u8-v1.1.espresso.net",
+                   "/System/Library/PrivateFrameworks/CoreHandwriting.framework/Versions/A/Resources/gd.bundle/model.espresso.net")
+
+    def program(self, directory):
+        folder = Path(directory) / "cdsp-npu"
+        shutil.copytree(ROOT / "third_party/snapdragon-hackintosh/cdsp-npu", folder)
+        for patch in sorted((ROOT / "drivers/npu/user/patches").glob("*.patch")):
+            subprocess.run(["patch", "-s", "-F", "0", "-d", folder, "-p1", "-i", patch], check=True)
+        subprocess.run(["xcrun", "clang++", "-arch", "arm64", "-mmacosx-version-min=27.0", "-O1", "-w", "-std=c++17", "-DACCELERATE_NEW_LAPACK", "-fobjc-arc", "-I", folder, ROOT / "tests/npu/context.mm",
+                        *(x for f in ("Foundation", "IOSurface", "Accelerate", "IOKit", "CoreFoundation") for x in ("-framework", f)), "-o", f"{directory}/context"], check=True)
+        return f"{directory}/context"
+
+    def test_nobody_hits_another(self):
+        with tempfile.TemporaryDirectory() as directory:
+            program = self.program(directory)
+            self.assertIn("PASS", subprocess.run([program], check=True, stdout=subprocess.PIPE, text=True, timeout=120).stdout)
+            if not all(Path(net).is_file() for net in (self.LEAVES, self.HIT)):
+                self.skipTest("this macOS has not the two networks")
+            self.assertIn("PASS", subprocess.run([program, self.LEAVES, self.HIT], check=True, stdout=subprocess.PIPE, text=True, timeout=120).stdout)
+
+
 class Rest(unittest.TestCase):
     def test_the_service_ends(self):
         """27.3-0.9.54: told to end, it does, also while it waits for an NPU that is not there yet, and tells the driver."""
