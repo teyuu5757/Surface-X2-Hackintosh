@@ -123,8 +123,8 @@ static int moreSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_more_memory, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, moreSwitch, "A", "Surface: the memory beside the loader's window");
 
-// SAY(text): a line for the journal. DESKTOP(): the display has shown pictures. For a thread of its own; it is done in some minutes.
-template<class Desktop, class Say> void haveMore(const M6Ram *ram, const Beside::Piece (&pieces)[2], uint64_t window, uint64_t windowEnd, Desktop desktop, Say say)
+// SAY(text), SAYBESIDE(text): a line for the journal. DESKTOP(): the display has shown pictures. For a thread of its own; it is done in some minutes.
+template<class Desktop, class Say, class SayBeside> void haveMore(const M6Ram *ram, const Beside::Piece (&pieces)[2], uint64_t window, uint64_t windowEnd, Desktop desktop, Say say, SayBeside sayBeside)
 {
     static constexpr unsigned settle = 1000;                // the desktop's first second is its own
     auto &r = moreReport;
@@ -153,7 +153,16 @@ template<class Desktop, class Say> void haveMore(const M6Ram *ram, const Beside:
     // desktop was there, and then for three minutes. Nothing ever changed in them, and what the drivers set going at the start was over.
     bool known = false;
     if (b->held && b->seen && opened) {
+        // With the firmware's tables, and before those of our drivers.
+        auto *beside = b->beside = static_cast<TableNeighbours *>(IOMallocZeroData(sizeof(TableNeighbours)));     // only numbers, all from 0
         const bool fine = b->survey();
+        b->beside = nullptr;
+        if (beside) {
+            char text[480];
+            beside->print(text, sizeof(text));
+            sayBeside(text);
+            IOFreeData(beside, sizeof(TableNeighbours));
+        }
         b->room = b->of[Beside::Data].pages;
         if (fine && r.level > 2 && b->room) b->sums = static_cast<uint32_t *>(IOMallocZeroData(b->room * sizeof(uint32_t)));
         known = b->sums && b->remember();

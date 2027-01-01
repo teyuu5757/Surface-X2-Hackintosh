@@ -20,6 +20,7 @@
 #pragma once
 #include <stdint.h>
 #include "handoff/WifiRam.h"
+#include "TableNeighbours.h"
 
 namespace surface6 {
 // IO: view(at, bytes, slot) memory of the firmware to be read, null where it may not be; plain(at): the firmware itself could read and write there; apps(at) and pcie(at), pcie64(at) registers of the SMMUs;
@@ -39,6 +40,7 @@ template<class IO> struct MoreMemory {
     const M6Ram *ram;
     Piece piece[pieces]{};
     uint64_t *held = nullptr, *seen = nullptr;              // a bit for each page of both pieces: it stays; it is a table that has been looked at
+    TableNeighbours *beside = nullptr;                      // only counts; may be missing
     uint32_t *sums = nullptr;
     uint32_t room = 0;                                      // of SUMS
     Count of[Steps];
@@ -47,6 +49,7 @@ template<class IO> struct MoreMemory {
     static constexpr unsigned mostRoots = 128;
     struct Root { uint64_t at; unsigned bits, shift, first; } roots[mostRoots]{};
     unsigned known = 0;                                     // of them, in this look
+    TableNeighbours::Place place = TableNeighbours::Apps;   // whose tables are looked at now
     uint64_t window = 0, windowEnd = 0;                     // macOS's own; a table there is one of our drivers'
 
     MoreMemory(IO &board, const M6Ram *map) : io(board), ram(map) {}
@@ -73,6 +76,11 @@ template<class IO> struct MoreMemory {
     {
         if (!bytes) return;
         for (uint64_t p = at & ~uint64_t(4 * page - 1); p < ((at + bytes + 4 * page - 1) & ~uint64_t(4 * page - 1)); p += page) (void)hold(p);
+    }
+    void hold(uint64_t at, uint64_t bytes, TableNeighbours::Place what)
+    {
+        hold(at, bytes);
+        if (beside && bytes && (at < window || at >= windowEnd)) beside->add(what, at, bytes);
     }
     static int stepOf(const M6RamRun &run, uint64_t attributes)
     {
@@ -114,6 +122,7 @@ template<class IO> struct MoreMemory {
             (void)hold(p);
             if (!top) fresh |= mark(seen, p);
         }
+        if (beside) beside->add(place, at, bytes);
         if (!fresh) return true;                            // it has been looked at
         if (++tables > mostTables) return stop(Many);
         if (level == 3) return true;                        // nothing below it
@@ -183,16 +192,16 @@ template<class IO> struct MoreMemory {
         if (cr == ~0u) return stop(Registers);
         if (!(cr & 1)) return true;
         const uint64_t commands = io.pcie64(0x90), events = io.pcie64(0xa0), wishes = io.pcie64(0xc0);
-        if (cr & 8) hold(commands & mask48 & ~31ull, 16ull << (commands & 31));
-        if (cr & 4) hold(events & mask48 & ~31ull, 32ull << (events & 31));
-        if (cr & 2) hold(wishes & mask48 & ~31ull, 16ull << (wishes & 31));
+        if (cr & 8) hold(commands & mask48 & ~31ull, 16ull << (commands & 31), TableNeighbours::Queues);
+        if (cr & 4) hold(events & mask48 & ~31ull, 32ull << (events & 31), TableNeighbours::Queues);
+        if (cr & 2) hold(wishes & mask48 & ~31ull, 16ull << (wishes & 31), TableNeighbours::Queues);
         static constexpr unsigned messages[] = {0x60, 0xb0, 0xd0};           // where its interrupts would be written to
         for (const unsigned at : messages) if (const uint64_t message = io.pcie64(at) & mask48 & ~3ull) hold(message, 4);
         const unsigned width = config & 63, split = config >> 6 & 31;
         const uint64_t directory = io.pcie64(0x80) & mask48 & ~63ull;
         if ((config >> 16 & 3) != 1 || width <= split || width > 20 || (split != 6 && split != 8 && split != 10) || !directory) return stop(Format);
         const unsigned count = 1u << (width - split);
-        hold(directory, 8ull * count);
+        hold(directory, 8ull * count, TableNeighbours::Directory);
         for (unsigned i = 0; i < count; ++i) {
             const volatile uint64_t *d = io.view((directory + 8ull * i) & ~uint64_t(page - 1), page, 0);
             if (!d) return stop(Unreadable);
@@ -202,7 +211,7 @@ template<class IO> struct MoreMemory {
             if (span > 11) return stop(Format);
             const unsigned entries = 1u << (span - 1);
             const uint64_t at = v & mask48 & ~((64ull << (span - 1)) - 1);      // also one of our drivers': the other devices in it are copied from the firmware's
-            hold(at, 64ull * entries);
+            hold(at, 64ull * entries, TableNeighbours::Devices);
             for (unsigned e = 0; e < entries; ++e) if (!stream(at + 64ull * e)) return false;
         }
         return true;
@@ -225,7 +234,7 @@ template<class IO> struct MoreMemory {
         if (many && (s[0] >> 4 & 3)) return stop(Format);            // a directory of two levels
         if (context >= window && context < windowEnd) return true;
         if (many > 10) return stop(Format);
-        hold(context, 64ull << many);
+        hold(context, 64ull << many, TableNeighbours::Contexts);
         for (unsigned i = 0; i < 1u << many; ++i) {
             const uint64_t c = context + 64ull * i;
             const volatile uint64_t *w = io.view(c & ~uint64_t(page - 1), page, 0);
@@ -249,7 +258,12 @@ template<class IO> struct MoreMemory {
         hold(ram->pool, ram->bytes);
         hold(ram->displayBase, ram->displayBytes);
         hold(ram->screenBase, ram->screenBytes);
-        const bool first = appsTables(), fine = pcieTables() && first;
+        if (beside) beside->begin();
+        place = TableNeighbours::Apps;
+        const bool first = appsTables();
+        place = TableNeighbours::Ports;
+        const bool fine = pcieTables() && first;
+        if (beside) beside->sum(ram);
         for (auto &c : of) c = {};
         pagesIn([&](uint64_t at, Step s) {
             if (s == Data && !isHeld(at) && !io.plain(at)) hold(at);

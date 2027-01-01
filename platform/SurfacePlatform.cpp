@@ -104,6 +104,11 @@ void SurfacePlatform::more()
             surface6::PlatformClient me;
             me.service = this;
             me.line("Surface M64 memory %s\n", text);
+        },
+        [&](const char *text) {
+            surface6::PlatformClient me;
+            me.service = this;
+            me.line("Surface M64 beside %s\n", text);
         });
 }
 

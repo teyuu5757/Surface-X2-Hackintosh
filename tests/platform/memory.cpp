@@ -330,6 +330,63 @@ int main()
         assert(t.m.given.count(0x93fff000) && !t.m.given.count(0xa5000000) && t.m.given.count(0xd9dc0000) && t.m.given.count(0x880000000ull));
         assert(b.of[More::Free].taken == (t.kind(Conventional) - ((0xa6c00000 - 0x94000000) >> 12)) && b.of[More::Free].taken + b.of[More::Free].refused == b.of[More::Free].pages);
     }
+    // What lies in the same 16 KB as a table is counted, by the place and by what the map calls it, and nothing else comes of it.
+    {
+        using Near = surface6::TableNeighbours;
+        Bench t;
+        Machine &m = t.m;
+        m.run(Reserved, 0x9197c000, 0x84000);               // the end of another processor's piece, and the GPU's microcode, 8 KB
+        m.run(Conventional, 0x96000000, 0x2000);
+        m.run(BootData, 0x96002000, 0xe000);
+        m.run(RuntimeData, 0x96010000, 0x1000);
+        m.run(BootData, 0x96011000, 0x6000);                // the page behind it is in no map
+        m.run(Reserved, 0x96018000, 0x8000);
+        m.run(BootData, 0x96020000, 0x10000);
+        m.run(10, 0x96030000, 0x2000);
+        m.run(BootData, 0x96032000, 0x2000);
+        m.run(BootData, 0x96040000, 0x3000);
+        m.run(Reserved, 0x96043000, 0x1000);
+        auto near = std::make_unique<Near>();
+        const auto flat = [&](unsigned b, uint64_t at) { m.mark(at, 4096); bank(m, b, 0x1f300, true, 25 | 1u << 23, at); };     // 39 bits: one page, with nothing in it
+        const auto is = [&](Near::Place p, unsigned clean, unsigned blocks, std::vector<unsigned> of) {
+            const auto &c = near->count[p];
+            if (c.clean != clean || c.blocks != blocks || memcmp(c.of, of.data(), sizeof(c.of))) { char s[480]; near->print(s, sizeof(s)); printf("place %u: %s\n", p, s); return false; }
+            return of.size() == Near::Kinds;
+        };
+        auto &b = t.start();
+        b.beside = near.get();
+        flat(0, 0x96003000);                                // free memory and data beside it
+        flat(1, 0x96006000); flat(2, 0x96007000);           // two tables in one block
+        assert(b.survey() && is(Near::Apps, 2, 2, {2, 3, 0, 0, 0, 0, 0, 0}) && !near->count[Near::Ports].blocks);
+        flat(3, 0x96011000);                                // a runtime service's page, twice data
+        flat(4, 0x96015000);                                // memory that nobody knows
+        flat(5, 0x96018000);                                // in memory that the firmware keeps for itself, and so are all three neighbours
+        flat(6, 0x96033000);                                // two pages of ACPI's, once data
+        flat(7, 0x9197d000);                                // within another processor's piece: three times
+        flat(8, 0x919fd000);                                // the microcode, twice, and once the same part of the map
+        flat(10, 0x96042000);                               // reserved, and twice data
+        assert(b.survey() && is(Near::Apps, 2, 9, {2, 10, 4, 1, 1, 2, 1, 5}));
+        // The other SMMU: a queue of 16 KB fills its block, a directory of one page has data around it, one entry for devices and a context share a block.
+        m.pcieRegs[0x20] = 1 | 8; m.pcieRegs[0x88] = 1u << 16 | 8u << 6 | 17;
+        m.setPcie64(0x80, 0x96021000); m.setPcie64(0x90, 0x96024000 | 10);
+        m.put(0x96021000, 0x96028000 | 9); m.put(0x96028000, 1 | 5 << 1 | 0x9602d000);
+        m.put(0x9602d000, 1ull << 41 | 1ull << 31 | 1ull << 30 | 25); m.put(0x9602d008, 0x9602e000);
+        assert(b.survey() && is(Near::Queues, 1, 1, {0, 0, 0, 0, 0, 0, 0, 0}) && is(Near::Directory, 1, 1, {0, 3, 0, 0, 0, 0, 0, 0}) && is(Near::Devices, 1, 1, {0, 0, 0, 0, 0, 0, 0, 0}));
+        assert(is(Near::Contexts, 1, 1, {0, 2, 0, 0, 0, 0, 0, 0}) && is(Near::Ports, 1, 1, {0, 2, 0, 0, 0, 0, 0, 0}) && !near->more);
+        // Our own drivers' tables in macOS's memory are not among them, and too many are said to be too many.
+        bank(m, 9, 0x1f300, true, 25 | 1u << 23, window + 4096);
+        const unsigned before = near->used;
+        assert(b.survey() && near->used == before);
+        near->add(Near::Apps, 1ull << 33, 4096ull * (Near::most + 5));
+        assert(near->more == before + 5 && near->used == Near::most);
+        for (auto &c : near->count) { c.blocks = c.clean = 65536; for (auto &k : c.of) k = 196608; }
+        near->more = ~0u;
+        char text[640];
+        printf("the longest line has %d characters\n", near->print(text, sizeof(text)));
+        const auto given = m.given.size();
+        b.beside = nullptr;
+        assert(b.survey() && m.given.size() == given);
+    }
     // No map, or one that the loader did not finish.
     for (unsigned way = 0; way < 3; ++way) {
         Bench t; t.surface(true);
