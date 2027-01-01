@@ -140,12 +140,13 @@ struct DataNote {
     static constexpr unsigned size = 8;
     static int read(const char *n, char (&w)[size + 1])
     {
+        if (!strcmp(n, "surface-cpu-cache-test.txt")) return ENOENT;        // cache.cpp
         assert(!strcmp(n, "surface-cpu-test.txt"));
         if (!hw.have) return ENOENT;
         snprintf(w, sizeof(w), "%-8s", hw.file.c_str());
         return 0;
     }
-    static int write(const char *, const char *t) { hw.file = t; hw.have = true; hw.trail += std::string(t) + " "; return 0; }
+    static int write(const char *n, const char *t) { if (!strcmp(n, "surface-cpu-cache-test.txt")) return 0; hw.file = t; hw.have = true; hw.trail += std::string(t) + " "; return 0; }
 };
 struct Window {
     volatile uint8_t *data = nullptr;
@@ -185,6 +186,7 @@ struct Window {
 };
 }
 #include "../../platform/Shared.h"
+#include "../../drivers/cpu/ProcessorCache.h"
 #include "../../drivers/cpu/UnusedParts.h"
 namespace surface6 {
 // The memory's own part has its test in memory.cpp. Here: what it is told.
@@ -215,6 +217,8 @@ static Shared board;
 struct PlatformClient {
     bool find(unsigned) { return true; }
     Shared *shared() const { return &board; }
+    bool lookCache(unsigned n, CacheAsk &a) const { assert(n == 1); a.state = 2; return true; }
+    bool changeCache(CacheAsk::What, unsigned n, CacheAsk &a) const { assert(n == 1); a.size = 0x2800; a.state = 1; return true; }
     void line(const char *format, ...) const
     {
         char t[512];

@@ -35,6 +35,9 @@ class CpuTests(unittest.TestCase):
     def test_questions(self):
         print(host(HERE / "scmi.cpp"), end="")
 
+    def test_cache(self):
+        print(host(HERE / "cache.cpp"), end="")
+
     def test_levels(self):
         print(host(HERE / "scale.cpp"), end="")
 
@@ -76,7 +79,7 @@ class CpuTests(unittest.TestCase):
         self.assertGreater(len(lines), 30)
         for line in lines:
             self.assertIsNotNone(report.decode(line), line)
-        self.assertEqual({line.split()[2] for line in lines}, {"cpu", "cpuplace", "cpuclock", "cpudomain", "cpulimits", "cpulevels",
+        self.assertEqual({line.split()[2] for line in lines}, {"cpu", "cpuplace", "cpucache", "cpuclock", "cpudomain", "cpulimits", "cpulevels",
                                                                "cpufeatures", "cputrial", "cpufast", "cpuruns", "cpumoves", "cpugov", "cputime", "memclock", "memswitch"})
 
     def test_numbers(self):
