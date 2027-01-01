@@ -43,9 +43,26 @@ int main()
             const int i=round/500%3;
             last[i]=all[i]->submit(queues[i].handle,{{ibs[i]}});
             rig.settle();
-            rig.recover(true);
+            uint32_t given[GpuRings::Count],now[GpuRings::Count];
+            for(unsigned ring=0;ring<GpuRings::Count;++ring)given[ring]=rig.rings[ring].lastSubmitted();
+            rig.device.halt(true);rig.wipe();
+            uint32_t replayed=0;
+            rig.device.rewind(true,&replayed);
+            rig.restart();
+            /* No number is given out twice: what a ring has told before is never taken for the end of a later job. */
+            for(unsigned ring=0;ring<GpuRings::Count;++ring) {
+                now[ring]=rig.rings[ring].lastSubmitted();
+                CHECK(now[ring]==given[ring] && rig.rings[ring].completed()==given[ring]);
+            }
+            rig.device.halt(false);rig.device.retired();rig.settle();
             rig.run();
             CHECK(!rig.onRing());
+            const uint64_t after=all[i]->submit(queues[i].handle,{{ibs[i]}});
+            last[i]=after;
+            rig.run();
+            bool further=false;
+            for(unsigned ring=0;ring<GpuRings::Count;++ring) {CHECK(int32_t(rig.rings[ring].lastSubmitted()-given[ring])>=0);further|=rig.rings[ring].lastSubmitted()!=given[ring];}
+            CHECK(further);
             rig.device.retired();rig.settle();
             CHECK(said(i)==last[i]);
         }
