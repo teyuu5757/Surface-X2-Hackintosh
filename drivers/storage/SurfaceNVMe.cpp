@@ -82,6 +82,7 @@ public:
     char product[41], revision[9], none[1];
     bool writes, frees;
     void describe(bool root);
+    static void rename(void *disk, wait_result_t);
     IOReturn doEjectMedia() override { return kIOReturnUnsupported; }
     IOReturn doFormatMedia(UInt64) override { return kIOReturnUnsupported; }
     UInt32 doGetFormatCapacities(UInt64 *all, UInt32 room) const override { if (all && room) all[0] = sectors * sectorBytes; return 1; }
@@ -343,7 +344,8 @@ void SurfaceNVMeDisk::describe(bool root)
     };
     // As upstream's X1ENVMeBlock.cpp and drivers/usb/SurfaceHost.cpp have it for the disk that the system starts from.
     // It has to be: from a disk on PCI Express APFS wants the root hash that iBoot hands over ("failed to find named root snapshot: Need authenticator"),
-    // and the machine restarts. Tried in the emulator on 2026-12-31. The price is that the system calls the internal disk a disk image.
+    // and the machine restarts. Tried in the emulator on 2026-12-31. It asks when it opens the system volume and not again, so the disk gets its real
+    // name as soon as the Data volume is there (27.3-0.10.27, rename). Until then the system would call the internal disk a disk image.
     put(kIOPropertyProtocolCharacteristicsKey, kIOPropertyPhysicalInterconnectTypeKey,
         root ? kIOPropertyPhysicalInterconnectTypeVirtual : kIOPropertyPhysicalInterconnectTypePCIExpress,
         kIOPropertyPhysicalInterconnectLocationKey, kIOPropertyInternalKey);
@@ -354,6 +356,17 @@ void SurfaceNVMeDisk::describe(bool root)
         if (d->setObject(kIOStorageFeatureUnmap, kOSBooleanTrue)) setProperty(kIOStorageFeaturesKey, d);
         d->release();
     }
+}
+// On a thread of its own: looking for the volume may need something from this very disk. diskarbitrationd, which passes the name on, starts later.
+void SurfaceNVMeDisk::rename(void *p, wait_result_t)
+{
+    auto *disk = static_cast<SurfaceNVMeDisk *>(p);
+    for (unsigned i = 0; i < 1200; ++i) {
+        if (surface6::DataVolume::mounted(true)) { disk->describe(false); break; }
+        IOSleep(50);
+    }
+    disk->release();
+    thread_terminate(current_thread());
 }
 bool SurfaceNVMe::publish()
 {
@@ -375,6 +388,12 @@ bool SurfaceNVMe::publish()
     if (!disk->attach(this)) return false;
     if (!disk->start(this)) { disk->detach(this); return false; }
     disk->registerService();
+    thread_t t;
+    if (root) {
+        disk->retain();
+        if (kernel_thread_start(SurfaceNVMeDisk::rename, disk, &t) == KERN_SUCCESS) thread_deallocate(t);
+        else disk->release();
+    }
     return true;
 }
 

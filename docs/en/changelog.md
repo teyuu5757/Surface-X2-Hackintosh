@@ -8,6 +8,17 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.27 (2027-01-01)
+
+- **The system no longer calls the internal disk a disk image.** Disk Utility and `diskutil` now say internal, physical, PCI-Express. It had to be a virtual disk, because at the start APFS asks a real one for a hash that iBoot hands over, and we have none. It asks once, when it opens the system volume. So the disk now gets its real name when the Data volume is there.
+- The SMART status still says "not supported".
+
+**Results**
+
+- [Emulator] A whole macOS starts up to the login window.
+- [Measured] All volumes are mounted; animations, films, sound and NPU work, without a crash.
+- [Host] 65 groups of tests pass.
+
 ## 27.3-0.10.26 (2027-01-01)
 
 - **HEVC with 10 bits (HDR films) is now encoded by the video unit instead of the CPU.** So a film in HDR is exported 30 to 70 times as fast. Upstream encodes 8 bits only, and the system made 8 bits of the pictures before they came to us. So it was not only slow: the fine steps of a slope were lost already. Now the unit gets pictures with 10 bits as they are, and the film stays one with 10 bits. This goes up to 4096 × 2160; the CPU encodes larger ones as before. At the first film with 10 bits after a start, the driver tries itself on ten small pictures. If that fails, the CPU encodes all of them.
