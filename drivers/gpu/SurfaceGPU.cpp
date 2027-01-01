@@ -34,6 +34,31 @@ static int interruptSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req
 }
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_interrupt,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,interruptSwitch,"I","Surface GPU: finished work by interrupt");
 
+// debug.surface_gpu_cache, _prefetch and _far (FarMemory.h). Reading tells how it is, -1: refused. Root may ask; the GPU's service thread does it as soon
+// as the GPU has no work.
+static int farSwitch(struct sysctl_oid *,void *arg,int most,struct sysctl_req *req)
+{
+    const bool cache=arg==&m7::cacheWish;
+    const int now=__atomic_load_n(cache ? &m7::cacheNow:&m7::prefetchNow,__ATOMIC_ACQUIRE);
+    int wanted=0,err=SYSCTL_OUT(req,&now,sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err=SYSCTL_IN(req,&wanted,sizeof(wanted)))) return err;
+    if (wanted<0 || wanted>most) return EINVAL;
+    __atomic_store_n(static_cast<unsigned *>(arg),unsigned(wanted),__ATOMIC_RELEASE);
+    return 0;
+}
+static int farSeen(struct sysctl_oid *,void *,int,struct sysctl_req *req)
+{
+    int ignored=0,err=SYSCTL_OUT(req,m7::farText,strnlen(m7::farText,sizeof(m7::farText)-1)+1);
+    if (err || !req->newptr) return err;
+    if ((err=SYSCTL_IN(req,&ignored,1))) return err;
+    __atomic_add_fetch(&m7::farLook,1u,__ATOMIC_ACQ_REL);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_cache,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,&m7::cacheWish,2,farSwitch,"I","Surface GPU: 1 its share of the system cache, 2 its page walker's too");
+SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_prefetch,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,&m7::prefetchWish,1,farSwitch,"I","Surface GPU: its SMMU reads page tables ahead");
+SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_far,CTLTYPE_STRING|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,farSeen,"A","Surface GPU: system cache and prefetch as they are; a write looks");
+
 namespace m7 {
 static Broker *shared;
 
@@ -102,6 +127,9 @@ bool SurfaceGPU::start(IOService *provider)
 {
     if (!m7::makeBroker() || !IOService::start(provider)) return false;
     sysctl_register_oid(&sysctl__debug_surface_gpu_interrupt);
+    sysctl_register_oid(&sysctl__debug_surface_gpu_cache);
+    sysctl_register_oid(&sysctl__debug_surface_gpu_prefetch);
+    sysctl_register_oid(&sysctl__debug_surface_gpu_far);
     // The display's driver finds the same, whichever is first.
     m7::broker().console=m7::consoleFrame();
     began=surface6::uptimeMs();

@@ -359,6 +359,7 @@ struct Bus {
     void lineOff() {assert(false);}
     unsigned heard=0;
     void turnipHeard() {++heard;}
+    void turnipFar(unsigned,bool=false) {}
     bool checkpoint(const Trial<Bus,Pool> &t) {
         stages++;last=t.stage;
         if (t.stage==Firmware && fault==PageChanged) pool.data.at(pool.leaf(1,code)/4)|=64;

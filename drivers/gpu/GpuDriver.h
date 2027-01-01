@@ -9,6 +9,7 @@
 #include "GpuTrial.h"
 #include "GpuScale.h"
 #include "GpuLadder.h"
+#include "FarMemory.h"
 #include "RingTrial.h"
 #include "LineTrial.h"
 #include "../../platform/Aoss.h"
@@ -61,6 +62,7 @@ static_assert(surface6::ClockVotes::offset[0]!=0x38 && surface6::ClockVotes::off
               surface6::ClockVotes::offset[2]!=0x38 && surface6::ClockVotes::words==3);
 struct Device {
     surface6::Window regs, iommu, gate, vote, cc, db, heat, heatRom;
+    surface6::Window farWindow[3];
     sam::Journal journal{};
     unsigned facts=0,session=0,scm=0,first=0,step=0;
     unsigned scmStatus=0,available=0,fuses=0;
@@ -640,6 +642,34 @@ struct Device {
             r.fault,r.irq,r.late,r.votes,r.reset,r.rail,r.asleep,r.awake,t.sub,r.given.skipped,r.given.again,c.step,c.status,c.detail,c.value);
         journal.flush();
         return journal.kept();
+    }
+    // The system cache and the SMMU's prefetch, as root asks (FarMemory.h). Its windows are opened with the first wish.
+    FarMemory<Device> far_{*this};
+    bool farOpen() {
+        using Far=FarMemory<Device>;
+        for (unsigned i=0;i<Far::Places;i++)
+            if (!farWindow[i].data && !farWindow[i].open(Far::windows[i],Far::windowBytes,i==Far::All)) return false;
+        return true;
+    }
+    unsigned far(unsigned place,unsigned offset) {return farWindow[place].get(offset);}
+    void far(unsigned place,unsigned offset,unsigned value) {farWindow[place].set(offset,value);}
+    // From the service thread in each of its rounds. BANK: the GPU's context bank in its SMMU.
+    void turnipFar(unsigned bank,bool revived=false) {
+        if (revived) far_.revived();
+        const unsigned cache=__atomic_load_n(&cacheWish,__ATOMIC_ACQUIRE),ahead=__atomic_load_n(&prefetchWish,__ATOMIC_ACQUIRE),
+            look=__atomic_load_n(&farLook,__ATOMIC_ACQUIRE);
+        if (cache==far_.triedCache && ahead==far_.triedPrefetch && look==far_.lookedFor) return;
+        if (turnip::pending()) return;
+        far_.bank=bank;
+        if (!far_.serve(cache,ahead,look)) return;
+        __atomic_store_n(&cacheNow,far_.cache(),__ATOMIC_RELEASE);
+        __atomic_store_n(&prefetchNow,far_.prefetch(),__ATOMIC_RELEASE);
+        const auto &f=far_;
+        snprintf(farText,sizeof(farText),"cache=%d prefetch=%d why=%u,%u version=%x banks=%u cpu=%x,%x,%x,%x:%x gpu=%x,%x,%x,%x:%x walker=%x,%x,%x,%x:%x scache=%x,%x was=%x,%x actlr=%x was=%x",
+            f.cache(),f.prefetch(),f.why,f.mmuWhy,f.version,f.banks,f.table[0][0],f.table[0][1],f.table[0][2],f.table[0][3],f.state[0],
+            f.table[1][0],f.table[1][1],f.table[1][2],f.table[1][3],f.state[1],f.table[2][0],f.table[2][1],f.table[2][2],f.table[2][3],f.state[2],
+            rd(0x3c01),rd(0x3c02),f.before[0],f.before[1],mmu(f.bank+4),f.actlrBefore);
+        journal.line("M7 far %s\n",farText);
     }
     // The core speaks from any thread, and the journal is the worker's: a line waits here for the worker, and one that comes
     // before the worker took it is counted only.

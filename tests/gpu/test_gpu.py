@@ -93,6 +93,9 @@ class AdrenoTests(unittest.TestCase):
         self.run_host(HERE / "scale.cpp")
         self.run_host(HERE / "ladder.cpp")
 
+    def test_far_memory(self):
+        self.run_host(HERE / "far.cpp")
+
     def test_clock(self):
         """The driver's own functions, as they stand in GpuDriver.h."""
         text = (ROOT / "drivers/gpu/GpuDriver.h").read_text()

@@ -805,12 +805,13 @@ template<class IO, class Pool> struct Trial {
         for (;;otherRounds++) {
             if (io.leaving()) {otherEnd=1;break;}
             if (!turnip::round()) {
-                if (turnipRevive(turnip::hang())) continue;
+                if (turnipRevive(turnip::hang())) {io.turnipFar(domain.cb+Gfx*page,true);continue;}
                 turnip::stop();
                 otherEnd=2;
                 break;
             }
             io.turnipHeard();
+            io.turnipFar(domain.cb+Gfx*page);
             if (domain.capture(Gfx,mem,faults[Gfx])) {
                 if (++otherFaults<=8) durable=io.trap(stage,Gfx,faults[Gfx]) && durable;
                 if (faults[Gfx].valid) turnip::faulted(uint64_t(faults[Gfx].hi)<<32|faults[Gfx].lo);
@@ -822,7 +823,7 @@ template<class IO, class Pool> struct Trial {
                 durable=io.trap(stage,Micro,faults[Micro]) && durable;
             }
             if (mmuFault || global || !healthy()) {
-                if (turnipRevive(Revival::Power)) continue;
+                if (turnipRevive(Revival::Power)) {io.turnipFar(domain.cb+Gfx*page,true);continue;}
                 turnip::stop();
                 otherEnd=3;
                 break;
