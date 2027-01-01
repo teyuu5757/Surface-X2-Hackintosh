@@ -8,6 +8,46 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.3 (2027-01-02)
+
+**The neural engine's service takes only 8.6 MB of memory at rest, old journals and caches clean themselves up, and the colour filters of Accessibility are connected.**
+
+- **The neural engine's service takes hardly any memory at rest.** It keeps the networks it has translated, and each of them had a second copy of its weights in memory. Now the saved file on the disk is used in its place, and the system can take that memory back at any time.
+- **Networks that nobody uses leave the disk.** Until now no translated network was ever deleted. Now one goes after 30 days without use, and above 2 GiB the one that has been unused for longest. At most one goes in an hour, never one in use, and a network that is needed again is translated again by itself.
+- **The drivers' old journals are cleaned up once a day.** Those of the last 60 starts stay, and everything younger than 30 days.
+- **The colour filters of Accessibility are connected.** Turning them on in System Settings did nothing before. An external display has none, as for Night Shift.
+- **After 49.7 days without a restart, the neural engine's regular reports no longer stop.** That was the reports alone, not the calculations.
+- [Measured] After the neural engine had read 220 pictures in a row and then rested for 4 minutes, the service's memory fell from 406 MB to 8.6 MB; before this version it was 307 MB at rest. The 15 networks that it keeps have 299 MB of weights, all from the files. A picture still takes about 0.3 s, every result was right, and the test program did not grow.
+- [Measured] The first clean-up deleted about 40 old files, all from versions 0.0 and 0.1. It had been rehearsed before, listing the files without deleting any.
+- [Measured] After a restart a user can turn on the energy counters without an administrator. That had not been tried in 1.1.2.
+- [Measured] The system no longer reports at its start that it cannot set the colour matrix. 240 pictures all right, all 41 kinds of drivers, memory complete, no crash, confirmed.
+- [Measured] In addition to 1.1.2: its 5.4 W at rest are with the display dark. With the lock screen lit all the time the whole machine takes about 13 W, and the saver mode 3.6 W less (measured on 1.1.2). What takes it is being looked into.
+- [Measured] In addition to 1.1.2: of the 17 pictures of a 4K film at 60 a second that took longer to decode than one picture's time, 11 are the key pictures, one a second, of about 23 ms each.
+- Not known: nobody has looked at a colour filter on the panel yet. The cache of networks has not reached a point where something has to go, so none has been deleted on the Surface.
+- [Host] 81 tests passed.
+
+## 27.3-1.1.2 (2027-01-02)
+
+**The control center can read the power without an administrator's password, and what the three modes take is measured.**
+
+- **The energy counters no longer need an administrator each time.** Once an administrator has turned them on successfully, every user may turn them on, so the control center can show the power of the whole machine. Turning them off is still the administrator's, and they are still off at the start.
+- **A calculation that fails on the neural engine is reported to the program.** A failed one had no notice of its end, and the program could wait for ever. Now the notice always comes, and only once.
+- **Two kinds of "late ends" in the GPU's journal were booked wrongly.** The jobs were done in time, and only the record was behind. It is right now. The GPU works as before.
+- [Measured] **`sys` is the power of the whole machine without what charges the battery, and `usb1` is the input at the charging port.** With a full battery and no current in or out of it, `sys` is 5.37–5.55 W and `usb1` 5.21–5.40 W at rest. With all processors busy `sys` is 21.8–22.8 W, and `usb1` is 0.55–0.83 W lower. In 1.1.1 `usb1` was above `sys` because the battery was still charging.
+- [Measured] The whole machine in the three modes, measured on 1.1.1 with the charger connected and the screen locked, in watts:
+
+  | State | Balanced | Saver | Performance |
+  | --- | --- | --- | --- |
+  | At rest | 5.4 | 5.3 | 5.7 |
+  | All processors | 22.1 | 11.6 | 22.0 |
+  | GPU | 13.5 | 6.5 | 13.8 |
+
+- [Measured] The GPU has at most 572 MHz in the saver mode and takes 2.35 times as long for the same work. Above the power at rest, a piece of work takes about a third of the energy of the balanced mode. With the power at rest included it takes about 13 % more.
+- [Measured] While the video unit decodes 4K at 60 pictures a second, the whole machine takes about 0.7 W more than without a film (balanced), and the saver mode takes 0.3–0.45 W less than the balanced one. At 1080p the difference is smaller than the drift of the measurement. There was no window, so the part that draws to the screen is not measured.
+- [Measured] Before an administrator had turned the counters on, a user was refused. After that a user can turn them on and not off. The neural engine read 220 pictures in a row without growing, and with no error in the log. 240 pictures all right, memory complete, no crash, confirmed.
+- Not known: `sys` has not been compared with the battery's figures with the charger unplugged. Turning the counters on after a restart without an administrator has not been tried. The notice of a failed calculation was tried on a Mac alone; none has failed on the Surface.
+- [Host] 79 tests passed.
+
 ## 27.3-1.1.1 (2027-01-02)
 
 **Power can be read while the charger is connected, and the largest GPU buffer can really be had.**
@@ -15,9 +55,17 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - **The chip's own energy counters can be read: `debug.surface_power`.** Off after every start, turned on by an administrator, and only read, never written. It shows the milliwatts of `sys` (the whole machine), the chip, the memory, the two groups of processor cores, the GPU and others. The addresses come from Qualcomm's public patches for Linux.
 - **A program can have the largest GPU buffer that the system promises.** The system named about 4 GiB, and refused it when a program asked. Now both agree: 4 GiB less 16 KB.
 - [Measured] Buffers of 1, 3 and 4 GiB: 323 reads, writes and copies all right, in both ways of asking.
-- [Measured] The first reads of the counters did not restart the machine. With the charger connected and the screen locked, 30 s at rest: `sys` 9403 mW, chip 2545, memory 281, GPU 533.
+- [Measured] The first reads of the counters did not restart the machine. With the charger connected and the screen locked, 30 s each, in milliwatts:
+
+  | State | `sys` | Chip | GPU | Memory |
+  | --- | --- | --- | --- | --- |
+  | At rest | 9403 | 2545 | 533 | 281 |
+  | All processors | 24737 | 17096 | 407 | 335 |
+  | GPU | 14356 | 5964 | 4110 | 214 |
+  | At rest again | 6821 | 1091 | 122 | 122 |
+
 - [Measured] 240 pictures all right, memory complete, no crash, confirmed.
-- Not known: whether `sys` is the true power of the whole machine; it has not been compared with the battery's figures with the charger unplugged. `usb1` shows 17090 mW, more than `sys`; what it means is unclear. The figures under load were not complete when this was written.
+- Not known: whether `sys` is the true power of the whole machine; it has not been compared with the battery's figures with the charger unplugged. `usb1` shows 17090 mW, more than `sys`; what it means is unclear. (What the two mean was measured later, see 1.1.2.)
 - [Host] 79 tests passed.
 
 ## 27.3-1.1.0 (2027-01-02)

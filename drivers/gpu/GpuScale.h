@@ -26,21 +26,30 @@ struct Heat : surface6::Tsens {
 // It holds its row as long as the rule below holds the highest, and for the same kind of work, and a job after a rest is helped as there. It counts only
 // while no program has had a job for that long. With a program's job everything is as without it.
 struct Desk {
-    static constexpr unsigned share=50, slack=10;
+    static constexpr unsigned share=50, slack=10, mean=200000, crowded=75;
     // Of a window: how long a job may take, or 0: the rule below; and the cycles of the longest, in thousandths (microseconds times kHz).
     struct Seen {unsigned aim;uint64_t longest;};
     unsigned need[2]={}, from=0, until=0;           // MHz, of this stretch and of the one before, each as long as a row is held: so it is not forgotten sooner
+    // How busy it is, is the mean of MEAN microseconds: a window of 50 ms has sometimes one picture more than it should, and by the fullest window alone the lit lock
+    // screen (2.9 ms for each of 100 pictures a second) kept 1350 MHz (measured, 27.3-1.1.3). One that is CROWDED, in percent at the row that is set, counts by itself.
+    uint64_t sum=0;
+    unsigned gone=0;
     bool known=false;
     // BUSY of WALL microseconds at KHZ. LOWEST: of the table. WORTH: percent of a window at the lowest row, and HOLD: microseconds, as the rule below has them.
     void note(const Seen &seen,unsigned busy,unsigned wall,unsigned khz,unsigned lowest,unsigned worth,unsigned hold,bool rouse,unsigned now) {
         const uint64_t cycles=uint64_t(busy<wall ? busy:wall)*khz;
+        bool first=false;
         if (rouse || cycles*100>=uint64_t(wall)*lowest*worth) {
-            if (!known) {known=true;from=now;need[0]=need[1]=0;}
+            if (!known) {known=first=true;from=now;need[0]=need[1]=0;sum=gone=0;}
             until=now+hold;
         } else if (known && int(now-until)>=0) known=false;
         if (!known) return;
         if (now-from>=hold) {need[1]=now-from>=2*hold ? 0:need[0];need[0]=0;from=now;}
-        const uint64_t a=(seen.longest/seen.aim+999)/1000, b=(cycles/wall*100/share+999)/1000;
+        sum+=cycles;gone+=wall;
+        uint64_t b=0;
+        if (first || uint64_t(busy)*100>=uint64_t(wall)*crowded) b=(cycles/wall*100/share+999)/1000;
+        else if (gone>=mean) {b=(sum/gone*100/share+999)/1000;sum=gone=0;}
+        const uint64_t a=(seen.longest/seen.aim+999)/1000;
         const unsigned most=unsigned(a<b ? b:a<1000000 ? a:1000000);
         if (need[0]<most) need[0]=most;
     }

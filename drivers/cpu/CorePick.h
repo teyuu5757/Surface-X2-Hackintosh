@@ -16,12 +16,16 @@ static int coresWanted = 1;
 // Not SYSCTL_INT: that makes a permanent one, and the kernel ends itself when a driver brings such a thing later (27.3-0.7.6).
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_cores, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &coresWanted, 0, sysctl_handle_int, "I", "Surface: the faster cores first");
 
+// debug.surface_calm (CpuScale.h, Calm): 1 a lower clock while a film or a moving wallpaper is all that there is to do. 0 at every start: as before.
+static int calmWanted = 0;
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_calm, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &calmWanted, 0, sysctl_handle_int, "I", "Surface: a lower processor clock for small, steady work with frames");
+
 namespace surface6 {
 struct CorePick {
     static constexpr uint64_t slower = 0x03f, faster = 0xfc0;       // one set of twelve for the scheduler, numbered by groups (SurfaceCPU::run checks it)
     int now = 0;
     bool resting = false;
-    void begin() { sysctl_register_oid(&sysctl__debug_surface_cores); }
+    void begin() { sysctl_register_oid(&sysctl__debug_surface_cores); sysctl_register_oid(&sysctl__debug_surface_calm); }
     // CAN: the clock of the faster group is governed. Now and then.
     void follow(bool can)
     {
