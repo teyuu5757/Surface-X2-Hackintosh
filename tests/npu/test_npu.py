@@ -332,6 +332,21 @@ class Keep(unittest.TestCase):
             self.assertIn("PASS", subprocess.run([f"{directory}/copy", f"{directory}/room"], check=True, capture_output=True, text=True, timeout=60).stdout)
 
 
+class Pictures(unittest.TestCase):
+    def test_another_programs_picture(self):
+        """15,490 errors in the system's log in one start of 27.3-1.1.3: every picture was asked for where the service cannot have it."""
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "cdsp-npu"
+            shutil.copytree(ROOT / "third_party/snapdragon-hackintosh/cdsp-npu", folder)
+            for patch in sorted((ROOT / "drivers/npu/user/patches").glob("*.patch")):
+                subprocess.run(["patch", "-s", "-F", "0", "-d", folder, "-p1", "-i", patch], check=True)
+            subprocess.run(["xcrun", "clang++", "-arch", "arm64", "-mmacosx-version-min=27.0", "-O1", "-w", "-std=c++17", "-DACCELERATE_NEW_LAPACK", "-fobjc-arc", "-I", folder, ROOT / "tests/npu/pictures.mm",
+                            *(x for f in ("Foundation", "IOSurface", "Accelerate", "IOKit", "CoreFoundation") for x in ("-framework", f)), "-o", f"{directory}/pictures"], check=True)
+            self.assertIn("PASS", subprocess.run([f"{directory}/pictures"], check=True, capture_output=True, text=True, timeout=60).stdout)
+            asks = [line for f in [*folder.glob("ane_bridge/*.hpp"), *folder.glob("ane_system/*.mm")] for line in f.read_text().splitlines() if re.search(r"\bIOSurfaceLookup\(\w", line)]
+        self.assertEqual([line.strip() for line in asks], ["const IOSurfaceRef picture = IOSurfaceLookup(sid);"])
+
+
 class Rest(unittest.TestCase):
     def test_the_service_ends(self):
         """27.3-0.9.54: told to end, it does, also while it waits for an NPU that is not there yet, and tells the driver."""

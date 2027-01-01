@@ -1,0 +1,149 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+the neural engine: a picture of another program is asked for once
+
+The service looks for every picture of a request with IOSurfaceLookup() first, and takes the kernel's door (patch 0002) when it does not get it. It gets none that belongs to another
+program, unless that one has shared it with everybody, and the kernel writes an error into the system's log each time: 15,490 of the 49,004 errors and faults of a start of
+27.3-1.1.3, up to 244 in a second while photos are looked through (measured; that it is this service is inferred from the one task that asks, and from the times).
+
+Now it remembers which ones it was refused, and goes to the door at once as long as that has them. A picture that it may have directly is found as before.
+
+tests/npu/pictures.mm.
+
+--- a/ane_bridge/X1EAneCore.hpp
++++ b/ane_bridge/X1EAneCore.hpp
+@@ -27,6 +27,7 @@
+ #include <fcntl.h>
+ #include <memory>
+ #include <mutex>
++#include <set>
+ #include <string>
+ #include <sys/file.h>
+ #include <sys/mman.h>
+@@ -402,6 +403,24 @@
+ /* Surface: a door of the kernel's to the pictures of the requests that the service is working on. It does not need the NPU, which comes later. */
+ static int (*g_picture_rw)(uint32_t sid, bool write, uint64_t off, uint64_t len, void *data, uint64_t *cap) = nullptr;
+ 
++/* Surface: the picture itself, if this program may have it. Those of other programs it may not, and every question is an error in the system's log (15,490 in a start); so one that was
++ * refused is not asked for again while the door has it. */
++static inline IOSurfaceRef surface_of(uint32_t sid) {
++    static auto &mu = *new std::mutex();
++    static auto &refused = *new std::set<uint32_t>();
++    if (!sid) return nullptr;
++    bool known = false;
++    if (g_picture_rw) { std::lock_guard<std::mutex> lk(mu); known = refused.count(sid) != 0u; }
++    uint64_t cap = 0ULL;
++    if (known && g_picture_rw(sid, false, 0ULL, 0ULL, nullptr, &cap) == 0 && cap) return nullptr;
++    const IOSurfaceRef picture = IOSurfaceLookup(sid);
++    if (!g_picture_rw) return picture;
++    std::lock_guard<std::mutex> lk(mu);
++    if (picture) refused.erase(sid);
++    else { if (refused.size() >= 4096u) refused.clear(); refused.insert(sid); }
++    return picture;
++}
++
+ struct BridgeState {
+     std::mutex mu;
+     bool gone = false;  /* the NPU's service has ended, and with it every buffer: the processor calculates until this one starts again */
+@@ -4573,11 +4592,11 @@
+     std::vector<IOSurfaceRef> eff_in_srf(n_in, nullptr), eff_out_srf(n_out, nullptr);
+     std::vector<IOSurfaceRef> owned_srfs;
+     for (size_t i = 0; i < n_in; ++i) {
+-        eff_in_srf[i] = in_srfs ? in_srfs[i] : ((in_sids && in_sids[i]) ? IOSurfaceLookup(in_sids[i]) : nullptr);
++        eff_in_srf[i] = in_srfs ? in_srfs[i] : ((in_sids && in_sids[i]) ? surface_of(in_sids[i]) : nullptr);
+         if (!in_srfs && eff_in_srf[i]) owned_srfs.push_back(eff_in_srf[i]);
+     }
+     for (size_t j = 0; j < n_out; ++j) {
+-        eff_out_srf[j] = out_srfs ? out_srfs[j] : ((out_sids && out_sids[j]) ? IOSurfaceLookup(out_sids[j]) : nullptr);
++        eff_out_srf[j] = out_srfs ? out_srfs[j] : ((out_sids && out_sids[j]) ? surface_of(out_sids[j]) : nullptr);
+         if (!out_srfs && eff_out_srf[j]) owned_srfs.push_back(eff_out_srf[j]);
+     }
+ 
+--- a/ane_bridge/X1EAneCpuRef.hpp
++++ b/ane_bridge/X1EAneCpuRef.hpp
+@@ -2806,7 +2806,7 @@
+                                               std::vector<float> &out) {
+     out.clear();
+     if (!sid || max_elms == 0u) return false;
+-    IOSurfaceRef srf = IOSurfaceLookup(sid);
++    IOSurfaceRef srf = surface_of(sid);
+     if (srf) {
+         read_surface_raw_f32(srf, max_elms, out);
+         CFRelease(srf);
+@@ -2865,7 +2865,7 @@
+             if (err_msg) *err_msg = "cpu mil null input surface id";
+             return false;
+         }
+-        in_srfs[i] = IOSurfaceLookup(in_sids[i]);
++        in_srfs[i] = surface_of(in_sids[i]);
+         if (in_srfs[i]) {
+             if (!read_surface_to_cpu_tensor(in_srfs[i], proc.inputs[i], in_t[i])) {
+                 rel();
+@@ -2889,7 +2889,7 @@
+             if (err_msg) *err_msg = "cpu mil null output surface id";
+             return false;
+         }
+-        out_srfs[j] = IOSurfaceLookup(out_sids[j]);
++        out_srfs[j] = surface_of(out_sids[j]);
+         if (!out_srfs[j] && !dsp_query_iosurface_size(out_sids[j], out_caps[j])) {
+             rel();
+             if (err_msg) *err_msg = "cpu mil cross-process output IOSurface query failed";
+--- a/ane_bridge/X1EAneEspressoCompiler.hpp
++++ b/ane_bridge/X1EAneEspressoCompiler.hpp
+@@ -1279,14 +1279,14 @@
+     uint32_t hcn = def_in_d4[0] * def_in_d4[1] * def_in_d4[2];
+     if (!in_sid || hcn == 0u || def_w == 0u) return def_w;
+ 
+-    IOSurfaceRef in_srf = IOSurfaceLookup(in_sid);
++    IOSurfaceRef in_srf = surface_of(in_sid);
+     size_t in_raw_sz = 0u;
+     size_t out_cap = 0u;
+     if (!in_srf) {
+         (void)dsp_query_iosurface_size(in_sid, in_raw_sz);
+     }
+     if (out_sid) {
+-        IOSurfaceRef out_srf = IOSurfaceLookup(out_sid);
++        IOSurfaceRef out_srf = surface_of(out_sid);
+         if (out_srf) {
+             out_cap = IOSurfaceGetAllocSize(out_srf);
+             CFRelease(out_srf);
+--- a/ane_bridge/X1EAneEspressoCpu.hpp
++++ b/ane_bridge/X1EAneEspressoCpu.hpp
+@@ -1077,7 +1077,7 @@
+             if (err_msg) *err_msg = "espresso cpu null input surface id";
+             return false;
+         }
+-        in_srfs[i] = IOSurfaceLookup(in_sids[i]);
++        in_srfs[i] = surface_of(in_sids[i]);
+         if (!in_srfs[i] && !dsp_read_iosurface_bytes(in_sids[i], in_raws[i])) {
+             release_srfs();
+             if (err_msg) *err_msg = "espresso cpu cross-process input IOSurface read failed";
+@@ -1090,7 +1090,7 @@
+             if (err_msg) *err_msg = "espresso cpu null output surface id";
+             return false;
+         }
+-        out_srfs[j] = IOSurfaceLookup(out_sids[j]);
++        out_srfs[j] = surface_of(out_sids[j]);
+         if (!out_srfs[j] && !dsp_query_iosurface_size(out_sids[j], out_caps[j])) {
+             release_srfs();
+             if (err_msg) *err_msg = "espresso cpu cross-process output IOSurface query failed";
+--- a/ane_system/x1e_aned.mm
++++ b/ane_system/x1e_aned.mm
+@@ -914,7 +914,7 @@
+ static bool snapshot_surface_bytes(uint32_t sid, std::vector<uint8_t> &out) {
+     out.clear();
+     if (!sid) return false;
+-    IOSurfaceRef srf = IOSurfaceLookup(sid);
++    IOSurfaceRef srf = x1e_ane::surface_of(sid);
+     if (srf) {
+         IOSurfaceLock(srf, kIOSurfaceLockReadOnly, nullptr);
+         const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(srf);
+@@ -2671,7 +2671,7 @@
+                                                     break;
+                                                 }
+                                                 rowStride = static_cast<uint32_t>(npu.bytes / lrows);
+-                                            } else if (IOSurfaceRef outSrf = IOSurfaceLookup(orderedOut[j])) {
++                                            } else if (IOSurfaceRef outSrf = x1e_ane::surface_of(orderedOut[j])) {
+                                                 const size_t bpr = IOSurfaceGetBytesPerRow(outSrf);
+                                                 const size_t w = IOSurfaceGetWidth(outSrf);
+                                                 const size_t h = IOSurfaceGetHeight(outSrf);
