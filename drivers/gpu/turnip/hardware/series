@@ -7,3 +7,4 @@
 0004-a830rings-all-jobs-on-one-ring.patch
 0005-nativeadrenosmmucontext-large-ranges-are-forgotten-at-once.patch
 0006-a830rings-what-the-lock-and-the-registers-cost.patch
+0007-a830rings-a-ring-gets-another-program-without-the-lock.patch

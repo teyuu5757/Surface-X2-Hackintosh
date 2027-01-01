@@ -416,7 +416,7 @@ def rings(page=4096):
     cases = {'turnip_start': ('privileged', 'ring', 'plain', 'keeps', 'no-walk', 'no-route', 'stuck', 'refused', 'blind', 'every', 'never', 'listed', 'hidden', 'framed',
                               'heard', 'deaf', 'storm', 'held', 'unwired', 'masked', 'hung')}
     tests = (TREE / 'tests/kernel/gpu-device.cpp', TREE / 'tests/kernel/sparse-memory.cpp', ROOT / 'tests/gpu/turnip_context.cpp',
-             ROOT / 'tests/gpu/turnip_start.cpp', ROOT / 'tests/gpu/price.cpp')
+             ROOT / 'tests/gpu/turnip_start.cpp', ROOT / 'tests/gpu/price.cpp', ROOT / 'tests/gpu/enter.cpp')
 
     def linked(test):
         run('c++', '-std=c++23', *flags, out / 'obj' / f'{test.stem}.o', *objects, *([start] if test.stem in cases else []), '-pthread',
