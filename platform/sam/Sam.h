@@ -408,7 +408,7 @@ struct Fan {
         given = profile;
         return true;
     }
-    // 27.3-1.0.20. What the mode of the machine wants (Shared::mode), asked at each round: the best performance, or balanced as at every start. Only a change orders something, so what somebody
+    // 27.3-1.0.21. What the mode of the machine wants (Shared::mode), asked at each round: the best performance, or balanced as at every start. Only a change orders something, so what somebody
     // has written to debug.surface_fan stays until then. True: something was ordered. An order that fails is tried twice more, and then the next change is waited for; it may have been
     // taken by one of the two parts, so balanced is ordered after it all the same.
     unsigned wanted = Balanced, followed = Balanced, attempts = 0;

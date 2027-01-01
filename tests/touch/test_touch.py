@@ -36,6 +36,18 @@ class Touch(unittest.TestCase):
                 ours + "    void moved()\n    {\n" + moved + "\n    }\n    void idle(uint64_t at)\n    {\n        if (" + idle + "\n        climb(at);\n    }\n")
             self.build("gestures", folder)
 
+    def test_taps(self):
+        """The number of fingers that were put down, and nothing else of them, for who asks for it."""
+        text = (ROOT / "drivers/touch/TouchDriver.h").read_text()
+        hand = text[text.index("    void hand(uint64_t us)"):text.index("    // The panel is gone or says nothing")]
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "touch_hand.inc").write_text(hand)
+            self.build("taps", folder)
+        tapped = text[text.index("void tapped("):text.index("// An event service appears above")]
+        self.assertEqual(re.findall(r'setProperty\("(\w+)", (\w+), 32\)', tapped), [("SurfaceTaps", "downs")])
+        self.assertEqual(len(re.findall(r"messageClients\(", text)), 1)
+        self.assertEqual(re.findall(r'"SurfaceTaps", (\w+), 32', text), ["0ull", "downs"])         # there from the start, before the first finger
+
     def test_pace(self):
         self.build("pace")
 

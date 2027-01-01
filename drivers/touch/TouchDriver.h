@@ -42,7 +42,7 @@ public:
         char uuid[40];
         snprintf(uuid, sizeof(uuid), "44726F69-6456-4D00-0000-%012x", (2880u << 16) | 1920u);
         return setProperty(kIOHIDBuiltInKey, kOSBooleanTrue) && setProperty("DisplayIntegrated", kOSBooleanTrue) &&
-               setProperty("DigitizerCollectionDispatch", kOSBooleanTrue) && setProperty("displayUUID", uuid);
+               setProperty("DigitizerCollectionDispatch", kOSBooleanTrue) && setProperty("displayUUID", uuid) && setProperty("SurfaceTaps", 0ull, 32);
     }
     OSString *newProductString() const override { return OSString::withCString("Surface Touch Screen"); }
     OSString *newManufacturerString() const override { return OSString::withCString("Surface"); }
@@ -71,6 +71,13 @@ public:
         auto r = handleReportWithTime(ticks, md, kIOHIDReportTypeInput, 0);
         md->release();
         return r;
+    }
+    // How many fingers have been put down since the start: a number and nothing else, neither where nor which. It is for a program that wants to know that the
+    // glass was touched just now, the on-screen keyboard: macOS gives a finger to the one it touches, and the others hear of nothing. Who has asked IOKit for this
+    // service's notices is told (IOServiceAddInterestNotification), so that nobody has to look again and again.
+    __attribute__((noinline)) void tapped(unsigned downs)
+    {
+        if (setProperty("SurfaceTaps", downs, 32)) (void)messageClients(kIOMessageServicePropertyChange);
     }
     // An event service appears above this device: it gets the display's number before anybody reads it.
     static bool published(void *, void *ref, IOService *service, IONotifier *)
@@ -238,7 +245,7 @@ struct TouchDriver {
             if (screen->show(out.report[i], us) == kIOReturnSuccess) ++stats.sent;
             else ++stats.refused;
         }
-        stats.contacts = router.downs;
+        if (stats.contacts != router.downs) screen->tapped(stats.contacts = router.downs);
         if (stats.lifts != router.ups) {
             stats.lifts = router.ups;
             if (auto *s = platform.shared()) Shared::store(s->taps, router.ups);      // macOS lights the display for a button, and not for a finger

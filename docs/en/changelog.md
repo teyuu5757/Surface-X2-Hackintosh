@@ -8,6 +8,49 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.21 (2027-01-02)
+
+**Three performance modes, and a picture that moves a little against burn-in. Both are as before after a start and change something only when chosen.**
+
+- **`debug.surface_mode`: 0 balanced, 1 saver, 2 performance.** Every user may write it, and a restart brings balanced back. The Surface control center uses it.
+  - **Balanced** is what there was. The old and the new rule for the processors gave the same answers in 20 million random looks.
+  - **Saver**: only processors 0–5 are given work, at 2918 MHz at most; the other six rest but are not switched off. The GPU goes up to 572 MHz.
+  - **Performance**: processors and GPU go up sooner and come down later, and the fan gets its strongest profile. The highest clocks and the limits for temperature and power stay. It counts only on external power; without it the machine is balanced at once.
+- **`debug.surface_shift`: 1 turns the moving picture on.** The whole picture takes another place every three minutes, at most 3 pixels away, 49 places in all.
+- Switching the idle GPU off (IFPC) is not there yet: a mistake could leave the machine standing still, so it waits until somebody is beside it.
+- [Measured] Twelve threads at full load for a minute, one round each:
+
+  | | Balanced | Saver | Performance |
+  | --- | ---: | ---: | ---: |
+  | Work done per second (points) | 7316 | 2876 | 7321 |
+  | Temperature after the minute | 73.3 °C | 50.0 °C | 74.4 °C |
+  | Fan after the minute (turns a minute) | 4541 | 3401 | 4773 |
+  | One thread (points) | 672 | 486 | 672 |
+  | First small job after a pause | 1.30 ms | 1.80 ms | 0.99 ms |
+
+- [Measured] The performance mode does not raise the score at full load, as the highest clocks are the same. It answers sooner: 0.3 ms less after a pause.
+- [Measured] In the saver, processors 6–11 were 0 % busy and stayed at 355 MHz. Going in takes 3–9 ms, going back to balanced 1–6 ms.
+- [Measured] Two sleeps in the saver, each with a clean wake. The machine was still in the saver afterwards, and the other six processors were back at their lowest level.
+- [Measured] 240 pictures all right, memory complete, no crash.
+- Not known:
+  - How many watts the saver saves. The power of the whole machine cannot be read on the charger yet.
+  - What the modes and the moving picture do to dragging a window. The screen was locked during the test and gave only 98–102 pictures a second. The three modes did not differ, but this is no valid figure.
+  - How the edges of the screen look while the picture moves. That needs somebody's eyes.
+
+## 27.3-1.0.20 (2027-01-02)
+
+**Two useless things are no longer done when a program starts.**
+
+- **A block of memory is not compared with itself byte by byte any more.** For each part of the system's libraries the kernel looks for the pager that belongs to it whenever a program starts. It used to compare two descriptions from beginning to end, and they are nearly always the very same one. Now the addresses are compared first.
+- **Debugging words are read once, when the kernel starts.** Four places left over from bringing the port up searched the whole start line each time a program started or ended, a file system was asked for or a mapping failed.
+- Only six functions of the kernel have other instructions, and all of them are for starting, ending and mapping programs.
+- **After a sleep the processors' share of the system cache is looked at,** and turned on again if it is off; the journal has a line `cpucachewake`.
+- [Measured] `/usr/bin/true` from its start to its end: 936 → 898 µs (one round, 400 times). An M4 Mac takes 701–739 µs.
+- [Measured] Dragging a window twice: 119.6 and 119.7 pictures a second, no worse. 240 pictures all right, memory complete, no crash.
+- [Measured] Three sleeps in a row, each with a clean wake and the network back after 1–2 s. The processors' share of the cache was still on after each of them (`why=0 state=1 lost=0`), so it did not have to be turned on again.
+- Not known: whether a longer sleep loses the share. It would be turned on again by itself, but that path has not run on the machine yet.
+- [Host] 75 tests pass. [Emulator] Start, restart and the tests of memory pages pass.
+
 ## 27.3-1.0.19 (2027-01-02)
 
 **The processors' own share of the system cache is on from the start.** Working on 12 to 40 MB of data, they wait 20% to 50% less for memory.
@@ -27,6 +70,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - Less data is in the 12 MB that each group of cores has for itself, and much more does not fit, so neither changes much. Reading and writing in order are as fast as before.
 - **A word goes to the disk before it is turned on.** Should the machine stop there, the next start of the same version leaves it out. The start argument `surface_cpu_cache=0` leaves it off.
 - [Measured] After the start its size reads 7.5 MB and its state is on. A dragged window averages 119.5 and 119.7 frames a second, the slowest 1% are 89 and 108, the first within a minute of the start. The memory that can be used is the same, and all 42 kinds of drivers are there.
+- [Measured] Geekbench 7, the better of two runs each: **2715** single-core, **16271** multi-core and 22202 in Metal. They were 2709, 16267 and 22281 before, so the benchmark hardly uses this cache.
 - **Not tried yet:** sleeping and waking with it on. Linux does not touch these settings before or after sleep.
 - [Host] 74 tests pass.
 

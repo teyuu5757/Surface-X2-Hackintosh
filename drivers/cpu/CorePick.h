@@ -30,7 +30,7 @@ struct CorePick {
         now = to;
         sched_perfcontrol_edge_cpu_rotation_bitmasks_set(0, to ? faster : 0, to ? slower : 0);
     }
-    // 27.3-1.0.20. The saver: the faster group is given no work and rests in its usual wait. XNU's own way for it, which Apple's power management uses when a Mac is warm: what runs there
+    // 27.3-1.0.21. The saver: the faster group is given no work and rests in its usual wait. XNU's own way for it, which Apple's power management uses when a Mac is warm: what runs there
     // moves to the others at its next stop, which comes at once. The cores stay in the system and are not switched off: they take their interrupts and the calls of other cores, and a
     // thread that is bound to one of them runs there (sched_prim.c, thread_select). Should the other six ever keep the scheduler's own thread waiting, XNU brings all of them back by itself.
     void rest(bool to)

@@ -113,6 +113,12 @@ constexpr uint64_t RestNs=150000000;
 void rest(uint32_t ms);
 bool lifted();
 uint32_t lifts();                   // how often, since the start
+// 27.3-1.1.0, for debug.surface_gpu_desk (GpuScale.h, Desk). ALONE: no program has a job on the rings or has had one for QUIETNS. RUN: for how many
+// microseconds the GPU has been at the desktop's job that it is at. LONGEST: the cycles of the desktop's longest that has ended since the last call with TAKE,
+// in thousandths (microseconds times kHz); for that the core has to be told of every change of the clock. At 0, as at the start, nothing is counted.
+struct Desk {uint64_t longest;uint32_t run;bool alone;};
+Desk desk(uint64_t quietNs,bool take);
+void clocked(uint32_t khz);
 // 27.3-0.8.2. Why round() was false: a register did not take a write of the driver's; a switch of rings has taken five seconds, for a program's work
 // does not make room; the command processor stood still for as long with nothing busy behind it.
 enum Hang : uint32_t {NoHang,RingFailed,Overdue,StoodStill};
@@ -180,7 +186,8 @@ uint32_t showOpen(uint64_t physical,uint32_t width,uint32_t height,uint32_t row)
 // draws it and before anything drawn to it later. One at a time. The answers are FrameGate's (Broker.h): taken, not this surface, the
 // GPU is lost, not now.
 enum ShowCode : uint32_t {ShowTaken=0,ShowRefused=1,ShowLost=3,ShowBusy=4};
-uint32_t show(void *memory,uint64_t offset,uint32_t picture);
+// RIGHT, DOWN: so many pixels beside its place, less than 64 each way.
+uint32_t show(void *memory,uint64_t offset,uint32_t picture,int right=0,int down=0);
 // Of the last one: 1 it is there, 0 not yet, -1 it never will be.
 int shown();
 // A program opens the GPU: what the accelerator, which IOKit asks, hands to the GPU's service ("SurfaceTurnipClient"). `type`

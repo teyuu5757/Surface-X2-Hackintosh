@@ -137,7 +137,7 @@ int main() {
         assert(Tsens::shown(none,2)==-1 && Tsens::shown(one,2)==431 && Tsens::shown(both,2)==655 && Tsens::shown(cold,2)==0);
     }
     {
-        // 27.3-1.0.20, the modes. Three quarters of a core: performance gives the top, the others what carries it. A core that stops: how long its level stays.
+        // 27.3-1.0.21, the modes. Three quarters of a core: performance gives the top, the others what carries it. A core that stops: how long its level stays.
         const auto mode=[](unsigned m) {Plant a;a.g.at=a.g.turn(m,false,a.p,a.now);return a;};
         for (unsigned m=0;m<Shared::Modes;m++) {
             Plant a=mode(m);a.run(0,4000);

@@ -63,6 +63,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
     - `sysctl debug.surface_gpu_prefetch=1` 打开提前读页表，要先做第 1 步。`debug.surface_gpu_cache=1` 打开 GPU 的份额，`=2` 连页表读取的份额也打开；还没有看过这两个份额时，它会先自己看一遍（第 2、3 步）。从 27.3-1.0.15 起，日志落盘之后它会自己变成 2，启动参数 `surface_gpu_cache=0` 可以让它保持关闭。份额的表由平台驱动写（`platform/SystemCache.h`），它在写每个寄存器之前都会先问一声。写 0 关闭。读取可以看现状；-1 表示被拒绝，原因以数字写在 `surface_gpu_far` 那一行里（含义见文件里的 `Why`）。
     - `sysctl debug.surface_gpu_price=1` 开始统计把一个任务交给 GPU 要花处理器多少时间，`=0` 停止，读取可以看到结果：途中每把锁等了多久、拿了多久，每个寄存器花了多久，提交和中断各在哪个核上（`turnip/patches/0025`）。启动时是关的。
     - `sysctl debug.surface_gpu_most=N` 把 GPU 的时钟限制在九档中的某一档以内（1 是 310 MHz，4 是 760，9 是 1350，即不限制），用来量每一档的代价。启动时是 9。
+    - `drivers/display/PanelShift.h` 每三分钟把整个画面移动一点，最多三个像素，减少 OLED 的损耗。这是 GPU 在为面板复制每一帧时做的，不为它写任何显示引擎的寄存器，鼠标指针跟着一起走。`sysctl debug.surface_shift=1` 打开，0 关闭，启动时是关的。
   - `driver.sums` 是驱动包各文件的校验值。驱动有自己的编号（`platform/Version.h` 的 `SURFACE_DRIVER_ID`），只有文件变了才换编号，并同时更新这份校验值。
 - `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/smallwork.c` 和 `smallwork_best.c` 测系统调用、新建线程这类小操作，`diagnostics/forget.c` 检查各核心有没有真的忘掉作废的地址，`diagnostics/gpuhang.m` 故意把 GPU 卡死，`diagnostics/deepfilm.m` 编码一段 10 位 HDR 视频并检查结果。
 - `diagnostics/pages.c` 用很多线程核对内存的内容和写保护，改过内核的缺页或页表代码后要跑。
@@ -107,6 +108,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `platform/Shared.h` 存放供调频使用的画面计数、磁盘请求计数和供电状态，`platform/Tsens.h` 读取芯片的温度探头。
 - 蓝牙串口：`drivers/bluetooth/BluetoothSpeed.h` 把速度从 115200 提到 320 万波特，不行就退回，关机前调回原速；`BluetoothLine.h` 让发送和接收同时进行，并在芯片休眠时先唤醒再发。谁在用 2.4 GHz 由 `platform/Shared.h` 的 `air` 告诉蓝牙。
 - 触控：`drivers/touch/Touch.h` 从面板的报告里取出每根手指，`TouchDriver.h` 交给系统。`Gestures.h` 只认一个手势：单指沿右边缘上下滑动调亮度；边缘上的点击和向里滑会把按下的时间和位置补给系统。`TouchPace.h` 决定多久看一次面板（有手指时 2 毫秒，否则 8 毫秒），以及出错后可以重新启动几次。
+  - 驱动在 `SurfaceTouchScreen` 上公开一个数 `SurfaceTaps`：开机后一共放下过几次手指，没有位置，也不进日志。订阅它的程序会收到通知，屏幕键盘用它知道“刚刚有手指碰了屏幕”。
 - `platform/LineTrust.h` 让 Wi-Fi、蓝牙和触屏用中断通知驱动，并核对中断是否可靠；不可靠时照旧定时查看。
 - `drivers/wifi/WifiCountry.h` 从附近路由器的广播里得出国家码，再由 `surface_mhi.py` 交给无线组件。`WifiLink.h` 从网络的广播里看出它是第几代 Wi-Fi、频道多宽，只用于显示。`WifiScanCacheNotify.h` 来自国光的项目，在系统取走扫描结果后再通知一次。隔空投送的接口 `awdl0` 由启动参数 `x1e-awdl=1` 打开（`installer/desktop.py`）。
 - `drivers/display/SurfacePanel.cpp` 处理面板亮度和触控驱动的请求，与同一扩展里的显示驱动分开。

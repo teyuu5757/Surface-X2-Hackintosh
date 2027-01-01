@@ -198,6 +198,20 @@ static int stillSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     return 0;
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_still, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, stillSwitch, "I", "Surface display: 30 Hz while the picture stands");
+// debug.surface_shift (PanelShift.h): 1 the picture stands up to three pixels beside its place, and elsewhere every three minutes, 0 at its place. Every user may write it, for the control center does; it counts
+// from the next frame on.
+static int shiftSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    unsigned &on = m7::broker().shift.on;
+    const int now = int(__atomic_load_n(&on, __ATOMIC_RELAXED));
+    int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    if (wanted != 0 && wanted != 1) return EINVAL;
+    __atomic_store_n(&on, unsigned(wanted), __ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_shift, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, shiftSwitch, "I", "Surface display: the picture moves a little, against wear");
 #endif
 
 class SurfaceDisplay : public IOMobileFramebufferLegacy {
@@ -1482,6 +1496,7 @@ extern "C" kern_return_t surface_display_start(kmod_info_t *, void *)
 #ifdef SURFACE_M7
     if (!m7::makeBroker()) return KERN_FAILURE;
     sysctl_register_oid(&sysctl__debug_surface_still);
+    sysctl_register_oid(&sysctl__debug_surface_shift);
 #endif
 #ifdef SURFACE_SCREENS
     sysctl_register_oid(&sysctl__debug_surface_screen);

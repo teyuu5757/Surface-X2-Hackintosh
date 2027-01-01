@@ -632,7 +632,10 @@ template<class IO, class Pool> struct Trial {
     }
     unsigned otherScan(const FrameSource &src,unsigned slot) {
         if (screen->p.error) return 3;
-        const unsigned code=turnip::show(src.memory,src.offset,slot);
+        // 27.3-1.0.21: where on the panel (drivers/display/PanelShift.h).
+        auto &shift=screen->shift;
+        shift.take(slot,io.seconds());
+        const unsigned code=turnip::show(src.memory,src.offset,slot,shift.x[slot],shift.y[slot]);
         if (code==turnip::ShowLost) return otherLost();
         if (code) return code;
         auto &view=screen->trace.data->view;

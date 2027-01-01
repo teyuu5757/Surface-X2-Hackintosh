@@ -1,0 +1,116 @@
+SPDX-License-Identifier: MIT
+
+kernel: how long the desktop's jobs take, and whether it is alone
+
+For a clock of the GPU that is no higher than the desktop's pictures need, the Surface's driver has to know how long its longest job took, how long the one
+has run that the GPU is at, and whether any program has work on the rings. Whoever asked is told of each job that is over, with the time at which its ring
+came to it. Nobody is told unless someone asks, and then it is one call for each job.
+
+diff --git a/kernel/GpuDevice.h b/kernel/GpuDevice.h
+index 5673e69..e36be1a 100644
+--- a/kernel/GpuDevice.h
++++ b/kernel/GpuDevice.h
+@@ -159,6 +159,10 @@ public:
+     void whenNoticed(void (*noticed)()) {scheduler_.whenNoticed(noticed);}
+     /* GpuScheduler::whenHanded. */
+     void whenHanded(void (*handed)()) {scheduler_.whenHanded(handed);}
++    /* GpuScheduler::whenRan, programs and desktopSince. */
++    void whenRan(void (*ran)(bool desktop,uint64_t since,uint64_t now)) {scheduler_.whenRan(ran);}
++    unsigned programs() const {return scheduler_.programs();}
++    uint64_t desktopSince() const {return scheduler_.desktopSince();}
+     /* The fence interrupt. */
+     void completed() {if(started_)scheduler_.complete(GpuPrice::RingsInterrupt);}
+     /* Soon after it, on a thread: references go, waiting jobs get their turn. */
+diff --git a/kernel/GpuScheduler.cpp b/kernel/GpuScheduler.cpp
+index 7be7fe7..4a7b2fc 100644
+--- a/kernel/GpuScheduler.cpp
++++ b/kernel/GpuScheduler.cpp
+@@ -131,6 +131,7 @@ void GpuScheduler::finish(GpuJob *job,unsigned ring)
+         __atomic_store_n(&job->owner->usual,took>usual?took:usual,__ATOMIC_RELAXED);
+     }
+     lane.charged=charged;
++    if(void (*const ran)(bool,uint64_t,uint64_t)=__atomic_load_n(&ran_,__ATOMIC_ACQUIRE))ran(ring==GpuRings::Desktop,lane.moved,now);
+     __atomic_store_n(&lane.moved,now,__ATOMIC_RELAXED);
+     __atomic_fetch_sub(&lane.expected,job->expected,__ATOMIC_RELAXED);
+     __atomic_fetch_sub(&job->owner->on[ring],1,__ATOMIC_RELAXED);
+diff --git a/kernel/GpuScheduler.h b/kernel/GpuScheduler.h
+index 7796d17..a9835ac 100644
+--- a/kernel/GpuScheduler.h
++++ b/kernel/GpuScheduler.h
+@@ -90,6 +90,18 @@ public:
+     void whenNoticed(void (*noticed)()) {__atomic_store_n(&noticed_,noticed,__ATOMIC_RELEASE);}
+     /* Called for each job that emit() put on a program's ring, not for the desktop's: on the program's thread, under the caller's lock. */
+     void whenHanded(void (*handed)()) {__atomic_store_n(&handed_,handed,__ATOMIC_RELEASE);}
++    /* Called for each job that a ring is done with: whether it was the desktop's, since when it was the ring's first, and now. Under completion() and from
++     * any context, as whenNoticed: it may take no lock. */
++    void whenRan(void (*ran)(bool desktop,uint64_t since,uint64_t now)) {__atomic_store_n(&ran_,ran,__ATOMIC_RELEASE);}
++    /* How many jobs of programs are on the rings; since when the desktop's first has been its ring's first, 0 if it has none. Without a lock, as of a moment
++     * ago. */
++    unsigned programs() const
++    {
++        unsigned jobs=0;
++        for(unsigned ring=0;ring<GpuRings::Count;++ring)if(ring!=GpuRings::Desktop)jobs+=lanes_[ring].depth();
++        return jobs;
++    }
++    uint64_t desktopSince() const {const Lane &lane=lanes_[GpuRings::Desktop];return lane.depth()?__atomic_load_n(&lane.moved,__ATOMIC_RELAXED):0;}
+     /* Under completion(): the first job of the ring that has had work longest, and how many are on all of them. */
+     const GpuJob *oldest(unsigned *jobs,uint64_t *since) const
+     {
+@@ -124,6 +136,7 @@ private:
+     bool halted_=false;
+     void (*noticed_)()=nullptr;
+     void (*handed_)()=nullptr;
++    void (*ran_)(bool,uint64_t,uint64_t)=nullptr;
+     unsigned ringFor(GpuJob *) const;
+     unsigned freeRing() const;
+     unsigned sharedRing(const GpuJob *) const;
+diff --git a/tests/kernel/gpu-device.cpp b/tests/kernel/gpu-device.cpp
+index 8277c2b..309f02a 100644
+--- a/tests/kernel/gpu-device.cpp
++++ b/tests/kernel/gpu-device.cpp
+@@ -808,6 +808,36 @@ static void handedIn()
+     CHECK(told==5);
+ }
+ 
++/* And of every job that is over: whose it was, and how long its ring was at it. */
++static void overAndDone()
++{
++    static unsigned mine,theirs;
++    static uint64_t longest,sum;
++    mine=theirs=0;longest=sum=0;
++    Rig rig;
++    rig.device.whenRan([](bool desktop,uint64_t since,uint64_t now) {
++        if(!desktop) {++theirs;return;}
++        const uint64_t took=GpuAbsToNs(now-since);
++        ++mine;sum+=took;
++        if(longest<took)longest=took;
++    });
++    Client a(rig,"a"),server(rig,"server",true);
++    const auto aq=a.queue(),sq=server.queue();
++    CHECK(!rig.device.programs() && !rig.device.desktopSince());
++    for(uint32_t i=0;i<4;++i)rig.lasts[1+i]=i==2?5000000:1000000;
++    for(uint32_t i=0;i<4;++i)server.submit(sq.handle,{{server.ib(1+i)}});
++    CHECK(rig.device.desktopSince() && !rig.device.programs());
++    rig.work();
++    CHECK(mine==4 && !theirs && !rig.device.desktopSince());
++    /* Each by itself, although they stood behind one another. */
++    CHECK(longest>=5000000 && longest<6000000 && sum>=8000000 && sum<10000000);
++    a.submit(aq.handle,{{a.ib(10)}});
++    a.submit(aq.handle,{{a.ib(11)}});
++    CHECK(rig.device.programs() && !rig.device.desktopSince());
++    rig.work();
++    CHECK(theirs==2 && mine==4 && !rig.device.programs());
++}
++
+ /* The desktop's jobs go in the middle of everybody's, and never behind one. */
+ static void desktop()
+ {
+@@ -1435,7 +1465,7 @@ int main()
+     std::setvbuf(stdout,nullptr,_IONBF,0);
+     memory();closing();imports();budget();idleOrder();youngerThanAWait();purgeable();purgeRace();closedInTheSweep();surfaces();surfacePages();
+     besideALargeSurface();idleSurfaces();renderServerFirst();
+-    order();surfaceOrder();promises();governor();limits();fairness();brief();handedIn();desktop();awaited();across();zeros();cpuLocks();surfacePurge();
++    order();surfaceOrder();promises();governor();limits();fairness();brief();handedIn();overAndDone();desktop();awaited();across();zeros();cpuLocks();surfacePurge();
+     waiting();polledFence();sharedEvents();dying();
+     recoveryOfQueues();skippedWriter();recoveryLimits();recovery();recoveryOfBoth();endless();lostWriters();asleep();recovering();refusals();clocks();
+     HostShutdown();

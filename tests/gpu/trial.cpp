@@ -299,6 +299,8 @@ struct Bus {
     unsigned polls=0;
     void delay(unsigned n) {us+=n;polls+=n;assert(polls<900000);}
     unsigned ticks() {return us;}
+    uint64_t wall=0;
+    uint64_t seconds() {return wall;}
     unsigned level() {return fault==WrongLevel ? 1:2;}
     void clean(void *,unsigned) {}
     void invalidate(void *,unsigned) {}
@@ -760,8 +762,10 @@ uint32_t showOpen(uint64_t at,uint32_t w,uint32_t h,uint32_t row) {
     shownAt=at;
     return openCode;
 }
-uint32_t show(void *memory,uint64_t offset,uint32_t picture) {
+static int besideX, besideY;
+uint32_t show(void *memory,uint64_t offset,uint32_t picture,int right,int down) {
     assert(memory && offset==4096);
+    besideX=right;besideY=down;
     if (answer) return answer;
     asked[askedCount++&3]=picture;
     there=0;
@@ -1166,8 +1170,18 @@ static void desktop() {
                 picture.assign(panelBytes,11);
                 assert(!shows() && output[0]==11 && flips==1 && !slot && !b.dpu.slot && !b.p.error);
                 turnip::answer=0;
-                assert(shows() && turnip::asked[(turnip::askedCount-1)&3]==1);
+                assert(shows() && turnip::asked[(turnip::askedCount-1)&3]==1 && !turnip::besideX && !turnip::besideY);
                 if (!lose) {
+                    // The picture beside its place, when it is asked for, by the time; and at its place again with the next frame after that is taken back.
+                    for (const unsigned on:{1u,0u}) {
+                        turnip::there=1;(void)b.turnNative();latch=false;(void)b.turnNative();
+                        int right=0,down=0;
+                        b.shift.on=on;bus.wall=1767340000+180*on;
+                        if (on) PanelShift::place(unsigned(bus.wall/180%49),right,down);
+                        assert(shows() && turnip::besideX==right && turnip::besideY==down && (right || down || !on));
+                        turnip::there=1;assert(b.turnNative() && b.shift.posted==slot && b.shift.right()==right && b.shift.down()==down);latch=false;(void)b.turnNative();
+                    }
+                    turnip::there=0;assert(shows());
                     // A program has the GPU for two seconds, and the desktop changes three times meanwhile. The third frame waits as long,
                     // and is the GPU's like the others: nobody takes the GPU for lost, and the display's pictures stay in use.
                     turnip::there=1;(void)b.turnNative();latch=false;(void)b.turnNative();
