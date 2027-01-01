@@ -8,6 +8,19 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.0 (2027-01-02)
+
+**A notice of touches for the on-screen keyboard, and how much network each program uses.**
+
+- **A program can be told that a finger has just touched the screen.** The touch driver has a number, `SurfaceTaps`, that goes up by one for each finger put down. The on-screen keyboard of the control center uses it to know that a text field was tapped. It is a count alone, without places, and it is not in the journal.
+- **The system can count the TCP traffic of each program.** macOS 27.3 wants at least 848 bytes of details about a connection, and the published source makes 832, so every one was thrown away. The 16 bytes are there now, at the place where they were measured on a Mac.
+- **A GPU clock for the desktop's own work, for now behind a switch: `debug.surface_gpu_desk`.** While no program uses the GPU, the clock follows the time that the desktop really needs for a picture, which can save power. It is off at every start. Whether it will be on by itself is decided once the smoothness has been measured with the screen unlocked.
+- [Measured] The details of a TCP connection went from 832 to 848 bytes, and an update has 512, both as on a Mac. `nettop` lists 25 programs, 18 of them with traffic.
+- [Measured] `SurfaceTaps` is there and is 0 after the start. Nobody has tried it with a finger yet.
+- [Measured] 240 pictures all right, memory complete, no crash. GPU memory, tested on 1.0.21: buffers of 1 GiB and 3 GiB, 158 checks of reads, writes and copies all right, and the memory is back 12–46 ms after use.
+- Not known: how much power the switch for the desktop's GPU clock saves and whether it costs smoothness. Neither was measured. The screen was locked during this test, so there are no figures for dragging a window either.
+- [Host] 78 tests pass. [Emulator] The restart and the page tests pass.
+
 ## 27.3-1.0.21 (2027-01-02)
 
 **Three performance modes, and a picture that moves a little against burn-in. Both are as before after a start and change something only when chosen.**
