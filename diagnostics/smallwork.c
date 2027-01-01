@@ -19,6 +19,9 @@ static void *none(void *x) { return x; }
 int main(int c, char **v)
 {
     if (c > 1 && !strcmp(v[1], "nothing")) return 0;
+    static const char *const kinds[] = {"syscall", "stat", "open", "fault", "thread", "pipe", "exec"}; int known = 0;
+    for (size_t i = 0; c == 3 && i < sizeof kinds / sizeof *kinds; ++i) known |= !strcmp(v[1], kinds[i]);
+    if (!known) { fputs("smallwork syscall|stat|open|fault|thread|pipe|exec SECONDS\n", stderr); return 2; }     // an empty loop would look like a very quick one
     const char *k = v[1]; double end = now() + atof(v[2]), t = now(); long n = 0; int p[2], q[2]; pthread_t th; char b = 0;
     if (!strcmp(k, "pipe")) { pipe(p); pipe(q); if (!fork()) { close(p[1]); while (read(p[0], &b, 1) == 1) write(q[1], &b, 1); _exit(0); } }
     for (; now() < end; ++n) {
