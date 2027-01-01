@@ -15,7 +15,7 @@ compiler would also be refused for what it is. A driver without this field has a
 diagnostics/gpucache tries it with any two drivers.
 
 diff --git a/driver/Compiler.mm b/driver/Compiler.mm
-index 3872099..592b2a7 100644
+index 9a58e28..425446e 100644
 --- a/driver/Compiler.mm
 +++ b/driver/Compiler.mm
 @@ -20,6 +20,21 @@ bool neverViews() {
@@ -56,7 +56,7 @@ index 3872099..592b2a7 100644
      };
      setThreads(key, descriptor.requiredThreadsPerThreadgroup);
      for (unsigned i = 0; i < 8; i++) {
-@@ -133,6 +150,7 @@ shader::CompileKey compileKey(MTLComputePipelineDescriptor *descriptor) {
+@@ -135,6 +152,7 @@ shader::CompileKey compileKey(MTLComputePipelineDescriptor *descriptor) {
          .deeperCalls = deeperCalls(descriptor.maxCallStackDepth),
          .plainLoads = wantedPlainLoads || neverViews(),
          .codedTextures = wantedCodedTextures,
@@ -64,7 +64,7 @@ index 3872099..592b2a7 100644
      };
  }
  
-@@ -223,9 +241,8 @@ static NSString *acceptedPath(NSString *path) {
+@@ -225,9 +243,8 @@ static NSString *acceptedPath(NSString *path) {
  - (MTLCompiler *)newCompilerWithFlags:(uint64_t)flags {
      NSBundle *bundle = [NSBundle bundleForClass:AdrenoDevice.class];
      NSString *plugin = acceptedPath([bundle pathForResource:@"libAdrenoCompiler" ofType:@"dylib"]);
@@ -77,27 +77,27 @@ index 3872099..592b2a7 100644
      dispatch_data_t target = dispatch_data_create(&chip, sizeof chip, nil, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
      return [[AdrenoCompiler alloc] initWithTargetData:target
 diff --git a/shader_abi.h b/shader_abi.h
-index e1b10cf..0094580 100644
+index 7a8bca7..7586647 100644
 --- a/shader_abi.h
 +++ b/shader_abi.h
-@@ -62,6 +62,7 @@ struct CompileKey {                                    // and after it the files
-     uint32_t colorCodes : 24;      // fragment, tile function: a ColorCode of three bits per colour attachment
+@@ -63,6 +63,7 @@ struct CompileKey {                                    // and after it the files
      Tessellation tessellation;     // vertex
+     VkFormat drawnFormats[8];      // tile function: of the colour attachments that compute functions cannot write, see Tiles; never of sRGB
      uint64_t codedTextures;        // fragment, compute: the textures of index 0 to 63 that TextureCodes describes
 +    uint64_t compiler;             // the first bytes of its identity: Metal's cache on the disk tells the code of two compilers apart by this alone
      uint32_t varyings[32];         // vertex, mesh: CompiledStage::varyings of the fragment function
  
      constexpr ColorCode colorCode(unsigned attachment) const { return ColorCode(colorCodes >> 3 * attachment & 7); }
 diff --git a/tests/compiler/lab.py b/tests/compiler/lab.py
-index 6781edb..0132d00 100644
+index 262ab26..71221b8 100644
 --- a/tests/compiler/lab.py
 +++ b/tests/compiler/lab.py
 @@ -17,7 +17,7 @@ class Refused(Exception):
  
  class CompileKey(c.Structure):
      _fields_ = [('stage', c.c_uint8), ('samples', c.c_uint8, 4), ('amplification', c.c_uint8, 2), ('meshed', c.c_uint8, 1), ('flipsPointCoord', c.c_uint8, 1), ('threads', c.c_uint16 * 3),
--                ('takesCommands', c.c_uint32, 1), ('deeperCalls', c.c_uint32, 6), ('plainLoads', c.c_uint32, 1), ('colorCodes', c.c_uint32, 24), ('tessellation', c.c_uint8 * 4), ('codedTextures', c.c_uint64), ('varyings', c.c_uint32 * 32)]
-+                ('takesCommands', c.c_uint32, 1), ('deeperCalls', c.c_uint32, 6), ('plainLoads', c.c_uint32, 1), ('colorCodes', c.c_uint32, 24), ('tessellation', c.c_uint8 * 4), ('codedTextures', c.c_uint64), ('compiler', c.c_uint64), ('varyings', c.c_uint32 * 32)]
+-                ('takesCommands', c.c_uint32, 1), ('deeperCalls', c.c_uint32, 6), ('plainLoads', c.c_uint32, 1), ('colorCodes', c.c_uint32, 24), ('tessellation', c.c_uint8 * 4), ('drawnFormats', c.c_uint32 * 8), ('codedTextures', c.c_uint64), ('varyings', c.c_uint32 * 32)]
++                ('takesCommands', c.c_uint32, 1), ('deeperCalls', c.c_uint32, 6), ('plainLoads', c.c_uint32, 1), ('colorCodes', c.c_uint32, 24), ('tessellation', c.c_uint8 * 4), ('drawnFormats', c.c_uint32 * 8), ('codedTextures', c.c_uint64), ('compiler', c.c_uint64), ('varyings', c.c_uint32 * 32)]
  
  
  class SamplerState(c.Structure):

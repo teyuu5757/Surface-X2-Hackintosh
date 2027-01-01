@@ -116,11 +116,13 @@ def patches(folder='patches'):
 
 
 def patched():
-    """Upstream at the pin with our patches. A tree with other changes is left alone: they may be a patch in the making."""
-    run('git', '-C', UPSTREAM, 'cat-file', '-e', PIN['commit'] + '^{commit}')
+    """Upstream at the pin, its part for the kernel at the pin of that, with our patches. A tree with other changes is left alone: they
+    may be a patch in the making."""
+    for commit in (PIN['commit'], PIN['kernel']):
+        run('git', '-C', UPSTREAM, 'cat-file', '-e', commit + '^{commit}')
     if not TREE.is_dir():
         run('git', '-C', UPSTREAM, 'worktree', 'add', '-q', '--detach', TREE, PIN['commit'])
-    stamp, wanted = WORK / 'tm.series', PIN['commit'] + ''.join(p.read_text() for p in patches())
+    stamp, wanted = WORK / 'tm.series', PIN['commit'] + PIN['kernel'] + ''.join(p.read_text() for p in patches())
     applied = WORK / 'tm.applied'                          # what the tree differed by right after the last series went on
 
     def changes():
@@ -131,6 +133,8 @@ def patched():
             sys.exit(f'{TREE} has changes that patches/ does not account for: make them a patch, or check the tree out again')
         run('git', '-C', TREE, 'checkout', '-q', '-f', '--detach', PIN['commit'])
         run('git', '-C', TREE, 'clean', '-fdq')            # the files that a patch of the last series brought
+        run('git', '-C', TREE, 'checkout', '-q', PIN['kernel'], '--', 'kernel', 'tests/kernel')
+        (TREE / 'VERSION').unlink(missing_ok=True)         # where a disk does not tell capitals apart, it is C++'s <version> to the tests
         for patch in patches():
             run('git', '-C', TREE, 'apply', '--whitespace=nowarn', patch)
         applied.write_text(changes())
@@ -314,7 +318,7 @@ def driver():
     run('/usr/bin/codesign', '-f', '-s', '-', resources / 'libAdrenoCompiler.dylib')
     run('/usr/bin/codesign', '-f', '-s', '-', bundle)
     record = {
-        'turnipmetal': PIN['commit'], 'patches': [p.name for p in patches()], 'mesa': mb.PIN['commit'],
+        'turnipmetal': PIN['commit'], 'kernel': PIN['kernel'], 'patches': [p.name for p in patches()], 'mesa': mb.PIN['commit'],
         'chips': re.findall(r'\b0x44\w+', (TREE / 'shader_abi.h').read_text()),
         'gpu_abi': int(re.search(r'GpuAbiVersion = (\d+)', (TREE / 'gpu_abi.h').read_text())[1]),
         'toolchain': os.environ['TOOLCHAIN'],
@@ -460,7 +464,7 @@ def sources():
                                 env={**os.environ, 'COPYFILE_DISABLE': '1'}).stdout
         inside('tar', '--no-same-owner', '-C', f'{THERE}/{to}', '-xf', '-', input=packed)
     series = {str(p.relative_to(HERE)): hashlib.sha256(p.read_bytes()).hexdigest() for kind in ('patches', 'hardware') for p in patches(kind)}
-    stamp = {'turnipmetal': PIN['commit'], 'hardware': HARDWARE['commit'], 'patches': series}
+    stamp = {'turnipmetal': PIN['kernel'], 'hardware': HARDWARE['commit'], 'patches': series}
     text = (json.dumps(stamp, indent=1, sort_keys=True) + '\n').encode()
     inside('tee', f'{THERE}/stamp.json', input=text, stdout=subprocess.DEVNULL)
     # The same stamp here: installer/desktop.py checks the collection's record against it (kernel/collection.py, inputs).

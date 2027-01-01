@@ -1,0 +1,44 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+bench, tests: a driver beside the one that the system uses
+
+Upstream's programs could take a driver bundle with --driver until 1b4d0b7, which says why that is gone: the compiler service's sandbox maps code
+from the system volume alone. Here the bundle has a copy in /System/Library/Caches (0007), so it works, and a new driver is to be tried before the
+desktop depends on it: that is how the mistake was found that 0014 repairs. The environment says it now, for the programs start themselves again.
+
+diff --git a/bench/MetalDevice.h b/bench/MetalDevice.h
+index 74d52c6..fb13541 100644
+--- a/bench/MetalDevice.h
++++ b/bench/MetalDevice.h
+@@ -1,5 +1,30 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+ #pragma once
++#import <IOKit/IOKitLib.h>
+ #import <Metal/Metal.h>
++#include <stdio.h>
++#include <stdlib.h>
+ 
+-inline id<MTLDevice> systemDevice() { return MTLCreateSystemDefaultDevice() ?: MTLCopyAllDevices().firstObject; }
++// What Metal itself does with the driver bundle that the accelerator names in the registry; neither is declared in the SDK.
++extern "C" void MTLAddDevice(id<MTLDevice> device);
++@interface NSObject (MetalDriver)
++- (id)initWithAcceleratorPort:(io_service_t)accelerator;
++@end
++
++// The device of the driver bundle that TURNIPMETAL_DRIVER names, in this process only, or else the system's. The bundle has to be in
++// /Library/GPUBundles, with a copy of the same name in /System/Library/Caches: the compiler service maps code from nowhere else.
++inline id<MTLDevice> systemDevice() {
++    NSArray<id<MTLDevice>> *installed = MTLCopyAllDevices();      // also makes the table that MTLAddDevice adds to
++    const char *path = getenv("TURNIPMETAL_DRIVER");
++    if (!path) return MTLCreateSystemDefaultDevice() ?: installed.firstObject;
++    // From the bundle's own image: the installed driver, which Metal has loaded by now, may have a class of the same name.
++    CFBundleRef bundle = CFBundleCreate(nullptr, (__bridge CFURLRef)[NSURL fileURLWithPath:@(path) isDirectory:YES]);
++    NSString *name = bundle && CFBundleLoadExecutable(bundle) ? (__bridge NSString *)CFBundleGetValueForInfoDictionaryKey(bundle, CFSTR("NSPrincipalClass")) : nil;
++    Class driver = name ? (__bridge Class)CFBundleGetDataPointerForName(bundle, (__bridge CFStringRef)[@"OBJC_CLASS_$_" stringByAppendingString:name]) : nil;
++    const io_service_t accelerator = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"));
++    id<MTLDevice> device = [[driver alloc] initWithAcceleratorPort:accelerator];
++    if (accelerator) IOObjectRelease(accelerator);
++    if (device) MTLAddDevice(device);
++    else fprintf(stderr, "%s made no device\n", path);
++    return device;
++}

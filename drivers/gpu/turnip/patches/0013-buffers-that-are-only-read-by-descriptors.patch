@@ -46,10 +46,10 @@ kernels on textures as before. 700 random kernels, 3500 results: the same bytes 
 TURNIPMETAL_BUFFER_VIEWS=0 in a program's environment turns all of this off for it.
 
 diff --git a/backend/adreno.h b/backend/adreno.h
-index acfd4c6..b8a6f25 100644
+index 8e34fda..c7f4c2f 100644
 --- a/backend/adreno.h
 +++ b/backend/adreno.h
-@@ -98,6 +98,10 @@ struct Dispatch {
+@@ -105,6 +105,10 @@ struct Dispatch {
  };
  void dispatch(VkCommandBuffer, const Dispatch &);
  
@@ -61,7 +61,7 @@ index acfd4c6..b8a6f25 100644
  // either way. The list has to stay until the pass ends.
  void expectTileFunctions(VkCommandBuffer, std::span<const uint64_t> tiles, VkExtent2D tile);
 diff --git a/backend/record.cc b/backend/record.cc
-index e014413..2b98a38 100644
+index cc88eea..e602d6c 100644
 --- a/backend/record.cc
 +++ b/backend/record.cc
 @@ -51,6 +51,22 @@ void dispatch(VkCommandBuffer commands, const Dispatch &work) {
@@ -88,7 +88,7 @@ index e014413..2b98a38 100644
  static_assert(shader::attachmentSet == TU_ATTACHMENTS_SET);
  
 diff --git a/compiler/machine_code.cpp b/compiler/machine_code.cpp
-index 23ee025..9a7d82c 100644
+index e28f3a7..0498cc6 100644
 --- a/compiler/machine_code.cpp
 +++ b/compiler/machine_code.cpp
 @@ -8,9 +8,12 @@
@@ -104,7 +104,7 @@ index 23ee025..9a7d82c 100644
  namespace compiler {
  
  struct CodeGenerator::State {
-@@ -160,6 +163,10 @@ unsigned CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader
+@@ -167,6 +170,10 @@ unsigned CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader
              stage.codeBytes[written++] = bytes.size;
              code.insert(code.end(), bytes.data, bytes.data + bytes.size);
              blob_finish(&bytes);
@@ -116,7 +116,7 @@ index 23ee025..9a7d82c 100644
                  stage.maxTotalThreads = s->variant->has_barrier ? std::min<unsigned>(most, s->variant->info.max_waves * s->variant->info.subgroup_size) : most;
          }
 diff --git a/compiler/stage_io.cpp b/compiler/stage_io.cpp
-index f6a7d21..ad25bff 100644
+index e0defec..fcee9d3 100644
 --- a/compiler/stage_io.cpp
 +++ b/compiler/stage_io.cpp
 @@ -83,6 +83,7 @@ nir_def *Translator::plainSampler(VkFilter filter) { return constantSampler(plai
@@ -143,7 +143,7 @@ index f6a7d21..ad25bff 100644
  // Every index has to be known before the first argument is read, because each one's place depends on the others.
  void Translator::assignArguments() {
      privateResources = keepsPrivateResources(module);
-@@ -142,6 +152,9 @@ void Translator::assignArguments() {
+@@ -141,6 +151,9 @@ void Translator::assignArguments() {
              }
          }
      }
@@ -153,7 +153,7 @@ index f6a7d21..ad25bff 100644
      a.codedTextures = key.codedTextures & a.textures[0];
      a.readsTiles = isTile();
      if (key.takesCommands && entry.stage == shader::Stage::Compute) a = a.ofCommands();
-@@ -271,7 +284,13 @@ Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
+@@ -270,7 +283,13 @@ Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
          if (inPass()) return {tileMemory(recordWords(offset, 1))};
          return {key.takesCommands ? boundMemory(index) : recordWords(offset, 1)};
      }
@@ -169,10 +169,10 @@ index f6a7d21..ad25bff 100644
  
  // At OFFSET of where the buffers are.
 diff --git a/compiler/translator.cpp b/compiler/translator.cpp
-index 51f8aec..ffcbe31 100644
+index 494cf66..8fe942f 100644
 --- a/compiler/translator.cpp
 +++ b/compiler/translator.cpp
-@@ -565,6 +565,10 @@ void Translator::finish() {
+@@ -595,6 +595,10 @@ void Translator::finish() {
      if (isTile()) placeTiles();
      else if (entry.stage == shader::Stage::Compute && key.takesCommands) readCommandGrids();
      lowerMemory();
@@ -184,10 +184,10 @@ index 51f8aec..ffcbe31 100644
      NIR_PASS(_, shader, nir_opt_dce);
      nir_foreach_block(block, impl) nir_foreach_instr(i, block)
 diff --git a/compiler/translator.h b/compiler/translator.h
-index 9c2ea72..e540306 100644
+index 9c7c57d..dd471a8 100644
 --- a/compiler/translator.h
 +++ b/compiler/translator.h
-@@ -250,6 +250,7 @@ private:
+@@ -272,6 +272,7 @@ private:
      std::unordered_map<const nir_def *, std::optional<unsigned>> textureArguments;    // with the index of a coded one
      struct Table { uint32_t offset; unsigned first; bool addresses; };
      std::unordered_map<const nir_variable *, Table> tables;               // resource arrays, which stay in the record: variables of nir_var_uniform
@@ -293,7 +293,7 @@ index 4974283..d4c371c 100644
  id _Nullable makeForCodedTextures(uint64_t textures, NS_NOESCAPE id _Nullable (^make)(void));
  
 diff --git a/driver/Compiler.mm b/driver/Compiler.mm
-index 0e64254..3872099 100644
+index 180e626..9a58e28 100644
 --- a/driver/Compiler.mm
 +++ b/driver/Compiler.mm
 @@ -9,6 +9,16 @@
@@ -313,7 +313,7 @@ index 0e64254..3872099 100644
  
  void *copyKey(const shader::CompileKey &key, NSData *libraries, NSUInteger *size) {
      *size = sizeof key + libraries.length;
-@@ -121,6 +131,7 @@ shader::CompileKey compileKey(MTLComputePipelineDescriptor *descriptor) {
+@@ -123,6 +133,7 @@ shader::CompileKey compileKey(MTLComputePipelineDescriptor *descriptor) {
          .threads = {uint16_t(threads.width), uint16_t(threads.height), uint16_t(threads.depth)},
          .takesCommands = descriptor.supportIndirectCommandBuffers,
          .deeperCalls = deeperCalls(descriptor.maxCallStackDepth),
@@ -321,7 +321,7 @@ index 0e64254..3872099 100644
          .codedTextures = wantedCodedTextures,
      };
  }
-@@ -132,6 +143,13 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
+@@ -134,6 +145,13 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
      return made;
  }
  
@@ -356,10 +356,10 @@ index c1e9625..e2efcfb 100644
      }
      adreno::dispatch(commands, dispatch);
 diff --git a/driver/Pipeline.h b/driver/Pipeline.h
-index 9d1651a..291ab98 100644
+index 3a7d681..29cb343 100644
 --- a/driver/Pipeline.h
 +++ b/driver/Pipeline.h
-@@ -102,6 +102,7 @@ uint32_t disputedStrides(AdrenoDevice *device);
+@@ -105,6 +105,7 @@ uint32_t disputedStrides(AdrenoDevice *device);
  - (nullable AdrenoComputePipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording;
  - (nullable AdrenoComputePipeline *)pipelineForThreadgroup:(MTLSize)size in:(Recording &)recording;
  - (nullable AdrenoComputePipeline *)pipelineForCommandsIn:(Recording &)recording;           // with _forCommands
@@ -368,10 +368,10 @@ index 9d1651a..291ab98 100644
  @end
  
 diff --git a/driver/Pipeline.mm b/driver/Pipeline.mm
-index de373a4..a1d56b9 100644
+index e648386..9d4e91a 100644
 --- a/driver/Pipeline.mm
 +++ b/driver/Pipeline.mm
-@@ -630,7 +630,8 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
+@@ -710,7 +710,8 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
      NSUInteger _fitting;                               // the threads this code has registers for
      VkPipeline _commandPipeline;                       // the function as commands run it
      adreno::Allocation _chosen;                        // with _forCommands
@@ -381,7 +381,7 @@ index de373a4..a1d56b9 100644
  }
  
  - (instancetype)initWithDevice:(AdrenoDevice *)device
-@@ -644,6 +645,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
+@@ -724,6 +725,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
      const shader::CompiledStage &compiled = kernel->_compiled;
      shader::CompileKey key = compileKey(descriptor);
      key.codedTextures = compiled.key.codedTextures;
@@ -389,7 +389,7 @@ index de373a4..a1d56b9 100644
      NSString *problem = stageProblem(kernel->_output, key);
      if (!problem && !_stage.load(device->_gpu, kernel->_output)) problem = noMemory;
      if (!problem && !((_pipeline = makeCompute(device->_gpu, _stage.link(0))) && (!key.takesCommands || [self makeForCommands:compiled])))
-@@ -699,7 +701,24 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
+@@ -779,7 +781,24 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
      });
  }
  - (AdrenoComputePipeline *)makeWith:(MTLComputePipelineDescriptor *)descriptor error:(NSError **)error __attribute__((objc_direct)) {
@@ -417,7 +417,7 @@ index de373a4..a1d56b9 100644
  - (AdrenoComputePipeline *)pipelineForCommandsIn:(Recording &)recording {
 diff --git a/mesa/0070-ir3-Load-from-buffers-through-the-texture-unit.patch b/mesa/0070-ir3-Load-from-buffers-through-the-texture-unit.patch
 new file mode 100644
-index 0000000..1c7113d
+index 0000000..5ff4c04
 --- /dev/null
 +++ b/mesa/0070-ir3-Load-from-buffers-through-the-texture-unit.patch
 @@ -0,0 +1,591 @@
@@ -478,7 +478,7 @@ index 0000000..1c7113d
 + # this:
 + #
 +diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
-+index 113e4b1..2671da3 100644
++index fc6341d..33e370e 100644
 +--- a/src/freedreno/ir3/ir3_nir.c
 ++++ b/src/freedreno/ir3/ir3_nir.c
 +@@ -1667,6 +1667,7 @@ ir3_nir_lower_variant(struct ir3_shader_variant *so,
@@ -490,7 +490,7 @@ index 0000000..1c7113d
 +    progress |= OPT(s, ir3_nir_lower_64b_image);
 +    progress |= OPT(s, nir_lower_int64);
 +diff --git a/src/freedreno/ir3/ir3_nir.h b/src/freedreno/ir3/ir3_nir.h
-+index 2bb0956..304e267 100644
++index 725087c..4552949 100644
 +--- a/src/freedreno/ir3/ir3_nir.h
 ++++ b/src/freedreno/ir3/ir3_nir.h
 +@@ -109,6 +109,10 @@ bool ir3_nir_lower_const_global_loads(nir_shader *nir, struct ir3_shader_variant
@@ -501,9 +501,9 @@ index 0000000..1c7113d
 ++/* Descriptor set of the buffers that buffer_address_ir3 names. */
 ++#define IR3_BUFFER_VIEW_SET 2
 ++bool ir3_nir_lower_buffer_views(nir_shader *nir, struct ir3_shader_variant *v);
++ bool ir3_nir_opt_batch_tex(nir_shader *nir);
 + bool ir3_nir_opt_prefetch_descriptors(nir_shader *nir, struct ir3_shader_variant *v);
 + bool ir3_nir_lower_preamble(nir_shader *nir, struct ir3_shader_variant *v);
-+ 
 +diff --git a/src/freedreno/ir3/ir3_nir_lower_buffer_views.c b/src/freedreno/ir3/ir3_nir_lower_buffer_views.c
 +new file mode 100644
 +index 0000000..91f859e
@@ -1000,7 +1000,7 @@ index 0000000..1c7113d
 +    unsigned num_ssbos;
 + 
 +diff --git a/src/freedreno/ir3/meson.build b/src/freedreno/ir3/meson.build
-+index f87d270..00736d6 100644
++index 1ca5869..aa80c69 100644
 +--- a/src/freedreno/ir3/meson.build
 ++++ b/src/freedreno/ir3/meson.build
 +@@ -101,6 +101,7 @@ libfreedreno_ir3_files = files(
@@ -1020,16 +1020,16 @@ index 0000000..59d7f40
 @@ -0,0 +1 @@
 +SPDX-License-Identifier: MIT
 diff --git a/mesa/series b/mesa/series
-index 8653b8e..1183baa 100644
+index 2ad1bbc..5ee46a4 100644
 --- a/mesa/series
 +++ b/mesa/series
-@@ -55,3 +55,4 @@
- 0057-tu-Skip-the-copy-for-empty-shader-binaries.patch
- 0058-nir-copy_prop_vars-Free-the-copies-of-a-branch-with-.patch
- 0059-nir-copy_prop_vars-Clone-only-what-a-write-can-reach.patch
+@@ -65,3 +65,4 @@
+ 0067-nir-copy_prop_vars-Skip-unrelated-arrays-at-barriers.patch
+ 0068-tu-autotune-Do-not-charge-pixel-bandwidth-for-UBWC-c.patch
+ 0069-ir3-Batch-independent-texture-fetches-and-guard-if-c.patch
 +0070-ir3-Load-from-buffers-through-the-texture-unit.patch
 diff --git a/shader_abi.h b/shader_abi.h
-index 8aee222..e1b10cf 100644
+index 2f96fee..7a8bca7 100644
 --- a/shader_abi.h
 +++ b/shader_abi.h
 @@ -57,7 +57,8 @@ struct CompileKey {                                    // and after it the files
@@ -1041,8 +1041,8 @@ index 8aee222..e1b10cf 100644
 +    uint32_t plainLoads : 1;       // compute: no buffer may be read through a descriptor, see Arguments::views
      uint32_t colorCodes : 24;      // fragment, tile function: a ColorCode of three bits per colour attachment
      Tessellation tessellation;     // vertex
-     uint64_t codedTextures;        // fragment, compute: the textures of index 0 to 63 that TextureCodes describes
-@@ -140,6 +141,8 @@ struct PassArguments {
+     VkFormat drawnFormats[8];      // tile function: of the colour attachments that compute functions cannot write, see Tiles; never of sRGB
+@@ -145,6 +146,8 @@ struct PassArguments {
  };
  // The descriptor set of the pass's colour attachments, by their numbers: images that tile functions load from and store to.
  constexpr uint32_t attachmentSet = 1;
@@ -1051,7 +1051,7 @@ index 8aee222..e1b10cf 100644
  
  constexpr uint32_t bufferTableStride = 16;             // address n of a table lies n times this in
  
-@@ -158,6 +161,11 @@ struct Arguments {
+@@ -163,6 +166,11 @@ struct Arguments {
      uint64_t codedTextures;        // a TextureCodes each
      uint32_t strides;              // vertex, compute: of the buffers that the encoder or the command says it for
      uint32_t buffersApart;         // the buffers are not in the record but in a table, see Commands
@@ -1063,7 +1063,7 @@ index 8aee222..e1b10cf 100644
  
      constexpr uint32_t bufferOffset(unsigned n) const { return buffersApart ? bufferTableStride * n : 8 * below(buffers, n); }
      constexpr uint32_t strideOffset(unsigned n) const { return buffersApart ? bufferOffset(n) + 8 : threadgroupOffset(32) + 4 * below(strides, n); }
-@@ -167,7 +175,7 @@ struct Arguments {
+@@ -172,7 +180,7 @@ struct Arguments {
      constexpr uint32_t samplerOffset(unsigned n) const { return textureOffset(128) + 4 * below(samplers, n); }
      constexpr uint32_t threadgroupOffset(unsigned n) const { return samplerOffset(32) + 4 * below(threadgroupBuffers, n); }
      constexpr uint32_t codesOffset(unsigned n) const {
@@ -1072,7 +1072,7 @@ index 8aee222..e1b10cf 100644
      }
      constexpr uint32_t gridOffset() const { return codesOffset(64); }
      constexpr uint32_t drawOffset() const { return (codesOffset(64) + 7) & ~7u; }              // of what follows
-@@ -179,11 +187,18 @@ struct Arguments {
+@@ -184,11 +192,18 @@ struct Arguments {
          Arguments arguments = *this;
          arguments.threadgroupBuffers = arguments.readsGrid = 0;
          arguments.buffersApart = 1;
@@ -1093,10 +1093,10 @@ index 8aee222..e1b10cf 100644
  };
  
 diff --git a/tests/backend/backend_test.cpp b/tests/backend/backend_test.cpp
-index 46f2475..a6c55b6 100644
+index cfca2cc..7b6065c 100644
 --- a/tests/backend/backend_test.cpp
 +++ b/tests/backend/backend_test.cpp
-@@ -1632,6 +1632,54 @@ static void theDispatchSetsTheThreadgroup(Queue *queue) {
+@@ -1847,6 +1847,54 @@ static void theDispatchSetsTheThreadgroup(Queue *queue) {
      vkDestroyPipeline(device->handle, pipeline, nullptr);
  }
  
@@ -1151,7 +1151,7 @@ index 46f2475..a6c55b6 100644
  // What load_workgroup_size and load_num_workgroups read: ir3_driver_params_cs, which the shader gets through a UBO.
  static void theShaderSeesTheThreadgroup(Queue *queue) {
      VkPipeline pipeline = compute("anysize");
-@@ -2113,6 +2161,7 @@ int main(int, char **arguments) {
+@@ -2371,6 +2419,7 @@ int main(int, char **arguments) {
      aTileFunctionRunsForEveryTile(queue);
      theDispatchSetsTheThreadgroup(queue);
      theShaderSeesTheThreadgroup(queue);
@@ -1160,15 +1160,15 @@ index 46f2475..a6c55b6 100644
      argumentsAreCopied(queue);
      stepsHaveAThreadForEveryTexel(queue);
 diff --git a/tests/compiler/lab.py b/tests/compiler/lab.py
-index f89f87b..6781edb 100644
+index faf0b80..262ab26 100644
 --- a/tests/compiler/lab.py
 +++ b/tests/compiler/lab.py
 @@ -17,7 +17,7 @@ class Refused(Exception):
  
  class CompileKey(c.Structure):
      _fields_ = [('stage', c.c_uint8), ('samples', c.c_uint8, 4), ('amplification', c.c_uint8, 2), ('meshed', c.c_uint8, 1), ('flipsPointCoord', c.c_uint8, 1), ('threads', c.c_uint16 * 3),
--                ('takesCommands', c.c_uint32, 1), ('deeperCalls', c.c_uint32, 7), ('colorCodes', c.c_uint32, 24), ('tessellation', c.c_uint8 * 4), ('codedTextures', c.c_uint64), ('varyings', c.c_uint32 * 32)]
-+                ('takesCommands', c.c_uint32, 1), ('deeperCalls', c.c_uint32, 6), ('plainLoads', c.c_uint32, 1), ('colorCodes', c.c_uint32, 24), ('tessellation', c.c_uint8 * 4), ('codedTextures', c.c_uint64), ('varyings', c.c_uint32 * 32)]
+-                ('takesCommands', c.c_uint32, 1), ('deeperCalls', c.c_uint32, 7), ('colorCodes', c.c_uint32, 24), ('tessellation', c.c_uint8 * 4), ('drawnFormats', c.c_uint32 * 8), ('codedTextures', c.c_uint64), ('varyings', c.c_uint32 * 32)]
++                ('takesCommands', c.c_uint32, 1), ('deeperCalls', c.c_uint32, 6), ('plainLoads', c.c_uint32, 1), ('colorCodes', c.c_uint32, 24), ('tessellation', c.c_uint8 * 4), ('drawnFormats', c.c_uint32 * 8), ('codedTextures', c.c_uint64), ('varyings', c.c_uint32 * 32)]
  
  
  class SamplerState(c.Structure):

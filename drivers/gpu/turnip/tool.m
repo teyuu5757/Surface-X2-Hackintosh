@@ -134,9 +134,8 @@ static kern_return_t routeAnswer(io_service_t accelerator) {
 }
 
 // "submits" alone of the benchmark: upstream's own figure for a job that is submitted and waited for.
-- (void)stepsWith:(NSString *)driver cases:(NSArray<NSString *> *)cases {
-    NSArray *with = driver ? @[@"--driver", driver] : @[];
-    steps = @[@[@"metal-conformance", [with arrayByAddingObjectsFromArray:cases]], @[@"metal-bench", [with arrayByAddingObject:@"submits"]]];
+- (void)stepsWithCases:(NSArray<NSString *> *)cases {
+    steps = @[@[@"metal-conformance", cases], @[@"metal-bench", @[@"submits"]]];
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
@@ -144,7 +143,8 @@ static kern_return_t routeAnswer(io_service_t accelerator) {
     NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
     if (arguments.count >= 4 && [arguments[1] isEqualToString:@"--run"]) {
         logFile = open(arguments[2].fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0644);
-        [self stepsWith:[arguments[3] isEqualToString:@"-"] ? nil : arguments[3] cases:[arguments subarrayWithRange:NSMakeRange(4, arguments.count - 4)]];
+        if (![arguments[3] isEqualToString:@"-"]) setenv("TURNIPMETAL_DRIVER", arguments[3].fileSystemRepresentation, 1);   // patches/0020
+        [self stepsWithCases:[arguments subarrayWithRange:NSMakeRange(4, arguments.count - 4)]];
         [self next];
         return;
     }
@@ -165,7 +165,7 @@ static kern_return_t routeAnswer(io_service_t accelerator) {
         [NSApp terminate:nil];
         return;
     }
-    [self stepsWith:nil cases:@[]];
+    [self stepsWithCases:@[]];
     window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 760, 300) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
                                            backing:NSBackingStoreBuffered defer:NO];
     window.title = @"SurfaceTurnip";

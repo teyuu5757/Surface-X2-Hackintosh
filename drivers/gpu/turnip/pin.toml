@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # The TurnipMetal that build.py builds. Its own pins name the Mesa and the LLVM: pins/mesa.lock.toml and
 # pins/metal-compiler.lock.toml of that commit.
+#
+# "kernel" is the commit that kernel/ and tests/kernel/ are taken from: the part that runs in the Surface's kernel, which patches/ and
+# hardware/ are written for. gpu_abi.h, what the driver and that part say to each other, is that of "commit" and has to mean the same in both.
 
 [turnipmetal]
 url = "https://github.com/yzddmr6/TurnipMetal.git"
-commit = "9800a18bd7751120d14d04333ea1735c7b4d87b3"
+commit = "13d1782c909ceb9c2be45ab45d6e3fd8f5826193"     # 1.2.0
+kernel = "9800a18bd7751120d14d04333ea1735c7b4d87b3"
 
 # The hardware driver the kernel core of TurnipMetal was written with: the tablet's, for the Adreno 830 (MIT; its board/ is
 # BSD-2-Clause-Patent and not used). build.py takes drivers/soc/gpu/Sm8750Gpu of this commit and applies hardware/series: the
-# four rings and the contexts for the Surface's X2-85. This commit builds with TurnipMetal 20f5184, two commits before the pin
-# above and equal to it in kernel/, gpu_abi.h and tests/kernel/.
+# four rings and the contexts for the Surface's X2-85. This commit builds with TurnipMetal 20f5184, two commits before
+# "kernel" above and equal to it in kernel/, gpu_abi.h and tests/kernel/.
 [hardware]
 url = "https://github.com/yzddmr6/onepluspad-2pro-macos.git"
 commit = "c19de4b5e850b762a1ce3d471b4d2b8133ddfad8"
