@@ -224,7 +224,8 @@ void SurfaceNpu::loop()
 {
     auto &b = p->board;
     auto &h = surface12::npuHost;
-    const uint64_t from = surface6::uptimeMs();
+    const auto ms = [] { return surface6::uptimeUs() / 1000; };      // all its bits: in 32 the next report never came after 49.7 days
+    const uint64_t from = ms();
     uint64_t next = from + proven;
     // No note at the end of the system from here: the disk may be gone by then.
     surface6::QuietPace quiet{10, 10, 100, 1000, 2000};
@@ -237,7 +238,7 @@ void SurfaceNpu::loop()
             trouble();
             return;
         }
-        const uint64_t now = surface6::uptimeMs();
+        const uint64_t now = ms();
         if (now >= next) {
             good();
             const auto &l = p->listener;
