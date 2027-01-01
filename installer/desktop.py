@@ -268,6 +268,9 @@ def own_args(args, layout, own):
     return args + " " + OWN_ARG
 
 
+VIRT_TIMEOUTS = (("lock", 40), ("lock-panic", 40), ("ticket-lock", 40), ("debug-ack", 100))
+
+
 def page_args(port):
     """SURFACE_PAGES=16 in the environment: a start with pages of 16 KB (kernel/patches/surface-desktop/0038). Only for the emulator as long as the
     Surface's own drivers have not all been made ready for them (0038-pages-of-16-KB.md beside the patch has the list)."""
@@ -284,7 +287,9 @@ def boot_args(layout, port, *, usb_trace=False, sam=False):
     # and UUIDs of the two prepared APFS physical stores.
     # DroidVM's host-scheduled vCPUs use longer lock and debugger IPI timeouts.
     # QEMU TCG needs the same allowance; Surface runs directly on its CPUs.
-    timeouts = " ml-timeout-lock-scale=40 ml-timeout-debug-ack-scale=100" if port == 2 else ""
+    # Each limit has a name of its own. Until 27.3-1.0.8 only the first was longer, and a mutex (lock-panic) or a ticket lock that waited for a processor the
+    # Mac did not run for 0.7 s ended the emulator's system. A lock that never comes free still does, after half a minute.
+    timeouts = "".join(f" ml-timeout-{name}-scale={times}" for name, times in VIRT_TIMEOUTS) if port == 2 else ""
     if usb_trace and port != 3:
         raise ValueError("USB trace requires Surface boot storage")
     args = (F.args.replace(" rd=md0", "") + f" m4-mib={WINDOW_MIB} surface-m5=6 vc-text=1 rootauth=0"
