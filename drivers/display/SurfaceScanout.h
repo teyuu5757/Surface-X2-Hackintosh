@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 #include <stdint.h>
+#include "FramePlace.h"
 #ifdef SURFACE_M7
 #include "CursorLayer.h"
 #include "PanelColor.h"
@@ -35,6 +36,33 @@ struct SurfaceScanout {
     uint32_t cw, ch;
     bool cursorVisible = true;
     bool out = false;           // the system has put the display out: black, whatever comes meanwhile is only kept
+    surface6::FramePlace place{}, coming{};     // of the picture that is shown, and of the next one; the display's driver sets COMING before it
+    int32_t givenX = 0, givenY = 0;             // the pointer as the system gave it
+    // The picture stands elsewhere from now on, and the pointer goes along.
+    bool settlePlace()
+    {
+        if (coming == place) return false;
+        place = coming;
+        x = place.x(givenX);
+        y = place.y(givenY);
+        return true;
+    }
+    // A picture smaller than the panel, in the middle and black around it. The rows go to the kept desktop, which has the panel's size, and from there on.
+    void centre(const uint8_t *bytes, uint64_t stride)
+    {
+        const uint32_t w = uint32_t(coming.width), h = uint32_t(coming.height), left = uint32_t(coming.left), top = uint32_t(coming.top);
+        const auto black = [](uint8_t *to, uint32_t pixels) { for (uint32_t i = 0; i < pixels; ++i) { to[4 * i] = to[4 * i + 1] = to[4 * i + 2] = 0; to[4 * i + 3] = 255; } };
+        for (uint32_t j = 0; j < height; ++j) {
+            uint8_t *dst = desktop + uint64_t(j) * width * 4;
+            if (j < top || j >= top + h) black(dst, width);
+            else {
+                black(dst, left);
+                __builtin_memcpy(dst + left * 4, bytes + (j - top) * stride, w * 4);
+                black(dst + (left + w) * 4, width - left - w);
+            }
+            if (!out) __builtin_memcpy(output + uint64_t(j) * row, dst, width * 4);
+        }
+    }
 #ifdef SURFACE_M7
     m7::CursorLayer *layer = nullptr;
     m7::Broker *broker = nullptr;
@@ -321,6 +349,10 @@ struct SurfaceScanout {
 
     void moveCursor(int32_t px, int32_t py, bool visible)
     {
+        givenX = px;
+        givenY = py;
+        px = place.x(px);
+        py = place.y(py);
 #ifdef SURFACE_M7
         if (hwCursor && x==px && y==py && visible==cursorVisible && broker &&
             m7::Broker::read(broker->dpu.enabled) && !broker->dark()) return;
@@ -349,6 +381,7 @@ struct SurfaceScanout {
     void present(const Pixels *frame, const Pixels *pointer, int32_t px, int32_t py, bool queued = false)
     {
         (void)queued; // only the builds with a GPU have presentQueued()
+        bool settled = false; (void)settled;
         if (frame) {
             bool copied = false;
 #ifdef SURFACE_M7
@@ -375,7 +408,8 @@ struct SurfaceScanout {
             // A cursor-only swap still avoids the full-frame transfer.
             if (!copied) {
                 const uint32_t bytes = width * 4;
-                for (unsigned j = 0; j < height; ++j) {
+                if (coming.width) centre(frame->bytes, frame->stride);
+                else for (unsigned j = 0; j < height; ++j) {
                     uint8_t *dst = desktop + j * bytes;
                     __builtin_memcpy(dst, frame->bytes + j * frame->stride, bytes);
                     if (out) continue;
@@ -393,6 +427,7 @@ struct SurfaceScanout {
 #endif
             }
             ready = true;
+            settled = settlePlace();
         } else if (pointer) {
             drawCursor(true);
         }
@@ -405,8 +440,10 @@ struct SurfaceScanout {
                 layer->place(px,py);
             }
 #endif
-            x = px;
-            y = py;
+            givenX = px;
+            givenY = py;
+            x = place.x(px);
+            y = place.y(py);
             cw = pointer->w;
             ch = pointer->h;
             for (unsigned j = 0; j < ch; ++j)
@@ -414,7 +451,7 @@ struct SurfaceScanout {
         }
         // A main-only swap leaves a latched independent plane intact.
 #ifdef SURFACE_M7
-        if (frame && !pointer && hwCursor && broker && m7::Broker::read(broker->dpu.enabled) &&
+        if (frame && !pointer && !settled && hwCursor && broker && m7::Broker::read(broker->dpu.enabled) &&
             !broker->dark()) return;
 #endif
         drawCursor(false);

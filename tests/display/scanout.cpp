@@ -3,6 +3,7 @@
 #include "../../drivers/display/SurfaceScanout.h"
 #include <cassert>
 #include <cstring>
+#include <vector>
 
 int main()
 {
@@ -62,4 +63,52 @@ int main()
     early.goOut();
     early.comeBack();
     assert(text[0] == 0x55 && text[31] == 0x55);
+
+    // 27.3-1.1.4: a picture smaller than the panel, by the processor: in the middle, black around it, and nothing is left of what stood there before or stands there after.
+    using surface6::FramePlace;
+    constexpr uint32_t W = 20, H = 12, R = W * 4 + 16, w = 16, h = 8;
+    std::vector<uint8_t> panel(R * H, 0xed), kept(W * 4 * H), glyph(SurfaceScanout::cursorBytes), full(W * 4 * H, 33), part((w * 4 + 64) * h, 0xbd), arrow(16, 0);
+    for (uint32_t j = 0; j < h; ++j) for (uint32_t i = 0; i < w * 4; ++i) part[j * (w * 4 + 64) + i] = uint8_t(50 + j * 16 + i / 4);
+    for (int i = 0; i < 4; ++i) { arrow[i] = 200; }
+    arrow[3] = 255;                                                 // one pixel of the pointer is not clear
+    SurfaceScanout p{W, H, R, panel.data(), kept.data(), glyph.data(), false, 0, 0, 0, 0};
+    SurfaceScanout::Pixels whole{full.data(), W * 4, W, H}, small{part.data(), w * 4 + 64, w, h}, point{arrow.data(), 8, 2, 2};
+    const auto shown = [&](bool isSmall, int cx, int cy) {
+        for (uint32_t j = 0; j < H; ++j) {
+            for (uint32_t i = 0; i < W; ++i) {
+                const uint8_t *o = &panel[j * R + i * 4];
+                if (int(i) == cx && int(j) == cy) { if (o[0] != 200 || o[3] != 255) return false; continue; }
+                const bool in = i >= 2 && i < 18 && j >= 2 && j < 10;
+                const uint8_t want = !isSmall ? 33 : in ? uint8_t(50 + (j - 2) * 16 + i - 2) : 0;
+                if (o[0] != want || o[3] != (isSmall && !in ? 255 : want)) return false;
+            }
+            for (uint32_t i = W * 4; i < R; ++i) if (panel[j * R + i] != 0xed) return false;     // the padding of the rows is not picture
+        }
+        return true;
+    };
+    const auto middle = FramePlace::middle(w, h, W, H, {0, 4, int(w), int(h)});        // the system has it at the lower edge
+    p.present(&whole, &point, 5, 6);
+    assert(shown(false, 5, 6));
+    for (int again = 0; again < 2; ++again) {
+        p.coming = middle;
+        p.present(&small, nullptr, 0, 0);                           // only the picture: the pointer that was at 5, 6 goes along with it
+        assert(shown(true, 7, 4));
+        p.moveCursor(0, 4, true);                                   // the picture's first pixel, as the system has it
+        assert(shown(true, 2, 2));
+        p.moveCursor(15, 11, true);
+        assert(shown(true, 17, 9));
+        p.moveCursor(0, 0, true);                                   // on the black above it
+        assert(!shown(true, -1, -1) || p.y < 0);
+        p.present(nullptr, &point, 5, 6);
+        assert(shown(true, 7, 4));
+        p.goOut();
+        p.present(&small, nullptr, 0, 0);
+        for (uint32_t j = 0; j < H; ++j) for (uint32_t i = 0; i < W * 4; ++i) assert(!panel[j * R + i]);
+        p.comeBack();
+        for (uint32_t j = 0; j < H; ++j) for (uint32_t i = W * 4; i < R; ++i) panel[j * R + i] = 0xed;
+        assert(shown(true, 7, 4));
+        p.coming = FramePlace{};
+        p.present(&whole, nullptr, 0, 0);
+        assert(shown(false, 5, 6));
+    }
 }

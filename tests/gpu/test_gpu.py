@@ -48,6 +48,9 @@ class AdrenoTests(unittest.TestCase):
     def test_picture_beside_its_place(self):
         self.run_host(ROOT / "tests/display/shift.cpp")
 
+    def test_picture_smaller_than_the_panel(self):
+        self.run_host(HERE / "place.cpp")
+
     def test_rate_change(self):
         self.run_host(ROOT / "tests/display/rate.cpp")
 

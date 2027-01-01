@@ -1040,8 +1040,11 @@ struct SurfaceLayer {
         pixels = {nullptr, stride, (uint32_t)w, (uint32_t)h};
 #ifdef SURFACE_M7
         if (!later && !reach()) return false;
-        if (w==m7::panelWidth && h==m7::panelHeight && stride==m7::packedRow) {
+        // 27.3-1.1.4: also a smaller one, where the blitter can take its rows; where it goes is for blit() to say.
+        const bool small=surface6::FramePlace::smaller(w,h,m7::panelWidth,m7::panelHeight) && !((stride | base)&63);
+        if (small || (w==m7::panelWidth && h==m7::panelHeight && stride==m7::packedRow)) {
             auto &s=pixels.source;
+            if (small) {s.width=unsigned(w);s.height=unsigned(h);s.row=unsigned(stride);}
             s.memory=mem;s.offset=base;
             // The kernel has already checked the plane offset, normalized
             // stride and descriptor bounds. Only this swap can grant access.
@@ -1310,8 +1313,10 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
     SurfaceLayer main, cursor;
     int32_t x = 0, y = 0;
     // The upstream driver selects the desktop by surface size. With the
-    // GOP's 1:1 scaling limits the main surface must match the scanout.
+    // GOP's 1:1 scaling limits the main surface must match the scanout,
+    // or be smaller than it: then it goes to the middle (FramePlace.h).
     IOSurface *desktop = nullptr;
+    surface6::FramePlace place{};
     for (unsigned layer = 0; layer < kSwapLayerCount; ++layer) {
         if (layer == 1 || !(layers & (1u << layer))) continue;
         auto *image = at<IOSurface *>(request, kMainSurface + layer * sizeof(IOSurface *));
@@ -1321,11 +1326,30 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
             break;
         }
     }
+    if (auto *image = !desktop && layers & 1u ? at<IOSurface *>(request, kMainSurface) : nullptr) {
+        const uint64_t w = ioSurfaceWidth(image), h = ioSurfaceHeight(image);
+        const uint32_t format = ioSurfacePixelFormat(image);
+        surface6::FramePlace::Box told;         // unaligned in the swap, as the pointer's below
+        memcpy(&told, reinterpret_cast<const uint8_t *>(request) + 81, sizeof(told));
+        const bool small = surface6::FramePlace::smaller(w, h, scan.width, scan.height) && (format == kFormatBGRA || format == kFormatLosslessBGRA);
+        if (small) {
+            desktop = image;
+            place = surface6::FramePlace::middle(uint32_t(w), uint32_t(h), scan.width, scan.height, told);
+        }
+        surface6::displayStats.other(small, w, h, format, told.x, told.y);
+    }
 #ifdef SURFACE_M7
     bool mainReady = desktop && main.open(desktop, scan.width, scan.height, transfers.nativeReady());
 #else
     const bool mainReady = desktop && main.open(desktop, scan.width, scan.height);
 #endif
+    if (mainReady) {
+        scan.coming = place;
+#ifdef SURFACE_M7
+        main.pixels.source.left = unsigned(place.left);
+        main.pixels.source.top = unsigned(place.top);
+#endif
+    }
     bool cursorReady = false;
     if (layers & 2u) {
         auto *image = at<IOSurface *>(request, kMainSurface + 8);

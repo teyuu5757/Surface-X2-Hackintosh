@@ -638,6 +638,9 @@ struct Device {
             journal.line("M7 turnip desk frames=%u mean=%u peak=%u slow=%u compressed=%u waits=%u wait=%u waitpeak=%u late=%u empty=%u\n",
                 S::read(d.frames),d.mean(),S::read(d.peak),S::read(d.slow),S::read(d.compressed),S::read(d.waits),d.meanWait(),
                 S::read(d.waitPeak),S::read(d.late),S::read(d.empty));
+            // 27.3-1.1.4: pictures of another size than the panel's. None, no line.
+            if (S::read(d.centred) || S::read(d.refused))
+                journal.line("M7 turnip other centred=%u refused=%u size=%x format=%x told=%x\n",S::read(d.centred),S::read(d.refused),S::read(d.size),S::read(d.format),S::read(d.told));
             // 27.3-0.0.21: and those the GPU copies. TAKEN: handed to it; SHOWN: on the panel; COPY: from asking to the end of the
             // copy, with what was still being drawn; HELD: the display's thread waited for the panel; LOST: the CPU has copied since.
             if (auto *b=broker) if (b->trace.data) {

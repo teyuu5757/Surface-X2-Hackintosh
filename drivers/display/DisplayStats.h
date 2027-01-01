@@ -16,6 +16,17 @@ struct DisplayStats {
     unsigned waits, waitPeak, late;
     unsigned unqueued;          // 27.3-0.0.21: frames the GPU could have copied and did not take
     uint64_t waited;            // us
+    // 27.3-1.1.4: pictures smaller than the panel, shown in its middle (FramePlace.h), and those that were not shown, for their size or their format;
+    // of the last of either its size, width in the upper half, the format, and where the system believed the smaller one to be, x in the upper half.
+    unsigned centred, refused, size, format, told;
+    void other(bool shown, uint64_t w, uint64_t h, unsigned code, int x, int y)
+    {
+        const auto half = [](uint64_t v) { return unsigned(v > 65535 ? 65535 : v); };
+        __atomic_store_n(&size, half(w) << 16 | half(h), __ATOMIC_RELAXED);
+        __atomic_store_n(&format, code, __ATOMIC_RELAXED);
+        __atomic_store_n(&told, unsigned(x) << 16 | (unsigned(y) & 65535), __ATOMIC_RELAXED);
+        add(shown ? centred : refused);
+    }
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_RELAXED); }
     static void add(unsigned &v) { __atomic_fetch_add(&v, 1u, __ATOMIC_RELAXED); }
