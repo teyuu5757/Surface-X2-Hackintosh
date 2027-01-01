@@ -220,5 +220,23 @@ int main()
         disk.files[o.path] = std::string(o.offset, 'x');
         assert(!o.next() && !o.turn);
     }
+    // The last line of a file ends one letter before LIMIT, at it, or one beyond: what comes after is kept each time. With "at it" the journal had been silent for the rest of the start.
+    for (const int spare : {1, 0, -1}) {
+        disk = {};
+        disk.mounted = true;
+        disk.name = "/System/Volumes/Data";
+        sam::Journal j{};
+        j.rolls = true;
+        const auto put = [&](unsigned n) { const std::string s(n - 1, 'x'); j.line("%s\n", s.c_str()); j.flush(); };
+        const auto all = [&] { size_t n = 0; for (const auto &f : disk.files) n += f.second.size(); return n; };
+        while (sam::Journal::limit - j.offset > 1100) put(500);
+        put(sam::Journal::limit - j.offset - 400);
+        assert(!j.turn && j.offset + 400 == sam::Journal::limit);
+        put(unsigned(400 - spare));
+        assert(j.offset < sam::Journal::limit && j.turn == (spare == 1 ? 0u : 1u));
+        const size_t before = all();
+        for (unsigned i = 0; i < 100; ++i) put(100);
+        assert(all() == before + 100 * 100 && j.turn == 1 && !j.dropped && !j.used && !j.previousError);
+    }
     puts("PASS the journal keeps the early boot, writes it once and goes on");
 }
