@@ -1,4 +1,41 @@
 uint64_t SurfaceCPU::identity(unsigned n) { return n; }
+// Four seconds of each: from every mode to every other, with much to do and with little, with external power and without, cool and hot. What a step has come to is looked at just before the
+// next one. In the last ones the power goes and comes back while performance is wanted.
+// COOLS: a level comes back every half second, so the clock is not looked at yet.
+struct Step { unsigned wanted; bool external; unsigned load, warmth; bool cools; };
+static std::vector<Step> steps;
+static unsigned stepsDone;
+static void modes(const surface6::CpuGovernor *g)
+{
+    using surface6::Shared;
+    auto &b = surface6::board;
+    if (stepsDone > steps.size() || hw.us < 25000000 + 4000000ull * stepsDone) return;
+    if (stepsDone && stepsDone <= steps.size()) {
+        const Step &s = steps[stepsDone - 1];
+        const unsigned mode = s.wanted == 2 && !s.external ? 0 : s.wanted, first = hw.mhz(0), second = hw.mhz(6);
+        const bool rest = mode == Shared::Saver;
+        assert(g[0].mode == mode && g[1].mode == mode && hw.cores == (rest ? 0x3f : ~0ull) && surface6::Told::on == !rest);
+        if (rest) assert(second == 355);
+        if (s.warmth > 920) {       // three seconds and more above 92 degrees: held down in every mode, and no lower than ever
+            assert(g[0].mhz[g[0].cap] <= 2343 && first <= g[0].mhz[g[0].cap] && first >= 902 && second <= g[1].mhz[g[1].cap]);
+        } else if (s.cools) {
+            assert(first >= 902);
+        } else if (s.load == 100) {
+            assert(first == (rest ? 2918 : 3417) && (rest || second == 4032));
+        } else {
+            static constexpr unsigned low[3][2] = {{902, 902}, {902, 355}, {1939, 1996}};
+            assert(first == low[mode][0] && second == low[mode][1]);
+        }
+    }
+    if (stepsDone < steps.size()) {
+        const Step &s = steps[stepsDone];
+        b.wantedMode = s.wanted;
+        b.power(s.external, 70, s.external ? 0 : 9000, unsigned(hw.us / 1000));
+        hw.load = s.load;
+        hw.warmth = s.warmth;
+    }
+    ++stepsDone;
+}
 // Sleeps to the end. In Burst a core asks every ten seconds, if it was told to.
 uint32_t SurfaceCPU::nap(unsigned ms)
 {
@@ -17,6 +54,7 @@ uint32_t SurfaceCPU::nap(unsigned ms)
             }
         }
     } else turn = 0;
+    if (hw.what == Machine::Modes) modes(governor);
     static uint64_t next, asked;
     if (hw.what != Machine::Burst) { next = asked = 0; IOSleep(ms); return 0; }
     if (asked && hw.us - asked < 1000) { if (hw.mhz(8) > burstTo) burstTo = hw.mhz(8); burstOther = hw.mhz(2); }
@@ -59,6 +97,7 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
     surface6::HeatNote::now = -1;
     for (unsigned n = 0; n < 2; ++n) surface6::ClockNote::say(n, 0, 0);
     if (what == Machine::OnBattery) surface6::board.power(false, 60, 9000, 1);
+    if (what == Machine::Early || what == Machine::FallsSaving || what == Machine::FirstDeaf) surface6::board.wantedMode = 1;
     hw.limit = 9000000 + uint64_t(seconds) * 1000000;
     auto *cpu = static_cast<SurfaceCPU *>(calloc(1, sizeof(SurfaceCPU)));
     new (cpu) SurfaceCPU();
@@ -82,7 +121,7 @@ int main(int argc, char **)
         assert(SAYS("cpudomain n=1 why=0 offers=3925868544 sustained=4032000 top=17 count=18 left=0"));
         assert(SAYS("cputrial n=1 place=17 want=4032 back=13 slow=40") && !hw.raises);
         // Little to do: at the floor, seldom changed.
-        assert(hw.mhz(0) >= 900 && hw.mhz(0) < 1200 && hw.mhz(6) >= 900 && hw.mhz(6) < 1200 && hw.sets < 20 && !hw.ignored && surface6::mostNeed < 400 && surface6::CorePick::on && surface6::CorePick::turns == 1);
+        assert(hw.mhz(0) >= 900 && hw.mhz(0) < 1200 && hw.mhz(6) >= 900 && hw.mhz(6) < 1200 && hw.sets < 20 && !hw.ignored && surface6::mostNeed < 400 && surface6::Told::on && surface6::Told::turns == 1);
     });
     if (argc > 1) for (auto &l : hw.lines) fputs(l.c_str(), stdout);
     // Again: no word is written, and nothing is left out.
@@ -103,7 +142,7 @@ int main(int argc, char **)
     run(M::Slow, nullptr, 80, [] { assert(SAYS("cpu state=6") && !SAYS("state=5")); });
     // The second cluster stays where it is, or its way is another: the first alone is governed.
     run(M::FastDeaf, nullptr, 80, [] { assert(SAYS("cpuruns first=1 second=0 nofast=0 why=17") && SAYS("cpu state=6") && hw.level[1] == 13 && hw.mhz(0) < 1200 && hw.trail == "ask set fast ok "); });
-    run(M::NoFast, nullptr, 80, [] { assert(SAYS("cpuruns first=1 second=0 nofast=0 why=0") && SAYS("cpu state=6") && !surface6::CorePick::turns && !hw.rungs && hw.trail == "ask set ok "); });
+    run(M::NoFast, nullptr, 80, [] { assert(SAYS("cpuruns first=1 second=0 nofast=0 why=0") && SAYS("cpu state=6") && !surface6::Told::turns && !hw.rungs && hw.trail == "ask set ok "); });
     // The last start ended there: not again, neither now nor later, and the first cluster is governed.
     for (const char *w : {"fast", "nofast"})
         run(M::Good, w, 80, [] { assert(SAYS("cpuruns first=1 second=0 nofast=1") && SAYS("cpu state=6") && !hw.rungs && hw.trail == "nofast " && hw.mhz(0) < 1200); });
@@ -117,7 +156,7 @@ int main(int argc, char **)
     // A limit that somebody has left: raised, and the clocks follow.
     run(M::Lowered, nullptr, 80, [] { assert(hw.raises == 1 && SAYS("cpuraised n=0 why=0 status=0 was=0 now=18") && SAYS("cpu state=6") && SAYS("cputrial n=0 place=18 want=3417 back=18 slow=34")); });
     // The kernel's account is not what it was taken for; a core that does not answer.
-    run(M::Garbage, nullptr, 80, [] { assert(SAYS("cpu state=5 step=3 why=19") && SAYS("cpuaccount core=") && !surface6::CorePick::on && surface6::CorePick::turns == 2 && hw.level[0] == 16 && hw.level[1] == 13); });
+    run(M::Garbage, nullptr, 80, [] { assert(SAYS("cpu state=5 step=3 why=19") && SAYS("cpuaccount core=") && !surface6::Told::on && surface6::Told::turns == 2 && hw.level[0] == 16 && hw.level[1] == 13); });
     run(M::DeadCore, nullptr, 80, [] { assert(SAYS("cpu state=5 step=1 why=20") && hw.trail == "ask end" && !hw.sets); });
     // On the battery with much to do: the highest levels, as on the mains.
     run(M::OnBattery, nullptr, 80, [] { assert(SAYS("supply=1") && hw.level[0] == 18 && hw.level[1] == 17 && surface6::mostNeed == 4032); });
@@ -127,5 +166,26 @@ int main(int argc, char **)
         assert(surface_clock_slow == 0xfff);
     });
     run(M::OnBattery, nullptr, 80, [] { assert(!surface_clock_slow); });        // at the highest level nobody has to ask
-    puts("PASS SurfaceCPU.cpp from its start to a minute of governing, and fourteen ways in which it ends or holds back");
+    // The modes.
+    for (const bool external : {true, false}) for (const unsigned warmth : {450u, 950u}) for (const unsigned load : {100u, 5u})
+        for (const unsigned m : {0u, 1u, 0u, 2u, 0u, 1u, 2u, 1u, 0u}) {
+            steps.push_back({m, external, load, warmth, false});
+            if (warmth == 450) continue;
+            steps.push_back({m, external, load, 500, true});
+            steps.push_back({m, external, load, 500, true});
+            steps.push_back({m, external, load, 500, false});
+        }
+    for (const bool external : {true, false, true, false, true}) for (const unsigned load : {5u, 100u}) steps.push_back({2, external, load, 450, false});
+    steps.push_back({0, true, 5, 450, false});
+    run(M::Modes, nullptr, 30 + 4 * unsigned(steps.size()), [] {
+        assert(stepsDone == steps.size() + 1 && SAYS("cpumode at=") && SAYS("now=1 rests=1") && SAYS("now=2 rests=0") && SAYS("now=0 rests=0") && !SAYS("state=5") && hw.cores == ~0ull);
+    });
+    if (argc > 1) for (auto &l : hw.lines) if (l.find("cpumode") != std::string::npos) { fputs(l.c_str(), stdout); break; }
+    // Somebody has asked for the saver before the processors' driver was ready: it begins with it.
+    run(M::Early, nullptr, 80, [] { assert(SAYS("now=1 rests=1") && hw.cores == 0x3f && hw.mhz(0) == 902 && hw.mhz(6) == 355 && surface6::Told::rests == 1 && hw.trail == "ask set fast ok "); });
+    // The power processor falls silent while they rest: nobody governs any more, and all the cores work again.
+    run(M::FallsSaving, nullptr, 200, [] { assert(SAYS("now=1 rests=1") && SAYS("cpu state=5") && hw.cores == ~0ull && surface6::Told::rests == 2 && !surface6::Told::on && hw.level[1] == 13); });
+    // The saver where only the faster group can be governed: it has to do its share of the work, at no more than the saver's clock, and nobody rests.
+    run(M::FirstDeaf, nullptr, 80, [] { assert(SAYS("cpuruns first=0 second=1") && SAYS("now=1 rests=0") && hw.cores == ~0ull && !surface6::Told::rests && hw.mhz(6) == 902); });
+    puts("PASS SurfaceCPU.cpp from its start to a minute of governing, every change of the mode, and seventeen ways in which it ends or holds back");
 }

@@ -20,6 +20,17 @@ struct CpuGovernor {
     static constexpr unsigned holdMs = 100, holdShownMs = 300;
     static constexpr int warm = 850, hot = 920, veryHot = 1000;     // tenths of a degree; Linux shuts down at 115 C
 
+    // 27.3-1.0.20. What the modes change (Shared::mode). The first row is what there was before; the limits by temperature and power are the same in all of them and come last.
+    // MOST: no more than this, in MHz. SHOWN and IDLE: the floors, where 0 leaves the one above. FULL: a core that is busy for so many percent gets the highest level. PART: what it
+    // needs is counted so that it would be busy for so many. HOLD: how long a level stays when less is needed, without and with frames. SUDDEN: who works after a pause gets all at once.
+    struct Rules { unsigned most, shown, idle, full, part, hold, holdShown; bool sudden; };
+    static constexpr Rules rules[Shared::Modes] = {
+        {~0u, 0, 0, 90, 80, holdMs, holdShownMs, false},            // balanced
+        {2920, shownBattery, 0, 90, 80, holdMs, holdMs, false},     // saver: 2918 MHz is a level of the group that works then
+        {~0u, 0, 1800, 70, 60, 1000, 1500, true}};                  // performance
+    unsigned mode = Shared::Balanced;
+    bool resting = false;       // saver: nobody is given work here, so the lowest level will do
+
     unsigned count = 0, mhz[mostLevels]{};
     unsigned at = 0;            // the place in the table that is set
     unsigned wish = 0, since = 0;   // the highest wish of the time before a step down
@@ -34,6 +45,26 @@ struct CpuGovernor {
         cap = count - 1;
         boot = at;
         wish = since = 0;
+        mode = Shared::Balanced;
+        resting = false;
+    }
+    // Another mode counts from now on. RESTS: this cluster gets no work in it. Returns the place to set at once: the lowest for one that rests, and for one that is back as much as
+    // frames get, for whoever comes finds it asleep. Otherwise what is set stays, and the next look finds what fits.
+    unsigned turn(unsigned to, bool rests, const PowerLimit &p, unsigned nowMs)
+    {
+        const bool back = resting && !rests;
+        mode = to < Shared::Modes ? to : unsigned(Shared::Balanced);
+        resting = rests;
+        wish = 0;
+        since = nowMs;
+        const unsigned most = this->most(p), want = resting ? 0 : back ? lively(p) : at;
+        return want < most ? want : most;
+    }
+    // The highest place that temperature, power and mode allow together.
+    unsigned most(const PowerLimit &p) const
+    {
+        const unsigned hers = atMost(rules[mode].most), lower = powered(p) < cap ? powered(p) : cap;
+        return hers < lower ? hers : lower;
     }
     // The lowest place that has as much, or the last.
     unsigned least(unsigned need) const
@@ -69,19 +100,21 @@ struct CpuGovernor {
     // What frames get: on the mains never less than they had without all this.
     unsigned lively(const PowerLimit &p) const
     {
+        if (rules[mode].shown) return least(rules[mode].shown);
         const unsigned n = least(p.mode == PowerLimit::Mains ? shown : shownBattery);
         return p.mode == PowerLimit::Mains && n < boot ? boot : n;
     }
     // 27.3-0.10.16. Somebody works after a pause: at once as much as frames get, for as long as anything is held. What it really needs is seen at the next look.
     unsigned quick(const PowerLimit &p, unsigned nowMs)
     {
-        const unsigned most = powered(p) < cap ? powered(p) : cap, want = lively(p) < most ? lively(p) : most;
+        if (resting) return at;
+        const unsigned most = this->most(p), wanted = rules[mode].sudden ? count - 1 : lively(p), want = wanted < most ? wanted : most;
         if (want <= at) return at;
         wish = 0;
         since = nowMs;
         return want;
     }
-    bool slow(const PowerLimit &p) const { return at < lively(p) && at < cap && at < powered(p); }
+    bool slow(const PowerLimit &p) const { return !resting && at < (rules[mode].sudden ? count - 1 : lively(p)) && at < most(p); }
     // BUSY: percent of the time that the busiest core of the cluster has worked
     // since the last call, at the level that is set. TOGETHER: the same of all its
     // cores, added up. FRAMES: some were shown lately.
@@ -94,19 +127,21 @@ struct CpuGovernor {
     // the level that frames get.
     unsigned next(unsigned busy, unsigned together, bool frames, const PowerLimit &power, unsigned nowMs)
     {
-        const unsigned most = powered(power) < cap ? powered(power) : cap;
+        const Rules &r = rules[mode];
+        const unsigned most = this->most(power);
         const unsigned lively = this->lively(power);
-        unsigned want = busy >= 90 ? count - 1 : least(mhz[at] * busy / 80);
+        if (resting) { wish = 0; since = nowMs; return 0; }
+        unsigned want = busy >= r.full ? count - 1 : least(mhz[at] * busy / r.part);
         if (together > busy + busy / 4) {
             const unsigned turns = together >= 75 ? lively : least(mhz[at] * together / 60);
             if (want < turns) want = turns < lively ? turns : lively;
         }
-        const unsigned floor = frames ? lively : least(idle);
+        const unsigned floor = frames ? lively : least(r.idle ? r.idle : idle);
         if (want < floor) want = floor;
         if (want > most) want = most;
         if (want >= at || at > most) { wish = 0; since = nowMs; return want; }
         if (want > wish) wish = want;
-        if (nowMs - since < (frames ? holdShownMs : holdMs)) return at;
+        if (nowMs - since < (frames ? r.holdShown : r.hold)) return at;
         want = wish;
         wish = 0;
         since = nowMs;
