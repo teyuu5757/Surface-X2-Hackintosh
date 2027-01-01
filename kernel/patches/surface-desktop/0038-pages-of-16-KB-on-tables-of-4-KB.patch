@@ -17,9 +17,24 @@ What our own patches had wrong for four entries:
 - 0025 and 0032 counted in pages what they meant in bytes.
 - 0036 tried the first 4 KB of a page, and each may have an owner of its own.
 
+One thing is different from Apple's code for four entries: the first is written last. It alone is looked at to learn how the page stands, and a page that is taken
+away from everybody is taken away under another lock than the one under which pages are entered. Apple's comment on that race is about the accounts only.
+
 --- a/osfmk/arm/arm_init.c
 +++ b/osfmk/arm/arm_init.c
-@@ -467,6 +467,14 @@
+@@ -233,6 +233,11 @@
+ 
+ #if __arm64__
+ unsigned int page_shift_user32; /* for page_size as seen by a 32-bit task */
++/*
++ * Surface: what the boot argument surface-pages asked for. 16 is the only value that changes anything; 0, 4 and whatever else leave pages of 4 KB. It is looked at
++ * once, in arm_init(); everything else goes by PAGE_SHIFT. platform/smp/surface_m4.inc says in the log which it was.
++ */
++uint32_t surface_pages_asked = 0;
+ 
+ extern void configure_misc_apple_boot_args(void);
+ extern void configure_misc_apple_regs(bool is_boot_cpu);
+@@ -467,6 +472,13 @@
  		/* Native non-Apple 4K builds expose the hardware page size at any RAM size. */
  #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
  		PAGE_SHIFT_CONST = ARM_PGSHIFT;
@@ -27,14 +42,13 @@ What our own patches had wrong for four entries:
 +		 * Surface: surface-pages=16 gives the kernel and every program pages of 16 KB, as on a Mac, each of them four entries of this
 +		 * processor's tables. It is what Apple's kernel chose by itself on its processors with tables of 4 KB (below).
 +		 */
-+		uint32_t surface_pages = 0;
-+		if (PE_parse_boot_argn("surface-pages", &surface_pages, sizeof(surface_pages)) && surface_pages == 16) {
++		if (PE_parse_boot_argn("surface-pages", &surface_pages_asked, sizeof(surface_pages_asked)) && surface_pages_asked == 16) {
 +			PAGE_SHIFT_CONST = PAGE_MAX_SHIFT;
 +		}
  #else
  		/*
  		 * Select the advertised kernel page size.
-@@ -489,7 +497,7 @@
+@@ -489,7 +501,7 @@
  #endif
  
  #if !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
@@ -58,7 +72,32 @@ What our own patches had wrong for four entries:
  	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) SIXTEENK_PAGE_SHIFT;
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
-@@ -5967,14 +5967,19 @@
+@@ -713,16 +713,22 @@
+ 			 * If we're writing an empty/compressed PTE value, then don't
+ 			 * auto-increment the address for each PTE write.
+ 			 */
+-			*ptep = pte;
+ 			*(ptep + 1) = pte;
+ 			*(ptep + 2) = pte;
+ 			*(ptep + 3) = pte;
+ 		} else {
+-			*ptep = pte;
+ 			*(ptep + 1) = pte | 0x1000;
+ 			*(ptep + 2) = pte | 0x2000;
+ 			*(ptep + 3) = pte | 0x3000;
+ 		}
++		/*
++		 * Surface: the first entry comes last, for it alone is looked at to learn how the page stands. Most writers hold the pmap's lock, but who takes a page
++		 * away from everybody (pmap_page_protect) holds only the lock of the page. Written first, the first entry could tell another core that the page is gone
++		 * while the other three were still to be written: that core would clear all four, enter a new page there, and the late three would take
++		 * three quarters of it away again. The program would fault on them for ever, for the first entry is in order.
++		 */
++		__builtin_arm_dmb(DMB_ISH);
++		*ptep = pte;
+ 	} else {
+ 		*ptep = pte;
+ 	}
+@@ -5967,14 +5973,19 @@
  }
  
  /*
@@ -80,7 +119,7 @@ What our own patches had wrong for four entries:
  }
  
  /*
-@@ -6016,6 +6021,11 @@
+@@ -6016,6 +6027,11 @@
  			/* pte has been modified by another thread and we hold the wrong PVH lock. Retry. */
  			success = false;
  		} else {
@@ -92,19 +131,31 @@ What our own patches had wrong for four entries:
  			write_pte_fast(pte_p, new_pte);
  			success = true;
  		}
-@@ -6030,6 +6040,11 @@
+@@ -6030,6 +6046,23 @@
  	 * for a page that becomes writable, and leaves out the barrier after a new mapping of a program (arch/arm64: set_pte, update_mmu_cache):
  	 * the exception return synchronizes, and at worst the program faults once more. The exchange above releases, so nobody sees the entry
  	 * before the zeros in its page.
 +	 *
-+	 * With pages of 16 KB another core may see some of the four entries and not yet the others. Each is a store of its own that is seen whole, and
-+	 * only these changes come here: from nothing to a page, and to more rights for the same page. So what it finds is the old or the new, both of
-+	 * which were right; where it finds nothing or too little it faults, waits for the lock that is held here, and finds all four. A page that
-+	 * takes the place of another is removed first by pmap_remove_range(), which tells every core before the lock is given back.
++	 * With pages of 16 KB (surface-pages=16) the four entries are written one after the other, the first last (write_pte_fast). Why that is right:
++	 *
++	 * - All four say the same, but for the address, whenever no writer is at work: everybody writes them by write_pte_fast(), all four, with the same rights
++	 *   (but for the kernel's own image, ml_static_protect).
++	 *   They differ only while one writes, and each is a store that is seen whole.
++	 * - Two cores that fault on two quarters of one page at the same time both enter the whole page. With four entries pmap_enter_options_internal()
++	 *   takes the pmap's lock for itself alone, so the second comes when all four are there, finds what it wanted to write, and writes nothing.
++	 * - A core whose table walk sees a part of them: what was there before is nothing, or the same page. With nothing it faults, waits for the lock, and
++	 *   finds all four. With the same page and fewer rights likewise, and it forgets all four of its old entries. With the same page and more rights, one
++	 *   quarter longer than another, it has what it had a moment ago: rights are gone for certain only when the writer has told all cores and has
++	 *   their answer, and that is done for all four before it gives the lock back (PMAP_UPDATE_TLBS with AMOUNT, here and in pmap_protect).
++	 * - Another page is never written over a page: pmap_enter_options_internal() removes it first (pmap_remove_range), all four, and tells every core.
++	 * - Every pmap has entries of 4 KB and the same number for a page. There are no others: __ARM_MIXED_PAGE_SIZE__ and guests (PMAP_CREATE_STAGE2) are
++	 *   not built for this board, the commpage's pmap and the shared region's are made and written in the same way, and no map is made with pages of
++	 *   4 KB under a kernel with 16 (vm_map_create_with_page_shift), but by the kernel's own tests. One that were would end in write_pte_fast(), which refuses an entry that is not
++	 *   the first of four.
  	 */
  	const bool of_a_program = pmap->type == PMAP_TYPE_USER && pmap != kernel_pmap && !(new_pte & ARM_PTE_WIRED);
  
-@@ -7982,12 +7997,14 @@
+@@ -7982,12 +8015,14 @@
  	pte |= ARM_PTE_NG;
  #endif /* __ARM_KERNEL_PROTECT__ */
  	write_pte_strong(ptep, pte);

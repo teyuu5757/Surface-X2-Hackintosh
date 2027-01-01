@@ -17,6 +17,7 @@ How sure a row is: **followed** = the call was followed to its end and every con
 | `arm_init.c`, `commpage.c`, `vm_shared_region.c`, `mach_loader.c` | upstream had set 4 KB here | followed | in 0038 |
 | `0024`, `pmap_forget_here()` | forgot one of four entries: a program could fault for ever | followed | in 0038 |
 | `0024`, `pmap_enter_pte()` | four plain stores instead of an exchange that releases: another core could see a page before its zeros | followed | in 0038, with the argument |
+| Apple's `write_pte_fast()` | wrote the first of the four first. A page that is taken away under its own lock (`pmap_page_protect`) could then overwrite three entries of the page that came next: a program would fault for ever | followed | in 0038: the first is written last |
 | `0025`, `0032`, memory prepared around a fault | counted in pages what was meant in bytes | followed | in 0038 |
 | `0036`, `pmap_adopt_outside_page()` | tried the first 4 KB of a page only | followed | in 0038 |
 | `platform/smp/surface_m4.inc` | took the number of pages for units of 4 KB and called the start incomplete | followed | done, harmless with 4 KB |
