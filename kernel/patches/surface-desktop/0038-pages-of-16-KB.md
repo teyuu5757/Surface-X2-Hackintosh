@@ -42,9 +42,10 @@ ordinary memory that nobody protects, the window is refused with a line in the j
 | Wi-Fi's events (`WifiBoard.h`, `eventsView`) | rounded to 16 KB before the check | checked with it | safe, followed |
 | SMMU tables, directories and queues: `MoreBoard.h` (`view`, `sum`), `DiskBoard.h` (`command`), `DisplayBoard.h`, `WifiBoard.h` (`memory`), `ProbeKernel.h` (`view`) | 8 bytes to 4 KB, anywhere | whatever the firmware put there | open: widen the check, `M6CheckRam()` in `platform/handoff/WifiRam.h` is what all of them ask |
 | The picture of the start (`SurfaceDisplay.cpp`) | the panel's, from the firmware | depends on its address | open: look up the address |
-| Firmware files from the loader (`X1EWifi.cpp`, `X1EBluetooth.cpp`, `GpuAddon`) | from the loader | inside the loader's own allocation | open: look up its alignment |
+| Firmware files from the loader (`X1EWifi.cpp`, `X1EBluetooth.cpp`, `GpuAddon`) | any size, on 16 KB in the loader's own piece, and what follows begins on 16 KB too (`DarwinBoot.c`, `Layout->Addon`, `Layout->Policy`) | none | safe, followed |
 
-Windows onto registers are mapped as device memory. The processor does not read ahead there, and a larger window only shows more registers.
+Windows onto registers are mapped as device memory. The processor does not read ahead there, and a larger window only shows more registers. The loader's record for switching
+off (`SurfaceOff.cpp`, one page of 4 KB out of 64 that the loader reserves) is mapped in the same way; its tables have pages of 4 KB of their own (followed).
 
 ## Safe as it is
 
@@ -83,7 +84,8 @@ of digests for 4 KB (`cs_native4k_*`) are not made. A file that is signed in blo
 
 The key for swap files is made anew at each start (`swap_crypt_initialize`), so a file of an earlier start is never read, whatever the size was. The compressor asks for
 the size at run time and has code for both; that for 16 KB has never run here. Its packed fields are made for 16 KB (`c_size` 14 bits, `c_offset` 16 bits in steps of
-4 bytes, 22 bits for 123361 pieces of 32 GB; read).
+4 bytes, 22 bits for 123361 pieces of 32 GB; read). The routine that compresses 16 KB (`WKdm_compress_16k`) was tried on a Mac: about 36000 pages of 12 kinds, compressed
+and restored, none wrong (measured).
 
 ## Not known
 
