@@ -81,7 +81,7 @@ static unsigned readAll(Model &m,Far &f) {
 }
 
 int main() {
-    static_assert(Far::first(9)==0x02492500 && Far::second(9)==0x09249249 && Far::Ahead==0x303 && Far::count==13);
+    static_assert(Far::first(9)==0x02492500 && Far::second(9)==0x09249249 && Far::Ahead==0x303 && Far::count==15);
     for (unsigned n=0;n<Far::count;n++) static_assert(Far::prefetchNeeds==1 && Far::cacheNeeds==0x3fe);
     for (auto [text,number] : std::initializer_list<std::pair<const char *,unsigned>>{{"1",1},{"13",13},{"99",99},{"0",0},{"",0},{"100",0},{"1x",0},{"-1",0},{" 1",0}})
         assert(m7::farNumber(text)==number);
@@ -91,15 +91,15 @@ int main() {
     }
     for (unsigned n=1;n<=Far::count;n++) {   // A step reads one register, after the journal has it, and writes nothing.
         Model m;Far f;f.bank=0x10000;
-        m.mayRead=n>10;
+        m.mayRead=n>10 && n<14;
         const unsigned look=step(n);
         assert(ask(m,f,0,0,look) && m.reads==1 && !m.writes && m.told==1 && m.last==Far::steps[n-1].name && f.seen==1u<<(n-1) && !f.stepWhy);
         assert(!ask(m,f,0,0,look) && m.reads==1);
-        assert(f.value[n-1]==(n==1 ? 0x21u:n==2 || n==6 ? 0x06000000u:n==3 ? 12u<<28:n==11 ? 7u:n>6 && n<11 ? 2u:0u));
+        assert(f.value[n-1]==(n==1 ? 0x21u:n==2 || n==6 ? 0x06000000u:n==3 ? 12u<<28:n==11 ? 7u:n>6 && n<11 ? 2u:n==14 ? 10240u:n==15 ? 1u:0u));
         // The same one again is asked for with the same number.
         assert(ask(m,f,0,0,step(n)) && m.reads==2);
     }
-    for (unsigned n:{0u,14u,255u}) {
+    for (unsigned n:{0u,16u,255u}) {
         Model m;Far f;
         assert(ask(m,f,0,0,step(n)) && !m.reads && !m.told && f.stepWhy==Far::NoStep && !f.seen);
     }
@@ -191,6 +191,11 @@ int main() {
         m.gpu[0x3c01]=m.gpu[0x3c02]=0;m.smmu[0x10004]=0x21;
         f.revived();
         assert(ask(m,f,1,1,look) && f.cache()==1 && f.prefetch()==1 && m.gpu[0x3c01]==0x02492500 && m.smmu[0x10004]==0x323);
+        // Or the SMMU kept its own: off is still what was there before all of it.
+        m.gpu[0x3c01]=m.gpu[0x3c02]=0;
+        f.revived();
+        assert(ask(m,f,1,1,look) && f.prefetch()==1 && m.smmu[0x10004]==0x323);
+        assert(ask(m,f,0,0,look) && f.prefetch()==0 && !f.cache() && m.smmu[0x10004]==0x21);
     }
     puts("the system cache and the prefetch, step by step: ok");
 }

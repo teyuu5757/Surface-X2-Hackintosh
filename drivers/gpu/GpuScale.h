@@ -37,7 +37,7 @@ struct Governor {
     // has for it. So work of SOON microseconds within a window that is not over yet is enough. Less is what a blinking cursor or a clock takes.
     static constexpr unsigned soon=5000;
     bool roused(unsigned worked,unsigned most) const { return !held && worked>=soon && level<(cap<most ? cap:most); }
-    // 27.3-1.0.11. A program's job after a rest found the lowest row, and a short one was over before the work above was enough: one of 0.5 or 2 ms took 5
+    // 27.3-1.0.12. A program's job after a rest found the lowest row, and a short one was over before the work above was enough: one of 0.5 or 2 ms took 5
     // times as long as at full clock, one of 8 ms 2 to 2.5 times (measured on 27.3-1.0.10). So such a job lifts the clock as it is handed in
     // (SurfaceTurnip.cpp, handed), and a window begins. At its end the work decides as ever: after a single short job the row falls again, 50 ms later, as
     // in Guoguang's driver. Before, one of 2 ms every 300 ms was enough to hold the highest row for good, by the rule for what takes 5 ms at the lowest.

@@ -74,7 +74,11 @@ template<class IO> struct FarMemory {
         {Every,11*ShareStep+State,"state of its walker's share, third window"},
         {Gpu,Gbif,"the GPU's 3c00"},
         {Gpu,Scache0,"the GPU's 3c01"},
-        {Gpu,Scache1,"the GPU's 3c02"}};
+        {Gpu,Scache1,"the GPU's 3c02"},
+        // The processors' share, number 1: Linux sets it up as large as the GPU's and turns it on at its start. Whether the Surface's firmware does so
+        // nobody has looked. Only to know it: nothing here writes to it.
+        {First,Table+ShareBytes*1+0x14,"size of the processors' share"},
+        {All,1*ShareStep+State,"state of the processors' share, second window"}};
     static constexpr unsigned count=sizeof(steps)/sizeof(steps[0]);
     static constexpr unsigned prefetchNeeds=1, cacheNeeds=0x3fe;      // bit n: step n+1
 
@@ -82,7 +86,7 @@ template<class IO> struct FarMemory {
     // would be null: 27.3-1.0.8 to 1.0.10 had one, and every wish ended the kernel before anything was touched.
     IO *io=nullptr;                     // whose registers; serve() says it each time
     unsigned bank=0;                    // the GPU's context bank in its SMMU, in bytes
-    bool opened=false, ahead=false, numbered=false;
+    bool opened=false, ahead=false, numbered=false, knownActlr=false;
     unsigned level=0;                   // of the cache, as it is
     unsigned triedCache=0, triedPrefetch=0, lookedFor=0;
     unsigned why=Fine, mmuWhy=Fine, stepWhy=Fine;
@@ -156,7 +160,8 @@ private:
         if (!want && !ahead) return;
         if (!(seen&prefetchNeeds)) {mmuWhy=NotRead;return;}
         const unsigned at=bank+Actlr, old=io->mmu(at);
-        if (want) actlrBefore=old;
+        // What was there first. After a recovery of the GPU the SMMU may still have our bits, and they are not what to go back to.
+        if (want && !knownActlr) {actlrBefore=old;knownActlr=true;}
         const unsigned now=(old&~unsigned(Ahead))|(want ? unsigned(Ahead):actlrBefore&Ahead);
         if (!io->next(want ? "ACTLR with prefetch":"ACTLR as it was",now) && want) {mmuWhy=NotSaid;return;}
         io->mmu(at,now);
