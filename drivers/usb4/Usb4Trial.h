@@ -449,7 +449,7 @@ template<class Board> struct Trial {
     template<class Stays> int pictures(unsigned i, surface6::ScreenShare &share, Stays stays)
     {
         auto &l = link_dp[i];
-        unsigned at = 0;
+        unsigned at = 0, again = 0;
         (void)share.asked();
         for (bool first = true;; first = false) {
             int rc = l.stream(theirs(offer.mode[at]));
@@ -465,26 +465,41 @@ template<class Board> struct Trial {
             b.mark("in use");
             unsigned wanted = 0;
             holds = true;
+            const uint64_t from = b.now();
             const int end = watch(i, share, stays, wanted);
             holds = false;
+            if (b.now() - from > 30000000) again = 0;
+            const bool once = end == 3 && ++again <= 3;
             b.mark("engine off");
-            share.end(share.who, end != 2);
-            if (end != 2) return end;
-            at = wanted;
-            l.hush();
+            share.end(share.who, end != 2 && !once);
+            if (end == 2) { at = wanted; l.hush(); continue; }
+            if (!once) return end == 3 ? 1 : end;
+            // Only the link, and the system hears nothing of it. A dock lets its link go for a moment when it has agreed with the display behind it, soon
+            // after the plug [measured, 27.3-0.10.38]; until it answers again that takes some tenths of a second.
+            const uint16_t was = l.rate.mbps;
+            const unsigned had = l.lanes;
+            l.unlink();
+            for (unsigned k = 0; k < 10 && plugged_.shows(i); ++k) { b.pause(k ? 200000 : 20000); if (!(rc = l.up(plugged_.plug[i].turned, pictureLanes(i), 5400))) break; }
+            if (!plugged_.shows(i)) rc = 1;
+            b.say("screen port=%u link again rc=%d %u Mbit/s x%u after %llu ms\n", i, rc, l.rate.mbps, l.lanes, (unsigned long long)(b.now() - from - watched) / 1000);
+            if (rc || l.rate.mbps != was || l.lanes != had) { share.end(share.who, true); return rc == 1 ? 0 : rc ? rc : 1; }
         }
     }
-    // 0: the display is gone. 1: its lanes are not what they were, twice in a row. 2: the system wants another mode.
+    uint64_t watched = 0;                                       // how long the last one lasted, for the journal
+    // 0: the display is gone. 1: it can do more than before. 2: the system wants another mode. 3: its lanes are not what they were, twice in a row.
     template<class Stays> int watch(unsigned i, surface6::ScreenShare &share, Stays stays, unsigned &wanted)
     {
         const uint64_t from = b.now();
         uint64_t looked = from;
         uint32_t said = plugged_.plug[i].events;
+        uint64_t closely = from + 3000000;                      // until then it is looked at ten times a second: at first, when it has said something, or a look was not good
         for (unsigned bad = 0, told = 0;;) {
             b.pause(100000);
+            watched = b.now() - from;
             // It has something to say: that it can do more than before counts at once.
             if (const uint32_t now = plugged_.plug[i].events; now != said) {
                 said = now;
+                closely = b.now() + 1500000;
                 uint8_t v[3]{};
                 if (plugged_.shows(i) && x1e_typec_dp::dpcdR(screen_[i].io, 0, v, 3) && v[1] > screen_[i].caps[1] && link_dp[i].rate.bwCode < v[1] && link_dp[i].rate.mbps < 5400) {
                     b.say("screen port=%u abilities %02x %02x %02x: once more\n", i, v[0], v[1], v[2]);
@@ -494,9 +509,10 @@ template<class Board> struct Trial {
             (void)heard(i, true);
             if (!plugged_.shows(i) || !stays(b.now() - from)) return 0;
             if (const unsigned w = share.asked(); w && w <= offer.count) { wanted = w - 1; return 2; }
-            if (b.now() - looked < 2000000) continue;
-            looked = b.now();
-            if (const uint64_t s = (looked - from) / 1000000; s / 2 == 5 || s / 60 > told) {
+            const bool due = b.now() - looked >= 2000000;
+            if (!due && b.now() > closely) continue;
+            if (due) looked = b.now();
+            if (const uint64_t s = (looked - from) / 1000000; due && (s / 2 == 5 || s / 60 > told)) {
                 told = unsigned(s / 60);
                 b.say("screen port=%u after %llu s pictures=%u copy us=%u most=%u waited=%u late=%u lanes=%08x\n", i, (unsigned long long)s, share.pictures, share.copied, share.most, share.waited,
                       share.late, link_dp[i].lane());
@@ -505,7 +521,8 @@ template<class Board> struct Trial {
             const uint32_t v = link_dp[i].lane();
             const uint32_t need = link_dp[i].lanes > 2 ? 0x017777 : link_dp[i].lanes > 1 ? 0x010077 : 0x010007;
             bad = (v & need) == need ? 0 : bad + 1;
-            if (bad == 2) { b.say("screen port=%u lanes=%08x: once more\n", i, v); return 1; }
+            if (bad == 1) closely = b.now() + 1500000;
+            if (bad == 2) { b.say("screen port=%u lanes=%08x: once more\n", i, v); return 3; }
         }
     }
     // 1920x1080 at 60 Hz, which about every display has, or the largest that the controller can draw by itself.

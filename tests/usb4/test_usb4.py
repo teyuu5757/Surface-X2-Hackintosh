@@ -147,7 +147,7 @@ class Usb4(unittest.TestCase):
                             str(ROOT / "tests/usb4/screen.cpp"), f"{work}/QcomSmem.o", f"{work}/QcomGlink.o",
                             "-o", f"{work}/screen"], check=True)
             done = subprocess.run([f"{work}/screen"], capture_output=True, text=True, timeout=120)
-            self.assertEqual((done.returncode, done.stdout), (0, "usb4 screen: 6 displays, 16 refusals, 10 failures; 38 desktops, 24 of them lost or never there\n"), done.stderr)
+            self.assertEqual((done.returncode, done.stdout), (0, "usb4 screen: 6 displays, 16 refusals, 10 failures; 44 desktops, 28 of them lost or never there\n"), done.stderr)
 
     def test_same_places(self):
         """The windows of the hardware layer are those of the table."""

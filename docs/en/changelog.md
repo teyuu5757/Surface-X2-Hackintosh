@@ -8,6 +8,16 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.39 (2027-01-01)
+
+- **After a plug the display is dark for a shorter time when the dock makes it go on, off and on.** When the picture has just come up, a dock sometimes lets the link go for a moment and then asks for it again. That was noticed only after some seconds, and the whole display was taken from the system and added again. Now it is looked at ten times a second, only the link is made anew, and the system does not hear of it: no window is moved, and the last picture goes on.
+- Only a display that is lost again and again, does not answer any more, or comes back slower counts as pulled.
+- [Measured] The display was made to lose its link twice. Each time the link was there again about 0.16 s after that was noticed, the system had both screens all along, and the picture was whole with nothing late.
+- [Measured] After a plug made by resetting the connector it is 4K at 30 Hz as before. The built-in panel, films and reading text work as before, without a crash.
+- [Measured] The dock was really pulled and plugged several times, and the display came back each time. The dock did not let its link go in these, so how long that takes in real use is not recorded yet.
+- [Measured] **The lower USB-C port works too**: 5.4 Gb/s on each lane at the first try, 4K at 30 Hz, whole pictures and none late.
+- [Host] 65 groups of tests pass, with four new cases: a link that comes back, one that does not answer any more, one that is slower afterwards, and one that is lost again and again.
+
 ## 27.3-0.10.38 (2027-01-01)
 
 - **The resolution is no longer lower after the dock was plugged in again.** With 0.10.37 the display came back by itself when the dock was pulled and plugged, but only with 1080p at 60 Hz instead of 4K at 30 Hz. A dock first says that a display is there, and some tenths of a second later that it has looked at it. We asked for its abilities in between, and it offered half of its rate and stayed with that until the next plug. Now we wait for the second word, for 2.5 seconds at most.

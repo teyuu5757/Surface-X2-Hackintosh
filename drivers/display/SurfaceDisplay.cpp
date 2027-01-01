@@ -1170,7 +1170,7 @@ IOReturn SurfaceDisplay::farDo(OSObject *owner, void *a, void *b, void *c, void 
     }
     default:
         if (unsigned(uintptr_t(a)) == 3 && self->farSeen) { self->farSeen = false; self->hotPlug_notify(0); }
-        f.end();
+        f.end(unsigned(uintptr_t(a)) == 2);
         if (self->timer) self->timer->cancelTimeout();
     }
     return kIOReturnSuccess;

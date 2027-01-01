@@ -385,8 +385,18 @@ int main()
         // It is pulled; its lanes get lost.
         desk([&](Machine &, Controllers &, Display &d, auto &, Pictures &p) { p.until = UINT64_MAX; p.once = [&d](Pictures &p) { p.t->plugged_.plug[p.port].flags = 0x84; d.silent = true; }; },
              [&](int rc, Machine &m, Controllers &, Display &, auto &, Pictures &p) { expect(rc == 0 && p.gone == 1, m); ++lost; });
-        desk([&](Machine &, Controllers &, Display &d, auto &, Pictures &p) { p.until = UINT64_MAX; p.once = [&d](Pictures &) { d.dpcd[0x202] = 0; }; },
-             [&](int rc, Machine &m, Controllers &, Display &, auto &, Pictures &p) { expect(rc == 1 && p.gone == 1 && m.has("once more"), m); ++lost; });
+        // Its lanes are lost: only the link is made again, and the system does not hear of it. Found within a second, for that is when a dock does it.
+        desk([&](Machine &, Controllers &, Display &d, auto &, Pictures &p) { p.once = [&d](Pictures &) { d.dpcd[0x202] = 0; }; },
+             [&](int rc, Machine &m, Controllers &c, Display &d, auto &, Pictures &p) {
+                 expect(rc == 0 && p.begun == 2 && p.online == 2 && p.kept == 1 && p.gone == 1 && d.trainings == 2 && c.sent == 2 && m.has("once more") && m.has("link again rc=0"), m); ++desks; });
+        // It does not answer any more, or comes back slower: then it is gone for the system, once. And when it is lost again and again, that ends too.
+        desk([&](Machine &, Controllers &, Display &d, auto &, Pictures &p) { p.until = UINT64_MAX; p.once = [&d](Pictures &) { d.dpcd[0x202] = 0; d.silent = true; }; },
+             [&](int rc, Machine &m, Controllers &, Display &, auto &, Pictures &p) { expect(rc < 0 && p.begun == 1 && p.kept == 1 && p.gone == 1, m); ++lost; });
+        desk([&](Machine &, Controllers &, Display &d, auto &, Pictures &p) { p.until = UINT64_MAX; p.once = [&d](Pictures &) { d.dpcd[0x202] = 0; d.dpcd[1] = 0x0a; }; },
+             [&](int rc, Machine &m, Controllers &, Display &, auto &, Pictures &p) { expect(rc == 1 && p.begun == 1 && p.kept == 1 && p.gone == 1, m); ++lost; });
+        static std::function<void(Pictures &)> always;
+        desk([&](Machine &, Controllers &, Display &d, auto &, Pictures &p) { p.until = UINT64_MAX; always = [&d](Pictures &p) { d.dpcd[0x202] = 0; p.once = always; }; p.once = always; },
+             [&](int rc, Machine &m, Controllers &, Display &, auto &, Pictures &p) { expect(rc == 1 && p.begun == 4 && p.kept == 3 && p.gone == 1, m); ++lost; });
         // A dock that offers half its rate at first. When it says later that it can do more, the link is made once more; when it only says something, not.
         desk([&](Machine &, Controllers &, Display &d, auto &, Pictures &p) { d.dpcd[1] = 0x0a; p.until = UINT64_MAX; p.once = [&d](Pictures &p) { d.dpcd[1] = 0x14; ++p.t->plugged_.plug[p.port].events; }; },
              [&](int rc, Machine &m, Controllers &, Display &, auto &, Pictures &p) { expect(rc == 1 && p.gone == 1 && m.has("2700 Mbit/s") && m.has("abilities 12 14"), m); ++lost; });

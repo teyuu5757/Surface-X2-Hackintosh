@@ -136,13 +136,16 @@ struct ScreenHead {
         slots = size ? space / size : 0;
         if (slots > 3) slots = 3;
         if (slots < 2) return Share::NoStore;
-        clear(slot(0), size);
+        // The same display and mode, whose link was made anew: it goes on with the last picture, for the system does not know that one is missing.
+        const unsigned first = keeps == size && i == mode ? (queued != none ? queued : seen) : 0;
+        if (keeps != size || i != mode) clear(slot(0), size);
         if (!board->awake()) return Share::Busy;                // the engine has neither clock nor power
-        if (const int why = pipe.begin(m, o.intf, slotAt(0), row)) return Share::Refused + why * 10;
+        if (const int why = pipe.begin(m, o.intf, slotAt(first), row)) return Share::Refused + why * 10;
         offer = o;
         mode = i;
-        seen = 0;
+        seen = first;
         queued = none;
+        keeps = size;
         // Two refreshes, by the interface's own count.
         const unsigned from = get(pipe.intf + pipe.frames);
         for (unsigned k = 0; k < 40 && get(pipe.intf + pipe.frames) - from < 2; ++k) IOSleep(5);
@@ -239,11 +242,14 @@ struct ScreenHead {
         if (on) put();
         IOSimpleLockUnlock(lock);
     }
-    void end()
+    // KEEP: it comes again with the same pictures.
+    void end(bool keep = false)
     {
         stay();
         pipe.end();
+        if (!keep) keeps = 0;
     }
+    unsigned keeps = 0;                                         // the size of the pictures that are worth something
     void close()
     {
         if (lock) end();
