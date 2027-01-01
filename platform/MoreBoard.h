@@ -12,7 +12,7 @@
 #include <sys/sysctl.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <pexpert/pexpert.h>
-#include "MoreMemory.h"
+#include "TableViews.h"
 #include "Timeline.h"
 #include "Window.h"
 #include "handoff/ProbeKernel.h"
@@ -21,19 +21,28 @@ extern "C" uint32_t ml_adopt_outside_pages(uint32_t first, uint32_t count);
 inline void *operator new(size_t, void *p) noexcept { return p; }
 
 namespace surface6 {
+// Memory of macOS's own, as it is.
+struct OwnPlace {
+    IOMemoryMap *map = nullptr;
+    const volatile uint64_t *open(uint64_t at, unsigned bytes)
+    {
+        close();
+        map = ProbeMemory::readMap(at, bytes, false);
+        return map ? reinterpret_cast<const volatile uint64_t *>(map->getVirtualAddress()) : nullptr;
+    }
+    void close() { OSSafeReleaseNULL(map); }
+};
 struct MoreBoard {
     static constexpr unsigned piece = 256u << 10;
     const M6Ram *ram;
-    uint64_t window, windowEnd;
-    unsigned lost = ~0u;                                    // the kind of memory that a table was not read from, and why
+    TableViews<OwnPlace> tables;
     Window appsPage, pciePage;
-    struct View { ExactWindow window; const volatile uint64_t *data = nullptr; uint64_t at = 0; unsigned bytes = 0; } views[4];      // tables, and nothing beside them
     struct Page { IOMemoryMap *map = nullptr; uint64_t at = 0; unsigned bytes = 0; } page;                  // plain pages that are added up
-    MoreBoard(const M6Ram *map, uint64_t from, uint64_t to) : ram(map), window(from), windowEnd(to) {}
+    MoreBoard(const M6Ram *map, uint64_t from, uint64_t to) : ram(map), tables(map, from, to) {}
     bool open() { return appsPage.open(0x15000000, 0x100000) && pciePage.open(0x15480000, 4096); }
     void letGo()
     {
-        for (auto &v : views) { v.window.close(); v.data = nullptr; }
+        tables.close();
         OSSafeReleaseNULL(page.map);
     }
     void close()
@@ -45,27 +54,7 @@ struct MoreBoard {
     uint32_t apps(unsigned at) const { return appsPage.get(at); }
     uint32_t pcie(unsigned at) const { return pciePage.get(at); }
     uint64_t pcie64(unsigned at) const { return *reinterpret_cast<const volatile uint64_t *>(pciePage.data + at); }
-    static const volatile uint64_t *show(View &v, uint64_t at, unsigned bytes, bool nc)
-    {
-        if (!v.data || v.at != at || v.bytes != bytes) {
-            v.data = v.window.open(at, bytes, false, nc);
-            v.at = at;
-            v.bytes = bytes;
-        }
-        return v.data;
-    }
-    // Memory of the firmware that its own tables let it read: the processor reads ahead wherever there is a place, so nothing else gets one.
-    const volatile uint64_t *view(uint64_t at, unsigned bytes, unsigned slot)
-    {
-        if (slot >= 4) return nullptr;
-        if (at >= window && at + bytes <= windowEnd) return show(views[slot], at, bytes, false);       // one of our drivers' directories
-        if (!MoreMemory<MoreBoard>::readable(ram, at, bytes)) {
-            const M6RamRun *run = M6FindRun(ram->finalMap, ram->finalCount, at);
-            lost = run ? run->kind | M6Cover(ram, at, bytes, 0, 0).reason << 8 : M6Other;
-            return nullptr;
-        }
-        return show(views[slot], at, bytes, M6Cover(ram, at, bytes, 0, 0).nc);
-    }
+    const volatile uint64_t *view(uint64_t at, unsigned bytes, unsigned slot) { return tables.view(at, bytes, slot); }
     // All of the kernel's page that AT is in: that much gets a place when it is added up.
     bool plain(uint64_t at) const { const M6Access may = M6Cover(ram, trunc_page_64(at), PAGE_SIZE, 1, 0); return !may.reason && !may.nc; }
     // PLAIN pages alone. As much of the run around the page as is plain is shown at once.
@@ -102,7 +91,7 @@ struct MoreReport {
     void from(const Beside &b)
     {
         for (unsigned i = 0; i < Beside::Steps; ++i) of[i] = b.of[i];
-        lost = b.io.lost; odd = b.odd; why = b.why; banks = b.banks; streams = b.streams; tables = b.tables;
+        lost = b.io.tables.lost; odd = b.odd; why = b.why; banks = b.banks; streams = b.streams; tables = b.tables;
     }
     // In MiB, but for what is held and moved, which are pages. LOOKED, FROM and TO: milliseconds since the kernel started.
     int print(char *text, unsigned room) const
