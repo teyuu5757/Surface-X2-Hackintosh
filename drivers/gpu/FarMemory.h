@@ -6,7 +6,9 @@
 //             GPU's walker of page tables. What the GPU reads and writes keeps its place there only under a share's number.
 //   Prefetch  the GPU's SMMU fetches the next entries of the page tables ahead. Our tables have an entry for each 4 KiB.
 //
-// Both are off at every start, and nothing here is read or written before root asks. The GPU's service thread does it, when the GPU has no work.
+// The cache is on since 27.3-1.0.15, with both shares: from when the journal is on the disk, and as soon as the GPU has no work then. The start argument
+// surface_gpu_cache=0 leaves it off (1: without the walker's share). The prefetch is off at every start; it made nothing faster. The GPU's service thread
+// does all of it.
 //
 // The cache's tables belong to the platform's driver, which has one lock for everybody who has a share (platform/SystemCache.h, 27.3-1.0.15). Here it is
 // only asked, and tells us each register before it writes it.
@@ -14,8 +16,8 @@
 // One step at a time. Linux sets all of this, but nobody has on a Surface, and a place that is not ours to touch ends in a restart without a word. So
 // root has each place read by its number (steps, below) with debug.surface_gpu_far=N, one register or one share for a number, and the journal has the
 // step on the disk before it is touched: after such a restart its last line names the one. What the disk did not take is not done. The switches,
-// debug.surface_gpu_cache (0 off, 1 the GPU's share, 2 the walker's too) and debug.surface_gpu_prefetch (0, 1), refuse until the places on their way
-// have been read in this start, and say in the same manner what they are about to write.
+// debug.surface_gpu_cache (0 off, 1 the GPU's share, 2 the walker's too) and debug.surface_gpu_prefetch (0, 1), say in the same manner what they are about
+// to write. That for the cache looks at the two shares first, if nobody has in this start; that for the prefetch refuses until step 1 was asked for.
 //
 // Linux only writes the GPU's SCACHE registers on this family of GPUs, and so does the switch; the steps that read them come last, and no switch asks
 // for them. The restarts of 27.3-1.0.8 to 1.0.10 had nothing to do with any place here: see io, below.
@@ -33,7 +35,7 @@ namespace m7 {
 // What root asks for, how it is (-1 refused), and what was done last, in words. farLook: a count in the upper bits, so that the same step can be asked
 // for again, and the step's number in the lower eight.
 inline char farText[400];
-inline unsigned cacheWish=0, prefetchWish=0, farLook=0;
+inline unsigned cacheWish=2, prefetchWish=0, farLook=0;
 inline int cacheNow=0, prefetchNow=0;
 
 // The number of a step as root writes it, 1 to 99, or 0 for anything else.
@@ -72,7 +74,7 @@ template<class IO> struct FarMemory {
     // would be null: 27.3-1.0.8 to 1.0.10 had one, and every wish ended the kernel before anything was touched.
     IO *io=nullptr;                     // whose registers; serve() says it each time
     unsigned bank=0;                    // the GPU's context bank in its SMMU, in bytes
-    bool ahead=false, numbered=false, knownActlr=false;
+    bool begun=false, ahead=false, numbered=false, knownActlr=false;
     unsigned level=0;                   // of the cache, as it is
     unsigned triedCache=0, triedPrefetch=0, lookedFor=0;
     unsigned why=Fine, mmuWhy=Fine, stepWhy=Fine;
@@ -84,6 +86,7 @@ template<class IO> struct FarMemory {
     // The GPU has no work. True when something was asked for, for the journal.
     bool serve(IO &board,unsigned wantCache,unsigned wantPrefetch,unsigned wantLook) {
         io=&board;
+        begun=true;
         bool said=false;
         if (wantLook!=lookedFor) {lookedFor=wantLook;take(wantLook&0xff);said=true;}
         if (wantCache!=triedCache) {triedCache=wantCache;setCache(wantCache);said=true;}
@@ -117,7 +120,10 @@ private:
     void setCache(unsigned want) {
         why=Fine;
         if (!want && !level) return;
-        if ((seen&cacheNeeds)!=cacheNeeds) {why=NotRead;return;}
+        for (unsigned n=1;n<=count;n++) if (cacheNeeds&~seen&1u<<(n-1)) {
+            take(n);
+            if (stepWhy) {why=stepWhy;return;}
+        }
         // First the GPU uses no number, as none may be in use while its share changes. Zero is taken for what the registers have after a reset: nobody
         // reads them, so this is not known.
         if (numbered) {

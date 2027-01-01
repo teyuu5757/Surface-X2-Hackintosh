@@ -65,13 +65,32 @@ int main()
     auto &d=*static_cast<m7::Device *>(calloc(1,sizeof(m7::Device)));
     new (&d.journal) decltype(d.journal);          // of this test alone: strings
     d.actlr=0x21;                                  // the register
+    // At the start the cache is turned on by itself, but not before the journal is on the disk, and not while the GPU has work.
+    {
+        auto &s=*static_cast<m7::Device *>(calloc(1,sizeof(m7::Device)));
+        new (&s.journal) decltype(s.journal);
+        for (int how=0;how<4;how++) {
+            s.journal.hard=how!=0;s.journal.hardError=how==1 ? 5:0;s.journal.offset=how==2 ? s.journal.limit:0;working=how==3;
+            s.turnipFar(0x10000);
+            assert(!s.touched && s.journal.disk.empty() && !m7::cacheNow && !s.far_.begun);
+        }
+        working=false;s.turnipFar(0x10000);
+        assert(s.touched && m7::cacheNow==2 && s.far_.numbered && s.journal.disk.compare(0,34,"M7 far next the GPU's share (2)\nM7")==0);
+        const unsigned touched=s.touched;
+        s.turnipFar(0x10000);
+        assert(s.touched==touched);
+        s.turnipFar(0x10000,true);                     // after a recovery the GPU gets its numbers again, and nothing else is written
+        assert(s.touched==touched+2 && m7::cacheNow==2);
+        m7::cacheWish=0;s.turnipFar(0x10000);
+        assert(!m7::cacheNow && !s.far_.numbered);
+    }
     d.turnipFar(0x10000);
     assert(!d.touched && d.journal.disk.empty());
-    m7::prefetchWish=1;m7::cacheWish=2;
+    m7::prefetchWish=1;
     d.turnipFar(0x10000);
-    assert(!d.touched && m7::prefetchNow==-1 && m7::cacheNow==-1);
-    assert(ends(d.journal.disk,"M7 far step=0 of 8: nothing = 0 state=0 why=0 read=0 cache=-1 why=7 numbered=0 prefetch=-1 why=7 actlr=0 was=0\n"));
-    m7::prefetchWish=m7::cacheWish=0;d.turnipFar(0x10000);
+    assert(!d.touched && m7::prefetchNow==-1);
+    assert(ends(d.journal.disk,"M7 far step=0 of 8: nothing = 0 state=0 why=0 read=0 cache=0 why=0 numbered=0 prefetch=-1 why=7 actlr=0 was=0\n"));
+    m7::prefetchWish=0;d.turnipFar(0x10000);
     assert(!d.touched && !m7::prefetchNow && !m7::cacheNow);
     working=true;
     m7::farLook=1<<8|1;d.turnipFar(0x10000);

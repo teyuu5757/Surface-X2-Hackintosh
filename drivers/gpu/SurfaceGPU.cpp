@@ -134,6 +134,9 @@ bool SurfaceGPU::start(IOService *provider)
     sysctl_register_oid(&sysctl__debug_surface_gpu_cache);
     sysctl_register_oid(&sysctl__debug_surface_gpu_prefetch);
     sysctl_register_oid(&sysctl__debug_surface_gpu_far);
+    // 27.3-1.0.15. Before the worker, which turns the cache on by itself.
+    unsigned share=0;
+    if (PE_parse_boot_argn("surface_gpu_cache",&share,sizeof(share)) && share<=2) __atomic_store_n(&m7::cacheWish,share,__ATOMIC_RELEASE);
     m7::GpuNote::begin();
     // The display's driver finds the same, whichever is first.
     m7::broker().console=m7::consoleFrame();

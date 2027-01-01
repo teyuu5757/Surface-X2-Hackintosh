@@ -664,8 +664,9 @@ struct Device {
     bool next(const char *what,unsigned number) {
         journal.line("M7 far next %s (%x)\n",what,number);
         journal.flush();
-        return journal.hard && !journal.early && journal.kept() && journal.offset<journal.limit && !journal.hardError;
+        return onDisk();
     }
+    bool onDisk() const {return journal.hard && !journal.early && journal.kept() && journal.offset<journal.limit && !journal.hardError;}
     // From the service thread in each of its rounds. BANK: the GPU's context bank in its SMMU.
     void turnipFar(unsigned bank,bool revived=false) {
         if (revived) far_.revived();
@@ -673,6 +674,8 @@ struct Device {
             look=__atomic_load_n(&farLook,__ATOMIC_ACQUIRE);
         if (cache==far_.triedCache && ahead==far_.triedPrefetch && look==far_.lookedFor) return;
         if (turnip::pending()) return;
+        // By itself at the start: not before the journal can say what is done. What root looks at does not wait, and hears why it cannot be.
+        if (!far_.begun && look==far_.lookedFor && !onDisk()) return;
         far_.bank=bank;
         if (!far_.serve(*this,cache,ahead,look)) return;
         __atomic_store_n(&cacheNow,far_.cache(),__ATOMIC_RELEASE);

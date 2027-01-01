@@ -103,6 +103,7 @@ int main() {
     static_assert(Far::prefetchNeeds==1 && Far::cacheNeeds==6);
     for (auto [text,number] : std::initializer_list<std::pair<const char *,unsigned>>{{"1",1},{"13",13},{"99",99},{"0",0},{"",0},{"100",0},{"1x",0},{"-1",0},{" 1",0}})
         assert(m7::farNumber(text)==number);
+    assert(m7::cacheWish==2 && !m7::prefetchWish);          // on by itself, and off
     {   // Nobody asked: nothing is touched.
         Model m;Far f;f.bank=0x10000;
         assert(!ask(m,f,0,0,0) && !m.writes && !m.reads && !m.told);
@@ -127,18 +128,17 @@ int main() {
         assert(ask(m,f,0,0,step(2)) && f.stepWhy==Far::NoWindow && !m.reads && !f.seen);
         assert(ask(m,f,0,0,step(1)) && !f.stepWhy && f.seen==1);
     }
-    {   // The switches refuse until each place on their way was read, and touch nothing until then.
+    {   // The prefetch refuses until its place was read, and touches nothing until then.
         Model m;Far f;f.bank=0x10000;
         assert(ask(m,f,0,1,0) && f.prefetch()==-1 && f.mmuWhy==Far::NotRead && !m.reads && !m.writes);
-        assert(ask(m,f,2,1,0) && f.cache()==-1 && f.why==Far::NotRead && !m.reads && !m.writes);
-        for (unsigned left=2;left<=3;left++) {
-            Model o;Far g;g.bank=0x10000;
-            unsigned look=0;
-            for (unsigned n=1;n<=5;n++) if (n!=left) assert(ask(o,g,0,0,look=step(n)));
-            const unsigned reads=o.reads;
-            assert(ask(o,g,1,0,look) && g.why==Far::NotRead && o.reads==reads && !o.writes);
-            assert(ask(o,g,1,1,look) && g.prefetch()==1);          // which needs the first one only
+        // That for the cache looks by itself, each share once, and says so first.
+        assert(ask(m,f,2,0,0) && f.cache()==2 && !f.why && f.seen==Far::cacheNeeds && f.numbered && m.tables[0x9004]==1 && m.tables[0xb004]==1);
+        for (unsigned lines=0;lines<2;lines++) {                  // the looks need the journal like everything else
+            Model o;o.full=lines;Far g;g.bank=0x10000;
+            assert(ask(o,g,2,0,0) && g.cache()==-1 && g.why==Far::NotSaid && !o.writes && g.seen==(lines ? 2u:0u));
         }
+        Model o;o.there=false;Far g;g.bank=0x10000;
+        assert(ask(o,g,2,0,0) && g.cache()==-1 && g.why==Far::NoWindow && !o.reads && !o.writes && !o.gpu[0x3c01]);
     }
     {   // On, the walker's too, back to the GPU's alone, off. The other shares stay as they are. Nobody reads the GPU's registers.
         Model m;Far f;f.bank=0x10000;
