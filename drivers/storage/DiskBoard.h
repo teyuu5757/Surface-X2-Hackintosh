@@ -40,7 +40,7 @@ struct DiskBoard {
     uint64_t bufferAt = 0, tablesAt = 0;
     unsigned big = 0, small = 0;        // how many lanes of each kind the buffer is for
     bool noted = true;          // each step has a note on the volume before it
-    IOMemoryMap *writable[2]{};
+    surface6::ExactWindow writable[2]{};
     surface6::SmmuTurn *turns = nullptr;
 
     using A = surface6::DiskArea;
@@ -62,14 +62,10 @@ struct DiskBoard {
     // The queue of the SMMU's commands and one word of its directory. Only ordinary memory that the firmware has given up, by the loader's map.
     volatile uint64_t *command(uint64_t at, unsigned n)
     {
-        IOMemoryMap *&map = writable[writable[0] ? 1 : 0];
+        auto &window = writable[writable[0].place ? 1 : 0];
         const M6Access may = M6CheckRam(loader.ram, at, n, loader.kernel, loader.span, 1);
-        if (map || may.reason || may.nc || !M6Private::controlRam(loader.ram, at, n)) return nullptr;
-        auto *d = IOMemoryDescriptor::withPhysicalAddress(at, n, kIODirectionInOut);
-        if (!d) return nullptr;
-        map = d->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapCopybackCache);
-        d->release();
-        return map && map->getLength() >= n ? reinterpret_cast<volatile uint64_t *>(map->getVirtualAddress()) : nullptr;
+        if (window.place || may.reason || may.nc || !M6Private::controlRam(loader.ram, at, n)) return nullptr;
+        return window.open(at, n, true, false);
     }
     bool ours(uint64_t at) const { return at && turns && at == turns->branch[surface6::SmmuTurn::Card]; }
     // The queue of the SMMU to itself. Without the shared word nobody would know of whom to wait for.
@@ -145,7 +141,7 @@ struct DiskBoard {
     void close(bool keep)
     {
         for (auto &a : area) a.close();
-        for (auto &m : writable) OSSafeReleaseNULL(m);
+        for (auto &w : writable) w.close();
         loader.releaseMaps();
         if (keep) return;
         OSSafeReleaseNULL(disk.memory);

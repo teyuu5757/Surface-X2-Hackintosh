@@ -28,7 +28,7 @@ How sure a row is: **followed** = the call was followed to its end and every con
 | `drivers/storage/StorageMapper.inc`, `beside` | asked with such a number whether a page is ours: USB would refuse memory beside the window | followed | done |
 | TurnipMetal `kernel/GpuCache.cpp`, `GpuCacheSetWriteCombined()` | counted page numbers in 4096: would have changed the cache attributes of other pages | followed | done, `patches/0015` of the GPU, host cases with both sizes |
 | TurnipMetal `kernel/GpuMemory.cpp`, the driver's own buffers | as small as 4 KB: a page with somebody else's data in it would have become write-combined, and what was in the cache of it lost | followed | done, `patches/0015`: whole pages |
-| Cacheable windows onto memory, next table | 16 KB are mapped where fewer are checked | read; that reading ahead into a neighbour can stop the machine is inferred | open |
+| Cacheable windows onto memory, next table | 16 KB are mapped where fewer are checked | read; that reading ahead into a neighbour can stop the machine is inferred | done: exact windows, `0040` and `platform/handoff/ExactWindow.h` |
 | `tests/kernel/kc_guest.py` | expects `_page_size` 4096 | read | open, only the small start without a desktop |
 
 ## Cacheable windows onto memory that is not the kernel's
@@ -43,12 +43,31 @@ ordinary memory that nobody protects, the window is refused with a line in the j
 | External display's store (`ScreenHead.h`) | `M7_SCREEN_STORE`, on 16 MB | none | safe, place followed |
 | Video, audio, NPU firmware (`HardBoard.h`, kind `Ram`) | fixed, all on 16 KB | none | safe, followed |
 | Wi-Fi's events (`WifiBoard.h`, `eventsView`) | rounded to 16 KB before the check | checked with it | safe, followed |
-| SMMU tables, directories and queues: `MoreBoard.h` (`view`, `sum`), `DiskBoard.h` (`command`), `DisplayBoard.h`, `WifiBoard.h` (`memory`), `ProbeKernel.h` (`view`) | 8 bytes to 4 KB, anywhere | whatever the firmware put there | open: widen the check, `M6CheckRam()` in `platform/handoff/WifiRam.h` is what all of them ask |
+| SMMU tables, directories and queues: `MoreBoard.h` (`view`), `DiskBoard.h` (`command`), `DisplayBoard.h`, `WifiBoard.h` (`memory`), `ProbeKernel.h` (`view`) | 8 bytes to 64 KB, anywhere | see below | exact window: nothing but the pieces of 4 KB that were asked for |
+| Pages of the firmware's data that are added up: `MoreBoard.h` (`sum`) | whole pages of the kernel, up to 256 KB | all of it is checked to be readable (`plain`) | safe, followed |
 | The picture of the start (`SurfaceDisplay.cpp`) | the panel's, from the firmware | depends on its address | open: look up the address |
 | Firmware files from the loader (`X1EWifi.cpp`, `X1EBluetooth.cpp`, `GpuAddon`) | any size, on 16 KB in the loader's own piece, and what follows begins on 16 KB too (`DarwinBoot.c`, `Layout->Addon`, `Layout->Policy`) | none | safe, followed |
 
 Windows onto registers are mapped as device memory. The processor does not read ahead there, and a larger window only shows more registers. The loader's record for switching
 off (`SurfaceOff.cpp`, one page of 4 KB out of 64 that the loader reserves) is mapped in the same way; its tables have pages of 4 KB of their own (followed).
+
+### Why exact windows and not a wider check
+
+Counted on the Surface (`Surface M64 beside`, 27.3-1.0.10, with pages of 4 KB): what shares a block of 16 KB with the tables and queues.
+
+| Place | Clean | Neighbours that are not |
+|---|---|---|
+| Tables of the apps SMMU (display), directory and device entries of the PCI Express SMMU (disk, Wi-Fi) | 12 of 12, 1 of 1, 1 of 1 | none |
+| Tables of the PCI Express SMMU (`MoreMemory.h`) | 24 of 29 | 7 pages of 4 KB in reserved memory, `(0/8x7)`. For whom, the map does not say |
+| The PCI Express SMMU's queues (disk, Wi-Fi) | 0 of 2 | 2 pages of the firmware's start data that it has closed itself, `(4/10x2)`: no reading allowed, or no translation. Probably guard pages of its allocator (inferred) |
+
+- A wider check would refuse both queues. The internal disk's driver needs the command queue, so macOS would be without its disk.
+- A table that cannot be read means that none of the firmware's data is taken, so these cannot be skipped either.
+- To read the two closed pages once and catch the error would show whose they are, or stop the machine. It would save nothing.
+- None of the neighbours lies in a piece that `glymur.dtsi` gives to another processor. That list begins at 0x81400000 and names neither the hypervisor nor the secure world.
+
+The disk's and Wi-Fi's windows onto the queues stay open as long as their drivers run. The others are for one look, and `windows=0` at the end of the line `Surface M64 memory` says that
+none of the platform driver's was forgotten.
 
 ## Safe as it is
 

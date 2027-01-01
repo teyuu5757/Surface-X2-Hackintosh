@@ -240,7 +240,7 @@ struct SurfaceRadio {
     }
     M6Ram ranges{};
     uint64_t ramBase=0, ramSize=0;
-    IOMemoryMap *persistent[5]{},*views[4]{};
+    surface6::ExactWindow persistent[5]{},views[4]{};
     unsigned privateGate=0, privateAccess=0;
     unsigned mappings=0, handoff=0, turnWait=0;
     unsigned refused=0, requestedWrite=0, requestedRole=0, rootCheck=0, queueCheck=0;
@@ -272,18 +272,13 @@ struct SurfaceRadio {
     }
     bool readable(uint64_t pa,unsigned size) { return access(pa,size,false); }
     bool allowed(uint64_t pa,unsigned size) { return access(pa,size,true); }
-    volatile uint64_t *memory(uint64_t pa,unsigned size,IOMemoryMap *&slot,bool write)
+    volatile uint64_t *memory(uint64_t pa,unsigned size,surface6::ExactWindow &slot,bool write)
     {
         M6Access a{};
         if (!access(pa,size,write,&a)) return nullptr;
-        OSSafeReleaseNULL(slot);
-        auto *d=IOMemoryDescriptor::withPhysicalAddress(pa,size,write?kIODirectionInOut:kIODirectionOut);
-        if (!d) { refused=5; return nullptr; }
-        const IOOptionBits cache=a.nc ? kIOMapWriteCombineCache : kIOMapCopybackCache;
-        slot=d->createMappingInTask(kernel_task,0,kIOMapAnywhere | cache | (write?0:kIOMapReadOnly));
-        d->release();
-        if (!slot || !slot->getVirtualAddress() || slot->getLength()<size) { refused=6; return nullptr; }
-        return reinterpret_cast<volatile uint64_t *>(slot->getVirtualAddress());
+        auto *p=slot.open(pa,size,write,a.nc);
+        if (!p) refused=6;
+        return p;
     }
     volatile uint64_t *map(uint64_t pa,unsigned size,bool write=true)
     {
@@ -408,7 +403,7 @@ struct SurfaceRadio {
             domain.other=turn->branch[surface6::SmmuTurn::Disk];
         }
         bool installed=domain.install(*this,tables,pa,bytes,privateReady() ? &ranges : nullptr);
-        for (auto &v : views) { OSSafeReleaseNULL(v); }
+        for (auto &v : views) v.close();
         if (!installed) stop(8,0x100|domain.step);
         if (turn) turn->give(surface6::SmmuTurn::Card,installed && domain.managed.redirected ? pa+M6Private::copyAt : 0,
                              domain.qmask ? r32(0x98)&domain.qmask : r32(0x98));
@@ -561,7 +556,7 @@ struct SurfaceRadio {
         gate=M6DmaGate(idbits,cr,ack,gbpa);
         // Rewalk the entire selected window, including before bus mastering.
         bool ok=gate==2 && (!domain.step || domain.valid(*this));
-        for (auto &v : views) { OSSafeReleaseNULL(v); }
+        for (auto &v : views) v.close();
         return ok;
     }
     bool dma()
