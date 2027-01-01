@@ -21,6 +21,7 @@
 #include "Evidence.h"
 #include "MoreBoard.h"
 #include "CacheSwitch.h"
+#include "ModeSwitch.h"
 
 class SurfacePlatform : public IOService {
     OSDeclareDefaultStructors(SurfacePlatform)
@@ -76,6 +77,8 @@ bool SurfacePlatform::start(IOService *provider)
     if (!lock || !logLock || !cache.guard) return false;
     surface6::CacheSwitch::board = &cache;
     sysctl_register_oid(&surface6::sysctl__debug_surface_cache);
+    surface6::ModeSwitch::shared = &shared;
+    sysctl_register_oid(&surface6::sysctl__debug_surface_mode);
     log.text = static_cast<char *>(IOMallocData(surface6::LogStore::size));  // without it lines are counted, not kept
     surface6::milestone("SurfaceAtPlatform");
     read();
