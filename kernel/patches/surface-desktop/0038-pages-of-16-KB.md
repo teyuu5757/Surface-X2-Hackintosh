@@ -25,7 +25,8 @@ How sure a row is: **followed** = the call was followed to its end and every con
 | `platform/smp/surface_m4.inc` | took the number of pages for units of 4 KB and called the start incomplete | followed | done, harmless with 4 KB |
 | `platform/MoreMemory.h`, `MoreBoard.h` | handed over numbers of 4 KB pages, which the kernel refuses: 2.2 GB less. Now it gets whole pages of its own, of which every part may be taken | followed | done, `tests/platform/memory.cpp` with both sizes |
 | `drivers/storage/StorageMapper.inc`, `beside` | asked with such a number whether a page is ours: USB would refuse memory beside the window | followed | done |
-| TurnipMetal `kernel/GpuCache.cpp`, `GpuCacheSetWriteCombined()` | counts page numbers in 4096: would change the cache attributes of other pages. **Could damage memory.** Out of reach while `GpuCpuPagesFit()` refuses, so without a GPU | followed | open; the check is opened last |
+| TurnipMetal `kernel/GpuCache.cpp`, `GpuCacheSetWriteCombined()` | counted page numbers in 4096: would have changed the cache attributes of other pages | followed | done, `patches/0015` of the GPU, host cases with both sizes |
+| TurnipMetal `kernel/GpuMemory.cpp`, the driver's own buffers | as small as 4 KB: a page with somebody else's data in it would have become write-combined, and what was in the cache of it lost | followed | done, `patches/0015`: whole pages |
 | Cacheable windows onto memory, next table | 16 KB are mapped where fewer are checked | read; that reading ahead into a neighbour can stop the machine is inferred | open |
 | `tests/kernel/kc_guest.py` | expects `_page_size` 4096 | read | open, only the small start without a desktop |
 
