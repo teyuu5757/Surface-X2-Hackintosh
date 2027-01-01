@@ -285,6 +285,21 @@ class Answers(unittest.TestCase):
         self.assertEqual((service.count("answer_at_once(cb, transHandle, progHandle, ok);"), service.count("answer_later(resp.asyncRefs, transHandle, progHandle);"), service.count("asyncRefs[")), (1, 1, 0))
 
 
+class Weights(unittest.TestCase):
+    def test_the_files_own_pages(self):
+        """27.3-1.1.3: what the service keeps of a network's weights is the saved file, mapped for reading, and both who save one say so."""
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "cdsp-npu"
+            shutil.copytree(ROOT / "third_party/snapdragon-hackintosh/cdsp-npu", folder)
+            for patch in sorted((ROOT / "drivers/npu/user/patches").glob("*.patch")):
+                subprocess.run(["patch", "-s", "-F", "0", "-d", folder, "-p1", "-i", patch], check=True)
+            service = (folder / "ane_system/x1e_aned.mm").read_text()
+            subprocess.run(["xcrun", "clang++", "-arch", "arm64", "-mmacosx-version-min=27.0", "-O1", "-w", "-std=c++17", "-DACCELERATE_NEW_LAPACK", "-fobjc-arc", "-I", folder, ROOT / "tests/npu/weights.mm",
+                            *(x for f in ("Foundation", "IOSurface", "Accelerate", "IOKit", "CoreFoundation") for x in ("-framework", f)), "-o", f"{directory}/weights"], check=True)
+            self.assertIn("PASS", subprocess.run([f"{directory}/weights", directory], check=True, capture_output=True, text=True, timeout=120).stdout)
+        self.assertEqual((service.count("save_plan_cache("), service.count("*ent.npu_tmpl, &ent.npu_tmpl->host_wt_init)")), (2, 2))
+
+
 class Rest(unittest.TestCase):
     def test_the_service_ends(self):
         """27.3-0.9.54: told to end, it does, also while it waits for an NPU that is not there yet, and tells the driver."""
