@@ -1,0 +1,47 @@
+SPDX-License-Identifier: MIT
+
+kernel: one look less for each submission
+
+place() had the rings looked after once more when it was through, although each job's words end with a look (A830Rings, io_.more). With a job placed there is
+nothing new to give or to decide: only what has ended meanwhile is collected, for which no lock of the rings is needed. Whatever ends from then on comes
+with an interrupt, or is found by whoever waits, and both look. When nothing could be placed it is as before.
+
+diff --git a/kernel/GpuScheduler.cpp b/kernel/GpuScheduler.cpp
+index 0039037..7be7fe7 100644
+--- a/kernel/GpuScheduler.cpp
++++ b/kernel/GpuScheduler.cpp
+@@ -113,7 +113,10 @@ IOReturn GpuScheduler::place(bool *placed)
+         if(!next)pending_.last=best;
+         *placed=true;
+     }
+-    complete(GpuPrice::RingsPlaced);                   /* a short one may have passed before it was on the list */
++    /* A short one may have passed before it was on the list. The rings have looked after themselves behind each job's words, and whatever ends
++     * from then on has somebody look again. */
++    if(*placed)collect();
++    else complete(GpuPrice::RingsPlaced);
+     return status==kIOReturnBusy?kIOReturnSuccess:status;   /* a full ring: its next completion places more */
+ }
+ 
+@@ -173,6 +176,10 @@ void GpuScheduler::bound(GpuJob *job)
+ bool GpuScheduler::complete(GpuPrice::Place from)
+ {
+     rings_->lookFrom(from);
++    return collect();
++}
++bool GpuScheduler::collect()
++{
+     bool any=false;
+     {
+         GpuPriced held(completion_,GpuPrice::RunningComplete);
+diff --git a/kernel/GpuScheduler.h b/kernel/GpuScheduler.h
+index 5327a4b..7796d17 100644
+--- a/kernel/GpuScheduler.h
++++ b/kernel/GpuScheduler.h
+@@ -67,6 +67,7 @@ public:
+     void halt(bool halted) {halted_=halted;}
+     /* Any context, the fence interrupt's included: publishes what the rings finished; whether that was anything. */
+     bool complete(GpuPrice::Place from=GpuPrice::RingsElse);
++    bool collect();                                    /* complete() without having the rings looked after */
+     bool running() const
+     {
+         for(const Lane &lane:lanes_)if(lane.depth())return true;
