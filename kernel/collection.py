@@ -125,6 +125,29 @@ def turnip():
     return kernel_objects
 
 
+INCLUDE = re.compile(r'^[ \t]*#[ \t]*(?:include|import)[ \t]+"([^"\n]+)"', re.M)
+
+
+def included(names, root=ROOT, leave=()):
+    """Every file of the repository that the files NAMES include with quotes, and what those include, and so on; without NAMES themselves. Names are paths from ROOT. What is
+    not there (made by the build, or a header of the kernel's) is passed over, and so is what lies below one of the folders LEAVE. Conditions are not looked at: better one file too many."""
+    found, ahead, root = set(), list(names), Path(root).resolve()
+    known = set(ahead)
+    while ahead:
+        path = root / ahead.pop()
+        if path.suffix not in (".c", ".cpp", ".h", ".hpp", ".inc", ".m", ".mm") or not path.is_file():
+            continue
+        for name in INCLUDE.findall(path.read_text(errors="replace")):
+            other = (path.parent / name).resolve()
+            if other.is_file() and other.is_relative_to(root):
+                name = other.relative_to(root).as_posix()
+                if name not in known and not name.startswith(tuple(leave)):
+                    known.add(name)
+                    found.add(name)
+                    ahead.append(name)
+    return sorted(found)
+
+
 def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=False, sam=False):
     if aes_probe and aes_compat:
         raise ValueError("choose one AES profile")
@@ -225,6 +248,10 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
                 for name in listed.split():
                     result[folder + "/" + name] = kc.digest(ROOT / folder / name)
             result["turnip-trees"] = kc.digest(turnip_stamp())
+        # The lists above are written by hand, and a new header was forgotten more than once (twelve were missing in 27.3-1.0.12). What the emulator alone uses does not make the
+        # Surface's collection an old one.
+        for name in included([n for n in result if (ROOT / n).is_file()], leave=("tests/",)):
+            result[name] = kc.digest(ROOT / name)
     if desktop:
         result["desktop-identity"] = kc.digest(DESKTOP / "machine.env")
         result["network-headers"] = NET_PIN
