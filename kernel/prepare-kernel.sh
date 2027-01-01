@@ -131,6 +131,8 @@ if [ "$M5" -eq 1 ]; then
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0031-a-processor-that-works-after-a-pause-says-so.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0032-and-64-KB-of-a-picture.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0033-a-wait-of-a-few-microseconds-is-no-sleep.patch"
+    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0034-parent-and-child-copy-pages-without-sleeping.patch"
+    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0035-the-shared-region-is-attached-table-by-table.patch"
     # Reproduce the upstream platform RTC/power preparation before its X1E patches.
     for patch in ArmDTPlatform-pl030-rtc ArmDTPlatform-power-hierarchy; do
       git -C "$ROOT/refs/Droid-VM_macOS-DroidVM" show "68afa90f8a39b41d1dfbfc30572a0a3b71986007:patches/drivers/$patch.patch" |

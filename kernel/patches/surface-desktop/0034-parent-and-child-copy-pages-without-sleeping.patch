@@ -1,0 +1,67 @@
+SPDX-License-Identifier: APSL-2.0
+
+osfmk/vm: parent and child copy their pages after a fork without sleeping
+
+After a fork both write to the same pages at once, for example to the locks of malloc. Both then want the lock of the same copy object, or the page that the other
+one is copying. The one that came too late slept for 50 us and longer, once for every page, although the other one needs a few microseconds: more than half of
+the 1.9 ms of a fork(). Now it looks again every 2 us, 16 times for the lock and 8 times for the page, before it sleeps as until now. Nobody waits like this
+for a page that is being read from a disk.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -2412,7 +2412,15 @@
+ 			vm_object_unlock(object);
+ 			try_failed_count++;
+ 
+-			mutex_pause(try_failed_count);  /* wait a bit */
++			/*
++			 * After a fork, parent and child write to the same pages at the same time. The one with the lock copies a page, which takes some
++			 * microseconds; a thread that is put to sleep is back after fifty. So look again a few times first.
++			 */
++			if (try_failed_count <= 16) {
++				delay(2);
++			} else {
++				mutex_pause(try_failed_count - 16);  /* wait a bit */
++			}
+ 			vm_object_lock(object);
+ 
+ 			continue;
+@@ -5052,6 +5060,7 @@
+ 
+ 	bool     rtfault = (cthread->sched_mode == TH_MODE_REALTIME);
+ 	bool     page_sleep_needed = false;
++	unsigned int            busy_looks = 0;
+ 	uint64_t fstart = 0;
+ 
+ 	if (rtfault) {
+@@ -5438,6 +5447,14 @@
+ 				vm_fault_unlock_ctx(ctx, vml_ctx_for_vaddr);
+ 				vm_lock_contention_event_with_excl_ctx(vml_ctx_for_vaddr, &vm_fault_excl_busy_count, VMLP_EVENT_LC_VM_FAULT_EXCL_BUSY);
+ 
++				/* As in vm_fault_page(): a page that is being copied is there again in a few microseconds. One that is being read (absent) is not. */
++				if (m->vmp_busy && !m->vmp_absent && busy_looks < 8) {
++					busy_looks++;
++					vm_object_unlock(cur_object);
++					delay(2);
++					goto RetryFault;
++				}
++
+ 				result = vm_page_sleep(cur_object, m, fault_info->interruptible, LCK_SLEEP_UNLOCK);
+ 				if (result == THREAD_AWAKENED || result == THREAD_RESTART) {
+ 					goto RetryFault;
+--- a/osfmk/vm/vm_object.c
++++ b/osfmk/vm/vm_object.c
+@@ -3887,7 +3887,12 @@
+ 			if (collisions++ == 0) {
+ 				copy_delayed_lock_contention++;
+ 			}
+-			mutex_pause(collisions);
++			/* As in vm_fault_page(): the other one is done in a few microseconds. */
++			if (collisions <= 16) {
++				delay(2);
++			} else {
++				mutex_pause(collisions - 16);
++			}
+ 
+ 			/* Heisenberg Rules */
+ 			copy_delayed_lock_collisions++;

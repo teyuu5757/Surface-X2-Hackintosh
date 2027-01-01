@@ -8,6 +8,25 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.29 (2027-01-01)
+
+- **A new process is made almost four times as fast, and shell scripts take a third less time.** After `fork()`, parent and child write to the same pages of memory at once, for example to the locks of malloc. The kernel copies each page first. The one that came too late used to sleep, 50 µs at least for every page, although the other needs a few microseconds for its copy. More than half of the 1.9 ms of a `fork()` went by like this. Now it looks again every 2 µs and sleeps only if it really takes long. Nobody waits like this for a page that is read from a disk. The kernel patch is `0034` (27.3-0.10.28).
+- **A program that starts gets the page tables of the system's libraries sooner.** With our pages of 4 KB these tables have thousands of entries, and every new program gets a copy. Each entry was looked up from the top of the tables, once to check it, once to copy it, and once more when the program ended. Now 512 entries of one table are looked up once. The kernel patch is `0035`.
+
+**Results**
+
+| Test | 27.3-0.10.27 | 27.3-0.10.29 | M4 Pro |
+| --- | ---: | ---: | ---: |
+| `fork()` | 1870 µs | **380 µs** | 430 µs |
+| `fork()` until the child has ended | 2018 µs | **about 530 µs** | 610 µs |
+| Start `/usr/bin/true` until it has ended | 1038 µs | **990 µs** | 644 µs |
+| Shell script, 300 rounds, each runs `sed` and `awk` | 1.47 s | **1.01 s** | 0.69 s |
+
+- [Measured] The checks of memory and page tables, animations, films, sound and NPU work, without a crash.
+- [Measured] On 27.3-0.10.27, ten minutes of everything at once: 231 rounds of encoding and decoding films, Live Text 694 times, 185 times written to the disk and compared, tests of GPU and memory beside them. Not one failed, with the processor at about 56 °C.
+- [Host] 65 groups of tests pass. [Emulator] A whole macOS starts up to the login window.
+- The start of a program is still slower than on a Mac. The time goes evenly into mapping small pages; that is the price of 4 KB, for the processor has no pages of 16 KB.
+
 ## 27.3-0.10.27 (2027-01-01)
 
 - **The system no longer calls the internal disk a disk image.** Disk Utility and `diskutil` now say internal, physical, PCI-Express. It had to be a virtual disk, because at the start APFS asks a real one for a hash that iBoot hands over, and we have none. It asks once, when it opens the system volume. So the disk now gets its real name when the Data volume is there.

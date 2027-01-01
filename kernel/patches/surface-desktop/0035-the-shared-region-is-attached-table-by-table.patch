@@ -1,0 +1,111 @@
+SPDX-License-Identifier: APSL-2.0
+
+osfmk/arm/pmap: the shared region is attached table by table
+
+Every new program gets the page tables of the system's libraries: their entries are copied one by one, 2 MB each with pages of 4 KB, some thousands altogether
+(with pages of 16 KB it is 32 MB each). For every one of them the tables were walked from the top, for both programs, and a third time before that to see that
+all tables are there, and once more when the program ends. Together 8 % of what the start of a small program costs. The entries of one table lie side by side,
+so now the tables are walked once for 512 of them.
+
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -9951,6 +9951,22 @@
+ }
+ 
+ /**
++ * The next twig-level TTE. With pages of 4 KB a shared region has thousands of them, and every new program goes through all of them when it begins and when it
++ * ends. Neighbours lie side by side in one table, so the tables are walked once for a table and not for every entry.
++ *
++ * @param pmap the pmap, locked as for pmap_tte()
++ * @param vaddr twig-aligned virtual address
++ * @param before the entry of the twig before VADDR, got under the same lock; PT_ENTRY_NULL if it is not known
++ */
++static inline tt_entry_t *
++pmap_next_tte(pmap_t pmap, const pt_attr_t *const pt_attr, vm_map_offset_t vaddr, tt_entry_t *before)
++{
++	const vm_map_offset_t table = pt_attr_twig_size(pt_attr) * (pt_attr_page_size(pt_attr) / sizeof(tt_entry_t));
++
++	return (before != PT_ENTRY_NULL && (vaddr & (table - 1)) != 0) ? before + 1 : pmap_tte(pmap, vaddr);
++}
++
++/**
+  * Embeds a range of mappings from one pmap ('subord') into another ('grand')
+  * by inserting the twig-level TTEs from 'subord' directly into 'grand'.
+  * This function operates in 3 main phases:
+@@ -9991,8 +10007,8 @@
+ {
+ 	kern_return_t kr = KERN_FAILURE;
+ 	vm_map_offset_t vaddr;
+-	tt_entry_t     *stte_p;
+-	tt_entry_t     *gtte_p;
++	tt_entry_t     *stte_p = PT_ENTRY_NULL;
++	tt_entry_t     *gtte_p = PT_ENTRY_NULL;
+ 	int             expand_options = 0;
+ 	bool            grand_locked = false;
+ 
+@@ -10091,7 +10107,7 @@
+ 	}
+ 
+ 	while (vaddr < true_end) {
+-		stte_p = pmap_tte(subord, vaddr);
++		stte_p = pmap_next_tte(subord, pt_attr, vaddr, stte_p);
+ 		if (stte_p == PT_ENTRY_NULL || *stte_p == ARM_TTE_EMPTY) {
+ 			pmap_unlock(subord, PMAP_LOCK_EXCLUSIVE);
+ 			kr = pmap_expand(subord, vaddr, expand_options, pt_attr_leaf_level(pt_attr));
+@@ -10101,6 +10117,7 @@
+ 			}
+ 
+ 			pmap_lock(subord, PMAP_LOCK_EXCLUSIVE);
++			stte_p = PT_ENTRY_NULL;
+ 		}
+ 		vaddr += pt_attr_twig_size(pt_attr);
+ 		vrestart = vaddr;
+@@ -10124,13 +10141,14 @@
+ 
+ nest_grand:
+ 	pmap_unlock(subord, PMAP_LOCK_EXCLUSIVE);
++	stte_p = PT_ENTRY_NULL;
+ 
+ 	if (!(grand_locked = pmap_lock_preempt(grand, PMAP_LOCK_EXCLUSIVE))) {
+ 		kr = KERN_ABORTED;
+ 		goto done;
+ 	}
+ 	while (vaddr < true_end) {
+-		gtte_p = pmap_tte(grand, vaddr);
++		gtte_p = pmap_next_tte(grand, pt_attr, vaddr, gtte_p);
+ 		if (gtte_p == PT_ENTRY_NULL) {
+ 			pmap_unlock(grand, PMAP_LOCK_EXCLUSIVE);
+ 			kr = pmap_expand(grand, vaddr, expand_options, pt_attr_twig_level(pt_attr));
+@@ -10164,11 +10182,13 @@
+ 		 */
+ 		if (__probable((vaddr >= grand->nested_region_true_start) &&
+ 		    (vaddr < grand->nested_region_true_end))) {
+-			stte_p = pmap_tte(subord, vaddr);
++			stte_p = pmap_next_tte(subord, pt_attr, vaddr, stte_p);
+ 			if (__improbable(stte_p == PT_ENTRY_NULL)) {
+ 				panic("%s: subord pmap %p not expanded at va 0x%llx", __func__, subord, (unsigned long long)vaddr);
+ 			}
+ 			*gtte_p = *stte_p;
++		} else {
++			stte_p = PT_ENTRY_NULL;
+ 		}
+ 
+ 		vaddr += pt_attr_twig_size(pt_attr);
+@@ -10321,7 +10341,7 @@
+ {
+ 	vm_map_offset_t start;
+ 	vm_map_offset_t addr;
+-	tt_entry_t     *tte_p;
++	tt_entry_t     *tte_p = PT_ENTRY_NULL;
+ 	unsigned int    current_index;
+ 	unsigned int    start_index;
+ 	unsigned int    max_index;
+@@ -10493,7 +10513,7 @@
+ 	start = addr;
+ 
+ 	while (addr < true_end) {
+-		tte_p = pmap_tte(grand, addr);
++		tte_p = pmap_next_tte(grand, pt_attr, addr, tte_p);
+ 		/*
+ 		 * The nested pmap may have been trimmed before pmap_nest() completed for grand,
+ 		 * so it's possible that a region we're trying to unnest may not have been
