@@ -87,6 +87,12 @@ none of the platform driver's was forgotten.
 | `0010`, `0029`, `0030`, signatures | ask for the size at run time and do nothing with 16 KB | followed |
 | Aperture rights, `ml_static_protect`, page tables, small windows | Apple's code for four entries, unchanged | read |
 
+## On the Surface
+
+Only as a version on trial: `SURFACE_PAGES=16` takes `SURFACE_PAGES_TRIAL=1` with it (`installer/desktop.py`), and `installer/start_update.py` refuses these pages for the version
+that stays and for the one before. So the start after it has 4 KB again, however the trial ended. Nothing on the disk is known to depend on the size from one start to the
+next (read); `tests/system/run_internal.py off WORK back` is the test for it, with 16 KB first and then 4 KB on the same disk.
+
 ## Left as Apple has it
 
 - `pmap_page_protect()` writes its note that a page is compressed before it has told the cores. In between another core can enter a new page at the same address, and for that

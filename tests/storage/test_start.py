@@ -47,6 +47,18 @@ class Driver(unittest.TestCase):
             start_update.driver_of(b"\0" + DRIVER.encode() + b"\0SurfaceTurnip_27_3_0_1_7\0")
         self.assertEqual(start_update.driver_of(b"\0" + DRIVER.encode() + b"\0"), DRIVER)
 
+    def test_pages_of_16_KB_only_on_trial(self):
+        """Neither the version that stays nor the one that a trial falls back to may have them."""
+        with tempfile.TemporaryDirectory() as tmp:
+            room = Path(tmp)
+            for name, args in (("small", "cpus=12"), ("large", "cpus=12 surface-pages=16")):
+                (room / name / "EFI/UniXNU").mkdir(parents=True)
+                (room / name / "EFI/UniXNU/unixnu.toml").write_text(f'args = "{args}"\n')
+            start_update.stays(room / "small")
+            for call in (lambda: start_update.stays(room / "large"), lambda: start_update.trial_image(room / "small", room / "large", room / "boot.img")):
+                with self.assertRaisesRegex(ValueError, "only for a version on trial"):
+                    call()
+
     def test_files(self):
         """What was built last is what the number stands for. Another driver needs a new number and new sums."""
         self.assertEqual([line.split("  ")[1] for line in SUMS.read_text().splitlines()],
