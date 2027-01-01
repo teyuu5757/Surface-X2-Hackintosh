@@ -1,11 +1,24 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # 27.3-0.10.30. /usr/local/libexec/surface-quit, started by org.surfacedarwin.quit.plist (installer/internal/devices.sh).
 #
 # When the system goes down: the helpers that looked for FAT and exFAT on the partitions of Windows do not end when they are told to, and launchd waits five
 # seconds for them each time. They have nothing to lose while no such volume is in use. Waits without waking up until launchd ends it.
 # ps and not pkill, which asks a service that is gone by then.
+#
+# 27.3-1.1.4. Three of the system's own services stay as well, one or two of them at many restarts: milod, mlhostd and akd hold a transaction open for as long as they run and wait for
+# an answer of services that have ended before them. launchd ends them by force after five seconds. In the two shutdowns whose log was read they did nothing after the first 0.3 s.
+# Here they are looked at twice, half a second after the signal and one second later. Who has used no processor time in between, and is asleep and not waiting for the disk, is
+# ended then, as launchd would do it later. Who still works keeps his five seconds. Where none of them is left this costs half a second in which others end as well.
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
-end() { mount | grep -qE '\((msdos|exfat),' || kill -9 $(ps -axo pid=,comm= | awk '$2 ~ /\/com\.apple\.fskit\.(msdos|exfat)$/ {print $1}') 2>/dev/null; exit 0; }
+stay() { ps -axo pid=,state=,time=,comm= | awk '$2 ~ /^[SI]/ && $4 ~ /^\/usr\/libexec\/(milod|mlhostd)$|^\/System\/Library\/PrivateFrameworks\/AuthKit\.framework\/.*\/akd$/ {print $1 "," $3}'; }
+late() {
+	sleep 0.5; before=$(stay)
+	[ -n "$before" ] || return
+	sleep 1
+	for one in $(stay); do case " $(echo $before) " in *" $one "*) kill -9 "${one%,*}" 2>/dev/null;; esac; done
+}
+end() { mount | grep -qE '\((msdos|exfat),' || kill -9 $(ps -axo pid=,comm= | awk '$2 ~ /\/com\.apple\.fskit\.(msdos|exfat)$/ {print $1}') 2>/dev/null; late; exit 0; }
 trap end TERM
 while :; do sleep 86400 & wait $!; done
