@@ -42,11 +42,31 @@ static void type(uint8_t *p, const char *text)
     for (int i = 0; i < 8; ++i) p[8 + i] = uint8_t(d[i]);
 }
 
+// The drivers' own lines, which real_lines.py takes out of DiskBoard.h and TunnelBoard.h: whose branch of the stream table is known, and not read.
+struct InsideBoard {
+    const SmmuTurn *turns;
+#include "disk_ours.inc"
+};
+struct VisitorBoard {
+    const SmmuTurn *turns;
+    struct Fence { unsigned who; uint64_t at; bool made; } fence[4];
+    unsigned fences;
+#include "tunnel_ours.inc"
+};
+
 struct Machine {
     static constexpr uint64_t streams = 0x140000000ULL, branch = 0x160000000ULL, refusals = 0x150000000ULL, ring = 0x170000000ULL;
     static constexpr uint64_t pool = 0x98000000ULL;     // of the Wi-Fi card's driver, with its own branch in it
     static constexpr unsigned inside = 0x50100;         // the disk in the machine; WHO is the one in question
     unsigned who = inside, topTag = 0xffde;
+    // Who may look at what: the loader's map, asked by the same M6CheckRam() as on the Surface. In macOS's own memory are our drivers' buffers and tables.
+    static constexpr uint64_t kernel = 0x200000000ULL, span = 0x200000000ULL;
+    std::unique_ptr<M6Ram> ram = std::make_unique<M6Ram>();
+    SmmuTurn shared{};                  // whose branch is where, as the drivers tell each other
+    VisitorBoard visitor{};             // tables of other disks that came by cable
+    std::map<unsigned, uint64_t> others;        // places in the directory that do not name the firmware's branch
+    unsigned looks = 0, refusedLook = 0;        // the kernel has no place for the window: the so many-th look at a table or a queue
+    void branchOf(unsigned index, uint64_t at) { others[index] = level1[index] = at | 9; }
     std::vector<uint8_t> store;         // the buffer, with a guard on both sides
     void *buffer, *tables;
     uint64_t bufferAt = 0x234600000ULL, tablesAt = 0x345678000ULL;
@@ -76,7 +96,7 @@ struct Machine {
     std::minstd_rand dice{7};
     // What goes wrong.
     bool neverReady = false, neverStops = false, fatal = false, vanishes = false, noShutdown = false, blocked = false, foreign = false, noTables = false;
-    bool busy = false, closedQueue = false, raced = false, expect0 = false, card401 = false, closed = false, deaf = false, errs = false, moves = false;
+    bool busy = false, closedQueue = false, raced = false, expect0 = false, closed = false, deaf = false, errs = false, moves = false;
     unsigned refuse = 0, refuseWith = 0x4002, refusals_ = 1, flushes = 0, through = 0, wrongId = 0, failOpen = 99, silentFrom = 0, trailFails = 0;
 
     Machine()
@@ -95,7 +115,17 @@ struct Machine {
                 {0x90, unsigned(ring) | 8}, {0x94, 1}, {0x98, 0xfe}, {0x9c, 0xfe}, {0xa0, unsigned(refusals) | 7}, {0xa4, 1}};
         for (auto &w : level1) w = branch | 0x2000 | 9;     // one branch for all, not aligned to its size, as measured
         for (unsigned i = 0; i < 256; ++i) { level2[8 * i] = 13; level2[8 * i + 1] = 0x201f00000000ULL; level2[8 * i + 2] = 0x064a255800000003ULL; level2[8 * i + 3] = 0x85380000; }
-        level1[0x401] = (pool + 65536) | 9;
+        branchOf(0x401, pool + 65536);
+        shared.branch[SmmuTurn::Card] = pool + 65536;
+        memset(ram.get(), 0, sizeof(M6Ram));
+        ram->magic = M6_RAM_MAGIC;
+        ram->sealed = 1;
+        ram->pool = pool; ram->bytes = 128u << 20;
+        for (const auto &[at, n] : {std::pair<uint64_t, unsigned>{pool, 128u << 20}, {streams, 16384}, {refusals, 4096}, {branch, 16384}, {ring, 4096}}) {
+            ram->finalAttributes[ram->finalCount] = 0xf;
+            ram->finalMap[ram->finalCount++] = {at, n, M6BootData, 0};
+            ram->runs[ram->count++] = {at, n, M6BootData, M6RamRW};
+        }
         for (int i = 0; i < 8; ++i) cached[i] = level2[i];
         layout({{"C12A7328-F81F-11D2-BA4B-00A0C93EC93B", 2048, 534527}, {"E3C9E316-0B5C-4DB8-817D-F92DF00215AE", 534528, 567295},
                 {"EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", 567296, 997000000}, {"DE94BBA4-06D1-4D40-A16A-BFD50179D6AC", 997001216, 1000213503}});
@@ -468,7 +498,7 @@ struct Machine {
     const volatile uint64_t *table(uint64_t at, unsigned size, unsigned slot)
     {
         assert(!(at & 4095) && slot < 3 && (size == 4096 || size == 16384));
-        if (noTables) return nullptr;
+        if (noTables || ++looks == refusedLook || M6CheckRam(ram.get(), at, size, kernel, span, 0).reason) return nullptr;
         if (at - streams < 16384) { assert(size == 4096); return &level1[(at - streams) / 8]; }
         if (at == branch) { assert(size == 16384); return level2.data(); }
         if (at == refusals) return list.data();
@@ -477,13 +507,21 @@ struct Machine {
     }
     volatile uint64_t *command(uint64_t at, unsigned n)
     {
-        if (closed) return nullptr;
+        // DiskBoard.h, command().
+        const M6Access may = M6CheckRam(ram.get(), at, n, kernel, span, 1);
+        if (closed || ++looks == refusedLook || may.reason || may.nc || !M6Private::controlRam(ram.get(), at, n)) return nullptr;
         if (at == ring && n == 4096) return closedQueue ? nullptr : queue.data();
         assert(at == streams + (who >> 8) * 8 && n == 8);
         if (raced) level1[who >> 8] ^= 0x1000;
         return &level1[who >> 8];
     }
-    bool ours(uint64_t at) const { return at == pool + 65536 && !card401; }
+    bool ours(uint64_t at) const
+    {
+        if (who == inside) return InsideBoard{&shared}.ours(at);
+        VisitorBoard b = visitor;
+        b.turns = &shared;
+        return b.ours(at);
+    }
     bool quiet() const { return !(card.at(4) & 4); }
     void clean(volatile void *, unsigned n) { assert(n); }
     // The queue to itself, and the word that it is done with: before the disk may reach the memory.
@@ -507,7 +545,7 @@ struct Machine {
     {
         if (commandWrites) assert(!(card[4] & 4) && (port[4] & 0xffff) == portWas);
         // Everybody else on PCIe has what it had.
-        for (unsigned i = 0; i < 2048; ++i) if (i != who >> 8) assert(level1[i] == (i == 0x401 && !card401 ? (pool + 65536) | 9 : branch | 0x2000 | 9));
+        for (unsigned i = 0; i < 2048; ++i) if (i != who >> 8) assert(level1[i] == (others.count(i) ? others[i] : branch | 0x2000 | 9));
         if (!holds && made[0]) assert((csts & 12) == 8);
         if (!buffer) return;
         const auto *b = static_cast<uint8_t *>(buffer);

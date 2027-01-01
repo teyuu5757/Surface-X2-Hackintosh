@@ -12,8 +12,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 UPSTREAM = ROOT / "third_party/snapdragon-hackintosh/stage1-kc/native-usb4"
-sys.path.insert(0, str(ROOT / "drivers/usb4"))
+sys.path[:0] = [str(ROOT / "drivers/usb4"), str(ROOT / "tests/storage")]
 import firmware  # noqa: E402
+import real_lines  # noqa: E402
 
 
 def code(path):
@@ -131,8 +132,9 @@ class Usb4(unittest.TestCase):
     def test_serve(self):
         """The disk behind a cable as the system has it: several threads, and a cable that goes at any moment. And what is tried again, and when no more."""
         with tempfile.TemporaryDirectory() as work:
+            real_lines.ours(work)
             subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-fsanitize=address,undefined",
-                            "-fno-sanitize-recover=all", str(ROOT / "tests/usb4/serve.cpp"), "-o", f"{work}/serve"], check=True)
+                            "-fno-sanitize-recover=all", "-I", work, str(ROOT / "tests/usb4/serve.cpp"), "-o", f"{work}/serve"], check=True)
             done = subprocess.run([f"{work}/serve"], capture_output=True, text=True, timeout=120)
             self.assertEqual((done.returncode, done.stdout), (0, "usb4 serve: 24 plugs, every request answered once, and what does not work is left alone until it is pulled\n"), done.stderr)
 
