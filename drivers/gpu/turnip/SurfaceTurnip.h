@@ -113,6 +113,12 @@ constexpr uint64_t RestNs=150000000;
 void rest(uint32_t ms);
 bool lifted();
 uint32_t lifts();                   // how often, since the start
+// 27.3-1.0.22, for debug.surface_gpu_desk (GpuScale.h, Desk). ALONE: no program has a job on the rings or has had one for QUIETNS. RUN: for how many
+// microseconds the GPU has been at the desktop's job that it is at. LONGEST: the cycles of the desktop's longest that has ended since the last call with TAKE,
+// in thousandths (microseconds times kHz); for that the core has to be told of every change of the clock. At 0, as at the start, nothing is counted.
+struct Desk {uint64_t longest;uint32_t run;bool alone;};
+Desk desk(uint64_t quietNs,bool take);
+void clocked(uint32_t khz);
 // 27.3-0.8.2. Why round() was false: a register did not take a write of the driver's; a switch of rings has taken five seconds, for a program's work
 // does not make room; the command processor stood still for as long with nothing busy behind it.
 enum Hang : uint32_t {NoHang,RingFailed,Overdue,StoodStill};

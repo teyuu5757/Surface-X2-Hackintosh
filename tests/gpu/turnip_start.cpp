@@ -493,6 +493,34 @@ void interrupts(Model &m,const std::string &which)
     settle();
     CHECK(done(sides[0]) && done(sides[1]) && !heard().calls && heard().heed==HeedNot && !m.listens);
 
+    // 27.3-1.0.22 (0030), for the desktop's own clock: whether it is alone, how long the GPU has been at its job, and the cycles of the longest that is over.
+    {
+        constexpr uint64_t Hour=3600000000000,Ghz=1000000;
+        // By the stand-in's clock, which goes on by a tenth of a millisecond at the most when it is read.
+        const auto pass=[](uint64_t us) {for(const uint64_t from=GpuNow();GpuNow()-from<GpuNsToAbs(us*1000);)usleep(20);};
+        CHECK(!desk(0,false).longest && !desk(0,false).run && desk(0,false).alone && !desk(Hour,false).alone);     // the program had one just now
+        clocked(Ghz);
+        m.paused=true;work(sides[1],GpuSurfaceRead);
+        pass(3000);
+        CHECK(desk(0,false).run>=3000 && desk(0,false).alone && !desk(0,false).longest);
+        m.paused=false;m.run();settle();
+        CHECK(desk(0,false).longest>=3000*Ghz && !desk(0,false).run && desk(0,true).longest && !desk(0,true).longest);
+        // The clock changes in the middle of one: each part counts at its own.
+        const uint64_t from=GpuNow();
+        m.paused=true;work(sides[1],GpuSurfaceRead);
+        pass(3000);clocked(2*Ghz);clocked(2*Ghz);pass(3000);
+        m.paused=false;m.run();settle();
+        const uint64_t all=desk(0,true).longest,us=GpuAbsToNs(GpuNow()-from)/1000;
+        CHECK(all>=9000*Ghz && all<=(us-3000)*2*Ghz+3000*Ghz);
+        m.paused=true;work(sides[0],GpuSurfaceWrite);
+        CHECK(!desk(0,false).alone);
+        m.paused=false;m.run();settle();
+        CHECK(desk(0,false).alone && !desk(Hour,false).alone && !desk(0,false).longest);
+        clocked(0);
+        work(sides[1],GpuSurfaceRead);m.run();settle();
+        CHECK(!desk(0,true).longest);
+    }
+
     // 27.3-0.9.19 (0011): who waits for a job that is not there yet, sleeps without looking, also without the interrupt. The service's look wakes it.
     for(unsigned again=0;again<20;++again) {
         const struct {GpuWait wait;GpuPoint point;} next={{UINT64_MAX,1,0},{sides[1].queue.handle,sides[1].value+1}};

@@ -30,6 +30,11 @@ static bool wish;
 static uint32_t lifted_;
 bool lifted() {const bool was=wish;wish=false;return was;}
 uint32_t lifts() {return lifted_;}
+// The desktop's own work, as the core tells of it, and how often it was asked.
+static Desk own;
+static unsigned asked,toldKhz;
+Desk desk(uint64_t quiet,bool take) {assert(quiet==1500000000);++asked;const Desk now=own;if (take) own.longest=0;return now;}
+void clocked(uint32_t khz) {toldKhz=khz;}
 // The interrupt as the core has it: it tells of every job that ends while it is heeded, or of none (DEAF).
 static Heard line;
 static bool deaf;
@@ -91,7 +96,7 @@ static IOReturn armcpu_spi_attach(uint32_t line,bool edge,void (*handler)(void *
     attached.line=line;++attached.times;attached.handler=handler;*readback=attached.readback;
     return attached.answer;
 }
-static unsigned lineWish=1, mostWish=9;
+static unsigned lineWish=1, mostWish=9, deskWish=0;
 static int lineNow=-1;
 // What everybody may read (GpuNote.h).
 struct GpuNote {
@@ -367,7 +372,62 @@ static void lift() {
     votes=s.votes;turnip::wish=true;s.run(100,0,1);assert(s.votes==votes);
 }
 
+// debug.surface_gpu_desk: the desktop's pictures at the clock that they need.
+static void desktop() {
+    disk[Driver::note]="a+p9t0c9";
+    Boot s;
+    // A picture each 8 ms, of US microseconds at 1350 MHz.
+    const auto draw=[&](unsigned ms,unsigned us) {
+        for (unsigned i=0;i<ms;i++) {
+            Driver::clock+=1000;
+            if (us && i%8==0) {
+                const uint64_t cycles=us*1350000ull, took=cycles/Votes::points[s.level-1].khz;
+                turnip::now.busyUs+=unsigned(took<8000 ? took:8000);
+                if (turnip::own.longest<cycles) turnip::own.longest=cycles;
+            }
+            s.d.turnipTune(s);
+        }
+        return s.level;
+    };
+    const auto rest=[&] {turnip::own={0,0,true};assert(draw(4000,0)==1);};
+    turnip::own={0,0,true};turnip::asked=0;
+    assert(draw(3000,1700)==9 && !turnip::asked && !turnip::toldKhz && !s.d.deskMs);             // off: nobody asks the core for anything
+    turnip::own.longest=1ull<<60;                                                               // from the time before it was asked for
+    deskWish=4000;
+    assert(draw(200,1700)==4);
+    rest();
+    assert(draw(3000,1700)==4 && turnip::toldKhz==760000 && s.d.deskMs>=2900);
+    assert(draw(4000,300)==1);
+    assert(draw(4000,3000)==8);                     // seven of them in a window, as happens with one each 8 ms, are 21 of 50 ms at 1350 MHz: half of it at 1134
+    assert(draw(4000,1700)==4);
+    deskWish=3000;assert(draw(4000,1700)==5);
+    deskWish=4000;assert(draw(4000,1700)==4);
+    // One that is not like those before has the highest row at once, when it has run for as long as would rouse the clock without all this.
+    turnip::own.run=4999;draw(1,0);assert(s.level==4);
+    turnip::own.run=5000;draw(1,0);assert(s.level==9);turnip::own.run=0;
+    assert(draw(4000,1700)==4);
+    // A rest of a second, and the next picture finds the clock as it was; after two it is the lowest, and the first is helped as ever.
+    draw(1000,0);assert(s.level==4);draw(1000,0);assert(s.level==1);
+    // A program: as if it were off. In the performance mode likewise.
+    turnip::own.alone=false;assert(draw(100,1700)==9);
+    for (unsigned i=0;i<3000;i++) assert(draw(1,i%8 ? 0:1700)==9);
+    turnip::own.alone=true;turnip::wish=true;draw(4000,1700);assert(s.level==4);
+    turnip::wish=true;draw(1,0);assert(s.level==9);                                             // a program's job comes: at once
+    draw(4000,1700);assert(s.level==4);
+    static surface6::Shared all{};
+    surface6::shared=&all;all.power(true,80,0,1);surface6::Shared::store(all.wantedMode,2);
+    const unsigned asked=turnip::asked;
+    assert(draw(3000,1700)==9 && turnip::asked==asked);
+    surface6::Shared::store(all.wantedMode,1);assert(draw(3000,3500)==3);                       // the saver's top counts
+    surface6::shared=nullptr;
+    assert(draw(4000,1700)==4);
+    Driver::celsius=955;draw(100,1700);assert(s.level==1);Driver::celsius=450;
+    deskWish=0;assert(draw(3000,1700)==9 && !turnip::toldKhz);
+    turnip::own={};
+}
+
 int main() {
+    desktop();disk.clear();turnip::line={};
     lift();disk.clear();turnip::line={};
     rings();
     line();

@@ -34,6 +34,9 @@ inline int lineNow=-1;
 // debug.surface_gpu_most: the highest row of the clock that may be used, 1 to 9 (310 410 572 760 820 915 1070 1185 1350 MHz). To find out what a row costs and is
 // worth; 9, which is no limit, unless root writes something else. What the temperature and the ladder allow still counts.
 inline unsigned mostWish=9;
+// debug.surface_gpu_desk: how many microseconds the longest job of the desktop's own may take, 1000 to 8000, when no program uses the GPU: the clock is no
+// higher than that needs (GpuScale.h, Desk). 0, as at every start: the rule is the same for everybody's work.
+inline unsigned deskWish=0;
 struct Wired {
     IOBufferMemoryDescriptor *md=nullptr;
     uint8_t *data=nullptr;
@@ -359,9 +362,11 @@ struct Device {
     // The hottest of the GPU's sensors, in tenths of a degree (GpuScale.h).
     int temperature() {return Heat::hottest(heat,heatRom,Heat::first,Heat::last);}
     unsigned tuned=0,tunedBusy=0,tuneFailed=0;
+    unsigned deskMs=0;              // by the rule for the desktop's own work, debug.surface_gpu_desk
+    bool desked=false;              // it was asked for at the last window
     unsigned felt=0;                // the last temperature in tenths of a degree, and one more; 0: not known. For turnipNote(), and the Device begins as zeros
     // A window of WALL us is over, and the GPU has worked BUSY us in all. The row it should be at, or 0 at the first call.
-    unsigned weigh(Broker &b,unsigned busy,unsigned now,unsigned wall,bool rouse=false,bool lift=false) {
+    unsigned weigh(Broker &b,unsigned busy,unsigned now,unsigned wall,bool rouse=false,bool lift=false,const Desk::Seen *seen=nullptr) {
         auto &v=b.trace.data->stats.v;
         if (!tuned) {
             // The address is that of the chip's sibling (GpuScale.h) and has
@@ -392,7 +397,8 @@ struct Device {
             Votes::points[3].khz,Votes::points[4].khz,Votes::points[5].khz,
             Votes::points[6].khz,Votes::points[7].khz,Votes::points[8].khz};
         power.look(__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE));
-        const unsigned want=governor.next(worked,wall,now,t,top(),khz,rouse,lift);
+        const unsigned want=governor.next(worked,wall,now,t,top(),khz,rouse,lift,seen);
+        if (seen && seen->aim) deskMs+=wall/1000;
         tuned=now ? now:1;tunedBusy=busy;
         return want;
     }
@@ -417,7 +423,12 @@ struct Device {
         const unsigned mode=surface6::Shared::mode(__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE));
         governor.set(mode);
         const bool over=!tuned || wall>=Governor::window;
-        const bool rouse=!over && !tuneFailed && governor.roused(int(load.busyUs-tunedBusy)>0 ? load.busyUs-tunedBusy:0,top());
+        // debug.surface_gpu_desk. Not in the performance mode, which wants the desktop at the highest row.
+        const unsigned aim=mode==Governor::Performance ? 0:__atomic_load_n(&deskWish,__ATOMIC_ACQUIRE);
+        const uint64_t quiet=Governor::paces[mode].hold*1000ull;
+        const auto desk=aim ? turnip::desk(quiet,false):turnip::Desk{};
+        const unsigned since=int(load.busyUs-tunedBusy)>0 ? load.busyUs-tunedBusy:0;
+        const bool rouse=!over && !tuneFailed && (desk.alone ? governor.roused(since,desk.run,top()):governor.roused(since,top()));
         const bool lift=turnip::lifted() && tuned && !tuneFailed && governor.lifts(top());
         if (!over && !rouse && !lift) return;
         if (!tuned) {
@@ -433,8 +444,13 @@ struct Device {
         // One that has come back: the mark first, then the row.
         if (guarded && !seated && load.served && ladder.open() && save(ladder,Climbed)) ladder.trying=0;
         seated=load.served;
-        const unsigned want=weigh(*b,load.busyUs,now,wall,rouse,lift);
+        // What had ended before it was asked for is from no window.
+        Desk::Seen seen{desk.alone ? aim:0,aim ? turnip::desk(quiet,true).longest:0};
+        if (!desked) seen.longest=0;
+        desked=aim;
+        const unsigned want=weigh(*b,load.busyUs,now,wall,rouse,lift,aim ? &seen:nullptr);
         if (want && want!=governor.level && !tuneFailed) voted(b->trace.data->stats.v,t.otherVote(want),want);
+        turnip::clocked(aim ? Votes::points[governor.level-1].khz:0);
     }
     // What everybody may read (GpuNote.h), at each round of the service.
     void turnipNote() {
@@ -633,11 +649,11 @@ struct Device {
                     b->p.fallback,S::read(d.unqueued),Broker::read(b->dpu.moves),Broker::read(b->dpu.fail),relit,t.showLost,b->p.error);
                 // 27.3-0.0.22: the clock, with the milliseconds at each row; and frames that took more than 50 ms from the swap to the
                 // end of their copy, with who had the GPU when that was noticed.
-                journal.line("M7 turnip clock level=%u most=%u trying=%u proven=%u heat=%u hottest=%u votes=%u fails=%u busy=%u ms=%u,%u,%u,%u,%u,%u,%u,%u,%u proof=%u full=%u gate=%x lifts=%u mode=%u\n",
+                journal.line("M7 turnip clock level=%u most=%u trying=%u proven=%u heat=%u hottest=%u votes=%u fails=%u busy=%u ms=%u,%u,%u,%u,%u,%u,%u,%u,%u proof=%u full=%u gate=%x lifts=%u mode=%u desk=%u\n",
                     governor.level,top(),ladder.trying,ladder.proven,Broker::read(v[Stats::Heat]),Broker::read(v[Stats::MostHeat]),
                     Broker::read(v[Stats::Votes]),Broker::read(v[Stats::VoteFails]),tunedBusy/1000,
                     v[Stats::LevelMs],v[Stats::LevelMs+1],v[Stats::LevelMs+2],v[Stats::LevelMs+3],v[Stats::LevelMs+4],
-                    v[Stats::LevelMs+5],v[Stats::LevelMs+6],v[Stats::LevelMs+7],v[Stats::LevelMs+8],ladder.busyMs,ladder.fullMs,t.gated,turnip::lifts(),governor.mode);
+                    v[Stats::LevelMs+5],v[Stats::LevelMs+6],v[Stats::LevelMs+7],v[Stats::LevelMs+8],ladder.busyMs,ladder.fullMs,t.gated,turnip::lifts(),governor.mode,deskMs);
                 const unsigned all=__atomic_load_n(&t.longCount,__ATOMIC_ACQUIRE);
                 for (unsigned i=longTold+T::longKept<all ? all-T::longKept:longTold;i!=all;i++) {
                     const auto &l=t.longs[i%T::longKept];
