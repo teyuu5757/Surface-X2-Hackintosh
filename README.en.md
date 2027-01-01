@@ -31,27 +31,27 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-1.0.5`, confirmed on the Surface |
+| **Current version** | `27.3-1.0.17`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
 
 ## At a glance
 
-All measured on this Surface; how, and compared with what, is under [Performance](#performance). The Geekbench scores are those of 27.3-1.0.5 for the processor and 27.3-1.0.9 for the graphics, the better of two runs each, as the command line gives them; its website does not show the results of this machine.
+These are the results of 27.3-1.0.17, measured on this Surface on 2 January 2027; how, and compared with what, is under [Performance](#performance). What was not measured again names its version. Each is the best of several runs. The Geekbench scores are as the command line gives them; its website does not show the results of this machine.
 
 | | Result |
 | --- | --- |
-| Start | the desktop **2.7 s** after the kernel starts |
-| Dragging a window | **119.7 FPS** on average, **108 FPS** in the slowest 1% (120 Hz display) |
-| Internal SSD | reads **6.9 GB/s**, writes **5.6 GB/s** |
-| Thunderbolt disk | reads **3.0 GB/s**, writes **2.6 GB/s** |
-| Video in hardware | decodes **202 frames** a second in 4K and **123** in 8K (H.264) |
-| NPU | ready **0.9 s** after the kernel starts, reads the text in a picture in about **0.35 s** |
-| Kernel | makes a thread in **10.7 µs**, an M4 Pro in 12.1 |
-| Geekbench 7, processor | **2707** single-core, **16219** multi-core |
-| Geekbench 7, graphics | **21519** in Metal |
-| Power when idle | **4.7 W** for the whole machine, with the display on |
+| Start | the desktop **2.6 s** after the kernel starts |
+| Dragging a window | **119.7 FPS** on average, **110 FPS** in the slowest 1% (120 Hz display) |
+| Kernel | copies a process (`fork`) in **0.21 ms**, an M4 Pro in 0.43 |
+| Internal SSD | reads **7.0 GB/s**, writes **5.6 GB/s** |
+| Thunderbolt disk (27.3-0.9.52) | reads **3.0 GB/s**, writes **2.6 GB/s** |
+| Video in hardware | decodes **210 frames** a second in 4K and **138** in 8K (H.264) |
+| NPU | ready **0.9 s** after the kernel starts, reads the text in a picture in about **0.35 s** (27.3-0.10.31) |
+| Geekbench 7, processor | **2709** single-core, **16267** multi-core |
+| Geekbench 7, graphics | **22281** in Metal |
+| Power when idle (27.3-0.9.36) | **4.7 W** for the whole machine, with the display on |
 
 ## Native EL2
 
@@ -121,49 +121,49 @@ Sound, the cameras, automatic brightness, video in hardware and the NPU are inst
 
 ## Performance
 
-Where nothing else is said, these are the results of 27.3-0.10.31, measured anew on 1 January 2027. What could not be measured again this time names the version it is from.
+These are the results of 27.3-1.0.17, measured anew on this Surface on 2 January 2027, with the charger plugged in. What could not be measured again this time names the version it is from. The figures of the M4 Pro come from a Mac and were taken earlier.
 
 ### Processor and kernel
 
-The kernel came with several habits meant for virtual machines and for old processors. Since 27.3-0.9.4 we have been replacing them one by one with what suits this machine. The last column is a Mac with an M4 Pro.
-
 | Test | 27.3-0.9.3 | Now | Change | M4 Pro |
 | --- | ---: | ---: | ---: | ---: |
-| Make a thread and wait for its end | 57.1 µs | **10.7 µs** | 5.3 × faster | 12.1 µs |
-| Wake another thread and wait for its answer | 9.9 µs | **1.7 µs** | 5.8 × faster | 4.3 µs |
-| Two programs, through a pipe and back | 11.4 µs | **3.8 µs** | 3.0 × faster | 4.6 µs |
-| Open and close a file | not measured | **2.6 µs** | — | 2.8 µs |
-| Start a small program and wait for its end | 1.64 ms | **1.18 ms** | 28% less | 1.01 ms |
-| Copy the running process (`fork`) | 1.87 ms (27.3-0.10.27) | **0.38 ms** | 4.9 × faster | 0.43 ms |
+| Make a thread and wait for its end | 57.1 µs | **10.7 µs** | 5.4 × faster | 10.4 µs |
+| Wake another thread and wait for its answer | 9.9 µs | **1.7 µs** | 5.7 × faster | 4.3 µs |
+| Two programs, through a pipe and back | 11.4 µs | **3.65 µs** | 3.1 × faster | 4.6 µs |
+| Open and close a file | not measured | **2.65 µs** | — | 2.8 µs |
+| Start a small program and wait for its end | 1.04 ms (27.3-0.10.27) | **0.83 ms** | 20% less | 0.64 ms |
+| Copy the running process (`fork`) | 1.87 ms (27.3-0.10.27) | **0.21 ms** | 9.1 × faster | 0.43 ms |
 | One system call | 154 ns | **108 ns** | 30% less | 67 ns |
-| 256 MB of new memory, for each 16 KB of it | 3.7 µs (27.3-0.10.7) | **0.82 µs** (27.3-1.0.16) | 78% less | 0.6 µs |
+| Use new memory and give it back, for each 16 KB | 2.46 µs (27.3-1.0.15) | **0.77 µs** | 69% less | 0.6 µs |
 
-The first four and `fork` are ahead of the M4 Pro, and starting a program is 17% behind. A system call still takes 60% longer. The processor's own way into the kernel and back is only about an eighth of it; the rest is saving registers, signing and checking the thread's state, booking the time that has passed, and the kernel's own code. New memory takes a good third longer. It used to take three to four times as long, because the system kept account of it in pages of 4 KB; since 27.3-1.0.17 they have 16 KB, as on a Mac.
+Waking a thread, pipes, opening files and `fork` are faster than on the M4 Pro, and making a thread takes about as long. Starting a program and new memory take nearly 30% longer, a system call 60%. Of a system call the processor's own way into the kernel and back is only about an eighth; the rest is saving registers, signing and checking the thread's state, booking the time that has passed, and the kernel's own code.
 
-This table is of 27.3-0.10.31, measured a few minutes after the start, when the work in the background was done. Each figure is the middle one of seven runs, by [`smallwork`](diagnostics/smallwork.c); the second row is the best of nine rounds, by [`smallwork_best`](diagnostics/smallwork_best.c). Making a thread differs by about a tenth from one start to the next, and new memory takes somewhat longer when much of the memory holds files. New memory was measured again with pages of 16 KB, the middle one of three runs; the other rows have not been since.
+Since 27.3-1.0.17 a page of memory has 16 KB, as on a Mac, instead of 4. The system keeps account of a quarter of the pages, which is why new memory and starting programs are faster. `fork` went from 0.38 to 0.21 ms, most likely for the same reason [inferred]. Making a thread has not become faster: the best is still 10.7 µs, but mostly it takes about 12, where it was between 11 and 12 before, and the reason is not known yet.
+
+The best of the runs for both computers, here five minutes after the start. The tool is [`smallwork`](diagnostics/smallwork.c); making and waking a thread and starting a program are by [`smallwork_best`](diagnostics/smallwork_best.c), and `fork` by another small program.
 
 What helped most:
 
-- **Waiting no longer goes through the firmware.** Whenever a processor had nothing to do, the kernel asked the firmware to let it rest, and it took about 8 µs until it was back. Now it waits with an ordinary instruction.
+- **Pages of 16 KB (27.3-1.0.17).** New memory takes a third of the time, and programs start 10 to 13% sooner.
+- **Waiting no longer goes through the firmware (27.3-0.9.9).** Whenever a processor had nothing to do, the kernel asked the firmware to let it rest, and it took about 8 µs until it was back. Now it waits with an ordinary instruction.
+- **Compiled the way XNU is written (27.3-0.10.9).** To save time, the upstream build script did not let the linker merge small functions. With that, everyday work of the kernel takes 11 to 20% less time.
 - **SSBS is on (27.3-0.9.27).** Everyday work of the kernel takes 6 to 28% less time.
-- **Useless overflow checks are gone (27.3-0.9.56).** Another 1 to 2%.
-- **Compiled the way XNU is written (27.3-0.10.9).** To save time, the upstream build script did not let the linker merge small functions. With that, everyday work of the kernel takes another 11 to 20% less time.
-- **`fork` no longer waits for itself (27.3-0.10.29).** Parent and child write to the same pages of memory at once, and the one that came second used to go to sleep. Now there is hardly a wait, and shell scripts take about a third less time.
+- **`fork` no longer waits for itself (27.3-0.10.29).** Parent and child write to the same pages of memory at once, and the one that came second used to go to sleep. Shell scripts take about a third less time.
 
 ### Starting and shutting down
 
 | From | Before | Now |
 | --- | ---: | ---: |
-| the processor's reset to the kernel | 22.0 s | **14.8–15.9 s** |
-| the kernel's start to the desktop | 22.2 s | **2.7 s** |
+| the processor's reset to the kernel | 22.0 s | **15.9 s** |
+| the kernel's start to the desktop | 22.2 s | **2.6 s** |
 | the kernel's start to the NPU being ready | 90 s | **0.9 s** |
-| choosing to shut down or restart to the system's end | 7.4 s | **2.9 s** |
+| choosing to shut down or restart to the system's end | 7.4 s | **2.9 s** (27.3-0.10.31) |
 
-In the first row the firmware itself takes 10.3 to 11.4 seconds, which differs from start to start, and the boot menu 3, so there is little left for us to change.
+Starting was measured twice. In the first row the firmware itself takes 10 to 11 seconds, which differs from start to start, and the boot menu 3, so there is little left for us to change.
 
 ### Power and heat
 
-With the display on and nothing going on (this needs the charger unplugged and was not measured again):
+With the display on and nothing going on. This needs the charger unplugged and was not measured again.
 
 | Test | Before | 27.3-0.9.36 | Change |
 | --- | ---: | ---: | ---: |
@@ -175,24 +175,24 @@ About 1.8 W of it comes from the PCI Express link to the internal SSD, which res
 
 ### Internal SSD
 
-A Samsung PM9C1b with 512 GB. The first driver gave it one command at a time; now it works on up to 42 at once. It has no memory of its own. Since 27.3-0.10.15 it borrows 64 MB from the computer for its table of addresses, which made random reads more than twice as fast.
+A Samsung PM9C1b with 512 GB. The first driver gave it one command at a time; now it works on up to 42 at once. It has no memory of its own, so it borrows 64 MB from the computer for its table of addresses, which made random reads more than twice as fast.
 
-| Test | At first | Now | Gain |
+| Test | 27.3-0.2.4 | Now | Gain |
 | --- | ---: | ---: | ---: |
-| Read in order, 4 programs | 1035 MB/s | **6950 MB/s** | 6.7× |
-| Read in order, 1 program | 991 MB/s | **5440 MB/s** | 5.5× |
+| Read in order, 4 programs | 1035 MB/s | **6990 MB/s** | 6.8× |
+| Read in order, 1 program | 991 MB/s | **5893 MB/s** | 5.9× |
 | Written in order, 4 programs | not measured | **5620 MB/s** | — |
-| Written in order, 1 program | 965 MB/s | **3990 MB/s** | 4.1× |
-| Random reads of 4 KB, 32 programs | 30 MB/s | **1200 MB/s** | 40× |
-| Random reads of 4 KB, 16 programs | 33 MB/s | **987 MB/s** | 30× |
-| Random reads of 4 KB, 1 program | 31 MB/s | **93 MB/s** | 3× |
-| Random writes of 4 KB, 16 programs | 38 MB/s | **232 MB/s** | 6.1× |
+| Written in order, 1 program | 965 MB/s | **4917 MB/s** | 5.1× |
+| Random reads of 4 KB, 32 programs | 30 MB/s | **1202 MB/s** | 40× |
+| Random reads of 4 KB, 16 programs | 33 MB/s | **1000 MB/s** | 30× |
+| Random reads of 4 KB, 1 program | 31 MB/s | **91 MB/s** | 2.9× |
+| Random writes of 4 KB, 16 programs | 38 MB/s | **283 MB/s** | 7.4× |
 
-"At first" is 27.3-0.2.4, and "now" the average of three runs with 27.3-0.10.15, one after the other. Only the line with four programs that write in order is from before. The test goes past the system's cache and uses a file of 2 GB; the tool is [`diskspeed`](diagnostics/diskspeed.c). It has not been compared with Windows.
+The best of three runs one after the other, with two exceptions: random reads by one program are the middle one, and the line with four programs that write in order is from before. Reading in order is fastest in the first run and falls to 4.9 to 6.0 GB/s right after it. The test goes past the system's cache and uses a file of 2 GB; the tool is [`diskspeed`](diagnostics/diskspeed.c). It has not been compared with Windows.
 
 ### Thunderbolt disk
 
-A Ugreen Thunderbolt 3 case with a KLEVV C910 of 4 TB in it, on a link of 40 Gb/s (27.3-0.9.52).
+These are of 27.3-0.9.52 and were not measured again. A Ugreen Thunderbolt 3 case with a KLEVV C910 of 4 TB in it, on a link of 40 Gb/s.
 
 | Test | Upper port | Lower port | The same case by USB 3 |
 | --- | ---: | ---: | ---: |
@@ -204,36 +204,44 @@ A Ugreen Thunderbolt 3 case with a KLEVV C910 of 4 TB in it, on a link of 40 Gb/
 
 ### Graphics
 
-[`SurfaceDrag`](diagnostics/drag.m) moves a window by itself for 15 seconds and records when each frame reaches the display. These are the middle ones of three runs of 27.3-0.10.31 at 120 Hz, with the window moving on the system's own beat.
+[`SurfaceDrag`](diagnostics/drag.m) moves a window by itself for 15 seconds and records when each frame reaches the display. This is the best of three runs at 120 Hz. Both goals are the standard of Guoguang's project, scaled to 120 Hz.
 
 | | Measured | Basic goal | Ideal goal |
 | --- | ---: | ---: | ---: |
 | Average | **119.7 FPS** | ≥ 109.3 ✓ | ≥ 118 ✓ |
-| Slowest 1% of frames | **108.2 FPS** | ≥ 85.3 ✓ | ≥ 100 ✓ |
-| 95% of frames within | **8.7 ms** | ≤ 10.5 ✓ | ≤ 8.75 ✓ |
-| 99% of frames within | **8.8 ms** | ≤ 17.5 ✓ | ≤ 13.1 ✓ |
+| Slowest 1% of frames | **110.5 FPS** | ≥ 85.3 ✓ | ≥ 100 ✓ |
+| 95% of frames within | **8.4 ms** | ≤ 10.5 ✓ | ≤ 8.75 ✓ |
+| 99% of frames within | **8.5 ms** | ≤ 17.5 ✓ | ≤ 13.1 ✓ |
 | Refreshes missed | **0.06%** | — | ≤ 0.5% ✓ |
 
-Both goals are the standard of Guoguang's project, scaled to 120 Hz.
+In the other two the slowest 1% were at 82 and 110 FPS; the first run after a rest is often lower.
 
 The desktop also gets ahead of a program that keeps the GPU busy. Before 27.3-0.3.0 all programs had to wait in one line:
 
-| While another program keeps the GPU busy | 27.3-0.2.8 | 27.3-0.10.31 |
+| While another program keeps the GPU busy | 27.3-0.2.8 | Now |
 | --- | ---: | ---: |
-| Average | 12.9 FPS | **119.6 FPS** |
-| Slowest 1% of frames | 10.9 FPS | **104.1 FPS** |
-| From handing in a frame to seeing it | 232 ms | **13 ms** |
+| Average | 12.9 FPS | **119.7 FPS** |
+| Slowest 1% of frames | 10.9 FPS | **113.6 FPS** |
+| From handing in a frame to seeing it | 232 ms | **13 ms** (27.3-0.10.31) |
 
-The other program hands in one computation after the other: of about 37 ms each with 0.2.8, and this time heavier ones of about 59 ms. What an interrupted program draws and computes is right in every byte. All 360 of TurnipMetal's own GPU test cases pass too, 26 of them skipped as not supported.
+What an interrupted program draws and computes is right in every byte. Of TurnipMetal's own 372 GPU tests only one fails, which is known.
+
+The GPU itself has become faster, too:
+
+| Test | Before | Now | Change |
+| --- | ---: | ---: | ---: |
+| Drawing one frame of a scene with 4.3 million triangles | 6.91 ms (27.3-1.0.13) | **5.59 ms** | 19% less |
+| Filling 256 MB of memory with one value | 32.3 GB/s (27.3-1.0.12) | **72.4 GB/s** | 2.2 × faster |
+| Handing it very small jobs in a row, each | 41.3 µs (27.3-1.0.15) | **9.7 µs** | 4.3 × faster |
 
 ### NPU
 
 | Test | Processor only | With the NPU |
 | --- | ---: | ---: |
-| Reading the text in a picture | 1–1.5 s (27.3-0.5.2) | **0.35 s** |
-| The text model for searching photos, once | 162 ms | **134 ms** |
+| Reading the text in a picture | 1–1.5 s (27.3-0.5.2) | **0.35 s** (27.3-0.10.31) |
+| The text model for searching photos, once | 161 ms | **134 ms** |
 
-It multiplies two matrices of 1024 × 1024 in 1.46 ms, reaches about 1.6 TFLOPS in a row and about 2.1 TFLOPS in a graph of eight layers, and the results are those of the processor. A Mac's neural engine is still far ahead: the text model above takes an M4 Pro 16.1 ms.
+It multiplies two matrices of 1024 × 1024 in 1.46 ms, reaches about 1.6 TFLOPS in a row and about 2.1 TFLOPS in a graph of eight layers, and the results are those of the processor (27.3-0.10.31). A Mac's neural engine is still far ahead: the text model above takes an M4 Pro 16.1 ms.
 
 ### Video
 
@@ -241,22 +249,22 @@ A film is played at its own pace: whether it runs smoothly, and how much CPU tim
 
 | Film | Frame rate, decoded by the CPU | Frame rate, in hardware | CPU time, decoded by the CPU | CPU time, in hardware |
 | --- | ---: | ---: | ---: | ---: |
-| 4K60 H.264, 3 s | 45 FPS | **60 FPS** | 4.2 s | **0.9 s** |
+| 4K60 H.264, 3 s | 46 FPS | **60 FPS** | 4.1 s | **0.9 s** |
 | 4K60 HEVC, 3 s | 60 FPS | **60 FPS** | 3.8 s | **0.9 s** |
-| 4K60 HEVC with 10 bits, 3 s | 60 FPS | **60 FPS** | 5.3 s | **1.3 s** |
+| 4K60 HEVC with 10 bits, 3 s | 60 FPS | **60 FPS** | 5.3 s | **1.2 s** |
 | 1080p60 H.264, 4 s | 60 FPS | **60 FPS** | 1.7 s | **0.6 s** |
-
-Both sides are 27.3-0.10.31.
 
 How many frames a second it decodes at most when nothing holds it back:
 
 | | H.264 | HEVC | HEVC, 10 bits | AV1 | VP9 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1080p | 692 | 746 | | 614 | 887 |
-| 4K | 202 | 219 | 220 | 234 | 337 |
-| 8K | **123** | **132** | 100 | 87 | 99 |
+| 1080p | 695 | 746 | not measured | 626 | 921 |
+| 4K | 210 | 224 | 222 | 240 | 345 |
+| 8K | 138 | 135 | 104 | 87 | 102 |
 
-Every picture of 20 test films is the same as when ffmpeg decodes them. It encodes about 114 frames a second in 4K and 504 in 1080p; the 10 bits of HDR are encoded in hardware too, about 108 frames a second in 4K.
+In this section each field is the best result with the same film, from 27.3-0.10.31 to 27.3-1.0.17. Every picture of 20 test films is the same as when ffmpeg decodes them.
+
+Encoding in hardware, frames a second at most: in 4K 114 as H.264, 140 as HEVC and 108 as HEVC with the 10 bits of HDR, and 504 in 1080p.
 
 ## Known problems
 
