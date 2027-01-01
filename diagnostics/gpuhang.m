@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.8.2. gpuhang [SECONDS]: gives the GPU a job that never ends, and says what becomes of it, of the program's other queue, and of the jobs
-// behind it. With SECONDS the job is let go after that time, which is no hang where nobody else wants the GPU.
+// behind it. With SECONDS the processor lets the job go after that time. A Mac's GPU sees that (after 0.13 s on an M4 Pro). The Surface's does not
+// (27.3-0.9.1, 0.9.3 and 1.0.10): it seems to read the word from its own cache for as long as the job runs, so there it is a hang as well.
 // On a Mac the system ends such a job, too. While it lasts the desktop may stand still: about five seconds on the Surface.
 // Built with: clang -arch arm64 -fobjc-arc -O2 -framework Foundation -framework Metal diagnostics/gpuhang.m -o gpuhang
 #import <Foundation/Foundation.h>
