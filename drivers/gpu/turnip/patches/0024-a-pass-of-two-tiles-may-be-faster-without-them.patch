@@ -1,0 +1,301 @@
+SPDX-License-Identifier: MIT
+
+a pass of two tiles may be faster without them
+
+The choice between drawing in tiles and straight to memory counts bytes. A pass that just does not fit into the GPU's own memory is cut in two, and
+both halves work on every triangle. mesa/0072 lets the clock decide there. tests/gpu/sysmem_trial.cpp plays it on the host.
+
+Measured on 27.3-1.0.13, this driver beside the one in use: a picture of the test scene 6.91 and 5.77 ms, its shadow map of 12.8 million vertices 2.49 and
+1.33, the sums of the picture the same. Of 135 kinds of passes the worst choices were 8 and are 2, and none took more than 1.2 % longer. At 120 pictures a
+second for 60 s the looks back came after 10, 20 and 40 s and made the longest pictures, 6.93 ms; with another number of triangles every 2 s the longest
+took 7.64 ms, as with the other driver (7.66). The first three pictures of a program are slow with both (11.6, 9.8 and 8.2 ms): that is the buffer of the
+binned passes growing. metal-conformance: 371 passed, and commands.presented-handler-after-the-commit failed, which it does now and then with every driver.
+gpubuffers: 86 right, 0 wrong.
+
+diff --git a/mesa/0072-tu-autotune-Try-SYSMEM-where-two-tiles-double-the-ge.patch b/mesa/0072-tu-autotune-Try-SYSMEM-where-two-tiles-double-the-ge.patch
+new file mode 100644
+index 0000000..6b78650
+--- /dev/null
++++ b/mesa/0072-tu-autotune-Try-SYSMEM-where-two-tiles-double-the-ge.patch
+@@ -0,0 +1,265 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: teyuu5757 <245126855+teyuu5757@users.noreply.github.com>
++Date: Sat, 2 Jan 2027 00:00:00 +1100
++Subject: [PATCH] tu/autotune: Try SYSMEM where two tiles double the geometry
++
++Two tiles are rendered without binning, and each works on all triangles.
++The estimate of bandwidth does not know that: on an Adreno X2-85 a shadow
++map of 2048 x 2048, 16 MiB where 15.75 fit, took up to 1.95 times as long
++in GMEM as in SYSMEM.
++
++To charge the estimate for the vertices was tried and is wrong: small
++triangles that are seen take SYSMEM up to 4.7 times as long as GMEM. So
++such a pass is tried in SYSMEM, one at a time, and stays there only if it
++was faster three times than its neighbours in GMEM.
++
++PROFILED is no way out. It goes by averages that have the first passes in
++them, which are slow while the visibility stream grows, and it goes on
++trying the slower mode.
++
++Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
++---
++ src/freedreno/vulkan/tu_autotune.cc    |  22 +++++-
++ src/freedreno/vulkan/tu_cmd_buffer.cc  |   3 +
++ src/freedreno/vulkan/tu_cmd_buffer.h   |   5 ++
++ src/freedreno/vulkan/tu_sysmem_trial.h | 126 +++++++++++++++++++++++++++++++++
++ 4 files changed, 155 insertions(+), 1 deletion(-)
++
++diff --git a/src/freedreno/vulkan/tu_autotune.cc b/src/freedreno/vulkan/tu_autotune.cc
++index 351259f..02fc012 100644
++--- a/src/freedreno/vulkan/tu_autotune.cc
+++++ b/src/freedreno/vulkan/tu_autotune.cc
++@@ -3,6 +3,7 @@
++  * SPDX-License-Identifier: MIT
++  */
++ 
+++#include "tu_sysmem_trial.h"
++ #include "tu_autotune.h"
++ 
++ #include <algorithm>
++@@ -121,7 +122,7 @@ struct PACKED tu_autotune::config_t {
++    {
++       /* Note: Always keep in sync with rp_history to prevent UB. */
++       if (algo == algorithm::BANDWIDTH) {
++-         metric_flags |= static_cast<uint8_t>(metric_flag::SAMPLES);
+++         metric_flags |= static_cast<uint8_t>(metric_flag::SAMPLES) | static_cast<uint8_t>(metric_flag::TS);
++       } else if (algo == algorithm::PROFILED || algo == algorithm::PROFILED_IMM) {
++          metric_flags |= static_cast<uint8_t>(metric_flag::TS);
++       }
++@@ -1086,6 +1087,8 @@ struct tu_autotune::rp_history {
++    {
++    }
++ 
+++   tu_sysmem_trial sysmem_trial;
+++
++    /** Bandwidth Estimation Algorithm **/
++    struct bandwidth_algo {
++     private:
++@@ -1141,6 +1144,20 @@ struct tu_autotune::rp_history {
++          gmem_bandwidth = (gmem_bandwidth * 11 + total_draw_call_bandwidth) / 10;
++ 
++          bool select_sysmem = sysmem_bandwidth <= gmem_bandwidth;
+++
+++         /* Two tiles are rendered without binning, and each works on all of the geometry, which is in neither estimate.
+++          * An X2-85 took up to 1.95 times as long so as in SYSMEM (depth alone, 2048 x 2048: 16 MiB, where 15.75 fit).
+++          * Where that may be, the clock decides. Less than 65536 vertices take 8 us, and where SYSMEM moves four times
+++          * as much, it never was faster by more than a third and up to 4.7 times as slow: that is not worth a try.
+++          */
+++         if (!select_sysmem) {
+++            const struct tu_vsc_config &vsc = cmd_state->tiling->vsc;
+++            const bool doubled = vsc.tile_count.width * vsc.tile_count.height == 2 &&
+++                                 !(vsc.binning_possible && vsc.binning_useful);
+++            select_sysmem = history.sysmem_trial.use_sysmem(
+++               doubled && rp_state->vertex_count >= 65536 && sysmem_bandwidth < gmem_bandwidth * 4,
+++               rp_state->vertex_count, os_time_get_nano());
+++         }
++          render_mode mode = select_sysmem ? render_mode::SYSMEM : render_mode::GMEM;
++ 
++          UNUSED const VkExtent2D &extent = cmd_state->render_areas[0].extent;
++@@ -1418,6 +1435,9 @@ struct tu_autotune::rp_history {
++       if (entry_config.test(metric_flag::SAMPLES) && at_config.is_enabled(algorithm::BANDWIDTH))
++          bandwidth.update(entry.get_samples_passed());
++       if (entry_config.test(metric_flag::TS)) {
+++         if (at_config.is_enabled(algorithm::BANDWIDTH))
+++            sysmem_trial.took(entry.sysmem, entry.get_rp_duration(), os_time_get_nano());
+++
++          if (entry.sysmem) {
++             uint64_t rp_duration = entry.get_rp_duration();
++ 
++diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
++index 5acc458..2205c75 100644
++--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
++@@ -6683,6 +6683,7 @@ tu_render_pass_state_merge(struct tu_cmd_buffer *cmd, const struct tu_render_pas
++    }
++ 
++    dst->drawcall_count += src->drawcall_count;
+++   dst->vertex_count += src->vertex_count;
++ }
++ 
++ void
++@@ -9812,6 +9813,7 @@ tu_CmdDraw(VkCommandBuffer commandBuffer,
++    tu6_emit_vs_params(cmd, NULL, 0, firstVertex, firstInstance);
++ 
++    tu6_draw_common<CHIP>(cmd, cs, false, vertexCount);
+++   cmd->state.rp.vertex_count += (uint64_t) vertexCount * instanceCount;
++ 
++    tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 3);
++    tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
++@@ -9886,6 +9888,7 @@ tu_CmdDrawIndexed(VkCommandBuffer commandBuffer,
++    tu6_emit_vs_params(cmd, NULL, 0, vertexOffset, firstInstance);
++ 
++    tu6_draw_common<CHIP>(cmd, cs, true, indexCount);
+++   cmd->state.rp.vertex_count += (uint64_t) indexCount * instanceCount;
++ 
++    tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 7);
++    tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_DMA));
++diff --git a/src/freedreno/vulkan/tu_cmd_buffer.h b/src/freedreno/vulkan/tu_cmd_buffer.h
++index 7399438..836e2f6 100644
++--- a/src/freedreno/vulkan/tu_cmd_buffer.h
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
++@@ -390,6 +390,11 @@ struct tu_render_pass_state
++     */
++    uint32_t drawcall_bandwidth_per_sample_sum;
++ 
+++   /* The vertices of all draws and their instances, as far as the CPU knows
+++    * them: those of indirect draws are not in it.
+++    */
+++   uint64_t vertex_count;
+++
++    const char *lrz_disable_reason;
++    uint32_t lrz_disabled_at_draw;
++    const char *lrz_write_disable_reason;
++diff --git a/src/freedreno/vulkan/tu_sysmem_trial.h b/src/freedreno/vulkan/tu_sysmem_trial.h
++new file mode 100644
++index 0000000..4cfd1b1
++--- /dev/null
+++++ b/src/freedreno/vulkan/tu_sysmem_trial.h
++@@ -0,0 +1,126 @@
+++/*
+++ * Copyright © 2027 teyuu5757 and the Surface X2 Hackintosh contributors
+++ * SPDX-License-Identifier: MIT
+++ */
+++
+++#ifndef TU_SYSMEM_TRIAL_H
+++#define TU_SYSMEM_TRIAL_H
+++
+++#include <algorithm>
+++#include <mutex>
+++#include <stdint.h>
+++
+++/* Whether a pass that the estimate of bandwidth sends to GMEM is faster in
+++ * SYSMEM after all. The estimate knows nothing of geometry, and two tiles,
+++ * which are rendered without binning, each work on all of it.
+++ *
+++ * How long SYSMEM takes cannot be told beforehand: small triangles that are
+++ * seen cost it several times what they cost GMEM, those that are turned away
+++ * cost nothing. So it is tried, one pass at a time, as a wrong try may be a
+++ * frame that comes late. SYSMEM is taken once it was faster three times than
+++ * the passes in GMEM before and after it; those are its measure, and no
+++ * average, because the GPU's clock changes.
+++ *
+++ * Passes with binning have slow first ones, until the visibility stream is
+++ * large enough. Those of two tiles have none, and so none is left out.
+++ */
+++class tu_sysmem_trial {
+++   static constexpr uint32_t WINS = 3;
+++   static constexpr uint64_t SECOND = 1000000000ull, FIRST_REST = 10 * SECOND, LONGEST_REST = 320 * SECOND;
+++
+++   std::mutex mutex;
+++   uint64_t gmem = 0;      /* the last pass in GMEM */
+++   uint64_t tried = 0;     /* a try that waits for the pass after it */
+++   uint64_t reference = 0; /* how long SYSMEM took when it was taken */
+++   uint64_t latest = 0;    /* and the last time */
+++   uint64_t next = 0, rest = FIRST_REST, asked_at = 0;
+++   uint64_t geometry = 0;  /* the vertices of the pass that all of this is about */
+++   uint32_t wins = 0;
+++   bool asked = false, taken = false;
+++
+++   void reject(uint64_t now)
+++   {
+++      wins = 0;
+++      tried = 0;
+++      next = now + rest;
+++      rest = std::min(rest * 2, LONGEST_REST);
+++   }
+++
+++ public:
+++   /* As a pass is recorded that would go to GMEM: whether it goes to SYSMEM. */
+++   bool use_sysmem(bool worth_a_try, uint64_t vertices, uint64_t now)
+++   {
+++      std::lock_guard<std::mutex> lock(mutex);
+++      /* The same images with another scene in them: what was found before says
+++       * nothing of it, and it need not wait for its turn.
+++       */
+++      if (vertices * 4 > geometry * 5 || vertices * 5 < geometry * 4) {
+++         geometry = vertices;
+++         asked = taken = false;
+++         wins = 0;
+++         tried = gmem = next = 0;
+++         rest = FIRST_REST;
+++      }
+++      if (!worth_a_try) {
+++         taken = false;
+++         return false;
+++      }
+++      if (taken) {
+++         /* Now and then one goes to GMEM, in case that is faster by now. */
+++         if (now < next)
+++            return true;
+++         next = now + rest;
+++         rest = std::min(rest * 2, LONGEST_REST);
+++         return false;
+++      }
+++      /* One that was recorded and never ran is not waited for. */
+++      if (asked && now - asked_at < SECOND)
+++         return false;
+++      if (!gmem || tried || now < next)
+++         return false;
+++      asked = true;
+++      asked_at = now;
+++      return true;
+++   }
+++
+++   /* How long a pass took, in the order in which they ran. */
+++   void took(bool sysmem, uint64_t duration, uint64_t now)
+++   {
+++      std::lock_guard<std::mutex> lock(mutex);
+++      if (!sysmem) {
+++         gmem = duration;
+++         if (taken && latest && duration * 10 < latest * 9) {
+++            taken = false;
+++            next = now + SECOND;
+++         }
+++         if (!tried)
+++            return;
+++         if (tried * 10 > duration * 9)
+++            return reject(now);
+++         tried = 0;
+++         if (++wins < WINS)
+++            return;
+++         taken = true;
+++         wins = 0;
+++         reference = latest = 0;
+++         rest = FIRST_REST;
+++         next = now + rest;
+++      } else if (taken) {
+++         latest = duration;
+++         /* If it takes much longer than at first, it is another pass by now. */
+++         if (!reference)
+++            reference = duration;
+++         if (duration * 2 > reference * 3) {
+++            taken = false;
+++            next = now + SECOND;
+++         }
+++      } else if (asked) {
+++         asked = false;
+++         if (duration * 10 > gmem * 9)
+++            return reject(now);
+++         tried = duration;
+++      }
+++   }
+++};
+++
+++#endif
++-- 
+diff --git a/mesa/0072-tu-autotune-Try-SYSMEM-where-two-tiles-double-the-ge.patch.license b/mesa/0072-tu-autotune-Try-SYSMEM-where-two-tiles-double-the-ge.patch.license
+new file mode 100644
+index 0000000..59d7f40
+--- /dev/null
++++ b/mesa/0072-tu-autotune-Try-SYSMEM-where-two-tiles-double-the-ge.patch.license
+@@ -0,0 +1 @@
++SPDX-License-Identifier: MIT
+diff --git a/mesa/series b/mesa/series
+index 5399d15..bd6d950 100644
+--- a/mesa/series
++++ b/mesa/series
+@@ -67,3 +67,4 @@
+ 0069-ir3-Batch-independent-texture-fetches-and-guard-if-c.patch
+ 0070-ir3-Load-from-buffers-through-the-texture-unit.patch
+ 0071-tu-Fill-buffers-in-rows.patch
++0072-tu-autotune-Try-SYSMEM-where-two-tiles-double-the-ge.patch

@@ -1,0 +1,87 @@
+SPDX-License-Identifier: MIT
+
+a830rings: a ring gets another program without the lock
+
+enter() writes one number, and waited for whoever had the lock, who is at the GPU's registers. Now it says with one bit that the ring is another's, and
+writes the number; the next look takes the bit. So that it does not write back what it has just read, a look adds to the time of a ring in one step. What a
+look may do wrong is to count the time since the last one for the newcomer, once.
+
+tests/gpu/enter.cpp has a ring change hands while another thread looks; clean under the thread sanitizer.
+
+diff --git a/adreno830/A830Rings.cpp b/adreno830/A830Rings.cpp
+index e1103dd..002531d 100644
+--- a/adreno830/A830Rings.cpp
++++ b/adreno830/A830Rings.cpp
+@@ -105,10 +105,11 @@ void A830Rings::stay()
+ 
+ void A830Rings::enter(unsigned ring,uint64_t used)
+ {
+-    GpuPriced held(lock_,GpuPrice::RingsEnter);
+-    if(ring==current_)working_=false;
+-    const uint64_t start=least_-GpuNsToAbs(AheadNs);
+-    __atomic_store_n(&used_[ring],used>start?used:start,__ATOMIC_RELAXED);
++    /* Without the lock: a submission would wait for whoever has it, and that one is at the GPU's registers. First the word that what ran there so
++     * far was another's, then the time. A look in between may count the time since the last one for the newcomer, once. */
++    __atomic_fetch_or(&fresh_,1u<<ring,__ATOMIC_ACQ_REL);
++    const uint64_t start=__atomic_load_n(&least_,__ATOMIC_RELAXED)-GpuNsToAbs(AheadNs);
++    __atomic_store_n(&used_[ring],used>start?used:start,__ATOMIC_RELEASE);
+ }
+ 
+ void A830Rings::lookFrom(GpuPrice::Place place)
+@@ -142,7 +143,9 @@ void A830Rings::lookFrom(GpuPrice::Place place)
+ 
+ void A830Rings::charge(uint64_t now)
+ {
+-    if(working_)__atomic_store_n(&used_[current_],used_[current_]+(now-charged_),__ATOMIC_RELAXED);
++    const uint32_t fresh=__atomic_exchange_n(&fresh_,0u,__ATOMIC_ACQ_REL);
++    if(fresh>>current_&1)working_=false;
++    if(working_)__atomic_fetch_add(&used_[current_],now-charged_,__ATOMIC_RELAXED);
+     charged_=now;
+ }
+ 
+@@ -154,10 +157,10 @@ unsigned A830Rings::turn(uint64_t *again)
+     const bool desktop=busy(Desktop),here=busy(current_);
+     working_=current_!=Desktop && here;
+     unsigned other=current_;                           /* of the applications' other rings */
+-    for(unsigned r=1;r<Count;++r)if(r!=current_ && busy(r) && (other==current_ || used_[r]<used_[other]))other=r;
++    for(unsigned r=1;r<Count;++r)if(r!=current_ && busy(r) && (other==current_ || used(r)<used(other)))other=r;
+     if(other!=current_ || working_) {
+-        const uint64_t least=working_ && used_[current_]<used_[other]?used_[current_]:used_[other];
+-        if(least>least_)least_=least;
++        const uint64_t least=working_ && used(current_)<used(other)?used(current_):used(other);
++        if(least>least_)__atomic_store_n(&least_,least,__ATOMIC_RELAXED);
+     }
+     if(current_==Desktop) {
+         if(!here || other==current_) {waiting_=0;return other;}
+@@ -171,8 +174,8 @@ unsigned A830Rings::turn(uint64_t *again)
+         return now>=until_?unsigned(Desktop):current_;
+     }
+     if(other==current_)return other;
+-    if(used_[current_]>=used_[other]+ahead)return other;
+-    *again=now+(used_[other]+ahead-used_[current_]);
++    if(used(current_)>=used(other)+ahead)return other;
++    *again=now+(used(other)+ahead-used(current_));
+     return current_;
+ }
+ 
+@@ -181,7 +184,7 @@ IOReturn A830Rings::leave(unsigned to)
+ {
+     NativeAdrenoRing &ring=ring_[current_];
+     next_=to;
+-    if(working_ && to!=Desktop)__atomic_store_n(&used_[to],used_[to]+GpuNsToAbs(InterruptNs),__ATOMIC_RELAXED);
++    if(working_ && to!=Desktop)__atomic_fetch_add(&used_[to],GpuNsToAbs(InterruptNs),__ATOMIC_RELAXED);
+     record_[to]->wptr=ring_[to].give();
+     if(io_.barrier(io_.cookie) || io_.write32(io_.cookie,A8XX_GMUCX_PWR_COL_PREEMPTION_KEEPALIVE,1))return kIOReturnIOError;
+     IOReturn status=ring.writeFenced(A8XX_CP_CONTEXT_SWITCH_SMMU_INFO,smmu_iova_,2,A830_AHB_FENCE_STATUS_WRITEDROPPED1);
+diff --git a/adreno830/A830Rings.h b/adreno830/A830Rings.h
+index 9b49cd6..8a6434a 100644
+--- a/adreno830/A830Rings.h
++++ b/adreno830/A830Rings.h
+@@ -86,6 +86,7 @@ private:
+     uint64_t least_=0;                                 /* the most that the one with the least has had */
+     uint64_t charged_=0;                               /* used_ counts up to then; */
+     bool working_=false;                               /* from then on, too: an application's ring had work at that look */
++    uint32_t fresh_=0;                                 /* not under lock_: the rings that another program has got since the last look */
+     GpuCall *alarm_=nullptr;
+     uint64_t alarm_at_=0;
+     uint64_t worked_=0,worked_from_=0;                 /* worked_from_: the last look, if there was work then; or 0 */

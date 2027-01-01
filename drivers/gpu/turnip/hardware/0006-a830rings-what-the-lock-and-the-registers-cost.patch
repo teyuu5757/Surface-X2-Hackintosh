@@ -1,0 +1,88 @@
+SPDX-License-Identifier: MIT
+
+a830rings: what the lock and the registers cost
+
+The places of ../patches/0025 in the rings: look() by who calls it, enter(), and in writeFenced() the register, the barrier and the GMU's answer, each by
+itself. lookFrom() is look() under another name for those who are counted by themselves.
+
+diff --git a/adreno830/A830Rings.cpp b/adreno830/A830Rings.cpp
+index 4e75625..e1103dd 100644
+--- a/adreno830/A830Rings.cpp
++++ b/adreno830/A830Rings.cpp
+@@ -30,7 +30,7 @@ IOReturn A830Rings::attach(const NativeAdrenoRingIo &io,const NativeAdrenoGpuBuf
+     io_=io;
+     io_.more_cookie=this;
+     io_.more=[](void *self) {
+-        static_cast<A830Rings *>(self)->look();
++        static_cast<A830Rings *>(self)->lookFrom(GpuPrice::RingsGive);
+         return static_cast<A830Rings *>(self)->failed()?kIOReturnTimeout:kIOReturnSuccess;
+     };
+     /* struct a7xx_cp_smmu_info. Every program has the same tables, so a switch writes the address the context bank has already, with
+@@ -105,15 +105,15 @@ void A830Rings::stay()
+ 
+ void A830Rings::enter(unsigned ring,uint64_t used)
+ {
+-    GpuHeld held(lock_);
++    GpuPriced held(lock_,GpuPrice::RingsEnter);
+     if(ring==current_)working_=false;
+     const uint64_t start=least_-GpuNsToAbs(AheadNs);
+     __atomic_store_n(&used_[ring],used>start?used:start,__ATOMIC_RELAXED);
+ }
+ 
+-void A830Rings::look()
++void A830Rings::lookFrom(GpuPrice::Place place)
+ {
+-    GpuHeld held(lock_);
++    GpuPriced held(lock_,place);
+     for(unsigned r=0;r<Count;++r)if(const uint32_t fence=completed(r);fence!=traced_[r]) {
+         RING_TRACE(kErhaiTraceGpuRetire,fence,traced_[r],0);
+         traced_[r]=fence;
+diff --git a/adreno830/A830Rings.h b/adreno830/A830Rings.h
+index d173766..9b49cd6 100644
+--- a/adreno830/A830Rings.h
++++ b/adreno830/A830Rings.h
+@@ -39,7 +39,8 @@ public:
+     bool alone() const {return __atomic_load_n(&alone_,__ATOMIC_ACQUIRE);}
+     /* Any context: ends a switch the CP is done with, gives it what is new in its ring and has it go to another when that one's turn has
+      * come. After every submission and every interrupt, and by whoever waits, should an interrupt get lost. */
+-    void look() override;
++    void look() override {lookFrom(GpuPrice::RingsElse);}
++    void lookFrom(GpuPrice::Place) override;
+ 
+     IOReturn submit(unsigned ring,uint32_t context,const GpuIb *ibs,unsigned count,uint32_t *seq) override;
+     uint32_t completed(unsigned ring) const override {return ring_[placed(ring)].completed();}
+diff --git a/adreno830/NativeAdrenoRing.cpp b/adreno830/NativeAdrenoRing.cpp
+index ff8dbb3..653230d 100644
+--- a/adreno830/NativeAdrenoRing.cpp
++++ b/adreno830/NativeAdrenoRing.cpp
+@@ -2,6 +2,7 @@
+ #include "NativeAdrenoRing.h"
+ #include "A830Regs.h"
+ #include "AdrenoPM4.h"
++#include "GpuPrice.h"
+ #include <IOKit/IOLib.h>
+ 
+ /* Gen8 register numbers are A830Regs.h's (Mesa A8XX names). Packet opcodes and events are adreno_pm4.xml's: CP_EVENT_WRITE7
+@@ -77,10 +78,20 @@ IOReturn NativeAdrenoRing::writeFenced(uint32_t reg,uint64_t value,unsigned word
+ {
+     ++wptr_.writes;
+     for(uint32_t tries=0;;++tries) {
+-        for(unsigned i=0;i<words;++i)if(io_.write32(io_.cookie,reg+i,uint32_t(value>>(32*i))))return poison();
++        {
++            const GpuTimed time(GpuPrice::Pointer);
++            for(unsigned i=0;i<words;++i)if(io_.write32(io_.cookie,reg+i,uint32_t(value>>(32*i))))return poison();
++        }
+         if(!io_.fence_status)return kIOReturnSuccess;
+         uint32_t status=0;
+-        if(io_.barrier(io_.cookie) || io_.fence_status(io_.fence_cookie,0,&status))return poison();
++        {
++            const GpuTimed time(GpuPrice::Barrier);
++            if(io_.barrier(io_.cookie))return poison();
++        }
++        {
++            const GpuTimed time(GpuPrice::Answer);
++            if(io_.fence_status(io_.fence_cookie,0,&status))return poison();
++        }
+         if(!(status&dropped)) {
+             if(tries)++wptr_.dropped;
+             if(tries>NativeAdrenoRingWptrSlowAfter)++wptr_.slow;

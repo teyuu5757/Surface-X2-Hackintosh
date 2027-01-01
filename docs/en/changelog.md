@@ -8,6 +8,118 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.17 (2027-01-02)
+
+**Pages of memory are 16 KB now instead of 4, as on a Mac: programs start 10% to 13% sooner. Small jobs handed to the GPU in a row take 9 µs each instead of 41.**
+
+| [Measured] About 5 minutes after the start, the middle of three | 4 KB (27.3-1.0.15) | 16 KB (27.3-1.0.16) |
+| --- | ---: | ---: |
+| First use of 16 KB of new memory, and giving it back | 2.47 µs | **0.82 µs** |
+| Starting `zsh` | 2.58 ms | **2.25 ms** |
+| Starting `perl` | 8.93 ms | **7.94 ms** |
+| Starting `osascript` | 31.3 ms | **28.2 ms** |
+| From the kernel's start to the first picture | 2.68 and 2.69 s | **2.61 s** |
+| System call, `stat`, pipe | the same | the same |
+| Internal disk, reading / writing | 6.9 / 5.6 GB/s | 7.0 / 5.6 GB/s |
+
+- **Once open, programs run as fast as before.** The processor's own tables still have one entry for each 4 KB; what changed is how much the system prepares and keeps account of at a time.
+- **Memory:** the kernel itself needs about 270 to 300 MB less, for it has a quarter of the pages to keep account of. Each program takes a little more, `osascript` 26.4 MB instead of 20.8. Apple counts in pages how much background programs may hold before they are compressed: 195 MB with 4 KB and 655 MB with 16 KB, as on a Mac.
+- **Not clear yet:** making a thread takes one of two times with either size, about 11 or 12 µs, and the slower one came up more often with 16 KB. There were too few runs to tell it from chance.
+- **The way back to 4 KB** is 27.3-1.0.15. Changing the argument by hand in the start menu does not work, because the boot loader refuses a changed line.
+
+| [Measured] 200 very small GPU jobs in a row | 27.3-1.0.15 | 27.3-1.0.17 |
+| --- | ---: | ---: |
+| Handed in one after another, each | 41.3 µs | **8.5 to 9.2 µs** |
+| Each waited for before the next | 43.1 µs | **35 µs** |
+
+- **Why handing in was slow:** for each job the GPU's rings were looked at 4.3 times on average, each time with a lock held for about 5 µs, of which the hardware took 1.4. Most of the rest was reading how far each ring has come, from a page that the processor cannot cache, twelve times for each look. Empty rings are not read any more, a submission looks once less, and a change of program does not wait for the lock. The pages of 16 KB changed at the same time; which part each has was not measured.
+- **No slow pictures any more when a program has just opened.** Drawing in tiles needs a piece of memory that used to begin small and was doubled again and again while the first pictures waited. Now its size follows from the number of triangles. [Measured] The longest picture in the first half second takes 6.8 ms instead of 11.3, and none is over 8.33 ms where two were.
+- **The GPU's private memory reaches the system cache, too.** [Measured] With 256 bytes in a row per thread, reads go from 51.9 to 67.6 GB/s and writes from 22.0 to 38.8. Of 135 kinds of drawing 37 are 2% to 8% faster, and none is more than 2% slower.
+- At the start the internal disk's driver opens 4 windows onto the firmware's tables instead of 2048.
+- [Measured] Of the 372 tests of upstream's conformance program only the known one failed; 86 groups of random kernels and 3000 comparisons byte by byte are right. A dragged window averages 119.5 and 119.6 frames a second, the slowest 1% are 98 and 106, the first within a minute of the start.
+- [Host] 74 tests pass.
+
+## 27.3-1.0.16 (2027-01-02, only on trial, once)
+
+**The Surface started with memory pages of 16 KB for the first time, and at the first try.** The code is that of 27.3-1.0.15, with the start argument `surface-pages=16` and nothing else. It could only be on trial, and the restart brought 27.3-1.0.15 back by itself.
+
+- [Measured] All 42 kinds of drivers are there, 16.31 GB can be used, and pictures and films are as before. The user looked at the desktop and found it fine by and large.
+- [Measured] Whether memory is right: all 12 cores took, gave back, protected and shared memory at once, more than twenty thousand checks in two rounds, none wrong. 18 GB were written, so that the system compressed and moved 8 to 9 GB to the disk, and all of it came back right. Programs that were changed are still refused.
+- For the speeds see 27.3-1.0.17.
+- [Host] 73 tests pass.
+
+## 27.3-1.0.15 (2027-01-02)
+
+**3D pictures take about 17% less time, the system cache is on from the start, and large pictures come sooner after a rest.** The 465 MB that 27.3-1.0.14 lost are back.
+
+- **The new way to draw 3D** is kept for the first time (how it works: see 27.3-1.0.14). A picture of the test scene takes 5.77 ms instead of 6.91.
+- **The system cache is on by default.** The chip has a cache that everybody shares. Linux gives the GPU 7.5 MB of it at the start, and so do we now. The start argument `surface_gpu_cache=0` or `debug.surface_gpu_cache=0` turns it off. Reading ahead showed no gain and stays off.
+
+| [Measured] In one start, with the cache off and on | Off | On |
+| --- | ---: | ---: |
+| A picture of the 3D test scene | 6.90 ms | **6.73 ms** |
+| Reading 256 MB, 16 bytes per thread | 112.7 GB/s | **120.3 GB/s** |
+| Writing 256 MB, 16 bytes per thread | 71.1 GB/s | **74.3 GB/s** |
+| Reading the same 2 MB again and again | 261 GB/s | **304 GB/s** |
+| Writing the same 2 MB again and again | 51 GB/s | **139 GB/s** |
+
+- **The desktop does not change:** [Measured] with four drags of a window each, in turn, the slowest 1% are between 108 and 114 frames a second both with it off and on. What 27.3-1.0.11 says about it getting worse does not hold.
+- **It is still on after a hang and after sleep:** [Measured] the GPU hung twice and was back in about 0.05 s each time; the machine slept three times and had its network one second after waking. The cache was there each time, and 155 pictures compared afterwards were right.
+- **The lost memory:** the internal disk's driver keeps one of its tables in macOS's own memory. The version before asked for a window of exactly 4 KB there, and the kernel gives none onto its own memory, so that step gave up. Now macOS's own memory is looked at in the ordinary way, and of the firmware's tables still only the part that is asked for. [Measured] 16.31 GB can be used, as on 27.3-1.0.13. The stand-in in the tests used to allow everything; now it refuses as the kernel does.
+- **The system cache is written in one place.** The sound's and the GPU's drivers each did it by themselves, and at the same moment one could have undone the other's. The sound's three values are as before; nothing has been recorded with the microphones on this version yet.
+- [Measured] After 3.2 s of rest, 12 pictures as large as the screen take 4.2 to 5.4 ms; it was 9 to 12 ms on 27.3-1.0.10.
+- [Measured] Geekbench 7's Metal score is 21469 and **21519**, with everything as it starts. The best before, as it started then, was 21186.
+- **All is ready for memory pages of 16 KB,** but this version still uses 4 KB. [Emulator] After a start with 16 KB that wrote files, a start with 4 KB from the same disk found them all right and nothing changed on the other partitions. Such a start can only be a version on trial and not one that stays.
+- The shorter system call is taken out.
+- [Host] 73 tests pass.
+
+## 27.3-1.0.14 (2027-01-02, not kept)
+
+**Back to 27.3-1.0.13 after three minutes: 465 MB less memory could be used.** All else worked, and the 3D part comes with the next version.
+
+- **The lost memory:** this version has a new kernel in which a driver that looks at the firmware's tables is shown exactly the 4 KB that it asks for and nothing beside them. One of the tables did not open in that way, and the step that gets more memory gave up that part, as it should. [Measured] `debug.surface_more_memory` says `why=4 data=0`, and `why=0 data=465` before. The emulator has no such tables, so it could not show this.
+- **The shorter system call gains nothing.** Changing the stack pointer less often on the way into the kernel and out saves 28 cycles in a loop by itself. In real system calls, ten runs each in turn within one start, it is 108-113 against 110-111 ns. The change will be taken out.
+- **The new way to draw 3D works:** when what is drawn at once is just larger than the memory on the chip, it used to be cut in two, and each half went through all the triangles. Now the driver tries a picture without cutting now and then, and changes only after it was faster three times. [Measured] A picture of the test scene takes 5.77 ms instead of 6.91, 16.6% less, and looks the same. Of 135 kinds of drawing 2 are chosen wrongly instead of 8, and none is clearly slower; in 60 s at 120 Hz no picture was late.
+- [Host] 72 tests pass.
+
+## 27.3-1.0.13 (2027-01-02)
+
+**The GPU fills buffers more than twice as fast.** When a program sets a large piece of memory to one value with `fillBuffer`, it got only half the speed before.
+
+| [Measured] Both drivers side by side | 27.3-1.0.12 | 27.3-1.0.13 |
+| --- | ---: | ---: |
+| Filling 256 MB | 32.3 GB/s | **70.0 GB/s** |
+| Filling 1 MB | 31.5 GB/s | **59.5 GB/s** |
+| Filling 64 KB | 23.0 GB/s | **38.0 GB/s** |
+
+- **The cause:** the GPU's 2D unit does the filling. It was given one row of pixels at a time, and most of each part that it works on was empty. Now it gets rectangles of many rows. Copies are as they were.
+- The GPU can write about 71 GB/s to memory, so filling has reached its limit.
+- [Measured] 3000 fills and copies at random places and of random lengths were compared byte by byte, and none was wrong. All 372 tests of upstream's conformance program pass; the known one that passes only sometimes did so this time. 86 groups of random kernels give the same results as before.
+- [Measured] A dragged window averages 119.5 and 119.7 frames a second, the slowest 1% are 92 and 114; the 92 is the first run within a minute of the start, in which one frame took 26 ms.
+- [Host] 69 tests pass.
+
+## 27.3-1.0.12 (2027-01-02)
+
+**The first touch after a rest is quicker.** When a program uses the GPU again after some seconds, the clock goes to the top at once and does not have to work its way up from the lowest step.
+
+| [Measured] Time of a short job, compared with full clock | 27.3-1.0.10 | 27.3-1.0.12 |
+| --- | ---: | ---: |
+| 0.5 ms of work after a rest of 1.7 to 3 s | 5.2-5.3 times | **2.1-2.2 times** |
+| 2 ms of work after a rest of 1.7 to 3 s | 4.5-5.5 times | **1.3 times** |
+| 8 ms of work after a rest of 1.7 to 3 s | 2.0-2.5 times | **1.07 times** |
+| 30 ms of work after a rest of 1.7 to 3 s | 1.3 times | **1.02 times** |
+| 2 ms of work every 300 ms | 1.12 times | 1.27 times |
+
+- Only a job that a program hands in after 150 ms or more without one lifts the clock; 50 ms later the work decides as ever. The desktop's own small pictures do not lift it. The last row is a little slower because such work used to hold the clock at the top for good.
+- [Measured] While the desktop is still, the GPU stays at its lowest step, without one lift in two minutes. On the battery the whole machine went from 13.1 to 6.6 to 5.2 W and was still falling; after a long rest it was 4.7 W before.
+- **A control center can read more:** the clock of both groups of cores, the GPU's clock, load and temperature, the disk's temperature and health, and what the battery holds when full. All of it is for reading only, by any program, without an administrator.
+  - The clocks are those the driver has set. Six cores share one clock, so there is none for a single core.
+  - The disk is asked for its health by one standard command that only reads, when somebody wants to know and the disk has nothing else to do, ten seconds apart at the least. If it refuses once, it is not asked again in that start. There is no serial number. [Measured] A copy of 3 GB takes 1.56 and 1.60 s alone, and 1.62 s with the health read beside it.
+  - No source was found for the power that the GPU takes.
+- **The processors' own share of the system cache is not on.** Linux gives the processors 7.5 MB of it at the start; here the size reads 0. Whether turning it on helps is not known. This version only looks.
+- [Measured] A dragged window averages 119.6 to 119.7 frames a second, the slowest 1% are 102, 103 and 113. The entry before says that the slowest frames get worse with the system cache on; the same figures now came up with it off, so that difference is not established.
+- [Host] 69 tests pass.
+
 ## 27.3-1.0.11 (2027-01-02)
 
 **The system cache is really on for the first time.** That 27.3-1.0.8 to 1.0.10 started again as soon as a switch was touched was a null pointer of ours and had nothing to do with the hardware.

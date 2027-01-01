@@ -195,25 +195,22 @@ class SystemImage(unittest.TestCase):
         # The loader adds what it has found out (boot/patches/surface-sam/0001), and nothing at all where 352 bytes no longer fit.
         self.assertLess(len(boot_args(layout, 3, sam=True)) + 352, 1024)
 
-    def test_pages_of_16_KB_only_by_wish(self):
-        """Nothing is different without the wish, and for the Surface it takes a second word (0038-pages-of-16-KB.md)."""
+    def test_pages_of_16_KB_unless_4_are_asked_for(self):
+        """16 KB is what a start has since 27.3-1.0.17, in the emulator as on the Surface; 4 KB takes a word, and there is no third size."""
         layout = {role: {"partition": str(uuid4())} for role in ("isc", "system")}
         with patch.dict(os.environ):
             os.environ.pop("SURFACE_PAGES", None)
-            os.environ.pop("SURFACE_PAGES_TRIAL", None)
-            plain = boot_args(layout, 2), boot_args(layout, 3, sam=True)
-            self.assertNotIn("surface-pages", " ".join(plain))
+            usual = boot_args(layout, 2), boot_args(layout, 3, sam=True)
+            for line in usual:
+                self.assertEqual(line.split().count("surface-pages=16"), 1)
+            self.assertLess(len(usual[1]) + 352, 1024)
+            for wish in ("", "16"):
+                os.environ["SURFACE_PAGES"] = wish
+                self.assertEqual(usual, (boot_args(layout, 2), boot_args(layout, 3, sam=True)))
             os.environ["SURFACE_PAGES"] = "4"
-            self.assertEqual(plain, (boot_args(layout, 2), boot_args(layout, 3, sam=True)))
-            os.environ["SURFACE_PAGES"] = "16"
-            self.assertEqual(sorted(boot_args(layout, 2).split()), sorted(plain[0].split() + ["surface-pages=16"]))
-            with self.assertRaises(ValueError):
-                boot_args(layout, 3, sam=True)
-            os.environ["SURFACE_PAGES_TRIAL"] = "1"
-            self.assertEqual(sorted(boot_args(layout, 3, sam=True).split()), sorted(plain[1].split() + ["surface-pages=16"]))
-            self.assertLess(len(boot_args(layout, 3, sam=True)) + 352, 1024)
-            os.environ["SURFACE_PAGES"] = ""
-            self.assertEqual(plain[1], boot_args(layout, 3, sam=True))
+            for line, small in zip(usual, (boot_args(layout, 2), boot_args(layout, 3, sam=True))):
+                self.assertNotIn("surface-pages", small)
+                self.assertEqual(sorted(line.split()), sorted(small.split() + ["surface-pages=16"]))
             os.environ["SURFACE_PAGES"] = "64"
             with self.assertRaises(ValueError):
                 boot_args(layout, 2)

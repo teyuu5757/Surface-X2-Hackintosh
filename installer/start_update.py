@@ -34,15 +34,13 @@ def driver_of(kernel):
     return VERSION["TURNIP"]
 
 
-def stays(esp):
-    """Start files that may be the ones of every start from now on. Pages of 16 KB are not ready for that (kernel/patches/surface-desktop/0038-pages-of-16-KB.md)."""
-    if "surface-pages=16" in (esp / "EFI/UniXNU/unixnu.toml").read_text():
-        raise ValueError("pages of 16 KB are only for a version on trial")
+def pages(esp):
+    """How large the pages of memory are that these start files ask for, in KB."""
+    return 16 if "surface-pages=16" in (esp / "EFI/UniXNU/unixnu.toml").read_text() else 4
 
 
 def trial_image(own, before, image):
     """The start partition with two versions. The menu's program is the one that is there already, if it knows trials: it is nowhere on trial itself."""
-    stays(before)
     menu = before / "EFI/BOOT/BOOTAA64.EFI"
     if "SurfaceX2Trial".encode("utf-16-le") not in menu.read_bytes():
         menu = own / "EFI/BOOT/BOOTAA64.EFI"
@@ -84,6 +82,7 @@ if __name__ == "__main__":
         out.mkdir()                     # each trial has a folder of its own, with letters that no other one had
         image = out / "boot.img"
         trial_image(own / "esp", Path(sys.argv[3]) / "own/esp", image)
+        print(f"on trial: pages of {pages(own / 'esp')} KB; the version to fall back to: {pages(Path(sys.argv[3]) / 'own/esp')} KB")
     else:
-        stays(own / "esp")
+        print(f"pages of {pages(own / 'esp')} KB")
     print(prepare(image, own / "esp/EFI/UniXNU/m5.kc", out))

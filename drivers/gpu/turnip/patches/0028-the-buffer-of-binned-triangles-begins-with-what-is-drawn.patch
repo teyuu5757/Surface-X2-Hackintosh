@@ -1,0 +1,75 @@
+SPDX-License-Identifier: MIT
+
+the buffer of binned triangles begins with what is drawn
+
+The first three pictures of a program with many triangles were late, because this buffer begins with 16 KiB for each pipe and is doubled once for a picture.
+mesa/0073 begins with a byte for 40 triangles. Programs that draw less, or without tiles, get no more than before.
+
+Measured on 27.3-1.0.15, beside the driver in use, the test scene of 4.3 million triangles at 120 pictures a second: the longest picture of the first half
+second 11.3 and 6.8 ms, longer than 8.33 ms were 2 and 0.
+
+Installed beside the driver in use on 27.3-1.0.15: metal-conformance 371 passed, and commands.presented-handler-after-the-commit failed, as now and then with
+every driver; gpubuffers 86 right, 0 wrong.
+
+diff --git a/mesa/0073-tu-Begin-with-a-visibility-stream-for-what-is-drawn.patch b/mesa/0073-tu-Begin-with-a-visibility-stream-for-what-is-drawn.patch
+new file mode 100644
+index 0000000..1b9d16a
+--- /dev/null
++++ b/mesa/0073-tu-Begin-with-a-visibility-stream-for-what-is-drawn.patch
+@@ -0,0 +1,40 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: teyuu5757 <245126855+teyuu5757@users.noreply.github.com>
++Date: Sat, 2 Jan 2027 00:00:00 +1100
++Subject: [PATCH] tu: Begin with a visibility stream for what is drawn
++
++The primitive stream begins with 16 KiB for each pipe and is doubled once
++for each frame that overflowed, and such a frame has all geometry in every
++tile. The vertices of a pass are known when it is rendered: take as much as
++they are likely to need at once.
++
++Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
++---
++ src/freedreno/vulkan/tu_cmd_buffer.cc | 13 +++++++++++++
++ 1 file changed, 13 insertions(+)
++
++diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
++index 2205c75..ce0683b 100644
++--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
+++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
++@@ -274,6 +274,19 @@ tu6_lazy_init_vsc(struct tu_cmd_buffer *cmd)
++       perf_debug(cmd->device, "VSC prim stream overflow, increasing pitch to %u", dev->vsc_prim_strm_pitch);
++    }
++ 
+++   /* An overflow makes a frame late, and doubling takes several of them: a
+++    * pass of 4.3 million triangles had its first three frames in 11.3, 9.6
+++    * and 7.9 ms instead of 5.6. So begin with what its triangles are likely to
+++    * need. Objects of 1.1 million triangles had enough with 16 KiB on an
+++    * X2-85, 2.0 million took 64 and 4.3 million 128; of tiny triangles all
+++    * over the picture 8 million took 32. A byte for 40 of them and up to the
+++    * next power of two is enough for all of these. Where they crowd in one
+++    * place it may take four times as much, which still comes by doubling.
+++    */
+++   const uint32_t likely = util_next_power_of_two(
+++      MIN2(cmd->state.rp.vertex_count / (3 * 40), 0x20000));
+++   dev->vsc_prim_strm_pitch = MAX2(dev->vsc_prim_strm_pitch, likely + VSC_PAD);
+++
++    cmd->vsc_prim_strm_pitch = dev->vsc_prim_strm_pitch;
++    cmd->vsc_draw_strm_pitch = dev->vsc_draw_strm_pitch;
++ 
++-- 
+diff --git a/mesa/0073-tu-Begin-with-a-visibility-stream-for-what-is-drawn.patch.license b/mesa/0073-tu-Begin-with-a-visibility-stream-for-what-is-drawn.patch.license
+new file mode 100644
+index 0000000..59d7f40
+--- /dev/null
++++ b/mesa/0073-tu-Begin-with-a-visibility-stream-for-what-is-drawn.patch.license
+@@ -0,0 +1 @@
++SPDX-License-Identifier: MIT
+diff --git a/mesa/series b/mesa/series
+index bd6d950..d580b0a 100644
+--- a/mesa/series
++++ b/mesa/series
+@@ -68,3 +68,4 @@
+ 0070-ir3-Load-from-buffers-through-the-texture-unit.patch
+ 0071-tu-Fill-buffers-in-rows.patch
+ 0072-tu-autotune-Try-SYSMEM-where-two-tiles-double-the-ge.patch
++0073-tu-Begin-with-a-visibility-stream-for-what-is-drawn.patch
