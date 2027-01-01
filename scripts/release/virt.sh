@@ -3,8 +3,8 @@
 # Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # 27.3-0.1.6. The same kernel with the drivers for the emulator, and the start files for its two disks: the external one, and the internal
 # one with the identities in $2 (ids.json of installer/internal_image.py). tests/system/run_internal.py uses them.
-# With "back" as $3 the internal disk's are made twice: esp-own-16 has pages of 16 KB, and esp-own has 4 KB (run_internal.py off WORK back). The
-# whole start line is compiled into the loader, and it starts nothing with another one.
+# With "back" as $3 the internal disk's are made twice: esp-own has pages of 16 KB as always, and esp-own-4 has 4 KB (run_internal.py off WORK back).
+# The whole start line is compiled into the loader, and it starts nothing with another one.
 source scripts/release/env.sh
 IDS=${2:?ids.json of the copy}
 W=build/surface-m5/26C60/virt-apfs
@@ -22,9 +22,9 @@ start_files() {
   virt --stage "$W/esp" --stage-own "$W/esp-own"
 }
 if [[ ${3:-} == back ]]; then
-  SURFACE_PAGES=16 start_files
-  if [[ -d "$W/esp-own-16" ]]; then mv "$W/esp-own-16" "$(mktemp -d "$D/check.XXXXXX")/esp-own-16"; fi
-  mv "$W/esp-own" "$W/esp-own-16"
-  export SURFACE_PAGES=4
+  SURFACE_PAGES=4 start_files
+  if [[ -d "$W/esp-own-4" ]]; then mv "$W/esp-own-4" "$(mktemp -d "$D/check.XXXXXX")/esp-own-4"; fi
+  mv "$W/esp-own" "$W/esp-own-4"
+  export SURFACE_PAGES=16
 fi
 start_files

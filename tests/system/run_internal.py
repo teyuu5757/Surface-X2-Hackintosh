@@ -33,8 +33,8 @@
                                               before, to see it stand still.
                                               compress: the same with 16 GB that compress well, more than there is: the system has
                                               to compress pages and restore them. Little or nothing is swapped.
-                                              pages: for a change of the kernel's pages, diagnostics/pages.sh with its programs. With SURFACE_PAGES=16
-                                              in the environment, here and for scripts/release/virt.sh, pages have 16 KB.
+                                              pages: for a change of the kernel's pages, diagnostics/pages.sh with its programs. With SURFACE_PAGES=4
+                                              in the environment, here and for scripts/release/virt.sh, pages have 4 KB instead of 16.
                                               back: what a version on trial with pages of 16 KB leaves behind. A start with 16 KB writes files, the
                                               next one on the same disk has 4 KB, reads them back and writes more; then the file system is checked.
                                               "virt.sh DIR IDS back" makes the start files of both: the loader has the start line in it, and takes no other.
@@ -929,7 +929,7 @@ sync; /sbin/shutdown -h now"""
 
 
 def back(work):
-    starts = ((16, "esp-own-16", MARK + ".first"), (4, "esp-own", MARK + ".txt"))
+    starts = ((16, "esp-own", MARK + ".first"), (4, "esp-own-4", MARK + ".txt"))
     for kib, files, _ in starts:
         folder = BASE / files / "EFI/UniXNU"
         words = re.findall(r'^args = "(.*)"$', (folder / "unixnu.toml").read_text(), re.M) if folder.exists() else []
