@@ -20,6 +20,7 @@
 #include "handoff/ProbeKernel.h"
 #include "Evidence.h"
 #include "MoreBoard.h"
+#include "CacheSwitch.h"
 
 class SurfacePlatform : public IOService {
     OSDeclareDefaultStructors(SurfacePlatform)
@@ -38,6 +39,7 @@ private:
     IOLock *logLock;
     surface6::LogStore log;
     surface6::Shared shared;            // zero from OSObject's allocation
+    surface6::CacheBoard cache;         // so is this
 };
 OSDefineMetaClassAndStructors(SurfacePlatform, IOService)
 
@@ -70,7 +72,10 @@ bool SurfacePlatform::start(IOService *provider)
         !PE_parse_boot_argn("surface-m5", &mode, sizeof(mode)) || mode != 6) return false;
     lock = IOLockAlloc();
     logLock = IOLockAlloc();
-    if (!lock || !logLock) return false;
+    cache.guard = IOLockAlloc();
+    if (!lock || !logLock || !cache.guard) return false;
+    surface6::CacheSwitch::board = &cache;
+    sysctl_register_oid(&surface6::sysctl__debug_surface_cache);
     log.text = static_cast<char *>(IOMallocData(surface6::LogStore::size));  // without it lines are counted, not kept
     surface6::milestone("SurfaceAtPlatform");
     read();
@@ -119,6 +124,8 @@ void SurfacePlatform::free()
     if (log.text) IOFreeData(log.text, surface6::LogStore::size);
     if (lock) IOLockFree(lock);
     if (logLock) IOLockFree(logLock);
+    // This driver never leaves once it has started; where its start fails nobody knows of the cache yet.
+    if (cache.guard && surface6::CacheSwitch::board != &cache) IOLockFree(cache.guard);
     IOService::free();
 }
 
@@ -163,6 +170,11 @@ IOReturn SurfacePlatform::callPlatformFunction(const OSSymbol *name, bool wait, 
     if (name && name->isEqualTo(surface6::PlatformClient::shareCall)) {
         if (!a || b || c || d) return kIOReturnBadArgument;
         *static_cast<surface6::Shared **>(a) = &shared;
+        return kIOReturnSuccess;
+    }
+    if (name && name->isEqualTo(surface6::PlatformClient::cacheCall)) {
+        if (!a || b || c || d) return kIOReturnBadArgument;
+        cache.ask(*static_cast<surface6::CacheAsk *>(a));
         return kIOReturnSuccess;
     }
     return IOService::callPlatformFunction(name, wait, a, b, c, d);
