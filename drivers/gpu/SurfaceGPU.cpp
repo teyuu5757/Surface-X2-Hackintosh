@@ -134,6 +134,7 @@ bool SurfaceGPU::start(IOService *provider)
     sysctl_register_oid(&sysctl__debug_surface_gpu_cache);
     sysctl_register_oid(&sysctl__debug_surface_gpu_prefetch);
     sysctl_register_oid(&sysctl__debug_surface_gpu_far);
+    m7::GpuNote::begin();
     // The display's driver finds the same, whichever is first.
     m7::broker().console=m7::consoleFrame();
     began=surface6::uptimeMs();

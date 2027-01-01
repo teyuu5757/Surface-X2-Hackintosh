@@ -830,6 +830,7 @@ template<class IO, class Pool> struct Trial {
             }
             turnipShow();
             io.turnipTune(*this);
+            io.turnipNote();
             // What the core says of itself: every ten seconds in the first minute, every minute after.
             const unsigned now=io.ticks();
             if (now-said>=(otherSaid<6 ? 10000000u:60000000u)) {

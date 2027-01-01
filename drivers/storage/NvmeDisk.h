@@ -27,10 +27,13 @@
 // 27.3-0.10.15: LEND. This disk has no memory of its own. What it needs to know of where things are it reads from its flash, unless the machine lends it some
 // memory (Host Memory Buffer); Windows does, and upstream does for disks behind a cable (X1EUsb4NvmeBlock.h, setHmb). It gets what it wishes for, once, and
 // keeps it until the machine restarts.
+// 27.3-1.0.12: ASKHEALTH and HEALTHCAME, for the disk's own account of its state. It is the one command that nobody waits for: it goes only when nothing is under way,
+// requests go on beside it on their own queue, and its answer is looked for whenever the driver's thread comes by.
 // Written from the NVMe Base Specification, UEFI's description of the GPT, Arm IHI 0070 (SMMUv3) and glymur.dtsi.
 #pragma once
 #include <stdint.h>
 #include "../../platform/handoff/WifiRam.h"
+#include "DiskHealth.h"
 #include "DiskRequest.h"
 #include "NvmeArea.h"
 #include "NvmeStream.h"
@@ -72,7 +75,7 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
         Fine, Nothing, Elsewhere, Trail, Mapping, Asleep, Port, Unlinked, Another, Sleeping, Address, Features, Pending, Turn, Table, NoMemory,
         Stuck, Failed, Silent, Mixed, Refused, Sectors, NoTable, BadTable, Reasons
     };
-    enum Command : unsigned { CreateSubmission = 1, CreateCompletion = 5, Identify = 6, SetFeatures = 9 };
+    enum Command : unsigned { CreateSubmission = 1, GetLogPage = 2, CreateCompletion = 5, Identify = 6, SetFeatures = 9 };
     static constexpr unsigned restByItself = 0x0c, lentMemory = 0x0d;       // the two features that are ever set
     enum Data : unsigned { Flush = 0, Write = 1, Read = 2, Free = 9 };
     enum Own : unsigned { Ours, NoneOfOurs, Incomplete, Overlaps, Shape };
@@ -80,7 +83,7 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     static constexpr bool allowed(unsigned queue, unsigned command, bool writes)
     {
         return queue ? command == Read || (writes && (command == Write || command == Flush || command == Free))
-                     : command == CreateSubmission || command == CreateCompletion || command == Identify || command == SetFeatures;
+                     : command == CreateSubmission || command == GetLogPage || command == CreateCompletion || command == Identify || command == SetFeatures;
     }
     static constexpr unsigned page = 4096, entries = 64;        // of each queue: a page of commands, and more than there are lanes
     // Pages 0-3 queues, 4 answers, 5 for each lane the list of its pages but the first, and behind them the lanes, the big ones first.
@@ -93,6 +96,10 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     static_assert(fits(12, 30) && bytes <= 512 * page && lanes < entries, "one table of the last level, and a queue that is never full");
     static constexpr unsigned lentListAt = listAt + page - 64, mostLent = 32768;        // behind the lanes' lists; pages, 128 MiB as with Linux
     static_assert(12 * bigList + 30 * smallList <= page - 64, "room for one more line");
+    // Where the answer to ASKHEALTH goes, and nothing else ever: behind the administrator's 64 answers of 16 bytes, in a part of their page that nobody uses. So one
+    // that comes after everybody has given it up overwrites nothing.
+    static constexpr unsigned healthAt = page + 2048;
+    static_assert(healthAt >= page + entries * 16 && healthAt + DiskHealth::bytes <= 2 * page);
     static constexpr unsigned most = 128, kept = 16;
     // What goes with FREE: up to 256 places, 16 bytes each: attributes (none), how many sectors, the first one.
     static constexpr unsigned ranges = page / 16, deallocate = 4;
@@ -182,7 +189,7 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     unsigned rest(bool on)
     {
         if (!ready()) return failure();
-        if (under || !byItself || !states) return Refused;
+        if (under || looking() || !byItself || !states) return Refused;
         uint8_t *table = at(4 * page);
         for (unsigned i = 0; i < page; ++i) table[i] = 0;
         for (unsigned i = 0; on && i < states; ++i) {
@@ -197,7 +204,7 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     unsigned lend()
     {
         if (!ready()) return failure();
-        if (under || lent || visitor) return Refused;
+        if (under || looking() || lent || visitor) return Refused;
         if (!wishes || least > mostLent) return Nothing;
         constexpr unsigned step = NvmeStream<IO>::block / page;
         unsigned n = wishes < mostLent ? wishes : mostLent;
@@ -216,11 +223,43 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     unsigned borrow(bool on)
     {
         if (!ready()) return failure();
-        if (under || !lent) return Refused;
+        if (under || looking() || !lent) return Refused;
         const unsigned rc = ask(0, SetFeatures, 0, 4 * page, lentMemory, on, on ? lent : 0);
         if (!rc) borrows = on;
         return rc;
     }
+    // The disk's account of its state. True: asked. Only when nothing is under way, and never again once it has said no, or nothing, or nonsense (HEALTHWHY).
+    bool askHealth()
+    {
+        if (!ready() || visitor || under || healthState != Rests) return false;
+        for (unsigned i = 0; i < DiskHealth::bytes; ++i) at(healthAt)[i] = 0;
+        io.sync(healthAt, DiskHealth::bytes);
+        if (const unsigned rc = send(0, GetLogPage, DiskHealth::everywhere, healthAt, DiskHealth::ask, 0, 0, 1, healthNumber)) return unhealthy(rc);
+        healthSince = io.now();
+        healthState = Asked;
+        return true;
+    }
+    // Whether the answer has come, and is in HEALTH now. Does not wait. Whatever becomes of it, the disk goes on as before, and so do its errors.
+    bool healthCame()
+    {
+        if (healthState != Asked || !ready()) return false;
+        const unsigned others = answer;
+        unsigned number = 0;
+        const bool came = answered(0, number);
+        const unsigned said = answer;
+        answer = others;
+        if (!came) return io.now() - healthSince > waits[0] ? unhealthy(Silent) : false;
+        if (number != healthNumber) return unhealthy(Mixed);
+        if (said) return unhealthy(Failed);
+        io.sync(healthAt, DiskHealth::bytes);
+        if (!health.read(at(healthAt))) return unhealthy(BadTable);
+        healthState = Rests;
+        return true;
+    }
+    bool looking() const { return healthState == Asked; }       // the administrator's queue is taken until then
+    bool blind() const { return healthState == Over; }
+    DiskHealth health{};
+    unsigned healthWhy = Fine;
     unsigned under = 0;                         // commands under way
     unsigned laneCount() const { return io.big + io.small; }       // lanes there are
     unsigned dataOf(unsigned i) const { return dataAt + (i < io.big ? i * dataBytes : io.big * dataBytes + (i - io.big) * smallBytes); }
@@ -315,6 +354,10 @@ private:
     struct Queue { unsigned submit, complete, tail = 0, head = 0, phase = 1, open = 0; } queue[2]{{0, page}, {2 * page, 3 * page}};
     // RESTS: the disk has refused it for now, and it is sent again a little later. SINCE: when it was sent, or refused.
     struct Lane { bool busy, rests, through; uint8_t tries; unsigned number, what, sectors; uint64_t lba, since; } lane[lanes]{};
+    enum : unsigned { Rests, Asked, Over } healthState = Rests;
+    unsigned healthNumber = 0;
+    uint64_t healthSince = 0;
+    bool unhealthy(unsigned rc) { healthState = Over; healthWhy = rc; return false; }
     bool begun = false, alive = false;
     bool ready() const { return !why && alive; }
     unsigned failure() const { return why ? why : unsigned(Stuck); }
@@ -534,7 +577,10 @@ private:
     // answer is known.
     unsigned send(unsigned q, unsigned what, unsigned space, unsigned to, unsigned a, unsigned b, unsigned c, unsigned n, unsigned &number)
     {
-        if (!allowed(q, what, own.count && (!visitor || whole)) || to >= extent() || to % page || !n) return Refused;
+        // Of all that Get Log Page can bring, this page alone, and to its own place.
+        const bool looks = !q && what == GetLogPage;
+        if (looks && (space != DiskHealth::everywhere || to != healthAt || a != DiskHealth::ask || b || c || n != 1)) return Refused;
+        if (!allowed(q, what, own.count && (!visitor || whole)) || to >= extent() || (to % page && !looks) || !n) return Refused;
         const bool lends = !q && what == SetFeatures && a == lentMemory && lent;
         if (!q && what == SetFeatures && ((a != restByItself && !lends) || b > 1 || c != (lends && b ? lent : 0) || n != 1)) return Refused;
         // Several pages are one lane, from its first page on, and no more than it has.
@@ -591,6 +637,8 @@ private:
         if (const unsigned rc = send(q, what, space, to, a, b, c, n, number)) return rc;
         for (const uint64_t begin = io.now();;) {
             const bool there = answered(q, came);
+            // The answer to ASKHEALTH, long after it was given up.
+            if (there && !q && healthState == Over && healthWhy == Silent && came == healthNumber && came != number) { healthWhy = Nothing; continue; }
             const uint64_t waited = io.now() - begin;
             if (there) {
                 if (waited > slowest) slowest = unsigned(waited);

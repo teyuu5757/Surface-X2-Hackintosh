@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // drivers/storage/NvmeDisk.h on a model of the port, the SMMU and a disk. The model ends the test at every write that is not on the
-// list below, at every command that is not one of the six, at every sector written outside the partitions that are ours by its own count,
+// list below, at every command that is not one of the seven, at every sector written outside the partitions that are ours by its own count,
 // and at every access of the disk that the SMMU would not let through. The SMMU of
 // the model goes by what it has read before until it is told that it has changed, and its tables are read with drivers/wifi's walker.
 // LAZY: the disk takes its time, and ends the commands that are under way in any order, as real ones do.
@@ -31,16 +31,16 @@ static void run(const char *name, unsigned why, unsigned place, const std::funct
 int main()
 {
     using R = Reader;
-    // The list of what may be asked: of 512 pairs these four, and three more on a disk with partitions of ours.
+    // The list of what may be asked: of 512 pairs these five, and three more on a disk with partitions of ours.
     for (bool ours : {false, true}) {
         unsigned pairs = 0;
         for (unsigned q = 0; q < 2; ++q) for (unsigned op = 0; op < 256; ++op) pairs += R::allowed(q, op, ours);
-        assert(pairs == (ours ? 8 : 5) && R::allowed(0, 9, ours) && R::allowed(0, 1, ours) && R::allowed(0, 5, ours) && R::allowed(0, 6, ours) && R::allowed(1, 2, ours));
+        assert(pairs == (ours ? 9 : 6) && R::allowed(0, 2, ours) && R::allowed(0, 9, ours) && R::allowed(0, 1, ours) && R::allowed(0, 5, ours) && R::allowed(0, 6, ours) && R::allowed(1, 2, ours));
         assert(R::allowed(1, 0, ours) == ours && R::allowed(1, 1, ours) == ours && R::allowed(1, 9, ours) == ours);
-        // Of the data queue: Write Uncorrectable, Write Zeroes. Of the other: firmware, Format, Sanitize, Get Log Page.
-        // Set Features is let through for the disk's own rest alone (below).
+        // Of the data queue: Write Uncorrectable, Write Zeroes. Of the other: firmware, Format, Sanitize.
+        // Set Features is let through for the disk's own rest alone (below), Get Log Page for one page (health.cpp).
         for (unsigned op : {4u, 8u}) assert(!R::allowed(1, op, ours));
-        for (unsigned op : {0u, 2u, 0x10u, 0x11u, 0x80u, 0x84u}) assert(!R::allowed(0, op, ours));
+        for (unsigned op : {0u, 0x10u, 0x11u, 0x80u, 0x84u}) assert(!R::allowed(0, op, ours));
     }
 
     run("as it should be", R::Fine, 11, {}, [](Machine &m, Reader &r) {

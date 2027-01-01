@@ -200,6 +200,11 @@ struct HeatNote {
     static void begin() {}
     static void say(int tenths) { now = tenths; }
 };
+struct ClockNote {
+    static inline unsigned mhz[2], cap[2];
+    static void begin() {}
+    static void say(unsigned n, unsigned now, unsigned most) { mhz[n] = now; cap[n] = most; }
+};
 struct MemoryClock {
     struct { unsigned at[2]{12, 12}, address[2]{}, unit[2]{}, width[2]{}; } vote{};
     unsigned sets = 0, fails = 0;

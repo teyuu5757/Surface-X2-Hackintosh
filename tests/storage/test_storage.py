@@ -27,7 +27,7 @@ def code(text):
 class Storage(unittest.TestCase):
     def test_models(self):
         with tempfile.TemporaryDirectory() as work:
-            for name in ("nvme.cpp", "disk_boot.c"):
+            for name in ("nvme.cpp", "health.cpp", "disk_boot.c"):
                 cc = ["clang++", "-std=c++17"] if name.endswith("cpp") else ["clang", "-std=c11"]
                 subprocess.run([*cc, "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                 str(Path(__file__).with_name(name)), "-o", f"{work}/t"], check=True)
@@ -36,22 +36,25 @@ class Storage(unittest.TestCase):
     def test_writes_only_ours(self):
         """One place rings the disk's bell for a command, behind the list of what may be asked and of where it may be written."""
         text = code(READER)
-        self.assertEqual(re.findall(r"enum Command[^{]*\{([^}]*)\}", text), [" CreateSubmission = 1, CreateCompletion = 5, Identify = 6, SetFeatures = 9 "])
+        self.assertEqual(re.findall(r"enum Command[^{]*\{([^}]*)\}", text), [" CreateSubmission = 1, GetLogPage = 2, CreateCompletion = 5, Identify = 6, SetFeatures = 9 "])
         self.assertEqual(re.findall(r"enum Data[^{]*\{([^}]*)\}", text), [" Flush = 0, Write = 1, Read = 2, Free = 9 "])
         self.assertIn("return queue ? command == Read || (writes && (command == Write || command == Flush || command == Free))\n                     : "
-                      "command == CreateSubmission || command == CreateCompletion || command == Identify || command == SetFeatures;", text)
+                      "command == CreateSubmission || command == GetLogPage || command == CreateCompletion || command == Identify || command == SetFeatures;", text)
         self.assertEqual(len(re.findall(r"io\.set\(A::Registers, 0x1000", text)), 2)        # its bell, and that of the answers
         self.assertEqual(len(re.findall(r"what \| number << 16", text)), 1)
         body = text[text.index("unsigned send("):text.index("bool answered(")]
+        # Of the log pages only the disk's account of its state: 512 bytes, for the whole disk, to a place of its own (health.cpp tries the others).
+        self.assertIn("if (looks && (space != DiskHealth::everywhere || to != healthAt || a != DiskHealth::ask || b || c || n != 1)) return Refused;", body)
+        self.assertNotIn("erial", (ROOT / "drivers/storage/HealthNote.h").read_text().split("#pragma once")[1])
         order = [body.index(w) for w in ("if (!allowed(q, what, own.count && (!visitor || whole))", "if (q && what == Write && !own.holds(uint64_t(b) << 32 | a, (c & 0xffff) + 1)) return Refused;",
                                          "for (unsigned i = 0; i <= a; ++i) if (const uint8_t *r = at(to + 16 * i); word(r) || !own.holds(two(r + 8), word(r + 4))) return Refused;", "io.set(")]
         self.assertEqual(order, sorted(order))
         # The bell for commands is in SEND alone, and SEND is called in two places: for the start, and for a lane (once for the list of free places).
         self.assertEqual(body.count("io.set("), 1)
-        self.assertEqual(re.findall(r"return send\(|= send\(", text), ["return send(", "return send(", "= send("])
+        self.assertEqual(re.findall(r"return send\(|= send\(", text), ["= send(", "return send(", "return send(", "= send("])
         # And once more for the kernel's last words, which knows only Write.
         self.assertEqual(re.findall(r"if \((send\(1, \w+),", text), ["send(1, Write"])
-        self.assertEqual(len(re.findall(r"\bsend\(", text)), 5)
+        self.assertEqual(len(re.findall(r"\bsend\(", text)), 6)
         # OWN is filled in one place, from the disk's table after both its sums were right, and emptied unless everything about it was.
         # And in THEIRS, for a disk behind a cable, of which all may be written or nothing, as its caller says.
         self.assertEqual(len(re.findall(r"own\.part\[", text)), 2)

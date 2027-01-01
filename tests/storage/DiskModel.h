@@ -334,6 +334,7 @@ struct Machine {
         if (++tail[q] == 64) { tail[q] = 0; phase[q] ^= 1; }
         assert(++awaited[q] < 64);
     }
+    bool told = false;                  // with LAZY: a command ends only when the test says so
     unsigned faults = 0;                // one in so many commands fails for now
     bool knowsFree = true, linkStuck = false;
     unsigned mdts = 0;                  // the most at once: 4 KiB << MDTS
@@ -392,6 +393,11 @@ struct Machine {
             for (unsigned i = 0; i < 32; ++i) restTable[i] = take(t + 8 * i, 8);
             restOn = b;
             ++restSets;
+        } else if (op == 2) {
+            // Get Log Page: only the account of its state, 512 bytes, to the one place that is for it.
+            assert(space == 0xffffffff && a == (127u << 16 | 2) && !b && !c && !more && to == bufferAt + 4096 + 2048);
+            ++healths;
+            memcpy(memory(to, 512), healthPage, 512);
         } else if (op == 6) {
             uint8_t *p = memory(to, 4096);
             memset(p, 0, 4096);
@@ -428,6 +434,17 @@ struct Machine {
         } else {
             assert(!"a command nobody may give");
         }
+    }
+    unsigned healths = 0;
+    uint8_t healthPage[512]{};
+    // As a disk that has been used for a while describes itself.
+    void healthy()
+    {
+        memset(healthPage, 0, sizeof(healthPage));
+        put(healthPage + 1, 311, 2);
+        healthPage[3] = 100; healthPage[4] = 10; healthPage[5] = 2;
+        put(healthPage + 32, 7000000, 8); put(healthPage + 48, 9179687, 8);
+        put(healthPage + 112, 412, 8); put(healthPage + 128, 312, 8); put(healthPage + 144, 31, 8); put(healthPage + 160, 0, 8);
     }
     // Memory of the machine's for the disk itself. What it wishes for, needs, and in one piece, in pages; where the machine has some, and how much.
     unsigned wishes = 0, least = 0, piece = 0, lentLines = 0, borrowed = 0, lendings = 0, asked = 0;
@@ -482,7 +499,7 @@ struct Machine {
     void spin() { ++us; }
     uint64_t now()
     {
-        if (lazy && !cut && !pending.empty() && !silentFrom && dice() % 3 == 0) end(unsigned(dice() % pending.size()));
+        if (lazy && !told && !cut && !pending.empty() && !silentFrom && dice() % 3 == 0) end(unsigned(dice() % pending.size()));
         return us;
     }
     // Whatever happened: the disk is out of the memory, the port is as it was, and nothing around the buffer was touched.

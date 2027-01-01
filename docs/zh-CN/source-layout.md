@@ -56,6 +56,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
     - 桌面出现 5 秒后开始接收，但先只记录中断来的时间，以及原来的查看晚了多少；10 秒后才依靠它。
     - 中断不来、漏掉太多、无故不停地响，或者机器在试用时意外停机，就退回定时查看。结果记在 `/private/var/log/surface-gpuline-<版本>.txt`。
     - `sysctl debug.surface_gpu_interrupt` 可以看状态，管理员写 0 或 1 可以在两种方式之间切换来比较。启动参数 `surface-gpuline=0` 完全不用它。
+  - `drivers/gpu/GpuNote.h` 是 `sysctl debug.surface_gpu_now`：驱动设定的频率、最高允许的频率、GPU 累计工作的微秒数和温度，任何程序都可以读，读它不碰硬件。
     - 处理中断的代码在 `SurfaceTurnip.cpp`，步骤参照上游的 `A830Irq.cpp`。
   - `drivers/gpu/FarMemory.h` 给 GPU 分一份系统缓存，并让它的 SMMU 提前读页表，做法与 Linux 对这颗芯片的设置相同。两项每次开机都是关的，管理员不开就完全不碰相关寄存器。在 27.3-1.0.8 上头两次尝试都让 Surface 重启，所以现在一次只碰一个寄存器：
     - 向 `debug.surface_gpu_far` 写 1 到 15 的数字，只读取对应的那一个寄存器；读取它可以看到上一次的结果。碰寄存器之前，这一步已经写进日志并落盘，所以重启之后，日志里最后一行 `M7 far next` 就是出问题的那一个。这一行没能落盘时，这一步就不做。
@@ -72,6 +73,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
   - 看得见的变化立刻告诉系统，电压和电流每 30 秒更新一次。系统的电源服务需要的电池包数据也由它提供，都来自 SAM；序列号不外传，只换成一个无法直接读出原号的标识。
   - SAM 会把传感器的名称告诉我们，名称里带“bat”的那个当作电池温度，没有就不提供。
   - 不接电源且只剩 2% 时，`platform/EndNow.h` 让内核正常关机：结束程序、写完数据、卸载磁盘。开机头两分钟不会触发。`sysctl debug.surface_lowest` 可以看或改这个百分比，0 表示关闭，重启后恢复为 2。
+  - 电池的属性里有一项不是 Mac 上的：`FullEnergyMilliwattHours`，充满时的能量，用来把百分比换算成瓦。
 - 键盘盖也在 SAM 后面。`platform/sam/Cover.h` 判断盖子在不在、读取键盘和触控板的描述并接收它们的报告，`drivers/cover/CoverDevice.h` 把两者作为 HID 设备交给系统，`drivers/cover/CoverMail.h` 传递大写锁定灯的状态。都由 `SurfaceSAM.cpp` 的线程执行，因为只有它和 SAM 通话。
 - 风扇由 SAM 自己按机身温度控制，约 40 °C 开始转，约 39 °C 停。`platform/sam/Sam.h` 里的 `Fan` 读取转速，并在每次开机时把性能档位设成“平衡”。管理员可以用 `sysctl debug.surface_fan` 看转速或换档位。我们从不要求最低转速，低负载时风扇可以停转。
 - 开机时间也来自 SAM。内核每次都从一个固定日期开始计时，`Sam.h` 里的 `Calendar` 在开机约五秒时读一次 SAM 的时钟（UTC，关机时也走）并设好系统时间。只读不写；已经由网络或用户设过的时间不会改。
@@ -93,11 +95,12 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - 安装到内置硬盘：`installer/disk_layout.py` 定义三个分区，`installer/internal_image.py` 和 `apfs_ids.py` 从 T5 的系统做出带新标识的镜像，`installer/external_parts.py` 把它放进 T5 的空闲区，`installer/internal/` 是在 Surface 上运行的安装程序和两个 Windows 小工具。`boot/OwnPartition.h` 和 `OwnStart.h` 让菜单认出自己的分区并登记启动项。`tests/system/run_internal.py` 在虚拟机里走完整个流程。更新已装好的系统时，`installer/start_update.py` 打包新的启动分区，`installer/internal/start.sh` 在 Surface 上核对显卡驱动后写入。说明见[内置硬盘双系统](internal-disk.md)。
   - 试用新版本：`boot/TrialStart.h` 在引导程序里决定用 `\EFI\UniXNU` 还是 `\EFI\Trial`，每个新版本只启动一次；`installer/start_update.py --trial` 打包两个版本；`platform/SurfaceOff.cpp` 里的看门狗让没人确认的版本重启。`tests/system/run_internal.py trial` 在模拟器里检查将要写入的镜像。
   - 内核崩溃的记录：启动分区里有一个预先占好位置的文件 `LASTWORD.LOG`。内核崩溃时，`drivers/storage/LastWords.h` 直接把最后的日志写进去，不经过文件系统，也不会写到别处。`installer/last_words.py` 制作这个文件并读出记录；`diagnostics/crash.c` 让系统故意崩溃一次，用来检查。
+  - 硬盘的健康状态：`sysctl debug.surface_disk_health`（`HealthNote.h`、`DiskHealth.h`），有温度、已用寿命、备用块、错误、通电时间和写入总量，没有序列号，任何程序都可以读。有人读过，驱动才在没有别的命令时问一次硬盘，至少隔 10 秒，而且不等回答，读写照常进行。硬盘拒绝、不回答或答得不对，这次开机就不再问，也不影响读写。
 - `deprecated/gpu/` 是已弃用的 GPU 路线，不编译也不测试，见[那里的说明](../../deprecated/gpu/README.md)。其中 `vulkan/translator/` 是 GPL-2.0。
 - `drivers/video/` 是视频单元（27.3-0.3.1）：`VideoPower.h` 是供电和时钟，`VideoStart.h` 是它能访问的内存和固件的启动，`VideoRoom.h` 给同时解码的每段视频分配地址，`PictureCopy.h` 让几个线程一起复制大画面，`HeldSurfaces.h` 在播放期间留住目标画面，`VideoEngine.h` 是编解码会话（来自上游，换掉了和芯片有关的部分），`DeepEncoder.h` 是 10 位画面的排列和颜色（27.3-0.10.25），`SurfaceVideo.cpp` 是驱动。`helper/` 编译上游的用户态服务。固件由 `installer/video.py` 打包，`installer/internal/video.sh` 安装或撤掉。`tests/video/Machine.h` 是芯片模型，碰到没有供电或时钟的寄存器就判失败。打开和关闭动画时，内存在锁外面由几个线程准备和归还（`VideoEngine.h` 的 `DmaMemory`，补丁 0004），正在播放的不受影响；用户态服务里每段动画由自己的线程打开。
 - `drivers/npu/` 是 NPU。内核部分：`NpuStart.h` 是编号和供电（启动流程与音频处理器共用 `drivers/audio/AdspStart.h`），`NpuLink.h` 是通信，`NpuCalls.h` 让多个调用同时进行，`NpuSession.h` 是一个程序的地址空间、借出的内存和调用，`NpuListener.h` 给 NPU 自己提供文件，`Wishes.c` 是上游对这些请求的回答，改正了一个数，`NpuDoor.h` 是程序的入口（沿用上游的接口，只允许 root），`AneDoor.h` 是系统看到的神经引擎和替它回答的服务的入口（27.3-0.5.0），`AneQueue.h` 在两者之间传递请求，`AneBoard.h` 是共享图片和事件，`SurfaceNpu.cpp` 是驱动，数据卷就绪后马上开始，`surface-npu=0` 关闭。`user/build.sh` 编译上游的库、NPU 上的运算模块和测试程序，以及我们自己逐步检查用的 `npu-check`。运算模块为 X2 改了两处：`user/floats.h` 不让向量单元的内部格式进内存（`floats.py` 检查编译结果），`user/patches/0001` 换了占用矩阵单元的方式。它还编译上游的两个服务：`x1e-npud` 占用 NPU，`x1e-aned` 代替 Apple 的神经引擎服务，改动在 `user/patches/0002`，启动项在 `user/services/`。`installer/ane.py` 打包这两个服务，`installer/internal/ane.sh` 安装或撤掉。`installer/npu.py` 打包，`installer/internal/npu.sh` 安装或撤掉。`tests/npu/` 有硬件模型 `Machine.h` 和模型里的 NPU `Programs.h`，`Kernel.h` 代替内核的接口。
 - `drivers/usb4/` 是 USB4 和雷电硬盘，以及 USB 3 跟随插头方向：`Usb4Ports.h` 是两个 C 口的硬件表，`Usb4Phy.h` 是 PHY 的参数和顺序，`Usb4Router.h` 启动和停止路由器，`Usb4Trial.h` 是查看和试跑，`Usb4Link.h` 接通线路并读出对端设备，`Usb4Pcie.h` 启动隧道的 PCIe 端口并找出硬盘，`Usb4Disk.h` 和 `TunnelBoard.h` 把它接到 NVMe 驱动上，`Cable.h` 决定插上后自动做什么，`CableDisk.h` 是系统里看到的硬盘，`PlugLink.h` 向 SOCCP 处理器询问插着什么，`SurfaceUSB4.cpp` 是内核驱动，从内置硬盘启动时自动工作，查看和试跑只给 root 用。`firmware.py` 从 Surface 自己的 Windows 驱动里取出两个固件。可行性和后面的步骤见 [usb4.md](usb4.md)。
-- `drivers/cpu/` 是 CPU 调频：驱动和自检（`SurfaceCPU.cpp`）、按负载选档位（`CpuScale.h`）、与电源处理器通信的协议（`Scmi.h`）。`CorePick.h` 让系统先用快的那组核心，`MemoryVote.h` 和 `MemoryClock.h` 在处理器忙时申请更高的内存频率。`HeatNote.h` 是 `sysctl debug.surface_heat`：处理器里最热的传感器，单位 0.1 度，任何程序都可以读，还不知道时为 −1。`UnusedParts.h` 在开机时关掉固件留着、平板却用不到的部件。
+- `drivers/cpu/` 是 CPU 调频：驱动和自检（`SurfaceCPU.cpp`）、按负载选档位（`CpuScale.h`）、与电源处理器通信的协议（`Scmi.h`）。`CorePick.h` 让系统先用快的那组核心，`MemoryVote.h` 和 `MemoryClock.h` 在处理器忙时申请更高的内存频率。`HeatNote.h` 是 `sysctl debug.surface_heat`：处理器里最热的传感器，单位 0.1 度，任何程序都可以读，还不知道时为 −1。`ClockNote.h` 是 `sysctl debug.surface_cpu_clocks`：驱动给每组六个核心设定的频率，和温度、供电此刻允许的最高频率。`UnusedParts.h` 在开机时关掉固件留着、平板却用不到的部件。
 - `platform/SecureCall.h` 是请求安全世界的唯一方式，一次一个驱动（27.3-0.3.2）。
 - `platform/Shared.h` 存放供调频使用的画面计数、磁盘请求计数和供电状态，`platform/Tsens.h` 读取芯片的温度探头。
 - 蓝牙串口：`drivers/bluetooth/BluetoothSpeed.h` 把速度从 115200 提到 320 万波特，不行就退回，关机前调回原速；`BluetoothLine.h` 让发送和接收同时进行，并在芯片休眠时先唤醒再发。谁在用 2.4 GHz 由 `platform/Shared.h` 的 `air` 告诉蓝牙。

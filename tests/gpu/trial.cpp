@@ -342,6 +342,7 @@ struct Bus {
     // The governor's place (GpuDriver.h, turnipTune; its own test is clock.cpp). VOTE: a row it asks for once.
     unsigned tunes=0, voted=~0u, vote=0;
     int cooled=-1;
+    void turnipNote() {}
     template<class T> void turnipTune(T &t) {
         assert(turnip::running() && cooled<0 && !pool.released);
         ++tunes;
