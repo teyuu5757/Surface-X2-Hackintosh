@@ -13,6 +13,10 @@
 #include "../../platform/MoreMemory.h"
 
 using Page = std::vector<uint64_t>;
+#ifndef KERNEL_PAGE
+#define KERNEL_PAGE 4096            // test_memory.py runs all of this with 16384 as well
+#endif
+constexpr unsigned unit = KERNEL_PAGE / 4096;
 constexpr uint64_t MiB = 1ull << 20, GiB = 1ull << 30, window = 0x8c0000000ull, windowEnd = 0xbffe04000ull;
 enum : unsigned { LoaderCode = 1, LoaderData, BootCode, BootData, RuntimeCode, RuntimeData, Conventional, Reserved = 0 };
 
@@ -59,17 +63,18 @@ struct Machine {
         for (unsigned i = 0; i < bytes / 8; ++i) s[i] = at(a + 8 * i)[((a + 8 * i) & 4095) / 8];
         return s.data();
     }
-    bool plain(uint64_t a) const { return !M6Cover(ram.get(), a, 4096, 1, 0).reason; }
+    bool plain(uint64_t a) const { return !M6Cover(ram.get(), a & ~uint64_t(KERNEL_PAGE - 1), KERNEL_PAGE, 1, 0).reason; }
     uint32_t apps(unsigned a) const { auto i = appsRegs.find(a); return i == appsRegs.end() ? 0 : i->second; }
     uint32_t pcie(unsigned a) const { auto i = pcieRegs.find(a); return i == pcieRegs.end() ? 0 : i->second; }
     uint64_t pcie64(unsigned a) const { return pcie(a) | uint64_t(pcie(a + 4)) << 32; }
     uint32_t sum(uint64_t a) { assert(plain(a)); if (a < places[4].first || a >= places[4].last) places[4] = {a, a + 4096 * 64}; auto i = memory.find(a); uint32_t s = 1; if (i != memory.end()) for (auto v : i->second) s = s * 31 + uint32_t(v ^ v >> 32); return s; }
     uint32_t adopt(uint32_t first, uint32_t count)
     {
-        assert(count && count <= 256);
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint64_t a = uint64_t(first + i) << 12;
-            if (barred.count(a)) return i;
+        // FIRST and COUNT are the kernel's pages, as ml_adopt_outside_pages() takes them. It tries every part of one before it takes it.
+        assert(count && count * unit <= 256);
+        for (uint32_t i = 0; i < count * unit; ++i) {
+            const uint64_t a = uint64_t(first) * KERNEL_PAGE + i * 4096ull;
+            if (!(i % unit)) for (unsigned k = 0; k < unit; ++k) if (barred.count(a + 4096 * k)) return i / unit;
             const auto *r = in(a);
             for (const auto &p : places) assert(a < p.first || a >= p.last);        // 27.3-1.0.3 ended here
             assert(r && (r->kind == Conventional || r->kind == LoaderCode || r->kind == LoaderData || r->kind == BootCode || r->kind == BootData));
@@ -106,7 +111,7 @@ struct Maker {
 using More = surface6::MoreMemory<Machine>;
 struct Bench {
     Machine m;
-    std::vector<uint64_t> held, seen;
+    std::vector<uint64_t> held, seen, ready;
     std::vector<uint32_t> sums;
     std::unique_ptr<More> b;
     Bench()
@@ -148,10 +153,27 @@ struct Bench {
         b->window = window; b->windowEnd = windowEnd;
         assert(More::pagesOf(b->piece) == 786432);
         held.assign(786432 / 64, 0); seen = held;
+        ready = held;
         b->held = held.data(); b->seen = seen.data();
+        b->unit = unit; if (unit > 1) b->ready = ready.data();
         return *b;
     }
     uint64_t kind(unsigned k) const { uint64_t n = 0; for (unsigned i = 0; i < m.ram->finalCount; ++i) if (m.ram->finalMap[i].kind == k && m.ram->finalMap[i].base < window && m.ram->finalAttributes[i] == 0xf) n += m.ram->finalMap[i].bytes >> 12; return n; }
+    // What macOS may have got at the most, counted without MoreMemory: the pages of these kinds that lie in one of the kernel's pages together with nothing else.
+    uint64_t whole(std::set<unsigned> kinds, bool butHeld = false) const
+    {
+        uint64_t n = 0;
+        for (const auto &p : b->piece) for (uint64_t at = p.first; at < p.last; at += KERNEL_PAGE) {
+            bool all = true;
+            for (unsigned i = 0; all && i < unit; ++i) {
+                const uint64_t a = at + 4096ull * i;
+                const M6RamRun *run = m.in(a);
+                all = run && kinds.count(run->kind) && m.ram->finalAttributes[run - m.ram->finalMap] == 0xf && !(butHeld && b->isHeld(a));
+            }
+            n += all ? unit : 0;
+        }
+        return n;
+    }
     void watchRoom() { sums.assign(b->of[More::Data].pages, 0); b->sums = sums.data(); b->room = uint32_t(sums.size()); }
 };
 
@@ -170,14 +192,17 @@ int main()
         auto &b = t.start();
         assert(b.survey() && !b.why && b.odd == 8192 && b.of[More::Free].pages == t.kind(Conventional) && b.of[More::Code].pages == t.kind(BootCode) + t.kind(LoaderCode));
         b.take(More::Free);
-        assert(t.m.given.size() == t.kind(Conventional) && b.of[More::Free].taken == t.m.given.size() && !b.of[More::Free].refused);
+        assert(t.m.given.size() == t.whole({Conventional}) && b.of[More::Free].taken == t.m.given.size() && !b.of[More::Free].refused);
+        assert(unit > 1 || t.m.given.size() == t.kind(Conventional));
         b.take(More::Code);
+        assert(t.m.given.size() == t.whole({Conventional, BootCode, LoaderCode}));
         t.watchRoom();
         assert(b.remember());
         b.compare();
         b.take(More::Data);
         const uint64_t pools = (t.m.ram->bytes + t.m.ram->displayBytes) >> 12;
-        assert(b.of[More::Data].taken == t.kind(BootData) + t.kind(LoaderData) - pools && b.of[More::Data].held == pools && !b.of[More::Data].moved);
+        assert(b.of[More::Data].taken == t.whole({BootData, LoaderData}) - pools && !b.of[More::Data].moved);
+        assert(unit > 1 ? b.of[More::Data].held >= pools : b.of[More::Data].held == pools && b.of[More::Data].taken == t.kind(BootData) + t.kind(LoaderData) - pools);
         assert(!t.m.given.count(0xa8000000) && !t.m.given.count(0xa9000000) && !t.m.given.count(0xb8000000) && !t.m.given.count(0x8bf5fe000ull) && !t.m.given.count(0x8bffff000ull));
     }
     // Every format of a table, in the firmware's data, the tables of our own drivers in macOS's memory among them, which nobody may look at here.
@@ -255,7 +280,8 @@ int main()
         b.take(More::Data);
         const uint64_t pools = (m.ram->bytes + m.ram->displayBytes) >> 12;
         const uint64_t rest = t.kind(BootData) + t.kind(LoaderData) - pools - m.used.size();
-        assert(b.of[More::Data].taken <= rest && b.of[More::Data].taken + 64 > rest && b.of[More::Data].moved == 0);
+        assert(b.of[More::Data].taken <= rest && b.of[More::Data].moved == 0 && b.of[More::Data].taken == t.whole({BootData, LoaderData}, true));
+        assert(unit > 1 || b.of[More::Data].taken + 64 > rest);
     }
     // What is not understood: none of the data, and everything else as ever. A wrong format, a table in somebody else's memory, one that names itself.
     for (unsigned way = 0; way < 9; ++way) {
@@ -276,7 +302,8 @@ int main()
         auto &b = t.start();
         assert(b.survey() == (why == More::Fine) && b.why == why);
         b.take(More::Free); b.take(More::Code);
-        assert(b.of[More::Free].taken == t.kind(Conventional) && b.of[More::Code].taken == t.kind(BootCode) + t.kind(LoaderCode));
+        const uint64_t free = t.whole({Conventional}), both = t.whole({Conventional, BootCode, LoaderCode});
+        assert(b.of[More::Free].taken == free && b.of[More::Code].taken == both - free && t.m.given.size() == both);
         t.watchRoom();
         if (why) { assert(!b.remember()); b.take(More::Data); assert(!b.of[More::Data].taken); }
     }
@@ -298,7 +325,8 @@ int main()
         t.m.mark(0xaff00000, 2 * MiB + 4096);
         assert(b.of[More::Data].moved == 1026);
         b.take(More::Data);
-        assert(b.of[More::Data].taken + b.of[More::Data].held + 1026 == b.of[More::Data].pages);
+        assert(b.of[More::Data].taken == t.whole({BootData, LoaderData}, true));
+        assert(unit > 1 || b.of[More::Data].taken + b.of[More::Data].held + 1026 == b.of[More::Data].pages);
     }
     // As it goes on the Surface since 27.3-1.0.5: the first look before our drivers have their devices, and the comparison once they have. A table that is
     // found only the second time stays, and so does what a device wrote in between; the pages are counted as in the first look.
@@ -328,7 +356,39 @@ int main()
         assert(b.survey());
         b.take(More::Free);
         assert(t.m.given.count(0x93fff000) && !t.m.given.count(0xa5000000) && t.m.given.count(0xd9dc0000) && t.m.given.count(0x880000000ull));
-        assert(b.of[More::Free].taken == (t.kind(Conventional) - ((0xa6c00000 - 0x94000000) >> 12)) && b.of[More::Free].taken + b.of[More::Free].refused == b.of[More::Free].pages);
+        assert(b.of[More::Free].taken == (t.whole({Conventional}) - ((0xa6c00000 - 0x94000000) >> 12)) && b.of[More::Free].taken + b.of[More::Free].refused == t.whole({Conventional}));
+    }
+    // Parts that meet within one of the kernel's pages: free and a program make a whole one, given with the program. With the firmware's data beside it none
+    // is made, for the data could not be looked at alone; and one page that is held, barred or somebody else's keeps the others of its four.
+    {
+        Bench t;
+        Machine &m = t.m;
+        m.run(Conventional, 0x90000000, 0x12000);               // ends in the middle of four
+        m.run(BootCode, 0x90012000, 0x3000);
+        m.run(Conventional, 0x90015000, 0x3000);
+        m.run(Reserved, 0x90018000, 0x1000);
+        m.run(Conventional, 0x90019000, 0xb000);
+        m.run(BootData, 0x90024000, 0xa000);
+        m.run(Conventional, 0x9002e000, 0x12000);
+        m.run(BootData, 0x90040000, 0x10000);
+        m.run(Conventional, 0x90050000, 0x2000);                // and one of which a part turns out to be in use between two steps
+        m.run(BootCode, 0x90052000, 0x2000);
+        auto &b = t.start();
+        b.hold(0x90030000);
+        m.barred.insert(0x90036000);
+        assert(b.survey());
+        b.take(More::Free);
+        const auto has = [&](uint64_t from, uint64_t bytes) { uint64_t n = 0; for (uint64_t a = from; a < from + bytes; a += 4096) n += m.given.count(a); return n; };
+        if (unit == 1) assert(has(0x90000000, 0x12000) == 18 && has(0x90015000, 0x3000) == 3 && !m.given.count(0x90030000) && has(0x9002e000, 0x8000) == 7 && !has(0x90036000, 0xa000));
+        else assert(has(0x90000000, 0x10000) == 16 && !has(0x90010000, 0x8000) && !has(0x90018000, 0x4000) && has(0x9001c000, 0x8000) == 8 && !has(0x9002c000, 0x14000));
+        b.hold(0x90051000);
+        b.take(More::Code);
+        assert(has(0x90010000, 0x8000) == 8 && !m.given.count(0x90018000) && has(0x90050000, 0x4000) == (unit == 1 ? 4u : 0u));
+        t.watchRoom();
+        assert(b.remember());
+        b.compare();
+        b.take(More::Data);
+        assert(has(0x90024000, 0x8000) == 8 && has(0x9002c000, 0x2000) == (unit == 1 ? 2u : 0u) && has(0x90040000, 0x10000) == 16);
     }
     // What lies in the same 16 KB as a table is counted, by the place and by what the map calls it, and nothing else comes of it.
     {
@@ -419,5 +479,5 @@ int main()
         for (auto s : {More::Free, More::Code, More::Data}) b.take(s);
         assert(t.m.given.empty());
     }
-    puts("the memory beside the window: ok");
+    printf("the memory beside the window, pages of %u: ok\n", unsigned(KERNEL_PAGE));
 }

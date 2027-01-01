@@ -15,11 +15,13 @@ sys.path.insert(0, str(ROOT / "installer"))
 
 class Memory(unittest.TestCase):
     def test_model(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = str(Path(tmp) / "memory")
-            subprocess.run(["clang++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                            str(ROOT / "tests/platform/memory.cpp"), "-o", out], check=True)
-            self.assertIn("ok", subprocess.run([out], check=True, capture_output=True, text=True, timeout=120).stdout)
+        """With the kernel's pages of 4 KB, and with those of 16 KB (surface-pages=16)."""
+        for page in (4096, 16384):
+            with self.subTest(page=page), tempfile.TemporaryDirectory() as tmp:
+                out = str(Path(tmp) / "memory")
+                subprocess.run(["clang++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                                f"-DKERNEL_PAGE={page}", str(ROOT / "tests/platform/memory.cpp"), "-o", out], check=True)
+                self.assertIn(f"pages of {page}: ok", subprocess.run([out], check=True, capture_output=True, text=True, timeout=120).stdout)
 
     def test_pieces(self):
         import desktop

@@ -99,7 +99,7 @@ public:
         uint64_t pa=table->getPhysicalSegment(0,&n,kIOMemoryMapperNone);
         if (n<bytes || !domain->init(static_cast<uint64_t *>(table->getBytesNoCopy()),pa,
                                      gPhysBase,gPhysSize)) return false;
-        domain->beside=[](uint64_t pa) { return ml_outside_page_adopted(uint32_t(pa >> 12)); };
+        domain->beside=[](uint64_t pa) { return ml_outside_page_adopted(uint32_t(pa >> PAGE_SHIFT)); };       // the kernel's page, which may be larger than 4 KB
         clean(domain->pt,bytes);
         state.stage=7;
         bool ok=stream.activate(state,pa,role);
