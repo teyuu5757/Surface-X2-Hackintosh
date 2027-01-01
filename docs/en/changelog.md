@@ -8,6 +8,46 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.17 (2027-01-02)
+
+**Pages of memory are 16 KB now instead of 4, as on a Mac: programs start 10% to 13% sooner. Small jobs handed to the GPU in a row take 9 µs each instead of 41.**
+
+| [Measured] About 5 minutes after the start, the middle of three | 4 KB (27.3-1.0.15) | 16 KB (27.3-1.0.16) |
+| --- | ---: | ---: |
+| First use of 16 KB of new memory, and giving it back | 2.47 µs | **0.82 µs** |
+| Starting `zsh` | 2.58 ms | **2.25 ms** |
+| Starting `perl` | 8.93 ms | **7.94 ms** |
+| Starting `osascript` | 31.3 ms | **28.2 ms** |
+| From the kernel's start to the first picture | 2.68 and 2.69 s | **2.61 s** |
+| System call, `stat`, pipe | the same | the same |
+| Internal disk, reading / writing | 6.9 / 5.6 GB/s | 7.0 / 5.6 GB/s |
+
+- **Once open, programs run as fast as before.** The processor's own tables still have one entry for each 4 KB; what changed is how much the system prepares and keeps account of at a time.
+- **Memory:** the kernel itself needs about 270 to 300 MB less, for it has a quarter of the pages to keep account of. Each program takes a little more, `osascript` 26.4 MB instead of 20.8. Apple counts in pages how much background programs may hold before they are compressed: 195 MB with 4 KB and 655 MB with 16 KB, as on a Mac.
+- **Not clear yet:** making a thread takes one of two times with either size, about 11 or 12 µs, and the slower one came up more often with 16 KB. There were too few runs to tell it from chance.
+- **The way back to 4 KB** is 27.3-1.0.15. Changing the argument by hand in the start menu does not work, because the boot loader refuses a changed line.
+
+| [Measured] 200 very small GPU jobs in a row | 27.3-1.0.15 | 27.3-1.0.17 |
+| --- | ---: | ---: |
+| Handed in one after another, each | 41.3 µs | **8.5 to 9.2 µs** |
+| Each waited for before the next | 43.1 µs | **35 µs** |
+
+- **Why handing in was slow:** for each job the GPU's rings were looked at 4.3 times on average, each time with a lock held for about 5 µs, of which the hardware took 1.4. Most of the rest was reading how far each ring has come, from a page that the processor cannot cache, twelve times for each look. Empty rings are not read any more, a submission looks once less, and a change of program does not wait for the lock. The pages of 16 KB changed at the same time; which part each has was not measured.
+- **No slow pictures any more when a program has just opened.** Drawing in tiles needs a piece of memory that used to begin small and was doubled again and again while the first pictures waited. Now its size follows from the number of triangles. [Measured] The longest picture in the first half second takes 6.8 ms instead of 11.3, and none is over 8.33 ms where two were.
+- **The GPU's private memory reaches the system cache, too.** [Measured] With 256 bytes in a row per thread, reads go from 51.9 to 67.6 GB/s and writes from 22.0 to 38.8. Of 135 kinds of drawing 37 are 2% to 8% faster, and none is more than 2% slower.
+- At the start the internal disk's driver opens 4 windows onto the firmware's tables instead of 2048.
+- [Measured] Of the 372 tests of upstream's conformance program only the known one failed; 86 groups of random kernels and 3000 comparisons byte by byte are right. A dragged window averages 119.5 and 119.6 frames a second, the slowest 1% are 98 and 106, the first within a minute of the start.
+- [Host] 74 tests pass.
+
+## 27.3-1.0.16 (2027-01-02, only on trial, once)
+
+**The Surface started with memory pages of 16 KB for the first time, and at the first try.** The code is that of 27.3-1.0.15, with the start argument `surface-pages=16` and nothing else. It could only be on trial, and the restart brought 27.3-1.0.15 back by itself.
+
+- [Measured] All 42 kinds of drivers are there, 16.31 GB can be used, and pictures and films are as before. The user looked at the desktop and found it fine by and large.
+- [Measured] Whether memory is right: all 12 cores took, gave back, protected and shared memory at once, more than twenty thousand checks in two rounds, none wrong. 18 GB were written, so that the system compressed and moved 8 to 9 GB to the disk, and all of it came back right. Programs that were changed are still refused.
+- For the speeds see 27.3-1.0.17.
+- [Host] 73 tests pass.
+
 ## 27.3-1.0.15 (2027-01-02)
 
 **3D pictures take about 17% less time, the system cache is on from the start, and large pictures come sooner after a rest.** The 465 MB that 27.3-1.0.14 lost are back.
