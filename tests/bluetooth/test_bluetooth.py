@@ -26,6 +26,13 @@ class Bluetooth(unittest.TestCase):
     def test_line(self):
         self.build("line")
 
+    def test_the_service(self):
+        """27.3-1.1.3: Bluetooth came up 5.7 s after bluetoothd had asked for the service in vain; three of them were a fixed wait."""
+        with tempfile.TemporaryDirectory() as scratch:
+            test = Path(scratch) / "bluetool"
+            subprocess.run(["clang", "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-fblocks", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", HERE / "bluetool.c", "-o", test], check=True)
+            self.assertIn("PASS", subprocess.run([test], check=True, capture_output=True, text=True, timeout=60).stdout)
+
     def test_journal(self):
         wake = "btwake phase=2 rang=120 missed=0 empty=3 rounds=118 code=0 config=a002"
         self.assertEqual(report.decode("Surface M61 " + wake)[1]["rang"], 120)
