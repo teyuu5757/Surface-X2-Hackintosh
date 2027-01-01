@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// 27.3-1.0.20. The whole picture a little to the side from time to time, so that the edges of what always stands in one place (the menu bar, the Dock, a
+// 27.3-1.0.21. The whole picture a little to the side from time to time, so that the edges of what always stands in one place (the menu bar, the Dock, a
 // window's frame) do not wear the same pixels of the OLED all the time.
 //
 // No register of the display engine is written for it. Each frame of the desktop is copied by the GPU to one of the two pictures that the panel is fed

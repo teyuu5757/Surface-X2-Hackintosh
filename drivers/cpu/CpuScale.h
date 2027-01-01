@@ -20,7 +20,7 @@ struct CpuGovernor {
     static constexpr unsigned holdMs = 100, holdShownMs = 300;
     static constexpr int warm = 850, hot = 920, veryHot = 1000;     // tenths of a degree; Linux shuts down at 115 C
 
-    // 27.3-1.0.20. What the modes change (Shared::mode). The first row is what there was before; the limits by temperature and power are the same in all of them and come last.
+    // 27.3-1.0.21. What the modes change (Shared::mode). The first row is what there was before; the limits by temperature and power are the same in all of them and come last.
     // MOST: no more than this, in MHz. SHOWN and IDLE: the floors, where 0 leaves the one above. FULL: a core that is busy for so many percent gets the highest level. PART: what it
     // needs is counted so that it would be busy for so many. HOLD: how long a level stays when less is needed, without and with frames. SUDDEN: who works after a pause gets all at once.
     struct Rules { unsigned most, shown, idle, full, part, hold, holdShown; bool sudden; };

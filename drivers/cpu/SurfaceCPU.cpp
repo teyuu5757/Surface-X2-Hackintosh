@@ -504,7 +504,7 @@ IOReturn SurfaceCPU::woken(void *self, void *, UInt32 message, IOService *, void
     return kIOReturnSuccess;
 }
 
-// 27.3-1.0.20. Another mode (Shared::mode). Work leaves the cores that are to rest before their clock falls, and comes back to them when it has risen. They rest only while the clock of
+// 27.3-1.0.21. Another mode (Shared::mode). Work leaves the cores that are to rest before their clock falls, and comes back to them when it has risen. They rest only while the clock of
 // the others can be changed: those do all the work then. AGAIN: after a sleep. XNU keeps what it was told (sched_restore_available_cores_after_sleep), but the power processor may have given
 // the cores another level, and a cluster that rests would never be set again by load.
 void SurfaceCPU::turn(unsigned mode, bool again)

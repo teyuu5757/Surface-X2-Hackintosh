@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// 27.3-1.0.20. The words of debug.surface_mode (ModeSwitch.h), for the kernel and for tests/platform/mode.cpp. A program may rely on "v=1": another form would have another number.
+// 27.3-1.0.21. The words of debug.surface_mode (ModeSwitch.h), for the kernel and for tests/platform/mode.cpp. A program may rely on "v=1": another form would have another number.
 #pragma once
 #include "Shared.h"
 

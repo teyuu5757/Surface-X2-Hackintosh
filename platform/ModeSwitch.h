@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// 27.3-1.0.20. How the machine is to run, for everybody: no password is asked, as for the brightness. The platform's driver keeps it, and the drivers of the processors, the fan and
+// 27.3-1.0.21. How the machine is to run, for everybody: no password is asked, as for the brightness. The platform's driver keeps it, and the drivers of the processors, the fan and
 // the GPU look at it at their usual rounds (Shared.h, mode).
 //
 //   sysctl debug.surface_mode              v=1 wanted=N now=N external=N

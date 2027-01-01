@@ -320,7 +320,7 @@ struct Broker {
     // checked.
     unsigned slots=0;
     struct CursorLayer *layer=nullptr;     // the display's, 0 until it has started
-    PanelShift shift{};                    // 27.3-1.0.20: how far beside its place the picture stands on the panel
+    PanelShift shift{};                    // 27.3-1.0.21: how far beside its place the picture stands on the panel
     unsigned state=Cold, missed=0, cpuFrames=0, closing=0, failed=0;
     unsigned suspended=0, terminating=0;
     // 1: the kernel core of turnip/ starts or runs. 2: it has ended, or did not get there, and does not come back in this session.

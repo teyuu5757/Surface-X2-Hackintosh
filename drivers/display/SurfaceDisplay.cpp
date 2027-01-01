@@ -198,7 +198,7 @@ static int stillSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     return 0;
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_still, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, stillSwitch, "I", "Surface display: 30 Hz while the picture stands");
-// debug.surface_shift (PanelShift.h): 1 the picture stands up to three pixels beside its place, and elsewhere every three minutes, 0 at its place. Root may write it; it counts
+// debug.surface_shift (PanelShift.h): 1 the picture stands up to three pixels beside its place, and elsewhere every three minutes, 0 at its place. Every user may write it, for the control center does; it counts
 // from the next frame on.
 static int shiftSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
@@ -211,7 +211,7 @@ static int shiftSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     __atomic_store_n(&on, unsigned(wanted), __ATOMIC_RELAXED);
     return 0;
 }
-SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_shift, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, shiftSwitch, "I", "Surface display: the picture moves a little, against wear");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_shift, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, shiftSwitch, "I", "Surface display: the picture moves a little, against wear");
 #endif
 
 class SurfaceDisplay : public IOMobileFramebufferLegacy {
