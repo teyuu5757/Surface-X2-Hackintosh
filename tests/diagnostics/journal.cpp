@@ -238,5 +238,57 @@ int main()
         for (unsigned i = 0; i < 100; ++i) put(100);
         assert(all() == before + 100 * 100 && j.turn == 1 && !j.dropped && !j.used && !j.previousError);
     }
+    {   // 27.3-1.1.5: with THIN the first file is as it was, byte for byte, and the later ones have few of the fixed lines and all that tells of something. By both ways in: line() and add().
+        static unsigned clock;
+        static std::string first[2], later[2];
+        for (const bool thins : {false, true}) {
+            clock = 1000;
+            disk = {};
+            disk.mounted = true;
+            disk.name = "/System/Volumes/Data";
+            sam::Journal j{};
+            static sam::Thin thin;
+            memset(static_cast<void *>(&thin), 0, sizeof(thin));
+            thin.now = [] { return clock; };
+            j.rolls = true;
+            if (thins) j.thin = &thin;
+            unsigned events = 0;
+            for (unsigned i = 0; j.turn < 1 || events < 40; ++i, clock += 250) {
+                j.line("Surface M61 timeline now=%u platform=55 display=70 usb=80 sam=90 battery=100 radio=110 bluetooth=120 touch=130 data=140\n", clock);
+                char more[200];
+                const int n = snprintf(more, sizeof(more), "Surface M61 temp scan=%u channel=%u decic=381\n%sSurface M61 aer errors=0\n", i, i % 9, j.turn && !(i % 50) ? "Surface M61 cpumode at=1 now=2\n" : "");
+                if (j.turn && !(i % 50)) ++events;
+                j.add(more, unsigned(n));
+                j.flush();
+            }
+            for (auto &f : disk.files) (f.first.find("later") == std::string::npos ? first : later)[thins] = f.second;
+            size_t told = 0;
+            for (size_t at = 0; (at = later[thins].find("cpumode", at)) != std::string::npos; ++at) ++told;
+            assert(told >= events - 1 && !j.dropped && !j.used);
+            if (thins) assert(thin.left > 5000 && later[1].back() == '\n');
+        }
+        assert(first[0] == first[1] && later[1].size() * 50 < later[0].size());
+        // A fixed line whose turn it is, and for which the buffer is full just then: it goes into the file behind what was before it.
+        disk = {};
+        disk.mounted = true;
+        disk.name = "/System/Volumes/Data";
+        sam::Journal j{};
+        static sam::Thin thin;
+        memset(static_cast<void *>(&thin), 0, sizeof(thin));
+        thin.now = [] { return clock; };
+        j.thin = &thin;
+        j.rolls = true;
+        for (unsigned i = 0; !j.turn; ++i) j.line("Surface M61 cpumode at=%u now=1 rests=0 first=1056 second=1056 fails=0\n", i);
+        j.flush();
+        while (j.used + 27 <= 2048) j.line("Surface M61 cpumode at=%s\n", "1");
+        assert(j.used + 57 > 2048);
+        const unsigned used = j.used, before = j.offset;
+        j.line("Surface M61 hci features=1 le=2 buffers=3 mtu=4 packets=5\n");
+        assert(j.offset == before + used && j.used && !j.dropped);
+        j.flush();
+        bool there = false;
+        for (auto &f : disk.files) there |= f.second.find("hci features=1") != std::string::npos;
+        assert(there);
+    }
     puts("PASS the journal keeps the early boot, writes it once and goes on");
 }

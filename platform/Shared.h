@@ -54,6 +54,7 @@ struct Shared {
     unsigned dark, taps;
     unsigned always;            // 27.3-0.9.54: one driver at a time writes to the always-on processor (Aoss.h)
     ScreenShare screen;         // 27.3-0.10.2: the external display
+    unsigned seldom;            // 27.3-1.1.5: the journal's first file is full, and lines that come again and again are wanted less often (SurfaceJournal.cpp, diagnostics/Thin.h)
     unsigned wantedMode;        // 27.3-1.0.21: a Mode, as somebody has asked for it (ModeSwitch.h). Zero at every start
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
