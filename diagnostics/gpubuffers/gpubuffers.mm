@@ -13,6 +13,7 @@
 #import <IOKit/IOKitLib.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
+#include <limits.h>
 #include <random>
 #include <string>
 #include <vector>
@@ -279,6 +280,8 @@ void edges(bool huge) {
     expect(output, 1024, @"a buffer of 2.25 GiB", [](uint32_t i) { return i & 1 ? i * 3 : i; });
 }
 
+const char *fileOf(id<MTLDevice> device) { return class_getImageName([device class]) ?: "nowhere"; }      // where its driver was really loaded from
+
 id<MTLDevice> deviceOf(NSString *path) {
     (void)MTLCopyAllDevices();      // Metal is set up before a device is added to it
     // From the bundle's own image: the system's driver, which Metal has loaded by now, has a class of the same name, and NSBundle gives that one.
@@ -289,8 +292,12 @@ id<MTLDevice> deviceOf(NSString *path) {
     const io_service_t port = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"));
     id<MTLDevice> made = driver && port ? [[driver alloc] initWithAcceleratorPort:port] : nil;
     if (port) IOObjectRelease(port);
+    char asked[PATH_MAX], loaded[PATH_MAX];
+    if (made && (!realpath(path.fileSystemRepresentation, asked) || !realpath(fileOf(made), loaded) || strncmp(asked, loaded, strlen(asked)))) {
+        printf("asked for %s, but this is the driver of %s\n", path.fileSystemRepresentation, fileOf(made));
+        return nil;
+    }
     if (made) MTLAddDevice(made);
-    if (made) printf("%s\n", class_getImageName(driver));
     return made;
 }
 
@@ -310,7 +317,7 @@ int main(int argc, char **argv) {
         NSString *list = [NSString stringWithContentsOfURL:[folder URLByAppendingPathComponent:@"list.txt"] encoding:NSUTF8StringEncoding error:&error];
         library = source && list ? [device newLibraryWithSource:source options:nil error:&error] : nil;
         if (!library) return printf("%s\n", error.localizedDescription.UTF8String), 1;
-        printf("%s%s\n", device.name.UTF8String, driver ? ", the driver of --driver" : "");
+        printf("%s, %s\n", device.name.UTF8String, fileOf(device));
         randomKernels(list);
         for (int way = 0; way < Ways; way++)
             for (int round = 0; round < 6; round++) @autoreleasepool { writtenThenRead(Way(way), round); }

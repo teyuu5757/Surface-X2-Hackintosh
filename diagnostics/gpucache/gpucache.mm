@@ -14,6 +14,7 @@
 #import <IOKit/IOKitLib.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
+#include <limits.h>
 #include <spawn.h>
 #include <sys/wait.h>
 
@@ -22,6 +23,8 @@ extern "C" void MTLAddDevice(id<MTLDevice>);
 @interface NSObject (Driver)
 - (id)initWithAcceleratorPort:(io_service_t)port;
 @end
+
+static const char *fileOf(id<MTLDevice> device) { return class_getImageName([device class]) ?: "nowhere"; }      // where its driver was really loaded from
 
 static id<MTLDevice> deviceOf(const char *path) {
     NSArray<id<MTLDevice>> *all = MTLCopyAllDevices();       // Metal is set up before a device is added to it
@@ -34,8 +37,12 @@ static id<MTLDevice> deviceOf(const char *path) {
     const io_service_t port = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"));
     id<MTLDevice> made = driver && port ? [[driver alloc] initWithAcceleratorPort:port] : nil;
     if (port) IOObjectRelease(port);
+    char asked[PATH_MAX], loaded[PATH_MAX];
+    if (made && (!realpath(path, asked) || !realpath(fileOf(made), loaded) || strncmp(asked, loaded, strlen(asked)))) {
+        printf("asked for %s, but this is the driver of %s\n", path, fileOf(made));
+        return nil;
+    }
     if (made) MTLAddDevice(made);
-    if (made) printf("  %s\n", class_getImageName(driver));
     return made;
 }
 
@@ -43,6 +50,7 @@ static id<MTLDevice> deviceOf(const char *path) {
 static int compute(const char *path, uint32_t number, NSURL *file) {
     id<MTLDevice> device = deviceOf(path);
     if (!device) return puts("  no device"), 1;
+    printf("  %s\n", fileOf(device));
     const uint32_t factor = number * 2 + 1;
     NSString *source = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n"
         "kernel void counts(device uint *out [[buffer(0)]], uint id [[thread_position_in_grid]]) { out[id] = id * %uu + %uu; }\n"
@@ -133,10 +141,10 @@ static int compute(const char *path, uint32_t number, NSURL *file) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        NSURL *(^fileOf)(const char *) = ^(const char *number) {
+        NSURL *(^archiveOf)(const char *) = ^(const char *number) {
             return [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingFormat:@"gpucache-%s.archive", number]];
         };
-        if (argc == 4 && !strcmp(argv[1], "--one")) return compute(argv[2], uint32_t(strtoul(argv[3], nullptr, 10)), fileOf(argv[3]));
+        if (argc == 4 && !strcmp(argv[1], "--one")) return compute(argv[2], uint32_t(strtoul(argv[3], nullptr, 10)), archiveOf(argv[3]));
         if (argc != 3) return puts("gpucache BUNDLE BUNDLE"), 2;
         int failed = 0;
         for (int round = 0; round < 4; round++) {
@@ -151,7 +159,7 @@ int main(int argc, char **argv) {
                 int status = -1;
                 if (posix_spawn(&child, self, nullptr, nullptr, arguments, environ) || waitpid(child, &status, 0) < 0 || status) failed++;
             }
-            [NSFileManager.defaultManager removeItemAtURL:fileOf(number) error:nil];
+            [NSFileManager.defaultManager removeItemAtURL:archiveOf(number) error:nil];
         }
         printf("%d of 12 failed\n", failed);
         return failed != 0;

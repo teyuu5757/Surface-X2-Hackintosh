@@ -6,17 +6,35 @@ Upstream's programs could take a driver bundle with --driver until 1b4d0b7, whic
 from the system volume alone. Here the bundle has a copy in /System/Library/Caches (0007), so it works, and a new driver is to be tried before the
 desktop depends on it: that is how the mistake was found that 0014 repairs. The environment says it now, for the programs start themselves again.
 
+Each program says which file its driver was loaded from, and does not go on when that is not the one it was asked for: two drivers have classes of the
+same names, and a test of ours once ran on the system's driver whatever it was given.
+
+diff --git a/bench/Benchmark.mm b/bench/Benchmark.mm
+index 0309e94..5f9d2a0 100644
+--- a/bench/Benchmark.mm
++++ b/bench/Benchmark.mm
+@@ -895,6 +895,7 @@ int main(int argc, char **argv) {
+         }
+         device = systemDevice();
+         if (!device) quit(@"the system has no Metal device");
++        if (!plain && !seed) printf("driver %s\n", driverFile(device).c_str());
+         queue = [device newCommandQueue];
+         if (seed) {
+             library();
 diff --git a/bench/MetalDevice.h b/bench/MetalDevice.h
-index 74d52c6..fb13541 100644
+index 74d52c6..939ff97 100644
 --- a/bench/MetalDevice.h
 +++ b/bench/MetalDevice.h
-@@ -1,5 +1,30 @@
+@@ -1,5 +1,43 @@
  // SPDX-License-Identifier: BSD-2-Clause-Patent
  #pragma once
 +#import <IOKit/IOKitLib.h>
  #import <Metal/Metal.h>
++#import <objc/runtime.h>
++#include <limits.h>
 +#include <stdio.h>
 +#include <stdlib.h>
++#include <string>
  
 -inline id<MTLDevice> systemDevice() { return MTLCreateSystemDefaultDevice() ?: MTLCopyAllDevices().firstObject; }
 +// What Metal itself does with the driver bundle that the accelerator names in the registry; neither is declared in the SDK.
@@ -24,6 +42,9 @@ index 74d52c6..fb13541 100644
 +@interface NSObject (MetalDriver)
 +- (id)initWithAcceleratorPort:(io_service_t)accelerator;
 +@end
++
++// The file that a device's driver was really loaded from.
++inline std::string driverFile(id<MTLDevice> device) { return class_getImageName([device class]) ?: "nowhere"; }
 +
 +// The device of the driver bundle that TURNIPMETAL_DRIVER names, in this process only, or else the system's. The bundle has to be in
 +// /Library/GPUBundles, with a copy of the same name in /System/Library/Caches: the compiler service maps code from nowhere else.
@@ -38,7 +59,62 @@ index 74d52c6..fb13541 100644
 +    const io_service_t accelerator = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"));
 +    id<MTLDevice> device = [[driver alloc] initWithAcceleratorPort:accelerator];
 +    if (accelerator) IOObjectRelease(accelerator);
-+    if (device) MTLAddDevice(device);
-+    else fprintf(stderr, "%s made no device\n", path);
++    char asked[PATH_MAX], loaded[PATH_MAX];
++    if (!device) {
++        fprintf(stderr, "%s made no device\n", path);
++    } else if (!realpath(path, asked) || !realpath(driverFile(device).c_str(), loaded) || std::string(loaded).rfind(std::string(asked) + "/", 0)) {
++        fprintf(stderr, "asked for %s, but this is the driver of %s\n", path, driverFile(device).c_str());
++        device = nil;
++    } else {
++        MTLAddDevice(device);
++    }
 +    return device;
 +}
+diff --git a/bench/Rays.mm b/bench/Rays.mm
+index d4fc5f7..712c855 100644
+--- a/bench/Rays.mm
++++ b/bench/Rays.mm
+@@ -241,6 +241,7 @@ int main(int argc, char **argv) {
+         for (int i = 1; i + 1 < argc; i += 2) options[argv[i]] = @(argv[i + 1]);
+         device = systemDevice();
+         if (!device) quit(@"the system has no Metal device");
++        printf("driver %s\n", driverFile(device).c_str());
+         if (!device.supportsRaytracing) quit(@"the device has no ray tracing");
+         queue = [device newCommandQueue];
+         const int frames = std::max(options["--frames"].intValue, 0) ?: 120;
+diff --git a/tests/conformance/Runner.cpp b/tests/conformance/Runner.cpp
+index a306acd..87af84d 100644
+--- a/tests/conformance/Runner.cpp
++++ b/tests/conformance/Runner.cpp
+@@ -41,7 +41,7 @@ Outcome judge(const std::string &reports, const std::string &output, int status,
+     for (size_t at = 0, end; (end = reports.find('\0', at)) != std::string::npos; at = end + 1) {
+         std::string text = reports.substr(at + 1, end - at - 1);
+         switch (reports[at]) {
+-        case Passed: finished = true; break;
++        case Passed: finished = true; note = text; break;
+         case Refused: finished = true; note = "not supported: " + text; break;
+         default: problems.push_back(text);
+         }
+diff --git a/tests/conformance/main.mm b/tests/conformance/main.mm
+index 3adc4e0..0cb6189 100644
+--- a/tests/conformance/main.mm
++++ b/tests/conformance/main.mm
+@@ -78,6 +78,9 @@ bool selected(const Case &test, NSArray<NSString *> *names) {
+ }
+ 
+ int runSelected(NSArray<NSString *> *names) {
++    const Outcome driver = runApart(commandLine("--where", "driver"), 30);
++    printf("driver %s\n", driver.reason.c_str());
++    if (!driver.passed) return 1;
+     int passed = 0, failed = 0;
+     for (const Case &test : cases()) {
+         if (!selected(test, names)) continue;
+@@ -164,6 +167,8 @@ int main(int argc, char **argv) {
+                 return 2;
+             } else if (argument == "--part" && next) {
+                 runPart(next);
++            } else if (argument == "--where") {
++                runHere(^{ report(Passed, driverFile(device).c_str()); });
+             } else if (argument == "--list") {
+                 for (const Case &test : cases()) puts(test.name);
+                 return 0;
