@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Adapter for internal k27 registration tests with the May 2026 source provider.
 // Only the provider's call site is redirected. Publish through XNU exactly once.
 #include <kern/debug.h>

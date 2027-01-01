@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.7.4. Root asks the kernel to crash, to see that its last words are kept (drivers/storage/LastWords.h). The machine starts again.
 #include <errno.h>
 #include <stdio.h>

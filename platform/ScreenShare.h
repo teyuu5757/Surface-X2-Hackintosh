@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.10.2. An external display is the work of two drivers: SurfaceUSB4.cpp has the cable, the link and the timing (drivers/usb4/ScreenServe.h),
 // SurfaceDisplay.cpp the pictures and what the system knows (drivers/display/ScreenHead.h). This is all that they say to each other. The first one asks,
 // from a thread of its own; the second one does it on its display's thread and answers. SurfacePlatform.cpp keeps the words (Shared.h).

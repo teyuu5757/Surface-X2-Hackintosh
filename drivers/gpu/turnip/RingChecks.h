@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // A fill and a copy by the GPU's 2D engine on two pages, and what has to be on them afterwards. SurfaceTurnip.cpp runs them at the start
 // of the GPU, on one ring after the other and with one thing changed at a time.
 //

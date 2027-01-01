@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 #include "../../drivers/wifi/WifiLink.h"
 #include <cassert>
 #include <cstdio>

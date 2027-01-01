@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Bluetooth Core, Vol 4, Part E. Only before handing this UART to the OS.
 // A passive, controller-timed LE receive check. Keep counts, never peers.
 #pragma once

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # Sourced by the other scripts here, from the root of the repository, with the
 # candidate's folder as $1 (build/surface-m7/<version>). It holds firmware/,
 # and gets everything that is built. The loader and the kernel collection are

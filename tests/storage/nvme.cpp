@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // drivers/storage/NvmeDisk.h on a model of the port, the SMMU and a disk. The model ends the test at every write that is not on the
 // list below, at every command that is not one of the six, at every sector written outside the partitions that are ours by its own count,
 // and at every access of the disk that the SMMU would not let through. The SMMU of

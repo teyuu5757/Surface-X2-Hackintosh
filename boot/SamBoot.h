@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // EFI only. No firmware writes, no raw tables or device serials. Keep M6.6 data private.
 #include <Guid/Acpi.h>
 #include "../platform/acpi/SamAcpi.h"

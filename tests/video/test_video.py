@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """The video unit: its start and its engine on a model of the chip, the parts of the driver that must stay as they are, and its installation."""
 from pathlib import Path
 import re

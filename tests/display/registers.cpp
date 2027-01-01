@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The panel's driver against memory that ends where the registers of X2 do
 // (drivers/display/DisplayMap.h): the first word of a hole is an unmapped page, so an
 // offset taken from another chip stops the test, as it stops the machine.

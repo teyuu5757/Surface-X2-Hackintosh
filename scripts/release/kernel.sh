@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # The kernel collection, the loader and the folder for the external disk's ESP (esp). own.sh makes the one for the internal disk of it.
 source scripts/release/env.sh
 container

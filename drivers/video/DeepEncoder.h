@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.10.25. Encoding HEVC with 10 bits (Main 10, for films in HDR). Until then the unit encoded 8 bits only, and a film in HDR was first made one of 8 bits
 // and then encoded by the processor.
 //

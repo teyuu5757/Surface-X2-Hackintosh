@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.9. What a device behind the application processors' SMMU (Arm MMU-500, 0x15000000) may reach: a context bank of its own with a
 // stage 1 table of its own, and the entries that send the device's streams there. Under Gunyah, as on Guoguang's Yoga, the hypervisor has done
 // that for the audio processor; here nobody has, and a stream that is not known is refused (sCR0.USFCFG, measured).

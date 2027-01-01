@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """build.py OUT VERSION: "Surface Camera.app" with the camera extension inside, in the new folder OUT, signed for this machine only. VERSION is
 a whole number that has to rise with each build that replaces one. After Guoguang's cmio/build.sh (eaa3489). It installs nothing."""
 import plistlib

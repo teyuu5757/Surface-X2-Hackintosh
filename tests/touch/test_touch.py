@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """What macOS hears of a finger, how often the panel is looked at, and the lines about it."""
 from pathlib import Path
 import re

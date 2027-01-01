@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // What diagnostics/SurfaceLab.cpp opens to a program, for the kernel and for the program. Development only.
 //
 // The addresses are the X2's own: Linux's glymur.dtsi (which mahua.dtsi, this chip, leaves as it is here) and, for the cameras, the CAMSS

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """floats.py < disassembly: whether a module for the NPU puts a value of the vector units' inner format (qf16, qf32) into memory as it is, which V81
 does not bring back right (floats.h). Follows every way through each function, says the places that do, and fails."""
 import re

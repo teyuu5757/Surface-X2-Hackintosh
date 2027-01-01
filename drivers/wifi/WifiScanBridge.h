@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Surface k27. Shared by the en0 user client and the radio worker. Never put
 // scan payloads, interface identifiers or authentication material in counters.
 #pragma once

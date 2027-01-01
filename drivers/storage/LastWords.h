@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.7.4. What the kernel said last, when it has crashed. The kernel's core keeps everything that goes to its console in a ring and calls the disk's
 // driver at the end (Guoguang's patch 0019, kernel/patches/xnu-x1e; his driver X1ENVMeBlock.cpp writes it to sectors that he keeps free). Here it goes to
 // a file of our start partition, LASTWORD.LOG, which installer/last_words.py puts there and reads: a page that says what it is, and 128 pages.

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent
+ * Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
  * Surface Pro 2076 user-space preview. Uses the CameraAbi.h RGB contract.
  * The caller owns three disjoint ranges and holds a live capture lease.
  */

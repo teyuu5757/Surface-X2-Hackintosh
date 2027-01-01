@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // USB 3 on the other pair of lanes (Usb4Phy.h, turn()): the side changes only while USB 3 is off and held in its reset, what the reset empties comes
 // back, nothing of USB4 or DisplayPort is written, and a side on which it does not start is left again.
 #include <cstdio>

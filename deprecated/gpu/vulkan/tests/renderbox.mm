@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.0.13. What SwiftUI draws with: this Mac's own RenderBox on the plug-in's device, against the stand-in kernel, so that
 // its shaders go through the translation layer and the Adreno compiler. On the Surface 27.3-0.0.12 stopped at ControlCenter's
 // first picture: the compiler had lost the upper half of an address in RenderBox's vertex shader, and none of our scenes had

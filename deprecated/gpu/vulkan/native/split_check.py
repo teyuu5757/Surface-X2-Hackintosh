@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """rc24. Reads a capture of the kernel's stand-in and tells, for each frame the
 kernel put in the ring, whether it begins where a command buffer of Turnip's
 begins: with the CP_BV_BR_COUNT_OPS that Turnip gives once there. A submission

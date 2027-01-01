@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 //
 // WifiScanCacheNotify: host-testable policy for posting APPLE80211_M_SCAN_CACHE_UPDATED (15 / 0x0f)
 // after scan completion so CoreWiFi (CWFEventTypeScanCacheUpdated) and legacy CoreWLAN clients such

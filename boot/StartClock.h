@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.9.4. EFI. Where the time before the kernel goes, for its arguments: x2-time=LOADER,CHOSEN,LEFT in milliseconds. The clock of the machine
 // counts from its reset. LOADER: the menu has loaded this driver, so all before is the firmware's; CHOSEN: the menu has ended; LEFT: the files are
 // read and checked, and the firmware is about to be left. Nothing depends on it.

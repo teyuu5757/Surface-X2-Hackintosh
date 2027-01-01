@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Gives each camera power, with its light on, asks it what it is, and takes the power away again. No picture is taken: the receivers stay off.
 #include "../Trial.h"
 #include "../../../drivers/camera/CameraBoard.h"

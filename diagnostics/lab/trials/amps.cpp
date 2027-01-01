@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The two amplifiers of the speakers, WITHOUT ANY SOUND: power, who they are, their protection set up and read back, power off again. The
 // switch of their output (0x3430) is only ever read here, and no stream is opened.
 #include "Amps.h"

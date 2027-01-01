@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 #pragma once
 // Only the measured T5 layout: 512-byte sectors, second partition starts at
 // 16 MiB, exactly 512 MiB, FAT32 with two mirrors and 4 KiB clusters.

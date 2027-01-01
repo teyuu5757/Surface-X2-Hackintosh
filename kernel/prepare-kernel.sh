@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # Stage from immutable Git objects. Never patch a reference or the EL1 tree.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

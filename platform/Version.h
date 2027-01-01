@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The version, in this one place: the kernel, the loader, the plug-ins and the
 // test programs include it, and the scripts read it with version.py. A new
 // version changes the three lines below, and gets an entry in

@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """bison for Mesa's two grammars on a Mac that has only Apple's bison 2.3 (build.py puts this in front of it as "bison").
 
 Mesa's vtn_asm.y and ir3_parser.y are bison 2.3's but for two spellings, and Meson adds warning options that 2.3 does not know:

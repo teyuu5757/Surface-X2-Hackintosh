@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """The core of TurnipMetal's kernel/, and the rings and contexts of its hardware driver, as objects for the Surface's kernel.
 
 Run where the Surface's drivers are compiled (the Linux container of kernel/prepare-linux.py), from the root of the project:

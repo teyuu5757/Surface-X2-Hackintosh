@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The panel's pin as an interrupt (TouchPin.h, LineWake.h), with a panel that holds the pin low as long as a report waits, and the pin's registers as
 // pinctrl-msm.c describes them: what a level has raised stays noted until it is cleared, and is noted again if it is still there.
 #include "../../drivers/touch/TouchPin.h"

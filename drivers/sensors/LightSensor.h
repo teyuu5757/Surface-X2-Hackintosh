@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.9. The light around the machine, from the sensor part of the audio processor (SensorStream.h): how bright, and how warm. As measured on
 // the Surface: this sensor only answers when it is asked for a steady stream, and only at certain rates.
 #pragma once

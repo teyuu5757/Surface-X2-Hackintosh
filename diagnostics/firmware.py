@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Audit a locally extracted Surface Pro 12th Edition firmware set. No installation or device I/O."""
 import argparse
 from hashlib import sha256

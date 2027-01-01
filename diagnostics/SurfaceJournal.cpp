@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // rc31, Surface 2076 only. The one writer of the tablet's journal
 // (surface-devices-*.log; until rc32 surface-m61-*.log). The drivers of the battery, Bluetooth, touch and Wi-Fi's
 // survey hand it their lines through the platform's driver, and none of them

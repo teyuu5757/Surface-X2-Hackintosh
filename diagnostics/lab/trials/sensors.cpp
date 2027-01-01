@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Which sensors the processor knows, and SECONDS of what the light sensor says (default 3).
 #include "../Trial.h"
 #include "../../../third_party/snapdragon-hackintosh/stage1-kc/native-display/X1ESensors.h"

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Offline tests, with synthetic data only. No firmware, SDK or network."""
 import contextlib
 import io

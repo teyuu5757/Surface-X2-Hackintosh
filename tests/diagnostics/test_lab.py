@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.1.9. The development driver SurfaceLab: what it opens to a program, that it goes by nothing else, and that no kernel has it."""
 from pathlib import Path
 import re

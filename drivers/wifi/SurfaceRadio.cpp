@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // rc31, Surface 2076 only. What has to be known before the Wi-Fi driver may start:
 // the card behind PCIe4 is on, linked and set up as the firmware left it. It
 // only reads, once, and then lets X1EWifi start. Until rc30 a part of the SAM's

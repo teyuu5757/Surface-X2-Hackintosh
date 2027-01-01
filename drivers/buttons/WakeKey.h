@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // When the system sleeps (suspend-to-idle, kernel/patches/surface-desktop/0019) one processor asks twenty times a second whether to wake.
 // This is the power button's answer. With interrupts off: it neither waits for a thread nor takes a lock.
 #pragma once

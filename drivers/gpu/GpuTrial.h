@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The GPU's start on the Surface: power, clocks, both banks of its SMMU, the GMU and its firmware, and the way back. Then the
 // kernel core of turnip/ gets the GPU (turnipRun), and this driver goes on to look after its health, its clock and the frames
 // that the display shows. Register and message formats are described in docs/en/surface-m7.md; the X1E bring-up order is adapted

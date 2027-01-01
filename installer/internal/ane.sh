@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # 27.3-0.5.0. Runs on the Surface, in the macOS of its internal disk: the neural engine for the system's Core ML, on the NPU (npu.sh comes first).
 #
 #   ane.sh              says what is there

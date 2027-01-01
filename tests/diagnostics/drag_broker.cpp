@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // rc24. The kernel's side of tests/diagnostics/drag_open.m: the client and the Broker of the driver, and a display that flips sixty
 // times a second.
 #include <cassert>

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.1.10. The cameras' parts that need no hardware, and what keeps them private."""
 from pathlib import Path
 import subprocess

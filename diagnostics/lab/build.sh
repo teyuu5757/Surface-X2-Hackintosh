@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # The development tool for the Surface: build.sh OUT makes the program, build.sh OUT TRIAL.cpp a trial for `lab serve`.
 set -e
 cd "$(dirname "$0")"

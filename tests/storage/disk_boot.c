@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // drivers/storage/DiskBoot.h on a model of the firmware's PCI driver. Only the header of a device may be read, and nothing written.
 #undef NDEBUG
 #include <assert.h>

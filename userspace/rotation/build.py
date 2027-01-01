@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """build.py OUT: the program that turns the picture, and its launch agent, in the new folder OUT. Installs nothing (installer/internal/devices.sh)."""
 from pathlib import Path
 import shutil

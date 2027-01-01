@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """turnip_report.py on lines made from the kernel's own formats (drivers/gpu/GpuDriver.h) and on a log as SurfaceTurnip.app writes it."""
 from pathlib import Path
 import re

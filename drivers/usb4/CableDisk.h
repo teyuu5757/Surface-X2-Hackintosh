@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The disk behind a Thunderbolt or USB4 cable as the system has it: like the internal one (drivers/storage/SurfaceNVMe.cpp), with the same distribution of
 // requests over many commands (DiskLanes.h), but one that may go at any moment. Then everything that was asked has an answer, an error, and the disk is
 // taken out of the system; whoever still holds it is told that there is none.

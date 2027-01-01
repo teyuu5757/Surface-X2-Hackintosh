@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The disk behind a cable as the system has it (drivers/usb4/CableDisk.h), with several threads that read and write it at once, and what happens by
 // itself with a plug (Cable.h). The cable goes at any moment: every request that was taken has one answer, its memory is given back, whoever asks
 // afterwards is told that there is none, and the next plug finds everything in order.

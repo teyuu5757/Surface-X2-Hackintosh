@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // As much of the kernel as the NPU's doors use (NpuDoor.h, AneDoor.h), with pictures that programs share and events that they wait for.
 #pragma once
 #include "Machine.h"

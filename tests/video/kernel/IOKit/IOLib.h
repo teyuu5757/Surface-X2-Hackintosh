@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // As much of IOKit as drivers/video/VideoEngine.h uses, for a test in a program.
 #pragma once
 #include <cassert>

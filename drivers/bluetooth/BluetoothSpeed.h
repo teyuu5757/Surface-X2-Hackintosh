@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // How fast the serial line to the Bluetooth controller is. The firmware of the tablet has started the controller and left it at 115200
 // baud, about 90 kbit/s of data: enough for a mouse, not for headphones (a stereo stream takes 330). 3.2 Mbaud is what Windows sets by the
 // controller's own table (tag 17 of hmtnv20.bin) and upstream by the same command as here (X1EQcaBt.c, 0xfc48).

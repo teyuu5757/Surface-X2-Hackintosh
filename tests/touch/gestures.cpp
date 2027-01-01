@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // What macOS hears of a finger, through the driver's own code (test_touch.py cuts it out of TouchDriver.h). Places in points of the desktop.
 #include "../../drivers/touch/Touch.h"
 #include "../../drivers/touch/Gestures.h"

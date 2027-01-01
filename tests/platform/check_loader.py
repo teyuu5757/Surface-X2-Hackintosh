@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Exercise the M6.1 EFI loader in QEMU. Stop at the pre-EBS marker."""
 import argparse
 import os

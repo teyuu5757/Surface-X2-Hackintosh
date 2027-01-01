@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // rc31. What the loader found in this machine's tables, from the boot arguments.
 // Each driver of the tablet reads it for itself (until rc30 the SAM's did for all).
 #pragma once

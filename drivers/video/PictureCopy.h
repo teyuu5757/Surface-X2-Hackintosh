@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // A decoded picture goes from the video unit's buffer into the program's surface. Most of the time is not the copying but the pages of the surface, which
 // the kernel enters one by one as they are touched: 5.6 ms for a picture in 4K, and about 21 ms in 8K, of which there are to be 60 a second (27.3-0.3.5,
 // measured, and by its size). So a large picture is cut into pieces, and three helpers do them together with the thread that brought it.

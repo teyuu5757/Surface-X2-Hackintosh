@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // X2 Surface touch D0. Relative to GPIO32. The interrupt stays input-only.
 // Set each output latch high before enabling output. Never pulse reset.
 #pragma once

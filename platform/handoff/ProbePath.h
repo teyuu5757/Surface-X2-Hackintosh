@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Read-only, target-specific M6.6 sampler shared by DarwinBoot and SurfaceSAM.
 // Arm IHI 0070 G.a 5.2, 6.3. Do not use the snapshot to authorize DMA.
 // No polling, command submission, PCI writes, arbitrary MMIO or RAM dumps.

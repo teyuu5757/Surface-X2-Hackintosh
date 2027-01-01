@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // shot front|rear pattern|real [PICTURES]: the way from a camera to the memory. "pattern" is the camera's own test picture (colour bars), with
 // which nothing of the room is taken. A real picture stays on the Surface (camera/*.png); what is printed is numbers.
 // Needs camera/front.txt and camera/rear.txt from drivers/camera/module.py.

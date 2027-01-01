@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // How often the panel is looked at, and how often it may be started anew.
 //
 // Its line tells whether a report waits, so a look costs one register. While fingers are on it that happens every 2 ms, and for half a

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // rc31, Surface 2076 only. The Bluetooth controller behind QUP1's SE6, a driver
 // of its own: until rc30 it was a part of the SAM's, and started after Wi-Fi's
 // survey and before touch. It shares nothing with touch but clock votes, and

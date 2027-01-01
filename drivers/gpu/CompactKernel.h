@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // A local rollback image uses one flag byte per 4 KiB page, followed by
 // the nonzero pages in order. The caller pins both lengths and the CRC
 // of the reconstructed kernel. No offsets or sizes come from the file.

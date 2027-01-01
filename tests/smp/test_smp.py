@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Offline M4 tests. Synthetic data only. No firmware or KC input needed."""
 from pathlib import Path
 import struct

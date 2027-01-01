@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The first steps of USB4 on the Surface, when somebody asks for them (SurfaceUSB4.cpp), and never else:
 //   look()     what clocks, switches, pads and ports say. Only reads, and neither a router nor a PHY without power
 //   plugs()    talks to the processor that knows what is plugged in (PlugLink.h)

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // platform/Watch.h: the time runs out only if nobody renews it, there is one thread at the most, and none is missing when it is wanted.
 #include "../../platform/Watch.h"
 #include <atomic>

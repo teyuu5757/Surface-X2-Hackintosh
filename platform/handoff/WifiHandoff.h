@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Bracket up to three ExitBootServices calls in memory already owned by the
 // loader. No file, allocation, boot-service call or Stage 2 table access here.
 #pragma once

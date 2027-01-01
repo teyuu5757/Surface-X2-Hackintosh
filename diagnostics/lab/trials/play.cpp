@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // play quiet [SECONDS]           zeros go the whole way to the amplifiers, whose output stays switched off: no sound
 // play tone LEVEL SECONDS HZ     a tone, faded in and out. LEVEL is what reaches the amplifiers, in dB below the loudest: -60 is hardly to be
 //                                heard. More than -30 is refused here. Only with the user's word, and with the user there.

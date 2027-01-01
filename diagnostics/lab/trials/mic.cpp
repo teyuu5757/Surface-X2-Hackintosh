@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // S seconds of the two microphones (default 2): how loud, how high. No sound is kept or sent: only numbers leave this trial.
 #include <math.h>
 #include "../Trial.h"

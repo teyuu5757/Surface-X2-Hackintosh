@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Surface 2076, QUP2 SE6 (SAM) and QUP1 SE6 (Bluetooth H4). Static board resources only. No DMA, IRQ routing,
 // firmware downloads, USB register writes or changes to power policies.
 // Hardware references and the host register model are listed in surface-m6.md.

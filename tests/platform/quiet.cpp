@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // platform/QuietPace.h: a loop that finds something looks often, one that has been quiet for long seldom, also where the clock goes around.
 #include "../../platform/QuietPace.h"
 #include <cassert>

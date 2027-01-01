@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // platform/PowerLog.h on a model of the arbiter: what is asked of the bus, and what comes of answers that are not the expected ones.
 #undef NDEBUG
 #include <cassert>

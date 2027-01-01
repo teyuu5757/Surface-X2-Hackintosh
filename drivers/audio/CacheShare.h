@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.12. The audio processor's shares of the system cache (LLCC). To save power it works out of the cache alone at times ("island"), and
 // ends itself when nobody has set that share up: "Island SCID 12 is not configured" (27.3-0.1.11, when the microphones were opened while the
 // light sensor ran). Linux sets up the shares of all parts at its start; here only the audio processor's own three, and only those that nobody

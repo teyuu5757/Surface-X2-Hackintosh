@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The link to the NPU once it runs (NpuStart.h): GLINK on the queues in the shared memory, and its one channel for calls (FastRPC). GLINK is
 // Guoguang's (eb4b443, QcomGlink; BSD-2-Clause-Patent), unchanged; the order was read in Linux's qcom_glink_smem.c as a specification. What goes
 // through the channel is in NpuCalls.h.

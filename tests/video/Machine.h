@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // A Snapdragon X2 as far as its video unit needs one: clocks and switches that come on in time, the secure world, the SMMU, and the unit's
 // firmware up to its first word. What would stop the real machine ends the test: a register without power or clock, the second codec, which
 // this chip does not have, memory that no table gives.

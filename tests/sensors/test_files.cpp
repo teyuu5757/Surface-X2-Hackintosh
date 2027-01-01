@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The sensors' files in memory (SensorFiles.h): what may be read, what may be written, and that nothing leads elsewhere.
 #include "../../drivers/sensors/SensorFiles.h"
 #include <assert.h>

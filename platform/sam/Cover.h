@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.9.0. The keyboard cover. Its keyboard and its touchpad are HID devices behind the SAM: the SAM says whether a cover is there, and then the
 // cover's own controller (target 2, "KIP") gives the devices' descriptors and sends each report as an event. So it is on every Surface Pro from the
 // 8th on (Linux: surface_aggregator_hub.c, surface_hid.c, surface_aggregator_registry.c, read as a specification; its list for the Surface Pro 11

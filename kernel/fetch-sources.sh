@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # Minimal source set for the standalone EFI and the QEMU k27 assembly test.
 # Existing checkouts are only inspected. No Linux SDK, KDK or IPSW downloads.
 set -euo pipefail

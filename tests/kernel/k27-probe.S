@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // QEMU-only link partners for the real k27 cold path. No C arm_init or OS.
 // A high-VA fetch through TTBR1 must work before the UART result is possible.
 .text

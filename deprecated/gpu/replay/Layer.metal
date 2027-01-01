@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Surface Gen8 lowering target. Uniforms and six gathered vertices are
 // data only. Nothing from the caller can select code or address a GPU VA.
 #include <metal_stdlib>

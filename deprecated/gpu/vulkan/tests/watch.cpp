@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // What WindowServer does when a frame comes late (SurfaceWatch.h): a thread that
 // commits a frame every 8 ms, then works, waits, and has nothing to do.
 #undef NDEBUG

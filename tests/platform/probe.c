@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Synthetic backing only. Model the observed SID, stream-table geometry,
 // concatenated L1 and 128 MiB allocation without copying vendor memory.
 #include <assert.h>

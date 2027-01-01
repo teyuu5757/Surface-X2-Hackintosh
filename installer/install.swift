@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Create a new, local sparse Mac VM disk using Apple's installer. Never attach
 // a block device or replace an existing directory. Run on Apple silicon.
 import Foundation

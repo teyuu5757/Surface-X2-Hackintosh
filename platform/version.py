@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """The versions of Version.h, for scripts: python3 platform/version.py [version|id|revision|driver|turnip]"""
 from pathlib import Path
 import re

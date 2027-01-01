@@ -1,5 +1,6 @@
 #!/bin/zsh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # Stage 1 of the native route, the part a Mac can check. The driver of
 # stage0.sh runs against the kernel's own code for the interface, the window's
 # page tables and the ring frame (kmd_host.cpp), three ways:

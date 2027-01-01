@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The neural engine that programs see (AneDoor.h, AneQueue.h): programs ask, a service in x1e-aned's place answers, and the NPU reaches the pictures.
 #include "Run.h"
 #include "Kernel.h"

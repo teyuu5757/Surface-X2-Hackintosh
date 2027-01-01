@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Compile M4 PID 1 and reuse the exact M3 child without modifying M3."""
 import hashlib
 from pathlib import Path

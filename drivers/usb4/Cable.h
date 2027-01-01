@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // What happens by itself when a USB4 or Thunderbolt device is plugged in, and when it does not work out. One port is served at a time. A device that has
 // no disk for us, or whose link does not come up in three tries, is left alone until its plug is out; before the last try its connector is reset, so that
 // both ends agree anew. It cannot be sent back to USB 3 (measured, 27.3-0.9.51): the firmware hears only once after a start whether the system takes

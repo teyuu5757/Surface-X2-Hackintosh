@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.5.0. The folder that installer/internal/ane.sh installs from:
 
   ane.py WORK USER        what drivers/npu/user/build.sh has made in USER, and the two jobs -> WORK/ane"""

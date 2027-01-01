@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.9.3: kernel/patches/surface-desktop/0010, the part that a Mac can run."""
 import re
 import subprocess

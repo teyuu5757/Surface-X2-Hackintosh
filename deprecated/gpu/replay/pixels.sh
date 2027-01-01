@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # The same pictures with the system's Metal, r30c's plug-in and this one, compared pixel by pixel.
 source scripts/release/env.sh
 H=$D

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // drivers/video/HeldSurfaces.h: programs whose films come and go; nothing is kept twice, lost or forgotten, and never more than there are addresses for.
 #undef NDEBUG
 #include <cassert>

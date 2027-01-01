@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.1.6. installer/apfs_ids.py on small containers that this Mac's own APFS has made, and checks again afterwards."""
 import hashlib
 import io

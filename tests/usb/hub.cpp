@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Host model of the port -> hub driver -> USB device -> root port -> controller
 // registry chain. Include the same Surface factory and descriptor path as the KC.
 #include <cassert>

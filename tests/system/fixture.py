@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Sparse test-only USB GPT disk. No host devices, identities or system files."""
 import hashlib
 import shutil

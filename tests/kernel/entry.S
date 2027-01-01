@@ -10,6 +10,7 @@
 #define COUNTER cntvct_el0
 #endif
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // QEMU virt only. Synthetic Mach-O entry, independent of XNU and its symbols.
 // No stack or firmware calls. Only this test knows the virt PL011 and GIC map.
 .text

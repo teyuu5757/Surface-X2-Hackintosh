@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.1.8. A new start partition for the internal disk (installer/internal/start.sh), on a disk image of this Mac: above all that nothing
 is written while the graphics driver that the new kernel asks for is not there, as in 27.3-0.1.7."""
 import gzip

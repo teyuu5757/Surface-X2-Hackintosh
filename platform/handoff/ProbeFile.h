@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Exact loaded USB volume only. No create, resize, partition I/O, volume
 // search or EFI variable. One preallocated 1 KiB slot per desktop boot.
 #pragma once

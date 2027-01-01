@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # The Metal plug-in of the first route: build it, and run it against a stand-in for the kernel.
 source scripts/release/env.sh
 here="$PWD/$D"

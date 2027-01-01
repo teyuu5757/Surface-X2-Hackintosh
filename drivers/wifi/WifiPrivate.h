@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Arm IHI 0070 G.a 3.21.3, 4.4.3.2 and 5.2. Per-requester Stage 2
 // domain for the OS-owned WCN7850, not a reset of the shared PCIe SMMU.
 // Keep firmware tables and all other streams untouched. No identity fallback.

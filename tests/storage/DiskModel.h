@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The model of a disk, its port and the SMMU, for nvme.cpp and tests/usb4/serve.cpp. It ends the test at every write that is not expected, at every
 // sector written outside of what may be written, and at every access of the disk that the SMMU would not let through.
 #pragma once

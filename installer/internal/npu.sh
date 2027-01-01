@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # Runs on the Surface, in the macOS of its internal disk: what the NPU needs beside the kernel.
 #
 #   npu.sh              says what is there

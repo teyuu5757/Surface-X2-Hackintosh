@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Subset of UEFI 2.11, AArch64 ABI. Unused protocol slots deliberately opaque.
 #ifndef PROBE_UEFI_H
 #define PROBE_UEFI_H

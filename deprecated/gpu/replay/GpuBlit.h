@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Fixed Adreno X2-85 linear render passes. See docs/en/surface-m7.md for
 // Gen8 register layouts and the native-metal blit completion protocol.
 #pragma once

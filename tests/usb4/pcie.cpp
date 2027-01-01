@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The root port behind a router and the search for a disk (drivers/usb4/Usb4Pcie.h), on trees of bridges as different cases have them. The model finds
 // a device the way the hardware does, by the numbers and windows that the bridges were given. What restarts the real machine ends the test: a register
 // without its clocks, power or reset, and a device without a link.

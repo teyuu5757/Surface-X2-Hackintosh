@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // platform/handoff/PowerOff.h: the loader's page tables, walked here as the processor does it.
 #undef NDEBUG
 #include <cassert>

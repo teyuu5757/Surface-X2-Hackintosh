@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.6. EFI. Is a volume on our own partition of the internal disk? Its type in the disk's table (GPT) says so; no other partition has
 // that type, not even the copy on the external disk that it was installed from. By UEFI 2.11, 5.3 (GPT) and 10.3.5 (device paths).
 #ifndef SURFACE_OWN_PARTITION_H_

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The second step of the external display (27.3-0.10.2): the picture's own link. On it goes either what the display engine sends (stream(), for the
 // desktop: drivers/display/ScreenPipe.h) or a test picture that the DisplayPort controller draws by itself (show()).
 //

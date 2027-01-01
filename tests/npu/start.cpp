@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The NPU of the X2 is loaded, started, linked and asked what it can do (drivers/npu) on the machine of Machine.h. Every step may fail; then the right
 // reason comes, and what can be taken back is. The audio processor goes the same way with its own numbers, for both share AdspStart.h. With two
 // files as arguments (the device tree and the firmware of the NPU) the real images are taken apart and put in their places as well.

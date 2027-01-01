@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // platform/LineWake.h on a clock of its own: a device that sends when it likes, a system that writes, and an interrupt that comes, never
 // comes, is lost now and then, or comes without a reason.
 #include "../../platform/LineWake.h"

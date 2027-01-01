@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Synthetic AML for a zero-speed UART ResourceTemplate. No firmware required.
 #include "../../platform/acpi/SamAcpi.h"
 #include <assert.h>

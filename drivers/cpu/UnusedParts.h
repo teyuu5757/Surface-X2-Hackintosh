@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Parts of the chip that the firmware has left running and that nothing on this tablet uses: read on the machine, 27.3-0.9.37. Linux switches off at the
 // end of its start whatever no driver has asked for (clk_disable_unused, genpd_power_off_unused), and so do we, with these alone:
 //

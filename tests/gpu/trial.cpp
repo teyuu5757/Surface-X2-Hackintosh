@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The GPU's start and end (drivers/gpu/GpuTrial.h) on a model of the hardware: clocks, the SMMU, the GMU and its queues, the CP's
 // registers. SurfaceTurnip.cpp is checked on its own (turnip_start.cpp); here a stand-in takes its place. Until 27.3-0.0.23 this file
 // also had the two older routes' jobs (deprecated/gpu).

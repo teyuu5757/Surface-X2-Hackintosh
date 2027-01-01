@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // When the GPU's interrupt is taken, and when it is relied on (turnip/SurfaceTurnip.h, heed). No device of this machine has had one of the kind
 // before (a shared line of the GIC), so it is tried with the desktop on the screen, never while the machine starts, and every step can be taken back:
 //

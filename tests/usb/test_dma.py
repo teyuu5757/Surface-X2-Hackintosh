@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """The USB controllers' address table, with the memory that macOS really gets.
 
 From 27.3-0.8.1 to 0.9.24 no USB controller started: the window of memory had grown, two places in the driver still asked for the old size, and every test

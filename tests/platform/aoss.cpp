@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // A message to the always-on processor (Aoss.h and Guoguang's QcomQmp.c), against
 // a stand-in for its half of the link.
 #undef NDEBUG

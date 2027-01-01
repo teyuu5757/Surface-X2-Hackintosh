@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // BluetoothLine.h: a controller that takes nothing before it has sent, one that sleeps, and one that has died.
 #include "../../drivers/bluetooth/BluetoothLine.h"
 #include <cassert>

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Surface 2076 only, since 27.3-0.1.9. The audio processor's owner: it starts it once, keeps the link to it, and gives the system the speakers
 // and the microphones (by the plug-in in hal/), the light sensor (as Apple's own kind of sensor, by Guoguang's X1EAmbientLight.h) and the motion
 // sensors (drivers/sensors/MotionDevice.h).

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // forget [SECONDS]: do all processors forget an address when the kernel says so? For kernel/patches/surface-desktop/0011. Six threads read and write
 // a piece of memory of 1 to 5000 pages, so that their processors know its addresses. Then the piece
 //   - is replaced by a new one at the same place: every thread has to see zeros, not what was there, and

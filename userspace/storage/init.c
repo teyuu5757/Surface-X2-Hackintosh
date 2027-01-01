@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Static PID 1 for the M5 diagnostic. There is no persistent write syscall
 // in the test. The two route builds have no block I/O code at all.
 #define DARWIN_SYSCALL_USE_SDK_TYPES

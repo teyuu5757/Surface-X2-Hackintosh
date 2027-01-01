@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.1.9. Reads a camera module's description as Microsoft's driver package for the Surface has it (com.surface.sensormodule.*.bin): how the
 sensor is started, stopped and set for each of its picture sizes. The file belongs to the owner's machine and stays there; nothing of it is in
 this repository, and this program only makes the small list that our driver reads.

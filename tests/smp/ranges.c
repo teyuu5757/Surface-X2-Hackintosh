@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Exercise the very same interval predicates as DarwinBoot, in both passes.
 #include <assert.h>
 #include <stdint.h>

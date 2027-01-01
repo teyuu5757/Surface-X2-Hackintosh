@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.6. EFI. Started from our own partition of the internal disk, the loader sees to it that the next start comes here as well, where
 // the menu has macOS and Windows. It keeps one entry of the firmware (Boot####) for this partition and names it as the one for the next
 // start alone (BootNext). BootOrder is only for the user: it is neither read nor written, and the entry is not in it. A start that does not

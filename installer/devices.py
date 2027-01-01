@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.1.10. The folder that installer/internal/devices.sh installs from:
 
   devices.py WORK        WORK/data (the owner's firmware and settings), WORK/hal, WORK/camera-app, WORK/rotation, WORK/absent -> WORK/devices

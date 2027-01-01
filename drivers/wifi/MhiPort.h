@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Numeric board ABI shared with the separately built MHI transport.
 #pragma once
 enum M6BootEvent {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.0.12. Which uses of a picture make the driver copy it. Every combination of a format, a usage, a view and a way of
 // drawing, on a texture over an IOSurface and on a private one, a few frames each; and the driver's own count of its copies
 // (native/patches/0007) before and after. A window system draws hundreds of such pictures in each frame, and one that is copied

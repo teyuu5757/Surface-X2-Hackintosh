@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The clock votes that the SAM's UART, Bluetooth and touch share: in every order
 // of starting and ending, whoever still runs keeps its clocks, bits of others
 // are left alone, and the firmware's word is back at the end.

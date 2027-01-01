@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Does memory keep what programs put there, and are rights taken away on every core at once? For changes to the kernel's page faults and address tables.
 //   pages [SECONDS] [THREADS]
 // Each thread plays with memory of its own in random order: new pages must read as zeros, written pages must keep their pattern through forks, copies, partial

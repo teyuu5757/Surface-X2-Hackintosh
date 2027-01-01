@@ -1,5 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # Local, ad-hoc signed foreground app. The hardware-free check never initializes a radio.
 set -eu
 root="$(cd "$(dirname "$0")" && pwd)"

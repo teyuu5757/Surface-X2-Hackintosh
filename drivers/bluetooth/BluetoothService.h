@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // BlueTool observes the same readiness format as the reference H4 transport.
 // A root-only event counter cannot change the link, a UART or any controller.
 #pragma once

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.5. What the system asks of the internal disk, before the disk hears of it: which requests are served at all, and in which order.
 // 27.3-0.1.6: also requests to write, but only to sectors of our own partitions.
 #pragma once

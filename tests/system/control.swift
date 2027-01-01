@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Control boot with Apple's VM firmware, kernel and device model. Never open
 // the installer output for writing or connect the guest to the network.
 import AppKit

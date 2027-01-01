@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Decode the plug-in's "sites" lines: where render passes were first refused.
 
 The plug-in logs, at most every five seconds, every source line at which a

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Why frames came late while SurfaceDrag moved its window (27.3-0.0.7), and, since 27.3-0.0.11, what the window system
 did in every gap of 20 ms and more between two frames and how much the driver copied.
 

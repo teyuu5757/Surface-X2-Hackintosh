@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The model of the whole machine for trial.cpp and link.cpp: both ports, the USB 3 controllers, the shared memory, the pads, and routers that find the
 // questions in the memory only by the SMMU's tables and answer them. At the other end of the cable there can be a device (Peer), as strict as we know
 // it: a Thunderbolt 3 one has nothing where USB4 has its commands, and whoever writes there ends the test. Nor does it say by which adapter it is

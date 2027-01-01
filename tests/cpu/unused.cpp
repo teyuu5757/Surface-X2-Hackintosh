@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // drivers/cpu/UnusedParts.h: what the firmware has left on is switched off in Linux's order, and nothing else is touched.
 #undef NDEBUG
 #include <cassert>

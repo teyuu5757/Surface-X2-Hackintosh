@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Included only by the Surface build of the BSD native-wifi board adapter.
 // Require the exact measured ECAM, a verified EFI BAR and a private low
 // allocation. Keep the global SMMU policy and the interrupt controller intact.

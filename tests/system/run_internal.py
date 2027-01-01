@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.1.6. The way of the system to the internal disk, in the emulator, with the driver and the programs that the Surface gets.
 
   run_internal.py prepare WORK SYSTEM IMAGE   WORK gets two disks. usb.img is like the external one: the system of SYSTEM (a whole disk),

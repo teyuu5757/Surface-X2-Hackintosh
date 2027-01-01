@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // One pre-driver snapshot, on the SAM worker. No new polling or DMA owner.
 // RAM mappings are read-only and released before publishing SurfaceWifiReady.
 // rc28: the loader's map is read once, by SurfacePlatform; the others copy it.

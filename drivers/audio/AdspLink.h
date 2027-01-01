@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.9. Talking to the audio processor once it runs (AdspStart.h): GLINK on the queues in the shared memory, its channel "adsp_apps" for
 // the audio system's packets, and one command at a time with its answer. The protocols are Guoguang's (eaa3489: QcomGlink, X1EGpr,
 // X1EAudioReach; BSD-2-Clause-Patent), unchanged; the order is that of our AdspEdge.h and Adsp.h of 2026-12-27 (branch surface-pro-x2e-m8).

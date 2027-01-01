@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.1.6. Puts what the internal disk gets behind the last partition of the external one, for installer/internal/install.c to copy.
 
   external_parts.py sums FOLDER               first: what the three parts are

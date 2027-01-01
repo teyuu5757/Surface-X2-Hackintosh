@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.9. A file of the machine's owner that a driver reads: firmware and settings from Microsoft's driver package, which the installer has
 // put into one folder of the Data volume. Only a plain file there that belongs to root and that nobody else can write.
 #pragma once

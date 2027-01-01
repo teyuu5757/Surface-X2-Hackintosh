@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.1. Why the machine was reset the last times, as the power management chip has it. The PMK8850 keeps a record of every
 // power-on, power-off and fault in memory of its own, which outlives a reset: a supply that collapsed, a rail that gave too much
 // current, heat, a watchdog. Here it is copied to the journal as it is, and diagnostics/power_report.py says what it means.

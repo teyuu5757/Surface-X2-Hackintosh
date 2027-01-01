@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // npu-check: does the NPU calculate, and is what it says right? For the Surface, as root. It goes from the simplest to the hardest, says each step
 // before the next one begins, and ends with the first that is wrong, so that its last line tells where:
 //

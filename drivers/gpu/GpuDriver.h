@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 26C60, Surface 2076. The GPU's worker, independent of display matching and
 // the SAM polling loop. A journal that keeps every line gates each step; since
 // rc29 it may still be in memory when the GPU starts.

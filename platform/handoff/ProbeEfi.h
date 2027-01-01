@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Included after SamBoot.h. Never relax the RAM policy for a reserved
 // descriptor. AT S1E2R reports a CPU translation, not DMA authorization.
 #pragma once

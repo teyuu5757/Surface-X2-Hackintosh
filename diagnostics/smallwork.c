@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // smallwork KIND SECONDS: how long one kind of the kernel's small work takes, done without a pause for so long: syscall, stat, open, fault, thread, pipe, exec.
 // For the table in README.md. clang -O2 -o smallwork diagnostics/smallwork.c
 #include <fcntl.h>

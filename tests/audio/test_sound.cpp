@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The ring between the kernel and the sound plug-in, and the beat, without any hardware.
 #include "../../drivers/audio/SoundRing.h"
 #include <assert.h>

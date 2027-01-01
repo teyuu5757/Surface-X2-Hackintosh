@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // What a kernel does when the dispatch library of macOS 27 tells it who holds a queue (kevent_id, fflags bit 0x200; kernel/patches/surface-desktop/0022).
 //
 //     clang -fobjc-arc -O1 -framework Foundation diagnostics/workloop.m -o workloop

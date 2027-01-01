@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // PCIe capability and Arm IHI 0070 event observations for the one verified
 // Surface PCI4 link. All public results are counts, categories or masks.
 #pragma once

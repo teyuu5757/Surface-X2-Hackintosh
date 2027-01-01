@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Host doubles for descriptor lifetime and selector tests. These do not
 // emulate IOKit service matching, authentication or the macOS sandbox.
 #pragma once

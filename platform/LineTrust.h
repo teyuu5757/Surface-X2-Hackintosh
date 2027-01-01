@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // When an interrupt is relied on. 27.3-0.7.2 for the Wi-Fi card, 27.3-0.9.23 for the Bluetooth controller's serial line as well.
 //
 // Wi-Fi: The card writes a word for each interrupt, and the root port, which knows the address, turns

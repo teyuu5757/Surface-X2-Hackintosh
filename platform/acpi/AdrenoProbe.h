@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Surface 2076, M7.1. Static evidence only. No AML evaluation, MMIO or DMA.
 // See docs/en/surface-m7.md for the scope of each match.
 #pragma once

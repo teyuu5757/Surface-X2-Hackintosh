@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // rc29. The GPU has a service of its own (SurfaceGPU.cpp). Until rc28 its worker
 // belonged to the display's driver and began once the display was lit.
 // The Broker is what the GPU, the display and the clients of Metal share. It is

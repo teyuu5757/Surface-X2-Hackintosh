@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # 27.3-0.1.6. The same kernel with the drivers for the emulator, and the start files for its two disks: the external one, and the internal
 # one with the identities in $2 (ids.json of installer/internal_image.py). tests/system/run_internal.py uses them.
 source scripts/release/env.sh

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.7.4. The file for the kernel's last words on the start partition (drivers/storage/LastWords.h):
 
   last_words.py make FILE     the file as it is installed, LASTWORD.LOG. It has to be the first one on the volume, which then has it in one piece

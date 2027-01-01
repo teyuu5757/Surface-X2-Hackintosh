@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The second picture's way through the display engine (drivers/display/ScreenPipe.h), on a model of its registers: whatever lies in a hole ends the
 // test as it ends the machine, and so does every write to a part of the panel's.
 #include <map>

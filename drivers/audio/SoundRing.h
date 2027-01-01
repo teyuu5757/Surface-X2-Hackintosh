@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.9. One direction's samples between the kernel and the sound plug-in (AudioAbi.h). What the plug-in writes is not trusted: a wrong
 // cursor gives silence, never a place outside of the ring.
 #pragma once

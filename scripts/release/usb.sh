@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # Boot the candidate's ESP in the emulator from a USB disk image, with the log slot of the EFI.
 source scripts/release/env.sh
 container

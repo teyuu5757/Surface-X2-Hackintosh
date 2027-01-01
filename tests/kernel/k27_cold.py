@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Build only the cold CPU assembly from the staged k27 tree with Xcode.
 
 Use the real headers and macro bodies. Stop at the arm_init ABI with a

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """An external display's way through the display engine leaves the panel's alone."""
 from pathlib import Path
 import re

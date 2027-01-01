@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // X2 PCIe4 read-only endpoint survey. The Wi-Fi data path is not started.
 #pragma once
 #include <stdint.h>

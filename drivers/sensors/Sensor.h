@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Survey the APPS/ADSP directory and validated queue indices. No GLINK endpoints opened,
 // no payloads inspected, no attempt to start, stop or patch a processor.
 #pragma once

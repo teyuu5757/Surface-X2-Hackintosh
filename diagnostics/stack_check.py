@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """List the stack frames of the project's drivers in a linked kernel collection.
 
 Kernel threads have a 16 KB stack and no host test runs under that limit, so

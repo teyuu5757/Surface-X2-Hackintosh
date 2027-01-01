@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.9. One request to the power processor (RPMh), by the second of the two boxes for requests that count at once. The packets are
 // Guoguang's QcomRpmh.c (eaa3489, BSD-2-Clause-Patent); that the boxes of the X2 lie 0xd00 further is glymur.dtsi's. BOARD: get and set for
 // the place Rsc, pause(microseconds), and alone(bool): nobody else is at the box in between.

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // drivers/cpu/MemoryVote.h: the words that the power processor gets, and that it gets none if its table of names is another one.
 #undef NDEBUG
 #include "../../drivers/cpu/MemoryVote.h"

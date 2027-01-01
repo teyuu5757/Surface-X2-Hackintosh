@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.1.8. The folder that takes a new version to a Surface whose macOS is on the internal disk, for installer/internal/start.sh:
 
   start_update.py WORK                  WORK/own/{esp,boot.img} of scripts/release/own.sh -> WORK/update

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.1.6. From a disk with the prepared macOS: an image of the partitions for the internal disk, with identities of its own.
 
   [sudo] internal_image.py copy SOURCE FOLDER     SOURCE: /dev/diskN, or a file that is a whole disk. It is only read; a device needs root.

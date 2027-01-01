@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Local verification only. Use a separately obtained Apple source checkout.
 
 No downloads, KEXT extraction or changes to the input repositories. Compile

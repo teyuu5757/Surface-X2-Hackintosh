@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // rc28. What the drivers of this machine have in common, kept by one small
 // driver that starts before all of them (SurfacePlatform.cpp): what the loader
 // handed over, and the clocks that several devices share. A driver finds it by

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // rc28, Surface 2076 only. The first driver of this machine to start. It reads
 // what the loader left in memory before a driver that owns those pages starts,
 // and is the only one to change the clock votes that devices share. It starts no

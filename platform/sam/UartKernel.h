@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The registers of the two serial engines, for Uart.h: the SAM's and Bluetooth's.
 #pragma once
 #include <IOKit/IODeviceMemory.h>

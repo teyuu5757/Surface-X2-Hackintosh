@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.0.4, Surface 2076 only. The CPU's clocks by load, temperature and power.
 // CpuScale.h decides, Scmi.h asks the power processor for the level; the voltage of a
 // level is the firmware's. 27.3-0.0.3 measured only, and by a wrong message number

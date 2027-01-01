@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The sensors behind the audio processor, against a processor made here: which sensors it has, which rates it takes, and when it says nothing. Then
 // which edge of the panel is up, and what programs read.
 extern "C" {

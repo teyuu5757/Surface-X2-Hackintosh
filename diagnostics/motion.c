@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Shows what the motion sensors say, as any program can read them: motion [SECONDS]. Build: clang -O2 -o motion diagnostics/motion.c -framework IOKit
 // -framework CoreFoundation. While it runs the kernel's driver has all of them on (drivers/sensors/MotionSensors.h), and afterwards only the slow
 // accelerometer again. X to the right of the panel in landscape, Y to its top, Z out of the glass (MotionReport.h).

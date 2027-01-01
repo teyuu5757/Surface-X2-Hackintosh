@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.9.24. The pin by which the panel says that a report waits (GPIO 43, low as long as one does), as an interrupt.
 //
 // Register places and bits: Linux's table for this chip (pinctrl-glymur.c, PINGROUP) and pinctrl-msm.c; upstream's X1ETlmmHidIrq.h has the same for its

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Synthetic DeviceOps exercise the same bounded tablet scan as the EFI loader.
 #include "../../platform/acpi/SamAcpi.h"
 #include "../../platform/acpi/TabletAcpi.h"

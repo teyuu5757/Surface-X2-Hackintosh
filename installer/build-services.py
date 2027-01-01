@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Build the ARM64 radio services on macOS. Never mount a volume or run a target executable."""
 import argparse
 from pathlib import Path

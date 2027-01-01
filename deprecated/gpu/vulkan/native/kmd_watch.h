@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // rc24. What a submission reads, noted when it is given and compared when it
 // ends. Since rc22 a client goes on while the GPU works: what it changes or
 // gives back too early the GPU reads wrongly, or not at all, and on the

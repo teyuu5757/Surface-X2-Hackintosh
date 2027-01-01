@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.9.18. How long a loop may rest that looks for something which cannot announce itself.
 //
 // [measured, 27.3-0.9.17, powermetrics] With nobody at the machine our drivers woke a processor about 1750 times a second, all programs of macOS

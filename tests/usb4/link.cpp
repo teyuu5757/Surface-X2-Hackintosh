@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The way to the device at the other end (drivers/usb4/Usb4Link.h): a Thunderbolt 3 and a USB4 one, which come up at once, late, slowly or never, and
 // a port that is USB 3's again afterwards, whatever happened.
 #include "Machine.h"

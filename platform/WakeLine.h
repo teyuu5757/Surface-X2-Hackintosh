@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // What LineWake.h needs of the kernel: a wait of the calling thread, and one line of the interrupt controller. ID: a GIC_SPI of the device tree, and 32.
 //
 // The kernel's part takes a line once, and has nothing to give it back; to switch it is one word of the distributor (Arm IHI 0069, GICD_ISENABLER and

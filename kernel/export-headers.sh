@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # Materialize the local SDK's USB interfaces in build/ for the Linux compile.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"

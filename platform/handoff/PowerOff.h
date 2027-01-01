@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.7. What the loader leaves for the end: page tables with the memory that the firmware keeps for itself after the start
 // (EFI_MEMORY_RUNTIME), each at its own address, and where its ResetSystem is. platform/SurfaceOff.cpp has the firmware switch the machine off
 // with them. Linux does it the same way on every arm64 machine with these services (drivers/firmware/efi/reboot.c, arm-runtime.c, read as

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.0.2. PanelRate.h on the Surface, and when it is used.
 //
 // The change to 120 Hz comes once the Data volume is there and long before

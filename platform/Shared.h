@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.0.4. What the CPU's and the GPU's clocks depend on and another driver
 // knows. SurfacePlatform.cpp keeps it, for as long as the system runs; each word
 // has one writer, and nobody waits for one. 0 in POWERAT: no battery reading yet.

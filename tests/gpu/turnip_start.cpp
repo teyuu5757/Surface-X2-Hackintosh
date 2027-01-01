@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // drivers/gpu/turnip/SurfaceTurnip.cpp, the Surface's start for TurnipMetal's kernel core, on a model of the registers it touches:
 // an SMMU as the Surface's driver leaves it (both banks on its own tables, streams 0 and 1 routed to the GPU's), and a command
 // processor that reads its ring. What is checked is the order of the steps, every SMMU register written and no other, the ring's

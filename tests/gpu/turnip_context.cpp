@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The GPU's own address space as drivers/gpu/turnip/hardware lays it out for the Surface's X2-85: the hardware driver's
 // NativeAdrenoGpuContext brings it up on TurnipMetal's stand-ins for the kernel (tests/kernel) and on an SMMU that takes
 // every write, and the tables it made are walked here.

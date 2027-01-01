@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // An image like the firmware's, the names of the votes, and a machine as after a reset (start.cpp, engine.cpp).
 #pragma once
 #include "Machine.h"

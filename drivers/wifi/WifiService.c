@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // launchd owns retries. Do not start the client until the kernel control
 // socket and en0 are attached. Never print or pass credentials here.
 #include <errno.h>

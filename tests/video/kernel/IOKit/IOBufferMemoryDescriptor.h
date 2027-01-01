@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Memory for the unit: its "physical" places are given by the test, and no page lies behind the one before it. Nobody can ask for a piece in one run
 // here: on the machine that can take half a second (27.3-0.3.4).
 #pragma once

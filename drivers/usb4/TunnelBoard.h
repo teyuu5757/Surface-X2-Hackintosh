@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // What a disk behind a tunnel has under it on the Surface: the places of the two root ports (Usb4Pcie.h), and all that the internal disk's board has
 // (drivers/storage/DiskBoard.h), of which this one is another. What it may reach in the memory is a buffer of its own and nothing else: it gets a table
 // in the SMMU like the internal disk, which is never taken away again, only the disk behind it.

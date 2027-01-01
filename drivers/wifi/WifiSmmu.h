@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Arm IHI 0070 G.a sections 4.3–4.5, 5.1–5.4 and 6.3.
 // Only the ACPI-confirmed PCI4 requester, after ExitBootServices with its
 // bus master stopped. No global register changes, stream bypass or global TLBI.

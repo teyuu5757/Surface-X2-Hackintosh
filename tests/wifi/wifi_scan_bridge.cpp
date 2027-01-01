@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Exercise the production selector and request methods with wired-page mocks.
 #include "../../drivers/wifi/WifiScanBridge.h"
 #include "../../drivers/wifi/WifiScanResult.h"

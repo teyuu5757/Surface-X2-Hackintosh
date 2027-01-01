@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.9. The files that the sensor part of the audio processor asks for (SensorHost.h), in memory: they come in one piece, made by pack.py
 // from Microsoft's sensor package of the machine's owner, and what the processor writes is kept until the system ends. Nothing of the
 // running system's files can be reached from there.

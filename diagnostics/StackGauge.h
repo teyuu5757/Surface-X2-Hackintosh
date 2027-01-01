@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The least stack that a kernel thread has had left. Kernel threads of this
 // kernel have 16 KB (KERNEL_STACK_SIZE of the DEVELOPMENT configuration), the
 // platform keeps no panic log, and no host test runs under that limit. So the

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // drivers/storage/DiskBoard.h for the emulator: QEMU's machine "virt" with its configuration space at 0x3f000000, a PCIe port at 00:01.0 and
 // an NVMe disk behind it, as EDK2 has set them up. The whole of macOS runs on it (tests/system/run_internal.py), and SurfaceNVMe.cpp and
 // NvmeDisk.h are the ones of the Surface. Made up here: the power, the clocks and the numbers of the Surface's port. Not here at all: the

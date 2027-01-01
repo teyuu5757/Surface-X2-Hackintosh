@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.9.3. The functions of surface-desktop/0010 (all cores check a signed file) as they stand in the patch, over stand-ins for the kernel: a file, its
 // table of digests, threads. test_signed_file.py takes them out of the patch into body.inc.
 #include <CommonCrypto/CommonDigest.h>

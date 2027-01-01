@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Where the display hardware of X2 Elite (glymur) has registers at all. Reading
 // a hole between the blocks ends in a bus error and a reset: rc26 did, with an
 // offset that is right on X1 Elite only. Addresses and sizes are facts from

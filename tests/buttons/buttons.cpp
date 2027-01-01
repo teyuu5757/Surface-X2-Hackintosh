@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // drivers/buttons/Buttons.h: what the chips' registers mean, a finger on a button, a bus that fails, and what the system is told.
 #undef NDEBUG
 #include <cassert>

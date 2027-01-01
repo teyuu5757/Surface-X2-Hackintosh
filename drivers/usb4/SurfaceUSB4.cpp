@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Surface 2076 only. The first step of USB4 (docs/<lang>/usb4.md), and since 27.3-0.9.46 what USB 3 needs of the plugs.
 //
 // By itself it does two things, and only when the system comes from the internal disk: some seconds after the start it asks the processor that knows

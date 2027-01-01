@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Additional Surface 2076 evidence, independent of the SAM decision.
 // Only fixed board resources are eligible. AML is never executed here.
 #pragma once

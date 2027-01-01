@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Surface 2076 only. The NPU's owner: it starts the NPU's processor, opens the link, asks it once what it can do, listens to its wishes, and then
 // lets programs in (NpuDoor.h).
 //

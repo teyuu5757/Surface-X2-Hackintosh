@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The model of the chip around one USB4 router, for router.cpp and trial.cpp. It is as strict as the real one is known to be: what hangs or
 // restarts the machine there ends the test here. It is ours, and proves the order, not the hardware's answers.
 #pragma once

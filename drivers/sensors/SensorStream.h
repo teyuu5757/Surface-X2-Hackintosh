@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // One sensor of the audio processor's sensor part: found by its kind, asked for readings, and heard. The messages are built and read with
 // Guoguang's X1ESensors.h (eaa3489, BSD-2-Clause-Patent); their numbers are Qualcomm's (qualcomm/sensinghub, apis/proto, BSD-3-Clause).
 //

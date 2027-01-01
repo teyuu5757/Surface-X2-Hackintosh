@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Local-only Gen8 payloads. linux-firmware 0364daaa28a266252de482995109d7baff1959e8."""
 import hashlib
 from pathlib import Path

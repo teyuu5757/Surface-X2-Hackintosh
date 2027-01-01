@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // M6.6 private record. Fixed LE words, no pointers to follow in the reader.
 // Keep the on-disk ABI in sync with probe.py. Word 127 is CRC32 of words 0..126.
 #pragma once

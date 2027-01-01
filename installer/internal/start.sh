@@ -1,5 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # 27.3-0.1.8. Runs on the Surface, in the macOS of its internal disk: writes a new version to our own start partition and reads it back.
 #
 #   start.sh            says whether it could

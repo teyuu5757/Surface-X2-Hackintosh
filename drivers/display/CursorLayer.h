@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The pointer between WindowServer's requests and the display's thread. Never put pixels or positions in the registry or the log.
 #pragma once
 #include <stdint.h>

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """One test at a time has disk images attached. The installer looks at every disk that is there, as on the Surface, and stops when it finds two
 of a kind: with another test's container next to its own it did (2026-12-30)."""
 import fcntl

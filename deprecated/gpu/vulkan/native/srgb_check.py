@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """The format scenes of native_test.m, summed in exact arithmetic.
 
 A format scene draws the blending scene into a texture of the format and then

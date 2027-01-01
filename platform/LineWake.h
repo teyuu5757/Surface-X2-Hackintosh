@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // A driver's thread sleeps until something comes, or somebody wants something of it. 27.3-0.9.23 for the serial line of the Bluetooth controller, 27.3-0.9.24
 // for the touch panel.
 //

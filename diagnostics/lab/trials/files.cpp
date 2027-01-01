@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Serves the sensor part of the processor from ~/sns: config/ is only read, keep/ is its own to write. Stays when the trial is over.
 #include <dirent.h>
 #include <errno.h>

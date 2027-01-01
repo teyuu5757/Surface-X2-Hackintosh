@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Three supplies of the chip that several drivers of ours need, and the parts that the firmware has left running as well. The power processor knows only
 // one voice for all of macOS, and the last word counts: until 27.3-0.9.32 the NPU and the video unit each asked for the highest level, and never let go,
 // for a lower word of one would have taken the other's away. So all three stood at their highest from the start of the machine to its end.

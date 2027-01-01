@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The parts of the driver, put together on the machine of Machine.h as SurfaceNpu.cpp does it, and images like the firmware's (start.cpp, calls.cpp).
 #pragma once
 #include "Machine.h"

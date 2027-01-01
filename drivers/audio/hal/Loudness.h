@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent
+ * Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
  * 27.3-0.1.14. Makes quiet music loud on two small speakers without ever going beyond what they get anyway: the lowest tones, which they cannot
  * play and only move for, are taken out; everything else is raised; and whatever would then be too much is turned down smoothly, 5 ms before
  * it comes. Windows has Dolby's software for this; this is only the plain textbook way (a second-order high-pass, and a limiter that looks

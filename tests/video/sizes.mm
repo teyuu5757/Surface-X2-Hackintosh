@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The helper program's own code: which sizes of a film it asks the driver for; and sixteen films at once with a driver that answers at once, each
 // picture of which has to reach the unit without delay, however long the film stood still before.
 #define main service

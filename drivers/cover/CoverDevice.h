@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.9.0. The keyboard and the touchpad of the cover as the system sees them: two HID devices with the descriptors that the cover gives of itself,
 // as a USB keyboard's are. What is done with their reports is the system's own keyboard and mouse driver's part. For SurfaceSAM.cpp, whose thread is
 // the only one that makes, feeds and removes them (platform/sam/Cover.h).

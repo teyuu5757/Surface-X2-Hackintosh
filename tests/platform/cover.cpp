@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The keyboard cover (platform/sam/Cover.h) over the link (Sam.h) on a model of the SAM: it answers what it is asked, sends events whenever it likes,
 // also in the middle of an answer, and sends one again whose acknowledgement it did not get.
 #include "../../platform/sam/Cover.h"

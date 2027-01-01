@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """The GPU's driver and the display's frames on this Mac, on models of the hardware."""
 import os
 from pathlib import Path

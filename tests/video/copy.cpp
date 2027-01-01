@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // drivers/video/PictureCopy.h with real threads: every row of every picture is where it belongs, nothing beside it is touched, and no helper works on a
 // picture that is finished.
 #undef NDEBUG

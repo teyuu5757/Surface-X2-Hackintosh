@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """The folder that installer/internal/npu.sh installs from:
 
   npu.py WORK FOLDER USER        the owner's files in FOLDER and what drivers/npu/user/build.sh has made in USER -> WORK/npu

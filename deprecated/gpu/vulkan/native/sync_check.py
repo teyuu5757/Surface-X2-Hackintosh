@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Count the 2D reads of a capture that follow a colour cache write-back.
 
 A capture of kmd_host.cpp (see pm4_check.py). In direct rendering the driver

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // drivers/video/VideoRoom.h: films that come, shrink and go in any order, against a map of the addresses in pieces of 1 MiB.
 #undef NDEBUG
 #include <cassert>

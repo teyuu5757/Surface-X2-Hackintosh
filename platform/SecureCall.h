@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.3.2. Calls to the secure world, one at a time for the whole kernel, as Linux makes them (qcom_scm-smc.c, read as a specification: one lock
 // for all of its drivers) and Guoguang's drivers too.
 //

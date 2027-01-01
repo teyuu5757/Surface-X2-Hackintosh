@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The accelerometer, the gyroscope, the compass, and what the processor works out of them: gravity, and how the machine is held. On the Surface they
 // are an LSM6DSO and an MMC56x3 behind the audio processor [Microsoft's settings; all five kinds answered in 27.3-0.1.9].
 //

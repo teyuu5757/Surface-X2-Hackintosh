@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Synthetic digitizer with a different report ID and length from the Yoga Goodix.
 #include "i2c-hid.h"
 #include <assert.h>

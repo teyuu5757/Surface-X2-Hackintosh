@@ -1,5 +1,6 @@
 #!/bin/zsh
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # rc15, on the Mac: the plug-in of the native route (build_route.py), loaded as
 # WindowServer loads it. The test tool's Metal scenes run through it in a
 # process named WindowServer and in one of another name, against the kernel's

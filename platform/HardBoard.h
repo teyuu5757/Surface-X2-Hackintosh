@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.9. What the drivers of the sound, the sensors and the cameras have under them in the kernel: the places of the hardware, memory for a
 // device, the secure world and the always-on processor. The parts above (AdspStart.h, SoundEngine.h, CameraTake.h) know only the names, and ran
 // on the machine from a program with the same names before they came here (diagnostics/lab).

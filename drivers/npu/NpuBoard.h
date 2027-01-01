@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // What the NPU's parts stand on in the kernel, beside platform/HardBoard.h: locks that threads can sleep at, memory that a program has lent, and the
 // caches.
 #pragma once

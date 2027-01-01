@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.0.7. What WindowServer does when a frame comes late.
 //
 // The logs up to 27.3-0.0.6 say that WindowServer is busy for 47 ms whenever a

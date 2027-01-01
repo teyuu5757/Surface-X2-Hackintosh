@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Bounded per-pixel arithmetic for the pipelines Layer.metal cannot express.
 // The caller supplies operations, constants, vertices and texels as data. The
 // loop count, registers and every index are limited here, so nothing from the

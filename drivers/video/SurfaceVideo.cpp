@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Surface 2076 only, since 27.3-0.3.1. The video unit's owner: it starts it, lets it show that it decodes right, and then gives it to macOS.
 //
 // macOS has a driver for a video unit that lies outside of a virtual machine, and its programs (VideoToolbox, and with it QuickTime, Safari and

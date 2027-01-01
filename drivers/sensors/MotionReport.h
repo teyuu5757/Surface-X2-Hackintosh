@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // How programs read the motion sensors: as one HID device of the standard's sensor page (0x20), a "sensor collection" (0x01) with five sensors in it,
 // each with a report of its own. macOS has no function of its own for them on a Mac; whatever reads HID sensors can (IOHIDManager;
 // diagnostics/motion.c shows how).

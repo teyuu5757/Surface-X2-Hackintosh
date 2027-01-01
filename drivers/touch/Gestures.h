@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // What is ours of the touches, and what is macOS's: one finger that slides up or down along the right edge of the picture sets the
 // brightness, and since 27.3-0.9.15 one that comes in over the lower edge brings the Dock. Everything else goes to the system, however many
 // fingers.

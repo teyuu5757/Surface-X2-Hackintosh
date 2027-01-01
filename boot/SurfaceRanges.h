@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Half-open intervals. One eligible descriptor must cover both the requested
 // window and the prefix mapped by the first 2 MiB block. Before allocation
 // it must be conventional RAM. After allocation it must be loader code.

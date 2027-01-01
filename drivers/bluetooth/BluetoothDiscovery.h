@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Standard HCI discovery and pairing, Bluetooth Core Vol 4, Part E, §§7.1, 7.3, 7.7, 7.8.
 // Only touch masks/timing. No synthetic devices, keys, confirmations or pairing successes.
 #pragma once

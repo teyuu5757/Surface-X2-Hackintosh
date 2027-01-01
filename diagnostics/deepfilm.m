@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Encodes a film with 10 bits in HDR (HEVC Main 10, BT.2020, PQ), decodes it with the processor, and compares each picture with what went in.
 //
 //     xcrun clang -fobjc-arc -O2 diagnostics/deepfilm.m -framework Foundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo \

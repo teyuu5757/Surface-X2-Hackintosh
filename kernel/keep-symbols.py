@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Writes kernel/keep-symbols.exp: the functions and data of the kernel that others use and that are in none of XNU's lists of exports.
 
     ASKED=/tmp/asked.txt python3 kernel/collection.py ...      # what our drivers ask (kc_build_x1e.py writes it)

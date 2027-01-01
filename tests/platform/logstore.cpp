@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The lines of several drivers on their way to the journal: whole, in order,
 // counted if lost, and none that blocks those behind it.
 #include <cstdint>

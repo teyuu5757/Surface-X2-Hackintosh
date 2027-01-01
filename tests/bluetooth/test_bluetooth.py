@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """The serial line to the Bluetooth controller: its speed, and reading while something is sent."""
 from pathlib import Path
 import subprocess

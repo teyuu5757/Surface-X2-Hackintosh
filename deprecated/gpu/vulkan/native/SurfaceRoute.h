@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // rc15. Which Vulkan driver the Metal front end opens in this process.
 //
 // The plug-in built by build_route.py is the CPU plug-in's own front end

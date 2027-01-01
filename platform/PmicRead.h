@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Reads registers of the power management chips, and cannot write one: the arbiter's observer channels take read commands only.
 // 27.3-0.1.1 read the record of resets like this (PowerLog.h, where this comes from), the buttons use the same way.
 //

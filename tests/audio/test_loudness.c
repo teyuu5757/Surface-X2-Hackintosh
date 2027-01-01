@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent
+ * Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
  * Loudness.h: louder, never beyond the ceiling, without a jump, and quick enough. */
 #include "../../drivers/audio/hal/Loudness.h"
 #include <assert.h>

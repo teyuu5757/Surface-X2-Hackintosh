@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Surface 2076 only, since 27.3-0.1.9. The two colour cameras for the system, one at a time. The camera extension (cmio/) asks for pictures and
 // makes them into what the apps see; the system asks the person before an app may have them.
 //

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // drivers/video/VideoEngine.h with the machine of Machine.h and a firmware that speaks as the real one does: it finds the queues by the unit's own
 // table, takes what is in them, and answers. Its first words, sessions that open and close, a unit that reports an error or falls silent, and
 // the reset after it. What it cannot do is decode: that is upstream's part and is compared picture by picture on the Surface (apiSelfTest).

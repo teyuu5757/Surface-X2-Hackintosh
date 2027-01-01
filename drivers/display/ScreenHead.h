@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The pictures of an external display (27.3-0.10.2): the memory that the loader has set aside for them (WifiRam.h, screenBase), two or three pictures in
 // it that take turns, and the pointer in a layer of its own. How they reach the socket is ScreenPipe.h; the link is the USB4 driver's (ScreenShare.h).
 //

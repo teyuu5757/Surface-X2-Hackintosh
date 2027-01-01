@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.0.3. Which rows of the frequency table the GPU may use on this machine,
 // found out in use and kept from start to start.
 //

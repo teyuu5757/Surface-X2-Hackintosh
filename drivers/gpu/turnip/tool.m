@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // SurfaceTurnip.app, for the device rounds of TurnipMetal's kernel core under the Surface's GPU (SurfaceTurnip.h). Opened by hand,
 // nothing starts it. It runs upstream's programs from its Resources on the system's own device:
 // metal-conformance, then one section of metal-bench. Every line they print goes to

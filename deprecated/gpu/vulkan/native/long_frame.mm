@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // rc24. A frame of a desktop with very many layers: one command buffer of Metal
 // with PASSES render passes of DRAWS draws each, the panel's size, through the
 // front end over the Adreno driver and the kernel's stand-in (kmd_host.cpp).

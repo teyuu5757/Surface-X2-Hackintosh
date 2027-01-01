@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // EFI only. Keep the private, post-allocation map and its scratch space
 // inside the CPU-only part of the pool. No other memory is dereferenced.
 #pragma once

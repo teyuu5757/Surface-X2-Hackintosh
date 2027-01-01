@@ -2,6 +2,8 @@ Licences in this repository
 
 LICENSE (BSD-2-Clause-Patent) covers the original work of the Surface X2 Hackintosh project: the files that say so in their first lines and,
 where a file says nothing, what is not named below. Until 27.3-0.9.8 this work was under the MIT license.
+The source files that were written for this project from the beginning have its copyright line under the license line. Files that follow or adapt
+somebody else's code do not have it, and say in their first lines whose code that is.
 
 The project started from Snapdragon Hackintosh by sqlsec and its contributors (https://github.com/sqlsec/Snapdragon-Hackintosh, MIT and
 BSD-2-Clause-Patent). Its files, in third_party/snapdragon-hackintosh/ and in many other places, and what has been adapted from them keep their

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Build SurfaceNative.app, the off-screen test of the native route (rc22).
 
 It is opened by hand on the Surface. No login item, no installer. The app

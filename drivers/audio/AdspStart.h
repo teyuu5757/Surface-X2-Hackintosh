@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.1.9. Loading the audio processor (ADSP) of the Snapdragon X2 and starting it.
 //
 // The order is that of Linux's qcom_q6v5_pas.c, read as a specification, for a system without a hypervisor; the parts below it are Guoguang's

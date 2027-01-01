@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // drivers/storage/LastWords.h: the file is found wherever it begins, used only if it is in one piece, written to its own sectors alone, and read again
 // at the next start. ARGV: the file as installer/last_words.py makes it, and where to leave a partition with a record for its reader.
 #include "../../drivers/storage/LastWords.h"

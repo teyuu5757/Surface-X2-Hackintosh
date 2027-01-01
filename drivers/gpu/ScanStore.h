@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The two pictures that the display engine can show directly, and the pointer's:
 // memory that the loader set aside, in its map (platform/handoff/WifiRam.h). Its
 // place is known from the start of the system. rc29: so the GPU maps it when it

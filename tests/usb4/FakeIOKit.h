@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // As much of IOKit as drivers/usb4/CableDisk.h uses, on this Mac's threads: objects that count who holds them, locks that sleep, and memory that knows
 // whether it was made ready and given back.
 #pragma once

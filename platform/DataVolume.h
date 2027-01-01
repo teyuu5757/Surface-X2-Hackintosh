@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The Data volume of the running system, at its place. Before it is mounted the
 // lookup finds nothing or another mount, which is no error to the caller.
 #pragma once

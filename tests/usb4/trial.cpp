@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // What the driver does when it is asked (drivers/usb4/Usb4Trial.h), on the model of the whole machine (Machine.h).
 #include "Machine.h"
 

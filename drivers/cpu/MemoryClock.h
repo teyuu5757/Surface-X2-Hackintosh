@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.7.5. The driver's side of MemoryVote.h: the places of the hardware, and the switch for root, "sysctl debug.surface_memory":
 // 0 nothing is asked for from now on, 1 by the processors' work, 101 to 1212 fixed: a hundred times the cache's point, and the memory's.
 #pragma once

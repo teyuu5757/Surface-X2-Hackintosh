@@ -1,5 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # build.sh OUT: what programs need to use the NPU, for the Surface. All but npu-check.c is Guoguang's (Snapdragon Hackintosh, cdsp-npu, BSD-2-Clause-Patent):
 #   libx1e_npu_skel.so    the module that runs on the NPU, by clang for Hexagon in the Linux container of this worktree (build/container), with what
 #                         the X2's generation wants otherwise: ordinary floats in memory (floats.h) and another way to the matrix unit (patches/0001)

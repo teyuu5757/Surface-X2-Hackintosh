@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // A disk at the other end of a Thunderbolt or USB4 cable, from the link that is up (Usb4Link.h) to its first sectors and back: the tunnel's paths, the
 // root port (Usb4Pcie.h), the disk (drivers/storage/NvmeDisk.h, VISIT), and a measurement. It is only read. Nothing is published to the system yet.
 //

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // Surface 2076 only. The buttons on the edge, a driver of its own: it asks the power management chips (platform/PmicRead.h) and gives the
 // buttons to the system as a small HID device. What they mean is in Buttons.h. While the system sleeps the power button wakes it (WakeKey.h).
 #include <IOKit/IOBufferMemoryDescriptor.h>

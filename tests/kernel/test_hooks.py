@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.7.11. The table of security hooks (struct mac_policy_ops) of our kernel against those of Apple's extensions in the collection. Each entry is a
 signed pointer, and the signature says what type its function has: one that does not fit ends the kernel when the hook is called for the first time, as
 EndpointSecurity's did in 27.3-0.7.2. The published source of a kernel may differ from the one that Apple has built."""

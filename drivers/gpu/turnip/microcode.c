@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors */
 /* What the Surface's command processor does with the start's own CP_ME_INIT and its list of registers (SurfaceTurnip.cpp, X285Lists.h). It
  * is a processor with a program of its own, gen80100_sqe.fw, and that program is run here on a Mac, in the emulator of its instruction set that
  * is a part of Mesa (src/freedreno/qrisc). build.py microcode builds this and names the places in the program that it needs. The program is

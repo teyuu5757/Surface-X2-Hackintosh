@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // rc28. When the parts of the system got ready, in milliseconds of uptime. Each
 // driver notes its own points, the first time only, as a number at the resource
 // service, where the SAM's worker reads them for its journal. No driver waits

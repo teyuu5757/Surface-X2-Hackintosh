@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause-Patent
+# Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """27.3-0.1.6. New identities for an APFS container that nobody has mounted: its own, those of its volumes and that of its volume group.
 
 A system that is copied block by block has the identities of the original, and macOS would take one disk for the other. Apple's own tool for

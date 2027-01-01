@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // A display on a USB-C port in DisplayPort's alternate mode, the first step (27.3-0.10.0): it is asked what it is. Only the narrow channel beside the
 // picture (AUX) is opened for that. The picture's own lanes, their clock and everything of the built-in panel stay as they are, and USB goes on.
 //

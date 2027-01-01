@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-0.2.8. The driver's own lines that give work to the helpers and let them sleep (hand() and help() of SurfaceNVMe.cpp, put into
 // helpers.inc by test_storage.py), with real threads. A job that nobody is woken for would hold up the system's disk: every job must be
 // done soon after it was handed out, whatever the helpers were doing at that moment, and a helper that looks already is not joined by another.

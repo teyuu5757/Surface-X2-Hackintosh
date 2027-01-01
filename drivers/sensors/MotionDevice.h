@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The motion sensors as the system sees them (MotionReport.h), and what the program that turns the picture goes by (userspace/rotation):
 //
 //   SurfaceEdge       which edge of the panel is up: 0 top, 1 left, 2 bottom, 3 right. Not there before the first is known

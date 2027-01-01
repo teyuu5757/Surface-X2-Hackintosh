@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // How long the kernel's everyday work takes, in nanoseconds; the best of nine rounds. smallwork.c has what a steady load gets.
 // clang -O2 -o smallwork_best diagnostics/smallwork_best.c
 #include <fcntl.h>
