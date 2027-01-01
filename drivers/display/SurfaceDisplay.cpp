@@ -336,13 +336,26 @@ public:
         return surface6::SurfacePanel::matrix(where, reinterpret_cast<uint64_t (*)[3][3]>(m));
     }
 #endif
-    IOReturn swap_set_color_matrix(IOMFBColorFixedMatrix *, IOMFBColorMatrixFunction, unsigned) override
+    IOReturn swap_set_color_matrix(IOMFBColorFixedMatrix *m, IOMFBColorMatrixFunction function, unsigned index) override
     {
+#ifdef SURFACE_M7
+        // 27.3-1.1.2: the colour filters of Accessibility. The external display has no part for it, as for Night Shift.
+#ifdef SURFACE_SCREENS
+        if (far) return kIOReturnSuccess;
+#endif
+        if (static_cast<uint32_t>(function) == 2 && !index) return surface6::SurfacePanel::filter(m);
+#endif
         return kIOReturnSuccess;
     }
     // Upstream XnuDisplay's cursor-position and visibility parameter.
     IOReturn set_parameter(IOMFBParameterName name, const unsigned long long *values, unsigned count) override
     {
+#ifdef SURFACE_M7
+#ifdef SURFACE_SCREENS
+        if (!far)
+#endif
+        if (static_cast<uint32_t>(name) == 3 && values && count == 1) return surface6::SurfacePanel::filterFactor(values[0]);
+#endif
         if (static_cast<uint32_t>(name) != UINT32_MAX)
             return IOMobileFramebufferLegacy::set_parameter(name, values, count);
         if (!values || count != 4) return kIOReturnBadArgument;

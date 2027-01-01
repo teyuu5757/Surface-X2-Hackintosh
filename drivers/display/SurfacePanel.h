@@ -24,6 +24,9 @@ struct SurfacePanel {
     // the hardware does not take any.
     static IOReturn matrix(unsigned where, const uint64_t (*m)[3][3]);
     static IOReturn matrix(unsigned where, uint64_t (*m)[3][3]);
+    // The colour filters of Accessibility, and their factor for the light (PanelColor.h).
+    static IOReturn filter(const void *fixed);
+    static IOReturn filterFactor(uint64_t factor);
     static const PanelColor *colour();
     static void coloured(unsigned shown, bool refused);
     // For PanelStill.h: whether the panel follows refreshes that vary in length, telling it that they do, and what it says of the signal.
