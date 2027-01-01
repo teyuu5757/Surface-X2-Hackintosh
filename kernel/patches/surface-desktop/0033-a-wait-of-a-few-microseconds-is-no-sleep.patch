@@ -1,0 +1,30 @@
+SPDX-License-Identifier: APSL-2.0
+
+machine_routines: a wait of a few microseconds does not put a thread to sleep
+
+IODelay(1) means "ask the hardware again in a microsecond". The kernel spends such a wait on the processor if it is shorter than what the processor needs to
+wake up (ml_delay_should_spin), and a driver of Apple's tells it how long that is. Here nobody does, and then every wait, however short, gives the processor
+away: the thread is back after 30 to 50 us (measured through the disk's driver with 27.3-0.2.5). Apple's drivers and ours ask for 1 to 10 us in many places,
+some of them with a lock held.
+
+Up to 10 us are spent on the processor now. cpu_idle_latency itself stays unknown, for the timers of a resting processor go by it, too.
+
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -2876,8 +2876,15 @@
+ 		/*
+ 		 * Early boot, latency is unknown. Err on the side of blocking,
+ 		 * which should always be safe, even if slow
++		 *
++		 * Surface: and it stays unknown, for no driver of this processor tells it. So a wait of a microsecond put the thread to sleep, which
++		 * takes thirty to fifty. Up to ten are spent on the processor, as on a Mac.
+ 		 */
+-		return FALSE;
++		static uint64_t short_delay;
++		if (short_delay == 0) {
++			clock_interval_to_absolutetime_interval(10, NSEC_PER_USEC, &short_delay);
++		}
++		return interval <= short_delay;
+ 	}
+ }
+ 

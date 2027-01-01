@@ -1,0 +1,52 @@
+SPDX-License-Identifier: APSL-2.0
+
+vm: one fault prepares 64 KB of a picture's memory
+
+0025 left the memory of IOSurfaces out, because their objects are purgeable and tagged. They are what windows, layers and the tiles of a page are made of,
+and the first painting of each took a fault for every 4 KB: 1024 faults and 0.71 ms for a picture of 1024 x 1024, 0.18 ms on an M4 Pro (measured with
+27.3-0.10.21). The accounts of such an object are kept where a page is inserted (vm_page_insert_internal), so a neighbour is no different from the page that
+was asked for. Objects that may be emptied stay out. Mappings of IOKit's are counted apart (PMAP_OPTIONS_ALT_ACCT), and so are their neighbours now. A
+picture is painted as a whole, so 16 pages are prepared at once.
+
+--- a/osfmk/vm/vm_fault.c
++++ b/osfmk/vm/vm_fault.c
+@@ -4338,8 +4338,10 @@
+ /*
+  * The processor of this machine knows pages of 4 KB and of 64 KB, not those of 16 KB for which programs are made here: new memory costs four faults where
+  * a Mac has one, and the way into the kernel and to the page is most of a fault. So the first write to new memory prepares the other pages of its 16 KB as
+- * well. Only the plain case, everything else takes the usual way page by page: private memory of a program that belongs to no shadow, copy, shared map,
+- * purgeable or tagged object, that is neither code nor wired, and whose neighbours were never there (not in memory, not compressed, not swapped).
++ * well. Only the plain case, everything else takes the usual way page by page: private memory of a program that belongs to no shadow or copy, and to no
++ * purgeable object that may be emptied, that is neither code nor wired, and whose neighbours were never there (not in memory, not compressed, not swapped).
++ * Who pays for a page of a tagged or purgeable object is settled where it is inserted, and that a mapping of IOKit's is counted apart goes along
++ * with FAULT_INFO, both as for the page that was asked for.
+  * Not the stack of a thread: most threads use one page of it or two, and the others made each new thread a tenth slower.
+  *
+  * The entry of the map is locked and so is the object, exclusively. A page that finds no room is left out; that is never an error.
+@@ -4356,20 +4358,23 @@
+ 	vm_object_fault_info_t  fault_info,
+ 	uint8_t                 *object_lock_type)
+ {
+-	const unsigned int pages = os_atomic_load(&vm_zero_fill_around, relaxed);
++	unsigned int pages = os_atomic_load(&vm_zero_fill_around, relaxed);
+ 
+ 	if (pages < 2 ||
+ 	    !object->internal || object->shadow != VM_OBJECT_NULL || object->vo_copy != VM_OBJECT_NULL ||
+-	    object->purgable != VM_PURGABLE_DENY || object->vo_ledger_tag || object->phys_contiguous || object->code_signed ||
++	    (object->purgable != VM_PURGABLE_DENY && object->purgable != VM_PURGABLE_NONVOLATILE) || object->phys_contiguous || object->code_signed ||
+ 	    !object->alive || object->terminating ||
+ 	    !HAS_DEFAULT_CACHEABILITY(object->wimg_bits & VM_WIMG_MASK) ||
+ 	    (prot & (VM_PROT_WRITE | VM_PROT_EXECUTE)) != VM_PROT_WRITE ||
+ 	    fault_info->cs_bypass || fault_info->fi_change_wiring || fault_info->fi_used_for_tpro || fault_info->fi_xnu_user_debug ||
+-	    fault_info->no_cache || fault_info->pmap_options != 0 ||
++	    fault_info->no_cache || (fault_info->pmap_options & ~PMAP_OPTIONS_ALT_ACCT) != 0 ||
+ 	    fault_info->user_tag == VM_MEMORY_STACK) {
+ 		return;
+ 	}
+ 	vm_object_lock_assert_exclusive(object);
++	if (fault_info->user_tag == VM_MEMORY_IOSURFACE && pages < 16) {
++		pages = 16;             /* a picture: whoever paints the first of it paints all of it */
++	}
+ 
+ 	const vm_map_size_t      block = ptoa_64(pages);
+ 	const vm_map_offset_t    first = vaddr & ~(block - 1);

@@ -352,7 +352,7 @@ struct Device {
     int temperature() {return Heat::hottest(heat,heatRom,Heat::first,Heat::last);}
     unsigned tuned=0,tunedBusy=0,tuneFailed=0;
     // A window of WALL us is over, and the GPU has worked BUSY us in all. The row it should be at, or 0 at the first call.
-    unsigned weigh(Broker &b,unsigned busy,unsigned now,unsigned wall) {
+    unsigned weigh(Broker &b,unsigned busy,unsigned now,unsigned wall,bool rouse=false) {
         auto &v=b.trace.data->stats.v;
         if (!tuned) {
             // The address is that of the chip's sibling (GpuScale.h) and has
@@ -382,7 +382,7 @@ struct Device {
             Votes::points[3].khz,Votes::points[4].khz,Votes::points[5].khz,
             Votes::points[6].khz,Votes::points[7].khz,Votes::points[8].khz};
         power.look(__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE));
-        const unsigned want=governor.next(worked,wall,now,t,top(),khz);
+        const unsigned want=governor.next(worked,wall,now,t,top(),khz,rouse);
         tuned=now ? now:1;tunedBusy=busy;
         return want;
     }
@@ -400,8 +400,10 @@ struct Device {
         auto *b=broker;
         if (!b || !b->trace.data) return;
         const unsigned now=ticks(),wall=now-tuned;
-        if (tuned && wall<Governor::window) return;
         const auto load=turnip::load();
+        const bool over=!tuned || wall>=Governor::window;
+        const bool rouse=!over && !tuneFailed && governor.roused(int(load.busyUs-tunedBusy)>0 ? load.busyUs-tunedBusy:0,top());
+        if (!over && !rouse) return;
         if (!tuned) {
             governor={};tuneFailed=counted=0;seated=false;power={};
             ringsFrom=now;
@@ -415,7 +417,7 @@ struct Device {
         // One that has come back: the mark first, then the row.
         if (guarded && !seated && load.served && ladder.open() && save(ladder,Climbed)) ladder.trying=0;
         seated=load.served;
-        const unsigned want=weigh(*b,load.busyUs,now,wall);
+        const unsigned want=weigh(*b,load.busyUs,now,wall,rouse);
         if (want && want!=governor.level && !tuneFailed) voted(b->trace.data->stats.v,t.otherVote(want),want);
     }
     // The route ends; LOST: because the GPU or its firmware did not go on. A row that was still being tried is not used again then. One that has worked
@@ -455,7 +457,12 @@ struct Device {
         absolutetime_to_nanoseconds(t,&ns);
         return unsigned(ns/1000);
     }
-    static void delay(unsigned us) {IODelay(us);}
+    // 27.3-0.10.23. IODelay() puts the thread to sleep here, however short the wait (drivers/storage/DiskLanes.h). The core asked the SMMU once more after
+    // "a microsecond", with the lock of the GPU's address space held: each piece of memory that was given back kept everybody from making a new one for 50.
+    static void delay(unsigned us) {
+        if (us>50) {IODelay(us);return;}
+        for (const uint64_t from=surface6::uptimeUs();surface6::uptimeUs()-from<us;) __asm__ volatile("yield");
+    }
     static void clean(void *ptr,unsigned bytes) {
         for (uintptr_t i=uintptr_t(ptr)&~63ull;i<uintptr_t(ptr)+bytes;i+=64)
             __asm__ volatile("dc civac, %0"::"r"(i):"memory");

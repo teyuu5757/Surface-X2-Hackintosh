@@ -507,6 +507,7 @@ unsigned SurfaceCPU::govern()
             ++quicks;
             g.at = want;
             moved(n);
+            memory.follow(g.mhz[want], uptimeMs());         // as if it were busy all the time, which it is since 3 ms
         }
         // The next look counts from here: with the rest before it even a core that never stops would seem half busy, and stay below its highest level.
         if (eager) { (void)load(busy, together); continue; }

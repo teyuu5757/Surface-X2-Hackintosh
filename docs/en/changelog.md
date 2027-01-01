@@ -8,6 +8,44 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.24 (2027-01-01)
+
+- **The memory of windows and web pages is ready sooner.** Every window, layer and tile of a web page is painted into a kind of memory called IOSurface. The first painting went into the kernel once for every 4 KB, 1024 times for a picture of 1024 × 1024. The 16 KB at once of 27.3-0.10.8 had left this memory out. Now 64 KB are prepared at once, because a picture is always painted as a whole. Kernel patch `0032` (27.3-0.10.23).
+- **Graphics memory that is given back no longer keeps others waiting.** What the GPU remembers of addresses was cleared page by page, 256 times for 1 MB. Until that was done no other program could get graphics memory or hand in drawing. Now everything is cleared with one command if there are more than 32 pages, as Linux does for this GPU.
+- **A wait of a few microseconds no longer puts a thread to sleep.** Drivers often wait 1 to 10 µs for the hardware. The kernel did not know how long this processor takes to wake up, so it always put the thread to sleep, and it was back after 30 to 50 µs. Now waits of up to 10 µs are spent on the processor, as on a Mac, and Apple's own drivers gain from it too. Kernel patch `0033`.
+
+**Results**
+
+All measured on a quiet machine, the middle value of many runs:
+
+| Test | 27.3-0.10.21 | 27.3-0.10.24 | M4 Pro |
+| --- | ---: | ---: | ---: |
+| First use of 4 MB of picture memory | 712 µs | **409 µs** | 178 µs |
+| First use of 16 MB of picture memory | 2855 µs | **1690 µs** | 551 µs |
+| A tile of 1024 × 1024: made, painted twice, drawn by the GPU, given back | 1981 µs | **1109 µs** | 442 µs |
+| A tile of 512 × 512, the same steps | 407 µs | **300 µs** | 241 µs |
+| A graphics buffer of 1 MB, made and given back | 180 µs | **74 µs** | 3.4 µs |
+
+- [measured] Apps do not open noticeably faster. Most of that time is the programs' own work.
+- [measured] The memory check, 2 GB of random writes read back, animation, video, sound and the NPU are fine, and nothing crashed.
+- [host] 65 groups of tests and the graphics core's own tests pass. [emulator] The complete macOS starts up to the login window.
+- A new graphics buffer still takes much longer than on a Mac. There the memory is probably prepared only when it is used (inferred); here it is prepared at once.
+
+## 27.3-0.10.19 to 27.3-0.10.21 (2027-01-01): tried and taken out again
+
+- While a film plays the GPU is busy for a third of the time, and runs at its highest clock of 1350 MHz all the same. These versions tried to lower it to what the film needs, to save power. The clock went down and no picture was late. But in five minutes each with and without it the GPU was at 44 to 45 degrees both times, so no difference could be measured, and the clock changed more than ten times a minute. What brings nothing does not stay: 27.3-0.10.22 is without it.
+
+## 27.3-0.10.18 (2027-01-01)
+
+- **The graphics clock goes up sooner when something moves after a pause.** With nothing to draw the GPU runs at 310 MHz, and the driver looked at the load every 50 ms to decide whether it should go faster. At that clock a picture takes more than 10 ms, and the panel has 8.3 ms for one. Now 5 ms of work within such a time are enough, and the GPU goes to its highest clock at once. Small things such as a blinking cursor or a clock do not count.
+- When a core wakes the driver for a higher clock, the memory's clock goes up with it instead of at the next look.
+
+**Results**
+
+- [measured] The same piece of work drawn 24 times after a pause of 2 s takes about 40 ms instead of 53, and after 4 s about 39 ms instead of 64. At full speed all the time it is 29 ms. An M4 Pro slows down after a pause in the same way.
+- [measured] The memory check, animation, video, sound and the NPU are fine, and nothing crashed.
+- [host] 65 groups of tests pass.
+
 ## 27.3-0.10.17 (2027-01-01)
 
 - **The clock goes up sooner when work begins after a pause.** With little to do the processor runs at 900 MHz, and the driver that governs the clock looks at the load every 20 ms. Work that began in the middle of such a time did not look like much, and the clock went up only at the next look, so the first milliseconds after a click were very slow. Now a core that has worked for 3 ms for something in the foreground wakes the driver at once. The clock goes to 3.4 GHz, and 8 ms later to the highest level. Work in the background does not do that. Kernel patch `0031` uses the timer that XNU has for Apple's own governor. It does not run while a core rests.

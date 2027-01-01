@@ -1,0 +1,26 @@
+SPDX-License-Identifier: MIT
+
+nativeadrenosmmucontext: a large range is forgotten at once, not page by page
+
+What the SMMU remembers of an address has to go before its page is given to somebody else. Upstream asks for that page by page up to 512 pages, and waits for
+the end with the lock of the address space held. On the Surface the SMMU takes about 0.3 us for each: a program that made buffers of 1 MB and let them go got
+one in 190 us, 130 of them waiting for that lock (measured with 27.3-0.10.23; an M4 Pro needs 3).
+
+Above 32 pages everything the SMMU knows of the GPU's context goes with one command, as Linux does it for this GPU every time. What is still in use is read from
+the tables again.
+
+--- a/adreno830/NativeAdrenoSmmuContext.cpp
++++ b/adreno830/NativeAdrenoSmmuContext.cpp
+@@ -86,8 +86,11 @@
+ IOReturn NativeAdrenoSmmuContext::flush(uint64_t iova,uint64_t bytes)
+ {
+     enum : unsigned {Budget=262144};                   /* TLBSTATUS reads before the SMMU is given up */
++    /* The SMMU takes one page after the other: 256 of them kept the lock of the address space, and with it every new allocation and every submission,
++     * for some 80 us. Linux invalidates everything of the context for the GPU's every unmap. */
++    enum : unsigned {PagesOneByOne=32};
+     const uint64_t offset=report_.context_offset;
+-    return (bytes && bytes<=uint64_t(ArmSmmu4KTlbPageLimit)*4096?
++    return (bytes && bytes<=uint64_t(PagesOneByOne)*4096?
+         ArmSmmu4KSyncContextTlbPages(programmer_.io,offset,config_.asid,iova,bytes,Budget):
+         ArmSmmu4KSyncContextTlb(programmer_.io,offset,config_.asid,Budget))?kIOReturnIOError:kIOReturnSuccess;
+ }

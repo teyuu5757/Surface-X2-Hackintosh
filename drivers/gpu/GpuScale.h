@@ -33,6 +33,10 @@ struct Governor {
         return ended+more;
     }
     static constexpr unsigned window=50000, hold=1500000;
+    // 27.3-0.10.18. After a pause the first pictures were drawn at the lowest row until a window was over, and at 310 MHz one takes longer than the panel
+    // has for it. So work of SOON microseconds within a window that is not over yet is enough. Less is what a blinking cursor or a clock takes.
+    static constexpr unsigned soon=5000;
+    bool roused(unsigned worked,unsigned most) const { return !held && worked>=soon && level<(cap<most ? cap:most); }
     // Up to and with this temperature a row is allowed, in tenths of a degree.
     // All but the lowest two below the 90 C at which Linux begins to throttle the
     // GPU, the second at Snapintosh's 95 C.
@@ -48,14 +52,14 @@ struct Governor {
     }
     // What the row should be after a window of WALL microseconds of which the
     // GPU worked BUSY. NOW is any clock in microseconds.
-    unsigned next(unsigned busy,unsigned wall,unsigned now,int heat,unsigned most,const unsigned *khz) {
+    unsigned next(unsigned busy,unsigned wall,unsigned now,int heat,unsigned most,const unsigned *khz,bool rouse=false) {
         const unsigned hot=allowed(heat);
         if (hot<cap || heat==Heat::none) cap=hot;
         else if (allowed(heat+back)>cap) cap=allowed(heat+back);
         const unsigned top=cap<most ? cap:most;
         if (!top || !wall) return level;
         const unsigned share=busy>=wall ? 100:unsigned(uint64_t(busy)*100/wall);
-        if (share>=15) {held=true;until=now+hold;}
+        if (share>=15 || rouse) {held=true;until=now+hold;}
         else if (held && int(now-until)>=0) held=false;
         unsigned want=top;
         if (!held) {

@@ -63,5 +63,20 @@ int main() {
     assert(Governor::worked(500,0,now)==500 && Governor::worked(500,now+5,now)==500 && Governor::worked(500,now-40,now)==540);
     for (unsigned i=0;i<30;i++) {now+=60000;h.level=h.next(0,60000,now,400,Governor::trusted,khz);}
     assert(h.level==1);
+    {
+        // 27.3-0.10.18: work after a pause does not wait for the window's end; a small picture alone does not count, nor what is held already.
+        constexpr unsigned all[]={0,310000,410000,572000,760000,820000,915000,1070000,1185000,1350000};
+        Governor r;
+        for (unsigned i=0;i<30;i++) {now+=50000;r.level=r.next(0,50000,now,400,9,all);}
+        assert(r.level==1 && !r.held && !r.roused(4999,9) && r.roused(5000,9) && !r.roused(5000,1));
+        now+=40000;
+        assert((r.level=r.next(5000,40000,now,400,9,all,true))==9 && r.held && !r.roused(50000,9));
+        for (unsigned i=0;i<28;i++) {now+=50000;assert((r.level=r.next(0,50000,now,400,9,all))==9);}      // as long as after any other work
+        for (unsigned i=0;i<4;i++) {now+=50000;r.level=r.next(0,50000,now,400,9,all);}
+        assert(r.level==1 && r.roused(9000,9));
+        // Too hot for more, or nothing known of the temperature.
+        assert((r.level=r.next(5000,40000,now,955,9,all,true))==1 && (r.held=false,!r.roused(9000,9)));
+        assert(r.next(5000,40000,now,Heat::none,9,all,true)<=Governor::safe);
+    }
     puts("PASS frequency by load, held through a drag, capped by temperature with 3 degrees back, 572 MHz without a reading");
 }
