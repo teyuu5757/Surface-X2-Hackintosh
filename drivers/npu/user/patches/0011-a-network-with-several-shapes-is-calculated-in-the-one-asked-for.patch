@@ -1,0 +1,275 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+the neural engine: a network with several shapes is calculated in the one that is asked for
+
+An Espresso network can have configurations, each with other shapes of its inputs: 224 x 224, 224 x 168 and 168 x 224. Apple's library makes a procedure of each and says in the request
+which one it wants. Two things were wrong here.
+
+- The list of them was read from the network's file, but not if that is packed with xz. Then the service published only one procedure, and every request for another shape came out empty:
+  "No input or output buffers". So the analysis of films ended at cnn_saliency, 11 times in a start of 27.3-1.1.3 (measured). 17 of the system's networks are packed like that, and 7 of
+  them have several shapes (macOS 27.2).
+- The request's procedure was not looked at. The width was guessed from the size of the picture, for the fixed height: a picture of 224 x 168 was calculated as one of 168 x 224, and
+  nobody noticed. That is right only for the networks that differ in nothing but the width of one input, 3 of 49; those are calculated as before.
+
+Now the list comes from the file and the procedure chooses; Espresso is told the configuration's name, for several inputs fit each other only when all have changed. What is not the network's own shape is calculated by the processor, for the NPU's plan is made for that one alone.
+Networks packed with xz stay with the processor altogether, as until now: only the list is read.
+
+tests/npu/shapes.mm.
+
+--- a/ane_bridge/X1EAneEspressoCpu.hpp
++++ b/ane_bridge/X1EAneEspressoCpu.hpp
+@@ -71,6 +71,7 @@
+     int (*declare_output)(EspressoNetHandle, const char *) = nullptr;
+     int (*query_blob_dimensions)(EspressoNetHandle, const char *, size_t *) = nullptr;
+     int (*change_blob_shape)(EspressoNetHandle, const char *, int, int, int, int, int) = nullptr;
++    int (*select_configuration)(EspressoNetHandle, const char *) = nullptr;     /* Surface */
+     int (*bind_buffer)(EspressoNetHandle, const char *, EspressoBuffer *, int, int, int) = nullptr;
+     void *shared_cpu_ctx = nullptr;
+     std::mutex ctx_mu;
+@@ -111,6 +112,7 @@
+             declare_output = reinterpret_cast<decltype(declare_output)>(dlsym(dl, "espresso_network_declare_output"));
+             query_blob_dimensions = reinterpret_cast<decltype(query_blob_dimensions)>(dlsym(dl, "espresso_network_query_blob_dimensions"));
+             change_blob_shape = reinterpret_cast<decltype(change_blob_shape)>(dlsym(dl, "espresso_network_change_blob_shape"));
++            select_configuration = reinterpret_cast<decltype(select_configuration)>(dlsym(dl, "espresso_network_select_configuration"));
+             bind_buffer = reinterpret_cast<decltype(bind_buffer)>(dlsym(dl, "espresso_network_bind_buffer"));
+             ok_syms = create_context && create_plan && plan_add_network && plan_build && plan_execute_sync &&
+                       plan_destroy && context_destroy && get_input_blob_name && get_output_blob_name &&
+@@ -169,7 +171,7 @@
+         EspressoNetHandle net = {};
+         std::vector<BlobSpec> inputs;
+         std::vector<BlobSpec> outputs;
+-        std::array<size_t, 4> shape_key{0, 0, 0, 0};
++        std::vector<std::array<size_t, 4>> shape_key;       /* Surface: of every input */
+     };
+ 
+     std::mutex mu;
+@@ -185,6 +187,12 @@
+      * so the published name map needs one entry per configuration of the .espresso.net. */
+     int segment = 0;
+     std::vector<std::string> config_names;
++    /* Surface: the shape of every input (w, h, c, n) in every configuration, in the order of their names, which is that of the procedures. Only if they differ in more than the width of a
++     * single input, and only if all are known: then the request's procedure says which one it is, for from the size of a picture nobody can tell 224 x 168 from 168 x 224. */
++    std::vector<std::vector<std::array<size_t, 4>>> config_shapes;
++    const std::vector<std::array<size_t, 4>> *shapes_of(uint32_t proc) const { return proc < config_shapes.size() ? &config_shapes[proc] : nullptr; }
++    /* Another one than the network has without a word; the NPU's plan is for that one only. */
++    bool other_shapes(uint32_t proc) const { const auto *s = shapes_of(proc); return s && *s != make_shape_key(inputs); }
+     bool ready = false;
+ 
+     void evict_idle_plans() {
+@@ -232,12 +240,14 @@
+         return false;
+     }
+ 
+-    static inline std::array<size_t, 4> make_shape_key(const std::vector<BlobSpec> &ins) {
+-        if (ins.empty()) return {0u, 0u, 0u, 0u};
+-        return {ins[0].w, ins[0].h, ins[0].c, ins[0].n};
++    static inline std::vector<std::array<size_t, 4>> make_shape_key(const std::vector<BlobSpec> &ins) {
++        std::vector<std::array<size_t, 4>> key;
++        for (const auto &in : ins) key.push_back({in.w, in.h, in.c, in.n});
++        return key;
+     }
+ 
+-    SubPlan *find_or_build_subplan(const std::array<size_t, 4> *target_shape) {
++    /* If there is no plan yet: RESHAPE, the network has to be told, by the name of its CONFIGURATION if it is one. */
++    SubPlan *find_or_build_subplan(const std::vector<std::array<size_t, 4>> *target_shape, bool reshape, const char *configuration = nullptr) {
+         if (!target_shape) {
+             if (!shape_cache.empty()) return shape_cache.back().get();
+         } else {
+@@ -252,9 +262,7 @@
+                 }
+             }
+         }
+-        std::vector<std::array<size_t, 4>> ov;
+-        if (target_shape) ov.push_back(*target_shape);
+-        if (!rebuild_into_new(target_shape ? &ov : nullptr)) return nullptr;
++        if (!rebuild_into_new(target_shape && reshape ? target_shape : nullptr, configuration)) return nullptr;
+         return shape_cache.back().get();
+     }
+ 
+@@ -262,7 +270,7 @@
+         return rebuild_into_new(override_in_shapes);
+     }
+ 
+-    bool rebuild_into_new(const std::vector<std::array<size_t, 4>> *override_in_shapes) {
++    bool rebuild_into_new(const std::vector<std::array<size_t, 4>> *override_in_shapes, const char *configuration = nullptr) {
+         auto &api = g_espresso_cpu_api();
+         std::lock_guard<std::mutex> clk(api.ctx_mu);
+         if (!api.ensure_locked()) {
+@@ -318,7 +326,14 @@
+ 
+         for (const auto &in : sp_inputs) (void)api.declare_input(new_net, in.name.c_str());
+         for (const auto &out : sp_outputs) (void)api.declare_output(new_net, out.name.c_str());
+-        if (override_in_shapes && override_in_shapes->size() == sp_inputs.size()) {
++        /* Surface: by its name, for several inputs fit each other only when all have changed. */
++        if (configuration && api.select_configuration) {
++            if (api.select_configuration(new_net, configuration) != 0) {
++                api.plan_destroy(new_plan);
++                fail_reason = "espresso_network_select_configuration failed";
++                return false;
++            }
++        } else if (override_in_shapes && override_in_shapes->size() == sp_inputs.size()) {
+             for (size_t i = 0; i < sp_inputs.size(); ++i) {
+                 const auto &sh = (*override_in_shapes)[i];
+                 if (api.change_blob_shape(new_net, sp_inputs[i].name.c_str(), (int)sh[0], (int)sh[1],
+@@ -470,6 +485,71 @@
+     return nil;
+ }
+ 
++/* Surface: a network's text, also if it is packed with xz ("pbzx", 17 of the system's 462), which decode_espresso_file_data() hands out as it is. */
++static inline NSDictionary *read_espresso_net(NSString *path) {
++    NSData *raw = path ? [NSData dataWithContentsOfFile:path] : nil;
++    const uint8_t *d = static_cast<const uint8_t *>(raw.bytes);
++    NSData *text = nil;
++    if (raw.length >= 28u && memcmp(d, "pbzx", 4) == 0) {
++        const auto be = [](const uint8_t *p) { uint64_t v = 0u; for (int i = 0; i < 8; ++i) v = v << 8 | p[i]; return v; };
++        using DecodeFn = size_t (*)(uint8_t *, size_t, const uint8_t *, size_t, void *, int);
++        static const auto decode = reinterpret_cast<DecodeFn>(dlsym(dlopen("/usr/lib/libcompression.dylib", RTLD_LAZY | RTLD_LOCAL), "compression_decode_buffer"));
++        NSMutableData *all = [NSMutableData data];
++        size_t at = 12u;
++        while (at + 16u <= raw.length) {
++            const uint64_t size = be(d + at), packed = be(d + at + 8u);
++            at += 16u;
++            if (!size || packed > raw.length - at || size > (64u << 20) - all.length) return nil;
++            NSMutableData *piece = [NSMutableData dataWithLength:size_t(size)];
++            if (packed == size) memcpy(piece.mutableBytes, d + at, size_t(size));
++            else if (!decode || decode(static_cast<uint8_t *>(piece.mutableBytes), size_t(size), d + at, size_t(packed), nullptr, 0x306 /* LZMA */) != size) return nil;
++            [all appendData:piece];
++            at += size_t(packed);
++        }
++        text = at == raw.length ? all : nil;
++    } else {
++        text = decode_espresso_file_data(path);
++    }
++    NSDictionary *net = text ? [NSJSONSerialization JSONObjectWithData:text options:0 error:nil] : nil;
++    return [net isKindOfClass:[NSDictionary class]] ? net : nil;
++}
++
++/* The names of the configurations and, where it matters, their shapes. */
++static inline void read_espresso_configurations(EspressoCpuPlan &ep) {
++    NSDictionary *cfgs = read_espresso_net([NSString stringWithUTF8String:ep.orig_net_path.c_str()])[@"configurations"];
++    ep.config_shapes.clear();
++    if (![cfgs isKindOfClass:[NSDictionary class]] || cfgs.count == 0) return;
++    ep.config_names.clear();
++    bool known = !ep.inputs.empty(), more = false;
++    for (NSString *k in [[cfgs allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
++        if (![k isKindOfClass:[NSString class]] || k.length == 0) continue;
++        ep.config_names.push_back([k UTF8String]);
++        NSDictionary *cfg = cfgs[k], *shapes = [cfg isKindOfClass:[NSDictionary class]] ? cfg[@"input_shapes"] : nil;
++        std::vector<std::array<size_t, 4>> all;
++        for (const auto &in : ep.inputs) {
++            NSDictionary *s = [shapes isKindOfClass:[NSDictionary class]] ? shapes[[NSString stringWithUTF8String:in.name.c_str()]] : nil;
++            std::array<size_t, 4> v = {};
++            int i = 0;
++            for (NSString *dim in @[@"w", @"h", @"k", @"n"]) {
++                NSNumber *n = [s isKindOfClass:[NSDictionary class]] ? s[dim] : nil;
++                const long long c = [n isKindOfClass:[NSNumber class]] ? n.longLongValue : 0;
++                v[i++] = c > 0 && c <= 1 << 20 ? size_t(c) : 0u;
++            }
++            NSNumber *seq = [s isKindOfClass:[NSDictionary class]] ? s[@"seq"] : nil;
++            if (!v[0] || !v[1] || !v[2] || !v[3] || (seq && (![seq isKindOfClass:[NSNumber class]] || seq.longLongValue != 1))) known = false;
++            all.push_back(v);
++        }
++        if (known && !ep.config_shapes.empty()) {
++            const auto &first = ep.config_shapes[0];
++            for (size_t i = 0; i < all.size(); ++i) {
++                more = more || (all.size() > 1u && all[i] != first[i]) || all[i][1] != first[i][1] || all[i][2] != first[i][2] || all[i][3] != first[i][3];
++            }
++        }
++        ep.config_shapes.push_back(std::move(all));
++    }
++    if (!known || !more) ep.config_shapes.clear();
++}
++
+ static inline uint64_t esp_fnv1a_64(const void *data, size_t len) {
+     uint64_t h = 14695981039346656037ULL;
+     const uint8_t *p = static_cast<const uint8_t *>(data);
+@@ -682,7 +762,7 @@
+             ep->outputs.push_back(std::move(bs));
+         }
+     }
+-    (void)ep->rebuild(nullptr);
++    if (ep->rebuild(nullptr)) read_espresso_configurations(*ep);
+     return ep;
+ }
+ 
+@@ -1051,7 +1131,7 @@
+ static inline bool run_espresso_cpu_surface_ids(const std::shared_ptr<EspressoCpuPlan> &ep,
+                                                 const uint32_t *in_sids, size_t n_in,
+                                                 const uint32_t *out_sids, size_t n_out,
+-                                                const char **err_msg, RawOutputLayout *raw_layouts = nullptr) {
++                                                const char **err_msg, RawOutputLayout *raw_layouts = nullptr, uint32_t proc = UINT32_MAX) {
+     if (err_msg) *err_msg = nullptr;
+     if (!ep || !ep->ready) {
+         if (err_msg) *err_msg = ep ? ep->fail_reason.c_str() : "espresso cpu plan not ready";
+@@ -1100,8 +1180,9 @@
+ 
+     /* Handle enumerated / dynamic widths with per-shape subplan cache (avoids rebuilding on alternating widths),
+      * without misclassifying static bpr64/4K-aligned ANE IOSurface layouts (e.g. W=16 -> bpr64=64) as dynamic width. */
+-    std::array<size_t, 4> want_shape = {ep->inputs[0].w, ep->inputs[0].h, ep->inputs[0].c, ep->inputs[0].n};
+-    if (n_in == 1u) {
++    const auto *given = ep->shapes_of(proc);        /* Surface: the request says it itself */
++    std::vector<std::array<size_t, 4>> want_shape = given ? *given : EspressoCpuPlan::make_shape_key(ep->inputs);
++    if (n_in == 1u && !given) {
+         const uint32_t w0 = static_cast<uint32_t>(ep->inputs[0].w);
+         const uint32_t hcn = static_cast<uint32_t>(ep->inputs[0].h * ep->inputs[0].c * ep->inputs[0].n);
+         if (hcn > 0u && w0 > 0u) {
+@@ -1110,11 +1191,11 @@
+             uint32_t out_n0 = (!ep->outputs.empty() && ep->outputs[0].n > 0u) ? static_cast<uint32_t>(ep->outputs[0].n) : static_cast<uint32_t>(ep->inputs[0].n);
+             size_t out_cap0 = (!out_srfs.empty() && out_srfs[0]) ? IOSurfaceGetAllocSize(out_srfs[0])
+                               : ((!out_caps.empty()) ? out_caps[0] : 0u);
+-            want_shape[0] = resolve_espresso_width_for_surfaces(
++            want_shape[0][0] = resolve_espresso_width_for_surfaces(
+                 in_srfs[0], in_raws[0].size(), out_cap0, w0, hcn, out_w0, out_n0, cfg_ws, nullptr);
+         }
+     }
+-    EspressoCpuPlan::SubPlan *sp = ep->find_or_build_subplan(&want_shape);
++    EspressoCpuPlan::SubPlan *sp = ep->find_or_build_subplan(&want_shape, n_in == 1u || given, given ? ep->config_names[proc].c_str() : nullptr);
+     if (!sp || !sp->plan) {
+         release_srfs();
+         if (err_msg) *err_msg = ep->fail_reason.c_str();
+--- a/ane_system/x1e_aned.mm
++++ b/ane_system/x1e_aned.mm
+@@ -2434,14 +2434,14 @@
+             };
+ 
+             if (prog->mode == BackendMode::EspressoCpu ||
+-                (isEsp && (!prog->npu_plan || !prog->npu_plan->supported))) {
++                (isEsp && (!prog->npu_plan || !prog->npu_plan->supported || prog->esp_plan->other_shapes(procIdx)))) {
+                 reqMode = "EspressoCpu";
+                 if (daemon_verbose_log()) {
+                     fprintf(stderr, "[x1e-aned] req [%s] handle=0x%llx proc=%u in=%u out=%u\n",
+                             reqMode, (unsigned long long)progHandle, procIdx, numInputs, numOutputs);
+                 }
+                 ok = x1e_ane::run_espresso_cpu_surface_ids(prog->esp_plan, orderedIn, numInputs,
+-                                                            orderedOut, numOutputs, &errMsg);
++                                                            orderedOut, numOutputs, &errMsg, nullptr, procIdx);
+             } else if (!isEsp && ((!isMulti && (prog->mode == BackendMode::CpuMil || procIdx != 0u)) ||
+                                   (isMulti && !mappedNpu))) {
+                 std::lock_guard<std::mutex> plk(prog->mu);
+@@ -2476,7 +2476,7 @@
+                                 procIdx, prog->model_hash.c_str());
+                         reqMode = "EspressoCpu";
+                         ok = x1e_ane::run_espresso_cpu_surface_ids(prog->esp_plan, orderedIn, numInputs,
+-                                                                    orderedOut, numOutputs, &errMsg);
++                                                                    orderedOut, numOutputs, &errMsg, nullptr, procIdx);
+                         goto req_finish;
+                     }
+                     std::string derr;
+@@ -2484,7 +2484,7 @@
+                     if (dpIdx < 0) {
+                         reqMode = "EspressoCpu";
+                         ok = x1e_ane::run_espresso_cpu_surface_ids(prog->esp_plan, orderedIn, numInputs,
+-                                                                    orderedOut, numOutputs, &errMsg);
++                                                                    orderedOut, numOutputs, &errMsg, nullptr, procIdx);
+                         goto req_finish;
+                     }
+                     npuProcIdx = static_cast<uint32_t>(dpIdx);
+@@ -2524,7 +2524,7 @@
+                 auto run_cpu_ref = [&](x1e_ane::RawOutputLayout *layouts = nullptr) -> bool {
+                     if (isEsp) {
+                         return x1e_ane::run_espresso_cpu_surface_ids(prog->esp_plan, orderedIn, numInputs,
+-                                                                     orderedOut, numOutputs, &errMsg, layouts);
++                                                                     orderedOut, numOutputs, &errMsg, layouts, procIdx);
+                     }
+                     if (!ensure_cpu_mil_proc(cpuProcIdx, cpuProcName)) {
+                         errMsg = "cpu mil lazy load failed";

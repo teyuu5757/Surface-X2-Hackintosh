@@ -2,6 +2,8 @@
 # Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """The NPU: its start, its programs and their calls on a model of the chip, what the driver must keep to, and its installation."""
 from pathlib import Path
+import json
+import lzma
 import random
 import re
 import shutil
@@ -345,6 +347,75 @@ class Pictures(unittest.TestCase):
             self.assertIn("PASS", subprocess.run([f"{directory}/pictures"], check=True, capture_output=True, text=True, timeout=60).stdout)
             asks = [line for f in [*folder.glob("ane_bridge/*.hpp"), *folder.glob("ane_system/*.mm")] for line in f.read_text().splitlines() if re.search(r"\bIOSurfaceLookup\(\w", line)]
         self.assertEqual([line.strip() for line in asks], ["const IOSurfaceRef picture = IOSurfaceLookup(sid);"])
+
+
+class Shapes(unittest.TestCase):
+    """27.3-1.1.3: the analysis of films ended at a network that has three shapes, for the service could not read them and would have calculated the wrong one."""
+    SQUARE = dict(w=64, h=64, k=4, n=1)
+
+    @staticmethod
+    def packed(text, piece):
+        """As Apple packs it: the size of a piece, then for each its size, its packed size and the xz stream."""
+        out = b"pbzx" + struct.pack(">Q", piece)
+        for at in range(0, len(text), piece):
+            part = text[at:at + piece]
+            xz = lzma.compress(part)
+            xz = xz if len(xz) < len(part) else part
+            out += struct.pack(">QQ", len(part), len(xz)) + xz
+        return out
+
+    def network(self, folder, name, configurations, inputs=(("x", "y"),), pack=None, joined=False):
+        layers = [dict(type="pool", name=f"pool_{a}", bottom=a, top=b, avg_or_max=1, size_x=2, size_y=1, stride_x=2, stride_y=1, pad_l=0, pad_r=0, pad_t=0, pad_b=0,
+                       pad_mode=0, pad_fill_mode=0, pad_value=0, top_shape_style=0, average_count_exclude_padding=0, weights={}) for a, b in inputs]
+        if joined:                              # one plus the other: that needs the same shape
+            layers = [dict(type="elementwise", name="both", bottom=",".join(a for a, _ in inputs), top="y", operation=0, alpha=1, beta=0, fused_relu=0, weights={})]
+        net = dict(storage=f"{name}.espresso.weights", format_version=200, layers=layers)
+        if configurations is not None:
+            net["configurations"] = {k: dict(input_shapes=v) for k, v in configurations.items()}
+        shapes = {}
+        for a, b in inputs:
+            own = self.SQUARE if a == "x" or joined else dict(w=16, h=8, k=4, n=1)
+            shapes[a], shapes[b] = own, {**own, "w": own["w"] // 2}
+        if joined:
+            shapes = {**{a: self.SQUARE for a, _ in inputs}, "y": self.SQUARE}
+        text = json.dumps(net, indent=1).encode()
+        (folder / f"{name}.espresso.net").write_bytes(pack(text) if pack else text)
+        (folder / f"{name}.espresso.shape").write_text(json.dumps(dict(layer_shapes=shapes)))
+        (folder / f"{name}.espresso.weights").write_bytes(bytes(8))
+        return text
+
+    def test_the_shape_that_is_asked_for(self):
+        square = self.SQUARE
+        three = {"res_2": dict(x={**square, "w": 32}), "res_0": dict(x=square), "res_1": dict(x={**square, "h": 32})}
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "cdsp-npu"
+            shutil.copytree(ROOT / "third_party/snapdragon-hackintosh/cdsp-npu", folder)
+            for patch in sorted((ROOT / "drivers/npu/user/patches").glob("*.patch")):
+                subprocess.run(["patch", "-s", "-F", "0", "-d", folder, "-p1", "-i", patch], check=True)
+            room = Path(directory) / "room"
+            room.mkdir()
+            text = self.network(room, "plain", three)
+            self.network(room, "xz", three, pack=lambda t: self.packed(t, 1 << 20))
+            self.network(room, "pieces", three, pack=lambda t: self.packed(t, 200))
+            small = dict(w=16, h=8, k=4, n=1)
+            self.network(room, "two", {"a": dict(x=square, z=small), "b": dict(x={**square, "h": 32}, z=small)}, (("x", "y"), ("z", "q")))
+            self.network(room, "joined", {"a": dict(x=square, z=square), "b": dict(x={**square, "h": 32}, z={**square, "h": 32})}, (("x", ""), ("z", "")), joined=True)
+            self.network(room, "width", {"w_128": dict(x={**square, "w": 128}), "w_64": dict(x=square)})
+            self.network(room, "none", None)
+            self.network(room, "one", {"only": dict(x=square)})
+            self.network(room, "unknown", {"a": dict(x=square), "b": dict(other=square)})
+            self.network(room, "zero", {"a": dict(x=square), "b": dict(x={**square, "h": 0})})
+            self.network(room, "five", {"a": dict(x=square), "b": dict(x={**square, "h": 32, "seq": 2})})
+            good = self.packed(text, 1 << 20)
+            for name, data in (("cut", good[:-9]), ("long", good + bytes(16)), ("huge", good[:12] + struct.pack(">Q", 1 << 40) + good[20:]), ("empty", b"pbzx")):
+                (room / f"{name}.espresso.net").write_bytes(data)
+            subprocess.run(["xcrun", "clang++", "-arch", "arm64", "-mmacosx-version-min=27.0", "-O1", "-w", "-std=c++17", "-DACCELERATE_NEW_LAPACK", "-fobjc-arc", "-I", folder, ROOT / "tests/npu/shapes.mm",
+                            *(x for f in ("Foundation", "IOSurface", "Accelerate", "IOKit", "CoreFoundation") for x in ("-framework", f)), "-o", f"{directory}/shapes"], check=True)
+            self.assertIn("PASS", subprocess.run([f"{directory}/shapes", room], check=True, stdout=subprocess.PIPE, text=True, timeout=120).stdout)
+            service = (folder / "ane_system/x1e_aned.mm").read_text()
+        calls = re.findall(r"run_espresso_cpu_surface_ids\((.*?)\);", service, re.S)
+        self.assertEqual((len(calls), [c for c in calls if not c.endswith("procIdx")]), (4, []))
+        self.assertEqual(service.count("prog->esp_plan->other_shapes(procIdx)"), 1)
 
 
 class Rest(unittest.TestCase):
