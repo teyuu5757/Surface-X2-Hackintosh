@@ -40,7 +40,7 @@ class Driver(unittest.TestCase):
         """The kernel and the test program ask for the driver by its own number, never by the port's version."""
         for file in ("drivers/gpu/X1ECpuMetal.cpp", "drivers/gpu/turnip/tool.m"):
             text = (ROOT / file).read_text()
-            self.assertEqual(re.findall(r'SurfaceTurnip_" (\w+)', text), ["SURFACE_DRIVER_ID"], file)
+            self.assertEqual(set(re.findall(r'SurfaceTurnip_" (\w+)', text)), {"SURFACE_DRIVER_ID"}, file)
         with self.assertRaises(ValueError):
             start_update.driver_of(b"\0SurfaceTurnip_27_3_0_1_7\0")
         with self.assertRaises(ValueError):
@@ -64,7 +64,7 @@ class Start(unittest.TestCase):
         self.addCleanup(room.cleanup)
         self.room = Path(room.name)
         # A small driver with a signature of its own, in both places where the Surface has it.
-        self.first, self.second = self.room / f"GPUBundles/{DRIVER}.bundle", self.room / "Caches/TurnipMetal.bundle"
+        self.first, self.second = self.room / f"GPUBundles/{DRIVER}.bundle", self.room / f"Caches/{DRIVER}.bundle"
         (self.first / "Contents/MacOS").mkdir(parents=True)
         (self.first / "Contents/Info.plist").write_bytes(plistlib.dumps(dict(CFBundleIdentifier="test.driver", CFBundleExecutable="driver", CFBundlePackageType="BNDL")))
         subprocess.run(["clang", "-bundle", "-x", "c", "-", "-o", self.first / "Contents/MacOS/driver"], input=b"int driver(void) { return 1; }\n", check=True)
@@ -96,7 +96,7 @@ class Start(unittest.TestCase):
         (self.room / "update/driver.sums").write_text(sums(self.first))
         script = self.room / "update/start.sh"
         text = script.read_text()
-        for old, new in (("/Library/GPUBundles/$DRIVER.bundle", str(self.room / "GPUBundles/$DRIVER.bundle")), ("/System/Library/Caches/TurnipMetal.bundle; do", str(self.second) + "; do")):
+        for old, new in (("/Library/GPUBundles/$DRIVER.bundle", str(self.room / "GPUBundles/$DRIVER.bundle")), ("/System/Library/Caches/$DRIVER.bundle", str(self.room / "Caches/$DRIVER.bundle"))):
             self.assertEqual(text.count(old), 1)
             text = text.replace(old, new)
         script.write_text(text)

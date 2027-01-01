@@ -8,6 +8,32 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.8 (2027-01-02)
+
+**Computing on the GPU reads memory much faster; the Metal score of Geekbench 7 went from 15383 to 20720.** The first new graphics driver since 27.3-0.0.20.
+
+- **Buffers that are only read go through the texture unit.** The GPU's arithmetic was always full (4.13 trillion 32-bit operations a second, 99% of what it can do); reading memory was slow. Our compiler used one kind of instruction for every buffer, and even with the data in the cache it gives a third of what the texture unit does. Kernels now read such buffers through the texture unit. Guoguang's driver does the same on the chip before this one; none of its code is used. The patch is `drivers/gpu/turnip/patches/0013`.
+- **Whatever is not certain stays as it was.** A buffer goes the new way only if Metal's compiler marks it as not overlapping another one, and if it is clear where every write of the kernel goes. What is really bound is looked at again at each dispatch. `TURNIPMETAL_BUFFER_VIEWS=0` in a program's environment turns it off for that program.
+- **A changed compiler no longer gets what the old one made.** macOS keeps compiled shaders on the disk but does not know which compiler made them: an old and a new driver were each handed the other's, and neither could use them. The compiler's identity is now part of the key. The patch is `0014`.
+- **Each version's driver has its own compiler.** The copy for the system's compiler service had a fixed name, so going back to an older version would have paired the wrong two. Now old and new lie side by side, and going back is safe.
+- **The system cache and reading ahead can be tried.** The chip has a cache that everybody shares; Linux gives 7.5 MB of it to the GPU, and we never turned that on. This version has the switches, off by default: `debug.surface_gpu_cache` and `debug.surface_gpu_prefetch`, and `debug.surface_gpu_far` to look first without changing anything.
+
+| Kernels (a second) | 27.3-1.0.7 | 27.3-1.0.8 | |
+| --- | ---: | ---: | ---: |
+| Convolution, 16-bit floats | 470 billion | 998 billion | 2.1 times |
+| Convolution, 32-bit floats | 250 billion | 446 billion | 1.8 times |
+| Product of 1024 x 1024 matrices, 16-bit floats | 1.12 trillion | 2.19 trillion | 1.9 times |
+| Product of 1024 x 1024 matrices, 32-bit floats | 590 billion | 860 billion | 1.5 times |
+| A fluid's pressure, in buffers | 4.27 billion cells | 7.24 billion cells | 1.7 times |
+| Blur, filters, particles, light paths | | | no change |
+| Matching by bits | 13.7 billion pairs | 13.1 billion pairs | about 5% slower, as much as it varies |
+
+- [Measured] 700 random kernels with new seeds, 3500 results: the same bytes both ways, and the same as on an M4 Pro. Upstream's conformance program passes all 360 tests.
+- [Measured] Desktop, films and text recognition work. A dragged window averages 119.7 frames a second, the slowest 1% are 102 and 114, as before. At the first start all shaders are compiled again; the desktop was not noticeably later.
+- **Slower in one case:** when each thread reads a long piece in a row from memory and the compiler cannot see how far apart the threads are, by about a fifth. Where it can see that, the old way stays.
+- [Host] 67 tests pass.
+- **Not known:** buffers over 2 GB have a rule but were not tried on the Surface. The switches for the system cache have not been turned on yet.
+
 ## 27.3-1.0.7 (2027-01-02)
 
 Includes 27.3-1.0.6, which was not kept.

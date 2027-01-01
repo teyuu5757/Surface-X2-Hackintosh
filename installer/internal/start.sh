@@ -20,8 +20,9 @@ whole() {   # the folder $1 has the files of driver.sums, no others, and a good 
     [ "$(cd "$1" 2>/dev/null && find . -type f | sed 's|^\./||' | sort)" = "$(sed 's/^[0-9a-f]*  //' driver.sums | sort)" ] &&
         (cd "$1" && shasum -a 256 -c "$HERE/driver.sums" >/dev/null 2>&1) && codesign --verify --strict "$1" 2>/dev/null
 }
-# The second is for the compiler service, whose sandbox maps code from /System/Library alone.
-for folder in "/Library/GPUBundles/$DRIVER.bundle" /System/Library/Caches/TurnipMetal.bundle; do
+# The second is for the compiler service, whose sandbox maps code from /System/Library alone. Since 27.3-1.0.8 it has the driver's own name there as
+# well: a version that goes back to the one before finds the compiler that belongs to that one (until then it was TurnipMetal.bundle for all).
+for folder in "/Library/GPUBundles/$DRIVER.bundle" "/System/Library/Caches/$DRIVER.bundle"; do
     [ -d "$folder" ] || stop "$VERSION needs the graphics driver $folder, which is not here; nothing was written"
     whole "$folder" || stop "the graphics driver $folder is not the one that $VERSION needs; nothing was written"
 done
