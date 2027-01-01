@@ -69,6 +69,16 @@ class PagesInTheEmulator(unittest.TestCase):
             with self.subTest(old=old, new=new), self.assertRaises(AssertionError):
                 run_internal.pages(said.replace(old, new, 1), 16384)
 
+    def test_what_fill_says(self):
+        """off WORK compress: it counts only if pages were compressed while the memory was filled, and restored while it was read."""
+        import run_internal
+        said = "hw.pagesize: 16384\nfill 16 GB\ncompressed 300000 restored 20 pages since\nread 16 GB\ncompressed 400000 restored 300000 pages since\nended 0\n"
+        run_internal.compressed(said, 16384)
+        for old, new in (("16384", "4096"), ("ended 0", "ended 137"), ("read 16 GB", "WRONG at 3 GB"), ("compressed 300000", "compressed 0"), ("restored 300000", "restored 20"),
+                         ("compressed 400000 restored 300000 pages since\n", "")):
+            with self.subTest(old=old, new=new), self.assertRaises(AssertionError):
+                run_internal.compressed(said.replace(old, new, 1), 16384)
+
 
 class SystemImage(unittest.TestCase):
     def test_urs1_uses_device_factory_without_controller_register_override(self):

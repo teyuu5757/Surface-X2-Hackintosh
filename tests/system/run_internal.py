@@ -31,6 +31,8 @@
                                               memory: 27.3-0.8.1, a program takes 6 GB, reads back what it wrote, and the system has
                                               to be alive afterwards. "memory old": the swap files where they were
                                               before, to see it stand still.
+                                              compress: the same with 16 GB that compress well, more than there is: the system has
+                                              to compress pages and restore them. Little or nothing is swapped.
                                               pages: for a change of the kernel's pages, diagnostics/pages.sh with its programs. With SURFACE_PAGES=16
                                               in the environment, here and for scripts/release/virt.sh, pages have 16 KB.
                                               Works on a copy of the disk with the present start files
@@ -709,7 +711,7 @@ class Off:
                 said()
                 if self.how == "guard" and not slept and self.console.exists() and b"[x1e-sleep] suspend 1 enter" in self.console.read_bytes():
                     slept = time.monotonic()
-                if self.how == "memory":
+                if self.how in ("memory", "compress"):
                     print("  free {} active {} compressor {} pages, segments {} ({} out), swap files {}".format(*(read(name, 4) for name in (
                         "_vm_page_free_count", "_vm_page_active_count", "_c_segment_pages_compressed", "_c_segment_count", "_c_swappedout_count", "_vm_num_swap_files"))), flush=True)
             if wrong and word(40) == 2:
@@ -741,8 +743,8 @@ class Off:
         print(f"  {self.how}: off with stage {stage}, processors {len(near)} in the firmware of {len(place)}", flush=True)
         assert used and not masters(), "the disk was not told of the end"
         # Hooked, called and not back, back.
-        assert stage == {"halt": 3, "sleep": 3, "memory": 3, "pages": 3, "empty": 3, "restart": 2, "fault": 4, "return": 4}[self.how]
-        assert (len(near) == 1) == (self.how in ("halt", "empty", "memory", "pages", "sleep"))
+        assert stage == {"halt": 3, "sleep": 3, "memory": 3, "compress": 3, "pages": 3, "empty": 3, "restart": 2, "fault": 4, "return": 4}[self.how]
+        assert (len(near) == 1) == (self.how in ("halt", "empty", "memory", "compress", "pages", "sleep"))
         return True
 
 
@@ -783,6 +785,14 @@ def pages(said, size):
     assert not wrong and len(re.findall(r"^PASS", said, re.M)) == 4, wrong or "a test has not said PASS"
 
 
+def compressed(said, size):
+    """What diagnostics/fill.c wrote: all was read back right, and the system had to compress for it, and to restore."""
+    assert f"hw.pagesize: {size}\n" in said, f"not pages of {size}"
+    assert "ended 0\n" in said and "WRONG" not in said, "the program did not read back what it wrote"
+    counts = [tuple(map(int, found)) for found in re.findall(r"^compressed (\d+) restored (\d+) pages", said, re.M)]
+    assert len(counts) == 2 and counts[0][0] > 10000 and counts[1][1] > counts[0][1] + 10000, f"the system had no need to compress: {counts}"
+
+
 def off(work, how, old=False):
     load, how = how == "load", "empty" if how == "load" else how
     facts, disk = json.loads((work / "facts.json").read_text()), work / f"off-{how}"
@@ -811,6 +821,12 @@ ls -la /private/var/vm >>/{MARK}.txt; sysctl vm.swapusage >>/{MARK}.txt; sync; /
             if how == "crash":
                 (data / program).parent.mkdir(parents=True, exist_ok=True)
                 sp.run(["clang", "-arch", "arm64", "-Wall", "-Wextra", "-Werror", ROOT / "diagnostics/crash.c", "-o", data / program], check=True)
+            if how == "compress":
+                program = "usr/local/libexec/surface-fill"
+                (data / program).parent.mkdir(parents=True, exist_ok=True)
+                sp.run(["clang", "-arch", "arm64", "-O2", "-Wall", "-Wextra", "-Werror", ROOT / "diagnostics/fill.c", "-o", data / program], check=True)
+                service(data, f"""sysctl hw.pagesize >/{MARK}.txt; /{program} 16 easy >>/{MARK}.txt 2>&1; echo "ended $?" >>/{MARK}.txt
+sysctl vm.swapusage >>/{MARK}.txt; sync; /sbin/shutdown -h now""")
             if how == "pages":
                 folder = data / "usr/local/libexec/surface-pages"
                 folder.mkdir(parents=True, exist_ok=True)
@@ -818,7 +834,7 @@ ls -la /private/var/vm >>/{MARK}.txt; sysctl vm.swapusage >>/{MARK}.txt; sync; /
                     sp.run(["clang", "-arch", "arm64", "-O2", "-Wall", "-Wextra", "-Werror", flag, ROOT / "diagnostics" / source, "-o", folder / name], check=True)
                 shutil.copyfile(ROOT / "diagnostics/pages.sh", folder / "pages.sh")
                 service(data, f"/bin/sh /usr/local/libexec/surface-pages/pages.sh quick 1 >/{MARK}.txt 2>&1; sync; /sbin/shutdown -h now")
-            if how not in ("memory", "pages"):
+            if how not in ("memory", "compress", "pages"):
                 service(data, f"sleep 5; /{program} yes >/{MARK}.txt 2>&1; sync; /sbin/shutdown -h now" if how == "crash" else f"""cd /; dd if=/dev/urandom of=/{MARK} bs=1048576 count=16
 shasum -a 256 /{MARK} >/{MARK}.txt
 /usr/sbin/sysctl debug.surface_end=1 >>/{MARK}.txt 2>&1
@@ -828,7 +844,7 @@ while :; do date >>/{MARK}.txt; done
         before = partition(disk / "nvme.img", *facts["ours"][0]) if how == "crash" else b""
         with emptied(disk / "nvme.img", 2048):
             try:
-                whole_system(disk, "off", False, Off(how, room, work / f"off-{how}-console.log"), 7200 if how in ("memory", "pages") else 1800, more=("-no-reboot",))
+                whole_system(disk, "off", False, Off(how, room, work / f"off-{how}-console.log"), 7200 if how in ("memory", "compress", "pages") else 1800, more=("-no-reboot",))
             except BaseException:
                 # What the kernel said if it crashed, for the disk goes at the end.
                 said, text = last_words.words(io.BytesIO(partition(disk / "nvme.img", *facts["ours"][0])))
@@ -858,6 +874,11 @@ while :; do date >>/{MARK}.txt; done
             assert facts["rest"] == [print_of(nvme, 0, facts["ours"][0][0]), print_of(nvme, facts["end"], SECTORS - facts["end"])], "something outside of our partitions is different"
             told = re.findall(rb"diskio .*? frees=(\d+) freed=(\d+)", (work / f"off-{how}-console.log").read_bytes().replace(b"\0", b""))
             print("  free places told to the disk, and their MiB:", *(told[-1:] or [None]), flush=True)
+        if how == "compress":
+            with data_volume(disk / "nvme.img", "readOnly") as data:
+                said = (data / f"{MARK}.txt").read_text(errors="replace")
+            print(said, flush=True)
+            compressed(said, 16384 if os.environ.get("SURFACE_PAGES") == "16" else 4096)
         if how == "pages":
             with data_volume(disk / "nvme.img", "readOnly") as data:
                 said = (data / f"{MARK}.txt").read_text(errors="replace")
