@@ -8,6 +8,28 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.12 (2027-01-02)
+
+**The first touch after a rest is quicker.** When a program uses the GPU again after some seconds, the clock goes to the top at once and does not have to work its way up from the lowest step.
+
+| [Measured] Time of a short job, compared with full clock | 27.3-1.0.10 | 27.3-1.0.12 |
+| --- | ---: | ---: |
+| 0.5 ms of work after a rest of 1.7 to 3 s | 5.2-5.3 times | **2.1-2.2 times** |
+| 2 ms of work after a rest of 1.7 to 3 s | 4.5-5.5 times | **1.3 times** |
+| 8 ms of work after a rest of 1.7 to 3 s | 2.0-2.5 times | **1.07 times** |
+| 30 ms of work after a rest of 1.7 to 3 s | 1.3 times | **1.02 times** |
+| 2 ms of work every 300 ms | 1.12 times | 1.27 times |
+
+- Only a job that a program hands in after 150 ms or more without one lifts the clock; 50 ms later the work decides as ever. The desktop's own small pictures do not lift it. The last row is a little slower because such work used to hold the clock at the top for good.
+- [Measured] While the desktop is still, the GPU stays at its lowest step, without one lift in two minutes. On the battery the whole machine went from 13.1 to 6.6 to 5.2 W and was still falling; after a long rest it was 4.7 W before.
+- **A control center can read more:** the clock of both groups of cores, the GPU's clock, load and temperature, the disk's temperature and health, and what the battery holds when full. All of it is for reading only, by any program, without an administrator.
+  - The clocks are those the driver has set. Six cores share one clock, so there is none for a single core.
+  - The disk is asked for its health by one standard command that only reads, when somebody wants to know and the disk has nothing else to do, ten seconds apart at the least. If it refuses once, it is not asked again in that start. There is no serial number. [Measured] A copy of 3 GB takes 1.56 and 1.60 s alone, and 1.62 s with the health read beside it.
+  - No source was found for the power that the GPU takes.
+- **The processors' own share of the system cache is not on.** Linux gives the processors 7.5 MB of it at the start; here the size reads 0. Whether turning it on helps is not known. This version only looks.
+- [Measured] A dragged window averages 119.6 to 119.7 frames a second, the slowest 1% are 102, 103 and 113. The entry before says that the slowest frames get worse with the system cache on; the same figures now came up with it off, so that difference is not established.
+- [Host] 69 tests pass.
+
 ## 27.3-1.0.11 (2027-01-02)
 
 **The system cache is really on for the first time.** That 27.3-1.0.8 to 1.0.10 started again as soon as a switch was touched was a null pointer of ours and had nothing to do with the hardware.
