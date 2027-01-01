@@ -87,7 +87,7 @@ of digests for 4 KB (`cs_native4k_*`) are not made. A file that is signed in blo
 
 The key for swap files is made anew at each start (`swap_crypt_initialize`), so a file of an earlier start is never read, whatever the size was. The compressor asks for
 the size at run time and has code for both; that for 16 KB has never run here. Its packed fields are made for 16 KB (`c_size` 14 bits, `c_offset` 16 bits in steps of
-4 bytes, 22 bits for 123361 pieces of 32 GB; read). The routine that compresses 16 KB (`WKdm_compress_16k`) was tried on a Mac: about 36000 pages of 12 kinds, compressed
+4 bytes, 22 bits for the 419430 pieces that 32 GB make, of 64 KB each; read). The routine that compresses 16 KB (`WKdm_compress_16k`) was tried on a Mac: about 36000 pages of 12 kinds, compressed
 and restored, none wrong (measured).
 
 ## Not known
