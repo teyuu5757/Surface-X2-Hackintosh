@@ -8,6 +8,14 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.32 (2027-01-01, not taken)
+
+- **Tried: the kernel's busy functions all begin on a cache line. Nothing got faster, and the change was taken back.** When the results were measured anew, new memory took longer than with 27.3-0.10.11 (1.9 µs instead of 1.6). Not one instruction on that way had changed, only the places of the functions, so the places were the suspect.
+- [Measured] With the functions in line, a thread took 9.9 to 10.1 µs, new memory 1.9 to 2.0 µs and a program's start 1.15 to 1.16 ms, the same as with 27.3-0.10.31. The guess was wrong.
+- [Measured] How long new memory takes depends on how much of the memory holds files at that moment: after they had been put out, it took 1.76 µs instead of 1.98 in the same start. The rest of the difference is not explained yet.
+- [Measured] Making a thread differs by about a tenth between starts of one and the same version (9.9 to 11.1 µs), so a single start does not show a small difference.
+- Please use 27.3-0.10.31. The results in the README were measured with it too.
+
 ## 27.3-0.10.31 (2027-01-01)
 
 - **Several programs with small work for the GPU at the same time get 2.5 times as much done.** The GPU has four queues for jobs. Every program had one of its own, so that somebody else can interrupt a long job. But going from one queue to another takes 0.1 ms, and when programs hand in small jobs in turn, that came after every job and took longer than the job. Now the kernel remembers how long a program's jobs usually are. Programs whose jobs take less than 1 ms share a queue, and nothing has to change. A program with long jobs still has a queue of its own, and so has the desktop, which can go first at any time. This is a change to upstream's scheduler, `drivers/gpu/turnip/patches/0012`.

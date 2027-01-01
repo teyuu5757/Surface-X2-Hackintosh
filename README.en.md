@@ -43,12 +43,12 @@ All measured on this Surface; how, and compared with what, is under [Performance
 | | Result |
 | --- | --- |
 | Start | the desktop **2.7 s** after the kernel starts |
-| Dragging a window | **119.6 FPS** on average, **103 FPS** in the slowest 1% (120 Hz display) |
+| Dragging a window | **119.7 FPS** on average, **108 FPS** in the slowest 1% (120 Hz display) |
 | Internal SSD | reads **6.9 GB/s**, writes **5.6 GB/s** |
 | Thunderbolt disk | reads **3.0 GB/s**, writes **2.6 GB/s** |
-| Video in hardware | decodes **173 frames** a second in 4K and **85** in 8K (H.264) |
-| NPU | ready after **2 s**, reads the text in a picture in about **0.4 s** |
-| Kernel | makes a thread in **12.3 µs**, level with an M4 Pro |
+| Video in hardware | decodes **202 frames** a second in 4K and **123** in 8K (H.264) |
+| NPU | ready **0.9 s** after the kernel starts, reads the text in a picture in about **0.35 s** |
+| Kernel | makes a thread in **10.7 µs**, an M4 Pro in 12.1 |
 | Power when idle | **4.7 W** for the whole machine, with the display on |
 
 ## Native EL2
@@ -119,7 +119,7 @@ Sound, the cameras, automatic brightness, video in hardware and the NPU are inst
 
 ## Performance
 
-Where nothing else is said, these are the results of 27.3-0.9.56.
+Where nothing else is said, these are the results of 27.3-0.10.31, measured anew on 1 January 2027. What could not be measured again this time names the version it is from.
 
 ### Processor and kernel
 
@@ -127,17 +127,18 @@ The kernel came with several habits meant for virtual machines and for old proce
 
 | Test | 27.3-0.9.3 | Now | Change | M4 Pro |
 | --- | ---: | ---: | ---: | ---: |
-| Make a thread and wait for its end | 57.1 µs | **9.6 µs** | 5.9 × faster | 12.5 µs |
-| Wake another thread and wait for its answer | 9.9 µs | **1.8 µs** | 5.6 × faster | 4.2 µs |
-| Two programs, through a pipe and back | 11.4 µs | **3.7 µs** | 3.1 × faster | 4.5 µs |
-| Open and close a file | not measured | **2.7 µs** | — | 2.9 µs |
-| Start a small program and wait for its end | 1.64 ms | **1.17 ms** | 29% less | 1.09 ms |
-| One system call | 154 ns | **108 ns** | 30% less | 72 ns |
-| 256 MB of new memory, for each 16 KB of it | 3.7 µs (27.3-0.10.7) | **2.6 µs** | 30% less | 0.7 µs |
+| Make a thread and wait for its end | 57.1 µs | **10.7 µs** | 5.3 × faster | 12.1 µs |
+| Wake another thread and wait for its answer | 9.9 µs | **1.7 µs** | 5.8 × faster | 4.3 µs |
+| Two programs, through a pipe and back | 11.4 µs | **3.8 µs** | 3.0 × faster | 4.6 µs |
+| Open and close a file | not measured | **2.6 µs** | — | 2.8 µs |
+| Start a small program and wait for its end | 1.64 ms | **1.18 ms** | 28% less | 1.01 ms |
+| Copy the running process (`fork`) | 1.87 ms (27.3-0.10.27) | **0.38 ms** | 4.9 × faster | 0.43 ms |
+| One system call | 154 ns | **108 ns** | 30% less | 67 ns |
+| 256 MB of new memory, for each 16 KB of it | 3.7 µs (27.3-0.10.7) | **2.0 µs** | 46% less | 0.6 µs |
 
-The first four are ahead of the M4 Pro, and starting a program is 7% behind. A system call still takes half as long again; most of that is the processor's own way into the kernel and back. New memory is much slower, because this processor has pages of 4 KB where a Mac has 16 KB, so the same memory means four times the pages.
+The first four and `fork` are ahead of the M4 Pro, and starting a program is 17% behind. A system call still takes 60% longer; most of that is the processor's own way into the kernel and back. New memory is much slower, because this processor has pages of 4 KB where a Mac has 16 KB, so the same memory means four times the pages.
 
-This table is of 27.3-0.10.11. Each figure is the middle one of five runs, by [`smallwork`](diagnostics/smallwork.c); the second row is the best of nine rounds, by [`smallwork_best`](diagnostics/smallwork_best.c).
+This table is of 27.3-0.10.31, measured a few minutes after the start, when the work in the background was done. Each figure is the middle one of seven runs, by [`smallwork`](diagnostics/smallwork.c); the second row is the best of nine rounds, by [`smallwork_best`](diagnostics/smallwork_best.c). Making a thread differs by about a tenth from one start to the next, and new memory takes somewhat longer when much of the memory holds files.
 
 What helped most:
 
@@ -145,20 +146,22 @@ What helped most:
 - **SSBS is on (27.3-0.9.27).** Everyday work of the kernel takes 6 to 28% less time.
 - **Useless overflow checks are gone (27.3-0.9.56).** Another 1 to 2%.
 - **Compiled the way XNU is written (27.3-0.10.9).** To save time, the upstream build script did not let the linker merge small functions. With that, everyday work of the kernel takes another 11 to 20% less time.
+- **`fork` no longer waits for itself (27.3-0.10.29).** Parent and child write to the same pages of memory at once, and the one that came second used to go to sleep. Now there is hardly a wait, and shell scripts take about a third less time.
 
-### Starting up
+### Starting and shutting down
 
 | From | Before | Now |
 | --- | ---: | ---: |
-| the processor's reset to the kernel | 22.0 s | **14.8 s** |
+| the processor's reset to the kernel | 22.0 s | **14.8–15.9 s** |
 | the kernel's start to the desktop | 22.2 s | **2.7 s** |
 | the kernel's start to the NPU being ready | 90 s | **0.9 s** |
+| choosing to shut down or restart to the system's end | 7.4 s | **2.9 s** |
 
-Of the 14.8 seconds in the first row the firmware takes about 10.3 and the boot menu 3, so there is little left for us to change. The first two rows were measured with 27.3-0.9.9 and 0.10.13.
+In the first row the firmware itself takes 10.3 to 11.4 seconds, which differs from start to start, and the boot menu 3, so there is little left for us to change.
 
 ### Power and heat
 
-With the display on and nothing going on:
+With the display on and nothing going on (this needs the charger unplugged and was not measured again):
 
 | Test | Before | 27.3-0.9.36 | Change |
 | --- | ---: | ---: | ---: |
@@ -199,72 +202,65 @@ A Ugreen Thunderbolt 3 case with a KLEVV C910 of 4 TB in it, on a link of 40 Gb/
 
 ### Graphics
 
-[`SurfaceDrag`](diagnostics/drag.m) moves a window by itself for 15 seconds and records when each frame reaches the display. These are the middle ones of three runs at 120 Hz, with the window moving on the system's own beat.
+[`SurfaceDrag`](diagnostics/drag.m) moves a window by itself for 15 seconds and records when each frame reaches the display. These are the middle ones of three runs of 27.3-0.10.31 at 120 Hz, with the window moving on the system's own beat.
 
 | | Measured | Basic goal | Ideal goal |
 | --- | ---: | ---: | ---: |
-| Average | **119.6 FPS** | ≥ 109.3 ✓ | ≥ 118 ✓ |
-| Slowest 1% of frames | **103.0 FPS** | ≥ 85.3 ✓ | ≥ 100 ✓ |
-| 95% of frames within | **8.5 ms** | ≤ 10.5 ✓ | ≤ 8.75 ✓ |
+| Average | **119.7 FPS** | ≥ 109.3 ✓ | ≥ 118 ✓ |
+| Slowest 1% of frames | **108.2 FPS** | ≥ 85.3 ✓ | ≥ 100 ✓ |
+| 95% of frames within | **8.7 ms** | ≤ 10.5 ✓ | ≤ 8.75 ✓ |
 | 99% of frames within | **8.8 ms** | ≤ 17.5 ✓ | ≤ 13.1 ✓ |
-| Refreshes missed | **0.11%** | — | ≤ 0.5% ✓ |
+| Refreshes missed | **0.06%** | — | ≤ 0.5% ✓ |
 
 Both goals are the standard of Guoguang's project, scaled to 120 Hz.
 
 The desktop also gets ahead of a program that keeps the GPU busy. Before 27.3-0.3.0 all programs had to wait in one line:
 
-| While another program keeps the GPU busy | 27.3-0.2.8 | 27.3-0.3.0 |
+| While another program keeps the GPU busy | 27.3-0.2.8 | 27.3-0.10.31 |
 | --- | ---: | ---: |
-| Average | 12.9 FPS | **110.3 FPS** |
-| Slowest 1% of frames | 10.9 FPS | **53.6 FPS** |
+| Average | 12.9 FPS | **119.6 FPS** |
+| Slowest 1% of frames | 10.9 FPS | **104.1 FPS** |
 | From handing in a frame to seeing it | 232 ms | **13 ms** |
 
-What an interrupted program draws and computes is right in every byte. All 360 of TurnipMetal's own GPU test cases pass too, 26 of them skipped as not supported.
+The other program hands in one computation after the other: of about 37 ms each with 0.2.8, and this time heavier ones of about 59 ms. What an interrupted program draws and computes is right in every byte. All 360 of TurnipMetal's own GPU test cases pass too, 26 of them skipped as not supported.
 
 ### NPU
 
 | Test | Processor only | With the NPU |
 | --- | ---: | ---: |
-| Reading the text in a picture | 1–1.5 s | **0.41–0.49 s** |
-| The text model for searching photos, once | 182 ms | **132 ms** |
+| Reading the text in a picture | 1–1.5 s (27.3-0.5.2) | **0.35 s** |
+| The text model for searching photos, once | 162 ms | **134 ms** |
 
-It multiplies two matrices of 1024 × 1024 in 1.46 ms, reaches about 780 GFLOPS in a row and about 1.6 TFLOPS in a graph of eight layers, and the results are those of the processor. A Mac's neural engine is still far ahead: the text model above takes an M4 Pro 16.5 ms.
-
-The processor's time for reading text is from 27.3-0.5.2, the text model from 0.9.11, and the matrices from 0.4.4 and 0.9.42.
+It multiplies two matrices of 1024 × 1024 in 1.46 ms, reaches about 1.6 TFLOPS in a row and about 2.1 TFLOPS in a graph of eight layers, and the results are those of the processor. A Mac's neural engine is still far ahead: the text model above takes an M4 Pro 16.1 ms.
 
 ### Video
 
 A film is played at its own pace: whether it runs smoothly, and how much CPU time the whole machine takes for it.
 
-| Film | Frame rate, decoded by the CPU | Frame rate, now | CPU time, decoded by the CPU | CPU time, now |
+| Film | Frame rate, decoded by the CPU | Frame rate, in hardware | CPU time, decoded by the CPU | CPU time, in hardware |
 | --- | ---: | ---: | ---: | ---: |
-| 4K60 H.264, 3 s | 23 FPS | **60 FPS** | 9.0 s | **1.9 s** |
-| 4K60 HEVC, 3 s | 60 FPS | **60 FPS** | 7.5 s | **1.9 s** |
-| 4K60 HEVC with 10 bits, 3 s | 60 FPS | **60 FPS** | 14.8 s | **2.0 s** |
-| 1080p60 H.264, 4 s | 60 FPS | **60 FPS** | 3.4 s | **2.1 s** |
+| 4K60 H.264, 3 s | 45 FPS | **60 FPS** | 4.2 s | **0.9 s** |
+| 4K60 HEVC, 3 s | 60 FPS | **60 FPS** | 3.8 s | **0.9 s** |
+| 4K60 HEVC with 10 bits, 3 s | 60 FPS | **60 FPS** | 5.3 s | **1.3 s** |
+| 1080p60 H.264, 4 s | 60 FPS | **60 FPS** | 1.7 s | **0.6 s** |
 
-"Decoded by the CPU" is 27.3-0.3.0, and "now" 27.3-0.3.2.
+Both sides are 27.3-0.10.31.
 
-How many frames a second it decodes at most when nothing holds it back (27.3-0.3.9):
+How many frames a second it decodes at most when nothing holds it back:
 
 | | H.264 | HEVC | HEVC, 10 bits | AV1 | VP9 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1080p | 583 | 610 | | 403 | 592 |
-| 4K | 173 | 178 | 161 | 128 | 175 |
-| 8K | **85** | **82** | 58 | 41 | 55 |
+| 1080p | 692 | 746 | | 614 | 887 |
+| 4K | 202 | 219 | 220 | 234 | 337 |
+| 8K | **123** | **132** | 100 | 87 | 99 |
 
-Every picture of 20 test films is the same as when ffmpeg decodes them. It encodes about 65 frames a second in 4K and 209 in 1080p.
+Every picture of 20 test films is the same as when ffmpeg decodes them. It encodes about 114 frames a second in 4K and 504 in 1080p; the 10 bits of HDR are encoded in hardware too, about 108 frames a second in 4K.
 
 ## Known problems
 
 - **A Thunderbolt disk has to be plugged in first.** The firmware gives both USB-C ports together only 22.5 W for what is plugged in: the first can have 15 W, and 7.5 W are left for the second. Some cases stay at USB 3 without their 15 W, which is much slower but works.
 - **A dock that knows Thunderbolt or USB4 does not work for now.** Once plugged in it stays in Thunderbolt mode and does not go back to USB 3 by itself. `surface-cable=0` in the boot arguments turns Thunderbolt and USB4 off, and the dock should then work by USB 3; that was not tried with a real one.
 - **Sleep is on trial and off by itself.** With 27.3-0.9.42 the Surface sleeps and wakes, but what it draws asleep has not been measured, and it does not wake when the battery runs out. How to switch it on is in the [changelog](docs/en/changelog.md). While it is off, please do not put the machine to sleep by hand.
-- **When a program hangs the GPU, everything stops for 5 to 7 seconds.** Then only that program's work is given up, and the desktop and all others go on.
-- **A single very heavy GPU job still slows the desktop down.** With drawings and computations of about 46 ms each, one after the other, dragging a window averages about 53 FPS.
-- **The audio processor cannot be started again by itself once it has stopped.** Sound and automatic brightness then stop together until the next restart. 27.3-0.1.12 cured the one known case, and it has not happened since.
-- **One start stood still at the text screen.** In the first start of 27.3-0.1.4 the logging service of macOS stopped. The next start was normal. The cause is not known.
-- **Short pauses now and then.** Most come while another program is using the GPU; the cause of one is not known.
 
 ## Device roadmap
 
@@ -350,3 +346,9 @@ Special thanks to [Snapdragon Hackintosh](https://github.com/sqlsec/Snapdragon-H
 It also uses the work of [UniXNU](https://github.com/UniXNU), [macOS-DroidVM](https://github.com/Droid-VM/macOS-DroidVM), [Snapintosh](https://github.com/Snapintosh), [xnulinux](https://github.com/AFK-surf/xnulinux), [Mesa](https://gitlab.freedesktop.org/mesa/mesa), [metal2vulkan](https://github.com/steelbrain/metal2vulkan), [Apple XNU](https://github.com/apple-oss-distributions/xnu), [lenzhang](https://github.com/lenzhang/UniXNU-xiaomipad8pro), [CyberK1911](https://github.com/CyberK1911) and [mccding](https://github.com/mccding). [`scripts/fetch-refs.sh`](scripts/fetch-refs.sh) lists the sources.
 
 Our own code is under the [BSD-2-Clause-Patent license](LICENSE). Code from sqlsec's project and from others keeps its license, see [NOTICE](NOTICE). The repository contains no Apple system files and no vendor firmware. The project is not affiliated with Apple, Microsoft or Qualcomm. The name Snapdragon and the flame on the cover are trademarks of Qualcomm; they only say which chip this is about.
+
+### Attribution
+
+If you use, change or build on the source code of this project, keep all copyright and license notices, as the license that applies requires.
+
+We also ask you to name this project and its original contributors, with a link to the [original repository](https://github.com/teyuu5757/Surface-X2-Hackintosh). We respect working together in the open, and hope that the work of the original developers is respected in turn.
