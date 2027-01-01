@@ -38,7 +38,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 
 ## At a glance
 
-All measured on this Surface; how, and compared with what, is under [Performance](#performance).
+All measured on this Surface; how, and compared with what, is under [Performance](#performance). The Geekbench scores are those of 27.3-1.0.5, the better of two runs each, as the command line gives them; its website does not show the results of this machine.
 
 | | Result |
 | --- | --- |
@@ -49,6 +49,8 @@ All measured on this Surface; how, and compared with what, is under [Performance
 | Video in hardware | decodes **202 frames** a second in 4K and **123** in 8K (H.264) |
 | NPU | ready **0.9 s** after the kernel starts, reads the text in a picture in about **0.35 s** |
 | Kernel | makes a thread in **10.7 µs**, an M4 Pro in 12.1 |
+| Geekbench 7, processor | **2707** single-core, **16219** multi-core |
+| Geekbench 7, graphics | **15383** in Metal |
 | Power when idle | **4.7 W** for the whole machine, with the display on |
 
 ## Native EL2
