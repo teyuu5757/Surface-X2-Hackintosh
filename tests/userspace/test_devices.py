@@ -130,6 +130,49 @@ class Devices(unittest.TestCase):
                 p.kill()
                 p.wait()
 
+    def test_the_services_that_stay(self):
+        """Who did nothing for a second while the system goes down is ended; who works, waits for the disk or only has the same name is not."""
+        script = Path(self.folder.name) / "quit"
+        script.write_text((ROOT / "userspace/quit/surface-quit").read_text().replace("export PATH=", f"export PATH={self.stubs}:"))
+        auth = "/System/Library/PrivateFrameworks/AuthKit.framework/Versions/A/Support/akd"
+        #        state and time at the first look, the same a second later, program, whether it is ended
+        cases = [("S", "0:00.43", "S", "0:00.43", "/usr/libexec/milod", True), ("Ss", "0:00.17", "I", "0:00.17", auth, True),
+                 ("S", "0:00.13", "S", "0:00.15", "/usr/libexec/mlhostd", False), ("S", "0:01.00", "U", "0:01.00", "/usr/libexec/mlhostd", False),
+                 ("R", "0:02.00", "S", "0:02.00", "/usr/libexec/milod", False), ("S", "0:00.01", "S", "0:00.01", "/usr/local/bin/akd", False),
+                 ("S", "0:00.02", "S", "0:00.02", "/usr/libexec/milodx", False)]
+        there = [subprocess.Popen(["/bin/sleep", "60"]) for _ in cases]
+        looks = ["".join(f"{p.pid} {c[i]} {c[i + 1]} {c[4]}\n" for p, c in zip(there, cases)) for i in (0, 2)]
+        for n, look in enumerate(looks):
+            (self.stubs / f"look{n}").write_text(look)
+        (self.stubs / "mount").write_text("#!/bin/sh\n")
+        (self.stubs / "ps").write_text(f"""#!/bin/sh
+case "$*" in *state=*) ;; *) exit 0;; esac
+cat {self.stubs}/look0; [ -e {self.stubs}/look1 ] && mv {self.stubs}/look1 {self.stubs}/look0; exit 0
+""")
+        (self.stubs / "sleep").write_text("#!/bin/sh\n[ $1 = 86400 ] && exec /bin/sleep 86400; echo $1 >>" + f"{self.stubs}/slept; exec /bin/sleep 0.05\n")
+        for name in ("mount", "ps", "sleep"):
+            (self.stubs / name).chmod(0o755)
+        try:
+            job = subprocess.Popen(["sh", str(script)], start_new_session=True)
+            time.sleep(0.3)
+            os.killpg(job.pid, signal.SIGTERM)
+            self.assertEqual(job.wait(5), 0)
+            time.sleep(0.1)
+            self.assertEqual([p.poll() == -signal.SIGKILL for p in there], [c[5] for c in cases])
+            self.assertEqual((self.stubs / "slept").read_text().split(), ["0.5", "1"])
+            # None of them is there: half a second, and not one more.
+            (self.stubs / "look0").write_text("")
+            (self.stubs / "slept").unlink()
+            job = subprocess.Popen(["sh", str(script)], start_new_session=True)
+            time.sleep(0.3)
+            os.killpg(job.pid, signal.SIGTERM)
+            self.assertEqual(job.wait(5), 0)
+            self.assertEqual((self.stubs / "slept").read_text().split(), ["0.5"])
+        finally:
+            for p in there:
+                p.kill()
+                p.wait()
+
     def test_nothing_and_damaged(self):
         self.work.mkdir()
         with self.assertRaises(ValueError):
