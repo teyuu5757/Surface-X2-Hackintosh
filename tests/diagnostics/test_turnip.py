@@ -77,10 +77,10 @@ class TurnipReport(unittest.TestCase):
         flip = read(asked + steps + kernel_format("M7 turnip show open=") % (2, 0, 0x9c000000, 33000) +
                     kernel_format("M7 turnip flip ") % (2, 1000, 998, 2500, 40, 120000, 9000, 700, 1, 2, 300, 0, 0, 0, 0))
         self.assertEqual((flip["show"], flip["flip"][0]["shown"], flip["flip"][0]["copy"]), (dict(open=2, code=0, base=0x9c000000, at=33000), 998, 2500))
-        clock = read(asked + steps + kernel_format("M7 turnip clock level=") % (9, 9, 9, 8, 455, 612, 40, 0, 12000, 1, 2, 3, 4, 5, 6, 7, 8, 9000, 12000, 850, 0x80000001, 3) +
+        clock = read(asked + steps + kernel_format("M7 turnip clock level=") % (9, 9, 9, 8, 455, 612, 40, 0, 12000, 1, 2, 3, 4, 5, 6, 7, 8, 9000, 12000, 850, 0x80000001, 3, 1) +
                      (kernel_format("M7 turnip long n=") % (1, 41000000, 93000, "Safari[852] for 90 ms, 2 on the rings, 1 in the line")))
         self.assertEqual((clock["clock"][0]["gate"], clock["clock"][0]["full"]), (0x80000001, 850))
-        self.assertEqual((clock["clock"][0]["ms"][8], clock["clock"][0]["heat"]), (9000, 455))
+        self.assertEqual((clock["clock"][0]["ms"][8], clock["clock"][0]["heat"], clock["clock"][0]["mode"]), (9000, 455, 1))
         self.assertEqual(clock["long"], [dict(n=1, at=41000000, us=93000, who="Safari[852] for 90 ms, 2 on the rings, 1 in the line")])
         waited = read(asked + steps + kernel_format("M7 stall n=") % (3, 41000000, 4, 0, 52000, 17) +
                       kernel_format("M7 ladder why=") % (0, ord("+"), 8, 9, 9, 3, 0, 9000))
