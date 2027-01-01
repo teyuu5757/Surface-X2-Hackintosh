@@ -1,0 +1,106 @@
+SPDX-License-Identifier: APSL-2.0
+
+net: what is said of a TCP connection is 16 bytes longer
+
+macOS 27.3's NetworkStatistics takes the details of a TCP or QUIC connection only from 848 bytes on, and the published source makes 832 of them. So every one was thrown away
+("TCP details message with size 832 below minimum 848", 773 times in the first quarter of an hour of 27.3-1.0.19), and nothing that counts a program's traffic got a figure.
+
+Where the 16 bytes belong was measured on a Mac with macOS 27.2, whose kernel sends 848 and for an update 512: a program asked for the details of a connection of its own. Its number, both
+ports, the way of congestion control, its name and its UUID stand where they stand here, and so do the second, the third and the fourth UUID (by which of them are empty in 114 connections of other programs).
+The number of the user comes 16 bytes later. In all 114 the new bytes were 0, so they are 0 here as well: every user of the structure clears it before it fills it in. What they are
+for is not known. UDP (768), routes (608) and the connections that a program reports by itself (688) have the lengths of the published source.
+
+tests/kernel/test_statistics.py compares the structure with what was measured.
+
+--- a/bsd/net/ntstat.h
++++ b/bsd/net/ntstat.h
+@@ -460,88 +460,89 @@
+ typedef struct nstat_tcp_descriptor {
+ 	u_int64_t       upid __attribute__((aligned(sizeof(u_int64_t))));
+ 	u_int64_t       eupid __attribute__((aligned(sizeof(u_int64_t))));
+ 	u_int64_t       start_timestamp __attribute__((aligned(sizeof(u_int64_t))));
+ 	u_int64_t       timestamp __attribute__((aligned(sizeof(u_int64_t))));
+ 
+ 	u_int64_t       rx_transfer_size __attribute__((aligned(sizeof(u_int64_t))));
+ 	u_int64_t       tx_transfer_size __attribute__((aligned(sizeof(u_int64_t))));
+ 
+ 	activity_bitmap_t activity_bitmap;
+ 
+ 	u_int32_t       ifindex;
+ 	u_int32_t       state;
+ 
+ 	u_int32_t       sndbufsize;
+ 	u_int32_t       sndbufused;
+ 	u_int32_t       rcvbufsize;
+ 	u_int32_t       rcvbufused;
+ 	u_int32_t       txunacked;
+ 	u_int32_t       txwindow;
+ 	u_int32_t       txcwindow;
+ 	u_int32_t       traffic_class;
+ 	u_int32_t       traffic_mgt_flags;
+ 
+ 	u_int32_t       pid;
+ 	u_int32_t       epid;
+ 
+ 	union{
+ 		struct sockaddr_in      v4;
+ 		struct sockaddr_in6     v6;
+ 	} local;
+ 
+ 	union{
+ 		struct sockaddr_in      v4;
+ 		struct sockaddr_in6     v6;
+ 	} remote;
+ 
+ 	char            cc_algo[16];
+ 	char            pname[64];
+ 
+ 	uuid_t          uuid;
+ 	uuid_t          euuid;
+ 	uuid_t          vuuid;
+ 	uuid_t          fuuid;
++	uint8_t         later_uuid[16]; /* Surface: 27.3's NetworkStatistics expects 16 bytes more here; 0 on a Mac for what the kernel knows */
+ 	uid_t           persona_id;
+ 	uid_t           uid;
+ 	union {
+ 		struct tcp_conn_status connstatus;
+ 		// On armv7k, tcp_conn_status is 1 byte instead of 4
+ 		uint8_t                                 __pad_connstatus[4];
+ 	};
+ 	uint32_t        ifnet_properties        __attribute__((aligned(4)));
+ 	uint8_t         fallback_mode;
+ 	uint8_t         reserved[3];
+ } nstat_tcp_descriptor;
+ 
+ typedef struct nstat_tcp_add_param      nstat_udp_add_param;
+ 
+ typedef struct nstat_udp_descriptor {
+ 	u_int64_t       upid __attribute__((aligned(sizeof(u_int64_t))));
+ 	u_int64_t       eupid __attribute__((aligned(sizeof(u_int64_t))));
+ 	u_int64_t       start_timestamp __attribute__((aligned(sizeof(u_int64_t))));
+ 	u_int64_t       timestamp __attribute__((aligned(sizeof(u_int64_t))));
+ 
+ 	activity_bitmap_t activity_bitmap;
+ 
+ 	union{
+ 		struct sockaddr_in      v4;
+ 		struct sockaddr_in6     v6;
+ 	} local;
+ 
+ 	union{
+ 		struct sockaddr_in      v4;
+ 		struct sockaddr_in6     v6;
+ 	} remote;
+ 
+ 	u_int32_t       ifindex;
+ 
+ 	u_int32_t       rcvbufsize;
+ 	u_int32_t       rcvbufused;
+ 	u_int32_t       traffic_class;
+ 
+ 	u_int32_t       pid;
+ 	char            pname[64];
+ 	u_int32_t       epid;
+ 
+ 	uuid_t          uuid;
+ 	uuid_t          euuid;
