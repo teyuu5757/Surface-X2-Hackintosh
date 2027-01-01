@@ -155,9 +155,10 @@ class SystemImage(unittest.TestCase):
         layout = {role: {"partition": str(uuid4())} for role in ("isc", "system")}
         virt = boot_args(layout, 2).split()
         surface = boot_args(layout, 3).split()
-        for arg in ("ml-timeout-lock-scale=40", "ml-timeout-debug-ack-scale=100"):
+        for arg in ("ml-timeout-lock-scale=40", "ml-timeout-lock-panic-scale=40", "ml-timeout-ticket-lock-scale=40", "ml-timeout-debug-ack-scale=100"):
             self.assertIn(arg, virt)
-            self.assertNotIn(arg, surface)
+        self.assertFalse([arg for arg in surface if "timeout" in arg])
+        self.assertLess(len(boot_args(layout, 2)) + 352, 1024)
         self.assertIn("surface-m5-root-media=" + layout["system"]["partition"], virt)
         self.assertIn("surface-m5-isc-media=" + layout["isc"]["partition"], virt)
         self.assertNotIn("rd=md0", virt)
