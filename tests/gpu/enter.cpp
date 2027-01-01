@@ -41,5 +41,6 @@ int main()
     CHECK(rig.rings.used(ring)>before);
     rig.run();
     CHECK(!rig.onRing());
-    std::printf("a ring changes hands while it is looked after: ok\n");
+    if(!failures)std::printf("a ring changes hands while it is looked after: ok\n");
+    return failures!=0;
 }

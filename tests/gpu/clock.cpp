@@ -91,7 +91,7 @@ static IOReturn armcpu_spi_attach(uint32_t line,bool edge,void (*handler)(void *
     attached.line=line;++attached.times;attached.handler=handler;*readback=attached.readback;
     return attached.answer;
 }
-static unsigned lineWish=1;
+static unsigned lineWish=1, mostWish=9;
 static int lineNow=-1;
 // What everybody may read (GpuNote.h).
 struct GpuNote {
@@ -382,6 +382,11 @@ int main() {
         assert(s.level==9 && s.note()=="a+p9t0c9" && !s.d.ladder.trying);
         // What is told is what the GPU has been set to, what it has done, and how warm it is; a reading that cannot be trusted is none.
         assert(GpuNote::mhz==1350 && GpuNote::top==1350 && GpuNote::busy==turnip::now.busyUs && GpuNote::heat==450);
+        // A limit by root holds under a full load, gives way to what the temperature allows, and is gone when it is taken back. Nothing is written for it.
+        const std::string kept=s.note();
+        for (const unsigned most:{4u,6u,1u}) {mostWish=most;s.run(3000,60);assert(s.level==most && GpuNote::top==Votes::points[most-1].khz/1000 && s.note()==kept);}
+        mostWish=6;Driver::celsius=Heat::none;s.run(100,60);assert(s.level==3);Driver::celsius=450;
+        mostWish=9;s.run(3000,60);assert(s.level==9 && GpuNote::top==1350 && s.note()==kept && !s.d.ladder.trying);
         Driver::celsius=Heat::none;s.run(100,60);assert(GpuNote::heat==-1 && GpuNote::mhz==572);
         Driver::celsius=450;s.run(3000,0,0);assert(GpuNote::heat==450 && GpuNote::mhz==310 && GpuNote::busy==turnip::now.busyUs);
         s.d.turnipCool(s,false);assert(!GpuNote::mhz && !GpuNote::busy && GpuNote::heat==-1);

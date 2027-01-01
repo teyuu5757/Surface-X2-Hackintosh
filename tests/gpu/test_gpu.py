@@ -111,7 +111,7 @@ class AdrenoTests(unittest.TestCase):
         """Each switch of SurfaceGPU.cpp, asked as sysctl(8) asks."""
         text = (ROOT / "drivers/gpu/SurfaceGPU.cpp").read_text()
         begin = text.index("// debug.surface_gpu_interrupt. Reading:")
-        middle, other = text.index("SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_far"), text.index("// debug.surface_gpu_price: what")
+        middle, other = text.index("SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_far"), text.index("// debug.surface_gpu_most (GpuDriver.h)")
         parts = text[begin:text.index("\n", middle) + 1] + text[other:text.index("bool SurfaceGPU::start(")]
         self.assertEqual(parts.count("SYSCTL_OID_MANUAL("), text.count("SYSCTL_OID_MANUAL("))
         with tempfile.TemporaryDirectory() as directory:

@@ -1,0 +1,36 @@
+SPDX-License-Identifier: MIT
+
+kernel: two more names for what a look takes
+
+On 27.3-1.0.15 a look held the rings' lock for 4.8 to 6.2 us. Twelve reads of 0.23 us and the registers are 2.8 to 4.2 of them; the rest had no name. So
+each read of a ring's number is timed by itself, and whose turn it is.
+
+diff --git a/kernel/GpuPrice.cpp b/kernel/GpuPrice.cpp
+index 758efb1..a712587 100644
+--- a/kernel/GpuPrice.cpp
++++ b/kernel/GpuPrice.cpp
+@@ -32,7 +32,7 @@ size_t GpuPrice::tell(char *text,size_t room) const
+     static const char *const places[Places]={"rings: look after the words","rings: look at the end of a submission","rings: look in the handler","rings: enter",
+         "rings: everybody else","device: submit","device: drive","device: retire","running: a job goes on","running: complete"};
+     static const char *const names[Steps]={"the GPU's pointer is written","the barrier behind it","the GMU is asked whether it came","the handler reads why",
+-        "the handler clears it","the whole handler"};
++        "the handler clears it","the whole handler","a ring's number is read","whose turn it is"};
+     static const char *const who[Ways]={"rings: the same CPU had it last","rings: one of the same six","rings: one of the other six"};
+     size_t at=0;
+     const auto say=[&](const char *format,...) __attribute__((format(printf,2,3))) {
+diff --git a/kernel/GpuPrice.h b/kernel/GpuPrice.h
+index 7671345..2150223 100644
+--- a/kernel/GpuPrice.h
++++ b/kernel/GpuPrice.h
+@@ -18,8 +18,9 @@ struct GpuPrice {
+     enum Place : unsigned {
+         RingsGive,RingsPlaced,RingsInterrupt,RingsEnter,RingsElse,    /* look() after the words of a job; at the end of place(); in the handler */
+         DeviceSubmit,DeviceDrive,DeviceRetire,RunningEmit,RunningComplete,Places};
+-    /* And what stands still on a register: the GPU's pointer, the barrier behind it, the GMU's answer whether it came through; the handler's. */
+-    enum Step : unsigned {Pointer,Barrier,Answer,HandlerReads,HandlerClears,Handler,Steps};
++    /* And what stands still on a register: the GPU's pointer, the barrier behind it, the GMU's answer whether it came through; the handler's. Then
++     * parts of a look: a number that is read from the page that is not cacheable, and whose turn it is. */
++    enum Step : unsigned {Pointer,Barrier,Answer,HandlerReads,HandlerClears,Handler,Number,Turn,Steps};
+     /* The lock of the rings again, by who had it last: the same CPU, one of the same six, one of the other six. */
+     enum Way : unsigned {Same,Near,Far,Ways};
+     enum : unsigned {Cpus=12,Group=6};

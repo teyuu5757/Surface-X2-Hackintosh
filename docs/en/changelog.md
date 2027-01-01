@@ -8,6 +8,54 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.19 (2027-01-02)
+
+**The processors' own share of the system cache is on from the start.** Working on 12 to 40 MB of data, they wait 20% to 50% less for memory.
+
+- **It was never on:** the chip has a cache that everybody shares, and Linux gives the processors 7.5 MB of it at its start. The firmware leaves that share off; 27.3-1.0.12 was the first to see that its size was 0.
+
+| [Measured] One read at a random place in so much data (27.3-1.0.18, one start) | Off | On, two rounds |
+| --- | ---: | ---: |
+| One core, 12 MB | 20 ns | **12 and 13 ns** |
+| One core, 16 MB | 35 ns | **17 and 19 ns** |
+| One core, 24 MB | 91 ns | **45 and 50 ns** |
+| One core, 32 MB | 103 ns | **63 and 79 ns** |
+| One core, 128 MB | 157 ns | 149 and 156 ns |
+| 12 cores, 42 MB | 31 ns | **20 and 20 ns** |
+| 12 cores, 72 MB | 88 ns | **74 and 75 ns** |
+
+- Less data is in the 12 MB that each group of cores has for itself, and much more does not fit, so neither changes much. Reading and writing in order are as fast as before.
+- **A word goes to the disk before it is turned on.** Should the machine stop there, the next start of the same version leaves it out. The start argument `surface_cpu_cache=0` leaves it off.
+- [Measured] After the start its size reads 7.5 MB and its state is on. A dragged window averages 119.5 and 119.7 frames a second, the slowest 1% are 89 and 108, the first within a minute of the start. The memory that can be used is the same, and all 42 kinds of drivers are there.
+- **Not tried yet:** sleeping and waking with it on. Linux does not touch these settings before or after sleep.
+- [Host] 74 tests pass.
+
+## 27.3-1.0.18 (2027-01-02)
+
+**This version is mainly for measuring; in daily use nothing is different.** What it costs to hand a job to the GPU can now be seen step by step, and the GPU's highest clock can be limited for a while.
+
+- **The counters can be turned on:** `sudo sysctl debug.surface_gpu_price=1` begins, `=0` stops, and reading it gives the result; it is off otherwise. Before, whatever was written to it was refused. Two counts are new: reading a ring's number, and deciding whose turn it is.
+
+| [Measured] 200 small jobs in a row, each time | 27.3-1.0.15 | 27.3-1.0.18 |
+| --- | ---: | ---: |
+| Looking at the rings after a job's words: waiting for the lock / holding it | 1.2 / 4.8 µs | **0.5 / 2.4 µs** |
+| Looking at the rings in the interrupt: waiting / holding | 2.7 / 5.4 µs | **0.6 / 0.9 µs** |
+| A submission's wait for the device's lock | 4.4 µs | **0.2 µs** |
+| The whole interrupt handler | 11.7 µs | **5.0 µs** |
+
+- This is why small jobs became faster in 27.3-1.0.17. Each takes 9.8 µs now, as in the version before.
+- **The GPU's highest clock can be limited:** `debug.surface_gpu_most`, steps 1 to 9; 9 is no limit, and a restart brings it back.
+
+| [Measured] Highest clock while a window is dragged | Average | Slowest 1% | How busy the GPU is |
+| --- | ---: | ---: | ---: |
+| 1350 MHz (no limit) | 119.7 FPS | 114 FPS | 18% |
+| 760 MHz | 119.7 FPS | 108 and 114 FPS | 29% and 31% |
+| 572 MHz | 119.7 FPS | 108 FPS | 36% |
+
+- So dragging a window does not need the highest clock. How much power a lower one saves is not known: the machine ran from the battery only in the first minute after the start and from the charger afterwards, where it cannot be measured. Until it is known, the rule stays.
+- `smallwork` refuses a word that it does not know; it used to run an empty loop and give a figure without meaning.
+- [Host] 74 tests pass.
+
 ## 27.3-1.0.17 (2027-01-02)
 
 **Pages of memory are 16 KB now instead of 4, as on a Mac: programs start 10% to 13% sooner. Small jobs handed to the GPU in a row take 9 to 13 µs each instead of 41.**

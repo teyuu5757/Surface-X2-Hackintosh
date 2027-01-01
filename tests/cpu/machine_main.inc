@@ -55,7 +55,7 @@ int main(int argc, char **)
     using M = Machine;
     // The first start: three words on the disk, the clocks measured before the power processor is asked, then governed.
     run(M::Good, nullptr, 100, [] {
-        assert(hw.trail == "ask set fast ok " && SAYS("cpu state=6 step=3 why=0") && SAYS("cpuruns first=1 second=1 nofast=0 why=0") && !SAYS("state=5"));
+        assert(hw.trail == "ask set fast ok " && SAYS("cpu state=6 step=3 why=0") && SAYS("cpuruns first=1 second=1 nofast=0 why=0") && !SAYS("state=5") && SAYS("cpucache why=0 size=2800 state=1"));
         assert(hw.lines[2].find("cpuclock round=1") != std::string::npos && hw.lines[2].find("c0=30") != std::string::npos);
         assert(surface6::HeatNote::now == 450);
         // What is told is what the model's groups run at, and no more than they may.

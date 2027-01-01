@@ -29,6 +29,7 @@
 #include "ClockNote.h"
 #include "HeatNote.h"
 #include "MemoryClock.h"
+#include "ProcessorCache.h"
 #include "Scmi.h"
 #include "UnusedParts.h"
 
@@ -55,7 +56,7 @@ public:
 private:
     using Scmi = surface6::Scmi;
     static constexpr unsigned cores = 12, clusters = Scmi::domains, tries = 4, rounds = 4000;
-    static constexpr const char *note = "surface-cpu-" SURFACE_VERSION ".txt";
+    static constexpr const char *note = "surface-cpu-" SURFACE_VERSION ".txt", *cacheNote = "surface-cpu-cache-" SURFACE_VERSION ".txt";
     enum State : unsigned { Waits, NoVolume, Skipped, Read, Clocked, Stopped, Governs, Off };
     // Why it stopped, after the reasons of Scmi::Why.
     enum : unsigned { BadTable = 16, WrongClock, NoGain, BadAccount, NoCore, BadPlace, NotSet };
@@ -646,6 +647,11 @@ void SurfaceCPU::run()
         }
     }
     log.line("Surface M61 cpuruns first=%u second=%u nofast=%u why=%u\n", governed[0], governed[1], noFast, why);
+    unsigned share = 1;
+    (void)PE_parse_boot_argn("surface_cpu_cache", &share, sizeof(share));
+    surface6::ProcessorCache cache{};
+    cache.begin<surface6::DataNote>(log, cacheNote, share);
+    log.line("Surface M61 cpucache why=%u size=%x state=%x\n", cache.why, cache.size, cache.state);
     if (governed[0] || governed[1]) {
         tell(Governs, 0);
         why = govern();
