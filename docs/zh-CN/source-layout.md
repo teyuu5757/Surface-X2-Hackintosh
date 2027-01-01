@@ -42,6 +42,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `drivers/gpu/turnip/` 把 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)（提交 9800a18；BSD-2-Clause-Patent，内核部分和 Mesa 补丁为 MIT）编给 Adreno X2-85：
   - `pin.toml` 记录两个上游提交：TurnipMetal，以及它的内核核心所配的硬件驱动 [onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（提交 c19de4b，MIT，为 Adreno 830 写的）。
   - `patches/` 把芯片从 Adreno 830 换成 X2-85，并让上游的测试能在 Mac 上运行。`hardware/` 换成 Surface 这颗 GPU 的命令环和地址布局。
+    - `patches/0013` 让计算核函数通过纹理单元读取只读缓冲区，最快约两倍。补丁开头写明什么时候可以这样读，不满足就照旧按地址读。给某个程序设置环境变量 `TURNIPMETAL_BUFFER_VIEWS=0`，就只对它关闭。`diagnostics/gpubuffers/` 用随机核函数比较两种读法。
   - `SurfaceTurnip.cpp`（以及 `SurfaceTurnip.h`、`X285Lists.h`、启动自测 `RingChecks.h`）在 GPU 上电之后接手：换到核心的页表、装微码、启动命令环和核心。GPU 卡死时由 `halt` 和 `revive` 让核心停下、再接着跑。
   - `build.py` 在 Mac 上编译驱动包、上游的测试程序和 `SurfaceTurnip.app`（`tool.m`），`build.py rings` 运行命令环的测试。`kernel_objects.py` 把内核部分编成目标文件，由 `kernel/collection.py` 链接进显示扩展。
   - `microcode.c` 和 `build.py microcode` 在 Mac 上用 Mesa 的模拟器执行命令处理器自己的微码，检查它怎样处理我们的初始化包和寄存器清单。微码和它的反汇编不进仓库。

@@ -1,0 +1,1167 @@
+SPDX-License-Identifier: MIT
+
+buffers that a kernel only reads, through the texture unit
+
+Every load from a buffer was ldg, by its 64-bit address. On the Surface's X2-85 that does 15 loads of four words a clock in the whole GPU, and 47 of one,
+however near the data is; through the texture unit, isam.v, it is 47 and 143 (measured on 27.3-1.0.5). Guoguang's driver for the X1 does the same in his way
+(sqlsec/Snapdragon-Hackintosh, tools/stage4-native-metal/history/patches/x1e-wave1-16-gpu-opt.patch; read for the idea, no code of it is here).
+
+The compiler names the buffers of a kernel that it may read by descriptors, Mesa picks the loads (mesa/0070), and the driver puts a descriptor for each such
+buffer into the argument record and the record's address into a register of descriptor sets, with each record.
+
+The texture unit has a cache that does not notice writes of the dispatch that is running. So a buffer is read this way only if nothing in the dispatch
+writes it. What says so, and what happens without it: then the load stays ldg.
+
+- The argument is read only (air.read), and Metal's front end marks it "air-buffer-no-alias": it does not overlap another argument of the function.
+  Buffers in argument buffers and arrays of buffers have no such mark.
+- Every store and atomic of the kernel goes to an argument with that mark. One through a pointer from memory, or to a texture that is no argument, may go
+  anywhere.
+- A kernel that writes buffers and has a barrier for them (mem_device) is left alone as a whole.
+- As it dispatches, the driver looks at what is bound. The same address twice, one of them written; a written texture over the buffer; an address that is no
+  multiple of 4; more than 2 GiB: then the kernel is compiled again without descriptors (CompileKey::plainLoads) and that is used.
+- Two ranges of one buffer at different offsets, one of them written, that overlap although the language forbids it: the driver cannot see that.
+- Loads of single bytes, volatile and coherent ones, and those whose address is the same for a whole wave stay as they are. So do vertex, fragment, tile,
+  object and mesh functions, and kernels in indirect command buffers, whose arguments the GPU may have written.
+
+One kind of load is slower through the texture unit when it comes from memory: three or four words at a time, with the next thread's a multiple of 128 bytes
+away. Where the compiler sees that, they stay ldg. Where it does not, as with an index that a variable masks, they take a quarter longer.
+
+From one dispatch to the next, what a kernel wrote is seen for the reason that it is when it reads a texture: every barrier that Hazards.h or the program
+asks for names shader reads, and Turnip then invalidates the caches of the shader processors (TU_ACCESS_CCHE_READ). At the end of a command buffer everything
+is, the host's writes included.
+
+A descriptor begins at the address that was bound, or at the start of the MTLBuffer if the kernel may index it backwards, and ends with the page in which the
+buffer does. A load behind that finds zeros, where ldg found whatever was there.
+
+Measured on 27.3-1.0.7, the best of three: convolutions 2.1 (half) and 1.8 times as fast, matrix products 1.9 and 1.5, a fluid's pressure in buffers 1.7;
+kernels on textures as before. 700 random kernels, 3500 results: the same bytes both ways, and the same as on an M4 Pro.
+
+TURNIPMETAL_BUFFER_VIEWS=0 in a program's environment turns all of this off for it.
+
+diff --git a/backend/adreno.h b/backend/adreno.h
+index acfd4c6..b8a6f25 100644
+--- a/backend/adreno.h
++++ b/backend/adreno.h
+@@ -98,6 +98,10 @@ struct Dispatch {
+ };
+ void dispatch(VkCommandBuffer, const Dispatch &);
+ 
++// A descriptor of BYTES from ADDRESS on, a multiple of four, as a kernel's shader::viewSet holds it; and where that set is from here on.
++void describeView(uint32_t *descriptor, uint64_t address, uint64_t bytes);
++void bindViews(VkCommandBuffer, uint64_t address);
++
+ // The pass that begins next has tile functions, which find a shader::Tiles of it at one of these addresses. A tile measures 16 or 32 pixels
+ // either way. The list has to stay until the pass ends.
+ void expectTileFunctions(VkCommandBuffer, std::span<const uint64_t> tiles, VkExtent2D tile);
+diff --git a/backend/record.cc b/backend/record.cc
+index e014413..2b98a38 100644
+--- a/backend/record.cc
++++ b/backend/record.cc
+@@ -51,6 +51,22 @@ void dispatch(VkCommandBuffer commands, const Dispatch &work) {
+     TU_CALLX(cmd->device, tu_dispatch)(cmd, &info);
+ }
+ 
++static_assert(shader::Arguments::viewBytes == 4 * FDL6_TEX_CONST_DWORDS);
++
++// As Turnip describes a storage buffer that isam.v reads, in 16 or 32 bits. Nothing but zeros is found in one without an address.
++void describeView(uint32_t *descriptor, uint64_t address, uint64_t bytes) {
++    fdl6_buffer_view_init<A8XX>(descriptor, PIPE_FORMAT_R16_UINT, tu_swiz(X, Y, Z, W), address, address ? uint32_t(bytes) : 0);
++}
++
++// Turnip writes no more of these registers than there are sets bound, which are fewer.
++void bindViews(VkCommandBuffer commands, uint64_t address) {
++    tu_cmd_buffer *cmd = tu_cmd_buffer_from_handle(commands);
++    tu_cs *cs = cmd->state.pass ? &cmd->draw_cs : &cmd->cs;
++    tu_cs_emit_pkt4(cs, __SP_CS_BINDLESS_BASE_DESCRIPTOR<A8XX>(shader::viewSet, {}).reg, 2);
++    tu_cs_emit_qw(cs, address | BINDLESS_DESCRIPTOR_64B);
++    tu_cs_emit_regs(cs, SP_UPDATE_CNTL(A8XX, .cs_bindless = 1u << shader::viewSet));
++}
++
+ static_assert(sizeof(tu_pass_blocks) == offsetof(shader::Tiles, size) && offsetof(tu_pass_blocks, first) == offsetof(shader::Tiles, first));
+ static_assert(shader::attachmentSet == TU_ATTACHMENTS_SET);
+ 
+diff --git a/compiler/machine_code.cpp b/compiler/machine_code.cpp
+index 23ee025..9a7d82c 100644
+--- a/compiler/machine_code.cpp
++++ b/compiler/machine_code.cpp
+@@ -8,9 +8,12 @@
+ #include "tu_descriptor_set.h"
+ #include "tu_lrz.h"
+ #include "tu_shader.h"
++#include "ir3/ir3_nir.h"
+ #include "util/blob.h"
+ #include "vk_alloc.h"
+ 
++static_assert(shader::viewSet == IR3_BUFFER_VIEW_SET);
++
+ namespace compiler {
+ 
+ struct CodeGenerator::State {
+@@ -160,6 +163,10 @@ unsigned CodeGenerator::generate(std::vector<nir_shader *> shaders, const shader
+             stage.codeBytes[written++] = bytes.size;
+             code.insert(code.end(), bytes.data, bytes.data + bytes.size);
+             blob_finish(&bytes);
++            if (s->variant->type == MESA_SHADER_COMPUTE) {
++                stage.arguments.viewed = s->variant->buffer_views;
++                stage.arguments.viewedFromStart = s->variant->buffer_views_from_start;
++            }
+             if (s->variant->type == MESA_SHADER_COMPUTE)
+                 stage.maxTotalThreads = s->variant->has_barrier ? std::min<unsigned>(most, s->variant->info.max_waves * s->variant->info.subgroup_size) : most;
+         }
+diff --git a/compiler/stage_io.cpp b/compiler/stage_io.cpp
+index f6a7d21..ad25bff 100644
+--- a/compiler/stage_io.cpp
++++ b/compiler/stage_io.cpp
+@@ -83,6 +83,7 @@ nir_def *Translator::plainSampler(VkFilter filter) { return constantSampler(plai
+ static nir_def *textureID(nir_builder *b, nir_def *slot) { return nir_pack_64_2x32_split(b, slot, nir_imm_int(b, 1)); }
+ 
+ nir_def *Translator::writableSlot(const llvm::Value *texture, nir_def *level) {
++    writesUnknownTextures |= !textureArguments.contains(def(texture));
+     nir_def *id = def(texture), *slot = nir_unpack_64_2x32_split_x(&b, id), *apart = nir_unpack_64_2x32_split_y(&b, id);
+     auto *made = nir_def_instr(id)->type == nir_instr_type_alu ? nir_def_as_alu(id) : nullptr;
+     if (made && made->op == nir_op_pack_64_2x32_split && nir_src_is_const(made->src[1].src) && nir_src_as_uint(made->src[1].src) == 1)
+@@ -109,6 +110,15 @@ static void refuseAliased(const Item &imageblock) {
+         if (imageblock.has(key)) throw Refusal("The imageblock " + imageblock.name() + ", which shares the memory of colour attachments, is not supported");
+ }
+ 
++// Whether Metal's front end says of a buffer that the function reaches it through this argument alone. It puts that on the buffers that are
++// arguments themselves, not on those in argument buffers and in arrays.
++static bool aliasesNothing(const Input &input) {
++    auto *argument = input.argument;
++    return input.kind() == "buffer" && input.count() == 1 && argument->getType()->isPointerTy() &&
++           (argument->getType()->getPointerAddressSpace() == Device || argument->getType()->getPointerAddressSpace() == Constant) &&
++           argument->getParent()->getAttributes().hasParamAttr(argument->getArgNo(), "air-buffer-no-alias");
++}
++
+ // Every index has to be known before the first argument is read, because each one's place depends on the others.
+ void Translator::assignArguments() {
+     privateResources = keepsPrivateResources(module);
+@@ -142,6 +152,9 @@ void Translator::assignArguments() {
+             }
+         }
+     }
++    if (entry.stage == shader::Stage::Compute && !isTile() && !key.takesCommands && !key.plainLoads)
++        for (auto &input : entry.inputs)
++            if (aliasesNothing(input) && !(a.writtenBuffers >> input.location() & 1)) a.views |= (1u << input.location()) & a.buffers;
+     a.codedTextures = key.codedTextures & a.textures[0];
+     a.readsTiles = isTile();
+     if (key.takesCommands && entry.stage == shader::Stage::Compute) a = a.ofCommands();
+@@ -271,7 +284,13 @@ Value Translator::slots(const Input &input, llvm::Type *t, unsigned index) {
+         if (inPass()) return {tileMemory(recordWords(offset, 1))};
+         return {key.takesCommands ? boundMemory(index) : recordWords(offset, 1)};
+     }
+-    return {nir_pack_64_2x32(&b, bufferWords(offset, 2))};
++    nir_def *address = nir_pack_64_2x32(&b, bufferWords(offset, 2));
++    if (!a.views || !aliasesNothing(input)) return {address};
++    // Mesa finds by this name what may be read through a descriptor, and that nothing else is written.
++    const bool viewed = a.views >> index & 1;
++    nir_def *start = viewed ? recordWords(a.startOffset(index), 1) : nir_imm_int(&b, 0);
++    return {nir_buffer_address_ir3(&b, address, start, .binding = index, .base = int(viewed ? a.viewIndex(index) : 0),
++                                   .access = viewed ? ACCESS_NON_WRITEABLE : gl_access_qualifier(0))};
+ }
+ 
+ // At OFFSET of where the buffers are.
+diff --git a/compiler/translator.cpp b/compiler/translator.cpp
+index 51f8aec..ffcbe31 100644
+--- a/compiler/translator.cpp
++++ b/compiler/translator.cpp
+@@ -565,6 +565,10 @@ void Translator::finish() {
+     if (isTile()) placeTiles();
+     else if (entry.stage == shader::Stage::Compute && key.takesCommands) readCommandGrids();
+     lowerMemory();
++    if (writesUnknownTextures)
++        nir_foreach_block (block, impl) nir_foreach_instr (i, block)
++            if (i->type == nir_instr_type_intrinsic && nir_instr_as_intrinsic(i)->intrinsic == nir_intrinsic_buffer_address_ir3)
++                nir_intrinsic_set_access(nir_instr_as_intrinsic(i), gl_access_qualifier(0));
+     if (rayQueries) placeRayQueries(shader, impl, rayQueries, rayLevels);
+     NIR_PASS(_, shader, nir_opt_dce);
+     nir_foreach_block(block, impl) nir_foreach_instr(i, block)
+diff --git a/compiler/translator.h b/compiler/translator.h
+index 9c2ea72..e540306 100644
+--- a/compiler/translator.h
++++ b/compiler/translator.h
+@@ -250,6 +250,7 @@ private:
+     std::unordered_map<const nir_def *, std::optional<unsigned>> textureArguments;    // with the index of a coded one
+     struct Table { uint32_t offset; unsigned first; bool addresses; };
+     std::unordered_map<const nir_variable *, Table> tables;               // resource arrays, which stay in the record: variables of nir_var_uniform
++    bool writesUnknownTextures = false;                // that are not arguments: what they show may be a buffer that is
+     bool privateResources = false;                     // whether pointers to resources may lead to the function's own memory
+     const Table *tableOf(nir_deref_instr *);
+     const Table *tableOf(nir_def *place) { return nir_def_instr(place)->type == nir_instr_type_deref ? tableOf(nir_def_as_deref(place)) : nullptr; }
+diff --git a/driver/Arguments.h b/driver/Arguments.h
+index d457007..dd161d7 100644
+--- a/driver/Arguments.h
++++ b/driver/Arguments.h
+@@ -71,6 +71,27 @@ public:
+     // The textures the function uses that hold codes.
+     uint64_t coded(const shader::Arguments &arguments) const { return _coded & arguments.textures[0]; }
+ 
++    // Whether the descriptors that the function would read its buffers through can show what it finds at their addresses. They cannot if it
++    // writes the same buffer after all, by another argument or through a texture over it, as the texture unit's cache would not see that; at
++    // an address that is no multiple of four; for a buffer larger than a descriptor says; and if the function may look in front of an
++    // address and nobody knows where that buffer starts, as for the addresses of an MTL4ArgumentTable.
++    bool canView(const shader::Arguments &arguments) const {
++        bool can = true;
++        forEachBit(arguments.viewed, [&](unsigned i) {
++            const BoundBuffer &bound = _buffers[i];
++            if (!bound.address()) return;
++            const bool fromStart = arguments.viewedFromStart >> i & 1;
++            const uint64_t from = fromStart ? bound.start : bound.address();
++            can &= !(from & 3) && !(bound.offset & 3) && !(fromStart && bound.length == UINT32_MAX) &&
++                   (bound.length == UINT32_MAX || viewEnd(bound) - from <= shader::mostViewBytes);
++            forEachBit(arguments.writtenBuffers, [&](unsigned other) { can &= _buffers[other].address() != bound.address(); });
++            forEachTexture(arguments, [&](AdrenoTexture *__unsafe_unretained texture, bool written) {
++                if (written && texture->_memory == bound.memory && mayShowBuffer(texture)) can = false;
++            });
++        });
++        return can;
++    }
++
+     uint64_t version() const { return _version; }      // another after every change, and never zero
+ 
+     // What a record has besides what is bound, for functions that need it.
+@@ -84,7 +105,7 @@ public:
+         const shader::Arguments &arguments = stage.arguments;
+         const uint32_t bytes = arguments.bytes();
+         if (!bytes) return 0;
+-        const Slice record = upkeep.allocate(bytes);
++        const Slice record = upkeep.allocate(bytes, arguments.viewed ? shader::Arguments::viewBytes : 16);
+         auto *address = static_cast<uint64_t *>(record.contents);
+         if (!arguments.buffersApart) forEachBit(arguments.buffers, [&](unsigned i) { *address++ = _buffers[i].address(); });
+         auto *word = reinterpret_cast<uint32_t *>(address);
+@@ -104,12 +125,14 @@ public:
+         forEachBit(arguments.samplers, [&](unsigned i) { *word++ = i < 16 ? _samplers[i] : stage.constantSamplers[i - 16]; });
+         forEachBit(arguments.threadgroupBuffers, [&](unsigned i) { *word++ = rest.threadgroup[i]; });
+         if (!arguments.buffersApart) forEachBit(arguments.strides, [&](unsigned i) { *word++ = _buffers[i].stride; });
++        forEachBit(arguments.views, [&](unsigned i) { *word++ = uint32_t(_buffers[i].offset); });
+         forEachBit(arguments.codedTextures, [&](unsigned i) {
+             memcpy(word, _textures[i].texture->_codes.get(), sizeof(shader::TextureCodes));
+             word += sizeof(shader::TextureCodes) / sizeof *word;
+         });
+         if (arguments.readsGrid) memcpy(word, rest.grid, sizeof *rest.grid);
+         if (arguments.drawBytes()) memcpy(static_cast<char *>(record.contents) + arguments.drawOffset(), rest.draw, arguments.drawBytes());
++        if (arguments.viewed) writeViews(static_cast<char *>(record.contents), arguments);
+         return record.address;
+     }
+ 
+@@ -142,6 +165,26 @@ public:
+     }
+ 
+ private:
++    // Of a texture in the same memory. What a heap holds lies apart, unless the program says otherwise; but a texture may be made over a buffer.
++    static bool mayShowBuffer(AdrenoTexture *texture) {
++        if (!texture.heap) return true;
++        for (id<MTLTexture> one = texture; one; one = one.parentTexture)
++            if (one.buffer) return true;
++        return false;
++    }
++    // Where a descriptor of it ends: with the GPU's page, so that a function which reads a little too far finds what it does by address.
++    static uint64_t viewEnd(const BoundBuffer &bound) { return (bound.start + bound.length + 4095) & ~uint64_t(4095); }
++    void writeViews(char *record, const shader::Arguments &arguments) const {
++        forEachBit(arguments.viewed, [&](unsigned i) {
++            const BoundBuffer &bound = _buffers[i];
++            const uint64_t from = arguments.viewedFromStart >> i & 1 ? bound.start : bound.address();
++            uint32_t descriptor[shader::Arguments::viewBytes / sizeof(uint32_t)];
++            const uint64_t bytes = bound.length == UINT32_MAX ? shader::mostViewBytes : std::min(viewEnd(bound) - from, shader::mostViewBytes);
++            adreno::describeView(descriptor, bound.address() ? from : 0, bytes);
++            memcpy(record + arguments.viewsOffset() + shader::Arguments::viewBytes * arguments.viewIndex(i), descriptor, sizeof descriptor);
++        });
++    }
++
+     struct BoundTexture {
+         uint32_t slot;
+         bool pooled;                                   // see AdrenoTextureViewPool
+diff --git a/driver/Compiler.h b/driver/Compiler.h
+index 4974283..d4c371c 100644
+--- a/driver/Compiler.h
++++ b/driver/Compiler.h
+@@ -27,6 +27,9 @@ shader::CompileKey compileKey(MTLComputePipelineDescriptor *descriptor);
+ // How ATTACHMENT holds what is written to it; nothing when blending leaves no way to.
+ std::optional<shader::ColorCode> colorCode(MTLRenderPipelineColorAttachmentDescriptor *attachment);
+ 
++// Runs MAKE, which makes a pipeline that reads no buffer through a descriptor.
++id _Nullable makeForPlainLoads(NS_NOESCAPE id _Nullable (^make)(void));
++
+ // Runs MAKE, which makes a pipeline whose TEXTURES hold codes. Metal asks for keys on the thread that makes a pipeline.
+ id _Nullable makeForCodedTextures(uint64_t textures, NS_NOESCAPE id _Nullable (^make)(void));
+ 
+diff --git a/driver/Compiler.mm b/driver/Compiler.mm
+index 15c4640..7966c46 100644
+--- a/driver/Compiler.mm
++++ b/driver/Compiler.mm
+@@ -9,6 +9,16 @@
+ namespace {
+ 
+ thread_local uint64_t wantedCodedTextures;             // see makeForCodedTextures
++thread_local bool wantedPlainLoads;                    // see makeForPlainLoads
++
++// To compare: TURNIPMETAL_BUFFER_VIEWS=0 has every buffer read by its address. It is part of the key, so either way finds its own code.
++bool neverViews() {
++    static const bool never = [] {
++        const char *views = getenv("TURNIPMETAL_BUFFER_VIEWS");
++        return views && !strcmp(views, "0");
++    }();
++    return never;
++}
+ 
+ void *copyKey(const shader::CompileKey &key, NSData *libraries, NSUInteger *size) {
+     *size = sizeof key + libraries.length;
+@@ -121,6 +131,7 @@ shader::CompileKey compileKey(MTLComputePipelineDescriptor *descriptor) {
+         .threads = {uint16_t(threads.width), uint16_t(threads.height), uint16_t(threads.depth)},
+         .takesCommands = descriptor.supportIndirectCommandBuffers,
+         .deeperCalls = deeperCalls(descriptor.maxCallStackDepth),
++        .plainLoads = wantedPlainLoads || neverViews(),
+         .codedTextures = wantedCodedTextures,
+     };
+ }
+@@ -132,6 +143,13 @@ id makeForCodedTextures(uint64_t textures, NS_NOESCAPE id (^make)(void)) {
+     return made;
+ }
+ 
++id makeForPlainLoads(NS_NOESCAPE id (^make)(void)) {
++    wantedPlainLoads = true;
++    id made = make();
++    wantedPlainLoads = false;
++    return made;
++}
++
+ // ---- Metal's calls
+ 
+ // Every way to a pipeline comes through here.
+diff --git a/driver/Dispatches.mm b/driver/Dispatches.mm
+index c1e9625..e2efcfb 100644
+--- a/driver/Dispatches.mm
++++ b/driver/Dispatches.mm
+@@ -87,6 +87,7 @@ void Dispatches::dispatch(const adreno::Dispatch &asked, AdrenoMemory *indirect)
+     if (_arguments.changed()) _coded = [_pipeline pipelineForCodedTextures:_arguments->coded(_pipeline->_kernel.arguments) in:_recording];
+     const uint32_t *size = asked.threadsPerThreadgroup;
+     AdrenoComputePipeline *fitting = [_coded pipelineForThreadgroup:MTLSizeMake(size[0], size[1], size[2]) in:_recording];
++    if (fitting && !_arguments->canView(fitting->_kernel.arguments)) fitting = [fitting pipelineForPlainLoadsIn:_recording];
+     if (!fitting) return;
+     const shader::Arguments &used = fitting->_kernel.arguments;
+     const bool hasImageblock = used.threadgroupBuffers >> shader::imageblockMemory;
+@@ -116,6 +117,7 @@ void Dispatches::dispatch(const adreno::Dispatch &asked, AdrenoMemory *indirect)
+         const uint64_t written = _arguments->write(_recording.upkeep, _bound->_kernel, {.grid = &_grid, .threadgroup = places});
+         if (copiesRegion) copyRegion(written + used.gridOffset() + offsetof(shader::Grid, region));
+         push(shader::recordAddressOffset(shader::Stage::Compute), written);
++        if (used.viewed) adreno::bindViews(commands, written + used.viewsOffset());
+         _arguments.written();
+     }
+     adreno::dispatch(commands, dispatch);
+diff --git a/driver/Pipeline.h b/driver/Pipeline.h
+index 9d1651a..291ab98 100644
+--- a/driver/Pipeline.h
++++ b/driver/Pipeline.h
+@@ -102,6 +102,7 @@ uint32_t disputedStrides(AdrenoDevice *device);
+ - (nullable AdrenoComputePipeline *)pipelineForCodedTextures:(uint64_t)codedTextures in:(Recording &)recording;
+ - (nullable AdrenoComputePipeline *)pipelineForThreadgroup:(MTLSize)size in:(Recording &)recording;
+ - (nullable AdrenoComputePipeline *)pipelineForCommandsIn:(Recording &)recording;           // with _forCommands
++- (nullable AdrenoComputePipeline *)pipelineForPlainLoadsIn:(Recording &)recording;         // that reads no buffer through a descriptor
+ - (bool)takesThreadgroup:(MTLSize)size;                // as it is
+ @end
+ 
+diff --git a/driver/Pipeline.mm b/driver/Pipeline.mm
+index de373a4..a1d56b9 100644
+--- a/driver/Pipeline.mm
++++ b/driver/Pipeline.mm
+@@ -630,7 +630,8 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
+     NSUInteger _fitting;                               // the threads this code has registers for
+     VkPipeline _commandPipeline;                       // the function as commands run it
+     adreno::Allocation _chosen;                        // with _forCommands
+-    PipelineVariants<AdrenoComputePipeline *> _coded, _wide, _commanded;
++    PipelineVariants<AdrenoComputePipeline *> _coded, _wide, _commanded, _plain;
++    bool _plainLoads;                                  // it was asked for so, and so are its variants
+ }
+ 
+ - (instancetype)initWithDevice:(AdrenoDevice *)device
+@@ -644,6 +645,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
+     const shader::CompiledStage &compiled = kernel->_compiled;
+     shader::CompileKey key = compileKey(descriptor);
+     key.codedTextures = compiled.key.codedTextures;
++    key.plainLoads = _plainLoads = compiled.key.plainLoads;
+     NSString *problem = stageProblem(kernel->_output, key);
+     if (!problem && !_stage.load(device->_gpu, kernel->_output)) problem = noMemory;
+     if (!problem && !((_pipeline = makeCompute(device->_gpu, _stage.link(0))) && (!key.takesCommands || [self makeForCommands:compiled])))
+@@ -699,7 +701,24 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
+     });
+ }
+ - (AdrenoComputePipeline *)makeWith:(MTLComputePipelineDescriptor *)descriptor error:(NSError **)error __attribute__((objc_direct)) {
+-    return (id)[_device newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:error];
++    __block NSError *problem = nil;
++    id (^make)(void) = ^id {
++        return [self->_device newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionNone reflection:nil error:&problem];
++    };
++    AdrenoComputePipeline *made = _plainLoads ? makeForPlainLoads(make) : make();
++    if (error) *error = problem;
++    return made;
++}
++
++- (AdrenoComputePipeline *)pipelineForPlainLoadsIn:(Recording &)recording {
++    if (!_kernel.arguments.viewed) return self;
++    static NSString *const refusal = @"a compute function that cannot be compiled to read its buffers by their addresses";
++    return findVariant(_plain, 0, _kernel.arguments.codedTextures, refusal, recording, [&](NSError **error) {
++        __block NSError *problem = nil;
++        AdrenoComputePipeline *made = makeForPlainLoads(^id { return [self makeWith:self->_descriptor error:&problem]; });
++        *error = problem;
++        return made && !made->_kernel.arguments.viewed ? made : nil;
++    });
+ }
+ 
+ - (AdrenoComputePipeline *)pipelineForCommandsIn:(Recording &)recording {
+diff --git a/mesa/0070-ir3-Load-from-buffers-through-the-texture-unit.patch b/mesa/0070-ir3-Load-from-buffers-through-the-texture-unit.patch
+new file mode 100644
+index 0000000..1c7113d
+--- /dev/null
++++ b/mesa/0070-ir3-Load-from-buffers-through-the-texture-unit.patch
+@@ -0,0 +1,591 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: teyuu5757 <245126855+teyuu5757@users.noreply.github.com>
++Date: Sat, 2 Jan 2027 00:00:00 +1100
++Subject: [PATCH] ir3: Load from buffers through the texture unit
++
++A driver whose API gives shaders the addresses of buffers, and no
++descriptors, has every load done by ldg. On an Adreno X2-85 that is one
++thread a clock and shader processor for four components and four for one,
++however near the data is. isam.v reads the same bytes three times as fast.
++
++Let a driver name the buffers that it can describe, by an intrinsic that
++passes their address on, and turn the loads from them into loads of an SSBO
++after everything that may fold or move them by their address has run.
++ir3_nir_lower_buffer_views.c says which loads, and what it takes that none
++of them can miss a write.
++
++Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
++---
++ src/compiler/nir/nir_divergence_analysis.c     |   1 +
++ src/compiler/nir/nir_intrinsics.py             |   6 +
++ src/freedreno/ir3/ir3_nir.c                    |   1 +
++ src/freedreno/ir3/ir3_nir.h                    |   4 +
++ src/freedreno/ir3/ir3_nir_lower_buffer_views.c | 472 +++++++++++++++++++++++++
++ src/freedreno/ir3/ir3_shader.h                 |   6 +
++ src/freedreno/ir3/meson.build                  |   1 +
++ 7 files changed, 491 insertions(+)
++
++diff --git a/src/compiler/nir/nir_divergence_analysis.c b/src/compiler/nir/nir_divergence_analysis.c
++index d35f4d0..1e09a06 100644
++--- a/src/compiler/nir/nir_divergence_analysis.c
+++++ b/src/compiler/nir/nir_divergence_analysis.c
++@@ -928,6 +928,7 @@ visit_intrinsic(nir_intrinsic_instr *instr, struct divergence_state *state)
++    case nir_intrinsic_load_gmem_frag_scale_ir3:
++    case nir_intrinsic_load_gmem_frag_offset_ir3:
++    case nir_intrinsic_bindless_resource_ir3:
+++   case nir_intrinsic_buffer_address_ir3:
++    case nir_intrinsic_ray_intersection_ir3:
++    case nir_intrinsic_resbase_ir3:
++    case nir_intrinsic_load_urb_vec4_intel:
++diff --git a/src/compiler/nir/nir_intrinsics.py b/src/compiler/nir/nir_intrinsics.py
++index b10d87a..e1cb74c 100644
++--- a/src/compiler/nir/nir_intrinsics.py
+++++ b/src/compiler/nir/nir_intrinsics.py
++@@ -1730,6 +1730,12 @@ store("etna",        [1, 1], [ACCESS, OFFSET_SHIFT, SRC_TYPE, ROUNDING_MODE])
++ # Note that this doesn't actually turn into a HW instruction.
++ intrinsic("bindless_resource_ir3", [1], dest_comp=1, indices=[DESC_SET, ACCESS], flags=[CAN_ELIMINATE, CAN_REORDER])
++ 
+++# src[] = { address, bytes from the start of the buffer to it }
+++# The address of a buffer that the API bound as BINDING, and that descriptor BASE
+++# of a set of their own may describe. See ir3_nir_lower_buffer_views().
+++intrinsic("buffer_address_ir3", [1, 1], dest_comp=1, bit_sizes=[64],
+++          indices=[BINDING, BASE, ACCESS], flags=[CAN_ELIMINATE, CAN_REORDER])
+++
++ # IR3-specific intrinsics for shader preamble. These are meant to be used like
++ # this:
++ #
++diff --git a/src/freedreno/ir3/ir3_nir.c b/src/freedreno/ir3/ir3_nir.c
++index 113e4b1..2671da3 100644
++--- a/src/freedreno/ir3/ir3_nir.c
+++++ b/src/freedreno/ir3/ir3_nir.c
++@@ -1667,6 +1667,7 @@ ir3_nir_lower_variant(struct ir3_shader_variant *so,
++    };
++ 
++    progress |= OPT(s, nir_lower_mem_access_bit_sizes, &mem_bit_size_options);
+++   progress |= OPT(s, ir3_nir_lower_buffer_views, so);
++    progress |= OPT(s, ir3_nir_lower_64b_undef);
++    progress |= OPT(s, ir3_nir_lower_64b_image);
++    progress |= OPT(s, nir_lower_int64);
++diff --git a/src/freedreno/ir3/ir3_nir.h b/src/freedreno/ir3/ir3_nir.h
++index 2bb0956..304e267 100644
++--- a/src/freedreno/ir3/ir3_nir.h
+++++ b/src/freedreno/ir3/ir3_nir.h
++@@ -109,6 +109,10 @@ bool ir3_nir_lower_const_global_loads(nir_shader *nir, struct ir3_shader_variant
++ bool ir3_nir_can_lower_to_ldg_k(nir_intrinsic_instr *intrin);
++ bool ir3_nir_fixup_load_const_ir3(nir_shader *nir);
++ bool ir3_nir_opt_preamble(nir_shader *nir, struct ir3_shader_variant *v);
+++
+++/* Descriptor set of the buffers that buffer_address_ir3 names. */
+++#define IR3_BUFFER_VIEW_SET 2
+++bool ir3_nir_lower_buffer_views(nir_shader *nir, struct ir3_shader_variant *v);
++ bool ir3_nir_opt_prefetch_descriptors(nir_shader *nir, struct ir3_shader_variant *v);
++ bool ir3_nir_lower_preamble(nir_shader *nir, struct ir3_shader_variant *v);
++ 
++diff --git a/src/freedreno/ir3/ir3_nir_lower_buffer_views.c b/src/freedreno/ir3/ir3_nir_lower_buffer_views.c
++new file mode 100644
++index 0000000..91f859e
++--- /dev/null
+++++ b/src/freedreno/ir3/ir3_nir_lower_buffer_views.c
++@@ -0,0 +1,472 @@
+++/*
+++ * Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
+++ * SPDX-License-Identifier: MIT
+++ */
+++
+++#include "compiler/nir/nir_builder.h"
+++#include "ir3_nir.h"
+++
+++/**
+++ * Loads from a buffer by its address are ldg, which does not use the texture
+++ * unit. Where the driver can describe the buffer and knows that nothing writes
+++ * it while the shader runs, isam.v reads the same bytes through the texture
+++ * unit and its cache, several times as fast.
+++ *
+++ * The driver names such buffers: buffer_address_ir3 returns its first source,
+++ * the address that the API gave the shader. Its second is how many bytes
+++ * behind the start of the whole buffer that is. BINDING is the buffer's number,
+++ * and BASE its descriptor in set IR3_BUFFER_VIEW_SET. ACCESS_NON_WRITEABLE
+++ * says that the shader writes the buffer neither by this address nor by any
+++ * other that buffer_address_ir3 returns. This pass sees to the rest:
+++ *
+++ * - A write or an atomic whose address does not come from one of those
+++ *   intrinsics may go anywhere, so then every load stays as it is.
+++ * - So it is if the shader writes buffers and has a barrier for them: what it
+++ *   reads behind that may have been written meanwhile, and the texture cache
+++ *   does not notice.
+++ * - Loads whose address is the same for a whole wave stay. ldg is as fast for
+++ *   them, and ir3_nir_opt_preamble and ldg.k do better still.
+++ * - So do loads of three or four words if the next thread's are a multiple of
+++ *   128 bytes away. Then no thread finds what another has brought into the
+++ *   cache, and if it all has to come from memory isam.v takes a quarter longer
+++ *   than ldg. On an X2-85, each thread with 128 bytes of its own, in order:
+++ *   77 GB/s and 95. With 96 bytes, 105 and 96.
+++ * - The descriptor begins at the address. If an index may be negative it has
+++ *   to begin where the buffer does, as isam knows nothing in front of it.
+++ *
+++ * ir3_shader_variant::buffer_views says for which buffers the shader needs a
+++ * descriptor, and buffer_views_from_start for which of them it is the whole
+++ * buffer's.
+++ */
+++
+++#define MAX_TERMS 8
+++
+++struct buffer_ref {
+++   nir_intrinsic_instr *buffer;
+++   nir_def *terms[MAX_TERMS]; /* of 64 bits, added to the address */
+++   unsigned num_terms;
+++   bool maybe_before; /* whether their sum may be negative */
+++};
+++
+++static bool
+++is_never_negative(nir_scalar s)
+++{
+++   if (nir_scalar_is_const(s))
+++      return nir_scalar_as_int(s) >= 0;
+++   if (!nir_scalar_is_alu(s))
+++      return false;
+++   switch (nir_scalar_alu_op(s)) {
+++   case nir_op_u2u64:
+++      return true;
+++   case nir_op_pack_64_2x32_split: {
+++      nir_scalar high = nir_scalar_chase_alu_src(s, 1);
+++      return nir_scalar_is_const(high) && nir_scalar_as_int(high) >= 0;
+++   }
+++   default:
+++      return false;
+++   }
+++}
+++
+++static nir_def *
+++scalar_def(nir_builder *b, nir_scalar s)
+++{
+++   return nir_channel(b, s.def, s.comp);
+++}
+++
+++static bool
+++collect(nir_builder *b, nir_scalar s, struct buffer_ref *ref)
+++{
+++   s = nir_scalar_chase_movs(s);
+++   if (nir_scalar_is_intrinsic(s) &&
+++       nir_scalar_intrinsic_op(s) == nir_intrinsic_buffer_address_ir3) {
+++      if (ref->buffer)
+++         return false;
+++      ref->buffer = nir_def_as_intrinsic(s.def);
+++      return true;
+++   }
+++   if (nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_iadd)
+++      return collect(b, nir_scalar_chase_alu_src(s, 0), ref) &&
+++             collect(b, nir_scalar_chase_alu_src(s, 1), ref);
+++   if (ref->num_terms == MAX_TERMS)
+++      return false;
+++   ref->maybe_before |= !is_never_negative(s);
+++   if (b)
+++      ref->terms[ref->num_terms] = scalar_def(b, s);
+++   ref->num_terms++;
+++   return true;
+++}
+++
+++/* Finds the buffer that the 64-bit address ADDRESS leads into. Without a
+++ * builder the terms are only counted.
+++ */
+++static bool
+++find_buffer(nir_builder *b, nir_def *address, struct buffer_ref *ref)
+++{
+++   *ref = (struct buffer_ref){0};
+++   return address->bit_size == 64 && address->num_components == 1 &&
+++          collect(b, nir_get_scalar(address, 0), ref) && ref->buffer;
+++}
+++
+++/* The lower half of a 64-bit number, from what it was made of. */
+++static nir_def *
+++low_half(nir_builder *b, nir_scalar s)
+++{
+++   s = nir_scalar_chase_movs(s);
+++   if (nir_scalar_is_const(s))
+++      return nir_imm_int(b, (int32_t)nir_scalar_as_int(s));
+++   if (nir_scalar_is_alu(s)) {
+++      nir_scalar x = nir_scalar_chase_alu_src(s, 0);
+++      switch (nir_scalar_alu_op(s)) {
+++      case nir_op_u2u64:
+++      case nir_op_i2i64:
+++         if (x.def->bit_size == 32)
+++            return scalar_def(b, x);
+++         break;
+++      case nir_op_pack_64_2x32_split:
+++         return scalar_def(b, x);
+++      case nir_op_ishl: {
+++         nir_scalar by = nir_scalar_chase_alu_src(s, 1);
+++         if (nir_scalar_is_const(by) && nir_scalar_as_uint(by) < 32)
+++            return nir_ishl_imm(b, low_half(b, x), nir_scalar_as_uint(by));
+++         break;
+++      }
+++      case nir_op_iadd:
+++         return nir_iadd(b, low_half(b, x),
+++                         low_half(b, nir_scalar_chase_alu_src(s, 1)));
+++      case nir_op_imul:
+++         return nir_imul(b, low_half(b, x),
+++                         low_half(b, nir_scalar_chase_alu_src(s, 1)));
+++      default:
+++         break;
+++      }
+++   }
+++   return nir_u2u32(b, scalar_def(b, s));
+++}
+++
+++/* BYTES / 2^SHIFT where that can be had without losing what overflowed 32
+++ * bits, NULL otherwise. Everything added up is a multiple, so each part that
+++ * is one can be divided by itself, with its sign.
+++ */
+++static nir_def *
+++divided(nir_builder *b, nir_scalar bytes, unsigned shift)
+++{
+++   bytes = nir_scalar_chase_movs(bytes);
+++   const uint32_t mask = (1u << shift) - 1;
+++   if (nir_scalar_is_const(bytes)) {
+++      const int32_t value = (int32_t)nir_scalar_as_int(bytes);
+++      return value & mask ? NULL : nir_imm_int(b, value >> shift);
+++   }
+++   if (!nir_scalar_is_alu(bytes))
+++      return NULL;
+++
+++   nir_scalar x = nir_scalar_chase_alu_src(bytes, 0);
+++   switch (nir_scalar_alu_op(bytes)) {
+++   case nir_op_ishl: {
+++      nir_scalar by = nir_scalar_chase_alu_src(bytes, 1);
+++      if (!nir_scalar_is_const(by) || (nir_scalar_as_uint(by) & 31) < shift)
+++         return NULL;
+++      return nir_ishl_imm(b, scalar_def(b, x),
+++                          (nir_scalar_as_uint(by) & 31) - shift);
+++   }
+++   case nir_op_imul:
+++   case nir_op_imul24:
+++   case nir_op_amul: {
+++      nir_scalar y = nir_scalar_chase_alu_src(bytes, 1);
+++      if (nir_scalar_is_const(x)) {
+++         nir_scalar t = x;
+++         x = y;
+++         y = t;
+++      }
+++      if (!nir_scalar_is_const(y) || nir_scalar_as_uint(y) & mask)
+++         return NULL;
+++      nir_def *by = nir_imm_int(b, (int32_t)nir_scalar_as_int(y) >> shift);
+++      return nir_scalar_alu_op(bytes) == nir_op_imul24
+++                ? nir_imul24(b, scalar_def(b, x), by)
+++                : nir_imul(b, scalar_def(b, x), by);
+++   }
+++   case nir_op_iadd: {
+++      nir_def *left = divided(b, x, shift);
+++      nir_def *right =
+++         left ? divided(b, nir_scalar_chase_alu_src(bytes, 1), shift) : NULL;
+++      return right ? nir_iadd(b, left, right) : NULL;
+++   }
+++   default:
+++      return NULL;
+++   }
+++}
+++
+++static bool
+++is_global_write(const nir_intrinsic_instr *intr, unsigned *address_src)
+++{
+++   switch (intr->intrinsic) {
+++   case nir_intrinsic_store_global:
+++   case nir_intrinsic_store_global_offset:
+++      *address_src = 1;
+++      return true;
+++   case nir_intrinsic_global_atomic:
+++   case nir_intrinsic_global_atomic_swap:
+++      *address_src = 0;
+++      return true;
+++   default:
+++      return false;
+++   }
+++}
+++
+++/* By how many bytes S grows from one thread to the next along x. False if that
+++ * is not known.
+++ */
+++static bool
+++grows_by(nir_scalar s, int64_t *bytes)
+++{
+++   s = nir_scalar_chase_movs(s);
+++   if (!s.def->divergent) {
+++      *bytes = 0;
+++      return true;
+++   }
+++   if (nir_scalar_is_intrinsic(s)) {
+++      switch (nir_scalar_intrinsic_op(s)) {
+++      case nir_intrinsic_load_local_invocation_id:
+++         *bytes = s.comp == 0;
+++         return true;
+++      case nir_intrinsic_load_local_invocation_index:
+++         *bytes = 1;
+++         return true;
+++      default:
+++         return false;
+++      }
+++   }
+++   if (!nir_scalar_is_alu(s))
+++      return false;
+++
+++   nir_scalar x = nir_scalar_chase_alu_src(s, 0);
+++   switch (nir_scalar_alu_op(s)) {
+++   case nir_op_u2u32:
+++   case nir_op_i2i32:
+++   case nir_op_u2u64:
+++   case nir_op_i2i64:
+++   case nir_op_pack_64_2x32_split:
+++      return grows_by(x, bytes);
+++   case nir_op_iadd:
+++   case nir_op_isub: {
+++      int64_t other;
+++      if (!grows_by(x, bytes) ||
+++          !grows_by(nir_scalar_chase_alu_src(s, 1), &other))
+++         return false;
+++      *bytes += nir_scalar_alu_op(s) == nir_op_iadd ? other : -other;
+++      return true;
+++   }
+++   case nir_op_ishl:
+++   case nir_op_imul:
+++   case nir_op_imul24:
+++   case nir_op_amul: {
+++      const bool shifts = nir_scalar_alu_op(s) == nir_op_ishl;
+++      nir_scalar y = nir_scalar_chase_alu_src(s, 1);
+++      if (!shifts && nir_scalar_is_const(x)) {
+++         nir_scalar t = x;
+++         x = y;
+++         y = t;
+++      }
+++      if (!nir_scalar_is_const(y) || !grows_by(x, bytes))
+++         return false;
+++      const int64_t by = nir_scalar_as_int(y);
+++      *bytes = (int32_t)(*bytes * (shifts ? (int64_t)1 << (by & 31) : by));
+++      return true;
+++   }
+++   default:
+++      return false;
+++   }
+++}
+++
+++/* isam.v has no loads of 8 bits, but three or four of them that lie in one
+++ * word are that word.
+++ */
+++static bool
+++is_word_of_bytes(const nir_intrinsic_instr *intr)
+++{
+++   return intr->def.bit_size == 8 && intr->def.num_components >= 3 &&
+++          intr->def.num_components <= 4 && nir_intrinsic_align(intr) >= 4;
+++}
+++
+++static bool
+++is_apart(const nir_intrinsic_instr *intr)
+++{
+++   if (intr->def.bit_size != 32 || intr->def.num_components < 3)
+++      return false;
+++   int64_t base, offset = 0;
+++   if (!grows_by(nir_get_scalar(intr->src[0].ssa, 0), &base) ||
+++       (intr->intrinsic == nir_intrinsic_load_global_offset &&
+++        !grows_by(nir_get_scalar(intr->src[1].ssa, 0), &offset)))
+++      return false;
+++   return base + offset && (base + offset) % 128 == 0;
+++}
+++
+++/* A load that could go through a descriptor, if its buffer may have one. */
+++static bool
+++may_have_view(nir_intrinsic_instr *intr)
+++{
+++   if (intr->intrinsic != nir_intrinsic_load_global &&
+++       intr->intrinsic != nir_intrinsic_load_global_offset)
+++      return false;
+++   if (nir_intrinsic_access(intr) & (ACCESS_VOLATILE | ACCESS_COHERENT))
+++      return false;
+++   if (!is_word_of_bytes(intr) &&
+++       ((intr->def.bit_size != 16 && intr->def.bit_size != 32) ||
+++        intr->def.num_components > 4 ||
+++        nir_intrinsic_align(intr) < intr->def.bit_size / 8))
+++      return false;
+++   if (intr->intrinsic == nir_intrinsic_load_global_offset &&
+++       nir_intrinsic_has_base(intr) && nir_intrinsic_base(intr))
+++      return false;
+++   if (!nir_src_is_divergent(&intr->src[0]) &&
+++       (intr->intrinsic == nir_intrinsic_load_global ||
+++        !nir_src_is_divergent(&intr->src[1])))
+++      return false;
+++   return !is_apart(intr);
+++}
+++
+++/* The buffers that no load may have a descriptor for, or all. */
+++static uint32_t
+++find_written(nir_function_impl *impl)
+++{
+++   uint32_t written = 0;
+++   bool has_barrier = false;
+++
+++   nir_foreach_block (block, impl) {
+++      nir_foreach_instr (instr, block) {
+++         if (instr->type != nir_instr_type_intrinsic)
+++            continue;
+++         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+++         unsigned address_src;
+++         if (is_global_write(intr, &address_src)) {
+++            struct buffer_ref ref;
+++            if (!find_buffer(NULL, intr->src[address_src].ssa, &ref))
+++               return ~0u;
+++            written |= BITFIELD_BIT(nir_intrinsic_binding(ref.buffer));
+++         } else if (intr->intrinsic == nir_intrinsic_barrier) {
+++            has_barrier |=
+++               (nir_intrinsic_memory_modes(intr) &
+++                (nir_var_mem_global | nir_var_mem_ssbo)) &&
+++               nir_intrinsic_memory_semantics(intr);
+++         }
+++      }
+++   }
+++   return written && has_barrier ? ~0u : written;
+++}
+++
+++static void
+++lower_load(nir_builder *b, nir_intrinsic_instr *intr, bool from_start)
+++{
+++   b->cursor = nir_before_instr(&intr->instr);
+++
+++   struct buffer_ref ref;
+++   ASSERTED bool found = find_buffer(b, intr->src[0].ssa, &ref);
+++   assert(found);
+++
+++   nir_def *offset = intr->intrinsic == nir_intrinsic_load_global_offset
+++                        ? nir_ishl_imm(b, intr->src[1].ssa,
+++                                       nir_intrinsic_offset_shift(intr))
+++                        : nir_imm_int(b, 0);
+++   for (unsigned i = 0; i < ref.num_terms; i++)
+++      offset = nir_iadd(b, offset, low_half(b, nir_get_scalar(ref.terms[i], 0)));
+++
+++   const bool of_bytes = is_word_of_bytes(intr);
+++   const unsigned bits = of_bytes ? 32 : intr->def.bit_size;
+++   const unsigned shift = util_logbase2(bits / 8);
+++   /* Each of these numbers is a multiple. The offset from the address may be
+++    * negative, and only what it makes with the start is sure to have no sign
+++    * that a shift of the whole would lose.
+++    */
+++   nir_def *start = from_start ? ref.buffer->src[1].ssa : NULL;
+++   nir_def *elements = divided(b, nir_get_scalar(offset, 0), shift);
+++   if (elements) {
+++      if (start)
+++         elements = nir_iadd(b, elements, nir_ushr_imm(b, start, shift));
+++   } else {
+++      if (start)
+++         offset = nir_iadd(b, offset, start);
+++      elements = nir_ushr_imm(b, offset, shift);
+++   }
+++
+++   nir_def *resource = nir_bindless_resource_ir3(
+++      b, 32, nir_imm_int(b, nir_intrinsic_base(ref.buffer)),
+++      .desc_set = IR3_BUFFER_VIEW_SET);
+++   nir_def *value = nir_load_ssbo(
+++      b, of_bytes ? 1 : intr->def.num_components, bits, resource, elements,
+++      .access = ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER,
+++      .align_mul = bits / 8, .offset_shift = shift);
+++   if (of_bytes)
+++      value = nir_trim_vector(b, nir_unpack_bits(b, value, 8),
+++                              intr->def.num_components);
+++   nir_def_replace(&intr->def, value);
+++}
+++
+++static bool
+++drop_name(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+++{
+++   if (intr->intrinsic != nir_intrinsic_buffer_address_ir3)
+++      return false;
+++   nir_def_replace(&intr->def, intr->src[0].ssa);
+++   return true;
+++}
+++
+++bool
+++ir3_nir_lower_buffer_views(nir_shader *nir, struct ir3_shader_variant *v)
+++{
+++   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+++   bool named = false;
+++   nir_foreach_block (block, impl) {
+++      nir_foreach_instr (instr, block) {
+++         named |= instr->type == nir_instr_type_intrinsic &&
+++                  nir_instr_as_intrinsic(instr)->intrinsic ==
+++                     nir_intrinsic_buffer_address_ir3;
+++      }
+++   }
+++   if (!named)
+++      return false;
+++
+++   const uint32_t written = find_written(impl);
+++   if (written != ~0u) {
+++      nir_metadata_require(impl, nir_metadata_divergence);
+++      nir_intrinsic_instr **loads = NULL;
+++      unsigned num_loads = 0, capacity = 0;
+++      uint32_t views = 0, from_start = 0;
+++
+++      nir_foreach_block (block, impl) {
+++         nir_foreach_instr (instr, block) {
+++            if (instr->type != nir_instr_type_intrinsic)
+++               continue;
+++            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+++            struct buffer_ref ref;
+++            if (!may_have_view(intr) || !find_buffer(NULL, intr->src[0].ssa, &ref) ||
+++                !(nir_intrinsic_access(ref.buffer) & ACCESS_NON_WRITEABLE))
+++               continue;
+++            const uint32_t bit = BITFIELD_BIT(nir_intrinsic_binding(ref.buffer));
+++            if (written & bit)
+++               continue;
+++            if (num_loads == capacity) {
+++               capacity = MAX2(16, 2 * capacity);
+++               loads = reralloc(nir, loads, nir_intrinsic_instr *, capacity);
+++            }
+++            loads[num_loads++] = intr;
+++            views |= bit;
+++            if (ref.maybe_before)
+++               from_start |= bit;
+++         }
+++      }
+++
+++      nir_builder b = nir_builder_create(impl);
+++      for (unsigned i = 0; i < num_loads; i++) {
+++         struct buffer_ref ref;
+++         find_buffer(NULL, loads[i]->src[0].ssa, &ref);
+++         lower_load(&b, loads[i],
+++                    from_start & BITFIELD_BIT(nir_intrinsic_binding(ref.buffer)));
+++      }
+++      ralloc_free(loads);
+++      v->buffer_views = views;
+++      v->buffer_views_from_start = from_start;
+++   }
+++
+++   nir_progress(true, impl, nir_metadata_none);
+++   nir_shader_intrinsics_pass(nir, drop_name, nir_metadata_control_flow, NULL);
+++   return true;
+++}
++diff --git a/src/freedreno/ir3/ir3_shader.h b/src/freedreno/ir3/ir3_shader.h
++index 2f1269b..b11c585 100644
++--- a/src/freedreno/ir3/ir3_shader.h
+++++ b/src/freedreno/ir3/ir3_shader.h
++@@ -932,6 +932,12 @@ struct ir3_shader_variant {
++    /* Important for compute shader to determine max reg footprint */
++    bool has_barrier;
++ 
+++   /* Buffers that the shader loads from by descriptors, and those of them
+++    * whose descriptor has to begin at the start of the whole buffer. See
+++    * ir3_nir_lower_buffer_views().
+++    */
+++   uint32_t buffer_views, buffer_views_from_start;
+++
++    /* The offset where images start in the UAV array. */
++    unsigned num_ssbos;
++ 
++diff --git a/src/freedreno/ir3/meson.build b/src/freedreno/ir3/meson.build
++index f87d270..00736d6 100644
++--- a/src/freedreno/ir3/meson.build
+++++ b/src/freedreno/ir3/meson.build
++@@ -101,6 +101,7 @@ libfreedreno_ir3_files = files(
++   'ir3_nir.h',
++   'ir3_nir_analyze_ubo_ranges.c',
++   'ir3_nir_lower_64b.c',
+++  'ir3_nir_lower_buffer_views.c',
++   'ir3_nir_lower_driver_params_to_ubo.c',
++   'ir3_nir_lower_load_barycentric_at_offset.c',
++   'ir3_nir_lower_load_sample_pos.c',
++--
+diff --git a/mesa/0070-ir3-Load-from-buffers-through-the-texture-unit.patch.license b/mesa/0070-ir3-Load-from-buffers-through-the-texture-unit.patch.license
+new file mode 100644
+index 0000000..59d7f40
+--- /dev/null
++++ b/mesa/0070-ir3-Load-from-buffers-through-the-texture-unit.patch.license
+@@ -0,0 +1 @@
++SPDX-License-Identifier: MIT
+diff --git a/mesa/series b/mesa/series
+index 8653b8e..1183baa 100644
+--- a/mesa/series
++++ b/mesa/series
+@@ -55,3 +55,4 @@
+ 0057-tu-Skip-the-copy-for-empty-shader-binaries.patch
+ 0058-nir-copy_prop_vars-Free-the-copies-of-a-branch-with-.patch
+ 0059-nir-copy_prop_vars-Clone-only-what-a-write-can-reach.patch
++0070-ir3-Load-from-buffers-through-the-texture-unit.patch
+diff --git a/shader_abi.h b/shader_abi.h
+index 8aee222..e1b10cf 100644
+--- a/shader_abi.h
++++ b/shader_abi.h
+@@ -57,7 +57,8 @@ struct CompileKey {                                    // and after it the files
+     uint8_t flipsPointCoord : 1;   // fragment: a point's coordinate goes up, not down
+     uint16_t threads[3];           // compute: the threadgroup size the pipeline requires, or zero
+     uint32_t takesCommands : 1;    // indirect command buffers may use the pipeline
+-    uint32_t deeperCalls : 7;      // how many calls through a table there may be inside of one, one behind the other
++    uint32_t deeperCalls : 6;      // how many calls through a table there may be inside of one, one behind the other
++    uint32_t plainLoads : 1;       // compute: no buffer may be read through a descriptor, see Arguments::views
+     uint32_t colorCodes : 24;      // fragment, tile function: a ColorCode of three bits per colour attachment
+     Tessellation tessellation;     // vertex
+     uint64_t codedTextures;        // fragment, compute: the textures of index 0 to 63 that TextureCodes describes
+@@ -140,6 +141,8 @@ struct PassArguments {
+ };
+ // The descriptor set of the pass's colour attachments, by their numbers: images that tile functions load from and store to.
+ constexpr uint32_t attachmentSet = 1;
++constexpr uint32_t viewSet = 2;                        // of a kernel's buffers, see Arguments::views
++constexpr uint64_t mostViewBytes = (1ull << 31) - 64;  // of one of them, Mesa's max_storage_buffer_range_bytes for this GPU rounded down
+ 
+ constexpr uint32_t bufferTableStride = 16;             // address n of a table lies n times this in
+ 
+@@ -158,6 +161,11 @@ struct Arguments {
+     uint64_t codedTextures;        // a TextureCodes each
+     uint32_t strides;              // vertex, compute: of the buffers that the encoder or the command says it for
+     uint32_t buffersApart;         // the buffers are not in the record but in a table, see Commands
++    // Compute: buffers that the function only reads, and that Metal says nothing else in it writes. For each the record says how far behind
++    // the start of the MTLBuffer it was bound. The function reads those in viewed through descriptors, a set of their own, viewSet, for which
++    // there is then room at the end of the record, at a multiple of 64 bytes. A descriptor begins at the address that was bound, or for
++    // those in viewedFromStart, which the function may index backwards, at the start of the MTLBuffer.
++    uint32_t views, viewed, viewedFromStart;
+ 
+     constexpr uint32_t bufferOffset(unsigned n) const { return buffersApart ? bufferTableStride * n : 8 * below(buffers, n); }
+     constexpr uint32_t strideOffset(unsigned n) const { return buffersApart ? bufferOffset(n) + 8 : threadgroupOffset(32) + 4 * below(strides, n); }
+@@ -167,7 +175,7 @@ struct Arguments {
+     constexpr uint32_t samplerOffset(unsigned n) const { return textureOffset(128) + 4 * below(samplers, n); }
+     constexpr uint32_t threadgroupOffset(unsigned n) const { return samplerOffset(32) + 4 * below(threadgroupBuffers, n); }
+     constexpr uint32_t codesOffset(unsigned n) const {
+-        return threadgroupOffset(32) + (buffersApart ? 0 : 4 * std::popcount(strides)) + sizeof(TextureCodes) * below(codedTextures, n);
++        return startOffset(32) + sizeof(TextureCodes) * below(codedTextures, n);
+     }
+     constexpr uint32_t gridOffset() const { return codesOffset(64); }
+     constexpr uint32_t drawOffset() const { return (codesOffset(64) + 7) & ~7u; }              // of what follows
+@@ -179,11 +187,18 @@ struct Arguments {
+         Arguments arguments = *this;
+         arguments.threadgroupBuffers = arguments.readsGrid = 0;
+         arguments.buffersApart = 1;
++        arguments.views = arguments.viewed = arguments.viewedFromStart = 0;
+         return arguments;
+     }
+-    constexpr uint32_t bytes() const { return drawBytes() ? drawOffset() + drawBytes() : gridOffset() + (readsGrid ? sizeof(Grid) : 0); }
++    constexpr uint32_t viewsOffset() const { return (ownBytes() + viewBytes - 1) & ~(viewBytes - 1); }
++    constexpr uint32_t viewIndex(unsigned n) const { return below(views, n); }
++    constexpr uint32_t startOffset(unsigned n) const { return threadgroupOffset(32) + (buffersApart ? 0 : 4 * std::popcount(strides)) + 4 * viewIndex(n); }
++    constexpr uint32_t bytes() const { return viewed ? viewsOffset() + viewBytes * viewIndex(32) : ownBytes(); }
++
++    static constexpr uint32_t viewBytes = 64;
+ 
+ private:
++    constexpr uint32_t ownBytes() const { return drawBytes() ? drawOffset() + drawBytes() : gridOffset() + (readsGrid ? sizeof(Grid) : 0); }
+     static constexpr int below(uint64_t mask, unsigned n) { return std::popcount(n < 64 ? mask & ((uint64_t(1) << n) - 1) : mask); }
+ };
+ 
+diff --git a/tests/backend/backend_test.cpp b/tests/backend/backend_test.cpp
+index 46f2475..a6c55b6 100644
+--- a/tests/backend/backend_test.cpp
++++ b/tests/backend/backend_test.cpp
+@@ -1632,6 +1632,54 @@ static void theDispatchSetsTheThreadgroup(Queue *queue) {
+     vkDestroyPipeline(device->handle, pipeline, nullptr);
+ }
+ 
++// Each dispatch finds the descriptors of its own buffers, those that follow find them still when nothing else is bound, and the heap stays where
++// it is. A descriptor is what Turnip gives a storage buffer, as the code comes from Turnip's compiler.
++static void aKernelFindsItsViews(Queue *queue) {
++    VkPipeline pipeline = compute("kernel"), other = compute("anysize");
++    const Allocation views = allocation(4096, Storage::Shared, 64), data = allocation(1 << 20, Storage::Shared);
++    for (uint64_t address : {data.address, data.address + 4, data.address + 60, data.address + 4096}) {
++        const VkDescriptorAddressInfoEXT range = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_ADDRESS_INFO_EXT, .address = address, .range = 8192};
++        const VkDescriptorGetInfoEXT info = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT, .type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
++                                             .data = {.pStorageBuffer = &range}};
++        uint32_t wanted[32] = {}, made[16];
++        vkGetDescriptorEXT(device->handle, &info, sizeof made, wanted);
++        describeView(made, address, 8192);
++        CHECK(!memcmp(made, wanted, sizeof made));
++    }
++    const Dispatch one = {.threadsPerThreadgroup = {32, 1, 1}, .threadgroups = {1, 1, 1}};
++    VkCommandBuffer buffer = commands();
++    std::vector<uint64_t> wanted;
++    const auto go = [&](uint64_t address) {
++        dispatch(buffer, one);
++        wanted.push_back(address);
++    };
++    vkCmdBindPipeline(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
++    bindViews(buffer, views.address);
++    go(views.address);
++    go(views.address);
++    bindViews(buffer, views.address + 1024);
++    go(views.address + 1024);
++    vkCmdBindPipeline(buffer, VK_PIPELINE_BIND_POINT_COMPUTE, other);
++    go(views.address + 1024);
++    CHECK(run(queue, buffer));
++    std::vector<uint64_t> found, heaps;
++    Streams streams([&](const Packet &packet) {
++        if (packet.opcode != CP_EXEC_CS) return;
++        const auto base = [&](uint32_t set) {
++            const uint32_t at = computeHeap + 2 * set;
++            return packet.registers.at(at) | uint64_t(packet.registers.at(at + 1)) << 32;
++        };
++        CHECK((base(shader::viewSet) & 63) == (base(0) & 63));          // which says how long a descriptor is
++        found.push_back(base(shader::viewSet) & ~63ull);
++        heaps.push_back(base(0) & ~63ull);
++    });
++    streams.run(fake::jobs.back());
++    CHECK(found == wanted && std::ranges::all_of(heaps, [&](uint64_t heap) { return heap == heaps[0]; }));
++    recycle(device, buffer);
++    for (const Allocation &memory : {views, data}) free(device, memory);
++    for (VkPipeline each : {pipeline, other}) vkDestroyPipeline(device->handle, each, nullptr);
++}
++
+ // What load_workgroup_size and load_num_workgroups read: ir3_driver_params_cs, which the shader gets through a UBO.
+ static void theShaderSeesTheThreadgroup(Queue *queue) {
+     VkPipeline pipeline = compute("anysize");
+@@ -2113,6 +2161,7 @@ int main(int, char **arguments) {
+     aTileFunctionRunsForEveryTile(queue);
+     theDispatchSetsTheThreadgroup(queue);
+     theShaderSeesTheThreadgroup(queue);
++    aKernelFindsItsViews(queue);
+     dispatchesFromMemoryAreLikeOthers(queue);
+     argumentsAreCopied(queue);
+     stepsHaveAThreadForEveryTexel(queue);
+diff --git a/tests/compiler/lab.py b/tests/compiler/lab.py
+index f89f87b..6781edb 100644
+--- a/tests/compiler/lab.py
++++ b/tests/compiler/lab.py
+@@ -17,7 +17,7 @@ class Refused(Exception):
+ 
+ class CompileKey(c.Structure):
+     _fields_ = [('stage', c.c_uint8), ('samples', c.c_uint8, 4), ('amplification', c.c_uint8, 2), ('meshed', c.c_uint8, 1), ('flipsPointCoord', c.c_uint8, 1), ('threads', c.c_uint16 * 3),
+-                ('takesCommands', c.c_uint32, 1), ('deeperCalls', c.c_uint32, 7), ('colorCodes', c.c_uint32, 24), ('tessellation', c.c_uint8 * 4), ('codedTextures', c.c_uint64), ('varyings', c.c_uint32 * 32)]
++                ('takesCommands', c.c_uint32, 1), ('deeperCalls', c.c_uint32, 6), ('plainLoads', c.c_uint32, 1), ('colorCodes', c.c_uint32, 24), ('tessellation', c.c_uint8 * 4), ('codedTextures', c.c_uint64), ('varyings', c.c_uint32 * 32)]
+ 
+ 
+ class SamplerState(c.Structure):
