@@ -27,7 +27,7 @@ How sure a row is: **followed** = the call was followed to its end and every con
 | `tests/storage/VirtBoard.h`, the emulator's taker of that memory | handed over numbers of 4 KB pages too: in the first runs with 16 KB 3 GB were missing | found in the emulator | done; `off WORK pages` looks at it |
 | `drivers/storage/StorageMapper.inc`, `beside` | asked with such a number whether a page is ours: USB would refuse memory beside the window | followed | done |
 | TurnipMetal `kernel/GpuCache.cpp`, `GpuCacheSetWriteCombined()` | counted page numbers in 4096: would have changed the cache attributes of other pages | followed | done, `patches/0015` of the GPU, host cases with both sizes |
-| TurnipMetal `kernel/GpuMemory.cpp`, the driver's own buffers | as small as 4 KB: a page with somebody else's data in it would have become write-combined, and what was in the cache of it lost | followed | done, `patches/0015`: whole pages |
+| TurnipMetal `kernel/GpuMemory.cpp`, the driver's own buffers | as small as 4 KB: a page with somebody else's data in it would have become write-combined, and what was in the cache of it lost | followed | done, `patches/0015`: whole pages. On the Surface since 27.3-1.0.9 with pages of 4 KB, no change seen |
 | Cacheable windows onto memory, next table | 16 KB are mapped where fewer are checked | read; that reading ahead into a neighbour can stop the machine is inferred | done: exact windows, `0040` and `platform/handoff/ExactWindow.h` |
 | `tests/kernel/kc_guest.py` | expects `_page_size` 4096 | read | open, only the small start without a desktop |
 
@@ -45,7 +45,7 @@ ordinary memory that nobody protects, the window is refused with a line in the j
 | Wi-Fi's events (`WifiBoard.h`, `eventsView`) | rounded to 16 KB before the check | checked with it | safe, followed |
 | SMMU tables, directories and queues: `MoreBoard.h` (`view`), `DiskBoard.h` (`command`), `DisplayBoard.h`, `WifiBoard.h` (`memory`), `ProbeKernel.h` (`view`) | 8 bytes to 64 KB, anywhere | see below | exact window: nothing but the pieces of 4 KB that were asked for |
 | Pages of the firmware's data that are added up: `MoreBoard.h` (`sum`) | whole pages of the kernel, up to 256 KB | all of it is checked to be readable (`plain`) | safe, followed |
-| The picture of the start (`SurfaceDisplay.cpp`) | the panel's, from the firmware | depends on its address | open: look up the address |
+| The picture of the start (`SurfaceDisplay.cpp`) | the panel's, 1350 x 16 KB, from the firmware | depends on its address | open: `picture=` in the line `Surface M64 beside` says it without the address. `2/2` with zeros: none |
 | Firmware files from the loader (`X1EWifi.cpp`, `X1EBluetooth.cpp`, `GpuAddon`) | any size, on 16 KB in the loader's own piece, and what follows begins on 16 KB too (`DarwinBoot.c`, `Layout->Addon`, `Layout->Policy`) | none | safe, followed |
 
 Windows onto registers are mapped as device memory. The processor does not read ahead there, and a larger window only shows more registers. The loader's record for switching

@@ -23,6 +23,7 @@ struct TableNeighbours {
         Directory,      // its directory of devices: the disk and Wi-Fi, one word each
         Devices,        // the entries of the devices: the disk and Wi-Fi
         Contexts,       // and what these name: Wi-Fi
+        Picture,        // no table: both ends of the picture of the start, which the display driver maps
         Places
     };
     // What a neighbour is, in the firmware's map. The first two are harmless, of the others nobody can say so.
@@ -56,6 +57,14 @@ struct TableNeighbours {
             entry[used].at = p;
             entry[used++].place = place;
         }
+    }
+    // Something large: only its two ends have neighbours.
+    void ends(Place place, uint64_t at, uint64_t bytes)
+    {
+        if (!bytes) return;
+        const uint64_t end = at + bytes, second = (at | 16383) + 1, last = (end - 1) & ~16383ull;
+        add(place, at, (end < second ? end : second) - at);
+        if (last >= second) add(place, last, end - last);
     }
     static Kind kindOf(const M6Ram *ram, uint64_t at, uint64_t table)
     {
@@ -108,7 +117,7 @@ struct TableNeighbours {
     // kind in the map / reason of M6Cover x times.
     int print(char *text, unsigned room) const
     {
-        static const char *const names[Places] = {"apps", "ports", "queues", "directory", "devices", "contexts"};
+        static const char *const names[Places] = {"apps", "ports", "queues", "directory", "devices", "contexts", "picture"};
         int n = snprintf(text, room, "more=%u", more);
         for (unsigned p = 0; p < Places && n > 0 && unsigned(n) < room; ++p) {
             const Count &c = count[p];

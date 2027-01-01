@@ -54,6 +54,7 @@ template<class IO> struct MoreMemory {
     struct Root { uint64_t at; unsigned bits, shift, first; } roots[mostRoots]{};
     unsigned known = 0;                                     // of them, in this look
     TableNeighbours::Place place = TableNeighbours::Apps;   // whose tables are looked at now
+    uint64_t picture = 0, pictureBytes = 0;                 // of the start, for BESIDE
     uint64_t window = 0, windowEnd = 0;                     // macOS's own; a table there is one of our drivers'
 
     MoreMemory(IO &board, const M6Ram *map) : io(board), ram(map) {}
@@ -263,6 +264,7 @@ template<class IO> struct MoreMemory {
         hold(ram->displayBase, ram->displayBytes);
         hold(ram->screenBase, ram->screenBytes);
         if (beside) beside->begin();
+        if (beside && (picture < window || picture >= windowEnd)) beside->ends(TableNeighbours::Picture, picture, pictureBytes);
         place = TableNeighbours::Apps;
         const bool first = appsTables();
         place = TableNeighbours::Ports;
