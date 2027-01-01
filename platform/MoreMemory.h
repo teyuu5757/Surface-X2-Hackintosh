@@ -9,8 +9,9 @@
 //   Code     its programs for the start, and the loader's: nobody runs them any more
 //   Data     and their data. Here lies what is still in use without the map saying so: the tables and queues of both SMMUs, which the firmware set up
 //            and which the hardware goes on reading. Every table that they can reach stays (Held). They are looked up twice: before our drivers put
-//            tables of their own in the place of some, for a driver that fails goes back to the old ones, and again afterwards. Then the pages are
-//            watched: one whose contents change though no program of ours writes there belongs to some device, and it stays with its neighbours.
+//            tables of their own in the place of some, for a driver that fails goes back to the old ones, and again afterwards. And the pages
+//            are watched from the start of the kernel until the desktop is there, while every driver gets its device: one whose contents change though
+//            no program of ours writes there belongs to some device, and it stays with its neighbours.
 // The pools that the loader took for our drivers stay. What is reserved, or belongs to the firmware's services or to other processors, is never taken. Nor is it
 // looked at, but for the tables that an SMMU's registers or other tables name: the Surface's firmware keeps its own there (measured, 27.3-1.0.1).
 //
@@ -28,7 +29,7 @@ template<class IO> struct MoreMemory {
     enum Why : unsigned { Fine, NoMap, Registers, Format, Unreadable, Deep, Many };
     struct Piece { uint64_t first, last; };                 // the same that the kernel was told of (installer/desktop.py, MEMORY_BESIDE)
     struct Count { uint32_t pages = 0, held = 0, moved = 0, taken = 0, refused = 0; };
-    static constexpr unsigned pieces = 2, page = 4096, chunk = 256, around = 256, mostTables = 65536;
+    static constexpr unsigned pieces = 2, page = 4096, chunk = 256, breath = 16, around = 256, mostTables = 65536;
     static constexpr uint64_t mask48 = (1ull << 48) - 1;
     // Attributes that a page of ordinary memory does not have: not to be read, not to be written, keeps its contents, special purpose, runtime; and the
     // one that it has. 0x1000 says nothing: it is a way of caching that is possible.
@@ -280,7 +281,7 @@ template<class IO> struct MoreMemory {
             for (uint64_t p = from; p <= at + around * page; p += page) of[Data].moved += hold(p);
         });
     }
-    // Everything of one step that is not held. In pieces, with a rest after each, so that nobody waits for it.
+    // Everything of one step that is not held. In pieces, with a rest after every BREATH of them, so that nobody waits for it.
     void take(Step step)
     {
         if (!ram || !held || why == NoMap || (step == Data && why)) return;
@@ -288,7 +289,7 @@ template<class IO> struct MoreMemory {
         // 27.3-1.0.3 that was the piece that had been looked at last.
         io.letGo();
         uint64_t from = 0, barred = 0;
-        uint32_t count = 0;
+        uint32_t count = 0, gives = 0;
         const auto give = [&] {
             if (!count) return;
             const uint32_t got = io.adopt(uint32_t(from / page), count);
@@ -296,7 +297,7 @@ template<class IO> struct MoreMemory {
             of[step].refused += count - got;
             if (got < count) barred = from + uint64_t(count) * page;    // another owner's: the rest of this part is not asked for
             count = 0;
-            io.rest(1);
+            if (!(++gives % breath)) io.rest(1);
         };
         pagesIn([&](uint64_t at, Step s) {
             if (s != step || isHeld(at)) return;

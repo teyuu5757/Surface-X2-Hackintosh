@@ -300,6 +300,26 @@ int main()
         b.take(More::Data);
         assert(b.of[More::Data].taken + b.of[More::Data].held + 1026 == b.of[More::Data].pages);
     }
+    // As it goes on the Surface since 27.3-1.0.5: the first look before our drivers have their devices, and the comparison once they have. A table that is
+    // found only the second time stays, and so does what a device wrote in between; the pages are counted as in the first look.
+    {
+        Bench t; t.surface(true);
+        Maker k{t.m, 0xaa000000};
+        bank(t.m, 0, 0x1f300, true, 28 | 1u << 23, k.tree(1, 12, 512, 2));
+        auto &b = t.start();
+        assert(b.survey());
+        t.watchRoom();
+        assert(b.remember());
+        bank(t.m, 1, 0x1f300, true, 28 | 1u << 23, k.tree(1, 12, 512, 3));
+        t.m.put(0xae000000, 1);
+        t.m.mark(0xadf00000, 2 * MiB + 4096);
+        assert(b.survey() && b.of[More::Data].pages == b.room);
+        b.take(More::Free); b.take(More::Code);
+        b.compare();
+        b.take(More::Data);
+        for (uint64_t p : t.m.used) assert(!t.m.given.count(p));
+        assert(b.of[More::Data].moved >= 513 && b.of[More::Data].taken > t.kind(LoaderData));
+    }
     // Memory that another owner does not let us read: that part ends there, and the next one is asked for.
     {
         Bench t; t.surface();

@@ -8,6 +8,22 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.5 (2027-01-01)
+
+- **All of the 15.2 GB can be used a few seconds after the start, and not only after 3 minutes.** The 465 MB that the firmware had used for its start were taken only after the desktop had been there for 3 minutes, in which they were watched. Now the kernel remembers what they are as soon as it starts, compares them one second after the desktop is there, and takes what has not changed. That covers the time in which every driver starts its device, when one is most likely to write there.
+- What has been read leaves the processor's caches at once, so a device that writes past them is noticed as well.
+- There is a pause after every 16 MB that are taken, not after every one.
+
+| After the kernel has started | 27.3-1.0.4 | 27.3-1.0.5 |
+| --- | ---: | ---: |
+| the desktop is there | 2.66 s | 2.65 s |
+| 14.7 GB | about 10 s | — |
+| all 15.2 GB | about 3 min 15 s | **5.4 s** |
+
+- [Measured] 14 GB written and read back byte by byte, three times, with films, text recognition, the GPU, large files and the network at the same time: all right, and no crash.
+- [Host] 66 groups of tests pass, with a new case: tables and writes that come only after the first look.
+- **Not known:** a device that writes only now and then would have been noticed within 3 minutes, and is not any more. With 27.3-1.0.3 and 1.0.4 the memory was watched four times for 3 minutes, and not one page changed. Nothing was plugged into the Surface then.
+
 ## 27.3-1.0.4 (2027-01-01)
 
 **macOS can use 15.2 GB of memory instead of 12.9.** With the work of 27.3-1.0.1 and 27.3-1.0.3, which were not kept, and of 27.3-1.0.2, which was used for a quarter of an hour.

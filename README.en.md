@@ -31,7 +31,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-1.0.4`, confirmed on the Surface |
+| **Current version** | `27.3-1.0.5`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -73,7 +73,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | --- | :---: | --- |
 | Starting up | 🟢 | Works. From the internal SSD the desktop is there 2.7 s after the kernel has started, not counting the firmware and the loader. The menu at the start also has Windows; that choice is not tried on the Surface yet. See [macOS and Windows on the internal disk](docs/en/internal-disk.md) |
 | Processor | 🟢 | Works. All 12 cores. The clock follows load and temperature, up to 3.42 and 4.03 GHz for the two groups of cores, and the faster group is taken first |
-| Memory | 🟢 | Works. macOS gets 15.2 of the 16 GB: 13 when the desktop comes, 14.7 some 10 seconds later, and 15.2 after 3 more minutes. The rest belongs to the firmware and to other processors. "About This Mac" shows the 16 that are installed, and it swaps to the disk when that is not enough, up to about 32 GB |
+| Memory | 🟢 | Works. macOS gets 15.2 of the 16 GB: 13 when the desktop comes, and all of it about 3 seconds later. The rest belongs to the firmware and to other processors. "About This Mac" shows the 16 that are installed, and it swaps to the disk when that is not enough, up to about 32 GB |
 | Graphics | 🟢 | Works. The GPU draws the desktop, apps and Safari's pages, and runs at 310–1350 MHz as needed. How pages look has not been checked one by one |
 | NPU | 🟢 | Works. The system's Core ML calculates with it, and so does the model that reads text for searching photos. Recognising text takes about 0.4 s and Live Text about 0.5 s, with nearly the same results as an M4 Mac; very large letters are missed now and then. It is ready about 2 seconds after the start |
 | Internal SSD | 🟢 | Works. Only our own three partitions can be written; the Windows partition is read-only |

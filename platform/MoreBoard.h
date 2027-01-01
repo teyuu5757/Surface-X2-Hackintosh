@@ -78,6 +78,9 @@ struct MoreBoard {
         const auto *p = reinterpret_cast<const volatile uint64_t *>(page.map->getVirtualAddress() + (at - page.at));
         uint64_t a = 0x9e3779b97f4a7c15ull;
         for (unsigned i = 0; i < 512; ++i) a = (a ^ p[i]) * 0x100000001b3ull + (a >> 47);
+        // Nothing of it stays in the caches: a device that does not write through them would not be noticed the next time.
+        for (unsigned i = 0; i < 512; i += 8) __asm__ volatile("dc civac, %0" :: "r"(p + i) : "memory");
+        __asm__ volatile("dsb sy" ::: "memory");
         return uint32_t(a ^ a >> 32);
     }
     uint32_t adopt(uint32_t first, uint32_t count) { return ml_adopt_outside_pages(first, count); }
@@ -87,7 +90,7 @@ struct MoreBoard {
 using Beside = MoreMemory<MoreBoard>;
 // What came of it, for the terminal and for the journal.
 struct MoreReport {
-    unsigned stage = 0, hold = 0, level = 3, began = 0, done = 0;      // STAGE: 1 waits for the desktop, 2 looks, 3 takes, 4 watches, 5 is done
+    unsigned stage = 0, hold = 0, level = 3, looked = 0, began = 0, done = 0;      // STAGE: 1 waits for the desktop, 2 looks, 3 takes, 4 is done
     Beside::Count of[Beside::Steps];
     uint32_t odd = 0;
     unsigned why = 0, banks = 0, streams = 0, tables = 0, looks = 0, lost = ~0u;
@@ -96,12 +99,12 @@ struct MoreReport {
         for (unsigned i = 0; i < Beside::Steps; ++i) of[i] = b.of[i];
         lost = b.io.lost; odd = b.odd; why = b.why; banks = b.banks; streams = b.streams; tables = b.tables;
     }
-    // In MiB, but for what is held and moved, which are pages.
+    // In MiB, but for what is held and moved, which are pages. LOOKED, FROM and TO: milliseconds since the kernel started.
     int print(char *text, unsigned room) const
     {
-        return snprintf(text, room, "stage=%u why=%u banks=%u streams=%u tables=%u free=%u/%u/%u code=%u/%u/%u data=%u/%u/%u/%u odd=%u refused=%u looks=%u ms=%u lost=%x", stage, why, banks,
+        return snprintf(text, room, "stage=%u why=%u banks=%u streams=%u tables=%u free=%u/%u/%u code=%u/%u/%u data=%u/%u/%u/%u odd=%u refused=%u looks=%u looked=%u from=%u to=%u lost=%x", stage, why, banks,
                         streams, tables, of[0].taken >> 8, of[0].pages >> 8, of[0].held, of[1].taken >> 8, of[1].pages >> 8, of[1].held, of[2].taken >> 8, of[2].pages >> 8,
-                        of[2].held, of[2].moved, odd, of[0].refused + of[1].refused + of[2].refused, looks, done - began, lost);
+                        of[2].held, of[2].moved, odd, of[0].refused + of[1].refused + of[2].refused, looks, looked, began, done, lost);
     }
 };
 static MoreReport moreReport;
@@ -123,11 +126,10 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_memory, CTLTYPE_STRING | CTLFLAG_RW 
 // SAY(text): a line for the journal. DESKTOP(): the display has shown pictures. For a thread of its own; it is done in some minutes.
 template<class Desktop, class Say> void haveMore(const M6Ram *ram, const Beside::Piece (&pieces)[2], uint64_t window, uint64_t windowEnd, Desktop desktop, Say say)
 {
-    static constexpr unsigned settle = 5000, every = 5000, watched = 180000;
+    static constexpr unsigned settle = 1000;                // the desktop's first second is its own
     auto &r = moreReport;
     sysctl_register_oid(&sysctl__debug_surface_memory);
     if (PE_parse_boot_argn("surface-memory", &r.level, sizeof(r.level)) && !r.level) return;
-    const auto wait = [&] { while (__atomic_load_n(&r.hold, __ATOMIC_ACQUIRE)) IOSleep(500); };
     const auto tell = [&] { char text[320]; r.print(text, sizeof(text)); say(text); };
     auto *board = IONewZero(MoreBoard, 1);
     auto *b = IONewZero(Beside, 1);
@@ -147,43 +149,41 @@ template<class Desktop, class Say> void haveMore(const M6Ram *ram, const Beside:
     PE_Video video{};
     if (b->held && IOService::getPlatform() && IOService::getPlatform()->getConsoleInfo(&video) == kIOReturnSuccess)
         b->hold(video.v_baseAddr & ~uint64_t(3), uint64_t(video.v_rowBytes) * video.v_height);
-    if (b->held && b->seen && opened) (void)b->survey();
+    // Before our drivers have their devices: the firmware's tables, and what its data is now. Until 27.3-1.0.4 the data was looked at only after the
+    // desktop was there, and then for three minutes. Nothing ever changed in them, and what the drivers set going at the start was over.
+    bool known = false;
+    if (b->held && b->seen && opened) {
+        const bool fine = b->survey();
+        b->room = b->of[Beside::Data].pages;
+        if (fine && r.level > 2 && b->room) b->sums = static_cast<uint32_t *>(IOMallocZeroData(b->room * sizeof(uint32_t)));
+        known = b->sums && b->remember();
+    }
+    r.looked = uptimeMs();
     r.from(*b);
     r.stage = 1;
-    for (unsigned i = 0; i < 600 && !desktop(); ++i) IOSleep(100);
+    for (unsigned i = 0; i < 3000 && !desktop(); ++i) IOSleep(20);
     IOSleep(settle);
-    wait();
+    while (__atomic_load_n(&r.hold, __ATOMIC_ACQUIRE)) IOSleep(500);
     r.began = r.done = uptimeMs();
     r.stage = 2;
     if (b->held && b->seen && opened) {
+        // And with our drivers' tables. Of each step what the map calls so, and of the data what nobody has touched all the while, up to the last moment.
         (void)b->survey();
-        r.from(*b);
-        tell();
         r.stage = 3;
-        for (unsigned s = Beside::Free; s <= Beside::Code && s < r.level; ++s) {
+        for (unsigned s = Beside::Free; s < Beside::Steps && s < r.level; ++s) {
+            if (s == Beside::Data) {
+                if (!known || b->why || b->of[s].pages != b->room) break;
+                b->compare();
+                ++r.looks;
+            }
             b->take(Beside::Step(s));
             r.from(*b);
         }
-        r.done = uptimeMs();
-        tell();
-        b->room = b->of[Beside::Data].pages;
-        if (r.level > 2 && !b->why && b->room) b->sums = static_cast<uint32_t *>(IOMallocZeroData(b->room * sizeof(uint32_t)));
-        if (b->sums && b->remember()) {
-            r.stage = 4;
-            for (unsigned ms = 0; ms < watched || __atomic_load_n(&r.hold, __ATOMIC_ACQUIRE); ms += every) {
-                IOSleep(every);
-                b->compare();
-                ++r.looks;
-                r.from(*b);
-            }
-            tell();
-            b->take(Beside::Data);
-        }
-        if (b->sums) IOFreeData(b->sums, b->room * sizeof(uint32_t));
     }
+    if (b->sums) IOFreeData(b->sums, b->room * sizeof(uint32_t));
     r.from(*b);
     r.done = uptimeMs();
-    r.stage = 5;
+    r.stage = 4;
     tell();
     board->close();
     if (b->held) IOFreeData(b->held, bits);
