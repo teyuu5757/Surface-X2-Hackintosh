@@ -8,6 +8,28 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.9 (2027-01-02)
+
+**The graphics driver is TurnipMetal 1.2.0 now; Geekbench 7's Metal score is 21186, 20720 before.** The driver and its compiler are new, the part inside the kernel is as before.
+
+- 50 of upstream's 76 commits are taken: 17 for speed and 33 that correct errors, in mathematical functions, calls between libraries and the order of submissions among others. Six that change the kernel part come later by themselves.
+
+| | 27.3-1.0.8 | 27.3-1.0.9 |
+| --- | ---: | ---: |
+| Products by Apple's matrix instructions, 32-bit floats | 193-389 billion a second | **292-560 billion** |
+| Products by Apple's matrix instructions, 16-bit floats | 368-741 billion a second | **504-895 billion** |
+| Writing a picture that may be viewed in another format, RGBA8 | 18.5 billion pixels a second | **29.8 billion** |
+| Writing a picture that may be viewed in another format, RGBA16F | 9.1 billion pixels a second | **21.6 billion** |
+| Making a picture of 2048 x 2048 | 1.04 ms | **0.28 ms** |
+| Making and filling a buffer of 1 MB | 0.25 ms | **0.10 ms** |
+
+- **Pictures that may be viewed in another format are compressed now.** They were not before, which made them slow. One that is pure noise and cannot be compressed is read 10% to 22% more slowly; real pictures mostly can be, but that was not measured.
+- **The switches for the system cache and for reading ahead are out of use.** At the first try each of the two that came with 27.3-1.0.8 had the machine start again, back by itself in about a minute, with nothing damaged. Whatever is written to them is refused now and no register is touched, until the cause is known.
+- **A shader that cannot be read says why.** It used to be called a lack of memory in every case.
+- In preparation for trying memory pages of 16 KB: the graphics part inside the kernel works with both sizes, and the start counts what lies beside the firmware's page tables. With the 4 KB pages of today none of this changes anything.
+- [Measured] Upstream's conformance program passes all 372 tests, and 86 groups of random kernels give the same results as an M4 Pro. Desktop, films and text recognition work. A dragged window averages 119.7 frames a second, the slowest 1% are 110 and 113; in the first run just after the start one frame took 34 ms.
+- [Host] 68 tests pass.
+
 ## 27.3-1.0.8 (2027-01-02)
 
 **Computing on the GPU reads memory much faster; the Metal score of Geekbench 7 went from 15383 to 20720.** The first new graphics driver since 27.3-0.0.20.
