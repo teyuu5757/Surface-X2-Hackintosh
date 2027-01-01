@@ -389,19 +389,20 @@ def test(names):
 HARDWARE_UNITS = ('A830Rings', 'NativeAdrenoRing', 'NativeAdrenoSmmuContext', 'NativeAdrenoGmuContext', 'NativeAdrenoGpuContext', 'NativeAdrenoPwrup')
 
 
-def rings():
+def rings(page=4096):
     """Upstream's kernel cases on the hardware driver's four rings: tests/host-tests.toml's "kernel" with the driver's model of the
     command processor (adreno830/tests/GpuMachine.h) in front of tests/kernel/fake, as docs/PORTING.md says. And this project's
     own cases: tests/gpu/turnip_context.cpp, the GPU's address space as hardware/series lays it out, and tests/gpu/turnip_start.cpp,
-    the Surface's start (SurfaceTurnip.cpp) on a model of its registers, one case to a run."""
-    out, core, driver = WORK / 'rings', TREE / 'kernel', HWTREE / 'adreno830'
+    the Surface's start (SurfaceTurnip.cpp) on a model of its registers, one case to a run. PAGE: the processor's, 4096 or 16384
+    (kernel/patches/surface-desktop/0038)."""
+    out, core, driver = WORK / f'rings-{page}', TREE / 'kernel', HWTREE / 'adreno830'
     shutil.rmtree(out, ignore_errors=True)
     for header in ('IOKit/IOTypes.h', 'IOKit/IOReturn.h', 'IOKit/IOLib.h', 'IOKit/IOBufferMemoryDescriptor.h', 'libkern/c++/OSObject.h'):
         (out / 'host' / header).parent.mkdir(parents=True, exist_ok=True)
         (out / 'host' / header).write_text('#include "GpuHost.h"\n')
     (out / 'obj').mkdir()
     folders = (driver / 'tests', driver, HWTREE / 'kits/AdrenoPM4', TREE / 'tests/kernel', core, core / 'ArmSmmu4K', TREE, HERE)
-    flags = ['-O1', '-DGPU_HOST_TEST', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+    flags = ['-O1', '-DGPU_HOST_TEST', f'-DGPU_CPU_PAGE={page}', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
              '-isystem', out / 'host', *(flag for folder in folders for flag in ('-I', folder))]
     sources = [*sorted((core / 'ArmSmmu4K').glob('*.c')), HWTREE / 'kits/AdrenoPM4/AdrenoPM4.c',
                *(core / f'Gpu{name}.cpp' for name in ('Device', 'Memory', 'Residency', 'Scheduler', 'Space', 'SurfaceCache')),
@@ -568,7 +569,7 @@ if __name__ == '__main__':
         hardware()
     for step in [s for w in wanted for s in (STEPS if w == 'all' else (w,))]:
         print(f'== {step}', flush=True)
-        if step == 'rings' and rings():
+        if step == 'rings' and any([rings(page) for page in (4096, 16384)]):
             sys.exit(1)
         if step != 'rings':
             ({'kernel': kernel, 'sources': sources, 'programs': programs, 'microcode': microcode}.get(step) or STEPS[step])()

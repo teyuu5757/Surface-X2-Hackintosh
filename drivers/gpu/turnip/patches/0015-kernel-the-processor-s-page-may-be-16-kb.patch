@@ -1,0 +1,183 @@
+SPDX-License-Identifier: MIT
+
+kernel: the processor's page may be 16 KB
+
+With surface-pages=16 (kernel/patches/surface-desktop/0038) a page of the processor is four of the SMMU's. The SMMU keeps 4 KB, and so does everything in the GPU's
+addresses. Only two things know the processor's page:
+
+- GpuCacheSetWriteCombined() counted in 4096 and would have changed other pages than its own. It takes the processor's pages now, each once.
+- The driver's own buffers are as small as 4 KB. Cacheability is changed for a whole page, but only the buffer was written back before, and the rest of the page could
+  be somebody else's: what was still in the cache of it would have been lost. Each of these buffers gets whole pages now.
+
+GpuCpuPagesFit() lets 16 KB pass. With 4 KB nothing changes. The host cases run with both sizes (drivers/gpu/turnip/build.py), and the model checks that every page
+whose cacheability changes belongs to the object as a whole.
+
+--- a/kernel/GpuCache.cpp
++++ b/kernel/GpuCache.cpp
+@@ -12,9 +12,11 @@
+     uint64_t tcr;
+     __asm__ volatile("mrs %0, tcr_el1" : "=r"(tcr));
+     /* TG0 and TG1: 4 KiB. */
+-    return PAGE_SIZE==GpuPageSize && vm_map_page_size(kernel_map)==int(GpuPageSize) && ((tcr>>14)&3)==0 && ((tcr>>30)&3)==2;
++    return (PAGE_SIZE==GpuPageSize || PAGE_SIZE==4*GpuPageSize) && vm_map_page_size(kernel_map)==int(PAGE_SIZE) && ((tcr>>14)&3)==0 && ((tcr>>30)&3)==2;
+ }
+ 
++size_t GpuCpuPageSize() {return PAGE_SIZE;}
++
+ IOReturn GpuCacheMaintain(void *mapping,size_t bytes,GpuCacheOperation op)
+ {
+     const uintptr_t end=uintptr_t(mapping)+bytes;
+@@ -42,10 +44,10 @@
+ IOReturn GpuCacheSetWriteCombined(const GpuSpan *spans,size_t count,bool write_combined)
+ {
+     /* All of them first: a physically contiguous run can cross a hole in DRAM. */
+-    for(size_t i=0;i<count;++i)
+-        for(uint64_t at=0;at<spans[i].bytes;at+=GpuPageSize)if(!pmap_valid_address(spans[i].physical+at))return kIOReturnBadArgument;
+-    for(size_t i=0;i<count;++i)
+-        for(uint64_t at=0;at<spans[i].bytes;at+=GpuPageSize)
+-            pmap_set_cache_attributes(ppnum_t((spans[i].physical+at)/GpuPageSize),write_combined?VM_WIMG_WCOMB:VM_WIMG_USE_DEFAULT);
++    if(!GpuEachCpuPage(spans,count,PAGE_SIZE,[](uint64_t at) {return bool(pmap_valid_address(at));}))return kIOReturnBadArgument;
++    GpuEachCpuPage(spans,count,PAGE_SIZE,[write_combined](uint64_t at) {
++        pmap_set_cache_attributes(ppnum_t(at>>PAGE_SHIFT),write_combined?VM_WIMG_WCOMB:VM_WIMG_USE_DEFAULT);
++        return true;
++    });
+     return kIOReturnSuccess;
+ }
+--- a/kernel/GpuMemory.cpp
++++ b/kernel/GpuMemory.cpp
+@@ -50,18 +50,20 @@
+     if(!sizeFits(bytes,bits) || !GpuCpuPagesFit())return kIOReturnBadArgument;
+     IOOptionBits options=IOOptionBits(kIODirectionInOut)|IOOptionBits(kIOMemoryMapperNone);
+     if(contiguous)options|=kIOMemoryPhysicallyContiguous;
+-    buffer_=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,options,bytes,((UINT64_C(1)<<bits)-1)&~uint64_t(GpuPageSize-1));
++    /* Whole pages of the processor: their cacheability is changed as a whole, so nothing of anybody else's may lie in the same one. */
++    const size_t page=GpuCpuPageSize(),whole=(bytes+page-1)&~(page-1);
++    buffer_=IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,options,whole,((UINT64_C(1)<<bits)-1)&~uint64_t(page-1));
+     if(!buffer_)return kIOReturnNoMemory;
+     bytes_=bytes;bits_=bits;
+     IOReturn status=buffer_->prepare();
+     if(status) {release();return status;}
+     wired_=true;
+     mapping_=buffer_->getBytesNoCopy();
+-    if(!mapping_ || uintptr_t(mapping_)%GpuPageSize) {release();return kIOReturnUnsupported;}
++    if(!mapping_ || uintptr_t(mapping_)%page) {release();return kIOReturnUnsupported;}
+     status=lookUp(buffer_,contiguous);
+     if(!status) {
+-        memset(mapping_,0,bytes);
+-        status=GpuCacheMaintain(mapping_,bytes,GpuCacheClean);
++        memset(mapping_,0,whole);
++        status=GpuCacheMaintain(mapping_,whole,GpuCacheClean);
+     }
+     if(status)release();
+     return status;
+@@ -70,7 +72,8 @@
+ IOReturn GpuMemory::makeWriteCombined()
+ {
+     if(!buffer_ || !wired_ || write_combined_)return kIOReturnNotReady;
+-    IOReturn status=GpuCacheMaintain(mapping_,bytes_,GpuCacheCleanInvalidate);
++    const size_t page=GpuCpuPageSize();
++    IOReturn status=GpuCacheMaintain(mapping_,(bytes_+page-1)&~(page-1),GpuCacheCleanInvalidate);
+     if(!status)status=GpuCacheSetWriteCombined(spans_,span_count_,true);
+     if(!status)write_combined_=true;
+     return status;
+--- a/kernel/GpuMemory.h
++++ b/kernel/GpuMemory.h
+@@ -7,7 +7,7 @@
+ class IOBufferMemoryDescriptor;
+ class IOMemoryDescriptor;
+ 
+-enum : size_t {GpuPageSize=4096};                      /* the SMMU's granule and this kernel's page */
++enum : size_t {GpuPageSize=4096};                      /* the SMMU's granule. The processor's page is GpuCpuPageSize(): one of these, or four */
+ /* The most one object holds: a page below the 4 GiB line no object crosses (GpuSpace::reserve). */
+ enum : uint64_t {GpuMemoryMaxBytes=0xFFFFF000};
+ 
+@@ -18,8 +18,16 @@
+ IOReturn GpuCacheMaintain(void *mapping,size_t bytes,GpuCacheOperation);
+ /* Every CPU mapping of the pages becomes write-combined, or cacheable again. */
+ IOReturn GpuCacheSetWriteCombined(const GpuSpan *,size_t count,bool write_combined);
+-/* The kernel runs on 4 KiB pages. */
++/* The kernel's tables have pages of 4 KiB, and its own pages are one or four of them. */
+ bool GpuCpuPagesFit();
++size_t GpuCpuPageSize();
++/* EACH(physical) for every page of the processor, of PAGE bytes, that the runs touch; all of such a page belongs to the object. False as soon as one says so. */
++template<class Each> bool GpuEachCpuPage(const GpuSpan *spans,size_t count,uint64_t page,Each each)
++{
++    for(size_t i=0;i<count;++i)
++        for(uint64_t at=spans[i].physical&~(page-1);at<spans[i].physical+spans[i].bytes;at+=page)if(!each(at))return false;
++    return true;
++}
+ 
+ enum class GpuPurge {Keep,Volatile,Empty};
+ 
+--- a/tests/kernel/GpuHost.h
++++ b/tests/kernel/GpuHost.h
+@@ -38,7 +38,10 @@
+ #define IONewData(type,count) static_cast<type *>(std::malloc(sizeof(type)*(count)))
+ #define IODeleteData(p,type,count) std::free(p)
+ 
+-enum : size_t {Page=4096};
++#ifndef GPU_CPU_PAGE
++#define GPU_CPU_PAGE 4096                              /* build.py runs all of this with 16384 as well */
++#endif
++enum : size_t {Page=4096,CpuPage=GPU_CPU_PAGE};        /* the SMMU's, and the processor's: pieces of that size are neighbours */
+ 
+ class OSObject {
+ public:
+@@ -47,14 +50,15 @@
+     ~OSObject()=default;
+ };
+ 
+-/* Physical memory: no two pages handed out are neighbours, unless asked for. */
++/* Physical memory: no two of the processor's pages handed out are neighbours, unless asked for. */
+ class Ram {
+     std::map<uint64_t,uint8_t *> pages_;
+     uint64_t next_=UINT64_C(0x980000000);
+ public:
+     uint64_t take(uint8_t *host,bool neighbour)
+     {
+-        next_+=neighbour?Page:2*Page;
++        if(neighbour)next_+=Page;
++        else next_=(next_+2*Page+CpuPage-1)/CpuPage*CpuPage;
+         pages_[next_]=host;
+         return next_;
+     }
+@@ -77,7 +81,7 @@
+     bool read_only=false,contiguous=false,refused=false;   /* refused: nobody can wire them */
+     std::function<void()> unwired;                     /* once, right after the last holder let go */
+     IOOptionBits purge=kIOMemoryPurgeableNonVolatile;
+-    explicit Pages(size_t size):bytes(static_cast<uint8_t *>(std::aligned_alloc(Page,size))),physical(size/Page)
++    explicit Pages(size_t size):bytes(static_cast<uint8_t *>(std::aligned_alloc(CpuPage,(size+CpuPage-1)/CpuPage*CpuPage))),physical(size/Page)
+     {
+ #ifdef __APPLE__
+         std::memset(bytes,0,size);                     /* Darwin's MADV_DONTNEED leaves what was there */
+@@ -91,7 +95,7 @@
+     Pages &operator=(const Pages &)=delete;
+     void populate()
+     {
+-        for(size_t i=0;i<physical.size();++i)if(!physical[i])physical[i]=ram.take(bytes+i*Page,contiguous && i);
++        for(size_t i=0;i<physical.size();++i)if(!physical[i])physical[i]=ram.take(bytes+i*Page,(contiguous && i) || i%(CpuPage/Page));
+     }
+     void evict()
+     {
+--- a/tests/kernel/GpuRig.h
++++ b/tests/kernel/GpuRig.h
+@@ -7,8 +7,17 @@
+ #include "IOSurfaceModel.h"
+ 
+ bool GpuCpuPagesFit() {return true;}
+-IOReturn GpuCacheMaintain(void *,size_t,GpuCacheOperation) {return kIOReturnSuccess;}
+-IOReturn GpuCacheSetWriteCombined(const GpuSpan *,size_t,bool) {return kIOReturnSuccess;}
++size_t GpuCpuPageSize() {return CpuPage;}
++IOReturn GpuCacheMaintain(void *,size_t bytes,GpuCacheOperation) {return bytes%CpuPage?kIOReturnBadArgument:kIOReturnSuccess;}
++/* All of every page whose cacheability changes is the object's own. */
++IOReturn GpuCacheSetWriteCombined(const GpuSpan *spans,size_t count,bool)
++{
++    CHECK(GpuEachCpuPage(spans,count,CpuPage,[](uint64_t at) {
++        for(size_t i=0;i<CpuPage;i+=Page)if(!ram.at(at+i))return false;
++        return at%CpuPage==0;
++    }));
++    return kIOReturnSuccess;
++}
+ 
+ class Rig : public Machine {
+     static Rig *self(void *context) {return static_cast<Rig *>(context);}

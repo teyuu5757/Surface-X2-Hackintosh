@@ -14,5 +14,6 @@
 0012-kernel-brief-jobs-share-a-ring.patch
 0013-buffers-that-are-only-read-by-descriptors.patch
 0014-driver-a-shader-is-compiled-again-by-another-compiler.patch
+0015-kernel-the-processor-s-page-may-be-16-kb.patch
 0020-bench-tests-a-driver-beside-the-one-that-the-system-uses.patch
 0021-driver-code-that-cannot-be-read-is-no-lack-of-memory.patch
