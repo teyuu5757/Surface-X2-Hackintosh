@@ -1,0 +1,175 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+driver: code that cannot be read is no lack of memory
+
+Whatever kept compiled code from becoming a pipeline was "out of memory for the pipeline". When Metal's cache handed over the code of another
+compiler (0014), that is what every pipeline said, and nothing was in the log.
+
+Code of another compiler is now called that, and code that does not end where it should is called unreadable, both in the error and once in the
+system's log. Neither is compiled again: since the compiler's identity is in the key, Metal finds no such code under it, and compiles by itself
+what it does not find, in its cache as in a binary archive. Dynamic libraries hold their source and no code (DynamicLibrary.mm).
+
+diff --git a/backend/adreno.h b/backend/adreno.h
+index c7f4c2f..c85893f 100644
+--- a/backend/adreno.h
++++ b/backend/adreno.h
+@@ -83,7 +83,9 @@ void releaseSlot(Device *, uint32_t slot);             // or a pool
+ // ---- shaders
+ 
+ struct ShaderCode;
+-ShaderCode *loadShader(Device *, std::span<const uint8_t> code);        // one hardware stage of a CompiledStage
++// One hardware stage of a CompiledStage. Null without memory for it, or when this is not what a compiler of this build wrote, and then *WHOLE
++// is false.
++ShaderCode *loadShader(Device *, std::span<const uint8_t> code, bool *whole = nullptr);
+ void freeShader(Device *, ShaderCode *);
+ // Chain it to a VkPipelineShaderStageCreateInfo whose module is null.
+ struct ShaderLink { VkStructureType sType; const void *pNext; void *shader; };
+diff --git a/backend/shader.cc b/backend/shader.cc
+index 7aff8be..c92fda5 100644
+--- a/backend/shader.cc
++++ b/backend/shader.cc
+@@ -21,15 +21,18 @@ static bool makeTessellationBuffer(tu_device *tu) {
+     return made;
+ }
+ 
+-ShaderCode *loadShader(Device *d, std::span<const uint8_t> code) {
++ShaderCode *loadShader(Device *d, std::span<const uint8_t> code, bool *whole) {
+     tu_device *tu = state(d).tu;
+     blob_reader blob;
+     blob_reader_init(&blob, code.data(), code.size());
+     tu_shader *shader = tu_shader_read(tu, nullptr, 0, &blob);
++    const bool complete = !blob.overrun && (!shader || blob.current == blob.end);
++    if (whole)
++        *whole = complete;
+     if (!shader)
+         return nullptr;
+     auto *loaded = reinterpret_cast<ShaderCode *>(shader);
+-    if (blob.overrun || blob.current != blob.end || (shader->variant->type == MESA_SHADER_TESS_CTRL && !makeTessellationBuffer(tu))) {
++    if (!complete || (shader->variant->type == MESA_SHADER_TESS_CTRL && !makeTessellationBuffer(tu))) {
+         freeShader(d, loaded);
+         return nullptr;
+     }
+diff --git a/driver/Pipeline.mm b/driver/Pipeline.mm
+index 9d4e91a..07af8ca 100644
+--- a/driver/Pipeline.mm
++++ b/driver/Pipeline.mm
+@@ -15,21 +15,27 @@ namespace {
+ // ---- stages
+ 
+ // The machine code of one function on the GPU.
++// Without memory. Metal's error has this text, and the same code as one of the compiler's.
++NSString *const noMemory = @"out of memory for the pipeline";
++NSString *const notWhole = @"the code of the compiler, or of a cache of its code, cannot be read";
++
+ class LoadedStage {
+ public:
+     LoadedStage() = default;
+     LoadedStage(const LoadedStage &) = delete;
+ 
+-    bool load(adreno::Device *gpu, NSData *output) {
++    // Nil, or what keeps this from becoming a pipeline.
++    NSString *load(adreno::Device *gpu, NSData *output) {
+         _gpu = gpu;
+         const auto *compiled = static_cast<const shader::CompiledStage *>(output.bytes);
+         const auto *code = reinterpret_cast<const uint8_t *>(compiled + 1);
+         size_t left = output.length - sizeof *compiled;
+         for (uint32_t bytes : compiled->codeBytes) {
+             if (!bytes) break;
+-            if (bytes > left) return false;
+-            adreno::ShaderCode *one = adreno::loadShader(gpu, {code, bytes});
+-            if (!one) return false;
++            bool whole = bytes <= left;
++            adreno::ShaderCode *one = whole ? adreno::loadShader(gpu, {code, bytes}, &whole) : nullptr;
++            if (!whole) logRefusal(notWhole);
++            if (!one) return whole ? noMemory : notWhole;
+             _code.push_back(one);
+             code += bytes;
+             left -= bytes;
+@@ -37,12 +43,12 @@ public:
+         for (uint32_t slots = compiled->arguments.samplers >> 16; slots; slots &= slots - 1) {
+             const int i = std::countr_zero(slots);
+             const uint32_t slot = adreno::reserveSampler(gpu, compiled->constantSampler[i]);
+-            if (!slot) return false;
++            if (!slot) return noMemory;
+             _samplers.push_back(slot);
+             _interface.constantSamplers[i] = slot;
+         }
+         _interface.arguments = compiled->arguments;
+-        return !_code.empty();
++        return _code.empty() ? notWhole : nil;
+     }
+     ~LoadedStage() {
+         for (adreno::ShaderCode *one : _code) adreno::freeShader(_gpu, one);
+@@ -230,12 +236,12 @@ NSString *stageProblem(NSData *output, const shader::CompileKey &key) {
+     if (output.length < sizeof(shader::CompiledStage)) return @"the compiler returned no code";
+     shader::CompiledStage compiled;
+     [output getBytes:&compiled length:sizeof compiled];
+-    return compiled.key == key ? nil : @"the compiler returned code for another pipeline";
++    if (compiled.key == key) return nil;
++    NSString *problem = compiled.key.compiler == key.compiler ? @"the compiler returned code for another pipeline" : @"this is the code of another compiler";
++    logRefusal(problem);
++    return problem;
+ }
+ 
+-// All that can keep compiled code from becoming a pipeline. Metal's error has this text, and the same code as one of the compiler's.
+-NSString *const noMemory = @"out of memory for the pipeline";
+-
+ // Commands set no textures and samplers, so the only ones there are come with the function.
+ std::vector<uint32_t> recordForCommands(const StageInterface &function) {
+     const shader::Arguments &arguments = function.arguments;
+@@ -318,10 +324,10 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
+     _ordered = fragment && (fragment->_compiled.readsAttachments || fragment->_compiled.ordered);
+     _vertexCode = vertex->_compiled;
+     if (descriptor.maxVertexAmplificationCount > 2) problem = @"vertices of more than two views are not supported";
+-    if (!problem && (!_vertexStage.load(device->_gpu, vertex->_output) || (fragment && !_fragmentStage.load(device->_gpu, fragment->_output)) ||
+-                     (object && !_objectStage.load(device->_gpu, object->_output)) ||
+-                     !(_pipeline = [self makePipelineWithVertex:_vertexCode rated:false tenBitColors:0])))
+-        problem = noMemory;
++    if (!problem) problem = _vertexStage.load(device->_gpu, vertex->_output);
++    if (!problem && fragment) problem = _fragmentStage.load(device->_gpu, fragment->_output);
++    if (!problem && object) problem = _objectStage.load(device->_gpu, object->_output);
++    if (!problem && !(_pipeline = [self makePipelineWithVertex:_vertexCode rated:false tenBitColors:0])) problem = noMemory;
+     if (!problem && meshed) {
+         _mesh = kernelFunction(device->_gpu, _vertexStage, vertex->_compiled);
+         _corners = vertex->_compiled.corners;
+@@ -369,8 +375,8 @@ Pipeline *_Nullable findVariant(PipelineVariants<Pipeline *> &variants, uint64_t
+     _usedColors = compiled.readsAttachments | compiled.writesAttachments;
+     _imageblockBytes = compiled.imageblockBytes;
+     _colorBytes = compiled.colorBytes;
+-    if (!problem && (!_tileStage.load(device->_gpu, tile->_output) ||
+-                     !(_tile = kernelFunction(device->_gpu, _tileStage, compiled)).pipeline ||
++    if (!problem) problem = _tileStage.load(device->_gpu, tile->_output);
++    if (!problem && (!(_tile = kernelFunction(device->_gpu, _tileStage, compiled)).pipeline ||
+                      (compiled.drawsAttachments && !(_drawing = [self makeDrawing:compiled.drawsAttachments]))))
+         problem = noMemory;
+     if (!problem) return self;
+@@ -727,7 +733,7 @@ REFUSED_OBJECT(newFragmentShaderDebugInfo)
+     key.codedTextures = compiled.key.codedTextures;
+     key.plainLoads = _plainLoads = compiled.key.plainLoads;
+     NSString *problem = stageProblem(kernel->_output, key);
+-    if (!problem && !_stage.load(device->_gpu, kernel->_output)) problem = noMemory;
++    if (!problem) problem = _stage.load(device->_gpu, kernel->_output);
+     if (!problem && !((_pipeline = makeCompute(device->_gpu, _stage.link(0))) && (!key.takesCommands || [self makeForCommands:compiled])))
+         problem = noMemory;
+     if (problem) {
+diff --git a/tests/backend/backend_test.cpp b/tests/backend/backend_test.cpp
+index 7b6065c..6b26f8e 100644
+--- a/tests/backend/backend_test.cpp
++++ b/tests/backend/backend_test.cpp
+@@ -2379,8 +2379,15 @@ int main(int, char **arguments) {
+     CHECK(hostTime(device, 38400000) == 24000000 && gpuTime(device, 24000000) == nanoseconds(38400000));
+     fake::page.clock_zero = 5000;
+     std::vector<uint8_t> broken = code("kernel");
++    bool whole = false;
++    ShaderCode *good = loadShader(device, broken, &whole);
++    CHECK(good && whole);
++    freeShader(device, good);
++    broken.push_back(0);
++    CHECK(!loadShader(device, broken, &whole) && !whole);
++    whole = true;
+     broken.resize(broken.size() / 2);
+-    CHECK(!loadShader(device, broken));
++    CHECK(!loadShader(device, broken, &whole) && !whole);
+ 
+     Queue *queue = makeQueue(device);
+     smallAllocationsShareMemory();

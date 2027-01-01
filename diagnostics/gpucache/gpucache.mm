@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// Whether two Metal drivers get each other's shaders from Metal's cache on the disk (drivers/gpu/turnip/patches/0014). To be run with a new driver
-// beside the one in use, before the kernel asks for the new one: a driver that is handed the code of another compiler cannot draw.
+// Whether two Metal drivers get each other's shaders from Metal's cache on the disk, or from a binary archive (drivers/gpu/turnip/patches/0014).
+// To be run with a new driver beside the one in use, before the kernel asks for the new one: a driver that is handed the code of another compiler
+// cannot draw.
 //
 //   clang++ -std=c++20 -O2 -fobjc-arc gpucache.mm -framework Metal -framework Foundation -framework IOKit -o gpucache
 //   gpucache BUNDLE BUNDLE            "-" is the system's own driver
 //
 // Each round has kernels that were never compiled before: one driver makes and runs them, then the other, then the first again, each in a process
-// of its own.
+// of its own. The first one leaves an archive of them, which the later ones are given to look in. "in the archive" says how many of the two a
+// driver finds there: both for the one that wrote it, none for one with another compiler, which then has to compile them.
 #import <IOKit/IOKitLib.h>
 #import <Metal/Metal.h>
 #include <spawn.h>
@@ -32,7 +34,7 @@ static id<MTLDevice> deviceOf(const char *path) {
 }
 
 // Two kernels that the number tells from all others. The second reads a buffer that it does not write.
-static int compute(const char *path, uint32_t number) {
+static int compute(const char *path, uint32_t number, NSURL *file) {
     id<MTLDevice> device = deviceOf(path);
     if (!device) return puts("  no device"), 1;
     const uint32_t factor = number * 2 + 1;
@@ -44,9 +46,22 @@ static int compute(const char *path, uint32_t number) {
     NSError *error;
     id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&error];
     if (!library) return printf("  %s\n", error.localizedDescription.UTF8String), 1;
-    int failed = 0;
+    const bool read = [NSFileManager.defaultManager fileExistsAtPath:file.path];
+    MTLBinaryArchiveDescriptor *stored = [MTLBinaryArchiveDescriptor new];
+    if (read) stored.url = file;
+    id<MTLBinaryArchive> archive = [device newBinaryArchiveWithDescriptor:stored error:&error];
+    if (!archive) printf("  no archive: %s\n", error.localizedDescription.UTF8String);
+    int failed = 0, found = 0;
     for (NSString *name in @[@"counts", @"reads"]) {
-        id<MTLComputePipelineState> pipeline = [device newComputePipelineStateWithFunction:[library newFunctionWithName:name] error:&error];
+        MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];
+        descriptor.computeFunction = [library newFunctionWithName:name];
+        if (read && archive) {
+            descriptor.binaryArchives = @[archive];
+            if ([device newComputePipelineStateWithDescriptor:descriptor options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil]) found++;
+        } else if (archive && ![archive addComputePipelineFunctionsWithDescriptor:descriptor error:&error]) {
+            printf("  %s: not taken into the archive: %s\n", name.UTF8String, error.localizedDescription.UTF8String), failed = 1;
+        }
+        id<MTLComputePipelineState> pipeline = [device newComputePipelineStateWithDescriptor:descriptor options:0 reflection:nil error:&error];
         if (!pipeline) {
             printf("  %s: %s\n", name.UTF8String, error.localizedDescription.UTF8String), failed = 1;
             continue;
@@ -66,12 +81,18 @@ static int compute(const char *path, uint32_t number) {
         for (uint32_t i = 0; i < 1024; i++) right &= static_cast<uint32_t *>(out.contents)[i] == i * factor + number;
         if (!right) printf("  %s: wrong numbers\n", name.UTF8String), failed = 1;
     }
+    if (read) printf("  %d in the archive\n", found);
+    else if (archive && ![archive serializeToURL:file error:&error])
+        printf("  the archive cannot be written: %s\n", error.localizedDescription.UTF8String), failed = 1;
     return failed;
 }
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc == 4 && !strcmp(argv[1], "--one")) return compute(argv[2], uint32_t(strtoul(argv[3], nullptr, 10)));
+        NSURL *(^fileOf)(const char *) = ^(const char *number) {
+            return [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingFormat:@"gpucache-%s.archive", number]];
+        };
+        if (argc == 4 && !strcmp(argv[1], "--one")) return compute(argv[2], uint32_t(strtoul(argv[3], nullptr, 10)), fileOf(argv[3]));
         if (argc != 3) return puts("gpucache BUNDLE BUNDLE"), 2;
         int failed = 0;
         for (int round = 0; round < 4; round++) {
@@ -86,6 +107,7 @@ int main(int argc, char **argv) {
                 int status = -1;
                 if (posix_spawn(&child, self, nullptr, nullptr, arguments, environ) || waitpid(child, &status, 0) < 0 || status) failed++;
             }
+            [NSFileManager.defaultManager removeItemAtURL:fileOf(number) error:nil];
         }
         printf("%d of 12 failed\n", failed);
         return failed != 0;
