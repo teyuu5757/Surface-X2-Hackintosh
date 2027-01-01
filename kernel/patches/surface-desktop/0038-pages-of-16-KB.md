@@ -6,7 +6,7 @@ For patch `0038`, the boot argument `surface-pages=16`. The kernel and every pro
 4 KB. Whoever changes a driver later: a page of the *kernel* (`PAGE_SIZE`, what `getPhysicalSegment`, `ptoa` and page numbers mean) and a page of a
 *device's table* (SMMU, Stage 2, NVMe, GPU: 4096 here) are two things.
 
-**State:** nothing of this has run yet. The Surface is not started with it (`installer/desktop.py`, `page_args`) until every row below is done.
+**State:** tried in the emulator only. The Surface is not started with it (`installer/desktop.py`, `page_args`) until every row below is done.
 
 How sure a row is: **followed** = the call was followed to its end and every constant looked up; **read** = the place itself was read; **inferred** = concluded.
 
@@ -18,6 +18,7 @@ How sure a row is: **followed** = the call was followed to its end and every con
 | `0024`, `pmap_forget_here()` | forgot one of four entries: a program could fault for ever | followed | in 0038 |
 | `0024`, `pmap_enter_pte()` | four plain stores instead of an exchange that releases: another core could see a page before its zeros | followed | in 0038, with the argument |
 | Apple's `write_pte_fast()` | wrote the first of the four first. A page that is taken away under its own lock (`pmap_page_protect`) could then overwrite three entries of the page that came next: a program would fault for ever | followed | in 0038: the first is written last |
+| `vm_compression_limit=8388608` in the start line | Apple counts it in pages: 128 GB of addresses for compressed memory instead of 32, of 80 there are. The kernel ended before its zones were made | found in the emulator | in 0038: counted in 4 KB. The other arguments in the start line count megabytes, processors or nothing |
 | `0025`, `0032`, memory prepared around a fault | counted in pages what was meant in bytes | followed | in 0038 |
 | `0036`, `pmap_adopt_outside_page()` | tried the first 4 KB of a page only | followed | in 0038 |
 | `platform/smp/surface_m4.inc` | took the number of pages for units of 4 KB and called the start incomplete | followed | done, harmless with 4 KB |
@@ -63,6 +64,12 @@ Windows onto registers are mapped as device memory. The processor does not read 
 | `0010`, `0029`, `0030`, signatures | ask for the size at run time and do nothing with 16 KB | followed |
 | Aperture rights, `ml_static_protect`, page tables, small windows | Apple's code for four entries, unchanged | read |
 
+## Left as Apple has it
+
+- `pmap_page_protect()` writes its note that a page is compressed before it has told the cores. In between another core can enter a new page at the same address, and for that
+  moment a third one may still write to the old page. It takes an interrupt in just that place, and the program would have to give the address back and take it again
+  meanwhile. Inferred, not tried; it is so with any size of a page and on a Mac.
+
 ## Signatures
 
 With 16 KB a page and a signed block have the same size. Each page is compared with the file's signature before a program may use it, by Apple's own way; the tables
@@ -75,7 +82,8 @@ of digests for 4 KB (`cs_native4k_*`) are not made. A file that is signed in blo
 ## Swap and compressed memory
 
 The key for swap files is made anew at each start (`swap_crypt_initialize`), so a file of an earlier start is never read, whatever the size was. The compressor asks for
-the size at run time and has code for both; that for 16 KB has never run here.
+the size at run time and has code for both; that for 16 KB has never run here. Its packed fields are made for 16 KB (`c_size` 14 bits, `c_offset` 16 bits in steps of
+4 bytes, 22 bits for 123361 pieces of 32 GB; read).
 
 ## Not known
 
