@@ -4,15 +4,22 @@
 // the GPU's compiler or driver, above all of how they read buffers (drivers/gpu/turnip/patches/0013).
 //
 //   python3 kernels.py 700 23 FOLDER
-//   clang++ -std=c++20 -O2 -fobjc-arc gpubuffers.mm -framework Metal -framework Foundation -o gpubuffers
-//   gpubuffers FOLDER SUMS [huge]
+//   clang++ -std=c++20 -O2 -fobjc-arc gpubuffers.mm -framework Metal -framework Foundation -framework IOKit -o gpubuffers
+//   gpubuffers [--driver BUNDLE] FOLDER SUMS [huge]
 //
 // What the processor can work out is compared at once. Of each random kernel the sum of its results goes to SUMS: the files of a Mac and of the Surface, and
 // there with TURNIPMETAL_BUFFER_VIEWS=0 in the environment, have to be the same but for the lines that begin with "past". "huge" needs 2.25 GiB of memory.
+// With --driver it is that bundle's driver, in this program only: a new one can be tried before the kernel asks for it.
+#import <IOKit/IOKitLib.h>
 #import <Metal/Metal.h>
 #include <random>
 #include <string>
 #include <vector>
+
+extern "C" void MTLAddDevice(id<MTLDevice>);
+@interface NSObject (Driver)
+- (id)initWithAcceleratorPort:(io_service_t)port;
+@end
 
 namespace {
 
@@ -271,20 +278,34 @@ void edges(bool huge) {
     expect(output, 1024, @"a buffer of 2.25 GiB", [](uint32_t i) { return i & 1 ? i * 3 : i; });
 }
 
+id<MTLDevice> deviceOf(NSString *path) {
+    (void)MTLCopyAllDevices();      // Metal is set up before a device is added to it
+    NSBundle *bundle = [NSBundle bundleWithPath:path];
+    Class driver = [bundle load] ? bundle.principalClass : nil;
+    const io_service_t port = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOAccelerator"));
+    id<MTLDevice> made = driver && port ? [[driver alloc] initWithAcceleratorPort:port] : nil;
+    if (port) IOObjectRelease(port);
+    if (made) MTLAddDevice(made);
+    return made;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc < 3 || !(sums = fopen(argv[2], "w"))) return puts("gpubuffers FOLDER SUMS [huge]"), 2;
+        NSString *driver = argc > 2 && !strcmp(argv[1], "--driver") ? @(argv[2]) : nil;
+        if (driver) argc -= 2, argv += 2;
+        if (argc < 3 || !(sums = fopen(argv[2], "w"))) return puts("gpubuffers [--driver BUNDLE] FOLDER SUMS [huge]"), 2;
         NSURL *folder = [NSURL fileURLWithPath:@(argv[1]) isDirectory:YES];
         NSError *error;
-        device = MTLCreateSystemDefaultDevice() ?: MTLCopyAllDevices().firstObject;
+        device = driver ? deviceOf(driver) : MTLCreateSystemDefaultDevice() ?: MTLCopyAllDevices().firstObject;
+        if (!device) return puts("no device"), 1;
         queue = [device newCommandQueue];
         NSString *source = [NSString stringWithContentsOfURL:[folder URLByAppendingPathComponent:@"kernels.metal"] encoding:NSUTF8StringEncoding error:&error];
         NSString *list = [NSString stringWithContentsOfURL:[folder URLByAppendingPathComponent:@"list.txt"] encoding:NSUTF8StringEncoding error:&error];
         library = source && list ? [device newLibraryWithSource:source options:nil error:&error] : nil;
         if (!library) return printf("%s\n", error.localizedDescription.UTF8String), 1;
-        printf("%s\n", device.name.UTF8String);
+        printf("%s%s\n", device.name.UTF8String, driver ? ", the driver of --driver" : "");
         randomKernels(list);
         for (int way = 0; way < Ways; way++)
             for (int round = 0; round < 6; round++) @autoreleasepool { writtenThenRead(Way(way), round); }

@@ -4,7 +4,7 @@ buffers that a kernel only reads, through the texture unit
 
 Every load from a buffer was ldg, by its 64-bit address. On the Surface's X2-85 that does 15 loads of four words a clock in the whole GPU, and 47 of one,
 however near the data is; through the texture unit, isam.v, it is 47 and 143 (measured on 27.3-1.0.5). Guoguang's driver for the X1 does the same in his way
-(sqlsec/Snapdragon-Hackintosh, tools/stage4-native-metal/history/patches/x1e-wave1-16-gpu-opt.patch; read for the idea, no code of it is here).
+(sqlsec/Snapdragon-Hackintosh at ef872b2, MIT, tools/stage4-native-metal/history/patches/x1e-wave1-16-gpu-opt.patch; read for the idea, no code of it is here).
 
 The compiler names the buffers of a kernel that it may read by descriptors, Mesa picks the loads (mesa/0070), and the driver puts a descriptor for each such
 buffer into the argument record and the record's address into a register of descriptor sets, with each record.
@@ -13,15 +13,22 @@ The texture unit has a cache that does not notice writes of the dispatch that is
 writes it. What says so, and what happens without it: then the load stays ldg.
 
 - The argument is read only (air.read), and Metal's front end marks it "air-buffer-no-alias": it does not overlap another argument of the function.
-  Buffers in argument buffers and arrays of buffers have no such mark.
+  Buffers in argument buffers and arrays of buffers have no such mark. See below for what Apple's own compiler makes of it.
 - Every store and atomic of the kernel goes to an argument with that mark. One through a pointer from memory, or to a texture that is no argument, may go
   anywhere.
 - A kernel that writes buffers and has a barrier for them (mem_device) is left alone as a whole.
 - As it dispatches, the driver looks at what is bound. The same address twice, one of them written; a written texture over the buffer; an address that is no
   multiple of 4; more than 2 GiB: then the kernel is compiled again without descriptors (CompileKey::plainLoads) and that is used.
-- Two ranges of one buffer at different offsets, one of them written, that overlap although the language forbids it: the driver cannot see that.
+- Two ranges of one buffer at different offsets, one of them written, that overlap although the language does not allow for it: the driver cannot see
+  that. Such a program may read what was there before the write, or after it. TURNIPMETAL_BUFFER_VIEWS=0 is there to find out.
 - Loads of single bytes, volatile and coherent ones, and those whose address is the same for a whole wave stay as they are. So do vertex, fragment, tile,
   object and mesh functions, and kernels in indirect command buffers, whose arguments the GPU may have written.
+
+What the mark is worth was asked of Apple's compiler (metal 32023.922, -O2) and not taken from the Metal Shading Language Specification, which was not at
+hand. The kernel: x = a[id]; b[id] = x + 1; c[id] = a[id], with a (read only), b and c as buffer arguments. All three get "air-buffer-no-alias", their loads
+and stores get scopes that exclude each other, and the second load of a is gone. On an M4 Pro with one buffer bound as a and as b, c has what was there before
+the write. With b a pointer from a third buffer, its store has no scope, the second load stays, and c has what was written. So a program that lets two
+arguments overlap does not get the written value on a Mac either, and a store through a pointer, which may go anywhere, keeps the loads here as they were.
 
 One kind of load is slower through the texture unit when it comes from memory: three or four words at a time, with the next thread's a multiple of 128 bytes
 away. Where the compiler sees that, they stay ldg. Where it does not, as with an index that a variable masks, they take a quarter longer.
@@ -286,7 +293,7 @@ index 4974283..d4c371c 100644
  id _Nullable makeForCodedTextures(uint64_t textures, NS_NOESCAPE id _Nullable (^make)(void));
  
 diff --git a/driver/Compiler.mm b/driver/Compiler.mm
-index 15c4640..7966c46 100644
+index 0e64254..3872099 100644
 --- a/driver/Compiler.mm
 +++ b/driver/Compiler.mm
 @@ -9,6 +9,16 @@
