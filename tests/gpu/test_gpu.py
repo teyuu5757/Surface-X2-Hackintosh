@@ -107,6 +107,19 @@ class AdrenoTests(unittest.TestCase):
             source.write_text((HERE / "far_driver.inc").read_text().replace("    // turnipFar", text[text.index(begin):text.index(end)]))
             self.run_host(source, flags=["-I", str(ROOT / "drivers/gpu")])
 
+    def test_sysmem_trial(self):
+        """Mesa's class as the patch brings it: a patch for Mesa inside one for TurnipMetal."""
+        text = next((ROOT / "drivers/gpu/turnip/patches").glob("0024-*.patch")).read_text()
+        lines = text[text.index("++++ b/src/freedreno/vulkan/tu_sysmem_trial.h\n"):].split("\n")[2:]
+        header = []
+        for line in lines:
+            if not line.startswith("++"):
+                break
+            header.append(line[2:])
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "tu_sysmem_trial.h").write_text("\n".join(header) + "\n")
+            self.run_host(HERE / "sysmem_trial.cpp", flags=["-I", directory])
+
     def test_zeroed(self):
         """No constructor runs for the driver's Device: nothing in it may count on one."""
         text = (ROOT / "drivers/gpu/GpuDriver.h").read_text()

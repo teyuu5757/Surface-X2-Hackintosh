@@ -19,3 +19,4 @@
 0021-driver-code-that-cannot-be-read-is-no-lack-of-memory.patch
 0022-kernel-when-a-program-s-job-is-handed-in.patch
 0023-buffers-are-filled-in-rows.patch
+0024-a-pass-of-two-tiles-may-be-faster-without-them.patch
