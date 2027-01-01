@@ -80,7 +80,7 @@ struct Controllers {
         must(aux || (may && link));
     }
     // Whether the PHY of port I makes the link's clock now.
-    bool phyRuns(unsigned i) { auto &p = m.chip[i].phy; return p[0x2118] == 0x20 && (p[0x2410] == 0x19 || p[0x2410] == 9) && (p[0x2418] & 0x61) == 0x61 && (p[0x2418] & 0x18) && p[0x2470]; }
+    bool phyRuns(unsigned i) { auto &p = m.chip[i].phy; return p[0x2118] == 0x20 && (p[0x2410] == 0x19 || p[0x2410] == 9) && (p[0x2418] & 0x61) == 0x61 && (p[0x2418] & 0x18) && p[0x2474] == 0x3e && p[0x2414] == 0x2f; }
     bool on(uint32_t at) const { const auto c = clocks.find(at); return c != clocks.end() && c->second & 1 && !(c->second >> 31); }
     // A root whose source stands still never answers, and a branch behind it stands.
     bool feeds(unsigned i, uint32_t rootAt, unsigned from) { const unsigned s = clocks[rootAt + 4] >> 8 & 7; must(!s || s == from); return !s || phyRuns(i); }
@@ -122,12 +122,14 @@ struct Controllers {
         if (o >= 0x400) must(may && ((o >= 0x1000 && o < 0x1c00 && on(linkClocks[i].link) && phyRuns(i)) || (o >= 0x2000 && o < 0x2400 && on(linkClocks[i].pixel) && phyRuns(i))));
         return i;
     }
+    bool fixed[2]{};                                            // it has sent a picture, and says so until its reset
     void clocked(unsigned i) const { const uint32_t c = clocks.at(i ? 0x8080 : 0x8064); must(c & 1 && !(c >> 31) && clocks.at(displayBus) & 1); }
     uint32_t get(uint32_t at)
     {
         const unsigned i = which(at);
         clocked(i);
         if (!(at & 0x7fff) && mute) return 0;
+        if ((at & 0x7fff) == 0x1040 && fixed[i]) return 0x8001;
         if ((at & 0x7fff) == 0x1040) { const uint32_t s = own[i << 15 | 0x1004]; return dumb ? 0 : s >= 0x80 ? s == 0x80 && (engine || own[i << 15 | 0x2010] == 1) : s << 3; }
         if ((at & 0x7fff) == 0x234 && reading[i]) return next[i] < out[i].size() ? uint32_t(out[i][next[i]++]) << 8 : 0;
         return own[at];
@@ -139,12 +141,13 @@ struct Controllers {
         ++writes;
         if (o >= 0x1000) {
             must(may && !(o == 0x1004 && v & 0x100));                           // never told to be idle
-            if (o == 0x1004 && v == 0x80) { ++sent; must(own[i << 15 | 0x1000] & 1 && display[i] && display[i]->linked && own[i << 15 | 0x104c] == 63); }
+            if (o == 0x1004 && v == 0x80) { must(own.count(i << 15 | 0x207c) && !own[i << 15 | 0x207c]); fixed[i] = true; ++sent; must(own[i << 15 | 0x1000] & 1 && display[i] && display[i]->linked && own[i << 15 | 0x104c] == 63); }
             if (o == 0x1000 && !(v & 1)) must(own[i << 15 | 0x1004] != 0x80);   // first the picture ends
             own[at] = v;
             return;
         }
-        must(o == 0x20 || (o >= 0x230 && o <= 0x240) || o == 0x24c);
+        must(o == 0x10 || o == 0x20 || (o >= 0x230 && o <= 0x240) || o == 0x24c);
+        if (o == 0x10) { if (v & 1 && on(linkClocks[i].link)) { must(own[i << 15 | 0x1004] != 0x80); fixed[i] = false; } own[at] = v; return; }
         if (o == 0x20) { own[at] &= ~((v >> 1) & 0x09249249u); return; }
         if (o == 0x234) {
             reading[i] = v & 1;
@@ -155,13 +158,33 @@ struct Controllers {
         own[at] = v;
         if (o == 0x238 && v & 1u << 9) go(i, v);
     }
+    // The pairs of lanes when a pattern goes out: the picture's are set as Qualcomm's corrected order leaves them, with the strength the same in both
+    // places; and the pair that USB 3 has is as it was. A is USB 3's while the plug is the usual way round.
+    // With four lanes nothing is left for USB 3, so after that it does not matter.
+    bool whole[2]{};
+    void paired(unsigned i)
+    {
+        auto &phy = m.chip[i].phy;
+        const unsigned n = (own[i << 15 | 0x1008] >> 4 & 3) + 1;
+        const bool turned = phy[0x241c] == 0x4c;
+        must(turned || phy[0x241c] == 0x5c);
+        whole[i] |= n == 4;
+        for (const unsigned lane : {0x4000u, 0x5000u}) {
+            if (n == 4 || (lane == 0x4000) == turned) {
+                must(phy[lane + 0xa8] == 0x80 && phy[lane + 0xac] == 0x8e && phy[lane + 0xd8] == 1 && phy[lane + 0x5c] == 0x87 && phy[lane + 0x54] == 0x0a);
+                must(phy[lane + 0xb4] == (n == 1 ? 0x13 : 0x30) && phy[lane + 0xb0] == (n == 1 ? 0x3e : 0x3f) && phy[lane + 0x70] & 0x20);
+                must(phy[0x24e0] == (phy[lane + 0x70] & 0x1f) && phy[0x24e4] == phy[0x24e0]);
+            } else if (!whole[i]) for (const unsigned at : {0x54u, 0x5cu, 0x60u, 0x70u, 0xb0u, 0xb4u, 0xccu, 0x130u}) must(phy[lane + at] == ((lane == 0x4000 ? at * 7 + 3 : at * 5 + 1) & 255));
+        }
+        must(phy[0x2418] == (n == 4 ? 0x7d : turned ? 0x6d : 0x75));
+    }
     void go(unsigned i, uint32_t v)
     {
         // The wire: the PHY's part for it is on, in its mode, out of its reset, and set as this version needs it.
         auto &phy = m.chip[i].phy;
         must(own[i << 15 | 0x230] == 1 && phy[0] & 2 && !(phy[0x1c] & 3) && !(phy[0x110] & 1));
         must(phy[0x2428] == 6);                                                 // any other value, and it comes and goes
-        must((phy[0x2418] & 0x65) == 0x65 && (may || !(phy[0x2418] & 0x18)) && (phy[0x20dc] == 0x1c || may) && phy[0x2424] == 0x13 && phy[0x2434] == 0x26 && phy[0x2440] == 0xb7 && phy[0x2454] == 0x1f);
+        must((phy[0x2418] & 0x65) == 0x65 && (may || phy[0x2418] == 0x7d) && phy[0x20dc] == 0x17 && phy[0x22f4] == 0x3f && phy[0x2424] == 0x13 && phy[0x2434] == 0x26 && phy[0x2440] == 0xb7 && phy[0x2454] == 0x1f);
         auto &status = own[i << 15 | 0x20];
         Display *d = display[i];
         must(fifo[i].size() >= 4);
@@ -180,6 +203,7 @@ struct Controllers {
             if (reads) { must(!(v & 1u << 11)); for (unsigned k = 0; k < n; ++k) out[i].push_back(d->edid[(d->pointer + k) & 255]); d->pointer += n; }
             else { must(n == 1 && v & 1u << 11); d->pointer = h[4]; }
         } else if (reads) for (unsigned k = 0; k < n; ++k) out[i].push_back(d->dpcd.count(at + k) ? d->dpcd[at + k] : 0);
+        else if (at == 0x270) { must(may && n == 1 && h[4] < 2); d->dpcd[0x246] = h[4] ? 0x21 : 0x20; }
         else if (at == 0x600) { must(n == 1 && h[4] == 1); d->dpcd[at] = 1; ++d->sleeps; }     // without a link the only word that may be written
         else {
             must(may);
@@ -188,6 +212,7 @@ struct Controllers {
             // The pattern goes out before the display is told to look at it.
             for (const uint32_t p : {0x102u, 0xf0010u}) if (at <= p && at + n > p) {
                 const uint8_t code = d->dpcd[p] & 15;
+                if (code) paired(i);
                 if (code) must(own[i << 15 | 0x1004] == (code == 7 ? 8u : 1u << (code - 1)) && own[i << 15 | 0x1000] & 1);
                 d->trained(p, d->dpcd[p], true);
             } else if (at == p + 1) d->trained(p, d->dpcd[p], false);
@@ -291,8 +316,9 @@ int main()
             m->acting = i;
             auto &phy = m->chip[i].phy;
             phy[0] = 1; phy[0x1c] = 0x15; phy[0x100] = 0; phy[0x110] = 1; phy[0x2418] = 2;
+            phy[0x10] = i ? 3 : 2;                                              // in the second port the plug is the other way round, as with the real dock
             auto t = std::make_unique<Trial<Machine>>(*m);
-            t->plugged_.plug[i] = {1, 0, 3, 0xc4, 0xff01, 0xff01, 1};
+            t->plugged_.plug[i] = {1, uint8_t(i), 3, 0xc4, 0xff01, 0xff01, 1};
             Pictures p;
             p.c = &c; p.m = m.get(); p.t = t.get(); p.port = i;
             p.until = 30000000;
@@ -361,6 +387,11 @@ int main()
              [&](int rc, Machine &m, Controllers &, Display &, auto &, Pictures &p) { expect(rc == 0 && p.gone == 1, m); ++lost; });
         desk([&](Machine &, Controllers &, Display &d, auto &, Pictures &p) { p.until = UINT64_MAX; p.once = [&d](Pictures &) { d.dpcd[0x202] = 0; }; },
              [&](int rc, Machine &m, Controllers &, Display &, auto &, Pictures &p) { expect(rc == 1 && p.gone == 1 && m.has("once more"), m); ++lost; });
+        // A dock that offers half its rate at first. When it says later that it can do more, the link is made once more; when it only says something, not.
+        desk([&](Machine &, Controllers &, Display &d, auto &, Pictures &p) { d.dpcd[1] = 0x0a; p.until = UINT64_MAX; p.once = [&d](Pictures &p) { d.dpcd[1] = 0x14; ++p.t->plugged_.plug[p.port].events; }; },
+             [&](int rc, Machine &m, Controllers &, Display &, auto &, Pictures &p) { expect(rc == 1 && p.gone == 1 && m.has("2700 Mbit/s") && m.has("abilities 12 14"), m); ++lost; });
+        desk([&](Machine &, Controllers &, Display &d, auto &, Pictures &p) { d.dpcd[1] = 0x0a; p.once = [](Pictures &p) { ++p.t->plugged_.plug[p.port].events; }; },
+             [&](int rc, Machine &m, Controllers &, Display &, auto &, Pictures &) { expect(rc == 0 && !m.has("abilities"), m); ++desks; });
         // It never comes to a picture. Everything is put back all the same.
         auto never = [&](int why, auto change) {
             desk(change, [&](int rc, Machine &m, Controllers &c, Display &, auto &, Pictures &p) { if (rc != why) fprintf(stderr, "%d, not %d\n", rc, why); expect(rc == why && !p.gone && !c.sent + p.begun <= 1u, m); ++lost; });
@@ -368,7 +399,7 @@ int main()
         never(-40, [](auto &, auto &, auto &, auto &, Pictures &p) { p.share.who = nullptr; });
         never(-42, [&](auto &, auto &, auto &, Trial<Machine> &t, auto &) { t.plugged_.plug[i].flags = 0; });
         never(-50, [](auto &, auto &, Display &d, auto &, auto &) { d.silent = true; });
-        never(-21, [&](Machine &m, auto &, auto &, auto &, auto &) { m.chip[i].fault = "display"; });
+        never(-22, [&](Machine &m, auto &, auto &, auto &, auto &) { m.chip[i].fault = "display"; });
         never(-71, [](auto &, auto &, Display &d, auto &, auto &) { d.lanesLeft = 0; });
         never(-110, [](auto &, Controllers &c, auto &, auto &, auto &) { c.dumb = true; });
         never(-41, [](auto &, auto &, auto &, auto &, Pictures &p) { p.refuses = -41; });

@@ -147,13 +147,13 @@ class Usb4(unittest.TestCase):
                             str(ROOT / "tests/usb4/screen.cpp"), f"{work}/QcomSmem.o", f"{work}/QcomGlink.o",
                             "-o", f"{work}/screen"], check=True)
             done = subprocess.run([f"{work}/screen"], capture_output=True, text=True, timeout=120)
-            self.assertEqual((done.returncode, done.stdout), (0, "usb4 screen: 6 displays, 16 refusals, 10 failures; 34 desktops, 22 of them lost or never there\n"), done.stderr)
+            self.assertEqual((done.returncode, done.stdout), (0, "usb4 screen: 6 displays, 16 refusals, 10 failures; 38 desktops, 24 of them lost or never there\n"), done.stderr)
 
     def test_same_places(self):
         """The windows of the hardware layer are those of the table."""
         board = (ROOT / "platform/HardBoard.h").read_text()
         for at in ("0x15600000, 0x100000", "0x15800000, 0x100000", "0x00fd4000, 0x14000", "0x088f0000, 0x4000", "0x01fd5000, 0xc000", "0x0a600000, 0x10000", "0x0a800000, 0x10000", "0x0af00000, 0x20000",
-                   "0x0af54000, 0x10000"):
+                   "0x0af54000, 0x1c000"):
             self.assertIn("{" + at + ",", board)
         names = re.search(r"enum Place : unsigned \{(.*?)Places \};", board, re.S)[1].replace("\n", " ").split(",")
         windows = re.findall(r"^        \{0x[0-9a-f]+, 0x[0-9a-f]+, \w+\},", board, re.M)

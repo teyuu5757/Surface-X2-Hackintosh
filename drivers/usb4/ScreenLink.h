@@ -4,7 +4,9 @@
 //
 // How both ends agree on the link, and what a mode is in the controller's registers, is Guoguang's X1ETypecDp.h (eaa3489, BSD-2-Clause-Patent) as it
 // is. Ours is what the X2 has otherwise: the PHY's display part (its eighth version, on N3P) and the clocks' places. The values and their order are
-// facts from Linux's phy-qcom-qmp-combo.c (qmp_v8_dp_*, qmp_v8_n3p_dp_tx_tbl, qmp_v8_configure_dp_phy) and dispcc-glymur.c.
+// facts from Linux's phy-qcom-qmp-combo.c (qmp_v8_dp_*, qmp_v8_n3p_dp_tx_tbl, qmp_v8_configure_dp_phy) and dispcc-glymur.c. Qualcomm corrected nearly all of
+// them in September 2026 (omarchy-pkgs 2306 to 2313, with 2347 to 2349): with the first ones no signal arrived at all, with these both ends agreed at the
+// first try [measured, 27.3-0.10.31, by hand].
 //
 // The way back matters more than the way there. On this chip the machine restarts without a word if a controller is told to be idle that never sent
 // anything, or loses its clock while its PHY runs (Linux's dp_display.c). So here: never "idle"; first the picture ends, then the link, then the clocks
@@ -19,32 +21,34 @@ static constexpr LinkClocks linkClocks[ports] = {{0x81e8, 0x804c, 0x8054, 0x8204
 
 // The display's PLL: first what all rates have, then what one has.
 static constexpr Value dpAll[] = {
-    {0x064, 0x00}, {0x070, 0x06}, {0x014, 0x10}, {0x018, 0x01}, {0x07c, 0x0a}, {0x090, 0x00}, {0x0a0, 0x3f}, {0x0a4, 0x00}, {0x0bc, 0x0a}, {0x0c0, 0x00},
-    {0x0c4, 0x00}, {0x0cc, 0x00}, {0x0d0, 0x00}, {0x0e0, 0x0c}, {0x0e4, 0x02}, {0x0e8, 0x06}, {0x0f4, 0x07}, {0x110, 0x3b}, {0x120, 0x00}, {0x13c, 0x00},
-    {0x140, 0x00}, {0x164, 0x30}, {0x170, 0x00}, {0x174, 0x56}, {0x180, 0x15}, {0x194, 0x24}, {0x2d8, 0x40}, {0x2e0, 0x60}, {0x2f0, 0x01},
+    {0x064, 0x02}, {0x070, 0x06}, {0x074, 0x16}, {0x078, 0x36}, {0x07c, 0x0a}, {0x090, 0x00}, {0x0a0, 0x3f}, {0x0a4, 0x00}, {0x0bc, 0x0a}, {0x0c0, 0x00},
+    {0x0c4, 0x00}, {0x0cc, 0x00}, {0x0d0, 0x00}, {0x0e0, 0x0c}, {0x0e4, 0x02}, {0x0e8, 0x06}, {0x0f4, 0x07}, {0x110, 0x3b}, {0x118, 0x20}, {0x120, 0x00},
+    {0x13c, 0x00}, {0x140, 0x00}, {0x164, 0x30}, {0x170, 0x00}, {0x174, 0x16}, {0x180, 0x15}, {0x194, 0x24}, {0x2d8, 0x40}, {0x2e0, 0x60}, {0x2f0, 0x01},
 };
 static constexpr Value dp1620[] = {
-    {0x03c, 0x05}, {0x058, 0x7a}, {0x05c, 0x02}, {0x060, 0x83}, {0x080, 0x37}, {0x084, 0x04}, {0x088, 0x54}, {0x094, 0x00}, {0x098, 0x06}, {0x0a8, 0xfe},
-    {0x0ac, 0x00}, {0x1a0, 0x05}, {0x294, 0x07}, {0x2f4, 0x30}, {0x2fc, 0xa4},
+    {0x03c, 0x05}, {0x058, 0x8d}, {0x05c, 0x27}, {0x060, 0x83}, {0x064, 0x02}, {0x080, 0x1c}, {0x084, 0x02}, {0x088, 0x54}, {0x094, 0x00}, {0x098, 0x06},
+    {0x0a8, 0xfe}, {0x0ac, 0x00}, {0x1a0, 0x05}, {0x294, 0x07}, {0x2f4, 0x3f}, {0x2fc, 0xa7},
 };
 static constexpr Value dp2700[] = {
-    {0x03c, 0x04}, {0x058, 0x21}, {0x05c, 0x04}, {0x060, 0x18}, {0x080, 0x07}, {0x084, 0x07}, {0x088, 0x46}, {0x094, 0x00}, {0x098, 0x05}, {0x0a8, 0xae},
-    {0x0ac, 0x02}, {0x1a0, 0x04}, {0x294, 0x07}, {0x2f4, 0x3f}, {0x2fc, 0xa3},
+    {0x03c, 0x04}, {0x058, 0xf6}, {0x05c, 0x20}, {0x060, 0x18}, {0x064, 0x02}, {0x080, 0x08}, {0x084, 0x07}, {0x088, 0x46}, {0x094, 0x00}, {0x098, 0x05},
+    {0x0a8, 0xae}, {0x0ac, 0x02}, {0x1a0, 0x04}, {0x294, 0x07}, {0x2f4, 0x3f}, {0x2fc, 0xa3},
 };
 static constexpr Value dp5400[] = {
-    {0x03c, 0x03}, {0x058, 0xf6}, {0x05c, 0x20}, {0x060, 0x00}, {0x074, 0x16}, {0x078, 0x36}, {0x080, 0x10}, {0x084, 0x0e}, {0x088, 0x46}, {0x094, 0x00},
-    {0x098, 0x05}, {0x0a8, 0xae}, {0x0ac, 0x02}, {0x1a0, 0x00}, {0x2fc, 0xbf}, {0x0dc, 0x1c}, {0x118, 0x20}, {0x294, 0x03}, {0x2f4, 0x3f},
+    {0x03c, 0x03}, {0x058, 0xf6}, {0x05c, 0x20}, {0x060, 0x18}, {0x064, 0x02}, {0x074, 0x16}, {0x078, 0x36}, {0x080, 0x10}, {0x084, 0x0e}, {0x088, 0x46},
+    {0x094, 0x00}, {0x098, 0x05}, {0x0a8, 0xae}, {0x0ac, 0x02}, {0x1a0, 0x03}, {0x2fc, 0xab}, {0x0dc, 0x17}, {0x118, 0x20}, {0x294, 0x03}, {0x2f4, 0x3f},
 };
 static constexpr Value dp8100[] = {
-    {0x03c, 0x02}, {0x058, 0x63}, {0x05c, 0x0c}, {0x060, 0x5b}, {0x064, 0x02}, {0x070, 0x06}, {0x074, 0x16}, {0x078, 0x36}, {0x07c, 0x0a}, {0x080, 0x17},
+    {0x03c, 0x02}, {0x058, 0x14}, {0x05c, 0x25}, {0x060, 0x5b}, {0x064, 0x02}, {0x070, 0x06}, {0x074, 0x16}, {0x078, 0x36}, {0x07c, 0x0a}, {0x080, 0x18},
     {0x084, 0x15}, {0x088, 0x4f}, {0x090, 0x00}, {0x094, 0xa0}, {0x098, 0x01}, {0x0a0, 0x3f}, {0x0a4, 0x00}, {0x0a8, 0xa0}, {0x0ac, 0x01}, {0x0c4, 0x00},
-    {0x0cc, 0x6b}, {0x0d0, 0x02}, {0x0e0, 0x0c}, {0x0e4, 0x02}, {0x0e8, 0x06}, {0x0f4, 0x07}, {0x110, 0x04}, {0x13c, 0x00}, {0x140, 0x00}, {0x164, 0x30},
-    {0x170, 0x00}, {0x174, 0x16}, {0x180, 0x15}, {0x2f4, 0x30}, {0x0dc, 0x10}, {0x294, 0x05}, {0x194, 0x24}, {0x1a0, 0x02}, {0x2fc, 0x84},
+    {0x0cc, 0x6b}, {0x0d0, 0x02}, {0x0e0, 0x0c}, {0x0e4, 0x02}, {0x0e8, 0x06}, {0x0f4, 0x07}, {0x110, 0x3b}, {0x13c, 0x00}, {0x140, 0x00}, {0x164, 0x30},
+    {0x170, 0x00}, {0x174, 0x16}, {0x180, 0x15}, {0x2f4, 0x3f}, {0x0dc, 0x17}, {0x294, 0x05}, {0x194, 0x24}, {0x1a0, 0x02}, {0x2fc, 0x87},
 };
-static constexpr Value dpLane[] = {                             // for both pairs of lanes
-    {0x0b0, 0x3f}, {0x114, 0x40}, {0x124, 0x07}, {0x128, 0x18}, {0x130, 0x50}, {0x0cc, 0x0d}, {0x05c, 0x07}, {0x054, 0x0a}, {0x084, 0x0f}, {0x080, 0x5f},
-    {0x060, 0x20}, {0x064, 0x20}, {0x088, 0x20}, {0x08c, 0x20}, {0x070, 0x00}, {0x078, 0x00}, {0x0b4, 0x30}, {0x0d0, 0x50}, {0x0d4, 0x51}, {0x1d8, 0x00},
-    {0x0ec, 0x20}, {0x100, 0x02}, {0x0f4, 0x10}, {0x108, 0x10},
+// For a pair of lanes. The first five are from USB 3's table, which Linux writes to both pairs before this one: the supply of the transmitters and the lanes'
+// mode. The firmware gives them only to the pair that USB 3 has [measured, 27.3-0.10.31].
+static constexpr Value dpLane[] = {
+    {0x0a0, 0x00}, {0x0a4, 0x00}, {0x0a8, 0x80}, {0x0ac, 0x8e}, {0x0d8, 0x01}, {0x0b0, 0x1a}, {0x114, 0x40}, {0x124, 0x07}, {0x128, 0x18}, {0x130, 0x50},
+    {0x0cc, 0x0d}, {0x05c, 0x87}, {0x054, 0x0f}, {0x084, 0x0f}, {0x080, 0x5f}, {0x060, 0x2b}, {0x064, 0x2b}, {0x088, 0x20}, {0x08c, 0x20}, {0x070, 0x00},
+    {0x078, 0x00}, {0x0b4, 0x3f}, {0x0d0, 0x50}, {0x0d4, 0x51}, {0x1d8, 0x0c}, {0x0ec, 0x20}, {0x100, 0x02}, {0x0f4, 0x10}, {0x108, 0x10},
 };
 
 template<class Bus> struct ScreenLink {
@@ -79,18 +83,28 @@ template<class Bus> struct ScreenLink {
             using namespace x1e_typec_dp;
             auto &l = *static_cast<ScreenLink *>(x);
             const unsigned lane = at >= kQmpTxbOff ? LaneB : LaneA, in = at - (at >= kQmpTxbOff ? kQmpTxbOff : kQmpTxaOff);
-            if (in == kQmpTxDrvLvl) l.b.phyWr(lane + Drive, v);
-            else if (in == kQmpTxEmpPost1Lvl) l.b.phyWr(lane + Emphasis, v);
+            if (!l.ours(lane)) return;
+            // The strength is set in two places, which have to agree: without the bit that says so the second has the same number in all four tables.
+            if (in == kQmpTxDrvLvl) { l.b.phyWr(lane + Drive, v); l.dp(0xe0, v & 0x1f); l.dp(0xe4, v & 0x1f); }
+            else if (in == kQmpTxEmpPost1Lvl) l.b.phyWr(lane + Emphasis, v == 0x3a ? 0x3b : v);      // the one of them that is another on this version
             else ++l.strange;
         };
     }
     // For finding out by hand where the side channel stops to answer (debug.surface_usb4="picture N"). WAYS: what is done otherwise, one bit each.
-    enum Way : unsigned { AuxAgain = 2, AuxReset = 4, NoRepeater = 8, Slow = 16, OwnLanes = 32, NoKick = 64 };
+    enum Way : unsigned { AuxAgain = 2, AuxReset = 4, NoRepeater = 8, Slow = 16 };
     unsigned ways = 0;
     void (*asks)(ScreenLink &, const char *) = nullptr;
     void ask(const char *after) { if (asks) asks(*this, after); }
     template<unsigned N> void put(unsigned base, const Value (&t)[N]) { for (const Value &v : t) b.phyWr(base + v.at, v.value); }
-    void both(unsigned at, uint8_t v) { b.phyWr(LaneA + at, v); b.phyWr(LaneB + at, v); }
+    // Of the PLL, all but the word that lets it go, which Linux's tables have in the middle.
+    template<unsigned N> void clock(const Value (&t)[N]) { for (const Value &v : t) if (v.at != Go) b.phyWr(PllA + v.at, v.value); }
+    unsigned starts = 0;                                        // how often it had to be let go
+    int worst = 0;                                              // what was wrong at the first try, which is the one that should do
+    x1e_typec_dp::LinkTrainResult first{};
+    // Which pairs of lanes are the picture's: both, or the one that USB 3 has not. USB 3's stays as it is.
+    bool other = false;
+    bool ours(unsigned lane) const { return lanes == 4 || (lane == LaneA) == other; }
+    void each(unsigned at, uint8_t v) { if (ours(LaneA)) b.phyWr(LaneA + at, v); if (ours(LaneB)) b.phyWr(LaneB + at, v); }
     void dp(unsigned at, uint8_t v) { b.phyWr(Dp + at, v); }
     bool until(unsigned at, uint8_t bit, uint8_t &last)
     {
@@ -115,58 +129,66 @@ template<class Bus> struct ScreenLink {
     int light(bool turned)
     {
         lit = true;
-        put(PllA, dpAll);
-        if (rate.mbps == 1620) put(PllA, dp1620);
-        else if (rate.mbps == 2700) put(PllA, dp2700);
-        else if (rate.mbps == 5400) put(PllA, dp5400);
-        else put(PllA, dp8100);
+        other = turned;
+        b.phyWr(PllA + Go, 0x28);                               // as after its reset: it waits
+        clock(dpAll);
+        if (rate.mbps == 1620) clock(dp1620);
+        else if (rate.mbps == 2700) clock(dp2700);
+        else if (rate.mbps == 5400) clock(dp5400);
+        else clock(dp8100);
+        b.udelay(1000);
         ask("pll");
-        if (!(ways & OwnLanes) || turned || lanes > 2) put(LaneA, dpLane);
-        if (!(ways & OwnLanes) || !turned || lanes > 2) put(LaneB, dpLane);
+        if (ours(LaneA)) put(LaneA, dpLane);
+        if (ours(LaneB)) put(LaneB, dpLane);
         ask("lanes");
-        both(Drive, 0x27);
-        both(Emphasis, 0x20);
+        each(Drive, 0x27);
+        each(Emphasis, 0x2b);
         (void)x1e_typec_dp::qmpDpSetSwing(swing, rate.mbps, 0, 0);
 
-        dp(Config1, 0x0f);
+        dp(Config1, 0x2f);
         dp(PowerOf, uint8_t(0x65 | (lanes == 4 || turned ? 8 : 0) | (lanes == 4 || !turned ? 0x10 : 0)));
         dp(ModeOf, turned ? 0x4c : 0x5c);
         ask("power");
-        // Not here: 0xa4 in the side channel's second setting, as Linux's common part for older versions has it. With that the channel came and went on
-        // this machine, and was gone when the display had to be told of the link; with the 0x06 of its own setup it never failed [measured, 27.3-0.10.4].
         dp(0x24, 0x13);
+        dp(0x28, 0x06);                                         // as the side channel has it already: with the 0xa4 of older versions that comes and goes
         ask("aux");
         dp(0x78, 5); dp(0x9c, 5);
-        dp(0x70, rate.mbps == 2700 ? 2 : rate.mbps == 8100 ? 3 : 4);
         dp(Config, 9);
-        static constexpr Value rest[] = {{0xd8, 0x04}, {0xd8, 0x08}, {0xd4, 0x08}, {0xd0, 0x11}, {0x74, 0x3e}, {0xbc, 0x05}, {0x78, 0x05}, {0xc8, 0x01}, {0xd0, 0x11}, {0xe0, 0x1f}, {0xe4, 0x1f}};
-        put(Dp, rest);
+        const bool slow = rate.mbps == 1620, mid = rate.mbps == 2700, fast = rate.mbps == 5400;
+        dp(0xd8, slow ? 0x03 : mid ? 0x04 : fast ? 0x09 : 0x0f);
+        dp(0xd8, slow ? 0x06 : mid ? 0x08 : fast ? 0x11 : 0x1a);
+        dp(0xd4, 0x08);
+        dp(0xd0, slow ? 0x00 : mid ? 0x11 : fast ? 0x33 : 0x55);
+        dp(0x74, 0x3e); dp(0xbc, 5); dp(0x78, 5); dp(0xc8, 1);
+        b.udelay(1000);
         ask("setup");
+        // The second time after a start of the machine it was not ready without the pauses above, and always with them [measured, 27.3-0.10.34].
         static constexpr uint8_t kicks[] = {1, 5, 1, 9};
-        for (const uint8_t v : kicks) dp(Config, v);
-        b.phyWr(PllA + Go, 0x20);
-        // Two of Linux's headers have two places for these, and one of them is a register that was just written. So they are only noted, and the last
-        // word is the PHY's own state below.
-        (void)until(PllA + Ready, 1, ready);
-        (void)until(PllA + Common, 2, common);
-        dp(Config, 0x19);
-        if (!until(Dp + State, 1, state)) return NoPll;
-        if (!until(Dp + State, 2, state)) return NoLanes;
+        bool runs = false;
+        for (starts = 1; starts <= 3 && !runs; ++starts) {
+            if (starts > 1) { b.phyWr(PllA + Go, 0x28); b.udelay(5000); }
+            for (const uint8_t v : kicks) dp(Config, v);
+            b.phyWr(PllA + Go, 0x20);
+            runs = until(PllA + Ready, 1, ready) && until(PllA + Common, 1, common) && until(PllA + Common, 2, common);
+        }
+        --starts;
+        if (!runs) return NoPll;
         ask("start");
 
-        const bool all = lanes == 4, one = lanes == 1;
-        const uint8_t used = one ? 0x3e : 0x3f, unused = 0x15;
-        b.phyWr(LaneA + Driver, all ? 0x34 : one && turned ? 0x13 : 0x10);
-        b.phyWr(LaneA + Bias, all || turned ? used : unused);
-        b.phyWr(LaneB + Driver, all ? 0x34 : one && !turned ? 0x13 : 0x10);
-        b.phyWr(LaneB + Bias, all || !turned ? used : unused);
+        const bool one = lanes == 1;
+        const uint8_t used = one ? 0x3e : 0x3f, drive = one ? 0x13 : 0x30;
+        each(0x5c, 0x87);
+        each(Driver, drive);
+        each(Bias, used);
+        dp(0x74, 0x03); dp(0x74, 0x23); dp(0x74, 0x22);
+        each(0x54, 0x0a);
+        dp(0x74, 0x3e);
         dp(Config, 8);
         b.udelay(100);
         dp(Config, 9);
         b.udelay(500);
-        if (!until(Dp + State, 2, state)) return NoFinal;
-        both(Drive, 0);
-        both(Emphasis, 0x2b);
+        if (!until(Dp + State, 1, state)) return NoLanes;
+        if (!until(PllA + Common, 1, common) || !until(PllA + Common, 2, common)) return NoFinal;
         ask("bias");
         if (ways & AuxAgain) { s.channel(); ask("channel again"); }
         if (ways & AuxReset) { x1e_typec_dp::dpAuxInit(s.io); ask("channel reset"); }
@@ -179,7 +201,14 @@ template<class Bus> struct ScreenLink {
         fed = true;
         const bool good = root(c.linkRoot) && branch(c.link) && branch(c.half);
         ask("link clock");
-        return good ? Fine : NoLinkClock;
+        if (!good) return NoLinkClock;
+        // Once it has sent a picture the controller goes on saying so, whatever it is told, and sends no pattern any more: the second time nothing came up.
+        // Its reset ends that, but only while it has the link's clock [measured, 27.3-0.10.35].
+        wr(0x10, rd(0x10) | 1);
+        b.udelay(1100);
+        wr(0x10, rd(0x10) & ~1u);
+        b.udelay(100);
+        return Fine;
     }
     // MOST: the lanes that the plug has for a picture. LIMIT: in Mbit/s for each lane; 8100 needs more from the supply than the firmware's panel asks for.
     // Slower, and at last with half the lanes, until both ends agree.
@@ -191,6 +220,7 @@ template<class Bus> struct ScreenLink {
         if (ways & NoRepeater) repeaters = {}; else repeaters = dpLttprInit(s.io);
         ask("repeaters");
         int rc = 0;
+        worst = 0;
         if (!s.native(0, s.caps, 16, s.capsRc) || !validSinkCaps(s.caps)) return NoRate;        // to be read again after that, says the standard
         lanes = s.lanes(most);
         if (repeaters.count && (repeaters.raw[4] & 31) && lanes > (repeaters.raw[4] & 31u)) lanes = repeaters.raw[4] & 31;
@@ -215,7 +245,9 @@ template<class Bus> struct ScreenLink {
                 ask("training");
             }
             if (!rc) return Fine;
+            if (!worst) { worst = rc; first = trained; }
             unlink();
+            b.b.pause(20000);
         }
         return rc ? rc : NoRate;
     }
@@ -255,6 +287,9 @@ template<class Bus> struct ScreenLink {
         for (const auto &w : link) wr(w[0], w[1]);
         wr(P + kDpP0IntfConfig, (rd(P + kDpP0IntfConfig) & ~0x10u) | (wide ? 0x10u : 0));
         wr(P + 0x88, 0);                                        // the queue that only several displays on one link need
+        // The brake for compressed pictures, which begins as 2 and then takes one word of every few: the engine could not get rid of its picture, each refresh
+        // stood still after the first line, and the display was black or flickered. Linux puts it to nought before every picture (msm_dp_panel_clear_dsc_dto).
+        wr(P + 0x7c, 0);                                        // [measured, 27.3-0.10.36]
         return Fine;
     }
     // From now on what the display engine gives goes out. It begins to give after this (upstream's order, kMirOptEarlySend).
@@ -287,11 +322,24 @@ template<class Bus> struct ScreenLink {
         for (unsigned i = 0; i < 100; ++i) { if (sends()) return Fine; b.udelay(2000); }
         return NoVideo;
     }
-    // What the display says of its lanes: 0x202 to 0x204. 0: no answer.
+    // What the display says of its lanes: 0x202 to 0x204, and in bit 25 whether whole pictures arrive (0x205). 0: no answer.
     uint32_t lane()
     {
-        uint8_t v[3]{};
-        return x1e_typec_dp::dpcdR(s.io, 0x202, v, 3) ? v[0] | uint32_t(v[1]) << 8 | uint32_t(v[2]) << 16 | 1u << 24 : 0;
+        uint8_t v[4]{};
+        return x1e_typec_dp::dpcdR(s.io, 0x202, v, 4) ? v[0] | uint32_t(v[1]) << 8 | uint32_t(v[2]) << 16 | 1u << 24 | uint32_t(v[3] & 1) << 25 : 0;
+    }
+    // The sums that the display makes of a picture as it arrives, one for each colour. So it is known what it gets, without anybody who looks at it:
+    // a black one has three noughts. False: it cannot do that.
+    uint16_t sums[3]{};
+    bool sum()
+    {
+        uint8_t can = 0, go = 1, stop = 0, v[7]{};
+        if (!x1e_typec_dp::dpcdR(s.io, 0x246, &can, 1) || !(can & 0x20) || !x1e_typec_dp::dpcdW(s.io, 0x270, &go, 1)) return false;
+        b.b.pause(150000);
+        const bool good = x1e_typec_dp::dpcdR(s.io, 0x240, v, 7) && v[6] & 15;
+        (void)x1e_typec_dp::dpcdW(s.io, 0x270, &stop, 1);
+        for (unsigned i = 0; i < 3; ++i) sums[i] = uint16_t(v[2 * i] | v[2 * i + 1] << 8);
+        return good;
     }
     void unlink()
     {
@@ -312,7 +360,7 @@ template<class Bus> struct ScreenLink {
         if (shows || fed) b.mark("link clocks off");
         if (shows) { unbranch(c.pixel); b.dispWr(c.pixelRoot + 4, 0); (void)root(c.pixelRoot); }
         if (fed) { unbranch(c.half); unbranch(c.link); b.dispWr(c.linkRoot + 4, 0); (void)root(c.linkRoot); }
-        if (lit) { b.mark("link phy off"); dp(PowerOf, 0x67); }
+        if (lit) { b.mark("link phy off"); dp(PowerOf, 0x65); }     // without the lanes
         shows = linked = fed = lit = false;
     }
     // And the repeaters are as they were before anybody asked them to take part.

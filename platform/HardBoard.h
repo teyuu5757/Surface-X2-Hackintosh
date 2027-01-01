@@ -48,7 +48,7 @@ struct HardBoard {
         {0x0a600000, 0x10000, Look},            // and the USB 3 controllers, to see whether something is plugged in
         {0x0a800000, 0x10000, Look},
         {0x0af00000, 0x20000, Registers},       // the display's clocks, and the DisplayPort controllers of both USB-C ports (drivers/usb4/Screen.h)
-        {0x0af54000, 0x10000, Registers},
+        {0x0af54000, 0x1c000, Registers},                      // four DisplayPort controllers; the last is the panel's, which is only read
     };
     struct Memory { volatile uint8_t *data = nullptr; uint64_t at = 0; uint32_t bytes = 0; };
     struct Answer { int64_t x0; uint64_t x1, x2, x3; bool fine() const { return !x0 && !x1; } };

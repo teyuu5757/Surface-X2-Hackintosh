@@ -30,6 +30,9 @@ template<class IO> struct ScreenPipe {
 
     unsigned intf = 0, bit = 0, width = 0, height = 0, total = 0, us = 0, format = 0, unpack = 0;
     bool runs = false, pointing = false, black = false;
+    // The interface as the firmware has the panel's: no lines of its own for what is active, and bit 8 of its second word, whose name nobody has
+    // written down. With upstream's values for the X1E it never asked for a picture: black went out, and nothing was late [measured, 27.3-0.10.34].
+    unsigned config = 0, second = 0x101, active = 0;
     unsigned get(unsigned at) { return io.get(at); }
     void set(unsigned at, unsigned v) { io.set(at, v); }
 
@@ -131,12 +134,11 @@ template<class IO> struct ScreenPipe {
         v.vdisplay = m.height; v.vsyncStart = m.vStart; v.vsyncEnd = m.vEnd; v.vtotal = m.vTotal; v.hNeg = m.hLow; v.vNeg = m.vLow;
         const auto t = x1e_typec_dp::dpuIntfRegsFor(v, true);
         set(intf, 0);
-        const unsigned words[][2] = {{0x8, t.hsync}, {0xc, t.vPeriod}, {0x10, 0}, {0x14, t.vPw}, {0x18, 0}, {0x1c, t.dispVStart}, {0x20, 0}, {0x24, t.dispVEnd}, {0x28, 0}, {0x2c, t.actVStart},
-                                     {0x30, 0}, {0x34, t.actVEnd}, {0x38, 0}, {0x3c, t.dispHctl}, {0x40, t.actHctl}, {0x44, 0}, {0x48, 0xff}, {0x4c, 0}, {0x50, t.polarity}, {0xa8, 3},
-                                     {0x90, 0x2100}, {0x60, t.config2}, {0x64, t.dataHctl}, {0x68, 0}, {0x170, 0}, {0x25c, 0xfu << 16 | 2}};
+        const unsigned words[][2] = {{0x8, t.hsync}, {0xc, t.vPeriod}, {0x10, 0}, {0x14, t.vPw}, {0x18, 0}, {0x1c, t.dispVStart}, {0x20, 0}, {0x24, t.dispVEnd}, {0x28, 0}, {0x2c, active ? t.actVStart : 0},
+                                     {0x30, 0}, {0x34, active ? t.actVEnd : 0}, {0x38, 0}, {0x3c, t.dispHctl}, {0x40, active ? t.actHctl : 0}, {0x44, 0}, {0x48, 0}, {0x4c, 0}, {0x50, t.polarity}, {0xa8, 3},
+                                     {0x90, 0x2100}, {0x60, second}, {0x64, t.dataHctl}, {0x68, 0}, {0x170, 0}, {0x25c, 0xfu << 16 | 2}};
         for (const auto &w : words) set(intf + w[0], w[1]);
-        const unsigned was = get(intf + 4) & ~(1u << 31);
-        set(intf + 4, (was ? was : 1u << 23) | 3u << 29);
+        set(intf + 4, config);
     }
     // The bit in the engine's own word that says that a picture came too late.
     unsigned under() const { return intf == 0x38000 ? 1u << 20 : 1u << 24; }

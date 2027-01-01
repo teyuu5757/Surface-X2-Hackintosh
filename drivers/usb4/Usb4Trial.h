@@ -269,52 +269,62 @@ template<class Board> struct Trial {
     }
     // For finding out by hand why a display does not get its picture: the link stands without having been agreed on, and root says what is done with it,
     // word by word (SurfaceUSB4.cpp, "screen ..."). KIND: a the display's own registers by the side channel, c the controller's, p the PHY's, d the clocks';
-    // t agrees on the link, s shows the test picture, l another rate (Mbit/s, lanes), e ends.
+    // x the sums of the picture that arrives; t agrees on the link, s shows the test picture, l another rate (Mbit/s, lanes), e ends.
     struct Word { enum : unsigned { None, Asked, Done }; uint32_t state = None; char kind = 0; bool writes = false; uint32_t at = 0, n = 0, v[16]{}; } word;
     bool holds = false;
-    void byHand(unsigned i)
+    // One word, if there is one. INUSE: the desktop is on the display, and then the link itself is left as it is.
+    bool heard(unsigned i, bool inUse)
     {
+        if (__atomic_load_n(&word.state, __ATOMIC_ACQUIRE) != Word::Asked) return false;
         auto &s = screen_[i];
         auto &l = link_dp[i];
+        auto &w = word;
+        if (inUse && (w.kind == 'l' || w.kind == 't' || w.kind == 's')) w.kind = 0;
+        uint8_t d[16]{};
+        uint32_t in = 0;
+        int rc = 0;
+        const uint32_t n = w.n < 16 ? w.n : 16;
+        if (w.kind == 'a') {
+            for (unsigned k = 0; k < n; ++k) d[k] = uint8_t(w.v[k]);
+            rc = x1e_typec_dp::dpAuxTransfer(s.io, w.writes ? x1e_typec_dp::kAuxNativeWr : x1e_typec_dp::kAuxNativeRd, w.at, d, n, false, &in);
+            b.say("hand a %x %c rc=%d %08x: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", w.at, w.writes ? 'w' : 'r', rc, in, d[0], d[1], d[2], d[3], d[4],
+                  d[5], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]);
+        } else if (w.kind == 'c' || w.kind == 'p' || w.kind == 'd') {
+            for (unsigned k = 0; k < n; ++k) {
+                const uint32_t at = w.at + 4 * k;
+                if (w.writes) { if (w.kind == 'c') l.wr(at, w.v[k]); else if (w.kind == 'p') bus[i].phyWr(at, w.v[k]); else bus[i].dispWr(at, w.v[k]); }
+                else b.say("hand %c %x: %08x\n", w.kind, at, w.kind == 'c' ? l.rd(at) : w.kind == 'p' ? bus[i].phyRd(at) : bus[i].dispRd(at));
+            }
+        } else if (w.kind == 'q' && !w.writes) {                // any controller as it lies, from the first one on: the panel's is at 18000
+            for (unsigned k = 0; k < n; ++k) b.say("hand q %x: %08x\n", w.at + 4 * k, bus[i].dpRd(w.at + 4 * k));
+        } else if (w.kind == 'x') {
+            rc = l.sum();
+            b.say("hand x rc=%d lanes=%08x sums %04x %04x %04x\n", rc, l.lane(), l.sums[0], l.sums[1], l.sums[2]);
+        } else if (w.kind == 't') {
+            l.trained = x1e_typec_dp::dpLinkTrain(s.io, l.swing, l.rate, uint8_t(l.lanes), s.caps, uint8_t(w.at ? l.repeaters.count : 0));
+            const auto &t = l.trained;
+            l.linked = true;
+            b.say("hand t rc=%d stage=%d cr=%u eq=%u pattern=%u v=%u p=%u lanes=%02x.%02x.%02x.%02x.%02x.%02x ready=%x repeaters=%u segment=%u aux=%d/%08x\n", t.rc, t.stage, t.crLoops, t.eqLoops, t.tps, t.v,
+                  t.p, t.status[0], t.status[1], t.status[2], t.status[3], t.status[4], t.status[5], t.readyFail, t.repeaters, t.segment, t.auxRc, t.auxIntr);
+        } else if (w.kind == 's') {
+            rc = l.show(l.mode);
+            b.say("hand s rc=%d %ux%u video=%08x lanes=%08x\n", rc, l.mode.hdisplay, l.mode.vdisplay, l.video, l.lane());
+        } else if (w.kind == 'l') {
+            l.unlink();
+            l.lanes = w.v[0] == 4 || w.v[0] == 1 ? w.v[0] : 2;
+            rc = x1e_typec_dp::dpRateFor(uint16_t(w.at), l.rate) ? l.light(plugged_.plug[i].turned) : -1;
+            const int fed = rc ? rc : l.feed();
+            b.say("hand l rc=%d fed=%d phy=%02x.%02x.%02x repeaters=%u\n", rc, fed, l.ready, l.common, l.state, l.repeaters.count);
+        }
+        __atomic_store_n(&w.state, uint32_t(Word::Done), __ATOMIC_RELEASE);
+        return true;
+    }
+    void byHand(unsigned i)
+    {
         holds = true;
         for (unsigned idle = 0; idle < 6000 && plugged_.shows(i); ++idle) {
             b.pause(50000);
-            if (__atomic_load_n(&word.state, __ATOMIC_ACQUIRE) != Word::Asked) continue;
-            idle = 0;
-            auto &w = word;
-            uint8_t d[16]{};
-            uint32_t in = 0;
-            int rc = 0;
-            const uint32_t n = w.n < 16 ? w.n : 16;
-            if (w.kind == 'e') { __atomic_store_n(&w.state, uint32_t(Word::Done), __ATOMIC_RELEASE); break; }
-            if (w.kind == 'a') {
-                for (unsigned k = 0; k < n; ++k) d[k] = uint8_t(w.v[k]);
-                rc = x1e_typec_dp::dpAuxTransfer(s.io, w.writes ? x1e_typec_dp::kAuxNativeWr : x1e_typec_dp::kAuxNativeRd, w.at, d, n, false, &in);
-                b.say("hand a %x %c rc=%d %08x: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", w.at, w.writes ? 'w' : 'r', rc, in, d[0], d[1], d[2], d[3], d[4],
-                      d[5], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]);
-            } else if (w.kind == 'c' || w.kind == 'p' || w.kind == 'd') {
-                for (unsigned k = 0; k < n; ++k) {
-                    const uint32_t at = w.at + 4 * k;
-                    if (w.writes) { if (w.kind == 'c') l.wr(at, w.v[k]); else if (w.kind == 'p') bus[i].phyWr(at, w.v[k]); else bus[i].dispWr(at, w.v[k]); }
-                    else b.say("hand %c %x: %08x\n", w.kind, at, w.kind == 'c' ? l.rd(at) : w.kind == 'p' ? bus[i].phyRd(at) : bus[i].dispRd(at));
-                }
-            } else if (w.kind == 't') {
-                l.trained = x1e_typec_dp::dpLinkTrain(s.io, l.swing, l.rate, uint8_t(l.lanes), s.caps, uint8_t(w.at ? l.repeaters.count : 0));
-                const auto &t = l.trained;
-                l.linked = true;
-                b.say("hand t rc=%d stage=%d cr=%u eq=%u pattern=%u v=%u p=%u lanes=%02x.%02x.%02x.%02x.%02x.%02x ready=%x repeaters=%u segment=%u aux=%d/%08x\n", t.rc, t.stage, t.crLoops, t.eqLoops, t.tps, t.v,
-                      t.p, t.status[0], t.status[1], t.status[2], t.status[3], t.status[4], t.status[5], t.readyFail, t.repeaters, t.segment, t.auxRc, t.auxIntr);
-            } else if (w.kind == 's') {
-                rc = l.show(l.mode);
-                b.say("hand s rc=%d %ux%u video=%08x lanes=%08x\n", rc, l.mode.hdisplay, l.mode.vdisplay, l.video, l.lane());
-            } else if (w.kind == 'l') {
-                l.unlink();
-                l.lanes = w.v[0] == 4 || w.v[0] == 1 ? w.v[0] : 2;
-                rc = x1e_typec_dp::dpRateFor(uint16_t(w.at), l.rate) ? l.light(plugged_.plug[i].turned) : -1;
-                const int fed = rc ? rc : l.feed();
-                b.say("hand l rc=%d fed=%d phy=%02x.%02x.%02x repeaters=%u\n", rc, fed, l.ready, l.common, l.state, l.repeaters.count);
-            }
-            __atomic_store_n(&w.state, uint32_t(Word::Done), __ATOMIC_RELEASE);
+            if (heard(i, false)) { idle = 0; if (word.kind == 'e') break; }
         }
         holds = false;
     }
@@ -373,8 +383,9 @@ template<class Board> struct Trial {
                 l.tries = 0;
                 rc = l.up(plugged_.plug[i].turned, pictureLanes(i), 5400);
                 const auto &t = l.trained;
-                b.say("screen port=%u link rc=%d %u Mbit/s x%u tries=%u stage=%d cr=%u eq=%u pattern=%u v=%u p=%u lanes=%02x.%02x.%02x repeaters=%u segment=%u phy=%02x.%02x.%02x\n", i, rc,
-                      l.rate.mbps, l.lanes, l.tries, t.stage, t.crLoops, t.eqLoops, t.tps, t.v, t.p, t.status[0], t.status[1], t.status[2], t.repeaters, t.segment, l.ready, l.common, l.state);
+                b.say("screen port=%u link rc=%d %u Mbit/s x%u tries=%u stage=%d cr=%u eq=%u pattern=%u v=%u p=%u lanes=%02x.%02x.%02x repeaters=%u segment=%u phy=%02x.%02x.%02x starts=%u\n", i, rc,
+                      l.rate.mbps, l.lanes, l.tries, t.stage, t.crLoops, t.eqLoops, t.tps, t.v, t.p, t.status[0], t.status[1], t.status[2], t.repeaters, t.segment, l.ready, l.common, l.state, l.starts);
+                if (rc || l.worst) b.say("screen port=%u the first try was %d, stage=%d ready=%x\n", i, l.worst, l.first.stage, l.first.readyFail);
                 if (!rc) rc = offers(i) ? pictures(i, share, stays) : -51;
                 l.down();
             }
@@ -453,7 +464,9 @@ template<class Board> struct Trial {
             if (rc) { if (runs || !first) share.end(share.who, !first); return rc; }      // the system knows of it once the first mode ran
             b.mark("in use");
             unsigned wanted = 0;
+            holds = true;
             const int end = watch(i, share, stays, wanted);
+            holds = false;
             b.mark("engine off");
             share.end(share.who, end != 2);
             if (end != 2) return end;
@@ -466,15 +479,28 @@ template<class Board> struct Trial {
     {
         const uint64_t from = b.now();
         uint64_t looked = from;
+        uint32_t said = plugged_.plug[i].events;
         for (unsigned bad = 0, told = 0;;) {
             b.pause(100000);
+            // It has something to say: that it can do more than before counts at once.
+            if (const uint32_t now = plugged_.plug[i].events; now != said) {
+                said = now;
+                uint8_t v[3]{};
+                if (plugged_.shows(i) && x1e_typec_dp::dpcdR(screen_[i].io, 0, v, 3) && v[1] > screen_[i].caps[1] && link_dp[i].rate.bwCode < v[1] && link_dp[i].rate.mbps < 5400) {
+                    b.say("screen port=%u abilities %02x %02x %02x: once more\n", i, v[0], v[1], v[2]);
+                    return 1;
+                }
+            }
+            (void)heard(i, true);
             if (!plugged_.shows(i) || !stays(b.now() - from)) return 0;
             if (const unsigned w = share.asked(); w && w <= offer.count) { wanted = w - 1; return 2; }
             if (b.now() - looked < 2000000) continue;
             looked = b.now();
             if (const uint64_t s = (looked - from) / 1000000; s / 2 == 5 || s / 60 > told) {
                 told = unsigned(s / 60);
-                b.say("screen port=%u after %llu s pictures=%u copy us=%u most=%u waited=%u late=%u\n", i, (unsigned long long)s, share.pictures, share.copied, share.most, share.waited, share.late);
+                b.say("screen port=%u after %llu s pictures=%u copy us=%u most=%u waited=%u late=%u lanes=%08x\n", i, (unsigned long long)s, share.pictures, share.copied, share.most, share.waited,
+                      share.late, link_dp[i].lane());
+                if (!told) { const bool can = link_dp[i].sum(); b.say("screen port=%u sums=%u %04x %04x %04x\n", i, can, link_dp[i].sums[0], link_dp[i].sums[1], link_dp[i].sums[2]); }
             }
             const uint32_t v = link_dp[i].lane();
             const uint32_t need = link_dp[i].lanes > 2 ? 0x017777 : link_dp[i].lanes > 1 ? 0x010077 : 0x010007;

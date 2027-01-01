@@ -1052,7 +1052,8 @@ struct SurfaceLayer {
 };
 
 #ifdef SURFACE_SCREENS
-// debug.surface_screen: how it is with the external display (ScreenHead.h, dump). Root reads it.
+// debug.surface_screen: how it is with the external display (ScreenHead.h, dump). Root reads it, and for finding a fault writes "w AT VALUE" (one of the
+// engine's registers), "r AT N" (they are read with the next dump), "f COLOUR" (into all pictures) or "c N VALUE" (the interface's settings), in hexadecimal.
 static m7::ScreenHead *theFar;
 static int screenSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
@@ -1060,6 +1061,14 @@ static int screenSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req
     auto *far = __atomic_load_n(&theFar, __ATOMIC_ACQUIRE);
     if (!far) return SYSCTL_OUT(req, "none", 5);
     if (proc_suser(current_proc())) return EPERM;
+    if (req->newptr) {
+        char word[40]{};
+        if (req->newlen >= sizeof(word)) return EINVAL;
+        if (const int rc = SYSCTL_IN(req, word, req->newlen)) return rc;
+        char *end = word + 1;
+        const unsigned a = unsigned(strtoul(end, &end, 16)), v = unsigned(strtoul(end, &end, 16));
+        return far->poke(word[0], a, v) ? 0 : EINVAL;
+    }
     auto *text = static_cast<char *>(IOMallocZero(room));
     if (!text) return ENOMEM;
     const size_t n = far->dump(text, room);
@@ -1067,7 +1076,7 @@ static int screenSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req
     IOFree(text, room);
     return err;
 }
-SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_screen, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, screenSwitch, "A", "Surface display: the external one");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_screen, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, screenSwitch, "A", "Surface display: the external one");
 // The external display's part of all that. How it is described follows upstream's createDisplayAttributes for its second screen (X1EGopDisplay.cpp,
 // X1EExternalDisplay.h, sqlsec eaa3489).
 void SurfaceDisplay::makeFar(IOService *provider)

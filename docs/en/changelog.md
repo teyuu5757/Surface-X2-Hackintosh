@@ -8,13 +8,52 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.38 (2027-01-01)
+
+- **The resolution is no longer lower after the dock was plugged in again.** With 0.10.37 the display came back by itself when the dock was pulled and plugged, but only with 1080p at 60 Hz instead of 4K at 30 Hz. A dock first says that a display is there, and some tenths of a second later that it has looked at it. We asked for its abilities in between, and it offered half of its rate and stayed with that until the next plug. Now we wait for the second word, for 2.5 seconds at most.
+- **When a dock in use says that it can do more, the link is made anew by itself.**
+- [Measured] After the start, and after two plugs made by resetting the connector, the link had 5.4 Gb/s on each lane and 4K at 30 Hz. All five modes had whole pictures, and none was late.
+- [Measured] With the dock really pulled and plugged in again, the display came back by itself, still in 4K at 30 Hz.
+- [Host] 65 groups of tests pass, with two new cases: a dock that offers less at first and more later, and one that only has something to say.
+
+## 27.3-0.10.37 (2027-01-01)
+
+**External displays work.** This entry includes 27.3-0.10.33 to 0.10.36. It is about ordinary USB-C docks and adapters, not Thunderbolt and USB4 docks.
+
+- **The link comes up.** Until now no signal arrived on the picture's lanes. In September 2026 Qualcomm corrected nearly all values and the order of the start for the picture's part of this chip, and ours were the ones from before. With the new ones both ends agreed at the first try. And the pair of lanes that USB 3 has is no longer touched.
+- **The picture is no longer black or flickering.** The DisplayPort controller has a brake that is meant for compressed pictures, and it is on after a start. With it each refresh stood still after its first line. Now it is taken off before every picture.
+- **Off and on again, and other resolutions, work.** Once it has sent a picture, the controller goes on believing that it does, and the second time nothing came up. Now it is reset before every start.
+- The tools for the search have stayed. `debug.surface_usb4="screen x"` reads the sums that the display makes of the picture it gets, so that is known without looking at it. `debug.surface_screen` reads and writes the display engine's registers. Both are for root only, and a wrong word restarts the machine.
+
+**Results**
+
+With a 27-inch 4K display on an HDMI dock in the upper USB-C port:
+
+| Test | Result |
+| --- | --- |
+| The link | two lanes of 5.4 Gb/s, at the first try |
+| A start | the display comes on with the desktop, in 4K at 30 Hz |
+| 4K at 30 Hz, 1080p at 120 and 60 Hz, 720p at 60 Hz | whole pictures in all of them, and none was late |
+| Displays dark and woken again | works |
+| Off and on three times | came up at the first try each time |
+
+- [Measured] Whether the picture arrives is known from the display's own sums. They were the same 12 times in a row for the controller's test picture, so they can be trusted.
+- [Measured] The built-in panel, films, reading text, sound and Wi-Fi work as before, without a crash.
+- [Host] 65 groups of tests pass. The model of the display's part has the new rules: USB 3's pair of lanes must not be touched, and no picture may go out while the brake is on.
+- The processor copies each picture to the display's memory, which takes about 6 to 14 ms in 4K. Nothing is copied while the picture stands still.
+- 4K has only 30 Hz because this dock has no more: two lanes, and no compression.
+- [Measured] Pulled and plugged while the system ran, the display came back by itself, but at a lower rate; see 27.3-0.10.38.
+- Not tried yet: the lower USB-C port, other docks and displays, adapters with four lanes, and 8.1 Gb/s. Sound through the dock is not made yet.
+- Known: the lowest rate, 1.62 Gb/s, did not come up when tried by hand. It is not needed in normal use.
+- Values and order are from Linux's `phy-qcom-qmp-combo.c` with the patches 2306–2314 and 2347–2349 of omarchy-pkgs (72b9136), used as a specification only.
+
 ## 27.3-0.10.32 (2027-01-01, not taken)
 
 - **Tried: the kernel's busy functions all begin on a cache line. Nothing got faster, and the change was taken back.** When the results were measured anew, new memory took longer than with 27.3-0.10.11 (1.9 µs instead of 1.6). Not one instruction on that way had changed, only the places of the functions, so the places were the suspect.
 - [Measured] With the functions in line, a thread took 9.9 to 10.1 µs, new memory 1.9 to 2.0 µs and a program's start 1.15 to 1.16 ms, the same as with 27.3-0.10.31. The guess was wrong.
 - [Measured] How long new memory takes depends on how much of the memory holds files at that moment: after they had been put out, it took 1.76 µs instead of 1.98 in the same start. The rest of the difference is not explained yet.
 - [Measured] Making a thread differs by about a tenth between starts of one and the same version (9.9 to 11.1 µs), so a single start does not show a small difference.
-- Please use 27.3-0.10.31. The results in the README were measured with it too.
+- The results in the README were measured with 27.3-0.10.31.
 
 ## 27.3-0.10.31 (2027-01-01)
 

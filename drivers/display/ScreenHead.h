@@ -16,7 +16,7 @@
 
 namespace m7 {
 struct ScreenHead {
-    static constexpr unsigned glyphBytes = 65536, glyphs = 2, none = ~0u;
+    static constexpr unsigned reach = 0x50000, glyphBytes = 65536, glyphs = 2, none = ~0u;
     surface6::Window regs{}, bus{};
     ScanBoard *board = nullptr;                                 // the panel's: it knows whether the engine reaches the memory
     IOMemoryMap *map = nullptr;
@@ -60,10 +60,28 @@ struct ScreenHead {
             for (unsigned i = 0; i < p.n; ++i) put(" %x=%x", p.r[i], get(base + p.r[i]));
             put("\n", 0, 0);
         }
-        put("joint: %x bus %x", get(0x4f004), busGet(0xb0));
+        // What is in the picture that is seen, as the engine should find it: nine places spread over it.
+        for (unsigned i = 0; i < 9; ++i) put(i ? " %x" : "pixels: %x", *reinterpret_cast<const volatile unsigned *>(slot(seen) + (now().height * (2 * i + 1) / 18) * row + (now().width * (2 * i + 1) / 18) * 4), 0);
+        put("\njoint: %x bus %x", get(0x4f004), busGet(0xb0));
         put(" %x %x", busGet(0xb8), busGet(0xbc));
         put(" %x %x\n", busGet(0x200), busGet(0x204));
+        for (unsigned i = 0; i < askedN; ++i) put(i % 8 ? " %x" : i ? "\n%x" : "asked:\n%x", get(askedAt + 4 * i), 0);
+        if (askedN) put("\n", 0, 0);
         return n;
+    }
+
+    // For finding out by hand: one of the engine's registers, some of them to be read with the next dump, or all pictures in one colour.
+    unsigned askedAt = 0, askedN = 0;
+    bool poke(char kind, unsigned a, unsigned v)
+    {
+        if (kind == 'c') { if (a > 2) return false; (a == 0 ? pipe.config : a == 1 ? pipe.second : pipe.active) = v; return true; }       // from the next start on
+        if (kind == 'r' && !(a & 3) && v <= 64 && a + 4 * v <= reach) { askedAt = a; askedN = v; return true; }
+        if (!pipe.runs || !room) return false;
+        if (kind == 'w' && a < reach && !(a & 3)) { set(a, v); return true; }
+        if (kind != 'f') return false;
+        for (unsigned n = 0; n < slots; ++n) for (unsigned i = 0; i + 4 <= size; i += 4) *reinterpret_cast<volatile unsigned *>(slot(n) + i) = a;
+        __asm__ volatile("dsb oshst" ::: "memory");
+        return true;
     }
 
     // For ScreenPipe.
@@ -90,7 +108,7 @@ struct ScreenHead {
     {
         using Share = surface6::ScreenShare;
         if (!ready()) return Share::NoStore;
-        if (!regs.data && !regs.open(surface6::DisplayMap::dpu, 0x50000, true)) return Share::NoRegisters;
+        if (!regs.data && !regs.open(surface6::DisplayMap::dpu, reach, true)) return Share::NoRegisters;
         if (!bus.data && !bus.open(surface6::DisplayMap::vbif, 0x3000, true)) return Share::NoRegisters;
         if (map) return Share::Fine;
         at = board ? __atomic_load_n(&board->screenAt, __ATOMIC_ACQUIRE) : 0;

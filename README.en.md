@@ -31,7 +31,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.10.31`, confirmed on the Surface |
+| **Current version** | `27.3-0.10.38`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -112,7 +112,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Feature | State | Details |
 | --- | :---: | --- |
 | Keyboard cover and its trackpad | 🔴 | Does not work. The driver is written (27.3-0.9.0), but has not been tried on the Surface |
-| External displays | 🔴 | Does not work. With an ordinary USB-C dock, the display's model and modes can be read and the system sees a second screen, but there is no picture yet |
+| External displays | 🟡 | Partly works. With an ordinary USB-C dock or adapter the display comes on with the start, extends the desktop and can change its resolution. It also comes back by itself when it is pulled and plugged while the system runs. The HDMI dock used for the tests has 4K at 30 Hz or 1080p at 120 Hz at most. Only the upper port and one display have been tried |
 | Thunderbolt and USB4 docks | 🔴 | Does not work. Only devices with a disk in them are supported so far, see [Known problems](#known-problems) |
 
 Sound, the cameras, automatic brightness, video in hardware and the NPU are installed only in the macOS on the internal SSD so far, not on the external one.

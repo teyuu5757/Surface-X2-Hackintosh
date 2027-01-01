@@ -555,10 +555,16 @@ public:
         board->screener = current_thread();
         auto &share = board->shared->screen;
         unsigned failed[surface_usb4::ports]{}, said[surface_usb4::ports]{};
+        uint64_t came[surface_usb4::ports]{};
         for (;; IOSleep(200)) for (unsigned i = 0; i < surface_usb4::ports; ++i) {
             const uint32_t events = trial->plugged_.plug[i].events;
-            if (!trial->plugged_.shows(i)) { failed[i] = 0; continue; }
+            if (!trial->plugged_.shows(i)) { failed[i] = 0; came[i] = 0; continue; }
+            // A dock says that a display is there, and some tenths of a second later, with bit 7, that it has looked at it. Asked before that, one offered
+            // half of its rate, and stayed with it until the next plug: 1080p where 4K had been [measured, 27.3-0.10.37]. Some never say the second.
+            if (!came[i]) came[i] = board->now();
+            if (!(trial->plugged_.plug[i].flags >> 7) && board->now() - came[i] < 2500000) continue;
             if (events != said[i]) { said[i] = events; if (failed[i] == 3) failed[i] = 2; }
+            if (!__atomic_load_n(&showing, __ATOMIC_ACQUIRE)) failed[i] = 0;    // and root's word to show it begins anew
             if (!__atomic_load_n(&showing, __ATOMIC_ACQUIRE) || failed[i] == 3 || !share.there()) continue;
             board->screenPort = i;
             board->screenStep = 0;
@@ -569,6 +575,7 @@ public:
             });
             board->screens.good();
             failed[i] = rc < 0 ? failed[i] + 1 : 0;
+            if (!rc) came[i] = 0;                               // it was pulled: what is there now may be new
             board->say("screen port=%u end=%d%s\n", i, rc, failed[i] == 3 ? ", and is left alone until its plug says something new" : "");
             if (rc < 0) IOSleep(3000);
         }

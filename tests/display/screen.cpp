@@ -82,11 +82,11 @@ int main()
             for (unsigned n = 1; n < 11; ++n) must(e->r[l + 0x44 + 0x30 * n] == 0xc0c0);
         }
         must(e->r[0x160fc] == 0xc0000 && e->r[0x1612c] == 0xc0000 && e->r[0x16130] == 0xc && e->r[0x160e4] == 2 && e->r[0x4f004] == 3 && e->r[0x160f4] == 1u << interface && e->r[0x16110] == 1u << interface);
-        must(e->r[I] == 1 && e->r[I + 0x25c] == 0xf0002 && (e->r[I + 4] >> 29) == 3 && e->r[I + 0x60] == 0x11);
+        must(e->r[I] == 1 && e->r[I + 0x25c] == 0xf0002 && e->r[I + 4] == 0 && e->r[I + 0x60] == 0x101 && !e->r[I + 0x2c] && !e->r[I + 0x34] && !e->r[I + 0x40] && e->r[I + 0x3c] == e->r[I + 0x64]);   // as the panel's
         // The timing: the interface counts pairs of pixels.
         const unsigned line = e->r[I + 8] >> 16;
         must(line == m.hTotal / 2u && e->r[I + 0xc] == line * m.vTotal && e->r[I + 0x3c] >> 16 == line - 1 && (e->r[I + 0x3c] >> 16) - (e->r[I + 0x3c] & 0xffff) + 1 == half);
-        must((e->r[I + 0x34] + 1 - e->r[I + 0x2c]) == line * m.height && e->r[I + 0x50] == 2);
+        must((e->r[I + 0x24] + 1 - e->r[I + 0x1c]) == line * m.height - (e->r[I + 0x3c] & 0xffff) && e->r[I + 0x50] == 2);
         must((e->v[0xb8] & 0xffff) == 0x2020 && (e->v[0xbc] & 0xff) == 0x20 && e->v[0x200] == 0xecff);
         ++modes;
         // A picture, and the pointer: at an edge only the part inside is fetched, and from its own place in the glyph.

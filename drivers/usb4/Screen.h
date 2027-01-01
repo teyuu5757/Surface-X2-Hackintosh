@@ -26,7 +26,8 @@ static constexpr uint32_t displayBus = 0x80b0;                  // the clock wit
 template<class Bus> struct Screen {
     using Usb = Phy<Bus>;
     static constexpr unsigned DpPlls = 0x2000, Dp = 0x2400;     // of the PHY
-    static constexpr unsigned PowerOf = 0x18, AuxSet = 0x20, AuxMask = 0x54, Bias = 0xdc;
+    static constexpr unsigned PowerOf = 0x18, AuxSet = 0x20, AuxMask = 0x54, Bias = 0xdc, Forward = 0x2f4;
+    static constexpr uint8_t channelOnly = 0x7d;                // PowerOf: on, with the picture's lanes as they wait for it
     static constexpr uint8_t dpMode = 2, dpReset = 3;           // in the PHY's mode, and in its overrides
     static constexpr uint32_t none = UINT32_MAX;
     enum Why : int { Fine = 0, NoBus = -1, NotUsb3 = -2, NoClock = -3, NoAnswer = -4, NoPhy = -5 };
@@ -62,7 +63,9 @@ template<class Bus> struct Screen {
     static constexpr uint8_t aux[10] = {0x00, 0x13, 0x06, 0x00, 0x0a, 0x26, 0x0a, 0x03, 0xb7, 0x03};
     void channel()
     {
-        b.phyWr(DpPlls + Bias, 0x1c);
+        b.phyWr(DpPlls + Forward, 0x3f);
+        b.phyWr(Dp + PowerOf, channelOnly);
+        b.phyWr(DpPlls + Bias, 0x17);
         for (unsigned i = 0; i < 10; ++i) b.phyWr(Dp + AuxSet + 4 * i, aux[i]);
         b.phyWr(Dp + AuxMask, 0x1f);
     }
@@ -98,7 +101,6 @@ template<class Bus> struct Screen {
         bits(Usb::ToggleDp, 1, 0);
         b.phyWr(Usb::Mode, mode | dpMode);
         bits(Usb::Override, dpReset, 0);
-        b.phyWr(Dp + PowerOf, 0x67);                            // on, but for the picture's lanes
         channel();
         if ((b.phyRd(Dp + AuxSet + 4 * 8) & 255) != aux[8]) return NoPhy;       // it does not keep what is written: still in its reset
         b.mark("screen aux");
