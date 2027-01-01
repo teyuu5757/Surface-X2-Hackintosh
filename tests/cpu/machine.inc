@@ -33,7 +33,7 @@ struct IOService { virtual ~IOService() {} virtual bool start(IOService *) { ret
 
 struct Done {};
 struct Machine {
-    enum Case { Good, Capped, Deaf, NoTable, Skipped, Falls, Lowered, Garbage, DeadCore, OnBattery, Slow, FastDeaf, NoFast, Burst, Sleeps, Refuses, Modes, Early, FallsSaving, FirstDeaf } what = Good;
+    enum Case { Good, Capped, Deaf, NoTable, Skipped, Falls, Lowered, Garbage, DeadCore, OnBattery, Slow, FastDeaf, NoFast, Burst, Sleeps, Refuses, Modes, Early, FallsSaving, FirstDeaf, SleepsSaving } what = Good;
     uint64_t us = 9000000, limit = 0;
     std::string file, trail;
     bool have = false;

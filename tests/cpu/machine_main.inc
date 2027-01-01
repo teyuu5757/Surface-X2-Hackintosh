@@ -40,7 +40,7 @@ static void modes(const surface6::CpuGovernor *g)
 uint32_t SurfaceCPU::nap(unsigned ms)
 {
     // Three sleeps, 20 s apart and a second long. The share is still there after the first. After the second it is off, after the third its settings are gone as well.
-    if (static unsigned turn; hw.what == Machine::Sleeps || hw.what == Machine::Refuses) {
+    if (static unsigned turn; hw.what == Machine::Sleeps || hw.what == Machine::Refuses || hw.what == Machine::SleepsSaving) {
         if (hw.us < 29000000) turn = 0;
         if (hw.us >= 29000000 + 20000000ull * (turn / 2) + turn % 2 * 1000000 && turn < 6) {
             using P = surface6::PlatformClient;
@@ -49,6 +49,7 @@ uint32_t SurfaceCPU::nap(unsigned ms)
             else {
                 if (turn > 2) P::state = 2;
                 if (turn > 4) P::size = 0;
+                if (hw.what == Machine::SleepsSaving) { hw.level[0] = 16; hw.level[1] = 13; }      // as after a start
                 tell(kIOMessageSystemWillPowerOn);
                 tell(kIOMessageSystemHasPoweredOn);
             }
@@ -97,7 +98,7 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
     surface6::HeatNote::now = -1;
     for (unsigned n = 0; n < 2; ++n) surface6::ClockNote::say(n, 0, 0);
     if (what == Machine::OnBattery) surface6::board.power(false, 60, 9000, 1);
-    if (what == Machine::Early || what == Machine::FallsSaving || what == Machine::FirstDeaf) surface6::board.wantedMode = 1;
+    if (what == Machine::Early || what == Machine::FallsSaving || what == Machine::FirstDeaf || what == Machine::SleepsSaving) surface6::board.wantedMode = 1;
     hw.limit = 9000000 + uint64_t(seconds) * 1000000;
     auto *cpu = static_cast<SurfaceCPU *>(calloc(1, sizeof(SurfaceCPU)));
     new (cpu) SurfaceCPU();
@@ -187,5 +188,7 @@ int main(int argc, char **)
     run(M::FallsSaving, nullptr, 200, [] { assert(SAYS("now=1 rests=1") && SAYS("cpu state=5") && hw.cores == ~0ull && surface6::Told::rests == 2 && !surface6::Told::on && hw.level[1] == 13); });
     // The saver where only the faster group can be governed: it has to do its share of the work, at no more than the saver's clock, and nobody rests.
     run(M::FirstDeaf, nullptr, 80, [] { assert(SAYS("cpuruns first=0 second=1") && SAYS("now=1 rests=0") && hw.cores == ~0ull && !surface6::Told::rests && hw.mhz(6) == 902); });
-    puts("PASS SurfaceCPU.cpp from its start to a minute of governing, every change of the mode, and seventeen ways in which it ends or holds back");
+    // After a sleep the power processor has the levels of a start: the resting group is set down again, and the scheduler is not told twice.
+    run(M::SleepsSaving, nullptr, 100, [] { assert(SAYS("cpucachewake") && hw.cores == 0x3f && hw.mhz(6) == 355 && hw.mhz(0) == 902 && surface6::Told::rests == 1); });
+    puts("PASS SurfaceCPU.cpp from its start to a minute of governing, every change of the mode, and eighteen ways in which it ends or holds back");
 }
