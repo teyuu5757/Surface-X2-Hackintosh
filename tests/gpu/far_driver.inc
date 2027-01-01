@@ -17,6 +17,11 @@ struct Device {
     unsigned touched=0, actlr=0x21;
     struct {
         std::string waiting, disk;
+        char *early=nullptr;
+        unsigned offset=0, limit=512*1024;
+        int hardError=0;
+        bool hard=true, takes=true;
+        bool kept() const {return waiting.empty();}
         __attribute__((format(printf,2,3))) void line(const char *format,...) {
             char text[768];
             va_list ap;
@@ -25,7 +30,7 @@ struct Device {
             va_end(ap);
             waiting+=text;
         }
-        void flush() {disk+=waiting;waiting.clear();}
+        void flush() {if (!takes) return;disk+=waiting;waiting.clear();}
     } journal;
     // The last whole line on the disk says what this is.
     unsigned touch(unsigned value=0) {
@@ -75,5 +80,21 @@ int main()
     const unsigned touched=d.touched;
     m7::farLook=3<<8|77;d.turnipFar(0x10000);
     assert(d.touched==touched && strstr(m7::farText,"step=77 of 13: nothing = 0 why=8"));
-    puts("each step is on the disk before it is taken: ok");
+    // Each way in which the line may not be on the disk, and then the same step once more.
+    char memory=0;
+    for (int how=0;how<5;how++) {
+        auto &j=d.journal;
+        if (how==0) j.takes=false;
+        if (how==1) j.offset=j.limit;
+        if (how==2) j.hardError=5;
+        if (how==3) j.early=&memory;
+        if (how==4) j.hard=false;
+        const unsigned before=d.touched;
+        m7::farLook=unsigned(10+2*how)<<8|2;d.turnipFar(0x10000);
+        assert(d.touched==before && strstr(m7::farText,"step=2 of 13: nothing = 0 why=9"));
+        j.takes=j.hard=true;j.offset=0;j.hardError=0;j.early=nullptr;
+        m7::farLook=unsigned(11+2*how)<<8|2;d.turnipFar(0x10000);
+        assert(d.touched==before+1 && strstr(m7::farText,"step=2 of 13: the cache's version, first bank = 5 why=0"));
+    }
+    puts("each step is on the disk before it is taken, or is not taken: ok");
 }

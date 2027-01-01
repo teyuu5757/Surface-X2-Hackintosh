@@ -18,6 +18,7 @@ struct Model {
     bool there=true, deaf=false, lockedTable=false, lockedSmmu=false, stuck=false;
     bool announced=false;       // the journal has what comes now
     bool mayRead=false;         // one of the last steps: only these read the GPU's registers
+    unsigned full=~0u;          // so many lines the journal still takes
     std::string last;
     Model() {
         cache[0x64000]=0x06000000;cache[0x6400c]=12u<<28;
@@ -26,7 +27,12 @@ struct Model {
         for (unsigned n:{9u,11u}) cache[n*0x1000+4]=2;
         gpu[0x3c00]=7;gpu[0x3c01]=0;gpu[0x3c02]=0;smmu[0x10004]=0x21;
     }
-    void next(const char *what,unsigned) {announced=true;last=what;++told;}
+    bool back=false;            // on the way back, which goes without the journal
+    bool next(const char *what,unsigned) {
+        if (told>=full) return announced=back;
+        last=what;++told;
+        return announced=true;
+    }
     bool farOpen() {return there;}
     unsigned far(unsigned place,unsigned offset) {
         assert(announced && place<Far::Places && offset<Far::windowBytes && !(offset&3));
@@ -155,6 +161,28 @@ int main() {
         const unsigned writes=m.writes;
         assert(!ask(m,f,1,0,look) && m.writes==writes);
         assert(ask(m,f,0,0,look) && f.cache()==0 && m.writes==writes);
+    }
+    {   // What the journal does not take is not done: no step, and a switch stops where it is. The way back stays open.
+        Model m;Far f(m);f.bank=0x10000;
+        m.full=0;
+        assert(ask(m,f,0,0,step(1)) && f.stepWhy==Far::NotSaid && !f.seen && !m.reads && !m.writes);
+        for (unsigned lines=0;lines<3;lines++) {
+            Model o;Far g(o);g.bank=0x10000;
+            const unsigned look=readAll(o,g);
+            o.full=o.told+lines;
+            assert(ask(o,g,1,0,look) && g.cache()==-1 && g.why==Far::NotSaid && !g.numbered && !o.gpu[0x3c01] && !o.gpu[0x3c02]);
+            assert(g.level==(lines==2) && !o.writes==!lines);
+            o.back=true;
+            assert(ask(o,g,0,0,look) && g.cache()==0 && o.cache[0x9004]==2);
+        }
+        Model o;Far g(o);g.bank=0x10000;
+        const unsigned look=readAll(o,g);
+        o.full=o.told;
+        assert(ask(o,g,0,1,look) && g.prefetch()==-1 && g.mmuWhy==Far::NotSaid && !o.writes && o.smmu[0x10004]==0x21);
+        o.full=~0u;
+        assert(ask(o,g,0,0,look) && ask(o,g,1,1,look) && g.cache()==1 && g.prefetch()==1);
+        o.full=o.told;o.back=true;
+        assert(ask(o,g,0,0,look) && !g.cache() && !g.prefetch() && o.smmu[0x10004]==0x21 && !o.gpu[0x3c01] && o.cache[0x9004]==2);
     }
     {   // The GPU lost its power: its registers are as after a reset, and both come back.
         Model m;Far f(m);f.bank=0x10000;

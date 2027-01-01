@@ -10,7 +10,7 @@
 //
 // One step at a time. On 27.3-1.0.8 the first two tries, to look at everything and to turn prefetch on, each had the Surface stand still and start again
 // by itself, and nothing said why. So root has each place read by its number (steps, below) with debug.surface_gpu_far=N, one register for a number, and
-// the journal has the step on the disk before the register is touched: after a restart its last line names the one. The switches,
+// the journal has the step on the disk before the register is touched: after a restart its last line names the one. What the disk did not take is not done. The switches,
 // debug.surface_gpu_cache (0 off, 1 the GPU's share, 2 the walker's too) and debug.surface_gpu_prefetch (0, 1), refuse until the places on their way
 // have been read in this start, and say in the same manner what they are about to write.
 //
@@ -46,7 +46,7 @@ constexpr unsigned farNumber(const char *text) {
 }
 
 // IO: far(place,offset) and far(place,offset,value) for the windows below, farOpen(), rd and wr for the GPU's registers counted in words, mmu(offset)
-// and mmu(offset,value) for its SMMU, delay(us), and next(words,number), which returns when that is on the disk.
+// and mmu(offset,value) for its SMMU, delay(us), and next(words,number), which returns when that is on the disk, or false when it is not.
 template<class IO> struct FarMemory {
     enum Place : unsigned {First,All,Every,Places,Mmu,Gpu};
     static constexpr uint64_t windows[Places]={0x21800000,0x20400000,0x20600000};
@@ -57,7 +57,7 @@ template<class IO> struct FarMemory {
     enum : unsigned {Trigger=1,Activate=1u<<1,Deactivate=2u<<1,IsOff=2,Done=1u<<4};
     enum : unsigned {Gbif=0x3c00,Scache0=0x3c01,Scache1=0x3c02};
     enum : unsigned {Actlr=4,Ahead=3u<<8|1u<<1|1u};
-    enum Why : unsigned {Fine,NoWindow,OtherCache,NotSetUp,NotOn,NotTaken,NotOff,NotRead,NoStep};
+    enum Why : unsigned {Fine,NoWindow,OtherCache,NotSetUp,NotOn,NotTaken,NotOff,NotRead,NoStep,NotSaid};
 
     // debug.surface_gpu_far=N reads the N-th of these, counted from 1, and nothing else: what is surely ours first, the suspects last.
     struct Step {unsigned place,at;const char *name;};
@@ -114,7 +114,7 @@ private:
         if (stepWhy) return;
         const Step &s=steps[n-1];
         if (s.place<Places && !opened && !(opened=io.farOpen())) {stepWhy=NoWindow;return;}
-        io.next(s.name,n);
+        if (!io.next(s.name,n)) {stepWhy=NotSaid;return;}
         value[n-1]=s.place==Mmu ? io.mmu(bank+s.at):s.place==Gpu ? io.rd(s.at):io.far(s.place,s.at);
         seen|=1u<<(n-1);
     }
@@ -127,7 +127,7 @@ private:
         // First the GPU uses no number, as none may be in use while its share changes. Zero is taken for what the registers have after a reset: nobody
         // reads them, so this is not known.
         if (numbered) {
-            io.next("the GPU uses no number",0);
+            io.next("the GPU uses no number",0);        // the way back is open also when the journal is full: all of it has been written in this start
             io.wr(Scache0,0);io.wr(Scache1,0);
             numbered=false;
         }
@@ -137,15 +137,15 @@ private:
             level=i;
         }
         for (unsigned i=0;i<2 && i<want;i++) if (level<=i) {
-            io.next("a share is set up",shares[i].number);
+            if (!io.next("a share is set up",shares[i].number)) {why=NotSaid;return;}
             if (!prepare(shares[i],shares[i].kib*1024/banks>>6)) {why=NotSetUp;return;}
-            io.next("a share is turned on",shares[i].number);
+            if (!io.next("a share is turned on",shares[i].number)) {why=NotSaid;return;}
             if (!turn(shares[i].number,Activate)) {why=NotOn;return;}
             level=i+1;
         }
         if (!level) return;
         constexpr unsigned scid=shares[0].number;
-        io.next("the GPU uses its number",scid);
+        if (!io.next("the GPU uses its number",scid)) {why=NotSaid;return;}
         io.wr(Scache1,second(scid));io.wr(Scache0,first(scid));
         numbered=true;
     }
@@ -156,7 +156,7 @@ private:
         const unsigned at=bank+Actlr, old=io.mmu(at);
         if (want) actlrBefore=old;
         const unsigned now=(old&~unsigned(Ahead))|(want ? unsigned(Ahead):actlrBefore&Ahead);
-        io.next(want ? "ACTLR with prefetch":"ACTLR as it was",now);
+        if (!io.next(want ? "ACTLR with prefetch":"ACTLR as it was",now) && want) {mmuWhy=NotSaid;return;}
         io.mmu(at,now);
         actlr=io.mmu(at);
         if (actlr==now) {ahead=want;return;}

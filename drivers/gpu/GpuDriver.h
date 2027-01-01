@@ -653,10 +653,12 @@ struct Device {
     }
     unsigned far(unsigned place,unsigned offset) {return farWindow[place].get(offset);}
     void far(unsigned place,unsigned offset,unsigned value) {farWindow[place].set(offset,value);}
-    // What is about to be touched, on the disk before it is (Journal::hard, run()): a machine that restarts leaves this line as its last.
-    void next(const char *what,unsigned number) {
+    // What is about to be touched, on the disk before it is: a machine that restarts leaves this line as its last. flush() waits for the volume and for the
+    // drive's cache (Journal::hard, run()). False when that did not happen: the journal is full, still in memory only, or the disk did not take it.
+    bool next(const char *what,unsigned number) {
         journal.line("M7 far next %s (%x)\n",what,number);
         journal.flush();
+        return journal.hard && !journal.early && journal.kept() && journal.offset<journal.limit && !journal.hardError;
     }
     // From the service thread in each of its rounds. BANK: the GPU's context bank in its SMMU.
     void turnipFar(unsigned bank,bool revived=false) {
