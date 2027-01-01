@@ -300,6 +300,23 @@ class Weights(unittest.TestCase):
         self.assertEqual((service.count("save_plan_cache("), service.count("*ent.npu_tmpl, &ent.npu_tmpl->host_wt_init)")), (2, 2))
 
 
+class Keep(unittest.TestCase):
+    def test_few_networks(self):
+        """27.3-1.1.3: what the service deletes on the disk, and that it asks only its own list for what is loaded."""
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "cdsp-npu"
+            shutil.copytree(ROOT / "third_party/snapdragon-hackintosh/cdsp-npu", folder)
+            for patch in sorted((ROOT / "drivers/npu/user/patches").glob("*.patch")):
+                subprocess.run(["patch", "-s", "-F", "0", "-d", folder, "-p1", "-i", patch], check=True)
+            service = (folder / "ane_system/x1e_aned.mm").read_text()
+            subprocess.run(["xcrun", "clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", folder, ROOT / "tests/npu/keep.cpp",
+                            "-o", f"{directory}/keep"], check=True)
+            Path(directory, "room").mkdir()
+            self.assertIn("PASS", subprocess.run([f"{directory}/keep", f"{directory}/room"], check=True, capture_output=True, text=True, timeout=60).stdout)
+        self.assertEqual((service.count("keep::once("), service.count("keep_few_networks();"), service.count("keep::used(")), (1, 1, 1))
+        self.assertIn("for (const auto &kv : g_cache().byId) if (sanitize_cache_id(kv.first) == name) return true;", service)
+
+
 class Rest(unittest.TestCase):
     def test_the_service_ends(self):
         """27.3-0.9.54: told to end, it does, also while it waits for an NPU that is not there yet, and tells the driver."""
