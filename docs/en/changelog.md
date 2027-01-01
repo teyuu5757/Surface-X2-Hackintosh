@@ -10,7 +10,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 
 ## 27.3-1.0.17 (2027-01-02)
 
-**Pages of memory are 16 KB now instead of 4, as on a Mac: programs start 10% to 13% sooner. Small jobs handed to the GPU in a row take 9 µs each instead of 41.**
+**Pages of memory are 16 KB now instead of 4, as on a Mac: programs start 10% to 13% sooner. Small jobs handed to the GPU in a row take 9 to 13 µs each instead of 41.**
 
 | [Measured] About 5 minutes after the start, the middle of three | 4 KB (27.3-1.0.15) | 16 KB (27.3-1.0.16) |
 | --- | ---: | ---: |
@@ -24,17 +24,21 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 
 - **Once open, programs should run as fast as before** [inferred]. The processor's own tables still have one entry for each 4 KB; what changed is how much the system prepares and keeps account of at a time.
 - **Memory:** the kernel itself needs about 270 to 300 MB less, for it has a quarter of the pages to keep account of. Each program takes a little more, `osascript` 26.4 MB instead of 20.8. Apple counts in pages how much background programs may hold before they are compressed: 195 MB with 4 KB and 655 MB with 16 KB, as on a Mac.
-- **Not clear yet:** making a thread takes one of two times with either size, about 11 or 12 µs, and the slower one came up more often with 16 KB. There were too few runs to tell it from chance. And one program that reads 4 KB at a time from the disk gets 84 MB/s, where it was 93 with 27.3-0.10.15 and pages of 4 KB. That was one run against an old version, so it has to be measured again with both sizes on the same day.
+- **Making a thread has become a little slower:** mostly about 12 µs, where it was 11 to 12, perhaps because a larger piece of each thread's stack has to be cleared [inferred]. The quickest run is still 10.7 µs.
+- Small reads from the disk by one program are as before: 91 to 92 MB/s in three runs, 93 with 27.3-0.10.15.
 - **The way back to 4 KB** is 27.3-1.0.15. Changing the argument by hand in the start menu does not work, because the boot loader refuses a changed line.
 
 | [Measured] 200 very small GPU jobs in a row | 27.3-1.0.15 | 27.3-1.0.17 |
 | --- | ---: | ---: |
-| Handed in one after another, each | 41.3 µs | **8.5 to 9.2 µs** |
-| Each waited for before the next | 43.1 µs | **35 µs** |
+| Handed in one after another, each | 41.3 µs | **8.5 to 13.2 µs** |
+| Each waited for before the next | 43.1 µs | **16 to 36 µs** |
+
+- Both rows were measured in two rounds. The first, just after the start, gave 8.5 to 9.2 and 35 to 36 µs, the second, 13 minutes after the start, 10.3 to 13.2 and 16 to 17 µs. Why they differ so much is not known. The same program takes 13 µs and 86 to 135 µs on an M4 Pro.
 
 - **Why handing in was slow:** for each job the GPU's rings were looked at 4.3 times on average, each time with a lock held for about 5 µs, of which the hardware took 1.4. Most of the rest was reading how far each ring has come, from a page that the processor cannot cache, twelve times for each look. Empty rings are not read any more, a submission looks once less, and a change of program does not wait for the lock. The pages of 16 KB changed at the same time; which part each has was not measured.
 - **No slow pictures any more when a program has just opened.** Drawing in tiles needs a piece of memory that used to begin small and was doubled again and again while the first pictures waited. Now its size follows from the number of triangles. [Measured] The longest picture in the first half second takes 6.8 ms instead of 11.3, and none is over 8.33 ms where two were.
 - **The GPU's private memory reaches the system cache, too.** [Measured] With 256 bytes in a row per thread, reads go from 51.9 to 67.6 GB/s and writes from 22.0 to 38.8. Of 135 kinds of drawing 37 are 2% to 8% faster, and none is more than 2% slower.
+- [Measured] Geekbench 7, the better of two runs each: **22281** in Metal (22276 in the other run, 21596 at best before), **2709** single-core and **16267** multi-core.
 - At the start the internal disk's driver opens 4 windows onto the firmware's tables instead of 2048.
 - [Measured] Of the 372 tests of upstream's conformance program only the known one failed; 86 groups of random kernels and 3000 comparisons byte by byte are right. A dragged window averages 119.5 and 119.6 frames a second, the slowest 1% are 98 and 106, the first within a minute of the start.
 - [Host] 74 tests pass.
