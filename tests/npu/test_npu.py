@@ -268,6 +268,23 @@ esac
             self.assertEqual([p for p in (system / "local").rglob("*") if p.is_file()], [])
 
 
+class Answers(unittest.TestCase):
+    def test_a_calculation_ends(self):
+        """27.3-1.1.2: what the service tells a program is read as Apple's ANEServices reads it, and nothing else in the service answers a calculation."""
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "cdsp-npu"
+            shutil.copytree(ROOT / "third_party/snapdragon-hackintosh/cdsp-npu", folder)
+            for patch in sorted((ROOT / "drivers/npu/user/patches").glob("*.patch")):
+                subprocess.run(["patch", "-s", "-F", "0", "-d", folder, "-p1", "-i", patch], check=True)
+            service = (folder / "ane_system/x1e_aned.mm").read_text()
+            start = service.index("static void answer_at_once(")
+            (Path(directory) / "answers.inc").write_text(service[start:service.index("/* (the answers end) */")])
+            subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", directory,
+                            ROOT / "tests/npu/answers.cpp", "-o", f"{directory}/answers"], check=True)
+            self.assertIn("PASS", subprocess.run([f"{directory}/answers"], check=True, capture_output=True, text=True, timeout=60).stdout)
+        self.assertEqual((service.count("answer_at_once(cb, transHandle, progHandle, ok);"), service.count("answer_later(resp.asyncRefs, transHandle, progHandle);"), service.count("asyncRefs[")), (1, 1, 0))
+
+
 class Rest(unittest.TestCase):
     def test_the_service_ends(self):
         """27.3-0.9.54: told to end, it does, also while it waits for an NPU that is not there yet, and tells the driver."""

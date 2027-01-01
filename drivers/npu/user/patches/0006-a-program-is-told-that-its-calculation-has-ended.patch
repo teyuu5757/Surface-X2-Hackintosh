@@ -1,0 +1,79 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+the neural engine: a program is told that its calculation has ended, also when it failed
+
+Every calculation ends with an answer to the program, and Apple's ANEServices reads it. How macOS 27.3 (26C60) does was seen in the library's memory on the Surface.
+
+- A failed calculation that is answered later (the usual way, FrameDone) was told as a step (1) and not as an end. So its request stayed on the program's list for ever, and was
+  never freed. Now it is an end like any other, and the status beside it says that it failed.
+- A failed calculation that is answered at once (syncFrameDone) was told twice: first as a step, with the status of one that went well, and then as failed. Now once.
+- At once, the transaction and the program were exchanged. That changed nothing but the system's log, which said each time "Request received for different program!!" (44 lines
+  in the first minutes of 27.3-1.1.0, from mediaanalysisd).
+
+A calculation that goes well is told as before. tests/npu/answers.cpp reads both answers as the library does.
+
+--- a/ane_system/x1e_aned.mm
++++ b/ane_system/x1e_aned.mm
+@@ -2261,6 +2261,28 @@
+ @end
+ 
+ /* ==================== ANEDriver / H11ANEIn IOKit Tunnel Worker ==================== */
++
++/* Surface: how a program is told that a calculation has ended (the answers). Read from ANEServices of macOS 27.3 (26C60), syncFrameDone and FrameDone; 27.2 has other numbers.
++ * At once, eight words: the transaction, the program, two small numbers, a step that is reported before the end (0: none; anything else calls the program once more, as if all had
++ * gone well), 4 if the calculation is done (anything else is "aborted"), a number, three small ones. */
++static void answer_at_once(uint64_t (&cb)[8], uint64_t transaction, uint64_t program, bool ok) {
++    memset(cb, 0, sizeof(cb));
++    cb[0] = transaction;
++    cb[1] = program;
++    cb[5] = ok ? 4ULL : 0ULL;
++}
++/* Later, thirteen words: 0 for an end and 1 for a step, the transaction and the program, each in two halves, and 4 for an end that is the last. Only that one takes the request off
++ * the program's list and frees it, whether it went well or not: how it went is the status beside these words. */
++static uint32_t answer_later(uint64_t *refs, uint64_t transaction, uint64_t program) {
++    memset(refs, 0, 13 * sizeof(refs[0]));
++    refs[1] = transaction & 0xffffffffULL;
++    refs[2] = transaction >> 32;
++    refs[3] = program >> 32;
++    refs[4] = program & 0xffffffffULL;
++    refs[7] = 4ULL;
++    return 13u;
++}
++/* (the answers end) */
+ 
+ static void handle_ane_send_request(const X1ECdspAneReq &req, X1ECdspAneResp &resp) {
+     /*
+@@ -2761,12 +2783,8 @@
+                 req.pid, (unsigned long long)progHandle, numInputs, numOutputs, errMsg ? errMsg : "(null)");
+     }
+ 
+-    /* ANEReqCallbackData (64B): cb[0]=progHandle, cb[1]=transHandle, cb[4]=err, cb[5]=4 (success) */
+-    uint64_t cb[8] = {0};
+-    cb[0] = progHandle;
+-    cb[1] = transHandle;
+-    cb[4] = ok ? 0ULL : 0xe00002bcULL;
+-    cb[5] = ok ? 4ULL : 0ULL;
++    uint64_t cb[8];
++    answer_at_once(cb, transHandle, progHandle, ok);
+     const uint32_t outSz = (req.structOutCap >= 64u) ? 64u : req.structOutCap;
+     if (outSz > 0u) {
+         memcpy(resp.structOut, cb, outSz < 64u ? outSz : 64u);
+@@ -2776,17 +2794,9 @@
+ 
+     const bool isSync = (req.scalarInCnt > 0u && req.scalarIn[0] == 1ULL);
+     if (!isSync && req.isAsync) {
+-        /* ANE::ANERequestReceiver::FrameDone expects numArgs==13:
+-         * [0]=err, [1]=transLo, [2]=transHi, [3]=progHi, [4]=progLo, [7]=4 (success) */
+         resp.sendAsync = 1u;
+         resp.asyncStatus = ok ? KERN_SUCCESS : kIOReturnAborted;
+-        resp.asyncRefCnt = 13u;
+-        resp.asyncRefs[0] = ok ? 0ULL : 1ULL;
+-        resp.asyncRefs[1] = static_cast<uint64_t>(transHandle & 0xffffffffULL);
+-        resp.asyncRefs[2] = static_cast<uint64_t>(transHandle >> 32);
+-        resp.asyncRefs[3] = static_cast<uint64_t>(progHandle >> 32);
+-        resp.asyncRefs[4] = static_cast<uint64_t>(progHandle & 0xffffffffULL);
+-        resp.asyncRefs[7] = ok ? 4ULL : 0ULL;
++        resp.asyncRefCnt = answer_later(resp.asyncRefs, transHandle, progHandle);
+     }
+ }
+ 
