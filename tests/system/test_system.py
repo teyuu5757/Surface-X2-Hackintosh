@@ -80,6 +80,33 @@ class PagesInTheEmulator(unittest.TestCase):
                 run_internal.compressed(said.replace(old, new, 1), 16384)
 
 
+class InputsOfTheCollection(unittest.TestCase):
+    def test_includes_are_followed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, text in {"drivers/a/Main.cpp": '#include <IOKit/IOLib.h>\n#include "Near.h"\n  #  include "../../platform/Far.h"\n#include "made_by_the_build.h"\n// #include "Comment.h"\n',
+                               "drivers/a/Near.h": '#pragma once\n#include "Main.h"\n#include "../../tests/Model.h"\n', "drivers/a/Main.h": '#include "Near.h"\n', "drivers/a/Comment.h": "",
+                               "platform/Far.h": '#include "deep/Deeper.inc"\n#include "../../outside.h"\n', "platform/deep/Deeper.inc": "", "tests/Model.h": '#include "More.h"\n', "tests/More.h": ""}.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            near = ["drivers/a/Main.h", "drivers/a/Near.h", "platform/Far.h", "platform/deep/Deeper.inc"]
+            self.assertEqual(collection.included(["drivers/a/Main.cpp"], root, leave=("tests/",)), near)
+            self.assertEqual(collection.included(["drivers/a/Main.cpp"], root), sorted(near + ["tests/Model.h", "tests/More.h"]))
+            self.assertEqual(collection.included(["drivers/a/Main.cpp", *near[:2], "not/there.cpp"], root, leave=("tests/",)), near[2:])
+
+    def test_every_driver(self):
+        """What a driver of the Surface includes is among the inputs, so that a change in it makes an old collection known as old."""
+        sources = [*collection.TABLET.values(), "drivers/display/SurfaceDisplay.cpp", "drivers/usb/SurfaceHost.cpp", "drivers/gpu/SurfaceGPU.cpp"]
+        headers = collection.included(sources, leave=("tests/",))
+        for name in ("platform/handoff/ExactWindow.h", "platform/TableNeighbours.h", "drivers/gpu/FarMemory.h", "drivers/cpu/HeatNote.h"):
+            self.assertIn(name, headers)
+        with patch.object(collection, "gpu_firmware", return_value={}), patch.object(collection, "NET_PIN", "pin", create=True), patch.object(collection, "ATH_PIN", "pin", create=True), \
+                patch.object(collection.kc, "digest", side_effect=lambda path: str(path)):
+            listed = collection.inputs(3, display=True, desktop=True, sam=True)
+        missing = [name for name in collection.included([n for n in listed if (collection.ROOT / n).is_file()], leave=("tests/",)) if name not in listed]
+        self.assertEqual(missing, [])
+
+
 class SystemImage(unittest.TestCase):
     def test_urs1_uses_device_factory_without_controller_register_override(self):
         header = "virtual void opaque299_340410();\nvirtual void opaque420_269576();"
