@@ -447,6 +447,23 @@ int main()
             two->print(said, sizeof(said));
             assert(strstr(said, "apps=0/1:f0,d1,o2,r0,s0,a0,n0,x0(4/4x2) ports"));
         }
+        {   // The picture of the start, 2880 x 1920: on 16 KB it has no neighbours, 4 KB further it has one before it and three behind it.
+            for (const uint64_t off : {0ull, 0x1000ull}) {
+                Bench u;
+                Machine &n = u.m;
+                n.run(Reserved, 0x96000000, 0x2000000);
+                auto two = std::make_unique<Near>();
+                auto &v = u.start();
+                v.beside = two.get();
+                v.picture = 0x96004000 + off;
+                v.pictureBytes = 2880 * 1920 * 4;
+                const auto &c = two->count[Near::Picture];
+                assert(v.survey() && c.blocks == 2 && c.clean == (off ? 0u : 2u) && c.of[Near::Same] == (off ? 4u : 0u));
+                v.window = v.picture;
+                v.windowEnd = v.picture + v.pictureBytes;
+                assert(v.survey() && !c.blocks);
+            }
+        }
         // The other SMMU: a queue of 16 KB fills its block, a directory of one page has data around it, one entry for devices and a context share a block.
         m.pcieRegs[0x20] = 1 | 8; m.pcieRegs[0x88] = 1u << 16 | 8u << 6 | 17;
         m.setPcie64(0x80, 0x96021000); m.setPcie64(0x90, 0x96024000 | 10);

@@ -156,8 +156,11 @@ template<class Desktop, class Say, class SayBeside> void haveMore(const M6Ram *r
         const bool opened = board->open();
         // The picture of the start, in which the kernel writes what it says at its end.
         PE_Video video{};
-        if (b->held && IOService::getPlatform() && IOService::getPlatform()->getConsoleInfo(&video) == kIOReturnSuccess)
-            b->hold(video.v_baseAddr & ~uint64_t(3), uint64_t(video.v_rowBytes) * video.v_height);
+        if (b->held && IOService::getPlatform() && IOService::getPlatform()->getConsoleInfo(&video) == kIOReturnSuccess) {
+            b->picture = video.v_baseAddr & ~uint64_t(3);
+            b->pictureBytes = uint64_t(video.v_rowBytes) * video.v_height;
+            b->hold(b->picture, b->pictureBytes);
+        }
         // Before our drivers have their devices: the firmware's tables, and what its data is now. Until 27.3-1.0.4 the data was looked at only after the
         // desktop was there, and then for three minutes. Nothing ever changed in them, and what the drivers set going at the start was over.
         bool known = false;
