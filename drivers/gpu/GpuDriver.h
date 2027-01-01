@@ -15,6 +15,7 @@
 #include "LineTrial.h"
 #include "../../platform/Aoss.h"
 #include "../../platform/DataNote.h"
+#include "../../platform/Platform.h"
 #include "../../platform/SecureCall.h"
 #include "../../platform/Shared.h"
 #include "../../platform/Timeline.h"
@@ -63,7 +64,6 @@ static_assert(surface6::ClockVotes::offset[0]!=0x38 && surface6::ClockVotes::off
               surface6::ClockVotes::offset[2]!=0x38 && surface6::ClockVotes::words==3);
 struct Device {
     surface6::Window regs, iommu, gate, vote, cc, db, heat, heatRom;
-    surface6::Window farWindow[3];
     sam::Journal journal{};
     unsigned facts=0,session=0,scm=0,first=0,step=0;
     unsigned scmStatus=0,available=0,fuses=0;
@@ -652,16 +652,13 @@ struct Device {
         journal.flush();
         return journal.kept();
     }
-    // The system cache and the SMMU's prefetch, as root asks (FarMemory.h). Its windows are opened with the first wish.
+    // The system cache and the SMMU's prefetch, as root asks (FarMemory.h). The cache's tables are the platform's: found with the first wish.
     FarMemory<Device> far_;
-    bool farOpen() {
-        using Far=FarMemory<Device>;
-        for (unsigned i=0;i<Far::Places;i++)
-            if (!farWindow[i].data && !farWindow[i].open(Far::windows[i],Far::windowBytes,i==Far::All)) return false;
-        return true;
+    surface6::PlatformClient keeper;
+    bool cache(surface6::CacheAsk::What what,unsigned number,surface6::CacheAsk &a) {
+        if (!keeper.find(0)) return false;
+        return what==surface6::CacheAsk::Look ? keeper.lookCache(number,a):keeper.changeCache(what,number,a);
     }
-    unsigned far(unsigned place,unsigned offset) {return farWindow[place].get(offset);}
-    void far(unsigned place,unsigned offset,unsigned value) {farWindow[place].set(offset,value);}
     // What is about to be touched, on the disk before it is: a machine that restarts leaves this line as its last. flush() waits for the volume and for the
     // drive's cache (Journal::hard, run()). False when that did not happen: the journal is full, still in memory only, or the disk did not take it.
     bool next(const char *what,unsigned number) {
@@ -683,8 +680,8 @@ struct Device {
         // Only what serve() has read: nothing is touched for this line.
         const auto &f=far_;
         const bool read=f.step && !f.stepWhy;
-        snprintf(farText,sizeof(farText),"step=%u of %u: %s = %x why=%u read=%x cache=%d why=%u numbered=%u prefetch=%d why=%u actlr=%x was=%x",f.step,f.count,
-            read ? f.steps[f.step-1].name:"nothing",read ? f.value[f.step-1]:0,f.stepWhy,f.seen,f.cache(),f.why,unsigned(f.numbered),f.prefetch(),f.mmuWhy,
+        snprintf(farText,sizeof(farText),"step=%u of %u: %s = %x state=%x why=%u read=%x cache=%d why=%u numbered=%u prefetch=%d why=%u actlr=%x was=%x",f.step,f.count,
+            read ? f.steps[f.step-1].name:"nothing",read ? f.value[f.step-1]:0,read ? f.state[f.step-1]:0,f.stepWhy,f.seen,f.cache(),f.why,unsigned(f.numbered),f.prefetch(),f.mmuWhy,
             f.actlr,f.actlrBefore);
         journal.line("M7 far %s\n",farText);
         journal.flush();

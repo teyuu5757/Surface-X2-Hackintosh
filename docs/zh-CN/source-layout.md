@@ -59,8 +59,8 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
   - `drivers/gpu/GpuNote.h` 是 `sysctl debug.surface_gpu_now`：驱动设定的频率、最高允许的频率、GPU 累计工作的微秒数和温度，任何程序都可以读，读它不碰硬件。
     - 处理中断的代码在 `SurfaceTurnip.cpp`，步骤参照上游的 `A830Irq.cpp`。
   - `drivers/gpu/FarMemory.h` 给 GPU 分一份系统缓存，并让它的 SMMU 提前读页表，做法与 Linux 对这颗芯片的设置相同。两项每次开机都是关的，管理员不开就完全不碰相关寄存器。在 27.3-1.0.8 上头两次尝试都让 Surface 重启，所以现在一次只碰一个寄存器：
-    - 向 `debug.surface_gpu_far` 写 1 到 15 的数字，只读取对应的那一个寄存器；读取它可以看到上一次的结果。碰寄存器之前，这一步已经写进日志并落盘，所以重启之后，日志里最后一行 `M7 far next` 就是出问题的那一个。这一行没能落盘时，这一步就不做。
-    - `sysctl debug.surface_gpu_prefetch=1` 打开提前读页表，要先做第 1 步。`debug.surface_gpu_cache=1` 打开 GPU 的份额，`=2` 连页表读取的份额也打开，要先做第 2 到 10 步。写 0 关闭。读取可以看现状；-1 表示被拒绝，原因以数字写在 `surface_gpu_far` 那一行里（含义见文件里的 `Why`）。
+    - 向 `debug.surface_gpu_far` 写 1 到 8 的数字，只读取对应的那一个寄存器或系统缓存的那一个份额（从 27.3-1.0.15 起，一个份额只占一个数字，结果里有大小和状态）；读取它可以看到上一次的结果。碰寄存器之前，这一步已经写进日志并落盘，所以重启之后，日志里最后一行 `M7 far next` 就是出问题的那一个。这一行没能落盘时，这一步就不做。
+    - `sysctl debug.surface_gpu_prefetch=1` 打开提前读页表，要先做第 1 步。`debug.surface_gpu_cache=1` 打开 GPU 的份额，`=2` 连页表读取的份额也打开，要先做第 2 和第 3 步。份额的表由平台驱动写（`platform/SystemCache.h`），它在写每个寄存器之前都会先问一声。写 0 关闭。读取可以看现状；-1 表示被拒绝，原因以数字写在 `surface_gpu_far` 那一行里（含义见文件里的 `Why`）。
   - `driver.sums` 是驱动包各文件的校验值。驱动有自己的编号（`platform/Version.h` 的 `SURFACE_DRIVER_ID`），只有文件变了才换编号，并同时更新这份校验值。
 - `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/smallwork.c` 和 `smallwork_best.c` 测系统调用、新建线程这类小操作，`diagnostics/forget.c` 检查各核心有没有真的忘掉作废的地址，`diagnostics/gpuhang.m` 故意把 GPU 卡死，`diagnostics/deepfilm.m` 编码一段 10 位 HDR 视频并检查结果。
 - `diagnostics/pages.c` 用很多线程核对内存的内容和写保护，改过内核的缺页或页表代码后要跑。

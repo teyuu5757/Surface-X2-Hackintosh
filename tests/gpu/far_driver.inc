@@ -42,14 +42,16 @@ struct Device {
         assert(!d.empty() && d.back()=='\n' && d.compare(d.rfind('\n',d.size()-2)+1,12,"M7 far next ")==0);
         return value;
     }
-    bool farOpen() {return true;}
-    unsigned far(unsigned,unsigned) {return touch(5);}
-    void far(unsigned,unsigned,unsigned) {touch();}
+    // The platform's driver: it looks, or says each register before it writes it.
+    bool cache(surface6::CacheAsk::What what,unsigned,surface6::CacheAsk &a) {
+        a.size=touch(5);a.state=2;
+        for (unsigned at=0x41240;what!=surface6::CacheAsk::Look && at<0x41258;at+=8) {if (!a.next(a.who,at,0)) {a.why=surface6::CacheAsk::NotSaid;return true;}touch();}
+        return true;
+    }
     unsigned rd(unsigned) {return touch(6);}
     void wr(unsigned,unsigned) {touch();}
     unsigned mmu(unsigned at) {assert(at==0x10004);++touched;assert(!working);return actlr;}
     void mmu(unsigned at,unsigned value) {assert(at==0x10004);touch();actlr=value;}
-    void delay(unsigned) {}
     FarMemory<Device> far_;
     // turnipFar
 };
@@ -68,24 +70,24 @@ int main()
     m7::prefetchWish=1;m7::cacheWish=2;
     d.turnipFar(0x10000);
     assert(!d.touched && m7::prefetchNow==-1 && m7::cacheNow==-1);
-    assert(ends(d.journal.disk,"M7 far step=0 of 15: nothing = 0 why=0 read=0 cache=-1 why=7 numbered=0 prefetch=-1 why=7 actlr=0 was=0\n"));
+    assert(ends(d.journal.disk,"M7 far step=0 of 8: nothing = 0 state=0 why=0 read=0 cache=-1 why=7 numbered=0 prefetch=-1 why=7 actlr=0 was=0\n"));
     m7::prefetchWish=m7::cacheWish=0;d.turnipFar(0x10000);
     assert(!d.touched && !m7::prefetchNow && !m7::cacheNow);
     working=true;
     m7::farLook=1<<8|1;d.turnipFar(0x10000);
     assert(!d.touched);
     working=false;d.turnipFar(0x10000);
-    assert(d.touched==1 && ends(d.journal.disk,"M7 far next the SMMU's ACTLR (1)\nM7 far step=1 of 15: the SMMU's ACTLR = 21 why=0 read=1 cache=0 why=0 numbered=0 prefetch=0 why=0 actlr=0 was=0\n"));
+    assert(d.touched==1 && ends(d.journal.disk,"M7 far next the SMMU's ACTLR (1)\nM7 far step=1 of 8: the SMMU's ACTLR = 21 state=0 why=0 read=1 cache=0 why=0 numbered=0 prefetch=0 why=0 actlr=0 was=0\n"));
     m7::prefetchWish=1;d.turnipFar(0x10000);
     assert(d.actlr==0x323 && m7::prefetchNow==1 && d.journal.disk.find("M7 far next ACTLR with prefetch (323)\n")!=std::string::npos);
-    m7::farLook=2<<8|12;d.turnipFar(0x10000);
-    assert(ends(d.journal.disk,"M7 far next the GPU's 3c01 (c)\nM7 far step=12 of 15: the GPU's 3c01 = 6 why=0 read=801 cache=0 why=0 numbered=0 prefetch=1 why=0 actlr=323 was=21\n"));
+    m7::farLook=2<<8|7;d.turnipFar(0x10000);
+    assert(ends(d.journal.disk,"M7 far next the GPU's 3c01 (7)\nM7 far step=7 of 8: the GPU's 3c01 = 6 state=0 why=0 read=41 cache=0 why=0 numbered=0 prefetch=1 why=0 actlr=323 was=21\n"));
     d.actlr=0x21;
     d.turnipFar(0x10000,true);                         // the GPU lost its power and is back
     assert(d.actlr==0x323 && m7::prefetchNow==1);
     const unsigned touched=d.touched;
     m7::farLook=3<<8|77;d.turnipFar(0x10000);
-    assert(d.touched==touched && strstr(m7::farText,"step=77 of 15: nothing = 0 why=8"));
+    assert(d.touched==touched && strstr(m7::farText,"step=77 of 8: nothing = 0 state=0 why=8"));
     // Each way in which the line may not be on the disk, and then the same step once more.
     char memory=0;
     for (int how=0;how<5;how++) {
@@ -97,10 +99,10 @@ int main()
         if (how==4) j.hard=false;
         const unsigned before=d.touched;
         m7::farLook=unsigned(10+2*how)<<8|2;d.turnipFar(0x10000);
-        assert(d.touched==before && strstr(m7::farText,"step=2 of 15: nothing = 0 why=9"));
+        assert(d.touched==before && strstr(m7::farText,"step=2 of 8: nothing = 0 state=0 why=9"));
         j.takes=j.hard=true;j.offset=0;j.hardError=0;j.early=nullptr;
         m7::farLook=unsigned(11+2*how)<<8|2;d.turnipFar(0x10000);
-        assert(d.touched==before+1 && strstr(m7::farText,"step=2 of 15: the cache's version, first bank = 5 why=0"));
+        assert(d.touched==before+1 && strstr(m7::farText,"step=2 of 8: the GPU's share = 5 state=2 why=0"));
     }
     puts("each step is on the disk before it is taken, or is not taken: ok");
 }

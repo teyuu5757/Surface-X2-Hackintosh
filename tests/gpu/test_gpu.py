@@ -127,7 +127,7 @@ class AdrenoTests(unittest.TestCase):
         device = device[:device.index("\n};")]
         found = set(re.findall(r"^    (?:\w+::)?([A-Z]\w+)(?:<\w+>)? \w+(?:\[[^\]]*\])?(?:, *\w+)*(?:\{[^;()]*\}|=[^;()]*)?;", device, re.M))
         # Seen by reading, for they need the kernel's own headers: all zero.
-        read = {"Window", "Journal", "StackGauge"}
+        read = {"Window", "Journal", "StackGauge", "PlatformClient"}
         # These do not begin with zeros, and are set as a whole before they are used: by begin(), or at the first call of turnipTune().
         assigned = {"Governor": "if (!tuned) {\n            governor={};", "Ladder": "ladder.begin(", "RingTrial": "rings.begin(", "LineTrial": "line.begin("}
         here = {"FarMemory": "FarMemory.h", "FirstLight": "Broker.h", "PowerLimit": "../../platform/Shared.h"}
