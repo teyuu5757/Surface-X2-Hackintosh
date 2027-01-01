@@ -8,8 +8,9 @@
 //   gpucache BUNDLE BUNDLE            "-" is the system's own driver
 //
 // Each round has kernels that were never compiled before: one driver makes and runs them, then the other, then the first again, each in a process
-// of its own. The first one leaves an archive of them, which the later ones are given to look in. "in the archive" says how many of the two a
-// driver finds there: both for the one that wrote it, none for one with another compiler, which then has to compile them.
+// of its own. The first one leaves an archive of them, which the later ones are given to look in. "in the archive" says how many of the three
+// pipelines, two of a kernel and one that draws, a driver finds there: all for the one that wrote it, none for one with another compiler, which
+// then has to compile them.
 #import <IOKit/IOKitLib.h>
 #import <Metal/Metal.h>
 #include <spawn.h>
@@ -33,7 +34,7 @@ static id<MTLDevice> deviceOf(const char *path) {
     return made;
 }
 
-// Two kernels that the number tells from all others. The second reads a buffer that it does not write.
+// Two kernels and a triangle that the number tells from all others. The second kernel reads a buffer that it does not write.
 static int compute(const char *path, uint32_t number, NSURL *file) {
     id<MTLDevice> device = deviceOf(path);
     if (!device) return puts("  no device"), 1;
@@ -41,8 +42,11 @@ static int compute(const char *path, uint32_t number, NSURL *file) {
     NSString *source = [NSString stringWithFormat:@"#include <metal_stdlib>\nusing namespace metal;\n"
         "kernel void counts(device uint *out [[buffer(0)]], uint id [[thread_position_in_grid]]) { out[id] = id * %uu + %uu; }\n"
         "kernel void reads(device uint *out [[buffer(0)]], device const uint *in [[buffer(1)]], uint id [[thread_position_in_grid]]) {\n"
-        "    out[id] = in[id] * %uu + %uu;\n}",
-        factor, number, factor, number];
+        "    out[id] = in[id] * %uu + %uu;\n}\n"
+        "struct Corner { float4 at [[position]]; uint number [[flat]]; };\n"
+        "vertex Corner corner(uint id [[vertex_id]]) { return {float4(float2(id & 1, id >> 1) * 4 - 1, 0, 1), %uu}; }\n"
+        "fragment uint color(Corner in [[stage_in]]) { return in.number ^ %uu; }",
+        factor, number, factor, number, factor, number];
     NSError *error;
     id<MTLLibrary> library = [device newLibraryWithSource:source options:nil error:&error];
     if (!library) return printf("  %s\n", error.localizedDescription.UTF8String), 1;
@@ -80,6 +84,41 @@ static int compute(const char *path, uint32_t number, NSURL *file) {
         bool right = !commands.error;
         for (uint32_t i = 0; i < 1024; i++) right &= static_cast<uint32_t *>(out.contents)[i] == i * factor + number;
         if (!right) printf("  %s: wrong numbers\n", name.UTF8String), failed = 1;
+    }
+    MTLRenderPipelineDescriptor *descriptor = [MTLRenderPipelineDescriptor new];
+    descriptor.vertexFunction = [library newFunctionWithName:@"corner"];
+    descriptor.fragmentFunction = [library newFunctionWithName:@"color"];
+    descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatR32Uint;
+    if (read && archive) {
+        descriptor.binaryArchives = @[archive];
+        if ([device newRenderPipelineStateWithDescriptor:descriptor options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nil error:nil]) found++;
+    } else if (archive && ![archive addRenderPipelineFunctionsWithDescriptor:descriptor error:&error]) {
+        printf("  draws: not taken into the archive: %s\n", error.localizedDescription.UTF8String), failed = 1;
+    }
+    if (id<MTLRenderPipelineState> pipeline = [device newRenderPipelineStateWithDescriptor:descriptor error:&error]) {
+        MTLTextureDescriptor *shape = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Uint width:16 height:16 mipmapped:NO];
+        shape.usage = MTLTextureUsageRenderTarget;
+        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor new];
+        pass.colorAttachments[0].texture = [device newTextureWithDescriptor:shape];
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLBuffer> out = [device newBufferWithLength:1024 options:0];
+        id<MTLCommandBuffer> commands = [[device newCommandQueue] commandBuffer];
+        id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+        [encoder setRenderPipelineState:pipeline];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [encoder endEncoding];
+        id<MTLBlitCommandEncoder> copy = [commands blitCommandEncoder];
+        [copy copyFromTexture:pass.colorAttachments[0].texture sourceSlice:0 sourceLevel:0 sourceOrigin:{} sourceSize:{16, 16, 1}
+                     toBuffer:out destinationOffset:0 destinationBytesPerRow:64 destinationBytesPerImage:1024];
+        [copy endEncoding];
+        [commands commit];
+        [commands waitUntilCompleted];
+        bool right = !commands.error;
+        for (uint32_t i = 0; i < 256; i++) right &= static_cast<uint32_t *>(out.contents)[i] == (factor ^ number);
+        if (!right) printf("  draws: wrong colors\n"), failed = 1;
+    } else {
+        printf("  draws: %s\n", error.localizedDescription.UTF8String), failed = 1;
     }
     if (read) printf("  %d in the archive\n", found);
     else if (archive && ![archive serializeToURL:file error:&error])
