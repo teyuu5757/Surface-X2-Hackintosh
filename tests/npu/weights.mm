@@ -7,6 +7,7 @@
 #include <mach/mach.h>
 #include <malloc/malloc.h>
 #include <random>
+#include <sys/resource.h>
 #include <thread>
 using namespace x1e_ane;
 
@@ -32,10 +33,12 @@ static std::shared_ptr<CompiledModelPlan> network(size_t bytes, unsigned seed)
     return p;
 }
 static bool same(const PlanWeights &a, const std::vector<uint8_t> &b) { const auto v = a.view(); return a.size() == b.size() && v && v->bytes == b.size() && !memcmp(v->at, b.data(), b.size()); }
+static int files() { int n = 0; for (int i = 0; i < 256; ++i) n += fcntl(i, F_GETFD) != -1; return n; }
 static std::vector<uint8_t> copy(const PlanWeights &a) { const auto v = a.view(); return {v->at, v->at + v->bytes}; }
 int main(int, char **argv)
 {
     const std::string file = std::string(argv[1]) + "/net.x1ec", other = std::string(argv[1]) + "/other.x1ec";
+    const int filesWere = files();
     for (const size_t bytes : {size_t(1), size_t(4095), size_t(16384), size_t(3000001)}) {
         auto p = network(bytes, unsigned(bytes % 97) + 1);
         const auto bytesWere = copy(p->host_wt_init);
@@ -48,9 +51,12 @@ int main(int, char **argv)
         auto again = load_plan_cache(file.c_str());
         assert(again && again->host_wt_init.inFile() && same(again->host_wt_init, bytesWere) && compute_plan_cache_id(*again) == id && again->exec_plan == p->exec_plan && again->procs.size() == 2 &&
                again->procs[1].exec_plan == p->procs[1].exec_plan && again->inputs[0].shape == p->inputs[0].shape && again->total_wt_bytes == p->total_wt_bytes);
+        std::vector<uint8_t> npu(bytes + 2, 0xee);
+        for (const auto &w : {p->host_wt_init, again->host_wt_init, network(bytes, unsigned(bytes % 97) + 1)->host_wt_init}) { memset(npu.data(), 0xee, npu.size()); w.copyTo(npu.data() + 1); assert(npu[0] == 0xee && npu[bytes + 1] == 0xee && !memcmp(npu.data() + 1, bytesWere.data(), bytes)); }
         // Another network takes the file's name, as the service does it, and then the file goes: what is mapped stays.
         auto q = network(bytes, 50);
         assert(save_plan_cache(file.c_str(), *q) && same(again->host_wt_init, bytesWere) && !q->host_wt_init.inFile() && !unlink(file.c_str()) && same(again->host_wt_init, bytesWere) && same(t->host_wt_init, bytesWere));
+        again->host_wt_init.copyTo(npu.data()); assert(!memcmp(npu.data(), bytesWere.data(), bytes));          // also from a file that has no name any more
         // It was saved elsewhere with other bytes: not taken.
         assert(save_plan_cache(other.c_str(), *q) && !p->host_wt_init.moveTo(other.c_str(), 0));
         PlanWeights mine; mine.building().assign(bytesWere.begin(), bytesWere.end()); mine.seal();
@@ -74,6 +80,12 @@ int main(int, char **argv)
         const uint64_t has = uint64_t(st.st_size);
         PlanWeights w;
         assert(!w.map(fd, 0, has + 1, has) && !w.map(fd, has, 1, has) && !w.map(fd, ~0ull, 2, has) && !w.map(fd, 1, SIZE_MAX, has) && !w.map(fd, 0, 0, has) && w.empty() && w.map(fd, has - 1, 1, has) && w.size() == 1);
+        // No more files may be opened: then they come through the mapping, and are the same.
+        struct rlimit was, few; assert(!getrlimit(RLIMIT_NOFILE, &was)); few = was; few.rlim_cur = 3; assert(!setrlimit(RLIMIT_NOFILE, &few));
+        PlanWeights poor; assert(poor.map(fd, 0, has, has) && !setrlimit(RLIMIT_NOFILE, &was));
+        std::vector<uint8_t> got(has), want(has), parts; assert(pread(fd, want.data(), has, 0) == ssize_t(has));
+        poor.copyTo(got.data()); poor.each([&](const uint8_t *q, size_t n) { parts.insert(parts.end(), q, q + n); });
+        assert(got == want && parts == want);
         close(fd);
     }
     {
@@ -94,5 +106,6 @@ int main(int, char **argv)
         const double after = footprint() - before;
         printf("after they are saved: %.0f MB\n", after); assert(after < 20);
     }
+    assert(files() == filesWere);           // every file is closed with the last who has its weights
     puts("PASS a network's weights: shared by its copies, the file's own pages once saved, right when the file goes or is damaged");
 }
