@@ -88,6 +88,7 @@ M numbers are kept for the roadmap, milestones, Git history and tags, test recor
   - `MotionReport.h` and `MotionDevice.h` give them to the system as one standard HID sensor device. macOS has no interface of its own for apps to read such sensors on a Mac; programs that can read HID sensors can use them. `diagnostics/motion.c` shows the values live.
 - Automatic rotation has three steps. `drivers/sensors/Posture.h` decides which edge of the panel is up, the background program in `userspace/rotation/` asks WindowServer to turn the picture, and then tells the drivers the angle that is shown.
 - `userspace/quit/` is a very small service: when the system goes down it ends two helpers of the system that do not listen, which saves 5 seconds (27.3-0.10.30).
+- `userspace/tidy/` is a very small job: once a day it deletes the drivers' journals in `/private/var/log` that are older than 30 days and not of the newest 60 starts (27.3-1.1.3).
   - WindowServer takes care of the turned picture and of where touches land, so the touch driver always reports the panel's own coordinates.
   - Upside down, the left and right speakers change places. In landscape the left volume button is always the louder one, in portrait the upper one.
   - A picture turned by hand stays until the machine is held another way. `surface-rotation lock` keeps it as it is, `unlock` lets it turn again, `status` shows the state and `turn 90` turns it by hand.

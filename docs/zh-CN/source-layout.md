@@ -88,6 +88,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
   - `MotionReport.h` 和 `MotionDevice.h` 把它们作为一个标准的 HID 传感器设备交给系统。macOS 没有给 Mac 应用读取这些传感器的专用接口，能读 HID 传感器的程序可以用。`diagnostics/motion.c` 显示实时数值。
 - 自动旋转分三步。`drivers/sensors/Posture.h` 判断屏幕哪条边朝上，`userspace/rotation/` 里的后台程序请 WindowServer 旋转画面，再把当前角度告诉驱动。
 - `userspace/quit/` 是一个很小的服务：关机时结束两个不理会退出信号的系统小程序，省下 5 秒（27.3-0.10.30）。
+- `userspace/tidy/` 是一个很小的任务：每天一次，删除 `/private/var/log` 里驱动的旧日志。最近 60 次开机的和 30 天以内的都会保留（27.3-1.1.3）。
   - 旋转后的画面和触摸位置由 WindowServer 处理，所以触摸驱动始终报告面板自己的坐标。
   - 画面倒过来时左右声道对调；横着拿时始终是左边的音量键加大音量，竖着拿时是上面的那个。
   - 手动旋转过的画面会保持，直到换一个方向拿。`surface-rotation lock` 锁定，`unlock` 解锁，`status` 查看状态，`turn 90` 手动旋转。
