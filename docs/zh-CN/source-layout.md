@@ -65,7 +65,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
     - `sysctl debug.surface_gpu_most=N` 把 GPU 的时钟限制在九档中的某一档以内（1 是 310 MHz，4 是 760，9 是 1350，即不限制），用来量每一档的代价。启动时是 9。
     - `drivers/display/PanelShift.h` 每三分钟把整个画面移动一点，最多三个像素，减少 OLED 的损耗。这是 GPU 在为面板复制每一帧时做的，不为它写任何显示引擎的寄存器，鼠标指针跟着一起走。`sysctl debug.surface_shift=1` 打开，0 关闭，启动时是关的。
   - `driver.sums` 是驱动包各文件的校验值。驱动有自己的编号（`platform/Version.h` 的 `SURFACE_DRIVER_ID`），只有文件变了才换编号，并同时更新这份校验值。
-- `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/smallwork.c` 和 `smallwork_best.c` 测系统调用、新建线程这类小操作，`diagnostics/forget.c` 检查各核心有没有真的忘掉作废的地址，`diagnostics/gpuhang.m` 故意把 GPU 卡死，`diagnostics/deepfilm.m` 编码一段 10 位 HDR 视频并检查结果。`diagnostics/energy.sh` 在空闲、全部处理器和 GPU 有负载时读芯片的电量计数，也可以和电池的计量对比，`diagnostics/gpuwork.m` 是其中的 GPU 负载。
+- `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/smallwork.c` 和 `smallwork_best.c` 测系统调用、新建线程这类小操作，`diagnostics/forget.c` 检查各核心有没有真的忘掉作废的地址，`diagnostics/gpuhang.m` 故意把 GPU 卡死，`diagnostics/deepfilm.m` 编码一段 10 位 HDR 视频并检查结果。`diagnostics/energy.sh` 在空闲、全部处理器和 GPU 有负载时读芯片的电量计数，也可以和电池的计量对比，`diagnostics/gpuwork.m` 是其中的 GPU 负载。`diagnostics/modepower.sh` 量三档性能模式各用多少电，以及放影片时用多少，`diagnostics/filmpower.m` 是它用的解码程序，不开窗口。
 - `diagnostics/pages.c` 用很多线程核对内存的内容和写保护，改过内核的缺页或页表代码后要跑。
 - `kernel/build-xnu-x1e.sh` 编译内核时在链接阶段合并小函数（`KERNEL_LTO=0` 关掉，只用来快速试编），再去掉没人使用的代码。必须保留的名字在 `kernel/keep-symbols.exp`，由 `kernel/keep-symbols.py` 生成；驱动用到新名字时，编译会报 “unresolved symbol”，把它加进去就行。
 - `platform/QuietPace.h` 规定不能用中断的循环多久看一次：有事时照常，安静后放慢。
