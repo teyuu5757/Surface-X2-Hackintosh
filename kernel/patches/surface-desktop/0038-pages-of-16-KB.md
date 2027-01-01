@@ -24,6 +24,7 @@ How sure a row is: **followed** = the call was followed to its end and every con
 | `0036`, `pmap_adopt_outside_page()` | tried the first 4 KB of a page only | followed | in 0038 |
 | `platform/smp/surface_m4.inc` | took the number of pages for units of 4 KB and called the start incomplete | followed | done, harmless with 4 KB |
 | `platform/MoreMemory.h`, `MoreBoard.h` | handed over numbers of 4 KB pages, which the kernel refuses: 2.2 GB less. Now it gets whole pages of its own, of which every part may be taken | followed | done, `tests/platform/memory.cpp` with both sizes |
+| `tests/storage/VirtBoard.h`, the emulator's taker of that memory | handed over numbers of 4 KB pages too: in the first runs with 16 KB 3 GB were missing | found in the emulator | done; `off WORK pages` looks at it |
 | `drivers/storage/StorageMapper.inc`, `beside` | asked with such a number whether a page is ours: USB would refuse memory beside the window | followed | done |
 | TurnipMetal `kernel/GpuCache.cpp`, `GpuCacheSetWriteCombined()` | counted page numbers in 4096: would have changed the cache attributes of other pages | followed | done, `patches/0015` of the GPU, host cases with both sizes |
 | TurnipMetal `kernel/GpuMemory.cpp`, the driver's own buffers | as small as 4 KB: a page with somebody else's data in it would have become write-combined, and what was in the cache of it lost | followed | done, `patches/0015`: whole pages |
