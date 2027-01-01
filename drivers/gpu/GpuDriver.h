@@ -8,6 +8,7 @@
 #include "GpuImages.h"
 #include "GpuTrial.h"
 #include "GpuScale.h"
+#include "GpuNote.h"
 #include "GpuLadder.h"
 #include "FarMemory.h"
 #include "RingTrial.h"
@@ -354,6 +355,7 @@ struct Device {
     // The hottest of the GPU's sensors, in tenths of a degree (GpuScale.h).
     int temperature() {return Heat::hottest(heat,heatRom,Heat::first,Heat::last);}
     unsigned tuned=0,tunedBusy=0,tuneFailed=0;
+    unsigned felt=0;                // the last temperature in tenths of a degree, and one more; 0: not known. For turnipNote(), and the Device begins as zeros
     // A window of WALL us is over, and the GPU has worked BUSY us in all. The row it should be at, or 0 at the first call.
     unsigned weigh(Broker &b,unsigned busy,unsigned now,unsigned wall,bool rouse=false) {
         auto &v=b.trace.data->stats.v;
@@ -373,6 +375,7 @@ struct Device {
             return 0;
         }
         const int t=temperature();
+        felt=t==Heat::none ? 0:unsigned(t<0 ? 0:t)+1;
         if (t==Heat::none) ++v[Stats::HeatBad];
         else {
             v[Stats::Heat]=unsigned(t<0 ? 0:t);
@@ -423,9 +426,14 @@ struct Device {
         const unsigned want=weigh(*b,load.busyUs,now,wall,rouse);
         if (want && want!=governor.level && !tuneFailed) voted(b->trace.data->stats.v,t.otherVote(want),want);
     }
+    // What everybody may read (GpuNote.h), at each round of the service.
+    void turnipNote() {
+        if (tuned) GpuNote::say(Votes::points[governor.level-1].khz/1000,top() ? Votes::points[top()-1].khz/1000:0,turnip::load().busyUs,int(felt)-1);
+    }
     // The route ends; LOST: because the GPU or its firmware did not go on. A row that was still being tried is not used again then. One that has worked
     // before is not blamed: 27.3-0.0.12 locked 1350 MHz for what a shader had done.
     template<class T> void turnipCool(T &t,bool lost) {
+        GpuNote::say(0,0,0,-1);
         if (guarded && lost && ladder.trying && governor.level==ladder.trying) {ladder.lock(governor.level);save(ladder,Hung);}
         else if (guarded && !lost && ladder.rest()) save(ladder,Rested);
         // If it was lost while rings were being tried, the note stays as it is, and the next start counts that.

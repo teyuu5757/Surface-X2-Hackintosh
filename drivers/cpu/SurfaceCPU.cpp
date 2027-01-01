@@ -26,6 +26,7 @@
 #include "../../platform/Window.h"
 #include "CorePick.h"
 #include "CpuScale.h"
+#include "ClockNote.h"
 #include "HeatNote.h"
 #include "MemoryClock.h"
 #include "Scmi.h"
@@ -135,6 +136,7 @@ bool SurfaceCPU::start(IOService *provider)
     if (!surface6::Evidence::wanted() || !IOService::start(provider)) return false;
     if (!surface6::launch<SurfaceCPU, &SurfaceCPU::run>(this)) return false;
     surface6::HeatNote::begin();
+    surface6::ClockNote::begin();
     registerService();
     return true;
 }
@@ -534,6 +536,7 @@ unsigned SurfaceCPU::govern()
             for (unsigned n = 0; n < clusters; ++n) governor[n].heat(celsius[n] = surface6::Tsens::hottest(heat[n].tm, heat[n].rom, 1, 12));
             surface6::HeatNote::say(surface6::Tsens::shown(celsius, clusters));
         }
+        for (unsigned n = 0; n < clusters; ++n) if (governed[n]) surface6::ClockNote::say(n, governor[n].mhz[governor[n].at], governor[n].mhz[governor[n].cap]);
         for (unsigned n = 0; n < clusters; ++n) {
             auto &g = governor[n];
             auto &t = tally[n];
@@ -647,6 +650,7 @@ void SurfaceCPU::run()
         tell(Governs, 0);
         why = govern();
         surface6::HeatNote::say(-1);        // nobody looks any more
+        for (unsigned n = 0; n < clusters; ++n) surface6::ClockNote::say(n, 0, 0);
         __atomic_store_n(&surface_clock_slow, 0u, __ATOMIC_RELEASE);
     } else {
         if (!why) why = NotSet;

@@ -39,6 +39,7 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
     for (unsigned i = 0; i < 12; ++i) processor_array[i] = coreMemory[i];
     surface6::board = {};
     surface6::HeatNote::now = -1;
+    for (unsigned n = 0; n < 2; ++n) surface6::ClockNote::say(n, 0, 0);
     if (what == Machine::OnBattery) surface6::board.power(false, 60, 9000, 1);
     hw.limit = 9000000 + uint64_t(seconds) * 1000000;
     auto *cpu = static_cast<SurfaceCPU *>(calloc(1, sizeof(SurfaceCPU)));
@@ -57,6 +58,8 @@ int main(int argc, char **)
         assert(hw.trail == "ask set fast ok " && SAYS("cpu state=6 step=3 why=0") && SAYS("cpuruns first=1 second=1 nofast=0 why=0") && !SAYS("state=5"));
         assert(hw.lines[2].find("cpuclock round=1") != std::string::npos && hw.lines[2].find("c0=30") != std::string::npos);
         assert(surface6::HeatNote::now == 450);
+        // What is told is what the model's groups run at, and no more than they may.
+        for (unsigned n = 0; n < 2; ++n) assert(surface6::ClockNote::mhz[n] && surface6::ClockNote::mhz[n] / 20 == hw.mhz(6 * n) / 20 && surface6::ClockNote::mhz[n] <= surface6::ClockNote::cap[n]);
         assert(SAYS("cpulimits n=0 highest=0 lowest=0 start=16") && SAYS("cpulimits n=1 highest=0 lowest=0 start=13") && SAYS("cpudomain n=0 why=0 offers=3925868544 sustained=3417600 top=18 count=19 left=0"));
         assert(SAYS("cpudomain n=1 why=0 offers=3925868544 sustained=4032000 top=17 count=18 left=0"));
         assert(SAYS("cputrial n=1 place=17 want=4032 back=13 slow=40") && !hw.raises);
@@ -84,7 +87,7 @@ int main(int argc, char **)
     run(M::Good, "ask", 80, [] { assert(SAYS("cpu state=2 step=0 why=97") && !hw.rings && SAYS("cpuclock round=1")); });
     run(M::Good, "set", 80, [] { assert(SAYS("cpu state=2 step=0 why=115") && !hw.rings); });
     // It falls silent within the first minute: the next start leaves it alone.
-    run(M::Falls, nullptr, 200, [] { assert(SAYS("cpu state=6") && SAYS("cpu state=5") && hw.trail == "ask set fast end" && surface6::HeatNote::now == -1); });
+    run(M::Falls, nullptr, 200, [] { assert(SAYS("cpu state=6") && SAYS("cpu state=5") && hw.trail == "ask set fast end" && surface6::HeatNote::now == -1 && !surface6::ClockNote::mhz[0] && !surface6::ClockNote::cap[1]); });
     // A limit that somebody has left: raised, and the clocks follow.
     run(M::Lowered, nullptr, 80, [] { assert(hw.raises == 1 && SAYS("cpuraised n=0 why=0 status=0 was=0 now=18") && SAYS("cpu state=6") && SAYS("cputrial n=0 place=18 want=3417 back=18 slow=34")); });
     // The kernel's account is not what it was taken for; a core that does not answer.

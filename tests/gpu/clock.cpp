@@ -88,6 +88,12 @@ static IOReturn armcpu_spi_attach(uint32_t line,bool edge,void (*handler)(void *
 }
 static unsigned lineWish=1;
 static int lineNow=-1;
+// What everybody may read (GpuNote.h).
+struct GpuNote {
+    static inline unsigned mhz,top,busy;
+    static inline int heat=-1;
+    static void say(unsigned now,unsigned most,unsigned busyUs,int tenths) {mhz=now;top=most;busy=busyUs;heat=tenths;}
+};
 struct Driver {
     static constexpr unsigned page=4096;
     static unsigned clock;
@@ -130,6 +136,7 @@ struct Boot {
             turnip::now.busyUs+=share*10;
             if (jobs && i%(1000/jobs)==0) {++turnip::now.jobs;if (turnip::line.heed!=turnip::HeedNot && !turnip::deaf) ++turnip::line.ends;}
             d.turnipTune(*this);
+            d.turnipNote();
         }
     }
     const std::string &note() {return disk[Driver::note];}
@@ -330,8 +337,15 @@ int main() {
     {
         Boot s;turnip::now.served=true;
         assert(s.d.guarded && s.note()=="a+p9t0c9" && s.level==3);
+        GpuNote::say(1,1,1,1);s.d.turnipNote();assert(GpuNote::mhz==1);        // nothing is told before there is a clock
+        s.run(1,0,0);assert(GpuNote::mhz==572 && GpuNote::heat==-1);          // and no temperature before one was taken
         s.run(100,0,0);s.run(100,60);
         assert(s.level==9 && s.note()=="a+p9t0c9" && !s.d.ladder.trying);
+        // What is told is what the GPU has been set to, what it has done, and how warm it is; a reading that cannot be trusted is none.
+        assert(GpuNote::mhz==1350 && GpuNote::top==1350 && GpuNote::busy==turnip::now.busyUs && GpuNote::heat==450);
+        Driver::celsius=Heat::none;s.run(100,60);assert(GpuNote::heat==-1 && GpuNote::mhz==572);
+        Driver::celsius=450;s.run(3000,0,0);assert(GpuNote::heat==450 && GpuNote::mhz==310 && GpuNote::busy==turnip::now.busyUs);
+        s.d.turnipCool(s,false);assert(!GpuNote::mhz && !GpuNote::busy && GpuNote::heat==-1);
     }
     // A volume whose starts so far have proven no row above 572 MHz.
     const std::map<std::string,std::string> surface{{Driver::note,"a+p3t0c9"}};

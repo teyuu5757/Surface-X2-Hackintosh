@@ -32,6 +32,7 @@
 #include <sys/sysctl.h>
 #include "../../platform/Version.h"
 #include "DiskLanes.h"
+#include "HealthNote.h"
 #include "LastWords.h"
 #if M5_PORT == 3
 #include "DiskBoard.h"
@@ -160,6 +161,8 @@ private:
     int links, rests, lends;    // what was last asked of the link and of the disk (diskLink, diskRest, diskMemory)
     void rest();
     void lend(bool first);
+    surface6::HealthPace healthPace{};
+    void health(bool free);
 };
 OSDefineMetaClassAndStructors(SurfaceNVMe, IOService)
 SurfaceNVMe *SurfaceNVMe::one;
@@ -195,7 +198,7 @@ void SurfaceNVMe::lend(bool first)
 // By the thread that has the disk, while nothing is under way. A disk or a link that has refused once is not asked again for the same.
 void SurfaceNVMe::rest()
 {
-    if (!shown || reader.why) return;
+    if (!shown || reader.why || reader.looking()) return;       // what it has been asked about itself comes first
     const int link = __atomic_load_n(&diskLink, __ATOMIC_RELAXED), wish = __atomic_load_n(&diskRest, __ATOMIC_RELAXED);
     if (link != links) {
         links = link;
@@ -215,6 +218,28 @@ void SurfaceNVMe::rest()
     for (unsigned i = 0; i < reader.states; ++i) if (all[i].rest) { if (!first) first = i; last = i; }
     platform.line("Surface M61 diskrest on=%u why=%u answer=%u alone=%u kinds=%u enter=%u leave=%u deepenter=%u deepleave=%u\n", unsigned(to), rc, reader.answer,
                   unsigned(reader.byItself), reader.states, all[first].enter, all[first].leave, all[last].enter, all[last].leave);
+}
+
+// By the thread that has the disk, at each round. FREE: nothing is under way. What the disk says of its state is fetched, and asked for if somebody has
+// wanted to know and nobody waits for the disk. Nothing here waits either (NvmeDisk::askHealth).
+void SurfaceNVMe::health(bool free)
+{
+    using surface6::HealthNote;
+    if (!shown || reader.why) return;
+    if (reader.healthCame()) HealthNote::say(reader.health, surface6::uptimeMs());
+    if (free && !reader.looking() && !reader.blind() && healthPace.due(HealthNote::wanted(), surface6::uptimeMs())) {
+        IOLockLock(lock);
+        const bool waits = line.head || closing;
+        IOLockUnlock(lock);
+        if (waits) return;
+        HealthNote::asked();
+        healthPace.asked(surface6::uptimeMs());
+        (void)reader.askHealth();
+    }
+    if (reader.blind() && !HealthNote::over) {
+        HealthNote::end();
+        platform.line("Surface M61 diskhealth why=%u answer=%u at=%u\n", reader.healthWhy, reader.answer, surface6::uptimeMs());
+    }
 }
 
 // Before the system has the disk: is there a place for the last words? From then on they are kept.
@@ -278,6 +303,7 @@ bool SurfaceNVMe::start(IOService *provider)
     sysctl_register_oid(&sysctl__debug_surface_disk_link);
     sysctl_register_oid(&sysctl__debug_surface_disk_rest);
     sysctl_register_oid(&sysctl__debug_surface_disk_memory);
+    surface6::HealthNote::begin();
     // The card's driver may already be on its way.
     if (platform.find(0)) expect();
     if (!surface6::launch<SurfaceNVMe, &SurfaceNVMe::run>(this)) { board.over(); return false; }
@@ -630,6 +656,7 @@ void SurfaceNVMe::loop()
         const auto how = Wait::how(!lanes.idle(), surface6::uptimeUs() - moved);
         bool end = false;
         if (!busy && lanes.idle()) rest();
+        health(!busy && lanes.idle());
         if (busy) moved = surface6::uptimeUs();
         else if (how == Wait::Spin) board.spin();
         else if (how != Wait::Sleep) board.pause(how == Wait::Delay ? 20 : 1000);

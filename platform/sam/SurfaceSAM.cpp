@@ -186,7 +186,7 @@ public:
                               "CurrentCapacity", "MaxCapacity", "FullyCharged", "Voltage",
                               "Amperage", "InstantAmperage", "CycleCount", "AvgTimeToEmpty", "AvgTimeToFull", "Temperature",
                               "DesignCapacity", "AppleRawMaxCapacity", "NominalChargeCapacity", "AppleRawCurrentCapacity",
-                              "BatteryData", "ChargerData"};
+                              "BatteryData", "ChargerData", "FullEnergyMilliwattHours"};
         for (auto *key : keys) forget(key);
         if (part) part->removeProperty("BatteryData");
         if (bank) bank->removeProperty("BatteryData");
@@ -263,6 +263,9 @@ public:
         }
         if (pack.cycles != UINT32_MAX) setCycleCount(pack.cycles);
         else forget("CycleCount");
+        // 27.3-1.0.12, not a Mac's: what the full pack holds, for those who want watts out of percents. Only from a pack that counts in energy.
+        if (!pack.unit) number("FullEnergyMilliwattHours", pack.full);
+        else forget("FullEnergyMilliwattHours");
         flag("FullyCharged", view.full);
         flag("AppleRawExternalConnected", v.external);
         setTimeRemaining(v.external ? toFull : toEmpty);
