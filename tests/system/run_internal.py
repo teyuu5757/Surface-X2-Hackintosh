@@ -727,6 +727,8 @@ class Off:
         else:
             raise RuntimeError(f"still running, stage {word(40)}")
         said()
+        if self.how != "crash" and read("_debugger_panic_str", 8):
+            raise RuntimeError("a panic, and it has ended since: " + crashed(read, monitor, self.console)[:3000])
         assert status["status"] == "shutdown" and not wrong, status
         if self.how == "crash":
             assert read("_debugger_panic_str", 8), "it ended without a crash"
@@ -852,6 +854,9 @@ while :; do date >>/{MARK}.txt; done
                 # What the kernel said if it crashed, for the disk goes at the end.
                 said, text = last_words.words(io.BytesIO(partition(disk / "nvme.img", *facts["ours"][0])))
                 print("  the kernel's last words:", said, text[-6000:], sep="\n", flush=True)
+                if how in ("memory", "compress", "pages"):
+                    with contextlib.suppress(Exception), data_volume(disk / "nvme.img", "readOnly") as data:
+                        print("  and what the program had written:", (data / f"{MARK}.txt").read_text(errors="replace"), sep="\n", flush=True)
                 raise
         if how == "crash":
             first, sectors = facts["ours"][0]
