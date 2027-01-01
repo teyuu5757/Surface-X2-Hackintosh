@@ -21,6 +21,7 @@ VNODE = r"""
 inline struct Disk { bool mounted = false, readOnly = false; const char *name = ""; int open = 0;
     std::map<std::string, std::string> files; } disk;
 inline int live;
+inline bool full;                   // no room for another file
 inline void *IOMallocData(size_t n) { ++live; return malloc(n); }
 inline void IOFreeData(void *p, size_t) { --live; free(p); }
 inline unsigned shown, screen;      // calls and characters that reached the text console
@@ -51,6 +52,8 @@ inline int vnode_open(const char *path, int flags, int, int, vnode_t *out, int) 
     const bool there = disk.files.count(path);
     if ((flags & O_EXCL) && there) return EEXIST;
     if (!(flags & O_CREAT) && !there) return ENOENT;
+    if (full && (flags & O_CREAT) && !there) return ENOSPC;
+    if (flags & O_TRUNC) disk.files[path].clear();
     disk.files[path]; ++disk.open; *out = new Node{false, path}; return 0; }
 inline int vnode_close(vnode_t v, int, int) { vnode_put(v); return 0; }
 inline int vnode_getattr(vnode_t v, vnode_attr *a, int) {

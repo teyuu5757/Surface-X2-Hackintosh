@@ -7,7 +7,7 @@
 #   surface-tidy [FOLDER]      FOLDER: for tests/userspace/test_tidy.py
 #
 # The newest 60 starts are those of the newest 60 journals of the drivers, by their dates. Of the others, files of all kinds that were last written before the 61st of them goes, too: the
-# GPU's journal and the radio's record of a start are finished before or while its drivers' journal is. With fewer journals nothing is deleted at all.
+# GPU's journal and the radio's record of a start are finished before or while its drivers' journal is. A start of weeks has two more files (surface-later-*, diagnostics/Journal.h). With fewer journals nothing is deleted at all.
 export PATH=/usr/bin:/bin LC_ALL=C
 keep=60 days=30
 number='[0-9]{1,3}\.[0-9]{1,3}-[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(-[0-9]{4})?'
@@ -17,5 +17,5 @@ last=$(find -E . -maxdepth 1 -type f -regex "\./surface-devices-$number\.log" -e
 case $last in ./surface-devices-*.log) ;; *) exit 0 ;; esac
 [ -f "$last" ] || exit 1
 # The oldest of what goes is this one; it goes last, for the others are measured by it.
-find -E . -maxdepth 1 -type f -regex "\./surface-((devices|gpu)-$number\.log|radio-$number\.bin)" ! -newer "$last" ! -samefile "$last" -mtime "+${days}d" -delete
+find -E . -maxdepth 1 -type f -regex "\./surface-((devices|gpu)-$number\.log|later-$number-[ab]\.log|radio-$number\.bin)" ! -newer "$last" ! -samefile "$last" -mtime "+${days}d" -delete
 find -E . -maxdepth 1 -type f -samefile "$last" -regex "\./surface-devices-$number\.log" -mtime "+${days}d" -delete

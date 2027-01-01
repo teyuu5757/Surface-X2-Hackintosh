@@ -87,6 +87,15 @@ class Tidy(unittest.TestCase):
         self.assertEqual([n for n in alike if not (self.log / n).exists()], [])
         self.assertTrue((inner / "surface-gpu-27.3-1.1.1.log").exists() and (outside / precious).exists())
 
+    def test_a_start_of_weeks(self):
+        """The two later files of a long start go with it, and stay with it."""
+        names = self.starts(70, 100)
+        kept, gone = names[10][0][len("surface-devices-"):-4], names[65][0][len("surface-devices-"):-4]
+        stay = [self.file(f"surface-later-{kept}-{turn}.log", 109.9) for turn in "ab"] + [self.file(n, 900) for n in ("surface-later-27.3-1.1.1.log", "surface-later-27.3-1.1.1-c.log", "surface-later-a.log")]
+        go = {self.file(f"surface-later-{gone}-{turn}.log", 165) for turn in "ab"}
+        self.assertEqual(self.tidy(), {n for start in names[60:] for n in start} | go)
+        self.assertTrue(all((self.log / n).exists() for n in stay))
+
     def test_dates_that_cannot_be(self):
         """A journal from the future is a new one, and from before the clock was set an old one, but the newest sixty stay whatever they say."""
         names = self.starts(60, 200)

@@ -33,6 +33,11 @@ struct Journal {
     bool hard = false;
     int hardError = 0;
     int previousError = 0;
+    // 27.3-1.1.3. For a start that lasts for weeks. The first file ends at LIMIT as before and stays as it is. With ROLLS two others follow it in turn, each as long, so that the last
+    // hours are always there: surface-later-...-a.log and -b.log, with the version and the number of the first. Not "devices", for by that name the tools find the start's first file.
+    // TURN: how often that has happened.
+    bool rolls = false;
+    unsigned turn = 0;
 #ifdef SURFACE_M7
     bool gpuTrial = false;
     unsigned slot = 0;
@@ -167,8 +172,10 @@ struct Journal {
         int err = surface6::DataVolume::open(dir, true, ctx);
         if (err) return err;
         auto mp = vnode_mount(dir);
-        const int flags = FWRITE | (prior ? 0 : O_CREAT | O_EXCL);
-        if (!prior) {
+        const int flags = FWRITE | (prior ? 0 : O_CREAT | (turn && !pair ? O_TRUNC : O_EXCL));
+        if (turn && !prior && !pair) {
+            err = vnode_open(path, flags, 0644, lookup, &vp, ctx);
+        } else if (!prior) {
 #ifdef SURFACE_M7
             if (gpuTrial && !pair) {
                 // One bounded journal per hardware lease. Never truncate an
@@ -217,10 +224,32 @@ struct Journal {
         return err;
     }
 
+    // The file is full: the one after it. Nothing is written here; the next append() makes it, or empties it.
+    __attribute__((noinline)) bool next()
+    {
+        static constexpr char first[] = "/surface-devices-", later[] = "/surface-later-";
+        constexpr unsigned a = sizeof(first) - 1, b = sizeof(later) - 1;
+        unsigned n = 0, at = 0;
+        while (n < sizeof(path) && path[n]) ++n;
+        if (!fileID || n < 8 || n >= sizeof(path)) return false;
+        if (!turn) {
+            while (at + a < n && memcmp(path + at, first, a)) ++at;
+            if (at + a >= n || memcmp(path + n - 4, ".log", 4)) return false;
+            memcpy(path + at, later, b);
+            memmove(path + at + b, path + at + a, n - 4 - at - a);
+            n -= a - b;                                         // as long as it was: "devices" has two letters more, and -a has two
+            memcpy(path + n - 4, "-a.log", 7);
+        } else path[n - 5] = path[n - 5] == 'a' ? 'b' : 'a';
+        ++turn;
+        fileID = 0;
+        offset = 0;
+        return true;
+    }
+
     void flush()
     {
         if (!used || offset >= limit) return;
-        if (offset + used > limit) { offset = limit; return; }
+        if (offset + used > limit && !(rolls && next())) { offset = limit; return; }
         const unsigned begin = clock ? clock() : 0;
         int error = append();
         if (clock) written += clock() - begin;
