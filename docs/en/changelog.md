@@ -8,6 +8,48 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.0 (2027-01-02)
+
+**A notice of touches for the on-screen keyboard, and how much network each program uses.**
+
+- **A program can be told that a finger has just touched the screen.** The touch driver has a number, `SurfaceTaps`, that goes up by one for each finger put down. The on-screen keyboard of the control center uses it to know that a text field was tapped. It is a count alone, without places, and it is not in the journal.
+- **The system can count the TCP traffic of each program.** macOS 27.3 wants at least 848 bytes of details about a connection, and the published source makes 832, so every one was thrown away. The 16 bytes are there now, at the place where they were measured on a Mac.
+- **A GPU clock for the desktop's own work, for now behind a switch: `debug.surface_gpu_desk`.** While no program uses the GPU, the clock follows the time that the desktop really needs for a picture, which can save power. It is off at every start. Whether it will be on by itself is decided once the smoothness has been measured with the screen unlocked.
+- [Measured] The details of a TCP connection went from 832 to 848 bytes, and an update has 512, both as on a Mac. `nettop` lists 25 programs, 18 of them with traffic.
+- [Measured] `SurfaceTaps` is there and is 0 after the start. Nobody has tried it with a finger yet.
+- [Measured] 240 pictures all right, memory complete, no crash. GPU memory, tested on 1.0.21: buffers of 1 GiB and 3 GiB, 158 checks of reads, writes and copies all right, and the memory is back 12–46 ms after use.
+- Not known: how much power the switch for the desktop's GPU clock saves and whether it costs smoothness. Neither was measured. The screen was locked during this test, so there are no figures for dragging a window either.
+- [Host] 78 tests pass. [Emulator] The restart and the page tests pass.
+
+## 27.3-1.0.21 (2027-01-02)
+
+**Three performance modes, and a picture that moves a little against burn-in. Both are as before after a start and change something only when chosen.**
+
+- **`debug.surface_mode`: 0 balanced, 1 saver, 2 performance.** Every user may write it, and a restart brings balanced back. The Surface control center uses it.
+  - **Balanced** is what there was. The old and the new rule for the processors gave the same answers in 20 million random looks.
+  - **Saver**: only processors 0–5 are given work, at 2918 MHz at most; the other six rest but are not switched off. The GPU goes up to 572 MHz.
+  - **Performance**: processors and GPU go up sooner and come down later, and the fan gets its strongest profile. The highest clocks and the limits for temperature and power stay. It counts only on external power; without it the machine is balanced at once.
+- **`debug.surface_shift`: 1 turns the moving picture on.** The whole picture takes another place every three minutes, at most 3 pixels away, 49 places in all.
+- Switching the idle GPU off (IFPC) is not there yet: a mistake could leave the machine standing still, so it waits until somebody is beside it.
+- [Measured] Twelve threads at full load for a minute, one round each:
+
+  | | Balanced | Saver | Performance |
+  | --- | ---: | ---: | ---: |
+  | Work done per second (points) | 7316 | 2876 | 7321 |
+  | Temperature after the minute | 73.3 °C | 50.0 °C | 74.4 °C |
+  | Fan after the minute (turns a minute) | 4541 | 3401 | 4773 |
+  | One thread (points) | 672 | 486 | 672 |
+  | First small job after a pause | 1.30 ms | 1.80 ms | 0.99 ms |
+
+- [Measured] The performance mode does not raise the score at full load, as the highest clocks are the same. It answers sooner: 0.3 ms less after a pause.
+- [Measured] In the saver, processors 6–11 were 0 % busy and stayed at 355 MHz. Going in takes 3–9 ms, going back to balanced 1–6 ms.
+- [Measured] Two sleeps in the saver, each with a clean wake. The machine was still in the saver afterwards, and the other six processors were back at their lowest level.
+- [Measured] 240 pictures all right, memory complete, no crash.
+- Not known:
+  - How many watts the saver saves. The power of the whole machine cannot be read on the charger yet.
+  - What the modes and the moving picture do to dragging a window. The screen was locked during the test and gave only 98–102 pictures a second. The three modes did not differ, but this is no valid figure.
+  - How the edges of the screen look while the picture moves. That needs somebody's eyes.
+
 ## 27.3-1.0.20 (2027-01-02)
 
 **Two useless things are no longer done when a program starts.**

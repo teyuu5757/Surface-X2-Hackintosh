@@ -654,6 +654,28 @@ void interrupts(Model &m,const std::string &which)
     CHECK(m.reads+m.gpu.size()==seen && m.raised==raisedBefore && heed(Listen)==uint32_t(kIOReturnNotReady));
 }
 
+// What a program is promised for one buffer it gets, in the pieces that its side of the driver asks for, and no piece more would be had.
+void largest()
+{
+    GpuDevice &device=*turnip::lateDevice();
+    static GpuPage page;
+    constexpr uint64_t Piece=16384;                     // kernelPage of TurnipMetal's backend/memory.cc
+    GpuConnection *const program=device.open(&page,nullptr,7,"program",false);
+    CHECK(program);
+    GpuInfo info{};
+    device.info(program,&info);
+    const uint64_t asked=(info.max_bo_bytes+Piece-1)/Piece*Piece;
+    const auto made=[&](uint64_t bytes) {
+        GpuBoCreated got{};
+        const IOReturn status=device.createBo(program,nullptr,{0,bytes,GpuBoNew,GpuBoCached|GpuBoNoCpu|GpuBoUnbacked},&got);
+        if(!status)CHECK(got.bytes==bytes && got.iova>>32==(got.iova+bytes-1)>>32 && !device.closeHandle(program,got.handle));
+        while(HostRunCalls(false)) {}
+        return status;
+    };
+    CHECK(!made(asked) && !made(asked) && made(asked+Piece)==kIOReturnBadArgument);
+    std::printf("the largest buffer: %#llx bytes\n",static_cast<unsigned long long>(asked));
+}
+
 // A program's job never ends. The GPU loses its power, comes back, and everybody else's jobs run again (SurfaceTurnip.h, halt and revive).
 void recovery(Model &m)
 {
@@ -971,6 +993,9 @@ int main(int argc,char **argv)
     } else if(which=="heard" || which=="deaf" || which=="storm" || which=="held" || which=="unwired" || which=="masked") {
         CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running() && !r.alone);
         if(!failures)interrupts(m,which);
+    } else if(which=="largest") {
+        CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running());
+        if(!failures)largest();
     } else if(which=="hung") {
         CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running() && !r.alone);
         if(!failures)recovery(m);
