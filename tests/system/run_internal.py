@@ -781,6 +781,9 @@ def pages(said, size):
     """What diagnostics/pages.sh wrote: pages of the right size, every test came to its end, and none found anything wrong."""
     assert f"hw.pagesize: {size}\n" in said, f"not pages of {size}"
     assert re.search(r"^== [0-9:]+ end$", said, re.M), "it did not come to its end"
+    # hw.memsize and hw.memsize_usable. In the first runs with 16 KB the 3 GB beside the window were missing, and nobody noticed.
+    whole, usable = map(int, re.search(r"^(\d+)\n(\d+)$", said, re.M).groups())
+    assert whole - usable < 128 << 20, f"{whole - usable >> 20} MB are missing: the memory beside the window was not taken"
     wrong = [line for line in said.splitlines() if re.search(r"WRONG|FAIL|built for|not found|^ended [^0]", line)]
     assert not wrong and len(re.findall(r"^PASS", said, re.M)) == 4, wrong or "a test has not said PASS"
 

@@ -63,9 +63,9 @@ class PagesInTheEmulator(unittest.TestCase):
     def test_what_pages_sh_says(self):
         """tests/system/run_internal.py off WORK pages: a test that is wrong, missing or not finished is noticed, and so are pages of another size."""
         import run_internal
-        said = "hw.pagesize: 16384\n" + "== 10:00:00 a test\nPASS 5 rounds\nended 0\n" * 4 + "== 10:00:09 end\n"
+        said = "hw.pagesize: 16384\n17179869184\n17131503616\n" + "== 10:00:00 a test\nPASS 5 rounds\nended 0\n" * 4 + "== 10:00:09 end\n"
         run_internal.pages(said, 16384)
-        for old, new in (("PASS 5", "WRONG 5"), ("PASS 5", "FAIL 5"), ("PASS 5", ""), ("ended 0", "ended 137"), (" end\n", "\n"), ("16384", "4096")):
+        for old, new in (("PASS 5", "WRONG 5"), ("PASS 5", "FAIL 5"), ("PASS 5", ""), ("ended 0", "ended 137"), (" end\n", "\n"), ("16384", "4096"), ("17131503616", "13956546560")):
             with self.subTest(old=old, new=new), self.assertRaises(AssertionError):
                 run_internal.pages(said.replace(old, new, 1), 16384)
 

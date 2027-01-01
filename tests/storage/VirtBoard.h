@@ -46,18 +46,20 @@ inline void virtMemory(void *, wait_result_t)
         auto *p = OSDynamicCast(OSData, chosen->getProperty("darwinboot-memory-outside"));
         for (unsigned at = 0; p && at + 16 <= p->getLength(); at += 16) {
             memcpy(pair, static_cast<const uint8_t *>(p->getBytesNoCopy()) + at, 16);
-            for (uint32_t page = uint32_t(pair[0] >> 12), end = page + uint32_t(pair[1] >> 12); page < end; page += 256) {
-                const uint32_t n = end - page < 256 ? end - page : 256;
+            // In the kernel's pages, which may be of 16 KB (surface-pages=16): whole ones only, a MiB at a time.
+            const uint32_t piece = uint32_t((1u << 20) >> PAGE_SHIFT);
+            for (uint32_t page = uint32_t((pair[0] + PAGE_MASK) >> PAGE_SHIFT), end = uint32_t((pair[0] + pair[1]) >> PAGE_SHIFT); page < end; page += piece) {
+                const uint32_t n = end - page < piece ? end - page : piece;
                 asked += n;
                 const uint32_t got = ml_adopt_outside_pages(page, n);
-                if (got && !tried++) virtMapping(uint64_t(page) << 12);
+                if (got && !tried++) virtMapping(uint64_t(page) << PAGE_SHIFT);
                 taken += got;
                 IOSleep(1);
             }
         }
         chosen->release();
     }
-    IOLog("Surface virt memory beside the window: %u of %u MiB taken over\n", taken >> 8, asked >> 8);
+    IOLog("Surface virt memory beside the window: %u of %u MiB taken over\n", unsigned(ptoa_64(taken) >> 20), unsigned(ptoa_64(asked) >> 20));
     thread_terminate(current_thread());
 }
 #if M5_PORT != 2
