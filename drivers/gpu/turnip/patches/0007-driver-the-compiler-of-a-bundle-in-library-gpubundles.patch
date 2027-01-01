@@ -4,18 +4,20 @@ driver: the compiler of a bundle in /Library/GPUBundles
 
 Metal finds the driver of the system's device in /Library/GPUBundles. The compiler service's framework takes a compiler from there as well,
 but the service's sandbox lets it map code only from files that are in /System/Library. So the same bundle is installed in
-/System/Library/Caches too, as TurnipMetal.bundle whatever it is called in the first place, and the driver names the compiler in that one.
+/System/Library/Caches too, under the same name, and the driver names the compiler in that one.
+
+Until 27.3-1.0.7 it was TurnipMetal.bundle there for every version. A driver and its compiler share the layout of what the compiler hands over
+(shader_abi.h), so a version that goes back to the one before has to find the compiler of that one.
 
 --- a/driver/Compiler.mm
 +++ b/driver/Compiler.mm
-@@ -194,7 +194,9 @@
+@@ -194,7 +194,8 @@
  // /Library/GPUBundles/, and the service's sandbox maps code that really is in /System/Library alone. Where the bundle is elsewhere in
  // there, as in /System/Library/Caches, which a Mac has on its writable volume, the path goes through the first of the three.
  static NSString *acceptedPath(NSString *path) {
 -    NSString *library = @"/System/Library/", *extensions = @"/System/Library/Extensions/";
 +    NSString *library = @"/System/Library/", *extensions = @"/System/Library/Extensions/", *bundles = @"/Library/GPUBundles/";
-+    if (const NSRange name = [path rangeOfString:@".bundle/"]; [path hasPrefix:bundles] && name.length)
-+        path = [@"/System/Library/Caches/TurnipMetal.bundle/" stringByAppendingString:[path substringFromIndex:NSMaxRange(name)]];
++    if ([path hasPrefix:bundles]) path = [@"/System/Library/Caches/" stringByAppendingString:[path substringFromIndex:bundles.length]];
      if (![path hasPrefix:library] || [path hasPrefix:extensions]) return path;
      return [NSString stringWithFormat:@"%@../%@", extensions, [path substringFromIndex:library.length]];
  }
