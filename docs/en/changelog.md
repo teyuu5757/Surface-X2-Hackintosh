@@ -8,6 +8,26 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.31 (2027-01-01)
+
+- **Several programs with small work for the GPU at the same time get 2.5 times as much done.** The GPU has four queues for jobs. Every program had one of its own, so that somebody else can interrupt a long job. But going from one queue to another takes 0.1 ms, and when programs hand in small jobs in turn, that came after every job and took longer than the job. Now the kernel remembers how long a program's jobs usually are. Programs whose jobs take less than 1 ms share a queue, and nothing has to change. A program with long jobs still has a queue of its own, and so has the desktop, which can go first at any time. This is a change to upstream's scheduler, `drivers/gpu/turnip/patches/0012`.
+
+**Results**
+
+Each program hands in a small computation, waits for it, and hands in the next:
+
+| Programs at once | 27.3-0.10.30 | 27.3-0.10.31 | M4 Pro |
+| ---: | ---: | ---: | ---: |
+| 1 | 25168 a second | 29628 a second | 9792 a second |
+| 2 | 9502 a second | **24239 a second** | 17968 a second |
+| 12 | 9355 a second | **24842 a second** | 48344 a second |
+
+- [Measured] 1 to 16 programs drew and computed at the same time, about 600 000 times altogether. Every byte of every result was compared and none was wrong; the pictures are the same as on a Mac.
+- [Measured] The check of memory, animations, films, sound and NPU work, without a crash.
+- [Host] 65 groups of tests pass, and so do all cases of upstream's scheduler and the new ones, which ran 342 times without a failure. [Emulator] A whole macOS starts up to the login window.
+- Many programs that read HEIC photos at once are still slow: one reads 12 a second, twelve together only 16, and a Mac 73. This change does not help them, and the cause is not found yet.
+- Tried: the video unit decodes HEIC photos. It works, but real photos took 523 ms and the processor needs 291, so it was not taken.
+
 ## 27.3-0.10.30 (2027-01-01)
 
 - **Shutting down and restarting takes 4.5 s less.** The internal disk has Windows' partitions with FAT and NTFS, so at every start the system runs two helpers that recognize the formats of USB sticks. When the system goes down they are told to end, and do not. The system waits for 5 seconds and then ends them by force. On a Mac this happens only after a USB stick has been used; here it was every time. Now a very small service ends them as soon as the system goes down, but not while a volume with FAT or exFAT is in use. The rest of the time it sleeps and costs nothing. The files are in `userspace/quit`; install them once with `installer/internal/devices.sh --install`.

@@ -1,0 +1,300 @@
+SPDX-License-Identifier: MIT
+
+kernel: programs with brief jobs share a ring
+
+Every program had a ring of its own. That is right for long jobs, for only what is on another ring can be interrupted. But the CP needs 0.1 ms to go from one
+ring to another, and programs that hand in small jobs and wait for each had it change after every single one: two of them together got 9500 jobs a second
+done where one alone has 25000 (measured on the Surface with 27.3-0.10.30).
+
+The kernel knows now how long a program's jobs usually are. Up to 1 ms they go behind another such program's on the same ring, 16 jobs and 2 ms of work at
+most, and not when the ring has been in one job for longer than that. A program still has all of its jobs on one ring, and the desktop's ring is its own.
+
+--- a/kernel/GpuDevice.h
++++ b/kernel/GpuDevice.h
+@@ -94,6 +94,8 @@
+     GpuJob *first=nullptr,*last=nullptr;               /* unfinished, in the order of submission */
+     uint64_t submitted=0;
+     uint64_t used=0;                                   /* the GPU time its jobs have had, as GpuRings counts it */
++    uint64_t usual=GpuNsToAbs(16000000);               /* what one of its jobs needs: the last long one, and half of what it was with every shorter one */
++    uint32_t on[GpuRings::Count]={};                   /* its jobs on each ring; written under the scheduler's completion() */
+     uint32_t unfinished=0,hangs=0;
+     uint64_t hung_at=0;
+     GpuBuffer *idle=nullptr,**idle_last=&idle;         /* closed, or to be made purgeable, once the GPU is done with them */
+--- a/kernel/GpuScheduler.cpp
++++ b/kernel/GpuScheduler.cpp
+@@ -14,8 +14,8 @@
+ {
+     if(__atomic_load_n(&job->marking,__ATOMIC_ACQUIRE) || (job->cold && !job->skipped))return NotYet;
+     unsigned ring=job->desktop?unsigned(GpuRings::Desktop):1;
+-    while(!job->desktop && ring<FreeRing && !(lanes_[ring].depth() && lanes_[ring].owner==job->owner))++ring;
+-    if(ring!=FreeRing && lanes_[ring].depth()>=RingDepth)return NotYet;
++    while(!job->desktop && ring<FreeRing && !__atomic_load_n(&job->owner->on[ring],__ATOMIC_RELAXED))++ring;
++    if(ring!=FreeRing && (job->desktop?lanes_[ring].depth():__atomic_load_n(&job->owner->on[ring],__ATOMIC_RELAXED))>=RingDepth)return NotYet;
+     /* A ring runs its jobs in order, so what waits for one may follow it there. The other rings' have to be done. */
+     const auto met=[&](const GpuMoment &moment) {
+         return !moment.timeline || moment.timeline->reached()>=moment.value ||
+@@ -35,6 +35,24 @@
+     return NotYet;
+ }
+ 
++/* One that has work of programs with brief jobs, for another such program; the one the CP is on before the others. A job that has been there for
++ * longer than it should is a long one after all, and nobody else waits behind it. */
++unsigned GpuScheduler::sharedRing(const GpuJob *job) const
++{
++    const uint64_t brief=GpuNsToAbs(BriefNs),most=GpuNsToAbs(SharedNs),now=GpuNow();
++    if(__atomic_load_n(&job->owner->usual,__ATOMIC_RELAXED)>brief)return NotYet;
++    const auto fits=[&](unsigned ring) {
++        const Lane &lane=lanes_[ring];
++        const unsigned depth=lane.depth();
++        return depth && depth<SharedDepth && __atomic_load_n(&lane.last,__ATOMIC_RELAXED)<=brief &&
++            __atomic_load_n(&lane.expected,__ATOMIC_RELAXED)<=most && now-__atomic_load_n(&lane.moved,__ATOMIC_RELAXED)<=most;
++    };
++    const unsigned current=rings_->current();
++    if(current!=GpuRings::Desktop && fits(current))return current;
++    for(unsigned ring=1;ring<GpuRings::Count;++ring)if(ring!=current && fits(ring))return ring;
++    return NotYet;
++}
++
+ IOReturn GpuScheduler::emit(GpuJob *job,unsigned on)
+ {
+     const IOReturn status=rings_->submit(on,job->context,job->ib(),job->skipped?0:job->ibs,&job->seq);
+@@ -48,8 +66,15 @@
+     {
+         GpuHeld held(completion_);
+         Lane &lane=lanes_[on];
+-        lane.owner=job->owner;
+-        if(!lane.running.first)lane.busy_since=GpuNow();
++        if(!lane.running.first) {
++            lane.busy_since=GpuNow();
++            __atomic_store_n(&lane.moved,lane.busy_since,__ATOMIC_RELAXED);
++            lane.charged=rings_->used(on);
++        }
++        job->expected=__atomic_load_n(&job->owner->usual,__ATOMIC_RELAXED);
++        __atomic_fetch_add(&lane.expected,job->expected,__ATOMIC_RELAXED);
++        __atomic_store_n(&lane.last,job->expected,__ATOMIC_RELAXED);
++        __atomic_fetch_add(&job->owner->on[on],1,__ATOMIC_RELAXED);
+         lane.running.add(job);
+         __atomic_fetch_add(&lane.jobs,1,__ATOMIC_RELAXED);
+     }
+@@ -78,7 +103,7 @@
+             if(const unsigned ring=ringFor(*at);ring!=NotYet && sooner(*at,ring)) {best=at;on=ring;}
+         if(!best)break;
+         GpuJob *const job=*best,*const next=job->next;
+-        if(on==FreeRing) {
++        if(on==FreeRing && (on=sharedRing(job))==NotYet) {
+             if((on=freeRing())==NotYet)break;
+             rings_->enter(on,used(job));
+         }
+@@ -94,9 +119,20 @@
+ /* Under completion_, as end(). */
+ void GpuScheduler::finish(GpuJob *job,unsigned ring)
+ {
++    Lane &lane=lanes_[ring];
+     if(rings_->used(ring)>used(job))__atomic_store_n(&job->owner->used,rings_->used(ring),__ATOMIC_RELAXED);
+-    job->queue->run={job->seq,lanes_[ring].busy_since,GpuNow()};
+-    __atomic_fetch_sub(&lanes_[ring].jobs,1,__ATOMIC_RELAXED);
++    const uint64_t now=GpuNow(),charged=rings_->used(ring);
++    if(ring!=GpuRings::Desktop && !job->skipped) {
++        const uint64_t took=charged>lane.charged?charged-lane.charged:0,usual=job->owner->usual/2;
++        __atomic_store_n(&job->owner->usual,took>usual?took:usual,__ATOMIC_RELAXED);
++    }
++    lane.charged=charged;
++    __atomic_store_n(&lane.moved,now,__ATOMIC_RELAXED);
++    __atomic_fetch_sub(&lane.expected,job->expected,__ATOMIC_RELAXED);
++    __atomic_fetch_sub(&job->owner->on[ring],1,__ATOMIC_RELAXED);
++    job->queue->run={job->seq,lane.busy_since,now};
++    if(const GpuJob *const after=lane.running.first;after && after->owner!=job->owner)lane.busy_since=now;
++    __atomic_fetch_sub(&lane.jobs,1,__ATOMIC_RELAXED);
+     end(job);
+ }
+ void GpuScheduler::end(GpuJob *job)
+@@ -197,7 +233,10 @@
+             skipped->skipped=true;
+             finish(skipped,current);
+         } else if(first)first->stood=true;
+-        for(Lane &lane:lanes_) {back.add(lane.running);lane.jobs=0;}
++        for(Lane &lane:lanes_) {
++            for(GpuJob *job=lane.running.first;job;job=job->next)__atomic_fetch_sub(&job->owner->on[&lane-lanes_],1,__ATOMIC_RELAXED);
++            back.add(lane.running);lane.jobs=0;lane.expected=0;
++        }
+         rest=back.first;
+     }
+     replay={};
+--- a/kernel/GpuScheduler.h
++++ b/kernel/GpuScheduler.h
+@@ -20,6 +20,7 @@
+     GpuJob *next_marked=nullptr;                       /* jobs whose surfaces one thread marks */
+     bool marking=false;                                /* that is not done: not on the ring yet */
+     uint32_t cold=0;                                   /* of its surfaces, those whose pages are not the GPU's yet; under the scheduler's lock */
++    uint64_t expected=0;                               /* of the GPU's time, when it came on a ring */
+     bool skipped=false;                                /* it runs nothing and still signals */
+     bool stood=false;                                  /* the GPU was in it when a recovery that blamed nobody began */
+     uint16_t ibs=0,surfaces=0,writes=0,signals=0;      /* writes: how many of its surfaces, the first ones, it writes */
+@@ -43,10 +44,15 @@
+ /* Which job of the line goes on which ring next, and what is done. The desktop's go on its ring, which interrupts the others; nobody can ask
+  * for it. Any other ring has one program's jobs, and a program one ring at a time: the rings take turns, and nothing of a program interrupts
+  * another of its jobs, for Turnip has one place per device for what the GPU keeps from binning until a tile is drawn. A ring runs jobs one
+- * after another with the caches flushed between them. */
++ * after another with the caches flushed between them.
++ * Programs whose jobs are brief share a ring, one behind the other. From ring to ring the CP needs 0.1 ms, much more than such a job, and programs
++ * that wait for each of theirs had it change after every one. Whoever has longer jobs keeps a ring of its own, for only that can be interrupted. */
+ class GpuScheduler final {
+ public:
+     enum : unsigned {RingDepth=2};                     /* one runs, one is ready behind it; the rest wait in software */
++    /* Of several programs together: so many jobs, which have been on the ring for so long and will need so long, each of them so long at most. */
++    enum : unsigned {SharedDepth=16};
++    static constexpr uint64_t BriefNs=1000000,SharedNs=2000000;
+     /* The caller's lock serializes everything but complete() and takeDone(). */
+     bool init(GpuRings *);
+     void add(GpuJob *job) {(job->ranges?binds_:pending_).add(job);}
+@@ -96,11 +102,13 @@
+ private:
+     GpuRings *rings_=nullptr;
+     enum : unsigned {NotYet=~0u,FreeRing=GpuRings::Count};
+-    /* A ring's jobs, in its order; since when it has had any; the first job at the last tick. */
++    /* A ring's jobs, in its order; the first job at the last tick. */
+     struct Lane {
+         GpuJobList running;
+-        const GpuConnection *owner=nullptr;            /* of its last job */
+-        uint64_t busy_since=0;
++        uint64_t busy_since=0;                         /* since when it has had any, or any of the program whose turn it is */
++        uint64_t moved=0;                              /* when it was empty the last time, or a job was done */
++        uint64_t charged=0;                            /* what the ring had had of the GPU when its last job was done */
++        uint64_t expected=0,last=0;                    /* what its jobs will need, as their programs' jobs usually do; what the last one will */
+         uint32_t ticked=0,jobs=0;
+         unsigned depth() const {return __atomic_load_n(&jobs,__ATOMIC_RELAXED);}
+     };
+@@ -113,6 +121,7 @@
+     void (*noticed_)()=nullptr;
+     unsigned ringFor(GpuJob *) const;
+     unsigned freeRing() const;
++    unsigned sharedRing(const GpuJob *) const;
+     IOReturn emit(GpuJob *,unsigned ring);
+     void finish(GpuJob *,unsigned ring);
+     void end(GpuJob *);
+--- a/tests/kernel/gpu-device.cpp
++++ b/tests/kernel/gpu-device.cpp
+@@ -477,6 +477,114 @@
+     CHECK(rig.onRing()==2);
+     rig.work();
+     CHECK(rig.ran.size()==9 && rig.ran[0]==300 && rig.ran[2]==400);
++}
++
++/* Programs with brief jobs share a ring, and the GPU need not change it for each of them; whoever has long ones is alone on his. The clock here is the
++ * machine's own: where the jobs were not handed in quickly enough to share, nothing is said about it, and it is done once more. */
++static void brief()
++{
++    Rig rig;
++    Client a(rig,"a"),b(rig,"b"),c(rig,"c"),server(rig,"server",true);
++    const auto aq=a.queue(),bq=b.queue(),cq=c.queue(),sq=server.queue();
++    const auto shared=[&] {unsigned most=0;for(unsigned r=1;r<GpuRings::Count;++r)if(rig.onRing(r)>most)most=rig.onRing(r);return most;};
++    const auto often=[&](Client &who,uint64_t queue,uint32_t tag) {for(uint32_t i=0;i<8;++i) {rig.lasts[tag]=20000;who.submit(queue,{{who.ib(tag)}});rig.work();}};
++    const auto quickly=[&](const auto &submits) {const uint64_t from=GpuNow();submits();return GpuNow()-from<GpuNsToAbs(1000000);};
++    /* Their jobs, one of each, are what may share a ring. */
++    const auto light=[](std::initializer_list<const Client *> all) {
++        uint64_t sum=0;
++        for(const Client *who:all) {if(who->c->usual>GpuNsToAbs(GpuScheduler::BriefNs))return false;sum+=who->c->usual;}
++        return sum<=GpuNsToAbs(GpuScheduler::SharedNs)/2;
++    };
++
++    /* Nobody knows them yet, so each gets a ring; then they are known. */
++    a.submit(aq.handle,{{a.ib(1)}});
++    b.submit(bq.handle,{{b.ib(2)}});
++    CHECK(shared()==1 && rig.onRing()==2);
++    rig.work();
++    for(bool quick=false;!quick;) {
++        often(a,aq.handle,3);
++        often(b,bq.handle,4);
++        Client fresh(rig,"fresh");
++        const auto fq=fresh.queue();
++        rig.ran.clear();
++        uint64_t av=0,bv=0;
++        unsigned two=0,three=0,four=0;
++        const GpuIb ibs[]={a.ib(10),b.ib(11),a.ib(12),a.ib(13),fresh.ib(14),server.ib(15)};
++        const bool known=light({&a,&b});
++        quick=known && quickly([&] {
++            a.submit(aq.handle,{{ibs[0]}});
++            bv=b.submit(bq.handle,{{ibs[1]}});
++            two=shared();
++            /* The second job of a program goes where its first one is, and no more than two of them are there. */
++            a.submit(aq.handle,{{ibs[2]}});
++            av=a.submit(aq.handle,{{ibs[3]}});
++            three=shared();
++            /* Nobody has seen this one. */
++            fresh.submit(fq.handle,{{ibs[4]}});
++            four=rig.onRing();
++        });
++        if(!known)continue;
++        if(quick)CHECK(two==2 && three==3 && shared()==3 && four==4);
++        /* And the desktop's goes before all of them. */
++        server.submit(sq.handle,{{ibs[5]}});
++        rig.work();
++        CHECK(rig.ran.size()==6 && rig.ran[0]==15 && a.slot(aq.value_slot)==av && b.slot(bq.value_slot)==bv);
++        CHECK(std::find(rig.ran.begin(),rig.ran.end(),12)<std::find(rig.ran.begin(),rig.ran.end(),13));
++    }
++
++    /* One that takes longer than all before: who comes meanwhile does not wait behind it, and afterwards its program is alone. */
++    rig.ran.clear();
++    rig.lasts[20]=50000000;
++    a.submit(aq.handle,{{a.ib(20)}});
++    CHECK(!rig.step());
++    rig.work(3000000);
++    CHECK(rig.onRing()==1);
++    b.submit(bq.handle,{{b.ib(21)}});
++    CHECK(rig.onRing()==2 && shared()==1);
++    rig.work();
++    CHECK(rig.ran.size()==2 && rig.ran[0]==21);
++    a.submit(aq.handle,{{a.ib(22)}});
++    b.submit(bq.handle,{{b.ib(23)}});
++    CHECK(rig.onRing()==2 && shared()==1);
++    rig.work();
++
++    /* A shared ring that hangs: whose job it stood in pays, and the others' run again. */
++    for(bool quick=false;!quick;) {
++        often(a,aq.handle,3);
++        often(b,bq.handle,4);
++        often(c,cq.handle,5);
++        rig.ran.clear();
++        const GpuIb ibs[]={a.ib(30),b.ib(31),c.ib(32)};
++        uint64_t hung=0;
++        if(!light({&a,&b,&c}))continue;
++        quick=quickly([&] {a.submit(aq.handle,{{ibs[0]}});hung=b.submit(bq.handle,{{ibs[1]}});c.submit(cq.handle,{{ibs[2]}});});
++        if(!quick) {rig.work();continue;}
++        CHECK(shared()==3);
++        rig.hang_at=31;
++        rig.run();
++        rig.recover(true);
++        rig.hang_at=0;
++        rig.work();
++        CHECK((rig.ran==Tags{30,32}) && b.slot(bq.fault_slot)==hung && !a.slot(aq.fault_slot) && !c.slot(cq.fault_slot));
++    }
++    for(const Client *who:{&a,&b,&c})for(const uint32_t n:who->c->on)CHECK(!n);
++
++    /* Sixteen programs, each waiting for its job before the next: one ring is enough, and everybody gets on. */
++    std::list<Client> all;
++    std::vector<uint64_t> queues;
++    for(uint32_t i=0;i<16;++i) {Client &who=all.emplace_back(rig);queues.push_back(who.queue().handle);often(who,queues.back(),100+i);}
++    for(unsigned round=0,together=0;round<5 || !together;++round) {
++        std::vector<GpuIb> ibs;
++        for(uint32_t i=0;Client &who:all)ibs.push_back(who.ib(200+i++));
++        rig.ran.clear();
++        uint64_t sum=0;
++        for(const Client &who:all)sum+=who.c->usual;
++        const bool quick=quickly([&] {for(uint32_t i=0;Client &who:all) {who.submit(queues[i],{{ibs[i]}});++i;}}) && sum<=GpuNsToAbs(GpuScheduler::SharedNs);
++        CHECK(rig.onRing()==16 && (!quick || shared()==16));
++        together+=quick;
++        rig.work();
++        for(uint32_t i=0;i<16;++i)CHECK(std::count(rig.ran.begin(),rig.ran.end(),200+i)==1);
++    }
+ }
+ 
+ /* The desktop's jobs go in the middle of everybody's, and never behind one. */
+@@ -1086,7 +1194,7 @@
+ {
+     std::setvbuf(stdout,nullptr,_IONBF,0);
+     memory();closing();imports();budget();purgeable();purgeRace();surfaces();surfacePages();
+-    order();surfaceOrder();promises();governor();limits();fairness();desktop();awaited();across();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
++    order();surfaceOrder();promises();governor();limits();fairness();brief();desktop();awaited();across();zeros();cpuLocks();surfacePurge();waiting();sharedEvents();dying();
+     recoveryOfQueues();skippedWriter();recoveryLimits();recovery();recoveryOfBoth();endless();lostWriters();asleep();recovering();refusals();clocks();
+     HostShutdown();
+     if(!failures)std::puts("gpu device: ok");
