@@ -168,6 +168,49 @@ int main()
         text(w, i++);
         w.flush();
         assert(!w.previousError && w.offset && disk.files.size() == 2 && disk.files[folder + "surface-devices-" + version + ".log"] == kept);
+        // The file is there but cannot be emptied, or not be written: the lines stay in memory as long as there is room, what does not fit is counted, the system's log has one line
+        // and not one for each try, and then it goes on as if nothing had been.
+        for (const bool emptied : {false, true}) {
+            disk = {};
+            disk.mounted = true;
+            disk.name = "/System/Volumes/Data";
+            sam::Journal v{};
+            v.rolls = true;
+            want.clear();
+            i = 0;
+            while (v.turn < 2) { text(v, i++); v.flush(); }
+            const std::string a = folder + "surface-later-" + version + "-a.log", b = folder + "surface-later-" + version + "-b.log";
+            while (v.offset < sam::Journal::limit - 1024) { text(v, i++); v.flush(); }
+            const std::string first = disk.files[a], second = disk.files[b];
+            const unsigned lines = shown;
+            while (v.turn < 3) { text(v, i++); if (v.offset + v.used > sam::Journal::limit) (emptied ? writes : resize) = EIO; v.flush(); }
+            const size_t since = want.size() - v.used;
+            for (unsigned k = 0; k < 10; ++k) { text(v, i++); v.flush(); }
+            assert(!v.dropped && v.used == want.size() - since && v.previousError == EIO && !v.offset && shown == lines + 1 && (emptied ? disk.files[a].size() <= 1024 : disk.files[a] == first) && disk.files[b].compare(0, second.size(), second) == 0);
+            const size_t whole = want.size();
+            for (unsigned k = 0; k < 100; ++k) { text(v, i++); v.flush(); }
+            assert(v.dropped && v.used <= 2048 && v.turn == 3 && shown == lines + 1 && !disk.open);
+            writes = resize = 0;
+            v.flush();
+            assert(!v.previousError && v.offset && !v.used && shown == lines + 2 && disk.files[a].size() == v.offset && disk.files[a].compare(0, whole - since, want, since, whole - since) == 0);
+            text(v, i++);
+            v.flush();
+            assert(!v.previousError && disk.files[a].size() == v.offset && disk.files.size() == 3);
+            // Half a write in the middle of a later file: it is cut off, and the lines are there once.
+            const std::string good = disk.files[a];
+            const size_t from = want.size();
+            writes = EIO;
+            for (unsigned k = 0; k < 5; ++k) { text(v, i++); v.flush(); }
+            assert(v.previousError == EIO && disk.files[a].size() > good.size() && v.offset == good.size());
+            writes = 0;
+            v.flush();
+            assert(!v.previousError && !v.used && disk.files[a] == good + want.substr(from) && v.offset == disk.files[a].size() && !disk.open);
+            // Somebody has made it shorter: nothing is written behind a hole.
+            disk.files[a].resize(10);
+            text(v, i++);
+            v.flush();
+            assert(v.previousError == EINVAL && disk.files[a].size() == 10);
+        }
         // A journal of another name, like the GPU's, ends as before.
         sam::Journal o{};
         o.rolls = true;

@@ -156,6 +156,22 @@ struct Journal {
         return err;
     }
 
+    // The two later files: cut back to what is known to be in it. For one that is begun that is nothing, and the kernel's vnode_open() does not empty a file, whatever it is told
+    // (vn_open_auth hands O_TRUNC back, and only the system call acts on it). In the middle it takes away what a failed write has left behind. Nothing that has another name.
+    __attribute__((noinline)) int cut(vnode_t vp, vfs_context_t ctx)
+    {
+        struct vnode_attr a;
+        VATTR_INIT(&a);
+        VATTR_WANTED(&a, va_nlink);
+        VATTR_WANTED(&a, va_data_size);
+        int err = vnode_getattr(vp, &a, ctx);
+        if (!err && (!VATTR_IS_SUPPORTED(&a, va_nlink) || !VATTR_IS_SUPPORTED(&a, va_data_size) || a.va_nlink != 1)) err = EINVAL;
+        if (err || a.va_data_size <= offset) return err;
+        VATTR_INIT(&a);
+        VATTR_SET(&a, va_data_size, offset);
+        return vnode_setattr(vp, &a, ctx);
+    }
+
     // A private binary pair uses the same Data mount and vnode checks, but
     // never appends to an existing file or emits its contents to IOLog.
     int append(const void *pair = nullptr, unsigned size = 0)
@@ -172,8 +188,9 @@ struct Journal {
         int err = surface6::DataVolume::open(dir, true, ctx);
         if (err) return err;
         auto mp = vnode_mount(dir);
-        const int flags = FWRITE | (prior ? 0 : O_CREAT | (turn && !pair ? O_TRUNC : O_EXCL));
-        if (turn && !prior && !pair) {
+        const bool later = turn && !pair;       // one of the two later files, which may be there from before
+        const int flags = FWRITE | (prior ? 0 : later ? O_CREAT : O_CREAT | O_EXCL);
+        if (later && !prior) {
             err = vnode_open(path, flags, 0644, lookup, &vp, ctx);
         } else if (!prior) {
 #ifdef SURFACE_M7
@@ -205,6 +222,7 @@ struct Journal {
         }
         if (!err) {
             if (vnode_mount(vp) != mp || !vnode_isreg(vp)) err = EINVAL;
+            if (!err && later) err = cut(vp, ctx);
             if (!err) err = identify(vp, pair != nullptr, prior, ctx);
             if (!err) {
                 int resid = 0;
