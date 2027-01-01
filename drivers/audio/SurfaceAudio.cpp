@@ -52,7 +52,7 @@ using Engine = surface8::SoundEngine<Board>;
 using Sensors = surface8::SensorHost<Link, Dsp::Stream, Board::Memory>;
 constexpr const char *soundNote = "surface-sound-" SURFACE_VERSION ".txt";
 constexpr uint32_t places = 1u << Board::Smem | 1u << Board::Mutex | 1u << Board::Ipcc | 1u << Board::Rsc | 1u << Board::CmdDb | 1u << Board::Adsp |
-                            1u << Board::AdspDtb | 1u << Board::Smmu | 1u << Board::Lpass | 1u << Board::Tlmm | 1u << Board::Cache | 1u << Board::CacheAll;
+                            1u << Board::AdspDtb | 1u << Board::Smmu | 1u << Board::Lpass | 1u << Board::Tlmm;
 // Of the speaker block: what Linux gives this very model (omacom/omarchy-pkgs, 3068), with the amplifiers at their lowest gain and a limiter in
 // front. The limiter, which also takes out the lowest tones, is in the sound plug-in (hal/Loudness.h); both have to be there. -12 and -3 of
 // 27.3-0.1.12 and 0.1.13, without a limiter, were far too quiet.
@@ -292,10 +292,10 @@ int SurfaceAudio::begin()
     if (b.image[0].open("adsp_dtbs.elf") || b.image[1].open("qcadsp8480.mbn")) return -3;
     if (!surface8::Trail{soundNote}.may()) return -4;
     mark(this, "cach");
-    surface8::CacheShare<Board> cache;
-    const bool shared = cache.run(b);
-    b.say("cache version=%x banks=%u good=%d before=%x,%x,%x after=%x,%x,%x\n", cache.version, cache.banks, shared, cache.before[0], cache.before[1], cache.before[2],
-          cache.after[0], cache.after[1], cache.after[2]);
+    surface8::CacheShare cache;
+    const bool shared = cache.run(b.platform);
+    b.say("cache good=%d before=%x,%x,%x after=%x,%x,%x why=%u,%u,%u\n", shared, cache.before[0], cache.before[1], cache.before[2],
+          cache.after[0], cache.after[1], cache.after[2], cache.why[0], cache.why[1], cache.why[2]);
     if (!shared) return -7;             // it would end itself sooner or later
     const auto tables = b.memory(Dsp::tablePages * 4096);
     own = make<Dsp::Stream>(p->dsp.registers, reinterpret_cast<volatile uint64_t *>(tables.data), tables.at, Dsp::tablePages);
