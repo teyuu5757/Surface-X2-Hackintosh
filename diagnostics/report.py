@@ -92,6 +92,7 @@ FIELDS = {
     "cpuruns": "first second nofast why",
     "cpucache": "why size state",
     "cpucachewake": "why size state lost",
+    "cpumode": "at now rests first second fails",
     "cpumoves": "t0 p0 t1 p1 t2 p2 t3 p3 t4 p4 t5 p5 t6 p6 t7 p7",
     "disk": "found segment rid id klass cmd portid portcmd buses",
     "diskway": "route gdsc cfg clocks votes lnk portid portcmd cmd pm signals",

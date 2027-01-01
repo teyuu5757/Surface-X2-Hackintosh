@@ -233,6 +233,32 @@ int main()
         fan.ask(link);
         assert(fan.reported == 1);
     }
+    {
+        // The modes: one change is two orders, thermal first, and a mode that stays is none. The Wire keeps the SAM's own number: 1 balanced, 4 best.
+        Wire f;
+        f.profile = 1; f.keeps = true;
+        Link<Wire> link(f);
+        Fan fan{};
+        assert(!fan.follow(link, true) && f.writes.empty());     // not before the SAM has answered
+        fan.begin(link);
+        const auto orders = [&] { unsigned n = 0; for (auto &m : f.writes) n += m.size() > 18; f.writes.clear(); return n; };
+        (void)orders();
+        for (bool most : {false, true, true, false, false, true, false}) {
+            const bool change = most != (f.profile == 4);
+            assert(fan.follow(link, most) == change && orders() == (change ? 2u : 0u) && f.profile == (most ? 4 : 1) && fan.given == unsigned(most ? Fan::Best : Fan::Balanced));
+        }
+        // By hand: it stays while the mode stays, in both, and the next change of the mode counts again.
+        assert(fan.set(link, Fan::Quiet) && !fan.follow(link, false) && f.profile == 2 && fan.follow(link, true) && f.profile == 4);
+        assert(fan.set(link, Fan::Quiet) && !fan.follow(link, true) && f.profile == 2 && fan.follow(link, false) && f.profile == 1);
+        // It refuses: three times and no more, and balanced is ordered afterwards, for a part may have taken the other.
+        (void)orders();
+        f.mode = Wire::Nak;
+        unsigned tried = 0;
+        for (unsigned i = 0; i < 20; ++i) tried += fan.follow(link, true);
+        assert(tried == Fan::tries && !fan.followed);
+        f.mode = Wire::Good;
+        assert(!fan.follow(link, true) && fan.follow(link, false) && f.profile == 1 && !fan.follow(link, false) && fan.follow(link, true) && f.profile == 4);
+    }
     for (auto mode : {Wire::Silent, Wire::Nak, Wire::Short, Wire::Wrong, Wire::Damaged, Wire::NoTx}) {      // no fan to talk to: nothing is ordered, and soon nothing asked
         Wire f;
         f.mode = mode;
@@ -240,7 +266,7 @@ int main()
         Fan fan{};
         fan.begin(link);
         assert(fan.reported == Fan::unknown && !fan.given && !fan.failed && fan.error && f.clock <= 2 * 75100);
-        for (unsigned i = 0; i < 5; ++i) assert(!fan.read(link));
+        for (unsigned i = 0; i < 5; ++i) assert(!fan.read(link) && !fan.follow(link, i & 1));
         const auto asked = f.writes.size();
         assert(!fan.read(link) && f.writes.size() == asked && fan.misses == Fan::tries);
         // Ordered all the same, the errors of both are kept.

@@ -33,7 +33,7 @@ struct IOService { virtual ~IOService() {} virtual bool start(IOService *) { ret
 
 struct Done {};
 struct Machine {
-    enum Case { Good, Capped, Deaf, NoTable, Skipped, Falls, Lowered, Garbage, DeadCore, OnBattery, Slow, FastDeaf, NoFast, Burst, Sleeps, Refuses } what = Good;
+    enum Case { Good, Capped, Deaf, NoTable, Skipped, Falls, Lowered, Garbage, DeadCore, OnBattery, Slow, FastDeaf, NoFast, Burst, Sleeps, Refuses, Modes, Early, FallsSaving, FirstDeaf } what = Good;
     uint64_t us = 9000000, limit = 0;
     std::string file, trail;
     bool have = false;
@@ -44,6 +44,7 @@ struct Machine {
     void rung(unsigned v)
     {
         assert(v == 15 && written < 18);
+        assert(written || cores == 0x3f);       // the lowest level is for cores that rest, and they rest before it is set
         ++rungs;
         if (what == FastDeaf) return;
         before[1] = level[1];
@@ -54,6 +55,8 @@ struct Machine {
     bool limited[2] = {};           // limits have been set; until then they read 0 and 0
     unsigned chan[0x180 / 4] = {}, load = 5;
     uint64_t idle[12] = {}, idleAt = 9000000;
+    uint64_t cores = ~0ull;         // who is given work, as the scheduler was told
+    unsigned warmth = 450;          // tenths of a degree
     unsigned shownFrames = 0;
     std::vector<std::string> lines;
     unsigned count(unsigned n) const { return n ? 18 : 19; }
@@ -68,7 +71,7 @@ struct Machine {
     unsigned mhz(unsigned core) const
     {
         const unsigned n = core / 6, at = limited[n] && level[n] > highest[n] ? highest[n] : level[n];
-        if (what == Deaf) return 2600;
+        if (what == Deaf || (what == FirstDeaf && !n)) return 2600;
         const unsigned v = khz(n, what == Slow && us < changed + 20000 ? before[n] : at) / 1000;
         return what == Capped && v > 3300 ? 3300 : v;
     }
@@ -76,8 +79,8 @@ struct Machine {
     {
         us += t;
         if (what == OnBattery && us > 12000000) load = 100;
-        if (what == Falls) load = us / 1000000 % 2 ? 100 : 5;       // so that levels are asked for
-        for (unsigned i = 0; i < 12; ++i) idle[i] += t * 192 / 10 * (100 - (what == Garbage && us > 40000000 ? 900 : load)) / 100;
+        if (what == Falls || what == FallsSaving) load = us / 1000000 % 2 ? 100 : 5;       // so that levels are asked for
+        for (unsigned i = 0; i < 12; ++i) idle[i] += t * 192 / 10 * (100 - (what == Garbage && us > 40000000 ? 900 : cores >> i & 1 ? load : 0)) / 100;
         if (limit && us > limit) throw Done();
     }
     void answer()
@@ -177,7 +180,7 @@ struct Window {
         if (at == 0x81e08780) return hw.chan[off / 4];
         if (at == 0x361c8000) return 0;
         if ((at & 0xff000) == 0x22000 || (at & 0xff000) == 0x24000) return off ? 1u | 0x7fff8u | 1u << 21 : 0x30020000;
-        return 1u << 21 | 450;
+        return 1u << 21 | hw.warmth;
     }
     void set(unsigned off, uint32_t v)
     {
@@ -190,7 +193,7 @@ struct Window {
         }
         assert(at == 0x19980000 && off == 0x104 && !v);
         ++hw.rings;
-        if (hw.what == Machine::Falls && hw.us > 45000000) return;
+        if ((hw.what == Machine::Falls || hw.what == Machine::FallsSaving) && hw.us > 45000000) return;
         hw.answer();
     }
     void close() { data = nullptr; }
@@ -202,12 +205,8 @@ struct Window {
 namespace surface6 {
 // The memory's own part has its test in memory.cpp. Here: what it is told.
 static unsigned mostNeed;
-struct CorePick {
-    static inline unsigned turns, on;
-    int now = 0;
-    void begin() {}
-    void follow(bool can) { if (can != bool(now)) { now = can; on = can; ++turns; } }
-};
+// What CorePick.h, which is the real one, tells the scheduler.
+struct Told { static inline unsigned turns, on, rests; };
 struct HeatNote {
     static inline int now = -1;
     static void begin() {}
@@ -221,7 +220,7 @@ struct ClockNote {
 struct MemoryClock {
     struct { unsigned at[2]{12, 12}, address[2]{}, unit[2]{}, width[2]{}; } vote{};
     unsigned sets = 0, fails = 0;
-    bool begin() { mostNeed = 0; CorePick::turns = CorePick::on = 0; return true; }
+    bool begin() { mostNeed = 0; Told::turns = Told::on = Told::rests = 0; return true; }
     void follow(unsigned need, unsigned) { assert(need <= 4032); if (need > mostNeed) mostNeed = need; }
 };
 static Shared board;
@@ -253,4 +252,22 @@ struct PlatformClient {
         hw.lines.push_back(t);
     }
 };
+}
+enum processor_reason_t : unsigned { REASON_NONE, REASON_CLPC_USER = 7 };
+#define SYSCTL_DECL(x) static_assert(true)
+#define SYSCTL_OID_MANUAL(parent, number, name, ...) static int sysctl__debug_##name
+static void sysctl_register_oid(int *) {}
+extern "C" void sched_perfcontrol_edge_cpu_rotation_bitmasks_set(uint32_t set, uint64_t preferred, uint64_t avoided)
+{
+    using surface6::Told;
+    assert(!set && ((preferred == 0xfc0 && avoided == 0x3f && hw.cores == ~0ull) || (!preferred && !avoided)));     // nobody prefers cores that rest
+    Told::on = preferred != 0;
+    ++Told::turns;
+}
+extern "C" void sched_perfcontrol_update_recommended_cores_reason(uint64_t cores, processor_reason_t reason, uint32_t flags)
+{
+    assert((cores == 0x3f || cores == ~0ull) && cores != hw.cores && reason == REASON_CLPC_USER && !flags);
+    assert(cores == 0x3f || hw.what == Machine::FallsSaving || hw.level[1]);        // they have their clock again before work comes
+    hw.cores = cores;
+    ++surface6::Told::rests;
 }

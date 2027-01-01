@@ -7,7 +7,9 @@
 #pragma once
 #include <IOKit/IOLib.h>
 #include <sys/sysctl.h>
+#include <kern/kern_types.h>
 extern "C" void sched_perfcontrol_edge_cpu_rotation_bitmasks_set(uint32_t set, uint64_t preferred, uint64_t avoided);
+extern "C" void sched_perfcontrol_update_recommended_cores_reason(uint64_t cores, processor_reason_t reason, uint32_t flags);
 
 SYSCTL_DECL(_debug);
 static int coresWanted = 1;
@@ -18,14 +20,24 @@ namespace surface6 {
 struct CorePick {
     static constexpr uint64_t slower = 0x03f, faster = 0xfc0;       // one set of twelve for the scheduler, numbered by groups (SurfaceCPU::run checks it)
     int now = 0;
+    bool resting = false;
     void begin() { sysctl_register_oid(&sysctl__debug_surface_cores); }
     // CAN: the clock of the faster group is governed. Now and then.
     void follow(bool can)
     {
-        const int to = can && __atomic_load_n(&coresWanted, __ATOMIC_RELAXED) == 1;
+        const int to = can && !resting && __atomic_load_n(&coresWanted, __ATOMIC_RELAXED) == 1;
         if (to == now) return;
         now = to;
         sched_perfcontrol_edge_cpu_rotation_bitmasks_set(0, to ? faster : 0, to ? slower : 0);
+    }
+    // 27.3-1.0.20. The saver: the faster group is given no work and rests in its usual wait. XNU's own way for it, which Apple's power management uses when a Mac is warm: what runs there
+    // moves to the others at its next stop, which comes at once. The cores stay in the system and are not switched off: they take their interrupts and the calls of other cores, and a
+    // thread that is bound to one of them runs there (sched_prim.c, thread_select). Should the other six ever keep the scheduler's own thread waiting, XNU brings all of them back by itself.
+    void rest(bool to)
+    {
+        if (to == resting) return;
+        resting = to;
+        sched_perfcontrol_update_recommended_cores_reason(to ? slower : ~0ull, REASON_CLPC_USER, 0);
     }
 };
 } // namespace surface6
