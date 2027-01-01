@@ -11,7 +11,12 @@
 // READ ONLY. Between the two blocks here lies a third one, at 0x0ef3d000, which holds the limits for the power: it has no name in this code and is never read or written. IO has no
 // way to write at all, and its windows are open for reading only; tests/platform/test_energy.py sees to it that it stays so.
 //
-// IO: open(block) and close(), get(block, at), next(address) which has the place on the disk before it returns true, us() the system's clock in microseconds.
+// Root turns it on the first time, with a word on the disk before each single read. When all of them have gone through, a mark stays there, and from then on everybody may turn it
+// on, the control center for one: nobody is asked for a password, and still nothing is read before somebody wants it. Before those reads the mark is taken away and it is put back
+// behind them. So a machine that ends by them does it once, and not each time that somebody looks. The mark is for these places: others have another number (MARK), and then root
+// has to go first again.
+//
+// IO: open(block) and close(), get(block, at), us() the system's clock in microseconds, note(text) which has the word on the disk before it returns true, recall(word) the last one.
 #pragma once
 #include <stdint.h>
 
@@ -20,6 +25,9 @@ namespace surface6 {
 struct EnergyMeter {
     enum Block : unsigned { Config, Nodes, Blocks };
     enum Why : unsigned { Fine, NoWindow, NotSaid, NoUnit };
+    enum Answer : unsigned { Done, NotAllowed, Failed };
+    static constexpr const char *mark = "fine 1";
+    static constexpr unsigned letters = 8;              // of a word on the disk, with blanks behind it
     struct Domain { const char *name; uint32_t at; };
     static constexpr uint64_t places[Blocks] = {0x0ef3b000, 0x0ef3e000};
     static constexpr unsigned bytes = 0x1000, count = 16, words = 3, room = 760;
@@ -39,20 +47,23 @@ struct EnergyMeter {
     uint32_t moved, odd;                // one bit for each part: has it moved since it was turned on; was its last figure none
     uint64_t at, took;                  // the last look, and the time from the one before, microseconds
 
-    // The first time in a start: a word on the disk before each single read.
-    template<class IO> bool begin(IO &io)
+    template<class IO> Answer turn(IO &io, bool wish, bool root)
     {
-        if (on) return true;
+        if (!wish) {
+            if (!root) return NotAllowed;
+            io.close();
+            *this = {};
+            return Done;
+        }
+        if (on) return Done;
+        if (!root && !tried(io)) return NotAllowed;
         *this = {};
-        why = first(io);
+        why = !root && !io.note("again") ? unsigned(NotSaid) : first(io, root);
         on = !why;
         if (!on) io.close();
-        return on;
-    }
-    template<class IO> void end(IO &io)
-    {
-        io.close();
-        *this = {};
+        // Where the disk does not take it the last step stays there, and only root may go on.
+        if (why != NotSaid) (void)io.note(on ? mark : "none");
+        return on ? Done : Failed;
     }
     // Whoever asks. What was found less than a second ago is the answer once more, and then nothing is read.
     template<class IO> void look(IO &io)
@@ -107,11 +118,27 @@ private:
         bool any = false;
         for (unsigned i = 0; i < count; ++i) if (which & 1u << i) { l.add("%s%s", any ? "," : title, domains[i].name); any = true; }
     }
-    template<class IO> unsigned first(IO &io)
+    template<class IO> static bool tried(IO &io)
+    {
+        char word[letters + 1]{};
+        if (!io.recall(word)) return false;
+        unsigned n = 0;
+        for (; mark[n]; ++n) if (word[n] != mark[n]) return false;
+        return n == letters || word[n] == ' ' || !word[n];
+    }
+    // STEPS: the address of each read is on the disk before it.
+    template<class IO> static bool step(IO &io, bool steps, uint64_t address)
+    {
+        if (!steps) return true;
+        char word[16];
+        snprintf(word, sizeof(word), "%llx", static_cast<unsigned long long>(address));
+        return io.note(word);
+    }
+    template<class IO> unsigned first(IO &io, bool steps)
     {
         if (!io.open(Config)) return NoWindow;
         for (unsigned i = 0; i < words; ++i) {
-            if (!io.next(places[Config] + config[i])) return NotSaid;
+            if (!step(io, steps, places[Config] + config[i])) return NotSaid;
             head[i] = io.get(Config, config[i]);
         }
         unit = head[1] >> 16 & 15;
@@ -119,7 +146,7 @@ private:
         if ((!head[0] && !head[1]) || head[1] == ~0u) return NoUnit;
         if (!io.open(Nodes)) return NoWindow;
         for (unsigned i = 0; i < count; ++i) {
-            if (!io.next(places[Nodes] + domains[i].at)) return NotSaid;
+            if (!step(io, steps, places[Nodes] + domains[i].at)) return NotSaid;
             last[i] = io.get(Nodes, domains[i].at);
         }
         at = io.us();

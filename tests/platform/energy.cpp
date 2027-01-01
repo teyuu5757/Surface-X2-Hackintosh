@@ -4,6 +4,7 @@
 // line in the meter that wanted one would not compile.
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -18,7 +19,19 @@ struct Chip {
     std::vector<uint64_t> said;
     bool open(unsigned b) { assert(b < M::Blocks && !isOpen[b]); return opens && (isOpen[b] = true); }
     void close() { isOpen[0] = isOpen[1] = false; ++closed; }
-    bool next(uint64_t a) { ++notes; if (!notesLeft) return false; --notesLeft; said.push_back(a); return true; }
+    std::string disk;                   // the last word; empty: there is no such file
+    bool note(const char *w)
+    {
+        assert(strlen(w) && strlen(w) <= M::letters);
+        ++notes;
+        if (!notesLeft) return false;
+        --notesLeft;
+        disk = w;
+        disk.resize(M::letters, ' ');
+        if (!strncmp(w, "ef3", 3)) said.push_back(strtoull(w, nullptr, 16));
+        return true;
+    }
+    bool recall(char (&w)[M::letters + 1]) { if (disk.empty()) return false; memcpy(w, disk.c_str(), M::letters + 1); return true; }
     uint64_t us() { return clock; }
     uint32_t get(unsigned b, uint32_t at)
     {
@@ -47,36 +60,58 @@ int main()
     {   // The first time: each place is on the disk before it is read, the chip's own first, and none twice. The limits' block is never among them.
         struct Careful : Chip { uint32_t get(unsigned b, uint32_t at) { const auto v = Chip::get(b, at); assert(said.size() == reads && said.back() == last); return v; } } c;
         M m{};
-        assert(m.begin(c) && m.on && m.unit == 14 && c.reads == 3 + M::count && c.said.size() == c.reads);
+        assert(m.turn(c, true, true) == M::Done && m.on && m.unit == 14 && c.reads == 3 + M::count && c.said.size() == c.reads);
         assert(c.said[0] == 0x0ef3b000 && c.said[1] == 0x0ef3b004 && c.said[2] == 0x0ef3b020 && c.said[3] == 0x0ef3e000 && c.said[4] == 0x0ef3e040);
         for (auto a : c.said) assert(a < 0x0ef3d000 || a >= 0x0ef3e000);
-        assert(m.begin(c) && c.reads == 3 + M::count);              // on already
+        assert(m.turn(c, true, true) == M::Done && c.reads == 3 + M::count);              // on already
         assert(has(say(m), "ms=0") && say(m).find("soc=") == std::string::npos && say(m).find("still=") == std::string::npos);
-        m.end(c);
-        assert(!m.on && c.closed == 1 && say(m) == "v=1 on=0 why=0");
+        assert(c.disk == "fine 1  " && m.turn(c, false, false) == M::NotAllowed && m.on);
+        assert(m.turn(c, false, true) == M::Done && !m.on && c.closed == 1 && say(m) == "v=1 on=0 why=0");
     }
     for (unsigned left = 0; left < 3 + M::count; ++left) {          // what cannot be written down is not read
         Chip c; M m{};
         c.notesLeft = left;
-        assert(!m.begin(c) && m.why == M::NotSaid && c.reads == left && !c.isOpen[0] && !c.isOpen[1]);
+        assert(m.turn(c, true, true) == M::Failed && m.why == M::NotSaid && c.reads == left && !c.isOpen[0] && !c.isOpen[1]);
         m.look(c);
         assert(c.reads == left);
+        c.notesLeft = 1000;                                         // and nobody else may go on where root has not come through
+        assert(m.turn(c, true, false) == M::NotAllowed && c.reads == left);
+    }
+    {   // Everybody else: only behind the mark, which is away while the places are read, and with one word on the disk instead of one for each.
+        for (const char *word : {"", "ef3e000 ", "again   ", "none    ", "fine 2  ", "fine    ", "fine 12 ", "idle    "}) {
+            Chip c; M m{};
+            c.disk = word;
+            assert(m.turn(c, true, false) == M::NotAllowed && !c.reads && !c.notes && !m.on && !c.isOpen[0]);
+        }
+        struct Watched : Chip { uint32_t get(unsigned b, uint32_t at) { assert(disk == "again   "); return Chip::get(b, at); } } w;
+        M m{};
+        w.disk = "fine 1  ";
+        assert(m.turn(w, true, false) == M::Done && m.on && w.reads == 3 + M::count && w.notes == 2 && w.disk == "fine 1  ");
+        assert(m.turn(w, true, false) == M::Done && w.reads == 3 + M::count);
+        Chip c; M n{};                                              // the disk does not take the mark away: nothing is read
+        c.disk = "fine 1  ";
+        c.notesLeft = 0;
+        assert(n.turn(c, true, false) == M::Failed && n.why == M::NotSaid && !c.reads);
+        Chip d; M o{};                                              // the places have nothing any more: said once, and nobody but root tries again
+        d.disk = "fine 1  ";
+        d.config[0] = d.config[1] = 0;
+        assert(o.turn(d, true, false) == M::Failed && d.disk == "none    " && o.turn(d, true, false) == M::NotAllowed && d.reads == 3);
     }
     {   // No window, an empty block and a closed one: the counters are left alone.
         Chip c; M m{};
         c.opens = false;
-        assert(!m.begin(c) && m.why == M::NoWindow && !c.reads);
+        assert(m.turn(c, true, true) == M::Failed && m.why == M::NoWindow && !c.reads);
         for (uint32_t v : {0u, ~0u}) {
             Chip d; M n{};
             d.config[0] = d.config[1] = d.config[2] = v;
-            assert(!n.begin(d) && n.why == M::NoUnit && d.reads == 3 && !d.isOpen[0]);
+            assert(n.turn(d, true, true) == M::Failed && n.why == M::NoUnit && d.reads == 3 && !d.isOpen[0]);
         }
     }
     for (unsigned unit : {0u, 10u, 14u, 15u}) {                     // watts by the unit that the register names
         Chip c; M m{};
         c.config[1] = unit << 16;
         for (auto &n : c.node) n = 0xfffffff0u;                     // and every counter begins anew on the way
-        assert(m.begin(c));
+        assert(m.turn(c, true, true) == M::Done);
         c.run(0, 12, 10000000); c.run(2, 3, 10000000);
         c.clock += 10000000;
         m.look(c);
@@ -104,7 +139,7 @@ int main()
     {   // The counters begin at 0 again, after a sleep: no figure for this time, and right ones afterwards.
         Chip c; M m{};
         for (auto &n : c.node) n = 1000000000;
-        assert(m.begin(c));
+        assert(m.turn(c, true, true) == M::Done);
         c.clock += 5000000;
         for (auto &n : c.node) n = 0;
         m.look(c);
@@ -119,7 +154,7 @@ int main()
         for (auto &n : c.node) n = 0xf0000000u;
         c.config[0] = c.config[1] = c.config[2] = 0xfffffffe;
         c.clock = 1ull << 60;
-        assert(m.begin(c));
+        assert(m.turn(c, true, true) == M::Done);
         c.clock += 59999999;
         for (unsigned i = 0; i < M::count; ++i) c.run(i, 2000, 1000000);
         m.look(c);

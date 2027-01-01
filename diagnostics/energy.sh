@@ -3,7 +3,7 @@
 # Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 # energy.sh loads      on the Surface, on the charger: what the chip counts of its energy (debug.surface_power) at rest, with all processors, and with the GPU, 30 s each. Three and a half minutes.
 # energy.sh battery    the same beside the battery's own gauge. Only when the machine runs from the battery: pull the plug first. As long.
-# The first use in a start turns the counters on, as root; each place is on the disk before it is read (/private/var/log/surface-power-VERSION.txt), so if the machine ends by it
+# The first use in a start turns the counters on, as root; each place is on the disk before it is read (/private/var/log/surface-power.txt), so if the machine ends by it
 # the address is the last word there. They stay on until the next start. gpuwork (gpuwork.m) has to lie beside this file; without it the GPU's part is left out.
 cd "$(dirname "$0")" || exit 1
 name=debug.surface_power; T=${T:-30}; pids=""
@@ -12,7 +12,7 @@ say() { sysctl -n $name; }
 of() { tr ' ' '\n' | sed -n "s/^$1=//p"; }
 stop() { [ -n "$pids" ] && kill $pids 2>/dev/null; wait 2>/dev/null; pids=""; }
 trap 'stop; exit 1' INT TERM
-last() { echo "last step on the disk: $(cat "$(ls -t /private/var/log/surface-power-*.txt 2>/dev/null | head -1)" 2>/dev/null)"; }
+last() { echo "last step on the disk: $(cat /private/var/log/surface-power.txt 2>/dev/null)"; }
 first=$(say 2>/dev/null) || { echo "$name is not there: this version has no such counters"; exit 1; }
 if [ "$(echo "$first" | of on)" != 1 ]; then
   sudo -n sysctl $name=1 || { echo "not turned on: $(say)"; last; exit 1; }
