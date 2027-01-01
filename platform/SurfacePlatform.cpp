@@ -18,12 +18,15 @@
 #include "acpi/TabletAcpi.h"
 #undef M61_KERNEL
 #include "handoff/ProbeKernel.h"
+#include "Evidence.h"
+#include "MoreBoard.h"
 
 class SurfacePlatform : public IOService {
     OSDeclareDefaultStructors(SurfacePlatform)
 public:
     bool start(IOService *provider) override;
     void free() override;
+    void more();
     using IOService::callPlatformFunction;
     IOReturn callPlatformFunction(const OSSymbol *name, bool wait, void *a, void *b, void *c, void *d) override;
 private:
@@ -74,7 +77,34 @@ bool SurfacePlatform::start(IOService *provider)
     setProperty("LoaderMap", map ? kOSBooleanTrue : kOSBooleanFalse);
     IOLog("Surface platform ready, loader map %s\n", map ? "read" : "absent");
     registerService();
+    // 27.3-1.0.1. Nobody waits for it.
+    if (map) (void)surface6::launch<SurfacePlatform, &SurfacePlatform::more>(this);
     return true;
+}
+
+// The memory beside the window (MoreMemory.h), as the start's tree names it for the kernel.
+void SurfacePlatform::more()
+{
+    uint64_t word[4]{}, window[2]{};
+    auto *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
+    if (!chosen) return;
+    const auto read = [&](const char *key, void *to, unsigned bytes) {
+        auto *p = OSDynamicCast(OSData, chosen->getProperty(key));
+        const bool fits = p && p->getLength() && p->getLength() <= bytes && !(p->getLength() % 8);
+        if (fits) memcpy(to, p->getBytesNoCopy(), p->getLength());
+        return fits;
+    };
+    const bool known = read("surface-memory-beside", word, sizeof(word)) && read("dram-base", window, 8) && read("dram-size", window + 1, 8);
+    chosen->release();
+    if (!known || !window[0] || !window[1]) return;
+    const surface6::Beside::Piece pieces[2] = {{word[0], word[0] + word[1]}, {word[2], word[2] + word[3]}};
+    surface6::haveMore(map, pieces, window[0] & ~uint64_t((2u << 20) - 1), window[0] + window[1],
+        [&] { return surface6::Shared::read(shared.frames) != 0; },
+        [&](const char *text) {
+            surface6::PlatformClient me;
+            me.service = this;
+            me.line("Surface M64 memory %s\n", text);
+        });
 }
 
 void SurfacePlatform::free()

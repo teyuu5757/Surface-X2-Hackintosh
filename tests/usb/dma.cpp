@@ -893,11 +893,29 @@ static void usb2_resume()
     assert(hotplug.requests == 1);
 }
 
+// 27.3-1.0.1: memory beside the window only once it is macOS's, and the table that the device walks never, wherever it lies.
+static void besideTheWindow()
+{
+    static constexpr uint64_t ours=0x880010000ull, low=0x95000000ull;
+    assert(domain.init(tables,table,ram,size));
+    const auto at=[](uint64_t pa) { return domain.map(0,4096,4096,0,true,[&](unsigned) { return pa; }); };
+    assert(!at(ours) && !at(low) && !at(0) && at(ram+0x40000000));
+    assert(domain.init(tables,table,ram,size));
+    domain.beside=[](uint64_t pa) { return pa==ours || pa==low; };
+    const uint64_t a=at(ours), b=at(low);
+    assert(a && b && domain.translate(a+5)==ours+5 && domain.translate(b)==low);
+    assert(!at(ours+4096) && !at(low-4096) && !at(ours+8) && !at(0) && !at(table) && !at(table+4096) && at(ram));
+    // A transfer with one page that is nobody's leaves nothing behind.
+    assert(!domain.map(0,8192,4096,0,true,[](unsigned i) { return i ? low+4096 : ours; }));
+    assert(domain.unmap(a,4096) && domain.unmap(b,4096) && !domain.translate(a));
+    domain.beside=nullptr;
+}
+
 int main(int argc, char **argv)
 {
     lower_recovery();
     routes(); disabled(); independent_urs1_route(); urs1_reset(); v31_counts(); rollback(); v32_readback();
-    v33_control(); v34_resume(); usb2_startup(); captured_usb2_resume(); usb2_resume(); mapping(); composite_input();
+    v33_control(); v34_resume(); usb2_startup(); captured_usb2_resume(); usb2_resume(); mapping(); besideTheWindow(); composite_input();
     if (argc==1) return 0;
     Replay replay;
     return argc==2 && replay.run(argv[1]) ? 0 : 1;

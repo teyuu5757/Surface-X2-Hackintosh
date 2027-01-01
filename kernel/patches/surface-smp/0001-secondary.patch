@@ -4,7 +4,7 @@
 -	return args->Version == 2 && args->Revision == 2 && args->memSize == (4ULL << 30) &&
 +	return args->Version == 2 && args->Revision == 2 &&
 +	       (args->memSize == (4ULL << 30) || args->memSize == (8ULL << 30) ||
-+	       args->memSize == (12ULL << 30) || args->memSize == (13248ULL << 20)) &&
++	       args->memSize == (12ULL << 30) || args->memSize == (13310ULL << 20)) &&
 +	       args->physBase <= (1ULL << 39) - args->memSize &&
 --- a/osfmk/arm64/start.s
 +++ b/osfmk/arm64/start.s

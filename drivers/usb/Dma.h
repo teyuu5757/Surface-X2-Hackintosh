@@ -13,12 +13,13 @@ struct M5Domain {
     static constexpr uint64_t paMask = (1ull << 40) - 4096;
     uint64_t *pt;
     uint64_t tablePA, first, limit;
+    bool (*beside)(uint64_t pa) = nullptr;      // 27.3-1.0.1: whether a page beside that memory has become macOS's (platform/MoreMemory.h)
     struct Extent {
         uint32_t bytes;
         uint16_t skip, count;
     } runs[pages];
 
-    // The memory that macOS has, as the loader gives it: 12 GiB, and 13248 MiB since 27.3-0.8.1. Until 27.3-0.9.24 this asked for 12 GiB to the byte,
+    // The memory that macOS has, as the loader gives it: 12 GiB, and nearly 13 since 27.3-0.8.1. Until 27.3-0.9.24 this asked for 12 GiB to the byte,
     // here and in StorageMapper.inc. Nobody had changed it with the window, and no USB controller started any more, without a word of it anywhere.
     // tests/usb compares it with what installer/desktop.py really asks for.
     static bool window(uint64_t ram, uint64_t size)
@@ -43,8 +44,8 @@ struct M5Domain {
 
     bool allowed(uint64_t pa) const
     {
-        return !(pa & 4095) && pa >= first && pa < limit &&
-               (pa < tablePA || pa >= tablePA + tables*4096);
+        if ((pa & 4095) || (pa >= tablePA && pa < tablePA + tables*4096)) return false;
+        return (pa >= first && pa < limit) || (pa && beside && beside(pa));
     }
 
     uint64_t translate(uint64_t iova) const

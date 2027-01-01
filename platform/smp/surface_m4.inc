@@ -117,7 +117,7 @@ surface_m4_check(void)
 	// 27.3-0.8.1: macOS has a little more than the largest of these tests.
 	uint64_t bytes = (uint64_t)gib << 30;
 	unsigned mib = 0;
-	if (tag[0] == 'f' && PE_parse_boot_argn("m4-mib", &mib, sizeof(mib)) && mib == 13248) {
+	if (tag[0] == 'f' && PE_parse_boot_argn("m4-mib", &mib, sizeof(mib)) && mib == 13310) {
 		bytes = (uint64_t)mib << 20;
 	}
 	printf("M4-%s RAM [%llx,%llx) pages=%u free=%u CPUs=%u/%u\n",

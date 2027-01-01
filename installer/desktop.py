@@ -211,6 +211,9 @@ def boot_tree(record, report, port, seed=None, *, radios=False, own=None):
         chosen[name] = hardware["children"]["chosen"]["props"][name]
     chosen["darwinboot-memory-size"] = u64(WINDOW_MIB << 20)
     chosen.pop("darwinboot-memory-outside", None)
+    chosen["surface-memory-beside"] = b"".join(u64(at) + u64(size) for at, size in MEMORY_BESIDE[port])
+    if port == 2:
+        chosen["darwinboot-memory-outside"] = bytes(32 * 16)        # the loader writes down what is free (tests/storage/VirtBoard.h reads it)
     source["props"]["compatible"] = hardware["props"]["compatible"]
     for name in ("cpus", "psci", "arm-io"):
         source["children"][name] = hardware["children"][name]
@@ -245,7 +248,10 @@ SAM_ARG = "surface-m61=1"
 # restarts at once and leaves no record, which looks like a loss of power: 27.3-0.0.22 to 27.3-0.1.1 looked for one.
 PANIC_ARG = "x1e-panic-wait=10"
 # The memory that macOS gets, in MiB (boot/SurfaceWindow.h, SURFACE_LARGE).
-WINDOW_MIB = 13248
+WINDOW_MIB = 13310
+# Where there is more, below the window, and not in one piece: the GiB before it and the two below 4 GiB. The kernel keeps a place for these pages (start, bytes), and
+# takes over what the firmware's map says is free, some seconds after the desktop is there (platform/MoreMemory.h). The emulator has 3 GiB below its window.
+MEMORY_BESIDE = {3: ((0x880000000, 1 << 30), (0x80000000, 2 << 30)), 2: ((0x40000000, 3 << 30),)}
 # AirDrop's interface, awdl0 (drivers/wifi/X1EWifiAwdl.cpp). Upstream starts with it as well.
 AIRDROP_ARG = "x1e-awdl=1"
 # The system comes from the internal disk (drivers/storage/SurfaceNVMe.cpp, drivers/usb/SurfaceHost.cpp).

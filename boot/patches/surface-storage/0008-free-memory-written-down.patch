@@ -1,0 +1,16 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+27.3-1.0.1. A start tree may have a table for the free memory beside the window; the loader fills it, as upstream's does. Only the emulator's tree has one, for
+the kernel's part of platform/MoreMemory.h. On the Surface the firmware's whole map goes to the kernel (platform/handoff/WifiRam.h).
+
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -919,7 +919,7 @@
+   // Require both disk inputs together. The M2 checkpoint has neither slot.
+   if (DramBase == MAX_UINTN || DramSize == MAX_UINTN || (RamdiskOffset != MAX_UINTN) || KeepPacked ||
+       (WindowSize != SURFACE_LARGE) || (ExcludedOffset != MAX_UINTN) ||
+-      (OutsideOffset != MAX_UINTN) || (InputsOffset != MAX_UINTN) ||
++      (InputsOffset != MAX_UINTN) ||
+       (TrustCacheOffset == MAX_UINTN) || (AddonOffset != MAX_UINTN) || (PolicyOffset != MAX_UINTN)) {
+     Status = EFI_UNSUPPORTED;
+     goto Fail;

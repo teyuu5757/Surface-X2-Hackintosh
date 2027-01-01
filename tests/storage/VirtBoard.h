@@ -6,6 +6,7 @@
 // SMMU (tests/storage/nvme_qemu.cpp has it) and the notes before each step.
 #pragma once
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
 #include <stdarg.h>
@@ -14,6 +15,51 @@
 #include "../../platform/Timeline.h"
 #include "../../platform/Version.h"
 #include "../../drivers/storage/NvmeDisk.h"
+
+extern "C" uint32_t ml_adopt_outside_pages(uint32_t first, uint32_t count);
+// A page that has just become macOS's is mapped as memory also where the processor writes past its caches. As a device's registers, which 27.3-1.0.1 made of
+// it, it takes no store that is not aligned: there that ended every program that drew, and here the system. The page is free, and the next owner clears it.
+inline void virtMapping(uint64_t at)
+{
+    static const IOOptionBits ways[] = {kIOMapWriteCombineCache, kIOMapCopybackCache};
+    for (const IOOptionBits how : ways) {
+        auto *d = IOMemoryDescriptor::withPhysicalAddress(at, 4096, kIODirectionInOut);
+        auto *m = d ? d->createMappingInTask(kernel_task, 0, kIOMapAnywhere | how) : nullptr;
+        if (m) {
+            auto *p = reinterpret_cast<volatile uint8_t *>(m->getVirtualAddress());
+            *reinterpret_cast<volatile uint64_t *>(p + 3) = 0x1122334455667788ull;
+            __asm__ volatile("dsb sy" ::: "memory");
+            IOLog("Surface virt memory: a new page as %x takes a store that is not aligned: %s\n", unsigned(how), *reinterpret_cast<volatile uint32_t *>(p + 3) == 0x55667788 ? "right" : "WRONG");
+        }
+        OSSafeReleaseNULL(m);
+        OSSafeReleaseNULL(d);
+    }
+}
+// 27.3-1.0.1. The emulator's machine has no map of the firmware for platform/MoreMemory.h. What its loader wrote down as free beside the window is taken
+// over here in the same way, so that the kernel's part is used by a whole macOS before it goes to the Surface.
+inline void virtMemory(void *, wait_result_t)
+{
+    uint64_t pair[2];
+    uint32_t taken = 0, asked = 0, tried = 0;
+    IOSleep(20000);
+    if (auto *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) {
+        auto *p = OSDynamicCast(OSData, chosen->getProperty("darwinboot-memory-outside"));
+        for (unsigned at = 0; p && at + 16 <= p->getLength(); at += 16) {
+            memcpy(pair, static_cast<const uint8_t *>(p->getBytesNoCopy()) + at, 16);
+            for (uint32_t page = uint32_t(pair[0] >> 12), end = page + uint32_t(pair[1] >> 12); page < end; page += 256) {
+                const uint32_t n = end - page < 256 ? end - page : 256;
+                asked += n;
+                const uint32_t got = ml_adopt_outside_pages(page, n);
+                if (got && !tried++) virtMapping(uint64_t(page) << 12);
+                taken += got;
+                IOSleep(1);
+            }
+        }
+        chosen->release();
+    }
+    IOLog("Surface virt memory beside the window: %u of %u MiB taken over\n", taken >> 8, asked >> 8);
+    thread_terminate(current_thread());
+}
 #if M5_PORT != 2
 #error "only for the emulator"
 #endif
@@ -98,6 +144,9 @@ struct DiskBoard {
     uint64_t lend(unsigned) { return 0; }       // the emulator's disk does not wish for any
     void allocate()
     {
+        static unsigned once;
+        thread_t t;
+        if (!once++ && kernel_thread_start(virtMemory, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);
         memory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous),
             surface6::NvmeDisk<DiskBoard, VirtMap>::bytes, 0x0000ffffffe00000ULL);
         IOByteCount length = 0;

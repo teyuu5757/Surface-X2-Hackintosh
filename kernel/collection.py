@@ -3,6 +3,7 @@
 # Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """Build the separate M5 RAM diagnostics and APFS desktop collections."""
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -163,7 +164,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")
-        add("platform", "Window.h QuietPace.h LineTrust.h LineWake.h WakeLine.h Aoss.h X1EPlatformShared.h SurfacePlatform.cpp SurfaceOff.cpp Watch.h EndNow.h Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PmicRead.h PmicBus.h PowerLog.h Shared.h RailVotes.h Tsens.h Evidence.h Timeline.h Version.h version.py")
+        add("platform", "Window.h QuietPace.h LineTrust.h LineWake.h WakeLine.h Aoss.h X1EPlatformShared.h MoreMemory.h MoreBoard.h SurfacePlatform.cpp SurfaceOff.cpp Watch.h EndNow.h Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PmicRead.h PmicBus.h PowerLog.h Shared.h RailVotes.h Tsens.h Evidence.h Timeline.h Version.h version.py")
         add("platform/acpi", "SamAcpi.h TabletAcpi.h")
         add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h WifiRam.h WifiReserve.h WifiHandoff.h PowerOff.h")
         add("platform/sam", "SurfaceSAM.cpp Sam.h Cover.h Uart.h UartKernel.h")
@@ -668,6 +669,14 @@ def compile_tablet(path, unit, port=3):
     return spec
 
 
+def check_series(stage):
+    """The tree that is built has exactly the patches that are here. In 27.3-0.10.29 one was written, entered and described, and never built."""
+    now = "".join(f"{sha256(p.read_bytes()).hexdigest()}  {p.relative_to(ROOT)}\n" for p in sorted((ROOT / "kernel/patches").rglob("*.patch"), key=str))
+    known = stage / "patches.sum"
+    if not known.exists() or known.read_text() != now:
+        raise ValueError(f"{stage} was laid out with other patches: move it away and run kernel/prepare-kernel.sh again")
+
+
 def link_desktop(tmp, target, port, build=False, *, urs1=False, sam=False):
     """Use the original 26C60 collection with the Surface storage and GOP drivers."""
     if sam and not urs1:
@@ -811,6 +820,8 @@ if __name__ == "__main__":
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
         if desktop:
+            if args.build_kernel:
+                check_series(DESKTOP / "kernel-el2")
             link_desktop(Path(tmp), dest, port, args.build_kernel, urs1=args.urs1, sam=args.sam)
         else:
             link(Path(tmp), dest, port, args.build_kernel, aes_probe=args.virt_aes_probe,

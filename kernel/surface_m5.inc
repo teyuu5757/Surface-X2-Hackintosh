@@ -11,7 +11,7 @@ static bool surface_m5_desktop;
 static bool
 surface_m5_window(uint64_t bytes)
 {
-    return bytes == (13248ULL << 20) || bytes == (12ULL << 30);
+    return bytes == (13310ULL << 20) || bytes == (12ULL << 30);
 }
 
 static bool

@@ -8,6 +8,52 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.4 (2027-01-01)
+
+**macOS can use 15.2 GB of memory instead of 12.9.** With the work of 27.3-1.0.1 and 27.3-1.0.3, which were not kept, and of 27.3-1.0.2, which was used for a quarter of an hour.
+
+The machine has 16 GB, in two parts. Until now only the largest free piece of the upper part was used, and the rest lay idle. Now:
+
+| From | Size | When |
+| --- | ---: | --- |
+| that piece, a little larger | 62 MB | at the start |
+| what the firmware calls free: 1014 MB below that piece, and 723 MB below 4 GB | 1737 MB | about 5 s after the desktop, within 2.5 s |
+| the firmware's programs for the start, which nobody runs any more | 44 MB | with those |
+| and their data | 465 MB | after 3 more minutes of watching |
+
+- **What is in use is not taken.** The firmware set up both of the units that translate addresses for devices (SMMU), and the hardware goes on reading their tables. All of these are looked up before anything is taken, once at the very start and once more when our drivers run, and they stay. On this machine they turned out to lie in memory that the firmware keeps for itself, which is never taken anyway. 524288 entries name only 146 tables.
+- **The last part is watched first.** For 3 minutes the firmware's data is compared with what it was, every 5 seconds. What changes stays, with 1 MB on both sides. Measured: not one page ever changed.
+- Of the remaining 0.8 GB, 128 MB are kept for Wi-Fi, 128 MB for an external display and 44 MB for the built-in one. The rest belongs to the firmware, the secure system and other processors.
+- `sysctl debug.surface_memory` shows what each step brought. `surface-memory=0` in the boot arguments turns all of it off.
+
+**Results**
+
+| Test | Result |
+| --- | --- |
+| Memory that the system says it can use | 16,312,995,840 bytes, 15.19 GB |
+| 14 GB written and read back byte by byte, 9 times, with films, text recognition, the GPU, large files and the network at the same time | all right, no crash; as little as 3 MB were free |
+| Films with one or two pictures missing under that load | 3 of 62; with 27.3-1.0.0 it was 4 of 56 |
+| Time of a start | still 2.7 s from the kernel to the desktop |
+
+- When the memory is completely used up a film misses a picture now and then. That was so before, and has nothing to do with this change.
+- When the desktop comes, 2.7 s after the kernel started, there are 13.0 GB; 14.7 after about 10 s, and 15.2 after about 3 minutes and 15 seconds.
+- The speed of the memory, and the time to start a program or a thread, are as before. New memory is about a tenth slower to use: 2.2 to 2.35 us for 16 KB instead of 2.08. Why has not been looked into.
+- [Host] 66 groups of tests pass. A new one has a model of the machine's memory with tables of every format, and checks that no page in use is ever given away.
+- [Emulator] The running system took over 3 GB without a crash. Filling the memory there and reading it back did not get to its end: there is too little room for swapping, and the system ended the program. That was done on the Surface instead.
+
+**The versions that were not kept**
+
+- **27.3-1.0.1**: the memory was there, but programs that use the GPU crashed as soon as they drew. The kernel goes by a range of addresses to tell memory from a device's registers; the new pages are outside of it, and the GPU's memory was mapped like registers. There was a second place of this kind in the code that cleans the caches, which was changed as well.
+- **27.3-1.0.2**: with that repaired, 14.7 GB. The last 465 MB were not taken, because tables were counted more than once and that passed a limit of ours.
+- **27.3-1.0.3**: the kernel stopped when it took the last part. A temporary view of that memory, for the comparison, had not been given up first. The machine went back to 27.3-1.0.2 by itself.
+
+**Corrections**
+
+- The page tables of the system's libraries "sooner" of 27.3-0.10.29 had not been built into the kernel. They are in it only since 27.3-1.0.1. A small program still takes about 1.17 ms to start, so this brought nothing that can be measured. A build now stops when the kernel's source does not match the patches.
+- Since 27.3-0.10.9 the kernel's source could not be prepared from the beginning as the repository says, because one patch stood in the wrong order. That is corrected.
+
+**Not known:** external displays, USB devices and Thunderbolt disks were not connected and have not been tried with this version. A deep check of the file system cannot be completed, since this machine has no secure chip of Apple's; the system's own check at the start found nothing wrong.
+
 ## 27.3-1.0.0 (2027-01-01)
 
 **The first official version.** The code is that of 27.3-0.10.39; only the version number is new.
@@ -116,7 +162,7 @@ Each program hands in a small computation, waits for it, and hands in the next:
 ## 27.3-0.10.29 (2027-01-01)
 
 - **A new process is made almost four times as fast, and shell scripts take a third less time.** After `fork()`, parent and child write to the same pages of memory at once, for example to the locks of malloc. The kernel copies each page first. The one that came too late used to sleep, 50 µs at least for every page, although the other needs a few microseconds for its copy. More than half of the 1.9 ms of a `fork()` went by like this. Now it looks again every 2 µs and sleeps only if it really takes long. Nobody waits like this for a page that is read from a disk. The kernel patch is `0034` (27.3-0.10.28).
-- **A program that starts gets the page tables of the system's libraries sooner.** With our pages of 4 KB these tables have thousands of entries, and every new program gets a copy. Each entry was looked up from the top of the tables, once to check it, once to copy it, and once more when the program ended. Now 512 entries of one table are looked up once. The kernel patch is `0035`.
+- **Correction (27.3-1.0.4): what follows had not been built into the kernel then. It is there only since 27.3-1.0.1, and no gain could be measured.** A program that starts gets the page tables of the system's libraries sooner. With our pages of 4 KB these tables have thousands of entries, and every new program gets a copy. Each entry was looked up from the top of the tables, once to check it, once to copy it, and once more when the program ended. Now 512 entries of one table are looked up once. The kernel patch is `0035`.
 
 **Results**
 

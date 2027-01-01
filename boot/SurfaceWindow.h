@@ -10,8 +10,10 @@
 #define SURFACE_LIMIT  (1ULL << 39)
 #define SURFACE_WINDOW (4ULL << 30)
 #define SURFACE_BLOCK  (2ULL << 20)
-// 27.3-0.8.1, for macOS: the largest free piece of memory that the firmware has is 13 GiB (measured, docs/zh-CN/surface-probe.md); 64 MiB stay with it.
-#define SURFACE_LARGE  (13248ULL << 20)
+// For macOS: the largest free piece of memory that the firmware has is 13 GiB (measured, docs/zh-CN/surface-probe.md). Since 27.3-1.0.1 all of it but for
+// 2 MiB, which the kernel's place in its block needs: 64 MiB were left for the firmware before, but it takes nothing for itself so high up (the piece is
+// whole in every map that we have). The rest of the machine's memory comes later, from platform/MoreMemory.h.
+#define SURFACE_LARGE  (13310ULL << 20)
 
 static inline int
 SurfaceVideoFits (unsigned long long Base, unsigned long long RowBytes,

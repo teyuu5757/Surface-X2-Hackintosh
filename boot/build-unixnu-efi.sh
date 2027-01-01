@@ -184,6 +184,8 @@ if [ "${1:-}" = --surface-m2 ] || [ "$M3" = 1 ]; then
               patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/boot/patches/surface-storage/0006-less-memory.patch"
               # 27.3-0.9.4: and the kernel is told how long all this took.
               patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/boot/patches/surface-storage/0007-start-times.patch"
+              # 27.3-1.0.1: and the emulator's kernel what else is free.
+              patch -F 0 -p1 -d "$SRC_STAGE/DarwinBoot" -i "$ROOT_DIR/boot/patches/surface-storage/0008-free-memory-written-down.patch"
               patch -F 0 -p1 -d "$SRC_STAGE/package" -i "$ROOT_DIR/boot/patches/unixnu-trial.patch"
               headers boot/OwnPartition.h boot/OwnStart.h boot/OffStart.h boot/StartClock.h platform/handoff/PowerOff.h
               cp "$ROOT_DIR/boot/OwnPartition.h" "$ROOT_DIR/boot/TrialStart.h" "$SRC_STAGE/package/UniXNUPkg/Library/UniXNULib/"

@@ -124,7 +124,6 @@ if [ "$M5" -eq 1 ]; then
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0023-what-programs-ask-for-and-are-refused.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0024-the-other-cores-are-told-only-what-they-need.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0025-one-fault-prepares-16-KB-of-new-memory.patch"
-    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0026-without-the-counters-of-a-kernel-developer.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0027-the-accounts-of-time-without-atomic-instructions.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0028-the-text-of-a-start-is-painted-quickly.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0029-a-compressed-file-is-checked-when-it-is-used.patch"
@@ -134,6 +133,7 @@ if [ "$M5" -eq 1 ]; then
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0033-a-wait-of-a-few-microseconds-is-no-sleep.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0034-parent-and-child-copy-pages-without-sleeping.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0035-the-shared-region-is-attached-table-by-table.patch"
+    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0036-memory-beside-the-window.patch"
     # Reproduce the upstream platform RTC/power preparation before its X1E patches.
     for patch in ArmDTPlatform-pl030-rtc ArmDTPlatform-power-hierarchy; do
       git -C "$ROOT/refs/Droid-VM_macOS-DroidVM" show "68afa90f8a39b41d1dfbfc30572a0a3b71986007:patches/drivers/$patch.patch" |
@@ -150,10 +150,14 @@ if [ "$M5" -eq 1 ]; then
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-apfs/0004-desktop-preboot.patch"
     # After 0002 of these, which changes the same configuration.
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0007-the-options-of-a-mac.patch"
+    # And this one after that, for the same reason.
+    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0026-without-the-counters-of-a-kernel-developer.patch"
   fi
   cp "$ROOT/kernel/surface_m5.inc" "$STAGE/xnu/bsd/kern/"
 fi
 cp "$ROOT/kernel/surface_el2_entry.inc" "$STAGE/xnu/osfmk/arm64/"
 printf '%s\n' "$K27_TREE" > "$STAGE/k27.tree"
+# What collection.py compares before it builds: a patch that came later is not in this tree.
+(cd "$ROOT" && find kernel/patches -name '*.patch' | LC_ALL=C sort | xargs sha256sum) > "$STAGE/patches.sum"
 mv "$STAGE" "$OUT"
 echo "Staged k27 + Surface EL2 in $OUT"

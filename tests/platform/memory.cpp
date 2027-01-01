@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
+// The memory beside the window (platform/MoreMemory.h) on a model of the machine: its memory with the firmware's map, and both SMMUs with tables as the
+// architecture has them. Whoever makes a table here writes down where it lies, and no such page may ever be given away.
+#undef NDEBUG
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <set>
+#include <vector>
+#include "../../platform/MoreMemory.h"
+
+using Page = std::vector<uint64_t>;
+constexpr uint64_t MiB = 1ull << 20, GiB = 1ull << 30, window = 0x8c0000000ull, windowEnd = 0xbffe04000ull;
+enum : unsigned { LoaderCode = 1, LoaderData, BootCode, BootData, RuntimeCode, RuntimeData, Conventional, Reserved = 0 };
+
+struct Machine {
+    std::map<uint64_t, Page> memory;
+    std::map<unsigned, uint32_t> appsRegs, pcieRegs;
+    std::unique_ptr<M6Ram> ram = std::make_unique<M6Ram>();
+    std::set<uint64_t> used, barred;
+    // The pages that macOS has got.
+    struct Given {
+        std::vector<uint8_t> is = std::vector<uint8_t>(0x8c0000);
+        uint64_t n = 0;
+        bool add(uint64_t a) { auto &v = is[a >> 12]; n += !v; return !v++; }
+        size_t count(uint64_t a) const { return a >> 12 < is.size() && is[a >> 12]; }
+        uint64_t size() const { return n; }
+        bool empty() const { return !n; }
+    } given;
+
+    Page &at(uint64_t a) { auto &p = memory[a & ~4095ull]; if (p.empty()) p.resize(512); return p; }
+    void put(uint64_t a, uint64_t v) { for (auto &w : where) w = 0; at(a)[(a & 4095) / 8] = v; }
+    void run(unsigned kind, uint64_t base, uint64_t bytes, uint64_t attributes = 0xf)
+    {
+        ram->finalMap[ram->finalCount] = {base, bytes, kind, 0};
+        ram->finalAttributes[ram->finalCount++] = attributes;
+        if (kind == BootData || kind == LoaderData) ram->runs[ram->count++] = {base, bytes, kind, M6RamRW};
+    }
+    const M6RamRun *in(uint64_t a) const { return M6FindRun(ram->finalMap, ram->finalCount, a); }
+
+    // What MoreMemory asks for.
+    std::vector<uint64_t> shown[4];
+    uint64_t where[4]{};
+    // What has a place at the moment, as the kernel sees it: FIRST to LAST of each view and of the piece that is added up.
+    struct Place { uint64_t first, last; } places[5]{};
+    void letGo() { for (auto &p : places) p = {}; for (auto &w : where) w = 0; }
+    const volatile uint64_t *view(uint64_t a, unsigned bytes, unsigned slot)
+    {
+        assert(slot < 4 && !(a % 8) && bytes);
+        if ((a < window || a + bytes > windowEnd) && !surface6::MoreMemory<Machine>::readable(ram.get(), a, bytes)) return nullptr;
+        auto &s = shown[slot];
+        if (where[slot] == a && s.size() == bytes / 8) return s.data();     // as MoreBoard.h keeps them
+        where[slot] = a;
+        places[slot] = {a & ~4095ull, a + bytes};
+        s.resize(bytes / 8);
+        for (unsigned i = 0; i < bytes / 8; ++i) s[i] = at(a + 8 * i)[((a + 8 * i) & 4095) / 8];
+        return s.data();
+    }
+    bool plain(uint64_t a) const { return !M6Cover(ram.get(), a, 4096, 1, 0).reason; }
+    uint32_t apps(unsigned a) const { auto i = appsRegs.find(a); return i == appsRegs.end() ? 0 : i->second; }
+    uint32_t pcie(unsigned a) const { auto i = pcieRegs.find(a); return i == pcieRegs.end() ? 0 : i->second; }
+    uint64_t pcie64(unsigned a) const { return pcie(a) | uint64_t(pcie(a + 4)) << 32; }
+    uint32_t sum(uint64_t a) { assert(plain(a)); if (a < places[4].first || a >= places[4].last) places[4] = {a, a + 4096 * 64}; auto i = memory.find(a); uint32_t s = 1; if (i != memory.end()) for (auto v : i->second) s = s * 31 + uint32_t(v ^ v >> 32); return s; }
+    uint32_t adopt(uint32_t first, uint32_t count)
+    {
+        assert(count && count <= 256);
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint64_t a = uint64_t(first + i) << 12;
+            if (barred.count(a)) return i;
+            const auto *r = in(a);
+            for (const auto &p : places) assert(a < p.first || a >= p.last);        // 27.3-1.0.3 ended here
+            assert(r && (r->kind == Conventional || r->kind == LoaderCode || r->kind == LoaderData || r->kind == BootCode || r->kind == BootData));
+            assert(a < window && !used.count(a) && given.add(a));
+            assert(!M6Inside(a, 4096, ram->pool, ram->bytes) && !M6Inside(a, 4096, ram->displayBase, ram->displayBytes));
+        }
+        return count;
+    }
+    void rest(unsigned) {}
+
+    void apps64(unsigned a, uint64_t v) { appsRegs[a] = uint32_t(v); appsRegs[a + 4] = uint32_t(v >> 32); }
+    void setPcie64(unsigned a, uint64_t v) { pcieRegs[a] = uint32_t(v); pcieRegs[a + 4] = uint32_t(v >> 32); }
+    void mark(uint64_t a, uint64_t bytes) { for (uint64_t p = a & ~4095ull; p < a + bytes; p += 4096) used.insert(p); }
+};
+
+// Makes tables of pages from FROM on. Each level has entries that lead to memory (blocks and pages), entries that lead nowhere, and the next tables.
+struct Maker {
+    Machine &m;
+    uint64_t next;
+    uint64_t take(uint64_t bytes, uint64_t align) { next = (next + align - 1) & ~(align - 1); const uint64_t a = next; next += bytes; m.mark(a, bytes); return a; }
+    uint64_t tree(unsigned level, unsigned shift, unsigned bytes, unsigned fan)
+    {
+        const uint64_t a = take(bytes, bytes < 64 ? 64 : bytes);
+        const unsigned count = bytes / 8;
+        for (unsigned i = 0; i < count; ++i) {
+            uint64_t v = 0;
+            if (i % 7 == 3) v = ((0x8c0000000ull + uint64_t(i) * GiB) & ~((1ull << shift) - 1)) | (level == 3 ? 0x703 : level ? 0x701 : 0);   // leads to memory
+            m.put(a + 8 * i, v);
+        }
+        if (level < 3) for (unsigned i = 0; i < fan; ++i) m.put(a + 8 * ((i * 97 + 1) % count), tree(level + 1, shift, 1u << shift, fan) | 3);
+        return a;
+    }
+};
+using More = surface6::MoreMemory<Machine>;
+struct Bench {
+    Machine m;
+    std::vector<uint64_t> held, seen;
+    std::vector<uint32_t> sums;
+    std::unique_ptr<More> b;
+    Bench()
+    {
+        auto &r = *m.ram;
+        memset(&r, 0, sizeof(r));
+        r.magic = M6_RAM_MAGIC;
+        r.sealed = 1;
+        r.pool = 0xf0000000; r.bytes = 128 * MiB;
+        r.displayBase = 0xed000000; r.displayBytes = 0x2a30000 + 0x20000;
+        m.appsRegs[0x24] = 0x6000006f;
+        m.appsRegs[0] = 0x00250406;
+    }
+    // SMALL: with less that is free, where only the rest matters.
+    void surface(bool small = false)
+    {
+        // As the tablet's map: 2 GiB below 4 GiB in many parts, one GiB before the window, and 10 MiB that are somebody's between them.
+        m.run(Reserved, 0x80000000, 0x13f00000);
+        m.run(Conventional, 0x93f00000, small ? 0x100000 : 0x12d00000);
+        m.run(BootCode, 0xa6c00000, 0x1400000);
+        m.run(Conventional, 0xa8000000, 0x1000000, 0x800000000000000full);      // a runtime service's
+        m.run(Conventional, 0xa9000000, 0x1000000, 0x200f);                     // not to be read
+        m.run(BootData, 0xaa000000, 0x6000000);
+        m.run(LoaderData, 0xb0000000, 0x8000000);
+        m.run(RuntimeData, 0xb8000000, 0x800000);
+        m.run(LoaderCode, 0xb8800000, 0x800000);
+        m.run(Conventional, 0xd9dc0000, small ? 0x240000 : 0x13240000);
+        m.run(BootData, 0xed000000, 0xb000000);                                 // with the pools of our drivers
+        m.run(Conventional, 0xfbd20000, 0x2ee0000);
+        m.run(Conventional, 0x880000000ull, small ? 0x5fe000 : 0x3f5fe000);
+        m.run(Reserved, 0x8bf5fe000ull, 0xa02000);
+        m.run(LoaderCode, window, windowEnd - window);
+    }
+    More &start()
+    {
+        b = std::make_unique<More>(m, m.ram.get());
+        b->piece[0] = {0x880000000ull, 0x8c0000000ull};
+        b->piece[1] = {0x80000000, 0x100000000ull};
+        b->window = window; b->windowEnd = windowEnd;
+        assert(More::pagesOf(b->piece) == 786432);
+        held.assign(786432 / 64, 0); seen = held;
+        b->held = held.data(); b->seen = seen.data();
+        return *b;
+    }
+    uint64_t kind(unsigned k) const { uint64_t n = 0; for (unsigned i = 0; i < m.ram->finalCount; ++i) if (m.ram->finalMap[i].kind == k && m.ram->finalMap[i].base < window && m.ram->finalAttributes[i] == 0xf) n += m.ram->finalMap[i].bytes >> 12; return n; }
+    void watchRoom() { sums.assign(b->of[More::Data].pages, 0); b->sums = sums.data(); b->room = uint32_t(sums.size()); }
+};
+
+static void bank(Machine &m, unsigned b, uint32_t bar, bool wide, uint32_t tcr, uint64_t low, uint64_t high = 0)
+{
+    const unsigned at = 4096 * (128 + b);
+    m.appsRegs[at] = 1; m.appsRegs[0x1000 + 4 * b] = bar; m.appsRegs[0x1800 + 4 * b] = wide; m.appsRegs[at + 0x30] = tcr;
+    m.apps64(at + 0x20, low); m.apps64(at + 0x28, high);
+}
+
+int main()
+{
+    // Nothing in use: all that is free, and the programs; and then the data but for our own pools.
+    {
+        Bench t; t.surface();
+        auto &b = t.start();
+        assert(b.survey() && !b.why && b.odd == 8192 && b.of[More::Free].pages == t.kind(Conventional) && b.of[More::Code].pages == t.kind(BootCode) + t.kind(LoaderCode));
+        b.take(More::Free);
+        assert(t.m.given.size() == t.kind(Conventional) && b.of[More::Free].taken == t.m.given.size() && !b.of[More::Free].refused);
+        b.take(More::Code);
+        t.watchRoom();
+        assert(b.remember());
+        b.compare();
+        b.take(More::Data);
+        const uint64_t pools = (t.m.ram->bytes + t.m.ram->displayBytes) >> 12;
+        assert(b.of[More::Data].taken == t.kind(BootData) + t.kind(LoaderData) - pools && b.of[More::Data].held == pools && !b.of[More::Data].moved);
+        assert(!t.m.given.count(0xa8000000) && !t.m.given.count(0xa9000000) && !t.m.given.count(0xb8000000) && !t.m.given.count(0x8bf5fe000ull) && !t.m.given.count(0x8bffff000ull));
+    }
+    // Every format of a table, in the firmware's data, the tables of our own drivers in macOS's memory among them, which nobody may look at here.
+    {
+        Bench t; t.surface();
+        Machine &m = t.m;
+        Maker k{m, 0xaa000000};
+        struct Way { unsigned shift, bits; };
+        unsigned n = 0;
+        for (const Way w : {Way{12, 48}, Way{12, 39}, Way{12, 36}, Way{12, 32}, Way{14, 47}, Way{14, 36}, Way{16, 42}, Way{16, 48}}) {
+            unsigned first = 3;
+            while (first && w.bits > w.shift + (w.shift - 3) * (4 - first)) --first;
+            const unsigned bytes = 8u << (w.bits - w.shift - (w.shift - 3) * (3 - first));
+            const uint64_t low = k.tree(first, w.shift, bytes, 3), high = k.tree(first, w.shift, bytes, 2);
+            const unsigned tg0 = w.shift == 12 ? 0 : w.shift == 16 ? 1 : 2, tg1 = w.shift == 12 ? 2 : w.shift == 14 ? 1 : 3;
+            bank(m, n++, 0x1f300, true, (64 - w.bits) | tg0 << 14 | (64 - w.bits) << 16 | tg1 << 30, low, high);
+            bank(m, n++, 0x1f300, true, (64 - w.bits) | tg0 << 14 | 1u << 23, k.tree(first, w.shift, bytes, 2), 0xdead000);    // the upper half is off
+            // The second stage may begin one level further down, with up to 16 tables in a row.
+            for (unsigned start = first; start <= first + 1 && start < 3; ++start) {
+                const unsigned below = w.shift + (w.shift - 3) * (3 - start);
+                if (w.bits <= below || w.bits > below + w.shift - 3 + 4) continue;
+                bank(m, n++, 0, true, (64 - w.bits) | ((w.shift == 12 ? 2 : 3) - start) << 6 | tg0 << 14, k.tree(start, w.shift, 8u << (w.bits - below), 3));
+            }
+        }
+        bank(m, n++, 0x1f300, false, 1u << 31, k.tree(1, 12, 32, 2), k.tree(1, 12, 32, 2));                     // 32-bit devices
+        bank(m, n++, 0x1f300, false, 1u << 31 | 1u << 23 | 2, k.tree(2, 12, 4096, 4));
+        bank(m, n++, 0, false, 1u << 6, k.tree(1, 12, 32, 3));
+        bank(m, n++, 0x1f300, true, 0x809c201c, 0x8c1000000ull);                                                // our own
+        bank(m, n++, 0x1f300, true, 28, k.tree(1, 12, 512, 2), 0);                                              // upper half on, and nothing there
+        m.appsRegs[4096 * (128 + n)] = 0; m.apps64(4096 * (128 + n) + 0x20, 0x1234567000ull);                     // off, with chance values
+        // The PCI Express ports: two levels of devices, the second stage for one, the first for another, both, and entries that do not translate.
+        const uint64_t directory = k.take(8 * 2048, 16384), devices = k.take(64 * 256, 16384), context = k.take(64 * 4, 4096);
+        m.pcieRegs[0x20] = 0xf; m.pcieRegs[0x88] = 1u << 16 | 8u << 6 | 19;
+        m.setPcie64(0x80, 1ull << 62 | directory);
+        m.setPcie64(0x90, k.take(4096, 4096) | 8);
+        m.setPcie64(0xa0, k.take(8192, 8192) | 8);
+        m.setPcie64(0xc0, k.take(16384, 16384) | 10);
+        m.put(directory + 8 * 5, devices | 9);
+        const uint64_t second = k.tree(1, 12, 8192, 4);         // 40 bits from level 1: two tables in a row
+        m.put(devices + 64 * 0, 1 | 6 << 1); m.put(devices + 64 * 0 + 16, 24ull << 32 | 1ull << 38); m.put(devices + 64 * 0 + 24, second);
+        m.put(devices + 64 * 3, 1 | 5 << 1 | context | 2ull << 59);
+        m.put(devices + 64 * 4, 1 | 7 << 1 | context); m.put(devices + 64 * 4 + 16, 24ull << 32 | 1ull << 38); m.put(devices + 64 * 4 + 24, second);
+        m.put(devices + 64 * 5, 1 | 4 << 1); m.put(devices + 64 * 6, 1); m.put(devices + 64 * 7, 0xffffffff0 << 1);
+        m.put(context, 1ull << 41 | 1ull << 31 | 1ull << 30 | 16); m.put(context + 8, k.tree(0, 12, 4096, 2));
+        m.put(context + 64, 1ull << 41 | 1ull << 31 | 1ull << 14 | 25ull << 16 | 2ull << 22); m.put(context + 64 + 16, k.tree(1, 12, 4096, 2));
+        assert(k.next < 0xb0000000 && n < 100);
+        // And as the Surface's firmware has it: 10900 devices, each with an entry, and nearly all with the same table.
+        const uint64_t crowd = k.take(64 * 256, 16384);
+        for (unsigned i = 0; i < 256; ++i) { m.put(crowd + 64 * i, 1 | 6 << 1); m.put(crowd + 64 * i + 16, 24ull << 32 | 1ull << 38); m.put(crowd + 64 * i + 24, second); }
+        for (unsigned i = 0; i < 43; ++i) m.put(directory + 8 * (1000 + i), crowd | 9);
+        // Two roots in one page, one of them with more below it than the other.
+        const uint64_t both = k.take(4096, 4096), below = k.tree(2, 12, 4096, 3), other = k.tree(2, 12, 4096, 2);
+        m.put(both, below | 3); m.put(both + 64, other | 3);
+        bank(m, n++, 0x1f300, true, 31 | 1u << 23, both);
+        bank(m, n++, 0x1f300, true, 31 | 1u << 23, both + 64);
+        auto &b = t.start();
+        if (!b.survey()) { printf("why %u after %u banks %u streams\n", b.why, b.banks, b.streams); return 1; }
+        assert(b.banks == n && b.streams == 3 + 43 * 256 && b.tables < 1200);
+        for (uint64_t p : m.used) assert(b.isHeld(p));
+        b.take(More::Free); b.take(More::Code);
+        // Then our drivers come. The disk's has a copy of the directory in macOS's memory, with an entry of its own, and the rest still names the firmware's
+        // tables; the old one may be needed again. One bank gets new tables of ours, and the firmware's stay all the same.
+        const uint64_t copy = window + 64 * MiB;
+        for (unsigned i = 0; i < 4 * 512; ++i) m.put(copy + 8 * i, m.at(devices + 8 * i)[(devices + 8 * i) % 4096 / 8]);
+        m.put(copy + 64 * 0 + 24, window + 65 * MiB);
+        const uint64_t late = k.tree(1, 12, 8192, 3);
+        m.put(copy + 64 * 9, 1 | 6 << 1); m.put(copy + 64 * 9 + 16, 24ull << 32 | 1ull << 38); m.put(copy + 64 * 9 + 24, late);
+        m.put(directory + 8 * 5, copy | 9);
+        m.apps64(4096 * 128 + 0x20, window + 66 * MiB);
+        assert(b.survey() && b.streams == 4 + 43 * 256);
+        for (uint64_t p : m.used) assert(b.isHeld(p));
+        t.watchRoom();
+        assert(b.remember());
+        b.compare();
+        b.take(More::Data);
+        const uint64_t pools = (m.ram->bytes + m.ram->displayBytes) >> 12;
+        const uint64_t rest = t.kind(BootData) + t.kind(LoaderData) - pools - m.used.size();
+        assert(b.of[More::Data].taken <= rest && b.of[More::Data].taken + 64 > rest && b.of[More::Data].moved == 0);
+    }
+    // What is not understood: none of the data, and everything else as ever. A wrong format, a table in somebody else's memory, one that names itself.
+    for (unsigned way = 0; way < 9; ++way) {
+        Bench t; t.surface(true);
+        Machine &m = t.m;
+        Maker k{m, 0xaa000000};
+        unsigned why = More::Format;
+        if (way == 0) bank(m, 0, 0x1f300, true, 28 | 3u << 14, k.tree(1, 12, 512, 2));
+        if (way == 1) bank(m, 0, 0x1f300, false, 0, k.tree(1, 12, 64, 2));
+        if (way == 2) { bank(m, 0, 0x1f300, true, 28 | 1u << 23, 0xc1000000); why = More::Unreadable; }
+        if (way == 3) { const uint64_t a = k.take(4096, 4096), c = k.take(4096, 4096); m.put(a, c | 3); m.put(c, c | 3); m.put(c + 8, a | 3); bank(m, 0, 0x1f300, true, 16 | 1u << 23, a); why = More::Fine; }
+        if (way == 4) { m.pcieRegs[0x20] = 1; m.pcieRegs[0x88] = 19; m.setPcie64(0x80, k.take(4096, 4096)); }
+        if (way == 5) { m.appsRegs[0] = ~0u; why = More::Registers; }
+        if (way == 7) { bank(m, 0, 0x1f300, true, 28 | 1u << 23, 0x8bf600000ull); for (unsigned i = 0; i < m.ram->finalCount; ++i) if (!m.ram->finalMap[i].kind) m.ram->finalMap[i].kind = 9; why = More::Unreadable; }
+        // As on the Surface: the firmware's tables are where nothing is ever taken. One of them names one that is in its data.
+        if (way == 8) { Maker r{m, 0x81000000}; const uint64_t a = r.tree(1, 12, 8192, 3), c = k.take(4096, 4096); m.put(a + 8 * 500, c | 3); bank(m, 0, 0, true, 24 | 1u << 6, a); why = More::Fine; }
+        if (way == 6) { const uint64_t a = k.take(4096, 4096); m.put(a, 0xd00000000ull | 3); bank(m, 0, 0x1f300, true, 28 | 1u << 23, a); why = More::Fine + 4; }
+        auto &b = t.start();
+        assert(b.survey() == (why == More::Fine) && b.why == why);
+        b.take(More::Free); b.take(More::Code);
+        assert(b.of[More::Free].taken == t.kind(Conventional) && b.of[More::Code].taken == t.kind(BootCode) + t.kind(LoaderCode));
+        t.watchRoom();
+        if (why) { assert(!b.remember()); b.take(More::Data); assert(!b.of[More::Data].taken); }
+    }
+    // A page that changes stays, with a MiB on each side, also when that is seen late; also at the edge of a part.
+    {
+        Bench t; t.surface(true);
+        auto &b = t.start();
+        assert(b.survey());
+        t.watchRoom();
+        assert(b.remember());
+        b.compare();
+        assert(!b.of[More::Data].moved);
+        t.m.put(0xac000010, 7);
+        b.compare();
+        assert(b.of[More::Data].moved == 513);
+        t.m.put(0xb0000000, 9);
+        b.compare();
+        t.m.mark(0xabf00000, 2 * MiB + 4096);
+        t.m.mark(0xaff00000, 2 * MiB + 4096);
+        assert(b.of[More::Data].moved == 1026);
+        b.take(More::Data);
+        assert(b.of[More::Data].taken + b.of[More::Data].held + 1026 == b.of[More::Data].pages);
+    }
+    // Memory that another owner does not let us read: that part ends there, and the next one is asked for.
+    {
+        Bench t; t.surface();
+        for (uint64_t a = 0x94000000; a < 0xa0000000; a += 4096) t.m.barred.insert(a);
+        auto &b = t.start();
+        assert(b.survey());
+        b.take(More::Free);
+        assert(t.m.given.count(0x93fff000) && !t.m.given.count(0xa5000000) && t.m.given.count(0xd9dc0000) && t.m.given.count(0x880000000ull));
+        assert(b.of[More::Free].taken == (t.kind(Conventional) - ((0xa6c00000 - 0x94000000) >> 12)) && b.of[More::Free].taken + b.of[More::Free].refused == b.of[More::Free].pages);
+    }
+    // No map, or one that the loader did not finish.
+    for (unsigned way = 0; way < 3; ++way) {
+        Bench t; t.surface(true);
+        if (way == 0) t.m.ram->magic = 0;
+        if (way == 1) t.m.ram->sealed = 0;
+        if (way == 2) t.m.ram->finalCount = 0;
+        auto &b = t.start();
+        assert(!b.survey() && b.why == More::NoMap);
+        for (auto s : {More::Free, More::Code, More::Data}) b.take(s);
+        assert(t.m.given.empty());
+    }
+    puts("the memory beside the window: ok");
+}

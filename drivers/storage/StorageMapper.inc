@@ -15,6 +15,7 @@ static_assert(M5Domain::end <= (1ull << 31), "Surface USB requires untagged low 
 extern "C" {
 extern uint64_t gPhysBase;
 extern uint64_t gPhysSize;
+bool ml_outside_page_adopted(uint32_t page);     // kernel/patches/surface-desktop/0036
 }
 class SurfaceMapper : public IOMapper {
     OSDeclareDefaultStructors(SurfaceMapper)
@@ -98,6 +99,7 @@ public:
         uint64_t pa=table->getPhysicalSegment(0,&n,kIOMemoryMapperNone);
         if (n<bytes || !domain->init(static_cast<uint64_t *>(table->getBytesNoCopy()),pa,
                                      gPhysBase,gPhysSize)) return false;
+        domain->beside=[](uint64_t pa) { return ml_outside_page_adopted(uint32_t(pa >> 12)); };
         clean(domain->pt,bytes);
         state.stage=7;
         bool ok=stream.activate(state,pa,role);

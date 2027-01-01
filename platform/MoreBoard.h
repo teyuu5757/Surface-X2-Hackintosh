@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
+// What MoreMemory.h has under it in the kernel, and when it does what. Included by SurfacePlatform.cpp alone, which holds the loader's map.
+//
+//   sysctl debug.surface_memory              how many pages of each kind there are, stay and were taken
+//   sudo sysctl debug.surface_memory=wait    nothing more is taken from now on
+//   sudo sysctl debug.surface_memory=go      it goes on
+// surface-memory=0 in the start arguments leaves everything beside the window alone, 1 takes what the firmware calls free, 2 programs too, 3 (as without
+// it) all of it.
+#pragma once
+#include <sys/errno.h>
+#include <sys/sysctl.h>
+#include <IOKit/IOPlatformExpert.h>
+#include <pexpert/pexpert.h>
+#include "MoreMemory.h"
+#include "Timeline.h"
+#include "Window.h"
+#include "handoff/ProbeKernel.h"
+
+extern "C" uint32_t ml_adopt_outside_pages(uint32_t first, uint32_t count);
+inline void *operator new(size_t, void *p) noexcept { return p; }
+
+namespace surface6 {
+struct MoreBoard {
+    static constexpr unsigned piece = 256u << 10;
+    const M6Ram *ram;
+    uint64_t window, windowEnd;
+    unsigned lost = ~0u;                                    // the kind of memory that a table was not read from, and why
+    Window appsPage, pciePage;
+    struct View { IOMemoryMap *map = nullptr; uint64_t at = 0; unsigned bytes = 0; } views[4], page;
+    MoreBoard(const M6Ram *map, uint64_t from, uint64_t to) : ram(map), window(from), windowEnd(to) {}
+    bool open() { return appsPage.open(0x15000000, 0x100000) && pciePage.open(0x15480000, 4096); }
+    void letGo()
+    {
+        for (auto &v : views) OSSafeReleaseNULL(v.map);
+        OSSafeReleaseNULL(page.map);
+    }
+    void close()
+    {
+        appsPage.close();
+        pciePage.close();
+        letGo();
+    }
+    uint32_t apps(unsigned at) const { return appsPage.get(at); }
+    uint32_t pcie(unsigned at) const { return pciePage.get(at); }
+    uint64_t pcie64(unsigned at) const { return *reinterpret_cast<const volatile uint64_t *>(pciePage.data + at); }
+    static const volatile uint64_t *show(View &v, uint64_t at, unsigned bytes, bool nc)
+    {
+        if (!v.map || v.at != at || v.bytes != bytes) {
+            OSSafeReleaseNULL(v.map);
+            v.map = ProbeMemory::readMap(at, bytes, nc);
+            v.at = at;
+            v.bytes = bytes;
+        }
+        return v.map ? reinterpret_cast<const volatile uint64_t *>(v.map->getVirtualAddress()) : nullptr;
+    }
+    // Memory of the firmware that its own tables let it read: the processor reads ahead wherever there is a place, so nothing else gets one.
+    const volatile uint64_t *view(uint64_t at, unsigned bytes, unsigned slot)
+    {
+        if (slot >= 4) return nullptr;
+        if (at >= window && at + bytes <= windowEnd) return show(views[slot], at, bytes, false);       // one of our drivers' directories
+        if (!MoreMemory<MoreBoard>::readable(ram, at, bytes)) {
+            const M6RamRun *run = M6FindRun(ram->finalMap, ram->finalCount, at);
+            lost = run ? run->kind | M6Cover(ram, at, bytes, 0, 0).reason << 8 : M6Other;
+            return nullptr;
+        }
+        return show(views[slot], at, bytes, M6Cover(ram, at, bytes, 0, 0).nc);
+    }
+    bool plain(uint64_t at) const { const M6Access may = M6Cover(ram, at, 4096, 1, 0); return !may.reason && !may.nc; }
+    // PLAIN pages alone. As much of the run around the page as is plain is shown at once.
+    uint32_t sum(uint64_t at)
+    {
+        if (!page.map || at < page.at || at + 4096 > page.at + page.bytes) {
+            unsigned bytes = 4096;
+            while (bytes < piece && !M6Cover(ram, at, bytes * 2, 1, 0).reason) bytes *= 2;
+            if (!show(page, at, bytes, false)) return 0;
+        }
+        const auto *p = reinterpret_cast<const volatile uint64_t *>(page.map->getVirtualAddress() + (at - page.at));
+        uint64_t a = 0x9e3779b97f4a7c15ull;
+        for (unsigned i = 0; i < 512; ++i) a = (a ^ p[i]) * 0x100000001b3ull + (a >> 47);
+        return uint32_t(a ^ a >> 32);
+    }
+    uint32_t adopt(uint32_t first, uint32_t count) { return ml_adopt_outside_pages(first, count); }
+    void rest(unsigned ms) { IOSleep(ms); }
+};
+
+using Beside = MoreMemory<MoreBoard>;
+// What came of it, for the terminal and for the journal.
+struct MoreReport {
+    unsigned stage = 0, hold = 0, level = 3, began = 0, done = 0;      // STAGE: 1 waits for the desktop, 2 looks, 3 takes, 4 watches, 5 is done
+    Beside::Count of[Beside::Steps];
+    uint32_t odd = 0;
+    unsigned why = 0, banks = 0, streams = 0, tables = 0, looks = 0, lost = ~0u;
+    void from(const Beside &b)
+    {
+        for (unsigned i = 0; i < Beside::Steps; ++i) of[i] = b.of[i];
+        lost = b.io.lost; odd = b.odd; why = b.why; banks = b.banks; streams = b.streams; tables = b.tables;
+    }
+    // In MiB, but for what is held and moved, which are pages.
+    int print(char *text, unsigned room) const
+    {
+        return snprintf(text, room, "stage=%u why=%u banks=%u streams=%u tables=%u free=%u/%u/%u code=%u/%u/%u data=%u/%u/%u/%u odd=%u refused=%u looks=%u ms=%u lost=%x", stage, why, banks,
+                        streams, tables, of[0].taken >> 8, of[0].pages >> 8, of[0].held, of[1].taken >> 8, of[1].pages >> 8, of[1].held, of[2].taken >> 8, of[2].pages >> 8,
+                        of[2].held, of[2].moved, odd, of[0].refused + of[1].refused + of[2].refused, looks, done - began, lost);
+    }
+};
+static MoreReport moreReport;
+static int moreSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    char text[320], word[8]{};
+    const int n = moreReport.print(text, sizeof(text));
+    int err = SYSCTL_OUT(req, text, size_t(n) + 1);
+    if (err || !req->newptr) return err;
+    if (!req->newlen || req->newlen >= sizeof(word)) return EINVAL;
+    if ((err = SYSCTL_IN(req, word, req->newlen))) return err;
+    const bool wait = !strncmp(word, "wait", 5);
+    if (!wait && strncmp(word, "go", 3)) return EINVAL;
+    __atomic_store_n(&moreReport.hold, unsigned(wait), __ATOMIC_RELEASE);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_memory, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, moreSwitch, "A", "Surface: the memory beside the loader's window");
+
+// SAY(text): a line for the journal. DESKTOP(): the display has shown pictures. For a thread of its own; it is done in some minutes.
+template<class Desktop, class Say> void haveMore(const M6Ram *ram, const Beside::Piece (&pieces)[2], uint64_t window, uint64_t windowEnd, Desktop desktop, Say say)
+{
+    static constexpr unsigned settle = 5000, every = 5000, watched = 180000;
+    auto &r = moreReport;
+    sysctl_register_oid(&sysctl__debug_surface_memory);
+    if (PE_parse_boot_argn("surface-memory", &r.level, sizeof(r.level)) && !r.level) return;
+    const auto wait = [&] { while (__atomic_load_n(&r.hold, __ATOMIC_ACQUIRE)) IOSleep(500); };
+    const auto tell = [&] { char text[320]; r.print(text, sizeof(text)); say(text); };
+    auto *board = IONewZero(MoreBoard, 1);
+    auto *b = IONewZero(Beside, 1);
+    const uint32_t pages = Beside::pagesOf(pieces);
+    const size_t bits = (pages + 63) / 64 * 8;
+    if (!board || !b) return;
+    new (board) MoreBoard(ram, window, windowEnd);
+    new (b) Beside(*board, ram);
+    b->piece[0] = pieces[0];
+    b->piece[1] = pieces[1];
+    b->window = window;
+    b->windowEnd = windowEnd;
+    b->held = static_cast<uint64_t *>(IOMallocZeroData(bits));
+    b->seen = static_cast<uint64_t *>(IOMallocZeroData(bits));
+    const bool opened = board->open();
+    // The picture of the start, in which the kernel writes what it says at its end.
+    PE_Video video{};
+    if (b->held && IOService::getPlatform() && IOService::getPlatform()->getConsoleInfo(&video) == kIOReturnSuccess)
+        b->hold(video.v_baseAddr & ~uint64_t(3), uint64_t(video.v_rowBytes) * video.v_height);
+    if (b->held && b->seen && opened) (void)b->survey();
+    r.from(*b);
+    r.stage = 1;
+    for (unsigned i = 0; i < 600 && !desktop(); ++i) IOSleep(100);
+    IOSleep(settle);
+    wait();
+    r.began = r.done = uptimeMs();
+    r.stage = 2;
+    if (b->held && b->seen && opened) {
+        (void)b->survey();
+        r.from(*b);
+        tell();
+        r.stage = 3;
+        for (unsigned s = Beside::Free; s <= Beside::Code && s < r.level; ++s) {
+            b->take(Beside::Step(s));
+            r.from(*b);
+        }
+        r.done = uptimeMs();
+        tell();
+        b->room = b->of[Beside::Data].pages;
+        if (r.level > 2 && !b->why && b->room) b->sums = static_cast<uint32_t *>(IOMallocZeroData(b->room * sizeof(uint32_t)));
+        if (b->sums && b->remember()) {
+            r.stage = 4;
+            for (unsigned ms = 0; ms < watched || __atomic_load_n(&r.hold, __ATOMIC_ACQUIRE); ms += every) {
+                IOSleep(every);
+                b->compare();
+                ++r.looks;
+                r.from(*b);
+            }
+            tell();
+            b->take(Beside::Data);
+        }
+        if (b->sums) IOFreeData(b->sums, b->room * sizeof(uint32_t));
+    }
+    r.from(*b);
+    r.done = uptimeMs();
+    r.stage = 5;
+    tell();
+    board->close();
+    if (b->held) IOFreeData(b->held, bits);
+    if (b->seen) IOFreeData(b->seen, bits);
+    IODelete(b, Beside, 1);
+    IODelete(board, MoreBoard, 1);
+}
+} // namespace surface6
