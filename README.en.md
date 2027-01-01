@@ -31,7 +31,7 @@ It now starts from the internal SSD to the desktop, beside Windows. The display,
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-0.10.24`, confirmed on the Surface |
+| **Current version** | `27.3-0.10.26`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -93,7 +93,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Speakers | 🟢 | Works. Left and right are correct. The loudness has not been compared with Windows |
 | Microphones | 🟢 | Works. Recordings are raised by 16 dB; that level is not tested by itself |
 | Cameras | 🟢 | Works. The front camera works in Photo Booth, and its light is on while it is in use. The rear camera has taken test pictures but has not been tried in an app |
-| Video | 🟢 | Works. The chip's video unit does it, for QuickTime and Safari alike. It decodes H.264, HEVC, VP9 and AV1 up to 8K, up to 16 films at once; the CPU decodes the rest. It encodes H.264 and HEVC with 8 bits; HEVC with 10 bits is encoded by the CPU, slowly |
+| Video | 🟢 | Works. The chip's video unit does it, for QuickTime and Safari alike. It decodes H.264, HEVC, VP9 and AV1 up to 8K, up to 16 films at once; the CPU decodes the rest. It encodes H.264, HEVC and HEVC with 10 bits (HDR), the latter up to 4096 × 2160; the CPU encodes larger ones |
 | Volume buttons | 🟢 | Works. The left one makes it louder, the right one quieter. The power button lights a dark display and, with sleep switched on, puts the machine to sleep and wakes it; holding it still switches the machine off |
 | Sleep and wake | 🟡 | Works in part. It slept and woke ten times in a row. Still on trial and off by itself, see [Known problems](#known-problems) |
 

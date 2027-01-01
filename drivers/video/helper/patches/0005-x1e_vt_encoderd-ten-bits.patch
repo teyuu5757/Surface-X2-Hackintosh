@@ -1,0 +1,394 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+x1e_vt_encoderd: films with 10 bits are encoded by the unit, and stay films with 10 bits
+
+Upstream announces pictures of 8 bits only. So VideoToolbox made 8 bits of a film in HDR before it came here, and the processor encoded that as Main 10. Now a
+picture of 10 bits (x420, xf20) is taken as it is, an encoder of Main 10 is opened in the unit (drivers/video/DeepEncoder.h), and the stream says which colours
+the film is in. If the unit cannot, the processor encodes, and gets 10 bits, too. A picture of the other depth is converted, rounded.
+
+The description of every film, with 8 bits, too, now has the colours that the program has set, and for HDR the brightness of the film and of the
+screen it was made on. Without them a file did not say so. Inside of VideoToolbox's answer a string is written like a key (strk).
+
+--- a/x1e_vt_encoderd.mm
++++ b/x1e_vt_encoderd.mm
+@@ -368,7 +368,7 @@
+         }
+     } else if ([obj isKindOfClass:[NSString class]]) {
+         auto bp = bplistFromNSObject(obj);
+-        a.atom(cc("strv"), bp.data(), bp.size());
++        a.atom(cc("strk"), bp.data(), bp.size());       /* a string is written like a key; there is no strv */
+     } else if ([obj isKindOfClass:[NSData class]]) {
+         auto bp = bplistFromNSObject(obj);
+         a.atom(cc("datv"), bp.data(), bp.size());
+@@ -378,7 +378,8 @@
+ static std::vector<uint8_t> buildSbufAtom(const uint8_t *avccData, uint32_t avccLen,
+                                           uint32_t codec, const uint8_t *cfgData, uint32_t cfgLen,
+                                           CMTime pts, CMTime dur, uint32_t width, uint32_t height,
+-                                          bool isSync, uint32_t frameNum, uint32_t frameFromIdr) {
++                                          bool isSync, uint32_t frameNum, uint32_t frameFromIdr,
++                                          NSDictionary *colours = nil) {
+     AtomVec a;
+     a.buf.reserve(avccLen + cfgLen + 2048);
+     size_t sbuf = a.begin(cc("sbuf"));
+@@ -427,6 +428,14 @@
+     a.end(cfgKv);
+     a.end(descDict);
+     a.end(extKv);
++    /* In which colours the film is, as on a Mac; a file made of it says so, too. */
++    for (NSString *k in colours) {
++        size_t kv = a.begin(cc("keyv"));
++        auto name = bplistFromNSObject(k);
++        a.atom(cc("strk"), name.data(), name.size());
++        appendSbufCFValue(a, colours[k]);
++        a.end(kv);
++    }
+     a.end(dict);
+     a.end(extn);
+     a.end(fdsc);
+@@ -695,11 +704,14 @@
+         IOConnectCallScalarMethod(conn, X1E_VTPV_HOST_SEL_VPU_DEC_CLOSE, in, 1, nullptr, nullptr);
+     }
+ 
+-    bool vpuEncodeNv12(uint32_t slot, CVPixelBufferRef pb, uint64_t ptsNs, bool forceIdr,
+-                       std::vector<uint8_t> &outAnnexB, uint32_t &outPicType, uint32_t &outUs) {
++    /* One picture of two planes, with 8 or 10 bits, to an encoder with DEEP ? 10 : 8 bits. Ten bits stand in the upper part of two bytes, in macOS's x420 as
++     * in the unit's P010. A picture of the other kind is made what the encoder takes: two bits more are noughts, two bits less are rounded. */
++    bool vpuEncodePicture(uint32_t slot, CVPixelBufferRef pb, bool deep, uint64_t ptsNs, bool forceIdr,
++                          std::vector<uint8_t> &outAnnexB, uint32_t &outPicType, uint32_t &outUs) {
+         if (!conn || !surfBuf || !pb || CVPixelBufferGetPlaneCount(pb) != 2) return false;
+         const OSType format = CVPixelBufferGetPixelFormatType(pb);
+-        if (format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange &&
++        const bool wide = tenBits(format);
++        if (!wide && format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange &&
+             format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+             return false;
+         if (CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
+@@ -712,29 +724,23 @@
+         const size_t yStr = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
+         const size_t uvH  = CVPixelBufferGetHeightOfPlane(pb, 1);
+         const size_t uvStr = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
+-        if (!ySrc || !uvSrc || yW == 0 || yH == 0 || yW > 4096 || yH > 2176 ||
+-            (yW & 1) || (yH & 1) || uvH != yH / 2 || yStr < yW || uvStr < yW) {
+-            CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+-            return false;
+-        }
+-
+-        const uint32_t dstStr = uint32_t((yW + 127u) & ~127u);
+-        const uint32_t dstH   = uint32_t((yH + 31u) & ~31u);
++        const size_t rowIn = wide ? 2 * yW : yW;
++        /* 4K with 10 bits takes 25 MB of the 32; the unit's answer has 4 at most. */
++        const uint32_t dstStr = deep ? uint32_t((2 * yW + 255u) & ~size_t(255u)) : uint32_t((yW + 127u) & ~size_t(127u));
++        const uint32_t dstH   = uint32_t((yH + 31u) & ~size_t(31u));
+         const uint32_t yBytes  = dstStr * dstH;
+         const uint32_t uvBytes = dstStr * (dstH / 2u);
+-        constexpr uint32_t kOutOff = 24u * 1024u * 1024u;
+-        constexpr uint32_t kOutCap = 8u * 1024u * 1024u;
+-        if (uint64_t(yBytes) + uint64_t(uvBytes) > kOutOff || surfCap < kOutOff + kOutCap) {
++        const uint32_t outOff = (deep ? 28u : 24u) << 20, outCap = (deep ? 4u : 8u) << 20;
++        if (!ySrc || !uvSrc || yW == 0 || yH == 0 || yW > 4096 || yH > 2176 ||
++            (yW & 1) || (yH & 1) || uvH != yH / 2 || yStr < rowIn || uvStr < rowIn ||
++            uint64_t(yBytes) + uint64_t(uvBytes) > outOff || surfCap < outOff + outCap) {
+             CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+             return false;
+         }
+ 
+         std::lock_guard<std::mutex> lk(surfMu);
+-        for (size_t r = 0; r < yH; ++r)
+-            memcpy(surfBuf + r * dstStr, ySrc + r * yStr, yW);
+-        uint8_t *uvDst = surfBuf + yBytes;
+-        for (size_t r = 0; r < uvH; ++r)
+-            memcpy(uvDst + r * dstStr, uvSrc + r * uvStr, yW);
++        for (size_t r = 0; r < yH; ++r) moveRow(surfBuf + r * dstStr, ySrc + r * yStr, yW, deep, wide);
++        for (size_t r = 0; r < uvH; ++r) moveRow(surfBuf + yBytes + r * dstStr, uvSrc + r * uvStr, yW, deep, wide);
+         CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+ 
+         X1EVtVpuEncodeReq req{};
+@@ -744,8 +750,8 @@
+         req.y_stride   = dstStr;
+         req.uv_offset  = yBytes;
+         req.uv_stride  = dstStr;
+-        req.out_offset = kOutOff;
+-        req.out_cap    = kOutCap;
++        req.out_offset = outOff;
++        req.out_cap    = outCap;
+         req.pts_ns     = ptsNs;
+ 
+         X1EVtVpuEncodeResp resp{};
+@@ -753,14 +759,36 @@
+         kern_return_t kr = IOConnectCallStructMethod(
+             conn, X1E_VTPV_HOST_SEL_VPU_ENCODE,
+             &req, sizeof(req), &resp, &respSz);
+-        if (kr != KERN_SUCCESS || resp.status != 0 || resp.out_bytes == 0 || resp.out_bytes > kOutCap) {
++        if (kr != KERN_SUCCESS || resp.status != 0 || resp.out_bytes == 0 || resp.out_bytes > outCap) {
+             return false;
+         }
+-        outAnnexB.assign(surfBuf + kOutOff, surfBuf + kOutOff + resp.out_bytes);
++        outAnnexB.assign(surfBuf + outOff, surfBuf + outOff + resp.out_bytes);
+         outPicType = resp.pic_type;
+         outUs      = resp.enc_us;
+         return true;
+     }
++    static bool tenBits(OSType format) {
++        return format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
++    }
++    static bool fullRange(OSType format) {
++        return format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
++    }
++    /* N samples of a row: TO and FROM have two bytes for each if they are DEEP and WIDE. */
++    static void moveRow(uint8_t *to, const uint8_t *from, size_t n, bool deep, bool wide) {
++        if (deep == wide) { memcpy(to, from, wide ? 2 * n : n); return; }
++        size_t i = 0;
++        if (deep) {
++#if defined(__aarch64__)
++            for (; i + 16 <= n; i += 16) { const uint8x16x2_t v = {{vdupq_n_u8(0), vld1q_u8(from + i)}}; vst2q_u8(to + 2 * i, v); }
++#endif
++            for (; i < n; ++i) { to[2 * i] = 0; to[2 * i + 1] = from[i]; }
++        } else {
++#if defined(__aarch64__)
++            for (; i + 8 <= n; i += 8) vst1_u8(to + i, vqrshrn_n_u16(vreinterpretq_u16_u8(vld1q_u8(from + 2 * i)), 8));
++#endif
++            for (; i < n; ++i) { const uint32_t v = (uint32_t(from[2 * i] | from[2 * i + 1] << 8) + 128u) >> 8; to[i] = uint8_t(v > 255u ? 255u : v); }
++        }
++    }
+ 
+     /* Reads guest IOSurface into a newly created CVPixelBufferRef (420v or 420f). */
+     CVPixelBufferRef readSurfaceAsCVPixelBuffer(uint32_t clientId, uint32_t surfaceId,
+@@ -785,7 +813,8 @@
+         if (!w || !h || (w & 1u) || (h & 1u) || w > info.width || h > info.height)
+             return nullptr;
+         const bool isFullRange = (info.pixel_format == cc("420f") || info.pixel_format == cc("444f"));
+-        const OSType dstFmt = isFullRange
++        const bool wide = tenBits(info.pixel_format);
++        const OSType dstFmt = wide ? OSType(info.pixel_format) : isFullRange
+             ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+             : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+ 
+@@ -800,7 +829,8 @@
+         uint8_t *dstUV = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(pb, 1));
+         const size_t dstYStride  = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
+         const size_t dstUVStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
+-        if (!dstY || !dstUV || dstYStride < w || dstUVStride < w) {
++        const uint32_t rowBytes = wide ? 2u * w : w;
++        if (!dstY || !dstUV || dstYStride < rowBytes || dstUVStride < rowBytes) {
+             CVPixelBufferUnlockBaseAddress(pb, 0);
+             CVPixelBufferRelease(pb);
+             return nullptr;
+@@ -812,7 +842,15 @@
+         };
+ 
+         bool ok = false;
+-        if ((info.pixel_format == cc("420v") || info.pixel_format == cc("420f")) && info.plane_count >= 2) {
++        if (wide && info.plane_count >= 2) {
++            if (fitsPlane(0, h, rowBytes) && fitsPlane(1, h / 2, rowBytes)) {
++                for (uint32_t y = 0; y < h; ++y)
++                    memcpy(dstY + y * dstYStride, surfBuf + info.planes[0].offset + uint64_t(y) * info.planes[0].stride, rowBytes);
++                for (uint32_t y = 0; y < h / 2; ++y)
++                    memcpy(dstUV + y * dstUVStride, surfBuf + info.planes[1].offset + uint64_t(y) * info.planes[1].stride, rowBytes);
++                ok = true;
++            }
++        } else if ((info.pixel_format == cc("420v") || info.pixel_format == cc("420f")) && info.plane_count >= 2) {
+             const uint64_t yOff = info.planes[0].offset, yStr = info.planes[0].stride;
+             const uint64_t uvOff = info.planes[1].offset, uvStr = info.planes[1].stride;
+             const uint32_t copyW = std::min<uint32_t>(w, uint32_t(info.planes[0].width));
+@@ -1039,7 +1077,7 @@
+ static bool annexBHevcToHvccAndAvcc(const uint8_t *data, size_t len,
+                                     std::vector<uint8_t> &ioHvcc,
+                                     std::vector<uint8_t> &outAvcc,
+-                                    bool &outIsKey) {
++                                    bool &outIsKey, bool deep = false) {
+     outAvcc.clear();
+     outIsKey = false;
+     std::vector<uint8_t> vps, sps, pps;
+@@ -1095,8 +1133,8 @@
+         h[14] = 0x00;
+         h[15] = 0xFC; /* parallelismType */
+         h[16] = 0xFD; /* chromaFormat = 1 (4:2:0) */
+-        h[17] = 0xF8; /* bitDepthLumaMinus8 = 0 */
+-        h[18] = 0xF8; /* bitDepthChromaMinus8 = 0 */
++        h[17] = deep ? 0xFA : 0xF8; /* bitDepthLumaMinus8 */
++        h[18] = deep ? 0xFA : 0xF8; /* bitDepthChromaMinus8 */
+         h[21] = 0x0F; /* lengthSizeMinusOne = 3 (4-byte AVCC), temporalIdNested=1 */
+         h[22] = 3;    /* numOfArrays: VPS, SPS, PPS */
+         auto pushArr = [&](uint8_t nt, const std::vector<uint8_t> &nal) {
+@@ -1233,6 +1271,8 @@
+     std::vector<uint8_t> vpuHvcc[kMaxTiles];
+     VTCompressionSessionRef tileVts[kMaxTiles] = {};
+     OSType backendSrcFmt = 0;
++    bool vpuDeep = false;                       /* the unit's session has 10 bits */
++    NSDictionary *colours = nil;                /* for the description of the film; made with the session, before its first picture */
+     dispatch_queue_t encodeQueue = nullptr;
+     dispatch_queue_t tileQueues[kMaxTiles] = {};
+ 
+@@ -1679,7 +1719,7 @@
+                                     self->codec,
+                                     static_cast<const uint8_t *>(cfg.bytes), uint32_t(cfg.length),
+                                     meta->pts, meta->dur, self->width, self->height, isSync,
+-                                    fnum, fIdr);
++                                    fnum, fIdr, self->colours);
+             pe.error = pe.sbuf.empty() ? kVtMalfunction : 0;
+         }
+ 
+@@ -1717,8 +1757,27 @@
+         return (codec == cc("hvc1") && width >= 2048u && height > 0u && height <= 720u);
+     }
+ 
++    /* HEVC with 10 bits: by its profile, or by the depth alone. */
++    static bool wantsTenBits(uint32_t targetCodec, id profile, id depth) {
++        if (targetCodec != cc("hvc1")) return false;
++        if ([profile isKindOfClass:[NSString class]]) return [(NSString *)profile hasPrefix:@"HEVC_Main10_"];
++        return !profile && [depth isKindOfClass:[NSNumber class]] && [depth intValue] == 10;
++    }
++    /* Depth and colours for the driver (drivers/video/DeepEncoder.h); 0 for 8 bits, which are as they always were. */
++    uint32_t howVpu(OSType source) {
++        if (!wantsTenBits(codec, props[@"ProfileLevel"], props[@"OutputBitDepth"])) return 0;
++        const auto code = [](id v, int32_t (*of)(CFStringRef)) -> uint32_t {
++            const int32_t n = [v isKindOfClass:[NSString class]] ? of((__bridge CFStringRef)v) : 2;
++            return n > 0 && n < 128 ? uint32_t(n) : 2u;
++        };
++        return 10u | code(props[@"ColorPrimaries"], CVColorPrimariesGetIntegerCodePointForString) << 8 |
++               code(props[@"TransferFunction"], CVTransferFunctionGetIntegerCodePointForString) << 16 |
++               code(props[@"YCbCrMatrix"], CVYCbCrMatrixGetIntegerCodePointForString) << 24 | uint32_t(KernelBridge::fullRange(source)) << 31;
++    }
++
+     static bool vpuProfileSupported(uint32_t targetCodec, id profile, id depth, bool allow444Downsample = false) {
+         bool profOk = false;
++        if (wantsTenBits(targetCodec, profile, depth)) return !allow444Downsample && (!depth || [depth intValue] == 10 || [depth intValue] == 8);
+         if (!profile) {
+             profOk = true;
+         } else if ([profile isKindOfClass:[NSString class]]) {
+@@ -1932,9 +1991,23 @@
+         return bestSlot;
+     }
+ 
++    void noteColoursLocked(OSType source) {
++        NSMutableDictionary *c = [NSMutableDictionary dictionary];
++        const auto take = [&](NSString *from, CFStringRef to) { if ([props[from] isKindOfClass:[NSString class]]) c[(__bridge NSString *)to] = props[from]; };
++        const auto data = [&](NSString *from, CFStringRef to, NSUInteger size) { if ([props[from] isKindOfClass:[NSData class]] && [props[from] length] == size) c[(__bridge NSString *)to] = props[from]; };
++        take(@"ColorPrimaries", kCMFormatDescriptionExtension_ColorPrimaries);
++        take(@"TransferFunction", kCMFormatDescriptionExtension_TransferFunction);
++        take(@"YCbCrMatrix", kCMFormatDescriptionExtension_YCbCrMatrix);
++        data(@"MasteringDisplayColorVolume", kCMFormatDescriptionExtension_MasteringDisplayColorVolume, 24);
++        data(@"ContentLightLevelInfo", kCMFormatDescriptionExtension_ContentLightLevelInfo, 4);
++        if (KernelBridge::fullRange(source)) c[(__bridge NSString *)kCMFormatDescriptionExtension_FullRangeVideo] = @YES;
++        colours = isHighPerfScreenTile() || !c.count ? nil : [c copy];
++    }
++
+     int32_t ensureBackendSessionLocked(OSType wantSrcFmt = 0) {
+         if (tileVts[0] || useVpuHw) return 0;
+         if (!configured || !width || !height) return kVtInvalidSession;
++        noteColoursLocked(wantSrcFmt);
+ 
+         tileCfg = readTileModePref();
+ 
+@@ -1952,6 +2025,8 @@
+                 req.width   = width;
+                 req.height  = height;
+                 req.is_hevc = (codec == cc("hvc1")) ? 1u : 0u;
++                vpuDeep = false;
++                if (!isTileHw) { req.reserved = howVpu(wantSrcFmt); vpuDeep = req.reserved != 0u; }
+                 if (isTileHw) {
+                     req.fps        = 60u;
+                     req.bitrate    = 6000000u;
+@@ -2001,9 +2076,9 @@
+                         ((codec == cc("hvc1") && isTileHw)
+                             ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                             : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+-                    logMsg("created VPU33 HW %s session cid=%u pid=%d %ux%u mode=%d slots=%u br=%u fps=%u gop=%u",
++                    logMsg("created VPU33 HW %s session cid=%u pid=%d %ux%u mode=%d slots=%u br=%u fps=%u gop=%u how=%#x",
+                            ccStr(codec).c_str(), clientId, pid, width, height,
+-                           tileCfg.mode, tileCount, req.bitrate, req.fps, req.gop_frames);
++                           tileCfg.mode, tileCount, req.bitrate, req.fps, req.gop_frames, req.reserved);
+                     return 0;
+                 }
+                 for (uint32_t i = 0; i < wantSlots; ++i) {
+@@ -2032,6 +2107,7 @@
+                 logMsg("VPU33 HW fallback to SW (cid=%u %s %ux%u sizeOk=%d profOk=%d)",
+                        clientId, ccStr(codec).c_str(), width, height, hwSizeOk ? 1 : 0, hwProfOk ? 1 : 0);
+             }
++            vpuDeep = false;
+         }
+         props[@"UsingHardwareAcceleratedVideoEncoder"] = @NO;
+ 
+@@ -2043,7 +2119,8 @@
+          * 避免 VideoToolbox 内部额外触发 PixelTransferSession Full<->Video 拷贝与灰阶偏移。 */
+         if (wantSrcFmt == 0) {
+             NSString *reqProf = props[@"ProfileLevel"];
+-            wantSrcFmt = (reqProf && [reqProf containsString:@"444"])
++            wantSrcFmt = wantsTenBits(codec, reqProf, props[@"OutputBitDepth"]) ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
++                : (reqProf && [reqProf containsString:@"444"])
+                 ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                 : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+         }
+@@ -2224,14 +2301,17 @@
+                 configured = true;
+             }
+             /* Advertise supported pixel formats in Epba (420v, 420f, 444f, 444v, BGRA) */
+-            NSDictionary *pba = @{
+-                @"PixelFormatType" : @[
++            NSMutableArray *formats = [@[
+                     @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+                     @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
+                     @(kCVPixelFormatType_444YpCbCr8BiPlanarFullRange),
+                     @(kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange),
+                     @(kCVPixelFormatType_32BGRA),
+-                ],
++            ] mutableCopy];
++            /* Without these VideoToolbox makes 8 bits of 10 before they come here, for an encoder of 10 bits, too. */
++            if (codec == cc("hvc1")) [formats addObjectsFromArray:@[@(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange), @(kCVPixelFormatType_420YpCbCr10BiPlanarFullRange)]];
++            NSDictionary *pba = @{
++                @"PixelFormatType" : formats,
+                 @"Width" : @(w),
+                 @"Height" : @(ht),
+                 @"IOSurfaceProperties" : @{},
+@@ -2544,8 +2624,9 @@
+                             (useFpr && [useFpr[@"ForceKeyFrame"] boolValue]);
+                         std::vector<uint8_t> annexB;
+                         uint32_t picType = 0, encUs = 0;
+-                        const bool encOk = gBridge.vpuEncodeNv12(
+-                            vpuSlotId, pb, ptsNs, hwForceIdr, annexB, picType, encUs);
++                        const bool deep = self->vpuDeep;
++                        const bool encOk = gBridge.vpuEncodePicture(
++                            vpuSlotId, pb, deep, ptsNs, hwForceIdr, annexB, picType, encUs);
+                         CVPixelBufferRelease(pb);
+ 
+                         PendingEmit pe;
+@@ -2556,7 +2637,7 @@
+                         const bool packOk = encOk &&
+                             ((self->codec == cc("hvc1"))
+                                 ? annexBHevcToHvccAndAvcc(annexB.data(), annexB.size(),
+-                                                          self->vpuHvcc[slot], avcc, isKey)
++                                                          self->vpuHvcc[slot], avcc, isKey, deep)
+                                 : annexBAvcToAvccAndAvcC(annexB.data(), annexB.size(),
+                                                          self->vpuHvcc[slot], avcc, isKey));
+                         if (packOk) {
+@@ -2623,7 +2704,7 @@
+                                                         uint32_t(self->vpuHvcc[slot].size()),
+                                                         meta->pts, meta->dur,
+                                                         self->width, self->height,
+-                                                        isKey, uint32_t(seq), fIdr);
++                                                        isKey, uint32_t(seq), fIdr, self->colours);
+                                 pe.error = pe.sbuf.empty() ? kVtMalfunction : 0;
+                             }
+                             if (meta->seq < 12u) {
+@@ -2817,9 +2898,9 @@
+         auto applyOne = [&](NSString *k, id v) -> int32_t {
+             if ([k isEqualToString:@"UsingHardwareAcceleratedVideoEncoder"]) return kVtReadOnly;
+             if (useVpuHw && (([k isEqualToString:@"ProfileLevel"] &&
+-                              !vpuProfileSupported(codec, v, nil, tileCfg.mode == 6 && isHighPerfScreenTile())) ||
++                              (!vpuProfileSupported(codec, v, nil, tileCfg.mode == 6 && isHighPerfScreenTile()) || wantsTenBits(codec, v, nil) != vpuDeep)) ||
+                              ([k isEqualToString:@"OutputBitDepth"] &&
+-                              !vpuProfileSupported(codec, nil, v, tileCfg.mode == 6 && isHighPerfScreenTile()))))
++                              (!vpuProfileSupported(codec, nil, v, tileCfg.mode == 6 && isHighPerfScreenTile()) || (v && ([v intValue] == 10) != vpuDeep)))))
+                 return kVtUnsupported;
+             if (v) props[k] = v;
+             if ([k isEqualToString:@"RealTime"]) live = [v respondsToSelector:@selector(boolValue)] && [v boolValue];
+@@ -2924,6 +3005,9 @@
+                                         @"SupportedValueList": @[@"ITU_R_709_2", @"IEC_sRGB", @"SMPTE_ST_2084_PQ", @"ITU_R_2100_HLG"]},
+                 @"YCbCrMatrix" : @{@"PropertyType": @"Enumeration", @"ReadWriteStatus": @"ReadWrite",
+                                    @"SupportedValueList": @[@"ITU_R_709_2", @"ITU_R_601_4", @"ITU_R_2020"]},
++                /* How bright a film in HDR is: for its description. */
++                @"MasteringDisplayColorVolume" : @{@"PropertyType": @"Data", @"ReadWriteStatus": @"ReadWrite"},
++                @"ContentLightLevelInfo" : @{@"PropertyType": @"Data", @"ReadWriteStatus": @"ReadWrite"},
+                 @"MaxEncoderPixelRate" : @{@"PropertyType": @"Number", @"ReadWriteStatus": @"ReadOnly", @"SupportedValueMinimum": @(1), @"SupportedValueMaximum": @(1000000000ULL)},
+                 @"NumberOfCores" : @{@"PropertyType": @"Number", @"ReadWriteStatus": @"ReadOnly", @"SupportedValueMinimum": @(1), @"SupportedValueMaximum": @(12)},
+             };

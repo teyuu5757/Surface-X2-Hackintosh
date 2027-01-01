@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "DeepEncoder.h"
 #include "VideoPower.h"
 #include "VideoRoom.h"
 #include "VideoStart.h"
@@ -111,6 +112,9 @@ struct EncSession {
     uint32_t qpMax     = 44;
     uint32_t gopFrames = 120;
     bool     isHevc    = true;
+    bool     deep      = false;     /* 10 bits (DeepEncoder.h) */
+    bool     lent      = false;     /* its room for pictures belongs to the session before it */
+    EncSession *second = nullptr;   /* whose room this one has as well */
     uint32_t framesOut = 0;
     X1EHfiEncBufSizes sz{};
 
@@ -130,6 +134,7 @@ struct EncSession {
     DmaBuf raw{};
 
     void freeBuffers() {
+        if (second) { second->lent = false; second = nullptr; }
         arp.release();
         vpss.release();
         bin.release();
@@ -790,13 +795,14 @@ static void dumpHfiDiagLocked(const char *tag)
 
 static int resetVpuHardwareLocked(bool force);
 
-static int openSessionLocked(uint32_t width, uint32_t height, uint32_t fps,
+__attribute__((noinline)) static int openSessionLocked(uint32_t width, uint32_t height, uint32_t fps,
                              uint32_t bitrate, uint32_t qpInit, uint32_t qpMin,
                              uint32_t qpMax, uint32_t gopFrames, bool isHevc,
-                             uint32_t &outSlot)
+                             uint32_t &outSlot, uint32_t how_ = 0u)
 {
+    const surface9::DeepEncoder how{how_};
     if (width < 128u || width > 4096u || height < 128u || height > 2176u ||
-        ((width | height) & 1u)) return -22;
+        ((width | height) & 1u) || !how.known() || (how.deep() && !isHevc)) return -22;
     int rc = ensureReadyLocked();
     if (rc != 0) return rc;
     if (gVpu.sysErrCode != 0u) {
@@ -804,9 +810,16 @@ static int openSessionLocked(uint32_t width, uint32_t height, uint32_t fps,
             return -5;
     }
 
+    X1EHfiEncBufSizes sizes{};
+    x1e_hfi_calc_enc_buf_sizes(width, height, isHevc, X1E_VPU33_NUM_VPP_PIPE, &sizes);
+    if (how.deep()) surface9::DeepEncoder::sizes(width, height, X1E_VPU33_NUM_VPP_PIPE, sizes);
+    /* 4K with 10 bits has 92 MB of pictures: two rooms, one behind the other. */
+    const uint64_t pictures = static_cast<uint64_t>(sizes.dpb_bytes) + sizes.raw_bytes + sizes.vpss_bytes;
+    const uint32_t rooms = pictures > kPixSlotSpan ? 2u : 1u;
+    const auto unused = [](const EncSession &e) { return !e.active && !e.quarantined && !e.lent; };
     uint32_t slot = kMaxSessions;
-    for (uint32_t i = 0; i < kMaxSessions; ++i) {
-        if (!gVpu.sess[i].active && !gVpu.sess[i].quarantined) { slot = i; break; }
+    for (uint32_t i = 0; i + rooms <= kMaxSessions; ++i) {
+        if (unused(gVpu.sess[i]) && unused(gVpu.sess[i + rooms - 1u])) { slot = i; break; }
     }
     if (slot >= kMaxSessions) return -28;
 
@@ -821,15 +834,17 @@ static int openSessionLocked(uint32_t width, uint32_t height, uint32_t fps,
     s.qpMax     = (qpMax >= s.qpMin && qpMax <= 51u) ? qpMax : 46u;
     s.gopFrames = (gopFrames >= 1u) ? gopFrames : 120u;
     s.isHevc    = isHevc;
+    s.deep      = how.deep();
     s.framesOut = 0u;
     s.sessionId = gVpu.nextSid++;
     if (gVpu.nextSid == 0u) gVpu.nextSid = 0x100u;
 
-    x1e_hfi_calc_enc_buf_sizes(width, height, isHevc, X1E_VPU33_NUM_VPP_PIPE, &s.sz);
+    s.sz = sizes;
     if (static_cast<uint64_t>(s.sz.arp_bytes) + s.sz.bin_bytes + s.sz.comv_bytes +
         s.sz.non_comv_bytes + s.sz.line_bytes +
         static_cast<uint64_t>(EncSession::kNumBitstreams) * s.sz.bitstream_bytes > kNonPixSlotSpan ||
-        static_cast<uint64_t>(s.sz.dpb_bytes) + s.sz.raw_bytes + s.sz.vpss_bytes > kPixSlotSpan) return -28;
+        pictures > static_cast<uint64_t>(rooms) * kPixSlotSpan) return -28;
+    if (rooms == 2u) { s.second = &gVpu.sess[slot + 1u]; s.second->lent = true; }
 
     /* Allocate & map Non-Pixel buffers within this slot's 112 MiB Non-Pixel window */
     uint32_t npCur = kNonPixSlotBase + slot * kNonPixSlotSpan;
@@ -868,7 +883,7 @@ static int openSessionLocked(uint32_t width, uint32_t height, uint32_t fps,
 
     /* 1. HFI_CMD_OPEN */
     mboxRegisterLocked(s.sessionId);
-    uint8_t pkt[512];
+    uint8_t pkt[256];
     uint32_t n = x1e_hfi_build_session_open(pkt, sizeof(pkt), s.sessionId,
                                             isHevc ? X1E_HFI_CODEC_ENC_HEVC : X1E_HFI_CODEC_ENC_AVC,
                                             &gVpu.hdrId, &gVpu.pktId);
@@ -900,7 +915,7 @@ static int openSessionLocked(uint32_t width, uint32_t height, uint32_t fps,
     const uint32_t codedH = (height + lcu - 1u) & ~(lcu - 1u);
     const uint32_t rawRes = (width << 16) | height;
     const uint32_t bsRes  = (codedW << 16) | codedH;
-    const uint32_t strideY = s.sz.stride_y;
+    const uint32_t strideY = s.sz.stride_y / (s.deep ? 2u : 1u);       /* in samples */
     const uint32_t scanY   = s.sz.scanline_y;
 
     auto property = [&](uint32_t key, uint32_t port, uint32_t type, uint32_t value) {
@@ -915,7 +930,7 @@ static int openSessionLocked(uint32_t width, uint32_t height, uint32_t fps,
     auto sendCapabilities = [&]() {
         const bool isUhd = (width > 1920u || height > 1088u);
         property(X1E_HFI_PROP_PROFILE, X1E_HFI_PORT_BITSTREAM,
-                 X1E_HFI_PAYLOAD_U32_ENUM, isHevc ? 0u : 4u); /* HEVC Main=0, H264 High=4 */
+                 X1E_HFI_PAYLOAD_U32_ENUM, isHevc ? (s.deep ? 2u : 0u) : 4u); /* HEVC Main=0, Main 10=2, H264 High=4 */
         property(X1E_HFI_PROP_LEVEL, X1E_HFI_PORT_BITSTREAM,
                  X1E_HFI_PAYLOAD_U32_ENUM, isHevc ? (isUhd ? 10u : 8u) : (isUhd ? 15u : 14u)); /* HEVC L6.0=10 / L5.1=8; H264 L5.1=15 / L5.0=14 */
         property(X1E_HFI_PROP_BUFFER_HOST_MAX_COUNT, X1E_HFI_PORT_RAW,
@@ -977,7 +992,7 @@ static int openSessionLocked(uint32_t width, uint32_t height, uint32_t fps,
 
     /* Phase 1: RAW port config -> capabilities -> ARP (+ optional VPSS) -> START(RAW) */
     property(X1E_HFI_PROP_COLOR_FORMAT, X1E_HFI_PORT_RAW,
-             X1E_HFI_PAYLOAD_U32_ENUM, X1E_HFI_COLOR_FMT_NV12);
+             X1E_HFI_PAYLOAD_U32_ENUM, s.deep ? X1E_HFI_COLOR_FMT_P010 : X1E_HFI_COLOR_FMT_NV12);
     property(X1E_HFI_PROP_RAW_RESOLUTION, X1E_HFI_PORT_RAW,
              X1E_HFI_PAYLOAD_32_PACKED, rawRes);
     pair(X1E_HFI_PROP_CROP_OFFSETS, X1E_HFI_PORT_RAW,
@@ -986,7 +1001,8 @@ static int openSessionLocked(uint32_t width, uint32_t height, uint32_t fps,
          X1E_HFI_PAYLOAD_64_PACKED,
          (strideY << 16) | scanY, (strideY << 16) | (scanY / 2u));
     property(X1E_HFI_PROP_SIGNAL_COLOR_INFO, X1E_HFI_PORT_RAW,
-             X1E_HFI_PAYLOAD_32_PACKED, 0x34000003u); /* limited-range unspecified */
+             X1E_HFI_PAYLOAD_32_PACKED, s.deep ? x1e_hfi_pack_color_info(how.matrix(), how.transfer(), how.primaries(), how.full())
+                                               : 0x34000003u); /* limited-range unspecified */
     sendCapabilities();
 
     queue(X1E_HFI_BUF_ARP, X1E_HFI_PORT_NONE, s.arp, 0u);
@@ -1093,7 +1109,8 @@ static int encodeFrameLocked(uint32_t slot, const uint8_t *ySrc, uint32_t yStrid
     EncSession &s = gVpu.sess[slot];
     const uint64_t t0 = nowUs();
     if (s.inFlight) return -16;
-    if (!!ySrc != !!uvSrc || (ySrc && (yStride < s.width || uvStride < s.width))) return -22;
+    const uint32_t rowBytes = s.width * (s.deep ? 2u : 1u);
+    if (!!ySrc != !!uvSrc || (ySrc && (yStride < rowBytes || uvStride < rowBytes))) return -22;
 
     if (ySrc && uvSrc) {
         const uint32_t dstStride = s.sz.stride_y;
@@ -1105,7 +1122,7 @@ static int encodeFrameLocked(uint32_t slot, const uint8_t *ySrc, uint32_t yStrid
         } else {
             for (uint32_t row = 0; row < s.height; ++row)
                 memcpy(dstY + static_cast<size_t>(row) * dstStride,
-                       ySrc + static_cast<size_t>(row) * yStride, s.width);
+                       ySrc + static_cast<size_t>(row) * yStride, rowBytes);
         }
         const uint32_t uvH = s.height / 2u;
         if (uvStride == dstStride) {
@@ -1113,7 +1130,7 @@ static int encodeFrameLocked(uint32_t slot, const uint8_t *ySrc, uint32_t yStrid
         } else {
             for (uint32_t row = 0; row < uvH; ++row)
                 memcpy(dstUv + static_cast<size_t>(row) * dstStride,
-                       uvSrc + static_cast<size_t>(row) * uvStride, s.width);
+                       uvSrc + static_cast<size_t>(row) * uvStride, rowBytes);
         }
     }
 
@@ -1304,6 +1321,31 @@ static int runSelfTestAvc1080Locked()
              "avc1080 %u/10 avg=%uus idr=%uB", okCnt, avgUs, idrSz);
     IOLog("[video] %s\n", gVpu.detail);
     return (okCnt == 10u) ? 0 : -5;
+}
+
+/* Whether the unit encodes 10 bits: tried once, when the first program asks. Ten small pictures; what comes out begins with the parameters of Main 10. */
+__attribute__((noinline)) static bool deepGoodLocked()
+{
+    static uint32_t tried;                      /* 1 good, 2 not */
+    if (tried) return tried == 1u;
+    uint32_t slot = 0, good = 0;
+    int rc = openSessionLocked(1280u, 720u, 30u, 4000000u, 28u, 18u, 44u, 30u, true, slot, 10u);
+    if (!rc) {
+        EncSession &s = gVpu.sess[slot];
+        for (uint32_t f = 0; f < 10u && !rc; ++f) {
+            auto *v = reinterpret_cast<uint16_t *>(s.raw.va);
+            const size_t all = static_cast<size_t>(s.sz.raw_bytes) / 2u, luma = static_cast<size_t>(s.sz.stride_y) / 2u * s.sz.scanline_y;
+            for (size_t i = 0; i < all; ++i) v[i] = static_cast<uint16_t>((i < luma ? 64u + ((i >> 3) + f * 16u) % 876u : 512u) << 6);
+            uint32_t bytes = 0, type = 0, us = 0;
+            rc = encodeFrameLocked(slot, nullptr, 0, nullptr, 0, static_cast<uint64_t>(f) * 33333333ULL, f == 0u, nullptr, 0, bytes, type, us);
+            if (!rc && bytes > 8u) ++good;
+        }
+        closeSessionLocked(slot);
+    }
+    tried = good == 10u ? 1u : 2u;
+    IOLog("[video] ten bits: %u of 10 pictures rc=%d hdr=%02x%02x%02x%02x%02x%02x\n", good, rc, gVpu.sampleHdr[0], gVpu.sampleHdr[1], gVpu.sampleHdr[2],
+          gVpu.sampleHdr[3], gVpu.sampleHdr[4], gVpu.sampleHdr[5]);
+    return tried == 1u;
 }
 
 static inline void initLock()
@@ -1507,11 +1549,12 @@ static inline bool isReady()
 static inline int apiOpenSession(uint32_t width, uint32_t height, uint32_t fps,
                                  uint32_t bitrate, uint32_t qpInit, uint32_t qpMin,
                                  uint32_t qpMax, uint32_t gopFrames, bool isHevc,
-                                 uint32_t &outSlot)
+                                 uint32_t &outSlot, uint32_t how = 0u)
 {
     initLock();
     IOLockLock(gVpu.lock);
-    int rc = !gVpu.encoderGood ? -5 : openSessionLocked(width, height, fps, bitrate, qpInit, qpMin, qpMax, gopFrames, isHevc, outSlot);
+    int rc = !gVpu.encoderGood ? -5 : surface9::DeepEncoder{how}.deep() && !deepGoodLocked() ? -5 :
+             openSessionLocked(width, height, fps, bitrate, qpInit, qpMin, qpMax, gopFrames, isHevc, outSlot, how);
     IOLockUnlock(gVpu.lock);
     return rc;
 }
@@ -1552,9 +1595,10 @@ static inline int apiEncodeNv12FromBuf(uint32_t slot, uint8_t *sharedBase, uint3
         yOff < sharedCap && uvOff < sharedCap &&
         outOff < sharedCap && outCap > 0u && outCap <= sharedCap - outOff) {
         const EncSession &s = gVpu.sess[slot];
+        const uint32_t rowBytes = s.width * (s.deep ? 2u : 1u);
         const uint64_t yNeed  = static_cast<uint64_t>(yStride) * static_cast<uint64_t>(s.height);
         const uint64_t uvNeed = static_cast<uint64_t>(uvStride) * static_cast<uint64_t>(s.height / 2u);
-        if (yStride >= s.width && uvStride >= s.width &&
+        if (yStride >= rowBytes && uvStride >= rowBytes &&
             yNeed <= sharedCap - yOff && uvNeed <= sharedCap - uvOff) {
             rc = encodeFrameLocked(slot,
                                    sharedBase + yOff, yStride,

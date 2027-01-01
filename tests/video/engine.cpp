@@ -478,6 +478,37 @@ int main()
     for (unsigned i = 0; i < 4; ++i) { rc = apiOpenSession(1280, 720, 30, 4000000, 28, 18, 44, 60, i & 1, e[i]); if (rc) say(); assert(!rc); }
     for (const uint32_t i : e) apiCloseSession(i);
     assert(taken == idle && f.opened == f.closed);
+    // 27.3-0.10.25: 10 bits. The sizes are those of Linux's iris_vpu_buffer.c with IS_TEN_BIT, compared with it for 4556 sizes of pictures.
+    {
+        using surface9::DeepEncoder;
+        const auto sizes = [](uint32_t w, uint32_t h) { X1EHfiEncBufSizes z{}; x1e_hfi_calc_enc_buf_sizes(w, h, true, X1E_VPU33_NUM_VPP_PIPE, &z); DeepEncoder::sizes(w, h, X1E_VPU33_NUM_VPP_PIPE, z); return z; };
+        const auto uhd = sizes(3840, 2160), fhd = sizes(1920, 1080), odd = sizes(1922, 1082);
+        assert(uhd.stride_y == 7680 && uhd.scanline_y == 2176 && uhd.raw_bytes == 25067520 && uhd.line_bytes == 1449984 && uhd.dpb_bytes == 67407872 && !uhd.vpss_bytes);
+        assert(fhd.stride_y == 3840 && fhd.raw_bytes == 6266880 && fhd.line_bytes == 999424 && fhd.dpb_bytes == 16879616 && !fhd.vpss_bytes && odd.vpss_bytes);
+        const DeepEncoder hdr{10u | 9u << 8 | 16u << 16 | 9u << 24}, none{0}, full{10u | 1u << 31};
+        assert(hdr.deep() && hdr.known() && hdr.primaries() == 9 && hdr.transfer() == 16 && hdr.matrix() == 9 && !hdr.full() && !none.deep() && none.known());
+        assert(full.full() && full.matrix() == 2 && full.primaries() == 2 && !DeepEncoder{12}.known());
+        IOLockLock(gVpuPtr->lock);
+        const auto open = [&](uint32_t w, uint32_t h, uint32_t how, uint32_t &at, bool hevc = true) { return openSessionLocked(w, h, 30, 4000000, 28, 18, 44, 60, hevc, at, how); };
+        uint32_t a = 9, b = 9, c = 9, d = 9;
+        assert(open(1280, 720, 12, a) == -22 && open(1280, 720, 10, a, false) == -22);          // 12 bits, H.264 with 10
+        // 4K with 10 bits has the room of two; the second one is nobody else's for as long.
+        assert(!open(3840, 2160, hdr.how, a) && a == 0 && gVpuPtr->sess[1].lent && !gVpuPtr->sess[1].active && gVpuPtr->sess[0].deep);
+        assert(!open(1920, 1080, 10, b) && b == 2 && !gVpuPtr->sess[3].lent);
+        assert(open(3840, 2160, 10, c) == -28 && !open(1280, 720, 0, c) && c == 3 && !gVpuPtr->sess[3].deep && open(1280, 720, 0, d) == -28);
+        closeSessionLocked(a);
+        assert(!gVpuPtr->sess[1].lent && !open(1280, 720, 0, a) && a == 0 && !open(1280, 720, 0, d) && d == 1);
+        for (const uint32_t i : {a, b, c, d}) closeSessionLocked(i);
+        // No memory for it: the second room is free again.
+        noMemory = true;
+        assert(open(3840, 2160, 10, a) && !gVpuPtr->sess[1].lent);
+        noMemory = false;
+        assert(!open(3840, 2160, 10, a) && !open(3840, 2160, 10, b) && a == 0 && b == 2 && gVpuPtr->sess[1].lent && gVpuPtr->sess[3].lent);
+        closeSessionLocked(a); closeSessionLocked(b);
+        for (const auto &x : gVpuPtr->sess) assert(!x.active && !x.lent && !x.quarantined && !x.second);
+        IOLockUnlock(gVpuPtr->lock);
+        assert(taken == idle && f.opened == f.closed);
+    }
     assert(!handleSysctlCtrl(0));
 
     // The unit reports that it is in trouble: the session ends, and the next one resets it first. Queues, tables and tries begin again.

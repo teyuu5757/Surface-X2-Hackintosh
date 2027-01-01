@@ -8,6 +8,30 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-0.10.26 (2027-01-01)
+
+- **HEVC with 10 bits (HDR films) is now encoded by the video unit instead of the CPU.** So a film in HDR is exported 30 to 70 times as fast. Upstream encodes 8 bits only, and the system made 8 bits of the pictures before they came to us. So it was not only slow: the fine steps of a slope were lost already. Now the unit gets pictures with 10 bits as they are, and the film stays one with 10 bits. This goes up to 4096 × 2160; the CPU encodes larger ones as before. At the first film with 10 bits after a start, the driver tries itself on ten small pictures. If that fails, the CPU encodes all of them.
+- **An exported film says which colours it has.** A film that the hardware had encoded, with 8 bits or 10, did not say whether it was BT.709 or BT.2020, and a player had to guess. Now primaries, transfer curve and matrix are in the file. A film in HDR also has the brightness of the screen it was made on, and its own.
+- **Repaired: after a restart there could be 60 Hz only, and for good.** To be safe, a new version leaves a note, "trying", when it goes to 120 Hz for the first time. The note became "ok" only after the desktop had been on for a minute. If the display went off soon after the first start, the note stayed, and every later start of that version stopped at 60 Hz. Now three minutes with the display off count, too. If the note is left all the same, only the next start has 60 Hz, and the one after it tries again.
+- 27.3-0.10.25 had the first two, 27.3-0.10.26 added the refresh rate.
+
+**Results**
+
+A film of slopes is encoded, decoded by the CPU, and compared with what went in. "Steps" counts how many of the 1024 values of brightness can still be told apart; with 8 bits there are about 256:
+
+| Test | 27.3-0.10.24 | 27.3-0.10.26 | M4 Pro |
+| --- | ---: | ---: | ---: |
+| 1920 × 1080, 10 bits, encoded in a second | 7 pictures | **509 pictures** | 266 pictures |
+| 3840 × 2160, 10 bits, encoded in a second | 4 pictures | **125 pictures** | 95 pictures |
+| 1920 × 1080, how close to the original (PSNR) | 53.6 dB | **63.1 dB** | 64.3 dB |
+| 1920 × 1080, steps | 759 | **894** | 895 |
+| Colours that the file names | none | BT.2020, PQ | BT.2020, PQ |
+
+- [Measured] Sizes from 256 × 256 to 4096 × 2160, upright films and three films at once had no lost and no bad picture. The system's converter exports H.264 and HEVC, and another program also reads Main 10, BT.2020 and PQ.
+- [Measured] Encoding with 8 bits, decoding, animations, sound and NPU work, without a crash.
+- [Host] 65 groups of tests pass. How a picture lies in memory was compared with Linux's description for 4556 sizes, without a difference.
+- The helper program has changed. Install it again once with `installer/internal/video.sh --install`.
+
 ## 27.3-0.10.24 (2027-01-01)
 
 - **The memory of windows and web pages is ready sooner.** Every window, layer and tile of a web page is painted into a kind of memory called IOSurface. The first painting went into the kernel once for every 4 KB, 1024 times for a picture of 1024 × 1024. The 16 KB at once of 27.3-0.10.8 had left this memory out. Now 64 KB are prepared at once, because a picture is always painted as a whole. Kernel patch `0032` (27.3-0.10.23).

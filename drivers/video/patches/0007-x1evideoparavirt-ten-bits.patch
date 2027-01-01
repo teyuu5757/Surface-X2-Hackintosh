@@ -1,0 +1,18 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+x1evideoparavirt: the helper program may ask for an encoder of 10 bits
+
+The word that upstream keeps free in the request to open an encoder says how many bits each sample has and which colours the film is in (drivers/video/DeepEncoder.h).
+0 is what it was.
+
+--- a/X1EVideoParavirt.h
++++ b/X1EVideoParavirt.h
+@@ -1402,7 +1402,7 @@
+                 const int vrc = x1e_vpu33::apiOpenSession(
+                     req.width, req.height, req.fps, req.bitrate,
+                     req.qp_init, req.qp_min, req.qp_max, req.gop_frames,
+-                    req.is_hevc != 0u, slot);
++                    req.is_hevc != 0u, slot, req.reserved);    /* 10 bits, and the film's colours: drivers/video/DeepEncoder.h */
+                 if (vrc == 0) {
+                     a->scalarOutput[0] = slot;
+                     a->scalarOutputCount = 1u;

@@ -4,9 +4,11 @@
 // The change to 120 Hz comes once the Data volume is there and long before
 // WindowServer opens the display, so that a start which it ends leaves a note:
 // "trying" is on the disk before the first register is touched, and becomes "ok"
-// when the desktop has been on for a minute. A start that finds "trying" stays at
-// 60 Hz. So neither a reset nor a panel that stays black comes a second time;
-// the driver cannot see the latter, the user can, and switches the machine off.
+// when the desktop has been on for a minute, or the machine for three (27.3-0.10.26:
+// with the display off there was no "ok" at all, and every later start of the version
+// stayed at 60 Hz). A start that finds "trying" stays at 60 Hz and leaves "again" for
+// the one after it. So neither a reset nor a panel that stays black comes twice in a
+// row; the driver cannot see the latter, the user can, and switches the machine off.
 // The note belongs to the version. The boot argument surface-hz=60 leaves all of
 // this out.
 #pragma once
@@ -109,7 +111,8 @@ struct RateDriver {
         char word[DataNote::size + 1];
         const int err = DataNote::read(note, word);
         if (!err && !strncmp(word, "ok", 2)) return 0;
-        if (err != ENOENT) return Why::Unconfirmed;
+        if (!err && !strncmp(word, "trying", 6)) (void)DataNote::write(note, "again");
+        if (err ? err != ENOENT : strncmp(word, "again", 5)) return Why::Unconfirmed;
         return DataNote::write(note, "trying") ? unsigned(Why::NoNote) : 0;
     }
     bool confirmed() { return !DataNote::write(note, "ok"); }
@@ -242,7 +245,7 @@ private:
                 tellSystem();
                 tell();
             }
-            if (state == RateState::Changed && host.shown(host.who) && ++seen >= 600) {
+            if (state == RateState::Changed && (seen += host.shown(host.who) ? 3 : 1) >= 1800) {
                 if (confirmed()) say(RateState::Confirmed, 0);
                 else seen = 0;
             }
