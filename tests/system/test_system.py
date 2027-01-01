@@ -199,11 +199,12 @@ class SystemImage(unittest.TestCase):
         # The loader adds what it has found out (boot/patches/surface-sam/0001), and nothing at all where 352 bytes no longer fit.
         self.assertLess(len(boot_args(layout, 3, sam=True)) + 352, 1024)
 
-    def test_pages_of_16_KB_only_for_the_emulator(self):
-        """Nothing is different without the wish, and the Surface does not get them while its drivers are not ready (0038-pages-of-16-KB.md)."""
+    def test_pages_of_16_KB_only_by_wish(self):
+        """Nothing is different without the wish, and for the Surface it takes a second word (0038-pages-of-16-KB.md)."""
         layout = {role: {"partition": str(uuid4())} for role in ("isc", "system")}
         with patch.dict(os.environ):
             os.environ.pop("SURFACE_PAGES", None)
+            os.environ.pop("SURFACE_PAGES_TRIAL", None)
             plain = boot_args(layout, 2), boot_args(layout, 3, sam=True)
             self.assertNotIn("surface-pages", " ".join(plain))
             os.environ["SURFACE_PAGES"] = "4"
@@ -212,6 +213,11 @@ class SystemImage(unittest.TestCase):
             self.assertEqual(sorted(boot_args(layout, 2).split()), sorted(plain[0].split() + ["surface-pages=16"]))
             with self.assertRaises(ValueError):
                 boot_args(layout, 3, sam=True)
+            os.environ["SURFACE_PAGES_TRIAL"] = "1"
+            self.assertEqual(sorted(boot_args(layout, 3, sam=True).split()), sorted(plain[1].split() + ["surface-pages=16"]))
+            self.assertLess(len(boot_args(layout, 3, sam=True)) + 352, 1024)
+            os.environ["SURFACE_PAGES"] = ""
+            self.assertEqual(plain[1], boot_args(layout, 3, sam=True))
             os.environ["SURFACE_PAGES"] = "64"
             with self.assertRaises(ValueError):
                 boot_args(layout, 2)

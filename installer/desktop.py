@@ -272,13 +272,14 @@ VIRT_TIMEOUTS = (("lock", 40), ("lock-panic", 40), ("ticket-lock", 40), ("debug-
 
 
 def page_args(port):
-    """SURFACE_PAGES=16 in the environment: a start with pages of 16 KB (kernel/patches/surface-desktop/0038). Only for the emulator as long as the
-    Surface's own drivers have not all been made ready for them (0038-pages-of-16-KB.md beside the patch has the list)."""
+    """SURFACE_PAGES=16 in the environment: a start with pages of 16 KB (kernel/patches/surface-desktop/0038). For the Surface it takes a second
+    word, SURFACE_PAGES_TRIAL=1, as long as they have not shown themselves there: such a version can only be on trial (start_update.py), so the next
+    start has 4 KB again. 0038-pages-of-16-KB.md beside the patch has the list of what was made ready."""
     wish = os.environ.get("SURFACE_PAGES", "")
     if wish not in ("", "4", "16"):
         raise ValueError("SURFACE_PAGES is 4 or 16")
-    if wish == "16" and port != 2:
-        raise ValueError("pages of 16 KB only in the emulator: the Surface's drivers are not ready for them")
+    if wish == "16" and port != 2 and os.environ.get("SURFACE_PAGES_TRIAL") != "1":
+        raise ValueError("pages of 16 KB on the Surface only for a version on trial: SURFACE_PAGES_TRIAL=1")
     return " surface-pages=16" if wish == "16" else ""
 
 
