@@ -8,6 +8,31 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.15 (2027-01-02)
+
+**3D pictures take about 17% less time, the system cache is on from the start, and large pictures come sooner after a rest.** The 465 MB that 27.3-1.0.14 lost are back.
+
+- **The new way to draw 3D** is kept for the first time (how it works: see 27.3-1.0.14). A picture of the test scene takes 5.77 ms instead of 6.91.
+- **The system cache is on by default.** The chip has a cache that everybody shares. Linux gives the GPU 7.5 MB of it at the start, and so do we now. The start argument `surface_gpu_cache=0` or `debug.surface_gpu_cache=0` turns it off. Reading ahead showed no gain and stays off.
+
+| [Measured] In one start, with the cache off and on | Off | On |
+| --- | ---: | ---: |
+| A picture of the 3D test scene | 6.90 ms | **6.73 ms** |
+| Reading 256 MB, 16 bytes per thread | 112.7 GB/s | **120.3 GB/s** |
+| Writing 256 MB, 16 bytes per thread | 71.1 GB/s | **74.3 GB/s** |
+| Reading the same 2 MB again and again | 261 GB/s | **304 GB/s** |
+| Writing the same 2 MB again and again | 51 GB/s | **139 GB/s** |
+
+- **The desktop does not change:** [Measured] with four drags of a window each, in turn, the slowest 1% are between 108 and 114 frames a second both with it off and on. What 27.3-1.0.11 says about it getting worse does not hold.
+- **It is still on after a hang and after sleep:** [Measured] the GPU hung twice and was back in about 0.05 s each time; the machine slept three times and had its network one second after waking. The cache was there each time, and 155 pictures compared afterwards were right.
+- **The lost memory:** the internal disk's driver keeps one of its tables in macOS's own memory. The version before asked for a window of exactly 4 KB there, and the kernel gives none onto its own memory, so that step gave up. Now macOS's own memory is looked at in the ordinary way, and of the firmware's tables still only the part that is asked for. [Measured] 16.31 GB can be used, as on 27.3-1.0.13. The stand-in in the tests used to allow everything; now it refuses as the kernel does.
+- **The system cache is written in one place.** The sound's and the GPU's drivers each did it by themselves, and at the same moment one could have undone the other's. The sound's three values are as before; nothing has been recorded with the microphones on this version yet.
+- [Measured] After 3.2 s of rest, 12 pictures as large as the screen take 4.2 to 5.4 ms; it was 9 to 12 ms on 27.3-1.0.10.
+- [Measured] Geekbench 7's Metal score is 21469 and **21519**, with everything as it starts. The best before, as it started then, was 21186.
+- **All is ready for memory pages of 16 KB,** but this version still uses 4 KB. [Emulator] After a start with 16 KB that wrote files, a start with 4 KB from the same disk found them all right and nothing changed on the other partitions. Such a start can only be a version on trial and not one that stays.
+- The shorter system call is taken out.
+- [Host] 73 tests pass.
+
 ## 27.3-1.0.14 (2027-01-02, not kept)
 
 **Back to 27.3-1.0.13 after three minutes: 465 MB less memory could be used.** All else worked, and the 3D part comes with the next version.
