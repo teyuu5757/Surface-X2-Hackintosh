@@ -135,6 +135,7 @@ if [ "$M5" -eq 1 ]; then
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0035-the-shared-region-is-attached-table-by-table.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0036-memory-beside-the-window.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0038-pages-of-16-KB-on-tables-of-4-KB.patch"
+    patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0039-fewer-changes-between-the-stack-pointers.patch"
     patch -F 0 -s -p1 -d "$STAGE/xnu" < "$ROOT/kernel/patches/surface-desktop/0040-a-window-for-exactly-these-pieces.patch"
     # Reproduce the upstream platform RTC/power preparation before its X1E patches.
     for patch in ArmDTPlatform-pl030-rtc ArmDTPlatform-power-hierarchy; do
