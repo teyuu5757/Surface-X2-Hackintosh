@@ -8,6 +8,24 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.3 (2027-01-02)
+
+**The neural engine's service takes only 8.6 MB of memory at rest, old journals and caches clean themselves up, and the colour filters of Accessibility are connected.**
+
+- **The neural engine's service takes hardly any memory at rest.** It keeps the networks it has translated, and each of them had a second copy of its weights in memory. Now the saved file on the disk is used in its place, and the system can take that memory back at any time.
+- **Networks that nobody uses leave the disk.** Until now no translated network was ever deleted. Now one goes after 30 days without use, and above 2 GiB the one that has been unused for longest. At most one goes in an hour, never one in use, and a network that is needed again is translated again by itself.
+- **The drivers' old journals are cleaned up once a day.** Those of the last 60 starts stay, and everything younger than 30 days.
+- **The colour filters of Accessibility are connected.** Turning them on in System Settings did nothing before. An external display has none, as for Night Shift.
+- **After 49.7 days without a restart, the neural engine's regular reports no longer stop.** That was the reports alone, not the calculations.
+- [Measured] After the neural engine had read 220 pictures in a row and then rested for 4 minutes, the service's memory fell from 406 MB to 8.6 MB; before this version it was 307 MB at rest. The 15 networks that it keeps have 299 MB of weights, all from the files. A picture still takes about 0.3 s, every result was right, and the test program did not grow.
+- [Measured] The first clean-up deleted about 40 old files, all from versions 0.0 and 0.1. It had been rehearsed before, listing the files without deleting any.
+- [Measured] After a restart a user can turn on the energy counters without an administrator. That had not been tried in 1.1.2.
+- [Measured] The system no longer reports at its start that it cannot set the colour matrix. 240 pictures all right, all 41 kinds of drivers, memory complete, no crash, confirmed.
+- [Measured] In addition to 1.1.2: its 5.4 W at rest are with the display dark. With the lock screen lit all the time the whole machine takes about 13 W, and the saver mode 3.6 W less (measured on 1.1.2). What takes it is being looked into.
+- [Measured] In addition to 1.1.2: of the 17 pictures of a 4K film at 60 a second that took longer to decode than one picture's time, 11 are the key pictures, one a second, of about 23 ms each.
+- Not known: nobody has looked at a colour filter on the panel yet. The cache of networks has not reached a point where something has to go, so none has been deleted on the Surface.
+- [Host] 81 tests passed.
+
 ## 27.3-1.1.2 (2027-01-02)
 
 **The control center can read the power without an administrator's password, and what the three modes take is measured.**
