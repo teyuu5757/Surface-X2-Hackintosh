@@ -8,6 +8,22 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.13 (2027-01-02)
+
+**The GPU fills buffers more than twice as fast.** When a program sets a large piece of memory to one value with `fillBuffer`, it got only half the speed before.
+
+| [Measured] Both drivers side by side | 27.3-1.0.12 | 27.3-1.0.13 |
+| --- | ---: | ---: |
+| Filling 256 MB | 32.3 GB/s | **70.0 GB/s** |
+| Filling 1 MB | 31.5 GB/s | **59.5 GB/s** |
+| Filling 64 KB | 23.0 GB/s | **38.0 GB/s** |
+
+- **The cause:** the GPU's 2D unit does the filling. It was given one row of pixels at a time, and most of each part that it works on was empty. Now it gets rectangles of many rows. Copies are as they were.
+- The GPU can write about 71 GB/s to memory, so filling has reached its limit.
+- [Measured] 3000 fills and copies at random places and of random lengths were compared byte by byte, and none was wrong. All 372 tests of upstream's conformance program pass; the known one that passes only sometimes did so this time. 86 groups of random kernels give the same results as before.
+- [Measured] A dragged window averages 119.5 and 119.7 frames a second, the slowest 1% are 92 and 114; the 92 is the first run within a minute of the start, in which one frame took 26 ms.
+- [Host] 69 tests pass.
+
 ## 27.3-1.0.12 (2027-01-02)
 
 **The first touch after a rest is quicker.** When a program uses the GPU again after some seconds, the clock goes to the top at once and does not have to work its way up from the lowest step.
