@@ -20,8 +20,8 @@ How sure a row is: **followed** = the call was followed to its end and every con
 | `0025`, `0032`, memory prepared around a fault | counted in pages what was meant in bytes | followed | in 0038 |
 | `0036`, `pmap_adopt_outside_page()` | tried the first 4 KB of a page only | followed | in 0038 |
 | `platform/smp/surface_m4.inc` | took the number of pages for units of 4 KB and called the start incomplete | followed | done, harmless with 4 KB |
-| `platform/MoreMemory.h`, `MoreBoard.h` | hand over numbers of 4 KB pages. The kernel refuses them: 2.2 GB less, nothing damaged. Needs whole groups of four, all free | followed | open |
-| `drivers/storage/StorageMapper.inc`, `beside` | asks with such a number whether a page is ours: USB refuses memory beside the window | followed | open, together with the row above |
+| `platform/MoreMemory.h`, `MoreBoard.h` | handed over numbers of 4 KB pages, which the kernel refuses: 2.2 GB less. Now it gets whole pages of its own, of which every part may be taken | followed | done, `tests/platform/memory.cpp` with both sizes |
+| `drivers/storage/StorageMapper.inc`, `beside` | asked with such a number whether a page is ours: USB would refuse memory beside the window | followed | done |
 | TurnipMetal `kernel/GpuCache.cpp`, `GpuCacheSetWriteCombined()` | counts page numbers in 4096: would change the cache attributes of other pages. **Could damage memory.** Out of reach while `GpuCpuPagesFit()` refuses, so without a GPU | followed | open; the check is opened last |
 | Cacheable windows onto memory, next table | 16 KB are mapped where fewer are checked | read; that reading ahead into a neighbour can stop the machine is inferred | open |
 | `tests/kernel/kc_guest.py` | expects `_page_size` 4096 | read | open, only the small start without a desktop |

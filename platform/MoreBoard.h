@@ -66,14 +66,16 @@ struct MoreBoard {
         }
         return show(views[slot], at, bytes, M6Cover(ram, at, bytes, 0, 0).nc);
     }
-    bool plain(uint64_t at) const { const M6Access may = M6Cover(ram, at, 4096, 1, 0); return !may.reason && !may.nc; }
+    // All of the kernel's page that AT is in: that much gets a place when it is added up.
+    bool plain(uint64_t at) const { const M6Access may = M6Cover(ram, trunc_page_64(at), PAGE_SIZE, 1, 0); return !may.reason && !may.nc; }
     // PLAIN pages alone. As much of the run around the page as is plain is shown at once.
     uint32_t sum(uint64_t at)
     {
         if (!page.map || at < page.at || at + 4096 > page.at + page.bytes) {
-            unsigned bytes = 4096;
-            while (bytes < piece && !M6Cover(ram, at, bytes * 2, 1, 0).reason) bytes *= 2;
-            if (!show(page, at, bytes, false)) return 0;
+            const uint64_t from = trunc_page_64(at);
+            unsigned bytes = PAGE_SIZE;
+            while (bytes < piece && !M6Cover(ram, from, bytes * 2, 1, 0).reason) bytes *= 2;
+            if (!show(page, from, bytes, false)) return 0;
         }
         const auto *p = reinterpret_cast<const volatile uint64_t *>(page.map->getVirtualAddress() + (at - page.at));
         uint64_t a = 0x9e3779b97f4a7c15ull;
@@ -144,6 +146,8 @@ template<class Desktop, class Say, class SayBeside> void haveMore(const M6Ram *r
     b->windowEnd = windowEnd;
     b->held = static_cast<uint64_t *>(IOMallocZeroData(bits));
     b->seen = static_cast<uint64_t *>(IOMallocZeroData(bits));
+    b->unit = PAGE_SIZE / Beside::page;
+    if (b->unit > 1) b->ready = static_cast<uint64_t *>(IOMallocZeroData(bits));
     const bool opened = board->open();
     // The picture of the start, in which the kernel writes what it says at its end.
     PE_Video video{};
@@ -197,6 +201,7 @@ template<class Desktop, class Say, class SayBeside> void haveMore(const M6Ram *r
     board->close();
     if (b->held) IOFreeData(b->held, bits);
     if (b->seen) IOFreeData(b->seen, bits);
+    if (b->ready) IOFreeData(b->ready, bits);
     IODelete(b, Beside, 1);
     IODelete(board, MoreBoard, 1);
 }
