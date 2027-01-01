@@ -35,6 +35,8 @@
                                               to compress pages and restore them. Little or nothing is swapped.
                                               pages: for a change of the kernel's pages, diagnostics/pages.sh with its programs. With SURFACE_PAGES=16
                                               in the environment, here and for scripts/release/virt.sh, pages have 16 KB.
+                                              back: what a version on trial with pages of 16 KB leaves behind. A start with 16 KB writes files, the
+                                              next one on the same disk has 4 KB, reads them back and writes more; then the file system is checked.
                                               Works on a copy of the disk with the present start files
   run_internal.py turn WORK                   the picture turned to each side by WindowServer, asked by our program (userspace/rotation), on a copy of
                                               the disk. WORK/turn-*.ppm are the pictures, to be looked at
@@ -156,10 +158,22 @@ def service(data, script):
         f.truncate()
 
 
-def boot_part(disk, first, sectors):
-    words = disk.parent / last_words.NAME
+def paged(text, kib):
+    """The menu's file with the wish for pages of KIB, whatever it had before."""
+    text = re.sub(r" surface-pages=\w+", "", text)
+    line, = re.findall(r'^args = ".*"$', text, re.M)
+    return text.replace(line, line[:-1] + ' surface-pages=16"') if kib == 16 else text
+
+
+def boot_part(disk, first, sectors, kib=None):
+    words, files = disk.parent / last_words.NAME, BASE / "esp-own/EFI"
     words.write_bytes(last_words.content())
-    fat(disk, first, sectors, "SURFACEX2", [(words, last_words.NAME), (BASE / "esp-own/EFI", "EFI"), (BASE / "esp-own/License-corecrypto.txt", "License-corecrypto.txt")])
+    if kib:
+        files = disk.parent / f"EFI-{kib}"
+        sp.run(["/bin/cp", "-cR", BASE / "esp-own/EFI", files], check=True)
+        menu = files / "UniXNU/unixnu.toml"
+        menu.write_text(paged(menu.read_text(), kib))
+    fat(disk, first, sectors, "SURFACEX2", [(words, last_words.NAME), (files, "EFI"), (BASE / "esp-own/License-corecrypto.txt", "License-corecrypto.txt")])
 
 
 def partition(disk, first, sectors):
@@ -745,8 +759,8 @@ class Off:
         print(f"  {self.how}: off with stage {stage}, processors {len(near)} in the firmware of {len(place)}", flush=True)
         assert used and not masters(), "the disk was not told of the end"
         # Hooked, called and not back, back.
-        assert stage == {"halt": 3, "sleep": 3, "memory": 3, "compress": 3, "pages": 3, "empty": 3, "restart": 2, "fault": 4, "return": 4}[self.how]
-        assert (len(near) == 1) == (self.how in ("halt", "empty", "memory", "compress", "pages", "sleep"))
+        assert stage == {"halt": 3, "back": 3, "sleep": 3, "memory": 3, "compress": 3, "pages": 3, "empty": 3, "restart": 2, "fault": 4, "return": 4}[self.how]
+        assert (len(near) == 1) == (self.how in ("halt", "back", "empty", "memory", "compress", "pages", "sleep"))
         return True
 
 
@@ -916,6 +930,54 @@ while :; do date >>/{MARK}.txt; done
     print(f"PASS {'load' if load else how}", flush=True)
 
 
+# The first start writes, the second looks at it and writes, too.
+BACK = f"""cd /; if [ ! -e /{MARK}.first ]; then /usr/sbin/sysctl hw.pagesize >/{MARK}.first
+for i in 1 2 3 4 5 6; do (dd if=/dev/urandom of=/{MARK}.$i bs=262144 count=48; shasum -a 256 /{MARK}.$i >/{MARK}.$i.txt) & done; wait
+else /usr/sbin/sysctl hw.pagesize >/{MARK}.txt
+for i in 1 2 3 4 5 6; do shasum -a 256 -c /{MARK}.$i.txt >>/{MARK}.txt 2>&1; done
+dd if=/dev/urandom of=/{MARK} bs=1048576 count=16; shasum -a 256 /{MARK} >>/{MARK}.txt; fi
+sync; /sbin/shutdown -h now"""
+
+
+def back(work):
+    facts, disk = json.loads((work / "facts.json").read_text()), work / "off-back"
+    shutil.rmtree(disk, ignore_errors=True)
+    disk.mkdir(mode=0o700)
+    try:
+        sp.run(["/bin/cp", "-c", work / "nvme.img", disk], check=True)
+        nvme = disk / "nvme.img"
+        with data_volume(nvme) as data:
+            for name in ("", ".txt", ".first"):
+                (data / (MARK + name)).unlink(missing_ok=True)
+            service(data, BACK)
+        for kib, file in ((16, MARK + ".first"), (4, MARK + ".txt")):
+            shutil.copyfile(FIRMWARE / "edk2-aarch64-vars.fd", disk / "vars.fd")
+            boot_part(nvme, *facts["ours"][0], kib)
+            with emptied(nvme, 2048):
+                whole_system(disk, f"back-{kib}", False, Off("back", Path(tempfile.mkdtemp()), work / f"off-back-{kib}-console.log"), 1800, more=("-no-reboot",))
+            with data_volume(nvme, "readOnly") as data:
+                said = (data / file).read_text()
+            assert f"hw.pagesize: {kib * 1024}\n" in said, f"not pages of {kib} KB: {said[:200]}"
+            print(f"  a start with pages of {kib} KB came to its end", flush=True)
+        assert said.count(": OK") == 6, "what the start before had written is something else: " + said[:600]
+        whole = image.attach(nvme)
+        try:
+            for n in (5, 6):
+                image.run("/sbin/fsck_apfs", "-n", f"/dev/r{whole}s{n}")
+        finally:
+            sp.run(["hdiutil", "detach", "/dev/" + whole], capture_output=True)
+        with data_volume(nvme, "readOnly") as data:
+            assert hashlib.sha256((data / MARK).read_bytes()).hexdigest() in said, "what was written last is not there"
+            for i in range(1, 7):
+                assert hashlib.sha256((data / f"{MARK}.{i}").read_bytes()).hexdigest() in (data / f"{MARK}.{i}.txt").read_text(), i
+        assert facts["rest"] == [print_of(nvme, 0, facts["ours"][0][0]), print_of(nvme, facts["end"], SECTORS - facts["end"])], "something outside of our partitions is different"
+    finally:
+        for log in disk.glob("back-*.log"):
+            shutil.copyfile(log, work / f"off-{log.name}")
+        shutil.rmtree(disk, ignore_errors=True)
+    print("PASS back: a start with pages of 16 KB, then one with 4 KB on the same disk", flush=True)
+
+
 class Turned(Desktop):
     """Every picture that differs from the one before is kept."""
     def observe(self, request, monitor, read, log, symbols, deadline, sample):
@@ -989,7 +1051,7 @@ if __name__ == "__main__":
     if options.what in ("prepare", "installed"):
         prepare(options.work, *map(Path, options.rest), installed=options.what == "installed")
     elif options.what == "off":
-        off(options.work, options.rest[0], options.rest[1:] == ["old"])
+        back(options.work) if options.rest[0] == "back" else off(options.work, options.rest[0], options.rest[1:] == ["old"])
     elif options.what == "files":
         files(options.work, *map(Path, options.rest))
     elif options.what == "trial":
