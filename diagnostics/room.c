@@ -3,6 +3,8 @@
 // room [MOST]: how much memory can a program still have before the system compresses or swaps for it? For comparing two kernels, above all pages of 4 and 16 KB, after the
 // same time since the start and with the same programs open. What is called free says little: files fill it up, and the system takes it back when it is needed.
 // Takes 128 MB at a time, writes to every page and waits a moment, until pages are compressed or swapped out, or MOST GB (24) are had. Then everything is given back.
+// It is a coarse measure: the first page is compressed somewhere between the moment when nothing is free and 3 GB later (measured on the Surface with both sizes), and programs give back
+// memory when it gets short, so a second run finds more. Compare what programs and kernel hold before the first run, and that over several starts.
 // First what the memory is used for, in MB, and last the room. clang -O2 -o room diagnostics/room.c
 #include <mach/mach.h>
 #include <stdint.h>

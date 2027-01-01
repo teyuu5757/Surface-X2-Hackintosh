@@ -45,7 +45,7 @@ ordinary memory that nobody protects, the window is refused with a line in the j
 | Wi-Fi's events (`WifiBoard.h`, `eventsView`) | rounded to 16 KB before the check | checked with it | safe, followed |
 | SMMU tables, directories and queues: `MoreBoard.h` (`view`), `DiskBoard.h` (`command`), `DisplayBoard.h`, `WifiBoard.h` (`memory`), `ProbeKernel.h` (`view`) | 8 bytes to 64 KB, anywhere | see below | exact window: nothing but the pieces of 4 KB that were asked for |
 | Pages of the firmware's data that are added up: `MoreBoard.h` (`sum`) | whole pages of the kernel, up to 256 KB | all of it is checked to be readable (`plain`) | safe, followed |
-| The picture of the start (`SurfaceDisplay.cpp`) | the panel's, 1350 x 16 KB, from the firmware | depends on its address | open: `picture=` in the line `Surface M64 beside` says it without the address. `2/2` with zeros: none |
+| The picture of the start (`SurfaceDisplay.cpp`) | the panel's, 1350 x 16 KB, from the firmware | none: `picture=2/2` and zeros in the line `Surface M64 beside` | safe, measured with 27.3-1.0.15 |
 | Firmware files from the loader (`X1EWifi.cpp`, `X1EBluetooth.cpp`, `GpuAddon`) | any size, on 16 KB in the loader's own piece, and what follows begins on 16 KB too (`DarwinBoot.c`, `Layout->Addon`, `Layout->Policy`) | none | safe, followed |
 
 Windows onto registers are mapped as device memory. The processor does not read ahead there, and a larger window only shows more registers. The loader's record for switching
@@ -88,6 +88,11 @@ none of the platform driver's was forgotten.
 | Aperture rights, `ml_static_protect`, page tables, small windows | Apple's code for four entries, unchanged | read |
 
 ## On the Surface
+
+Started with 16 KB for the first time as 27.3-1.0.16 on 2027-01-02, with the core and the drivers of 27.3-1.0.15. All drivers came up, and the programs of `diagnostics/pages.sh` found
+nothing wrong on twelve cores, nor `fill` with 18 GB, of which 9 GB were swapped out and came back. Measured about 300 s after the start, the middle of three runs, both after the same
+work: 16 KB of new memory 2466 ns with pages of 4 KB and 815 ns with 16; starting `zsh`, `perl` and `osascript` 2.58, 8.93 and 31.33 ms, and 2.25, 7.94 and 28.17. The kernel itself
+needs about 270 to 300 MB less. Not compared yet: the disk and swap on the same evening, and making a thread, whose runs spread too far.
 
 Only as a version on trial: `SURFACE_PAGES=16` takes `SURFACE_PAGES_TRIAL=1` with it (`installer/desktop.py`), and `installer/start_update.py` refuses these pages for the version
 that stays and for the one before. So the start after it has 4 KB again, however the trial ended. Nothing on the disk is known to depend on the size from one start to the
