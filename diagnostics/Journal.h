@@ -267,7 +267,8 @@ struct Journal {
     void flush()
     {
         if (!used || offset >= limit) return;
-        if (offset + used > limit && !(rolls && next())) { offset = limit; return; }
+        // With ROLLS a file is never exactly full: put() and add() take nothing more at LIMIT, and nobody would come here again to begin the next one.
+        if (offset + used + rolls > limit && !(rolls && next())) { offset = limit; return; }
         const unsigned begin = clock ? clock() : 0;
         int error = append();
         if (clock) written += clock() - begin;
