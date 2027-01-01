@@ -8,6 +8,15 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.0.14 (2027-01-02, not kept)
+
+**Back to 27.3-1.0.13 after three minutes: 465 MB less memory could be used.** All else worked, and the 3D part comes with the next version.
+
+- **The lost memory:** this version has a new kernel in which a driver that looks at the firmware's tables is shown exactly the 4 KB that it asks for and nothing beside them. One of the tables did not open in that way, and the step that gets more memory gave up that part, as it should. [Measured] `debug.surface_more_memory` says `why=4 data=0`, and `why=0 data=465` before. The emulator has no such tables, so it could not show this.
+- **The shorter system call gains nothing.** Changing the stack pointer less often on the way into the kernel and out saves 28 cycles in a loop by itself. In real system calls, ten runs each in turn within one start, it is 108-113 against 110-111 ns. The change will be taken out.
+- **The new way to draw 3D works:** when what is drawn at once is just larger than the memory on the chip, it used to be cut in two, and each half went through all the triangles. Now the driver tries a picture without cutting now and then, and changes only after it was faster three times. [Measured] A picture of the test scene takes 5.77 ms instead of 6.91, 16.6% less, and looks the same. Of 135 kinds of drawing 2 are chosen wrongly instead of 8, and none is clearly slower; in 60 s at 120 Hz no picture was late.
+- [Host] 72 tests pass.
+
 ## 27.3-1.0.13 (2027-01-02)
 
 **The GPU fills buffers more than twice as fast.** When a program sets a large piece of memory to one value with `fillBuffer`, it got only half the speed before.
