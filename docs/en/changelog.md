@@ -8,6 +8,18 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.1 (2027-01-02)
+
+**Power can be read while the charger is connected, and the largest GPU buffer can really be had.**
+
+- **The chip's own energy counters can be read: `debug.surface_power`.** Off after every start, turned on by an administrator, and only read, never written. It shows the milliwatts of `sys` (the whole machine), the chip, the memory, the two groups of processor cores, the GPU and others. The addresses come from Qualcomm's public patches for Linux.
+- **A program can have the largest GPU buffer that the system promises.** The system named about 4 GiB, and refused it when a program asked. Now both agree: 4 GiB less 16 KB.
+- [Measured] Buffers of 1, 3 and 4 GiB: 323 reads, writes and copies all right, in both ways of asking.
+- [Measured] The first reads of the counters did not restart the machine. With the charger connected and the screen locked, 30 s at rest: `sys` 9403 mW, chip 2545, memory 281, GPU 533.
+- [Measured] 240 pictures all right, memory complete, no crash, confirmed.
+- Not known: whether `sys` is the true power of the whole machine; it has not been compared with the battery's figures with the charger unplugged. `usb1` shows 17090 mW, more than `sys`; what it means is unclear. The figures under load were not complete when this was written.
+- [Host] 79 tests passed.
+
 ## 27.3-1.1.0 (2027-01-02)
 
 **A notice of touches for the on-screen keyboard, and how much network each program uses.**
