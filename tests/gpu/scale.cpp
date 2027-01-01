@@ -103,5 +103,33 @@ int main() {
         // Heat and the proven rows hold it down as ever.
         assert(r.next(0,1000,now,955,9,all,false,true)==1 && r.next(0,1000,now+1,400,5,all,false,true)==5 && r.next(0,1000,now+2,Heat::none,9,all,false,true)<=Governor::safe);
     }
+    {   // The performance modes. Balanced is the rule without any (above); the numbers of the others, and that none outlives its mode.
+        constexpr unsigned all[]={0,310000,410000,572000,760000,820000,915000,1070000,1185000,1350000};
+        unsigned now=1000000;
+        const auto step=[&](Governor &r,unsigned us,bool rouse=false) {now+=50000;return r.level=r.next(us,50000,now,400,Governor::most(r.mode),all,rouse);};
+        const auto rested=[&](unsigned mode) {Governor r;r.set(mode);for (unsigned i=0;i<200;i++) step(r,0);assert(r.level==1 && !r.held);return r;};
+        assert(Governor::most(Governor::Balanced)==9 && Governor::most(Governor::Saver)==3 && Governor::most(Governor::Performance)==9);
+        {Governor r;r.set(7);assert(r.mode==Governor::Balanced);r.set(Governor::Saver);assert(r.mode==Governor::Saver);}
+        for (unsigned mode=0;mode<Governor::Modes;mode++) {
+            Governor r=rested(mode);
+            const Governor::Pace p=Governor::paces[mode];
+            const unsigned top=Governor::most(mode);
+            assert(!r.roused(p.soon-1,top) && r.roused(p.soon,top));
+            assert(step(r,p.share*500-500)<top && !r.held);                 // a percent less than what holds
+            assert(step(r,p.share*500)==top && r.held);
+            unsigned windows=0;
+            while (step(r,0)==top) assert(++windows<1000);
+            assert(windows==p.hold/50000-1 && r.level==1);
+            assert(r.next(50000,50000,now+=50000,955,top,all)==1);          // heat first, in every mode
+        }
+        // The saver keeps to 572 MHz under a full load, and performance is at the top for a desktop that works 6 % of the time, which balanced is not.
+        Governor s=rested(Governor::Saver),b=rested(Governor::Balanced),p=rested(Governor::Performance);
+        for (unsigned i=0;i<100;i++) assert(step(s,50000)==3);
+        for (unsigned i=0;i<100;i++) {assert(step(b,3000)==1);now-=50000;assert(step(p,3000)==9);}
+        // From performance to balanced (the charger is pulled): the hold of five seconds goes with the mode.
+        p.set(Governor::Balanced);assert(step(p,0)==1 && !p.held);
+        for (unsigned i=0;i<3;i++) step(s,50000);
+        s.set(Governor::Balanced);assert(step(s,50000)==9);s.set(Governor::Saver);assert(step(s,50000)==3);
+    }
     puts("PASS frequency by load, held through a drag, capped by temperature with 3 degrees back, 572 MHz without a reading");
 }

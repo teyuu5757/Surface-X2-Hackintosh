@@ -32,11 +32,26 @@ struct Governor {
         const unsigned more=since && int(now-since)>0 ? now-since:0;
         return ended+more;
     }
-    static constexpr unsigned window=50000, hold=1500000;
+    static constexpr unsigned window=50000;
+    // The performance mode (platform/Shared.h, debug.surface_mode). Balanced is the rule as it has been since 27.3-1.0.12. The saver has the same rule and
+    // 572 MHz as its top (most(), below). Performance has the top of balanced; it is there sooner, also for the desktop's own work, and stays longer, so that
+    // work which comes in bursts finds it. What the temperature allows counts in all three, and a still desktop rests at the lowest row.
+    // SHARE: percent of a window that hold the highest row; SOON: microseconds of work in a window that is not over, which is enough to go up; HOLD: for how
+    // long after that.
+    enum Mode : unsigned {Balanced,Saver,Performance,Modes};
+    struct Pace {unsigned share,soon,hold;};
+    static constexpr Pace paces[Modes]={{15,5000,1500000},{15,5000,1500000},{5,1500,5000000}};
+    static constexpr unsigned saving=3;             // 572 MHz
+    static unsigned most(unsigned mode) {return mode==Saver ? unsigned(saving):unsigned(rows);}
+    unsigned mode=Balanced;
+    // What held the row before says nothing of the new mode: the next window decides.
+    void set(unsigned to) {
+        if (to>=Modes) to=Balanced;
+        if (to!=mode) {mode=to;held=false;}
+    }
     // 27.3-0.10.18. After a pause the first pictures were drawn at the lowest row until a window was over, and at 310 MHz one takes longer than the panel
     // has for it. So work of SOON microseconds within a window that is not over yet is enough. Less is what a blinking cursor or a clock takes.
-    static constexpr unsigned soon=5000;
-    bool roused(unsigned worked,unsigned most) const { return !held && worked>=soon && level<(cap<most ? cap:most); }
+    bool roused(unsigned worked,unsigned most) const { return !held && worked>=paces[mode].soon && level<(cap<most ? cap:most); }
     // 27.3-1.0.12. A program's job after a rest found the lowest row, and a short one was over before the work above was enough: one of 0.5 or 2 ms took 5
     // times as long as at full clock, one of 8 ms 2 to 2.5 times (measured on 27.3-1.0.10). So such a job lifts the clock as it is handed in
     // (SurfaceTurnip.cpp, handed), and a window begins. At its end the work decides as ever: after a single short job the row falls again, 50 ms later, as
@@ -67,7 +82,7 @@ struct Governor {
         const unsigned share=busy>=wall ? 100:unsigned(uint64_t(busy)*100/wall);
         // At a lift the time since the last look may be a millisecond, of which the job has a part already: that says nothing.
         if (lift) {}
-        else if (share>=15 || rouse) {held=true;until=now+hold;}
+        else if (share>=paces[mode].share || rouse) {held=true;until=now+paces[mode].hold;}
         else if (held && int(now-until)>=0) held=false;
         unsigned want=top;
         if (!held) {
@@ -78,6 +93,6 @@ struct Governor {
         return lift ? top:want;
     }
 };
-static_assert(Governor::trusted==Governor::safe);
+static_assert(Governor::trusted==Governor::safe && Governor::saving==Governor::safe);
 static_assert(Heat::tm==0x0c231000 && Heat::srot==0x0c227000);
 } // namespace m7
