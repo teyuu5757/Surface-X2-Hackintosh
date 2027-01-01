@@ -4,6 +4,7 @@
 
 #include <dispatch/dispatch.h>
 #include <errno.h>
+#include <libproc.h>
 #include <os/log.h>
 #include <spawn.h>
 #include <stdbool.h>
@@ -12,7 +13,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <xpc/xpc.h>
 
@@ -20,6 +23,7 @@ extern char **environ;
 
 static os_log_t g_log;
 static volatile int g_handled_scripts = 0;
+static volatile int g_asked = 0;       // messages of any kind, when they arrive
 
 // The Surface profile starts before the boot volume has settled. Record
 // numeric events only and allow the desktop driver to finish its H4 survey.
@@ -95,8 +99,36 @@ static bool query_tty_open(void)
     return atoi(open_p + 5) != 0;
 }
 
+// How many seconds ago bluetoothd began; less than 0 if it does not run or nobody can say.
+static double bluetoothd_age(void)
+{
+    static pid_t pids[4096];
+    const int n = proc_listallpids(pids, sizeof(pids));
+    for (int i = 0; i < n && i < (int)(sizeof(pids) / sizeof(*pids)); ++i) {
+        char path[PROC_PIDPATHINFO_MAXSIZE];
+        int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pids[i]};
+        struct kinfo_proc info;
+        size_t len = sizeof(info);
+        struct timeval now;
+        if (proc_pidpath(pids[i], path, sizeof(path)) <= 0 || strcmp(path, "/usr/sbin/bluetoothd"))
+            continue;
+        if (sysctl(name, 4, &info, &len, NULL, 0) || len != sizeof(info) || gettimeofday(&now, NULL))
+            return -1;
+        return (double)now.tv_sec - (double)info.kp_proc.p_starttime.tv_sec + (double)(now.tv_usec - info.kp_proc.p_starttime.tv_usec) / 1e6;
+    }
+    return -1;
+}
+
+// bluetoothd asks for this service 0.3 s after it has begun, and only then (27.3-1.1.3, measured). In a start of the machine it is 0.5 s too early, for the system's own services are
+// there before ours. It is known to have missed this one if it began before, is old enough to have asked, and nothing has come in half a second: a question that waited would be here.
+static bool missed(double listening, double age)
+{
+    return listening >= 0.5 && age >= 1.5 && age > listening;
+}
+
 static void kick_bluetoothd_if_missed(void)
 {
+    const uint64_t began = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     char fw[96] = "BTFW.HAMILTON.2.0.1";
     if (!wait_bt_ready(fw, sizeof(fw), READY_TIMEOUT)) {
         os_log_error(g_log, "boot watchdog: kernel BT readiness timed out");
@@ -104,7 +136,14 @@ static void kick_bluetoothd_if_missed(void)
     }
 
     service_event(1);
-    sleep(3);
+    // Three seconds for whatever is not clear, as before.
+    for (unsigned waited = 0; waited < 3000; waited += 100) {
+        if (__atomic_load_n(&g_handled_scripts, __ATOMIC_ACQUIRE) > 0)
+            return;
+        if (!__atomic_load_n(&g_asked, __ATOMIC_ACQUIRE) && missed((double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - began) / 1e9, bluetoothd_age()))
+            break;
+        usleep(100 * 1000);
+    }
     if (__atomic_load_n(&g_handled_scripts, __ATOMIC_ACQUIRE) > 0 || query_tty_open())
         return;
 
@@ -126,6 +165,7 @@ static void handle_message(xpc_object_t msg)
 {
     if (xpc_get_type(msg) != XPC_TYPE_DICTIONARY)
         return;
+    __atomic_add_fetch(&g_asked, 1, __ATOMIC_RELEASE);
 
     xpc_object_t reply = xpc_dictionary_create_reply(msg);
     if (!reply)
