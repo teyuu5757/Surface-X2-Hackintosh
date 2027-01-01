@@ -159,6 +159,26 @@ int main() {
             assert(g.level<3 || !enough(g.level-2));              // not two rows more than that needs
             assert(!g.held && g.desk.known);
         }
+        // The lit lock screen of 27.3-1.1.3: 1.6 and 1.3 ms for each of 100 pictures a second, on the panel's beat with every sixth left out. Windows of 50 ms have five or six of
+        // them, one now and then seven. By the mean that is 29 % at 1350 MHz, so 783 MHz would do; by the fullest window it stayed at 1350.
+        {
+            Governor g;
+            g.level=9;
+            const uint64_t big=1600ull*1350000,both=2900ull*1350000;
+            unsigned most=0;
+            for (unsigned i=0;i<200;i++) {
+                now+=50000;
+                const unsigned pictures=i%4==3 ? 7:i%4==1 ? 4:5;
+                const Desk::Seen seen{4000,big};
+                g.level=g.next(unsigned(pictures*both/all[g.level]),50000,now,400,9,all,false,false,&seen);
+                if (i>=70 && g.level>most) most=g.level;
+            }
+            assert(most>=5 && most<=6);                            // 820 or 915 MHz: with some room, and no going to and fro
+            // And when much more comes, one window is enough.
+            now+=50000;
+            const Desk::Seen seen{4000,big};
+            assert((g.level=g.next(45000,50000,now,400,9,all,false,false,&seen))==9);
+        }
     }
     puts("PASS frequency by load, held through a drag, capped by temperature with 3 degrees back, 572 MHz without a reading");
 }

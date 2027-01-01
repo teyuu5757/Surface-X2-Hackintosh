@@ -398,7 +398,7 @@ static void desktop() {
     rest();
     assert(draw(3000,1700)==4 && turnip::toldKhz==760000 && s.d.deskMs>=2900);
     assert(draw(4000,300)==1);
-    assert(draw(4000,3000)==8);                     // seven of them in a window, as happens with one each 8 ms, are 21 of 50 ms at 1350 MHz: half of it at 1134
+    assert(draw(4000,3000)==7);                     // one each 8 ms: three eighths of the time at 1350 MHz, so half of it at 1013; some windows have seven of them, and do not count alone
     assert(draw(4000,1700)==4);
     deskWish=3000;assert(draw(4000,1700)==5);
     deskWish=4000;assert(draw(4000,1700)==4);
