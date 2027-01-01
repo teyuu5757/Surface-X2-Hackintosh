@@ -63,23 +63,39 @@ def round_trips(trace, image):
     return len(sites), len(set(sites))
 
 
+def memory(monitor, addr, count):
+    if addr < 0xffff000000000000 or addr + count > 1 << 64:
+        raise ValueError("bad console pointer")
+    data = b""
+    for at in range(0, count, 1024):
+        part = min(1024, count - at)
+        response = monitor(f"x /{part}bx {addr + at:#x}")
+        data += bytes(int(v, 16) for v in re.findall(r"0x([0-9a-fA-F]{2})\b", response))
+        if len(data) != at + part:
+            raise ValueError("short console read")
+    return data
+
+
 def console(read, monitor):
     # Only compare known messages. Never copy the kernel message buffer into
     # the test log. Read it while stopped, using this k27 tree's msgbuf ABI.
-    def memory(addr, count):
-        if addr < 0xffff000000000000 or addr + count > 1 << 64:
-            raise ValueError("bad console pointer")
-        response = monitor(f"x /{count}bx {addr:#x}")
-        data = bytes(int(v, 16) for v in re.findall(r"0x([0-9a-fA-F]{2})\b", response))
-        if len(data) != count:
-            raise ValueError("short console read")
-        return data
-
-    magic, size, cursor, _, ptr = struct.unpack("<4IQ", memory(read("_msgbufp", 8), 24))
+    magic, size, cursor, _, ptr = struct.unpack("<4IQ", memory(monitor, read("_msgbufp", 8), 24))
     if magic != 0x63061 or not 0 <= cursor < size <= 1 << 20:
         raise ValueError("bad console ring")
-    raw = b"".join(memory(ptr+i, min(1024, size-i)) for i in range(0, size, 1024))
+    raw = memory(monitor, ptr, size)
     return raw[cursor:] + raw[:cursor]
+
+
+def last_text(read, monitor, most=8192):
+    """The end of what the kernel has written to the screen (x1e_klog_putc). What it says when it crashes is only there: the message buffer, which console() reads, does
+    not get it. From the first line of the kernel on, also when no driver runs yet."""
+    place, room, written = read("_x1e_klog_buf", 8), read("_x1e_klog_cap"), read("_x1e_klog_pos")
+    if not 0 < room <= 1 << 24:
+        raise ValueError("bad ring of the screen's text")
+    count = min(most, room, written)
+    first = (written - count) % room
+    part = min(count, room - first)
+    return memory(monitor, place + first, part) + (memory(monitor, place, count - part) if count > part else b"")
 
 
 NATIVE_MESSAGES = (b"Surface M2 EL2t arm_vm_init returned, stage 3", b"kernel_bootstrap: console_init",

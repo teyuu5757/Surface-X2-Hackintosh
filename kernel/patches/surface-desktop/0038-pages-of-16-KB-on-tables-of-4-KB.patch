@@ -17,6 +17,9 @@ What our own patches had wrong for four entries:
 - 0025 and 0032 counted in pages what they meant in bytes.
 - 0036 tried the first 4 KB of a page, and each may have an owner of its own.
 
+And the start line: vm_compression_limit is counted in pages by Apple. With four times the page it asked for 128 GB of addresses, and the kernel ended before its
+zones were made (found in the emulator). It is counted in 4 KB now, for both.
+
 One thing is different from Apple's code for four entries: the first is written last. It alone is looked at to learn how the page stands, and a page that is taken
 away from everybody is taken away under another lock than the one under which pages are entered. Apple's comment on that race is about the accounts only.
 
@@ -72,7 +75,16 @@ away from everybody is taken away under another lock than the one under which pa
  	*((uint8_t*)(_COMM_PAGE_USER_PAGE_SHIFT_64 + _COMM_PAGE_RO_OFFSET)) = (uint8_t) SIXTEENK_PAGE_SHIFT;
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
-@@ -713,16 +713,22 @@
+@@ -704,34 +704,40 @@
+ 	__unreachable_ok_push
+ 	if (TEST_PAGE_RATIO_4) {
+ 		if (((uintptr_t)ptep) & 0x1f) {
+ 			panic("%s: PTE write is unaligned, ptep=%p, pte=%p",
+ 			    __func__, ptep, (void*)pte);
+ 		}
+ 
+ 		if ((pte & ~ARM_PTE_COMPRESSED_MASK) == ARM_PTE_EMPTY) {
+ 			/**
  			 * If we're writing an empty/compressed PTE value, then don't
  			 * auto-increment the address for each PTE write.
  			 */
@@ -97,7 +109,25 @@ away from everybody is taken away under another lock than the one under which pa
  	} else {
  		*ptep = pte;
  	}
-@@ -5967,14 +5973,19 @@
+ 	__unreachable_ok_pop
+ }
+ 
+ /**
+  * Writes enough page table entries to map a single VM page and then ensures
+  * those writes complete by executing a Data Memory Barrier.
+  *
+  * @note The DMB issued by this function is not strong enough to protect against
+  *       TLB invalidates from being reordered above the PTE writes. If a TLBI
+@@ -5958,32 +5964,37 @@
+ 	vm_map_address_t v,
+ 	ppnum_t pn,
+ 	vm_prot_t prot,
+ 	vm_prot_t fault_type,
+ 	unsigned int flags,
+ 	boolean_t wired,
+ 	__unused pmap_mapping_type_t mapping_type)
+ {
+ 	return pmap_enter_addr(pmap, v, ((pmap_paddr_t)pn) << PAGE_SHIFT, prot, fault_type, flags, wired);
  }
  
  /*
@@ -119,7 +149,25 @@ away from everybody is taken away under another lock than the one under which pa
  }
  
  /*
-@@ -6016,6 +6027,11 @@
+  * Surface: the same page, which a program may now write and could only read before; nothing else changes.
+  */
+ static inline bool
+ pte_only_gains_write(const pt_attr_t *pt_attr, pt_entry_t old_pte, pt_entry_t new_pte)
+ {
+ 	return ((old_pte ^ new_pte) & ~(ARM_PTE_APMASK | ARM_PTE_AF | ARM_PTE_WRITEABLE)) == 0 &&
+ 	       (old_pte & ARM_PTE_APMASK) == pt_attr_leaf_ro(pt_attr) &&
+ 	       (new_pte & ARM_PTE_APMASK) == pt_attr_leaf_rw(pt_attr);
+ }
+@@ -6007,38 +6018,62 @@
+ 		 * As a result we require the exclusive pmap lock.
+ 		 */
+ 		pmap_assert_locked(pmap, PMAP_LOCK_EXCLUSIVE);
+ 		*old_pte = *pte_p;
+ 		if (*old_pte == new_pte) {
+ 			/* Another thread completed this operation. Nothing to do here. */
+ 			success = true;
+ 		} else if (pa_valid(pte_to_pa(new_pte)) && pte_to_pa(*old_pte) != pte_to_pa(new_pte) &&
+ 		    pte_is_valid(*old_pte)) {
  			/* pte has been modified by another thread and we hold the wrong PVH lock. Retry. */
  			success = false;
  		} else {
@@ -131,7 +179,14 @@ away from everybody is taken away under another lock than the one under which pa
  			write_pte_fast(pte_p, new_pte);
  			success = true;
  		}
-@@ -6030,6 +6046,23 @@
+ 	} else {
+ 		success = os_atomic_cmpxchgv(pte_p, *old_pte, new_pte, old_pte, acq_rel);
+ 	}
+ 	__unreachable_ok_pop
+ 
+ 	/*
+ 	 * Surface: where a program's mapping only gains, the other cores need not be told. A core that still has the old, narrower entry faults,
+ 	 * finds here or in arm_fast_fault() that the mapping is as it should be, and forgets the old entry by itself. Linux does the same on arm64
  	 * for a page that becomes writable, and leaves out the barrier after a new mapping of a program (arch/arm64: set_pte, update_mmu_cache):
  	 * the exception return synchronizes, and at worst the program faults once more. The exchange above releases, so nobody sees the entry
  	 * before the zeros in its page.
@@ -139,7 +194,8 @@ away from everybody is taken away under another lock than the one under which pa
 +	 * With pages of 16 KB (surface-pages=16) the four entries are written one after the other, the first last (write_pte_fast). Why that is right:
 +	 *
 +	 * - All four say the same, but for the address, whenever no writer is at work: everybody writes them by write_pte_fast(), all four, with the same rights
-+	 *   (but for the kernel's own image, ml_static_protect).
++	 *   (but for the kernel's own image, ml_static_protect). ARM_PTE_WIRED is a note of the kernel's that the processor does not read: pte_set_wired() keeps it
++	 *   in the first entry alone, and nobody looks for it in another.
 +	 *   They differ only while one writes, and each is a store that is seen whole.
 +	 * - Two cores that fault on two quarters of one page at the same time both enter the whole page. With four entries pmap_enter_options_internal()
 +	 *   takes the pmap's lock for itself alone, so the second comes when all four are there, finds what it wanted to write, and writes nothing.
@@ -147,7 +203,8 @@ away from everybody is taken away under another lock than the one under which pa
 +	 *   finds all four. With the same page and fewer rights likewise, and it forgets all four of its old entries. With the same page and more rights, one
 +	 *   quarter longer than another, it has what it had a moment ago: rights are gone for certain only when the writer has told all cores and has
 +	 *   their answer, and that is done for all four before it gives the lock back (PMAP_UPDATE_TLBS with AMOUNT, here and in pmap_protect).
-+	 * - Another page is never written over a page: pmap_enter_options_internal() removes it first (pmap_remove_range), all four, and tells every core.
++	 * - Another page is never written over a page: pmap_enter_options_internal() removes it first (pmap_remove_range), all four, and tells every core. Or
++	 *   somebody took it away from everybody before (pmap_page_protect); then he tells the cores, as with one entry.
 +	 * - Every pmap has entries of 4 KB and the same number for a page. There are no others: __ARM_MIXED_PAGE_SIZE__ and guests (PMAP_CREATE_STAGE2) are
 +	 *   not built for this board, the commpage's pmap and the shared region's are made and written in the same way, and no map is made with pages of
 +	 *   4 KB under a kernel with 16 (vm_map_create_with_page_shift), but by the kernel's own tests. One that were would end in write_pte_fast(), which refuses an entry that is not
@@ -155,7 +212,25 @@ away from everybody is taken away under another lock than the one under which pa
  	 */
  	const bool of_a_program = pmap->type == PMAP_TYPE_USER && pmap != kernel_pmap && !(new_pte & ARM_PTE_WIRED);
  
-@@ -7982,12 +8015,14 @@
+ 	if (success && *old_pte == new_pte && of_a_program && pte_is_valid(new_pte)) {
+ 		pmap_forget_here(pmap, v);
+ 	}
+ 
+ 	if (success && *old_pte != new_pte) {
+ 		uint64_t amount = pt_attr_page_size(pt_attr) * PAGE_RATIO;
+ 
+ 		if (of_a_program && pte_is_valid(*old_pte) && pte_only_gains_write(pt_attr, *old_pte, new_pte)) {
+ 			pmap_forget_here(pmap, v);
+@@ -7973,30 +8008,32 @@
+ 			return kr;
+ 		}
+ 	}
+ 	if (__improbable(*ptep != ARM_PTE_EMPTY)) {
+ 		panic("%s: aperture address %p of page 0x%x is mapped: 0x%llx", __func__, (void *)va, pn, (unsigned long long)*ptep);
+ 	}
+ 	pt_entry_t pte = pa_to_pte(pa) | ARM_PTE_TYPE_VALID | ARM_PTE_AF | ARM_PTE_SH(SH_OUTER_MEMORY) |
+ 	    ARM_PTE_ATTRINDX(CACHE_ATTRINDX_DEFAULT) | ARM_PTE_AP(AP_RWNA) | ARM_PTE_NX | ARM_PTE_PNX;
+ #if __ARM_KERNEL_PROTECT__
  	pte |= ARM_PTE_NG;
  #endif /* __ARM_KERNEL_PROTECT__ */
  	write_pte_strong(ptep, pte);
@@ -175,6 +250,27 @@ away from everybody is taken away under another lock than the one under which pa
  	}
  	os_atomic_or(&vm_outside_valid[page / 64], bit, release);
  	return KERN_SUCCESS;
+ }
+ 
+ /*
+  * The state maintained by the noencrypt functions is used as a
+  * debugging aid on ARM.  This incurs some overhead on the part
+  * of the caller.  A special case check in phys_attribute_clear
+  * (the most expensive path) currently minimizes this overhead,
+  * but stubbing these functions out on RELEASE kernels yields
+  * further wins.
+--- a/osfmk/vm/vm_compressor.c
++++ b/osfmk/vm/vm_compressor.c
+@@ -823,7 +823,8 @@
+ 
+ 	vm_compressor_swap_init_swap_file_limit();
+ 	if (vm_compression_limit) {
+-		compressor_pool_size = ptoa_64(vm_compression_limit);
++		/* Surface: counted in 4 KB, whatever the size of a page is. The start line is the same for both, and 128 GB instead of 32 have no room. */
++		compressor_pool_size = (uint64_t)vm_compression_limit << 12;
+ 	}
+ 
+ 	compressor_pool_max_size = C_SEG_MAX_LIMIT;
 --- a/osfmk/vm/vm_fault.c
 +++ b/osfmk/vm/vm_fault.c
 @@ -4338,8 +4338,8 @@

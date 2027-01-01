@@ -31,6 +31,8 @@
                                               memory: 27.3-0.8.1, a program takes 6 GB, reads back what it wrote, and the system has
                                               to be alive afterwards. "memory old": the swap files where they were
                                               before, to see it stand still.
+                                              pages: for a change of the kernel's pages, diagnostics/pages.sh with its programs. With SURFACE_PAGES=16
+                                              in the environment, here and for scripts/release/virt.sh, pages have 16 KB.
                                               Works on a copy of the disk with the present start files
   run_internal.py turn WORK                   the picture turned to each side by WindowServer, asked by our program (userspace/rotation), on a copy of
                                               the disk. WORK/turn-*.ppm are the pictures, to be looked at
@@ -546,7 +548,8 @@ class Desktop:
                 request("screendump", filename=str(self.work / f"{self.name}.ppm"))
                 with contextlib.suppress(ValueError, RuntimeError):
                     (self.work / f"{self.name}-console.log").write_bytes(console(read, monitor))
-                raise RuntimeError(f"the system has stopped: {status}, panic={bool(panic)}")
+                words = crashed(read, monitor, self.work / f"{self.name}-console.log") if panic else ""
+                raise RuntimeError(f"the system has stopped: {status}, panic={bool(panic)} {words[:3000]}")
             if time.monotonic() > shot:
                 shot = time.monotonic() + 20
                 request("stop")
@@ -572,6 +575,18 @@ class Desktop:
             raise RuntimeError("the system did not switch itself off")
         assert first, "no picture"
         return read("_surface_m5_apfs_stage") == 2 and read("_surface_m5_mounts") == 3 and not read("_debugger_panic_str", 8)
+
+
+def crashed(read, monitor, file):
+    """What the kernel said when it crashed. It is not in its message buffer, so it is written behind it into FILE."""
+    from kc_guest import last_text
+    text = b""
+    with contextlib.suppress(ValueError, RuntimeError):
+        text = last_text(read, monitor)
+        text = text[max(text.find(b"panic("), 0):]
+        with file.open("ab") as f:
+            f.write(b"\n== the screen ==\n" + text)
+    return text.replace(b"\0", b"").replace(b"\r", b"").decode("latin1")
 
 
 def whole_system(work, name, usb, check, seconds, keyboard=True, more=()):
@@ -687,8 +702,7 @@ class Off:
                 time.sleep(25)
                 request("stop")
                 said()
-                words = self.console.read_bytes().replace(b"\0", b"").decode("latin1")
-                raise RuntimeError("a panic: " + words[max(words.find("panic("), 0):][:3000])
+                raise RuntimeError("a panic: " + crashed(read, monitor, self.console)[:3000])
             used = used or bool(masters())
             if time.monotonic() > look:
                 look = time.monotonic() + (2 if self.how == "guard" else 20)
@@ -727,8 +741,8 @@ class Off:
         print(f"  {self.how}: off with stage {stage}, processors {len(near)} in the firmware of {len(place)}", flush=True)
         assert used and not masters(), "the disk was not told of the end"
         # Hooked, called and not back, back.
-        assert stage == {"halt": 3, "sleep": 3, "memory": 3, "empty": 3, "restart": 2, "fault": 4, "return": 4}[self.how]
-        assert (len(near) == 1) == (self.how in ("halt", "empty", "memory", "sleep"))
+        assert stage == {"halt": 3, "sleep": 3, "memory": 3, "pages": 3, "empty": 3, "restart": 2, "fault": 4, "return": 4}[self.how]
+        assert (len(near) == 1) == (self.how in ("halt", "empty", "memory", "pages", "sleep"))
         return True
 
 
@@ -755,6 +769,18 @@ dd if=/dev/urandom of=/{MARK} bs=1048576 count=16; shasum -a 256 /{MARK} >>/{MAR
 /usr/sbin/sysctl debug.surface_end=1 >>/{MARK}.txt 2>&1
 while :; do date >>/{MARK}.txt; done
 """
+
+
+# diagnostics/pages.sh and what it starts: (program, source, for the compiler).
+PAGES = (("pages-4k", "pages.c", "-DPAGE=4096"), ("pages-16k", "pages.c", "-DPAGE=16384"), *((name, name + ".c", "-DNDEBUG") for name in ("forget", "sharedfile", "changedpage", "fill", "smallwork")))
+
+
+def pages(said, size):
+    """What diagnostics/pages.sh wrote: pages of the right size, every test came to its end, and none found anything wrong."""
+    assert f"hw.pagesize: {size}\n" in said, f"not pages of {size}"
+    assert re.search(r"^== [0-9:]+ end$", said, re.M), "it did not come to its end"
+    wrong = [line for line in said.splitlines() if re.search(r"WRONG|FAIL|built for|not found|^ended [^0]", line)]
+    assert not wrong and len(re.findall(r"^PASS", said, re.M)) == 4, wrong or "a test has not said PASS"
 
 
 def off(work, how, old=False):
@@ -785,7 +811,14 @@ ls -la /private/var/vm >>/{MARK}.txt; sysctl vm.swapusage >>/{MARK}.txt; sync; /
             if how == "crash":
                 (data / program).parent.mkdir(parents=True, exist_ok=True)
                 sp.run(["clang", "-arch", "arm64", "-Wall", "-Wextra", "-Werror", ROOT / "diagnostics/crash.c", "-o", data / program], check=True)
-            if how != "memory":
+            if how == "pages":
+                folder = data / "usr/local/libexec/surface-pages"
+                folder.mkdir(parents=True, exist_ok=True)
+                for name, source, flag in PAGES:
+                    sp.run(["clang", "-arch", "arm64", "-O2", "-Wall", "-Wextra", "-Werror", flag, ROOT / "diagnostics" / source, "-o", folder / name], check=True)
+                shutil.copyfile(ROOT / "diagnostics/pages.sh", folder / "pages.sh")
+                service(data, f"/bin/sh /usr/local/libexec/surface-pages/pages.sh quick 1 >/{MARK}.txt 2>&1; sync; /sbin/shutdown -h now")
+            if how not in ("memory", "pages"):
                 service(data, f"sleep 5; /{program} yes >/{MARK}.txt 2>&1; sync; /sbin/shutdown -h now" if how == "crash" else f"""cd /; dd if=/dev/urandom of=/{MARK} bs=1048576 count=16
 shasum -a 256 /{MARK} >/{MARK}.txt
 /usr/sbin/sysctl debug.surface_end=1 >>/{MARK}.txt 2>&1
@@ -795,7 +828,7 @@ while :; do date >>/{MARK}.txt; done
         before = partition(disk / "nvme.img", *facts["ours"][0]) if how == "crash" else b""
         with emptied(disk / "nvme.img", 2048):
             try:
-                whole_system(disk, "off", False, Off(how, room, work / f"off-{how}-console.log"), 7200 if how == "memory" else 1800, more=("-no-reboot",))
+                whole_system(disk, "off", False, Off(how, room, work / f"off-{how}-console.log"), 7200 if how in ("memory", "pages") else 1800, more=("-no-reboot",))
             except BaseException:
                 # What the kernel said if it crashed, for the disk goes at the end.
                 said, text = last_words.words(io.BytesIO(partition(disk / "nvme.img", *facts["ours"][0])))
@@ -825,6 +858,11 @@ while :; do date >>/{MARK}.txt; done
             assert facts["rest"] == [print_of(nvme, 0, facts["ours"][0][0]), print_of(nvme, facts["end"], SECTORS - facts["end"])], "something outside of our partitions is different"
             told = re.findall(rb"diskio .*? frees=(\d+) freed=(\d+)", (work / f"off-{how}-console.log").read_bytes().replace(b"\0", b""))
             print("  free places told to the disk, and their MiB:", *(told[-1:] or [None]), flush=True)
+        if how == "pages":
+            with data_volume(disk / "nvme.img", "readOnly") as data:
+                said = (data / f"{MARK}.txt").read_text(errors="replace")
+            print(said, flush=True)
+            pages(said, 16384 if os.environ.get("SURFACE_PAGES") == "16" else 4096)
         if how == "empty":
             # Nothing was written out by the program itself. Nothing may be lost, and nothing left half done.
             whole = image.attach(disk / "nvme.img")
