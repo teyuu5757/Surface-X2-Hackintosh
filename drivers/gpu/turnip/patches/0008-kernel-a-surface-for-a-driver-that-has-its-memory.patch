@@ -6,9 +6,25 @@ The Surface's display driver has the GPU copy WindowServer's frames to the two p
 IOSurface in the kernel, not by a number that a task may look up; adoptSurface() finds the surface that WindowServer has imported by the
 memory they have in common. The copy is then a job like any other: it names the surface, and the core puts it behind what draws it.
 
+diff --git a/kernel/GpuDevice.h b/kernel/GpuDevice.h
+index d280396..7b25fc0 100644
+--- a/kernel/GpuDevice.h
++++ b/kernel/GpuDevice.h
+@@ -132,6 +132,9 @@ public:
+     /* A program hears of what the render server's reserve, and as much again for the windows and the other programs, leave. */
+     void info(const GpuConnection *c,GpuInfo *out) const {*out=config_.info;if(!c->render_server)out->budget_bytes-=2*config_.render_reserve;}
+     IOReturn createBo(GpuConnection *,void *task,const GpuBoCreate &,GpuBoCreated *);
++    /* For a driver in the kernel, which has a surface's memory and no task that may look it up: a handle of the surface, once some program
++     * has imported it, and where the GPU has the memory's byte at offset. */
++    IOReturn adoptSurface(GpuConnection *,const IOMemoryDescriptor *,uint64_t offset,uint64_t bytes,GpuBoCreated *);
+     /* For a client in the kernel that has the surface at hand: takes its reference to it (GpuServices::surface). */
+     IOReturn useSurface(GpuConnection *,void *surface,IOMemoryDescriptor *,uint64_t offset,uint64_t bytes,GpuBoCreated *);
+     IOReturn setBoState(GpuConnection *,const GpuBoState &,uint32_t *before);
+diff --git a/kernel/GpuMemory.h b/kernel/GpuMemory.h
+index 9786c10..f99d5af 100644
 --- a/kernel/GpuMemory.h
 +++ b/kernel/GpuMemory.h
-@@ -58,6 +58,7 @@
+@@ -58,6 +58,7 @@ public:
      bool wired() const {return wired_;}
      bool readOnly() const {return read_only_;}         /* the owner's pages could only be wired for reading */
      size_t bytes() const {return bytes_;}
@@ -16,21 +32,11 @@ memory they have in common. The copy is then a job like any other: it names the 
      size_t spanCount() const {return span_count_;}
      const GpuSpan *spans() const {return spans_;}
      void *mapping() const {return mapping_;}
---- a/kernel/GpuDevice.h
-+++ b/kernel/GpuDevice.h
-@@ -118,6 +118,9 @@
-     /* A program hears of what the render server's reserve, and as much again for the windows and the other programs, leave. */
-     void info(const GpuConnection *c,GpuInfo *out) const {*out=config_.info;if(!c->render_server)out->budget_bytes-=2*config_.render_reserve;}
-     IOReturn createBo(GpuConnection *,void *task,const GpuBoCreate &,GpuBoCreated *);
-+    /* For a driver in the kernel, which has a surface's memory and no task that may look it up: a handle of the surface, once some program
-+     * has imported it, and where the GPU has the memory's byte at offset. */
-+    IOReturn adoptSurface(GpuConnection *,const IOMemoryDescriptor *,uint64_t offset,uint64_t bytes,GpuBoCreated *);
-     IOReturn setBoState(GpuConnection *,const GpuBoState &,uint32_t *before);
-     IOReturn createQueue(GpuConnection *,GpuQueueCreated *);
-     IOReturn createEvent(GpuConnection *,GpuTimeline *shared,uint64_t initial,GpuEventCreated *);
+diff --git a/kernel/GpuResidency.cpp b/kernel/GpuResidency.cpp
+index 84c9329..24a91f4 100644
 --- a/kernel/GpuResidency.cpp
 +++ b/kernel/GpuResidency.cpp
-@@ -252,6 +252,21 @@
+@@ -260,6 +260,21 @@ IOReturn GpuDevice::useSurface(GpuConnection *c,void *surface,IOMemoryDescriptor
      if(status)GpuCallEnter(sweeper_);
      return status;
  }

@@ -39,8 +39,8 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
   - `GpuTrial.h` 负责上电、时钟、SMMU、GMU 固件、卡死后的恢复（`turnipRevive`）和关闭，`GpuMemory.h`、`GpuProtocol.h` 和 `GpuRegisters.h` 是它用到的页表、消息和寄存器表。`GpuDriver.h` 把它接到真实硬件上，写日志，并按负载和温度调频（规则在 `GpuScale.h`，可用的档位由 `GpuLadder.h` 决定）。
   - `Broker.h` 把桌面的每一帧从显示驱动交给 GPU，再交给屏幕。`FrameClient.h` 让 SurfaceDrag 读取每一帧到达屏幕的时间。
   - `X1ECpuMetal.cpp` 向系统登记显卡，写明由哪个驱动绘制。
-- `drivers/gpu/turnip/` 把 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)（1.2.0，提交 13d1782，内核部分取自提交 9800a18；BSD-2-Clause-Patent，内核部分和 Mesa 补丁为 MIT）编给 Adreno X2-85：
-  - `pin.toml` 记录三个上游提交：驱动和着色器编译器所用的 TurnipMetal，内核部分所用的较早的 TurnipMetal（我们的补丁是按它写的），以及内核核心所配的硬件驱动 [onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（提交 c19de4b，MIT，为 Adreno 830 写的）。
+- `drivers/gpu/turnip/` 把 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)（1.2.0，提交 13d1782；BSD-2-Clause-Patent，内核部分和 Mesa 补丁为 MIT）编给 Adreno X2-85：
+  - `pin.toml` 记录三个上游提交：驱动和着色器编译器所用的 TurnipMetal，内核部分所用的 TurnipMetal（目前是同一个提交），以及内核核心所配的硬件驱动 [onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos)（提交 c19de4b，MIT，为 Adreno 830 写的）。
   - `patches/` 把芯片从 Adreno 830 换成 X2-85，并让上游的测试能在 Mac 上运行。`hardware/` 换成 Surface 这颗 GPU 的命令环和地址布局。
     - `patches/0013` 让计算核函数通过纹理单元读取只读缓冲区，最快约两倍。补丁开头写明什么时候可以这样读，不满足就照旧按地址读。给某个程序设置环境变量 `TURNIPMETAL_BUFFER_VIEWS=0`，就只对它关闭。`diagnostics/gpubuffers/` 用随机核函数比较两种读法。
     - `patches/0014` 把编译器的标识放进每个着色器的键里。Metal 存在硬盘上的缓存自己分不清两个编译器，换了编译器后会拿到旧编译器的代码，反过来也一样。`diagnostics/gpucache/` 用两个驱动互相检查，也检查二进制归档。编译器有改动的驱动，安装前要先运行它。

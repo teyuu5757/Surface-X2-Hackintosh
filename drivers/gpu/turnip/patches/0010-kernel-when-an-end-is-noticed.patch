@@ -6,39 +6,24 @@ A job ends on the GPU at one moment, and the CPU knows of it at a later one: wit
 when somebody looks next. A job of another ring that waits for it starts only then. The Surface's driver measures that time, for its journal and
 to decide whether its interrupt can be relied on.
 
+diff --git a/kernel/GpuDevice.h b/kernel/GpuDevice.h
+index d2216b2..90fe4c1 100644
 --- a/kernel/GpuDevice.h
 +++ b/kernel/GpuDevice.h
-@@ -135,6 +135,8 @@
-      * its watch. run becomes that write's when it ended later than the run there. */
-     IOReturn waitSurface(const void *surface,uint64_t deadline,GpuRun *run);
+@@ -153,6 +153,8 @@ public:
+     /* The owner makes a surface purgeable, or wants what is in it to stay. */
+     void surfacePurgeable(const void *watch,bool purgeable);
  
 +    /* GpuScheduler::whenNoticed. */
 +    void whenNoticed(void (*noticed)()) {scheduler_.whenNoticed(noticed);}
      /* The fence interrupt. */
      void completed() {if(started_)scheduler_.complete();}
      /* Soon after it, on a thread: references go, waiting jobs get their turn. */
---- a/kernel/GpuScheduler.h
-+++ b/kernel/GpuScheduler.h
-@@ -78,6 +78,8 @@
-     GpuJob *rewind(bool blame,Replay &replay);
-     template<class F> void eachPending(F f) {for(GpuJob *job=pending_.first;job;job=job->next)f(job);}
-     GpuSpin &completion() {return completion_;}
-+    /* Called whenever complete() found that something was done: from any context, the fence interrupt's too, so it may take no lock. */
-+    void whenNoticed(void (*noticed)()) {__atomic_store_n(&noticed_,noticed,__ATOMIC_RELEASE);}
-     /* Under completion(): the first job of the ring that has had work longest, and how many are on all of them. */
-     const GpuJob *oldest(unsigned *jobs,uint64_t *since) const
-     {
-@@ -108,6 +110,7 @@
-     GpuJobList done_;
-     uint64_t placed_=0;                                /* jobs put on the rings */
-     bool halted_=false;
-+    void (*noticed_)()=nullptr;
-     unsigned ringFor(GpuJob *) const;
-     unsigned freeRing() const;
-     IOReturn emit(GpuJob *,unsigned ring);
+diff --git a/kernel/GpuScheduler.cpp b/kernel/GpuScheduler.cpp
+index 370b59d..91c5499 100644
 --- a/kernel/GpuScheduler.cpp
 +++ b/kernel/GpuScheduler.cpp
-@@ -136,13 +136,16 @@
+@@ -136,13 +136,16 @@ void GpuScheduler::bound(GpuJob *job)
  bool GpuScheduler::complete()
  {
      rings_->look();
@@ -60,3 +45,24 @@ to decide whether its interrupt can be relied on.
      return any;
  }
  
+diff --git a/kernel/GpuScheduler.h b/kernel/GpuScheduler.h
+index 96c1321..6c2f14e 100644
+--- a/kernel/GpuScheduler.h
++++ b/kernel/GpuScheduler.h
+@@ -79,6 +79,8 @@ public:
+     GpuJob *rewind(bool blame,Replay &replay);
+     template<class F> void eachPending(F f) {for(GpuJob *job=pending_.first;job;job=job->next)f(job);}
+     GpuSpin &completion() {return completion_;}
++    /* Called whenever complete() found that something was done: from any context, the fence interrupt's too, so it may take no lock. */
++    void whenNoticed(void (*noticed)()) {__atomic_store_n(&noticed_,noticed,__ATOMIC_RELEASE);}
+     /* Under completion(): the first job of the ring that has had work longest, and how many are on all of them. */
+     const GpuJob *oldest(unsigned *jobs,uint64_t *since) const
+     {
+@@ -109,6 +111,7 @@ private:
+     GpuJobList done_;
+     uint64_t placed_=0;                                /* jobs put on the rings */
+     bool halted_=false;
++    void (*noticed_)()=nullptr;
+     unsigned ringFor(GpuJob *) const;
+     unsigned freeRing() const;
+     IOReturn emit(GpuJob *,unsigned ring);

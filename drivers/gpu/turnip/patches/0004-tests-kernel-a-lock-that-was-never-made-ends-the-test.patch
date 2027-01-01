@@ -8,29 +8,29 @@ rings that were never attached, and the machine reset. Only the host's part of t
 whose own lock was never made, make it.
 
 diff --git a/kernel/GpuPlatform.h b/kernel/GpuPlatform.h
-index 4bbcc42..ed66f46 100644
+index b07dc1e..ee9f51a 100644
 --- a/kernel/GpuPlatform.h
 +++ b/kernel/GpuPlatform.h
-@@ -71,6 +71,7 @@ public:
+@@ -79,6 +79,7 @@ public:
      void unlock() {IOSimpleLockUnlockEnableInterrupt(lock_,interrupts_);}
  };
  #else
 +#include <stdlib.h>
+ #include <functional>
  #include <mutex>
  struct GpuCall;
- uint64_t GpuNow(void);
-@@ -88,9 +89,11 @@ void GpuSleepUs(uint32_t microseconds);
- void GpuDelayUs(uint32_t microseconds);
+@@ -101,9 +102,11 @@ inline std::function<void(const void *mutex)> HostUnlocked;
+ /* As with XNU's (lck_mtx_lock_fastpath in osfmk/kern/lock_mtx.c), an owner that takes it again is behind those who wait for it. */
  class GpuMutex {
-     std::mutex m_;
+     std::mutex next_,m_;
 +    bool made_=false;
  public:
 -    bool init() {return true;}
--    void lock() {m_.lock();}
+-    void lock() {const std::lock_guard<std::mutex> turn(next_);m_.lock();}
 +    bool init() {made_=true;return true;}
 +    /* In the kernel the lock is a null pointer until then. */
-+    void lock() {if(!made_)abort();m_.lock();}
-     void unlock() {m_.unlock();}
++    void lock() {if(!made_)abort();const std::lock_guard<std::mutex> turn(next_);m_.lock();}
+     void unlock() {m_.unlock();if(HostUnlocked)HostUnlocked(this);}
  };
  using GpuSpin=GpuMutex;
 diff --git a/tests/kernel/fake/GpuMachine.h b/tests/kernel/fake/GpuMachine.h
