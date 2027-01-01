@@ -889,12 +889,12 @@ while :; do date >>/{MARK}.txt; done
             with data_volume(disk / "nvme.img", "readOnly") as data:
                 said = (data / f"{MARK}.txt").read_text(errors="replace")
             print(said, flush=True)
-            compressed(said, 16384 if os.environ.get("SURFACE_PAGES") == "16" else 4096)
+            compressed(said, 4096 if os.environ.get("SURFACE_PAGES") == "4" else 16384)
         if how == "pages":
             with data_volume(disk / "nvme.img", "readOnly") as data:
                 said = (data / f"{MARK}.txt").read_text(errors="replace")
             print(said, flush=True)
-            pages(said, 16384 if os.environ.get("SURFACE_PAGES") == "16" else 4096)
+            pages(said, 4096 if os.environ.get("SURFACE_PAGES") == "4" else 16384)
         if how == "empty":
             # Nothing was written out by the program itself. Nothing may be lost, and nothing left half done.
             whole = image.attach(disk / "nvme.img")

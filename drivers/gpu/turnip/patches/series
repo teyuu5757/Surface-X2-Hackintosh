@@ -22,6 +22,5 @@
 0024-a-pass-of-two-tiles-may-be-faster-without-them.patch
 0025-kernel-what-a-submission-costs-by-place.patch
 0026-kernel-one-look-less-for-each-submission.patch
-
 0027-private-memory-may-use-the-system-cache.patch
 0028-the-buffer-of-binned-triangles-begins-with-what-is-drawn.patch
