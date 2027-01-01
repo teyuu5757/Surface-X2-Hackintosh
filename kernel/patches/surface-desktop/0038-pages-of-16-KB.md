@@ -6,7 +6,7 @@ For patch `0038`, the boot argument `surface-pages=16`. The kernel and every pro
 4 KB. Whoever changes a driver later: a page of the *kernel* (`PAGE_SIZE`, what `getPhysicalSegment`, `ptoa` and page numbers mean) and a page of a
 *device's table* (SMMU, Stage 2, NVMe, GPU: 4096 here) are two things.
 
-**State:** tried in the emulator only. The Surface is not started with it (`installer/desktop.py`, `page_args`) until every row below is done.
+**State:** what every start has since 27.3-1.0.17, on the Surface and in the emulator (`installer/desktop.py`, `page_args`). `SURFACE_PAGES=4` in the environment builds one with 4 KB.
 
 How sure a row is: **followed** = the call was followed to its end and every constant looked up; **read** = the place itself was read; **inferred** = concluded.
 
@@ -29,7 +29,7 @@ How sure a row is: **followed** = the call was followed to its end and every con
 | TurnipMetal `kernel/GpuCache.cpp`, `GpuCacheSetWriteCombined()` | counted page numbers in 4096: would have changed the cache attributes of other pages | followed | done, `patches/0015` of the GPU, host cases with both sizes |
 | TurnipMetal `kernel/GpuMemory.cpp`, the driver's own buffers | as small as 4 KB: a page with somebody else's data in it would have become write-combined, and what was in the cache of it lost | followed | done, `patches/0015`: whole pages. On the Surface since 27.3-1.0.9 with pages of 4 KB, no change seen |
 | Cacheable windows onto memory, next table | 16 KB are mapped where fewer are checked | read; that reading ahead into a neighbour can stop the machine is inferred | done: exact windows, `0040` and `platform/handoff/ExactWindow.h` |
-| `tests/kernel/kc_guest.py` | expects `_page_size` 4096 | read | open, only the small start without a desktop |
+| `tests/kernel/kc_guest.py`, `userspace/smp`, `userspace/storage` | expect 4096 | read | right as it is: these small starts have a line of their own without the argument, and so 4 KB |
 
 ## Cacheable windows onto memory that is not the kernel's
 
@@ -94,9 +94,11 @@ nothing wrong on twelve cores, nor `fill` with 18 GB, of which 9 GB were swapped
 work: 16 KB of new memory 2466 ns with pages of 4 KB and 815 ns with 16; starting `zsh`, `perl` and `osascript` 2.58, 8.93 and 31.33 ms, and 2.25, 7.94 and 28.17. The kernel itself
 needs about 270 to 300 MB less. Not compared yet: the disk and swap on the same evening, and making a thread, whose runs spread too far.
 
-Only as a version on trial: `SURFACE_PAGES=16` takes `SURFACE_PAGES_TRIAL=1` with it (`installer/desktop.py`), and `installer/start_update.py` refuses these pages for the version
-that stays and for the one before. So the start after it has 4 KB again, however the trial ended. Nothing on the disk is known to depend on the size from one start to the
-next (read); `tests/system/run_internal.py off WORK back` is the test for it, with 16 KB first and then 4 KB on the same disk.
+The whole start line is compiled into the loader, so the size belongs to a version and cannot be changed in the menu; the last one with 4 KB is 27.3-1.0.15. Nothing on the disk is known
+to depend on the size from one start to the next (read); `tests/system/run_internal.py off WORK back` is the test for it, with 16 KB first and then 4 KB on the same disk (passed).
+
+A reason of its own for 16 KB: Apple counts some limits in pages. Background programs may hold 50000 of them at the most before they are compressed (`VM_PAGE_BACKGROUND_TARGET_MAX`),
+which is 195 MB with pages of 4 KB. With 16 KB it is a 25th of the memory, 655 MB here, as on a Mac of this size (read).
 
 ## Left as Apple has it
 

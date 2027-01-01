@@ -20,11 +20,11 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 | Starting `osascript` | 31.3 ms | **28.2 ms** |
 | From the kernel's start to the first picture | 2.68 and 2.69 s | **2.61 s** |
 | System call, `stat`, pipe | the same | the same |
-| Internal disk, reading / writing | 6.9 / 5.6 GB/s | 7.0 / 5.6 GB/s |
+| Internal disk, 4 programs reading / writing in order | 6.9 / 5.6 GB/s (an earlier version) | 7.0 / 5.6 GB/s |
 
-- **Once open, programs run as fast as before.** The processor's own tables still have one entry for each 4 KB; what changed is how much the system prepares and keeps account of at a time.
+- **Once open, programs should run as fast as before** [inferred]. The processor's own tables still have one entry for each 4 KB; what changed is how much the system prepares and keeps account of at a time.
 - **Memory:** the kernel itself needs about 270 to 300 MB less, for it has a quarter of the pages to keep account of. Each program takes a little more, `osascript` 26.4 MB instead of 20.8. Apple counts in pages how much background programs may hold before they are compressed: 195 MB with 4 KB and 655 MB with 16 KB, as on a Mac.
-- **Not clear yet:** making a thread takes one of two times with either size, about 11 or 12 µs, and the slower one came up more often with 16 KB. There were too few runs to tell it from chance.
+- **Not clear yet:** making a thread takes one of two times with either size, about 11 or 12 µs, and the slower one came up more often with 16 KB. There were too few runs to tell it from chance. And one program that reads 4 KB at a time from the disk gets 84 MB/s, where it was 93 with 27.3-0.10.15 and pages of 4 KB. That was one run against an old version, so it has to be measured again with both sizes on the same day.
 - **The way back to 4 KB** is 27.3-1.0.15. Changing the argument by hand in the start menu does not work, because the boot loader refuses a changed line.
 
 | [Measured] 200 very small GPU jobs in a row | 27.3-1.0.15 | 27.3-1.0.17 |
