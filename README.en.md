@@ -49,7 +49,7 @@ These are the results of 27.3-1.0.17, measured on this Surface on 2 January 2027
 | Thunderbolt disk (27.3-0.9.52) | reads **3.0 GB/s**, writes **2.6 GB/s** |
 | Video in hardware | decodes **210 frames** a second in 4K and **138** in 8K (H.264) |
 | NPU | ready **0.9 s** after the kernel starts, reads the text in a picture in about **0.28 s** |
-| Geekbench 7, processor | **2709** single-core, **16267** multi-core |
+| Geekbench 7, processor | **2715** single-core, **16271** multi-core |
 | Geekbench 7, graphics | **22281** in Metal |
 | Power when idle (27.3-0.9.36) | **4.7 W** for the whole machine, with the display on |
 

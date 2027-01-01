@@ -27,6 +27,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - Less data is in the 12 MB that each group of cores has for itself, and much more does not fit, so neither changes much. Reading and writing in order are as fast as before.
 - **A word goes to the disk before it is turned on.** Should the machine stop there, the next start of the same version leaves it out. The start argument `surface_cpu_cache=0` leaves it off.
 - [Measured] After the start its size reads 7.5 MB and its state is on. A dragged window averages 119.5 and 119.7 frames a second, the slowest 1% are 89 and 108, the first within a minute of the start. The memory that can be used is the same, and all 42 kinds of drivers are there.
+- [Measured] Geekbench 7, the better of two runs each: **2715** single-core, **16271** multi-core and 22202 in Metal. They were 2709, 16267 and 22281 before, so the benchmark hardly uses this cache.
 - **Not tried yet:** sleeping and waking with it on. Linux does not touch these settings before or after sleep.
 - [Host] 74 tests pass.
 
