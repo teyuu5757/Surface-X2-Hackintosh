@@ -37,6 +37,7 @@
                                               in the environment, here and for scripts/release/virt.sh, pages have 16 KB.
                                               back: what a version on trial with pages of 16 KB leaves behind. A start with 16 KB writes files, the
                                               next one on the same disk has 4 KB, reads them back and writes more; then the file system is checked.
+                                              "virt.sh DIR IDS back" makes the start files of both: the loader has the start line in it, and takes no other.
                                               Works on a copy of the disk with the present start files
   run_internal.py turn WORK                   the picture turned to each side by WindowServer, asked by our program (userspace/rotation), on a copy of
                                               the disk. WORK/turn-*.ppm are the pictures, to be looked at
@@ -158,22 +159,10 @@ def service(data, script):
         f.truncate()
 
 
-def paged(text, kib):
-    """The menu's file with the wish for pages of KIB, whatever it had before."""
-    text = re.sub(r" surface-pages=\w+", "", text)
-    line, = re.findall(r'^args = ".*"$', text, re.M)
-    return text.replace(line, line[:-1] + ' surface-pages=16"') if kib == 16 else text
-
-
-def boot_part(disk, first, sectors, kib=None):
-    words, files = disk.parent / last_words.NAME, BASE / "esp-own/EFI"
+def boot_part(disk, first, sectors, files="esp-own"):
+    words = disk.parent / last_words.NAME
     words.write_bytes(last_words.content())
-    if kib:
-        files = disk.parent / f"EFI-{kib}"
-        sp.run(["/bin/cp", "-cR", BASE / "esp-own/EFI", files], check=True)
-        menu = files / "UniXNU/unixnu.toml"
-        menu.write_text(paged(menu.read_text(), kib))
-    fat(disk, first, sectors, "SURFACEX2", [(words, last_words.NAME), (files, "EFI"), (BASE / "esp-own/License-corecrypto.txt", "License-corecrypto.txt")])
+    fat(disk, first, sectors, "SURFACEX2", [(words, last_words.NAME), (BASE / files / "EFI", "EFI"), (BASE / files / "License-corecrypto.txt", "License-corecrypto.txt")])
 
 
 def partition(disk, first, sectors):
@@ -940,6 +929,13 @@ sync; /sbin/shutdown -h now"""
 
 
 def back(work):
+    starts = ((16, "esp-own-16", MARK + ".first"), (4, "esp-own", MARK + ".txt"))
+    for kib, files, _ in starts:
+        folder = BASE / files / "EFI/UniXNU"
+        words = re.findall(r'^args = "(.*)"$', (folder / "unixnu.toml").read_text(), re.M) if folder.exists() else []
+        # The line is in the loader, too, and has to be the same there.
+        if len(words) != 1 or ("surface-pages=16" in words[0]) != (kib == 16) or words[0].encode("utf-16-le") + b"\0\0" not in (folder / "DarwinBoot.efi").read_bytes():
+            raise SystemExit(f"{files} has no start files for pages of {kib} KB: scripts/release/virt.sh DIR IDS back")
     facts, disk = json.loads((work / "facts.json").read_text()), work / "off-back"
     shutil.rmtree(disk, ignore_errors=True)
     disk.mkdir(mode=0o700)
@@ -950,9 +946,9 @@ def back(work):
             for name in ("", ".txt", ".first"):
                 (data / (MARK + name)).unlink(missing_ok=True)
             service(data, BACK)
-        for kib, file in ((16, MARK + ".first"), (4, MARK + ".txt")):
+        for kib, files, file in starts:
             shutil.copyfile(FIRMWARE / "edk2-aarch64-vars.fd", disk / "vars.fd")
-            boot_part(nvme, *facts["ours"][0], kib)
+            boot_part(nvme, *facts["ours"][0], files)
             with emptied(nvme, 2048):
                 whole_system(disk, f"back-{kib}", False, Off("back", Path(tempfile.mkdtemp()), work / f"off-back-{kib}-console.log"), 1800, more=("-no-reboot",))
             with data_volume(nvme, "readOnly") as data:
