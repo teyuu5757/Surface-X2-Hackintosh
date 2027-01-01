@@ -1,0 +1,38 @@
+SPDX-License-Identifier: MIT
+
+a830rings: a ring that has nothing to say is not asked
+
+The page in which the CP writes the number of the last finished job is not cacheable, as it has to be, and a read of it takes 0.23 us (27.3-1.0.15: 0.94 for
+four). One look asks twelve times, with the rings' lock held and no interrupts, and there are four looks for each job. Three of the four rings are mostly
+empty: their number has been seen, and no other can come before they get another job. So they are not read.
+
+diff --git a/adreno830/NativeAdrenoRing.h b/adreno830/NativeAdrenoRing.h
+index bc3c05f..f738130 100644
+--- a/adreno830/NativeAdrenoRing.h
++++ b/adreno830/NativeAdrenoRing.h
+@@ -78,6 +78,7 @@ class NativeAdrenoRing final {
+     NativeAdrenoRingRegs regs_{};
+     NativeAdrenoRingWptrStats wptr_{};
+     volatile uint32_t *ring_=nullptr,*fence_=nullptr;
++    mutable uint32_t seen_=0;                          /* a number that was done when somebody looked */
+     size_t ring_bytes_=0,fence_bytes_=0;
+     uint64_t ring_iova_=0,fence_iova_=0;
+     NativeAdrenoRingSwitch switch_{};
+@@ -132,7 +133,16 @@ public:
+     bool attached() const {return attached_;}
+     bool poisoned() const {return __atomic_load_n(&poisoned_,__ATOMIC_ACQUIRE);}
+     uint32_t lastSubmitted() const {return __atomic_load_n(&issued_,__ATOMIC_ACQUIRE);}
+-    uint32_t completed() const {return __atomic_load_n(&fence_[1],__ATOMIC_ACQUIRE);}
++    /* The page is not cacheable, and a read of it takes the CPU a quarter of a microsecond. A ring whose last number has been seen has no other until
++     * it gets another job, so it is not asked. */
++    uint32_t completed() const
++    {
++        const uint32_t issued=lastSubmitted(),seen=__atomic_load_n(&seen_,__ATOMIC_ACQUIRE);
++        if(seen==issued)return seen;
++        const uint32_t now=__atomic_load_n(&fence_[1],__ATOMIC_ACQUIRE);
++        __atomic_store_n(&seen_,now,__ATOMIC_RELEASE);     /* an older one by a slower CPU only means one more read */
++        return now;
++    }
+     uint32_t writeIndex() const {return __atomic_load_n(&next_,__ATOMIC_ACQUIRE);}
+     size_t ringBytes() const {return ring_bytes_;}
+     uint64_t ringIova() const {return ring_iova_;}
