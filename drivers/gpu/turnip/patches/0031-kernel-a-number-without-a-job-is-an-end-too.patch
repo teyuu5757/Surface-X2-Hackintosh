@@ -1,0 +1,50 @@
+SPDX-License-Identifier: MIT
+
+kernel: a number without a job is an end, too
+
+While one job has the GPU for more than a second, tick() sends a number without a job to another ring, which has the command processor change rings and so
+shows that it is alive. When that number was out its interrupt came, and complete() found no job to it: whoever counts the time from an interrupt to the
+notice (whenNoticed) then waited for the next job's end, and took the time until then for a late notice. 27.3-1.0.17 had one of 650 ms in its journal, in
+the minute of a test that computes for two seconds. Nothing had stood still. Now that end counts as noticed.
+
+diff --git a/kernel/GpuScheduler.cpp b/kernel/GpuScheduler.cpp
+index 4a7b2fc..b370817 100644
+--- a/kernel/GpuScheduler.cpp
++++ b/kernel/GpuScheduler.cpp
+@@ -188,6 +188,8 @@ bool GpuScheduler::collect()
+             Lane &lane=lanes_[ring];
+             const uint32_t fence=rings_->completed(ring);
+             for(;lane.running.first && passed(fence,lane.running.first->seq);any=true)finish(lane.running.pop(),ring);
++            /* Nobody's job, but an end that has been noticed: whoever keeps count would wait for the next one. */
++            if(lane.beat && passed(fence,lane.beat)) {lane.beat=0;any=true;}
+         }
+     }
+     if(any)if(void (*const noticed)()=__atomic_load_n(&noticed_,__ATOMIC_ACQUIRE))noticed();
+@@ -226,7 +228,14 @@ bool GpuScheduler::tick()
+     }
+     if(halted_)return false;
+     uint32_t seq;
+-    return !rings_->submit(current==GpuRings::Desktop,0,nullptr,0,&seq);
++    const unsigned other=current==GpuRings::Desktop;
++    if(rings_->submit(other,0,nullptr,0,&seq))return false;
++    {
++        GpuHeld held(completion_);
++        lanes_[other].beat=seq;
++    }
++    collect();                                         /* it may be out by now */
++    return true;
+ }
+ 
+ GpuJob *GpuScheduler::rewind(bool blame,Replay &replay)
+diff --git a/kernel/GpuScheduler.h b/kernel/GpuScheduler.h
+index a9835ac..1476fca 100644
+--- a/kernel/GpuScheduler.h
++++ b/kernel/GpuScheduler.h
+@@ -126,6 +126,7 @@ private:
+         uint64_t charged=0;                            /* what the ring had had of the GPU when its last job was done */
+         uint64_t expected=0,last=0;                    /* what its jobs will need, as their programs' jobs usually do; what the last one will */
+         uint32_t ticked=0,jobs=0;
++        uint32_t beat=0;                               /* the number without a job that tick() sent to it, until it is out; or 0 */
+         unsigned depth() const {return __atomic_load_n(&jobs,__ATOMIC_RELAXED);}
+     };
+     GpuSpin completion_;

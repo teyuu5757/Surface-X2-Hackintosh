@@ -21,6 +21,7 @@
 #include "Evidence.h"
 #include "MoreBoard.h"
 #include "CacheSwitch.h"
+#include "EnergySwitch.h"
 #include "ModeSwitch.h"
 
 class SurfacePlatform : public IOService {
@@ -41,6 +42,7 @@ private:
     surface6::LogStore log;
     surface6::Shared shared;            // zero from OSObject's allocation
     surface6::CacheBoard cache;         // so is this
+    surface6::EnergyBoard energy;       // and this
 };
 OSDefineMetaClassAndStructors(SurfacePlatform, IOService)
 
@@ -74,11 +76,14 @@ bool SurfacePlatform::start(IOService *provider)
     lock = IOLockAlloc();
     logLock = IOLockAlloc();
     cache.guard = IOLockAlloc();
-    if (!lock || !logLock || !cache.guard) return false;
+    energy.guard = IOLockAlloc();
+    if (!lock || !logLock || !cache.guard || !energy.guard) return false;
     surface6::CacheSwitch::board = &cache;
     sysctl_register_oid(&surface6::sysctl__debug_surface_cache);
     surface6::ModeSwitch::shared = &shared;
     sysctl_register_oid(&surface6::sysctl__debug_surface_mode);
+    surface6::EnergySwitch::board = &energy;
+    sysctl_register_oid(&surface6::sysctl__debug_surface_power);
     log.text = static_cast<char *>(IOMallocData(surface6::LogStore::size));  // without it lines are counted, not kept
     surface6::milestone("SurfaceAtPlatform");
     read();
@@ -129,6 +134,7 @@ void SurfacePlatform::free()
     if (logLock) IOLockFree(logLock);
     // This driver never leaves once it has started; where its start fails nobody knows of the cache yet.
     if (cache.guard && surface6::CacheSwitch::board != &cache) IOLockFree(cache.guard);
+    if (energy.guard && surface6::EnergySwitch::board != &energy) IOLockFree(energy.guard);
     IOService::free();
 }
 

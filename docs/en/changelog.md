@@ -8,6 +8,31 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.1 (2027-01-02)
+
+**Power can be read while the charger is connected, and the largest GPU buffer can really be had.**
+
+- **The chip's own energy counters can be read: `debug.surface_power`.** Off after every start, turned on by an administrator, and only read, never written. It shows the milliwatts of `sys` (the whole machine), the chip, the memory, the two groups of processor cores, the GPU and others. The addresses come from Qualcomm's public patches for Linux.
+- **A program can have the largest GPU buffer that the system promises.** The system named about 4 GiB, and refused it when a program asked. Now both agree: 4 GiB less 16 KB.
+- [Measured] Buffers of 1, 3 and 4 GiB: 323 reads, writes and copies all right, in both ways of asking.
+- [Measured] The first reads of the counters did not restart the machine. With the charger connected and the screen locked, 30 s at rest: `sys` 9403 mW, chip 2545, memory 281, GPU 533.
+- [Measured] 240 pictures all right, memory complete, no crash, confirmed.
+- Not known: whether `sys` is the true power of the whole machine; it has not been compared with the battery's figures with the charger unplugged. `usb1` shows 17090 mW, more than `sys`; what it means is unclear. The figures under load were not complete when this was written.
+- [Host] 79 tests passed.
+
+## 27.3-1.1.0 (2027-01-02)
+
+**A notice of touches for the on-screen keyboard, and how much network each program uses.**
+
+- **A program can be told that a finger has just touched the screen.** The touch driver has a number, `SurfaceTaps`, that goes up by one for each finger put down. The on-screen keyboard of the control center uses it to know that a text field was tapped. It is a count alone, without places, and it is not in the journal.
+- **The system can count the TCP traffic of each program.** macOS 27.3 wants at least 848 bytes of details about a connection, and the published source makes 832, so every one was thrown away. The 16 bytes are there now, at the place where they were measured on a Mac.
+- **A GPU clock for the desktop's own work, for now behind a switch: `debug.surface_gpu_desk`.** While no program uses the GPU, the clock follows the time that the desktop really needs for a picture, which can save power. It is off at every start. Whether it will be on by itself is decided once the smoothness has been measured with the screen unlocked.
+- [Measured] The details of a TCP connection went from 832 to 848 bytes, and an update has 512, both as on a Mac. `nettop` lists 25 programs, 18 of them with traffic.
+- [Measured] `SurfaceTaps` is there and is 0 after the start. Nobody has tried it with a finger yet.
+- [Measured] 240 pictures all right, memory complete, no crash. GPU memory, tested on 1.0.21: buffers of 1 GiB and 3 GiB, 158 checks of reads, writes and copies all right, and the memory is back 12–46 ms after use.
+- Not known: how much power the switch for the desktop's GPU clock saves and whether it costs smoothness. Neither was measured. The screen was locked during this test, so there are no figures for dragging a window either.
+- [Host] 78 tests pass. [Emulator] The restart and the page tests pass.
+
 ## 27.3-1.0.21 (2027-01-02)
 
 **Three performance modes, and a picture that moves a little against burn-in. Both are as before after a start and change something only when chosen.**
