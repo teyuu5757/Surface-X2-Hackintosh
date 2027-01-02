@@ -220,8 +220,7 @@ def main(arguments):
             {0x80000001: "on"}.get(row["gate"], "NOT ON, %x" % row["gate"]), row["proof"] / 1000, row["full"] / 1000)      # since 27.3-0.0.23
         print("  clock: now %d MHz, at most %d%s; %.1f C, hottest %.1f; %d votes, %d refused; the GPU had work for %.1f s; %s%s" % (CLOCKS[row["level"] - 1],
               CLOCKS[row["most"] - 1], " (being tried)" if row["trying"] else "", row["heat"] / 10, row["hottest"] / 10, row["votes"], row["fails"], row["busy"] / 1000, spent, gate)
-              + {1: "; to save power", 2: "; for performance"}.get(row.get("mode"), "")      # debug.surface_mode
-              + ("; %.1f s by the rule for the desktop alone" % (row["desk"] / 1000) if row.get("desk") else ""))
+              + {1: "; to save power", 2: "; for performance"}.get(row.get("mode"), ""))      # debug.surface_mode
     if found["line"]:
         for text in interrupt(found["line"], found["late"]):
             print("  " + text)

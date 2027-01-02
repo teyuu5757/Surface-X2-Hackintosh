@@ -35,9 +35,8 @@ static inline int registerSleepWakeInterest(IOServiceInterestHandler h, void *wh
 struct IOService { static bool getPMRootDomain() { return true; } virtual ~IOService() {} virtual bool start(IOService *) { return true; } void registerService() {} };
 
 struct Done {};
-static void film(uint64_t us, bool disk);          // a hundred pictures a second, and programs that wait for the disk
 struct Machine {
-    enum Case { Good, Capped, Deaf, NoTable, Skipped, Falls, Lowered, Garbage, DeadCore, OnBattery, Slow, FastDeaf, NoFast, Burst, Sleeps, Refuses, Modes, Early, FallsSaving, FirstDeaf, SleepsSaving, Film, FilmAndDisk } what = Good;
+    enum Case { Good, Capped, Deaf, NoTable, Skipped, Falls, Lowered, Garbage, DeadCore, OnBattery, Slow, FastDeaf, NoFast, Burst, Sleeps, Refuses, Modes, Early, FallsSaving, FirstDeaf, SleepsSaving } what = Good;
     uint64_t us = 9000000, limit = 0;
     std::string file, trail;
     bool have = false;
@@ -83,7 +82,6 @@ struct Machine {
     {
         us += t;
         if (what == OnBattery && us > 12000000) load = 100;
-        if (what == Film || what == FilmAndDisk) film(us, what == FilmAndDisk);
         if (what == Falls || what == FallsSaving) load = us / 1000000 % 2 ? 100 : 5;       // so that levels are asked for
         for (unsigned i = 0; i < 12; ++i) idle[i] += t * 192 / 10 * (100 - (what == Garbage && us > 40000000 ? 900 : cores >> i & 1 ? load : 0)) / 100;
         if (limit && us > limit) throw Done();

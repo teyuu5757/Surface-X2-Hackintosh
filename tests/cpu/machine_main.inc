@@ -85,11 +85,6 @@ static kern_return_t cpu_xcall(int n, void (*f)(void *), void *p)
     f(p);
     return KERN_SUCCESS;
 }
-static void film(uint64_t us, bool disk)
-{
-    surface6::board.frames = unsigned(us / 10000);
-    if (disk) surface6::board.disk = unsigned(us / 100);
-}
 static void run(Machine::Case what, const char *before, unsigned seconds, void (*look)(), bool orderly = false)
 {
     hw = Machine();
@@ -226,15 +221,6 @@ int main(int argc, char **)
         assert(surface_clock_slow == 0xfff);
     });
     run(M::OnBattery, nullptr, 80, [] { assert(!surface_clock_slow); });        // at the highest level nobody has to ask
-    // A film and little beside it. As ever both groups have what pictures get; with debug.surface_calm 2.2 GHz, but not while programs wait for the disk.
-    for (const int wanted : {0, 1, 0}) for (const M::Case what : {M::Film, M::FilmAndDisk}) {
-        calmWanted = wanted;
-        run(what, nullptr, 60, [] {
-            const bool calm = calmWanted && hw.what == M::Film;
-            assert(!SAYS("cpu state=5") && (calm ? hw.mhz(0) == 2227 && hw.mhz(6) == 2208 : hw.mhz(0) >= 3072 && hw.mhz(6) >= 3436));
-        });
-    }
-    calmWanted = 0;
     // The modes.
     for (const bool external : {true, false}) for (const unsigned warmth : {450u, 950u}) for (const unsigned load : {100u, 5u})
         for (const unsigned m : {0u, 1u, 0u, 2u, 0u, 1u, 2u, 1u, 0u}) {

@@ -32,7 +32,6 @@
 #include "../../platform/Window.h"
 #include "CorePick.h"
 #include "CpuScale.h"
-
 #include "ClockNote.h"
 #include "HeatNote.h"
 #include "MemoryClock.h"
@@ -604,7 +603,7 @@ unsigned SurfaceCPU::govern()
             ++t.samples;
             const unsigned is = g.mhz[g.at];
             t.ms[is < 1500 ? 0 : is < 2500 ? 1 : is < 3450 ? 2 : 3] += passed;
-            const unsigned want = g.next(busy[n], together[n], moving, power, now, shows && !works && __atomic_load_n(&calmWanted, __ATOMIC_RELAXED) == 1);
+            const unsigned want = g.next(busy[n], together[n], moving, power, now);
             if (want == g.at || !governed[n]) continue;
             if (const unsigned why = set(n, want)) {
                 ++fails;
