@@ -18,6 +18,7 @@ static struct Like { double size, slowly, each, bursts, crowds, disk, programs; 
 //   all together       828 1218 1835 3104             798 1117 2280 5044
 //   the clock         1996 2227 3072 4032            1944 2358 3327 4038
 //   all cores, the faster, the slower group alone: 1, 14, 83 %; measured 2, 10, 88.
+static uint64_t filmSeed = 88172645463325252ull;        // another one is another film of the same kind
 struct Desk {
     enum Scene : unsigned { Wallpaper, Drag, Still, Film };
     enum Event : unsigned { None, Program, Single, Twelve, Waits, Mixed };
@@ -40,14 +41,22 @@ struct Desk {
     uint64_t touched = 0;
     double waited = 0;
     Desk() { wanted = 0; for (int &c : on) c = -1; }
-    // Measured on the Surface (27.3-1.1.17 and -18): one thread alone on the faster group at 4032 MHz 4.5 W and three 8.4, three on the slower one at 3417 MHz 2.5; a film at 2300 and 3450 MHz on the faster
-    // group 1.0 and 1.7, at 2380 on the slower one 0.53. So a group takes something for its clock, something while any of its cores works (ACTIVE), and something for each core that does (EACH).
-    static double idle(unsigned n, double f) { return n ? .06 + .45 * std::pow(f / 3072, 2.5) : .05 + .2 * std::pow(f / 3072, 2.5); }
-    static double volts(double f) { const double v = .55 + .45 * std::pow(f / 4032, 1.3); return v * v; }
-    static double active(unsigned n, double f) { return (n ? .42e-3 : .15e-3) * f * volts(f); }       // watts
-    static double each(unsigned n, double f) { return (n ? .48e-9 : .22e-9) * volts(f); }      // joules for a MHz times a microsecond
+    // What a cycle costs at each clock, in nanojoules, from curve.sh on the Surface (27.3-1.1.18: one thread alone, the group's own counter without its idle part): about the same up to 2841 MHz on the faster
+    // group and 2764 on the slower one, and then ever more. A sixth of it is there as long as any core of the group works (ACTIVE), for three threads took less than three times one. IDLE: for its clock alone.
+    // HUM: what a film takes beyond its work, for it wakes the cores some 8700 times a second.
+    static double cycle(unsigned n, double f)
+    {
+        static constexpr double at[2][10][2] = {{{355, .10}, {902, .11}, {1410, .118}, {1910, .118}, {2179, .137}, {2561, .159}, {2824, .163}, {3116, .233}, {3436, .25}, {4032, .3}},
+                                                {{355, .2}, {1598, .23}, {2277, .30}, {2648, .304}, {2862, .34}, {3044, .406}, {3228, .44}, {3434, .482}, {3794, .572}, {4032, .747}}};
+        for (unsigned i = 1; i < 10; ++i) if (f <= at[n][i][0]) { const auto &a = at[n][i - 1], &b = at[n][i]; return a[1] + (b[1] - a[1]) * (std::max(f, a[0]) - a[0]) / (b[0] - a[0]); }
+        return at[n][9][1];
+    }
+    static double idle(unsigned n, double f) { return n ? .06 + .2 * std::pow(f / 3072, 2.5) : .05 + .1 * std::pow(f / 3072, 2.5); }
+    static double active(unsigned n, double f) { return .15 * cycle(n, f) * f * 1e-3; }       // watts
+    static double each(unsigned n, double f) { return .85e-9 * cycle(n, f); }      // joules for a MHz times a microsecond
+    double hum(unsigned n, double f) const { return scene == Still || n != (hw.cores & 0xfc0 ? 1u : 0u) ? 0 : (n ? .45 : .22) * cycle(n, f) / cycle(n, 2300); }
     // The same numbers each time.
-    uint64_t seed = 88172645463325252ull;
+    uint64_t seed = filmSeed;
     double chance() { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; return double(seed >> 11) / 9007199254740992.; }
     double about(double spread) { const double u = chance() + 1e-12, v = chance(); return std::exp(spread * std::sqrt(-2 * std::log(u)) * std::cos(6.283185307 * v)); }      // 1 in the middle
     double slow = 1;
@@ -137,8 +146,8 @@ struct Desk {
             if (ran[c] >= 3000 && !said[c] && !(on[c] >= int(back))) { said[c] = true; if (surface_clock_slow >> c & 1) wanted = wanted | 1u << c; }
         }
         for (unsigned n = 0; n < 2; ++n) {
-            joules += (idle(n, hw.mhz(6 * n)) + works[n] * active(n, hw.mhz(6 * n))) * us / 1e6;
-            watts[n] += (idle(n, hw.mhz(6 * n)) + works[n] * active(n, hw.mhz(6 * n))) * us / 1e6;
+            joules += (idle(n, hw.mhz(6 * n)) + works[n] * active(n, hw.mhz(6 * n)) + hum(n, hw.mhz(6 * n))) * us / 1e6;
+            watts[n] += (idle(n, hw.mhz(6 * n)) + works[n] * active(n, hw.mhz(6 * n)) + hum(n, hw.mhz(6 * n))) * us / 1e6;
             ms[n] += double(hw.mhz(6 * n)) * us / 1e6;
             changes += was[n] != hw.mhz(6 * n);
             was[n] = hw.mhz(6 * n);

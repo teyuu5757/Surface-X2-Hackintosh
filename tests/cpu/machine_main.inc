@@ -552,7 +552,7 @@ int main(int argc, char **argv)
         deskIdle = 2;
         const Worth now = atDesk(2, scene, Desk::None, argc > 1);
         deskIdle = 0;
-        assert(now.watts < was.watts - .03 && !now.late && now.most < 8300);        // one picture falls into the steps, which set 1536 MHz for a moment
+        assert(now.watts < was.watts - (scene == Desk::Still ? .01 : .03) && !now.late && now.most < 8300);        // one picture falls into the steps, which set 1536 MHz for a moment
         }
     }
     {   // 27.3-1.1.17. Cores that have no work and have not said so are asked again, or their group would never fall. And what the sysctl says of it.

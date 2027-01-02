@@ -280,8 +280,10 @@ struct CpuQuiet {
     enum Why : unsigned { Calm, Input, Program, Busy, Crowd, Work, Disk, Off, Reasons };
     static constexpr unsigned calmMs = 300, littleMs = 600, inputMs = 500;
     // 27.3-1.1.19, debug.surface_quiet_stay: the faster group is asked for in the third look at a thread that works on, not in the second, and left 150 ms after the last sign, not 600. Beside a film it worked for
-    // a tenth of the time and took as much as the slower one in all of it (623 and 559 mW, measured two minutes after a start). On the model (tests/cpu/desk.inc, Film) the cores take 10 to 18 % less, no
-    // picture more is late, and a calculation of 228 ms takes 2 ms longer.
+    // a tenth of the time and took as much as the slower one in all of it (623 and 559 mW, measured two minutes after a start). On the model (tests/cpu/desk.inc, Film) the cores take 13 %
+    // less beside a film and 3 to 15 in other scenes; 169 pictures are late in place of 162, of 28737; and a calculation of 228 ms takes 2 ms longer.
+    //   No limit where the cost of a level begins to rise, 2764 MHz on the slower and 2841 on the faster group (curve.sh), with more only in the second look that needs it: on the model the cores take 5 % less
+    //   beside a film, but all of it comes from the picture's own bursts, and 202 pictures are late. Without those nothing is saved, and no look knows in advance which of them will be late.
     static constexpr unsigned littleStayMs = 150;
     bool stay = false;
     // 27.3-1.1.14, with debug.surface_idle_clock: sooner. On the model (tests/cpu/desk.inc) nothing is slower for it; a real Mac takes its groups down several times a second (measured, M4 Pro).
