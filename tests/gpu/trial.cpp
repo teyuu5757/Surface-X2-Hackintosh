@@ -1246,6 +1246,7 @@ static void offs() {
             bus.said.size()==4 && bus.said[0]==(std::array<unsigned,3>{0x62,o.was,o.is}));break;
         case Trespass: assert(marks=="?-" && o.why==O::NoVote && bus.turns==2 && !bus.revivals && bus.guard.refused==refused);break;
         case Hangs: case HangsDeaf:
+            assert(o.hungUs==300 && (o.hungPower&3)==3 && o.hungState==3);      // it was off in both
             assert(marks=="?-" && worked && o.why==O::Hung && bus.turns==1 && bus.revivals==1 && turnip::poweredThen==(how==Hangs) && turnip::revives==2);break;
         case DeafWatch: assert(marks=="?-" && o.why==O::NoAnswer && bus.turns==2 && !bus.revivals);break;
         case NoDisk: case DiedLast: assert(marks=="?" && o.state==O::Ended && o.why==bus.offAnswer && !bus.turns && !bus.offs);break;

@@ -1036,7 +1036,10 @@ template<class IO, class Pool> struct Trial {
         r.why=why;
         // Once the graphics part is off, a look at its registers ends the machine. Where it may go off by itself it has to be held first; if the GMU does not answer any more, nothing of it is touched
         // until it has been started anew.
-        if (why!=Revival::Switch && io.guard.read(io.guard.on)==OffGate::Guarded) offFail(OffState::Hung);
+        if (why!=Revival::Switch && io.guard.read(io.guard.on)==OffGate::Guarded) {
+            off.hungUs=off.us;off.hungPower=io.rd(0x1f7e8);off.hungState=io.rd(0x1f7e9);
+            offFail(OffState::Hung);
+        }
         const bool on=offEnd() && oob && !(io.rd(0x1f7e8)&3);
         r.powered=on;
         if (on) {
