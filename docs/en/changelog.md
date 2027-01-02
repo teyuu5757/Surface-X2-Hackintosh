@@ -16,6 +16,10 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - Good to know: with the limit on and more than 80 % in the battery, it is emptied down to 80 % first, also on the charger [upstream docs]. If macOS has no limit and the system says so at the start, a limit that was set in Windows may be switched off [inferred]. With `debug.surface_charge=0` the SAM is told nothing any more.
 - **When the video unit's firmware fails, its last messages are kept in the journal**, so that the cause can be seen the next time.
 - The core is unchanged [host].
+- Confirmed on the Surface [measured]:
+  - Six seconds after the start the 80 % that is set in macOS was with the SAM, which took it and read back 80 %, without an error. After that the battery was emptied with about 1.2 A, on the charger. Whether it stops at 80 % has not been seen yet.
+  - On a still desktop both groups of cores are at 902 MHz for 93 to 98 % of the time (two looks of 12 seconds). In 1.1.11, with `debug.surface_quiet` at 0, the faster group stayed at 4032 MHz.
+  - With a film in the browser the whole machine takes 9.6 to 9.8 W (two looks of 15 seconds). It ran from the battery then, so this is not directly comparable with the 10.4 to 12.7 W measured on the charger before.
 
 ## 27.3-1.1.12 (2027-01-02)
 
