@@ -32,25 +32,26 @@ int main()
         // Off and on before the thread has looked: it goes on, and no second one is started.
         assert(w.want(0, start) && w.want(300, start) && !start && w.second() == Watch::Wait && w.left == 299);
     }
-    // Somebody switches while a thread counts without a pause: it ends when it is not needed, a new one comes when it is, and never two are there.
+    // Somebody switches while a thread counts without a pause: it ends when it is not needed, a new one comes when it is, and never do two count.
+    // The one before may still be on its way out of its last second() when the new one begins, for it has given the work back in the middle of that. But it must not go on: until all others
+    // are gone the new one holds the work and waits, and nobody may be told to wait for another second meanwhile.
     Watch w{};
-    std::atomic<int> alive{0};
+    std::atomic<unsigned> alive{0}, seconds{0};
     std::vector<std::thread> threads;
     std::minstd_rand dice(5);
     for (unsigned i = 0; i < 3000; ++i) {
         assert(w.want(dice() % 2 ? 60 + int(dice() % 500) : 0, start));
         if (!start) continue;
         threads.emplace_back([&] {
-            for (;;) {
-                const int others = alive++;
-                assert(!others);
-                const auto what = w.second();
-                if (what == Watch::Wait) { --alive; continue; }
-                // As the machine would restart now, this one counts no more: the next wish starts another.
-                --alive;
-                if (what == Watch::Over) __atomic_store_n(&w.runs, 0u, __ATOMIC_SEQ_CST);
-                return;
-            }
+            ++alive;
+            const unsigned had = seconds;
+            while (alive != 1) std::this_thread::yield();
+            assert(seconds == had);
+            Watch::What what;
+            while ((what = w.second()) == Watch::Wait) ++seconds;
+            // As the machine would restart now, this one counts no more: the next wish starts another.
+            --alive;
+            if (what == Watch::Over) __atomic_store_n(&w.runs, 0u, __ATOMIC_SEQ_CST);
         });
     }
     (void)w.want(0, start);

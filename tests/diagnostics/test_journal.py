@@ -104,6 +104,16 @@ class Thin(unittest.TestCase):
                             str(HERE / "thin.cpp"), "-o", str(tool)], check=True)
             self.assertIn("PASS", subprocess.run([str(tool)], check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout)
 
+    def test_beat(self):
+        """Figures wait for each other, nothing else waits, and what waits is in the kernel's last words."""
+        with tempfile.TemporaryDirectory() as directory:
+            tool = Path(directory) / "beat"
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-class-memaccess", "-Wno-unknown-warning-option", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                            str(HERE / "beat.cpp"), "-o", str(tool)], check=True)
+            print(subprocess.run([str(tool)], check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout.strip())
+        self.assertIn("s->lines + i", (self.ROOT / "drivers/storage/SurfaceNVMe.cpp").read_text())
+        self.assertIn("journal.waits = wide && journal.offset && now >= sam::Beat::start;", (self.ROOT / "diagnostics/SurfaceJournal.cpp").read_text())
+
     def test_every_fixed_line_is_known(self):
         """Who adds a line to one of the reports that come again and again says here that it is one, and a line that counts since the one before it is none of them."""
         fixed = set("".join(re.findall(r'"([^"]*)"', re.search(r"fixed =(.*?);", (self.ROOT / "diagnostics/Thin.h").read_text(), re.S).group(1))).split())

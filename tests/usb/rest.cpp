@@ -16,6 +16,7 @@ using Why = surface6::UsbWhy;
 using Plug = surface6::UsbPlug;
 static unsigned cases;
 static const char *scenario = "default";
+// On the way to 2 macOS's driver leaves the controller running, and on the way to 3 it does not start it (read in macOS 27.3's). Until 27.3-1.1.9 this model let it do both.
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s, case %u, line %d: %s\n", scenario, cases + 1, __LINE__, #x); exit(1); } } while (0)
 
 struct Machine;
@@ -65,6 +66,12 @@ struct Port {
 
     bool powered() const { return power; }
     unsigned state() const { return pm; }
+    // What it has been told last. ATHOLD: what comes at the very last moment before nothing can come any more.
+    unsigned told = 0;
+    unsigned going() const { return told ? told : pm; }
+    bool held = false;
+    void (*atHold)(Port &) = nullptr;
+    void hold(bool on) { CHECK(held != on); if (on && atHold) { auto f = atHold; atHold = nullptr; f(*this); } held = on; }
     bool runs() const { return run && !halted; }
     bool whole() const { return !memcmp(regs, original, sizeof(regs)); }
     void powers() const;                        // nobody reads it while its supply is low
@@ -74,7 +81,7 @@ struct Port {
         ++reads;
         if (at == 0) return cap;
         if (at == 4) return ports << 24;
-        if (at == cap) return run;
+        if (at == cap) return run | 0x40c;
         if (at == cap + 4) return halted;
         if (at == 0xc120) return ip;
         if (at == 0xc110) return regs[0];
@@ -86,11 +93,20 @@ struct Port {
     }
     void set(unsigned at, unsigned value)
     {
+        if (at == cap) {
+            // The run bit alone, never an order, and given only to a controller that has halted. Nobody else has it, and macOS's driver is at 2, or has just left it.
+            CHECK((value & ~1u) == 0x40c && reserved && !owner && pm >= 2 && held && going() >= 2);
+            if (value & 1) { CHECK(halted && !run); run = true; halted = false; haltAt = 0; ++starts; }
+            else { CHECK(pm == 2 && going() == 2 && runs() && !connected); run = false; ++stops; if (!turns) haltAt = nowAt() + haltDelay; }
+            return;
+        }
         // Told to sleep only while it stands; told to wake also if macOS's driver was the first.
         CHECK(rest.slept && reserved && !owner && (rule.rests || rule.dead || (pm == 2 && !run && halted)));
         CHECK(at == 0xc110 || at == 0xc200 || at == 0xc2c0);
         if (++writes != drop) regs[at == 0xc110 ? 0 : at == 0xc200 ? 1 : 2] = value;
     }
+    unsigned starts = 0, stops = 0;
+    unsigned nowAt() const;
     void pause(unsigned ms);
     bool mark(unsigned to);
     int floor(unsigned to);
@@ -102,6 +118,7 @@ struct Port {
     bool on() const { return pm == 3 && runs(); }
     bool calm() const { return !run && halted && pm <= 2; }
     void sleep() { pm = 1; run = false; halted = true; suspendAt = haltAt = eventAt = 0; }
+    void wakes(unsigned to) { pm = to; run = true; halted = false; }        // macOS's driver starts it on the way from 1 to 2
     void after(unsigned ms, void (*f)(Port &));
     unsigned plugWord() const { return (known ? 1u : 0u) | (reported ? 2u : 0u) | (taken ? 4u : 0u); }
 };
@@ -186,7 +203,7 @@ struct Machine {
         supply.held = on;
         const bool was = supply.step.up(time);
         CHECK(!was || supply.nominal);
-        if (on) { a.sleep(); b.sleep(); } else { a.pm = b.pm = 2; }
+        if (on) { a.sleep(); b.sleep(); } else { a.wakes(2); b.wakes(2); }
     }
     void run(unsigned ms)
     {
@@ -211,6 +228,7 @@ struct Machine {
 };
 
 void Port::pause(unsigned ms) { m.advance(ms); }
+unsigned Port::nowAt() const { return m.time; }
 void Port::powers() const { CHECK(m.supply.nominal); }
 void Supply::pause(unsigned ms) { m.advance(ms); }
 bool Supply::mark(unsigned to)
@@ -239,7 +257,7 @@ bool Port::mark(unsigned to)
     step = to;
     if (to == Rest::Wake) hush = false;
     if (rule.proven) return true;
-    static const char *words[] = {"look", "lower", "phys", "wake", "fine"};
+    static const char *words[] = {"look", "lower", "halt", "phys", "wake", "fine"};
     const bool good = put(words[to]);
     if (atMark) atMark(*this);
     return good;
@@ -252,8 +270,6 @@ void Port::raise()
     (this == &m.a ? m.calmA : m.calmB) = false;
     for (unsigned i = 0; i < 3 && !m.supply.step.up(m.time); ++i) pause(100);
     hush = false;
-    run = true;
-    halted = false;
     eventAt = m.time + upDelay;
 }
 void Port::settle()
@@ -279,7 +295,7 @@ int Port::apples(unsigned to)
         CHECK(to == 3 && !hush);
         suspendAt = 0;
         ++raises;
-        if (pm != 1 && succeeds && raises >= succeeds && !runs() && !eventAt) raise();
+        if (pm != 1 && succeeds && raises >= succeeds && pm != 3 && !eventAt) raise();
         for (unsigned i = 0; i < 500 && pm != 1 && !on(); ++i) pause(1);
     }
     return 0;
@@ -306,7 +322,6 @@ void Port::tick(unsigned now)
         suspendAt = 0;
         if (!connected) {
             pm = 2;
-            if (!turns) { run = false; haltAt = now + haltDelay; }
         }
     }
     if (haltAt && now == haltAt) { halted = true; haltAt = 0; }
@@ -315,8 +330,6 @@ void Port::tick(unsigned now)
         ++delivered;
         eventAt = 0;
         pm = 3;
-        run = true;
-        halted = false;
     }
     if (taken && !owner && (takeBy - now) % 5 == 0) {
         if (!reserved) { ++takes; owner = true; }
@@ -426,7 +439,7 @@ static void faults()
         m.run(120000);
         CHECK(p.timeouts == 1 && !p.taken && !p.hush && p.whole() && p.rule.failed);
         if (succeeds) CHECK(p.raises == 3 && p.runs() && !p.reserved && !p.rule.dead);
-        else CHECK(p.raises == 20 && p.rule.dead && p.reserved && !p.runs());
+        else CHECK(p.raises == 20 && p.rule.dead && p.reserved && !p.on());
         ++cases;
     }
     {
@@ -464,7 +477,7 @@ static void faults()
         m.a.plug(true);
         m.run(12000);
         CHECK(!m.a.raises && m.a.writes == 3 && m.a.hush);
-        m.a.pm = 2;
+        m.a.wakes(2);
         m.run(100);
         CHECK(m.a.runs() && m.a.whole() && !m.a.reserved);
         ++cases;
@@ -617,7 +630,7 @@ static void review(const char *name)
         CHECK(!p.writes);
     } else if (!strcmp(name, "wake") || !strcmp(name, "resume")) {
         m.rest();
-        if (!strcmp(name, "resume")) { p.sleep(); m.run(2000); p.pm = 3; }
+        if (!strcmp(name, "resume")) { p.sleep(); m.run(2000); p.wakes(3); }
         p.raise();                        // event pending while service stands
         p.atMark = [](Port &q) { if (q.step == Rest::Wake) q.pause(20); };
         m.wanted = false;
@@ -735,7 +748,7 @@ static void supplies()
         ++cases;
     }
     // The system sleeps or ends: back before it does, and not again until it is awake.
-    { Machine m; ready(m); m.run(12000); m.sleeps(true); CHECK(m.supply.nominal); m.run(60000); CHECK(m.supply.nominal); m.sleeps(false); m.run(5000); CHECK(!m.supply.nominal); ++cases; }
+    { Machine m; ready(m); m.run(12000); m.sleeps(true); CHECK(m.supply.nominal); m.run(60000); CHECK(m.supply.nominal); m.sleeps(false); m.run(16000); CHECK(!m.supply.nominal); ++cases; }
     // Told of it a while before macOS's driver is, and the power processor answers only the sixth time: there is no later look to rely on.
     { Machine m; ready(m); m.run(12000); m.supply.held = true; CHECK(m.supply.step.up(m.time)); m.run(60000); CHECK(m.supply.nominal && m.a.hush && m.b.hush && !m.supply.step.failed); ++cases; }
     { Machine m; ready(m); m.run(12000); m.supply.held = true; m.supply.silent = 5; CHECK(m.supply.step.up(m.time) && m.supply.nominal); m.run(60000); CHECK(m.supply.nominal && m.a.hush && m.b.hush); ++cases; }
@@ -788,6 +801,75 @@ static void wishes()
     ++cases;
 }
 
+// The run bit: taken once macOS's driver is at 2, back right behind the PHYs and before that driver goes to 3, and never touched while the system sleeps.
+static void halts()
+{
+    {
+        Machine m;
+        m.rest();
+        CHECK(m.a.stops == 1 && !m.a.starts);
+        m.a.atMark = [](Port &p) { CHECK(p.step != Port::Rest::Done || (p.on() && p.starts == 1)); };
+        m.a.plug(true);
+        m.run(1000);
+        CHECK(m.a.on() && m.a.starts == 1 && !m.a.rest.stopped && m.a.portsc[1]);
+        ++cases;
+    }
+    // One that takes longer to halt than it may: given up, waited for, and started again, never before it stands.
+    for (unsigned delay : {99u, 130u, 180u}) {
+        Machine m;
+        m.a.haltDelay = delay;
+        m.ready();
+        m.pass();
+        CHECK((delay == 99) == !m.a.why && (m.a.why == Why::Turns) == m.a.rule.failed && m.a.stops == 1);
+        m.wanted = false;
+        m.run(3000);
+        CHECK(m.a.on() && m.a.whole() && !m.a.reserved && m.a.starts == 1);
+        ++cases;
+    }
+    // The system sleeps and wakes in between: macOS's driver starts it, and we do not.
+    {
+        Machine m;
+        m.rest();
+        m.a.sleep();
+        m.run(5000);
+        m.a.wakes(2);
+        m.run(2000);
+        CHECK(m.a.on() && m.a.whole() && !m.a.starts && !m.a.rest.stopped && !m.a.reserved);
+        ++cases;
+    }
+    // At the last moment before the run bit is taken it is told to start, or to go to sleep, or something is plugged in: the bit stays as it is.
+    for (unsigned what = 0; what < 3; ++what) {
+        Machine m;
+        static unsigned which; which = what;
+        m.a.atMark = [](Port &p) { if (p.step == Port::Rest::Halt) p.atHold = [](Port &q) {
+            if (which == 2) q.plug(true); else { q.told = which ? 1 : 3; if (!which) q.raise(); } }; };
+        m.ready();
+        m.pass();
+        CHECK(!m.a.stops && !m.a.writes && !m.a.rest.stopped && m.a.why == Why::Busy && !m.a.rule.failed);
+        ++cases;
+    }
+    // One that halts late, and the system goes to sleep while that is waited for: the bit is macOS's from then on.
+    {
+        Machine m;
+        m.a.haltDelay = 150;
+        m.ready();
+        m.a.after(24 + 120, [](Port &p) { p.told = 1; p.sleep(); });
+        m.pass();
+        m.run(200);
+        CHECK(m.a.stops == 1 && !m.a.starts && !m.a.run && m.a.pm == 1);
+        ++cases;
+    }
+    // Plugged in between the word on the disk and the run bit: it is left alone.
+    {
+        Machine m;
+        m.a.atMark = [](Port &p) { if (p.step == Port::Rest::Halt) p.plug(true); };
+        m.ready();
+        m.pass();
+        CHECK(!m.a.stops && m.a.why == Why::Busy && m.a.on() && !m.a.rule.failed);
+        ++cases;
+    }
+}
+
 int main()
 {
     scenario = "wishes";
@@ -797,6 +879,7 @@ int main()
     times();
     faults();
     changes();
+    halts();
     for (const char *name : {"trial", "restart", "note", "attach", "stays", "turns", "gone", "sleep", "raise", "wake", "resume", "core", "phy3", "phy2", "restore-core", "switch", "retry",
                              "late", "alone", "moment", "system"}) { scenario = name; review(name); ++cases; }
     scenario = "supply";

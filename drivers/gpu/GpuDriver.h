@@ -13,6 +13,7 @@
 #include "FarMemory.h"
 #include "RingTrial.h"
 #include "LineTrial.h"
+#include "../../diagnostics/Beat.h"
 #include "../../platform/Aoss.h"
 #include "../../platform/DataNote.h"
 #include "../../platform/Platform.h"
@@ -34,8 +35,8 @@ inline int lineNow=-1;
 // debug.surface_gpu_most: the highest row of the clock that may be used, 1 to 9 (310 410 572 760 820 915 1070 1185 1350 MHz). To find out what a row costs and is
 // worth; 9, which is no limit, unless root writes something else. What the temperature and the ladder allow still counts.
 inline unsigned mostWish=9;
-// debug.surface_gpu_ease (GpuEase.h): in the balanced mode the highest clock only while something needs it. 50 to 150, how many percent of their time the pictures may take; 0: the rule of GpuScale.h alone.
-inline unsigned easeWish=0;
+// debug.surface_gpu_ease (GpuEase.h): in the balanced mode the highest clock only while something needs it. 50 to 150, how many percent of their time the pictures may take; 0: the rule of GpuScale.h alone. On since 27.3-1.1.12.
+inline unsigned easeWish=100;
 // debug.surface_gpu_off (GpuOff.h): the GPU may switch itself off when it has had nothing to do for so many microseconds, 100 to 20000; 1: the rehearsal, in which it stays on; 2: while the display is dark it
 // is taken down as a whole; 0: it never does.
 inline unsigned offWished=0;
@@ -659,6 +660,7 @@ struct Device {
     }
     // A step of the start, on the disk before the step touches anything; with step Running, what the core says of itself; and
     // the end of each. A reset leaves the last step begun as the journal's last line.
+    static bool together() {return sam::Beat::together(surface6::uptimeMs());}
     // The display is dark, and the clock's rows are not on trial.
     bool resting() const {return broker && broker->dark() && !ladder.trying;}
     // While the GPU goes down and comes back for a dark display nothing of it is written (GpuTrial.h, nap): what was wrong is said afterwards, by offFail() and the recovery.

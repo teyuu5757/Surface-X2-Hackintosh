@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// 27.3-1.1.10, off after every start. The graphics part of the GPU (GX) switches itself off when it has had nothing to do for a while, between two pictures, and comes back with the next job: what Linux
+// 27.3-1.1.12, off after every start. The graphics part of the GPU (GX) switches itself off when it has had nothing to do for a while, between two pictures, and comes back with the next job: what Linux
 // calls IFPC, and what a Mac's GPU does for nine tenths of the time at a light desktop. The GMU's firmware does all of it. It is asked to when it starts (feature 9 of its messages, with the time in
 // ticks of 19.2 MHz), and as long as this driver does not ask for power (OOB, GpuTrial.h). The CP saves its registers by the lists in turnip/X285Lists.h. Read as specifications: Linux a6xx_gmu.c,
 // a6xx_hfi.c and a8xx_gpu.c; the keep-alive vote in the interrupt is upstream's (onepluspad-2pro-macos, A830Irq.cpp, MIT).

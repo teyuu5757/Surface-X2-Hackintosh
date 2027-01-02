@@ -10,7 +10,7 @@
 // Only with the system on the internal disk, for otherwise one of the two is the controller of the disk that the machine runs from.
 //
 // Until a controller has rested and come back once in this start, each step has its word on the disk before a register is written: /private/var/log/
-// surface-usbrest0-VERSION.txt and 1, "0 lower", "0 phys", "0 wake", and "0 fine" whenever it is back. Anything but "fine" there at the switch: a start has ended or stuck on it, and it is
+// surface-usbrest0-VERSION.txt and 1, "0 lower", "0 halt", "0 phys", "0 wake", and "0 fine" whenever it is back. Anything but "fine" there at the switch: a start has ended or stuck on it, and it is
 // refused until root has removed the file.
 #pragma once
 #include <IOKit/IOLocks.h>
@@ -48,7 +48,7 @@ struct UsbRestPort {
 
     // For UsbRest.h. The controller's mapping ends before its own settings.
     unsigned get(unsigned at) const { return at < 0x8000 ? controller.regs[at / 4] : globals[(at - 0xc000) / 4]; }
-    void set(unsigned at, unsigned v) { globals[(at - 0xc000) / 4] = v; __asm__ volatile("dsb oshst" ::: "memory"); }
+    void set(unsigned at, unsigned v) { (at < 0x8000 ? controller.regs[at / 4] : globals[(at - 0xc000) / 4]) = v; __asm__ volatile("dsb oshst" ::: "memory"); }
     bool powered() const { return ::powered(which); }
     int floor(unsigned to)
     {
@@ -60,6 +60,10 @@ struct UsbRestPort {
     }
     void saw();
     unsigned state() const { return driver ? unsigned(driver->getPowerState()) : 0; }
+    // What macOS's driver has been told last (UsbRestDriver::goes), 0: nothing yet, and then it is where it is.
+    unsigned told = 0;
+    unsigned going() const { const unsigned t = __atomic_load_n(&told, __ATOMIC_ACQUIRE); return t ? t - 1 : state(); }
+    void hold(bool on);
     static void pause(unsigned ms) { IOSleep(ms); }
     bool mark(unsigned to);
     bool open()
@@ -89,6 +93,7 @@ struct UsbRestDriver {
     using Rule = UsbRestPort::Rule;
     static inline IOLock *guard = nullptr;                  // of WANTED and the ports' RUNNING, and the service threads sleep on it
     static inline unsigned wanted = 0;                      // the level
+    static inline IOLock *turns = nullptr;                  // of a controller's run bit and of what macOS's driver is told (GOES). Nothing is taken behind it
     static inline IOLock *rail = nullptr;                   // of SUPPLY, HELD and the ports' CALM. Taken before GUARD, never behind it
     static inline UsbRestSupply supply{};
     static inline bool held = false, listens = false;       // HELD: the system sleeps or ends
@@ -135,9 +140,9 @@ struct UsbRestDriver {
     }
     static void tell(const UsbRestPort &p)
     {
-        platform.line("Surface M64 usbrest port=%u rests=%u fine=%u failed=%u why=%u step=%u times=%u seconds=%u slowest=%u state=%u phy2=%x phy3=%x core=%x floor=%x wishes=%04x ports=%x at=%u\n", p.which,
+        platform.line("Surface M64 usbrest port=%u rests=%u fine=%u failed=%u why=%u step=%u times=%u seconds=%u slowest=%u state=%u phy2=%x phy3=%x core=%x floor=%x wishes=%04x ports=%x early=%u at=%u\n", p.which,
                       unsigned(p.rule.rests), unsigned(p.rule.proven), unsigned(p.rule.failed), p.why, p.step, p.times, p.seconds, p.slowest, p.seen, p.rest.kept2, p.rest.kept3,
-                      p.rest.keptCore, p.floorRc, p.wishes, p.below, now());
+                      p.rest.keptCore, p.floorRc, p.wishes, p.below, p.rest.early, now());
     }
     // Before anything is done to a controller that may rest on a lower supply: true once that is at nominal. P is not calm any more, so it stays there.
     static bool nominal(UsbRestPort *p)
@@ -166,6 +171,16 @@ struct UsbRestDriver {
         const bool is = supply.step.low;
         IOLockUnlock(rail);
         if (was != is) tellSupply();
+    }
+    // Before macOS's driver does anything for it, and not while the run bit is being changed (UsbRest.h, turn).
+    static void goes(AppleUSBXHCI *who, unsigned long to)
+    {
+        for (auto &p : ports) {
+            if (!turns || p.driver != who) continue;
+            IOLockLock(turns);
+            __atomic_store_n(&p.told, unsigned(to) + 1, __ATOMIC_RELEASE);
+            IOLockUnlock(turns);
+        }
     }
     // macOS's driver is about to start a controller, by our word or for a reason of its own, which may be at any moment: the supply first, and then the thread that brings it the
     // events that it waits for. By whoever changes its power state. Without an answer for five seconds it goes on, for that thread of the system must not stand for ever.
@@ -299,6 +314,7 @@ bool UsbRestSupply::slow()
     return all;
 }
 // By the port's own thread, which holds the driver.
+void UsbRestPort::hold(bool on) { if (on) IOLockLock(UsbRestDriver::turns); else IOLockUnlock(UsbRestDriver::turns); }
 void UsbRestPort::saw()
 {
     wishes = 0xffff;
@@ -332,7 +348,7 @@ bool UsbRestPort::mark(unsigned to)
 {
     step = to;
     if (to == Rest::Wake) UsbRestDriver::hush(*this, false);
-    static constexpr const char *words[Rest::Steps] = {"look", "lower", "phys", "wake", "fine"};
+    static constexpr const char *words[Rest::Steps] = {"look", "lower", "halt", "phys", "wake", "fine"};
     return rule.proven || UsbRestDriver::put(which, words[to]);
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_usb_rest, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, UsbRestDriver::serve, "A", "Surface: an empty USB-C socket's controller rests (1, 0)");

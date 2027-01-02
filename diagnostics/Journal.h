@@ -19,6 +19,20 @@ struct Journal {
     // it, or when it is full, the lines that do not fit any more are counted.
     char *early = nullptr;
     unsigned room = 0, dropped = 0;
+    // 27.3-1.1.10. Instead of the small one, for lines that wait for a beat (Beat.h). WAITS: whoever calls flush() is content to have his lines written later, by
+    // write(), which their owner calls, or when there is no room left.
+    char *wide = nullptr;
+    unsigned wideRoom = 0;
+    bool waits = false;
+    // How much of WIDE is not in the file yet, for whoever reads it when the kernel has stopped: never more than is there, and nothing of it is overwritten before this is 0.
+    unsigned *told = nullptr;
+    unsigned moves = 0;             // how often the text has begun anew
+    void tell()
+    {
+        if (!told) return;
+        __atomic_store_n(told, early || !wide ? 0 : used, __ATOMIC_RELEASE);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    }
     // rc29. What the records cost, in microseconds if CLOCK is set: SAID the
     // system's log and with it the text console, WRITTEN the volume.
     unsigned (*clock)() = nullptr;
@@ -47,8 +61,16 @@ struct Journal {
     unsigned slot = 0;
 #endif
 
-    char *text() { return early ? early : small; }
-    unsigned capacity() const { return early ? room : unsigned(sizeof(small)); }
+    char *text() { return early ? early : wide ? wide : small; }
+    unsigned capacity() const { return early ? room : wide ? wideRoom : unsigned(sizeof(small)); }
+    // While nothing is in it: before the first line, or behind HOLD.
+    bool widen(unsigned bytes)
+    {
+        if (wide || (used && !early) || offset) return false;
+        wide = static_cast<char *>(IOMallocData(bytes));
+        wideRoom = wide ? bytes : 0;
+        return wide != nullptr;
+    }
     // Before the first line.
     bool hold(unsigned bytes)
     {
@@ -73,8 +95,9 @@ struct Journal {
     void leave()
     {
         if (early) IOFreeData(early, room);
-        early = nullptr;
-        room = used = 0;
+        if (wide) IOFreeData(wide, wideRoom);
+        early = wide = nullptr;
+        room = wideRoom = used = 0;
     }
 
     // rc31. Whole lines that other drivers have formatted, at most what the small
@@ -101,10 +124,11 @@ struct Journal {
             n = to;
         }
         if (!n || offset >= limit) return;
-        if (used + n > capacity()) flush();
+        if (used + n > capacity()) write();
         if (used + n > capacity()) { ++dropped; return; }
         memcpy(text() + used, lines, n);
         used += n;
+        tell();
     }
 
     // For the screen alone, where a boot that ends before there is a volume
@@ -132,7 +156,7 @@ struct Journal {
         const bool full = !put(false, format, ap);
         va_end(ap);
         if (!full) return;
-        flush();
+        write();
         va_start(ap, format);
         put(true, format, ap);
         va_end(ap);
@@ -152,6 +176,7 @@ struct Journal {
         if (used + n > capacity()) { dropped += again; return again; }
         memcpy(text() + used, buf, n);
         used += n;
+        tell();
         return true;
     }
     // Apart from the write: vnode_attr is several hundred bytes.
@@ -244,7 +269,7 @@ struct Journal {
                               IO_APPEND | IO_SYNC, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
                 if (!err && resid) err = EIO;
                 if (!err) {
-                    if (!pair) { offset += used; used = 0; }
+                    if (!pair) { offset += used; used = 0; ++moves; tell(); }
                     err = VNOP_FSYNC(vp, MNT_WAIT, ctx);
                     if (!err && hard) hardError = VNOP_IOCTL(vp, F_FULLFSYNC, nullptr, 0, ctx);
                 }
@@ -278,7 +303,8 @@ struct Journal {
         return true;
     }
 
-    void flush()
+    void flush() { if (!waits) write(); }
+    void write()
     {
         if (!used || offset >= limit) return;
         // With ROLLS a file is never exactly full: put() and add() take nothing more at LIMIT, and nobody would come here again to begin the next one.

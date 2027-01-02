@@ -8,6 +8,75 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.13 (2027-01-02)
+
+**The charge limit that is set in macOS reaches the Surface's controller from the start on.**
+
+- **The charge limit no longer has to be switched on by hand.** `debug.surface_charge` is 1 at the start. The system asks only twice after a start and not again once it is refused; now the driver waits up to 3 seconds for the SAM before it answers. What was written is read back, up to 8 times, 50 ms apart.
+- Good to know: with the limit on and more than 80 % in the battery, it is emptied down to 80 % first, also on the charger [upstream docs]. If macOS has no limit and the system says so at the start, a limit that was set in Windows may be switched off [inferred]. With `debug.surface_charge=0` the SAM is told nothing any more.
+- **When the video unit's firmware fails, its last messages are kept in the journal**, so that the cause can be seen the next time.
+- The core is unchanged [host].
+
+## 27.3-1.1.12 (2027-01-02)
+
+**The third batch for a more economical balanced mode: the rules by need of the processor and the GPU are on by default; the charge limit that is set in macOS can reach the Surface's controller; the GPU may switch itself off between two pictures, which is in the code and off at the start.**
+
+- **Both rules by need are on.** `debug.surface_gpu_ease` is 100 and `debug.surface_quiet` is 1 at every start. What they gave is written at 1.1.10 and 1.1.11.
+- **The charge limit.** "Charge to 80 %" in macOS's settings had no effect, for the battery is charged by the Surface's own controller (SAM). Now the system can hand the limit to us, and we tell the SAM. It takes 50 to 80 percent and nothing else; macOS's 85, 90 and 95 are honestly refused. The switch `debug.surface_charge` is 0 at the start: the SAM is only asked how it charges. With 1 it is told. Others have measured on machines of this kind that above the limit the battery is emptied down to it, also on the charger; the SAM may keep the limit when the machine is off, and then it counts in Windows, too. Switching the limit off in macOS takes it back.
+- **The GPU switches itself off between two pictures** (Linux calls it IFPC), `debug.surface_gpu_off`, 0 at the start, and never tried on the machine yet. Touching a register of the GPU while it is off may stop the whole machine, so every access goes through one check; 1 is a rehearsal in which the GPU stays on and accesses that were missed are counted. With the switch at 0 one thing is different: a job that hangs is noticed up to 0.25 seconds later.
+- **Ten small faults of 1.1.10 are corrected**: when the journal is written to the disk, the time to the disk's deep rest, two races between the rest of a USB socket and macOS's driver, the proof for the touch controller's rest (three taps now), and others. The deeper rests of the disk's link are read into the journal for the first time; nothing is changed there.
+- The core is unchanged [host].
+- Confirmed on the Surface [measured]. While a film plays in the browser:
+  - The six slower cores are at 902 MHz for 97 % of the time, the six faster ones mostly at 2208 to 2400 MHz, and at 4032 MHz for 1 % (one look of 12 seconds).
+  - The disk rests for 94 % of the time, 53 % in its deep rest (206 looks). The disk's rest and the USB socket's rest together bring the whole machine from 11.19 to 10.81 W (two rounds each, 30 seconds a round); the switch for the USB socket is still 0 at the start.
+  - The price: after 2.5 seconds without work the median of one read goes from 1.5 to 28.9 ms, and the start of a small program from 8.6 to 36.2 ms.
+- The charge limit did not take effect [measured]: the SAM answers, but the switch is 0 at the start, both of the system's questions after the start were refused, and it does not ask again. Corrected in 1.1.13.
+- The rehearsal for the GPU's switching off ran once: no access was missed, but not one hold was counted either, so it does not count as passed [measured]. Really switching off has not been tried.
+
+## 27.3-1.1.11 (2027-01-02)
+
+**The second part of a more economical Balanced mode: the processors' clock goes up and down with what is needed, and with very little to do only half of the cores work (the switch is 0 after a start, to be measured first).**
+
+- **The clock follows what the pictures really need.** Until now a group of cores had at least 3072 or 3436 MHz whenever there were pictures, and kept a higher clock for 300 ms once it had it; the lower floor for the battery had no effect, because it hung on another limit that is switched off. Now a group gets the clock that finishes the pictures' work in half of the time, 2200 MHz at the least, and goes down as soon as three looks in a row (24 ms) need less.
+- **With very little to do, half of the cores get no work.** `debug.surface_quiet` at 1: the six slower cores rest and the six faster ones work; at 2: with still less to do it is the other way round, and only the six slower ones work; at 0: as before.
+- **A burst brings everything back at once.** A program that starts, a core that stays busy, six crowded cores, much disk traffic, and a finger or pointer that moves all call the cores back and raise the clock immediately.
+- **The low floor on the battery no longer switches itself off.** Until now it was off for 30 seconds whenever a core had worked without a pause four times within 2 seconds.
+- Power on the model, good for comparing only [host]:
+
+| | 0 | 1 | 2 |
+|---|---|---|---|
+| Moving wallpaper | 1.89 W | 1.08 W | 0.60 W |
+| A new picture at every refresh | 2.59 W | 1.95 W | 1.00 W |
+
+- On the model programs start no slower and no more pictures are late; a calculation that begins during a film starts 2 to 3 ms later, once [host].
+- On the Surface, with a film playing in the browser, the mean of four or five rounds each [measured]:
+
+| `debug.surface_quiet` | 0 | 1 | 2 |
+|---|---|---|---|
+| The whole machine | 12.3 W | 11.0 W | 10.7 W |
+| Both groups of cores | 1.95 W | 1.06 W | 0.80 W |
+| Mean clock (slower + faster group) | 3073 + 3453 MHz | 936 + 2291 MHz | 2088 + 926 MHz |
+| Starting a program | 14.5 ms | 14.5 ms | 14.4 ms |
+| A calculation of about 0.22 seconds | 223.2 ms | 223.3 ms | 223.4 ms |
+| Changes of the cores in some 25 seconds | 0 | 4 | 16 |
+
+- Dragging a window is the same at 0 and 1: 117.6 and 117.5 fps, 99 % of the pictures within 16.7 ms [measured]. The whole machine's figure moves by about 1 W from round to round, the cores' is steadier. 1 is on by default from 1.1.12; 2 changes too often and needs work.
+
+## 27.3-1.1.10 (2027-01-02)
+
+**The first part of a more economical Balanced mode: the internal disk rests deeply after one second, on the charger too, and the GPU can keep its highest clock for when something needs it (that switch is off in this version, to be measured first).**
+
+- **The internal disk rests deeply after 1 second.** Until now it rested by itself on the battery only, and deeply after 2 seconds. Now it rests lightly after 100 ms and deeply after 1 second, on the charger too; the first minute of a start is left out. The switch `debug.surface_disk_rest` is 2 by default; 1 rests only lightly on the charger, 3 never deeply, 0 not at all. Coming back from the deep rest takes a little longer; how long is what the disk itself reports.
+- **Our own journal wakes the disk less.** Until its first file was full, the devices' journal was written through to the disk every 1.4 seconds, so the disk never got to rest deeply. Figures that come at their own pace now wait and are written together every 10 seconds; everything else is written at once as before, and so is all of the first three minutes.
+- **How long the disk rested can be seen.** `debug.surface_disk_now` lists how many pauses there were and how long. With `debug.surface_disk_look` on, the disk is asked which state it is in; that is for measuring only, because every question wakes it.
+- **The GPU has its highest clock only when something needs it** (Balanced, switch `debug.surface_gpu_ease`, 0 after a start). The old rule went to 1350 MHz as soon as the GPU was busy for 15 % of 50 ms, and stayed there for 1.5 seconds. So a film in Safari always had the highest clock for 12 % of work, and the GPU took 0.85 W; at the saving mode's 572 MHz it takes 0.28 W [measured, 1.1.9]. The new rule looks at the last pictures and takes the lowest row that finishes them in time, 572 MHz at the least. A picture that is suddenly heavier, work that goes on, and the first job after a pause get the highest clock at once, for 50 ms only. [Host] In the model a film in Safari goes from 853 to 281 mW without losing a picture, and calculations and short jobs are as fast as before; where a film suddenly turns into a heavy animation, the first picture or two are late.
+- **The rest of a USB socket: why it did not halt.** On the way to state 2 macOS's driver switches off seven of eight event rings and leaves the controller running; it halts it only when the whole system sleeps (read in macOS 27.3's driver). Now we halt it and start it again. The switch `debug.surface_usb_rest` stays off.
+- **The touch controller's rest in the dark comes on by itself once it has been tried.** Only a finger can show whether a tap on the dark display is still heard. With `debug.surface_touch_rest` at 1, two taps on the dark display that are heard are noted on the disk, and from then on it rests by itself after every start; if it ever goes wrong, it rests no more. Until it has been tried, nothing is different.
+- The core is unchanged [host].
+- **On the Surface** [measured]: on the charger, in the first 150 seconds or so, the disk rested lightly for 39.9 seconds and deeply for 31.9; films open as fast as without the rest (4 runs). How many watts it saves has not been measured. The health check found no crash.
+- **The GPU's new rule on the Surface (`debug.surface_gpu_ease` from 0 to 100)** [measured]: with a film in Safari the clock went from 1350 to 572 MHz, the GPU from 813 to 418 mW and the whole machine from about 12.5 to 11.8 W, and no picture was lost. Dragging a window 1.73 → 1.51 W, scrolling 2.01 → 1.70 W, Mission Control 1.71 → 1.45 W (GPU), with as many late pictures as before. Very short calculations pay for it: a small job after a pause takes 0.95 instead of 0.61 ms, jobs that follow each other 1.5 to 2.0 instead of 0.61 ms, and lasting work is about 6 % slower. The user accepts a little less speed for less power in the balanced mode, so it is on from 1.1.12.
+- **The video unit's firmware stopped once** [measured]: while the health check opened many films one after another, the firmware reported an exception of its own; both streams were lost and 10 pictures were bad, and the driver started it again about a second later. 13 more runs of the same check were clean. It is the only such case in the journals kept from 1.1.x, and the cause is not known.
+
 ## 27.3-1.1.9 (2027-01-02)
 
 **The dark machine takes less: the panel and the Wi-Fi radio rest by themselves, which was measured to save about 1 W and 0.5 W. The USB sockets still cannot rest, and that stays off.**

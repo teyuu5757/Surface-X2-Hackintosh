@@ -56,7 +56,7 @@ struct Bus {
     // there is no such line. SILENCE: from now on it is not called, whatever the GPU does; from any context, the handler's too. Both may be null.
     bool (*listen)(void *,void (*handler)(void *),void *context);
     void (*silence)(void *);
-    // 27.3-1.1.10, where the GPU may switch itself off (../GpuOff.h). Before any register of it is touched: HOLD from the service's thread, which may wait, and LET afterwards; ALIVE from the
+    // 27.3-1.1.12, where the GPU may switch itself off (../GpuOff.h). Before any register of it is touched: HOLD from the service's thread, which may wait, and LET afterwards; ALIVE from the
     // interrupt's handler, which may not. False or 0: nothing of it may be touched now; 2: DONE has to follow. All four may be null, and then it is always on.
     bool (*hold)(void *);
     void (*let)(void *);
@@ -122,7 +122,7 @@ uint32_t lifts();                   // how often, since the start
 // 27.3-1.1.7, for GpuEase.h. hurry(): ends the rest the same way, from another thread of the driver's. alone(): microseconds since a program last gave the GPU a job.
 void hurry();
 uint32_t alone();
-// 27.3-1.1.10: how often a write for a new job found the GPU off, and how long it took until one was taken, in microseconds: in all and at the most.
+// 27.3-1.1.12: how often a write for a new job found the GPU off, and how long it took until one was taken, in microseconds: in all and at the most.
 struct Wakes {uint32_t count,sum,most;};
 // The GPU is put to sleep as a whole (../GpuTrial.h, napLook). DOZE: nobody gives it a job from now on; false: somebody is at it, and nothing has changed. Who has a job for it waits, and is WANTED. Then
 // halt() and, when it is to come back, revive(), which lets everybody go on; or stop().

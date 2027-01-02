@@ -75,15 +75,16 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
         Fine, Nothing, Elsewhere, Trail, Mapping, Asleep, Port, Unlinked, Another, Sleeping, Address, Features, Pending, Turn, Table, NoMemory,
         Stuck, Failed, Silent, Mixed, Refused, Sectors, NoTable, BadTable, Reasons
     };
-    enum Command : unsigned { CreateSubmission = 1, GetLogPage = 2, CreateCompletion = 5, Identify = 6, SetFeatures = 9 };
+    enum Command : unsigned { CreateSubmission = 1, GetLogPage = 2, CreateCompletion = 5, Identify = 6, SetFeatures = 9, GetFeatures = 10 };
     static constexpr unsigned restByItself = 0x0c, lentMemory = 0x0d;       // the two features that are ever set
+    static constexpr unsigned whichState = 0x02;                            // and the one that is ever asked for (power management)
     enum Data : unsigned { Flush = 0, Write = 1, Read = 2, Free = 9 };
     enum Own : unsigned { Ours, NoneOfOurs, Incomplete, Overlaps, Shape };
     // By queue: 0 is the administrator's, 1 for data. The same number is another command on the other queue.
     static constexpr bool allowed(unsigned queue, unsigned command, bool writes)
     {
         return queue ? command == Read || (writes && (command == Write || command == Flush || command == Free))
-                     : command == CreateSubmission || command == GetLogPage || command == CreateCompletion || command == Identify || command == SetFeatures;
+                     : command == CreateSubmission || command == GetLogPage || command == CreateCompletion || command == Identify || command == SetFeatures || command == GetFeatures;
     }
     static constexpr unsigned page = 4096, entries = 64;        // of each queue: a page of commands, and more than there are lanes
     // Pages 0-3 queues, 4 answers, 5 for each lane the list of its pages but the first, and behind them the lanes, the big ones first.
@@ -118,6 +119,7 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     unsigned gdsc = 0, sequencer = 0, clocks = 0, votes = 0, route = 0, link = 0, port = 0, portCommand = 0, diskCommand = 0, pm = 4;
     unsigned capLo = 0, capHi = 0, version = 0, status = 0, control = 0;
     unsigned signals = 0, events = 0, refusal = 0, refusalFlags = 0, refusalOurs = 0;
+    unsigned result = 0;                        // the first word of the last answer: for an administrator's question, what was asked for
     unsigned answers = 0, answer = 0, slowest = 0, stopped = 0, holds = 0;
     unsigned model[10]{}, firmware[2]{}, sectorBytes = 0, namespaces = 0;
     uint64_t sectors = 0;
@@ -127,7 +129,8 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     bool frees = false;                         // the disk knows FREE
     // Its states of rest as it describes them: microseconds to go there and to come back, and whether it is one in which it takes no commands (it
     // comes back by itself for one). BYITSELF: it can go there alone.
-    struct State { unsigned enter, leave; bool rest; } state[8]{};
+    // MOST, IDLE, ACTIVE: what it takes there, as its maker has written it into it, in tenths of a milliwatt; 0: not said. Nobody here has measured that.
+    struct State { unsigned enter, leave; bool rest; unsigned most, idle, active; } state[8]{};
     unsigned states = 0;
     bool byItself = false;
     unsigned wishes = 0, least = 0, piece = 0, lent = 0;       // pages of 4 KiB that it would like to have, needs, and in one piece; and that it was given
@@ -164,12 +167,15 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
     // After how long without a command the disk goes to rest by itself, and where (Autonomous Power State Transition, NVMe 2.0, 8.1.17). For each state
     // the next deeper one that is worth it, by the rule of Linux (nvme_configure_apst): one that costs up to 15 ms there and back after 100 ms, one
     // that costs up to 100 ms after two seconds, and none that costs more. Until 27.3-0.9.30 nobody asked for it, and the disk never rested.
-    static constexpr unsigned quick = 15000, quickAfter = 100, slow = 100000, slowAfter = 2000;
-    static uint64_t nextRest(const State (&all)[8], unsigned n, unsigned from)
+    // 27.3-1.1.10: after one second, as Windows has it on the battery (Microsoft's guideline for these disks). Between the page that a film's player reads ahead and the next
+    // one there are a few. The time of each state counts from when the disk came into it, so behind the light rest the deep one has 900 ms.
+    static constexpr unsigned quick = 15000, quickAfter = 100, slow = 100000, slowAfter = 1000;
+    enum Depth : unsigned { Awake, Light, Deep };
+    static uint64_t nextRest(const State (&all)[8], unsigned n, unsigned from, unsigned depth = Deep)
     {
         for (unsigned i = from + 1; i < n; ++i) {
             const uint64_t both = uint64_t(all[i].enter) + all[i].leave;
-            if (all[i].rest && both <= slow) return i << 3 | (both <= quick ? quickAfter : slowAfter) << 8;
+            if (all[i].rest && both <= (depth == Deep ? slow : quick)) return i << 3 | (both <= quick ? quickAfter : all[from].rest ? slowAfter - quickAfter : slowAfter) << 8;
         }
         return 0;
     }
@@ -185,19 +191,61 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
         const bool first = on ? set(A::Port, above + 16) : set(A::Disk, below + 16);
         return first && (on ? set(A::Disk, below + 16) : set(A::Port, above + 16)) ? Fine : Stuck;
     }
-    // Only when nothing is under way. Not Fine: the disk has refused it (ANSWER), and goes on as before.
-    unsigned rest(bool on)
+    // What the firmware has set at both ends for the deeper kinds of the link's rest (L1 PM Substates, PCI Express 7.8.3, and the disk's own LTR, 7.8.2), to be compared; they have
+    // to agree, or the link may not come back. W: the port's abilities and its two words, then the same of the disk, and what the disk says of the longest wait. Reads only.
+    void substates(uint32_t (&w)[7])
     {
+        for (auto &v : w) v = 0;
+        if (!ready()) return;
+        for (unsigned end = 0; end < 2; ++end) {
+            const A a = end ? A::Disk : A::Port;
+            unsigned at = 0x100;
+            for (unsigned n = 0; n < 32 && at >= 0x100 && at <= 0xff0 && !(at & 3); ++n) {
+                const unsigned h = io.get(a, at);
+                if (!h || h == UINT32_MAX) break;
+                if ((h & 0xffff) == 0x1e) for (unsigned k = 0; k < 3; ++k) w[3 * end + k] = io.get(a, at + 4 + 4 * k);
+                if (end && (h & 0xffff) == 0x18) w[6] = io.get(a, at + 4);
+                at = h >> 20;
+            }
+        }
+    }
+    // Only when nothing is under way. Not Fine: the disk has refused it (ANSWER), and goes on as before.
+    unsigned rest(unsigned depth)
+    {
+        const bool on = depth != Awake;
         if (!ready()) return failure();
         if (under || looking() || !byItself || !states) return Refused;
         uint8_t *table = at(4 * page);
         for (unsigned i = 0; i < page; ++i) table[i] = 0;
         for (unsigned i = 0; on && i < states; ++i) {
-            const uint64_t v = nextRest(state, states, i);
+            const uint64_t v = nextRest(state, states, i, depth);
             for (unsigned k = 0; k < 8; ++k) table[8 * i + k] = uint8_t(v >> 8 * k);
         }
         io.sync(4 * page, page);
         return ask(0, SetFeatures, 0, 4 * page, restByItself, on);
+    }
+    // After how many milliseconds it goes to a light rest, and to a deep one; 0: never.
+    void after(unsigned depth, unsigned &light, unsigned &deep) const
+    {
+        light = deep = 0;
+        for (unsigned i = 0, hop = 0, sum = 0; depth && hop < states; ++hop) {
+            const uint64_t v = nextRest(state, states, i, depth);
+            if (!v) break;
+            const unsigned ms = unsigned(v >> 8);
+            i = unsigned(v >> 3) & 31;
+            sum += ms;
+            (ms == quickAfter ? light : deep) = sum;
+        }
+    }
+    // In which state the disk is, by its own word. An administrator's command does not wake it (NVMe 2.0, 8.1.17: only work for a data queue does).
+    unsigned askState(unsigned &now)
+    {
+        if (!ready()) return failure();
+        if (under || looking() || !states) return Refused;
+        const unsigned rc = ask(0, GetFeatures, 0, 4 * page, whichState);
+        if (!rc) now = result & 31;
+        else if (rc == Silent) { overdue = true; overdueNumber = asked; }
+        return rc;
     }
     // Once, when nothing is under way. IO.lend(bytes): the address of so much memory in one piece at a multiple of 2 MiB and within one GiB, that nobody
     // else has nor will have, out of the processor's cache; or 0. Not Fine: it goes on without, as before.
@@ -249,6 +297,7 @@ template<class IO, class Map = NvmeMap> struct NvmeDisk {
         const unsigned said = answer;
         answer = others;
         if (!came) return io.now() - healthSince > waits[0] ? unhealthy(Silent) : false;
+        if (overdue && number == overdueNumber && number != healthNumber) { overdue = false; return false; }
         if (number != healthNumber) return unhealthy(Mixed);
         if (said) return unhealthy(Failed);
         io.sync(healthAt, DiskHealth::bytes);
@@ -355,7 +404,8 @@ private:
     // RESTS: the disk has refused it for now, and it is sent again a little later. SINCE: when it was sent, or refused.
     struct Lane { bool busy, rests, through; uint8_t tries; unsigned number, what, sectors; uint64_t lba, since; } lane[lanes]{};
     enum : unsigned { Rests, Asked, Over } healthState = Rests;
-    unsigned healthNumber = 0;
+    unsigned healthNumber = 0, overdueNumber = 0, asked = 0;
+    bool overdue = false;              // an answer that nobody waits for any more may still come
     uint64_t healthSince = 0;
     bool unhealthy(unsigned rc) { healthState = Over; healthWhy = rc; return false; }
     bool begun = false, alive = false;
@@ -583,6 +633,8 @@ private:
         if (!allowed(q, what, own.count && (!visitor || whole)) || to >= extent() || (to % page && !looks) || !n) return Refused;
         const bool lends = !q && what == SetFeatures && a == lentMemory && lent;
         if (!q && what == SetFeatures && ((a != restByItself && !lends) || b > 1 || c != (lends && b ? lent : 0) || n != 1)) return Refused;
+        const bool asks = !q && what == GetFeatures;
+        if (asks && (a != whichState || b || c || n != 1)) return Refused;
         // Several pages are one lane, from its first page on, and no more than it has.
         unsigned mine = 0;
         while (n > 1 && mine < laneCount() && dataOf(mine) != to) ++mine;
@@ -601,7 +653,7 @@ private:
         number = id++ & 0xffff;
         // The second page, or the list of all but the first.
         const uint64_t more = n < 2 ? 0 : n == 2 ? where + page : io.bufferAt + listOf(mine);
-        const bool bare = lends || (q && what == Flush);        // it has no data
+        const bool bare = lends || asks || (q && what == Flush);        // it has no data
         const uint64_t list = lends && b ? io.bufferAt + lentListAt : 0;
         const uint32_t entry[16] = {what | number << 16, space, 0, 0, 0, 0, bare ? 0 : uint32_t(where), bare ? 0 : uint32_t(where >> 32),
                                     uint32_t(more), uint32_t(more >> 32), a, b, c, uint32_t(list), uint32_t(list >> 32), list ? 1u : 0};
@@ -627,6 +679,7 @@ private:
         if (!line.head) line.phase ^= 1;
         io.set(A::Registers, 0x1000 + (2 * q + 1) * stride, line.head);
         answer = last >> 17;
+        result = word(at(back));
         number = last & 0xffff;
         return true;
     }
@@ -635,8 +688,11 @@ private:
     {
         unsigned number = 0, came = 0;
         if (const unsigned rc = send(q, what, space, to, a, b, c, n, number)) return rc;
+        asked = number;
         for (const uint64_t begin = io.now();;) {
             const bool there = answered(q, came);
+            // The same of the one to ASKSTATE.
+            if (there && !q && overdue && came == overdueNumber && came != number) { overdue = false; continue; }
             // The answer to ASKHEALTH, long after it was given up.
             if (there && !q && healthState == Over && healthWhy == Silent && came == healthNumber && came != number) { healthWhy = Nothing; continue; }
             const uint64_t waited = io.now() - begin;
@@ -701,7 +757,11 @@ private:
         least = word(p + 276);
         piece = word(p + 332);
         states = p[263] < 8 ? p[263] + 1u : 0;              // more than anybody has; then it is left alone
-        for (unsigned i = 0; i < states; ++i) state[i] = {word(p + 2052 + 32 * i), word(p + 2056 + 32 * i), (p[2051 + 32 * i] >> 1 & 1) != 0};
+        for (unsigned i = 0; i < states; ++i) {
+            const uint8_t *s = p + 2048 + 32 * i;
+            const auto watts = [s](unsigned at, unsigned scale) { const unsigned v = s[at] | s[at + 1] << 8; return scale == 1 ? v : scale == 2 ? v * 100 : 0; };
+            state[i] = {word(s + 4), word(s + 8), (s[3] >> 1 & 1) != 0, watts(0, s[3] & 1 ? 1 : 2), watts(16, s[18] >> 6), watts(20, s[22] >> 6)};
+        }
         if (!io.step(place = 8)) return Trail;
         if ((rc = fetch(0, Identify, 1, 4 * page, 0))) return rc;
         const unsigned form = word(p + 128 + 4 * (p[26] & 15)), shift = form >> 16 & 255;

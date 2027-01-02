@@ -525,6 +525,20 @@ int main()
     // Why it failed is in the log, once, before the start that wipes it; and that it reached for nothing that is not its own.
     const auto count = [](const char *w) { unsigned n = 0; for (size_t at = journal.find(w); at != std::string::npos; at = journal.find(w, at + 1)) ++n; return n; };
     assert(count("failure 0x5000000: 'SFR: made up for the test'") == 1 && count("failure: all memory was its own") == 1);
+    {
+        // And what had been said before it: the film's opening, and the firmware's last word, with the film's number, in order and never more than there is room for.
+        const size_t at = journal.find("[video] before: -");
+        assert(at != std::string::npos && count("[video] before: ") >= 1 && count("[video] before: ") <= 4);
+        const std::string said = journal.substr(at);
+        char open[40]; snprintf(open, sizeof(open), ">%x.0", X1E_HFI_CMD_OPEN);
+        assert(said.find(open) != std::string::npos && said.find("<") != std::string::npos);
+        surface9::VideoTalk t{}; char text[240];
+        assert(!t.tell(5, 0, text));
+        for (unsigned i = 0; i < 100; ++i) t.said(4000000000u + i, 0x100 + i, 0x1000000 + i, i & 1, i % 3);
+        unsigned lines = 0, words = 0;
+        for (unsigned n = 0; t.tell(4000000100u, n, text); ++n) { ++lines; for (const char *c = text; *c; ++c) words += *c == '-'; assert(strlen(text) < 239); }
+        assert(lines == 4 && words == 32 && t.tell(4000000100u, 3, text) && strstr(text, "-1:163>1000063.1") == nullptr && strstr(text, "-1:163<1000063.1"));
+    }
     f.mood = "";
     rc = apiDecOpen(film, slot);
     if (rc) say();

@@ -582,6 +582,7 @@ static uint64_t uptimeNs()
 #include "UsbRestDriver.h"
 IOReturn SurfaceXHCI::setPowerState(unsigned long to, IOService *device)
 {
+    UsbRestDriver::goes(this, to);
     if (to > UsbRestPort::Rest::suspended) UsbRestDriver::starts(this);
     return AppleUSBXHCI::setPowerState(to, device);
 }
@@ -859,7 +860,8 @@ extern "C" kern_return_t surface_host_start(kmod_info_t *, void *)
     sysctl_register_oid(&sysctl__debug_surface_m5_urs1);
     UsbRestDriver::guard = IOLockAlloc();
     UsbRestDriver::rail = IOLockAlloc();
-    if (UsbRestDriver::guard && UsbRestDriver::rail) sysctl_register_oid(&sysctl__debug_surface_usb_rest);
+    UsbRestDriver::turns = IOLockAlloc();
+    if (UsbRestDriver::guard && UsbRestDriver::rail && UsbRestDriver::turns) sysctl_register_oid(&sysctl__debug_surface_usb_rest);
 #endif
     return KERN_SUCCESS;
 }

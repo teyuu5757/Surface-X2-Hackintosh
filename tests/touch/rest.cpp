@@ -118,7 +118,7 @@ int main()
         if (down < 50) { p.run(1); } else p.run(down);
         p.lift(); p.run(1000);
         // Lit by the finger's own end, or by a word for it, once.
-        CHECK(p.good() && p.rest.alerts == 1 && p.ups + p.told == 1 && !p.rest.failed);
+        CHECK(p.good() && p.rest.alerts == 1 && p.ups + p.told == 1 && !p.rest.failed && p.rest.fingers == 1);
         p.run(3000); CHECK(p.asleep);
         ++cases;
     }
@@ -126,7 +126,7 @@ int main()
     { Panel p; p.wakes = true; p.rests(); p.liftQueued = true; p.run(1000); CHECK(!p.ups && p.told == 1); ++cases; }
     { Panel p; p.wakes = true; p.rests(); p.slow = 4; p.liftQueued = true; p.run(1500); CHECK(!p.ups && p.told == 1); ++cases; }      // heard of after the 300 ms
     scenario = "asks with something that is no finger";
-    { Panel p; p.rests(); p.lineLow = p.other = true; p.run(1500); CHECK(!p.told && p.rest.alerts == 1 && p.good()); ++cases; }
+    { Panel p; p.rests(); p.lineLow = p.other = true; p.run(1500); CHECK(!p.rest.fingers && !p.told && p.rest.alerts == 1 && p.good()); ++cases; }
     scenario = "the bus fails after a rest";
     for (const bool dark : {false, true}) { Panel p; p.rests(); p.dark = false; p.run(1000); CHECK(p.good()); p.dark = dark; p.busError = true; p.run(1500); CHECK(p.good() && p.resets == 1 && p.rest.failed); ++cases; }
     scenario = "one that does not ask";
@@ -162,5 +162,13 @@ int main()
     }
     scenario = "lit at any moment";
     for (unsigned at = 1; at < 2400; at += 7) { Panel p; p.wanted = p.dark = true; p.run(at); p.dark = false; p.run(180); CHECK(p.good() && !p.resets); ++cases; }
+    scenario = "what is known of it";
+    {
+        using T = surface6::TouchTrust;
+        CHECK(T::of("rings   ") == T::Rings && T::of("fails   ") == T::Fails && T::of("rings") == T::Rings && !T::of("ring    ") && !T::of("ringsx  ") && !T::of("") && !T::of("unknown "));
+        CHECK(!T::wants(0, T::Rings) && T::wants(1, T::Unknown) && T::wants(1, T::Fails) && !T::wants(2, T::Unknown) && !T::wants(2, T::Fails) && T::wants(2, T::Rings));
+        CHECK(!T::learns(0, 2, false) && T::learns(0, 3, false) == T::Rings && T::learns(T::Rings, 0, false) == T::Rings && T::learns(T::Rings, 9, true) == T::Fails && T::learns(T::Fails, 3, false) == T::Rings);
+        ++cases;
+    }
     printf("touch rest: %u cases\n", cases);
 }

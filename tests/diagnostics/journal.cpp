@@ -290,5 +290,34 @@ int main()
         for (auto &f : disk.files) there |= f.second.find("hci features=1") != std::string::npos;
         assert(there);
     }
+    {
+        // Lines that wait for a beat: how much of them is not in the file yet stands beside them at any moment, and they are written once.
+        disk = {};
+        sam::Journal j{};
+        unsigned told = 77;
+        assert(j.hold(4096) && j.widen(1024) && !j.widen(1024));
+        j.told = &told;
+        j.line("Surface M61 loaded\n");
+        assert(!told && j.text() != j.wide);                            // the early text is somewhere else
+        disk.mounted = true;
+        disk.name = "/System/Volumes/Data";
+        j.flush();
+        assert(j.offset && !j.used && !told && j.text() == j.wide);
+        j.waits = true;
+        std::string all;
+        for (auto &f : disk.files) all = f.second;
+        for (unsigned i = 0, moves = j.moves; i < 200; ++i) {
+            char text[64];
+            const int n = snprintf(text, sizeof(text), "Surface M61 temp scan=%u\n", i);
+            j.add(text, unsigned(n));
+            j.flush();
+            all += text;
+            assert(told == j.used && all.compare(all.size() - told, told, j.wide, told) == 0 && all.size() == j.offset + j.used && j.moves - moves <= i / 20);
+        }
+        j.write();
+        assert(!told && !j.used && !j.dropped);
+        for (auto &f : disk.files) assert(f.second == all);
+        j.leave();
+    }
     puts("PASS the journal keeps the early boot, writes it once and goes on");
 }

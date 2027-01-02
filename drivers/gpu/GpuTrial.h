@@ -318,7 +318,7 @@ template<class IO, class Pool> struct Trial {
         io.wr(0x1f991,1);
         return healthy();
     }
-    // 27.3-1.1.10, GpuOff.h. The GPU may switch itself off when it has had nothing to do for offWanted microseconds: feature 9 of the GMU's messages, before its core starts, as Linux has it
+    // 27.3-1.1.12, GpuOff.h. The GPU may switch itself off when it has had nothing to do for offWanted microseconds: feature 9 of the GMU's messages, before its core starts, as Linux has it
     // (a6xx_hfi_feature_ctrl_msg). Firmware that refuses it runs as ever.
     unsigned offWanted=0;
     OffState off{};
@@ -1088,7 +1088,8 @@ template<class IO, class Pool> struct Trial {
             io.offSay(off);
             // What the core says of itself: every ten seconds in the first minute, every minute after.
             const unsigned now=io.ticks();
-            if (now-said>=(otherSaid<6 ? 10000000u:60000000u)) {
+            // 27.3-1.1.10: then together with the devices' journal, so that the disk is woken once for both (diagnostics/Beat.h).
+            if (now-said>=(otherSaid<6 ? 10000000u:60000000u) && (otherSaid<6 || io.together() || now-said>=72000000u)) {
                 said=now;++otherSaid;
                 io.recordTurnip(*this,turnip::Running,otherRounds);
             }

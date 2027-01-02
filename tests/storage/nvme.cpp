@@ -35,10 +35,10 @@ int main()
     for (bool ours : {false, true}) {
         unsigned pairs = 0;
         for (unsigned q = 0; q < 2; ++q) for (unsigned op = 0; op < 256; ++op) pairs += R::allowed(q, op, ours);
-        assert(pairs == (ours ? 9 : 6) && R::allowed(0, 2, ours) && R::allowed(0, 9, ours) && R::allowed(0, 1, ours) && R::allowed(0, 5, ours) && R::allowed(0, 6, ours) && R::allowed(1, 2, ours));
+        assert(pairs == (ours ? 10 : 7) && R::allowed(0, 10, ours) && !R::allowed(1, 10, ours) && R::allowed(0, 2, ours) && R::allowed(0, 9, ours) && R::allowed(0, 1, ours) && R::allowed(0, 5, ours) && R::allowed(0, 6, ours) && R::allowed(1, 2, ours));
         assert(R::allowed(1, 0, ours) == ours && R::allowed(1, 1, ours) == ours && R::allowed(1, 9, ours) == ours);
         // Of the data queue: Write Uncorrectable, Write Zeroes. Of the other: firmware, Format, Sanitize.
-        // Set Features is let through for the disk's own rest alone (below), Get Log Page for one page (health.cpp).
+        // Set Features is let through for the disk's own rest alone (below), Get Features for its state, Get Log Page for one page (health.cpp).
         for (unsigned op : {4u, 8u}) assert(!R::allowed(1, op, ours));
         for (unsigned op : {0u, 0x10u, 0x11u, 0x80u, 0x84u}) assert(!R::allowed(0, op, ours));
     }
@@ -215,16 +215,30 @@ int main()
         Machine m;
         Reader r(m);
         assert(!r.run(Machine::found()) && r.byItself && r.states == 5 && !m.restSets);
-        assert(!r.rest(true) && m.restOn && m.restSets == 1);
-        // From every working state to the quick rest after 100 ms, from there to the deep one after two seconds, and from that nowhere.
-        for (unsigned i = 0; i < 32; ++i) assert(m.restTable[i] == (i < 3 ? 3u << 3 | 100u << 8 : i == 3 ? 4u << 3 | 2000u << 8 : 0u));
-        assert(!r.rest(false) && !m.restOn && m.restSets == 2);
+        assert(!r.rest(R::Deep) && m.restOn && m.restSets == 1);
+        // From every working state to the quick rest after 100 ms, from there to the deep one after a second, and from that nowhere.
+        for (unsigned i = 0; i < 32; ++i) assert(m.restTable[i] == (i < 3 ? 3u << 3 | 100u << 8 : i == 3 ? 4u << 3 | 900u << 8 : 0u));
+        unsigned light = 9, deep = 9;
+        r.after(R::Deep, light, deep); assert(light == 100 && deep == 1000);
+        r.after(R::Light, light, deep); assert(light == 100 && !deep);
+        r.after(R::Awake, light, deep); assert(!light && !deep);
+        // The light one alone; and what the maker says of each.
+        assert(!r.rest(R::Light) && m.restOn && m.restSets == 2);
+        for (unsigned i = 0; i < 32; ++i) assert(m.restTable[i] == (i < 3 ? 3u << 3 | 100u << 8 : 0u));
+        assert(!r.rest(R::Deep) && m.restTable[3] == (4u << 3 | 900u << 8) && (m.restSets = 1));
+        assert(r.state[0].most == 85000 && r.state[3].most == 500 && r.state[3].idle == 300 && r.state[4].most == 50 && !r.state[4].idle && r.state[0].active == 45000);
+        // In which state it is. Nothing else may be asked, and not while something is under way.
+        unsigned now = 9;
+        for (unsigned s : {0u, 3u, 4u}) { m.stateNow = s; assert(!r.askState(now) && now == s); }
+        assert(m.stateAsks == 3 && r.ask(0, R::GetFeatures, 0, 4 * 4096, 0x0c) == R::Refused && r.ask(0, R::GetFeatures, 0, 4 * 4096, 2, 1) == R::Refused &&
+               r.ask(1, R::GetFeatures, 1, 4 * 4096, 2) == R::Refused && m.stateAsks == 3 && !r.read(4096, 1));
+        assert(!r.rest(R::Awake) && !m.restOn && m.restSets == 2);
         for (const auto v : m.restTable) assert(!v);
         assert(r.ask(0, R::SetFeatures, 0, 4 * 4096, 2, 1) == R::Refused && r.ask(0, R::SetFeatures, 0, 4 * 4096, 0x0c, 2) == R::Refused && m.restSets == 2);
         m.refuse = unsigned(m.commands.size()) + 1;
-        assert(r.rest(true) == R::Failed && !r.why && m.restSets == 2 && !r.read(4096, 1));     // refused: the disk goes on as before
+        assert(r.rest(R::Deep) == R::Failed && !r.why && m.restSets == 2 && !r.read(4096, 1));     // refused: the disk goes on as before
         m.lazy = true;
-        assert(!r.begin(0, R::Read, 4096, 1) && r.rest(true) == R::Refused);
+        assert(!r.begin(0, R::Read, 4096, 1) && r.rest(R::Deep) == R::Refused && r.askState(now) == R::Refused);
         unsigned i, rc;
         while (!r.next(i, rc)) { m.end(0); }
         r.close();
@@ -240,7 +254,7 @@ int main()
         assert(!r.lend() && r.lent == 16384 && r.borrows && m.borrowed == 16384 && m.lendings == 1 && r.lend() == R::Refused);
         assert(r.ask(0, R::SetFeatures, 0, 4 * 4096, 0x0d, 1, 16383) == R::Refused && r.ask(0, R::SetFeatures, 0, 4 * 4096, 0x0d, 0, 1) == R::Refused && m.lendings == 1);
         assert(!r.read(4096, 1) && !r.borrow(false) && !r.borrows && !m.borrowed && !r.read(4096, 1) && !r.borrow(true) && m.borrowed == 16384 && m.lendings == 3);
-        assert(!r.rest(true) && m.restOn && !r.read(4096, 1));
+        assert(!r.rest(R::Deep) && m.restOn && !r.read(4096, 1));
         m.lazy = true;
         assert(!r.begin(0, R::Read, 4096, 1) && r.borrow(false) == R::Refused);
         unsigned i, rc;
@@ -279,9 +293,9 @@ int main()
         if (kind == 3) m.restStates.assign(9, {0, 0, 0});
         Reader r(m);
         assert(!r.run(Machine::found()));
-        const unsigned rc = r.rest(true);
+        const unsigned rc = r.rest(R::Deep);
         assert(rc == (kind == 0 || kind == 3 ? R::Refused : R::Fine) && m.restSets == (kind == 1 || kind == 2));
-        assert(m.restTable[0] == (kind == 2 ? 1u << 3 | 2000u << 8 : 0u));
+        assert(m.restTable[0] == (kind == 2 ? 1u << 3 | 1000u << 8 : 0u));
         r.close();
         m.after(r.holds, 7);
     }

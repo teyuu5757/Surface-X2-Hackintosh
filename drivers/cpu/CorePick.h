@@ -43,6 +43,20 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_floor_patience, CTLTYPE_INT | CTLFLA
 // "sysctl debug.surface_clock_start": 1, the start of a program gives the faster group its highest clock at once, whatever it has; 0, as after every start, only with a lower floor that counts just then.
 static int startsWanted = 0;
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_clock_start, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &startsWanted, 0, sysctl_handle_int, "I", "Surface: the start of a program gets the highest clock at once");
+// 27.3-1.1.11, "sysctl debug.surface_quiet": the balanced mode by need (Governor::needs and CpuQuiet in CpuScale.h). 0: as until 27.3-1.1.9; 1: with little to do the slower group rests and the
+// faster one works at the clock that is needed; 2: and with still less the faster group rests and the slower one works. 1 after every start since 27.3-1.1.12.
+static int quietWanted = 1;
+static int quietSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    const int now = __atomic_load_n(&quietWanted, __ATOMIC_RELAXED);
+    int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    if (wanted < 0 || wanted > 2) return EINVAL;
+    __atomic_store_n(&quietWanted, wanted, __ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_quiet, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, quietSwitch, "I", "Surface: the balanced mode by need (0, 1, 2)");
 // Not SYSCTL_INT: that makes a permanent one, and the kernel ends itself when a driver brings such a thing later (27.3-0.7.6).
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_cores, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &coresWanted, 0, sysctl_handle_int, "I", "Surface: the faster cores first");
 
@@ -50,12 +64,16 @@ namespace surface6 {
 struct CorePick {
     static constexpr uint64_t slower = 0x03f, faster = 0xfc0;       // one set of twelve for the scheduler, numbered by groups (SurfaceCPU::run checks it)
     int now = 0;
-    bool resting = false;
-    void begin() { sysctl_register_oid(&sysctl__debug_surface_cores); sysctl_register_oid(&sysctl__debug_surface_floor); sysctl_register_oid(&sysctl__debug_surface_floor_patience); sysctl_register_oid(&sysctl__debug_surface_clock_start); }
+    enum Rests : unsigned { Nobody, Slower, Faster } resting = Nobody;
+    void begin() { sysctl_register_oid(&sysctl__debug_surface_quiet); sysctl_register_oid(&sysctl__debug_surface_cores); sysctl_register_oid(&sysctl__debug_surface_floor); sysctl_register_oid(&sysctl__debug_surface_floor_patience); sysctl_register_oid(&sysctl__debug_surface_clock_start); }
     // CAN: the clock of the faster group is governed. Now and then.
     void follow(bool can)
     {
-        const int to = can && !resting && __atomic_load_n(&coresWanted, __ATOMIC_RELAXED) == 1;
+        const int to = can && resting != Faster && __atomic_load_n(&coresWanted, __ATOMIC_RELAXED) == 1;
+        prefer(to);
+    }
+    void prefer(int to)
+    {
         if (to == now) return;
         now = to;
         sched_perfcontrol_edge_cpu_rotation_bitmasks_set(0, to ? faster : 0, to ? slower : 0);
@@ -63,11 +81,12 @@ struct CorePick {
     // 27.3-1.0.21. The saver: the faster group is given no work and rests in its usual wait. XNU's own way for it, which Apple's power management uses when a Mac is warm: what runs there
     // moves to the others at its next stop, which comes at once. The cores stay in the system and are not switched off: they take their interrupts and the calls of other cores, and a
     // thread that is bound to one of them runs there (sched_prim.c, thread_select). Should the other six ever keep the scheduler's own thread waiting, XNU brings all of them back by itself.
-    void rest(bool to)
+    // 27.3-1.1.11: in the balanced mode either group, with little to do.
+    void rest(Rests to)
     {
         if (to == resting) return;
         resting = to;
-        sched_perfcontrol_update_recommended_cores_reason(to ? slower : ~0ull, REASON_CLPC_USER, 0);
+        sched_perfcontrol_update_recommended_cores_reason(to == Faster ? slower : to == Slower ? faster : ~0ull, REASON_CLPC_USER, 0);
     }
 };
 } // namespace surface6
