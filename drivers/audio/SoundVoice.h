@@ -8,9 +8,9 @@
 //   WAY     left, right: 1, or -1 if that side is turned
 //   TRIM    left, right: hundredths of a dB, -600 to 0
 //   LOW..   what each band may have of full scale, in thousandths: 100 to 500, and 200 to 944
-//   SIDES   1 left, 2 right, 3 both.  KIND 1 low shelf, 2 peak, 3 high shelf, 4 high-pass.  HZ tenths of a hertz, 1000 to 160000.  Q thousandths, 300 to 4000.  DB hundredths, -1200 to 600
+//   SIDES   1 left, 2 right, 3 both.  KIND 1 low shelf, 2 peak, 3 high shelf, 4 high-pass.  HZ tenths of a hertz, 1000 to 160000.  Q thousandths, 300 to 2000.  DB hundredths, -1200 to 600
 //
-// Out of these limits, or not exactly this, and nothing of it is taken. A lift needs a Q of 2 or less and 150 Hz or more here, a high-pass one of 1.5 or less; what all sections do together (6 dB at the most, and nothing below 150 Hz)
+// Out of these limits, or not exactly this, and nothing of it is taken. A lift needs 150 Hz or more here, a high-pass a Q of 1.5 or less, and no side has more than 8 sections; what all sections do together (6 dB at the most, and nothing below 150 Hz)
 // can only be reckoned with fractions, which the kernel does not do: the plug-in does, refuses it as a whole again, and says so. The same limits are in hal/Voice.h and in userspace/soundcheck/fit.py.
 #pragma once
 #include "AudioAbi.h"
@@ -45,14 +45,16 @@ struct SoundVoice {
         for (auto &t : v.trim100) t = next(-600, 0);
         for (unsigned i = 0; i < 3; ++i) v.ceiling1000[i] = i ? next(200, 944) : next(100, 500);
         v.sections = next(0, M8VoiceSections);
+        unsigned left = 0, right = 0;
         for (int32_t i = 0; good && i < v.sections; ++i) {
             auto &s = v.section[i];
             s.sides = next(1, 3);
             s.kind = next(M8VoiceLowShelf, M8VoiceHighPass);
             s.hz10 = next(1000, 160000);
-            s.q1000 = next(300, 4000);
+            s.q1000 = next(300, 2000);
             s.db100 = s.kind == M8VoiceHighPass ? next(0, 0) : next(-1200, 600);
-            if ((s.db100 > 0 && (s.q1000 > 2000 || s.hz10 < 1500)) || (s.kind == M8VoiceHighPass && s.q1000 > 1500)) good = false;
+            left += s.sides & 1; right += s.sides >> 1;
+            if ((s.db100 > 0 && s.hz10 < 1500) || (s.kind == M8VoiceHighPass && s.q1000 > 1500) || left > 8 || right > 8) good = false;
         }
         while (*text == ' ' || *text == '\n') ++text;
         if (good && *text) { good = false; ++at; }

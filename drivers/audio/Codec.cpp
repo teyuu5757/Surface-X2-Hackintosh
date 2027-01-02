@@ -196,7 +196,7 @@ bool Codec::preparePair() {
             !wsa(a, 0x3f, 0x34) || !wsa(a + 0x14, 0xff, uint8_t(io.volume < -84 ? -84 : io.volume > 0 ? 0 : io.volume)) ||
             !wsa(boost, 0x10, 0x10) || !wsa(boost + 4, 0x7c, 0x44)) return false;
     }
-    corrects = false;
+    corrects = torn = false;
     if (second) (void)correct(true);
     if (!io.reset204(io.context, false)) return reject(BadPower);
     wait(15000);
@@ -374,9 +374,10 @@ bool Codec::correct(bool on) {
     };
     const bool ok = turn(on);
     bool off = !on && ok;
-    // Both sides or none. What cannot be taken back is said to be there still, and the sound's thread tries again.
+    // Both sides or none.
     for (unsigned i = 0; i < 3 && !off && !(on && ok); ++i) off = turn(false);
-    corrects = !off;
+    corrects = on && ok;
+    torn = !corrects && !off;
     diag = kept;            // not taking it is no fault of the sound
     return ok;
 }
@@ -629,7 +630,7 @@ int Codec::release(bool capture) {
                 !unvote(CodecSupply::L15B_1800, vote15)) return retain();
         }
         if (!relinquish(p, capture ? CodecLease::Microphone : CodecLease::Speaker)) return retain();
-        if (!capture) corrects = false;
+        if (!capture) corrects = torn = false;
     }
     if (!input.owned && !output.owned && common.owned) {
         common.prepared = false;

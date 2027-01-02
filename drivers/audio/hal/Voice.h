@@ -114,22 +114,25 @@ static inline void voice_section(Section *s, const M8VoiceSection *of)
     section_set(s, (unsigned)of->sides, kinds[of->kind], of->hz10 / 10.0, of->q1000 / 1000.0, of->db100 / 100.0);
 }
 /* 0, or why these values are not taken: 1 a number out of its limits, 2 more than 6 dB somewhere, 3 a lift below 150 Hz. */
-enum { VoiceFine, VoiceNumber, VoiceLift, VoiceLow, kPlaces = 491 };
+enum { VoiceFine, VoiceNumber, VoiceLift, VoiceLow, kPlaces = 651 };
 static inline unsigned voice_refuse(const M8VoiceValues *of)
 {
     const int32_t *c = of->ceiling1000;
     for (unsigned i = 0; i < 2; ++i) if ((of->way[i] != 1 && of->way[i] != -1) || of->trim100[i] < -600 || of->trim100[i] > 0) return VoiceNumber;
     if (c[0] < 100 || c[0] > 500 || c[1] < 200 || c[1] > 944 || c[2] < 200 || c[2] > 944 || of->sections < 0 || of->sections > M8VoiceSections) return VoiceNumber;
     Section s[M8VoiceSections];
+    unsigned sides[2] = {0, 0};
     for (int32_t i = 0; i < of->sections; ++i) {
         const M8VoiceSection *x = &of->section[i];
-        if (x->sides < 1 || x->sides > 3 || x->kind < M8VoiceLowShelf || x->kind > M8VoiceHighPass || x->hz10 < 1000 || x->hz10 > 160000 || x->q1000 < 300 || x->q1000 > 4000 || x->db100 < -1200 ||
-            x->db100 > 600 || (x->kind == M8VoiceHighPass && (x->db100 || x->q1000 > 1500)) || (x->db100 > 0 && (x->q1000 > 2000 || x->hz10 < 1500))) return VoiceNumber;
+        if (x->sides < 1 || x->sides > 3 || x->kind < M8VoiceLowShelf || x->kind > M8VoiceHighPass || x->hz10 < 1000 || x->hz10 > 160000 || x->q1000 < 300 || x->q1000 > 2000 || x->db100 < -1200 ||
+            x->db100 > 600 || (x->kind == M8VoiceHighPass && (x->db100 || x->q1000 > 1500)) || (x->db100 > 0 && x->hz10 < 1500)) return VoiceNumber;
+        if ((sides[0] += x->sides & 1) > 8 || (sides[1] += x->sides >> 1) > 8) return VoiceNumber;
         voice_section(&s[i], x);
     }
-    /* What they do together: 48 times in each octave from 20 Hz on, at 24 kHz, where the top shelves are highest, at 150 Hz itself, and in the middle of each section. */
-    for (int32_t k = 0; k < kPlaces + 2 + of->sections; ++k) {
-        const double hz = k < kPlaces ? 20 * pow(2, k / 48.0) : k == kPlaces ? 24000 : k == kPlaces + 1 ? 150 : of->section[k - kPlaces - 2].hz10 / 10.0;
+    /* What they do together: 48 times in each octave from 2 Hz on, at both ends, 0 and 24 kHz, at 150 Hz itself, and in the middle of each section. With a Q of 2 at the most and 8 sections nothing
+     * rises and falls again between two of these places by more than some hundredths of a dB. */
+    for (int32_t k = 0; k < kPlaces + 3 + of->sections; ++k) {
+        const double hz = k < kPlaces ? 2 * pow(2, k / 48.0) : k == kPlaces ? 24000 : k == kPlaces + 1 ? 150 : k == kPlaces + 2 ? 0 : of->section[k - kPlaces - 3].hz10 / 10.0;
         const double c1 = cos(2 * 3.14159265358979 * hz / 48000), c2 = 2 * c1 * c1 - 1;
         Pair power = {1, 1};
         for (int32_t i = 0; i < of->sections; ++i) {
@@ -138,8 +141,9 @@ static inline unsigned voice_refuse(const M8VoiceValues *of)
                      (1 + x->a1 * x->a1 + x->a2 * x->a2 + 2 * c1 * (x->a1 + x->a1 * x->a2) + 2 * c2 * x->a2);
         }
         const double most = power[0] > power[1] ? power[0] : power[1];
-        if (!(most < 3.9820)) return VoiceLift;                 /* 6.001 dB: a peak of just 6 is fine */
-        if (hz <= 150 && !(most < 1.0024)) return VoiceLow;     /* 0.01 dB */
+        /* 5.96 and 0.002 dB: between two places it may be a little more, and never more than 6 and 0.01 (6000 sets made to be just at the limit). */
+        if (!(most < 3.9446)) return VoiceLift;
+        if (hz <= 150 && !(most < 1.0005)) return VoiceLow;
     }
     return VoiceFine;
 }
@@ -192,16 +196,15 @@ static inline int16_t voice_round(Voice *v, float in)
     const float y = floorf(in * 32767 + 0.5f + ((float)(r & 0xffff) - (float)(r >> 16)) / 65536);
     return (int16_t)(y > kTop ? kTop : y < -kTop ? -kTop : y);
 }
-/* A change goes through silence: the old way goes down within 10 ms (voice_leave, which says when it is there), then the new one begins (voice_turn) and comes up as quickly (voice_fade). */
+/* A change goes through silence: the old way goes down within 10 ms (voice_leave, FADE frames), then the new one begins (voice_turn) and comes up as quickly (voice_fade). */
 static inline void voice_turn(Voice *v, unsigned parts, const M8VoiceValues *of)
 {
     voice_reset(v, of);
     v->parts = parts;
 }
-static inline bool voice_leave(Voice *v, float *pcm, uint32_t frames)
+static inline void voice_leave(Voice *v, float *pcm, uint32_t frames)
 {
     for (uint32_t i = 0; i < frames; ++i) { if (v->fade) --v->fade; const float g = (float)v->fade / kFade; pcm[2 * i] *= g; pcm[2 * i + 1] *= g; }
-    return !v->fade;
 }
 static inline void voice_fade(Voice *v, float *pcm, uint32_t frames)
 {

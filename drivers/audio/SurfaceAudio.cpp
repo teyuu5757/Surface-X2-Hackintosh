@@ -140,12 +140,12 @@ struct VoiceDesk {
         (void)take(reinterpret_cast<const char *>(line), true);
         IOFree(line, bytes + 1);
     }
-    // By the sound's thread. Values that the plug-in refuses are refused as a whole: then the chip corrects nothing either.
+    // By the sound's thread. Values count as a whole: as long as the plug-in has not taken them, or if it refuses them, the chip corrects nothing either.
     bool seconds()
     {
         const uint64_t said = __atomic_load_n(&answer, __ATOMIC_RELAXED);
         IOLockLock(lock);
-        const bool is = set.parts & M8VoiceSecond && !(set.values.serial && uint32_t(said >> 32) == set.values.serial && uint32_t(said));
+        const bool is = set.parts & M8VoiceSecond && (!set.values.serial || said == uint64_t(set.values.serial) << 32);
         IOLockUnlock(lock);
         return is;
     }
@@ -164,7 +164,7 @@ int voiceParts(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
     const int err = sysctl_handle_int(oid, &v, 0, req);
     if (err || !req->newptr) return err;
     if (v < 0 || v > M8VoiceAll) return EINVAL;
-    speech.with([&] { speech.set.parts = uint32_t(v); return true; });
+    speech.with([&] { const bool other = speech.set.parts != uint32_t(v); speech.set.parts = uint32_t(v); return other; });
     return 0;
 }
 int voiceValues(struct sysctl_oid *, void *, int, struct sysctl_req *req)
@@ -538,8 +538,8 @@ void SurfaceAudio::loop()
         if (ear && host && host->listening && (eye->readings || eye->tries > 6)) moves(now);
         if (now - looked > 200000) {
             looked = now;
-            // Should the chip not let go of it, again and again; should it not take it, once.
-            if (const bool second = speech.seconds(); !rc && (second != engine->codec.second || (!second && engine->codec.corrects))) (void)engine->codec.correct(second);
+            // Should the chip not let go of it, or have taken it on one side only: off, again and again. Should it not take it: once.
+            if (const bool second = speech.seconds(); !rc && (engine->codec.torn || second != engine->codec.second)) (void)engine->codec.correct(second && !engine->codec.torn);
             __atomic_store_n(&speech.second, uint32_t(engine->codec.corrects), __ATOMIC_RELAXED);
             upsideDown = surface6::numberResource("SurfaceRotation") == 180;
             if (p->dsp.look() & Dsp::Fatal) {

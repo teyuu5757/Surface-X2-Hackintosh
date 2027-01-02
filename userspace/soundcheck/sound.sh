@@ -7,7 +7,7 @@
 #   sound.sh short    the same in half a minute, without the single tones: whether the new values do what they should
 #   sound.sh listen   a window with the old and the new sound as A and B, in an order that only this script knows, while the user's own music plays. Prints what was liked; the sound is then as it was before
 #   sound.sh done     takes the permission for the microphone back
-# Beforehand: somebody is logged in and the screen is unlocked. For whole and short: no other sound; the slider of the volume above a tenth, and nobody moves it; the room quiet, the machine where it
+# Beforehand: somebody is logged in and the screen is unlocked. For whole and short: no other sound; the slider of the volume at about the middle, and nobody moves it; the picture not on its head; the room quiet, the machine where it
 # usually stands. The system asks once whether SoundCheck may use the microphone: the user answers. If one side stands still or loses frames it stops by itself and says how many there were.
 cd "$(dirname "$0")" || exit 1
 what=$1; id=org.surfacedarwin.test.soundcheck

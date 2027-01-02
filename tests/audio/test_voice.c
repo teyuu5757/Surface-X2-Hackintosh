@@ -34,7 +34,7 @@ static double chain(float volume, unsigned parts, const M8VoiceValues *of)
 static M8VoiceValues lifted(void)
 {
     M8VoiceValues of = {.serial = 1, .way = {1, 1}, .ceiling1000 = {500, 800, 700}, .sections = 3,
-                        .section = {{3, M8VoiceHighPass, 1852, 678, 0}, {3, M8VoicePeak, 2084, 781, 599}, {3, M8VoicePeak, 8000, 367, 391}}};
+                        .section = {{3, M8VoiceHighPass, 1860, 678, 0}, {3, M8VoicePeak, 2084, 781, 594}, {3, M8VoicePeak, 8000, 367, 391}}};
     assert(!voice_refuse(&of));
     return of;
 }
@@ -55,7 +55,7 @@ static void values(void)
     assert(!voice_refuse(&x));
     /* What goes through: nothing changes, to a hundredth of a dB; and each kind does what it says. */
     static const struct { M8VoiceSection s; double hz[3], db[3]; } does[4] = {
-        {{3, M8VoicePeak, 80000, 1000, 600}, {8000, 200, 900}, {6, 0, 0}}, {{3, M8VoiceLowShelf, 5000, 707, -800}, {500, 60, 9000}, {-4, -8, 0}},
+        {{3, M8VoicePeak, 80000, 1000, 595}, {8000, 200, 900}, {5.95, 0, 0}}, {{3, M8VoiceLowShelf, 5000, 707, -800}, {500, 60, 9000}, {-4, -8, 0}},
         {{3, M8VoiceHighShelf, 40000, 707, -900}, {4000, 300, 18000}, {-4.5, 0, -9}}, {{3, M8VoiceHighPass, 2000, 707, 0}, {200, 100, 3000}, {-3, -12.3, 0}}};
     for (unsigned k = 0; k < 4; ++k) for (unsigned i = 0; i < 3; ++i) {
         x = none; x.sections = 1; x.section[0] = does[k].s;
@@ -78,9 +78,45 @@ static void values(void)
     NO(VoiceNumber, x.way[0] = 0); NO(VoiceNumber, x.way[1] = 2); NO(VoiceNumber, x.trim100[0] = 1); NO(VoiceNumber, x.ceiling1000[0] = 501); NO(VoiceNumber, x.ceiling1000[2] = 945);
     NO(VoiceNumber, x.sections = 17); NO(VoiceNumber, x.sections = -1); NO(VoiceNumber, ONE(4, 2, 10000, 1000, 0)); NO(VoiceNumber, ONE(3, 5, 10000, 1000, 0)); NO(VoiceNumber, ONE(3, 2, 10000, 1000, 601));
     NO(VoiceNumber, ONE(3, 2, 10000, 2100, 100)); NO(VoiceNumber, ONE(3, 2, 1400, 1000, 100)); NO(VoiceNumber, ONE(3, 4, 10000, 1000, 100)); NO(VoiceNumber, ONE(3, 2, 999, 1000, -100));
-    NO(VoiceNumber, ONE(3, 4, 30000, 1501, 0)); NO(VoiceLift, for (unsigned k = 0; k < 16; ++k) x.section[k] = k < 11 ? (M8VoiceSection){3, 3, 160000, 300, 600} : (M8VoiceSection){3, 2, 160000, 400, -1200}; x.sections = 16);
+    NO(VoiceNumber, ONE(3, 4, 30000, 1501, 0)); NO(VoiceNumber, x.sections = 9; for (unsigned k = 0; k < 9; ++k) x.section[k] = ((M8VoiceSection){1, 2, 30000, 1000, -100}));
+    NO(VoiceLift, for (unsigned k = 0; k < 8; ++k) x.section[k] = k < 5 ? (M8VoiceSection){3, 3, 160000, 300, 600} : (M8VoiceSection){3, 2, 160000, 400, -1200}; x.sections = 8);
+    NO(VoiceLift, for (unsigned k = 0; k < 8; ++k) x.section[k] = k < 3 ? (M8VoiceSection){3, 1, 1500, 300, 575} : (M8VoiceSection){3, 2, 1000, 300, -1200}; x.sections = 8);
     NO(VoiceLow, ONE(3, 4, 1700, 1500, 0)); NO(VoiceLow, ONE(3, 4, 1800, 1500, 0)); NO(VoiceLow, ONE(3, 2, 2500, 1000, 400)); NO(VoiceLow, ONE(1, 1, 3000, 707, 300));
     NO(VoiceLift, x.sections = 2; x.section[0] = x.section[1] = ((M8VoiceSection){1, 2, 90000, 1000, 400})); NO(VoiceLift, x.sections = 2; x.section[0] = x.section[1] = ((M8VoiceSection){3, 2, 155658, 2000, 305}));
+}
+/* Sets made to get through: lifts and cuts stacked on each other. Those that are taken are looked at 800 times in each octave. */
+static void holes(void)
+{
+    unsigned taken = 0; double most = 0, low = 0;
+    srand(11);
+    for (unsigned n = 0; n < 30000; ++n) {
+        M8VoiceValues x = {.way = {1, 1}, .ceiling1000 = {500, 800, 700}};
+        const double about = 1000 * pow(160, (double)rand() / RAND_MAX);
+        x.sections = 1 + rand() % 8;
+        for (int i = 0; i < x.sections; ++i) {
+            M8VoiceSection *s = &x.section[i];
+            const double hz = about * pow(2, 1.5 * ((double)rand() / RAND_MAX - 0.5));
+            s->sides = 3; s->kind = 1 + rand() % 4; s->hz10 = hz < 1000 ? 1000 : hz > 160000 ? 160000 : (int)hz; s->q1000 = 300 + rand() % (s->kind == M8VoiceHighPass ? 1201 : 1701);
+            s->db100 = s->kind == M8VoiceHighPass ? 0 : rand() % 2 ? -(rand() % 1201) : s->hz10 < 1500 ? 0 : rand() % 601;
+        }
+        if (voice_refuse(&x)) continue;
+        ++taken;
+        if (taken > 400) continue;
+        Section s[8];
+        for (int i = 0; i < x.sections; ++i) voice_section(&s[i], &x.section[i]);
+        for (unsigned k = 0; k < 10900; ++k) {
+            const double hz = 2 * pow(2, k / 800.0), c1 = cos(2 * M_PI * hz / 48000), c2 = 2 * c1 * c1 - 1;
+            double p = 1;
+            for (int i = 0; i < x.sections; ++i) {
+                const double b0 = s[i].b0[0], b1 = s[i].b1[0], b2 = s[i].b2[0], a1 = s[i].a1[0], a2 = s[i].a2[0];
+                p *= (b0 * b0 + b1 * b1 + b2 * b2 + 2 * c1 * (b0 * b1 + b1 * b2) + 2 * c2 * b0 * b2) / (1 + a1 * a1 + a2 * a2 + 2 * c1 * (a1 + a1 * a2) + 2 * c2 * a2);
+            }
+            if (10 * log10(p) > most) most = 10 * log10(p);
+            if (hz <= 150 && 10 * log10(p) > low) low = 10 * log10(p);
+        }
+    }
+    printf("sets made to get through: %u of 30000 taken, at most %.3f dB, and %.3f dB up to 150 Hz\n", taken, most, low);
+    assert(taken > 400 && most < 6 && low < 0.01);
 }
 /* What the cone has to move: the signal without what lies above 300 Hz, two octaves below the middle of what these speakers play (inferred, nobody has measured their resonance). */
 static double travel(const float *x)
@@ -208,7 +244,7 @@ int main(int argc, char **argv)
     for (unsigned at = 0; at < N; at += 480) {
         if (v.parts) voice_run(&v, pcm + 2 * at, 480, 1); else loudness_run(&l, pcm + 2 * at, 480, 1);
         if (at / 9600 % 2 == (v.parts != 0)) voice_fade(&v, pcm + 2 * at, 480);
-        else if (voice_leave(&v, pcm + 2 * at, 480)) { voice_turn(&v, v.parts ? 0 : M8VoiceBands, NULL); loudness_reset(&l); }
+        else { voice_leave(&v, pcm + 2 * at, 480); assert(!v.fade); voice_turn(&v, v.parts ? 0 : M8VoiceBands, NULL); loudness_reset(&l); }
         for (unsigned i = at; i < at + 480; ++i) { if (fabsf(pcm[2 * i] - last) > worst) worst = fabsf(pcm[2 * i] - last); last = pcm[2 * i]; }
     }
     assert(worst < 0.2 * LOUD_LIFT * 2 * M_PI * 500 / 48000 * 1.1);
@@ -224,6 +260,7 @@ int main(int argc, char **argv)
         assert(!memcmp(pcm, other, 9000 * 8));
     }
     values();
+    holes();
     lows();
     const M8VoiceValues most = lifted();
     tone(700, 0.9);

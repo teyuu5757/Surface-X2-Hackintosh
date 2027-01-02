@@ -112,6 +112,9 @@ int main(int argc, char **argv)
         if (!volume(out, &was, &muted)) return no("the volume cannot be read");
         printf("volume %.1f dB (slider %.0f %%), muted %u, the picture is turned by %.0f degrees\n", was, 100 * (1 - sqrtf(fmaxf(0, was / -48))), muted, CGDisplayRotation(CGMainDisplayID()));
         if (muted) return no("the sound is off");
+        /* The tones make up for the slider. Should somebody pull it up in the middle, it takes a moment until they stop: from here on they are never louder in that moment than music is. */
+        if (was < -20) return no("the slider of the volume is below a third: put it to about the middle");
+        if (CGDisplayRotation(CGMainDisplayID()) == 180) return no("the picture is on its head, and then the speakers change places: turn the machine upright first");
         if (get(out, kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioObjectPropertyScopeGlobal, &busy, 4) && busy) return no("something else is playing");
         /* The system asks the user, as for every program. Nothing is done without the answer. */
         AVAuthorizationStatus may = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
