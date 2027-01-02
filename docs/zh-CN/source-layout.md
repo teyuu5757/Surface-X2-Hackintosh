@@ -37,7 +37,8 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - GPU 分成两部分。`drivers/gpu/` 是 Surface 自己的驱动，`drivers/gpu/turnip/` 是移植过来的 TurnipMetal：
   - `SurfaceGPU.cpp` 是 GPU 的服务，启动它的工作线程；程序打开 GPU 也经过它。它链接在显示扩展里，因为两者共用 `Broker.h` 里的结构。
   - `GpuTrial.h` 负责上电、时钟、SMMU、GMU 固件、卡死后的恢复（`turnipRevive`）和关闭，`GpuMemory.h`、`GpuProtocol.h` 和 `GpuRegisters.h` 是它用到的页表、消息和寄存器表。`GpuDriver.h` 把它接到真实硬件上，写日志，并按负载和温度调频（规则在 `GpuScale.h`，可用的档位由 `GpuLadder.h` 决定）。
-    - `GpuEase.h` 让放视频或动态壁纸时 GPU 用较低的频率，每次开机都是关着的。一张画面可用的时间，是从 GPU 本来可以开始画它，到最高频率下它会上屏的那一拍（`PanelClock.h` 的 `left`）；`debug.surface_gpu_ease`（30 到 160）规定最近几秒里最吃紧的那张画面最多可以用掉其中的百分之几。画面稳定地来、又没有程序在用 GPU 时，频率按这个限度逐级下降，每一档实际有多快，由一百张画面的用时学出来。有画面结束得离那一拍太近（包括还没画完的），或者有程序交来任务，立刻回到最高档，之后一分钟内不再降到那么低。`debug.surface_gpu_pictures` 和日志记下各张画面占用了刷新周期的多少、比面板的下一拍早多少结束，以及有程序在用 GPU 时本来可以降到哪一档；最后这一项只记录，不起作用。
+    - `GpuEase.h` 是均衡模式下 GPU 按需升降频的规则，开关 `debug.surface_gpu_ease`：0 关，50 到 150 开，数值是画面最多可以用掉可用时间的百分之几。不管画面来自哪个程序，只要一直有画面，就用能保持原来节奏的最低一档，最低 572 MHz：小画面要和最高频率时落在面板的同一拍，大画面最多晚一拍，而且要晚就都晚一拍，GPU 忙的时间不超过 60%。有画面比最近的都费时、有活一直不停、或者程序隔了一阵又交来第一个任务，立刻升到最高，保持 50 ms；很快又来，就每次加倍。没有画面的计算照旧用最高频率，做完 0.2 秒后降下来。`debug.surface_gpu_pictures` 和日志记下画面占用了刷新周期的多少、比面板的下一拍早多少结束、频率变了多少次、每次要多久。
+    - `GpuOff.h` 让 GPU 没事做时自己断电（Linux 叫 IFPC），开关 `debug.surface_gpu_off`：每次启动都是 0；100 到 20000 是空闲多少微秒后断电；1 是演习，不断电。断电由 GPU 的固件来做，只在它启动时用一条消息告诉它，所以打开或关上都会在空闲时把它重启一次。处理器去读一个已断电部分的寄存器，可能让整台机器停住，所以所有访问都经过同一道闸，拿到固件确认过的保持供电票才放行。没有票的访问不会执行，只记数，并且本次启动内不再断电；GPU 挂起、固件拒绝或不回答、寄存器和原来不一样，也都这样处理。打开期间盘上留一个字，如果机器没收回它就结束了，同一版本不会再打开（`/var/log/surface-gpuoff-<版本>.txt`）。结果看 `debug.surface_gpu_offstate`。
   - `Broker.h` 把桌面的每一帧从显示驱动交给 GPU，再交给屏幕。`FrameClient.h` 让 SurfaceDrag 读取每一帧到达屏幕的时间。
   - `X1ECpuMetal.cpp` 向系统登记显卡，写明由哪个驱动绘制。
 - `drivers/gpu/turnip/` 把 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)（1.2.0，提交 13d1782；BSD-2-Clause-Patent，内核部分和 Mesa 补丁为 MIT）编给 Adreno X2-85：

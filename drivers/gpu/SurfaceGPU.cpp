@@ -141,7 +141,7 @@ static int mostSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 }
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_most,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,mostSwitch,"I","Surface GPU: the highest row of its clock, 1 to 9");
 
-// debug.surface_gpu_ease (GpuEase.h): a lower clock for a film or a moving wallpaper. 0, off, as after every start; 30 to 160, how many percent of a refresh its slowest picture may take.
+// debug.surface_gpu_ease (GpuEase.h): in the balanced mode the highest clock only while something needs it. 0, off; 50 to 150, on, and how many percent of their time the pictures may take.
 static int easeSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
     const int now=int(__atomic_load_n(&m7::easeWish,__ATOMIC_ACQUIRE));
@@ -152,22 +152,46 @@ static int easeSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
     __atomic_store_n(&m7::easeWish,unsigned(wanted),__ATOMIC_RELEASE);
     return 0;
 }
-SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_ease,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,easeSwitch,"I","Surface GPU: a lower clock for films, the percent of a refresh that a picture may take, or 0");
+SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_ease,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,easeSwitch,"I","Surface GPU: the clock by need in the balanced mode, the percent of their time that pictures may take, or 0");
 
-// debug.surface_gpu_pictures, to read only, since the start (GpuEase.h): how many pictures took how much of a refresh of the GPU, each up to the percentage in SIZES and the last beyond it, at the rule's
-// clock, at a lower one, and while programs have the GPU work; ENDS: how long before the panel's next step they ended, in eighths of a refresh, in the same order. ROW: the lower one that it is at, or 0;
-// NEED: how many percent of the time that it has the neediest picture of the last seconds takes at the highest clock; GIVES: what the clock gives of the highest, in percent; LATE and LONG: how many ended
-// less than three eighths before their step at the rule's clock, and took little of the GPU, or much; COST: the lower clock may have cost so many a step; VOTES: how often the clock was set.
+// debug.surface_gpu_off (GpuOff.h): the GPU may switch itself off when it has had nothing to do for so many microseconds, 100 to 20000. 1: a rehearsal, in which it stays on and accesses without a vote are only
+// counted. 0, as at every start: it never does.
+static int offSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
+{
+    const int now=int(__atomic_load_n(&m7::offWished,__ATOMIC_ACQUIRE));
+    int wanted=0,err=SYSCTL_OUT(req,&now,sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err=SYSCTL_IN(req,&wanted,sizeof(wanted)))) return err;
+    if (!m7::OffState::allowed(wanted)) return EINVAL;
+    __atomic_store_n(&m7::offWished,unsigned(wanted),__ATOMIC_RELEASE);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_off,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,offSwitch,"I","Surface GPU: off by itself after so many microseconds without work, or 0");
+
+// debug.surface_gpu_offstate, to read only (GpuOff.h, OffState): what has come of it in this start.
+static int offState(struct sysctl_oid *,void *,int,struct sysctl_req *req)
+{
+    char text[m7::OffNote::room];
+    const int n=m7::OffNote::print(text);
+    return SYSCTL_OUT(req,text,size_t(n)+1);
+}
+SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_offstate,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,nullptr,0,offState,"A","Surface GPU: how often and how long it was off");
+
+// debug.surface_gpu_pictures, to read only, since the start (GpuEase.h): how many pictures took how much of a refresh of the GPU, each up to the percentage in SIZES and the last beyond it, at the highest
+// clock that is allowed, at a lower one, and both while programs have the GPU work, too; ENDS: how long before the panel's next step they ended, in eighths of a refresh, in the same order. ROW: the one that
+// is set; BASE: the one for the pictures, or 0; HOLD: how long the highest stays after a sign of need, in ms; CALLS, LIFTS: how often it was asked for, by pictures and work, and by a program's job after a
+// rest; RAISED, LOWERED: how often BASE changed; LOWMS: how long pictures had less than the highest; VOTES, VOTE, VOTEMOST: how often the clock was set, and how many microseconds that took.
 static int pictures(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
     using m7::Pictures;using m7::PictureNote;
-    constexpr size_t room=960;
+    constexpr size_t room=1100;
     auto *const text=static_cast<char *>(IOMallocData(room));
     if (!text) return ENOMEM;
     const auto v=[](const uint32_t &n) {return Pictures::read(n);};
-    int n=snprintf(text,room,"v=3 wish=%u why=%u row=%u beat=%u need=%u gives=%u alarms=%u cost=%u late=%u long=%u votes=%u sizes=25,40,55,70,85,100,120,more",__atomic_load_n(&m7::easeWish,__ATOMIC_RELAXED),
-        v(PictureNote::why),v(PictureNote::row),v(PictureNote::beat),v(PictureNote::need),v(PictureNote::speed),v(PictureNote::alarms),v(PictureNote::cost),v(PictureNote::tight[0]),v(PictureNote::tight[1]),v(PictureNote::votes));
-    static const char *const names[2][Pictures::Kinds]={{" ruled="," eased="," shared="},{" endsruled="," endseased="," endsshared="}};
+    int n=snprintf(text,room,"v=4 wish=%u why=%u row=%u base=%u beat=%u hold=%u calls=%u lifts=%u raised=%u lowered=%u streams=%u lowms=%u votes=%u vote=%u votemost=%u sizes=25,40,55,70,85,100,120,more",
+        __atomic_load_n(&m7::easeWish,__ATOMIC_RELAXED),v(PictureNote::why),v(PictureNote::row),v(PictureNote::base),v(PictureNote::beat),v(PictureNote::hold),v(PictureNote::calls),v(PictureNote::lifts),
+        v(PictureNote::raised),v(PictureNote::lowered),v(PictureNote::streams),v(PictureNote::low),v(PictureNote::votes),v(PictureNote::vote),v(PictureNote::voteMost));
+    static const char *const names[2][Pictures::Kinds]={{" full="," low="," fullshared="," lowshared="},{" endsfull="," endslow="," endsfullshared="," endslowshared="}};
     for (unsigned w=0;w<2;w++) for (unsigned k=0;k<Pictures::Kinds;k++) for (unsigned i=0;i<Pictures::bins;i++)
         n+=snprintf(text+n,room-size_t(n),"%s%u",i ? ",":names[w][k],v((w ? PictureNote::ends:PictureNote::in)[k][i]));
     const int err=SYSCTL_OUT(req,text,size_t(n)+1);
@@ -209,6 +233,8 @@ bool SurfaceGPU::start(IOService *provider)
     sysctl_register_oid(&sysctl__debug_surface_gpu_most);
     sysctl_register_oid(&sysctl__debug_surface_gpu_ease);
     sysctl_register_oid(&sysctl__debug_surface_gpu_pictures);
+    sysctl_register_oid(&sysctl__debug_surface_gpu_off);
+    sysctl_register_oid(&sysctl__debug_surface_gpu_offstate);
     // 27.3-1.0.15. Before the worker, which turns the cache on by itself.
     unsigned share=0;
     if (PE_parse_boot_argn("surface_gpu_cache",&share,sizeof(share)) && share<=2) __atomic_store_n(&m7::cacheWish,share,__ATOMIC_RELEASE);

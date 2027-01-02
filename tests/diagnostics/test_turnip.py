@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """turnip_report.py on lines made from the kernel's own formats (drivers/gpu/GpuDriver.h) and on a log as SurfaceTurnip.app writes it."""
+import contextlib
+import io
 from pathlib import Path
 import re
 import runpy
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -76,15 +79,43 @@ class TurnipReport(unittest.TestCase):
         self.assertEqual((desk[0]["frames"], desk[0]["wait"], desk[0]["waitpeak"], desk[0]["empty"]), (900, 2100, 9000, 2))
         other = read(asked + steps + kernel_format("M7 turnip other ") % (12, 3, 1, 2868 << 16 | 1792, 0x42475241, 6 << 16 | 128))["other"]
         self.assertEqual(other, [dict(centred=12, scaled=3, refused=1, size=0xb340700, format=0x42475241, told=0x60080)])
-        # As 27.3-1.1.7 wrote it, all in one line; and as it is now.
-        old = "M7 turnip ease wish=75 why=4 row=4 beat=8352 need=603 wait=2000 downs=3 alarms=1 steps=9 ms=51000 ruled=%s eased=%s\n" % (",".join(map(str, range(1, 9))), ",".join(map(str, range(9, 17))))
+        # As 27.3-1.1.7 wrote it first, all in one line; as it was in 27.3-1.1.8; and as it is now.
+        listed = lambda *n: ",".join(map(str, n))
+        old = "M7 turnip ease wish=75 why=4 row=4 beat=8352 need=603 wait=2000 downs=3 alarms=1 steps=9 ms=51000 ruled=%s eased=%s\n" % (listed(*range(1, 9)), listed(*range(9, 17)))
         ease = read(asked + steps + old)["ease"]
         self.assertEqual((ease[0]["wish"], ease[0]["ms"], ease[0]["ruled"], ease[0]["eased"]), (75, 51000, list(range(1, 9)), list(range(9, 17))))
-        new = kernel_format("M7 turnip ease ") % (90, 4, 4, 8352, 67, 2000, 3, 1, 9, 51000, 2, 71, 33, 1)
+        second = "M7 turnip ease wish=90 why=4 row=4 beat=8352 need=67 wait=2000 downs=3 alarms=1 steps=9 ms=51000 cost=2 gives=71 late=33 long=1\n"
         for kind in range(3):
-            new += kernel_format("M7 turnip pictures ") % (kind, *range(kind, kind + 16))
-        ease = read(asked + steps + new + kernel_format("M7 turnip would ") % (700, 2, 1, *range(9)))["ease"]
+            second += "M7 turnip pictures kind=%d took=%s ends=%s\n" % (kind, listed(*range(kind, kind + 8)), listed(*range(kind + 8, kind + 16)))
+        ease = read(asked + steps + second + "M7 turnip would need=70 downs=2 alarms=1 ms=%s\n" % listed(*range(9)))["ease"]
         self.assertEqual((len(ease), ease[0]["cost"], ease[0]["shared"], ease[0]["endseased"], ease[0]["would"]["ms"]), (1, 2, list(range(2, 10)), list(range(9, 17)), list(range(9))))
+        new = kernel_format("M7 turnip need ") % (100, 6, 3, 3, 8352, 50, 3, 9, 1, 4, 2, 51000, 180, 950)
+        for kind in range(4):
+            new += kernel_format("M7 turnip pictures ") % (kind, *range(kind, kind + 16))
+        need = read(asked + steps + new)["ease"]
+        self.assertEqual((len(need), need[0]["base"], need[0]["lowms"], need[0]["votemost"], need[0]["low"], need[0]["endslowshared"]), (1, 3, 51000, 950, list(range(1, 9)), list(range(11, 19))))
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()) as said:
+            path = Path(directory) / "surface-gpu.log"
+            path.write_text(asked + steps + second + new)
+            REPORT["main"]([str(path)])
+        # A GPU that switches itself off: the text is GpuOff.h's.
+        words = (ROOT / "drivers/gpu/GpuOff.h").read_text()
+        words = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', words[words.index("return snprintf(text,room,"):].split(";")[0])).replace("%u", "%d")
+        lines = kernel_format("M7 turnip off note=") .replace("%c", "%s") % ("?", 300, 0, 0, 7000)
+        lines += kernel_format("M7 turnip off %s") % (words % (2, 0, 300, 900, 400, 60000, 41000, 12, 3, 140, 1, 0, 0, 0, 0, 0, 0, 390, 39000, 180), 70000)
+        lines += kernel_format("M7 turnip off %s") % (words % (3, 7, 0, 900, 400, 60000, 41000, 12, 3, 140, 1, 2, 0x80000e01, 1, 0x10062, 5, 0, 390, 39000, 180), 80000)
+        off = read(asked + lines)["off"]
+        self.assertEqual((off[0]["note"], off[1]["entries"], off[1]["wakemost"], off[2]["refusedat"], off[2]["at"]), ("?", 400, 180, 0x80000e01, 80000))
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()) as told:
+            path = Path(directory) / "surface-gpu.log"
+            path.write_text(asked + steps + lines)
+            REPORT["main"]([str(path)])
+        for what in ("it begins, after 300 us", "41000 of 60000 ms; 390 jobs found it off and waited 100 us each, 180 at the most", "given up for this start, for somebody came", "2 ACCESSES WITHOUT A VOTE, the last a write of e01",
+                     "the first 62 of pipe 1: 5, now 0"):
+            self.assertIn(what, told.getvalue())
+        self.assertIn("lost a step for it", said.getvalue())
+        self.assertIn("pictures at a lower one beside programs", said.getvalue())
+        self.assertIn("950 at the most", said.getvalue())
         flip = read(asked + steps + kernel_format("M7 turnip show open=") % (2, 0, 0x9c000000, 33000) +
                     kernel_format("M7 turnip flip ") % (2, 1000, 998, 2500, 40, 120000, 9000, 700, 1, 2, 300, 0, 0, 0, 0))
         self.assertEqual((flip["show"], flip["flip"][0]["shown"], flip["flip"][0]["copy"]), (dict(open=2, code=0, base=0x9c000000, at=33000), 998, 2500))

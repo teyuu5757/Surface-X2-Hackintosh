@@ -8,6 +8,38 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.11 (2027-01-02)
+
+**The second part of a more economical Balanced mode: the processors' clock goes up and down with what is needed, and with very little to do only half of the cores work (the switch is 0 after a start, to be measured first).**
+
+- **The clock follows what the pictures really need.** Until now a group of cores had at least 3072 or 3436 MHz whenever there were pictures, and kept a higher clock for 300 ms once it had it; the lower floor for the battery had no effect, because it hung on another limit that is switched off. Now a group gets the clock that finishes the pictures' work in half of the time, 2200 MHz at the least, and goes down as soon as three looks in a row (24 ms) need less.
+- **With very little to do, half of the cores get no work.** `debug.surface_quiet` at 1: the six slower cores rest and the six faster ones work; at 2: with still less to do it is the other way round, and only the six slower ones work; at 0: as before.
+- **A burst brings everything back at once.** A program that starts, a core that stays busy, six crowded cores, much disk traffic, and a finger or pointer that moves all call the cores back and raise the clock immediately.
+- **The low floor on the battery no longer switches itself off.** Until now it was off for 30 seconds whenever a core had worked without a pause four times within 2 seconds.
+- Power on the model, good for comparing only [host]:
+
+| | 0 | 1 | 2 |
+|---|---|---|---|
+| Moving wallpaper | 1.89 W | 1.08 W | 0.60 W |
+| A new picture at every refresh | 2.59 W | 1.95 W | 1.00 W |
+
+- On the model programs start no slower and no more pictures are late; a calculation that begins during a film starts 2 to 3 ms later, once [host].
+
+## 27.3-1.1.10 (2027-01-02)
+
+**The first part of a more economical Balanced mode: the internal disk rests deeply after one second, on the charger too, and the GPU can keep its highest clock for when something needs it (that switch is off in this version, to be measured first).**
+
+- **The internal disk rests deeply after 1 second.** Until now it rested by itself on the battery only, and deeply after 2 seconds. Now it rests lightly after 100 ms and deeply after 1 second, on the charger too; the first minute of a start is left out. The switch `debug.surface_disk_rest` is 2 by default; 1 rests only lightly on the charger, 3 never deeply, 0 not at all. Coming back from the deep rest takes a little longer; how long is what the disk itself reports.
+- **Our own journal wakes the disk less.** Until its first file was full, the devices' journal was written through to the disk every 1.4 seconds, so the disk never got to rest deeply. Figures that come at their own pace now wait and are written together every 10 seconds; everything else is written at once as before, and so is all of the first three minutes.
+- **How long the disk rested can be seen.** `debug.surface_disk_now` lists how many pauses there were and how long. With `debug.surface_disk_look` on, the disk is asked which state it is in; that is for measuring only, because every question wakes it.
+- **The GPU has its highest clock only when something needs it** (Balanced, switch `debug.surface_gpu_ease`, 0 after a start). The old rule went to 1350 MHz as soon as the GPU was busy for 15 % of 50 ms, and stayed there for 1.5 seconds. So a film in Safari always had the highest clock for 12 % of work, and the GPU took 0.85 W; at the saving mode's 572 MHz it takes 0.28 W [measured, 1.1.9]. The new rule looks at the last pictures and takes the lowest row that finishes them in time, 572 MHz at the least. A picture that is suddenly heavier, work that goes on, and the first job after a pause get the highest clock at once, for 50 ms only. [Host] In the model a film in Safari goes from 853 to 281 mW without losing a picture, and calculations and short jobs are as fast as before; where a film suddenly turns into a heavy animation, the first picture or two are late.
+- **The rest of a USB socket: why it did not halt.** On the way to state 2 macOS's driver switches off seven of eight event rings and leaves the controller running; it halts it only when the whole system sleeps (read in macOS 27.3's driver). Now we halt it and start it again. The switch `debug.surface_usb_rest` stays off.
+- **The touch controller's rest in the dark comes on by itself once it has been tried.** Only a finger can show whether a tap on the dark display is still heard. With `debug.surface_touch_rest` at 1, two taps on the dark display that are heard are noted on the disk, and from then on it rests by itself after every start; if it ever goes wrong, it rests no more. Until it has been tried, nothing is different.
+- The core is unchanged [host].
+- **On the Surface** [measured]: on the charger, in the first 150 seconds or so, the disk rested lightly for 39.9 seconds and deeply for 31.9; films open as fast as without the rest (4 runs). How many watts it saves has not been measured. The health check found no crash.
+- **The GPU's new rule on the Surface (`debug.surface_gpu_ease` from 0 to 100)** [measured]: with a film in Safari the clock went from 1350 to 572 MHz, the GPU from 813 to 418 mW and the whole machine from about 12.5 to 11.8 W, and no picture was lost. Dragging a window 1.73 → 1.51 W, scrolling 2.01 → 1.70 W, Mission Control 1.71 → 1.45 W (GPU), with as many late pictures as before. Very short calculations pay for it: a small job after a pause takes 0.95 instead of 0.61 ms, jobs that follow each other 1.5 to 2.0 instead of 0.61 ms, and lasting work is about 6 % slower. The user accepts a little less speed for less power in the balanced mode, so it is on from 1.1.12.
+- **The video unit's firmware stopped once** [measured]: while the health check opened many films one after another, the firmware reported an exception of its own; both streams were lost and 10 pictures were bad, and the driver started it again about a second later. 13 more runs of the same check were clean. It is the only such case in the journals kept from 1.1.x, and the cause is not known.
+
 ## 27.3-1.1.9 (2027-01-02)
 
 **The dark machine takes less: the panel and the Wi-Fi radio rest by themselves, which was measured to save about 1 W and 0.5 W. The USB sockets still cannot rest, and that stays off.**

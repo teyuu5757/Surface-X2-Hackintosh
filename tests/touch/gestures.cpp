@@ -44,6 +44,10 @@ struct Driver {
                 heard.push_back({us, i, down, (p[2] | p[3] << 8) * 1440. / 32767, (p[4] | p[5] << 8) * 960. / 32767});
             }
     }
+    // The processors hear of each look at a finger (InputSign.h); the swipe for the Dock counts as well, and a hand at the edge that macOS is not told of does not.
+    struct InputSign { static void give(void *, unsigned ms) { assert(ms == self->time / 1000); ++self->hands; } };
+    struct { void *shared() const { return nullptr; } } platform;
+    unsigned hands = 0;
 #include "touch_driver.inc"
     struct At { double x, y; };
     void frame(const std::vector<At> &fingers)

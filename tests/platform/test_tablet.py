@@ -121,6 +121,16 @@ class Tablet(unittest.TestCase):
                      "dpcd depth=32 bytes=2", "sensor stage=4 items=1f", layout.replace("16", "17")):
             self.assertIsNone(report.decode("Surface M61 " + line), line)
 
+    def test_input(self):
+        """A hand at the display or the pointer is told to the processors' driver."""
+        with tempfile.TemporaryDirectory() as work:
+            for header, text in (("kern/thread.h", "#pragma once\nvoid thread_wakeup(void *);\n"), ("mach/vm_types.h", "#pragma once\n")):
+                (Path(work) / header).parent.mkdir(exist_ok=True)
+                (Path(work) / header).write_text(text)
+            subprocess.run(["clang++", "-std=c++17", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-Wall", "-Wextra", "-Werror", "-I", work, str(ROOT / "tests/platform/input.cpp"),
+                            "-o", f"{work}/input"], check=True)
+            self.assertEqual(subprocess.run([f"{work}/input"], check=True, capture_output=True, text=True).stdout, "input sign: ok\n")
+
     def test_supply(self):
         """CX goes one step below nominal and back, and only the power processor's answer counts."""
         upstream = ROOT / "third_party/snapdragon-hackintosh/stage1-kc/native-display/QcomRpmh.c"

@@ -62,6 +62,7 @@ struct Shared {
     // 27.3-1.1.10: lines of the devices' journal that wait for the next beat (diagnostics/Beat.h), for the kernel's last words. LINES stays where it is.
     const char *lines;
     unsigned lineBytes;
+    unsigned inputAt, calm;     // 27.3-1.1.11: when somebody has touched the display or moved the pointer last, in milliseconds of uptime (InputSign.h); the processors have been lowered (SurfaceCPU.cpp)
     unsigned litAt;             // 27.3-1.1.8: when the display began to come on last, in milliseconds of uptime, before its first picture (SurfaceDisplay.cpp). X1EWifi.cpp looks
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }

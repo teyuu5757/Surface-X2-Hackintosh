@@ -35,8 +35,10 @@ inline int lineNow=-1;
 // debug.surface_gpu_most: the highest row of the clock that may be used, 1 to 9 (310 410 572 760 820 915 1070 1185 1350 MHz). To find out what a row costs and is
 // worth; 9, which is no limit, unless root writes something else. What the temperature and the ladder allow still counts.
 inline unsigned mostWish=9;
-// debug.surface_gpu_ease (GpuEase.h): how many percent of the time that it has the neediest picture of a film may take, 30 to 160. 0, as after every start: the rule knows no films.
+// debug.surface_gpu_ease (GpuEase.h): in the balanced mode the highest clock only while something needs it. 50 to 150, how many percent of their time the pictures may take; 0: the rule of GpuScale.h alone.
 inline unsigned easeWish=0;
+// debug.surface_gpu_off (GpuOff.h): the GPU may switch itself off when it has had nothing to do for so many microseconds, 100 to 20000; 1: the rehearsal, in which it stays on; 0: it never does.
+inline unsigned offWished=0;
 struct Wired {
     IOBufferMemoryDescriptor *md=nullptr;
     uint8_t *data=nullptr;
@@ -84,19 +86,19 @@ struct Device {
     FirstLight light={};
     // Of the worker thread. Its deepest calls are the synchronous journal writes.
     StackGauge gauge{};
-    // 27.3-1.1.7: how much of a refresh each picture took of the GPU, under 25, 40, 55, 70, 85, 100 and 120 percent and more, and how long before the panel's next step it ended, in
-    // eighths of a refresh. Each at the rule's row, at a lower one, and while programs have the GPU work. Then what a lower clock would have been beside programs (GpuEase.h). 1.1.8: NEED and GIVES
-    // in percent of the highest clock; LATE and LONG, pictures that ended shortly before their step and took little of the GPU, or much.
+    // 27.3-1.1.10: the clock by need (GpuEase.h). CALLS, LIFTS: how often the highest row was asked for, by pictures and work, and by a program's job after a rest; RAISED, LOWERED: how often the row for
+    // the pictures changed; LOWMS: how long they had less than the highest; VOTE: microseconds for the last change of the clock, and at the most. Then how much of a refresh each picture took of the GPU,
+    // under 25, 40, 55, 70, 85, 100 and 120 percent and more, and how long before the panel's next step it ended, in eighths of a refresh: at the highest row, at a lower one, and both while
+    // programs have the GPU work, too.
     // Not inlined: it would be on the stack of everything that the service's thread calls.
     __attribute__((noinline)) void pictured(const Pictures &p) {
-        journal.line("M7 turnip ease wish=%u why=%u row=%u beat=%u need=%u wait=%u downs=%u alarms=%u steps=%u ms=%u cost=%u gives=%u late=%u long=%u\n",
-            __atomic_load_n(&easeWish,__ATOMIC_RELAXED),ease.why,ease.on ? ease.row:0,p.beat,ease.needs()*100/Pictures::whole,ease.wait/1000,ease.downs,ease.alarms,ease.steps,unsigned(ease.spent/1000),p.cost,p.speed*100/Pictures::whole,p.tight[0],p.tight[1]);
+        journal.line("M7 turnip need wish=%u why=%u row=%u base=%u beat=%u hold=%u calls=%u lifts=%u raised=%u lowered=%u streams=%u lowms=%u vote=%u votemost=%u\n",
+            __atomic_load_n(&easeWish,__ATOMIC_RELAXED),ease.why,governor.level,ease.on ? ease.base:0,p.beat,ease.hold/1000,ease.calls,ease.lifts,ease.raised,ease.lowered,ease.streams,
+            unsigned(ease.low/1000),voteUs,voteMost);
         for (unsigned k=0;k<Pictures::Kinds;k++) {
             const auto &n=p.in[k],&e=p.ends[k];
             journal.line("M7 turnip pictures kind=%u took=%u,%u,%u,%u,%u,%u,%u,%u ends=%u,%u,%u,%u,%u,%u,%u,%u\n",k,n[0],n[1],n[2],n[3],n[4],n[5],n[6],n[7],e[0],e[1],e[2],e[3],e[4],e[5],e[6],e[7]);
         }
-        const auto ms=[this](unsigned i) {return unsigned(would.at[i]/1000);};
-        journal.line("M7 turnip would need=%u downs=%u alarms=%u ms=%u,%u,%u,%u,%u,%u,%u,%u,%u\n",would.ease.needs()*100/Pictures::whole,would.ease.downs,would.shared,ms(0),ms(1),ms(2),ms(3),ms(4),ms(5),ms(6),ms(7),ms(8));
     }
     // rc26: the tick, the pointer from the move to the panel, and once the
     // timing of the panel. The display's thread goes on meanwhile, so what was
@@ -139,7 +141,6 @@ struct Device {
     enum : unsigned { Began, Climbed, Rested, Hung, NoVote, NoAnswer, Unproven };
     Governor governor{};
     Ease ease{};
-    Would would{};
     Ladder ladder{};
     bool guarded=false,seated=false;    // SEATED: WindowServer is the GPU's client
     const unsigned *acd=nullptr,*acdAcks=nullptr,*levels=nullptr;   // of the trial that runs
@@ -378,11 +379,12 @@ struct Device {
     // The hottest of the GPU's sensors, in tenths of a degree (GpuScale.h).
     int temperature() {return Heat::hottest(heat,heatRom,Heat::first,Heat::last);}
     unsigned tuned=0,tunedBusy=0,tuneFailed=0;
-    bool lower=false;               // the row is lower than the rule would have it (GpuEase.h)
-    unsigned gave=0;                // what it gives of the rule's, in 1024ths
+    bool lower=false;               // the row is lower than it may be (GpuEase.h)
+    unsigned lifted=0;              // turnip::lifts() at the last look
+    unsigned voteUs=0,voteMost=0;   // how long the GPU's firmware took to answer for a row, the last time and at the most
     unsigned felt=0;                // the last temperature in tenths of a degree, and one more; 0: not known. For turnipNote(), and the Device begins as zeros
     // A window of WALL us is over, and the GPU has worked BUSY us in all. The row it should be at, or 0 at the first call.
-    unsigned weigh(Broker &b,unsigned busy,unsigned now,unsigned wall,bool rouse,bool lift,const Ease::Seen &films) {
+    unsigned weigh(Broker &b,const Pictures &p,unsigned busy,unsigned now,unsigned wall,const Ease::Seen &s) {
         auto &v=b.trace.data->stats.v;
         if (!tuned) {
             // The address is that of the chip's sibling (GpuScale.h) and has
@@ -413,9 +415,9 @@ struct Device {
             Votes::points[3].khz,Votes::points[4].khz,Votes::points[5].khz,
             Votes::points[6].khz,Votes::points[7].khz,Votes::points[8].khz};
         power.look(__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE));
-        const unsigned ruled=governor.next(worked,wall,now,t,top(),khz,rouse,lift),want=ease.look(films,ruled,khz,now,wall);
-        would.look(films,ruled,khz,now,wall);
-        lower=want<ruled;gave=lower ? ease.gives(want,khz)*Pictures::whole/ease.gives(ruled,khz):Pictures::whole;
+        // The old rule goes on beside it, and has what the temperature allows.
+        const unsigned ruled=governor.next(worked,wall,now,t,top(),khz,s.rouse && !s.wish,s.lift),most=governor.cap<top() ? governor.cap:top(),want=ease.look(s,p,most,ruled,governor.level,khz);
+        lower=want<most;
         tuned=now ? now:1;tunedBusy=busy;
         return want;
     }
@@ -440,12 +442,22 @@ struct Device {
             unsigned(surface6::Shared::Performance)==Governor::Performance);
         const unsigned mode=surface6::Shared::mode(__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE));
         governor.set(mode);
-        const bool over=!tuned || wall>=Governor::window;
-        const bool rouse=!over && !tuneFailed && governor.roused(int(load.busyUs-tunedBusy)>0 ? load.busyUs-tunedBusy:0,top());
-        const bool lift=turnip::lifted() && tuned && !tuneFailed && (ease.on || governor.lifts(top()));
-        if (!over && !rouse && !lift) return;
+        // The clock by need, GpuEase.h: in the balanced mode only, and not while a row is being proven, which takes work at that row.
+        auto &p=t.pictures;
+        const auto *const pace=b->trace.data->pointer.pace;
+        const unsigned refresh=pace ? pace->clock.ns()/1000:0,worked=int(load.busyUs-tunedBusy)>0 ? load.busyUs-tunedBusy:0;
+        Ease::Seen s{mode!=Governor::Balanced || ladder.trying ? 0:__atomic_load_n(&easeWish,__ATOMIC_ACQUIRE),refresh<16700 ? refresh:16700,now,wall,worked,false,false,false,false};
+        const bool goes=tuned && !tuneFailed,woken=turnip::lifted();
+        // Who has woken this thread: a program's job after a rest, which is counted, or the display's thread for a picture.
+        const unsigned programs=turnip::lifts(),most=governor.cap<top() ? governor.cap:top();
+        s.over=!tuned || wall>=Governor::window;
+        s.rouse=!s.over && goes && (s.wish ? ease.rouses(worked,wall,governor.level<most):governor.roused(worked,top()));
+        s.lift=woken && goes && (s.wish ? programs!=lifted && governor.level<most:governor.lifts(top()));
+        lifted=programs;
+        s.alarm=__atomic_exchange_n(&p.alarm,0u,__ATOMIC_ACQ_REL) && goes && s.wish;
+        if (!s.over && !s.rouse && !s.lift && !s.alarm) return;
         if (!tuned) {
-            governor={};governor.set(mode);ease={};would={};lower=false;tuneFailed=counted=0;seated=false;power={};
+            governor={};governor.set(mode);ease.clear();lower=false;voteUs=voteMost=0;tuneFailed=counted=0;seated=false;power={};
             ringsFrom=now;
             answered();
         }
@@ -457,18 +469,17 @@ struct Device {
         // One that has come back: the mark first, then the row.
         if (guarded && !seated && load.served && ladder.open() && save(ladder,Climbed)) ladder.trying=0;
         seated=load.served;
-        // Not in the performance mode, nor while a row of the clock is being proven, which takes work at that row.
-        auto &p=t.pictures;
-        const auto *const pace=b->trace.data->pointer.pace;
-        const unsigned refresh=pace ? pace->clock.ns()/1000:0;
-        const Ease::Seen films{mode==Governor::Performance || ladder.trying ? 0:__atomic_load_n(&easeWish,__ATOMIC_ACQUIRE),refresh<16700 ? refresh:16700,turnip::alone(),
-            Pictures::read(p.count),Pictures::read(p.last),Pictures::read(p.from),__atomic_exchange_n(&p.need,0u,__ATOMIC_ACQ_REL),__atomic_exchange_n(&p.longest,0u,__ATOMIC_ACQ_REL),
-            __atomic_exchange_n(&p.alarm,0u,__ATOMIC_ACQ_REL)!=0};
-        const unsigned want=weigh(*b,load.busyUs,now,wall,rouse,lift,films);
-        if (want && want!=governor.level && !tuneFailed) voted(b->trace.data->stats.v,t.otherVote(want),want);
-        const bool down=lower && !tuneFailed;
-        p.told(down ? gave:Pictures::whole,films.beat,down ? Pictures::Eased:films.alone<Ease::quiet ? Pictures::Shared:Pictures::Ruled,ease.works());
-        PictureNote::say(ease,p,Broker::read(b->trace.data->stats.v[Stats::Votes]));
+        const unsigned want=weigh(*b,p,load.busyUs,now,wall,s);
+        if (want && want!=governor.level && !tuneFailed) {
+            const unsigned begin=ticks(),code=t.otherVote(want);
+            voteUs=ticks()-begin;
+            if (voteMost<voteUs) voteMost=voteUs;
+            voted(b->trace.data->stats.v,code,want);
+        }
+        const bool less=s.wish && lower && !tuneFailed,shared=turnip::alone()<1500000;
+        p.told(governor.level,Votes::points[governor.level-1].khz,turnip::load().busyUs,s.beat,less ? shared ? Pictures::LowShared:Pictures::Low:shared ? Pictures::FullShared:Pictures::Full,
+            ease.longest(),ease.seldom(s.beat));
+        PictureNote::say(ease,p,governor.level,Broker::read(b->trace.data->stats.v[Stats::Votes]),voteUs,voteMost);
     }
     // What everybody may read (GpuNote.h), at each round of the service.
     void turnipNote() {
@@ -494,6 +505,42 @@ struct Device {
         }
         governor.level=Governor::safe;tuneFailed=0;
         if (broker && broker->trace.data) broker->trace.data->stats.v[Stats::Level]=governor.level;
+    }
+    // debug.surface_gpu_off, GpuOff.h: what was asked for. NOW: what is in force. It begins only when nothing else is being tried with the GPU, for a start that ends then would be laid at the other's door.
+    unsigned offWish(unsigned now) const {
+        const unsigned wish=__atomic_load_n(&offWished,__ATOMIC_ACQUIRE);
+        return now || (tuned && !tuneFailed && !ladder.trying && !rings.trying() && !line.note.trying()) ? wish:now;
+    }
+    static constexpr const char *offFile="surface-gpuoff-" SURFACE_VERSION ".txt";
+    // MARK: '?' before it begins, '+' when it has ended in order, '-' when something was wrong. 0, or OffState::Why: then it must not begin. What is on the disk is looked at first: a '?' is there only if the
+    // machine ended while it was on, and then it is not tried again with this version, unless somebody removes the file.
+    char offMark=0;
+    __attribute__((noinline)) unsigned offNote(char mark,unsigned us) {
+        char word[surface6::DataNote::size+1]={};
+        unsigned why=OffState::None;
+        int err=0;
+        if (mark=='?' && !(err=surface6::DataNote::read(offFile,word)) && word[0]=='?') why=OffState::Died;
+        if (!why) {
+            snprintf(word,sizeof(word),"%c%u",mark,us);
+            if ((err=surface6::DataNote::write(offFile,word))) why=OffState::NoNote;
+            else offMark=mark;
+        }
+        journal.line("M7 turnip off note=%c us=%u why=%u error=%u at=%u\n",mark,us,why,unsigned(err),surface6::uptimeMs());
+        journal.flush();
+        return why;
+    }
+    // Into the journal when it changes, and every minute while it is on; for debug.surface_gpu_offstate at every look.
+    unsigned offSaid=0, offSaidAt=0;
+    __attribute__((noinline)) void offSay(const OffState &s) {
+        OffNote::say(s,guard,turnip::wakes());
+        // The desktop leaves first at a shutdown, while there is a volume for the word; at the GPU's own end there may be none any more.
+        if (s.us>=OffState::least && offMark==(seated ? '+':'?')) (void)offNote(seated ? '?':'+',s.us);
+        const unsigned at=surface6::uptimeMs(),what=s.state<<24|s.why<<16|s.us;
+        if (what==offSaid && (!s.us || at-offSaidAt<60000)) return;
+        offSaid=what;offSaidAt=at;
+        char text[OffNote::room];
+        OffNote::print(text);
+        journal.line("M7 turnip off %s at=%u\n",text,at);
     }
     // rc29: the display may start after the GPU.
     CursorLayer *cursor() {
@@ -559,11 +606,18 @@ struct Device {
         else if (reg>=0x100000) gate.set(reg-0x100000,v);
         else cc.set(reg,v);
     }
+    // The one place where a register of the GPU is touched, and so the one place for the gate (GpuOff.h).
+    OffGate guard;
     unsigned rd(unsigned dw) {
+        if (!guard.may(dw,false)) return ~0u;
         if (dw>=0x9e000/4 && dw<0xa0000/4) return cc.get(dw*4-0x90000);
         return dw<0x90000/4 ? regs.get(dw*4):~0u;
     }
-    void wr(unsigned dw,unsigned v) {if (dw<0x90000/4) regs.set(dw*4,v);}
+    void wr(unsigned dw,unsigned v) {
+        if (!guard.may(dw,true)) return;
+        if (dw<0x90000/4) regs.set(dw*4,v);
+        guard.wrote(dw,v);
+    }
     unsigned mmu(unsigned off) {return iommu.get(off);}
     void mmu(unsigned off,unsigned val) {iommu.set(off,val);}
     uint64_t mmuFar(unsigned off) {
@@ -616,7 +670,8 @@ struct Device {
         else if (step==turnip::Checks) journal.show("Surface GPU: %u %s %u\n",step,names[step],unsigned(value));
         else if (step!=turnip::Running && step<sizeof(names)/sizeof(names[0])) journal.show("Surface GPU: %u %s\n",step,names[step]);
         // The end of a recovery that failed can find the graphics part without power, and then a look at it would end the machine.
-        const bool on=!(rd(0x1f7e8)&3);
+        // And where it may go off by itself, this line is not worth waking it for.
+        const bool on=!OffGate::read(guard.on) && !(rd(0x1f7e8)&3);
         const auto seen=[&](unsigned word) {return on ? rd(word):~0u;};
         journal.line("M7 turnip step=%u value=%llx at=%u route=%u now=%u status=%x detail=%x read=%x tables=%u streams=%u bits=%u mismatch=%x "
             "ttbr0=%llx list=%u pairs=%u triplets=%u clock=%llx phase=%u mode=%x rptr=%u wptr=%u busy=%x fault=%x early=%u late=%u unset=%u first=%x got=%x sync=%x\n",
