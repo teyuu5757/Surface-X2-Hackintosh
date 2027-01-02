@@ -206,7 +206,7 @@ FAN_PROFILE = ("none", "quiet", "balanced", "better", "best")
 STILL_WHY = ("proven", "switched-off", "panel-does-not-follow", "busy", "panel-refused", "not-taken-over", "registers-refused", "not-longer", "does-not-end", "signal-lost", "underrun", "old-rate-lost")
 # drivers/display/FollowProof.h
 FOLLOW_WHY = ("proven", "never-switched-on", "no-long-refresh", "busy", "lines-stand", "not-taken-over", "registers-refused", "wrong-length", "first-step-too-long", "does-not-end",
-              "signal-lost", "underrun", "old-rate-lost", "other-lengths-than-planned")
+              "signal-lost", "underrun", "old-rate-lost", "other-lengths-than-planned", "the-last-try-did-not-come-back", "no-word-on-the-disk")
 # platform/PmicRead.h and drivers/buttons/SurfaceButtons.cpp
 BUTTONS_WHY = ("read", "another-arbiter", "no-peripherals", "bus-busy", "bus-refused", "no-channel", *[None]*10, "no-map", "not-as-expected", "no-device")
 SUPPLY = ("external", "battery", "nearly-empty")
