@@ -194,8 +194,8 @@ static int offDarkSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
     return 0;
 }
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_off_dark,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,offDarkSwitch,"I","Surface GPU: all of it goes down while the display is dark and nobody needs it");
-// debug.surface_gpu_off_nap: 50 to 250, for so many microseconds nobody asks for a GPU that is coming on, and the processor has nothing to do with it (turnip/hardware/0012). 0, as at every start: a thread
-// asks all the time until it is there.
+// debug.surface_gpu_off_nap: 50 to 250, for so many microseconds nobody asks for a GPU that is coming on, and the processor has nothing to do with it (turnip/hardware/0012). 150, as at every
+// start since 27.3-1.1.20; 0: a thread asks all the time until it is there.
 static int offNapSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
     const int now=int(__atomic_load_n(&m7::offNapWished,__ATOMIC_RELAXED));

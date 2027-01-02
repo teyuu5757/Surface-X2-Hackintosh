@@ -42,7 +42,7 @@ inline unsigned easeWish=100;
 inline unsigned offWished=OffState::usual;
 inline unsigned offHand=0;              // somebody has written it
 inline int offSteadyWished=1;           // debug.surface_gpu_off_steady
-inline unsigned offNapWished=0;         // debug.surface_gpu_off_nap
+inline unsigned offNapWished=150;       // debug.surface_gpu_off_nap
 inline int offDarkWished=1;             // debug.surface_gpu_off_dark
 struct Wired {
     IOBufferMemoryDescriptor *md=nullptr;
