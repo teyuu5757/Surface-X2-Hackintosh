@@ -121,6 +121,7 @@ template<class IO> struct SplitDisplay {
         ++sent;
         if (!follow.on) {if (stretched) stretch(false);return;}
         const auto s=spot();
+        if (!stretched && s.line>=PanelFollow::step) return;    // joined a flush whose cut is already under way
         const unsigned what=follow.sent(s.at,s.frame,s.line);
         if (waits || what==PanelFollow::End) {follow.cutAt=0;stretch(false);}
         else if (what==PanelFollow::Cut) endSoon(follow.cutAt-s.at);
@@ -611,9 +612,10 @@ template<class IO> struct SplitDisplay {
             for (unsigned j=0;j<9;j++) put(dma+i*0x2000+fields[j],original[i][j]);
             if (!v12) {put(lm+i*0x1000+128,original[i][9]);put(lm+i*0x1000+132,original[i][10]);}
         }
+        const unsigned length=extra&intfBit;    // the flush may replace the one carrying the new length
         active=visible=pending=queued=extra=0;
         issued=false;
-        return commit(3|(1u<<17)|(3u<<11)|(3u<<6)) && owns() && restoreCount();
+        return commit(3|(1u<<17)|(3u<<11)|(3u<<6)|length) && owns() && restoreCount();
     }
 };
 } // namespace m7

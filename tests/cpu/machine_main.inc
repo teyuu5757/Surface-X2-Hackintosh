@@ -36,6 +36,7 @@ static void modes(const surface6::CpuGovernor *g)
     }
     ++stepsDone;
 }
+static bool films, writes;          // pictures are shown, and programs wait for the disk
 static unsigned seldomFrom;         // from so many seconds on the journal wants few lines
 // Sleeps to the end. In Burst a core asks every ten seconds, if it was told to.
 uint32_t SurfaceCPU::nap(unsigned ms)
@@ -57,6 +58,8 @@ uint32_t SurfaceCPU::nap(unsigned ms)
         }
     } else turn = 0;
     if (hw.what == Machine::Modes) modes(governor);
+    surface6::board.frames += films;
+    surface6::board.disk += writes ? 50 : 0;
     if (seldomFrom && hw.us > seldomFrom * 1000000ull) surface6::board.seldom = 1;
     static uint64_t next, asked;
     if (hw.what != Machine::Burst) { next = asked = 0; IOSleep(ms); return 0; }
@@ -221,6 +224,22 @@ int main(int argc, char **)
         assert(surface_clock_slow == 0xfff);
     });
     run(M::OnBattery, nullptr, 80, [] { assert(!surface_clock_slow); });        // at the highest level nobody has to ask
+    // 27.3-1.1.7, debug.surface_floor: with pictures the second group stays at the clock of its start, 3436 MHz, or as low as somebody lets it; not while the disk works, and with the switch at 0 as before.
+    for (const int wrong : {999, 4001, -1}) { sysctl_req r{&wrong, -1}; assert(floorSwitch(nullptr, nullptr, 0, &r) == EINVAL && !r.got && !floorWanted); }
+    films = true;
+    run(M::Good, "ok", 60, [] { assert(hw.mhz(6) >= 3400 && hw.mhz(6) < 3460 && hw.mhz(0) >= 3000 && hw.mhz(0) < 3100); });
+    for (const int to : {3000, 1800}) {
+        sysctl_req r{&to, -1};
+        assert(!floorSwitch(nullptr, nullptr, 0, &r) && floorWanted == to);
+        static int floor;
+        floor = to;
+        run(M::Good, "ok", 60, [] { assert(int(hw.mhz(6)) >= floor - 10 && int(hw.mhz(6)) < floor + 250 && int(hw.mhz(0)) >= floor - 10 && hw.mhz(0) < 3100); });
+        writes = true;
+        run(M::Good, "ok", 60, [] { assert(hw.mhz(6) >= 3400 && hw.mhz(6) < 3460); });
+        writes = false;
+    }
+    floorWanted = 0;
+    films = false;
     // The modes.
     for (const bool external : {true, false}) for (const unsigned warmth : {450u, 950u}) for (const unsigned load : {100u, 5u})
         for (const unsigned m : {0u, 1u, 0u, 2u, 0u, 1u, 2u, 1u, 0u}) {

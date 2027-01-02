@@ -601,6 +601,7 @@ unsigned SurfaceCPU::govern()
             t.busy += busy[n];
             t.together += together[n];
             ++t.samples;
+            g.floor = works ? 0 : unsigned(__atomic_load_n(&floorWanted, __ATOMIC_RELAXED));
             const unsigned is = g.mhz[g.at];
             t.ms[is < 1500 ? 0 : is < 2500 ? 1 : is < 3450 ? 2 : 3] += passed;
             const unsigned want = g.next(busy[n], together[n], moving, power, now);

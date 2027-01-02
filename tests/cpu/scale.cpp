@@ -168,5 +168,16 @@ int main() {
         for (unsigned m=0;m<Shared::Modes;m++) {Plant a=mode(m);a.run(5000,100);for (unsigned i=0;i<30;i++) a.g.heat(1050);const unsigned cold=a.run(5000,16,true);assert(cold>=1000 && cold<1300 && a.g.quick(a.p,a.now)==a.g.at);}
         Plant a=mode(7);assert(!a.g.mode);
     }
+    {
+        // 27.3-1.1.7, debug.surface_floor. The second group with pictures and little work: 3436 MHz as it was, lower only if somebody asks for it, never higher, and never below its first level.
+        const auto least=[](unsigned floor,bool frames,unsigned mode,unsigned work=0) {Plant a;a.g.at=a.g.turn(mode,false,a.p,a.now);a.g.floor=floor;return a.run(work,4000,frames);};
+        assert(least(0,true,0)==3432 && least(4000,true,0)==3432 && least(3000,true,0)<3432 && least(3000,true,0)>=3000 && least(1800,true,0)>=1800 && least(1800,true,0)<2200);
+        for (unsigned m=1;m<Shared::Modes;m++) assert(least(1800,true,m)==least(0,true,m));             // the other modes have their own
+        for (unsigned work:{0u,500u,3000u}) assert(least(1800,false,0,work)==least(0,false,0,work));    // without pictures nothing changes
+        // Who works after a pause, or together with others, gets what he got; and all of it when he goes on.
+        Plant a,b;b.g.floor=1800;a.run(0,4000,true);b.run(0,4000,true);
+        assert(a.g.at>b.g.at && b.g.slow(b.p) && b.g.mhz[b.g.quick(b.p,b.now)]==a.g.mhz[a.g.at] && a.run(5000,16,true)==4032 && b.run(5000,16,true)==4032);
+        b.run(0,4000,true);const unsigned low=b.g.mhz[b.g.at];b.g.floor=0;assert(b.run(0,8,true)==3432 && low<2200);     // switched off: at the next look
+    }
     puts("PASS the CPU's levels: up at once, down after a while, held by heat, battery and budget, 161 steady loads carried");
 }

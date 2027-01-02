@@ -18,6 +18,15 @@ struct PanelClock {
     unsigned baseFrame,baseAt,period;               // period in ns, 0: not measured yet
     unsigned total,start;                           // lines of a refresh, and the first visible one
     unsigned locked,rebased;
+    unsigned edge;                                  // 27.3-1.1.7. The system's next beat, in microseconds of trace.stamp; 0: nobody knows. The display's thread has both
+    // Microseconds from NOW to the next beat, as long as the last one that was told is not more than four ago; or 0.
+    unsigned left(unsigned now) const {
+        const int beat=int(ns()/1000);
+        int to=int(edge-now);
+        if (!edge || to>2*beat || to<-4*beat) return 0;
+        while (to<=0) to+=beat;
+        return unsigned(to>beat ? to-beat:to);
+    }
     unsigned expected() const {return total ? total*lineNs:unknown;}
     unsigned ns() const {return period ? period:expected();}
     // The panel's refresh got another length: what was measured is not of it.

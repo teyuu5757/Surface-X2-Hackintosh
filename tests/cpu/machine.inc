@@ -262,6 +262,11 @@ struct PlatformClient {
 }
 enum processor_reason_t : unsigned { REASON_NONE, REASON_CLPC_USER = 7 };
 #define SYSCTL_DECL(x) static_assert(true)
+// The last but two of what it is given is who serves it, and nobody asks here: floor() in machine_main.inc does.
+struct sysctl_oid;
+struct sysctl_req { const int *newptr; int got; };
+#define SYSCTL_OUT(r, p, n) ((r)->got = *(p), 0)
+#define SYSCTL_IN(r, p, n) (*(p) = *(r)->newptr, 0)
 #define SYSCTL_OID_MANUAL(parent, number, name, ...) static int sysctl__debug_##name
 static void sysctl_register_oid(int *) {}
 extern "C" void sched_perfcontrol_edge_cpu_rotation_bitmasks_set(uint32_t set, uint64_t preferred, uint64_t avoided)

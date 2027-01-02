@@ -13,6 +13,20 @@ extern "C" void sched_perfcontrol_update_recommended_cores_reason(uint64_t cores
 
 SYSCTL_DECL(_debug);
 static int coresWanted = 1;
+// 27.3-1.1.7, "sysctl debug.surface_floor": the lowest clock in MHz that a group keeps while pictures are shown and the disk rests (Governor::held in CpuScale.h). 1000 to 4000; 0, as after every
+// start: what the firmware has started the group with, and 3000 at the least.
+static int floorWanted = 0;
+static int floorSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    const int now = __atomic_load_n(&floorWanted, __ATOMIC_RELAXED);
+    int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    if (wanted && (wanted < 1000 || wanted > 4000)) return EINVAL;
+    __atomic_store_n(&floorWanted, wanted, __ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_floor, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, floorSwitch, "I", "Surface: the lowest clock with pictures in MHz, or 0");
 // Not SYSCTL_INT: that makes a permanent one, and the kernel ends itself when a driver brings such a thing later (27.3-0.7.6).
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_cores, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &coresWanted, 0, sysctl_handle_int, "I", "Surface: the faster cores first");
 
@@ -21,7 +35,7 @@ struct CorePick {
     static constexpr uint64_t slower = 0x03f, faster = 0xfc0;       // one set of twelve for the scheduler, numbered by groups (SurfaceCPU::run checks it)
     int now = 0;
     bool resting = false;
-    void begin() { sysctl_register_oid(&sysctl__debug_surface_cores); }
+    void begin() { sysctl_register_oid(&sysctl__debug_surface_cores); sysctl_register_oid(&sysctl__debug_surface_floor); }
     // CAN: the clock of the faster group is governed. Now and then.
     void follow(bool can)
     {
