@@ -25,13 +25,13 @@
 
 macOS runs directly on the Surface, not in a virtual machine. The Surface starts Apple's open-source XNU kernel from its own UEFI, our drivers run the hardware, and the GPU draws the picture.
 
-It now starts from the internal SSD to the desktop, beside Windows. The display, touch, automatic rotation, sound, cameras, Wi-Fi, Bluetooth, USB, Thunderbolt disks, the NPU, video in hardware, battery and fan work, and an ordinary USB-C dock can drive one external display. Sleep is on trial, the keyboard cover has not been tried, and Thunderbolt docks do not work yet.
+It now starts from the internal SSD to the desktop, beside Windows. The display, touch, automatic rotation, sound, cameras, Wi-Fi, Bluetooth, USB, Thunderbolt disks, the NPU, video in hardware, battery and fan work, and an ordinary USB-C dock can drive one external display. Sleep is allowed by default since 27.3-1.1.21 but still on trial, the keyboard cover has not been tried, and Thunderbolt docks do not work yet.
 
 | | |
 | --- | --- |
 | **Test machine** | Surface Pro 13″, 12th Edition (SKU 2076) · Snapdragon X2 Elite, Adreno X2-85, 16 GB |
 | **macOS** | 27.3 (26C60) |
-| **Current version** | `27.3-1.1.20`, confirmed on the Surface |
+| **Current version** | `27.3-1.1.21`, confirmed on the Surface |
 
 > [!WARNING]
 > This is still in development and has only run on one test machine. Do not install it on a computer you need, and do not try it on another model.
@@ -96,8 +96,8 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 | Microphones | 🟢 | Works. Recordings are raised by 16 dB; that level is not tested by itself |
 | Cameras | 🟢 | Works. The front camera works in Photo Booth, and its light is on while it is in use. The rear camera has taken test pictures but has not been tried in an app |
 | Video | 🟢 | Works. The chip's video unit does it, for QuickTime and Safari alike. It decodes H.264, HEVC, VP9 and AV1 up to 8K, up to 16 films at once; the CPU decodes the rest. It encodes H.264, HEVC and HEVC with 10 bits (HDR), the latter up to 4096 × 2160; the CPU encodes larger ones |
-| Volume buttons | 🟢 | Works. The left one makes it louder, the right one quieter. The power button lights a dark display and, with sleep switched on, puts the machine to sleep and wakes it; holding it still switches the machine off |
-| Sleep and wake | 🟡 | Works in part. It slept and woke ten times in a row. Still on trial and off by itself, see [Known problems](#known-problems) |
+| Volume buttons | 🟢 | Works. The left one makes it louder, the right one quieter. The power button puts the machine to sleep and wakes it, and lights a dark display; holding it still switches the machine off |
+| Sleep and wake | 🟡 | Works in part. With 27.3-0.9.42 it slept and woke ten times in a row. Allowed by default since 27.3-1.1.21 and still on trial, see [Known problems](#known-problems) |
 
 ### Connections
 
@@ -270,7 +270,7 @@ Encoding in hardware, frames a second at most: in 4K 114 as H.264, 140 as HEVC a
 
 - **A Thunderbolt disk has to be plugged in first.** The firmware gives both USB-C ports together only 22.5 W for what is plugged in: the first can have 15 W, and 7.5 W are left for the second. Some cases stay at USB 3 without their 15 W, which is much slower but works.
 - **A dock that knows Thunderbolt or USB4 does not work for now.** Once plugged in it stays in Thunderbolt mode and does not go back to USB 3 by itself. `surface-cable=0` in the boot arguments turns Thunderbolt and USB4 off, and the dock should then work by USB 3; that was not tried with a real one.
-- **Sleep is on trial and off by itself.** With 27.3-0.9.42 the Surface sleeps and wakes, but what it draws asleep has not been measured, and it does not wake when the battery runs out. How to switch it on is in the [changelog](docs/en/changelog.md). While it is off, please do not put the machine to sleep by hand.
+- **Sleep is on trial.** With 27.3-0.9.42 the Surface sleeps and wakes. Since 27.3-1.1.21 it is allowed by default; asleep, the machine looks at the battery every 5 minutes, and wakes and shuts down when it is nearly empty. These new parts have not been tried on the Surface yet, and what it draws asleep has not been measured. Waking asks for the password, and only the power button wakes it. It does not sleep while a USB or Thunderbolt disk is in use; eject the disk first. `sudo sysctl debug.x1e_sleep_enable=0` switches sleep off until the next start.
 - **Intel programs do not run.** Only programs built for Apple silicon do; Rosetta is not connected yet.
 - **Do not update macOS.** The kernel and the drivers are made for 27.3 (26C60). Another version has not been tried and will most likely not start. Please turn automatic updates off.
 

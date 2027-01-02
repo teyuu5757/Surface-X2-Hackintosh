@@ -8,6 +8,25 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.21 (2027-01-03)
+
+**The check before the GPU goes off no longer takes a live register for a fault; sleep is allowed from the start, and the battery is looked after in it; the built-in panel has a colour profile of its own.**
+
+- **Measured on the Surface** [two starts, the same film in both]:
+  - **The GPU's rest came on by itself both times.** The rehearsal was clean 141 seconds after the first start, because in the first start of a new version it waits for the other tests, and 25 seconds after the second. No comparison showed a difference, and there was no page fault and no failure.
+  - In the first start, beside the same film, the GPU took 1.01 W before it came on, the whole chip 3.22 W and the whole machine 11.5 W; afterwards it was 0.30, 2.68 and 10.6 W. This is one pair of 25 seconds each.
+  - In both starts the driver showed that it can look at the battery in a sleep (`ready=1` in `debug.surface_nap`). The colour profile was taken about 6 seconds after the login. The kernel did not crash.
+  - **Sleeping with this version, the shutdown at an empty battery and the whole GPU going down in the dark have not been tried on the Surface yet.**
+- **The check before the GPU goes off is not wrong any more** [host]: in one start of the last version the GPU stayed on throughout because bit 0 of register `0x9e0d` had changed. Drawing in tiles leaves that bit behind, and 0 and 1 mean the same in it [Mesa's description of the registers], so it is not compared now; all other bits are, as before. In the rehearsal the GPU is never off. What changes there and comes back changes by itself, and is no evidence from then on, for four registers at the most. What changes and does not come back still counts as a fault, and the GPU stays on for that start. Once it has ended, writing 0 and then 300 to `debug.surface_gpu_off` begins a new rehearsal without a restart; what has crashed the kernel is still not tried again.
+- **Sleep is allowed from the start** [host; sleeping and waking themselves were measured on 27.3-0.9.42]: until now `debug.x1e_sleep_enable=1` had to be written by hand. How long the machine waits before it sleeps is up to the settings of macOS. A dark display is locked, and waking asks for the password. In these cases the machine does not sleep, and `pmset -g assertions` shows why:
+  - A new version is on trial and nobody has confirmed it.
+  - It has not been shown in this start that the driver can look at the battery in a sleep.
+  - A USB or Thunderbolt disk is in use. Sleeping with one has not been tried, and data could be lost; eject the disk first. The power button makes no exception.
+- **In a sleep the battery is looked at every 5 minutes** [host]: the display stays dark and the system does not really wake. Without a charger, three readings in a row of 5 % or less wake the system and shut it down; it is also woken when the battery cannot be read for too long. `debug.surface_nap` says how many looks there were and what they found.
+- **When the battery is nearly empty the system shuts down in the usual way first, so that programs can save** [host]: until now the kernel ended them all at once. Now macOS is asked to shut down, as if the user had chosen it. It has 90 seconds when it was woken for that, and 40 when it was awake and reached 2 %; then the kernel ends what is left. macOS wants the user to click "Allow" once, and `surface-rotation ending ask` puts the question. Without that everything is as before.
+- **A colour profile for the built-in panel** [tests on the host; that it is taken is measured]: `SurfacePro13OLED.icc`, which `installer/panel_profile.py` reckons from a set of typical measurements of this model; nothing in it belongs to a single machine. The greys follow a power of 2.229. Until now the system used Display P3. `devices.sh` installs it, and `surface-rotation` chooses it once in each user's session, unless the user has chosen another one. `surface-rotation color before` goes back to the one from before, and `color ours` takes it again. The profiles that come with Windows are Microsoft's; they are not used and not in this repository.
+- **Not known yet**: whether the colours look more accurate, which nobody has compared; what the machine takes asleep, whether macOS shuts itself down behind a locked screen, and whether the machine can sleep with an external display.
+
 ## 27.3-1.1.20 (2027-01-03)
 
 **What a Mac saves power with by default is on by default here as well; and the GPU goes off between two pictures by itself after a start, but for a check that is wrong now and then and keeps it on for that start.**
