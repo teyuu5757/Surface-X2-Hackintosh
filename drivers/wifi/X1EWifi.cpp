@@ -26,7 +26,9 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOMessage.h>
 #include <IOKit/IOService.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <kern/debug.h>
@@ -103,11 +105,18 @@ void nw_wifi_ring_state(char *text, int size);
 #include "../../platform/Platform.h"
 #include "../../platform/LineTrust.h"
 #include "RadioRest.h"
+#include "RadioWatch.h"
 #include "../../platform/handoff/ExactWindow.h"
 #endif
 
 #ifdef SURFACE_2076
 uint32_t x1e_wifi_packets();                   // X1EEthernet.cpp
+uint32_t x1e_wifi_heard();
+uint32_t x1e_wifi_sent();
+extern "C" bool x1e_a80211_wished(void);        // X1EApple80211.cpp
+extern "C" int x1e_a80211_sleep(void);
+extern "C" bool x1e_a80211_back(void);
+extern "C" void x1e_a80211_dead(void);
 #endif
 namespace {
 
@@ -205,8 +214,31 @@ void linkWatch(const char *where);
 void pSleepMs(unsigned ms) { linkWatch("sleep"); IOSleep(ms ? ms : 1); }
 void pBusyUs(unsigned us) { linkWatch("delay"); IODelay(us); }
 uint64_t gLogDropped = 0;
+#ifdef SURFACE_2076
+surface6::PlatformClient gVoice;                // for lines in the journal, from the worker on
+// 27.3-1.2.3. What the component says of a fault, for the journal: until now all of it was lost, and with it what happened to the radio on 2027-01-03. It may come from where nobody may wait, so it is kept
+// here and written by the worker (radioTell). The first WORDS of a start.
+struct Word { unsigned at, level, full; char text[surface6::RadioWord::room]; };
+constexpr unsigned kWords = 48;
+Word gWords[kWords];
+unsigned gWordsTaken, gWordsTold;
+void keepWord(int level, const char *line)
+{
+    char text[surface6::RadioWord::room];
+    if (level > 4 || __atomic_load_n(&gWordsTaken, __ATOMIC_RELAXED) >= kWords || !surface6::RadioWord::take(line, text)) return;
+    const unsigned n = __atomic_fetch_add(&gWordsTaken, 1u, __ATOMIC_RELAXED);
+    if (n >= kWords) return;
+    gWords[n].at = surface6::uptimeMs();
+    gWords[n].level = unsigned(level);
+    memcpy(gWords[n].text, text, sizeof(text));
+    __atomic_store_n(&gWords[n].full, 1u, __ATOMIC_RELEASE);
+}
+#endif
 void pLog(int level, const char *line)
 {
+#ifdef SURFACE_2076
+    keepWord(level, line);
+#endif
     // W4h: per-millisecond polling lines (7 a tick, each flushed synchronously) wrapped the 512 KiB ring in 4.31g
     if (level >= 7 && (!strncmp(line, "ext irq:", 8) || !strncmp(line, "htc rx completion", 17) ||
                        !strncmp(line, "htc tx completion", 17) || !strncmp(line, "ce ", 3))) {
@@ -953,11 +985,17 @@ extern X1EWifiEthernetOps gEth;
 extern volatile bool gEthAttached;
 void evConnectDone(int r)
 {
+#ifdef SURFACE_2076
+    gVoice.line("Surface M61 radiojoined result=%d at=%u\n", r, surface6::uptimeMs());
+#endif
     xlog("connect done: %d (%s)\n", r, r == NW_RES_OK ? "port authorized, en0 link up" : "failed");
     x1e_a80211_connect_done(r); // en0's link and airportd's events (X1EApple80211.cpp)
 }
 void evLinkLost(int r)
 {
+#ifdef SURFACE_2076
+    gVoice.line("Surface M61 radiolost reason=%d rests=%u heard=%u sent=%u at=%u\n", r, __atomic_load_n(&gRestNow, __ATOMIC_RELAXED), x1e_wifi_heard(), x1e_wifi_sent(), surface6::uptimeMs());
+#endif
     xlog("link lost: reason %d\n", r);
     x1e_a80211_link_lost(r);
 }
@@ -1003,6 +1041,108 @@ int x1e_wifi_rest(int level)
     return __atomic_load_n(&gRestLevel, __ATOMIC_RELAXED);
 }
 static surface6::RadioRest gDarkRest;
+// 27.3-1.2.3. Everything of this is the worker's, but for the questions with a wish and NAPASK.
+static surface6::RadioWatch gWatch;
+static int gWatchWish = 1;
+static unsigned gActUntil;                       // behind a sleep it acts until then; 0: it only tells
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_watch, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &gWatchWish, 0, sysctl_handle_int, "I",
+                  "Surface: whether a Wi-Fi connection that carries nothing is given up: 1 for ten minutes behind a sleep, 3 always, 0 never; 2: as if nothing were heard, for a trial");
+// The sleep of the machine. Nobody serves the card in it, for all processors stand still and no interrupt comes, and until 27.3-1.2.2 nobody told it: its firmware went on with a connection for which nobody
+// was there. On 2027-01-03, after 361 seconds of that, a scan had not ended after 20 s (measured), which the worker ends by itself after 12: it stood still, in questions that the firmware did not answer (inferred). Linux does not
+// leave it alone for a moment (ath12k_core_suspend_late: it loses its power). Here the radio is switched off as from the menu, so the access point knows and the firmware has nothing to do, and on again
+// behind it. 0: as before.
+static int gNapWish = 1;
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_sleep, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &gNapWish, 0, sysctl_handle_int, "I",
+                  "Surface: whether the Wi-Fi radio is switched off for a sleep of the machine");
+enum : unsigned { NapNone, NapAsked, NapOff, NapOver };
+static unsigned gNapAsk;
+struct RadioNap { unsigned sleeps, before, offMs, late, wokeAt, onMs, joinMs, linkMs, dataMs, heard, open; };       // milliseconds from the wake: on again, a join begun, connected, the first packet
+static RadioNap gNap;
+static char gNapText[200] = "no sleep yet";
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_wake, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, gNapText, sizeof(gNapText), sysctl_handle_string, "A",
+                  "Surface: what the Wi-Fi radio did in the last sleep of the machine and behind it");
+// On a thread of the system's, which waits for it: two seconds at the most.
+static IOReturn radioSleeps(void *, void *, UInt32 message, IOService *, void *, vm_size_t)
+{
+    if (message == kIOMessageSystemWillSleep) {
+        if (__atomic_load_n(&gNapWish, __ATOMIC_RELAXED) != 1) return kIOReturnSuccess;
+        const unsigned begin = surface6::uptimeMs();
+        const int before = x1e_a80211_sleep();
+        if (before < 0) return kIOReturnSuccess;
+        __atomic_store_n(&gNap.open, 0u, __ATOMIC_RELEASE);
+        gNap.before = unsigned(before);
+        __atomic_store_n(&gNapAsk, unsigned(NapAsked), __ATOMIC_RELEASE);
+        wifiWake();
+        while (__atomic_load_n(&gNapAsk, __ATOMIC_ACQUIRE) != NapOff && surface6::uptimeMs() - begin < 2000) IOSleep(5);
+        gNap.late = __atomic_load_n(&gNapAsk, __ATOMIC_ACQUIRE) != NapOff;
+        gNap.offMs = surface6::uptimeMs() - begin;
+        ++gNap.sleeps;
+    } else if (message == kIOMessageSystemHasPoweredOn || message == kIOMessageSystemWillNotSleep) {
+        if (__atomic_load_n(&gNapAsk, __ATOMIC_ACQUIRE) == NapNone) return kIOReturnSuccess;
+        gNap.wokeAt = surface6::RadioWatch::some(surface6::uptimeMs());
+        gNap.onMs = gNap.joinMs = gNap.linkMs = gNap.dataMs = 0;
+        gNap.heard = x1e_wifi_heard();
+        __atomic_store_n(&gNap.open, 1u, __ATOMIC_RELEASE);
+        (void)x1e_a80211_back();                // airportd is often first
+        __atomic_store_n(&gNapAsk, unsigned(NapOver), __ATOMIC_RELEASE);
+        wifiWake();
+    }
+    return kIOReturnSuccess;
+}
+// Once a round, by the worker: the radio's state, what has come, and what is to be done about it.
+static void radioLook(unsigned state, unsigned restsNow)
+{
+    using surface6::RadioWatch;
+    const unsigned now = surface6::uptimeMs(), heard = x1e_wifi_heard(), sent = x1e_wifi_sent();
+    for (; gWordsTold < kWords && __atomic_load_n(&gWords[gWordsTold].full, __ATOMIC_ACQUIRE); ++gWordsTold) {
+        const Word &w = gWords[gWordsTold];
+        gVoice.line("Surface M61 radioword level=%u at=%u %s\n", w.level, w.at, w.text);
+    }
+    if (__atomic_load_n(&gNapAsk, __ATOMIC_ACQUIRE) == NapOver) {
+        __atomic_store_n(&gNapAsk, unsigned(NapNone), __ATOMIC_RELEASE);
+        if (gNap.before == NW_STA_UP) gWatch.expect(now);
+        gActUntil = RadioWatch::some(now + 600000);
+    }
+    if (__atomic_load_n(&gNap.open, __ATOMIC_ACQUIRE)) {
+        const unsigned since = RadioWatch::some(now - gNap.wokeAt);
+        if (!gNap.onMs && state != NW_STA_OFF) gNap.onMs = since;
+        if (!gNap.joinMs && state >= NW_STA_AUTH) gNap.joinMs = since;
+        if (!gNap.linkMs && state == NW_STA_UP) gNap.linkMs = since;
+        if (gNap.linkMs && !gNap.dataMs && heard != gNap.heard) gNap.dataMs = since;
+        // Nothing to wait for without a connection before it.
+        if (gNap.dataMs || since > 120000 || (gNap.onMs && gNap.before != NW_STA_UP)) {
+            snprintf(gNapText, sizeof(gNapText), "sleeps=%u was=%u offms=%u late=%u onms=%u joinms=%u linkms=%u datams=%u cycled=%u", gNap.sleeps, gNap.before, gNap.offMs, gNap.late, gNap.onMs, gNap.joinMs,
+                     gNap.linkMs, gNap.dataMs, gWatch.cycled);
+            gVoice.line("Surface M61 radiosleep sleeps=%u was=%u offms=%u late=%u onms=%u joinms=%u linkms=%u datams=%u cycled=%u at=%u\n", gNap.sleeps, gNap.before, gNap.offMs, gNap.late, gNap.onMs,
+                        gNap.joinMs, gNap.linkMs, gNap.dataMs, gWatch.cycled, now);
+            __atomic_store_n(&gNap.open, 0u, __ATOMIC_RELEASE);
+        }
+    }
+    const int wish = __atomic_load_n(&gWatchWish, __ATOMIC_RELAXED);
+    const unsigned nap = __atomic_load_n(&gNapAsk, __ATOMIC_ACQUIRE);
+    if (!wish || nap == NapAsked || nap == NapOff) return;      // nothing is switched on right before a sleep
+    static unsigned deaf;                       // what was heard when the trial began
+    if (wish != 2) deaf = heard;
+    if (gActUntil && int(now - gActUntil) >= 0) gActUntil = 0;
+    const unsigned silent = now - gWatch.since, out = sent - gWatch.sent;
+    const unsigned act = gWatch.look(state == NW_STA_UP, state >= NW_STA_AUTH && state != NW_STA_UP, x1e_a80211_wished(), wish == 2 ? deaf : heard, sent, now, wish != 1 || gActUntil);
+    if (!act) return;
+    gVoice.line("Surface M61 radiowatch act=%u silent=%u out=%u rests=%u woken=%u cured=%u left=%u cycled=%u at=%u\n", act, silent, out, restsNow, gWatch.woken, gWatch.cured, gWatch.left, gWatch.cycled, now);
+    if (act == RadioWatch::Leave) {
+        if (wish == 2) __atomic_store_n(&gWatchWish, 1, __ATOMIC_RELAXED);      // the trial is over
+        x1e_a80211_dead();
+    }
+    else if (act == RadioWatch::Off) nw_wifi_power(0);
+    else if (act == RadioWatch::On) (void)x1e_a80211_back();
+}
+// Behind each step of the component. ASKED: whether the sleep had asked before it, so this step has done it. TOOK: milliseconds.
+static void radioBeat(unsigned asked, unsigned took)
+{
+    const unsigned now = surface6::uptimeMs();
+    if (gShared) surface6::Shared::store(gShared->radioBeat, now ? now : 1);
+    if (asked == NapAsked) { unsigned was = NapAsked; __atomic_compare_exchange_n(&gNapAsk, &was, unsigned(NapOff), false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED); }
+    if (took >= 2000) gVoice.line("Surface M61 radiostall ms=%u asleep=%u at=%u\n", took, asked, now);
+}
 static unsigned gLitFrom, gLitMs;       // the display has woken it, which began then; and how long it took the last time
 // On the driver's own thread, each time that it comes by: four times a second at the least.
 extern "C" int surface_wifi_wants_rest(void)
@@ -1014,6 +1154,7 @@ extern "C" int surface_wifi_wants_rest(void)
     const bool rests = gDarkRest.look(!hand && stands && gShared && __atomic_load_n(&gDarkWish, __ATOMIC_RELAXED) == 1, gShared && Shared::read(gShared->dark), litAt, x1e_wifi_packets(),
                                       surface6::uptimeMs(), wish == 2);
     if (gDarkRest.lights != lights) gLitFrom = litAt;
+    if (!gWatch.mayRest(surface6::uptimeMs())) return 0;        // it has missed what was for it
     if (!hand) return rests;
     return (wish < 0 ? __atomic_load_n(&gRestLevel, __ATOMIC_RELAXED) : wish) != 0;
 }
@@ -1741,9 +1882,7 @@ void worker(void *, wait_result_t)
     // Here and not in start(): it waits for the volume with the firmware.
     if (!surfaceRadio.prepare()) return;
     {
-        surface6::PlatformClient platform{};
-        if (platform.find(0)) gShared = platform.shared();  // it stays as long as the system runs
-        platform.close();
+        if (gVoice.find(0)) gShared = gVoice.shared();      // both stay as long as the system runs
     }
     gBoard.bar = const_cast<uint8_t *>(gBar.va);
 #endif
@@ -1792,6 +1931,10 @@ void worker(void *, wait_result_t)
     surfaceRadio.progress(16);
     surface6::milestone("SurfaceAtNetwork");
     sysctl_register_oid(&sysctl__debug_surface_wifi_ready);
+    sysctl_register_oid(&sysctl__debug_surface_wifi_watch);
+    sysctl_register_oid(&sysctl__debug_surface_wifi_sleep);
+    sysctl_register_oid(&sysctl__debug_surface_wifi_wake);
+    (void)registerSleepWakeInterest(radioSleeps, nullptr, nullptr);
     __atomic_store_n(&surfaceRadio.running,unsigned(surfaceRadio.server && gEthAttached),__ATOMIC_RELEASE);
 #endif
     {
@@ -1813,8 +1956,14 @@ void worker(void *, wait_result_t)
     uint32_t lastFramesDelta = 0;
     for (;;) {
         const uint64_t stepBegan = nowNs();
+#ifdef SURFACE_2076
+        const unsigned napAsked = __atomic_load_n(&gNapAsk, __ATOMIC_ACQUIRE);
+#endif
         const int busy = nw_wifi_step();
         const uint64_t stepNs = nowNs() - stepBegan;
+#ifdef SURFACE_2076
+        radioBeat(napAsked, unsigned(stepNs / 1000000ULL));
+#endif
         activeNs += stepNs;
         rounds++;
         if (stepNs > longestStepNs)
@@ -1851,6 +2000,7 @@ void worker(void *, wait_result_t)
         }
 #ifdef SURFACE_2076
         surface_wifi_notice(now, radioOn && gEthAttached && gEth.switchedOn && gEth.switchedOn(), st.state);
+        radioLook(st.state, __atomic_load_n(&gRestNow, __ATOMIC_RELAXED));
 #endif
         if (radioOn && !awdlRadioSynced) {
             awdlRadioSynced = true;

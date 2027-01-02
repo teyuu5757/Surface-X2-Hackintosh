@@ -18,7 +18,7 @@ namespace sam {
 struct Thin {
     static constexpr unsigned slots = 128, soon = 30000, seldom = 300000, most = 3600000;       // milliseconds
     static constexpr const char *fixed =
-        " sensor directory queues wlan network wifiuc wifilist wifijoin wifiway wifiair wificountry transfer startup download preflight delivery forwarding milestones aer traffic eventq boarddata"
+        " sensor directory queues wlan network wifiuc wifilist wifijoin wifiway wifiair wificountry radiobeat transfer startup download preflight delivery forwarding milestones aer traffic eventq boarddata"
         " reserve domain ranges access stage2 walk aliases cmdq binding smmu dpcd panel screen backlight rate vary still panelrest ninety follow followuse ratelink timeline logcost"                     // SurfaceJournal.cpp
         " btscan btpair btair btclassic btsecurity btspeed btwake btflow btos transport qca edl hci bt receive"                                                      // BluetoothDriver.h
         " finger hid layout touchpower touch input touchrate touchwake touchedge touchkinds"                                                                          // TouchDriver.h

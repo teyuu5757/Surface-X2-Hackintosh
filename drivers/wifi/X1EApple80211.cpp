@@ -953,8 +953,14 @@ int apple80211(bool set, apple80211req &rq, unsigned &cursor)
             } else {
                 gLinkSuppressed = false;
             }
+#ifdef SURFACE_2076
+            // 27.3-1.2.3. airportd switches it on again at every wake. What is on and connected stays as it is: nw_wifi_power() forgets the connection, which the radio and the access point still had.
+            const bool stands = on && gPower && st.state >= NW_STA_AUTH;
+#else
+            const bool stands = false;
+#endif
             gPower = on;
-            nw_wifi_power(on);
+            if (!stands) nw_wifi_power(on);
             x1e_wifi_awdl_radio_power(on ? 1 : 0);
             x1e_wifi_wake();
             post_event(kEvPowerChanged, nullptr, 0);
@@ -1344,6 +1350,46 @@ extern "C" void x1e_a80211_link_lost(int reason)
 #endif
     post_link_down(true, reason);
 }
+
+#ifdef SURFACE_2076
+// 27.3-1.2.3, for the radio's own worker and for the sleep of the machine (X1EWifi.cpp).
+// Switched on by the user, who has not left the network either.
+extern "C" bool x1e_a80211_wished(void) { return gPower && !gLinkSuppressed; }
+// The machine goes to sleep: the radio as the menu switches it off, but the user's wish stays. What the connection was, or -1: it is off already.
+extern "C" int x1e_a80211_sleep(void)
+{
+    if (!gPower) return -1;
+    nw_wifi_status was;
+    nw_wifi_status_get(&was);
+    gAuthUpper = 0;
+    gUsedPassphrase = false;
+    gAssocResult = kAssocFailed;
+    __atomic_store_n(&gJoinPending, false, __ATOMIC_RELEASE);
+    scan_cache_never();
+    if (was.state >= NW_STA_ASSOC) post_link_down(true, 0);
+    nw_wifi_power(0);
+    x1e_wifi_wake();
+    return int(was.state);
+}
+// On again, if it is off: airportd may have been first, and may have begun to join.
+extern "C" bool x1e_a80211_back(void)
+{
+    nw_wifi_status now;
+    nw_wifi_status_get(&now);
+    if (!gPower || now.state != NW_STA_OFF) return false;
+    nw_wifi_power(1);
+    x1e_wifi_awdl_radio_power(1);
+    x1e_wifi_wake();
+    post_event(kEvPowerChanged, nullptr, 0);
+    return true;
+}
+// It carries nothing (RadioWatch.h): given up, and macOS is told, which joins again.
+extern "C" void x1e_a80211_dead(void)
+{
+    nw_wifi_disconnect();
+    x1e_a80211_link_lost(4);            // as an access point says it for a station that was silent
+}
+#endif
 
 extern "C" void x1e_a80211_link_update(const nw_wifi_status *status)
 {

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 # Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -246,6 +247,27 @@ int main(void)
 """)
             subprocess.run(["clang", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", source, "-o", Path(tmp) / "ask"], check=True)
             subprocess.run([Path(tmp) / "ask"], check=True, timeout=15)
+
+    def test_a_connection_that_carries_nothing(self):
+        """RadioWatch.h, and how the driver uses it: what stands is not switched on again, and for a sleep of the machine the radio goes off and comes back."""
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", ROOT / "tests/wifi/watch.cpp",
+                            "-o", Path(tmp) / "watch"], check=True)
+            print(subprocess.run([Path(tmp) / "watch"], check=True, timeout=20, capture_output=True, text=True).stdout, end="")
+        air = (ROOT / "drivers/wifi/X1EApple80211.cpp").read_text()
+        power = air[air.index("        case kPower: {"):air.index("        case kScanReq:")]
+        self.assertLess(power.index("stands = on && gPower && st.state >= NW_STA_AUTH"), power.index("gPower = on;"))
+        self.assertIn("if (!stands) nw_wifi_power(on);", power)
+        driver = (ROOT / "drivers/wifi/X1EWifi.cpp").read_text()
+        sleep = driver[driver.index("static IOReturn radioSleeps("):driver.index("static void radioLook(")]
+        # The worker is asked when the radio has been told, and answers behind the step that has done it.
+        self.assertLess(sleep.index("x1e_a80211_sleep()"), sleep.index("unsigned(NapAsked)"))
+        loop = driver[driver.index("const uint64_t stepBegan = nowNs();"):]
+        self.assertLess(loop.index("napAsked = __atomic_load_n(&gNapAsk"), loop.index("nw_wifi_step()"))
+        self.assertLess(loop.index("nw_wifi_step()"), loop.index("radioBeat(napAsked"))
+        # No name and no address gets into the journal by way of the component's words.
+        self.assertEqual(re.findall(r"gVoice\.line\(\"Surface M61 radioword[^;]*;", driver), ['gVoice.line("Surface M61 radioword level=%u at=%u %s\\n", w.level, w.at, w.text);'])
+        self.assertIn("surface6::RadioWord::take(line, text)", driver)
 
     def test_summary(self):
         lines = ["tablet board=100ff pci=46b3804 fabric=ff", "revision build=15",
