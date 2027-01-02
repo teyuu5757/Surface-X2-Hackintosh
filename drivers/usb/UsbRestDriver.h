@@ -3,15 +3,15 @@
 // 27.3-1.1.8. UsbRest.h on the Surface: both controllers, a thread for each, for one that takes its time must not keep the other from a device, and the switch for root.
 // Included by SurfaceHost.cpp.
 //
-//   sudo sysctl debug.surface_usb_rest=1     an empty USB-C socket's controller rests; 0: as after every start
+//   sudo sysctl debug.surface_usb_rest=1     an empty USB-C socket's controller rests, as from a minute after every start on (since 27.3-1.1.20); 0: it does not
 //   sudo sysctl debug.surface_usb_rest=2     and while both do, the supply that only they need at nominal goes one step down (UsbSupply.h)
 //   sysctl debug.surface_usb_rest            what became of it. That reads no register
 //
 // Only with the system on the internal disk, for otherwise one of the two is the controller of the disk that the machine runs from.
 //
 // Until a controller has rested and come back once in this start, each step has its word on the disk before a register is written: /private/var/log/
-// surface-usbrest0-VERSION.txt and 1, "0 lower", "0 halt", "0 phys", "0 wake", and "0 fine" whenever it is back. Anything but "fine" there at the switch: a start has ended or stuck on it, and it is
-// refused until root has removed the file.
+// surface-usbrest0-VERSION.txt and 1, "0 lower", "0 halt", "0 phys", "0 wake", and "0 fine" whenever it is back. A start that finds anything
+// else has followed one that ended or stuck on that step; it tries again, with a 2 behind its own words. Who finds such a 2 leaves it alone until root has removed the file.
 #pragma once
 #include <IOKit/IOLocks.h>
 #include "UsbRest.h"
@@ -43,6 +43,7 @@ struct UsbRestPort {
     // Of the last time that it was told to rest, when it was there or given up: what the floor answered, who wanted what (UsbWishes.h), and the states of its ports, a digit each.
     unsigned floorRc = 0, wishes = 0, below = 0;
     bool running = false;                       // its thread
+    bool second = false;                        // the last start has ended on a step of its trial
     bool calm = false;                          // it rests and has been through its trial; for the supply, under RAIL
     UsbRestPort(SurfaceController &c, unsigned w) : controller(c), which(w) {}
 
@@ -92,7 +93,7 @@ struct UsbRestDriver {
     using Rest = UsbRestPort::Rest;
     using Rule = UsbRestPort::Rule;
     static inline IOLock *guard = nullptr;                  // of WANTED and the ports' RUNNING, and the service threads sleep on it
-    static constexpr unsigned atStart = 0;                  // the level a minute after the start. 0 until somebody has plugged something into a socket whose controller rests
+    static constexpr unsigned atStart = 1;                  // the level a minute after the start: an empty socket's controller rests, as on a Mac (the user's word, 2027-01-03)
     static inline unsigned wanted = 0;                      // the level
     static inline bool told = false;                        // root has written it
     static inline IOLock *turns = nullptr;                  // of a controller's run bit and of what macOS's driver is told (GOES). Nothing is taken behind it
@@ -112,10 +113,11 @@ struct UsbRestDriver {
         snprintf(name, sizeof(name), "surface-usbrest%u-" SURFACE_VERSION ".txt", which);
         return write ? surface6::DataNote::write(name, word) : surface6::DataNote::read(name, word);
     }
+    // With a 2 behind the step if the last start has ended on one, too.
     static bool put(unsigned which, const char *what)
     {
         char word[surface6::DataNote::size + 1];
-        snprintf(word, sizeof(word), "%u %s", which, what);
+        snprintf(word, sizeof(word), "%u %s%s", which, what, ports[which].second && strcmp(what, "fine") ? "2" : "");
         return !note(which, word, true);
     }
     // The controller's own thread looks at nothing while this stands: macOS's driver expects nothing from it then. Woken before the controller is started again, for its answers
@@ -269,7 +271,8 @@ struct UsbRestDriver {
         for (auto &p : ports) {
             char old[surface6::DataNote::size + 1];
             if (!on || err || p.running) continue;
-            if (!(err = note(p.which, old, false)) && strncmp(old + 2, "fine", 4)) err = EBUSY;
+            // Somebody may have switched the machine off in those ten seconds: only the second start in a row that has ended on a step counts.
+            if (!(err = note(p.which, old, false)) && strncmp(old + 2, "fine", 4)) { if (strchr(old + 2, '2')) err = EBUSY; else p.second = true; }
             if (err == ENOENT) err = 0;
             thread_t t;
             if (!err && kernel_thread_start(run, &p, &t) == KERN_SUCCESS) { p.running = true; thread_deallocate(t); }
