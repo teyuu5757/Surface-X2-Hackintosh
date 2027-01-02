@@ -10,7 +10,7 @@
 // Only with the system on the internal disk, for otherwise one of the two is the controller of the disk that the machine runs from.
 //
 // Until a controller has rested and come back once in this start, each step has its word on the disk before a register is written: /private/var/log/
-// surface-usbrest0-VERSION.txt and 1, "0 lower", "0 phys", "0 wake", and "0 fine" whenever it is back. Anything but "fine" there at the switch: a start has ended or stuck on it, and it is
+// surface-usbrest0-VERSION.txt and 1, "0 lower", "0 halt", "0 phys", "0 wake", and "0 fine" whenever it is back. Anything but "fine" there at the switch: a start has ended or stuck on it, and it is
 // refused until root has removed the file.
 #pragma once
 #include <IOKit/IOLocks.h>
@@ -48,7 +48,7 @@ struct UsbRestPort {
 
     // For UsbRest.h. The controller's mapping ends before its own settings.
     unsigned get(unsigned at) const { return at < 0x8000 ? controller.regs[at / 4] : globals[(at - 0xc000) / 4]; }
-    void set(unsigned at, unsigned v) { globals[(at - 0xc000) / 4] = v; __asm__ volatile("dsb oshst" ::: "memory"); }
+    void set(unsigned at, unsigned v) { (at < 0x8000 ? controller.regs[at / 4] : globals[(at - 0xc000) / 4]) = v; __asm__ volatile("dsb oshst" ::: "memory"); }
     bool powered() const { return ::powered(which); }
     int floor(unsigned to)
     {
@@ -135,9 +135,9 @@ struct UsbRestDriver {
     }
     static void tell(const UsbRestPort &p)
     {
-        platform.line("Surface M64 usbrest port=%u rests=%u fine=%u failed=%u why=%u step=%u times=%u seconds=%u slowest=%u state=%u phy2=%x phy3=%x core=%x floor=%x wishes=%04x ports=%x at=%u\n", p.which,
+        platform.line("Surface M64 usbrest port=%u rests=%u fine=%u failed=%u why=%u step=%u times=%u seconds=%u slowest=%u state=%u phy2=%x phy3=%x core=%x floor=%x wishes=%04x ports=%x early=%u at=%u\n", p.which,
                       unsigned(p.rule.rests), unsigned(p.rule.proven), unsigned(p.rule.failed), p.why, p.step, p.times, p.seconds, p.slowest, p.seen, p.rest.kept2, p.rest.kept3,
-                      p.rest.keptCore, p.floorRc, p.wishes, p.below, now());
+                      p.rest.keptCore, p.floorRc, p.wishes, p.below, p.rest.early, now());
     }
     // Before anything is done to a controller that may rest on a lower supply: true once that is at nominal. P is not calm any more, so it stays there.
     static bool nominal(UsbRestPort *p)
@@ -332,7 +332,7 @@ bool UsbRestPort::mark(unsigned to)
 {
     step = to;
     if (to == Rest::Wake) UsbRestDriver::hush(*this, false);
-    static constexpr const char *words[Rest::Steps] = {"look", "lower", "phys", "wake", "fine"};
+    static constexpr const char *words[Rest::Steps] = {"look", "lower", "halt", "phys", "wake", "fine"};
     return rule.proven || UsbRestDriver::put(which, words[to]);
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_usb_rest, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, UsbRestDriver::serve, "A", "Surface: an empty USB-C socket's controller rests (1, 0)");

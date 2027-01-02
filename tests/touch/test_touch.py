@@ -62,8 +62,8 @@ class Touch(unittest.TestCase):
         loop = driver[driver.index("    void run(IOService *service, bool powerMatched)"):]
         places = [loop.index(t) for t in ("if (const unsigned ms = rests()) { IOSleep(ms); continue; }", "i2c_hid_step(&hid)", "if (!rest.times) break;", "wake.rest(")]
         self.assertEqual(places, sorted(places))                            # nothing is read while it rests, and after a rest no failure ends the thread
-        self.assertIn("inline unsigned restWanted = 0;", driver)
-        self.assertIn("rest.turn(s && __atomic_load_n(&restWanted, __ATOMIC_RELAXED), s && Shared::read(s->dark))", driver)
+        self.assertIn("inline unsigned restWanted = 2, restKnown = 0;", driver)
+        self.assertIn("rest.turn(s && TouchTrust::wants(__atomic_load_n(&restWanted, __ATOMIC_RELAXED), __atomic_load_n(&restKnown, __ATOMIC_RELAXED)), s && Shared::read(s->dark))", driver)
         switch = (ROOT / "drivers/touch/SurfaceTouch.cpp").read_text()
         self.assertNotIn("CTLFLAG_ANYBODY", switch)
 

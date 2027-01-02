@@ -3,10 +3,16 @@
 // 27.3-1.1.8. A USB controller with nothing in its socket rests. Linux has a rule of its own for this machine: a controller that does not rest keeps the supply of the
 // whole chip (CX) at its higher point. Off after every start (debug.surface_usb_rest).
 //
-// Who stops the controller: macOS's own driver. It knows four states (0 off, 1 system asleep, 2 suspended, 3 on) and goes to 2 by itself when nothing is plugged in; on a Mac its
-// empty ports are at 2 or 0 for 99 % of the time (read with ioreg, macOS 27.2). Ours said that 3 is the lowest that it may go to. So nothing is halted behind its back: it is told
-// that 2 will do, and the two wishes that it has of its own go down with that (UsbWishes.h; without them it stayed at 3, 27.3-1.1.8), halts the controller, and from then on knows that it may not use it. Then the PHYs are suspended, as sqlsec's exp/el2-v5 does it for the sleep of a Yoga
-// (patch 0059, BSD-2-Clause-Patent). The way back is the other way round, and takes as long as that driver needs to start the controller.
+// Who stops the controller: we do, since 27.3-1.1.10. macOS's own driver knows four states (0 off, 1 system asleep, 2 suspended, 3 on) and goes to 2 by itself when nothing is plugged in;
+// on a Mac its empty ports are at 2 or 0 for 99 % of the time (read with ioreg, macOS 27.2). Ours said that 3 is the lowest that it may go to. So it is told that 2 will do, and the two
+// wishes that it has of its own go down with that (UsbWishes.h; without them it stayed at 3, 27.3-1.1.8).
+//
+// At 2 it does not halt the controller, as was believed here until 27.3-1.1.9, which then gave up with TURNS [measured]. Read in macOS 27.3's driver: on the way to 2 it only switches seven of
+// its eight event rings off, on the way back to 3 it switches them on, and it looks at neither run nor halted for that; it halts the controller on the way to 1 alone, when the
+// system sleeps. What makes state 2 save something on a Mac is in Apple's drivers for its own chips. So here the run bit is taken away behind it, and given back before it is told to go
+// to 3. xHCI allows that at any time and keeps what it has (5.4.1, 4.6.1); Linux halts an idle controller too. An order to a halted controller is refused by macOS's driver by itself.
+// Then the two PHYs are told that they may sleep, and the clocks inside that they may stop, which is what Linux does, and the thread that looks for the controller's events has nothing to do
+// (patch 0059, BSD-2-Clause-Patent). The way back is the other way round. The run bit comes right behind the PHYs, so that a plug is seen by a controller that runs, and is reported.
 //
 // Who says that something is plugged in: not the controller, for it stands. The processor that knows the plugs does (drivers/usb4/PlugLink.h), which has nothing to do with it;
 // SurfaceUSB4.cpp asks it twenty times a second and leaves the answer in Shared.h (PLUGS), with the time. No answer, or an old one, counts as plugged in.
@@ -22,7 +28,7 @@
 namespace surface6 {
 struct UsbWhy {
     // BUSY: something is plugged in, has just been, or the system goes to sleep: no fault, it is tried again later. PHY: not as it has to be. STAYS: macOS's driver did not go to 2.
-    // TURNS: it did, but the controller runs. KEPT: a PHY did not take the word. NOTE: the word could not be written to the disk. DEAD: the controller did not begin again.
+    // TURNS: it did, but the controller did not halt. KEPT: a PHY did not take the word. NOTE: the word could not be written to the disk. DEAD: the controller did not begin again.
     enum : unsigned { Fine, Power, Kind, Busy, Phy, Stays, Turns, Kept, Note, Dead };
 };
 // IO: get(at), set(at, value) in the controller; powered(), its supply and its clock are there; floor(state), the lowest state that macOS's driver may go to, 0 if it was taken;
@@ -32,16 +38,31 @@ template<class IO> struct UsbRest {
     using Why = UsbWhy;
     static constexpr unsigned core = 0xc110, id = 0xc120, phy2 = 0xc200, phy3 = 0xc2c0;
     static constexpr unsigned awake = 1, sleep2 = 1u << 6 | 1u << 8, sleep3 = 1u << 17, reset = 1u << 31, host = 0x1000, mode = 0x3800;
-    static constexpr unsigned run = 1, halted = 1, connected = 1, changed = 1u << 17, on = 3, suspended = 2;
-    enum Step : unsigned { Look, Lower, Phys, Wake, Done, Steps };
+    static constexpr unsigned run = 1, orders = 1u << 1 | 1u << 8 | 1u << 9, halted = 1, connected = 1, changed = 1u << 17, on = 3, suspended = 2;
+    enum Step : unsigned { Look, Lower, Halt, Phys, Wake, Done, Steps };
     IO &io;
     unsigned keptCore = 0, kept2 = 0, kept3 = 0, tookMs = 0;
-    bool rests = false, slept = false;          // SLEPT: the PHYs have been told
+    bool rests = false, slept = false, stopped = false;         // SLEPT: the PHYs have been told; STOPPED: the run bit has been taken away by us
+    bool ours = false;
+    unsigned early = 0;                         // a port had something to say before the controller ran again: whether that is reported is not known
     explicit UsbRest(IO &i) : io(i) {}
 
     unsigned op(unsigned at) { return (io.get(0) & 255) + at; }
     bool runs() { const unsigned c = io.get(op(0)), s = io.get(op(4)); return c != ~0u && c & run && !(s & halted); }
     bool stands() { const unsigned c = io.get(op(0)), s = io.get(op(4)); return c != ~0u && !(c & run) && s & halted; }
+    // The run bit alone. ORDERS: reset, save and restore, which are never to be written back. It may only be set when the controller has halted.
+    bool turn(bool go)
+    {
+        for (unsigned i = 0; go && i < 100 && !(io.get(op(4)) & halted); ++i) io.pause(1);
+        const unsigned c = io.get(op(0));
+        if (c == ~0u || (go && !(io.get(op(4)) & halted))) return false;
+        io.set(op(0), (c & ~(orders | run)) | (go ? run : 0));
+        for (unsigned i = 0; i < 100; ++i) {
+            if (go ? runs() : stands()) return true;
+            io.pause(1);
+        }
+        return false;
+    }
     bool used()
     {
         const unsigned ports = io.get(4) >> 24;
@@ -50,7 +71,8 @@ template<class IO> struct UsbRest {
     }
     // The state that counts: macOS's driver may begin to start the controller by itself, and says 3 only when that has gone well, for which it needs the events that nobody delivers
     // while the controller rests.
-    unsigned level() { const unsigned is = io.state(); return is == suspended && rests && runs() ? on : is; }
+    // UP() that ended with it running at 2 has set it running itself: then 2 is what it is.
+    unsigned level() { const unsigned is = io.state(); return is == suspended && rests && !ours && runs() ? on : is; }
     // Reads only.
     unsigned look()
     {
@@ -68,13 +90,22 @@ template<class IO> struct UsbRest {
     {
         if (!io.mark(Lower)) return Why::Note;
         rests = true;
+        ours = false;
         unsigned why = io.floor(suspended) ? unsigned(Why::Stays) : 0;
-        for (unsigned i = 0; !why && !(io.state() == suspended && stands()); ++i) {
+        for (unsigned i = 0; !why && io.state() != suspended; ++i) {
             if (io.state() < suspended || used()) why = Why::Busy;
-            else if (i == 300) why = io.state() == suspended ? Why::Turns : Why::Stays;
+            else if (i == 300) why = Why::Stays;
             else io.pause(10);
         }
         io.saw();
+        if (!why && !stands()) {
+            if (!io.mark(Halt)) why = Why::Note;
+            else if (io.state() != suspended || used()) why = Why::Busy;        // the word took its time
+            else {
+                stopped = true;
+                if (!turn(false)) why = Why::Turns;
+            }
+        }
         if (!why && !io.mark(Phys)) why = Why::Note;
         // The word took its time.
         if (!why && !(io.state() == suspended && stands())) why = Why::Busy;
@@ -97,6 +128,12 @@ template<class IO> struct UsbRest {
             io.set(core, keptCore);
             slept = io.get(phy3) != kept3 || io.get(phy2) != kept2 || io.get(core) != keptCore;
         }
+        // With the system asleep macOS's driver starts it when that wakes.
+        if (stopped && io.state() >= suspended && !runs()) {
+            early += used();
+            (void)turn(true);
+        }
+        stopped = stopped && io.state() >= suspended && !runs();
         io.pause(1);
         (void)io.floor(on);
         for (tookMs = 0; tookMs < 1000; tookMs += 5) {
@@ -104,6 +141,7 @@ template<class IO> struct UsbRest {
             if (io.state() < suspended || (io.state() == on && runs())) { rests = false; (void)io.mark(Done); return Why::Fine; }
             io.pause(5);
         }
+        ours = runs();
         return Why::Dead;
     }
 };

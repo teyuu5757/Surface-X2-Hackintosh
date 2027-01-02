@@ -19,6 +19,11 @@ struct Journal {
     // it, or when it is full, the lines that do not fit any more are counted.
     char *early = nullptr;
     unsigned room = 0, dropped = 0;
+    // 27.3-1.1.10. Instead of the small one, for lines that wait for a beat (Beat.h). WAITS: whoever calls flush() is content to have his lines written later, by
+    // write(), which their owner calls, or when there is no room left.
+    char *wide = nullptr;
+    unsigned wideRoom = 0;
+    bool waits = false;
     // rc29. What the records cost, in microseconds if CLOCK is set: SAID the
     // system's log and with it the text console, WRITTEN the volume.
     unsigned (*clock)() = nullptr;
@@ -47,8 +52,16 @@ struct Journal {
     unsigned slot = 0;
 #endif
 
-    char *text() { return early ? early : small; }
-    unsigned capacity() const { return early ? room : unsigned(sizeof(small)); }
+    char *text() { return early ? early : wide ? wide : small; }
+    unsigned capacity() const { return early ? room : wide ? wideRoom : unsigned(sizeof(small)); }
+    // While nothing is in it: before the first line, or behind HOLD.
+    bool widen(unsigned bytes)
+    {
+        if (wide || (used && !early) || offset) return false;
+        wide = static_cast<char *>(IOMallocData(bytes));
+        wideRoom = wide ? bytes : 0;
+        return wide != nullptr;
+    }
     // Before the first line.
     bool hold(unsigned bytes)
     {
@@ -73,8 +86,9 @@ struct Journal {
     void leave()
     {
         if (early) IOFreeData(early, room);
-        early = nullptr;
-        room = used = 0;
+        if (wide) IOFreeData(wide, wideRoom);
+        early = wide = nullptr;
+        room = wideRoom = used = 0;
     }
 
     // rc31. Whole lines that other drivers have formatted, at most what the small
@@ -101,7 +115,7 @@ struct Journal {
             n = to;
         }
         if (!n || offset >= limit) return;
-        if (used + n > capacity()) flush();
+        if (used + n > capacity()) write();
         if (used + n > capacity()) { ++dropped; return; }
         memcpy(text() + used, lines, n);
         used += n;
@@ -132,7 +146,7 @@ struct Journal {
         const bool full = !put(false, format, ap);
         va_end(ap);
         if (!full) return;
-        flush();
+        write();
         va_start(ap, format);
         put(true, format, ap);
         va_end(ap);
@@ -278,7 +292,8 @@ struct Journal {
         return true;
     }
 
-    void flush()
+    void flush() { if (!waits) write(); }
+    void write()
     {
         if (!used || offset >= limit) return;
         // With ROLLS a file is never exactly full: put() and add() take nothing more at LIMIT, and nobody would come here again to begin the next one.
