@@ -62,6 +62,7 @@ static_assert(surface6::scanRecordBytes == SHENG_WIFI_SCAN_RESULT_BYTES &&
 extern "C" void x1e_wifi_wake(void);
 #ifdef SURFACE_2076
 int x1e_wifi_rest(int level);              // X1EWifi.cpp
+void x1e_wifi_slept(unsigned n);           // X1EWifi.cpp
 void x1e_wifi_link_look(void);
 #endif
 extern "C" void x1e_wifi_log(const char *line);
@@ -1226,6 +1227,7 @@ extern "C" void surface_wifi_air(unsigned step, unsigned n)
     if (!step) t.air0(surface6::uptimeMs(), n);
     else if (step == 1) t.air1(surface6::uptimeMs());
     else if (step == 4) x1e_wifi_link_look();
+    else if (step == 5) x1e_wifi_slept(n);
     else ++(step == 2 ? t.country : t.spared);
 }
 #endif
