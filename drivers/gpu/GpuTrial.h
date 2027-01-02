@@ -685,6 +685,13 @@ template<class IO, class Pool> struct Trial {
     // Whether GX comes back as it was: what this driver has set up there, in the CP's lists (X285Lists.h) or not. Not the rings' own registers, which change with the ring.
     static constexpr unsigned offMost=160;
     unsigned offKept[offMost]{}, offIs[offMost]{}, offAt[offMost]{}, offCount=0;     // as they were, as they are, and which: the pipe above bit 16
+    // 27.3-1.1.21. PC_VIS_STREAM_CNTL has what the last CP_SET_BIN_DATA5 said, as Mesa's descriptions have it (a6xx.xml, adreno_pm4.xml), and its bits 0 to 15 are a mask of bins in which 0 means the same as 1.
+    // This driver writes 0, every picture drawn in tiles 1. On 27.3-1.1.20 that was taken for a loss before GX had been off once, and it stayed on for the whole start (measured). Only this bit: a loss of the
+    // register still shows in the others.
+    static constexpr unsigned offLoose(unsigned reg) {return reg==0x9e0d ? 1u:0u;}
+    unsigned offFree[offMost]{}, offOdd[offMost]{};  // bits that change by themselves (offLearn), and those that are another just now in a rehearsal
+    unsigned offDoubt=0, offDoubtJobs=0;
+    unsigned offDiffers(unsigned i) const {return (offIs[i]^offKept[i])&~(offLoose(offAt[i]&0xffff)|offFree[i]);}
     bool offCompare(bool first) {
         unsigned n=0;
         off.unlike=off.which[0]=off.which[1]=off.which[2]=0;
@@ -693,7 +700,7 @@ template<class IO, class Pool> struct Trial {
             if (n<offMost) {
                 offIs[n]=v;offAt[n]=pipe<<16|reg;
                 if (first) offKept[n]=v;
-                else if (offKept[n]!=v) {
+                else if (offDiffers(n)) {
                     if (!off.unlike++) {off.unlikeAt=pipe<<16|reg;off.was=offKept[n];off.is=v;}
                     if (n<96) off.which[n/32]|=1u<<n%32;
                 }
@@ -720,7 +727,10 @@ template<class IO, class Pool> struct Trial {
             return Spoilt;
         }
         // All of them, with what they were and are, into the journal. With FIRST there is nothing to be unlike, but the pipes could not be chosen.
-        if (!same && !first) io.offUnlike(*this);
+        // In a rehearsal once for each change, for one that stays is looked at twenty times.
+        bool news=off.state!=OffState::Rehearsal;
+        for (unsigned i=0;i<offCount && i<offMost && !news;i++) news=offDiffers(i)&~offOdd[i];
+        if (!same && !first && news) io.offUnlike(*this);
         return same ? Same:Unlike;
     }
     // The first one is no comparison.
@@ -729,6 +739,26 @@ template<class IO, class Pool> struct Trial {
         ++off.compares;
         if (looked==Same) {off.tries=0;return;}
         ++off.tries;++off.unequal;
+    }
+    // Behind a comparison in a rehearsal. What is another now and as before later, without GX having been off, goes by what is drawn. Who would not see any more that the register has lost everything does not
+    // learn it.
+    void offLearn() {
+        unsigned open=0;
+        for (unsigned i=0;i<offCount && i<offMost;i++) {
+            const unsigned now=offDiffers(i),back=offOdd[i]&~now;
+            offOdd[i]=now;open+=now!=0;
+            if (!back) continue;
+            const unsigned seen=offKept[i]&~(offLoose(offAt[i]&0xffff)|offFree[i]);
+            if ((seen && !(seen&~back)) || (!offFree[i] && off.own==OffState::ownMost)) {off.lasting=true;continue;}
+            off.own+=!offFree[i];
+            offFree[i]|=back;
+            io.offOwn(offAt[i],back,offKept[i]);
+        }
+        off.open=open;
+        const unsigned jobs=turnip::load().jobs;
+        if (!open) offDoubt=0;
+        else if ((!offDoubt || jobs!=offDoubtJobs) && ++offDoubt>OffState::doubtMost) off.lasting=true;
+        offDoubtJobs=jobs;
     }
     // Behind a start of the GMU that has been asked to: GX is still held, as since startMicro(), and stays so until the first pause. Then it is looked at, and let go.
     bool offDue=false;
@@ -816,13 +846,14 @@ template<class IO, class Pool> struct Trial {
         if (io.guard.read(io.guard.on)==OffGate::Guarded) offWatch(now);
         else if (offDue) offStart();
         if (off.state==OffState::Rehearsal) offRehearse(now);
+        offReopen();
         const unsigned want=offSelf(off.state==OffState::Ended ? 0:io.offWish(off.us),now);
         off.waiting=offDue;                         // it is asked for, but GX is held until there was a pause
         if (want==off.us && !(offAgain && want>=OffState::least)) {offAsked=0;return true;}
         // The rehearsal changes nothing for the GPU, nor does the word that it may sleep in the dark. So these wait for nobody.
         if (off.state==OffState::Rehearsal) {(void)offEnd();off.state=OffState::Not;offAsked=0;return true;}
         if (want==OffState::rehearse && !off.us) {
-            off.state=OffState::Rehearsal;off.us=want;off.compares=off.tries=off.unequal=off.spoilt=0;offAsked=0;
+            off.state=OffState::Rehearsal;off.us=want;off.compares=off.tries=off.unequal=off.spoilt=off.open=off.own=0;off.lasting=false;offAsked=0;
             io.guard.store(io.guard.on,OffGate::Rehearsed);
             return true;
         }
@@ -858,10 +889,23 @@ template<class IO, class Pool> struct Trial {
         if (want>=OffState::least && !off.us && !offFirst(want)) return true;
         return offTurn(want<OffState::least ? 0:want);      // first back to what it was
     }
+    // 27.3-1.1.21. It has ended for this start, and then somebody writes 0 by hand: the next value is a new beginning, with a rehearsal before it although it was asked for by hand. Until then that took a restart
+    // of the machine. What has crashed the kernel stays barred all the same (offNote).
+    bool offRedo=false;
+    void offReopen() {
+        if (off.state!=OffState::Ended) {(void)io.offAnew();return;}
+        // First everything as it was: the GMU may still have to forget it.
+        if (off.us || offAsked || io.guard.read(io.guard.on) || !io.offAnew()) return;
+        io.offReopened(off);
+        off.state=OffState::Not;off.why=OffState::None;off.self=OffState::Waits;
+        off.again=0;off.effect={};
+        offAgain=false;offRedo=true;
+        io.guard.store(io.guard.refused,0u);io.guard.store(io.guard.refusedAt,0u);
+    }
     // What of WISH is done just now while nobody has asked for anything by hand (OffState::Self).
     unsigned offLitAt=0;
     unsigned offSelf(unsigned wish,unsigned now) {
-        if (!io.offBySelf() || wish<OffState::least || off.self==OffState::Clean) return wish;
+        if ((!io.offBySelf() && !offRedo) || wish<OffState::least || off.self==OffState::Clean) return wish;
         if (off.self!=OffState::Rehearses) {
             // The desktop is there and its pictures come from the GPU.
             if (showing!=Showing || Pictures::read(pictures.count)<OffState::selfPictures) {off.self=OffState::Waits;return 0;}
@@ -871,14 +915,14 @@ template<class IO, class Pool> struct Trial {
         }
         if (off.state!=OffState::Rehearsal) return OffState::rehearse;
         const bool refused=io.guard.read(io.guard.refused);
-        if (refused || off.unequal) {
+        if (refused || off.lasting) {
             (void)offEnd();
             off.self=OffState::Unclean;
             offFail(refused ? OffState::NoVote:OffState::Differs);
             io.offJudged(off);
             return 0;
         }
-        if (off.compares<=OffState::selfCompares) return OffState::rehearse;
+        if (off.compares<=OffState::selfCompares || off.open) return OffState::rehearse;
         static constexpr OffGate::Kind gates[]={OffGate::Thread,OffGate::Handler,OffGate::Fence};
         for (const OffGate::Kind kind:gates) if (!io.guard.read(io.guard.passed[kind])) return OffState::rehearse;
         off.self=OffState::Clean;
@@ -990,13 +1034,20 @@ template<class IO, class Pool> struct Trial {
     unsigned offCheckAt=0, offTried=0;              // the last comparison; for how long GX has been going off
     bool offDim=false, offFresh=false;              // the display is dark; it was, and nothing has been compared since
     void offRehearse(unsigned now) {
-        if (off.compares>=offChecks || turnip::pending() || (off.compares && now-offCheckAt<1000000) || !offHold()) return;
+        if (off.lasting || (off.compares>=offChecks && !off.open) || turnip::pending() || (off.compares && now-offCheckAt<1000000) || !offHold()) return;
         offCheckAt=now;
         const unsigned looked=offLooked(!off.compares);
         offLet();
         if (looked==Spoilt) return;
-        if (off.compares) offCounted(looked);
-        else {offCheckAt=now;++off.compares;}
+        if (off.compares) {
+            offCounted(looked);
+            if (looked!=Same && !off.unlike) off.lasting=true;      // the pipes could not be chosen
+            else offLearn();
+            return;
+        }
+        offCheckAt=now;++off.compares;
+        for (unsigned i=0;i<offMost;i++) offFree[i]=offOdd[i]=0;
+        off.open=off.own=offDoubt=0;off.lasting=false;
     }
     void offWatch(unsigned now) {
         const unsigned passed=off.look((io.rd(0x1f7e8)&3)!=0,now);
