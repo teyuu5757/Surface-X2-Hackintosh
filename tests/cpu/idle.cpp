@@ -20,10 +20,10 @@ enum For : unsigned { Nothing, Lock, Empty };      // what one waits for: then h
 static void stop(For waits = Nothing);
 struct Io {
     unsigned level[2] = {}, rung[2] = {}, words = 0;
-    bool fine = false;                          // also between the two words
+    bool fine = false, early = false;           // also between the two words; also before a core has said that it is inside
     void write(unsigned n, unsigned name) { level[n] = name; ++words; if (fine) stop(); rung[n] = level[n]; ++words; if (fine) stop(); }      // the power processor looks at the level when the bell rings
     void relax() { stop(Lock); }
-    void between() { stop(); }
+    void between(unsigned where) { if (where || early) stop(); }
 };
 using Idle = surface6::IdleClock<Io>;
 struct World {
@@ -108,6 +108,7 @@ static void right(World &w)
 
 int main()
 {
+#ifndef THREADS             // with a sanitizer only what follows with real threads
     // One comes as the last one goes; the one that goes comes back; both do both; a third beside them.
     all([](World &w) { setUp(w, 1); w.idle.io.fine = true; w.many = 2; w.does[0] = [&w] { w.idle.changed(6, true, 1000000); }; w.does[1] = [&w] { w.idle.changed(7, false, 1000001); }; },
         [](World &w) { right(w); assert(w.idle.group[1].working == 2 && w.idle.io.level[1] == high); });
@@ -126,10 +127,20 @@ int main()
         [](World &w) { right(w); assert(w.idle.io.level[1] == high); });
     // The end, while one is on its way in: behind EMPTY nothing is written any more.
     all([](World &w) {
-            setUp(w, 1); w.many = 2;
+            setUp(w, 1); w.many = 2; w.idle.io.early = true;
             w.does[0] = [&w] { w.idle.changed(6, true, 1000000); };
-            w.does[1] = [&w] { w.idle.end(); while (!w.idle.empty()) stop(Empty); behind = w.idle.group[1].working; w.idle.allow(1, false, low); };
+            w.does[1] = [&w] { w.idle.end(); stop(); while (!w.idle.empty()) stop(Empty); behind = w.idle.group[1].working; w.idle.allow(1, false, low); };
         }, [](World &w) { right(w); assert(w.idle.io.level[1] == high && w.idle.group[1].working == behind); });
+    // The end and a new beginning at once, while one is still on its way in from before and then says something new: the old word counts for nothing, the new one does, whatever lies in between.
+    for (const bool none : {false, true})
+        all([none](World &w) {
+                setUp(w, 1); w.many = 2; w.idle.io.early = true;
+                w.does[0] = [&w, none] { w.idle.changed(6, true, 1000000); w.idle.changed(6, none, 3000000); };
+                w.does[1] = [&w] { stop(); w.idle.end(); stop(); while (!w.idle.empty()) stop(Empty); stop(); w.idle.allow(1, false, low); assert(w.idle.io.level[1] == high); stop(); w.idle.begin(19200, 2000000); stop(); w.idle.allow(1, true, low); };
+            }, [none](World &w) { right(w); assert(w.idle.io.level[1] == high && w.idle.group[1].working >> 1 == 0x1f && (!none || w.idle.open)); });
+    // The driver's look, whose time is from before the last core went idle.
+    all([](World &w) { setUp(w, 1); w.many = 2; w.does[0] = [&w] { w.idle.changed(6, true, 1000000); }; w.does[1] = [&w] { stop(); assert(w.idle.look(1, 90, 8 * 19200, 999000)); }; },
+        [](World &w) { right(w); assert(w.idle.why == Idle::Fine && w.idle.io.level[1] == low); });
     printf("idle clock: %llu orders of two cores, %llu in all\n", one, orders);
 
     {   // The rules, without a race.
@@ -159,7 +170,8 @@ int main()
         assert(!i.look(1, 60, 8 * ms, 60 * ms) && i.io.level[1] == 17 && i.why == Idle::Unheard);
         i.allow(1, true, low); i.changed(8, false, 70 * ms); i.changed(8, true, 80 * ms); assert(i.io.level[1] == 17);
         // A call from before the beginning, and one behind the end.
-        i.end(); words = i.io.words; i.changed(8, false, 90 * ms); i.begin(19200, 100 * ms); i.changed(8, true, 99 * ms); assert(!i.core[8].idle && i.io.words == words);
+        i.end(); words = i.io.words; i.changed(8, false, 90 * ms); i.begin(19200, 100 * ms); i.changed(8, true, 99 * ms); assert(i.group[1].working == 0x3f && i.io.words == words);
+        i.changed(8, true, 101 * ms); assert(i.group[1].working == 0x3b);       // what it had said before the end does not count for it
         i.changed(12, true, 200 * ms); i.changed(~0u, true, 200 * ms);
     }
     {   // A rest that was short before and is long now: the driver's look lets it fall.
@@ -168,8 +180,9 @@ int main()
         for (unsigned c = 6; c < 12; ++c) i.changed(c, true, 100);
         assert(i.look(1, 0, 8 * 19200, 200) && i.io.level[1] == high && i.look(1, 0, 8 * 19200, 3 * 19200) && i.io.level[1] == low);
     }
+#endif
     {   // And with real threads, for the order of the memory: six cores of a group at once, a driver beside them.
-        struct Quiet { std::atomic<unsigned> level[2]{}; void write(unsigned n, unsigned v) { level[n].store(v, std::memory_order_relaxed); } void relax() { std::this_thread::yield(); } void between() {} };
+        struct Quiet { std::atomic<unsigned> level[2]{}; void write(unsigned n, unsigned v) { level[n].store(v, std::memory_order_relaxed); } void relax() { std::this_thread::yield(); } void between(unsigned) {} };
         static surface6::IdleClock<Quiet> i;
         i.begin(1, 1); i.rest = 0; i.set(1, high); i.allow(1, true, low);
         std::vector<std::thread> t;
@@ -177,6 +190,20 @@ int main()
         t.emplace_back([] { for (unsigned k = 0; k < 20000; ++k) { i.set(1, 5 + k % 12); i.look(1, 0, 1, 1); } i.set(1, high); });
         for (auto &x : t) x.join();
         assert(i.group[1].working == 0x3f && i.io.level[1] == high && i.group[1].written == high && i.empty() && i.group[1].falls);
+    }
+    {   // The same with an end and a new beginning again and again: whoever comes late, a group with work has its level.
+        struct Quiet { std::atomic<unsigned> level[2]{}; void write(unsigned n, unsigned v) { level[n].store(v, std::memory_order_relaxed); } void relax() { std::this_thread::yield(); } void between(unsigned) {} };
+        static surface6::IdleClock<Quiet> i;
+        static std::atomic<uint64_t> clock{2};
+        static std::atomic<bool> over{false};
+        i.begin(1, 1); i.rest = 0; i.set(1, high); i.allow(1, true, low);
+        std::vector<std::thread> t;
+        for (unsigned c = 6; c < 12; ++c) t.emplace_back([c] { while (!over) { i.changed(c, true, clock++); i.changed(c, false, clock++); } });
+        for (unsigned k = 0; k < 4000; ++k) { i.end(); while (!i.empty()) std::this_thread::yield(); i.allow(1, false, low); assert(i.io.level[1] == high); i.begin(1, clock++); i.allow(1, true, low); i.look(1, 0, 1, 1); }
+        over = true;
+        for (auto &x : t) x.join();
+        for (unsigned c = 6; c < 12; ++c) i.changed(c, false, clock++);
+        assert(i.io.level[1] == high && i.group[1].working == 0x3f && i.empty());
     }
     puts("idle clock: ok");
 }

@@ -48,6 +48,7 @@ struct Machine {
     unsigned written = 0, rungs = 0, ignored = 0;   // the second cluster's own mailbox
     unsigned first = 0, firstRungs = 0; // the first cluster's word, and how often its bell has rung
     std::string firstFile, firstTrail;  // its note
+    unsigned mute = 0, refuses = 0;     // calls to other cores that are not taken; messages for the first group's level that are refused, each counted down
     bool firstDeaf = false, firstLies = false;      // it does nothing; it says another level than the one that is set
     void firstRung(unsigned v)
     {
@@ -120,7 +121,7 @@ struct Machine {
             break; }
         case 5: assert(what == Lowered && chan[5] == 16 && in[0] == 0 && in[1] == 18 && in[2] == 0); highest[0] = in[1]; limited[0] = true; ++raises; break;
         case 6: out[n++] = highest[in[0]]; out[n++] = 0; break;
-        case 7: if (!in[0]) first = in[1]; if (in[1] >= count(in[0])) status = ~1u; else if (in[0] == 1) ++ignored;      // answered, and nothing happens, as on the Surface
+        case 7: if (!in[0] && refuses && !--refuses) { status = ~1u; break; } if (!in[0]) first = in[1]; if (in[1] >= count(in[0])) status = ~1u; else if (in[0] == 1) ++ignored;      // answered, and nothing happens, as on the Surface
             else { before[0] = level[0]; changed = us; level[0] = in[1]; ++sets; } break;
         case 8: out[n++] = in[0] ? 13 : level[0]; break;
         case 11: {

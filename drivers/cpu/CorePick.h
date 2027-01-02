@@ -79,9 +79,11 @@ static int firstSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
     if (err || !req->newptr) return err;
     if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
-    if (wanted && (wanted < 1 || wanted > 3 || wanted != __atomic_load_n(&firstDone, __ATOMIC_ACQUIRE) + 1)) return EINVAL;
-    __atomic_store_n(&firstWanted, wanted, __ATOMIC_RELAXED);
-    return 0;
+    // The step that has been done is also the one that was wanted last, or one is waiting. Of two who ask at once only one gets it, and nobody puts a step behind one that is not over.
+    int done = __atomic_load_n(&firstDone, __ATOMIC_ACQUIRE);
+    if (done == 9 && !wanted) return 0;             // a step has failed, and messages are in use already
+    if (done == 9 || wanted < 0 || wanted > 3 || (wanted && wanted != done + 1)) return EINVAL;
+    return __atomic_compare_exchange_n(&firstWanted, &done, wanted, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED) ? 0 : EBUSY;
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_clock_first, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, firstSwitch, "I", "Surface: the first group's clock without a message (0, 1, 2, 3)");
 // Not SYSCTL_INT: that makes a permanent one, and the kernel ends itself when a driver brings such a thing later (27.3-0.7.6).

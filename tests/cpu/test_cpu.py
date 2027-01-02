@@ -50,8 +50,11 @@ class CpuTests(unittest.TestCase):
             binary = Path(directory) / "idle"
             subprocess.run(["clang++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations", str(HERE / "idle.cpp"), "-o", str(binary)], check=True)
             said = subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout
-        self.assertIn("idle clock: ok", said)
-        print(said.splitlines()[0])
+            self.assertIn("idle clock: ok", said)
+            print(said.splitlines()[0])
+            # Real threads, an end and a new beginning again and again, with a tool that finds memory that two use at once.
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-w", "-DTHREADS", "-fsanitize=thread", str(HERE / "idle.cpp"), "-o", str(binary)], check=True)
+            self.assertIn("idle clock: ok", subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout)
         # What the scheduler's call does not do: in the driver's part of it there is one line, and in the header nothing that waits, allocates or writes to the journal.
         driver = (ROOT / "drivers/cpu/SurfaceCPU.cpp").read_text()
         body = driver[driver.index("void SurfaceCPU::changed("):]
