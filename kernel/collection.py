@@ -184,7 +184,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("tests/storage", "VirtBoard.h")
     if port == 3:
         add("drivers/storage", "StorageMapper.inc")
-        add("drivers/usb", "Stream.h Dma.h Resume.h InputHub.inc EndpointZero.h X1EHubResume.hpp UsbRest.h UsbSupply.h UsbWishes.h UsbRestDriver.h")
+        add("drivers/usb", "Stream.h Dma.h Resume.h InputHub.inc EndpointZero.h X1EHubResume.hpp UsbPace.h UsbRest.h UsbSupply.h UsbWishes.h UsbRestDriver.h")
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")
@@ -270,6 +270,14 @@ def input_device_slot(header, slots):
     return header.replace(opaque, "virtual IOUSBHostDevice *opaque299_226219(unsigned int, unsigned short, unsigned int);")
 
 
+def doorbell_slot(header, slots):
+    # The method with its two arguments, so that SurfaceXHCI can hear it (drivers/usb/UsbPace.h). The number in the name makes the signature of the slot's calls.
+    opaque = "virtual void opaque398_178090();"
+    if slots[398][1:] != ["0xed5", "__ZN12AppleUSBXHCI12ringDoorbellEjj"] or header.count(opaque) != 1:
+        raise ValueError("unexpected xHCI doorbell")
+    return header.replace(opaque, "virtual unsigned long long opaque398_101095(unsigned int, unsigned int);")
+
+
 def xhci_header(tmp, *, input_hub=False):
     repo = ROOT / "refs/lenzhang_UniXNU-xiaomipad8pro"
     revision = "223b22cc92e5acff648c715b906cb41df5c450a1"
@@ -281,9 +289,9 @@ def xhci_header(tmp, *, input_hub=False):
     slots = json.loads(abi.read_text())["slots"]
     if len(slots) != 427:
         raise ValueError("wrong xHCI ABI")
-    if input_hub:
-        header = tmp/"OriginalUsbXhciABI.h"
-        header.write_text(input_device_slot(header.read_text(), slots))
+    header = tmp/"OriginalUsbXhciABI.h"
+    text = doorbell_slot(header.read_text(), slots)
+    header.write_text(input_device_slot(text, slots) if input_hub else text)
     return slots
 
 

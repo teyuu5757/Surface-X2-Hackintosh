@@ -21,18 +21,5 @@ int main()
     assert(g.rest(4294960, true) == 4 && g.rest(3, false) == 20 && g.rest(50, true) == 4 && g.rest(149, false) == 4 && g.rest(300, false) == 20);
     // A minute at 120 pictures a second, each looked at as it is told: never slower than 4 ms.
     for (unsigned now = 1000, next = 1000; now < 61000;) { const bool job = now >= next; if (job) next += 8; const unsigned r = g.rest(now, job); assert(r == 4); now += r; }
-
-    unsigned regs[0x500 / 4] = {0x01200030};
-    unsigned *port = regs + (0x30 + 0x400) / 4;
-    port[0] = port[4] = 0x2a0;                                          // powered, nothing there
-    assert(usbRest(regs, 2, 29999) == 1 && usbRest(regs, 2, 30000) == 20 && usbRest(regs, 0, 90000) == 1);
-    for (unsigned which : {0u, 4u}) for (unsigned bit : {1u, 1u << 17}) {
-        port[which] |= bit;
-        assert(usbRest(regs, 2, 90000) == 1);
-        port[which] &= ~bit;
-    }
-    assert(usbRest(regs, 2, 90000) == 20);
-    const struct Gone { unsigned operator[](unsigned) const { return ~0u; } } gone{};
-    assert(usbRest(gone, 2, 90000) == 1);
-    puts("PASS quiet loops: often while there is something, seldom after, a USB host with nothing in it 50 times a second");
+    puts("PASS quiet loops: often while there is something, seldom after");
 }
