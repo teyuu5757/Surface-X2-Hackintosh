@@ -337,7 +337,8 @@ struct Machine {
             assert(pending.size() + awaited[0] + awaited[1] < 64);
             if (pending.size() > deep) deep = unsigned(pending.size());
         }
-        if (!lazy) while (!pending.empty()) end(0);
+        if (sleepy) { if (!wakeAt) wakeAt = us + wakes; }
+        else if (!lazy) while (!pending.empty()) end(0);
     }
     std::vector<unsigned> order;        // the number of each command that is pending, as COMMANDS counts them
     void end(unsigned k)
@@ -543,11 +544,16 @@ struct Machine {
         assert(n && at + n <= extent());
         if (at >= NvmeDisk<Machine>::dataAt && n > handed[at]) handed[at] = n;
     }
-    void pause(unsigned n) { us += n; }
+    // STANDS: the kernel has crashed, so no other thread and no interrupt is there, and nobody may sleep. SLEEPY: the disk is in its rest, and its next answer comes WAKES microseconds after it was
+    // asked for something.
+    bool stands = false, sleepy = false;
+    uint64_t wakes = 0, wakeAt = 0;
+    void pause(unsigned n) { assert(!stands); us += n; }
     void spin() { ++us; }
     uint64_t now()
     {
-        if (lazy && !told && !cut && !pending.empty() && !silentFrom && dice() % 3 == 0) end(unsigned(dice() % pending.size()));
+        if (sleepy && wakeAt && us >= wakeAt) { sleepy = false; wakeAt = 0; if (!lazy) while (!pending.empty()) end(0); }
+        if (!sleepy && lazy && !told && !cut && !pending.empty() && !silentFrom && dice() % 3 == 0) end(unsigned(dice() % pending.size()));
         return us;
     }
     // Whatever happened: the disk is out of the memory, the port is as it was, and nothing around the buffer was touched.
