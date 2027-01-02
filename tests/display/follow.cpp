@@ -3,7 +3,9 @@
 // The panel's refresh follows what is shown (PanelFollow.h), on the desktop of pace.cpp: the code of the engine, the broker and the scanout as they are, a
 // panel whose refreshes vary in length, and what programs show. Everything is run twice, at a fixed 120 Hz and with refreshes that follow, and the rule is
 // that no picture comes later than at the fixed rate, counted from the system's beat for which it was drawn.
+#ifndef NINETY
 #define FAST
+#endif
 #define main paceMain
 #pragma clang diagnostic ignored "-Wreturn-type"
 #include "pace.cpp"
@@ -12,7 +14,7 @@
 #include <functional>
 
 namespace {
-constexpr unsigned periodNs=8352144;
+constexpr unsigned periodNs=PanelClock::refresh(rows==2602 ? 90:120);
 // What is shown: whether there is something new at AT, the time of a beat since the start, in microseconds.
 using Content=std::function<bool(double at)>;
 static Content film(double hz) {return [hz,last=-1.0](double at) mutable {const double n=std::floor(at*hz/1e6+1e-6);const bool is=n!=last;last=n;return is;};}
@@ -34,7 +36,7 @@ struct Flow : World {
     unsigned start=0;
     Flow(const Load &l,Content c,bool follows,bool atOnce=false) : World(l),what(std::move(c)),on(follows) {
         live=atOnce;
-        most=4*refresh;panel.at(0x3927c)=4*rows*3000;
+        most=unsigned(uint64_t(PanelFollow::longest)*refresh/rows);panel.at(0x3927c)=PanelFollow::longest*3000;
         pace.clock.period=periodNs;
         nextFrame=never;
     }
@@ -44,7 +46,7 @@ struct Flow : World {
         scan.serviceCursor();
         layer.applyMotion(scan);
         if (b.nativePending() || scan.pointerWaits()) turn();
-        if (on && !engine.follow.on && ticks==20) engine.follow.begin(periodNs,PanelFollow::top,panel.at(0x390ac));
+        if (on && !engine.follow.on && ticks==20) engine.follow.begin(periodNs,rows,PanelFollow::longest,panel.at(0x390ac));
         must(engine.followed(now/1000),"the new length of the refreshes was not taken");
         ++ticks;
         // WindowServer begins one millisecond after its beat, if anything has changed.
@@ -88,13 +90,46 @@ struct Case {
     double hzMost;                      // refreshes in a second, at most, after the first second
     double even;                        // steps of every refresh after the first second, 0: they vary
     unsigned half;                      // pictures that may come half a step later
+    double stands=0;                    // most that the time of a picture on the panel may differ from the others', in steps, from the third second on; 0: not asked
 };
+// The shortest and the longest time that a picture stood, in ms, and how far they are spread (the standard deviation), from the third second on.
+struct Stood {double least=1e9,most=0,spread=0;};
+static Stood stood(const Result &r) {
+    Stood s;double sum=0,squares=0;unsigned n=0;
+    for (size_t i=1;i<r.shown.size();++i) {
+        if (r.shown[i-1]-r.begins[0]<2500000) continue;
+        const double ms=double(r.shown[i]-r.shown[i-1])/1000;
+        s.least=std::min(s.least,ms);s.most=std::max(s.most,ms);sum+=ms;squares+=ms*ms;++n;
+    }
+    s.spread=n ? std::sqrt(std::max(0.,squares/n-sum/n*sum/n)):0;
+    return s;
+}
 static double seed(unsigned) {return 0;}
 }
 int main() {
     (void)seed;(void)paceMain;
     const Load idle={"",3000,0,true,false,0},mouse={"",3000,0,true,true,0},heavy={"",4000,9000,true,false,0};
     const auto late=[](Load l,unsigned us) {l.late=us;return l;};
+#ifdef NINETY
+    const Case cases[]={
+        {"nothing moves",idle,[]{return Content(never_);},6,30.1,3,0},
+        {"a film, 24 pictures",idle,[]{return film(24);},20,49,0,0},
+        {"a film, 23.976",idle,[]{return film(23.976);},40,49,0,0},
+        {"a film, 25 pictures",idle,[]{return film(25);},20,50,0,0},
+        {"a film, 30 pictures",idle,[]{return film(30);},20,31,0,0},
+        {"every two steps",idle,[]{return every(2);},12,45,2,0},
+        {"a film, 50 pictures",idle,[]{return film(50);},20,90,0,0},
+        {"a film, 59.94 pictures",idle,[]{return film(59.94);},40,61,0,~0u,.52},
+        {"a film, 60 pictures",idle,[]{return film(60);},40,61,0,~0u,.52},
+        {"scrolling",idle,[]{return film(200);},6,90,1,0},
+        {"scrolling, stop, scrolling",idle,[]{return then({{2e6,film(200)},{5e6,never_},{6e6,film(200)},{8e6,never_},{9e6,film(200)}});},9,70,0,0},
+        {"a film at 60, then scrolling",idle,[]{return then({{4.013e6,film(60)},{6e6,film(200)},{9e6,film(60)},{10e6,film(200)}});},10,90,0,~0u},
+        {"a caret and typing",idle,[]{return then({{4e6,film(2)},{8e6,film(9)}});},8,36,0,0},
+        {"scrolling, heavy drawing",heavy,[]{return film(200);},8,90,0,0},
+        {"a film at 60, the mouse moves",mouse,[]{return film(60);},6,90,0,0},
+        {"timers 300 us late, 60",late(idle,300),[]{return film(60);},20,61,0,~0u,1.6},      // one in twenty seconds is missed
+    };
+#else
     const Case cases[]={
         {"nothing moves",idle,[]{return Content(never_);},6,31,4,0},
         {"a film, 24 pictures",idle,[]{return film(24);},12,48.5,0,0},
@@ -122,6 +157,7 @@ int main() {
         {"timers 300 us late, 50",late(idle,300),[]{return film(50);},12,53,0,0},
         {"timers 1 ms late, 24",late(idle,1000),[]{return film(24);},12,60,0,2},
     };
+#endif
     bool good=true;
     for (const auto &c : cases) {
         Result r[2];
@@ -148,10 +184,18 @@ int main() {
         bool fine=least>.99 && longest<4.02 && hz<=c.hzMost && !muchLater && halves<=c.half && now.delay.size()+1>=fixed.delay.size();
         if (c.even) fine=fine && least>c.even-.02 && longest<c.even+.02;
         if (c.load.mouse) fine=fine && now.moves+3>=fixed.moves && now.moveGap<=fixed.moveGap+500;
+        const Stood was=stood(fixed),is=stood(now);
+        if (c.stands) fine=fine && is.most-is.least<c.stands*periodNs/1e6;
         good=good && fine;
-        printf("%s %-30s %5.1f Hz, refreshes of %.2f to %.2f steps, pictures %zu of %zu, delay at most %.2f and %.2f steps, later %u; ends by clock %u, at most %u us late, begun anew %u, odd %u\n",
-               fine ? "ok  ":"FAIL",c.name,hz,least,longest,now.delay.size(),fixed.delay.size(),most,mostNow,later,now.follow.cuts,now.follow.cutMost,now.follow.rebased,now.follow.odd);
+        printf("%s %-30s %5.1f Hz, refreshes of %.2f to %.2f steps, pictures %zu of %zu, delay at most %.2f and %.2f steps, later %u; ends by clock %u, at most %u us late, begun anew %u, odd %u; a picture stands for %.1f to %.1f ms (spread %.2f), at the fixed rate %.1f to %.1f (%.2f)\n",
+               fine ? "ok  ":"FAIL",c.name,hz,least,longest,now.delay.size(),fixed.delay.size(),most,mostNow,later,now.follow.cuts,now.follow.cutMost,now.follow.rebased,now.follow.odd,
+               is.least,is.most,is.spread,was.least,was.most,was.spread);
     }
+#ifdef NINETY
+    assert(good);
+    puts("PASS at 90 Hz, too");
+    return 0;
+#endif
     // Something begins to move at any moment of a film, and anything at all: pieces of everything above, one after another.
     unsigned halves=0,later=0,pictures=0,films=0;
     const auto both=[&](const Load &l,const std::function<Content()> &what,double seconds,bool atOnce=false) {
@@ -224,7 +268,7 @@ int main() {
         w->advance(refresh/2);
         assert(d.advance()==1 && w->t.flips==1 && w->t.moves==1);
         d.unfollow();
-        f.begin(periodNs,f.most,d.get(d.frame));
+        f.begin(periodNs,rows,f.most,d.get(d.frame));
         assert(d.followed(w->now/1000));
         Flow::must(f.beat(w->now)<refresh,"a move before unfollow skipped a beat after begin");
         delete w;

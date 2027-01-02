@@ -121,11 +121,11 @@ template<class F> static unsigned refused(F spoil)
 int main()
 {
     // 27.3-0.9.13: what the system is told of a refresh is what a journal's PanelClock has measured, and what the change to that rate looks for.
-    for (unsigned hz : {60u, 120u}) {
-        const double ns = PanelClock::refresh(hz), lines = hz == 120 ? Rate::fastLines : Rate::slowLines;
+    for (unsigned hz : {60u, 90u, 120u}) {
+        const double ns = PanelClock::refresh(hz), lines = Rate::linesOf(hz);
         assert(ns && Rate::right(unsigned(1e12 / ns), hz) && ns / lines > 4278.7 && ns / lines < 4278.8);
     }
-    assert(!PanelClock::refresh(90));
+    assert(!PanelClock::refresh(75));
 
     for (unsigned begin : {(1976u << 16) | 80, (1984u << 16) | 80, (1960u << 16) | 48, (16u << 16) | 80}) {
         Panel p(begin);
@@ -143,6 +143,16 @@ int main()
         assert(r.change(r.slow) == RateWhy::Fine && p.lines == 3904 && Rate::right(r.measure(300), 60));
         assert(p.tears <= tears + 1 && r.read() == r.slow && p.l[Rate::linkStart] == begin);
         assert(r.change(r.fast) == RateWhy::Fine && r.change(r.fast) == RateWhy::Fine);
+        // 27.3-1.1.8: 90 Hz, from either and back. The lines that are more than at 120 are where the firmware has them at 60; three refreshes are within 30 Hz.
+        assert(r.mid.period == 1520 * 2602 && r.mid.start == 1520 * 682 + 80 && r.mid.end == 1520 * 2602 - 1 && 3 * Rate::midLines <= 2 * Rate::slowLines);
+        assert(r.mid.begin == ((begin >> 16) > 1952 ? begin - (1302u << 16) : begin) && &r.timing(90) == &r.mid);
+        for (const auto *from : {&r.fast, &r.slow}) {
+            assert(!r.change(*from) && !r.change(r.mid) && p.lines == 2602 && !r.dry());
+            const unsigned mid = r.measure(400), before = p.tears;
+            assert(Rate::right(mid, 90) && !Rate::right(mid, 120) && !Rate::right(mid, 60) && mid > 89700 && mid < 89950);
+            assert(!r.change(*from) && p.tears <= before + 1);
+        }
+        assert(!r.change(r.fast));
     }
     assert(refused([](Panel &p) { p.r[0x39000] = 0; }) == RateWhy::Off);
     assert(refused([](Panel &p) { p.r[Rate::hsync] = 0x05e80010; }) == RateWhy::Timing);        // upstream's panel

@@ -11,6 +11,9 @@
 //   runs it at 60 by a longer blank, as upstream's panel is run (2880 lines, and
 //   1920 for 90 Hz).
 //
+// 27.3-1.1.8: 90 Hz in the same way, for the saver mode. The panel's own table (EDID) allows 30 to 120. 2602 lines are 89.82 Hz [inferred from the time of a
+// line, measured when it is used]; three of them are a refresh of 30 Hz and still within what the panel allows, which 2603 would not be.
+//
 // Anything that is not as measured is refused before the first write.
 #pragma once
 #include <stdint.h>
@@ -37,8 +40,10 @@ template<class IO> struct PanelRate {
     static constexpr unsigned status = 0x14, clear = 0x18, underrun = 1u << 22;     // INTF 5
     static constexpr unsigned linkTotal = 0x1c, linkStart = 0x20, linkActive = 0x28;    // from 0xaf6d000
     static constexpr unsigned clocks = 1520, before = 80, height = 1920, width = 2880, sync = 8;
-    static constexpr unsigned slowLines = 3904, fastLines = 1952, flushIntf = 1u << 31, mine = 1u << 5;
-    PanelTiming slow{}, fast{};
+    static constexpr unsigned slowLines = 3904, midLines = 2602, fastLines = 1952, flushIntf = 1u << 31, mine = 1u << 5;
+    PanelTiming slow{}, mid{}, fast{};
+    const PanelTiming &timing(unsigned hz) const { return hz == 120 ? fast : hz == 90 ? mid : slow; }
+    static constexpr unsigned linesOf(unsigned hz) { return hz == 120 ? fastLines : hz == 90 ? midLines : slowLines; }
     unsigned seenTotal = 0, seenStart = 0, seenActive = 0, seenRoute = 0, latchUs = 0, atLine = 0;
     bool bad = false;       // the interface ran dry during or after a change
 
@@ -79,11 +84,12 @@ template<class IO> struct PanelRate {
         // it. The blank in front of the pulse, or behind it, stays as it is.
         const unsigned lines = seenStart >> 16, blank = fastLines - height, more = slowLines - fastLines;
         if ((seenStart & 0xffff) >= 2 * clocks - width) return RateWhy::Blank;
-        unsigned begin;
-        if (lines >= more + sync && lines <= more + blank) begin = seenStart - (more << 16);
+        unsigned begin, middle = seenStart;
+        if (lines >= more + sync && lines <= more + blank) { begin = seenStart - (more << 16); middle = seenStart - ((slowLines - midLines) << 16); }
         else if (lines >= sync && lines <= blank) begin = seenStart;
         else return RateWhy::Blank;
         slow = make(slowLines, seenStart);
+        mid = make(midLines, middle);
         fast = make(fastLines, begin);
         return slow == read() ? RateWhy::Fine : RateWhy::Timing;
     }
@@ -169,7 +175,7 @@ template<class IO> struct PanelRate {
     }
     static bool right(unsigned milli, unsigned hz)
     {
-        const unsigned want = hz == 120 ? 119730 : 59865;       // twice what was measured at 60
+        const unsigned want = unsigned(119730ull * fastLines / linesOf(hz));        // 120 is twice what was measured at 60
         return milli > want - want / 100 && milli < want + want / 100;
     }
 };

@@ -82,6 +82,7 @@ FIELDS = {
     "ratelink": "total begin active route latch atline",
     "still": "result ready off milli cut back sinkbefore sinklong times ms",
     "panelrest": "wanted now fine broken failed why step times ms slowest trained sink asks rate lanes pattern rounds forgot",
+    "ninety": "why offered fine limit milli times seconds",
     "follow": "result ready on line two half three atonce plain cut back sink",
     "followuse": "one two half three four slowms cuts cutmost odd late halves rebased changes lead",
     "vary": "asked unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover",
@@ -516,9 +517,13 @@ def decode(message):
         if row["learnt"]>1 or row["agree"]>row["networks"] or (row["agree"] and 2*row["agree"]<=row["networks"]):
             return None
     elif tag == "rate":
-        if row["state"]>=len(RATE) or row["why"]>=len(RATE_WHY) or row["hz"] not in (60,120):
+        if row["state"]>=len(RATE) or row["why"]>=len(RATE_WHY) or row["hz"] not in (60,90,120):
             return None
         row["result"], row["reason"] = RATE[row["state"]], RATE_WHY[row["why"]]
+    elif tag == "ninety":
+        if row["why"] >= len(RATE_WHY) or row["offered"] > 1 or row["fine"] > 1 or row["limit"] not in (0, 90):
+            return None
+        row["reason"] = RATE_WHY[row["why"]]
     elif tag == "cpu":
         # WHY is the first letter of the note when a start skips the probe, and a step without a volume.
         if row["state"]>=len(CPU_STATE) or row["step"]>4 or (row["state"]>2 and row["why"]>=len(SCMI)):

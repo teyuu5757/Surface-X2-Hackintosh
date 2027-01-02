@@ -68,6 +68,33 @@ class AdrenoTests(unittest.TestCase):
     def test_refresh_follows_what_is_shown(self):
         self.run_host(ROOT / "tests/display/follow.cpp")
 
+    def test_refresh_follows_what_is_shown_at_90(self):
+        self.run_host(ROOT / "tests/display/follow.cpp", flags=["-DNINETY"])
+
+    def test_pointer_and_frames_keep_pace_at_90(self):
+        self.run_host(ROOT / "tests/display/pace.cpp", flags=["-DNINETY"])
+
+    def test_ninety_hertz(self):
+        """A word on the disk before the first change, back to the old rate and never again in this start if it is not right, and no limit then."""
+        rate = (ROOT / "drivers/display/RateDriver.h").read_text()
+        obey = rate[rate.index("    void obey()\n"):]
+        self.assertLess(obey.index("!beginNinety() ? unsigned(Why::NoNote) : change(asked, false)"), obey.index("ninetyWhy = why;"))
+        self.assertLess(obey.index("ninetyWhy = why;"), obey.index("change(was, true)"))
+        self.assertIn("ninety && !ninetyWhy && s && Shared::mode(s) == Shared::Saver ? 90 : 0", obey)
+        self.assertEqual(rate.count('DataNote::write(ninetyNote, "trying")'), 1)
+        # Nothing makes a refresh longer while the new rate is measured; and a panel that rests is no failure.
+        self.assertEqual(obey.count("__atomic_store_n(&holds, 1u"), 1)
+        self.assertEqual(obey.count("__atomic_store_n(&holds, 0u"), 2)
+        self.assertLess(obey.index("__atomic_store_n(&holds, 1u"), obey.index("change(asked, false)"))
+        self.assertLess(obey.index("why == Why::Off || why == Why::Busy"), obey.index("ninetyWhy = why;"))
+        display = (ROOT / "drivers/display/SurfaceDisplay.cpp").read_text()
+        self.assertEqual(display.count('"SurfaceRateCap"'), 2)          # no limit at the start, and what the rate's thread says
+        self.assertIn("timing == kMidTimingID && rate->ninety", display)
+        agent = (ROOT / "userspace/rotation/SurfaceRotation.m").read_text()
+        self.assertIn("kCGConfigureForAppOnly", agent)                  # over when the program ends, and never the user's choice
+        self.assertNotIn("kCGConfigurePermanently", agent)
+        self.assertNotIn("kCGConfigureForSession", agent)
+
     def test_refresh_follows_only_when_asked(self):
         """Off after every start, and only root may switch it on; the first time it is proven before it is used."""
         source = (ROOT / "drivers/display/SurfaceDisplay.cpp").read_text()

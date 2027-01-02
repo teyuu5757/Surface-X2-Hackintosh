@@ -17,7 +17,7 @@ struct FollowWhy {
 template<class IO> struct FollowProof {
     using Rate = PanelRate<IO>;
     using Still = PanelStill<IO>;
-    static constexpr unsigned longer = Still::longer, longest = Still::longest, step = PanelFollow::step;
+    static constexpr unsigned longer = Still::longer, longest = Still::longest, step = Rate::fastLines, steps = 4;       // at 120 Hz; at 90 the same words have other numbers
     unsigned line = 0, milli[3]{}, plainUs = 0, cutUs = 0, back = 0, before = 0, during = 0;
     unsigned atOnce = 0;        // how long a refresh was whose longest length was changed within it, without the word for it: 2 steps are 16704 us, 4 are 33409
 
@@ -34,7 +34,7 @@ template<class IO> struct FollowProof {
         const unsigned frame = io.get(Rate::frame);
         line = io.get(Rate::line);
         if (io.get(Rate::frame) != frame || line < step * 5 / 4 || line > 3 * step) return end(io, FollowWhy::Line);
-        constexpr unsigned lengths[] = {2 * step, PanelFollow::length(5), 3 * step};
+        constexpr unsigned lengths[] = {2 * step, PanelFollow::length(5, step, steps), 3 * step};
         for (unsigned i = 0; i < 3; ++i) {
             if (const unsigned why = length(io, lengths[i])) return end(io, why);
             milli[i] = rate.measure(120);
@@ -42,12 +42,12 @@ template<class IO> struct FollowProof {
         }
         during = io.sink();
         // For the record: whether a new length counts at once. It is made shorter in the first step, where either is harmless.
-        if (const unsigned why = length(io, PanelFollow::top)) return end(io, why);
+        if (const unsigned why = length(io, PanelFollow::longest)) return end(io, why);
         unsigned from = rate.edge();
         io.set(longest, Rate::clocks * 2 * step);
         unsigned to = rate.edge();
         atOnce = from && to ? to - from : 0;
-        if (const unsigned why = length(io, PanelFollow::top)) return end(io, why);
+        if (const unsigned why = length(io, PanelFollow::longest)) return end(io, why);
         // One that is told in its first step not to wait, and one that is ended at its second step by the clock.
         from = rate.edge();
         io.sleep(3);
@@ -95,7 +95,7 @@ private:
     // As PanelStill.h has left it.
     unsigned end(IO &io, unsigned why)
     {
-        if (why != FollowWhy::Latch) (void)length(io, PanelFollow::top);
+        if (why != FollowWhy::Latch) (void)length(io, PanelFollow::longest);
         io.set(longer, 0);
         return why;
     }
