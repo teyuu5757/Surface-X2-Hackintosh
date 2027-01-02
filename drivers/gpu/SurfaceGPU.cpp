@@ -155,7 +155,9 @@ static int easeSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_ease,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,easeSwitch,"I","Surface GPU: the clock by need in the balanced mode, the percent of their time that pictures may take, or 0");
 
 // debug.surface_gpu_off (GpuOff.h): the GPU may switch itself off when it has had nothing to do for so many microseconds, 100 to 20000. 1: a rehearsal, in which it stays on and accesses without a vote are only
-// counted. 2: while the display is dark and nobody has a job for it, it is taken down as a whole. 0, as at every start: it never does.
+// counted. 2: while the display is dark and nobody has a job for it, it is taken down as a whole. 0: it never does.
+// 300 after every start since 27.3-1.1.19: behind a rehearsal of its own, and not in the performance mode. What is written here counts at once and without one. The start argument surface_gpu_off=0 leaves it
+// off from the beginning, and the GPU's firmware hears nothing of it.
 static int offSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
     const int now=int(__atomic_load_n(&m7::offWished,__ATOMIC_ACQUIRE));
@@ -163,6 +165,7 @@ static int offSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
     if (err || !req->newptr) return err;
     if ((err=SYSCTL_IN(req,&wanted,sizeof(wanted)))) return err;
     if (!m7::OffState::allowed(wanted)) return EINVAL;
+    __atomic_store_n(&m7::offHand,1u,__ATOMIC_RELAXED);
     __atomic_store_n(&m7::offWished,unsigned(wanted),__ATOMIC_RELEASE);
     return 0;
 }
@@ -260,6 +263,11 @@ bool SurfaceGPU::start(IOService *provider)
     sysctl_register_oid(&sysctl__debug_surface_gpu_offstate);
     // 27.3-1.0.15. Before the worker, which turns the cache on by itself.
     unsigned share=0;
+    unsigned rest=0;
+    if (PE_parse_boot_argn("surface_gpu_off",&rest,sizeof(rest)) && m7::OffState::allowed(int(rest))) {
+        __atomic_store_n(&m7::offWished,rest,__ATOMIC_RELEASE);
+        if (!rest || rest<m7::OffState::least) __atomic_store_n(&m7::offHand,1u,__ATOMIC_RELAXED);
+    }
     if (PE_parse_boot_argn("surface_gpu_cache",&share,sizeof(share)) && share<=2) __atomic_store_n(&m7::cacheWish,share,__ATOMIC_RELEASE);
     m7::GpuNote::begin();
     // The display's driver finds the same, whichever is first.

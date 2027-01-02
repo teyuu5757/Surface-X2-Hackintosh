@@ -152,7 +152,7 @@ enum Fault {Good,
             GxTimeout,GxReadFault,GxReqHeld,GxAckHeld,GxClearFault,GxBusy,CxNoLatch,CxTaken,Reacquired,LatePartial,PostFault,Last};
 enum ClockMode {Echo,SurfaceR1,NoCOn,ExistingPll,SurfaceR2,SurfaceR4,AlreadyNormal,SlowStop,Ifpc,AckAfterDrop,RearmAck,Primed,IdleHigh,Modes};
 namespace turnip {static void ended();static unsigned halts, dead, guilty;}         // DEAD: the core does not start the CP; GUILTY: how often a program was blamed
-namespace turnip {static bool restsTold;}       // the GMU has agreed, since it was started, to switch the GPU off by itself
+namespace turnip {static bool restsTold, ringsKnow;}       // RINGSKNOW: jobs say where their ring's record is (rests); the GMU has agreed, since it was started, to switch the GPU off by itself
 namespace turnip {static bool calls_;}          // a job has called for the clock: that comes before everything else (round)
 namespace turnip {static unsigned dozing;}      // 1: doze() has said yes; 2: the GMU has been told to sleep; until the GPU is back
 struct Pool {
@@ -283,6 +283,12 @@ struct Bus {
     bool deaf=false, offAsked=false;
     std::vector<std::pair<char,unsigned>> notes;
     unsigned offWish(unsigned) const {return offWished;}
+    // BYSELF: nobody has asked for it by hand. TOLDFIRST: what the GMU hears in its first start. JUDGED: how often a rehearsal had a result.
+    bool bySelf=false;
+    unsigned toldFirst=0, judged=0;
+    bool offBySelf() const {return bySelf;}
+    unsigned offFirstTold() const {return toldFirst;}
+    void offJudged(const OffState &s) {assert(s.self==OffState::Clean || s.self==OffState::Unclean);++judged;}
     bool steadies=true;
     bool offSteadies() const {return steadies;}
     unsigned offNote(char mark,unsigned us) {assert(mark!='?' || !dark);notes.push_back({mark,us});return mark=='?' ? offAnswer:0;}
@@ -293,6 +299,7 @@ struct Bus {
     // The GMU, after a while without work. It does not if somebody holds the power.
     bool collapse() {
         if (!offTicks || dark || held || regs[0x1f7e4] || regs[0x1f7e5]) return false;
+        assert(turnip::ringsKnow);              // or the next job's end goes to a record that nobody has named
         dark=true;regs[0x1f7e8]=regs[0x1f7e9]=3;regs[0x23b10]=1;++offs;
         return true;
     }
@@ -322,8 +329,9 @@ struct Bus {
         dark=false;regs[0x1f7e8]=regs[0x1f7e9]=regs[0x23b10]=0;
     }
     void turnipAnew() {++anew;assert(requests==5 && turnip::halts==1);}
+    bool again=false;                       // the first start of all did not get an answer, and is made once more
     bool recovers(unsigned dw,unsigned v) {
-        if (!turnip::halts || down || gentle()) return false;
+        if (!(turnip::halts || again) || down || gentle()) return false;
         order.push_back(dw);order.push_back(v);
         if (dw==0x815) {assert(v==3);regs[dw]=3;}
         else if (dw==0xa && revive!=2) regs[0xb]=v;
@@ -411,7 +419,7 @@ struct Bus {
     struct {unsigned why=0,step=0,powered=0,late=0;} first;      // of the last revival's first try
     unsigned failFor=0, failed=0, cameBack=0, rested=0;
     // Between two tries nothing may be at work: GX without power and the GMU in reset, unless one of them does not do as it is told.
-    void restDark(unsigned ms) {assert(ms && turnip::halts && ((dark && regs[0x1f800]==1) || revive==3 || revive==4));us+=ms*1000;rested+=ms;}
+    void restDark(unsigned ms) {assert(ms && (turnip::halts || again) && ((dark && regs[0x1f800]==1) || revive==3 || revive==4));us+=ms*1000;rested+=ms;}
     bool isLater=false;
     bool later() const {return isLater;}
     // The journal takes nothing any more: its file is full, or the disk refuses (diagnostics/Journal.h, kept).
@@ -740,7 +748,7 @@ struct Bus {
             // Linux's a6xx_hfi_feature_ctrl_msg for IFPC: behind the tables, before the core starts. 19.2 ticks are a microsecond.
             assert(requests==2 && (*req>>8&255)==4 && req[2]==1 && req[3]==offWished*192/10);
             offAsked=true;
-            if (offTest==3) return;
+            if (offTest==3) {again=!turnip::running();return;}
             unsigned *msg=pool.translate(1,recv[1])+recv[11];
             msg[0]=0x1030b;msg[1]=*req;msg[2]=offTest==2;
             send[10]=send[11];recv[11]+=4;
@@ -859,7 +867,8 @@ Trouble trouble() {return {4,2,0x807,0x311,100123};}
 // A second time it changes nothing, as in SurfaceTurnip.cpp: the GMU is started once more when it did not come back (GpuTrial.h, offTurn).
 void halt(bool powered) {assert(on);if (halts) return;halts=1;poweredThen=powered;given.bus.silence ? (void)0:assert(false);}
 // RESTSTOLD: what the GMU has agreed to when it was started for this. The rings have to hear the same before they begin.
-void rests(bool may) {assert(halts==1);restsSaid=true;assert(may==restsTold);}
+// While the GPU runs, only before it is let go off once more.
+void rests(bool may) {ringsKnow=may;restsSaid|=halts;assert(halts ? may==restsTold:may && restsTold);}
 // As SurfaceTurnip.cpp does it: the start's own steps, on a GPU that comes from no power.
 uint32_t revive(bool blame,Report &r,Given &g) {
     assert(on && halts==1);
@@ -1201,8 +1210,8 @@ static void recovery() {
         if (way==8 && !change) assert(turnip::guilty==begun);
         assert(bus.rested==(times==1 ? 5u:times==2 ? 55u:305u) && bus.told.bad.count==times);
         if (back) {
-            // After a failed change the GPU is always on, for the rest of this start; a hang has nothing to do with that.
-            assert(t.otherEnd==1 && o.why==(change ? O::NoAnswer:O::None) && t.revival.step==7 && !t.drain.why && t.released && pool.released && bus.turns+bus.revivals>=at);
+            // After a failed change the GPU is always on for the rest of this start, and after a hang as well.
+            assert(t.otherEnd==1 && o.why==(change ? O::NoAnswer:O::Hung) && t.revival.step==7 && !t.drain.why && t.released && pool.released && bus.turns+bus.revivals>=at);
             ++saved;
         } else {
             assert(t.otherEnd==(change ? 4u:2u) && o.state==O::Ended && o.why==O::Gone && !o.us && bus.told.why==O::Gone && turnip::stops==1);
@@ -1379,7 +1388,7 @@ static void offs() {
         case Crowded: assert(marks=="?-" && o.why==O::Unproven && !o.compares && !o.unequal && o.entries>100 && bus.turns==2);break;
         case Steady: assert(marks=="?+" && o.state==O::On && o.steady==1 && stayed>70 && went>150 && o.steadyUs>=100000 && o.steadyUs<2000000 && bus.turns==1 && !bus.revivals);break;
         case RehearseMoves: assert(marks.empty() && o.state==O::Rehearsal && o.compares==17 && o.unequal>2 && o.unequal<17 && bus.said.size()==o.unequal && o.unlikeAt==0xe11 && !bus.guard.refused && !bus.turns);break;
-        case RehearseHang: assert(marks.empty() && o.state==O::Rehearsal && bus.revivals==1 && !bus.turns);break;
+        case RehearseHang: assert(marks=="-" && o.state==O::Ended && o.why==O::Hung && bus.revivals==1 && !bus.turns);break;
         }
     }
     // The interrupt's handler. What is off, or going, is not touched; what it holds does not go off; and a gate that is opened meanwhile leaves no vote behind.
@@ -1510,6 +1519,83 @@ static void sleeps() {
     turnip::failAt=0;
     printf("PASS a machine that sleeps while the GPU may go off: before each access in turn, %u sleeps, in %u the GPU was off, %u comparisons right behind one\n",all-8,off,relit);
     assert(relit>plain/2 && held);
+}
+// 27.3-1.1.19: nobody asks for it, and it begins by itself (GpuOff.h, Self), without a single new start of the GMU.
+static void selfs() {
+    using O=OffState;
+    enum Case {Comes,Full,NoDesktop,Trespass,Moves,Shut,Before,During,Later,Refused,Silent,Mode,Leaves,Cases};
+    for (unsigned how=0;how<Cases;how++) {
+        Pool pool{};
+        Bus bus(pool);
+        bus.revive=1;bus.most=12000;
+        Trial<Bus,Pool> t(bus,pool,images());
+        t.route=3;t.acd=AcdWanted;bus.acdTest=1;
+        turnip::failAt=turnip::rounds=0;turnip::revives=turnip::dead=0;turnip::why=turnip::Overdue;
+        bus.bySelf=true;bus.offWished=bus.toldFirst=300;
+        bus.offTest=how==Refused ? 2:how==Silent ? 3:1;
+        unsigned offs=0,shown=0,rehearsed=0,cleanAt=0,toggles=0;
+        bool before=true, moved=false;
+        bus.display=[&] {
+            const unsigned n=bus.pauses;
+            auto &o=t.off;
+            if (n==1) {
+                bus.again=bus.down=false;
+                // Told, but held: as long as nobody lets go it is a GPU that is always on.
+                assert(t.offTold==(how==Refused || how==Silent ? 0u:300u) && !t.offWanted && !o.us && bus.guard.on==OffGate::Open && !!bus.offTicks==(t.offTold==300));
+            }
+            // The desktop comes at 500, with a picture every other look.
+            if (how!=NoDesktop && n>=500 && n<11990 && o.self<O::Rehearses) {t.showing=t.Showing;if (n%2) {t.pictures.count++;if (!shown++) cleanAt=bus.us;}}
+            else t.showing=t.NotShown;
+            if (o.self<O::Rehearses) assert(bus.guard.on==OffGate::Open && !o.holds);
+            if (o.self==O::Rehearses && !rehearsed++) assert(bus.us-cleanAt>=O::selfSettled && shown>=O::selfPictures);
+            if (how==Before && n==800) {turnip::failAt=1;turnip::rounds=0;}
+            if (how==Full && n==300) bus.logFull=true;
+            if (o.state==O::Rehearsal) {
+                assert(before && !bus.dark);
+                // Jobs and their interrupts, so that each gate has somebody. SHUT: the interrupt's never has.
+                if (n%5==0) {
+                    bus.wr(0x807,bus.regs[0x807]);
+                    if (how!=Shut) {const unsigned held=t.offAlive();(void)bus.rd(0x6a);if (held==2) t.offDone();}
+                }
+                if (how==Trespass && o.compares==3) (void)bus.rd(0x806);
+                if (how==Moves && o.compares==3 && !moved) {moved=true;bus.regs[0xe11]^=2;}
+            }
+            if (o.us>=O::least) {
+                before=false;
+                if (n%3==0 && bus.dark) bus.wr(0x807,bus.regs[0x807]);
+                else if (n%3==1) offs+=bus.collapse();
+                if (how==During && offs==50) {++offs;turnip::failAt=1;turnip::rounds=0;}
+            } else {assert(!bus.dark && !bus.collapse());}
+            if (how==Later && n==11000) {assert(offs>100);turnip::failAt=1;turnip::rounds=0;}
+            // The performance mode and back, as offWish() tells it.
+            if ((how==Mode || how==Full) && o.self==O::Clean && n%50==0) {bus.offWished=bus.offWished ? 0:300;++toggles;}
+            // In the middle of a rehearsal too: it ends, and begins anew.
+            if (how==Mode && n==4800) {assert(o.state==O::Rehearsal && o.compares>1);bus.offWished=0;}
+            if (how==Mode && n==4810) {assert(o.state==O::Not && !o.us && bus.guard.on==OffGate::Open);bus.offWished=300;}
+            if (n==11999 && bus.dark && how!=Leaves) bus.light();
+        };
+        const bool ok=t.run(M7_REQUIRED);
+        const auto &o=t.off;
+        std::string marks;
+        for (const auto &n:bus.notes) marks+=n.first;
+        if (getenv("OFF_SHOW")) fprintf(stderr,"self %u: ok %u self %u state %u why %u us %u offs %u turns %u revivals %u changes %u compares %u unequal %u refused %u judged %u toggles %u marks %zu end %u drain %u\n",how,ok,o.self,o.state,o.why,
+            o.us,offs,bus.turns,bus.revivals,o.changes,o.compares,o.unequal,bus.guard.refused,bus.judged,toggles,marks.size(),t.otherEnd,t.drain.why);
+        // With a full journal the end is not what the driver calls complete, and that is all.
+        assert(ok==(how!=Full) && t.otherEnd==1 && t.released && t.restored && pool.released && !t.drain.why && !bus.turns && !bus.failed);
+        switch (how) {
+        case Comes: case Leaves: assert(marks=="?+" && o.self==O::Clean && o.state==O::On && offs>1000 && o.changes==1 && bus.judged==1 && !bus.revivals);break;
+        case Full: case Mode: assert(o.self==O::Clean && offs>300 && toggles>50 && o.changes>=toggles/2 && o.changes<=toggles/2+1 && bus.judged==1 && !bus.revivals && marks.size()>=2*o.changes-1);break;
+        case NoDesktop: assert(marks.empty() && o.self==O::Waits && !rehearsed && !offs && !bus.judged);break;
+        case Shut: assert(marks.empty() && o.self==O::Rehearses && o.compares==17 && !offs && !bus.judged);break;
+        case Trespass: case Moves: assert(marks=="-" && o.self==O::Unclean && o.state==O::Ended && o.why==(how==Moves ? O::Differs:O::NoVote) && !offs && bus.judged==1);break;
+        // It hung: whoever was at fault, it stays on, and the GMU does not know of it any more.
+        case Before: assert(marks=="-" && bus.revivals==1 && o.why==O::Hung && !rehearsed && !offs && !bus.offTicks && !t.offTold);break;
+        case During: case Later: assert(marks=="?-" && bus.revivals==1 && o.why==O::Hung && offs>=50 && !bus.offTicks && !t.offTold && (how!=During || offs==51));break;
+        case Refused: case Silent: assert(marks=="-" && o.state==O::Ended && o.why==(how==Silent ? O::NoAnswer:O::Refused) && !offs && !rehearsed && !bus.offTicks);break;
+        }
+    }
+    turnip::failAt=0;OffNote::last={};
+    puts("PASS a GPU that begins by itself to go off between two pictures: after a clean rehearsal only, never again behind a hang, the modes and a full journal, a GMU that refuses or says nothing at its first start");
 }
 // The whole GPU goes down for a dark display (GpuOff.h, slumber).
 static void naps() {
@@ -1873,6 +1959,7 @@ int main(int argc,char **argv) {
     recovery();
     offs();
     sleeps();
+    selfs();
     naps();
     desktop();
     // 27.3-0.0.3: the adaptive clock. Firmware that refuses it still gives a GPU;

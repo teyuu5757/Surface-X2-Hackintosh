@@ -340,7 +340,8 @@ template<class IO, class Pool> struct Trial {
         off.us=offTold=0;
         if (!offWanted) return true;
         unsigned feature[4]={0,9,1,unsigned(uint64_t(offWanted)*192/10)};
-        if (message(11,feature,4)) {off.us=offTold=offWanted;return true;}
+        // In the first start of all it is only told: GX stays held, and from then on it is a matter of votes, without another start of the GMU.
+        if (message(11,feature,4)) {offTold=offWanted;off.us=serving ? offWanted:0;return true;}
         auto *base=mem.at(hfi);
         const bool answered=q.refused(base);
         offFail(answered ? OffState::Refused:OffState::NoAnswer);
@@ -794,7 +795,7 @@ template<class IO, class Pool> struct Trial {
         if (io.guard.read(io.guard.on)==OffGate::Guarded) offWatch(now);
         else if (offDue) offStart();
         if (off.state==OffState::Rehearsal) offRehearse(now);
-        const unsigned want=off.state==OffState::Ended ? 0:io.offWish(off.us);
+        const unsigned want=offSelf(off.state==OffState::Ended ? 0:io.offWish(off.us),now);
         off.waiting=offDue;                         // it is asked for, but GX is held until there was a pause
         if (want==off.us) {offAsked=0;return true;}
         // The rehearsal changes nothing for the GPU, nor does the word that it may sleep in the dark. So these wait for nobody.
@@ -815,6 +816,8 @@ template<class IO, class Pool> struct Trial {
         }
         if (want>=OffState::least && !off.us && want==offTold) {
             offAsked=0;
+            // Nothing of what is handed in from here on ends without the address of its record (hardware/0011), and it is only let go in a pause.
+            turnip::rests(true);
             if (offFirst(want)) {offWanted=off.us=want;++off.changes;offBegin();}
             return true;
         }
@@ -833,6 +836,33 @@ template<class IO, class Pool> struct Trial {
         offAsked=0;
         if (want>=OffState::least && !off.us && !offFirst(want)) return true;
         return offTurn(want<OffState::least ? 0:want);      // first back to what it was
+    }
+    // What of WISH is done just now while nobody has asked for anything by hand (OffState::Self).
+    unsigned offLitAt=0;
+    unsigned offSelf(unsigned wish,unsigned now) {
+        if (!io.offBySelf() || wish<OffState::least || off.self==OffState::Clean) return wish;
+        if (off.self!=OffState::Rehearses) {
+            // The desktop is there and its pictures come from the GPU.
+            if (showing!=Showing || Pictures::read(pictures.count)<OffState::selfPictures) {off.self=OffState::Waits;return 0;}
+            if (!offLitAt) offLitAt=now ? now:1;        // never later than now
+            if (now-offLitAt<OffState::selfSettled) return 0;
+            off.self=OffState::Rehearses;
+        }
+        if (off.state!=OffState::Rehearsal) return OffState::rehearse;
+        const bool refused=io.guard.read(io.guard.refused);
+        if (refused || off.unequal) {
+            (void)offEnd();
+            off.self=OffState::Unclean;
+            offFail(refused ? OffState::NoVote:OffState::Differs);
+            io.offJudged(off);
+            return 0;
+        }
+        if (off.compares<=OffState::selfCompares) return OffState::rehearse;
+        static constexpr OffGate::Kind gates[]={OffGate::Thread,OffGate::Handler,OffGate::Fence};
+        for (const OffGate::Kind kind:gates) if (!io.guard.read(io.guard.passed[kind])) return OffState::rehearse;
+        off.self=OffState::Clean;
+        io.offJudged(off);
+        return wish;
     }
     // The word is on the disk before GX goes off for the first time. If it is still there at a later start, the machine ended meanwhile.
     bool offFirst(unsigned want) {
@@ -1105,8 +1135,9 @@ template<class IO, class Pool> struct Trial {
         r.why=why;r.tries=n+1;r.trouble=trouble;
         // Once the graphics part is off, a look at its registers ends the machine. Where it may go off by itself it has to be held first; if the GMU does not answer any more, nothing of it is touched
         // until it has been started anew.
-        if (!n && why!=Revival::Switch && io.guard.read(io.guard.on)==OffGate::Guarded) {
-            off.hungUs=off.us;off.hungPower=io.rd(0x1f7e8);off.hungState=io.rd(0x1f7e9);
+        if (!n && why!=Revival::Switch) {
+            if (io.guard.read(io.guard.on)==OffGate::Guarded) {off.hungUs=off.us;off.hungPower=io.rd(0x1f7e8);off.hungState=io.rd(0x1f7e9);}
+            // Whoever is at fault, and also if it was not off then: for the rest of this start it stays on.
             offFail(OffState::Hung);
         }
         const bool on=offEnd() && oob && !(io.rd(0x1f7e8)&3);
@@ -1185,8 +1216,7 @@ template<class IO, class Pool> struct Trial {
         return true;
     }
     // From here on as in the first start: startMicro() finds the GMU as it was then, and turnip::revive() the GPU.
-    bool turnipAgain(bool blames=true) {
-        auto &r=revival;
+    bool microAgain() {
         // GX is off for certain, and startMicro() touches it only when it is on again.
         offOpen();
         restoreWords();
@@ -1208,7 +1238,19 @@ template<class IO, class Pool> struct Trial {
         acks=0; acdAcks=0;
         if (acd==AcdOn) acd=AcdWanted;
         stage=Firmware;
-        if (!startMicro()) return false;
+        return startMicro();
+    }
+    // The first start of all, when the GMU did not answer that it may switch the GPU off: once more without a word of it, so that nothing is worse than before it was told.
+    bool microPlain() {
+        if (off.state!=OffState::Ended || off.why!=OffState::NoAnswer) return false;
+        revival={};
+        if (!turnipDark(false,true)) return false;
+        io.restDark(darkMs[1]);
+        return turnipStir() && microAgain();
+    }
+    bool turnipAgain(bool blames=true) {
+        auto &r=revival;
+        if (!microAgain()) return false;
         r.step=Revival::Micro;
         io.turnipAnew();
         if (!mark(Engine)) return false;
@@ -1358,7 +1400,10 @@ template<class IO, class Pool> struct Trial {
         if (chip!=0x44060030 || !mark(Mapping) || !domain.bind(mem)) return false;
         mapped=true;
         if (domain.id0!=0x7c017e19 || domain.id1!=0x40000019 || domain.id2!=0x5522) return false;
-        if (!mark(Firmware) || !startMicro()) return false;
+        if (!mark(Firmware)) return false;
+        offWanted=route==3 ? io.offFirstTold():0;
+        if (!startMicro() && !microPlain()) return false;
+        offWanted=0;                                // offTold has it; if the GMU has to be started anew it is not told again by itself
         return turnipRun();
     }
     void recordDrain(unsigned event) {

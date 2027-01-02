@@ -32,7 +32,7 @@ static size_t price(char *text,size_t room) {return size_t(snprintf(text,room,"o
 }
 #include "../../drivers/gpu/GpuEase.h"
 #include "../../drivers/gpu/GpuOff.h"
-namespace m7 { inline unsigned lineWish=0,mostWish=9,easeWish=0,offWished=0; inline int lineNow=0; }
+namespace m7 { inline unsigned lineWish=0,mostWish=9,easeWish=0,offWished=300,offHand=0; inline int lineNow=0,offSteadyWished=1; }
 // switches
 
 struct struct_wakes {uint32_t count,sum,most;};
@@ -51,7 +51,7 @@ static int ask(const char *name,const char *value,std::string *out=nullptr)
 
 int main()
 {
-    assert(all.size()==10);
+    assert(all.size()==11);
     std::string text;
     for (bool zero:{true,false}) {
     closed=zero;turnip::priced=-1;
@@ -68,8 +68,11 @@ int main()
     for (const char *wrong:{"0","10","-1"}) assert(ask("surface_gpu_most",wrong)==EINVAL && m7::mostWish==9);
     for (const char *percent:{"50","100","150","0"}) assert(!ask("surface_gpu_ease",percent) && m7::easeWish==unsigned(atoi(percent)));
     for (const char *wrong:{"1","49","151","-75"}) assert(ask("surface_gpu_ease",wrong)==EINVAL && !m7::easeWish);
+    // Nobody has written it: it goes by itself (GpuOff.h, Self). A wrong word changes nothing, and a look neither.
+    assert(ask("surface_gpu_off","3")==EINVAL && !ask("surface_gpu_off",nullptr) && !m7::offHand && m7::offWished==300);
     for (const char *us:{"1","2","100","300","20000","0"}) assert(!ask("surface_gpu_off",us) && m7::offWished==unsigned(atoi(us)));
-    for (const char *wrong:{"3","99","20001","-300"}) assert(ask("surface_gpu_off",wrong)==EINVAL && !m7::offWished);
+    for (const char *wrong:{"3","99","20001","-300"}) assert(ask("surface_gpu_off",wrong)==EINVAL && !m7::offWished && m7::offHand==1);
+    assert(!ask("surface_gpu_off_steady","0") && !m7::offSteadyWished && ask("surface_gpu_off_steady","2")==EINVAL && !ask("surface_gpu_off_steady","1") && m7::offSteadyWished==1);
     // The longest text there is fits, with its zero.
     {
         using namespace m7;
@@ -79,7 +82,7 @@ int main()
         g.refused=g.refusedAt=~0u;
         for (auto &n:g.passed) n=~0u;
         OffNote::say(s,g,struct_wakes{~0u,~0u,~0u},~0u);
-        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room-1 && text.rfind(" faultat=ffffffff")+17==text.size() && text.find("which=ffffffff,ffffffff,ffffffff spoilt=4294967295 restms=")!=std::string::npos && text.find(" refusedat=ffffffff ")!=std::string::npos);
+        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room+600-1 && text.find(" faultat=ffffffff quickus=")!=std::string::npos && text.find(" steadyms=")!=std::string::npos && text.rfind(" self=4294967295 changes=4294967295 failed=4294967295")!=std::string::npos && text.rfind(" gone=0")+7==text.size() && text.find("which=ffffffff,ffffffff,ffffffff spoilt=4294967295 restms=")!=std::string::npos && text.find(" refusedat=ffffffff ")!=std::string::npos);
     }
     {
         using m7::PictureNote;

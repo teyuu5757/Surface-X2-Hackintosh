@@ -39,7 +39,8 @@ inline unsigned mostWish=9;
 inline unsigned easeWish=100;
 // debug.surface_gpu_off (GpuOff.h): the GPU may switch itself off when it has had nothing to do for so many microseconds, 100 to 20000; 1: the rehearsal, in which it stays on; 2: while the display is dark it
 // is taken down as a whole; 0: it never does.
-inline unsigned offWished=0;
+inline unsigned offWished=OffState::usual;
+inline unsigned offHand=0;              // somebody has written it
 inline int offSteadyWished=1;           // debug.surface_gpu_off_steady
 struct Wired {
     IOBufferMemoryDescriptor *md=nullptr;
@@ -511,9 +512,23 @@ struct Device {
         if (broker && broker->trace.data) broker->trace.data->stats.v[Stats::Level]=governor.level;
     }
     // debug.surface_gpu_off, GpuOff.h: what was asked for. NOW: what is in force. It begins only when nothing else is being tried with the GPU, for a start that ends then would be laid at the other's door.
+    static bool offBySelf() {return !__atomic_load_n(&offHand,__ATOMIC_RELAXED);}
+    // What the GMU is told when it starts for the first time: what is wished for, unless this version has ended the machine with it. The volume is there (prepareClock).
+    unsigned offFirstTold() const {
+        const unsigned wish=__atomic_load_n(&offWished,__ATOMIC_ACQUIRE);
+        char word[surface6::DataNote::size+1]={};
+        return wish<OffState::least || (!surface6::DataNote::read(offFile,word) && word[0]=='?') ? 0:wish;
+    }
+    void offJudged(const OffState &s) {
+        journal.line("M7 turnip off rehearsal %s: compares=%u unequal=%u refused=%u at=%x gates=%u,%u,%u at=%u\n",s.self==OffState::Clean ? "clean":"not clean, it stays on",s.compares,s.unequal,
+            OffGate::read(guard.refused),OffGate::read(guard.refusedAt),OffGate::read(guard.passed[0]),OffGate::read(guard.passed[1]),OffGate::read(guard.passed[2]),surface6::uptimeMs());
+        journal.flush();
+    }
     static bool offSteadies() {return __atomic_load_n(&offSteadyWished,__ATOMIC_RELAXED);}
     unsigned offWish(unsigned now) const {
-        const unsigned wish=__atomic_load_n(&offWished,__ATOMIC_ACQUIRE);
+        unsigned wish=__atomic_load_n(&offWished,__ATOMIC_ACQUIRE);
+        // Each wake costs a quarter of a millisecond, and who has chosen the performance mode does not want to pay it.
+        if (wish>=OffState::least && surface6::Shared::mode(__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE))==surface6::Shared::Performance) wish=0;
         return now || !offWaits() ? wish:now;
     }
     // As OffNote::say has it. On the first start of a version the interrupt is on trial for some four minutes (LineTrial.h).
@@ -556,7 +571,7 @@ struct Device {
         // The desktop leaves first at a shutdown, while there is a volume for the word; at the GPU's own end there may be none any more.
         if (s.us>=OffState::slumber && offMark==(seated ? '+':'?')) (void)offNote(seated ? '?':'+',s.us);
         const unsigned at=surface6::uptimeMs(),what=s.state<<24|s.why<<16|s.us;
-        if (what==offSaid && (!s.us || at-offSaidAt<60000)) return;
+        if (what==offSaid && (!s.us || at-offSaidAt<(later() ? 600000u:60000u))) return;
         offSaid=what;offSaidAt=at;
         char text[OffNote::room];
         OffNote::print(text);

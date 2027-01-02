@@ -111,9 +111,14 @@ struct OffState {
             while (n<gapSteps-1 && now-slowAt>=gapTo[n]*1000) ++n;
             add(slowGap[n],1);
         }
-        slowAt=now|1;
+        slowAt=now ? now:1;
     }
     bool waiting=false;                             // for a pause, to begin or to end
+    // 27.3-1.1.19. By itself, as long as nobody has written debug.surface_gpu_off: first a rehearsal, once the desktop has been there for a while, and only if that is clean it goes off in earnest. CLEAN: so many
+    // comparisons without a difference behind the first, nobody without a vote, and somebody let through at each of the three gates, for otherwise it says nothing.
+    enum Self : unsigned {Nothing,Waits,Rehearses,Clean,Unclean};
+    static constexpr unsigned usual=300, selfCompares=5, selfPictures=60, selfSettled=15000000;
+    unsigned self=Nothing;
     unsigned changes=0;                             // how often it was let go off again without a new start of the GMU
     // Starts of the GMU and the GPU, behind the first, that failed: how many, and of the last one what it was for (Trial::Revival), how far it came, and what was waited for: the stage and its part, the register
     // and what it read; then the step of the core and its code.
@@ -157,7 +162,7 @@ struct OffNote {
     }
     static int printStarts(char *text,size_t size) {
         const auto &b=last.bad;
-        return snprintf(text,size,"changes=%u failed=%u failwhy=%u failstep=%u failstage=%u failsub=%u failreg=%x failraw=%x failcore=%u failcode=%x gone=%u",last.changes,b.count,b.why,b.step,b.stage,b.sub,b.reg,b.raw,
+        return snprintf(text,size,"self=%u changes=%u failed=%u failwhy=%u failstep=%u failstage=%u failsub=%u failreg=%x failraw=%x failcore=%u failcode=%x gone=%u",last.self,last.changes,b.count,b.why,b.step,b.stage,b.sub,b.reg,b.raw,
             b.core,b.code,unsigned(last.why==OffState::Gone));
     }
     static int print(char (&text)[room]) {
