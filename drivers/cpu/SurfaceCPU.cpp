@@ -160,7 +160,7 @@ private:
     unsigned asleep;                     // the system is going to sleep
     unsigned firstWhy;                   // why the first group's way was given up, 0: not
     static inline SurfaceCPU *told;      // who hears of the changes
-    bool lost[clusters];                 // the level may be another one than governor[].at: the next look sets it, whatever it is
+    bool lost[clusters];                 // the last message about the level has failed, and it may be another one than governor[].at: the next look sets it, whatever it is
     bool direct[clusters], governed[clusters], known, noFast, again;      // AGAIN: the last start broke off in a step, for the first time
     surface6::TrialNoteOf<surface6::DataNote> trial{};
     Scmi::Answer answer{};
@@ -320,10 +320,13 @@ unsigned SurfaceCPU::set(unsigned n, unsigned place)
     if (direct[n]) {
         Still still;
         drop.set(n, of[n].name(place));
+        lost[n] = false;
         return 0;
     }
     const uint32_t to[2] = {n, of[n].name(place)};
-    return ask(Scmi::SetLevel, to, 2);
+    const unsigned why = ask(Scmi::SetLevel, to, 2);
+    lost[n] = why;
+    return why;
 }
 
 void SurfaceCPU::fuse()
@@ -609,7 +612,6 @@ void SurfaceCPU::arrange(unsigned who, unsigned mode, bool again)
         const unsigned want = g.turn(mode, who == n + 1, power, now);
         if ((want == g.at && !again && !lost[n]) || !governed[n]) return;
         if (set(n, want)) { ++fails; return; }          // the next look tries it again
-        lost[n] = false;
         ++sets;
         g.at = want;
         moved(n);
@@ -768,7 +770,7 @@ void SurfaceCPU::firstStep(unsigned to)
     const unsigned was = g.at;
     firstWhy = 0;
     if (!to) {                          // by message again
-        if (direct[0]) { listen(false); direct[0] = false; if ((lost[0] = set(0, was))) ++fails; }
+        if (direct[0]) { listen(false); direct[0] = false; if (set(0, was)) ++fails; }
         __atomic_store_n(&firstDone, 0, __ATOMIC_RELEASE);
         return;
     }
@@ -786,7 +788,7 @@ void SurfaceCPU::firstStep(unsigned to)
             log.line("Surface M64 cpufirst step=1 set=%u said=%u word=%u name=%u\n", place, said, word, of[0].name(place));
             if (said != place || word != of[0].name(place)) firstWhy = 3;
         }
-        if ((lost[0] = set(0, was))) { ++fails; firstWhy = firstWhy ? firstWhy : 2; }
+        if (set(0, was)) { ++fails; firstWhy = firstWhy ? firstWhy : 2; }
     } else if (to == 2) {
         firstWhy = firstWrite(was, "same");
         if (!firstWhy) (void)surface6::DataNote::write(firstNote, "fine");      // or the next start would take it for a step that never ended
@@ -802,7 +804,7 @@ void SurfaceCPU::firstStep(unsigned to)
             (void)set(0, was);          // so that IdleClock.h knows it
         }
     }
-    if (firstWhy && to > 1 && (lost[0] = set(0, was))) ++fails;
+    if (firstWhy && to > 1 && set(0, was)) ++fails;
     log.line("Surface M64 cpufirst step=%u why=%u direct=%u\n", to, firstWhy, direct[0]);
     __atomic_store_n(&firstDone, firstWhy ? 9 : int(to), __ATOMIC_RELEASE);     // 9: nothing more in this start
 }
@@ -909,10 +911,14 @@ unsigned SurfaceCPU::govern()
             restless |= governed[n] && busy[n] >= surface6::CpuGovernor::surely && !governor[n].resting && !governor[n].slow(power);
         }
         fall(busy);
-        if (const int step = __atomic_load_n(&firstWanted, __ATOMIC_RELAXED), done = __atomic_load_n(&firstDone, __ATOMIC_RELAXED); governed[0] && done != 9 && step != done && (!step || step == done + 1)) {
-            firstStep(unsigned(step));
-            (void)load(busy, together);
-            continue;
+        if (const int step = __atomic_load_n(&firstWanted, __ATOMIC_RELAXED), done = __atomic_load_n(&firstDone, __ATOMIC_RELAXED); governed[0] && done != 9 && step != done) {
+            if (!step || step == done + 1) {
+                firstStep(unsigned(step));
+                (void)load(busy, together);
+                continue;
+            }
+            int late = step;                // from somebody who was slow while others went back to 0: it counts for nothing
+            (void)__atomic_compare_exchange_n(&firstWanted, &late, done, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
         }
         surface6::QuietNote::add(quiet.who, passed, governor[0].mhz[governor[0].at], governor[1].mhz[governor[1].at]);
         surface6::QuietNote::sets = sets;
@@ -949,7 +955,6 @@ unsigned SurfaceCPU::govern()
             } else {
                 ++sets;
                 inRow = 0;
-                lost[n] = false;
                 g.at = want;
                 moved(n);
             }
