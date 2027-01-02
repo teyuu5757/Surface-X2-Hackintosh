@@ -86,7 +86,7 @@ Everything here was seen on the Surface itself. "Not tested" means just that.
 
 | Feature | State | Details |
 | --- | :---: | --- |
-| Internal display | 🟢 | Works. 2880 × 1920 at 120 or 60 Hz. After a second without changes it goes down to 30 Hz, and back at once when something changes. Whether dark pictures flicker has not been looked at by itself |
+| Internal display | 🟢 | Works. 2880 × 1920 at 120 or 60 Hz, at most 90 Hz in the saving mode. After a second without changes it goes down to 30 Hz, and back at once when something changes. Whether dark pictures flicker has not been looked at by itself |
 | Brightness | 🟢 | Works. Follows the light in the room and can be adjusted by hand, from 2 to 600 nits |
 | Touch | 🟢 | Works. Several fingers, up to 122 reports a second. One finger that slides up or down along the right edge sets the brightness, and a swipe up from the lower edge brings a hidden Dock. Gestures with two fingers and the pen are not tested |
 | Automatic rotation | 🟢 | Works. The picture turns in all four directions, and the touches and the volume buttons with it. Upside down the left and right speakers change places, which has not been listened to |
