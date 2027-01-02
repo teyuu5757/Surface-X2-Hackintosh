@@ -8,6 +8,16 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.6 (2027-01-02)
+
+**The GPU's completion interrupt is no longer given up by mistake, and the Wi-Fi card really hears that it may rest.**
+
+- **Repaired: the GPU's completion interrupt could be taken for useless.** In the moment of a change of rings the driver counted one job too few. If nobody used the machine at the first start of a new version, it believed that more than a hundred jobs had ended without an interrupt, and that version looked by itself all the time from then on. Now the count only goes up, and one less is not taken for billions. All earlier versions have the mistake; 1.1.5 met it at its first start.
+- **The command to rest now reaches the Wi-Fi card's radio.** Until now `debug.surface_wifi_rest` did nothing, because the command ended inside the driver. The switch is off after every start, and stays so until it has been measured.
+- **The entry for 0.9.31 is corrected.** It said that the radio sleeps between packets on the battery. It never did.
+- **The graphics driver notes very long work in the system's log.** Only work that had the GPU for 20 milliseconds or more, and at most 8 lines for each program; it is to show what is drawn when the picture stands still for a moment about 6 seconds after a start. How things are drawn has not changed. The driver has a new number, `27_3_1_1_6`; at the first start shaders may have to be compiled again, which makes that start a little slower (inferred).
+- **When a motion sensor reports an error, the journal also keeps the error's number and who sent it.** Two or three minutes after a start there are five refusals, at a time when we had asked for nothing; the reason is not known yet.
+
 ## 27.3-1.1.5 (2027-01-02)
 
 **A restart in order is no longer taken for a crash, and the disk is written less at rest.**
@@ -1102,7 +1112,7 @@ Idle, the machine draws a third less, and the fan stops. "Battery" in System Set
 - **The link to the internal SSD rests now, and that is the largest part.** The PCI Express link between the processor and the disk stood ready at full speed even with nothing to carry. The firmware had set up its deep rest at both ends; only the last switch was off (ASPM L1).
 - **Three supplies go down when nobody needs them.** The NPU and the video unit each asked for the highest level of CX, MXC and MMCX and never let go. Now all wishes are kept in one place and the highest counts; otherwise it is the "nominal" level that the rest of the chip needs. A film or work on the NPU raises them as before.
 - **The link to the Wi-Fi card rests as well.**
-- **On the battery the Wi-Fi radio sleeps between packets, and the disk goes to a low power state by itself.** For the radio macOS says when; until now we ignored it. On the charger neither changes, because both make the first answer after a pause a little slower.
+- **On the battery the Wi-Fi radio sleeps between packets, and the disk goes to a low power state by itself.** For the radio macOS says when; until now we ignored it. On the charger neither changes, because both make the first answer after a pause a little slower. (Correction: the radio's half never worked, the command did not reach the card; see 1.1.6.)
 - **The battery page.** The system image had macOS's record of power use switched off, so "Battery" had no history. It is on now, Guoguang's way. It takes some use until there is a curve.
 - Each has a switch for root: `debug.surface_disk_link`, `surface_disk_rest`, `surface_wifi_link`, `surface_wifi_rest`.
 
