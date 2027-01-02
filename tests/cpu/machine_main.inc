@@ -275,6 +275,10 @@ int main(int argc, char **argv)
     assert(utilityWanted == 2841);
     utilityWanted = 0;
 
+    // How long the work stays with the slower cores.
+    assert(stayWanted == 0);
+    stayWanted = 0;
+
     if (argc > 1 && !strcmp(argv[1], "desk")) {
         deskSeconds = 90;
         if (argc > 2) {          // "desk idle": with and without the clock of cores without work
