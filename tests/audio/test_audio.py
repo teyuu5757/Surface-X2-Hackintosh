@@ -22,6 +22,13 @@ class Audio(unittest.TestCase):
             done = subprocess.run([tool], capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stdout.splitlines()[-1:]), (0, ["PASS"]), done.stderr[-2000:])
 
+    def test_pace(self):
+        """How often the thread looks without sound and with it, and the doorbell."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "test"
+            subprocess.run(["clang++", "-std=c++17", "-O1", *FLAGS, Path(__file__).with_name("sound_pace.cpp"), "-o", tool], check=True)
+            subprocess.run([tool], check=True, timeout=60)
+
     def test_quiet(self):
         """The gain of the amplifiers is the lowest there is, and the speaker block cannot be made louder than Linux lets it on this model. A
         higher number in 0x34b1 is quieter: whoever lowers it makes the speakers louder (27.3-0.1.9 nearly did)."""

@@ -22,6 +22,14 @@ class Buttons(unittest.TestCase):
                             str(ROOT / "tests/buttons/buttons.cpp"), "-o", str(binary)], check=True)
             print(subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout, end="")
 
+    def test_waits(self):
+        """The driver's thread waits for the chips on the clock, and only the switch brings the sleeps back."""
+        driver = (ROOT / "drivers/buttons/SurfaceButtons.cpp").read_text()
+        self.assertIn("using Chips = surface6::PmicRead<LookBus, 3>;", driver)
+        self.assertEqual(driver.count("IODelay("), 1)
+        self.assertIn("if (naps) IODelay(us); else StillBus::pause(us);", driver)
+        self.assertIn("IOSleep(bad ? unsigned(surface6::Buttons::idleMs) : buttons.rest(now));", driver)
+
     def test_journal(self):
         row = report.decode(LINE)[1]
         self.assertEqual(report.decode(LINE.replace("given=0", "given=1 sleeps=2"))[1]["sleeps"], 2)

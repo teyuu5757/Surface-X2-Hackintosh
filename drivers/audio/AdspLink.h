@@ -96,6 +96,16 @@ template<class Board> struct AdspLink {
         if (++serial > 0x1fffffffu) serial = 1;
         return serial << 3 | low;
     }
+    // Whether the other side has written something that POLL has not seen yet, and more than at the last time that this was asked: what cannot be taken now is no news for ever.
+    uint32_t written = 0;
+    bool brought()
+    {
+        if (!glink.rx.head) return false;
+        const uint32_t at = *glink.rx.head;
+        const bool news = at != written && at != *glink.rx.tail;
+        written = at;
+        return news;
+    }
     int poll()
     {
         if (qcom_glink_poll(&glink) < 0) return Broken;
