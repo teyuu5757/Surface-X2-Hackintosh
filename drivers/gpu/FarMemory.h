@@ -75,6 +75,7 @@ template<class IO> struct FarMemory {
     IO *io=nullptr;                     // whose registers; serve() says it each time
     unsigned bank=0;                    // the GPU's context bank in its SMMU, in bytes
     bool begun=false, ahead=false, numbered=false, knownActlr=false;
+    bool gave=false, aheadOnce=false;   // it has been done in this start: after a recovery it is done again whatever the journal says
     unsigned level=0;                   // of the cache, as it is
     unsigned triedCache=0, triedPrefetch=0, lookedFor=0;
     unsigned why=Fine, mmuWhy=Fine, stepWhy=Fine;
@@ -145,9 +146,10 @@ private:
         }
         if (!level) return;
         constexpr unsigned scid=shares[0];
-        if (!io->next("the GPU uses its number",scid)) {why=NotSaid;return;}
+        // 27.3-1.1.18 lost its share with every recovery once the journal was full, and did not say so (measured, 2027-01-03).
+        if (!io->next("the GPU uses its number",scid) && !gave) {why=NotSaid;return;}
         io->wr(Scache1,second(scid));io->wr(Scache0,first(scid));
-        numbered=true;
+        numbered=gave=true;
     }
     void setPrefetch(bool want) {
         mmuWhy=Fine;
@@ -157,10 +159,10 @@ private:
         // What was there first. After a recovery of the GPU the SMMU may still have our bits, and they are not what to go back to.
         if (want && !knownActlr) {actlrBefore=old;knownActlr=true;}
         const unsigned now=(old&~unsigned(Ahead))|(want ? unsigned(Ahead):actlrBefore&Ahead);
-        if (!io->next(want ? "ACTLR with prefetch":"ACTLR as it was",now) && want) {mmuWhy=NotSaid;return;}
+        if (!io->next(want ? "ACTLR with prefetch":"ACTLR as it was",now) && want && !aheadOnce) {mmuWhy=NotSaid;return;}
         io->mmu(at,now);
         actlr=io->mmu(at);
-        if (actlr==now) {ahead=want;return;}
+        if (actlr==now) {ahead=want;aheadOnce|=want;return;}
         io->mmu(at,old);
         mmuWhy=NotTaken;
     }
