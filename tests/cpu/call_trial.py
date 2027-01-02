@@ -22,7 +22,7 @@ ROUNDS = 40
 TRIAL = r"""
 #include <IOKit/IOBufferMemoryDescriptor.h>
 static volatile bool trialOver;
-static volatile unsigned trialLooks, trialAstray, trialDeaf, trialLeft;
+static volatile unsigned trialLooks, trialAstray, trialDeaf, trialLeft, trialIdle;
 
 // A thread that runs sees its own core among those with work, whatever goes on meanwhile.
 void SurfaceCPU::trialThread()
@@ -64,6 +64,8 @@ void SurfaceCPU::callTrial()
     for (unsigned round = 0; round < ROUNDS && !why; ++round) {
         __atomic_store_n(&idleWanted, 1, __ATOMIC_RELAXED);
         unsigned work[clusters] = {}, looked = 0;
+        // From the twentieth round on as beside a film on the Surface: the first group gets no work.
+        if (round == ROUNDS / 2) pick.rest(surface6::CorePick::Slower);
         const unsigned before[clusters] = {drop.group[0].falls, drop.group[1].falls};
         for (unsigned k = 0; k < 50 && !drop.why; ++k) {
             IOSleep(8);
@@ -83,6 +85,7 @@ void SurfaceCPU::callTrial()
             const bool sent = unsigned(ml_get_cpu_number_local()) != i && cpu_xcall(int(i), [](void *p) {
                 auto &a = *static_cast<Ask *>(p);
                 const unsigned here = unsigned(ml_get_cpu_number_local());
+                if (idles(here)) __atomic_fetch_add(&trialIdle, 1u, __ATOMIC_RELAXED);
                 if (idles(here) && !(a.self->drop.core[here].said & 1)) __atomic_fetch_add(&trialDeaf, 1u, __ATOMIC_RELAXED);
                 __atomic_store_n(&a.done, 1u, __ATOMIC_RELEASE);
             }, &ask) == KERN_SUCCESS;
@@ -95,9 +98,13 @@ void SurfaceCPU::callTrial()
         for (unsigned n = 0; n < clusters; ++n) bad += (n ? second : io.mailbox).get(surface6::FastChannel::level) != drop.group[n].target;
         // WORK: percent of one core that the group's cores did together on the average. A group that had next to none has to have fallen.
         for (unsigned n = 0; n < clusters; ++n) { work[n] /= looked; lazy += work[n] < 30 && drop.group[n].falls == before[n]; }
-        IOLog("Surface call trial: round=%u falls=%u+%u work=%u+%u repaired=%u+%u why=%u\n", round, drop.group[0].falls - before[0], drop.group[1].falls - before[1], work[0], work[1],
-              drop.group[0].repaired, drop.group[1].repaired, drop.why);
+        IOLog("Surface call trial: round=%u falls=%u+%u work=%u+%u repaired=%u+%u why=%u idle=%u working=%x+%x\n", round, drop.group[0].falls - before[0], drop.group[1].falls - before[1], work[0], work[1],
+              drop.group[0].repaired, drop.group[1].repaired, drop.why, trialIdle, drop.group[0].working, drop.group[1].working);
+        trialIdle = 0;
     }
+    for (unsigned i = 0; i < count; i += 6) IOLog("Surface call trial: cores from=%u said=%u:%u,%u:%u,%u:%u,%u:%u,%u:%u,%u:%u longest=%u asked=%u\n", i, drop.core[i].rests, drop.core[i].works, drop.core[i + 1].rests,
+        drop.core[i + 1].works, drop.core[i + 2].rests, drop.core[i + 2].works, drop.core[i + 3].rests, drop.core[i + 3].works, drop.core[i + 4].rests, drop.core[i + 4].works, drop.core[i + 5].rests,
+        drop.core[i + 5].works, drop.us(drop.group[i / 6].longest), asked);
     trialOver = true;
     while (__atomic_load_n(&trialLeft, __ATOMIC_ACQUIRE)) IOSleep(1);
     IOLog("Surface call trial: END why=%u heard=%u bad=%u looks=%u astray=%u deaf=%u lazy=%u falls=%u+%u repaired=%u+%u\n", why, heard, bad, trialLooks, trialAstray, trialDeaf, lazy, drop.group[0].falls, drop.group[1].falls,
@@ -185,6 +192,8 @@ def run(work, how):
         sp.run(["/bin/cp", "-c", work / "nvme.img", disk], check=True)
         shutil.copyfile(r.FIRMWARE / "edk2-aarch64-vars.fd", disk / "vars.fd")
         r.boot_part(disk / "nvme.img", *facts["ours"][0])
+        with r.data_volume(disk / "nvme.img") as data:
+            r.service(data, "sleep 100000")             # what an earlier test left there may switch the machine off
         with r.emptied(disk / "nvme.img", 2048):
             r.whole_system(disk, "call", False, watch, 1500, more=("-no-reboot",))
         known, text = r.last_words.words(io.BytesIO(r.partition(disk / "nvme.img", *facts["ours"][0])))
@@ -204,7 +213,12 @@ def run(work, how):
     # While the system starts its services the groups hardly ever rest; how often depends on the emulator's pace. LAZY says that none rested and kept its clock.
     first, second = map(int, said["falls"].split("+"))
     assert first and second > ROUNDS, "the clock did not fall"
-    print(" ", *re.findall(r"round=\d+ (falls=\S+ work=\S+)", (work / f"call-{how}-console.log").read_bytes().replace(b"\0", b"").decode("latin1")), sep="; ")
+    # From the middle on the first group gets no work at all, as beside a film on the Surface. Its cores change no thread any more, so each of them says that it has no work only because it is asked, and
+    # the clock has to fall all the same. (27.3-1.1.15 never let it fall beside a film, and this was one of the two reasons there could be.)
+    lines = re.findall(r"round=(\d+) falls=(\d+)\+\d+ .*?idle=(\d+) working=([0-9a-f]+)\+", (work / f"call-{how}-console.log").read_bytes().replace(b"\0", b"").decode("latin1"))
+    later = [line for line in lines if int(line[0]) > ROUNDS // 2]
+    assert len(later) > ROUNDS // 4 and all(int(falls) and int(idle) >= 5 and working == "0" for _, falls, idle, working in later), later
+    print(" ", *map(" ".join, re.findall(r"round=\d+ (falls=\S+ work=\S+) .*?(idle=\d+ working=\S+)", (work / f"call-{how}-console.log").read_bytes().replace(b"\0", b"").decode("latin1"))), sep="; ")
     print("PASS the scheduler's call in the real kernel, begun and ended", ROUNDS, "times")
 
 
