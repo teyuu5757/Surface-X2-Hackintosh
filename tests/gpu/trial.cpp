@@ -8,6 +8,7 @@
 #include "../../drivers/display/SurfaceScanout.h"
 #include "../../drivers/gpu/GpuTrial.h"
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdio>
 #include <fstream>
@@ -273,6 +274,8 @@ struct Bus {
     unsigned offWish(unsigned) const {return offWished;}
     unsigned offNote(char mark,unsigned us) {assert(mark!='?' || !dark);notes.push_back({mark,us});return mark=='?' ? offAnswer:0;}
     OffState told{};
+    std::vector<std::array<unsigned,3>> said;           // what the journal has of registers that differed
+    template<class T> void offUnlike(const T &t) {for (unsigned i=0;i<t.offCount;i++) if (t.offIs[i]!=t.offKept[i]) said.push_back({t.offAt[i],t.offKept[i],t.offIs[i]});}
     void offSay(const OffState &s) {told=s;if (mute) assert(s.naps && s.us==OffState::slumber);}
     // The GMU, after a while without work. It does not if somebody holds the power.
     bool collapse() {
@@ -536,7 +539,7 @@ struct Bus {
         // The Surface's RB_CMP_NC_MODE_CNTL reads back without bit 17. In test 3 the shader core's registers read nothing at all
         // before the CP runs, which the Surface has not been asked.
         if (!guard.may(dw,false)) return ~0u;
-        if (dw==0xe11 && comes && offTicks) {--comes;comeIn();return regs[dw]^2;}
+        if (dw==0xe11 && comes && guard.on==OffGate::Guarded) {--comes;comeIn();return regs[dw]^2;}
         assert(!dark || !graphics(dw));
         if (dw>=0x1434a && dw<0x14a00) return 1;            // the votes have gone out
         if (dw==0x8f00) return regs[dw]&~0x20000u;
@@ -1136,7 +1139,7 @@ static void recovery() {
 // The GPU switches itself off between two pictures (GpuOff.h). In every case the model stops at a look at a register of a part that is off, and the service goes on to its end afterwards.
 static void offs() {
     using O=OffState;
-    enum Case {Goes,Refuses,Silent,Loses,Trespass,Hangs,HangsDeaf,DeafWatch,LeavesDark,LeavesDeaf,NoDisk,DiedLast,SwitchedOff,Changed,NeverDark,Busy,Rehearse,RehearseHang,RehearseThenReal,RehearseMoves,Switches,Comes,Cases};
+    enum Case {Goes,Refuses,Silent,Loses,Trespass,Hangs,HangsDeaf,DeafWatch,LeavesDark,LeavesDeaf,NoDisk,DiedLast,SwitchedOff,Changed,NeverDark,Busy,Rehearse,RehearseHang,RehearseThenReal,RehearseMoves,Switches,Comes,Later,Crowded,Cases};
     for (unsigned how=0;how<Cases;how++) {
         Pool pool{};
         Bus bus(pool);
@@ -1148,8 +1151,8 @@ static void offs() {
         bus.offAnswer=how==NoDisk ? O::NoNote:how==DiedLast ? O::Died:0;
         if (how==Loses) bus.loses=0x62;
         const bool practice=how>=Rehearse && how<=RehearseMoves;
-        bus.most=practice ? 6000:400;
-        bus.comes=how==Comes ? 3:0;
+        bus.most=practice ? 6000:how==Later ? 3000:how==Crowded ? 24000:400;
+        bus.comes=how==Comes;
         unsigned began=0, refused=0;
         bool worked=false;
         bus.display=[&] {
@@ -1158,9 +1161,13 @@ static void offs() {
             if (how==Busy && n>=10 && n<300) turnip::rounds=1;      // something is always under way
             if (how==Busy && n==299) {assert(!bus.turns);turnip::rounds=0;}
             // A job for the sleeping GPU, and then a rest in which it goes off again.
+            // Long in use, and then one register does not come back any more.
+            if (how==Later && n==2000) {assert(t.off.state==O::On && t.off.compares>3 && !t.off.unequal);bus.loses=0xe12;}
             const bool slow=how==Switches;
             if (n%(slow ? 6:3)==0 && bus.dark) bus.wr(0x807,bus.regs[0x807]);
             else if (n%(slow ? 6:3)==(slow ? 5:1) && how!=NeverDark) (void)bus.collapse();
+            // Never a pause while it is on: it can not be compared.
+            if (how==Crowded) turnip::rounds=bus.guard.on==OffGate::Guarded && !bus.dark;
             if (n==200) {
                 if (how==Trespass || how==Rehearse || how==RehearseThenReal) {
                     const unsigned got=bus.rd(0x806);
@@ -1174,10 +1181,11 @@ static void offs() {
                 if (how==Changed) bus.offWished=1000;
             }
             if (how==DeafWatch && bus.turns==1) bus.deaf=true;       // from the first look on, when it has just come back
-            if (how==Rehearse && n==5500) {assert(t.off.compares==17 && !t.off.tries && t.off.holds==17 && bus.guard.passed[OffGate::Thread]>1000 && bus.guard.passed[OffGate::Handler]>50 && bus.guard.passed[OffGate::Fence]>50 && t.off.state==O::Rehearsal && t.off.us==1 && !bus.turns && bus.guard.refused==2 && !bus.dark);bus.offWished=0;}
+            if (how==Rehearse && n==5500) {assert(t.off.compares==17 && !t.off.unequal && t.off.holds==17 && bus.guard.passed[OffGate::Thread]>1000 && bus.guard.passed[OffGate::Handler]>50 && bus.guard.passed[OffGate::Fence]>50 && t.off.state==O::Rehearsal && t.off.us==1 && !bus.turns && bus.guard.refused==2 && !bus.dark);bus.offWished=0;}
             if (how==RehearseThenReal && n==300) bus.offWished=300;
             if (how==RehearseMoves && n%700==0) bus.regs[0xe11]^=2;
             // A change of rings: what it takes from the pipes is back when the job is through.
+            if (how==Switches && bus.turns && !bus.offs) assert(t.off.waiting==(bus.guard.on==OffGate::Open));
             if (how==Switches) {const bool now=bus.turns && n%6<3;if (now!=(turnip::rounds!=0)) {bus.regs[0xe11]^=2;turnip::rounds=now;}}
             if (practice && n%50==20) {
                 // Somebody else's work meanwhile: a job, and its interrupt.
@@ -1214,7 +1222,8 @@ static void offs() {
         case Refuses: assert(marks=="?-" && o.state==O::Ended && o.why==O::Refused && bus.turns==1 && !bus.revivals && !bus.offs);break;
         // The GMU is started once more, without the message.
         case Silent: assert(marks=="?-" && o.state==O::Ended && o.why==O::NoAnswer && bus.turns+bus.revivals==2 && !bus.offs);break;
-        case Loses: assert(marks=="?-" && o.why==O::Differs && o.tries==4 && o.unlike==1 && o.unlikeAt==0x62 && (o.was^o.is)==0x10 && bus.turns==2 && !bus.revivals);break;
+        case Loses: assert(marks=="?-" && o.why==O::Differs && o.tries==4 && o.unequal==4 && o.compares==4 && o.unlike==1 && o.unlikeAt==0x62 && (o.was^o.is)==0x10 && bus.turns==2 && !bus.revivals &&
+            bus.said.size()==4 && bus.said[0]==(std::array<unsigned,3>{0x62,o.was,o.is}));break;
         case Trespass: assert(marks=="?-" && o.why==O::NoVote && bus.turns==2 && !bus.revivals && bus.guard.refused==refused);break;
         case Hangs: case HangsDeaf:
             assert(marks=="?-" && worked && o.why==O::Hung && bus.turns==1 && bus.revivals==1 && turnip::poweredThen==(how==Hangs) && turnip::revives==2);break;
@@ -1228,9 +1237,12 @@ static void offs() {
         case Rehearse: assert(marks.empty() && o.state==O::Not && !bus.turns && !bus.offs && !o.held);break;
         case RehearseThenReal: assert(marks=="-" && o.state==O::Ended && o.why==O::NoVote && !bus.turns && !bus.offs);break;
         // With a job under way nothing is compared, and what one comes into is not counted; then all is as it was.
-        case Switches: assert(marks=="?+" && o.state==O::On && !o.tries && !o.unlike && !o.spoilt && bus.turns==1);break;
-        case Comes: assert(marks=="?+" && o.state==O::On && !o.tries && o.spoilt==3 && bus.turns==1);break;
-        case RehearseMoves: assert(marks.empty() && o.state==O::Rehearsal && o.compares==17 && o.tries>2 && o.tries<17 && o.unlikeAt==0xe11 && !bus.guard.refused && !bus.turns);break;
+        case Switches: assert(marks=="?+" && o.state==O::On && !o.unequal && !o.unlike && !o.spoilt && o.compares && bus.turns==1 && bus.said.empty());break;
+        case Comes: assert(marks=="?+" && o.state==O::On && !o.unequal && o.spoilt==1 && o.compares && bus.turns==1);break;
+        case Later: assert(marks=="?-" && o.why==O::Differs && o.unequal==4 && o.compares>7 && o.unlikeAt==0xe12 && bus.turns==2 && bus.said.size()==4);break;
+        // Nothing was wrong, but nobody could say so.
+        case Crowded: assert(marks=="?-" && o.why==O::Unproven && !o.compares && !o.unequal && o.entries>100 && bus.turns==2);break;
+        case RehearseMoves: assert(marks.empty() && o.state==O::Rehearsal && o.compares==17 && o.unequal>2 && o.unequal<17 && bus.said.size()==o.unequal && o.unlikeAt==0xe11 && !bus.guard.refused && !bus.turns);break;
         case RehearseHang: assert(marks.empty() && o.state==O::Rehearsal && bus.revivals==1 && !bus.turns);break;
         }
     }
@@ -1255,6 +1267,20 @@ static void offs() {
         t.offDone();
         assert(!bus.guard.votes);
     }
+    // How long a job waits for it, by length; whether its firmware was busy with something else; and how long it was off.
+    {
+        Pool pool{};
+        Bus bus(pool);
+        Trial<Bus,Pool> t(bus,pool,images());
+        bus.us=100000;t.off.us=300;t.talkedAt=bus.us-700;
+        const unsigned took[]={0,149,150,249,299,499,500,999,1000,1999,2000,90000};
+        for (const unsigned us:took) t.offWoke(us,us<500 ? 200:1300);
+        const unsigned in[]={2,1,1,1,1,2,2,2};
+        for (unsigned i=0;i<O::wakeSteps;i++) assert(t.off.wakeIn[i]==in[i]);
+        assert(t.off.talked==5 && t.off.rested==6000);        // not the one of 500: that was over before
+        t.talking=1;t.offWoke(600,0);assert(t.off.talked==6 && t.off.rested==6000);
+        t.off.us=0;t.offWoke(100,5000);assert(t.off.rested==6000);
+    }
     // The gate by itself: the fence's registers may be written, not read; the way to another ring is open while the core keeps it on.
     {
         OffGate g;
@@ -1269,7 +1295,7 @@ static void offs() {
         for (int us:{0,1,2,100,300,20000}) assert(OffState::allowed(us));
         for (int us:{-1,3,99,20001}) assert(!OffState::allowed(us));
     }
-    puts("PASS a GPU that switches itself off: every look at it is held first, and twenty-two ways it may go");
+    puts("PASS a GPU that switches itself off: every look at it is held first, and twenty-four ways it may go");
 }
 // The whole GPU goes down for a dark display (GpuOff.h, slumber).
 static void naps() {

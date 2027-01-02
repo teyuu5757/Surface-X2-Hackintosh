@@ -532,6 +532,19 @@ struct Device {
         journal.flush();
         return why;
     }
+    // Every register that was not as before, with its pipe, what it was and what it is. Not for ever: the first lines tell it all.
+    unsigned offLines=0;
+    template<class T> __attribute__((noinline)) void offUnlike(const T &t) {
+        char text[200];
+        int n=0;
+        unsigned in=0;
+        for (unsigned i=0;i<t.offCount && i<t.offMost && offLines<60;i++) {
+            if (t.offIs[i]!=t.offKept[i]) {n+=snprintf(text+n,sizeof(text)-size_t(n)," %u:%x %x>%x",t.offAt[i]>>16,t.offAt[i]&0xffff,t.offKept[i],t.offIs[i]);++in;}
+            if (!in || (in<6 && i+1<t.offCount)) continue;
+            journal.line("M7 turnip off unlike number=%u state=%u:%s\n",t.off.compares,t.off.state,text);
+            ++offLines;n=0;in=0;
+        }
+    }
     // Into the journal when it changes, and every minute while it is on; for debug.surface_gpu_offstate at every look.
     unsigned offSaid=0, offSaidAt=0;
     __attribute__((noinline)) void offSay(const OffState &s) {
