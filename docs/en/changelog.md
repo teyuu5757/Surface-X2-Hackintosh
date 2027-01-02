@@ -18,6 +18,13 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - **The entry for 0.9.31 is corrected.** It said that the radio sleeps between packets on the battery. It never did.
 - **The graphics driver notes very long work in the system's log.** Only work that had the GPU for 20 milliseconds or more, and at most 8 lines for each program; it is to show what is drawn when the picture stands still for a moment about 6 seconds after a start. How things are drawn has not changed. The driver has a new number, `27_3_1_1_6`; at the first start shaders may have to be compiled again, which makes that start a little slower (inferred).
 - **When a motion sensor reports an error, the journal also keeps the error's number and who sent it.** Two or three minutes after a start there are five refusals, at a time when we had asked for nothing; the reason is not known yet.
+- [Measured] 240 pictures all correct and none late, Live Text correct, `films same`, all 41 kinds of drivers there, memory complete, no crash, confirmed.
+- [Measured] This first start also stood at the lock screen with hardly any work for the GPU, the same situation in which 1.1.5 gave the interrupt up. This time it was kept: 18 jobs ended and all 18 were heard of. It takes over for good after 200 jobs, which had not been reached when this was written.
+- [Measured] The new log lines show what is drawn about 6 seconds after the start: two heavy pictures of WindowServer, with 38 and 28 render passes, which took the GPU 65 and 54 ms. Why they are so heavy is not known.
+- [Measured, 1.1.5] The lock screen with its moving wallpaper takes 13.5 W for the whole machine at 99.7 pictures a second. With the GPU held to at most 915, 760 and 572 MHz it takes 0.7, 1.3 and 1.6 W less; the first two keep the number of pictures, 572 MHz falls to 78. The saving mode saves 3.5 W altogether, 45 % of it by the GPU and 55 % by the processors.
+- [Measured, 1.1.5] Preferring the slower group of cores saves 0.9 W, but small programs start 52 % slower and calculations take 18 % longer, so it stays as it is.
+- [Host] 86 groups of tests pass. The new video test makes the old service wait for 6 pictures without end, and passes with the new one.
+- Not known: whether every program goes on when the video unit really fails again; this is being tried on the machine. Why the firmware reports this error (`0x5000003`). How much the Wi-Fi card saves by resting.
 
 ## 27.3-1.1.5 (2027-01-02)
 
