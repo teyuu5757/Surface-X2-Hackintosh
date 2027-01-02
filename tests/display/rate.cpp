@@ -6,6 +6,7 @@
 // in force, and a link whose numbers must agree with the interface's.
 #include "../../drivers/display/PanelRate.h"
 #include "../../drivers/display/PanelStill.h"
+#include "../../drivers/display/FollowProof.h"
 #include "../../drivers/display/PanelClock.h"
 #include "../../drivers/display/DisplayMap.h"
 #include <cassert>
@@ -25,6 +26,8 @@ struct Panel {
     unsigned minimum = 0;           // of lines of blank that it needs before it runs dry
     // Longer refreshes (PanelStill.h): the words in force, what the panel was told, and what may go wrong with it.
     unsigned most = 0, dpcd = 0x01017777;
+    // FollowProof.h: the lines stop at the end of the usual refresh; a new length is not taken, or is taken at once; the next refresh after a long one is too long.
+    bool halts = false, rigid = false, live = false, lazy = false;
     bool follows = false, deaf = false, short_ = false, blunt = false, looses = false, drops = false, thirsty = false, sticky = false;
     bool follow(bool on) { run(900); if (deaf && on) return false; follows = on; return true; }
     unsigned sink() { run(700); return dpcd; }
@@ -55,7 +58,7 @@ struct Panel {
             if (pending && !stuck) {
                 pending = false; r[Rate::flush] &= ~(1u << 31);
                 lines = r[Rate::period] / 1520;
-                most = r[0x3927c] / 1520;
+                if (!rigid || !most) most = r[0x3927c] / 1520;
                 assert(r[Rate::end] == r[Rate::period] - 1 && r[Rate::start] == 1520 * (lines - 1920) + 80);
                 if (dries && lines == 1952) r[0x14] |= 1u << 22;
             }
@@ -69,7 +72,7 @@ struct Panel {
         run(0.4);
         const bool counts = always || (r[Rate::countEnable] & 3) == 3;
         if (off == Rate::frame) return counts ? frames : 0;
-        if (off == Rate::line) return counts ? unsigned((ns - line0) / lineNs) : 0;
+        if (off == Rate::line) { const unsigned l = counts ? unsigned((ns - line0) / lineNs) : 0; return halts && l >= lines ? lines - 1 : l; }
         return r[off];
     }
     void set(unsigned off, unsigned v)
@@ -86,6 +89,11 @@ struct Panel {
         if (off == 0x39270 && !v && (r[off] & 1) && ns - line0 > lines * lineNs) line0 = ns - length0() * lineNs;
         if (off == 0x3927c && drops) v = 0;
         r[off] = v;
+        if (off == 0x3927c && live && most) {
+            most = v / 1520;
+            assert(!(r[0x39270] & 1) || ns - line0 < most * lineNs);        // what happens beyond the new end is not known
+        }
+        if (off == 0x39270 && lazy && !v && ns - line0 < lines * lineNs) line0 += 300 * lineNs;
         if (off == Rate::countEnable) assert(!always);
         if (off == Rate::flush) { assert(v == 1u << 31 && r[Rate::intfFlush] == 0x20); pending = true; }
         if (off == Rate::period) assert(held && unsigned((ns - line0) / lineNs) < 14);
@@ -205,6 +213,31 @@ int main()
     assert(prove([](Panel &p) { p.looses = true; }) == StillWhy::Lost);
     assert(prove([](Panel &p) { p.thirsty = true; }) == StillWhy::Dry);
     assert(prove([](Panel &p) { p.sticky = true; }) == StillWhy::Back);
+    // 27.3-1.1: what following the content takes for granted (FollowProof.h). Afterwards the longest refresh is four steps again, and none is long.
+    auto follow = [](auto spoil) {
+        Panel p; Rate r{p};
+        assert(!r.inspect() && !r.change(r.fast));
+        PanelStill<Panel> still;
+        assert(!still.prove(p, r));
+        spoil(p);
+        FollowProof<Panel> proof;
+        const double began = p.ns;
+        const unsigned why = proof.prove(p, r);
+        assert(!(p.r[0x39270] & 1) && p.ns - began < 1.2e9);
+        if (why != FollowWhy::Busy && why != FollowWhy::Latch && why != FollowWhy::Kept) assert(p.r[0x3927c] == 4 * 1952 * 1520);
+        if (!why) assert(proof.line > 2500 && proof.atOnce > (p.live ? 16000u : 33000u) && proof.atOnce < (p.live ? 17000u : 34000u) && Rate::right(proof.back, 120));
+        return why;
+    };
+    assert(follow([](Panel &) {}) == FollowWhy::Fine);
+    assert(follow([](Panel &p) { p.live = true; }) == FollowWhy::Fine);
+    assert(follow([](Panel &p) { p.r[Rate::flush] = 3; }) == FollowWhy::Busy);
+    assert(follow([](Panel &p) { p.halts = true; }) == FollowWhy::Line);
+    assert(follow([](Panel &p) { p.stuck = true; }) == FollowWhy::Latch);
+    assert(follow([](Panel &p) { p.drops = true; }) == FollowWhy::Kept);
+    assert(follow([](Panel &p) { p.rigid = true; }) == FollowWhy::Length);
+    assert(follow([](Panel &p) { p.lazy = true; }) == FollowWhy::Plain);
+    assert(follow([](Panel &p) { p.looses = true; }) == FollowWhy::Lost);
+    assert(follow([](Panel &p) { p.thirsty = true; }) == FollowWhy::Dry);
     {   // When: a second without a flush, at once over with one, never while something is under way or it is switched off.
         StillClock c{};
         unsigned sent = 5, now = 1000;

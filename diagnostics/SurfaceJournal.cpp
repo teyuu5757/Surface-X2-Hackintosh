@@ -270,6 +270,19 @@ void SurfaceJournal::status()
         if (s>>31&1) journal.line("Surface M61 still result=%u ready=%u off=%u milli=%u cut=%u back=%u sinkbefore=%x sinklong=%x times=%u ms=%u\n",
                      unsigned(s&255),unsigned(s>>8&1),unsigned(s>>9&1),unsigned(s>>32),unsigned(cut),unsigned(cut>>32),unsigned(sink),unsigned(sink>>32),
                      unsigned(use),unsigned(use>>32));
+        // drivers/display/PanelFollow.h, FollowProof.h: only after somebody has switched it on.
+        const auto follow=[](const char *name) {return surface6::numberResource(name);};
+        if (const uint64_t f=follow("SurfaceFollowState"); f>>31&1) {
+            const uint64_t a=follow("SurfaceFollowProof0"),b=follow("SurfaceFollowProof1"),c=follow("SurfaceFollowProof2"),e=follow("SurfaceFollowProof3");
+            journal.line("Surface M61 follow result=%u ready=%u on=%u line=%u two=%u half=%u three=%u atonce=%u plain=%u cut=%u back=%u sink=%x\n",
+                         unsigned(f&255),unsigned(f>>8&1),unsigned(f>>9&1),unsigned(f>>32),unsigned(a),unsigned(a>>32),unsigned(b),unsigned(b>>32),
+                         unsigned(c),unsigned(c>>32),unsigned(e),unsigned(e>>32));
+            const uint64_t u[]={follow("SurfaceFollowUse0"),follow("SurfaceFollowUse1"),follow("SurfaceFollowUse2"),follow("SurfaceFollowUse3"),
+                                follow("SurfaceFollowUse4"),follow("SurfaceFollowUse5"),follow("SurfaceFollowUse6")};
+            journal.line("Surface M61 followuse one=%u two=%u half=%u three=%u four=%u slowms=%u cuts=%u cutmost=%u odd=%u late=%u halves=%u rebased=%u changes=%u lead=%u\n",
+                         unsigned(u[0]),unsigned(u[0]>>32),unsigned(u[1]),unsigned(u[1]>>32),unsigned(u[2]),unsigned(u[2]>>32),unsigned(u[3]),unsigned(u[3]>>32),
+                         unsigned(u[4]),unsigned(u[4]>>32),unsigned(u[5]),unsigned(u[5]>>32),unsigned(u[6]),unsigned(u[6]>>32));
+        }
         journal.line("Surface M61 ratelink total=%u begin=%u active=%u route=%u latch=%u atline=%u\n",
                      unsigned(link),unsigned(link>>32),unsigned(route),unsigned(route>>32),unsigned(latch),unsigned(latch>>32));
     }

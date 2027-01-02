@@ -180,7 +180,13 @@ class Logs(unittest.TestCase):
         enum = (HERE.parents[1] / "drivers/display/PanelStill.h").read_text().split("enum : unsigned {", 1)[1].split("}", 1)[0]
         self.assertEqual(len(enum.split(",")), len(report.STILL_WHY))
         engine = (HERE.parents[1] / "drivers/display/DisplayEngine.h").read_text()
-        self.assertEqual(re.findall(r"put\(flush,\w+\)", engine), ["put(flush,mask)"])
+        # What is flushed goes one way, which ends a long refresh; the other word is for the length of the refreshes alone (relength), and shows nothing.
+        self.assertEqual(re.findall(r"put\(flush,\w+\)", engine), ["put(flush,mask)", "put(flush,intfBit)"])
+        for tag in ("follow", "followuse"):
+            written = re.search(rf'"Surface M61 {tag} ([^"]*)\\n"', source)[1]
+            self.assertEqual([p.split("=")[0] for p in written.split()], report.FIELDS[tag].split())
+        enum = (HERE.parents[1] / "drivers/display/FollowProof.h").read_text().split("enum : unsigned {", 1)[1].split("}", 1)[0]
+        self.assertEqual(len(enum.split(",")), len(report.FOLLOW_WHY))
 
 
     def test_fan(self):

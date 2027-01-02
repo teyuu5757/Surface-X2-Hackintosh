@@ -147,6 +147,8 @@ struct PointerLink {
     unsigned landed;        // when the last flip was seen on the panel, 0 none
     unsigned since;         // when the oldest move in the pointer under way came
     PointerPace *pace;      // may be null
+    void (*soon)(void *,unsigned us);           // a long refresh is to be ended then (PanelFollow.h); WHO2: the display
+    void *who2;
     void arrived(unsigned now) {
         if (since && pace) pace->arrived(now-since);
         since=0;

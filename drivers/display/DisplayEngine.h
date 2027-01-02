@@ -4,6 +4,7 @@
 // existing split linear GOP mode. No changes to clocks or panel timings.
 #pragma once
 #include "../gpu/Broker.h"
+#include "PanelFollow.h"
 namespace m7 {
 template<class IO> struct SplitDisplay {
     IO &io;
@@ -78,6 +79,7 @@ template<class IO> struct SplitDisplay {
     // Microseconds until the panel takes the next flush, 0 if not known: the
     // counter of lines starts again where the counter of frames moves on.
     unsigned edgeIn() {
+        if (follow.on) return follow.toStep(io.stamp());
         const unsigned at=get(line);
         return total && at<total ? (total-at)*PanelClock::lineNs/1000+1:0;
     }
@@ -93,11 +95,13 @@ template<class IO> struct SplitDisplay {
     int poll() {
         if (!pending) return 1;
         if (!io.live()) return -1;
+        endLong();
         if ((get(flush)&pending) || get(frame)==posted) return 0;
         pending=0;
         if (!owns()) return -1;
         for (unsigned i=0;i<2;i++) if ((visible&(1u<<i)) &&
             get(dma+i*0x2000+20)!=io.glyphAddress(glyph)) return -1;
+        arrived();
         return 1;
     }
     unsigned get(unsigned o) {return io.get(o);}
@@ -111,12 +115,81 @@ template<class IO> struct SplitDisplay {
     static constexpr unsigned longer=0x39270;
     unsigned sent=0;
     bool stretched=false;
-    void send(unsigned mask) {
+    // WAITS: this thread stands here until the panel has it, and ends no long refresh by the clock meanwhile.
+    void send(unsigned mask,bool waits=false) {
         put(flush,mask);
         ++sent;
-        if (stretched) stretch(false);
+        if (!follow.on) {if (stretched) stretch(false);return;}
+        const auto s=spot();
+        const unsigned what=follow.sent(s.at,s.frame,s.line);
+        if (waits || what==PanelFollow::End) {follow.cutAt=0;stretch(false);}
+        else if (what==PanelFollow::Cut) endSoon(follow.cutAt-s.at);
     }
-    bool stretch(bool on) {
+    // The panel's refresh follows what is shown (PanelFollow.h).
+    PanelFollow follow{};
+    static constexpr unsigned longest=0x3927c,intfFlush=ctl+0x110,intf5=1u<<5,intfBit=1u<<31;
+    // Where the panel is. The line belongs to the frame only if that did not move meanwhile.
+    struct Spot {unsigned at,frame,line;};
+    Spot spot() {
+        Spot s{};
+        for (unsigned i=0;i<4;i++) {
+            s.frame=get(frame);s.line=get(line);s.at=io.stamp();
+            if (get(frame)==s.frame) break;
+        }
+        return s;
+    }
+    // The timer comes a little earlier, and the rest is waited for by the clock: timers come late.
+    void endSoon(unsigned left) {io.soon(left>100 ? left-100:0);}
+    // A long refresh is ended for a picture when its step has come. Called by a timer of its own, and by everybody who looks for that picture.
+    void endLong() {
+        if (!follow.cutAt) return;
+        unsigned left=unsigned(follow.cutAt-io.stamp());
+        if (int(left)>200) {endSoon(left);return;}
+        while (int(left)>0) left=unsigned(follow.cutAt-io.stamp());
+        const unsigned now=io.stamp();
+        stretch(false);
+        follow.cut(now);
+    }
+    void unfollow() {
+        if (!follow.on) return;
+        if (stretched) stretch(false);
+        follow.lost();
+        follow.on=false;
+    }
+    // What was flushed is on the panel.
+    void arrived() {
+        if (!follow.on) return;
+        const auto s=spot();
+        if (follow.taken(s.at,s.frame,s.line)) stretch(true,true);
+    }
+    // Once in a step. False: the engine did not take the new length of the refreshes, and the panel has to go on as without all this.
+    bool followed(unsigned nowMs) {
+        if (!follow.on) return true;
+        endLong();
+        const auto s=spot();
+        if (follow.tick(s.at,s.frame,s.line,waiting()!=0,nowMs)) stretch(true,true);
+        if (queued || pending || waiting() || !stretched || !follow.relength(s.at,s.line)) return true;
+        return relength(follow.want);
+    }
+    // LINES: the longest refresh from now on. It counts from the next refresh, which begins at once when this one is behind its first step.
+    bool relength(unsigned lines) {
+        const unsigned width=get(0x39008)>>16;
+        put(longest,width*lines);
+        put(intfFlush,intf5);
+        put(flush,intfBit);
+        stretch(false);
+        for (unsigned i=0;get(flush)&intfBit;i++) {
+            if (i==400) return false;
+            io.pause();
+        }
+        if (get(longest)!=width*lines) return false;
+        follow.relengthed(lines);
+        arrived();
+        return true;
+    }
+    // MINE: of what is under way, the panel has taken all.
+    bool stretch(bool on,bool mine=false) {
+        if (mine) {put(longer,on);stretched=on;return true;}
         if (on && (queued || pending || issued || !owns() || waiting())) return false;
         put(longer,on);
         stretched=on;
@@ -282,7 +355,7 @@ template<class IO> struct SplitDisplay {
     // to drain, the independent INTF5 counter to move, and live readback.
     bool commit(unsigned mask) {
         unsigned before=get(frame);
-        send(mask);
+        send(mask,true);
         for (unsigned i=0;i<500;i++) {
             if (!(get(flush)&mask) && get(frame)!=before) return true;
             io.pause();
@@ -316,6 +389,7 @@ template<class IO> struct SplitDisplay {
     }
     int advance() {
         if (!queued || !io.live()) return -1;
+        endLong();
         if (!issued) {
             const int done=pending ? poll():1;
             if (done<0) return done;
@@ -334,6 +408,15 @@ template<class IO> struct SplitDisplay {
             const unsigned addr=first+(queued-1)*panelBytes;
             put(vig+20,addr);put(vig+0x2000+20,addr+rightBase);
             active=queued;
+            if (follow.on) {
+                const auto s=spot();
+                if (const unsigned lines=follow.rides(s.at,s.line)) {
+                    put(longest,(get(0x39008)>>16)*lines);
+                    put(intfFlush,intf5);
+                    extra|=intfBit;
+                    follow.rode(lines);
+                }
+            }
             edge=get(frame);
             send(3|extra);
             issued=true;
@@ -352,6 +435,7 @@ template<class IO> struct SplitDisplay {
         extra=0;
         issued=false;
         queued=0;
+        arrived();
         return 1;
     }
     bool post(unsigned slot) {
@@ -362,6 +446,7 @@ template<class IO> struct SplitDisplay {
         return false;
     }
     int retire(bool wait) {
+        if (wait && follow.cutAt) {follow.cutAt=0;stretch(false);}
         for (unsigned i=0;i<(wait ? 500u:1u);i++) {
             int result=advance();
             if (result || !wait) return result;
@@ -390,7 +475,7 @@ template<class IO> struct SplitDisplay {
         if (!bits) return true;
         posted=get(frame);
         pending=bits;
-        send(pending);
+        send(pending,!async);
         if (async) return true;
         for (unsigned i=0;i<500;i++) {
             int result=poll();
@@ -503,6 +588,7 @@ template<class IO> struct SplitDisplay {
         }
         if (stretched && io.live()) stretch(false);
         stretched=false;
+        follow.lost();
         if (!valid || !io.live()) return false;
         unsigned addr=active ? first+(active-1)*panelBytes:boot;
         for (unsigned i=0;i<2;i++) {
