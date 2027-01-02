@@ -107,6 +107,17 @@ class AdrenoTests(unittest.TestCase):
             subprocess.run(["clang", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
+    def test_long_work(self):
+        """What the GPU driver tells of in the system's log: LongWork.h as the patch brings it."""
+        patch = next((ROOT / "drivers/gpu/turnip/patches").glob("0033-*.patch")).read_text()
+        header = patch[patch.index("+++ b/driver/LongWork.h"):].split("\ndiff --git")[0].split("\n")[2:]
+        self.assertTrue(all(line[:1] == "+" for line in header if line))
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "LongWork.h").write_text("\n".join(line[1:] for line in header) + "\n")
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", folder,
+                            ROOT / "tests/gpu/long_work.cpp", "-o", f"{folder}/long"], check=True)
+            self.assertIn("PASS", subprocess.run([f"{folder}/long"], check=True, capture_output=True, text=True, timeout=60).stdout)
+
     def test_frequency(self):
         self.run_host(HERE / "scale.cpp")
         self.run_host(HERE / "ladder.cpp")

@@ -260,6 +260,15 @@ static void line() {
     // Without enough work there is nothing to judge by.
     fresh();
     {Boot s;start(s);s.run(40000,0,5);assert(line.heed==turnip::Listen && note()=="line  0s");s.run(3000,10);assert(line.heed==turnip::Rely);}
+    // 27.3-1.1.6: in the dark there are six jobs a minute. None has ended since it is listened to, and the count is one less for a moment: that is no hundred jobs that nobody told of.
+    fresh();
+    {
+        Boot s;start(s);
+        s.run(5300,0,0);assert(line.heed==turnip::Listen && note()=="line  0s");
+        s.run(17000,0,0);--turnip::now.jobs;s.run(100,0,0);++turnip::now.jobs;s.run(100,0,0);
+        assert(line.heed==turnip::Listen && note()=="line  0s");
+        s.run(11000,10);assert(line.heed==turnip::Rely);
+    }
     // Not beside the trial of the rings, nor before WindowServer is there for a while.
     fresh();disk.erase(Driver::ringNote);
     {
@@ -269,7 +278,7 @@ static void line() {
     }
     fresh();
     {Boot s;start(s);for (unsigned i=0;i<20;i++) {turnip::now.served=true;s.run(4000,10);turnip::now.served=false;s.run(200,0,0);}assert(note()=="none" && !heeds[1]);}
-    // Jobs end and nothing is heard, the core gives it up, or it does not get the line: as before, and so it stays in the next starts.
+    // Jobs end and nothing is heard, the core gives it up, or it does not get the line: as before. 27.3-1.1.6: the next start tries once more.
     for (const unsigned how:{0u,1u,2u,3u}) {
         fresh();
         {
@@ -283,16 +292,40 @@ static void line() {
             lineWish=0;s.run(9000,10);lineWish=1;s.run(30000,10);
             assert(heeds[1]+heeds[2]==asked && line.heed==turnip::HeedNot);
         }
-        for (unsigned i=0;i<2;i++) {Boot s;start(s);s.run(40000,10);assert(!heeds[1] && !heeds[2] && note()=="line  0-" && lineNow==-1);}
+        const auto disks=disk;
+        // It was no fault of the line: it is relied on, and proven for good.
+        {
+            Boot s;start(s);
+            s.run(8000,10);assert(note()=="line  1s" && line.heed==turnip::Listen);
+            s.run(12000,10);assert(line.heed==turnip::Rely && note()=="line  1r" && lineNow==1);
+            s.run(60000,10);assert(note()=="line  0+");
+        }
+        // Shut down in good order before that: no blame.
+        disk=disks;
+        {Boot s;start(s);s.run(20000,10);turnip::now.served=false;s.run(100,0,0);assert(note()=="line  0.");}
+        // The machine ends in the second try without a word: no third one.
+        disk=disks;
+        {Boot s;start(s);s.run(8000,10);assert(note()=="line  1s");}
+        {Boot s;start(s);s.run(30000,10);assert(note()=="line  1-" && !heeds[1]);}
+        // Or it is given up again: from now on without it.
+        disk=disks;
+        {
+            Boot s;start(s);turnip::deaf=how==0;turnip::refused=how==3 ? 0xe00002c7:0;
+            s.run(19000,10);
+            if (how==1 || how==2) line.fault=how==1 ? turnip::Storm:turnip::LostSome;
+            s.run(100,10);
+            assert(note()=="line  1-" && line.heed==turnip::HeedNot && lineNow==-1);
+        }
+        for (unsigned i=0;i<2;i++) {Boot s;start(s);s.run(40000,10);assert(!heeds[1] && !heeds[2] && note()=="line  1-" && lineNow==-1);}
     }
     // The machine ends without a word while it is only listened to: never again. While it is relied on: once more, and then never again.
     fresh();
     {Boot s;start(s);s.run(8000,10);assert(note()=="line  0s");}
-    {Boot s;start(s);s.run(30000,10);assert(note()=="line  0-" && !heeds[1]);}
+    for (unsigned i=0;i<2;i++) {Boot s;start(s);s.run(30000,10);assert(note()=="line  1-" && !heeds[1]);}
     fresh();
     {Boot s;start(s);s.run(20000,10);assert(note()=="line  0r");}
     {Boot s;start(s);s.run(20000,10);assert(note()=="line  1r" && line.heed==turnip::Rely);}
-    {Boot s;start(s);s.run(30000,10);assert(note()=="line  2-" && !heeds[1]);}
+    for (unsigned i=0;i<2;i++) {Boot s;start(s);s.run(30000,10);assert(note()=="line  2-" && !heeds[1]);}
     // Shut down in good order before it is proven: no blame; and WindowServer may come back.
     fresh();
     {
@@ -306,7 +339,7 @@ static void line() {
     fresh();
     {Boot s;start(s);broken=true;s.run(40000,10);broken=false;assert(!heeds[1] && !heeds[2] && note()=="none" && lineNow==-1);}
     fresh("rings 0+");
-    {Boot s;start(s);s.run(40000,10);assert(!heeds[1] && note()=="line  0-");}
+    for (unsigned i=0;i<2;i++) {Boot s;start(s);s.run(40000,10);assert(!heeds[1] && note()=="line  1-");}
     fresh();argument=0;
     {Boot s;start(s);s.run(40000,10);assert(!heeds[1] && note()=="none" && lineNow==-1);}
     argument=~0u;

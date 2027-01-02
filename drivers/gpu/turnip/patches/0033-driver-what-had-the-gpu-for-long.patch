@@ -1,0 +1,139 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+driver: what had the GPU for long
+
+Six seconds after every start of the Surface two jobs of WindowServer have the GPU for 50 ms each, at its highest clock, and one picture of the desktop comes 47 ms late
+(27.3-1.1.4, the kernel's journal, "turnip long"). The kernel sees whose jobs they are, not what they draw.
+
+So a command buffer that had the GPU for 20 ms or more is told in the system's log: for how long, since when, how many passes of each kind, and how large the largest was. Eight of a
+program at most. The passes are counted where their encoders are made; nothing that is drawn is different.
+
+tests/gpu/long_work.cpp of the Surface's repository.
+
+diff --git a/driver/BlitEncoder.mm b/driver/BlitEncoder.mm
+--- a/driver/BlitEncoder.mm
++++ b/driver/BlitEncoder.mm
+@@ -27,6 +27,7 @@
+     _samples.start(*_recording);
+     _transfers = std::make_unique<Transfers>(*_recording, _copies, true);
+     _recording->hazards.beginEncoder();
++    _recording->work.blits++;
+     return self;
+ }
+ 
+diff --git a/driver/ComputeEncoder.mm b/driver/ComputeEncoder.mm
+--- a/driver/ComputeEncoder.mm
++++ b/driver/ComputeEncoder.mm
+@@ -25,6 +25,7 @@
+     _type = type;
+     _dispatches = std::make_unique<Dispatches>(*_recording, _copies, type == MTLDispatchTypeSerial);
+     _recording->hazards.beginEncoder();
++    _recording->work.computes++;
+     return self;
+ }
+ 
+diff --git a/driver/LongWork.h b/driver/LongWork.h
+new file mode 100644
+--- /dev/null
++++ b/driver/LongWork.h
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
++// For the system's log: what was in a command buffer that had the GPU for long. The kernel sees how long a ring is busy and with whose jobs, but not what they draw.
++#pragma once
++#include <atomic>
++#include <stdint.h>
++
++struct LongWork {
++    static constexpr uint64_t Nanoseconds = 20000000;  // more than two refreshes of the panel
++    static constexpr uint32_t Most = 8;                // of one program, for some have such work all the time
++
++    uint32_t renders = 0, computes = 0, blits = 0;     // passes
++    uint32_t width = 0, height = 0;                    // of the largest render pass
++    void render(uint32_t w, uint32_t h) {
++        renders++;
++        if (uint64_t(w) * h > uint64_t(width) * height) width = w, height = h;
++    }
++    // Whether this one is to be told. TOLD: how many of this program were.
++    static bool tell(uint64_t took, std::atomic<uint32_t> &told) {
++        return took >= Nanoseconds && told.load(std::memory_order_relaxed) < Most && told.fetch_add(1, std::memory_order_relaxed) < Most;
++    }
++};
+diff --git a/driver/ParallelRenderEncoder.mm b/driver/ParallelRenderEncoder.mm
+--- a/driver/ParallelRenderEncoder.mm
++++ b/driver/ParallelRenderEncoder.mm
+@@ -19,6 +19,7 @@
+     NSString *problem = nil;
+     if (!_pass.make(descriptor, &problem))
+         commandBuffer->_recording->fail([@"parallelRenderCommandEncoderWithDescriptor: " stringByAppendingString:problem]);
++    commandBuffer->_recording->work.render(_pass.width(), _pass.height());
+     return self;
+ }
+ 
+diff --git a/driver/Recording.h b/driver/Recording.h
+--- a/driver/Recording.h
++++ b/driver/Recording.h
+@@ -2,6 +2,7 @@
+ // What is encoded for one command buffer, of Metal 3 or of Metal 4: the commands, what they need and wait for, and why they cannot run.
+ #pragma once
+ #import "Barriers.h"
++#import "LongWork.h"
+ #import "Upkeep.h"
+ 
+ #include <initializer_list>
+@@ -60,6 +61,7 @@
+ 
+     AdrenoDevice *__unsafe_unretained const device;
+     Hazards hazards;
++    LongWork work;
+     Upkeep upkeep;
+     std::unique_ptr<MeshMemory> meshMemory;            // once a pass has mesh draws
+     uint32_t steps = 0;                                // each of which left another compute pipeline and other push constants behind
+diff --git a/driver/Recording.mm b/driver/Recording.mm
+--- a/driver/Recording.mm
++++ b/driver/Recording.mm
+@@ -5,6 +5,7 @@
+ 
+ #include <algorithm>
+ #include <mach/mach_time.h>
++#include <os/log.h>
+ 
+ NSError *commandBufferError(MTLCommandBufferError code, NSString *text) {
+     return [NSError errorWithDomain:MTLCommandBufferErrorDomain code:code userInfo:@{NSLocalizedDescriptionKey: text}];
+@@ -115,6 +116,17 @@
+     hazards.forEach([](AdrenoMemory *memory, bool) { if (memory->_surface) IOSurfaceIncrementUseCount(memory->_surface); });
+ }
+ 
++static void tellIfLong(const LongWork &work, Recording::Times times) {
++    static mach_timebase_info_data_t base;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{ mach_timebase_info(&base); });
++    const auto ns = [](uint64_t ticks) { return ticks / base.denom * base.numer + ticks % base.denom * base.numer / base.denom; };
++    static std::atomic<uint32_t> told;
++    if (times.end <= times.start || !LongWork::tell(ns(times.end - times.start), told)) return;
++    os_log_error(OS_LOG_DEFAULT, "Adreno Metal: %.1f ms of the GPU, from %.3f s: %u render passes up to %ux%u, %u compute, %u blit", double(ns(times.end - times.start)) / 1e6,
++                 double(ns(times.start)) / 1e9, work.renders, work.width, work.height, work.computes, work.blits);
++}
++
+ Recording::Times Recording::finish(bool ran) {
+     const uint64_t now = mach_absolute_time();
+     Times times = {now, now};
+@@ -126,6 +138,7 @@
+     if (meshMemory && ran && !_failure)
+         if (NSString *shortage = meshMemory->shortage()) failWith(commandBufferError(MTLCommandBufferErrorOutOfMemory, shortage));
+     meshMemory.reset();
++    tellIfLong(work, times);
+     // A client may keep the command buffer long after; what it used is free from here on.
+     hazards.forEach([](AdrenoMemory *memory, bool) { if (memory->_surface) IOSurfaceDecrementUseCount(memory->_surface); });
+     upkeep.release();
+diff --git a/driver/RenderEncoder.mm b/driver/RenderEncoder.mm
+--- a/driver/RenderEncoder.mm
++++ b/driver/RenderEncoder.mm
+@@ -39,6 +39,7 @@
+     _ownPart = std::make_unique<PassPart>();
+     NSString *problem = nil;
+     if (!_ownPass->make(descriptor, &problem)) _recording->fail([@"renderCommandEncoderWithDescriptor: " stringByAppendingString:problem]);
++    _recording->work.render(_ownPass->width(), _ownPass->height());
+     _pass = _ownPass.get();
+     _part = _ownPart.get();
+     _draws = std::make_unique<Draws>(*_recording, *_pass, *_part, _recording->upkeep);
