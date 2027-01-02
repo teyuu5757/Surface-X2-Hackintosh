@@ -60,6 +60,10 @@ struct UsbRestPort {
     }
     void saw();
     unsigned state() const { return driver ? unsigned(driver->getPowerState()) : 0; }
+    // What macOS's driver has been told last (UsbRestDriver::goes), 0: nothing yet, and then it is where it is.
+    unsigned told = 0;
+    unsigned going() const { const unsigned t = __atomic_load_n(&told, __ATOMIC_ACQUIRE); return t ? t - 1 : state(); }
+    void hold(bool on);
     static void pause(unsigned ms) { IOSleep(ms); }
     bool mark(unsigned to);
     bool open()
@@ -89,6 +93,7 @@ struct UsbRestDriver {
     using Rule = UsbRestPort::Rule;
     static inline IOLock *guard = nullptr;                  // of WANTED and the ports' RUNNING, and the service threads sleep on it
     static inline unsigned wanted = 0;                      // the level
+    static inline IOLock *turns = nullptr;                  // of a controller's run bit and of what macOS's driver is told (GOES). Nothing is taken behind it
     static inline IOLock *rail = nullptr;                   // of SUPPLY, HELD and the ports' CALM. Taken before GUARD, never behind it
     static inline UsbRestSupply supply{};
     static inline bool held = false, listens = false;       // HELD: the system sleeps or ends
@@ -166,6 +171,16 @@ struct UsbRestDriver {
         const bool is = supply.step.low;
         IOLockUnlock(rail);
         if (was != is) tellSupply();
+    }
+    // Before macOS's driver does anything for it, and not while the run bit is being changed (UsbRest.h, turn).
+    static void goes(AppleUSBXHCI *who, unsigned long to)
+    {
+        for (auto &p : ports) {
+            if (!turns || p.driver != who) continue;
+            IOLockLock(turns);
+            __atomic_store_n(&p.told, unsigned(to) + 1, __ATOMIC_RELEASE);
+            IOLockUnlock(turns);
+        }
     }
     // macOS's driver is about to start a controller, by our word or for a reason of its own, which may be at any moment: the supply first, and then the thread that brings it the
     // events that it waits for. By whoever changes its power state. Without an answer for five seconds it goes on, for that thread of the system must not stand for ever.
@@ -299,6 +314,7 @@ bool UsbRestSupply::slow()
     return all;
 }
 // By the port's own thread, which holds the driver.
+void UsbRestPort::hold(bool on) { if (on) IOLockLock(UsbRestDriver::turns); else IOLockUnlock(UsbRestDriver::turns); }
 void UsbRestPort::saw()
 {
     wishes = 0xffff;

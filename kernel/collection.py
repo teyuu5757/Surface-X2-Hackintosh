@@ -192,6 +192,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("platform/acpi", "SamAcpi.h TabletAcpi.h")
         add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h ExactWindow.h WifiRam.h WifiReserve.h WifiHandoff.h PowerOff.h")
         add("platform/sam", "SurfaceSAM.cpp Sam.h Cover.h Uart.h UartKernel.h")
+        add("drivers/battery", "ChargeLimit.h ChargeDesk.h SmcKeys.h AppleSmcABI.h SurfaceSMC.h")
         add("drivers/cover", "CoverDevice.h CoverMail.h")
         add("platform/smmu", "WifiStage2.h")
         add("boot", "SamBoot.h patches/surface-sam/0001-sam-evidence.patch")
@@ -199,7 +200,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("platform", "HardBoard.h SecureCall.h DataFile.h PowerVote.h smmu/AppsStream.h")
         add("drivers/audio", "SurfaceAudio.cpp CacheShare.h SoundEngine.h SoundRing.h AudioAbi.h AdspStart.h AdspLink.h Codec.h Codec.cpp CodecRegisters.h SurfaceReach.h SurfaceReach.c")
         add("drivers/camera", "SurfaceCamera.cpp CameraAbi.h CameraTake.h CameraPath.h CameraBoard.h")
-        add("drivers/video", "SurfaceVideo.cpp DecodePace.h DeepEncoder.h HeldSurfaces.h PictureCopy.h VideoEngine.h VideoPower.h VideoRoom.h VideoStart.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch "
+        add("drivers/video", "SurfaceVideo.cpp DecodePace.h DeepEncoder.h HeldSurfaces.h PictureCopy.h VideoEngine.h VideoPower.h VideoRoom.h VideoStart.h VideoTalk.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch "
             "patches/0002-x1evpu33decoder-sixteen-films.patch patches/0003-x1evideoparavirt-wide-films-and-a-full-queue.patch "
             "patches/0004-x1evpu33decoder-memory-without-the-lock.patch patches/0005-x1evpu33decoder-nobody-waits-with-the-lock.patch "
             "patches/0006-x1evpu33decoder-a-damaged-part-has-an-answer.patch patches/0007-x1evideoparavirt-ten-bits.patch "
@@ -690,11 +691,16 @@ def compile_tablet(path, unit, port=3):
         personalities["SurfaceLight"] = {"CFBundleIdentifier": bundle, "IOClass": "X1EAmbientLightService", "IOProviderClass": "IOHIDInterface",
             "VendorID": 0x05AC, "PrimaryUsagePage": 0x20, "PrimaryUsage": 0x41, "HIDServiceSupport": True,
             "IOCFPlugInTypes": {"0516B563-B15B-11DA-96EB-0014519758EF": "AppleHIDALSService.kext/Contents/PlugIns/AppleHIDALS.plugin"}}
+    table = {}
+    if unit == "SurfaceSAM":
+        # The charge limit: powerd looks for an AppleSMC, and ours is one (drivers/battery/SurfaceSMC.h).
+        deps["com.apple.driver.AppleSMC"] = "1.0.0"
+        table = {"vtable": {"class": "SurfaceSMC", "base": "AppleSMC", "base_kext": "com.apple.driver.AppleSMC", "slots": 311, "ignore_slots": [16]}}
     spec = path / (name + ".json")
     spec.write_text(json.dumps({
         "name": unit, "bundle": bundle, "version": "1.0.0", "objects": str(path / "objects.json"),
         "libraries": deps, "start": f"_surface_{name}_start", "stop": f"_surface_{name}_stop",
-        "personalities": personalities}))
+        "personalities": personalities, **table}))
     return spec
 
 

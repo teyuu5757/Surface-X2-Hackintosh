@@ -110,6 +110,9 @@ FIELDS = {
     "disklent": "wish least piece given on why answer us at",
     "diskhealth": "why answer at",
     "disklink": "rests why",
+    "chargelimit": "state ways way former percent asked wish wishflags may kept sent off error status at",
+    "chargeraw": "size rawone rawtwo rawthree rawfour at",
+    "disksubstates": "portcan portone porttwo diskcan diskone disktwo ltr",
     "diskrest": "on why answer alone kinds enter leave deepenter deepleave",
     "diskstate": "n rest enter leave most idle active",
     "disklook": "why answer",
@@ -177,7 +180,7 @@ HEX = set(("token attrs sink asks forgot cmderr last scanerr window fault files 
            "items rom patch bid before raised board pci fabric clocks caps mode intr scl pads gpio zones mask known levels gdsc lnk cmd "
            "acpi wrap fw busy pins cfg dfs version txerr rxerr proof reject flags lines general rid portid portcmd votes caplo caphi cc csts "
            "m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 f0 f1 awake orders powerkind leftkind leftmode rightkind rightmode powerbits leftbits rightbits pinpage states sinkbefore sinklong sink "
-           "unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover n0 n1 n2 n3 n4 keyid padid").split())
+           "unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover n0 n1 n2 n3 n4 keyid padid portcan portone porttwo diskcan diskone disktwo ltr rawone rawtwo rawthree rawfour").split())
 RAM_REASONS = ("none", "outside-ram", "kernel-overlap", "pool-overlap", "outside-efi-ranges",
                "descriptor-unavailable", "mapping-failed", "final-map-gap", "ineligible-final-type",
                "efi-owner-changed", "read-protected", "permission-unknown", "write-to-read-only",

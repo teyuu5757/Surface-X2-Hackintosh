@@ -28,6 +28,9 @@ MODES = {0: None, 1: "privileged", 2: "plain", 3: "ring"}
 EASE_SIZES = ("under 25 %", "25-40", "40-55", "55-70", "70-85", "85-100", "100-120", "more")
 EASE_ENDS = ("0-1", "1-2", "2-3", "3-4", "4-5", "5-6", "6-7", "7-8")
 EASE_KINDS = (("ruled", "at the rule's clock"), ("eased", "at a lower one"), ("shared", "while programs have the GPU work"))
+OFF_STATES = ("as ever, it stays on", "on trial, after %(us)d us", "in use, after %(us)d us", "given up for this start", "a rehearsal, it stays on")
+OFF_WHY = ("", "for there is no word on the disk", "for the machine ended the last time that it was on", "for its firmware refuses", "for its firmware did not answer", "for registers were not as before",
+           "for the GPU had to be started anew", "for somebody came to a register without a vote")
 NEED_KINDS = (("full", "at the highest clock"), ("low", "at a lower one"), ("fullshared", "at the highest clock beside programs"), ("lowshared", "at a lower one beside programs"))
 EASE_ROWS = (310, 410, 572, 760, 820, 915, 1070, 1185, 1350)
 CLOCKS = (310, 410, 572, 760, 820, 915, 1070, 1185, 1350)      # MHz, GpuProtocol.h, Votes::points
@@ -47,7 +50,7 @@ def shares(names, counts):
 def journal(data):
     """The GPU's part of one start's journal."""
     text = data.decode("utf-8", "replace")
-    found = dict(asked=None, steps=[], begun=[], checks=[], lost=[], desk=[], other=[], ease=[], flip=[], clock=[], long=[], waits=[], marks=[], pointer=None, line=None, late=[None, None], show=None, left=None, beats=[], core=[], said=[], verdict=None)
+    found = dict(asked=None, steps=[], begun=[], checks=[], lost=[], desk=[], other=[], ease=[], off=[], flip=[], clock=[], long=[], waits=[], marks=[], pointer=None, line=None, late=[None, None], show=None, left=None, beats=[], core=[], said=[], verdict=None)
     # Of the governor, of whoever waited, and of the pointer beside the frames (the last line of it).
     found["marks"] = re.findall(r"M7 ((?:acd|adaptive|heat|ladder|rings) [^\n\0]*)", text)
     # The interrupt at the end of a job (LineTrial.h), and how late an end was noticed: while it was only listened to, and since it is relied on.
@@ -90,6 +93,9 @@ def journal(data):
             found["ease"].append({key: numbers(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
         elif rest.startswith("need "):        # since 27.3-1.1.10: the clock by need, with the pictures behind it
             found["ease"].append({key: numbers(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
+        elif rest.startswith("off "):         # since 27.3-1.1.10: a GPU that switches itself off (GpuOff.h)
+            row = dict(part.split("=", 1) for part in rest[4:].split())
+            found["off"].append({key: value if key == "note" else int(value, 16 if key in ("refusedat", "unlikeat", "was", "is") else 10) for key, value in row.items()})
         elif rest.startswith(("pictures ", "would ")) and found["ease"]:       # since 27.3-1.1.7 in lines of their own behind it
             name, _, parts = rest.partition(" ")
             row = {key: numbers(value) for key, value in (part.split("=", 1) for part in parts.split())}
@@ -247,6 +253,19 @@ def main(arguments):
         if sum(row.get("would", {}).get("ms", [])):
             would = row["would"]
             print("  beside programs it would have been: %s; %d alarms" % (", ".join("%d MHz %d ms" % (mhz, ms) for mhz, ms in zip(EASE_ROWS, would["ms"]) if ms), would["alarms"]))
+    for row in found["off"]:
+        if "note" in row:
+            print("  a GPU that may switch itself off, at %d ms: %s" % (row["at"], "not begun, " + OFF_WHY[row["why"]] if row["why"] else {
+                "?": "it begins, after %d us without work" % row["us"], "+": "ended in order", "-": "given up"}.get(row["note"], row["note"])))
+            continue
+        print("  the GPU's own rest at %d ms: %s%s" % (row["at"], OFF_STATES[row["state"]] % row, ", " + OFF_WHY[row["why"]] if row["why"] else ""))
+        if row["seenms"]:
+            print("    it was off %(entries)d times at a look, %(offms)d of %(seenms)d ms; %(wakes)d jobs found it off and waited %(each)d us each, %(wakemost)d at the most; held on %(holds)d times, %(held)d of them "
+                  "from off, in %(longest)d us at the most; %(closed)d interrupts came too late" % dict(row, each=row["wakeus"] // max(row["wakes"], 1)))
+        if row["refused"]:
+            print("    %d ACCESSES WITHOUT A VOTE, the last a %s of %x" % (row["refused"], "write" if row["refusedat"] >> 31 else "read", row["refusedat"] & 0x7fffffff))
+        if row["unlike"]:
+            print("    %d registers were not as before, the first %x of pipe %d: %x, now %x" % (row["unlike"], row["unlikeat"] & 0xffff, row["unlikeat"] >> 16, row["was"], row["is"]))
     for row in found["other"][-1:]:
         print("  pictures of another size than the panel's: %d shown in its middle, %d scaled, %d not shown; the last %d x %d, format %s, for the system at %d, %d" % (
               row["centred"], row.get("scaled", 0), row["refused"], row["size"] >> 16, row["size"] & 65535, row["format"].to_bytes(4, "big").decode("latin-1") if row["format"] >> 24 > 31 else hex(row["format"]),

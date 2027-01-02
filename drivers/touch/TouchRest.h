@@ -24,12 +24,12 @@
 #include <stdint.h>
 
 namespace surface6 {
-// 27.3-1.1.10. Nothing but a finger can show whether a controller in SLEEP asks for its host. So that is kept from one start to the next, in /private/var/log/surface-touchrest.txt: RINGS, two
+// 27.3-1.1.10. Nothing but a finger can show whether a controller in SLEEP asks for its host. So that is kept from one start to the next, in /private/var/log/surface-touchrest.txt: RINGS, three
 // times a finger on the dark display was heard of out of the rest, which takes somebody who has set the switch to 1 and taps; FAILS, a rest went wrong since. Without either it does not rest.
 struct TouchTrust {
     enum : unsigned { Unknown, Rings, Fails };
     static constexpr const char *file = "surface-touchrest.txt", *words[] = {"unknown", "rings", "fails"};
-    static constexpr unsigned enough = 2;
+    static constexpr unsigned enough = 3;
     static unsigned of(const char *word)
     {
         for (unsigned k = Rings; k <= Fails; ++k) {
@@ -69,6 +69,7 @@ template<class IO> struct TouchRest {
             if (asked) { ++alerts; alerted = true; had = io.reports(); lifted = io.lifts(); }
             seconds += (now - since) / 1000;
             wake();
+            says = io.line();
             alertAt = io.ms();
             return 0;
         }
@@ -76,7 +77,7 @@ template<class IO> struct TouchRest {
             alerted = false;
             // A finger that was gone before it was awake again: what it said of it was the end alone.
             if (io.reports() == had) { if (++barren >= most) { failed = true; why = Restless; } }
-            else { barren = 0; ++fingers; if (io.lifts() == lifted && io.idle()) { ++taps; io.tap(); } }
+            else { barren = 0; fingers += says; if (io.lifts() == lifted && io.idle()) { ++taps; io.tap(); } }
         }
         if (!wanted && times && !fresh) { fresh = true; rung = 0; repair(); return 0; }        // switched off: as after the start
         if (!wanted || !dark || failed || alerted || !io.idle()) { since = now; return 0; }
@@ -98,6 +99,7 @@ template<class IO> struct TouchRest {
 private:
     unsigned since = 0, alertAt = 0, had = 0, lifted = 0, barren = 0, refused = 0, rung = 0;
     bool alerted = false, fresh = true;
+    bool says = false;              // it had something to say as soon as it was awake: a finger that came later proves nothing
 
     void wake()
     {

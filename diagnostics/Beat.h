@@ -5,7 +5,8 @@
 //
 // Lines that come again and again at their own pace wait for a beat of ten seconds, which the GPU's journal keeps, too. Everything else is written at once, as
 // before, and takes along what waits: whatever happens once, a fault among it. So is all of the first three minutes. What waits when the kernel stops is put behind
-// its last words (SurfaceNVMe.cpp); only a reset without a word loses it, ten seconds of figures at the most.
+// its last words (SurfaceNVMe.cpp); a reset without a word loses it, and so does the end in order, for the volume is gone before a driver hears of that: ten seconds of figures
+// at the most, and never an event.
 #pragma once
 #include <stdint.h>
 #include "Thin.h"

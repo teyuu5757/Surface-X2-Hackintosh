@@ -11,6 +11,7 @@
 #include "GpuRegisters.h"
 #include "Broker.h"
 #include "GpuEase.h"
+#include "GpuOff.h"
 #include "turnip/SurfaceTurnip.h"
 #include "../../platform/QuietPace.h"
 
@@ -317,6 +318,77 @@ template<class IO, class Pool> struct Trial {
         io.wr(0x1f991,1);
         return healthy();
     }
+    // 27.3-1.1.12, GpuOff.h. The GPU may switch itself off when it has had nothing to do for offWanted microseconds: feature 9 of the GMU's messages, before its core starts, as Linux has it
+    // (a6xx_hfi_feature_ctrl_msg). Firmware that refuses it runs as ever.
+    unsigned offWanted=0;
+    OffState off{};
+    bool offAsk() {
+        off.us=0;
+        if (!offWanted) return true;
+        unsigned feature[4]={0,9,1,unsigned(uint64_t(offWanted)*192/10)};
+        if (message(11,feature,4)) {off.us=offWanted;return true;}
+        auto *base=mem.at(hfi);
+        const bool answered=q.refused(base);
+        offFail(answered ? OffState::Refused:OffState::NoAnswer);
+        if (!answered) return false;
+        io.clean(base+28,4);
+        io.wr(0x1f991,1);
+        return healthy();
+    }
+    // Not again in this start; the next start of the GMU comes back without.
+    void offFail(unsigned why) {
+        offWanted=0;
+        if (off.state==OffState::Ended) return;
+        off.state=OffState::Ended;off.why=why;
+        (void)io.offNote('-',off.us);
+    }
+    // For the service's thread, which may wait, and for it alone: the GMU keeps GX on from its answer until offLet(). False: it gave none, and nothing of GX may be touched.
+    unsigned offHeld=0;
+    bool offHold() {
+        const unsigned how=io.guard.read(io.guard.on);
+        if (!how || offHeld++) return true;
+        ++off.holds;
+        if (how==OffGate::Guarded && !offWake()) {offHeld=0;return false;}
+        io.guard.vote(true);
+        return true;
+    }
+    bool offWake() {
+        const unsigned begin=io.ticks();
+        unsigned got=0;
+        off.held+=(io.rd(0x1f7e8)&3)!=0;
+        io.wr(0x1f991,1u<<31);
+        io.wr(0x1f994,1u<<30);
+        const bool on=pollStop(0x1f992,1u<<31,1u<<31,got) && pollStop(0x1f7e8,3,0,got);
+        io.wr(0x1f991,1u<<31);
+        if (!on) {io.wr(0x1f994,1u<<31);return false;}
+        const unsigned us=io.ticks()-begin;
+        if (off.longest<us) off.longest=us;
+        return oob=true;
+    }
+    void offLet() {
+        if (!offHeld || --offHeld) return;
+        io.guard.vote(false);
+        if (io.guard.read(io.guard.on)!=OffGate::Guarded) return;
+        oob=false;
+        io.wr(0x1f994,1u<<31);
+    }
+    // For the interrupt's handler, which may not wait: what is on stays on until offDone(). Upstream's A830Irq::keepAlive, and GX has to be on as well. 0: it is not, and nothing of it may be touched;
+    // 1: it always is; 2: it is held, and has to be let go.
+    unsigned offAlive() {
+        const unsigned how=io.guard.read(io.guard.on);
+        if (!how) return 1;
+        if (how==OffGate::Rehearsed) {io.guard.vote(true);return 2;}
+        io.wr(0x1f7e4,1);
+        for (unsigned i=0;i<100;i++) {
+            if (!io.rd(0x23b10) && !(io.rd(0x1f7e8)&3)) {io.guard.vote(true);return 2;}
+            io.delay(1);
+        }
+        io.wr(0x1f7e4,0);
+        __atomic_add_fetch(&off.closed,1u,__ATOMIC_RELAXED);
+        return 0;
+    }
+    // The gate may have been opened in between; the vote is given back all the same.
+    void offDone() {io.guard.vote(false);io.wr(0x1f7e4,0);}
     bool stageMemory() {
         if (!mem.build()) return false;
         q.init(mem.at(hfi));
@@ -395,7 +467,7 @@ template<class IO, class Pool> struct Trial {
         unsigned simple[4]={0,0,0,0};
         if (!mark(Performance) || !message(15,votes.perf,votes.perfWords) ||
             !mark(Bandwidth) || !message(3,votes.bw,160) || !adaptive() ||
-            !mark(Core) || !message(14,simple,2) || !mark(Start) || !message(10,simple,1))
+            !offAsk() || !mark(Core) || !message(14,simple,2) || !mark(Start) || !message(10,simple,1))
             return false;
         ready=true;
         // rc21. A row of the table above the lowest (Votes::start) and its
@@ -582,6 +654,103 @@ template<class IO, class Pool> struct Trial {
     struct Long {unsigned at,us;char who[88];} longs[longKept]{};
     unsigned longCount=0, longSince=0;
     Pictures pictures{};            // 27.3-1.1.7 (GpuEase.h)
+    // Whether GX comes back as it was: what this driver has set up there, in the CP's lists (X285Lists.h) or not. Not the rings' own registers, which change with the ring.
+    static constexpr unsigned offMost=160;
+    unsigned offKept[offMost]{}, offCount=0;
+    bool offCompare(bool first) {
+        unsigned n=0;
+        off.unlike=0;
+        const auto one=[&](unsigned pipe,unsigned reg) {
+            const unsigned v=io.rd(reg);
+            if (n<offMost) {
+                if (first) offKept[n]=v;
+                else if (offKept[n]!=v && !off.unlike++) {off.unlikeAt=pipe<<16|reg;off.was=offKept[n];off.is=v;}
+            }
+            ++n;
+        };
+        static constexpr unsigned general[]={0x10,0x11,0x62,0x9b,0x10b,0x440,0x5ec,0xe01,0xe10,0xe11,0xe12,0xf01,0xf02,0xf08,0xf400};
+        for (const unsigned reg:general) one(0,reg);
+        const bool ok=turnipGroups(turnip::NoPrivilege,[&](unsigned pipe,unsigned reg,unsigned) {one(pipe,reg);}) && onPipe(1,[&] {one(1,0x8e09);one(1,0x8e50);return true;});
+        if (first) offCount=n;
+        return ok && n<=offMost && n==offCount && !off.unlike;
+    }
+    // Behind a start of the GMU that has been asked to: GX is still held, as since startMicro(), and is let go here.
+    void offBegin() {
+        if (!off.us) return;
+        if (!offCompare(true)) {offFail(OffState::NoAnswer);return;}
+        off.state=OffState::Trying;
+        off.looks=off.tries=0;off.compared=off.entries;off.wasDark=false;
+        io.guard.vote(true);
+        offHeld=1;
+        io.guard.store(io.guard.on,OffGate::Guarded);
+        // A handler that came before the gate closed has no vote of its own. It is through long before this.
+        io.delay(100);
+        offLet();
+    }
+    // From now on GX stays on, and everybody may touch it. False: it does not come on, and then the gate stays closed.
+    bool offEnd() {
+        if (!io.guard.read(io.guard.on)) return true;
+        if (!offHeld && !offHold()) return false;
+        offOpen();
+        return true;
+    }
+    void offOpen() {
+        io.guard.store(io.guard.on,OffGate::Open);
+        if (offHeld) io.guard.vote(false);
+        offHeld=0;off.us=0;
+    }
+    // At each round of the service, with what was asked for (debug.surface_gpu_off). The GMU learns of it only when it starts, and that is done as after a hang (turnipRevive), with nothing under way.
+    // False: the GPU did not come back.
+    unsigned offAsked=0, offQuiet=0;
+    bool offLook() {
+        const unsigned now=io.ticks();
+        if (io.guard.read(io.guard.on)==OffGate::Guarded) offWatch(now);
+        const unsigned want=off.state==OffState::Ended ? 0:io.offWish(off.us);
+        if (want==off.us) {offAsked=0;return true;}
+        if (!offAsked) {offAsked=offQuiet=now|1;return true;}
+        // A picture that is late because of this is late once. So it waits for a tenth of a second without work, but not for ever where something is always being drawn.
+        const bool busy=turnip::pending();
+        if (busy) offQuiet=now|1;
+        const unsigned waited=now-offAsked;
+        if (off.state==OffState::Ended ? busy && waited<1000000:busy || (now-offQuiet<100000 && waited<2000000)) return true;
+        offAsked=0;
+        if (off.state==OffState::Rehearsal) {(void)offEnd();off.state=OffState::Not;return true;}
+        if (want==OffState::rehearse && !off.us) {
+            off.state=OffState::Rehearsal;off.us=want;
+            io.guard.store(io.guard.on,OffGate::Rehearsed);
+            return true;
+        }
+        if (want==OffState::rehearse) return offTurn(0);
+        // The word is on the disk before GX goes off for the first time. If it is still there at a later start, the machine ended meanwhile.
+        if (want && !off.us) {
+            // Nor after a rehearsal that has found somebody without a vote.
+            if (io.guard.read(io.guard.refused)) {offFail(OffState::NoVote);return true;}
+            if (const unsigned why=io.offNote('?',want)) {off.state=OffState::Ended;off.why=why;return true;}
+        }
+        return offTurn(want);
+    }
+    bool offTurn(unsigned want) {
+        offWanted=want;
+        if (!turnipRevive(Revival::Switch)) {
+            offFail(OffState::NoAnswer);
+            if (!turnipRevive(Revival::Power)) return false;
+        }
+        io.turnipFar(domain.cb+Gfx*page,true);
+        if (!want && off.state!=OffState::Ended) {off.state=OffState::Not;(void)io.offNote('+',0);}
+        return true;
+    }
+    void offWatch(unsigned now) {
+        off.look((io.rd(0x1f7e8)&3)!=0,now);
+        if (io.guard.read(io.guard.refused)) {offFail(OffState::NoVote);return;}
+        // It was off, and a job has woken it: is everything there again? The CP may still be at it, so once is not enough.
+        if (off.state!=OffState::Trying || off.entries==off.compared || off.wasDark) return;
+        if (!offHold()) {offFail(OffState::NoAnswer);return;}
+        const bool same=offCompare(false);
+        offLet();
+        off.compared=off.entries;
+        if (same) off.state=OffState::On;
+        else if (++off.tries>=4) offFail(OffState::Differs);
+    }
     // A row of the frequency table. Of the service's thread.
     unsigned otherVote(unsigned level) {
         if (!level || level>votes.levels) return 1;
@@ -691,7 +860,7 @@ template<class IO, class Pool> struct Trial {
     // time, by the same code. The part of the chip around them, with the SMMU, stays on, so the programs' memory stays where they have it.
     // Linux takes the power of that part too, which would need the SMMU set up anew.
     struct Revival {
-        enum : unsigned { Power=8 };        // WHY, beside those of turnip::Hang: the GMU, or the SMMU, has reported a fault
+        enum : unsigned { Power=8, Switch=9 };      // WHY, beside those of turnip::Hang: the GMU, or the SMMU, has reported a fault; nothing is wrong, the GMU is to start anew (offLook)
         enum : unsigned { Halted=1, Reset, Dark, Awake, Micro, Command, Done };
         unsigned why=0, step=0, us=0, powered=0;
         unsigned busy=0, read=0, written=0, fault=0, irq=0;                             // what the GPU was at
@@ -707,20 +876,22 @@ template<class IO, class Pool> struct Trial {
     bool turnipRevive(unsigned why) {
         const unsigned begin=io.ticks();
         if (!revivals || begin-recentAt>=60000000) {recent=0;recentAt=begin;}
-        ++revivals;
+        revivals+=why!=Revival::Switch;
         auto &r=revival;
         r={};
         r.why=why;
-        // Once the graphics part is off, a look at its registers ends the machine.
-        const bool on=!(io.rd(0x1f7e8)&3);
+        // Once the graphics part is off, a look at its registers ends the machine. Where it may go off by itself it has to be held first; if the GMU does not answer any more, nothing of it is touched
+        // until it has been started anew.
+        if (why!=Revival::Switch && io.guard.read(io.guard.on)==OffGate::Guarded) offFail(OffState::Hung);
+        const bool on=offEnd() && !(io.rd(0x1f7e8)&3);
         r.powered=on;
         if (on) {
             r.busy=io.rd(0x12);r.read=io.rd(0x806);r.written=io.rd(0x807);r.fault=io.rd(0x8b5);r.irq=io.rd(0x6a);
         }
         turnip::halt(on);
-        const bool ok=++recent<=mostRecent && turnipDark(on) && turnipAgain();
+        const bool ok=(why==Revival::Switch || ++recent<=mostRecent) && turnipDark(on) && turnipAgain();
         r.us=io.ticks()-begin;
-        if (ok) r.step=Revival::Done;
+        if (ok) {r.step=Revival::Done;offBegin();}
         durable=io.recordRevival(*this) && durable;
         return ok;
     }
@@ -778,6 +949,8 @@ template<class IO, class Pool> struct Trial {
     // From here on as in the first start: startMicro() finds the GMU as it was then, and turnip::revive() the GPU.
     bool turnipAgain() {
         auto &r=revival;
+        // GX is off for certain, and startMicro() touches it only when it is on again.
+        offOpen();
         restoreWords();
         io.wr(0x1f993,prevMasks[0]); io.wr(0x23b06,prevMasks[1]);
         // What it had reported until it was reset, and that the GPU is off (KGSL's gen8_gmu_register_config, as upstream has it).
@@ -803,7 +976,7 @@ template<class IO, class Pool> struct Trial {
         if (!mark(Engine)) return false;
         // The job is at fault if it keeps the shader cores busy, or has the CP report an error: A830FaultBlamesClient of upstream. A CP that just
         // stands still can be the driver's fault, and the core blames a job that this happens to twice.
-        const bool blame=r.why!=turnip::RingFailed && r.why!=Revival::Power && ((r.busy&1u<<22) || r.fault);
+        const bool blame=r.why!=turnip::RingFailed && r.why!=Revival::Power && r.why!=Revival::Switch && ((r.busy&1u<<22) || r.fault);
         r.step=Revival::Command;
         return !turnip::revive(blame,r.report,r.given);
     }
@@ -843,6 +1016,8 @@ template<class IO, class Pool> struct Trial {
             turnipShow();
             io.turnipTune(*this);
             io.turnipNote();
+            if (!offLook()) {turnip::stop();otherEnd=4;break;}
+            io.offSay(off);
             // What the core says of itself: every ten seconds in the first minute, every minute after.
             const unsigned now=io.ticks();
             // 27.3-1.1.10: then together with the devices' journal, so that the disk is woken once for both (diagnostics/Beat.h).
@@ -860,6 +1035,9 @@ template<class IO, class Pool> struct Trial {
             turnip::rest(line.heed==turnip::Rely ? rest:waits ? 1:4);
         }
         turnipHide();
+        // What ends here touches GX again. If it does not come on any more the gate refuses it, and shutdown() leaves it alone.
+        if (!offEnd()) {offFail(OffState::NoAnswer);turnip::stop();otherEnd=4;}
+        else if (off.state==OffState::Trying || off.state==OffState::On) (void)io.offNote('+',0);
         io.turnipCool(*this,otherEnd!=1);
         serving=false;
         turnip::stop();
@@ -888,7 +1066,11 @@ template<class IO, class Pool> struct Trial {
             },
             [](void *c,const char *line) {static_cast<T *>(c)->io.turnipLine(line);},
             [](void *c,void (*handler)(void *),void *context) {return static_cast<T *>(c)->io.lineOn(handler,context);},
-            [](void *c) {static_cast<T *>(c)->io.lineOff();}};
+            [](void *c) {static_cast<T *>(c)->io.lineOff();},
+            [](void *c) {return static_cast<T *>(c)->offHold();},
+            [](void *c) {static_cast<T *>(c)->offLet();},
+            [](void *c) -> uint32_t {return static_cast<T *>(c)->offAlive();},
+            [](void *c) {static_cast<T *>(c)->offDone();}};
         s.id0=domain.id0; s.id1=domain.id1; s.id2=domain.id2; s.contexts=domain.cb;
         s.bank=Gfx; s.asid=Gfx+1;
         // Domain::bind gave its first two free slots to streams 0 and 1, the GPU's and LPAC's, both on the GPU's bank.

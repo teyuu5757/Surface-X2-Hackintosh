@@ -225,6 +225,9 @@ static Seen lockScreen(int floor, int gap, bool tell)
 #define SAYS(x) (hw.has(x) != nullptr)
 int main(int argc, char **argv)
 {
+    // As the driver starts since 27.3-1.1.12. What follows says itself which rule it is about.
+    assert(quietWanted == 1);
+    quietWanted = 0;
     if (argc > 1 && !strcmp(argv[1], "desk")) {
         deskSeconds = 90;
         if (argc > 2) {          // "desk idle": with and without the clock of cores without work

@@ -144,6 +144,28 @@ struct Link {
         });
     }
 
+    // How the battery is charged, and how it is to be (drivers/battery/ChargeLimit.h): two commands of the battery's category, which have no other form here. An answer has ten bytes, or
+    // more with a later firmware. PERCENT: 50 to 80, 0: no limit of ours.
+    Error chargeWay(uint8_t *out, unsigned room, unsigned &got)
+    {
+        got = 0;
+        return talk({2, 1, 0x09, 0}, 1, nullptr, 0, 1, true, [&](const uint8_t *data, unsigned n) {
+            got = n;
+            for (unsigned i = 0; i < n && i < room; ++i) out[i] = data[i];
+            return n < 10 || n > 64 ? BadSize : Ok;
+        });
+    }
+    Error setChargeWay(unsigned percent, unsigned &status)
+    {
+        status = 255;
+        if (percent && (percent < 50 || percent > 80)) return Rejected;
+        const uint8_t bytes[5] = {uint8_t(percent != 0), uint8_t(percent)};
+        return talk({2, 1, 0x0a, 0}, 1, bytes, sizeof(bytes), 1, true, [&](const uint8_t *data, unsigned n) {
+            if (n) status = data[0];
+            return !n ? BadSize : data[0] ? Rejected : Ok;
+        });
+    }
+
     // Reads what has come by itself, and passes the events on. How many there were.
     unsigned listen()
     {
