@@ -186,10 +186,19 @@ int main()
         static surface6::IdleClock<Quiet> i;
         i.begin(1, 1); i.rest = 0; i.set(1, high); i.allow(1, true, low);
         std::vector<std::thread> t;
-        for (unsigned c = 6; c < 12; ++c) t.emplace_back([c] { for (unsigned k = 0; k < 60000; ++k) { i.changed(c, true, 2 + 2 * k); i.changed(c, false, 3 + 2 * k); if (i.io.level[1].load() == low && __atomic_load_n(&i.group[1].held, __ATOMIC_SEQ_CST) == 0) std::this_thread::yield(); } });
+        // On a Mac that is busy the six take turns and are never without work together: then nothing falls, and that says nothing about the driver (the full run of 27.3-1.1.17). So every 6000th time they
+        // meet: all six have said that they have no work, the clock has to come down, whoever holds the lock, and only then the first one works again.
+        static std::atomic<unsigned> said{0}, seen{0};
+        const auto meet = [](std::atomic<unsigned> &who, unsigned all) { ++who; while (who.load() < all) std::this_thread::yield(); };
+        for (unsigned c = 6; c < 12; ++c) t.emplace_back([c, meet] { for (unsigned k = 0; k < 60000; ++k) {
+            i.changed(c, true, 2 + 2 * k);
+            if (k % 6000 == 0) { const unsigned all = 6 * (k / 6000 + 1); meet(said, all); while (i.io.level[1].load() != low) std::this_thread::yield(); meet(seen, all); }
+            i.changed(c, false, 3 + 2 * k);
+            if (i.io.level[1].load() == low && __atomic_load_n(&i.group[1].held, __ATOMIC_SEQ_CST) == 0) std::this_thread::yield();
+        } });
         t.emplace_back([] { for (unsigned k = 0; k < 20000; ++k) { i.set(1, 5 + k % 12); i.look(1, 0, 1, 1); } i.set(1, high); });
         for (auto &x : t) x.join();
-        assert(i.group[1].working == 0x3f && i.io.level[1] == high && i.group[1].written == high && i.empty() && i.group[1].falls);
+        assert(i.group[1].working == 0x3f && i.io.level[1] == high && i.group[1].written == high && i.empty() && i.group[1].falls >= 10);
     }
     {   // The same with an end and a new beginning again and again: whoever comes late, a group with work has its level.
         struct Quiet { std::atomic<unsigned> level[2]{}; void write(unsigned n, unsigned v) { level[n].store(v, std::memory_order_relaxed); } void relax() { std::this_thread::yield(); } void between(unsigned) {} };
