@@ -23,7 +23,7 @@ struct kmod_info_t;
 typedef int IOReturn;
 typedef uint32_t UInt32;
 typedef size_t vm_size_t;
-enum : UInt32 { kIOReturnSuccess = 0, kIOMessageSystemWillSleep = 0xe0000280, kIOMessageSystemHasPoweredOn = 0xe0000300, kIOMessageSystemWillPowerOn = 0xe0000320, kIOMessageSystemPagingOff = 0xe0000255, kIOMessageSystemWillRestart = 0xe0000310 };
+enum : UInt32 { kIOReturnSuccess = 0, kIOMessageSystemWillSleep = 0xe0000280, kIOMessageSystemHasPoweredOn = 0xe0000300, kIOMessageSystemWillPowerOn = 0xe0000320, kIOMessageSystemPagingOff = 0xe0000255, kIOMessageSystemWillRestart = 0xe0000310, kIOMessageSystemWillNotSleep = 0xe0000290 };
 struct IOService;
 typedef IOReturn (*IOServiceInterestHandler)(void *, void *, UInt32, IOService *, void *, vm_size_t);
 // Who wants to hear of sleep and waking.

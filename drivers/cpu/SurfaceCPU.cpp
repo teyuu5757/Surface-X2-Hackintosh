@@ -581,6 +581,7 @@ IOReturn SurfaceCPU::woken(void *self, void *, UInt32 message, IOService *, void
     auto *c = static_cast<SurfaceCPU *>(self);
     if (message == kIOMessageSystemWillSleep) __atomic_store_n(&c->asleep, 1u, __ATOMIC_RELEASE);
     else if (message == kIOMessageSystemHasPoweredOn) { __atomic_store_n(&c->slept, 1u, __ATOMIC_RELEASE); __atomic_store_n(&c->asleep, 0u, __ATOMIC_RELEASE); }
+    else if (message == kIOMessageSystemWillNotSleep) __atomic_store_n(&c->asleep, 0u, __ATOMIC_RELEASE);       // called off
     else return kIOReturnSuccess;
     thread_wakeup(const_cast<uint32_t *>(&surface_clock_wanted));       // and the driver looks
     return kIOReturnSuccess;

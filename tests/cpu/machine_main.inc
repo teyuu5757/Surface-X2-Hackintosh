@@ -60,6 +60,7 @@ static void firstSteps()
     sysctl_req r{&to, -1};
     firstSaid[firstGone++] = firstSwitch(nullptr, nullptr, 0, &r);
 }
+static bool calledOff;              // the last of the three sleeps does not come
 // Sleeps to the end. In Burst a core asks every ten seconds, if it was told to.
 uint32_t SurfaceCPU::nap(unsigned ms)
 {
@@ -71,6 +72,7 @@ uint32_t SurfaceCPU::nap(unsigned ms)
             using P = surface6::PlatformClient;
             const auto tell = [](UInt32 m) { assert(!hears(hearer, nullptr, m, nullptr, nullptr, 0)); };
             if (turn++ % 2 == 0) tell(kIOMessageSystemWillSleep);
+            else if (calledOff && turn == 6) tell(kIOMessageSystemWillNotSleep);
             else {
                 if (turn > 2) P::state = 2;
                 if (turn > 4) P::size = 0;
@@ -476,7 +478,8 @@ int main(int argc, char **argv)
     { static unsigned had; had = registered; run(M::FastDeaf, nullptr, 40, [] { assert(SAYS("cpuruns first=1 second=0") && registered == had && !heard.csw); }); }
     // A system that sleeps and wakes: taken off before, begun again behind it.
     idleWanted = 1;
-    { static unsigned had; had = registered; run(M::Sleeps, nullptr, 100, [] { assert(registered - had == 4 && SAYS("cpu state=6") && heard.csw); }); }
+    for (const bool off : {false, true}) { static unsigned had; had = registered; calledOff = off; run(M::Sleeps, nullptr, 100, [] { assert(registered - had == 4 && SAYS("cpu state=6") && heard.csw); }); }
+    calledOff = false;
     run(M::Falls, nullptr, 200, [] { assert(SAYS("cpu state=5") && !heard.csw); });
     idleWanted = 0;
     // The power processor does not answer any more: all cores have work again. And after a sleep the one group that works is the same, with its clock told anew.
