@@ -17,7 +17,7 @@ class Rest(unittest.TestCase):
             subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                             str(ROOT / "tests/display/rest.cpp"), "-o", f"{work}/rest"], check=True)
             done = subprocess.run([f"{work}/rest"], capture_output=True, text=True, timeout=60)
-            self.assertEqual((done.returncode, done.stdout), (0, "rest: 418 cases\n"), done.stderr)
+            self.assertEqual((done.returncode, done.stdout), (0, "rest: 427 cases\n"), done.stderr)
 
     def test_order(self):
         """Off after every start; the panel has its picture before the GPU's driver hears that the display is lit, and sleeps only when all else is done."""
@@ -30,6 +30,10 @@ class Rest(unittest.TestCase):
         self.assertLess(power.index("scan.goOut()"), power.index("panelRest->turn(true)"))
         self.assertLess(power.index("SurfacePanel::power(enabled)"), power.index("panelRest->turn(true)"))
         self.assertIn("if (panelRest) panelRest->end();", text)
+        # Nobody changes the timing in the dark while the panel is on its way to sleep.
+        for name in ("switchRate(unsigned to, bool force)", "proveStill()"):
+            body = text[text.index(f"unsigned SurfaceDisplay::{name}"):]
+            self.assertIn("PanelRestDriver::Awake awake(panelRest);", body[:body.index("\n}\n")], name)
 
 
 if __name__ == "__main__":

@@ -844,7 +844,8 @@ unsigned SurfaceDisplay::switchRate(unsigned to, bool force)
 {
     using Why = m7::RateWhy;
     if (!rate) return Why::Busy;        // begin() has not returned yet
-    if (panelRest && panelRest->resting()) return Why::Busy;
+    const surface6::PanelRestDriver::Awake awake(panelRest);
+    if (!awake) return Why::Busy;
     if (!rate->both && !force && displayOn) return Why::Late;
     if (m7::Broker::read(transfers.dpu.enabled) &&
         (m7::Broker::read(transfers.dpu.phase) == m7::Broker::InFlight || scan.pending ||
@@ -859,7 +860,8 @@ unsigned SurfaceDisplay::switchRate(unsigned to, bool force)
 // Half a second on the display's own thread, once in a start and long before the desktop.
 unsigned SurfaceDisplay::proveStill()
 {
-    if (!rate || (panelRest && panelRest->resting()) || transfers.nativePending() || scan.pending || engine.display.queued || engine.display.pending) return m7::StillWhy::Busy;
+    const surface6::PanelRestDriver::Awake awake(panelRest);
+    if (!rate || !awake || transfers.nativePending() || scan.pending || engine.display.queued || engine.display.pending) return m7::StillWhy::Busy;
     return rate->still.prove(*rate, rate->rate);
 }
 
@@ -868,7 +870,8 @@ unsigned SurfaceDisplay::proveFollow()
 {
     auto &d = engine.display;
     if (!rate->rest.ready) return m7::FollowWhy::Still;
-    if (panelRest && panelRest->resting()) return m7::FollowWhy::Busy;
+    const surface6::PanelRestDriver::Awake awake(panelRest);
+    if (!awake) return m7::FollowWhy::Busy;
     if (hz != 120 || !displayOn || d.follow.on || transfers.nativePending() || scan.pending || d.queued || d.pending) return m7::FollowWhy::Busy;
     if (d.stretched) d.stretch(false);
     return rate->proof.prove(*rate, rate->rate);
