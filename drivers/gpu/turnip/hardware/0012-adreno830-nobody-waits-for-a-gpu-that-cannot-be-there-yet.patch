@@ -1,0 +1,92 @@
+SPDX-License-Identifier: MIT
+
+adreno830: nobody waits for a GPU that cannot be there yet
+
+A GPU that has switched itself off drops the first write and comes on, which takes the Surface Pro's 0.2 to 0.25 ms in 88 of 100 cases and up to 0.3 in 99 (X2-85,
+measured). All that time the thread that had the write asked every ten microseconds, with the lock of the rings held: 130 times a second beside a film, which is
+three percent of a processor.
+
+With a nap the write is given twice, and then it is left. Until the nap is over nobody asks, whoever looks; the alarm of the rings comes at its end, on a thread of the
+kernel's with a high priority, and then the GPU is asked every ten microseconds as before. The program's own thread goes on at once, and nobody finds the lock taken. A
+sleep with the lock held would be simpler, but who wakes up with it may have to wait for a processor first.
+
+Without a nap, which is 0 until somebody says otherwise, nothing is different.
+
+diff --git a/adreno830/A830Rings.cpp b/adreno830/A830Rings.cpp
+--- a/adreno830/A830Rings.cpp
++++ b/adreno830/A830Rings.cpp
+@@ -141,7 +141,8 @@
+         /* The GPU is off and on its way. Until it is here the GMU leaves the power on once it has given it, for between two tries it may come and go again
+          * (Linux says so at a6xx_fenced_write). A switch has asked for that itself. */
+         if(!switching_)keep(true);
+-        again=GpuNow()+GpuNsToAbs(AgainNs);
++        again=ring_[current_].napsUntil(GpuNow());
++        if(!again)again=GpuNow()+GpuNsToAbs(AgainNs);
+         status=kIOReturnSuccess;
+     } else if(!status && kept_ && !switching_)keep(false);
+     if(status) {
+diff --git a/adreno830/A830Rings.h b/adreno830/A830Rings.h
+--- a/adreno830/A830Rings.h
++++ b/adreno830/A830Rings.h
+@@ -33,6 +33,8 @@
+     void restart();
+     /* Whether the GPU may switch itself off between submissions (NativeAdrenoRing::tellBv). Any context. */
+     void rests(bool on) {for(NativeAdrenoRing &ring:ring_)ring.tellBv(on);}
++    /* How long after a write that the sleeping GPU dropped nobody asks for it (NativeAdrenoRing::nap). Any context. */
++    void nap(uint32_t us) {for(NativeAdrenoRing &ring:ring_)ring.nap(us);}
+     /* No register is touched from here to restart(). */
+     void stop() override {GpuHeld held(lock_);stopped_=true;}
+     /* While the GPU is stopped for a recovery: nothing of what it was doing stays in the records. */
+diff --git a/adreno830/NativeAdrenoRing.cpp b/adreno830/NativeAdrenoRing.cpp
+--- a/adreno830/NativeAdrenoRing.cpp	2027-01-03 01:25:32
++++ b/adreno830/NativeAdrenoRing.cpp	2027-01-03 01:25:33
+@@ -78,8 +78,11 @@
+  * poisoned and the device goes to recovery. */
+ IOReturn NativeAdrenoRing::writeFenced(uint32_t reg,uint32_t value,uint32_t dropped,bool once)
+ {
++    const uint32_t nap=__atomic_load_n(&nap_us_,__ATOMIC_ACQUIRE);
++    if(refused_ && napsUntil(GpuNow()))return kIOReturnBusy;            /* it is known that it cannot be there yet */
+     ++wptr_.writes;
+-    const uint32_t most=once?1:refused_?NativeAdrenoRingWptrAgain:NativeAdrenoRingWptrSpin;
++    const bool soon=nap && refused_ && GpuNow()-refused_<GpuNsToAbs((nap+NativeAdrenoRingWptrWatchUs)*UINT64_C(1000));
++    const uint32_t most=once?1:refused_?soon?NativeAdrenoRingWptrWatch:NativeAdrenoRingWptrAgain:nap?NativeAdrenoRingWptrKnock:NativeAdrenoRingWptrSpin;
+     for(uint32_t tries=0;;++tries) {
+         {
+             const GpuTimed time(GpuPrice::Pointer);
+diff --git a/adreno830/NativeAdrenoRing.h b/adreno830/NativeAdrenoRing.h
+--- a/adreno830/NativeAdrenoRing.h	2027-01-03 01:25:32
++++ b/adreno830/NativeAdrenoRing.h	2027-01-03 01:25:33
+@@ -72,6 +72,9 @@
+     NativeAdrenoRingGapWords = 8,            /* never filled: a full ring is never mistaken for an empty one */
+     NativeAdrenoRingWptrSpin = 50,           /* tries in a row, with the rings' lock held: nearly every wake is over by then */
+     NativeAdrenoRingWptrAgain = 4,           /* and each time that it is taken up again */
++    NativeAdrenoRingWptrKnock = 2,           /* with a nap: before it, so that one write that the GMU has missed is not all */
++    NativeAdrenoRingWptrWatch = 12,          /* with a nap: behind it, for the GPU is about to come */
++    NativeAdrenoRingWptrWatchUs = 200,       /* for so long after the nap; then it is one of those that take long */
+     NativeAdrenoRingWptrGiveUpNs = 100000000, /* KGSL and Linux give up after 2 ms; the Surface has needed 1.83, and once more than 2 */
+     NativeAdrenoRingWptrSlowAfter = 100,     /* KGSL GMU_CORE_SHORT_WAKEUP_RETRY_LIMIT: recorded */
+     NativeAdrenoRingWptrDelayUs = 10,        /* KGSL GMU_CORE_WAKEUP_DELAY_US */
+@@ -93,6 +96,7 @@
+     NativeAdrenoRingSwitch switch_{};
+     uint32_t next_=0,given_=0,issued_=0;                 /* given_: the write pointer the CP has */
+     bool attached_=false,poisoned_=false,reset_pending_=false,tell_bv_=false;
++    uint32_t nap_us_=0;
+     uint32_t context_=0;
+     uint64_t refused_=0;                               /* since when a write has not been taken, for the GPU is off; 0: the last one was */
+     NativeAdrenoRingTrouble trouble_{};
+@@ -126,6 +130,15 @@
+      * 21 words of time stamps at 0x10140 of the record when a list of IBs ends (CP_SET_MARKER 0xe), and to 0x10140 if it has never heard of one. Any
+      * context; from the next submission on. */
+     void tellBv(bool on) {__atomic_store_n(&tell_bv_,on,__ATOMIC_RELEASE);}
++    /* How long nobody asks whether the GPU has come on, in microseconds after the first write that it dropped; 0: it is asked every ten microseconds until it is
++     * there, with the rings' lock held. Whoever had the write goes on meanwhile, and the next look behind the nap gives it again. Any context. */
++    void nap(uint32_t us) {__atomic_store_n(&nap_us_,us,__ATOMIC_RELEASE);}
++    /* When to look again after kIOReturnBusy, if the nap is not over; otherwise 0. */
++    uint64_t napsUntil(uint64_t now) const
++    {
++        const uint64_t since=refused(),until=since+GpuNsToAbs(__atomic_load_n(&nap_us_,__ATOMIC_ACQUIRE)*UINT64_C(1000));
++        return since && now<until?until:0;
++    }
+     /* For the user words, in front of an IB that begins a command buffer and is not the first; returns how many words it wrote. */
+     size_t between(uint32_t *words) const;
+     /* Packets without a timestamp fence (CP_ME_INIT, CP_SET_SECURE_MODE: KGSL/Linux spin on RPTR == WPTR instead). wptr

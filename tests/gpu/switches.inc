@@ -32,7 +32,7 @@ static size_t price(char *text,size_t room) {return size_t(snprintf(text,room,"o
 }
 #include "../../drivers/gpu/GpuEase.h"
 #include "../../drivers/gpu/GpuOff.h"
-namespace m7 { inline unsigned lineWish=0,mostWish=9,easeWish=0,offWished=300,offHand=0; inline int lineNow=0,offSteadyWished=1; }
+namespace m7 { inline unsigned lineWish=0,mostWish=9,easeWish=0,offWished=300,offHand=0; inline int lineNow=0,offSteadyWished=1; inline unsigned offNapWished=0; }
 // switches
 
 struct struct_wakes {uint32_t count,sum,most;};
@@ -51,7 +51,9 @@ static int ask(const char *name,const char *value,std::string *out=nullptr)
 
 int main()
 {
-    assert(all.size()==11);
+    assert(all.size()==12);
+    for (const char *us:{"50","180","250","0"}) assert(!ask("surface_gpu_off_nap",us) && m7::offNapWished==unsigned(atoi(us)));
+    for (const char *wrong:{"1","49","251","-180"}) assert(ask("surface_gpu_off_nap",wrong)==EINVAL && !m7::offNapWished);
     std::string text;
     for (bool zero:{true,false}) {
     closed=zero;turnip::priced=-1;
@@ -82,7 +84,7 @@ int main()
         g.refused=g.refusedAt=~0u;
         for (auto &n:g.passed) n=~0u;
         OffNote::say(s,g,struct_wakes{~0u,~0u,~0u},~0u);
-        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room+600-1 && text.find(" faultat=ffffffff quickus=")!=std::string::npos && text.find(" steadyms=")!=std::string::npos && text.rfind(" self=4294967295 changes=4294967295 failed=4294967295")!=std::string::npos && text.rfind(" gone=0")+7==text.size() && text.find("which=ffffffff,ffffffff,ffffffff spoilt=4294967295 restms=")!=std::string::npos && text.find(" refusedat=ffffffff ")!=std::string::npos);
+        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room+800-1 && text.find(" faultat=ffffffff quickus=")!=std::string::npos && text.find(" steadyms=")!=std::string::npos && text.rfind(" self=4294967295 effect=4294967295 offpercent=4294967295 offs=4294967295 noeffect=4294967295 again=4294967295 changes=4294967295 failed=4294967295")!=std::string::npos && text.rfind(" gone=0")+7==text.size() && text.find("which=ffffffff,ffffffff,ffffffff spoilt=4294967295 restms=")!=std::string::npos && text.find(" refusedat=ffffffff ")!=std::string::npos);
     }
     {
         using m7::PictureNote;
