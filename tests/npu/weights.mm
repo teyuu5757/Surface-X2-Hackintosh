@@ -74,6 +74,36 @@ int main(int, char **argv)
         for (off_t cut = st.st_size - 1; cut >= 0; cut -= 997) { assert(!truncate(file.c_str(), cut)); assert(!load_plan_cache(file.c_str())); }
     }
     {
+        // 0013: what is there already is not written again, but its date is today's; what differs anywhere is as if nothing had been there.
+        const auto read = [](const std::string &f) { NSData *d = [NSData dataWithContentsOfFile:@(f.c_str())]; assert(d); const auto *b = static_cast<const uint8_t *>(d.bytes); return std::vector<uint8_t>(b, b + d.length); };
+        const auto node = [](const std::string &f) { struct stat st; assert(!stat(f.c_str(), &st)); return st; };
+        auto p = network(3000001, 11);
+        assert(save_plan_cache(file.c_str(), *p));
+        const auto first = read(file);
+        const struct timespec old[2] = {{1000000, 0}, {1000000, 0}};
+        for (const bool own : {false, true}) {
+            assert(!utimensat(AT_FDCWD, file.c_str(), old, 0));
+            const auto was = node(file);
+            auto t = clone_compiled_plan_template(*network(3000001, 11));
+            assert(save_plan_cache(file.c_str(), *t, own ? &t->host_wt_init : nullptr) && t->host_wt_init.inFile() == own && same(t->host_wt_init, copy(p->host_wt_init)));
+            const auto is = node(file);
+            assert(is.st_ino == was.st_ino && is.st_size == was.st_size && is.st_mtimespec.tv_sec > 1000000 && access((file + ".tmp").c_str(), F_OK) && read(file) == first);
+        }
+        const auto change = [&](auto what) { auto q = network(3000001, 11); what(*q); return q; };
+        const std::shared_ptr<CompiledModelPlan> others[] = {
+            change([](CompiledModelPlan &q) { q.total_in_bytes ^= 1; }), change([](CompiledModelPlan &q) { q.procs[1].exec_plan.back() ^= 1; }), change([](CompiledModelPlan &q) { q.procs.pop_back(); }),
+            change([](CompiledModelPlan &q) { q.procs[1].exec_plan.push_back(9); }), network(3000001, 12), network(2999999, 11), network(0, 11)};
+        for (const auto &q : others) for (const int there : {0, 1, 2}) {       // the whole one of before, one that ends early, one with more behind it
+            assert(save_plan_cache(other.c_str(), *q)); const auto want = (unlink(other.c_str()), save_plan_cache(other.c_str(), *q), read(other));
+            assert(!unlink(file.c_str()) && save_plan_cache(file.c_str(), *(there ? q : p)));
+            if (there == 1) assert(!truncate(file.c_str(), off_t(want.size() * 2 / 3)));
+            if (there == 2) { FILE *f = fopen(file.c_str(), "ab"); fputc(7, f); fclose(f); }
+            const auto was = node(file);
+            assert(save_plan_cache(file.c_str(), *q, &q->host_wt_init) && read(file) == want && node(file).st_ino != was.st_ino && access((file + ".tmp").c_str(), F_OK));
+            auto e = load_plan_cache(file.c_str()); assert(e && compute_plan_cache_id(*e) == compute_plan_cache_id(*q));
+        }
+    }
+    {
         // Never more than the file has, whatever is asked for.
         const int fd = open(other.c_str(), O_RDONLY);
         struct stat st; assert(fd >= 0 && !fstat(fd, &st));
