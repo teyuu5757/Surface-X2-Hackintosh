@@ -1,0 +1,612 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
+// One worker for two controllers. The plugs, service threads, router and
+// power management go on during pause(), floor() and disk writes.
+// Times in simulated ms. review() has what was found in the first version, by name; it is run with the rest.
+#include "../../drivers/usb/UsbRest.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+
+using Rule = surface6::UsbRule;
+using Why = surface6::UsbWhy;
+using Plug = surface6::UsbPlug;
+static unsigned cases;
+static const char *scenario = "default";
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "%s, case %u, line %d: %s\n", scenario, cases + 1, __LINE__, #x); exit(1); } } while (0)
+
+struct Machine;
+struct Port {
+    using Rest = surface6::UsbRest<Port>;
+    Machine &m;
+    Rest rest{*this};
+    Rule rule;
+    explicit Port(Machine &machine) : m(machine) {}
+
+    unsigned cap = 0x30, ip = 0x33310023, ports = 2, portsc[8]{};
+    static constexpr unsigned original[] = {0x10001001, 0x840012, 0x411004};
+    unsigned regs[3] = {original[0], original[1], original[2]};
+    bool power = true, run = true, halted = false, hush = false, reserved = false;
+    unsigned pm = 3, downDelay = 24, haltDelay = 16, upDelay = 12;
+    unsigned suspendAt = 0, haltAt = 0, eventAt = 0;
+    unsigned lowers = 0, raises = 0, delivered = 0, writes = 0, reads = 0, why = 0;
+    unsigned drop = 0, step = 0, takes = 0, timeouts = 0;
+    bool never = false, turns = false;
+    unsigned dirtySince = 0;                 // it runs with a PHY that still sleeps
+    // Last reference to an inactive driver. A sysctl reader can be preempted
+    // after loading the pointer and before calling getPowerState().
+    bool inactive = false, retained = false;
+    bool open()
+    {
+        if (inactive) retained = false;
+        else if (pm) retained = true;
+        return retained && pm;
+    }
+    bool disk = true;
+    const char *note = "";
+    bool put(const char *word) { if (disk) note = word; return disk; }
+    unsigned succeeds = 1;                   // 0 never, 3 on the third request
+    bool connected = false, known = true, reported = false, taken = false, owner = false;
+    unsigned changedAt = 0, waitingSince = 0, takeBy = 0;
+    unsigned actionAt = 0;
+    void (*action)(Port &) = nullptr;
+    void (*atMark)(Port &) = nullptr;
+
+    bool powered() const { return power; }
+    unsigned state() const { return pm; }
+    bool runs() const { return run && !halted; }
+    bool whole() const { return !memcmp(regs, original, sizeof(regs)); }
+    unsigned get(unsigned at)
+    {
+        ++reads;
+        if (at == 0) return cap;
+        if (at == 4) return ports << 24;
+        if (at == cap) return run;
+        if (at == cap + 4) return halted;
+        if (at == 0xc120) return ip;
+        if (at == 0xc110) return regs[0];
+        if (at == 0xc200) return regs[1];
+        if (at == 0xc2c0) return regs[2];
+        const unsigned offset = at - cap - 0x400;
+        CHECK(!(offset % 16) && offset / 16 < ports && offset / 16 < 8);
+        return portsc[offset / 16];
+    }
+    void set(unsigned at, unsigned value)
+    {
+        // Told to sleep only while it stands; told to wake also if macOS's driver was the first.
+        CHECK(rest.slept && reserved && !owner && (rule.rests || rule.dead || (pm == 2 && !run && halted)));
+        CHECK(at == 0xc110 || at == 0xc200 || at == 0xc2c0);
+        if (++writes != drop) regs[at == 0xc110 ? 0 : at == 0xc200 ? 1 : 2] = value;
+    }
+    void pause(unsigned ms);
+    bool mark(unsigned to);
+    int floor(unsigned to);
+    void tick(unsigned now);
+    void plug(bool in);
+    void take();
+    void leave() { CHECK(owner); taken = owner = false; }
+    void raise();
+    bool on() const { return pm == 3 && runs(); }
+    void sleep() { pm = 1; run = false; halted = true; suspendAt = haltAt = eventAt = 0; }
+    void after(unsigned ms, void (*f)(Port &));
+    unsigned plugWord() const { return (known ? 1u : 0u) | (reported ? 2u : 0u) | (taken ? 4u : 0u); }
+};
+
+// UsbRestDriver.h. RESERVED is this port's bit in usbRests, set before the
+// second look at usbTaken. HUSH is controller.resting.
+struct Machine {
+    Port a{*this}, b{*this};
+    unsigned time = 60000, stamp = time;
+    bool wanted = false, publishing = true;
+    Machine() { b.known = false; }
+    void advance(unsigned ms)
+    {
+        for (; ms; --ms) {
+            ++time;
+            a.tick(time);
+            b.tick(time);
+            if (publishing && time % 50 == 0) stamp = time;
+        }
+    }
+    void poll(Port &p)
+    {
+        if (!p.open()) return;
+        Rule &r = p.rule;
+        switch (r.next(p.plugWord(), stamp, p.rest.level(), time)) {
+        case Rule::Down:
+            p.reserved = true;
+            p.why = !wanted || !Plug::empty(p.plugWord()) ? unsigned(Why::Busy) : p.rest.look();
+            if (p.why) { r.later(time); p.reserved = false; break; }
+            p.why = p.rest.down();
+            r.went(p.why, !p.rest.rests, time);
+            if (!p.why) p.hush = true;
+            else if (!p.rest.rests) p.reserved = false;
+            break;
+        case Rule::Up: {
+            const unsigned from = time;
+            p.why = p.rest.up();
+            r.came(p.why, from, time);
+            if (!p.why) p.reserved = false;
+            break;
+        }
+        case Rule::Nothing: break;
+        }
+        CHECK(p.reserved == p.rest.rests);
+        CHECK(!p.hush || (p.reserved && !p.owner));
+        CHECK(!p.rest.rests || p.rule.rests || p.rule.dead);
+    }
+    void pass()
+    {
+        if (!wanted && !a.rule.rests && !a.rule.dead && !b.rule.rests && !b.rule.dead) return;
+        a.rule.wanted = b.rule.wanted = wanted;
+        poll(a);
+        poll(b);
+    }
+    void run(unsigned ms)
+    {
+        const unsigned from = time;
+        do { pass(); advance(50); } while (time - from < ms);
+    }
+    void ready()
+    {
+        wanted = true;
+        run(10000);
+        CHECK(!a.lowers && !a.writes);
+    }
+    void rest()
+    {
+        ready();
+        pass();
+        CHECK(a.rule.rests && a.reserved && a.hush && a.halted && !a.run);
+        CHECK(a.regs[0] == (Port::original[0] & ~1u));
+        CHECK(a.regs[1] == (Port::original[1] | 0x140));
+        CHECK(a.regs[2] == (Port::original[2] | 0x20000));
+    }
+};
+
+void Port::pause(unsigned ms) { m.advance(ms); }
+void Port::after(unsigned ms, void (*f)(Port &)) { actionAt = m.time + ms; action = f; }
+bool Port::mark(unsigned to)
+{
+    CHECK(to < Rest::Steps);
+    step = to;
+    if (to == Rest::Wake) hush = false;
+    if (rule.proven) return true;
+    static const char *words[] = {"look", "lower", "phys", "wake", "fine"};
+    const bool good = put(words[to]);
+    if (atMark) atMark(*this);
+    return good;
+}
+// It runs at once, and is at 3 when its first event has been delivered.
+void Port::raise() { suspendAt = haltAt = 0; run = true; halted = false; eventAt = m.time + upDelay; }
+int Port::floor(unsigned to)
+{
+    if (!pm) return -1;
+    if (to == 2) {
+        CHECK(m.wanted && reserved && !owner);
+        ++lowers;
+        if (!never) suspendAt = m.time + downDelay;
+    } else {
+        CHECK(to == 3 && !hush);
+        suspendAt = 0;
+        ++raises;
+        if (pm != 1 && succeeds && raises >= succeeds && !runs() && !eventAt) raise();
+        for (unsigned i = 0; i < 500 && pm != 1 && !on(); ++i) pause(1);
+    }
+    return 0;
+}
+void Port::plug(bool in)
+{
+    connected = in;
+    portsc[1] = in ? 1 : 0;
+    changedAt = m.time;
+    waitingSince = 0;
+}
+void Port::take()
+{
+    CHECK(!taken);
+    taken = true;
+    takeBy = m.time + 2000;
+    if (!reserved) { owner = true; ++takes; }
+}
+void Port::tick(unsigned now)
+{
+    if (action && now == actionAt) { auto f = action; action = nullptr; f(*this); }
+    if (m.publishing && now % 50 == 0 && now - changedAt >= 50) reported = connected;
+    if (suspendAt && now == suspendAt) {
+        suspendAt = 0;
+        if (!connected) {
+            pm = 2;
+            if (!turns) { run = false; haltAt = now + haltDelay; }
+        }
+    }
+    if (haltAt && now == haltAt) { halted = true; haltAt = 0; }
+    // Startup cannot finish until service() delivers the event.
+    if (eventAt && now - eventAt < 0x80000000u && !hush) {
+        ++delivered;
+        eventAt = 0;
+        pm = 3;
+        run = true;
+        halted = false;
+    }
+    if (taken && !owner && (takeBy - now) % 5 == 0) {
+        if (!reserved) { ++takes; owner = true; }
+        else if (takeBy == now) { ++timeouts; taken = false; }
+    }
+    CHECK(!owner || (!rest.rests && !hush));
+    CHECK(!hush || (reserved && !owner));
+    if (!runs() || whole()) dirtySince = 0;
+    else if (!dirtySince) dirtySince = now;
+    CHECK(!dirtySince || now - dirtySince < 120);
+    if (connected && !on() && succeeds && pm >= 2) {
+        if (!waitingSince) waitingSince = now;
+        CHECK(now - waitingSince < 2000);
+    } else waitingSince = 0;
+}
+
+static void looks()
+{
+    auto refuse = [](unsigned why, auto change) {
+        Machine m;
+        change(m.a);
+        CHECK(m.a.rest.look() == why && !m.a.writes && !m.a.lowers && !m.a.raises);
+        ++cases;
+    };
+    refuse(Why::Power, [](Port &p) { p.power = false; });
+    refuse(Why::Kind, [](Port &p) { p.ip = ~0u; });
+    refuse(Why::Kind, [](Port &p) { p.ports = 0; });
+    refuse(Why::Kind, [](Port &p) { p.ports = 9; });
+    refuse(Why::Kind, [](Port &p) { p.regs[0] &= ~0x1000; });
+    refuse(Why::Busy, [](Port &p) { p.run = false; });
+    refuse(Why::Busy, [](Port &p) { p.halted = true; });
+    refuse(Why::Busy, [](Port &p) { p.pm = 2; });
+    for (unsigned i = 1; i <= 2; ++i) for (unsigned bad : {0u, 0x80000010u})
+        refuse(Why::Phy, [&](Port &p) { p.regs[i] = bad; });
+    for (unsigned i = 0; i < 8; ++i) for (unsigned bit : {1u, 1u << 17})
+        refuse(Why::Busy, [&](Port &p) { p.cap = 0x40; p.ports = 8; p.portsc[i] = bit; });
+}
+
+static void times()
+{
+    Machine m;
+    Port &p = m.a;
+    m.run(90000);
+    CHECK(!p.reads && !p.lowers && !p.writes && !p.reserved && !p.rule.wanted);
+    m.rest();
+    m.wanted = false;
+    m.run(30000);
+    CHECK(!p.reserved && !p.hush && p.runs() && p.whole() && p.delivered == 1 && p.lowers == 1);
+    ++cases;
+
+    for (unsigned v = 0; v < 8; ++v) {
+        Rule r;
+        r.wanted = true;
+        CHECK(r.next(v, 49999, 3, 49999) == Rule::Nothing);
+        CHECK(r.next(v, 59999, 3, 59999) == Rule::Nothing);
+        CHECK(r.next(v, 60000, 3, 60000) == (v == 1 ? Rule::Down : Rule::Nothing));
+        ++cases;
+    }
+    // Freshness, trial, and retry deadlines across the wrap. A short trial
+    // cannot pass just because floor(3) took the rest of its ten seconds.
+    const unsigned start = ~0u - 500;
+    // Exercise the live (not dead) branch separately from the driver's
+    // actual went() call, which is covered by review("trial").
+    Rule r;
+    r.wanted = true;
+    r.went(0, true, start);
+    CHECK(r.next(1, start, 2, start + Rule::old - 1) == Rule::Nothing);
+    CHECK(r.next(1, start, 2, start + Rule::old) == Rule::Up);
+    CHECK(r.next(1, start + 9999, 2, start + 9999) == Rule::Nothing);
+    CHECK(r.next(1, start + 10000, 2, start + 10000) == Rule::Up);
+    r.came(0, start + 9999, start + 10499);
+    CHECK(!r.proven);
+    r.went(0, true, start);
+    r.came(0, start + 10000, start + 10500);
+    CHECK(r.proven);
+    r.went(0, true, start);
+    CHECK(r.next(1, start + 60000, 2, start + 60000) == Rule::Nothing);
+    CHECK(r.next(1, start + 60000, 3, start + 60000) == Rule::Up);
+    r.came(Why::Dead, start, start);
+    CHECK(r.next(3, start, 2, start + 999) == Rule::Nothing);
+    CHECK(r.next(3, start, 2, start + 1000) == Rule::Up);
+    ++cases;
+}
+
+static void faults()
+{
+    for (unsigned drop : {2u, 3u}) for (unsigned succeeds : {1u, 3u}) {
+        Machine m;
+        Port &p = m.a;
+        p.drop = drop;
+        p.succeeds = succeeds;
+        m.ready();
+        m.pass();
+        CHECK(p.why == Why::Kept && p.rule.failed && !p.hush);
+        CHECK(p.reserved == (succeeds == 3));
+        m.run(30000);
+        CHECK(p.lowers == 1 && p.raises == succeeds && p.runs() && !p.reserved && p.whole());
+        ++cases;
+    }
+    for (unsigned succeeds : {0u, 3u}) {
+        Machine m;
+        m.rest();
+        Port &p = m.a;
+        p.succeeds = succeeds;
+        m.wanted = false;
+        p.take();
+        m.run(120000);
+        CHECK(p.timeouts == 1 && !p.taken && !p.hush && p.whole() && p.rule.failed);
+        if (succeeds) CHECK(p.raises == 3 && p.runs() && !p.reserved && !p.rule.dead);
+        else CHECK(p.raises == 20 && p.rule.dead && p.reserved && !p.runs());
+        ++cases;
+    }
+    {
+        Machine m;
+        m.a.pm = 0;
+        m.wanted = true;
+        m.run(30000);
+        CHECK(!m.a.reads && !m.a.lowers && m.a.floor(2) != 0);
+        m.a.pm = 3;
+        m.a.portsc[0] = 1u << 17;
+        m.run(80000);
+        CHECK(m.a.rule.looked == 5 && !m.a.lowers && !m.a.reserved);
+        m.a.portsc[0] = 0;
+        m.a.plug(true);
+        m.run(200);
+        m.a.plug(false);
+        m.run(11000);
+        CHECK(m.a.hush);
+        ++cases;
+    }
+    for (bool silent : {false, true}) {
+        Machine m;
+        m.rest();
+        if (silent) m.a.known = false;
+        else m.publishing = false;
+        m.run(30000);
+        CHECK(m.a.raises == 1 && m.a.runs() && !m.a.reserved && !m.a.rule.proven);
+        CHECK(!m.b.reads && !m.b.lowers);   // no answer since boot
+        ++cases;
+    }
+    {
+        Machine m;
+        m.rest();
+        m.a.sleep();
+        m.a.plug(true);
+        m.run(12000);
+        CHECK(!m.a.raises && m.a.writes == 3 && m.a.hush);
+        m.a.pm = 2;
+        m.run(100);
+        CHECK(m.a.runs() && m.a.whole() && !m.a.reserved);
+        ++cases;
+    }
+}
+
+static void changes()
+{
+    // A second socket can be held while the first rests. A router that
+    // asks during floor(3) sees no grant until service has finished startup.
+    for (unsigned delay : {1u, 7u, 16u}) {
+        Machine m;
+        m.a.haltDelay = delay;
+        m.b.known = true;
+        m.b.take();
+        m.rest();
+        m.a.upDelay = 500;
+        m.a.atMark = [](Port &p) {
+            if (p.step == Port::Rest::Wake) p.after(250, [](Port &q) { q.take(); });
+        };
+        m.a.plug(true);
+        m.run(2300);
+        CHECK(m.a.owner && m.b.owner && !m.b.lowers && m.a.delivered == 1);
+        m.a.leave();
+        m.b.leave();
+        ++cases;
+    }
+    // A self-start can also complete safely after the registers are back,
+    // before floor(3) is called. No events can complete while hushed.
+    {
+        Machine m;
+        m.rest();
+        m.a.raise();
+        m.advance(100);
+        CHECK(!m.a.delivered);
+        m.wanted = false;
+        m.run(2000);
+        CHECK(m.a.delivered == 1 && m.a.runs() && m.a.whole() && !m.a.reserved);
+        ++cases;
+    }
+    // A connection in the last 50 ms before the look is visible only in
+    // PORTSC. A processor that stops publishing cannot hide it forever.
+    for (unsigned at = 9951; at <= 10000; ++at) {
+        Machine m;
+        m.a.after(at, [](Port &p) { p.plug(true); });
+        m.ready();
+        m.pass();
+        CHECK(!m.a.lowers && m.a.why == Why::Busy && !m.a.reserved);
+        m.a.plug(false);
+        m.run(11000);
+        CHECK(m.a.hush);
+        m.publishing = false;
+        m.a.plug(true);
+        m.run(2500);
+        CHECK(m.a.runs() && !m.a.reserved);
+        ++cases;
+    }
+    // Last check before the three second timeout, and earlier suspends.
+    for (unsigned down : {1u, 193u, 2984u}) {
+        Machine m;
+        m.a.downDelay = down;
+        m.rest();
+        m.a.plug(true);
+        m.run(2100);
+        CHECK(m.a.runs() && m.a.whole() && !m.a.reserved);
+        ++cases;
+    }
+    // Sweep both sides of the halt, a whole poll interval, and a floor
+    // that returns just before completion. Pull again during or after startup.
+    for (unsigned up : {1u, 500u, 511u}) for (unsigned at = 24; at <= 110; ++at) {
+        Machine m;
+        Port &p = m.a;
+        p.ip = 0x33320000;
+        p.upDelay = up;
+        m.ready();
+        p.after(at + 1, [](Port &q) { q.plug(true); });
+        m.run(2200);
+        CHECK(!p.reserved && p.runs() && p.delivered == 1 && !p.rule.proven);
+        p.plug(false);
+        m.run(11000);
+        CHECK(p.hush && p.lowers == 2);
+        p.plug(true);
+        p.after(1050, [](Port &q) { q.plug(false); });
+        m.run(2200);
+        CHECK(!p.connected && p.runs() && !p.reserved);
+        ++cases;
+    }
+    for (unsigned at = 0; at <= 110; ++at) {
+        Machine m;
+        m.ready();
+        Port &p = m.a;
+        if (at) p.after(at, [](Port &q) { q.take(); }); else p.take();
+        m.run(2500);
+        CHECK(p.owner && p.takes == 1 && p.runs() && !p.reserved && !p.timeouts);
+        p.leave();
+        m.run(11000);
+        CHECK(p.hush);
+        ++cases;
+    }
+}
+
+// Each was a fault of the first version, but for the last two.
+static void review(const char *name)
+{
+    Machine m;
+    Port &p = m.a;
+    using Rest = Port::Rest;
+    if (!strcmp(name, "trial")) {
+        m.rest();
+        m.run(10000);
+        CHECK(!p.raises);
+        m.run(12000);
+        CHECK(p.rule.proven && p.raises == 1 && p.hush);
+    } else if (!strcmp(name, "restart")) {
+        // An early but successful wake, then an orderly shutdown. The next
+        // serve() refuses any existing word except "fine".
+        m.rest();
+        p.plug(true);
+        m.run(3000);
+        CHECK(p.runs() && !p.rule.proven && !p.reserved);
+        CHECK(!*p.note || !strcmp(p.note, "fine"));
+    } else if (!strcmp(name, "note")) {
+        m.ready();
+        p.disk = false;
+        m.pass();
+        CHECK(!p.lowers && !p.writes);
+    } else if (!strcmp(name, "attach")) {
+        m.ready();
+        p.after(1, [](Port &q) { q.plug(true); });
+        m.pass();                          // macOS now has a reason to stay at 3
+        CHECK(!p.writes && p.runs() && !p.rule.failed);
+    } else if (!strcmp(name, "stays") || !strcmp(name, "turns") || !strcmp(name, "gone")) {
+        p.never = !strcmp(name, "stays");
+        p.turns = !strcmp(name, "turns");
+        if (!strcmp(name, "gone")) p.atMark = [](Port &q) { if (q.step == Rest::Lower) q.pm = 0; };
+        m.ready();
+        m.pass();
+        CHECK(!p.writes && p.why == (p.turns ? Why::Turns : Why::Stays));
+    } else if (!strcmp(name, "sleep") || !strcmp(name, "raise")) {
+        // Power changes during the synchronous "phys" disk write. Service
+        // still delivers events until down() returns.
+        p.atMark = [](Port &q) {
+            if (q.step != Rest::Phys) return;
+            if (!strcmp(scenario, "sleep")) q.sleep();
+            else { q.raise(); q.pause(q.upDelay); }
+        };
+        m.ready();
+        m.pass();
+        CHECK(!p.writes);
+    } else if (!strcmp(name, "wake") || !strcmp(name, "resume")) {
+        m.rest();
+        if (!strcmp(name, "resume")) { p.sleep(); m.run(2000); p.pm = 3; }
+        p.raise();                        // event pending while service stands
+        p.atMark = [](Port &q) { if (q.step == Rest::Wake) q.pause(20); };
+        m.wanted = false;
+        m.run(3000);
+        CHECK(p.runs() && p.whole());
+    } else if (!strcmp(name, "core")) {
+        m.ready();
+        p.drop = 1;
+        m.pass();
+        CHECK(!p.hush || !(p.regs[0] & 1));
+    } else if (!strcmp(name, "phy3") || !strcmp(name, "phy2") || !strcmp(name, "restore-core")) {
+        m.rest();
+        p.drop = !strcmp(name, "phy3") ? 4 : !strcmp(name, "phy2") ? 5 : 6;
+        p.plug(true);
+        m.run(3000);
+        CHECK(p.runs() && p.whole());
+    } else if (!strcmp(name, "switch")) {
+        m.b.known = true;
+        m.ready();
+        p.after(10, [](Port &q) { q.m.wanted = false; });
+        m.pass();
+        CHECK(!m.b.lowers);
+    } else if (!strcmp(name, "retry")) {
+        m.rest();
+        m.wanted = false;
+        // Event arrives 1 ms after floor's 500 ms and up's 1000 ms.
+        // By the next retry the controller is running with every word back.
+        p.upDelay = 1501;
+        m.run(5000);
+        CHECK(p.runs() && !p.reserved);
+    } else if (!strcmp(name, "late")) {
+        m.rest();
+        p.succeeds = 0;
+        m.wanted = false;
+        m.run(60000);
+        p.raise();                         // independent recovery after last try
+        m.run(500);
+        CHECK(p.runs() && p.whole());
+        p.take();
+        m.run(2100);
+        CHECK(!p.reserved && p.owner);
+    } else if (!strcmp(name, "alone")) {
+        // macOS's driver starts the controller for a reason of its own, and nobody has pulled or plugged anything: it gets its events.
+        m.rest();
+        p.raise();
+        m.run(500);
+        CHECK(p.on() && p.whole() && !p.reserved && !p.rule.failed);
+    } else if (!strcmp(name, "moment")) {
+        // The processor's word is a moment younger than the clock it is held against.
+        Rule r;
+        r.wanted = true;
+        r.went(0, false, 100000);
+        CHECK(r.next(1, 100203, 2, 100200) == Rule::Nothing);
+    } else if (!strcmp(name, "system")) {
+        // Asleep with the system on the way down, and no more tries used up for it.
+        for (unsigned i = 0; i < 8; ++i) {
+            p.atMark = [](Port &q) { if (q.step == Rest::Lower) q.sleep(); };
+            m.wanted = true;
+            m.run(13000);
+            CHECK(!p.writes && !p.rule.failed && !p.hush);
+            p.pm = 3; p.run = true; p.halted = false;
+        }
+        p.atMark = nullptr;
+        m.run(13000);
+        CHECK(p.hush && !p.rule.failed);
+    } else {
+        fprintf(stderr, "unknown case: %s\n", name);
+        exit(2);
+    }
+}
+
+int main()
+{
+    looks();
+    times();
+    faults();
+    changes();
+    for (const char *name : {"trial", "restart", "note", "attach", "stays", "turns", "gone", "sleep", "raise", "wake", "resume", "core", "phy3", "phy2", "restore-core", "switch", "retry",
+                             "late", "alone", "moment", "system"}) { scenario = name; review(name); ++cases; }
+    printf("rest: %u cases\n", cases);
+}

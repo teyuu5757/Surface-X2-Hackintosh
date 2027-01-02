@@ -105,6 +105,17 @@ struct Usb4Board : surface8::HardBoard {
         memcpy(said + have, text, more);
         __atomic_store_n(&saidBytes, have + more, __ATOMIC_RELEASE);
     }
+    // The rest of USB 3's controllers (drivers/usb/UsbRestDriver.h): first the word that the socket is taken, then a look whether its controller rests; it does it the other way
+    // round. It is back within some tenths of a second.
+    bool rests(unsigned i) const { return shared && __atomic_load_n(&shared->usbRests, __ATOMIC_SEQ_CST) >> i & 1; }
+    bool awake(unsigned i)
+    {
+        if (!shared) return true;
+        __atomic_store_n(&shared->usbTaken[i], 1u, __ATOMIC_SEQ_CST);
+        for (unsigned n = 0; n < 400 && rests(i); ++n) IOSleep(5);
+        return !rests(i);
+    }
+    void left(unsigned i) { if (shared) __atomic_store_n(&shared->usbTaken[i], 0u, __ATOMIC_RELEASE); }
     // The display's thread has a note and steps of its own: a disk may be in use at the other socket.
     surface8::Trail screens{screenNote};
     thread_t screener = nullptr;
@@ -607,6 +618,11 @@ public:
         // The thread that has opened the link is the one that listens, for good: a queue that nobody empties would hold the other side up.
         if (trial && trial->talking && !before) while (trial->plugged_.poll()) {
             const bool goes = __atomic_load_n(&following, __ATOMIC_ACQUIRE);
+            // Before the PHY is turned: a controller that rests has to come back first.
+            if (board->shared) {
+                __atomic_store_n(&board->shared->plugs, goes ? trial->sockets() : 0u, __ATOMIC_RELEASE);
+                __atomic_store_n(&board->shared->plugsAt, surface6::uptimeMs(), __ATOMIC_RELEASE);
+            }
             if (goes) trial->follow();
             // Nothing announces itself here. A device tries its fast side for some tenths of a second after it was plugged in, and then falls back.
             IOSleep(goes && trial->plugged_.busy() ? 2 : 50);

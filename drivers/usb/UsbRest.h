@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
+// 27.3-1.1.8. A USB controller with nothing in its socket rests. Linux has a rule of its own for this machine: a controller that does not rest keeps the supply of the
+// whole chip (CX) at its higher point. Off after every start (debug.surface_usb_rest).
+//
+// Who stops the controller: macOS's own driver. It knows four states (0 off, 1 system asleep, 2 suspended, 3 on) and goes to 2 by itself when nothing is plugged in; on a Mac its
+// empty ports are at 2 or 0 for 99 % of the time (read with ioreg, macOS 27.2). Ours said that 3 is the lowest that it may go to. So nothing is halted behind its back: it is told
+// that 2 will do, halts the controller, and from then on knows that it may not use it. Then the PHYs are suspended, as sqlsec's exp/el2-v5 does it for the sleep of a Yoga
+// (patch 0059, BSD-2-Clause-Patent). The way back is the other way round, and takes as long as that driver needs to start the controller.
+//
+// Who says that something is plugged in: not the controller, for it stands. The processor that knows the plugs does (drivers/usb4/PlugLink.h), which has nothing to do with it;
+// SurfaceUSB4.cpp asks it twenty times a second and leaves the answer in Shared.h (PLUGS), with the time. No answer, or an old one, counts as plugged in.
+//
+// What is not touched: clocks, power domains, the fast PHY's own registers. That the clocks go too would need a promise that nobody reads the controller meanwhile, and macOS's
+// driver has it mapped.
+//
+// The registers are Synopsys' and the same in every DWC3 (upstream's X1EBoardPower.h): 0xc110 bit 0 keeps the clocks inside running, 0xc200 bits 6 and 8 are the USB 2 PHY's sleep,
+// 0xc2c0 bit 17 the USB 3 PHY's. The controllers are at 0xa600000 and 0xa800000 (glymur.dtsi).
+#pragma once
+#include <stdint.h>
+
+namespace surface6 {
+struct UsbWhy {
+    // BUSY: something is plugged in, has just been, or the system goes to sleep: no fault, it is tried again later. PHY: not as it has to be. STAYS: macOS's driver did not go to 2.
+    // TURNS: it did, but the controller runs. KEPT: a PHY did not take the word. NOTE: the word could not be written to the disk. DEAD: the controller did not begin again.
+    enum : unsigned { Fine, Power, Kind, Busy, Phy, Stays, Turns, Kept, Note, Dead };
+};
+// IO: get(at), set(at, value) in the controller; powered(), its supply and its clock are there; floor(state), the lowest state that macOS's driver may go to, 0 if it was taken;
+// state(), the one it is in; mark(step), true once the word is on the disk, before what the step does; pause(ms).
+template<class IO> struct UsbRest {
+    using Why = UsbWhy;
+    static constexpr unsigned core = 0xc110, id = 0xc120, phy2 = 0xc200, phy3 = 0xc2c0;
+    static constexpr unsigned awake = 1, sleep2 = 1u << 6 | 1u << 8, sleep3 = 1u << 17, reset = 1u << 31, host = 0x1000, mode = 0x3800;
+    static constexpr unsigned run = 1, halted = 1, connected = 1, changed = 1u << 17, on = 3, suspended = 2;
+    enum Step : unsigned { Look, Lower, Phys, Wake, Done, Steps };
+    IO &io;
+    unsigned keptCore = 0, kept2 = 0, kept3 = 0, tookMs = 0;
+    bool rests = false, slept = false;          // SLEPT: the PHYs have been told
+    explicit UsbRest(IO &i) : io(i) {}
+
+    unsigned op(unsigned at) { return (io.get(0) & 255) + at; }
+    bool runs() { const unsigned c = io.get(op(0)), s = io.get(op(4)); return c != ~0u && c & run && !(s & halted); }
+    bool stands() { const unsigned c = io.get(op(0)), s = io.get(op(4)); return c != ~0u && !(c & run) && s & halted; }
+    bool used()
+    {
+        const unsigned ports = io.get(4) >> 24;
+        for (unsigned i = 0; i < ports && i < 8; ++i) if (io.get(op(0x400 + 16 * i)) & (connected | changed)) return true;
+        return false;
+    }
+    // The state that counts: macOS's driver may begin to start the controller by itself, and says 3 only when that has gone well, for which it needs the events that nobody delivers
+    // while the controller rests.
+    unsigned level() { const unsigned is = io.state(); return is == suspended && rests && runs() ? on : is; }
+    // Reads only.
+    unsigned look()
+    {
+        if (!io.powered()) return Why::Power;
+        const unsigned ip = io.get(id) >> 16, ports = io.get(4) >> 24, is = io.get(core);
+        if ((ip != 0x3331 && ip != 0x3332) || !ports || ports > 8 || (is & mode) != host) return Why::Kind;
+        if (!runs() || io.state() != on || used()) return Why::Busy;
+        keptCore = is;
+        kept2 = io.get(phy2);
+        kept3 = io.get(phy3);
+        return !kept2 || !kept3 || (kept2 | kept3) & reset ? Why::Phy : Why::Fine;
+    }
+    // Behind a look() that was fine. Not 0: it is on again, or up() has to be asked once more (RESTS).
+    unsigned down()
+    {
+        if (!io.mark(Lower)) return Why::Note;
+        rests = true;
+        unsigned why = io.floor(suspended) ? unsigned(Why::Stays) : 0;
+        for (unsigned i = 0; !why && !(io.state() == suspended && stands()); ++i) {
+            if (io.state() < suspended || used()) why = Why::Busy;
+            else if (i == 300) why = io.state() == suspended ? Why::Turns : Why::Stays;
+            else io.pause(10);
+        }
+        if (!why && !io.mark(Phys)) why = Why::Note;
+        // The word took its time.
+        if (!why && !(io.state() == suspended && stands())) why = Why::Busy;
+        if (!why) {
+            slept = true;
+            io.set(core, keptCore & ~awake);
+            io.set(phy2, kept2 | sleep2);
+            io.set(phy3, kept3 | sleep3);
+            if (io.get(core) & awake || (io.get(phy2) & sleep2) != sleep2 || !(io.get(phy3) & sleep3)) why = Why::Kept;
+        }
+        if (why) (void)up();
+        return why;
+    }
+    unsigned up()
+    {
+        (void)io.mark(Wake);
+        for (unsigned i = 0; slept && i < 3; ++i) {
+            io.set(phy3, kept3);
+            io.set(phy2, kept2);
+            io.set(core, keptCore);
+            slept = io.get(phy3) != kept3 || io.get(phy2) != kept2 || io.get(core) != keptCore;
+        }
+        io.pause(1);
+        (void)io.floor(on);
+        for (tookMs = 0; tookMs < 1000; tookMs += 5) {
+            // With the system asleep it is told where to go when that wakes, and goes there then.
+            if (io.state() < suspended || (io.state() == on && runs())) { rests = false; (void)io.mark(Done); return Why::Fine; }
+            io.pause(5);
+        }
+        return Why::Dead;
+    }
+};
+
+// What Shared.h has of a socket, one byte each: KNOWN, the processor has answered for it; THERE, something is in it; TAKEN, a router or a picture has its PHY.
+struct UsbPlug { enum : unsigned { Known = 1, There = 2, Taken = 4 }; static constexpr bool empty(unsigned v) { return (v & 7) == Known; } };
+
+// When. The first rest of a start is a trial of ten seconds: then the controller has to run again. One that does not is asked again each second, and there is no more rest in this start.
+struct UsbRule {
+    enum Do : unsigned { Nothing, Down, Up };
+    static constexpr unsigned before = 10000, trial = 10000, pause = 1000, most = 20, old = 1500, early = 60000;     // milliseconds
+    bool wanted = false, rests = false, proven = false, failed = false, empty = false, dead = false;
+    unsigned since = 0, tries = 0, looked = 0;          // SINCE the last change of any of these
+
+    // PLUG with the time at which it was said; STATE: of macOS's driver. Below 2 the system sleeps or goes down: nobody is disturbed then.
+    Do next(unsigned plug, unsigned at, unsigned state, unsigned now)
+    {
+        const bool is = UsbPlug::empty(plug) && int(now - at) < int(old);      // it may have been said a moment after NOW was read
+        if (is != empty) { empty = is; looked = 0; if (!rests) since = now; }
+        const unsigned for_ = now - since;
+        if (state < 2) {
+            if (!rests && !dead) { since = now; looked = 0; }
+            return Nothing;
+        }
+        if (dead) return for_ >= pause && (tries < most || state == 3) ? Up : Nothing;      // also after the last try, if it has come by itself
+        if (rests) return !empty || !wanted || state != 2 || (!proven && for_ >= trial) ? Up : Nothing;
+        return wanted && !failed && empty && now >= early && looked < 5 && for_ >= before ? Down : Nothing;
+    }
+    void later(unsigned now) { since = now; ++looked; }
+    // BACK: it did not go to rest, and is on again.
+    void went(unsigned why, bool back, unsigned now)
+    {
+        if (why == UsbWhy::Busy && back) return later(now);
+        since = now;
+        rests = !why;
+        failed |= why != 0;
+        dead = why && !back;
+    }
+    void came(unsigned why, unsigned from, unsigned now)
+    {
+        if (why) { dead = failed = true; ++tries; }
+        else { if (rests && !dead && from - since >= trial) proven = true; rests = dead = false; tries = 0; }
+        since = now;
+    }
+};
+} // namespace surface6
