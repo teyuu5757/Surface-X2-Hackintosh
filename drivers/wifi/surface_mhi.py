@@ -119,6 +119,60 @@ def country(text):
     return text
 
 
+SLEEP = """static void ath12k_mac_vif_setup_ps(struct ath12k_link_vif *arvif);
+
+/* Surface, 27.3-1.1.6. mac80211 says by way of the interface that power saving
+ * has changed: BSS_CHANGED_PS is one of its BSS_CHANGED_VIF_CFG_FLAGS. ath12k
+ * looks for it among the changes of a link, where it never comes (the same in
+ * Linux's main line of 2027-01-02). So the firmware was never told, and the
+ * radio has not slept in any version before this one.
+ */
+static void surface_sleep(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
+{
+	struct ath12k_vif *ahvif = ath12k_vif_to_ahvif(vif);
+	unsigned long links = ahvif->links_map;
+	struct ath12k_link_vif *arvif;
+	u8 link_id;
+
+	for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
+		arvif = wiphy_dereference(hw->wiphy, ahvif->link[link_id]);
+		if (!arvif || !arvif->ar || !arvif->is_created ||
+		    !arvif->ar->ab->hw_params->supports_sta_ps)
+			continue;
+		ahvif->ps = vif->cfg.ps;
+		ath12k_mac_vif_setup_ps(arvif);
+	}
+}
+
+"""
+
+
+def sleep(text):
+    """For mac.c: the way of the word to the firmware, and how long the radio sleeps."""
+    def change(old, new):
+        nonlocal text
+        if text.count(old) != 1:
+            raise ValueError("unmatched sleep hook: " + old)
+        text = text.replace(old, new)
+
+    change("void ath12k_mac_op_vif_cfg_changed(struct ieee80211_hw *hw,\n", SLEEP + "void ath12k_mac_op_vif_cfg_changed(struct ieee80211_hw *hw,\n")
+    change("\n}\nEXPORT_SYMBOL(ath12k_mac_op_vif_cfg_changed);\n",
+           "\n\n\tif (changed & BSS_CHANGED_PS)\n\t\tsurface_sleep(hw, vif);\n}\nEXPORT_SYMBOL(ath12k_mac_op_vif_cfg_changed);\n")
+    # As Linux has it since af50baccaa5f of 2026-07-22, but only when the radio is to sleep: it wakes for each DTIM of the access point, and not every half second. 3 is
+    # WMI_DTIM_POLICY_STICK there.
+    ask = "\t\tret = ath12k_wmi_set_sta_ps_param(ar, arvif->vdev_id, param,\n"
+    change(ask, """\t\tret = ath12k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
+\t\t\t\t\t\t    WMI_VDEV_PARAM_DTIM_POLICY, 3);
+\t\tif (ret)
+\t\t\tath12k_warn(ar->ab, "failed to set vdev %d stick DTIM policy: %d\\n",
+\t\t\t\t    arvif->vdev_id, ret);
+
+""" + ask)
+    told = "\tret = ath12k_wmi_pdev_set_ps_mode(ar, arvif->vdev_id, psmode);\n"
+    change(told, told + "\tsurface_wifi_air(5, (enable_ps ? 1 : 0) | (ret ? 2 : 0));\n")
+    return text
+
+
 REST = """/* Surface, 27.3-0.9.31. Whether the radio may sleep between packets while it is connected: the access point keeps what comes meanwhile.
  * mac80211 and ath12k do all of it, for each connection anew, once somebody has asked cfg80211 for it. Nobody had, so the receiver was on all the
  * time. The one who wants it is another thread; it is done here, with the locks that nl80211 takes for the same. */
@@ -175,7 +229,7 @@ def unit(name, raw):
         return rest(text)
     if name == "mac":
         # The common build patches this file in memory too.
-        return country(runpy.run_path(str(Path(__file__).with_name("ath12k_awdl_restart.py")))["patch"](text))
+        return sleep(country(runpy.run_path(str(Path(__file__).with_name("ath12k_awdl_restart.py")))["patch"](text)))
 
     if name in ("pci", "core", "qmi"):
         after('#include "core.h"', '#include "MhiPort.h"')

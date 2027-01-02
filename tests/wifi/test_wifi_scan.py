@@ -118,6 +118,88 @@ int main(void)
         for step in ("&ab->new_alpha2", "ar->ah->regd_updated = false;", "queue_work(ab->workqueue, &ab->update_11d_work);"):
             self.assertEqual(event.count(step) > 0, True, step)
 
+    def test_sleep(self):
+        """Whether the radio may sleep between packets gets to the firmware: the real code of ath12k's mac.c as surface_mhi.py leaves it, on a radio that writes down what it is told."""
+        linux = ROOT / "build/ath12k/src/deps/linux"
+        if not (linux / "drivers/net/wireless/ath/ath12k/mac.c").is_file():
+            self.skipTest("the Wi-Fi component is not here")
+        raw = (linux / "drivers/net/wireless/ath/ath12k/mac.c").read_text()
+        body = lambda text, head: head + text.split("\n" + head, 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+        # Why it needs us: mac80211 says it by way of the interface, and there upstream's driver does not look. Once it does, SLEEP has to go.
+        flags = (linux / "net/mac80211/main.c").read_text().split("#define BSS_CHANGED_VIF_CFG_FLAGS (")[1].split(")")[0]
+        self.assertIn("BSS_CHANGED_PS", flags)
+        self.assertIn("ieee80211_vif_cfg_change_notify(sdata, BSS_CHANGED_PS);", (linux / "net/mac80211/mlme.c").read_text())
+        self.assertNotIn("BSS_CHANGED_PS", body(raw, "void ath12k_mac_op_vif_cfg_changed("))
+        text = runpy.run_path(str(ROOT / "drivers/wifi/surface_mhi.py"))["sleep"](raw)
+        changed = body(text, "void ath12k_mac_op_vif_cfg_changed(")
+        self.assertTrue(changed.endswith("\n\tif (changed & BSS_CHANGED_PS)\n\t\tsurface_sleep(hw, vif);\n}\n"))
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "sleep.c"
+            source.write_text("""#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+typedef unsigned char u8;
+enum { NL80211_IFTYPE_STATION = 2, NL80211_IFTYPE_AP = 3, IEEE80211_MLD_MAX_NUM_LINKS = 15 };
+enum wmi_sta_powersave_param { WMI_STA_PS_PARAM_INACTIVITY_TIME = 4 };
+enum wmi_sta_ps_mode { WMI_STA_PS_MODE_DISABLED, WMI_STA_PS_MODE_ENABLED };
+enum { WMI_VDEV_PARAM_DTIM_POLICY = 77 };
+struct ieee80211_conf { int dynamic_ps_timeout; };
+struct ieee80211_hw { int wiphy; struct ieee80211_conf conf; };
+struct ieee80211_bss_conf { int beacon_int; };
+struct ath12k_link_vif;
+struct ath12k_vif { unsigned long links_map; bool ps; struct ath12k_link_vif *link[16]; struct ieee80211_vif *vif; };
+struct ieee80211_vif { int type; const char *addr; struct { bool ps; } cfg; struct ath12k_vif own; };
+struct ath12k_hw_params { bool supports_sta_ps; };
+struct ath12k_base { struct ath12k_hw_params *hw_params; };
+struct ath12k { struct ath12k_base *ab; struct ieee80211_hw *hw; };
+struct ath12k_link_vif { struct ath12k *ar; struct ath12k_vif *ahvif; bool is_created; int vdev_id, link_id; };
+#define ath12k_vif_to_ahvif(v) (&(v)->own)
+#define ath12k_ar_to_hw(ar) ((ar)->hw)
+#define wiphy_dereference(w, p) ((void)(w), (p))
+#define for_each_set_bit(i, map, n) for ((i) = 0; (i) < (n); ++(i)) if (*(map) >> (i) & 1)
+#define lockdep_assert_wiphy(w) ((void)(w))
+#define ieee80211_tu_to_usec(x) ((x) * 1024)
+#define ath12k_warn(ab, ...) ((void)(ab), printf(__VA_ARGS__))
+#define ath12k_dbg(ab, kind, ...) ((void)(ab))
+static char told[400];
+static int fails;
+static struct ieee80211_bss_conf beacon = {100};
+static struct ieee80211_bss_conf *ath12k_mac_get_link_bss_conf(struct ath12k_link_vif *a) { (void)a; return &beacon; }
+#define SAY(...) snprintf(told + strlen(told), sizeof told - strlen(told), __VA_ARGS__)
+static int ath12k_wmi_vdev_set_param_cmd(struct ath12k *ar, int id, int what, int v) { (void)ar; SAY("vdev%d param%d=%d ", id, what, v); return 0; }
+static int ath12k_wmi_set_sta_ps_param(struct ath12k *ar, int id, int what, int v) { (void)ar; SAY("sta%d param%d=%d ", id, what, v); return 0; }
+static int ath12k_wmi_pdev_set_ps_mode(struct ath12k *ar, int id, int mode) { (void)ar; SAY("mode%d=%d ", id, mode); return fails; }
+static void surface_wifi_air(unsigned step, unsigned n) { SAY("air%u=%u ", step, n); }
+""" + runpy.run_path(str(ROOT / "drivers/wifi/surface_mhi.py"))["SLEEP"] + body(text, "static void ath12k_mac_vif_setup_ps(struct ath12k_link_vif *arvif)\n{") + """
+#define TOLD(s) (strcmp(told, s) ? (printf("told: %s\\n", told), 0) : (told[0] = 0, 1))
+int main(void)
+{
+    struct ath12k_hw_params can = {true}, cannot = {false};
+    struct ath12k_base ab = {&can};
+    struct ieee80211_hw hw = {0};
+    struct ath12k ar = {&ab, &hw};
+    struct ieee80211_vif vif = {.type = NL80211_IFTYPE_STATION, .addr = ""};
+    struct ath12k_link_vif link = {&ar, &vif.own, true, 7, 0};
+    vif.own.vif = &vif; vif.own.links_map = 1; vif.own.link[0] = &link;
+    vif.cfg.ps = true; surface_sleep(&hw, &vif);
+    assert(TOLD("vdev7 param77=3 sta7 param4=102 mode7=1 air5=1 ") && vif.own.ps);
+    vif.cfg.ps = false; surface_sleep(&hw, &vif);
+    assert(TOLD("mode7=0 air5=0 ") && !vif.own.ps);                 /* awake again: one word, and no more */
+    fails = -5; vif.cfg.ps = true; surface_sleep(&hw, &vif); fails = 0;
+    assert(strstr(told, "air5=3 ")); told[0] = 0;
+    link.is_created = false; surface_sleep(&hw, &vif); assert(TOLD("")); link.is_created = true;
+    ab.hw_params = &cannot; surface_sleep(&hw, &vif); assert(TOLD("")); ab.hw_params = &can;
+    vif.own.link[0] = NULL; surface_sleep(&hw, &vif); assert(TOLD("")); vif.own.link[0] = &link;
+    vif.type = NL80211_IFTYPE_AP; surface_sleep(&hw, &vif); assert(TOLD(""));
+    return 0;
+}
+""")
+            subprocess.run(["clang", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", source, "-o", Path(tmp) / "sleep"], check=True)
+            subprocess.run([Path(tmp) / "sleep"], check=True, timeout=15)
+        # Nobody is asleep after a start.
+        self.assertIn("static int gRestWish = 0, gRestLevel;", (ROOT / "drivers/wifi/X1EWifi.cpp").read_text())
+
     def test_summary(self):
         lines = ["tablet board=100ff pci=46b3804 fabric=ff", "revision build=15",
                  "wlan window=3f0c801 aperture=1 stage=16 fault=0 files=7 gate=0 sidbits=20 mmu=0 mhi=1",

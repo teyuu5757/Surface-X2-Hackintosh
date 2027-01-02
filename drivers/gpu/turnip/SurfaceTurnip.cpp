@@ -905,7 +905,9 @@ void stop()
 Load load()
 {
     if(!g || !g->running)return {};
-    return {uint32_t(GpuAbsToNs(g->rings.worked())/1000),g->rings.retired(),g->device.served()};
+    /* Not rings.retired(): that is one less for as long as the CP goes from one ring to another, so that the GPU counts as busy. Whoever subtracts two of these would find four
+     * billion jobs in such a moment. */
+    return {uint32_t(GpuAbsToNs(g->rings.worked())/1000),numbers(),g->device.served()};
 }
 
 uint32_t switched()

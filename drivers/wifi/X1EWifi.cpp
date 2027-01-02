@@ -655,8 +655,11 @@ uint64_t gMsiRouter = 0;
 #ifdef SURFACE_2076
 int gLineWish = 1, gLineOpen = 0;
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_line, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &gLineWish, 0, sysctl_handle_int, "I", "Surface: whether the Wi-Fi card may interrupt");
-// 27.3-0.9.31: whether the radio sleeps between packets. -1: as macOS wants it, which is on the battery only; 0 never, 1 always. For root.
-static int gRestWish = -1, gRestLevel;
+// 27.3-0.9.31: whether the radio sleeps between packets. -1: as macOS wants it, which is on the battery only; 0 never, as after every start; 1 always. For root.
+// Up to 27.3-1.1.5 it was -1 after a start, and the firmware was never told (surface_mhi.py, SLEEP; measured: nothing saved, and nothing came later). Now it is told, so
+// what has never run does not begin by itself: 0 until it has been measured.
+static int gRestWish = 0, gRestLevel;
+static unsigned gRestSent, gRestFailed, gRestNow;
 static void restTold() { const int wish = __atomic_load_n(&gRestWish, __ATOMIC_RELAXED); surface_wifi_rest(wish < 0 ? __atomic_load_n(&gRestLevel, __ATOMIC_RELAXED) : wish); }
 static int restSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
@@ -992,6 +995,12 @@ int x1e_wifi_rest(int level)
 {
     if (level >= 0) { __atomic_store_n(&gRestLevel, level, __ATOMIC_RELAXED); restTold(); }
     return __atomic_load_n(&gRestLevel, __ATOMIC_RELAXED);
+}
+// From the firmware's side (MhiPort.h, surface_wifi_air, step 5).
+void x1e_wifi_slept(unsigned n)
+{
+    __atomic_store_n(&gRestNow, n & 2 ? 2u : n & 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(n & 2 ? &gRestFailed : &gRestSent, 1u, __ATOMIC_RELAXED);
 }
 // On the driver's own thread, every two seconds. The link is left awake for the first half minute, in which the card gets its firmware and its network.
 // One that has refused is not asked again for the same.
@@ -1604,6 +1613,15 @@ void updateStatsSnapshot(const nw_wifi_status &st, uint64_t activePermille, uint
     const uint64_t wakeCalls = __atomic_load_n(&gWakeCalls, __ATOMIC_RELAXED);
     const uint64_t wakeSkipped = __atomic_load_n(&gWakeSkipped, __ATOMIC_RELAXED);
     const uint64_t avgBatchTenths = txq.batches ? (txq.batch_packets * 10ULL) / txq.batches : 0ULL;
+    int restWish = 0, restSystem = 0;
+    unsigned restTold = 0, restSent = 0, restFailed = 0;        // TOLD: what the firmware knows, 2: that could not be sent
+#ifdef SURFACE_2076
+    restWish = __atomic_load_n(&gRestWish, __ATOMIC_RELAXED);
+    restSystem = __atomic_load_n(&gRestLevel, __ATOMIC_RELAXED);
+    restTold = __atomic_load_n(&gRestNow, __ATOMIC_RELAXED);
+    restSent = __atomic_load_n(&gRestSent, __ATOMIC_RELAXED);
+    restFailed = __atomic_load_n(&gRestFailed, __ATOMIC_RELAXED);
+#endif
     char buf[sizeof(gStatsText)];
     const int n = snprintf(
         buf, sizeof(buf),
@@ -1618,7 +1636,8 @@ void updateStatsSnapshot(const nw_wifi_status &st, uint64_t activePermille, uint
         "txq: q=%u/%u peak=%u/%uK enq=%llu deq=%llu full=%llu down=%llu avg_batch=%llu.%llu nd_busy=%llu nd_full=%llu nd_peak=%llu\n"
         "rx: %s\n"
         "rings: %s\n"
-        "message: %s\n",
+        "message: %s\n"
+        "rest: wish=%d system=%d told=%u sent=%u failed=%u\n",
         gWantIrq, attached ? 1u : 0u, gMsiStormFallback ? 1u : 0u, 32u + kWifiMsiSpi, gMsiReadback,
         static_cast<unsigned long long>(gMsiRouter), static_cast<unsigned long long>(irqTotal), irqBits, irqEmpty,
         static_cast<unsigned long long>(gMsiSeen),
@@ -1649,7 +1668,7 @@ void updateStatsSnapshot(const nw_wifi_status &st, uint64_t activePermille, uint
         static_cast<unsigned long long>(avgBatchTenths % 10ULL),
         static_cast<unsigned long long>(txq.netdev_busy), static_cast<unsigned long long>(txq.netdev_qfull),
         static_cast<unsigned long long>(txq.netdev_peak_packets),
-        rxs[0] ? rxs : "(none)", rings[0] ? rings : "(none)", message);
+        rxs[0] ? rxs : "(none)", rings[0] ? rings : "(none)", message, restWish, restSystem, restTold, restSent, restFailed);
     if (n <= 0)
         return;
     const size_t len = static_cast<size_t>(n) < sizeof(gStatsText) ? static_cast<size_t>(n) : sizeof(gStatsText) - 1;
