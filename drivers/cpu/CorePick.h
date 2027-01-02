@@ -61,7 +61,7 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_quiet, CTLTYPE_INT | CTLFLAG_RW | CT
 // 27.3-1.1.18, "sysctl debug.surface_film_floor": the lowest clock while small pictures come and nobody touches the machine, in MHz, as beside a film (CpuGovernor, FILM); 0: as with all pictures, 2200.
 static int filmWanted = 0;
 // "sysctl debug.surface_background": what threads in the background may ask for, in MHz (BackWork.h); 0: as much as all others.
-static int backWanted = 0;
+static int backWanted = 1500;
 // 27.3-1.1.19, "sysctl debug.surface_utility": the same for those of the class "utility", whose end somebody may wait for. Both in the balanced and the saving mode only.
 static int utilityWanted = 0;
 static int mhzSwitch(struct sysctl_oid *, void *arg, int least, struct sysctl_req *req)

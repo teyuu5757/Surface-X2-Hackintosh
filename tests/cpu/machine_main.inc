@@ -265,7 +265,7 @@ int main(int argc, char **argv)
     filmWanted = 0;
 
     // What is in the background asks for less.
-    assert(backWanted == 0);
+    assert(backWanted == 1500);
     backWanted = 0;
 
     // And longer work.
