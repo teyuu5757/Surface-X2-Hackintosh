@@ -68,8 +68,8 @@ int lowestSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_lowest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, lowestSwitch, "I", "Percent at which the Surface switches itself off");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_fan, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, fanSwitch, "I", "Surface fan speed and profile");
 
-// debug.surface_charge. Root may write: 1, the limit that is set in macOS is passed on to the SAM, which may keep it over a restart; 0, as after every start: it is only looked at. What
-// reading gives: what macOS wants, and what the SAM says (ChargeLimit.h). Switching it off takes nothing back; that is done where the limit was set.
+// debug.surface_charge. 1, as after every start since 27.3-1.1.13: the limit that is set in macOS is passed on to the SAM, which may keep it over a restart. Root may write 0: it is only
+// looked at. What reading gives: what macOS wants, and what the SAM says (ChargeLimit.h). Switching it off takes nothing back; that is done where the limit was set.
 charge::Limit chargeLimit{};
 unsigned chargeKept;                // what the SAM said first on this machine is on the disk
 int chargeSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
@@ -81,12 +81,12 @@ int chargeSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
         if ((word[0] != '0' && word[0] != '1') || word[1]) return EINVAL;
         __atomic_store_n(&charge::may, unsigned(word[0] - '0'), __ATOMIC_RELEASE);
     }
-    const auto w = charge::Wish::of(__atomic_load_n(&charge::wish, __ATOMIC_ACQUIRE));
+    const auto w = charge::desk.question().wish;
     const auto &c = chargeLimit;
     char text[224];
     const int n = snprintf(text, sizeof(text), "v=1 may=%u kept=%u asked=%u wish=%u flags=%x state=%u ways=%x way=%u before=%u percent=%u limit=%u sent=%u off=%u error=%u status=%u calls=%u",
                            __atomic_load_n(&charge::may, __ATOMIC_RELAXED), __atomic_load_n(&chargeKept, __ATOMIC_RELAXED), unsigned(w.any), w.percent, w.flags, c.state, c.ways, c.way, c.before,
-                           c.percent, c.now(), c.sent, unsigned(c.off), c.error, c.status, __atomic_load_n(&charge::calls, __ATOMIC_RELAXED));
+                           c.percent, c.now(), c.sent, unsigned(c.off), c.error, c.status, __atomic_load_n(&charge::desk.calls, __ATOMIC_RELAXED));
     return SYSCTL_OUT(req, text, size_t(n) + 1);
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_charge, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, chargeSwitch, "A", "Surface: the charge limit, and whether the SAM is told of it (0, 1)");
@@ -97,7 +97,8 @@ char chargeFound[surface6::DataNote::size + 1];
 void keepCharge(void *, wait_result_t)
 {
     static constexpr char file[] = "surface-charge-found.txt";
-    for (unsigned i = 0; i < 120; ++i, IOSleep(5000)) {
+    // powerd asks some seven seconds after the start, and nothing is sent before this is done.
+    for (unsigned ms; (ms = surface6::uptimeMs()) < 600000; IOSleep(ms < 60000 ? 250 : 5000)) {
         char word[surface6::DataNote::size + 1];
         int err = surface6::DataNote::read(file, word);
         if (err == ENOENT && !(err = surface6::DataNote::write(file, chargeFound))) err = surface6::DataNote::read(file, word);
@@ -434,7 +435,7 @@ bool SurfaceSAM::rest(unsigned ms)
         const unsigned now = surface6::uptimeMs();
         if (cover.step(*line, kept.host, now)) tellCover();
         // Somebody waits for an answer (SurfaceSMC.h).
-        if (chargeLimit.state == charge::Limit::Known && __atomic_load_n(&charge::asked, __ATOMIC_ACQUIRE) != charge::answered / 2) limitCharge(*line);
+        if (chargeLimit.state != charge::Limit::Unasked && charge::desk.open()) limitCharge(*line);
         for (surface6::CoverMail::Letter letter;;) {
             IOLockLock(lock);
             const bool any = kept.host.mail.take(letter);
@@ -537,16 +538,15 @@ __attribute__((noinline)) void SurfaceSAM::limitCharge(Transport &link)
         Transport &link;
         unsigned ask(uint8_t *out, unsigned room, unsigned &got) { return link.chargeWay(out, room, got); }
         unsigned set(unsigned percent, unsigned &status) { return link.setChargeWay(percent, status); }
+        static void pause(unsigned ms) { IOSleep(ms); }
     } io{link};
-    const unsigned asked = __atomic_load_n(&charge::asked, __ATOMIC_ACQUIRE);           // before the wish itself
-    const auto w = charge::Wish::of(__atomic_load_n(&charge::wish, __ATOMIC_ACQUIRE));
+    const auto q = charge::desk.question();
+    const auto &w = q.wish;
     const bool may = __atomic_load_n(&charge::may, __ATOMIC_ACQUIRE), kept = __atomic_load_n(&chargeKept, __ATOMIC_ACQUIRE);
     auto &c = chargeLimit;
     const unsigned was = c.state;
     const bool news = c.step(io, w, may, kept, surface6::uptimeMs());
-    __atomic_store_n(&charge::holds, c.now(), __ATOMIC_RELEASE);
-    __atomic_store_n(&charge::answered, asked * 2 + unsigned(w.any && c.agrees(w)), __ATOMIC_RELEASE);
-    __atomic_store_n(&charge::ready, unsigned(c.state == charge::Limit::Known), __ATOMIC_RELEASE);
+    charge::desk.answer(q, c, may, kept);
     if (!news) return;
     uint32_t raw[4];
     __builtin_memcpy(raw, c.raw, sizeof(raw));

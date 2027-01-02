@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // The charge limit: powerd's words (drivers/battery/SmcKeys.h), and the rule by which the SAM is told (ChargeLimit.h), against a SAM as linux-surface's people found it.
+#include "../../drivers/battery/ChargeDesk.h"
 #include "../../drivers/battery/SmcKeys.h"
 #undef NDEBUG
 #include <cassert>
@@ -14,13 +15,15 @@ struct Sam {
     unsigned more = 0;                                           // behind the percent, where there is nothing
     bool refuses = false, deaf = false, mute = false, wrong = false;             // says no; hears nothing; does as told and does not answer; does something else, the first time
     std::vector<unsigned> told;
+    unsigned slow = 0, lag = 0, oldWay = 0, oldPercent = 0, slept = 0;       // SLOW: so many answers still say what was before
+    void pause(unsigned n) { slept += n; }
     unsigned ask(uint8_t *b, unsigned room, unsigned &got)
     {
         ++asks;
         if (silent) { --silent; return 2; }
         assert(room == 16);
         for (unsigned i = 0; i < room; ++i) b[i] = 0;
-        b[0] = uint8_t(ways); b[4] = uint8_t(way); b[5] = uint8_t(before); b[6] = uint8_t(percent); b[9] = uint8_t(more);
+        b[0] = uint8_t(ways); const bool was = lag && lag--; b[4] = uint8_t(was ? oldWay : way); b[5] = uint8_t(before); b[6] = uint8_t(was ? oldPercent : percent); b[9] = uint8_t(more);
         got = size;
         return 0;
     }
@@ -31,6 +34,7 @@ struct Sam {
         status = refuses ? 3 : 0;
         if (refuses) return 3;
         if (deaf) return 2;
+        oldWay = way; oldPercent = percent; lag = slow;
         before = way; way = to != 0; percent = wrong && told.size() == 1 ? 75 : to;
         return mute ? 2 : 0;
     }
@@ -104,12 +108,14 @@ int main()
         s.refuses = s.deaf = s.wrong = false;
         run(l, s, none, true, 200); run(l, s, Wish::of(Wish::pack(70, 0)), true, 200); assert(s.told.size() == 2);
     }
-    {   // Silent right after it has been told, for a moment and for longer.
-        Sam s; Limit l; run(l, s, {}, true, 3); s.silent = 2; run(l, s, eighty, true, 50); assert(s.told == Told{80} && l.agrees(eighty));
-        Sam t; Limit m; run(m, t, {}, true, 3); t.silent = 3; run(m, t, eighty, true, 50); assert((t.told == Told{80, 0}) && m.off && !m.now() && !t.way);
+    {   // Silent right after it has been told, or not yet of the new mind, for a moment and for longer.
+        Sam s; Limit l; run(l, s, {}, true, 3); s.silent = 7; run(l, s, eighty, true, 50); assert(s.told == Told{80} && l.agrees(eighty) && s.slept == 7 * Limit::between);
+        Sam u; Limit n; run(n, u, {}, true, 3); u.slow = 7; run(n, u, eighty, true, 50); assert(u.told == Told{80} && n.agrees(eighty) && !n.off);
+        Sam t; Limit m; run(m, t, {}, true, 3); t.silent = 8; run(m, t, eighty, true, 50); assert((t.told == Told{80, 0}) && m.off && !m.now() && !t.way);
     }
     {   // One that does not know of it, is silent, or answers in another form: left alone. Silent for a moment later: what is known stays.
-        Sam s; s.silent = 9; Limit l; run(l, s, eighty, true, 1000); assert(l.state == Limit::Without && s.asks == 2 && s.told.empty());
+        Sam s; s.silent = 9; Limit l; run(l, s, eighty, true, 1000); assert(l.state == Limit::Without && s.asks == 5 && s.told.empty());
+        Sam y; y.silent = 4; Limit r0; run(r0, y, eighty, true, 1000); assert(r0.agrees(eighty) && y.told == Told{80});
         Sam t; t.ways = 1; Limit m; run(m, t, eighty, true, 1000); assert(m.state == Limit::Without && t.asks == 1 && t.told.empty());
         Sam v; Limit o; run(o, v, eighty, true, 5); v.silent = 1; run(o, v, eighty, true, 160); assert(o.now() == 80 && v.told.size() == 1);
         for (int kind = 0; kind < 7; ++kind) {
@@ -122,6 +128,30 @@ int main()
         // A wish of something that it does not take goes nowhere.
         Sam x; Limit p; for (unsigned bad : {1u, 49u, 81u, 85u, 95u, 99u, 255u}) { run(p, x, Wish::of(Wish::pack(bad, 0)), true, 50); assert(!p.agrees(Wish::of(Wish::pack(bad, 0)))); } assert(x.told.empty());
     }
+    // The one that asks and the one that answers, a twentieth of a second apart: LOOKS, the SAM's thread comes by every so many pauses; KEPT, when its first answer is on the disk; WAKES,
+    // when it speaks for the first time.
+    struct Play {
+        Sam sam; Limit limit; Desk desk{}; unsigned t = 0, looks = 12, kept = 0, wakes = 0; bool may = true; unsigned secondAt = ~0u, second = 0, ms = 7000;
+        void thread() { if (t < wakes) return; const auto q = desk.question(); limit.step(sam, q.wish, may, t >= kept, ms + 20 * t); desk.answer(q, limit, may, t >= kept); }
+        bool want(unsigned percent) { return desk.want(percent, 0, [this](unsigned n) { assert(n == Desk::step); if (++t == secondAt) { __atomic_store_n(&desk.wish, Wish::pack(second, 0), __ATOMIC_RELEASE); __atomic_add_fetch(&desk.asked, 1, __ATOMIC_ACQ_REL); } if (t % looks == 0) thread(); }); }
+    };
+    { Play p; assert(p.want(80) && p.sam.told == Told{80} && p.desk.now().percent == 80 && !p.desk.open() && p.t <= 24); assert(p.want(80) && p.sam.told.size() == 1); assert(p.want(0) && !p.sam.way && !p.desk.now().percent); }
+    // The first answer comes onto the disk while it waits, or the SAM speaks only then: yes, as soon as it is so. Later than three seconds: no, and the SAM is told all the same.
+    for (const unsigned at : {1u, 60u, 120u, 138u}) {
+        Play p; p.kept = at; assert(p.want(80) && p.t >= at && p.sam.told == Told{80});
+        Play q; q.wakes = at; assert(q.want(80) && q.t >= at);
+        Play r; r.kept = at; r.sam.way = 1; r.sam.percent = 80; assert(r.want(80) && r.t <= 24 && r.sam.told.empty());          // it has it from the start before: nothing to wait for
+    }
+    { Play p; p.kept = 400; assert(!p.want(80) && p.t == 151 && p.sam.told.empty() && p.desk.open()); p.t = 408; p.thread(); assert(p.sam.told == Told{80} && p.desk.now().percent == 80 && !p.desk.open()); }
+    // May not, cannot, or has no such way: no, and at once.
+    { Play p; p.may = false; p.kept = 400; assert(!p.want(80) && p.t <= 12 && p.sam.told.empty()); assert(p.want(0)); }
+    { Play p; p.sam.ways = 1; assert(!p.want(80) && p.t <= 24); const unsigned t = p.t; assert(!p.want(80) && p.t == t); }
+    { Play p; p.sam.deaf = true; assert(!p.want(80) && p.t <= 12 && p.limit.off && (p.sam.told == Told{80, 0})); assert(!p.want(70) && p.sam.told.size() == 2); }
+    // Something else is wanted while the first one waits: that is what is done, and the first one hears no. The same once more: both hear yes.
+    { Play p; p.kept = 60; p.secondAt = 30; p.second = 0; assert(!p.want(80) && p.sam.told.empty() && !p.sam.way && !p.desk.open()); }
+    { Play p; p.kept = 60; p.secondAt = 30; p.second = 70; assert(!p.want(80) && p.sam.told == Told{70} && p.desk.now().percent == 70); }
+    { Play p; p.kept = 60; p.secondAt = 30; p.second = 80; assert(p.want(80) && p.sam.told == Told{80}); }
+
     Limit l; l.state = Limit::Known; l.way = Limit::User; l.percent = 80;
     assert(l.holds(true, false, 80) && l.holds(true, false, 90) && l.holds(true, false, 75) && !l.holds(true, false, 74) && !l.holds(true, true, 80) && !l.holds(false, false, 80));
     l.way = Limit::Own; assert(!l.holds(true, false, 80));

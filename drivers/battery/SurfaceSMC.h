@@ -9,26 +9,15 @@
 #include <IOKit/IOUserClient.h>
 #include <kern/task.h>
 #include "AppleSmcABI.h"
+#include "ChargeDesk.h"
 #include "SmcKeys.h"
 
 extern "C" int task_get_platform_binary(task_t);
 
 namespace charge {
-// WISH: what macOS wants (Wish), for the SAM's thread. MAY: something may be sent to the SAM, which root decides (debug.surface_charge). READY: the SAM has said how it charges. HOLDS: the
-// limit that holds, by its last answer. ASKED: how often macOS has wanted something; ANSWERED: twice the number of the one that has been seen to, and 1 more if it is so now.
-inline unsigned wish = 0, may = 0, ready = 0, holds = 0, asked = 0, answered = 0, calls = 0;
-// By the program that calls: whether it is so. The SAM's thread looks four times a second and needs three questions at the most.
-inline bool want(unsigned percent, unsigned flags)
-{
-    __atomic_store_n(&wish, Wish::pack(percent, flags), __ATOMIC_RELEASE);
-    const unsigned mine = __atomic_add_fetch(&asked, 1, __ATOMIC_ACQ_REL);
-    for (unsigned i = 0; i < 150 && __atomic_load_n(&ready, __ATOMIC_ACQUIRE); ++i) {
-        const unsigned a = __atomic_load_n(&answered, __ATOMIC_ACQUIRE);
-        if (int(a / 2 - mine) >= 0) return a & 1;
-        IOSleep(20);
-    }
-    return false;
-}
+inline Desk desk{};
+// MAY: something may be sent to the SAM, which root can forbid (debug.surface_charge).
+inline unsigned may = 1;
 }
 extern "C" void proc_selfname(char *, int);
 
@@ -124,10 +113,9 @@ public:
     IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *a, IOExternalMethodDispatch *, OSObject *, void *) override
     {
         if (!a || isInactive()) return kIOReturnBadArgument;
-        (void)__atomic_fetch_add(&charge::calls, 1, __ATOMIC_RELAXED);
+        (void)__atomic_fetch_add(&charge::desk.calls, 1, __ATOMIC_RELAXED);
         // What holds, and not what is wanted.
-        auto now = charge::Wish::of(__atomic_load_n(&charge::wish, __ATOMIC_ACQUIRE));
-        now.percent = __atomic_load_n(&charge::holds, __ATOMIC_ACQUIRE);
+        const auto now = charge::desk.now();
         const auto r = charge::smcCall({selector, a->structureInput, a->structureInputSize, a->structureOutput, a->structureOutputSize,
                                         !a->scalarInputCount && !a->scalarOutputCount && !a->structureInputDescriptor && !a->structureOutputDescriptor}, now);
         if (r.status == charge::SmcSays::BadArgument) return kIOReturnBadArgument;
@@ -138,7 +126,7 @@ public:
             if (auto *smc = OSDynamicCast(SurfaceSMC, getProvider())) smc->note("Asked", key);
         }
         // Kept in any case, for the moment when it may be sent. But nobody is told that a limit holds, or is gone, when the SAM has not said so.
-        if (r.apply && !charge::want(r.percent, r.flags)) return kIOReturnNotReady;
+        if (r.apply && !charge::desk.want(r.percent, r.flags, [](unsigned ms) { IOSleep(ms); })) return kIOReturnNotReady;
         a->structureOutputSize = r.size;
         return kIOReturnSuccess;
     }

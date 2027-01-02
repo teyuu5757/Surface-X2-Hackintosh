@@ -80,7 +80,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
   - SAM 会把传感器的名称告诉我们，名称里带“bat”的那个当作电池温度，没有就不提供。
   - 不接电源且只剩 2% 时，`platform/EndNow.h` 让内核正常关机：结束程序、写完数据、卸载磁盘。开机头两分钟不会触发。`sysctl debug.surface_lowest` 可以看或改这个百分比，0 表示关闭，重启后恢复为 2。
   - 电池的属性里有一项不是 Mac 上的：`FullEnergyMilliwattHours`，充满时的能量，用来把百分比换算成瓦。
-  - 在 macOS 设置里选的充电上限：系统的电源服务会找一个 `AppleSMC`，把百分比写给它。`drivers/battery/SurfaceSMC.h` 就是这个服务，键在 `SmcKeys.h`（参照 onepluspad-2pro-macos，MIT），Apple 那个类的布局在 `AppleSmcABI.h`；`ChargeLimit.h` 是告诉 SAM 的规则。SAM 只接受 50 到 80，所以 macOS 里的 85、90、95 会被拒绝。`debug.surface_charge`：0 只问 SAM 现在怎么充电，1 才会告诉它。第一次的回答先存到硬盘才会发送任何东西；发送后再读一遍，没有生效就把原来的状态发回去。
+  - 在 macOS 设置里选的充电上限：系统的电源服务会找一个 `AppleSMC`，把百分比写给它。`drivers/battery/SurfaceSMC.h` 就是这个服务，键在 `SmcKeys.h`（参照 onepluspad-2pro-macos，BSD-2-Clause-Patent），Apple 那个类的布局在 `AppleSmcABI.h`；`ChargeLimit.h` 是告诉 SAM 的规则，`ChargeDesk.h` 让系统的那次询问等到 SAM 有了结果再回答（最多 3 秒），因为系统被拒绝一次后，这次开机就不再问。SAM 只接受 50 到 80，所以 macOS 里的 85、90、95 会被拒绝。`debug.surface_charge`：1 会告诉 SAM，27.3-1.1.13 起每次开机都是 1；root 写 0 就只问 SAM 现在怎么充电。第一次的回答先存到硬盘才会发送任何东西；发送后再读一遍，没有生效就把原来的状态发回去。
 - 键盘盖也在 SAM 后面。`platform/sam/Cover.h` 判断盖子在不在、读取键盘和触控板的描述并接收它们的报告，`drivers/cover/CoverDevice.h` 把两者作为 HID 设备交给系统，`drivers/cover/CoverMail.h` 传递大写锁定灯的状态。都由 `SurfaceSAM.cpp` 的线程执行，因为只有它和 SAM 通话。
 - 风扇由 SAM 自己按机身温度控制，约 40 °C 开始转，约 39 °C 停。`platform/sam/Sam.h` 里的 `Fan` 读取转速，并在每次开机时把性能档位设成“平衡”。管理员可以用 `sysctl debug.surface_fan` 看转速或换档位。我们从不要求最低转速，低负载时风扇可以停转。
 - 开机时间也来自 SAM。内核每次都从一个固定日期开始计时，`Sam.h` 里的 `Calendar` 在开机约五秒时读一次 SAM 的时钟（UTC，关机时也走）并设好系统时间。只读不写；已经由网络或用户设过的时间不会改。
