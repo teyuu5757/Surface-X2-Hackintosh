@@ -57,9 +57,10 @@ struct Flow : World {
     }
     static void must(bool good,const char *why) {if (!good) {printf("FAIL %s\n",why);exit(1);}}
     Result go(double seconds) {
-        const unsigned end=now+unsigned(seconds*1e6);
+        const uint64_t end=uint64_t(seconds*1e6);
         unsigned flips=t.flips;
-        while (int(end-now)>0) {
+        for (uint64_t elapsed=0;elapsed<end;) {
+            const unsigned before=now;
             if (endTimer!=never && int(now-endTimer)>=0) {endTimer=never;engine.endLong();}
             else if (int(now-timer)>=0) tick();
             else if (flipTimer!=never && int(now-flipTimer)>=0) turn();
@@ -69,6 +70,7 @@ struct Flow : World {
                 for (const unsigned at : {endTimer,timer,flipTimer}) if (at!=never && at-now<next) next=at-now;
                 advance(next ? next:1);
             }
+            elapsed+=now-before;
             if (t.flips!=flips) {must(t.flips==flips+1,"two pictures at once");flips=t.flips;shown.push_back(lastFlip);}
             must(b.dpu.enabled==2 && !b.p.error && !t.cpu,"the display engine was given up");
         }
@@ -95,10 +97,12 @@ int main() {
     const auto late=[](Load l,unsigned us) {l.late=us;return l;};
     const Case cases[]={
         {"nothing moves",idle,[]{return Content(never_);},6,31,4,0},
-        {"a film, 24 pictures",idle,[]{return film(24);},12,49,0,0},
+        {"a film, 24 pictures",idle,[]{return film(24);},12,48.5,0,0},
         {"the same in step with the panel",idle,[]{return every(5);},12,48,2.5,0},
         {"20 pictures",idle,[]{return every(6);},12,40.1,3,0},
         {"12 pictures",idle,[]{return every(10);},12,48,2.5,0},
+        {"seven steps, then four",idle,[]{return then({{2e6,every(7)},{5e6,every(4)}});},5,50,0,0},
+        {"a film, then two, two, three",idle,[]{return then({{2e6,every(5)},{2e6+4*refresh,every(2)},{4e6,every(3)}});},4,50,0,0},
         {"a film, 23.976",idle,[]{return film(23.976);},40,50,0,0},
         {"a film, 25 pictures",idle,[]{return film(25);},12,56,0,0},
         {"a film, 30 pictures",idle,[]{return film(30);},12,31,0,0},
@@ -185,6 +189,56 @@ int main() {
     }
     printf("anything after anything: %u pictures, %u half a step later, %u more than that; a film that is interrupted: the first picture is later in %u of 20 cases\n",pictures,halves,later,films);
     Flow::must(!later && halves*200<pictures,"pictures came later");
+    for (bool live : {false,true}) {
+        Flow::must(!both(idle,[]{return then({{2e6,every(2)},{4e6,every(10)}});},4,live),"the longer limit held the picture that brought it");
+        Load l=idle;l.replace=true;
+        auto *w=new Flow(l,every(5),true,live);
+        auto &d=w->engine;
+        while (!d.follow.riding && w->now<2000000) w->go(.001);
+        assert(d.follow.riding);
+        if (live) {
+            w->advance(300000);    // the next look begins the count anew
+            assert(d.advance()==1);
+        } else assert(d.restore());
+        Flow::must(!d.follow.riding && w->most==d.follow.us(d.follow.most),"lost the length of a pending flip");
+        delete w;
+    }
+    {   // The timer comes just before the picture is taken.
+        auto *w=new Flow(idle,every(1),true);
+        w->go(1);
+        auto &d=w->engine;
+        assert(d.waiting() && !d.follow.slow && d.followed(w->now/1000));
+        Flow::must(!d.follow.slow,"a picture for the next step counted as a long rest");
+        delete w;
+    }
+    {   // After a rest a flip joins a pointer just as its overdue cut is made.
+        auto *w=new Flow(idle,never_,true);
+        auto &d=w->engine;
+        auto &f=d.follow;
+        w->go(1);
+        w->advance(w->lines-w->now+refresh+1000);
+        assert(d.cursor(w->picture.data(),100,100,32,32,true,true) && f.cutAt);
+        w->advance(f.cutAt-w->now+500);
+        assert(d.post(1));
+        Flow::must(!f.cutAt,"a joined flip asked to end the same refresh twice");
+        w->advance(refresh/2);
+        assert(d.advance()==1 && w->t.flips==1 && w->t.moves==1);
+        d.unfollow();
+        f.begin(periodNs,f.most,d.get(d.frame));
+        assert(d.followed(w->now/1000));
+        Flow::must(f.beat(w->now)<refresh,"a move before unfollow skipped a beat after begin");
+        delete w;
+    }
+    // Ninety minutes on one clock, through the wrap of the microseconds.
+    const auto mixed=[] {return Content([n=0u](double) mutable {
+        constexpr unsigned gaps[]={2,10,0,1,3,5,0,4};
+        const unsigned gap=gaps[n/1200%8];
+        ++n;
+        return gap && !(n%gap);
+    });};
+    pictures=0;
+    Flow::must(!both(idle,mixed,90*60,true) && !later,"a picture was late in ninety minutes");
+    printf("ninety minutes through the clock wrap: %u pictures\n",pictures);
     assert(good);
     puts("PASS the refresh follows what is shown, and no picture comes later");
 }

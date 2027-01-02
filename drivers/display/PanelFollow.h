@@ -40,6 +40,7 @@ struct PanelFollow {
     unsigned lead;      // the word comes so much earlier, in eighths of a microsecond; learned, or every cut would move the steps a little
     unsigned expect;    // how long this refresh should be, in lines, 0: not known
     unsigned shown;     // the step of the last picture
+    unsigned even;      // the steps between two pictures for which WANT was chosen
     unsigned gap, same, other, run, span;       // steps between the last two pictures; how often in a row; how often another one; pictures and steps without a neighbour
     // For the journal. LENGTHS: refreshes of up to 1, 2, 2.5, 3 and 4 steps. ODD: one was not as long as it should. LATE: a picture came after its step; HALVES: half a step.
     unsigned lengths[5], cuts, cutMost, rebased, odd, late, halves, changes, slowMs, slowFrom;
@@ -59,13 +60,14 @@ struct PanelFollow {
         on = true;
     }
     // Something else has had the refreshes in hand.
-    void lost() { seen = slow = halfway = ready_ = false; cutAt = aim = expect = due = 0; if (riding) most = riding; riding = 0; gap = same = other = run = span = 0; }
+    void lost() { seen = slow = halfway = moved = ready_ = false; cutAt = aim = expect = due = 0; if (riding) most = riding; riding = 0; gap = same = other = run = span = 0; }
 
     // Which refresh it is, and where it stands among the steps. AT: microseconds, in FRAME, at LINE.
     void look(unsigned at, unsigned frameNow, unsigned line)
     {
         const unsigned from = at - us(line), frames = frameNow - frame;
         frame = frameNow;
+        if (frames && riding) { most = riding; riding = 0; ++changes; }
         if (!seen || from - gridAt + 1000 > 250000) {
             ++rebased;
             seen = true;
@@ -73,11 +75,10 @@ struct PanelFollow {
             shown = index;
             anchor(from);
             began = from;
-            expect = 0;
+            expect = cutAt = aim = 0;
             return;
         }
         if (!frames) return;
-        if (riding) { most = riding; riding = 0; ++changes; }
         const unsigned took = lines(from - began);
         if (frames == 1) {
             ++lengths[took < step * 5 / 4 ? 0 : took < step * 9 / 4 ? 1 : took < step * 11 / 4 ? 2 : took < step * 13 / 4 ? 3 : 4];
@@ -140,8 +141,8 @@ struct PanelFollow {
         due = target;
         if (!slow) { expect = cutAt = aim = 0; return was ? End : Nothing; }
         if (end < step + 24) { expect = step; cutAt = aim = 0; return End; }
-        // It ends there by itself, or before it.
-        if (end + 24 > most) { expect = most; cutAt = aim = 0; return Nothing; }
+        // It must end there by itself even if the new length counts at once.
+        if (end + 24 > most && (!riding || end + 24 > riding)) { expect = most; cutAt = aim = 0; return Nothing; }
         expect = end;
         aim = at + left;
         cutAt = aim - lead / 8;
@@ -170,8 +171,10 @@ struct PanelFollow {
     {
         look(at, frameNow, line);
         const unsigned here = number(at);
-        if (!slow && here - shown >= calm) go(true, top, nowMs);
-        else if (slow && here - shown >= calm) want = top;
+        if (int(here - shown) >= int(calm)) {       // SHOWN can still be one step ahead
+            if (!slow) go(true, top, nowMs);
+            else want = top;
+        }
         if (slow) { slowMs += nowMs - slowFrom; slowFrom = nowMs; }
         if (ready_ && !slow) go(true, want, nowMs);
         return !waits && !cutAt && longer(line);
@@ -193,7 +196,7 @@ struct PanelFollow {
     // How long each refresh is when a picture comes every N steps.
     static constexpr unsigned length(unsigned n)
     {
-        constexpr uint8_t halves[] = {0, 2, 4, 6, 8, 5, 6, 7, 8, 6, 5};
+        constexpr uint8_t halves[] = {0, 2, 4, 6, 8, 5, 6, 8, 8, 6, 5};
         return n < sizeof(halves) ? halves[n] * half : top;
     }
 
@@ -219,6 +222,8 @@ private:
         const unsigned n = target - shown;
         if (!n || n > 1u << 30) return;         // it goes along with the one before
         shown = target;
+        // Half steps are for the even pace alone. One step more or less is the film's own, for it does not go into the beat; anything else is its end.
+        if (want % step && (n + 1 < even || n > even + 1)) want = top;
         if (n == gap) ++same; else { same = 1; gap = n; }
         if (n == 1) {
             run = span = 0;
@@ -231,10 +236,11 @@ private:
         if (!slow) {
             if (run < pictures || span < calm) return;
             want = same >= 3 ? length(n) : top;
+            even = n;
             ready_ = true;                      // from the next step on
             return;
         }
-        if (same >= 3) { want = length(n); other = 0; }
+        if (same >= 3) { want = length(n); even = n; other = 0; }
         else if (length(n) == want) other = 0;
         else if (++other >= 3) { want = top; other = 0; }
     }
