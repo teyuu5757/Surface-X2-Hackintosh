@@ -97,7 +97,7 @@ static IOReturn armcpu_spi_attach(uint32_t line,bool edge,void (*handler)(void *
     attached.line=line;++attached.times;attached.handler=handler;*readback=attached.readback;
     return attached.answer;
 }
-static unsigned lineWish=1, mostWish=9, easeWish=0, offWished=0, offHand=0;
+static unsigned lineWish=1, mostWish=9, easeWish=0, offWished=0, offHand=0, offNapWished=0;
 static int lineNow=-1, offSteadyWished=1;
 // What everybody may read (GpuNote.h).
 struct GpuNote {
@@ -506,17 +506,49 @@ int main() {
             offWished=300;
             for (const char *word:{"","+300","-300","?300"}) {
                 if (*word) disk[Driver::offFile]=std::string(word)+std::string(8-strlen(word),0);else disk.erase(Driver::offFile);
-                assert(n.d.offFirstTold()==(*word=='?' ? 0u:300u));
+                n.d.offWord={};assert(n.d.offFirstTold()==300);
             }
-            disk.erase(Driver::offFile);
+            disk[Driver::offFile]=std::string("!300")+std::string(4,0);n.d.offWord={};assert(!n.d.offFirstTold());
+            disk.erase(Driver::offFile);n.d.offWord={};
             assert(Driver::offBySelf());offHand=1;assert(!Driver::offBySelf());offHand=0;
             offWished=0;assert(!n.d.offWish(0) && !n.d.offWish(300));
             assert(!disk.count(Driver::offFile) && !n.d.offNote('?',20000) && disk[Driver::offFile].substr(0,6)=="?20000");
             assert(!n.d.offNote('+',0) && disk[Driver::offFile][0]=='+' && !n.d.offNote('?',300) && !n.d.offNote('-',300) && disk[Driver::offFile][0]=='-' && !n.d.offNote('?',300));
             broken=true;assert(n.d.offNote('+',0)==OffState::NoNote && disk[Driver::offFile][0]=='?');broken=false;
-            // That one is still there at the next start: the machine ended while it was on.
-            assert(n.d.offNote('?',300)==OffState::Died && disk[Driver::offFile][0]=='?');
-            disk.erase(Driver::offFile);broken=true;assert(n.d.offNote('?',300)==OffState::NoNote);broken=false;
+            // That one is still there at the next start: the machine ended while it was on. Once may be anything; twice in a row it is left alone, for as long as the file is there.
+            const auto next=[&] {n.d.offWord={};n.d.offMark=0;};
+            const auto first=[&] {return disk.count(Driver::offFile) ? disk[Driver::offFile][0]:'0';};
+            next();assert(!n.d.offNote('?',300) && first()=='!');
+            for (unsigned i=0;i<3;i++) {next();assert(n.d.offNote('?',300)==OffState::Died && first()=='!' && !n.d.offNote('.',0) && first()=='!' && n.d.offNote('?',300)==OffState::Died);}
+            // Every course of four starts, against the rule in words: it may go on unless it was on at the end of the two last starts in which it had been on at all, and neither ended in order. A start: nothing; on
+            // and the end without a word, or in order; on, held on, and either end; on, held, on again, and either end; on, the desktop gone and back, and the end without a word; something wrong.
+            unsigned courses=0,left=0;
+            offWished=300;
+            enum Start {Idle,OnDies,OnEnds,HeldDies,HeldEnds,AgainDies,AgainEnds,BackDies,Wrong,Starts};
+            for (unsigned code=0;code<Starts*Starts*Starts*Starts;code++) {
+                disk.erase(Driver::offFile);
+                unsigned bad=0;                                                  // in a row
+                for (unsigned i=0,c=code;i<4;i++,c/=Starts) {
+                    const unsigned how=c%Starts;
+                    next();
+                    const bool told=n.d.offFirstTold()!=0;
+                    assert(told==(bad<2));
+                    if (how==Idle) {assert(!n.d.offNote('.',0));continue;}          // what the file says stays
+                    const unsigned why=n.d.offNote('?',300);
+                    assert((why==OffState::Died)==(bad>=2) && (why || first()==(bad ? '!':'?')));
+                    if (why) {++left;break;}
+                    if (how==HeldDies || how==HeldEnds || how==AgainDies || how==AgainEnds) assert(!n.d.offNote('+',0) && first()==(bad ? '1':'+'));
+                    if (how==AgainDies || how==AgainEnds) assert(!n.d.offNote('?',300) && first()==(bad ? '!':'?'));
+                    if (how==BackDies) assert(!n.d.offNote('.',300) && first()=='+' && !n.d.offNote('?',300) && first()==(bad ? '!':'?'));
+                    if (how==Wrong) {assert(!n.d.offNote('-',300) && first()=='-');bad=0;continue;}
+                    if (how==OnEnds || how==HeldEnds || how==AgainEnds) {assert(!n.d.offNote('.',0) && first()=='+');bad=0;}
+                    else if (how!=HeldDies) ++bad;                                // it was not on when it ended: that says nothing, and what was before counts as before
+                }
+                ++courses;
+            }
+            assert(courses==6561 && left>300);
+            offWished=0;next();
+            disk.erase(Driver::offFile);broken=true;assert(n.d.offNote('?',300)==OffState::NoNote);broken=false;next();
             // A line when something changes, and every minute while it is on.
             OffState o;n.d.offMark=0;
             const unsigned had=n.d.journal.lines,from=surface6::upMs;
@@ -532,7 +564,12 @@ int main() {
             o.state=OffState::On;o.us=300;n.d.seated=true;n.d.offSay(o);assert(disk[Driver::offFile][0]=='?');
             n.d.seated=false;n.d.offSay(o);assert(disk[Driver::offFile][0]=='+');
             n.d.seated=true;n.d.offSay(o);assert(disk[Driver::offFile][0]=='?');
-            o.us=1;n.d.seated=false;n.d.offSay(o);assert(disk[Driver::offFile][0]=='?');
+            // Held on, and the desktop goes: that is an end in order too, in a start of the second kind as well. Nothing is written twice.
+            n.d.offWord={1,true};n.d.offMark=0;assert(!n.d.offNote('?',300) && !n.d.offNote('+',0) && disk[Driver::offFile][0]=='1');
+            o.us=0;o.state=OffState::Not;n.d.offSay(o);assert(disk[Driver::offFile][0]=='1');
+            n.d.seated=false;n.d.offSay(o);assert(disk[Driver::offFile][0]=='+');
+            const unsigned wrote=n.d.journal.lines;n.d.offSay(o);assert(n.d.journal.lines==wrote);
+            n.d.offWord={};n.d.offMark=0;
         }
         disk.erase(Driver::offFile);
     }

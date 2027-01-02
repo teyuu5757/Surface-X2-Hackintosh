@@ -289,9 +289,16 @@ struct Bus {
     bool offBySelf() const {return bySelf;}
     unsigned offFirstTold() const {return toldFirst;}
     void offJudged(const OffState &s) {assert(s.self==OffState::Clean || s.self==OffState::Unclean);++judged;}
+    static unsigned offNap() {return 0;}
     bool steadies=true;
     bool offSteadies() const {return steadies;}
-    unsigned offNote(char mark,unsigned us) {assert(mark!='?' || !dark);notes.push_back({mark,us});return mark=='?' ? offAnswer:0;}
+    // A '.' takes back what there is to take back (GpuDriver.h).
+    unsigned offNote(char mark,unsigned us) {
+        assert(mark!='?' || !dark);
+        if (mark=='.' && (notes.empty() || notes.back().first!='?')) return 0;
+        notes.push_back({mark=='.' ? '+':mark,us});
+        return mark=='?' ? offAnswer:0;
+    }
     OffState told{};
     std::vector<std::array<unsigned,3>> said;           // what the journal has of registers that differed
     template<class T> void offUnlike(const T &t) {for (unsigned i=0;i<t.offCount;i++) if (t.offIs[i]!=t.offKept[i]) said.push_back({t.offAt[i],t.offKept[i],t.offIs[i]});}
@@ -866,6 +873,7 @@ Hang hang() {return why;}
 Trouble trouble() {return {4,2,0x807,0x311,100123};}
 // A second time it changes nothing, as in SurfaceTurnip.cpp: the GMU is started once more when it did not come back (GpuTrial.h, offTurn).
 void halt(bool powered) {assert(on);if (halts) return;halts=1;poweredThen=powered;given.bus.silence ? (void)0:assert(false);}
+void naps(uint32_t us) {assert(!us);}
 // RESTSTOLD: what the GMU has agreed to when it was started for this. The rings have to hear the same before they begin.
 // While the GPU runs, only before it is let go off once more.
 void rests(bool may) {ringsKnow=may;restsSaid|=halts;assert(halts ? may==restsTold:may && restsTold);}

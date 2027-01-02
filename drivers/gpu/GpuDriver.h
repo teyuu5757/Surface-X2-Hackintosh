@@ -42,6 +42,7 @@ inline unsigned easeWish=100;
 inline unsigned offWished=OffState::usual;
 inline unsigned offHand=0;              // somebody has written it
 inline int offSteadyWished=1;           // debug.surface_gpu_off_steady
+inline unsigned offNapWished=0;         // debug.surface_gpu_off_nap
 struct Wired {
     IOBufferMemoryDescriptor *md=nullptr;
     uint8_t *data=nullptr;
@@ -514,16 +515,18 @@ struct Device {
     // debug.surface_gpu_off, GpuOff.h: what was asked for. NOW: what is in force. It begins only when nothing else is being tried with the GPU, for a start that ends then would be laid at the other's door.
     static bool offBySelf() {return !__atomic_load_n(&offHand,__ATOMIC_RELAXED);}
     // What the GMU is told when it starts for the first time: what is wished for, unless this version has ended the machine with it. The volume is there (prepareClock).
-    unsigned offFirstTold() const {
+    unsigned offFirstTold() {
         const unsigned wish=__atomic_load_n(&offWished,__ATOMIC_ACQUIRE);
-        char word[surface6::DataNote::size+1]={};
-        return wish<OffState::least || (!surface6::DataNote::read(offFile,word) && word[0]=='?') ? 0:wish;
+        if (wish<OffState::least) return 0;
+        offWord.look(offFound());
+        return offWord.barred() ? 0:wish;
     }
     void offJudged(const OffState &s) {
         journal.line("M7 turnip off rehearsal %s: compares=%u unequal=%u refused=%u at=%x gates=%u,%u,%u at=%u\n",s.self==OffState::Clean ? "clean":"not clean, it stays on",s.compares,s.unequal,
             OffGate::read(guard.refused),OffGate::read(guard.refusedAt),OffGate::read(guard.passed[0]),OffGate::read(guard.passed[1]),OffGate::read(guard.passed[2]),surface6::uptimeMs());
         journal.flush();
     }
+    static unsigned offNap() {return __atomic_load_n(&offNapWished,__ATOMIC_RELAXED);}
     static bool offSteadies() {return __atomic_load_n(&offSteadyWished,__ATOMIC_RELAXED);}
     unsigned offWish(unsigned now) const {
         unsigned wish=__atomic_load_n(&offWished,__ATOMIC_ACQUIRE);
@@ -534,20 +537,30 @@ struct Device {
     // As OffNote::say has it. On the first start of a version the interrupt is on trial for some four minutes (LineTrial.h).
     unsigned offWaits() const {return unsigned(!tuned)|unsigned(tuneFailed!=0)<<1|unsigned(ladder.trying!=0)<<2|unsigned(rings.trying())<<3|unsigned(line.note.trying())<<4;}
     static constexpr const char *offFile="surface-gpuoff-" SURFACE_VERSION ".txt";
-    // MARK: '?' before it begins, '+' when it has ended in order, '-' when something was wrong. 0, or OffState::Why: then it must not begin. What is on the disk is looked at first: a '?' is there only if the
-    // machine ended while it was on, and then it is not tried again with this version, unless somebody removes the file.
-    char offMark=0;
+    // MARK: '?' before it begins, '+' when it is held on for now, '.' when the desktop or the service goes, '-' when something was wrong; the word itself is OffWord's. 0, or OffState::Why: then it must not begin.
+    // Two starts in a row that ended without a word while it was on, and it is not tried again with this version, unless somebody removes the file.
+    OffWord offWord{};
+    char offMark=0;                         // the first character of what has been written in this start
+    char offFound() const {
+        char word[surface6::DataNote::size+1]={};
+        return surface6::DataNote::read(offFile,word) ? 0:word[0];
+    }
     __attribute__((noinline)) unsigned offNote(char mark,unsigned us) {
+        if (mark=='.' && !OffWord::open(offMark) && offMark!='1') return OffState::None;       // there is nothing to take back
         char word[surface6::DataNote::size+1]={};
         unsigned why=OffState::None;
         int err=0;
-        if (mark=='?' && !(err=surface6::DataNote::read(offFile,word)) && word[0]=='?') why=OffState::Died;
-        if (!why) {
-            snprintf(word,sizeof(word),"%c%u",mark,us);
-            if ((err=surface6::DataNote::write(offFile,word))) why=OffState::NoNote;
-            else offMark=mark;
+        if (mark=='?') {
+            if (!offWord.read) offWord.look(offFound());
+            if (offWord.barred()) why=OffState::Died;
         }
-        journal.line("M7 turnip off note=%c us=%u why=%u error=%u at=%u\n",mark,us,why,unsigned(err),surface6::uptimeMs());
+        if (!why) {
+            const char first=mark=='?' ? offWord.opens():mark=='-' ? '-':offWord.shuts(mark=='.');
+            snprintf(word,sizeof(word),"%c%u",first,us);
+            if ((err=surface6::DataNote::write(offFile,word))) why=OffState::NoNote;
+            else offMark=first;
+        }
+        journal.line("M7 turnip off note=%c us=%u why=%u error=%u earlier=%u at=%u\n",mark,us,why,unsigned(err),offWord.earlier,surface6::uptimeMs());
         journal.flush();
         return why;
     }
@@ -569,7 +582,8 @@ struct Device {
     __attribute__((noinline)) void offSay(const OffState &s) {
         OffNote::say(s,guard,turnip::wakes(),__atomic_load_n(&offWished,__ATOMIC_ACQUIRE) && !s.us && s.state!=OffState::Ended ? offWaits():0);
         // The desktop leaves first at a shutdown, while there is a volume for the word; at the GPU's own end there may be none any more.
-        if (s.us>=OffState::slumber && offMark==(seated ? '+':'?')) (void)offNote(seated ? '?':'+',s.us);
+        if (!seated) (void)offNote('.',s.us);
+        else if (s.us>=OffState::slumber && offMark=='+') (void)offNote('?',s.us);
         const unsigned at=surface6::uptimeMs(),what=s.state<<24|s.why<<16|s.us;
         if (what==offSaid && (!s.us || at-offSaidAt<(later() ? 600000u:60000u))) return;
         offSaid=what;offSaidAt=at;

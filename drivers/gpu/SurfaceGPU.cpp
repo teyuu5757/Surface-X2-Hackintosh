@@ -182,6 +182,19 @@ static int offSteadySwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req
     return 0;
 }
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_off_steady,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,offSteadySwitch,"I","Surface GPU: left on while pictures need nearly all of its time");
+// debug.surface_gpu_off_nap: 50 to 250, for so many microseconds nobody asks for a GPU that is coming on, and the processor has nothing to do with it (turnip/hardware/0012). 0, as at every start: a thread
+// asks all the time until it is there.
+static int offNapSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
+{
+    const int now=int(__atomic_load_n(&m7::offNapWished,__ATOMIC_RELAXED));
+    int wanted=0,err=SYSCTL_OUT(req,&now,sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err=SYSCTL_IN(req,&wanted,sizeof(wanted)))) return err;
+    if (!m7::OffState::napAllowed(wanted)) return EINVAL;
+    __atomic_store_n(&m7::offNapWished,unsigned(wanted),__ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_off_nap,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,offNapSwitch,"I","Surface GPU: so many microseconds nobody asks for it while it is coming on, or 0");
 
 // debug.surface_gpu_offstate, to read only (GpuOff.h, OffState): what has come of it in this start.
 static int offState(struct sysctl_oid *,void *,int,struct sysctl_req *req)
@@ -260,6 +273,7 @@ bool SurfaceGPU::start(IOService *provider)
     sysctl_register_oid(&sysctl__debug_surface_gpu_pictures);
     sysctl_register_oid(&sysctl__debug_surface_gpu_off);
     sysctl_register_oid(&sysctl__debug_surface_gpu_off_steady);
+    sysctl_register_oid(&sysctl__debug_surface_gpu_off_nap);
     sysctl_register_oid(&sysctl__debug_surface_gpu_offstate);
     // 27.3-1.0.15. Before the worker, which turns the cache on by itself.
     unsigned share=0;

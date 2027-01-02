@@ -60,14 +60,39 @@ struct OffGate {
     // Of the handler.
     void hand(bool up) {if (up) __atomic_add_fetch(&handlers,1u,__ATOMIC_SEQ_CST);vote(up);if (!up) __atomic_sub_fetch(&handlers,1u,__ATOMIC_SEQ_CST);}
 };
+// The word on the disk while GX may go off (surface-gpuoff-<version>.txt), by its first character:
+//   ?  it is on            !  it is on, and the start before this one ended without a word while it was
+//   +  in order            1  held on for now in such a start            -  something was wrong, and this start goes on without it
+// A processor that comes to a register of a part without power stands still, and nothing tells of it: what follows is somebody's finger on the power button. So that looks like a user who switched the machine off
+// that way, or a battery that fell out, and no word can tell one from the other; nor does it help to ask whether it was off at that moment, for it nearly always is. Until 27.3-1.1.19 one such end was enough, and
+// with the switch on by itself everybody would have lost it sooner or later. Now it takes two starts in a row. Somebody who uses the button once has an end in order behind it before the next time; a fault of
+// this would come again. What that costs is one more start that ends like this before it is left alone, for as long as this version is there.
+struct OffWord {
+    static constexpr unsigned most=2;
+    unsigned earlier=0;                     // so many starts in a row before this one
+    bool read=false;
+    void look(char found) {
+        if (read) return;
+        read=true;
+        earlier=found=='!' ? 2:found=='?' || found=='1' ? 1:0;
+    }
+    bool barred() const {return earlier>=most;}
+    char opens() const {return earlier ? '!':'?';}
+    // LEAVES: the desktop has gone, or the service ends, and the machine will follow in order.
+    char shuts(bool leaves) const {return leaves || !earlier ? '+':'1';}
+    static bool open(char mark) {return mark=='?' || mark=='!';}
+};
 // What has come of it, for the journal and debug.surface_gpu_offstate.
 struct OffState {
     enum State : unsigned {Not,Trying,On,Ended,Rehearsal};  // TRYING until GX has been off and everything was there again; ENDED: not again in this start
-    // NONOTE: no word on the disk, no trial; DIED: the last time that it was on, this machine ended without a word; REFUSED, NOANSWER: the GMU's firmware; DIFFERS: registers were not as before; HUNG: the GPU
+    // NONOTE: no word on the disk, no trial; DIED: in the last two starts this machine ended without a word while it was on (OffWord); REFUSED, NOANSWER: the GMU's firmware; DIFFERS: registers were not as before; HUNG: the GPU
     // had to be started anew; NOVOTE: somebody came to a register without one; UNPROVEN: in a minute there was no pause in which the registers could be compared, and that is not taken for a good sign.
     // GONE: the GPU did not come back at all, and no program has one any more in this start.
     enum Why : unsigned {None,NoNote,Died,Refused,NoAnswer,Differs,Hung,NoVote,Unproven,Gone};
     static constexpr unsigned rehearse=1, slumber=2, least=100, most=20000;
+    // debug.surface_gpu_off_nap: for how long nobody asks for a GPU that is coming on (turnip::naps).
+    static constexpr unsigned napLeast=50, napMost=250;
+    static constexpr bool napAllowed(int us) {return !us || (us>=int(napLeast) && us<=int(napMost));}
     static constexpr bool allowed(int us) {return !us || us==int(rehearse) || us==int(slumber) || (us>=int(least) && us<=int(most));}
     unsigned state=Not, why=None;
     unsigned us=0;                                  // what is in force, as in the switch

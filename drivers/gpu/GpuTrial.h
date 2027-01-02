@@ -1302,6 +1302,7 @@ template<class IO, class Pool> struct Trial {
             io.turnipNote();
             if (!offLook() || !napLook()) {turnip::stop();otherEnd=4;break;}
             offSteady();
+            turnip::naps(io.offNap());
             io.offSay(off);
             // What the core says of itself: every ten seconds in the first minute, every minute after.
             const unsigned now=io.ticks();
@@ -1324,7 +1325,7 @@ template<class IO, class Pool> struct Trial {
         turnipHide();
         // What ends here touches GX again. If it does not come on any more the gate refuses it, and shutdown() leaves it alone.
         if (!offEnd()) {offFail(OffState::NoAnswer);turnip::stop();otherEnd=4;}
-        else if (off.state==OffState::Trying || off.state==OffState::On) (void)io.offNote('+',0);
+        else if (off.state!=OffState::Ended) (void)io.offNote('.',0);
         if (otherEnd!=1) {off.state=OffState::Ended;off.why=OffState::Gone;off.us=0;off.waiting=false;}
         io.offSay(off);
         io.turnipCool(*this,otherEnd!=1);
