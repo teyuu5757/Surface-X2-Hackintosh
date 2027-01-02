@@ -1054,37 +1054,53 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_watch, CTLTYPE_INT | CTLFLAG_RW
 static int gNapWish = 1;
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_sleep, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &gNapWish, 0, sysctl_handle_int, "I",
                   "Surface: whether the Wi-Fi radio is switched off for a sleep of the machine");
-enum : unsigned { NapNone, NapAsked, NapOff, NapOver };
-static unsigned gNapAsk;
-struct RadioNap { unsigned sleeps, before, offMs, late, wokeAt, onMs, joinMs, linkMs, dataMs, heard, open; };       // milliseconds from the wake: on again, a join begun, connected, the first packet
-static RadioNap gNap;
-static char gNapText[200] = "no sleep yet";
+// TOLD: behind a wake, and the worker has not looked yet.
+static IOLock *gNapLock;
+static surface6::RadioNap gNapSteps;            // under the lock, but for a look from the worker and from who waits
+static unsigned gNapTold;
+// milliseconds from the wake: on again, a join begun, connected, the first packet. BY: who switched it on, 1 this driver, 2 airportd was first. AGAIN: how often it was off all the same and was switched on once more
+struct NapFigures { unsigned sleeps, before, offMs, late, wokeAt, onMs, joinMs, linkMs, dataMs, heard, open, by, again, askedAt; };
+static NapFigures gNap;
+static char gNapText[280] = "no sleep yet";
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_wake, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, gNapText, sizeof(gNapText), sysctl_handle_string, "A",
                   "Surface: what the Wi-Fi radio did in the last sleep of the machine and behind it");
+extern "C" void x1e_wifi_nap_lock(bool on) { if (gNapLock) { if (on) IOLockLock(gNapLock); else IOLockUnlock(gNapLock); } }
+extern "C" bool x1e_wifi_nap_owed(void) { return gNapSteps.owed(); }
+// With the lock, behind the "off".
+static void napBack() { gNap.by = x1e_a80211_back() ? 1 : 2; gNap.askedAt = surface6::uptimeMs(); }
 // On a thread of the system's, which waits for it: two seconds at the most.
 static IOReturn radioSleeps(void *, void *, UInt32 message, IOService *, void *, vm_size_t)
 {
     if (message == kIOMessageSystemWillSleep) {
         if (__atomic_load_n(&gNapWish, __ATOMIC_RELAXED) != 1) return kIOReturnSuccess;
         const unsigned begin = surface6::uptimeMs();
+        x1e_wifi_nap_lock(true);
         const int before = x1e_a80211_sleep();
+        if (before >= 0) {
+            __atomic_store_n(&gNap.open, 0u, __ATOMIC_RELEASE);
+            gNap.before = unsigned(before);
+            gNapSteps.asked();
+        }
+        x1e_wifi_nap_lock(false);
         if (before < 0) return kIOReturnSuccess;
-        __atomic_store_n(&gNap.open, 0u, __ATOMIC_RELEASE);
-        gNap.before = unsigned(before);
-        __atomic_store_n(&gNapAsk, unsigned(NapAsked), __ATOMIC_RELEASE);
         wifiWake();
-        while (__atomic_load_n(&gNapAsk, __ATOMIC_ACQUIRE) != NapOff && surface6::uptimeMs() - begin < 2000) IOSleep(5);
-        gNap.late = __atomic_load_n(&gNapAsk, __ATOMIC_ACQUIRE) != NapOff;
+        while (gNapSteps.state() == surface6::RadioNap::Asked && surface6::uptimeMs() - begin < 2000) IOSleep(5);
+        gNap.late = gNapSteps.state() == surface6::RadioNap::Asked;
         gNap.offMs = surface6::uptimeMs() - begin;
         ++gNap.sleeps;
     } else if (message == kIOMessageSystemHasPoweredOn || message == kIOMessageSystemWillNotSleep) {
-        if (__atomic_load_n(&gNapAsk, __ATOMIC_ACQUIRE) == NapNone) return kIOReturnSuccess;
-        gNap.wokeAt = surface6::RadioWatch::some(surface6::uptimeMs());
-        gNap.onMs = gNap.joinMs = gNap.linkMs = gNap.dataMs = 0;
-        gNap.heard = x1e_wifi_heard();
-        __atomic_store_n(&gNap.open, 1u, __ATOMIC_RELEASE);
-        (void)x1e_a80211_back();                // airportd is often first
-        __atomic_store_n(&gNapAsk, unsigned(NapOver), __ATOMIC_RELEASE);
+        x1e_wifi_nap_lock(true);
+        const unsigned state = gNapSteps.state();
+        if (state == surface6::RadioNap::Asked || state == surface6::RadioNap::Off) {
+            gNap.wokeAt = surface6::RadioWatch::some(surface6::uptimeMs());
+            gNap.onMs = gNap.joinMs = gNap.linkMs = gNap.dataMs = gNap.by = gNap.again = 0;
+            gNap.askedAt = gNap.wokeAt;
+            gNap.heard = x1e_wifi_heard();
+            if (gNapSteps.woke()) napBack();
+            __atomic_store_n(&gNap.open, 1u, __ATOMIC_RELEASE);
+            __atomic_store_n(&gNapTold, 1u, __ATOMIC_RELEASE);
+        }
+        x1e_wifi_nap_lock(false);
         wifiWake();
     }
     return kIOReturnSuccess;
@@ -1098,9 +1114,10 @@ static void radioLook(unsigned state, unsigned restsNow)
         const Word &w = gWords[gWordsTold];
         gVoice.line("Surface M61 radioword level=%u at=%u %s\n", w.level, w.at, w.text);
     }
-    if (__atomic_load_n(&gNapAsk, __ATOMIC_ACQUIRE) == NapOver) {
-        __atomic_store_n(&gNapAsk, unsigned(NapNone), __ATOMIC_RELEASE);
-        if (gNap.before == NW_STA_UP) gWatch.expect(now);
+    // Whoever had a connection, or was about to have one, is to have one again.
+    const bool had = gNap.before >= NW_STA_AUTH;
+    if (__atomic_exchange_n(&gNapTold, 0u, __ATOMIC_ACQ_REL)) {
+        if (had) gWatch.expect(now);
         gActUntil = RadioWatch::some(now + 600000);
     }
     if (__atomic_load_n(&gNap.open, __ATOMIC_ACQUIRE)) {
@@ -1110,17 +1127,24 @@ static void radioLook(unsigned state, unsigned restsNow)
         if (!gNap.linkMs && state == NW_STA_UP) gNap.linkMs = since;
         if (gNap.linkMs && !gNap.dataMs && heard != gNap.heard) gNap.dataMs = since;
         // Nothing to wait for without a connection before it.
-        if (gNap.dataMs || since > 120000 || (gNap.onMs && gNap.before != NW_STA_UP)) {
-            snprintf(gNapText, sizeof(gNapText), "sleeps=%u was=%u offms=%u late=%u onms=%u joinms=%u linkms=%u datams=%u cycled=%u", gNap.sleeps, gNap.before, gNap.offMs, gNap.late, gNap.onMs, gNap.joinMs,
-                     gNap.linkMs, gNap.dataMs, gWatch.cycled);
-            gVoice.line("Surface M61 radiosleep sleeps=%u was=%u offms=%u late=%u onms=%u joinms=%u linkms=%u datams=%u cycled=%u at=%u\n", gNap.sleeps, gNap.before, gNap.offMs, gNap.late, gNap.onMs,
-                        gNap.joinMs, gNap.linkMs, gNap.dataMs, gWatch.cycled, now);
+        // It is off and nobody has said so: the component leaves it off for good when one "on" fails. Not while RadioWatch has it off.
+        if (state == NW_STA_OFF && !gNapSteps.owed() && !gWatch.off && now - gNap.askedAt >= 5000 && gNap.again < 5) {
+            x1e_wifi_nap_lock(true);
+            if (!gNapSteps.owed() && x1e_a80211_back()) ++gNap.again;
+            gNap.askedAt = now;
+            x1e_wifi_nap_lock(false);
+        }
+        if (gNap.dataMs || since > 120000 || (gNap.onMs && !had)) {
+            snprintf(gNapText, sizeof(gNapText), "sleeps=%u was=%u offms=%u late=%u onms=%u joinms=%u linkms=%u datams=%u by=%u again=%u cycled=%u", gNap.sleeps, gNap.before, gNap.offMs, gNap.late, gNap.onMs, gNap.joinMs,
+                     gNap.linkMs, gNap.dataMs, gNap.by, gNap.again, gWatch.cycled);
+            gVoice.line("Surface M61 radiosleep sleeps=%u was=%u offms=%u late=%u onms=%u joinms=%u linkms=%u datams=%u by=%u again=%u cycled=%u at=%u\n", gNap.sleeps, gNap.before, gNap.offMs, gNap.late, gNap.onMs,
+                        gNap.joinMs, gNap.linkMs, gNap.dataMs, gNap.by, gNap.again, gWatch.cycled, now);
             __atomic_store_n(&gNap.open, 0u, __ATOMIC_RELEASE);
         }
     }
     const int wish = __atomic_load_n(&gWatchWish, __ATOMIC_RELAXED);
-    const unsigned nap = __atomic_load_n(&gNapAsk, __ATOMIC_ACQUIRE);
-    if (!wish || nap == NapAsked || nap == NapOff) return;      // nothing is switched on right before a sleep
+    const unsigned nap = gNapSteps.state();
+    if (!wish || nap == surface6::RadioNap::Asked || nap == surface6::RadioNap::Off || nap == surface6::RadioNap::Late) return;     // nothing is switched on right before a sleep
     static unsigned deaf;                       // what was heard when the trial began
     if (wish != 2) deaf = heard;
     if (gActUntil && int(now - gActUntil) >= 0) gActUntil = 0;
@@ -1135,13 +1159,17 @@ static void radioLook(unsigned state, unsigned restsNow)
     else if (act == RadioWatch::Off) nw_wifi_power(0);
     else if (act == RadioWatch::On) (void)x1e_a80211_back();
 }
-// Behind each step of the component. ASKED: whether the sleep had asked before it, so this step has done it. TOOK: milliseconds.
-static void radioBeat(unsigned asked, unsigned took)
+// Behind each step of the component. SEEN: RadioNap's state before it. TOOK: milliseconds.
+static void radioBeat(unsigned seen, unsigned took)
 {
     const unsigned now = surface6::uptimeMs();
     if (gShared) surface6::Shared::store(gShared->radioBeat, now ? now : 1);
-    if (asked == NapAsked) { unsigned was = NapAsked; __atomic_compare_exchange_n(&gNapAsk, &was, unsigned(NapOff), false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED); }
-    if (took >= 2000) gVoice.line("Surface M61 radiostall ms=%u asleep=%u at=%u\n", took, asked, now);
+    if (seen != surface6::RadioNap::None && seen != surface6::RadioNap::Over) {
+        x1e_wifi_nap_lock(true);
+        if (gNapSteps.stepped(seen)) napBack();
+        x1e_wifi_nap_lock(false);
+    }
+    if (took >= 2000) gVoice.line("Surface M61 radiostall ms=%u asleep=%u at=%u\n", took, seen, now);
 }
 static unsigned gLitFrom, gLitMs;       // the display has woken it, which began then; and how long it took the last time
 // On the driver's own thread, each time that it comes by: four times a second at the least.
@@ -1957,12 +1985,12 @@ void worker(void *, wait_result_t)
     for (;;) {
         const uint64_t stepBegan = nowNs();
 #ifdef SURFACE_2076
-        const unsigned napAsked = __atomic_load_n(&gNapAsk, __ATOMIC_ACQUIRE);
+        const unsigned napSeen = gNapSteps.state();
 #endif
         const int busy = nw_wifi_step();
         const uint64_t stepNs = nowNs() - stepBegan;
 #ifdef SURFACE_2076
-        radioBeat(napAsked, unsigned(stepNs / 1000000ULL));
+        radioBeat(napSeen, unsigned(stepNs / 1000000ULL));
 #endif
         activeNs += stepNs;
         rounds++;
@@ -2176,6 +2204,7 @@ bool X1EWifi::start(IOService *provider)
     if (!enable)
         return true;
 #ifdef SURFACE_2076
+    gNapLock = IOLockAlloc();
     gBhieBme=1; gBhieQuietMs=0; gLinkWatch=0;
     gTrace=0; gDebug=0; gSelfScan=0;
     surface6::milestone("SurfaceAtWifi");

@@ -79,7 +79,7 @@ FIELDS = {
     "radiojoined": "result at",
     "radiolost": "reason rests heard sent at",
     "radiowatch": "act silent out rests woken cured left cycled at",
-    "radiosleep": "sleeps was offms late onms joinms linkms datams cycled at",
+    "radiosleep": "sleeps was offms late onms joinms linkms datams by again cycled at",
     "radiostall": "ms asleep at",
     "wifiway": "up posts error join link mac",
     "wifiair": "scans channels air longest wait waitmost country spared",

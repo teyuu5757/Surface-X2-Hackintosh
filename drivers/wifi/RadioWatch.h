@@ -78,6 +78,38 @@ struct RadioWatch {
     }
 };
 
+// A sleep of the machine, between the system's thread, which asks for the radio to go off and on, airportd, which switches it on at each wake by itself, and the driver's own thread, which does it. To ask only
+// writes down a wish, and a later one takes the place of one that was not carried out. If that thread stands still when the sleep comes, and "on" follows before "off" was done, nothing is done at all: the
+// component finds the radio on already, and the card goes on with the connection from before the sleep, which the driver has forgotten. So an "off" that is owed comes first, whoever asks for what.
+// All of it under one lock.
+struct RadioNap {
+    enum State : unsigned { None, Asked, Off, Late, Over };         // ASKED: not done yet; LATE: nor when the machine woke
+    unsigned now = None;
+    unsigned state() const { return __atomic_load_n(&now, __ATOMIC_ACQUIRE); }
+    // Whoever sees it sees what was done before it, too: the wish that the component has written down.
+    void to(State s) { __atomic_store_n(&now, unsigned(s), __ATOMIC_RELEASE); }
+    void asked() { to(Asked); }
+    // "On" has to wait: the driver's thread does it behind the "off".
+    bool owed() const { return state() == Asked || state() == Late; }
+    // The machine is awake. True: on, now.
+    bool woke()
+    {
+        if (state() == Asked) to(Late);
+        if (state() != Off) return false;
+        to(Over);
+        return true;
+    }
+    // Behind a step that began with BEFORE, which has carried out what was asked for by then. True: on, now.
+    bool stepped(unsigned before)
+    {
+        if (before != Asked && before != Late) return false;
+        if (state() == Asked) to(Off);
+        if (state() != Late) return false;
+        to(Over);
+        return true;
+    }
+};
+
 // What the radio's component says of a fault, for the journal, in which no name and no address may be. Only lines of the parts that know no names (WHO), and none with a quotation mark or with the word SSID;
 // addresses are taken out, those of stations (six pairs) and of IP, and long hexadecimal numbers with them.
 struct RadioWord {

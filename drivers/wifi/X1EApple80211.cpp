@@ -61,6 +61,8 @@ static_assert(surface6::scanRecordBytes == SHENG_WIFI_SCAN_RESULT_BYTES &&
 // X1EWifi.cpp
 extern "C" void x1e_wifi_wake(void);
 #ifdef SURFACE_2076
+extern "C" void x1e_wifi_nap_lock(bool);     // X1EWifi.cpp, RadioNap
+extern "C" bool x1e_wifi_nap_owed(void);
 int x1e_wifi_rest(int level);              // X1EWifi.cpp
 void x1e_wifi_slept(unsigned n);           // X1EWifi.cpp
 void x1e_wifi_link_look(void);
@@ -908,6 +910,30 @@ int associate(apple80211req &rq)
     return r ? EINVAL : 0;
 }
 
+
+// The radio as the menu or airportd wants it.
+void power_to(bool on)
+{
+    bool owed = false;
+#ifdef SURFACE_2076
+    // 27.3-1.2.3. airportd switches it on again at every wake. What is on and connected stays as it is: nw_wifi_power() forgets the connection, which the radio and the access point still had. And while a sleep's
+    // "off" is owed, "on" comes behind it by itself (RadioNap).
+    x1e_wifi_nap_lock(true);
+    nw_wifi_status now;
+    nw_wifi_status_get(&now);
+    owed = on && x1e_wifi_nap_owed();
+    const bool stands = on && gPower && now.state >= NW_STA_AUTH;
+    gPower = on;
+    if (!owed && !stands) nw_wifi_power(on);
+    x1e_wifi_nap_lock(false);
+#else
+    gPower = on;
+    nw_wifi_power(on);
+#endif
+    if (!owed) x1e_wifi_awdl_radio_power(on ? 1 : 0);
+    x1e_wifi_wake();
+}
+
 int apple80211(bool set, apple80211req &rq, unsigned &cursor)
 {
     nw_wifi_status st;
@@ -953,16 +979,7 @@ int apple80211(bool set, apple80211req &rq, unsigned &cursor)
             } else {
                 gLinkSuppressed = false;
             }
-#ifdef SURFACE_2076
-            // 27.3-1.2.3. airportd switches it on again at every wake. What is on and connected stays as it is: nw_wifi_power() forgets the connection, which the radio and the access point still had.
-            const bool stands = on && gPower && st.state >= NW_STA_AUTH;
-#else
-            const bool stands = false;
-#endif
-            gPower = on;
-            if (!stands) nw_wifi_power(on);
-            x1e_wifi_awdl_radio_power(on ? 1 : 0);
-            x1e_wifi_wake();
+            power_to(on);
             post_event(kEvPowerChanged, nullptr, 0);
             return 0;
         }
