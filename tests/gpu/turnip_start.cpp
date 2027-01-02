@@ -114,11 +114,18 @@ struct Model : GpuModel {
     int falls=-1;                                      // after so many words of a change of rings it goes off once more, whatever it was asked
     std::chrono::steady_clock::time_point wakeAt{};
     bool waking=false;
+    // The CP has two halves with a program each. At the end of a list of IBs (CP_SET_MARKER 0xe) each writes time stamps into the record of the ring, if STAMPS is set: the start of the CP sets it, and
+    // CP_ME_INIT and a change of rings clear it. When the GPU comes back by itself there is no CP_ME_INIT. What BV writes is at 0x10140 of the record that it has heard of (gen80100_sqe.fw in Mesa's
+    // emulator). TELLS: the driver says that the GPU may rest (rests); without that the words of a submission are what they always were, and every one of these writes is astray.
+    bool stamps=false,tells=true;
+    uint32_t halves=1;                                 // which of them take what comes: 1 BR, 2 BV
+    uint64_t record=0;                                 // that BV has heard of
+    unsigned stamped=0,astray=0,told=0;                // TOLD: packets with nothing but that address
     bool left_on() {const auto keeps=gpu.find(m7::OffGate::SwitchKeep);return keeps!=gpu.end() && keeps->second;}
     // What the registers for a change of rings held is gone with the power.
     void dark()
     {
-        asleep=true;waking=false;
+        asleep=true;waking=false;stamps=true;record=0;
         for(const uint32_t reg:{A8XX_CP_CONTEXT_SWITCH_SMMU_INFO,A8XX_CP_CONTEXT_SWITCH_PRIV_NON_SECURE_RESTORE_ADDR})gpu[reg]=gpu[reg+1]=0;
     }
     // A write has come to the fence while it was off: whether it is on by now.
@@ -135,7 +142,7 @@ struct Model : GpuModel {
         return false;
     }
     std::recursive_mutex one;                          // of a program's thread and the service's
-    void open(bool on) {if(guards) {gate.on=on?m7::OffGate::Open:m7::OffGate::Guarded;asleep=false;if(!on)nap();}}
+    void open(bool on) {if(guards) {if(tells)turnip::rests(!on);gate.on=on?m7::OffGate::Open:m7::OffGate::Guarded;asleep=false;if(!on)nap();}}
     void nap()
     {
         const auto keeps=gpu.find(m7::OffGate::SwitchKeep);
@@ -249,7 +256,7 @@ struct Model : GpuModel {
         CHECK(left && taken && recordOf(next)==to && next!=loaded && taken->magic==0xae399d6e && ring[loaded].at==ring[loaded].wptr);
         if(!left || !taken)return;
         left->rptr=left->wptr=ring[loaded].at;
-        loaded=next;++switches;
+        loaded=next;++switches;stamps=false;
         raised|=A8XX_RBBM_INT_0_CP_SW;
         CHECK(taken->rptr==ring[loaded].at && taken->rbase==GpuRingIova+loaded*uint64_t(GpuRingBytes));
         ring[loaded].wptr=taken->wptr;
@@ -313,6 +320,14 @@ struct Model : GpuModel {
             CHECK(p[4]==GpuPwrupIova && !p[5]);
             // The microcode passes the packet over where the ring has no privilege (microcode.c).
             if(privilege!=turnip::NoPrivilege)kept=p[4]|uint64_t(p[5])<<32;
+            stamps=false;record=0;
+        }
+        if(opcode==0x17)halves=p[0]&1u<<27?1:p[0]&3;                   // CP_THREAD_CONTROL
+        told+=opcode==0x56 && count==3;
+        if(opcode==0x56 && halves&2)for(uint32_t i=0;i+2<count;i+=3)if(p[i]==1)record=p[i+1]|uint64_t(p[i+2])<<32;
+        if(opcode==0x65 && p[0]==0xe && stamps) {
+            if(!record)++astray;
+            else {CHECK(record==recordOf(loaded));store(record+0x10140,1);++stamped;}
         }
         if(opcode==0x1f)framed=true;                                   // CP_RESET_CONTEXT_STATE: a program's submission
         if(opcode==0x2c) {CHECK(p[0]==3);blitNow();}
@@ -1001,6 +1016,19 @@ void sluggish(Model &m)
         CHECK(m.falls<0 && hang()==NoHang && !trouble().by);
     }
     m.wakeMs=2;
+    // Two jobs of the same program with a rest before each: nothing changes rings before the second, so it ends with the time stamps of BV. If nobody has said that the GPU may rest, they go astray, as on
+    // the Surface up to 27.3-1.1.17.
+    for(const bool says:{false,true}) {
+        rests(says);
+        const unsigned stamped=m.stamped,told=m.told;
+        for(unsigned i=0;i<3;++i) {
+            sleeps();
+            CHECK(!work(program));
+            if(!through(program,true))return;
+        }
+        CHECK(says?!m.astray && m.stamped>=stamped+2 && m.told==told+3:m.astray>=2 && m.stamped==stamped && m.told==told);
+        m.astray=0;
+    }
     // It does not come by a write. The service's thread puts it on with a vote.
     m.stubborn=true;
     for(unsigned i=0;i<6;++i) {
@@ -1396,10 +1424,12 @@ int main(int argc,char **argv)
         CHECK(m.lines.empty());
     }
     CHECK(!m.gate.refused);
+    CHECK(!m.astray && (m.guards || !m.told));          // and where it never rests, no word is another than before
     if(m.guards) {
         const Wakes w=wakes();
         std::printf("off: %u times, %u holds, %u interrupts of which %u found it off, %u wakes, at most %u us\n",m.sleeps,m.holds,m.alives,m.refusals,w.count,w.most);
         CHECK(m.woken==w.count);
+        std::printf("time stamps of BV: %u in the record, %u astray\n",m.stamped,m.astray);
         CHECK(m.holds && (!m.naps || (m.sleeps && w.count)));
         // A look at every job would keep the GPU from its rest: only one that lasts is looked at.
         if(which=="heard")CHECK(m.holds<m.alives/4);

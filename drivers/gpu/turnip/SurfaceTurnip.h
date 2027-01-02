@@ -154,6 +154,9 @@ void halt(bool powered);
 // again from their beginning. 0, or as start(): then only stop() is left. After three hangs within a minute a program gets no more of the GPU.
 struct Given {uint32_t skipped,again;};
 uint32_t revive(bool blame,Report &,Given &);
+// Whether the GPU may switch itself off between two jobs (../GpuOff.h). Before revive(), which begins with it; the jobs then tell both halves of the
+// CP where their ring's record is (hardware/0011).
+void rests(bool on);
 // The interrupt that the GPU raises at the end of each job and of each switch of rings. The Surface's driver never took it: it looks every
 // millisecond while there is work and every 4 without, and a program that waits looks every millisecond. With four rings a job that waits for
 // another program's, as WindowServer's do for what a program has drawn, only starts when that look has come.

@@ -11,3 +11,4 @@
 0008-a830rings-a-ring-that-has-nothing-to-say-is-not-asked.patch
 0009-a830rings-two-more-names-for-what-a-look-takes.patch
 0010-adreno830-a-gpu-that-is-off-takes-each-word-and-the-time-it-needs.patch
+0011-nativeadrenoring-both-halves-of-the-cp-know-the-record-when-the-gpu-may-rest.patch
