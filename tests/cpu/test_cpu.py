@@ -65,6 +65,19 @@ class CpuTests(unittest.TestCase):
         for word in ("IODelay", "IOSleep", "IOLock", "IOLog", "line(", "new ", "alloc", "thread_"):
             self.assertNotIn(word, header + re.sub(r"//.*", "", bells), word)
 
+    def test_call_trial(self):
+        """The emulator's test of the scheduler's call (call_trial.py) still finds its places in the driver and in the collection, and its mistake is the one of 27.3-1.1.14."""
+        sys.path.insert(0, str(HERE))
+        import call_trial
+        good, null = call_trial.driver("good"), call_trial.driver("null")
+        self.assertEqual(good.replace("}, this) == KERN_SUCCESS;", "}, nullptr) == KERN_SUCCESS;"), null)
+        self.assertIn("CallTrial.cpp", call_trial.collection())
+        # No call to another core without a parameter, anywhere in the driver: the kernel stops for it.
+        calls = re.findall(r"cpu_xcall\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*\)", good)
+        self.assertEqual(len(calls), 3)
+        for call in calls:
+            self.assertNotRegex(call, r",\s*(nullptr|NULL|0)\)$")
+
     def test_switches(self):
         """No driver brings a permanent sysctl: SYSCTL_INT and its like make one, and the kernel ends itself when it comes after the start (27.3-0.7.6)."""
         for folder in ("drivers", "platform", "diagnostics"):

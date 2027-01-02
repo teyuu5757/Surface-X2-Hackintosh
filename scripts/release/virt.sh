@@ -9,8 +9,9 @@ source scripts/release/env.sh
 IDS=${2:?ids.json of the copy}
 W=build/surface-m5/26C60/virt-apfs
 container
-sources tests/storage
-linux python3 -B kernel/collection.py --virt-apfs > "$D/virt-collection.log" 2>&1 || { tail -25 "$D/virt-collection.log" | cut -c1-200; exit 1; }
+sources tests/storage tests/cpu
+# COLLECTION: another program that builds it, with one driver more (tests/cpu/call_trial.py).
+linux python3 -B ${COLLECTION:-kernel/collection.py} --virt-apfs > "$D/virt-collection.log" 2>&1 || { tail -25 "$D/virt-collection.log" | cut -c1-200; exit 1; }
 for i in m5.kc record.json; do docker cp -q "$C:/project/$W/$i" "$W/$i"; done
 virt() { python3 -B installer/desktop.py build/surface-m5/macvm-workspace/mac.img --virt --own "$IDS" "$@"; }
 start_files() {
