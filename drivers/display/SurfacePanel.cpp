@@ -147,4 +147,7 @@ void SurfacePanel::coloured(unsigned now, bool refused) { __atomic_store_n(&tint
 bool SurfacePanel::follows() { return oled.follows(); }
 bool SurfacePanel::follow(bool on) { return oled.follow(on); }
 unsigned SurfacePanel::sink() { return oled.sink(); }
+bool SurfacePanel::hear(unsigned at, uint8_t *bytes, unsigned n) { return oled.read(at, bytes, n); }
+bool SurfacePanel::say(unsigned at, const uint8_t *bytes, unsigned n) { return oled.write(at, bytes, n); }
+unsigned SurfacePanel::level() { return __atomic_load_n(&oled.panel.level, __ATOMIC_RELAXED); }
 } // namespace surface6

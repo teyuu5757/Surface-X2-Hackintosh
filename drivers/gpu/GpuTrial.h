@@ -10,6 +10,7 @@
 #undef M7_KERNEL
 #include "GpuRegisters.h"
 #include "Broker.h"
+#include "GpuEase.h"
 #include "turnip/SurfaceTurnip.h"
 #include "../../platform/QuietPace.h"
 
@@ -580,6 +581,7 @@ template<class IO, class Pool> struct Trial {
     static constexpr unsigned longKept=32;
     struct Long {unsigned at,us;char who[88];} longs[longKept]{};
     unsigned longCount=0, longSince=0;
+    Pictures pictures{};            // 27.3-1.1.7 (GpuEase.h)
     // A row of the frequency table. Of the service's thread.
     unsigned otherVote(unsigned level) {
         if (!level || level>votes.levels) return 1;
@@ -604,6 +606,9 @@ template<class IO, class Pool> struct Trial {
             slow.who[0]=0;
             turnip::busyWith(slow.who,sizeof(slow.who));
         }
+        // What the GPU has worked until now, counted by the look that shown() has just had.
+        const unsigned busy=turnip::load().busyUs;
+        if (there ? pictures.ended(busy,io.ticks()):pictures.overdue(busy)) turnip::hurry();
         if (there) {
             if (longSince==view.since) {slow.us=took;__atomic_store_n(&longCount,longCount+1,__ATOMIC_RELEASE);}
             view.busyUs+=took;

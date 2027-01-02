@@ -29,6 +29,7 @@
 #include "../gpu/SurfaceGPU.h"
 #include "DisplayBoard.h"
 #include "RateDriver.h"
+#include "PanelRestDriver.h"
 #include "ScreenHead.h"
 #include "../../platform/Evidence.h"
 #if M5_PORT == 3
@@ -266,9 +267,16 @@ class SurfaceDisplay : public IOMobileFramebufferLegacy {
     static void turn(OSObject *, IOTimerEventSource *);
     // 27.3-0.0.2: 60 or 120 Hz, RateDriver.h.
     surface6::RateDriver *rate = nullptr;
+    // 27.3-1.1.7: the panel sleeps while the display is dark, PanelRest.h.
+    surface6::PanelRestDriver *panelRest = nullptr;
     unsigned switchRate(unsigned hz, bool force);
     bool offerRates();
     unsigned proveStill();
+    void systemWillShutdown(IOOptionBits how) override
+    {
+        if (panelRest) panelRest->end();
+        IOMobileFramebufferLegacy::systemWillShutdown(how);
+    }
     void rest();
     // PanelFollow.h. ENDTIMER: a long refresh is to be ended then.
     IOTimerEventSource *endTimer = nullptr;
@@ -813,6 +821,7 @@ bool SurfaceDisplay::start_hardware()
 #endif
     timer->setTimeoutUS(1000000 / hz);
 #ifdef SURFACE_M7
+    if (panelVerified && !panelRest) panelRest = surface6::PanelRestDriver::begin();
     if (panelVerified && !rate) rate = surface6::RateDriver::begin({
         this, getWorkLoop(),
         [](OSObject *p, unsigned to, bool force) { return static_cast<SurfaceDisplay *>(p)->switchRate(to, force); },
@@ -835,6 +844,7 @@ unsigned SurfaceDisplay::switchRate(unsigned to, bool force)
 {
     using Why = m7::RateWhy;
     if (!rate) return Why::Busy;        // begin() has not returned yet
+    if (panelRest && panelRest->resting()) return Why::Busy;
     if (!rate->both && !force && displayOn) return Why::Late;
     if (m7::Broker::read(transfers.dpu.enabled) &&
         (m7::Broker::read(transfers.dpu.phase) == m7::Broker::InFlight || scan.pending ||
@@ -849,7 +859,7 @@ unsigned SurfaceDisplay::switchRate(unsigned to, bool force)
 // Half a second on the display's own thread, once in a start and long before the desktop.
 unsigned SurfaceDisplay::proveStill()
 {
-    if (!rate || transfers.nativePending() || scan.pending || engine.display.queued || engine.display.pending) return m7::StillWhy::Busy;
+    if (!rate || (panelRest && panelRest->resting()) || transfers.nativePending() || scan.pending || engine.display.queued || engine.display.pending) return m7::StillWhy::Busy;
     return rate->still.prove(*rate, rate->rate);
 }
 
@@ -858,7 +868,7 @@ unsigned SurfaceDisplay::proveFollow()
 {
     auto &d = engine.display;
     if (!rate->rest.ready) return m7::FollowWhy::Still;
-    if (hz != 120 || !displayOn || d.follow.on || transfers.nativePending() || scan.pending || d.queued || d.pending) return m7::FollowWhy::Busy;
+    if ((panelRest && panelRest->resting()) || hz != 120 || !displayOn || d.follow.on || transfers.nativePending() || scan.pending || d.queued || d.pending) return m7::FollowWhy::Busy;
     if (d.stretched) d.stretch(false);
     return rate->proof.prove(*rate, rate->rate);
 }
@@ -883,7 +893,7 @@ bool SurfaceDisplay::follow(bool usable, unsigned nowMs)
         IOLog("Surface display: the refresh follows no more in this start (%u)\n", why);
     };
     rate->following = &f;
-    const bool wanted = usable && endTimer && hz == 120 && rate->followReady && __atomic_load_n(&followWanted, __ATOMIC_ACQUIRE) && pace && pace->clock.period;
+    const bool wanted = usable && !(panelRest && panelRest->resting()) && endTimer && hz == 120 && rate->followReady && __atomic_load_n(&followWanted, __ATOMIC_ACQUIRE) && pace && pace->clock.period;
     if (wanted && !f.on) {
         if (d.stretched) d.stretch(false);
         f.begin(pace->clock.period, f.most ? f.most : unsigned(Follow::top), d.get(d.frame));
@@ -974,6 +984,9 @@ IOReturn SurfaceDisplay::stop_hardware_gated()
     at<uint8_t>(this, kHardwareStarted) = 0;
     // Nobody is left who could light it again.
     scan.comeBack();
+#ifdef SURFACE_M7
+    if (panelRest) panelRest->turn(false);
+#endif
 #ifdef M6_TABLET
     surface6::SurfacePanel::power(true);
 #endif
@@ -994,6 +1007,8 @@ IOReturn SurfaceDisplay::do_power_state_change_gated()
     }
 #endif
 #ifdef SURFACE_M7
+    // The GPU's driver takes the display as soon as powered() has told it that it is lit: the link and the picture's timing have to be there before.
+    if (enabled && !displayOn && panelRest) panelRest->turn(false);
     if (!enabled) scan.leaveHardware();
     transfers.powered(at<uint32_t>(this, kSystemPower) != 0, at<uint32_t>(this, kClientPower) != 0);
 #endif
@@ -1011,6 +1026,9 @@ IOReturn SurfaceDisplay::do_power_state_change_gated()
 #endif
         if (auto *s = __atomic_load_n(&surface6::shared, __ATOMIC_ACQUIRE)) surface6::Shared::store(s->dark, !enabled);
         powerstate_notify(true, enabled);
+#ifdef SURFACE_M7
+        if (!enabled && panelRest) panelRest->turn(true);
+#endif
     }
     return kIOReturnSuccess;
 }
@@ -1664,6 +1682,7 @@ extern "C" kern_return_t surface_display_start(kmod_info_t *, void *)
     sysctl_register_oid(&sysctl__debug_surface_follow);
     sysctl_register_oid(&sysctl__debug_surface_shift);
     sysctl_register_oid(&sysctl__debug_surface_sizes);
+    sysctl_register_oid(&surface6::sysctl__debug_surface_panel_rest);
 #endif
 #ifdef SURFACE_SCREENS
     sysctl_register_oid(&sysctl__debug_surface_screen);

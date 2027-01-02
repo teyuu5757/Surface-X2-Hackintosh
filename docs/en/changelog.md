@@ -8,15 +8,31 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.7 (2027-01-02)
+
+**Preparations for using less power: a lower GPU clock for light pictures, and a panel that really rests while the display is dark, both behind switches for now.**
+
+- **With a film or a moving wallpaper the GPU can lower its clock by itself.** Until now it ran at its highest, 1350 MHz, as soon as it was busy for 15 % of the time. The new rule looks at how much of a refresh the slowest picture of the last 6 to 8 seconds took: while pictures come steadily and no program uses the GPU, the clock goes down step by step; a picture that takes too long, or a program's job, brings the highest back at once. The switch is `debug.surface_gpu_ease`; it is off after every start and does nothing in the performance mode.
+- **While the display is dark the panel itself can rest.** Until now dark was only the brightness 0: the panel, its link and the picture went on. With `debug.surface_panel_rest` at 1 the panel sleeps, with 2 the link and the picture stop as well. Its supply stays on. The first time in a start that a level is used, it sleeps for only 10 seconds, wakes by itself and checks that the picture arrives; only then does it rest for longer. If it does not, the link is set up again and the panel rests no more in that start. The switch is off after every start. The steps follow Guoguang's patch 0059 for the Yoga (BSD-2-Clause-Patent, `exp/el2-v5`), with the X2's register addresses.
+- **The outputs of the power chips can be looked at.** `sudo sysctl debug.surface_rails=look` reads the power chips once; it only reads and switches nothing. `diagnostics/rails.py` puts names to the result. Names and modes are inferred from older chips.
+
 ## 27.3-1.1.6 (2027-01-02)
 
-**The GPU's completion interrupt is no longer given up by mistake, and the Wi-Fi card really hears that it may rest.**
+**The GPU's completion interrupt is no longer given up by mistake, programs no longer hang after the video unit has failed, and the Wi-Fi card really hears that it may rest.**
 
 - **Repaired: the GPU's completion interrupt could be taken for useless.** In the moment of a change of rings the driver counted one job too few. If nobody used the machine at the first start of a new version, it believed that more than a hundred jobs had ended without an interrupt, and that version looked by itself all the time from then on. Now the count only goes up, and one less is not taken for billions. All earlier versions have the mistake; 1.1.5 met it at its first start. If it really is given up, the next start tries once more, and only a second failure is final.
+- **A program that plays a film no longer waits for ever after the video unit has failed.** While 1.1.5 was tested, several films were opened one after another and the unit reported an error. It recovered by itself after about 9 seconds, but the program went on waiting for the pictures that were under way. Our service had only answered "failed", and VideoToolbox does not hand the pictures back for that. Now every picture that failed or was refused goes back to its program, exactly once. A film that is opened right after a failure waits for at most about 0.6 s, where it was refused before. The firmware's own reason is written into the journal; why the error happens at all is not known yet.
 - **The command to rest now reaches the Wi-Fi card's radio.** Until now `debug.surface_wifi_rest` did nothing, because the command ended inside the driver. The switch is off after every start, and stays so until it has been measured.
 - **The entry for 0.9.31 is corrected.** It said that the radio sleeps between packets on the battery. It never did.
 - **The graphics driver notes very long work in the system's log.** Only work that had the GPU for 20 milliseconds or more, and at most 8 lines for each program; it is to show what is drawn when the picture stands still for a moment about 6 seconds after a start. How things are drawn has not changed. The driver has a new number, `27_3_1_1_6`; at the first start shaders may have to be compiled again, which makes that start a little slower (inferred).
 - **When a motion sensor reports an error, the journal also keeps the error's number and who sent it.** Two or three minutes after a start there are five refusals, at a time when we had asked for nothing; the reason is not known yet.
+- [Measured] 240 pictures all correct and none late, Live Text correct, `films same`, all 41 kinds of drivers there, memory complete, no crash, confirmed.
+- [Measured] This first start also stood at the lock screen with hardly any work for the GPU, the same situation in which 1.1.5 gave the interrupt up. This time it was kept: 18 jobs ended and all 18 were heard of. It takes over for good after 200 jobs, which had not been reached when this was written.
+- [Measured] The new log lines show what is drawn about 6 seconds after the start: two heavy pictures of WindowServer, with 38 and 28 render passes, which took the GPU 65 and 54 ms. Why they are so heavy is not known.
+- [Measured, 1.1.5] The lock screen with its moving wallpaper takes 13.5 W for the whole machine at 99.7 pictures a second. With the GPU held to at most 915, 760 and 572 MHz it takes 0.7, 1.3 and 1.6 W less; the first two keep the number of pictures, 572 MHz falls to 78. The saving mode saves 3.5 W altogether, 45 % of it by the GPU and 55 % by the processors.
+- [Measured, 1.1.5] Preferring the slower group of cores saves 0.9 W, but small programs start 52 % slower and calculations take 18 % longer, so it stays as it is.
+- [Host] 86 groups of tests pass. The new video test makes the old service wait for 6 pictures without end, and passes with the new one.
+- Not known: whether every program goes on when the video unit really fails again; this is being tried on the machine. Why the firmware reports this error (`0x5000003`). How much the Wi-Fi card saves by resting.
 
 ## 27.3-1.1.5 (2027-01-02)
 

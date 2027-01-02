@@ -104,6 +104,17 @@ struct PanelDriver {
         uint8_t b[4]{};
         return read(0x202, b, sizeof(b)) ? b[0] | unsigned(b[1]) << 8 | unsigned(b[2]) << 16 | unsigned(b[3]) << 24 : 0;
     }
+    // 27.3-1.1.7, PanelRest.h: whether the panel sleeps, what it has to know of its link before it is trained again, and what it may have
+    // forgotten meanwhile (how its light is set, as it was). Nothing else of it is written.
+    bool write(unsigned off, const uint8_t *data, unsigned bytes)
+    {
+        const bool link = off >= 0x100 && off + bytes <= 0x109, one = bytes == 1 && (off == 0x600 || off == 0x10a || off == 0x115 || off == 0x720 || off == 0x721 || off == 0x724);
+        Turn turn(talking);
+        if (!bytes || !(link || one) || !idle()) return false;
+        auto r = x1e_edp_aux::dpcdWrite(aux.data, off, data, bytes, delay);
+        intr = r.intrStatus;
+        return r.rc == 0;
+    }
     bool probe()
     {
         panel.stage = ClockMap;

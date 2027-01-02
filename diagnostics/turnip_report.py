@@ -25,6 +25,7 @@ CHECKS = ("ring 0, nothing of a switch set up", "ring 0, GMEM save and restore o
 ENDS = {1: "the display's driver was stopped, or the system went to sleep", 2: "the rings failed or a job was overdue",
         3: "the GMU or an SMMU context reported a fault"}
 MODES = {0: None, 1: "privileged", 2: "plain", 3: "ring"}
+EASE_SIZES = ("under 25 %", "25-40", "40-55", "55-70", "70-85", "85-100", "100-120", "more")
 CLOCKS = (310, 410, 572, 760, 820, 915, 1070, 1185, 1350)      # MHz, GpuProtocol.h, Votes::points
 WAITS = ("", "a frame for its commands", "a submission for a frame", "a frame for a buffer", "the panel", "WindowServer", "the GPU", "a record",
          "lending a buffer", "lending, for the GPU", "mapping a buffer")      # Stalls (drivers/gpu/Broker.h); older journals have the others
@@ -34,7 +35,7 @@ DECIMAL = "step at route now tables streams bits list pairs triplets phase rptr 
 def journal(data):
     """The GPU's part of one start's journal."""
     text = data.decode("utf-8", "replace")
-    found = dict(asked=None, steps=[], begun=[], checks=[], lost=[], desk=[], other=[], flip=[], clock=[], long=[], waits=[], marks=[], pointer=None, line=None, late=[None, None], show=None, left=None, beats=[], core=[], said=[], verdict=None)
+    found = dict(asked=None, steps=[], begun=[], checks=[], lost=[], desk=[], other=[], ease=[], flip=[], clock=[], long=[], waits=[], marks=[], pointer=None, line=None, late=[None, None], show=None, left=None, beats=[], core=[], said=[], verdict=None)
     # Of the governor, of whoever waited, and of the pointer beside the frames (the last line of it).
     found["marks"] = re.findall(r"M7 ((?:acd|adaptive|heat|ladder|rings) [^\n\0]*)", text)
     # The interrupt at the end of a job (LineTrial.h), and how late an end was noticed: while it was only listened to, and since it is relied on.
@@ -73,6 +74,8 @@ def journal(data):
             found["left"] = {key: int(value, 16 if key in ("at", "from", "to", "level") else 10) for key, value in fields.items()} | words
         elif rest.startswith("desk "):
             found["desk"].append({key: int(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
+        elif rest.startswith("ease "):        # since 27.3-1.1.7: what each picture took of a refresh, and the lower clock for films (GpuEase.h)
+            found["ease"].append({key: [int(n) for n in value.split(",")] if key in ("ruled", "eased") else int(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
         elif rest.startswith("other "):       # since 27.3-1.1.4: pictures of another size than the panel's
             found["other"].append({key: int(value, 10 if key in ("centred", "scaled", "refused") else 16) for key, value in (part.split("=", 1) for part in rest[6:].split())})
         elif rest.startswith("flip "):
@@ -203,6 +206,16 @@ def main(arguments):
     for row, before in zip(found["desk"], [None] + found["desk"]):
         print("  desktop: %(frames)d frames, %(mean)d us each, %(peak)d at most, %(slow)d over 16.7 ms; waits for the GPU %(wait)d us each, %(waitpeak)d at most, %(late)d given up; %(empty)d swaps without a picture" % row
               + (" (%d frames since the line before)" % (row["frames"] - before["frames"]) if before else ""))
+    for row, before in zip(found["ease"], [None] + found["ease"]):
+        kinds = []
+        for name, what in (("ruled", "at the rule's clock"), ("eased", "at a lower one")):
+            new = [n - (before[name][i] if before else 0) for i, n in enumerate(row[name])]
+            if sum(new):
+                kinds.append("%d pictures %s: %s" % (sum(new), what, ", ".join("%s %.1f %%" % (size, 100 * n / sum(new)) for size, n in zip(EASE_SIZES, new) if n)))
+        if kinds:
+            print("  how much of a refresh (%d us) the GPU worked for each picture: %s" % (row["beat"], "; ".join(kinds)))
+        if row["wish"] or row["ms"]:
+            print("  a lower clock for films, at most %(wish)d %% of a refresh: %(ms)d ms in all, down %(downs)d times, %(alarms)d alarms, %(steps)d steps; row %(row)d now, the slowest picture needs %(need)d MHz for a whole refresh, wait %(wait)d ms" % row)
     for row in found["other"][-1:]:
         print("  pictures of another size than the panel's: %d shown in its middle, %d scaled, %d not shown; the last %d x %d, format %s, for the system at %d, %d" % (
               row["centred"], row.get("scaled", 0), row["refused"], row["size"] >> 16, row["size"] & 65535, row["format"].to_bytes(4, "big").decode("latin-1") if row["format"] >> 24 > 31 else hex(row["format"]),

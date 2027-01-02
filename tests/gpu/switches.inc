@@ -21,7 +21,7 @@ static int take(sysctl_req *r,void *to,size_t n) {if (r->newlen-r->taken<n) retu
 #define SYSCTL_IN(r,p,n) take(r,p,n)
 #define IOMallocData(n) malloc(n)
 #define IOFreeData(p,n) free(p)
-enum {CTLTYPE_INT=2,CTLTYPE_STRING=3,CTLFLAG_RW=0,CTLFLAG_LOCKED=0};
+enum {CTLTYPE_INT=2,CTLTYPE_STRING=3,CTLFLAG_RW=0,CTLFLAG_RD=0,CTLFLAG_LOCKED=0};
 struct Oid {int type;void *one;int two;int (*serve)(sysctl_oid *,void *,int,sysctl_req *);};
 static std::map<std::string,Oid> all;
 #define SYSCTL_OID_MANUAL(parent,number,name,kind,arg,most,serve,format,what) static const bool name##_=[] {all[#name]={kind,(void *)(arg),most,serve};return true;}()
@@ -30,7 +30,8 @@ static int priced=-1;
 static void price(bool on) {priced=on;}
 static size_t price(char *text,size_t room) {return size_t(snprintf(text,room,"on=%d",priced));}
 }
-namespace m7 { inline unsigned lineWish=0,mostWish=9; inline int lineNow=0; }
+#include "../../drivers/gpu/GpuEase.h"
+namespace m7 { inline unsigned lineWish=0,mostWish=9,easeWish=0; inline int lineNow=0; }
 // switches
 
 static bool closed;                 // whether the zero goes with the text
@@ -48,7 +49,7 @@ static int ask(const char *name,const char *value,std::string *out=nullptr)
 
 int main()
 {
-    assert(all.size()==6);
+    assert(all.size()==8);
     std::string text;
     for (bool zero:{true,false}) {
     closed=zero;turnip::priced=-1;
@@ -63,5 +64,14 @@ int main()
     assert(!ask("surface_gpu_interrupt","1") && m7::lineWish==1 && ask("surface_gpu_interrupt","2")==EINVAL);
     for (const char *row:{"1","4","9"}) assert(!ask("surface_gpu_most",row) && m7::mostWish==unsigned(atoi(row)));
     for (const char *wrong:{"0","10","-1"}) assert(ask("surface_gpu_most",wrong)==EINVAL && m7::mostWish==9);
+    for (const char *percent:{"30","75","160","0"}) assert(!ask("surface_gpu_ease",percent) && m7::easeWish==unsigned(atoi(percent)));
+    for (const char *wrong:{"1","29","161","-75"}) assert(ask("surface_gpu_ease",wrong)==EINVAL && !m7::easeWish);
+    // The longest text there is fits, with its zero.
+    {
+        using m7::PictureNote;
+        for (uint32_t *v:{&PictureNote::why,&PictureNote::row,&PictureNote::beat,&PictureNote::need,&PictureNote::alarms,&PictureNote::votes}) *v=~0u;
+        for (unsigned k=0;k<2;k++) for (unsigned i=0;i<8;i++) PictureNote::in[k][i]=~0u-i;
+        assert(!ask("surface_gpu_pictures",nullptr,&text) && text.size()<420 && text.find(" ruled=4294967295,4294967294,")!=std::string::npos && text.rfind(",4294967288")+11==text.size());
+    }
     puts("the GPU's switches take what sysctl(8) writes: ok");
 }
