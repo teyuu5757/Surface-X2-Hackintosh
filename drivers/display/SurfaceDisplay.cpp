@@ -870,7 +870,8 @@ unsigned SurfaceDisplay::proveFollow()
 {
     auto &d = engine.display;
     if (!rate->rest.ready) return m7::FollowWhy::Still;
-    if (panelRest && panelRest->resting()) return m7::FollowWhy::Busy;
+    const surface6::PanelRestDriver::Awake awake(panelRest);
+    if (!awake) return m7::FollowWhy::Busy;
     if (hz != 120 || !displayOn || d.follow.on || transfers.nativePending() || scan.pending || d.queued || d.pending) return m7::FollowWhy::Busy;
     if (d.stretched) d.stretch(false);
     return rate->proof.prove(*rate, rate->rate);
