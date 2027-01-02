@@ -59,10 +59,12 @@ void SurfaceCPU::callTrial()
     trialLeft = 8;
     for (unsigned i = 0; i < 8; ++i) if (!surface6::launch<SurfaceCPU, &SurfaceCPU::trialThread>(this)) --trialLeft;
     IOLog("Surface call trial: BEGIN at=%u threads=%u\n", surface6::uptimeMs(), trialLeft);
-    unsigned busy[clusters], together[clusters], bad = 0, heard = 0, lazy = 0, why = 0;
+    unsigned busy[clusters], together[clusters], bad = 0, heard = 0, lazy = 0, why = 0, behindRounds = 0, behindSome = 0, behindMuch = 0, behindParts = 0;
     (void)load(busy, together);
     for (unsigned round = 0; round < ROUNDS && !why; ++round) {
         __atomic_store_n(&idleWanted, 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&backWanted, round & 1 ? 1500 : 0, __ATOMIC_RELAXED);      // and in every other round what is in the background is told apart (BackWork.h)
+        uint64_t back[2] = {}, all[2] = {};
         unsigned work[clusters] = {}, looked = 0;
         // From the twentieth round on as beside a film on the Surface: the first group gets no work.
         if (round == ROUNDS / 2) pick.rest(surface6::CorePick::Slower);
@@ -74,9 +76,19 @@ void SurfaceCPU::callTrial()
             for (unsigned n = 0; n < clusters; ++n) work[n] += together[n];
             for (unsigned n = 0; n < clusters; ++n) (void)set(n, 2 + (round + k) % 2);
             fall(busy);
+            if (k < 2 || k == 49) for (unsigned i = 0; i < count; ++i) {       // from the second look to the last: both accounts of each core, the kernel's own and ours
+                uint64_t used[32], idle = 0;
+                const uint64_t now = mach_absolute_time();
+                recount_processor_usage(static_cast<uint8_t *>(processor_array[i]) + recountAt, used, &idle);
+                const uint64_t mine = this->back.time(i, drop.round, now);
+                if (k == 1) { back[0] -= mine; all[0] -= now - idle; }
+                else if (k == 49) { back[0] += mine; all[0] += now - idle; }
+            }
         }
         why = drop.why;
-        heard += listening;
+        heard += (listening & Idle) && !(listening & Back) == !(round & 1);
+        // What threads in the background had is some of the cores' time in this system, which is starting its services, and never more than all of it (and the two clocks' difference).
+        if (round & 1) { ++behindRounds; behindSome += back[0] > 0 && back[0] < 1ull << 62; behindMuch += back[0] > all[0] + timer / 100 && back[0] < 1ull << 62; behindParts += unsigned(back[0] * 100 / (all[0] | 1)); }
         // Each core says for itself whether it has no thread, and that has to be what it has told.
         struct Ask { SurfaceCPU *self; volatile unsigned done; } ask{this, 0};
         for (unsigned i = 0; i < count; ++i) {
@@ -93,6 +105,7 @@ void SurfaceCPU::callTrial()
             while (sent && !__atomic_load_n(&ask.done, __ATOMIC_ACQUIRE)) IOSleep(1);
         }
         __atomic_store_n(&idleWanted, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&backWanted, 0, __ATOMIC_RELAXED);
         fall(busy);
         bad += listening || !drop.empty();
         for (unsigned n = 0; n < clusters; ++n) bad += (n ? second : io.mailbox).get(surface6::FastChannel::level) != drop.group[n].target;
@@ -107,7 +120,7 @@ void SurfaceCPU::callTrial()
         drop.core[i + 5].works, drop.us(drop.group[i / 6].longest), asked);
     trialOver = true;
     while (__atomic_load_n(&trialLeft, __ATOMIC_ACQUIRE)) IOSleep(1);
-    IOLog("Surface call trial: END why=%u heard=%u bad=%u looks=%u astray=%u deaf=%u lazy=%u falls=%u+%u repaired=%u+%u\n", why, heard, bad, trialLooks, trialAstray, trialDeaf, lazy, drop.group[0].falls, drop.group[1].falls,
+    IOLog("Surface call trial: END why=%u heard=%u bad=%u looks=%u astray=%u deaf=%u lazy=%u much=%u some=%u part=%u falls=%u+%u repaired=%u+%u\n", why, heard, bad, trialLooks, trialAstray, trialDeaf, lazy, behindMuch, behindSome, behindParts / behindRounds, drop.group[0].falls, drop.group[1].falls,
           drop.group[0].repaired, drop.group[1].repaired);
 }
 """.replace("ROUNDS", str(ROUNDS))
@@ -209,7 +222,7 @@ def run(work, how):
         return
     assert watch.end, "the kernel has stopped"
     said = dict(re.findall(r"(\w+)=([\d+]+)", watch.end))
-    assert said["why"] == said["bad"] == said["astray"] == said["deaf"] == said["lazy"] == "0" and int(said["heard"]) == ROUNDS and int(said["looks"]) > 1000, watch.end
+    assert said["why"] == said["bad"] == said["astray"] == said["deaf"] == said["lazy"] == said["much"] == "0" and int(said["some"]) > ROUNDS // 4 and 0 < int(said["part"]) < 100 and int(said["heard"]) == ROUNDS and int(said["looks"]) > 1000, watch.end
     # While the system starts its services the groups hardly ever rest; how often depends on the emulator's pace. LAZY says that none rested and kept its clock.
     first, second = map(int, said["falls"].split("+"))
     assert first and second > ROUNDS, "the clock did not fall"
