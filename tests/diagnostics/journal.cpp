@@ -121,15 +121,21 @@ int main()
     refusal = 0;
     const std::string folder = "/System/Volumes/Data/private/var/log/", version = SURFACE_VERSION;
     std::string alone;
-    for (const bool rolls : {false, true}) for (const bool second : {false, true}) {
+    for (const bool gpu : {false, true}) for (const bool rolls : {false, true}) for (const bool second : {false, true}) {
+        const std::string kind = gpu ? "surface-gpu-" : "surface-devices-", next = gpu ? "surface-gpuon-" : "surface-later-";
         disk = {};
         disk.mounted = true;
         disk.name = "/System/Volumes/Data";
-        if (second) disk.files[folder + "surface-devices-" + version + ".log"] = "an earlier boot\n";
-        const std::string tail = version + (second ? "-0001" : ""), name = folder + "surface-devices-" + tail + ".log", a = folder + "surface-later-" + tail + "-a.log", b = folder + "surface-later-" + tail + "-b.log";
+        if (second) disk.files[folder + kind + version + ".log"] = "an earlier boot\n";
+        const std::string tail = version + (second ? "-0001" : ""), name = folder + kind + tail + ".log", a = folder + next + tail + "-a.log", b = folder + next + tail + "-b.log";
         if (rolls) disk.files[b] = "left from another time\n";
         sam::Journal w{};
         w.rolls = rolls;
+#ifdef SURFACE_M7
+        w.gpuTrial = gpu;
+#else
+        if (gpu) continue;
+#endif
         want.clear();
         unsigned turns = 0;
         const size_t earlier = second + rolls;

@@ -65,7 +65,8 @@ struct OffState {
     enum State : unsigned {Not,Trying,On,Ended,Rehearsal};  // TRYING until GX has been off and everything was there again; ENDED: not again in this start
     // NONOTE: no word on the disk, no trial; DIED: the last time that it was on, this machine ended without a word; REFUSED, NOANSWER: the GMU's firmware; DIFFERS: registers were not as before; HUNG: the GPU
     // had to be started anew; NOVOTE: somebody came to a register without one; UNPROVEN: in a minute there was no pause in which the registers could be compared, and that is not taken for a good sign.
-    enum Why : unsigned {None,NoNote,Died,Refused,NoAnswer,Differs,Hung,NoVote,Unproven};
+    // GONE: the GPU did not come back at all, and no program has one any more in this start.
+    enum Why : unsigned {None,NoNote,Died,Refused,NoAnswer,Differs,Hung,NoVote,Unproven,Gone};
     static constexpr unsigned rehearse=1, slumber=2, least=100, most=20000;
     static constexpr bool allowed(int us) {return !us || us==int(rehearse) || us==int(slumber) || (us>=int(least) && us<=int(most));}
     unsigned state=Not, why=None;
@@ -113,6 +114,11 @@ struct OffState {
         slowAt=now|1;
     }
     bool waiting=false;                             // for a pause, to begin or to end
+    unsigned changes=0;                             // how often it was let go off again without a new start of the GMU
+    // Starts of the GMU and the GPU, behind the first, that failed: how many, and of the last one what it was for (Trial::Revival), how far it came, and what was waited for: the stage and its part, the register
+    // and what it read; then the step of the core and its code.
+    struct {unsigned count=0,why=0,step=0,stage=0,sub=0,reg=0,raw=0,core=0,code=0;} bad;
+    void failed(unsigned for_,unsigned step,unsigned stage,unsigned sub,unsigned reg,unsigned raw,unsigned core,unsigned code) {bad={bad.count+1,for_,step,stage,sub,reg,raw,core,code};}
     unsigned compared=0, tries=0;                   // ENTRIES at the last comparison; comparisons in a row that found a difference
     unsigned naps=0, napMs=0, napDown=0, napUp=0;   // the whole GPU: how often, how long in all, and microseconds for the way down and the way up, each at the most
     unsigned napWhy=0;                              // what went wrong: DrainState's reason, bit 8 once GX had been let go, from bit 12 on the recovery's last step, from bit 16 on that of the GMU's start
@@ -130,7 +136,7 @@ struct OffState {
 };
 // The same for everybody else: a copy from the service's last look, for the driver's own may go.
 struct OffNote {
-    static constexpr size_t room=1200;
+    static constexpr size_t room=960;
     static inline OffState last;
     static inline uint32_t refused, refusedAt, wakes, wakeSum, wakeMost, waits, passed[OffGate::Kinds];
     // WAITS: why what was asked for is not in force, in bits: the clock is not set yet, or has failed, or its rows are on trial, or the change of rings, or the interrupt; 32: no pause yet.
@@ -148,6 +154,11 @@ struct OffNote {
         const auto mean=[&](unsigned which,unsigned part) {const unsigned n=which ? slow:quick;return n ? unsigned(s.parts[which][part]/n):0u;};
         return snprintf(text,size,"quickus=%u,%u,%u slowus=%u,%u,%u slowgap=%u,%u,%u,%u,%u,%u,%u,%u steady=%u steadyms=%u",mean(0,0),mean(0,1),mean(0,2),mean(1,0),mean(1,1),mean(1,2),
             s.slowGap[0],s.slowGap[1],s.slowGap[2],s.slowGap[3],s.slowGap[4],s.slowGap[5],s.slowGap[6],s.slowGap[7],s.steady,unsigned(s.steadyUs/1000));
+    }
+    static int printStarts(char *text,size_t size) {
+        const auto &b=last.bad;
+        return snprintf(text,size,"changes=%u failed=%u failwhy=%u failstep=%u failstage=%u failsub=%u failreg=%x failraw=%x failcore=%u failcode=%x gone=%u",last.changes,b.count,b.why,b.step,b.stage,b.sub,b.reg,b.raw,
+            b.core,b.code,unsigned(last.why==OffState::Gone));
     }
     static int print(char (&text)[room]) {
         const OffState &s=last;

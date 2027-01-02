@@ -563,6 +563,8 @@ struct Device {
         journal.line("M7 turnip off %s at=%u\n",text,at);
         OffNote::printWakes(text,sizeof text);
         journal.line("M7 turnip wakes %s at=%u\n",text,at);
+        OffNote::printStarts(text,sizeof text);
+        journal.line("M7 turnip starts %s at=%u\n",text,at);
     }
     // rc29: the display may start after the GPU.
     CursorLayer *cursor() {
@@ -662,6 +664,8 @@ struct Device {
         return ends();
     }
     static void pause(unsigned ms) {IOSleep(ms);}
+    static void restDark(unsigned ms) {IOSleep(ms);}        // with the GMU in reset and GX without power
+    bool later() const {return journal.turn;}
     // 27.3-0.0.21: the display is lit and shows pictures by itself. It gives that up when it goes dark, or when a flip fails
     // (resetDisplay); lit again, its hardware is looked at anew, as at the first light. Not without an end where it keeps failing.
     // LOST: how often in a row without the display having been dark in between; that is somebody's wish, every time that the machine sleeps.
@@ -788,6 +792,13 @@ struct Device {
         journal.line("M7 revive n=%u why=%u step=%u us=%u at=%u powered=%u busy=%x rptr=%u wptr=%u fault=%x irq=%x late=%x votes=%x reset=%x rail=%x asleep=%x awake=%x "
             "sub=%u skipped=%u again=%u core=%u status=%x detail=%x read=%x\n",t.revivals,r.why,r.step,r.us,surface6::uptimeMs(),r.powered,r.busy,r.read,r.written,
             r.fault,r.irq,r.late,r.votes,r.reset,r.rail,r.asleep,r.awake,t.sub,r.given.skipped,r.given.again,c.step,c.status,c.detail,c.value);
+        // Into the system's log as well: this one may be full, or the disk may not take it, and behind the last one of them there is no desktop any more.
+        if (r.step!=r.Done) {
+            char text[200];
+            snprintf(text,sizeof(text),"start failed: try %u of %u, why=%u step=%u stage=%u sub=%u reg=%x raw=%x core=%u code=%x at=%u",r.tries,T::starts,r.why,r.step,t.stage,t.sub,t.reg,t.raw,c.step,c.status,surface6::uptimeMs());
+            journal.line("M7 revive %s\n",text);
+            IOLog("Surface GPU: %s\n",text);
+        }
         journal.flush();
         return journal.kept();
     }
@@ -1073,6 +1084,8 @@ struct Device {
         // prepareClock() has waited for the volume. From here on what the journal says is on the disk before the next step begins.
         // ROUTE: how the CP is started (GpuTrial.h, route).
         journal.hard=true;
+        // Until 27.3-1.1.18 it ended with its first file, and nobody learned why a GPU was lost after that.
+        journal.rolls=true;
         trial.route=prepareRings() ? 3:2;
         journal.line("M7 other wanted=%u\n",trial.route);
         journal.flush();

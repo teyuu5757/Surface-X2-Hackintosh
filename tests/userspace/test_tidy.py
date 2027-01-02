@@ -42,8 +42,8 @@ class Tidy(unittest.TestCase):
             for name in (drivers, radio) if late else (radio, drivers):
                 self.file(name, days + 0.02 * (name == radio))
             names.append([drivers, gpu, radio])
-            if i in weeks:                      # a start of weeks has two more, written after its journal was full
-                names[-1] += [self.file(f"surface-later-{version}{end}-{turn}.log", days - 0.3) for turn in "ab"]
+            if i in weeks:                      # a start of weeks has two more of each, written after its journal was full
+                names[-1] += [self.file(f"surface-{kind}-{version}{end}-{turn}.log", days - 0.3) for kind in ("later", "gpuon") for turn in "ab"]
         return names[::-1]
 
     def tidy(self):
@@ -106,9 +106,9 @@ class Tidy(unittest.TestCase):
 
     def test_a_start_of_weeks(self):
         """The two later files of a long start go with it, and stay with it."""
-        alike = [self.file(n, 900) for n in ("surface-later-27.3-1.1.1.log", "surface-later-27.3-1.1.1-c.log", "surface-later-a.log", "surface-gpu-27.3-1.1.1-a.log", "surface-later-27.3-1.1.1-ab.log")]
+        alike = [self.file(n, 900) for n in ("surface-later-27.3-1.1.1.log", "surface-later-27.3-1.1.1-c.log", "surface-later-a.log", "surface-gpu-27.3-1.1.1-a.log", "surface-later-27.3-1.1.1-ab.log", "surface-gpuon-27.3-1.1.1.log", "surface-gpuon-27.3-1.1.1-c.log")]
         names = self.starts(70, 100, weeks=(0, 10, 59, 61, 65))
-        self.assertEqual([len(names[i]) for i in (10, 60, 65)], [5, 3, 5])
+        self.assertEqual([len(names[i]) for i in (10, 60, 65)], [7, 3, 7])
         self.file("surface-devices-27.3-3.0.0.log", 0)
         self.assertEqual(self.tidy(), {n for start in names[59:] for n in start} - set(names[59][3:]))
         self.assertTrue(all((self.log / n).exists() for n in alike))

@@ -234,8 +234,13 @@ template<class IO, class Pool> struct Trial {
     bool mark(unsigned next) {
         if (!memoryOK()) return false;
         stage=next;
-        durable=io.checkpoint(*this) && durable;
-        return durable;
+        return written(io.checkpoint(*this));
+    }
+    // In the first start nothing is done before the word of it is on the disk: if the machine ends there, that is all there is. Once the GPU works for programs the journal only tells. Until 27.3-1.1.18 it still
+    // decided: when its file was full, after two hours of ordinary use or fifty starts of the GMU, or if the disk refused, no later start of the GMU went on, and a GPU that had to be brought back was lost for good.
+    bool written(bool kept) {
+        durable=kept && durable;
+        return durable || serving;
     }
     bool wait(unsigned word,unsigned bits,unsigned target,unsigned tries=2000) {
         reg=word;
@@ -261,8 +266,8 @@ template<class IO, class Pool> struct Trial {
         bool ok=exchange(id,packetWords,n);
         // Includes rejected packets and the slumber reply, even when cleanup
         // subsequently restores an earlier failure for the summary.
-        durable=io.recordReply(*this,id) && durable;
-        return ok && (durable || id==33);
+        const bool told=written(io.recordReply(*this,id));
+        return ok && (told || id==33);
     }
     // Whether the GMU is being asked for something, and when that was over the last time; for offWoke().
     unsigned talking=0, talkedAt=0;
@@ -329,13 +334,13 @@ template<class IO, class Pool> struct Trial {
     }
     // 27.3-1.1.12, GpuOff.h. The GPU may switch itself off when it has had nothing to do for offWanted microseconds: feature 9 of the GMU's messages, before its core starts, as Linux has it
     // (a6xx_hfi_feature_ctrl_msg). Firmware that refuses it runs as ever.
-    unsigned offWanted=0;
+    unsigned offWanted=0, offTold=0;    // TOLD: what the GMU has agreed to since it was started; only a new start takes it back
     OffState off{};
     bool offAsk() {
-        off.us=0;
+        off.us=offTold=0;
         if (!offWanted) return true;
         unsigned feature[4]={0,9,1,unsigned(uint64_t(offWanted)*192/10)};
-        if (message(11,feature,4)) {off.us=offWanted;return true;}
+        if (message(11,feature,4)) {off.us=offTold=offWanted;return true;}
         auto *base=mem.at(hfi);
         const bool answered=q.refused(base);
         offFail(answered ? OffState::Refused:OffState::NoAnswer);
@@ -517,8 +522,8 @@ template<class IO, class Pool> struct Trial {
         cp.sqe=io.rd(0x815); cp.rb=io.rd(0x802);
         cp.rp=io.rd(0x806); cp.wp=io.rd(0x807);
         cp.fault=io.rd(0x8b5); cp.irq=io.rd(0x6a); cp.busy=io.rd(0x12);
-        durable=io.recordCp(*this,event) && durable;
-        return durable && cp.mode<=1 && !cp.region && !cp.control && !cp.fault &&
+        const bool told=written(io.recordCp(*this,event));
+        return told && cp.mode<=1 && !cp.region && !cp.control && !cp.fault &&
                !(cp.irq&~1u) && cp.busy!=~0u && cp.rp==wptr && cp.wp==wptr &&
                !(cp.sqe&~3u) && (event<=Configured ? cp.sqe!=1 : cp.sqe==1) &&
                io.rd(0xf400)==cp.mode && !io.rd(0x62) && healthy() && memoryOK();
@@ -800,7 +805,20 @@ template<class IO, class Pool> struct Trial {
             return true;
         }
         if (off.us==OffState::slumber) {off.state=OffState::Not;off.us=0;(void)io.offNote('+',0);return true;}
-        if (want==OffState::slumber && !off.us) {
+        // 27.3-1.1.19. Back to a GPU that is always on, and on again: the GMU is not started anew for that. It goes by the votes, and with one that nobody takes back GX stays on, as it does behind every start of
+        // it. Until now each change was a start, and pairs.sh made hundreds of them. Not if something was wrong: then the GMU has to forget it.
+        if (!want && off.us>=OffState::least && off.state!=OffState::Ended) {
+            if (!offEnd()) {offFail(OffState::NoAnswer);return true;}
+            offWanted=0;off.state=OffState::Not;offAsked=0;
+            (void)io.offNote('+',0);
+            return true;
+        }
+        if (want>=OffState::least && !off.us && want==offTold) {
+            offAsked=0;
+            if (offFirst(want)) {offWanted=off.us=want;++off.changes;offBegin();}
+            return true;
+        }
+        if (want==OffState::slumber && !off.us && !offTold) {
             if (offFirst(want)) {off.state=OffState::On;off.us=want;napNeed=napLeast;napQuiet=0;}
             return true;
         }
@@ -813,7 +831,7 @@ template<class IO, class Pool> struct Trial {
         const unsigned waited=now-offAsked;
         if (off.state==OffState::Ended ? busy && waited<1000000:busy || (now-offQuiet<100000 && waited<2000000)) return true;
         offAsked=0;
-        if (want && !off.us && !offFirst(want)) return true;
+        if (want>=OffState::least && !off.us && !offFirst(want)) return true;
         return offTurn(want<OffState::least ? 0:want);      // first back to what it was
     }
     // The word is on the disk before GX goes off for the first time. If it is still there at a later start, the machine ended meanwhile.
@@ -825,13 +843,17 @@ template<class IO, class Pool> struct Trial {
         return !why;
     }
     bool offTurn(unsigned want) {
+        const bool open=off.us;                     // its note says so
         offWanted=want;
         if (!turnipRevive(Revival::Switch)) {
             offFail(OffState::NoAnswer);
-            if (!turnipRevive(Revival::Power)) return false;
+            return false;
         }
         io.turnipFar(domain.cb+Gfx*page,true);
-        if (!want && off.state!=OffState::Ended) {off.state=OffState::Not;(void)io.offNote('+',0);}
+        if (!want && off.state!=OffState::Ended) {
+            off.state=OffState::Not;
+            if (open) (void)io.offNote('+',0);
+        }
         return true;
     }
     // The whole GPU goes down while the display is dark and nobody has had a job for it for a while (GpuOff.h, slumber). The way down is the one of every shutdown, as far as the GMU's sleep, and then that of
@@ -1044,7 +1066,7 @@ template<class IO, class Pool> struct Trial {
     struct Revival {
         enum : unsigned { Power=8, Switch=9 };      // WHY, beside those of turnip::Hang: the GMU, or the SMMU, has reported a fault; nothing is wrong, the GMU is to start anew (offLook)
         enum : unsigned { Halted=1, Reset, Dark, Awake, Micro, Command, Done };
-        unsigned why=0, step=0, us=0, powered=0;
+        unsigned why=0, step=0, us=0, powered=0, tries=0;
         unsigned busy=0, read=0, written=0, fault=0, irq=0;                             // what the GPU was at
         unsigned late=0, votes=0, rail=0, asleep=0, awake=0, reset=0;                   // LATE: of the bus's four answers, those that did not come
         bool slept=false;                                                               // the power sequencer, and has to be woken
@@ -1057,17 +1079,33 @@ template<class IO, class Pool> struct Trial {
     // The registers of the graphics rail's switch (gxclkctl at 0x3d64000 in glymur.dtsi, GDSC at 0x4024 of it as in Linux's gxclkctl-kaanapali.c),
     // and of the GPU's own power sequencer (RSCC at 0x3d50000).
     enum : unsigned { GxSwitch=0x68024/4, GxState=0x68028/4, Rscc=0x50000/4, RsccStatus=Rscc+4, RsccBusy=Rscc+0x101, RsccVote=Rscc+0x34a, RsccVotes=10, RsccStride=0xa8 };
+    // 27.3-1.1.19. A start that fails is made again, from the beginning and with the GMU in reset and the graphics part without power in between, for longer each time. Only when the last one has failed the GPU is
+    // given up, and with it the desktop. Whatever else the GMU was asked to do is left out of the later ones.
+    static constexpr unsigned starts=4, darkMs[starts]={0,5,50,250};
     bool turnipRevive(unsigned why) {
-        const unsigned begin=io.ticks();
-        if (!revivals || begin-recentAt>=60000000) {recent=0;recentAt=begin;}
+        const unsigned now=io.ticks();
+        if (!revivals || now-recentAt>=60000000) {recent=0;recentAt=now;}
         revivals+=why!=Revival::Switch;
+        const bool may=why==Revival::Switch || ++recent<=mostRecent;
+        const turnip::Trouble trouble=why==turnip::RingFailed ? turnip::trouble():turnip::Trouble{};
+        bool blames=true;
+        for (unsigned n=0;n<starts;n++) {
+            if (turnipRestart(why,n,may,blames,trouble)) return true;
+            if (!may) break;
+            // The queues have been told who was at fault, and the next one of them is not.
+            blames=blames && revival.step<Revival::Command;
+            if (offWanted) offFail(OffState::NoAnswer);
+        }
+        return false;
+    }
+    bool turnipRestart(unsigned why,unsigned n,bool may,bool blames,const turnip::Trouble &trouble) {
+        const unsigned begin=io.ticks();
         auto &r=revival;
         r={};
-        r.why=why;
-        if (why==turnip::RingFailed) r.trouble=turnip::trouble();
+        r.why=why;r.tries=n+1;r.trouble=trouble;
         // Once the graphics part is off, a look at its registers ends the machine. Where it may go off by itself it has to be held first; if the GMU does not answer any more, nothing of it is touched
         // until it has been started anew.
-        if (why!=Revival::Switch && io.guard.read(io.guard.on)==OffGate::Guarded) {
+        if (!n && why!=Revival::Switch && io.guard.read(io.guard.on)==OffGate::Guarded) {
             off.hungUs=off.us;off.hungPower=io.rd(0x1f7e8);off.hungState=io.rd(0x1f7e9);
             offFail(OffState::Hung);
         }
@@ -1077,9 +1115,15 @@ template<class IO, class Pool> struct Trial {
             r.busy=io.rd(0x12);r.read=io.rd(0x806);r.written=io.rd(0x807);r.fault=io.rd(0x8b5);r.irq=io.rd(0x6a);
         }
         turnip::halt(on);
-        const bool ok=(why==Revival::Switch || ++recent<=mostRecent) && turnipDark(on) && turnipAgain();
+        bool ok=may && turnipDark(on,n);
+        if (n) {
+            io.restDark(darkMs[n]);
+            ok=ok && turnipStir();
+        }
+        ok=ok && turnipAgain(blames);
         r.us=io.ticks()-begin;
         if (ok) {r.step=Revival::Done;offBegin();}
+        else off.failed(why,r.step,stage,sub,reg,raw,r.report.step,r.report.status);
         durable=io.recordRevival(*this) && durable;
         return ok;
     }
@@ -1141,7 +1185,7 @@ template<class IO, class Pool> struct Trial {
         return true;
     }
     // From here on as in the first start: startMicro() finds the GMU as it was then, and turnip::revive() the GPU.
-    bool turnipAgain() {
+    bool turnipAgain(bool blames=true) {
         auto &r=revival;
         // GX is off for certain, and startMicro() touches it only when it is on again.
         offOpen();
@@ -1170,7 +1214,7 @@ template<class IO, class Pool> struct Trial {
         if (!mark(Engine)) return false;
         // The job is at fault if it keeps the shader cores busy, or has the CP report an error: A830FaultBlamesClient of upstream. A CP that just
         // stands still can be the driver's fault, and the core blames a job that this happens to twice.
-        const bool blame=r.why!=turnip::RingFailed && r.why!=Revival::Power && r.why!=Revival::Switch && ((r.busy&1u<<22) || r.fault);
+        const bool blame=blames && r.why!=turnip::RingFailed && r.why!=Revival::Power && r.why!=Revival::Switch && ((r.busy&1u<<22) || r.fault);
         r.step=Revival::Command;
         turnip::rests(off.us>=OffState::least);             // as the GMU has just been told (offAsk)
         return !turnip::revive(blame,r.report,r.given);
@@ -1220,7 +1264,9 @@ template<class IO, class Pool> struct Trial {
             // What the core says of itself: every ten seconds in the first minute, every minute after.
             const unsigned now=io.ticks();
             // 27.3-1.1.10: then together with the devices' journal, so that the disk is woken once for both (diagnostics/Beat.h).
-            if (now-said>=(otherSaid<6 ? 10000000u:60000000u) && (otherSaid<6 || io.together() || now-said>=72000000u)) {
+            // 27.3-1.1.19: once its first file is full, after two hours, every ten minutes, so that the two files that follow it in turn hold a day.
+            const unsigned every=otherSaid<6 ? 10000000u:io.later() ? 600000000u:60000000u;
+            if (now-said>=every && (otherSaid<6 || io.together() || now-said>=every+12000000u)) {
                 said=now;++otherSaid;
                 io.recordTurnip(*this,turnip::Running,otherRounds);
             }
@@ -1237,6 +1283,8 @@ template<class IO, class Pool> struct Trial {
         // What ends here touches GX again. If it does not come on any more the gate refuses it, and shutdown() leaves it alone.
         if (!offEnd()) {offFail(OffState::NoAnswer);turnip::stop();otherEnd=4;}
         else if (off.state==OffState::Trying || off.state==OffState::On) (void)io.offNote('+',0);
+        if (otherEnd!=1) {off.state=OffState::Ended;off.why=OffState::Gone;off.us=0;off.waiting=false;}
+        io.offSay(off);
         io.turnipCool(*this,otherEnd!=1);
         serving=false;
         turnip::stop();

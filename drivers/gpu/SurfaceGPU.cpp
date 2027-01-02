@@ -183,11 +183,18 @@ SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_off_steady,CTLTYPE_INT|CTLFLAG_RW|
 // debug.surface_gpu_offstate, to read only (GpuOff.h, OffState): what has come of it in this start.
 static int offState(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
-    char text[m7::OffNote::room];
-    const int n=m7::OffNote::print(text);
-    text[n]=' ';
-    const int more=m7::OffNote::printWakes(text+n+1,sizeof text-size_t(n)-1);
-    return SYSCTL_OUT(req,text,size_t(n)+size_t(more)+2);
+    // Not on the stack, which other drivers' threads have little left of.
+    constexpr size_t room=m7::OffNote::room+600;
+    auto *const text=static_cast<char *>(IOMallocData(room));
+    if (!text) return ENOMEM;
+    int n=m7::OffNote::print(reinterpret_cast<char (&)[m7::OffNote::room]>(*text));
+    text[n++]=' ';
+    n+=m7::OffNote::printWakes(text+n,room-size_t(n));
+    text[n++]=' ';
+    n+=m7::OffNote::printStarts(text+n,room-size_t(n));
+    const int err=SYSCTL_OUT(req,text,size_t(n)+1);
+    IOFreeData(text,room);
+    return err;
 }
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_offstate,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,nullptr,0,offState,"A","Surface GPU: how often and how long it was off");
 
