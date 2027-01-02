@@ -276,7 +276,7 @@ def main(arguments):
             if row.get("napwhy"):
                 print("    it went wrong there: %x" % row["napwhy"])
         if "restms" in row and row["wakes"]:
-            print("    between the jobs it was off for %d ms in all (from their ends and beginnings); waits of jobs: %s; of those of 500 us and more its firmware was busy with something else %d times" % (row["restms"], ", ".join(
+            print("    between the jobs it was off for %d ms in all (from their ends and beginnings); waits of jobs: %s; before %d of those of 500 us and more its firmware had been told something since the last job" % (row["restms"], ", ".join(
                   "%d %s" % (n, "under %d us" % to if to else "of 2000 us and more") for n, to in zip(row["wakein"], (150, 200, 250, 300, 500, 1000, 2000, 0)) if n), row["talked"]))
         if row.get("waits"):
             print("    what was asked for waits for " + ", ".join(what for bit, what in enumerate(OFF_WAITS) if row["waits"] >> bit & 1))

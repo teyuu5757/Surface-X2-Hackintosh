@@ -1,0 +1,21 @@
+SPDX-License-Identifier: MIT
+
+nativeadrenoring: twice as long for a GPU that wakes
+
+A write for a new job that finds the GPU off is given again every 10 us, 200 times, and then the GPU counts as hung. On the Surface Pro (X2-85) 185 of 20453
+wakes took more than 1 ms, the longest 1.83 (27.3-1.1.16, debug.surface_gpu_off=300, measured). That leaves too little before a recovery that nobody needs.
+Now it is 400 times. Nothing else waits longer for it: a write that is taken ends this at once.
+
+diff --git a/adreno830/NativeAdrenoRing.h b/adreno830/NativeAdrenoRing.h
+index 1a1563f..7b70eb6 100644
+--- a/adreno830/NativeAdrenoRing.h
++++ b/adreno830/NativeAdrenoRing.h
+@@ -69,7 +69,7 @@ enum : uint32_t {
+     NativeAdrenoRingFenceWords = 7,          /* kernel submissions: CP_SCRATCH_GLOBAL[2] + CACHE_CLEAN|IRQ timestamp */
+     NativeAdrenoRingFramedFenceWords = 31+NativeAdrenoRingYieldWords,   /* user submissions: scratch, BV timestamp, BR wait, ring timestamp */
+     NativeAdrenoRingGapWords = 8,            /* never filled: a full ring is never mistaken for an empty one */
+-    NativeAdrenoRingWptrRetries = 200,       /* KGSL GMU_CORE_LONG_WAKEUP_RETRY_LIMIT */
++    NativeAdrenoRingWptrRetries = 400,       /* twice KGSL's GMU_CORE_LONG_WAKEUP_RETRY_LIMIT: the Surface has needed 1.83 ms */
+     NativeAdrenoRingWptrSlowAfter = 100,     /* KGSL GMU_CORE_SHORT_WAKEUP_RETRY_LIMIT: recorded */
+     NativeAdrenoRingWptrDelayUs = 10,        /* KGSL GMU_CORE_WAKEUP_DELAY_US */
+     NativeAdrenoRingFenceBvOffset = 12       /* msm_rbmemptrs.bv_fence */

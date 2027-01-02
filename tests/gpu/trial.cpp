@@ -706,6 +706,7 @@ struct Bus {
         auto *req=pool.translate(1,send[1])+send[10];
         unsigned ids[]={15,3,14,10,30,33};
         if (voting) {
+            assert(!dark);          // a new row is told only while GX is on
             // Linux's a6xx_hfi_set_freq().
             assert((*req&0xfffff)==0x41e && *req>>20 && *req>>20<0xfff);
             assert(pool.translate(1,send[1])[(send[10]+2)&1023]==vote);
@@ -1178,6 +1179,8 @@ static void offs() {
             if (how==Busy && n>=10 && n<300) turnip::rounds=1;      // something is always under way
             if (how==Busy && n==299) {assert(!bus.turns);turnip::rounds=0;}
             // A job for the sleeping GPU, and then a rest in which it goes off again.
+            // A row of the clock, whether it is on or off.
+            if (how==Goes && bus.turns && n%7==0) {bus.voting=true;bus.vote=3;assert(!t.otherVote(3));bus.voting=false;bus.vote=0;assert(!bus.held || !bus.guard.on);}
             // Long in use, and then one register does not come back any more.
             if (how==Later && n==2000) {assert(t.off.state==O::On && t.off.compares>3 && !t.off.unequal);bus.loses=0xe12;}
             const bool slow=how==Switches;
@@ -1294,8 +1297,10 @@ static void offs() {
         for (const unsigned us:took) t.offWoke(us,us<500 ? 200:1300);
         const unsigned in[]={2,1,1,1,1,2,2,2};
         for (unsigned i=0;i<O::wakeSteps;i++) assert(t.off.wakeIn[i]==in[i]);
-        assert(t.off.talked==5 && t.off.rested==6000);        // not the one of 500: that was over before
-        t.talking=1;t.offWoke(600,0);assert(t.off.talked==6 && t.off.rested==6000);
+        assert(t.off.talked==6 && t.off.rested==6000 && t.off.lateRested==7800);
+        // Told something before the last job's end is long ago; at this moment is not.
+        t.offWoke(500,100);assert(t.off.talked==6 && t.off.lateRested==7900);
+        t.talking=1;t.offWoke(600,0);assert(t.off.talked==7 && t.off.rested==6000);
         t.off.us=0;t.offWoke(100,5000);assert(t.off.rested==6000);
     }
     // The gate by itself: the fence's registers may be written, not read; the way to another ring is open while the core keeps it on.

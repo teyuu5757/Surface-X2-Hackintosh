@@ -402,7 +402,10 @@ template<class IO, class Pool> struct Trial {
         unsigned n=0;
         while (n<OffState::wakeSteps-1 && us>=OffState::wakeTo[n]) ++n;
         __atomic_add_fetch(&off.wakeIn[n],1u,__ATOMIC_RELAXED);
-        if (us>=500 && (__atomic_load_n(&talking,__ATOMIC_ACQUIRE) || io.ticks()-__atomic_load_n(&talkedAt,__ATOMIC_RELAXED)<us)) __atomic_add_fetch(&off.talked,1u,__ATOMIC_RELAXED);
+        if (us>=500) {
+            if (__atomic_load_n(&talking,__ATOMIC_ACQUIRE) || io.ticks()-__atomic_load_n(&talkedAt,__ATOMIC_RELAXED)<us+rested) __atomic_add_fetch(&off.talked,1u,__ATOMIC_RELAXED);
+            __atomic_add_fetch(&off.lateRested,uint64_t(rested),__ATOMIC_RELAXED);
+        }
         const unsigned after=off.us;
         if (after>=OffState::least && rested>after) __atomic_add_fetch(&off.rested,uint64_t(rested-after),__ATOMIC_RELAXED);
     }
@@ -902,7 +905,11 @@ template<class IO, class Pool> struct Trial {
         if (!level || level>votes.levels) return 1;
         unsigned vote[]={0,1,level,votes.bwOf[level]};
         const unsigned kept=acks;
-        const bool ok=exchange(30,vote,4);
+        // Where GX goes off by itself it is on for this. 27.3-1.1.16 had one wake in a hundred that took 1.8 ms instead of 0.24 (measured), two in a second, about as often as the row is lowered: what the GMU
+        // is told while GX is off it seems to carry out only when GX comes back, and then a picture waits for it (inferred). Here nobody does. With a job on it, it is on,
+        // and the clock is not kept waiting for a vote that it does not need. If GX does not come on, offWatch() will find out.
+        const bool held=io.guard.read(io.guard.on)==OffGate::Guarded && (io.rd(0x1f7e8)&3) && offHold(),ok=exchange(30,vote,4);
+        if (held) offLet();
         acks=kept;
         return ok ? 0:2;
     }
