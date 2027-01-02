@@ -20,6 +20,8 @@ using Content=std::function<bool(double at)>;
 static Content film(double hz) {return [hz,last=-1.0](double at) mutable {const double n=std::floor(at*hz/1e6+1e-6);const bool is=n!=last;last=n;return is;};}
 static Content every(unsigned beats) {return [beats,n=0u](double) mutable {return !(n++%beats);};}
 static bool never_(double) {return false;}
+// A text cursor that blinks beside it: two pictures in a row every 0.53 seconds [measured, 27.3-1.1.19].
+static Content caret(Content what) {return [what,n=0u](double at) mutable {const unsigned i=n++%63;return bool(int(what(at))|int(i<2));};}
 struct Part {double until;Content what;};
 static Content then(std::vector<Part> parts) {return [parts,i=size_t(0)](double at) mutable {while (i+1<parts.size() && at>=parts[i].until) ++i;return parts[i].what(at);};}
 
@@ -192,6 +194,9 @@ int main() {
         {"scrolling, 119.73 pictures",idle,[]{return film(200);},6,121,1,0},
         {"scrolling, stop, scrolling",idle,[]{return then({{2e6,film(200)},{5e6,never_},{6e6,film(200)},{8e6,never_},{9e6,film(200)}});},9,90,0,0},
         {"a caret and typing",idle,[]{return then({{4e6,film(2)},{8e6,film(9)}});},8,36,0,0},
+        {"a film at 60 and a caret",idle,[]{return caret(film(60));},20,63,0,0},
+        {"a film at 24 and a caret",idle,[]{return caret(film(24));},20,53,0,24},        // a cursor in the middle of a film's refresh of two and a half steps
+        {"a film at 30 and a caret",idle,[]{return caret(film(30));},20,36,0,0},
         {"a film, then scrolling",idle,[]{return then({{4.013e6,film(24)},{6e6,film(200)},{9e6,film(24)},{10e6,film(200)}});},10,90,0,2},
         {"a film at 60, heavy drawing",heavy,[]{return film(60);},10,121,0,0},
         {"scrolling, heavy drawing",heavy,[]{return film(200);},8,121,0,0},
