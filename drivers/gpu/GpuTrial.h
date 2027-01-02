@@ -783,7 +783,7 @@ template<class IO, class Pool> struct Trial {
             if (off.napDown<down-begin) off.napDown=down-begin;
             ++off.naps;
             io.offSay(off);
-            while (soft && !io.leaving() && io.resting() && !turnip::wanted() && io.offWish(off.us)==OffState::slumber) {turnip::rest(20);(void)turnip::lifted();}
+            while (soft && !io.leaving() && io.resting() && io.offWish(off.us)==OffState::slumber && turnip::quiet(20)) {}
             const unsigned up=io.ticks();
             good=turnipStir() && turnipAgain();
             const unsigned end=io.ticks();

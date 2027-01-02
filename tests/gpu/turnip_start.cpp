@@ -903,9 +903,9 @@ void slumbers(Model &m)
     };
     const auto done=[&](const Side &s) {return s.who->slots.load(s.queue.value_slot)>=s.value;};
     const auto called=[&] {
-        // As GpuTrial.h waits: a call for something else is taken note of, and ends nothing.
-        for(const uint64_t from=GpuNow();!wanted() && GpuNow()-from<GpuNsToAbs(UINT64_C(20000000000));) {rest(100);(void)lifted();}
-        CHECK(wanted());
+        // As GpuTrial.h waits: a call for something else ends nothing. No wait for the GPU ends by itself here (DozeIo), and alarm() ends a test that waits for ever.
+        while(quiet(100)) {}
+        CHECK(!quiet(0));
     };
     CHECK(!heed(Listen) && !heed(Rely));
     // The first job that a program has for a while calls for the clock, also beside a film, whose jobs come all the time and call for nothing (patches/0034). Here it is its first at all, for by the
@@ -929,10 +929,10 @@ void slumbers(Model &m)
         CHECK(!revive(false,r,given) && !given.skipped && !given.again && running());
     };
     // Nobody wants anything: nothing is called for, and it comes back.
-    CHECK(doze() && !wanted());
+    CHECK(doze() && quiet(1));
     down();
-    const size_t quiet=m.reads;
-    CHECK(!wanted() && m.reads==quiet);
+    const size_t before=m.reads;
+    CHECK(quiet(1) && m.reads==before);
     up();
     for(Side *s:{&program,&server})CHECK(!work(*s));
     settle();
@@ -979,7 +979,7 @@ void slumbers(Model &m)
         std::atomic<bool> through{false};
         std::thread carrier([&] {while(!through)if(!HostRunCalls(false))std::this_thread::yield();});
         for(const uint64_t from=GpuNow();(!over || pending()) && GpuNow()-from<GpuNsToAbs(UINT64_C(60000000000));) {
-            if(doze()) {++slept;down();while(!wanted() && !over)rest(1);up();}
+            if(doze()) {++slept;down();while(!over && quiet(1)) {}up();}
             else ++refused;
             (void)round();m.deliver();
         }
@@ -1212,7 +1212,9 @@ int main(int argc,char **argv)
         if(!failures)recovery(m);
     } else if(which=="naps") {
         CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running() && !r.alone);
+        alarm(100);
         if(!failures)slumbers(m);
+        alarm(0);
     } else if(which=="no-walk") {
         // An SMMU that cannot read tables through the caches is left exactly as it was.
         m.walks=false;

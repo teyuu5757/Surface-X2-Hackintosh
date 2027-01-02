@@ -782,7 +782,7 @@ static Hang why;
 static bool refuse;
 static bool wish, shy;
 bool doze() {if (shy) return false;dozing=1;wish=false;return true;}
-bool wanted() {return wish;}
+bool quiet(uint32_t ms) {assert(ms==20);if (wish) return false;rest(ms);return !wish;}
 bool lifted() {return false;}
 static uint64_t faultAt;
 static unsigned match[2], bank[2];
