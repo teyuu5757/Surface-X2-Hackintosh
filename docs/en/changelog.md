@@ -8,6 +8,15 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.16 (2027-01-02)
+
+**While the GPU may go off between two pictures, its registers are compared all the time, no longer only once.**
+
+- **Correction to 1.1.14:** it gave up after 2049 times, but this does not show that the first 2000 were good. The old code stopped comparing after the first time that all was the same, so each of the first two runs compared only once [reckoned]. Nor can the giving up be called a false alarm: the register that differed (0x9e64) is in the list of those to be restored, and all of the last four comparisons differed [source, measured].
+- **Now it compares for as long as it is on** [host]: every second at first, every 30 seconds after 60 times, and it gives up after four differences in a row. It also gives up if no comparison came about in a minute, and does not take that for a good sign. Every register that differs goes into the journal, with its pipe, its number and the values before and after.
+- **`debug.surface_gpu_offstate` says more** [host]: `wakein=` sorts the times it takes to wake into eight steps, `talked=` says how often the firmware was busy with something else during the slow ones, and `restms=` is the time it was really off. The old `offms` is too low.
+- Still 0 at the start. The core is unchanged [host].
+
 ## 27.3-1.1.15 (2027-01-02)
 
 **Repairs the switch that made the machine restart in 1.1.14.**
