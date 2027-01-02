@@ -13,6 +13,7 @@
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
 #include "../../platform/Evidence.h"
+#include "../../platform/PaceSwitch.h"
 #include "../../platform/PmicBus.h"
 #include "../../platform/Timeline.h"
 #include "Buttons.h"
@@ -53,13 +54,53 @@ public:
 };
 OSDefineMetaClassAndStructors(SurfaceButtonsDevice, IOHIDDevice)
 
+namespace {
+uint64_t counter() { uint64_t v; __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(v)); return v; }
+uint64_t frequency() { uint64_t v; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v)); return v; }
+
+// The registers of the power management chips, waited for on the clock: IODelay would put the thread to sleep, and a processor whose interrupts are off must not wait like that at all.
+struct StillBus {
+    surface6::PmicBus &bus;
+    unsigned core(unsigned at) const { return bus.core(at); }
+    unsigned map(unsigned at) const { return bus.map(at); }
+    unsigned channel(unsigned at) const { return bus.channel(at); }
+    void channel(unsigned at, unsigned v) { bus.channel(at, v); }
+    static void pause(unsigned us) { const uint64_t from = counter(), ticks = frequency() / 1000000 * us; while (counter() - from < ticks) {} }
+};
+// The same for the driver's thread. A read takes the chips some microseconds; until 27.3-1.1.17 each of them was waited out with IODelay, several sleeps for each of three reads, 25 times a second.
+struct LookPace { uint32_t level = 1, line = 0, looks = 0, naps = 0, spun = 0, pins[3][2] = {}; };
+LookPace pace;
+struct LookBus : StillBus {
+    static void pause(unsigned us)
+    {
+        const bool naps = !__atomic_load_n(&pace.level, __ATOMIC_RELAXED);
+        __atomic_fetch_add(naps ? &pace.naps : &pace.spun, naps ? 1 : us, __ATOMIC_RELAXED);
+        if (naps) IODelay(us); else StillBus::pause(us);
+    }
+};
+// sysctl debug.surface_buttons_pace (PaceSwitch.h), 0 or 1. And what the chips have set for an interrupt of the three buttons, from the same reads: eight registers each from 0x10 on,
+// the state, the kind, high, low | cleared, switched on, switched off, latched (Linux's spmi-pmic-arb.c, QPNPINT_REG). The chips' lines would be 778 and 780 (this machine's DSDT, device PM01;
+// pdc 1 and 3 in glymur.dtsi), but to have one a chip has to be written to, which nobody here does.
+int buttonsPace(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    static surface6::PaceSwitch<surface6::PaceOs> keeper;
+    return surface6::servePace(req, keeper, pace.level, pace.line, 1, [](char *to, size_t room) {
+        const auto get = [](const uint32_t &v) { return unsigned(__atomic_load_n(&v, __ATOMIC_RELAXED)); };
+        const auto &p = pace.pins;
+        return snprintf(to, room, "looks=%u naps=%u spun=%u power=%08x,%08x left=%08x,%08x right=%08x,%08x", get(pace.looks), get(pace.naps), get(pace.spun), get(p[0][0]), get(p[0][1]),
+                        get(p[1][0]), get(p[1][1]), get(p[2][0]), get(p[2][1]));
+    });
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_buttons_pace, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, buttonsPace, "A", "Surface: how the buttons' chips are waited for (0, 1)");
+}
+
 class SurfaceButtons : public IOService {
     OSDeclareDefaultStructors(SurfaceButtons)
 public:
     bool start(IOService *provider) override;
     void run();
 private:
-    using Chips = surface6::PmicRead<surface6::PmicBus, 3>;
+    using Chips = surface6::PmicRead<LookBus, 3>;
     bool publish();
     unsigned sample(Chips &chips, unsigned (&state)[3]);
     surface6::PlatformClient platform{};
@@ -74,18 +115,6 @@ OSDefineMetaClassAndStructors(SurfaceButtons, IOService)
 
 inline void *operator new(size_t, void *p) noexcept { return p; }
 namespace {
-uint64_t counter() { uint64_t v; __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(v)); return v; }
-uint64_t frequency() { uint64_t v; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v)); return v; }
-
-// The same registers for a processor whose interrupts are off: it waits on the clock (IODelay would put the thread to sleep here).
-struct StillBus {
-    surface6::PmicBus &bus;
-    unsigned core(unsigned at) const { return bus.core(at); }
-    unsigned map(unsigned at) const { return bus.map(at); }
-    unsigned channel(unsigned at) const { return bus.channel(at); }
-    void channel(unsigned at, unsigned v) { bus.channel(at, v); }
-    static void pause(unsigned us) { const uint64_t from = counter(), ticks = frequency() / 1000000 * us; while (counter() - from < ticks) {} }
-};
 struct Waker {
     StillBus bus;
     surface6::PmicRead<StillBus, 1> chip{bus};
@@ -110,6 +139,7 @@ bool SurfaceButtons::start(IOService *provider)
 {
     if (!surface6::Evidence::wanted() || !IOService::start(provider)) return false;
     if (!surface6::launch<SurfaceButtons, &SurfaceButtons::run>(this)) return false;
+    sysctl_register_oid(&sysctl__debug_surface_buttons_pace);
     registerService();
     return true;
 }
@@ -139,6 +169,7 @@ unsigned SurfaceButtons::sample(Chips &chips, unsigned (&state)[3])
         uint32_t w[2] = {};
         if (const unsigned why = wanted[i] ? chips.read(chips.pages[i], P::state, w) : 0) return why;
         state[i] = w[0] & 0xff;
+        for (unsigned k = 0; k < 2; ++k) __atomic_store_n(&pace.pins[i][k], w[k], __ATOMIC_RELAXED);
     }
     return 0;
 }
@@ -147,7 +178,8 @@ void SurfaceButtons::run()
 {
     using P = surface6::ButtonPages;
     platform.find(5);
-    Chips chips(bus);
+    LookBus awake{{bus}};
+    Chips chips(awake);
     chips.pages[0] = P::power;
     chips.pages[1] = P::left;
     chips.pages[2] = P::right;
@@ -185,6 +217,7 @@ void SurfaceButtons::run()
                       buttons.presses[0], buttons.presses[1], buttons.presses[2], unsigned(x1e_sleep_enabled()), slept, power.lights, sent, refused, missed);
     };
     while (!why) {
+        __atomic_fetch_add(&pace.looks, 1u, __ATOMIC_RELAXED);
         const unsigned bad = sample(chips, state);
         if (const unsigned n = waker ? __atomic_load_n(&waker->key.sleeps, __ATOMIC_ACQUIRE) : 0; n != slept) {
             slept = n;                      // the system has slept meanwhile, perhaps in the middle of this look

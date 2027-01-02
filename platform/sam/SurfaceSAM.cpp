@@ -25,8 +25,10 @@
 #include "../../drivers/cover/CoverDevice.h"
 #include "../DataNote.h"
 #include "../EndNow.h"
+#include "../PaceSwitch.h"
 #include "../Evidence.h"
 #include "../Timeline.h"
+#include "../Version.h"
 
 // osfmk/kern/clock.c: what settimeofday() ends in. Not in a list of exports, but the kernel is ours.
 extern "C" void clock_set_calendar_microtime(clock_sec_t, clock_usec_t);
@@ -353,7 +355,9 @@ private:
     static IOReturn ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t);
     void run();
     bool sleep(unsigned ms);            // true: the machine is about to be switched off
+    bool speaks() const { return kept.cover.given || kept.cover.state == sam::Cover::Settling; }        // a cover, without being asked
     bool rest(unsigned ms);             // the same, and meanwhile the cover is looked after
+    static void rang(void *self) { static_cast<SurfaceSAM *>(self)->engine.wake.ring(); }
     static void heard(void *self, const sam::Event &event);
     void tellCover();
     bool watch(Transport &link, unsigned ms);
@@ -369,8 +373,26 @@ private:
     surface6::Evidence evidence{};
     AppleSmartBattery *battery;
     Rounds kept{};
+public:
+    sam::SamPace engine{};              // how the serial engine is waited for
 };
 OSDefineMetaClassAndStructors(SurfaceSAM, IOService)
+
+// sysctl debug.surface_sam_pace (PaceSwitch.h): 2 with the serial engine's interrupt.
+static SurfaceSAM *paced;
+static int samPace(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    auto *d = __atomic_load_n(&paced, __ATOMIC_ACQUIRE);
+    if (!d) return ENXIO;
+    auto &p = d->engine;
+    static surface6::PaceSwitch<surface6::PaceOs> keeper{{"surface-samline-" SURFACE_VERSION ".txt"}};
+    return surface6::servePace(req, keeper, p.level, p.line, 2, [&](char *to, size_t room) {
+        const auto get = [](const uint32_t &v) { return unsigned(__atomic_load_n(&v, __ATOMIC_RELAXED)); };
+        return snprintf(to, room, "naps=%u dozes=%u spun=%u rests=%u phase=%u rang=%u rounds=%u empty=%u missed=%u code=%x", get(p.naps), get(p.dozes), get(p.spun), get(p.rests),
+                        p.wake.trust.phase, get(p.wake.rang), p.wake.rounds, p.wake.empty, p.wake.trust.missed, p.wake.io.code);
+    });
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_sam_pace, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, samPace, "A", "Surface: how the embedded controller's answers are waited for (0, 1, 2)");
 
 
 bool SurfaceSAM::start(IOService *provider)
@@ -384,6 +406,8 @@ bool SurfaceSAM::start(IOService *provider)
     sysctl_register_oid(&sysctl__debug_surface_fan);
     sysctl_register_oid(&sysctl__debug_surface_lowest);
     sysctl_register_oid(&sysctl__debug_surface_charge);
+    __atomic_store_n(&paced, this, __ATOMIC_RELEASE);
+    sysctl_register_oid(&sysctl__debug_surface_sam_pace);
     SurfaceSMC::publish(this);
     if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceSAM::ending, this, nullptr);
     registerService();
@@ -397,9 +421,10 @@ IOReturn SurfaceSAM::ending(void *self, void *, UInt32 message, IOService *, voi
     if (message != kIOMessageSystemWillPowerOff) return kIOReturnSuccess;
     auto *d = static_cast<SurfaceSAM *>(self);
     IOLockLock(d->lock);
-    d->leaving = true;
+    __atomic_store_n(&d->leaving, true, __ATOMIC_RELEASE);
     IOLockWakeup(d->lock, &d->leaving, false);
     IOLockUnlock(d->lock);
+    d->engine.wake.kick();
     // A round of questions that is under way ends first; without any answers it takes about two seconds.
     for (unsigned i = 0; i < 4000 && !__atomic_load_n(&d->over, __ATOMIC_ACQUIRE); ++i) IOSleep(1);
     return kIOReturnSuccess;
@@ -424,7 +449,7 @@ __attribute__((noinline)) void SurfaceSAM::tellCover()
 }
 
 // Without a cover the SAM is listened to at every step of the battery's rounds, about four times a second. With one, every four milliseconds: the
-// serial engine keeps no more than 64 bytes in between.
+// serial engine keeps no more than 64 bytes in between. With the engine's interrupt (SerialPace.h) the sleep ends as soon as something comes.
 bool SurfaceSAM::rest(unsigned ms)
 {
     if (!line || !kept.version) return sleep(ms);
@@ -443,9 +468,12 @@ bool SurfaceSAM::rest(unsigned ms)
             if (!any) break;
             (void)cover.tell(*line, letter.part, letter.feature, letter.bytes, letter.size);
         }
-        const unsigned gone = now - begun, step = cover.given || cover.state == sam::Cover::Settling ? 4 : 250;
+        const unsigned gone = now - begun, step = speaks() ? sam::SamPace::coverMs : 250;
         if (gone >= ms) return sleep(0);
-        if (sleep(ms - gone < step ? ms - gone : step)) return true;
+        const unsigned left = ms - gone;
+        engine.turn(line->port, rang, this);
+        if (engine.listens() && !__atomic_load_n(&leaving, __ATOMIC_ACQUIRE)) engine.sleep(left < 250 ? left : 250, speaks(), [this] { return line->port.bus.there(); });
+        else if (sleep(left < step ? left : step)) return true;
     }
 }
 
@@ -589,6 +617,7 @@ void SurfaceSAM::run()
     logSerial(log, acpi, serial);
     sam::Registers<> regs{};
     regs.platform = &platform;
+    regs.pace = &engine;
     Port port(regs);
     Transport link(port);
     auto &[pack, thermal, names, fan, calendar, times, pace, view, notice, last, facts, cover, host, version, samples, changes, failures, history, lastAC, lastState, lastPercent] = kept;
@@ -731,6 +760,7 @@ void SurfaceSAM::run()
     }
     line = nullptr;
     kept.cover.leave(kept.host);
+    engine.stop(port);
     port.release();
     regs.unmap();
     for (unsigned replay = 0; replay < 8 && !leave; ++replay) {

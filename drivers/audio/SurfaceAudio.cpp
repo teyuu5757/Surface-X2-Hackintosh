@@ -22,9 +22,13 @@
 #include "../../platform/DataNote.h"
 #include "../../platform/Evidence.h"
 #include "../../platform/HardBoard.h"
+#include "../../platform/LineWake.h"
+#include "../../platform/PaceSwitch.h"
 #include "../../platform/Version.h"
+#include "../../platform/WakeLine.h"
 #include "CacheShare.h"
 #include "SoundEngine.h"
+#include "SoundPace.h"
 #include "../sensors/LightSensor.h"
 #include "../sensors/MotionDevice.h"
 #include "../sensors/MotionSensors.h"
@@ -50,6 +54,7 @@ using Link = surface8::AdspLink<Board>;
 using Begin = surface8::AdspBegin<Board>;
 using Engine = surface8::SoundEngine<Board>;
 using Sensors = surface8::SensorHost<Link, Dsp::Stream, Board::Memory>;
+using surface8::SoundPace;
 constexpr const char *soundNote = "surface-sound-" SURFACE_VERSION ".txt";
 constexpr uint32_t places = 1u << Board::Smem | 1u << Board::Mutex | 1u << Board::Ipcc | 1u << Board::Rsc | 1u << Board::CmdDb | 1u << Board::Adsp |
                             1u << Board::AdspDtb | 1u << Board::Smmu | 1u << Board::Lpass | 1u << Board::Tlmm;
@@ -66,7 +71,41 @@ struct Parts {
     Link talk{dsp};
     uint32_t words[16384];
     surface8::SensorFiles files;
+    surface8::SoundPace pace;
+    surface6::LineWake<surface6::WakeLine<32 + 229>> wake;
+    surface8::Doorbell<Board> bell{board, surface8::AdspNumbers::doorbell, {Link::dataSignal, Dsp::stateSignal}};
+    bool taken;                     // the line: the kernel's part gives it once
+    bool listens() const { return pace.line == surface6::LineOn && wake.trust.phase != surface6::LineTrust::Over; }
+    // By the thread, whenever it is about to rest: what the switch wants.
+    void turn()
+    {
+        const bool wants = __atomic_load_n(&pace.level, __ATOMIC_ACQUIRE) == 2;
+        if (wants == (pace.line != surface6::LineUntried)) return;
+        if (!wants) return stop();
+        if (!taken) taken = wake.io.take([](void *w) { static_cast<decltype(&wake)>(w)->ring(); }, &wake);
+        if (taken) { bell.open(true); wake.trust = {}; wake.empty = 0; wake.begin(Board::now() / 1000); }
+        __atomic_store_n(&pace.line, uint32_t(taken ? surface6::LineOn : surface6::LineRefused), __ATOMIC_RELEASE);
+    }
+    void stop()
+    {
+        if (pace.line == surface6::LineOn) { wake.end(); bell.open(false); }
+        __atomic_store_n(&pace.line, uint32_t(surface6::LineUntried), __ATOMIC_RELEASE);
+    }
 };
+Parts *paced;
+// sysctl debug.surface_audio_pace (PaceSwitch.h): 2 with the doorbell's interrupt while sound runs.
+int audioPace(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    auto *p = __atomic_load_n(&paced, __ATOMIC_ACQUIRE);
+    if (!p) return ENXIO;
+    static surface6::PaceSwitch<surface6::PaceOs> keeper{{"surface-soundline-" SURFACE_VERSION ".txt"}};
+    return surface6::servePace(req, keeper, p->pace.level, p->pace.line, 2, [p](char *to, size_t room) {
+        const auto get = [](const uint32_t &v) { return unsigned(__atomic_load_n(&v, __ATOMIC_RELAXED)); };
+        return snprintf(to, room, "looks=%u rests=%u phase=%u rang=%u rounds=%u empty=%u missed=%u strange=%u,%x code=%x", get(p->pace.looks), get(p->pace.rests), p->wake.trust.phase,
+                        get(p->wake.rang), p->wake.rounds, p->wake.empty, p->wake.trust.missed, get(p->bell.strange), get(p->bell.stranger), p->wake.io.code);
+    });
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_audio_pace, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, audioPace, "A", "Surface: how often the audio processor's thread looks (0, 1, 2)");
 template<class T, class... A> T *make(A &&...a) { void *p = IOMallocZero(sizeof(T)); return p ? new (p) T{static_cast<A &&>(a)...} : nullptr; }
 } // namespace
 
@@ -204,6 +243,7 @@ IOReturn SurfaceAudio::want(unsigned side, surface8::SoundRing *ring)
     wishes[side] = ring;
     asked[side] = true;
     IOLockWakeup(lock, &asked, true);
+    p->wake.kick();
     // Until the thread has done it: the ring must not go before it has let go of it.
     while (asked[side]) IOLockSleep(lock, &answers[side], THREAD_UNINT);
     const int rc = answers[side];
@@ -391,6 +431,7 @@ void SurfaceAudio::loop()
 {
     const uint64_t begun = Board::now();
     uint64_t next = begun + 60000000, looked = 0;
+    uint32_t files = 0;
     bool noted = false;         // no note at the end of the system: the disk may be gone by then
     while (!closing && !broken) {
         int rc = engine->step();
@@ -430,10 +471,20 @@ void SurfaceAudio::loop()
         }
         if (!noted && now - begun > 8000000) { noted = true; surface8::Trail{soundNote}.good(); }
         if (now > next) { report(now); next = now + (now < 300000000 ? 60000000 : 600000000); }
+        // The sensors want something: a file, an answer, or a program wants the readings.
+        const bool stirs = tries || (host && host->listening && ((eye && !eye->readings) || host->asked != files || (ear && (ear->asking >= 0 || ear->wanted || !tested))));
+        if (host) files = host->asked;
+        const unsigned ms = p->pace.rest(engine->busy() || now - begun < 20000000, stirs, unsigned(now / 1000));
+        p->turn();
+        const bool line = engine->busy() && p->listens();
+        if (line) {
+            __atomic_store_n(&p->pace.rests, p->pace.rests + 1, __ATOMIC_RELAXED);
+            p->wake.rest(now / 1000, p->wake.trust.relies() ? SoundPace::lineMs : ms, true, false, [this] { const bool rang = p->bell.take(); return p->talk.brought() || rang; });
+        }
         IOLockLock(lock);
-        if (!asked[0] && !asked[1] && !closing) {
+        if (!asked[0] && !asked[1] && !closing && !line) {
             uint64_t due;
-            clock_interval_to_deadline(engine->busy() || now - begun < 20000000 ? 1 : 8, kMillisecondScale, &due);
+            clock_interval_to_deadline(ms, kMillisecondScale, &due);
             (void)IOLockSleepDeadline(lock, &asked, due, THREAD_UNINT);
         }
         const bool wished[2] = {asked[0], asked[1]};
@@ -445,6 +496,8 @@ void SurfaceAudio::loop()
 // Nobody waits for this thread any more afterwards.
 void SurfaceAudio::finish()
 {
+    __atomic_store_n(&paced, static_cast<Parts *>(nullptr), __ATOMIC_RELEASE);
+    p->stop();
     IOLockLock(lock);
     broken = true;
     for (unsigned s = 0; s < 2; ++s) {
@@ -469,6 +522,7 @@ IOReturn SurfaceAudio::ending(void *self, void *, UInt32 message, IOService *, v
     d->closing = true;
     IOLockWakeup(d->lock, &d->asked, true);
     IOLockUnlock(d->lock);
+    d->p->wake.kick();
     for (unsigned i = 0; i < 6000 && !__atomic_load_n(&d->closed, __ATOMIC_ACQUIRE); ++i) IOSleep(1);
     return kIOReturnSuccess;
 }
@@ -484,6 +538,8 @@ void SurfaceAudio::run()
     sensors();
     ready = true;
     setProperty(M8_AUDIO_DIRECTIONS, 3ULL, 32);
+    __atomic_store_n(&paced, p, __ATOMIC_RELEASE);
+    sysctl_register_oid(&sysctl__debug_surface_audio_pace);
     registerService();
     loop();
     finish();
