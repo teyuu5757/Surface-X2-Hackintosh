@@ -36,6 +36,7 @@ struct CpuGovernor {
     unsigned wish = 0, since = 0;   // the highest wish of the time before a step down
     unsigned cap = 0;           // by the temperature
     unsigned boot = 0;          // the place that the firmware has chosen
+    unsigned floor = 0;         // 27.3-1.1.8, debug.surface_floor: the lowest clock with frames, in MHz; 0: lively()
 
     void table(unsigned n, const unsigned *khz, unsigned now)
     {
@@ -104,6 +105,13 @@ struct CpuGovernor {
         const unsigned n = least(p.mode == PowerLimit::Mains ? shown : shownBattery);
         return p.mode == PowerLimit::Mains && n < boot ? boot : n;
     }
+    // What stays while frames are shown and little is done. The second group had never less than 3436 MHz then, only because the firmware starts it there, though it has a level of 3033. What a program
+    // gets that works without a rest (quick(), TOGETHER below) is not lower for it. Only in the balanced mode: the others have floors of their own.
+    unsigned held(const PowerLimit &p) const
+    {
+        const unsigned usual = lively(p), lower = floor && mode == Shared::Balanced ? least(floor) : usual;
+        return lower < usual ? lower : usual;
+    }
     // 27.3-0.10.16. Somebody works after a pause: at once as much as frames get, for as long as anything is held. What it really needs is seen at the next look.
     unsigned quick(const PowerLimit &p, unsigned nowMs)
     {
@@ -136,8 +144,8 @@ struct CpuGovernor {
             const unsigned turns = together >= 75 ? lively : least(mhz[at] * together / 60);
             if (want < turns) want = turns < lively ? turns : lively;
         }
-        const unsigned floor = frames ? lively : least(r.idle ? r.idle : idle);
-        if (want < floor) want = floor;
+        const unsigned lowest = frames ? held(power) : least(r.idle ? r.idle : idle);
+        if (want < lowest) want = lowest;
         if (want > most) want = most;
         if (want >= at || at > most) { wish = 0; since = nowMs; return want; }
         if (want > wish) wish = want;
