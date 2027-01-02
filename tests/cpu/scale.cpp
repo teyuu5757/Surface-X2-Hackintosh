@@ -25,6 +25,29 @@ struct Plant {
     }
 };
 int main() {
+    {   // 27.3-1.1.10, by need. What the tails of several threads of a film do together is no sign of more work, one core that works through the whole second look is.
+        surface6::CpuGovernor g;
+        const unsigned khz[] = {355200, 902400, 1536000, 2208000, 3033600, 3436800, 4032000};
+        g.table(7, khz, 5);
+        g.need = true;
+        surface6::PowerLimit p;
+        for (unsigned t = 0; t < 400; t += 8) g.at = g.next(15, 40, true, p, t);
+        assert(g.mhz[g.at] == 2208 && g.patient(p, true));
+        assert(g.sure(46, 130, p, 500) == g.at && g.mhz[g.sure(95, 95, p, 500)] == 3436);
+        // Down within three looks and not 300 ms later; without a switch it is as it was.
+        g.at = g.sure(95, 95, p, 1000);
+        unsigned t = 1008;
+        for (; t < 1024; t += 8) { g.at = g.next(15, 40, true, p, t); assert(g.mhz[g.at] == 3436); }       // not by one look or two
+        for (; g.mhz[g.at] > 2208; t += 8) g.at = g.next(15, 40, true, p, t);
+        assert(t - 1008 <= 40);
+        g.need = false;
+        for (unsigned i = 0; i < 100; ++i, t += 8) g.at = g.next(15, 40, true, p, t);
+        assert(g.mhz[g.at] == 3436);
+        // The saver and the performance mode do not know it.
+        g.need = true;
+        for (const unsigned mode : {surface6::Shared::Saver, surface6::Shared::Performance}) { g.turn(mode, false, p, t); assert(!g.byNeed()); }
+    }
+
     for (unsigned i=0;i<14;i++) khz[i]=354000+i*236770;
     for (unsigned i=14;i<18;i++) khz[i]=khz[13]+(i-13)*150000;
     {

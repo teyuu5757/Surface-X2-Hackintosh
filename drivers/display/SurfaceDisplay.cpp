@@ -25,6 +25,7 @@
 #ifdef M6_TABLET
 #include "SurfacePanel.h"
 #ifdef SURFACE_M7
+#include "../../platform/InputSign.h"
 #include "../../platform/Timeline.h"
 #include "../gpu/SurfaceGPU.h"
 #include "DisplayBoard.h"
@@ -404,6 +405,7 @@ public:
 #endif
         return kIOReturnSuccess;
     }
+    unsigned long long pointerWas[2]{};
     // Upstream XnuDisplay's cursor-position and visibility parameter.
     IOReturn set_parameter(IOMFBParameterName name, const unsigned long long *values, unsigned count) override
     {
@@ -416,6 +418,14 @@ public:
         if (static_cast<uint32_t>(name) != UINT32_MAX)
             return IOMobileFramebufferLegacy::set_parameter(name, values, count);
         if (!values || count != 4) return kIOReturnBadArgument;
+#ifdef SURFACE_M7
+        // 27.3-1.1.10: a pointer that moves is a hand, and the processors hear of it at once.
+        if (values[1] != pointerWas[0] || values[2] != pointerWas[1]) {
+            pointerWas[0] = values[1];
+            pointerWas[1] = values[2];
+            surface6::InputSign::give(surface6::shared, unsigned(surface6::uptimeMs()));
+        }
+#endif
 #ifdef SURFACE_SCREENS
         if (far) { far->move(static_cast<int16_t>(values[1]), static_cast<int16_t>(values[2]), !!values[3]); return kIOReturnSuccess; }
 #endif

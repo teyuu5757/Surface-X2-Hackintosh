@@ -41,6 +41,20 @@ struct CpuGovernor {
     bool doubt = false;         // there may be more work than a burst: next() wants it looked at once more
     unsigned floor = 0;         // 27.3-1.1.7, debug.surface_floor: the lowest clock with frames, in MHz; 0: lively()
 
+    // 27.3-1.1.10, debug.surface_quiet: the balanced mode by need. Until now a group had never less than 3072 or 3436 MHz while pictures were shown, whatever they needed, on the battery too: its lower
+    // floor there hangs on a limit that is switched off (PowerLimit::limits), and the firmware's level of the start came on top. And every level stayed for 300 ms by the highest wish within them, so one
+    // busy look of 8 ms in 300 was enough to keep it. A film takes 1.9 W that way, and 0.5 W at 2227 MHz in the saver (measured, 27.3-1.1.9).
+    //   Pictures: as much as their busiest core needs on the average to be through in half of the time, NEEDED at the least. Not by one look: a burst that is over needs nothing any more. If all cores
+    //   together have no more than one core's worth of work (TURNSMOST), they may be waiting for each other, and then the sum of it has to fit into most of the time (PARTTURNS).
+    //   A burst: who works on beyond the patience gets the usual clock, and the highest if that is not enough either; a program's start gets the highest at once.
+    //   Down: as soon as three looks in a row want less (HOLDNEED), to what they want and not to the highest wish of a long time. On the model (tests/cpu/desk.inc) 8 to 32 ms give the same power, for a
+    //   film does not go up at all any more, and with less than 24 a program that works and waits in turns gets slower. One level lower only after HOLDSTEP, or it goes to and fro between two.
+    //   Somebody touches it (INPUT): the floor is the usual one, as until now.
+    static constexpr unsigned needed = 2200, holdNeedMs = 24, holdStepMs = 250, partShown = 50, partAlone = 65, partTurns = 85, turnsMost = 130;
+    bool need = false, input = false;
+    unsigned mean = 0, meanAll = 0;     // what the busiest core does on the average of some looks, and all of them together, in MHz: so it means the same after a step
+    unsigned restPlace = 0;     // where a group stays that gets no work
+
     void table(unsigned n, const unsigned *khz, unsigned now)
     {
         count = n < mostLevels ? n : mostLevels;
@@ -61,7 +75,8 @@ struct CpuGovernor {
         resting = rests;
         wish = 0;
         since = nowMs;
-        const unsigned most = this->most(p), want = resting ? 0 : back ? lively(p) : at;
+        mean = meanAll = 0;
+        const unsigned most = this->most(p), want = resting ? restPlace : back ? lively(p) : at;
         return want < most ? want : most;
     }
     // The highest place that temperature, power and mode allow together.
@@ -112,7 +127,9 @@ struct CpuGovernor {
     // gets that works without a rest (quick(), TOGETHER below) is not lower for it. Only in the balanced mode: the others have floors of their own.
     unsigned held(const PowerLimit &p) const
     {
-        const unsigned usual = lively(p), lower = floor && !tired && mode == Shared::Balanced ? least(floor) : usual;
+        const unsigned usual = lively(p);
+        if (byNeed()) { const unsigned own = input ? usual : least(floor ? floor : needed); return own < usual ? own : usual; }
+        const unsigned lower = floor && !tired && mode == Shared::Balanced ? least(floor) : usual;
         return lower < usual ? lower : usual;
     }
     // 27.3-1.1.8. With that lower clock the signs of work are looked at twice. A moving wallpaper has a burst of work 30 times a second: for one window some cores together have as much as one that never
@@ -122,6 +139,7 @@ struct CpuGovernor {
     static constexpr unsigned briefMs = 50;     // a small program is there after 15
     static constexpr unsigned many = 4, whileMs = 2000, restMs = 30000;
     static constexpr unsigned againMs = 2, surely = 90, turns = 75;     // how long is looked; percent: one core that never rests; some that take turns
+    bool byNeed() const { return need && mode == Shared::Balanced; }
     bool patient(const PowerLimit &p, bool frames) const { return frames && !resting && held(p) < lively(p); }
     // In microseconds, MS of them at the usual clock: a burst takes longer at a lower one.
     unsigned patience(unsigned ms, const PowerLimit &p) const { return ms * 1000 * mhz[lively(p)] / mhz[at]; }
@@ -139,9 +157,11 @@ struct CpuGovernor {
     unsigned sure(unsigned busy, unsigned together, const PowerLimit &p, unsigned nowMs)
     {
         const unsigned most = this->most(p);
-        if (resting || (busy < surely && together < turns) || most <= at) return at;
+        if (resting || (busy < surely && (together < turns || byNeed())) || most <= at) return at;     // by need the tails of several threads are no sign of turns
         wish = 0;
         since = nowMs;
+        // By need: first the usual clock. Who is still busy at the next look gets the highest (next()), and a burst that is through by then has not cost it.
+        if (byNeed() && at < lively(p)) return lively(p) < most ? lively(p) : most;
         if (!sureCount || nowMs - sureAt > whileMs) { sureAt = nowMs; sureCount = 0; }
         if (++sureCount >= many) { tired = nowMs + restMs; if (!tired) tired = 1; sureCount = 0; }
         return most;
@@ -172,10 +192,11 @@ struct CpuGovernor {
         const Rules &r = rules[mode];
         const unsigned most = this->most(power);
         const unsigned lively = this->lively(power);
-        if (resting) { wish = 0; since = nowMs; return 0; }
+        doubt = false;              // also of a group that has come to rest with one
+        if (resting) { wish = 0; since = nowMs; return restPlace; }
+        if (byNeed()) return needs(busy, together, frames, power, nowMs);
         unsigned want = busy >= r.full ? count - 1 : least(mhz[at] * busy / r.part);
         if (tired && int(nowMs - tired) >= 0) tired = 0;
-        doubt = false;
         if (together > busy + busy / 4) {
             doubt = together >= CpuGovernor::turns && patient(power, frames) && at < most;
             const unsigned turns = together < CpuGovernor::turns ? least(mhz[at] * together / 60) : doubt ? held(power) : lively;
@@ -192,6 +213,80 @@ struct CpuGovernor {
         wish = 0;
         since = nowMs;
         return want;
+    }
+private:
+    unsigned needs(unsigned busy, unsigned together, bool frames, const PowerLimit &power, unsigned nowMs)
+    {
+        const Rules &r = rules[mode];
+        const unsigned most = this->most(power), usual = lively(power);
+        mean = (3 * mean + mhz[at] * busy / 100 + 2) / 4;
+        meanAll = (3 * meanAll + mhz[at] * together / 100 + 2) / 4;
+        unsigned want;
+        const bool full = busy >= r.full;
+        if (frames) {
+            unsigned wants = mean * 100 / partShown;
+            if (const unsigned inTurns = meanAll * 100 / partTurns; meanAll * 100 <= mhz[at] * turnsMost && wants < inTurns) wants = inTurns;
+            want = wants > mhz[at] && wants <= mhz[at] + mhz[at] / 20 ? at : least(wants);      // a twentieth more is no reason to go up
+            if (full && patient(power, true) && at < usual) { doubt = at < most; if (want < at) want = at; }
+            else if (full) want = count - 1;
+        } else {
+            want = full ? count - 1 : least(mhz[at] * busy / partAlone);
+            if (together > busy + busy / 4) { const unsigned all = together < turns ? least(mhz[at] * together / 60) : usual; if (want < all) want = all < usual ? all : usual; }
+        }
+        const unsigned lowest = frames ? held(power) : least(idle);
+        if (want < lowest) want = lowest;
+        if (want > most) want = most;
+        if (want >= at || at > most) { wish = 0; since = nowMs; if (want > at) brief = false; return want; }
+        if (want > wish) wish = want;
+        // One step lower is worth little, and the next look may want it back.
+        if (nowMs - since < (brief ? briefMs : frames && wish + 1 == at ? holdStepMs : holdNeedMs)) return at;
+        brief = false;
+        want = wish;
+        wish = 0;
+        since = nowMs;
+        return want;
+    }
+};
+
+// 27.3-1.1.10. Which cores get work in the balanced mode. With little to do one group is enough, and the other one gets none and rests at a low clock: each group takes power for its clock alone,
+// 0.25 W at 3072 MHz with hardly any work and 0.055 W at rest (measured). Three arrangements, each with more than the one before:
+//   Little: the slower group alone. The same work takes the least there; a program that is started would begin on it, so that and every other sign of more ends this at once.
+//   One: the faster group alone. A burst needs only its clock, nothing has to move.
+//   All: when that is not enough.
+// Up at once, down when none of the signs has come for CALMMS, and for LITTLEMS before work has to move to the other group.
+struct CpuQuiet {
+    enum Who : unsigned { All, One, Little };
+    enum Why : unsigned { Calm, Input, Program, Busy, Crowd, Work, Disk, Off, Reasons };
+    static constexpr unsigned calmMs = 300, littleMs = 600, inputMs = 500;
+    // WORK: what all cores do on the average of some looks, in MHz: every picture is a burst. Six cores at 2200 MHz have 13200; a film or a moving wallpaper takes about 1500. CROWD: percent, of six cores,
+    // in one look.
+    static constexpr unsigned enterWork = 3600, leaveWork = 7200, littleWork = 3000, crowd = 420;
+    static constexpr unsigned steady = 1700;    // MHz that one core does on the average: a film has 500, a picture at every refresh 1400. Who has more waits now and then, but not for long
+    unsigned who = All, why = Off, since = 0, changes = 0, work = 0, reasons[Reasons]{};
+
+    // LEVEL: the switch, 0 off, 1 down to One, 2 down to Little. The signs are those since the last call.
+    struct Signs { bool input, program, busy, disk; unsigned crowded, work; };
+    // Another mode: it begins with all cores, and what has been counted stays.
+    void leave(unsigned nowMs) { who = All; why = Off; since = nowMs; work = 0; }
+    unsigned look(unsigned level, const Signs &s, unsigned nowMs, bool whole = true)
+    {
+        if (!level) { work = 0; return go(All, Off, nowMs); }
+        if (whole) work = (7 * work + s.work + 4) / 8;
+        if (s.crowded >= crowd || work > leaveWork || s.disk) return go(All, s.disk ? Disk : s.crowded >= crowd ? Crowd : Work, nowMs, true);
+        if (who == All) {
+            if (work > enterWork) since = nowMs;
+            return nowMs - since >= calmMs ? go(One, Calm, nowMs) : who;
+        }
+        if (s.input || s.program || s.busy || work > littleWork) return go(One, s.input ? Input : s.program ? Program : s.busy ? Busy : Work, nowMs, true);
+        return level > 1 && who == One && nowMs - since >= littleMs ? go(Little, Calm, nowMs) : level == 1 && who == Little ? go(One, Off, nowMs) : who;
+    }
+private:
+    // AGAIN: the sign counts also if the arrangement is this one already.
+    unsigned go(unsigned to, unsigned reason, unsigned nowMs, bool again = false)
+    {
+        if (to != who) { who = to; why = reason; ++changes; ++reasons[reason]; since = nowMs; }
+        else if (again) since = nowMs;
+        return who;
     }
 };
 
@@ -210,13 +305,15 @@ struct FrameWatch {
 // 84 with some cores kept busy (measured, 27.3-0.2.7). So a working disk counts like frames that are shown. FEW requests since the last
 // look, 8 to 20 ms ago: what the system writes now and then by itself does not count.
 struct DiskWatch {
-    static constexpr unsigned few = 4, holdMs = 100;
+    static constexpr unsigned few = 4, holdMs = 100, many = 24;
     unsigned seen = 0, last = 0;
+    bool hard = false;              // 27.3-1.1.10: MANY in this look. What a film or a page reads by the way is less, and no reason for all cores and the usual clock
     bool look(unsigned requests, unsigned nowMs)
     {
         const unsigned more = requests - seen;
         seen = requests;
         if (more >= few) last = nowMs ? nowMs : 1;
+        hard = more >= many && more < 1u << 31;
         return last && nowMs - last < holdMs;
     }
 };

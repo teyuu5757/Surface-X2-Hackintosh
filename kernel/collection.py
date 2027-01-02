@@ -179,7 +179,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if desktop and port == 2:
         add("drivers/storage", DISK_FILES)
         add("drivers/wifi", "WifiSmmu.h")
-        add("platform", "Shared.h ScreenShare.h RailVotes.h Platform.h Evidence.h DataNote.h DataVolume.h Version.h version.py SurfaceOff.cpp Watch.h EndNow.h")
+        add("platform", "Shared.h InputSign.h ScreenShare.h RailVotes.h Platform.h Evidence.h DataNote.h DataVolume.h Version.h version.py SurfaceOff.cpp Watch.h EndNow.h")
         add("platform/handoff", "WifiRam.h PowerOff.h")
         add("tests/storage", "VirtBoard.h")
     if port == 3:
@@ -218,7 +218,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("third_party/snapdragon-hackintosh/stage1-kc/native-display", "QcomQmp.c QcomQmp.h")
         add("drivers/battery", "X1EBatteryPolicy.h Charge.h")
         add("drivers/buttons", "SurfaceButtons.cpp Buttons.h")
-        add("drivers/cpu", "SurfaceCPU.cpp Scmi.h CorePick.h CpuScale.h HeatNote.h MemoryClock.h MemoryVote.h")
+        add("drivers/cpu", "QuietNote.h SurfaceCPU.cpp Scmi.h CorePick.h CpuScale.h HeatNote.h MemoryClock.h MemoryVote.h")
         add("drivers/storage", DISK_FILES + " DiskBoard.h DiskBoot.h")
         add("drivers/bluetooth", "SurfaceBluetooth.cpp BluetoothIdentity.h Bluetooth.h BluetoothDriver.h BluetoothService.h BluetoothDiscovery.h BluetoothSpeed.h BluetoothLine.h "
             "X1EBtTty.c X1EBtTty.h X1EBtH4.c X1EBtH4.h")

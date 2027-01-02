@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cerrno>
+#include <cmath>
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -226,6 +227,7 @@ struct ClockNote {
     static void begin() {}
     static void say(unsigned n, unsigned now, unsigned most) { mhz[n] = now; cap[n] = most; }
 };
+struct InputSign { static constexpr uint32_t bit = 1u << 30; };
 struct MemoryClock {
     struct { unsigned at[2]{12, 12}, address[2]{}, unit[2]{}, width[2]{}; } vote{};
     unsigned sets = 0, fails = 0;
@@ -274,14 +276,16 @@ static void sysctl_register_oid(int *) {}
 extern "C" void sched_perfcontrol_edge_cpu_rotation_bitmasks_set(uint32_t set, uint64_t preferred, uint64_t avoided)
 {
     using surface6::Told;
-    assert(!set && ((preferred == 0xfc0 && avoided == 0x3f && hw.cores == ~0ull) || (!preferred && !avoided)));     // nobody prefers cores that rest
+    assert(!set && ((preferred == 0xfc0 && avoided == 0x3f && hw.cores & 0xfc0) || (!preferred && !avoided)));     // nobody prefers cores that rest
     Told::on = preferred != 0;
     ++Told::turns;
 }
 extern "C" void sched_perfcontrol_update_recommended_cores_reason(uint64_t cores, processor_reason_t reason, uint32_t flags)
 {
-    assert((cores == 0x3f || cores == ~0ull) && cores != hw.cores && reason == REASON_CLPC_USER && !flags);
-    assert(cores == 0x3f || hw.what == Machine::FallsSaving || hw.level[1]);        // they have their clock again before work comes
+    assert((cores == 0x3f || cores == 0xfc0 || cores == ~0ull) && cores != hw.cores && reason == REASON_CLPC_USER && !flags);
+    // Who comes back to work has his clock again before.
+    for (unsigned n = 0; n < 2; ++n) assert(!(cores >> 6 * n & 0x3f) || hw.cores >> 6 * n & 0x3f || hw.what == Machine::FallsSaving || hw.what == Machine::Falls || hw.mhz(6 * n) >= 2200);
+    assert(cores != 0x3f || !surface6::Told::on);
     hw.cores = cores;
     ++surface6::Told::rests;
 }

@@ -11,6 +11,7 @@
 #include "TouchPace.h"
 #include "TouchPin.h"
 #include "TouchRest.h"
+#include "../../platform/InputSign.h"
 #include "../../platform/LineWake.h"
 #include "../../platform/WakeLine.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
@@ -360,6 +361,7 @@ struct TouchDriver {
             s[4] = uint8_t(y); s[5] = uint8_t(y >> 8);
         }
         lastContact = nowUs(nullptr);
+        InputSign::give(platform.shared(), unsigned(lastContact / 1000));
         if (x1etouch::updateSlots(router, slot, count, touchAxes, out)) hand(stamp);
     }
     void event(const uint8_t *p, unsigned len)

@@ -59,6 +59,7 @@ struct Shared {
     // in milliseconds (SurfaceUSB4.cpp); USBTAKEN: who has a socket's PHY has said so (Usb4Trial.h); USBRESTS: a bit for each controller that rests or is about to (UsbRestDriver.h).
     unsigned plugs, plugsAt, usbTaken[2], usbRests;
     unsigned wantedMode;        // 27.3-1.0.21: a Mode, as somebody has asked for it (ModeSwitch.h). Zero at every start
+    unsigned inputAt, calm;     // 27.3-1.1.10: when somebody has touched the display or moved the pointer last, in milliseconds of uptime (InputSign.h); the processors have been lowered (SurfaceCPU.cpp)
     unsigned litAt;             // 27.3-1.1.8: when the display began to come on last, in milliseconds of uptime, before its first picture (SurfaceDisplay.cpp). X1EWifi.cpp looks
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
