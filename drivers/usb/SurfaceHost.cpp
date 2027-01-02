@@ -74,6 +74,7 @@ struct SurfaceController {
     unsigned rejects = 0;
     bool enumerated = false;
     bool stopPolling = false;
+    bool resting = false;           // UsbRestDriver.h
 #endif
 };
 
@@ -557,6 +558,9 @@ static uint64_t uptimeNs()
     return ns;
 }
 #endif
+#if M5_PORT == 3
+#include "UsbRestDriver.h"
+#endif
 void SurfaceHost::service(void *object, wait_result_t)
 {
     auto *self = static_cast<SurfaceHost *>(object);
@@ -574,6 +578,7 @@ void SurfaceHost::service(void *object, wait_result_t)
             thread_terminate(current_thread());
             return;
         }
+        if (__atomic_load_n(&controller.resting, __ATOMIC_ACQUIRE)) { UsbRestDriver::wait(controller); continue; }
         if (__atomic_load_n(&controller.published,__ATOMIC_ACQUIRE) && state.stage==5) {
             ControllerPort port{controller};
             if (&controller == &inputController) {
@@ -827,6 +832,8 @@ extern "C" kern_return_t surface_host_start(kmod_info_t *, void *)
     sysctl_register_oid(&sysctl__debug_surface_m5);
 #if M5_PORT == 3
     sysctl_register_oid(&sysctl__debug_surface_m5_urs1);
+    UsbRestDriver::guard = IOLockAlloc();
+    if (UsbRestDriver::guard) sysctl_register_oid(&sysctl__debug_surface_usb_rest);
 #endif
     return KERN_SUCCESS;
 }
