@@ -8,6 +8,14 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.17 (2027-01-02)
+
+**The second level of the processors' saving no longer goes back and forth, and the GPU's clock comes before everything else.**
+
+- **`debug.surface_quiet=2` is steadier** [host]: beside a film it moved the work to the faster cores 30 to 60 times a minute, for a second or so each time [measured]. Now requests to the disk, or a thread that works on and on, have to be there in two looks before the work moves; they still get the clock at once. Work that draws a picture at every refresh no longer goes to the slower cores. In the model there are 51 changes a minute instead of 73, and the processors take 0.75 W instead of 0.82 W; a long calculation takes 1 % longer. The default is still 1, where a single request to the disk no longer wakes the slower cores either.
+- **If a core does not answer for 100 ms while the processors' clocks are tried at the start, its group goes back to the level of the start** [host]; before, it stayed at the one that was being tried. A late answer no longer counts as the one to the next question either. This was found by reading the code and was never seen on the Surface.
+- **When a job comes after the GPU has rested, the driver raises the clock first and does everything else after that** [host]. `debug.surface_gpu_pictures` has `lifted=`, `seen=` and `set=` now: how long it took, in microseconds, from the job being handed in until the driver saw it and until the firmware had answered.
+
 ## 27.3-1.1.16 (2027-01-02)
 
 **While the GPU may go off between two pictures, its registers are compared all the time, no longer only once.**
@@ -26,6 +34,9 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - **The GPU off between two pictures (`debug.surface_gpu_off=300`): the registers are compared after waking only while there is no job** [host]. 27.3-1.1.14 compared them beside a job as well, and a change of rings makes the registers of the 3D pipes 0 for a moment (measured in 27.3-0.0.19). So that time it probably gave up for nothing [inferred]; another run on the Surface has to confirm it. A comparison that a job comes into does not count. `debug.surface_gpu_offstate` now also has `which=`, all registers that differ, and `spoilt=`, the comparisons that did not count. Still 0 at the start.
 - **The whole GPU off for a dark display (`debug.surface_gpu_off=2`): two mistakes found and repaired** [host]. If the driver ended exactly between two looks, a program got a GPU without power; and the mark that somebody waits for the GPU was cleared by the next sleep, so that this program waited 0.1 s longer. A test now goes through the steps of up to five threads in every order, 2.5 million states, with the driver's own code. It covers the order of the steps, not the reordering a processor does. This value has never been on on the Surface; leave it alone in 1.1.14.
 - Both switches are still 0 at the start.
+- Confirmed on the Surface [measured]:
+  - `debug.surface_idle_clock=1` was on for 4 and for 9 seconds, and the machine did not stop. But beside a film no clock fell even once; the cause is being looked for, so it saves nothing yet.
+  - The GPU off between two pictures: it woke 25860 times and did not give up. Beside a film the GPU takes 0.39 to 0.42 W instead of 0.58 to 0.66 W, a smaller saving than with 1.1.14; the whole machine took 9.9 to 10.4 W without it and 10.2 to 11.1 W with it, so no difference can be told. Dragging, scrolling and Mission Control look the same as without it. A job of 2 ms after a rest takes 2.96 ms instead of 1.89. This version compares the registers only once each time it is switched on, so it cannot be said yet that they are all right.
 - The core is unchanged [host].
 
 ## 27.3-1.1.14 (2027-01-02)
@@ -56,7 +67,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - **When the video unit's firmware fails, its last messages are kept in the journal**, so that the cause can be seen the next time.
 - The core is unchanged [host].
 - Confirmed on the Surface [measured]:
-  - Six seconds after the start the 80 % that is set in macOS was with the SAM, which took it and read back 80 %, without an error. After that the battery was emptied with about 1.2 A, on the charger. Whether it stops at 80 % has not been seen yet.
+  - Six seconds after the start the 80 % that is set in macOS was with the SAM, which took it and read back 80 %, without an error. After that the battery was emptied with about 1.2 A, on the charger. About 45 minutes later it was down to 80 % and stopped there: the charger feeds the machine, no more than 2 mA go in or out of the battery, and the system says that it is not charging. It works the same in 27.3-1.1.14 and 1.1.15.
   - On a still desktop both groups of cores are at 902 MHz for 93 to 98 % of the time (two looks of 12 seconds). In 1.1.11, with `debug.surface_quiet` at 0, the faster group stayed at 4032 MHz.
   - With a film in the browser the whole machine takes 9.6 to 9.8 W (two looks of 15 seconds). It ran from the battery then, so this is not directly comparable with the 10.4 to 12.7 W measured on the charger before.
   - The disk's rest and the USB port's rest, each by itself, beside a film, three looks of 25 seconds each: neither 9.81 W (9.67 to 10.09), the disk alone 9.72 W (9.66 to 9.85), USB alone 9.84 W (9.68 to 10.11). One and the same setting differs by 0.4 W, so this cannot tell what either saves; one look on 1.1.12 had shown 0.38 W for both together, which was not seen again.

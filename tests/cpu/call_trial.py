@@ -59,13 +59,17 @@ void SurfaceCPU::callTrial()
     trialLeft = 8;
     for (unsigned i = 0; i < 8; ++i) if (!surface6::launch<SurfaceCPU, &SurfaceCPU::trialThread>(this)) --trialLeft;
     IOLog("Surface call trial: BEGIN at=%u threads=%u\n", surface6::uptimeMs(), trialLeft);
-    unsigned busy[clusters], together[clusters], bad = 0, heard = 0, why = 0;
+    unsigned busy[clusters], together[clusters], bad = 0, heard = 0, lazy = 0, why = 0;
     (void)load(busy, together);
     for (unsigned round = 0; round < ROUNDS && !why; ++round) {
         __atomic_store_n(&idleWanted, 1, __ATOMIC_RELAXED);
+        unsigned work[clusters] = {}, looked = 0;
+        const unsigned before[clusters] = {drop.group[0].falls, drop.group[1].falls};
         for (unsigned k = 0; k < 50 && !drop.why; ++k) {
             IOSleep(8);
             (void)load(busy, together);
+            ++looked;
+            for (unsigned n = 0; n < clusters; ++n) work[n] += together[n];
             for (unsigned n = 0; n < clusters; ++n) (void)set(n, 2 + (round + k) % 2);
             fall(busy);
         }
@@ -89,12 +93,14 @@ void SurfaceCPU::callTrial()
         fall(busy);
         bad += listening || !drop.empty();
         for (unsigned n = 0; n < clusters; ++n) bad += (n ? second : io.mailbox).get(surface6::FastChannel::level) != drop.group[n].target;
-        IOLog("Surface call trial: round=%u falls=%u+%u backs=%u+%u repaired=%u+%u why=%u\n", round, drop.group[0].falls, drop.group[1].falls, drop.group[0].backs, drop.group[1].backs,
+        // WORK: percent of one core that the group's cores did together on the average. A group that had next to none has to have fallen.
+        for (unsigned n = 0; n < clusters; ++n) { work[n] /= looked; lazy += work[n] < 30 && drop.group[n].falls == before[n]; }
+        IOLog("Surface call trial: round=%u falls=%u+%u work=%u+%u repaired=%u+%u why=%u\n", round, drop.group[0].falls - before[0], drop.group[1].falls - before[1], work[0], work[1],
               drop.group[0].repaired, drop.group[1].repaired, drop.why);
     }
     trialOver = true;
     while (__atomic_load_n(&trialLeft, __ATOMIC_ACQUIRE)) IOSleep(1);
-    IOLog("Surface call trial: END why=%u heard=%u bad=%u looks=%u astray=%u deaf=%u falls=%u+%u repaired=%u+%u\n", why, heard, bad, trialLooks, trialAstray, trialDeaf, drop.group[0].falls, drop.group[1].falls,
+    IOLog("Surface call trial: END why=%u heard=%u bad=%u looks=%u astray=%u deaf=%u lazy=%u falls=%u+%u repaired=%u+%u\n", why, heard, bad, trialLooks, trialAstray, trialDeaf, lazy, drop.group[0].falls, drop.group[1].falls,
           drop.group[0].repaired, drop.group[1].repaired);
 }
 """.replace("ROUNDS", str(ROUNDS))
@@ -194,8 +200,11 @@ def run(work, how):
         return
     assert watch.end, "the kernel has stopped"
     said = dict(re.findall(r"(\w+)=([\d+]+)", watch.end))
-    assert said["why"] == said["bad"] == said["astray"] == said["deaf"] == "0" and int(said["heard"]) == ROUNDS and int(said["looks"]) > 1000, watch.end
-    assert all(int(n) > ROUNDS for n in said["falls"].split("+")), "the clock did not fall"
+    assert said["why"] == said["bad"] == said["astray"] == said["deaf"] == said["lazy"] == "0" and int(said["heard"]) == ROUNDS and int(said["looks"]) > 1000, watch.end
+    # While the system starts its services the groups hardly ever rest; how often depends on the emulator's pace. LAZY says that none rested and kept its clock.
+    first, second = map(int, said["falls"].split("+"))
+    assert first and second > ROUNDS, "the clock did not fall"
+    print(" ", *re.findall(r"round=\d+ (falls=\S+ work=\S+)", (work / f"call-{how}-console.log").read_bytes().replace(b"\0", b"").decode("latin1")), sep="; ")
     print("PASS the scheduler's call in the real kernel, begun and ended", ROUNDS, "times")
 
 
