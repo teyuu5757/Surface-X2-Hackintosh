@@ -259,6 +259,7 @@ struct Bus {
     // What only answers while the graphics part has its power: all but the bus, the power sequencer, its switch, the GMU and the chip's fuses.
     static bool graphics(unsigned dw) {return dw<0x14000 && !(dw>=0x3c00 && dw<=0x3c46);}
     template<class T> bool recordRevival(const T &t) {
+        assert(t.revival.trouble.by==(t.revival.why==turnip::RingFailed ? 4u:0u));
         if (t.revival.why==Trial<Bus,Pool>::Revival::Switch) ++turns;
         else ++revivals;
         down=false;
@@ -835,6 +836,7 @@ uint32_t start(const Setup &s,Report &r) {
 }
 bool round() {assert(!calls_);return on && !halts && (!failAt || ++rounds<failAt);}
 Hang hang() {return why;}
+Trouble trouble() {return {4,2,0x807,0x311,100123};}
 // A second time it changes nothing, as in SurfaceTurnip.cpp: the GMU is started once more when it did not come back (GpuTrial.h, offTurn).
 void halt(bool powered) {assert(on);if (halts) return;halts=1;poweredThen=powered;given.bus.silence ? (void)0:assert(false);}
 // As SurfaceTurnip.cpp does it: the start's own steps, on a GPU that comes from no power.
@@ -1261,7 +1263,7 @@ static void offs() {
         case RehearseThenReal: assert(marks=="-" && o.state==O::Ended && o.why==O::NoVote && !bus.turns && !bus.offs);break;
         // With a job under way nothing is compared, and what one comes into is not counted; then all is as it was.
         case Switches: assert(marks=="?+" && o.state==O::On && !o.unequal && !o.unlike && !o.spoilt && o.compares && bus.turns==1 && bus.said.empty());break;
-        case Comes: assert(marks=="?+" && o.state==O::On && !o.unequal && o.spoilt==1 && o.compares && bus.turns==1);break;
+        case Comes: assert(marks=="?+" && o.state==O::On && !o.unequal && o.spoilt==1 && o.compares && bus.turns==1 && !o.unlikeAt && !o.was && !o.is);break;
         case Later: assert(marks=="?-" && o.why==O::Differs && o.unequal==4 && o.compares>7 && o.unlikeAt==0xe12 && bus.turns==2 && bus.said.size()==4);break;
         // Nothing was wrong, but nobody could say so.
         case Crowded: assert(marks=="?-" && o.why==O::Unproven && !o.compares && !o.unequal && o.entries>100 && bus.turns==2);break;

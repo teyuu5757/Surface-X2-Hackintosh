@@ -88,7 +88,7 @@ struct Turnip {
     /* A program's job after a rest (handed): when the last one came, whether the service thread has not taken note yet, how often. */
     struct {uint64_t last=0,from=0;uint32_t count=0;} lift;
     /* Writes that the GMU has dropped because the GPU was off (fenceStatus): since when this one is given again, and what has come of them. */
-    struct {uint64_t from=0;uint32_t rested=0;turnip::Wakes all{};} wake;
+    struct {uint64_t from=0;uint32_t rested=0;bool called=false;turnip::Wakes all{};} wake;
     uint64_t ended=0;                                   /* when a job's end was noticed the last time */
     /* Who holds the GPU, and its sleep for a dark display (../GpuTrial.h, napLook). */
     Doze<DozeIo> nap;
@@ -286,7 +286,13 @@ int fenceStatus(void *,int clear,uint32_t *status)
     if(*status) {
         if(!w.from) {
             const uint64_t ended=__atomic_load_n(&g->ended,__ATOMIC_RELAXED);
-            w.from=GpuNow()|1;w.rested=ended && w.from>ended?uint32_t(GpuAbsToNs(w.from-ended)/1000):0;
+            w.from=GpuNow();                            /* the clock has been running for a while */
+            w.rested=ended && w.from>ended?uint32_t(GpuAbsToNs(w.from-ended)/1000):0;
+            w.called=false;
+        } else if(!w.called && GpuNow()-w.from>=GpuNsToAbs(turnip::SlowWakeNs)) {
+            /* By itself it takes long. The service's thread can have the GMU put it on, and waits for that (round). */
+            w.called=true;
+            g->nap.call();
         }
     }
     else if(w.from) {
@@ -866,6 +872,11 @@ bool round()
     lineWatched();
     /* What a fence interrupt would do (Adreno830Start.cpp, fenceSignalled and irqRetire), and A830Rings::look for a switch. */
     g->rings.look();
+    if(g->rings.refused()) {
+        /* A write is waiting for a GPU that is off. With a vote it is on, and takes it. */
+        const Awake awake;
+        if(awake.ok)g->rings.look();
+    }
     g->device.completed();
     g->device.retired();
     const uint64_t now=GpuNow()+lateBy;
@@ -875,6 +886,13 @@ bool round()
 }
 
 Hang hang() {return g?g->hang:NoHang;}
+Trouble trouble()
+{
+    if(!g || (!g->failed && !g->rings.failed()))return {};
+    uint32_t ring;
+    const NativeAdrenoRingTrouble &t=g->rings.trouble(&ring);
+    return t.why?Trouble{t.why,ring,t.reg,t.value,t.us}:Trouble{7,ring,0,0,0};
+}
 
 void halt(bool powered)
 {
