@@ -71,5 +71,13 @@ int main()
         s.ring.beat(30 * 401, late);
         assert(s.status.beatTime == late);
     }
+    // The speakers have run for six periods before somebody is heard: the first beat is 30 periods later, and not 24 (until 27.3-1.1.24).
+    {
+        Side s;
+        const uint64_t one = 19200000ull / 100;
+        s.ring.begin(M8Playback, 6 * one, 30 * one, 6);
+        for (unsigned period = 7; period <= 36; ++period) { assert(!s.status.beatFrames); s.ring.beat(period, period * one); }
+        assert(s.status.beatFrames == M8_BEAT && s.status.beatTime == 36 * one);
+    }
     printf("PASS\n");
 }
