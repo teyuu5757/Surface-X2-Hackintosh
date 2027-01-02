@@ -38,8 +38,8 @@ template<class IO> struct LineWake {
         io.wake();
     }
     // LOOK takes what has come, and is true if that was something new. MS: how long to rest without the interrupt; SOON: not longer with it either. STALLED:
-    // what came before has not been taken away yet, and nothing more is read.
-    template<class Look> void rest(uint64_t now, unsigned ms, bool soon, bool stalled, Look look)
+    // what came before has not been taken away yet, and nothing more is read. SWEEP: how long it rests at most while the interrupt is relied on.
+    template<class Look> void rest(uint64_t now, unsigned ms, bool soon, bool stalled, Look look, unsigned sweep = LineTrust::sweepMs)
     {
         if (now - judged >= 1000) {
             judged = now;
@@ -47,7 +47,7 @@ template<class IO> struct LineWake {
         }
         const bool listens = !stalled && (trust.phase == LineTrust::Listens || trust.relies());
         const uint32_t before = __atomic_load_n(&rang, __ATOMIC_ACQUIRE);
-        io.arm(listens && trust.relies() && !soon ? LineTrust::sweepMs : ms);
+        io.arm(listens && trust.relies() && !soon ? sweep : ms);
         // After arm(): whoever kicks from here on ends the sleep.
         const bool there = !stalled && look();
         if (__atomic_exchange_n(&kicked, 0u, __ATOMIC_ACQ_REL) || there) {

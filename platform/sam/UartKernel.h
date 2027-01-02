@@ -6,13 +6,30 @@
 #include <IOKit/IOLib.h>
 #include <kern/clock.h>
 #include "Uart.h"
+#include "../LineWake.h"
 #include "../Platform.h"
+#include "../Timeline.h"
+#include "../WakeLine.h"
+#include "SerialPace.h"
 
 namespace sam {
+struct SerialClock {
+    static void nap(unsigned us) { IODelay(us); }
+    static void doze() { IOSleep(1); }
+    static void spin(unsigned us)
+    {
+        const uint64_t from = surface6::uptimeUs();
+        do __asm__ volatile("yield"); while (surface6::uptimeUs() - from < us);
+    }
+    static uint64_t ms() { return surface6::uptimeMs(); }
+};
+using SamPace = SerialPace<surface6::LineWake<surface6::WakeLine<32 + 461>>, SerialClock>;
+
 template<bool Bluetooth = false>
 struct Registers {
     IOMemoryMap *maps[Regions];
     const surface6::PlatformClient *platform;
+    SamPace *pace;                                  // the SAM's alone
     static constexpr auto owner = Bluetooth ? surface6::ClockVotes::Bluetooth : surface6::ClockVotes::Serial;
     bool take() { return platform && platform->take(owner); }
     void drop() { platform->drop(owner); }
@@ -48,9 +65,12 @@ struct Registers {
         absolutetime_to_nanoseconds(ticks, &ns);
         return ns / 1000;
     }
-    void delay() { IODelay(1); }
+    void delay() { if (pace) pace->brief(1); else IODelay(1); }
+    // More words than the engine has room for is no answer at all.
+    bool there() { const uint32_t words = get(Serial, 0x804) & 0x1ffffff; return words && words <= 64; }
     void wait(uint64_t elapsed)
     {
+        if (pace) return pace->wait(elapsed);
         if (elapsed < 3000) IODelay(3);
         else IOSleep(1);
     }
