@@ -127,6 +127,8 @@ static kern_return_t cpu_xcall(int n, void (*f)(void *), void *p)
     assert(n >= 0 && n < 12 && n != 3 && f && p);       // without a parameter the kernel stops (cpu_xcall_internal()); and the core that asks is not called
     if (hw.what == Machine::DeadCore && n == 9 && hw.rings) return KERN_SUCCESS;     // it never does it
     if (n < 6 && hw.mute) { --hw.mute; return KERN_FAILURE; }
+    assert(!late.f || n != late.core);                  // it would answer both at once, with the clock from before
+    if (n == late.core && hw.sets && !late.over) { late.over = true; late.f = f; late.p = p; late.at = late.after == ~0u ? ~0ull : hw.us + late.after; return KERN_SUCCESS; }
     onCore = n;
     hw.us += hw.listens;
     f(p);
@@ -173,7 +175,7 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
 // The desk for a minute and a half with the switch at QUIET, and MODE.
 static int deskIdle;                  // debug.surface_idle_clock meanwhile
 static unsigned deskSeconds = 24;      // of each run; 90 for a comparison (argument "desk")
-struct Worth { double watts, first, second, most, waited; unsigned event, changes, late, pictures, moved; uint64_t stood[3]; unsigned doubts; };
+struct Worth { double watts, first, second, most, waited; unsigned event, changes, late, pictures, moved; uint64_t stood[3]; unsigned doubts; double turns; };       // TURNS: other arrangements in a minute
 static Worth atDesk(int quiet, Desk::Scene scene, Desk::Event event, bool tell, unsigned mode = 0, unsigned hands = 0)
 {
     static Worth w;
@@ -183,15 +185,16 @@ static Worth atDesk(int quiet, Desk::Scene scene, Desk::Event event, bool tell, 
     d.scene = scene;
     d.event = event;
     d.hands = hands;
-    d.every = deskSeconds < 60 ? 2500 : 5000;
+    d.every = event == Desk::Mixed ? 2000 : deskSeconds < 60 ? 2500 : 5000;
     wantsMode = mode;            // 8: switched off after 16 seconds; 9: another one every four seconds, and at the end the balanced one
     passes = [](unsigned us) { desk->pass(us); surface6::board.wantedMode = wantsMode == 8 && hw.us > 25000000 ? quietWanted = 0 : wantsMode < 8 ? wantsMode : wantsMode == 8 ? 0 : hw.us < 21000000 ? hw.us / 2000000 % 3 : 0; surface6::board.external = 1; };
     quietWanted = quiet;
     idleWanted = deskIdle != 0;
     firstPlan = deskIdle == 2 ? 3 : 0;      // 2: with the first group's own channel
     for (uint64_t &v : surface6::QuietNote::ms) v = 0;
+    surface6::QuietNote::changes = 0;
     run(Machine::Good, "ok", deskSeconds, [] {
-        w = {desk->joules / desk->seconds, desk->ms[0] / desk->seconds, desk->ms[1] / desk->seconds, desk->most, desk->waited, desk->middle(), desk->changes, desk->late, desk->pictures, desk->moved, {}, unsigned(atoi(strstr(hw.has(" doubts="), " doubts=") + 8))};
+        w = {desk->joules / desk->seconds, desk->ms[0] / desk->seconds, desk->ms[1] / desk->seconds, desk->most, desk->waited, desk->middle(), desk->changes, desk->late, desk->pictures, desk->moved, {}, unsigned(atoi(strstr(hw.has(" doubts="), " doubts=") + 8)), surface6::QuietNote::changes * 60 / desk->seconds};
         for (unsigned i = 0; i < 3; ++i) w.stood[i] = surface6::QuietNote::ms[i];
         assert(!hw.has("cpu state=5"));
     });
@@ -199,10 +202,10 @@ static Worth atDesk(int quiet, Desk::Scene scene, Desk::Event event, bool tell, 
     passes = nullptr;
     quietWanted = idleWanted = 0;
     firstPlan = 0;
-    static const char *scenes[] = {"wallpaper", "drag", "still"}, *names[] = {"-", "program", "single", "twelve", "waits"};
-    if (tell) printf("%-9s quiet %d%s%s%s %-7s %.2f W, %4.0f + %4.0f MHz, all/one/little %5llu/%5llu/%5llu ms, %6.1f changes/s, it takes %6.1f ms, longest picture %5.1f ms, %u of %u late, %u moved\n", scenes[scene], quiet,
+    static const char *scenes[] = {"wallpaper", "drag", "still"}, *names[] = {"-", "program", "single", "twelve", "waits", "mixed"};
+    if (tell) printf("%-9s quiet %d%s%s%s %-7s %.2f W, %4.0f + %4.0f MHz, all/one/little %5llu/%5llu/%5llu ms, %6.1f changes/s, it takes %6.1f ms, longest picture %5.1f ms, %u of %u late, %u moved, %.0f arrangements a minute\n", scenes[scene], quiet,
                      mode == 9 ? " modes" : mode == 8 ? " off" : mode ? " saver" : "", hands ? " hands" : "", deskIdle == 2 ? " idle, first" : deskIdle ? " idle" : "", names[event], w.watts, w.first, w.second, (unsigned long long)w.stood[0], (unsigned long long)w.stood[1], (unsigned long long)w.stood[2], double(w.changes) / deskSeconds, w.event / 1000.,
-                     w.most / 1000, w.late, w.pictures, w.moved);
+                     w.most / 1000, w.late, w.pictures, w.moved, w.turns);
     return w;
 }
 struct Seen { unsigned high, busiest, together, start, doubts; double longest, power; };
@@ -344,6 +347,13 @@ int main(int argc, char **argv)
     run(M::Lowered, nullptr, 80, [] { assert(hw.raises == 1 && SAYS("cpuraised n=0 why=0 status=0 was=0 now=18") && SAYS("cpu state=6") && SAYS("cputrial n=0 place=18 want=3417 back=18 slow=34")); });
     // The kernel's account is not what it was taken for; a core that does not answer.
     run(M::Garbage, nullptr, 80, [] { assert(SAYS("cpu state=5 step=3 why=19") && SAYS("cpuaccount core=") && !surface6::Told::on && surface6::Told::turns == 2 && hw.level[0] == 16 && hw.level[1] == 13); });
+    // 27.3-1.1.17. A core that says nothing for 100 ms while the first levels are tried: its group gets the level of the start back and is left alone, the other one is governed. What it says later counts for
+    // nothing, and it is not asked again before.
+    late = {4, 300000};
+    run(M::Good, nullptr, 130, [] { assert(SAYS("cpuruns first=0 second=1 nofast=0 why=20") && hw.mhz(0) == 3072 && !late.f && !SAYS("cpu state=5") && SAYS("cpuclock round=4")); });
+    late = {4, ~0u};
+    run(M::Good, nullptr, 130, [] { assert(SAYS("cpuruns first=0 second=1 nofast=0 why=20") && hw.mhz(0) == 3072 && hw.mhz(6) >= 3400 && late.f && SAYS("cpu state=5 step=4 why=20")); });      // and a minute later it is over, as before
+    late = {};
     run(M::DeadCore, nullptr, 80, [] { assert(SAYS("cpu state=5 step=1 why=20") && hw.trail == "ask end" && !hw.sets); });
     // On the battery with much to do: the highest levels, as on the mains.
     run(M::OnBattery, nullptr, 80, [] { assert(SAYS("supply=1") && hw.level[0] == 18 && hw.level[1] == 17 && surface6::mostNeed == 4032); });
@@ -374,18 +384,46 @@ int main(int argc, char **argv)
     for (const int wrong : {-1, 3}) { sysctl_req r{&wrong, -1}; assert(quietSwitch(nullptr, nullptr, 0, &r) == EINVAL && !r.got && !quietWanted); }
     for (const auto scene : {Desk::Wallpaper, Desk::Drag, Desk::Still}) for (const auto event : {Desk::None, Desk::Program, Desk::Single, Desk::Twelve, Desk::Waits}) {
         const Worth was = atDesk(0, scene, event, argc > 1), one = atDesk(1, scene, event, argc > 1), two = atDesk(2, scene, event, argc > 1);
-        assert(was.stood[0] && !was.stood[1] && !was.stood[2] && one.stood[1] > (event == Desk::Twelve ? 15000 : 20000) && !one.stood[2] && two.stood[2] > (event == Desk::Twelve ? 10000 : 13000));
+        assert(was.stood[0] && !was.stood[1] && !was.stood[2] && one.stood[1] > (event == Desk::Twelve ? 15000 : 20000) && !one.stood[2] && (scene == Desk::Drag ? !two.stood[2] : two.stood[2] > (event == Desk::Twelve ? 10000 : 13000)));      // a picture at every refresh stays where it is
         for (const Worth *w : {&one, &two}) {
             assert(w->watts < was.watts && w->changes < 25 * deskSeconds && w->late <= was.late + was.late / 8 && w->most <= was.most + 1500);
             // At most so much longer, once: what a burst needs to be told from a picture's, and for twelve threads until the other group has its clock.
-            assert(w->event + (event == Desk::Program && scene != Desk::Drag ? 1000 : 0) <= was.event + (event == Desk::Program || (event == Desk::Waits && scene == Desk::Still) ? 0 : event == Desk::Single ? 4000 : event != Desk::Twelve ? 5000 : scene == Desk::Drag ? 8000 : 3500));
+            assert(w->event + (event == Desk::Program && scene != Desk::Drag ? 1000 : 0) <= was.event + (event == Desk::Program || (event == Desk::Waits && scene == Desk::Still) ? 0 : event == Desk::Single ? 6000 : event != Desk::Twelve ? 5000 : scene == Desk::Drag ? 8000 : 3500));
         }
         if (event == Desk::None) {
             assert(one.changes < 2 * was.changes + 30 && two.changes < 2 * was.changes + 80);
             for (const Worth *w : {&one, &two}) assert(w->doubts <= w->pictures + w->pictures / 8 || scene == Desk::Still);      // one second look for a picture, not two
-            if (scene == Desk::Drag) assert(one.watts < was.watts * .8 && two.watts < was.watts * .5);
+            if (scene == Desk::Drag) assert(one.watts < was.watts * .8 && two.watts < was.watts * .8);
             if (scene == Desk::Wallpaper) assert(one.watts < was.watts * .65 && two.watts < was.watts * .4 && one.second < 2300 && one.first < 1000 && two.first < 2300 && two.second < 450);
         }
+    }
+    // 27.3-1.1.17. What comes between beside a film on the Surface: most of it is no reason for the other group, and a request for the disk alone is none. It was 73 arrangements a minute and 0.82 W.
+    for (const auto scene : {Desk::Wallpaper, Desk::Drag}) {
+        const Worth one = atDesk(1, scene, Desk::Mixed, argc > 1), two = atDesk(2, scene, Desk::Mixed, argc > 1);
+        assert(!surface6::QuietNote::of[surface6::CpuQuiet::Disk] && !two.late && two.event <= one.event + 500 && two.most <= one.most + 500);
+        if (scene == Desk::Drag) assert(!two.stood[2] && !two.moved && two.turns < 20);
+        else assert(two.turns < 60 && two.stood[2] > 15000 && two.watts < one.watts - .25);
+    }
+    // A disk that goes on working gets all cores, in the second look.
+    {
+        surface6::DiskWatch d;
+        assert(d.look(0, 100) == false && d.look(40, 108) && d.hard && !d.on && d.look(41, 116) && !d.hard && !d.on && d.look(70, 124) && d.hard && !d.on && d.look(100, 132) && d.hard && d.on);
+        surface6::CpuQuiet q;
+        surface6::CpuQuiet::Signs none{false, false, false, false, 0, 500, 400}, busy = none, heavy = none, full = none;
+        busy.busy = true; heavy.steady = 1400; full.work = 4000;
+        unsigned t = 1000;
+        q.leave(t);
+        while (t < 2500) (void)q.look(2, none, t += 8);
+        assert(q.who == surface6::CpuQuiet::Little && q.changes == 2);
+        assert(q.look(2, busy, t += 8) == surface6::CpuQuiet::Little && q.look(2, none, t += 8) == surface6::CpuQuiet::Little && q.look(2, busy, t += 8) == surface6::CpuQuiet::Little);     // one look each
+        assert(q.look(2, busy, t += 8) == surface6::CpuQuiet::One && q.why == surface6::CpuQuiet::Busy);
+        for (const unsigned from = t; t < from + 2000;) assert(q.look(2, heavy, t += 8) == surface6::CpuQuiet::One);        // a picture at every refresh
+        for (const unsigned from = t; t < from + 700;) (void)q.look(2, none, t += 8);
+        assert(q.who == surface6::CpuQuiet::Little);
+        for (const unsigned from = t; t < from + 2000;) assert(q.look(2, full, t += 8) == surface6::CpuQuiet::Little);      // 4000 MHz are still enough there, and too much to begin with
+        full.work = 5000;
+        for (const unsigned from = t; t < from + 1000;) (void)q.look(2, full, t += 8);
+        assert(q.who == surface6::CpuQuiet::One && q.why == surface6::CpuQuiet::Work);
     }
     // A hand: the usual clock at once, and a while after it is gone the low one again.
     for (const int quiet : {1, 2}) {
@@ -464,7 +502,7 @@ int main(int argc, char **argv)
     run(M::Good, "ok", 12, [] { assert(SAYS("cpufirst step=2 why=4 direct=0") && !hw.firstRungs && firstSaid[2] == EINVAL); });
     firstOld.clear(); firstPlan = 0;
     {
-        for (const auto scene : {Desk::Wallpaper, Desk::Drag}) {
+        for (const auto scene : {Desk::Wallpaper, Desk::Still}) {
         deskIdle = 1;
         const Worth was = atDesk(2, scene, Desk::None, argc > 1);
         deskIdle = 2;

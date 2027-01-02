@@ -104,7 +104,7 @@ struct Model : GpuModel {
     // The gate, and the GMU behind it. NAPS: whether the power really goes.
     m7::OffGate gate;
     bool guards=false,naps=true,asleep=false;
-    unsigned holds=0,alives=0,refusals=0,sleeps=0,knocks=0,dropped=0;
+    unsigned holds=0,alives=0,refusals=0,sleeps=0,knocks=0,dropped=0,woken=0;
     std::atomic<bool> slow{false};                     // a program's thread is held up on its way to the GPU
     std::recursive_mutex one;                          // of a program's thread and the service's
     void open(bool on) {if(guards) {gate.on=on?m7::OffGate::Open:m7::OffGate::Guarded;asleep=false;if(!on)nap();}}
@@ -380,7 +380,7 @@ turnip::Setup setupOf(Model &m,turnip::Privilege privilege,const std::vector<uin
             if(!m->wired)return false;
             m->handler=handler;m->whom=context;m->through=true;
             return true;},
-        [](void *c) {++Model::self(c)->silences;Model::self(c)->through=false;},nullptr,nullptr,nullptr,nullptr};
+        [](void *c) {++Model::self(c)->silences;Model::self(c)->through=false;},nullptr,nullptr,nullptr,nullptr,nullptr};
     if(m.guards) {
         s.bus.hold=[](void *c) {Model *m=Model::self(c);++m->holds;if(m->gate.on) {m->asleep=false;m->gate.vote(true);}return true;};
         s.bus.let=[](void *c) {Model *m=Model::self(c);if(m->gate.on) {m->gate.vote(false);m->nap();}};
@@ -391,6 +391,7 @@ turnip::Setup setupOf(Model &m,turnip::Privilege privilege,const std::vector<uin
             if(m->asleep) {++m->refusals;return 0;}
             m->gate.vote(true);
             return 2;};
+        s.bus.woke=[](void *c,uint32_t us,uint32_t rested) {Model *m=Model::self(c);++m->woken;CHECK(us<1000000 && rested<1000000000);};
         s.bus.done=[](void *c) {Model *m=Model::self(c);m->gate.vote(false);m->nap();};
     }
     s.id0=m.walks?id0:id0&~(1u<<14);s.id1=id1;s.id2=id2;s.contexts=contexts;s.bank=0;s.asid=1;
@@ -903,9 +904,9 @@ void slumbers(Model &m)
     };
     const auto done=[&](const Side &s) {return s.who->slots.load(s.queue.value_slot)>=s.value;};
     const auto called=[&] {
-        // As GpuTrial.h waits: a call for something else is taken note of, and ends nothing.
-        for(const uint64_t from=GpuNow();!wanted() && GpuNow()-from<GpuNsToAbs(UINT64_C(20000000000));) {rest(100);(void)lifted();}
-        CHECK(wanted());
+        // As GpuTrial.h waits: a call for something else ends nothing. No wait for the GPU ends by itself here (DozeIo), and alarm() ends a test that waits for ever.
+        while(quiet(100)) {}
+        CHECK(!quiet(0));
     };
     CHECK(!heed(Listen) && !heed(Rely));
     // The first job that a program has for a while calls for the clock, also beside a film, whose jobs come all the time and call for nothing (patches/0034). Here it is its first at all, for by the
@@ -929,10 +930,10 @@ void slumbers(Model &m)
         CHECK(!revive(false,r,given) && !given.skipped && !given.again && running());
     };
     // Nobody wants anything: nothing is called for, and it comes back.
-    CHECK(doze() && !wanted());
+    CHECK(doze() && quiet(1));
     down();
-    const size_t quiet=m.reads;
-    CHECK(!wanted() && m.reads==quiet);
+    const size_t before=m.reads;
+    CHECK(quiet(1) && m.reads==before);
     up();
     for(Side *s:{&program,&server})CHECK(!work(*s));
     settle();
@@ -979,7 +980,7 @@ void slumbers(Model &m)
         std::atomic<bool> through{false};
         std::thread carrier([&] {while(!through)if(!HostRunCalls(false))std::this_thread::yield();});
         for(const uint64_t from=GpuNow();(!over || pending()) && GpuNow()-from<GpuNsToAbs(UINT64_C(60000000000));) {
-            if(doze()) {++slept;down();while(!wanted() && !over)rest(1);up();}
+            if(doze()) {++slept;down();while(!over && quiet(1)) {}up();}
             else ++refused;
             (void)round();m.deliver();
         }
@@ -1212,7 +1213,9 @@ int main(int argc,char **argv)
         if(!failures)recovery(m);
     } else if(which=="naps") {
         CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running() && !r.alone);
+        alarm(100);
         if(!failures)slumbers(m);
+        alarm(0);
     } else if(which=="no-walk") {
         // An SMMU that cannot read tables through the caches is left exactly as it was.
         m.walks=false;
@@ -1251,6 +1254,7 @@ int main(int argc,char **argv)
     if(m.guards) {
         const Wakes w=wakes();
         std::printf("off: %u times, %u holds, %u interrupts of which %u found it off, %u wakes, at most %u us\n",m.sleeps,m.holds,m.alives,m.refusals,w.count,w.most);
+        CHECK(m.woken==w.count);
         CHECK(m.holds && (!m.naps || (m.sleeps && w.count)));
         // A look at every job would keep the GPU from its rest: only one that lasts is looked at.
         if(which=="heard")CHECK(m.holds<m.alives/4);

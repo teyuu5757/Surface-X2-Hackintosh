@@ -64,8 +64,8 @@ struct OffGate {
 struct OffState {
     enum State : unsigned {Not,Trying,On,Ended,Rehearsal};  // TRYING until GX has been off and everything was there again; ENDED: not again in this start
     // NONOTE: no word on the disk, no trial; DIED: the last time that it was on, this machine ended without a word; REFUSED, NOANSWER: the GMU's firmware; DIFFERS: registers were not as before; HUNG: the GPU
-    // had to be started anew; NOVOTE: somebody came to a register without one.
-    enum Why : unsigned {None,NoNote,Died,Refused,NoAnswer,Differs,Hung,NoVote};
+    // had to be started anew; NOVOTE: somebody came to a register without one; UNPROVEN: in a minute there was no pause in which the registers could be compared, and that is not taken for a good sign.
+    enum Why : unsigned {None,NoNote,Died,Refused,NoAnswer,Differs,Hung,NoVote,Unproven};
     static constexpr unsigned rehearse=1, slumber=2, least=100, most=20000;
     static constexpr bool allowed(int us) {return !us || us==int(rehearse) || us==int(slumber) || (us>=int(least) && us<=int(most));}
     unsigned state=Not, why=None;
@@ -75,9 +75,15 @@ struct OffState {
     unsigned holds=0, held=0, longest=0;            // votes of threads; of those that found it off; microseconds until it was on, at the most
     unsigned closed=0;                              // the interrupt's handler found GX off, or going
     unsigned unlike=0, unlikeAt=0, was=0, is=0;     // registers that were another after the first time, and the first of them, with its pipe above bit 16
-    unsigned compares=0;                            // in the rehearsal
+    unsigned which[3]={};                           // all of them: a bit for each that is compared, in the order of offCompare()
+    unsigned compares=0, unequal=0, spoilt=0;       // comparisons, those that found a difference, and those that a job came into, which are in neither
+    // How long a job found the GPU waking: so many up to each of wakeTo, and the last beyond all. TALKED: of those of half a millisecond and more, how often its firmware was being asked for something else at
+    // the time, a row of the clock for the most part. RESTED: how long it was off, in microseconds: from the end of the last job to the next one, less the time after which it goes.
+    static constexpr unsigned wakeSteps=8, wakeTo[wakeSteps-1]={150,200,250,300,500,1000,2000};
+    unsigned wakeIn[wakeSteps]={}, talked=0;
+    uint64_t rested=0;
     bool waiting=false;                             // for a pause, to begin or to end
-    unsigned compared=0, tries=0;                   // ENTRIES at the last comparison; comparisons that found a difference
+    unsigned compared=0, tries=0;                   // ENTRIES at the last comparison; comparisons in a row that found a difference
     unsigned naps=0, napMs=0, napDown=0, napUp=0;   // the whole GPU: how often, how long in all, and microseconds for the way down and the way up, each at the most
     unsigned napWhy=0;                              // what went wrong: DrainState's reason, bit 8 once GX had been let go, from bit 12 on the recovery's last step, from bit 16 on that of the GMU's start
     bool wasDark=false;
@@ -90,7 +96,7 @@ struct OffState {
 };
 // The same for everybody else: a copy from the service's last look, for the driver's own may go.
 struct OffNote {
-    static constexpr size_t room=640;
+    static constexpr size_t room=840;
     static inline OffState last;
     static inline uint32_t refused, refusedAt, wakes, wakeSum, wakeMost, waits, passed[OffGate::Kinds];
     // WAITS: why what was asked for is not in force, in bits: the clock is not set yet, or has failed, or its rows are on trial, or the change of rings, or the interrupt; 32: no pause yet.
@@ -104,8 +110,9 @@ struct OffNote {
         const OffState &s=last;
         return snprintf(text,room,"v=1 state=%u why=%u us=%u looks=%u entries=%u seenms=%u offms=%u holds=%u held=%u longest=%u closed=%u refused=%u refusedat=%x unlike=%u unlikeat=%x was=%x is=%x wakes=%u wakeus=%u "
             "wakemost=%u naps=%u napms=%u napdown=%u napup=%u napwhy=%x "
-            "passed=%u,%u,%u,%u,%u compares=%u unequal=%u waits=%x",s.state,s.why,s.us,s.looks,s.entries,unsigned(s.seen/1000),unsigned(s.dark/1000),s.holds,s.held,s.longest,s.closed,refused,refusedAt,s.unlike,s.unlikeAt,s.was,s.is,wakes,wakeSum,wakeMost,s.naps,s.napMs,s.napDown,s.napUp,s.napWhy,
-            passed[0],passed[1],passed[2],passed[3],passed[4],s.compares,s.tries,waits);
+            "passed=%u,%u,%u,%u,%u compares=%u unequal=%u waits=%x which=%x,%x,%x spoilt=%u restms=%u wakein=%u,%u,%u,%u,%u,%u,%u,%u talked=%u",s.state,s.why,s.us,s.looks,s.entries,unsigned(s.seen/1000),unsigned(s.dark/1000),s.holds,s.held,s.longest,s.closed,refused,refusedAt,s.unlike,s.unlikeAt,s.was,s.is,wakes,wakeSum,wakeMost,s.naps,s.napMs,s.napDown,s.napUp,s.napWhy,
+            passed[0],passed[1],passed[2],passed[3],passed[4],s.compares,s.unequal,waits,s.which[0],s.which[1],s.which[2],s.spoilt,
+            unsigned(s.rested/1000),s.wakeIn[0],s.wakeIn[1],s.wakeIn[2],s.wakeIn[3],s.wakeIn[4],s.wakeIn[5],s.wakeIn[6],s.wakeIn[7],s.talked);
     }
 };
 } // namespace m7

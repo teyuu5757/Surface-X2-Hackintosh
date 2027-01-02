@@ -15,6 +15,7 @@
 #else
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #endif
+#include "Doze.h"
 #include "SurfaceTurnip.h"
 #include "X285Lists.h"
 
@@ -26,6 +27,22 @@ enum : uint32_t {StreamFaults=0x20000,RouteMask=0x300ff,TlbBudget=262144};
 /* TCR2.AS, 16 bits of ASID, and SCTLR.CFIE, an interrupt for a fault: the Surface's bank has had neither (GpuMemory.h, bind). */
 enum : uint32_t {WideAsid=1u<<4,FaultInterrupt=1u<<6,CoherentWalk=1u<<14};
 
+struct DozeIo {
+    static constexpr uint32_t patience=1000;
+#ifdef GPU_HOST_TEST
+    static constexpr uint32_t belt=1000000;             /* so that a call that gets lost is seen */
+#else
+    static constexpr uint32_t belt=100;
+#endif
+    static void between() {}
+    static bool stopped();
+    static bool busy();
+    static void pause();
+    static void arm(const void *event,uint32_t ms) {GpuAssertWait(const_cast<void *>(event),GpuDeadlineAfterNs(uint64_t(ms)*1000000),false);}
+    static void sleep() {GpuBlock();}
+    static void disarm() {GpuClearWait();}
+    static void wake(void *event) {GpuWakeup(event);}
+};
 struct Turnip {
     turnip::Setup setup{};
     NativeAdrenoGpuContext context;
@@ -69,11 +86,12 @@ struct Turnip {
         bool armed=false;
     } pace;
     /* A program's job after a rest (handed): when the last one came, whether the service thread has not taken note yet, how often. */
-    struct {uint64_t last=0;uint32_t wish=0,count=0;} lift;
+    struct {uint64_t last=0,from=0;uint32_t count=0;} lift;
     /* Writes that the GMU has dropped because the GPU was off (fenceStatus): since when this one is given again, and what has come of them. */
-    struct {uint64_t from=0;turnip::Wakes all{};} wake;
-    /* ../GpuTrial.h, napLook: who holds the GPU for a job or is at its tables; it sleeps, or is about to; somebody waits for it. */
-    struct {uint32_t users=0,on=0,wanted=0;} nap;
+    struct {uint64_t from=0;uint32_t rested=0;turnip::Wakes all{};} wake;
+    uint64_t ended=0;                                   /* when a job's end was noticed the last time */
+    /* Who holds the GPU, and its sleep for a dark display (../GpuTrial.h, napLook). */
+    Doze<DozeIo> nap;
     turnip::Hang hang=turnip::NoHang;
     bool halted=false;                                  /* between halt() and revive(): the GPU's registers are not there */
 };
@@ -265,11 +283,17 @@ int fenceStatus(void *,int clear,uint32_t *status)
     *status=rd(A8XX_GMUAO_AHB_FENCE_STATUS);
     /* Under the rings' lock, as every write of a pointer. */
     auto &w=g->wake;
-    if(*status) {if(!w.from)w.from=GpuNow()|1;}
+    if(*status) {
+        if(!w.from) {
+            const uint64_t ended=__atomic_load_n(&g->ended,__ATOMIC_RELAXED);
+            w.from=GpuNow()|1;w.rested=ended && w.from>ended?uint32_t(GpuAbsToNs(w.from-ended)/1000):0;
+        }
+    }
     else if(w.from) {
         const uint32_t us=uint32_t(GpuAbsToNs(GpuNow()-w.from)/1000);
         w.from=0;
         ++w.all.count;w.all.sum+=us;if(w.all.most<us)w.all.most=us;
+        if(g->setup.bus.woke)g->setup.bus.woke(g->setup.bus.cookie,us,w.rested);
     }
     if(clear && *status)wr(A8XX_GMUAO_AHB_FENCE_STATUS_CLR,A830_AHB_FENCE_STATUS_CLR_VALUE);
     return 0;
@@ -281,33 +305,13 @@ void ringDelay(void *,uint32_t us)
 }
 
 /* ---- What the core asks about power: the Surface's GPU is awake, but for a dark display with nothing to do (doze) ------------ */
-bool asleep() {return __atomic_load_n(&g->nap.on,__ATOMIC_SEQ_CST);}
-void release(void *) {__atomic_sub_fetch(&g->nap.users,1u,__ATOMIC_SEQ_CST);}
-/* On a thread that holds no lock of the core's: a program's, or the one that awake() has the work handed to. The service's own never comes here while it sleeps. */
-IOReturn acquire(void *)
-{
-    auto &n=g->nap;
-    for(;;) {
-        /* First counted, then looked: doze() does it the other way round. */
-        __atomic_add_fetch(&n.users,1u,__ATOMIC_SEQ_CST);
-        const bool stopped=g->stopped;
-        if(!stopped && !asleep())return kIOReturnSuccess;
-        release(nullptr);
-        if(stopped)return kIOReturnNotResponding;
-        __atomic_store_n(&n.wanted,1u,__ATOMIC_SEQ_CST);
-        __atomic_store_n(&g->lift.wish,1u,__ATOMIC_SEQ_CST);
-        GpuWakeup(&g->lift.wish);
-        GpuAssertWait(&n.on,GpuDeadlineAfterNs(100000000),false);
-        if(asleep() && !g->stopped)GpuBlock();else GpuClearWait();
-    }
-}
-bool awake(void *) {return !g->stopped && !asleep();}
-/* Everybody goes on. */
-void rouse()
-{
-    __atomic_store_n(&g->nap.on,0u,__ATOMIC_SEQ_CST);
-    GpuWakeup(&g->nap.on);
-}
+bool DozeIo::stopped() {return __atomic_load_n(&g->stopped,__ATOMIC_SEQ_CST);}
+bool DozeIo::busy() {return turnip::pending();}
+void DozeIo::pause() {delay(1);}
+/* On a program's thread, or the one that awake() has the work handed to. The service's own never comes here while the GPU sleeps. */
+IOReturn acquire(void *) {return g->nap.acquire()?kIOReturnSuccess:kIOReturnNotResponding;}
+void release(void *) {g->nap.release();}
+bool awake(void *) {return g->nap.awake();}
 void placed(void *) {}
 /* Whoever waits looks by itself, unless the interrupt is relied on. */
 bool polled(void *) {return __atomic_load_n(&g->line.how,__ATOMIC_ACQUIRE)!=turnip::Rely;}
@@ -363,6 +367,7 @@ uint32_t numbers()
 void noticed()
 {
     auto &l=g->line;
+    __atomic_store_n(&g->ended,GpuNow(),__ATOMIC_RELAXED);
     __atomic_store_n(&l.known,numbers(),__ATOMIC_SEQ_CST);
     const uint64_t told=__atomic_exchange_n(&l.seen,uint64_t(0),__ATOMIC_ACQ_REL);
     if(!told)return;
@@ -379,11 +384,12 @@ void noticed()
  * Until 27.3-1.1.12 the rest was that of all programs together. Beside a film, which hands in jobs all the time, nobody's first job ever came after one (measured: half a millisecond took 1.5 to 2.0). */
 void handed(uint64_t rested)
 {
-    __atomic_store_n(&g->lift.last,GpuNow(),__ATOMIC_RELEASE);
+    const uint64_t now=GpuNow();
+    __atomic_store_n(&g->lift.last,now,__ATOMIC_RELEASE);
     if(rested<GpuNsToAbs(turnip::RestNs))return;
+    __atomic_store_n(&g->lift.from,now,__ATOMIC_RELEASE);
     add(g->lift.count);
-    __atomic_store_n(&g->lift.wish,1u,__ATOMIC_SEQ_CST);
-    GpuWakeup(&g->lift.wish);
+    g->nap.call();
 }
 /* The handler, on whichever CPU has it, with interrupts off. As A830Irq::primary of upstream (onepluspad-2pro-macos, adreno830/A830Irq.cpp): read,
  * clear what was read, then act; what needs a thread goes to one. Only the two bits that are let through are ever cleared. */
@@ -830,32 +836,23 @@ uint32_t start(const Setup &setup,Report &report)
 void rest(uint32_t ms)
 {
     if(!g) {GpuSleepUs(ms*1000);return;}
-    /* First the wait, then the look: a job that comes between the two ends it. */
-    GpuAssertWait(&g->lift.wish,GpuDeadlineAfterNs(uint64_t(ms)*1000000),false);
-    if(__atomic_load_n(&g->lift.wish,__ATOMIC_SEQ_CST))GpuClearWait();else GpuBlock();
+    g->nap.rest(ms);
 }
-bool lifted() {return g && g->running && __atomic_exchange_n(&g->lift.wish,0u,__ATOMIC_ACQ_REL);}
+bool lifted() {return g && g->running && g->nap.called();}
+bool calling() {return g && g->running && g->nap.calling();}
+uint32_t sinceLift()
+{
+    const uint64_t from=g?__atomic_load_n(&g->lift.from,__ATOMIC_ACQUIRE):0,now=GpuNow();
+    return from && now>from?uint32_t(GpuAbsToNs(now-from)/1000):0;
+}
 uint32_t lifts() {return g?__atomic_load_n(&g->lift.count,__ATOMIC_RELAXED):0;}
 void hurry()
 {
-    if(!g)return;
-    __atomic_store_n(&g->lift.wish,1u,__ATOMIC_SEQ_CST);
-    GpuWakeup(&g->lift.wish);
+    if(g)g->nap.call();
 }
 Wakes wakes() {return g?g->wake.all:Wakes{};}
-bool doze()
-{
-    if(!g || !g->running || g->halted || pending())return false;
-    auto &n=g->nap;
-    __atomic_store_n(&n.wanted,0u,__ATOMIC_SEQ_CST);
-    __atomic_store_n(&n.on,1u,__ATOMIC_SEQ_CST);
-    /* Who came before puts a job on a ring, in microseconds, and then there is one. */
-    for(unsigned i=0;i<1000 && __atomic_load_n(&n.users,__ATOMIC_SEQ_CST);++i)delay(1);
-    if(!__atomic_load_n(&n.users,__ATOMIC_SEQ_CST) && !pending())return true;
-    rouse();
-    return false;
-}
-bool wanted() {return g && __atomic_load_n(&g->nap.wanted,__ATOMIC_SEQ_CST);}
+bool doze() {return g && g->running && !g->halted && g->nap.begin();}
+bool quiet(uint32_t ms) {return g && g->nap.quiet(ms);}
 uint32_t alone()
 {
     const uint64_t last=g?__atomic_load_n(&g->lift.last,__ATOMIC_ACQUIRE):0,now=GpuNow();
@@ -912,7 +909,7 @@ uint32_t revive(bool blame,Report &report,Given &given)
     __atomic_store_n(&l.barred,0u,__ATOMIC_SEQ_CST);
     if(l.before!=HeedNot)(void)heed(Heed(l.before));         /* if it fails, it says so in fault, and all goes on by looking */
     report.step=Running;
-    rouse();                                            /* before retired(), which gives the GPU what has been waiting */
+    g->nap.rouse();                                     /* before retired(), which gives the GPU what has been waiting */
     g->device.halt(false);
     g->device.retired();
     return 0;
@@ -978,8 +975,8 @@ size_t describe(char *out,size_t size) {return g && g->core?g->device.describe(o
 void stop()
 {
     if(!g || g->stopped)return;
-    g->stopped=true;g->running=false;
-    rouse();
+    __atomic_store_n(&g->stopped,true,__ATOMIC_SEQ_CST);g->running=false;
+    g->nap.rouse();
     /* First of all nobody is called any more: the line at the controller, then the GPU's part, while its registers may still be touched. */
     if(g->line.listens) {
         __atomic_store_n(&g->line.how,uint32_t(HeedNot),__ATOMIC_RELEASE);

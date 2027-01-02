@@ -79,15 +79,15 @@ int main()
         g.refused=g.refusedAt=~0u;
         for (auto &n:g.passed) n=~0u;
         OffNote::say(s,g,struct_wakes{~0u,~0u,~0u},~0u);
-        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room-1 && text.rfind("waits=ffffffff")+14==text.size() && text.find(" refusedat=ffffffff ")!=std::string::npos);
+        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room-1 && text.rfind(" talked=4294967295")+18==text.size() && text.find("which=ffffffff,ffffffff,ffffffff spoilt=4294967295 restms=")!=std::string::npos && text.find(" refusedat=ffffffff ")!=std::string::npos);
     }
     {
         using m7::PictureNote;
         for (uint32_t *v:{&PictureNote::why,&PictureNote::row,&PictureNote::base,&PictureNote::beat,&PictureNote::hold,&PictureNote::calls,&PictureNote::lifts,&PictureNote::raised,&PictureNote::lowered,
-            &PictureNote::streams,&PictureNote::low,&PictureNote::votes,&PictureNote::vote,&PictureNote::voteMost}) *v=~0u;
+            &PictureNote::streams,&PictureNote::low,&PictureNote::votes,&PictureNote::vote,&PictureNote::voteMost,&PictureNote::lifted,&PictureNote::seen,&PictureNote::seenMost,&PictureNote::set,&PictureNote::setMost}) *v=~0u;
         for (unsigned k=0;k<4;k++) for (unsigned i=0;i<8;i++) PictureNote::in[k][i]=PictureNote::ends[k][i]=~0u-i;
-        assert(!ask("surface_gpu_pictures",nullptr,&text) && text.size()<1100 && text.find(" full=4294967295,4294967294,")!=std::string::npos && text.find(" lowshared=4294967295,")!=std::string::npos &&
-            text.find(" endslow=4294967295,")!=std::string::npos && text.rfind(",4294967288")+11==text.size());
+        assert(!ask("surface_gpu_pictures",nullptr,&text) && text.size()<1200 && text.find(" full=4294967295,4294967294,")!=std::string::npos && text.find(" lowshared=4294967295,")!=std::string::npos &&
+            text.find(" endslow=4294967295,")!=std::string::npos && text.rfind(",4294967288 lifted=")!=std::string::npos && text.rfind(" setmost=4294967295")+19==text.size());
     }
     puts("the GPU's switches take what sysctl(8) writes: ok");
 }

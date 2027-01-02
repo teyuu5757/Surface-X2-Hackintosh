@@ -7,13 +7,14 @@
 //   Still       2 ms of work ten times a second, no pictures
 // and every few seconds one of: a small program (13 ms at 3436 MHz that two threads take in turns; the kernel tells of it), a calculation of 223 ms at 4032 MHz on one thread, 60 ms on each of twelve, or
 // a thread that works for 2 ms and waits for 1, sixty times, as one that reads a file does.
+//   Mixed   what came between on the Surface beside a film (27.3-1.1.11, every two seconds or so): 40 requests to the disk at once, a thread with 20 ms of work, six with 4 ms, a small program
 // The power is for comparing only. At rest 0.055 W for the slower group at 355 MHz and 0.25 at 3072, as measured; the rest is set so that the wallpaper takes 1.9 W as it was and 0.5 W in the saver.
 struct Desk {
     enum Scene : unsigned { Wallpaper, Drag, Still };
-    enum Event : unsigned { None, Program, Single, Twelve, Waits };
+    enum Event : unsigned { None, Program, Single, Twelve, Waits, Mixed };
     static constexpr unsigned stride = 50, threads = 20;
     Scene scene = Wallpaper;
-    Event event = None;
+    Event event = None, kind = None;    // KIND: what is going on just now
     unsigned every = 5000;              // milliseconds from one event to the next
     struct Thread { double left = 0; int core = -1; uint64_t ready = 0; } thread[threads];     // LEFT: MHz times microseconds
     int on[12];
@@ -49,10 +50,14 @@ struct Desk {
         if (event != None && !began && now >= last + every * 1000ull + 7900 * (events % 7)) {
             began = last = now;
             ++events;
-            if (event == Program) { chain = 9; wake(6, 13000. * 3436 / 9); if (surface_clock_slow) wanted = wanted | 1u << 31; }
+            kind = event != Mixed ? event : events % 4 == 0 ? Program : None;
+            if (event == Mixed && events % 4 == 1) { surface6::board.disk += 40; wake(8, 3000. * 3436); }
+            else if (event == Mixed && events % 4 == 2) wake(8, 20000. * 3436);
+            else if (event == Mixed && events % 4 == 3) for (unsigned i = 0; i < 6; ++i) wake(8 + i, 4000. * 3436);
+            if (kind == Program) { chain = 9; wake(6, 13000. * 3436 / 9); if (surface_clock_slow) wanted = wanted | 1u << 31; }
             else if (event == Single) wake(8, 223000. * 4032);
             else if (event == Waits) { chain = 60; pauseTo = now; }
-            else for (unsigned i = 0; i < 12; ++i) wake(8 + i, 60000. * 4032);
+            else if (event == Twelve) for (unsigned i = 0; i < 12; ++i) wake(8 + i, 60000. * 4032);
         }
         if (hands && now >= touched + hands * 1000ull) { touched = now; surface6::board.inputAt = unsigned(now / 1000); if (surface6::board.calm) wanted = wanted | 1u << 30; }
         if (touched && surface6::board.calm && now < touched + 200000 && hw.mhz(hw.cores & 0xfc0 ? 6 : 0) < 3000) waited = std::max(waited, double(now - touched));
@@ -96,7 +101,7 @@ struct Desk {
         if (picture && thread[0].left <= 0) { if (now + us - picture > most) most = now + us - picture; picture = 0; }
         if (began) {
             if (event == Waits && chain && !busy(6, 8)) { if (now >= pauseTo + 1000) { wake(6, 2000. * 3436); --chain; } } else if (event == Waits) pauseTo = now;
-            if (event == Program && chain && !busy(6, 8)) { if (--chain) wake(6 + chain % 2, 13000. * 3436 / 9); }
+            if (kind == Program && chain && !busy(6, 8)) { if (--chain) wake(6 + chain % 2, 13000. * 3436 / 9); }
             if (!chain && !busy(6, threads)) { took.push_back(unsigned(now + us - began)); began = 0; }
         }
         hw.us += us;

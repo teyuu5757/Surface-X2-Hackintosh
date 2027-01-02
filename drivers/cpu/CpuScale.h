@@ -254,6 +254,8 @@ private:
 //   One: the faster group alone. A burst needs only its clock, nothing has to move.
 //   All: when that is not enough.
 // Up at once, down when none of the signs has come for CALMMS, and for LITTLEMS before work has to move to the other group.
+// 27.3-1.1.17: on the Surface Little was left 30 to 60 times a minute beside a film, each time for a second or so: 40 requests to the disk in one look, a thread that works for 20 ms. Most of it is over
+// before the other group has begun. So the disk and a thread that works on have to be there in a second look too; they get the clock at once all the same (CpuGovernor).
 struct CpuQuiet {
     enum Who : unsigned { All, One, Little };
     enum Why : unsigned { Calm, Input, Program, Busy, Crowd, Work, Disk, Off, Reasons };
@@ -264,24 +266,30 @@ struct CpuQuiet {
     unsigned inputFor() const { return soon ? inputSoonMs : inputMs; }
     // WORK: what all cores do on the average of some looks, in MHz: every picture is a burst. Six cores at 2200 MHz have 13200; a film or a moving wallpaper takes about 1500. CROWD: percent, of six cores,
     // in one look.
-    static constexpr unsigned enterWork = 3600, leaveWork = 7200, littleWork = 3000, crowd = 420;
+    static constexpr unsigned enterWork = 3600, leaveWork = 7200, littleWork = 3000, outgrown = 4500, crowd = 420;
     static constexpr unsigned steady = 1700;    // MHz that one core does on the average: a film has 500, a picture at every refresh 1400. Who has more waits now and then, but not for long
+    // Who has as much as a picture at every refresh needs, or nearly, does not get there at all: a window that moves by itself lost a picture as its work went to the other group (27.3-1.1.11, measured).
+    static constexpr unsigned light = 1000;
     unsigned who = All, why = Off, since = 0, changes = 0, work = 0, reasons[Reasons]{};
+    unsigned insists = 0;       // so many looks in a row had a thread that works on
 
     // LEVEL: the switch, 0 off, 1 down to One, 2 down to Little. The signs are those since the last call.
-    struct Signs { bool input, program, busy, disk; unsigned crowded, work; };
+    // STEADY: what the busiest core does on the average, in MHz.
+    struct Signs { bool input, program, busy, disk; unsigned crowded, work, steady; };
     // Another mode: it begins with all cores, and what has been counted stays.
-    void leave(unsigned nowMs) { who = All; why = Off; since = nowMs; work = 0; }
+    void leave(unsigned nowMs) { who = All; why = Off; since = nowMs; work = insists = 0; }
     unsigned look(unsigned level, const Signs &s, unsigned nowMs, bool whole = true)
     {
         if (!level) { work = 0; return go(All, Off, nowMs); }
         if (whole) work = (7 * work + s.work + 4) / 8;
+        insists = s.busy ? insists + 1 : whole ? 0 : insists;
         if (s.crowded >= crowd || work > leaveWork || s.disk) return go(All, s.disk ? Disk : s.crowded >= crowd ? Crowd : Work, nowMs, true);
         if (who == All) {
             if (work > enterWork) since = nowMs;
             return nowMs - since >= (soon ? calmSoonMs : calmMs) ? go(One, Calm, nowMs) : who;
         }
-        if (s.input || s.program || s.busy || work > littleWork) return go(One, s.input ? Input : s.program ? Program : s.busy ? Busy : Work, nowMs, true);
+        const bool busy = insists >= 2, much = who == Little ? work > outgrown : work > littleWork || s.steady > light;
+        if (s.input || s.program || busy || much) return go(One, s.input ? Input : s.program ? Program : busy ? Busy : Work, nowMs, true);
         return level > 1 && who == One && nowMs - since >= (soon ? littleSoonMs : littleMs) ? go(Little, Calm, nowMs) : level == 1 && who == Little ? go(One, Off, nowMs) : who;
     }
 private:
@@ -312,12 +320,15 @@ struct DiskWatch {
     static constexpr unsigned few = 4, holdMs = 100, many = 24;
     unsigned seen = 0, last = 0;
     bool hard = false;              // 27.3-1.1.11: MANY in this look. What a film or a page reads by the way is less, and no reason for all cores and the usual clock
+    bool on = false;                // 27.3-1.1.17: and in the one before: only then all cores are worth it
     bool look(unsigned requests, unsigned nowMs)
     {
         const unsigned more = requests - seen;
         seen = requests;
         if (more >= few) last = nowMs ? nowMs : 1;
-        hard = more >= many && more < 1u << 31;
+        const bool now = more >= many && more < 1u << 31;
+        on = now && hard;
+        hard = now;
         return last && nowMs - last < holdMs;
     }
 };

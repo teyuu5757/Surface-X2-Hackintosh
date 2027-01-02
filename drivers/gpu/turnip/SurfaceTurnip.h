@@ -62,6 +62,8 @@ struct Bus {
     void (*let)(void *);
     uint32_t (*alive)(void *);
     void (*done)(void *);
+    // A job has found it off: how long until it took the job, and how long it had had none before, in microseconds. On the thread that hands the job in, with the rings locked. May be null.
+    void (*woke)(void *,uint32_t us,uint32_t rested);
 };
 
 struct Setup {
@@ -118,16 +120,19 @@ bool round();
 constexpr uint64_t RestNs=150000000;
 void rest(uint32_t ms);
 bool lifted();
+bool calling();                         // the same, but it stays true
+// How long ago, in microseconds, the last job was handed in that called for the clock.
+uint32_t sinceLift();
 uint32_t lifts();                   // how often, since the start
 // 27.3-1.1.7, for GpuEase.h. hurry(): ends the rest the same way, from another thread of the driver's. alone(): microseconds since a program last gave the GPU a job.
 void hurry();
 uint32_t alone();
 // 27.3-1.1.12: how often a write for a new job found the GPU off, and how long it took until one was taken, in microseconds: in all and at the most.
 struct Wakes {uint32_t count,sum,most;};
-// The GPU is put to sleep as a whole (../GpuTrial.h, napLook). DOZE: nobody gives it a job from now on; false: somebody is at it, and nothing has changed. Who has a job for it waits, and is WANTED. Then
-// halt() and, when it is to come back, revive(), which lets everybody go on; or stop().
+// The GPU is put to sleep as a whole (../GpuTrial.h, napLook). DOZE: nobody gives it a job from now on; false: somebody is at it, and nothing has changed. Who has a job for it waits. Then
+// halt(), and QUIET() for as long as it may: it rests for MS at most, and is true while nobody waits. To come back, revive(), which lets everybody go on; or stop(). Doze.h has all of it.
 bool doze();
-bool wanted();
+bool quiet(uint32_t ms);
 Wakes wakes();
 // 27.3-0.8.2. Why round() was false: a register did not take a write of the driver's; a switch of rings has taken five seconds, for a program's work
 // does not make room; the command processor stood still for as long with nothing busy behind it.
