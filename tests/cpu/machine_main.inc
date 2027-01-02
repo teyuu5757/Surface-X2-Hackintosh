@@ -245,8 +245,8 @@ static Seen lockScreen(int floor, int gap, bool tell)
 #define SAYS(x) (hw.has(x) != nullptr)
 int main(int argc, char **argv)
 {
-    // As the driver starts since 27.3-1.1.12. What follows says itself which rule it is about.
-    assert(quietWanted == 1);
+    // As the driver starts since 27.3-1.1.18. What follows says itself which rule it is about.
+    assert(quietWanted == 2);
     quietWanted = 0;
     if (argc > 1 && !strcmp(argv[1], "desk")) {
         deskSeconds = 90;
@@ -445,6 +445,12 @@ int main(int argc, char **argv)
     // Switched off in the middle: as it was before.
     { const Worth w = atDesk(2, Desk::Wallpaper, Desk::None, argc > 1, 8); assert(w.stood[2] > 5000 && hw.cores == ~0ull && hw.mhz(6) > 3400 && hw.mhz(0) > 3000 && !surface6::board.calm); }
     // From each arrangement into every mode and back; the scheduler's own checks are in machine.inc.
+    // The saving and the performance mode know no levels: the same to the last figure with 1 and 2, and with 0 but for the first 30 ms, until the mode that is wanted has been read.
+    for (const unsigned mode : {1u, 2u}) for (const auto event : {Desk::None, Desk::Program}) {
+        const Worth none = atDesk(0, Desk::Wallpaper, event, argc > 1, mode), one = atDesk(1, Desk::Wallpaper, event, argc > 1, mode), two = atDesk(2, Desk::Wallpaper, event, argc > 1, mode);
+        assert(two.watts == one.watts && two.first == one.first && two.second == one.second && two.event == one.event && two.most == one.most && !two.stood[1] && !two.stood[2]);
+        assert(std::abs(one.watts - none.watts) < none.watts / 1000 && one.event == none.event && one.most == none.most);
+    }
     for (const int quiet : {1, 2}) { const Worth w = atDesk(quiet, Desk::Wallpaper, Desk::Program, argc > 1, 9); assert(w.stood[quiet] > 3000 && hw.cores == (quiet == 2 ? 0x3full : 0xfc0ull)); }
     // 27.3-1.1.14: cores without work have the lowest clock.
     for (const int wrong : {-1, 2}) { sysctl_req r{&wrong, -1}; assert(idleSwitch(nullptr, nullptr, 0, &r) == EINVAL && !idleWanted); }
