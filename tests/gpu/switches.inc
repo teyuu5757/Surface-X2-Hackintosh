@@ -68,8 +68,8 @@ int main()
     for (const char *wrong:{"0","10","-1"}) assert(ask("surface_gpu_most",wrong)==EINVAL && m7::mostWish==9);
     for (const char *percent:{"50","100","150","0"}) assert(!ask("surface_gpu_ease",percent) && m7::easeWish==unsigned(atoi(percent)));
     for (const char *wrong:{"1","49","151","-75"}) assert(ask("surface_gpu_ease",wrong)==EINVAL && !m7::easeWish);
-    for (const char *us:{"1","100","300","20000","0"}) assert(!ask("surface_gpu_off",us) && m7::offWished==unsigned(atoi(us)));
-    for (const char *wrong:{"2","99","20001","-300"}) assert(ask("surface_gpu_off",wrong)==EINVAL && !m7::offWished);
+    for (const char *us:{"1","2","100","300","20000","0"}) assert(!ask("surface_gpu_off",us) && m7::offWished==unsigned(atoi(us)));
+    for (const char *wrong:{"3","99","20001","-300"}) assert(ask("surface_gpu_off",wrong)==EINVAL && !m7::offWished);
     // The longest text there is fits, with its zero.
     {
         using namespace m7;
@@ -78,7 +78,7 @@ int main()
         OffGate g;
         g.refused=g.refusedAt=~0u;
         OffNote::say(s,g,struct_wakes{~0u,~0u,~0u});
-        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room-1 && text.rfind("wakemost=4294967295")+19==text.size() && text.find(" refusedat=ffffffff ")!=std::string::npos);
+        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room-1 && text.rfind("napwhy=ffffffff")+15==text.size() && text.find(" refusedat=ffffffff ")!=std::string::npos);
     }
     {
         using m7::PictureNote;

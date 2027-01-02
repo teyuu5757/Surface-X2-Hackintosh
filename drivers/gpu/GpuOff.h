@@ -17,6 +17,8 @@
 //
 // debug.surface_gpu_off: 0, as ever; 100 to 20000, GX may go off after so many microseconds; 1, the rehearsal: everybody votes and the gate counts, but the GMU is told nothing, and GX stays on. An access
 // that has no vote goes through then, and is only counted. Nothing can happen in it that does not happen without it.
+// 2, another way to the same end, which all of Linux's drivers for these GPUs have: the whole GPU is taken down and started anew (slumber). Linux does it 66 ms after the last job. Here coming back takes some
+// 30 to 40 ms (inferred: 28 ms of them are the GMU's answer to its first vote, measured at a start), so it is for a dark display alone, when there has been no job for two seconds (GpuTrial.h, napLook).
 #pragma once
 #include <stdint.h>
 #ifdef KERNEL
@@ -53,8 +55,8 @@ struct OffState {
     // NONOTE: no word on the disk, no trial; DIED: the last time that it was on, this machine ended without a word; REFUSED, NOANSWER: the GMU's firmware; DIFFERS: registers were not as before; HUNG: the GPU
     // had to be started anew; NOVOTE: somebody came to a register without one.
     enum Why : unsigned {None,NoNote,Died,Refused,NoAnswer,Differs,Hung,NoVote};
-    static constexpr unsigned rehearse=1, least=100, most=20000;
-    static constexpr bool allowed(int us) {return !us || us==int(rehearse) || (us>=int(least) && us<=int(most));}
+    static constexpr unsigned rehearse=1, slumber=2, least=100, most=20000;
+    static constexpr bool allowed(int us) {return !us || us==int(rehearse) || us==int(slumber) || (us>=int(least) && us<=int(most));}
     unsigned state=Not, why=None;
     unsigned us=0;                                  // what is in force, as in the switch
     unsigned looks=0, entries=0;                    // how often the service's thread looked; how often GX was off and had been on at the look before
@@ -63,6 +65,8 @@ struct OffState {
     unsigned closed=0;                              // the interrupt's handler found GX off, or going
     unsigned unlike=0, unlikeAt=0, was=0, is=0;     // registers that were another after the first time, and the first of them, with its pipe above bit 16
     unsigned compared=0, tries=0;                   // ENTRIES at the last comparison; comparisons that found a difference
+    unsigned naps=0, napMs=0, napDown=0, napUp=0;   // the whole GPU: how often, how long in all, and microseconds for the way down and the way up, each at the most
+    unsigned napWhy=0;                              // what went wrong: DrainState's reason, bit 8 once GX had been let go, from bit 12 on the recovery's last step, from bit 16 on that of the GMU's start
     bool wasDark=false;
     unsigned at=0;
     void look(bool dark_,unsigned now) {
@@ -73,7 +77,7 @@ struct OffState {
 };
 // The same for everybody else: a copy from the service's last look, for the driver's own may go.
 struct OffNote {
-    static constexpr size_t room=420;
+    static constexpr size_t room=520;
     static inline OffState last;
     static inline uint32_t refused, refusedAt, wakes, wakeSum, wakeMost;
     template<class W> static void say(const OffState &s,const OffGate &g,const W &w) {
@@ -84,7 +88,7 @@ struct OffNote {
     static int print(char (&text)[room]) {
         const OffState &s=last;
         return snprintf(text,room,"v=1 state=%u why=%u us=%u looks=%u entries=%u seenms=%u offms=%u holds=%u held=%u longest=%u closed=%u refused=%u refusedat=%x unlike=%u unlikeat=%x was=%x is=%x wakes=%u wakeus=%u "
-            "wakemost=%u",s.state,s.why,s.us,s.looks,s.entries,unsigned(s.seen/1000),unsigned(s.dark/1000),s.holds,s.held,s.longest,s.closed,refused,refusedAt,s.unlike,s.unlikeAt,s.was,s.is,wakes,wakeSum,wakeMost);
+            "wakemost=%u naps=%u napms=%u napdown=%u napup=%u napwhy=%x",s.state,s.why,s.us,s.looks,s.entries,unsigned(s.seen/1000),unsigned(s.dark/1000),s.holds,s.held,s.longest,s.closed,refused,refusedAt,s.unlike,s.unlikeAt,s.was,s.is,wakes,wakeSum,wakeMost,s.naps,s.napMs,s.napDown,s.napUp,s.napWhy);
     }
 };
 } // namespace m7
