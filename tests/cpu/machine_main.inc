@@ -224,7 +224,7 @@ int main(int argc, char **)
         assert(surface_clock_slow == 0xfff);
     });
     run(M::OnBattery, nullptr, 80, [] { assert(!surface_clock_slow); });        // at the highest level nobody has to ask
-    // 27.3-1.1.8, debug.surface_floor: with pictures the second group stays at the clock of its start, 3436 MHz, or as low as somebody lets it; not while the disk works, and with the switch at 0 as before.
+    // 27.3-1.1.7, debug.surface_floor: with pictures the second group stays at the clock of its start, 3436 MHz, or as low as somebody lets it; not while the disk works, and with the switch at 0 as before.
     for (const int wrong : {999, 4001, -1}) { sysctl_req r{&wrong, -1}; assert(floorSwitch(nullptr, nullptr, 0, &r) == EINVAL && !r.got && !floorWanted); }
     films = true;
     run(M::Good, "ok", 60, [] { assert(hw.mhz(6) >= 3400 && hw.mhz(6) < 3460 && hw.mhz(0) >= 3000 && hw.mhz(0) < 3100); });

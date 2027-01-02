@@ -36,7 +36,7 @@ struct CpuGovernor {
     unsigned wish = 0, since = 0;   // the highest wish of the time before a step down
     unsigned cap = 0;           // by the temperature
     unsigned boot = 0;          // the place that the firmware has chosen
-    unsigned floor = 0;         // 27.3-1.1.8, debug.surface_floor: the lowest clock with frames, in MHz; 0: lively()
+    unsigned floor = 0;         // 27.3-1.1.7, debug.surface_floor: the lowest clock with frames, in MHz; 0: lively()
 
     void table(unsigned n, const unsigned *khz, unsigned now)
     {

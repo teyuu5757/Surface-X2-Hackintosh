@@ -169,7 +169,7 @@ int main() {
         Plant a=mode(7);assert(!a.g.mode);
     }
     {
-        // 27.3-1.1.8, debug.surface_floor. The second group with pictures and little work: 3436 MHz as it was, lower only if somebody asks for it, never higher, and never below its first level.
+        // 27.3-1.1.7, debug.surface_floor. The second group with pictures and little work: 3436 MHz as it was, lower only if somebody asks for it, never higher, and never below its first level.
         const auto least=[](unsigned floor,bool frames,unsigned mode,unsigned work=0) {Plant a;a.g.at=a.g.turn(mode,false,a.p,a.now);a.g.floor=floor;return a.run(work,4000,frames);};
         assert(least(0,true,0)==3432 && least(4000,true,0)==3432 && least(3000,true,0)<3432 && least(3000,true,0)>=3000 && least(1800,true,0)>=1800 && least(1800,true,0)<2200);
         for (unsigned m=1;m<Shared::Modes;m++) assert(least(1800,true,m)==least(0,true,m));             // the other modes have their own

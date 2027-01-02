@@ -13,7 +13,7 @@ extern "C" void sched_perfcontrol_update_recommended_cores_reason(uint64_t cores
 
 SYSCTL_DECL(_debug);
 static int coresWanted = 1;
-// 27.3-1.1.8, "sysctl debug.surface_floor": the lowest clock in MHz that a group keeps while pictures are shown and the disk rests (Governor::held in CpuScale.h). 1000 to 4000; 0, as after every
+// 27.3-1.1.7, "sysctl debug.surface_floor": the lowest clock in MHz that a group keeps while pictures are shown and the disk rests (Governor::held in CpuScale.h). 1000 to 4000; 0, as after every
 // start: what the firmware has started the group with, and 3000 at the least.
 static int floorWanted = 0;
 static int floorSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)

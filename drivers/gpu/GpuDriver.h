@@ -83,7 +83,7 @@ struct Device {
     FirstLight light={};
     // Of the worker thread. Its deepest calls are the synchronous journal writes.
     StackGauge gauge{};
-    // 27.3-1.1.7: how much of a refresh each picture took of the GPU, under 25, 40, 55, 70, 85, 100 and 120 percent and more; 1.1.8: and how long before the panel's next step it ended, in
+    // 27.3-1.1.7: how much of a refresh each picture took of the GPU, under 25, 40, 55, 70, 85, 100 and 120 percent and more, and how long before the panel's next step it ended, in
     // eighths of a refresh. Each at the rule's row, at a lower one, and while programs have the GPU work. Then what a lower clock would have been beside programs (GpuEase.h).
     // Not inlined: it would be on the stack of everything that the service's thread calls.
     __attribute__((noinline)) void pictured(const Pictures &p) {

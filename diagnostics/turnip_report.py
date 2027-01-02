@@ -87,7 +87,7 @@ def journal(data):
             found["desk"].append({key: int(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
         elif rest.startswith("ease "):        # since 27.3-1.1.7: what each picture took of a refresh, and the lower clock for films (GpuEase.h)
             found["ease"].append({key: numbers(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
-        elif rest.startswith(("pictures ", "would ")) and found["ease"]:       # since 27.3-1.1.8 in lines of their own behind it
+        elif rest.startswith(("pictures ", "would ")) and found["ease"]:       # since 27.3-1.1.7 in lines of their own behind it
             name, _, parts = rest.partition(" ")
             row = {key: numbers(value) for key, value in (part.split("=", 1) for part in parts.split())}
             if name == "would":
