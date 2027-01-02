@@ -4,6 +4,7 @@
 // Included by SurfaceHost.cpp.
 //
 //   sudo sysctl debug.surface_usb_rest=1     an empty USB-C socket's controller rests; 0: as after every start
+//   sudo sysctl debug.surface_usb_rest=2     and while both do, the supply that only they need at nominal goes one step down (UsbSupply.h)
 //   sysctl debug.surface_usb_rest            what became of it. That reads no register
 //
 // Only with the system on the internal disk, for otherwise one of the two is the controller of the disk that the machine runs from.
@@ -14,6 +15,9 @@
 #pragma once
 #include <IOKit/IOLocks.h>
 #include "UsbRest.h"
+#include "UsbSupply.h"
+#include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include "../../platform/DataNote.h"
 #include "../../platform/Platform.h"
 #include "../../platform/Shared.h"
@@ -36,6 +40,7 @@ struct UsbRestPort {
     unsigned step = 0, why = 0, times = 0, seconds = 0, fell = 0, slowest = 0;
     unsigned seen = 0;                          // the last state(), for who has no right to DRIVER
     bool running = false;                       // its thread
+    bool calm = false;                          // it rests and has been through its trial; for the supply, under RAIL
     UsbRestPort(SurfaceController &c, unsigned w) : controller(c), which(w) {}
 
     // For UsbRest.h. The controller's mapping ends before its own settings.
@@ -59,16 +64,29 @@ struct UsbRestPort {
         return globals && driver && controller.regs;
     }
 };
+// The supply of both, for UsbSupply.h.
+struct UsbRestSupply {
+    surface6::UsbSupply<UsbRestSupply> step{*this};
+    unsigned level = 0, rc = 0, seconds = 0, fell = 0, clock[2] = {~0u, ~0u};
+    bool slow();
+    unsigned low(bool down);
+    bool mark(unsigned to);
+    static void pause(unsigned ms) { IOSleep(ms); }
+};
 struct UsbRestDriver {
     using Rest = UsbRestPort::Rest;
     using Rule = UsbRestPort::Rule;
     static inline IOLock *guard = nullptr;                  // of WANTED and the ports' RUNNING, and the service threads sleep on it
-    static inline bool wanted = false;
+    static inline unsigned wanted = 0;                      // the level
+    static inline IOLock *rail = nullptr;                   // of SUPPLY, HELD and the ports' CALM. Taken before GUARD, never behind it
+    static inline UsbRestSupply supply{};
+    static inline bool held = false, listens = false;       // HELD: the system sleeps or ends
     static inline UsbRestPort ports[2] = {{bootController, 0}, {inputController, 1}};
     static inline surface6::PlatformClient platform{};      // found by the first switch, before there is a thread
     static inline surface6::Shared *shared = nullptr;
-    static inline char text[512]{};
+    static inline char text[768]{};
 
+    static constexpr const char *supplyNote = "surface-usbcx-" SURFACE_VERSION ".txt";
     static unsigned now() { return unsigned(uptimeNs() / 1000000); }
     static int note(unsigned which, char (&word)[surface6::DataNote::size + 1], bool write)
     {
@@ -110,8 +128,58 @@ struct UsbRestDriver {
                       unsigned(p.rule.rests), unsigned(p.rule.proven), unsigned(p.rule.failed), p.why, p.step, p.times, p.seconds, p.slowest, p.seen, p.rest.kept2, p.rest.kept3,
                       p.rest.keptCore, now());
     }
+    // Before anything is done to a controller that may rest on a lower supply: true once that is at nominal. P is not calm any more, so it stays there.
+    static bool nominal(UsbRestPort *p)
+    {
+        IOLockLock(rail);
+        if (p) p->calm = false;
+        const bool was = supply.step.low, is = supply.step.up(now());
+        IOLockUnlock(rail);
+        if (was) tellSupply();
+        return is;
+    }
+    static void tellSupply()
+    {
+        const auto &s = supply.step;
+        platform.line("Surface M64 usbsupply low=%u fine=%u failed=%u why=%u rc=%u level=%u times=%u seconds=%u waited=%u held=%u at=%u\n", unsigned(s.low), unsigned(s.proven),
+                      unsigned(s.failed), s.why, supply.rc, supply.level, s.times, supply.seconds, s.waited, unsigned(held), now());
+    }
+    // By one of the ports' threads, twenty times a second.
+    static void look()
+    {
+        IOLockLock(rail);
+        bool calm = true;
+        for (auto &p : ports) calm &= p.calm && surface6::UsbPlug::empty(plug(p.which));
+        const bool was = supply.step.low;
+        supply.step.look(__atomic_load_n(&wanted, __ATOMIC_ACQUIRE) == 2, calm, held, now());
+        const bool is = supply.step.low;
+        IOLockUnlock(rail);
+        if (was != is) tellSupply();
+    }
+    // macOS's driver is about to start a controller, by our word or for a reason of its own, which may be at any moment: the supply first, and then the thread that brings it the
+    // events that it waits for. By whoever changes its power state. Without an answer for five seconds it goes on, for that thread of the system must not stand for ever.
+    static void starts(AppleUSBXHCI *who)
+    {
+        for (auto &p : ports) {
+            if (!rail || !p.running || p.driver != who) continue;
+            for (unsigned i = 0; i < 3 && !nominal(&p); ++i) IOSleep(100);
+            hush(p, false);
+        }
+    }
+    static IOReturn heard(void *, void *, UInt32 message, IOService *, void *, vm_size_t)
+    {
+        const bool ends = message == kIOMessageSystemWillSleep || message == kIOMessageSystemWillPowerOff || message == kIOMessageSystemWillRestart;
+        if (!ends && message != kIOMessageSystemHasPoweredOn) return kIOReturnSuccess;
+        IOLockLock(rail);
+        held = ends;
+        // Two seconds at most. Should it not be confirmed the controllers still wait for it when the system is back (STARTS).
+        (void)supply.step.up(now(), false);
+        IOLockUnlock(rail);
+        return kIOReturnSuccess;
+    }
     static void wake(UsbRestPort &p)
     {
+        if (!nominal(&p)) return;               // it is asked again at the next look
         const unsigned from = now();
         const bool slept = p.rule.rests && !p.rule.dead;
         p.why = p.rest.up();
@@ -143,17 +211,23 @@ struct UsbRestDriver {
         auto &p = *static_cast<UsbRestPort *>(object);
         for (;;) {
             IOLockLock(guard);
-            p.rule.wanted = wanted;
+            p.rule.wanted = wanted != 0;
             if (!wanted && !p.rule.rests && !p.rule.dead) { IOLockSleep(guard, &wanted, THREAD_UNINT); IOLockUnlock(guard); continue; }
             IOLockUnlock(guard);
             if (__atomic_load_n(&p.controller.published, __ATOMIC_ACQUIRE) && p.controller.state.stage == 5 && p.open()) {
-                p.seen = p.rest.level();
+                // While the supply is low not even a register is read.
+                IOLockLock(rail);
+                p.seen = supply.step.low ? p.state() : p.rest.level();
+                IOLockUnlock(rail);
                 switch (p.rule.next(plug(p.which), __atomic_load_n(&shared->plugsAt, __ATOMIC_ACQUIRE), p.seen, now())) {
                 case Rule::Down: sleep(p); break;
                 case Rule::Up: wake(p); break;
                 case Rule::Nothing: break;
                 }
+                const bool calm = p.rule.rests && p.rule.proven && !p.rule.dead && p.seen == Rest::suspended;
+                if (calm != p.calm) { IOLockLock(rail); p.calm = calm; IOLockUnlock(rail); }
             }
+            if (!p.which) look();
             IOSleep(50);
         }
     }
@@ -165,8 +239,8 @@ struct UsbRestDriver {
             char word[4]{};
             if (!req->newlen || req->newlen >= sizeof(word)) return EINVAL;
             if ((err = SYSCTL_IN(req, word, req->newlen))) return err;
-            if ((word[0] != '0' && word[0] != '1') || word[1]) return EINVAL;
-            const bool on = word[0] == '1';
+            if (word[0] < '0' || word[0] > '2' || word[1]) return EINVAL;
+            const unsigned on = unsigned(word[0] - '0');
             if (on && !startsFromDisk()) return ENOTSUP;
             IOLockLock(guard);
             if (on && !shared && platform.find(5)) shared = platform.shared();
@@ -180,21 +254,51 @@ struct UsbRestDriver {
                 if (!err && kernel_thread_start(run, &p, &t) == KERN_SUCCESS) { p.running = true; thread_deallocate(t); }
                 else if (!err) err = ENOMEM;
             }
+            if (!err && on == 2 && !listens) {
+                char old[surface6::DataNote::size + 1];
+                if (!(err = surface6::DataNote::read(supplyNote, old)) && strncmp(old, "cx fine", 7)) err = EBUSY;
+                if (err == ENOENT) err = 0;
+                // Before the system sleeps or ends the supply has to be back.
+                if (!err && !(listens = registerPrioritySleepWakeInterest(heard, nullptr, nullptr) != nullptr)) err = ENOMEM;
+            }
             if (!err) __atomic_store_n(&wanted, on, __ATOMIC_RELEASE);
             IOLockWakeup(guard, &wanted, false);
             IOLockUnlock(guard);
             if (err) return err;
         }
         IOLockLock(guard);
-        int n = snprintf(text, sizeof(text), "v=1 wanted=%u plugs=%x", unsigned(wanted), shared ? surface6::Shared::read(shared->plugs) : 0);
+        int n = snprintf(text, sizeof(text), "v=1 wanted=%u plugs=%x", wanted, shared ? surface6::Shared::read(shared->plugs) : 0);
         for (auto &p : ports)
             n += snprintf(text + n, sizeof(text) - size_t(n), " port%u=rests:%u,fine:%u,failed:%u,why:%u,step:%u,times:%u,seconds:%u,slowest:%u,state:%u", p.which, unsigned(p.rule.rests),
                           unsigned(p.rule.proven), unsigned(p.rule.failed), p.why, p.step, p.times, p.seconds + (p.rule.rests ? (now() - p.fell) / 1000 : 0), p.slowest, p.seen);
+        const auto &s = supply.step;
+        if (shared) (void)supply.slow();
+        n += snprintf(text + n, sizeof(text) - size_t(n), " supply=low:%u,fine:%u,failed:%u,why:%u,rc:%u,level:%u,times:%u,seconds:%u,waited:%u,clocks:%x/%x", unsigned(s.low), unsigned(s.proven),
+                      unsigned(s.failed), s.why, supply.rc, supply.level, s.times, supply.seconds + (s.low ? (now() - supply.fell) / 1000 : 0), s.waited, supply.clock[0], supply.clock[1]);
         err = SYSCTL_OUT(req, text, size_t(n) + 1);
         IOLockUnlock(guard);
         return err;
     }
 };
+bool UsbRestSupply::slow()
+{
+    bool all = true;
+    for (unsigned i = 0; i < 2; ++i) { clock[i] = ::mainClock(i); all &= clock[i] != ~0u && !(clock[i] >> 8 & 7); }
+    return all;
+}
+unsigned UsbRestSupply::low(bool down)
+{
+    rc = UsbRestDriver::platform.supply(down, level);
+    if (!rc && down) fell = UsbRestDriver::now();
+    if (!rc && !down) seconds += (UsbRestDriver::now() - fell) / 1000;
+    // Where nothing could be asked for the supply has never left nominal, and there is nothing to wait for.
+    return down || rc == surface6::PlatformClient::unanswered ? rc : 0;
+}
+bool UsbRestSupply::mark(unsigned to)
+{
+    static constexpr const char *words[decltype(step)::Steps] = {"cx lower", "cx raise", "cx fine"};
+    return step.proven || !surface6::DataNote::write(UsbRestDriver::supplyNote, words[to]);
+}
 bool UsbRestPort::mark(unsigned to)
 {
     step = to;

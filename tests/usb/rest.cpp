@@ -4,6 +4,7 @@
 // power management go on during pause(), floor() and disk writes.
 // Times in simulated ms. review() has what was found in the first version, by name; it is run with the rest.
 #include "../../drivers/usb/UsbRest.h"
+#include "../../drivers/usb/UsbSupply.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -57,8 +58,10 @@ struct Port {
     unsigned state() const { return pm; }
     bool runs() const { return run && !halted; }
     bool whole() const { return !memcmp(regs, original, sizeof(regs)); }
+    void powers() const;                        // nobody reads it while its supply is low
     unsigned get(unsigned at)
     {
+        powers();
         ++reads;
         if (at == 0) return cap;
         if (at == 4) return ports << 24;
@@ -88,6 +91,7 @@ struct Port {
     void leave() { CHECK(owner); taken = owner = false; }
     void raise();
     bool on() const { return pm == 3 && runs(); }
+    bool calm() const { return !run && halted && pm <= 2; }
     void sleep() { pm = 1; run = false; halted = true; suspendAt = haltAt = eventAt = 0; }
     void after(unsigned ms, void (*f)(Port &));
     unsigned plugWord() const { return (known ? 1u : 0u) | (reported ? 2u : 0u) | (taken ? 4u : 0u); }
@@ -95,8 +99,24 @@ struct Port {
 
 // UsbRestDriver.h. RESERVED is this port's bit in usbRests, set before the
 // second look at usbTaken. HUSH is controller.resting.
+struct Supply {
+    Machine &m;
+    surface6::UsbSupply<Supply> step{*this};
+    explicit Supply(Machine &machine) : m(machine) {}
+    bool nominal = true, held = false;          // what the power processor has; the system sleeps or ends
+    unsigned silent = 0, never = 0, votes = 0, lows = 0;
+    bool mute = false;                          // the next way down is taken, but not answered
+    bool disk = true, crystal = true;           // CRYSTAL: where both main clocks come from
+    const char *note = "";
+    bool slow() const { return crystal; }
+    unsigned low(bool down);
+    bool mark(unsigned to);
+    void pause(unsigned ms);
+};
 struct Machine {
     Port a{*this}, b{*this};
+    Supply supply{*this};
+    bool second = false, calmA = false, calmB = false;      // SECOND: the switch is at 2
     unsigned time = 60000, stamp = time;
     bool wanted = false, publishing = true;
     Machine() { b.known = false; }
@@ -106,6 +126,8 @@ struct Machine {
             ++time;
             a.tick(time);
             b.tick(time);
+            // What all of this is for: nobody needs it while it is low.
+            CHECK(supply.nominal || (a.calm() && b.calm() && !a.owner && !b.owner));
             if (publishing && time % 50 == 0) stamp = time;
         }
     }
@@ -113,7 +135,8 @@ struct Machine {
     {
         if (!p.open()) return;
         Rule &r = p.rule;
-        switch (r.next(p.plugWord(), stamp, p.rest.level(), time)) {
+        const unsigned seen = supply.step.low ? p.state() : p.rest.level();
+        switch (r.next(p.plugWord(), stamp, seen, time)) {
         case Rule::Down:
             p.reserved = true;
             p.why = !wanted || !Plug::empty(p.plugWord()) ? unsigned(Why::Busy) : p.rest.look();
@@ -124,6 +147,9 @@ struct Machine {
             else if (!p.rest.rests) p.reserved = false;
             break;
         case Rule::Up: {
+            (&p == &a ? calmA : calmB) = false;
+            if (!supply.step.up(time)) break;
+            CHECK(supply.nominal);
             const unsigned from = time;
             p.why = p.rest.up();
             r.came(p.why, from, time);
@@ -132,6 +158,7 @@ struct Machine {
         }
         case Rule::Nothing: break;
         }
+        (&p == &a ? calmA : calmB) = r.rests && r.proven && !r.dead && seen == 2;
         CHECK(p.reserved == p.rest.rests);
         CHECK(!p.hush || (p.reserved && !p.owner));
         CHECK(!p.rest.rests || p.rule.rests || p.rule.dead);
@@ -141,7 +168,15 @@ struct Machine {
         if (!wanted && !a.rule.rests && !a.rule.dead && !b.rule.rests && !b.rule.dead) return;
         a.rule.wanted = b.rule.wanted = wanted;
         poll(a);
+        supply.step.look(second && wanted, calmA && calmB && Plug::empty(a.plugWord()) && Plug::empty(b.plugWord()), supply.held, time);
         poll(b);
+    }
+    void sleeps(bool on)
+    {
+        supply.held = on;
+        const bool was = supply.step.up(time);
+        CHECK(!was || supply.nominal);
+        if (on) { a.sleep(); b.sleep(); } else { a.pm = b.pm = 2; }
     }
     void run(unsigned ms)
     {
@@ -166,6 +201,27 @@ struct Machine {
 };
 
 void Port::pause(unsigned ms) { m.advance(ms); }
+void Port::powers() const { CHECK(m.supply.nominal); }
+void Supply::pause(unsigned ms) { m.advance(ms); }
+bool Supply::mark(unsigned to)
+{
+    static const char *words[] = {"cx lower", "cx raise", "cx fine"};
+    if (step.proven) return true;
+    if (disk) note = words[to];
+    m.advance(3);
+    return disk;
+}
+// SupplyStep.h: one that is not answered leaves the wish at nominal, and the power processor may have taken it or not; never does.
+unsigned Supply::low(bool down)
+{
+    ++votes;
+    if (down && mute) { mute = false; nominal = false; m.advance(100); return 4; }
+    if (never || silent) { if (silent) --silent; if (down) nominal = true; m.advance(100); return 4; }
+    m.advance(1);
+    nominal = !down;
+    lows += down;
+    return 0;
+}
 void Port::after(unsigned ms, void (*f)(Port &)) { actionAt = m.time + ms; action = f; }
 bool Port::mark(unsigned to)
 {
@@ -179,7 +235,17 @@ bool Port::mark(unsigned to)
     return good;
 }
 // It runs at once, and is at 3 when its first event has been delivered.
-void Port::raise() { suspendAt = haltAt = 0; run = true; halted = false; eventAt = m.time + upDelay; }
+void Port::raise()
+{
+    suspendAt = haltAt = 0;
+    // SurfaceXHCI::setPowerState(), UsbRestDriver::starts(): first the supply, then the service thread.
+    (this == &m.a ? m.calmA : m.calmB) = false;
+    for (unsigned i = 0; i < 3 && !m.supply.step.up(m.time); ++i) pause(100);
+    hush = false;
+    run = true;
+    halted = false;
+    eventAt = m.time + upDelay;
+}
 int Port::floor(unsigned to)
 {
     if (!pm) return -1;
@@ -410,7 +476,8 @@ static void changes()
         Machine m;
         m.rest();
         m.a.raise();
-        m.advance(100);
+        m.a.hush = true;                // it began between the last look of down() and the word that nobody delivers any more
+        m.advance(40);
         CHECK(!m.a.delivered);
         m.wanted = false;
         m.run(2000);
@@ -600,6 +667,76 @@ static void review(const char *name)
     }
 }
 
+// The second level: CX is low only while both rest, and at nominal before anything else happens, whatever goes wrong with the votes.
+static void supplies()
+{
+    const auto ready = [](Machine &m) { m.b.known = true; m.wanted = m.second = true; m.run(45000); };
+    {
+        Machine m; m.b.known = true; m.wanted = true; m.run(120000);
+        CHECK(!m.supply.votes && !*m.supply.note);                                          // at level 1 nobody votes
+        m.second = true; m.run(3200); CHECK(!m.supply.nominal && m.supply.lows == 1 && !m.supply.step.proven);
+        m.run(9000); CHECK(!m.supply.nominal);
+        m.run(1200); CHECK(m.supply.nominal && m.supply.step.proven && !strcmp(m.supply.note, "cx fine"));
+        m.run(3600000); CHECK(!m.supply.nominal && m.supply.lows == 2 && m.supply.votes == 3);   // then for as long as both rest
+        m.second = false; m.run(100); CHECK(m.supply.nominal && m.a.hush && m.b.hush);      // back to level 1: the controllers rest on
+        m.second = true; m.run(3200); m.wanted = false; m.run(200); CHECK(m.supply.nominal && m.a.on() && m.b.on());
+        ++cases;
+    }
+    // A main clock that is not slow keeps it up, without an end to it: it is looked at again.
+    { Machine m; m.b.known = true; m.wanted = m.second = true; m.supply.crystal = false; m.run(300000);
+      CHECK(!m.supply.votes && !*m.supply.note && !m.supply.step.failed && m.supply.step.why == surface6::UsbSupply<Supply>::Clock && m.a.hush && m.b.hush);
+      m.supply.crystal = true; m.run(3200); CHECK(!m.supply.nominal && !m.supply.step.why); ++cases; }
+    // macOS's driver starts one by itself: the supply comes first, also when the answer takes its time, and it gets its events.
+    for (const unsigned silent : {0u, 1u, 7u}) { Machine m; ready(m); m.run(12000); CHECK(!m.supply.nominal); m.supply.silent = silent; m.b.raise(); CHECK(m.supply.nominal && !m.b.hush); m.run(1000);
+      CHECK(m.b.on() && m.b.whole() && m.b.delivered); ++cases; }
+    // One way back after the trial is never confirmed, and the sockets stay empty: it is asked again until there is an answer.
+    { Machine m; ready(m); m.run(12000); CHECK(m.supply.step.proven && !m.supply.nominal); m.supply.never = 1; m.supply.held = true; CHECK(!m.supply.step.up(m.time, false)); m.supply.held = false; m.run(5000);
+      CHECK(!m.supply.nominal && m.supply.step.failed); m.supply.never = 0; m.run(1200); CHECK(m.supply.nominal && m.a.hush && m.b.hush); m.run(60000); CHECK(m.supply.nominal); ++cases; }
+    // One that never rests keeps it up.
+    { Machine m; m.b.known = true; m.b.never = true; m.wanted = m.second = true; m.run(300000); CHECK(!m.supply.votes && m.a.hush); ++cases; }
+    // Plugged in at any moment, in either socket; also while it goes down, in the trial and at its end.
+    for (const bool second : {false, true}) for (unsigned at = 1; at <= 14400; at += at < 400 ? 7 : 137) {
+        Machine m; ready(m); CHECK(m.supply.step.proven || m.supply.lows);
+        m.a.plug(true); m.run(300); m.a.plug(false); m.run(10300);
+        Port &p = second ? m.b : m.a;
+        m.a.actionAt = m.b.actionAt = 0;
+        p.after(at, [](Port &q) { q.plug(true); });
+        m.run(at + 2200);
+        CHECK(p.on() && m.supply.nominal && !m.supply.step.failed);
+        ++cases;
+    }
+    // Somebody takes the PHY.
+    for (unsigned at = 1; at <= 140; at += 3) {
+        Machine m; ready(m); m.run(12000); CHECK(!m.supply.nominal);
+        m.b.after(at, [](Port &q) { q.take(); });
+        m.run(at + 2300); CHECK(m.b.owner && m.supply.nominal); m.b.leave();
+        ++cases;
+    }
+    // The system sleeps or ends: back before it does, and not again until it is awake.
+    { Machine m; ready(m); m.run(12000); m.sleeps(true); CHECK(m.supply.nominal); m.run(60000); CHECK(m.supply.nominal); m.sleeps(false); m.run(5000); CHECK(!m.supply.nominal); ++cases; }
+    // Told of it a while before macOS's driver is, and the power processor answers only the sixth time: there is no later look to rely on.
+    { Machine m; ready(m); m.run(12000); m.supply.held = true; CHECK(m.supply.step.up(m.time)); m.run(60000); CHECK(m.supply.nominal && m.a.hush && m.b.hush && !m.supply.step.failed); ++cases; }
+    { Machine m; ready(m); m.run(12000); m.supply.held = true; m.supply.silent = 5; CHECK(m.supply.step.up(m.time) && m.supply.nominal); m.run(60000); CHECK(m.supply.nominal && m.a.hush && m.b.hush); ++cases; }
+    // No answer on the way down: no second try in this start. On the way back: nothing is touched until there is one.
+    { Machine m; m.b.known = true; m.wanted = m.second = true; m.supply.silent = 1; m.run(200000); CHECK(m.supply.step.failed && m.supply.nominal && !m.supply.lows && m.a.hush); ++cases; }
+    { Machine m; m.b.known = true; m.wanted = m.second = true; m.supply.mute = true; m.run(200000); CHECK(m.supply.step.failed && m.supply.nominal && m.supply.votes == 2 && m.a.hush); ++cases; }
+    for (const unsigned silent : {1u, 5u, 19u, 20u, 45u}) {
+        Machine m; ready(m); m.run(12000); CHECK(!m.supply.nominal);
+        m.supply.silent = silent; m.a.succeeds = 0;             // the model's limit of two seconds is not for this
+        m.a.plug(true);
+        for (unsigned i = 0; i < 200 && m.supply.silent; ++i) { CHECK(!m.a.raises || m.a.raises == 1); m.run(50); }
+        m.a.succeeds = 1; m.run(4000);
+        CHECK(m.a.on() && m.supply.nominal && m.supply.step.failed);
+        m.a.plug(false); m.run(60000); CHECK(m.supply.nominal);
+        ++cases;
+    }
+    { Machine m; ready(m); m.run(12000); m.supply.never = 1; m.a.succeeds = 0; m.a.plug(true); const unsigned raises = m.a.raises; m.run(60000); CHECK(m.a.raises == raises && m.a.hush && m.b.hush && !m.supply.nominal); ++cases; }
+    // A word that cannot be written: not begun, or not trusted.
+    { Machine m; m.b.known = true; m.wanted = m.second = true; m.supply.disk = false; m.run(100000); CHECK(!m.supply.votes && m.supply.step.failed); ++cases; }
+    { Machine m; ready(m); m.a.plug(true); m.run(300); CHECK(m.supply.nominal); m.a.plug(false); Machine n; n.b.known = true; n.wanted = n.second = true; while (n.supply.nominal) n.run(50); n.supply.disk = false; n.run(60000);
+      CHECK(n.supply.nominal && n.supply.step.failed && !n.supply.step.proven && n.supply.lows == 1); ++cases; }
+}
+
 int main()
 {
     looks();
@@ -608,5 +745,7 @@ int main()
     changes();
     for (const char *name : {"trial", "restart", "note", "attach", "stays", "turns", "gone", "sleep", "raise", "wake", "resume", "core", "phy3", "phy2", "restore-core", "switch", "retry",
                              "late", "alone", "moment", "system"}) { scenario = name; review(name); ++cases; }
+    scenario = "supply";
+    supplies();
     printf("rest: %u cases\n", cases);
 }

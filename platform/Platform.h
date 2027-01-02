@@ -18,7 +18,7 @@ namespace surface6 {
 struct PlatformClient {
     static constexpr const char *mapCall = "SurfacePlatformMap", *clockCall = "SurfacePlatformClocks",
                           *logCall = "SurfacePlatformLog", *drainCall = "SurfacePlatformLines",
-                          *shareCall = "SurfacePlatformShared", *cacheCall = "SurfacePlatformCache";
+                          *shareCall = "SurfacePlatformShared", *cacheCall = "SurfacePlatformCache", *supplyCall = "SurfacePlatformSupply";
     IOService *service = nullptr;
 
     // Never from start(): it may wait.
@@ -68,6 +68,14 @@ struct PlatformClient {
     }
     // The shares of the system cache (SystemCache.h), which the platform's driver alone writes to. False: it is not there, and nothing was done. To look changes nothing; WHAT: set
     // up, on or off.
+    // CX one step below nominal, or back (SupplyStep.h). From a thread that may sleep. 0 when the power processor has answered; LEVEL: what it was told last. Of all that it may be
+    // instead only UNANSWERED leaves the supply in doubt: otherwise nothing was asked for.
+    static constexpr unsigned unanswered = 4;
+    unsigned supply(bool low, unsigned &level) const
+    {
+        unsigned why = ~0u;
+        return service && service->callPlatformFunction(supplyCall, false, &low, &why, &level, nullptr) == kIOReturnSuccess ? why : ~0u;
+    }
     bool lookCache(unsigned number, CacheAsk &a) const { a.what = CacheAsk::Look; a.number = number; return askCache(a); }
     bool changeCache(CacheAsk::What what, unsigned number, CacheAsk &a) const { a.what = what; a.number = number; return what != CacheAsk::Look && askCache(a); }
     void close() { OSSafeReleaseNULL(service); }

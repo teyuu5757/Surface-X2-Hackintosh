@@ -19,6 +19,7 @@ struct RailWishes {
     enum User : unsigned { Npu, Video, Users };
     static constexpr unsigned rest = 256, most = ~0u;       // RPMH_REGULATOR_LEVEL_NOM; and more than any level
     unsigned wish[Count][Users];
+    unsigned least[Count];      // instead of REST, 0: that (SupplyStep.h)
 
     static unsigned find(const char *name)
     {
@@ -30,7 +31,11 @@ struct RailWishes {
     unsigned ask(unsigned rail, unsigned who, unsigned level)
     {
         wish[rail][who] = level;
-        unsigned top = rest;
+        return now(rail);
+    }
+    unsigned now(unsigned rail) const
+    {
+        unsigned top = least[rail] ? least[rail] : rest;
         for (const unsigned w : wish[rail]) if (w > top) top = w;
         return top;
     }
