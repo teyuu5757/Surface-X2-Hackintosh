@@ -8,6 +8,16 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.12 (2027-01-02)
+
+**The third batch for a more economical balanced mode: the rules by need of the processor and the GPU are on by default; the charge limit that is set in macOS can reach the Surface's controller; the GPU may switch itself off between two pictures, which is in the code and off at the start.**
+
+- **Both rules by need are on.** `debug.surface_gpu_ease` is 100 and `debug.surface_quiet` is 1 at every start. What they gave is written at 1.1.10 and 1.1.11.
+- **The charge limit.** "Charge to 80 %" in macOS's settings had no effect, for the battery is charged by the Surface's own controller (SAM). Now the system can hand the limit to us, and we tell the SAM. It takes 50 to 80 percent and nothing else; macOS's 85, 90 and 95 are honestly refused. The switch `debug.surface_charge` is 0 at the start: the SAM is only asked how it charges. With 1 it is told. Others have measured on machines of this kind that above the limit the battery is emptied down to it, also on the charger; the SAM may keep the limit when the machine is off, and then it counts in Windows, too. Switching the limit off in macOS takes it back.
+- **The GPU switches itself off between two pictures** (Linux calls it IFPC), `debug.surface_gpu_off`, 0 at the start, and never tried on the machine yet. Touching a register of the GPU while it is off may stop the whole machine, so every access goes through one check; 1 is a rehearsal in which the GPU stays on and accesses that were missed are counted. With the switch at 0 one thing is different: a job that hangs is noticed up to 0.25 seconds later.
+- **Ten small faults of 1.1.10 are corrected**: when the journal is written to the disk, the time to the disk's deep rest, two races between the rest of a USB socket and macOS's driver, the proof for the touch controller's rest (three taps now), and others. The deeper rests of the disk's link are read into the journal for the first time; nothing is changed there.
+- The core is unchanged [host].
+
 ## 27.3-1.1.11 (2027-01-02)
 
 **The second part of a more economical Balanced mode: the processors' clock goes up and down with what is needed, and with very little to do only half of the cores work (the switch is 0 after a start, to be measured first).**
@@ -24,6 +34,18 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 | A new picture at every refresh | 2.59 W | 1.95 W | 1.00 W |
 
 - On the model programs start no slower and no more pictures are late; a calculation that begins during a film starts 2 to 3 ms later, once [host].
+- On the Surface, with a film playing in the browser, the mean of four or five rounds each [measured]:
+
+| `debug.surface_quiet` | 0 | 1 | 2 |
+|---|---|---|---|
+| The whole machine | 12.3 W | 11.0 W | 10.7 W |
+| Both groups of cores | 1.95 W | 1.06 W | 0.80 W |
+| Mean clock (slower + faster group) | 3073 + 3453 MHz | 936 + 2291 MHz | 2088 + 926 MHz |
+| Starting a program | 14.5 ms | 14.5 ms | 14.4 ms |
+| A calculation of about 0.22 seconds | 223.2 ms | 223.3 ms | 223.4 ms |
+| Changes of the cores in some 25 seconds | 0 | 4 | 16 |
+
+- Dragging a window is the same at 0 and 1: 117.6 and 117.5 fps, 99 % of the pictures within 16.7 ms [measured]. The whole machine's figure moves by about 1 W from round to round, the cores' is steadier. 1 is on by default from 1.1.12; 2 changes too often and needs work.
 
 ## 27.3-1.1.10 (2027-01-02)
 
