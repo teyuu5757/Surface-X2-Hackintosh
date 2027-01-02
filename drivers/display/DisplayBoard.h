@@ -68,6 +68,12 @@ struct ScanBoard {
         auto *d=owner ? owner->trace.data:nullptr;
         if (d && d->pointer.carry) d->pointer.carry(d->pointer.who);
     }
+    unsigned stamp() const {return owner && owner->trace.stamp ? owner->trace.stamp():0;}
+    // A long refresh is to be ended in US microseconds.
+    void soon(unsigned us) {
+        auto *d=owner ? owner->trace.data:nullptr;
+        if (d && d->pointer.soon) d->pointer.soon(d->pointer.who2,us);
+    }
     void saw(unsigned what,unsigned line) {
         auto *d=owner ? owner->trace.data:nullptr;
         if (d && d->pointer.pace) d->pointer.pace->saw(what,line);
@@ -78,6 +84,19 @@ struct ScanBoard {
         auto *d=owner ? owner->trace.data:nullptr;
         if (!d || !d->pointer.pace || !owner->trace.stamp || !Broker::read(owner->dpu.enabled) || !live()) return 0;
         auto &c=d->pointer.pace->clock;
+        auto &f=display.follow;
+        if (f.on) {
+            // What a long refresh measures is no period; the one from before it holds.
+            if (f.slow) c.baseAt=0;
+            else {
+                const unsigned frame=get(display.frame),line=get(display.line),at=owner->trace.stamp();
+                if (get(display.frame)==frame && line<c.total) c.observe(at,frame,line);
+                f.periodNs=c.ns();
+            }
+            const unsigned left=f.beat(owner->trace.stamp());
+            c.locked+=left!=0;
+            return left;
+        }
         // Long refreshes: the timer goes on at the old pace by itself, and what they measure is no period.
         if (display.stretched) {c.baseAt=0;return 0;}
         const unsigned width=get(0x39008)>>16;

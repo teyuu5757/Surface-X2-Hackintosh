@@ -24,6 +24,8 @@ struct Registers {
     void (*carrier)(void *)=nullptr;
     void *aim=nullptr;
     void carry() {if (carrier) carrier(aim);}
+    unsigned stamp() const {return 0;}
+    void soon(unsigned) {}
     unsigned seen[3]{},seenLine=0;
     void saw(unsigned what,unsigned line) {++seen[what];seenLine=line;}
     void pause() {

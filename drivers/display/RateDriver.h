@@ -20,6 +20,7 @@
 #include "DisplayMap.h"
 #include "PanelRate.h"
 #include "PanelStill.h"
+#include "FollowProof.h"
 #include "SurfacePanel.h"
 #include "../../platform/DataNote.h"
 #include "../../platform/Platform.h"
@@ -40,6 +41,9 @@ struct RateHost {
     void (*told)(OSObject *);       // tells it the one that is now
     bool (*shown)(OSObject *);      // a desktop is on the panel
     unsigned (*prove)(OSObject *);  // PanelStill.h: 0, or why not
+    unsigned (*proveFollow)(OSObject *);    // FollowProof.h
+    const unsigned *followWanted;   // the switch
+    int *followNow;
 };
 
 struct RateDriver {
@@ -61,6 +65,11 @@ struct RateDriver {
     m7::PanelStill<RateDriver> still{};
     m7::StillClock rest{};
     unsigned stillWhy = m7::StillWhy::Asked;
+    // PanelFollow.h. Off until somebody switches it on, and then proven first.
+    m7::FollowProof<RateDriver> proof{};
+    unsigned followWhy = m7::FollowWhy::Off, followSink = 0;
+    bool followReady = false;
+    const m7::PanelFollow *following = nullptr;     // its counters, for the journal
     static bool follow(bool on) { return SurfacePanel::follow(on); }
     static unsigned sink() { return SurfacePanel::sink(); }
 
@@ -98,6 +107,21 @@ struct RateDriver {
         two("SurfaceStillCut", still.cutUs, still.back);
         two("SurfaceStillSink", still.before, still.during);
         two("SurfaceStillUse", rest.times, rest.ms);
+        if (followWhy == m7::FollowWhy::Off) return;
+        two("SurfaceFollowState", followWhy | unsigned(followReady) << 8 | unsigned(following && following->on) << 9 | 1u << 31, proof.line);
+        two("SurfaceFollowProof0", proof.milli[0], proof.milli[1]);
+        two("SurfaceFollowProof1", proof.milli[2], proof.atOnce);
+        two("SurfaceFollowProof2", proof.plainUs, proof.cutUs);
+        two("SurfaceFollowProof3", proof.back, followSink);
+        if (!following) return;
+        const auto &f = *following;
+        two("SurfaceFollowUse0", f.lengths[0], f.lengths[1]);
+        two("SurfaceFollowUse1", f.lengths[2], f.lengths[3]);
+        two("SurfaceFollowUse2", f.lengths[4], f.slowMs);
+        two("SurfaceFollowUse3", f.cuts, f.cutMost);
+        two("SurfaceFollowUse4", f.odd, f.late);
+        two("SurfaceFollowUse5", f.halves, f.rebased);
+        two("SurfaceFollowUse6", f.changes, f.lead);
     }
     // Whether this start may try: 0, or why not. Waits for the volume.
     unsigned allowed()
@@ -186,6 +210,27 @@ private:
         IOLog("Surface display: a still picture %s (%u, %u.%03u Hz, ends in %u us)\n", rest.ready ? "at 30 Hz" : "keeps the rate", stillWhy,
               still.milli / 1000, still.milli % 1000, still.cutUs);
     }
+    // Somebody has switched it on. The desktop is moving perhaps: it is asked for until there is a moment without anything under way.
+    void proveFollow()
+    {
+        Ask ask = {this, 0, 0, false};
+        for (unsigned i = 0; i < 400; ++i) {
+            host.loop->runAction([](OSObject *who, void *p, void *, void *, void *) -> IOReturn {
+                auto &a = *static_cast<Ask *>(p);
+                a.result = a.self->host.proveFollow(who);
+                return kIOReturnSuccess;
+            }, host.who, &ask);
+            if (ask.result != m7::FollowWhy::Busy) break;
+            IOSleep(5);
+        }
+        if (ask.result == m7::FollowWhy::Busy) return;      // the next round asks again
+        followWhy = ask.result;
+        followReady = !ask.result;
+        __atomic_store_n(host.followNow, followReady ? 0 : -int(followWhy), __ATOMIC_RELAXED);
+        IOLog("Surface display: the refresh %s what is shown (%u; %u, %u, %u mHz, line %u, at once %u, plain %u, cut %u, back %u)\n", followReady ? "follows" : "does not follow",
+              followWhy, proof.milli[0], proof.milli[1], proof.milli[2], proof.line, proof.atOnce, proof.plainUs, proof.cutUs, proof.back);
+        tell();
+    }
     void tellSystem()
     {
         host.loop->runAction([](OSObject *who, void *p, void *, void *, void *) -> IOReturn {
@@ -239,6 +284,18 @@ private:
         for (unsigned seen = 0, round = 0;; ++round) {
             IOSleep(100);
             if (rest.ready && round % 300 == 299) tell();
+            if (rest.ready && hz == 120 && followWhy == m7::FollowWhy::Off && __atomic_load_n(host.followWanted, __ATOMIC_ACQUIRE)) proveFollow();
+            // The panel's own word about the signal, every ten seconds while it is in use.
+            if (followReady && following && following->on && round % 100 == 99) {
+                const unsigned now = sink();
+                followSink = now;
+                if (now && ((now ^ proof.before) & m7::PanelStill<RateDriver>::held)) {
+                    followWhy = m7::FollowWhy::Lost;
+                    followReady = false;                    // the display's thread sees it at its next beat
+                    IOLog("Surface display: the panel lost the signal (%x), the refresh follows no more in this start\n", now);
+                    tell();
+                }
+            }
             const unsigned asked = __atomic_exchange_n(&wanted, 0u, __ATOMIC_ACQ_REL);
             if (asked && asked != hz) {
                 why = change(asked, false);

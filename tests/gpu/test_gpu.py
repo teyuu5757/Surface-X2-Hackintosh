@@ -65,6 +65,20 @@ class AdrenoTests(unittest.TestCase):
         self.assertEqual(source.count("static unsigned sizesOn;"), 1)
         self.assertNotIn("ANYBODY", next(line for line in source.splitlines() if line.startswith("SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_sizes")))
 
+    def test_refresh_follows_what_is_shown(self):
+        self.run_host(ROOT / "tests/display/follow.cpp")
+
+    def test_refresh_follows_only_when_asked(self):
+        """Off after every start, and only root may switch it on; the first time it is proven before it is used."""
+        source = (ROOT / "drivers/display/SurfaceDisplay.cpp").read_text()
+        self.assertIn("static unsigned followWanted;", source)
+        self.assertNotIn("ANYBODY", next(line for line in source.splitlines() if line.startswith("SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_follow")))
+        self.assertEqual(source.count("f.begin(pace->clock.period"), 1)
+        self.assertIn("rate->followReady && __atomic_load_n(&followWanted", source)
+        rate = (ROOT / "drivers/display/RateDriver.h").read_text()
+        self.assertEqual(rate.count("followReady = !ask.result;"), 1)
+        self.assertEqual(rate.count("followReady = "), 3)       # at the start, by the proof, and when the signal is lost
+
     def test_rate_change(self):
         self.run_host(ROOT / "tests/display/rate.cpp")
 
@@ -232,7 +246,8 @@ class AdrenoTests(unittest.TestCase):
         display = (ROOT / "drivers/display/SurfaceDisplay.cpp").read_text()
         for word in ("getResourceService", "copyProperty", "Backlight", "PanelDriver", "oled", "Journal", "snprintf(key"):
             self.assertNotIn(word, display)
-        self.assertEqual(display.count("IOLog("), 7)            # two of them when the external display is registered, once in a start
+        self.assertEqual(display.count("IOLog("), 8)            # two of them when the external display is registered, once in a start; one when the refresh
+                                                                # follows no more, which it then does not do again in this start
         for name in ("refresh(OSObject *owner", "turn(OSObject *owner", "blit(IOMFBSwapIORequest *request)", "swap_begin_gated()"):
             body = display.split("SurfaceDisplay::" + name)[1].split("\n}")[0]
             self.assertLessEqual(body.count("IOLog("), 1 if name.startswith("blit") else 0, name)
