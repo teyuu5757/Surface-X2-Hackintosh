@@ -60,32 +60,73 @@ struct OffGate {
     // Of the handler.
     void hand(bool up) {if (up) __atomic_add_fetch(&handlers,1u,__ATOMIC_SEQ_CST);vote(up);if (!up) __atomic_sub_fetch(&handlers,1u,__ATOMIC_SEQ_CST);}
 };
-// The word on the disk while GX may go off (surface-gpuoff-<version>.txt), by its first character:
-//   ?  it is on            !  it is on, and the start before this one ended without a word while it was
-//   +  in order            1  held on for now in such a start            -  something was wrong, and this start goes on without it
-// A processor that comes to a register of a part without power stands still, and nothing tells of it: what follows is somebody's finger on the power button. So that looks like a user who switched the machine off
-// that way, or a battery that fell out, and no word can tell one from the other; nor does it help to ask whether it was off at that moment, for it nearly always is. Until 27.3-1.1.19 one such end was enough, and
-// with the switch on by itself everybody would have lost it sooner or later. Now it takes two starts in a row. Somebody who uses the button once has an end in order behind it before the next time; a fault of
-// this would come again. What that costs is one more start that ends like this before it is left alone, for as long as this version is there.
+// Whether it does anything. On 27.3-1.1.19 every state said that it was on, and the GPU went off five times a second instead of 220 times beside a film (measured): the firmware had been told at its first start,
+// and only another start of it made it do so. So what it does is looked at, and not what it says. Of the time between the jobs in WINDOW it has to rest for all but HYST in each pause; where a pause is
+// 500 microseconds on average that is two fifths at the least, however they are spread. Less than a fifth twice in a row is no effect. Nothing is said of a window with few jobs or short pauses.
+struct OffEffect {
+    enum Said : unsigned {Unknown,Works,None};
+    static constexpr unsigned window=10000000, least=100, pause=500, rows=2;
+    unsigned said=Unknown, nones=0, row=0, percent=0, each=0;      // PERCENT: of the last window that it was off, EACH: wakes a second in it
+    unsigned from=0, busy=0, jobs=0, wakes=0;
+    uint64_t rested=0;
+    bool runs=false;
+    // COUNTS: whether it may go off at the moment. True when it has just been found to have none.
+    bool look(bool counts,unsigned now,unsigned busyUs,unsigned jobsNow,unsigned wakesNow,uint64_t restedUs) {
+        const unsigned wall=now-from;
+        if (runs && counts && wall<window) return false;
+        const bool whole=runs && counts;
+        const unsigned worked=busyUs-busy,done=jobsNow-jobs,woke=wakesNow-wakes;
+        const uint64_t off=restedUs-rested;
+        runs=counts;from=now;busy=busyUs;jobs=jobsNow;wakes=wakesNow;rested=restedUs;
+        if (!whole) return false;
+        percent=unsigned(off*100/wall);each=unsigned(uint64_t(woke)*1000000/wall);
+        const unsigned idle=worked<wall ? wall-worked:0;
+        if (done<least || idle/done<pause) return false;
+        if (off*5>=idle) {said=Works;row=0;return false;}
+        if (++row<rows) return false;
+        said=None;row=0;++nones;
+        return true;
+    }
+};
+// The word on the disk while GX may go off (surface-gpuoff-<version>.txt): a mark, how many starts in a row before that one ended without a word while it was on, and how many crashes of the kernel the disk's
+// driver had kept until then (LastWords.h).
+//   ?  it is on     =  held on for now     +  in order     -  something was wrong, and this start goes on without it     x  it stays on with this version
+// If a start ends without a word, the next one asks why. The kernel has crashed since, and a processor was at a register of a part that may be without power (Shared::gpuAt): that was this. It has crashed, and
+// nobody was: it was something else, and counts for nothing. No crash was kept: somebody held the power button, the battery was empty, or the machine stood still without a word, which a dark register can do as
+// well, and nothing tells these from each other. So that takes three starts in a row, for a fault of this would come again; one end in order between them, and it begins anew.
 struct OffWord {
-    static constexpr unsigned most=2;
-    unsigned earlier=0;                     // so many starts in a row before this one
-    bool read=false;
-    void look(char found) {
+    enum Kind : unsigned {NoCrash,Crash,GpuCrash};          // LastWords::Head::kind
+    static constexpr unsigned most=3, room=9;
+    unsigned earlier=0, crashes=0;
+    bool read=false, guilty=false, kept=false;              // KEPT: an earlier start has said so already
+    void look(const char *word,unsigned crashesNow,unsigned kind) {
         if (read) return;
         read=true;
-        earlier=found=='!' ? 2:found=='?' || found=='1' ? 1:0;
+        crashes=crashesNow%1000;
+        const char mark=word[0];
+        const bool whole=mark && word[1]>='0' && word[1]<='9';
+        const unsigned before=whole ? unsigned(word[1]-'0'):0;
+        unsigned then=0;
+        for (unsigned i=2;whole && i<5 && word[i]>='0' && word[i]<='9';i++) then=then*10+unsigned(word[i]-'0');
+        kept=mark=='x';
+        if (mark=='=' || kept) earlier=before;
+        if (mark!='?') return;
+        if (then==crashes) earlier=before<9 ? before+1:9;
+        else if (kind==GpuCrash) guilty=true;
+        else earlier=before;
     }
-    bool barred() const {return earlier>=most;}
-    char opens() const {return earlier ? '!':'?';}
+    bool barred() const {return kept || guilty || earlier>=most;}
     // LEAVES: the desktop has gone, or the service ends, and the machine will follow in order.
-    char shuts(bool leaves) const {return leaves || !earlier ? '+':'1';}
-    static bool open(char mark) {return mark=='?' || mark=='!';}
+    char shuts(bool leaves) const {return leaves || !earlier ? '+':'=';}
+    void print(char (&to)[room],char mark) const {
+        const char text[]={mark,char('0'+(mark=='+' || mark=='-' ? 0:earlier)),char('0'+crashes/100),char('0'+crashes/10%10),char('0'+crashes%10)};
+        for (unsigned i=0;i<room;i++) to[i]=i<sizeof(text) ? text[i]:0;
+    }
 };
 // What has come of it, for the journal and debug.surface_gpu_offstate.
 struct OffState {
     enum State : unsigned {Not,Trying,On,Ended,Rehearsal};  // TRYING until GX has been off and everything was there again; ENDED: not again in this start
-    // NONOTE: no word on the disk, no trial; DIED: in the last two starts this machine ended without a word while it was on (OffWord); REFUSED, NOANSWER: the GMU's firmware; DIFFERS: registers were not as before; HUNG: the GPU
+    // NONOTE: no word on the disk, no trial; DIED: it has crashed the kernel, or three starts in a row ended without a word while it was on (OffWord); REFUSED, NOANSWER: the GMU's firmware; DIFFERS: registers were not as before; HUNG: the GPU
     // had to be started anew; NOVOTE: somebody came to a register without one; UNPROVEN: in a minute there was no pause in which the registers could be compared, and that is not taken for a good sign.
     // GONE: the GPU did not come back at all, and no program has one any more in this start.
     enum Why : unsigned {None,NoNote,Died,Refused,NoAnswer,Differs,Hung,NoVote,Unproven,Gone};
@@ -144,6 +185,8 @@ struct OffState {
     enum Self : unsigned {Nothing,Waits,Rehearses,Clean,Unclean};
     static constexpr unsigned usual=300, selfCompares=5, selfPictures=60, selfSettled=15000000;
     unsigned self=Nothing;
+    OffEffect effect{};
+    unsigned again=0;                               // starts of the GMU because it had no effect
     unsigned changes=0;                             // how often it was let go off again without a new start of the GMU
     // Starts of the GMU and the GPU, behind the first, that failed: how many, and of the last one what it was for (Trial::Revival), how far it came, and what was waited for: the stage and its part, the register
     // and what it read; then the step of the core and its code.
@@ -187,7 +230,7 @@ struct OffNote {
     }
     static int printStarts(char *text,size_t size) {
         const auto &b=last.bad;
-        return snprintf(text,size,"self=%u changes=%u failed=%u failwhy=%u failstep=%u failstage=%u failsub=%u failreg=%x failraw=%x failcore=%u failcode=%x gone=%u",last.self,last.changes,b.count,b.why,b.step,b.stage,b.sub,b.reg,b.raw,
+        return snprintf(text,size,"self=%u effect=%u offpercent=%u offs=%u noeffect=%u again=%u changes=%u failed=%u failwhy=%u failstep=%u failstage=%u failsub=%u failreg=%x failraw=%x failcore=%u failcode=%x gone=%u",last.self,last.effect.said,last.effect.percent,last.effect.each,last.effect.nones,last.again,last.changes,b.count,b.why,b.step,b.stage,b.sub,b.reg,b.raw,
             b.core,b.code,unsigned(last.why==OffState::Gone));
     }
     static int print(char (&text)[room]) {

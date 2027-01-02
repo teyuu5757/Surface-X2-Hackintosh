@@ -84,7 +84,7 @@ int main()
         g.refused=g.refusedAt=~0u;
         for (auto &n:g.passed) n=~0u;
         OffNote::say(s,g,struct_wakes{~0u,~0u,~0u},~0u);
-        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room+600-1 && text.find(" faultat=ffffffff quickus=")!=std::string::npos && text.find(" steadyms=")!=std::string::npos && text.rfind(" self=4294967295 changes=4294967295 failed=4294967295")!=std::string::npos && text.rfind(" gone=0")+7==text.size() && text.find("which=ffffffff,ffffffff,ffffffff spoilt=4294967295 restms=")!=std::string::npos && text.find(" refusedat=ffffffff ")!=std::string::npos);
+        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room+800-1 && text.find(" faultat=ffffffff quickus=")!=std::string::npos && text.find(" steadyms=")!=std::string::npos && text.rfind(" self=4294967295 effect=4294967295 offpercent=4294967295 offs=4294967295 noeffect=4294967295 again=4294967295 changes=4294967295 failed=4294967295")!=std::string::npos && text.rfind(" gone=0")+7==text.size() && text.find("which=ffffffff,ffffffff,ffffffff spoilt=4294967295 restms=")!=std::string::npos && text.find(" refusedat=ffffffff ")!=std::string::npos);
     }
     {
         using m7::PictureNote;

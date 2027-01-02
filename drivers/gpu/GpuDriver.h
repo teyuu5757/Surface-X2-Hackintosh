@@ -514,13 +514,6 @@ struct Device {
     }
     // debug.surface_gpu_off, GpuOff.h: what was asked for. NOW: what is in force. It begins only when nothing else is being tried with the GPU, for a start that ends then would be laid at the other's door.
     static bool offBySelf() {return !__atomic_load_n(&offHand,__ATOMIC_RELAXED);}
-    // What the GMU is told when it starts for the first time: what is wished for, unless this version has ended the machine with it. The volume is there (prepareClock).
-    unsigned offFirstTold() {
-        const unsigned wish=__atomic_load_n(&offWished,__ATOMIC_ACQUIRE);
-        if (wish<OffState::least) return 0;
-        offWord.look(offFound());
-        return offWord.barred() ? 0:wish;
-    }
     void offJudged(const OffState &s) {
         journal.line("M7 turnip off rehearsal %s: compares=%u unequal=%u refused=%u at=%x gates=%u,%u,%u at=%u\n",s.self==OffState::Clean ? "clean":"not clean, it stays on",s.compares,s.unequal,
             OffGate::read(guard.refused),OffGate::read(guard.refusedAt),OffGate::read(guard.passed[0]),OffGate::read(guard.passed[1]),OffGate::read(guard.passed[2]),surface6::uptimeMs());
@@ -537,32 +530,46 @@ struct Device {
     // As OffNote::say has it. On the first start of a version the interrupt is on trial for some four minutes (LineTrial.h).
     unsigned offWaits() const {return unsigned(!tuned)|unsigned(tuneFailed!=0)<<1|unsigned(ladder.trying!=0)<<2|unsigned(rings.trying())<<3|unsigned(line.note.trying())<<4;}
     static constexpr const char *offFile="surface-gpuoff-" SURFACE_VERSION ".txt";
-    // MARK: '?' before it begins, '+' when it is held on for now, '.' when the desktop or the service goes, '-' when something was wrong; the word itself is OffWord's. 0, or OffState::Why: then it must not begin.
-    // Two starts in a row that ended without a word while it was on, and it is not tried again with this version, unless somebody removes the file.
+    // MARK: '?' before it begins, '+' when it is held on for now, '.' when the desktop or the service goes, '-' when something was wrong; the word itself is OffWord's. 0, or OffState::Why: then it must not begin,
+    // for as long as this version is there, unless somebody removes the file.
     OffWord offWord{};
-    char offMark=0;                         // the first character of what has been written in this start
-    char offFound() const {
-        char word[surface6::DataNote::size+1]={};
-        return surface6::DataNote::read(offFile,word) ? 0:word[0];
-    }
+    char offMark=0;                         // the mark of what has been written in this start
     __attribute__((noinline)) unsigned offNote(char mark,unsigned us) {
-        if (mark=='.' && !OffWord::open(offMark) && offMark!='1') return OffState::None;       // there is nothing to take back
+        if (mark=='.' && offMark!='?' && offMark!='=') return OffState::None;       // there is nothing to take back
         char word[surface6::DataNote::size+1]={};
         unsigned why=OffState::None;
         int err=0;
         if (mark=='?') {
-            if (!offWord.read) offWord.look(offFound());
+            if (!offWord.read) {
+                // The crashes that the disk's driver has kept, and of what kind the last one was (SurfaceNVMe.cpp). Without such a disk it is always none.
+                const auto *const s=__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE);
+                const unsigned last=s ? surface6::Shared::read(s->crashes):0;
+                if (surface6::DataNote::read(offFile,word)) word[0]=0;
+                offWord.look(word,last>>8,last&255);
+                journal.line("M7 turnip off last word=%.8s crashes=%u kind=%u earlier=%u guilty=%u kept=%u: %s\n",word[0] ? word:"none",last>>8,last&255,offWord.earlier,unsigned(offWord.guilty),unsigned(offWord.kept),
+                    offWord.guilty ? "the GPU's rest has crashed the kernel, it stays on":offWord.barred() ? "it stays on with this version":offWord.earlier ? "the last start ended without a word, nobody knows why":"nothing against it");
+            }
             if (offWord.barred()) why=OffState::Died;
         }
-        if (!why) {
-            const char first=mark=='?' ? offWord.opens():mark=='-' ? '-':offWord.shuts(mark=='.');
-            snprintf(word,sizeof(word),"%c%u",first,us);
-            if ((err=surface6::DataNote::write(offFile,word))) why=OffState::NoNote;
+        if (!why || !offWord.kept) {
+            offWord.kept|=why!=0;
+            const char first=why ? 'x':mark=='?' || mark=='-' ? mark:offWord.shuts(mark=='.');
+            offWord.print(word,first);
+            if ((err=surface6::DataNote::write(offFile,word))) {if (!why) why=OffState::NoNote;}
             else offMark=first;
         }
         journal.line("M7 turnip off note=%c us=%u why=%u error=%u earlier=%u at=%u\n",mark,us,why,unsigned(err),offWord.earlier,surface6::uptimeMs());
         journal.flush();
         return why;
+    }
+    void offFacts(unsigned when,const unsigned (&is)[10],unsigned us) {
+        journal.line("M7 turnip off facts when=%u us=%u switch=%x state=%x fence=%x,%x keep=%x,%x power=%x gmu=%x cx=%x,%x at=%u\n",when,us,is[0],is[1],is[2],is[3],is[4],is[5],is[6],is[7],is[8],is[9],surface6::uptimeMs());
+        journal.flush();
+    }
+    void offIdle(const OffState &s,bool again) {
+        journal.line("M7 turnip off NO EFFECT: it was off for %u%% of ten seconds, %u times a second; %s (%u of 3) at=%u\n",s.effect.percent,s.effect.each,again ? "the GMU is started again":"nothing more is tried",s.again,
+            surface6::uptimeMs());
+        journal.flush();
     }
     // Every register that was not as before, with its pipe, what it was and what it is. Not for ever: the first lines tell it all.
     unsigned offLines=0;
@@ -661,14 +668,27 @@ struct Device {
     }
     // The one place where a register of the GPU is touched, and so the one place for the gate (GpuOff.h).
     OffGate guard;
+    // While somebody is at a register of a part that may be without power, for the kernel's last words (Shared::gpuAt): a processor that gets no answer stays there.
+    struct Touch {
+        unsigned *at=nullptr;
+        Touch(const OffGate &g,unsigned dw,bool write) {
+            if (OffGate::read(g.on)!=OffGate::Guarded || !OffGate::graphics(dw) || (write && OffGate::fenced(dw))) return;
+            if (auto *const s=__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE)) __atomic_add_fetch(at=&s->gpuAt,1u,__ATOMIC_SEQ_CST);
+        }
+        ~Touch() {if (at) __atomic_sub_fetch(at,1u,__ATOMIC_SEQ_CST);}
+    };
     unsigned rd(unsigned dw) {
         if (!guard.may(dw,false)) return ~0u;
         if (dw>=0x9e000/4 && dw<0xa0000/4) return cc.get(dw*4-0x90000);
+        const Touch here(guard,dw,false);
         return dw<0x90000/4 ? regs.get(dw*4):~0u;
     }
     void wr(unsigned dw,unsigned v) {
         if (!guard.may(dw,true)) return;
-        if (dw<0x90000/4) regs.set(dw*4,v);
+        if (dw<0x90000/4) {
+            const Touch here(guard,dw,true);
+            regs.set(dw*4,v);
+        }
         guard.wrote(dw,v);
     }
     unsigned mmu(unsigned off) {return iommu.get(off);}

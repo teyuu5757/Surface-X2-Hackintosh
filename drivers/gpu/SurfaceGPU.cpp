@@ -200,7 +200,7 @@ SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_off_nap,CTLTYPE_INT|CTLFLAG_RW|CTL
 static int offState(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
     // Not on the stack, which other drivers' threads have little left of.
-    constexpr size_t room=m7::OffNote::room+600;
+    constexpr size_t room=m7::OffNote::room+800;
     auto *const text=static_cast<char *>(IOMallocData(room));
     if (!text) return ENOMEM;
     int n=m7::OffNote::print(reinterpret_cast<char (&)[m7::OffNote::room]>(*text));
