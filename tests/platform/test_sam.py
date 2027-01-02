@@ -58,7 +58,11 @@ class Host(unittest.TestCase):
                 self.assertNotIn(word, text)
         # What the kernel takes for a reason to wake, and who keeps the machine awake until the look has been tried.
         self.assertIn("#define X1E_WAKE_TIMER      5", (root / "kernel/patches/xnu-x1e/0038-x1e-s2idle-system-sleep.patch").read_text())
-        self.assertEqual(driver.count("SleepHold::set("), 1)
+        self.assertEqual(driver.count("SleepHold::set("), 2)         # the battery's, and that of an external disk
+        self.assertIn("SleepHold::set(__atomic_load_n(&shared->batteryHold, __ATOMIC_ACQUIRE), !may)", driver)
+        # An empty battery: the system has its time before the kernel ends it, and the kernel ends it in any case.
+        last = body("void SurfaceSAM::end(")
+        self.assertLess(last.index('setProperty("SurfaceEnding"'), last.index("endNow(RB_HALT, seconds, &sooner)"))
         off = (root / "platform/SurfaceOff.cpp").read_text()
         self.assertEqual(off.count("SleepHold::make("), 2)
         self.assertIn("nap ? nap() : 0", (root / "drivers/buttons/SurfaceButtons.cpp").read_text())

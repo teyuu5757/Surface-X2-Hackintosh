@@ -5,7 +5,7 @@
 // Asleep (suspend-to-idle, kernel/patches/surface-desktop/0019) nothing of the system runs: one processor asks the drivers twenty times a second whether to wake, with its interrupts off, and all others stand
 // still. So nobody saw the battery run out, and what was not saved would have been lost with it. Now the SAM is asked for the battery from that very place, every few minutes, and the system sleeps on meanwhile:
 // no picture, no lock, two questions of about a millisecond each. Only when the battery is nearly empty and nothing charges it, or when nobody can say any more how it is, the system is woken. The driver of the
-// SAM sees the same then and switches the machine off in good order (Last in Charge.h, ../../platform/EndNow.h).
+// SAM sees the same then and has the system shut down, with time for the programs to save (SurfaceSAM::end).
 //
 // Linux has no such look on these machines, and a Mac has a processor of its own for it; the limits are ours.
 #pragma once
@@ -16,8 +16,14 @@ struct SleepLook {
     enum Answer : unsigned { Stay, Low, Blind };            // BLIND: for so long nobody has said how the battery is
     // EVERY: seconds from one look to the next. One percent of the battery lasts for about six minutes at 5 W, which is what the machine takes awake with a dark display (measured); asleep it takes less.
     // Who does not answer is asked again every AGAINS seconds, and the system is woken when there has been no answer for GRACES more than EVERY.
-    // PERCENT: awake the machine goes off at 2. Three more are for the time between two looks and for going off itself.
+    // PERCENT: where shutting down begins, so that it is over before 2, at which the machine would go off in any case. With a pack of 53.4 Wh (the least that the SAM has said; 1 % is 0.53 Wh):
+    //   at the worst 5 is found with the next look, 300 s after it has begun. At the 5.1 W of an awake machine with a dark display that is 0.43 Wh, 0.8 %. What it takes asleep has not been measured; it has the
+    //   same parts on and less to do. Even at 10 W it is 1.6 %
+    //   awake again: three readings, 9 s, and at the most ENDS seconds for the programs and some 10 s for the rest. With everything at work, 22.5 W, 0.68 Wh, 1.3 %; at the 13.4 W of the lit lock screen 0.8 %
+    // What is shown as 5 is at most 5.5: so 3.4 % are left, and 2.6 at the worst. (Watts measured on 27.3-1.1.1 and 1.1.3, seconds ours.)
     static constexpr unsigned every = 300, percent = 5;
+    // How long the system has for shutting down by itself: woken for it, and awake at 2 %, where the same 22.5 W take 0.7 %.
+    static constexpr unsigned ends = 90, endsAwake = 40;
     static constexpr unsigned firstS = 2, againS = 5, graceS = 120, readings = 3;
     struct Reading { bool read, external; unsigned percent; };
 

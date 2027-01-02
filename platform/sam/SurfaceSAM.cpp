@@ -7,6 +7,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMessage.h>
+#include <IOKit/IOUserClient.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
@@ -371,6 +372,7 @@ class SurfaceSAM : public IOService {
     OSDeclareDefaultStructors(SurfaceSAM)
 public:
     bool start(IOService *provider) override;
+    IOReturn setProperties(OSObject *) override;
     void monitor();
 private:
     static IOReturn ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t);
@@ -396,6 +398,9 @@ private:
     bool leaving, over;
     bool talks, asleep, held;           // the thread is in the middle of something with the SAM, or may be; the system is going to sleep; the thread stands still for it
     bool ready;                         // the battery is looked after in a sleep
+    bool closing, sooner;               // the battery is empty, and the system has been asked to shut down; it cannot
+    uint64_t diskHold;                  // SleepHold.h
+    bool diskUsed;
     unsigned proofs, naps;              // tries of the look while awake; how many sleeps have been told of
     charge::SleepLook sleeper;          // of the processor that asks while all the others stand still
     Transport *line;                    // while the SAM can be asked, and of its thread alone
@@ -597,7 +602,14 @@ __attribute__((noinline)) void SurfaceSAM::watchSleep(const sam::Sample *v)
         if (++proofs <= 3) platform.line("Surface M64 napproof n=%u read=%u external=%u pct=%u was=%u at=%u\n", proofs, unsigned(r.read), unsigned(r.external), r.percent, v->percent, surface6::uptimeMs());
         if (proven) __atomic_store_n(&shared->nap, &SurfaceSAM::nap, __ATOMIC_RELEASE);
     }
-    const bool may = v && proven && __atomic_load_n(&x1e_sleep_woken_fn, __ATOMIC_RELAXED);
+    if (const bool used = surface6::SleepHold::diskInUse(); used != diskUsed) {
+        if (!diskHold) diskHold = surface6::SleepHold::make(this, false, "Surface: an external disk is in use");
+        if (surface6::SleepHold::set(diskHold, used)) {
+            diskUsed = used;
+            platform.line("Surface M64 napdisk used=%u at=%u\n", unsigned(used), surface6::uptimeMs());
+        }
+    }
+    const bool may = v && proven && !closing && __atomic_load_n(&x1e_sleep_woken_fn, __ATOMIC_RELAXED);
     if (may != ready && surface6::SleepHold::set(__atomic_load_n(&shared->batteryHold, __ATOMIC_ACQUIRE), !may)) {
         __atomic_store_n(&ready, may, __ATOMIC_RELAXED);
         platform.line("Surface M64 napready ready=%u answers=%u at=%u\n", unsigned(may), unsigned(v != nullptr), surface6::uptimeMs());
@@ -620,7 +632,7 @@ static int napSeen(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 int SurfaceSAM::napText(char *to, size_t room) const
 {
     const auto &s = sleeper;
-    return snprintf(to, room, "v=1 ready=%u proofs=%u every=%u limit=%u sleeps=%u looks=%u missed=%u said=%u external=%u pct=%u", unsigned(__atomic_load_n(&ready, __ATOMIC_RELAXED)), proofs,
+    return snprintf(to, room, "v=1 ready=%u disk=%u proofs=%u every=%u limit=%u sleeps=%u looks=%u missed=%u said=%u external=%u pct=%u", unsigned(__atomic_load_n(&ready, __ATOMIC_RELAXED)), unsigned(diskUsed), proofs,
                     __atomic_load_n(&napEvery, __ATOMIC_RELAXED), __atomic_load_n(&napLimit, __ATOMIC_RELAXED), s.sleeps, s.looks, s.misses, s.said, unsigned(s.found.external), s.found.percent);
 }
 
@@ -737,17 +749,39 @@ __attribute__((noinline)) void SurfaceSAM::limitCharge(Transport &link)
                   c.before, c.percent, unsigned(w.any), w.percent, w.flags, unsigned(may), unsigned(kept), c.sent, unsigned(c.off), c.error, c.status, surface6::uptimeMs());
 }
 
-// The battery is nearly empty.
+// The battery is nearly empty. 27.3-1.1.21: the system shuts down by itself first, as if the user had chosen it, so that every program can save and ends in its own way. Only a program in the user's session can ask
+// it for that, and only if the user has allowed it once (../../userspace/rotation/SurfaceRotation.m): it hears of SurfaceEnding, the seconds that are left. If it cannot, or if the system is not done in that
+// time, because a program waits for an answer, the kernel ends everything in good order as before (EndNow.h).
 __attribute__((noinline)) void SurfaceSAM::end(const sam::Sample &v)
 {
     // Woken for it: then the limit of the sleep counts, until there is a charger or the next sleep.
     if (v.external) sleeper.said = charge::SleepLook::Stay;
     const unsigned usual = __atomic_load_n(&lowest, __ATOMIC_RELAXED), higher = __atomic_load_n(&napLimit, __ATOMIC_RELAXED);
-    const unsigned limit = usual && sleeper.said == charge::SleepLook::Low && higher > usual ? higher : usual;
+    const bool woken = usual && sleeper.said == charge::SleepLook::Low && higher > usual;
+    const unsigned limit = woken ? higher : usual;
     if (!kept.last.look(v.external, v.percent, limit, surface6::uptimeMs())) return;
-    const bool begun = surface6::endNow();
+    const unsigned seconds = woken ? charge::SleepLook::ends : charge::SleepLook::endsAwake;
+    __atomic_store_n(&closing, true, __ATOMIC_RELEASE);
+    setProperty("SurfaceEnding", seconds, 32);
+    messageClients(kIOMessageServicePropertyChange);
+    const bool begun = surface6::endNow(RB_HALT, seconds, &sooner);
     platform.line("Surface M61 empty at=%u pct=%u limit=%u begun=%u\n", surface6::uptimeMs(), v.percent, limit, unsigned(begun));
     if (begun) IOLog("Surface: %u percent left, the machine is switched off\n", v.percent);
+}
+
+// The program's answer, SurfaceEndAnswer: 0, the system shuts down now; anything else is why it does not (an OSStatus). Nobody has a say before the battery is empty.
+IOReturn SurfaceSAM::setProperties(OSObject *given)
+{
+    auto *all = OSDynamicCast(OSDictionary, given);
+    auto *answer = all && all->getCount() == 1 ? OSDynamicCast(OSNumber, all->getObject("SurfaceEndAnswer")) : nullptr;
+    if (!answer) return kIOReturnUnsupported;
+    if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess &&
+        IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeLocalUser) != kIOReturnSuccess) return kIOReturnNotPrivileged;
+    if (!__atomic_load_n(&closing, __ATOMIC_ACQUIRE)) return kIOReturnNotReady;
+    const int code = int(answer->unsigned32BitValue());
+    if (code) __atomic_store_n(&sooner, true, __ATOMIC_RELEASE);
+    platform.line("Surface M64 endanswer code=%d at=%u\n", code, surface6::uptimeMs());
+    return kIOReturnSuccess;
 }
 
 void SurfaceSAM::monitor()

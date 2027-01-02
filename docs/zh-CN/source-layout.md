@@ -78,7 +78,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `platform/PaceSwitch.h` 是另外三个驱动怎样等待的开关，也能读出计数：`debug.surface_sam_pace`（`platform/sam/SerialPace.h`）、`debug.surface_buttons_pace` 和 `debug.surface_audio_pace`（`drivers/audio/SoundPace.h`）。0 是老办法，1 是默认，不用中断，2 用中断。
 - `platform/Aoss.h` 向常开处理器发送消息。`platform/PowerLog.h` 只读取出供电芯片记录的复位原因，由 `diagnostics/SurfaceJournal.cpp` 写进日志。读供电芯片的步骤在 `platform/PmicRead.h`，它只能读，不能写。
 - `drivers/buttons/` 是机身边上的三个按钮。`Buttons.h` 说明每个按钮在哪颗芯片的哪一位，以及怎样算按下一次；`SurfaceButtons.cpp` 把音量加减交给系统。电源键只有在打开休眠时才交给系统（`debug.x1e_sleep_enable`；从 27.3-1.1.21 起由启动参数 `x1e-sleep=1` 默认打开）；睡着后由它唤醒，见 `WakeKey.h`。
-- 睡眠中的电池：`drivers/battery/SleepLook.h`。睡着以后系统什么都不运行，所以由查看电源键的那个核心顺便问 SAM 电量：入睡两秒后问一次，以后每五分钟一次，问的时候中断关着，不叫醒任何东西。没接充电器而且只剩 5%，或者七分钟没有回答，就叫醒系统；前一种情况由 SAM 的驱动正常关机。`platform/SleepHold.h` 让机器先不睡、只关屏幕，直到这次开机已经试过这条路；试用中的新版本还要等有人确认。`pmset -g assertions` 里能看到原因。`debug.surface_nap` 显示查看的结果；`debug.surface_nap_every`（秒）和 `debug.surface_nap_limit`（百分比，0 表示不叫醒）供测试用，重启后恢复。
+- 睡眠中的电池：`drivers/battery/SleepLook.h`。睡着以后系统什么都不运行，所以由查看电源键的那个核心顺便问 SAM 电量：入睡两秒后问一次，以后每五分钟一次，问的时候中断关着，不叫醒任何东西。没接充电器而且只剩 5%，或者七分钟没有回答，就叫醒系统；前一种情况走 macOS 自己的关机，和用户自己选“关机”一样，应用可以先保存；90 秒后还没关完的，由内核按顺序结束。这需要用户会话里的 `surface-rotation` 得到一次允许：`surface-rotation ending ask` 会弹出询问，`ending` 显示现在的状态；没有允许时只做内核那一半。`platform/SleepHold.h` 让机器先不睡、只关屏幕：这次开机还没试过这条路时、试用中的新版本还没有人确认时，以及 USB 或雷电的外接硬盘正在使用时（先推出再睡）。`pmset -g assertions` 里能看到原因，这时按电源键也不会睡。`debug.surface_nap` 显示查看的结果；`debug.surface_nap_every`（秒）和 `debug.surface_nap_limit`（百分比，0 表示不叫醒）供测试用，重启后恢复。
 - 电池由 SAM 读取。`platform/sam/Sam.h` 是协议，`drivers/battery/Charge.h` 是规则，`platform/sam/SurfaceSAM.cpp` 把结果交给系统：
   - 每 0.5 秒只问一次充电器，每 3 秒读一次全部数据；充电器插拔后立即重读，之后 15 秒内每秒读一次。
   - 看得见的变化立刻告诉系统，电压和电流每 30 秒更新一次。系统的电源服务需要的电池包数据也由它提供，都来自 SAM；序列号不外传，只换成一个无法直接读出原号的标识。

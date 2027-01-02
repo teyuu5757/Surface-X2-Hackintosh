@@ -15,6 +15,7 @@
 #include "../../platform/Evidence.h"
 #include "../../platform/PaceSwitch.h"
 #include "../../platform/PmicBus.h"
+#include "../../platform/SleepHold.h"
 #include "../../platform/Timeline.h"
 #include "Buttons.h"
 #include "WakeKey.h"
@@ -251,7 +252,8 @@ void SurfaceButtons::run()
             (void)device->show(shown);
             break;
         case surface6::PowerPress::Sleep:
-            if (auto *root = getPMRootDomain()) (void)root->receivePowerNotification(kIOPMSleepNow);
+            // Not while something keeps the machine awake: the system would only go half the way.
+            if (auto *root = getPMRootDomain(); root && !surface6::SleepHold::held()) (void)root->receivePowerNotification(kIOPMSleepNow);
             break;
         default: break;
         }
