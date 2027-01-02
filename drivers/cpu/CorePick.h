@@ -76,7 +76,9 @@ static int filmWanted = 0;
 // "sysctl debug.surface_background": what threads in the background may ask for, in MHz (BackWork.h); 0: as much as all others.
 static int backWanted = 1500;
 // 27.3-1.1.19, "sysctl debug.surface_utility": the same for those of the class "utility", whose end somebody may wait for. Both in the balanced and the saving mode only.
-static int utilityWanted = 0;
+// 2841: up to there a piece of work costs the chip about the same on the faster cores (390 uJ for a million additions at 2400 MHz, 399 at 2841), above it ever more (492 at 3033, 813 at 4000; measured on
+// 27.3-1.1.18 with a still screen).
+static int utilityWanted = 2841;
 static int mhzSwitch(struct sysctl_oid *, void *arg, int least, struct sysctl_req *req)
 {
     int *const which = static_cast<int *>(arg);

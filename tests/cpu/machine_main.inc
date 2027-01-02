@@ -272,7 +272,7 @@ int main(int argc, char **argv)
     backWanted = 0;
 
     // And longer work.
-    assert(utilityWanted == 0);
+    assert(utilityWanted == 2841);
     utilityWanted = 0;
 
     if (argc > 1 && !strcmp(argv[1], "desk")) {
