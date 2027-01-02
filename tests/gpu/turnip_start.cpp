@@ -625,6 +625,15 @@ void interrupts(Model &m,const std::string &which)
         CHECK(done(sides[0]) && done(sides[1]) && !pending());
     }
     CHECK(heard().ends>=before.ends+100 && heard().late[1].count>=50 && heard().late[0].count==before.late[0].count && !heard().empty);
+    // 27.3-1.1.6. While the CP goes from one ring to another none of the jobs that have ended is taken back. It was, for that moment, and whoever subtracted found four billion.
+    {
+        work(sides[1],GpuSurfaceRead);m.run();pump();       // so that the GPU is on its ring, and has nothing to do
+        const uint32_t ended=load().jobs;
+        m.leaves=true;work(sides[0],GpuSurfaceWrite);       // asked to go to the other, and not gone yet
+        CHECK(m.gpu[A8XX_CP_CONTEXT_SWITCH_CNTL]&1 && pending() && load().jobs==ended);
+        m.leaves=false;m.change();m.run();pump();
+        CHECK(done(sides[0]) && !pending() && load().jobs==ended+1);
+    }
     // (0031) A job of more than a second: the core sends a number without a job to another ring (GpuScheduler::tick). Its end was taken for that of a job
     // which nobody noticed until the next one ended, however long that was: 650 ms in a journal of 27.3-1.0.17.
     {

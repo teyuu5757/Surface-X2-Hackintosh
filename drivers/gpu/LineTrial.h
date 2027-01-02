@@ -37,7 +37,9 @@ struct LineTrial {
                 enter(Listens,s);
                 return Listen;
             case Listens:
-                if (s.ends==ends && s.jobs-jobs>=deafJobs && s.now-from>=deafMs) {phase=Over;return GiveUp;}
+                // 27.3-1.1.6: signed. A count that was one less than before for a moment was taken for four billion jobs that nobody had been told of, and the line given up for good
+                // (27.3-1.1.5, its first start: six jobs in that minute).
+                if (s.ends==ends && int(s.jobs-jobs)>=int(deafJobs) && s.now-from>=deafMs) {phase=Over;return GiveUp;}
                 if (!s.wished || s.now-from<(note.state=='+' ? knownMs:listenMs) || s.ends-ends<(note.state=='+' ? knownEnough:enough)) return Nothing;
                 enter(Relies,s);
                 return Rely;

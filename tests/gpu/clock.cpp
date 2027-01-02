@@ -260,6 +260,15 @@ static void line() {
     // Without enough work there is nothing to judge by.
     fresh();
     {Boot s;start(s);s.run(40000,0,5);assert(line.heed==turnip::Listen && note()=="line  0s");s.run(3000,10);assert(line.heed==turnip::Rely);}
+    // 27.3-1.1.6: in the dark there are six jobs a minute. None has ended since it is listened to, and the count is one less for a moment: that is no hundred jobs that nobody told of.
+    fresh();
+    {
+        Boot s;start(s);
+        s.run(5300,0,0);assert(line.heed==turnip::Listen && note()=="line  0s");
+        s.run(17000,0,0);--turnip::now.jobs;s.run(100,0,0);++turnip::now.jobs;s.run(100,0,0);
+        assert(line.heed==turnip::Listen && note()=="line  0s");
+        s.run(11000,10);assert(line.heed==turnip::Rely);
+    }
     // Not beside the trial of the rings, nor before WindowServer is there for a while.
     fresh();disk.erase(Driver::ringNote);
     {
