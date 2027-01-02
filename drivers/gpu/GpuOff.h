@@ -75,6 +75,8 @@ struct OffState {
     unsigned holds=0, held=0, longest=0;            // votes of threads; of those that found it off; microseconds until it was on, at the most
     unsigned closed=0;                              // the interrupt's handler found GX off, or going
     unsigned unlike=0, unlikeAt=0, was=0, is=0;     // registers that were another after the first time, and the first of them, with its pipe above bit 16
+    unsigned which[3]={};                           // all of them: a bit for each that is compared, in the order of offCompare()
+    unsigned spoilt=0;                              // comparisons that a job came into
     unsigned compares=0;                            // in the rehearsal
     bool waiting=false;                             // for a pause, to begin or to end
     unsigned compared=0, tries=0;                   // ENTRIES at the last comparison; comparisons that found a difference
@@ -90,7 +92,7 @@ struct OffState {
 };
 // The same for everybody else: a copy from the service's last look, for the driver's own may go.
 struct OffNote {
-    static constexpr size_t room=640;
+    static constexpr size_t room=700;
     static inline OffState last;
     static inline uint32_t refused, refusedAt, wakes, wakeSum, wakeMost, waits, passed[OffGate::Kinds];
     // WAITS: why what was asked for is not in force, in bits: the clock is not set yet, or has failed, or its rows are on trial, or the change of rings, or the interrupt; 32: no pause yet.
@@ -104,8 +106,8 @@ struct OffNote {
         const OffState &s=last;
         return snprintf(text,room,"v=1 state=%u why=%u us=%u looks=%u entries=%u seenms=%u offms=%u holds=%u held=%u longest=%u closed=%u refused=%u refusedat=%x unlike=%u unlikeat=%x was=%x is=%x wakes=%u wakeus=%u "
             "wakemost=%u naps=%u napms=%u napdown=%u napup=%u napwhy=%x "
-            "passed=%u,%u,%u,%u,%u compares=%u unequal=%u waits=%x",s.state,s.why,s.us,s.looks,s.entries,unsigned(s.seen/1000),unsigned(s.dark/1000),s.holds,s.held,s.longest,s.closed,refused,refusedAt,s.unlike,s.unlikeAt,s.was,s.is,wakes,wakeSum,wakeMost,s.naps,s.napMs,s.napDown,s.napUp,s.napWhy,
-            passed[0],passed[1],passed[2],passed[3],passed[4],s.compares,s.tries,waits);
+            "passed=%u,%u,%u,%u,%u compares=%u unequal=%u waits=%x which=%x,%x,%x spoilt=%u",s.state,s.why,s.us,s.looks,s.entries,unsigned(s.seen/1000),unsigned(s.dark/1000),s.holds,s.held,s.longest,s.closed,refused,refusedAt,s.unlike,s.unlikeAt,s.was,s.is,wakes,wakeSum,wakeMost,s.naps,s.napMs,s.napDown,s.napUp,s.napWhy,
+            passed[0],passed[1],passed[2],passed[3],passed[4],s.compares,s.tries,waits,s.which[0],s.which[1],s.which[2],s.spoilt);
     }
 };
 } // namespace m7
