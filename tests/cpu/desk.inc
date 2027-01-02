@@ -14,6 +14,7 @@ struct Desk {
     enum Event : unsigned { None, Program, Single, Twelve, Waits, Mixed };
     static constexpr unsigned stride = 50, back = 20, threads = 32;     // BACK: from here on they are in the background
     unsigned behind = 0;                // so many of those never rest. They give way to others
+    bool utility = false;               // and are of the class "utility"
     Scene scene = Wallpaper;
     Event event = None, kind = None;    // KIND: what is going on just now
     unsigned every = 5000;              // milliseconds from one event to the next
@@ -33,7 +34,9 @@ struct Desk {
     static double idle(unsigned n, double f) { return (n ? 1.3 : 1.) * (.05 + .2 * std::pow(f / 3072, 2.5)); }
     static double each(unsigned n, double f) { const double v = .55 + .45 * std::pow(f / 4032, 1.3); return (n ? 1.04e-9 : .48e-9) * v * v; }      // joules for a MHz times a microsecond
     void wake(unsigned t, double work) { thread[t].left += work; if (!thread[t].ready) thread[t].ready = hw.us + 1; }
+    bool beside = false;                // a core has a few microseconds of work each time the driver looks, and just then
     void pass(unsigned us) { for (unsigned t = 0; t < us; t += stride) step(t + stride > us ? us - t : stride); }
+    void looked() { if (beside) { wake(18, 20. * 902); step(1); } }
     bool busy(unsigned from, unsigned to) const { for (unsigned t = from; t < to; ++t) if (thread[t].left > 0) return true; return false; }
     void step(unsigned us)
     {
@@ -78,7 +81,7 @@ struct Desk {
         // The scheduler says it when a core has no thread any more, or one again.
         for (unsigned c = 0; c < 12; ++c) if (const bool none = on[c] < 0, hers = on[c] >= int(back); heard.csw) {
             static perfcontrol_thread_data off, came;
-            came.perfctl_class = none ? PERFCONTROL_CLASS_IDLE : hers ? PERFCONTROL_CLASS_BACKGROUND : PERFCONTROL_CLASS_UI;
+            came.perfctl_class = none ? PERFCONTROL_CLASS_IDLE : hers ? utility ? PERFCONTROL_CLASS_UTILITY : PERFCONTROL_CLASS_BACKGROUND : PERFCONTROL_CLASS_UI;
             if (none != without[c] || hers != rear[c]) { without[c] = none; rear[c] = hers; heard.csw(none ? IDLE : CONTEXT_SWITCH, c, mach_absolute_time() + 1, 0, &off, &came, nullptr, nullptr); }
             if (!none && heard.state_update && now / 10000 != (now + us) / 10000) heard.state_update(QUANTUM_EXPIRY, c, mach_absolute_time() + 1, 0, &came, nullptr);
         } else rear[c] = hers;

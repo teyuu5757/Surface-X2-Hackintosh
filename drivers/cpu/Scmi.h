@@ -98,6 +98,7 @@ struct CpuDomain {
     unsigned why = 0, attributes = 0, sustainedKhz = 0, sustained = 0, count = 0, left = 0;
     unsigned highest = 0, lowest = 0;       // the limits that are set
     unsigned level[Scmi::mostLevels]{}, khz[Scmi::mostLevels]{}, index[Scmi::mostLevels]{};
+    unsigned cost[Scmi::mostLevels]{};      // what the firmware says that a level costs, in its own measure (PERFORMANCE_DESCRIBE_LEVELS); for the journal only
 
     bool indexed() const { return attributes >> 25 & 1; }
     bool settable() const { return attributes >> 30 & 1; }
@@ -138,6 +139,7 @@ struct CpuDomain {
             level[count] = w[0];
             khz[count] = each == 5 && w[3] ? w[3] : w[0];
             index[count] = each == 5 ? w[4] : count;
+            cost[count] = w[1];
         }
         return left && count < Scmi::mostLevels;
     }
