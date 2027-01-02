@@ -381,9 +381,10 @@ void SurfaceAudio::report(uint64_t now)
                  "outside=%u why=%d\n", unsigned(now / 1000000), starts[0], starts[1], faults, engine->paths[0].bad, engine->paths[1].bad, engine->paths[0].empty, d.busFaults,
                  d.paError[0], d.paError[1], p->talk.odd, last.centilux / 100, last.centilux % 100, last.kelvin, eye ? eye->readings : 0, eye ? eye->refused : 0,
                  host ? host->asked : 0, p->files.written, p->board.outside, why);
-    if (ear) p->board.say("motion edge=%d reads=%u readings=%u,%u,%u,%u,%u errors=%u,%u,%u,%u,%u\n", ear->posture.edge, ear->wanted, ear->way[0].s.readings, ear->way[1].s.readings,
+    if (ear) p->board.say("motion edge=%d reads=%u readings=%u,%u,%u,%u,%u errors=%u,%u,%u,%u,%u code=%u,%u,%u,%u,%u from=%u,%u,%u,%u,%u\n", ear->posture.edge, ear->wanted, ear->way[0].s.readings, ear->way[1].s.readings,
                           ear->way[2].s.readings, ear->way[3].s.readings, ear->way[4].s.readings, ear->way[0].s.errors, ear->way[1].s.errors, ear->way[2].s.errors,
-                          ear->way[3].s.errors, ear->way[4].s.errors);
+                          ear->way[3].s.errors, ear->way[4].s.errors, ear->way[0].s.code, ear->way[1].s.code, ear->way[2].s.code, ear->way[3].s.code, ear->way[4].s.code,
+                          ear->way[0].s.from, ear->way[1].s.from, ear->way[2].s.from, ear->way[3].s.from, ear->way[4].s.from);
 }
 
 void SurfaceAudio::loop()

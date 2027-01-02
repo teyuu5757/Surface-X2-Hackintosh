@@ -56,10 +56,10 @@ struct Hub {
         while (f.size() % 4) f.push_back(0);
         (void)x1e_qrtr::receive(&router, f.data(), uint32_t(f.size()));
     }
-    void event(uint32_t port, uint32_t id, const Bytes &body)
+    void event(uint32_t port, uint32_t id, const Bytes &body, uint64_t lo = 7, uint64_t hi = 8)
     {
         Bytes e, pb, suid, tlv;
-        word(suid, 1, 7, 8); word(suid, 2, 8, 8);
+        word(suid, 1, lo, 8); word(suid, 2, hi, 8);
         word(e, 1, id, 4); word(e, 2, now * 19, 8); field(e, 3, body);
         field(pb, 1, suid); field(pb, 2, e);
         tlv = {2, uint8_t(pb.size() + 2), uint8_t((pb.size() + 2) >> 8), uint8_t(pb.size()), uint8_t(pb.size() >> 8)};
@@ -173,6 +173,22 @@ static void sensors()
         const unsigned had = b.m.way[R::Accel].s.readings;
         b.run(15);
         assert(b.m.way[R::Accel].s.readings > had && b.m.way[R::Accel].on);
+    }
+    {   // Long after the last request every sensor sends an error, as on the Surface: nothing is sent, nothing changes, and it is known which error and from whom.
+        Bench b;
+        b.run(120);
+        const auto said = b.hub.said.size();
+        const unsigned had = b.m.way[R::Accel].s.readings;
+        for (auto &w : b.m.way) assert(!w.s.errors && !w.s.code && w.s.from == SensorStream::Nobody);
+        const uint64_t lookup = x1e_sns::kSuidLookupWord;
+        b.hub.event(20, 130, {8, 4}, lookup, lookup); b.hub.event(21, 130, {8, 7}); b.hub.event(22, 130, {8, 0x81, 1}, 7, 9); b.hub.event(23, 130, {}); b.hub.event(24, 130, {0x12, 1});
+        const uint32_t codes[] = {4, 7, 129, 0, 0}, from[] = {SensorStream::Lookup, SensorStream::Sensor, SensorStream::Other, SensorStream::Sensor, SensorStream::Sensor};
+        for (unsigned i = 0; i < R::Count; ++i) assert(b.m.way[i].s.errors == 1 && b.m.way[i].s.code == codes[i] && b.m.way[i].s.from == from[i]);
+        b.run(30);
+        assert(b.hub.said.size() == said && b.m.way[R::Accel].s.readings > had + 250 && b.m.way[R::Accel].on);
+        b.m.wanted = true;
+        b.run(3);
+        assert(b.given.size() == R::Count);
     }
     {   // Rates that are refused: the next one of the list, until one is taken.
         Bench b;
