@@ -10,6 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 KERNEL = ROOT / "build/surface-m5/26C60/kernel-surface-m5.macho"
+COLLECTION = ROOT / "build/surface-m5/26C60/storage-urs1-sam/m5.kc"
 
 
 def host(source, *args, include=HERE):
@@ -27,7 +28,7 @@ def driver_program():
     measure = body[body.index("// On the core itself, with interrupts off"):body.index("bool SurfaceCPU::mark(")]
     body = body.replace(measure, "").replace("private:", "public:").replace('__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));', "hz = 19200000;")
     body = re.sub(r'__asm__ volatile\("dsb sy".*?;', "", body)
-    program = f'#include "{HERE}/machine.inc"\n#include "{ROOT}/drivers/cpu/CpuScale.h"\n#include "{ROOT}/drivers/cpu/Scmi.h"\n#include <cstdlib>\n#include <new>\n'
+    program = f'#include "{HERE}/machine.inc"\n#include "{ROOT}/drivers/cpu/CpuScale.h"\n#include "{ROOT}/drivers/cpu/Scmi.h"\n#include "{ROOT}/drivers/cpu/IdleClock.h"\n#include <cstdlib>\n#include <new>\n'
     program += re.sub(r'#include <.*|extern "C" void sched.*', "", (ROOT / "drivers/cpu/CorePick.h").read_text()).replace("#pragma once", "")
     program += re.sub(r'#include <.*', "", (ROOT / "drivers/cpu/QuietNote.h").read_text()).replace("#pragma once", "")
     return program + body + "\nstatic void *workBase;\n" + (HERE / "machine_main.inc").read_text()
@@ -42,6 +43,24 @@ class CpuTests(unittest.TestCase):
 
     def test_levels(self):
         print(host(HERE / "scale.cpp"), end="")
+
+    def test_idle_clock(self):
+        """Cores of a group that go idle and come back in the same moment, in every order (idle.cpp)."""
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "idle"
+            subprocess.run(["clang++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-deprecated-declarations", str(HERE / "idle.cpp"), "-o", str(binary)], check=True)
+            said = subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout
+        self.assertIn("idle clock: ok", said)
+        print(said.splitlines()[0])
+        # What the scheduler's call does not do: in the driver's part of it there is one line, and in the header nothing that waits, allocates or writes to the journal.
+        driver = (ROOT / "drivers/cpu/SurfaceCPU.cpp").read_text()
+        body = driver[driver.index("void SurfaceCPU::changed("):]
+        self.assertEqual(body[body.index("{"):body.index("\n}\n")].strip("{ \n"), "told->drop.changed(cpu, event == IDLE, now);")
+        bells = driver[driver.index("struct Bells {"):driver.index("struct Still {")]
+        self.assertEqual(bells.count("->set("), 2)
+        header = re.sub(r"//.*", "", (ROOT / "drivers/cpu/IdleClock.h").read_text())
+        for word in ("IODelay", "IOSleep", "IOLock", "IOLog", "line(", "new ", "alloc", "thread_"):
+            self.assertNotIn(word, header + re.sub(r"//.*", "", bells), word)
 
     def test_switches(self):
         """No driver brings a permanent sysctl: SYSCTL_INT and its like make one, and the kernel ends itself when it comes after the start (27.3-0.7.6)."""
@@ -123,13 +142,54 @@ int main(void)
                          dict(Version=0, Protocol=1, Domain=3, Levels=4, SetLimits=5, Limits=6, SetLevel=7, Level=8, Fast=11))
         self.assertEqual(set(re.findall(r"0x[0-9a-f]{8}\b", source)), {"0x81e08600", "0x19980000", "0x361c8000", "0x1a980000"})
         self.assertNotIn("msr ", source)
+        # The first cluster's own words are four bytes each in the page of the mailbox, as the firmware has named them, and neither page is near the block with the limits for the power.
+        self.assertIn("first = Scmi::mailbox;", source)
+        words, = re.findall(r"level = (0x[0-9a-f]+), bell = (0x[0-9a-f]+);", source)
+        self.assertEqual([0x19980000 + int(w, 16) for w in words], [429392152, 429392156])
+        for page in (0x19980000, 0x1a980000):
+            self.assertTrue(page + 0x1000 <= 0x0ef3b000 or page >= 0x0ef3f000)
         for word in ("SetLevel", "SetLimits"):
-            # Once where it is sent; the question about the fast channels names one of them.
-            self.assertEqual(source.count("Scmi::" + word), 1 + (word == "SetLevel"), word)
+            # Once where it is sent; the two questions about the fast channels name one of them.
+            self.assertEqual(source.count("Scmi::" + word), 1 + 2 * (word == "SetLevel"), word)
         # A word on the disk before the power processor is asked, and before the first level is set.
         run = source[source.index("void SurfaceCPU::run()"):]
         order = [run.index(word) for word in ("return tell(Skipped", 'dare("ask")', "levels();", 'dare("set")', "prove(0)", 'dare("fast")', "second.open(", "prove(1)", "govern()")]
         self.assertEqual(order, sorted(order))
+
+    @unittest.skipUnless(KERNEL.is_file() and COLLECTION.is_file(), "needs the linked kernel and its collection")
+    def test_call(self):
+        """The scheduler's call (IdleClock.h): the kernel's signature for it, its place in the table, and that ours has the same. One that does not fit ends the kernel at the next change of a thread."""
+        sys.path.insert(0, str(ROOT / "tests/kernel"))
+        import test_hooks
+        table = {name: int(at, 16) for at, _, name in (line.split() for line in subprocess.check_output(["nm", KERNEL], text=True).splitlines() if len(line.split()) == 3)}
+
+        def code(name, size):
+            at = table[name]
+            return subprocess.check_output(["xcrun", "llvm-objdump", "-d", "--no-show-raw-insn", f"--start-address={at}", f"--stop-address={at + size}", KERNEL], text=True)
+        # The type, from the kernel's own headers, as the compiler signs it.
+        event, = re.findall(r"typedef enum perfcontrol_event \{.*?\} perfcontrol_event;", (ROOT / "refs/xnu-12377/osfmk/kern/kern_types.h").read_text(), re.S)
+        header = (ROOT / "refs/xnu-12377/osfmk/arm/machine_routines.h").read_text()
+        call, = re.findall(r"typedef void \(\*sched_perfcontrol_csw_t\)\(.*?\);", header, re.S)
+        fields, = re.findall(r"struct sched_perfcontrol_callbacks \{(.*?)\n\};", header, re.S)
+        names = re.findall(r"(\w+);", re.sub(r"/\*.*?\*/", "", fields, flags=re.S))
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "type.c"
+            source.write_text("#include <stdint.h>\nstruct perfcontrol_thread_data; struct perfcontrol_cpu_counters;\n" + event + "\n" + call +
+                              "\nunsigned long type(void) { return __builtin_ptrauth_type_discriminator(sched_perfcontrol_csw_t); }\n")
+            text = subprocess.run(["xcrun", "clang", "-target", "arm64e-apple-macos14", "-fptrauth-intrinsics", "-fptrauth-calls", "-O1", "-S", "-o", "-", source], check=True, stdout=subprocess.PIPE, text=True).stdout
+        kind = int(re.search(r"mov\s+w0, #(\d+)", text)[1])
+        # The kernel's last call in there is this one, and it takes it from the tenth place of the table.
+        switch = code("_machine_switch_perfcontrol_context", 79 * 4)
+        self.assertEqual(int(re.findall(r"mov\s+x17, #(0x[0-9a-f]+).*\n.*blraa\s+x\d+, x17", switch)[-1], 16), kind)
+        self.assertEqual(names.index("csw"), 9)
+        self.assertIn("[x0, #0x48]", code("_sched_perfcontrol_register_callbacks", 500))
+        # It reads nothing there that this processor does not have.
+        self.assertEqual(set(re.findall(r"mrs\s+x\d+, (\w+)", switch)), {"TPIDR_EL1"})
+        # And in our driver: that number, and then the signature by the key for functions.
+        words = test_hooks.words(COLLECTION.read_bytes(), "org.surfacedarwin.driver.SurfaceCPU")
+        sign = [i for i, w in enumerate(words) if w == 0xd2800011 | kind << 5]
+        self.assertTrue(sign, "the collection has an older driver" if b"surface_idle_clock" not in COLLECTION.read_bytes() else "not signed for this call")
+        self.assertTrue(any(w & 0xfffffc00 == 0xdac10000 and w >> 5 & 31 == 17 for i in sign for w in words[i:i + 6]))
 
     @unittest.skipUnless(KERNEL.is_file(), "needs the linked kernel")
     def test_account(self):

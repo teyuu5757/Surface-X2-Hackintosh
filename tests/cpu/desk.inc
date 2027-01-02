@@ -18,7 +18,7 @@ struct Desk {
     struct Thread { double left = 0; int core = -1; uint64_t ready = 0; } thread[threads];     // LEFT: MHz times microseconds
     int on[12];
     double ran[12] = {};
-    bool said[12] = {};
+    bool said[12] = {}, without[12] = {};
     volatile uint32_t &wanted = surface_clock_wanted;
     uint64_t next = 0, picture = 0, began = 0, last = 0, pauseTo = 0;
     unsigned steps = 0, chain = 0, events = 0, late = 0, pictures = 0, changes = 0, was[2] = {}, moved = 0;
@@ -67,6 +67,9 @@ struct Desk {
             on[where] = who;
             thread[who].core = where;
         }
+        // The scheduler says it when a core has no thread any more, or one again.
+        for (unsigned c = 0; c < 12; ++c) if (const bool none = on[c] < 0; heard.csw && none != without[c]) { without[c] = none; heard.csw(none ? IDLE : CONTEXT_SWITCH, c, mach_absolute_time() + 1, 0, nullptr, nullptr, nullptr, nullptr); }
+        if (!heard.csw) for (unsigned c = 0; c < 12; ++c) without[c] = on[c] < 0;       // and who is idle then says nothing by himself
         for (unsigned c = 0; c < 12; ++c) {
             const unsigned n = c / 6;
             const double mhz = hw.mhz(c);
