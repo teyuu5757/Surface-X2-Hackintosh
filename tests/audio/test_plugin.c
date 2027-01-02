@@ -64,8 +64,8 @@ int main(void)
     give(wrong, 2, M8VoiceAll); begins(); plays(0, Pieces); assert(same(0, Pieces) && client.voiceSerial == 2 && client.voiceWhy == VoiceLow);
     /* While it plays: good ones are taken with the next piece, bad ones put the old sound back, and while they are being written nothing happens. */
     begins(); plays(0, 10); assert(same(0, 10));
-    give(good, 3, M8VoiceAll); plays(10, 30); assert(client.voiceSerial == 3 && !client.voiceWhy && gVoice.parts == 3 && gVoice.bends == 1 && gParts == 15);
-    ++values->turn; values->serial = 9; values->parts = 0; plays(30, 31); assert(client.voiceSerial == 3 && gVoice.parts == 3 && gParts == 15);
+    give(good, 3, M8VoiceAll); plays(10, 30); assert(client.voiceSerial == 3 && !client.voiceWhy && gVoice.parts == 3 && gVoice.bends == 1 && gParts == M8VoiceAll);
+    ++values->turn; values->serial = 9; values->parts = 0; plays(30, 31); assert(client.voiceSerial == 3 && gVoice.parts == 3 && gParts == M8VoiceAll);
     give(wrong, 4, M8VoiceAll); plays(31, 40); assert(client.voiceSerial == 4 && client.voiceWhy == VoiceLow && !gVoice.parts && !gParts);
     give(good, 5, M8VoiceAll); plays(40, 41); assert(gVoice.parts == 3);
     /* Nowhere a cut: the largest step is that of the sound itself. */
@@ -75,6 +75,12 @@ int main(void)
     /* The switch: back to the old sound, which is the very same again once what it remembers has gone. */
     give(good, 5, 0); plays(41, Pieces); assert(!gVoice.parts);
     for (unsigned i = 2 * Piece * 150; i < 2 * Piece * Pieces; ++i) assert(abs(heard[i] - old[i]) <= 1);
+    /* For a comparison: the old sound, only quieter; and beside the new one the bit counts for nothing. */
+    M8VoiceValues match = good; match.old100 = -200;
+    give(match, 6, M8VoiceMatch); begins(); plays(0, Pieces); assert(!gVoice.parts && fabsf(gMatch - 0.7943f) < 1e-3f);
+    { double a = 0, b = 0; for (unsigned i = 0; i < 2 * Piece * Pieces; ++i) { a += (double)heard[i] * heard[i]; b += (double)old[i] * old[i]; } assert(a < b && 10 * log10(b / a) < 2.1); }
+    give(match, 6, M8VoiceAll); begins(); plays(0, 2); assert(gVoice.parts == 3);
+    give(none, 0, M8VoiceMatch); begins(); plays(0, Pieces); assert(same(0, Pieces));
     /* Every size of a piece: a change takes 20 ms and not a whole piece, and saying the same again, rounding, or the chip's part is none. */
     for (unsigned piece = 1; piece <= 4096; piece = piece * 3 + 1) {
         static float pcm[2 * 4096];

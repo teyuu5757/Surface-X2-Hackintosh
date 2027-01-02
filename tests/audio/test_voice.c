@@ -75,7 +75,7 @@ static void values(void)
     /* Refused as a whole. */
     #define NO(why, ...) do { x = none; __VA_ARGS__; if (voice_refuse(&x) != (why)) { printf("line %d: %u\n", __LINE__, voice_refuse(&x)); abort(); } } while (0)
     #define ONE(...) x.sections = 1; x.section[0] = (M8VoiceSection){__VA_ARGS__}
-    NO(VoiceNumber, x.way[0] = 0); NO(VoiceNumber, x.way[1] = 2); NO(VoiceNumber, x.trim100[0] = 1); NO(VoiceNumber, x.ceiling1000[0] = 501); NO(VoiceNumber, x.ceiling1000[2] = 945);
+    NO(VoiceNumber, x.way[0] = 0); NO(VoiceNumber, x.way[1] = 2); NO(VoiceNumber, x.trim100[0] = 1); NO(VoiceNumber, x.ceiling1000[0] = 501); NO(VoiceNumber, x.ceiling1000[2] = 945); NO(VoiceNumber, x.old100 = 1); NO(VoiceNumber, x.old100 = -601);
     NO(VoiceNumber, x.sections = 17); NO(VoiceNumber, x.sections = -1); NO(VoiceNumber, ONE(4, 2, 10000, 1000, 0)); NO(VoiceNumber, ONE(3, 5, 10000, 1000, 0)); NO(VoiceNumber, ONE(3, 2, 10000, 1000, 601));
     NO(VoiceNumber, ONE(3, 2, 10000, 2100, 100)); NO(VoiceNumber, ONE(3, 2, 1400, 1000, 100)); NO(VoiceNumber, ONE(3, 4, 10000, 1000, 100)); NO(VoiceNumber, ONE(3, 2, 999, 1000, -100));
     NO(VoiceNumber, ONE(3, 4, 30000, 1501, 0)); NO(VoiceNumber, x.sections = 9; for (unsigned k = 0; k < 9; ++k) x.section[k] = ((M8VoiceSection){1, 2, 30000, 1000, -100}));
@@ -186,7 +186,7 @@ int main(int argc, char **argv)
 {
     if (argc > 11 && !strcmp(argv[1], "refuse")) {
         M8VoiceValues of = {0};
-        int32_t n[8 + 5 * (M8VoiceSections + 1)] = {0};
+        int32_t n[9 + 5 * (M8VoiceSections + 1)] = {0};
         for (int i = 2; i < argc && i - 2 < (int)(sizeof(n) / 4); ++i) n[i - 2] = atoi(argv[i]);
         memcpy(of.way, n, sizeof(of) - offsetof(M8VoiceValues, way));
         printf("%u\n", voice_refuse(&of));

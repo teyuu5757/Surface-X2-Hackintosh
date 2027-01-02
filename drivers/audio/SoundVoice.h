@@ -2,12 +2,14 @@
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-1.2.0. The values of the speakers' sound (hal/Voice.h) on their way from root, or from a file, to the sound plug-in. One line of whole numbers:
 //
-//   1 PARTS  WAY WAY  TRIM TRIM  LOW MIDDLE HIGH  N  and N times  SIDES KIND HZ Q DB
+//   1 PARTS  WAY WAY  TRIM TRIM  LOW MIDDLE HIGH  OLD  N  and N times  SIDES KIND HZ Q DB
 //
-//   PARTS   what works: 1 these values (and then the bands always), 2 the limiter in bands, 4 rounding with dither, 8 the correction of second harmonics in the speaker block
+//   PARTS   what works: 1 these values (and then the bands always), 2 the limiter in bands, 4 rounding with dither, 8 the correction of second harmonics in the speaker block;
+//           16 alone: the old sound turned down by OLD, to compare the two at the same loudness
 //   WAY     left, right: 1, or -1 if that side is turned
 //   TRIM    left, right: hundredths of a dB, -600 to 0
 //   LOW..   what each band may have of full scale, in thousandths: 100 to 500, and 200 to 944
+//   OLD     hundredths of a dB, -600 to 0
 //   SIDES   1 left, 2 right, 3 both.  KIND 1 low shelf, 2 peak, 3 high shelf, 4 high-pass.  HZ tenths of a hertz, 1000 to 160000.  Q thousandths, 300 to 2000.  DB hundredths, -1200 to 600
 //
 // Out of these limits, or not exactly this, and nothing of it is taken. A lift needs 150 Hz or more here, a high-pass a Q of 1.5 or less, and no side has more than 8 sections; what all sections do together (6 dB at the most, and nothing below 150 Hz)
@@ -44,6 +46,7 @@ struct SoundVoice {
         for (auto &w : v.way) if (!(w = next(-1, 1))) good = false;
         for (auto &t : v.trim100) t = next(-600, 0);
         for (unsigned i = 0; i < 3; ++i) v.ceiling1000[i] = i ? next(200, 944) : next(100, 500);
+        v.old100 = next(-600, 0);
         v.sections = next(0, M8VoiceSections);
         unsigned left = 0, right = 0;
         for (int32_t i = 0; good && i < v.sections; ++i) {
@@ -68,7 +71,7 @@ struct SoundVoice {
     template<class Print> int line(char *to, unsigned size, Print print) const
     {
         const auto &v = values;
-        int n = print(to, size, "1 %u %d %d %d %d %d %d %d %d", parts, v.way[0], v.way[1], v.trim100[0], v.trim100[1], v.ceiling1000[0], v.ceiling1000[1], v.ceiling1000[2], v.sections);
+        int n = print(to, size, "1 %u %d %d %d %d %d %d %d %d %d", parts, v.way[0], v.way[1], v.trim100[0], v.trim100[1], v.ceiling1000[0], v.ceiling1000[1], v.ceiling1000[2], v.old100, v.sections);
         for (int32_t i = 0; i < v.sections && n > 0 && unsigned(n) < size; ++i) {
             const auto &s = v.section[i];
             n += print(to + n, size - unsigned(n), " %d %d %d %d %d", s.sides, s.kind, s.hz10, s.q1000, s.db100);

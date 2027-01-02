@@ -119,7 +119,7 @@ static inline unsigned voice_refuse(const M8VoiceValues *of)
 {
     const int32_t *c = of->ceiling1000;
     for (unsigned i = 0; i < 2; ++i) if ((of->way[i] != 1 && of->way[i] != -1) || of->trim100[i] < -600 || of->trim100[i] > 0) return VoiceNumber;
-    if (c[0] < 100 || c[0] > 500 || c[1] < 200 || c[1] > 944 || c[2] < 200 || c[2] > 944 || of->sections < 0 || of->sections > M8VoiceSections) return VoiceNumber;
+    if (of->old100 < -600 || of->old100 > 0 || c[0] < 100 || c[0] > 500 || c[1] < 200 || c[1] > 944 || c[2] < 200 || c[2] > 944 || of->sections < 0 || of->sections > M8VoiceSections) return VoiceNumber;
     Section s[M8VoiceSections];
     unsigned sides[2] = {0, 0};
     for (int32_t i = 0; i < of->sections; ++i) {

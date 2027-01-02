@@ -44,6 +44,7 @@ struct SoundRing {
         values->parts = parts;
         for (unsigned i = 0; i < 2; ++i) { values->way[i] = now.way[i ^ crossed]; values->trim100[i] = now.trim100[i ^ crossed]; }
         for (unsigned i = 0; i < 3; ++i) values->ceiling1000[i] = now.ceiling1000[i];
+        values->old100 = now.old100;
         values->sections = now.sections;
         for (unsigned i = 0; i < M8VoiceSections; ++i) {
             values->section[i] = now.section[i];

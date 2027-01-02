@@ -22,8 +22,9 @@
 enum { M8Playback = 0, M8Capture = 1 };
 enum { M8StatusPage = 0, M8ClientPage = 1, M8Samples = 2, M8RegionCount = 3 };
 enum { M8Start = 0, M8Stop = 1 };
-/* debug.surface_voice: the measured values (equaliser, polarity, trim), the limiter in bands, rounding with dither; and the correction of second harmonics in the speaker block, which is the driver's. */
-enum { M8VoiceBends = 1, M8VoiceBands = 2, M8VoiceRound = 4, M8VoiceSecond = 8, M8VoiceAll = 15 };
+/* debug.surface_voice: the measured values (equaliser, polarity, trim), the limiter in bands, rounding with dither; and the correction of second harmonics in the speaker block, which is the driver's. MATCH is for a
+ * comparison only: the old sound, turned down until it is as loud as the new one; it counts for nothing beside the first two. */
+enum { M8VoiceBends = 1, M8VoiceBands = 2, M8VoiceRound = 4, M8VoiceSecond = 8, M8VoiceMatch = 16, M8VoiceAll = 31 };
 /* The values that hal/Voice.h works with, in the status page at M8VoiceAt: whole numbers, what they mean and their limits are in SoundVoice.h. */
 enum { M8VoiceAt = 1024, M8VoiceSections = 16 };
 enum { M8VoiceLowShelf = 1, M8VoicePeak = 2, M8VoiceHighShelf = 3, M8VoiceHighPass = 4 };
@@ -32,7 +33,7 @@ typedef struct {
     uint32_t turn;             /* odd while the rest is written, and another one after each change: what works and with which values belongs together */
     uint32_t serial;           /* another one for each set of values; 0: there is none */
     uint32_t parts;            /* what works, a mask of the four above */
-    int32_t way[2], trim100[2], ceiling1000[3], sections;
+    int32_t way[2], trim100[2], ceiling1000[3], old100, sections;
     M8VoiceSection section[M8VoiceSections];
 } M8VoiceValues;
 
