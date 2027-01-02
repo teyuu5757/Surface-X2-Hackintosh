@@ -1148,6 +1148,7 @@ template<class IO, class Pool> struct Trial {
         // stands still can be the driver's fault, and the core blames a job that this happens to twice.
         const bool blame=r.why!=turnip::RingFailed && r.why!=Revival::Power && r.why!=Revival::Switch && ((r.busy&1u<<22) || r.fault);
         r.step=Revival::Command;
+        turnip::rests(off.us>=OffState::least);             // as the GMU has just been told (offAsk)
         return !turnip::revive(blame,r.report,r.given);
     }
     // The service thread stands in for the interrupts this driver does not take, and looks after the one it does (LineTrial.h). A page fault

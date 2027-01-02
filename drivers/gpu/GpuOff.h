@@ -80,7 +80,8 @@ struct OffState {
     // When the GPU had to be started anew (HUNG): what US was, and the GMU's own words before anything was done: whether GX is on (0x1f7e8, its low bits 0) and what the GMU is at (0x1f7e9, 3 is the rest of
     // GX). With both a GPU that woke too late is told from one that did not wake.
     unsigned hungUs=0, hungPower=0, hungState=0;
-    // Page faults of the GPU while GX may go off, and where the last one was. 27.3-1.1.16 had at least ten, all of them the CP writing to 0x10140, the read-only zeros at the beginning.
+    // Page faults of the GPU while GX may go off, and where the last one was; rounds of the service that found one, however many it was. 27.3-1.1.14 to 1.1.17 had them at 0x10140, in the read-only zeros
+    // at the beginning: one half of the CP wrote time stamps to a record that it had never heard of (turnip/hardware/0011).
     unsigned faults=0, faultAt=0;
     unsigned relit=0;                               // those that were the first after the display had been dark, as it is in a sleep of the machine
     // How long a job found the GPU waking: so many up to each of wakeTo, and the last beyond all. TALKED: of those of half a millisecond and more, before how many its firmware had been told

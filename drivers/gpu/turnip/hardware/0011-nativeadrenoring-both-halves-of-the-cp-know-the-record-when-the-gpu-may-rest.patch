@@ -1,0 +1,119 @@
+SPDX-License-Identifier: MIT
+
+nativeadrenoring: both halves of the CP know the record when the GPU may switch itself off
+
+On the Surface Pro (X2-85) with debug.surface_gpu_off the SMMU reported writes of the CP to 0x10140, which is in the read-only zeros at the beginning of the address
+space; never without that switch (measured, 27.3-1.1.14 to 1.1.17).
+
+What writes there was found in the microcode itself, run in Mesa's emulator of its instruction set. When a list of IBs ends (CP_SET_MARKER 0xe) and bit 5 of the
+SQE's word 0x278 is set, each of its two halves writes time stamps into the record of the ring: BR at 0x140, BV at 0x10140. The SQE sets that bit whenever it
+starts. CP_ME_INIT clears it, as Linux and this driver send it, and so does the beginning of every change of rings, as CP_CONTEXT_SWITCH_CNTL is written here. When
+the SQE comes back from a collapse nobody sends CP_ME_INIT. So a submission that is the first after one, on the ring the CP was at, ends with the bit set.
+BR has the record's address from CP_SET_PSEUDO_REG. BV never had: in a7xx_submit() and here that packet goes to BR alone, so BV wrote to 0 + 0x10140.
+
+With the GPU's own rest switched on, BV now gets the address with every submission, and writes to the place in the record that is made for it: nothing else is
+kept between 0x10140 and 0x10193. Without it no word of a submission is another than before.
+
+diff --git a/adreno830/A830Rings.h b/adreno830/A830Rings.h
+--- a/adreno830/A830Rings.h
++++ b/adreno830/A830Rings.h
+@@ -31,6 +31,8 @@
+     IOReturn attach(const NativeAdrenoRingIo &,const NativeAdrenoGpuBuffer *buffers,uint64_t ttbr0);
+     /* Before every start of the CP: the rings are empty, and it begins with Desktop. */
+     void restart();
++    /* Whether the GPU may switch itself off between submissions (NativeAdrenoRing::tellBv). Any context. */
++    void rests(bool on) {for(NativeAdrenoRing &ring:ring_)ring.tellBv(on);}
+     /* No register is touched from here to restart(). */
+     void stop() override {GpuHeld held(lock_);stopped_=true;}
+     /* While the GPU is stopped for a recovery: nothing of what it was doing stays in the records. */
+diff --git a/adreno830/NativeAdrenoRing.cpp b/adreno830/NativeAdrenoRing.cpp
+--- a/adreno830/NativeAdrenoRing.cpp	2027-01-02 22:57:52
++++ b/adreno830/NativeAdrenoRing.cpp	2027-01-02 22:57:52
+@@ -138,13 +138,13 @@
+  * bit 0; then the cache flush/invalidate with a wait for idle, both threads and IFPC off around the user words. The thread the
+  * user words run on must be BOTH, as Linux selects it (on the Gen8 A840 a BR-only thread stopped Turnip's first submission:
+  * tu_init_hw needs BV to see its buffer). */
+-IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,uint32_t waitFor,uint32_t *end)
++IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool tell,uint32_t waitFor,uint32_t *end)
+ {
+     const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
+-    uint32_t words[NativeAdrenoRingPrologueWords+NativeAdrenoRingResetWords+NativeAdrenoRingMarkerWords]={0};
++    uint32_t words[NativeAdrenoRingPrologueWords+NativeAdrenoRingResetWords+NativeAdrenoRingBvRecordWords+NativeAdrenoRingMarkerWords]={0};
+     const uint32_t br=RingSyncThreads|RingThreadBr,syncBoth=RingSyncThreads|RingThreadBoth,both=RingThreadBoth,
+         marker=A830_CP_SET_MARKER_IFPC_DISABLE,start=A830_CP_SET_MARKER_IB1LIST_START;
+-    const uint32_t count=NativeAdrenoRingPrologueWords+(reset?uint32_t(NativeAdrenoRingResetWords):0u)+
++    const uint32_t count=NativeAdrenoRingPrologueWords+(reset?uint32_t(NativeAdrenoRingResetWords):0u)+(tell?uint32_t(NativeAdrenoRingBvRecordWords):0u)+
+         (switch_.anywhere?uint32_t(NativeAdrenoRingMarkerWords):0u);
+     size_t n=packet(words,0,RingThreadControl,&br,1);
+     if(reset) {
+@@ -170,6 +170,8 @@
+     if(n)n=packet(words,n,RingFenceOpcode,&invalidate7,1);
+     if(n)n=packet(words,n,RingWaitForIdle,nullptr,0);
+     if(n)n=packet(words,n,RingThreadControl,&both,1);
++    const uint32_t record[3]={A8XX_PSEUDO_REG_NON_SECURE_SAVE_ADDR,uint32_t(switch_.record),uint32_t(switch_.record>>32)};
++    if(n && tell)n=packet(words,n,A8XX_PM4_CP_SET_PSEUDO_REG,record,3);     /* both of them hear it from here on */
+     if(n)n=packet(words,n,RingSetMarker,&marker,1);
+     if(n && switch_.anywhere)n=packet(words,n,RingSetMarker,&start,1);
+     if(n!=count)return poison();
+@@ -258,9 +260,9 @@
+     if(!attached_ || poisoned())return kIOReturnNotReady;
+     const uint32_t size_words=(uint32_t)(ring_bytes_/4),mask=size_words-1;
+     const uint32_t seq=issued_==UINT32_MAX?1:issued_+1;    /* 0 names no submission */
+-    const bool framed=kind==RingFenceFramed,reset=framed && reset_pending_;
++    const bool framed=kind==RingFenceFramed,reset=framed && reset_pending_,tell=framed && __atomic_load_n(&tell_bv_,__ATOMIC_ACQUIRE);
+     const uint32_t extra=kind==RingFenceNone?0:!framed?uint32_t(NativeAdrenoRingFenceWords):
+-        NativeAdrenoRingPrologueWords+(reset?uint32_t(NativeAdrenoRingResetWords):0u)+NativeAdrenoRingFramedFenceWords+
++        NativeAdrenoRingPrologueWords+(reset?uint32_t(NativeAdrenoRingResetWords):0u)+(tell?uint32_t(NativeAdrenoRingBvRecordWords):0u)+NativeAdrenoRingFramedFenceWords+
+         (switch_.anywhere?2*uint32_t(NativeAdrenoRingMarkerWords):0u);
+     /* A stream that cannot fit an empty ring is refused for good; one that does not fit now waits for space. */
+     if(word_count>size_words-NativeAdrenoRingGapWords-extra)return kIOReturnNoResources;
+@@ -271,7 +273,7 @@
+     const uint32_t used=(next_-rptr)&mask;
+     if(word_count+extra+NativeAdrenoRingGapWords>size_words-used)return kIOReturnBusy;
+     uint32_t at=next_;
+-    IOReturn status=framed?emitPrologue(at,reset,issued_,&at):kIOReturnSuccess;
++    IOReturn status=framed?emitPrologue(at,reset,tell,issued_,&at):kIOReturnSuccess;
+     if(status)return status;
+     for(size_t i=0;i<word_count;++i)ring_[(at+i)&mask]=words[i];
+     uint32_t end=at=(at+(uint32_t)word_count)&mask;
+diff --git a/adreno830/NativeAdrenoRing.h b/adreno830/NativeAdrenoRing.h
+--- a/adreno830/NativeAdrenoRing.h	2027-01-02 22:57:52
++++ b/adreno830/NativeAdrenoRing.h	2027-01-02 22:57:52
+@@ -66,6 +66,7 @@
+     NativeAdrenoRingBetweenWords = 8,        /* two markers and two CP_THREAD_CONTROL */
+     NativeAdrenoRingPrologueWords = 11+NativeAdrenoRingSwitchWords,   /* framed prologue without the context entry */
+     NativeAdrenoRingResetWords = 28,         /* a6xx_set_pagetable()'s A8XX context entry (two SRAM init writes) */
++    NativeAdrenoRingBvRecordWords = 4,       /* CP_SET_PSEUDO_REG of the record alone (tellBv) */
+     NativeAdrenoRingFenceWords = 7,          /* kernel submissions: CP_SCRATCH_GLOBAL[2] + CACHE_CLEAN|IRQ timestamp */
+     NativeAdrenoRingFramedFenceWords = 31+NativeAdrenoRingYieldWords,   /* user submissions: scratch, BV timestamp, BR wait, ring timestamp */
+     NativeAdrenoRingGapWords = 8,            /* never filled: a full ring is never mistaken for an empty one */
+@@ -91,14 +92,14 @@
+     uint64_t ring_iova_=0,fence_iova_=0;
+     NativeAdrenoRingSwitch switch_{};
+     uint32_t next_=0,given_=0,issued_=0;                 /* given_: the write pointer the CP has */
+-    bool attached_=false,poisoned_=false,reset_pending_=false;
++    bool attached_=false,poisoned_=false,reset_pending_=false,tell_bv_=false;
+     uint32_t context_=0;
+     uint64_t refused_=0;                               /* since when a write has not been taken, for the GPU is off; 0: the last one was */
+     NativeAdrenoRingTrouble trouble_{};
+     IOReturn poison(NativeAdrenoRingTrouble::Why why=NativeAdrenoRingTrouble::Words,uint32_t reg=0,uint32_t value=0,uint32_t us=0);
+     size_t switchWords(uint32_t *words,size_t at) const;
+     /* wait: the fence a context entry waits for. */
+-    IOReturn emitPrologue(uint32_t at,bool reset,uint32_t wait,uint32_t *end);
++    IOReturn emitPrologue(uint32_t at,bool reset,bool tell,uint32_t wait,uint32_t *end);
+     IOReturn emitFence(uint32_t at,uint32_t seqno,uint32_t *end);
+     IOReturn emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *end);
+     IOReturn submitWords(const uint32_t *words,size_t word_count,uint32_t *fence,int kind);
+@@ -119,6 +120,12 @@
+     /* User command buffers: Linux a7xx_submit() framing (BR/BV threads, CCU invalidates, BV timestamp, BR wait) and, on a
+      * context change, the A8XX context entry of a6xx_set_pagetable() with both SRAM init writes and the 0x19F wait. */
+     IOReturn submitFramed(const uint32_t *words,size_t word_count,uint32_t *fence);
++    /* For a GPU that may switch itself off between submissions (IFPC): with every one BV gets the address of the record too. a6xx_emit_set_pseudo_reg()
++     * tells BR alone, which is enough as long as CP_ME_INIT is the last thing that has started the CP: that clears bit 5 of the SQE's word 0x278. Coming back
++     * from a collapse the SQE sets the bit by itself and nobody sends CP_ME_INIT, until the next change of rings clears it again. With the bit, BV writes
++     * 21 words of time stamps at 0x10140 of the record when a list of IBs ends (CP_SET_MARKER 0xe), and to 0x10140 if it has never heard of one. Any
++     * context; from the next submission on. */
++    void tellBv(bool on) {__atomic_store_n(&tell_bv_,on,__ATOMIC_RELEASE);}
+     /* For the user words, in front of an IB that begins a command buffer and is not the first; returns how many words it wrote. */
+     size_t between(uint32_t *words) const;
+     /* Packets without a timestamp fence (CP_ME_INIT, CP_SET_SECURE_MODE: KGSL/Linux spin on RPTR == WPTR instead). wptr

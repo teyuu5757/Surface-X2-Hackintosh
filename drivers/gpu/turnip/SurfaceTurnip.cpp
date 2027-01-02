@@ -910,6 +910,8 @@ void halt(bool powered)
     while(__atomic_load_n(&l.inside,__ATOMIC_SEQ_CST))delay(1);
 }
 
+void rests(bool on) {if(g)g->rings.rests(on);}
+
 uint32_t revive(bool blame,Report &report,Given &given)
 {
     report={};given={};

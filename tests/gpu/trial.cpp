@@ -152,6 +152,7 @@ enum Fault {Good,
             GxTimeout,GxReadFault,GxReqHeld,GxAckHeld,GxClearFault,GxBusy,CxNoLatch,CxTaken,Reacquired,LatePartial,PostFault,Last};
 enum ClockMode {Echo,SurfaceR1,NoCOn,ExistingPll,SurfaceR2,SurfaceR4,AlreadyNormal,SlowStop,Ifpc,AckAfterDrop,RearmAck,Primed,IdleHigh,Modes};
 namespace turnip {static void ended();static unsigned halts;}
+namespace turnip {static bool restsTold;}       // the GMU has agreed, since it was started, to switch the GPU off by itself
 namespace turnip {static bool calls_;}          // a job has called for the clock: that comes before everything else (round)
 namespace turnip {static unsigned dozing;}      // 1: doze() has said yes; 2: the GMU has been told to sleep; until the GPU is back
 struct Pool {
@@ -348,7 +349,7 @@ struct Bus {
         if (turnip::dozing) drops=halts=gbifStep=gxWrites=gxDelay=cycles=offReads=pending=0;
         early.clear();gating.clear();
         preparing=true;
-        offTicks=offAcks=0;held=deaf=false;regs[0x23b10]=0;
+        offTicks=offAcks=0;turnip::restsTold=false;held=deaf=false;regs[0x23b10]=0;
     }
     unsigned polls=0;
     void delay(unsigned n) {us+=n;polls+=n;assert(polls<900000);}
@@ -725,7 +726,7 @@ struct Bus {
             unsigned *msg=pool.translate(1,recv[1])+recv[11];
             msg[0]=0x1030b;msg[1]=*req;msg[2]=offTest==2;
             send[10]=send[11];recv[11]+=4;
-            if (offTest==1) {offTicks=req[3];offAcks=1;}
+            if (offTest==1) {offTicks=req[3];offAcks=1;turnip::restsTold=true;}
             return;
         }
         if (acdTest && requests==2 && ((*req&255)==11 || (*req&255)==7)) {
@@ -800,7 +801,7 @@ namespace turnip {
 static Setup given;
 static bool on;
 static unsigned rounds, stops, failAt, revives, dead;
-static bool poweredThen, blamed;
+static bool poweredThen, blamed, restsSaid;
 static Hang why;
 static bool refuse;
 static bool wish, shy;
@@ -839,10 +840,13 @@ Hang hang() {return why;}
 Trouble trouble() {return {4,2,0x807,0x311,100123};}
 // A second time it changes nothing, as in SurfaceTurnip.cpp: the GMU is started once more when it did not come back (GpuTrial.h, offTurn).
 void halt(bool powered) {assert(on);if (halts) return;halts=1;poweredThen=powered;given.bus.silence ? (void)0:assert(false);}
+// RESTSTOLD: what the GMU has agreed to when it was started for this. The rings have to hear the same before they begin.
+void rests(bool may) {assert(halts==1);restsSaid=true;assert(may==restsTold);}
 // As SurfaceTurnip.cpp does it: the start's own steps, on a GPU that comes from no power.
 uint32_t revive(bool blame,Report &r,Given &g) {
     assert(on && halts==1);
     const Bus &b=given.bus;
+    assert(restsSaid);restsSaid=false;
     blamed=blame;++revives;
     r={};g={blame,2};
     if (dead) return r.status=0xe00002ca;
