@@ -7,7 +7,7 @@
 // wakes the thread, as before.
 //
 // With sound it looks every millisecond, for a piece of 10 ms is done a hundred times a second. Level 2 (debug.surface_audio_pace, ../../platform/PaceSwitch.h) lets it sleep until the processor
-// rings. All doorbells for these processors have one line, GIC_SPI 229 in glymur.dtsi (mailbox@3e04000), 261 and a level in the DSDT of a sister machine (a published sample, device IPCC). Without sound the line is not used: each
+// rings. All doorbells for these processors have one line, GIC_SPI 229 in glymur.dtsi (mailbox@3e04000), 261 and a level in the published DSDT of a Surface Pro 12th edition (device IPCC). Without sound the line is not used: each
 // reading would wake, and there are more of them than looks.
 #pragma once
 #include <stdint.h>

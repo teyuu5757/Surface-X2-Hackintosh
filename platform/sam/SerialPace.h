@@ -6,7 +6,7 @@
 // it is: dozens of times for each answer, and there are four answers a second. Now
 //   level 1  the same steps are waited out on the clock, and the processor stays awake for that millisecond, as it did in effect before
 //   level 2  between the questions the thread sleeps with the engine's interrupt on. That is for the keyboard cover, whose reports come by themselves: it was looked for every 4 ms. The line is
-//            GIC_SPI 461 of glymur.dtsi (i2c22@898000, the same engine in its other use) and 493, a level, in the DSDT of a sister machine (a published sample) beside the same address. The engine's two registers for
+//            GIC_SPI 461 of glymur.dtsi (i2c22@898000, the same engine in its other use) and 493, a level, in the published DSDT of a Surface Pro 12th edition beside the same address. The engine's two registers for
 //            it are those that the Bluetooth controller's engine has used since 27.3-0.9.23 (Uart.h, interrupts)
 // The answers are not waited for with the interrupt: each would end two or three sleeps (tests/platform/serial_pace.cpp: 11 a second instead of 4), and the engine keeps 64 bytes, less than the
 // longest answer. WAKE: a LineWake (../LineWake.h). CLOCK: nap(us), doze() for 1 ms, spin(us), ms().
