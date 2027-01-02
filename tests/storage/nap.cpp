@@ -26,5 +26,10 @@ int main()
     assert(n.lightUs == 21300000 && n.deepUs == 6000000);
     for (unsigned s : {4u, 4u, 3u, 0u, 9u}) n.heard(s);
     assert(n.asked == 5 && n.said[4] == 2 && n.said[3] == 1 && n.said[0] == 1 && n.said[1] == 1);
+    // Somebody at the machine: for ten seconds after the last touch, also over the clock's round, and a touch may be a moment younger than the look.
+    assert(!DiskNap::person(0, 5) && DiskNap::person(1000, 1000) && DiskNap::person(1010, 1000) && DiskNap::person(1000, 10999) && !DiskNap::person(1000, 11000) && !DiskNap::person(1000, 900000));
+    assert(DiskNap::person(0xfffffff0u, 20) && !DiskNap::person(0xfffffff0u, 20000));
+    DiskNap d{};
+    assert(!d.isDeep(5000000, 1000)); d.rests(5000000); assert(!d.isDeep(5900000, 1000) && d.isDeep(6000000, 1000) && !d.isDeep(6000000, 0) && !d.isDeep(4000000, 1000));
     puts("PASS the disk's pauses");
 }

@@ -163,6 +163,7 @@ private:
     Request *spare, *unused;
     bool shown, closing, closed, root, told;
     int links, rests, lends;    // what was last asked of the link and of the disk (diskLink, diskRest, diskMemory)
+    int restSaid;               // the last of them that is in the journal
     surface6::DiskNap nap{};
     unsigned light, deep;       // after how many milliseconds it rests, as it was told last; 0: not
     uint64_t lookAt;
@@ -179,8 +180,8 @@ SurfaceNVMe *SurfaceNVMe::one;
 
 // How the disk may rest while nobody wants anything of it, for root:
 //   debug.surface_disk_link   the link to it (NvmeDisk::linkRest): 1 always, 0 never
-//   debug.surface_disk_rest   the disk itself (NvmeDisk::rest), lightly after 100 ms and deeply after a second: 2 always so, 1 on the charger only lightly,
-//                             3 never deeply, 0 never at all. The first read after a light rest takes 4 ms, and after a deep one up to 30, instead of half
+//   debug.surface_disk_rest   the disk itself (NvmeDisk::rest), lightly after 100 ms and deeply after a second: 2 so, but not deeply while somebody touches the machine and for ten seconds
+//                             after that (DiskNap::person), and the first touch wakes it; 4 always so; 1 on the charger only lightly; 3 never deeply, 0 never at all. The first read after a light rest takes 4 ms, and after a deep one up to 30, instead of half
 //                             a millisecond. Until 27.3-1.1.9 it did not rest on the charger
 //   debug.surface_disk_look   for measuring: every so many milliseconds without work the disk is asked in which state it is; 0 never, as after every start
 //   debug.surface_disk_now    what came of it, for everybody: v=1 on=DEPTH light=MS deep=MS pauses=SHORT,SECOND,TEN,LONGER lightms= deepms= (inferred from
@@ -199,7 +200,7 @@ static int diskSwitch(struct sysctl_oid *, void *which, int most, struct sysctl_
 }
 SYSCTL_DECL(_debug);
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_link, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &diskLink, 1, diskSwitch, "I", "Surface: the link to the internal disk rests");
-SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_rest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &diskRest, 3, diskSwitch, "I", "Surface: the internal disk rests by itself");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_rest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &diskRest, 4, diskSwitch, "I", "Surface: the internal disk rests by itself");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_look, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &diskLook, 60000, diskSwitch, "I", "Surface: the internal disk is asked how it rests, every so many ms");
 SurfaceNVMe *SurfaceNVMe::inside;
 int SurfaceNVMe::serve(struct sysctl_oid *, void *, int, struct sysctl_req *req)
@@ -208,8 +209,8 @@ int SurfaceNVMe::serve(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     const auto *d = __atomic_load_n(&inside, __ATOMIC_ACQUIRE);
     if (!d || req->newptr) return d ? EPERM : ENXIO;
     const auto &n = d->nap;
-    const int length = snprintf(text, sizeof(text), "v=1 on=%d light=%u deep=%u pauses=%u,%u,%u,%u lightms=%llu deepms=%llu asked=%u states=%u,%u,%u,%u,%u,%u,%u,%u", d->rests, d->light, d->deep,
-                                n.pauses[0], n.pauses[1], n.pauses[2], n.pauses[3], n.lightUs / 1000, n.deepUs / 1000, n.asked, n.said[0], n.said[1], n.said[2], n.said[3], n.said[4],
+    const int length = snprintf(text, sizeof(text), "v=1 on=%d light=%u deep=%u pauses=%u,%u,%u,%u lightms=%llu deepms=%llu woken=%u asked=%u states=%u,%u,%u,%u,%u,%u,%u,%u", d->rests, d->light, d->deep,
+                                n.pauses[0], n.pauses[1], n.pauses[2], n.pauses[3], n.lightUs / 1000, n.deepUs / 1000, n.woken, n.asked, n.said[0], n.said[1], n.said[2], n.said[3], n.said[4],
                                 n.said[5], n.said[6], n.said[7]);
     return SYSCTL_OUT(req, text, size_t(length) + 1);
 }
@@ -237,20 +238,30 @@ void SurfaceNVMe::rest()
     }
     if (const int memory = __atomic_load_n(&diskMemory, __ATOMIC_RELAXED); memory != lends && reader.lent) { lends = memory; lend(false); }
     using surface6::Shared;
-    const Shared *shared = platform.shared();
+    const Shared *const shared = platform.shared();
     const bool battery = shared && Shared::read(shared->powerAt) && !Shared::read(shared->external);
     // The start has many short pauses, and nobody saves anything in its first minute.
-    const int to = !wish || surface6::uptimeMs() < 60000 ? Reader::Awake : wish == 3 || (wish == 1 && !battery) ? Reader::Light : Reader::Deep;
+    const int may = !wish || surface6::uptimeMs() < 60000 ? Reader::Awake : wish == 3 || (wish == 1 && !battery) ? Reader::Light : Reader::Deep;
+    const bool person = wish == 2 && shared && surface6::DiskNap::person(Shared::read(shared->inputAt), surface6::uptimeMs());
+    const int to = may == Reader::Deep && person ? Reader::Light : may;
+    if (auto *s = platform.shared()) __atomic_store_n(&s->diskSleeps, to == Reader::Deep && wish == 2 ? &line : nullptr, __ATOMIC_RELEASE);
     if (to == rests) return;
+    const uint64_t now = surface6::uptimeUs();
+    const bool wakes = person && rests == Reader::Deep && nap.isDeep(now, deep);
     rests = to;
-    nap.works(surface6::uptimeUs(), light, deep);            // what has been until now was with the old times
+    nap.works(now, light, deep);            // what has been until now was with the old times
     const unsigned rc = reader.rest(unsigned(to));
     reader.after(rc ? unsigned(Reader::Awake) : unsigned(to), light, deep);
+    // The order alone does not bring it back. One block that is always there, and nobody wants it.
+    if (wakes && !rc && !reader.read(0, 1)) ++nap.woken;
+    // Not each time that somebody comes and goes.
+    if (may == restSaid && !rc) return;
+    restSaid = may;
     // The first state in which it rests, and the deepest: microseconds to go there and to come back.
     const auto &all = reader.state;
     unsigned first = 0, last = 0;
     for (unsigned i = 0; i < reader.states; ++i) if (all[i].rest) { if (!first) first = i; last = i; }
-    platform.line("Surface M61 diskrest on=%u why=%u answer=%u alone=%u kinds=%u enter=%u leave=%u deepenter=%u deepleave=%u\n", unsigned(to), rc, reader.answer,
+    platform.line("Surface M61 diskrest on=%u why=%u answer=%u alone=%u kinds=%u enter=%u leave=%u deepenter=%u deepleave=%u\n", unsigned(may), rc, reader.answer,
                   unsigned(reader.byItself), reader.states, all[first].enter, all[first].leave, all[last].enter, all[last].leave);
     // Once: each of its states, and what its maker says that it takes there, in tenths of a milliwatt. None of that has been measured here.
     for (unsigned i = 0; !stated && i < reader.states; ++i)

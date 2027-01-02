@@ -105,7 +105,7 @@ struct Port {
         CHECK(at == 0xc110 || at == 0xc200 || at == 0xc2c0);
         if (++writes != drop) regs[at == 0xc110 ? 0 : at == 0xc200 ? 1 : 2] = value;
     }
-    unsigned starts = 0, stops = 0;
+    unsigned starts = 0, stops = 0, lookAt = 0;
     unsigned nowAt() const;
     void pause(unsigned ms);
     bool mark(unsigned to);
@@ -145,6 +145,8 @@ struct Machine {
     bool second = false, calmA = false, calmB = false;      // SECOND: the switch is at 2
     unsigned time = 60000, stamp = time;
     bool wanted = false, publishing = true;
+    bool paced = false;                         // as the driver's threads, each at its own pace (UsbRule::pace)
+    unsigned looks = 0;
     Machine() { b.known = false; }
     void advance(unsigned ms)
     {
@@ -194,6 +196,7 @@ struct Machine {
     {
         if (!wanted && !a.rule.rests && !a.rule.dead && !b.rule.rests && !b.rule.dead) return;
         a.rule.wanted = b.rule.wanted = wanted;
+        if (paced) { for (Port *p : {&a, &b}) if (int(time - p->lookAt) >= 0) { poll(*p); p->lookAt = time + p->rule.pace(); ++looks; } return; }
         poll(a);
         supply.step.look(second && wanted, calmA && calmB && Plug::empty(a.plugWord()) && Plug::empty(b.plugWord()), supply.held, time);
         poll(b);
@@ -857,6 +860,23 @@ static void halts()
         m.pass();
         m.run(200);
         CHECK(m.a.stops == 1 && !m.a.starts && !m.a.run && m.a.pm == 1);
+        ++cases;
+    }
+    // At the pace of the driver's threads: ten looks a second while it rests, and two with something in the socket; a plug is there in a third of a second at any moment.
+    for (unsigned at = 1; at <= 400; at += 7) {
+        Machine m;
+        m.paced = m.wanted = true;
+        m.run(45000);
+        CHECK(m.a.rule.rests && m.a.rule.proven);
+        const unsigned looks = m.looks;
+        m.run(10000);
+        CHECK(m.looks - looks <= 125);
+        m.a.after(at, [](Port &p) { p.plug(true); });
+        m.run(at + 300);
+        CHECK(m.a.on() && m.a.whole() && !m.a.reserved);
+        const unsigned then = m.looks;
+        m.run(10000);
+        CHECK(m.looks - then <= 45);
         ++cases;
     }
     // Plugged in between the word on the disk and the run bit: it is left alone.

@@ -27,7 +27,7 @@ class Rest(unittest.TestCase):
         """Advance both sockets even inside the other one's power calls."""
         with tempfile.TemporaryDirectory() as work:
             done = subprocess.run([build(work)], capture_output=True, text=True, timeout=20)
-            self.assertEqual((done.returncode, done.stdout), (0, "rest: 901 cases\n"), done.stderr)
+            self.assertEqual((done.returncode, done.stdout), (0, "rest: 959 cases\n"), done.stderr)
 
     def test_order(self):
         """Check the parts of the model that cross the kernel boundary."""
@@ -42,6 +42,8 @@ class Rest(unittest.TestCase):
         trial = code("drivers/usb4/Usb4Trial.h")
         self.assertIn("bool resting = false", host)
         self.assertIn("unsigned wanted = 0;", driver)
+        self.assertIn("static constexpr unsigned atStart = 0;", driver)           # until a plug has been seen by hand
+        order(driver, "static void begin(", "Rule::early", "&told, __ATOMIC_ACQUIRE", "choose(atStart)", "thread_terminate")
         order(driver, "if (on && !startsFromDisk())", "note(p.which, old, false)", "kernel_thread_start(run", "&wanted, on, __ATOMIC_RELEASE")
         order(host, "void SurfaceHost::service(", "&controller.resting", "UsbRestDriver::wait(controller)",
               "continue;", "action(slot.target")
@@ -73,7 +75,7 @@ class Rest(unittest.TestCase):
         order(driver, "static void look()", "IOLockLock(rail)", "p.calm && surface6::UsbPlug::empty(plug(p.which))", "== 2, calm, held, now())")
         order(driver, "if (!err && on == 2 && !listens)", "supplyNote", "EBUSY", "registerPrioritySleepWakeInterest(heard", "&wanted, on, __ATOMIC_RELEASE")
         order(driver, "static void run(", "IOLockUnlock(guard)", "p.open()", "p.rest.level()", "p.rule.next(",
-              "sleep(p)", "wake(p)", "IOSleep(50)")
+              "sleep(p)", "wake(p)", "IOSleep(p.rule.pace())")
         # Whoever only asks how it is has no right to macOS's driver, which may go at any time.
         self.assertNotIn("state()", driver[driver.index("static int serve("):driver.index("bool UsbRestPort::mark(")])
         order(board, "bool awake(", "__atomic_store_n(&shared->usbTaken[i], 1u, __ATOMIC_SEQ_CST)",
