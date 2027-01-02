@@ -418,26 +418,31 @@ int main() {
         Boot s;turnip::now.served=true;turnip::quiet=~0u;
         PointerPace pace{};pace.clock.restart(2000);pace.clock.period=8352144;
         s.broker.trace.data->pointer.pace=&pace;
+        unsigned left=0;            // to the panel's next step, when a picture ends
         const auto film=[&](unsigned ms) {
             for (unsigned i=0;i<ms;i++) {
                 Driver::clock+=1000;surface6::upMs=Driver::clock/1000;
                 if (i%10==0) {
                     turnip::now.busyUs+=2800*1350/(Votes::points[s.level-1].khz/1000);++turnip::now.jobs;
-                    if (s.pictures.ended(turnip::now.busyUs,Driver::clock)) turnip::wish=true;
+                    if (s.pictures.ended(turnip::now.busyUs,Driver::clock,left)) turnip::wish=true;
                 }
                 s.d.turnipTune(s);
             }
         };
-        film(6000);assert(s.level==9 && !s.pictures.limit && !s.pictures.eased && s.pictures.in[0][1]>500 && s.pictures.beat==8352);
+        film(6000);assert(s.level==9 && s.pictures.kind==Pictures::Ruled && s.pictures.in[0][1]>500 && s.pictures.beat==8352);
         easeWish=75;film(1500);assert(s.level==9);film(6000);
-        assert(s.level==4 && s.d.ease.on && s.pictures.eased && s.pictures.khz==760000 && s.pictures.limit==7266 && s.pictures.in[1][3]>100 && !s.d.ease.alarms);
+        assert(s.level==4 && s.d.ease.on && s.pictures.kind==Pictures::Eased && s.pictures.khz==760000 && s.pictures.top==1350000 && s.pictures.in[1][3]>100 && !s.d.ease.alarms);
         const unsigned votes=s.votes;film(30000);assert(s.votes==votes && s.level==4);
         // A copy from the last look, up to 50 ms ago.
         assert(PictureNote::row==4 && PictureNote::beat==8352 && PictureNote::in[0][1]==s.pictures.in[0][1] && s.pictures.in[1][3]-PictureNote::in[1][3]<=5 && PictureNote::need==452);
-        s.pictures.alarm=1;turnip::wish=true;film(1);assert(s.level==9 && !s.pictures.limit && s.d.ease.alarms==1);
+        s.pictures.alarm=1;turnip::wish=true;film(1);assert(s.level==9 && s.pictures.kind==Pictures::Ruled && s.d.ease.alarms==1);
         film(5000);assert(s.level==4);
+        // WindowServer begins later: the same pictures end 0.3 ms before their step. Up at once; then 2.8 ms of 3.1 do not allow a lower clock.
+        left=300;film(20);assert(s.level==9 && s.d.ease.alarms==2);left=0;film(15000);assert(s.level==4);left=300;film(20);assert(s.level==9);film(15000);assert(s.level==9 && s.d.ease.on && s.d.ease.row==9);
+        left=0;film(15000);assert(s.level==4);
         turnip::quiet=0;turnip::wish=true;film(1);assert(s.level==9 && s.d.ease.why==Ease::Program);
-        film(5000);assert(s.level==9);turnip::quiet=~0u;film(6000);assert(s.level==4);
+        const auto was=s.d.would.at[3];film(5000);assert(s.level==9 && s.pictures.in[2][1]>400 && s.d.would.at[3]-was>=4900000);      // what it would have been beside programs
+        turnip::quiet=~0u;film(12000);assert(s.level==4);
         surface6::Shared all{};all.external=1;all.wantedMode=surface6::Shared::Performance;surface6::shared=&all;film(60);assert(s.level==9 && s.d.ease.why==Ease::Off);
         all.wantedMode=0;film(8000);assert(s.level==4);surface6::shared=nullptr;
         easeWish=0;film(60);assert(s.level==9 && !s.d.ease.on);

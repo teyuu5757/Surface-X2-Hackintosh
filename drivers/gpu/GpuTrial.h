@@ -608,7 +608,10 @@ template<class IO, class Pool> struct Trial {
         }
         // What the GPU has worked until now, counted by the look that shown() has just had.
         const unsigned busy=turnip::load().busyUs;
-        if (there ? pictures.ended(busy,io.ticks()):pictures.overdue(busy)) turnip::hurry();
+        const unsigned now=io.ticks();
+        const auto *const pace=screen->trace.data->pointer.pace;
+        const unsigned left=pace ? pace->clock.left(now):0;
+        if (there ? pictures.ended(busy,now,left):pictures.overdue(busy,left)) turnip::hurry();
         if (there) {
             if (longSince==view.since) {slow.us=took;__atomic_store_n(&longCount,longCount+1,__ATOMIC_RELEASE);}
             view.busyUs+=took;
