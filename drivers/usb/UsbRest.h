@@ -174,7 +174,7 @@ struct UsbRule {
         if (rests) return !empty || !wanted || state != 2 || (!proven && for_ >= trial) ? Up : Nothing;
         return wanted && !failed && empty && now >= early && looked < 5 && for_ >= before ? Down : Nothing;
     }
-    // How long until the next look, in milliseconds. 27.3-1.1.13: not twenty times a second for ever. With a controller at rest a plug is seen within 150 ms, for the processor of the plugs is
+    // How long until the next look, in milliseconds. 27.3-1.1.14: not twenty times a second for ever. With a controller at rest a plug is seen within 150 ms, for the processor of the plugs is
     // asked every 50; with something in the socket nothing is waited for.
     unsigned pace() const { return dead ? 50 : rests ? 100 : empty && wanted && !failed ? 250 : 500; }
     void later(unsigned now) { since = now; ++looked; }

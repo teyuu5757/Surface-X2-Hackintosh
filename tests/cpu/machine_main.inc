@@ -391,7 +391,7 @@ int main(int argc, char **argv)
     { const Worth w = atDesk(2, Desk::Wallpaper, Desk::None, argc > 1, 8); assert(w.stood[2] > 5000 && hw.cores == ~0ull && hw.mhz(6) > 3400 && hw.mhz(0) > 3000 && !surface6::board.calm); }
     // From each arrangement into every mode and back; the scheduler's own checks are in machine.inc.
     for (const int quiet : {1, 2}) { const Worth w = atDesk(quiet, Desk::Wallpaper, Desk::Program, argc > 1, 9); assert(w.stood[quiet] > 3000 && hw.cores == (quiet == 2 ? 0x3full : 0xfc0ull)); }
-    // 27.3-1.1.13: cores without work have the lowest clock.
+    // 27.3-1.1.14: cores without work have the lowest clock.
     for (const int wrong : {-1, 2}) { sysctl_req r{&wrong, -1}; assert(idleSwitch(nullptr, nullptr, 0, &r) == EINVAL && !idleWanted); }
     for (const auto scene : {Desk::Wallpaper, Desk::Drag, Desk::Still}) for (const auto event : {Desk::None, Desk::Program, Desk::Waits}) for (const int quiet : {0, 1}) {
         if (!quiet && event != Desk::None) continue;

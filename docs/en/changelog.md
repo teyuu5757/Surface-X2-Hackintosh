@@ -8,6 +8,17 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.14 (2027-01-02)
+
+**The fourth batch for a more economical balanced mode: a group of cores without work can fall to its lowest clock at once, the disk stays out of its deep rest while somebody uses the machine, and the whole GPU can be taken down while the display is dark. The first and the last are new switches, off at the start.**
+
+- **Cores without work fall at once**, `debug.surface_idle_clock`, 0 at the start. Until now the driver looked every 8 ms; now the scheduler tells it of every change of a thread. When the last core of a group goes idle the group falls to its lowest clock, and the first core with work brings the clock back. Only in the balanced mode. On the model the processor takes 0.54 W instead of 0.60 W while a film plays [host]. `debug.surface_idle_seen` shows how often it happened.
+- **The slower group's clock can be set without a message, too**, `debug.surface_clock_first`, 0 at the start and switched on a step at a time: 1 only reads, 2 writes the level that is in use already, 3 writes another one. Before each write a word goes to the disk, so that after a machine that stood still the next start does not try again.
+- **The disk takes only its light rest while somebody is there.** The deep rest is allowed 10 seconds after the last touch, key or movement of the pointer, and the first touch wakes the disk beforehand. Opening a program then no longer waits some 30 ms for it; the price is 45 mW at the most [inferred]. Keys of the keyboard cover and programs that start by themselves do not count. `debug.surface_disk_rest` has a new value 4: the deep rest always, as in 1.1.13.
+- **An empty USB port at rest** is looked at less and less often, from every 50 ms to every 500 ms. `debug.surface_usb_rest` is still 0 at the start.
+- **The whole GPU goes down while the display is dark**, the new value 2 of `debug.surface_gpu_off`: after 2 seconds without a job, and it is started again for the next one, which should take 30 to 40 ms [inferred]. 0 at the start, never tried on the machine yet; it can save about 0.1 W at the most [inferred].
+- The core is unchanged [host].
+
 ## 27.3-1.1.13 (2027-01-02)
 
 **The charge limit that is set in macOS reaches the Surface's controller from the start on.**

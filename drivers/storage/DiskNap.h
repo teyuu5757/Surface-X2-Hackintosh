@@ -25,7 +25,7 @@ struct DiskNap {
         if (!first || us <= first) return;
         if (down && us > down) { lightUs += down - first; deepUs += us - down; } else lightUs += us - first;
     }
-    // 27.3-1.1.13. Somebody is at the machine: no deep rest then, whose end takes 30 ms, for it saves 45 mW at the most beside the light one (by the disk's maker). A film has nobody who
+    // 27.3-1.1.14. Somebody is at the machine: no deep rest then, whose end takes 30 ms, for it saves 45 mW at the most beside the light one (by the disk's maker). A film has nobody who
     // touches anything. INPUTAT: when that was last, 0: never; it may be a moment younger than NOW. Milliseconds.
     static constexpr int stays = 10000;
     static bool person(unsigned inputAt, unsigned now) { return inputAt && int(now - inputAt) < stays; }
