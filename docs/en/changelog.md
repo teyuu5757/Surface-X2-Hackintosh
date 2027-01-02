@@ -22,6 +22,11 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - **Decoding a film wakes the processors far less often.** The driver used to look every 50 microseconds whether a picture was ready, which woke a processor about 2030 times a second for the moving wallpaper [measured, 1.1.6]. Now it goes by the times of the last 16 pictures and looks only when one is nearly due. [Host] 217 looks a second; a program that decodes one picture at a time is 3 % slower. There is no switch.
 - **Two modes had wrong names in the tool that reads the power chips.** 4 is the low mode, 3 the lowest.
 - Only core patch 0044 touches what is needed to start, so this version started in the emulator first.
+- The core was compared with the last version's function by function: of about 28,000, the one that starts programs has 6 instructions more, and there is the patch's new function; 11 others keep their number of instructions, all in the two files that the patch changes [host]. All 94 groups of host tests pass [host].
+- **On the Surface** [measured, 2027-01-02]: the health check passes, there is no crash record, the version is confirmed. The panel runs at 89.82 Hz at the new rate; the saving mode brings 90 Hz and Balanced brings 120 Hz back. With the display lit and the lock screen's wallpaper moving, the whole machine takes about 13.5 to 14.0 W in Balanced and 9.5 W in the saving mode (measured once each, with the mode's other limits); 90 Hz alone takes 13.1 W, which is within the error.
+- The touch controller rests and wakes, in 64 ms [measured]; the radio's rest can be switched on and taken back [measured].
+- **The rest of a USB socket does not work in this version**: both sockets failed the driver's own check and were put back by themselves, and the sockets are as before [measured]. The shared supply was therefore not tried.
+- Not known: whether the change to 90 Hz can be seen as a flash; whether the two new rules for the GPU and the processors save power on the machine; whether a tap lights the display while touch rests.
 
 ## 27.3-1.1.7 (2027-01-02)
 
