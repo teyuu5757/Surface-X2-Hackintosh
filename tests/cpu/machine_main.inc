@@ -2,7 +2,8 @@
 #include "desk.inc"
 uint64_t SurfaceCPU::identity(unsigned n) { return n; }
 // The driver's own thread stands on core 3 then, and the scheduler tells when it goes.
-bool SurfaceCPU::idles(unsigned cpu) { return desk ? desk->without[cpu] = desk->on[cpu] < 0 : false; }
+static unsigned mumbles;            // so many cores say at first that they have work, though they have none
+bool SurfaceCPU::idles(unsigned cpu) { if (mumbles) { --mumbles; return false; } return desk ? desk->without[cpu] = desk->on[cpu] < 0 : false; }
 // Four seconds of each: from every mode to every other, with much to do and with little, with external power and without, cool and hot. What a step has come to is looked at just before the
 // next one. In the last ones the power goes and comes back while performance is wanted.
 // COOLS: a level comes back every half second, so the clock is not looked at yet.
@@ -169,6 +170,7 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
     }
     look();
     heard = {};                 // the machine is gone
+    SurfaceCPU::told = nullptr;
     free(cpu);
 }
 // The lock screen for a minute, with a program started every GAP milliseconds; less than 0: of which the kernel says nothing.
@@ -196,6 +198,8 @@ static Worth atDesk(int quiet, Desk::Scene scene, Desk::Event event, bool tell, 
     run(Machine::Good, "ok", deskSeconds, [] {
         w = {desk->joules / desk->seconds, desk->ms[0] / desk->seconds, desk->ms[1] / desk->seconds, desk->most, desk->waited, desk->middle(), desk->changes, desk->late, desk->pictures, desk->moved, {}, unsigned(atoi(strstr(hw.has(" doubts="), " doubts=") + 8)), surface6::QuietNote::changes * 60 / desk->seconds};
         for (unsigned i = 0; i < 3; ++i) w.stood[i] = surface6::QuietNote::ms[i];
+        sysctl_req r{nullptr, 0};
+        assert(!SurfaceCPU::seen(nullptr, nullptr, 0, &r));
         assert(!hw.has("cpu state=5"));
     });
     desk = nullptr;
@@ -511,6 +515,21 @@ int main(int argc, char **argv)
         assert(now.watts < was.watts - .03 && !now.late && now.most < 8300);        // one picture falls into the steps, which set 1536 MHz for a moment
         }
     }
+    {   // 27.3-1.1.17. Cores that have no work and have not said so are asked again, or their group would never fall. And what the sysctl says of it.
+        deskIdle = 1;
+        const Worth good = atDesk(1, Desk::Wallpaper, Desk::None, argc > 1);
+        mumbles = 11;
+        const Worth odd = atDesk(1, Desk::Wallpaper, Desk::None, argc > 1);
+        deskIdle = 0;
+        {
+            assert(sysctlSaid.size() < 1200);
+            if (argc > 1) puts(sysctlSaid.c_str());
+            for (const char *key : {"on=1", " why=0", " rest=2000", " asked=", " falls1=", " working1=", " target1=", " lowest1=", " written1=", " last1=", " longest1=", " lasts1=", " cores="}) assert(sysctlSaid.find(key) != std::string::npos);
+            assert(sysctlSaid.find(" asked=0 ") == std::string::npos);
+        }
+        assert(!mumbles && odd.changes > good.changes * 9 / 10 && odd.watts < good.watts + .02);
+    }
+    for (const int wrong : {0, 199, 20001, -1}) { sysctl_req r{&wrong, -1}; assert(restSwitch(nullptr, nullptr, 0, &r) == EINVAL && idleRest == 2000); }
     {   // Groups are closed sooner with it.
         const Worth was = atDesk(2, Desk::Wallpaper, Desk::Program, argc > 1);
         deskIdle = 1;
