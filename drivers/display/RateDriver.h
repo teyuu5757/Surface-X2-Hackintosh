@@ -42,7 +42,7 @@ struct RateHost {
     void (*told)(OSObject *);       // tells it the one that is now
     bool (*shown)(OSObject *);      // a desktop is on the panel
     unsigned (*prove)(OSObject *);  // PanelStill.h: 0, or why not
-    unsigned (*proveFollow)(OSObject *);    // FollowProof.h
+    unsigned (*proveFollow)(OSObject *, bool really);       // FollowProof.h, or only whether there is a moment for it
     const unsigned *followWanted;   // the switch
     int *followNow;
     void (*cap)(OSObject *, unsigned hz);       // tells the program in the session the most that there may be, 0: no limit
@@ -75,11 +75,12 @@ struct RateDriver {
     m7::PanelStill<RateDriver> still{};
     m7::StillClock rest{};
     unsigned stillWhy = m7::StillWhy::Asked;
-    // PanelFollow.h. Off until somebody switches it on; proven once by each version, before the desktop (FollowNote.h).
+    // PanelFollow.h. On after every start, as on a Mac whose display can do it (the user's word, 2027-01-03); proven once by each version, before the desktop (FollowNote.h).
     m7::FollowProof<RateDriver> proof{};
     unsigned followWhy = m7::FollowWhy::Off, followSink = 0;
     bool followReady = false;
     bool followMay = false;         // the word for it is on the disk
+    bool followTold = false;        // that it waits for its proof
     struct FollowDisk {
         static constexpr const char *name = "surface-follow-" SURFACE_VERSION ".txt";
         static int read(char (&word)[DataNote::size + 1]) { return DataNote::read(name, word); }
@@ -276,27 +277,35 @@ private:
     {
         if (!rest.ready) return;
         const unsigned why = followNote.read();
-        if (why == m7::FollowWhy::Off) return proveFollow();
+        if (why == m7::FollowWhy::Off) return proveFollow(400);
         proof.before = still.after;
         settleFollow(why);
     }
-    // In the first start of a version, or, if there was no moment for it then, when somebody switches it on. The desktop is moving perhaps: it is asked for until there is a moment without
-    // anything under way.
-    void proveFollow()
+    // In the first start of a version, or later, if there was no moment for it then. The desktop is moving perhaps, and beside a film there may be none for as long as it plays [measured,
+    // 27.3-1.1.19]. So first it is only asked whether nothing is under way; the word on the disk comes after that, and then the proof.
+    void proveFollow(unsigned tries_)
     {
         Ask ask = {this, 0, 0, false};
-        if (!followNote.begin()) return settleFollow(m7::FollowWhy::NoDisk);
-        for (unsigned i = 0; i < 400; ++i) {
+        const auto call = [&](bool really) {
+            ask.force = really;
             host.loop->runAction([](OSObject *who, void *p, void *, void *, void *) -> IOReturn {
                 auto &a = *static_cast<Ask *>(p);
-                a.result = a.self->host.proveFollow(who);
+                a.result = a.self->host.proveFollow(who, a.force);
                 return kIOReturnSuccess;
             }, host.who, &ask);
-            if (ask.result != m7::FollowWhy::Busy) break;
-            IOSleep(5);
+            return ask.result;
+        };
+        bool begun = false;
+        for (unsigned i = 0; i < tries_; ++i, IOSleep(5)) {
+            if (call(false)) continue;
+            if (!begun && !followNote.begin()) return settleFollow(m7::FollowWhy::NoDisk);
+            begun = true;
+            if (call(true) != m7::FollowWhy::Busy) break;
         }
-        followNote.end(ask.result);
-        if (ask.result != m7::FollowWhy::Busy) settleFollow(ask.result);        // else it is asked again when somebody wants it
+        if (begun) followNote.end(ask.result);
+        if (ask.result != m7::FollowWhy::Busy) return settleFollow(ask.result);
+        if (!followTold) IOLog("Surface display: no moment yet to prove that the refresh can follow what is shown\n");      // it is asked again and again
+        followTold = true;
     }
     void settleFollow(unsigned why)
     {
@@ -364,7 +373,7 @@ private:
         for (unsigned seen = 0, round = 0;; ++round) {
             IOSleep(100);
             if (rest.ready && round % 300 == 299) tell();
-            if (rest.ready && hz == 120 && followWhy == m7::FollowWhy::Off && __atomic_load_n(host.followWanted, __ATOMIC_ACQUIRE) && host.shown(host.who)) proveFollow();
+            if (rest.ready && round % 10 == 0 && hz == 120 && followWhy == m7::FollowWhy::Off && __atomic_load_n(host.followWanted, __ATOMIC_ACQUIRE) && host.shown(host.who)) proveFollow(20);
             const bool follows = __atomic_load_n(&followReady, __ATOMIC_ACQUIRE) && following && following->on;
             followNote.tick(follows, __atomic_load_n(host.followWanted, __ATOMIC_ACQUIRE), __atomic_load_n(&followWhy, __ATOMIC_ACQUIRE));
             __atomic_store_n(&followMay, followNote.may(), __ATOMIC_RELEASE);
