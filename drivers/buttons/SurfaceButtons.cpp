@@ -119,6 +119,7 @@ struct Waker {
     StillBus bus;
     surface6::PmicRead<StillBus, 1> chip{bus};
     surface6::WakeKey key;
+    surface6::Shared *shared = nullptr;
 };
 Waker *waker;
 
@@ -130,8 +131,11 @@ int wokenByKey()
     switch (waker->key.look(answered, w[0] & 0x80, counter(), frequency())) {
     case surface6::WakeKey::Wake: return 2;             // X1E_WAKE_POWER_KEY
     case surface6::WakeKey::Deaf: return 5;             // X1E_WAKE_TIMER
-    default: return 0;
+    default: break;
     }
+    // And whoever looks after the battery meanwhile (SurfaceSAM.cpp).
+    auto *const nap = waker->shared ? __atomic_load_n(&waker->shared->nap, __ATOMIC_ACQUIRE) : nullptr;
+    return nap ? nap() : 0;
 }
 }
 
@@ -204,6 +208,7 @@ void SurfaceButtons::run()
         waker = new (room) Waker{{bus}};
         waker->chip.pages[0] = P::power;
         waker->chip.channel[0] = chips.channel[0];
+        waker->shared = platform.shared();
         __atomic_store_n(&x1e_sleep_woken_fn, wokenByKey, __ATOMIC_RELEASE);
     }
     unsigned slept = 0;

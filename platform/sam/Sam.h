@@ -558,4 +558,24 @@ __attribute__((noinline)) Error sample(Transport &link, Pack &pack, Sample &out,
     return Unstable;
 }
 
+// 27.3-1.1.21. As short as can be, for a machine that sleeps (drivers/battery/SleepLook.h): the adapter, and if there is none, or with WHOLE, how full the battery is. Two questions at the most, and the
+// three tries of each take less than half a second together. Nothing of KNOWN is asked for again; a pack that holds a little more than its own "full" is full.
+template<class Transport>
+__attribute__((noinline)) Error glance(Transport &link, const Pack &known, bool whole, bool &external, unsigned &percent)
+{
+    Reply r{};
+    if (const Error e = link.query(Adapter, r)) return e;
+    const uint32_t ac = le32(r.bytes);
+    if (ac == UINT32_MAX) return BadAdapter;
+    external = ac != 0;
+    if (external && !whole) return Ok;
+    if (const Error e = link.query(Status, r)) return e;
+    Pack pack = known;
+    pack.valid = pack.full != 0;
+    Sample v{};
+    const Error e = v.parse(pack, r, ac);
+    if (!e) percent = v.percent;
+    return e;
+}
+
 } // namespace sam

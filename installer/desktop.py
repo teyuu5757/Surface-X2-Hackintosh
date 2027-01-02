@@ -254,6 +254,8 @@ WINDOW_MIB = 13310
 MEMORY_BESIDE = {3: ((0x880000000, 1 << 30), (0x80000000, 2 << 30)), 2: ((0x40000000, 3 << 30),)}
 # AirDrop's interface, awdl0 (drivers/wifi/X1EWifiAwdl.cpp). Upstream starts with it as well.
 AIRDROP_ARG = "x1e-awdl=1"
+# The system may sleep by itself, as on a Mac (since 27.3-1.1.21; before, root had to write debug.x1e_sleep_enable=1). What has to be there first: platform/SleepHold.h.
+SLEEP_ARG = "x1e-sleep=1"
 # The system comes from the internal disk (drivers/storage/SurfaceNVMe.cpp, drivers/usb/SurfaceHost.cpp).
 OWN_ARG = "surface-disk-root=1"
 
@@ -303,7 +305,7 @@ def boot_args(layout, port, *, usb_trace=False, sam=False):
     if sam:
         if port != 3 or usb_trace:
             raise ValueError("SAM requires physical storage with USB trace off")
-        return args + " " + SAM_ARG + " " + AIRDROP_ARG
+        return " ".join((args, SAM_ARG, AIRDROP_ARG, SLEEP_ARG))
     return args + (" " + USB_TRACE_ARG if usb_trace else "")
 
 

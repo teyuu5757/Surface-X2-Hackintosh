@@ -112,6 +112,46 @@ struct Wire {
 
 int main()
 {
+    {   // The short question of a machine that sleeps, through a link of its own that goes on with the numbers of the driver's.
+        Wire wire;
+        Link<Wire> link(wire);
+        Pack pack{};
+        Sample v{};
+        wire.ac = {0, 0};
+        assert(!sample(link, pack, v, true) && v.percent == 60);
+        Link<Wire> other(wire);
+        other.sequence = link.sequence;
+        other.request = link.request;
+        const uint8_t last = wire.writes[wire.writes.size() - 2][5];
+        const auto ask = [&](bool whole, unsigned questions) {
+            const size_t before = wire.writes.size();
+            bool on = false;
+            unsigned percent = 101;
+            const Error e = glance(other, pack, whole, on, percent);
+            size_t asked = 0;
+            for (size_t i = before; i < wire.writes.size(); ++i) asked += wire.writes[i].size() == 18;
+            assert(asked == questions);
+            return std::array<unsigned, 3>{unsigned(e), unsigned(on), percent};
+        };
+        wire.ac = {0};
+        assert((ask(false, 2) == std::array<unsigned, 3>{Ok, 0, 60}) && wire.writes[wire.writes.size() - 4][5] == uint8_t(last + 1));
+        wire.ac = {1};
+        assert((ask(false, 1) == std::array<unsigned, 3>{Ok, 1, 101}));
+        wire.ac = {1};
+        assert((ask(true, 2) == std::array<unsigned, 3>{Ok, 1, 60}));
+        wire.ac = {0};
+        pack.valid = false;                                 // a little more than full: no question about the pack is asked for it
+        wire.rest = 50010;
+        assert((ask(false, 2) == std::array<unsigned, 3>{Ok, 0, 100}));
+        wire.ac = {UINT32_MAX};
+        assert(ask(false, 1)[0] == BadAdapter);
+        pack = {};
+        wire.ac = {0};
+        assert(ask(false, 2)[0] == BadCapacity);            // nothing is known of the pack
+        wire.mode = Wire::Silent;
+        const uint64_t from = wire.clock;
+        assert(ask(false, 3)[0] == NoReply && wire.clock - from < 500000);
+    }
     {
         Wire sensor;
         Thermal t{};
