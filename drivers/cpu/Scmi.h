@@ -77,15 +77,18 @@ struct Scmi {
 // is written here: no address is taken from an answer.
 struct FastChannel {
     static constexpr uint64_t second = 0x1a980000;
+    // 27.3-1.1.13. The first cluster's. The firmware of this machine named it once when it was asked (cpufast n=0 w0=5 w1=0 w2=0x19980118 w3=0 w4=4 w5=0x1998011c w6=0 w7=15): four bytes in the page whose
+    // word 0x104 rings for the messages (Scmi::mailbox), 0x1000 bytes that this driver has used since 27.3-0.0.4. Nobody had written these two words when this was written.
+    static constexpr uint64_t first = Scmi::mailbox;
     static constexpr unsigned level = 0x118, bell = 0x11c;
     unsigned ring = 0;
     // As Linux's scmi_common_fastchannel_init(): attributes (bit 0 a doorbell, bits 1
     // and 2 its width), rate limit, channel (two words), size, doorbell (two),
     // bits to set (two), bits to keep (two).
-    bool fits(const Scmi::Answer &a)
+    bool fits(const Scmi::Answer &a, uint64_t page = second)
     {
-        if (a.why || a.count < 11 || (a.w[0] & 7) != 5 || a.w[2] != uint32_t(second + level) || a.w[3] || a.w[4] != 4 ||
-            a.w[5] != uint32_t(second + bell) || a.w[6] || a.w[8] || a.w[9] || a.w[10]) return false;
+        if (a.why || a.count < 11 || (a.w[0] & 7) != 5 || a.w[2] != uint32_t(page + level) || a.w[3] || a.w[4] != 4 ||
+            a.w[5] != uint32_t(page + bell) || a.w[6] || a.w[8] || a.w[9] || a.w[10]) return false;
         ring = a.w[7];
         return ring != 0;
     }

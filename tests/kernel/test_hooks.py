@@ -60,6 +60,25 @@ def pointers(collection, wanted):
     return found
 
 
+def words(collection, wanted):
+    """The machine code of an extension, word by word."""
+    at = 32
+    for _ in range(struct.unpack_from("<I", collection, 16)[0]):
+        command, size = struct.unpack_from("<II", collection, at)
+        if command == 0x80000035:
+            _, start, name = struct.unpack_from("<QQI", collection, at + 8)
+            if collection[at + name:at + size].split(b"\0")[0].decode() == wanted:
+                place = start + 32
+                for _ in range(struct.unpack_from("<I", collection, start + 16)[0]):
+                    kind, length = struct.unpack_from("<II", collection, place)
+                    if kind == 0x19 and collection[place + 8:place + 24].startswith(b"__TEXT_EXEC"):
+                        _, _, first, many = struct.unpack_from("<QQQQ", collection, place + 24)
+                        return struct.unpack_from(f"<{many // 4}I", collection, first)
+                    place += length
+        at += size
+    return ()
+
+
 @unittest.skipUnless(KERNEL.is_file() and COLLECTION.is_file(), "needs the linked kernel and its collection")
 class Hooks(unittest.TestCase):
     def test_types(self):

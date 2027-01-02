@@ -1,6 +1,8 @@
 #include "wallpaper.inc"
 #include "desk.inc"
 uint64_t SurfaceCPU::identity(unsigned n) { return n; }
+// The driver's own thread stands on core 3 then, and the scheduler tells when it goes.
+bool SurfaceCPU::idles(unsigned cpu) { return desk ? desk->without[cpu] = desk->on[cpu] < 0 : false; }
 // Four seconds of each: from every mode to every other, with much to do and with little, with external power and without, cool and hot. What a step has come to is looked at just before the
 // next one. In the last ones the power goes and comes back while performance is wanted.
 // COOLS: a level comes back every half second, so the clock is not looked at yet.
@@ -40,9 +42,25 @@ static void modes(const surface6::CpuGovernor *g)
 }
 static bool films, writes;          // pictures are shown, and programs wait for the disk
 static unsigned seldomFrom;         // from so many seconds on the journal wants few lines
+// The steps of the first group's own channel, a second apart, as root would write them: how many, and what came of each.
+static unsigned firstPlan, firstGone;
+static int firstSaid[4];
+static bool firstLies, firstDeaf, firstLate;      // LATE: it lies from the third step on
+static std::string firstOld;
+static void firstSteps()
+{
+    if (!firstPlan || hw.us < 12000000 + 1000000ull * firstGone || firstGone >= firstPlan) return;
+    if (!firstGone) { hw.firstLies = firstLies; hw.firstDeaf = firstDeaf; hw.firstFile = firstOld; }
+    if (firstLate && firstGone == 2) hw.firstLies = true;
+    assert(firstGone != 1 || !hw.firstRungs);           // the first step has written nothing
+    const int to = firstGone < 3 ? int(firstGone) + 1 : 0;
+    sysctl_req r{&to, -1};
+    firstSaid[firstGone++] = firstSwitch(nullptr, nullptr, 0, &r);
+}
 // Sleeps to the end. In Burst a core asks every ten seconds, if it was told to.
 uint32_t SurfaceCPU::nap(unsigned ms)
 {
+    firstSteps();
     // Three sleeps, 20 s apart and a second long. The share is still there after the first. After the second it is off, after the third its settings are gone as well.
     if (static unsigned turn; hw.what == Machine::Sleeps || hw.what == Machine::Refuses || hw.what == Machine::SleepsSaving) {
         if (hw.us < 29000000) turn = 0;
@@ -99,7 +117,10 @@ void SurfaceCPU::measure(void *p)
 static kern_return_t cpu_xcall(int n, void (*f)(void *), void *p)
 {
     if (hw.what == Machine::DeadCore && n == 9 && hw.rings) return KERN_SUCCESS;     // it never does it
+    onCore = n;
+    hw.us += hw.listens;
     f(p);
+    onCore = 3;
     return KERN_SUCCESS;
 }
 static void run(Machine::Case what, const char *before, unsigned seconds, void (*look)(), bool orderly = false)
@@ -119,6 +140,8 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
     if (what == Machine::OnBattery) surface6::board.power(false, 60, 9000, 1);
     if (what == Machine::Early || what == Machine::FallsSaving || what == Machine::FirstDeaf || what == Machine::SleepsSaving) surface6::board.wantedMode = 1;
     hw.limit = 9000000 + uint64_t(seconds) * 1000000;
+    firstWanted = firstDone = 0;
+    firstGone = 0;
     auto *cpu = static_cast<SurfaceCPU *>(calloc(1, sizeof(SurfaceCPU)));
     new (cpu) SurfaceCPU();
     workBase = cpu->work;
@@ -133,10 +156,12 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
         assert(!ends(ender, nullptr, kIOMessageSystemPagingOff, nullptr, nullptr, 0) && !ends(ender, nullptr, kIOMessageSystemWillRestart, nullptr, nullptr, 0) && hw.trail == trail);
     }
     look();
+    heard = {};                 // the machine is gone
     free(cpu);
 }
 // The lock screen for a minute, with a program started every GAP milliseconds; less than 0: of which the kernel says nothing.
 // The desk for a minute and a half with the switch at QUIET, and MODE.
+static int deskIdle;                  // debug.surface_idle_clock meanwhile
 static unsigned deskSeconds = 24;      // of each run; 90 for a comparison (argument "desk")
 struct Worth { double watts, first, second, most, waited; unsigned event, changes, late, pictures, moved; uint64_t stood[3]; unsigned doubts; };
 static Worth atDesk(int quiet, Desk::Scene scene, Desk::Event event, bool tell, unsigned mode = 0, unsigned hands = 0)
@@ -152,6 +177,8 @@ static Worth atDesk(int quiet, Desk::Scene scene, Desk::Event event, bool tell, 
     wantsMode = mode;            // 8: switched off after 16 seconds; 9: another one every four seconds, and at the end the balanced one
     passes = [](unsigned us) { desk->pass(us); surface6::board.wantedMode = wantsMode == 8 && hw.us > 25000000 ? quietWanted = 0 : wantsMode < 8 ? wantsMode : wantsMode == 8 ? 0 : hw.us < 21000000 ? hw.us / 2000000 % 3 : 0; surface6::board.external = 1; };
     quietWanted = quiet;
+    idleWanted = deskIdle != 0;
+    firstPlan = deskIdle == 2 ? 3 : 0;      // 2: with the first group's own channel
     for (uint64_t &v : surface6::QuietNote::ms) v = 0;
     run(Machine::Good, "ok", deskSeconds, [] {
         w = {desk->joules / desk->seconds, desk->ms[0] / desk->seconds, desk->ms[1] / desk->seconds, desk->most, desk->waited, desk->middle(), desk->changes, desk->late, desk->pictures, desk->moved, {}, unsigned(atoi(strstr(hw.has(" doubts="), " doubts=") + 8))};
@@ -160,10 +187,11 @@ static Worth atDesk(int quiet, Desk::Scene scene, Desk::Event event, bool tell, 
     });
     desk = nullptr;
     passes = nullptr;
-    quietWanted = 0;
+    quietWanted = idleWanted = 0;
+    firstPlan = 0;
     static const char *scenes[] = {"wallpaper", "drag", "still"}, *names[] = {"-", "program", "single", "twelve", "waits"};
-    if (tell) printf("%-9s quiet %d%s%s %-7s %.2f W, %4.0f + %4.0f MHz, all/one/little %5llu/%5llu/%5llu ms, %6.1f changes/s, it takes %6.1f ms, longest picture %5.1f ms, %u of %u late, %u moved\n", scenes[scene], quiet,
-                     mode == 9 ? " modes" : mode == 8 ? " off" : mode ? " saver" : "", hands ? " hands" : "", names[event], w.watts, w.first, w.second, (unsigned long long)w.stood[0], (unsigned long long)w.stood[1], (unsigned long long)w.stood[2], double(w.changes) / deskSeconds, w.event / 1000.,
+    if (tell) printf("%-9s quiet %d%s%s%s %-7s %.2f W, %4.0f + %4.0f MHz, all/one/little %5llu/%5llu/%5llu ms, %6.1f changes/s, it takes %6.1f ms, longest picture %5.1f ms, %u of %u late, %u moved\n", scenes[scene], quiet,
+                     mode == 9 ? " modes" : mode == 8 ? " off" : mode ? " saver" : "", hands ? " hands" : "", deskIdle == 2 ? " idle, first" : deskIdle ? " idle" : "", names[event], w.watts, w.first, w.second, (unsigned long long)w.stood[0], (unsigned long long)w.stood[1], (unsigned long long)w.stood[2], double(w.changes) / deskSeconds, w.event / 1000.,
                      w.most / 1000, w.late, w.pictures, w.moved);
     return w;
 }
@@ -202,6 +230,13 @@ int main(int argc, char **argv)
     quietWanted = 0;
     if (argc > 1 && !strcmp(argv[1], "desk")) {
         deskSeconds = 90;
+        if (argc > 2) {          // "desk idle": with and without the clock of cores without work
+            for (const auto scene : {Desk::Wallpaper, Desk::Drag, Desk::Still}) for (const auto event : {Desk::None, Desk::Program, Desk::Single, Desk::Twelve, Desk::Waits}) for (const int quiet : {0, 1, 2})
+                for (deskIdle = 0; deskIdle < 2; ++deskIdle) atDesk(quiet, scene, event, true);
+            for (const auto scene : {Desk::Wallpaper, Desk::Drag, Desk::Still}) { deskIdle = 2; atDesk(2, scene, Desk::None, true); atDesk(2, scene, Desk::Program, true); atDesk(2, scene, Desk::Waits, true); }
+            for (const int quiet : {1, 2}) for (deskIdle = 0; deskIdle < 2; ++deskIdle) { atDesk(quiet, Desk::Wallpaper, Desk::None, true, 0, 400); atDesk(quiet, Desk::Still, Desk::None, true, 0, 400); }
+            return 0;
+        }
         for (const auto scene : {Desk::Wallpaper, Desk::Drag, Desk::Still}) for (const auto event : {Desk::None, Desk::Program, Desk::Single, Desk::Twelve, Desk::Waits}) {
             for (const int quiet : {0, 1, 2}) atDesk(quiet, scene, event, true);
             if (event == Desk::None) atDesk(0, scene, event, true, 1);
@@ -356,6 +391,67 @@ int main(int argc, char **argv)
     { const Worth w = atDesk(2, Desk::Wallpaper, Desk::None, argc > 1, 8); assert(w.stood[2] > 5000 && hw.cores == ~0ull && hw.mhz(6) > 3400 && hw.mhz(0) > 3000 && !surface6::board.calm); }
     // From each arrangement into every mode and back; the scheduler's own checks are in machine.inc.
     for (const int quiet : {1, 2}) { const Worth w = atDesk(quiet, Desk::Wallpaper, Desk::Program, argc > 1, 9); assert(w.stood[quiet] > 3000 && hw.cores == (quiet == 2 ? 0x3full : 0xfc0ull)); }
+    // 27.3-1.1.13: cores without work have the lowest clock.
+    for (const int wrong : {-1, 2}) { sysctl_req r{&wrong, -1}; assert(idleSwitch(nullptr, nullptr, 0, &r) == EINVAL && !idleWanted); }
+    for (const auto scene : {Desk::Wallpaper, Desk::Drag, Desk::Still}) for (const auto event : {Desk::None, Desk::Program, Desk::Waits}) for (const int quiet : {0, 1}) {
+        if (!quiet && event != Desk::None) continue;
+        deskIdle = 0;
+        const Worth was = atDesk(quiet, scene, event, argc > 1);
+        deskIdle = 1;
+        const Worth now = atDesk(quiet, scene, event, argc > 1);
+        deskIdle = 0;
+        assert(now.watts < was.watts - .03 && now.event <= was.event + 1000 && now.late <= was.late && now.most <= was.most + 300);
+    }
+    // In every mode and back, in a sleep and behind it, and when the power processor falls silent: taken off in time, and nobody keeps the lowest clock who has work (the desk would be late).
+    deskIdle = 1;
+    { const unsigned had = registered; const Worth w = atDesk(2, Desk::Wallpaper, Desk::Program, argc > 1, 9); assert(registered - had > 2 && w.late == 0 && w.most < 6000); }
+    deskIdle = 0;
+    // The first group's own channel.
+    for (const int wrong : {-1, 2, 3, 4}) { firstDone = 0; sysctl_req r{&wrong, -1}; assert(firstSwitch(nullptr, nullptr, 0, &r) == EINVAL && !firstWanted); }
+    idleWanted = 0;
+    firstPlan = 4;
+    run(M::Good, "ok", 12, [] {
+        assert(!firstSaid[0] && !firstSaid[1] && !firstSaid[2] && !firstSaid[3] && !firstDone && SAYS("cpufirst step=1 why=0 direct=0") && SAYS("cpufirst step=2 why=0 direct=0") && SAYS("cpufirst step=3 why=0 direct=1"));
+        assert(hw.firstTrail == "same0 fine1 other1 other2 fine3 " && hw.firstFile == "fine");       // the word is on the disk before each of the first writes
+        assert(hw.mhz(0) == 902);
+    });
+    firstPlan = 3;
+    run(M::Good, "ok", 12, [] { assert(firstDone == 3 && hw.firstRungs > 3 && hw.mhz(0) == 902); const unsigned had = hw.rings; (void)had; });
+    firstLies = true;
+    run(M::Good, "ok", 12, [] { assert(SAYS("cpufirst step=1 why=3 direct=0") && !hw.firstRungs && hw.firstTrail.empty() && firstSaid[1] == EINVAL && firstSaid[2] == EINVAL && hw.mhz(0) == 902); });
+    firstLies = false; firstDeaf = true;
+    run(M::Good, "ok", 12, [] { assert(SAYS("cpufirst step=3 why=6 direct=0") && hw.firstTrail == "same0 fine1 other1 " && hw.firstRungs == 2 && hw.mhz(0) == 902); });
+    // The first write alone, and the next start may go on; one in whose middle the machine stood still may not.
+    firstDeaf = false; firstPlan = 2;
+    static std::string left;
+    run(M::Good, "ok", 12, [] { left = hw.firstFile; assert(firstDone == 2 && left == "fine" && hw.firstRungs == 1); });
+    firstOld = left; firstPlan = 3;
+    run(M::Good, "ok", 12, [] { assert(firstDone == 3); });
+    firstOld.clear(); firstLate = true;
+    run(M::Good, "ok", 12, [] { assert(SAYS("cpufirst step=3 why=5 direct=0") && hw.firstRungs == 2 && hw.mhz(0) == 902); });     // the level that was comes back by message
+    firstLate = false; firstOld = "other";
+    run(M::Good, "ok", 12, [] { assert(SAYS("cpufirst step=2 why=4 direct=0") && !hw.firstRungs && firstSaid[2] == EINVAL); });
+    firstOld.clear(); firstPlan = 0;
+    {
+        deskIdle = 1;
+        const Worth was = atDesk(2, Desk::Wallpaper, Desk::None, argc > 1);
+        deskIdle = 2;
+        const Worth now = atDesk(2, Desk::Wallpaper, Desk::None, argc > 1);
+        deskIdle = 0;
+        assert(now.watts < was.watts - .03 && !now.late && now.most < 8300);        // one picture falls into the steps, which set 1536 MHz for a moment
+    }
+    {   // Groups are closed sooner with it.
+        const Worth was = atDesk(2, Desk::Wallpaper, Desk::Program, argc > 1);
+        deskIdle = 1;
+        const Worth now = atDesk(2, Desk::Wallpaper, Desk::Program, argc > 1);
+        deskIdle = 0;
+        assert(now.stood[2] > was.stood[2] + 1500);
+    }
+    // A system that sleeps and wakes: taken off before, begun again behind it.
+    idleWanted = 1;
+    { static unsigned had; had = registered; run(M::Sleeps, nullptr, 100, [] { assert(registered - had == 4 && SAYS("cpu state=6") && heard.csw); }); }
+    run(M::Falls, nullptr, 200, [] { assert(SAYS("cpu state=5") && !heard.csw); });
+    idleWanted = 0;
     // The power processor does not answer any more: all cores have work again. And after a sleep the one group that works is the same, with its clock told anew.
     quietWanted = 2;
     run(M::Falls, nullptr, 200, [] { assert(SAYS("cpu state=5") && hw.cores == ~0ull && !surface6::board.calm); });
@@ -388,9 +484,13 @@ int main(int argc, char **argv)
         }
     for (const bool external : {true, false, true, false, true}) for (const unsigned load : {5u, 100u}) steps.push_back({2, external, load, 450, false});
     steps.push_back({0, true, 5, 450, false});
+    for (idleWanted = 1; idleWanted >= 0; --idleWanted) {       // with the clock of cores without work as well
+    stepsDone = 0;
     run(M::Modes, nullptr, 30 + 4 * unsigned(steps.size()), [] {
         assert(stepsDone == steps.size() + 1 && SAYS("cpumode at=") && SAYS("now=1 rests=1") && SAYS("now=2 rests=0") && SAYS("now=0 rests=0") && !SAYS("state=5") && hw.cores == ~0ull);
     });
+    }
+    idleWanted = 0;
     if (argc > 1) for (auto &l : hw.lines) if (l.find("cpumode") != std::string::npos) { fputs(l.c_str(), stdout); break; }
     // Somebody has asked for the saver before the processors' driver was ready: it begins with it.
     run(M::Early, nullptr, 80, [] { assert(SAYS("now=1 rests=1") && hw.cores == 0x3f && hw.mhz(0) == 902 && hw.mhz(6) == 355 && surface6::Told::rests == 1 && hw.trail == "ask set fast ok "); });

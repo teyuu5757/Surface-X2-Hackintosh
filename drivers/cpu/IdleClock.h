@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
+// 27.3-1.1.13, debug.surface_idle_clock. A group of cores takes power for its clock alone, also while none of them has work. When its last core goes idle its clock falls to the lowest at once, and the
+// first core that has work again brings back the one that it had.
+//
+// Who tells of it: the scheduler, at each change of the thread on a core (sched_perfcontrol_register_callbacks, osfmk/arm/machine_routines_common.c; Apple's own governor gets its news there). No patch
+// of the kernel. yzddmr6/onepluspad-2pro-macos (c19de4b5, drivers/soc/thermal/SchedulerCallbacks.inc, BSD-2-Clause-Patent) governs all of its clocks from there, on a chip with the same channels; the way
+// in and out (ENTER, END) follows theirs, with a word for each core in place of one for all. sqlsec/Snapdragon-Hackintosh (4ac64ec) has nothing like it.
+//
+// That call comes in the middle of a change of threads, with interrupts off. So: nothing that waits, no memory, no line for the journal, two words to the group's own mailbox at the most (FastChannel in
+// Scmi.h). Most calls find a core that had work and has other work now, and end after one look at a word of their own.
+//
+// THE RACE. One core goes idle as the last one while another comes back. Each first changes its bit of WORKING and then, with the group's lock, looks at all of it again and writes what fits. Whoever has
+// the lock last sees the last state, so a group with work never keeps the lowest clock (tests/cpu/idle.cpp goes through every order of two and three cores). The lock is only held with interrupts off,
+// here as in set(), and for two words, so nobody on the same core can hold it, and who waits for it waits for that long.
+//
+// THE END. OPEN is taken away, the call is taken off, and then INSIDE of every core has to be 0 once. Each core says INSIDE before it looks at OPEN, and the driver takes OPEN away before it looks at
+// INSIDE, in one order for all (SEQ_CST): so a core is either waited for or finds it closed. One that has loaded the call before and comes much later, a core that is being started for one, finds it closed
+// as well, or, if it has begun again meanwhile, brings a time from before BASE, for the scheduler takes the time before it loads the call; then it does nothing either. No message to the cores is needed.
+//
+// A SECOND WAY OUT. The driver's look every 8 ms (look()) puts a group right that works at the lowest clock, and if a group did work of which nobody told, this is over for the whole start. REPAIRED
+// also counts a core that was just on its way to do it itself; a few are no fault.
+//
+// IO: write(group, word), the two words; relax(), somebody else has the lock; between(), a place where another core may come in between, and only the test does something there.
+#pragma once
+#include <stdint.h>
+
+namespace surface6 {
+template<class Io> struct IdleClock {
+    static constexpr unsigned groups = 2, each = 6, cores = groups * each;
+    // THE LIMIT: so long a group must have rested the last time, in microseconds. What one change costs is measured by build/surface-m7/team-b-quiet/step.sh.
+    static constexpr unsigned restUs = 2000;
+    enum Why : unsigned { Fine, Unheard };          // UNHEARD: a group had work and nobody had said so
+
+    struct Group {
+        unsigned held = 0;                          // the lock
+        unsigned working = 0;                       // a bit for each core; changed without the lock
+        unsigned target = 0, lowest = 0, written = 0;   // names of levels: what the driver wants, where it falls to, what the power processor was told last
+        bool may = false;                           // it may fall: set by the driver
+        uint64_t from = 0, last = 0, low = 0;       // since when it has no work; how long the last such time was; how long it stood at the lowest, added up
+        unsigned falls = 0, backs = 0, repaired = 0;
+    } group[groups];
+    Io io{};
+    // Written by the core itself alone, each in a line of the cache of its own.
+    struct alignas(64) Core { bool idle = false; unsigned inside = 0; } core[cores];
+    unsigned open = 0;
+    uint64_t base = 0;
+    uint64_t rest = 0;                              // RESTUS in the clock's ticks
+    unsigned why = Fine;
+
+    // Before the first call comes, and nobody is inside. Who works is not known: all do, until they say that they are idle.
+    void begin(unsigned ticksInMs, uint64_t now)
+    {
+        rest = uint64_t(ticksInMs) * restUs / 1000;
+        base = now;
+        for (auto &c : core) c.idle = false;
+        for (auto &g : group) { __atomic_store_n(&g.working, (1u << each) - 1, __ATOMIC_RELAXED); g.from = g.last = 0; }
+        __atomic_store_n(&open, 1u, __ATOMIC_SEQ_CST);
+    }
+    void end() { __atomic_store_n(&open, 0u, __ATOMIC_SEQ_CST); }
+    // After END, and when the scheduler has been told that nobody listens.
+    bool empty() const
+    {
+        for (const auto &c : core) if (__atomic_load_n(&c.inside, __ATOMIC_SEQ_CST)) return false;
+        return true;
+    }
+    // From the scheduler, on the core CPU itself with interrupts off: it has no work from now on (NONE), or has some.
+    void changed(unsigned cpu, bool none, uint64_t now)
+    {
+        if (cpu >= cores || none == core[cpu].idle) return;
+        auto &c = core[cpu];
+        __atomic_store_n(&c.inside, 1u, __ATOMIC_SEQ_CST);
+        io.between();
+        if (__atomic_load_n(&open, __ATOMIC_SEQ_CST) && now > base) { c.idle = none; step(cpu, none, now); }
+        __atomic_store_n(&c.inside, 0u, __ATOMIC_RELEASE);
+    }
+    // By the driver, with interrupts off. Another level: written now, or when there is work again if the group has fallen.
+    void set(unsigned n, unsigned name)
+    {
+        auto &g = group[n];
+        lock(g);
+        const bool fallen = g.written == g.lowest && g.target != g.lowest && g.may && !__atomic_load_n(&g.working, __ATOMIC_SEQ_CST);
+        g.target = name;
+        if (!fallen || name == g.lowest) put(g, name);
+        unlock(g);
+    }
+    // Whether the group may fall from now on, and how far. One that may not and has fallen has its level again when this returns.
+    void allow(unsigned n, bool may, unsigned lowest)
+    {
+        auto &g = group[n];
+        lock(g);
+        g.may = may && !why;
+        if (g.written != g.target) put(g, g.target);
+        g.lowest = lowest;
+        unlock(g);
+    }
+    // By the driver at each regular look, with interrupts off. BUSY: percent that its busiest core has worked since the last one, WINDOW ticks ago. False: what the scheduler tells is not all.
+    bool look(unsigned n, unsigned busy, uint64_t window, uint64_t now)
+    {
+        auto &g = group[n];
+        lock(g);
+        const unsigned works = __atomic_load_n(&g.working, __ATOMIC_SEQ_CST);
+        bool right = true;
+        if (g.written != g.target) {
+            if (works) { ++g.repaired; put(g, g.target); }
+            // Idle since before the last look, and a core has worked in between.
+            else if (busy >= 25 && g.from && now - g.from > window + window / 4) { right = false; why = Unheard; g.may = false; put(g, g.target); }
+        }
+        // Idle for long enough by now, though the time before was short.
+        else if (!works && g.may && g.target != g.lowest && g.from && now > g.from && now - g.from >= rest) { ++g.falls; put(g, g.lowest); }
+        unlock(g);
+        return right;
+    }
+private:
+    void step(unsigned cpu, bool none, uint64_t now)
+    {
+        auto &g = group[cpu / each];
+        const unsigned bit = 1u << cpu % each;
+        io.between();
+        const unsigned before = none ? __atomic_fetch_and(&g.working, ~bit, __ATOMIC_SEQ_CST) : __atomic_fetch_or(&g.working, bit, __ATOMIC_SEQ_CST);
+        if (none ? before != bit : before != 0) return;     // others work on, or did already
+        io.between();
+        lock(g);
+        const unsigned works = __atomic_load_n(&g.working, __ATOMIC_SEQ_CST);
+        io.between();
+        if (works) {
+            if (g.from) { g.last = now > g.from ? now - g.from : 0; g.from = 0; }
+            if (g.written != g.target) { g.low += g.last; ++g.backs; put(g, g.target); }
+        } else {
+            if (!g.from) g.from = now ? now : 1;
+            if (g.may && g.last >= rest && g.written != g.lowest && g.target != g.lowest) { ++g.falls; put(g, g.lowest); }
+        }
+        unlock(g);
+    }
+    void lock(Group &g) { while (__atomic_exchange_n(&g.held, 1u, __ATOMIC_ACQUIRE)) while (__atomic_load_n(&g.held, __ATOMIC_RELAXED)) io.relax(); }
+    static void unlock(Group &g) { __atomic_store_n(&g.held, 0u, __ATOMIC_RELEASE); }
+    void put(Group &g, unsigned name)
+    {
+        g.written = name;
+        io.write(unsigned(&g - group), name);
+    }
+};
+} // namespace surface6

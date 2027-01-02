@@ -46,10 +46,24 @@ struct Machine {
     unsigned before[2] = {16, 13};
     uint64_t changed = 0;           // Slow: a change takes 20 ms
     unsigned written = 0, rungs = 0, ignored = 0;   // the second cluster's own mailbox
+    unsigned first = 0, firstRungs = 0; // the first cluster's word, and how often its bell has rung
+    std::string firstFile, firstTrail;  // its note
+    bool firstDeaf = false, firstLies = false;      // it does nothing; it says another level than the one that is set
+    void firstRung(unsigned v)
+    {
+        assert(v == 15 && first < 19);
+        ++firstRungs;
+        if (firstDeaf) return;
+        before[0] = level[0];
+        changed = us;
+        level[0] = first;
+        ++sets;
+    }
+    bool listens = false;               // the scheduler's call is registered
     void rung(unsigned v)
     {
         assert(v == 15 && written < 18);
-        assert(written || cores == 0x3f);       // the lowest level is for cores that rest, and they rest before it is set
+        assert(written || cores == 0x3f || listens);        // the lowest level is for cores that rest, and they rest before it is set, or for cores without work
         ++rungs;
         if (what == FastDeaf) return;
         before[1] = level[1];
@@ -106,11 +120,12 @@ struct Machine {
             break; }
         case 5: assert(what == Lowered && chan[5] == 16 && in[0] == 0 && in[1] == 18 && in[2] == 0); highest[0] = in[1]; limited[0] = true; ++raises; break;
         case 6: out[n++] = highest[in[0]]; out[n++] = 0; break;
-        case 7: if (in[1] >= count(in[0])) status = ~1u; else if (in[0] == 1) ++ignored;      // answered, and nothing happens, as on the Surface
+        case 7: if (!in[0]) first = in[1]; if (in[1] >= count(in[0])) status = ~1u; else if (in[0] == 1) ++ignored;      // answered, and nothing happens, as on the Surface
             else { before[0] = level[0]; changed = us; level[0] = in[1]; ++sets; } break;
         case 8: out[n++] = in[0] ? 13 : level[0]; break;
         case 11: {
-            assert(chan[5] == 12 && in[0] == 1 && in[1] == 7);
+            assert(chan[5] == 12 && in[0] <= 1 && in[1] == 7);
+            if (!in[0]) { for (unsigned w : {5u, 0u, 0x19980118u, 0u, 4u, 0x1998011cu, 0u, 15u, 0u, 0u, 0u}) out[n++] = w; break; }
             // The words that the Surface gave.
             const unsigned words[11] = {5, 0, what == NoFast ? 0x1b980118u : 0x1a980118u, 0, 4, 0x1a98011c, 0, 15, 0, 0, 0};
             for (unsigned w : words) out[n++] = w;
@@ -139,10 +154,22 @@ static void IOLockLock(IOLock *l) { assert(!l->held); l->held = true; }
 static void IOLockUnlock(IOLock *l) { assert(l->held); l->held = false; }
 volatile uint32_t surface_clock_slow, surface_clock_wanted;
 static unsigned bursts, burstFrom, burstTo, burstOther;     // the clocks before and after the second cluster's third core has asked, and the first cluster's
+// The scheduler's call (osfmk/arm/machine_routines.h, kern_types.h): only what the driver uses of it.
+enum perfcontrol_event { CONTEXT_SWITCH = 1, IDLE = 11 };
+enum { SCHED_PERFCONTROL_CALLBACKS_VERSION_5 = 5 };
+struct perfcontrol_thread_data;
+struct perfcontrol_cpu_counters;
+typedef void (*sched_perfcontrol_csw_t)(perfcontrol_event, uint32_t, uint64_t, uint32_t, perfcontrol_thread_data *, perfcontrol_thread_data *, perfcontrol_cpu_counters *, uint64_t *);
+struct sched_perfcontrol_callbacks { unsigned long version; sched_perfcontrol_csw_t csw; };
+static sched_perfcontrol_callbacks heard;
+static unsigned registered;
+static void sched_perfcontrol_register_callbacks(sched_perfcontrol_callbacks *c, unsigned long size) { assert(!size && (!c || (c->version == 5 && c->csw))); heard = c ? *c : sched_perfcontrol_callbacks{}; hw.listens = c; registered += c != nullptr; }
+static int onCore = 3;              // the driver's thread is there
+static void thread_wakeup(void *) {}
 static uint64_t mach_absolute_time() { return hw.us * 192 / 10; }
 static bool PE_parse_boot_argn(const char *, void *, unsigned) { return false; }
 static bool ml_set_interrupts_enabled(bool) { return true; }
-static int ml_get_cpu_number_local() { return 3; }
+static int ml_get_cpu_number_local() { return onCore; }
 static int ml_get_cpu_count() { return 12; }
 static kern_return_t cpu_xcall(int n, void (*f)(void *), void *p);
 static uint8_t coreMemory[12][0x600];
@@ -164,12 +191,13 @@ struct DataNote {
     static int read(const char *n, char (&w)[size + 1])
     {
         if (!strcmp(n, "surface-cpu-cache-test.txt")) return ENOENT;        // cache.cpp
+        if (!strcmp(n, "surface-cpu-first-test.txt")) { snprintf(w, sizeof(w), "%-8s", hw.firstFile.c_str()); return hw.firstFile.empty() ? ENOENT : 0; }
         assert(!strcmp(n, "surface-cpu-test.txt"));
         if (!hw.have) return ENOENT;
         snprintf(w, sizeof(w), "%-8s", hw.file.c_str());
         return 0;
     }
-    static int write(const char *n, const char *t) { if (!strcmp(n, "surface-cpu-cache-test.txt")) return 0; hw.file = t; hw.have = true; hw.trail += std::string(t) + " "; return 0; }
+    static int write(const char *n, const char *t) { if (!strcmp(n, "surface-cpu-cache-test.txt")) return 0; if (!strcmp(n, "surface-cpu-first-test.txt")) { hw.firstFile = t; hw.firstTrail += std::string(t) + std::to_string(hw.firstRungs) + " "; return 0; } hw.file = t; hw.have = true; hw.trail += std::string(t) + " "; return 0; }
 };
 struct Window {
     volatile uint8_t *data = nullptr;
@@ -188,6 +216,7 @@ struct Window {
     {
         if (at == 0x81e08780) return hw.chan[off / 4];
         if (at == 0x361c8000) return 0;
+        if (at == 0x19980000) { assert(off == 0x118); return hw.firstLies ? hw.first ^ 1 : hw.first; }
         if ((at & 0xff000) == 0x22000 || (at & 0xff000) == 0x24000) return off ? 1u | 0x7fff8u | 1u << 21 : 0x30020000;
         return 1u << 21 | hw.warmth;
     }
@@ -200,7 +229,10 @@ struct Window {
             else hw.rung(v);
             return;
         }
-        assert(at == 0x19980000 && off == 0x104 && !v);
+        assert(at == 0x19980000);
+        if (off == 0x118) { hw.first = v; return; }
+        if (off == 0x11c) { hw.firstRung(v); return; }
+        assert(off == 0x104 && !v);
         ++hw.rings;
         if ((hw.what == Machine::Falls || hw.what == Machine::FallsSaving) && hw.us > 45000000) return;
         hw.answer();
@@ -261,6 +293,8 @@ struct PlatformClient {
         // The first word of every start; this machine has no clock controller.
         if (hw.lines.empty() && !strcmp(t, "Surface M61 unused there=0 ran=0 off=0 stuck=0\n")) return;
         hw.lines.push_back(t);
+        // Saving or performance: the scheduler's call is off before the levels of the mode are set, not a look later.
+        if (const char *now = strstr(t, "cpumode at=") ? strstr(t, "now=") : nullptr) assert(now[4] == '0' || !heard.csw);
     }
 };
 }

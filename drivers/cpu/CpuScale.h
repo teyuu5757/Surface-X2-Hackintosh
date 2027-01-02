@@ -258,6 +258,10 @@ struct CpuQuiet {
     enum Who : unsigned { All, One, Little };
     enum Why : unsigned { Calm, Input, Program, Busy, Crowd, Work, Disk, Off, Reasons };
     static constexpr unsigned calmMs = 300, littleMs = 600, inputMs = 500;
+    // 27.3-1.1.13, with debug.surface_idle_clock: sooner. On the model (tests/cpu/desk.inc) nothing is slower for it; a real Mac takes its groups down several times a second (measured, M4 Pro).
+    static constexpr unsigned calmSoonMs = 100, littleSoonMs = 200, inputSoonMs = 150;
+    bool soon = false;
+    unsigned inputFor() const { return soon ? inputSoonMs : inputMs; }
     // WORK: what all cores do on the average of some looks, in MHz: every picture is a burst. Six cores at 2200 MHz have 13200; a film or a moving wallpaper takes about 1500. CROWD: percent, of six cores,
     // in one look.
     static constexpr unsigned enterWork = 3600, leaveWork = 7200, littleWork = 3000, crowd = 420;
@@ -275,10 +279,10 @@ struct CpuQuiet {
         if (s.crowded >= crowd || work > leaveWork || s.disk) return go(All, s.disk ? Disk : s.crowded >= crowd ? Crowd : Work, nowMs, true);
         if (who == All) {
             if (work > enterWork) since = nowMs;
-            return nowMs - since >= calmMs ? go(One, Calm, nowMs) : who;
+            return nowMs - since >= (soon ? calmSoonMs : calmMs) ? go(One, Calm, nowMs) : who;
         }
         if (s.input || s.program || s.busy || work > littleWork) return go(One, s.input ? Input : s.program ? Program : s.busy ? Busy : Work, nowMs, true);
-        return level > 1 && who == One && nowMs - since >= littleMs ? go(Little, Calm, nowMs) : level == 1 && who == Little ? go(One, Off, nowMs) : who;
+        return level > 1 && who == One && nowMs - since >= (soon ? littleSoonMs : littleMs) ? go(Little, Calm, nowMs) : level == 1 && who == Little ? go(One, Off, nowMs) : who;
     }
 private:
     // AGAIN: the sign counts also if the arrangement is this one already.
