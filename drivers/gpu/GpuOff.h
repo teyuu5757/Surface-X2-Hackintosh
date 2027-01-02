@@ -66,10 +66,26 @@ struct OffGate {
 struct OffEffect {
     enum Said : unsigned {Unknown,Works,None};
     static constexpr unsigned window=10000000, least=100, pause=500, rows=2;
-    unsigned said=Unknown, nones=0, row=0, percent=0, each=0;      // PERCENT: of the last window that it was off, EACH: wakes a second in it
+    unsigned said=Unknown, nones=0, row=0, percent=0, each=0;      // PERCENT: for how much of the last ten seconds it was off, EACH: wakes a second in them
     unsigned from=0, busy=0, jobs=0, wakes=0;
     uint64_t rested=0;
     bool runs=false;
+    // 27.3-1.1.21: PERCENT and EACH go on by themselves, also while it is held on. Until then they were of the last ten seconds without a break in which it was allowed to, and one such row may be long ago.
+    // How long it was off is known when a job wakes it, so they end at a look that finds a new one, and without a job they become longer.
+    unsigned liveFrom=0, liveSeen=0, liveWakes=0;
+    uint64_t liveRested=0;
+    bool lives=false;
+    void live(unsigned now,unsigned jobsNow,unsigned wakesNow,uint64_t restedUs) {
+        const unsigned wall=now-liveFrom;
+        const bool came=jobsNow!=liveSeen;
+        liveSeen=jobsNow;
+        if (lives && (wall<window || !came)) return;
+        if (lives) {
+            const uint64_t part=(restedUs-liveRested)*100/wall;
+            percent=part<100 ? unsigned(part):100;each=unsigned(uint64_t(wakesNow-liveWakes)*1000000/wall);
+        }
+        lives=true;liveFrom=now;liveWakes=wakesNow;liveRested=restedUs;
+    }
     // COUNTS: whether it may go off at the moment. True when it has just been found to have none.
     bool look(bool counts,unsigned now,unsigned busyUs,unsigned jobsNow,unsigned wakesNow,uint64_t restedUs) {
         const unsigned wall=now-from;
@@ -79,12 +95,12 @@ struct OffEffect {
         const uint64_t off=restedUs-rested;
         runs=counts;from=now;busy=busyUs;jobs=jobsNow;wakes=wakesNow;rested=restedUs;
         if (!whole) return false;
-        percent=unsigned(off*100/wall);each=unsigned(uint64_t(woke)*1000000/wall);
         const unsigned idle=worked<wall ? wall-worked:0;
         if (done<least || idle/done<pause) return false;
         if (off*5>=idle) {said=Works;row=0;return false;}
         if (++row<rows) return false;
         said=None;row=0;++nones;
+        percent=unsigned(off*100/wall);each=unsigned(uint64_t(woke)*1000000/wall);      // for the line in the journal
         return true;
     }
 };

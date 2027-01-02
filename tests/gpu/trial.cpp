@@ -1629,6 +1629,32 @@ static void spots() {
     turnip::failAt=0;OffNote::last={};turnip::worked={};turnip::woken={};
     puts("PASS a register that is another in the rehearsal: the mask of bins is nothing, what comes back changes by itself, what stays or reads nothing ends it, and a 0 by hand begins anew");
 }
+// What debug.surface_gpu_offstate says of the last ten seconds is of the last ten seconds.
+static void lives() {
+    OffEffect e;
+    unsigned now=0xfff00000u,jobs=0,wakes=0,busy=0;             // the clock goes round in it
+    uint64_t rested=0;
+    const auto second=[&](unsigned pictures,unsigned offUs,bool counts) {
+        for (unsigned i=0;i<10;i++) {
+            now+=100000;jobs+=pictures/10;busy+=pictures/10*1000;
+            if (offUs) {wakes+=pictures/10;rested+=uint64_t(pictures/10)*offUs;}
+            e.live(now,jobs,wakes,rested);assert(!e.look(counts,now,busy,jobs,wakes,rested));
+        }
+    };
+    for (unsigned i=0;i<12;i++) second(200,3000,true);
+    assert(e.said==OffEffect::Works && e.percent==60 && e.each==200);
+    for (unsigned i=0;i<21;i++) second(200,1000,i%5!=4);        // never ten seconds without a break: the verdict stays, the numbers do not
+    assert(e.said==OffEffect::Works && e.percent==20 && e.each==200);
+    for (unsigned i=0;i<21;i++) second(200,0,false);            // held on
+    assert(e.said==OffEffect::Works && !e.percent && !e.each);
+    for (unsigned i=0;i<21;i++) second(200,3000,true);
+    assert(e.percent==60);
+    for (unsigned i=0;i<60;i++) second(0,0,true);               // a still picture: nothing is known until the next job
+    assert(e.percent==60);
+    now+=100000;++jobs;++wakes;rested+=60100000;e.live(now,jobs,wakes,rested);
+    assert(e.percent>=90 && e.percent<=100);
+    puts("PASS how much it is off, of the last ten seconds and not of some before");
+}
 // Nobody asks for it, and it begins by itself (GpuOff.h, Self), with one new start of the GMU behind the rehearsal. The modes need none.
 static void selfs() {
     using O=OffState;
@@ -1717,6 +1743,7 @@ static void selfs() {
 }
 static void nights();
 static void spots();
+static void lives();
 // The whole GPU goes down for a dark display (GpuOff.h, slumber).
 static void naps() {
     using O=OffState;
@@ -2141,6 +2168,7 @@ int main(int argc,char **argv) {
     naps();
     nights();
     spots();
+    lives();
     desktop();
     // 27.3-0.0.3: the adaptive clock. Firmware that refuses it still gives a GPU;
     // firmware that does not answer gives none, and everything is put back.
