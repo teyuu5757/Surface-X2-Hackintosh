@@ -51,6 +51,9 @@ struct PanelFollow {
     unsigned byTurns;   // how often in a row the distance changed between one and two steps
     unsigned gap, same, other, run, span;       // steps between the last two pictures; how often in a row; how often another one; pictures and steps without a neighbour
     // For the journal. LENGTHS: refreshes of up to 1, 2, 2.5, 3 and 4 steps. ODD: one was not as long as it should. LATE: a picture came after its step; HALVES: half a step.
+    // QUARTERS: in which quarter of its step a picture was handed in, of those that come two steps or more behind the one before, as a film's do. One that is there
+    // in the first half could be shown half a step sooner, which would make 24 pictures in a second more even at 90 Hz.
+    unsigned quarters[4];
     unsigned lengths[5], cuts, cutMost, rebased, odd, late, halves, changes, slowMs, slowFrom;
     unsigned riding;    // the longest refresh from the next one on, 0: as it is
     unsigned due;       // the step at which the picture under way should be on the panel, 0: none
@@ -150,12 +153,13 @@ struct PanelFollow {
         }
         const unsigned left = toStep(at), target = number(at) + 1, end = line + lines(left);
         const bool was = slow;
+        if (target - shown > 1 && target - shown < calm) ++quarters[left >= stepUs() ? 0 : 3 - 4 * left / stepUs()];
         note(target);
         due = target;
         if (!slow) { expect = cutAt = aim = 0; return was ? End : Nothing; }
-        if (pair) {     // by itself after a step and a half, if that is not more than half a step late
+        if (pair && most == want) {     // by itself after a step and a half, if that is not more than half a step late
             cutAt = aim = 0;
-            if (end + half() + 24 > most) { expect = most; return Nothing; }
+            if (expect != step && end + half() + 24 > most) { expect = most; return Nothing; }   // a pointer may already have ended it
             expect = step;
             return End;
         }
@@ -247,15 +251,19 @@ private:
         shown = target;
         // Half steps are for the even pace alone. One step more or less is the film's own, for it does not go into the beat; anything else is its end.
         if (!pair && want % step && (n + 1 < even || n > even + 1)) want = top();
-        byTurns = n + gap == 3 ? byTurns + 1 : n < 3 && n == gap && same == 1 ? byTurns : 0;
+        if (pair && byTurns >= pictures) other = 0;
+        byTurns = gap && n + gap == 3 ? byTurns + 1 : 0;
         if (n == gap) ++same; else { same = 1; gap = n; }
         if (pair) {
-            // Something moves, or the film is over. One picture too many or too few is none of that.
-            if (n > 2 || same > 2) { pair = false; want = top(); even = n; byTurns = 0; if (n == 1) { slow = ready_ = halfway = false; } }
+            // One missing picture joins two gaps into three. An extra one splits a two, making four ones in a row.
+            // Count breaks until the pictures alternate again. Late beats can give two ones and then two twos.
+            if (n == 3 || same == 2) ++other;
+            if (other >= pictures || n > 3 || same * n > 4) { pair = false; want = top(); even = n; byTurns = other = 0; if (n == 1) { slow = ready_ = halfway = false; } }
             return;
         }
         if (steps == 3 && byTurns >= turns) {
             pair = true;
+            other = 0;
             want = step + half();
             if (!slow) ready_ = true;
             return;

@@ -111,6 +111,49 @@ int main() {
     const Load idle={"",3000,0,true,false,0},mouse={"",3000,0,true,true,0},heavy={"",4000,9000,true,false,0};
     const auto late=[](Load l,unsigned us) {l.late=us;return l;};
 #ifdef NINETY
+    for (bool live : {false,true}) {
+        {   // The mouse ends a refresh before a picture joins it.
+            Load l=mouse;l.mouseEvery=33000;
+            auto *w=new Flow(l,film(60),true,live);
+            w->mouseAt=w->now+2009000;
+            const auto r=w->go(4);
+            Flow::must(!r.follow.odd,"a joined picture counted a short refresh as a long one");
+            delete w;
+        }
+        for (bool resumed : {false,true}) {
+            auto *w=new Flow(idle,resumed ? then({{2e6,never_},{3e6,film(60)}}):film(60),true,live);
+            auto &d=w->engine;
+            auto &f=d.follow;
+            if (!resumed) {     // Two steps at 120 are one line more than a pair at 90.
+                w->most=3904*refresh/rows;w->panel.at(0x3927c)=3904*3000;
+                f.begin(PanelClock::refresh(120),1952,3904,0);
+                d.unfollow();
+                f.begin(periodNs,rows,f.most,0);
+            }
+            w->go(resumed ? 2.7:1.7);
+            Flow::must(f.pair && f.most==f.want && !f.odd,"PAIR used the new length before it took effect");
+            delete w;
+        }
+        for (int change : {135,136,137}) {     // Miss either picture, or fill the empty step.
+            auto *w=new Flow(idle,[n=0,change](double) mutable {const int i=n++;return (i%3!=2)!=(i==change);},true,live);
+            const auto r=w->go(1.7);
+            Flow::must(r.follow.pair && *std::max_element(r.delay.begin(),r.delay.end())<1.56,"one picture broke PAIR");
+            delete w;
+        }
+        for (bool paired : {false,true}) {
+            auto *w=new Flow(idle,then({{2e6,film(paired ? 60:54)},{5e6,film(54)}}),true,live);
+            const auto r=w->go(5);
+            Flow::must(!r.follow.pair && stood(r).most<2.06*refresh/1000,"two, two, one was taken for PAIR");
+            delete w;
+        }
+        {   // One, one, two, two has the same average, but the pictures no longer alternate.
+            Load l=idle;l.draw=4000;
+            auto *w=new Flow(l,[n=0](double) mutable {const int i=n++;return i<180 ? i%3!=2:i%6<3 || i%6==4;},true,live);
+            const auto r=w->go(5);
+            Flow::must(!r.follow.pair && stood(r).most<2.06*refresh/1000,"PAIR held a picture for two and a half steps");
+            delete w;
+        }
+    }
     const Case cases[]={
         {"nothing moves",idle,[]{return Content(never_);},6,30.1,3,0},
         {"a film, 24 pictures",idle,[]{return film(24);},20,49,0,0},
@@ -192,6 +235,13 @@ int main() {
                is.least,is.most,is.spread,was.least,was.most,was.spread);
     }
 #ifdef NINETY
+    {   // Where in its step a film's picture was handed in: drawn in 3 ms behind the beat's first, and copied, that is before the half.
+        auto *w=new Flow(idle,film(24),true);
+        w->go(5);
+        const auto *q=w->engine.follow.quarters;
+        Flow::must(q[0]+q[1]+q[2]+q[3]>100 && q[1]+q[2]>100 && !q[3],"when the pictures were handed in");
+        delete w;
+    }
     assert(good);
     puts("PASS at 90 Hz, too");
     return 0;
