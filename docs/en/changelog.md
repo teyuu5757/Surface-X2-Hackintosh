@@ -8,6 +8,22 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.23 (2027-01-03)
+
+**Repaired: once a USB port had rested, a device plugged in later was not recognised any more.**
+
+- **The cause** [read in macOS 27.3's driver; it matches the threads that stood still on the Surface; seen once]: to let the controller of an empty port go down we used macOS's `setPowerFloor()`. That is no setting but a lock: the thread that takes it has to give it back, and ours never did. So after the first rest of a start (the ten-second trial about 70 seconds after the start is one), macOS waited for ever when it wanted to set up a new device in that port. The fault was there from 27.3-1.1.8 to 1.1.22.
+- **What changed** [tests on the host, measured in part on the Surface]: the lock is not used any more, only the two power wishes that belong to the driver itself. Empty ports still rest by default. Coming back may take up to 1.5 seconds instead of 1. `debug.surface_usb_rest` and the journal have a new field, `met`: three seconds after the port came back, how many devices are plugged into it and how many macOS has set up; the old `floor` is gone.
+- **Measured on the Surface** [one start]:
+  - The empty port rests in the new way. Neither the trial nor the rest after it failed, and the slowest return took 5 ms. Devices that were in the other port from the start work as before.
+  - The comparison on 27.3-1.1.22: with the rest switched off 6 seconds after the start, the same device in the same port was recognised.
+- **The first real sleep** [measured on the Surface with 27.3-1.1.22, on the charger]: 58 seconds, woken with the power button, no crash, and the USB devices and Wi-Fi were still there.
+- **Known faults**:
+  - **Do not let it sleep on battery.** The look at the battery during sleep does not work, so the machine may sleep until the battery is empty, and what was not saved is lost. Apple's assembler takes a semicolon for the beginning of a comment, so the instruction that reads the clock was never compiled [confirmed in the compiled code]. This version does not have the repair yet.
+  - The driver of the buttons has the same mistake. From the second sleep of a start on, the machine may go back to sleep right after it was woken [inferred, not seen].
+  - The whole GPU did not go down in order the first time the display went dark. It came back by itself and does not try again in that start. The cause is not known yet.
+- **Not tried yet**: plugging a device into a port that has rested, sleeping with an external display, and the shutdown at an empty battery.
+
 ## 27.3-1.1.22 (2027-01-03)
 
 **How much the GPU is off, as `debug.surface_gpu_offstate` says it, is live now. How it goes off has not changed.**
