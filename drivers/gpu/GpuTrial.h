@@ -816,9 +816,9 @@ template<class IO, class Pool> struct Trial {
         }
         Pictures::store(pictures.rests,!offSteadied && io.offSteadies());
     }
-    // What may tell the first start of the GMU from a later one, for only behind a later one it switches the GPU off as it should (measured, 27.3-1.1.19). One thing that only a later one does is to take back the
-    // system's own wish for GX (GxSwitch, bit 0: collapse, as Linux names it); if what has started the machine left it there, the GMU cannot switch it off for long (inferred). WHEN: 0 behind the first start,
-    // 1 before another, 2 behind that. All of them are of the part that is always on, and have been read before.
+    // What may tell the first start of the GMU from a later one, for only behind a later one it switches the GPU off as it should (measured, 27.3-1.1.19). It is none of these:
+    // on 27.3-1.1.20 all ten were the same each time (measured), GxSwitch too, of which it was thought that a later start takes back a wish of the system's. What it is nobody knows, so the other start stays. WHEN:
+    // 0 behind the first start, 1 before another, 2 behind that. All of them are of the part that is always on, and have been read before.
     static constexpr unsigned offFactCount=10;
     void offFacts(unsigned when) {
         static constexpr unsigned at[offFactCount]={GxSwitch,GxState,0x23b10,0x23b13,0x1f7e4,0x1f7e5,0x1f7e8,0x1f7e9,0x1f7ec,0x1f7ed};
@@ -833,7 +833,10 @@ template<class IO, class Pool> struct Trial {
         const bool counts=io.guard.read(io.guard.on)==OffGate::Guarded && !offSteadied && !io.resting();
         const auto load=turnip::load();
         const auto wakes=turnip::wakes();
-        if (!off.effect.look(counts,io.ticks(),load.busyUs,load.jobs,wakes.count,__atomic_load_n(&off.rested,__ATOMIC_RELAXED))) return;
+        const uint64_t rested=__atomic_load_n(&off.rested,__ATOMIC_RELAXED);
+        const unsigned now=io.ticks();
+        off.effect.live(now,load.jobs,wakes.count,rested);
+        if (!off.effect.look(counts,now,load.busyUs,load.jobs,wakes.count,rested)) return;
         offAgain=off.again<offRemedies;
         off.again+=offAgain;
         io.offIdle(off,offAgain);
