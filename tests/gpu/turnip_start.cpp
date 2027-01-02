@@ -17,7 +17,7 @@
 // comes without a reason), held (its reason cannot be cleared), unwired (there is no line), masked (the GPU does not let it through).
 // Of the recovery (halt and revive): hung. Of the sleep for a dark display (doze): naps.
 // With "-off" behind it, of a GPU that may switch itself off (drivers/gpu/GpuOff.h): every register goes through the gate as in the Surface's driver, and nothing may come to it without a vote. Its power goes the
-// moment nobody holds it, and comes back with the third write for a new job.
+// moment nobody holds it, and comes back with the third write for a new job. slow-off: it takes 2, 5 and 20 ms, and does not come by itself at all.
 // Built and run by drivers/gpu/turnip/build.py rings.
 #include "GpuRig.h"                 // TurnipMetal's stand-ins for the kernel; its Rig is not used here
 #include "A830Regs.h"
@@ -28,6 +28,7 @@
 #include "../../drivers/gpu/GpuProtocol.h"   // the Surface's own driver: the words it has sent to start the CP
 #include <unistd.h>
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <mutex>
 #include <set>
@@ -106,6 +107,33 @@ struct Model : GpuModel {
     bool guards=false,naps=true,asleep=false;
     unsigned holds=0,alives=0,refusals=0,sleeps=0,knocks=0,dropped=0,woken=0;
     std::atomic<bool> slow{false};                     // a program's thread is held up on its way to the GPU
+    // How long it takes to come on once a write was dropped, in milliseconds of this Mac's clock; below 0: with the third write. It goes off again soon if nobody writes, unless the GMU was asked to leave it on.
+    int wakeMs=-1;
+    bool stubborn=false,mute=false;                    // it does not come by a write at all; nor by a vote
+    unsigned gone=0;
+    int falls=-1;                                      // after so many words of a change of rings it goes off once more, whatever it was asked
+    std::chrono::steady_clock::time_point wakeAt{};
+    bool waking=false;
+    bool left_on() {const auto keeps=gpu.find(m7::OffGate::SwitchKeep);return keeps!=gpu.end() && keeps->second;}
+    // What the registers for a change of rings held is gone with the power.
+    void dark()
+    {
+        asleep=true;waking=false;
+        for(const uint32_t reg:{A8XX_CP_CONTEXT_SWITCH_SMMU_INFO,A8XX_CP_CONTEXT_SWITCH_PRIV_NON_SECURE_RESTORE_ADDR})gpu[reg]=gpu[reg+1]=0;
+    }
+    // A write has come to the fence while it was off: whether it is on by now.
+    bool came()
+    {
+        if(stubborn)return false;
+        if(wakeMs<0)return ++knocks%3==0;
+        const auto now=std::chrono::steady_clock::now();
+        if(waking && now>=wakeAt) {
+            if(left_on() || now<wakeAt+std::chrono::microseconds(50))return true;
+            ++gone;waking=false;                       // it was there, and nobody came
+        }
+        if(!waking) {waking=true;wakeAt=now+std::chrono::milliseconds(wakeMs);}
+        return false;
+    }
     std::recursive_mutex one;                          // of a program's thread and the service's
     void open(bool on) {if(guards) {gate.on=on?m7::OffGate::Open:m7::OffGate::Guarded;asleep=false;if(!on)nap();}}
     void nap()
@@ -113,14 +141,14 @@ struct Model : GpuModel {
         const auto keeps=gpu.find(m7::OffGate::SwitchKeep);
         // An interrupt on its way comes long before the GMU's time is over (GpuOff.h, at least 100 microseconds).
         if(!naps || !gate.on || asleep || gate.votes || paused || busy || raised&gpu[A8XX_RBBM_INT_0_MASK] || (keeps!=gpu.end() && keeps->second) || ring[loaded].at!=ring[loaded].wptr)return;
-        asleep=true;++sleeps;
+        dark();++sleeps;
     }
     uint32_t look(uint32_t reg)
     {
         const std::lock_guard<std::recursive_mutex> alone(one);
         if(!gate.may(reg,false))return ~0u;
         CHECK(!asleep || !m7::OffGate::graphics(reg));
-        if(guards && reg==A8XX_GMUAO_AHB_FENCE_STATUS) {const uint32_t was=dropped;dropped=0;return was;}
+        if(guards && reg==A8XX_GMUAO_AHB_FENCE_STATUS)return dropped;       // of the last write only
         return rd(reg);
     }
     void put(uint32_t reg,uint32_t value,bool)
@@ -131,11 +159,14 @@ struct Model : GpuModel {
         gate.wrote(reg,value);
         if(asleep && m7::OffGate::fenced(reg)) {
             dropped=reg==m7::OffGate::WritePointer?A830_AHB_FENCE_STATUS_WRITEDROPPED0:A830_AHB_FENCE_STATUS_WRITEDROPPED1;
-            if(++knocks%3==0)asleep=false;
+            if(came())asleep=false;
             return;
         }
+        if(m7::OffGate::fenced(reg))dropped=0;
+        const bool fell=falls>=0 && reg>=A8XX_CP_CONTEXT_SWITCH_SMMU_INFO && reg!=A8XX_CP_RB_WPTR && reg!=A8XX_CP_CONTEXT_SWITCH_CNTL && !falls--;
         CHECK(!asleep || !m7::OffGate::graphics(reg));
         wr(reg,value);
+        if(fell) {falls=-1;dark();}
     }
     Model()
     {
@@ -214,6 +245,7 @@ struct Model : GpuModel {
         unsigned next=0;
         while(next<3 && recordOf(next)!=to)++next;
         const auto *const taken=reinterpret_cast<const Record *>(cpu(to));
+        CHECK(gpu[A8XX_CP_CONTEXT_SWITCH_SMMU_INFO]==GpuSmmuInfoIova && !gpu[A8XX_CP_CONTEXT_SWITCH_SMMU_INFO+1]);      // both words of it
         CHECK(left && taken && recordOf(next)==to && next!=loaded && taken->magic==0xae399d6e && ring[loaded].at==ring[loaded].wptr);
         if(!left || !taken)return;
         left->rptr=left->wptr=ring[loaded].at;
@@ -361,7 +393,10 @@ turnip::Setup setupOf(Model &m,turnip::Privilege privilege,const std::vector<uin
             Model *m=Model::self(c);
             CHECK(at==contexts+0x620);
             m->smmuWrites.push_back(at);m->wide=value;m->flushed(value);},
-        [](void *,uint32_t) {},
+        [](void *c,uint32_t us) {
+            // Only where it is about how long somebody waits.
+            if(Model::self(c)->wakeMs<0)return;
+            for(const auto until=std::chrono::steady_clock::now()+std::chrono::microseconds(us);std::chrono::steady_clock::now()<until;) {}},
         [](void *c,uint32_t privilege) {
             Model *m=Model::self(c);
             m->prepared=true;m->privilege=privilege;
@@ -382,7 +417,7 @@ turnip::Setup setupOf(Model &m,turnip::Privilege privilege,const std::vector<uin
             return true;},
         [](void *c) {++Model::self(c)->silences;Model::self(c)->through=false;},nullptr,nullptr,nullptr,nullptr,nullptr};
     if(m.guards) {
-        s.bus.hold=[](void *c) {Model *m=Model::self(c);++m->holds;if(m->gate.on) {m->asleep=false;m->gate.vote(true);}return true;};
+        s.bus.hold=[](void *c) {Model *m=Model::self(c);++m->holds;if(m->gate.on) {if(m->mute)return false;m->asleep=m->waking=false;m->gate.vote(true);}return true;};
         s.bus.let=[](void *c) {Model *m=Model::self(c);if(m->gate.on) {m->gate.vote(false);m->nap();}};
         s.bus.alive=[](void *c) -> uint32_t {
             Model *m=Model::self(c);
@@ -882,6 +917,110 @@ void recovery(Model &m)
     lateBy=0;
 }
 
+// A GPU that takes its time to wake: no job is lost, and nothing is started anew. Every job finds it off. Two come from each in turn: the first needs a change of rings, the second only the write pointer.
+void sluggish(Model &m)
+{
+    using namespace turnip;
+    GpuDevice &device=*lateDevice();
+    const auto calls=[&] {while(HostRunCalls(false)) {}};
+    struct Side {GpuPage *page;GpuConnection *who=nullptr;GpuQueueCreated queue{};GpuBoCreated commands{};uint64_t value=0;};
+    static GpuPage pages[2];
+    Side program{&pages[0]},server{&pages[1]};
+    for(Side *s:{&program,&server}) {
+        s->who=device.open(s->page,nullptr,s==&server?8:7,s==&server?"WindowServer":"program",s==&server);
+        CHECK(s->who && !device.createQueue(s->who,&s->queue) && !device.createBo(s->who,nullptr,{0,GpuPageSize,GpuBoNew,GpuBoCached|GpuBoNoCpu},&s->commands));
+        if(uint32_t *const at=reinterpret_cast<uint32_t *>(m.cpu(s->commands.iova,true))) {at[0]=m7::packet(0x10,1);at[1]=0;}
+    }
+    const auto work=[&](Side &s) {
+        const struct {GpuSubmit submit;GpuIb ib;} job={{s.queue.handle,1,0,0,0},{s.commands.iova,2,GpuIbBegins}};
+        return device.submit(s.who,&job,sizeof job,&s.value);
+    };
+    const auto done=[&](const Side &s) {return s.who->slots.load(s.queue.value_slot)>=s.value;};
+    using Clock=std::chrono::steady_clock;
+    const auto since=[](Clock::time_point from) {return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-from).count();};
+    // As the service's thread does it: it rests until it is called, and looks. LOOKS: whether it is there from the beginning; otherwise only the core's own alarm goes on with the write until the GPU is on.
+    const auto through=[&](const Side &s,bool looks) -> bool {
+        const auto from=Clock::now();
+        const auto off=[&] {const std::lock_guard<std::recursive_mutex> alone(m.one);return m.asleep;};
+        if(!looks) {
+            while(off() && since(from)<500)calls();
+            CHECK(!off() && since(from)<m.wakeMs+90);
+        }
+        while(!done(s) && since(from)<5000) {
+            rest(4);(void)lifted();
+            if(!round()) {
+                const Trouble t=trouble();
+                std::printf("hang %u after %lld ms: by %u, register %x, value %x, ring %u, %u us\n",unsigned(hang()),static_cast<long long>(since(from)),t.by,t.reg,t.value,t.ring,t.us);
+                CHECK(!"the GPU counts as hung");
+                return false;
+            }
+            m.deliver();calls();
+        }
+        CHECK(done(s));
+        return done(s);
+    };
+    for(unsigned i=0;i<12;++i) {CHECK(round());m.deliver();calls();}
+    const auto sleeps=[&] {
+        for(unsigned i=0;i<100 && pending();++i) {(void)lifted();CHECK(round());m.deliver();calls();}           // a change of rings may still be on its way
+        const std::lock_guard<std::recursive_mutex> alone(m.one);
+        CHECK(!pending());
+        m.raised=0;
+        if(!m.asleep)m.nap();
+        CHECK(m.asleep);
+    };
+    for(const bool looks:{true,false})for(const int ms:{0,2,5,20}) {
+        m.wakeMs=ms;
+        const unsigned slept=m.sleeps,switched=m.switches;
+        const auto from=Clock::now();
+        for(unsigned i=0;i<12;++i) {
+            Side &s=i&2?server:program;
+            sleeps();
+            const auto before=Clock::now();
+            CHECK(!work(s));
+            // Whoever hands a job in is not held up for the whole of it.
+            if(ms==20) {
+                CHECK(since(before)<15);
+                const std::lock_guard<std::recursive_mutex> alone(m.one);
+                CHECK(m.left_on());                     // the GMU has been asked to leave it on once it is there
+            }
+            if(!through(s,looks))return;
+            CHECK(hang()==NoHang && running() && !trouble().by);
+        }
+        CHECK(m.sleeps>=slept+11 && m.switches>=switched+5 && m.switches<switched+10);
+        std::printf("a wake of %d ms%s: 12 jobs in %lld ms\n",ms,looks?"":", nobody looks",static_cast<long long>(since(from)));
+        CHECK(!m.gone);                                 // it was asked to stay on, and so it had not gone again when somebody came back
+    }
+    // It goes off in the middle of the words for a change of rings. All of them have to be there when the last one is taken (Model::change).
+    for(const int ms:{-1,2})for(int words=0;words<4;++words)for(unsigned i=0;i<2;++i) {
+        m.wakeMs=ms;
+        Side &s=i&1?server:program;
+        sleeps();
+        m.falls=words;
+        CHECK(!work(s));
+        if(!through(s,true))return;
+        CHECK(m.falls<0 && hang()==NoHang && !trouble().by);
+    }
+    m.wakeMs=2;
+    // It does not come by a write. The service's thread puts it on with a vote.
+    m.stubborn=true;
+    for(unsigned i=0;i<6;++i) {
+        Side &s=i&1?server:program;
+        sleeps();
+        CHECK(!work(s));
+        if(!through(s,true))return;
+        CHECK(hang()==NoHang && !trouble().by);
+    }
+    // Nor by that: after a tenth of a second it is a failure, and it is known of what.
+    m.mute=true;
+    sleeps();
+    const auto from=Clock::now();
+    CHECK(!work(program));
+    while(round() && since(from)<8000) {calls();rest(4);(void)lifted();}
+    const Trouble t=trouble();
+    CHECK(hang()==RingFailed && t.by==4 && t.us>=90000 && t.us<1000000 && (t.reg==A8XX_CP_CONTEXT_SWITCH_SMMU_INFO || t.reg==A8XX_CP_RB_WPTR));
+    std::printf("it never comes: given up for register %x, value %x, ring %u after %u us\n",t.reg,t.value,t.ring,t.us);
+    m.mute=m.stubborn=false;m.asleep=false;
+}
 // The GPU goes to sleep as a whole, and who has something for it waits until it is back (SurfaceTurnip.h, doze).
 void slumbers(Model &m)
 {
@@ -1211,6 +1350,12 @@ int main(int argc,char **argv)
         CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running() && !r.alone);
         m.open(false);
         if(!failures)recovery(m);
+    } else if(which=="slow") {
+        CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running() && !r.alone);
+        m.open(false);
+        alarm(100);
+        if(!failures)sluggish(m);
+        alarm(0);
     } else if(which=="naps") {
         CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running() && !r.alone);
         alarm(100);

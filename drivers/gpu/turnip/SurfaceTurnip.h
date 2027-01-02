@@ -118,6 +118,8 @@ bool round();
 // 27.3-1.0.12. The service thread's rest between two calls of round(), MS at most. A job of a program that has had none for RestNs ends it, and
 // lifted() is true once then: its work would find the GPU's clock at the lowest step (GpuScale.h, lifts). The desktop's own jobs do neither.
 constexpr uint64_t RestNs=150000000;
+// A GPU that was off and has not taken a job after this long is put on by the service's thread.
+constexpr uint64_t SlowWakeNs=1000000;
 void rest(uint32_t ms);
 bool lifted();
 bool calling();                         // the same, but it stays true
@@ -129,6 +131,10 @@ void hurry();
 uint32_t alone();
 // 27.3-1.1.12: how often a write for a new job found the GPU off, and how long it took until one was taken, in microseconds: in all and at the most.
 struct Wakes {uint32_t count,sum,most;};
+// Behind a RingFailed: what it was. BY: 1 to 6 as in NativeAdrenoRingTrouble (NativeAdrenoRing.h; 4: a write that the GPU did not take), 7 the scheduler was refused, 0 nothing is known. US: how long
+// the write had been tried.
+struct Trouble {uint32_t by,ring,reg,value,us;};
+Trouble trouble();
 // The GPU is put to sleep as a whole (../GpuTrial.h, napLook). DOZE: nobody gives it a job from now on; false: somebody is at it, and nothing has changed. Who has a job for it waits. Then
 // halt(), and QUIET() for as long as it may: it rests for MS at most, and is true while nobody waits. To come back, revive(), which lets everybody go on; or stop(). Doze.h has all of it.
 bool doze();

@@ -707,7 +707,12 @@ template<class IO, class Pool> struct Trial {
         if (turnip::pending()) return Spoilt;
         const unsigned jobs=turnip::load().jobs;
         const bool same=offCompare(first);
-        if (turnip::pending() || turnip::load().jobs!=jobs) {++off.spoilt;return Spoilt;}
+        if (turnip::pending() || turnip::load().jobs!=jobs) {
+            // What it has found is no finding.
+            ++off.spoilt;
+            off.unlike=off.unlikeAt=off.was=off.is=off.which[0]=off.which[1]=off.which[2]=0;
+            return Spoilt;
+        }
         // All of them, with what they were and are, into the journal. With FIRST there is nothing to be unlike, but the pipes could not be chosen.
         if (!same && !first) io.offUnlike(*this);
         return same ? Same:Unlike;
@@ -1019,6 +1024,7 @@ template<class IO, class Pool> struct Trial {
         unsigned busy=0, read=0, written=0, fault=0, irq=0;                             // what the GPU was at
         unsigned late=0, votes=0, rail=0, asleep=0, awake=0, reset=0;                   // LATE: of the bus's four answers, those that did not come
         bool slept=false;                                                               // the power sequencer, and has to be woken
+        turnip::Trouble trouble{};                                                      // behind a RingFailed
         turnip::Given given{};
         turnip::Report report{};
     } revival{};
@@ -1034,6 +1040,7 @@ template<class IO, class Pool> struct Trial {
         auto &r=revival;
         r={};
         r.why=why;
+        if (why==turnip::RingFailed) r.trouble=turnip::trouble();
         // Once the graphics part is off, a look at its registers ends the machine. Where it may go off by itself it has to be held first; if the GMU does not answer any more, nothing of it is touched
         // until it has been started anew.
         if (why!=Revival::Switch && io.guard.read(io.guard.on)==OffGate::Guarded) {
