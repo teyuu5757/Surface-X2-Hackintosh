@@ -171,7 +171,11 @@ struct Firmware {
     void take(uint32_t s, const X1EHfiPacket &p, const uint8_t *load, uint32_t n)
     {
         const uint32_t good = X1E_HFI_FW_FLAG_SUCCESS;
-        if (mood == "fails" && p.type == X1E_HFI_CMD_OPEN) { answer(0, {{X1E_HFI_SYSTEM_ERR_BEGIN, X1E_HFI_FW_FLAG_SYSTEM_ERR, 0, 0}}); mood = "failed"; return; }
+        if (mood == "fails" && p.type == X1E_HFI_CMD_OPEN) {
+            const char why[] = "SFR: made up\n for the test";
+            memcpy(const_cast<uint32_t *>(gVpuPtr->qctx.sfr_va) + 1, why, sizeof why);
+            answer(0, {{X1E_HFI_SYSTEM_ERR_BEGIN, X1E_HFI_FW_FLAG_SYSTEM_ERR, 0, 0}}); mood = "failed"; return;
+        }
         if (mood == "failed") return;
         if (p.type == X1E_HFI_CMD_INIT) { held.clear(); heldPictures.clear(); films.clear(); ++inits; assert(!s && n == 4); answer(0, {{p.type, mood == "refuses" ? 0 : good, 0, 0}}); }
         else if (p.type == X1E_HFI_PROP_IMAGE_VERSION) answer(0, {{p.type, good, 0, 0}}, "vfw-3.6:model");
@@ -516,7 +520,11 @@ int main()
     film.codec = X1E_HFI_CODEC_DEC_AVC; film.bitDepth = 8; film.activeW = film.codedW = 1280; film.activeH = 720; film.codedH = 736;
     const unsigned inits = f.inits;
     f.mood = "fails";
+    journal.clear();
     assert(apiDecOpen(film, slot));
+    // Why it failed is in the log, once, before the start that wipes it; and that it reached for nothing that is not its own.
+    const auto count = [](const char *w) { unsigned n = 0; for (size_t at = journal.find(w); at != std::string::npos; at = journal.find(w, at + 1)) ++n; return n; };
+    assert(count("failure 0x5000000: 'SFR: made up for the test'") == 1 && count("failure: all memory was its own") == 1);
     f.mood = "";
     rc = apiDecOpen(film, slot);
     if (rc) say();
@@ -530,7 +538,7 @@ int main()
         f.mood = "fails";
         uint32_t extra = 99;
         writing = true;
-        assert(apiDecOpen(film, extra) && apiDecOpen(film, extra));     // the second time the others do not know of it yet
+        assert(apiDecOpen(film, extra) == -5 && apiDecOpen(film, extra) == -16);        // the second time the others do not know of it yet
         assert(taken >= before);
         DecFrameEvent e{};
         for (uint32_t i : s) assert(apiDecPoll(i, e, 0) < 0);
