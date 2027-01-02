@@ -44,6 +44,7 @@ struct RateHost {
     unsigned (*proveFollow)(OSObject *);    // FollowProof.h
     const unsigned *followWanted;   // the switch
     int *followNow;
+    void (*cap)(OSObject *, unsigned hz);       // tells the program in the session the most that there may be, 0: no limit
 };
 
 struct RateDriver {
@@ -60,7 +61,15 @@ struct RateDriver {
     Rate rate{*this};
     unsigned state = RateState::None, why = 0, hz = 60, booted = 0, milli = 0, back = 0, tries = 0, at = 0;
     bool both = false;              // the panel does 120 Hz too, and the system has been told
+    // 27.3-1.1.8. 90 Hz, the most in the saver mode. The system is told of it with the others. Nobody here changes to it: the system counts its pictures by the
+    // mode that it has set itself, so a program in the session asks it to (userspace/rotation, Capper.h), and that one hears CAP from here.
+    bool ninety = false;            // the system has been told of it
+    bool ninetyOpen = false;        // the word on the disk says that it is being tried
+    bool ninetyFine = false;        // it has come back from it in this start or an earlier one
+    unsigned ninetyWhy = 0, ninetyMilli = 0, ninetyTimes = 0, ninetyTenths = 0, cap = 0;    // WHY: RateWhy, not 0: it is not asked for any more in this start
+    static constexpr const char *ninetyNote = "surface-ninety-" SURFACE_VERSION ".txt";
     unsigned wanted = 0;            // what the system has asked for, 0: nothing
+    unsigned holds = 0;             // a rate is being changed or measured: no refresh may be made longer
     // 27.3-0.2.1. Long refreshes while nothing changes. The boot argument surface-still=0 leaves them out.
     m7::PanelStill<RateDriver> still{};
     m7::StillClock rest{};
@@ -110,6 +119,8 @@ struct RateDriver {
         two("SurfaceStillCut", still.cutUs, still.back);
         two("SurfaceStillSink", still.before, still.during);
         two("SurfaceStillUse", rest.times, rest.ms);
+        two("SurfaceNinetyState", ninetyWhy | unsigned(ninety) << 8 | unsigned(ninetyFine) << 9 | cap << 16 | 1u << 31, ninetyMilli);
+        two("SurfaceNinetyUse", ninetyTimes, ninetyTenths / 10);
         if (followWhy == m7::FollowWhy::Off) return;
         two("SurfaceFollowState", followWhy | unsigned(followReady) << 8 | unsigned(following && following->on) << 9 | 1u << 31, proof.line);
         two("SurfaceFollowProof0", proof.milli[0], proof.milli[1]);
@@ -125,6 +136,8 @@ struct RateDriver {
         two("SurfaceFollowUse4", f.odd, f.late);
         two("SurfaceFollowUse5", f.halves, f.rebased);
         two("SurfaceFollowUse6", f.changes, f.lead);
+        two("SurfaceFollowUse7", f.quarters[0], f.quarters[1]);
+        two("SurfaceFollowUse8", f.quarters[2], f.quarters[3]);
     }
     // Whether this start may try: 0, or why not. Waits for the volume.
     unsigned allowed()
@@ -144,6 +157,38 @@ struct RateDriver {
         return DataNote::write(note, "trying") ? unsigned(Why::NoNote) : 0;
     }
     bool confirmed() { return !DataNote::write(note, "ok"); }
+    // Whether the system may hear of 90 Hz. Not if a start of this version did not come back from it.
+    bool mayNinety()
+    {
+        unsigned on = 1;
+        char word[DataNote::size + 1];
+        if (PE_parse_boot_argn("surface-ninety", &on, sizeof(on)) && !on) { ninetyWhy = Why::Asked; return false; }
+        const int err = DataNote::read(ninetyNote, word);
+        ninetyFine = !err && !strncmp(word, "ok", 2);
+        const bool never = err ? err == ENOENT : !strncmp(word, "untried", 7);
+        if (!never && !ninetyFine) { ninetyWhy = err ? unsigned(Why::NoNote) : unsigned(Why::Unconfirmed); return false; }
+        return true;
+    }
+    // Before the first change: a word on the disk, until it has been in use for a minute or was left again in order.
+    bool beginNinety()
+    {
+        if (ninetyFine || ninetyOpen) return true;
+        ninetyOpen = !DataNote::write(ninetyNote, "trying");
+        return ninetyOpen;
+    }
+    // TRIED: and it came back. Otherwise there was no change at all.
+    void endNinety(bool tried = true)
+    {
+        if (!ninetyOpen || DataNote::write(ninetyNote, tried ? "ok" : "untried")) return;
+        ninetyOpen = false;
+        ninetyFine = tried;
+    }
+    // Later, if nobody wants another one meanwhile.
+    void again(unsigned to)
+    {
+        unsigned none = 0;
+        (void)__atomic_compare_exchange_n(&wanted, &none, to, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    }
 
     static RateDriver *begin(const RateHost &host)
     {
@@ -273,7 +318,7 @@ private:
             milli = rate.measure(400);
             if (rate.dry()) no = Why::Underrun;
             else if (!Rate::right(milli, 120)) no = Why::Pace;
-            else if (!offered()) no = host.shown(host.who) ? Why::Late : Why::Publish;
+            else if (ninety = mayNinety(); !offered()) no = host.shown(host.who) ? Why::Late : Why::Publish;
         }
         if (no) {
             change(60, true);
@@ -292,6 +337,9 @@ private:
     // The user's choice in System Settings, and the word for the next start.
     void obey()
     {
+        unsigned repair = 0;     // after a failed write, even a request for the recorded Hz must write the timing again; a few times, for it may never be taken
+        unsigned repairs = 0;
+        bool closing = false;    // the last word about 90 Hz was not taken by the disk: again every ten seconds
         for (unsigned seen = 0, round = 0;; ++round) {
             IOSleep(100);
             if (rest.ready && round % 300 == 299) tell();
@@ -312,17 +360,68 @@ private:
                     tell();
                 }
             }
-            const unsigned asked = __atomic_exchange_n(&wanted, 0u, __ATOMIC_ACQ_REL);
-            if (asked && asked != hz) {
-                why = change(asked, false);
-                if (!why) { milli = rate.measure(300); rate.dry(); }
-                tellSystem();
+            unsigned request = __atomic_exchange_n(&wanted, 0u, __ATOMIC_ACQ_REL);
+            // In the dark the panel may rest for hours: no word is written for a change that cannot be made yet.
+            if (request == 90 && !ninetyWhy && !host.shown(host.who)) { again(request); request = 0; }
+            const bool refused = request == 90 && ninetyWhy;
+            const unsigned asked = request && !refused ? request : repair;
+            bool delay = false;
+            if (refused && !repair) tellSystem();
+            if (asked && (repair || asked != hz)) {
+                const unsigned was = repair ? repair : hz;
+                __atomic_store_n(&holds, 1u, __ATOMIC_RELEASE);
+                why = asked == repair ? change(asked, true) :
+                      asked == 90 && !beginNinety() ? unsigned(Why::NoNote) : change(asked, false);
+                bool ranDry = false;
+                if (!why) { milli = rate.measure(300); ranDry = rate.dry(); }
+                // The panel rests in the dark, or a flip did not end: nothing was written, and it is asked for again.
+                const bool later = why == Why::Off || why == Why::Busy || why == Why::Edge;
+                if (later) {
+                    __atomic_store_n(&holds, 0u, __ATOMIC_RELEASE);
+                    again(asked);
+                } else if (asked == 90) {
+                    ninetyMilli = milli;
+                    if (!why) why = ranDry ? unsigned(Why::Underrun) : Rate::right(milli, 90) ? 0u : unsigned(Why::Pace);
+                    if (why) {
+                        // Back to the rate from before, and it is not asked for again. The program in the session hears that there is no limit, and has the
+                        // system take its old mode.
+                        ninetyWhy = why;
+                        if (why != Why::NoNote) {
+                            repair = 0;
+                            if (!change(was, true)) back = rate.measure(300);
+                            else repair = was;
+                        }
+                        IOLog("Surface display: not at 90 Hz in this start (%u, %u mHz measured)\n", ninetyWhy, ninetyMilli);
+                    } else { repair = 0; ++ninetyTimes; }
+                } else repair = why ? asked : 0;
+                if (!later) {
+                    __atomic_store_n(&holds, 0u, __ATOMIC_RELEASE);
+                    if (!repair) tellSystem();
+                    tell();
+                }
+                repairs = repair ? repairs + 1 : 0;
+                if (repairs == 5) repair = repairs = 0;         // it stays as it is, and the journal says why
+                delay = later || repair;
+            }
+            // A deferred exit is still a trial. Retry a failed closing write even if no other mode is requested.
+            if (hz == 90) ++ninetyTenths;
+            if (!repair && ninetyOpen && (hz != 90 || ninetyTenths >= 600) && (!closing || round % 100 == 0)) {
+                endNinety(ninetyTimes || ninetyWhy);
+                closing = ninetyOpen;
+            }
+            // The most that there may be follows the saver mode (ModeSwitch.h).
+            const auto *s = __atomic_load_n(&shared, __ATOMIC_ACQUIRE);
+            const unsigned most = ninety && !ninetyWhy && s && Shared::mode(s) == Shared::Saver ? 90 : 0;
+            if (most != cap) {
+                cap = most;
+                host.cap(host.who, cap);
                 tell();
             }
             if (state == RateState::Changed && (seen += host.shown(host.who) ? 3 : 1) >= 1800) {
                 if (confirmed()) say(RateState::Confirmed, 0);
                 else seen = 0;
             }
+            if (delay) IOSleep(900);
         }
     }
 };

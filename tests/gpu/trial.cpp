@@ -345,7 +345,6 @@ struct Bus {
     unsigned tunes=0, voted=~0u, vote=0;
     int cooled=-1;
     void turnipNote() {}
-    static unsigned darker(unsigned ms) {return ms;}
     template<class T> void turnipTune(T &t) {
         assert(turnip::running() && cooled<0 && !pool.released);
         ++tunes;
@@ -1133,7 +1132,7 @@ static void desktop() {
                 picture.assign(panelBytes,9);
                 assert(shows() && turnip::askedCount==1 && turnip::asked[0]==1 && view.scan==1 && !posted && output[0]==7 && b.nativePending());
                 // 27.3-1.1.7 (GpuEase.h): one that takes longer than it may calls the service's thread, once, while it is still being made; and its end is noted.
-                turnip::hurried=0;t.pictures.told(572000,1350000,8352,m7::Pictures::Eased);t.pictures.last=1;turnip::worked.busyUs=7800;
+                turnip::hurried=0;t.pictures.told(512,8352,m7::Pictures::Eased,1000);t.pictures.last=1;turnip::worked.busyUs=7800;
                 assert(b.turnNative() && !posted && !turnip::hurried);
                 turnip::worked.busyUs=7900;
                 assert(b.turnNative() && !posted && turnip::hurried==1 && t.pictures.alarm);

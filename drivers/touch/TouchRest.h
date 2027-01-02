@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// 27.3-1.1.9. The touch panel's controller rests while the display is dark. Off after every start: sudo sysctl debug.surface_touch_rest=1.
+// 27.3-1.1.8. The touch panel's controller rests while the display is dark. Off after every start: sudo sysctl debug.surface_touch_rest=1.
 //
 // Until now it was told once, at the start, that it is on, and then looked for fingers day and night. The protocol has a word for the other state, SET_POWER with SLEEP: Microsoft's "HID over
 // I2C Protocol Specification" 1.0, 7.2.8 and 8. By it the controller takes as little as it can, goes back to ON at once when it is told so, and needs no reset for that. Its supply

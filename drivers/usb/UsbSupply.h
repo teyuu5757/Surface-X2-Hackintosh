@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// 27.3-1.1.9. The second level of debug.surface_usb_rest: while both USB controllers rest, the supply that only they want at nominal (CX) goes one step down. Who needs how much of it is in
+// 27.3-1.1.8. The second level of debug.surface_usb_rest: while both USB controllers rest, the supply that only they want at nominal (CX) goes one step down. Who needs how much of it is in
 // platform/SupplyStep.h.
 //
 // That both controllers stand is not enough. Linux gives up nominal only with their main clocks off, and the rest of UsbRest.h leaves those as they are. What a clock at full speed needs

@@ -24,7 +24,6 @@
 #include "EnergySwitch.h"
 #include "LinkSwitch.h"
 #include "RailSwitch.h"
-#include "DarkSwitch.h"
 #include "HardBoard.h"
 #include "SupplyStep.h"
 #include "ModeSwitch.h"
@@ -94,8 +93,6 @@ bool SurfacePlatform::start(IOService *provider)
     sysctl_register_oid(&surface6::sysctl__debug_surface_cache);
     surface6::ModeSwitch::shared = &shared;
     sysctl_register_oid(&surface6::sysctl__debug_surface_mode);
-    surface6::DarkSwitch::shared = &shared;
-    sysctl_register_oid(&surface6::sysctl__debug_surface_dark_calm);
     surface6::EnergySwitch::board = &energy;
     sysctl_register_oid(&surface6::sysctl__debug_surface_power);
     surface6::LinkSwitch::board = &links;

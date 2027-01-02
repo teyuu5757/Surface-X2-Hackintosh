@@ -27,6 +27,22 @@ static int floorSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     return 0;
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_floor, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, floorSwitch, "I", "Surface: the lowest clock with pictures in MHz, or 0");
+// "sysctl debug.surface_floor_patience": how long a burst of work may last with that lower floor before it counts, in milliseconds at the usual clock (Governor::patience). 1 to 12.
+static int patienceWanted = 3;
+static int patienceSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    const int now = __atomic_load_n(&patienceWanted, __ATOMIC_RELAXED);
+    int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    if (wanted < 1 || wanted > 12) return EINVAL;
+    __atomic_store_n(&patienceWanted, wanted, __ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_floor_patience, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, patienceSwitch, "I", "Surface: how long a burst may last with a lower floor, in ms");
+// "sysctl debug.surface_clock_start": 1, the start of a program gives the faster group its highest clock at once, whatever it has; 0, as after every start, only with a lower floor that counts just then.
+static int startsWanted = 0;
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_clock_start, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &startsWanted, 0, sysctl_handle_int, "I", "Surface: the start of a program gets the highest clock at once");
 // Not SYSCTL_INT: that makes a permanent one, and the kernel ends itself when a driver brings such a thing later (27.3-0.7.6).
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_cores, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &coresWanted, 0, sysctl_handle_int, "I", "Surface: the faster cores first");
 
@@ -35,7 +51,7 @@ struct CorePick {
     static constexpr uint64_t slower = 0x03f, faster = 0xfc0;       // one set of twelve for the scheduler, numbered by groups (SurfaceCPU::run checks it)
     int now = 0;
     bool resting = false;
-    void begin() { sysctl_register_oid(&sysctl__debug_surface_cores); sysctl_register_oid(&sysctl__debug_surface_floor); }
+    void begin() { sysctl_register_oid(&sysctl__debug_surface_cores); sysctl_register_oid(&sysctl__debug_surface_floor); sysctl_register_oid(&sysctl__debug_surface_floor_patience); sysctl_register_oid(&sysctl__debug_surface_clock_start); }
     // CAN: the clock of the faster group is governed. Now and then.
     void follow(bool can)
     {

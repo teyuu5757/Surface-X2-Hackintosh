@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// 27.3-1.1.9. CX, the supply of everything in the chip that has none of its own, one step below "nominal" and back. A vote, as RailVotes.h has them; no regulator is switched.
+// 27.3-1.1.8. CX, the supply of everything in the chip that has none of its own, one step below "nominal" and back. A vote, as RailVotes.h has them; no regulator is switched.
 //
 // Who needs how much of it, from Linux's description of the chip (glymur.dtsi: power-domains, required-opps):
 //

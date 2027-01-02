@@ -58,13 +58,11 @@ struct Shared {
     // 27.3-1.1.8, the rest of an empty USB controller (drivers/usb/UsbRest.h). PLUGS: what the processor of the plugs says of each socket, a byte each (UsbPlug), and PLUGSAT when,
     // in milliseconds (SurfaceUSB4.cpp); USBTAKEN: who has a socket's PHY has said so (Usb4Trial.h); USBRESTS: a bit for each controller that rests or is about to (UsbRestDriver.h).
     unsigned plugs, plugsAt, usbTaken[2], usbRests;
-    unsigned darkCalm;          // 27.3-1.1.8: loops that look for something rest longer while the display is dark (DarkSwitch.h)
     unsigned wantedMode;        // 27.3-1.0.21: a Mode, as somebody has asked for it (ModeSwitch.h). Zero at every start
+    unsigned litAt;             // 27.3-1.1.8: when the display began to come on last, in milliseconds of uptime, before its first picture (SurfaceDisplay.cpp). X1EWifi.cpp looks
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }
     static void store(unsigned &v, unsigned to) { __atomic_store_n(&v, to, __ATOMIC_RELEASE); }
-    // How long such a loop rests: as ever, or LONGER in the dark. Only for one that is called when there is something to do.
-    static unsigned pace(const Shared *s, unsigned usual, unsigned longer) { return s && read(s->darkCalm) && read(s->dark) ? longer : usual; }
     // 27.3-1.0.21. How the machine is to run. BALANCED is what it did before there were modes, in every point. The drivers ask for it at their usual rounds, through MODE() alone.
     enum Mode : unsigned { Balanced, Saver, Performance, Modes };
     // What counts now: PERFORMANCE only while there is external power, at once and by itself, and again when it is back. Without the platform's driver: balanced.

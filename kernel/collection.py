@@ -199,11 +199,11 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("platform", "HardBoard.h SecureCall.h DataFile.h PowerVote.h smmu/AppsStream.h")
         add("drivers/audio", "SurfaceAudio.cpp CacheShare.h SoundEngine.h SoundRing.h AudioAbi.h AdspStart.h AdspLink.h Codec.h Codec.cpp CodecRegisters.h SurfaceReach.h SurfaceReach.c")
         add("drivers/camera", "SurfaceCamera.cpp CameraAbi.h CameraTake.h CameraPath.h CameraBoard.h")
-        add("drivers/video", "SurfaceVideo.cpp DeepEncoder.h HeldSurfaces.h PictureCopy.h VideoEngine.h VideoPower.h VideoRoom.h VideoStart.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch "
+        add("drivers/video", "SurfaceVideo.cpp DecodePace.h DeepEncoder.h HeldSurfaces.h PictureCopy.h VideoEngine.h VideoPower.h VideoRoom.h VideoStart.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch "
             "patches/0002-x1evpu33decoder-sixteen-films.patch patches/0003-x1evideoparavirt-wide-films-and-a-full-queue.patch "
             "patches/0004-x1evpu33decoder-memory-without-the-lock.patch patches/0005-x1evpu33decoder-nobody-waits-with-the-lock.patch "
             "patches/0006-x1evpu33decoder-a-damaged-part-has-an-answer.patch patches/0007-x1evideoparavirt-ten-bits.patch "
-            "patches/0008-x1evpu33decoder-all-have-heard-of-the-failure.patch")
+            "patches/0008-x1evpu33decoder-all-have-heard-of-the-failure.patch patches/0009-x1evpu33decoder-a-picture-is-looked-for-when-it-is-due.patch")
         add("drivers/npu", "SurfaceNpu.cpp NpuStart.h NpuLink.h NpuCalls.h NpuSession.h NpuListener.h NpuBoard.h NpuDoor.h Wishes.c AneQueue.h AneBoard.h AneDoor.h")
         add("third_party/snapdragon-hackintosh/stage1-kc/native-cdsp", "X1ECdspCore.c X1ECdspCore.h X1ECdspAbi.h")
         add("drivers/usb4", "SurfaceUSB4.cpp Cable.h CableDisk.h Usb4Trial.h Usb4Link.h Usb4Disk.h Usb4Pcie.h TunnelBoard.h Usb4Router.h Usb4Phy.h Usb4Ports.h PlugLink.h Screen.h ScreenLink.h")
@@ -228,7 +228,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("drivers/touch/i2c-hid", "include/IOKit/hid/IOHIDPrivateKeys.h geni-i2c.c geni-i2c.h "
             "hid-rdesc.c hid-rdesc.h i2c-hid.c i2c-hid.h touch-native.h")
         add("drivers/wifi", "SurfaceRadio.cpp Radio.h WifiBoot.h WifiRange.h WifiBoard.h WifiSmmu.h WifiPrivate.h WifiMhi.h MhiPort.h "
-            "WifiTrace.h WifiScanBridge.h WifiNotice.h WifiCountry.h WifiLink.h WifiScanCacheNotify.h build-ath12k-objs.py ath12k_awdl_restart.py surface_mhi.py surface_mhi_port.h "
+            "WifiTrace.h WifiScanBridge.h RadioRest.h WifiNotice.h WifiCountry.h WifiLink.h WifiScanCacheNotify.h build-ath12k-objs.py ath12k_awdl_restart.py surface_mhi.py surface_mhi_port.h "
             "X1EWifi.cpp X1EApple80211.cpp X1EWifiAwdl.cpp X1EWifiAwdl.h WifiScan.h WifiScanPolicy.h WifiScanResult.h "
             "patches/Ath12kWifi-x1e-overlay.patch patches/Ath12kWifi-awdl-ba-deadline.patch "
             "patches/Ath12kWifi-awdl-ba-session.patch")
@@ -243,7 +243,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         if firmware:
             result.update(firmware)
             for folder, listed in (("platform/acpi", "AdrenoProbe.h"),
-                                   ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuScale.h "
+                                   ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuScale.h GpuEase.h "
                                     "GpuLadder.h RingTrial.h LineTrial.h GpuRegisters.h ScanStore.h SurfaceGPU.cpp SurfaceGPU.h Broker.h FrameClient.h firmware.py"),
                                    ("drivers/gpu/turnip", "SurfaceTurnip.cpp SurfaceTurnip.h RingChecks.h X285Lists.h kernel_objects.py"),
                                    ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h PanelStill.h PanelFollow.h FollowProof.h RateDriver.h ScreenHead.h ScreenPipe.h")):

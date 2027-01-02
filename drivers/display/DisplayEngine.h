@@ -121,7 +121,7 @@ template<class IO> struct SplitDisplay {
         ++sent;
         if (!follow.on) {if (stretched) stretch(false);return;}
         const auto s=spot();
-        if (!stretched && s.line>=PanelFollow::step) return;    // joined a flush whose cut is already under way
+        if (!stretched && s.line>=follow.step) return;    // joined a flush whose cut is already under way
         const unsigned what=follow.sent(s.at,s.frame,s.line);
         if (waits || what==PanelFollow::End) {follow.cutAt=0;stretch(false);}
         else if (what==PanelFollow::Cut) endSoon(follow.cutAt-s.at);

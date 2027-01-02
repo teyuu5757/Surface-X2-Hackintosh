@@ -12,19 +12,26 @@
 //   - Pictures that come evenly every five steps, as those of a film with 24 in a second, get two refreshes of two and a half steps each, and not a long and
 //     a short one. That is the only case in which a refresh begins between two steps. If something else moves just then, its first picture may be half a
 //     step late, and the one that was begun before the system's beat had moved along with it.
+//   - 27.3-1.1.8, at 90 Hz: a step is 11.13 ms, and three of them are the longest. 60 pictures in a second come every one and every two steps by turns, and
+//     would be seen for 11 and 22 ms. When they have done so for a while, every refresh is one and a half steps long: each picture stands for 16.7 ms, and
+//     every second one comes half a step later. Once in a while there is a picture too many for that, and one refresh is a step long.
 //
 // All of it runs on the display's own thread, and knows nothing of registers: lines and microseconds in, what to do out.
 #pragma once
 #include <stdint.h>
 namespace m7 {
 struct PanelFollow {
-    static constexpr unsigned step = 1952, half = step / 2, top = 4 * step;     // in lines
+    static constexpr unsigned longest = 4 * 1952;           // in lines: 30 Hz, the panel's lowest, and how PanelStill.h leaves the engine
     static constexpr unsigned calm = 30, pictures = 4;      // steps without a new picture at every one of them, and how many pictures at least, until it is slow
+    static constexpr unsigned turns = 30;                   // pictures by turns one and two steps apart, until they are taken for 60 in a second
     static constexpr unsigned closeUs = 150;                // a refresh that began so near to a step began at it
     static constexpr unsigned leadMost = 120;               // from the word to the end of a long refresh [measured, 27.3-0.2.1: 21 to 47 us, with the look at it]
     enum Do : unsigned { Nothing, End, Cut };               // END: the refresh does not wait longer than its first step, or not any more
 
+    unsigned step;      // lines of a step: a beat of the system, 1952 at 120 Hz and 2602 at 90
+    unsigned steps;     // that many are the longest refresh
     bool on;            // the switch, after the proof
+    bool pair;          // one and two steps by turns
     bool slow;          // refreshes may take longer than a step
     bool halfway;       // this one began between two steps
     bool moved;         // the steps are not where they were at the last beat
@@ -41,8 +48,12 @@ struct PanelFollow {
     unsigned expect;    // how long this refresh should be, in lines, 0: not known
     unsigned shown;     // the step of the last picture
     unsigned even;      // the steps between two pictures for which WANT was chosen
+    unsigned byTurns;   // how often in a row the distance changed between one and two steps
     unsigned gap, same, other, run, span;       // steps between the last two pictures; how often in a row; how often another one; pictures and steps without a neighbour
     // For the journal. LENGTHS: refreshes of up to 1, 2, 2.5, 3 and 4 steps. ODD: one was not as long as it should. LATE: a picture came after its step; HALVES: half a step.
+    // QUARTERS: in which quarter of its step a picture was handed in, of those that come two steps or more behind the one before, as a film's do. One that is there
+    // in the first half could be shown half a step sooner, which would make 24 pictures in a second more even at 90 Hz.
+    unsigned quarters[4];
     unsigned lengths[5], cuts, cutMost, rebased, odd, late, halves, changes, slowMs, slowFrom;
     unsigned riding;    // the longest refresh from the next one on, 0: as it is
     unsigned due;       // the step at which the picture under way should be on the panel, 0: none
@@ -51,16 +62,21 @@ struct PanelFollow {
     unsigned lines(unsigned us) const { return periodNs ? unsigned(uint64_t(us) * 1000 * step / periodNs) : 0; }
     unsigned stepUs() const { return periodNs / 1000; }
 
-    void begin(unsigned ns, unsigned longest, unsigned frameNow)
+    unsigned half() const { return step / 2; }
+    unsigned top() const { return steps * step; }
+    void begin(unsigned ns, unsigned stepLines, unsigned longestNow, unsigned frameNow)
     {
         lost();             // the counters for the journal go on
         periodNs = ns;
-        most = want = longest;
+        step = stepLines;
+        steps = longest / stepLines;
+        most = longestNow;
+        want = top();
         frame = frameNow;
         on = true;
     }
     // Something else has had the refreshes in hand.
-    void lost() { seen = slow = halfway = moved = ready_ = false; cutAt = aim = expect = due = 0; if (riding) most = riding; riding = 0; gap = same = other = run = span = 0; }
+    void lost() { seen = slow = halfway = moved = ready_ = pair = false; cutAt = aim = expect = due = 0; if (riding) most = riding; riding = 0; gap = same = other = run = span = byTurns = 0; }
 
     // Which refresh it is, and where it stands among the steps. AT: microseconds, in FRAME, at LINE.
     void look(unsigned at, unsigned frameNow, unsigned line)
@@ -130,16 +146,23 @@ struct PanelFollow {
     unsigned sent(unsigned at, unsigned frameNow, unsigned line)
     {
         look(at, frameNow, line);
-        if (halfway && line + lines(toStep(at)) + 24 < step) {       // the next step is too near for this refresh
+        if (!pair && halfway && line + lines(toStep(at)) + 24 < step) {       // the next step is too near for this refresh
             ++halves;
             moved = true;
             anchor(began);
         }
         const unsigned left = toStep(at), target = number(at) + 1, end = line + lines(left);
         const bool was = slow;
+        if (target - shown > 1 && target - shown < calm) ++quarters[left >= stepUs() ? 0 : 3 - 4 * left / stepUs()];
         note(target);
         due = target;
         if (!slow) { expect = cutAt = aim = 0; return was ? End : Nothing; }
+        if (pair && most == want) {     // by itself after a step and a half, if that is not more than half a step late
+            cutAt = aim = 0;
+            if (expect != step && end + half() + 24 > most) { expect = most; return Nothing; }   // a pointer may already have ended it
+            expect = step;
+            return End;
+        }
         if (end < step + 24) { expect = step; cutAt = aim = 0; return End; }
         // It must end there by itself even if the new length counts at once.
         if (end + 24 > most && (!riding || end + 24 > riding)) { expect = most; cutAt = aim = 0; return Nothing; }
@@ -172,8 +195,9 @@ struct PanelFollow {
         look(at, frameNow, line);
         const unsigned here = number(at);
         if (int(here - shown) >= int(calm)) {       // SHOWN can still be one step ahead
-            if (!slow) go(true, top, nowMs);
-            else want = top;
+            pair = false;
+            if (!slow) go(true, top(), nowMs);
+            else want = top();
         }
         if (slow) { slowMs += nowMs - slowFrom; slowFrom = nowMs; }
         if (ready_ && !slow) go(true, want, nowMs);
@@ -188,16 +212,19 @@ struct PanelFollow {
     unsigned rides(unsigned at, unsigned line) const
     {
         const unsigned end = line + lines(toStep(at));
+        if (pair && number(at) + 1 - shown != 2) return 0;          // behind the longer one: the next picture is a step away then
         return seen && slow && want != most && want % step && line + 24 < want && end < want + 24 && !riding ? want : 0;
     }
     void rode(unsigned lines_) { riding = lines_; }
     void relengthed(unsigned lines_) { most = lines_; ++changes; expect = cutAt = aim = 0; }
 
     // How long each refresh is when a picture comes every N steps.
-    static constexpr unsigned length(unsigned n)
+    unsigned length(unsigned n) const { return length(n, step, steps); }
+    static constexpr unsigned length(unsigned n, unsigned step, unsigned steps)
     {
-        constexpr uint8_t halves[] = {0, 2, 4, 6, 8, 5, 6, 8, 8, 6, 5};
-        return n < sizeof(halves) ? halves[n] * half : top;
+        if (steps == 4 && (n == 5 || n == 10)) return 5 * step / 2;
+        for (unsigned parts = (n + steps - 1) / steps; parts && parts <= 4; ++parts) if (!(n % parts)) return n / parts * step;
+        return steps * step;
     }
 
 private:
@@ -206,7 +233,7 @@ private:
     void anchor(unsigned from) { gridAt = from; halfway = false; }
     bool longer(unsigned line)
     {
-        if (!slow || line + 24 > step) return false;
+        if (!slow || line + 24 > step || (pair && most != want)) return false;     // the step and a half begins behind two short ones (rides)
         expect = most;
         return true;
     }
@@ -223,8 +250,24 @@ private:
         if (!n || n > 1u << 30) return;         // it goes along with the one before
         shown = target;
         // Half steps are for the even pace alone. One step more or less is the film's own, for it does not go into the beat; anything else is its end.
-        if (want % step && (n + 1 < even || n > even + 1)) want = top;
+        if (!pair && want % step && (n + 1 < even || n > even + 1)) want = top();
+        if (pair && byTurns >= pictures) other = 0;
+        byTurns = gap && n + gap == 3 ? byTurns + 1 : 0;
         if (n == gap) ++same; else { same = 1; gap = n; }
+        if (pair) {
+            // One missing picture joins two gaps into three. An extra one splits a two, making four ones in a row.
+            // Count breaks until the pictures alternate again. Late beats can give two ones and then two twos.
+            if (n == 3 || same == 2) ++other;
+            if (other >= pictures || n > 3 || same * n > 4) { pair = false; want = top(); even = n; byTurns = other = 0; if (n == 1) { slow = ready_ = halfway = false; } }
+            return;
+        }
+        if (steps == 3 && byTurns >= turns) {
+            pair = true;
+            other = 0;
+            want = step + half();
+            if (!slow) ready_ = true;
+            return;
+        }
         if (n == 1) {
             run = span = 0;
             // Two neighbours: something moves. One alone is what 60 pictures in a second have every seven seconds at 119.73 Hz.
@@ -235,14 +278,14 @@ private:
         span += n;
         if (!slow) {
             if (run < pictures || span < calm) return;
-            want = same >= 3 ? length(n) : top;
+            want = same >= 3 ? length(n) : top();
             even = n;
             ready_ = true;                      // from the next step on
             return;
         }
         if (same >= 3) { want = length(n); even = n; other = 0; }
         else if (length(n) == want) other = 0;
-        else if (++other >= 3) { want = top; other = 0; }
+        else if (++other >= 3) { want = top(); other = 0; }
     }
 };
 } // namespace m7

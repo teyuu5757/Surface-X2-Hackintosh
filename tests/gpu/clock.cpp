@@ -430,21 +430,23 @@ int main() {
             }
         };
         film(6000);assert(s.level==9 && s.pictures.kind==Pictures::Ruled && s.pictures.in[0][1]>500 && s.pictures.beat==8352);
-        easeWish=75;film(1500);assert(s.level==9);film(6000);
-        assert(s.level==4 && s.d.ease.on && s.pictures.kind==Pictures::Eased && s.pictures.khz==760000 && s.pictures.top==1350000 && s.pictures.in[1][3]>100 && !s.d.ease.alarms);
+        easeWish=75;film(1500);assert(s.level==9);film(10000);
+        assert(s.level==4 && s.d.ease.on && s.pictures.kind==Pictures::Eased && s.pictures.speed==1024u*760/1350 && s.pictures.in[1][3]>100 && !s.d.ease.alarms);
         const unsigned votes=s.votes;film(30000);assert(s.votes==votes && s.level==4);
         // A copy from the last look, up to 50 ms ago.
-        assert(PictureNote::row==4 && PictureNote::beat==8352 && PictureNote::in[0][1]==s.pictures.in[0][1] && s.pictures.in[1][3]-PictureNote::in[1][3]<=5 && PictureNote::need==452);
+        assert(PictureNote::row==4 && PictureNote::beat==8352 && PictureNote::in[0][1]==s.pictures.in[0][1] && s.pictures.in[1][3]-PictureNote::in[1][3]<=5 && PictureNote::need==33 && PictureNote::speed==56);
+        // The alarm, and for 64 s not that far down again.
         s.pictures.alarm=1;turnip::wish=true;film(1);assert(s.level==9 && s.pictures.kind==Pictures::Ruled && s.d.ease.alarms==1);
-        film(5000);assert(s.level==4);
+        film(10000);assert(s.level==5);film(60000);assert(s.level==4);
         // WindowServer begins later: the same pictures end 0.3 ms before their step. Up at once; then 2.8 ms of 3.1 do not allow a lower clock.
-        left=300;film(20);assert(s.level==9 && s.d.ease.alarms==2);left=0;film(15000);assert(s.level==4);left=300;film(20);assert(s.level==9);film(15000);assert(s.level==9 && s.d.ease.on && s.d.ease.row==9);
-        left=0;film(15000);assert(s.level==4);
+        left=300;film(20);assert(s.level==9 && s.d.ease.alarms==2);film(15000);assert(s.level==9 && s.d.ease.on && s.d.ease.row==9 && s.pictures.tight[0]>1000 && !s.pictures.tight[1]);
+        left=0;film(20000);assert(s.level==5);
         turnip::quiet=0;turnip::wish=true;film(1);assert(s.level==9 && s.d.ease.why==Ease::Program);
-        const auto was=s.d.would.at[3];film(5000);assert(s.level==9 && s.pictures.in[2][1]>400 && s.d.would.at[3]-was>=4900000);      // what it would have been beside programs
+        const auto all4=[&] {uint64_t n=0;for (unsigned i=3;i<7;i++) n+=s.d.would.at[i];return n;};
+        const auto was=all4();film(5000);assert(s.level==9 && s.pictures.in[2][1]>400 && all4()-was>=4900000);      // what it would have been beside programs
         turnip::quiet=~0u;film(12000);assert(s.level==4);
         surface6::Shared all{};all.external=1;all.wantedMode=surface6::Shared::Performance;surface6::shared=&all;film(60);assert(s.level==9 && s.d.ease.why==Ease::Off);
-        all.wantedMode=0;film(8000);assert(s.level==4);surface6::shared=nullptr;
+        all.wantedMode=0;film(12000);assert(s.level==4);surface6::shared=nullptr;
         easeWish=0;film(60);assert(s.level==9 && !s.d.ease.on);
         // While a row is being proven the GPU has to work at it.
         disk[Driver::note]="a+p3t0c9";

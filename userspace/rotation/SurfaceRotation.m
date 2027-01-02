@@ -7,11 +7,15 @@
 //   surface-rotation status          what it sees; changes nothing
 //   surface-rotation turn DEGREES    turns the picture once: 0, 90, 180 or 270, clockwise
 //   surface-rotation lock | unlock   keeps the picture as it is, or lets it turn again
+//   surface-rotation rate [HZ]       the modes of this size that differ only in the rate; with HZ: takes that one for 20 seconds
 //
 // WindowServer draws the turned picture itself and converts the touches, as for any display; the driver of the screen notices nothing. No public
 // function sets the angle, CoreGraphics only reads it. As in yzddmr6/onepluspad-2pro-macos (7e6ee045, Sm8750Rotate/daemon/sm8750-rotated.m,
 // BSD-2-Clause-Patent) it is set by MonitorPanel, a private framework, the way System Settings does; its methods are looked up by name and
 // compared with the types they have there before any is called. If something differs, nothing is turned and the log says so.
+//
+// 27.3-1.1.8: it also takes the refresh rate down when the display's driver names a limit, in the saver mode, and back again (Capper.h). That needs nothing
+// private: CoreGraphics changes the mode, for as long as this program runs.
 //
 // The log: log show --last 10m --predicate 'subsystem == "org.surfacedarwin.rotation"'
 #import <Foundation/Foundation.h>
@@ -24,10 +28,11 @@
 #include <objc/runtime.h>
 #include <os/log.h>
 #include <time.h>
+#include "Capper.h"
 #include "Turner.h"
 
 #define NAME "org.surfacedarwin.rotation"
-static NSString *const kDriver = @"SurfaceMotionDevice";
+static NSString *const kDriver = @"SurfaceMotionDevice", *const kScreen = @"AppleParavirtDisplay";
 static os_log_t gLog;
 static bool gLoud;      // also to the terminal
 #define say(...) do { NSString *line_ = [NSString stringWithFormat:__VA_ARGS__]; os_log(gLog, "%{public}@", line_); if (gLoud) puts(line_.UTF8String); } while (0)
@@ -99,7 +104,52 @@ static bool turn(CGDirectDisplayID d, int degrees)
     return true;
 }
 
+// ---- the rate
+static int rateShown(CGDirectDisplayID d)
+{
+    CGDisplayModeRef now = d ? CGDisplayCopyDisplayMode(d) : NULL;
+    const int hz = now ? (int)(CGDisplayModeGetRefreshRate(now) + 0.5) : 0;
+    if (now) CGDisplayModeRelease(now);
+    return hz;
+}
+
+// The modes that differ from the one now only in the rate.
+static NSArray *sameSize(CGDirectDisplayID d)
+{
+    CGDisplayModeRef now = d ? CGDisplayCopyDisplayMode(d) : NULL;
+    if (!now) return @[];
+    NSArray *all = CFBridgingRelease(CGDisplayCopyAllDisplayModes(d, (__bridge CFDictionaryRef)@{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes: @YES}));
+    NSMutableArray *same = [NSMutableArray new];
+    for (id one in all) {
+        CGDisplayModeRef m = (__bridge CGDisplayModeRef)one;
+        if (CGDisplayModeGetWidth(m) == CGDisplayModeGetWidth(now) && CGDisplayModeGetHeight(m) == CGDisplayModeGetHeight(now) &&
+            CGDisplayModeGetPixelWidth(m) == CGDisplayModeGetPixelWidth(now) && CGDisplayModeGetPixelHeight(m) == CGDisplayModeGetPixelHeight(now) &&
+            CGDisplayModeIsUsableForDesktopGUI(m)) [same addObject:one];
+    }
+    CGDisplayModeRelease(now);
+    return same;
+}
+
+static bool takeRate(CGDirectDisplayID d, int hz)
+{
+    CGDisplayModeRef best = NULL;
+    for (id one in sameSize(d)) {
+        CGDisplayModeRef m = (__bridge CGDisplayModeRef)one;
+        if (cap_is((int)(CGDisplayModeGetRefreshRate(m) + 0.5), hz)) { best = m; break; }
+    }
+    if (!best) { say(@"there is no mode with %d Hz", hz); return false; }
+    CGDisplayConfigRef change;
+    CGError rc = CGBeginDisplayConfiguration(&change);
+    if (!rc && (rc = CGConfigureDisplayWithDisplayMode(change, d, best, NULL))) CGCancelDisplayConfiguration(change);
+    else if (!rc) rc = CGCompleteDisplayConfiguration(change, kCGConfigureForAppOnly);      // not the user's choice, and over when this program ends
+    say(@"asked for %d Hz: %d", hz, rc);
+    return !rc;
+}
+
 // ---- the driver
+static io_service_t gScreen;            // the display's, which names the limit
+static io_object_t gScreenInterest;
+static Capper gCapper;
 static io_service_t gDriver;
 static io_object_t gInterest;
 static IONotificationPortRef gPort;
@@ -142,6 +192,33 @@ static void readMap(void)
     say(@"the angles are %d, %d, %d, %d", to[0], to[1], to[2], to[3]);
 }
 
+static int limit(void)
+{
+    NSNumber *n = gScreen ? CFBridgingRelease(IORegistryEntryCreateCFProperty(gScreen, CFSTR("SurfaceRateCap"), NULL, 0)) : nil;
+    return [n isKindOfClass:NSNumber.class] && (n.intValue == 90 || !n.intValue) ? n.intValue : -1;
+}
+
+// Returns in how many seconds to look again.
+static double lookRate(void)
+{
+    static bool inside, again;
+    if (inside) { again = true; return 1e9; }
+    if (!gScreen) return 1e9;
+    inside = true;          // a change calls back while it is being made
+    again = false;
+    const CGDirectDisplayID d = panel();
+    const int shown = d && CGDisplayIsBuiltin(d) && !CGDisplayIsAsleep(d) && inFront() ? rateShown(d) : 0;
+    const int before = gCapper.before, what = capper_step(&gCapper, limit(), shown, nowMs());
+    if (what != kCapNothing) {
+        const bool taken = takeRate(d, what == kCapLower ? 90 : before);
+        capper_seen(&gCapper, rateShown(d), !taken);
+    }
+    inside = false;
+    if (again) return 0.05;
+    const uint64_t due = capper_due(&gCapper), now = nowMs();
+    return !due ? 1e9 : due <= now ? 0.05 : (double)(due - now) / 1000;
+}
+
 static void look(void)
 {
     static bool inside, again;
@@ -166,6 +243,8 @@ static void look(void)
         if (!again) break;
     }
     inside = false;
+    const double rate = lookRate();
+    if (rate < rest) rest = rate;
     if (gTimer) CFRunLoopTimerSetNextFireDate(gTimer, CFAbsoluteTimeGetCurrent() + rest);
 }
 
@@ -179,6 +258,12 @@ static void heard(void *ctx, io_service_t service, natural_t type, void *argumen
     } else if (type == kIOMessageServicePropertyChange) look();
 }
 
+static void heardScreen(void *ctx, io_service_t service, natural_t type, void *argument)
+{
+    (void)ctx; (void)service; (void)argument;
+    if (type == kIOMessageServicePropertyChange) look();
+}
+
 static void found(void *ctx, io_iterator_t all)
 {
     (void)ctx;
@@ -186,6 +271,20 @@ static void found(void *ctx, io_iterator_t all)
         if (gDriver) { IOObjectRelease(s); continue; }
         gDriver = s;
         if (gPort) IOServiceAddInterestNotification(gPort, s, kIOGeneralInterest, heard, NULL, &gInterest);
+    }
+    if (gPort) look();
+}
+
+// The display's driver: the one that names a limit, for an external display has one of its own. It does so before the first picture, if it does at all.
+static void foundScreen(void *ctx, io_iterator_t all)
+{
+    (void)ctx;
+    for (io_service_t s; (s = IOIteratorNext(all));) {
+        CFTypeRef has = gScreen ? NULL : IORegistryEntryCreateCFProperty(s, CFSTR("SurfaceRateCap"), NULL, 0);
+        if (!has) { IOObjectRelease(s); continue; }
+        CFRelease(has);
+        gScreen = s;
+        if (gPort) IOServiceAddInterestNotification(gPort, s, kIOGeneralInterest, heardScreen, NULL, &gScreenInterest);
     }
     if (gPort) look();
 }
@@ -210,8 +309,11 @@ static int agent(void)
     gPort = port;
     io_iterator_t all;
     if (IOServiceAddMatchingNotification(port, kIOFirstMatchNotification, IOServiceMatching(kDriver.UTF8String), found, NULL, &all)) return 1;
-    say(@"begun, %d degrees are shown", degreesShown(panel()));
+    io_iterator_t screens;
+    const bool has = !IOServiceAddMatchingNotification(port, kIOFirstMatchNotification, IOServiceMatching(kScreen.UTF8String), foundScreen, NULL, &screens);
+    say(@"begun, %d degrees and %d Hz are shown", degreesShown(panel()), rateShown(panel()));
     found(NULL, all);
+    if (has) foundScreen(NULL, screens);
     CFRunLoopRun();
     return 0;
 }
@@ -230,6 +332,7 @@ static int status(void)
     printf("edge up   %s\n", edges[edge >= kEdgeTop && edge <= kEdgeRight ? edge + 1 : 0]);
     printf("drivers   %ld degrees\n", number(@"SurfaceRotation", 0));
     printf("locked    %s\n", locked() ? "yes" : "no");
+    printf("rate      %d Hz\n", rateShown(d));
     return can ? 0 : 1;
 }
 
@@ -243,6 +346,21 @@ static int turnOnce(int degrees)
     say(@"%d degrees are shown, %.0f x %.0f", shown, CGDisplayBounds(d).size.width, CGDisplayBounds(d).size.height);
     if (shown == degrees) tell(shown);
     return shown == degrees ? 0 : 1;
+}
+
+// For a look at how the system changes: how long it takes, and what is seen of it.
+static int rate(int hz)
+{
+    const CGDirectDisplayID d = panel();
+    for (id one in sameSize(d)) printf("%.2f Hz%s\n", CGDisplayModeGetRefreshRate((__bridge CGDisplayModeRef)one), cap_is(rateShown(d), (int)(CGDisplayModeGetRefreshRate((__bridge CGDisplayModeRef)one) + 0.5)) ? "  now" : "");
+    if (!hz) return d ? 0 : 1;
+    const uint64_t from = nowMs();
+    if (!takeRate(d, hz)) return 1;
+    const uint64_t asked = nowMs();
+    for (unsigned i = 0; i < 100 && !cap_is(rateShown(d), hz); ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    printf("asked in %llu ms, seen after %llu ms; %d Hz now, for 20 seconds\n", asked - from, nowMs() - from, rateShown(d));
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 20, false);
+    return 0;           // and the system goes back by itself
 }
 
 static int lock(bool on)
@@ -263,9 +381,10 @@ int main(int argc, char **argv)
         gDriver = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kDriver.UTF8String));
         const char *what = argv[1];
         if (argc == 2 && !strcmp(what, "status")) return status();
+        if (!strcmp(what, "rate") && argc <= 3) return rate(argc == 3 ? atoi(argv[2]) : 0);
         if (argc == 3 && !strcmp(what, "turn")) return turnOnce(atoi(argv[2]));
         if (argc == 2 && (!strcmp(what, "lock") || !strcmp(what, "unlock"))) return lock(what[0] == 'l');
-        fprintf(stderr, "surface-rotation [status | turn DEGREES | lock | unlock]\n");
+        fprintf(stderr, "surface-rotation [status | turn DEGREES | lock | unlock | rate [HZ]]\n");
         return 2;
     }
 }

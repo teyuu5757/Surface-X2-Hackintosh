@@ -198,7 +198,54 @@ int main(void)
             subprocess.run(["clang", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", source, "-o", Path(tmp) / "sleep"], check=True)
             subprocess.run([Path(tmp) / "sleep"], check=True, timeout=15)
         # Nobody is asleep after a start.
-        self.assertIn("static int gRestWish = 0, gRestLevel;", (ROOT / "drivers/wifi/X1EWifi.cpp").read_text())
+        driver = (ROOT / "drivers/wifi/X1EWifi.cpp").read_text()
+        self.assertIn("static int gRestWish = 0, gRestLevel, gRestHand = 0;", driver)
+        self.assertIn("static int gDarkWish = 0;", driver)
+
+    def test_radio_rests_in_the_dark(self):
+        """When the radio may sleep because the display is dark (RadioRest.h), and that cfg80211 is asked once for each change, as soon as the driver's thread comes by."""
+        with tempfile.TemporaryDirectory() as tmp:
+            program = Path(tmp) / "rest"
+            subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", ROOT / "tests/wifi/rest.cpp", "-o", program], check=True)
+            subprocess.run([program], check=True, timeout=15)
+            source = Path(tmp) / "ask.c"
+            source.write_text("""#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+struct wiphy { int id; };
+struct net_device;
+struct cfg80211_ops { int (*set_power_mgmt)(struct wiphy *, struct net_device *, int, int); };
+struct cfg80211_registered_device { const struct cfg80211_ops *ops; struct wiphy wiphy; };
+struct wireless_dev { struct wiphy *wiphy; int ps; };
+struct net_device { struct wireless_dev *ieee80211_ptr; };
+static struct cfg80211_ops ops;
+static struct cfg80211_registered_device card = {&ops, {1}};
+static struct wireless_dev wdev = {&card.wiphy, 0};
+static struct net_device en0 = {&wdev}, *there;
+static int wanted, asked, last, fails, rtnl, wiphy;
+#define wiphy_to_rdev(w) ((void)(w), &card)
+#define lx_log(level, ...) ((void)(level))
+static struct net_device *nw_cfg80211_primary(void) { return there; }
+static int surface_wifi_wants_rest(void) { return wanted; }
+static void rtnl_lock(void) { assert(!rtnl++); }
+static void rtnl_unlock(void) { assert(!--rtnl); }
+static void wiphy_lock(struct wiphy *w) { (void)w; assert(rtnl && !wiphy++); }
+static void wiphy_unlock(struct wiphy *w) { (void)w; assert(!--wiphy); }
+static int ask(struct wiphy *w, struct net_device *dev, int on, int timeout) { assert(w && dev == there && timeout == -1 && rtnl && wiphy); ++asked; last = on; return fails; }
+""" + runpy.run_path(str(ROOT / "drivers/wifi/surface_mhi.py"))["REST"] + """
+int main(void)
+{
+    surface_rest(); assert(!asked);                                         /* nobody wants it, as after a start */
+    wanted = 1; surface_rest(); assert(!asked);                             /* no interface yet: later */
+    there = &en0; surface_rest(); assert(!asked);                           /* a card that cannot */
+    ops.set_power_mgmt = ask; surface_rest(); surface_rest(); assert(asked == 1 && last == 1 && wdev.ps == 1);
+    wanted = 0; surface_rest(); surface_rest(); assert(asked == 2 && !last && !wdev.ps);
+    fails = -5; wanted = 1; surface_rest(); surface_rest(); assert(asked == 3 && !wdev.ps);     /* one that has refused is not asked again for the same */
+    return rtnl || wiphy;
+}
+""")
+            subprocess.run(["clang", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", source, "-o", Path(tmp) / "ask"], check=True)
+            subprocess.run([Path(tmp) / "ask"], check=True, timeout=15)
 
     def test_summary(self):
         lines = ["tablet board=100ff pci=46b3804 fabric=ff", "revision build=15",

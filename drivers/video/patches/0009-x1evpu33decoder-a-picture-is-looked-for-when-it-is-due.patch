@@ -1,0 +1,61 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+X1EVpu33Decoder: a picture is looked for when it is due
+
+Nobody says when the unit has a picture ready, so whoever waits for one looked every 50 microseconds. For a film of 30 pictures in a second, which the unit
+works at for a quarter of the time, that woke a processor 2030 times a second and took 7.1 % of it (27.3-1.1.6, measured on the lit lock screen). Now it
+sleeps for three quarters of the shortest time that one of the film's last sixteen pictures took, and looks from then on (drivers/video/DecodePace.h).
+
+--- a/X1EVpu33Decoder.h
++++ b/X1EVpu33Decoder.h
+@@ -167,6 +167,7 @@
+     uint64_t inflightTokens[kDecMaxN]{};
+     uint32_t unanswered = 0;            /* parts that the unit called damaged without giving a picture back for them (decAnswerLost) */
+     uint32_t inflightCount = 0;
++    surface9::DecodePace pace{};        /* when to look for the next picture */
+ 
+     /* 就绪输出帧环 */
+     DecFrameEvent outRing[kDecOutRingCap]{};
+@@ -1315,6 +1316,7 @@
+     cacheCleanRange(b.d.va, len);
+     s.bsTokens[idx] = token;
+     decTrackInflightAdd(s, token);
++    s.pace.handed(nowUs());
+     if (!s.gotPsc && s.stage == DecStage::InputReady) s.stage = DecStage::WaitFirstPsc;
+     const int rc = decQueueBufLocked(s, b, false, len, token);
+     if (rc != 0) decTrackInflightRemove(s, token);
+@@ -1518,12 +1520,12 @@
+ static inline int apiDecPoll(uint32_t slot, DecFrameEvent &out, uint32_t timeoutMs)
+ {
+     /* Upstream waits up to 20 ms for this film's next message with the lock in its hand, and nobody else gets to the unit meanwhile. Here the others
+-     * go on while it waits. The more films there are in work, the longer each lets pass between two looks, so that all of them together look as often
+-     * as one does. */
++     * go on while it waits. It looks when a picture is due (DecodePace.h); the more films there are in work, the longer each lets pass between two looks. */
+     const uint64_t until = nowUs() + (timeoutMs > 20u ? timeoutMs : 20u) * 1000ULL;
+     uint32_t sid = 0u;
++    bool waited = false;
+     for (;;) {
+-        uint32_t busy = 0u;
++        uint32_t busy = 0u, rest = 0u;
+         bool memory = false;
+         DecDone done;
+         takeUnit('p');
+@@ -1534,11 +1536,16 @@
+             memory = gDecSess[slot]->wantsMemory;
+             done.take(gDecSess[slot]->done, gDecSess[slot]->doneCount);
+             for (uint32_t i = 0; i < kMaxDecSessions; ++i) busy += gDecSess[i] && gDecSess[i]->active && gDecSess[i]->inflightCount;
++            rest = gDecSess[slot]->pace.rest(nowUs(), busy);
++        } else if (rc > 0) {
++            gDecSess[slot]->pace.came(nowUs(), gDecSess[slot]->inflightCount != 0u, waited);
+         }
+         giveUnit();
+         if (memory) { decBringMemory(slot); continue; }
+-        if (rc || !timeoutMs || nowUs() >= until) return rc;
+-        IODelay(50u * (busy ? busy : 1u));
++        const uint64_t now = nowUs();
++        if (rc || !timeoutMs || now >= until) return rc;
++        waited = true;
++        IODelay(rest < until - now ? rest : static_cast<uint32_t>(until - now));
+     }
+ }
+ 

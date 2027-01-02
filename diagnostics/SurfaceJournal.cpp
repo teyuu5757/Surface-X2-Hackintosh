@@ -277,6 +277,10 @@ void SurfaceJournal::status()
                      unsigned(r&15),unsigned(r>>4&15),unsigned(r>>10&3),unsigned(r>>8&1),unsigned(r>>9&1),unsigned(r>>16&255),unsigned(r>>24&127),
                      unsigned(r>>32),unsigned(rt),unsigned(rt>>32),unsigned(rl),unsigned(rl>>32),unsigned(rr>>32&65535),unsigned(rr&65535),unsigned(rr>>16&255),
                      unsigned(rr>>24&7),unsigned(rr>>48),unsigned(rr>>27&31));
+        // 27.3-1.1.8, drivers/display/RateDriver.h: 90 Hz, the most in the saver mode.
+        const uint64_t ninety=surface6::numberResource("SurfaceNinetyState"),used=surface6::numberResource("SurfaceNinetyUse");
+        if (ninety>>31&1) journal.line("Surface M61 ninety why=%u offered=%u fine=%u limit=%u milli=%u times=%u seconds=%u\n",
+                     unsigned(ninety&255),unsigned(ninety>>8&1),unsigned(ninety>>9&1),unsigned(ninety>>16&255),unsigned(ninety>>32),unsigned(used),unsigned(used>>32));
         // drivers/display/PanelFollow.h, FollowProof.h: only after somebody has switched it on.
         const auto follow=[](const char *name) {return surface6::numberResource(name);};
         if (const uint64_t f=follow("SurfaceFollowState"); f>>31&1) {
@@ -285,10 +289,11 @@ void SurfaceJournal::status()
                          unsigned(f&255),unsigned(f>>8&1),unsigned(f>>9&1),unsigned(f>>32),unsigned(a),unsigned(a>>32),unsigned(b),unsigned(b>>32),
                          unsigned(c),unsigned(c>>32),unsigned(e),unsigned(e>>32));
             const uint64_t u[]={follow("SurfaceFollowUse0"),follow("SurfaceFollowUse1"),follow("SurfaceFollowUse2"),follow("SurfaceFollowUse3"),
-                                follow("SurfaceFollowUse4"),follow("SurfaceFollowUse5"),follow("SurfaceFollowUse6")};
-            journal.line("Surface M61 followuse one=%u two=%u half=%u three=%u four=%u slowms=%u cuts=%u cutmost=%u odd=%u late=%u halves=%u rebased=%u changes=%u lead=%u\n",
+                                follow("SurfaceFollowUse4"),follow("SurfaceFollowUse5"),follow("SurfaceFollowUse6"),follow("SurfaceFollowUse7"),follow("SurfaceFollowUse8")};
+            journal.line("Surface M61 followuse one=%u two=%u half=%u three=%u four=%u slowms=%u cuts=%u cutmost=%u odd=%u late=%u halves=%u rebased=%u changes=%u lead=%u inone=%u intwo=%u inthree=%u infour=%u\n",
                          unsigned(u[0]),unsigned(u[0]>>32),unsigned(u[1]),unsigned(u[1]>>32),unsigned(u[2]),unsigned(u[2]>>32),unsigned(u[3]),unsigned(u[3]>>32),
-                         unsigned(u[4]),unsigned(u[4]>>32),unsigned(u[5]),unsigned(u[5]>>32),unsigned(u[6]),unsigned(u[6]>>32));
+                         unsigned(u[4]),unsigned(u[4]>>32),unsigned(u[5]),unsigned(u[5]>>32),unsigned(u[6]),unsigned(u[6]>>32),
+                         unsigned(u[7]),unsigned(u[7]>>32),unsigned(u[8]),unsigned(u[8]>>32));
         }
         journal.line("Surface M61 ratelink total=%u begin=%u active=%u route=%u latch=%u atline=%u\n",
                      unsigned(link),unsigned(link>>32),unsigned(route),unsigned(route>>32),unsigned(latch),unsigned(latch>>32));

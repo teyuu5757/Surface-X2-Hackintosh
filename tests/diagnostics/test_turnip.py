@@ -80,7 +80,7 @@ class TurnipReport(unittest.TestCase):
         old = "M7 turnip ease wish=75 why=4 row=4 beat=8352 need=603 wait=2000 downs=3 alarms=1 steps=9 ms=51000 ruled=%s eased=%s\n" % (",".join(map(str, range(1, 9))), ",".join(map(str, range(9, 17))))
         ease = read(asked + steps + old)["ease"]
         self.assertEqual((ease[0]["wish"], ease[0]["ms"], ease[0]["ruled"], ease[0]["eased"]), (75, 51000, list(range(1, 9)), list(range(9, 17))))
-        new = kernel_format("M7 turnip ease ") % (90, 4, 4, 8352, 603, 2000, 3, 1, 9, 51000, 2)
+        new = kernel_format("M7 turnip ease ") % (90, 4, 4, 8352, 67, 2000, 3, 1, 9, 51000, 2, 71, 33, 1)
         for kind in range(3):
             new += kernel_format("M7 turnip pictures ") % (kind, *range(kind, kind + 16))
         ease = read(asked + steps + new + kernel_format("M7 turnip would ") % (700, 2, 1, *range(9)))["ease"]

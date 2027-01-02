@@ -102,11 +102,12 @@ void nw_wifi_ring_state(char *text, int size);
 #include "../../platform/Timeline.h"
 #include "../../platform/Platform.h"
 #include "../../platform/LineTrust.h"
+#include "RadioRest.h"
 #include "../../platform/handoff/ExactWindow.h"
 #endif
 
 #ifdef SURFACE_2076
-extern "C" void surface_wifi_rest(int on);     // surface_mhi.py
+uint32_t x1e_wifi_packets();                   // X1EEthernet.cpp
 #endif
 namespace {
 
@@ -658,17 +659,21 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_line, CTLTYPE_INT | CTLFLAG_RW 
 // 27.3-0.9.31: whether the radio sleeps between packets. -1: as macOS wants it, which is on the battery only; 0 never, as after every start; 1 always. For root.
 // Up to 27.3-1.1.5 it was -1 after a start, and the firmware was never told (surface_mhi.py, SLEEP; measured: nothing saved, and nothing came later). Now it is told, so
 // what has never run does not begin by itself: 0 until it has been measured.
-static int gRestWish = 0, gRestLevel;
+// 27.3-1.1.8: 2 takes back what was written. Whoever has written anything else goes before debug.surface_wifi_dark.
+static int gRestWish = 0, gRestLevel, gRestHand = 0;
 static unsigned gRestSent, gRestFailed, gRestNow;
-static void restTold() { const int wish = __atomic_load_n(&gRestWish, __ATOMIC_RELAXED); surface_wifi_rest(wish < 0 ? __atomic_load_n(&gRestLevel, __ATOMIC_RELAXED) : wish); }
+// 27.3-1.1.8: whether it sleeps while the display is dark and nothing much is sent (RadioRest.h). 0 after every start.
+static int gDarkWish = 0;
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_dark, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &gDarkWish, 0, sysctl_handle_int, "I", "Surface: whether the radio sleeps while the display is dark");
 static int restSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
     int now = __atomic_load_n(&gRestWish, __ATOMIC_RELAXED), to = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
     if (err || !req->newptr) return err;
     if ((err = SYSCTL_IN(req, &to, sizeof(to)))) return err;
-    if (to < -1 || to > 1) return EINVAL;
-    __atomic_store_n(&gRestWish, to, __ATOMIC_RELAXED);
-    restTold();
+    if (to < -1 || to > 2) return EINVAL;
+    __atomic_store_n(&gRestWish, to == 2 ? 0 : to, __ATOMIC_RELAXED);
+    __atomic_store_n(&gRestHand, to != 2, __ATOMIC_RELAXED);
+    wifiWake();
     return 0;
 }
 // Whether the link to the card rests while nothing goes over it (WifiBoard::linkRest), 1 or 0. On the charger too: it is heat that nobody needs.
@@ -730,6 +735,7 @@ void msiAttach()
     gDbi.w32(0x828, 0xffffffffu);
     sysctl_register_oid(&sysctl__debug_surface_wifi_line);
     sysctl_register_oid(&sysctl__debug_surface_wifi_rest);
+    sysctl_register_oid(&sysctl__debug_surface_wifi_dark);
     sysctl_register_oid(&sysctl__debug_surface_wifi_link);
     xlog("MSI: interrupt %u is ours\n", line);
 #else
@@ -993,12 +999,28 @@ uint32_t gBhieQuietMs = 0;
 // LEVEL: what macOS has said, or -1 to ask for it.
 int x1e_wifi_rest(int level)
 {
-    if (level >= 0) { __atomic_store_n(&gRestLevel, level, __ATOMIC_RELAXED); restTold(); }
+    if (level >= 0) { __atomic_store_n(&gRestLevel, level, __ATOMIC_RELAXED); wifiWake(); }
     return __atomic_load_n(&gRestLevel, __ATOMIC_RELAXED);
+}
+static surface6::RadioRest gDarkRest;
+static unsigned gLitFrom, gLitMs;       // the display has woken it, which began then; and how long it took the last time
+// On the driver's own thread, each time that it comes by: four times a second at the least.
+extern "C" int surface_wifi_wants_rest(void)
+{
+    using surface6::Shared;
+    const bool hand = __atomic_load_n(&gRestHand, __ATOMIC_RELAXED);
+    const unsigned lights = gDarkRest.lights, litAt = gShared ? Shared::read(gShared->litAt) : 0;
+    const bool rests = gDarkRest.look(!hand && gShared && __atomic_load_n(&gDarkWish, __ATOMIC_RELAXED) == 1, gShared && Shared::read(gShared->dark), litAt, x1e_wifi_packets(), surface6::uptimeMs());
+    if (gDarkRest.lights != lights) gLitFrom = litAt;
+    if (!hand) return rests;
+    const int wish = __atomic_load_n(&gRestWish, __ATOMIC_RELAXED);
+    return (wish < 0 ? __atomic_load_n(&gRestLevel, __ATOMIC_RELAXED) : wish) != 0;
 }
 // From the firmware's side (MhiPort.h, surface_wifi_air, step 5).
 void x1e_wifi_slept(unsigned n)
 {
+    if (!n && gLitFrom) gLitMs = surface6::uptimeMs() - gLitFrom;
+    gLitFrom = 0;
     __atomic_store_n(&gRestNow, n & 2 ? 2u : n & 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(n & 2 ? &gRestFailed : &gRestSent, 1u, __ATOMIC_RELAXED);
 }
@@ -1615,12 +1637,18 @@ void updateStatsSnapshot(const nw_wifi_status &st, uint64_t activePermille, uint
     const uint64_t avgBatchTenths = txq.batches ? (txq.batch_packets * 10ULL) / txq.batches : 0ULL;
     int restWish = 0, restSystem = 0;
     unsigned restTold = 0, restSent = 0, restFailed = 0;        // TOLD: what the firmware knows, 2: that could not be sent
+    unsigned hand = 0, dark = 0, wake = 0;
+    surface6::RadioRest radio;
 #ifdef SURFACE_2076
     restWish = __atomic_load_n(&gRestWish, __ATOMIC_RELAXED);
     restSystem = __atomic_load_n(&gRestLevel, __ATOMIC_RELAXED);
     restTold = __atomic_load_n(&gRestNow, __ATOMIC_RELAXED);
     restSent = __atomic_load_n(&gRestSent, __ATOMIC_RELAXED);
     restFailed = __atomic_load_n(&gRestFailed, __ATOMIC_RELAXED);
+    hand = __atomic_load_n(&gRestHand, __ATOMIC_RELAXED);
+    dark = gShared && surface6::Shared::read(gShared->dark);
+    wake = gLitMs;
+    radio = gDarkRest;
 #endif
     char buf[sizeof(gStatsText)];
     const int n = snprintf(
@@ -1637,7 +1665,7 @@ void updateStatsSnapshot(const nw_wifi_status &st, uint64_t activePermille, uint
         "rx: %s\n"
         "rings: %s\n"
         "message: %s\n"
-        "rest: wish=%d system=%d told=%u sent=%u failed=%u\n",
+        "rest: wish=%d system=%d told=%u sent=%u failed=%u hand=%u dark=%u times=%u lights=%u traffics=%u most=%u wake=%u\n",
         gWantIrq, attached ? 1u : 0u, gMsiStormFallback ? 1u : 0u, 32u + kWifiMsiSpi, gMsiReadback,
         static_cast<unsigned long long>(gMsiRouter), static_cast<unsigned long long>(irqTotal), irqBits, irqEmpty,
         static_cast<unsigned long long>(gMsiSeen),
@@ -1668,7 +1696,8 @@ void updateStatsSnapshot(const nw_wifi_status &st, uint64_t activePermille, uint
         static_cast<unsigned long long>(avgBatchTenths % 10ULL),
         static_cast<unsigned long long>(txq.netdev_busy), static_cast<unsigned long long>(txq.netdev_qfull),
         static_cast<unsigned long long>(txq.netdev_peak_packets),
-        rxs[0] ? rxs : "(none)", rings[0] ? rings : "(none)", message, restWish, restSystem, restTold, restSent, restFailed);
+        rxs[0] ? rxs : "(none)", rings[0] ? rings : "(none)", message, restWish, restSystem, restTold, restSent, restFailed,
+        hand, dark, radio.times, radio.lights, radio.traffics, radio.most, wake);
     if (n <= 0)
         return;
     const size_t len = static_cast<size_t>(n) < sizeof(gStatsText) ? static_cast<size_t>(n) : sizeof(gStatsText) - 1;

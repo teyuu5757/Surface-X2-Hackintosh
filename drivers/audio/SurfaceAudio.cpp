@@ -433,7 +433,7 @@ void SurfaceAudio::loop()
         IOLockLock(lock);
         if (!asked[0] && !asked[1] && !closing) {
             uint64_t due;
-            clock_interval_to_deadline(engine->busy() || now - begun < 20000000 ? 1 : surface6::Shared::pace(p->board.shared, 8, 40), kMillisecondScale, &due);
+            clock_interval_to_deadline(engine->busy() || now - begun < 20000000 ? 1 : 8, kMillisecondScale, &due);
             (void)IOLockSleepDeadline(lock, &asked, due, THREAD_UNINT);
         }
         const bool wished[2] = {asked[0], asked[1]};
