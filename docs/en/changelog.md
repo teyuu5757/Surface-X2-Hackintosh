@@ -8,6 +8,26 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.2.3 (2027-01-03)
+
+**New: the factory sound, a switch in the control center, off to begin with. Repaired: no Wi-Fi after a sleep.**
+
+- **Factory sound**: the built-in speakers play as the Surface was tuned when it was made. The equaliser, the compressor in groups of bands and the limits are our own code.
+  - `drivers/audio/factory` reads the values on the machine itself, in its own Windows. They stay on the machine and are not in this repository. Without them, or with some that are not right, it is the original sound.
+  - Every start begins with the original sound; the control center (0.5.0) remembers the choice and sets it again after the login. The switch is `debug.surface_sound_factory`.
+  - The protection is as it was [tests on the host]: the cut below 120 Hz, 12 dB more at the most, nothing below 300 Hz louder than with the original sound, the ceiling of -0.5 dB. The loudness that the maker adds on top is left out, for we cannot see the heat and the travel of the speakers.
+  - By calculation it is 3 to 5.5 dB quieter than the original, with less bass [model]. Nobody has listened to it yet.
+  - The unit of the values and the meaning of the compressor's entries are inferred.
+- **Our own correction of the speakers goes no further**: side by side the original sounded better and the corrected one dull. The code is still there and stays off.
+- **Wi-Fi** [tests on the host]:
+  - The radio goes off before a sleep, and comes on and connects again behind it. Until now it went to sleep with the old connection.
+  - If there was no time to switch it off, that is done first after the wake and not left out.
+  - Without a connection 45 seconds after a wake, the radio goes off and on once more, twice at the most.
+  - The journal says what the radio did around each sleep; `debug.surface_wifi_wake` has the last one.
+- **Measured on the Surface** [one start, without a sound]: the sound plug-in took the factory values; with a silent stream 194560 samples went through them in 4 seconds with the switch on, and none with it off; all eight checks of the microphones' and speakers' pace were good, and the sound service noted no overload. Wi-Fi connected after the start as before, and the control center 0.5.0 opened by itself after the login.
+- **Check after the start**: 127 seconds after the start nothing was wrong and there was no crash report; all 240 pictures of the test film were right.
+- **Not known**: whether Wi-Fi comes back by itself after a long sleep. This version has not slept on the machine yet.
+
 ## 27.3-1.2.2 (2027-01-03)
 
 **New: the old and the new sound can be compared at the same loudness.** The correction of the speakers is still off.
