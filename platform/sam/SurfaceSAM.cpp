@@ -7,6 +7,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMessage.h>
+#include <IOKit/IOUserClient.h>
 #include <IOKit/pwr_mgt/IOPM.h>
 #include <IOKit/pwr_mgt/IOPMPowerSource.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
@@ -21,17 +22,21 @@
 #include "Cover.h"
 #include "UartKernel.h"
 #include "../../drivers/battery/Charge.h"
+#include "../../drivers/battery/SleepLook.h"
 #include "../../drivers/battery/SurfaceSMC.h"
 #include "../../drivers/cover/CoverDevice.h"
 #include "../DataNote.h"
 #include "../EndNow.h"
 #include "../PaceSwitch.h"
+#include "../SleepHold.h"
 #include "../Evidence.h"
 #include "../Timeline.h"
 #include "../Version.h"
 
 // osfmk/kern/clock.c: what settimeofday() ends in. Not in a list of exports, but the kernel is ours.
 extern "C" void clock_set_calendar_microtime(clock_sec_t, clock_usec_t);
+// Of the kernel's sleep (osfmk/arm64/x1e_s2idle.c): set by the buttons' driver. Without it nothing could wake the machine.
+extern "C" int (*volatile x1e_sleep_woken_fn)(void);
 
 #if M5_PORT != 3
 #error "M6.1 requires the physical URS0 desktop"
@@ -69,6 +74,23 @@ int lowestSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_lowest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, lowestSwitch, "I", "Percent at which the Surface switches itself off");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_fan, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, fanSwitch, "I", "Surface fan speed and profile");
+
+// For trials of the battery's look in a sleep (drivers/battery/SleepLook.h), for this start. debug.surface_nap_every: the seconds between two looks, 5 to 3600. debug.surface_nap_limit: at how many percent, without
+// a charger, the machine is woken and switched off, 0: never. debug.surface_nap says what the looks have found.
+unsigned napEvery = charge::SleepLook::every, napLimit = charge::SleepLook::percent;
+int napSwitch(struct sysctl_oid *, void *arg, int most, struct sysctl_req *req)
+{
+    auto *const which = static_cast<unsigned *>(arg);
+    const int now = int(__atomic_load_n(which, __ATOMIC_RELAXED)), least = which == &napEvery ? 5 : 0;
+    int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    if (wanted < least || wanted > most) return EINVAL;
+    __atomic_store_n(which, unsigned(wanted), __ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_nap_every, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &napEvery, 3600, napSwitch, "I", "Surface: seconds between two looks at the battery in a sleep");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_nap_limit, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &napLimit, 100, napSwitch, "I", "Surface: percent at which a sleeping machine is woken and switched off");
 
 // debug.surface_charge. 1, as after every start since 27.3-1.1.13: the limit that is set in macOS is passed on to the SAM, which may keep it over a restart. Root may write 0: it is only
 // looked at. What reading gives: what macOS wants, and what the SAM says (ChargeLimit.h). Switching it off takes nothing back; that is done where the limit was set.
@@ -350,6 +372,7 @@ class SurfaceSAM : public IOService {
     OSDeclareDefaultStructors(SurfaceSAM)
 public:
     bool start(IOService *provider) override;
+    IOReturn setProperties(OSObject *) override;
     void monitor();
 private:
     static IOReturn ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t);
@@ -366,20 +389,68 @@ private:
     void askName(Transport &link);
     void end(const sam::Sample &v);
     void limitCharge(Transport &link);
+    charge::SleepLook::Reading ask(bool whole);
+    static int nap();
+    void watchSleep(const sam::Sample *v);
+    void fall(bool on);
+    void hold();
     IOLock *lock;
     bool leaving, over;
+    bool talks, asleep, held;           // the thread is in the middle of something with the SAM, or may be; the system is going to sleep; the thread stands still for it
+    bool ready;                         // the battery is looked after in a sleep
+    bool closing, sooner;               // the battery is empty, and the system has been asked to shut down; it cannot
+    uint64_t diskHold;                  // SleepHold.h
+    bool diskUsed;
+    unsigned proofs, naps;              // tries of the look while awake; how many sleeps have been told of
+    charge::SleepLook sleeper;          // of the processor that asks while all the others stand still
     Transport *line;                    // while the SAM can be asked, and of its thread alone
     surface6::PlatformClient platform{};
     surface6::Evidence evidence{};
     AppleSmartBattery *battery;
     Rounds kept{};
 public:
+    int napText(char *to, size_t room) const;
     sam::SamPace engine{};              // how the serial engine is waited for
 };
 OSDefineMetaClassAndStructors(SurfaceSAM, IOService)
 
 // sysctl debug.surface_sam_pace (PaceSwitch.h): 2 with the serial engine's interrupt.
 static SurfaceSAM *paced;
+static uint64_t counter() { uint64_t v; __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(v)); return v; }          // goes on in a sleep, unlike the system's time
+static uint64_t frequency() { uint64_t v; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v)); return v; }
+
+// The battery with two questions at the most, and without a thread's sleep (StillRegisters). WHOLE: also with a charger, for which its being there says enough otherwise. Only when the driver's thread has nothing
+// under way with the SAM.
+__attribute__((noinline)) charge::SleepLook::Reading SurfaceSAM::ask(bool whole)
+{
+    using Still = sam::Uart<sam::StillRegisters>;
+    auto &main = *line;
+    sam::StillRegisters regs{main.port.bus};
+    Still port(regs);
+    port.s = main.port.s;
+    port.started = true;
+    sam::Link<Still> link(port);
+    link.sequence = main.sequence;              // the SAM knows each question by these, and the thread goes on behind them
+    link.request = main.request;
+    charge::SleepLook::Reading out{};
+    out.read = !sam::glance(link, kept.pack, whole, out.external, out.percent);
+    main.sequence = link.sequence;
+    main.request = link.request;
+    return out;
+}
+
+// Of the kernel's loop in a sleep, through the buttons' driver: 0, or why to wake.
+int SurfaceSAM::nap()
+{
+    auto *d = paced;
+    const auto answer = d->sleeper.look(counter, frequency(), __atomic_load_n(&napEvery, __ATOMIC_RELAXED), __atomic_load_n(&lowest, __ATOMIC_RELAXED) ? __atomic_load_n(&napLimit, __ATOMIC_RELAXED) : 0, [d] {
+        return __atomic_load_n(&d->talks, __ATOMIC_ACQUIRE) ? charge::SleepLook::Reading{} : d->ask(false);
+    });
+    return answer == charge::SleepLook::Stay ? 0 : 5;           // X1E_WAKE_TIMER
+}
+
+static int napSeen(struct sysctl_oid *, void *, int, struct sysctl_req *req);
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_nap, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, napSeen, "A", "Surface: what the looks at the battery in a sleep have found");
 static int samPace(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
     auto *d = __atomic_load_n(&paced, __ATOMIC_ACQUIRE);
@@ -400,14 +471,18 @@ bool SurfaceSAM::start(IOService *provider)
     if (!surface6::Evidence::wanted() || !IOService::start(provider)) return false;
     lock = IOLockAlloc();
     if (!lock) return false;
+    talks = true;
     evidence.read();
     setProperty("SurfaceACPIFlags", evidence.acpi, 32);
     if (!surface6::launch<SurfaceSAM, &SurfaceSAM::monitor>(this)) return false;
     sysctl_register_oid(&sysctl__debug_surface_fan);
     sysctl_register_oid(&sysctl__debug_surface_lowest);
     sysctl_register_oid(&sysctl__debug_surface_charge);
+    sysctl_register_oid(&sysctl__debug_surface_nap_every);
+    sysctl_register_oid(&sysctl__debug_surface_nap_limit);
     __atomic_store_n(&paced, this, __ATOMIC_RELEASE);
     sysctl_register_oid(&sysctl__debug_surface_sam_pace);
+    sysctl_register_oid(&sysctl__debug_surface_nap);
     SurfaceSMC::publish(this);
     if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceSAM::ending, this, nullptr);
     registerService();
@@ -418,8 +493,10 @@ bool SurfaceSAM::start(IOService *provider)
 // each shutdown the chip was off and had a signal to start at once (its own record, journals of 27.3-0.1.4 and 0.1.5). A restart is not told.
 IOReturn SurfaceSAM::ending(void *self, void *, UInt32 message, IOService *, void *, vm_size_t)
 {
-    if (message != kIOMessageSystemWillPowerOff) return kIOReturnSuccess;
     auto *d = static_cast<SurfaceSAM *>(self);
+    if (message == kIOMessageSystemWillSleep) d->fall(true);
+    if (message == kIOMessageSystemWillPowerOn || message == kIOMessageSystemHasPoweredOn || message == kIOMessageSystemWillNotSleep) d->fall(false);
+    if (message != kIOMessageSystemWillPowerOff) return kIOReturnSuccess;
     IOLockLock(d->lock);
     __atomic_store_n(&d->leaving, true, __ATOMIC_RELEASE);
     IOLockWakeup(d->lock, &d->leaving, false);
@@ -428,6 +505,18 @@ IOReturn SurfaceSAM::ending(void *self, void *, UInt32 message, IOService *, voi
     // A round of questions that is under way ends first; without any answers it takes about two seconds.
     for (unsigned i = 0; i < 4000 && !__atomic_load_n(&d->over, __ATOMIC_ACQUIRE); ++i) IOSleep(1);
     return kIOReturnSuccess;
+}
+
+// 27.3-1.1.21. Before a sleep the driver's thread finishes what it has under way with the SAM, and begins nothing until the system is awake again or does not sleep after all.
+void SurfaceSAM::fall(bool on)
+{
+    IOLockLock(lock);
+    __atomic_store_n(&asleep, on, __ATOMIC_RELEASE);
+    IOLockWakeup(lock, on ? &leaving : &asleep, false);
+    IOLockUnlock(lock);
+    if (!on) return;
+    engine.wake.kick();
+    for (unsigned i = 0; i < 1000 && __atomic_load_n(&kept.version, __ATOMIC_RELAXED) && !__atomic_load_n(&held, __ATOMIC_ACQUIRE); ++i) IOSleep(1);
 }
 
 void SurfaceSAM::heard(void *self, const sam::Event &event)
@@ -456,6 +545,7 @@ bool SurfaceSAM::rest(unsigned ms)
     auto &cover = kept.cover;
     const unsigned begun = surface6::uptimeMs();
     for (;;) {
+        hold();
         (void)line->listen();
         const unsigned now = surface6::uptimeMs();
         if (cover.step(*line, kept.host, now)) tellCover();
@@ -472,20 +562,91 @@ bool SurfaceSAM::rest(unsigned ms)
         if (gone >= ms) return sleep(0);
         const unsigned left = ms - gone;
         engine.turn(line->port, rang, this);
-        if (engine.listens() && !__atomic_load_n(&leaving, __ATOMIC_ACQUIRE)) engine.sleep(left < 250 ? left : 250, speaks(), [this] { return line->port.bus.there(); });
-        else if (sleep(left < step ? left : step)) return true;
+        if (engine.listens() && !__atomic_load_n(&leaving, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&talks, false, __ATOMIC_RELEASE);
+            engine.sleep(left < 250 ? left : 250, speaks(), [this] { return line->port.bus.there(); });
+            __atomic_store_n(&talks, true, __ATOMIC_RELEASE);
+        } else if (sleep(left < step ? left : step)) return true;
     }
+}
+
+// Until the system is awake again. If nobody says so, for twenty seconds of the system's time, which stands still in a sleep; the next sleep is another one.
+void SurfaceSAM::hold()
+{
+    if (!__atomic_load_n(&asleep, __ATOMIC_ACQUIRE)) return;
+    const unsigned from = surface6::uptimeMs();
+    IOLockLock(lock);
+    __atomic_store_n(&talks, false, __ATOMIC_RELEASE);
+    while (asleep && !leaving && surface6::uptimeMs() - from < 20000) {
+        __atomic_store_n(&held, true, __ATOMIC_RELEASE);
+        AbsoluteTime until;
+        clock_interval_to_deadline(1000, kMillisecondScale, &until);
+        IOLockSleepDeadline(lock, &asleep, until, THREAD_UNINT);
+    }
+    asleep = false;
+    __atomic_store_n(&talks, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&held, false, __ATOMIC_RELEASE);
+    IOLockUnlock(lock);
+}
+
+// Once in each round. V: what the battery has just said, or null, the SAM does not answer any more. The machine may sleep as long as there is a button to wake it and the look at the battery has been tried in
+// this start, awake, with the same result as the driver's own.
+__attribute__((noinline)) void SurfaceSAM::watchSleep(const sam::Sample *v)
+{
+    auto *shared = platform.shared();
+    if (!shared) return;
+    bool proven = __atomic_load_n(&shared->nap, __ATOMIC_RELAXED) != nullptr;
+    if (v && !proven) {
+        const auto r = ask(true);
+        proven = r.read && r.external == v->external && r.percent <= v->percent + 1 && v->percent <= r.percent + 1;
+        if (++proofs <= 3) platform.line("Surface M64 napproof n=%u read=%u external=%u pct=%u was=%u at=%u\n", proofs, unsigned(r.read), unsigned(r.external), r.percent, v->percent, surface6::uptimeMs());
+        if (proven) __atomic_store_n(&shared->nap, &SurfaceSAM::nap, __ATOMIC_RELEASE);
+    }
+    if (const bool used = surface6::SleepHold::diskInUse(); used != diskUsed) {
+        if (!diskHold) diskHold = surface6::SleepHold::make(this, false, "Surface: an external disk is in use");
+        if (surface6::SleepHold::set(diskHold, used)) {
+            diskUsed = used;
+            platform.line("Surface M64 napdisk used=%u at=%u\n", unsigned(used), surface6::uptimeMs());
+        }
+    }
+    const bool may = v && proven && !closing && __atomic_load_n(&x1e_sleep_woken_fn, __ATOMIC_RELAXED);
+    if (may != ready && surface6::SleepHold::set(__atomic_load_n(&shared->batteryHold, __ATOMIC_ACQUIRE), !may)) {
+        __atomic_store_n(&ready, may, __ATOMIC_RELAXED);
+        platform.line("Surface M64 napready ready=%u answers=%u at=%u\n", unsigned(may), unsigned(v != nullptr), surface6::uptimeMs());
+    }
+    if (const auto &s = sleeper; s.sleeps != naps) {
+        naps = s.sleeps;
+        platform.line("Surface M64 nap sleeps=%u looks=%u missed=%u said=%u external=%u pct=%u at=%u\n", s.sleeps, s.looks, s.misses, s.said, unsigned(s.found.external), s.found.percent, surface6::uptimeMs());
+    }
+}
+
+static int napSeen(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    const auto *d = __atomic_load_n(&paced, __ATOMIC_ACQUIRE);
+    if (!d) return ENXIO;
+    char text[192];
+    const int n = d->napText(text, sizeof(text));
+    return SYSCTL_OUT(req, text, size_t(n) + 1);
+}
+// SAID: what ended the last sleep, 1 the battery was nearly empty, 2 nobody could say how it was, 0 something else. EXTERNAL, PCT: of the last look.
+int SurfaceSAM::napText(char *to, size_t room) const
+{
+    const auto &s = sleeper;
+    return snprintf(to, room, "v=1 ready=%u disk=%u proofs=%u every=%u limit=%u sleeps=%u looks=%u missed=%u said=%u external=%u pct=%u", unsigned(__atomic_load_n(&ready, __ATOMIC_RELAXED)), unsigned(diskUsed), proofs,
+                    __atomic_load_n(&napEvery, __ATOMIC_RELAXED), __atomic_load_n(&napLimit, __ATOMIC_RELAXED), s.sleeps, s.looks, s.misses, s.said, unsigned(s.found.external), s.found.percent);
 }
 
 bool SurfaceSAM::sleep(unsigned ms)
 {
     IOLockLock(lock);
+    __atomic_store_n(&talks, false, __ATOMIC_RELEASE);
     if (!leaving) {
         AbsoluteTime until;
         clock_interval_to_deadline(ms, kMillisecondScale, &until);
         IOLockSleepDeadline(lock, &leaving, until, THREAD_UNINT);
     }
     const bool now = leaving;
+    __atomic_store_n(&talks, true, __ATOMIC_RELEASE);
     IOLockUnlock(lock);
     return now;
 }
@@ -588,14 +749,39 @@ __attribute__((noinline)) void SurfaceSAM::limitCharge(Transport &link)
                   c.before, c.percent, unsigned(w.any), w.percent, w.flags, unsigned(may), unsigned(kept), c.sent, unsigned(c.off), c.error, c.status, surface6::uptimeMs());
 }
 
-// The battery is nearly empty.
+// The battery is nearly empty. 27.3-1.1.21: the system shuts down by itself first, as if the user had chosen it, so that every program can save and ends in its own way. Only a program in the user's session can ask
+// it for that, and only if the user has allowed it once (../../userspace/rotation/SurfaceRotation.m): it hears of SurfaceEnding, the seconds that are left. If it cannot, or if the system is not done in that
+// time, because a program waits for an answer, the kernel ends everything in good order as before (EndNow.h).
 __attribute__((noinline)) void SurfaceSAM::end(const sam::Sample &v)
 {
-    const unsigned limit = __atomic_load_n(&lowest, __ATOMIC_RELAXED);
+    // Woken for it: then the limit of the sleep counts, until there is a charger or the next sleep.
+    if (v.external) sleeper.said = charge::SleepLook::Stay;
+    const unsigned usual = __atomic_load_n(&lowest, __ATOMIC_RELAXED), higher = __atomic_load_n(&napLimit, __ATOMIC_RELAXED);
+    const bool woken = usual && sleeper.said == charge::SleepLook::Low && higher > usual;
+    const unsigned limit = woken ? higher : usual;
     if (!kept.last.look(v.external, v.percent, limit, surface6::uptimeMs())) return;
-    const bool begun = surface6::endNow();
+    const unsigned seconds = woken ? charge::SleepLook::ends : charge::SleepLook::endsAwake;
+    __atomic_store_n(&closing, true, __ATOMIC_RELEASE);
+    setProperty("SurfaceEnding", seconds, 32);
+    messageClients(kIOMessageServicePropertyChange);
+    const bool begun = surface6::endNow(RB_HALT, seconds, &sooner);
     platform.line("Surface M61 empty at=%u pct=%u limit=%u begun=%u\n", surface6::uptimeMs(), v.percent, limit, unsigned(begun));
     if (begun) IOLog("Surface: %u percent left, the machine is switched off\n", v.percent);
+}
+
+// The program's answer, SurfaceEndAnswer: 0, the system shuts down now; anything else is why it does not (an OSStatus). Nobody has a say before the battery is empty.
+IOReturn SurfaceSAM::setProperties(OSObject *given)
+{
+    auto *all = OSDynamicCast(OSDictionary, given);
+    auto *answer = all && all->getCount() == 1 ? OSDynamicCast(OSNumber, all->getObject("SurfaceEndAnswer")) : nullptr;
+    if (!answer) return kIOReturnUnsupported;
+    if (IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeAdministrator) != kIOReturnSuccess &&
+        IOUserClient::clientHasPrivilege(current_task(), kIOClientPrivilegeLocalUser) != kIOReturnSuccess) return kIOReturnNotPrivileged;
+    if (!__atomic_load_n(&closing, __ATOMIC_ACQUIRE)) return kIOReturnNotReady;
+    const int code = int(answer->unsigned32BitValue());
+    if (code) __atomic_store_n(&sooner, true, __ATOMIC_RELEASE);
+    platform.line("Surface M64 endanswer code=%d at=%u\n", code, surface6::uptimeMs());
+    return kIOReturnSuccess;
 }
 
 void SurfaceSAM::monitor()
@@ -685,6 +871,7 @@ void SurfaceSAM::run()
                     }
                     thermal.cursor = thermal.mask = thermal.valid = 0;
                 }
+                if (failures >= 3) watchSleep(nullptr);
                 if (failures <= 3 || failures % 10 == 0) diagnostic(log, acpi, serial, link, error, version);
                 if (!samples && failures >= 6) break;
                 // Unstable: the adapter changed between two questions. The next answer is the one that is waited for.
@@ -706,6 +893,7 @@ void SurfaceSAM::run()
             tellSystem(v, regs.us(), edge);
             tellCharger(v, edge);
             end(v);
+            watchSleep(&v);
             if (samples <= 2 || edge || failures || samples % 10 == 0)
                 diagnostic(log, acpi, serial, link, 0, version);
             if (kept.cover.given && samples % 10 == 0) tellCover();
@@ -755,6 +943,7 @@ void SurfaceSAM::run()
             }
             leave = watch(link, pace.pause());
         }
+        if (auto *shared = log.shared()) __atomic_store_n(&shared->nap, nullptr, __ATOMIC_RELEASE);
         // Also when nothing has answered before: this is the last chance.
         if (leave || rest(0)) IOLog("Surface SAM told of the end: %x\n", sam::notify(link, sam::ScreenOff, sam::Asleep));
     }

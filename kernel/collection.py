@@ -179,7 +179,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if desktop and port == 2:
         add("drivers/storage", DISK_FILES)
         add("drivers/wifi", "WifiSmmu.h")
-        add("platform", "Shared.h InputSign.h ScreenShare.h RailVotes.h Platform.h Evidence.h DataNote.h DataVolume.h Version.h version.py SurfaceOff.cpp Watch.h EndNow.h")
+        add("platform", "Shared.h InputSign.h ScreenShare.h RailVotes.h Platform.h Evidence.h DataNote.h DataVolume.h Version.h version.py SurfaceOff.cpp Watch.h EndNow.h SleepHold.h")
         add("platform/handoff", "WifiRam.h PowerOff.h")
         add("tests/storage", "VirtBoard.h")
     if port == 3:
@@ -188,11 +188,11 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")
-        add("platform", "Window.h QuietPace.h PaceSwitch.h LineTrust.h LineWake.h WakeLine.h Aoss.h X1EPlatformShared.h MoreMemory.h MoreBoard.h TableNeighbours.h SurfacePlatform.cpp SurfaceOff.cpp Watch.h EndNow.h Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PmicRead.h PmicBus.h PowerLog.h Shared.h RailVotes.h Tsens.h Evidence.h Timeline.h Version.h version.py")
+        add("platform", "Window.h QuietPace.h PaceSwitch.h LineTrust.h LineWake.h WakeLine.h Aoss.h X1EPlatformShared.h MoreMemory.h MoreBoard.h TableNeighbours.h SurfacePlatform.cpp SurfaceOff.cpp Watch.h EndNow.h SleepHold.h Platform.h ClockVotes.h DataVolume.h DataNote.h LogStore.h PmicRead.h PmicBus.h PowerLog.h Shared.h RailVotes.h Tsens.h Evidence.h Timeline.h Version.h version.py")
         add("platform/acpi", "SamAcpi.h TabletAcpi.h")
         add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h ExactWindow.h WifiRam.h WifiReserve.h WifiHandoff.h PowerOff.h")
         add("platform/sam", "SurfaceSAM.cpp Sam.h Cover.h Uart.h UartKernel.h SerialPace.h")
-        add("drivers/battery", "ChargeLimit.h ChargeDesk.h SmcKeys.h AppleSmcABI.h SurfaceSMC.h")
+        add("drivers/battery", "SleepLook.h ChargeLimit.h ChargeDesk.h SmcKeys.h AppleSmcABI.h SurfaceSMC.h")
         add("drivers/cover", "CoverDevice.h CoverMail.h")
         add("platform/smmu", "WifiStage2.h")
         add("boot", "SamBoot.h patches/surface-sam/0001-sam-evidence.patch")

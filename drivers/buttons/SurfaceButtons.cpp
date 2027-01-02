@@ -15,6 +15,7 @@
 #include "../../platform/Evidence.h"
 #include "../../platform/PaceSwitch.h"
 #include "../../platform/PmicBus.h"
+#include "../../platform/SleepHold.h"
 #include "../../platform/Timeline.h"
 #include "Buttons.h"
 #include "WakeKey.h"
@@ -119,6 +120,7 @@ struct Waker {
     StillBus bus;
     surface6::PmicRead<StillBus, 1> chip{bus};
     surface6::WakeKey key;
+    surface6::Shared *shared = nullptr;
 };
 Waker *waker;
 
@@ -130,8 +132,11 @@ int wokenByKey()
     switch (waker->key.look(answered, w[0] & 0x80, counter(), frequency())) {
     case surface6::WakeKey::Wake: return 2;             // X1E_WAKE_POWER_KEY
     case surface6::WakeKey::Deaf: return 5;             // X1E_WAKE_TIMER
-    default: return 0;
+    default: break;
     }
+    // And whoever looks after the battery meanwhile (SurfaceSAM.cpp).
+    auto *const nap = waker->shared ? __atomic_load_n(&waker->shared->nap, __ATOMIC_ACQUIRE) : nullptr;
+    return nap ? nap() : 0;
 }
 }
 
@@ -204,6 +209,7 @@ void SurfaceButtons::run()
         waker = new (room) Waker{{bus}};
         waker->chip.pages[0] = P::power;
         waker->chip.channel[0] = chips.channel[0];
+        waker->shared = platform.shared();
         __atomic_store_n(&x1e_sleep_woken_fn, wokenByKey, __ATOMIC_RELEASE);
     }
     unsigned slept = 0;
@@ -246,7 +252,8 @@ void SurfaceButtons::run()
             (void)device->show(shown);
             break;
         case surface6::PowerPress::Sleep:
-            if (auto *root = getPMRootDomain()) (void)root->receivePowerNotification(kIOPMSleepNow);
+            // Not while something keeps the machine awake: the system would only go half the way.
+            if (auto *root = getPMRootDomain(); root && !surface6::SleepHold::held()) (void)root->receivePowerNotification(kIOPMSleepNow);
             break;
         default: break;
         }

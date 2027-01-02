@@ -192,6 +192,9 @@ class SystemImage(unittest.TestCase):
         # A panic on the Surface can be told from a loss of power.
         self.assertIn("x1e-panic-wait=10", surface)
         self.assertNotIn("x1e-panic-wait=10", virt)
+        # Sleep is on where somebody looks after the battery meanwhile (SurfaceSAM.cpp), and nowhere else.
+        self.assertIn("x1e-sleep=1", boot_args(layout, 3, sam=True).split())
+        self.assertNotIn("x1e-sleep=1", virt + surface)
         # The loader adds what it has found out (boot/patches/surface-sam/0001), and nothing at all where 352 bytes no longer fit.
         self.assertLess(len(boot_args(layout, 3, sam=True)) + 352, 1024)
 

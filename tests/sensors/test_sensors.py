@@ -40,6 +40,18 @@ class Sensors(unittest.TestCase):
         self.assertIn('r->setProperty("SurfaceRotation", to, 32)', device)
         for reader in ("drivers/audio/SurfaceAudio.cpp", "drivers/buttons/SurfaceButtons.cpp", "drivers/touch/TouchDriver.h"):
             self.assertIn('numberResource("SurfaceRotation")', read(reader))
+        # An empty battery (27.3-1.1.21).
+        battery = read("platform/sam/SurfaceSAM.cpp")
+        self.assertIn('setProperty("SurfaceEnding", seconds, 32)', battery)
+        self.assertIn('all->getObject("SurfaceEndAnswer")', battery)
+        for word in ('CFSTR("SurfaceEnding")', 'CFSTR("SurfaceEndAnswer")', 'IOServiceMatching("SurfaceSAM")'):
+            self.assertEqual(program.count(word), 1, word)
+        # The user is asked only by the command, and nothing is sent without their yes.
+        self.assertEqual((program.count("AESendMessage("), program.count("kAEDoNotPromptForUserConsent"), program.count("mayEnd(true)"), program.count("shutDown(true, false)")), (1, 1, 1, 1))
+        self.assertNotIn("shutDown(true, true)", program)
+        body = battery[battery.index("IOReturn SurfaceSAM::setProperties"):]
+        self.assertLess(body.index("kIOReturnNotPrivileged"), body.index("&sooner, true"))
+        self.assertLess(body.index("kIOReturnNotReady"), body.index("&sooner, true"))
         # The angle comes from a program: whoever may not set it is refused before it is looked at.
         body = device[device.index("IOReturn setProperties"):]
         self.assertLess(body.index("kIOReturnNotPrivileged"), body.index("unsigned64BitValue"))
