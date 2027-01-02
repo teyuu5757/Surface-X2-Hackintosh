@@ -57,7 +57,7 @@ static int quietSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     return 0;
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_quiet, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, quietSwitch, "I", "Surface: the balanced mode by need (0, 1, 2)");
-// 27.3-1.1.13, "sysctl debug.surface_idle_clock=1": a group of cores that has no work falls to its lowest clock at once (IdleClock.h), and groups are closed sooner (CpuQuiet). In the balanced mode only.
+// 27.3-1.1.14, "sysctl debug.surface_idle_clock=1": a group of cores that has no work falls to its lowest clock at once (IdleClock.h), and groups are closed sooner (CpuQuiet). In the balanced mode only.
 static int idleWanted = 0;
 static int idleSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {

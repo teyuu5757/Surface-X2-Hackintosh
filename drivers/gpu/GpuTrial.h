@@ -377,18 +377,19 @@ template<class IO, class Pool> struct Trial {
     unsigned offAlive() {
         const unsigned how=io.guard.read(io.guard.on);
         if (!how) return 1;
-        if (how==OffGate::Rehearsed) {io.guard.vote(true);return 2;}
         io.wr(0x1f7e4,1);
         for (unsigned i=0;i<100;i++) {
-            if (!io.rd(0x23b10) && !(io.rd(0x1f7e8)&3)) {io.guard.vote(true);return 2;}
+            if (!io.rd(0x23b10) && !(io.rd(0x1f7e8)&3)) {io.guard.hand(true);return 2;}
             io.delay(1);
         }
-        io.wr(0x1f7e4,0);
         __atomic_add_fetch(&off.closed,1u,__ATOMIC_RELAXED);
+        // In the rehearsal it is on all the same, and that the fence said otherwise is the finding.
+        if (how==OffGate::Rehearsed) {io.guard.hand(true);return 2;}
+        io.wr(0x1f7e4,0);
         return 0;
     }
     // The gate may have been opened in between; the vote is given back all the same.
-    void offDone() {io.guard.vote(false);io.wr(0x1f7e4,0);}
+    void offDone() {io.guard.hand(false);io.wr(0x1f7e4,0);}
     bool stageMemory() {
         if (!mem.build()) return false;
         q.init(mem.at(hfi));
@@ -705,29 +706,41 @@ template<class IO, class Pool> struct Trial {
     bool offLook() {
         const unsigned now=io.ticks();
         if (io.guard.read(io.guard.on)==OffGate::Guarded) offWatch(now);
+        if (off.state==OffState::Rehearsal) offRehearse(now);
         const unsigned want=off.state==OffState::Ended ? 0:io.offWish(off.us);
+        off.waiting=false;
         if (want==off.us) {offAsked=0;return true;}
+        // The rehearsal changes nothing for the GPU, nor does the word that it may sleep in the dark. So these wait for nobody.
+        if (off.state==OffState::Rehearsal) {(void)offEnd();off.state=OffState::Not;offAsked=0;return true;}
+        if (want==OffState::rehearse && !off.us) {
+            off.state=OffState::Rehearsal;off.us=want;off.compares=off.tries=0;offAsked=0;
+            io.guard.store(io.guard.on,OffGate::Rehearsed);
+            return true;
+        }
+        if (off.us==OffState::slumber) {off.state=OffState::Not;off.us=0;(void)io.offNote('+',0);return true;}
+        if (want==OffState::slumber && !off.us) {
+            if (offFirst(want)) {off.state=OffState::On;off.us=want;napNeed=napLeast;napQuiet=0;}
+            return true;
+        }
+        off.waiting=true;
         if (!offAsked) {offAsked=offQuiet=now|1;return true;}
-        // A picture that is late because of this is late once. So it waits for a tenth of a second without work, but not for ever where something is always being drawn.
+        // A picture that is late because of this is late once. So it waits for a tenth of a second without work, or for two seconds where something is always being drawn. But never into a job: that one
+        // would have to begin anew, so while somebody calculates without a pause it waits for him, however long he takes.
         const bool busy=turnip::pending();
         if (busy) offQuiet=now|1;
         const unsigned waited=now-offAsked;
         if (off.state==OffState::Ended ? busy && waited<1000000:busy || (now-offQuiet<100000 && waited<2000000)) return true;
         offAsked=0;
-        if (off.state==OffState::Rehearsal) {(void)offEnd();off.state=OffState::Not;return true;}
-        if (want==OffState::rehearse && !off.us) {
-            off.state=OffState::Rehearsal;off.us=want;
-            io.guard.store(io.guard.on,OffGate::Rehearsed);
-            return true;
-        }
-        if (want==OffState::rehearse) return offTurn(0);
-        // The word is on the disk before GX goes off for the first time. If it is still there at a later start, the machine ended meanwhile.
-        if (want && !off.us) {
-            // Nor after a rehearsal that has found somebody without a vote.
-            if (io.guard.read(io.guard.refused)) {offFail(OffState::NoVote);return true;}
-            if (const unsigned why=io.offNote('?',want)) {off.state=OffState::Ended;off.why=why;return true;}
-        }
-        return offTurn(want);
+        if (want && !off.us && !offFirst(want)) return true;
+        return offTurn(want<OffState::least ? 0:want);      // first back to what it was
+    }
+    // The word is on the disk before GX goes off for the first time. If it is still there at a later start, the machine ended meanwhile.
+    bool offFirst(unsigned want) {
+        // Not after a rehearsal that has found somebody without a vote.
+        if (io.guard.read(io.guard.refused)) {offFail(OffState::NoVote);return false;}
+        const unsigned why=io.offNote('?',want);
+        if (why) {off.state=OffState::Ended;off.why=why;}
+        return !why;
     }
     bool offTurn(unsigned want) {
         offWanted=want;
@@ -738,6 +751,74 @@ template<class IO, class Pool> struct Trial {
         io.turnipFar(domain.cb+Gfx*page,true);
         if (!want && off.state!=OffState::Ended) {off.state=OffState::Not;(void)io.offNote('+',0);}
         return true;
+    }
+    // The whole GPU goes down while the display is dark and nobody has had a job for it for a while (GpuOff.h, slumber). The way down is the one of every shutdown, as far as the GMU's sleep, and then that of
+    // a recovery; the way up is a recovery's. Meanwhile this thread waits here, the gate is closed, and who has a job waits in the core (turnip::doze). The part around it, with the SMMU, stays on, as
+    // in a recovery. A job in the dark wakes it at once; if that comes soon, the next time has to be quiet for twice as long.
+    static constexpr unsigned napLeast=2000000, napMost=64000000;
+    unsigned napNeed=napLeast, napQuiet=0, napBusy=0;
+    bool napLook() {
+        if (off.us!=OffState::slumber || !io.resting()) {napQuiet=0;return true;}
+        const unsigned now=io.ticks(),busy=turnip::load().busyUs;
+        if (!napQuiet || turnip::pending() || busy!=napBusy) {napQuiet=now|1;napBusy=busy;return true;}
+        if (now-napQuiet<napNeed) return true;
+        napQuiet=0;
+        return !turnip::doze() || nap();
+    }
+    bool nap() {
+        const unsigned begin=io.ticks();
+        // Nothing of this goes to the disk, which rests as well: a start writes some twenty times.
+        io.silent(true);
+        revival={};
+        revival.why=Revival::Switch;
+        turnip::halt(true);
+        const bool soft=napSleep();
+        // Where it went wrong is gone once the GMU starts anew: the reason and the last step of a shutdown.
+        if (!soft) off.napWhy=drain.why|(oob ? 0:1u<<8);
+        // If the GMU did not do it, it is done as in a recovery, and not tried again. Once GX has been let go (oob) it may be off at any moment, and nothing of it is touched any more.
+        bool good=turnipDark(oob && !(io.rd(0x1f7e8)&3),true);
+        if (good) {
+            io.guard.store(io.guard.on,OffGate::Guarded);
+            const unsigned down=io.ticks();
+            if (off.napDown<down-begin) off.napDown=down-begin;
+            ++off.naps;
+            io.offSay(off);
+            while (soft && !io.leaving() && io.resting() && !turnip::wanted() && io.offWish(off.us)==OffState::slumber) {turnip::rest(20);(void)turnip::lifted();}
+            const unsigned up=io.ticks();
+            good=turnipStir() && turnipAgain();
+            const unsigned end=io.ticks();
+            if (good && off.napUp<end-up) off.napUp=end-up;
+            if (!good) off.napWhy|=revival.step<<12|sub<<16;
+            off.napMs+=(up-down)/1000;
+            napNeed=up-down>=napMost ? napLeast:up-down>=10000000 ? napNeed:napNeed*2<napMost ? napNeed*2:napMost;
+        } else off.napWhy|=revival.step<<12;
+        io.silent(false);
+        if (!good || !soft || io.guard.read(io.guard.refused)) offFail(io.guard.read(io.guard.refused) ? OffState::NoVote:OffState::NoAnswer);
+        if (!good && !turnipRevive(Revival::Power)) return false;
+        off.us=off.state==OffState::Ended ? 0:OffState::slumber;
+        io.turnipFar(domain.cb+Gfx*page,true);
+        return true;
+    }
+    // shutdown() as far as the GMU's sleep, in which it has taken the power of GX and its votes back.
+    bool napSleep() {
+        drain={};
+        drain.start=io.ticks();
+        const bool drained=finishRing() && faultFree() && drainBus() && faultFree();
+        if (!drained) return false;
+        oob=false;
+        io.wr(0x1f994,1u<<31);
+        drain.afterDrop=io.rd(0x3c46);
+        return drain.afterDrop!=~0u && waitIdle() && faultFree() && idleBus() && faultFree() && sleepGmu() && collapsed() && stoppedBus() && faultFree();
+    }
+    // What offWatch() does when GX has been off, while it is on for certain. A register that differs here changes by itself, and would be taken for one that was lost.
+    static constexpr unsigned offChecks=17;
+    unsigned offCheckAt=0;
+    void offRehearse(unsigned now) {
+        if (off.compares>=offChecks || turnip::pending() || (off.compares && now-offCheckAt<1000000) || !offHold()) return;
+        offCheckAt=now;
+        if (!offCompare(!off.compares)) ++off.tries;
+        ++off.compares;
+        offLet();
     }
     void offWatch(unsigned now) {
         off.look((io.rd(0x1f7e8)&3)!=0,now);
@@ -865,6 +946,7 @@ template<class IO, class Pool> struct Trial {
         unsigned why=0, step=0, us=0, powered=0;
         unsigned busy=0, read=0, written=0, fault=0, irq=0;                             // what the GPU was at
         unsigned late=0, votes=0, rail=0, asleep=0, awake=0, reset=0;                   // LATE: of the bus's four answers, those that did not come
+        bool slept=false;                                                               // the power sequencer, and has to be woken
         turnip::Given given{};
         turnip::Report report{};
     } revival{};
@@ -883,7 +965,7 @@ template<class IO, class Pool> struct Trial {
         // Once the graphics part is off, a look at its registers ends the machine. Where it may go off by itself it has to be held first; if the GMU does not answer any more, nothing of it is touched
         // until it has been started anew.
         if (why!=Revival::Switch && io.guard.read(io.guard.on)==OffGate::Guarded) offFail(OffState::Hung);
-        const bool on=offEnd() && !(io.rd(0x1f7e8)&3);
+        const bool on=offEnd() && oob && !(io.rd(0x1f7e8)&3);
         r.powered=on;
         if (on) {
             r.busy=io.rd(0x12);r.read=io.rd(0x806);r.written=io.rd(0x807);r.fault=io.rd(0x8b5);r.irq=io.rd(0x6a);
@@ -895,7 +977,8 @@ template<class IO, class Pool> struct Trial {
         durable=io.recordRevival(*this) && durable;
         return ok;
     }
-    bool turnipDark(bool on) {
+    // STAYS: it is not to start again yet; turnipStir() is for later then.
+    bool turnipDark(bool on,bool stays=false) {
         auto &r=revival;
         r.step=Revival::Halted;
         const auto late=[&](unsigned word,unsigned bits,unsigned bit) {
@@ -936,7 +1019,12 @@ template<class IO, class Pool> struct Trial {
         if (!(io.rd(0x1f7e8)&1)) return false;
         engine=false; cpStopped=true;
         r.step=Revival::Dark;
-        if (slept) {
+        r.slept=slept;
+        return stays || turnipStir();
+    }
+    bool turnipStir() {
+        auto &r=revival;
+        if (r.slept) {
             unsigned still=0;
             io.wr(0x23b07,2);
             const bool woke=pollStop(0x23b08,2,2,r.awake) && pollStop(RsccBusy,~0u,0,still);
@@ -1016,7 +1104,7 @@ template<class IO, class Pool> struct Trial {
             turnipShow();
             io.turnipTune(*this);
             io.turnipNote();
-            if (!offLook()) {turnip::stop();otherEnd=4;break;}
+            if (!offLook() || !napLook()) {turnip::stop();otherEnd=4;break;}
             io.offSay(off);
             // What the core says of itself: every ten seconds in the first minute, every minute after.
             const unsigned now=io.ticks();

@@ -77,7 +77,7 @@ struct Scmi {
 // is written here: no address is taken from an answer.
 struct FastChannel {
     static constexpr uint64_t second = 0x1a980000;
-    // 27.3-1.1.13. The first cluster's. The firmware of this machine named it once when it was asked (cpufast n=0 w0=5 w1=0 w2=0x19980118 w3=0 w4=4 w5=0x1998011c w6=0 w7=15): four bytes in the page whose
+    // 27.3-1.1.14. The first cluster's. The firmware of this machine named it once when it was asked (cpufast n=0 w0=5 w1=0 w2=0x19980118 w3=0 w4=4 w5=0x1998011c w6=0 w7=15): four bytes in the page whose
     // word 0x104 rings for the messages (Scmi::mailbox), 0x1000 bytes that this driver has used since 27.3-0.0.4. Nobody had written these two words when this was written.
     static constexpr uint64_t first = Scmi::mailbox;
     static constexpr unsigned level = 0x118, bell = 0x11c;

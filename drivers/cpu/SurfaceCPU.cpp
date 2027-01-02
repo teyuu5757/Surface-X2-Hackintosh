@@ -122,7 +122,7 @@ private:
     void remember();
     bool load(unsigned (&busy)[clusters], unsigned (&together)[clusters]) { return load(busy, together, regular); }
     bool load(unsigned (&busy)[clusters], unsigned (&together)[clusters], Account &a);
-    // 27.3-1.1.13 (IdleClock.h). CHANGED is the scheduler's call, at every change of a thread; LISTEN begins and ends it.
+    // 27.3-1.1.14 (IdleClock.h). CHANGED is the scheduler's call, at every change of a thread; LISTEN begins and ends it.
     static void changed(perfcontrol_event event, uint32_t cpu, uint64_t now, uint32_t flags, struct perfcontrol_thread_data *off, struct perfcontrol_thread_data *on, struct perfcontrol_cpu_counters *,
                         uint64_t *);
     static bool idles(unsigned cpu);
@@ -762,7 +762,7 @@ int SurfaceCPU::seen(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     return SYSCTL_OUT(req, text, strlen(text) + 1);
 }
 
-// 27.3-1.1.13. The first group's own two words, each step behind the one before (firstSwitch). Everything else is set by message meanwhile, and the level that was set comes back.
+// 27.3-1.1.14. The first group's own two words, each step behind the one before (firstSwitch). Everything else is set by message meanwhile, and the level that was set comes back.
 void SurfaceCPU::firstStep(unsigned to)
 {
     using surface6::FastChannel;

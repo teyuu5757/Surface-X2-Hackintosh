@@ -861,7 +861,7 @@ extern "C" kern_return_t surface_host_start(kmod_info_t *, void *)
     UsbRestDriver::guard = IOLockAlloc();
     UsbRestDriver::rail = IOLockAlloc();
     UsbRestDriver::turns = IOLockAlloc();
-    if (UsbRestDriver::guard && UsbRestDriver::rail && UsbRestDriver::turns) sysctl_register_oid(&sysctl__debug_surface_usb_rest);
+    if (UsbRestDriver::guard && UsbRestDriver::rail && UsbRestDriver::turns) { sysctl_register_oid(&sysctl__debug_surface_usb_rest); UsbRestDriver::start(); }
 #endif
     return KERN_SUCCESS;
 }

@@ -8,6 +8,19 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.14 (2027-01-02)
+
+**The fourth batch for a more economical balanced mode: a group of cores without work can fall to its lowest clock at once, the disk stays out of its deep rest while somebody uses the machine, and the whole GPU can be taken down while the display is dark. The first and the last are new switches, off at the start.**
+
+- **Cores without work fall at once**, `debug.surface_idle_clock`, 0 at the start. Until now the driver looked every 8 ms; now the scheduler tells it of every change of a thread. When the last core of a group goes idle the group falls to its lowest clock, and the first core with work brings the clock back. Only in the balanced mode. On the model the processor takes 0.54 W instead of 0.60 W while a film plays [host]. `debug.surface_idle_seen` shows how often it happened.
+- **The slower group's clock can be set without a message, too**, `debug.surface_clock_first`, 0 at the start and switched on a step at a time: 1 only reads, 2 writes the level that is in use already, 3 writes another one. Before each write a word goes to the disk, so that after a machine that stood still the next start does not try again.
+- **The disk takes only its light rest while somebody is there.** The deep rest is allowed 10 seconds after the last touch, key or movement of the pointer, and the first touch wakes the disk beforehand. Opening a program then no longer waits some 30 ms for it; the price is 45 mW at the most [inferred]. Keys of the keyboard cover and programs that start by themselves do not count. `debug.surface_disk_rest` has a new value 4: the deep rest always, as in 1.1.13.
+- **An empty USB port at rest** is looked at less and less often, from every 50 ms to every 500 ms. `debug.surface_usb_rest` is still 0 at the start.
+- **The whole GPU goes down while the display is dark**, the new value 2 of `debug.surface_gpu_off`: after 2 seconds without a job, and it is started again for the next one, which should take 30 to 40 ms [inferred]. 0 at the start, never tried on the machine yet; it can save about 0.1 W at the most [inferred].
+- **Beside a film another program's first job for the GPU no longer runs at the low clock to its end.** "150 ms without a job" was counted for all programs together, and a film hands in jobs all the time, so nobody else ever had such a rest: half a millisecond of work took 0.95 to 1.75 ms [measured, 1.1.10]; that this is why was read in the code [inferred]. Now each program's own rest counts.
+- **The rehearsal of the GPU's switching off (`debug.surface_gpu_off=1`) counts who was there**: what let each access through, and the registers that are checked after a real one are compared 17 times. Until now it could say that nobody was refused, but not whether anybody had come.
+- The core is unchanged [host].
+
 ## 27.3-1.1.13 (2027-01-02)
 
 **The charge limit that is set in macOS reaches the Surface's controller from the start on.**
@@ -16,6 +29,10 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - Good to know: with the limit on and more than 80 % in the battery, it is emptied down to 80 % first, also on the charger [upstream docs]. If macOS has no limit and the system says so at the start, a limit that was set in Windows may be switched off [inferred]. With `debug.surface_charge=0` the SAM is told nothing any more.
 - **When the video unit's firmware fails, its last messages are kept in the journal**, so that the cause can be seen the next time.
 - The core is unchanged [host].
+- Confirmed on the Surface [measured]:
+  - Six seconds after the start the 80 % that is set in macOS was with the SAM, which took it and read back 80 %, without an error. After that the battery was emptied with about 1.2 A, on the charger. Whether it stops at 80 % has not been seen yet.
+  - On a still desktop both groups of cores are at 902 MHz for 93 to 98 % of the time (two looks of 12 seconds). In 1.1.11, with `debug.surface_quiet` at 0, the faster group stayed at 4032 MHz.
+  - With a film in the browser the whole machine takes 9.6 to 9.8 W (two looks of 15 seconds). It ran from the battery then, so this is not directly comparable with the 10.4 to 12.7 W measured on the charger before.
 
 ## 27.3-1.1.12 (2027-01-02)
 

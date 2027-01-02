@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// 27.3-1.1.13, debug.surface_idle_clock. A group of cores takes power for its clock alone, also while none of them has work. When its last core goes idle its clock falls to the lowest at once, and the
+// 27.3-1.1.14, debug.surface_idle_clock. A group of cores takes power for its clock alone, also while none of them has work. When its last core goes idle its clock falls to the lowest at once, and the
 // first core that has work again brings back the one that it had.
 //
 // Who tells of it: the scheduler, at each change of the thread on a core (sched_perfcontrol_register_callbacks, osfmk/arm/machine_routines_common.c; Apple's own governor gets its news there). No patch

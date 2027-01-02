@@ -63,6 +63,7 @@ struct Shared {
     const char *lines;
     unsigned lineBytes;
     unsigned inputAt, calm;     // 27.3-1.1.11: when somebody has touched the display or moved the pointer last, in milliseconds of uptime (InputSign.h); the processors have been lowered (SurfaceCPU.cpp)
+    const void *diskSleeps;     // 27.3-1.1.14: while the internal disk may be in its deep rest, whom to wake when somebody touches the machine (SurfaceNVMe.cpp, InputSign.h). Else null
     unsigned litAt;             // 27.3-1.1.8: when the display began to come on last, in milliseconds of uptime, before its first picture (SurfaceDisplay.cpp). X1EWifi.cpp looks
 
     static unsigned read(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_ACQUIRE); }

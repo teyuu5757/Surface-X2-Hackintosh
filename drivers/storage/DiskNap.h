@@ -11,6 +11,7 @@ struct DiskNap {
     unsigned pauses[4];         // of up to 100 ms, up to a second, up to ten, and longer
     uint64_t lightUs, deepUs;   // at rest, if the disk does as it was told: behind the first time, and behind the second
     uint64_t from;              // since when there has been nothing to do, 0: there is something
+    unsigned woken;             // how often it was brought out of its deep rest because somebody touched the machine
     unsigned asked, said[8];    // how often it was asked, and how often it was in which state; of each look that found it with nothing to do
 
     // LIGHT, DEEP: after so many milliseconds it goes there, 0: it does not.
@@ -24,6 +25,12 @@ struct DiskNap {
         if (!first || us <= first) return;
         if (down && us > down) { lightUs += down - first; deepUs += us - down; } else lightUs += us - first;
     }
+    // 27.3-1.1.14. Somebody is at the machine: no deep rest then, whose end takes 30 ms, for it saves 45 mW at the most beside the light one (by the disk's maker). A film has nobody who
+    // touches anything. INPUTAT: when that was last, 0: never; it may be a moment younger than NOW. Milliseconds.
+    static constexpr int stays = 10000;
+    static bool person(unsigned inputAt, unsigned now) { return inputAt && int(now - inputAt) < stays; }
+    // It has been without work so long that it is in its deep rest.
+    bool isDeep(uint64_t now, unsigned deep) const { return from && deep && now > from && now - from >= uint64_t(deep) * 1000; }
     void rests(uint64_t now) { if (!from) from = now ? now : 1; }
     void heard(unsigned state) { ++asked; ++said[state & 7]; }
 };

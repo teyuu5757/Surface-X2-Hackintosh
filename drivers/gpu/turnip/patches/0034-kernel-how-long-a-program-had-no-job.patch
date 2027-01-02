@@ -1,0 +1,116 @@
+SPDX-License-Identifier: MIT
+
+kernel: how long a program had no job before the one it hands in
+
+Who asked is told of every job that goes on a program's ring (0022), to have the GPU's clock up in time for the first one after a rest. It took the time since
+the last job of anybody. With a film playing there is always one, every 16 to 42 ms, so another program's first job after seconds did not count as one, and ran
+at the film's low clock for its whole length. Now each program's own rest is told.
+
+diff --git a/kernel/GpuDevice.h b/kernel/GpuDevice.h
+index 5673e69..7103ea9 100644
+--- a/kernel/GpuDevice.h
++++ b/kernel/GpuDevice.h
+@@ -107,6 +107,7 @@ struct GpuConnection {
+     size_t capacity=0,free_from=0;                     /* no free entry below free_from */
+     GpuJob *first=nullptr,*last=nullptr;               /* unfinished, in the order of submission */
+     uint64_t submitted=0;
++    uint64_t handed=0;                                 /* when a job of its went on a program's ring the last time */
+     uint64_t used=0;                                   /* the GPU time its jobs have had, as GpuRings counts it */
+     uint64_t usual=GpuNsToAbs(16000000);               /* what one of its jobs needs: the last long one, and half of what it was with every shorter one */
+     uint32_t on[GpuRings::Count]={};                   /* its jobs on each ring; written under the scheduler's completion() */
+@@ -158,7 +159,7 @@ public:
+     /* GpuScheduler::whenNoticed. */
+     void whenNoticed(void (*noticed)()) {scheduler_.whenNoticed(noticed);}
+     /* GpuScheduler::whenHanded. */
+-    void whenHanded(void (*handed)()) {scheduler_.whenHanded(handed);}
++    void whenHanded(void (*handed)(uint64_t rested)) {scheduler_.whenHanded(handed);}
+     /* The fence interrupt. */
+     void completed() {if(started_)scheduler_.complete(GpuPrice::RingsInterrupt);}
+     /* Soon after it, on a thread: references go, waiting jobs get their turn. */
+diff --git a/kernel/GpuScheduler.cpp b/kernel/GpuScheduler.cpp
+index 700e202..e8208a7 100644
+--- a/kernel/GpuScheduler.cpp
++++ b/kernel/GpuScheduler.cpp
+@@ -78,7 +78,11 @@ IOReturn GpuScheduler::emit(GpuJob *job,unsigned on)
+         lane.running.add(job);
+         __atomic_fetch_add(&lane.jobs,1,__ATOMIC_RELAXED);
+     }
+-    if(on!=GpuRings::Desktop)if(void (*const handed)()=__atomic_load_n(&handed_,__ATOMIC_ACQUIRE))handed();
++    if(on!=GpuRings::Desktop) {
++        const uint64_t now=GpuNow(),before=job->owner->handed;
++        job->owner->handed=now;
++        if(void (*const handed)(uint64_t)=__atomic_load_n(&handed_,__ATOMIC_ACQUIRE))handed(before?now-before:UINT64_MAX);
++    }
+     return kIOReturnSuccess;
+ }
+ 
+diff --git a/kernel/GpuScheduler.h b/kernel/GpuScheduler.h
+index 718c785..75006a0 100644
+--- a/kernel/GpuScheduler.h
++++ b/kernel/GpuScheduler.h
+@@ -88,8 +88,9 @@ public:
+     GpuSpin &completion() {return completion_;}
+     /* Called whenever complete() found that something was done: from any context, the fence interrupt's too, so it may take no lock. */
+     void whenNoticed(void (*noticed)()) {__atomic_store_n(&noticed_,noticed,__ATOMIC_RELEASE);}
+-    /* Called for each job that emit() put on a program's ring, not for the desktop's: on the program's thread, under the caller's lock. */
+-    void whenHanded(void (*handed)()) {__atomic_store_n(&handed_,handed,__ATOMIC_RELEASE);}
++    /* Called for each job that emit() put on a program's ring, not for the desktop's: on the program's thread, under the caller's lock.
++     * RESTED: how long that program had none before, whatever the others do, or UINT64_MAX for its first. */
++    void whenHanded(void (*handed)(uint64_t rested)) {__atomic_store_n(&handed_,handed,__ATOMIC_RELEASE);}
+     /* Under completion(): the first job of the ring that has had work longest, and how many are on all of them. */
+     const GpuJob *oldest(unsigned *jobs,uint64_t *since) const
+     {
+@@ -124,7 +125,7 @@ private:
+     uint64_t placed_=0;                                /* jobs put on the rings */
+     bool halted_=false;
+     void (*noticed_)()=nullptr;
+-    void (*handed_)()=nullptr;
++    void (*handed_)(uint64_t)=nullptr;
+     unsigned ringFor(GpuJob *) const;
+     unsigned freeRing() const;
+     unsigned sharedRing(const GpuJob *) const;
+diff --git a/tests/kernel/gpu-device.cpp b/tests/kernel/gpu-device.cpp
+index 8277c2b..37db7ee 100644
+--- a/tests/kernel/gpu-device.cpp
++++ b/tests/kernel/gpu-device.cpp
+@@ -792,20 +792,38 @@ static void brief()
+ static void handedIn()
+ {
+     static unsigned told;
++    static uint64_t rested;
+     told=0;
+     Rig rig;
+-    rig.device.whenHanded([] {++told;});
++    rig.device.whenHanded([](uint64_t time) {++told;rested=time;});
+     Client a(rig,"a"),server(rig,"server",true);
+     const auto aq=a.queue(),sq=server.queue();
+     for(uint32_t i=0;i<3;++i)server.submit(sq.handle,{{server.ib(1+i)}});
+     rig.work();
+     CHECK(!told);
+     a.submit(aq.handle,{{a.ib(10)}});
+-    CHECK(told==1);
++    CHECK(told==1 && rested==UINT64_MAX);              /* its first */
+     for(uint32_t i=0;i<4;++i)a.submit(aq.handle,{{a.ib(11+i)}});
+     CHECK(told==2);                                    /* the others wait in the line */
+     rig.work();
+     CHECK(told==5);
++    /* How long each had none, whatever the others do meanwhile. */
++    Client b(rig,"b");
++    const auto bq=b.queue();
++    const uint64_t from=GpuNow();
++    for(uint32_t i=0;i<10;++i) {
++        b.submit(bq.handle,{{b.ib(20+i)}});
++        CHECK(i?rested<GpuNow()-from:rested==UINT64_MAX);
++        rig.work();
++        GpuSleepUs(2000);
++    }
++    const uint64_t passed=GpuNow()-from;
++    a.submit(aq.handle,{{a.ib(30)}});
++    CHECK(told==16 && rested>=passed);
++    rig.work();
++    b.submit(bq.handle,{{b.ib(31)}});
++    CHECK(told==17 && rested<passed);
++    rig.work();
+ }
+ 
+ /* The desktop's jobs go in the middle of everybody's, and never behind one. */

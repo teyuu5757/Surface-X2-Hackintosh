@@ -102,8 +102,9 @@ class TurnipReport(unittest.TestCase):
         words = (ROOT / "drivers/gpu/GpuOff.h").read_text()
         words = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', words[words.index("return snprintf(text,room,"):].split(";")[0])).replace("%u", "%d")
         lines = kernel_format("M7 turnip off note=") .replace("%c", "%s") % ("?", 300, 0, 0, 7000)
-        lines += kernel_format("M7 turnip off %s") % (words % (2, 0, 300, 900, 400, 60000, 41000, 12, 3, 140, 1, 0, 0, 0, 0, 0, 0, 390, 39000, 180), 70000)
-        lines += kernel_format("M7 turnip off %s") % (words % (3, 7, 0, 900, 400, 60000, 41000, 12, 3, 140, 1, 2, 0x80000e01, 1, 0x10062, 5, 0, 390, 39000, 180), 80000)
+        lines += kernel_format("M7 turnip off %s") % (words % (2, 0, 300, 900, 400, 60000, 41000, 12, 3, 140, 1, 0, 0, 0, 0, 0, 0, 390, 39000, 180, 0, 0, 0, 0, 0, 900, 800, 7000, 60, 50, 17, 2, 0), 70000)
+        lines += kernel_format("M7 turnip off %s") % (words % (3, 7, 0, 900, 400, 60000, 41000, 12, 3, 140, 1, 2, 0x80000e01, 1, 0x10062, 5, 0, 390, 39000, 180, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 80000)
+        lines += kernel_format("M7 turnip off %s") % (words % (2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 90000, 21000, 38000, 0x10c, 0, 0, 0, 0, 0, 0, 0, 0x30), 90000)
         off = read(asked + lines)["off"]
         self.assertEqual((off[0]["note"], off[1]["entries"], off[1]["wakemost"], off[2]["refusedat"], off[2]["at"]), ("?", 400, 180, 0x80000e01, 80000))
         with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(io.StringIO()) as told:
@@ -111,6 +112,8 @@ class TurnipReport(unittest.TestCase):
             path.write_text(asked + steps + lines)
             REPORT["main"]([str(path)])
         for what in ("it begins, after 300 us", "41000 of 60000 ms; 390 jobs found it off and waited 100 us each, 180 at the most", "given up for this start, for somebody came", "2 ACCESSES WITHOUT A VOTE, the last a write of e01",
+                     "in use, taken down as a whole while the display is dark", "taken down 4 times, 90000 ms in all; 21000 us for the way down and 38000 us for the way up", "it went wrong there: 10c", "waits for the trial of the interrupt (four minutes on the first start of a version), a pause",
+                     "a vote of the thread 900, of the interrupt 800, the fence 7000, a change of rings 60, not of the part that goes off 50; compared 17 times, 2 times not as before",
                      "the first 62 of pipe 1: 5, now 0"):
             self.assertIn(what, told.getvalue())
         self.assertIn("lost a step for it", said.getvalue())

@@ -113,7 +113,7 @@ uint32_t start(const Setup &,Report &);
 // From the service thread, about every millisecond while there is work and more rarely without, or if the interrupt is relied on. Stands in for
 // it: jobs that ended, a switch of rings that is done. false: the GPU does not go on (hang), and either halt() and revive() follow, or stop().
 bool round();
-// 27.3-1.0.12. The service thread's rest between two calls of round(), MS at most. A program's job that comes after RestNs without one ends it, and
+// 27.3-1.0.12. The service thread's rest between two calls of round(), MS at most. A job of a program that has had none for RestNs ends it, and
 // lifted() is true once then: its work would find the GPU's clock at the lowest step (GpuScale.h, lifts). The desktop's own jobs do neither.
 constexpr uint64_t RestNs=150000000;
 void rest(uint32_t ms);
@@ -124,6 +124,10 @@ void hurry();
 uint32_t alone();
 // 27.3-1.1.12: how often a write for a new job found the GPU off, and how long it took until one was taken, in microseconds: in all and at the most.
 struct Wakes {uint32_t count,sum,most;};
+// The GPU is put to sleep as a whole (../GpuTrial.h, napLook). DOZE: nobody gives it a job from now on; false: somebody is at it, and nothing has changed. Who has a job for it waits, and is WANTED. Then
+// halt() and, when it is to come back, revive(), which lets everybody go on; or stop().
+bool doze();
+bool wanted();
 Wakes wakes();
 // 27.3-0.8.2. Why round() was false: a register did not take a write of the driver's; a switch of rings has taken five seconds, for a program's work
 // does not make room; the command processor stood still for as long with nothing busy behind it.

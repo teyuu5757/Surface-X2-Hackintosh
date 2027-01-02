@@ -155,7 +155,7 @@ static int easeSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_ease,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,easeSwitch,"I","Surface GPU: the clock by need in the balanced mode, the percent of their time that pictures may take, or 0");
 
 // debug.surface_gpu_off (GpuOff.h): the GPU may switch itself off when it has had nothing to do for so many microseconds, 100 to 20000. 1: a rehearsal, in which it stays on and accesses without a vote are only
-// counted. 0, as at every start: it never does.
+// counted. 2: while the display is dark and nobody has a job for it, it is taken down as a whole. 0, as at every start: it never does.
 static int offSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
     const int now=int(__atomic_load_n(&m7::offWished,__ATOMIC_ACQUIRE));

@@ -92,7 +92,9 @@ struct UsbRestDriver {
     using Rest = UsbRestPort::Rest;
     using Rule = UsbRestPort::Rule;
     static inline IOLock *guard = nullptr;                  // of WANTED and the ports' RUNNING, and the service threads sleep on it
+    static constexpr unsigned atStart = 0;                  // the level a minute after the start. 0 until somebody has plugged something into a socket whose controller rests
     static inline unsigned wanted = 0;                      // the level
+    static inline bool told = false;                        // root has written it
     static inline IOLock *turns = nullptr;                  // of a controller's run bit and of what macOS's driver is told (GOES). Nothing is taken behind it
     static inline IOLock *rail = nullptr;                   // of SUPPLY, HELD and the ports' CALM. Taken before GUARD, never behind it
     static inline UsbRestSupply supply{};
@@ -254,8 +256,54 @@ struct UsbRestDriver {
                 if (calm != p.calm) { IOLockLock(rail); p.calm = calm; IOLockUnlock(rail); }
             }
             if (!p.which) look();
-            IOSleep(50);
+            IOSleep(p.rule.pace());
         }
+    }
+    // The level: by root, or by BEGIN. Not before there is a volume for the words, and not if a start has ended on one of them.
+    static int choose(unsigned on)
+    {
+        if (on && !startsFromDisk()) return ENOTSUP;
+        IOLockLock(guard);
+        if (on && !shared && platform.find(5)) shared = platform.shared();
+        int err = on && !shared ? ENXIO : 0;
+        for (auto &p : ports) {
+            char old[surface6::DataNote::size + 1];
+            if (!on || err || p.running) continue;
+            if (!(err = note(p.which, old, false)) && strncmp(old + 2, "fine", 4)) err = EBUSY;
+            if (err == ENOENT) err = 0;
+            thread_t t;
+            if (!err && kernel_thread_start(run, &p, &t) == KERN_SUCCESS) { p.running = true; thread_deallocate(t); }
+            else if (!err) err = ENOMEM;
+        }
+        if (!err && on == 2 && !listens) {
+            char old[surface6::DataNote::size + 1];
+            if (!(err = surface6::DataNote::read(supplyNote, old)) && strncmp(old, "cx fine", 7)) err = EBUSY;
+            if (err == ENOENT) err = 0;
+            // Before the system sleeps or ends the supply has to be back.
+            if (!err && !(listens = registerPrioritySleepWakeInterest(heard, nullptr, nullptr) != nullptr)) err = ENOMEM;
+        }
+        if (!err) __atomic_store_n(&wanted, on, __ATOMIC_RELEASE);
+        IOLockWakeup(guard, &wanted, false);
+        IOLockUnlock(guard);
+        return err;
+    }
+    // A minute after the start, if that is how it is to be (ATSTART) and root has not said anything.
+    static void begin(void *, wait_result_t)
+    {
+        int err = EAGAIN;
+        while (now() < 10 * Rule::early) {
+            IOSleep(5000);
+            if (now() < Rule::early) continue;
+            if (__atomic_load_n(&told, __ATOMIC_ACQUIRE)) { err = 0; break; }
+            if (!(err = choose(atStart)) || err == ENOTSUP || err == EBUSY) break;
+        }
+        if (err && shared) platform.line("Surface M64 usbreststart why=%d at=%u\n", err, now());
+        (void)thread_terminate(current_thread());
+    }
+    static void start()
+    {
+        thread_t t;
+        if (atStart && kernel_thread_start(begin, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);
     }
     static int serve(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     {
@@ -266,31 +314,8 @@ struct UsbRestDriver {
             if (!req->newlen || req->newlen >= sizeof(word)) return EINVAL;
             if ((err = SYSCTL_IN(req, word, req->newlen))) return err;
             if (word[0] < '0' || word[0] > '2' || word[1]) return EINVAL;
-            const unsigned on = unsigned(word[0] - '0');
-            if (on && !startsFromDisk()) return ENOTSUP;
-            IOLockLock(guard);
-            if (on && !shared && platform.find(5)) shared = platform.shared();
-            err = on && !shared ? ENXIO : 0;
-            for (auto &p : ports) {
-                char old[surface6::DataNote::size + 1];
-                if (!on || err || p.running) continue;
-                if (!(err = note(p.which, old, false)) && strncmp(old + 2, "fine", 4)) err = EBUSY;
-                if (err == ENOENT) err = 0;
-                thread_t t;
-                if (!err && kernel_thread_start(run, &p, &t) == KERN_SUCCESS) { p.running = true; thread_deallocate(t); }
-                else if (!err) err = ENOMEM;
-            }
-            if (!err && on == 2 && !listens) {
-                char old[surface6::DataNote::size + 1];
-                if (!(err = surface6::DataNote::read(supplyNote, old)) && strncmp(old, "cx fine", 7)) err = EBUSY;
-                if (err == ENOENT) err = 0;
-                // Before the system sleeps or ends the supply has to be back.
-                if (!err && !(listens = registerPrioritySleepWakeInterest(heard, nullptr, nullptr) != nullptr)) err = ENOMEM;
-            }
-            if (!err) __atomic_store_n(&wanted, on, __ATOMIC_RELEASE);
-            IOLockWakeup(guard, &wanted, false);
-            IOLockUnlock(guard);
-            if (err) return err;
+            __atomic_store_n(&told, true, __ATOMIC_RELEASE);
+            if ((err = choose(unsigned(word[0] - '0')))) return err;
         }
         IOLockLock(guard);
         int n = snprintf(text, sizeof(text), "v=1 wanted=%u plugs=%x", wanted, shared ? surface6::Shared::read(shared->plugs) : 0);
