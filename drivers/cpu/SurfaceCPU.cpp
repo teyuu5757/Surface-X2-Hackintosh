@@ -160,6 +160,7 @@ private:
     unsigned asleep;                     // the system is going to sleep
     unsigned firstWhy;                   // why the first group's way was given up, 0: not
     static inline SurfaceCPU *told;      // who hears of the changes
+    unsigned silent;                     // a bit for each core that has been asked for its clock and has not answered yet
     bool lost[clusters];                 // the last message about the level has failed, and it may be another one than governor[].at: the next look sets it, whatever it is
     bool direct[clusters], governed[clusters], known, noFast, again;      // AGAIN: the last start broke off in a step, for the first time
     surface6::TrialNoteOf<surface6::DataNote> trial{};
@@ -386,12 +387,17 @@ bool SurfaceCPU::levels()
     return true;
 }
 
-// The clock of the cores FROM to TO, one after the other. False: a core did not answer.
+// The clock of the cores FROM to TO, one after the other. False: a core did not answer, now or the last time.
 bool SurfaceCPU::measureAll(unsigned from, unsigned to)
 {
     for (unsigned i = from; i < to; ++i) {
         auto &w = work[i];
         mhz[i] = 0;
+        // 27.3-1.1.17: one that did not still has the address, and its late answer would count as the one to this question, with the clock from before.
+        if (silent >> i & 1) {
+            if (!__atomic_load_n(&w.done, __ATOMIC_ACQUIRE)) return false;
+            silent &= ~(1u << i);
+        }
         __atomic_store_n(&w.done, 0u, __ATOMIC_RELEASE);
         // The kernel does not send a call to the core that asks.
         const bool on = ml_set_interrupts_enabled(false);
@@ -400,9 +406,8 @@ bool SurfaceCPU::measureAll(unsigned from, unsigned to)
         else sent = cpu_xcall(int(i), measure, &w);
         ml_set_interrupts_enabled(on);
         if (sent != KERN_SUCCESS) continue;
-        // The core still has the address: after a silence it is never asked again.
         for (unsigned t = 0; !__atomic_load_n(&w.done, __ATOMIC_ACQUIRE); ++t) {
-            if (t == 100) return false;
+            if (t == 100) { silent |= 1u << i; return false; }
             IOSleep(1);
         }
         mhz[i] = surface6::cpuMHz(rounds, w.ticks, timer);
@@ -455,7 +460,14 @@ unsigned SurfaceCPU::prove(unsigned n)
         for (unsigned ms = 5; ms <= 40; ms *= 2) {
             IOSleep(ms);
             back = current(n);
-            if (!measureAll(first, end)) return NoCore;
+            if (!measureAll(first, end)) {
+                // 27.3-1.1.17: not at a level that was only tried, for nobody sets another one after this.
+                unsigned left = 1;
+                for (unsigned tries = 0; tries < 3 && left; ++tries) { left = set(n, was); if (left) IOSleep(5); }
+                g.at = was;
+                log.line("Surface M64 cpuproof n=%u why=%u place=%u left=%u\n", n, unsigned(NoCore), was, left);
+                return NoCore;
+            }
             slow = ~0u;
             fast = 0;
             for (unsigned i = first; i < end; ++i) {
