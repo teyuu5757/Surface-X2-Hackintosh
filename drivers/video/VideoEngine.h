@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "DecodePace.h"
 #include "DeepEncoder.h"
 #include "VideoPower.h"
 #include "VideoRoom.h"

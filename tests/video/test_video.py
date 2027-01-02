@@ -44,6 +44,13 @@ class Video(unittest.TestCase):
                 subprocess.run(["clang++", *flags, f"{work}/{name}.o", *(f"{work}/{o}.o" for o in objects), "-o", f"{work}/{name}"], check=True)
                 print(subprocess.run([f"{work}/{name}"], check=True, timeout=90, capture_output=True, text=True).stdout.splitlines()[-1])
 
+    def test_pace(self):
+        """A picture is looked for when it is due: how often a processor is woken, and how late it is noticed."""
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-Wall", "-Wextra", "-Werror",
+                            str(ROOT / "tests/video/pace.cpp"), "-o", f"{work}/pace"], check=True)
+            print(subprocess.run([f"{work}/pace"], check=True, timeout=60, capture_output=True, text=True).stdout.strip())
+
     def test_rooms(self):
         """Films that come and go find room and never share any."""
         with tempfile.TemporaryDirectory() as work:
