@@ -812,7 +812,7 @@ void SurfaceCPU::fall(unsigned (&busy)[clusters])
 {
     const unsigned mode = governor[0].mode;
     const bool awake = !__atomic_load_n(&asleep, __ATOMIC_ACQUIRE);
-    const bool falls = awake && mode == surface6::Shared::Balanced && __atomic_load_n(&idleWanted, __ATOMIC_RELAXED) && !drop.why && direct[1] && governed[1];
+    const bool falls = awake && mode == surface6::Shared::Balanced && idleOn() && !drop.why && direct[1] && governed[1];
     listen((falls ? unsigned(Idle) : 0) | (awake && mode != surface6::Shared::Performance && (asks(surface6::BackWork::Behind) || asks(surface6::BackWork::Utility)) ? unsigned(Back) : 0));
     if (!(listening & Idle)) return;
     static_assert(surface6::IdleClock<Bells>::restUs == idleRestBuiltIn);
@@ -1076,7 +1076,7 @@ unsigned SurfaceCPU::govern()
             }
         }
         if (doubts) (void)lookAgain(doubts, busy, together);
-        if (now - begin >= 60000) remember();
+        if (now - begin >= 60000) { remember(); __atomic_store_n(&idleDue, true, __ATOMIC_RELAXED); }
         if (now - told >= (seldom() ? 300000u : records < 90 ? 10000u : 60000u)) {
             told = now;
             record(++records);

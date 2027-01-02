@@ -59,7 +59,8 @@ static int quietSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_quiet, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, quietSwitch, "I", "Surface: the balanced mode by need (0, 1, 2)");
 // 27.3-1.1.19, "sysctl debug.surface_quiet_stay=1": with debug.surface_quiet=2 the work goes to the faster group later and comes back sooner (CpuQuiet, STAY).
-static int stayWanted = 0;
+// 1 after every start since 27.3-1.1.20, as the user wants it: what a Mac has on is on here.
+static int stayWanted = 1;
 static int staySwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
     const int now = __atomic_load_n(&stayWanted, __ATOMIC_RELAXED);
@@ -94,10 +95,19 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_film_floor, CTLTYPE_INT | CTLFLAG_RW
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_background, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &backWanted, 300, mhzSwitch, "I", "Surface: the clock that work in the background may ask for in MHz, or 0");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_utility, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &utilityWanted, 300, mhzSwitch, "I", "Surface: the clock that longer work (utility) may ask for in MHz, or 0");
 // 27.3-1.1.14, "sysctl debug.surface_idle_clock=1": a group of cores that has no work falls to its lowest clock at once (IdleClock.h), and groups are closed sooner (CpuQuiet). In the balanced mode only.
-static int idleWanted = 0;
+// On after every start since 27.3-1.1.20, as a Mac does it: by itself once the driver has governed for a minute (IDLEDUE), when the system is up and all other drivers have begun. Until then, or until root has
+// said 0 or 1, it reads as 0.
+static constexpr int idleByItself = -1;
+static int idleWanted = idleByItself;
+static bool idleDue = false;
+static int idleOn()
+{
+    const int said = __atomic_load_n(&idleWanted, __ATOMIC_RELAXED);
+    return said == idleByItself ? __atomic_load_n(&idleDue, __ATOMIC_RELAXED) : said;
+}
 static int idleSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
-    const int now = __atomic_load_n(&idleWanted, __ATOMIC_RELAXED);
+    const int now = idleOn();
     int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
     if (err || !req->newptr) return err;
     if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
