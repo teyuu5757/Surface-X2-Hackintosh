@@ -17,6 +17,8 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - **The disk takes only its light rest while somebody is there.** The deep rest is allowed 10 seconds after the last touch, key or movement of the pointer, and the first touch wakes the disk beforehand. Opening a program then no longer waits some 30 ms for it; the price is 45 mW at the most [inferred]. Keys of the keyboard cover and programs that start by themselves do not count. `debug.surface_disk_rest` has a new value 4: the deep rest always, as in 1.1.13.
 - **An empty USB port at rest** is looked at less and less often, from every 50 ms to every 500 ms. `debug.surface_usb_rest` is still 0 at the start.
 - **The whole GPU goes down while the display is dark**, the new value 2 of `debug.surface_gpu_off`: after 2 seconds without a job, and it is started again for the next one, which should take 30 to 40 ms [inferred]. 0 at the start, never tried on the machine yet; it can save about 0.1 W at the most [inferred].
+- **Beside a film another program's first job for the GPU no longer runs at the low clock to its end.** "150 ms without a job" was counted for all programs together, and a film hands in jobs all the time, so nobody else ever had such a rest: half a millisecond of work took 0.95 to 1.75 ms [measured, 1.1.10]; that this is why was read in the code [inferred]. Now each program's own rest counts.
+- **The rehearsal of the GPU's switching off (`debug.surface_gpu_off=1`) counts who was there**: what let each access through, and the registers that are checked after a real one are compared 17 times. Until now it could say that nobody was refused, but not whether anybody had come.
 - The core is unchanged [host].
 
 ## 27.3-1.1.13 (2027-01-02)
