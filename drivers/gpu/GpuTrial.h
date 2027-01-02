@@ -1164,6 +1164,7 @@ template<class IO, class Pool> struct Trial {
             io.turnipFar(domain.cb+Gfx*page);
             if (domain.capture(Gfx,mem,faults[Gfx])) {
                 if (++otherFaults<=8) durable=io.trap(stage,Gfx,faults[Gfx]) && durable;
+                if (io.guard.read(io.guard.on)==OffGate::Guarded) {++off.faults;off.faultAt=faults[Gfx].lo;}
                 if (faults[Gfx].valid) turnip::faulted(uint64_t(faults[Gfx].hi)<<32|faults[Gfx].lo);
                 domain.forget(Gfx,faults[Gfx]);
             }

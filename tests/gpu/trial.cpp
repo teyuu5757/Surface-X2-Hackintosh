@@ -1181,6 +1181,8 @@ static void offs() {
             // A job for the sleeping GPU, and then a rest in which it goes off again.
             // A row of the clock, whether it is on or off.
             if (how==Goes && bus.turns && n%7==0) {bus.voting=true;bus.vote=3;assert(!t.otherVote(3));bus.voting=false;bus.vote=0;assert(!bus.held || !bus.guard.on);}
+            // A page fault of the GPU is counted while it may go off, and only then.
+            if (how==Goes && (n==5 || n==200)) bus.inject(0,0x408,0x10140,0x1f0033);
             // Long in use, and then one register does not come back any more.
             if (how==Later && n==2000) {assert(t.off.state==O::On && t.off.compares>3 && !t.off.unequal);bus.loses=0xe12;}
             const bool slow=how==Switches;
@@ -1237,7 +1239,7 @@ static void offs() {
         assert(ok && t.otherEnd==1 && t.released && pool.released && t.restored && t.stage==Complete && !bus.guard.on && !bus.dark);
         switch (how) {
         case Goes: case LeavesDark:
-            assert(marks=="?+" && first==300 && o.state==O::On && bus.turns==1 && !bus.revivals && bus.offs>20 && o.entries>20 && o.held && o.looks>200 && o.seen>o.dark && !bus.guard.refused && !o.unlike);
+            assert(marks=="?+" && first==300 && o.state==O::On && bus.turns==1 && !bus.revivals && bus.offs>20 && o.entries>20 && o.held && o.faults==(how==Goes ? 1u:0u) && (!o.faults || o.faultAt==0x10140) && o.looks>200 && o.seen>o.dark && !bus.guard.refused && !o.unlike);
             break;
         case Refuses: assert(marks=="?-" && o.state==O::Ended && o.why==O::Refused && bus.turns==1 && !bus.revivals && !bus.offs);break;
         // The GMU is started once more, without the message.
