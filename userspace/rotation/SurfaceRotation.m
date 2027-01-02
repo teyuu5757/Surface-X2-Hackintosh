@@ -8,6 +8,8 @@
 //   surface-rotation turn DEGREES    turns the picture once: 0, 90, 180 or 270, clockwise
 //   surface-rotation lock | unlock   keeps the picture as it is, or lets it turn again
 //   surface-rotation rate [HZ]       the modes of this size that differ only in the rate; with HZ: takes that one for 20 seconds
+//   surface-rotation color           the colour profile that the built-in panel has
+//   surface-rotation color ours      takes the one that comes with us; color before: goes back to the one from before, or to Display P3
 //   surface-rotation ending [ask]    whether it may shut the system down when the battery is empty; with ASK: the system asks the user for that
 //
 // WindowServer draws the turned picture itself and converts the touches, as for any display; the driver of the screen notices nothing. No public
@@ -18,12 +20,15 @@
 // 27.3-1.1.8: it also takes the refresh rate down when the display's driver names a limit, in the saver mode, and back again (Capper.h). That needs nothing
 // private: CoreGraphics changes the mode, for as long as this program runs.
 //
+// 27.3-1.1.21: it gives the built-in panel its measured colour profile, once for each user (PanelColor.h), by ColorSync's public interface. An external display is never touched.
+//
 // 27.3-1.1.21: when the battery is nearly empty it has the system shut down, as if the user had chosen it, so that every program can save first. The driver of the battery says when (SurfaceEnding,
 // platform/sam/SurfaceSAM.cpp); nobody else can. That is the event of Apple's QA1134 to the login window, and the system lets a program send it only if the user has agreed once. The question is never put by
 // itself, only by "ending ask" with somebody in front of the machine; without the user's yes nothing is sent, the driver hears why, and the kernel ends the programs in order itself.
 //
 // The log: log show --last 10m --predicate 'subsystem == "org.surfacedarwin.rotation"'
 #import <Foundation/Foundation.h>
+#include <ColorSync/ColorSync.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreServices/CoreServices.h>
 #include <IOKit/IOKitLib.h>
@@ -35,6 +40,7 @@
 #include <os/log.h>
 #include <time.h>
 #include "Capper.h"
+#include "PanelColor.h"
 #include "Turner.h"
 
 #define NAME "org.surfacedarwin.rotation"
@@ -365,8 +371,89 @@ static void changed(CGDirectDisplayID d, CGDisplayChangeSummaryFlags flags, void
     if (!(flags & kCGDisplayBeginConfigurationFlag)) look();
 }
 
+// ---- the colours
+// The panel whose numbers these are: built in, and the display's driver has known it by its name.
+static bool measured(CGDirectDisplayID d)
+{
+    if (!d || !CGDisplayIsBuiltin(d)) return false;
+    bool found = false;
+    io_iterator_t all;
+    if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(kScreen.UTF8String), &all)) return false;
+    for (io_service_t s; (s = IOIteratorNext(all)); IOObjectRelease(s)) {
+        CFTypeRef has = IORegistryEntryCreateCFProperty(s, CFSTR("SurfaceRateCap"), NULL, 0);
+        if (has) { found = true; CFRelease(has); }
+    }
+    IOObjectRelease(all);
+    return found;
+}
+
+// The file that somebody has chosen for D, or nil for none. KNOWN: ColorSync has this display at all.
+static NSString *colorNow(CGDirectDisplayID d, bool *known)
+{
+    *known = false;
+    CFUUIDRef who = d ? CGDisplayCreateUUIDFromDisplayID(d) : NULL;
+    if (!who) return nil;
+    NSDictionary *all = CFBridgingRelease(ColorSyncDeviceCopyDeviceInfo(kColorSyncDisplayDeviceClass, who));
+    CFRelease(who);
+    *known = all != nil;
+    NSDictionary *factory = all[(__bridge NSString *)kColorSyncFactoryProfiles], *custom = all[(__bridge NSString *)kColorSyncCustomProfiles];
+    NSString *byDefault = (__bridge NSString *)kColorSyncDeviceDefaultProfileID;
+    id url = custom[factory[byDefault] ?: @"1"] ?: custom[byDefault];
+    return [url isKindOfClass:NSURL.class] ? [url path] : [url isKindOfClass:NSString.class] ? ([NSURL URLWithString:url].path ?: url) : nil;
+}
+
+// PATH nil: none, and then the system's own description of the display counts again. For this user alone.
+static bool colorTake(CGDirectDisplayID d, NSString *path)
+{
+    CFUUIDRef who = d ? CGDisplayCreateUUIDFromDisplayID(d) : NULL;
+    if (!who) return false;
+    NSDictionary *what = @{(__bridge NSString *)kColorSyncDeviceDefaultProfileID: path ? [NSURL fileURLWithPath:path] : (id)NSNull.null};
+    const bool good = ColorSyncDeviceSetCustomProfiles(kColorSyncDisplayDeviceClass, who, (__bridge CFDictionaryRef)what);
+    CFRelease(who);
+    bool known;
+    NSString *now = colorNow(d, &known);
+    return good && known && (now == path || [now isEqual:path]);
+}
+
+// BEFORE: what there was, for the way back; nil: it stays as it was noted.
+static bool colorNote(NSString *before)
+{
+    if (before) CFPreferencesSetAppValue(CFSTR("ColorBefore"), (__bridge CFStringRef)before, CFSTR(NAME));
+    CFPreferencesSetAppValue(CFSTR("ColorDone"), kCFBooleanTrue, CFSTR(NAME));
+    return CFPreferencesAppSynchronize(CFSTR(NAME));
+}
+
+static bool colorFile(void)
+{
+    ColorSyncProfileRef p = ColorSyncProfileCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:@COLOR_OURS], NULL);
+    const bool good = p && ColorSyncProfileVerify(p, NULL, NULL);
+    if (p) CFRelease(p);
+    return good;
+}
+
+// At the beginning of a user's session; the system needs a moment to know its displays. TRIES more, ten seconds apart.
+static void colorOnce(unsigned tries)
+{
+    if (getuid() < 500 || CFPreferencesGetAppBooleanValue(CFSTR("ColorDone"), CFSTR(NAME), NULL)) return;       // the login window's
+    const CGDirectDisplayID d = panel();
+    bool known;
+    NSString *now = colorNow(d, &known);
+    const int step = color_step(known && measured(d), colorFile(), false, now.fileSystemRepresentation);
+    // The note first: what cannot be noted would be done again each time.
+    if (step == kColorKeep) { if (colorNote(nil)) say(@"the panel keeps the colour profile that somebody has chosen"); return; }
+    if (step == kColorTake && colorNote(now ?: @"")) {
+        const bool good = colorTake(d, @COLOR_OURS);
+        say(@"the panel's measured colour profile: %@", good ? @"taken" : @"not taken by the system");
+        if (good) return;
+        CFPreferencesSetAppValue(CFSTR("ColorDone"), NULL, CFSTR(NAME));
+        CFPreferencesAppSynchronize(CFSTR(NAME));
+    }
+    if (tries) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ colorOnce(tries - 1); });
+}
+
 static int agent(void)
 {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ colorOnce(6); });
     turner_begin(&gTurner);
     readMap();
     gTimer = CFRunLoopTimerCreateWithHandler(NULL, CFAbsoluteTimeGetCurrent() + 1e9, 1e9, 0, 0, ^(CFRunLoopTimerRef t) { (void)t; look(); });
@@ -439,6 +526,26 @@ static int rate(int hz)
     return 0;           // and the system goes back by itself
 }
 
+// WHAT: nil to look, or "ours" or "before".
+static int color(const char *what)
+{
+    const CGDirectDisplayID d = panel();
+    bool known;
+    NSString *now = colorNow(d, &known);
+    if (!known || !measured(d)) { fprintf(stderr, "the built-in panel is not one that was measured\n"); return 1; }
+    if (what) {
+        const bool ours = !strcmp(what, "ours");
+        if (!ours && strcmp(what, "before")) return 2;
+        if (ours && !colorFile()) { fprintf(stderr, "%s is not there\n", COLOR_OURS); return 1; }
+        NSString *was = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("ColorBefore"), CFSTR(NAME)));
+        NSString *to = ours ? @COLOR_OURS : ![was isKindOfClass:NSString.class] ? @COLOR_P3 : was.length ? was : nil;
+        // The agent does not come back to it, whichever it is.
+        if (!colorNote(ours && ![now isEqual:@COLOR_OURS] ? now ?: @"" : nil) || !colorTake(d, to)) { fprintf(stderr, "not taken\n"); return 1; }
+        now = to;
+    }
+    printf("%s\n", now ? now.fileSystemRepresentation : "none chosen: as the system describes the display itself");
+    return 0;
+
 // The permission belongs to the agent, so the agent asks for it, and this only tells what it has found.
 static int ending(bool ask)
 {
@@ -475,8 +582,9 @@ int main(int argc, char **argv)
         if (!strcmp(what, "rate") && argc <= 3) return rate(argc == 3 ? atoi(argv[2]) : 0);
         if (!strcmp(what, "ending") && (argc == 2 || (argc == 3 && !strcmp(argv[2], "ask")))) return ending(argc == 3);
         if (argc == 3 && !strcmp(what, "turn")) return turnOnce(atoi(argv[2]));
+        if (!strcmp(what, "color") && argc <= 3 && (argc == 2 || !strcmp(argv[2], "ours") || !strcmp(argv[2], "before"))) return color(argc == 3 ? argv[2] : NULL);
         if (argc == 2 && (!strcmp(what, "lock") || !strcmp(what, "unlock"))) return lock(what[0] == 'l');
-        fprintf(stderr, "surface-rotation [status | turn DEGREES | lock | unlock | rate [HZ] | ending [ask]]\n");
+        fprintf(stderr, "surface-rotation [status | turn DEGREES | lock | unlock | rate [HZ] | color [ours | before] | ending [ask]]\n");
         return 2;
     }
 }

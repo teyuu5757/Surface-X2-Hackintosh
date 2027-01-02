@@ -16,7 +16,7 @@ def main(out):
     # From its own folder, so that no path of this Mac gets into it.
     subprocess.run(["xcrun", "clang", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror", "-arch", "arm64", "-mmacosx-version-min=14.0",
                     "-Wl,-sectcreate,__TEXT,__info_plist,Info.plist", "SurfaceRotation.m", "-o", out / PROGRAM,
-                    "-framework", "Foundation", "-framework", "CoreGraphics", "-framework", "CoreServices", "-framework", "IOKit"],
+                    "-framework", "Foundation", "-framework", "ColorSync", "-framework", "CoreGraphics", "-framework", "CoreServices", "-framework", "IOKit"],
                    cwd=HERE, check=True)
     subprocess.run(["codesign", "--sign", "-", "--force", "--timestamp=none", "--identifier", "org.surfacedarwin.rotation", out / PROGRAM], check=True)
     shutil.copyfile(HERE / JOB, out / JOB)
