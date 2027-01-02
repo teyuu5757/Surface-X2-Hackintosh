@@ -247,7 +247,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
                                    ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuScale.h GpuEase.h "
                                     "GpuLadder.h RingTrial.h LineTrial.h GpuRegisters.h ScanStore.h SurfaceGPU.cpp SurfaceGPU.h Broker.h FrameClient.h firmware.py"),
                                    ("drivers/gpu/turnip", "SurfaceTurnip.cpp SurfaceTurnip.h Doze.h RingChecks.h X285Lists.h kernel_objects.py"),
-                                   ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h PanelStill.h PanelFollow.h FollowProof.h RateDriver.h ScreenHead.h ScreenPipe.h")):
+                                   ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h PanelStill.h PanelFollow.h FollowProof.h FollowNote.h RateDriver.h ScreenHead.h ScreenPipe.h")):
                 for name in listed.split():
                     result[folder + "/" + name] = kc.digest(ROOT / folder / name)
             result["turnip-trees"] = kc.digest(turnip_stamp())
