@@ -27,7 +27,7 @@ class Rest(unittest.TestCase):
         """Advance both sockets even inside the other one's power calls."""
         with tempfile.TemporaryDirectory() as work:
             done = subprocess.run([build(work)], capture_output=True, text=True, timeout=20)
-            self.assertEqual((done.returncode, done.stdout), (0, "rest: 897 cases\n"), done.stderr)
+            self.assertEqual((done.returncode, done.stdout), (0, "rest: 901 cases\n"), done.stderr)
 
     def test_order(self):
         """Check the parts of the model that cross the kernel boundary."""

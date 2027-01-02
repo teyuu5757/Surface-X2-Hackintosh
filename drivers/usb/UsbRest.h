@@ -32,7 +32,8 @@ struct UsbWhy {
     enum : unsigned { Fine, Power, Kind, Busy, Phy, Stays, Turns, Kept, Note, Dead };
 };
 // IO: get(at), set(at, value) in the controller; powered(), its supply and its clock are there; floor(state), the lowest state that macOS's driver may go to, 0 if it was taken;
-// state(), the one it is in; mark(step), true once the word is on the disk, before what the step does; saw(), it is at 2 or will not get there: who wants what
+// state(), the one it is in; going(), the one that it has been told to go to last, which is said before macOS's driver does anything for it; hold(on), nobody is
+// told to go anywhere meanwhile; mark(step), true once the word is on the disk, before what the step does; saw(), it is at 2 or will not get there: who wants what
 // is to be kept for the journal now; pause(ms).
 template<class IO> struct UsbRest {
     using Why = UsbWhy;
@@ -54,9 +55,16 @@ template<class IO> struct UsbRest {
     bool turn(bool go)
     {
         for (unsigned i = 0; go && i < 100 && !(io.get(op(4)) & halted); ++i) io.pause(1);
+        // Taken only while macOS's driver is at 2 and stays there, given back only if it is not on its way down, where it has the bit for itself. What it is told next waits that long.
+        io.hold(true);
         const unsigned c = io.get(op(0));
-        if (c == ~0u || (go && !(io.get(op(4)) & halted))) return false;
-        io.set(op(0), (c & ~(orders | run)) | (go ? run : 0));
+        const bool may = c != ~0u && (go ? io.going() >= suspended && io.get(op(4)) & halted : io.going() == suspended && io.state() == suspended && !used());
+        if (may) {
+            if (!go) stopped = true;
+            io.set(op(0), (c & ~(orders | run)) | (go ? run : 0));
+        }
+        io.hold(false);
+        if (!may) return false;
         for (unsigned i = 0; i < 100; ++i) {
             if (go ? runs() : stands()) return true;
             io.pause(1);
@@ -90,7 +98,7 @@ template<class IO> struct UsbRest {
     {
         if (!io.mark(Lower)) return Why::Note;
         rests = true;
-        ours = false;
+        ours = stopped = false;
         unsigned why = io.floor(suspended) ? unsigned(Why::Stays) : 0;
         for (unsigned i = 0; !why && io.state() != suspended; ++i) {
             if (io.state() < suspended || used()) why = Why::Busy;
@@ -100,15 +108,11 @@ template<class IO> struct UsbRest {
         io.saw();
         if (!why && !stands()) {
             if (!io.mark(Halt)) why = Why::Note;
-            else if (io.state() != suspended || used()) why = Why::Busy;        // the word took its time
-            else {
-                stopped = true;
-                if (!turn(false)) why = Why::Turns;
-            }
+            else if (!turn(false)) why = stopped ? Why::Turns : Why::Busy;       // the word took its time
         }
         if (!why && !io.mark(Phys)) why = Why::Note;
         // The word took its time.
-        if (!why && !(io.state() == suspended && stands())) why = Why::Busy;
+        if (!why && !(io.going() == suspended && io.state() == suspended && stands() && !used())) why = Why::Busy;
         if (!why) {
             slept = true;
             io.set(core, keptCore & ~awake);

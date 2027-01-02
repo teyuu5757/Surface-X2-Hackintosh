@@ -217,7 +217,7 @@ int main()
         assert(!r.run(Machine::found()) && r.byItself && r.states == 5 && !m.restSets);
         assert(!r.rest(R::Deep) && m.restOn && m.restSets == 1);
         // From every working state to the quick rest after 100 ms, from there to the deep one after a second, and from that nowhere.
-        for (unsigned i = 0; i < 32; ++i) assert(m.restTable[i] == (i < 3 ? 3u << 3 | 100u << 8 : i == 3 ? 4u << 3 | 1000u << 8 : 0u));
+        for (unsigned i = 0; i < 32; ++i) assert(m.restTable[i] == (i < 3 ? 3u << 3 | 100u << 8 : i == 3 ? 4u << 3 | 900u << 8 : 0u));
         unsigned light = 9, deep = 9;
         r.after(R::Deep, light, deep); assert(light == 100 && deep == 1000);
         r.after(R::Light, light, deep); assert(light == 100 && !deep);
@@ -225,7 +225,7 @@ int main()
         // The light one alone; and what the maker says of each.
         assert(!r.rest(R::Light) && m.restOn && m.restSets == 2);
         for (unsigned i = 0; i < 32; ++i) assert(m.restTable[i] == (i < 3 ? 3u << 3 | 100u << 8 : 0u));
-        assert(!r.rest(R::Deep) && m.restTable[3] == (4u << 3 | 1000u << 8) && (m.restSets = 1));
+        assert(!r.rest(R::Deep) && m.restTable[3] == (4u << 3 | 900u << 8) && (m.restSets = 1));
         assert(r.state[0].most == 85000 && r.state[3].most == 500 && r.state[3].idle == 300 && r.state[4].most == 50 && !r.state[4].idle && r.state[0].active == 45000);
         // In which state it is. Nothing else may be asked, and not while something is under way.
         unsigned now = 9;

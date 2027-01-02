@@ -24,6 +24,15 @@ struct Journal {
     char *wide = nullptr;
     unsigned wideRoom = 0;
     bool waits = false;
+    // How much of WIDE is not in the file yet, for whoever reads it when the kernel has stopped: never more than is there, and nothing of it is overwritten before this is 0.
+    unsigned *told = nullptr;
+    unsigned moves = 0;             // how often the text has begun anew
+    void tell()
+    {
+        if (!told) return;
+        __atomic_store_n(told, early || !wide ? 0 : used, __ATOMIC_RELEASE);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    }
     // rc29. What the records cost, in microseconds if CLOCK is set: SAID the
     // system's log and with it the text console, WRITTEN the volume.
     unsigned (*clock)() = nullptr;
@@ -119,6 +128,7 @@ struct Journal {
         if (used + n > capacity()) { ++dropped; return; }
         memcpy(text() + used, lines, n);
         used += n;
+        tell();
     }
 
     // For the screen alone, where a boot that ends before there is a volume
@@ -166,6 +176,7 @@ struct Journal {
         if (used + n > capacity()) { dropped += again; return again; }
         memcpy(text() + used, buf, n);
         used += n;
+        tell();
         return true;
     }
     // Apart from the write: vnode_attr is several hundred bytes.
@@ -258,7 +269,7 @@ struct Journal {
                               IO_APPEND | IO_SYNC, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
                 if (!err && resid) err = EIO;
                 if (!err) {
-                    if (!pair) { offset += used; used = 0; }
+                    if (!pair) { offset += used; used = 0; ++moves; tell(); }
                     err = VNOP_FSYNC(vp, MNT_WAIT, ctx);
                     if (!err && hard) hardError = VNOP_IOCTL(vp, F_FULLFSYNC, nullptr, 0, ctx);
                 }

@@ -378,6 +378,7 @@ void SurfaceJournal::run()
     journal.rolls = true;
     const bool wide = journal.widen(16 * 1024);
     sam::Beat beat{};
+    if (auto *s = wide ? platform.shared() : nullptr) { s->lines = journal.wide; journal.told = &s->lineBytes; }
     if (thin) { thin->now = surface6::uptimeMs; journal.thin = thin; }
     journal.line("Surface M61 loaded\n");
     journal.line("Surface M61 revision build=22\n");
@@ -388,15 +389,16 @@ void SurfaceJournal::run()
     surface6::LogPace pace{};
     bool stored = false, spaced = false, calm = true;
     for (unsigned i = 0; !isInactive(); ++i) {
-        const unsigned had = journal.used, now = surface6::uptimeMs();
+        const unsigned had = journal.used, moves = journal.moves, now = surface6::uptimeMs();
         collect();
         if (pace.due(surface6::uptimeUs())) status();
         // Four looks in a second for new lines; one for a volume while there is none. What may wait is written with the others at the next beat (Beat.h).
-        const unsigned from = had < journal.used ? had : 0;
-        calm = calm && (had == journal.used || sam::Beat::calm(journal.text() + from, journal.used - from));
-        if (journal.used && (journal.offset ? beat.due(now, calm) : !(i % 4))) { journal.write(); calm = true; }
+        // A write that fails is tried again at each look, as before.
+        const unsigned from = moves == journal.moves ? had : 0;
+        calm = calm && sam::Beat::calm(journal.text() + from, journal.used - from);
+        if (journal.used && (journal.offset ? beat.due(now, calm && !journal.previousError) : !(i % 4))) journal.write();
+        if (!journal.used) calm = true;
         journal.waits = wide && journal.offset && now >= sam::Beat::start;
-        if (auto *s = platform.shared()) { s->lines = journal.text(); surface6::Shared::store(s->lineBytes, journal.offset ? journal.used : 0); }
         if (journal.offset && !stored) {
             stored = true;
             surface6::milestone("SurfaceAtData");

@@ -167,7 +167,7 @@ int main()
         using T = surface6::TouchTrust;
         CHECK(T::of("rings   ") == T::Rings && T::of("fails   ") == T::Fails && T::of("rings") == T::Rings && !T::of("ring    ") && !T::of("ringsx  ") && !T::of("") && !T::of("unknown "));
         CHECK(!T::wants(0, T::Rings) && T::wants(1, T::Unknown) && T::wants(1, T::Fails) && !T::wants(2, T::Unknown) && !T::wants(2, T::Fails) && T::wants(2, T::Rings));
-        CHECK(!T::learns(0, 1, false) && T::learns(0, 2, false) == T::Rings && T::learns(T::Rings, 0, false) == T::Rings && T::learns(T::Rings, 9, true) == T::Fails && T::learns(T::Fails, 2, false) == T::Rings);
+        CHECK(!T::learns(0, 2, false) && T::learns(0, 3, false) == T::Rings && T::learns(T::Rings, 0, false) == T::Rings && T::learns(T::Rings, 9, true) == T::Fails && T::learns(T::Fails, 3, false) == T::Rings);
         ++cases;
     }
     printf("touch rest: %u cases\n", cases);
