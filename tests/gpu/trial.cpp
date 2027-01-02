@@ -285,6 +285,17 @@ struct Bus {
         return true;
     }
     bool held=false;
+    // The machine sleeps before the FREEZE-th access to a register from here on: every processor stands still where it is, and only the GPU's firmware goes on. It takes the power if nobody holds it. The display
+    // goes dark for it and comes back. By the kernel's clock no time has passed; JUMPS: as if it had.
+    unsigned touches=0, freeze=0, slept=0, jumps=0;
+    bool relights=false;
+    void touch() {
+        if (!offTicks) return;
+        if (++touches!=freeze) return;
+        slept=1+(dark || collapse());
+        if (!resting()) {dim=relights=true;}
+        us+=jumps;
+    }
     // The whole GPU goes down for a dark display (GpuTrial.h, nap): first as at the end, until the GMU has answered that it sleeps, and then as in a recovery.
     bool dim=false, mute=false, lazy=false, once=false;
     unsigned nights=0;
@@ -540,6 +551,7 @@ struct Bus {
     unsigned rd(unsigned dw) {
         // The Surface's RB_CMP_NC_MODE_CNTL reads back without bit 17. In test 3 the shader core's registers read nothing at all
         // before the CP runs, which the Surface has not been asked.
+        touch();
         if (!guard.may(dw,false)) return ~0u;
         if (dw==0xe11 && comes && guard.on==OffGate::Guarded) {--comes;comeIn();return regs[dw]^2;}
         assert(!dark || !graphics(dw));
@@ -564,6 +576,7 @@ struct Bus {
     }
     void wr(unsigned dw,unsigned v) {
         assert(dw<0x90000/4);
+        touch();
         if (!guard.may(dw,true)) return;
         guard.wrote(dw,v);
         if (dw==0x1f994 && v==1u<<30 && !guard.on) held=true;
@@ -1301,6 +1314,53 @@ static void offs() {
     }
     puts("PASS a GPU that switches itself off: every look at it is held first, and twenty-four ways it may go");
 }
+// The machine sleeps (suspend-to-idle): nothing loses its power by that, the GMU is not started anew, and the kernel's clock is put back behind it. But the thread may stand still before any access to a
+// register, with the GPU on by its vote or not, and its firmware goes on meanwhile. So a sleep is put before each access in turn that there is from the moment at which the firmware has been asked, through
+// the restart, the first pause, the comparisons, changes of the clock, and being turned off again or a hang.
+static void sleeps() {
+    using O=OffState;
+    unsigned all=0, off=0, relit=0;
+    for (const bool hangs:{false,true}) for (const unsigned jumps:{0u,3600000000u}) {
+        unsigned many=1;
+        for (unsigned at=0;at<=many;at+=at<400 ? 1:5) {
+            Pool pool{};
+            Bus bus(pool);
+            bus.revive=1;bus.most=150;bus.freeze=at;bus.jumps=jumps;
+            Trial<Bus,Pool> t(bus,pool,images());
+            t.route=3;t.acd=AcdWanted;bus.acdTest=1;
+            turnip::failAt=turnip::rounds=0;turnip::revives=turnip::dead=0;turnip::worked={};turnip::why=turnip::Overdue;
+            unsigned litAt=0;
+            bool on=false;
+            bus.display=[&] {
+                const unsigned n=bus.pauses;
+                if (n==10) bus.offWished=300;
+                if (n%3==0 && bus.dark && !bus.mute) bus.wr(0x807,bus.regs[0x807]);
+                else if (n%3==1) (void)bus.collapse();
+                if (n==60) {assert(hangs || t.off.state==O::On || bus.slept);on=true;}
+                // Lit again some looks later.
+                if (bus.relights && !litAt) litAt=n+4;
+                if (litAt && n==litAt) {bus.dim=false;bus.relights=false;}
+                if (hangs && n==100) {turnip::failAt=1;turnip::rounds=0;}
+                if (!hangs && n==120) bus.offWished=0;
+                if (n==149 && bus.dark) bus.light();
+            };
+            const bool ok=t.run(M7_REQUIRED);
+            if (!at) many=bus.touches;
+            const auto &o=t.off;
+            const bool good=ok && on && t.otherEnd==1 && t.stage==Complete && t.released && pool.released && !bus.guard.on && !bus.guard.votes && !bus.guard.refused && !o.unequal &&
+                bus.revivals==unsigned(hangs) && bus.turns==(hangs ? 1u:2u) && o.state==(hangs ? O::Ended:O::Not) && o.why==(hangs ? O::Hung:O::None);
+            if (!good) fprintf(stderr,"a sleep before access %u of %u (hangs %u, jump %u): ok %u state %u why %u turns %u revivals %u refused %u unequal %u slept %u\n",at,many,hangs,jumps,ok,o.state,o.why,bus.turns,
+                bus.revivals,bus.guard.refused,o.unequal,bus.slept);
+            assert(good && (!at || bus.slept));
+            // Behind a sleep the next pause is for a comparison; only those near the end have none any more.
+            assert(o.relit<=(at ? 1u:0u));
+            ++all;off+=bus.slept==2;relit+=o.relit;
+        }
+    }
+    turnip::failAt=0;
+    printf("PASS a machine that sleeps while the GPU may go off: before each access in turn, %u sleeps, in %u the GPU was off, %u comparisons right behind one\n",all-4,off,relit);
+    assert(relit>all/2);
+}
 // The whole GPU goes down for a dark display (GpuOff.h, slumber).
 static void naps() {
     using O=OffState;
@@ -1655,6 +1715,7 @@ int main(int argc,char **argv) {
     core();
     recovery();
     offs();
+    sleeps();
     naps();
     desktop();
     // 27.3-0.0.3: the adaptive clock. Firmware that refuses it still gives a GPU;

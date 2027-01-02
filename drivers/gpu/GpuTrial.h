@@ -729,7 +729,7 @@ template<class IO, class Pool> struct Trial {
         offDue=false;
         if (looked!=Same) {offFail(OffState::NoAnswer);return;}
         off.looks=off.tries=off.compares=off.unequal=off.spoilt=0;off.compared=off.entries;off.wasDark=false;
-        offSeen=0;
+        offTried=0;
         io.guard.vote(true);
         offHeld=1;
         io.guard.store(io.guard.on,OffGate::Guarded);
@@ -862,7 +862,8 @@ template<class IO, class Pool> struct Trial {
     }
     // What offWatch() does when GX has been off, while it is on for certain. A register that differs here changes by itself, and would be taken for one that was lost.
     static constexpr unsigned offChecks=17;
-    unsigned offCheckAt=0, offSeen=0;             // the last comparison; when GX was seen off for the first time
+    unsigned offCheckAt=0, offTried=0;              // the last comparison; for how long GX has been going off
+    bool offDim=false, offFresh=false;              // the display is dark; it was, and nothing has been compared since
     void offRehearse(unsigned now) {
         if (off.compares>=offChecks || turnip::pending() || (off.compares && now-offCheckAt<1000000) || !offHold()) return;
         offCheckAt=now;
@@ -873,15 +874,18 @@ template<class IO, class Pool> struct Trial {
         else {offCheckAt=now;++off.compares;}
     }
     void offWatch(unsigned now) {
-        off.look((io.rd(0x1f7e8)&3)!=0,now);
+        const unsigned passed=off.look((io.rd(0x1f7e8)&3)!=0,now);
         if (io.guard.read(io.guard.refused)) {offFail(OffState::NoVote);return;}
         // It was off, and a job has woken it: is everything there again? The CP may still be at it, so once is not enough. If the vote found it off once more, no job has woken it, and nothing is looked at.
-        // That goes on as long as it is in use, every second at first and later twice a minute: 27.3-1.1.14 looked once, and nobody knows of the 2000 times after that.
+        // That goes on as long as it is in use, every second at first and later twice a minute, and at once when the display comes back, for the machine may have slept: 27.3-1.1.14 looked once, and nobody knows of the 2000 times after that.
         const bool trying=off.state==OffState::Trying;
-        if (off.entries && !offSeen) offSeen=now|1;
-        if (trying && offSeen && !off.compares && int(now-offSeen)>=60000000) {offFail(OffState::Unproven);return;}
+        if (off.entries) offTried+=passed<60000000-offTried ? passed:60000000-offTried;
+        if (trying && !off.compares && offTried>=60000000) {offFail(OffState::Unproven);return;}
+        const bool dim=io.resting();
+        offFresh|=offDim && !dim;
+        offDim=dim;
         if (off.entries==off.compared || off.wasDark || turnip::pending()) return;
-        if (!trying && !off.tries && now-offCheckAt<(off.compares<60 ? 1000000u:30000000u)) return;
+        if (!trying && !off.tries && !offFresh && now-offCheckAt<(off.compares<60 ? 1000000u:30000000u)) return;
         const unsigned found=off.held;
         if (!offHold()) {offFail(OffState::NoAnswer);return;}
         const unsigned looked=off.held==found ? offLooked(false):Spoilt;
@@ -889,6 +893,7 @@ template<class IO, class Pool> struct Trial {
         if (looked==Spoilt) return;
         off.compared=off.entries;
         offCounted(looked);
+        off.relit+=offFresh;offFresh=false;
         if (looked==Same) off.state=OffState::On;
         else if (off.tries>=4) offFail(OffState::Differs);
     }

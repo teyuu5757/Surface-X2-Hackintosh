@@ -77,6 +77,7 @@ struct OffState {
     unsigned unlike=0, unlikeAt=0, was=0, is=0;     // registers that were another after the first time, and the first of them, with its pipe above bit 16
     unsigned which[3]={};                           // all of them: a bit for each that is compared, in the order of offCompare()
     unsigned compares=0, unequal=0, spoilt=0;       // comparisons, those that found a difference, and those that a job came into, which are in neither
+    unsigned relit=0;                               // those that were the first after the display had been dark, as it is in a sleep of the machine
     // How long a job found the GPU waking: so many up to each of wakeTo, and the last beyond all. TALKED: of those of half a millisecond and more, how often its firmware was being asked for something else at
     // the time, a row of the clock for the most part. RESTED: how long it was off, in microseconds: from the end of the last job to the next one, less the time after which it goes.
     static constexpr unsigned wakeSteps=8, wakeTo[wakeSteps-1]={150,200,250,300,500,1000,2000};
@@ -88,10 +89,14 @@ struct OffState {
     unsigned napWhy=0;                              // what went wrong: DrainState's reason, bit 8 once GX had been let go, from bit 12 on the recovery's last step, from bit 16 on that of the GMU's start
     bool wasDark=false;
     unsigned at=0;
-    void look(bool dark_,unsigned now) {
-        if (looks++) {seen+=now-at;if (dark_ && wasDark) dark+=now-at;}
+    // Returns how long it is since the last look, a second at the most: between two looks the machine may have slept, and whatever the clock has done then is no time in which anything was tried.
+    unsigned look(bool dark_,unsigned now) {
+        const unsigned since=looks++ ? now-at:0,passed=since<1000000 ? since:1000000;
+        seen+=passed;
+        if (dark_ && wasDark) dark+=passed;
         entries+=dark_ && !wasDark;
         wasDark=dark_;at=now;
+        return passed;
     }
 };
 // The same for everybody else: a copy from the service's last look, for the driver's own may go.
@@ -110,9 +115,9 @@ struct OffNote {
         const OffState &s=last;
         return snprintf(text,room,"v=1 state=%u why=%u us=%u looks=%u entries=%u seenms=%u offms=%u holds=%u held=%u longest=%u closed=%u refused=%u refusedat=%x unlike=%u unlikeat=%x was=%x is=%x wakes=%u wakeus=%u "
             "wakemost=%u naps=%u napms=%u napdown=%u napup=%u napwhy=%x "
-            "passed=%u,%u,%u,%u,%u compares=%u unequal=%u waits=%x which=%x,%x,%x spoilt=%u restms=%u wakein=%u,%u,%u,%u,%u,%u,%u,%u talked=%u",s.state,s.why,s.us,s.looks,s.entries,unsigned(s.seen/1000),unsigned(s.dark/1000),s.holds,s.held,s.longest,s.closed,refused,refusedAt,s.unlike,s.unlikeAt,s.was,s.is,wakes,wakeSum,wakeMost,s.naps,s.napMs,s.napDown,s.napUp,s.napWhy,
+            "passed=%u,%u,%u,%u,%u compares=%u unequal=%u waits=%x which=%x,%x,%x spoilt=%u restms=%u wakein=%u,%u,%u,%u,%u,%u,%u,%u talked=%u relit=%u",s.state,s.why,s.us,s.looks,s.entries,unsigned(s.seen/1000),unsigned(s.dark/1000),s.holds,s.held,s.longest,s.closed,refused,refusedAt,s.unlike,s.unlikeAt,s.was,s.is,wakes,wakeSum,wakeMost,s.naps,s.napMs,s.napDown,s.napUp,s.napWhy,
             passed[0],passed[1],passed[2],passed[3],passed[4],s.compares,s.unequal,waits,s.which[0],s.which[1],s.which[2],s.spoilt,
-            unsigned(s.rested/1000),s.wakeIn[0],s.wakeIn[1],s.wakeIn[2],s.wakeIn[3],s.wakeIn[4],s.wakeIn[5],s.wakeIn[6],s.wakeIn[7],s.talked);
+            unsigned(s.rested/1000),s.wakeIn[0],s.wakeIn[1],s.wakeIn[2],s.wakeIn[3],s.wakeIn[4],s.wakeIn[5],s.wakeIn[6],s.wakeIn[7],s.talked,s.relit);
     }
 };
 } // namespace m7

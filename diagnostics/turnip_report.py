@@ -283,7 +283,7 @@ def main(arguments):
         if sum(row.get("passed", [])):
             print("    registers, by what let them through: " + ", ".join("%s %d" % pair for pair in zip(OFF_KINDS, row["passed"])))
         if row.get("compares") or row.get("spoilt"):
-            print("    compared %d times, %d times not as before; %d times a job came into it" % (row["compares"], row["unequal"], row.get("spoilt", 0)))
+            print("    compared %d times, %d times not as before; %d times a job came into it" % (row["compares"], row["unequal"], row.get("spoilt", 0)) + ("; %d of them right after the display had been dark" % row["relit"] if row.get("relit") else ""))
         if row["refused"]:
             print("    %d ACCESSES WITHOUT A VOTE, the last a %s of %x" % (row["refused"], "write" if row["refusedat"] >> 31 else "read", row["refusedat"] & 0x7fffffff))
         if row["unlike"]:
