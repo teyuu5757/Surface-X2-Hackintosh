@@ -65,6 +65,9 @@ static _Atomic(Float32) gVolume = 0.25f;
 static _Atomic(Float32) gGain;
 static atomic_bool gMuted;
 static Float64 gHostTicksPerFrame;
+/* Who has begun and has not asked for the time yet, one more than its number (GetZeroTimeStamp). */
+enum { kNewcomers = 32 };
+static _Atomic(UInt32) gNew[2][kNewcomers];
 static pthread_once_t timebaseOnce = PTHREAD_ONCE_INIT;
 
 static void initTimebase(void) {
@@ -443,7 +446,7 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o, p
         }
         case kAudioDevicePropertyIsHidden:                   REPLY(UInt32, 0);
         case kAudioDevicePropertyZeroTimeStampPeriod:        REPLY(UInt32, kZeroPeriod);
-        case kAudioDevicePropertyClockIsStable:              REPLY(UInt32, 1);
+        case kAudioDevicePropertyClockIsStable:              REPLY(UInt32, 0);      // see GetZeroTimeStamp
         case kAudioDevicePropertyClockAlgorithm:             REPLY(UInt32, kAudioDeviceClockAlgorithmSimpleIIR);
         case kAudioDevicePropertyPreferredChannelsForStereo: {
             if (inDataSize < 2u * sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
@@ -559,8 +562,15 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o, p
 
 /* ---- IO lifecycle & realtime mix/capture -------------------------------- */
 
+/* For one that begins, or has ended: the table of those that are to be told of two beats. Without a place in it one waits for the next beat. */
+static void newcomer(const Device *dev, UInt32 client, bool begins) {
+    _Atomic(UInt32) *list = gNew[dev - gDevices];
+    for (unsigned i = 0; i < kNewcomers; ++i) { UInt32 is = client + 1u; atomic_compare_exchange_strong(&list[i], &is, 0u); }
+    for (unsigned i = 0; begins && i < kNewcomers; ++i) { UInt32 none = 0; if (atomic_compare_exchange_strong(&list[i], &none, client + 1u)) return; }
+}
+
 static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
-    (void)d; (void)client;
+    (void)d;
     Device *dev = device(o);
     if (!dev || !available(o)) return kAudioHardwareBadObjectError;
     pthread_mutex_lock(&gLock);
@@ -585,16 +595,17 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
     } else if (dev->users == UINT32_MAX || M8_LOAD(&dev->status->fault)) {
         r = kAudioHardwareNotRunningError;
     }
-    if (!r) dev->users++;
+    if (!r) { dev->users++; newcomer(dev, client, true); }
     pthread_mutex_unlock(&gLock);
     return r;
 }
 
 static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
-    (void)d; (void)client;
+    (void)d;
     Device *dev = device(o);
     if (!dev) return kAudioHardwareBadObjectError;
     pthread_mutex_lock(&gLock);
+    newcomer(dev, client, false);
     OSStatus r = 0;
     if (dev->users && --dev->users == 0) {
         // No lock or system call on the RT side. Only the control thread
@@ -612,9 +623,17 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cli
     return r;
 }
 
+/* macOS 27.3 has 24 MHz written into its sound service as the beat of every Mac's clock (AudioGetHostClockFrequency; HALS_IOClock, read in macOS 27.2's). This machine's beats with 19.2 MHz. So until
+ * the service has reckoned a rate from our beats, it takes the sound for a fifth slower than it is, and it reckons with 0.8 of that from then on, which is right.
+ *
+ * How it gets there depends on kAudioDevicePropertyClockIsStable. With 1, as until 27.3-1.1.24, it begins with its own idea and comes nearer with each beat; but a beat that comes more than 2 ms sooner
+ * than it has reckoned by then ends the clock, and all begins anew. With the microphones that happened every fourth beat, for good: 18 % of what they took was lost [measured, 27.3-1.1.24]. With the
+ * speakers the first beat came too early because of another fault (SurfaceAudio.cpp, change), and that saved them: only in the first second of each sound nothing came for 62 ms [measured].
+ * With 0 it waits for two beats, takes the rate from these, and is never so strict. Two beats would be up to 0.6 s. So whoever begins is told of the beat before the last one first, and a moment later (it
+ * asks every 2.5 ms) of the last one. CLIENT is the same number in StartIO and here, another one for each that plays. */
 static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client,
                                  Float64 *sampleTime, UInt64 *hostTime, UInt64 *seed) {
-    (void)d; (void)client;
+    (void)d;
     Device *dev = device(o);
     if (!dev || !sampleTime || !hostTime || !seed) return kAudioHardwareBadObjectError;
     if (!dev->users || gHostTicksPerFrame <= 0) return kAudioHardwareNotRunningError;
@@ -627,8 +646,15 @@ static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID o, 
         const uint64_t frames = s->beatFrames, time = s->beatTime;
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if ((turn & 1u) || turn != __atomic_load_n(&s->beatTurn, __ATOMIC_RELAXED)) continue;
-        *sampleTime = (Float64)frames;
+        *sampleTime = (Float64)(frames + M8_BEAT);
         *hostTime = time;
+        for (unsigned n = 0; n < kNewcomers; ++n) {
+            UInt32 is = client + 1u;
+            if (atomic_load_explicit(&gNew[dev - gDevices][n], memory_order_relaxed) != is || !atomic_compare_exchange_strong(&gNew[dev - gDevices][n], &is, 0u)) continue;
+            *sampleTime = (Float64)frames;
+            *hostTime = time - (UInt64)(gHostTicksPerFrame * M8_BEAT + 0.5);
+            break;
+        }
         *seed = generation;
         return dev->users && generation == dev->seed ? 0 : kAudioHardwareNotRunningError;
     }

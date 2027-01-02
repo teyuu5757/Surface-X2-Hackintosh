@@ -12,19 +12,20 @@ struct SoundRing {
     int16_t *samples = nullptr;
     // The beat: its time and its length, evened out, since what comes back is only looked for every millisecond.
     uint64_t at = 0, length = 0, beats = 0;     // in the clock's ticks, LENGTH 256 times
+    uint64_t before = 0;                        // the periods that were done when it began: the speakers run a while before anybody is heard
     uint64_t nominal = 0;
     // Playing begins with some periods in hand. If that was not enough, the next beginning waits for more: the system writes in larger pieces.
     unsigned hand = 2;
     bool primed = false;
 
-    // TICKS of the clock in one beat.
-    void begin(unsigned direction, uint64_t now, uint64_t ticks)
+    // TICKS of the clock in one beat. DONE: the periods so far, the last one at NOW.
+    void begin(unsigned direction, uint64_t now, uint64_t ticks, uint64_t done = 0)
     {
         const uint32_t generation = status->generation + 1;
         *status = {};
         status->magic = M8_AUDIO_MAGIC; status->version = M8_AUDIO_ABI; status->direction = direction; status->rate = M8_RATE;
         status->channels = M8_CHANNELS; status->period = M8_PERIOD; status->capacity = M8_CAPACITY; status->generation = generation;
-        at = now; length = nominal = ticks * 256; beats = 0; hand = 2; primed = false;
+        at = now; length = nominal = ticks * 256; beats = 0; before = done; hand = 2; primed = false;
         status->beatTime = now;
         M8_STORE(&status->running, 1u);
     }
@@ -64,6 +65,7 @@ struct SoundRing {
     // PERIODS done since the beginning, the last one at NOW.
     void beat(uint64_t periods, uint64_t now)
     {
+        periods -= before;
         if (periods / (M8_BEAT / M8_PERIOD) <= beats || periods % (M8_BEAT / M8_PERIOD)) return;
         ++beats;
         const uint64_t due = at + length / 256;

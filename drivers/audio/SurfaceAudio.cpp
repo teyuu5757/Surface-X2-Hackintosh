@@ -393,13 +393,14 @@ void SurfaceAudio::change(unsigned side)
     auto *ring = wishes[side];
     int rc = 0;
     if (ring) {
-        uint64_t length, now;
+        uint64_t length, last;
         nanoseconds_to_absolutetime(uint64_t(M8_BEAT) * 1000000000 / M8_RATE, &length);
         ++starts[side];
         rc = engine->on(Engine::Side(side));
         // Until the amplifiers are on: from then on what the system gives is heard, and none of it waits longer than it has to.
         for (unsigned i = 0; !rc && side == M8Playback && !engine->output && i < 300; ++i) { rc = engine->step(); IOSleep(1); }
-        if (!rc) { clock_get_uptime(&now); ring->begin(side, now, length); rings[side] = ring; }
+        // Its beat goes on from the last piece that came back, not from now: until 27.3-1.1.24 the first beat of the speakers came 60 ms too early.
+        if (!rc) { const auto &p = engine->paths[side]; nanoseconds_to_absolutetime(p.last * 1000, &last); ring->begin(side, last, length, p.done - (p.in - p.out)); rings[side] = ring; }
         else (void)engine->off(Engine::Side(side));
     } else {
         if (rings[side]) rings[side]->end(0);

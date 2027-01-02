@@ -48,6 +48,18 @@ class Audio(unittest.TestCase):
             done = subprocess.run([tool], capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stdout.splitlines()[-1:]), (0, ["PASS"]), done.stderr[-2000:])
 
+    def test_clock(self):
+        """The time that the plug-in tells, to a sound service that has 24 MHz written into it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "test"
+            subprocess.run(["clang", "-O1", *FLAGS, "-Wno-unused-function", Path(__file__).with_name("test_clock.c"), "-framework", "CoreAudio", "-framework", "CoreFoundation", "-framework", "IOKit",
+                            "-o", tool], check=True)
+            done = subprocess.run([tool], capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout.splitlines()[-1:]), (0, ["PASS"]), done.stdout + done.stderr[-2000:])
+        # The beat goes on from the last piece, with those counted that were played before anybody was heard.
+        driver = (ROOT / "drivers/audio/SurfaceAudio.cpp").read_text()
+        self.assertIn("ring->begin(side, last, length, p.done - (p.in - p.out))", driver)
+
     def test_closed(self):
         """Only the system's sound service, or root, gets at the microphones."""
         driver = (ROOT / "drivers/audio/SurfaceAudio.cpp").read_text()
