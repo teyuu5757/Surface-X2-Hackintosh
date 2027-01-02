@@ -16,12 +16,15 @@
 // listed, hidden, framed. And of the interrupt at the end of a job (SurfaceTurnip.h, heed): heard, deaf (jobs end and it does not come), storm (it
 // comes without a reason), held (its reason cannot be cleared), unwired (there is no line), masked (the GPU does not let it through).
 // Of the recovery (halt and revive): hung.
+// With "-off" behind it, of a GPU that may switch itself off (drivers/gpu/GpuOff.h): every register goes through the gate as in the Surface's driver, and nothing may come to it without a vote. Its power goes the
+// moment nobody holds it, and comes back with the third write for a new job.
 // Built and run by drivers/gpu/turnip/build.py rings.
 #include "GpuRig.h"                 // TurnipMetal's stand-ins for the kernel; its Rig is not used here
 #include "A830Regs.h"
 #include "NativeAdrenoGpuContext.h"
 #include "SurfaceTurnip.h"
 #include "X285Lists.h"
+#include "../../drivers/gpu/GpuOff.h"
 #include "../../drivers/gpu/GpuProtocol.h"   // the Surface's own driver: the words it has sent to start the CP
 #include <unistd.h>
 #include <functional>
@@ -89,13 +92,44 @@ struct Model : GpuModel {
     unsigned listens=0,silences=0,calls=0;
     void deliver()
     {
-        for(unsigned i=0;through && (stuck || raised&gpu[A8XX_RBBM_INT_0_MASK]);++i) {
+        for(unsigned i=0;through && (stuck || (!asleep && raised&gpu[A8XX_RBBM_INT_0_MASK]));++i) {
             CHECK(i<1000);
             if(i>=1000)return;
             ++calls;handler(whom);
         }
     }
     static Model *self(void *c) {return static_cast<Model *>(c);}
+    // The gate, and the GMU behind it. NAPS: whether the power really goes.
+    m7::OffGate gate;
+    bool guards=false,naps=true,asleep=false;
+    unsigned holds=0,alives=0,refusals=0,sleeps=0,knocks=0,dropped=0;
+    void open(bool on) {if(guards) {gate.on=on?m7::OffGate::Open:m7::OffGate::Guarded;asleep=false;if(!on)nap();}}
+    void nap()
+    {
+        const auto keeps=gpu.find(m7::OffGate::SwitchKeep);
+        // An interrupt on its way comes long before the GMU's time is over (GpuOff.h, at least 100 microseconds).
+        if(!naps || !gate.on || asleep || gate.votes || paused || busy || raised&gpu[A8XX_RBBM_INT_0_MASK] || (keeps!=gpu.end() && keeps->second) || ring[loaded].at!=ring[loaded].wptr)return;
+        asleep=true;++sleeps;
+    }
+    uint32_t look(uint32_t reg)
+    {
+        if(!gate.may(reg,false))return ~0u;
+        CHECK(!asleep || !m7::OffGate::graphics(reg));
+        if(guards && reg==A8XX_GMUAO_AHB_FENCE_STATUS) {const uint32_t was=dropped;dropped=0;return was;}
+        return rd(reg);
+    }
+    void put(uint32_t reg,uint32_t value,bool)
+    {
+        if(!gate.may(reg,true))return;
+        gate.wrote(reg,value);
+        if(asleep && m7::OffGate::fenced(reg)) {
+            dropped=reg==m7::OffGate::WritePointer?A830_AHB_FENCE_STATUS_WRITEDROPPED0:A830_AHB_FENCE_STATUS_WRITEDROPPED1;
+            if(++knocks%3==0)asleep=false;
+            return;
+        }
+        CHECK(!asleep || !m7::OffGate::graphics(reg));
+        wr(reg,value);
+    }
     Model()
     {
         smmu[0x20]=id0;smmu[0x24]=id1;smmu[0x28]=id2;
@@ -308,8 +342,8 @@ turnip::Setup setupOf(Model &m,turnip::Privilege privilege,const std::vector<uin
 {
     turnip::Setup s{};
     s.bus={&m,
-        [](void *c,uint32_t reg) {return Model::self(c)->rd(reg);},
-        [](void *c,uint32_t reg,uint32_t value) {Model::self(c)->wr(reg,value);},
+        [](void *c,uint32_t reg) {return Model::self(c)->look(reg);},
+        [](void *c,uint32_t reg,uint32_t value) {Model::self(c)->put(reg,value,true);},
         [](void *c,uint32_t at) {
             Model *m=Model::self(c);
             if(at==contexts+0x7f4)return 0u;
@@ -338,7 +372,19 @@ turnip::Setup setupOf(Model &m,turnip::Privilege privilege,const std::vector<uin
             if(!m->wired)return false;
             m->handler=handler;m->whom=context;m->through=true;
             return true;},
-        [](void *c) {++Model::self(c)->silences;Model::self(c)->through=false;}};
+        [](void *c) {++Model::self(c)->silences;Model::self(c)->through=false;},nullptr,nullptr,nullptr,nullptr};
+    if(m.guards) {
+        s.bus.hold=[](void *c) {Model *m=Model::self(c);++m->holds;if(m->gate.on) {m->asleep=false;m->gate.vote(true);}return true;};
+        s.bus.let=[](void *c) {Model *m=Model::self(c);if(m->gate.on) {m->gate.vote(false);m->nap();}};
+        s.bus.alive=[](void *c) -> uint32_t {
+            Model *m=Model::self(c);
+            ++m->alives;
+            if(!m->gate.on)return 1;
+            if(m->asleep) {++m->refusals;return 0;}
+            m->gate.vote(true);
+            return 2;};
+        s.bus.done=[](void *c) {Model *m=Model::self(c);m->gate.vote(false);m->nap();};
+    }
     s.id0=m.walks?id0:id0&~(1u<<14);s.id1=id1;s.id2=id2;s.contexts=contexts;s.bank=0;s.asid=1;
     s.slot=m.routes?gpuSlot:gmuSlot;s.lpacSlot=lpacSlot;
     s.sqe=sqe.data();s.aqe=aqe.data();s.sqeBytes=sqeBytes;s.aqeBytes=aqeBytes;
@@ -567,11 +613,12 @@ void interrupts(Model &m,const std::string &which)
         const unsigned called=m.calls,empty=heard().empty;
         m.stuck=true;
         m.deliver();
-        CHECK(m.calls==called+64 && !m.through && m.silences && !m.gpu[A8XX_RBBM_INT_0_MASK] && heard().fault==Storm && heard().empty==empty+64 && empty==100 &&
+        // If it was off, its mask is left alone: the controller lets nothing through any more.
+        CHECK(m.calls==called+64 && !m.through && m.silences && (m.guards || !m.gpu[A8XX_RBBM_INT_0_MASK]) && heard().fault==Storm && heard().empty==empty+64 && empty==100 &&
               heard().heed==HeedNot);
         m.stuck=false;
         both();settle();
-        CHECK(done(sides[1]) && heed(Listen)==uint32_t(kIOReturnNotPermitted) && !m.gpu[A8XX_RBBM_INT_0_MASK]);
+        CHECK(done(sides[1]) && heed(Listen)==uint32_t(kIOReturnNotPermitted) && (m.guards || !m.gpu[A8XX_RBBM_INT_0_MASK]));
         return;
     }
     if(which=="deaf") {
@@ -673,6 +720,7 @@ void interrupts(Model &m,const std::string &which)
     CHECK(done(sides[1]) && !heard().fault);
     // The end: nobody is called any more, and one that was on its way does nothing.
     both();
+    m.open(true);
     stop();
     CHECK(!m.through && m.silences==1 && !m.gpu[A8XX_RBBM_INT_0_MASK] && !running());
     const size_t seen=m.reads+m.gpu.size();
@@ -739,6 +787,7 @@ void recovery(Model &m)
     const std::vector<uint32_t> order={Hardware,Attach,Ring,List,Engine,Init,Normal,List,Switching,Clock};
     const auto back=[&](bool blame,Given want,bool on=true) {
         const unsigned listened=m.listens;
+        m.open(true);
         halt(on);
         CHECK(!m.through && m.calls && running());
         m.powerless();
@@ -762,6 +811,7 @@ void recovery(Model &m)
         CHECK(given.skipped==want.skipped && given.again==want.again && hang()==NoHang && running());
         if(given.skipped!=want.skipped || given.again!=want.again)std::printf("skipped %u again %u\n",given.skipped,given.again);
         CHECK(m.prepared && m.normal && m.kept==0x301000 && m.gpu[A8XX_CP_RB_BASE]==0x200000 && m.gpu[A8XX_CP_SQE_CNTL]==1 && !m.engineAtPrepare);
+        m.open(false);
         // The interrupt is taken again as before.
         CHECK(m.listens==listened+1 && m.through && heard().heed==Rely && !heard().fault);
         settle();
@@ -807,6 +857,7 @@ void recovery(Model &m)
     m.paused=true;
     CHECK(!work(server) && !work(good));
     for(n=0;n<40 && round();++n)lateBy+=second/4;
+    m.open(true);
     halt(true);
     m.powerless();
     m.powered=true;m.prepares=false;
@@ -953,8 +1004,9 @@ void started(Model &m,const turnip::Report &r,turnip::Privilege privilege,const 
 int main(int argc,char **argv)
 {
     using namespace turnip;
-    const std::string which=argc>1?argv[1]:"privileged";
+    std::string which=argc>1?argv[1]:"privileged";
     static Model m;
+    if(const size_t at=which.find("-off");at!=std::string::npos) {which.resize(at);m.guards=true;}
     const std::vector<uint32_t> sqe=image(sqeBytes,0x51e00000),aqe=image(aqeBytes,0xa9e00000);
     Report r{};
     const std::map<std::string,Model::Fault> faults={{"every",Model::Every},{"never",Model::Never},{"listed",Model::ByList},
@@ -1019,12 +1071,14 @@ int main(int argc,char **argv)
         else std::printf("step %u status %#x detail %#x value %#x tables %u\n",r.step,r.status,r.detail,r.value,r.tablesStep);
     } else if(which=="heard" || which=="deaf" || which=="storm" || which=="held" || which=="unwired" || which=="masked") {
         CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running() && !r.alone);
+        m.open(false);
         if(!failures)interrupts(m,which);
     } else if(which=="largest") {
         CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running());
         if(!failures)largest();
     } else if(which=="hung") {
         CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running() && !r.alone);
+        m.open(false);
         if(!failures)recovery(m);
     } else if(which=="no-walk") {
         // An SMMU that cannot read tables through the caches is left exactly as it was.
@@ -1060,7 +1114,15 @@ int main(int argc,char **argv)
         lateLog("after the stop");
         CHECK(m.lines.empty());
     }
-    std::printf(failures?"turnip start %s: FAILED\n":"turnip start %s: ok\n",which.c_str());
+    CHECK(!m.gate.refused);
+    if(m.guards) {
+        const Wakes w=wakes();
+        std::printf("off: %u times, %u holds, %u interrupts of which %u found it off, %u wakes, at most %u us\n",m.sleeps,m.holds,m.alives,m.refusals,w.count,w.most);
+        CHECK(m.holds && (!m.naps || (m.sleeps && w.count)));
+        // A look at every job would keep the GPU from its rest: only one that lasts is looked at.
+        if(which=="heard")CHECK(m.holds<m.alives/4);
+    }
+    std::printf(failures?"turnip start %s%s: FAILED\n":"turnip start %s%s: ok\n",which.c_str(),m.guards?"-off":"");
     HostShutdown();
     return failures!=0;
 }

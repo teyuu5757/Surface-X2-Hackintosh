@@ -219,7 +219,7 @@ class AdrenoTests(unittest.TestCase):
         # These do not begin with zeros, and are set as a whole before they are used: by begin(), or at the first call of turnipTune().
         assigned = {"Governor": "if (!tuned) {\n            governor={};", "Ladder": "ladder.begin(", "RingTrial": "rings.begin(", "LineTrial": "line.begin(",
                     "Ease": "governor={};governor.set(mode);ease.clear();"}
-        here = {"FarMemory": "FarMemory.h", "FirstLight": "Broker.h", "PowerLimit": "../../platform/Shared.h"}
+        here = {"FarMemory": "FarMemory.h", "FirstLight": "Broker.h", "PowerLimit": "../../platform/Shared.h", "OffGate": "GpuOff.h"}
         self.assertEqual(found, read | set(assigned) | set(here))
         for name, words in assigned.items():
             self.assertIn(words, text, name)
@@ -232,6 +232,21 @@ class AdrenoTests(unittest.TestCase):
             source = Path(directory) / "zeroed.cpp"
             source.write_text((HERE / "zeroed.inc").read_text().replace("    // types\n", types).replace("// headers", headers))
             self.run_host(source, flags=["-I", str(ROOT / "drivers/gpu")])
+
+    def test_gate(self):
+        """A register of the GPU is touched in two functions of GpuDriver.h and nowhere else, and both ask the gate first (GpuOff.h)."""
+        text = (ROOT / "drivers/gpu/GpuDriver.h").read_text()
+        reads = text[text.index("    unsigned rd(unsigned dw) {"):].split("\n    }\n")[0]
+        writes = text[text.index("    void wr(unsigned dw,unsigned v) {"):].split("\n    }\n")[0]
+        for body, asks, touch in ((reads, "if (!guard.may(dw,false)) return ~0u;", "regs.get("), (writes, "if (!guard.may(dw,true)) return;", "regs.set(")):
+            self.assertLess(body.index(asks), body.index(touch))
+        # What else is done with that window: it is declared, opened and closed.
+        rest = text.replace(reads, "").replace(writes, "")
+        for line in re.findall(r".*\bregs\b.*", rest):
+            self.assertRegex(line, r"surface6::Window regs, iommu,|regs\.open\(0x3d00000,0x90000,true\)|regs\.close\(\)|^\s*//", line)
+        for path in (ROOT / "drivers").rglob("*"):
+            if path.suffix in (".h", ".cpp", ".c") and path.name != "GpuDriver.h" and "turnip/patches" not in str(path):
+                self.assertNotRegex(path.read_text(errors="replace"), r"(?i)\bopen\(0x0*3d[0-8][0-9a-f]{4}\b", path)
 
     def test_clock(self):
         """The driver's own functions, as they stand in GpuDriver.h."""
