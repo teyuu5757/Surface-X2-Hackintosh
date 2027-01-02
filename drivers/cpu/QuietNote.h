@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// 27.3-1.1.10, "sysctl debug.surface_quiet_seen": what the balanced mode by need has done since the start, for everybody. All figures only grow, so the difference of two looks is the time between:
+// 27.3-1.1.11, "sysctl debug.surface_quiet_seen": what the balanced mode by need has done since the start, for everybody. All figures only grow, so the difference of two looks is the time between:
 // milliseconds of each arrangement (CpuQuiet in CpuScale.h), what ended or began them, how often a clock was set, and for each group its clock times the time, in MHz times seconds.
 #pragma once
 #include <libkern/libkern.h>

@@ -12,7 +12,7 @@ static void works(Machine &m, R &r)
     const bool was = m.lazy;
     m.lazy = false;
     for (unsigned i = 0; i < 70; ++i) assert(!r.read(4096 + i, 1));         // once round the queue
-    assert(!r.why && !r.rest(true) && m.restOn && !r.rest(false) && !m.restOn);
+    assert(!r.why && !r.rest(R::Deep) && m.restOn && !r.rest(R::Awake) && !m.restOn);
     m.lazy = was;
 }
 
@@ -57,7 +57,7 @@ int main()
         start(m, r);
         unsigned i, rc;
         assert(!r.healthCame() && !m.healths && r.askHealth() && r.looking() && !r.healthCame() && !r.askHealth());
-        assert(r.rest(true) == R::Refused && !m.restSets);      // the same queue, so not meanwhile
+        assert(r.rest(R::Deep) == R::Refused && !m.restSets);      // the same queue, so not meanwhile
         assert(!r.begin(0, R::Read, 4096, 8) && !r.begin(1, R::Read, 8192, 8));
         m.end(1); m.end(1);
         assert(r.next(i, rc) && !rc && r.next(i, rc) && !rc && !r.next(i, rc) && r.looking() && !r.healthCame());

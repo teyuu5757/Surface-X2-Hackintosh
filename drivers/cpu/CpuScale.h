@@ -41,7 +41,7 @@ struct CpuGovernor {
     bool doubt = false;         // there may be more work than a burst: next() wants it looked at once more
     unsigned floor = 0;         // 27.3-1.1.7, debug.surface_floor: the lowest clock with frames, in MHz; 0: lively()
 
-    // 27.3-1.1.10, debug.surface_quiet: the balanced mode by need. Until now a group had never less than 3072 or 3436 MHz while pictures were shown, whatever they needed, on the battery too: its lower
+    // 27.3-1.1.11, debug.surface_quiet: the balanced mode by need. Until now a group had never less than 3072 or 3436 MHz while pictures were shown, whatever they needed, on the battery too: its lower
     // floor there hangs on a limit that is switched off (PowerLimit::limits), and the firmware's level of the start came on top. And every level stayed for 300 ms by the highest wish within them, so one
     // busy look of 8 ms in 300 was enough to keep it. A film takes 1.9 W that way, and 0.5 W at 2227 MHz in the saver (measured, 27.3-1.1.9).
     //   Pictures: as much as their busiest core needs on the average to be through in half of the time, NEEDED at the least. Not by one look: a burst that is over needs nothing any more. If all cores
@@ -248,7 +248,7 @@ private:
     }
 };
 
-// 27.3-1.1.10. Which cores get work in the balanced mode. With little to do one group is enough, and the other one gets none and rests at a low clock: each group takes power for its clock alone,
+// 27.3-1.1.11. Which cores get work in the balanced mode. With little to do one group is enough, and the other one gets none and rests at a low clock: each group takes power for its clock alone,
 // 0.25 W at 3072 MHz with hardly any work and 0.055 W at rest (measured). Three arrangements, each with more than the one before:
 //   Little: the slower group alone. The same work takes the least there; a program that is started would begin on it, so that and every other sign of more ends this at once.
 //   One: the faster group alone. A burst needs only its clock, nothing has to move.
@@ -307,7 +307,7 @@ struct FrameWatch {
 struct DiskWatch {
     static constexpr unsigned few = 4, holdMs = 100, many = 24;
     unsigned seen = 0, last = 0;
-    bool hard = false;              // 27.3-1.1.10: MANY in this look. What a film or a page reads by the way is less, and no reason for all cores and the usual clock
+    bool hard = false;              // 27.3-1.1.11: MANY in this look. What a film or a page reads by the way is less, and no reason for all cores and the usual clock
     bool look(unsigned requests, unsigned nowMs)
     {
         const unsigned more = requests - seen;

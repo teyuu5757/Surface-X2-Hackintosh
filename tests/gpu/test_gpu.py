@@ -218,7 +218,7 @@ class AdrenoTests(unittest.TestCase):
         read = {"Window", "Journal", "StackGauge", "PlatformClient"}
         # These do not begin with zeros, and are set as a whole before they are used: by begin(), or at the first call of turnipTune().
         assigned = {"Governor": "if (!tuned) {\n            governor={};", "Ladder": "ladder.begin(", "RingTrial": "rings.begin(", "LineTrial": "line.begin(",
-                    "Ease": "governor={};governor.set(mode);ease={};", "Would": "ease={};would={};"}
+                    "Ease": "governor={};governor.set(mode);ease.clear();"}
         here = {"FarMemory": "FarMemory.h", "FirstLight": "Broker.h", "PowerLimit": "../../platform/Shared.h"}
         self.assertEqual(found, read | set(assigned) | set(here))
         for name, words in assigned.items():

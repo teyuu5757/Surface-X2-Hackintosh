@@ -419,7 +419,7 @@ public:
             return IOMobileFramebufferLegacy::set_parameter(name, values, count);
         if (!values || count != 4) return kIOReturnBadArgument;
 #ifdef SURFACE_M7
-        // 27.3-1.1.10: a pointer that moves is a hand, and the processors hear of it at once.
+        // 27.3-1.1.11: a pointer that moves is a hand, and the processors hear of it at once.
         if (values[1] != pointerWas[0] || values[2] != pointerWas[1]) {
             pointerWas[0] = values[1];
             pointerWas[1] = values[2];

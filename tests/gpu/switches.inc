@@ -64,14 +64,16 @@ int main()
     assert(!ask("surface_gpu_interrupt","1") && m7::lineWish==1 && ask("surface_gpu_interrupt","2")==EINVAL);
     for (const char *row:{"1","4","9"}) assert(!ask("surface_gpu_most",row) && m7::mostWish==unsigned(atoi(row)));
     for (const char *wrong:{"0","10","-1"}) assert(ask("surface_gpu_most",wrong)==EINVAL && m7::mostWish==9);
-    for (const char *percent:{"30","75","160","0"}) assert(!ask("surface_gpu_ease",percent) && m7::easeWish==unsigned(atoi(percent)));
-    for (const char *wrong:{"1","29","161","-75"}) assert(ask("surface_gpu_ease",wrong)==EINVAL && !m7::easeWish);
+    for (const char *percent:{"50","100","150","0"}) assert(!ask("surface_gpu_ease",percent) && m7::easeWish==unsigned(atoi(percent)));
+    for (const char *wrong:{"1","49","151","-75"}) assert(ask("surface_gpu_ease",wrong)==EINVAL && !m7::easeWish);
     // The longest text there is fits, with its zero.
     {
         using m7::PictureNote;
-        for (uint32_t *v:{&PictureNote::why,&PictureNote::row,&PictureNote::beat,&PictureNote::need,&PictureNote::alarms,&PictureNote::cost,&PictureNote::speed,&PictureNote::tight[0],&PictureNote::tight[1],&PictureNote::votes}) *v=~0u;
-        for (unsigned k=0;k<3;k++) for (unsigned i=0;i<8;i++) PictureNote::in[k][i]=PictureNote::ends[k][i]=~0u-i;
-        assert(!ask("surface_gpu_pictures",nullptr,&text) && text.size()<960 && text.find(" shared=4294967295,")!=std::string::npos && text.find(" endseased=4294967295,")!=std::string::npos && text.find(" ruled=4294967295,4294967294,")!=std::string::npos && text.rfind(",4294967288")+11==text.size());
+        for (uint32_t *v:{&PictureNote::why,&PictureNote::row,&PictureNote::base,&PictureNote::beat,&PictureNote::hold,&PictureNote::calls,&PictureNote::lifts,&PictureNote::raised,&PictureNote::lowered,
+            &PictureNote::streams,&PictureNote::low,&PictureNote::votes,&PictureNote::vote,&PictureNote::voteMost}) *v=~0u;
+        for (unsigned k=0;k<4;k++) for (unsigned i=0;i<8;i++) PictureNote::in[k][i]=PictureNote::ends[k][i]=~0u-i;
+        assert(!ask("surface_gpu_pictures",nullptr,&text) && text.size()<1100 && text.find(" full=4294967295,4294967294,")!=std::string::npos && text.find(" lowshared=4294967295,")!=std::string::npos &&
+            text.find(" endslow=4294967295,")!=std::string::npos && text.rfind(",4294967288")+11==text.size());
     }
     puts("the GPU's switches take what sysctl(8) writes: ok");
 }

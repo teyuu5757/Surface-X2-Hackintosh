@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// 27.3-1.1.10. Somebody touches the display or moves the pointer: the processors' driver (drivers/cpu) hears of it at once, and not when the work that comes of it has gone on for a while. It is woken
+// 27.3-1.1.11. Somebody touches the display or moves the pointer: the processors' driver (drivers/cpu) hears of it at once, and not when the work that comes of it has gone on for a while. It is woken
 // only while it has lowered something (Shared::calm), and then once in INPUTEACH at the most; a word is written otherwise. By threads and timers, not from an interrupt.
 #pragma once
 #include "Shared.h"

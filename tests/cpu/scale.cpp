@@ -25,7 +25,7 @@ struct Plant {
     }
 };
 int main() {
-    {   // 27.3-1.1.10, by need. What the tails of several threads of a film do together is no sign of more work, one core that works through the whole second look is.
+    {   // 27.3-1.1.11, by need. What the tails of several threads of a film do together is no sign of more work, one core that works through the whole second look is.
         surface6::CpuGovernor g;
         const unsigned khz[] = {355200, 902400, 1536000, 2208000, 3033600, 3436800, 4032000};
         g.table(7, khz, 5);

@@ -611,7 +611,7 @@ template<class IO, class Pool> struct Trial {
         const unsigned now=io.ticks();
         const auto *const pace=screen->trace.data->pointer.pace;
         const unsigned left=pace ? pace->clock.left(now):0;
-        if (there ? pictures.ended(busy,now,left):pictures.overdue(busy,now,left)) turnip::hurry();
+        if (there ? pictures.ended(busy,now,left):pictures.overdue(busy)) turnip::hurry();
         if (there) {
             if (longSince==view.since) {slow.us=took;__atomic_store_n(&longCount,longCount+1,__ATOMIC_RELEASE);}
             view.busyUs+=took;
@@ -845,7 +845,8 @@ template<class IO, class Pool> struct Trial {
             io.turnipNote();
             // What the core says of itself: every ten seconds in the first minute, every minute after.
             const unsigned now=io.ticks();
-            if (now-said>=(otherSaid<6 ? 10000000u:60000000u)) {
+            // 27.3-1.1.10: then together with the devices' journal, so that the disk is woken once for both (diagnostics/Beat.h).
+            if (now-said>=(otherSaid<6 ? 10000000u:60000000u) && (otherSaid<6 || io.together() || now-said>=72000000u)) {
                 said=now;++otherSaid;
                 io.recordTurnip(*this,turnip::Running,otherRounds);
             }

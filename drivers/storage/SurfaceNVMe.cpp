@@ -33,6 +33,7 @@
 #include "../../platform/Version.h"
 #include "../../platform/TrialNote.h"
 #include "DiskLanes.h"
+#include "DiskNap.h"
 #include "HealthNote.h"
 #include "LastWords.h"
 #if M5_PORT == 3
@@ -127,6 +128,7 @@ public:
     bool put(Request &r, uint64_t sector, unsigned lane, unsigned n);
     bool take(Request &r, uint64_t sector, unsigned lane, unsigned n);
     void over(Request &r);
+    static int serve(struct sysctl_oid *, void *, int, struct sysctl_req *);        // debug.surface_disk_now
 private:
     static constexpr unsigned most = 3;         // helpers
     uint8_t *data(unsigned lane) const { return static_cast<uint8_t *>(board.buffer) + reader.dataOf(lane); }
@@ -161,7 +163,13 @@ private:
     Request *spare, *unused;
     bool shown, closing, closed, root, told;
     int links, rests, lends;    // what was last asked of the link and of the disk (diskLink, diskRest, diskMemory)
+    surface6::DiskNap nap{};
+    unsigned light, deep;       // after how many milliseconds it rests, as it was told last; 0: not
+    uint64_t lookAt;
     void rest();
+    void look();
+    static SurfaceNVMe *inside;
+    bool stated;                // what its maker says of its states is in the journal
     void lend(bool first);
     surface6::HealthPace healthPace{};
     void health(bool free);
@@ -171,10 +179,14 @@ SurfaceNVMe *SurfaceNVMe::one;
 
 // How the disk may rest while nobody wants anything of it, for root:
 //   debug.surface_disk_link   the link to it (NvmeDisk::linkRest): 1 always, 0 never
-//   debug.surface_disk_rest   the disk itself (NvmeDisk::rest): 1 on the battery, 2 always, 0 never. The first read after a pause takes 4 ms then, and up
-//                             to 30 after a long one, instead of half a millisecond; so not on the charger
+//   debug.surface_disk_rest   the disk itself (NvmeDisk::rest), lightly after 100 ms and deeply after a second: 2 always so, 1 on the charger only lightly,
+//                             3 never deeply, 0 never at all. The first read after a light rest takes 4 ms, and after a deep one up to 30, instead of half
+//                             a millisecond. Until 27.3-1.1.9 it did not rest on the charger
+//   debug.surface_disk_look   for measuring: every so many milliseconds without work the disk is asked in which state it is; 0 never, as after every start
+//   debug.surface_disk_now    what came of it, for everybody: v=1 on=DEPTH light=MS deep=MS pauses=SHORT,SECOND,TEN,LONGER lightms= deepms= (inferred from
+//                             the pauses) asked= states=N,N,... (by the disk's own word)
 //   debug.surface_disk_memory whether the disk uses the memory that it was lent at the start (NvmeDisk::lend)
-static int diskLink = 1, diskRest = 1, diskMemory = 1;
+static int diskLink = 1, diskRest = 2, diskMemory = 1, diskLook = 0;
 static int diskSwitch(struct sysctl_oid *, void *which, int most, struct sysctl_req *req)
 {
     int *const v = static_cast<int *>(which);
@@ -187,7 +199,21 @@ static int diskSwitch(struct sysctl_oid *, void *which, int most, struct sysctl_
 }
 SYSCTL_DECL(_debug);
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_link, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &diskLink, 1, diskSwitch, "I", "Surface: the link to the internal disk rests");
-SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_rest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &diskRest, 2, diskSwitch, "I", "Surface: the internal disk rests by itself");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_rest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &diskRest, 3, diskSwitch, "I", "Surface: the internal disk rests by itself");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_look, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &diskLook, 60000, diskSwitch, "I", "Surface: the internal disk is asked how it rests, every so many ms");
+SurfaceNVMe *SurfaceNVMe::inside;
+int SurfaceNVMe::serve(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    char text[256];
+    const auto *d = __atomic_load_n(&inside, __ATOMIC_ACQUIRE);
+    if (!d || req->newptr) return d ? EPERM : ENXIO;
+    const auto &n = d->nap;
+    const int length = snprintf(text, sizeof(text), "v=1 on=%d light=%u deep=%u pauses=%u,%u,%u,%u lightms=%llu deepms=%llu asked=%u states=%u,%u,%u,%u,%u,%u,%u,%u", d->rests, d->light, d->deep,
+                                n.pauses[0], n.pauses[1], n.pauses[2], n.pauses[3], n.lightUs / 1000, n.deepUs / 1000, n.asked, n.said[0], n.said[1], n.said[2], n.said[3], n.said[4],
+                                n.said[5], n.said[6], n.said[7]);
+    return SYSCTL_OUT(req, text, size_t(length) + 1);
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_now, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, SurfaceNVMe::serve, "A", "Surface: how the internal disk rests");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_disk_memory, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &diskMemory, 1, diskSwitch, "I", "Surface: the internal disk uses the memory it was lent");
 // The memory for the disk itself, once before the system has the disk; later whether it uses it.
 void SurfaceNVMe::lend(bool first)
@@ -210,16 +236,37 @@ void SurfaceNVMe::rest()
     using surface6::Shared;
     const Shared *shared = platform.shared();
     const bool battery = shared && Shared::read(shared->powerAt) && !Shared::read(shared->external);
-    const int to = wish == 2 || (wish == 1 && battery);
+    // The start has many short pauses, and nobody saves anything in its first minute.
+    const int to = !wish || surface6::uptimeMs() < 60000 ? Reader::Awake : wish == 3 || (wish == 1 && !battery) ? Reader::Light : Reader::Deep;
     if (to == rests) return;
     rests = to;
-    const unsigned rc = reader.rest(to);
+    const unsigned rc = reader.rest(unsigned(to));
+    reader.after(rc ? unsigned(Reader::Awake) : unsigned(to), light, deep);
     // The first state in which it rests, and the deepest: microseconds to go there and to come back.
     const auto &all = reader.state;
     unsigned first = 0, last = 0;
     for (unsigned i = 0; i < reader.states; ++i) if (all[i].rest) { if (!first) first = i; last = i; }
     platform.line("Surface M61 diskrest on=%u why=%u answer=%u alone=%u kinds=%u enter=%u leave=%u deepenter=%u deepleave=%u\n", unsigned(to), rc, reader.answer,
                   unsigned(reader.byItself), reader.states, all[first].enter, all[first].leave, all[last].enter, all[last].leave);
+    // Once: each of its states, and what its maker says that it takes there, in tenths of a milliwatt. None of that has been measured here.
+    for (unsigned i = 0; !stated && i < reader.states; ++i)
+        platform.line("Surface M61 diskstate n=%u rest=%u enter=%u leave=%u most=%u idle=%u active=%u\n", i, unsigned(all[i].rest), all[i].enter, all[i].leave, all[i].most, all[i].idle,
+                      all[i].active);
+    stated = true;
+}
+// By the thread that has the disk, while nothing is under way: in which state it is, if somebody measures. Once it has refused nobody asks any more.
+void SurfaceNVMe::look()
+{
+    const int every = __atomic_load_n(&diskLook, __ATOMIC_RELAXED);
+    if (every <= 0 || !shown || reader.why || reader.looking()) return;
+    const uint64_t now = surface6::uptimeUs();
+    if (now - lookAt < uint64_t(every) * 1000) return;
+    lookAt = now;
+    unsigned state = 0;
+    if (const unsigned rc = reader.askState(state)) {
+        platform.line("Surface M61 disklook why=%u answer=%u\n", rc, reader.answer);
+        __atomic_store_n(&diskLook, 0, __ATOMIC_RELAXED);
+    } else nap.heard(state);
 }
 
 // By the thread that has the disk, at each round. FREE: nothing is under way. What the disk says of its state is fetched, and asked for if somebody has
@@ -284,6 +331,11 @@ void SurfaceNVMe::crashed()
         for (const char *t = text; *t; ++t) say(*t);
         say('\n');
     }
+    // What waited to be written in the journal.
+    if (const auto *s = d->platform.shared()) if (const unsigned n = surface6::Shared::read(s->lineBytes); s->lines && n <= 16384) {
+        for (const char *t = "\nSurface journal:\n"; *t; ++t) say(*t);
+        for (unsigned i = 0; i < n; ++i) { char c; if (ml_nofault_copy(vm_offset_t(s->lines + i), vm_offset_t(&c), 1) != 1) break; say(c); }
+    }
     (void)W::trace(uint64_t(__builtin_frame_address(0)), uint64_t(&panic) | 0xffffff8000000000ULL,
                    [](uint64_t from, void *to, unsigned n) { return unsigned(ml_nofault_copy(from, vm_offset_t(to), n)); },
                    say);
@@ -305,6 +357,9 @@ bool SurfaceNVMe::start(IOService *provider)
     sysctl_register_oid(&sysctl__debug_surface_disk_link);
     sysctl_register_oid(&sysctl__debug_surface_disk_rest);
     sysctl_register_oid(&sysctl__debug_surface_disk_memory);
+    sysctl_register_oid(&sysctl__debug_surface_disk_look);
+    __atomic_store_n(&inside, this, __ATOMIC_RELEASE);
+    sysctl_register_oid(&sysctl__debug_surface_disk_now);
     surface6::HealthNote::begin();
     // The card's driver may already be on its way.
     if (platform.find(0)) expect();
@@ -657,7 +712,12 @@ void SurfaceNVMe::loop()
         const bool busy = lanes.step();
         const auto how = Wait::how(!lanes.idle(), surface6::uptimeUs() - moved);
         bool end = false;
-        if (!busy && lanes.idle()) rest();
+        if (busy || !lanes.idle()) nap.works(surface6::uptimeUs(), light, deep);
+        else {
+            nap.rests(moved);
+            rest();
+            look();
+        }
         health(!busy && lanes.idle());
         if (busy) moved = surface6::uptimeUs();
         else if (how == Wait::Spin) board.spin();
@@ -666,7 +726,8 @@ void SurfaceNVMe::loop()
             IOLockLock(lock);
             if (!line.head && (!closing || closed)) {
                 AbsoluteTime until;
-                clock_interval_to_deadline(1000, kMillisecondScale, &until);
+                const int every = __atomic_load_n(&diskLook, __ATOMIC_RELAXED);
+                clock_interval_to_deadline(every > 0 && every < 1000 ? every : 1000, kMillisecondScale, &until);
                 IOLockSleepDeadline(lock, &line, until, THREAD_UNINT);
             }
             end = closing && !line.head;        // first whatever is still in the line

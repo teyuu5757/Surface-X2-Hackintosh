@@ -43,7 +43,7 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_floor_patience, CTLTYPE_INT | CTLFLA
 // "sysctl debug.surface_clock_start": 1, the start of a program gives the faster group its highest clock at once, whatever it has; 0, as after every start, only with a lower floor that counts just then.
 static int startsWanted = 0;
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_clock_start, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &startsWanted, 0, sysctl_handle_int, "I", "Surface: the start of a program gets the highest clock at once");
-// 27.3-1.1.10, "sysctl debug.surface_quiet": the balanced mode by need (Governor::needs and CpuQuiet in CpuScale.h). 0: as until 27.3-1.1.9; 1: with little to do the slower group rests and the
+// 27.3-1.1.11, "sysctl debug.surface_quiet": the balanced mode by need (Governor::needs and CpuQuiet in CpuScale.h). 0: as until 27.3-1.1.9; 1: with little to do the slower group rests and the
 // faster one works at the clock that is needed; 2: and with still less the faster group rests and the slower one works.
 static int quietWanted = 0;
 static int quietSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
@@ -81,7 +81,7 @@ struct CorePick {
     // 27.3-1.0.21. The saver: the faster group is given no work and rests in its usual wait. XNU's own way for it, which Apple's power management uses when a Mac is warm: what runs there
     // moves to the others at its next stop, which comes at once. The cores stay in the system and are not switched off: they take their interrupts and the calls of other cores, and a
     // thread that is bound to one of them runs there (sched_prim.c, thread_select). Should the other six ever keep the scheduler's own thread waiting, XNU brings all of them back by itself.
-    // 27.3-1.1.10: in the balanced mode either group, with little to do.
+    // 27.3-1.1.11: in the balanced mode either group, with little to do.
     void rest(Rests to)
     {
         if (to == resting) return;

@@ -322,7 +322,7 @@ int main(int argc, char **argv)
     floorWanted = 0;
     films = false;
     // 27.3-1.1.8. The lit lock screen (wallpaper.inc). Without a lower floor it is as its journals have it; with one of 3000 the second group stays there, and a program that is started takes no longer.
-    // 27.3-1.1.10: the balanced mode by need, on a desk with threads on both groups.
+    // 27.3-1.1.11: the balanced mode by need, on a desk with threads on both groups.
     for (const int wrong : {-1, 3}) { sysctl_req r{&wrong, -1}; assert(quietSwitch(nullptr, nullptr, 0, &r) == EINVAL && !r.got && !quietWanted); }
     for (const auto scene : {Desk::Wallpaper, Desk::Drag, Desk::Still}) for (const auto event : {Desk::None, Desk::Program, Desk::Single, Desk::Twelve, Desk::Waits}) {
         const Worth was = atDesk(0, scene, event, argc > 1), one = atDesk(1, scene, event, argc > 1), two = atDesk(2, scene, event, argc > 1);

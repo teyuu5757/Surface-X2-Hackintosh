@@ -1,218 +1,253 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// A lower clock of the GPU for pictures that need little of it, as long as they come steadily: a film, a moving wallpaper. Without this the rule (GpuScale.h) has the highest row as soon as the
-// GPU is busy for 15 % of the time. The lit lock screen has 100 pictures a second of 2.9 ms each at 1350 MHz. At 760 MHz they take 4.2 ms, none is lost, and the machine takes 1.3 W less; at 572
-// MHz they take 6.9 ms, and a fifth of them is lost (measured, 27.3-1.1.5).
+// The GPU's clock in the balanced mode: high when something needs it, for as long as it does, and low again at once. Without this the rule (GpuScale.h) has the highest row as soon as the GPU is busy for 15 %
+// of 50 ms, and holds it for 1.5 s: a film in Safari has 1350 MHz all the time for 12 % of work, and the GPU takes 0.85 W; with 572 MHz it is busy for 15 %, takes 0.28 W, and nobody sees a difference
+// (measured, 27.3-1.1.9).
 //
-// What counts is the step of the panel at which a picture should be seen (PanelClock::left): the first one after the moment at which it would be ready at the highest clock. So it HAS the time from when the
-// GPU could have begun on it until then, also where that is more than a refresh: on the lock screen 30 pictures a second take 6.4 ms, begin 3.5 ms after a step, and are ready after the next one at every
-// clock from 1350 to 760 MHz (27.3-1.1.7; its rule gave them a refresh at the most, asked for 1130 MHz, and never went lower). Pictures that wait for the one before them are counted together with it.
-// NEED is the part of that time that the work takes at the highest clock, in 1024ths.
+// PICTURES. While they come, from whatever program, the clock is the lowest row at which they are in time. That is found by letting the last ones happen again at that row, one after the other (fits):
+//   - a small one is on the panel at the same step as at the highest clock;
+//   - a big one, more than a third of a refresh, may be there one step later if all of them are: then each still stands for as long as before. What must not be is that some are late and others not.
+//     If there is a big one at every second step or more often, they count as small ones: then a late one is in the way of the next, and WindowServer makes fewer, which looks the same as a film;
+//   - the GPU is busy for 60 % of the time at the most.
+// The strict form, no picture later than at the highest clock, was tried in 27.3-1.1.8 and saved next to nothing: on the lock screen all the 30 big ones a second end just before their step in some starts.
+// WORK is counted in microseconds of the highest clock as if all of it went with the clock. At a lower one it turns out to be less, for a part waits for the memory. So nothing is foretold for further than
+// the next row, except where there is room in plenty, and at each row the pictures that were made there decide.
 //
-// How much longer a picture takes at a lower clock is measured and not taken from the clock, for a part of the work waits for the memory: SPEED is what a row gives of the highest one, learned from the mean
-// of a hundred pictures at each. Only the next row down is guessed, as if all of it went with the clock.
+// UP. At once to the highest row: a picture that has taken more than any of the last ones; work that goes on without a rest; a program's job after a rest (GpuScale.h, lifts). It stays for 50 ms. If that
+// comes again within a second it stays twice as long the next time, up to 1.5 s, so that the clock does not go to and fro. Then the pictures decide, and those that came meanwhile are among them.
 //
-// debug.surface_gpu_ease, 0 after every start: off, and the rule is as it was. 30 to 160: how many percent of what it has the neediest picture of the last seconds may take.
+// NO PICTURES. Calculating and the like: as before, but the highest row is held for 200 ms after the work and not for 1.5 s. A program's job after 150 ms without one brings it back by itself.
 //
-//   Down    only while no program has given the GPU a job for QUIET, after pictures have come steadily for WAIT, and then one row each STEP, as far as the neediest picture of the last 6 to 8 seconds
-//           takes no more than that percentage there.
-//   Stay    while it takes more than that and still is in time. The clock does not follow each slower picture.
-//   Up      to the highest row at once: a program's job; a picture that ends less than RESERVE percent of a refresh before its step, or after it; and one that is still being made then.
-//   Again   after WAIT, and for LONGEST no longer down to the row where that picture was. Who was sent up again within SOON of having come down waits twice as long the next time, up to LONGEST. So it does not go to and fro.
-//
-// Times are microseconds, clocks kHz.
+// debug.surface_gpu_ease: 0, the rule is as it was. 50 to 150: on, and how many percent of their time the pictures may take; 100 is what is said above. Only in the balanced mode. Times are
+// microseconds, clocks kHz.
 #pragma once
 #include <stdint.h>
 
 namespace m7 {
-// Each picture as the display's thread sees it end; the service's thread takes what has come since it asked last.
+// Each picture as the display's thread sees it end. The service's thread reads the last ones.
 struct Pictures {
-    static constexpr unsigned bins=8, reserve=6, whole=1024, kept=2, breath=200;
+    static constexpr unsigned bins=8, ring=64, breath=200;
+    static constexpr uint32_t whole=1350000;
     static constexpr unsigned upTo[bins-1]={25,40,55,70,85,100,120};        // percent of a refresh
-    // At the rule's row, at a lower one, and at the rule's row while programs have the GPU work, too.
-    enum Kind : unsigned {Ruled,Eased,Shared,Kinds};
-    uint32_t need=0, longest=0;         // since they were taken: the largest need, and the longest work in microseconds of the highest clock
+    // At the highest row that is allowed, at a lower one, and the same while programs have the GPU work, too.
+    enum Kind : unsigned {Full,Low,FullShared,LowShared,Kinds};
+    // START: when the GPU began on it; US: how long it took; WORK: that in microseconds of the highest clock; STEP: the panel's next step after its end, or 0; ROW: the one it was made at, 0: two of them.
+    struct One {uint32_t start,us,work,step,row;};
+    One ones[ring]={};
     uint32_t count=0, from=0, last=0;   // FROM: how long the GPU had worked in all when the last one ended; LAST: when that was
     uint32_t alarm=0;                   // for the service's thread, which takes it
     uint32_t in[Kinds][bins]={};        // how much of a refresh the GPU worked for them
     uint32_t ends[Kinds][bins]={};      // how long before the panel's next step they ended, in eighths of a refresh
-    uint32_t tight[2]={};               // at the rule's row, less than three eighths before it: those that took less than 40 percent, so they came late, and those that took more
-    uint32_t cost=0;                    // the lower clock has cost them a step
-    // From the service's thread: what the clock gives of the rule's, in 1024ths; a refresh; the kind; the longest work of the last seconds.
-    uint32_t speed=whole, beat=0, kind=0, usual=0;
+    // From the service's thread: the clock and the one before it, how long the GPU had worked when it changed; the row; a refresh; the kind; the longest of late, in WORK; whether they come less often than at
+    // every second step.
+    uint32_t khz=0, before=0, turned=0, row=0, beat=0, kind=0, usual=0, sparse=0;
     static uint32_t read(const uint32_t &v) {return __atomic_load_n(&v,__ATOMIC_ACQUIRE);}
     static void store(uint32_t &v,uint32_t to) {__atomic_store_n(&v,to,__ATOMIC_RELEASE);}
-    static void more(uint32_t &v,uint32_t mine) {for (uint32_t most=read(v);mine>most && !__atomic_compare_exchange_n(&v,&most,mine,true,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);) {}}
-    void told(uint32_t gives,uint32_t refresh,Kind what,uint32_t work) {store(speed,gives);store(beat,refresh);store(kind,what);store(usual,work);}
-    bool call() {return !__atomic_exchange_n(&alarm,1u,__ATOMIC_ACQ_REL);}
-    // BUSY: how long the GPU has worked in all. LEFT: to the panel's next step, 0 if nobody knows. True: it was not in time, and the service's thread is to be woken; once until that has been there.
+    void told(unsigned level,uint32_t clock,uint32_t busy,uint32_t refresh,Kind what,uint32_t longest,bool seldom) {
+        if (clock!=khz) {store(before,khz ? khz:clock);store(turned,busy);store(khz,clock);}
+        store(row,level);store(beat,refresh);store(kind,what);store(usual,longest);store(sparse,seldom);
+    }
+    uint32_t work(uint32_t busy) const {
+        const uint32_t us=busy-from,now=read(khz),was=read(before),at=read(turned)-from;
+        const uint64_t all=at && at<us ? uint64_t(at)*was+uint64_t(us-at)*now:uint64_t(us)*now;
+        return uint32_t(all/whole);
+    }
+    // BUSY: how long the GPU has worked in all. LEFT: to the panel's next step, 0 if nobody knows. True: the service's thread is to be woken, for after the slow pictures of a film they come one at each
+    // step now: something moves.
     bool ended(uint32_t busy,uint32_t now,uint32_t left) {
-        const uint32_t us=busy-from,beat=read(this->beat),told=read(speed),speed=began ? began:told<spoken ? spoken:told,kind=began ? uint32_t(Eased):read(this->kind),before=last;
-        const bool first=!last || now-last>300000;      // after a pause it has more than this picture's work in it, or nobody knows
-        const bool turned=told!=spoken && !began;       // the clock changed under it: how much work it was nobody knows
-        began=0;spoken=told;
+        const uint32_t us=busy-from,mine=us<=0x3fffff ? work(busy):0,beat=read(this->beat),kind=read(this->kind),at=read(turned)-from;
+        const uint32_t since=now-last;
+        const bool first=!last || since>300000 || us>0x3fffff;       // after a pause it has more than this picture's work in it, or nobody knows
         store(from,busy);
         store(last,now ? now:1);
-        if (first || !beat || !speed || us>0x3fffff) {lag=0;for (Was &w:was) w={};return false;}
+        if (first || !beat) return false;
         unsigned n=0;
         while (n<bins-1 && uint64_t(us)*100>=uint64_t(upTo[n])*beat) ++n;
         __atomic_add_fetch(&in[kind][n],1u,__ATOMIC_RELAXED);
         if (left>beat) left=0;
-        if (left) {
-            n=left*bins/beat;
-            __atomic_add_fetch(&ends[kind][n<bins ? n:bins-1],1u,__ATOMIC_RELAXED);
-            if (kind==Ruled && left*8<beat*3) __atomic_add_fetch(&tight[us*5>=beat*2],1u,__ATOMIC_RELAXED);
-        }
-        // As it would have been at the rule's clock: less work, and begun sooner if the one before it was in the way. If the GPU had nothing to do before it, it came no sooner.
-        const uint32_t work=us*speed/whole,start=now-us,held=int32_t(start-before)<int32_t(breath) ? lag:0,could=start-held;
-        lag=held+us-work;
-        if (lag>2*beat) lag=2*beat;
-        // Its step, from now on; less than 0: it is over.
-        int32_t to=left ? int32_t(left):int32_t(could+beat-now);
-        if (left) while (to-int32_t(beat)>-int32_t(lag)) to-=int32_t(beat);
-        if (to<0) __atomic_add_fetch(&cost,uint32_t(kind==Eased),__ATOMIC_RELAXED);
-        uint32_t mine=part(work,now+uint32_t(to)-could),sum=work;
-        for (const Was &w:was) {
-            const uint32_t has=now+uint32_t(to)-w.could;
-            if (!w.work || has>3*beat) break;
-            sum+=w.work;
-            const uint32_t both=part(sum,has);
-            if (mine<both) mine=both;
-        }
-        for (unsigned i=kept-1;i;--i) was[i]=was[i-1];
-        was[0]={could,work};
-        if (!turned) {more(need,mine);more(longest,work);}
-        __atomic_add_fetch(&count,1u,__ATOMIC_RELEASE);
-        return kind==Eased && to<int32_t(beat*reserve/100) && call();
+        if (left) {n=left*bins/beat;__atomic_add_fetch(&ends[kind][n<bins ? n:bins-1],1u,__ATOMIC_RELAXED);}
+        ones[count%ring]={now-us,us,mine,left ? (now+left ? now+left:1):0,at && at<us ? 0:read(row)};
+        __atomic_store_n(&count,count+1,__ATOMIC_RELEASE);
+        return (kind==Low || kind==LowShared) && read(sparse) && since*2<beat*3 && !__atomic_exchange_n(&alarm,1u,__ATOMIC_ACQ_REL);
     }
-    // The one that is being made will not be in time, if it is no longer than the longest of late.
-    bool overdue(uint32_t busy,uint32_t now,uint32_t left) {
-        const uint32_t beat=read(this->beat),us=busy-read(from),longest=read(usual);
-        if (read(kind)!=Eased || !read(last) || !beat || !us || us>0x3fffff) return false;
-        const uint32_t start=now-us,could=start-(int32_t(start-last)<int32_t(breath) ? lag:0);
-        int32_t to;
-        if (left && left<=beat) {
-            to=int32_t(left);
-            const int32_t ready=int32_t(could+longest-now);
-            while (to<=ready) to+=int32_t(beat);
-            while (to-int32_t(beat)>ready) to-=int32_t(beat);
-        } else to=int32_t(could+(longest<beat ? beat:longest)-now);
-        if (to>=int32_t(beat*reserve/100) || !call()) return false;
-        began=read(speed);
-        return true;
-    }
-private:
-    struct Was {uint32_t could, work;} was[kept]={};    // the last ones: when the GPU could have begun on them at the rule's clock, and how long they would have taken there
-    uint32_t lag=0;                     // so much later than at the rule's clock the GPU was done with the last one
-    uint32_t spoken=0;                  // the speed as it was told when the last one ended: one that the clock went down under had most of its work before
-    uint32_t began=0;                   // the speed of the one that is being made, when it is ended at the highest clock
-    static uint32_t part(uint32_t work,uint32_t has) {
-        const uint64_t n=uint64_t(work)*whole/(int32_t(has)>0 ? has:1);
-        return n<16*whole ? uint32_t(n):16*whole;
+    // The one that is being made is more than any of late: a fifth more than the longest, and more than a clock in the menu bar takes. True: the service's thread is to be woken; once until it has been there.
+    bool overdue(uint32_t busy) {
+        const uint32_t us=busy-from,kind=read(this->kind),most=read(usual)*6/5+300;
+        if ((kind!=Low && kind!=LowShared) || us>0x3fffff || work(busy)<(most>1000 ? most:1000)) return false;
+        return !__atomic_exchange_n(&alarm,1u,__ATOMIC_ACQ_REL);
     }
 };
 struct Ease {
-    static constexpr unsigned least=30, highest=160, quiet=1500000, calm=2000000, step=300000, span=2000000, spans=4, soon=20000000, longest=64000000, pause=300000, room=10, rows=9, enough=100;
-    static constexpr unsigned whole=Pictures::whole;
-    enum Why : unsigned {Off,Program,Still,Waits,Down};
+    static constexpr unsigned least=50, highest=150, rows=9, lowest=3, most=32, newest=5;
+    static constexpr unsigned brief=50000, longHold=1500000, soon=1000000;      // the highest row after a sign of need: at first, at the most, and how soon the next one makes it longer
+    static constexpr unsigned after=200000;                                     // after work without pictures
+    static constexpr unsigned past=500000, steady=300000, still=120000;         // pictures that count; since when there have to be three; and since when none means that they are over
+    static constexpr unsigned busiest=60, big=35;                               // percent of the time; of a refresh
+    static constexpr unsigned barFirst=1000000, barMost=16000000;
+    enum Why : unsigned {Off,NoPictures,Calculates,Called,Lifted,Works,Fits};
     struct Seen {
-        unsigned wish,beat,alone;       // the switch; from one refresh to the next; since when no program has given the GPU a job
-        unsigned count,last;            // pictures in all, and when the last one ended
-        unsigned busy;                  // how long the GPU had worked in all by then
-        unsigned need,work;             // the largest since the last look
-        bool alarm;
+        unsigned wish,beat;             // the switch; from one step of the panel to the next
+        unsigned now,wall,worked;       // the window that ends now, and how long the GPU worked in it
+        bool over,lift,rouse,alarm;     // whether it is a whole one; a program's job after a rest; much work in one that is not over; a picture that takes more than any of late
     };
-    bool on=false, steady=false;
-    unsigned why=Off, row=0, since=0, moved=0, wait=calm, turned=0, seen=0;
-    unsigned peak[spans]={}, work[spans]={};
-    unsigned downs=0, alarms=0, steps=0;
-    uint64_t spent=0;                   // microseconds below the rule's row
-    unsigned known[rows+1]={};          // what each row gives of the highest, learned from this film; 0: not yet
+    bool on=false;
+    unsigned why=Off, base=0, until=0, hold=brief, called=0;
+    unsigned bar[rows+1]={}, barFor[rows+1]={};
+    unsigned calls=0, lifts=0, raised=0, lowered=0, streams=0;
+    uint64_t low=0;                     // microseconds below the highest row while pictures came
 
-    void end(unsigned reason) {on=steady=false;why=reason;for (unsigned i=0;i<spans;i++) peak[i]=work[i]=0;for (unsigned &k:known) k=0;lowest=1;}
-    // After a window of WALL. TOP: what the rule wants and temperature and power allow. Returns the row to be at.
-    unsigned look(const Seen &s,unsigned top,const unsigned *khz,unsigned now,unsigned wall) {
-        if (on && row<top) spent+=wall;
-        if (!s.wish || !s.beat || top<2) {end(Off);wait=calm;return top;}      // switched off and on again it begins anew
-        if (s.alone<quiet) {end(Program);return top;}
-        if (!s.last || now-s.last>pause) {end(Still);return top;}
-        if (!steady) {steady=true;since=turned=now;begin(s);peak[0]=s.need;work[0]=s.work;why=Waits;return top;}
-        // The temperature or somebody else has the highest row lower, or lets it go: all that is known was counted from the other one.
-        if (on && top!=was) {end(Waits);steady=true;since=turned=now;begin(s);return top;}
-        if (now-turned>=span) {for (unsigned i=spans-1;i;--i) {peak[i]=peak[i-1];work[i]=work[i-1];}peak[0]=work[0]=0;turned=now;}
-        if (peak[0]<s.need) peak[0]=s.need;
-        if (work[0]<s.work) work[0]=s.work;
-        if (s.alarm) {
-            if (on) {
-                ++alarms;
-                lowest=row<top ? row+1:top;barred=now;
-                wait=now-down<soon ? (wait<longest/2 ? wait*2:longest):calm;
-            }
-            on=false;since=now;why=Waits;begin(s);
-            return top;
+    // TOP: the highest row that temperature, power and mode allow. RULED: what the rule of GpuScale.h says, which goes on beside this one. LEVEL: the row that is set.
+    unsigned look(const Seen &s,const Pictures &p,unsigned top,unsigned ruled,unsigned level,const unsigned *khz) {
+        if (!s.wish || !s.beat || top<=lowest) {stop(Off);return ruled;}
+        const unsigned now=s.now;
+        gather(p,now);
+        const bool pictures=n>=3 && now-(w[n-1].start+w[n-1].us)<still && now-w[n-3].start<steady;
+        if (pictures && level<top) low+=s.wall;
+        if (s.alarm || s.lift || s.rouse) return call(s.alarm ? Called:s.lift ? Lifted:Works,now,top);
+        // More than the pictures have: somebody calculates beside them, or has begun after them.
+        if (on && s.over && !until && level<top && busy(s,busiest+10)) return call(Works,now,top);
+        if (until && int(now-until)<0) {if (!pictures && s.over && busy(s,15)) until=now+after;return top;}
+        until=0;
+        if (!pictures) {
+            if (on) {on=false;why=NoPictures;}
+            if (!s.over) return level;
+            // Work without pictures: whoever calculates finds the highest clock, and it waits for him a little.
+            if (busy(s,15)) {until=now+after;why=Calculates;return top;}
+            why=NoPictures;
+            const uint64_t need=uint64_t(khz[level<=top ? level:top])*(s.worked<s.wall ? s.worked:s.wall)/(s.wall ? s.wall:1)*2;
+            unsigned want=1;
+            while (want<top && khz[want]<need) ++want;
+            return want;
         }
         if (!on) {
-            // Twenty pictures a second at the least: who sends one now and then is not steady.
-            if (now-since<wait) return top;
-            if (uint64_t(s.count-seen)*1000000<uint64_t(now-since)*20) {since=now;begin(s);return top;}
-            on=true;row=top;moved=now-step;why=Down;++downs;
-            down=now;was=top;
-            for (unsigned &k:known) k=0;
-            known[top]=whole;mean=(s.busy-from)/(s.count-seen);
+            on=true;++streams;
+            for (unsigned i=0;i<=rows;i++) bar[i]=barFor[i]=0;
+            base=pick(s,top,khz,lowest);turned=now;seen=p.count;per=0;
         }
-        if (now-down>=soon) wait=calm;
-        if (lowest>1 && now-barred>=longest) lowest=1;
-        learn(s,khz,top);
-        // One below has to have some room as well, for what it gives is only guessed.
-        if (row>lowest && known[row] && now-moved>=step && fits(row-1,khz,s.wish,room)) {--row;moved=now;++steps;begin(s);}
-        return row;
+        why=Fits;
+        if (base>top) base=top;
+        if (!fits(s,base,top,khz,100) || fewer(p,now)) {
+            if (base<top) {
+                // It did not do. Not there again for a while, unless there is much less to do then.
+                barFor[base]=barFor[base] ? (barFor[base]<barMost ? barFor[base]*2:barMost):barFirst;
+                bar[base]=now+barFor[base] ? now+barFor[base]:1;
+                move(pick(s,top,khz,base+1),p,now);++raised;
+            }
+        } else if (base>lowest && !fading() && (now-turned>=steady || (p.count-seen>=8 && now-turned>=150000))) {
+            // One row further each time, for what it will give there is only guessed. If there is room in plenty, at once as far as there is.
+            unsigned to=base;
+            if (fits(s,base-1,top,khz,100) && (free(base-1,now) || fits(s,base-1,top,khz,70))) to=base-1;
+            while (to<base && to>lowest && fits(s,to-1,top,khz,70)) --to;
+            if (to<base) {move(to,p,now);++lowered;}
+        }
+        return base;
     }
-    // What ROW gives of the highest: as learned, or from the next higher one that is known, as if all work went with the clock.
-    unsigned gives(unsigned n,const unsigned *khz) const {
-        unsigned m=n;
-        while (m<rows && !known[m]) ++m;
-        return known[m] ? unsigned(uint64_t(known[m])*khz[n]/khz[m]):unsigned(uint64_t(whole)*khz[n]/khz[rows]);
-    }
-    // The neediest picture of the last seconds, and the longest, in 1024ths and microseconds of the highest clock.
-    unsigned needs() const {unsigned most=0;for (const unsigned p:peak) if (most<p) most=p;return most;}
-    unsigned works() const {unsigned most=0;for (const unsigned p:work) if (most<p) most=p;return most;}
+    // Whether a window that is not over yet has enough in it to go up. While pictures come their work alone is no sign, but work that goes on without a rest is.
+    bool rouses(unsigned worked,unsigned wall,bool lower) const {return lower && (on ? worked>=20000 && uint64_t(worked)*10>=uint64_t(wall)*9:worked>=5000);}
+    void stop(unsigned reason) {on=false;why=reason;until=0;hold=brief;called=0;}
+    // As at the start. Not by an empty one of these: that would be a kilobyte on the stack.
+    void clear() {stop(Off);base=calls=lifts=raised=lowered=streams=n=0;low=0;}
+    // The longest of the last pictures in WORK, and whether they come less often than at every second step; for Pictures.
+    unsigned longest() const {unsigned m=0;for (unsigned i=0;i<n;i++) if (m<w[i].work) m=w[i].work;return m;}
+    bool seldom(unsigned beat) const {return n>=4 && uint64_t(w[n-1].start-w[0].start)*2>=uint64_t(n-1)*beat*5;}
 private:
-    unsigned lowest=1, barred=0;        // the row above the one where a picture was not in time, and when that was
-    unsigned down=0, was=0;             // since when it is on, and under which highest row
-    unsigned from=0, mean=0;            // how long the GPU had worked when it came to this row, and SEEN how many pictures there had been; microseconds for one at the highest row
-    void begin(const Seen &s) {from=s.busy;seen=s.count;}
-    bool fits(unsigned n,const unsigned *khz,unsigned wish,unsigned spare) const {return uint64_t(needs())*(100+spare)<=uint64_t(gives(n,khz))*wish;}
-    // Not more than 45 percent of the work can wait for the memory. More than that is another scene, and not the row.
-    void learn(const Seen &s,const unsigned *khz,unsigned top) {
-        if (known[row] || s.count-seen<enough || !mean) return;
-        const unsigned here=(s.busy-from)/(s.count-seen),linear=unsigned(uint64_t(whole)*khz[row]/khz[top]),most=linear+(whole-linear)*45/100,got=here ? unsigned(uint64_t(mean)*whole/here):most;
-        known[row]=got<linear ? linear:got>most ? most:got;
+    Pictures::One w[most]={};           // the last ones, the oldest first
+    unsigned n=0;                       // how many they are
+    unsigned turned=0, seen=0, per=0;   // since when it is at BASE, and how many pictures there had been; how many a second there were before the last step down, for fewer(), 0: it has nothing to look for
+    static bool busy(const Seen &s,unsigned percent) {return uint64_t(s.worked)*100>=uint64_t(s.wall)*percent;}
+    bool free(unsigned row,unsigned now) {if (bar[row] && int(now-bar[row])>=0) bar[row]=0;return !bar[row];}
+    unsigned call(unsigned reason,unsigned now,unsigned top) {
+        // A program's job after a rest is one window, as often as it comes: who wants more shows it in that. The others stay longer each time; within the time of the last one it is the same.
+        unsigned stay=brief;
+        if (reason!=Lifted) {
+            if (!called || now-called>soon+hold) hold=brief;
+            else if (now-called>hold) hold=hold<longHold/2 ? hold*2:longHold;
+            called=now ? now:1;stay=hold;
+        }
+        if (!until || int(now+stay-until)>0) until=now+stay ? now+stay:1;
+        why=reason;
+        ++(reason==Lifted ? lifts:calls);
+        return top;
     }
-};
-// What it would do if programs did not stop it: nobody follows this, it is only written down. Whoever reads the journal finds out whether a film in a window and a page that moves are as light and steady
-// as a wallpaper. It can only count with the clock that there is, as if all work went with it.
-struct Would {
-    Ease ease{};
-    uint64_t at[Ease::rows]={};         // microseconds at each row while programs have the GPU work, and pictures come
-    unsigned shared=0;                  // as often an alarm in that time
-    void look(Ease::Seen s,unsigned top,const unsigned *khz,unsigned now,unsigned wall) {
-        const bool programs=s.alone<Ease::quiet;
-        if (!s.wish) s.wish=100;
-        s.alone=~0u;
-        const unsigned row=ease.row;
-        s.alarm=ease.on && row<top && uint64_t(s.need)*100>uint64_t(ease.gives(row,khz))*(100-Pictures::reserve);
-        if (programs && s.alarm) ++shared;
-        if (ease.on && row && row<=Ease::rows && !ease.known[row]) ease.known[row]=ease.gives(row,khz);
-        const unsigned to=ease.look(s,top,khz,now,wall);
-        if (programs && ease.why>=Ease::Waits && to && to<=Ease::rows) at[to-1]+=wall;
+    void gather(const Pictures &p,unsigned now) {
+        const unsigned all=Pictures::read(p.count);
+        n=0;
+        for (unsigned i=all<most ? 0:all-most;i!=all;i++) {
+            const auto one=p.ones[i%Pictures::ring];
+            if (now-one.start<past) w[n++]=one;
+        }
     }
+    void move(unsigned to,const Pictures &p,unsigned now) {
+        if (to==base) return;
+        per=to<base ? rate(base):0;
+        base=to;turned=now;seen=p.count;
+    }
+    // WindowServer leaves a picture out when the GPU is not done with the last one, and that cannot be foretold. So for a second after each step down: are there clearly fewer? And while the last six came
+    // more slowly it does not go further down, for fewer pictures also look like less to do.
+    bool fading() const {return per && n>=6 && uint64_t(per)*(w[n-1].start-w[n-6].start)*7>uint64_t(5000000)*8;}
+    bool fewer(const Pictures &p,unsigned now) {
+        const unsigned t=now-turned;
+        if (!per || base==0 || t>1000000) {per=0;return false;}
+        if (uint64_t(p.count-seen+2)*1000000*100>=uint64_t(per)*t*93) return false;
+        per=0;
+        return true;
+    }
+    // How many a second, the last ones without a break that were made there.
+    unsigned rate(unsigned row) const {
+        unsigned k=0;
+        while (k<n && w[n-1-k].row==row) ++k;
+        const unsigned span=k>=6 ? w[n-1].start-w[n-k].start:0;
+        return span ? (k-1)*1000000u/span:0;
+    }
+    unsigned pick(const Seen &s,unsigned top,const unsigned *khz,unsigned from) const {
+        unsigned r=from;
+        while (r<top && !fits(s,r,top,khz,100)) ++r;
+        return r;
+    }
+    // The last pictures once more, at ROW and at the highest. PART: how many percent of what is allowed.
+    // The very last ones alone as well, for what has just begun must not disappear among what was before.
+    bool fits(const Seen &s,unsigned row,unsigned top,const unsigned *khz,unsigned part) const {
+        return again(s,row,top,khz,part,0) && (n<=newest || again(s,row,top,khz,part,n-newest));
+    }
+    bool again(const Seen &s,unsigned row,unsigned top,const unsigned *khz,unsigned part,unsigned first) const {
+        const unsigned limit=s.wish*part/100;
+        uint64_t sum=0;
+        int64_t here=0,there=0;         // when the GPU is done with the one before, from the start of the first
+        unsigned bigs=0,firstBig=0,lastBig=0;
+        for (unsigned i=first;i<n;i++) if (uint64_t(w[i].work)*100>=uint64_t(s.beat)*big) {if (!bigs++) firstBig=w[i].start;lastBig=w[i].start;}
+        const bool dense=bigs>1 && uint64_t(lastBig-firstBig)*10<uint64_t(bigs-1)*s.beat*25;
+        unsigned late=0,uneven=0,small=0;
+        int was=-1;
+        for (unsigned i=first;i<n;i++) {
+            const unsigned work=w[i].work,mine=unsigned(uint64_t(work)*khz[rows]/khz[row]*100/(limit ? limit:1)),best=unsigned(uint64_t(work)*khz[rows]/khz[top]);
+            const int64_t start=int64_t(w[i].start-w[first].start);
+            const bool waits=i>first && int(w[i].start-(w[i-1].start+w[i-1].us))<int(Pictures::breath);
+            // WindowServer leaves a small one out when the GPU is not done with the one before it.
+            const bool held=!waits && here>start && there<=start;
+            here=(waits || here>start ? here:start)+mine;
+            there=(waits || there>start ? there:start)+best;
+            sum+=mine;
+            const int64_t origin=w[i].step ? int64_t(int(w[i].step-w[first].start)):start;
+            const int later=int(steps(here-origin,s.beat)-steps(there-origin,s.beat));
+            if (uint64_t(work)*100>=uint64_t(s.beat)*big && !dense) {
+                if (later>1) return false;
+                uneven+=was>=0 && later!=was;was=later;
+            } else {++small;late+=later>0 || held;}
+        }
+        const unsigned m=n-first,span=w[n-1].start+w[n-1].us-w[first].start,gap=m>1 ? (w[n-1].start-w[first].start)/(m-1):0;
+        if (row<top && sum*100>uint64_t(gap>w[n-1].us ? span+gap-w[n-1].us:span)*busiest) return false;
+        return row>=top || (late<=small/32 && uneven<=bigs/16);
+    }
+    static int64_t steps(int64_t t,unsigned beat) {return t>=0 ? t/beat:-((-t+beat-1)/beat);}
 };
 // What "sysctl debug.surface_gpu_pictures" shows (SurfaceGPU.cpp): a copy from the service's last look, for the driver's own may go.
 struct PictureNote {
-    static inline uint32_t why,row,beat,need,speed,alarms,cost,votes,tight[2],in[Pictures::Kinds][Pictures::bins],ends[Pictures::Kinds][Pictures::bins];
-    static void say(const Ease &e,const Pictures &p,uint32_t sets) {
+    static inline uint32_t why,row,base,beat,hold,calls,lifts,raised,lowered,streams,low,votes,vote,voteMost,in[Pictures::Kinds][Pictures::bins],ends[Pictures::Kinds][Pictures::bins];
+    // ROW: that is set; SETS: how often one was; US, LONGEST: how long the GPU's firmware took to answer, the last time and at the most.
+    static void say(const Ease &e,const Pictures &p,uint32_t level,uint32_t sets,uint32_t us,uint32_t longest) {
         const auto copy=[](uint32_t &to,uint32_t v) {Pictures::store(to,v);};
-        copy(why,e.why);copy(row,e.on ? e.row:0);copy(beat,Pictures::read(p.beat));copy(need,e.needs()*100/Pictures::whole);copy(speed,Pictures::read(p.speed)*100/Pictures::whole);copy(tight[0],Pictures::read(p.tight[0]));copy(tight[1],Pictures::read(p.tight[1]));copy(alarms,e.alarms);copy(cost,Pictures::read(p.cost));copy(votes,sets);
+        copy(why,e.why);copy(row,level);copy(base,e.on ? e.base:0);copy(beat,Pictures::read(p.beat));copy(hold,e.hold/1000);copy(calls,e.calls);copy(lifts,e.lifts);copy(raised,e.raised);
+        copy(lowered,e.lowered);copy(streams,e.streams);copy(low,uint32_t(e.low/1000));copy(votes,sets);copy(vote,us);copy(voteMost,longest);
         for (unsigned k=0;k<Pictures::Kinds;k++) for (unsigned i=0;i<Pictures::bins;i++) {copy(in[k][i],Pictures::read(p.in[k][i]));copy(ends[k][i],Pictures::read(p.ends[k][i]));}
     }
 };

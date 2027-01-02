@@ -139,7 +139,7 @@ private:
     surface6::ProcessorCache cache{};    // 27.3-1.0.19
     unsigned slept;                      // the system has, and nobody has looked yet
     surface6::CorePick pick{};           // 27.3-0.7.6
-    surface6::CpuQuiet quiet{};          // 27.3-1.1.10
+    surface6::CpuQuiet quiet{};          // 27.3-1.1.11
     uint32_t kept, gone;                 // who has asked during a second look, and since the last regular one
     unsigned crowded, doing;             // of the last look: the work of the fuller group in percent of a core, and that of all cores in MHz
     Heat heat[clusters]{};
@@ -565,7 +565,7 @@ void SurfaceCPU::arrange(unsigned who, unsigned mode, bool again)
     pick.follow(governed[1]);
 }
 
-// 27.3-1.1.10. ASKED: the bits that ended the sleep; BUSY: a core has worked without a rest at the usual clock. True: another arrangement stands now, and nobody knows yet what each core has to do.
+// 27.3-1.1.11. ASKED: the bits that ended the sleep; BUSY: a core has worked without a rest at the usual clock. True: another arrangement stands now, and nobody knows yet what each core has to do.
 bool SurfaceCPU::calmly(uint32_t asked, bool busy, unsigned now, bool whole)
 {
     using surface6::CpuQuiet;

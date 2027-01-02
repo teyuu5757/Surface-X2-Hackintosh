@@ -410,47 +410,52 @@ int main() {
     line();
     // As the Surface's volume has it: the version before has proven 1350 MHz under a full load, and this one goes on from there.
     disk={{Driver::before,"a+p9t0c9"}};
-    // 27.3-1.1.7, debug.surface_gpu_ease (GpuEase.h). A film: pictures of 2.8 ms at 1350 MHz, 100 a second. Off: the highest row, as ever. On: lower, and the display's thread hears of the limit. The
-    // alarm of that thread, a program's job and the performance mode bring the highest row back with the very look that they wake.
+    // debug.surface_gpu_ease (GpuEase.h), the whole way through the driver: pictures of 2.8 ms at 1350 MHz, 30 a second, and all of it goes with the clock. Off: the highest row, as ever, and nobody calls. On:
+    // 572 MHz, where they take 6.6. The display's thread and a program's job bring the highest row with the very look that they wake, and 50 ms later it is over.
     {
         const auto disks=disk;
         disk.clear();disk[Driver::note]="a+p9t0c9";disk[Driver::ringNote]="rings 0+";
         Boot s;turnip::now.served=true;turnip::quiet=~0u;
         PointerPace pace{};pace.clock.restart(2000);pace.clock.period=8352144;
         s.broker.trace.data->pointer.pace=&pace;
-        unsigned left=0;            // to the panel's next step, when a picture ends
+        unsigned was=0;
+        double todo=0;              // of the picture that is being made, in microseconds of the highest clock
         const auto film=[&](unsigned ms) {
-            for (unsigned i=0;i<ms;i++) {
-                Driver::clock+=1000;surface6::upMs=Driver::clock/1000;
-                if (i%10==0) {
-                    turnip::now.busyUs+=2800*1350/(Votes::points[s.level-1].khz/1000);++turnip::now.jobs;
-                    if (s.pictures.ended(turnip::now.busyUs,Driver::clock,left)) turnip::wish=true;
+            for (unsigned i=0;i<ms*4;i++) {
+                Driver::clock+=250;surface6::upMs=Driver::clock/1000;
+                if (Driver::clock/8352!=was) {was=Driver::clock/8352;if (was%4==0) todo=2800;}
+                if (todo>0) {
+                    turnip::now.busyUs+=250;todo-=250.*Votes::points[s.level-1].khz/1350000;
+                    if (todo<=0) {++turnip::now.jobs;if (s.pictures.ended(turnip::now.busyUs,Driver::clock,8352-Driver::clock%8352)) turnip::wish=true;}
                 }
                 s.d.turnipTune(s);
             }
         };
-        film(6000);assert(s.level==9 && s.pictures.kind==Pictures::Ruled && s.pictures.in[0][1]>500 && s.pictures.beat==8352);
-        easeWish=75;film(1500);assert(s.level==9);film(10000);
-        assert(s.level==4 && s.d.ease.on && s.pictures.kind==Pictures::Eased && s.pictures.speed==1024u*760/1350 && s.pictures.in[1][3]>100 && !s.d.ease.alarms);
-        const unsigned votes=s.votes;film(30000);assert(s.votes==votes && s.level==4);
+        film(6000);assert(s.pictures.kind==Pictures::Full && s.pictures.count>150 && !s.pictures.in[1][4] && s.pictures.beat==8352 && !s.d.ease.on);
+        s.pictures.alarm=1;film(100);assert(!s.d.ease.calls);
+        easeWish=100;film(1000);
+        assert(s.level==3 && s.d.ease.on && s.d.ease.base==3 && s.pictures.kind==Pictures::Low && s.pictures.khz==572000 && s.pictures.usual>2700 && s.pictures.usual<3100 && s.pictures.sparse);
+        const unsigned votes=s.votes;film(30000);assert(s.votes==votes && s.level==3 && s.pictures.in[1][4]>800);
         // A copy from the last look, up to 50 ms ago.
-        assert(PictureNote::row==4 && PictureNote::beat==8352 && PictureNote::in[0][1]==s.pictures.in[0][1] && s.pictures.in[1][3]-PictureNote::in[1][3]<=5 && PictureNote::need==33 && PictureNote::speed==56);
-        // The alarm, and for 64 s not that far down again.
-        s.pictures.alarm=1;turnip::wish=true;film(1);assert(s.level==9 && s.pictures.kind==Pictures::Ruled && s.d.ease.alarms==1);
-        film(10000);assert(s.level==5);film(60000);assert(s.level==4);
-        // WindowServer begins later: the same pictures end 0.3 ms before their step. Up at once; then 2.8 ms of 3.1 do not allow a lower clock.
-        left=300;film(20);assert(s.level==9 && s.d.ease.alarms==2);film(15000);assert(s.level==9 && s.d.ease.on && s.d.ease.row==9 && s.pictures.tight[0]>1000 && !s.pictures.tight[1]);
-        left=0;film(20000);assert(s.level==5);
-        turnip::quiet=0;turnip::wish=true;film(1);assert(s.level==9 && s.d.ease.why==Ease::Program);
-        const auto all4=[&] {uint64_t n=0;for (unsigned i=3;i<7;i++) n+=s.d.would.at[i];return n;};
-        const auto was=all4();film(5000);assert(s.level==9 && s.pictures.in[2][1]>400 && all4()-was>=4900000);      // what it would have been beside programs
-        turnip::quiet=~0u;film(12000);assert(s.level==4);
-        surface6::Shared all{};all.external=1;all.wantedMode=surface6::Shared::Performance;surface6::shared=&all;film(60);assert(s.level==9 && s.d.ease.why==Ease::Off);
-        all.wantedMode=0;film(12000);assert(s.level==4);surface6::shared=nullptr;
-        easeWish=0;film(60);assert(s.level==9 && !s.d.ease.on);
+        assert(PictureNote::row==3 && PictureNote::base==3 && PictureNote::beat==8352 && s.pictures.in[1][4]-PictureNote::in[1][4]<=2 && PictureNote::streams==1 && PictureNote::low>30000);
+        s.pictures.alarm=1;turnip::wish=true;film(1);assert(s.level==9 && s.d.ease.calls==1 && s.pictures.kind==Pictures::Full && s.pictures.before==572000);
+        film(40);assert(s.level==9);film(70);assert(s.level==3);
+        // A program's job after a rest is counted by the core; who wakes this thread for a picture is not one.
+        ++turnip::lifted_;turnip::quiet=0;turnip::wish=true;film(1);assert(s.level==9 && s.d.ease.lifts==1 && s.d.ease.calls==1 && s.pictures.kind==Pictures::FullShared);
+        film(110);assert(s.level==3 && s.pictures.kind==Pictures::LowShared);turnip::quiet=~0u;
+        // The saver has its 572 MHz and performance its highest as before, and neither asks.
+        surface6::Shared all{};all.external=1;surface6::shared=&all;
+        for (const unsigned other:{unsigned(surface6::Shared::Saver),unsigned(surface6::Shared::Performance)}) {
+            all.wantedMode=other;film(3000);assert(!s.d.ease.on && s.d.ease.why==Ease::Off && s.pictures.kind==Pictures::Full && s.level<=(other==surface6::Shared::Saver ? 3u:9u));
+            all.wantedMode=0;film(1000);assert(s.level==3 && s.d.ease.on);
+        }
+        surface6::shared=nullptr;
+        // Work without pictures: the highest within a window, and a fifth of a second after it is over it goes down.
+        s.run(60,75);assert(s.level==9);s.run(300,60);assert(s.level==9 && !s.d.ease.on);s.run(150,0,0);assert(s.level==9);s.run(200,0,0);assert(s.level==1);
+        easeWish=0;film(100);assert(!s.d.ease.on && s.d.ease.why==Ease::Off);
         // While a row is being proven the GPU has to work at it.
         disk[Driver::note]="a+p3t0c9";
-        Boot n;turnip::now.served=true;easeWish=75;
+        Boot n;turnip::now.served=true;easeWish=100;
         n.broker.trace.data->pointer.pace=&pace;
         n.run(6000,30);assert(n.level==9 && n.d.ladder.trying==9 && !n.d.ease.on);
         easeWish=0;disk=disks;turnip::wish=false;
