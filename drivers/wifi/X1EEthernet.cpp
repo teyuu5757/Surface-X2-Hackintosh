@@ -902,6 +902,9 @@ int flatEthRead(void *context, size_t offset, void *destination, size_t length)
 }
 } // namespace
 
+// Packets of the Wi-Fi port since the start, both ways (RadioRest.h).
+uint32_t x1e_wifi_packets() { return __atomic_load_n(&gRxFrames, __ATOMIC_RELAXED) + __atomic_load_n(&gTxFrames, __ATOMIC_RELAXED); }
+
 // Ported from UniXNU sheng WifiNet.cpp on_rx_packet (BSD-2-Clause-Patent, Copyright (c) 2026, UniXNU contributors):
 // reads directly from Ath12kWifi fragments into mbuf chain, reserving 2 bytes before Ethernet header so IP header is 4-byte aligned.
 void X1EEthernet::wifiInputPacket(void *context, size_t length, x1e_wifi_packet_reader reader)

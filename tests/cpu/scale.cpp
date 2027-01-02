@@ -168,5 +168,31 @@ int main() {
         for (unsigned m=0;m<Shared::Modes;m++) {Plant a=mode(m);a.run(5000,100);for (unsigned i=0;i<30;i++) a.g.heat(1050);const unsigned cold=a.run(5000,16,true);assert(cold>=1000 && cold<1300 && a.g.quick(a.p,a.now)==a.g.at);}
         Plant a=mode(7);assert(!a.g.mode);
     }
+    {
+        // 27.3-1.1.8. A sign of work with a lower floor: looked at once more, and who still works then gets everything; where it comes again and again the usual floor counts for a while.
+        Plant a;a.g.floor=3000;a.run(0,4000,true);
+        assert(a.g.patient(a.p,true) && !a.g.patient(a.p,false) && a.g.patience(3,a.p)==3000u*3432/a.g.mhz[a.g.at]);
+        const auto window=[&](unsigned busy,unsigned together) {a.now+=8;a.g.at=a.g.next(busy,together,true,a.p,a.now);return a.g.mhz[a.g.at];};
+        const unsigned low=a.g.mhz[a.g.at];
+        assert(window(50,130)==low && a.g.doubt && window(40,60)==low && !a.g.doubt && window(95,95)==4032 && !a.g.doubt);
+        a.run(0,4000,true);
+        assert(a.g.sure(40,60,a.p,a.now)==a.g.at && a.g.mhz[a.g.sure(95,95,a.p,a.now)]==4032);
+        unsigned given=0;
+        for (unsigned i=0;i<12;i++) {a.run(0,400,true);if (!a.g.patient(a.p,true)) break;assert(window(50,110)==low && a.g.doubt);a.g.at=a.g.sure(50,110,a.p,a.now);++given;}
+        assert(given>=2 && given<=4 && a.g.tired && a.run(0,4000,true)==3432 && window(50,130)==3432 && !a.g.doubt);
+        a.run(0,30000,true);assert(a.g.patient(a.p,true) && a.g.mhz[a.g.at]==low);
+        a.g.floor=0;a.run(0,400,true);assert(window(50,130)==3432 && !a.g.doubt && !a.g.patient(a.p,true));        // as it was
+    }
+    {
+        // 27.3-1.1.8, debug.surface_floor. The second group with pictures and little work: 3436 MHz as it was, lower only if somebody asks for it, never higher, and never below its first level.
+        const auto least=[](unsigned floor,bool frames,unsigned mode,unsigned work=0) {Plant a;a.g.at=a.g.turn(mode,false,a.p,a.now);a.g.floor=floor;return a.run(work,4000,frames);};
+        assert(least(0,true,0)==3432 && least(4000,true,0)==3432 && least(3000,true,0)<3432 && least(3000,true,0)>=3000 && least(1800,true,0)>=1800 && least(1800,true,0)<2200);
+        for (unsigned m=1;m<Shared::Modes;m++) assert(least(1800,true,m)==least(0,true,m));             // the other modes have their own
+        for (unsigned work:{0u,500u,3000u}) assert(least(1800,false,0,work)==least(0,false,0,work));    // without pictures nothing changes
+        // Who works after a pause, or together with others, gets what he got; and all of it when he goes on.
+        Plant a,b;b.g.floor=1800;a.run(0,4000,true);b.run(0,4000,true);
+        assert(a.g.at>b.g.at && b.g.slow(b.p) && b.g.mhz[b.g.quick(b.p,b.now)]==a.g.mhz[a.g.at] && a.run(5000,16,true)==4032 && b.run(5000,16,true)==4032);
+        b.run(0,4000,true);const unsigned low=b.g.mhz[b.g.at];b.g.floor=0;assert(b.run(0,8,true)==3432 && low<2200);     // switched off: at the next look
+    }
     puts("PASS the CPU's levels: up at once, down after a while, held by heat, battery and budget, 161 steady loads carried");
 }

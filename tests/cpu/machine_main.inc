@@ -1,3 +1,4 @@
+#include "wallpaper.inc"
 uint64_t SurfaceCPU::identity(unsigned n) { return n; }
 // Four seconds of each: from every mode to every other, with much to do and with little, with external power and without, cool and hot. What a step has come to is looked at just before the
 // next one. In the last ones the power goes and comes back while performance is wanted.
@@ -36,6 +37,7 @@ static void modes(const surface6::CpuGovernor *g)
     }
     ++stepsDone;
 }
+static bool films, writes;          // pictures are shown, and programs wait for the disk
 static unsigned seldomFrom;         // from so many seconds on the journal wants few lines
 // Sleeps to the end. In Burst a core asks every ten seconds, if it was told to.
 uint32_t SurfaceCPU::nap(unsigned ms)
@@ -57,6 +59,14 @@ uint32_t SurfaceCPU::nap(unsigned ms)
         }
     } else turn = 0;
     if (hw.what == Machine::Modes) modes(governor);
+    if (film) {             // until the time is up, or a core has asked
+        for (unsigned t = 0; t < ms * 1000 && !film->wanted; t += Film::stride) film->step(Film::stride);
+        const uint32_t who = film->wanted;
+        film->wanted = 0;
+        return who;
+    }
+    surface6::board.frames += films;
+    surface6::board.disk += writes ? 50 : 0;
     if (seldomFrom && hw.us > seldomFrom * 1000000ull) surface6::board.seldom = 1;
     static uint64_t next, asked;
     if (hw.what != Machine::Burst) { next = asked = 0; IOSleep(ms); return 0; }
@@ -117,6 +127,34 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
     }
     look();
     free(cpu);
+}
+// The lock screen for a minute, with a program started every GAP milliseconds; less than 0: of which the kernel says nothing.
+struct Seen { unsigned high, busiest, together, start, doubts; double longest, power; };
+static Seen lockScreen(int floor, int gap, bool tell)
+{
+    static Seen s;
+    Film f;
+    film = &f;
+    f.deaf = gap < 0;
+    f.gap = unsigned(f.deaf ? -gap : gap);
+    passes = [](unsigned us) { film->pass(us); };
+    floorWanted = floor;
+    run(Machine::Good, "ok", 60, [] {
+        s = {};
+        for (uint64_t b : film->busyUs) { const unsigned part = unsigned(b * 100 / film->all); if (part > s.busiest) s.busiest = part; s.together += part; }
+        s.high = unsigned(film->at3436 * 100 / film->all);
+        s.start = film->middle();
+        s.longest = film->most;
+        s.power = film->volts / film->all / 3436 / 3436 / 3436;
+        const char *line = hw.has("doubts=");
+        s.doubts = line ? unsigned(atoi(strstr(line, "doubts=") + 7)) : 0;
+    });
+    if (tell) printf("floor %4d, a program every %4d ms: %2u%% of the time at 3436 MHz or more, busiest core %u%%, together %u%%, doubts %u, a start %u us, longest picture %.0f us, power %.3f\n", floor, gap, s.high, s.busiest, s.together,
+                     s.doubts, s.start, s.longest, s.power);
+    floorWanted = 0;
+    passes = nullptr;
+    film = nullptr;
+    return s;
 }
 #define SAYS(x) (hw.has(x) != nullptr)
 int main(int argc, char **)
@@ -217,10 +255,41 @@ int main(int argc, char **)
     run(M::OnBattery, nullptr, 80, [] { assert(SAYS("supply=1") && hw.level[0] == 18 && hw.level[1] == 17 && surface6::mostNeed == 4032); });
     // A core that works after a pause: its cluster has as much as frames get before the next look, the other stays, and it comes down again.
     run(M::Burst, nullptr, 100, [] {
-        assert(bursts >= 5 && burstFrom < 1200 && burstTo >= 3000 && burstOther < 1200 && hw.mhz(6) < 1200 && SAYS("quick=") && !SAYS("quick=1 "));
+        assert(bursts >= 5 && burstFrom < 1200 && burstTo >= 3000 && burstOther < 1200 && hw.mhz(6) < 1200 && atoi(strstr(hw.has("quick="), "quick=") + 6) >= 5);
         assert(surface_clock_slow == 0xfff);
     });
     run(M::OnBattery, nullptr, 80, [] { assert(!surface_clock_slow); });        // at the highest level nobody has to ask
+    // 27.3-1.1.7, debug.surface_floor: with pictures the second group stays at the clock of its start, 3436 MHz, or as low as somebody lets it; not while the disk works, and with the switch at 0 as before.
+    for (const int wrong : {999, 4001, -1}) { sysctl_req r{&wrong, -1}; assert(floorSwitch(nullptr, nullptr, 0, &r) == EINVAL && !r.got && !floorWanted); }
+    films = true;
+    run(M::Good, "ok", 60, [] { assert(hw.mhz(6) >= 3400 && hw.mhz(6) < 3460 && hw.mhz(0) >= 3000 && hw.mhz(0) < 3100); });
+    for (const int to : {3000, 1800}) {
+        sysctl_req r{&to, -1};
+        assert(!floorSwitch(nullptr, nullptr, 0, &r) && floorWanted == to);
+        static int floor;
+        floor = to;
+        run(M::Good, "ok", 60, [] { assert(int(hw.mhz(6)) >= floor - 10 && int(hw.mhz(6)) < floor + 250 && int(hw.mhz(0)) >= floor - 10 && hw.mhz(0) < 3100); });
+        writes = true;
+        run(M::Good, "ok", 60, [] { assert(hw.mhz(6) >= 3400 && hw.mhz(6) < 3460); });
+        writes = false;
+    }
+    floorWanted = 0;
+    films = false;
+    // 27.3-1.1.8. The lit lock screen (wallpaper.inc). Without a lower floor it is as its journals have it; with one of 3000 the second group stays there, and a program that is started takes no longer.
+    for (const int wrong : {0, 13}) { sysctl_req r{&wrong, -1}; assert(patienceSwitch(nullptr, nullptr, 0, &r) == EINVAL && r.got == 3); }
+    { const int to = 3; sysctl_req r{&to, -1}; assert(!patienceSwitch(nullptr, nullptr, 0, &r) && patienceWanted == 3); }
+    const Seen as = lockScreen(0, 0, argc > 1), seldom = lockScreen(0, 5000, argc > 1), often = lockScreen(0, 400, argc > 1);
+    assert(as.high >= 95 && as.busiest >= 12 && as.busiest <= 18 && as.together >= 33 && as.together <= 45 && !as.doubts && seldom.start && often.start);
+    const Seen low = lockScreen(3000, 0, argc > 1);
+    assert(low.high <= 5 && low.power < as.power * 0.85 && low.longest <= as.longest + 600 && low.doubts > 100);
+    for (const int floor : {3000, 2400, 1800}) {
+        const Seen alone = lockScreen(floor, 0, argc > 1), few = lockScreen(floor, 5000, argc > 1), many = lockScreen(floor, 400, argc > 1);
+        // A burst that is too long for it is as without, and not worse. Programs start as soon as before or sooner; one after the other may cost a little more for it.
+        assert(alone.power <= as.power * 1.03 && few.power <= seldom.power * 1.03 && many.power <= often.power * 1.12);
+        assert(few.start <= seldom.start && many.start <= often.start);
+    }
+    // A kernel that says nothing of a program's start: noticed by its work, later.
+    { const Seen deaf = lockScreen(3000, -5000, argc > 1); assert(deaf.start > seldom.start && deaf.start * 100 < seldom.start * 115); }
     // The modes.
     for (const bool external : {true, false}) for (const unsigned warmth : {450u, 950u}) for (const unsigned load : {100u, 5u})
         for (const unsigned m : {0u, 1u, 0u, 2u, 0u, 1u, 2u, 1u, 0u}) {

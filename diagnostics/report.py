@@ -125,7 +125,7 @@ FIELDS = {
     "buttonsearch": "inputs leftover pull",
     "buttonmoves": "pinpage level at changes",
     "powerdata": "page at w0 w1 w2 w3 w4 w5 w6 w7",
-    "cpugov": "n at sets fails slowest frames drain supply steps percent quick",
+    "cpugov": "n at sets fails slowest frames drain supply steps percent quick doubts sures programs",
     "memclock": "n cache memory sets fails",
     "unused": "there ran off stuck",
     "memswitch": "fits cache memory unit0 width0 unit1 width1",
@@ -253,8 +253,8 @@ def decode(message):
         keys.remove("together")     # up to 27.3-0.9.7
     if tag == "cpuruns" and len(items) == len(keys)-1:
         keys.remove("again")        # up to 27.3-1.1.4
-    if tag == "cpugov" and len(items) == len(keys)-1:
-        keys.remove("quick")        # up to 27.3-0.10.15
+    if tag == "cpugov" and len(items) < len(keys):
+        keys = keys[:-3] if len(items) == len(keys)-3 else keys[:-4]        # DOUBTS, SURES and PROGRAMS since 27.3-1.1.8, QUICK since 27.3-0.10.16
     if tag == "buttons" and len(items) == len(keys)-1:
         keys.remove("lights")       # up to 27.3-0.9.39
     if tag == "buttons" and len(items) == len(keys)-2:

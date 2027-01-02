@@ -175,16 +175,22 @@ def sleep(text):
 
 REST = """/* Surface, 27.3-0.9.31. Whether the radio may sleep between packets while it is connected: the access point keeps what comes meanwhile.
  * mac80211 and ath12k do all of it, for each connection anew, once somebody has asked cfg80211 for it. Nobody had, so the receiver was on all the
- * time. The one who wants it is another thread; it is done here, with the locks that nl80211 takes for the same. */
-static int surface_rest_wanted, surface_rest_now;
-void surface_wifi_rest(int on) { __atomic_store_n(&surface_rest_wanted, !!on, __ATOMIC_RELAXED); }
-static void surface_rest(struct net_device *dev)
+ * time. Who wants it says so in surface_wifi_wants_rest(); it is done here, with the locks that nl80211 takes for the same. 27.3-1.1.8: each time
+ * that the driver's thread comes by, and not every two seconds, for the display does not wait for it. */
+static void surface_rest(void)
 {
-	struct cfg80211_registered_device *rdev = wiphy_to_rdev(dev->ieee80211_ptr->wiphy);
-	int on = __atomic_load_n(&surface_rest_wanted, __ATOMIC_RELAXED), result;
+	static int now;
+	int on = surface_wifi_wants_rest(), result;
+	struct cfg80211_registered_device *rdev;
+	struct net_device *dev;
 
-	surface_wifi_air(4, 0);
-	if (on == surface_rest_now || !rdev->ops->set_power_mgmt)
+	if (on == now)
+		return;
+	dev = nw_cfg80211_primary();
+	if (!dev)
+		return;
+	rdev = wiphy_to_rdev(dev->ieee80211_ptr->wiphy);
+	if (!rdev->ops->set_power_mgmt)
 		return;
 	rtnl_lock();
 	wiphy_lock(&rdev->wiphy);
@@ -193,7 +199,7 @@ static void surface_rest(struct net_device *dev)
 		dev->ieee80211_ptr->ps = on;
 	wiphy_unlock(&rdev->wiphy);
 	rtnl_unlock();
-	surface_rest_now = on;
+	now = on;
 	lx_log(6, "wifi: the radio %s between packets: %d", on ? "sleeps" : "stays awake", result);
 }
 
@@ -201,10 +207,11 @@ static void surface_rest(struct net_device *dev)
 
 
 def rest(text):
-    """For src/nw_mainline.c, where the driver's own thread comes by every two seconds."""
+    """For src/nw_mainline.c, where the driver's own thread comes by, a part of it every two seconds."""
     for old, new in (('#include "nw_mainline.h"\n', '#include "nw_mainline.h"\n#include "MhiPort.h"\n'),
                      ("static struct work_struct transmit_work;\n", REST + "static struct work_struct transmit_work;\n"),
-                     ("    if (dev) channels_snapshot(dev);\n", "    if (dev) channels_snapshot(dev);\n    if (dev) surface_rest(dev);\n")):
+                     ("    if (dev) channels_snapshot(dev);\n  }\n  nw_mainline_poll();\n",
+                      "    if (dev) channels_snapshot(dev);\n    if (dev) surface_wifi_air(4, 0);\n  }\n  surface_rest();\n  nw_mainline_poll();\n")):
         if text.count(old) != 1:
             raise ValueError("unmatched rest hook: " + old)
         text = text.replace(old, new)

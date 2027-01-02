@@ -25,6 +25,8 @@ void surface_wifi_board(unsigned phase, unsigned chip, unsigned board, int resul
 // 4, the driver's own thread comes by, every two seconds once there is an interface. 27.3-1.1.6: 5, the firmware has been told whether
 // the radio may sleep between packets; N: bit 0 it may, bit 1 that could not be sent.
 void surface_wifi_air(unsigned step, unsigned n);
+// 27.3-1.1.8: whether it may now. Asked by the driver's own thread each time that it comes by (X1EWifi.cpp).
+int surface_wifi_wants_rest(void);
 // Two capital letters, from WifiCountry.h. 0, or a negative errno.
 int surface_wifi_country(const char *code);
 int surface_mhi_settle(void);

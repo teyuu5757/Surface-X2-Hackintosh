@@ -22,6 +22,7 @@ struct Driver {
     struct { Shared all; Shared *shared() { return &all; } } platform;
     Screen glass, *screen = &glass;
     bool pressed = false;
+    struct { unsigned taps = 0; } rest;         // fingers that only woke the panel (TouchRest.h)
 #include "touch_hand.inc"
     // Fingers by their number, all somewhere on the glass.
     void frame(const std::vector<unsigned> &fingers, unsigned x = 1000)
@@ -45,6 +46,12 @@ int main()
         assert((d.glass.told == V{1}) && !d.pressed && d.platform.all.taps == 1);
         d.frame({3}); for (unsigned i = 0; i < 100; ++i) d.frame({3}, 1000 + 50 * i); d.frame({});
         assert((d.glass.told == V{1, 2}) && d.stats.contacts == 2 && d.stats.lifts == 2);
+    }
+    {   // One that only woke the panel from its rest has been counted for the display's light, and the next one counts on from there.
+        Driver d;
+        d.frame({3}); d.frame({}); d.platform.all.taps = d.router.ups + ++d.rest.taps;
+        d.frame({3}); assert(d.platform.all.taps == 2); d.frame({});
+        assert(d.platform.all.taps == 3 && (d.glass.told == V{1, 2}));
     }
     {   // Two at once are told together, a third one while they rest by itself.
         Driver d;

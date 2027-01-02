@@ -54,6 +54,7 @@ UPSTREAM = "third_party/snapdragon-hackintosh/stage1-kc/"
 PARTS = {
     "SurfaceAudio": [UPSTREAM + "native-display/" + name + ".c" for name in ("QcomMdt", "QcomSmem", "QcomSmp2p", "QcomGlink", "QcomRpmh", "QcomQrtr", "X1EFastRpcCore")]
                     + [UPSTREAM + "native-audio/X1EGpr.c", "drivers/audio/SurfaceReach.c", "drivers/audio/Codec.cpp"],
+    "SurfacePlatform": [UPSTREAM + "native-display/QcomRpmh.c"],
     "SurfaceCPU": [UPSTREAM + "native-display/QcomRpmh.c"],
     "SurfaceCamera": [UPSTREAM + "native-display/QcomRpmh.c", "drivers/touch/i2c-hid/geni-i2c.c"],
     "SurfaceNpu": [UPSTREAM + "native-display/" + name + ".c" for name in ("QcomMdt", "QcomSmem", "QcomSmp2p", "QcomGlink", "QcomRpmh")] + ["drivers/npu/Wishes.c", UPSTREAM + "native-cdsp/X1ECdspCore.c"],
@@ -183,7 +184,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("tests/storage", "VirtBoard.h")
     if port == 3:
         add("drivers/storage", "StorageMapper.inc")
-        add("drivers/usb", "Stream.h Dma.h Resume.h InputHub.inc EndpointZero.h X1EHubResume.hpp")
+        add("drivers/usb", "Stream.h Dma.h Resume.h InputHub.inc EndpointZero.h X1EHubResume.hpp UsbRest.h UsbSupply.h UsbWishes.h UsbRestDriver.h")
     if sam:
         if not desktop or port != 3:
             raise ValueError("SAM is only for the physical desktop")
@@ -223,11 +224,11 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
             "X1EBtTty.c X1EBtTty.h X1EBtH4.c X1EBtH4.h")
         add("drivers/display", "SurfacePanel.cpp SurfacePanel.h DisplayStats.h Panel.h PanelDriver.h DisplayMap.h X1EBacklight.h PanelLight.h X1EEdpAux.h PanelColor.h X1EDpuPcc.h")
         add("drivers/sensors", "Sensor.h X1EAdspSurvey.h")
-        add("drivers/touch", "SurfaceTouch.cpp Touch.h Gestures.h TouchPace.h TouchPin.h TouchPower.h TouchDriver.h")
+        add("drivers/touch", "SurfaceTouch.cpp Touch.h Gestures.h TouchPace.h TouchPin.h TouchPower.h TouchRest.h TouchDriver.h")
         add("drivers/touch/i2c-hid", "include/IOKit/hid/IOHIDPrivateKeys.h geni-i2c.c geni-i2c.h "
             "hid-rdesc.c hid-rdesc.h i2c-hid.c i2c-hid.h touch-native.h")
         add("drivers/wifi", "SurfaceRadio.cpp Radio.h WifiBoot.h WifiRange.h WifiBoard.h WifiSmmu.h WifiPrivate.h WifiMhi.h MhiPort.h "
-            "WifiTrace.h WifiScanBridge.h WifiNotice.h WifiCountry.h WifiLink.h WifiScanCacheNotify.h build-ath12k-objs.py ath12k_awdl_restart.py surface_mhi.py surface_mhi_port.h "
+            "WifiTrace.h WifiScanBridge.h RadioRest.h WifiNotice.h WifiCountry.h WifiLink.h WifiScanCacheNotify.h build-ath12k-objs.py ath12k_awdl_restart.py surface_mhi.py surface_mhi_port.h "
             "X1EWifi.cpp X1EApple80211.cpp X1EWifiAwdl.cpp X1EWifiAwdl.h WifiScan.h WifiScanPolicy.h WifiScanResult.h "
             "patches/Ath12kWifi-x1e-overlay.patch patches/Ath12kWifi-awdl-ba-deadline.patch "
             "patches/Ath12kWifi-awdl-ba-session.patch")
@@ -242,7 +243,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         if firmware:
             result.update(firmware)
             for folder, listed in (("platform/acpi", "AdrenoProbe.h"),
-                                   ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuScale.h "
+                                   ("drivers/gpu", "GpuBoot.h GpuMemory.h GpuProtocol.h GpuTrial.h GpuDriver.h GpuScale.h GpuEase.h "
                                     "GpuLadder.h RingTrial.h LineTrial.h GpuRegisters.h ScanStore.h SurfaceGPU.cpp SurfaceGPU.h Broker.h FrameClient.h firmware.py"),
                                    ("drivers/gpu/turnip", "SurfaceTurnip.cpp SurfaceTurnip.h RingChecks.h X285Lists.h kernel_objects.py"),
                                    ("drivers/display", "CursorLayer.h DisplayEngine.h DisplayDomain.h DisplayBoard.h PanelClock.h PanelRate.h PanelStill.h PanelFollow.h FollowProof.h RateDriver.h ScreenHead.h ScreenPipe.h")):

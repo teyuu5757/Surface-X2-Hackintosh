@@ -1045,6 +1045,10 @@ IOReturn SurfaceDisplay::do_power_state_change_gated()
 #endif
     if (enabled != displayOn) {
         displayOn = enabled;
+#ifdef SURFACE_M7
+        // The first thing of all, and nobody is waited for: the Wi-Fi driver sees it with its next look.
+        if (auto *s = __atomic_load_n(&surface6::shared, __ATOMIC_ACQUIRE); s && enabled) surface6::Shared::store(s->litAt, surface6::uptimeMs() | 1);
+#endif
         at<uint32_t>(this, kPowered) = enabled;
 #ifdef SURFACE_M7
         if (enabled) surface6::milestone("SurfaceAtLit");
@@ -1109,7 +1113,10 @@ void SurfaceDisplay::refresh(OSObject *owner, IOTimerEventSource *source)
     // rc26: the next tick at the end of the panel's visible lines, as XnuDisplay::dpuNextVBL
     // (sqlsec eaa3489) has it. Without the display engine the timer runs by itself as before.
     if (link && self->displayOn && link->tick) {
-        if (const unsigned left = link->tick(self->transfers.dpu.board)) next = left;
+        const unsigned left = link->tick(self->transfers.dpu.board);
+        if (left) next = left;
+        // For whoever asks how long a picture has (GpuEase.h). Also with a refresh that varies: this is the beat of the system, not the panel's next refresh.
+        if (pace) pace->clock.edge = left ? self->transfers.trace.stamp() + left : 0;
     }
     if (pace) pace->tickAt = self->transfers.trace.stamp() + next;
 #endif

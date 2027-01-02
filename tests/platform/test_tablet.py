@@ -121,6 +121,15 @@ class Tablet(unittest.TestCase):
                      "dpcd depth=32 bytes=2", "sensor stage=4 items=1f", layout.replace("16", "17")):
             self.assertIsNone(report.decode("Surface M61 " + line), line)
 
+    def test_supply(self):
+        """CX goes one step below nominal and back, and only the power processor's answer counts."""
+        upstream = ROOT / "third_party/snapdragon-hackintosh/stage1-kc/native-display/QcomRpmh.c"
+        with tempfile.TemporaryDirectory() as work:
+            flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-Wall", "-Wextra"]
+            subprocess.run(["clang", "-std=c11", *flags, "-c", str(upstream), "-o", f"{work}/rpmh.o"], check=True)
+            subprocess.run(["clang++", "-std=c++17", *flags, "-Werror", "-Wno-unused-parameter", str(ROOT / "tests/platform/supply.cpp"), f"{work}/rpmh.o", "-o", f"{work}/supply"], check=True)
+            self.assertEqual(subprocess.run([f"{work}/supply"], check=True, capture_output=True, text=True).stdout, "supply: ok\n")
+
     def test_rails(self):
         """The power chips' supplies are looked at with read commands only, and what is printed of them is what was read."""
         with tempfile.TemporaryDirectory() as directory:
@@ -129,7 +138,7 @@ class Tablet(unittest.TestCase):
                             str(ROOT / "tests/platform/rails.cpp"), "-o", str(binary)], check=True)
             self.assertEqual(subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout, "rails: ok\n")
         said = subprocess.run([sys.executable, str(ROOT / "diagnostics/rails.py")], capture_output=True, text=True, check=True,
-                              input="v=1 why=0 supplies=2\n0 01c1 0421 80000000 080700000007c000\n1 05c2 0421 00000000 7003000000050000\n").stdout
+                              input="v=1 why=0 supplies=2\n0 01c1 0421 80000000 080700000007c000\n1 05c2 0421 00000000 7003000000040000\n").stdout
         self.assertIn("== on: 1\n  L1B_E0       01c1  high        1800 mV  microphones\n", said)
         self.assertIn("== off: 1\n  L1F_E1       05c2  low          880 mV  reference clocks\n", said)
 

@@ -50,6 +50,37 @@ class CpuTests(unittest.TestCase):
                     text = re.sub(r"//.*", "", file.read_text(errors="replace"))
                     self.assertIsNone(re.search(r"\bSYSCTL_(INT|UINT|QUAD|STRING|OPAQUE|STRUCT|PROC|OID|NODE)\(_", text), file)
 
+    def test_program_start(self):
+        """What the kernel says when a program is started (kernel/patches/surface-desktop/0044): its own lines, on a few words of the kernel."""
+        patch = (ROOT / "kernel/patches/surface-desktop/0044-a-program-that-is-started-says-so.patch").read_text()
+        added = [line[1:] for line in patch.split("\n") if line.startswith("+") and not line.startswith("+++")]
+        begin = added.index("surface_clock_program(void)")
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "start.c"
+            source.write_text("""#include <assert.h>
+#include <stdint.h>
+enum { BASEPRI_DEFAULT = 31 };
+typedef void *event_t;
+static struct thread { int sched_pri; } me;
+static struct thread *current_thread(void) { return &me; }
+static volatile uint32_t surface_clock_slow, surface_clock_wanted;
+static int woken;
+#define os_atomic_or(p, v, order) (*(p) |= (v))
+static void thread_wakeup(event_t e) { assert(e == (event_t)&surface_clock_wanted); ++woken; }
+static void
+""" + "\n".join(added[begin:added.index("\tthread_wakeup((event_t)&surface_clock_wanted);", begin) + 1] + ["}"]) + """
+int main(void)
+{
+    me.sched_pri = 31; surface_clock_program(); assert(!woken && !surface_clock_wanted);                /* no clock is low, or there is no driver */
+    surface_clock_slow = 0xfc0; me.sched_pri = 4; surface_clock_program(); assert(!woken);              /* in the background */
+    me.sched_pri = 31; surface_clock_wanted = 1; surface_clock_program(); assert(woken == 1 && surface_clock_wanted == (1u | 1u << 31));
+    return 0;
+}
+""")
+            subprocess.run(["clang", "-Wall", "-Wextra", "-Werror", source, "-o", Path(directory) / "start"], check=True)
+            subprocess.run([Path(directory) / "start"], check=True)
+        self.assertIn("0044-a-program-that-is-started-says-so.patch", (ROOT / "kernel/prepare-kernel.sh").read_text())
+
     def test_memory(self):
         """How fast the memory is to be; the packets are upstream's C."""
         with tempfile.TemporaryDirectory() as directory:

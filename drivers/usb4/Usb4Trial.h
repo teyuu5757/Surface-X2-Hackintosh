@@ -117,6 +117,7 @@ template<class Board> struct Trial {
     int plugged(unsigned i, bool tell = true)
     {
         if (!powered(port[i].usb30Gdscr)) return -1;
+        if (b.rests(i)) return 0;       // it stands and would say just that; it is not read, for its supply may be low (drivers/usb/UsbSupply.h). take() waits until it is back
         const auto usb = i ? Board::Usb1 : Board::Usb0;
         const uint32_t first = b.get(usb, 0), count = b.get(usb, 4) >> 24;
         if (first == UINT32_MAX || (first & 255) < 0x20 || !count || count > 8) return -1;
@@ -555,6 +556,7 @@ template<class Board> struct Trial {
             const uint8_t is = l.there(i) ? uint8_t(1 | l.turned(i) << 1) : 0;
             if (is == __atomic_load_n(&seen[i], __ATOMIC_ACQUIRE)) continue;
             if (__atomic_load_n(&hands[i], __ATOMIC_ACQUIRE)) continue;     // a router has the port: when it is done
+            if (b.rests(i)) continue;                                       // USB 3's controller is on its way back (drivers/usb/UsbRest.h)
             seen[i] = is;
             if (!is) continue;
             const int rc = turn(i, is & 2);
@@ -563,6 +565,18 @@ template<class Board> struct Trial {
             later[i] = b.now() + 600000;
         }
     }
+    // For who wants to know whether something is in a socket, a byte each: 1 the processor has answered for it, 2 something is there. Its first answers are wrong (again()), and
+    // while it is being asked the last one stands.
+    uint32_t sockets()
+    {
+        using S = x1e_batt::UcsiSession;
+        if (plugged_.ucsi.step == S::Failed) return said = 0;
+        if (plugged_.ucsi.step != S::Idle || plugged_.ucsi.numConn < ports || asked < 2) return said;
+        said = 0;
+        for (unsigned i = 0; i < ports; ++i) said |= (1u | (plugged_.there(i) || plugged_.shows(i) || plugged_.tunnels(i) ? 2u : 0)) << 8 * i;
+        return said;
+    }
+    uint32_t said = 0;
     uint64_t since = 0, later[ports]{};
     unsigned asked = 0;
     uint8_t seen[ports]{};
@@ -693,8 +707,15 @@ private:
         for (unsigned k = 0; k < questions && wrong < 8; ++k) wrong += !read(ConfigRead{0, 0, 9, 0, 0, Space::Router}, again) || memcmp(again, head, sizeof(head));
         return !wrong;
     }
-    bool take(unsigned i) { return !__atomic_exchange_n(&hands[i], 1u, __ATOMIC_ACQUIRE); }
-    void leave(unsigned i) { __atomic_store_n(&hands[i], 0u, __ATOMIC_RELEASE); }
+    // Nobody has the PHY of a controller that rests: AWAKE says that somebody wants it, and waits until it is back.
+    bool take(unsigned i)
+    {
+        if (__atomic_exchange_n(&hands[i], 1u, __ATOMIC_ACQUIRE)) return false;
+        if (b.awake(i)) return true;
+        leave(i);
+        return false;
+    }
+    void leave(unsigned i) { b.left(i); __atomic_store_n(&hands[i], 0u, __ATOMIC_RELEASE); }
     // Starts the router, has WORK(channel) done with its ring, and gives the port back. AFTER: what USB 3 has on it then.
     template<class Sum, class Work> bool runs(unsigned i, const uint8_t *program, uint32_t bytes, Sum sum, bool turned, bool thunderbolt3, int &after, Work work)
     {

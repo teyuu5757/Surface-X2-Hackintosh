@@ -157,6 +157,12 @@ struct Machine {
     uint64_t now() { return us; }
     void alone(bool on) { must(on ? !held : held == 1); held = on; }
     void mark(const char *what) { marks.push_back(what); }
+    // USB 3's controllers may rest (drivers/usb/UsbRest.h): RESTING, a bit for each, and who wants a socket waits for it, or does not get it if STUBBORN.
+    unsigned resting = 0, wants = 0;
+    bool stubborn = false;
+    bool rests(unsigned i) const { return resting >> i & 1; }
+    bool awake(unsigned i) { wants |= 1u << i; if (!stubborn) { if (rests(i)) pause(200000); resting &= ~(1u << i); } return !rests(i); }
+    void left(unsigned i) { wants &= ~(1u << i); }
     void say(const char *format, ...) __attribute__((format(printf, 2, 3)))
     {
         char t[320];

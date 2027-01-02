@@ -154,16 +154,25 @@ static int easeSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 }
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_ease,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,easeSwitch,"I","Surface GPU: a lower clock for films, the percent of a refresh that a picture may take, or 0");
 
-// debug.surface_gpu_pictures, to read only: how many pictures took how much of a refresh of the GPU since the start, each up to the percentage in SIZES and the last beyond it, at the rule's clock and at
-// a lower one (GpuEase.h); ROW: the lower one that it is at, or 0; NEED: MHz at which the slowest picture of the last seconds would take a whole refresh; VOTES: how often the clock was set.
+// debug.surface_gpu_pictures, to read only, since the start (GpuEase.h): how many pictures took how much of a refresh of the GPU, each up to the percentage in SIZES and the last beyond it, at the rule's
+// clock, at a lower one, and while programs have the GPU work; ENDS: how long before the panel's next step they ended, in eighths of a refresh, in the same order. ROW: the lower one that it is at, or 0;
+// NEED: how many percent of the time that it has the neediest picture of the last seconds takes at the highest clock; GIVES: what the clock gives of the highest, in percent; LATE and LONG: how many ended
+// less than three eighths before their step at the rule's clock, and took little of the GPU, or much; COST: the lower clock may have cost so many a step; VOTES: how often the clock was set.
 static int pictures(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
     using m7::Pictures;using m7::PictureNote;
-    char text[420];
-    int n=snprintf(text,sizeof(text),"v=1 wish=%u why=%u row=%u beat=%u need=%u alarms=%u votes=%u sizes=25,40,55,70,85,100,120,more",__atomic_load_n(&m7::easeWish,__ATOMIC_RELAXED),
-        Pictures::read(PictureNote::why),Pictures::read(PictureNote::row),Pictures::read(PictureNote::beat),Pictures::read(PictureNote::need),Pictures::read(PictureNote::alarms),Pictures::read(PictureNote::votes));
-    for (unsigned k=0;k<2;k++) for (unsigned i=0;i<Pictures::bins;i++) n+=snprintf(text+n,sizeof(text)-n,"%s%u",i ? ",":k ? " eased=":" ruled=",Pictures::read(PictureNote::in[k][i]));
-    return SYSCTL_OUT(req,text,size_t(n)+1);
+    constexpr size_t room=960;
+    auto *const text=static_cast<char *>(IOMallocData(room));
+    if (!text) return ENOMEM;
+    const auto v=[](const uint32_t &n) {return Pictures::read(n);};
+    int n=snprintf(text,room,"v=3 wish=%u why=%u row=%u beat=%u need=%u gives=%u alarms=%u cost=%u late=%u long=%u votes=%u sizes=25,40,55,70,85,100,120,more",__atomic_load_n(&m7::easeWish,__ATOMIC_RELAXED),
+        v(PictureNote::why),v(PictureNote::row),v(PictureNote::beat),v(PictureNote::need),v(PictureNote::speed),v(PictureNote::alarms),v(PictureNote::cost),v(PictureNote::tight[0]),v(PictureNote::tight[1]),v(PictureNote::votes));
+    static const char *const names[2][Pictures::Kinds]={{" ruled="," eased="," shared="},{" endsruled="," endseased="," endsshared="}};
+    for (unsigned w=0;w<2;w++) for (unsigned k=0;k<Pictures::Kinds;k++) for (unsigned i=0;i<Pictures::bins;i++)
+        n+=snprintf(text+n,room-size_t(n),"%s%u",i ? ",":names[w][k],v((w ? PictureNote::ends:PictureNote::in)[k][i]));
+    const int err=SYSCTL_OUT(req,text,size_t(n)+1);
+    IOFreeData(text,room);
+    return err;
 }
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_pictures,CTLTYPE_STRING|CTLFLAG_RD|CTLFLAG_LOCKED,nullptr,0,pictures,"A","Surface GPU: how much of a refresh each picture took of it");
 

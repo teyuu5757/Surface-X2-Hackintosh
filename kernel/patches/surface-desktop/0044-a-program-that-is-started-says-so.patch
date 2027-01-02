@@ -1,0 +1,53 @@
+SPDX-License-Identifier: APSL-2.0
+
+sched_prim, kern_fork: a program that is started says so
+
+Patch 0031 lets a processor ask for a higher clock when it has worked for 3 ms without a rest. A program that is started does not do that: the one that
+starts it and the new one take turns on several processors, and none of them works for so long. With pictures on the screen that did not matter, for the
+clock was never under 3436 MHz then. With a lower floor (debug.surface_floor) it does: on a model of the lock screen a start of 13 ms took 11 % longer.
+
+Now fork, posix_spawn and exec set the highest bit of SURFACE_CLOCK_WANTED and wake the driver, as long as the driver has said that a clock is low
+(SURFACE_CLOCK_SLOW), and not for a thread in the background. The driver decides what it is worth, and without one nothing changes. Nobody waits: it is
+one atomic operation and a wakeup, before the new task is made.
+
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -5979,6 +5979,20 @@ surface_clock_watch(processor_t processor, thread_t th
+ 		clock_interval_to_absolutetime_interval(3, NSEC_PER_MSEC, &surface_clock_patience);
+ 	}
+ 	running_timer_setup(processor, RUNNING_TIMER_PERFCONTROL, NULL, now + surface_clock_patience, now);
++}
++
++/*
++ * Surface: a program is being started, and not by one in the background. That is work for some milliseconds which several processors take in turns, so
++ * none of them works for 3 ms without a rest. The highest bit says so, and the driver decides what it is worth.
++ */
++void
++surface_clock_program(void)
++{
++	if (surface_clock_slow == 0 || current_thread()->sched_pri < BASEPRI_DEFAULT) {
++		return;
++	}
++	os_atomic_or(&surface_clock_wanted, 1u << 31, release);
++	thread_wakeup((event_t)&surface_clock_wanted);
+ }
+ 
+ void
+--- a/bsd/kern/kern_fork.c
++++ b/bsd/kern/kern_fork.c
+@@ -101,6 +101,7 @@
+ #include <sys/persona.h>
+ #endif
+ #include <sys/doc_tombstone.h>
++extern void surface_clock_program(void);                        /* osfmk/kern/sched_prim.c */
+ #if CONFIG_DTRACE
+ /* Do not include dtrace.h, it redefines kmem_[alloc/free] */
+ extern void (*dtrace_proc_waitfor_exec_ptr)(proc_t);
+@@ -464,6 +465,7 @@ fork_create_child(task_t parent_task,
+ 	}
+ 
+ 	child_task = proc_get_task_raw(child_proc);
++	surface_clock_program();
+ 
+ 	/*
+ 	 * Create a new task for the child process, IPC access to the new task will

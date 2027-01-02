@@ -76,8 +76,15 @@ class TurnipReport(unittest.TestCase):
         self.assertEqual((desk[0]["frames"], desk[0]["wait"], desk[0]["waitpeak"], desk[0]["empty"]), (900, 2100, 9000, 2))
         other = read(asked + steps + kernel_format("M7 turnip other ") % (12, 3, 1, 2868 << 16 | 1792, 0x42475241, 6 << 16 | 128))["other"]
         self.assertEqual(other, [dict(centred=12, scaled=3, refused=1, size=0xb340700, format=0x42475241, told=0x60080)])
-        ease = read(asked + steps + kernel_format("M7 turnip ease ") % (75, 4, 4, 8352, 603, 2000, 3, 1, 9, 51000, *range(1, 17)))["ease"]
+        # As 27.3-1.1.7 wrote it, all in one line; and as it is now.
+        old = "M7 turnip ease wish=75 why=4 row=4 beat=8352 need=603 wait=2000 downs=3 alarms=1 steps=9 ms=51000 ruled=%s eased=%s\n" % (",".join(map(str, range(1, 9))), ",".join(map(str, range(9, 17))))
+        ease = read(asked + steps + old)["ease"]
         self.assertEqual((ease[0]["wish"], ease[0]["ms"], ease[0]["ruled"], ease[0]["eased"]), (75, 51000, list(range(1, 9)), list(range(9, 17))))
+        new = kernel_format("M7 turnip ease ") % (90, 4, 4, 8352, 67, 2000, 3, 1, 9, 51000, 2, 71, 33, 1)
+        for kind in range(3):
+            new += kernel_format("M7 turnip pictures ") % (kind, *range(kind, kind + 16))
+        ease = read(asked + steps + new + kernel_format("M7 turnip would ") % (700, 2, 1, *range(9)))["ease"]
+        self.assertEqual((len(ease), ease[0]["cost"], ease[0]["shared"], ease[0]["endseased"], ease[0]["would"]["ms"]), (1, 2, list(range(2, 10)), list(range(9, 17)), list(range(9))))
         flip = read(asked + steps + kernel_format("M7 turnip show open=") % (2, 0, 0x9c000000, 33000) +
                     kernel_format("M7 turnip flip ") % (2, 1000, 998, 2500, 40, 120000, 9000, 700, 1, 2, 300, 0, 0, 0, 0))
         self.assertEqual((flip["show"], flip["flip"][0]["shown"], flip["flip"][0]["copy"]), (dict(open=2, code=0, base=0x9c000000, at=33000), 998, 2500))

@@ -15,12 +15,12 @@ import report
 
 
 class Touch(unittest.TestCase):
-    def build(self, name, folder=None):
+    def build(self, name, folder=None, *more):
         with tempfile.TemporaryDirectory() as scratch:
             test = Path(scratch) / name
             extra = ["-I", str(folder)] if folder else []
             subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                            "-fno-sanitize-recover=all", *extra, HERE / (name + ".cpp"), "-o", test], check=True)
+                            "-fno-sanitize-recover=all", *more, *extra, HERE / (name + ".cpp"), "-o", test], check=True)
             subprocess.run([test], check=True, timeout=60)
 
     def test_gestures(self):
@@ -50,6 +50,22 @@ class Touch(unittest.TestCase):
 
     def test_pace(self):
         self.build("pace")
+
+    def test_rest(self):
+        """The controller sleeps while the display is dark, and comes back whatever it does; and where the driver meets that."""
+        self.build("rest")
+        driver = (ROOT / "drivers/touch/TouchDriver.h").read_text()
+        said = driver[driver.index("    struct Panel {"):]
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "touch_panel.inc").write_text(said[:said.index("\n    };\n") + 8])
+            self.build("panel", folder, "-Wno-unused-function", "-Wno-unused-const-variable")
+        loop = driver[driver.index("    void run(IOService *service, bool powerMatched)"):]
+        places = [loop.index(t) for t in ("if (const unsigned ms = rests()) { IOSleep(ms); continue; }", "i2c_hid_step(&hid)", "if (!rest.times) break;", "wake.rest(")]
+        self.assertEqual(places, sorted(places))                            # nothing is read while it rests, and after a rest no failure ends the thread
+        self.assertIn("inline unsigned restWanted = 0;", driver)
+        self.assertIn("rest.turn(s && __atomic_load_n(&restWanted, __ATOMIC_RELAXED), s && Shared::read(s->dark))", driver)
+        switch = (ROOT / "drivers/touch/SurfaceTouch.cpp").read_text()
+        self.assertNotIn("CTLFLAG_ANYBODY", switch)
 
     def test_pin(self):
         self.build("pin")

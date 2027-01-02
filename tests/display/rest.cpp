@@ -324,6 +324,9 @@ static void times()
 
 int main()
 {
+    // The word of an earlier start: it rests by itself only if that one had the panel back.
+    for (const char *w : {"1 fine  ", "2 fine  ", "1 woke  ", "2 woke  "}) CHECK(RestRule::kept(w));
+    for (const char *w : {"2 look  ", "2 stop  ", "2 sleep ", "2 wake  ", "2 train ", "0 fine  ", "3 fine  ", "2fine   ", "", "2", "2 ", "2 f", "2 fin", "2 woe   ", "        "}) CHECK(!RestRule::kept(w));
     for (unsigned level = 1; level <= 2; ++level) for (const bool keeps : {false, true}) for (const bool table : {false, true})
         for (const unsigned stubborn : {0u, 1u, 2u, 3u}) for (const unsigned deaf : {0u, 1u, 3u}) { if (level == 1 && keeps && stubborn) continue; sleeps(level, keeps, table, stubborn, deaf); }
     faults();

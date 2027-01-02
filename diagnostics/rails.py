@@ -7,7 +7,8 @@ assumption for this machine, not a measurement. L and S are numbered in the orde
 import sys
 
 KIND = {0x03: "S", 0x1c: "S", 0x22: "S", 0x04: "L", 0x21: "L", 0x05: "switch", 0x1b: "boost", 0x1f: "boost"}
-MODE = {7: "high", 6: "auto", 5: "low", 4: "retention", 3: "pass"}
+# 4 and 3 by the Surface's own table (DSDT): it asks for 4 where a part rests and the voltage stays, and for 3 where a switched one may go off.
+MODE = {7: "high", 6: "auto", 4: "low", 3: "lowest"}
 # Who hangs on them in that device tree.
 USED = {"L15B_E0": "speakers, USB repeaters 1.8 V", "L18B_E0": "speakers' bus", "L7B_E0": "USB repeaters 3 V", "L1B_E0": "microphones", "L8B_E0": "sensors' switch", "L2F_E1": "panel's PHY",
         "L4F_E1": "PLLs of the panel's and the Wi-Fi link's PHY", "L1C_E1": "Wi-Fi link's PHY", "L2F_E0": "SSD link's PHY", "L4H_E0": "PLLs of USB and of the SSD link", "L3F_E0": "USB PHY 0",

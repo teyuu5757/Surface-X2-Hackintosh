@@ -24,6 +24,8 @@
 #include "EnergySwitch.h"
 #include "LinkSwitch.h"
 #include "RailSwitch.h"
+#include "HardBoard.h"
+#include "SupplyStep.h"
 #include "ModeSwitch.h"
 
 class SurfacePlatform : public IOService {
@@ -46,6 +48,11 @@ private:
     surface6::CacheBoard cache;         // so is this
     surface6::EnergyBoard energy;       // and this
     surface6::LinkBoard links;          // and this
+    IOLock *supplyLock;
+    surface8::HardBoard *power;         // from the first question for the supply on
+    surface6::SupplyStep step;
+    unsigned noStep;
+    unsigned supply(bool low);
 };
 OSDefineMetaClassAndStructors(SurfacePlatform, IOService)
 
@@ -91,6 +98,7 @@ bool SurfacePlatform::start(IOService *provider)
     surface6::LinkSwitch::board = &links;
     sysctl_register_oid(&surface6::sysctl__debug_surface_links);
     surface6::RailSwitch::guard = IOLockAlloc();                    // without it that one question has no answer
+    supplyLock = IOLockAlloc();                                     // nor this
     sysctl_register_oid(&surface6::sysctl__debug_surface_rails);
     log.text = static_cast<char *>(IOMallocData(surface6::LogStore::size));  // without it lines are counted, not kept
     surface6::milestone("SurfaceAtPlatform");
@@ -195,7 +203,40 @@ IOReturn SurfacePlatform::callPlatformFunction(const OSSymbol *name, bool wait, 
         cache.ask(*static_cast<surface6::CacheAsk *>(a));
         return kIOReturnSuccess;
     }
+    if (name && name->isEqualTo(surface6::PlatformClient::supplyCall)) {
+        if (!a || !b || !c || d || !supplyLock) return kIOReturnBadArgument;
+        IOLockLock(supplyLock);
+        *static_cast<unsigned *>(b) = supply(*static_cast<bool *>(a));
+        *static_cast<unsigned *>(c) = step.level;
+        IOLockUnlock(supplyLock);
+        return kIOReturnSuccess;
+    }
     return IOService::callPlatformFunction(name, wait, a, b, c, d);
+}
+
+// The box for votes and the names' table are opened with the first question, which comes long after the start.
+unsigned SurfacePlatform::supply(bool low)
+{
+    using B = surface8::HardBoard;
+    using Step = surface6::SupplyStep;
+    if (!power) {
+        auto *b = IONew(B, 1);
+        auto *copy = static_cast<uint8_t *>(IOMallocData(Step::databaseBytes));
+        noStep = Step::NoBoard;
+        if (b) {
+            *b = {};
+            if (copy && b->open(1u << B::Rsc | 1u << B::CmdDb, 16384)) {
+                for (unsigned i = 0; i < Step::databaseBytes; i += 4) { const uint32_t w = b->get(B::CmdDb, i); __builtin_memcpy(copy + i, &w, 4); }
+                noStep = step.find(copy);
+                b->hide(B::CmdDb);
+            }
+        }
+        if (copy) IOFreeData(copy, Step::databaseBytes);
+        if (!b) return noStep;
+        power = b;                      // for good, also without a step: then it is not looked for again
+    }
+    static_assert(Step::Answer == surface6::PlatformClient::unanswered, "the same word");
+    return noStep ? noStep : step.set(*power, low);
 }
 
 extern "C" kern_return_t surface_platform_start(kmod_info_t *, void *) { return KERN_SUCCESS; }

@@ -69,9 +69,9 @@ int main()
     // The longest text there is fits, with its zero.
     {
         using m7::PictureNote;
-        for (uint32_t *v:{&PictureNote::why,&PictureNote::row,&PictureNote::beat,&PictureNote::need,&PictureNote::alarms,&PictureNote::votes}) *v=~0u;
-        for (unsigned k=0;k<2;k++) for (unsigned i=0;i<8;i++) PictureNote::in[k][i]=~0u-i;
-        assert(!ask("surface_gpu_pictures",nullptr,&text) && text.size()<420 && text.find(" ruled=4294967295,4294967294,")!=std::string::npos && text.rfind(",4294967288")+11==text.size());
+        for (uint32_t *v:{&PictureNote::why,&PictureNote::row,&PictureNote::beat,&PictureNote::need,&PictureNote::alarms,&PictureNote::cost,&PictureNote::speed,&PictureNote::tight[0],&PictureNote::tight[1],&PictureNote::votes}) *v=~0u;
+        for (unsigned k=0;k<3;k++) for (unsigned i=0;i<8;i++) PictureNote::in[k][i]=PictureNote::ends[k][i]=~0u-i;
+        assert(!ask("surface_gpu_pictures",nullptr,&text) && text.size()<960 && text.find(" shared=4294967295,")!=std::string::npos && text.find(" endseased=4294967295,")!=std::string::npos && text.find(" ruled=4294967295,4294967294,")!=std::string::npos && text.rfind(",4294967288")+11==text.size());
     }
     puts("the GPU's switches take what sysctl(8) writes: ok");
 }
