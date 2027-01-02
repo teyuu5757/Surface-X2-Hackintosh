@@ -33,6 +33,7 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
   - Six seconds after the start the 80 % that is set in macOS was with the SAM, which took it and read back 80 %, without an error. After that the battery was emptied with about 1.2 A, on the charger. Whether it stops at 80 % has not been seen yet.
   - On a still desktop both groups of cores are at 902 MHz for 93 to 98 % of the time (two looks of 12 seconds). In 1.1.11, with `debug.surface_quiet` at 0, the faster group stayed at 4032 MHz.
   - With a film in the browser the whole machine takes 9.6 to 9.8 W (two looks of 15 seconds). It ran from the battery then, so this is not directly comparable with the 10.4 to 12.7 W measured on the charger before.
+  - The disk's rest and the USB port's rest, each by itself, beside a film, three looks of 25 seconds each: neither 9.81 W (9.67 to 10.09), the disk alone 9.72 W (9.66 to 9.85), USB alone 9.84 W (9.68 to 10.11). One and the same setting differs by 0.4 W, so this cannot tell what either saves; one look on 1.1.12 had shown 0.38 W for both together, which was not seen again.
 
 ## 27.3-1.1.12 (2027-01-02)
 
