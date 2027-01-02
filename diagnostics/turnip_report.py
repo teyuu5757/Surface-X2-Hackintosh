@@ -95,7 +95,7 @@ def journal(data):
             found["ease"].append({key: numbers(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
         elif rest.startswith("off "):         # since 27.3-1.1.10: a GPU that switches itself off (GpuOff.h)
             row = dict(part.split("=", 1) for part in rest[4:].split())
-            found["off"].append({key: value if key == "note" else int(value, 16 if key in ("refusedat", "unlikeat", "was", "is") else 10) for key, value in row.items()})
+            found["off"].append({key: value if key == "note" else int(value, 16 if key in ("refusedat", "unlikeat", "was", "is", "napwhy") else 10) for key, value in row.items()})
         elif rest.startswith(("pictures ", "would ")) and found["ease"]:       # since 27.3-1.1.7 in lines of their own behind it
             name, _, parts = rest.partition(" ")
             row = {key: numbers(value) for key, value in (part.split("=", 1) for part in parts.split())}
@@ -256,12 +256,17 @@ def main(arguments):
     for row in found["off"]:
         if "note" in row:
             print("  a GPU that may switch itself off, at %d ms: %s" % (row["at"], "not begun, " + OFF_WHY[row["why"]] if row["why"] else {
-                "?": "it begins, after %d us without work" % row["us"], "+": "ended in order", "-": "given up"}.get(row["note"], row["note"])))
+                "?": "it begins, " + ("for a dark display" if row["us"] == 2 else "after %d us without work" % row["us"]), "+": "ended in order", "-": "given up"}.get(row["note"], row["note"])))
             continue
-        print("  the GPU's own rest at %d ms: %s%s" % (row["at"], OFF_STATES[row["state"]] % row, ", " + OFF_WHY[row["why"]] if row["why"] else ""))
+        in_force = "in use, taken down as a whole while the display is dark" if row["us"] == 2 and row["state"] == 2 else OFF_STATES[row["state"]] % row
+        print("  the GPU's own rest at %d ms: %s%s" % (row["at"], in_force, ", " + OFF_WHY[row["why"]] if row["why"] else ""))
         if row["seenms"]:
             print("    it was off %(entries)d times at a look, %(offms)d of %(seenms)d ms; %(wakes)d jobs found it off and waited %(each)d us each, %(wakemost)d at the most; held on %(holds)d times, %(held)d of them "
                   "from off, in %(longest)d us at the most; %(closed)d interrupts came too late" % dict(row, each=row["wakeus"] // max(row["wakes"], 1)))
+        if row.get("naps"):
+            print("    taken down %(naps)d times, %(napms)d ms in all; %(napdown)d us for the way down and %(napup)d us for the way up, at the most" % row)
+            if row.get("napwhy"):
+                print("    it went wrong there: %x" % row["napwhy"])
         if row["refused"]:
             print("    %d ACCESSES WITHOUT A VOTE, the last a %s of %x" % (row["refused"], "write" if row["refusedat"] >> 31 else "read", row["refusedat"] & 0x7fffffff))
         if row["unlike"]:

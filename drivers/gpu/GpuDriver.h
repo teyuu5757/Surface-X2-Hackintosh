@@ -36,7 +36,8 @@ inline int lineNow=-1;
 inline unsigned mostWish=9;
 // debug.surface_gpu_ease (GpuEase.h): in the balanced mode the highest clock only while something needs it. 50 to 150, how many percent of their time the pictures may take; 0: the rule of GpuScale.h alone.
 inline unsigned easeWish=0;
-// debug.surface_gpu_off (GpuOff.h): the GPU may switch itself off when it has had nothing to do for so many microseconds, 100 to 20000; 1: the rehearsal, in which it stays on; 0: it never does.
+// debug.surface_gpu_off (GpuOff.h): the GPU may switch itself off when it has had nothing to do for so many microseconds, 100 to 20000; 1: the rehearsal, in which it stays on; 2: while the display is dark it
+// is taken down as a whole; 0: it never does.
 inline unsigned offWished=0;
 struct Wired {
     IOBufferMemoryDescriptor *md=nullptr;
@@ -533,7 +534,7 @@ struct Device {
     __attribute__((noinline)) void offSay(const OffState &s) {
         OffNote::say(s,guard,turnip::wakes());
         // The desktop leaves first at a shutdown, while there is a volume for the word; at the GPU's own end there may be none any more.
-        if (s.us>=OffState::least && offMark==(seated ? '+':'?')) (void)offNote(seated ? '?':'+',s.us);
+        if (s.us>=OffState::slumber && offMark==(seated ? '+':'?')) (void)offNote(seated ? '?':'+',s.us);
         const unsigned at=surface6::uptimeMs(),what=s.state<<24|s.why<<16|s.us;
         if (what==offSaid && (!s.us || at-offSaidAt<60000)) return;
         offSaid=what;offSaidAt=at;
@@ -658,7 +659,13 @@ struct Device {
     }
     // A step of the start, on the disk before the step touches anything; with step Running, what the core says of itself; and
     // the end of each. A reset leaves the last step begun as the journal's last line.
+    // The display is dark, and the clock's rows are not on trial.
+    bool resting() const {return broker && broker->dark() && !ladder.trying;}
+    // While the GPU goes down and comes back for a dark display nothing of it is written (GpuTrial.h, nap): what was wrong is said afterwards, by offFail() and the recovery.
+    bool mute=false;
+    void silent(bool on) {mute=on;}
     template<class T> bool recordTurnip(const T &t,unsigned step,uint64_t value) {
+        if (mute) return true;
         const auto &r=t.other;
         turnipHeard();
         // On the screen too, for a photograph of a start that does not come back: a step before it begins, and how it ended.
@@ -874,6 +881,7 @@ struct Device {
         return journal.kept();
     }
     template<class T> bool recordCp(const T &t,unsigned event) {
+        if (mute) return true;
         const auto &c=t.cp;
         journal.line("M7 engine stage=%u event=%u phase=%u el=%u mode=%x region=%x control=%x switch=%u sqe_ctl=%x rb_ctl=%x rptr=%u wptr=%u irq=%x fault=%x busy=%x\n",
             t.stage,event,t.phase,t.el,c.mode,c.region,c.control,t.transition,c.sqe,c.rb,c.rp,c.wp,
@@ -882,6 +890,7 @@ struct Device {
         return journal.kept();
     }
     template<class T> bool arm(const T &t) {
+        if (mute) return true;
         unsigned table=rd(0x1f985), reset=rd(0x1f800);
         if (table!=hfi || reset!=1) return false;
         journal.line("M7 armed fw=%x prior_ao=%x table=%x reset=%x\n",
@@ -890,6 +899,7 @@ struct Device {
         return journal.kept();
     }
     template<class T> bool recordReply(const T &t,unsigned id) {
+        if (mute) return true;
         // One bounded journal line per transaction. Preserve zero payload
         // words and distinguish a missing response from a zero header.
         char raw[Queue::maxReply*9+1]="-";
@@ -905,6 +915,7 @@ struct Device {
         return journal.kept();
     }
     template<class T> bool checkpoint(const T &t) {
+        if (mute) return true;
         journal.show("gpu:%u ",t.stage);
         journal.line("M7 step=%u stage=%u us=%u reg=%x value=%x idle=%x hfi=%x ack=%x error=%x\n",
             ++step,t.stage,ticks()-first,t.reg,t.raw,t.intr,t.request,t.q.ack,t.q.error);

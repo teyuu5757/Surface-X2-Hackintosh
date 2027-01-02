@@ -72,6 +72,8 @@ struct Turnip {
     struct {uint64_t last=0;uint32_t wish=0,count=0;} lift;
     /* Writes that the GMU has dropped because the GPU was off (fenceStatus): since when this one is given again, and what has come of them. */
     struct {uint64_t from=0;turnip::Wakes all{};} wake;
+    /* ../GpuTrial.h, napLook: who holds the GPU for a job or is at its tables; it sleeps, or is about to; somebody waits for it. */
+    struct {uint32_t users=0,on=0,wanted=0;} nap;
     turnip::Hang hang=turnip::NoHang;
     bool halted=false;                                  /* between halt() and revive(): the GPU's registers are not there */
 };
@@ -278,10 +280,34 @@ void ringDelay(void *,uint32_t us)
     if(in.open)delay(us);
 }
 
-/* ---- What the core asks about power: the Surface's GPU stays awake as long as its driver runs ----------------------------- */
-IOReturn acquire(void *) {return g->stopped?kIOReturnNotResponding:kIOReturnSuccess;}
-void release(void *) {}
-bool awake(void *) {return !g->stopped;}
+/* ---- What the core asks about power: the Surface's GPU is awake, but for a dark display with nothing to do (doze) ------------ */
+bool asleep() {return __atomic_load_n(&g->nap.on,__ATOMIC_SEQ_CST);}
+void release(void *) {__atomic_sub_fetch(&g->nap.users,1u,__ATOMIC_SEQ_CST);}
+/* On a thread that holds no lock of the core's: a program's, or the one that awake() has the work handed to. The service's own never comes here while it sleeps. */
+IOReturn acquire(void *)
+{
+    auto &n=g->nap;
+    for(;;) {
+        /* First counted, then looked: doze() does it the other way round. */
+        __atomic_add_fetch(&n.users,1u,__ATOMIC_SEQ_CST);
+        const bool stopped=g->stopped;
+        if(!stopped && !asleep())return kIOReturnSuccess;
+        release(nullptr);
+        if(stopped)return kIOReturnNotResponding;
+        __atomic_store_n(&n.wanted,1u,__ATOMIC_SEQ_CST);
+        __atomic_store_n(&g->lift.wish,1u,__ATOMIC_SEQ_CST);
+        GpuWakeup(&g->lift.wish);
+        GpuAssertWait(&n.on,GpuDeadlineAfterNs(100000000),false);
+        if(asleep() && !g->stopped)GpuBlock();else GpuClearWait();
+    }
+}
+bool awake(void *) {return !g->stopped && !asleep();}
+/* Everybody goes on. */
+void rouse()
+{
+    __atomic_store_n(&g->nap.on,0u,__ATOMIC_SEQ_CST);
+    GpuWakeup(&g->nap.on);
+}
 void placed(void *) {}
 /* Whoever waits looks by itself, unless the interrupt is relied on. */
 bool polled(void *) {return __atomic_load_n(&g->line.how,__ATOMIC_ACQUIRE)!=turnip::Rely;}
@@ -816,6 +842,19 @@ void hurry()
     GpuWakeup(&g->lift.wish);
 }
 Wakes wakes() {return g?g->wake.all:Wakes{};}
+bool doze()
+{
+    if(!g || !g->running || g->halted || pending())return false;
+    auto &n=g->nap;
+    __atomic_store_n(&n.wanted,0u,__ATOMIC_SEQ_CST);
+    __atomic_store_n(&n.on,1u,__ATOMIC_SEQ_CST);
+    /* Who came before puts a job on a ring, in microseconds, and then there is one. */
+    for(unsigned i=0;i<1000 && __atomic_load_n(&n.users,__ATOMIC_SEQ_CST);++i)delay(1);
+    if(!__atomic_load_n(&n.users,__ATOMIC_SEQ_CST) && !pending())return true;
+    rouse();
+    return false;
+}
+bool wanted() {return g && __atomic_load_n(&g->nap.wanted,__ATOMIC_SEQ_CST);}
 uint32_t alone()
 {
     const uint64_t last=g?__atomic_load_n(&g->lift.last,__ATOMIC_ACQUIRE):0,now=GpuNow();
@@ -872,6 +911,7 @@ uint32_t revive(bool blame,Report &report,Given &given)
     __atomic_store_n(&l.barred,0u,__ATOMIC_SEQ_CST);
     if(l.before!=HeedNot)(void)heed(Heed(l.before));         /* if it fails, it says so in fault, and all goes on by looking */
     report.step=Running;
+    rouse();                                            /* before retired(), which gives the GPU what has been waiting */
     g->device.halt(false);
     g->device.retired();
     return 0;
@@ -938,6 +978,7 @@ void stop()
 {
     if(!g || g->stopped)return;
     g->stopped=true;g->running=false;
+    rouse();
     /* First of all nobody is called any more: the line at the controller, then the GPU's part, while its registers may still be touched. */
     if(g->line.listens) {
         __atomic_store_n(&g->line.how,uint32_t(HeedNot),__ATOMIC_RELEASE);

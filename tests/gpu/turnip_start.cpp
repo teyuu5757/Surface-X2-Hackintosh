@@ -15,7 +15,7 @@
 // 27.3-0.2.8), keeps (an SMMU that has no page to lose writes in), no-walk, no-route, stuck, refused, blind, and with a fault every, never,
 // listed, hidden, framed. And of the interrupt at the end of a job (SurfaceTurnip.h, heed): heard, deaf (jobs end and it does not come), storm (it
 // comes without a reason), held (its reason cannot be cleared), unwired (there is no line), masked (the GPU does not let it through).
-// Of the recovery (halt and revive): hung.
+// Of the recovery (halt and revive): hung. Of the sleep for a dark display (doze): naps.
 // With "-off" behind it, of a GPU that may switch itself off (drivers/gpu/GpuOff.h): every register goes through the gate as in the Surface's driver, and nothing may come to it without a vote. Its power goes the
 // moment nobody holds it, and comes back with the third write for a new job.
 // Built and run by drivers/gpu/turnip/build.py rings.
@@ -27,7 +27,9 @@
 #include "../../drivers/gpu/GpuOff.h"
 #include "../../drivers/gpu/GpuProtocol.h"   // the Surface's own driver: the words it has sent to start the CP
 #include <unistd.h>
+#include <atomic>
 #include <functional>
+#include <mutex>
 #include <set>
 #include <thread>
 
@@ -103,6 +105,8 @@ struct Model : GpuModel {
     m7::OffGate gate;
     bool guards=false,naps=true,asleep=false;
     unsigned holds=0,alives=0,refusals=0,sleeps=0,knocks=0,dropped=0;
+    std::atomic<bool> slow{false};                     // a program's thread is held up on its way to the GPU
+    std::recursive_mutex one;                          // of a program's thread and the service's
     void open(bool on) {if(guards) {gate.on=on?m7::OffGate::Open:m7::OffGate::Guarded;asleep=false;if(!on)nap();}}
     void nap()
     {
@@ -113,6 +117,7 @@ struct Model : GpuModel {
     }
     uint32_t look(uint32_t reg)
     {
+        const std::lock_guard<std::recursive_mutex> alone(one);
         if(!gate.may(reg,false))return ~0u;
         CHECK(!asleep || !m7::OffGate::graphics(reg));
         if(guards && reg==A8XX_GMUAO_AHB_FENCE_STATUS) {const uint32_t was=dropped;dropped=0;return was;}
@@ -120,6 +125,8 @@ struct Model : GpuModel {
     }
     void put(uint32_t reg,uint32_t value,bool)
     {
+        if(slow && reg==A8XX_CP_RB_WPTR)std::this_thread::sleep_for(std::chrono::microseconds(50));
+        const std::lock_guard<std::recursive_mutex> alone(one);
         if(!gate.may(reg,true))return;
         gate.wrote(reg,value);
         if(asleep && m7::OffGate::fenced(reg)) {
@@ -169,6 +176,7 @@ struct Model : GpuModel {
     // The power goes, and with it all that the GPU held. What is in memory stays.
     void powerless()
     {
+        const std::lock_guard<std::recursive_mutex> alone(one);
         powered=false;
         gpu.clear();blit.clear();
         gpu[A8XX_CP_RB_WPTR]=gpu[A8XX_CP_APERTURE_CNTL_HOST]=gpu[A8XX_CP_CONTEXT_SWITCH_CNTL]=gpu[A8XX_RBBM_INT_0_MASK]=0;
@@ -873,6 +881,120 @@ void recovery(Model &m)
     lateBy=0;
 }
 
+// The GPU goes to sleep as a whole, and who has something for it waits until it is back (SurfaceTurnip.h, doze).
+void slumbers(Model &m)
+{
+    using namespace turnip;
+    GpuDevice &device=*lateDevice();
+    const auto calls=[&] {while(HostRunCalls(false)) {}};
+    const auto settle=[&] {for(unsigned i=0;i<12;++i) {CHECK(round());m.deliver();calls();}};
+    struct Side {GpuPage *page;GpuConnection *who=nullptr;GpuQueueCreated queue{};GpuBoCreated commands{};uint64_t value=0;};
+    static GpuPage pages[2];
+    Side program{&pages[0]},server{&pages[1]};
+    for(Side *s:{&program,&server}) {
+        s->who=device.open(s->page,nullptr,s==&server?8:7,s==&server?"WindowServer":"program",s==&server);
+        CHECK(s->who && !device.createQueue(s->who,&s->queue) && !device.createBo(s->who,nullptr,{0,GpuPageSize,GpuBoNew,GpuBoCached|GpuBoNoCpu},&s->commands));
+        if(uint32_t *const at=reinterpret_cast<uint32_t *>(m.cpu(s->commands.iova,true))) {at[0]=m7::packet(0x10,1);at[1]=0;}
+    }
+    settle();
+    const auto work=[&](Side &s) {
+        const struct {GpuSubmit submit;GpuIb ib;} job={{s.queue.handle,1,0,0,0},{s.commands.iova,2,GpuIbBegins}};
+        return device.submit(s.who,&job,sizeof job,&s.value);
+    };
+    const auto done=[&](const Side &s) {return s.who->slots.load(s.queue.value_slot)>=s.value;};
+    const auto called=[&] {
+        // As GpuTrial.h waits: a call for something else is taken note of, and ends nothing.
+        for(const uint64_t from=GpuNow();!wanted() && GpuNow()-from<GpuNsToAbs(UINT64_C(20000000000));) {rest(100);(void)lifted();}
+        CHECK(wanted());
+    };
+    CHECK(!heed(Listen) && !heed(Rely));
+    for(Side *s:{&program,&server})CHECK(!work(*s));
+    CHECK(pending() && !doze());                        // somebody is at it
+    settle();
+    CHECK(done(program) && done(server));
+    // Down and up as GpuTrial.h does it.
+    const auto down=[&] {halt(true);m.powerless();};
+    const auto up=[&] {
+        m.powered=true;
+        Report r{};
+        Given given{};
+        CHECK(!revive(false,r,given) && !given.skipped && !given.again && running());
+    };
+    // Nobody wants anything: nothing is called for, and it comes back.
+    CHECK(doze() && !wanted());
+    down();
+    const size_t quiet=m.reads;
+    CHECK(!wanted() && m.reads==quiet);
+    up();
+    for(Side *s:{&program,&server})CHECK(!work(*s));
+    settle();
+    CHECK(done(program) && done(server));
+    // A job is taken without a wait, whoever carries it to the GPU sleeps, and the service's thread, which rests, is called. Then it runs.
+    for(unsigned i=0;i<20;++i) {
+        CHECK(doze());
+        down();
+        const size_t reads=m.reads;
+        const uint64_t from=GpuNow();
+        CHECK(!work(i&1?server:program) && GpuNow()-from<GpuNsToAbs(500000000));
+        std::atomic<bool> over{false};
+        std::thread carrier([&] {while(!over)if(!HostRunCalls(false))std::this_thread::yield();});
+        called();
+        CHECK(GpuNow()-from<GpuNsToAbs(1000000000) && m.reads==reads && !done(i&1?server:program));
+        (void)lifted();
+        up();
+        over=true;
+        carrier.join();
+        settle();
+        CHECK(done(program) && done(server) && !heard().fault);
+    }
+    // Memory without pages asks for the GPU on the program's own thread.
+    {
+        CHECK(doze());
+        down();
+        GpuBoCreated hollow{};
+        std::atomic<uint32_t> ended{~0u};
+        std::thread program_([&] {ended=uint32_t(device.createBo(program.who,nullptr,{0,GpuPageSize*16,GpuBoNew,GpuBoSparse},&hollow));});
+        called();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK(ended==~0u);
+        up();
+        program_.join();
+        CHECK(!ended);
+        settle();
+    }
+    // A program that hands in jobs all the time, and a GPU that would sleep all the time: every job runs, once.
+    {
+        std::atomic<bool> over{false};
+        unsigned given=0,slept=0,refused=0;
+        std::thread busy([&] {for(;given<3000;++given) {CHECK(!work(program));for(unsigned i=0;i<given%40;++i)std::this_thread::yield();}over=true;});
+        m.slow=true;
+        std::atomic<bool> through{false};
+        std::thread carrier([&] {while(!through)if(!HostRunCalls(false))std::this_thread::yield();});
+        for(const uint64_t from=GpuNow();(!over || pending()) && GpuNow()-from<GpuNsToAbs(UINT64_C(60000000000));) {
+            if(doze()) {++slept;down();while(!wanted() && !over)rest(1);up();}
+            else ++refused;
+            (void)round();m.deliver();
+        }
+        busy.join();
+        for(unsigned i=0;i<200 && !done(program);++i) {(void)round();m.deliver();std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+        through=true;carrier.join();
+        m.slow=false;
+        settle();
+        CHECK(done(program) && given==3000 && slept>10 && running() && !heard().fault);
+        std::printf("slumber: %u times between %u jobs, %u times somebody was at it\n",slept,given,refused);
+    }
+    // The end comes while somebody waits: that one is told, and nobody hangs.
+    CHECK(doze());
+    down();
+    std::atomic<uint32_t> ended{~0u};
+    GpuBoCreated hollow{};
+    std::thread program_([&] {ended=uint32_t(device.createBo(program.who,nullptr,{0,GpuPageSize*16,GpuBoNew,GpuBoSparse},&hollow));});
+    called();
+    stop();
+    program_.join();
+    CHECK(ended==uint32_t(kIOReturnNotResponding) && !running());
+}
+
 void started(Model &m,const turnip::Report &r,turnip::Privilege privilege,const std::vector<uint32_t> &sqe,const std::vector<uint32_t> &aqe)
 {
     using namespace turnip;
@@ -1080,6 +1202,9 @@ int main(int argc,char **argv)
         CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running() && !r.alone);
         m.open(false);
         if(!failures)recovery(m);
+    } else if(which=="naps") {
+        CHECK(!start(setupOf(m,RingPrivilege,sqe,aqe),r) && running() && !r.alone);
+        if(!failures)slumbers(m);
     } else if(which=="no-walk") {
         // An SMMU that cannot read tables through the caches is left exactly as it was.
         m.walks=false;
