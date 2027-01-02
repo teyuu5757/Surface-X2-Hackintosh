@@ -475,6 +475,14 @@ int main() {
             n.d.rings.state='r';assert(!n.d.offWish(0));n.d.rings.state='+';
             n.d.line.note.state='s';assert(!n.d.offWish(0));n.d.line.note.state='+';
             n.d.tuneFailed=1;assert(!n.d.offWish(0));n.d.tuneFailed=0;
+            // What it waits for is said, but not once it is on, or given up, or nobody asks.
+            {
+                OffState o;
+                const auto waits=[&] {n.d.offSay(o);return OffNote::waits;};
+                assert(!waits());n.d.line.note.state='r';assert(waits()==16);n.d.rings.state='s';n.d.ladder.trying=9;assert(waits()==28);
+                o.us=1;assert(!waits());o.us=0;o.state=OffState::Ended;assert(!waits());o.state=OffState::Not;offWished=0;assert(!waits());offWished=300;
+                o.waiting=true;n.d.line.note.state=n.d.rings.state='+';n.d.ladder.trying=0;assert(waits()==32);
+            }
             offWished=0;assert(!n.d.offWish(0) && !n.d.offWish(300));
             assert(!disk.count(Driver::offFile) && !n.d.offNote('?',20000) && disk[Driver::offFile].substr(0,6)=="?20000");
             assert(!n.d.offNote('+',0) && disk[Driver::offFile][0]=='+' && !n.d.offNote('?',300) && !n.d.offNote('-',300) && disk[Driver::offFile][0]=='-' && !n.d.offNote('?',300));

@@ -510,8 +510,10 @@ struct Device {
     // debug.surface_gpu_off, GpuOff.h: what was asked for. NOW: what is in force. It begins only when nothing else is being tried with the GPU, for a start that ends then would be laid at the other's door.
     unsigned offWish(unsigned now) const {
         const unsigned wish=__atomic_load_n(&offWished,__ATOMIC_ACQUIRE);
-        return now || (tuned && !tuneFailed && !ladder.trying && !rings.trying() && !line.note.trying()) ? wish:now;
+        return now || !offWaits() ? wish:now;
     }
+    // As OffNote::say has it. On the first start of a version the interrupt is on trial for some four minutes (LineTrial.h).
+    unsigned offWaits() const {return unsigned(!tuned)|unsigned(tuneFailed!=0)<<1|unsigned(ladder.trying!=0)<<2|unsigned(rings.trying())<<3|unsigned(line.note.trying())<<4;}
     static constexpr const char *offFile="surface-gpuoff-" SURFACE_VERSION ".txt";
     // MARK: '?' before it begins, '+' when it has ended in order, '-' when something was wrong. 0, or OffState::Why: then it must not begin. What is on the disk is looked at first: a '?' is there only if the
     // machine ended while it was on, and then it is not tried again with this version, unless somebody removes the file.
@@ -533,7 +535,7 @@ struct Device {
     // Into the journal when it changes, and every minute while it is on; for debug.surface_gpu_offstate at every look.
     unsigned offSaid=0, offSaidAt=0;
     __attribute__((noinline)) void offSay(const OffState &s) {
-        OffNote::say(s,guard,turnip::wakes());
+        OffNote::say(s,guard,turnip::wakes(),__atomic_load_n(&offWished,__ATOMIC_ACQUIRE) && !s.us && s.state!=OffState::Ended ? offWaits():0);
         // The desktop leaves first at a shutdown, while there is a volume for the word; at the GPU's own end there may be none any more.
         if (s.us>=OffState::slumber && offMark==(seated ? '+':'?')) (void)offNote(seated ? '?':'+',s.us);
         const unsigned at=surface6::uptimeMs(),what=s.state<<24|s.why<<16|s.us;

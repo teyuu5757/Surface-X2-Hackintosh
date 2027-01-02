@@ -74,11 +74,12 @@ int main()
     {
         using namespace m7;
         OffState s;
-        memset(static_cast<void *>(&s),255,sizeof(s));s.wasDark=false;
+        memset(static_cast<void *>(&s),255,sizeof(s));s.wasDark=s.waiting=false;
         OffGate g;
         g.refused=g.refusedAt=~0u;
-        OffNote::say(s,g,struct_wakes{~0u,~0u,~0u});
-        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room-1 && text.rfind("napwhy=ffffffff")+15==text.size() && text.find(" refusedat=ffffffff ")!=std::string::npos);
+        for (auto &n:g.passed) n=~0u;
+        OffNote::say(s,g,struct_wakes{~0u,~0u,~0u},~0u);
+        assert(!ask("surface_gpu_offstate",nullptr,&text) && text.size()<OffNote::room-1 && text.rfind("waits=ffffffff")+14==text.size() && text.find(" refusedat=ffffffff ")!=std::string::npos);
     }
     {
         using m7::PictureNote;

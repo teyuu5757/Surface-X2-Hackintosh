@@ -889,10 +889,10 @@ void slumbers(Model &m)
     const auto calls=[&] {while(HostRunCalls(false)) {}};
     const auto settle=[&] {for(unsigned i=0;i<12;++i) {CHECK(round());m.deliver();calls();}};
     struct Side {GpuPage *page;GpuConnection *who=nullptr;GpuQueueCreated queue{};GpuBoCreated commands{};uint64_t value=0;};
-    static GpuPage pages[2];
-    Side program{&pages[0]},server{&pages[1]};
-    for(Side *s:{&program,&server}) {
-        s->who=device.open(s->page,nullptr,s==&server?8:7,s==&server?"WindowServer":"program",s==&server);
+    static GpuPage pages[3];
+    Side program{&pages[0]},server{&pages[1]},film{&pages[2]};
+    for(Side *s:{&program,&server,&film}) {
+        s->who=device.open(s->page,nullptr,s==&server?8:s==&film?9:7,s==&server?"WindowServer":s==&film?"film":"program",s==&server);
         CHECK(s->who && !device.createQueue(s->who,&s->queue) && !device.createBo(s->who,nullptr,{0,GpuPageSize,GpuBoNew,GpuBoCached|GpuBoNoCpu},&s->commands));
         if(uint32_t *const at=reinterpret_cast<uint32_t *>(m.cpu(s->commands.iova,true))) {at[0]=m7::packet(0x10,1);at[1]=0;}
     }
@@ -908,6 +908,14 @@ void slumbers(Model &m)
         CHECK(wanted());
     };
     CHECK(!heed(Listen) && !heed(Rely));
+    // The first job that a program has for a while calls for the clock, also beside a film, whose jobs come all the time and call for nothing (patches/0034). Here it is its first at all, for by the
+    // stand-in's clock a rest would take seconds.
+    CHECK(!work(film) && lifts()==1 && lifted());
+    for(unsigned i=0;i<20;++i) {settle();CHECK(!work(film) && !work(server));}
+    CHECK(lifts()==1 && !lifted());
+    CHECK(!work(program) && lifts()==2 && lifted());
+    CHECK(!work(program) && lifts()==2 && !lifted());
+    settle();
     for(Side *s:{&program,&server})CHECK(!work(*s));
     CHECK(pending() && !doze());                        // somebody is at it
     settle();

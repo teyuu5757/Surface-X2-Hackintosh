@@ -375,11 +375,12 @@ void noticed()
     for(uint32_t most=__atomic_load_n(&late.most,__ATOMIC_RELAXED);us>most &&
         !__atomic_compare_exchange_n(&late.most,&most,us,true,__ATOMIC_RELAXED,__ATOMIC_RELAXED);) {}
 }
-/* A program's job is on its ring (patches/0022). On the program's thread and under the core's lock: short, and it takes none. */
-void handed()
+/* A program's job is on its ring (patches/0022), the first that this program has for RESTED. On the program's thread and under the core's lock: short, and it takes none.
+ * Until 27.3-1.1.12 the rest was that of all programs together. Beside a film, which hands in jobs all the time, nobody's first job ever came after one (measured: half a millisecond took 1.5 to 2.0). */
+void handed(uint64_t rested)
 {
-    const uint64_t now=GpuNow(),last=__atomic_exchange_n(&g->lift.last,now,__ATOMIC_ACQ_REL);
-    if(last && now-last<GpuNsToAbs(turnip::RestNs))return;
+    __atomic_store_n(&g->lift.last,GpuNow(),__ATOMIC_RELEASE);
+    if(rested<GpuNsToAbs(turnip::RestNs))return;
     add(g->lift.count);
     __atomic_store_n(&g->lift.wish,1u,__ATOMIC_SEQ_CST);
     GpuWakeup(&g->lift.wish);
