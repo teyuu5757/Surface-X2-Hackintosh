@@ -57,7 +57,7 @@ class Audio(unittest.TestCase):
         # Without values it is the old sound; whatever works, a limiter comes before the 16 bits; and measured values never work without the bands.
         driver, plugin, voice = ((ROOT / "drivers/audio" / name).read_text() for name in ("SurfaceAudio.cpp", "hal/SurfaceAudioPlugIn.c", "hal/Voice.h"))
         self.assertIn("return gWhy ? 0 : gValues.serial ? parts : parts & ~(unsigned)(M8VoiceBends | M8VoiceMatch);", plugin)
-        self.assertIn("r.voice(version, set.parts, set.values, crossed)", driver)
+        self.assertIn("r.voice(version, set.parts, set.values, crossed, maker)", driver)
         self.assertLess(plugin.index("voice_run(&gVoice"), plugin.index("voice_round(&gVoice"))
         self.assertLess(voice.index("section_run(&v->high, x + 1e-20)"), voice.index("section_run(&v->bend[k], x)"))
         self.assertLess(voice.index("guard_run(&v->band[0], v->at, low, v->ceiling[0])"), voice.index("guard_run(&v->all, v->at, x, LOUD_CEILING)"))

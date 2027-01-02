@@ -3,14 +3,15 @@
 // 27.3-0.1.9. One direction's samples between the kernel and the sound plug-in (AudioAbi.h). What the plug-in writes is not trusted: a wrong
 // cursor gives silence, never a place outside of the ring.
 #pragma once
-#include "AudioAbi.h"
+#include "SoundVoice.h"
 
 namespace surface8 {
 struct SoundRing {
     M8AudioStatus *status = nullptr;
     const M8AudioClient *client = nullptr;
     int16_t *samples = nullptr;
-    M8VoiceValues *values = nullptr;            // for the plug-in, behind STATUS in the same page
+    M8VoiceValues *values = nullptr;            // these two: for the plug-in, behind STATUS in the same page
+    M8FactoryValues *factory = nullptr;
     // The beat: its time and its length, evened out, since what comes back is only looked for every millisecond.
     uint64_t at = 0, length = 0, beats = 0;     // in the clock's ticks, LENGTH 256 times
     uint64_t before = 0;                        // the periods that were done when it began: the speakers run a while before anybody is heard
@@ -34,7 +35,7 @@ struct SoundRing {
     // (SurfaceAudio::pull), so what was worked out for a speaker has to go to the other side as well.
     uint32_t told = 0;
     bool over = false;
-    void voice(uint32_t version, uint32_t parts, const M8VoiceValues &now, bool crossed)
+    void voice(uint32_t version, uint32_t parts, const M8VoiceValues &now, bool crossed, const SoundFactory &maker)
     {
         if (!values || (told == version && over == crossed)) return;
         const uint32_t turn = values->turn | 1;
@@ -49,6 +50,10 @@ struct SoundRing {
         for (unsigned i = 0; i < M8VoiceSections; ++i) {
             values->section[i] = now.section[i];
             if (const int32_t s = now.section[i].sides; crossed && (s == 1 || s == 2)) values->section[i].sides = 3 - s;
+        }
+        if (factory) {                          // as they are: the plug-in changes the sides of these
+            factory->serial = maker.serial; factory->bytes = maker.bytes; factory->crossed = crossed;
+            for (unsigned i = 0; i < M8FactoryRoom; ++i) factory->values[i] = maker.values[i];
         }
         M8_STORE(&values->turn, turn + 1);
         told = version; over = crossed;

@@ -112,13 +112,21 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_audio_pace, CTLTYPE_STRING | CTLFLAG
 //   sudo sysctl debug.surface_voice=0                  the old sound; any other mask: which parts work (M8VoiceBends and so on, AudioAbi.h)
 //   sudo sysctl debug.surface_voice_values="1 7 ..."   values and mask at once; a line that is not right changes nothing
 //   sysctl -n debug.surface_voice_values               what there is, and what the plug-in says of it: taken=SERIAL why=0
+// And the speakers as their maker has tuned them (hal/FactorySound.h), from factory.dat in the same folder or from root, in hexadecimal digits. Having the values switches nothing on,
+// and every start begins with the original sound: who wants the maker's asks again (the control center does).
+//   sysctl debug.surface_sound_factory=1               the maker's sound (the same as 36 below), 0 the original one; for everybody. Read: v=1 on=N there=N why=N
+//   sudo sysctl debug.surface_voice=32                 the maker's sound; with anything but 4 beside it: refused. 64 beside the others: for a comparison, no louder than the maker's
+//   sudo sysctl debug.surface_voice_factory="5346..."  the values; read, it says nothing of what is in them. frames=: so many have gone through the maker's filters, held=: and so many while his limits took something away
 struct VoiceDesk {
     IOLock *lock = nullptr;                     // of SET and FILE; never held while memory of a program is touched
     surface8::SoundVoice set;
+    surface8::SoundFactory maker;
     uint32_t version = 1;                       // another one after each change of SET, its parts or its values
-    uint64_t answer = 0;                        // the plug-in's: the number of the values that it has looked at, and below it why it refused them
+    uint64_t answer = 0, makerAnswer = 0;       // the plug-in's: the number of the values that it has looked at, and below it why it refused them
     unsigned refused = 0;                       // the number that was not right in the last line
-    bool file = false;                          // the values are those of the file
+    bool file = false, makerFile = false;       // the values are those of the file
+    bool makerRefused = false;
+    uint64_t makerFrames = 0, makerHeld = 0;    // the plug-in's counters
     uint32_t second = 0;                        // the chip corrects second harmonics
     template<class Change> void with(Change change)
     {
@@ -132,13 +140,17 @@ struct VoiceDesk {
         with([&] { if (!(no = refused = set.take(line))) file = from; return !no; });
         return no;
     }
+    bool takeMaker(const uint8_t *from, uint32_t bytes, bool ofFile)
+    {
+        bool good = false;
+        with([&] { if ((good = maker.take(from, bytes))) makerFile = ofFile; makerRefused = !good; return good; });
+        return good;
+    }
     void start()
     {
         uint32_t bytes = 0;
-        uint8_t *line = surface6::DataFile::whole("voice.txt", surface8::SoundVoice::room, bytes);
-        if (!line) return;
-        (void)take(reinterpret_cast<const char *>(line), true);
-        IOFree(line, bytes + 1);
+        if (uint8_t *line = surface6::DataFile::whole("voice.txt", surface8::SoundVoice::room, bytes)) { (void)take(reinterpret_cast<const char *>(line), true); IOFree(line, bytes + 1); }
+        if (uint8_t *all = surface6::DataFile::whole("factory.dat", M8FactoryRoom, bytes)) { (void)takeMaker(all, bytes, true); IOFree(all, bytes + 1); }
     }
     // By the sound's thread. Values count as a whole: as long as the plug-in has not taken them, or if it refuses them, the chip corrects nothing either.
     bool seconds()
@@ -151,10 +163,17 @@ struct VoiceDesk {
     }
     void tell(surface8::SoundRing &r, bool crossed)
     {
-        if (r.values && (r.told != __atomic_load_n(&version, __ATOMIC_ACQUIRE) || r.over != crossed)) { IOLockLock(lock); r.voice(version, set.parts, set.values, crossed); IOLockUnlock(lock); }
+        if (r.values && (r.told != __atomic_load_n(&version, __ATOMIC_ACQUIRE) || r.over != crossed)) { IOLockLock(lock); r.voice(version, set.parts, set.values, crossed, maker); IOLockUnlock(lock); }
         if (!r.client) return;
-        const uint32_t serial = M8_LOAD(&r.client->voiceSerial), why = __atomic_load_n(&r.client->voiceWhy, __ATOMIC_ACQUIRE);
-        if (serial == __atomic_load_n(&r.client->voiceSerial, __ATOMIC_RELAXED)) __atomic_store_n(&answer, uint64_t(serial) << 32 | why, __ATOMIC_RELAXED);
+        hear(r.client->voiceSerial, r.client->voiceWhy, answer);
+        hear(r.client->factorySerial, r.client->factoryWhy, makerAnswer);
+        __atomic_store_n(&makerFrames, __atomic_load_n(&r.client->factoryFrames, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+        __atomic_store_n(&makerHeld, __atomic_load_n(&r.client->factoryHeld, __ATOMIC_RELAXED), __ATOMIC_RELAXED);
+    }
+    static void hear(const uint32_t &from, const uint32_t &reason, uint64_t &to)
+    {
+        const uint32_t serial = M8_LOAD(&from), why = __atomic_load_n(&reason, __ATOMIC_ACQUIRE);
+        if (serial == __atomic_load_n(&from, __ATOMIC_RELAXED)) __atomic_store_n(&to, uint64_t(serial) << 32 | why, __ATOMIC_RELAXED);
     }
 } speech;
 int voiceParts(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
@@ -163,7 +182,7 @@ int voiceParts(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
     speech.with([&] { v = int(speech.set.parts); return false; });
     const int err = sysctl_handle_int(oid, &v, 0, req);
     if (err || !req->newptr) return err;
-    if (v < 0 || v > M8VoiceAll) return EINVAL;
+    if (v < 0 || !surface8::SoundVoice::together(uint32_t(v))) return EINVAL;
     speech.with([&] { const bool other = speech.set.parts != uint32_t(v); speech.set.parts = uint32_t(v); return other; });
     return 0;
 }
@@ -189,8 +208,43 @@ int voiceValues(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     IOFree(line, room);
     return err;
 }
-SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_voice, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, voiceParts, "I", "Surface: 1 measured values, 2 limiter in bands, 4 rounding with dither, 8 second harmonics; 0 the old sound");
+int voiceFactory(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    constexpr unsigned room = 2 * M8FactoryRoom + 2;
+    if (req->newptr) {
+        if (!req->newlen || req->newlen >= room) return EINVAL;
+        char *text = static_cast<char *>(IOMallocZero(room));
+        if (!text) return ENOMEM;
+        int err = SYSCTL_IN(req, text, req->newlen);
+        if (!err) { const uint32_t bytes = surface8::SoundFactory::digits(text); if (!speech.takeMaker(reinterpret_cast<const uint8_t *>(text), bytes, false)) err = EINVAL; }
+        IOFree(text, room);
+        if (err) return err;
+    }
+    char line[224] = {};
+    speech.with([&] {
+        const uint64_t said = __atomic_load_n(&speech.makerAnswer, __ATOMIC_RELAXED);
+        snprintf(line, sizeof(line), "v=1 serial=%u taken=%u why=%u refused=%u file=%u bytes=%u sum=%08x frames=%llu held=%llu", speech.maker.serial, unsigned(said >> 32), unsigned(said), unsigned(speech.makerRefused), unsigned(speech.makerFile), speech.maker.bytes, speech.maker.sum(),
+                 (unsigned long long)__atomic_load_n(&speech.makerFrames, __ATOMIC_RELAXED), (unsigned long long)__atomic_load_n(&speech.makerHeld, __ATOMIC_RELAXED));
+        return false;
+    });
+    return SYSCTL_OUT(req, line, strnlen(line, sizeof(line) - 1) + 1);
+}
+int soundFactory(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    using surface8::SoundWord;
+    char text[SoundWord::room] = {}, word[3] = {};
+    speech.with([&] { (void)SoundWord::print(text, snprintf, speech.set.parts, speech.maker, __atomic_load_n(&speech.makerAnswer, __ATOMIC_RELAXED)); return false; });
+    int err = SYSCTL_OUT(req, text, strnlen(text, sizeof(text) - 1) + 1);
+    if (err || !req->newptr) return err;
+    if (!req->newlen || req->newlen >= sizeof(word)) return EINVAL;
+    if ((err = SYSCTL_IN(req, word, req->newlen))) return err;
+    speech.with([&] { bool other; err = SoundWord::take(word, unsigned(req->newlen), speech.maker, speech.set.parts, other); return other; });
+    return err;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_sound_factory, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, soundFactory, "A", "Surface: 1 the speakers as their maker has tuned them, 0 the original sound");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_voice, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, voiceParts, "I", "Surface: 1 measured values, 2 limiter in bands, 4 rounding with dither, 8 second harmonics; 16 the old sound as loud as the new; or 32 the maker's sound; 0 the old sound");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_voice_values, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, voiceValues, "A", "Surface: the values of the speakers' sound (SoundVoice.h)");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_voice_factory, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, voiceFactory, "A", "Surface: the maker's values for the speakers, of this machine's own Windows");
 template<class T, class... A> T *make(A &&...a) { void *p = IOMallocZero(sizeof(T)); return p ? new (p) T{static_cast<A &&>(a)...} : nullptr; }
 } // namespace
 
@@ -260,7 +314,12 @@ public:
         ring.status = static_cast<M8AudioStatus *>(pages[M8StatusPage]->getBytesNoCopy());
         ring.client = static_cast<const M8AudioClient *>(pages[M8ClientPage]->getBytesNoCopy());
         ring.samples = static_cast<int16_t *>(pages[M8Samples]->getBytesNoCopy());
-        if (side == M8Playback) ring.values = reinterpret_cast<M8VoiceValues *>(static_cast<uint8_t *>(pages[M8StatusPage]->getBytesNoCopy()) + M8VoiceAt);
+        if (side == M8Playback) {
+            auto *page = static_cast<uint8_t *>(pages[M8StatusPage]->getBytesNoCopy());
+            ring.values = reinterpret_cast<M8VoiceValues *>(page + M8VoiceAt);
+            ring.factory = reinterpret_cast<M8FactoryValues *>(page + M8FactoryAt);
+            static_assert(M8VoiceAt + sizeof(M8VoiceValues) <= M8FactoryAt && M8FactoryAt + sizeof(M8FactoryValues) <= M8_PAGE_BYTES);
+        }
         ring.status->magic = M8_AUDIO_MAGIC; ring.status->version = M8_AUDIO_ABI; ring.status->direction = side; ring.status->rate = M8_RATE;
         ring.status->channels = M8_CHANNELS; ring.status->period = M8_PERIOD; ring.status->capacity = M8_CAPACITY;
         return true;
@@ -636,6 +695,8 @@ void SurfaceAudio::run()
     sysctl_register_oid(&sysctl__debug_surface_audio_pace);
     sysctl_register_oid(&sysctl__debug_surface_voice);
     sysctl_register_oid(&sysctl__debug_surface_voice_values);
+    sysctl_register_oid(&sysctl__debug_surface_voice_factory);
+    sysctl_register_oid(&sysctl__debug_surface_sound_factory);
     registerService();
     loop();
     finish();

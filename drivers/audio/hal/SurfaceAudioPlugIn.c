@@ -14,6 +14,7 @@
 #include <IOKit/IOKitLib.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <mach/semaphore.h>
 #include <math.h>
 #include <os/log.h>
 #include <pthread.h>
@@ -23,6 +24,7 @@
 #include <stdbool.h>
 #include <time.h>
 #include "../AudioAbi.h"
+#include "FactorySound.h"
 #include "Loudness.h"
 #include "Voice.h"
 
@@ -65,6 +67,22 @@ static unsigned gParts;         /* what works now, */
 static M8VoiceValues gUsed;     /* and with which values */
 static bool gOther;             /* something else is wanted: the sound is on its way down */
 static Float32 gMatch = 1;      /* the old sound, turned down for a comparison; else 1 */
+/* The speakers as their maker has tuned them (FactorySound.h). To look at the values and to work the filters out takes some milliseconds, which the thread that plays does not have: the helper does it, in the one of
+ * the two that is not playing. Who may touch gMade, gSlot and that one: the helper while gAsked is set, and else the thread that plays, which alone sets it. StartIO may do both, for then nobody plays. */
+static FactorySound gFactory[2];
+static struct { uint32_t serial; unsigned why; } gMade;     /* the values that were looked at last, and 0 or why they are not taken */
+static unsigned gSlot;          /* where the last good ones are */
+static FactorySound *gPlays;    /* what is played with now, or none */
+static atomic_bool gAsked;
+static semaphore_t gAsk;
+static bool gHelper;
+static struct { uint32_t serial; bool crossed; } gMaker;    /* what the driver says: together with gValues */
+static bool gNews;              /* it has said something new, and nothing has come of it yet */
+static uint32_t gOf;            /* these two: as in gMaker, when what is played now began */
+static bool gTurned;
+static bool gEven;              /* for a comparison: not louder than the maker's sound */
+static Float32 gDown = 1;       /* by so much it is turned down for that */
+static uint64_t gThrough, gHeld;        /* frames, as the driver shows them: factoryFrames and factoryHeld */
 static bool available(AudioObjectID deviceID) {
     return deviceID == kSpeakers ? (gDirections & (1u << M8Playback)) != 0 :
            deviceID == kMicrophones && (gDirections & (1u << M8Capture)) != 0;
@@ -578,11 +596,15 @@ static bool voiceNews(Device *dev, bool first) {
         if (!first && turn == gValues.turn) return false;
         if (turn & 1u) continue;
         M8VoiceValues now;
+        struct { uint32_t serial, bytes, crossed, none; } maker;
         memcpy(&now, from, sizeof(now));
+        memcpy(&maker, (const uint8_t *)dev->status + M8FactoryAt, sizeof(maker));
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (turn != __atomic_load_n(&from->turn, __ATOMIC_RELAXED)) continue;
         now.turn = turn;
         gValues = now;
+        gMaker.serial = maker.serial;
+        gMaker.crossed = maker.crossed;
         gWhy = now.serial ? voice_refuse(&now) : VoiceFine;
         __atomic_store_n(&dev->client->voiceWhy, gWhy, __ATOMIC_RELEASE);
         M8_STORE(&dev->client->voiceSerial, now.serial);
@@ -590,9 +612,79 @@ static bool voiceNews(Device *dev, bool first) {
     }
     return false;                       /* just being written: with the next piece, and until then all stays as it is */
 }
+/* Looks at the maker's values in the page, unless it has already, and works the filters out. Under gLock, by a thread that may wait. */
+static void factoryLook(Device *dev) {
+    _Static_assert(sizeof(FactoryValues) <= M8FactoryRoom, "there is room for them");
+    const M8VoiceValues *turns = (const M8VoiceValues *)(const void *)((const uint8_t *)dev->status + M8VoiceAt);
+    const M8FactoryValues *from = (const M8FactoryValues *)(const void *)((const uint8_t *)dev->status + M8FactoryAt);
+    for (unsigned i = 0; i < 20; ++i) {
+        const struct timespec wait = {0, 1000000};
+        const uint32_t turn = M8_LOAD(&turns->turn);
+        M8FactoryValues now;
+        memcpy(&now, from, sizeof(now));
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if ((turn & 1u) || turn != __atomic_load_n(&turns->turn, __ATOMIC_RELAXED)) { nanosleep(&wait, NULL); continue; }
+        if (now.serial && now.serial != gMade.serial) {
+            gMade.why = factory_check(now.values, now.bytes < M8FactoryRoom ? now.bytes : M8FactoryRoom);
+            if (!gMade.why) {
+                FactoryValues v;
+                memcpy(&v, now.values, sizeof(v));
+                gSlot = gPlays == &gFactory[0];
+                factory_prepare(&gFactory[gSlot], &v);
+            }
+        }
+        gMade.serial = now.serial;
+        __atomic_store_n(&dev->client->factoryWhy, now.serial ? gMade.why : 0, __ATOMIC_RELEASE);
+        M8_STORE(&dev->client->factorySerial, now.serial);
+        return;
+    }
+}
+static void *factoryHelps(void *none) {
+    (void)none;
+    pthread_setname_np("SurfaceAudio values");
+    for (;;) {
+        if (semaphore_wait(gAsk) != KERN_SUCCESS) continue;
+        pthread_mutex_lock(&gLock);
+        if (atomic_load(&gAsked)) {
+            if (gDevices[M8Playback].status) factoryLook(&gDevices[M8Playback]);
+            atomic_store(&gAsked, false);
+        }
+        pthread_mutex_unlock(&gLock);
+    }
+    return NULL;
+}
+/* True: the helper is not done with the values that the driver has now. By the thread that plays. */
+static bool factoryWaits(void) {
+    if (atomic_load(&gAsked)) return true;
+    if (!gMaker.serial || gMaker.serial == gMade.serial || !gHelper) return false;
+    atomic_store(&gAsked, true);
+    (void)semaphore_signal(gAsk);       /* the one call into the system on this thread, once for each new set of values */
+    return true;
+}
+/* Before anybody plays. */
+static void factoryBegins(Device *dev) {
+    pthread_t thread;
+    if (!gHelper && (gAsk || semaphore_create(mach_task_self(), &gAsk, SYNC_POLICY_FIFO, 0) == KERN_SUCCESS) && !pthread_create(&thread, NULL, factoryHelps, NULL)) { gHelper = true; (void)pthread_detach(thread); }
+    atomic_store(&gAsked, false);
+    gPlays = NULL;
+    factoryLook(dev);
+}
+/* How loud the other sound is, reckoned as in factory_prepare(): the old one is 1. */
+static double voiceLoud(const Voice *v) {
+    double sum = 0;
+    for (unsigned k = 0; v->parts & M8VoiceBends && k < kFactoryPlaces; ++k) {
+        const double c1 = cos(2 * 3.14159265358979 * factory_place(k) / kRate), c2 = 2 * c1 * c1 - 1;
+        Pair power = v->side * v->side;
+        for (unsigned i = 0; i < v->bends; ++i) power *= section_power(&v->bend[i], c1, c2);
+        sum += factory_weight(k) * (power[0] + power[1]) / 2;
+    }
+    return v->parts & M8VoiceBends ? sqrt(sum) : 1;
+}
+
 /* What is to work. Values that are refused switch all of it off, and without values there are none. */
 static unsigned voiceWanted(void) {
     const unsigned parts = gValues.parts & M8VoiceAll;
+    if (gValues.parts & M8VoiceFactory) return gMaker.serial && gMaker.serial == gMade.serial && !gMade.why ? gValues.parts & (M8VoiceFactory | M8VoiceRound) : 0;
     return gWhy ? 0 : gValues.serial ? parts : parts & ~(unsigned)(M8VoiceBends | M8VoiceMatch);
 }
 static void voiceTurn(void) {
@@ -602,16 +694,40 @@ static void voiceTurn(void) {
     gMatch = gParts & M8VoiceMatch ? powf(10, (Float32)gValues.old100 / 2000) : 1;
     loudness_reset(&gLoudness);
     voice_turn(&gVoice, gParts & (M8VoiceBends | M8VoiceBands), gValues.serial && !gWhy ? &gValues : NULL);
+    gPlays = gParts & M8VoiceFactory ? &gFactory[gSlot] : NULL;
+    gTurned = gMaker.crossed;
+    gOf = gMaker.serial;
+    if (gPlays) factory_reset(gPlays);
+    gEven = gValues.parts & M8VoiceEven;
+    gDown = 1;
+    if (gEven && !gPlays && gMaker.serial && gMaker.serial == gMade.serial && !gMade.why) {
+        const double down = gFactory[gSlot].loud / voiceLoud(&gVoice);
+        if (down < 1) gDown = (Float32)down;
+    }
 }
 static void voiceRun(Float32 *pcm, UInt32 frames) {
     const Float32 volume = gMuted ? 0.0f : gGain;
-    if (gVoice.parts) voice_run(&gVoice, pcm, frames, volume); else loudness_run(&gLoudness, pcm, frames, volume * gMatch);
+    if (gPlays) { factory_run(gPlays, pcm, frames, volume, gTurned); gThrough += frames; if (factory_holds(gPlays)) gHeld += frames; }
+    else if (gVoice.parts) voice_run(&gVoice, pcm, frames, volume); else loudness_run(&gLoudness, pcm, frames, volume * gMatch);
+    for (UInt32 i = 0; gDown < 1 && i < 2 * frames; ++i) pcm[i] *= gDown;
+}
+/* Whether that is another sound than the one that plays: other filters or limiters, or for a comparison another loudness. */
+static bool voiceOther(unsigned wanted) {
+    const unsigned chain = wanted & (M8VoiceBends | M8VoiceBands);
+    if (!(wanted & M8VoiceFactory) != !gPlays) return true;
+    if (gPlays) return gMaker.serial != gOf || gMaker.crossed != gTurned;
+    if (!(gValues.parts & M8VoiceEven) != !gEven || (gEven && gMaker.serial != gOf)) return true;
+    return chain != gVoice.parts || ((wanted ^ gParts) & M8VoiceMatch && !chain) || (chain && memcmp(gValues.way, gUsed.way, sizeof(gUsed) - offsetof(M8VoiceValues, way)));
 }
 /* The speakers' sound, in place. Only what changes the filters or the limiters is a change; the rest goes on without a break. */
 static void voicePlay(Device *dev, Float32 *pcm, UInt32 frames) {
-    if (voiceNews(dev, false)) {
-        const unsigned wanted = voiceWanted(), chain = wanted & (M8VoiceBends | M8VoiceBands);
-        gOther = chain != gVoice.parts || ((wanted ^ gParts) & M8VoiceMatch && !chain) || (chain && memcmp(gValues.way, gUsed.way, sizeof(gUsed) - offsetof(M8VoiceValues, way)));
+    if (voiceNews(dev, false)) gNews = true;
+    /* Until the helper is done all stays as it is; and should the sound be down already, it stays down. */
+    const bool waits = factoryWaits();
+    if (gNews && !waits) {
+        const unsigned wanted = voiceWanted();
+        gNews = false;
+        gOther = voiceOther(wanted);
         if (!gOther) gParts = wanted;
     }
     UInt32 done = 0;
@@ -619,6 +735,7 @@ static void voicePlay(Device *dev, Float32 *pcm, UInt32 frames) {
         done = gVoice.fade < frames ? gVoice.fade : frames;
         voiceRun(pcm, done);
         voice_leave(&gVoice, pcm, done);
+        if (!gVoice.fade && waits) { memset(pcm + 2u * done, 0, (frames - done) * 2u * sizeof(*pcm)); return; }
         if (!gVoice.fade) voiceTurn();
     }
     voiceRun(pcm + 2u * done, frames - done);
@@ -658,7 +775,10 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
                 memset(&gValues, 0, sizeof(gValues));
                 gValues.turn = 1;               /* no finished piece has an odd number: should it just be written now, the next look takes it */
                 gWhy = VoiceFine;
+                gMaker.serial = 0;
                 (void)voiceNews(dev, true);
+                factoryBegins(dev);
+                gNews = false;
                 voiceTurn();
                 gVoice.fade = kFade;
             }
@@ -779,7 +899,11 @@ static OSStatus copyFrames(Device *dev, bool capture, Float32 *pcm, UInt32 frame
     const uint32_t available = capture ? (uint32_t)waiting : M8_CAPACITY - (uint32_t)waiting;
     const uint32_t count = frames < available ? frames : available;
     const bool rounds = !capture && gParts & M8VoiceRound;
-    if (!capture) voicePlay(dev, pcm, count);
+    if (!capture) {
+        voicePlay(dev, pcm, count);
+        __atomic_store_n(&dev->client->factoryHeld, gHeld, __ATOMIC_RELAXED);
+        M8_STORE(&dev->client->factoryFrames, gThrough);
+    }
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t slot = (uint32_t)(dev->cursor + i) & (M8_CAPACITY - 1u);
         int16_t *pair = dev->samples + slot * M8_CHANNELS;

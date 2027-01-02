@@ -113,6 +113,11 @@ static inline void voice_section(Section *s, const M8VoiceSection *of)
     s->b0 = (Pair){1, 1};               /* the other side goes through */
     section_set(s, (unsigned)of->sides, kinds[of->kind], of->hz10 / 10.0, of->q1000 / 1000.0, of->db100 / 100.0);
 }
+/* What a section does to the power of a tone. C1, C2: cos of its angle and of twice that. */
+static inline Pair section_power(const Section *x, double c1, double c2)
+{
+    return (x->b0 * x->b0 + x->b1 * x->b1 + x->b2 * x->b2 + 2 * c1 * (x->b0 * x->b1 + x->b1 * x->b2) + 2 * c2 * x->b0 * x->b2) / (1 + x->a1 * x->a1 + x->a2 * x->a2 + 2 * c1 * (x->a1 + x->a1 * x->a2) + 2 * c2 * x->a2);
+}
 /* 0, or why these values are not taken: 1 a number out of its limits, 2 more than 6 dB somewhere, 3 a lift below 150 Hz. */
 enum { VoiceFine, VoiceNumber, VoiceLift, VoiceLow, kPlaces = 651 };
 static inline unsigned voice_refuse(const M8VoiceValues *of)
@@ -135,11 +140,7 @@ static inline unsigned voice_refuse(const M8VoiceValues *of)
         const double hz = k < kPlaces ? 2 * pow(2, k / 48.0) : k == kPlaces ? 24000 : k == kPlaces + 1 ? 150 : k == kPlaces + 2 ? 0 : of->section[k - kPlaces - 3].hz10 / 10.0;
         const double c1 = cos(2 * 3.14159265358979 * hz / 48000), c2 = 2 * c1 * c1 - 1;
         Pair power = {1, 1};
-        for (int32_t i = 0; i < of->sections; ++i) {
-            const Section *x = &s[i];
-            power *= (x->b0 * x->b0 + x->b1 * x->b1 + x->b2 * x->b2 + 2 * c1 * (x->b0 * x->b1 + x->b1 * x->b2) + 2 * c2 * x->b0 * x->b2) /
-                     (1 + x->a1 * x->a1 + x->a2 * x->a2 + 2 * c1 * (x->a1 + x->a1 * x->a2) + 2 * c2 * x->a2);
-        }
+        for (int32_t i = 0; i < of->sections; ++i) power *= section_power(&s[i], c1, c2);
         const double most = power[0] > power[1] ? power[0] : power[1];
         /* 5.96 and 0.002 dB: between two places it may be a little more, and never more than 6 and 0.01 (6000 sets made to be just at the limit). */
         if (!(most < 3.9446)) return VoiceLift;

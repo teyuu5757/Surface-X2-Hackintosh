@@ -114,6 +114,8 @@ debug.surface_voice_values=*) [ -e refuse ] && { echo "sysctl: Invalid argument"
 debug.surface_voice=*) echo "${1#*=}" > parts; echo "${1#*=}" >> turns;;
 debug.surface_voice_values) s=$(cat serial); t=$(cat taken); w=0; [ -e wrong ] && w=3
     [ "$s" = 0 ] && v= || v="1 $(cat parts) $(cut -d' ' -f3- values)"; echo "v=1 serial=$s taken=$t why=$w refused=0 file=0 second=0 set=$v";;
+debug.surface_voice_factory=*) [ -e refuse ] && exit 1; v=${1#*=}; echo "${v:24:8}" | sed 's/\\(..\\)\\(..\\)\\(..\\)\\(..\\)/\\4\\3\\2\\1/' > sum; echo $(($(cat mserial) + 1)) > mserial;;
+debug.surface_voice_factory) w=0; [ -e wrong ] && w=5; echo "v=1 serial=$(cat mserial) taken=$(cat mtaken) why=$w refused=0 file=$(cat mfile) bytes=648 sum=$(cat sum)";;
 debug.surface_voice) cat parts;;
 esac
 ''',
@@ -136,7 +138,7 @@ class Session(unittest.TestCase):
             if text:
                 (tools / name).write_text(text)
                 (tools / name).chmod(0o755)
-        for name, text in (("serial", "0"), ("taken", "0"), ("parts", "0"), ("values", "")):
+        for name, text in (("serial", "0"), ("taken", "0"), ("parts", "0"), ("values", ""), ("mserial", "0"), ("mtaken", "0"), ("mfile", "0"), ("sum", "00000000")):
             (self.state / name).write_text(text + "\n")
         self.kept = self.at / "db/voice.txt"
         shutil.copy(HERE / "sound.sh", self.folder)
@@ -144,8 +146,13 @@ class Session(unittest.TestCase):
         self.assertIn("file=/private/var/db/surface-2076/voice.txt\n", text)
         (self.folder / "voice.sh").write_text(text.replace("/private/var/db/surface-2076/voice.txt", str(self.kept)))
         zeros = self.folder / "zeros"
-        zeros.write_text('#!/bin/bash\n[ -e "$FAKE_STATE/wrong" ] || cp "$FAKE_STATE/serial" "$FAKE_STATE/taken"\n')
+        zeros.write_text('#!/bin/bash\n[ -e "$FAKE_STATE/wrong" ] || { cp "$FAKE_STATE/serial" "$FAKE_STATE/taken"; cp "$FAKE_STATE/mserial" "$FAKE_STATE/mtaken"; }\n')
         zeros.chmod(0o755)
+        reader = self.folder / "factory/surface-factory-sound"                  # the maker's values, made up
+        reader.parent.mkdir()
+        reader.write_text('#!/bin/bash\n[ "$1" = read ] && [ ! -e "$FAKE_STATE/nowindows" ] || { echo "STOP" >&2; exit 1; }\nprintf "SFSOUND2aaaaWXYZbbbbbbbb" > "$2"\n')
+        reader.chmod(0o755)
+        self.maker = self.at / "db/factory.dat"
         self.line = "1 15 1 1 0 0 500 800 700 -120 1 3 2 30000 1000 -300"
         (self.folder / "values.txt").write_text(self.line + "\n")
         self.env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "FAKE_STATE": str(self.state)}
@@ -181,6 +188,42 @@ class Session(unittest.TestCase):
         self.assertEqual((self.do("voice.sh", "set").returncode, self.parts()), (1, "0"))
         self.assertNotEqual(self.do("voice.sh", "keep").returncode, 0)
         self.assertNotEqual(self.do("sound.sh", "listen").returncode, 0)
+
+    def test_maker(self):
+        """The maker's sound: read, switched on, compared, kept, forgotten; and nothing of it without values that the plug-in has taken."""
+        (self.state / "nowindows").touch()
+        self.assertEqual((self.do("voice.sh", "read").returncode, (self.folder / "factory.dat").exists()), (1, False))
+        (self.state / "nowindows").unlink()
+        self.assertNotEqual(self.do("sound.sh", "compare").returncode, 0)
+        self.assertEqual((self.do("voice.sh", "factory").returncode, self.parts()), (1, "0"))
+        (self.state / "wrong").touch()
+        self.assertEqual((self.do("voice.sh", "read").returncode, self.do("voice.sh", "factory").returncode, self.parts()), (1, 1, "0"))
+        (self.state / "wrong").unlink()
+        done = self.do("voice.sh", "read")
+        self.assertEqual((done.returncode, self.parts()), (0, "0"), done.stdout + done.stderr)     # there, and not on
+        self.assertNotIn("SFSOUND", done.stdout)
+        said = set()
+        for now in ("0", "15"):
+            if now == "15":
+                self.do("voice.sh", "set")
+            for likes in ("A", "B"):
+                (self.state / "likes").write_text(likes)
+                (self.state / "turns").write_text("")
+                done = self.do("sound.sh", "compare")
+                turns = (self.state / "turns").read_text().split()
+                self.assertEqual((done.returncode, self.parts()), (0, now), done.stdout + done.stderr)
+                a, b = turns[0], turns[1]
+                self.assertEqual((sorted((a, b)), turns), (sorted(("36", str(int(now) | 64))), [a, b, a, b, now]))
+                word = "factory" if (a if likes == "A" else b) == "36" else "now"
+                self.assertIn(f"liked: {word} ", done.stdout)
+                said.add(word)
+        self.assertLessEqual(said, {"now", "factory"})
+        self.assertEqual((self.do("voice.sh", "factory").returncode, self.parts()), (0, "36"))
+        self.assertNotEqual(self.do("sound.sh", "compare").returncode, 0)
+        # That choice is the control center's to remember, and the values stay where install.sh has put them.
+        self.maker.touch()
+        self.assertEqual((self.do("voice.sh", "keep").returncode, self.kept.exists()), (1, False))
+        self.assertEqual((self.do("voice.sh", "forget").returncode, self.maker.exists(), self.parts()), (0, True, "0"))
 
     def test_listen(self):
         self.do("voice.sh", "set")
