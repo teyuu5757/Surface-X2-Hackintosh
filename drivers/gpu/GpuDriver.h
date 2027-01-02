@@ -43,6 +43,7 @@ inline unsigned offWished=OffState::usual;
 inline unsigned offHand=0;              // somebody has written it
 inline int offSteadyWished=1;           // debug.surface_gpu_off_steady
 inline unsigned offNapWished=0;         // debug.surface_gpu_off_nap
+inline int offDarkWished=1;             // debug.surface_gpu_off_dark
 struct Wired {
     IOBufferMemoryDescriptor *md=nullptr;
     uint8_t *data=nullptr;
@@ -519,6 +520,7 @@ struct Device {
             OffGate::read(guard.refused),OffGate::read(guard.refusedAt),OffGate::read(guard.passed[0]),OffGate::read(guard.passed[1]),OffGate::read(guard.passed[2]),surface6::uptimeMs());
         journal.flush();
     }
+    static bool offDarks() {return __atomic_load_n(&offDarkWished,__ATOMIC_RELAXED);}
     static unsigned offNap() {return __atomic_load_n(&offNapWished,__ATOMIC_RELAXED);}
     static bool offSteadies() {return __atomic_load_n(&offSteadyWished,__ATOMIC_RELAXED);}
     unsigned offWish(unsigned now) const {
@@ -564,6 +566,10 @@ struct Device {
     }
     void offFacts(unsigned when,const unsigned (&is)[10],unsigned us) {
         journal.line("M7 turnip off facts when=%u us=%u switch=%x state=%x fence=%x,%x keep=%x,%x power=%x gmu=%x cx=%x,%x at=%u\n",when,us,is[0],is[1],is[2],is[3],is[4],is[5],is[6],is[7],is[8],is[9],surface6::uptimeMs());
+        journal.flush();
+    }
+    void offNight(const OffState &s,bool back) {
+        journal.line("M7 turnip off in the dark: the whole GPU did not %s, napwhy=%x naps=%u at=%u\n",back ? "go down in order, not again in this start":"come back",s.napWhy,s.naps,surface6::uptimeMs());
         journal.flush();
     }
     void offIdle(const OffState &s,bool again) {
