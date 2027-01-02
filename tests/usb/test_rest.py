@@ -27,7 +27,7 @@ class Rest(unittest.TestCase):
         """Advance both sockets even inside the other one's power calls."""
         with tempfile.TemporaryDirectory() as work:
             done = subprocess.run([build(work)], capture_output=True, text=True, timeout=20)
-            self.assertEqual((done.returncode, done.stdout), (0, "rest: 885 cases\n"), done.stderr)
+            self.assertEqual((done.returncode, done.stdout), (0, "rest: 891 cases\n"), done.stderr)
 
     def test_order(self):
         """Check the parts of the model that cross the kernel boundary."""
@@ -45,6 +45,11 @@ class Rest(unittest.TestCase):
         order(driver, "if (on && !startsFromDisk())", "note(p.which, old, false)", "kernel_thread_start(run", "&wanted, on, __ATOMIC_RELEASE")
         order(host, "void SurfaceHost::service(", "&controller.resting", "UsbRestDriver::wait(controller)",
               "continue;", "action(slot.target")
+        # Both of the controller's own wishes go with the floor (UsbWishes.h), by its own class, and what came of it is kept by the thread that holds the driver.
+        order(driver, "int floor(unsigned to)", "surfaceUsbFloor(&d, to)", "d.wish(to)", "surface6::usbFloor(both, to)")
+        order(host, "void wish(unsigned long to)", "changePowerStateTo(to)", "changePowerStateToPriv(to)")
+        self.assertEqual(driver.count("surfaceUsbFloor("), 2)
+        self.assertNotIn("saw()", driver[driver.index("static int serve("):driver.index("bool UsbRestPort::mark(")].replace("void UsbRestPort::saw()", ""))
         order(driver, "static void hush(", "IOLockLock(guard)", "&p.controller.resting, on",
               "IOLockWakeup(guard", "IOLockUnlock(guard)")
         order(driver, "static void wait(", "IOLockLock(guard)", "&c.resting", "IOLockSleepDeadline(",
