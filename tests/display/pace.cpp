@@ -24,7 +24,9 @@ using namespace m7;
 namespace {
 // The panel of the Surface as its journal has it (rc25): 59.865 Hz, 3904 lines, 1920 of them visible.
 // 27.3-0.0.2, FAST: the same with half the lines, 119.73 Hz (PanelRate.h).
-#ifdef FAST
+#ifdef NINETY                   // 27.3-1.1.8, 89.82 Hz
+constexpr unsigned refresh=11133,rows=2602,first=682;
+#elif defined(FAST)
 constexpr unsigned refresh=8352,rows=1952,first=32;
 #else
 constexpr unsigned refresh=16704,rows=3904,first=40;

@@ -277,6 +277,10 @@ void SurfaceJournal::status()
                      unsigned(r&15),unsigned(r>>4&15),unsigned(r>>10&3),unsigned(r>>8&1),unsigned(r>>9&1),unsigned(r>>16&255),unsigned(r>>24&127),
                      unsigned(r>>32),unsigned(rt),unsigned(rt>>32),unsigned(rl),unsigned(rl>>32),unsigned(rr>>32&65535),unsigned(rr&65535),unsigned(rr>>16&255),
                      unsigned(rr>>24&7),unsigned(rr>>48),unsigned(rr>>27&31));
+        // 27.3-1.1.8, drivers/display/RateDriver.h: 90 Hz, the most in the saver mode.
+        const uint64_t ninety=surface6::numberResource("SurfaceNinetyState"),used=surface6::numberResource("SurfaceNinetyUse");
+        if (ninety>>31&1) journal.line("Surface M61 ninety why=%u offered=%u fine=%u limit=%u milli=%u times=%u seconds=%u\n",
+                     unsigned(ninety&255),unsigned(ninety>>8&1),unsigned(ninety>>9&1),unsigned(ninety>>16&255),unsigned(ninety>>32),unsigned(used),unsigned(used>>32));
         // drivers/display/PanelFollow.h, FollowProof.h: only after somebody has switched it on.
         const auto follow=[](const char *name) {return surface6::numberResource(name);};
         if (const uint64_t f=follow("SurfaceFollowState"); f>>31&1) {

@@ -13,7 +13,8 @@ struct PanelClock {
     // 27.3-0.9.13. A refresh of this panel in ns, by the name of its mode: 119.730 and 59.865 Hz [measured, Surface: 8352144 or 8352145 over 4096
     // refreshes in every journal]. The system makes its pictures by this. Until 27.3-0.9.12 it was told 120 and 60, made one picture
     // too many every 3.7 s, and one of them was never seen.
-    static constexpr unsigned refresh(unsigned hz) {return hz==120 ? 8352144:hz==60 ? 2*8352144:0;}
+    // 27.3-1.1.8: 90 has 2602 lines instead of 1952 (PanelRate.h), 89.82 Hz.
+    static constexpr unsigned refresh(unsigned hz) {return hz==120 ? 8352144:hz==90 ? unsigned(8352144ull*2602/1952):hz==60 ? 2*8352144:0;}
     static constexpr unsigned span=64,most=4096;    // refreshes to measure over
     unsigned baseFrame,baseAt,period;               // period in ns, 0: not measured yet
     unsigned total,start;                           // lines of a refresh, and the first visible one
