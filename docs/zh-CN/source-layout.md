@@ -37,7 +37,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - GPU 分成两部分。`drivers/gpu/` 是 Surface 自己的驱动，`drivers/gpu/turnip/` 是移植过来的 TurnipMetal：
   - `SurfaceGPU.cpp` 是 GPU 的服务，启动它的工作线程；程序打开 GPU 也经过它。它链接在显示扩展里，因为两者共用 `Broker.h` 里的结构。
   - `GpuTrial.h` 负责上电、时钟、SMMU、GMU 固件、卡死后的恢复（`turnipRevive`）和关闭，`GpuMemory.h`、`GpuProtocol.h` 和 `GpuRegisters.h` 是它用到的页表、消息和寄存器表。`GpuDriver.h` 把它接到真实硬件上，写日志，并按负载和温度调频（规则在 `GpuScale.h`，可用的档位由 `GpuLadder.h` 决定）。
-    - `GpuEase.h` 让放视频或动态壁纸时 GPU 用较低的频率，每次开机都是关着的。一张画面可用的时间，是从 GPU 开始画它到它该上屏的那一拍（`PanelClock.h` 的 `left`）。`debug.surface_gpu_ease`（30 到 160）规定最近几秒里最吃紧的那张画面最多可以用掉其中的百分之几；画面稳定地来、又没有程序在用 GPU 时，频率按这个限度逐级下降。有画面结束得离那一拍太近（包括还没画完的），或者有程序交来任务，立刻回到最高档。`debug.surface_gpu_pictures` 和日志记下各张画面占用了刷新周期的多少、比那一拍早多少结束，以及有程序在用 GPU 时本来可以降到哪一档；最后这一项只记录，不起作用。
+    - `GpuEase.h` 让放视频或动态壁纸时 GPU 用较低的频率，每次开机都是关着的。一张画面可用的时间，是从 GPU 本来可以开始画它，到最高频率下它会上屏的那一拍（`PanelClock.h` 的 `left`）；`debug.surface_gpu_ease`（30 到 160）规定最近几秒里最吃紧的那张画面最多可以用掉其中的百分之几。画面稳定地来、又没有程序在用 GPU 时，频率按这个限度逐级下降，每一档实际有多快，由一百张画面的用时学出来。有画面结束得离那一拍太近（包括还没画完的），或者有程序交来任务，立刻回到最高档，之后一分钟内不再降到那么低。`debug.surface_gpu_pictures` 和日志记下各张画面占用了刷新周期的多少、比面板的下一拍早多少结束，以及有程序在用 GPU 时本来可以降到哪一档；最后这一项只记录，不起作用。
   - `Broker.h` 把桌面的每一帧从显示驱动交给 GPU，再交给屏幕。`FrameClient.h` 让 SurfaceDrag 读取每一帧到达屏幕的时间。
   - `X1ECpuMetal.cpp` 向系统登记显卡，写明由哪个驱动绘制。
 - `drivers/gpu/turnip/` 把 [TurnipMetal](https://github.com/yzddmr6/TurnipMetal)（1.2.0，提交 13d1782；BSD-2-Clause-Patent，内核部分和 Mesa 补丁为 MIT）编给 Adreno X2-85：

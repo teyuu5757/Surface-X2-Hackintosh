@@ -234,8 +234,10 @@ def main(arguments):
                 print("  %d pictures %s, the GPU worked for each of them %s of a refresh (%d us)%s" % (
                     sum(new), what, shares(EASE_SIZES, new), row["beat"], "; they ended before the panel's next step by " + shares(EASE_ENDS, ends) + " eighths of it" if sum(ends) else ""))
         if row["wish"] or row["ms"]:
-            print("  a lower clock for films, at most %(wish)d %% of their time: %(ms)d ms in all, down %(downs)d times, %(alarms)d alarms, %(steps)d steps; row %(row)d now, the neediest picture wants %(need)d MHz, wait %(wait)d ms" % row
-                  + (", %d pictures may have lost a step" % row["cost"] if "cost" in row else ""))
+            print("  a lower clock for films, at most %(wish)d %% of their time: %(ms)d ms in all, down %(downs)d times, %(alarms)d alarms, %(steps)d steps; row %(row)d now, the neediest picture " % row + ("needs %(need)d %% of its time at the highest clock, and this one gives %(gives)d %% of that" if "gives" in row else "wants %(need)d MHz") % row + ", wait %(wait)d ms" % row
+                  + (", %d pictures lost a step for it" % row["cost"] if "cost" in row else ""))
+        if row.get("late") or row.get("long"):
+            print("  shortly before their step at the rule's clock, since the start: %(late)d that had taken little of the GPU, so they came late, and %(long)d that had taken much" % row)
         if sum(row.get("would", {}).get("ms", [])):
             would = row["would"]
             print("  beside programs it would have been: %s; %d alarms" % (", ".join("%d MHz %d ms" % (mhz, ms) for mhz, ms in zip(EASE_ROWS, would["ms"]) if ms), would["alarms"]))

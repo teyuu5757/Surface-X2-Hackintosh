@@ -84,17 +84,18 @@ struct Device {
     // Of the worker thread. Its deepest calls are the synchronous journal writes.
     StackGauge gauge{};
     // 27.3-1.1.7: how much of a refresh each picture took of the GPU, under 25, 40, 55, 70, 85, 100 and 120 percent and more, and how long before the panel's next step it ended, in
-    // eighths of a refresh. Each at the rule's row, at a lower one, and while programs have the GPU work. Then what a lower clock would have been beside programs (GpuEase.h).
+    // eighths of a refresh. Each at the rule's row, at a lower one, and while programs have the GPU work. Then what a lower clock would have been beside programs (GpuEase.h). 1.1.8: NEED and GIVES
+    // in percent of the highest clock; LATE and LONG, pictures that ended shortly before their step and took little of the GPU, or much.
     // Not inlined: it would be on the stack of everything that the service's thread calls.
     __attribute__((noinline)) void pictured(const Pictures &p) {
-        journal.line("M7 turnip ease wish=%u why=%u row=%u beat=%u need=%u wait=%u downs=%u alarms=%u steps=%u ms=%u cost=%u\n",
-            __atomic_load_n(&easeWish,__ATOMIC_RELAXED),ease.why,ease.on ? ease.row:0,p.beat,ease.needs()/1000,ease.wait/1000,ease.downs,ease.alarms,ease.steps,unsigned(ease.spent/1000),p.cost);
+        journal.line("M7 turnip ease wish=%u why=%u row=%u beat=%u need=%u wait=%u downs=%u alarms=%u steps=%u ms=%u cost=%u gives=%u late=%u long=%u\n",
+            __atomic_load_n(&easeWish,__ATOMIC_RELAXED),ease.why,ease.on ? ease.row:0,p.beat,ease.needs()*100/Pictures::whole,ease.wait/1000,ease.downs,ease.alarms,ease.steps,unsigned(ease.spent/1000),p.cost,p.speed*100/Pictures::whole,p.tight[0],p.tight[1]);
         for (unsigned k=0;k<Pictures::Kinds;k++) {
             const auto &n=p.in[k],&e=p.ends[k];
             journal.line("M7 turnip pictures kind=%u took=%u,%u,%u,%u,%u,%u,%u,%u ends=%u,%u,%u,%u,%u,%u,%u,%u\n",k,n[0],n[1],n[2],n[3],n[4],n[5],n[6],n[7],e[0],e[1],e[2],e[3],e[4],e[5],e[6],e[7]);
         }
         const auto ms=[this](unsigned i) {return unsigned(would.at[i]/1000);};
-        journal.line("M7 turnip would need=%u downs=%u alarms=%u ms=%u,%u,%u,%u,%u,%u,%u,%u,%u\n",would.ease.needs()/1000,would.ease.downs,would.shared,ms(0),ms(1),ms(2),ms(3),ms(4),ms(5),ms(6),ms(7),ms(8));
+        journal.line("M7 turnip would need=%u downs=%u alarms=%u ms=%u,%u,%u,%u,%u,%u,%u,%u,%u\n",would.ease.needs()*100/Pictures::whole,would.ease.downs,would.shared,ms(0),ms(1),ms(2),ms(3),ms(4),ms(5),ms(6),ms(7),ms(8));
     }
     // rc26: the tick, the pointer from the move to the panel, and once the
     // timing of the panel. The display's thread goes on meanwhile, so what was
@@ -377,7 +378,7 @@ struct Device {
     int temperature() {return Heat::hottest(heat,heatRom,Heat::first,Heat::last);}
     unsigned tuned=0,tunedBusy=0,tuneFailed=0;
     bool lower=false;               // the row is lower than the rule would have it (GpuEase.h)
-    unsigned rule=0;                // which is this one
+    unsigned gave=0;                // what it gives of the rule's, in 1024ths
     unsigned felt=0;                // the last temperature in tenths of a degree, and one more; 0: not known. For turnipNote(), and the Device begins as zeros
     // A window of WALL us is over, and the GPU has worked BUSY us in all. The row it should be at, or 0 at the first call.
     unsigned weigh(Broker &b,unsigned busy,unsigned now,unsigned wall,bool rouse,bool lift,const Ease::Seen &films) {
@@ -413,7 +414,7 @@ struct Device {
         power.look(__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE));
         const unsigned ruled=governor.next(worked,wall,now,t,top(),khz,rouse,lift),want=ease.look(films,ruled,khz,now,wall);
         would.look(films,ruled,khz,now,wall);
-        lower=want<ruled;rule=ruled;
+        lower=want<ruled;gave=lower ? ease.gives(want,khz)*Pictures::whole/ease.gives(ruled,khz):Pictures::whole;
         tuned=now ? now:1;tunedBusy=busy;
         return want;
     }
@@ -460,11 +461,12 @@ struct Device {
         const auto *const pace=b->trace.data->pointer.pace;
         const unsigned refresh=pace ? pace->clock.ns()/1000:0;
         const Ease::Seen films{mode==Governor::Performance || ladder.trying ? 0:__atomic_load_n(&easeWish,__ATOMIC_ACQUIRE),refresh<16700 ? refresh:16700,turnip::alone(),
-            Pictures::read(p.count),Pictures::read(p.last),__atomic_exchange_n(&p.need,0u,__ATOMIC_ACQ_REL),__atomic_exchange_n(&p.alarm,0u,__ATOMIC_ACQ_REL)!=0};
+            Pictures::read(p.count),Pictures::read(p.last),Pictures::read(p.from),__atomic_exchange_n(&p.need,0u,__ATOMIC_ACQ_REL),__atomic_exchange_n(&p.longest,0u,__ATOMIC_ACQ_REL),
+            __atomic_exchange_n(&p.alarm,0u,__ATOMIC_ACQ_REL)!=0};
         const unsigned want=weigh(*b,load.busyUs,now,wall,rouse,lift,films);
         if (want && want!=governor.level && !tuneFailed) voted(b->trace.data->stats.v,t.otherVote(want),want);
-        const unsigned khz=Votes::points[governor.level-1].khz;
-        p.told(khz,lower && rule>governor.level ? Votes::points[rule-1].khz:khz,films.beat,lower && !tuneFailed ? Pictures::Eased:films.alone<Ease::quiet ? Pictures::Shared:Pictures::Ruled);
+        const bool down=lower && !tuneFailed;
+        p.told(down ? gave:Pictures::whole,films.beat,down ? Pictures::Eased:films.alone<Ease::quiet ? Pictures::Shared:Pictures::Ruled,ease.works());
         PictureNote::say(ease,p,Broker::read(b->trace.data->stats.v[Stats::Votes]));
     }
     // What everybody may read (GpuNote.h), at each round of the service.

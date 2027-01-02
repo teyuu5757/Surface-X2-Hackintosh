@@ -156,7 +156,8 @@ SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_ease,CTLTYPE_INT|CTLFLAG_RW|CTLFLA
 
 // debug.surface_gpu_pictures, to read only, since the start (GpuEase.h): how many pictures took how much of a refresh of the GPU, each up to the percentage in SIZES and the last beyond it, at the rule's
 // clock, at a lower one, and while programs have the GPU work; ENDS: how long before the panel's next step they ended, in eighths of a refresh, in the same order. ROW: the lower one that it is at, or 0;
-// NEED: the clock in MHz at which the neediest picture of the last seconds would take all the time it has; COST: the lower clock may have cost so many a step; VOTES: how often the clock was set.
+// NEED: how many percent of the time that it has the neediest picture of the last seconds takes at the highest clock; GIVES: what the clock gives of the highest, in percent; LATE and LONG: how many ended
+// less than three eighths before their step at the rule's clock, and took little of the GPU, or much; COST: the lower clock may have cost so many a step; VOTES: how often the clock was set.
 static int pictures(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
     using m7::Pictures;using m7::PictureNote;
@@ -164,8 +165,8 @@ static int pictures(struct sysctl_oid *,void *,int,struct sysctl_req *req)
     auto *const text=static_cast<char *>(IOMallocData(room));
     if (!text) return ENOMEM;
     const auto v=[](const uint32_t &n) {return Pictures::read(n);};
-    int n=snprintf(text,room,"v=2 wish=%u why=%u row=%u beat=%u need=%u alarms=%u cost=%u votes=%u sizes=25,40,55,70,85,100,120,more",__atomic_load_n(&m7::easeWish,__ATOMIC_RELAXED),
-        v(PictureNote::why),v(PictureNote::row),v(PictureNote::beat),v(PictureNote::need),v(PictureNote::alarms),v(PictureNote::cost),v(PictureNote::votes));
+    int n=snprintf(text,room,"v=3 wish=%u why=%u row=%u beat=%u need=%u gives=%u alarms=%u cost=%u late=%u long=%u votes=%u sizes=25,40,55,70,85,100,120,more",__atomic_load_n(&m7::easeWish,__ATOMIC_RELAXED),
+        v(PictureNote::why),v(PictureNote::row),v(PictureNote::beat),v(PictureNote::need),v(PictureNote::speed),v(PictureNote::alarms),v(PictureNote::cost),v(PictureNote::tight[0]),v(PictureNote::tight[1]),v(PictureNote::votes));
     static const char *const names[2][Pictures::Kinds]={{" ruled="," eased="," shared="},{" endsruled="," endseased="," endsshared="}};
     for (unsigned w=0;w<2;w++) for (unsigned k=0;k<Pictures::Kinds;k++) for (unsigned i=0;i<Pictures::bins;i++)
         n+=snprintf(text+n,room-size_t(n),"%s%u",i ? ",":names[w][k],v((w ? PictureNote::ends:PictureNote::in)[k][i]));
