@@ -28,6 +28,8 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - [Measured] On the lock screen with its moving wallpaper the GPU's own lowering saved nothing: at most 22 of 2400 pictures were drawn at a lower clock, all others at 1350 MHz, and at 115 % there were 48 that took more than one refresh. The rule asks for about 1130 MHz, yet with the GPU held to 760 MHz by hand this wallpaper loses no picture, so the rule is too strict; it is being changed.
 - [Measured] Lowest clocks of 3000, 2400 and 1800 MHz for the processors saved 72, 120 and 127 mW, while two runs with the same setting already differ by 61 mW: no real gain. Only the first group of cores went down (3072 to 1939 MHz); the second stayed at 3436 MHz, and the reason is being looked for. Pictures, calculations and opening programs did not become slower.
 - [Measured] The power chips were read once with `look`, and the machine went on as before.
+- [Measured] Level 2 of the panel's rest was tried fifty more times in a row, dark for 0.3 to 30 seconds each, and once for 8 minutes at the end. The driver rested 44 times (a few dark spells were too short to fall asleep), none failed, the slowest waking took 22 ms, and the machine did not restart. That the display was lit is the driver's own judgement; nobody has looked at it yet.
+- [Measured] 200 seconds after a start the NPU service has written less than 2.1 MB, against 67 MB with 1.1.6; the whole machine about 957 MB, against about 1008 MB. Each version was measured once.
 
 ## 27.3-1.1.6 (2027-01-02)
 
