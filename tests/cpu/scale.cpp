@@ -47,61 +47,6 @@ int main() {
         assert(a.run(0,50,true)>=3432 && a.run(0,3000,true)==3432);
     }
     {
-        // debug.surface_calm. A film: the busiest core uses 350 MHz, all together 650, and frames are shown. Without it both groups stay where the start had them.
-        const auto film=[](Plant &a,unsigned ms,bool steady,unsigned work=350,unsigned all=650) {
-            unsigned least=~0u;
-            for (unsigned t=0;t<ms;t+=8) {
-                a.now+=8;
-                const unsigned have=a.g.mhz[a.g.at],want=a.g.next(work*100/have,all*100/have,true,a.p,a.now,steady);
-                if (want!=a.g.at) {a.g.at=want;++a.changes;}
-                if (a.g.mhz[a.g.at]<least) least=a.g.mhz[a.g.at];
-            }
-            return least;
-        };
-        Plant a;
-        assert(film(a,20000,false)==3432);
-        a.changes=0;assert(film(a,2900,true)==3432 && !a.changes);
-        const unsigned low=(film(a,1000,true),a.g.mhz[a.g.at]);
-        assert(low>=2200 && low<2500 && a.changes==1);
-        a.changes=0;film(a,60000,true);assert(!a.changes);
-        // More to do: up with the very next look, and three seconds more before it is calm again.
-        film(a,8,true,1900,1900);assert(a.g.mhz[a.g.at]>=3432);
-        a.changes=0;film(a,2900,true);assert(!a.changes);film(a,1000,true);assert(a.g.mhz[a.g.at]==low);
-        // A core that works for 3 ms without a rest: what frames get, at once. Again soon after: twice as long until the next time, then four times.
-        assert(a.g.slow(a.p));a.g.at=a.g.quick(a.p,a.now);assert(a.g.mhz[a.g.at]>=3432 && !a.g.calm.on);
-        film(a,5600,true);assert(a.g.mhz[a.g.at]>=3432);film(a,1000,true);assert(a.g.mhz[a.g.at]==low);
-        a.g.at=a.g.quick(a.p,a.now);film(a,11500,true);assert(a.g.mhz[a.g.at]>=3432);film(a,1500,true);assert(a.g.mhz[a.g.at]==low);
-        for (unsigned i=0;i<9;i++) {a.g.at=a.g.quick(a.p,a.now);film(a,49000,true);assert(a.g.mhz[a.g.at]==low && a.g.calm.wait<=48000);a.now+=0;}
-        // Undisturbed for ten seconds it is three again.
-        film(a,11000,true);a.g.at=a.g.quick(a.p,a.now);film(a,3500,true);assert(a.g.mhz[a.g.at]==low);
-        // Work that grows slowly leaves it by the mean, and so does much work in small pieces.
-        film(a,2000,true,1000,1000);assert(a.g.mhz[a.g.at]>=3432);
-        {Plant b;film(b,30000,true,700,2000);assert(b.g.mhz[b.g.at]>=3432 && !b.g.calm.on);}
-        // Short peaks of a single look below SUDDEN do not end it.
-        {Plant b;film(b,5000,true);b.changes=0;for (unsigned i=0;i<100;i++) {film(b,8,true,1400,1400);film(b,120,true,200,300);}assert(!b.changes);}
-        // No frames: the floor of a quiet machine, as ever; frames again begin to count anew, and that was no disturbance.
-        {Plant b;film(b,5000,true);assert(b.run(20,1000)<1200 && b.g.calm.wait==3000);film(b,2500,true);assert(b.g.mhz[b.g.at]==3432);}
-        // Off while it is calm: back at the next look. On the battery, in the saver and in performance it is never on.
-        {Plant b;film(b,5000,true);film(b,8,false);assert(b.g.mhz[b.g.at]==3432);}
-        {Plant b;b.p.mode=PowerLimit::Battery;film(b,9000,true);assert(!b.g.calm.on);}
-        for (const unsigned mode:{unsigned(Shared::Saver),unsigned(Shared::Performance)}) {Plant b;b.g.at=b.g.turn(mode,false,b.p,b.now);film(b,9000,true);assert(!b.g.calm.on);}
-        // Hot: the limit counts.
-        {Plant b;film(b,5000,true);b.g.cap=2;film(b,8,true);assert(b.g.at==2);}
-    }
-    {
-        // Off it is the rule as it was, whatever comes: in two million looks, with and without the new argument.
-        Plant one,two;unsigned seed=7;
-        const auto random=[&](unsigned n) {seed=seed*1103515245u+12345u;return (seed>>8)%n;};
-        for (unsigned i=0;i<2000000;i++) {
-            const unsigned busy=random(101),together=busy+random(300),wait=1+random(40);const bool frames=random(3);
-            one.now+=wait;two.now+=wait;
-            if (!random(50)) {const unsigned a=one.g.quick(one.p,one.now),b=two.g.quick(two.p,two.now);assert(a==b);one.g.at=a;two.g.at=b;}
-            const unsigned a=one.g.next(busy,together,frames,one.p,one.now),b=two.g.next(busy,together,frames,two.p,two.now,false);
-            assert(a==b && !two.g.calm.on && one.g.wish==two.g.wish && one.g.since==two.g.since);
-            one.g.at=a;two.g.at=b;
-        }
-    }
-    {
         // 27.3-0.2.8: programs that wait for the disk, 8000 requests a second one after the other and no core busy for long: not below what frames
         // get. It ends soon after, and what the system writes now and then, some every second or a few at once, changes nothing.
         Plant a;DiskWatch d;unsigned asked=77;

@@ -5,6 +5,7 @@
 #pragma once
 #include "../platform/DataVolume.h"
 #include "../platform/Version.h"
+#include "Thin.h"
 
 namespace sam {
 static_assert(sizeof(SURFACE_VERSION) <= 18);     // PATH below has room for that
@@ -34,10 +35,13 @@ struct Journal {
     int hardError = 0;
     int previousError = 0;
     // 27.3-1.1.3. For a start that lasts for weeks. The first file ends at LIMIT as before and stays as it is. With ROLLS two others follow it in turn, each as long, so that the last
-    // hours are always there: surface-later-...-a.log and -b.log, with the version and the number of the first. Not "devices", for by that name the tools find the start's first file.
+    // part is always there: surface-later-...-a.log and -b.log, with the version and the number of the first. Not "devices", for by that name the tools find the start's first file.
     // TURN: how often that has happened.
+    // 27.3-1.1.5. At the pace of the first file each of the two lasted seventeen minutes, and the last seventeen to thirty-five were there. THIN (Thin.h) writes much less from then on: a file
+    // lasts for some hours at rest, and as long a time before the newest line is there at the least.
     bool rolls = false;
     unsigned turn = 0;
+    Thin *thin = nullptr;
 #ifdef SURFACE_M7
     bool gpuTrial = false;
     unsigned slot = 0;
@@ -85,6 +89,16 @@ struct Journal {
             IOLog("%s", lines + at);
             if (clock) said += clock() - begin;
             lines[end] = next;
+        }
+        if (thin && turn) {
+            unsigned to = 0;
+            for (unsigned at = 0, end; at < n; at = end) {
+                for (end = at; end < n && lines[end++] != '\n';) {}
+                if (!thin->pass(lines + at, end - at, turn)) continue;
+                if (to != at) memmove(lines + to, lines + at, end - at);
+                to += end - at;
+            }
+            n = to;
         }
         if (!n || offset >= limit) return;
         if (used + n > capacity()) flush();
@@ -134,7 +148,7 @@ struct Journal {
             IOLog("%s", buf);
             if (clock) said += clock() - begin;
         }
-        if (offset >= limit) return true;
+        if (offset >= limit || (thin && !again && !thin->pass(buf, unsigned(n), turn))) return true;
         if (used + n > capacity()) { dropped += again; return again; }
         memcpy(text() + used, buf, n);
         used += n;
@@ -267,7 +281,8 @@ struct Journal {
     void flush()
     {
         if (!used || offset >= limit) return;
-        if (offset + used > limit && !(rolls && next())) { offset = limit; return; }
+        // With ROLLS a file is never exactly full: put() and add() take nothing more at LIMIT, and nobody would come here again to begin the next one.
+        if (offset + used + rolls > limit && !(rolls && next())) { offset = limit; return; }
         const unsigned begin = clock ? clock() : 0;
         int error = append();
         if (clock) written += clock() - begin;

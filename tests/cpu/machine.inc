@@ -21,20 +21,22 @@ struct kmod_info_t;
 typedef int IOReturn;
 typedef uint32_t UInt32;
 typedef size_t vm_size_t;
-enum : UInt32 { kIOReturnSuccess = 0, kIOMessageSystemWillSleep = 0xe0000280, kIOMessageSystemHasPoweredOn = 0xe0000300, kIOMessageSystemWillPowerOn = 0xe0000320 };
+enum : UInt32 { kIOReturnSuccess = 0, kIOMessageSystemWillSleep = 0xe0000280, kIOMessageSystemHasPoweredOn = 0xe0000300, kIOMessageSystemWillPowerOn = 0xe0000320, kIOMessageSystemPagingOff = 0xe0000255, kIOMessageSystemWillRestart = 0xe0000310 };
 struct IOService;
 typedef IOReturn (*IOServiceInterestHandler)(void *, void *, UInt32, IOService *, void *, vm_size_t);
 // Who wants to hear of sleep and waking.
 static IOServiceInterestHandler hears;
 static void *hearer;
-static inline bool getPMRootDomain() { return true; }
+// Who wants to hear of the end.
+static IOServiceInterestHandler ends;
+static void *ender;
+static inline void *registerPrioritySleepWakeInterest(IOServiceInterestHandler h, void *who, void *) { assert(!ends); ends = h; ender = who; return &ends; }
 static inline int registerSleepWakeInterest(IOServiceInterestHandler h, void *who, void *) { hears = h; hearer = who; return 1; }
-struct IOService { virtual ~IOService() {} virtual bool start(IOService *) { return true; } void registerService() {} };
+struct IOService { static bool getPMRootDomain() { return true; } virtual ~IOService() {} virtual bool start(IOService *) { return true; } void registerService() {} };
 
 struct Done {};
-static void film(uint64_t us, bool disk);          // a hundred pictures a second, and programs that wait for the disk
 struct Machine {
-    enum Case { Good, Capped, Deaf, NoTable, Skipped, Falls, Lowered, Garbage, DeadCore, OnBattery, Slow, FastDeaf, NoFast, Burst, Sleeps, Refuses, Modes, Early, FallsSaving, FirstDeaf, SleepsSaving, Film, FilmAndDisk } what = Good;
+    enum Case { Good, Capped, Deaf, NoTable, Skipped, Falls, Lowered, Garbage, DeadCore, OnBattery, Slow, FastDeaf, NoFast, Burst, Sleeps, Refuses, Modes, Early, FallsSaving, FirstDeaf, SleepsSaving } what = Good;
     uint64_t us = 9000000, limit = 0;
     std::string file, trail;
     bool have = false;
@@ -80,7 +82,6 @@ struct Machine {
     {
         us += t;
         if (what == OnBattery && us > 12000000) load = 100;
-        if (what == Film || what == FilmAndDisk) film(us, what == FilmAndDisk);
         if (what == Falls || what == FallsSaving) load = us / 1000000 % 2 ? 100 : 5;       // so that levels are asked for
         for (unsigned i = 0; i < 12; ++i) idle[i] += t * 192 / 10 * (100 - (what == Garbage && us > 40000000 ? 900 : cores >> i & 1 ? load : 0)) / 100;
         if (limit && us > limit) throw Done();
@@ -128,8 +129,11 @@ struct Machine {
 static Machine hw;
 static void IODelay(unsigned n) { hw.pass(n); }
 static void IOSleep(unsigned n) { hw.pass(uint64_t(n) * 1000); }
-struct IOLock {} static theLock;
-static IOLock *IOLockAlloc() { return &theLock; }
+struct IOLock { bool held; } static theLocks[8];
+static unsigned lockCount;
+static IOLock *IOLockAlloc() { return &theLocks[lockCount++ % 8]; }
+static void IOLockLock(IOLock *l) { assert(!l->held); l->held = true; }
+static void IOLockUnlock(IOLock *l) { assert(l->held); l->held = false; }
 volatile uint32_t surface_clock_slow, surface_clock_wanted;
 static unsigned bursts, burstFrom, burstTo, burstOther;     // the clocks before and after the second cluster's third core has asked, and the first cluster's
 static uint64_t mach_absolute_time() { return hw.us * 192 / 10; }
@@ -202,6 +206,7 @@ struct Window {
 };
 }
 #include "../../platform/Shared.h"
+#include "../../platform/TrialNote.h"
 #include "../../drivers/cpu/ProcessorCache.h"
 #include "../../drivers/cpu/UnusedParts.h"
 namespace surface6 {

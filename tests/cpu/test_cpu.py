@@ -96,7 +96,7 @@ class CpuTests(unittest.TestCase):
             self.assertEqual(source.count("Scmi::" + word), 1 + (word == "SetLevel"), word)
         # A word on the disk before the power processor is asked, and before the first level is set.
         run = source[source.index("void SurfaceCPU::run()"):]
-        order = [run.index(word) for word in ("return tell(Skipped", 'mark("ask")', "levels();", 'mark("set")', "prove(0)", 'mark("fast")', "second.open(", "prove(1)", "govern()")]
+        order = [run.index(word) for word in ("return tell(Skipped", 'dare("ask")', "levels();", 'dare("set")', "prove(0)", 'dare("fast")', "second.open(", "prove(1)", "govern()")]
         self.assertEqual(order, sorted(order))
 
     @unittest.skipUnless(KERNEL.is_file(), "needs the linked kernel")

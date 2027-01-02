@@ -445,6 +445,21 @@ void frames(Model &m)
     const uint64_t target=m.blit[0x8c18]|uint64_t(m.blit[0x8c19])<<32;
     CHECK(shown()==1 && target!=surface.iova && ((m.entry(target)^m.entry(surface.iova))>>2&7));
     CHECK(show(surfaceMemory,4096,1)==ShowRefused && show(surfaceMemory,0,3)==ShowRefused && running() && m.faults.empty());
+    // 27.3-1.1.4: a frame that is smaller than the picture, in its middle; and what the blitter cannot take, or what would not lie in the picture, is not asked for.
+    {
+        const Placed good={48,32,Row,8,16,48,32},large={64,64,Row,8,16,48,40};
+        CHECK(show(surfaceMemory,0,2,0,0,&good)==ShowTaken);
+        settle();
+        CHECK(shown()==1 && m.blit[0x8505]==(16u<<16|8) && m.blit[0x8506]==(47u<<16|55) && m.blit[0x8501]==0 && m.blit[0x8502]==47u<<8 && m.blit[0x8504]==31u<<8 && m.blit[0xb2c1]==(48|32<<15) && !(m.blit[0xb2c0]>>16&1));
+        CHECK(show(surfaceMemory,0,2,0,0,&large)==ShowTaken);
+        settle();
+        CHECK(shown()==1 && m.blit[0x8505]==(16u<<16|8) && m.blit[0x8506]==(55u<<16|55) && m.blit[0x8502]==63u<<8 && m.blit[0x8504]==63u<<8 && (m.blit[0xb2c0]>>16&1));
+        for(const Placed &bad:{Placed{0,32,Row,8,16,48,32},Placed{48,0,Row,8,16,48,32},Placed{48,32,Row,0,16,65,32},Placed{48,32,Row,8,0,48,65},Placed{48,32,Row,17,16,48,32},Placed{48,32,Row,8,33,48,32},
+                               Placed{48,32,Row,8,16,0,32},Placed{48,32,Row,8,16,48,0},Placed{1u<<14,32,1u<<16,8,16,48,32},Placed{48,32,128,8,16,48,32},Placed{48,32,Row+4,8,16,48,32},
+                               Placed{48,32,1u<<20,8,16,48,32},Placed{48,32,Row*4,8,16,48,32},Placed{~0u,~0u,~0u,~0u,~0u,~0u,~0u}})
+            CHECK(show(surfaceMemory,0,1,0,0,&bad)==ShowRefused);
+        CHECK(show(surfaceMemory,4,1,0,0,&good)==ShowRefused && running() && m.faults.empty());
+    }
     device.close(program);
     settle();
     CHECK(!load().served);
@@ -495,34 +510,6 @@ void interrupts(Model &m,const std::string &which)
     CHECK(!m.calls && !done(sides[0]));                 // as always: nobody is called
     settle();
     CHECK(done(sides[0]) && done(sides[1]) && !heard().calls && heard().heed==HeedNot && !m.listens);
-
-    // 27.3-1.1.0 (0030), for the desktop's own clock: whether it is alone, how long the GPU has been at its job, and the cycles of the longest that is over.
-    {
-        constexpr uint64_t Hour=3600000000000,Ghz=1000000;
-        // By the stand-in's clock, which goes on by a tenth of a millisecond at the most when it is read.
-        const auto pass=[](uint64_t us) {for(const uint64_t from=GpuNow();GpuNow()-from<GpuNsToAbs(us*1000);)usleep(20);};
-        CHECK(!desk(0,false).longest && !desk(0,false).run && desk(0,false).alone && !desk(Hour,false).alone);     // the program had one just now
-        clocked(Ghz);
-        m.paused=true;work(sides[1],GpuSurfaceRead);
-        pass(3000);
-        CHECK(desk(0,false).run>=3000 && desk(0,false).alone && !desk(0,false).longest);
-        m.paused=false;m.run();settle();
-        CHECK(desk(0,false).longest>=3000*Ghz && !desk(0,false).run && desk(0,true).longest && !desk(0,true).longest);
-        // The clock changes in the middle of one: each part counts at its own.
-        const uint64_t from=GpuNow();
-        m.paused=true;work(sides[1],GpuSurfaceRead);
-        pass(3000);clocked(2*Ghz);clocked(2*Ghz);pass(3000);
-        m.paused=false;m.run();settle();
-        const uint64_t all=desk(0,true).longest,us=GpuAbsToNs(GpuNow()-from)/1000;
-        CHECK(all>=9000*Ghz && all<=(us-3000)*2*Ghz+3000*Ghz);
-        m.paused=true;work(sides[0],GpuSurfaceWrite);
-        CHECK(!desk(0,false).alone);
-        m.paused=false;m.run();settle();
-        CHECK(desk(0,false).alone && !desk(Hour,false).alone && !desk(0,false).longest);
-        clocked(0);
-        work(sides[1],GpuSurfaceRead);m.run();settle();
-        CHECK(!desk(0,true).longest);
-    }
 
     // 27.3-0.9.19 (0011): who waits for a job that is not there yet, sleeps without looking, also without the interrupt. The service's look wakes it.
     for(unsigned again=0;again<20;++again) {

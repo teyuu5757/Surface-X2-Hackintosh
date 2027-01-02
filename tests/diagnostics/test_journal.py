@@ -2,6 +2,7 @@
 # Copyright (c) 2026-2027 teyuu5757 and the Surface X2 Hackintosh contributors
 """diagnostics/Journal.h against a volume that is mounted late."""
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -90,6 +91,33 @@ class JournalTests(unittest.TestCase):
                             str(HERE / "journal.cpp"), "-o", str(root / "journal")], check=True)
             out = subprocess.run([str(root / "journal")], check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout
             self.assertIn("PASS", out)
+
+
+class Thin(unittest.TestCase):
+    """The fixed lines after the first file (diagnostics/Thin.h)."""
+    ROOT = HERE.parents[1]
+
+    def test_rules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tool = Path(directory) / "thin"
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-class-memaccess", "-Wno-unknown-warning-option", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                            str(HERE / "thin.cpp"), "-o", str(tool)], check=True)
+            self.assertIn("PASS", subprocess.run([str(tool)], check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout)
+
+    def test_every_fixed_line_is_known(self):
+        """Who adds a line to one of the reports that come again and again says here that it is one, and a line that counts since the one before it is none of them."""
+        fixed = set("".join(re.findall(r'"([^"]*)"', re.search(r"fixed =(.*?);", (self.ROOT / "diagnostics/Thin.h").read_text(), re.S).group(1))).split())
+        said = lambda text: set(re.findall(r'Surface M61 (\w+)', text))
+        between = lambda name, a, b: (lambda t: t[t.index(a):t.index(b, t.index(a))])((self.ROOT / name).read_text())
+        for name, a, b in (("diagnostics/SurfaceJournal.cpp", "void SurfaceJournal::status()", "void SurfaceJournal::resets()"), ("drivers/touch/TouchDriver.h", "void report()", "// What the router made"),
+                           ("drivers/bluetooth/BluetoothDriver.h", "void report()", "x1e_bt_tty_get_stats(&tty);"), ("platform/sam/SurfaceSAM.cpp", "void logSerial", "struct PackFacts")):
+            words = said(between(name, a, b))
+            self.assertTrue(words, name)
+            self.assertLessEqual(words, fixed, name)
+        self.assertFalse(fixed & {"cputime", "cpumoves", "cpugov", "memclock", "cpumode", "samstate", "cpucachewake", "disklink", "diskrest"})
+        cpu = (self.ROOT / "drivers/cpu/SurfaceCPU.cpp").read_text()
+        self.assertIn("t = {};", cpu[cpu.index("void SurfaceCPU::record"):cpu.index("void SurfaceCPU::watch")])          # since the last line: so the driver spaces it out
+        self.assertIn("seldom() ? 300000u", cpu)
 
 
 if __name__ == "__main__":

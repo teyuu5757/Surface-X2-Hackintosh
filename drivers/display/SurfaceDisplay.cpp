@@ -212,6 +212,33 @@ static int shiftSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     return 0;
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_shift, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED, nullptr, 0, shiftSwitch, "I", "Surface display: the picture moves a little, against wear");
+// debug.surface_sizes: 0 the system hears that the display does not scale, and offers what it does without that, as after every start; 1 it hears of half the size up to four times, as
+// a Mac's own display says (read on one with ioreg), and can offer larger text and more room. Root writes it. WindowServer asks when it starts, so it counts from the next login on; whether
+// sooner is not known. What is shown does not depend on it (FramePlace.h).
+static IOService *sizesOf;
+static unsigned sizesOn;
+static bool publishSizes(IOService *display, bool on)
+{
+    auto *limits = OSDictionary::withCapacity(2);
+    const bool ok = limits && appendNumber(limits, "RGBLayer_MinScaleFraction", on ? surface6::FramePlace::shrink : 1) &&
+                    appendNumber(limits, "RGBLayer_MaxScale", on ? surface6::FramePlace::enlarge : 1) && display->setProperty("IOMFBScalingLimits", limits);
+    OSSafeReleaseNULL(limits);
+    return ok;
+}
+static int sizesSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    const int now = int(__atomic_load_n(&sizesOn, __ATOMIC_RELAXED));
+    int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    if (wanted != 0 && wanted != 1) return EINVAL;
+    auto *display = __atomic_load_n(&sizesOf, __ATOMIC_ACQUIRE);
+    if (!display) return ENXIO;
+    if (!publishSizes(display, wanted)) return ENOMEM;
+    __atomic_store_n(&sizesOn, unsigned(wanted), __ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_sizes, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, sizesSwitch, "I", "Surface display: the system may offer other sizes of the desktop");
 #endif
 
 class SurfaceDisplay : public IOMobileFramebufferLegacy {
@@ -504,6 +531,9 @@ bool SurfaceDisplay::publishMode()
              setProperty("IOMFBUUID", uuid) && setProperty("ParavirtDisplayPrefs", prefs) &&
              setProperty("IOMFBSupportsICC", kOSBooleanFalse) && setProperty("external", external) &&
              setProperty("primary", 0ULL, 32);
+#ifdef SURFACE_M7
+        if (ok) __atomic_store_n(&sizesOf, static_cast<IOService *>(this), __ATOMIC_RELEASE);
+#endif
     } while (false);
     OSSafeReleaseNULL(timing);
     OSSafeReleaseNULL(second);
@@ -1040,8 +1070,12 @@ struct SurfaceLayer {
         pixels = {nullptr, stride, (uint32_t)w, (uint32_t)h};
 #ifdef SURFACE_M7
         if (!later && !reach()) return false;
-        if (w==m7::panelWidth && h==m7::panelHeight && stride==m7::packedRow) {
+        // 27.3-1.1.4: also one of another size, where the blitter can take its rows; where it goes is for blit() to say. Nothing that could be a pointer.
+        const bool own=w==m7::panelWidth && h==m7::panelHeight;
+        const bool other=!own && (w>SurfaceScanout::cursorMax || h>SurfaceScanout::cursorMax) && !((stride | base)&63);
+        if (other || (own && stride==m7::packedRow)) {
             auto &s=pixels.source;
+            if (other) {s.width=unsigned(w);s.height=unsigned(h);s.row=unsigned(stride);}
             s.memory=mem;s.offset=base;
             // The kernel has already checked the plane offset, normalized
             // stride and descriptor bounds. Only this swap can grant access.
@@ -1310,8 +1344,10 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
     SurfaceLayer main, cursor;
     int32_t x = 0, y = 0;
     // The upstream driver selects the desktop by surface size. With the
-    // GOP's 1:1 scaling limits the main surface must match the scanout.
+    // GOP's 1:1 scaling limits the main surface must match the scanout,
+    // or it has a place of its own there (FramePlace.h).
     IOSurface *desktop = nullptr;
+    surface6::FramePlace place{};
     for (unsigned layer = 0; layer < kSwapLayerCount; ++layer) {
         if (layer == 1 || !(layers & (1u << layer))) continue;
         auto *image = at<IOSurface *>(request, kMainSurface + layer * sizeof(IOSurface *));
@@ -1321,11 +1357,30 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
             break;
         }
     }
+    if (auto *image = !desktop && layers & 1u ? at<IOSurface *>(request, kMainSurface) : nullptr) {
+        const uint64_t w = ioSurfaceWidth(image), h = ioSurfaceHeight(image);
+        const uint32_t format = ioSurfacePixelFormat(image);
+        surface6::FramePlace::Box told;         // unaligned in the swap, as the pointer's below
+        memcpy(&told, reinterpret_cast<const uint8_t *>(request) + 81, sizeof(told));
+        if (format == kFormatBGRA || format == kFormatLosslessBGRA) place = surface6::FramePlace::of(w, h, scan.width, scan.height, told);
+        if (place.width) desktop = image;
+        surface6::displayStats.other(place.width ? place.scaled ? 2 : 1 : 0, w, h, format, told.x, told.y);
+    }
+    const uint32_t mostW = place.scaled ? scan.width * surface6::FramePlace::shrink : scan.width, mostH = place.scaled ? scan.height * surface6::FramePlace::shrink : scan.height;
 #ifdef SURFACE_M7
-    bool mainReady = desktop && main.open(desktop, scan.width, scan.height, transfers.nativeReady());
+    bool mainReady = desktop && main.open(desktop, mostW, mostH, transfers.nativeReady());
 #else
-    const bool mainReady = desktop && main.open(desktop, scan.width, scan.height);
+    const bool mainReady = desktop && main.open(desktop, mostW, mostH);
 #endif
+    if (mainReady) {
+        scan.coming = place;
+#ifdef SURFACE_M7
+        main.pixels.source.left = unsigned(place.left);
+        main.pixels.source.top = unsigned(place.top);
+        main.pixels.source.shownWidth = unsigned(place.width);
+        main.pixels.source.shownHeight = unsigned(place.height);
+#endif
+    }
     bool cursorReady = false;
     if (layers & 2u) {
         auto *image = at<IOSurface *>(request, kMainSurface + 8);
@@ -1338,6 +1393,12 @@ bool SurfaceDisplay::blit(IOMFBSwapIORequest *request)
         const auto *p = reinterpret_cast<const uint8_t *>(request);
         memcpy(&x, p + 97, sizeof(x));
         memcpy(&y, p + 101, sizeof(y));
+        // Over a scaled desktop the pointer has another size than its picture, and its plane does not scale.
+        if (image && cursorReady && (mainReady ? place : scan.place).scaled) {
+            int32_t size[2];
+            memcpy(size, p + 105, sizeof(size));
+            if (size[0] > 0 && size[1] > 0) { cursor.pixels.shownW = uint32_t(size[0]); cursor.pixels.shownH = uint32_t(size[1]); }
+        }
     }
     if (!mainReady && !cursorReady) return false;
     if (!scan.desktop) scan.desktop = static_cast<uint8_t *>(IOMalloc(scan.width * scan.height * 4));
@@ -1510,6 +1571,7 @@ extern "C" kern_return_t surface_display_start(kmod_info_t *, void *)
     if (!m7::makeBroker()) return KERN_FAILURE;
     sysctl_register_oid(&sysctl__debug_surface_still);
     sysctl_register_oid(&sysctl__debug_surface_shift);
+    sysctl_register_oid(&sysctl__debug_surface_sizes);
 #endif
 #ifdef SURFACE_SCREENS
     sysctl_register_oid(&sysctl__debug_surface_screen);
