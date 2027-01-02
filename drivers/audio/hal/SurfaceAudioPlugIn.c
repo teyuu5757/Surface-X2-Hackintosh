@@ -64,6 +64,7 @@ static unsigned gWhy;           /* 0, or why it is not taken */
 static unsigned gParts;         /* what works now, */
 static M8VoiceValues gUsed;     /* and with which values */
 static bool gOther;             /* something else is wanted: the sound is on its way down */
+static Float32 gMatch = 1;      /* the old sound, turned down for a comparison; else 1 */
 static bool available(AudioObjectID deviceID) {
     return deviceID == kSpeakers ? (gDirections & (1u << M8Playback)) != 0 :
            deviceID == kMicrophones && (gDirections & (1u << M8Capture)) != 0;
@@ -592,24 +593,25 @@ static bool voiceNews(Device *dev, bool first) {
 /* What is to work. Values that are refused switch all of it off, and without values there are none. */
 static unsigned voiceWanted(void) {
     const unsigned parts = gValues.parts & M8VoiceAll;
-    return gWhy ? 0 : gValues.serial ? parts : parts & ~(unsigned)M8VoiceBends;
+    return gWhy ? 0 : gValues.serial ? parts : parts & ~(unsigned)(M8VoiceBends | M8VoiceMatch);
 }
 static void voiceTurn(void) {
     gParts = voiceWanted();
     gUsed = gValues;
     gOther = false;
+    gMatch = gParts & M8VoiceMatch ? powf(10, (Float32)gValues.old100 / 2000) : 1;
     loudness_reset(&gLoudness);
     voice_turn(&gVoice, gParts & (M8VoiceBends | M8VoiceBands), gValues.serial && !gWhy ? &gValues : NULL);
 }
 static void voiceRun(Float32 *pcm, UInt32 frames) {
     const Float32 volume = gMuted ? 0.0f : gGain;
-    if (gVoice.parts) voice_run(&gVoice, pcm, frames, volume); else loudness_run(&gLoudness, pcm, frames, volume);
+    if (gVoice.parts) voice_run(&gVoice, pcm, frames, volume); else loudness_run(&gLoudness, pcm, frames, volume * gMatch);
 }
 /* The speakers' sound, in place. Only what changes the filters or the limiters is a change; the rest goes on without a break. */
 static void voicePlay(Device *dev, Float32 *pcm, UInt32 frames) {
     if (voiceNews(dev, false)) {
         const unsigned wanted = voiceWanted(), chain = wanted & (M8VoiceBends | M8VoiceBands);
-        gOther = chain != gVoice.parts || (chain && memcmp(gValues.way, gUsed.way, sizeof(gUsed) - offsetof(M8VoiceValues, way)));
+        gOther = chain != gVoice.parts || ((wanted ^ gParts) & M8VoiceMatch && !chain) || (chain && memcmp(gValues.way, gUsed.way, sizeof(gUsed) - offsetof(M8VoiceValues, way)));
         if (!gOther) gParts = wanted;
     }
     UInt32 done = 0;

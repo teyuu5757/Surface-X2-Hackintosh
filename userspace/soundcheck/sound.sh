@@ -25,7 +25,8 @@ if [ "$what" = listen ]; then
     echo "$there" | grep -q 'serial=\([1-9][0-9]*\) taken=\1 why=0 ' || { echo "the values are not taken: set.sh first"; exit 1; }
     [ "$(echo "${there#*set=}" | cut -d' ' -f3-)" = "$(tr -d '\n' < values.txt | cut -d' ' -f3-)" ] || { echo "other values are at work than those in values.txt: set.sh first"; exit 1; }
     back=$parts
-    if [ $((RANDOM % 2)) = 0 ]; then A=0 B=$new; else A=$new B=0; fi
+    old=16              # the old sound, turned down to the loudness of the new one: the louder of two always seems the better one
+    if [ $((RANDOM % 2)) = 0 ]; then A=$old B=$new; else A=$new B=$old; fi
     open -W -n --stdout "$PWD/said.txt" --stderr "$PWD/said.err" SoundCheck.app --args listen & window=$!
     seen=0 turns=0 liked= bad=
     use() { sudo -n sysctl debug.surface_voice="$1" >/dev/null 2>&1 && [ "$(sysctl -n debug.surface_voice)" = "$1" ] || bad=yes; }
@@ -41,7 +42,7 @@ if [ "$what" = listen ]; then
         [ -z "$liked$bad" ] || break
         [ -n "$open" ] || break
     done
-    case $liked in A) [ $A = 0 ] && liked=old || liked=new;; B) [ $B = 0 ] && liked=old || liked=new;; same) ;; *) liked=nothing;; esac
+    case $liked in A) [ $A = $old ] && liked=old || liked=new;; B) [ $B = $old ] && liked=old || liked=new;; same) ;; *) liked=nothing;; esac
     use "$back"; back=
     [ -z "$bad" ] || { echo "NOT GOOD: a switch did not work, so this does not count. debug.surface_voice=$(sysctl -n debug.surface_voice)"; exit 1; }
     echo "liked: $liked   (switched $((turns > 2 ? turns - 2 : 0)) times; the sound is as it was before the window, debug.surface_voice=$parts)"

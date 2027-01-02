@@ -11,12 +11,14 @@ How it gets from a measurement to an equaliser. Nothing here is measured at the 
   - Both microphones count by their power. Where they differ much, the room or the housing speaks and not the speaker, and the place counts less.
   - A narrow hole is never filled: a lift goes by the response smoothed over an octave and a half, a cut by half an octave.
   * The microphones sit in the same housing, above and beside the speakers. They hear the high tones from the side, and weaker than somebody in front of them, and they hear the low ones from near by. So
-    only a part of what seems to be wrong is corrected, from 0.8 below 1.5 kHz to 0.35 above 8 kHz, and nothing above 5 kHz is lifted.
+    what seems to be missing of low tones is missing in front of it all the more: 0.95 of it is added up to 500 Hz. Further up it is less sure, 0.8 at 1.5 kHz, and nothing is lifted above 5 kHz. What is too much is taken away nearly whole, 0.95 of it up to 5 kHz and
+    0.6 above 8 kHz: somebody in front of the machine hears more of it than the microphones, not less.
   * What it aims at is level up to 1 kHz and falls by 1 dB an octave from there.
   - The limits: no lift below 150 Hz, 6 dB at the most anywhere (voice_refuse in hal/Voice.h, and the same in here). If the low tones lack more than that, everything above them is turned down instead, by
     4 dB at the most: that changes the balance and moves no cone further.
   - A low tone that is distorted already in the measurement is not lifted.
-  - The new sound is as loud as the old one, as far as the limits let it, so that the two can be compared: never louder, and what may be missing is said.
+  - The new sound is as loud as the old one, as far as the limits let it, and never louder. What is missing is said, and for the comparison the old one is turned down by it, for the louder one of
+    two always seems the better one.
   - One side that is louder is turned down to the other, by 3 dB at the most. One that is turned (polarity) is turned back.
 """
 import argparse
@@ -64,10 +66,10 @@ FINE = turns(GRID)
 
 def refuse(numbers):
     """voice_refuse() of hal/Voice.h: 0, or 1 a number out of its limits, 2 more than 6 dB somewhere, 3 a lift below 150 Hz. NUMBERS: of M8VoiceValues, without turn and serial."""
-    way, trim, ceiling, count, rest = numbers[0:2], numbers[2:4], numbers[4:7], numbers[7], numbers[8:]
+    way, trim, ceiling, old, count, rest = numbers[0:2], numbers[2:4], numbers[4:7], numbers[7], numbers[8], numbers[9:]
     if any(w not in (1, -1) for w in way) or any(not -600 <= t <= 0 for t in trim) or not 100 <= ceiling[0] <= 500 or any(not 200 <= c <= 944 for c in ceiling[1:]):
         return 1
-    if not 0 <= count <= 16 or len(rest) != 5 * count:
+    if not -600 <= old <= 0 or not 0 <= count <= 16 or len(rest) != 5 * count:
         return 1
     sections = [rest[5 * i:5 * i + 5] for i in range(count)]
     for sides, kind, hz, q, db in sections:
@@ -121,11 +123,13 @@ def smooth(hz, values, weights, octaves):
     return out
 
 
-def trust(hz):
-    for at, t, to, u in ((1500, 0.8, 4000, 0.5), (4000, 0.5, 8000, 0.35)):
+def trust(hz, less):
+    if less:
+        return 0.95 if hz <= 5000 else 0.6 if hz >= 8000 else 0.95 - 0.35 * math.log(hz / 5000) / math.log(1.6)
+    for at, t, to, u in ((500, 0.95, 1500, 0.8), (1500, 0.8, 5000, 0.45)):
         if at <= hz < to:
             return t + (u - t) * math.log(hz / at) / math.log(to / at)
-    return 0.8 if hz < 1500 else 0.35
+    return 0.95 if hz < 500 else 0.45
 
 
 def wish(rows, zero, clean):
@@ -137,7 +141,8 @@ def wish(rows, zero, clean):
     want = []
     for f, n, w in zip(hz, near, wide):
         aim = -math.log2(f / 1000) if f > 1000 else 0
-        want.append(trust(f) * (aim - max(n, w - 1)))
+        lack = aim - max(n, w - 1)
+        want.append(trust(f, lack < 0) * lack)
     lack = max(want[i] for i, f in enumerate(hz) if 180 <= f <= 450)
     less = min(4, max(0, (lack - 6) / 2))
     for i, f in enumerate(hz):
@@ -235,7 +240,7 @@ def work_out(path, parts, out=sys.stdout):
         way = [1, 1]
         if turned:
             way[0 if impulse[0] + impulse[1] < 0 < impulse[2] + impulse[3] else 1] = -1
-        numbers = way + [round(t * 100) for t in trim] + list(CEILINGS) + [len(rows) // 5] + rows
+        numbers = way + [round(t * 100) for t in trim] + list(CEILINGS) + [-round(100 * min(6, max(0, down - sum(more) / 2)))] + [len(rows) // 5] + rows
         why = refuse(numbers) or (dirty and max(m[i] for m in made for i, f in enumerate(hz) if f <= dirty * 1.1) > 0.1 and "a lift where it is distorted")
         if not why:
             break
@@ -248,8 +253,8 @@ def work_out(path, parts, out=sys.stdout):
     print(f"polarity: {verdict}" + (f": the {'left' if way[0] < 0 else 'right'} side is turned back" if turned else ""), file=out)
     if verdict == "NOT CLEAR":
         print("THE POLARITY IS NOT CLEAR, so nothing is turned: look at the table of the measurement", file=out)
-    print(f"trim: left {trim[0]:.1f} dB, right {trim[1]:.1f} dB; of it {down:.1f} so that the new is not louder than the old (reckoned for music: {sum(more) / 2 - down:+.1f} dB)", file=out)
-    print(f"most lift {max(max(m) for m in made):.1f} dB, most cut {min(min(m[i] for i, f in enumerate(hz) if f >= 200) for m in made):.1f} dB from 200 Hz on, {numbers[7]} sections"
+    print(f"trim: left {trim[0]:.1f} dB, right {trim[1]:.1f} dB; of it {down:.1f} so that the new is not louder than the old (reckoned for music: {sum(more) / 2 - down:+.1f} dB; for the comparison the old one is turned down by as much)", file=out)
+    print(f"most lift {max(max(m) for m in made):.1f} dB, most cut {min(min(m[i] for i, f in enumerate(hz) if f >= 200) for m in made):.1f} dB from 200 Hz on, {numbers[8]} sections"
           + (f"; no lift up to {dirty * 1.1:.0f} Hz, for {dirty} Hz is distorted" if dirty else ""), file=out)
     return "1 " + " ".join(str(n) for n in [parts] + numbers)
 
@@ -261,7 +266,7 @@ def check(first, second, values, out=sys.stdout):
     numbers = [int(x) for x in open(values).read().split()][2:]
     if refuse(numbers):
         sys.exit(f"these values are refused ({refuse(numbers)})")
-    rows, apart = numbers[8:], ([], [])
+    rows, apart = numbers[9:], ([], [])
     print("    Hz   left: is should   right: is should", file=out)
     hz = [r[0] for r in a[0]["left"]]
     lines = {f: [] for f in hz}

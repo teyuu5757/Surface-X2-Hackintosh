@@ -27,7 +27,7 @@ show) show;;
 keep)
     all=$(sysctl -n debug.surface_voice_values); line=${all#* set=}      # looked at and kept: the same
     echo "$all" | grep -q 'serial=\([1-9][0-9]*\) taken=\1 why=0 ' || { echo "NOT KEPT: the sound plug-in has not taken these values"; show; exit 1; }
-    case $line in "1 "[1-9]*) ;; *) echo "NOT KEPT: the old sound is on"; exit 1;; esac
+    case $line in "1 16 "*) echo "NOT KEPT: this is the old sound turned down for a comparison"; exit 1;; "1 "[1-9]*) ;; *) echo "NOT KEPT: the old sound is on"; exit 1;; esac
     printf '%s\n' "$line" | sudo -n sh -c "umask 022; cat > $file.new && chown root:wheel $file.new && chmod 644 $file.new && mv $file.new $file && sync" || { echo "NOT KEPT"; exit 1; }
     show;;
 forget) parts 0; sudo -n rm -f $file; [ ! -e $file ] || { echo "THE FILE IS STILL THERE"; show; exit 1; }; show;;
