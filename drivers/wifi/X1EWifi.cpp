@@ -656,11 +656,11 @@ uint64_t gMsiRouter = 0;
 #ifdef SURFACE_2076
 int gLineWish = 1, gLineOpen = 0;
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_line, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &gLineWish, 0, sysctl_handle_int, "I", "Surface: whether the Wi-Fi card may interrupt");
-// 27.3-0.9.31: whether the radio sleeps between packets. -1: as macOS wants it, which is on the battery only; 0 never, as after every start; 1 always. For root.
-// Up to 27.3-1.1.5 it was -1 after a start, and the firmware was never told (surface_mhi.py, SLEEP; measured: nothing saved, and nothing came later). Now it is told, so
-// what has never run does not begin by itself: 0 until it has been measured.
-// 27.3-1.1.8: 2 takes back what was written. Whoever has written anything else goes before debug.surface_wifi_dark.
-static int gRestWish = 0, gRestLevel, gRestHand = 0;
+// 27.3-0.9.31: whether the radio sleeps between packets. -1: as macOS wants it, which is on the battery only; 0 never; 1 always; 2 whenever nothing much is sent, as after every start since
+// 27.3-1.1.20; 3 the same, but with a dark display only, as from 27.3-1.1.9 to 27.3-1.1.19. For root. -1 to 1 go before debug.surface_wifi_dark.
+// Up to 27.3-1.1.5 the firmware was never told (surface_mhi.py, SLEEP; measured: nothing saved, and nothing came later).
+static int gRestWish = 2, gRestLevel;
+static unsigned gRestJoined;            // the station is connected
 static unsigned gRestSent, gRestFailed, gRestNow;
 // 27.3-1.1.8: whether it sleeps while the display is dark and nothing much is sent (RadioRest.h).
 // 27.3-1.1.9: 1 after every start. Measured with 1.1.8: the dark machine takes 5.51 instead of 6.00 W, a download is 4.5 % slower, and the radio is awake 9 ms after the light at the latest.
@@ -671,9 +671,8 @@ static int restSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     int now = __atomic_load_n(&gRestWish, __ATOMIC_RELAXED), to = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
     if (err || !req->newptr) return err;
     if ((err = SYSCTL_IN(req, &to, sizeof(to)))) return err;
-    if (to < -1 || to > 2) return EINVAL;
-    __atomic_store_n(&gRestWish, to == 2 ? 0 : to, __ATOMIC_RELAXED);
-    __atomic_store_n(&gRestHand, to != 2, __ATOMIC_RELAXED);
+    if (to < -1 || to > 3) return EINVAL;
+    __atomic_store_n(&gRestWish, to, __ATOMIC_RELAXED);
     wifiWake();
     return 0;
 }
@@ -1009,12 +1008,13 @@ static unsigned gLitFrom, gLitMs;       // the display has woken it, which began
 extern "C" int surface_wifi_wants_rest(void)
 {
     using surface6::Shared;
-    const bool hand = __atomic_load_n(&gRestHand, __ATOMIC_RELAXED);
+    const int wish = __atomic_load_n(&gRestWish, __ATOMIC_RELAXED);
+    const bool hand = wish < 2, stands = gDarkRest.stands(__atomic_load_n(&gRestJoined, __ATOMIC_RELAXED), surface6::uptimeMs());
     const unsigned lights = gDarkRest.lights, litAt = gShared ? Shared::read(gShared->litAt) : 0;
-    const bool rests = gDarkRest.look(!hand && gShared && __atomic_load_n(&gDarkWish, __ATOMIC_RELAXED) == 1, gShared && Shared::read(gShared->dark), litAt, x1e_wifi_packets(), surface6::uptimeMs());
+    const bool rests = gDarkRest.look(!hand && stands && gShared && __atomic_load_n(&gDarkWish, __ATOMIC_RELAXED) == 1, gShared && Shared::read(gShared->dark), litAt, x1e_wifi_packets(),
+                                      surface6::uptimeMs(), wish == 2);
     if (gDarkRest.lights != lights) gLitFrom = litAt;
     if (!hand) return rests;
-    const int wish = __atomic_load_n(&gRestWish, __ATOMIC_RELAXED);
     return (wish < 0 ? __atomic_load_n(&gRestLevel, __ATOMIC_RELAXED) : wish) != 0;
 }
 // From the firmware's side (MhiPort.h, surface_wifi_air, step 5).
@@ -1646,7 +1646,7 @@ void updateStatsSnapshot(const nw_wifi_status &st, uint64_t activePermille, uint
     restTold = __atomic_load_n(&gRestNow, __ATOMIC_RELAXED);
     restSent = __atomic_load_n(&gRestSent, __ATOMIC_RELAXED);
     restFailed = __atomic_load_n(&gRestFailed, __ATOMIC_RELAXED);
-    hand = __atomic_load_n(&gRestHand, __ATOMIC_RELAXED);
+    hand = restWish < 2;
     dark = gShared && surface6::Shared::read(gShared->dark);
     wake = gLitMs;
     radio = gDarkRest;
@@ -1841,6 +1841,9 @@ void worker(void *, wait_result_t)
         if (st.state != lastState) {
             xlog("station state %u -> %u (result %d)\n", lastState, st.state, st.result);
             lastState = st.state;
+#ifdef SURFACE_2076
+            __atomic_store_n(&gRestJoined, unsigned(st.state == NW_STA_UP), __ATOMIC_RELAXED);
+#endif
         }
         if (gEthAttached && !gEthAddressSet && (st.mac[0] | st.mac[1] | st.mac[2] | st.mac[3] | st.mac[4] | st.mac[5])) {
             gEth.address(st.mac);
