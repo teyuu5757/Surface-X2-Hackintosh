@@ -54,6 +54,13 @@ struct CpuGovernor {
     bool need = false, input = false;
     unsigned mean = 0, meanAll = 0;     // what the busiest core does on the average of some looks, and all of them together, in MHz: so it means the same after a step
     unsigned restPlace = 0;     // where a group stays that gets no work
+    // 27.3-1.1.18, debug.surface_film_floor. NEEDED is there for the picture of a window that is moved or a page that glides: 3.4 ms of work at 3436 MHz take 5.3 ms at 2200 and 6.9 at 1690, of the 8.35 that
+    // there are. Beside a film the panel gets as many pictures (118 a second, measured), but with little work in each. So FILM counts in its place once the busiest core has done no more than LIGHT for
+    // FILMAFTER, and no longer as soon as two looks in a row have more than that, or somebody touches the machine.
+    static constexpr unsigned light = 1000, filmAfterMs = 1000;
+    unsigned film = 0, heavies = 0, calmFrom = 0;
+    bool easy = false;
+    unsigned behind = 0;        // debug.surface_background: there is work in the background here, and it may ask for so many MHz
 
     void table(unsigned n, const unsigned *khz, unsigned now)
     {
@@ -128,7 +135,7 @@ struct CpuGovernor {
     unsigned held(const PowerLimit &p) const
     {
         const unsigned usual = lively(p);
-        if (byNeed()) { const unsigned own = input ? usual : least(floor ? floor : needed); return own < usual ? own : usual; }
+        if (byNeed()) { const unsigned own = input ? usual : least(floor ? floor : easy ? film : needed); return own < usual ? own : usual; }
         const unsigned lower = floor && !tired && mode == Shared::Balanced ? least(floor) : usual;
         return lower < usual ? lower : usual;
     }
@@ -202,7 +209,7 @@ struct CpuGovernor {
             const unsigned turns = together < CpuGovernor::turns ? least(mhz[at] * together / 60) : doubt ? held(power) : lively;
             if (want < turns) want = turns < lively ? turns : lively;
         }
-        const unsigned lowest = frames ? held(power) : least(r.idle ? r.idle : idle);
+        const unsigned lowest = above(frames ? held(power) : least(r.idle ? r.idle : idle));
         if (want < lowest) want = lowest;
         if (want > most) want = most;
         if (want >= at || at > most) { wish = 0; since = nowMs; brief = false; return want; }
@@ -215,12 +222,16 @@ struct CpuGovernor {
         return want;
     }
 private:
+    unsigned above(unsigned place) const { return behind && mhz[place] < behind ? least(behind) : place; }
     unsigned needs(unsigned busy, unsigned together, bool frames, const PowerLimit &power, unsigned nowMs)
     {
         const Rules &r = rules[mode];
         const unsigned most = this->most(power), usual = lively(power);
         mean = (3 * mean + mhz[at] * busy / 100 + 2) / 4;
         meanAll = (3 * meanAll + mhz[at] * together / 100 + 2) / 4;
+        heavies = mhz[at] * busy / 100 > light ? heavies + 1 : 0;
+        if (!film || !frames || input || heavies >= 2 || mean > light) { calmFrom = nowMs; easy = false; }
+        else if (nowMs - calmFrom >= filmAfterMs) easy = true;
         unsigned want;
         const bool full = busy >= r.full;
         if (frames) {
@@ -233,7 +244,7 @@ private:
             want = full ? count - 1 : least(mhz[at] * busy / partAlone);
             if (together > busy + busy / 4) { const unsigned all = together < turns ? least(mhz[at] * together / 60) : usual; if (want < all) want = all < usual ? all : usual; }
         }
-        const unsigned lowest = frames ? held(power) : least(idle);
+        const unsigned lowest = above(frames ? held(power) : least(idle));
         if (want < lowest) want = lowest;
         if (want > most) want = most;
         if (want >= at || at > most) { wish = 0; since = nowMs; if (want > at) brief = false; return want; }
@@ -269,7 +280,7 @@ struct CpuQuiet {
     static constexpr unsigned enterWork = 3600, leaveWork = 7200, littleWork = 3000, outgrown = 4500, crowd = 420;
     static constexpr unsigned steady = 1700;    // MHz that one core does on the average: a film has 500, a picture at every refresh 1400. Who has more waits now and then, but not for long
     // Who has as much as a picture at every refresh needs, or nearly, does not get there at all: a window that moves by itself lost a picture as its work went to the other group (27.3-1.1.11, measured).
-    static constexpr unsigned light = 1000;
+    static constexpr unsigned light = CpuGovernor::light;
     unsigned who = All, why = Off, since = 0, changes = 0, work = 0, reasons[Reasons]{};
     unsigned insists = 0;       // so many looks in a row had a thread that works on
 

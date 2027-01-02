@@ -12,6 +12,9 @@ struct QuietNote {
     static inline unsigned who, changes, why, sets;
     static inline uint64_t ms[whos], clock[2], total;       // CLOCK: MHz times milliseconds
     static inline unsigned of[reasons];
+    static inline unsigned mean[2], all[2], back[2];        // what the busiest core of a group does just now, and all of them together, in MHz; percent of a core for threads in the background
+    static inline uint64_t film[2];                         // milliseconds in which the lower floor beside a film was allowed
+    static void does(unsigned n, unsigned busiest, unsigned together, unsigned behind, unsigned passed) { mean[n] = busiest; all[n] = together; back[n] = behind; film[n] += passed; }
     static void add(unsigned now, unsigned passed, unsigned first, unsigned second)
     {
         if (now < whos) ms[now] += passed;
@@ -22,10 +25,12 @@ struct QuietNote {
     }
     static int show(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     {
-        char text[320];
-        snprintf(text, sizeof(text), "who=%u changes=%u why=%u sets=%u ms=%llu all=%llu one=%llu little=%llu first=%llu second=%llu calm=%u input=%u program=%u busy=%u crowd=%u work=%u disk=%u",
+        char text[480];
+        snprintf(text, sizeof(text), "who=%u changes=%u why=%u sets=%u ms=%llu all=%llu one=%llu little=%llu first=%llu second=%llu calm=%u input=%u program=%u busy=%u crowd=%u work=%u disk=%u "
+                 "mean0=%u mean1=%u sum0=%u sum1=%u back0=%u back1=%u film0=%llu film1=%llu",
                  who, changes, why, sets, (unsigned long long)total, (unsigned long long)ms[0], (unsigned long long)ms[1], (unsigned long long)ms[2],
-                 (unsigned long long)(clock[0] / 1000), (unsigned long long)(clock[1] / 1000), of[0], of[1], of[2], of[3], of[4], of[5], of[6]);
+                 (unsigned long long)(clock[0] / 1000), (unsigned long long)(clock[1] / 1000), of[0], of[1], of[2], of[3], of[4], of[5], of[6],
+                 mean[0], mean[1], all[0], all[1], back[0], back[1], (unsigned long long)film[0], (unsigned long long)film[1]);
         return SYSCTL_OUT(req, text, strlen(text) + 1);
     }
     static void begin();

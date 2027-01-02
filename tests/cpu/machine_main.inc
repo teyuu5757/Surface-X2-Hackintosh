@@ -171,10 +171,12 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
     look();
     heard = {};                 // the machine is gone
     SurfaceCPU::told = nullptr;
+    for (uint64_t &v : surface6::QuietNote::film) v = 0;
     free(cpu);
 }
 // The lock screen for a minute, with a program started every GAP milliseconds; less than 0: of which the kernel says nothing.
 // The desk for a minute and a half with the switch at QUIET, and MODE.
+static unsigned deskBehind;         // threads in the background that never rest
 static int deskIdle;                  // debug.surface_idle_clock meanwhile
 static unsigned deskSeconds = 24;      // of each run; 90 for a comparison (argument "desk")
 struct Worth { double watts, first, second, most, waited; unsigned event, changes, late, pictures, moved; uint64_t stood[3]; unsigned doubts; double turns; };       // TURNS: other arrangements in a minute
@@ -186,6 +188,7 @@ static Worth atDesk(int quiet, Desk::Scene scene, Desk::Event event, bool tell, 
     desk = &d;
     d.scene = scene;
     d.event = event;
+    d.behind = deskBehind;
     d.hands = hands;
     d.every = event == Desk::Mixed ? 2000 : deskSeconds < 60 ? 2500 : 5000;
     wantsMode = mode;            // 8: switched off after 16 seconds; 9: another one every four seconds, and at the end the balanced one
@@ -208,7 +211,7 @@ static Worth atDesk(int quiet, Desk::Scene scene, Desk::Event event, bool tell, 
     firstPlan = 0;
     static const char *scenes[] = {"wallpaper", "drag", "still"}, *names[] = {"-", "program", "single", "twelve", "waits", "mixed"};
     if (tell) printf("%-9s quiet %d%s%s%s %-7s %.2f W, %4.0f + %4.0f MHz, all/one/little %5llu/%5llu/%5llu ms, %6.1f changes/s, it takes %6.1f ms, longest picture %5.1f ms, %u of %u late, %u moved, %.0f arrangements a minute\n", scenes[scene], quiet,
-                     mode == 9 ? " modes" : mode == 8 ? " off" : mode ? " saver" : "", hands ? " hands" : "", deskIdle == 2 ? " idle, first" : deskIdle ? " idle" : "", names[event], w.watts, w.first, w.second, (unsigned long long)w.stood[0], (unsigned long long)w.stood[1], (unsigned long long)w.stood[2], double(w.changes) / deskSeconds, w.event / 1000.,
+                     mode == 9 ? " modes" : mode == 8 ? " off" : mode ? " saver" : "", hands ? " hands" : "", deskIdle == 2 ? " idle, first" : deskIdle ? " idle" : deskBehind ? " behind" : "", names[event], w.watts, w.first, w.second, (unsigned long long)w.stood[0], (unsigned long long)w.stood[1], (unsigned long long)w.stood[2], double(w.changes) / deskSeconds, w.event / 1000.,
                      w.most / 1000, w.late, w.pictures, w.moved, w.turns);
     return w;
 }
@@ -528,6 +531,76 @@ int main(int argc, char **argv)
             assert(sysctlSaid.find(" asked=0 ") == std::string::npos);
         }
         assert(!mumbles && odd.changes > good.changes * 9 / 10 && odd.watts < good.watts + .02);
+    }
+    // 27.3-1.1.18, debug.surface_film_floor. Beside a film the clock is lower and no picture late; a window that moves by itself and a hand have what they had.
+    for (const int wrong : {-1, 999, 4001}) { sysctl_req r{&wrong, -1}; assert(mhzSwitch(nullptr, &filmWanted, 1000, &r) == EINVAL && !filmWanted); }
+    for (const int wrong : {-1, 299, 4001}) { sysctl_req r{&wrong, -1}; assert(mhzSwitch(nullptr, &backWanted, 300, &r) == EINVAL && !backWanted); }
+    for (const int quiet : {1, 2}) {
+        const Worth film = atDesk(quiet, Desk::Wallpaper, Desk::None, argc > 1), moves = atDesk(quiet, Desk::Drag, Desk::None, argc > 1), hand = atDesk(quiet, Desk::Wallpaper, Desk::None, argc > 1, 0, 3000);
+        for (const int to : {1900, 1690}) {
+            sysctl_req r{&to, -1};
+            assert(!mhzSwitch(nullptr, &filmWanted, 1000, &r) && filmWanted == to);
+            const Worth now = atDesk(quiet, Desk::Wallpaper, Desk::None, argc > 1);
+            assert(now.watts < film.watts - .04 && !now.late && now.most < 7000 && surface6::QuietNote::film[quiet == 1] == 0);      // the count is of this run alone
+            const Worth same = atDesk(quiet, Desk::Drag, Desk::None, argc > 1);
+            assert(same.late <= moves.late && same.most <= moves.most + 100 && same.watts > moves.watts - .01 && same.second > moves.second - 10);
+            const Worth touched = atDesk(quiet, Desk::Wallpaper, Desk::None, argc > 1, 0, 3000);
+            assert(touched.waited <= hand.waited + 1000 && !touched.late && touched.watts < hand.watts);
+        }
+        filmWanted = 0;
+    }
+    {   // The rule itself: a second of small pictures, and two heavy ones end it, or a hand, or none at all.
+        surface6::CpuGovernor g;
+        surface6::PowerLimit p;
+        const unsigned khz[] = {355000, 902000, 1536000, 1690000, 1900000, 2208000, 3072000, 3436000, 4032000};
+        g.table(9, khz, 7);
+        g.need = true;
+        unsigned t = 1000;
+        const auto looks = [&](unsigned n, unsigned busy, bool frames = true) { for (unsigned i = 0; i < n; ++i) g.at = g.next(busy, busy, frames, p, t += 8); };
+        looks(1, 20); g.film = 1690;
+        looks(100, 20); assert(!g.easy && g.mhz[g.at] == 2208);
+        looks(60, 20); assert(g.easy && g.mhz[g.at] == 1690);
+        looks(1, 80); assert(g.easy);                               // one burst
+        looks(20, 20); assert(g.easy && g.mhz[g.at] == 1690);
+        looks(2, 80); assert(!g.easy && g.mhz[g.at] >= 2208);       // pictures that are heavy each time
+        looks(160, 20); assert(g.easy);
+        g.input = true; looks(1, 20); assert(!g.easy && g.mhz[g.at] >= 3072);
+        g.input = false; looks(100, 20); assert(!g.easy);
+        looks(60, 20); assert(g.easy);
+        looks(1, 20, false); assert(!g.easy);
+        g.film = 0; looks(200, 20); assert(!g.easy && g.mhz[g.at] == 2208);
+    }
+    // debug.surface_background. A thread in the background fills a core while a film is shown: the clock is the film's own, and the pictures are as they were. With as many as there are cores, too.
+    for (const int quiet : {1, 2}) {
+        const Worth film = atDesk(quiet, Desk::Wallpaper, Desk::None, argc > 1);
+        for (const unsigned n : {1u, 6u, 12u}) {
+            deskBehind = n;
+            const Worth was = atDesk(quiet, Desk::Wallpaper, Desk::None, argc > 1);
+            backWanted = 1500;
+            const Worth now = atDesk(quiet, Desk::Wallpaper, Desk::None, argc > 1);
+            const unsigned seen = surface6::QuietNote::back[quiet == 1];
+            const Worth starts = atDesk(quiet, Desk::Wallpaper, Desk::Program, argc > 1);
+            assert(was.watts > now.watts * 2 && !now.late && now.most <= film.most + 200 && starts.event < 12500 && !starts.late && seen > 50);
+            assert((quiet == 1 ? now.second < film.second + 20 && now.first < 950 : now.first < film.first + 20));
+            backWanted = deskBehind = 0;
+        }
+    }
+    {   // Nothing else to do: what was asked for, and the kernel listens only while it is wanted.
+        deskBehind = 1; backWanted = 1500;
+        const Worth alone = atDesk(1, Desk::Still, Desk::None, argc > 1);
+        assert(alone.second >= 1500 && alone.second < 2300);
+        backWanted = 300;
+        const Worth less = atDesk(1, Desk::Still, Desk::None, argc > 1);
+        assert(less.watts < alone.watts);
+        // Both uses at once, and the other two modes, which know neither.
+        backWanted = 1500; deskIdle = 1;
+        const Worth both = atDesk(1, Desk::Wallpaper, Desk::None, argc > 1);
+        assert(both.watts < atDesk(1, Desk::Wallpaper, Desk::Single, argc > 1).watts && sysctlSaid.find("on=1") != std::string::npos);
+        deskIdle = 0; deskBehind = 0;
+        static unsigned had;
+        had = registered;
+        run(M::FallsSaving, nullptr, 60, [] { assert(registered == had && !heard.csw); });
+        backWanted = 0;
     }
     for (const int wrong : {0, 199, 20001, -1}) { sysctl_req r{&wrong, -1}; assert(restSwitch(nullptr, nullptr, 0, &r) == EINVAL && idleRest == 2000); }
     {   // Groups are closed sooner with it.

@@ -12,14 +12,15 @@
 struct Desk {
     enum Scene : unsigned { Wallpaper, Drag, Still };
     enum Event : unsigned { None, Program, Single, Twelve, Waits, Mixed };
-    static constexpr unsigned stride = 50, threads = 20;
+    static constexpr unsigned stride = 50, back = 20, threads = 32;     // BACK: from here on they are in the background
+    unsigned behind = 0;                // so many of those never rest. They give way to others
     Scene scene = Wallpaper;
     Event event = None, kind = None;    // KIND: what is going on just now
     unsigned every = 5000;              // milliseconds from one event to the next
     struct Thread { double left = 0; int core = -1; uint64_t ready = 0; } thread[threads];     // LEFT: MHz times microseconds
     int on[12];
     double ran[12] = {};
-    bool said[12] = {}, without[12] = {};
+    bool said[12] = {}, without[12] = {}, rear[12] = {};
     volatile uint32_t &wanted = surface_clock_wanted;
     uint64_t next = 0, picture = 0, began = 0, last = 0, pauseTo = 0;
     unsigned steps = 0, chain = 0, events = 0, late = 0, pictures = 0, changes = 0, was[2] = {}, moved = 0;
@@ -61,19 +62,26 @@ struct Desk {
         }
         if (hands && now >= touched + hands * 1000ull) { touched = now; surface6::board.inputAt = unsigned(now / 1000); if (surface6::board.calm) wanted = wanted | 1u << 30; }
         if (touched && surface6::board.calm && now < touched + 200000 && hw.mhz(hw.cores & 0xfc0 ? 6 : 0) < 3000) waited = std::max(waited, double(now - touched));
-        // Who may not stay goes, and who waits comes, the longest waiting first.
+        for (unsigned t = back; t < back + behind; ++t) if (thread[t].left < 1e9) wake(t, 1e12);
+        // Who may not stay goes, and who waits comes, the longest waiting first, those in the background after all others.
         for (unsigned c = 0; c < 12; ++c) if (on[c] >= 0 && !(hw.cores >> c & 1)) { thread[on[c]].core = -1; on[c] = -1; ++moved; }
         for (;;) {
             int who = -1, where = -1;
-            for (unsigned t = 0; t < threads; ++t) if (thread[t].left > 0 && thread[t].core < 0 && (who < 0 || thread[t].ready < thread[who].ready)) who = int(t);
+            for (unsigned t = 0; t < threads; ++t) if (thread[t].left > 0 && thread[t].core < 0 && (who < 0 || ((t >= back) == (who >= int(back)) ? thread[t].ready < thread[who].ready : t < back))) who = int(t);
             if (who < 0) break;
             for (unsigned i = 0; i < 12 && where < 0; ++i) { const unsigned c = surface6::Told::on ? (i + 6) % 12 : i; if (on[c] < 0 && hw.cores >> c & 1) where = int(c); }
+            if (where < 0 && who < int(back)) for (unsigned c = 0; c < 12 && where < 0; ++c) if (hw.cores >> c & 1 && on[c] >= int(back)) { thread[on[c]].core = -1; on[c] = -1; where = int(c); ran[c] = 0; said[c] = false; }        // the kernel counts the 3 ms from each change on (kernel patch 0031)
             if (where < 0) break;
             on[where] = who;
             thread[who].core = where;
         }
         // The scheduler says it when a core has no thread any more, or one again.
-        for (unsigned c = 0; c < 12; ++c) if (const bool none = on[c] < 0; heard.csw && none != without[c]) { without[c] = none; heard.csw(none ? IDLE : CONTEXT_SWITCH, c, mach_absolute_time() + 1, 0, nullptr, nullptr, nullptr, nullptr); }
+        for (unsigned c = 0; c < 12; ++c) if (const bool none = on[c] < 0, hers = on[c] >= int(back); heard.csw) {
+            static perfcontrol_thread_data off, came;
+            came.perfctl_class = none ? PERFCONTROL_CLASS_IDLE : hers ? PERFCONTROL_CLASS_BACKGROUND : PERFCONTROL_CLASS_UI;
+            if (none != without[c] || hers != rear[c]) { without[c] = none; rear[c] = hers; heard.csw(none ? IDLE : CONTEXT_SWITCH, c, mach_absolute_time() + 1, 0, &off, &came, nullptr, nullptr); }
+            if (!none && heard.state_update && now / 10000 != (now + us) / 10000) heard.state_update(QUANTUM_EXPIRY, c, mach_absolute_time() + 1, 0, &came, nullptr);
+        } else rear[c] = hers;
         if (!heard.csw) for (unsigned c = 0; c < 12; ++c) without[c] = on[c] < 0 && c != 3;       // and who is idle then says nothing by himself; the driver's own thread is on core 3, and that one tells when it goes
         for (unsigned c = 0; c < 12; ++c) {
             const unsigned n = c / 6;
@@ -89,7 +97,7 @@ struct Desk {
             }
             hw.idle[c] += uint64_t(us * (1 - part) * 19.2);
             if (part > .5) ran[c] += us; else { ran[c] = 0; said[c] = false; }
-            if (ran[c] >= 3000 && !said[c]) { said[c] = true; if (surface_clock_slow >> c & 1) wanted = wanted | 1u << c; }
+            if (ran[c] >= 3000 && !said[c] && !(on[c] >= int(back))) { said[c] = true; if (surface_clock_slow >> c & 1) wanted = wanted | 1u << c; }
         }
         for (unsigned n = 0; n < 2; ++n) {
             joules += idle(n, hw.mhz(6 * n)) * us / 1e6;
@@ -102,7 +110,7 @@ struct Desk {
         if (began) {
             if (event == Waits && chain && !busy(6, 8)) { if (now >= pauseTo + 1000) { wake(6, 2000. * 3436); --chain; } } else if (event == Waits) pauseTo = now;
             if (kind == Program && chain && !busy(6, 8)) { if (--chain) wake(6 + chain % 2, 13000. * 3436 / 9); }
-            if (!chain && !busy(6, threads)) { took.push_back(unsigned(now + us - began)); began = 0; }
+            if (!chain && !busy(6, back)) { took.push_back(unsigned(now + us - began)); began = 0; }
         }
         hw.us += us;
         if (scene != Still) surface6::board.frames += now / 10000 != hw.us / 10000;

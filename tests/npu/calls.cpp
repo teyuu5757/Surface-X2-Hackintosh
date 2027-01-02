@@ -361,8 +361,9 @@ int main()
         User u(s, 4, 400);
         u.whole();
         int32_t result = 0;
-        uint32_t wait = 30000, v = 0;
-        assert(u.call(Machine::module, Machine::Slowly, 1, 1, {{0, 0, 4, &wait}, {0, 0, 4, &v}}, result, 10) == TooLate && !v);
+        uint32_t wait = Machine::OnlyLater, v = 0;
+        assert(u.call(Machine::module, Machine::Slowly, 1, 1, {{0, 0, 4, &wait}, {0, 0, 4, &v}}, result, 10) == TooLate && !v && !s.r.calls.late && s.r.calls.left == 1);
+        s.m.release();
         s.wait([&] { return s.r.calls.late == 1 && !s.r.calls.left; });
         wait = 5000;
         assert(!u.call(Machine::module, Machine::Slowly, 1, 1, {{0, 0, 4, &wait}, {0, 0, 4, &v}}, result, 100) && v == 0x600d);

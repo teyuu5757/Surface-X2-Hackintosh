@@ -33,6 +33,7 @@
 #include "../../platform/Window.h"
 #include "CorePick.h"
 #include "CpuScale.h"
+#include "BackWork.h"
 #include "ClockNote.h"
 #include "HeatNote.h"
 #include "IdleClock.h"
@@ -87,7 +88,7 @@ private:
     // Of one cluster while it is governed, since the last record.
     struct Tally { unsigned busy, together, samples, ms[4]; };
     // Since when the work of the cores is counted: the regular looks have one, and the second look at a doubt by need another, so that it takes nothing away from them.
-    struct Account { uint64_t looked, window, idle[cores]; };
+    struct Account { uint64_t looked, window, idle[cores], back[cores]; };
     // The two words of each group that set its level without a message, for IdleClock.h: also from the scheduler's call, so nothing else is done here.
     struct Bells {
         surface6::Window *page[clusters];
@@ -125,9 +126,10 @@ private:
     // 27.3-1.1.14 (IdleClock.h). CHANGED is the scheduler's call, at every change of a thread; LISTEN begins and ends it.
     static void changed(perfcontrol_event event, uint32_t cpu, uint64_t now, uint32_t flags, struct perfcontrol_thread_data *off, struct perfcontrol_thread_data *on, struct perfcontrol_cpu_counters *,
                         uint64_t *);
+    static void updated(perfcontrol_event event, uint32_t cpu, uint64_t now, uint32_t flags, struct perfcontrol_thread_data *on, uint64_t *);
     static bool idles(unsigned cpu);
     bool askCore(unsigned i);
-    void listen(bool to);
+    void listen(unsigned to);
     void fall(unsigned (&busy)[clusters]);
     void firstStep(unsigned to);
     unsigned firstWrite(unsigned place, const char *word);
@@ -159,7 +161,11 @@ private:
     surface6::IdleClock<Bells> drop{};
     unsigned rested, restedBefore;       // a bit for each core that has worked less than a hundredth of the time at the last regular look, and at the one before
     unsigned asked;                      // how often one of them was asked again, for it counted as one with work
-    bool listening, cached;              // CACHED: the share of the system cache is ours to look after
+    enum Uses : unsigned { Idle = 1, Back = 2 };     // what the scheduler is listened to for: the clock of cores without work, and what threads in the background do
+    surface6::BackWork back{};
+    unsigned behind[clusters];           // percent that the core with the most work in the background had of it at the last regular look
+    unsigned listening, heardFor;           // USES; HEARDFOR: the same for the call itself
+    bool cached;                         // CACHED: the share of the system cache is ours to look after
     unsigned asleep;                     // the system is going to sleep
     unsigned firstWhy;                   // why the first group's way was given up, 0: not
     static inline SurfaceCPU *told;      // who hears of the changes
@@ -517,7 +523,8 @@ bool SurfaceCPU::load(unsigned (&busy)[clusters], unsigned (&together)[clusters]
     const uint64_t now = mach_absolute_time(), wall = now - a.looked;
     const bool first = !a.looked;
     bool right = true;
-    unsigned none = 0;
+    unsigned none = 0, most[clusters] = {};
+    const bool apart = listening & Back;             // what threads in the background do is not counted
     for (unsigned n = 0; n < clusters; ++n) busy[n] = together[n] = 0;
     for (unsigned i = 0; i < count; ++i) {
         uint64_t total = 0;
@@ -526,6 +533,9 @@ bool SurfaceCPU::load(unsigned (&busy)[clusters], unsigned (&together)[clusters]
         recount_processor_usage(core + recountAt, usage, &total);
         const uint64_t rest = total - a.idle[i];
         a.idle[i] = total;
+        // Less than before: another round, or the last look had counted a thread as in the background that was none any more.
+        const uint64_t spent = apart ? back.time(i, drop.round, now) : 0, gone = spent > a.back[i] ? spent - a.back[i] : 0;
+        a.back[i] = spent;
         if (first) continue;
         // The core's own clock reads may be a little apart from this one's.
         if (rest > wall + wall / 4 + timer / 500) {
@@ -534,13 +544,20 @@ bool SurfaceCPU::load(unsigned (&busy)[clusters], unsigned (&together)[clusters]
             oddRest = unsigned(rest * 1000000 / timer);
             oddWall = unsigned(wall * 1000000 / timer);
         }
-        const unsigned share = rest >= wall ? 0 : unsigned((wall - rest) * 100 / wall);
-        unsigned &most = busy[i * clusters / cores];
-        if (share > most) most = share;
-        together[i * clusters / cores] += share;
-        none |= unsigned(!share) << i;
+        const unsigned all = rest >= wall ? 0 : unsigned((wall - rest) * 100 / wall), n = i * clusters / cores;
+        unsigned his = gone >= wall ? 100 : unsigned(gone * 100 / wall);
+        if (his > all) his = all;
+        const unsigned share = all - his;
+        if (share > busy[n]) busy[n] = share;
+        if (his > most[n]) most[n] = his;
+        together[n] += share;
+        none |= unsigned(!all) << i;
     }
-    if (&a == &regular) { restedBefore = rested; rested = none; }
+    if (&a == &regular) {
+        restedBefore = rested;
+        rested = none;
+        for (unsigned n = 0; n < clusters; ++n) behind[n] = most[n];
+    }
     a.window = wall;
     a.looked = now;
     return right;
@@ -616,7 +633,7 @@ void SurfaceCPU::turn(unsigned mode, bool again)
     const bool rests = mode == surface6::Shared::Saver && governed[0];
     const unsigned before = fails;
     quiet.leave(surface6::uptimeMs());
-    if (mode != surface6::Shared::Balanced) listen(false);      // the other two modes do not know it
+    if (mode != surface6::Shared::Balanced) listen(0);      // the other two modes do not know it
     arrange(rests ? surface6::CorePick::Faster : surface6::CorePick::Nobody, mode, again);
     log.line("Surface M61 cpumode at=%u now=%u rests=%u first=%u second=%u fails=%u\n", surface6::uptimeMs(), mode, rests, governor[0].mhz[governor[0].at], governor[1].mhz[governor[1].at], fails - before);
 }
@@ -648,7 +665,7 @@ bool SurfaceCPU::calmly(uint32_t asked, bool busy, unsigned now, bool whole)
     using surface6::CorePick;
     const bool balanced = governor[0].mode == surface6::Shared::Balanced, can = balanced && governed[0] && governed[1];
     const unsigned level = can ? unsigned(__atomic_load_n(&quietWanted, __ATOMIC_RELAXED)) : 0, input = shared ? surface6::Shared::read(shared->inputAt) : 0, before = quiet.who;
-    quiet.soon = listening;
+    quiet.soon = listening & Idle;
     const bool touched = input && now - input < quiet.inputFor();
     const unsigned who = quiet.look(level, {touched, asked >> 31 != 0, busy, disk.on, crowded, doing, governor[1].mean}, now, whole);
     for (auto &g : governor) { g.need = level != 0; g.input = touched || disk.hard; }
@@ -709,10 +726,24 @@ bool SurfaceCPU::lookAgain(unsigned which, unsigned (&busy)[clusters], unsigned 
     return any;
 }
 
-// In the middle of a change of threads, with interrupts off: see IdleClock.h for what is not done here.
-void SurfaceCPU::changed(perfcontrol_event event, uint32_t cpu, uint64_t now, uint32_t, struct perfcontrol_thread_data *, struct perfcontrol_thread_data *, struct perfcontrol_cpu_counters *, uint64_t *)
+static bool behindOthers(const struct perfcontrol_thread_data *t)
 {
-    told->drop.changed(cpu, event == IDLE, now);
+    return t && (t->perfctl_class == PERFCONTROL_CLASS_BACKGROUND || t->perfctl_class == PERFCONTROL_CLASS_UTILITY);
+}
+
+// In the middle of a change of threads, with interrupts off: see IdleClock.h for what is not done here.
+void SurfaceCPU::changed(perfcontrol_event event, uint32_t cpu, uint64_t now, uint32_t, struct perfcontrol_thread_data *, struct perfcontrol_thread_data *on, struct perfcontrol_cpu_counters *, uint64_t *)
+{
+    const unsigned uses = __atomic_load_n(&told->heardFor, __ATOMIC_RELAXED);
+    if (uses & Idle) told->drop.changed(cpu, event == IDLE, now);
+    if (uses & Back) told->back.changed(cpu, __atomic_load_n(&told->drop.round, __ATOMIC_RELAXED), behindOthers(on), now);
+}
+
+// At the end of a thread's time on a core, if it goes on: one that fills a core by itself does not change, and nobody would know that it is in the background. The other events may be about a thread that is
+// not on this core. From the timer's interrupt.
+void SurfaceCPU::updated(perfcontrol_event event, uint32_t cpu, uint64_t now, uint32_t, struct perfcontrol_thread_data *on, uint64_t *)
+{
+    if (event == QUANTUM_EXPIRY && __atomic_load_n(&told->heardFor, __ATOMIC_RELAXED) & Back) told->back.changed(cpu, __atomic_load_n(&told->drop.round, __ATOMIC_RELAXED), behindOthers(on), now);
 }
 
 // A core that has no thread says so, if it has not. False: it does not take the question now.
@@ -726,19 +757,22 @@ bool SurfaceCPU::askCore(unsigned i)
 }
 
 // From the driver's own thread. When this returns after the end, no core writes from CHANGED any more, also not one that comes late, and each group has the level that the driver wants.
-void SurfaceCPU::listen(bool to)
+void SurfaceCPU::listen(unsigned to)
 {
     if (to == listening) return;
+    if (to && listening) listen(0);         // from the beginning, for the other use has heard nothing until now
     if (to) {
+        __atomic_store_n(&heardFor, to, __ATOMIC_RELEASE);
         static struct sched_perfcontrol_callbacks calls;
         calls.version = SCHED_PERFCONTROL_CALLBACKS_VERSION_5;
         calls.csw = changed;
+        calls.state_update = to & Back ? updated : nullptr;
         told = this;
         drop.begin(timer / 1000, mach_absolute_time());
         sched_perfcontrol_register_callbacks(&calls, 0);
         // Every core counts as at work until it has said that it is idle, and one without any thread would not say it for long. So each is asked once, and answers for itself. This thread's own core does
         // it when this thread sleeps.
-        for (unsigned i = 0; i < count; ++i) for (unsigned tries = 0; tries < 5 && !askCore(i); ++tries) IOSleep(1);     // it has not taken the last one yet
+        if (to & Idle) for (unsigned i = 0; i < count; ++i) for (unsigned tries = 0; tries < 5 && !askCore(i); ++tries) IOSleep(1);     // it has not taken the last one yet
     } else {
         drop.end();
         sched_perfcontrol_register_callbacks(nullptr, 0);
@@ -746,16 +780,17 @@ void SurfaceCPU::listen(bool to)
         for (unsigned n = 0; n < clusters; ++n) if (direct[n]) { Still still; drop.allow(n, false, drop.group[n].lowest); }
     }
     listening = to;
-    log.line("Surface M64 cpuidle on=%u why=%u falls=%u+%u backs=%u+%u repaired=%u+%u at=%u\n", to, drop.why, drop.group[0].falls, drop.group[1].falls, drop.group[0].backs, drop.group[1].backs,
+    log.line("Surface M64 cpuidle on=%u back=%u why=%u falls=%u+%u backs=%u+%u repaired=%u+%u at=%u\n", to & Idle, to >> 1, drop.why, drop.group[0].falls, drop.group[1].falls, drop.group[0].backs, drop.group[1].backs,
              drop.group[0].repaired, drop.group[1].repaired, surface6::uptimeMs());
 }
 
 // At each regular look: whether it is wanted, and the second way out.
 void SurfaceCPU::fall(unsigned (&busy)[clusters])
 {
-    const bool may = __atomic_load_n(&idleWanted, __ATOMIC_RELAXED) && governor[0].mode == surface6::Shared::Balanced && !__atomic_load_n(&asleep, __ATOMIC_ACQUIRE) && !drop.why && direct[1] && governed[1];
-    listen(may);
-    if (!listening) return;
+    const bool may = governor[0].mode == surface6::Shared::Balanced && !__atomic_load_n(&asleep, __ATOMIC_ACQUIRE);
+    const bool falls = may && __atomic_load_n(&idleWanted, __ATOMIC_RELAXED) && !drop.why && direct[1] && governed[1];
+    listen((falls ? unsigned(Idle) : 0) | (may && __atomic_load_n(&backWanted, __ATOMIC_RELAXED) ? unsigned(Back) : 0));
+    if (!(listening & Idle)) return;
     drop.limit(unsigned(__atomic_load_n(&idleRest, __ATOMIC_RELAXED)));
     // A core without work for two looks that counts as one with work keeps the clock of its group up for as long as no thread comes to it.
     const unsigned working = __atomic_load_n(&drop.group[0].working, __ATOMIC_RELAXED) | __atomic_load_n(&drop.group[1].working, __ATOMIC_RELAXED) << cores / clusters;
@@ -768,7 +803,7 @@ void SurfaceCPU::fall(unsigned (&busy)[clusters])
         if (!drop.group[n].may || drop.group[n].lowest != lowest) drop.allow(n, true, lowest);
         else right &= drop.look(n, busy[n], regular.window, regular.looked);
     }
-    if (!right) listen(false);          // it says why
+    if (!right) listen(listening & ~Idle);          // it says why
 }
 
 int SurfaceCPU::seen(struct sysctl_oid *, void *, int, struct sysctl_req *req)
@@ -782,7 +817,7 @@ int SurfaceCPU::seen(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     if (!c) say("on=0 first=%d rest=%d", firstDone, idleRest);
     else {
         const auto &d = c->drop;
-        say("on=%u why=%u first=%d firstwhy=%u rest=%d asked=%u", c->listening, d.why, firstDone, c->firstWhy, idleRest, c->asked);
+        say("on=%u why=%u first=%d firstwhy=%u rest=%d asked=%u", c->listening & Idle, d.why, firstDone, c->firstWhy, idleRest, c->asked);
         // WORKING: the cores that count as such, a bit each. TARGET, LOWEST, WRITTEN: names of levels. LAST, LONGEST: microseconds that no core of the group had work. LASTS: how many of those were up to 100,
         // 250, 500, 1000, 2000, 4000 us and more, by a sample at each of the driver's looks.
         for (unsigned n = 0; n < clusters; ++n) {
@@ -807,7 +842,7 @@ void SurfaceCPU::firstStep(unsigned to)
     const unsigned was = g.at;
     firstWhy = 0;
     if (!to) {                          // by message again
-        if (direct[0]) { listen(false); direct[0] = false; if (set(0, was)) ++fails; }
+        if (direct[0]) { listen(0); direct[0] = false; if (set(0, was)) ++fails; }
         __atomic_store_n(&firstDone, 0, __ATOMIC_RELEASE);
         return;
     }
@@ -959,10 +994,11 @@ unsigned SurfaceCPU::govern()
         }
         surface6::QuietNote::add(quiet.who, passed, governor[0].mhz[governor[0].at], governor[1].mhz[governor[1].at]);
         surface6::QuietNote::sets = sets;
+        for (unsigned n = 0; n < clusters; ++n) surface6::QuietNote::does(n, governor[n].mean, governor[n].meanAll, behind[n], governor[n].easy && !governor[n].resting ? passed : 0);
         shown = shows;
         power.look(shared);
         unsigned need = 0;
-        for (unsigned n = 0; n < clusters; ++n) { const unsigned works = governor[n].mhz[governor[n].at] * busy[n] / 100; if (works > need) need = works; }
+        for (unsigned n = 0; n < clusters; ++n) { const unsigned works = governor[n].mhz[governor[n].at] * (busy[n] > behind[n] ? busy[n] : behind[n]) / 100; if (works > need) need = works; }
         memory.follow(need, now);
         pick.follow(governed[1]);
         if (quiet.who == surface6::CpuQuiet::Little && governor[0].mean > surface6::CpuQuiet::steady) restless = true;
@@ -981,6 +1017,8 @@ unsigned SurfaceCPU::govern()
             t.together += together[n];
             ++t.samples;
             g.floor = works ? 0 : unsigned(__atomic_load_n(&floorWanted, __ATOMIC_RELAXED));
+            g.film = works ? 0 : unsigned(__atomic_load_n(&filmWanted, __ATOMIC_RELAXED));
+            g.behind = behind[n] >= 10 ? unsigned(__atomic_load_n(&backWanted, __ATOMIC_RELAXED)) : 0;
             const unsigned is = g.mhz[g.at];
             t.ms[is < 1500 ? 0 : is < 2500 ? 1 : is < 3450 ? 2 : 3] += passed;
             const unsigned want = g.next(busy[n], together[n], moving, power, now);
@@ -1110,7 +1148,7 @@ void SurfaceCPU::run()
         if (!why) why = NotSet;
         remember();         // the machine has survived it, and the next start will find the same
     }
-    listen(false);
+    listen(0);
     pick.rest(surface6::CorePick::Nobody);
     pick.follow(false);
     if (shared) surface6::Shared::store(shared->calm, 0);

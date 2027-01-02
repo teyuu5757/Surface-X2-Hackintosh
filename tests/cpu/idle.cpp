@@ -164,10 +164,13 @@ int main()
         i.changed(8, false, 20 * ms);
         i.group[1].written = low; i.io.level[1] = low;
         assert(i.look(1, 50, 8 * ms, 21 * ms) && i.io.level[1] == 17 && i.group[1].repaired == 1);
-        // Work of which nobody has told: over, for good.
+        // Work of which nobody has told. One look may be wrong, for the driver may have been held up in the one before: the clock is there again, and falls again. Three in a row: over, for good.
         i.changed(8, true, 30 * ms); assert(i.io.level[1] == low);
         assert(i.look(1, 10, 8 * ms, 45 * ms) && i.io.level[1] == low);
-        assert(!i.look(1, 60, 8 * ms, 60 * ms) && i.io.level[1] == 17 && i.why == Idle::Unheard);
+        assert(i.look(1, 60, 8 * ms, 53 * ms) && i.io.level[1] == 17 && i.why == Idle::Fine);
+        assert(i.look(1, 10, 8 * ms, 61 * ms) && i.io.level[1] == low);
+        assert(i.look(1, 60, 8 * ms, 62 * ms) && i.look(1, 60, 8 * ms, 63 * ms) && i.io.level[1] == 17 && i.why == Idle::Fine);
+        assert(!i.look(1, 60, 8 * ms, 64 * ms) && i.io.level[1] == 17 && i.why == Idle::Unheard);
         i.allow(1, true, low); i.changed(8, false, 70 * ms); i.changed(8, true, 80 * ms); assert(i.io.level[1] == 17);
         // A call from before the beginning, and one behind the end.
         i.end(); words = i.io.words; i.changed(8, false, 90 * ms); i.begin(19200, 100 * ms); i.changed(8, true, 99 * ms); assert(i.group[1].working == 0x3f && i.io.words == words);
