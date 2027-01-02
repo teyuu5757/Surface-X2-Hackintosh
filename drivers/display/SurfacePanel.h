@@ -33,5 +33,9 @@ struct SurfacePanel {
     static bool follows();
     static bool follow(bool on);
     static unsigned sink();
+    // For PanelRest.h: the panel's own registers, and the level of its light now.
+    static bool hear(unsigned at, uint8_t *bytes, unsigned n);
+    static bool say(unsigned at, const uint8_t *bytes, unsigned n);
+    static unsigned level();
 };
 } // namespace surface6
