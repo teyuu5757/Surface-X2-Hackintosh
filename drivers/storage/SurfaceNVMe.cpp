@@ -31,6 +31,7 @@
 #include <sys/errno.h>
 #include <sys/sysctl.h>
 #include "../../platform/Version.h"
+#include "../../platform/TrialNote.h"
 #include "DiskLanes.h"
 #include "HealthNote.h"
 #include "LastWords.h"
@@ -146,6 +147,7 @@ private:
     DiskLog platform{};
     surface6::Evidence evidence{};
     DiskBoard board{};
+    surface6::TrialNoteOf<surface6::DataNote> trial{};
     Reader reader{board};
     IOLock *lock;
     surface6::DiskLine<Request> line{};
@@ -650,7 +652,7 @@ void SurfaceNVMe::loop()
     const uint64_t begin = surface6::uptimeUs();
     uint64_t next = begin + 10000000;
     uint64_t moved = begin;         // when something last went to the disk or came back
-    for (bool noted = false;;) {
+    for (bool noted = false, expected = false;;) {
         using Wait = surface6::DiskWait;
         const bool busy = lanes.step();
         const auto how = Wait::how(!lanes.idle(), surface6::uptimeUs() - moved);
@@ -675,7 +677,9 @@ void SurfaceNVMe::loop()
         count.handed = lanes.handed;
         const uint64_t now = surface6::uptimeUs();
         // Twenty seconds with the disk in the system: the next start may have it, too.
-        if (!root && !noted && shown && now - begin > 20000000 && !reader.why) { noted = true; (void)surface6::DataNote::write(diskNote, "ok"); }
+        if (!root && !noted && shown && now - begin > 20000000 && !reader.why) { noted = true; (void)trial.put("ok"); }
+        // It is there and works: a restart in order before the twenty seconds are over is no reason to leave it alone from then on (TrialNote.h).
+        if (const bool works = !root && !noted && shown && !reader.why; works != expected) { expected = works; trial.expect(works ? "ok" : nullptr); }
         if ((now > next && (!shown || !count.same(said))) || (end && !closed)) {
             said = count;
             next = now + 60000000;
@@ -720,6 +724,7 @@ void SurfaceNVMe::run()
     if (root) listen();
     hire();
     shown = publish();
+    if (!root) trial.begin(diskNote);
     loop();
 }
 

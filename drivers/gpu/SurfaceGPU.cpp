@@ -141,20 +141,6 @@ static int mostSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 }
 SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_most,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,mostSwitch,"I","Surface GPU: the highest row of its clock, 1 to 9");
 
-// debug.surface_gpu_desk (GpuScale.h, Desk): the clock for the desktop's own work follows what its pictures need. 0, or the microseconds that the longest job
-// may take.
-static int deskSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
-{
-    const int now=int(__atomic_load_n(&m7::deskWish,__ATOMIC_ACQUIRE));
-    int wanted=0,err=SYSCTL_OUT(req,&now,sizeof(now));
-    if (err || !req->newptr) return err;
-    if ((err=SYSCTL_IN(req,&wanted,sizeof(wanted)))) return err;
-    if (wanted && (wanted<1000 || wanted>8000)) return EINVAL;
-    __atomic_store_n(&m7::deskWish,unsigned(wanted),__ATOMIC_RELEASE);
-    return 0;
-}
-SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_desk,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_LOCKED,nullptr,0,deskSwitch,"I","Surface GPU: microseconds that a job of the desktop may take, for a lower clock; 0 off");
-
 // debug.surface_gpu_price: what handing a job to the GPU costs the processor, lock by lock and register by register (turnip/patches/0025). 1 begins to
 // count, 0 stops; reading it shows the sums. Off at the start: then each place has one branch more and nothing else.
 static int priceSwitch(struct sysctl_oid *,void *,int,struct sysctl_req *req)
@@ -186,7 +172,6 @@ bool SurfaceGPU::start(IOService *provider)
     sysctl_register_oid(&sysctl__debug_surface_gpu_far);
     sysctl_register_oid(&sysctl__debug_surface_gpu_price);
     sysctl_register_oid(&sysctl__debug_surface_gpu_most);
-    sysctl_register_oid(&sysctl__debug_surface_gpu_desk);
     // 27.3-1.0.15. Before the worker, which turns the cache on by itself.
     unsigned share=0;
     if (PE_parse_boot_argn("surface_gpu_cache",&share,sizeof(share)) && share<=2) __atomic_store_n(&m7::cacheWish,share,__ATOMIC_RELEASE);

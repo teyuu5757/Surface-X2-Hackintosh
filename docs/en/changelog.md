@@ -8,6 +8,29 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.4 (2027-01-02)
+
+**Networks with several shapes are calculated in the one the program asks for, and the drivers' journal goes on until the machine is shut down.**
+
+- **Repaired in the neural engine's service: of a network with several shapes the first was always taken.** A program that asked for another got a wrong result or none, which is why the analysis of films in Photos failed. Now it is the shape that the program asks for.
+- **The neural engine's service no longer fills the system's log with errors.** For a picture of another program it first tried a way that is always refused, each time anew: more than fifteen thousand errors in one start. Now it remembers a refusal and takes the right way at once. It also leaves no more empty folders, and those that are there go after a day.
+- **Bluetooth is ready sooner after a start.** The system's Bluetooth program begins before our service and has to be called once more. That was after a fixed 3 seconds; now it is as soon as it is known to have missed us.
+- **Three more of the system's services are looked after when the machine shuts down.** milod, mlhostd and akd often have nothing to do then, and were still waited for for the full 5 seconds. Idle ones are now ended after 1.5 seconds; those at work are waited for as before. Only shutdowns that these services held up become shorter.
+- **Repaired: the cleaning program of 1.1.3.** It judged old files by their dates, and a start that is not told the time writes 2 December 2026, so quite new journals could be taken for old ones and deleted. Now it goes by the order in which the files were made on the disk, and the latest 60 always stay.
+- **The drivers' journal no longer stops when its file is full.** The first file keeps what was written at the start; what comes later goes to two files that take turns. For now they hold about the last half hour; the next version will make that longer.
+- **A picture smaller than the screen is shown in its middle, with black around it.** System Settings offers 1434 × 896. Choosing it would have stopped the desktop, also after a restart (seen in the code; nobody has met it).
+- **A switch to save power is prepared, and off.** While only light work is shown on the screen, the processors take a lower clock. What it saves, and whether it stays as smooth, has to be measured on the machine before it is decided.
+- **A new diagnostic tool: for how much of the time the links to the disk and to the Wi-Fi card rest.** It only reads counters and is off by default.
+- [measured] The drivers' journal: the first file was full about 15 minutes after the start, the other two after 32 and 50; then it went back to the earlier of them, and was seen to grow there for two more minutes.
+- [measured] The system's Bluetooth program is called again 3.4 and 3.5 seconds after our service begins to listen; before it was 4.4.
+- [measured] The links to the disk and to the Wi-Fi card rest for 98 to 99 % of the time (soon after a start, nobody at the machine, two looks each). The deeper level of rest is enabled; whether it is reached this tool cannot tell.
+- [measured] The cleaning program was rehearsed first: 0 files to delete. 240 pictures all right, Live Text right, all 41 kinds of drivers there, memory complete, no crash, confirmed, and two more restarts without trouble.
+- [measured] Errors in the system's log about refused pictures of other programs: 51 in almost an hour, where one start had 15,490 before (the two did not last equally long). The analysis of films in Photos did not report a missing result either, but whether it looked at a film in that time was not checked.
+- [measured] A shutdown after an hour took 1.6 seconds from beginning to end: milod and akd were both ended early, and nothing else held it up. Two restarts about a minute after a start were not faster: there it was software update and other services of the system, and the full 5 seconds passed.
+- [measured] The switch to save power had no effect this time: on the lit lock screen the clocks of the processors and the GPU were the same with and without it, the whole machine took about 12.4 watts either way, and pictures and the start of programs were the same too. It stays off; the reason is being looked for.
+- Not known: wrong results were measured for one network only (the saliency network at 224 × 168); for some dozens of others they are inferred. 1434 × 896 has not been chosen on the machine yet. Seven networks still cannot be used: Apple ships them only as finished programs for its own neural engine.
+- [host] 83 groups of tests pass.
+
 ## 27.3-1.1.3 (2027-01-02)
 
 **The neural engine's service takes only 8.6 MB of memory at rest, old journals and caches clean themselves up, and the colour filters of Accessibility are connected.**

@@ -752,6 +752,10 @@ bool X1EEthernet::start(IOService *provider)
     if (fIsAwdl) {
         fInterface->setProperty("IOClassNameOverride", "IO80211P2PInterface");
         fInterface->setProperty("IO80211VirtualInterfaceRole", "AirLink");
+        // The system's list of network ports is every IONetworkInterface without this (SCNetworkInterface.c, createInterface). On a Mac awdl0 is none (an
+        // IOSkywalkNetworkInterface), so it is not in the list; here it was a second "Wi-Fi", with a network service of its own. On this node only: the
+        // property is looked for upwards, too, and what is above belongs to en0 as well. The name does not depend on it (ifnamer.c takes hidden ones).
+        fInterface->setProperty("HiddenInterface", true);
     } else {
         fInterface->setProperty("IO80211InterfaceRole", "Infrastructure");
     }

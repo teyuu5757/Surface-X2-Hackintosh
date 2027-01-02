@@ -28,33 +28,6 @@ struct CpuGovernor {
         {~0u, 0, 0, 90, 80, holdMs, holdShownMs, false},            // balanced
         {2920, shownBattery, 0, 90, 80, holdMs, holdMs, false},     // saver: 2918 MHz is a level of the group that works then
         {~0u, 0, 1800, 70, 60, 1000, 1500, true}};                  // performance
-    // debug.surface_calm, off at every start. What frames get (LIVELY) does not ask how much work there is: a film or a moving wallpaper keeps a fifth of one core busy and had both
-    // groups at 3.07 and 3.44 GHz all the same. Once the work beside the frames has been small for AFTER ms without a break, FLOOR is enough, which is what frames get on the battery.
-    // LIGHT and ALL: how many MHz the busiest core and all of a group may really use, as a mean of some looks; SUDDEN: the busiest in a single look. More than that, or a core that works
-    // for 3 ms without a rest (quick), and it is as without all this at once. Who is disturbed again soon waits twice as long the next time, up to LONGEST.
-    struct Calm {
-        static constexpr unsigned after = 3000, longest = 48000, soon = 10000, floor = 2200, light = 800, all = 1600, sudden = 1500, looks = 16;
-        bool on = false, counts = false;
-        unsigned since = 0, wait = after, mean = 0, sum = 0;    // the means are kept times LOOKS
-        // Nothing is shown any more, or another mode: that is no disturbance.
-        void end() { on = counts = false; }
-        void disturbed(unsigned nowMs)
-        {
-            if (on) wait = nowMs - since < soon ? (wait < longest / 2 ? wait * 2 : longest) : after;
-            end();
-        }
-        // NEED, TOGETHER: MHz used since the last look. True: FLOOR will do.
-        bool look(unsigned need, unsigned together, unsigned nowMs)
-        {
-            if (!counts) { counts = true; since = nowMs; mean = need * looks; sum = together * looks; }
-            mean += need - mean / looks;
-            sum += together - sum / looks;
-            if (need > sudden || mean > light * looks || sum > all * looks) { disturbed(nowMs); return false; }
-            if (!on && nowMs - since >= wait) { on = true; since = nowMs; }
-            return on;
-        }
-    } calm{};
-
     unsigned mode = Shared::Balanced;
     bool resting = false;       // saver: nobody is given work here, so the lowest level will do
 
@@ -74,7 +47,6 @@ struct CpuGovernor {
         wish = since = 0;
         mode = Shared::Balanced;
         resting = false;
-        calm = {};
     }
     // Another mode counts from now on. RESTS: this cluster gets no work in it. Returns the place to set at once: the lowest for one that rests, and for one that is back as much as
     // frames get, for whoever comes finds it asleep. Otherwise what is set stays, and the next look finds what fits.
@@ -83,7 +55,6 @@ struct CpuGovernor {
         const bool back = resting && !rests;
         mode = to < Shared::Modes ? to : unsigned(Shared::Balanced);
         resting = rests;
-        calm = {};
         wish = 0;
         since = nowMs;
         const unsigned most = this->most(p), want = resting ? 0 : back ? lively(p) : at;
@@ -137,7 +108,6 @@ struct CpuGovernor {
     unsigned quick(const PowerLimit &p, unsigned nowMs)
     {
         if (resting) return at;
-        calm.disturbed(nowMs);
         const unsigned most = this->most(p), wanted = rules[mode].sudden ? count - 1 : lively(p), want = wanted < most ? wanted : most;
         if (want <= at) return at;
         wish = 0;
@@ -155,8 +125,7 @@ struct CpuGovernor {
     // alone the clock went down to 900 MHz, and starting a program took 3.3 ms instead
     // of 1.6 (measured, 27.3-0.9.7). So what they do together counts as well, up to
     // the level that frames get.
-    // STEADY: frames alone are the reason for FRAMES, and debug.surface_calm is on.
-    unsigned next(unsigned busy, unsigned together, bool frames, const PowerLimit &power, unsigned nowMs, bool steady = false)
+    unsigned next(unsigned busy, unsigned together, bool frames, const PowerLimit &power, unsigned nowMs)
     {
         const Rules &r = rules[mode];
         const unsigned most = this->most(power);
@@ -167,11 +136,7 @@ struct CpuGovernor {
             const unsigned turns = together >= 75 ? lively : least(mhz[at] * together / 60);
             if (want < turns) want = turns < lively ? turns : lively;
         }
-        // Of the balanced mode on the mains alone: the saver and the battery have no higher floor than that.
-        const bool may = steady && frames && mode == Shared::Balanced && power.mode == PowerLimit::Mains;
-        if (!may) calm.end();
-        const unsigned enough = least(Calm::floor), shown = may && calm.look(mhz[at] * busy / 100, mhz[at] * together / 100, nowMs) && enough < lively ? enough : lively;
-        const unsigned floor = frames ? shown : least(r.idle ? r.idle : idle);
+        const unsigned floor = frames ? lively : least(r.idle ? r.idle : idle);
         if (want < floor) want = floor;
         if (want > most) want = most;
         if (want >= at || at > most) { wish = 0; since = nowMs; return want; }

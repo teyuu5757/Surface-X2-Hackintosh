@@ -763,7 +763,9 @@ uint32_t showOpen(uint64_t at,uint32_t w,uint32_t h,uint32_t row) {
     return openCode;
 }
 static int besideX, besideY;
-uint32_t show(void *memory,uint64_t offset,uint32_t picture,int right,int down) {
+static Placed placedIs;
+uint32_t show(void *memory,uint64_t offset,uint32_t picture,int right,int down,const Placed *placed) {
+    placedIs=placed ? *placed:Placed{};
     assert(memory && offset==4096);
     besideX=right;besideY=down;
     if (answer) return answer;
@@ -1180,6 +1182,24 @@ static void desktop() {
                         if (on) PanelShift::place(unsigned(bus.wall/180%49),right,down);
                         assert(shows() && turnip::besideX==right && turnip::besideY==down && (right || down || !on));
                         turnip::there=1;assert(b.turnNative() && b.shift.posted==slot && b.shift.right()==right && b.shift.down()==down);latch=false;(void)b.turnNative();
+                    }
+                    // 27.3-1.1.4: a smaller picture, and the panel's own again. The GPU hears its size and place, and the pointer goes along with it.
+                    {
+                        turnip::there=1;(void)b.turnNative();latch=false;(void)b.turnNative();
+                        const auto before=frame;
+                        frame.w=2868;frame.h=1792;frame.stride=11520;
+                        auto &f=frame.source;
+                        f.width=2868;f.height=1792;f.row=11520;
+                        scan.coming=surface6::FramePlace::middle(2868,1792,panelWidth,panelHeight,{6,128,2868,1792});
+                        f.left=unsigned(scan.coming.left);f.top=unsigned(scan.coming.top);f.shownWidth=2868;f.shownHeight=1792;
+                        assert(shows(&pointer) && turnip::placedIs.width==2868 && turnip::placedIs.height==1792 && turnip::placedIs.row==11520 &&
+                               turnip::placedIs.left==6 && turnip::placedIs.top==64 && turnip::placedIs.shownWidth==2868 && turnip::placedIs.shownHeight==1792 && scan.x==40 && scan.y==40-64);
+                        turnip::there=1;(void)b.turnNative();latch=false;(void)b.turnNative();
+                        scan.moveCursor(6,128,true);
+                        assert(scan.x==6 && scan.y==64);
+                        frame=before;scan.coming={};
+                        assert(shows() && !turnip::placedIs.width && scan.x==6 && scan.y==128);
+                        turnip::there=1;(void)b.turnNative();latch=false;(void)b.turnNative();
                     }
                     turnip::there=0;assert(shows());
                     // A program has the GPU for two seconds, and the desktop changes three times meanwhile. The third frame waits as long,

@@ -70,8 +70,6 @@ struct Turnip {
     } pace;
     /* A program's job after a rest (handed): when the last one came, whether the service thread has not taken note yet, how often. */
     struct {uint64_t last=0;uint32_t wish=0,count=0;} lift;
-    /* For desk(): the cycles of the desktop's longest job; when a program's last one ended; the clock now and before, and when it changed. */
-    struct {uint64_t longest=0,other=0,changed=0;uint32_t khz=0,before=0;} desk;
     turnip::Hang hang=turnip::NoHang;
     bool halted=false;                                  /* between halt() and revive(): the GPU's registers are not there */
 };
@@ -343,20 +341,6 @@ void handed()
     add(g->lift.count);
     __atomic_store_n(&g->lift.wish,1u,__ATOMIC_SEQ_CST);
     GpuWakeup(&g->lift.wish);
-}
-/* A ring is done with a job (patches/0030), at which it was from SINCE to NOW. Under the core's lock and perhaps in the interrupt: it takes none. A change of
- * the clock at this very moment may have one job counted at the wrong one of two clocks. */
-void ran(bool desktop,uint64_t since,uint64_t now)
-{
-    auto &d=g->desk;
-    if(!desktop) {__atomic_store_n(&d.other,now,__ATOMIC_RELEASE);return;}
-    const auto us=[](uint64_t from,uint64_t to) {return to>from?GpuAbsToNs(to-from)/1000:0;};
-    const uint64_t changed=__atomic_load_n(&d.changed,__ATOMIC_ACQUIRE);
-    const uint64_t khz=__atomic_load_n(&d.khz,__ATOMIC_RELAXED),before=__atomic_load_n(&d.before,__ATOMIC_RELAXED);
-    if(!khz)return;
-    const uint64_t cycles=since>=changed?us(since,now)*khz:us(since,changed)*before+us(changed,now)*khz;
-    for(uint64_t most=__atomic_load_n(&d.longest,__ATOMIC_RELAXED);cycles>most &&
-        !__atomic_compare_exchange_n(&d.longest,&most,cycles,true,__ATOMIC_RELAXED,__ATOMIC_RELAXED);) {}
 }
 /* The handler, on whichever CPU has it, with interrupts off. As A830Irq::primary of upstream (onepluspad-2pro-macos, adreno830/A830Irq.cpp): read,
  * clear what was read, then act; what needs a thread goes to one. Only the two bits that are let through are ever cleared. */
@@ -776,7 +760,6 @@ uint32_t start(const Setup &setup,Report &report)
     g->device.setClock(pair.gpu,pair.cpu);
     g->device.whenNoticed(noticed);
     g->device.whenHanded(handed);
-    g->device.whenRan(ran);
     g->ticked=GpuNow();
     g->running=true;
     begin(Running);
@@ -792,25 +775,6 @@ void rest(uint32_t ms)
 }
 bool lifted() {return g && g->running && __atomic_exchange_n(&g->lift.wish,0u,__ATOMIC_ACQ_REL);}
 uint32_t lifts() {return g?__atomic_load_n(&g->lift.count,__ATOMIC_RELAXED):0;}
-
-void clocked(uint32_t khz)
-{
-    if(!g || g->desk.khz==khz)return;
-    auto &d=g->desk;
-    __atomic_store_n(&d.before,d.khz?d.khz:khz,__ATOMIC_RELAXED);
-    __atomic_store_n(&d.khz,khz,__ATOMIC_RELAXED);
-    __atomic_store_n(&d.changed,GpuNow(),__ATOMIC_RELEASE);
-}
-Desk desk(uint64_t quietNs,bool take)
-{
-    if(!g || !g->running)return {};
-    auto &d=g->desk;
-    /* First whether one is there, then when the last one ended: one that ends in between is in the second answer. */
-    const bool none=!g->device.programs();
-    const uint64_t other=__atomic_load_n(&d.other,__ATOMIC_ACQUIRE),since=g->device.desktopSince(),now=GpuNow();
-    return {take?__atomic_exchange_n(&d.longest,uint64_t(0),__ATOMIC_RELAXED):__atomic_load_n(&d.longest,__ATOMIC_RELAXED),since && now>since?uint32_t(GpuAbsToNs(now-since)/1000):0,
-        none && (!other || (now>other && now-other>=GpuNsToAbs(quietNs)))};
-}
 
 bool round()
 {
@@ -983,24 +947,33 @@ uint32_t showOpen(uint64_t physical,uint32_t width,uint32_t height,uint32_t row)
     return 0;
 }
 
-uint32_t show(void *memory,uint64_t offset,uint32_t picture,int right,int down)
+uint32_t show(void *memory,uint64_t offset,uint32_t picture,int right,int down,const Placed *placed)
 {
     if(!g || !g->running)return ShowLost;
     auto &s=g->show;
     if(!s.client || picture<1 || picture>2 || right<=-64 || right>=64 || down<=-64 || down>=64)return ShowRefused;
     if(const int last=shown();last<=0)return last?uint32_t(ShowLost):uint32_t(ShowBusy);
     const uint64_t bytes=uint64_t(s.height)*s.row;
+    Place place={0,0,s.width,s.height,s.row,s.width,s.height};
+    if(placed) {
+        const auto &f=*placed;
+        /* The blitter takes rows of 64 bytes times something, from such an address on. */
+        if(!f.width || !f.height || f.width>=1u<<14 || f.height>=1u<<14 || !f.shownWidth || !f.shownHeight || f.shownWidth>s.width || f.shownHeight>s.height ||
+           f.left>s.width-f.shownWidth || f.top>s.height-f.shownHeight ||
+           f.row<uint64_t(f.width)*4 || f.row>=1u<<20 || (f.row | offset)&63)return ShowRefused;
+        place={f.left,f.top,f.width,f.height,f.row,f.shownWidth,f.shownHeight};
+    }
     GpuBoCreated from{};
-    if(g->device.adoptSurface(s.client,static_cast<IOMemoryDescriptor *>(memory),offset,bytes,&from))return ShowRefused;
+    if(g->device.adoptSurface(s.client,static_cast<IOMemoryDescriptor *>(memory),offset,uint64_t(place.height)*place.row,&from))return ShowRefused;
     /* Two places for the commands, though the copy before has ended: the GPU may have read ahead. */
     constexpr uint32_t room=GpuPageSize/8;
-    const uint32_t place=s.turn++&1;
-    auto *const words=static_cast<uint32_t *>(s.words.mapping())+place*room;
-    const uint32_t count=frameWords(words,room,from.iova,s.at.iova+(picture-1)*bytes,s.width,s.height,s.row,g->setup.caches,right,down);
+    const uint32_t turn=s.turn++&1;
+    auto *const words=static_cast<uint32_t *>(s.words.mapping())+turn*room;
+    const uint32_t count=frameWords(words,room,from.iova,s.at.iova+(picture-1)*bytes,s.width,s.height,s.row,g->setup.caches,right,down,place);
     barrier();
     /* It only reads the frame. That it counts as a writer has whoever draws to it next wait for the copy. */
     const struct {GpuSubmit submit;GpuIb ib;GpuSurfaceUse use;} request={{s.queue.handle,1,1,0,0},
-        {s.wordsAt.iova+place*room*4,count,GpuIbBegins},{from.handle,GpuSurfaceRead|GpuSurfaceWrite,0}};
+        {s.wordsAt.iova+turn*room*4,count,GpuIbBegins},{from.handle,GpuSurfaceRead|GpuSurfaceWrite,0}};
     static_assert(sizeof request==sizeof(GpuSubmit)+sizeof(GpuIb)+sizeof(GpuSurfaceUse));
     uint64_t value=0;
     const IOReturn status=count>room?kIOReturnNoResources:g->device.submit(s.client,&request,sizeof request,&value);

@@ -48,6 +48,20 @@ class AdrenoTests(unittest.TestCase):
     def test_picture_beside_its_place(self):
         self.run_host(ROOT / "tests/display/shift.cpp")
 
+    def test_picture_of_another_size(self):
+        self.run_host(HERE / "place.cpp")
+
+    def test_sizes_are_offered_only_when_asked(self):
+        """At the start the system hears that nothing is scaled. Other limits come from one place, behind the switch, and only root writes that."""
+        source = (ROOT / "drivers/display/SurfaceDisplay.cpp").read_text()
+        self.assertEqual(source.count('"RGBLayer_MinScaleFraction", 1)'), 2)        # the panel's and the external display's
+        self.assertEqual(source.count('"RGBLayer_MaxScale", 1)'), 2)
+        self.assertEqual(source.count('"RGBLayer_MinScaleFraction"'), 3)
+        self.assertEqual(source.count("publishSizes(display, wanted)"), 1)
+        self.assertEqual(source.count("publishSizes("), 2)
+        self.assertEqual(source.count("static unsigned sizesOn;"), 1)
+        self.assertNotIn("ANYBODY", next(line for line in source.splitlines() if line.startswith("SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_sizes")))
+
     def test_rate_change(self):
         self.run_host(ROOT / "tests/display/rate.cpp")
 

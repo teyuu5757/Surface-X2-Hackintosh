@@ -1,0 +1,119 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+the neural engine: every plan of an Espresso network has a context of its own
+
+The service loaded all Espresso networks into one context, and Espresso keeps something there of a network whose file says that the types of its model have to be preserved
+("analysis_to_preserve_mil_types"). After one of those, others cannot be loaded any more: "Invalid state: Input blob type 2 and output blob type 0 don't match". Measured on a Mac with
+macOS 27.2: 26 of the system's 462 networks do that, and 49 are hit by it, until the service has rested and gives its context back. None of them is in the log of the Surface (27.3-1.1.3).
+
+Now a plan is made in a context of its own, which goes with it. Nothing is left that one network could leave to another, and at rest there is no context to give back. An empty context
+takes 0.6 KiB and 0.4 us; with the 24 networks that the Surface uses, loading, calculating, memory and threads are the same as with one for all (measured on the same Mac).
+
+tests/npu/context.mm.
+
+--- a/ane_bridge/X1EAneEspressoCpu.hpp
++++ b/ane_bridge/X1EAneEspressoCpu.hpp
+@@ -73,7 +73,6 @@
+     int (*change_blob_shape)(EspressoNetHandle, const char *, int, int, int, int, int) = nullptr;
+     int (*select_configuration)(EspressoNetHandle, const char *) = nullptr;     /* Surface */
+     int (*bind_buffer)(EspressoNetHandle, const char *, EspressoBuffer *, int, int, int) = nullptr;
+-    void *shared_cpu_ctx = nullptr;
+     std::mutex ctx_mu;
+     bool loaded = false;
+ 
+@@ -118,33 +117,26 @@
+                       plan_destroy && context_destroy && get_input_blob_name && get_output_blob_name &&
+                       declare_input && declare_output && query_blob_dimensions && change_blob_shape && bind_buffer;
+         }
+-        if (ok_syms && !shared_cpu_ctx) {
+-            const char *gpu_env = getenv("X1E_ESPRESSO_GPU");
+-            if (gpu_env && atoi(gpu_env) > 0) {
+-                shared_cpu_ctx = create_context(5 /* ESPRESSO_ENGINE_METAL */, -1);
+-                fprintf(stderr, "[x1e-ane] X1E_ESPRESSO_GPU=1 create_context(5/METAL) -> %p\n", shared_cpu_ctx);
+-            }
+-            if (!shared_cpu_ctx) {
+-                shared_cpu_ctx = create_context(0 /* ESPRESSO_ENGINE_CPU */, -1);
+-            }
++        return ok_syms;
++    }
++
++    /* Surface: one for every plan, for a network can leave something in it that keeps others out. Destroyed with the last that holds it, which has to have destroyed its plan before. */
++    std::shared_ptr<void> new_context() const {
++        void *ctx = nullptr;
++        const char *gpu_env = getenv("X1E_ESPRESSO_GPU");
++        if (gpu_env && atoi(gpu_env) > 0) {
++            ctx = create_context(5 /* ESPRESSO_ENGINE_METAL */, -1);
++            fprintf(stderr, "[x1e-ane] X1E_ESPRESSO_GPU=1 create_context(5/METAL) -> %p\n", ctx);
+         }
+-        return ok_syms && shared_cpu_ctx != nullptr;
++        if (!ctx) ctx = create_context(0 /* ESPRESSO_ENGINE_CPU */, -1);
++        const auto destroy = context_destroy;
++        return ctx ? std::shared_ptr<void>(ctx, [destroy](void *p) { destroy(p); }) : nullptr;
+     }
+ 
+     bool ensure() {
+         std::lock_guard<std::mutex> lk(ctx_mu);
+         return ensure_locked();
+     }
+-
+-    bool reclaim_idle_context() {
+-        std::lock_guard<std::mutex> lk(ctx_mu);
+-        if (shared_cpu_ctx && context_destroy) {
+-            context_destroy(shared_cpu_ctx);
+-            shared_cpu_ctx = nullptr;
+-            return true;
+-        }
+-        return false;
+-    }
+ };
+ 
+ static inline EspressoCpuApi &g_espresso_cpu_api() {
+@@ -167,6 +159,7 @@
+     };
+ 
+     struct SubPlan {
++        std::shared_ptr<void> ctx;          /* Surface: the plan's own */
+         void *plan = nullptr;
+         EspressoNetHandle net = {};
+         std::vector<BlobSpec> inputs;
+@@ -277,7 +270,8 @@
+             fail_reason = "Espresso C API unavailable";
+             return false;
+         }
+-        void *new_plan = api.create_plan(api.shared_cpu_ctx, 0);
++        const auto new_ctx = api.new_context();
++        void *new_plan = new_ctx ? api.create_plan(new_ctx.get(), 0) : nullptr;
+         if (!new_plan) {
+             fail_reason = "espresso_create_plan failed";
+             return false;
+@@ -376,6 +370,7 @@
+         }
+ 
+         auto sp = std::make_unique<SubPlan>();
++        sp->ctx = new_ctx;
+         sp->plan = new_plan;
+         sp->net = new_net;
+         sp->shape_key = make_shape_key(sp_inputs);
+--- a/ane_system/x1e_aned.mm
++++ b/ane_system/x1e_aned.mm
+@@ -1885,20 +1885,6 @@
+             didFree = true;
+         }
+         espsToEvict.clear();
+-        if (daemonIdle) {
+-            size_t totalSubplans = 0u;
+-            {
+-                std::lock_guard<std::mutex> lk(g_cache().mu);
+-                for (const auto &kv : g_cache().byId) {
+-                    if (kv.second.esp_plan) totalSubplans += kv.second.esp_plan->active_subplan_count();
+-                }
+-            }
+-            if (totalSubplans == 0u) {
+-                if (x1e_ane::g_espresso_cpu_api().reclaim_idle_context()) {
+-                    didFree = true;
+-                }
+-            }
+-        }
+         if (!npusToRelease.empty()) {
+             auto &st = x1e_ane::g_state();
+             std::lock_guard<std::mutex> lk(st.mu);

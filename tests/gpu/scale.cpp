@@ -131,54 +131,5 @@ int main() {
         for (unsigned i=0;i<3;i++) step(s,50000);
         s.set(Governor::Balanced);assert(step(s,50000)==9);s.set(Governor::Saver);assert(step(s,50000)==3);
     }
-    {   // debug.surface_gpu_desk. With a program at work, or off, it is the rule as it was, in every window.
-        constexpr unsigned all[]={0,310000,410000,572000,760000,820000,915000,1070000,1185000,1350000};
-        Governor one,two;
-        unsigned now=1000000,seed=1;
-        const auto random=[&](unsigned most) {seed=seed*1103515245u+12345u;return (seed>>8)%most;};
-        for (unsigned i=0;i<2000000;i++) {
-            const unsigned wall=1+random(90000),busy=random(3) ? random(wall+1):0,top=1+random(9);
-            const int heat=random(50) ? int(400+random(600)):Heat::none;
-            const bool rouse=!random(9),lift=!random(20);
-            const Desk::Seen seen{0,random(1000000)*1000ull};
-            now+=wall;
-            assert(one.next(busy,wall,now,heat,top,all,rouse,lift)==two.next(busy,wall,now,heat,top,all,rouse,lift,&seen));
-            assert(one.held==two.held && one.until==two.until && one.cap==two.cap && !two.desk.known);
-            one.level=two.level=1+random(9);
-        }
-        // The same pictures seen at any row ask for the same: 1.7 ms at 1350 MHz in each 8.33, and none may take more than AIM.
-        constexpr unsigned aims[]={1000,2000,3000,4000,8000};
-        for (const unsigned aim:aims) for (unsigned at=3;at<=9;at++) {
-            Governor g;
-            const uint64_t job=1700ull*1350000;
-            g.level=at;
-            const Desk::Seen seen{aim,job};
-            for (unsigned i=0;i<100;i++) {now+=50000;g.level=g.next(unsigned(6*job/all[g.level]),50000,now,400,9,all,false,false,&seen);}
-            const auto enough=[&](unsigned row) {return job/all[row]<=aim && 6*job/all[row]<=25000;};
-            assert(g.level==9 || enough(g.level));
-            assert(g.level<3 || !enough(g.level-2));              // not two rows more than that needs
-            assert(!g.held && g.desk.known);
-        }
-        // The lit lock screen of 27.3-1.1.3: 1.6 and 1.3 ms for each of 100 pictures a second, on the panel's beat with every sixth left out. Windows of 50 ms have five or six of
-        // them, one now and then seven. By the mean that is 29 % at 1350 MHz, so 783 MHz would do; by the fullest window it stayed at 1350.
-        {
-            Governor g;
-            g.level=9;
-            const uint64_t big=1600ull*1350000,both=2900ull*1350000;
-            unsigned most=0;
-            for (unsigned i=0;i<200;i++) {
-                now+=50000;
-                const unsigned pictures=i%4==3 ? 7:i%4==1 ? 4:5;
-                const Desk::Seen seen{4000,big};
-                g.level=g.next(unsigned(pictures*both/all[g.level]),50000,now,400,9,all,false,false,&seen);
-                if (i>=70 && g.level>most) most=g.level;
-            }
-            assert(most>=5 && most<=6);                            // 820 or 915 MHz: with some room, and no going to and fro
-            // And when much more comes, one window is enough.
-            now+=50000;
-            const Desk::Seen seen{4000,big};
-            assert((g.level=g.next(45000,50000,now,400,9,all,false,false,&seen))==9);
-        }
-    }
     puts("PASS frequency by load, held through a drag, capped by temperature with 3 degrees back, 572 MHz without a reading");
 }

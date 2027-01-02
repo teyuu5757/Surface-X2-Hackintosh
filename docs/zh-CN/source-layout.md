@@ -64,6 +64,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
     - `sysctl debug.surface_gpu_price=1` 开始统计把一个任务交给 GPU 要花处理器多少时间，`=0` 停止，读取可以看到结果：途中每把锁等了多久、拿了多久，每个寄存器花了多久，提交和中断各在哪个核上（`turnip/patches/0025`）。启动时是关的。
     - `sysctl debug.surface_gpu_most=N` 把 GPU 的时钟限制在九档中的某一档以内（1 是 310 MHz，4 是 760，9 是 1350，即不限制），用来量每一档的代价。启动时是 9。
     - `drivers/display/PanelShift.h` 每三分钟把整个画面移动一点，最多三个像素，减少 OLED 的损耗。这是 GPU 在为面板复制每一帧时做的，不为它写任何显示引擎的寄存器，鼠标指针跟着一起走。`sysctl debug.surface_shift=1` 打开，0 关闭，启动时是关的。
+    - 与面板尺寸不同的画面：`drivers/display/FramePlace.h` 决定它放在哪里。较小的逐像素放在正中；如果系统给它在面板上的尺寸不同，GPU 在拷贝时缩放（`RingChecks.h`），没有 GPU 时由处理器缩放（`Stretch.h`）；指针所在的图层没有缩放器，由处理器缩放。其余为黑。`sysctl debug.surface_sizes=1`（只有 root 能改，每次开机都是关的）告诉系统显示器能缩放，系统才会提供更大的文字或更多空间；画面能否显示与它无关。日志会计数（`M7 turnip other`）。
   - `driver.sums` 是驱动包各文件的校验值。驱动有自己的编号（`platform/Version.h` 的 `SURFACE_DRIVER_ID`），只有文件变了才换编号，并同时更新这份校验值。
 - `diagnostics/turnip_report.py` 读 GPU 的日志和 `SurfaceTurnip.app` 的输出，`diagnostics/drag_report.py` 读 SurfaceDrag 的结果，`diagnostics/diskspeed.c` 测硬盘速度，`diagnostics/fill.c` 占满内存，`diagnostics/smallwork.c` 和 `smallwork_best.c` 测系统调用、新建线程这类小操作，`diagnostics/forget.c` 检查各核心有没有真的忘掉作废的地址，`diagnostics/gpuhang.m` 故意把 GPU 卡死，`diagnostics/deepfilm.m` 编码一段 10 位 HDR 视频并检查结果。`diagnostics/energy.sh` 在空闲、全部处理器和 GPU 有负载时读芯片的电量计数，也可以和电池的计量对比，`diagnostics/gpuwork.m` 是其中的 GPU 负载。
 - `diagnostics/pages.c` 用很多线程核对内存的内容和写保护，改过内核的缺页或页表代码后要跑。
@@ -110,6 +111,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - 蓝牙串口：`drivers/bluetooth/BluetoothSpeed.h` 把速度从 115200 提到 320 万波特，不行就退回，关机前调回原速；`BluetoothLine.h` 让发送和接收同时进行，并在芯片休眠时先唤醒再发。谁在用 2.4 GHz 由 `platform/Shared.h` 的 `air` 告诉蓝牙。
 - 芯片电量计数：`platform/EnergyMeter.h` 读芯片自己的能量计数器，两次读数之差除以时间就是功率，接着电源也能读；`EnergySwitch.h` 是它的开关 `debug.surface_power`，每次开机都是关的。第一次由 root 打开，全部读取都通过后在磁盘上留下记号，以后普通用户也能打开，例如控制中心；只读这个名字不会打开它。只读，不碰旁边存放功率上限的那一块。第一次读每个位置之前，先把地址写进磁盘上的文件。
 - 链路休息的比例：`platform/LinkSleep.h` 在大约二十秒内、以不均匀的间隔看 4000 次内置硬盘或 Wi-Fi 卡所在 PCI Express 端口的状态，给出每种状态出现的次数。`LinkSwitch.h` 是提问的入口：`sysctl debug.surface_links=disk` 或 `=radio`，只有 root 能用。提问之前不映射也不读任何寄存器；只读这个名字，得到的是上一次的结果。只读不写，每次看之前先确认端口的时钟在运行，第一次看每一页之前先在磁盘上的文件里写一个字。
+- 试用字条：`platform/TrialNote.h`。驱动在做可能让机器停住的一步之前，先在磁盘上写一个字；下次启动看到这个字，就不再做这一步。核对通过以后，驱动还会说明：如果系统正常关机，字条应改成什么；内核宣布关机时写入，那时还没有卸载任何卷。这样，新版第一次启动后很快重启，不会被当成死机。处理器频率和内置硬盘用它，因为这两处原来会永久放弃。真的死机以后，处理器频率的驱动会再试一次，再失败则这一版不再尝试。
 - 触控：`drivers/touch/Touch.h` 从面板的报告里取出每根手指，`TouchDriver.h` 交给系统。`Gestures.h` 只认一个手势：单指沿右边缘上下滑动调亮度；边缘上的点击和向里滑会把按下的时间和位置补给系统。`TouchPace.h` 决定多久看一次面板（有手指时 2 毫秒，否则 8 毫秒），以及出错后可以重新启动几次。
   - 驱动在 `SurfaceTouchScreen` 上公开一个数 `SurfaceTaps`：开机后一共放下过几次手指，没有位置，也不进日志。订阅它的程序会收到通知，屏幕键盘用它知道“刚刚有手指碰了屏幕”。
 - `platform/LineTrust.h` 让 Wi-Fi、蓝牙和触屏用中断通知驱动，并核对中断是否可靠；不可靠时照旧定时查看。

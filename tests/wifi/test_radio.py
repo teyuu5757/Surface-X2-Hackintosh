@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import plistlib
+import re
 import sys
 import subprocess
 import tempfile
@@ -15,6 +16,18 @@ import services as svc
 
 
 class Radio(unittest.TestCase):
+    def test_one_wifi_port(self):
+        """27.3-1.1.3: networksetup listed awdl0 as a second Wi-Fi. Hidden is the interface of awdl0 alone, and before anybody is told of it."""
+        source = (Path(__file__).resolve().parents[2] / "drivers/wifi/X1EEthernet.cpp").read_text()
+        code = re.sub(r"//[^\n]*", "", source)
+        start = code[code.index("bool X1EEthernet::start("):code.index("void X1EEthernet::stop(")]
+        awdl = re.search(r"if \(fIsAwdl\) \{([^{}]*IO80211P2PInterface[^{}]*)\} else \{([^{}]*)\}", start)
+        self.assertEqual(re.findall(r"(\S*)setProperty\(\"Hidden(\w+)\", (\w+)\)", code), [("fInterface->", "Interface", "true")])
+        self.assertIn('fInterface->setProperty("HiddenInterface", true);', awdl[1])
+        self.assertNotIn("Hidden", awdl[2])
+        self.assertLess(start.index("attachInterface("), start.index("HiddenInterface"))
+        self.assertLess(start.index("HiddenInterface"), start.index("fInterface->registerService("))
+
     def test_line(self):
         with tempfile.TemporaryDirectory() as scratch:
             test = Path(scratch) / "line"

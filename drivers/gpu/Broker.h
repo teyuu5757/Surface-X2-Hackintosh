@@ -29,6 +29,8 @@ struct FrameSource {
     void (*drop)(void *)=nullptr;
     uint64_t (*segment)(void *,uint64_t,unsigned &)=nullptr;
     unsigned layout=0; // display-validated BGRA, &BGA linear or &BGA tile accounting
+    // 27.3-1.1.4: a picture of another size than the panel's, where on it it goes, and how large it is there (drivers/display/FramePlace.h). No width: it is the panel's.
+    unsigned width=0,height=0,row=0,left=0,top=0,shownWidth=0,shownHeight=0;
 };
 // One immutable acquisition record per display route. No glyphs, surface IDs,
 // desktop pixels or absolute buffer addresses in the journal.

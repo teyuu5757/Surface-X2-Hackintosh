@@ -21,5 +21,12 @@ int main()
     assert(!s.meanWait() && !s.late);
     s.wait(4000, true); s.wait(6000, true); s.wait(1000000, false);
     assert(s.waits == 3 && s.late == 1 && s.waitPeak == 1000000 && s.meanWait() == (4000 + 6000 + 1000000) / 3 && s.frames == 2000003);
+    // 27.3-1.1.4: pictures of another size than the panel's.
+    s.other(1, 2868, 1792, 0x42475241, 6, 128);
+    assert(s.centred == 1 && !s.refused && s.size == (2868u << 16 | 1792) && s.format == 0x42475241 && s.told == (6u << 16 | 128));
+    s.other(0, 1ull << 40, 70000, 7, -1, -2);
+    assert(s.centred == 1 && !s.scaled && s.refused == 1 && s.size == 0xffffffff && s.format == 7 && s.told == 0xfffffffe);
+    s.other(2, 3240, 2160, 0x42475241, 0, 0);
+    assert(s.centred == 1 && s.scaled == 1 && s.refused == 1 && !s.told);
     puts("PASS the display's counts");
 }
