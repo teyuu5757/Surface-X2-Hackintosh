@@ -165,12 +165,14 @@ static void IOLockUnlock(IOLock *l) { assert(l->held); l->held = false; }
 volatile uint32_t surface_clock_slow, surface_clock_wanted;
 static unsigned bursts, burstFrom, burstTo, burstOther;     // the clocks before and after the second cluster's third core has asked, and the first cluster's
 // The scheduler's call (osfmk/arm/machine_routines.h, kern_types.h): only what the driver uses of it.
-enum perfcontrol_event { CONTEXT_SWITCH = 1, IDLE = 11 };
+enum perfcontrol_event { CONTEXT_SWITCH = 1, IDLE = 11, QUANTUM_EXPIRY = 1 };
+enum perfcontrol_class_t { PERFCONTROL_CLASS_IDLE = 1, PERFCONTROL_CLASS_BACKGROUND = 4, PERFCONTROL_CLASS_UTILITY = 5, PERFCONTROL_CLASS_UI = 7 };
 enum { SCHED_PERFCONTROL_CALLBACKS_VERSION_5 = 5 };
-struct perfcontrol_thread_data;
+struct perfcontrol_thread_data { uint32_t energy_estimate_nj; perfcontrol_class_t perfctl_class; };
 struct perfcontrol_cpu_counters;
 typedef void (*sched_perfcontrol_csw_t)(perfcontrol_event, uint32_t, uint64_t, uint32_t, perfcontrol_thread_data *, perfcontrol_thread_data *, perfcontrol_cpu_counters *, uint64_t *);
-struct sched_perfcontrol_callbacks { unsigned long version; sched_perfcontrol_csw_t csw; };
+typedef void (*sched_perfcontrol_state_update_t)(perfcontrol_event, uint32_t, uint64_t, uint32_t, perfcontrol_thread_data *, uint64_t *);
+struct sched_perfcontrol_callbacks { unsigned long version; sched_perfcontrol_csw_t csw; sched_perfcontrol_state_update_t state_update; };
 static sched_perfcontrol_callbacks heard;
 static unsigned registered;
 static void sched_perfcontrol_register_callbacks(sched_perfcontrol_callbacks *c, unsigned long size) { assert(!size && (!c || (c->version == 5 && c->csw))); heard = c ? *c : sched_perfcontrol_callbacks{}; hw.listens = c; registered += c != nullptr; }

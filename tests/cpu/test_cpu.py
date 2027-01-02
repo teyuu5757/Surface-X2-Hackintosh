@@ -28,7 +28,7 @@ def driver_program():
     measure = body[body.index("// On the core itself, with interrupts off"):body.index("bool SurfaceCPU::mark(")]
     body = body.replace(measure, "").replace("private:", "public:").replace('__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));', "hz = 19200000;")
     body = re.sub(r'__asm__ volatile\("dsb sy".*?;', "", body)
-    program = f'#include "{HERE}/machine.inc"\n#include "{ROOT}/drivers/cpu/CpuScale.h"\n#include "{ROOT}/drivers/cpu/Scmi.h"\n#include "{ROOT}/drivers/cpu/IdleClock.h"\n#include <cstdlib>\n#include <new>\n'
+    program = f'#include "{HERE}/machine.inc"\n#include "{ROOT}/drivers/cpu/CpuScale.h"\n#include "{ROOT}/drivers/cpu/Scmi.h"\n#include "{ROOT}/drivers/cpu/IdleClock.h"\n#include "{ROOT}/drivers/cpu/BackWork.h"\n#include <cstdlib>\n#include <new>\n'
     program += re.sub(r'#include <.*|extern "C" void sched.*', "", (ROOT / "drivers/cpu/CorePick.h").read_text()).replace("#pragma once", "")
     program += re.sub(r'#include <.*', "", (ROOT / "drivers/cpu/QuietNote.h").read_text()).replace("#pragma once", "")
     return program + body + "\nstatic void *workBase;\n" + (HERE / "machine_main.inc").read_text()
@@ -55,15 +55,23 @@ class CpuTests(unittest.TestCase):
             # Real threads, an end and a new beginning again and again, with a tool that finds memory that two use at once.
             subprocess.run(["clang++", "-std=c++17", "-O1", "-w", "-DTHREADS", "-fsanitize=thread", str(HERE / "idle.cpp"), "-o", str(binary)], check=True)
             self.assertIn("idle clock: ok", subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout)
-        # What the scheduler's call does not do: in the driver's part of it there is one line, and in the header nothing that waits, allocates or writes to the journal.
+        # What the scheduler's calls do not do: in the driver's part of them there is nothing but the two headers' own, and in those nothing that waits, allocates or writes to the journal.
         driver = (ROOT / "drivers/cpu/SurfaceCPU.cpp").read_text()
-        body = driver[driver.index("void SurfaceCPU::changed("):]
-        self.assertEqual(body[body.index("{"):body.index("\n}\n")].strip("{ \n"), "told->drop.changed(cpu, event == IDLE, now);")
+        bodies = [driver[driver.index(f"void SurfaceCPU::{name}("):].split("\n}\n")[0].split("\n{\n")[1] for name in ("changed", "updated")]
+        self.assertEqual([set(re.findall(r"(\w+(?:\(|\.))", body)) for body in bodies],
+                         [{"__atomic_load_n(", "if (".replace(" ", ""), "drop.", "back.", "changed(", "behindOthers("} - {"if("}, {"__atomic_load_n(", "drop.", "back.", "changed(", "behindOthers("}])
         bells = driver[driver.index("struct Bells {"):driver.index("struct Still {")]
         self.assertEqual(bells.count("->set("), 2)
-        header = re.sub(r"//.*", "", (ROOT / "drivers/cpu/IdleClock.h").read_text())
+        header = re.sub(r"//.*", "", (ROOT / "drivers/cpu/IdleClock.h").read_text() + (ROOT / "drivers/cpu/BackWork.h").read_text()).replace("__atomic_thread_fence", "")
         for word in ("IODelay", "IOSleep", "IOLock", "IOLog", "line(", "new ", "alloc", "thread_"):
             self.assertNotIn(word, header + re.sub(r"//.*", "", bells), word)
+
+    def test_back_work(self):
+        """What threads in the background had of a core (back.cpp), and the same with a tool that finds memory that two use at once."""
+        with tempfile.TemporaryDirectory() as directory:
+            for flags in (["-O2", "-Wall", "-Wextra", "-Werror"], ["-O1", "-fsanitize=thread"]):
+                subprocess.run(["clang++", "-std=c++17", *flags, str(HERE / "back.cpp"), "-o", f"{directory}/back"], check=True)
+                self.assertIn("background: ok", subprocess.run([f"{directory}/back"], check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout)
 
     def test_call_trial(self):
         """The emulator's test of the scheduler's call (call_trial.py) still finds its places in the driver and in the collection, and its mistake is the one of 27.3-1.1.14."""
@@ -186,14 +194,19 @@ int main(void)
         event, = re.findall(r"typedef enum perfcontrol_event \{.*?\} perfcontrol_event;", (ROOT / "refs/xnu-12377/osfmk/kern/kern_types.h").read_text(), re.S)
         header = (ROOT / "refs/xnu-12377/osfmk/arm/machine_routines.h").read_text()
         call, = re.findall(r"typedef void \(\*sched_perfcontrol_csw_t\)\(.*?\);", header, re.S)
+        update, = re.findall(r"typedef void \(\*sched_perfcontrol_state_update_t\)\(.*?\);", header, re.S)
+        about, = re.findall(r"struct perfcontrol_thread_data \{.*?\n\};", header, re.S)
+        classes, = re.findall(r"typedef enum perfcontrol_class \{.*?\} perfcontrol_class_t;", (ROOT / "refs/xnu-12377/osfmk/kern/kern_types.h").read_text(), re.S)
         fields, = re.findall(r"struct sched_perfcontrol_callbacks \{(.*?)\n\};", header, re.S)
         names = re.findall(r"(\w+);", re.sub(r"/\*.*?\*/", "", fields, flags=re.S))
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "type.c"
-            source.write_text("#include <stdint.h>\nstruct perfcontrol_thread_data; struct perfcontrol_cpu_counters;\n" + event + "\n" + call +
-                              "\nunsigned long type(void) { return __builtin_ptrauth_type_discriminator(sched_perfcontrol_csw_t); }\n")
+            source.write_text("#include <stdint.h>\n#include <stddef.h>\nstruct perfcontrol_cpu_counters; typedef void *perfcontrol_state_t; typedef uint64_t perfcontrol_thread_flags_mask_t;\n" + event + "\n" + classes + "\n" + about + "\n" + call + "\n" + update +
+                              "\nunsigned long type(void) { return __builtin_ptrauth_type_discriminator(sched_perfcontrol_csw_t); }\n"
+                              "unsigned long second(void) { return __builtin_ptrauth_type_discriminator(sched_perfcontrol_state_update_t); }\n"
+                              "unsigned long place(void) { return 0x1000 + offsetof(struct perfcontrol_thread_data, perfctl_class); }\n")
             text = subprocess.run(["xcrun", "clang", "-target", "arm64e-apple-macos14", "-fptrauth-intrinsics", "-fptrauth-calls", "-O1", "-S", "-o", "-", source], check=True, stdout=subprocess.PIPE, text=True).stdout
-        kind = int(re.search(r"mov\s+w0, #(\d+)", text)[1])
+        kind, second, place = (int(n) for n in re.findall(r"mov\s+w0, #(\d+)", text))
         # The kernel's last call in there is this one, and it takes it from the tenth place of the table.
         switch = code("_machine_switch_perfcontrol_context", 79 * 4)
         self.assertEqual(int(re.findall(r"mov\s+x17, #(0x[0-9a-f]+).*\n.*blraa\s+x\d+, x17", switch)[-1], 16), kind)
@@ -203,9 +216,14 @@ int main(void)
         self.assertEqual(set(re.findall(r"mrs\s+x\d+, (\w+)", switch)), {"TPIDR_EL1"})
         # And in our driver: that number, and then the signature by the key for functions.
         words = test_hooks.words(COLLECTION.read_bytes(), "org.surfacedarwin.driver.SurfaceCPU")
-        sign = [i for i, w in enumerate(words) if w == 0xd2800011 | kind << 5]
-        self.assertTrue(sign, "the collection has an older driver" if b"surface_idle_clock" not in COLLECTION.read_bytes() else "not signed for this call")
-        self.assertTrue(any(w & 0xfffffc00 == 0xdac10000 and w >> 5 & 31 == 17 for i in sign for w in words[i:i + 6]))
+        for number, name in (kind, b"surface_idle_clock"), (second, b"surface_background"):
+            sign = [i for i, w in enumerate(words) if w == 0xd2800011 | number << 5]
+            self.assertTrue(sign, "the collection has an older driver" if name not in COLLECTION.read_bytes() else "not signed for this call")
+            self.assertTrue(any(w & 0xfffffc00 == 0xdac10000 and w >> 5 & 31 == 17 for i in sign for w in words[i:i + 6]))
+        # The second call, for a thread that goes on (BackWork.h): the same, from the place behind the first. And where the class of a thread is.
+        update = code("_machine_switch_perfcontrol_state_update", 200)
+        self.assertEqual(int(re.findall(r"mov\s+x17, #(0x[0-9a-f]+).*\n.*blraa\s+x\d+, x17", update)[-1], 16), second)
+        self.assertEqual((names.index("state_update"), place), (10, 0x1004))
 
     @unittest.skipUnless(KERNEL.is_file(), "needs the linked kernel")
     def test_account(self):

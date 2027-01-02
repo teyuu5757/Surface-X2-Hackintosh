@@ -18,7 +18,7 @@
 // INSIDE, in one order for all (SEQ_CST): so a core is either waited for or finds it closed. One that has loaded the call before and comes much later, a core that is being started for one, finds it closed
 // as well, or, if it has begun again meanwhile, brings a time from before BASE, for the scheduler takes the time before it loads the call; then it does nothing either. No message to the cores is needed.
 //
-// A SECOND WAY OUT. The driver's look every 8 ms (look()) puts a group right that works at the lowest clock, and if a group did work of which nobody told, this is over for the whole start. REPAIRED
+// A SECOND WAY OUT. The driver's look every 8 ms (look()) puts a group right that works at the lowest clock, and if a group did work of which nobody told, three looks in a row, this is over for the whole start. REPAIRED
 // also counts a core that was just on its way to do it itself; a few are no fault.
 //
 // IO: write(group, word), the two words; relax(), somebody else has the lock; between(where), a place where another core may come in between, and only the test does something there.
@@ -43,6 +43,7 @@ template<class Io> struct IdleClock {
         uint64_t from = 0, last = 0, low = 0;       // since when it has no work; how long the last such time was; how long it stood at the lowest, added up
         uint64_t longest = 0;                       // the longest time without work since the beginning
         unsigned falls = 0, backs = 0, repaired = 0;
+        unsigned odd = 0;                           // looks in a row that found work of which nobody had told
         uint64_t seen = 0;                          // LAST at the look before
         unsigned lasts[bins] = {};                  // what LAST was at the looks, each time once: a sample, for the call itself has no time for it
     } group[groups];
@@ -65,7 +66,7 @@ template<class Io> struct IdleClock {
         limit(restUs);
         base = now;
         io.between(0);
-        for (auto &g : group) { __atomic_store_n(&g.working, (1u << each) - 1, __ATOMIC_RELAXED); g.from = g.last = g.longest = g.seen = 0; }
+        for (auto &g : group) { __atomic_store_n(&g.working, (1u << each) - 1, __ATOMIC_RELAXED); g.from = g.last = g.longest = g.seen = 0; g.odd = 0; }
         io.between(0);
         __atomic_store_n(&round, round + 2, __ATOMIC_RELEASE);
         io.between(0);
@@ -132,13 +133,17 @@ template<class Io> struct IdleClock {
             while (i + 1 < bins && us(g.last) > upTo[i]) ++i;
             ++g.lasts[i];
         }
+        // Idle since before the last look, and a core has worked in between: the group gets its clock. If the driver's own thread was held up while it read the cores' accounts, a part of the last time without
+        // work is missing in this one, and it only looks like that (seen in the emulator on a busy Mac); three looks in a row are no such accident.
+        const bool odd = !works && busy >= 25 && g.from && now > g.from && now - g.from > window + window / 4;
+        g.odd = odd ? g.odd + 1 : 0;
         if (g.written != g.target) {
             if (works) { ++g.repaired; put(g, g.target); }
-            // Idle since before the last look, and a core has worked in between.
-            else if (busy >= 25 && g.from && now > g.from && now - g.from > window + window / 4) { right = false; why = Unheard; g.may = false; put(g, g.target); }
+            else if (odd) put(g, g.target);
         }
         // Idle for long enough by now, though the time before was short.
-        else if (!works && g.may && g.target != g.lowest && g.from && now > g.from && now - g.from >= __atomic_load_n(&rest, __ATOMIC_RELAXED)) { ++g.falls; put(g, g.lowest); }
+        else if (!works && !odd && g.may && g.target != g.lowest && g.from && now > g.from && now - g.from >= __atomic_load_n(&rest, __ATOMIC_RELAXED)) { ++g.falls; put(g, g.lowest); }
+        if (g.odd >= 3) { right = false; why = Unheard; g.may = false; }
         unlock(g);
         return right;
     }
