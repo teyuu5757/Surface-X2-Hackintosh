@@ -44,8 +44,9 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_floor_patience, CTLTYPE_INT | CTLFLA
 static int startsWanted = 0;
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_clock_start, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &startsWanted, 0, sysctl_handle_int, "I", "Surface: the start of a program gets the highest clock at once");
 // 27.3-1.1.11, "sysctl debug.surface_quiet": the balanced mode by need (Governor::needs and CpuQuiet in CpuScale.h). 0: as until 27.3-1.1.9; 1: with little to do the slower group rests and the
-// faster one works at the clock that is needed; 2: and with still less the faster group rests and the slower one works. 1 after every start since 27.3-1.1.12.
-static int quietWanted = 1;
+// faster one works at the clock that is needed; 2: and with still less the faster group rests and the slower one works. 1 after every start since 27.3-1.1.12,
+// and 2 since 27.3-1.1.18: beside a film the cores took 1959 mW with 0, 1081 with 1 and 675 with 2, and no picture more was late (measured, 27.3-1.1.17).
+static int quietWanted = 2;
 static int quietSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
     const int now = __atomic_load_n(&quietWanted, __ATOMIC_RELAXED);
