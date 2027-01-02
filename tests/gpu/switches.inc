@@ -32,7 +32,7 @@ static size_t price(char *text,size_t room) {return size_t(snprintf(text,room,"o
 }
 #include "../../drivers/gpu/GpuEase.h"
 #include "../../drivers/gpu/GpuOff.h"
-namespace m7 { inline unsigned lineWish=0,mostWish=9,easeWish=0,offWished=300,offHand=0; inline int lineNow=0,offSteadyWished=1; inline unsigned offNapWished=0; }
+namespace m7 { inline unsigned lineWish=0,mostWish=9,easeWish=0,offWished=300,offHand=0; inline int lineNow=0,offSteadyWished=1,offDarkWished=1; inline unsigned offNapWished=0; }
 // switches
 
 struct struct_wakes {uint32_t count,sum,most;};
@@ -51,7 +51,8 @@ static int ask(const char *name,const char *value,std::string *out=nullptr)
 
 int main()
 {
-    assert(all.size()==12);
+    assert(all.size()==13);
+    assert(!ask("surface_gpu_off_dark","0") && !m7::offDarkWished && ask("surface_gpu_off_dark","2")==EINVAL && !ask("surface_gpu_off_dark","1") && m7::offDarkWished==1);
     for (const char *us:{"50","180","250","0"}) assert(!ask("surface_gpu_off_nap",us) && m7::offNapWished==unsigned(atoi(us)));
     for (const char *wrong:{"1","49","251","-180"}) assert(ask("surface_gpu_off_nap",wrong)==EINVAL && !m7::offNapWished);
     std::string text;
