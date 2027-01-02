@@ -330,6 +330,8 @@ void SurfaceNVMe::listen()
     __asm__ volatile("dsb sy" ::: "memory");
     x1e_klog_cap = W::pages * W::page;
     kept = platform.shared();
+    // For the GPU's driver, which asks whether its rest was what ended the last start (GpuOff.h, OffWord).
+    if (kept) surface6::Shared::store(const_cast<surface6::Shared *>(kept)->crashes, words.before.times << 8 | (words.before.state == 2 ? words.before.kind & 255 : 0));
 #if M5_PORT == 2
     static surface6::Shared stand;
     static const char waits[] = "Surface M61 a line that waits for the next beat\n";
@@ -377,7 +379,8 @@ void SurfaceNVMe::crashed()
         for (unsigned i = 0; i < n; ++i) { char c; if (ml_nofault_copy(vm_offset_t(s->lines + i), vm_offset_t(&c), 1) != 1) break; say(c); }
     }
     (void)d->reader.settle(2000000);
-    (void)d->words.write(x1e_klog_buf, x1e_klog_cap, x1e_klog_pos, 1, surface6::uptimeMs(), SURFACE_VERSION, Reader::dataBytes / W::page,
+    // KIND 2: a processor was at a register of the GPU's that may have been without power.
+    (void)d->words.write(x1e_klog_buf, x1e_klog_cap, x1e_klog_pos, d->kept && surface6::Shared::read(d->kept->gpuAt) ? 2 : 1, surface6::uptimeMs(), SURFACE_VERSION, Reader::dataBytes / W::page,
                          [d](unsigned i, const uint8_t *from) { memcpy(d->data(0) + i * W::page, from, W::page); },
                          [d](uint64_t at, unsigned n) { return d->reader.last(at, n, 3000000); });
 }

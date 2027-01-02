@@ -64,6 +64,8 @@ struct Shared {
     unsigned lineBytes;
     unsigned inputAt, calm;     // 27.3-1.1.11: when somebody has touched the display or moved the pointer last, in milliseconds of uptime (InputSign.h); the processors have been lowered (SurfaceCPU.cpp)
     const void *diskSleeps;     // 27.3-1.1.14: while the internal disk may be in its deep rest, whom to wake when somebody touches the machine (SurfaceNVMe.cpp, InputSign.h). Else null
+    unsigned gpuAt;             // 27.3-1.1.20: how many are just now at a register of the GPU that may be without power (GpuDriver.h, Touch). Who gets no answer stays there
+    unsigned crashes;           // and how many crashes the disk's driver has kept, times 256, with the kind of the last one: 1, or 2 if GPUAT was not 0 then (SurfaceNVMe.cpp, LastWords.h)
     unsigned litAt;             // 27.3-1.1.8: when the display began to come on last, in milliseconds of uptime, before its first picture (SurfaceDisplay.cpp). X1EWifi.cpp looks
 
     // 27.3-1.1.21, both for a machine that sleeps. BATTERYHOLD: what keeps it awake until somebody looks after the battery (SleepHold.h; SurfaceOff.cpp makes it, SurfaceSAM.cpp lets go of it). NAP: asked at each

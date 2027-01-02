@@ -158,6 +158,8 @@ uint32_t revive(bool blame,Report &,Given &);
 // Whether the GPU may switch itself off between two jobs (../GpuOff.h). Before revive(), which begins with it; the jobs then tell both halves of the
 // CP where their ring's record is (hardware/0011).
 void rests(bool on);
+// How long nobody asks for a GPU that has dropped a write because it was off, in microseconds; 0: all the time until it is there (hardware/0012). Any thread.
+void naps(uint32_t us);
 // The interrupt that the GPU raises at the end of each job and of each switch of rings. The Surface's driver never took it: it looks every
 // millisecond while there is work and every 4 without, and a program that waits looks every millisecond. With four rings a job that waits for
 // another program's, as WindowServer's do for what a program has drawn, only starts when that look has come.

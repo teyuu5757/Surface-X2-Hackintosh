@@ -270,8 +270,10 @@ private:
         }
         if (n == 1) {
             run = span = 0;
-            // Two neighbours: something moves. One alone is what 60 pictures in a second have every seven seconds at 119.73 Hz.
-            if (same >= 2) { slow = false; ready_ = false; halfway = false; }
+            // Neighbours: something moves. One distance of a step alone is what 60 pictures in a second have every seven seconds at 119.73 Hz, and two in a row are a single picture between
+            // two of a film: a text cursor that blinks twice a second beside it kept the panel at 120 Hz for half of the time [measured, 27.3-1.1.19]. A third step with long refreshes costs no
+            // picture anything, for each of them ends the one under way.
+            if (same >= (slow ? 3u : 2u)) { slow = false; ready_ = false; halfway = false; }
             return;
         }
         ++run;

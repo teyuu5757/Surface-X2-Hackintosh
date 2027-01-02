@@ -95,20 +95,34 @@ class AdrenoTests(unittest.TestCase):
         self.assertNotIn("kCGConfigurePermanently", agent)
         self.assertNotIn("kCGConfigureForSession", agent)
 
-    def test_refresh_follows_only_when_asked(self):
-        """Off after every start, and only root may switch it on; the first time it is proven before it is used."""
+    def test_refresh_follows_word(self):
+        self.run_host(ROOT / "tests/display/follow_note.cpp")
+
+    def test_refresh_follows_switch(self):
+        """On after every start, and only root may change that; each version has proven it once before it is used, as a rule before the desktop (FollowNote.h)."""
         source = (ROOT / "drivers/display/SurfaceDisplay.cpp").read_text()
-        self.assertIn("static unsigned followWanted;", source)
+        self.assertIn("static unsigned followWanted = 1;", source)
         self.assertNotIn("ANYBODY", next(line for line in source.splitlines() if line.startswith("SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_follow")))
         self.assertEqual(source.count("f.begin(pace->clock.period"), 1)
-        self.assertIn("rate->followReady && __atomic_load_n(&followWanted", source)
+        wanted = source[source.index("    const bool wanted = usable && endTimer"):]
+        for word in ("&rate->followReady", "&rate->followMay", "&followWanted"):       # proven, a word on the disk, and the switch
+            self.assertIn(word, wanted[:wanted.index("\n")])
         rate = (ROOT / "drivers/display/RateDriver.h").read_text()
-        self.assertEqual(rate.count("followReady = !ask.result;"), 1)
-        proof = rate[rate.index("    void proveFollow()\n"):rate.index("    void tellSystem()\n")]
-        self.assertLess(proof.index('DataNote::write(followNote, "trying")'), proof.index("host.proveFollow(who)"))     # a word on the disk first
-        self.assertEqual(rate.count("proveFollow();"), 1)
-        self.assertIn("m7::FollowWhy::Off && __atomic_load_n(host.followWanted, __ATOMIC_ACQUIRE) && host.shown(host.who)) proveFollow();", rate)
-        self.assertEqual(rate.count("followReady = "), 3)       # at the start, by the proof, and when the signal is lost
+        proof = rate[rate.index("    void startFollow()\n"):rate.index("    void tellSystem()\n")]
+        for steps in (("rest.ready", "followNote.read()", "== m7::FollowWhy::Off) return proveFollow(400);", "settleFollow(why);"),
+                      ("    void proveFollow(", "if (call(false)) continue;", "!followNote.begin()) return", "call(true)", "followNote.end(ask.result);", "settleFollow(ask.result)")):   # a word on the disk first
+            at = 0
+            for step in steps:
+                at = proof.index(step, at) + len(step)
+        run = rate[rate.index("    void run()\n"):rate.index("    void obey()\n")]
+        self.assertLess(run.index("prove();"), run.index("startFollow();"))
+        self.assertLess(run.index("startFollow();"), run.index("obey();"))
+        self.assertEqual((rate.count("proveFollow(400);"), rate.count("proveFollow(20);")), (1, 1))
+        self.assertEqual(rate.count("followNote.tick("), 1)
+        self.assertIn("m7::FollowWhy::Off && __atomic_load_n(host.followWanted, __ATOMIC_ACQUIRE) && host.shown(host.who)) proveFollow(20);", rate)
+        self.assertEqual(rate.count("__atomic_store_n(&followReady"), 2)       # by the word or the proof, and when it is refused
+        self.assertNotIn("followReady = ", rate.replace("bool followReady = false;", ""))
+        self.assertNotIn("followReady =", source)
 
     def test_rate_change(self):
         self.run_host(ROOT / "tests/display/rate.cpp")
@@ -219,7 +233,7 @@ class AdrenoTests(unittest.TestCase):
         # These do not begin with zeros, and are set as a whole before they are used: by begin(), or at the first call of turnipTune().
         assigned = {"Governor": "if (!tuned) {\n            governor={};", "Ladder": "ladder.begin(", "RingTrial": "rings.begin(", "LineTrial": "line.begin(",
                     "Ease": "governor={};governor.set(mode);ease.clear();"}
-        here = {"FarMemory": "FarMemory.h", "FirstLight": "Broker.h", "PowerLimit": "../../platform/Shared.h", "OffGate": "GpuOff.h"}
+        here = {"FarMemory": "FarMemory.h", "FirstLight": "Broker.h", "PowerLimit": "../../platform/Shared.h", "OffGate": "GpuOff.h", "OffWord": "GpuOff.h"}
         self.assertEqual(found, read | set(assigned) | set(here))
         for name, words in assigned.items():
             self.assertIn(words, text, name)

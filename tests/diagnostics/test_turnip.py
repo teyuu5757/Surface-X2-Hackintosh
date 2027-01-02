@@ -101,7 +101,7 @@ class TurnipReport(unittest.TestCase):
         # A GPU that switches itself off: the text is GpuOff.h's.
         words = (ROOT / "drivers/gpu/GpuOff.h").read_text()
         words = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', words[words.index("return snprintf(text,room,"):].split(";")[0])).replace("%u", "%d")
-        lines = kernel_format("M7 turnip off note=") .replace("%c", "%s") % ("?", 300, 0, 0, 7000)
+        lines = kernel_format("M7 turnip off note=") .replace("%c", "%s") % ("?", 300, 0, 0, 1, 7000)
         lines += kernel_format("M7 turnip off %s") % (words % (2, 0, 300, 900, 400, 60000, 41000, 12, 3, 140, 1, 0, 0, 0, 0, 0, 0, 390, 39000, 180, 0, 0, 0, 0, 0, 900, 800, 7000, 60, 50, 17, 2, 0, 0, 0, 0, 3, 30000, 5, 100, 250, 20, 10, 4, 0, 1, 2, 2, 9000, 0, 0, 0, 10, 0x10140), 70000)
         lines += kernel_format("M7 turnip off %s") % (words % (3, 7, 0, 900, 400, 60000, 41000, 12, 3, 140, 1, 2, 0x80000e01, 1, 0x10062, 5, 0, 390, 39000, 180, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0x80000001, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 300, 3, 3, 0, 0), 80000)
         lines += kernel_format("M7 turnip off %s") % (words % (2, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 90000, 21000, 38000, 0x10c, 0, 0, 0, 0, 0, 0, 0, 0x30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), 90000)

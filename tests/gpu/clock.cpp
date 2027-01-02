@@ -97,8 +97,8 @@ static IOReturn armcpu_spi_attach(uint32_t line,bool edge,void (*handler)(void *
     attached.line=line;++attached.times;attached.handler=handler;*readback=attached.readback;
     return attached.answer;
 }
-static unsigned lineWish=1, mostWish=9, easeWish=0, offWished=0, offHand=0;
-static int lineNow=-1, offSteadyWished=1;
+static unsigned lineWish=1, mostWish=9, easeWish=0, offWished=0, offHand=0, offNapWished=0;
+static int lineNow=-1, offSteadyWished=1, offDarkWished=1;
 // What everybody may read (GpuNote.h).
 struct GpuNote {
     static inline unsigned mhz,top,busy;
@@ -501,22 +501,54 @@ int main() {
                 }
                 surface6::shared=had;
             }
-            // What the GMU hears at its first start: nothing if nothing is wished for, or if this version has ended the machine with it.
-            for (const unsigned wish:{0u,1u,2u}) {offWished=wish;assert(!n.d.offFirstTold());}
-            offWished=300;
-            for (const char *word:{"","+300","-300","?300"}) {
-                if (*word) disk[Driver::offFile]=std::string(word)+std::string(8-strlen(word),0);else disk.erase(Driver::offFile);
-                assert(n.d.offFirstTold()==(*word=='?' ? 0u:300u));
-            }
-            disk.erase(Driver::offFile);
             assert(Driver::offBySelf());offHand=1;assert(!Driver::offBySelf());offHand=0;
             offWished=0;assert(!n.d.offWish(0) && !n.d.offWish(300));
-            assert(!disk.count(Driver::offFile) && !n.d.offNote('?',20000) && disk[Driver::offFile].substr(0,6)=="?20000");
-            assert(!n.d.offNote('+',0) && disk[Driver::offFile][0]=='+' && !n.d.offNote('?',300) && !n.d.offNote('-',300) && disk[Driver::offFile][0]=='-' && !n.d.offNote('?',300));
-            broken=true;assert(n.d.offNote('+',0)==OffState::NoNote && disk[Driver::offFile][0]=='?');broken=false;
-            // That one is still there at the next start: the machine ended while it was on.
-            assert(n.d.offNote('?',300)==OffState::Died && disk[Driver::offFile][0]=='?');
-            disk.erase(Driver::offFile);broken=true;assert(n.d.offNote('?',300)==OffState::NoNote);broken=false;
+            const auto next=[&] {n.d.offWord={};n.d.offMark=0;};
+            const auto first=[&] {return disk.count(Driver::offFile) ? disk[Driver::offFile][0]:'0';};
+            assert(first()=='0' && !n.d.offNote('?',20000) && disk[Driver::offFile].substr(0,5)=="?0000");
+            assert(!n.d.offNote('+',0) && first()=='+' && !n.d.offNote('?',300) && !n.d.offNote('-',300) && first()=='-' && !n.d.offNote('?',300));
+            broken=true;assert(n.d.offNote('+',0)==OffState::NoNote && first()=='?');broken=false;
+            disk.erase(Driver::offFile);next();broken=true;assert(n.d.offNote('?',300)==OffState::NoNote);broken=false;
+            // Every course of four starts, against the rule in words. A start: it was never on; or it was, and then the machine ended without a word and the disk's driver has kept no crash, one of something else, or one
+            // with a processor at a dark register; or in order; or it was held on when it ended, in each of the two ways; off and on again and then no word; the desktop gone and back, and then no word; something wrong.
+            // It stays off behind a crash of its own, and behind three in a row that nobody can explain.
+            surface6::Shared said{};auto *const sharedBefore=surface6::shared;surface6::shared=&said;
+            enum Start {Idle,Silent,Other,Own,Order,HeldSilent,HeldOrder,Again,Back,Wrong,Starts};
+            unsigned courses=0,left=0,own=0;
+            for (unsigned code=0;code<Starts*Starts*Starts*Starts;code++) {
+                disk.erase(Driver::offFile);
+                said.crashes=(code%7*333)<<8|(code&1);                        // as the file of the last words has it from before
+                unsigned row=0;
+                bool guilty=false;
+                for (unsigned i=0,c=code;i<5;i++,c/=Starts) {
+                    const unsigned how=i<4 ? c%Starts:unsigned(Order);
+                    next();
+                    if (how==Idle) {assert(!n.d.offNote('.',0));continue;}        // what the file says stays
+                    const unsigned why=n.d.offNote('?',300);
+                    assert((why==OffState::Died)==(guilty || row>=3) && first()==(guilty || row>=3 ? 'x':'?') && (guilty || n.d.offWord.earlier==row));
+                    if (why) {
+                        // And so it stays, whatever else happens.
+                        ++left;own+=guilty;
+                        said.crashes+=256;next();assert(n.d.offNote('?',300)==OffState::Died && !n.d.offNote('.',0));
+                        break;
+                    }
+                    const auto hold=[&] {assert(!n.d.offNote('+',0) && first()==(row ? '=':'+'));};
+                    if (how==HeldSilent || how==HeldOrder || how==Again) hold();
+                    if (how==Again) assert(!n.d.offNote('?',300) && first()=='?');
+                    if (how==Back) assert(!n.d.offNote('.',300) && first()=='+' && !n.d.offNote('?',300) && first()=='?');
+                    if (how==Wrong) {assert(!n.d.offNote('-',300) && first()=='-');row=0;}
+                    else if (how==Order || how==HeldOrder) {assert(!n.d.offNote('.',0) && first()=='+');row=0;}
+                    else if (how==Own) {said.crashes=((said.crashes>>8)+1)<<8|2;guilty=true;}
+                    else if (how==Other) said.crashes=((said.crashes>>8)+1)<<8|1;
+                    else if (how!=HeldSilent) ++row;                              // it was not on then, and that says nothing
+                }
+                ++courses;
+            }
+            assert(courses==10000 && left>1000 && own>500);
+            // Without our internal disk nobody keeps a crash, and the three in a row are all there is.
+            surface6::shared=nullptr;disk.erase(Driver::offFile);
+            for (unsigned i=0;i<4;i++) {next();assert((n.d.offNote('?',300)==OffState::Died)==(i==3));}
+            surface6::shared=sharedBefore;disk.erase(Driver::offFile);next();
             // A line when something changes, and every minute while it is on.
             OffState o;n.d.offMark=0;
             const unsigned had=n.d.journal.lines,from=surface6::upMs;
@@ -532,7 +564,12 @@ int main() {
             o.state=OffState::On;o.us=300;n.d.seated=true;n.d.offSay(o);assert(disk[Driver::offFile][0]=='?');
             n.d.seated=false;n.d.offSay(o);assert(disk[Driver::offFile][0]=='+');
             n.d.seated=true;n.d.offSay(o);assert(disk[Driver::offFile][0]=='?');
-            o.us=1;n.d.seated=false;n.d.offSay(o);assert(disk[Driver::offFile][0]=='?');
+            // Held on, and the desktop goes: that is an end in order too, in a start of the second kind as well. Nothing is written twice.
+            n.d.offWord={};n.d.offWord.earlier=1;n.d.offWord.read=true;n.d.offMark=0;assert(!n.d.offNote('?',300) && !n.d.offNote('+',0) && first()=='=');
+            o.us=0;o.state=OffState::Not;n.d.offSay(o);assert(first()=='=');
+            n.d.seated=false;n.d.offSay(o);assert(disk[Driver::offFile][0]=='+');
+            const unsigned wrote=n.d.journal.lines;n.d.offSay(o);assert(n.d.journal.lines==wrote);
+            n.d.offWord={};n.d.offMark=0;
         }
         disk.erase(Driver::offFile);
     }

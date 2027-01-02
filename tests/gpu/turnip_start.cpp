@@ -108,7 +108,10 @@ struct Model : GpuModel {
     unsigned holds=0,alives=0,refusals=0,sleeps=0,knocks=0,dropped=0,woken=0;
     std::atomic<bool> slow{false};                     // a program's thread is held up on its way to the GPU
     // How long it takes to come on once a write was dropped, in milliseconds of this Mac's clock; below 0: with the third write. It goes off again soon if nobody writes, unless the GMU was asked to leave it on.
-    int wakeMs=-1;
+    int wakeMs=-1, wakeUs=-1;                          // or in microseconds, which goes before the other
+    // ASKED: writes that came while it was off; EARLY: those before NAPS microseconds were over, behind the first.
+    unsigned asked=0,early=0,nap_=0;
+    std::chrono::steady_clock::time_point knocked{};
     bool stubborn=false,mute=false;                    // it does not come by a write at all; nor by a vote
     unsigned gone=0;
     int falls=-1;                                      // after so many words of a change of rings it goes off once more, whatever it was asked
@@ -132,13 +135,15 @@ struct Model : GpuModel {
     bool came()
     {
         if(stubborn)return false;
-        if(wakeMs<0)return ++knocks%3==0;
+        if(wakeMs<0 && wakeUs<0)return ++knocks%3==0;
         const auto now=std::chrono::steady_clock::now();
+        ++asked;
+        if(!waking)knocked=now;else early+=now-knocked<std::chrono::microseconds(nap_);
         if(waking && now>=wakeAt) {
             if(left_on() || now<wakeAt+std::chrono::microseconds(50))return true;
             ++gone;waking=false;                       // it was there, and nobody came
         }
-        if(!waking) {waking=true;wakeAt=now+std::chrono::milliseconds(wakeMs);}
+        if(!waking) {waking=true;wakeAt=now+(wakeUs>=0?std::chrono::microseconds(wakeUs):std::chrono::microseconds(1000*wakeMs));}
         return false;
     }
     std::recursive_mutex one;                          // of a program's thread and the service's
@@ -411,7 +416,7 @@ turnip::Setup setupOf(Model &m,turnip::Privilege privilege,const std::vector<uin
             m->smmuWrites.push_back(at);m->wide=value;m->flushed(value);},
         [](void *c,uint32_t us) {
             // Only where it is about how long somebody waits.
-            if(Model::self(c)->wakeMs<0)return;
+            if(Model::self(c)->wakeMs<0 && Model::self(c)->wakeUs<0)return;
             for(const auto until=std::chrono::steady_clock::now()+std::chrono::microseconds(us);std::chrono::steady_clock::now()<until;) {}},
         [](void *c,uint32_t privilege) {
             Model *m=Model::self(c);
@@ -443,7 +448,7 @@ turnip::Setup setupOf(Model &m,turnip::Privilege privilege,const std::vector<uin
             m->gate.vote(true);
             return 2;};
         s.bus.woke=[](void *c,uint32_t us,uint32_t rested,uint32_t left,uint32_t lit) {
-            Model *m=Model::self(c);++m->woken;CHECK(us<1000000 && rested<1000000000 && left<=us+1 && lit<=us+1 && left+1>=us && lit+1>=us);      // here all of it comes at once, with the word
+            Model *m=Model::self(c);++m->woken;CHECK(us<1000000 && rested<1000000000 && left<=us+1 && lit<=us+1);      // it has come with the last write that was lost, or nobody saw it before the word was taken
         };
         s.bus.done=[](void *c) {Model *m=Model::self(c);m->gate.vote(false);m->nap();};
     }
@@ -1008,6 +1013,29 @@ void sluggish(Model &m)
         std::printf("a wake of %d ms%s: 12 jobs in %lld ms\n",ms,looks?"":", nobody looks",static_cast<long long>(since(from)));
         CHECK(!m.gone);                                 // it was asked to stay on, and so it had not gone again when somebody came back
     }
+    // A GPU that takes as long as the Surface's, and nobody who asks for it before it can be there: the write, one more right behind it, and then only the alarm. Whoever looks meanwhile goes away again.
+    for(const unsigned nap:{0u,150u,200u})for(const bool looks:{true,false}) {
+        m.wakeUs=220;m.nap_=nap;naps(nap);
+        m.asked=m.early=0;
+        const unsigned slept=m.sleeps,had=wakes().count;
+        unsigned tooEarly=0;
+        for(unsigned i=0;i<24;++i) {
+            Side &s=i&2?server:program;
+            sleeps();
+            m.early=0;
+            CHECK(!work(s));
+            if(!through(s,looks))return;
+            CHECK(hang()==NoHang && running() && !trouble().by);
+            tooEarly+=m.early>1;
+        }
+        const unsigned woke=m.sleeps-slept;
+        CHECK(woke>=23 && wakes().count>=had+23 && (!nap || !tooEarly));
+        std::printf("a wake of 220 us, nobody asks for %u%s: asked %.1f times each\n",nap,looks?"":", nobody looks",double(m.asked)/woke);
+        CHECK(!nap || m.asked<woke*16);
+    }
+    m.wakeUs=-1;
+    // All of what follows with it: a GPU that goes off in between, one that takes long, one that never comes.
+    naps(150);m.nap_=0;
     // It goes off in the middle of the words for a change of rings. All of them have to be there when the last one is taken (Model::change).
     for(const int ms:{-1,2})for(int words=0;words<4;++words)for(unsigned i=0;i<2;++i) {
         m.wakeMs=ms;
