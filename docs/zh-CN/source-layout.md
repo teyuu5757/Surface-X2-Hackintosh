@@ -123,7 +123,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
   - 驱动在 `SurfaceTouchScreen` 上公开一个数 `SurfaceTaps`：开机后一共放下过几次手指，没有位置，也不进日志。订阅它的程序会收到通知，屏幕键盘用它知道“刚刚有手指碰了屏幕”。
 - `platform/LineTrust.h` 让 Wi-Fi、蓝牙和触屏用中断通知驱动，并核对中断是否可靠；不可靠时照旧定时查看。
 - `drivers/wifi/WifiCountry.h` 从附近路由器的广播里得出国家码，再由 `surface_mhi.py` 交给无线组件。`WifiLink.h` 从网络的广播里看出它是第几代 Wi-Fi、频道多宽，只用于显示。`WifiScanCacheNotify.h` 来自国光的项目，在系统取走扫描结果后再通知一次。隔空投送的接口 `awdl0` 由启动参数 `x1e-awdl=1` 打开（`installer/desktop.py`）。
-- 无线电在数据包之间是否打盹：`debug.surface_wifi_rest`，2 收发不多时就打盹（每次开机都是这样），3 只在黑屏时这样，0 从不，1 总是，-1 听 macOS 的。ath12k 收不到这个变化，在 Linux 里也一样；`surface_mhi.py`（`SLEEP`）把它转告固件，并让无线电在接入点的每个 DTIM 醒来，与 2026 年 7 月以后的 Linux 相同。`debug.x1e_wifi_stats` 的 `rest:` 一行写着固件被告知了什么。2 和 3 由 `RadioRest.h` 决定：连接已经稳定半分钟，并且连续三秒（黑屏时十秒）每秒收发不到 20 个包，无线电就可以打盹；收发多起来，或者屏幕开始点亮，就停止。`debug.surface_wifi_dark=0` 把两者都关掉。
+- 无线电在数据包之间是否打盹：`debug.surface_wifi_rest`，1 总是，但要等连接稳定半分钟（每次开机都是这样），0 从不，-1 听 macOS 的，2 只在黑屏时。ath12k 收不到这个变化，在 Linux 里也一样；`surface_mhi.py`（`SLEEP`）把它转告固件，并让无线电在接入点的每个 DTIM 醒来，与 2026 年 7 月以后的 Linux 相同。`debug.x1e_wifi_stats` 的 `rest:` 一行写着固件被告知了什么。2 由 `RadioRest.h` 决定：黑屏满十秒、这段时间每秒收发不到 20 个包，无线电才可以打盹；收发多起来，或者屏幕开始点亮，就停止。`debug.surface_wifi_dark=0` 把它关掉。
 - `drivers/display/SurfacePanel.cpp` 处理面板亮度和触控驱动的请求，与同一扩展里的显示驱动分开。
 - 刷新率：`drivers/display/PanelRate.h` 在 60、90 和 120 Hz 之间切换。节能模式最多 90 Hz：驱动报出上限，`userspace/rotation/` 里的后台程序（`Capper.h`）请系统换模式，离开节能模式时换回。`PanelStill.h` 让静止的画面降到 30 Hz，并在每次开机时先验证；`PanelFollow.h` 让刷新率跟着内容变（开机时打开，`debug.surface_follow=0` 关闭），`FollowProof.h` 在每个版本第一次开机时验证一次，`FollowNote.h` 把结果记在盘上；`RateDriver.h` 决定什么时候做这些事。
   - 亮度：`Panel.h` 写面板并读回核对，`X1EBacklight.h` 是交给系统的亮度服务，也负责熄屏和重新点亮。点亮失败会一直重试。
