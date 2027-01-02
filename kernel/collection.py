@@ -200,7 +200,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("platform", "HardBoard.h SecureCall.h DataFile.h PowerVote.h smmu/AppsStream.h")
         add("drivers/audio", "SurfaceAudio.cpp CacheShare.h SoundEngine.h SoundRing.h AudioAbi.h AdspStart.h AdspLink.h Codec.h Codec.cpp CodecRegisters.h SurfaceReach.h SurfaceReach.c")
         add("drivers/camera", "SurfaceCamera.cpp CameraAbi.h CameraTake.h CameraPath.h CameraBoard.h")
-        add("drivers/video", "SurfaceVideo.cpp DecodePace.h DeepEncoder.h HeldSurfaces.h PictureCopy.h VideoEngine.h VideoPower.h VideoRoom.h VideoStart.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch "
+        add("drivers/video", "SurfaceVideo.cpp DecodePace.h DeepEncoder.h HeldSurfaces.h PictureCopy.h VideoEngine.h VideoPower.h VideoRoom.h VideoStart.h VideoTalk.h patches/0001-x1evideoparavirt-the-video-process-of-safari.patch "
             "patches/0002-x1evpu33decoder-sixteen-films.patch patches/0003-x1evideoparavirt-wide-films-and-a-full-queue.patch "
             "patches/0004-x1evpu33decoder-memory-without-the-lock.patch patches/0005-x1evpu33decoder-nobody-waits-with-the-lock.patch "
             "patches/0006-x1evpu33decoder-a-damaged-part-has-an-answer.patch patches/0007-x1evideoparavirt-ten-bits.patch "

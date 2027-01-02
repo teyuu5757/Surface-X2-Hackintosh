@@ -24,6 +24,7 @@
 #include "VideoPower.h"
 #include "VideoRoom.h"
 #include "VideoStart.h"
+#include "VideoTalk.h"
 #include "../../third_party/snapdragon-hackintosh/stage1-kc/native-video/X1EVpu33Hfi.h"
 
 namespace x1e_vpu33 {
@@ -176,6 +177,8 @@ struct EngineState {
     uint8_t           sampleHdr[24] = {};
     char              fwVersion[96] = {};
     char              detail[192]   = {};
+
+    surface9::VideoTalk talk{};     /* for a failure */
 
     bool     ucMapped  = false;
     bool     sysReady  = false;
@@ -408,11 +411,28 @@ static inline void ringDoorbell()
     gVpu.vpu.wr32(X1E_VPU_CPU_IC_SOFTINT, X1E_VPU_SOFTINT_H2A_BIT);
 }
 
+/* Each packet of a message, for VideoTalk.h. */
+static void talkLocked(const uint8_t *msg, uint32_t bytes, bool ours)
+{
+    X1EHfiMsgHeader hdr;
+    if (bytes < sizeof(hdr)) return;
+    memcpy(&hdr, msg, sizeof(hdr));
+    uint32_t off = sizeof(hdr);
+    for (uint32_t i = 0; i < hdr.num_packets && off + sizeof(X1EHfiPacket) <= bytes; ++i) {
+        X1EHfiPacket pkt;
+        memcpy(&pkt, msg + off, sizeof(pkt));
+        if (pkt.size < sizeof(pkt) || pkt.size > bytes - off) break;
+        gVpu.talk.said(nowUs(), hdr.session_id, pkt.type, pkt.port, ours);
+        off += pkt.size;
+    }
+}
+
 static int sendHfiMsgLocked(const uint8_t *msg, uint32_t bytes)
 {
     if (!bytes) return -22;
     int rc = x1e_hfi_queue_push_cmd(&gVpu.qctx, msg, bytes);
     if (rc != 0) return rc;
+    talkLocked(msg, bytes, true);
     ringDoorbell();
     return 0;
 }
@@ -512,13 +532,15 @@ static void failureTextLocked(char *text, uint32_t room)
 /* Once for each failure, as long as it can still be read: the firmware's own words, its last messages, and whether it reached for memory that it has not. */
 static void sayFailureLocked(uint32_t code)
 {
-    char text[200];
+    char text[240];
     if (gVpu.sysErrCode == 0u) {
         gVpu.sysErrCode = code;
         failureTextLocked(text, sizeof(text));
         IOLog("[video] failure %#x: '%s'\n", code, text[0] ? text : "-");
         drainDebugQueueLocked(gVpu.msgScratch);
         if (!gVpu.start.faults()) IOLog("[video] failure: all memory was its own\n");
+        const uint64_t now = nowUs();
+        for (unsigned n = 0; gVpu.talk.tell(now, n, text); ++n) IOLog("[video] before: %s\n", text);
     }
 }
 
@@ -548,6 +570,7 @@ static int dispatchHfiOnceLocked()
     }
 
     const uint32_t len = static_cast<uint32_t>(r);
+    talkLocked(raw, len, false);
     if (len >= sizeof(X1EHfiMsgHeader)) {
         X1EHfiMsgHeader hdr;
         memcpy(&hdr, raw, sizeof(hdr));
