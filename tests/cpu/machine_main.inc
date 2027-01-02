@@ -161,6 +161,7 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
     if (what == Machine::Early || what == Machine::FallsSaving || what == Machine::FirstDeaf || what == Machine::SleepsSaving) surface6::board.wantedMode = 1;
     hw.limit = 9000000 + uint64_t(seconds) * 1000000;
     firstWanted = firstDone = 0;
+    idleDue = false;
     firstGone = 0;
     auto *cpu = static_cast<SurfaceCPU *>(calloc(1, sizeof(SurfaceCPU)));
     new (cpu) SurfaceCPU();
@@ -276,7 +277,35 @@ int main(int argc, char **argv)
     utilityWanted = 0;
 
     // How long the work stays with the slower cores.
-    assert(stayWanted == 0);
+    assert(stayWanted == 1);
+
+    // As it starts, with all of it: what the scheduler is listened to for, and the clock of cores without work only after a minute.
+    assert(idleWanted == idleByItself);
+    quietWanted = 2; backWanted = 1500; utilityWanted = 2841;
+    static unsigned had;
+    const auto reads = [] { sysctl_req r{nullptr, -1}; assert(!idleSwitch(nullptr, nullptr, 0, &r)); return r.got; };
+    static int (*reading)();
+    reading = reads;
+    run(Machine::Good, "ok", 50, [] { assert(listensForBack() && !reading() && hw.has("cpuidle on=0 back=1") && !hw.has("cpuidle on=1")); });
+    run(Machine::Good, "ok", 90, [] { assert(!listensForBack() && reading() == 1 && hw.has("cpuidle on=1 back=1 why=0") && !hw.has("cpu state=5") && hw.mhz(6) == 355 && hw.mhz(0) == 902); });
+    // Three sleeps, the last one called off or not: nobody listens in them, and both uses are back behind each.
+    for (const bool off : {false, true}) { calledOff = off; run(Machine::Sleeps, nullptr, 140, [] { assert(!listensForBack() && heard.csw && heard.state_update && reading() == 1 && hw.has("cpu state=6") && hw.mhz(6) == 355 && hw.mhz(0) == 902); }); }
+    calledOff = false;
+    // Every mode, the balanced one at the end (MODES counts the cores that rest without the levels; with them see atDesk() with 9); and a power processor that falls silent: nobody listens, and all the cores work.
+    for (const unsigned m : {0u, 1u, 0u, 2u, 0u, 1u, 2u, 1u, 0u, 2u, 1u, 0u, 2u, 0u, 1u, 2u, 0u, 1u, 0u, 2u, 0u, 1u, 0u, 2u, 0u, 1u, 0u}) steps.push_back({m, true, 5, 450, false});
+    stepsDone = 0;
+    quietWanted = 0;
+    run(Machine::Modes, nullptr, 30 + 4 * unsigned(steps.size()), [] { assert(stepsDone == steps.size() + 1 && hw.has("cpumode at=") && hw.has("cpuidle on=1") && !listensForBack() && heard.csw && !hw.has("state=5")); });
+    steps.clear();
+    quietWanted = 2;
+    run(Machine::Falls, nullptr, 200, [] { assert(hw.has("cpu state=5") && !heard.csw && hw.cores == ~0ull); });
+    // Root's word counts at once and for good, before the minute and after it.
+    had = registered;
+    idleWanted = 0;
+    run(Machine::Good, "ok", 90, [] { assert(listensForBack() && !reading() && registered == had + 1); });
+    idleWanted = 1;
+    run(Machine::Good, "ok", 20, [] { assert(!listensForBack() && heard.csw && reading() == 1); });
+    quietWanted = backWanted = utilityWanted = idleWanted = 0;
     stayWanted = 0;
 
     if (argc > 1 && !strcmp(argv[1], "desk")) {
