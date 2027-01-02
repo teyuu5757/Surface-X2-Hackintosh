@@ -143,6 +143,10 @@ struct OffState {
     unsigned closed=0;                              // the interrupt's handler found GX off, or going
     unsigned unlike=0, unlikeAt=0, was=0, is=0;     // registers that were another after the first time, and the first of them, with its pipe above bit 16
     unsigned which[3]={};                           // all of them: a bit for each that is compared, in the order of offCompare()
+    // In a rehearsal GX is never off, so what changes there changes by itself. OPEN: registers that are another and have not come back yet; OWN: those that did, whose bits say nothing from then on; LASTING: one
+    // stays another, and behind a real rest nobody could tell that from a loss.
+    unsigned open=0, own=0;
+    bool lasting=false;
     unsigned compares=0, unequal=0, spoilt=0;       // comparisons, those that found a difference, and those that a job came into, which are in neither
     // When the GPU had to be started anew (HUNG): what US was, and the GMU's own words before anything was done: whether GX is on (0x1f7e8, its low bits 0) and what the GMU is at (0x1f7e9, 3 is the rest of
     // GX). With both a GPU that woke too late is told from one that did not wake.
@@ -183,6 +187,7 @@ struct OffState {
     // 27.3-1.1.19. By itself, as long as nobody has written debug.surface_gpu_off: first a rehearsal, once the desktop has been there for a while, and only if that is clean it goes off in earnest. CLEAN: so many
     // comparisons without a difference behind the first, nobody without a vote, and somebody let through at each of the three gates, for otherwise it says nothing.
     enum Self : unsigned {Nothing,Waits,Rehearses,Clean,Unclean};
+    static constexpr unsigned ownMost=4, doubtMost=20;      // so many registers may change by themselves; so many comparisons, each with work before it, one has to come back
     static constexpr unsigned usual=300, selfCompares=5, selfPictures=60, selfSettled=15000000;
     unsigned self=Nothing;
     OffEffect effect{};

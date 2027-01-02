@@ -41,6 +41,7 @@ inline unsigned easeWish=100;
 // is taken down as a whole; 0: it never does.
 inline unsigned offWished=OffState::usual;
 inline unsigned offHand=0;              // somebody has written it
+inline unsigned offZero=0;              // somebody has written 0, and the driver has not seen it yet (GpuTrial.h, offReopen)
 inline int offSteadyWished=1;           // debug.surface_gpu_off_steady
 inline unsigned offNapWished=150;       // debug.surface_gpu_off_nap
 inline int offDarkWished=1;             // debug.surface_gpu_off_dark
@@ -515,8 +516,18 @@ struct Device {
     }
     // debug.surface_gpu_off, GpuOff.h: what was asked for. NOW: what is in force. It begins only when nothing else is being tried with the GPU, for a start that ends then would be laid at the other's door.
     static bool offBySelf() {return !__atomic_load_n(&offHand,__ATOMIC_RELAXED);}
+    static bool offAnew() {return __atomic_exchange_n(&offZero,0u,__ATOMIC_ACQ_REL);}
+    unsigned offLines=0;                    // of offUnlike()
+    void offReopened(const OffState &s) {
+        offLines=0;
+        journal.line("M7 turnip off begins anew by hand: it had ended with why=%u self=%u refused=%u, and is rehearsed again at=%u\n",s.why,s.self,OffGate::read(guard.refused),surface6::uptimeMs());
+        journal.flush();
+    }
+    void offOwn(unsigned at,unsigned bits,unsigned kept) {
+        journal.line("M7 turnip off changes by itself: %u:%x bits=%x of %x, it came back while the GPU was on all the time at=%u\n",at>>16,at&0xffff,bits,kept,surface6::uptimeMs());
+    }
     void offJudged(const OffState &s) {
-        journal.line("M7 turnip off rehearsal %s: compares=%u unequal=%u refused=%u at=%x gates=%u,%u,%u at=%u\n",s.self==OffState::Clean ? "clean":"not clean, it stays on",s.compares,s.unequal,
+        journal.line("M7 turnip off rehearsal %s: compares=%u unequal=%u open=%u own=%u refused=%u at=%x gates=%u,%u,%u at=%u\n",s.self==OffState::Clean ? "clean":"not clean, it stays on",s.compares,s.unequal,s.open,s.own,
             OffGate::read(guard.refused),OffGate::read(guard.refusedAt),OffGate::read(guard.passed[0]),OffGate::read(guard.passed[1]),OffGate::read(guard.passed[2]),surface6::uptimeMs());
         journal.flush();
     }
@@ -578,13 +589,12 @@ struct Device {
         journal.flush();
     }
     // Every register that was not as before, with its pipe, what it was and what it is. Not for ever: the first lines tell it all.
-    unsigned offLines=0;
     template<class T> __attribute__((noinline)) void offUnlike(const T &t) {
         char text[200];
         int n=0;
         unsigned in=0;
         for (unsigned i=0;i<t.offCount && i<t.offMost && offLines<60;i++) {
-            if (t.offIs[i]!=t.offKept[i]) {n+=snprintf(text+n,sizeof(text)-size_t(n)," %u:%x %x>%x",t.offAt[i]>>16,t.offAt[i]&0xffff,t.offKept[i],t.offIs[i]);++in;}
+            if (t.offDiffers(i)) {n+=snprintf(text+n,sizeof(text)-size_t(n)," %u:%x %x>%x",t.offAt[i]>>16,t.offAt[i]&0xffff,t.offKept[i],t.offIs[i]);++in;}
             if (!in || (in<6 && i+1<t.offCount)) continue;
             journal.line("M7 turnip off unlike number=%u state=%u:%s\n",t.off.compares,t.off.state,text);
             ++offLines;n=0;in=0;

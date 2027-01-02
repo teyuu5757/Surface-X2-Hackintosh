@@ -306,7 +306,14 @@ struct Bus {
     }
     OffState told{};
     std::vector<std::array<unsigned,3>> said;           // what the journal has of registers that differed
-    template<class T> void offUnlike(const T &t) {for (unsigned i=0;i<t.offCount;i++) if (t.offIs[i]!=t.offKept[i]) said.push_back({t.offAt[i],t.offKept[i],t.offIs[i]});}
+    template<class T> void offUnlike(const T &t) {for (unsigned i=0;i<t.offCount;i++) if (t.offDiffers(i)) said.push_back({t.offAt[i],t.offKept[i],t.offIs[i]});}
+    // ZERO: somebody has written 0 by hand.
+    bool zero=false;
+    unsigned reopened=0;
+    std::vector<std::array<unsigned,2>> own;
+    bool offAnew() {const bool was=zero;zero=false;return was;}
+    void offReopened(const OffState &s) {assert(s.state==OffState::Ended && !s.us && guard.on==OffGate::Open);++reopened;}
+    void offOwn(unsigned at,unsigned bits,unsigned) {assert(guard.on==OffGate::Rehearsed && !dark);own.push_back({at,bits});}
     void offSay(const OffState &s) {told=s;if (mute) assert(s.naps && s.us==(offWished ? offWished:s.us) && s.us>=OffState::slumber);}
     // The GMU, after a while without work. It does not if somebody holds the power.
     // LAME: so many starts of the GMU, from the first one that it is told in, behind which it does it only once in a hundred times, as on 27.3-1.1.19.
@@ -1405,7 +1412,7 @@ static void offs() {
         // Nothing was wrong, but nobody could say so.
         case Crowded: assert(marks=="?-" && o.why==O::Unproven && !o.compares && !o.unequal && o.entries>100 && bus.turns==2);break;
         case Steady: assert(marks=="?+" && o.state==O::On && o.steady==1 && stayed>70 && went>150 && o.steadyUs>=100000 && o.steadyUs<2000000 && bus.turns==1 && !bus.revivals);break;
-        case RehearseMoves: assert(marks.empty() && o.state==O::Rehearsal && o.compares==17 && o.unequal>2 && o.unequal<17 && bus.said.size()==o.unequal && o.unlikeAt==0xe11 && !bus.guard.refused && !bus.turns);break;
+        case RehearseMoves: assert(marks.empty() && o.state==O::Rehearsal && o.compares==17 && o.unequal && o.unequal<17 && bus.said.size()==1 && bus.own.size()==1 && o.own==1 && !o.open && bus.said[0][0]==0xe11 && !bus.guard.refused && !bus.turns);break;
         case RehearseHang: assert(marks=="-" && o.state==O::Ended && o.why==O::Hung && bus.revivals==1 && !bus.turns);break;
         }
     }
@@ -1538,6 +1545,90 @@ static void sleeps() {
     printf("PASS a machine that sleeps while the GPU may go off: before each access in turn, %u sleeps, in %u the GPU was off, %u comparisons right behind one\n",all-8,off,relit);
     assert(relit>plain/2 && held);
 }
+// 27.3-1.1.21: a register that is another in the rehearsal, where GX is never off. What the last picture has left in 0x9e0d is nothing, what comes back changes by itself, and what stays another ends it. Then
+// 0 and a value by hand begin anew, with a rehearsal.
+static void spots() {
+    using O=OffState;
+    enum Case {Mask,MaskElse,Other,Back,BackLost,Nought,Many,Still,Redo,RedoFast,RedoLasts,RedoLost,RedoBarred,RedoVote,Cases};
+    for (unsigned how=0;how<Cases;how++) {
+        Pool pool{};
+        Bus bus(pool);
+        bus.revive=1;bus.most=30000;
+        Trial<Bus,Pool> t(bus,pool,images());
+        t.route=3;t.acd=AcdWanted;bus.acdTest=1;
+        turnip::failAt=turnip::rounds=0;turnip::revives=turnip::dead=0;turnip::why=turnip::Overdue;
+        bus.bySelf=true;bus.offWished=300;bus.offTest=1;
+        unsigned offs=0,darkAt=0,step=0,at=0,endedAt=0;
+        turnip::woken={};turnip::worked={};
+        const auto flip=[&] {
+            if (how==Mask) bus.regs[0x9e0d]^=1;
+            else if (how==MaskElse) bus.regs[0x9e0d]^=0x10001;
+            else if (how==Nought) std::swap(bus.regs[0xe11],at);
+            else if (how==Many) for (const unsigned reg:{0x9e0a,0x9e22,0x9e23}) bus.regs[reg]^=2;
+            else if (how==Back || how==BackLost) bus.regs[0xe11]^=2;
+            else bus.regs[0x9e0a]^=2;
+        };
+        const bool comes=how==Mask || how==Back || how==BackLost || how==Nought || how==Many;
+        bus.display=[&] {
+            const unsigned n=bus.pauses;
+            auto &o=t.off;
+            t.showing=o.self<O::Rehearses && n<bus.most-10 ? t.Showing:t.NotShown;t.pictures.count++;
+            if (o.state==O::Rehearsal) {
+                assert(!bus.dark);
+                if (n%5==0) {bus.wr(0x807,bus.regs[0x807]);const unsigned held=t.offAlive();(void)bus.rd(0x6a);if (held==2) t.offDone();}
+                // Another behind the third comparison, and as before behind the sixth if it is of that kind.
+                if (how==RedoVote && !step && o.compares==3) {++step;(void)bus.rd(0x806);}       // somebody without a vote
+                if (how!=RedoLost && how!=RedoVote && (!step || (how==RedoLasts && bus.reopened && step==1)) && o.compares==3) {++step;flip();}
+                if (comes && how!=Mask && step==1 && o.compares==6) {++step;flip();}
+            }
+            if (o.us>=O::least) {
+                if (n%3==0 && bus.dark) {bus.wr(0x807,bus.regs[0x807]);++turnip::woken.count;t.offWoke(250,bus.us-darkAt+300,100,200);}
+                else if (n%3==1 && bus.collapse()) {++offs;darkAt=bus.us;}
+                // It goes on as it did in the rehearsal, more often than it is looked at.
+                if ((how==Mask || how==Back) && n%7==0) flip();
+                if ((how==BackLost || how==RedoLost) && offs==400 && !bus.reopened) bus.loses=0xe11;
+            }
+            // By hand, as `sysctl debug.surface_gpu_off=0` and then a value. Without the 0 nothing happens.
+            if (how>=Redo && o.state==O::Ended && !endedAt) {endedAt=n;bus.bySelf=false;bus.offWished=301;bus.loses=0;if (how==RedoBarred) bus.offAnswer=O::Died;}
+            if (endedAt && n==endedAt+500) {
+                assert(o.state==O::Ended && !bus.reopened && !o.us);
+                if (how!=RedoLasts && how!=RedoLost && how!=RedoVote) flip();
+                bus.zero=true;
+                if (how!=RedoFast) bus.offWished=0;
+            }
+            if (endedAt && n==endedAt+510) {assert(bus.reopened==1 && (how==RedoFast ? o.state==O::Rehearsal:o.state==O::Not && !o.why));bus.offWished=301;}
+            if (how!=Still) {turnip::worked.jobs=n/2;turnip::worked.busyUs=n*400;}
+            if (n==bus.most-1 && bus.dark) bus.light();
+        };
+        if (how==Nought) at=0;
+        const bool ok=t.run(M7_REQUIRED);
+        const auto &o=t.off;
+        std::string marks;
+        for (const auto &n:bus.notes) marks+=n.first;
+        if (getenv("OFF_SHOW")) fprintf(stderr,"spot %u: ok %u self %u state %u why %u offs %u turns %u compares %u unequal %u open %u own %u lasting %u said %zu judged %u reopened %u told %u marks %s at %x end %u\n",how,ok,o.self,o.state,o.why,offs,bus.turns,
+            o.compares,o.unequal,o.open,o.own,o.lasting,bus.said.size(),bus.judged,bus.reopened,t.offTold,marks.c_str(),o.unlikeAt,t.otherEnd);
+        assert(ok && t.otherEnd==1 && t.released && t.restored && pool.released && !t.drain.why && !bus.guard.on && !bus.guard.votes && !bus.revivals && !bus.failed);
+        const bool on=o.self==O::Clean && o.state==O::On && !o.unequal && !o.why && offs>400;
+        switch (how) {
+        // One line for each change, however often it is looked at.
+        case Mask: assert(on && marks=="?+" && bus.said.empty() && bus.own.empty() && !o.own && bus.judged==1 && o.compares>10 && t.offTold==300);break;
+        case MaskElse: assert(o.self==O::Unclean && o.why==O::Differs && marks=="-" && !offs && !bus.turns && bus.own.empty() && bus.said[0][0]==(1u<<16|0x9e0d) && bus.said[1][0]==(2u<<16|0x9e0d));break;
+        case Other: assert(o.self==O::Unclean && o.why==O::Differs && marks=="-" && !offs && !bus.turns && bus.judged==1 && o.unequal==O::doubtMost+1 && bus.said.size()==2);break;
+        case Back: assert(on && marks=="?+" && bus.own.size()==1 && bus.own[0][0]==0xe11 && bus.own[0][1]==2 && bus.judged==1);break;
+        // The bit is free, the register is not.
+        case BackLost: assert(o.state==O::Ended && o.why==O::Differs && marks=="?-" && bus.own.size()==1 && o.tries==4 && o.unlikeAt==0xe11 && offs>=400);break;
+        case Nought: case Many: assert(o.self==O::Unclean && o.why==O::Differs && marks=="-" && !offs && bus.judged==1 && bus.own.size()==(how==Many ? O::ownMost:0u));break;
+        // Nobody has drawn since, so nothing is known.
+        case Still: assert(o.self==O::Rehearses && o.state==O::Rehearsal && marks.empty() && !bus.judged && o.open==2 && bus.said.size()==2);break;
+        case Redo: case RedoFast: case RedoVote: assert(on && !bus.guard.refused && marks=="-?+" && bus.judged==2 && t.offTold==301 && bus.turns==1);break;
+        case RedoLasts: assert(o.self==O::Unclean && o.state==O::Ended && o.why==O::Differs && marks=="--" && bus.judged==2 && !offs && bus.reopened==1);break;
+        case RedoLost: assert(on && marks=="?-?+" && bus.judged==2 && t.offTold==301 && bus.turns==3);break;
+        case RedoBarred: assert(o.state==O::Ended && o.why==O::Died && !offs && bus.judged==2 && !bus.turns);break;
+        }
+    }
+    turnip::failAt=0;OffNote::last={};turnip::worked={};turnip::woken={};
+    puts("PASS a register that is another in the rehearsal: the mask of bins is nothing, what comes back changes by itself, what stays or reads nothing ends it, and a 0 by hand begins anew");
+}
 // Nobody asks for it, and it begins by itself (GpuOff.h, Self), with one new start of the GMU behind the rehearsal. The modes need none.
 static void selfs() {
     using O=OffState;
@@ -1625,6 +1716,7 @@ static void selfs() {
     puts("PASS a GPU that begins by itself to go off between two pictures: after a clean rehearsal only, never again behind a hang, the modes and a full journal, a GMU that refuses or says nothing, and one that says yes and does nothing");
 }
 static void nights();
+static void spots();
 // The whole GPU goes down for a dark display (GpuOff.h, slumber).
 static void naps() {
     using O=OffState;
@@ -2048,6 +2140,7 @@ int main(int argc,char **argv) {
     selfs();
     naps();
     nights();
+    spots();
     desktop();
     // 27.3-0.0.3: the adaptive clock. Firmware that refuses it still gives a GPU;
     // firmware that does not answer gives none, and everything is put back.
