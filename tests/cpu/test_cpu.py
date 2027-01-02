@@ -29,6 +29,7 @@ def driver_program():
     body = re.sub(r'__asm__ volatile\("dsb sy".*?;', "", body)
     program = f'#include "{HERE}/machine.inc"\n#include "{ROOT}/drivers/cpu/CpuScale.h"\n#include "{ROOT}/drivers/cpu/Scmi.h"\n#include <cstdlib>\n#include <new>\n'
     program += re.sub(r'#include <.*|extern "C" void sched.*', "", (ROOT / "drivers/cpu/CorePick.h").read_text()).replace("#pragma once", "")
+    program += re.sub(r'#include <.*', "", (ROOT / "drivers/cpu/QuietNote.h").read_text()).replace("#pragma once", "")
     return program + body + "\nstatic void *workBase;\n" + (HERE / "machine_main.inc").read_text()
 
 
