@@ -495,6 +495,32 @@ static void drainDebugQueueLocked(uint8_t *scratch)
     }
 }
 
+/* What the firmware has written about its failure (Linux, iris_hfi_queue.h: "Subsystem Failure Reason"). The next start wipes it. */
+static void failureTextLocked(char *text, uint32_t room)
+{
+    uint32_t n = 0u;
+    if (gVpu.qctx.sfr_va) {
+        cacheInvRange(reinterpret_cast<void *>(const_cast<uint32_t *>(gVpu.qctx.sfr_va)), X1E_HFI_SFR_BYTES);
+        const volatile uint8_t *from = reinterpret_cast<const volatile uint8_t *>(gVpu.qctx.sfr_va + 1);
+        for (uint32_t k = 0u; k < 256u && n + 1u < room && from[k]; ++k)
+            if (from[k] >= 32u && from[k] < 127u) text[n++] = static_cast<char>(from[k]);
+    }
+    text[n] = '\0';
+}
+
+/* Once for each failure, as long as it can still be read: the firmware's own words, its last messages, and whether it reached for memory that it has not. */
+static void sayFailureLocked(uint32_t code)
+{
+    char text[200];
+    if (gVpu.sysErrCode == 0u) {
+        gVpu.sysErrCode = code;
+        failureTextLocked(text, sizeof(text));
+        IOLog("[video] failure %#x: '%s'\n", code, text[0] ? text : "-");
+        drainDebugQueueLocked(gVpu.msgScratch);
+        if (!gVpu.start.faults()) IOLog("[video] failure: all memory was its own\n");
+    }
+}
+
 /* 从硬件 MSG 队列读取最多 1 条消息，按 header.session_id 路由到各 session 邮箱。
  * 返回：1=读到并路由了1条，0=队列空，-110=看门狗，<0=队列错误。 */
 static int dispatchHfiOnceLocked()
@@ -506,7 +532,7 @@ static int dispatchHfiOnceLocked()
     if (intr & X1E_VPU_INTR_A2HWD) {
         gVpu.vpu.wr32(X1E_VPU_CPU_A2HSOFTINTCLR, 1u);
         IOLog("[video] WATCHDOG interrupt! intr=%#x\n", intr);
-        gVpu.sysErrCode = 0xDEAD0001u;
+        sayFailureLocked(0xDEAD0001u);
         return -110;
     }
     if (intr & (X1E_VPU_INTR_A2H | X1E_VPU_CTRL_IDLE_MSG)) {
@@ -525,14 +551,14 @@ static int dispatchHfiOnceLocked()
         X1EHfiMsgHeader hdr;
         memcpy(&hdr, raw, sizeof(hdr));
         /* 检查是否有系统级错误包，记录全局错误状态 */
-        uint32_t off = sizeof(hdr);
+        uint32_t off = sizeof(hdr), failure = 0u;
         for (uint32_t i = 0; i < hdr.num_packets && off + sizeof(X1EHfiPacket) <= hdr.size && hdr.size <= len; ++i) {
             X1EHfiPacket pkt;
             memcpy(&pkt, raw + off, sizeof(pkt));
             if (pkt.size < sizeof(X1EHfiPacket) || pkt.size > hdr.size - off) break;
             if ((pkt.flags & X1E_HFI_FW_FLAG_SYSTEM_ERR) ||
                 (pkt.type >= X1E_HFI_SYSTEM_ERR_BEGIN && pkt.type <= X1E_HFI_SYSTEM_ERR_END)) {
-                gVpu.sysErrCode = pkt.type;
+                failure = pkt.type ? pkt.type : X1E_HFI_SYSTEM_ERR_BEGIN;
                 IOLog("[video] SYSTEM_ERR type=%#x sid=%#x\n", pkt.type, hdr.session_id);
             }
             off += pkt.size;
@@ -543,6 +569,7 @@ static int dispatchHfiOnceLocked()
         } else {
             IOLog("[video] orphan HFI msg sid=%#x len=%u\n", hdr.session_id, len);
         }
+        if (failure) sayFailureLocked(failure);         /* last: it needs RAW for itself */
     }
     return 1;
 }
@@ -765,20 +792,8 @@ static void retireSessionLocked(EncSession &session)
 static void dumpHfiDiagLocked(const char *tag)
 {
     const volatile X1EHfiQueueTable *tbl = reinterpret_cast<const volatile X1EHfiQueueTable *>(gVpu.qctx.base_va);
-    if (gVpu.qctx.sfr_va) {
-        cacheInvRange(reinterpret_cast<void *>(const_cast<uint32_t *>(gVpu.qctx.sfr_va)), X1E_HFI_SFR_BYTES);
-    }
-    const volatile uint8_t *sfrBytes = reinterpret_cast<const volatile uint8_t *>(gVpu.qctx.sfr_va ? gVpu.qctx.sfr_va + 1 : nullptr);
     char sfrTxt[128];
-    uint32_t si = 0u;
-    if (sfrBytes) {
-        for (uint32_t k = 0u; k < 256u && si + 1u < sizeof(sfrTxt); ++k) {
-            const uint8_t ch = sfrBytes[k];
-            if (ch == 0u) break;
-            if (ch >= 32u && ch < 127u) sfrTxt[si++] = static_cast<char>(ch);
-        }
-    }
-    sfrTxt[si] = '\0';
+    failureTextLocked(sfrTxt, sizeof(sfrTxt));
     IOLog("[video] DIAG(%s) cmd=%u/%u msg=%u/%u dbg=%u/%u ctrl=%#x pwr=%#x ist=%#x idle=%#x/%#x/%#x/%#x tzCpu=%#x cpuLpi=%#x sfr='%s'\n",
           tag,
           tbl ? tbl->q_hdr[0].read_idx : 0u, tbl ? tbl->q_hdr[0].write_idx : 0u,

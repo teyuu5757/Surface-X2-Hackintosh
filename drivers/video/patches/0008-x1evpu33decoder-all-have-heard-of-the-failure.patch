@@ -1,0 +1,32 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+
+X1EVpu33Decoder, X1EVideoParavirt: a new film waits until all have heard that the unit has failed
+
+When the firmware has reported an error of the whole unit, the next film that is opened has it started anew. Not before every other film has heard of the
+error, for the memory of all is given back then, and one that stands still looks only four times a second. Upstream refuses the new film meanwhile, like
+one for which there is no room, and the program decodes it with the processor. Now the service is told that it may ask again in a moment.
+
+--- a/X1EVideoParavirt.h
++++ b/X1EVideoParavirt.h
+@@ -1492,7 +1492,7 @@
+                     a->scalarOutputCount = 1u;
+                     return kIOReturnSuccess;
+                 }
+-                return kIOReturnError;
++                return vrc == -16 ? kIOReturnBusy : kIOReturnError;
+             }
+ 
+         case X1E_VTPV_HOST_SEL_VPU_DEC_SUBMIT:
+--- a/X1EVpu33Decoder.h
++++ b/X1EVpu33Decoder.h
+@@ -1153,8 +1153,8 @@
+     int rc = ensureReadyLocked();
+     if (rc != 0) return rc;
+     if (gVpu.sysErrCode != 0u) {
+-        if (gVpu.consecResetFail >= 3u || resetVpuHardwareLocked(false) != 0)
+-            return -5;
++        const int again = gVpu.consecResetFail >= 3u ? -5 : resetVpuHardwareLocked(false);
++        if (again != 0) return again == -16 ? -16 : -5;     /* busy: a film has not heard of the failure yet, and is asked for nothing until then */
+     }
+     if (!gVpu.msgScratch) return -12;
+ 

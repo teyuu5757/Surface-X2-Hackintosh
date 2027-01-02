@@ -70,15 +70,21 @@ class Video(unittest.TestCase):
             print(subprocess.run([f"{work}/held"], check=True, timeout=60, capture_output=True, text=True).stdout.strip())
 
     def test_sizes(self):
-        """The helper program takes the banners of Apple's pages, up to 8192 x 4352, and leaves what is tiny to the CPU."""
+        """The helper program takes the banners of Apple's pages, up to 8192 x 4352, and leaves what is tiny to the CPU (sizes.mm); and when the unit fails,
+        every picture goes back to its program once (failed.mm)."""
         with tempfile.TemporaryDirectory() as work:
             shutil.copyfile(UPSTREAM / "native-video/X1EVideoParavirtAbi.h", Path(work) / "X1EVideoParavirtAbi.h")
             work = f"{work}/daemon"
             Path(work).mkdir()
             patched(work, "drivers/video/helper/patches", UPSTREAM / "native-video/daemon")
             libraries = [w for name in ("Foundation", "IOKit", "CoreMedia", "CoreVideo", "VideoToolbox") for w in ("-framework", name)]
-            subprocess.run(["clang++", "-std=c++20", "-fobjc-arc", "-w", "-I", work, str(ROOT / "tests/video/sizes.mm"), *libraries, "-o", f"{work}/sizes"], check=True)
-            print(subprocess.run([f"{work}/sizes"], check=True, timeout=30, capture_output=True, text=True).stdout.strip())
+            running = [subprocess.Popen(["clang++", "-std=c++20", "-fobjc-arc", "-w", *more, "-I", work, str(ROOT / f"tests/video/{name}.mm"), *libraries, "-o", f"{work}/{name}"])
+                       for name, more in (("sizes", []), ("failed", ["-O1", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]))]
+            self.assertEqual([r.wait() for r in running], [0, 0])
+            for name in ("sizes", "failed"):
+                r = subprocess.run([f"{work}/{name}"], timeout=60, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr[-2000:])
+                print(r.stdout.strip())
             text = (Path(work) / "x1e_vt_encoderd.mm").read_text()
             self.assertIn("gDecSessions.size() >= x1e_vt_dec::kMaxDecSessions", text)
         rooms = code("drivers/video/VideoRoom.h")
