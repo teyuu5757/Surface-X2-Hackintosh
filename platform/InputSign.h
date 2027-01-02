@@ -19,6 +19,8 @@ struct InputSign {
         const unsigned before = Shared::read(s->inputAt);
         if (nowMs - before < each && before) return;
         Shared::store(s->inputAt, nowMs ? nowMs : 1);
+        // The disk comes out of its deep rest now, and not when a program is to be read from it.
+        if (const void *disk = __atomic_load_n(&s->diskSleeps, __ATOMIC_ACQUIRE)) thread_wakeup(const_cast<void *>(disk));
         if (!Shared::read(s->calm)) return;
         __atomic_fetch_or(&surface_clock_wanted, bit, __ATOMIC_RELEASE);
         thread_wakeup(const_cast<uint32_t *>(&surface_clock_wanted));
