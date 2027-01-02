@@ -80,7 +80,7 @@ struct PanelRestDriver {
         const unsigned level = rule.wanted;
         why = no = rest.down(level);
         if (rest.asleep || rest.quiet) {        // it did not go to sleep, and did not come back either
-            if (no) { rule.came(no, uptimeMs()); return tell(); }
+            if (no) { rule.came(no, at, uptimeMs()); return tell(); }
         }
         rule.went(level, no, uptimeMs());
         if (!no) { fell = uptimeMs(); ++times; }
@@ -95,7 +95,7 @@ struct PanelRestDriver {
         if (rest.wakeUs > slowest) slowest = rest.wakeUs;
         if (level && !rule.broken) ms += at - fell;
         const bool knew = rule.proven[level];
-        rule.came(no, uptimeMs());
+        rule.came(no, at, uptimeMs());
         if (level && !knew && rule.proven[level]) put(level, "fine");
         tell();
     }
@@ -114,15 +114,24 @@ struct PanelRestDriver {
         IOLockLock(guard);
         ended = true;
         rule.wanted = 0;
-        if (rule.level) wake();
+        // Nobody comes after this: a few tries at once, and the firmware has it then.
+        for (unsigned i = 0; i < 5 && rule.again(); ++i) { if (i) IOSleep(200); wake(); }
         IOLockUnlock(guard);
     }
     // The picture's timing may stand now: nobody waits for a refresh then, or changes how long one is.
     bool resting() const { return __atomic_load_n(&rule.level, __ATOMIC_RELAXED) || __atomic_load_n(&rule.broken, __ATOMIC_RELAXED); }
+    // For who changes the timing while the display may be dark: as long as one of these lives the panel stays as it is, awake (true) or not.
+    struct Awake {
+        PanelRestDriver *d;
+        explicit Awake(PanelRestDriver *of) : d(of) { if (d) IOLockLock(d->guard); }
+        ~Awake() { if (d) IOLockUnlock(d->guard); }
+        explicit operator bool() const { return !d || !(d->rule.level || d->rule.broken); }
+    };
     void want(unsigned level)
     {
         IOLockLock(guard);
         if (!ended) rule.wanted = level;
+        (void)rule.again();
         IOLockWakeup(guard, &rule, false);
         IOLockUnlock(guard);
     }

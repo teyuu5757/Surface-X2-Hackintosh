@@ -4,8 +4,10 @@
 // anything while one of its clocks stands has restarted the machine. Patterns get ready only while the picture's timing runs, as upstream measured.
 #include "../../drivers/display/PanelRest.h"
 #include "../../drivers/display/DisplayMap.h"
+#include "../../drivers/display/Panel.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <set>
 using namespace m7;
@@ -21,6 +23,7 @@ struct Machine {
     unsigned steps = 0, writes = 0, linkWrites = 0;
     // What the panel has: 0 nothing, 1 clock, 2 symbols. And what is wrong.
     unsigned has = 2, stubborn = 0, deaf = 0, trainings = 0;
+    bool rejectMode = false, loseClock = false;
     bool keeps = false, refuses = false, timingStuck = false, timingDead = false, silent = false, sleeps = false, apart = false, forgets = false;
 
     explicit Machine(bool table = false)
@@ -94,13 +97,25 @@ struct Machine {
         go(700);
         CHECK((at >= 0x100 && at + n <= 0x109) || (n == 1 && (at == 0x600 || at == 0x10a || at == 0x115 || at == 0x720 || at == 0x721 || at == 0x724)));
         if (silent) return false;
+        if (at == 0x721 && rejectMode) { rejectMode = false; return false; }
         if (at == 0x600) { if (deaf) { --deaf; return false; } if (*v == 2 && refuses) return false; sleeps = *v == 2; if (sleeps && forgets) d[0x107] = d[0x720] = d[0x721] = d[0x724] = 0; }
         if (at == 0x102 && *v == 0x21) { ++trainings; CHECK(n == 5 && v[1] == 9 && v[4] == 9); }     // as strong as the firmware had it
         for (unsigned i = 0; i < n; ++i) d[at + i] = v[i];
         return true;
     }
+    bool writeLevel(const uint8_t *v, unsigned n)
+    {
+        CHECK(n == 2);
+        if (silent) return false;
+        d[0x722] = v[0]; d[0x723] = v[1];
+        return true;
+    }
     void mark(unsigned s) { CHECK(s < Rest::Steps); ++steps; }
-    void pause(unsigned t) { go(t); }
+    void pause(unsigned t)
+    {
+        go(t);
+        if (loseClock && !timing()) { c[0xa4] = 0; loseClock = false; }
+    }
     unsigned now() const { return unsigned(us); }
     // As the firmware left it, and there is a picture.
     bool whole(const Machine &was) { look(); return r == was.r && l == was.l && d[0x600] == 1 && d[0x205] == 1 && !d[0x102] && d[0x107] == was.d[0x107] && d[0x720] == 1 && d[0x721] == 2 && d[0x724] == 12 && !d[0x722] && !d[0x723] && d[0x10a] == 1 && d[0x100] == was.d[0x100]; }
@@ -169,8 +184,9 @@ static void faults()
 struct Loop {
     Machine m; const Machine was = m; Rest p{m}; RestRule r; unsigned downs = 0, ups = 0, again = 0; bool bright = false;
     unsigned ms() const { return unsigned(m.us / 1000); }
-    void wake() { r.came(p.up(), ms()); }
-    void turn(bool dark) { if (r.turn(dark, ms())) { wake(); ++ups; } CHECK(dark || r.broken || (!r.level && m.whole(was))); }
+    void wake() { const unsigned from = ms(), why = p.up(); r.came(why, from, ms()); }
+    void power(bool dark) { if (r.turn(dark, ms())) { wake(); ++ups; } }
+    void turn(bool dark) { power(dark); CHECK(dark || r.broken || (!r.level && m.whole(was))); }
     void run(unsigned forMs)
     {
         const double end = m.us + forMs * 1000.0;
@@ -181,7 +197,7 @@ struct Loop {
                 const unsigned no = bright ? unsigned(Why::Bright) : p.look();
                 if (no) { r.later(ms()); continue; }
                 const unsigned level = r.wanted, why = p.down(level);
-                if (why && (p.asleep || p.quiet)) r.came(why, ms()); else r.went(level, why, ms());
+                if (why && (p.asleep || p.quiet)) r.came(why, ms(), ms()); else r.went(level, why, ms());
                 ++downs; continue;
             }
             if (what != RestRule::Nothing) { what == RestRule::Up ? ++ups : ++again; wake(); continue; }
@@ -191,6 +207,79 @@ struct Loop {
         }
     }
 };
+static void wrap()
+{
+    RestRule r;
+    const unsigned start = ~0u - 400;
+    const auto deadline = [&](unsigned wait, RestRule::Do action) {
+        CHECK(r.next(start + wait - 1) == RestRule::Nothing && r.left(start + wait - 1) == 1);
+        CHECK(r.next(start + wait) == action && !r.left(start + wait));
+    };
+    r.wanted = 2;
+    r.turn(true, start);
+    deadline(RestRule::before, RestRule::Down);
+    r.went(2, Why::Fine, start);
+    deadline(RestRule::trial, RestRule::Up);
+    r.came(Why::Clock, start, start);
+    deadline(RestRule::pause, RestRule::Again);
+    ++cases;
+}
+
+// Four faults of the first version, each with (INJECT) and without what brought it out: one refused write of 0x721 left the light unusable; a way back that failed before the
+// panel was at rest was given up for good; a clock that went during a pause met the next access; and a trial that ended early passed by the time that the waking took.
+static void review(const char *which, bool inject)
+{
+    Loop l;
+    l.r.wanted = 2;
+    l.turn(true);
+    if (!strcmp(which, "mode")) {
+        surface6::Panel light;
+        const uint8_t caps[] = {1, 1, 6};
+        l.m.d[0x722] = 4;
+        CHECK(light.accept(caps, l.m.d + 0x720) && light.change(l.m, 0));
+        l.m.forgets = true;
+        l.m.rejectMode = inject;
+        l.run(1500);
+        CHECK(l.p.asleep && !l.m.d[0x721]);
+        // Only the first restore of 0x721 can fail. All later AUX transactions work.
+        l.power(false);
+        l.run(5000);
+        CHECK(!l.m.rejectMode && l.m.d[0x205]);
+        for (unsigned i = 0; i < 25 && !light.change(l.m, 1024); ++i) l.run(200);
+        CHECK(light.level == 1024 && l.m.d[0x722] == 4);
+    } else if (!strcmp(which, "rollback")) {
+        // Fail both D3 attempts and the rollback. Restore AUX just before the light request.
+        l.m.deaf = ~0u;
+        l.run(inject ? 60000 : 1500);
+        CHECK(l.r.broken && l.p.quiet && !l.m.sends());
+        l.m.deaf = 0;
+        l.turn(false);
+        l.run(5000);
+        CHECK(!l.r.broken && l.m.whole(l.was));
+    } else if (!strcmp(which, "clock")) {
+        CHECK(!l.p.look());
+        l.m.loseClock = inject;
+        l.p.down(2);
+        CHECK(!l.m.loseClock);
+        if (!inject) l.m.c[0xa4] = 0;
+        CHECK(l.p.up() == Why::Clock);
+        l.m.c[0xa4] = 1;
+        CHECK(!l.p.up() && l.m.whole(l.was));
+    } else if (!strcmp(which, "trial")) {
+        // D0 succeeds immediately, but training takes the wake past ten seconds.
+        l.r.wanted = 1;
+        l.m.stubborn = 2;
+        l.run(1500);
+        CHECK(l.r.level == 1);
+        const unsigned elapsed = RestRule::trial - (inject ? 50 : 500);
+        l.run(elapsed - (l.ms() - l.r.since));
+        CHECK(l.ms() - l.r.since == elapsed);
+        l.turn(false);
+        CHECK(!l.r.proven[1]);
+    } else CHECK(false);
+    ++cases;
+}
+
 static void times()
 {
     { Loop l; l.turn(true); l.run(60000); CHECK(!l.downs && !l.m.writes); ++cases; }                        // off: nothing at all
@@ -238,6 +327,8 @@ int main()
     for (unsigned level = 1; level <= 2; ++level) for (const bool keeps : {false, true}) for (const bool table : {false, true})
         for (const unsigned stubborn : {0u, 1u, 2u, 3u}) for (const unsigned deaf : {0u, 1u, 3u}) { if (level == 1 && keeps && stubborn) continue; sleeps(level, keeps, table, stubborn, deaf); }
     faults();
+    wrap();
+    for (const char *which : {"mode", "rollback", "clock", "trial"}) for (const bool inject : {false, true}) review(which, inject);
     times();
     printf("rest: %u cases\n", cases);
 }
