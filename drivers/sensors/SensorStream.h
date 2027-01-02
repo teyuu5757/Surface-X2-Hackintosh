@@ -22,6 +22,10 @@ struct SensorStream {
     unsigned readings = 0, refused = 0, errors = 0, tries = 0, small = 0;
     uint32_t raw[most]{}, count = 0, last = 0;  // the last reading as it came, floats; LAST: the number of the last event
     uint32_t trust = 0;                         // of the last reading: 0 (none yet) to 3
+    // Of the last REFUSAL: its number (1 failed, 2 not supported, 3 type, 4 state, ... sns_std.proto), and who sent it. All five sensors send one two or three minutes after every start,
+    // when nothing has been asked for a long time, and go on as before (27.3-1.1.4): whether it is the lookup that ends there, this will tell.
+    enum From : uint32_t { Nobody, Sensor, Lookup, Other };
+    uint32_t code = 0, from = Nobody;
     uint32_t rate = 0;                          // as a float, a second; 0: when it changes
     void *context = nullptr;
     void (*take)(void *, SensorStream &) = nullptr;
@@ -79,9 +83,16 @@ private:
     void events(const uint8_t *p, uint32_t n)
     {
         using namespace x1e_sns;
+        Suid sender{};                          // field 1, in front of them
         for (uint32_t at = 0; at < n;) {
             uint64_t tag, len;
             if (!pbReadVarint(p, n, &at, &tag)) return;
+            if (tag == 0x0a) {
+                if (!pbReadVarint(p, n, &at, &len) || len > n - at) return;
+                if (len == 18) { sender.lo = rdLe64(p + at + 1); sender.hi = rdLe64(p + at + 10); }
+                at += uint32_t(len);
+                continue;
+            }
             if (tag != 0x12) { if (!pbSkip(p, n, &at, tag & 7)) return; continue; }
             if (!pbReadVarint(p, n, &at, &len) || len > n - at) return;
             const uint8_t *e = p + at, *body = nullptr;
@@ -96,7 +107,13 @@ private:
                 else if (!pbSkip(e, m, &i, t & 7)) break;
             }
             last = id;
-            if (id == refusal) ++errors;
+            if (id == refusal) {
+                uint64_t t = 0, c = 0;
+                uint32_t i = 0;
+                ++errors;
+                code = body && pbReadVarint(body, size, &i, &t) && t == 0x08 && pbReadVarint(body, size, &i, &c) ? uint32_t(c) : 0;
+                from = sender.lo == kSuidLookupWord && sender.hi == kSuidLookupWord ? Lookup : known && sender.lo == who.lo && sender.hi == who.hi ? Sensor : Other;
+            }
             if (body && id == kMsgSuidEvent) found(body, size);
             if (body && id == kMsgSensorEvent) reading(body, size);
             if (body && id == orientation) position(body, size);
