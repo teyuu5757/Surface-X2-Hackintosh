@@ -129,7 +129,7 @@ class Tablet(unittest.TestCase):
                             str(ROOT / "tests/platform/rails.cpp"), "-o", str(binary)], check=True)
             self.assertEqual(subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout, "rails: ok\n")
         said = subprocess.run([sys.executable, str(ROOT / "diagnostics/rails.py")], capture_output=True, text=True, check=True,
-                              input="v=1 why=0 supplies=2\n0 01c1 0421 80000000 080700000007c000\n1 05c2 0421 00000000 7003000000050000\n").stdout
+                              input="v=1 why=0 supplies=2\n0 01c1 0421 80000000 080700000007c000\n1 05c2 0421 00000000 7003000000040000\n").stdout
         self.assertIn("== on: 1\n  L1B_E0       01c1  high        1800 mV  microphones\n", said)
         self.assertIn("== off: 1\n  L1F_E1       05c2  low          880 mV  reference clocks\n", said)
 
