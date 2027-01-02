@@ -113,6 +113,9 @@ constexpr uint64_t RestNs=150000000;
 void rest(uint32_t ms);
 bool lifted();
 uint32_t lifts();                   // how often, since the start
+// 27.3-1.1.6, for GpuEase.h. hurry(): ends the rest the same way, from another thread of the driver's. alone(): microseconds since a program last gave the GPU a job.
+void hurry();
+uint32_t alone();
 // 27.3-0.8.2. Why round() was false: a register did not take a write of the driver's; a switch of rings has taken five seconds, for a program's work
 // does not make room; the command processor stood still for as long with nothing busy behind it.
 enum Hang : uint32_t {NoHang,RingFailed,Overdue,StoodStill};

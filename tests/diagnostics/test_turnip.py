@@ -76,6 +76,8 @@ class TurnipReport(unittest.TestCase):
         self.assertEqual((desk[0]["frames"], desk[0]["wait"], desk[0]["waitpeak"], desk[0]["empty"]), (900, 2100, 9000, 2))
         other = read(asked + steps + kernel_format("M7 turnip other ") % (12, 3, 1, 2868 << 16 | 1792, 0x42475241, 6 << 16 | 128))["other"]
         self.assertEqual(other, [dict(centred=12, scaled=3, refused=1, size=0xb340700, format=0x42475241, told=0x60080)])
+        ease = read(asked + steps + kernel_format("M7 turnip ease ") % (75, 4, 4, 8352, 603, 2000, 3, 1, 9, 51000, *range(1, 17)))["ease"]
+        self.assertEqual((ease[0]["wish"], ease[0]["ms"], ease[0]["ruled"], ease[0]["eased"]), (75, 51000, list(range(1, 9)), list(range(9, 17))))
         flip = read(asked + steps + kernel_format("M7 turnip show open=") % (2, 0, 0x9c000000, 33000) +
                     kernel_format("M7 turnip flip ") % (2, 1000, 998, 2500, 40, 120000, 9000, 700, 1, 2, 300, 0, 0, 0, 0))
         self.assertEqual((flip["show"], flip["flip"][0]["shown"], flip["flip"][0]["copy"]), (dict(open=2, code=0, base=0x9c000000, at=33000), 998, 2500))

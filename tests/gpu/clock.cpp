@@ -30,6 +30,9 @@ static bool wish;
 static uint32_t lifted_;
 bool lifted() {const bool was=wish;wish=false;return was;}
 uint32_t lifts() {return lifted_;}
+// Since when no program has given the GPU a job.
+static uint32_t quiet=~0u;
+uint32_t alone() {return quiet;}
 // The interrupt as the core has it: it tells of every job that ends while it is heeded, or of none (DEAF).
 static Heard line;
 static bool deaf;
@@ -91,7 +94,7 @@ static IOReturn armcpu_spi_attach(uint32_t line,bool edge,void (*handler)(void *
     attached.line=line;++attached.times;attached.handler=handler;*readback=attached.readback;
     return attached.answer;
 }
-static unsigned lineWish=1, mostWish=9;
+static unsigned lineWish=1, mostWish=9, easeWish=0;
 static int lineNow=-1;
 // What everybody may read (GpuNote.h).
 struct GpuNote {
@@ -123,6 +126,7 @@ struct Boot {
     Driver d;
     unsigned acd=AcdOn,acks=1,levels=9;
     unsigned level=3,votes=0,refuseFrom=~0u;
+    Pictures pictures{};
     unsigned otherVote(unsigned n) {++votes;if (n>=refuseFrom) return 2;level=n;return 0;}
     explicit Boot(bool answers=true) {
         *log={};
@@ -406,6 +410,44 @@ int main() {
     line();
     // As the Surface's volume has it: the version before has proven 1350 MHz under a full load, and this one goes on from there.
     disk={{Driver::before,"a+p9t0c9"}};
+    // 27.3-1.1.6, debug.surface_gpu_ease (GpuEase.h). A film: pictures of 2.8 ms at 1350 MHz, 100 a second. Off: the highest row, as ever. On: lower, and the display's thread hears of the limit. The
+    // alarm of that thread, a program's job and the performance mode bring the highest row back with the very look that they wake.
+    {
+        const auto disks=disk;
+        disk.clear();disk[Driver::note]="a+p9t0c9";disk[Driver::ringNote]="rings 0+";
+        Boot s;turnip::now.served=true;turnip::quiet=~0u;
+        PointerPace pace{};pace.clock.restart(2000);pace.clock.period=8352144;
+        s.broker.trace.data->pointer.pace=&pace;
+        const auto film=[&](unsigned ms) {
+            for (unsigned i=0;i<ms;i++) {
+                Driver::clock+=1000;surface6::upMs=Driver::clock/1000;
+                if (i%10==0) {
+                    turnip::now.busyUs+=2800*1350/(Votes::points[s.level-1].khz/1000);++turnip::now.jobs;
+                    if (s.pictures.ended(turnip::now.busyUs,Driver::clock)) turnip::wish=true;
+                }
+                s.d.turnipTune(s);
+            }
+        };
+        film(6000);assert(s.level==9 && !s.pictures.limit && !s.pictures.eased && s.pictures.in[0][1]>500 && s.pictures.beat==8352);
+        easeWish=75;film(1500);assert(s.level==9);film(6000);
+        assert(s.level==4 && s.d.ease.on && s.pictures.eased && s.pictures.khz==760000 && s.pictures.limit==7266 && s.pictures.in[1][3]>100 && !s.d.ease.alarms);
+        const unsigned votes=s.votes;film(30000);assert(s.votes==votes && s.level==4);
+        // A copy from the last look, up to 50 ms ago.
+        assert(PictureNote::row==4 && PictureNote::beat==8352 && PictureNote::in[0][1]==s.pictures.in[0][1] && s.pictures.in[1][3]-PictureNote::in[1][3]<=5 && PictureNote::need==452);
+        s.pictures.alarm=1;turnip::wish=true;film(1);assert(s.level==9 && !s.pictures.limit && s.d.ease.alarms==1);
+        film(5000);assert(s.level==4);
+        turnip::quiet=0;turnip::wish=true;film(1);assert(s.level==9 && s.d.ease.why==Ease::Program);
+        film(5000);assert(s.level==9);turnip::quiet=~0u;film(6000);assert(s.level==4);
+        surface6::Shared all{};all.external=1;all.wantedMode=surface6::Shared::Performance;surface6::shared=&all;film(60);assert(s.level==9 && s.d.ease.why==Ease::Off);
+        all.wantedMode=0;film(8000);assert(s.level==4);surface6::shared=nullptr;
+        easeWish=0;film(60);assert(s.level==9 && !s.d.ease.on);
+        // While a row is being proven the GPU has to work at it.
+        disk[Driver::note]="a+p3t0c9";
+        Boot n;turnip::now.served=true;easeWish=75;
+        n.broker.trace.data->pointer.pace=&pace;
+        n.run(6000,30);assert(n.level==9 && n.d.ladder.trying==9 && !n.d.ease.on);
+        easeWish=0;disk=disks;turnip::wish=false;
+    }
     {
         Boot s;turnip::now.served=true;
         assert(s.d.guarded && s.note()=="a+p9t0c9" && s.level==3);

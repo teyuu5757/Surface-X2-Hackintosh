@@ -757,6 +757,11 @@ bool running() {return on;}
 static uint64_t shownAt;
 static unsigned asked[4], askedCount, answer, openCode;
 static int there;
+// How long the GPU has worked, for the pictures (GpuEase.h), and whether the service's thread was called for one that takes too long.
+static Load worked;
+static unsigned hurried;
+Load load() {return worked;}
+void hurry() {++hurried;}
 uint32_t showOpen(uint64_t at,uint32_t w,uint32_t h,uint32_t row) {
     assert(on && w==panelWidth && h==panelHeight && row==packedRow);
     shownAt=at;
@@ -1126,7 +1131,12 @@ static void desktop() {
                 // The next frame is the GPU's; nobody waits, and it is on the way to picture 1.
                 picture.assign(panelBytes,9);
                 assert(shows() && turnip::askedCount==1 && turnip::asked[0]==1 && view.scan==1 && !posted && output[0]==7 && b.nativePending());
-                assert(b.turnNative() && !posted);
+                // 27.3-1.1.6 (GpuEase.h): one that takes longer than it may calls the service's thread, once, while it is still being made; and its end is noted.
+                turnip::hurried=0;t.pictures.told(572000,8352,7000,true);turnip::worked.busyUs=7000;
+                assert(b.turnNative() && !posted && !turnip::hurried);
+                turnip::worked.busyUs=7001;
+                assert(b.turnNative() && !posted && turnip::hurried==1 && t.pictures.alarm);
+                assert(b.turnNative() && turnip::hurried==1);
                 turnip::there=1;
                 assert(b.turnNative() && posted==1 && slot==1 && latch && !view.scan && b.dpu.slot==1);
                 // A frame before that one is on the panel waits for it, held; then it goes to picture 2.

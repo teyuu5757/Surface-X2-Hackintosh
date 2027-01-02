@@ -34,6 +34,8 @@ inline int lineNow=-1;
 // debug.surface_gpu_most: the highest row of the clock that may be used, 1 to 9 (310 410 572 760 820 915 1070 1185 1350 MHz). To find out what a row costs and is
 // worth; 9, which is no limit, unless root writes something else. What the temperature and the ladder allow still counts.
 inline unsigned mostWish=9;
+// debug.surface_gpu_ease (GpuEase.h): how many percent of a refresh the slowest picture of a film may take, 30 to 160. 0, as after every start: the rule knows no films.
+inline unsigned easeWish=0;
 struct Wired {
     IOBufferMemoryDescriptor *md=nullptr;
     uint8_t *data=nullptr;
@@ -121,6 +123,7 @@ struct Device {
     static constexpr bool loadedBefore=true;
     enum : unsigned { Began, Climbed, Rested, Hung, NoVote, NoAnswer, Unproven };
     Governor governor{};
+    Ease ease{};
     Ladder ladder{};
     bool guarded=false,seated=false;    // SEATED: WindowServer is the GPU's client
     const unsigned *acd=nullptr,*acdAcks=nullptr,*levels=nullptr;   // of the trial that runs
@@ -359,9 +362,10 @@ struct Device {
     // The hottest of the GPU's sensors, in tenths of a degree (GpuScale.h).
     int temperature() {return Heat::hottest(heat,heatRom,Heat::first,Heat::last);}
     unsigned tuned=0,tunedBusy=0,tuneFailed=0;
+    bool lower=false;               // the row is lower than the rule would have it (GpuEase.h)
     unsigned felt=0;                // the last temperature in tenths of a degree, and one more; 0: not known. For turnipNote(), and the Device begins as zeros
     // A window of WALL us is over, and the GPU has worked BUSY us in all. The row it should be at, or 0 at the first call.
-    unsigned weigh(Broker &b,unsigned busy,unsigned now,unsigned wall,bool rouse=false,bool lift=false) {
+    unsigned weigh(Broker &b,unsigned busy,unsigned now,unsigned wall,bool rouse,bool lift,const Ease::Seen &films) {
         auto &v=b.trace.data->stats.v;
         if (!tuned) {
             // The address is that of the chip's sibling (GpuScale.h) and has
@@ -392,7 +396,8 @@ struct Device {
             Votes::points[3].khz,Votes::points[4].khz,Votes::points[5].khz,
             Votes::points[6].khz,Votes::points[7].khz,Votes::points[8].khz};
         power.look(__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE));
-        const unsigned want=governor.next(worked,wall,now,t,top(),khz,rouse,lift);
+        const unsigned ruled=governor.next(worked,wall,now,t,top(),khz,rouse,lift),want=ease.look(films,ruled,khz,now,wall);
+        lower=want<ruled;
         tuned=now ? now:1;tunedBusy=busy;
         return want;
     }
@@ -418,10 +423,10 @@ struct Device {
         governor.set(mode);
         const bool over=!tuned || wall>=Governor::window;
         const bool rouse=!over && !tuneFailed && governor.roused(int(load.busyUs-tunedBusy)>0 ? load.busyUs-tunedBusy:0,top());
-        const bool lift=turnip::lifted() && tuned && !tuneFailed && governor.lifts(top());
+        const bool lift=turnip::lifted() && tuned && !tuneFailed && (ease.on || governor.lifts(top()));
         if (!over && !rouse && !lift) return;
         if (!tuned) {
-            governor={};governor.set(mode);tuneFailed=counted=0;seated=false;power={};
+            governor={};governor.set(mode);ease={};lower=false;tuneFailed=counted=0;seated=false;power={};
             ringsFrom=now;
             answered();
         }
@@ -433,8 +438,16 @@ struct Device {
         // One that has come back: the mark first, then the row.
         if (guarded && !seated && load.served && ladder.open() && save(ladder,Climbed)) ladder.trying=0;
         seated=load.served;
-        const unsigned want=weigh(*b,load.busyUs,now,wall,rouse,lift);
+        // Not in the performance mode, nor while a row of the clock is being proven, which takes work at that row.
+        auto &p=t.pictures;
+        const auto *const pace=b->trace.data->pointer.pace;
+        const unsigned refresh=pace ? pace->clock.ns()/1000:0;
+        const Ease::Seen films{mode==Governor::Performance || ladder.trying ? 0:__atomic_load_n(&easeWish,__ATOMIC_ACQUIRE),refresh<16700 ? refresh:16700,turnip::alone(),
+            Pictures::read(p.count),Pictures::read(p.last),__atomic_exchange_n(&p.worst,uint64_t(0),__ATOMIC_ACQ_REL),__atomic_exchange_n(&p.alarm,0u,__ATOMIC_ACQ_REL)!=0};
+        const unsigned want=weigh(*b,load.busyUs,now,wall,rouse,lift,films);
         if (want && want!=governor.level && !tuneFailed) voted(b->trace.data->stats.v,t.otherVote(want),want);
+        p.told(Votes::points[governor.level-1].khz,films.beat,tuneFailed ? 0:ease.limit,lower);
+        PictureNote::say(ease,p,Broker::read(b->trace.data->stats.v[Stats::Votes]));
     }
     // What everybody may read (GpuNote.h), at each round of the service.
     void turnipNote() {
@@ -641,6 +654,13 @@ struct Device {
                     Broker::read(v[Stats::Votes]),Broker::read(v[Stats::VoteFails]),tunedBusy/1000,
                     v[Stats::LevelMs],v[Stats::LevelMs+1],v[Stats::LevelMs+2],v[Stats::LevelMs+3],v[Stats::LevelMs+4],
                     v[Stats::LevelMs+5],v[Stats::LevelMs+6],v[Stats::LevelMs+7],v[Stats::LevelMs+8],ladder.busyMs,ladder.fullMs,t.gated,turnip::lifts(),governor.mode);
+                // 27.3-1.1.6: how much of a refresh each picture took of the GPU, under 25, 40, 55, 70, 85, 100 and 120 percent and more: at the rule's row, and at a lower one (GpuEase.h).
+                {
+                    const auto &r=t.pictures.in[0],&e=t.pictures.in[1];
+                    journal.line("M7 turnip ease wish=%u why=%u row=%u beat=%u need=%u wait=%u downs=%u alarms=%u steps=%u ms=%u ruled=%u,%u,%u,%u,%u,%u,%u,%u eased=%u,%u,%u,%u,%u,%u,%u,%u\n",
+                        __atomic_load_n(&easeWish,__ATOMIC_RELAXED),ease.why,ease.on ? ease.row:0,t.pictures.beat,ease.needs(t.pictures.beat),ease.wait/1000,ease.downs,ease.alarms,ease.steps,
+                        unsigned(ease.spent/1000),r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],e[0],e[1],e[2],e[3],e[4],e[5],e[6],e[7]);
+                }
                 const unsigned all=__atomic_load_n(&t.longCount,__ATOMIC_ACQUIRE);
                 for (unsigned i=longTold+T::longKept<all ? all-T::longKept:longTold;i!=all;i++) {
                     const auto &l=t.longs[i%T::longKept];

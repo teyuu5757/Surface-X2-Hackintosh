@@ -48,6 +48,9 @@ class AdrenoTests(unittest.TestCase):
     def test_picture_beside_its_place(self):
         self.run_host(ROOT / "tests/display/shift.cpp")
 
+    def test_lower_clock_for_films(self):
+        self.run_host(HERE / "ease.cpp")
+
     def test_picture_of_another_size(self):
         self.run_host(HERE / "place.cpp")
 
@@ -169,7 +172,8 @@ class AdrenoTests(unittest.TestCase):
         # Seen by reading, for they need the kernel's own headers: all zero.
         read = {"Window", "Journal", "StackGauge", "PlatformClient"}
         # These do not begin with zeros, and are set as a whole before they are used: by begin(), or at the first call of turnipTune().
-        assigned = {"Governor": "if (!tuned) {\n            governor={};", "Ladder": "ladder.begin(", "RingTrial": "rings.begin(", "LineTrial": "line.begin("}
+        assigned = {"Governor": "if (!tuned) {\n            governor={};", "Ladder": "ladder.begin(", "RingTrial": "rings.begin(", "LineTrial": "line.begin(",
+                    "Ease": "governor={};governor.set(mode);ease={};"}
         here = {"FarMemory": "FarMemory.h", "FirstLight": "Broker.h", "PowerLimit": "../../platform/Shared.h"}
         self.assertEqual(found, read | set(assigned) | set(here))
         for name, words in assigned.items():
