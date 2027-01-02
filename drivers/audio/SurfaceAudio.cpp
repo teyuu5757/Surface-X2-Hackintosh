@@ -106,6 +106,18 @@ int audioPace(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     });
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_audio_pace, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, audioPace, "A", "Surface: how often the audio processor's thread looks (0, 1, 2)");
+// sysctl debug.surface_voice: which parts of the speakers' sound work (VoiceBits in AudioAbi.h), 0 after every start. The plug-in sees it within 10 ms; 8 counts from the next sound on.
+uint32_t voice;
+int voiceParts(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
+{
+    int v = int(__atomic_load_n(&voice, __ATOMIC_RELAXED));
+    const int err = sysctl_handle_int(oid, &v, 0, req);
+    if (err || !req->newptr) return err;
+    if (v < 0 || v > M8VoiceAll) return EINVAL;
+    __atomic_store_n(&voice, uint32_t(v), __ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_voice, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, voiceParts, "I", "Surface: 1 equaliser, 2 limiter in bands, 4 rounding with dither, 8 second harmonics");
 template<class T, class... A> T *make(A &&...a) { void *p = IOMallocZero(sizeof(T)); return p ? new (p) T{static_cast<A &&>(a)...} : nullptr; }
 } // namespace
 
@@ -256,6 +268,7 @@ bool SurfaceAudio::pull(void *self, int16_t *to)
 {
     auto &a = *static_cast<SurfaceAudio *>(self);
     auto *r = a.rings[M8Playback];
+    if (r) r->voice(__atomic_load_n(&::voice, __ATOMIC_RELAXED));
     if (!r || !r->pull(to)) return false;
     if (a.upsideDown) Engine::swap(to);
     return true;
@@ -396,11 +409,12 @@ void SurfaceAudio::change(unsigned side)
         uint64_t length, last;
         nanoseconds_to_absolutetime(uint64_t(M8_BEAT) * 1000000000 / M8_RATE, &length);
         ++starts[side];
+        if (side == M8Playback) engine->codec.second = __atomic_load_n(&voice, __ATOMIC_RELAXED) & M8VoiceSecond;
         rc = engine->on(Engine::Side(side));
         // Until the amplifiers are on: from then on what the system gives is heard, and none of it waits longer than it has to.
         for (unsigned i = 0; !rc && side == M8Playback && !engine->output && i < 300; ++i) { rc = engine->step(); IOSleep(1); }
         // Its beat goes on from the last piece that came back, not from now: until 27.3-1.1.24 the first beat of the speakers came 60 ms too early.
-        if (!rc) { const auto &p = engine->paths[side]; nanoseconds_to_absolutetime(p.last * 1000, &last); ring->begin(side, last, length, p.done - (p.in - p.out)); rings[side] = ring; }
+        if (!rc) { const auto &p = engine->paths[side]; nanoseconds_to_absolutetime(p.last * 1000, &last); ring->begin(side, last, length, p.done - (p.in - p.out)); ring->voice(__atomic_load_n(&voice, __ATOMIC_RELAXED)); rings[side] = ring; }
         else (void)engine->off(Engine::Side(side));
     } else {
         if (rings[side]) rings[side]->end(0);
@@ -541,6 +555,7 @@ void SurfaceAudio::run()
     setProperty(M8_AUDIO_DIRECTIONS, 3ULL, 32);
     __atomic_store_n(&paced, p, __ATOMIC_RELEASE);
     sysctl_register_oid(&sysctl__debug_surface_audio_pace);
+    sysctl_register_oid(&sysctl__debug_surface_voice);
     registerService();
     loop();
     finish();

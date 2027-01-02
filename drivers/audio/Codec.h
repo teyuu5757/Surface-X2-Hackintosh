@@ -77,6 +77,7 @@ public:
     const CodecDiagnostics &diagnostics() const { return diag; }
     bool held(bool capture) const;
     int rehearse() { return output.prepared && !output.running && route(true) && route(false) ? 0 : diag.firstError ? diag.firstError : int(Invalid); }  // the channels, the output off
+    bool second = false;    // from the next prepare() on: the speaker block corrects second harmonics, as Linux has it in every case (lpass-wsa-macro.c, hd2_control)
     bool peek(unsigned side, uint16_t at, uint8_t &value);     // a register of the left (0) or right amplifier, between prepare and release
 
 private:

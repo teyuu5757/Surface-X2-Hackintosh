@@ -22,6 +22,8 @@
 enum { M8Playback = 0, M8Capture = 1 };
 enum { M8StatusPage = 0, M8ClientPage = 1, M8Samples = 2, M8RegionCount = 3 };
 enum { M8Start = 0, M8Stop = 1 };
+/* debug.surface_voice: the equaliser, the limiter in bands, rounding with dither; and, from the next sound on, the correction of second harmonics in the chip, which is the driver's. */
+enum { M8VoiceBends = 1, M8VoiceBands = 2, M8VoiceRound = 4, M8VoiceSecond = 8, M8VoiceAll = 15 };
 
 /* Cursors count frames since Start, never bytes. A producer publishes samples
  * before advancing its cursor. The consumer publishes only after copying. */
@@ -33,7 +35,7 @@ typedef struct {
     int32_t fault;
     uint32_t generation;
     /* The hardware had done BEATFRAMES, a multiple of M8_BEAT, at BEATTIME (mach_absolute_time). BEATTURN is odd while they are written. */
-    uint32_t beatTurn, reserved;
+    uint32_t beatTurn, voice;  /* VOICE: which parts of hal/Voice.h work, a mask of the four below; it may change at any time */
     uint64_t beatFrames, beatTime;
 } M8AudioStatus;
 

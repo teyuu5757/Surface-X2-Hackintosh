@@ -48,6 +48,17 @@ class Audio(unittest.TestCase):
             done = subprocess.run([tool], capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stdout.splitlines()[-1:]), (0, ["PASS"]), done.stderr[-2000:])
 
+    def test_voice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "test"
+            subprocess.run(["clang", "-O1", *FLAGS, Path(__file__).with_name("test_voice.c"), "-o", tool], check=True)
+            done = subprocess.run([tool], capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout.splitlines()[-1:]), (0, ["PASS"]), done.stdout + done.stderr[-2000:])
+        # Nothing of it works after a start, and whatever works, a limiter comes before the 16 bits.
+        driver, plugin = ((ROOT / "drivers/audio" / name).read_text() for name in ("SurfaceAudio.cpp", "hal/SurfaceAudioPlugIn.c"))
+        self.assertIn("uint32_t voice;\n", driver)
+        self.assertLess(plugin.index("voice_run(&gVoice"), plugin.index("voice_round(&gVoice"))
+
     def test_clock(self):
         """The time that the plug-in tells, to a sound service that has 24 MHz written into it."""
         with tempfile.TemporaryDirectory() as tmp:

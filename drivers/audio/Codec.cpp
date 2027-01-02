@@ -191,7 +191,8 @@ bool Codec::preparePair() {
     for (unsigned i = 0; i < 2; ++i) {
         const uint16_t a = path(i), boost = 0x500 + 0x40 * i;
         if (!wsa(mux(i), 0xf, i + 1) ||
-            !wsa(a + 4, 2, 0) || !wsa(a + 8, 9, 9) ||
+            (second && !wsa(a + 0x30, 0x3f, 0x11)) ||       // how much: alpha 4, scale 1
+            !wsa(a + 4, 6, second ? 4 : 0) || !wsa(a + 8, 9, 9) ||
             !wsa(a + 16, 3, 3) || !wsa(a + 0x4c, 1, 1) ||
             !wsa(a, 0x3f, 0x34) || !wsa(a + 0x14, 0xff, uint8_t(io.volume < -84 ? -84 : io.volume > 0 ? 0 : io.volume)) ||
             !wsa(boost, 0x10, 0x10) || !wsa(boost + 4, 0x7c, 0x44)) return false;

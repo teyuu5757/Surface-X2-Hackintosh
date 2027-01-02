@@ -29,6 +29,7 @@ struct SoundRing {
         status->beatTime = now;
         M8_STORE(&status->running, 1u);
     }
+    void voice(uint32_t parts) { if (status->voice != parts) M8_STORE(&status->voice, parts); }
     void end(int why) { if (status) { status->fault = why; M8_STORE(&status->running, 0u); } }
     bool pull(int16_t *to)
     {

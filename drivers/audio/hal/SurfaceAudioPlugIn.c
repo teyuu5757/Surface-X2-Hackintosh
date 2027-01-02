@@ -24,6 +24,7 @@
 #include <time.h>
 #include "../AudioAbi.h"
 #include "Loudness.h"
+#include "Voice.h"
 
 enum {
     kPlugIn = kAudioObjectPlugInObject,
@@ -56,7 +57,8 @@ typedef struct {
 static Device gDevices[2];
 static _Atomic(UInt32) gDirections;
 static atomic_bool gReady;
-static Loudness gLoudness;      /* touched by the thread that plays, and before it starts */
+static Loudness gLoudness;      /* these two: touched by the thread that plays, and before it starts */
+static Voice gVoice;
 static bool available(AudioObjectID deviceID) {
     return deviceID == kSpeakers ? (gDirections & (1u << M8Playback)) != 0 :
            deviceID == kMicrophones && (gDirections & (1u << M8Capture)) != 0;
@@ -589,7 +591,12 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
             r = kAudioHardwareNotRunningError;
         } else {
             dev->primed = false;
-            if (o == kSpeakers) loudness_reset(&gLoudness);
+            if (o == kSpeakers) {
+                loudness_reset(&gLoudness);
+                voice_reset(&gVoice);
+                gVoice.parts = M8_LOAD(&dev->status->voice) & (M8VoiceBends | M8VoiceBands);
+                gVoice.fade = kFade;
+            }
             dev->seed++;
         }
     } else if (dev->users == UINT32_MAX || M8_LOAD(&dev->status->fault)) {
@@ -706,13 +713,22 @@ static OSStatus copyFrames(Device *dev, bool capture, Float32 *pcm, UInt32 frame
     }
     const uint32_t available = capture ? (uint32_t)waiting : M8_CAPACITY - (uint32_t)waiting;
     const uint32_t count = frames < available ? frames : available;
-    if (!capture) loudness_run(&gLoudness, pcm, count, gMuted ? 0.0f : gGain);
+    const unsigned voice = capture ? 0 : M8_LOAD(&dev->status->voice);
+    if (!capture) {
+        if (voice_turn(&gVoice, voice & (M8VoiceBends | M8VoiceBands))) loudness_reset(&gLoudness);
+        if (gVoice.parts) voice_run(&gVoice, pcm, count, gMuted ? 0.0f : gGain, voice & M8VoiceBends, voice & M8VoiceBands);
+        else loudness_run(&gLoudness, pcm, count, gMuted ? 0.0f : gGain);
+        voice_fade(&gVoice, pcm, count);
+    }
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t slot = (uint32_t)(dev->cursor + i) & (M8_CAPACITY - 1u);
         int16_t *pair = dev->samples + slot * M8_CHANNELS;
         if (capture) {
             pcm[2u*i]     = (Float32)pair[0] / 32768.0f;
             pcm[2u*i + 1] = (Float32)pair[1] / 32768.0f;
+        } else if (voice & M8VoiceRound) {
+            pair[0] = voice_round(&gVoice, pcm[2u*i]);
+            pair[1] = voice_round(&gVoice, pcm[2u*i + 1]);
         } else {
             pair[0] = floatToS16(pcm[2u*i]);
             pair[1] = floatToS16(pcm[2u*i + 1]);
