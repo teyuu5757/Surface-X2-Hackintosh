@@ -13,7 +13,7 @@
 // volume has it in its name, and the kernel asks for that folder. It gets the
 // new version's id only together with new sums in drivers/gpu/turnip/driver.sums.
 #pragma once
-#define SURFACE_VERSION "27.3-1.1.21"
-#define SURFACE_VERSION_ID "27_3_1_1_21"
-#define SURFACE_REVISION 249
+#define SURFACE_VERSION "27.3-1.1.22"
+#define SURFACE_VERSION_ID "27_3_1_1_22"
+#define SURFACE_REVISION 250
 #define SURFACE_DRIVER_ID "27_3_1_1_6"

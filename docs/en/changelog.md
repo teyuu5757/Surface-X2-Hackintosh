@@ -8,6 +8,17 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.22 (2027-01-03)
+
+**How much the GPU is off, as `debug.surface_gpu_offstate` says it, is live now. How it goes off has not changed.**
+
+- **What changed** [tests on the host, measured on the Surface]: `offpercent` (for how much of the time it is off) and `offs` (how often a second) are of about the last ten seconds now, also while the GPU is held on. Until now they were only renewed after ten seconds in a row in which it was allowed to go off, and with pictures close together they could be minutes old. With a still picture and no new job they keep their last value until the next job comes. The verdict in `effect` follows the same rule as before.
+- **Measured on the Surface** [one start, beside a film]:
+  - Over 20 seconds the counters gave 66 % and 231 times a second; what was shown was 65 % and 227.
+  - The GPU's rest came on by itself about 140 seconds after the start. The GPU went from 0.99 to 0.50 W. The whole machine went from 14.3 to 13.2 W, but the first figure is from the first minute after the start, when the machine was still busy, so not all of that comes from the GPU's rest. There was no page fault and no failure, and the kernel did not crash.
+- **An inference corrected**: it was thought that the GMU hardly switches the GPU off after its first start because the system's own wish for the graphics rail was still there. In the log of 27.3-1.1.20 ten registers were the same behind the first start, before the other one and behind it, so that is not the cause. The cause is not known, and the other start of the GMU behind the rehearsal stays.
+- **Not tried yet**, as with 27.3-1.1.21: sleeping, the shutdown at an empty battery, and the whole GPU going down in the dark.
+
 ## 27.3-1.1.21 (2027-01-03)
 
 **The check before the GPU goes off no longer takes a live register for a fault; sleep is allowed from the start, and the battery is looked after in it; the built-in panel has a colour profile of its own.**
