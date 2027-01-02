@@ -632,7 +632,7 @@ bool SurfaceCPU::calmly(uint32_t asked, bool busy, unsigned now, bool whole)
     const unsigned level = can ? unsigned(__atomic_load_n(&quietWanted, __ATOMIC_RELAXED)) : 0, input = shared ? surface6::Shared::read(shared->inputAt) : 0, before = quiet.who;
     quiet.soon = listening;
     const bool touched = input && now - input < quiet.inputFor();
-    const unsigned who = quiet.look(level, {touched, asked >> 31 != 0, busy, disk.hard, crowded, doing}, now, whole);
+    const unsigned who = quiet.look(level, {touched, asked >> 31 != 0, busy, disk.on, crowded, doing, governor[1].mean}, now, whole);
     for (auto &g : governor) { g.need = level != 0; g.input = touched || disk.hard; }
     governor[0].restPlace = governor[0].least(surface6::CpuGovernor::idle);                 // it takes the interrupts of all devices, as on a still desktop
     if (who == before || !balanced) return false;
