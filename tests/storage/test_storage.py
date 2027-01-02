@@ -29,7 +29,7 @@ class Storage(unittest.TestCase):
     def test_models(self):
         with tempfile.TemporaryDirectory() as work:
             real_lines.ours(work)
-            for name in ("nvme.cpp", "health.cpp", "disk_boot.c"):
+            for name in ("nvme.cpp", "health.cpp", "nap.cpp", "disk_boot.c"):
                 cc = ["clang++", "-std=c++17"] if name.endswith("cpp") else ["clang", "-std=c11"]
                 subprocess.run([*cc, "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                                 "-I", work, str(Path(__file__).with_name(name)), "-o", f"{work}/t"], check=True)
@@ -38,10 +38,10 @@ class Storage(unittest.TestCase):
     def test_writes_only_ours(self):
         """One place rings the disk's bell for a command, behind the list of what may be asked and of where it may be written."""
         text = code(READER)
-        self.assertEqual(re.findall(r"enum Command[^{]*\{([^}]*)\}", text), [" CreateSubmission = 1, GetLogPage = 2, CreateCompletion = 5, Identify = 6, SetFeatures = 9 "])
+        self.assertEqual(re.findall(r"enum Command[^{]*\{([^}]*)\}", text), [" CreateSubmission = 1, GetLogPage = 2, CreateCompletion = 5, Identify = 6, SetFeatures = 9, GetFeatures = 10 "])
         self.assertEqual(re.findall(r"enum Data[^{]*\{([^}]*)\}", text), [" Flush = 0, Write = 1, Read = 2, Free = 9 "])
         self.assertIn("return queue ? command == Read || (writes && (command == Write || command == Flush || command == Free))\n                     : "
-                      "command == CreateSubmission || command == GetLogPage || command == CreateCompletion || command == Identify || command == SetFeatures;", text)
+                      "command == CreateSubmission || command == GetLogPage || command == CreateCompletion || command == Identify || command == SetFeatures || command == GetFeatures;", text)
         self.assertEqual(len(re.findall(r"io\.set\(A::Registers, 0x1000", text)), 2)        # its bell, and that of the answers
         self.assertEqual(len(re.findall(r"what \| number << 16", text)), 1)
         body = text[text.index("unsigned send("):text.index("bool answered(")]
@@ -70,11 +70,13 @@ class Storage(unittest.TestCase):
         order = [table.index(w) for w in ("crc(p, size, 16) != word(p + 16)", "crc(at(dataAt), total) != want", "ownedWhy = owned(", "if (ownedWhy) own = {};")]
         self.assertEqual(order, sorted(order))
         asked = re.findall(r"(?:ask|fetch)\((\d), (\w+),", text)
-        self.assertEqual(sorted(set(asked)), [("0", "CreateCompletion"), ("0", "CreateSubmission"), ("0", "Identify"), ("0", "SetFeatures"), ("1", "Read")])
+        self.assertEqual(sorted(set(asked)), [("0", "CreateCompletion"), ("0", "CreateSubmission"), ("0", "GetFeatures"), ("0", "Identify"), ("0", "SetFeatures"), ("1", "Read")])
         # Of the features only the disk's own rest and the memory it was lent, on or off; nothing that outlives the start.
         self.assertIn("const bool lends = !q && what == SetFeatures && a == lentMemory && lent;\n        "
                       "if (!q && what == SetFeatures && ((a != restByItself && !lends) || b > 1 || c != (lends && b ? lent : 0) || n != 1)) return Refused;", body)
         self.assertIn("restByItself = 0x0c, lentMemory = 0x0d;", text)
+        self.assertIn("if (asks && (a != whichState || b || c || n != 1)) return Refused;", body)
+        self.assertIn("whichState = 0x02;", text)
         self.assertEqual(re.findall(r"alone\((\w+), (?:lba|0)", text), ["Read", "Write", "Flush"])
         # What the system asks for goes through BEGIN of the reader, for one of these four.
         self.assertEqual(sorted(set(re.findall(r"Reader::(Read|Write|Flush|Free|Identify|Create\w+)", code(LANES)))), ["Flush", "Free", "Read", "Write"])

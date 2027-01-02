@@ -111,6 +111,8 @@ FIELDS = {
     "diskhealth": "why answer at",
     "disklink": "rests why",
     "diskrest": "on why answer alone kinds enter leave deepenter deepleave",
+    "diskstate": "n rest enter leave most idle active",
+    "disklook": "why answer",
     "diskio": "reads kib writes wrote flushes errors refused again slowest lanes deepest handed why at frees freed kept",
     "powerbus": "why arbiter count pages us",
     "powerpage": "page why status",

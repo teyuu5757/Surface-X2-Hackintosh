@@ -13,6 +13,7 @@
 #include "FarMemory.h"
 #include "RingTrial.h"
 #include "LineTrial.h"
+#include "../../diagnostics/Beat.h"
 #include "../../platform/Aoss.h"
 #include "../../platform/DataNote.h"
 #include "../../platform/Platform.h"
@@ -604,6 +605,7 @@ struct Device {
     }
     // A step of the start, on the disk before the step touches anything; with step Running, what the core says of itself; and
     // the end of each. A reset leaves the last step begun as the journal's last line.
+    static bool together() {return sam::Beat::together(surface6::uptimeMs());}
     template<class T> bool recordTurnip(const T &t,unsigned step,uint64_t value) {
         const auto &r=t.other;
         turnipHeard();

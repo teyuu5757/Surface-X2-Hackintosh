@@ -845,7 +845,8 @@ template<class IO, class Pool> struct Trial {
             io.turnipNote();
             // What the core says of itself: every ten seconds in the first minute, every minute after.
             const unsigned now=io.ticks();
-            if (now-said>=(otherSaid<6 ? 10000000u:60000000u)) {
+            // 27.3-1.1.10: then together with the devices' journal, so that the disk is woken once for both (diagnostics/Beat.h).
+            if (now-said>=(otherSaid<6 ? 10000000u:60000000u) && (otherSaid<6 || io.together() || now-said>=72000000u)) {
                 said=now;++otherSaid;
                 io.recordTurnip(*this,turnip::Running,otherRounds);
             }

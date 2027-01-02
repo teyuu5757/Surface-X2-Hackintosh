@@ -335,6 +335,7 @@ struct Bus {
         us+=ms*1000;
         if (test==3 && pauses==5) inject(0,0x402,0x7123456000ull,0x11);
     }
+    static bool together() {return true;}
     template<class T> bool recordTurnip(const T &t,unsigned which,uint64_t) {
         assert(t.route && (t.stage==Engine || t.revivals) && !pool.released);
         if (which==turnip::Tables) preparing=true;

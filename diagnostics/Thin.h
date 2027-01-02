@@ -73,6 +73,7 @@ struct Thin {
         return true;
     }
 private:
+    friend struct Beat;
     static constexpr uint32_t first = 2166136261u;
     static uint32_t hash(uint32_t h, const char *c, unsigned n) { while (n--) h = (h ^ uint8_t(*c++)) * 16777619u; return h ? h : 1; }
     static bool same(const char *a, const char *b, unsigned n) { while (n--) if (*a++ != *b++) return false; return true; }

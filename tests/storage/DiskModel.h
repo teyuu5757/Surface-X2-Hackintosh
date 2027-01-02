@@ -356,7 +356,8 @@ struct Machine {
         assert(q || !take(e + 32, 8));
         if (!status) run(q, e[0], word(1), take(e + 24, 8), take(e + 32, 8), word(10), word(11), word(12));
         uint8_t *back = memory(cq[q] + 16 * tail[q], 16);
-        put(back, 0, 8);
+        put(back, !q && e[0] == 10 && !status ? 0xffffff00u << 5 | 3u << 5 | stateNow : 0, 4);      // the workload's hint stands beside the state
+        put(back + 4, 0, 4);
         put(back + 8, head[q], 2);
         put(back + 10, q, 2);
         put(back + 12, take(e + 2, 2) ^ (nth == wrongId), 2);
@@ -372,6 +373,8 @@ struct Machine {
     unsigned linkWrites = 0;
     // As a disk of this family describes itself: three states in which it works, and two of rest.
     std::vector<std::array<unsigned, 3>> restStates = {{{0, 0, 0}}, {{0, 0, 0}}, {{0, 0, 0}}, {{5000, 10000, 1}}, {{3900, 45700, 1}}};
+    std::vector<std::array<unsigned, 3>> restWatts = {{{850, 0, 0}}, {{630, 0, 0}}, {{530, 0, 0}}, {{500, 0, 0}}, {{50, 0, 0}}};     // hundredths and tenths of thousandths
+    unsigned stateNow = 0, stateAsks = 0;
     bool restsAlone = true, restOn = false;
     uint64_t restTable[32]{};
     unsigned restSets = 0;
@@ -423,6 +426,10 @@ struct Machine {
             for (unsigned i = 0; i < 32; ++i) restTable[i] = take(t + 8 * i, 8);
             restOn = b;
             ++restSets;
+        } else if (op == 10) {
+            // Get Features: only in which state it is.
+            assert(a == 2 && !b && !c && !to && !more && !space);
+            ++stateAsks;
         } else if (op == 2) {
             // Get Log Page: only the account of its state, 512 bytes, to the one place that is for it.
             assert(space == 0xffffffff && a == (127u << 16 | 2) && !b && !c && !more && to == bufferAt + 4096 + 2048);
@@ -445,7 +452,10 @@ struct Machine {
                 put(p + 276, least, 4);
                 put(p + 332, piece, 4);
                 for (size_t i = 0; i < restStates.size() && i < 32; ++i) {
-                    p[2048 + 32 * i + 3] = uint8_t(restStates[i][2] << 1);
+                    p[2048 + 32 * i + 3] = uint8_t(restStates[i][2] << 1 | (restStates[i][2] && i < restWatts.size()));     // at rest in tenths of a milliwatt
+                    if (i < restWatts.size()) put(p + 2048 + 32 * i, restWatts[i][0], 2);
+                    if (i == 3) { put(p + 2064 + 32 * i, 300, 2); p[2066 + 32 * i] = 1 << 6; }
+                    if (!i) { put(p + 2068, 450, 2); p[2070] = 2 << 6; }
                     put(p + 2052 + 32 * i, restStates[i][0], 4);
                     put(p + 2056 + 32 * i, restStates[i][1], 4);
                 }
