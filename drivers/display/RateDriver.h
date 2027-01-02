@@ -20,6 +20,7 @@
 #include "DisplayMap.h"
 #include "PanelRate.h"
 #include "PanelStill.h"
+#include "FollowNote.h"
 #include "FollowProof.h"
 #include "SurfacePanel.h"
 #include "../../platform/DataNote.h"
@@ -74,14 +75,26 @@ struct RateDriver {
     m7::PanelStill<RateDriver> still{};
     m7::StillClock rest{};
     unsigned stillWhy = m7::StillWhy::Asked;
-    // PanelFollow.h. Off until somebody switches it on, and then proven first.
+    // PanelFollow.h. Off until somebody switches it on; proven once by each version, before the desktop (FollowNote.h).
     m7::FollowProof<RateDriver> proof{};
     unsigned followWhy = m7::FollowWhy::Off, followSink = 0;
     bool followReady = false;
-    unsigned followUsed = 0;        // tenths of a second in use since the proof
-    bool followOpen = false;        // the word on the disk still says that it is being tried
-    static constexpr const char *followNote = "surface-follow-" SURFACE_VERSION ".txt";
+    bool followMay = false;         // the word for it is on the disk
+    struct FollowDisk {
+        static constexpr const char *name = "surface-follow-" SURFACE_VERSION ".txt";
+        static int read(char (&word)[DataNote::size + 1]) { return DataNote::read(name, word); }
+        static int write(const char *word) { return DataNote::write(name, word); }
+    };
+    m7::FollowNote<FollowDisk> followNote{};
     const m7::PanelFollow *following = nullptr;     // its counters, for the journal
+    // Not any more in this start. By the display's thread or this one: the first reason stays, for it may go to the disk.
+    bool refuseFollow(unsigned why_)
+    {
+        unsigned fine = m7::FollowWhy::Fine;
+        if (!__atomic_compare_exchange_n(&followWhy, &fine, why_, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return false;
+        __atomic_store_n(&followReady, false, __ATOMIC_RELEASE);
+        return true;
+    }
     static bool follow(bool on) { return SurfacePanel::follow(on); }
     static unsigned sink() { return SurfacePanel::sink(); }
 
@@ -258,17 +271,22 @@ private:
         IOLog("Surface display: a still picture %s (%u, %u.%03u Hz, ends in %u us)\n", rest.ready ? "at 30 Hz" : "keeps the rate", stillWhy,
               still.milli / 1000, still.milli % 1000, still.cutUs);
     }
-    // Somebody has switched it on. The desktop is moving perhaps: it is asked for until there is a moment without anything under way.
+    // Before the desktop is there. What PanelStill.h has proven in this start is the same signal to the panel: with a word from an earlier start that is enough.
+    void startFollow()
+    {
+        if (!rest.ready) return;
+        const unsigned why = followNote.read();
+        if (why == m7::FollowWhy::Off) return proveFollow();
+        proof.before = still.after;
+        settleFollow(why);
+    }
+    // In the first start of a version, or, if there was no moment for it then, when somebody switches it on. The desktop is moving perhaps: it is asked for until there is a moment without
+    // anything under way.
     void proveFollow()
     {
         Ask ask = {this, 0, 0, false};
-        // A word on the disk before the first try. If the machine does not come back from it, the next start leaves it alone, until somebody removes the file
-        // or the version is another one.
-        char word[DataNote::size + 1];
-        const int err = DataNote::read(followNote, word);
-        if (!err && !strncmp(word, "trying", 6)) ask.result = m7::FollowWhy::Noted;
-        else if ((err && err != ENOENT) || DataNote::write(followNote, "trying")) ask.result = m7::FollowWhy::NoDisk;
-        else for (unsigned i = 0; i < 400; ++i) {
+        if (!followNote.begin()) return settleFollow(m7::FollowWhy::NoDisk);
+        for (unsigned i = 0; i < 400; ++i) {
             host.loop->runAction([](OSObject *who, void *p, void *, void *, void *) -> IOReturn {
                 auto &a = *static_cast<Ask *>(p);
                 a.result = a.self->host.proveFollow(who);
@@ -277,11 +295,13 @@ private:
             if (ask.result != m7::FollowWhy::Busy) break;
             IOSleep(5);
         }
-        if (ask.result != m7::FollowWhy::Fine && ask.result != m7::FollowWhy::Noted) (void)DataNote::write(followNote, "ok");     // it came back
-        if (ask.result == m7::FollowWhy::Busy) return;      // the next round asks again
-        followWhy = ask.result;
-        followReady = !ask.result;
-        followOpen = followReady;
+        followNote.end(ask.result);
+        if (ask.result != m7::FollowWhy::Busy) settleFollow(ask.result);        // else it is asked again when somebody wants it
+    }
+    void settleFollow(unsigned why)
+    {
+        __atomic_store_n(&followWhy, why, __ATOMIC_RELEASE);
+        __atomic_store_n(&followReady, !why, __ATOMIC_RELEASE);
         __atomic_store_n(host.followNow, followReady ? 0 : -int(followWhy), __ATOMIC_RELAXED);
         IOLog("Surface display: the refresh %s what is shown (%u; %u, %u, %u mHz, line %u, at once %u, plain %u, cut %u, back %u)\n", followReady ? "follows" : "does not follow",
               followWhy, proof.milli[0], proof.milli[1], proof.milli[2], proof.line, proof.atOnce, proof.plainUs, proof.cutUs, proof.back);
@@ -331,6 +351,7 @@ private:
         say(RateState::Changed, 0);
         IOLog("Surface display: 120 Hz, %u.%03u measured\n", milli / 1000, milli % 1000);
         prove();
+        startFollow();
         tell();
         obey();
     }
@@ -344,19 +365,15 @@ private:
             IOSleep(100);
             if (rest.ready && round % 300 == 299) tell();
             if (rest.ready && hz == 120 && followWhy == m7::FollowWhy::Off && __atomic_load_n(host.followWanted, __ATOMIC_ACQUIRE) && host.shown(host.who)) proveFollow();
-            // A minute of use, or somebody has switched it off again: it has come back from that, too.
-            if (followOpen && ((following && following->on && ++followUsed >= 600) || !followReady || !__atomic_load_n(host.followWanted, __ATOMIC_ACQUIRE))) {
-                (void)DataNote::write(followNote, "ok");
-                followOpen = false;
-            }
+            const bool follows = __atomic_load_n(&followReady, __ATOMIC_ACQUIRE) && following && following->on;
+            followNote.tick(follows, __atomic_load_n(host.followWanted, __ATOMIC_ACQUIRE), __atomic_load_n(&followWhy, __ATOMIC_ACQUIRE));
+            __atomic_store_n(&followMay, followNote.may(), __ATOMIC_RELEASE);
             // The panel's own word about the signal, every ten seconds while it is in use.
-            if (followReady && following && following->on && round % 100 == 99) {
-                const unsigned now = sink();
-                followSink = now;
-                if (now && ((now ^ proof.before) & m7::PanelStill<RateDriver>::held)) {
-                    followWhy = m7::FollowWhy::Lost;
-                    followReady = false;                    // the display's thread sees it at its next beat
-                    IOLog("Surface display: the panel lost the signal (%x), the refresh follows no more in this start\n", now);
+            if (follows && round % 100 == 99) {
+                // What the panel had and has no more. Asked twice: the display may just have gone dark, and a panel that rests has no signal to hold. 0: it did not answer, then or now.
+                const auto lost = [&] { followSink = sink(); return followSink && (proof.before & ~followSink & m7::PanelStill<RateDriver>::held); };
+                if (lost() && (IOSleep(100), __atomic_load_n(&followReady, __ATOMIC_ACQUIRE) && following->on) && lost() && refuseFollow(m7::FollowWhy::Lost)) {     // the display's thread sees it at its next beat
+                    IOLog("Surface display: the panel lost the signal (%x), the refresh follows no more in this start\n", followSink);
                     tell();
                 }
             }

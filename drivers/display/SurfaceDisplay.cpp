@@ -202,7 +202,7 @@ static int stillSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_still, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, stillSwitch, "I", "Surface display: 30 Hz while the picture stands");
 // debug.surface_follow: 1 the refresh follows what is shown (PanelFollow.h), 0 it does not, as after every start. Reading: 0 off, 1 on, 2 on and slower than 120 Hz now; below
-// zero: this start does without it, and why (FollowProof.h). The first 1 in a start has it proven, about 0.7 seconds in which the picture stands. Only root may write it.
+// zero: this start does without it, and why (FollowProof.h). The first start of a version has it proven before the desktop is there (FollowNote.h). Only root may write it.
 static unsigned followWanted;
 static int followNow;
 static int followSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
@@ -895,14 +895,14 @@ unsigned SurfaceDisplay::proveStill()
     return rate->still.prove(*rate, rate->rate);
 }
 
-// The same for PanelFollow.h, when somebody switches it on. The desktop is there by then, and stands for that time.
+// The same for PanelFollow.h, in the first start of a version (FollowNote.h). If there was no moment for it then, when somebody switches it on: the desktop stands for that time.
 unsigned SurfaceDisplay::proveFollow()
 {
     auto &d = engine.display;
     if (!rate->rest.ready) return m7::FollowWhy::Still;
     const surface6::PanelRestDriver::Awake awake(panelRest);
     if (!awake) return m7::FollowWhy::Busy;
-    if (hz != 120 || !displayOn || d.follow.on || transfers.nativePending() || scan.pending || d.queued || d.pending) return m7::FollowWhy::Busy;
+    if (hz != 120 || (!displayOn && surface6::displayStats.frames) || d.follow.on || transfers.nativePending() || scan.pending || d.queued || d.pending) return m7::FollowWhy::Busy;
     if (d.stretched) d.stretch(false);
     return rate->proof.prove(*rate, rate->rate);
 }
@@ -921,17 +921,16 @@ bool SurfaceDisplay::follow(bool usable, unsigned nowMs)
     auto &f = d.follow;
     auto *pace = transfers.trace.data ? transfers.trace.data->pointer.pace : nullptr;
     const auto refuse = [&](unsigned why) {
-        rate->followWhy = why;
-        rate->followReady = false;
         d.unfollow();
-        IOLog("Surface display: the refresh follows no more in this start (%u)\n", why);
+        if (rate->refuseFollow(why)) IOLog("Surface display: the refresh follows no more in this start (%u)\n", why);
     };
     rate->following = &f;
-    const bool wanted = usable && endTimer && (hz == 120 || hz == 90) && rate->followReady && __atomic_load_n(&followWanted, __ATOMIC_ACQUIRE) && pace && pace->clock.period;
+    const bool wanted = usable && endTimer && (hz == 120 || hz == 90) && __atomic_load_n(&rate->followReady, __ATOMIC_ACQUIRE) && __atomic_load_n(&rate->followMay, __ATOMIC_ACQUIRE) && __atomic_load_n(&followWanted, __ATOMIC_ACQUIRE) && pace && pace->clock.period;
     if (wanted && !f.on) {
         if (d.stretched) d.stretch(false);
         f.begin(pace->clock.period, m7::PanelRate<surface6::RateDriver>::linesOf(hz), f.most ? f.most : unsigned(Follow::longest), d.get(d.frame));
         followTicks = 0;
+        rate->set(m7::PanelRate<surface6::RateDriver>::clear, m7::PanelRate<surface6::RateDriver>::underrun);      // what ran dry before is not its doing
     } else if (!wanted) d.unfollow();
     if (f.on) {
         if (!d.followed(nowMs)) refuse(m7::FollowWhy::Latch);
