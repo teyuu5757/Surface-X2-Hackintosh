@@ -10,9 +10,11 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 
 ## 27.3-1.1.7 (2027-01-02)
 
-**For light pictures the GPU can use a lower clock, behind a switch for now.**
+**Preparations for using less power: a lower GPU clock for light pictures, and a panel that really rests while the display is dark, both behind switches for now.**
 
 - **With a film or a moving wallpaper the GPU can lower its clock by itself.** Until now it ran at its highest, 1350 MHz, as soon as it was busy for 15 % of the time. The new rule looks at how much of a refresh the slowest picture of the last 6 to 8 seconds took: while pictures come steadily and no program uses the GPU, the clock goes down step by step; a picture that takes too long, or a program's job, brings the highest back at once. The switch is `debug.surface_gpu_ease`; it is off after every start and does nothing in the performance mode.
+- **While the display is dark the panel itself can rest.** Until now dark was only the brightness 0: the panel, its link and the picture went on. With `debug.surface_panel_rest` at 1 the panel sleeps, with 2 the link and the picture stop as well. Its supply stays on. The first time in a start that a level is used, it sleeps for only 10 seconds, wakes by itself and checks that the picture arrives; only then does it rest for longer. If it does not, the link is set up again and the panel rests no more in that start. The switch is off after every start. The steps follow Guoguang's patch 0059 for the Yoga (BSD-2-Clause-Patent, `exp/el2-v5`), with the X2's register addresses.
+- **The outputs of the power chips can be looked at.** `sudo sysctl debug.surface_rails=look` reads the power chips once; it only reads and switches nothing. `diagnostics/rails.py` puts names to the result. Names and modes are inferred from older chips.
 
 ## 27.3-1.1.6 (2027-01-02)
 
