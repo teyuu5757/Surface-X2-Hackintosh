@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// What PanelFollow.h takes for granted of the display engine and the panel, looked at once in a start, when somebody switches it on. PanelStill.h has proven
+// What PanelFollow.h takes for granted of the display engine and the panel, looked at once by each version (FollowNote.h). PanelStill.h has proven
 // before that a refresh of four steps is possible and ends when it is told to. Here: that the counter of lines goes on in a long refresh, that the longest
 // refresh can be changed while the display is on, that refreshes of 1, 2, 2 1/2 and 3 steps are as long as they should be, and that one that is told not to
 // wait within its first step ends with it. Only registers that PanelStill.h uses as well. About 0.7 seconds, in which no picture changes.
@@ -11,7 +11,7 @@ namespace m7 {
 struct FollowWhy {
     // LINE: the lines do not go on. LATCH, KEPT: the new length was not taken. LENGTH: a refresh was not as long as it should be; PLAIN: one of the first step.
     // CUT: one was not ended when its step came. LOST, DRY, BACK: as in PanelStill.h. ODD: too many were of another length than planned, while it was in use.
-    // NOTED: the last start with this version ended while it was proven or in its first minute of use (RateDriver.h). NODISK: that could not be written down.
+    // NOTED: a start with this version ended while it was proven, or the last two in the first minute of its use (FollowNote.h). NODISK: that could not be written down.
     enum : unsigned { Fine, Off, Still, Busy, Line, Latch, Kept, Length, Plain, Cut, Lost, Dry, Back, Odd, Noted, NoDisk };
 };
 template<class IO> struct FollowProof {
