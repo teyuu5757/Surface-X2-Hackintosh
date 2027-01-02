@@ -168,17 +168,19 @@ class Tablet(unittest.TestCase):
     def test_contract(self):
         # rc31: every driver writes its own lines, and no line has two writers.
         files = [ROOT / name for name in collection.TABLET.values()]
-        files += [ROOT / "drivers/bluetooth/BluetoothDriver.h", ROOT / "drivers/touch/TouchDriver.h"]
+        files += [ROOT / "drivers/bluetooth/BluetoothDriver.h", ROOT / "drivers/touch/TouchDriver.h", ROOT / "drivers/wifi/X1EWifi.cpp"]
         source = "\n".join(f.read_text() for f in files)
         version, = re.findall(r'journal\.line\("(Surface M61 revision build=\d+)\\n"\);', source)
         self.assertEqual(report.decode(version), ("revision", {"build": 22}))
         found = {"revision"}
-        for literal in re.findall(r'(?:journal|log|platform)\.line\(("Surface M61 [^;]*?")\s*,', source, re.S):
+        for literal in re.findall(r'(?:journal|log|platform|gVoice)\.line\(("Surface M61 [^;]*?")\s*,', source, re.S):
             if ";" in literal:
                 continue
             fmt = ast.literal_eval("(" + literal + ")")
             self.assertTrue(fmt.endswith("\n"))
             tag = fmt.split()[2]
+            if tag == "radioword":          # words of the radio's component (RadioWatch.h), which no report counts
+                continue
             self.assertNotIn(tag, found)
             found.add(tag)
             parts = fmt.split()[3:]

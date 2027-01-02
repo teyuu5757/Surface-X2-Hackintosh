@@ -112,6 +112,12 @@ void SurfaceJournal::status()
                      unsigned(vResult),unsigned(vResult>>32));
     }
     {
+        // 27.3-1.2.3. STUCK: for how many seconds its thread has not come by, which it does four times a second; less than five is nothing.
+        const auto *const shared=platform.shared();
+        const unsigned beat=shared ? surface6::Shared::read(shared->radioBeat):0,quiet=beat ? (surface6::uptimeMs()-beat)/1000:0;
+        journal.line("Surface M61 radiobeat stuck=%u\n",quiet<5 || quiet>1000000 ? 0:quiet);
+    }
+    {
         const auto up=surface6::numberResource("SurfaceWlanUp"),way=surface6::numberResource("SurfaceWlanWay");
         const auto known=surface6::numberResource("SurfaceWlanKnown"),air=surface6::numberResource("SurfaceWlanAir");
         const auto took=surface6::numberResource("SurfaceWlanAirTime"),wait=surface6::numberResource("SurfaceWlanWait");
