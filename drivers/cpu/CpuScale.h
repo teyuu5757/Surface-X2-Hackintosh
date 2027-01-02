@@ -60,7 +60,7 @@ struct CpuGovernor {
     static constexpr unsigned light = 1000, filmAfterMs = 1000;
     unsigned film = 0, heavies = 0, calmFrom = 0;
     bool easy = false;
-    unsigned behind = 0;        // debug.surface_background: there is work in the background here, and it may ask for so many MHz
+    unsigned behind = 0;        // debug.surface_background and surface_utility: there is such work here, and it may ask for so many MHz
 
     void table(unsigned n, const unsigned *khz, unsigned now)
     {

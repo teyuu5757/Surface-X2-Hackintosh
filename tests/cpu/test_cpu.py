@@ -59,7 +59,7 @@ class CpuTests(unittest.TestCase):
         driver = (ROOT / "drivers/cpu/SurfaceCPU.cpp").read_text()
         bodies = [driver[driver.index(f"void SurfaceCPU::{name}("):].split("\n}\n")[0].split("\n{\n")[1] for name in ("changed", "updated")]
         self.assertEqual([set(re.findall(r"(\w+(?:\(|\.))", body)) for body in bodies],
-                         [{"__atomic_load_n(", "if (".replace(" ", ""), "drop.", "back.", "changed(", "behindOthers("} - {"if("}, {"__atomic_load_n(", "drop.", "back.", "changed(", "behindOthers("}])
+                         [{"__atomic_load_n(", "if (".replace(" ", ""), "drop.", "back.", "changed(", "kindOf("} - {"if("}, {"__atomic_load_n(", "drop.", "back.", "changed(", "kindOf("}])
         bells = driver[driver.index("struct Bells {"):driver.index("struct Still {")]
         self.assertEqual(bells.count("->set("), 2)
         header = re.sub(r"//.*", "", (ROOT / "drivers/cpu/IdleClock.h").read_text() + (ROOT / "drivers/cpu/BackWork.h").read_text()).replace("__atomic_thread_fence", "")

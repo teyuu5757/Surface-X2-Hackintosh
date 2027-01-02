@@ -63,6 +63,7 @@ void SurfaceCPU::callTrial()
     (void)load(busy, together);
     for (unsigned round = 0; round < ROUNDS && !why; ++round) {
         __atomic_store_n(&idleWanted, 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&utilityWanted, round & 1 ? 2400 : 0, __ATOMIC_RELAXED);
         __atomic_store_n(&backWanted, round & 1 ? 1500 : 0, __ATOMIC_RELAXED);      // and in every other round what is in the background is told apart (BackWork.h)
         uint64_t back[2] = {}, all[2] = {};
         unsigned work[clusters] = {}, looked = 0;
@@ -80,7 +81,7 @@ void SurfaceCPU::callTrial()
                 uint64_t used[32], idle = 0;
                 const uint64_t now = mach_absolute_time();
                 recount_processor_usage(static_cast<uint8_t *>(processor_array[i]) + recountAt, used, &idle);
-                const uint64_t mine = this->back.time(i, drop.round, now);
+                const uint64_t mine = this->back.time(i, drop.round, surface6::BackWork::Behind, now) + this->back.time(i, drop.round, surface6::BackWork::Utility, now);
                 if (k == 1) { back[0] -= mine; all[0] -= now - idle; }
                 else if (k == 49) { back[0] += mine; all[0] += now - idle; }
             }
@@ -106,6 +107,7 @@ void SurfaceCPU::callTrial()
         }
         __atomic_store_n(&idleWanted, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&backWanted, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&utilityWanted, 0, __ATOMIC_RELAXED);
         fall(busy);
         bad += listening || !drop.empty();
         for (unsigned n = 0; n < clusters; ++n) bad += (n ? second : io.mailbox).get(surface6::FastChannel::level) != drop.group[n].target;

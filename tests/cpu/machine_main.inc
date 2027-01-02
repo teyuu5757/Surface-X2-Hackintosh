@@ -2,8 +2,14 @@
 #include "desk.inc"
 uint64_t SurfaceCPU::identity(unsigned n) { return n; }
 // The driver's own thread stands on core 3 then, and the scheduler tells when it goes.
-static unsigned mumbles;            // so many cores say at first that they have work, though they have none
-bool SurfaceCPU::idles(unsigned cpu) { if (mumbles) { --mumbles; return false; } return desk ? desk->without[cpu] = desk->on[cpu] < 0 : false; }
+static bool mumbles;                // at the first question after each beginning every core says that it has work, though it has none
+static unsigned mumbled;
+bool SurfaceCPU::idles(unsigned cpu)
+{
+    static unsigned at[12];
+    if (mumbles && at[cpu] != told->drop.round) { at[cpu] = told->drop.round; ++mumbled; return false; }
+    return desk ? desk->without[cpu] = desk->on[cpu] < 0 : false;
+}
 // Four seconds of each: from every mode to every other, with much to do and with little, with external power and without, cool and hot. What a step has come to is looked at just before the
 // next one. In the last ones the power goes and comes back while performance is wanted.
 // COOLS: a level comes back every half second, so the clock is not looked at yet.
@@ -89,6 +95,7 @@ uint32_t SurfaceCPU::nap(unsigned ms)
     if (hw.what == Machine::Modes) modes(governor);
     if (desk) {             // the same with threads on both groups
         for (unsigned t = 0; t < ms * 1000 && !desk->wanted; t += Desk::stride) passes(Desk::stride);
+        desk->looked();
         const uint32_t who = desk->wanted;
         desk->wanted = 0;
         return who;
@@ -177,6 +184,9 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
 // The lock screen for a minute, with a program started every GAP milliseconds; less than 0: of which the kernel says nothing.
 // The desk for a minute and a half with the switch at QUIET, and MODE.
 static unsigned deskBehind;         // threads in the background that never rest
+static bool listensForBack() { return SurfaceCPU::told && SurfaceCPU::told->heardFor == SurfaceCPU::Back; }
+static bool deskUtility;            // Desk::utility
+static bool deskBeside;             // Desk::beside
 static int deskIdle;                  // debug.surface_idle_clock meanwhile
 static unsigned deskSeconds = 24;      // of each run; 90 for a comparison (argument "desk")
 struct Worth { double watts, first, second, most, waited; unsigned event, changes, late, pictures, moved; uint64_t stood[3]; unsigned doubts; double turns; };       // TURNS: other arrangements in a minute
@@ -189,6 +199,8 @@ static Worth atDesk(int quiet, Desk::Scene scene, Desk::Event event, bool tell, 
     d.scene = scene;
     d.event = event;
     d.behind = deskBehind;
+    d.beside = deskBeside;
+    d.utility = deskUtility;
     d.hands = hands;
     d.every = event == Desk::Mixed ? 2000 : deskSeconds < 60 ? 2500 : 5000;
     wantsMode = mode;            // 8: switched off after 16 seconds; 9: another one every four seconds, and at the end the balanced one
@@ -248,6 +260,18 @@ int main(int argc, char **argv)
     // As the driver starts since 27.3-1.1.18. What follows says itself which rule it is about.
     assert(quietWanted == 2);
     quietWanted = 0;
+    // The lower clock beside a film.
+    assert(filmWanted == 0);
+    filmWanted = 0;
+
+    // What is in the background asks for less.
+    assert(backWanted == 1500);
+    backWanted = 0;
+
+    // And longer work.
+    assert(utilityWanted == 0);
+    utilityWanted = 0;
+
     if (argc > 1 && !strcmp(argv[1], "desk")) {
         deskSeconds = 90;
         if (argc > 2) {          // "desk idle": with and without the clock of cores without work
@@ -266,7 +290,7 @@ int main(int argc, char **argv)
     using M = Machine;
     // The first start: three words on the disk, the clocks measured before the power processor is asked, then governed.
     run(M::Good, nullptr, 100, [] {
-        assert(hw.trail == "ask set fast ok " && SAYS("cpu state=6 step=3 why=0") && SAYS("cpuruns first=1 second=1 nofast=0 why=0") && !SAYS("state=5") && SAYS("cpucache why=0 size=2800 state=1") && !SAYS("cpucachewake") && surface6::PlatformClient::looks == 1);
+        assert(hw.trail == "ask set fast ok " && SAYS("cpu state=6 step=3 why=0") && SAYS("cpuruns first=1 second=1 nofast=0 why=0") && SAYS("cpucost n=1 from=0 c0=100 c1=101") && !SAYS("state=5") && SAYS("cpucache why=0 size=2800 state=1") && !SAYS("cpucachewake") && surface6::PlatformClient::looks == 1);
         assert(hw.lines[2].find("cpuclock round=1") != std::string::npos && hw.lines[2].find("c0=30") != std::string::npos);
         assert(surface6::HeatNote::now == 450);
         // What is told is what the model's groups run at, and no more than they may.
@@ -527,20 +551,37 @@ int main(int argc, char **argv)
     {   // 27.3-1.1.17. Cores that have no work and have not said so are asked again, or their group would never fall. And what the sysctl says of it.
         deskIdle = 1;
         const Worth good = atDesk(1, Desk::Wallpaper, Desk::None, argc > 1);
-        mumbles = 11;
+        // Nobody is asked again who speaks for himself, also if he has a little work whenever the driver looks.
+        const auto asked = [] { return atoi(strstr(sysctlSaid.c_str(), "asked=") + 6); };
+        assert(asked() < 5);
+        deskBeside = true;
+        (void)atDesk(1, Desk::Still, Desk::None, argc > 1);
+        deskBeside = false;
+        assert(asked() < 5);
+        // Another limit, beside a film whose rests are 7.8 ms at the longest in this model.
+        { const int to = 20000; sysctl_req r{&to, -1}; assert(!restSwitch(nullptr, nullptr, 0, &r) && idleRest == to); }
+        assert(atDesk(1, Desk::Wallpaper, Desk::None, argc > 1).changes < good.changes / 20 && sysctlSaid.find(" rest=20000 ") != std::string::npos);
+        idleRest = idleRestBuiltIn;
+        // Also those that had said something before the kernel was last told to listen: other modes come and go.
+        const Worth modes = atDesk(1, Desk::Wallpaper, Desk::None, argc > 1, 9);
+        mumbles = true;
+        const Worth quietly = atDesk(1, Desk::Wallpaper, Desk::None, argc > 1, 9);
+        assert(mumbled >= 33 && quietly.changes > modes.changes * 9 / 10);
+        mumbled = 0;
         const Worth odd = atDesk(1, Desk::Wallpaper, Desk::None, argc > 1);
+        mumbles = false;
         deskIdle = 0;
         {
             assert(sysctlSaid.size() < 1200);
             if (argc > 1) puts(sysctlSaid.c_str());
-            for (const char *key : {"on=1", " why=0", " rest=2000", " asked=", " falls1=", " working1=", " target1=", " lowest1=", " written1=", " last1=", " longest1=", " lasts1=", " cores="}) assert(sysctlSaid.find(key) != std::string::npos);
+            for (const char *key : {"on=1", " why=0", " rest=1000", " asked=", " falls1=", " working1=", " target1=", " lowest1=", " written1=", " last1=", " longest1=", " lasts1=", " cores="}) assert(sysctlSaid.find(key) != std::string::npos);
             assert(sysctlSaid.find(" asked=0 ") == std::string::npos);
         }
-        assert(!mumbles && odd.changes > good.changes * 9 / 10 && odd.watts < good.watts + .02);
+        assert(mumbled >= 11 && odd.changes > good.changes * 9 / 10 && odd.watts < good.watts + .02);
     }
     // 27.3-1.1.18, debug.surface_film_floor. Beside a film the clock is lower and no picture late; a window that moves by itself and a hand have what they had.
     for (const int wrong : {-1, 999, 4001}) { sysctl_req r{&wrong, -1}; assert(mhzSwitch(nullptr, &filmWanted, 1000, &r) == EINVAL && !filmWanted); }
-    for (const int wrong : {-1, 299, 4001}) { sysctl_req r{&wrong, -1}; assert(mhzSwitch(nullptr, &backWanted, 300, &r) == EINVAL && !backWanted); }
+    for (const int wrong : {-1, 299, 4001}) { sysctl_req r{&wrong, -1}; assert(mhzSwitch(nullptr, &backWanted, 300, &r) == EINVAL && !backWanted && mhzSwitch(nullptr, &utilityWanted, 300, &r) == EINVAL && !utilityWanted); }
     for (const int quiet : {1, 2}) {
         const Worth film = atDesk(quiet, Desk::Wallpaper, Desk::None, argc > 1), moves = atDesk(quiet, Desk::Drag, Desk::None, argc > 1), hand = atDesk(quiet, Desk::Wallpaper, Desk::None, argc > 1, 0, 3000);
         for (const int to : {1900, 1690}) {
@@ -591,6 +632,23 @@ int main(int argc, char **argv)
             backWanted = deskBehind = 0;
         }
     }
+    // 27.3-1.1.19. Work of the class "utility" has a limit of its own, and each of the two switches is for its own kind alone.
+    for (const int quiet : {1, 2}) {
+        deskBehind = 1;
+        const Worth film = [&] { deskBehind = 0; const Worth w = atDesk(quiet, Desk::Wallpaper, Desk::None, argc > 1); deskBehind = 1; return w; }();
+        deskUtility = true; backWanted = 1500;
+        const Worth other = atDesk(quiet, Desk::Wallpaper, Desk::None, argc > 1);
+        assert(other.second > 3900 && surface6::QuietNote::utility[0] + surface6::QuietNote::utility[1] == 0);        // not held back, and not told apart
+        utilityWanted = 2400;
+        const Worth held = atDesk(quiet, Desk::Wallpaper, Desk::None, argc > 1);
+        const unsigned seen = surface6::QuietNote::utility[quiet == 1], back = surface6::QuietNote::back[quiet == 1];
+        assert(held.watts < other.watts * .6 && !held.late && held.most <= film.most + 200 && seen > 50 && !back && (quiet == 1 ? held.second : held.first) >= 2390 && (quiet == 1 ? held.second : held.first) < 2600);
+        const Worth alone = atDesk(quiet, Desk::Still, Desk::None, argc > 1);
+        assert((quiet == 1 ? alone.second : alone.first) >= 2390 && (quiet == 1 ? alone.second : alone.first) < 2700);
+        deskUtility = false; backWanted = 0;
+        assert(atDesk(quiet, Desk::Wallpaper, Desk::None, argc > 1).second > 3900);        // and the other way round
+        utilityWanted = 0; deskBehind = 0;
+    }
     {   // Nothing else to do: what was asked for, and the kernel listens only while it is wanted.
         deskBehind = 1; backWanted = 1500;
         const Worth alone = atDesk(1, Desk::Still, Desk::None, argc > 1);
@@ -598,17 +656,17 @@ int main(int argc, char **argv)
         backWanted = 300;
         const Worth less = atDesk(1, Desk::Still, Desk::None, argc > 1);
         assert(less.watts < alone.watts);
-        // Both uses at once, and the other two modes, which know neither.
+        // Both uses at once.
         backWanted = 1500; deskIdle = 1;
         const Worth both = atDesk(1, Desk::Wallpaper, Desk::None, argc > 1);
         assert(both.watts < atDesk(1, Desk::Wallpaper, Desk::Single, argc > 1).watts && sysctlSaid.find("on=1") != std::string::npos);
         deskIdle = 0; deskBehind = 0;
         static unsigned had;
         had = registered;
-        run(M::FallsSaving, nullptr, 60, [] { assert(registered == had && !heard.csw); });
+        run(M::FallsSaving, nullptr, 60, [] { assert(registered > had && listensForBack()); });       // the saving mode listens for this alone
         backWanted = 0;
     }
-    for (const int wrong : {0, 199, 20001, -1}) { sysctl_req r{&wrong, -1}; assert(restSwitch(nullptr, nullptr, 0, &r) == EINVAL && idleRest == 2000); }
+    for (const int wrong : {0, 199, 20001, -1}) { sysctl_req r{&wrong, -1}; assert(restSwitch(nullptr, nullptr, 0, &r) == EINVAL && idleRest == idleRestBuiltIn); }
     {   // Groups are closed sooner with it.
         const Worth was = atDesk(2, Desk::Wallpaper, Desk::Program, argc > 1);
         deskIdle = 1;
@@ -625,6 +683,28 @@ int main(int argc, char **argv)
     calledOff = false;
     run(M::Falls, nullptr, 200, [] { assert(SAYS("cpu state=5") && !heard.csw); });
     idleWanted = 0;
+    // Both new rules on for good, with the second level as after a start: through three sleeps, the modes one after the other, a power processor that falls silent, and a second group that is not governed.
+    quietWanted = 2; filmWanted = 1900; backWanted = 1500;
+    for (const bool off : {false, true}) { static unsigned had; had = registered; calledOff = off; run(M::Sleeps, nullptr, 100, [] { assert(registered - had == 4 && SAYS("cpu state=6") && heard.csw && heard.state_update && hw.mhz(6) == 355 && hw.mhz(0) == 902); }); }
+    calledOff = false;
+    run(M::Falls, nullptr, 200, [] { assert(SAYS("cpu state=5") && !heard.csw && hw.cores == ~0ull); });
+    run(M::FastDeaf, nullptr, 80, [] { assert(SAYS("cpuruns first=1 second=0") && hw.cores == ~0ull && hw.mhz(0) < 1200 && heard.csw); });
+    for (const unsigned n : {0u, 1u}) for (const auto event : {Desk::None, Desk::Program}) {
+        deskBehind = n;
+        filmWanted = 1900; backWanted = 1500;
+        const Worth on = atDesk(2, Desk::Wallpaper, event, argc > 1, 9);            // other modes in between
+        assert(heard.csw == nullptr && on.stood[2] > 2500 && !on.late);
+        for (const unsigned mode : {1u, 2u}) {
+            filmWanted = 1900; backWanted = 1500;
+            const Worth with = atDesk(2, Desk::Wallpaper, event, argc > 1, mode);
+            filmWanted = backWanted = 0;
+            const Worth without = atDesk(2, Desk::Wallpaper, event, argc > 1, mode);
+            // The performance mode knows neither. In the saving mode what is in the background asks for less as well.
+            if (mode == 1 && n) assert(with.watts < without.watts * .8 && with.most <= without.most + 1500 && !with.late);
+            else assert(std::abs(with.watts - without.watts) < without.watts / 100 && with.event <= without.event + 100 && with.most <= without.most + 100);
+        }
+    }
+    deskBehind = 0;
     // The power processor does not answer any more: all cores have work again. And after a sleep the one group that works is the same, with its clock told anew.
     quietWanted = 2;
     run(M::Falls, nullptr, 200, [] { assert(SAYS("cpu state=5") && hw.cores == ~0ull && !surface6::board.calm); });

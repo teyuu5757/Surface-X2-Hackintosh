@@ -146,6 +146,7 @@ int main()
     {   // The rules, without a race.
         static Idle i;
         i.begin(19200, 50);
+        i.limit(2000);
         i.set(1, high); i.set(0, 9);
         for (unsigned c = 0; c < 12; ++c) i.changed(c, true, 100 + c);
         assert(!i.group[1].falls && i.io.level[1] == high);                     // not allowed to
