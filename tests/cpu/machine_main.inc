@@ -46,17 +46,24 @@ static unsigned seldomFrom;         // from so many seconds on the journal wants
 static unsigned firstPlan, firstGone;
 static int firstSaid[4];
 static bool firstLies, firstDeaf, firstLate;      // LATE: it lies from the third step on
+static bool firstAstray;                          // behind the third step a request that fits nothing any more
+static unsigned firstMute, firstRefuses;          // calls that are not taken in the second step; the message for a level that is refused in the first
 static std::string firstOld;
 static void firstSteps()
 {
+    if (firstAstray && firstGone == 3) { firstAstray = false; firstWanted = 1; return; }
     if (!firstPlan || hw.us < 12000000 + 1000000ull * firstGone || firstGone >= firstPlan) return;
     if (!firstGone) { hw.firstLies = firstLies; hw.firstDeaf = firstDeaf; hw.firstFile = firstOld; }
     if (firstLate && firstGone == 2) hw.firstLies = true;
+    if (!firstGone) hw.refuses = firstRefuses;
+    if (firstGone == 1) hw.mute = firstMute;
     assert(firstGone != 1 || !hw.firstRungs);           // the first step has written nothing
     const int to = firstGone < 3 ? int(firstGone) + 1 : 0;
     sysctl_req r{&to, -1};
     firstSaid[firstGone++] = firstSwitch(nullptr, nullptr, 0, &r);
 }
+static unsigned sleepRefuses;       // messages for the first group's level that are refused after each sleep
+static bool calledOff;              // the last of the three sleeps does not come
 // Sleeps to the end. In Burst a core asks every ten seconds, if it was told to.
 uint32_t SurfaceCPU::nap(unsigned ms)
 {
@@ -68,10 +75,11 @@ uint32_t SurfaceCPU::nap(unsigned ms)
             using P = surface6::PlatformClient;
             const auto tell = [](UInt32 m) { assert(!hears(hearer, nullptr, m, nullptr, nullptr, 0)); };
             if (turn++ % 2 == 0) tell(kIOMessageSystemWillSleep);
+            else if (calledOff && turn == 6) tell(kIOMessageSystemWillNotSleep);
             else {
                 if (turn > 2) P::state = 2;
                 if (turn > 4) P::size = 0;
-                if (hw.what == Machine::SleepsSaving || quietWanted) { hw.level[0] = 16; hw.level[1] = 13; }      // as after a start
+                if (hw.what == Machine::SleepsSaving || quietWanted) { hw.level[0] = 16; hw.level[1] = 13; hw.refuses = sleepRefuses; }      // as after a start
                 tell(kIOMessageSystemWillPowerOn);
                 tell(kIOMessageSystemHasPoweredOn);
             }
@@ -116,7 +124,9 @@ void SurfaceCPU::measure(void *p)
 }
 static kern_return_t cpu_xcall(int n, void (*f)(void *), void *p)
 {
+    assert(n >= 0 && n < 12 && n != 3 && f && p);       // without a parameter the kernel stops (cpu_xcall_internal()); and the core that asks is not called
     if (hw.what == Machine::DeadCore && n == 9 && hw.rings) return KERN_SUCCESS;     // it never does it
+    if (n < 6 && hw.mute) { --hw.mute; return KERN_FAILURE; }
     onCore = n;
     hw.us += hw.listens;
     f(p);
@@ -427,18 +437,41 @@ int main(int argc, char **argv)
     run(M::Good, "ok", 12, [] { left = hw.firstFile; assert(firstDone == 2 && left == "fine" && hw.firstRungs == 1); });
     firstOld = left; firstPlan = 3;
     run(M::Good, "ok", 12, [] { assert(firstDone == 3); });
-    firstOld.clear(); firstLate = true;
+    firstOld.clear();
+    // A core that does not take the call is asked again; if none is measured, that is no proof.
+    firstMute = 6;
+    run(M::Good, "ok", 12, [] { assert(firstDone == 3); });
+    firstMute = 200;
+    run(M::Good, "ok", 12, [] { assert(SAYS("cpufirst step=2 why=7 direct=0") && hw.mhz(0) == 902); });
+    firstMute = 0;
+    firstAstray = true;
+    run(M::Good, "ok", 16, [] { assert(!firstAstray && firstDone == 3 && firstWanted == 3); });
+    // The level from before does not come back at once: then the driver knows that it is another one, and the next look sets it.
+    for (firstRefuses = 1; firstRefuses <= 4; ++firstRefuses) run(M::Good, "ok", 12, [] { assert(SAYS("cpufirst step=1 why=2 direct=0") && !hw.refuses && hw.mhz(0) == 902 && hw.rings < 100); });      // and once it is right nothing more is sent
+    firstRefuses = 0;
+    // Requests that come while one is waiting, or after a step that has failed.
+    {
+        const auto ask = [](int to) { sysctl_req r{&to, -1}; return firstSwitch(nullptr, nullptr, 0, &r); };
+        firstWanted = firstDone = 2; assert(!ask(0) && ask(3) == EBUSY && !firstWanted);        // 0 is on its way
+        firstWanted = 3; firstDone = 1; assert(ask(2) == EBUSY && firstWanted == 3);
+        firstWanted = firstDone = 2; assert(ask(2) == EINVAL && ask(1) == EINVAL && !ask(3) && firstWanted == 3);
+        firstWanted = 2; firstDone = 9; assert(ask(3) == EINVAL && ask(1) == EINVAL && !ask(0) && firstWanted == 2);
+        firstWanted = firstDone = 0;
+    }
+    firstLate = true;
     run(M::Good, "ok", 12, [] { assert(SAYS("cpufirst step=3 why=5 direct=0") && hw.firstRungs == 2 && hw.mhz(0) == 902); });     // the level that was comes back by message
     firstLate = false; firstOld = "other";
     run(M::Good, "ok", 12, [] { assert(SAYS("cpufirst step=2 why=4 direct=0") && !hw.firstRungs && firstSaid[2] == EINVAL); });
     firstOld.clear(); firstPlan = 0;
     {
+        for (const auto scene : {Desk::Wallpaper, Desk::Drag}) {
         deskIdle = 1;
-        const Worth was = atDesk(2, Desk::Wallpaper, Desk::None, argc > 1);
+        const Worth was = atDesk(2, scene, Desk::None, argc > 1);
         deskIdle = 2;
-        const Worth now = atDesk(2, Desk::Wallpaper, Desk::None, argc > 1);
+        const Worth now = atDesk(2, scene, Desk::None, argc > 1);
         deskIdle = 0;
         assert(now.watts < was.watts - .03 && !now.late && now.most < 8300);        // one picture falls into the steps, which set 1536 MHz for a moment
+        }
     }
     {   // Groups are closed sooner with it.
         const Worth was = atDesk(2, Desk::Wallpaper, Desk::Program, argc > 1);
@@ -447,9 +480,13 @@ int main(int argc, char **argv)
         deskIdle = 0;
         assert(now.stood[2] > was.stood[2] + 1500);
     }
+    // The second group's way has failed its proof: nothing is written there, and nobody asks to be told.
+    idleWanted = 1;
+    { static unsigned had; had = registered; run(M::FastDeaf, nullptr, 40, [] { assert(SAYS("cpuruns first=1 second=0") && registered == had && !heard.csw); }); }
     // A system that sleeps and wakes: taken off before, begun again behind it.
     idleWanted = 1;
-    { static unsigned had; had = registered; run(M::Sleeps, nullptr, 100, [] { assert(registered - had == 4 && SAYS("cpu state=6") && heard.csw); }); }
+    for (const bool off : {false, true}) { static unsigned had; had = registered; calledOff = off; run(M::Sleeps, nullptr, 100, [] { assert(registered - had == 4 && SAYS("cpu state=6") && heard.csw); }); }
+    calledOff = false;
     run(M::Falls, nullptr, 200, [] { assert(SAYS("cpu state=5") && !heard.csw); });
     idleWanted = 0;
     // The power processor does not answer any more: all cores have work again. And after a sleep the one group that works is the same, with its clock told anew.
@@ -500,5 +537,8 @@ int main(int argc, char **argv)
     run(M::FirstDeaf, nullptr, 80, [] { assert(SAYS("cpuruns first=0 second=1") && SAYS("now=1 rests=0") && hw.cores == ~0ull && !surface6::Told::rests && hw.mhz(6) == 902); });
     // After a sleep the power processor has the levels of a start: the resting group is set down again, and the scheduler is not told twice.
     run(M::SleepsSaving, nullptr, 100, [] { assert(SAYS("cpucachewake") && hw.cores == 0x3f && hw.mhz(6) == 355 && hw.mhz(0) == 902 && surface6::Told::rests == 1); });
+    sleepRefuses = 1;
+    run(M::SleepsSaving, nullptr, 100, [] { assert(!hw.refuses && hw.mhz(6) == 355 && hw.mhz(0) == 902); });     // the level from before does not come back at the first try
+    sleepRefuses = 0;
     puts("PASS SurfaceCPU.cpp from its start to a minute of governing, every change of the mode, and eighteen ways in which it ends or holds back");
 }

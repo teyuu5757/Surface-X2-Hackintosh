@@ -21,7 +21,7 @@
 // A SECOND WAY OUT. The driver's look every 8 ms (look()) puts a group right that works at the lowest clock, and if a group did work of which nobody told, this is over for the whole start. REPAIRED
 // also counts a core that was just on its way to do it itself; a few are no fault.
 //
-// IO: write(group, word), the two words; relax(), somebody else has the lock; between(), a place where another core may come in between, and only the test does something there.
+// IO: write(group, word), the two words; relax(), somebody else has the lock; between(where), a place where another core may come in between, and only the test does something there.
 #pragma once
 #include <stdint.h>
 
@@ -41,9 +41,11 @@ template<class Io> struct IdleClock {
         unsigned falls = 0, backs = 0, repaired = 0;
     } group[groups];
     Io io{};
-    // Written by the core itself alone, each in a line of the cache of its own.
-    struct alignas(64) Core { bool idle = false; unsigned inside = 0; } core[cores];
-    unsigned open = 0;
+    // Written by the core itself alone, also at a new beginning, for a late call may just be reading it; each in a line of the cache of its own. SAID: what it has said last, the ROUND and whether it
+    // has no work. A word of an earlier round is none.
+    struct alignas(64) Core { unsigned said = 0, inside = 0; } core[cores];
+    alignas(64) unsigned open = 0;
+    unsigned round = 0;                             // two more at each beginning
     uint64_t base = 0;
     uint64_t rest = 0;                              // RESTUS in the clock's ticks
     unsigned why = Fine;
@@ -53,8 +55,11 @@ template<class Io> struct IdleClock {
     {
         rest = uint64_t(ticksInMs) * restUs / 1000;
         base = now;
-        for (auto &c : core) c.idle = false;
+        io.between(0);
         for (auto &g : group) { __atomic_store_n(&g.working, (1u << each) - 1, __ATOMIC_RELAXED); g.from = g.last = 0; }
+        io.between(0);
+        __atomic_store_n(&round, round + 2, __ATOMIC_RELEASE);
+        io.between(0);
         __atomic_store_n(&open, 1u, __ATOMIC_SEQ_CST);
     }
     void end() { __atomic_store_n(&open, 0u, __ATOMIC_SEQ_CST); }
@@ -67,11 +72,14 @@ template<class Io> struct IdleClock {
     // From the scheduler, on the core CPU itself with interrupts off: it has no work from now on (NONE), or has some.
     void changed(unsigned cpu, bool none, uint64_t now)
     {
-        if (cpu >= cores || none == core[cpu].idle) return;
+        if (cpu >= cores) return;
         auto &c = core[cpu];
+        const unsigned word = __atomic_load_n(&round, __ATOMIC_RELAXED) + none;
+        if (__atomic_load_n(&c.said, __ATOMIC_RELAXED) == word) return;
+        io.between(0);
         __atomic_store_n(&c.inside, 1u, __ATOMIC_SEQ_CST);
-        io.between();
-        if (__atomic_load_n(&open, __ATOMIC_SEQ_CST) && now > base) { c.idle = none; step(cpu, none, now); }
+        io.between(1);
+        if (__atomic_load_n(&open, __ATOMIC_SEQ_CST) && now > base) { __atomic_store_n(&c.said, word, __ATOMIC_RELAXED); step(cpu, none, now); }
         __atomic_store_n(&c.inside, 0u, __ATOMIC_RELEASE);
     }
     // By the driver, with interrupts off. Another level: written now, or when there is work again if the group has fallen.
@@ -94,7 +102,8 @@ template<class Io> struct IdleClock {
         g.lowest = lowest;
         unlock(g);
     }
-    // By the driver at each regular look, with interrupts off. BUSY: percent that its busiest core has worked since the last one, WINDOW ticks ago. False: what the scheduler tells is not all.
+    // By the driver at each regular look, with interrupts off. BUSY: percent that its busiest core worked in the WINDOW ticks before NOW, which is when that was counted; the group may have gone idle since,
+    // also while this waited for the lock. False: what the scheduler tells is not all.
     bool look(unsigned n, unsigned busy, uint64_t window, uint64_t now)
     {
         auto &g = group[n];
@@ -104,7 +113,7 @@ template<class Io> struct IdleClock {
         if (g.written != g.target) {
             if (works) { ++g.repaired; put(g, g.target); }
             // Idle since before the last look, and a core has worked in between.
-            else if (busy >= 25 && g.from && now - g.from > window + window / 4) { right = false; why = Unheard; g.may = false; put(g, g.target); }
+            else if (busy >= 25 && g.from && now > g.from && now - g.from > window + window / 4) { right = false; why = Unheard; g.may = false; put(g, g.target); }
         }
         // Idle for long enough by now, though the time before was short.
         else if (!works && g.may && g.target != g.lowest && g.from && now > g.from && now - g.from >= rest) { ++g.falls; put(g, g.lowest); }
@@ -116,13 +125,13 @@ private:
     {
         auto &g = group[cpu / each];
         const unsigned bit = 1u << cpu % each;
-        io.between();
+        io.between(2);
         const unsigned before = none ? __atomic_fetch_and(&g.working, ~bit, __ATOMIC_SEQ_CST) : __atomic_fetch_or(&g.working, bit, __ATOMIC_SEQ_CST);
         if (none ? before != bit : before != 0) return;     // others work on, or did already
-        io.between();
+        io.between(3);
         lock(g);
         const unsigned works = __atomic_load_n(&g.working, __ATOMIC_SEQ_CST);
-        io.between();
+        io.between(4);
         if (works) {
             if (g.from) { g.last = now > g.from ? now - g.from : 0; g.from = 0; }
             if (g.written != g.target) { g.low += g.last; ++g.backs; put(g, g.target); }

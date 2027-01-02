@@ -99,7 +99,7 @@ private:
             page[n]->set(surface6::FastChannel::bell, ring[n]);
         }
         static void relax() { __asm__ volatile("yield"); }
-        static void between() {}
+        static void between(unsigned) {}
     };
     // What has to be done with interrupts off on this core.
     struct Still {
@@ -160,6 +160,7 @@ private:
     unsigned asleep;                     // the system is going to sleep
     unsigned firstWhy;                   // why the first group's way was given up, 0: not
     static inline SurfaceCPU *told;      // who hears of the changes
+    bool lost[clusters];                 // the last message about the level has failed, and it may be another one than governor[].at: the next look sets it, whatever it is
     bool direct[clusters], governed[clusters], known, noFast, again;      // AGAIN: the last start broke off in a step, for the first time
     surface6::TrialNoteOf<surface6::DataNote> trial{};
     Scmi::Answer answer{};
@@ -319,10 +320,13 @@ unsigned SurfaceCPU::set(unsigned n, unsigned place)
     if (direct[n]) {
         Still still;
         drop.set(n, of[n].name(place));
+        lost[n] = false;
         return 0;
     }
     const uint32_t to[2] = {n, of[n].name(place)};
-    return ask(Scmi::SetLevel, to, 2);
+    const unsigned why = ask(Scmi::SetLevel, to, 2);
+    lost[n] = why;
+    return why;
 }
 
 void SurfaceCPU::fuse()
@@ -580,6 +584,7 @@ IOReturn SurfaceCPU::woken(void *self, void *, UInt32 message, IOService *, void
     auto *c = static_cast<SurfaceCPU *>(self);
     if (message == kIOMessageSystemWillSleep) __atomic_store_n(&c->asleep, 1u, __ATOMIC_RELEASE);
     else if (message == kIOMessageSystemHasPoweredOn) { __atomic_store_n(&c->slept, 1u, __ATOMIC_RELEASE); __atomic_store_n(&c->asleep, 0u, __ATOMIC_RELEASE); }
+    else if (message == kIOMessageSystemWillNotSleep) __atomic_store_n(&c->asleep, 0u, __ATOMIC_RELEASE);       // called off
     else return kIOReturnSuccess;
     thread_wakeup(const_cast<uint32_t *>(&surface_clock_wanted));       // and the driver looks
     return kIOReturnSuccess;
@@ -605,7 +610,7 @@ void SurfaceCPU::arrange(unsigned who, unsigned mode, bool again)
     const auto set1 = [&](unsigned n) {
         auto &g = governor[n];
         const unsigned want = g.turn(mode, who == n + 1, power, now);
-        if ((want == g.at && !again) || !governed[n]) return;
+        if ((want == g.at && !again && !lost[n]) || !governed[n]) return;
         if (set(n, want)) { ++fails; return; }          // the next look tries it again
         ++sets;
         g.at = want;
@@ -692,7 +697,7 @@ void SurfaceCPU::changed(perfcontrol_event event, uint32_t cpu, uint64_t now, ui
     told->drop.changed(cpu, event == IDLE, now);
 }
 
-// From the driver's own thread. When this returns after the end, no core is in CHANGED any more and none will be, and each group has the level that the driver wants.
+// From the driver's own thread. When this returns after the end, no core writes from CHANGED any more, also not one that comes late, and each group has the level that the driver wants.
 void SurfaceCPU::listen(bool to)
 {
     if (to == listening) return;
@@ -705,11 +710,15 @@ void SurfaceCPU::listen(bool to)
         sched_perfcontrol_register_callbacks(&calls, 0);
         // Every core counts as at work until it has said that it is idle, and one without any thread would not say it for long. So each is asked once, and answers for itself. This thread's own core does
         // it when this thread sleeps.
-        for (unsigned i = 0; i < count; ++i) {
+        for (unsigned i = 0; i < count; ++i) for (unsigned tries = 0; tries < 5; ++tries) {
             const bool on = ml_set_interrupts_enabled(false);
-            if (unsigned(ml_get_cpu_number_local()) != i)
-                (void)!cpu_xcall(int(i), [](void *) { const auto here = unsigned(ml_get_cpu_number_local()); if (idles(here)) told->drop.changed(here, true, mach_absolute_time()); }, nullptr);
+            const bool taken = unsigned(ml_get_cpu_number_local()) == i || cpu_xcall(int(i), [](void *self) {
+                const auto here = unsigned(ml_get_cpu_number_local());
+                if (idles(here)) static_cast<SurfaceCPU *>(self)->drop.changed(here, true, mach_absolute_time());
+            }, this) == KERN_SUCCESS;
             ml_set_interrupts_enabled(on);
+            if (taken) break;
+            IOSleep(1);                     // it has not taken the last one yet
         }
     } else {
         drop.end();
@@ -725,16 +734,16 @@ void SurfaceCPU::listen(bool to)
 // At each regular look: whether it is wanted, and the second way out.
 void SurfaceCPU::fall(unsigned (&busy)[clusters])
 {
-    const bool may = __atomic_load_n(&idleWanted, __ATOMIC_RELAXED) && governor[0].mode == surface6::Shared::Balanced && !__atomic_load_n(&asleep, __ATOMIC_ACQUIRE) && !drop.why && direct[1];
+    const bool may = __atomic_load_n(&idleWanted, __ATOMIC_RELAXED) && governor[0].mode == surface6::Shared::Balanced && !__atomic_load_n(&asleep, __ATOMIC_ACQUIRE) && !drop.why && direct[1] && governed[1];
     listen(may);
     if (!listening) return;
     bool right = true;
     for (unsigned n = 0; n < clusters; ++n) {
-        if (!direct[n]) continue;
+        if (!direct[n] || !governed[n]) continue;
         const unsigned lowest = of[n].name(n ? 0 : governor[0].least(surface6::CpuGovernor::idle));     // the first one takes the interrupts of all devices
         Still still;
         if (!drop.group[n].may || drop.group[n].lowest != lowest) drop.allow(n, true, lowest);
-        else right &= drop.look(n, busy[n], regular.window, mach_absolute_time());
+        else right &= drop.look(n, busy[n], regular.window, regular.looked);
     }
     if (!right) listen(false);          // it says why
 }
@@ -772,19 +781,20 @@ void SurfaceCPU::firstStep(unsigned to)
         for (const unsigned wanted : three) {
             const unsigned place = g.least(wanted);
             if (firstWhy) break;
+            if (place > g.cap) { firstWhy = 8; break; }         // too warm for it now
             if (set(0, place)) { firstWhy = 2; break; }
             IOSleep(10);
             const unsigned said = current(0), word = io.mailbox.get(FastChannel::level);
             log.line("Surface M64 cpufirst step=1 set=%u said=%u word=%u name=%u\n", place, said, word, of[0].name(place));
             if (said != place || word != of[0].name(place)) firstWhy = 3;
         }
-        if (set(0, was)) firstWhy = firstWhy ? firstWhy : 2;
+        if (set(0, was)) { ++fails; firstWhy = firstWhy ? firstWhy : 2; }
     } else if (to == 2) {
         firstWhy = firstWrite(was, "same");
         if (!firstWhy) (void)surface6::DataNote::write(firstNote, "fine");      // or the next start would take it for a step that never ended
     } else {
         const unsigned other = g.least(2200) == was ? g.least(1500) : g.least(2200);
-        firstWhy = firstWrite(other, "other");
+        firstWhy = other > g.cap ? 8 : firstWrite(other, "other");
         if (!firstWhy) firstWhy = firstWrite(was, "other");
         if (!firstWhy) {
             (void)surface6::DataNote::write(firstNote, "fine");
@@ -799,7 +809,7 @@ void SurfaceCPU::firstStep(unsigned to)
     __atomic_store_n(&firstDone, firstWhy ? 9 : int(to), __ATOMIC_RELEASE);     // 9: nothing more in this start
 }
 
-// 4: an earlier start has ended at a step, or the word cannot be written; 5: the word does not stay; 6: the power processor says another level; 7: the cores have another clock.
+// 4: an earlier start has ended at a step, or the word cannot be written; 5: the word does not stay; 6: the power processor says another level; 7: the cores have another clock, or one was not measured.
 unsigned SurfaceCPU::firstWrite(unsigned place, const char *word)
 {
     using surface6::FastChannel;
@@ -813,9 +823,12 @@ unsigned SurfaceCPU::firstWrite(unsigned place, const char *word)
     io.mailbox.set(FastChannel::bell, firstChannel.ring);
     IOSleep(10);
     const unsigned back = io.mailbox.get(FastChannel::level), said = current(0);
-    unsigned slow = ~0u, fast = 0;
-    if (!measureAll(0, cores / clusters)) return 7;
-    for (unsigned i = 0; i < cores / clusters; ++i) { if (mhz[i] && mhz[i] < slow) slow = mhz[i]; if (mhz[i] > fast) fast = mhz[i]; }
+    unsigned slow = 0, fast = 0;
+    for (unsigned tries = 0; tries < 3 && !slow; ++tries) {             // a core that had not taken the last call yet is 0
+        if (!measureAll(0, cores / clusters)) return 7;
+        slow = fast = mhz[0];
+        for (unsigned i = 1; i < cores / clusters; ++i) { if (mhz[i] < slow) slow = mhz[i]; if (mhz[i] > fast) fast = mhz[i]; }
+    }
     log.line("Surface M64 cpufirst %s place=%u want=%u word=%u back=%u said=%u slow=%u fast=%u\n", word, place, want, name, back, said, slow, fast);
     return back != name ? 5 : said != place ? 6 : slow < want - want / 16 || fast > want + want / 16 ? 7 : 0;
 }
@@ -898,7 +911,15 @@ unsigned SurfaceCPU::govern()
             restless |= governed[n] && busy[n] >= surface6::CpuGovernor::surely && !governor[n].resting && !governor[n].slow(power);
         }
         fall(busy);
-        if (const unsigned step = unsigned(__atomic_load_n(&firstWanted, __ATOMIC_RELAXED)); int(step) != __atomic_load_n(&firstDone, __ATOMIC_RELAXED) && __atomic_load_n(&firstDone, __ATOMIC_RELAXED) != 9 && governed[0]) { firstStep(step); (void)load(busy, together); continue; }
+        if (const int step = __atomic_load_n(&firstWanted, __ATOMIC_RELAXED), done = __atomic_load_n(&firstDone, __ATOMIC_RELAXED); governed[0] && done != 9 && step != done) {
+            if (!step || step == done + 1) {
+                firstStep(unsigned(step));
+                (void)load(busy, together);
+                continue;
+            }
+            int late = step;                // from somebody who was slow while others went back to 0: it counts for nothing
+            (void)__atomic_compare_exchange_n(&firstWanted, &late, done, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+        }
         surface6::QuietNote::add(quiet.who, passed, governor[0].mhz[governor[0].at], governor[1].mhz[governor[1].at]);
         surface6::QuietNote::sets = sets;
         shown = shows;
@@ -927,7 +948,7 @@ unsigned SurfaceCPU::govern()
             t.ms[is < 1500 ? 0 : is < 2500 ? 1 : is < 3450 ? 2 : 3] += passed;
             const unsigned want = g.next(busy[n], together[n], moving, power, now);
             if (g.doubt && governed[n]) doubts |= 1u << n;
-            if (want == g.at || !governed[n]) continue;
+            if ((want == g.at && !lost[n]) || !governed[n]) continue;
             if (const unsigned why = set(n, want)) {
                 ++fails;
                 if (++inRow == 5) return why;

@@ -69,7 +69,7 @@ struct Desk {
         }
         // The scheduler says it when a core has no thread any more, or one again.
         for (unsigned c = 0; c < 12; ++c) if (const bool none = on[c] < 0; heard.csw && none != without[c]) { without[c] = none; heard.csw(none ? IDLE : CONTEXT_SWITCH, c, mach_absolute_time() + 1, 0, nullptr, nullptr, nullptr, nullptr); }
-        if (!heard.csw) for (unsigned c = 0; c < 12; ++c) without[c] = on[c] < 0;       // and who is idle then says nothing by himself
+        if (!heard.csw) for (unsigned c = 0; c < 12; ++c) without[c] = on[c] < 0 && c != 3;       // and who is idle then says nothing by himself; the driver's own thread is on core 3, and that one tells when it goes
         for (unsigned c = 0; c < 12; ++c) {
             const unsigned n = c / 6;
             const double mhz = hw.mhz(c);
