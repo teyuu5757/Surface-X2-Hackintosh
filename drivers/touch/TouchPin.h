@@ -40,6 +40,13 @@ struct TouchPin {
         barren = got || p.get(level) & 1 ? 0 : barren + 1;
         return barren >= 3;
     }
+    // Whether the line has been low since this was asked last, be it for a moment only: the pin notes that by itself.
+    template<class Pads> bool rang(Pads &p) const
+    {
+        const bool noted = on && p.get(status) & 1;
+        if (on) p.set(status, 0);
+        return noted || !(p.get(level) & 1);
+    }
     // Whether a report waits. What the pin has noted of the ones before goes first: with a report still there it is noted again at once.
     template<class Pads> bool waits(Pads &p) const
     {

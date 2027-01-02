@@ -26,7 +26,10 @@ struct Panel {
     bool dark = false, wanted = false;
 
     unsigned ms() const { return time; }
-    void pause(unsigned n) { CHECK(n && n <= 200); time += n; }
+    void pause(unsigned n) { CHECK(n && n <= 400); time += n; }
+    bool rang() { const bool was = noted || line(); noted = false; return was; }
+    bool noted = false;                         // the line was low for a moment
+    unsigned onAt = 0, comes = 0;               // the last ON; how long it takes after one
     bool there() { time += 1; asked = true; if (deaf) { --deaf; return false; } return !hangs || mute; }
     bool asked = false;                         // and answered
     bool line() const { return lineLow || ((queued || liftQueued) && (!asleep || wakes)); }
@@ -46,9 +49,10 @@ struct Panel {
         asked = false;
         if (hangs) return 0;
         asleep = false;
+        onAt = time;
         return 0;
     }
-    bool answers() { time += 1; return !asleep && !hangs; }
+    bool answers() { CHECK(asleep || hangs || time - onAt >= 60); time += 1; if (comes > 60) { comes -= 60; return false; } return !asleep && !hangs; }
     void again(bool pulse)
     {
         ++resets;
@@ -96,7 +100,7 @@ int main()
         p.dark = true; p.run(100000); CHECK(!p.sleeps && !p.ons);                                   // the switch is off: nothing is said to it
         p.wanted = true; p.run(1900); CHECK(!p.sleeps); p.run(300); CHECK(p.sleeps == 1 && p.asleep);
         p.run(3600000); CHECK(p.sleeps == 1 && !p.ons);
-        p.dark = false; p.run(60); CHECK(p.good() && p.ons == 1 && p.rest.took <= 5 && !p.resets && p.rest.seconds >= 3600);
+        p.dark = false; p.run(120); CHECK(p.good() && p.ons == 1 && p.rest.took >= 60 && p.rest.took <= 65 && !p.resets && p.rest.seconds >= 3600);
         p.touch(); p.run(50); p.lift(); p.run(50); CHECK(p.ups == 1 && !p.told);
         for (unsigned i = 0; i < 50; ++i) { p.dark = true; p.run(5000); CHECK(p.asleep); p.dark = false; p.run(1000); CHECK(p.good()); }
         CHECK(p.sleeps == 51 && !p.rest.failed);
@@ -135,12 +139,16 @@ int main()
     { Panel p; p.refuses = 100; p.wanted = p.dark = true; p.run(600000); CHECK(p.rest.failed && p.rest.why == Rest::Refused && p.refuses == 97 && p.good() && !p.resets); ++cases; }
     { Panel p; p.refuses = 2; p.lies = true; p.wanted = p.dark = true; p.run(6000); CHECK(!p.rest.failed && p.ons == 2); ++cases; }
     scenario = "takes the word and does not wake";
-    { Panel p; p.mute = true; p.heals = 1; p.rests(); p.dark = false; p.run(1000); CHECK(p.good() && p.rest.failed && p.resets == 1); ++cases; }
+    { Panel p; p.mute = true; p.heals = 1; p.rests(); p.dark = false; p.run(2000); CHECK(p.good() && p.rest.failed && p.resets == 1); ++cases; }
     scenario = "slow to wake";
-    for (unsigned deaf = 1; deaf <= 2; ++deaf) { Panel p; p.rests(); p.deaf = deaf; p.dark = false; p.run(150); CHECK(p.good() && !p.rest.failed && !p.resets && p.rest.slowest >= 10 * deaf); ++cases; }
+    for (unsigned deaf = 1; deaf <= 4; ++deaf) { Panel p; p.rests(); p.deaf = deaf; p.dark = false; p.run(1000); CHECK(p.good() && !p.rest.failed && !p.resets && p.rest.slowest >= 80 * deaf); ++cases; }
+    for (const unsigned comes : {61u, 130u, 250u}) { Panel p; p.rests(); p.comes = comes; p.dark = false; p.run(1000); CHECK(p.good() && !p.rest.failed && !p.resets); ++cases; }
+    scenario = "its line is low for a moment only";
+    { Panel p; p.rests(); p.deaf = 3; p.noted = true; while (p.rest.state != Rest::Awake) p.step(); p.run(100); p.liftQueued = true; p.run(1000); CHECK(p.told == 1); ++cases; }     // it took long to wake, and then to say why
+    { Panel p; p.rests(); p.run(500); p.noted = true; p.run(60); CHECK(p.rest.alerts == 1); p.run(1000); CHECK(p.good() && !p.told && !p.rest.failed); p.run(3000); CHECK(p.asleep && p.rest.alerts == 1); ++cases; }
     scenario = "does not wake by the word";
     for (unsigned heals = 1; heals <= 2; ++heals) {
-        Panel p; p.heals = heals; p.rests(); p.dark = false; p.run(heals == 1 ? 1000 : 3000);
+        Panel p; p.heals = heals; p.rests(); p.dark = false; p.run(heals == 1 ? 1500 : 3500);
         CHECK(p.good() && p.rest.failed && p.rest.why == Rest::Silent && p.pulses == (heals == 2));
         p.touch(); p.run(50); p.lift(); p.run(50); CHECK(p.ups == 1);
         p.dark = true; p.run(600000); CHECK(p.sleeps == 1 && p.good());                           // no more of it in this start
@@ -148,11 +156,11 @@ int main()
     }
     scenario = "gone for a long time";
     for (unsigned gone : {5000u, 60000u, 3600000u}) {
-        Panel p; p.heals = 1; p.rests(); p.brokenUntil = p.time + gone; p.dark = false; p.run(gone + 12000);
+        Panel p; p.heals = 1; p.rests(); p.brokenUntil = p.time + gone; p.dark = false; p.run(gone + 13000);
         CHECK(p.good() && p.rest.failed); CHECK(p.resets < 10 + gone / 8000);
         ++cases;
     }
     scenario = "lit at any moment";
-    for (unsigned at = 1; at < 2400; at += 7) { Panel p; p.wanted = p.dark = true; p.run(at); p.dark = false; p.run(120); CHECK(p.good() && !p.resets); ++cases; }
+    for (unsigned at = 1; at < 2400; at += 7) { Panel p; p.wanted = p.dark = true; p.run(at); p.dark = false; p.run(180); CHECK(p.good() && !p.resets); ++cases; }
     printf("touch rest: %u cases\n", cases);
 }

@@ -11,13 +11,13 @@
 //
 // The way back, one step after the other until one helps:
 //   it is asked whether it is there, by a read, for a word that nobody takes may stay in the serial engine and block it (geni-i2c.c, fail()); then ON, and its description has to come back
-//   as it was at the start; three times
+//   as it was at the start. Linux says nothing for 60 ms after ON (i2c-hid-core.c), and the specification allows a second for it: so long is this tried
 //   the start anew, with the protocol's own reset, twice
 //   the same behind a pulse on its reset line, again and again, ever more rarely; touch is not given up because of a rest
 // From the second step on there is no more rest in this start. The same is done if the bus or the controller fails at any time after a rest, where touch used to end. What nobody can see from here is a controller that answers and finds no finger: switching back to 0 starts one that has rested
 // anew as well.
 //
-// IO, all from the panel's own thread: idle(), it runs, no finger is there and nothing waits; line(), it asks for something; there(), it answers to its address; power(on), 0 once it has taken the word; answers(), its description
+// IO, all from the panel's own thread: idle(), it runs, no finger is there and nothing waits; line(), it asks for something; rang(), it has since this was asked last; there(), it answers to its address; power(on), 0 once it has taken the word; answers(), its description
 // is the one of the start; again(pulse), the start anew is begun; runs() and dead(), what has become of it; reports(), lifts(), how many whole looks at the fingers and how many fingers less so far; tap(), a finger was there; ms(), pause(ms).
 #pragma once
 #include <stdint.h>
@@ -27,7 +27,7 @@ template<class IO> struct TouchRest {
     enum State : unsigned { Awake, Rests, Repairs };
     // REFUSED: it did not take the word for SLEEP. SILENT: it did not come back by the word alone. RESTLESS: it asks again and again and has nothing.
     enum Why : unsigned { Fine, Refused, Silent, Restless };
-    static constexpr unsigned before = 2000, look = 50, asks = 3, patience = 3000, pace = 200, slow = 10000, hears = 300, drains = 2000, most = 5;     // milliseconds, and how often
+    static constexpr unsigned before = 2000, look = 50, asks = 3, tries = 5, settle = 60, longer = 80, patience = 3000, pace = 200, slow = 10000, hears = 300, drains = 2000, most = 5;     // milliseconds, and how often
     IO &io;
     unsigned state = Awake, why = 0, times = 0, alerts = 0, taps = 0, slowest = 0, took = 0, repairs = 0, seconds = 0;
     bool failed = false;
@@ -44,11 +44,12 @@ template<class IO> struct TouchRest {
         }
         if (state == Awake && times && io.dead()) { failed = true; why = Silent; rung = 0; repair(); return 0; }
         if (state == Rests) {
-            const bool asked = io.line();
+            const bool asked = io.rang();
             if (wanted && dark && !asked) return look;
-            if (asked) { ++alerts; alerted = true; alertAt = now; had = io.reports(); lifted = io.lifts(); }
+            if (asked) { ++alerts; alerted = true; had = io.reports(); lifted = io.lifts(); }
             seconds += (now - since) / 1000;
             wake();
+            alertAt = io.ms();
             return 0;
         }
         if (alerted && now - alertAt >= (io.line() ? drains : hears)) {        // not while it still has something to say
@@ -69,6 +70,7 @@ template<class IO> struct TouchRest {
             return 0;
         }
         refused = 0;
+        (void)io.rang();                // what was before does not count
         state = Rests;
         since = now;
         return look;
@@ -80,9 +82,11 @@ private:
     void wake()
     {
         const unsigned from = io.ms();
-        for (unsigned i = 0; i < asks; ++i) {
-            if (i) io.pause(10);
-            if (!io.there() || io.power(true) || !io.answers()) continue;
+        for (unsigned i = 0; i < tries; ++i) {
+            if (i) io.pause(i * longer);
+            if (!io.there() || io.power(true)) continue;
+            io.pause(settle);
+            if (!io.answers()) continue;
             state = Awake;
             since = io.ms();
             took = since - from;

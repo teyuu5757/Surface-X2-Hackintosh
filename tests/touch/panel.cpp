@@ -2,6 +2,7 @@
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // What TouchDriver.h says to the panel for TouchRest.h (test_touch.py cuts it out), over the real i2c-hid.c, on a bus that knows one controller: every byte that arrives is judged.
 #undef NDEBUG
+#include "../../drivers/touch/TouchPin.h"
 #include "../../drivers/touch/TouchPower.h"
 #include "../../drivers/touch/TouchRest.h"
 #include <cassert>
@@ -23,7 +24,7 @@ static const uint8_t fingers[] = {0x05, 0x0d, 0x09, 0x04, 0xa1, 0x01, 0x85, 0x07
 struct Chip {
     bool asleep = false, hangs = false, line = false;
     unsigned sleeps = 0, ons = 0, resets = 0, pulses = 0, starts = 0, selected = 0;
-    std::map<unsigned, unsigned> pad{{6 * 4096, 0x200}, {6 * 4096 + 4, 3}, {16 * 4096, 0x200}, {16 * 4096 + 4, 3}, {11 * 4096, 0}};
+    std::map<unsigned, unsigned> pad{{6 * 4096, 0x200}, {6 * 4096 + 4, 3}, {16 * 4096, 0x200}, {16 * 4096 + 4, 3}, {11 * 4096, 0}, {TouchPin::config, 0xab0000c0}, {TouchPin::status, 0}};
     unsigned fellAt = 0;
     uint8_t description[30]{};
     Chip()
@@ -31,9 +32,10 @@ struct Chip {
         const uint16_t w[] = {30, 0x0100, sizeof(fingers), 2, 3, 16, 4, 0, 5, 6, 0x04f3, 0x4504, 1, 0, 0};
         for (unsigned i = 0; i < 15; ++i) { description[2 * i] = uint8_t(w[i]); description[2 * i + 1] = uint8_t(w[i] >> 8); }
     }
-    unsigned get(unsigned at) { assert(pad.count(at)); return pad[at]; }
+    unsigned get(unsigned at) { if (at == TouchPin::level) return !line; assert(pad.count(at)); return pad[at]; }
     void set(unsigned at, unsigned v)
     {
+        if (at == TouchPin::config || at == TouchPin::status) { pad[at] = v; return; }
         assert(at == 16 * 4096 || at == 16 * 4096 + 4);         // its supply is never touched
         const bool was = pad[16 * 4096 + 4] & 2;
         pad[at] = v;
@@ -81,6 +83,7 @@ struct TouchDriver {
     geni_i2c bus{};
     i2c_hid_dev hid{};
     TouchPower power{};
+    TouchPin pin{};
     Chip pads{};
     struct { unsigned left = 0; } rise;
     Gestures gestures;
@@ -124,6 +127,11 @@ int main()
         // Switched off: once through the start, with the system's part of the panel as it was.
         d.run(3000, false, false); assert(d.panel.runs() && d.pads.resets == 2 && !d.pads.pulses && d.bus.saved_irq_en == 0x1234);
         d.run(60000, false, true); assert(d.pads.resets == 2 && d.pads.sleeps == 1);
+    }
+    {   // Its line was low between two looks: the pin has noted it, once.
+        TouchDriver d; d.start(); assert(d.pin.begin(d.pads)); d.pads.pad[TouchPin::status] = 1;      // from before the rest
+        d.run(3000, true, true); assert(d.pads.asleep && !d.rest.alerts);
+        d.pads.pad[TouchPin::status] = 1; d.run(150, true, true); assert(d.rest.alerts == 1 && !d.pads.asleep && !d.pads.pad[TouchPin::status]);
     }
     {   // It comes back by nothing but its reset line.
         TouchDriver d; d.start(); d.run(3000, true, true); d.pads.hangs = true;

@@ -121,6 +121,7 @@ struct TouchDriver {
         unsigned ms() const { return unsigned(uptimeMs()); }
         static void pause(unsigned ms) { IOSleep(ms); }
         bool line() const { return attention(&d); }
+        bool rang() const { return d.pin.rang(d.pads); }
         bool runs() const { return d.hid.state == I2C_HID_S_RUNNING; }
         bool dead() const { return d.hid.state == I2C_HID_S_FAILED; }
         bool idle() const { return runs() && !d.touched && !d.pressed && !d.rise.left && d.gestures.state == Gestures::Free && !line(); }
