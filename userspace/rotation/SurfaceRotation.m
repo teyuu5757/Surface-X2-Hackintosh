@@ -545,6 +545,7 @@ static int color(const char *what)
     }
     printf("%s\n", now ? now.fileSystemRepresentation : "none chosen: as the system describes the display itself");
     return 0;
+}
 
 // The permission belongs to the agent, so the agent asks for it, and this only tells what it has found.
 static int ending(bool ask)
