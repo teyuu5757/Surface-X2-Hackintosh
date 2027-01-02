@@ -108,7 +108,7 @@ diff --git a/driver/Recording.mm b/driver/Recording.mm
 +    static mach_timebase_info_data_t base;
 +    static dispatch_once_t once;
 +    dispatch_once(&once, ^{ mach_timebase_info(&base); });
-+    const auto ns = [](uint64_t ticks) { return uint64_t(__uint128_t(ticks) * base.numer / base.denom); };
++    const auto ns = [](uint64_t ticks) { return ticks / base.denom * base.numer + ticks % base.denom * base.numer / base.denom; };
 +    static std::atomic<uint32_t> told;
 +    if (times.end <= times.start || !LongWork::tell(ns(times.end - times.start), told)) return;
 +    os_log_error(OS_LOG_DEFAULT, "Adreno Metal: %.1f ms of the GPU, from %.3f s: %u render passes up to %ux%u, %u compute, %u blit", double(ns(times.end - times.start)) / 1e6,
