@@ -8,6 +8,22 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.2.2 (2027-01-03)
+
+**New: the old and the new sound can be compared at the same loudness.** The correction of the speakers is still off.
+
+- **The same loudness**: for the comparison the old sound is turned down to the loudness of the new one, never up. The louder of two sounds always seems the better one. `debug.surface_voice=16` is for the comparison only and does not outlast a restart; 0 is the old sound as it was, to the last bit [tests on the host].
+- **More of the correction** [model]: what is too much is taken away nearly whole, and missing low tones are added as far as the limits allow. In the model the sound is within 2 dB of the aim from 350 Hz to 5 kHz; it was up to nearly 5 dB off. Narrow holes are not filled.
+- **The values have one more number**: the driver, the sound plug-in (1.6) and the measuring tool have to be of the same version. If they are not, the values are refused and the sound stays as it was.
+- **The first measurement** [measured on the Surface with its own microphones, once, volume at 69 %]:
+  - The left and the right speaker move together; neither is connected the wrong way round.
+  - 2.5 to 4 kHz is 9 to 17 dB above the aim, and 160 to 315 Hz is 15.1 dB below 1 to 4 kHz. That fits a sound that is dry and without low tones [inferred].
+  - With the correction on, the second gap shrinks to 9.5 dB. What changed is within about 0.5 dB (root mean square) of what was worked out.
+  - Below 250 Hz the tones were only just above the noise of the room, so the figures there are not exact. Music is about 7 dB quieter by calculation; how good it sounds is for the ear to judge.
+- **Check without sound** [measured on the Surface, one start]: in eight orders of beginning, speakers and microphones move 47684 to 47975 frames a second, the longest gap is 15 ms, and the sound service noted 0 overloads.
+- **Check after the start**: 0 faults two and a half minutes after it, and no kernel crash; one known note about graphics memory.
+- **Still open**: Wi-Fi did not come back after a sleep of 6 minutes, so the machine still does not go to sleep by itself on the charger.
+
 ## 27.3-1.2.1 (2027-01-03)
 
 **Repaired: the limits of the speakers' correction have no holes any more, and a change loses no sound.** The correction is still off.
