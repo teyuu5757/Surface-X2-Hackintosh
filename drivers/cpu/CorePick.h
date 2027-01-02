@@ -58,12 +58,27 @@ static int quietSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     return 0;
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_quiet, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, quietSwitch, "I", "Surface: the balanced mode by need (0, 1, 2)");
+// 27.3-1.1.19, "sysctl debug.surface_quiet_stay=1": with debug.surface_quiet=2 the work goes to the faster group later and comes back sooner (CpuQuiet, STAY).
+static int stayWanted = 0;
+static int staySwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    const int now = __atomic_load_n(&stayWanted, __ATOMIC_RELAXED);
+    int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    if (wanted != 0 && wanted != 1) return EINVAL;
+    __atomic_store_n(&stayWanted, wanted, __ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_quiet_stay, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, staySwitch, "I", "Surface: the work stays longer with the slower cores (0, 1)");
 // 27.3-1.1.18, "sysctl debug.surface_film_floor": the lowest clock while small pictures come and nobody touches the machine, in MHz, as beside a film (CpuGovernor, FILM); 0: as with all pictures, 2200.
 static int filmWanted = 0;
 // "sysctl debug.surface_background": what threads in the background may ask for, in MHz (BackWork.h); 0: as much as all others.
 static int backWanted = 1500;
 // 27.3-1.1.19, "sysctl debug.surface_utility": the same for those of the class "utility", whose end somebody may wait for. Both in the balanced and the saving mode only.
-static int utilityWanted = 0;
+// 2841: up to there a piece of work costs the chip about the same on the faster cores (390 uJ for a million additions at 2400 MHz, 399 at 2841), above it ever more (492 at 3033, 813 at 4000; measured on
+// 27.3-1.1.18 with a still screen).
+static int utilityWanted = 2841;
 static int mhzSwitch(struct sysctl_oid *, void *arg, int least, struct sysctl_req *req)
 {
     int *const which = static_cast<int *>(arg);
@@ -129,7 +144,7 @@ struct CorePick {
     static constexpr uint64_t slower = 0x03f, faster = 0xfc0;       // one set of twelve for the scheduler, numbered by groups (SurfaceCPU::run checks it)
     int now = 0;
     enum Rests : unsigned { Nobody, Slower, Faster } resting = Nobody;
-    void begin() { sysctl_register_oid(&sysctl__debug_surface_quiet); sysctl_register_oid(&sysctl__debug_surface_idle_clock); sysctl_register_oid(&sysctl__debug_surface_idle_rest); sysctl_register_oid(&sysctl__debug_surface_film_floor); sysctl_register_oid(&sysctl__debug_surface_background); sysctl_register_oid(&sysctl__debug_surface_utility); sysctl_register_oid(&sysctl__debug_surface_clock_first); sysctl_register_oid(&sysctl__debug_surface_cores); sysctl_register_oid(&sysctl__debug_surface_floor); sysctl_register_oid(&sysctl__debug_surface_floor_patience); sysctl_register_oid(&sysctl__debug_surface_clock_start); }
+    void begin() { sysctl_register_oid(&sysctl__debug_surface_quiet); sysctl_register_oid(&sysctl__debug_surface_idle_clock); sysctl_register_oid(&sysctl__debug_surface_idle_rest); sysctl_register_oid(&sysctl__debug_surface_film_floor); sysctl_register_oid(&sysctl__debug_surface_quiet_stay); sysctl_register_oid(&sysctl__debug_surface_background); sysctl_register_oid(&sysctl__debug_surface_utility); sysctl_register_oid(&sysctl__debug_surface_clock_first); sysctl_register_oid(&sysctl__debug_surface_cores); sysctl_register_oid(&sysctl__debug_surface_floor); sysctl_register_oid(&sysctl__debug_surface_floor_patience); sysctl_register_oid(&sysctl__debug_surface_clock_start); }
     // CAN: the clock of the faster group is governed. Now and then.
     void follow(bool can)
     {

@@ -5,12 +5,21 @@
 //   Wallpaper   as in wallpaper.inc, 30 pictures a second and a little at each step of the panel
 //   Drag        a picture at every step of the panel: 3.4 ms of one thread at 3436 MHz and 1 ms of two others
 //   Still       2 ms of work ten times a second, no pictures
+//   Film        a film in Safari, as filmwhy.sh has seen it on the Surface two minutes after a start (27.3-1.1.18): the screen anew at every step, 24 pictures a second of the film with more work, and none like
+//               the other; bursts of one thread and of six; and something for the disk about once a second
 // and every few seconds one of: a small program (13 ms at 3436 MHz that two threads take in turns; the kernel tells of it), a calculation of 223 ms at 4032 MHz on one thread, 60 ms on each of twelve, or
 // a thread that works for 2 ms and waits for 1, sixty times, as one that reads a file does.
 //   Mixed   what came between on the Surface beside a film (27.3-1.1.11, every two seconds or so): 40 requests to the disk at once, a thread with 20 ms of work, six with 4 ms, a small program
 // The power is for comparing only. At rest 0.055 W for the slower group at 355 MHz and 0.25 at 3072, as measured; the rest is set so that the wallpaper takes 1.9 W as it was and 0.5 W in the saver.
+// What the film does, in milliseconds at 3436 MHz for each step of the panel; how much that goes up and down, every quarter of a second and from picture to picture; and BURSTS and what follows: how often a second.
+static struct Like { double size, slowly, each, bursts, crowds, disk, programs; } like{.95, .25, .3, .5, .1, 1, .02};
+// With these the model has what filmwhy.sh saw (a tenth, half, nine tenths of the looks, and the most), in MHz:
+//   the busiest core   348  498  735 1485   measured  412  540  791 1355
+//   all together       828 1218 1835 3104             798 1117 2280 5044
+//   the clock         1996 2227 3072 4032            1944 2358 3327 4038
+//   all cores, the faster, the slower group alone: 1, 14, 83 %; measured 2, 10, 88.
 struct Desk {
-    enum Scene : unsigned { Wallpaper, Drag, Still };
+    enum Scene : unsigned { Wallpaper, Drag, Still, Film };
     enum Event : unsigned { None, Program, Single, Twelve, Waits, Mixed };
     static constexpr unsigned stride = 50, back = 20, threads = 32;     // BACK: from here on they are in the background
     unsigned behind = 0;                // so many of those never rest. They give way to others
@@ -25,14 +34,35 @@ struct Desk {
     volatile uint32_t &wanted = surface_clock_wanted;
     uint64_t next = 0, picture = 0, began = 0, last = 0, pauseTo = 0;
     unsigned steps = 0, chain = 0, events = 0, late = 0, pictures = 0, changes = 0, was[2] = {}, moved = 0;
-    double most = 0, joules = 0, seconds = 0, ms[2] = {};
+    double most = 0, joules = 0, seconds = 0, ms[2] = {}, watts[2] = {};       // WATTS: joules of each group
     std::vector<unsigned> took;
     unsigned hands = 0;                 // milliseconds from one touch to the next, 0: none; what a hand finds: the longest time until the group that works has its usual clock
     uint64_t touched = 0;
     double waited = 0;
     Desk() { wanted = 0; for (int &c : on) c = -1; }
-    static double idle(unsigned n, double f) { return (n ? 1.3 : 1.) * (.05 + .2 * std::pow(f / 3072, 2.5)); }
-    static double each(unsigned n, double f) { const double v = .55 + .45 * std::pow(f / 4032, 1.3); return (n ? 1.04e-9 : .48e-9) * v * v; }      // joules for a MHz times a microsecond
+    // Measured on the Surface (27.3-1.1.17 and -18): one thread alone on the faster group at 4032 MHz 4.5 W and three 8.4, three on the slower one at 3417 MHz 2.5; a film at 2300 and 3450 MHz on the faster
+    // group 1.0 and 1.7, at 2380 on the slower one 0.53. So a group takes something for its clock, something while any of its cores works (ACTIVE), and something for each core that does (EACH).
+    static double idle(unsigned n, double f) { return n ? .06 + .45 * std::pow(f / 3072, 2.5) : .05 + .2 * std::pow(f / 3072, 2.5); }
+    static double volts(double f) { const double v = .55 + .45 * std::pow(f / 4032, 1.3); return v * v; }
+    static double active(unsigned n, double f) { return (n ? .42e-3 : .15e-3) * f * volts(f); }       // watts
+    static double each(unsigned n, double f) { return (n ? .48e-9 : .22e-9) * volts(f); }      // joules for a MHz times a microsecond
+    // The same numbers each time.
+    uint64_t seed = 88172645463325252ull;
+    double chance() { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; return double(seed >> 11) / 9007199254740992.; }
+    double about(double spread) { const double u = chance() + 1e-12, v = chance(); return std::exp(spread * std::sqrt(-2 * std::log(u)) * std::cos(6.283185307 * v)); }      // 1 in the middle
+    double slow = 1;
+    void real()
+    {
+        constexpr double ms = 1000. * 3436, step = .008352;
+        if (steps % 30 == 1) slow = like.size * about(like.slowly);
+        const double now = slow * about(like.each);
+        wake(0, .8 * ms * now); wake(1, .6 * ms * slow * about(like.each)); wake(2, .35 * ms * slow);
+        if (steps % 5 == 0) { wake(0, 2.2 * ms * now); for (unsigned i = 1; i < 4; ++i) wake(i, 1.5 * ms * slow * about(like.each)); wake(4, ms * slow); }
+        if (chance() < like.bursts * step) wake(5, 5 * ms * about(.5));
+        if (chance() < like.crowds * step) for (unsigned i = 0; i < 6; ++i) wake(8 + i, 4 * ms * about(.4));
+        if (chance() < like.disk * step) surface6::board.disk += 4 + unsigned(chance() * 20);
+        if (chance() < like.programs * step) { wake(7, 13 * ms); if (surface_clock_slow) wanted = wanted | 1u << 31; }
+    }
     void wake(unsigned t, double work) { thread[t].left += work; if (!thread[t].ready) thread[t].ready = hw.us + 1; }
     bool beside = false;                // a core has a few microseconds of work each time the driver looks, and just then
     void pass(unsigned us) { for (unsigned t = 0; t < us; t += stride) step(t + stride > us ? us - t : stride); }
@@ -45,11 +75,12 @@ struct Desk {
             next = (next ? next : now) + (scene == Still ? 100000 : 8352);
             const bool film = scene == Wallpaper && steps % 4 == 0;
             ++steps;
-            if (film) { wake(0, 3400. * 3436); for (unsigned i = 1; i < 4; ++i) wake(i, 2000. * 3436); wake(4, 1000. * 3436); }
+            if (scene == Film) real();
+            else if (film) { wake(0, 3400. * 3436); for (unsigned i = 1; i < 4; ++i) wake(i, 2000. * 3436); wake(4, 1000. * 3436); }
             else if (scene == Wallpaper) { wake(0, 600. * 3436); wake(1, 500. * 3436); }
             else if (scene == Drag) { wake(0, 3400. * 3436); wake(1, 1000. * 3436); wake(2, 1000. * 3436); }
             else wake(0, 2000. * 3436);
-            if (film || scene == Drag) { if (picture) ++late; picture = now; ++pictures; }
+            if (film || scene == Drag || scene == Film) { if (picture) ++late; picture = now; ++pictures; }
         }
         if (event != None && !began && now >= last + every * 1000ull + 7900 * (events % 7)) {
             began = last = now;
@@ -86,6 +117,7 @@ struct Desk {
             if (!none && heard.state_update && now / 10000 != (now + us) / 10000) heard.state_update(QUANTUM_EXPIRY, c, mach_absolute_time() + 1, 0, &came, nullptr);
         } else rear[c] = hers;
         if (!heard.csw) for (unsigned c = 0; c < 12; ++c) without[c] = on[c] < 0 && c != 3;       // and who is idle then says nothing by himself; the driver's own thread is on core 3, and that one tells when it goes
+        double works[2] = {};
         for (unsigned c = 0; c < 12; ++c) {
             const unsigned n = c / 6;
             const double mhz = hw.mhz(c);
@@ -96,14 +128,17 @@ struct Desk {
                 t.left -= does;
                 part = does / can;
                 joules += does * each(n, mhz);
+                watts[n] += does * each(n, mhz);
                 if (t.left <= 0) { t = {}; on[c] = -1; }
             }
+            if (part > works[n]) works[n] = part;
             hw.idle[c] += uint64_t(us * (1 - part) * 19.2);
             if (part > .5) ran[c] += us; else { ran[c] = 0; said[c] = false; }
             if (ran[c] >= 3000 && !said[c] && !(on[c] >= int(back))) { said[c] = true; if (surface_clock_slow >> c & 1) wanted = wanted | 1u << c; }
         }
         for (unsigned n = 0; n < 2; ++n) {
-            joules += idle(n, hw.mhz(6 * n)) * us / 1e6;
+            joules += (idle(n, hw.mhz(6 * n)) + works[n] * active(n, hw.mhz(6 * n))) * us / 1e6;
+            watts[n] += (idle(n, hw.mhz(6 * n)) + works[n] * active(n, hw.mhz(6 * n))) * us / 1e6;
             ms[n] += double(hw.mhz(6 * n)) * us / 1e6;
             changes += was[n] != hw.mhz(6 * n);
             was[n] = hw.mhz(6 * n);
