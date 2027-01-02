@@ -35,6 +35,16 @@ class Storage(unittest.TestCase):
                                 "-I", work, str(Path(__file__).with_name(name)), "-o", f"{work}/t"], check=True)
                 print(subprocess.run([f"{work}/t"], check=True, timeout=60, capture_output=True, text=True).stdout, end="")
 
+    def test_last_words_ask_nobody(self):
+        """In a crash nothing may wait, take memory or call another driver by name: 27.3-1.1.10 to 1.1.14 did, and none of their crashes left a word. The emulator does it for real: off WORK crash."""
+        source = (ROOT / "drivers/storage/SurfaceNVMe.cpp").read_text()
+        body = source[source.index("void SurfaceNVMe::crashed()"):]
+        body = re.sub(r"#if M5_PORT == 2\n.*?#endif\n", "", body[:body.index("\n}\n")], flags=re.S)
+        self.assertNotRegex(re.sub(r"//.*", "", body), r"platform\b|callPlatformFunction|IOLock|IOMalloc|IOSleep|IOLog|new \(|copyProperty|OSSymbol")
+        self.assertIn("if (before > 1) return;", body)
+        listen = source[source.index("void SurfaceNVMe::listen()"):source.index("x1e_klog_flush_fn = crashed;")]
+        self.assertIn("kept = platform.shared();", listen)
+
     def test_writes_only_ours(self):
         """One place rings the disk's bell for a command, behind the list of what may be asked and of where it may be written."""
         text = code(READER)
