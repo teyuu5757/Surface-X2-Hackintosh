@@ -195,19 +195,26 @@ static void readMap(void)
 static int limit(void)
 {
     NSNumber *n = gScreen ? CFBridgingRelease(IORegistryEntryCreateCFProperty(gScreen, CFSTR("SurfaceRateCap"), NULL, 0)) : nil;
-    return [n isKindOfClass:NSNumber.class] && n.intValue == 90 ? 90 : 0;
+    return [n isKindOfClass:NSNumber.class] && (n.intValue == 90 || !n.intValue) ? n.intValue : -1;
 }
 
 // Returns in how many seconds to look again.
 static double lookRate(void)
 {
-    static bool inside;
-    const CGDirectDisplayID d = panel();
-    if (inside || !gScreen || !d || CGDisplayIsAsleep(d) || !inFront()) return 1e9;
+    static bool inside, again;
+    if (inside) { again = true; return 1e9; }
+    if (!gScreen) return 1e9;
     inside = true;          // a change calls back while it is being made
-    const int before = gCapper.before, what = capper_step(&gCapper, limit(), rateShown(d), nowMs());
-    if (what != kCapNothing) (void)takeRate(d, what == kCapLower ? 90 : before);
+    again = false;
+    const CGDirectDisplayID d = panel();
+    const int shown = d && CGDisplayIsBuiltin(d) && !CGDisplayIsAsleep(d) && inFront() ? rateShown(d) : 0;
+    const int before = gCapper.before, what = capper_step(&gCapper, limit(), shown, nowMs());
+    if (what != kCapNothing) {
+        const bool taken = takeRate(d, what == kCapLower ? 90 : before);
+        capper_seen(&gCapper, rateShown(d), !taken);
+    }
     inside = false;
+    if (again) return 0.05;
     const uint64_t due = capper_due(&gCapper), now = nowMs();
     return !due ? 1e9 : due <= now ? 0.05 : (double)(due - now) / 1000;
 }

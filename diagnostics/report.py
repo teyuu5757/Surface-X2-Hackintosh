@@ -84,7 +84,7 @@ FIELDS = {
     "panelrest": "wanted now fine broken failed why step times ms slowest trained sink asks rate lanes pattern rounds forgot",
     "ninety": "why offered fine limit milli times seconds",
     "follow": "result ready on line two half three atonce plain cut back sink",
-    "followuse": "one two half three four slowms cuts cutmost odd late halves rebased changes lead",
+    "followuse": "one two half three four slowms cuts cutmost odd late halves rebased changes lead inone intwo inthree infour",
     "vary": "asked unread dprev ports spread psr psrcaps psron replay avrcontrol avrmode avrtrigger avrtotal takeover",
     "cpu": "state step why scmi offers bin waited at",
     "cpudomain": "n why offers sustained top count left",

@@ -16,6 +16,7 @@ static void look(int cap)
     if (!what) return;
     ++asked;
     if (!refuses) shown = what == kCapLower ? 90 : before;
+    capper_seen(&c, shown, refuses);
 }
 static void run(int cap, unsigned seconds) { for (unsigned i = 0; i < 10 * seconds; ++i) { now += 100; look(cap); } }
 static void begin(int hz) { c = (Capper){0}; shown = user = hz; asked = 0; refuses = false; run(0, 2); assert(!asked && shown == hz); }
@@ -34,6 +35,22 @@ int main(void)
     shown = 60; run(90, 30); run(0, 30); assert(shown == 60 && asked == 2);
     // 90 by hand, before or while there is a limit: nobody takes it away.
     begin(90); run(90, 30); run(0, 30); assert(shown == 90 && !asked);
+    begin(60); look(90); shown = 120; run(90, 5); assert(shown == 120 && !asked);
+    begin(120); run(90, 5); shown = 60; look(90); shown = 90; run(90, 5); run(0, 5); assert(shown == 90 && asked == 1);
+    begin(120); refuses = true; look(90); shown = 60; look(90); shown = 120; run(90, 10); assert(asked == 1);
+    begin(120); refuses = true; look(90); run(90, 12); refuses = false; shown = 90; run(90, 5); run(0, 5); assert(shown == 90 && asked == 3);
+    begin(120); refuses = true; look(90); refuses = false; shown = 90; look(90); run(0, 5); assert(shown == 90 && asked == 1);
+    begin(120); look(90); shown = 120; run(90, 10); assert(shown == 120 && asked == 1);
+    // A change arrives after the limit has already changed again, in either direction.
+    begin(120); assert(capper_step(&c, 90, shown, now) == kCapLower); look(0); shown = 90; run(0, 5); assert(shown == 120 && asked == 1);
+    begin(120); run(90, 5); assert(capper_step(&c, 0, shown, now) == kCapBack); look(90); shown = 120; run(90, 5); assert(shown == 90 && asked == 2);
+    // A missing property is not a removal of the limit.
+    begin(120); run(90, 5); for (int i = 0; i < 5; ++i) { look(-1); look(90); } run(0, 5); assert(shown == 120 && asked == 2);
+    begin(120); run(90, 5); shown = 60; look(-1); shown = 120; look(90); assert(shown == 120 && asked == 1);
+    // The agent finds a limit before the screen is ready, with no second notification.
+    begin(120); shown = 0; look(90); assert(capper_due(&c) > now);
+    shown = 120; now = capper_due(&c); look(90); assert(shown == 90);
+    shown = 0; now += kCapSeenWithin; look(90); assert(capper_due(&c) > now);
     // The system does not: three times, and then not before the limit is another one.
     begin(120); refuses = true; run(90, 120); assert(shown == 120 && asked == 3); run(0, 60); assert(asked == 3); refuses = false; run(90, 5); assert(shown == 90);
     refuses = true; run(0, 120); assert(shown == 90 && asked == 7); refuses = false; run(90, 5); run(0, 5); assert(shown == 120);
