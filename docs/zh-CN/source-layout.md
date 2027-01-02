@@ -74,6 +74,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - `diagnostics/pages.c` 用很多线程核对内存的内容和写保护，改过内核的缺页或页表代码后要跑。
 - `kernel/build-xnu-x1e.sh` 编译内核时在链接阶段合并小函数（`KERNEL_LTO=0` 关掉，只用来快速试编），再去掉没人使用的代码。必须保留的名字在 `kernel/keep-symbols.exp`，由 `kernel/keep-symbols.py` 生成；驱动用到新名字时，编译会报 “unresolved symbol”，把它加进去就行。
 - `platform/QuietPace.h` 规定不能用中断的循环多久看一次：有事时照常，安静后放慢。
+- `drivers/usb/UsbPace.h` 对插着设备的 USB 口做同样的事；macOS 一向设备要东西，就马上把循环叫醒。
 - `platform/Aoss.h` 向常开处理器发送消息。`platform/PowerLog.h` 只读取出供电芯片记录的复位原因，由 `diagnostics/SurfaceJournal.cpp` 写进日志。读供电芯片的步骤在 `platform/PmicRead.h`，它只能读，不能写。
 - `drivers/buttons/` 是机身边上的三个按钮。`Buttons.h` 说明每个按钮在哪颗芯片的哪一位，以及怎样算按下一次；`SurfaceButtons.cpp` 把音量加减交给系统。电源键只有在打开休眠（`debug.x1e_sleep_enable`，默认关）时才交给系统；睡着后由它唤醒，见 `WakeKey.h`。
 - 电池由 SAM 读取。`platform/sam/Sam.h` 是协议，`drivers/battery/Charge.h` 是规则，`platform/sam/SurfaceSAM.cpp` 把结果交给系统：
