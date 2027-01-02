@@ -351,7 +351,7 @@ template<class IO, class Pool> struct Trial {
     }
     // Not again in this start; the next start of the GMU comes back without.
     void offFail(unsigned why) {
-        offWanted=0;
+        offWanted=0;offProved=false;
         if (off.state==OffState::Ended) return;
         off.state=OffState::Ended;off.why=why;
         (void)io.offNote('-',off.us);
@@ -912,8 +912,11 @@ template<class IO, class Pool> struct Trial {
     // in a recovery. A job in the dark wakes it at once; if that comes soon, the next time has to be quiet for twice as long.
     static constexpr unsigned napLeast=2000000, napMost=64000000;
     unsigned napNeed=napLeast, napQuiet=0, napBusy=0;
+    bool offNights=true;
     bool napLook() {
-        if (off.us!=OffState::slumber || !io.resting()) {napQuiet=0;return true;}
+        // 27.3-1.1.20: also where it goes off between two pictures. There GX rests in the dark already, as long as nobody has a job; this takes the GMU down as well, and with it what it asks for.
+        const bool between=off.us>=OffState::least && offProved && offNights && !offDue && io.offDarks();
+        if ((off.us!=OffState::slumber && !between) || !io.resting()) {napQuiet=0;return true;}
         const unsigned now=io.ticks(),busy=turnip::load().busyUs;
         if (!napQuiet || turnip::pending() || busy!=napBusy) {napQuiet=now|1;napBusy=busy;return true;}
         if (now-napQuiet<napNeed) return true;
@@ -922,6 +925,14 @@ template<class IO, class Pool> struct Trial {
     }
     bool nap() {
         const unsigned begin=io.ticks();
+        // What is in force between two pictures: GX is held for the way down, and the GMU hears of it again on the way up.
+        const unsigned between=off.us>=OffState::least ? off.us:0,wish=between ? between:unsigned(OffState::slumber);
+        if (between && !offEnd()) {
+            offFail(OffState::NoAnswer);
+            turnip::halt(false);
+            return turnipRevive(Revival::Power);
+        }
+        off.us=wish;                                    // what is shown meanwhile
         // Nothing of this goes to the disk, which rests as well: a start writes some twenty times.
         io.silent(true);
         revival={};
@@ -938,8 +949,9 @@ template<class IO, class Pool> struct Trial {
             if (off.napDown<down-begin) off.napDown=down-begin;
             ++off.naps;
             io.offSay(off);
-            while (soft && !io.leaving() && io.resting() && io.offWish(off.us)==OffState::slumber && turnip::quiet(20)) {}
+            while (soft && !io.leaving() && io.resting() && io.offWish(wish)==wish && turnip::quiet(20)) {}
             const unsigned up=io.ticks();
+            offWanted=between;
             good=turnipStir() && turnipAgain();
             const unsigned end=io.ticks();
             if (good && off.napUp<end-up) off.napUp=end-up;
@@ -948,9 +960,15 @@ template<class IO, class Pool> struct Trial {
             napNeed=up-down>=napMost ? napLeast:up-down>=10000000 ? napNeed:napNeed*2<napMost ? napNeed*2:napMost;
         } else off.napWhy|=revival.step<<12;
         io.silent(false);
-        if (!good || !soft || io.guard.read(io.guard.refused)) offFail(io.guard.read(io.guard.refused) ? OffState::NoVote:OffState::NoAnswer);
+        const bool refused=io.guard.read(io.guard.refused);
+        if (!good || !soft) io.offNight(off,good);
+        // The GMU would not go to sleep, and is there again: then not once more in this start. What it does between two pictures has nothing to do with that.
+        if (between && good && !refused) offNights=offNights && soft;
+        else if (!good || !soft || refused) offFail(refused ? OffState::NoVote:OffState::NoAnswer);
         if (!good && !turnipRevive(Revival::Power)) return false;
-        off.us=off.state==OffState::Ended ? 0:OffState::slumber;
+        if (off.state==OffState::Ended) off.us=0;
+        else if (between) offBegin();                   // OFF.US is what the GMU has agreed to
+        else off.us=OffState::slumber;
         io.turnipFar(domain.cb+Gfx*page,true);
         return true;
     }
@@ -967,6 +985,8 @@ template<class IO, class Pool> struct Trial {
     }
     // What offWatch() does when GX has been off, while it is on for certain. A register that differs here changes by itself, and would be taken for one that was lost.
     static constexpr unsigned offChecks=17;
+    unsigned offTriedJobs=0;
+    bool offProved=false;                           // in this start GX has been off and everything was there again, and nothing was wrong since
     unsigned offCheckAt=0, offTried=0;              // the last comparison; for how long GX has been going off
     bool offDim=false, offFresh=false;              // the display is dark; it was, and nothing has been compared since
     void offRehearse(unsigned now) {
@@ -984,8 +1004,12 @@ template<class IO, class Pool> struct Trial {
         // It was off, and a job has woken it: is everything there again? The CP may still be at it, so once is not enough. If the vote found it off once more, no job has woken it, and nothing is looked at.
         // That goes on as long as it is in use, every second at first and later twice a minute, and at once when the display comes back, for the machine may have slept: 27.3-1.1.14 looked once, and nobody knows of the 2000 times after that.
         const bool trying=off.state==OffState::Trying;
-        if (off.entries) offTried+=passed<60000000-offTried ? passed:60000000-offTried;
-        if (trying && !off.compares && offTried>=60000000) {offFail(OffState::Unproven);return;}
+        // Only the time in which there is work: when nobody wants anything there is nothing to compare, and nothing wrong with that. And once in a start is enough.
+        const unsigned jobs=turnip::load().jobs;
+        const bool works=jobs!=offTriedJobs || turnip::pending();
+        offTriedJobs=jobs;
+        if (off.entries && works) offTried+=passed<60000000-offTried ? passed:60000000-offTried;
+        if (trying && !offProved && !off.compares && offTried>=60000000) {offFail(OffState::Unproven);return;}
         const bool dim=io.resting();
         offFresh|=offDim && !dim;
         offDim=dim;
@@ -999,7 +1023,7 @@ template<class IO, class Pool> struct Trial {
         off.compared=off.entries;
         offCounted(looked);
         off.relit+=offFresh;offFresh=false;
-        if (looked==Same) off.state=OffState::On;
+        if (looked==Same) {off.state=OffState::On;offProved=true;}
         else if (off.tries>=4) offFail(OffState::Differs);
     }
     // A row of the frequency table. Of the service's thread.
