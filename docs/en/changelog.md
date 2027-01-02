@@ -36,7 +36,10 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - [Measured, 1.1.5] The lock screen with its moving wallpaper takes 13.5 W for the whole machine at 99.7 pictures a second. With the GPU held to at most 915, 760 and 572 MHz it takes 0.7, 1.3 and 1.6 W less; the first two keep the number of pictures, 572 MHz falls to 78. The saving mode saves 3.5 W altogether, 45 % of it by the GPU and 55 % by the processors.
 - [Measured, 1.1.5] Preferring the slower group of cores saves 0.9 W, but small programs start 52 % slower and calculations take 18 % longer, so it stays as it is.
 - [Host] 86 groups of tests pass. The new video test makes the old service wait for 6 pictures without end, and passes with the new one.
-- Not known: whether every program goes on when the video unit really fails again; this is being tried on the machine. Why the firmware reports this error (`0x5000003`). How much the Wi-Fi card saves by resting.
+- [Measured] Beside a film that was playing, 1330 more were opened in 200 seconds: none failed, every picture was handed back, and the longest wait was 24 ms.
+- [Measured] Dark and fully charged, the whole machine takes 5.6 W, the chip 0.9 W of it. Two things already in use save 2.1 W (the disk's link rests) and 0.45 W (the Wi-Fi card's link rests).
+- [Measured] Letting the Wi-Fi radio rest saves another 0.34 W (5.61 to 5.27 W). The price: a ping takes 19.6 ms instead of 9.6, and the first data after a pause arrives about 120 ms late. The switch stays off.
+- Not known: whether every program goes on when the video unit really fails again; it did not happen in those 1330. Why the firmware reports this error (`0x5000003`).
 
 ## 27.3-1.1.5 (2027-01-02)
 
