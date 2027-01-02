@@ -8,6 +8,20 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.2.1 (2027-01-03)
+
+**Repaired: the limits of the speakers' correction have no holes any more, and a change loses no sound.** The correction is still off.
+
+- **The limits** [tests on the host]:
+  - Some very narrow sections on top of each other used to get through between the places that were looked at. Now a side has 8 sections and a Q of 2 at the most, and everything from 0 to 24 kHz is looked at.
+  - Of 6000 sets of values made to be just at the limit, the highest lifts by 5.99 dB, and by 0.007 dB below 150 Hz.
+- **Changes** [tests on the host]: a change of values always takes 20 ms and no longer loses a piece of the sound. Writing the same values again is no change.
+- **The correction of second harmonics** [tests on the host]: the chip switches it on only once the plug-in has taken the values. If only one side is on, it is taken back.
+- **The tool for measuring** refuses to begin, or gives no values, when the volume is below a third, when the picture is not upright, or when the measurement is not whole.
+- **Measured on the Surface** [one start, without sound]: the sound plug-in is 1.5. In eight orders of beginning, speakers and microphones move 47737 to 48122 frames a second, the longest gap is 15 ms, and the sound service noted 0 overloads. A set of values for trial was taken and the chip switched its correction of second harmonics on; then the old sound was put back. What the values do to the sound is not measured yet.
+- **Check after the start**: 0 faults two and a half minutes after it, and no kernel crash; one known note about graphics memory.
+- **Still open**: after a sleep of 6 minutes Wi-Fi did not come back until a restart. The cause is being looked for, so the machine does not go to sleep by itself on the charger for now.
+
 ## 27.3-1.2.0 (2027-01-03)
 
 **The speakers can now be corrected with measured values. The correction is off when this version is installed, and everything sounds as before; it goes on once it has been measured, heard and liked.**
