@@ -30,7 +30,8 @@ struct RestWhy {
     // MOVING: a change is under way. LINK: it does not send. LANES: not as the controller has them, or the panel has not got hold of them. TALK: the panel does
     // not answer. BRIGHT: its level is not 0. REFUSED: it does not go to sleep. STANDS: the timing goes on. RUNS: it does not begin again. ASLEEP: the panel
     // does not wake. PATTERN, RECOVERY, EVEN: where the training ended. VIDEO: the link sends no picture. LOST: the panel does not get it.
-    enum : unsigned { Fine, Lit, Clock, Picture, Long, Moving, Link, Lanes, Talk, Bright, Refused, Stands, Runs, Asleep, Pattern, Recovery, Even, Video, Lost };
+    // FORGOT: it does not take back how its light is set.
+    enum : unsigned { Fine, Lit, Clock, Picture, Long, Moving, Link, Lanes, Talk, Bright, Refused, Stands, Runs, Asleep, Pattern, Recovery, Even, Video, Lost, Forgot };
 };
 
 // IO: get, set from 0xae01000 and link, setLink from 0xaf6d000 as for PanelRate; clock(at) from 0xaf08000, read only; read(at, bytes, n) and write(at, bytes, n)
@@ -58,6 +59,9 @@ template<class IO> struct PanelRest {
         for (const unsigned at : clocks) { const uint32_t v = io.clock(at); if (!(v & 1) || v >> 31) return false; }
         return true;
     }
+    // Of the link, with a look at the clocks before each: one that goes during a pause would end the machine with the next access. 0 then, and nothing is written.
+    uint32_t link(unsigned at) const { return clocked() ? io.link(at) : 0; }
+    void setLink(unsigned at, uint32_t v) { if (clocked()) io.setLink(at, v); }
     bool each(unsigned bits) const
     {
         for (unsigned i = 0; i < lanes; ++i) if ((lane[i / 2] >> i % 2 * 4 & bits) != bits) return false;
@@ -75,10 +79,10 @@ template<class IO> struct PanelRest {
         if (io.get(Rate::vary[0]) & 1) return Why::Long;
         if (io.get(Rate::flush)) return Why::Moving;
         kept = {};
-        kept.control = io.link(control);
-        kept.config = io.link(config);
-        kept.map = io.link(map);
-        if (!(kept.control & runs) || !(io.link(ready) & 1)) return Why::Link;
+        kept.control = link(control);
+        kept.config = link(config);
+        kept.map = link(map);
+        if (!(kept.control & runs) || !(link(ready) & 1)) return Why::Link;
         if (!io.read(0, kept.caps, 16) || !io.read(0x100, kept.set, 9) || !io.read(0x10a, &kept.scramble, 1) || !io.read(light, kept.light, 5)) return Why::Talk;
         lanes = kept.set[1] & 31;
         mbps = kept.set[0] * 270u;
@@ -100,9 +104,9 @@ template<class IO> struct PanelRest {
             io.set(Rate::intf, 0);
             io.pause(40000);                    // the refresh that is under way still ends
             if (moves()) { (void)up(); return Why::Stands; }
-            io.setLink(state, 0);
+            setLink(state, 0);
             io.pause(20000);
-            io.setLink(control, kept.control & ~runs);
+            setLink(control, kept.control & ~runs);
         }
         io.mark(Sleep);
         asleep = true;
@@ -119,7 +123,7 @@ template<class IO> struct PanelRest {
         const unsigned why = back();
         wakeUs = io.now() - from;
         if (why) return why;
-        remind();
+        if (!remind()) return Why::Forgot;
         asleep = quiet = false;
         io.mark(Done);
         return Why::Fine;
@@ -132,21 +136,27 @@ private:
         for (unsigned i = 0; i < 40; ++i) { io.pause(1000); if (io.get(Rate::frame) != frame) return true; }
         return false;
     }
-    // A sleeping panel may lose what it was told. Without its way to set the light (0x721) the backlight's driver would leave it dark for good. The level itself is that
-    // driver's; it is 0 now.
-    void remind()
+    // A sleeping panel may lose what it was told. Without its way to set the light (0x721) the backlight's driver would leave it dark for good: false, and it is asked
+    // again with all else. The others are tried three times. The level itself is that driver's; it is 0 now.
+    bool remind()
     {
-        uint8_t now[5]{}, one = 0;
-        const auto back = [&](unsigned at, uint8_t is, uint8_t was, unsigned bit) {
-            if (is == was) return;
-            forgot |= bit;
-            if (!io.write(at, &was, 1)) forgot |= 16;
-        };
-        if (io.read(follows, &one, 1)) back(follows, one, kept.set[7], 1); else forgot |= 16;
-        if (!io.read(light, now, 5)) { forgot |= 16; return; }
-        back(light + 4, now[4], kept.light[4], 8);
-        back(light + 1, now[1], kept.light[1], 4);
-        back(light, now[0], kept.light[0], 2);
+        bool lit = false;
+        for (unsigned i = 0; i < 3; ++i) {
+            uint8_t now[5]{}, one = 0;
+            unsigned other = 0;
+            const auto back = [&](unsigned at, uint8_t is, uint8_t was, unsigned bit) { if (is != was) { other |= bit; (void)io.write(at, &was, 1); } };
+            if (io.read(follows, &one, 1)) back(follows, one, kept.set[7], 1); else other |= 16;
+            if (io.read(light, now, 5)) {
+                lit = now[1] == kept.light[1];
+                back(light + 4, now[4], kept.light[4], 8);
+                back(light + 1, now[1], kept.light[1], 4);
+                back(light, now[0], kept.light[0], 2);
+            } else other |= 16;
+            if (!other) { forgot &= ~16u; return true; }
+            forgot |= other | 16;
+        }
+        uint8_t mode = 0;
+        return lit || (io.read(light + 1, &mode, 1) && mode == kept.light[1]);
     }
     // What the panel has to do: 1 be awake, 2 sleep.
     bool tell(uint8_t what, unsigned tries, unsigned us)
@@ -165,7 +175,7 @@ private:
         if (!tell(1, 4, 2000)) return Why::Asleep;
         io.pause(5000);
         // It may still have hold of the lanes. Then there is nothing to agree on.
-        if (quiet) io.setLink(control, kept.control | runs);
+        if (quiet) setLink(control, kept.control | runs);
         for (unsigned i = 0; i < 5; ++i) {
             if (listen() && even() && !show()) return Why::Fine;
             io.pause(2000);
@@ -181,19 +191,19 @@ private:
         }
         // As it was, whatever the panel makes of it.
         trained = 3;
-        io.setLink(config, kept.config);
-        io.setLink(map, kept.map);
-        io.setLink(control, kept.control | runs);
-        io.setLink(state, video);
+        setLink(config, kept.config);
+        setLink(map, kept.map);
+        setLink(control, kept.control | runs);
+        setLink(state, video);
         return why;
     }
     bool end() { const uint8_t none = 0; return io.write(0x102, &none, 1); }
     // The link sends the picture, and the panel is in step with it.
     unsigned show()
     {
-        io.setLink(state, video);
+        setLink(state, video);
         bool sends = false;
-        for (unsigned i = 0; i < 50 && !sends; ++i) { sends = io.link(ready) & 1; if (!sends) io.pause(1000); }
+        for (unsigned i = 0; i < 50 && !sends; ++i) { sends = link(ready) & 1; if (!sends) io.pause(1000); }
         if (!sends) return Why::Video;
         for (unsigned i = 0; i < 50; ++i) { if (good()) return Why::Fine; io.pause(2000); }
         return Why::Lost;
@@ -201,9 +211,9 @@ private:
     // The controller sends a pattern: its bit in the state, and the one that says so.
     bool sends(unsigned bit)
     {
-        io.setLink(state, 0);
-        io.setLink(state, bit);
-        for (unsigned i = 0; i <= 50; ++i) { if (io.link(ready) & bit << 3) return true; io.pause(200); }
+        setLink(state, 0);
+        setLink(state, bit);
+        for (unsigned i = 0; i <= 50; ++i) { if (link(ready) & bit << 3) return true; io.pause(200); }
         return false;
     }
     // The panel looks for it, with the lanes' strength as the firmware had it.
@@ -211,14 +221,14 @@ private:
     unsigned train()
     {
         const uint32_t base = kept.control & ~(runs | renew);
-        io.setLink(state, 0);
-        io.setLink(control, base);
-        io.setLink(control, base | renew);
+        setLink(state, 0);
+        setLink(control, base);
+        setLink(control, base | renew);
         io.pause(100);
-        io.setLink(control, base);
-        io.setLink(control, (base & ~boundary) | runs);     // without the boundary of a picture the patterns do not wait for one
-        io.setLink(config, kept.config);
-        io.setLink(map, kept.map);
+        setLink(control, base);
+        setLink(control, (base & ~boundary) | runs);     // without the boundary of a picture the patterns do not wait for one
+        setLink(config, kept.config);
+        setLink(map, kept.map);
         if (!(kept.set[0] ? io.write(0x100, kept.set, 2) : io.write(0x101, kept.set + 1, 1) && io.write(0x115, &kept.pick, 1)) ||
             !io.write(0x107, kept.set + 7, 2) || (kept.scramble && !io.write(0x10a, &kept.scramble, 1))) return Why::Talk;
         const unsigned asked = kept.caps[14] & 127, wait = asked ? (asked > 4 ? 16000 : asked * 4000) : 0;
@@ -242,9 +252,9 @@ private:
         }
         if (!end()) return Why::Talk;
         if (!has) return Why::Even;
-        io.setLink(state, 0);
-        io.setLink(control, kept.control | runs);
-        io.setLink(config, kept.config);
+        setLink(state, 0);
+        setLink(control, kept.control | runs);
+        setLink(config, kept.config);
         return Why::Fine;
     }
 };
@@ -265,8 +275,10 @@ struct RestRule {
         dark = isDark;
         looked = 0;
         if (dark) since = now;
-        return !dark && level;
+        return again() && !dark;
     }
+    // Somebody wants the panel, and it is not there: also after the last try there are new ones.
+    bool again() { tries = 0; return level || broken; }
     bool ready() const { return dark && wanted && !failed && looked < looks; }
     Do next(unsigned now) const
     {
@@ -284,9 +296,10 @@ struct RestRule {
     void went(unsigned to, unsigned why, unsigned now) { since = now; if (why) failed = true; else level = to; }
     // WHY it did not go to sleep, when that is no fault and may be another way in a moment.
     void later(unsigned now) { since = now; ++looked; }
-    void came(unsigned why, unsigned now)
+    // FROM: when it was told to wake; that it then took its time is no sleep.
+    void came(unsigned why, unsigned from, unsigned now)
     {
-        if (!why) { if (level && !broken && now - since >= trial) proven[level] = true; level = 0; broken = false; tries = 0; }
+        if (!why) { if (level && !broken && from - since >= trial) proven[level] = true; level = 0; broken = false; tries = 0; }
         else { ++tries; broken = failed = true; }
         since = now;
     }
