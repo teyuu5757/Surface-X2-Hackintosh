@@ -8,6 +8,18 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.10 (2027-01-02)
+
+**The first part of a more economical Balanced mode: the internal disk rests deeply after one second, on the charger too, and the GPU can keep its highest clock for when something needs it (that switch is off in this version, to be measured first).**
+
+- **The internal disk rests deeply after 1 second.** Until now it rested by itself on the battery only, and deeply after 2 seconds. Now it rests lightly after 100 ms and deeply after 1 second, on the charger too; the first minute of a start is left out. The switch `debug.surface_disk_rest` is 2 by default; 1 rests only lightly on the charger, 3 never deeply, 0 not at all. Coming back from the deep rest takes a little longer; how long is what the disk itself reports.
+- **Our own journal wakes the disk less.** Until its first file was full, the devices' journal was written through to the disk every 1.4 seconds, so the disk never got to rest deeply. Figures that come at their own pace now wait and are written together every 10 seconds; everything else is written at once as before, and so is all of the first three minutes.
+- **How long the disk rested can be seen.** `debug.surface_disk_now` lists how many pauses there were and how long. With `debug.surface_disk_look` on, the disk is asked which state it is in; that is for measuring only, because every question wakes it.
+- **The GPU has its highest clock only when something needs it** (Balanced, switch `debug.surface_gpu_ease`, 0 after a start). The old rule went to 1350 MHz as soon as the GPU was busy for 15 % of 50 ms, and stayed there for 1.5 seconds. So a film in Safari always had the highest clock for 12 % of work, and the GPU took 0.85 W; at the saving mode's 572 MHz it takes 0.28 W [measured, 1.1.9]. The new rule looks at the last pictures and takes the lowest row that finishes them in time, 572 MHz at the least. A picture that is suddenly heavier, work that goes on, and the first job after a pause get the highest clock at once, for 50 ms only. [Host] In the model a film in Safari goes from 853 to 281 mW without losing a picture, and calculations and short jobs are as fast as before; where a film suddenly turns into a heavy animation, the first picture or two are late.
+- **The rest of a USB socket: why it did not halt.** On the way to state 2 macOS's driver switches off seven of eight event rings and leaves the controller running; it halts it only when the whole system sleeps (read in macOS 27.3's driver). Now we halt it and start it again. The switch `debug.surface_usb_rest` stays off.
+- **The touch controller's rest in the dark comes on by itself once it has been tried.** Only a finger can show whether a tap on the dark display is still heard. With `debug.surface_touch_rest` at 1, two taps on the dark display that are heard are noted on the disk, and from then on it rests by itself after every start; if it ever goes wrong, it rests no more. Until it has been tried, nothing is different.
+- The core is unchanged [host].
+
 ## 27.3-1.1.9 (2027-01-02)
 
 **The dark machine takes less: the panel and the Wi-Fi radio rest by themselves, which was measured to save about 1 W and 0.5 W. The USB sockets still cannot rest, and that stays off.**
