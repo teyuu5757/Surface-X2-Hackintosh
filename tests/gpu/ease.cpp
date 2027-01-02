@@ -1,261 +1,251 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// A lower clock of the GPU for a film (drivers/gpu/GpuEase.h), on a model: pictures come, a GPU works them off one after the other at the clock it has, the display's thread looks every 0.4 ms while one is
-// being made, and the service's thread comes by every 50 ms or when it is called. The same pictures are also made at the highest clock: what is late there is not the rule's fault.
+// The GPU's clock by need (drivers/gpu/GpuEase.h) on a model: a GPU, WindowServer and programs on a clock that only the test moves. Each scene is run three times: at 1350 MHz all the time, by the rule of
+// GpuScale.h as it has been since 27.3-1.0.12, and by need. What counts: as many pictures, none later, programs' jobs as quick, and less power.
 #undef NDEBUG
+#include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <random>
-#include <tuple>
 #include <vector>
 #include "../../drivers/display/PanelClock.h"
+#include "../../drivers/gpu/GpuScale.h"
 #include "../../drivers/gpu/GpuEase.h"
 using namespace m7;
 static const unsigned khz[10]={0,310000,410000,572000,760000,820000,915000,1070000,1185000,1350000};
 constexpr unsigned Beat=8352;
-// What each row gives of the highest: 1185 and 1070 MHz between the measured ones; 915, 760 and 572 from how busy the GPU was with the same pictures (27.3-1.1.5: 36.5, 42.5 and 54 percent, at 1350 MHz 28.5).
-static const double gives[10]={0,.26,.34,.47,.67,.71,.78,.86,.93,1};
+// What each row gives of the highest. WALL: the moving wallpaper (27.3-1.1.5, measured at 1350, 915, 760 and 572 MHz). FILM: a film in Safari (27.3-1.1.9: busy for 12 % at 1350 and 15 % at 572).
+// SHADER: all of it goes with the clock.
+enum Work {Wall,Film,Shader};
+static double gives(Work w,unsigned r) {
+    static const double wall[10]={0,.26,.34,.47,.67,.71,.78,.86,.93,1},film[10]={0,.55,.68,.80,.87,.89,.92,.96,.98,1};
+    return w==Wall ? wall[r]:w==Film ? film[r]:double(khz[r])/khz[9];
+}
+// Milliwatts of the GPU at each row: at rest and, more, while it works. From the same measurements (1350, 915, 760 and 572 MHz), the others between them.
+static const double idle[10]={0,120,130,159,215,235,265,330,390,450},works[10]={0,430,560,808,1306,1450,1767,2200,2700,3333};
+struct Job {unsigned at;double work;int step;bool big,program,picture;};
 struct Plant {
-    Ease ease;
+    Governor g;
+    Ease e;
     Pictures p;
-    unsigned wish=90, now=1000000, top=9, row=9, beat=Beat, votes=0, late=0, done=0, called=0, looked=0, next=0, programs=0;     // PROGRAMS: when a program had a job last
-    bool grid=true;                     // the panel's steps are known
-    bool linear=false;                  // all work goes with the clock
-    unsigned hold=0;                    // this row and no rule
+    Work kind=Wall;
+    unsigned wish=100, held=0, top=9, now=1000000, row=9, to=9, turning=0, votes=0, voteUs=200;
     uint64_t busy=0;
-    double left=0;                      // of the picture that is being made, in us of the highest clock
-    unsigned asked=0;                   // since when
-    std::deque<std::pair<unsigned,double>> line;
-    std::vector<unsigned> took;
-    std::vector<unsigned> rows;         // microseconds at each row
-    std::mt19937 dice{7};
-    unsigned turning=0, to=9;           // a vote takes 200 us
-    Plant():rows(10) {}
-    double any(double from,double to) {return std::uniform_real_distribution<>(from,to)(dice);}
-    unsigned toStep() const {return grid && beat ? beat-now%beat:0;}
-    void look() {
-        const Ease::Seen s{wish,beat,programs ? now-programs:~0u,Pictures::read(p.count),Pictures::read(p.last),Pictures::read(p.from),__atomic_exchange_n(&p.need,0u,__ATOMIC_ACQ_REL),
-            __atomic_exchange_n(&p.longest,0u,__ATOMIC_ACQ_REL),__atomic_exchange_n(&p.alarm,0u,__ATOMIC_ACQ_REL)!=0};
-        const unsigned want=hold ? hold:ease.look(s,top,khz,now,now-looked);
-        assert(want>=1 && want<=top && (wish || hold || want==top));
-        looked=now;
-        if (want!=to) {++votes;to=want;turning=now+200;}
-        p.told(ease.gives(to,khz)*1024/ease.gives(top,khz),beat,want<top && !hold ? Pictures::Eased:Pictures::Ruled,ease.works());
+    std::deque<Job> line;
+    bool working=false;
+    Job job{};
+    double left=0;
+    unsigned tuned=1000000, tunedBusy=0, lastProgram=0, lookAt=0;
+    bool lift=false, called=false, steps=true;
+    std::mt19937 dice{5};
+    double power=0;
+    unsigned from=1000000;
+    uint64_t busyFrom=0;
+    struct Shown {int asked,step;bool big;unsigned us;};
+    std::vector<Shown> shown;
+    std::vector<unsigned> took;                 // jobs of programs without a picture, from handing in to the end
+    std::vector<unsigned> rows;
+    Plant():rows(10) {g.level=9;g.cap=9;}
+    double any(double a,double b) {return a+(b-a)*double(dice())/4294967295.;}
+    void hand(Job j) {
+        if (j.program) {if (now-lastProgram>=150000) {lift=true;called=true;}lastProgram=now;}
+        line.push_back(j);
     }
-    // US microseconds in which a picture of WORK(n) milliseconds at the highest clock comes every GAP.
-    void run(unsigned us,unsigned gap,const std::function<double(unsigned)> &work) {
-        unsigned n=0;
-        next=now;
-        for (const unsigned end=now+us;int(end-now)>0;now+=50) {
-            if (gap && int(now-next)>=0) {line.push_back({now,work(n++)*1000});next+=gap;}
-            step();
-        }
-    }
-    // The lit lock screen: 30 times a second a picture of the film, 6.4 ms of work that begins 3.5 ms after a step of the panel. WindowServer leaves the step after it out two times of three, else the picture
-    // for that one waits behind it. At the others 1.3 ms of work, soon after the step; and no picture there if the GPU is not done with the last one by then. 1.25 times a second one of those comes late,
-    // OUTLIERS 2, or there is another big one, 1. With 2 that gives the journals of 27.3-1.1.7 and the four points of 27.3-1.1.5 (see main).
-    unsigned outliers=2;
-    double heavy=6400, begin=3500;
-    void lock(unsigned us) {
-        unsigned was=now/beat,k=0,due=0;
-        double work=0;
-        for (const unsigned end=now+us;int(end-now)>0;now+=50) {
-            if (now/beat!=was) {
-                was=now/beat;work=0;
-                const unsigned at=now-now%beat;
-                switch (k++%4) {
-                case 0: work=heavy*any(.94,1.08);due=at+unsigned(begin+any(-500,500));break;
-                case 1: if (any(0,3)<1) {work=1300*any(.7,1.4);due=at+300;} break;
-                case 2: if (outliers && any(0,24)<1) {work=outliers==1 ? heavy:1300;due=at+(outliers==1 ? 200:4300);break;}
-                    [[fallthrough]];
-                case 3: if (!left && line.empty()) {work=1300*any(.7,1.4);due=at+300+unsigned(any(0,300));}
-                }
-            }
-            if (work && int(now-due)>=0) {line.push_back({now,work});work=0;}
-            step();
-        }
+    void tune() {
+        const unsigned wall=now-tuned,worked=unsigned(busy)-tunedBusy;
+        const bool alarm=p.alarm,over=wall>=Governor::window;
+        const bool rouse=!over && (wish && !held ? e.rouses(worked,wall,row<top):g.roused(worked,top));
+        const bool lifted=lift && (wish ? row<top:g.lifts(top));
+        lift=false;
+        if (!over && !rouse && !lifted && !alarm) return;
+        p.alarm=0;
+        unsigned want=g.next(worked,wall,now,400,top,khz,rouse && !wish,lifted);
+        want=e.look({wish,Beat,now,wall,worked,over,lifted,rouse,alarm},p,top,want,to,khz);
+        if (held) want=held;
+        if (want!=to) {to=want;turning=now+voteUs;++votes;}
+        g.level=to;
+        p.told(to,khz[to],unsigned(busy),Beat,to<top ? Pictures::Low:Pictures::Full,e.longest(),e.seldom(Beat));
+        tuned=now;tunedBusy=unsigned(busy);
     }
     void step() {
         if (turning && int(now-turning)>=0) {row=to;turning=0;}
         rows[row]+=50;
-        if (!left && !line.empty()) {left=line.front().second;asked=line.front().first;line.pop_front();}
-        if (left) {
-            busy+=50;left-=50*(linear ? double(khz[row])/khz[9]:gives[row]);
+        if (!working && !line.empty()) {job=line.front();line.pop_front();left=job.work;working=true;}
+        power+=idle[row]*50;
+        if (working) {
+            busy+=50;power+=works[row]*50;left-=50*gives(kind,row);
             if (left<=0) {
-                left=0;++done;took.push_back(now-asked);late+=now-asked>beat;
-                if (p.ended(uint32_t(busy),now,toStep())) called=now;
-            } else if (now%400<50 && p.overdue(uint32_t(busy),now,toStep())) called=now;
+                working=false;
+                if (job.picture) {shown.push_back({job.step,int(now/Beat),job.big,now-job.at});if (p.ended(unsigned(busy),now,steps ? Beat-now%Beat:0)) called=true;}
+                else took.push_back(now-job.at);
+            } else if (now%400<50 && p.overdue(unsigned(busy))) called=true;
         }
-        if (called || now-looked>=50000) {called=0;look();}
+        if (called || now>=lookAt) {called=false;lookAt=now+(line.empty() && !working ? 4000:1000);tune();}
+        now+=50;
     }
-    double share(unsigned r) const {double all=0;for (unsigned v:rows) all+=v;return 100.*rows[r]/all;}
-    double mhz() const {double all=0;for (unsigned r=1;r<10;r++) all+=share(r)*khz[r]/100000;return all;}
-    void clear() {late=done=votes=0;took.clear();for (unsigned &v:rows) v=0;busy0=busy;now0=now;}
-    uint64_t busy0=0;
-    unsigned now0=1000000;
-    double rate() const {return done*1e6/(now-now0);}
-    double part() const {return (busy-busy0)*100./(now-now0);}
+    void rest(unsigned us) {for (const unsigned end=now+us;int(end-now)>0;) step();}
+    // At each step of the panel WHAT gives the pictures: after how long, and how much work. A small one is left out if the GPU is not done with the last one at the step.
+    struct Ask {double after,work;bool big,program;};
+    void film(unsigned us,const std::function<std::vector<Ask>(unsigned)> &what) {
+        unsigned was=now/Beat,k=0;
+        std::deque<Job> due;
+        for (const unsigned end=now+us;int(end-now)>0;) {
+            if (now/Beat!=was) {
+                was=now/Beat;const bool free=!working && line.empty();
+                for (const Ask &a:what(k++)) if (a.big || free) due.push_back({was*Beat+unsigned(a.after),a.work,int(was),a.big,a.program,true});
+            }
+            while (!due.empty() && int(now-due.front().at)>=0) {hand(due.front());due.pop_front();}
+            step();
+        }
+    }
+    void clear() {power=0;from=now;busyFrom=busy;votes=0;shown.clear();took.clear();for (unsigned &r:rows) r=0;}
+    struct Sum {double rate,part,mw,mhz,votes,late,uneven;};
+    Sum sum() const {
+        Sum s{};const double t=now-from;
+        s.rate=shown.size()*1e6/t;s.part=100*double(busy-busyFrom)/t;s.mw=power/t;s.votes=votes*60e6/t;
+        for (unsigned r=1;r<10;r++) s.mhz+=rows[r]*double(khz[r])/1000/t;
+        unsigned small=0,late=0,bigs=0,uneven=0;int asked=-1,step=-1;
+        for (const Shown &x:shown) {
+            if (!x.big) {++small;late+=x.step>x.asked;}
+            else {if (bigs++) uneven+=x.step-step!=x.asked-asked;asked=x.asked;step=x.step;}
+        }
+        s.late=small ? 100.*late/small:0;s.uneven=bigs>1 ? 100.*uneven/(bigs-1):0;
+        return s;
+    }
 };
-// The wallpaper of the lock screen: 100 pictures a second of 2.8 ms, by a quarter more or less, and one in 150 takes half as much again.
-static std::function<double(unsigned)> wallpaper(Plant &p) {
-    return [&p](unsigned) {
-        const double v=2.8*(0.75+0.5*std::uniform_real_distribution<>()(p.dice));
-        return std::uniform_int_distribution<>(0,149)(p.dice) ? v:v*1.5;
-    };
+
+using Ask=Plant::Ask;
+struct Runs {Plant::Sum held,old,need;unsigned middle[3],longest[3],calls;};
+static Runs run(const char *name,Work kind,unsigned settle,unsigned us,const std::function<void(Plant &,unsigned)> &go,unsigned wish=100)
+{
+    Runs r{};
+    for (unsigned how=0;how<3;how++) {
+        Plant p;p.kind=kind;p.wish=how==2 ? wish:0;p.held=how==0 ? 9:0;
+        go(p,settle);p.clear();go(p,us);
+        const auto s=p.sum();(how==0 ? r.held:how==1 ? r.old:r.need)=s;
+        std::vector<unsigned> t=p.took;if (t.empty()) for (const auto &x:p.shown) t.push_back(x.us);
+        std::sort(t.begin(),t.end());r.middle[how]=t[t.size()/2];r.longest[how]=t.back();r.calls=p.e.calls;
+        printf("%-36s %-7s %6.1f pictures/s, busy %5.1f %%, %5.0f MHz, %5.0f mW, %4.0f changes a minute, %4.1f %% late, %4.1f %% uneven, middle %5u us, longest %5u\n",how ? "":name,how==0 ? "1350":how==1 ? "before":"by need",
+            s.rate,s.part,s.mhz,s.mw,s.votes,s.late,s.uneven,r.middle[how],r.longest[how]);
+    }
+    return r;
 }
-// The same pictures with and without the rule.
-static void both(Plant &with,Plant &without,const std::function<void(Plant &)> &what) {without.wish=0;what(with);what(without);assert(without.ease.why==Ease::Off && !without.votes);}
-
-// One of which nobody knows the panel's steps; and all its work goes with the clock.
-struct Free : Plant { Free() {grid=false;linear=true;wish=75;} };
-
 int main()
 {
-    // The model is the lock screen: pictures a second and how busy the GPU is at the four clocks that were held there, and where in a refresh the pictures end at the highest.
-    for (const auto &[r,rate,part]:{std::tuple<unsigned,double,double>{9,99.4,28.5},{6,99.8,36.5},{4,99.3,42.5},{3,78,54}}) {
-        Plant a;a.hold=r;a.lock(1000000);a.clear();a.lock(48000000);
-        printf("held at %4u MHz: %.1f pictures/s, GPU busy %.1f %% (measured %.1f, %.1f); ends",khz[r]/1000,a.rate(),a.part(),rate,part);
-        for (const unsigned n:a.p.ends[0]) printf(" %u",n/2);
-        printf("; late ones %u short, %u long\n",a.p.tight[0]/2,a.p.tight[1]/2);
-        assert(a.rate()>rate-5 && a.rate()<rate+1.5 && a.part()>part-1.5 && a.part()<part+1.5);
-        if (r==9) assert(a.p.ends[0][6]>3000 && a.p.ends[0][5]>800 && a.p.ends[0][2]>40 && a.p.ends[0][2]<90 && a.p.tight[0]>40 && !a.p.tight[1]);       // 1700, 553 and 33 in 24 s there
-    }
-    // With the rule: as many pictures as without, none that lost its step, and the clock rests. If the late ones were big pictures instead, a lower clock would cost them their step: then it stays higher.
-    for (const unsigned outliers:{2u,1u}) for (const unsigned wish:{80u,90u,100u,110u,120u,140u}) {
-        Plant a,b;a.outliers=b.outliers=outliers;
-        a.wish=wish;b.wish=0;a.lock(20000000);b.lock(20000000);a.clear();b.clear();const unsigned alarms=a.ease.alarms;a.lock(60000000);b.lock(60000000);
-        printf("%s %u %%: %.0f MHz in the mean, row %u, %u votes, %u alarms, %.1f pictures/s (%.1f without), %u lost their step; needs %u %%, gives %u %%\n",outliers==1 ? "big ones,":"late ones,",wish,a.mhz(),
-            a.ease.on ? a.ease.row:0,a.votes,a.ease.alarms-alarms,a.rate(),b.rate(),a.p.cost,a.ease.needs()*100/1024,a.ease.gives(a.row,khz)*100/1024);
-        if (wish<=100) assert(!a.p.cost && a.ease.alarms==0 && a.votes<=6 && a.rate()>b.rate()-0.2);
-        if (wish==100) assert(outliers==2 ? a.mhz()<830:a.mhz()>900);
-        // Too much is asked of it: once a picture is nearly late, and then it stays above that row, and not at the highest.
-        if (wish==110 || wish==120) assert(a.votes<=10 && a.p.cost<=1 && a.mhz()<(outliers==2 ? 900:1100));
-    }
-    // It begins after two seconds and comes down row by row, each for a hundred pictures.
-    {
-        Free a;a.run(1900000,10000,[](unsigned) {return 1.0;});assert(!a.ease.on && a.row==9 && a.ease.why==Ease::Waits);
-        for (unsigned r=8;r>=6;--r) {a.run(r==8 ? 250000:1050000,10000,[](unsigned) {return 1.0;});assert(a.row==r);}
-        a.run(8000000,10000,[](unsigned) {return 1.0;});assert(a.row==1);            // 1 ms at 1350 MHz are 4.4 at 310
-        // A program's job: at once the highest, and for 1.5 s and two more.
-        a.programs=a.now;a.called=a.now;a.run(1000,10000,[](unsigned) {return 1.0;});assert(a.row==9 && a.ease.why==Ease::Program);
-        a.run(3300000,10000,[](unsigned) {return 1.0;});assert(a.row==9);a.run(1000000,10000,[](unsigned) {return 1.0;});assert(a.row<9);
-    }
-    // In the middle of a film something heavy begins: the first picture of it is late, as it may be from any lower clock; from the second on all is as at the highest.
-    {
-        Free a,b;
-        both(a,b,[](Plant &p) {p.run(15000000,10000,wallpaper(p));assert(!p.wish || p.row<9);p.late=0;p.took.clear();p.run(1000000,8352,[](unsigned) {return 7.0;});});
-        assert(a.row==9 && a.ease.alarms==1 && a.late<=b.late+2);
-        printf("a heavy start: %u us for the first picture, %u for the second, %u for the tenth; at the highest clock %u\n",a.took[0],a.took[1],a.took[9],b.took[0]);
-        assert(a.took[0]<13000 && a.took[9]<=b.took[9]+100);
-    }
-    // Something heavy again and again: each time it waits twice as long, and the clock does not go to and fro.
-    {
-        Free a;
-        const auto light=wallpaper(a);
-        for (unsigned i=0;i<20;i++) {a.run(6000000,10000,light);a.run(300000,8352,[](unsigned) {return 7.5;});}
-        printf("heavy every 6 s for two minutes: %u votes, %u alarms, wait %u s\n",a.votes,a.ease.alarms,a.ease.wait/1000000);
-        assert(a.ease.alarms<=3 && a.votes<=24);
-        // After that calm again: it comes back to it, and a disturbance much later counts as the first.
-        a.run(70000000,10000,light);assert(a.ease.on && a.row<9);
-        a.run(300000,8352,[](unsigned) {return 7.5;});assert(a.ease.wait==Ease::calm);
-    }
-    // Every 12 s, when what was heavy is forgotten again.
-    {
-        Free a;
-        for (unsigned i=0;i<15;i++) {a.run(11700000,10000,[](unsigned) {return 2.0;});a.run(300000,8352,[](unsigned) {return 7.5;});}
-        printf("heavy every 12 s for three minutes: %u votes, %u alarms, wait %u s\n",a.votes,a.ease.alarms,a.ease.wait/1000000);
-        assert(a.ease.alarms>=2 && a.ease.alarms<=6 && a.ease.wait==Ease::longest && a.votes<=42);
-    }
-    // From the lowest clock: the first heavy picture is not made to its end there, which would take 30 ms. It is noticed at seven eighths of a refresh, and the rest goes at the highest.
-    {
-        Free a;a.run(15000000,10000,[](unsigned) {return 1.0;});assert(a.row==1);
-        a.took.clear();a.run(200000,8352,[](unsigned) {return 7.0;});
-        printf("a heavy start from 310 MHz: %u us, %u, %u\n",a.took[0],a.took[1],a.took[2]);
-        assert(a.took[0]<14000 && a.took[5]<=7100 && a.row==9);
-    }
-    // Switched off and on, it has forgotten how often it was disturbed.
-    {
-        Free a;
-        for (unsigned i=0;i<6;i++) {a.run(11700000,10000,[](unsigned) {return 2.0;});a.run(300000,8352,[](unsigned) {return 7.5;});}
-        assert(a.ease.wait>Ease::calm);a.wish=0;a.run(100000,10000,wallpaper(a));a.wish=75;a.run(5000000,10000,wallpaper(a));assert(a.ease.on && a.row<9);
-    }
-    // And when it has been lower for 20 s without one: a program's job then costs the usual two seconds, and not the long wait from before.
-    {
-        Free a;
-        for (unsigned i=0;i<6;i++) {a.run(11700000,10000,[](unsigned) {return 2.0;});a.run(300000,8352,[](unsigned) {return 7.5;});}
-        assert(a.ease.wait>10*Ease::calm);a.run(a.ease.wait+22000000,10000,[](unsigned) {return 2.0;});assert(a.ease.on && a.ease.wait==Ease::calm);
-    }
-    // No pictures, or few: the rule as it was. A pause, and the first picture after it has no alarm of its own.
-    {
-        Free a;a.run(20000000,200000,[](unsigned) {return 1.0;});assert(!a.ease.on && !a.votes);       // five a second
-        a.run(5000000,10000,wallpaper(a));assert(a.ease.on);
-        a.run(1000000,0,{});assert(!a.ease.on && a.ease.why==Ease::Still && a.row==9 && a.p.kind==Pictures::Ruled);
-        const unsigned before=a.ease.alarms;a.busy+=400000;a.run(100000,10000,wallpaper(a));assert(a.ease.alarms==before);
-    }
-    // A hotter GPU, or a limit: never above it, and below it as before. Without a refresh, or switched off in the middle: as it was.
-    {
-        Free a;a.run(25000000,10000,wallpaper(a));const unsigned was=a.row;assert(was>3 && was<9);
-        a.top=3;a.run(100000,10000,wallpaper(a));assert(a.row==3);a.top=9;a.run(100000,10000,wallpaper(a));assert(a.row==9);a.run(25000000,10000,wallpaper(a));assert(a.row+1>=was && a.row<=was+1 && a.ease.on);
-        a.beat=0;a.run(100000,10000,wallpaper(a));assert(a.row==9 && a.ease.why==Ease::Off);a.beat=Beat;a.run(5000000,10000,wallpaper(a));assert(a.row<9);
-        a.wish=0;a.run(100000,10000,wallpaper(a));assert(a.row==9 && !a.ease.on && a.p.kind==Pictures::Ruled);
-    }
-    // At 60 Hz a picture has twice the time: 2.8 ms at 1350 MHz are 9.2 at 410.
-    {Free a;a.beat=16700;a.run(25000000,16700,[](unsigned) {return 2.8;});assert(a.row==2);}
-    // The counters go round: a day is longer than 32 bits of microseconds.
-    {Free a;a.now=~0u-3000000;a.busy=~0u-700000;a.run(10000000,10000,wallpaper(a));assert(a.ease.on && a.row<9 && !a.ease.alarms);}
-    // The arithmetic of one picture, at a clock that gives half of the highest: 4 ms of work would be 2 there.
-    {
-        const auto one=[](unsigned us,unsigned left,unsigned speed=512,Pictures::Kind kind=Pictures::Eased) {
-            Pictures p;p.told(speed,8352,kind,4000);assert(!p.ended(1000,1000,0));
-            const bool called=p.ended(1000+us,1000+us,left);
-            return std::pair<Pictures,bool>(p,called);
-        };
-        {auto [p,c]=one(4000,2000);assert(!c && p.need==2000*1024/6000 && p.longest==2000 && !p.cost && p.ends[1][1]==1 && p.in[1][2]==1);}        // six from its beginning to the step
-        {auto [p,c]=one(4000,500);assert(c && !p.cost);}                                    // just in time is not enough
-        {auto [p,c]=one(4000,8352-1999);assert(c && p.cost==1);}                            // it would have been in time at the highest clock
-        {auto [p,c]=one(4000,8352-2001);assert(!c && !p.cost && p.need==2000*1024/(4000+6351));}        // it would not, so it has until the next one
-        {auto [p,c]=one(10000,3000);assert(!c && !p.cost && p.need==5000*1024/13000);}      // longer than a refresh, and in time
-        {auto [p,c]=one(20000,3000);assert(c && p.cost==1);}                                // two steps later than it would have been
-        {auto [p,c]=one(4000,0);assert(!c && p.need==2000*1024/8352 && !p.ends[1][0]);}     // nobody knows the steps: a refresh
-        {auto [p,c]=one(4000,500,1024,Pictures::Ruled);assert(!c && p.ends[0][0]==1 && p.tight[1]==1 && !p.tight[0]);}         // at the rule's clock nobody calls
-        {auto [p,c]=one(1000,2500,1024,Pictures::Ruled);assert(!c && p.tight[0]==1);}       // short, and close to its step: it came late
-        {auto [p,c]=one(4000,500,1024,Pictures::Shared);assert(!c && p.in[2][2]==1 && !p.tight[1]);}
-        // A small one that waits for a big one counts together with it. At half the speed both are late, the second only because of the first.
-        for (const bool half:{false,true}) {
-            Pictures p;p.told(half ? 512:1024,8352,half ? Pictures::Eased:Pictures::Ruled,6400);const unsigned n=half ? 2:1;
-            p.ended(1000,1000,0);const unsigned big=5000+6400*n,small=big+1300*n;
-            assert(p.ended(1000+6400*n,big,8352-big%8352)==half && p.ended(1000+7700*n,small,8352-small%8352)==false && p.cost==(half ? 2:0) && p.need==7700*1024/(16704-5000));
+    // The moving wallpaper: 30 big pictures a second that begin BEGIN after a step of the panel, and small ones at the other steps (27.3-1.1.7 and 1.1.8: where in a refresh the big ones begin is another
+    // in every start, and wanders).
+    const auto wall=[](double begin) {return [begin](Plant &p,unsigned us) {p.film(us,[&p,begin](unsigned k) -> std::vector<Ask> {
+        switch (k%4) {
+        case 0: return {{begin+p.any(-300,300),6400*p.any(.94,1.08),true,false}};
+        case 1: if (begin>1500 && p.any(0,3)>1) return {};[[fallthrough]];
+        default: return {{300+p.any(0,300),1300*p.any(.7,1.4),false,false}};
         }
-        // While it is made, once until the service's thread has been there. It is for the first step after the moment at which the longest of late would be ready.
-        Pictures p;p.told(512,8352,Pictures::Eased,2000);assert(!p.overdue(9000,9000,100));p.ended(1000,1000,0);
-        assert(!p.overdue(1000,1000,100) && !p.overdue(6000,6000,600) && p.overdue(6000,6000,400) && !p.overdue(6000,6000,300));p.alarm=0;
-        assert(!p.overdue(2500,2500,400) && !p.overdue(8000,8000,0) && p.overdue(9000,9000,0));         // begun just before a step: for the next one; without steps a whole refresh
-        // One that is ended at the highest clock is counted by the one that it began with.
-        p.told(1024,8352,Pictures::Ruled,2000);p.ended(10000,10000,8000);assert(p.cost==1 && p.in[1][6]==1);
+    });};};
+    const auto every=[](double work,double jitter,double after,unsigned steps,bool program) {return [=](Plant &p,unsigned us) {p.film(us,[=,&p](unsigned k) -> std::vector<Ask> {
+        if (k%steps) return {};
+        return {{after+p.any(0,400),work*p.any(1-jitter,1+jitter),work>3000,program}};});};};
+    // Pictures at each step for ON, then nothing for OFF; the same in a film; jobs of a program without pictures, GAP apart.
+    const auto burst=[](double work,unsigned on,unsigned off,bool program) {return [=](Plant &p,unsigned us) {for (const unsigned end=p.now+us;int(end-p.now)>0;) {
+        p.film(on,[=,&p](unsigned) -> std::vector<Ask> {return {{600+p.any(0,400),work*p.any(.9,1.1),false,program}};});p.rest(off);}};};
+    const auto filmAnd=[](double work) {return [=](Plant &p,unsigned us) {p.film(us,[=,&p](unsigned k) -> std::vector<Ask> {
+        if (k%360<60) return {{600+p.any(0,400),work*p.any(.9,1.1),false,false}};if (k%4) return {};return {{1000,4000,true,true}};});};};
+    const auto jobs=[](double work,unsigned gap,unsigned on,unsigned off) {return [=](Plant &p,unsigned us) {for (const unsigned end=p.now+us;int(end-p.now)>0;) {
+        for (const unsigned to=p.now+on;int(to-p.now)>0;) {p.hand({p.now,work,0,false,true,false});do p.step(); while (p.working || !p.line.empty());p.rest(gap);}
+        p.rest(off);}};};
+    const auto same=[](const Runs &r) {return r.need.rate>r.held.rate*0.995 && r.need.late<=r.held.late+0.05 && r.need.uneven<=r.held.uneven+1;};
+
+    // Films. In Safari it is as it was measured: 850 mW before, 280 at 572 MHz.
+    for (const auto &[name,work,steps]:{std::tuple<const char *,double,unsigned>{"film in Safari, 30 a second",4000,4},{"film in Safari, 24 a second",5000,5},{"film in Safari, 60 a second",2000,2}}) {
+        const auto r=run(name,Film,3000000,20000000,every(work,.12,1000,steps,true));
+        assert(same(r) && r.old.mw>800 && r.old.mw<900 && (steps==5 ? r.need.mw<430:r.need.mw<300 && r.need.mhz<600) && r.need.votes<40);          // at 24 some end just at a step with 572 MHz
     }
-    // What a row gives is learned from the mean of a hundred pictures, within what can be; the next one down is guessed from it.
+    {const auto r=run("lock screen, big ones at the step",Wall,8000000,30000000,wall(600));assert(same(r) && r.need.mw<r.old.mw*0.9 && r.need.votes<=60);}
+    {const auto r=run("lock screen, big ones between",Wall,8000000,30000000,wall(3500));assert(same(r) && r.need.mw<r.old.mw*0.65 && r.need.votes<=60);}
+    // At every step of the panel: dragging, scrolling. A heavy page has the highest clock, as it must.
+    {const auto r=run("a window dragged",Shader,1000000,10000000,every(2200,.15,500,1,false));assert(same(r) && r.need.mw<r.old.mw*0.7 && r.need.votes<=60);}
+    {const auto r=run("a light page scrolled",Shader,1000000,10000000,every(3000,.2,700,1,true));assert(same(r) && r.need.mw<r.old.mw*0.8 && r.need.votes<=90);}
+    {const auto r=run("a heavy page scrolled",Shader,1000000,10000000,every(6500,.1,700,1,true));assert(same(r) && r.need.mhz>1340 && r.need.votes<=12);}
+    // What comes suddenly. The first picture finds a low clock and may be late, as before after a rest.
+    {const auto r=run("Mission Control, 0.5 s every 2.5 s",Shader,5000000,40000000,burst(5500,500000,2000000,false));assert(r.need.late<=r.old.late+0.3 && r.need.rate>r.old.rate*0.99 && r.need.mw<r.old.mw*0.85);}
+    {const auto r=run("flicks, 0.6 s of 4 ms, 0.4 s none",Shader,3000000,20000000,burst(4000,600000,400000,true));assert(same(r) && r.need.mw<r.old.mw && r.need.votes<=240);}
+    {const auto r=run("film, 0.5 s of 5.5 ms every 3 s",Shader,3000000,30000000,filmAnd(5500));assert(r.need.late<=2./60*100 && r.need.rate>r.old.rate*0.985 && r.need.mw<r.old.mw*0.8);}
+    // Work without pictures: as quick as before, whatever the gaps.
+    const auto quick=[](const Runs &r) {return r.need.rate+1e-9>=r.old.rate*0.999 && r.middle[2]<=r.middle[1] && r.longest[2]<=r.longest[1]+200;};
+    {const auto r=run("calculating, 8 ms after 8 ms",Shader,1000000,10000000,jobs(8000,50,10000000,0));assert(quick(r) && r.need.mhz>1349);}
+    {const auto r=run("calculating, 5 ms and 7 ms none",Shader,1000000,10000000,jobs(5000,7000,10000000,0));assert(quick(r) && r.need.mhz>1349);}
+    {const auto r=run("calculating 1 s, 0.1 s none",Shader,1000000,10000000,jobs(3000,500,1000000,100000));assert(quick(r) && r.need.mhz>1349);}
+    {const auto r=run("calculating 1 s, 1 s none",Shader,1000000,20000000,jobs(3000,500,1000000,1000000));assert(quick(r) && r.need.mw<r.old.mw);}
+    for (const unsigned work:{500u,2000u,8000u}) {char n[40];snprintf(n,sizeof n,"%u us after 2 s",work);const auto r=run(n,Shader,4000000,40000000,jobs(work,100,100,2000000));assert(quick(r) && r.need.mw<=r.old.mw+1);}
+    {const auto r=run("2 ms every 0.3 s",Shader,4000000,20000000,jobs(2000,100,100,300000));assert(quick(r) && r.need.mw<=r.old.mw+1);}
+    {const auto r=run("2 ms every 0.1 s",Shader,4000000,20000000,jobs(2000,100,100,100000));assert(quick(r) && r.need.mw<=r.old.mw*1.02);}
+    // Somebody calculates beside a film for a second of every three: 10 ms of work, 2 ms none. He has the highest clock after a window, and the film goes on.
     {
-        Plant a;a.wish=100;a.lock(20000000);
-        printf("learned:");for (unsigned r=9;r>=a.row;--r) printf(" %u MHz %u %% (%.0f)",khz[r]/1000,a.ease.known[r]*100/1024,gives[r]*100);puts("");
-        for (unsigned r=9;r>=a.row;--r) assert(a.ease.known[r]>=gives[r]*1024*0.94 && a.ease.known[r]<=gives[r]*1024*1.06);
-        assert(a.ease.gives(a.row-1,khz)==uint64_t(a.ease.known[a.row])*khz[a.row-1]/khz[a.row]);
+        const auto r=run("film, and somebody calculates",Shader,3000000,30000000,[&](Plant &p,unsigned us) {p.film(us,[&p](unsigned k) -> std::vector<Ask> {
+            if (k%360<120 && k%4==1) p.hand({p.now,20000,0,false,true,false});if (k%4) return {};return {{1000,3000,true,true}};});});
+        assert(r.need.rate>r.held.rate*0.99 && r.middle[2]<=r.middle[1]*1.03 && r.need.mw<r.old.mw*0.85);
     }
-    // The scene gets lighter just when the clock has gone down: that is not the row, and no more is believed than can be.
+    // How many percent of their time the pictures may take: less, and the clock is higher. Nothing is lost at any.
     {
-        Ease e;unsigned now=1000000,count=0,busy=0;
-        const auto look=[&](unsigned us,unsigned times) {for (unsigned i=0;i<times;i++) {now+=50000;count+=5;busy+=5*us;e.look({75,8352,~0u,count,now-1000,busy,100,us,false},9,khz,now,50000);}};
-        look(3000,42);assert(e.on && e.row==8);look(1000,21);const unsigned linear=1024u*1185/1350;
-        assert(e.known[8]==linear+(1024-linear)*45/100);look(9000,25);assert(e.known[7]==1024u*1070/1350);
+        double last=0;
+        for (const unsigned wish:{120u,100u,80u,60u}) {const auto r=run(wish==120 ? "dragged, 120 %":wish==100 ? "100 %":wish==80 ? "80 %":"60 %",Shader,1000000,10000000,every(2200,.15,500,1,false),wish);assert(same(r) && r.need.mhz>=last-1);last=r.need.mhz;}
     }
-    // What it would do beside programs: nothing is changed, and it is counted only while they have jobs.
+    // Hot, saving, switched off in the middle, a panel whose steps nobody knows, and clocks that go round.
     {
-        Would w;unsigned count=0,now=1000000;
-        const auto look=[&](unsigned alone,unsigned need,unsigned times) {for (unsigned i=0;i<times;i++) {now+=50000;count+=5;w.look({0,8352,alone,count,now-1000,count*3000,need,3000,false},9,khz,now,50000);}};
-        look(~0u,532,200);assert(w.ease.row==5 && !w.at[4]);                                // 52 percent and a tenth more: 820 MHz give 61 if all of it goes with the clock, 760 only 56
-        look(1000,532,200);assert(w.ease.row==5 && w.at[4]==10000000 && !w.shared);
-        look(1000,1000,1);assert(w.shared==1 && w.at[8]==50000);look(1000,1000,400);assert(w.at[8]>10000000);
+        Plant p;p.kind=Film;const auto film=every(4000,.1,1000,4,true);
+        film(p,3000000);assert(p.to==3 && p.e.on && p.e.base==3);
+        p.top=2;film(p,200000);assert(p.to<=2 && !p.e.on);p.top=9;film(p,3000000);assert(p.to==3);
+        p.wish=0;film(p,2000000);assert(p.to==9 && !p.e.on && p.e.why==Ease::Off);p.wish=100;film(p,3000000);assert(p.to==3);
+        p.steps=false;film(p,3000000);p.clear();film(p,10000000);const auto s=p.sum();assert(p.to<=6 && s.uneven<1 && s.rate>29.8);
+        Plant q;q.kind=Film;q.now=q.tuned=q.from=~0u-5000000;q.busy=~0u-300000;q.tunedBusy=unsigned(q.busy);q.p.from=unsigned(q.busy);q.p.turned=unsigned(q.busy);
+        film(q,3000000);assert(q.to==3);film(q,6000000);assert(q.to==3 && q.e.on);
+    }
+    // What decides, one thing at a time: pictures made at ROW, each {step of the panel, after it, WORK at the highest clock}, again after PERIOD steps; and the row that is chosen for them.
+    {
+        struct Made {unsigned step,after,work;};
+        struct Stream {
+            Pictures p;Ease e;unsigned at=Beat*100,busy=0;
+            void feed(const std::vector<Made> &m,unsigned period,unsigned times,unsigned row) {
+                p.told(row,khz[row],busy,Beat,row<9 ? Pictures::Low:Pictures::Full,2000000,false);
+                for (unsigned i=0;i<times;i++,at+=period*Beat) for (const Made &x:m) {
+                    const unsigned us=unsigned(uint64_t(x.work)*khz[9]/khz[row]),now=at+x.step*Beat+x.after+us;
+                    busy+=us;p.ended(busy,now,Beat-now%Beat);
+                }
+            }
+            unsigned look(unsigned wish=100,unsigned level=9) {return e.look({wish,Beat,at,50000,5000,true,false,false,false},p,9,9,level,khz);}
+        };
+        const auto row=[](const std::vector<Made> &m,unsigned period,unsigned made=9,unsigned wish=100) {Stream s;s.feed(m,period,40/period+4,made);return s.look(wish);};
+        assert(row({{0,600,4000}},4)==3);                                       // a film: all a step later, and as even as before
+        assert(row({{0,5000,2900}},4)==8);                                      // a small one may not be later
+        assert(row({{0,600,5000},{1,300,500}},4)==6);                           // the small one after it would find the GPU busy
+        assert(row({{0,600,5000},{4,3400,5000}},8)==6);                         // one later and the other not
+        assert(row({{0,600,3800}},2,3)==4);                                     // one at every second step, late at 572 MHz: an animation that has become slow, and no film
+        assert(row({{0,600,2600}},1)==4 && row({{0,600,2600}},1,9,60)==8 && row({{0,600,2600}},1,9,150)==3);     // the share of the time, and the percentage that is asked for
+        // WindowServer makes fewer since the last step down, for whatever reason: up again, and not there for a while.
+        Stream s;s.feed({{0,600,2900}},1,40,9);unsigned r=s.look();assert(r==5);
+        for (unsigned i=0;i<8;i++) {s.feed({{0,600,2200}},1,8,r);r=s.look(100,r);}
+        assert(r==4 && s.e.lowered==1);
+        for (unsigned i=0;i<3;i++) {s.feed({{0,600,2200}},2,4,r);r=s.look(100,r);}
+        assert(r==5 && s.e.raised==1 && s.e.barFor[4]==Ease::barFirst);
+        for (unsigned i=0;i<12;i++) {s.feed({{0,600,2200}},1,8,r);r=s.look(100,r);assert(r==5);}
+        for (unsigned i=0;i<8;i++) {s.feed({{0,600,2200}},1,8,r);r=s.look(100,r);}
+        assert(r==4);
+    }
+    // One picture by hand: its work at two clocks, and the ring.
+    {
+        Pictures p;p.told(3,572000,0,8352,Pictures::Low,2000,false);
+        assert(!p.ended(1000,1000,0) && !p.count);                                                  // the first after a start says nothing
+        p.ended(5000,6000,2352);assert(p.count==1 && p.ones[0].start==2000 && p.ones[0].us==4000 && p.ones[0].work==4000ull*572/1350 && p.ones[0].step==8352 && p.ones[0].row==3 && p.in[1][2]==1 && p.ends[1][2]==1);
+        assert(!p.overdue(5000) && !p.overdue(5000+6300) && p.overdue(5000+6400) && !p.overdue(5000+6500) && p.alarm);       // 2.7 ms of work, a fifth more than 2 and 0.3: once
+        p.told(9,1350000,5000+6400,8352,Pictures::Full,2000,false);p.ended(5000+8400,16000,0);
+        assert(p.ones[1].work==(6400ull*572000+2000ull*1350000)/1350000 && !p.ones[1].row && !p.ones[1].step && p.in[0][7]==0 && p.in[0][5]+p.in[0][6]==1);
+        p.ended(20000,900000,0);assert(p.count==2);                                                 // after a pause
+        // A film's rhythm is over: two within a refresh and a half.
+        p.alarm=0;p.told(3,572000,20000,8352,Pictures::Low,2000,true);assert(!p.ended(23000,933000,0) && p.ended(26000,941000,0) && !p.ended(29000,950000,0));
+        p.alarm=0;p.told(9,1350000,29000,8352,Pictures::Full,2000,true);assert(!p.ended(31000,958000,0) && !p.overdue(90000));   // at the highest clock nobody calls
     }
     // When the next step is (PanelClock.h): from the last beat that was told, for four of them, and across the clock's end.
     {
@@ -263,5 +253,5 @@ int main()
         c.edge=10000;assert(c.left(9000)==1000 && c.left(10000)==8352 && c.left(10001)==8351 && c.left(10000+8352*3+1)==8351 && !c.left(10000+8352*5) && c.left(1648)==8352 && c.left(1000)==648);
         c.edge=300;assert(c.left(~0u-99)==400);
     }
-    puts("PASS a lower clock for films");
+    puts("PASS the GPU's clock by need");
 }

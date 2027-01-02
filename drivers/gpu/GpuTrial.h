@@ -611,7 +611,7 @@ template<class IO, class Pool> struct Trial {
         const unsigned now=io.ticks();
         const auto *const pace=screen->trace.data->pointer.pace;
         const unsigned left=pace ? pace->clock.left(now):0;
-        if (there ? pictures.ended(busy,now,left):pictures.overdue(busy,now,left)) turnip::hurry();
+        if (there ? pictures.ended(busy,now,left):pictures.overdue(busy)) turnip::hurry();
         if (there) {
             if (longSince==view.since) {slow.us=took;__atomic_store_n(&longCount,longCount+1,__ATOMIC_RELEASE);}
             view.busyUs+=took;
