@@ -8,6 +8,15 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.13 (2027-01-02)
+
+**The charge limit that is set in macOS reaches the Surface's controller from the start on.**
+
+- **The charge limit no longer has to be switched on by hand.** `debug.surface_charge` is 1 at the start. The system asks only twice after a start and not again once it is refused; now the driver waits up to 3 seconds for the SAM before it answers. What was written is read back, up to 8 times, 50 ms apart.
+- Good to know: with the limit on and more than 80 % in the battery, it is emptied down to 80 % first, also on the charger [upstream docs]. If macOS has no limit and the system says so at the start, a limit that was set in Windows may be switched off [inferred]. With `debug.surface_charge=0` the SAM is told nothing any more.
+- **When the video unit's firmware fails, its last messages are kept in the journal**, so that the cause can be seen the next time.
+- The core is unchanged [host].
+
 ## 27.3-1.1.12 (2027-01-02)
 
 **The third batch for a more economical balanced mode: the rules by need of the processor and the GPU are on by default; the charge limit that is set in macOS can reach the Surface's controller; the GPU may switch itself off between two pictures, which is in the code and off at the start.**
@@ -17,6 +26,12 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - **The GPU switches itself off between two pictures** (Linux calls it IFPC), `debug.surface_gpu_off`, 0 at the start, and never tried on the machine yet. Touching a register of the GPU while it is off may stop the whole machine, so every access goes through one check; 1 is a rehearsal in which the GPU stays on and accesses that were missed are counted. With the switch at 0 one thing is different: a job that hangs is noticed up to 0.25 seconds later.
 - **Ten small faults of 1.1.10 are corrected**: when the journal is written to the disk, the time to the disk's deep rest, two races between the rest of a USB socket and macOS's driver, the proof for the touch controller's rest (three taps now), and others. The deeper rests of the disk's link are read into the journal for the first time; nothing is changed there.
 - The core is unchanged [host].
+- Confirmed on the Surface [measured]. While a film plays in the browser:
+  - The six slower cores are at 902 MHz for 97 % of the time, the six faster ones mostly at 2208 to 2400 MHz, and at 4032 MHz for 1 % (one look of 12 seconds).
+  - The disk rests for 94 % of the time, 53 % in its deep rest (206 looks). The disk's rest and the USB socket's rest together bring the whole machine from 11.19 to 10.81 W (two rounds each, 30 seconds a round); the switch for the USB socket is still 0 at the start.
+  - The price: after 2.5 seconds without work the median of one read goes from 1.5 to 28.9 ms, and the start of a small program from 8.6 to 36.2 ms.
+- The charge limit did not take effect [measured]: the SAM answers, but the switch is 0 at the start, both of the system's questions after the start were refused, and it does not ask again. Corrected in 1.1.13.
+- The rehearsal for the GPU's switching off ran once: no access was missed, but not one hold was counted either, so it does not count as passed [measured]. Really switching off has not been tried.
 
 ## 27.3-1.1.11 (2027-01-02)
 
