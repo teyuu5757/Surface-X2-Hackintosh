@@ -99,7 +99,7 @@ def journal(data):
             found["off"].append(dict(unlike_number=int(match[1]), state=int(match[2]), registers=[tuple(int(word, 16) for word in row) for row in re.findall(r"(\d+):([0-9a-f]+) ([0-9a-f]+)>([0-9a-f]+)", match[3])]))
         elif rest.startswith("off "):         # since 27.3-1.1.10: a GPU that switches itself off (GpuOff.h)
             row = dict(part.split("=", 1) for part in rest[4:].split())
-            found["off"].append({key: value if key == "note" else numbers(value) if key in ("passed", "wakein") else [int(word, 16) for word in value.split(",")] if key == "which" else int(value, 16 if key in ("refusedat", "unlikeat", "was", "is", "napwhy", "waits") else 10)
+            found["off"].append({key: value if key == "note" else numbers(value) if key in ("passed", "wakein") else [int(word, 16) for word in value.split(",")] if key == "which" else int(value, 16 if key in ("refusedat", "unlikeat", "was", "is", "napwhy", "waits", "hungpower", "hungstate", "faultat") else 10)
                                  for key, value in row.items()})
         elif rest.startswith(("pictures ", "would ")) and found["ease"]:       # since 27.3-1.1.7 in lines of their own behind it
             name, _, parts = rest.partition(" ")
@@ -276,14 +276,18 @@ def main(arguments):
             if row.get("napwhy"):
                 print("    it went wrong there: %x" % row["napwhy"])
         if "restms" in row and row["wakes"]:
-            print("    between the jobs it was off for %d ms in all (from their ends and beginnings); waits of jobs: %s; of those of 500 us and more its firmware was busy with something else %d times" % (row["restms"], ", ".join(
+            print("    between the jobs it was off for %d ms in all (from their ends and beginnings); waits of jobs: %s; before %d of those of 500 us and more its firmware had been told something since the last job" % (row["restms"], ", ".join(
                   "%d %s" % (n, "under %d us" % to if to else "of 2000 us and more") for n, to in zip(row["wakein"], (150, 200, 250, 300, 500, 1000, 2000, 0)) if n), row["talked"]))
         if row.get("waits"):
             print("    what was asked for waits for " + ", ".join(what for bit, what in enumerate(OFF_WAITS) if row["waits"] >> bit & 1))
         if sum(row.get("passed", [])):
             print("    registers, by what let them through: " + ", ".join("%s %d" % pair for pair in zip(OFF_KINDS, row["passed"])))
         if row.get("compares") or row.get("spoilt"):
-            print("    compared %d times, %d times not as before; %d times a job came into it" % (row["compares"], row["unequal"], row.get("spoilt", 0)))
+            print("    compared %d times, %d times not as before; %d times a job came into it" % (row["compares"], row["unequal"], row.get("spoilt", 0)) + ("; %d of them right after the display had been dark" % row["relit"] if row.get("relit") else ""))
+        if row.get("faults"):
+            print("    %d page faults while it may go off, the last at %x" % (row["faults"], row["faultat"]))
+        if row.get("hungus"):
+            print("    it had to be started anew, with %d us; at that moment it was %s (%x, %x)" % (row["hungus"], "off" if row["hungpower"] & 3 else "on", row["hungpower"], row["hungstate"]))
         if row["refused"]:
             print("    %d ACCESSES WITHOUT A VOTE, the last a %s of %x" % (row["refused"], "write" if row["refusedat"] >> 31 else "read", row["refusedat"] & 0x7fffffff))
         if row["unlike"]:

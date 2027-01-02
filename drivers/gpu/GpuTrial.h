@@ -402,7 +402,10 @@ template<class IO, class Pool> struct Trial {
         unsigned n=0;
         while (n<OffState::wakeSteps-1 && us>=OffState::wakeTo[n]) ++n;
         __atomic_add_fetch(&off.wakeIn[n],1u,__ATOMIC_RELAXED);
-        if (us>=500 && (__atomic_load_n(&talking,__ATOMIC_ACQUIRE) || io.ticks()-__atomic_load_n(&talkedAt,__ATOMIC_RELAXED)<us)) __atomic_add_fetch(&off.talked,1u,__ATOMIC_RELAXED);
+        if (us>=500) {
+            if (__atomic_load_n(&talking,__ATOMIC_ACQUIRE) || io.ticks()-__atomic_load_n(&talkedAt,__ATOMIC_RELAXED)<us+rested) __atomic_add_fetch(&off.talked,1u,__ATOMIC_RELAXED);
+            __atomic_add_fetch(&off.lateRested,uint64_t(rested),__ATOMIC_RELAXED);
+        }
         const unsigned after=off.us;
         if (after>=OffState::least && rested>after) __atomic_add_fetch(&off.rested,uint64_t(rested-after),__ATOMIC_RELAXED);
     }
@@ -729,7 +732,7 @@ template<class IO, class Pool> struct Trial {
         offDue=false;
         if (looked!=Same) {offFail(OffState::NoAnswer);return;}
         off.looks=off.tries=off.compares=off.unequal=off.spoilt=0;off.compared=off.entries;off.wasDark=false;
-        offSeen=0;
+        offTried=0;
         io.guard.vote(true);
         offHeld=1;
         io.guard.store(io.guard.on,OffGate::Guarded);
@@ -862,7 +865,8 @@ template<class IO, class Pool> struct Trial {
     }
     // What offWatch() does when GX has been off, while it is on for certain. A register that differs here changes by itself, and would be taken for one that was lost.
     static constexpr unsigned offChecks=17;
-    unsigned offCheckAt=0, offSeen=0;             // the last comparison; when GX was seen off for the first time
+    unsigned offCheckAt=0, offTried=0;              // the last comparison; for how long GX has been going off
+    bool offDim=false, offFresh=false;              // the display is dark; it was, and nothing has been compared since
     void offRehearse(unsigned now) {
         if (off.compares>=offChecks || turnip::pending() || (off.compares && now-offCheckAt<1000000) || !offHold()) return;
         offCheckAt=now;
@@ -873,15 +877,18 @@ template<class IO, class Pool> struct Trial {
         else {offCheckAt=now;++off.compares;}
     }
     void offWatch(unsigned now) {
-        off.look((io.rd(0x1f7e8)&3)!=0,now);
+        const unsigned passed=off.look((io.rd(0x1f7e8)&3)!=0,now);
         if (io.guard.read(io.guard.refused)) {offFail(OffState::NoVote);return;}
         // It was off, and a job has woken it: is everything there again? The CP may still be at it, so once is not enough. If the vote found it off once more, no job has woken it, and nothing is looked at.
-        // That goes on as long as it is in use, every second at first and later twice a minute: 27.3-1.1.14 looked once, and nobody knows of the 2000 times after that.
+        // That goes on as long as it is in use, every second at first and later twice a minute, and at once when the display comes back, for the machine may have slept: 27.3-1.1.14 looked once, and nobody knows of the 2000 times after that.
         const bool trying=off.state==OffState::Trying;
-        if (off.entries && !offSeen) offSeen=now|1;
-        if (trying && offSeen && !off.compares && int(now-offSeen)>=60000000) {offFail(OffState::Unproven);return;}
+        if (off.entries) offTried+=passed<60000000-offTried ? passed:60000000-offTried;
+        if (trying && !off.compares && offTried>=60000000) {offFail(OffState::Unproven);return;}
+        const bool dim=io.resting();
+        offFresh|=offDim && !dim;
+        offDim=dim;
         if (off.entries==off.compared || off.wasDark || turnip::pending()) return;
-        if (!trying && !off.tries && now-offCheckAt<(off.compares<60 ? 1000000u:30000000u)) return;
+        if (!trying && !off.tries && !offFresh && now-offCheckAt<(off.compares<60 ? 1000000u:30000000u)) return;
         const unsigned found=off.held;
         if (!offHold()) {offFail(OffState::NoAnswer);return;}
         const unsigned looked=off.held==found ? offLooked(false):Spoilt;
@@ -889,6 +896,7 @@ template<class IO, class Pool> struct Trial {
         if (looked==Spoilt) return;
         off.compared=off.entries;
         offCounted(looked);
+        off.relit+=offFresh;offFresh=false;
         if (looked==Same) off.state=OffState::On;
         else if (off.tries>=4) offFail(OffState::Differs);
     }
@@ -897,7 +905,11 @@ template<class IO, class Pool> struct Trial {
         if (!level || level>votes.levels) return 1;
         unsigned vote[]={0,1,level,votes.bwOf[level]};
         const unsigned kept=acks;
-        const bool ok=exchange(30,vote,4);
+        // Where GX goes off by itself it is on for this. 27.3-1.1.16 had one wake in a hundred that took 1.8 ms instead of 0.24 (measured), two in a second, about as often as the row is lowered: what the GMU
+        // is told while GX is off it seems to carry out only when GX comes back, and then a picture waits for it (inferred). Here nobody does. With a job on it, it is on,
+        // and the clock is not kept waiting for a vote that it does not need. If GX does not come on, offWatch() will find out.
+        const bool held=io.guard.read(io.guard.on)==OffGate::Guarded && (io.rd(0x1f7e8)&3) && offHold(),ok=exchange(30,vote,4);
+        if (held) offLet();
         acks=kept;
         return ok ? 0:2;
     }
@@ -1024,7 +1036,10 @@ template<class IO, class Pool> struct Trial {
         r.why=why;
         // Once the graphics part is off, a look at its registers ends the machine. Where it may go off by itself it has to be held first; if the GMU does not answer any more, nothing of it is touched
         // until it has been started anew.
-        if (why!=Revival::Switch && io.guard.read(io.guard.on)==OffGate::Guarded) offFail(OffState::Hung);
+        if (why!=Revival::Switch && io.guard.read(io.guard.on)==OffGate::Guarded) {
+            off.hungUs=off.us;off.hungPower=io.rd(0x1f7e8);off.hungState=io.rd(0x1f7e9);
+            offFail(OffState::Hung);
+        }
         const bool on=offEnd() && oob && !(io.rd(0x1f7e8)&3);
         r.powered=on;
         if (on) {
@@ -1149,6 +1164,7 @@ template<class IO, class Pool> struct Trial {
             io.turnipFar(domain.cb+Gfx*page);
             if (domain.capture(Gfx,mem,faults[Gfx])) {
                 if (++otherFaults<=8) durable=io.trap(stage,Gfx,faults[Gfx]) && durable;
+                if (io.guard.read(io.guard.on)==OffGate::Guarded) {++off.faults;off.faultAt=faults[Gfx].lo;}
                 if (faults[Gfx].valid) turnip::faulted(uint64_t(faults[Gfx].hi)<<32|faults[Gfx].lo);
                 domain.forget(Gfx,faults[Gfx]);
             }
