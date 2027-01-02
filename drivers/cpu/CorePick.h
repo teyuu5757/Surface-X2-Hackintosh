@@ -88,7 +88,8 @@ static int idleSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     return 0;
 }
 // "sysctl debug.surface_idle_rest": how long a group must have rested the last time, in microseconds (IdleClock.h, THE LIMIT). For measuring; a start takes IdleClock::restUs again.
-static int idleRest = 2000;
+static constexpr int idleRestBuiltIn = 1000;
+static int idleRest = idleRestBuiltIn;
 static int restSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
     const int now = __atomic_load_n(&idleRest, __ATOMIC_RELAXED);

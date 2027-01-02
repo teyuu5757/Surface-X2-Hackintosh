@@ -29,8 +29,9 @@ namespace surface6 {
 template<class Io> struct IdleClock {
     static constexpr unsigned groups = 2, each = 6, cores = groups * each;
     // THE LIMIT: so long a group must have rested the last time, in microseconds. What one change costs is measured by build/surface-m7/team-b-quiet/step.sh. debug.surface_idle_rest sets another one until the
-    // next start, to see what comes of it.
-    static constexpr unsigned restUs = 2000, restLeast = 200, restMost = 20000;
+    // next start, to see what comes of it. It was 2000 until 27.3-1.1.17, and no group ever rested that long: 1.25 ms at the most beside a film and 1.36 with a still screen (measured). A request for another
+    // clock is answered after 0.07 to 0.17 ms, with the way through the driver's thread in it, so a rest of 1 ms is some ten times what the core that wakes may have to wait for its clock.
+    static constexpr unsigned restUs = 1000, restLeast = 200, restMost = 20000;
     // How long the groups rested, for the sysctl: up to so many microseconds, and the last beyond it.
     static constexpr unsigned bins = 7, upTo[bins - 1] = {100, 250, 500, 1000, 2000, 4000};
     enum Why : unsigned { Fine, Unheard };          // UNHEARD: a group had work and nobody had said so

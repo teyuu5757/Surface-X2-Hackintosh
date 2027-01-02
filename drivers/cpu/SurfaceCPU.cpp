@@ -160,6 +160,7 @@ private:
     surface6::FastChannel channel{}, firstChannel{};
     surface6::IdleClock<Bells> drop{};
     unsigned rested, restedBefore;       // a bit for each core that has worked less than a hundredth of the time at the last regular look, and at the one before
+    unsigned words[cores], mute, muteBefore;     // how often each core had said something at the last look; who has said nothing since the one before, and the same a look earlier
     unsigned asked;                      // how often one of them was asked again, for it counted as one with work
     enum Uses : unsigned { Idle = 1, Back = 2 };     // what the scheduler is listened to for: the clock of cores without work, and what threads in the background do
     surface6::BackWork back{};
@@ -791,10 +792,19 @@ void SurfaceCPU::fall(unsigned (&busy)[clusters])
     const bool falls = may && __atomic_load_n(&idleWanted, __ATOMIC_RELAXED) && !drop.why && direct[1] && governed[1];
     listen((falls ? unsigned(Idle) : 0) | (may && __atomic_load_n(&backWanted, __ATOMIC_RELAXED) ? unsigned(Back) : 0));
     if (!(listening & Idle)) return;
+    static_assert(surface6::IdleClock<Bells>::restUs == idleRestBuiltIn);
     drop.limit(unsigned(__atomic_load_n(&idleRest, __ATOMIC_RELAXED)));
-    // A core without work for two looks that counts as one with work keeps the clock of its group up for as long as no thread comes to it.
+    // A core without work for two looks that counts as one with work, and has said nothing meanwhile, keeps the clock of its group up for as long as no thread comes to it. One that says something now and
+    // then is not meant: with a still screen some core has a few microseconds of work at every third look, and asking it only woke it once more (200 to 330 times in ten seconds, 27.3-1.1.17).
+    muteBefore = mute;
+    mute = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const unsigned now = __atomic_load_n(&drop.core[i].rests, __ATOMIC_RELAXED) + __atomic_load_n(&drop.core[i].works, __ATOMIC_RELAXED);
+        mute |= unsigned(now == words[i]) << i;
+        words[i] = now;
+    }
     const unsigned working = __atomic_load_n(&drop.group[0].working, __ATOMIC_RELAXED) | __atomic_load_n(&drop.group[1].working, __ATOMIC_RELAXED) << cores / clusters;
-    for (unsigned odd = rested & restedBefore & working; odd; odd &= odd - 1) { ++asked; (void)askCore(unsigned(__builtin_ctz(odd))); }
+    for (unsigned odd = rested & restedBefore & mute & muteBefore & working; odd; odd &= odd - 1) { ++asked; (void)askCore(unsigned(__builtin_ctz(odd))); }
     bool right = true;
     for (unsigned n = 0; n < clusters; ++n) {
         if (!direct[n] || !governed[n]) continue;

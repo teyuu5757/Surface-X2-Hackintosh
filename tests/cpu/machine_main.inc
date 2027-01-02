@@ -2,8 +2,14 @@
 #include "desk.inc"
 uint64_t SurfaceCPU::identity(unsigned n) { return n; }
 // The driver's own thread stands on core 3 then, and the scheduler tells when it goes.
-static unsigned mumbles;            // so many cores say at first that they have work, though they have none
-bool SurfaceCPU::idles(unsigned cpu) { if (mumbles) { --mumbles; return false; } return desk ? desk->without[cpu] = desk->on[cpu] < 0 : false; }
+static bool mumbles;                // at the first question after each beginning every core says that it has work, though it has none
+static unsigned mumbled;
+bool SurfaceCPU::idles(unsigned cpu)
+{
+    static unsigned at[12];
+    if (mumbles && at[cpu] != told->drop.round) { at[cpu] = told->drop.round; ++mumbled; return false; }
+    return desk ? desk->without[cpu] = desk->on[cpu] < 0 : false;
+}
 // Four seconds of each: from every mode to every other, with much to do and with little, with external power and without, cool and hot. What a step has come to is looked at just before the
 // next one. In the last ones the power goes and comes back while performance is wanted.
 // COOLS: a level comes back every half second, so the clock is not looked at yet.
@@ -89,6 +95,7 @@ uint32_t SurfaceCPU::nap(unsigned ms)
     if (hw.what == Machine::Modes) modes(governor);
     if (desk) {             // the same with threads on both groups
         for (unsigned t = 0; t < ms * 1000 && !desk->wanted; t += Desk::stride) passes(Desk::stride);
+        desk->looked();
         const uint32_t who = desk->wanted;
         desk->wanted = 0;
         return who;
@@ -177,6 +184,7 @@ static void run(Machine::Case what, const char *before, unsigned seconds, void (
 // The lock screen for a minute, with a program started every GAP milliseconds; less than 0: of which the kernel says nothing.
 // The desk for a minute and a half with the switch at QUIET, and MODE.
 static unsigned deskBehind;         // threads in the background that never rest
+static bool deskBeside;             // Desk::beside
 static int deskIdle;                  // debug.surface_idle_clock meanwhile
 static unsigned deskSeconds = 24;      // of each run; 90 for a comparison (argument "desk")
 struct Worth { double watts, first, second, most, waited; unsigned event, changes, late, pictures, moved; uint64_t stood[3]; unsigned doubts; double turns; };       // TURNS: other arrangements in a minute
@@ -189,6 +197,7 @@ static Worth atDesk(int quiet, Desk::Scene scene, Desk::Event event, bool tell, 
     d.scene = scene;
     d.event = event;
     d.behind = deskBehind;
+    d.beside = deskBeside;
     d.hands = hands;
     d.every = event == Desk::Mixed ? 2000 : deskSeconds < 60 ? 2500 : 5000;
     wantsMode = mode;            // 8: switched off after 16 seconds; 9: another one every four seconds, and at the end the balanced one
@@ -527,16 +536,33 @@ int main(int argc, char **argv)
     {   // 27.3-1.1.17. Cores that have no work and have not said so are asked again, or their group would never fall. And what the sysctl says of it.
         deskIdle = 1;
         const Worth good = atDesk(1, Desk::Wallpaper, Desk::None, argc > 1);
-        mumbles = 11;
+        // Nobody is asked again who speaks for himself, also if he has a little work whenever the driver looks.
+        const auto asked = [] { return atoi(strstr(sysctlSaid.c_str(), "asked=") + 6); };
+        assert(asked() < 5);
+        deskBeside = true;
+        (void)atDesk(1, Desk::Still, Desk::None, argc > 1);
+        deskBeside = false;
+        assert(asked() < 5);
+        // Another limit, beside a film whose rests are 7.8 ms at the longest in this model.
+        { const int to = 20000; sysctl_req r{&to, -1}; assert(!restSwitch(nullptr, nullptr, 0, &r) && idleRest == to); }
+        assert(atDesk(1, Desk::Wallpaper, Desk::None, argc > 1).changes < good.changes / 20 && sysctlSaid.find(" rest=20000 ") != std::string::npos);
+        idleRest = idleRestBuiltIn;
+        // Also those that had said something before the kernel was last told to listen: other modes come and go.
+        const Worth modes = atDesk(1, Desk::Wallpaper, Desk::None, argc > 1, 9);
+        mumbles = true;
+        const Worth quietly = atDesk(1, Desk::Wallpaper, Desk::None, argc > 1, 9);
+        assert(mumbled >= 33 && quietly.changes > modes.changes * 9 / 10);
+        mumbled = 0;
         const Worth odd = atDesk(1, Desk::Wallpaper, Desk::None, argc > 1);
+        mumbles = false;
         deskIdle = 0;
         {
             assert(sysctlSaid.size() < 1200);
             if (argc > 1) puts(sysctlSaid.c_str());
-            for (const char *key : {"on=1", " why=0", " rest=2000", " asked=", " falls1=", " working1=", " target1=", " lowest1=", " written1=", " last1=", " longest1=", " lasts1=", " cores="}) assert(sysctlSaid.find(key) != std::string::npos);
+            for (const char *key : {"on=1", " why=0", " rest=1000", " asked=", " falls1=", " working1=", " target1=", " lowest1=", " written1=", " last1=", " longest1=", " lasts1=", " cores="}) assert(sysctlSaid.find(key) != std::string::npos);
             assert(sysctlSaid.find(" asked=0 ") == std::string::npos);
         }
-        assert(!mumbles && odd.changes > good.changes * 9 / 10 && odd.watts < good.watts + .02);
+        assert(mumbled >= 11 && odd.changes > good.changes * 9 / 10 && odd.watts < good.watts + .02);
     }
     // 27.3-1.1.18, debug.surface_film_floor. Beside a film the clock is lower and no picture late; a window that moves by itself and a hand have what they had.
     for (const int wrong : {-1, 999, 4001}) { sysctl_req r{&wrong, -1}; assert(mhzSwitch(nullptr, &filmWanted, 1000, &r) == EINVAL && !filmWanted); }
@@ -608,7 +634,7 @@ int main(int argc, char **argv)
         run(M::FallsSaving, nullptr, 60, [] { assert(registered == had && !heard.csw); });
         backWanted = 0;
     }
-    for (const int wrong : {0, 199, 20001, -1}) { sysctl_req r{&wrong, -1}; assert(restSwitch(nullptr, nullptr, 0, &r) == EINVAL && idleRest == 2000); }
+    for (const int wrong : {0, 199, 20001, -1}) { sysctl_req r{&wrong, -1}; assert(restSwitch(nullptr, nullptr, 0, &r) == EINVAL && idleRest == idleRestBuiltIn); }
     {   // Groups are closed sooner with it.
         const Worth was = atDesk(2, Desk::Wallpaper, Desk::Program, argc > 1);
         deskIdle = 1;

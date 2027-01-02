@@ -33,7 +33,9 @@ struct Desk {
     static double idle(unsigned n, double f) { return (n ? 1.3 : 1.) * (.05 + .2 * std::pow(f / 3072, 2.5)); }
     static double each(unsigned n, double f) { const double v = .55 + .45 * std::pow(f / 4032, 1.3); return (n ? 1.04e-9 : .48e-9) * v * v; }      // joules for a MHz times a microsecond
     void wake(unsigned t, double work) { thread[t].left += work; if (!thread[t].ready) thread[t].ready = hw.us + 1; }
+    bool beside = false;                // a core has a few microseconds of work each time the driver looks, and just then
     void pass(unsigned us) { for (unsigned t = 0; t < us; t += stride) step(t + stride > us ? us - t : stride); }
+    void looked() { if (beside) { wake(18, 20. * 902); step(1); } }
     bool busy(unsigned from, unsigned to) const { for (unsigned t = from; t < to; ++t) if (thread[t].left > 0) return true; return false; }
     void step(unsigned us)
     {
