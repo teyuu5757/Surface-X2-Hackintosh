@@ -197,10 +197,10 @@ int main(void)
 """)
             subprocess.run(["clang", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", source, "-o", Path(tmp) / "sleep"], check=True)
             subprocess.run([Path(tmp) / "sleep"], check=True, timeout=15)
-        # Nobody is asleep after a start.
+        # Nobody is asleep after a start, and only the dark display lets the radio sleep.
         driver = (ROOT / "drivers/wifi/X1EWifi.cpp").read_text()
         self.assertIn("static int gRestWish = 0, gRestLevel, gRestHand = 0;", driver)
-        self.assertIn("static int gDarkWish = 0;", driver)
+        self.assertIn("static int gDarkWish = 1;", driver)
 
     def test_radio_rests_in_the_dark(self):
         """When the radio may sleep because the display is dark (RadioRest.h), and that cfg80211 is asked once for each change, as soon as the driver's thread comes by."""

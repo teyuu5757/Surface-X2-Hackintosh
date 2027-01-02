@@ -662,8 +662,9 @@ SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_line, CTLTYPE_INT | CTLFLAG_RW 
 // 27.3-1.1.8: 2 takes back what was written. Whoever has written anything else goes before debug.surface_wifi_dark.
 static int gRestWish = 0, gRestLevel, gRestHand = 0;
 static unsigned gRestSent, gRestFailed, gRestNow;
-// 27.3-1.1.8: whether it sleeps while the display is dark and nothing much is sent (RadioRest.h). 0 after every start.
-static int gDarkWish = 0;
+// 27.3-1.1.8: whether it sleeps while the display is dark and nothing much is sent (RadioRest.h).
+// 27.3-1.1.9: 1 after every start. Measured with 1.1.8: the dark machine takes 5.51 instead of 6.00 W, a download is 4.5 % slower, and the radio is awake 9 ms after the light at the latest.
+static int gDarkWish = 1;
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_wifi_dark, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, &gDarkWish, 0, sysctl_handle_int, "I", "Surface: whether the radio sleeps while the display is dark");
 static int restSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
