@@ -30,8 +30,8 @@ struct RestWhy {
     // MOVING: a change is under way. LINK: it does not send. LANES: not as the controller has them, or the panel has not got hold of them. TALK: the panel does
     // not answer. BRIGHT: its level is not 0. REFUSED: it does not go to sleep. STANDS: the timing goes on. RUNS: it does not begin again. ASLEEP: the panel
     // does not wake. PATTERN, RECOVERY, EVEN: where the training ended. VIDEO: the link sends no picture. LOST: the panel does not get it.
-    // FORGOT: it does not take back how its light is set.
-    enum : unsigned { Fine, Lit, Clock, Picture, Long, Moving, Link, Lanes, Talk, Bright, Refused, Stands, Runs, Asleep, Pattern, Recovery, Even, Video, Lost, Forgot };
+    // FORGOT: it does not take back how its light is set. WORD: an earlier start with this version did not get it back, so it does not rest by itself.
+    enum : unsigned { Fine, Lit, Clock, Picture, Long, Moving, Link, Lanes, Talk, Bright, Refused, Stands, Runs, Asleep, Pattern, Recovery, Even, Video, Lost, Forgot, Word };
 };
 
 // IO: get, set from 0xae01000 and link, setLink from 0xaf6d000 as for PanelRate; clock(at) from 0xaf08000, read only; read(at, bytes, n) and write(at, bytes, n)
@@ -263,12 +263,21 @@ private:
 // Only then does it rest for as long as the display is dark. A panel that did not come back is asked again every second, and sleeps no more in this start.
 struct RestRule {
     enum Do : unsigned { Nothing, Down, Up, Again };
-    static constexpr unsigned levels = 2, before = 1000, trial = 10000, pause = 1000, most = 30, looks = 10, never = ~0u;
+    static constexpr unsigned levels = 2, before = 1000, trial = 10000, pause = 1000, most = 30, looks = 10, early = 60000, never = ~0u;
     unsigned wanted = 0, level = 0;             // LEVEL: the one it rests with, 0: it is awake
     bool dark = false, broken = false, failed = false;  // BROKEN: no picture yet. FAILED: that, or it was refused; until the next start
     bool proven[levels + 1]{};
     unsigned since = 0, tries = 0, looked = 0;  // SINCE the last change, milliseconds. LOOKED: how often it could not go to sleep since it is dark
 
+    // The word that the last start with this version left ("2 fine"): whether the panel was back. Anything else than these two is a step on which that start ended.
+    static constexpr bool kept(const char *word)
+    {
+        const char *fine = "fine", *woke = "woke";
+        if ((word[0] != '1' && word[0] != '2') || word[1] != ' ') return false;
+        bool a = true, b = true;
+        for (unsigned i = 0; i < 4; ++i) { a = a && word[2 + i] == fine[i]; b = b && word[2 + i] == woke[i]; if (!a && !b) return false; }
+        return true;
+    }
     // The display went dark or is to be lit. True: the panel has to be woken first.
     bool turn(bool isDark, unsigned now)
     {

@@ -2,11 +2,11 @@
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
 // 27.3-1.1.7. PanelRest.h on the Surface: its registers, its thread, and the switch for root.
 //
-//   sysctl debug.surface_panel_rest=1    the panel sleeps while the display is dark; 2: and its link is quiet; 0: as after every start
+//   sysctl debug.surface_panel_rest=1    the panel sleeps while the display is dark; 2: and its link is quiet; 0: never
 //   sysctl debug.surface_panel_rest      what became of it. That reads no register
 //
 // Until a level has gone well once in this start, every step has its word on the disk before a register is written: /private/var/log/surface-panelrest-VERSION.txt,
-// "1 stop", "1 sleep", "1 wake", "1 train", and at last "1 fine". Nobody reads the word at a start: the switch is 0 then, and the firmware has lit the panel anew.
+// "1 stop", "1 sleep", "1 wake", "1 train", "1 woke", and at last "1 fine". Since 27.3-1.1.9 it is 2 by itself a minute after the start (choose()), which reads that word.
 #pragma once
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
@@ -36,6 +36,8 @@ struct PanelRestDriver {
     Rest rest{*this};
     Rule rule{};
     bool ended = false, mapped = false;
+    bool chosen = false;                        // somebody has said whether it is to rest: the switch, or choose()
+    unsigned choice = Rule::early;              // when choose() looks, milliseconds
     unsigned step = Rest::Look, why = 0, times = 0, ms = 0, trains = 0, slowest = 0, fell = 0;
     char text[320]{};
 
@@ -131,16 +133,32 @@ struct PanelRestDriver {
     {
         IOLockLock(guard);
         if (!ended) rule.wanted = level;
+        chosen = true;
         (void)rule.again();
         IOLockWakeup(guard, &rule, false);
         IOLockUnlock(guard);
     }
 
+    // 27.3-1.1.9: it rests by itself, with the link quiet, from a minute after the start on, unless the last word of an earlier start with this version says that the panel was not
+    // back. A volume that cannot be read yet is asked again. With GUARD held.
+    void choose(unsigned at)
+    {
+        char word[DataNote::size + 1]{};
+        const int err = DataNote::read(note, word);
+        if (err && err != ENOENT) { choice = at + 10000; return; }
+        chosen = true;
+        if (!ended && (err || Rule::kept(word))) rule.wanted = Rule::levels;
+        else why = m7::RestWhy::Word;
+        tell();
+    }
     void run()
     {
         IOLockLock(guard);
         for (;;) {
-            const unsigned at = uptimeMs(), left = rule.left(at);
+            const unsigned at = uptimeMs();
+            if (!chosen && at >= choice) choose(at);
+            unsigned left = rule.left(at);
+            if (!chosen && left > choice - at) left = choice - at;
             switch (rule.next(at)) {
             case Rule::Down: sleep(at); continue;
             case Rule::Up: case Rule::Again: wake(); continue;

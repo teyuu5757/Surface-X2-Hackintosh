@@ -8,6 +8,15 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.9 (2027-01-02)
+
+**The panel rests by itself while the display is dark, which saves about 1 W; why an empty USB socket did not rest is found and repaired.**
+
+- **The panel rests while the display is dark.** The switch of 1.1.7, `debug.surface_panel_rest`, is now set to 2 a minute after the start. Measured with 1.1.7: the dark machine goes from 5.85 to 4.88 W, and none of 45 rests failed [measured]. The first rest of every start is still a trial of 10 seconds, and a panel that does not come back rests no more. If an earlier start ended on one of the steps, this version does not switch it on by itself. Writing 0 switches it off until the next start. Nobody has yet looked with their own eyes whether picture and brightness come back as they were.
+- **The rest of a USB socket is repaired.** With 1.1.8 both controllers stayed at state 3. A driver has two wishes of its own for its power, the kernel takes the highest, and macOS's lower floor moves one of them at most [the first half measured, the second inferred]. Both now go down and up together, and it is still macOS's driver that halts the controller. The journal also has the floor's answer, who wants which state, and the states of the ports. The switch `debug.surface_usb_rest` is still off after a start.
+- **The two clock rules of the last version, measured: neither is on by itself** [measured, Surface, 1.1.8]. The GPU's rule does lower the clock, but the whole machine takes only 0.16 to 0.26 W less, while two runs without it are 0.21 W apart; the chip's own figure for the GPU is at most 0.12 W lower. The processors' rule was measured once for each value: the second group's clock did not come down and nothing was saved, and the measurement was ended early.
+- All 94 groups of host tests pass [host]. The core is unchanged, and by the user's word it did not go through the emulator again.
+
 ## 27.3-1.1.8 (2027-01-02)
 
 **At most 90 Hz in the saving mode; the two rules that saved nothing in the last version are written anew; USB, touch and the Wi-Fi radio can rest while the display is dark. Apart from the 90 Hz and the way a decoded picture is waited for, everything new is off after every start.**
