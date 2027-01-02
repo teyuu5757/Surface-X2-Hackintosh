@@ -10,6 +10,7 @@ struct SoundRing {
     M8AudioStatus *status = nullptr;
     const M8AudioClient *client = nullptr;
     int16_t *samples = nullptr;
+    M8VoiceValues *values = nullptr;            // for the plug-in, behind STATUS in the same page
     // The beat: its time and its length, evened out, since what comes back is only looked for every millisecond.
     uint64_t at = 0, length = 0, beats = 0;     // in the clock's ticks, LENGTH 256 times
     uint64_t before = 0;                        // the periods that were done when it began: the speakers run a while before anybody is heard
@@ -25,9 +26,31 @@ struct SoundRing {
         *status = {};
         status->magic = M8_AUDIO_MAGIC; status->version = M8_AUDIO_ABI; status->direction = direction; status->rate = M8_RATE;
         status->channels = M8_CHANNELS; status->period = M8_PERIOD; status->capacity = M8_CAPACITY; status->generation = generation;
-        at = now; length = nominal = ticks * 256; beats = 0; before = done; hand = 2; primed = false;
+        at = now; length = nominal = ticks * 256; beats = 0; before = done; hand = 2; primed = false; told = 0;
         status->beatTime = now;
         M8_STORE(&status->running, 1u);
+    }
+    // What of the speakers' sound works, and with which values: whole, in one piece. VERSION: of both, never 0. CROSSED: the left samples go to the right speaker and the other way round
+    // (SurfaceAudio::pull), so what was worked out for a speaker has to go to the other side as well.
+    uint32_t told = 0;
+    bool over = false;
+    void voice(uint32_t version, uint32_t parts, const M8VoiceValues &now, bool crossed)
+    {
+        if (!values || (told == version && over == crossed)) return;
+        const uint32_t turn = values->turn | 1;
+        __atomic_store_n(&values->turn, turn, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        values->serial = now.serial;
+        values->parts = parts;
+        for (unsigned i = 0; i < 2; ++i) { values->way[i] = now.way[i ^ crossed]; values->trim100[i] = now.trim100[i ^ crossed]; }
+        for (unsigned i = 0; i < 3; ++i) values->ceiling1000[i] = now.ceiling1000[i];
+        values->sections = now.sections;
+        for (unsigned i = 0; i < M8VoiceSections; ++i) {
+            values->section[i] = now.section[i];
+            if (const int32_t s = now.section[i].sides; crossed && (s == 1 || s == 2)) values->section[i].sides = 3 - s;
+        }
+        M8_STORE(&values->turn, turn + 1);
+        told = version; over = crossed;
     }
     void end(int why) { if (status) { status->fault = why; M8_STORE(&status->running, 0u); } }
     bool pull(int16_t *to)

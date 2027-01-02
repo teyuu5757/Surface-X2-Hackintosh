@@ -77,6 +77,11 @@ public:
     const CodecDiagnostics &diagnostics() const { return diag; }
     bool held(bool capture) const;
     int rehearse() { return output.prepared && !output.running && route(true) && route(false) ? 0 : diag.firstError ? diag.firstError : int(Invalid); }  // the channels, the output off
+    // The speaker block (not the amplifiers) corrects second harmonics, as Linux has it whenever it plays (lpass-wsa-macro.c, hd2_control). Linux writes two registers for each side: SEC3 (0x430, 0x4b0),
+    // bits 5..2 how much, 4, and bits 1..0 the scale, 1; then bit 2 of CFG0 (0x404, 0x484), on. Back is the same the other way round: the bit off, then 0 and 0, which is what they have after a reset
+    // and what this driver has left them at until now. At any time between prepare() and release(); before that it counts from prepare() on. False: a register did not take it; sound is not stopped for it.
+    bool correct(bool on);
+    bool second = false, corrects = false;      // wanted; and so it is
     bool peek(unsigned side, uint16_t at, uint8_t &value);     // a register of the left (0) or right amplifier, between prepare and release
 
 private:

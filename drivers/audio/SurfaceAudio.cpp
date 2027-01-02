@@ -28,6 +28,7 @@
 #include "../../platform/WakeLine.h"
 #include "CacheShare.h"
 #include "SoundEngine.h"
+#include "SoundVoice.h"
 #include "SoundPace.h"
 #include "../sensors/LightSensor.h"
 #include "../sensors/MotionDevice.h"
@@ -106,6 +107,90 @@ int audioPace(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     });
 }
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_audio_pace, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, audioPace, "A", "Surface: how often the audio processor's thread looks (0, 1, 2)");
+// The speakers' sound (SoundVoice.h, hal/Voice.h). What is to be comes from /private/var/db/surface-2076/voice.txt at the start, if it is there, and from root at any time; without it, and with
+// debug.surface_voice at 0, it sounds as before 27.3-1.2.0. The plug-in has it within 10 ms, the chip its part within 0.2 s.
+//   sudo sysctl debug.surface_voice=0                  the old sound; any other mask: which parts work (M8VoiceBends and so on, AudioAbi.h)
+//   sudo sysctl debug.surface_voice_values="1 7 ..."   values and mask at once; a line that is not right changes nothing
+//   sysctl -n debug.surface_voice_values               what there is, and what the plug-in says of it: taken=SERIAL why=0
+struct VoiceDesk {
+    IOLock *lock = nullptr;                     // of SET and FILE; never held while memory of a program is touched
+    surface8::SoundVoice set;
+    uint32_t version = 1;                       // another one after each change of SET, its parts or its values
+    uint64_t answer = 0;                        // the plug-in's: the number of the values that it has looked at, and below it why it refused them
+    unsigned refused = 0;                       // the number that was not right in the last line
+    bool file = false;                          // the values are those of the file
+    uint32_t second = 0;                        // the chip corrects second harmonics
+    template<class Change> void with(Change change)
+    {
+        IOLockLock(lock);
+        if (change()) __atomic_store_n(&version, version + 1 ? version + 1 : 1, __ATOMIC_RELEASE);
+        IOLockUnlock(lock);
+    }
+    unsigned take(const char *line, bool from)
+    {
+        unsigned no = 0;
+        with([&] { if (!(no = refused = set.take(line))) file = from; return !no; });
+        return no;
+    }
+    void start()
+    {
+        uint32_t bytes = 0;
+        uint8_t *line = surface6::DataFile::whole("voice.txt", surface8::SoundVoice::room, bytes);
+        if (!line) return;
+        (void)take(reinterpret_cast<const char *>(line), true);
+        IOFree(line, bytes + 1);
+    }
+    // By the sound's thread. Values that the plug-in refuses are refused as a whole: then the chip corrects nothing either.
+    bool seconds()
+    {
+        const uint64_t said = __atomic_load_n(&answer, __ATOMIC_RELAXED);
+        IOLockLock(lock);
+        const bool is = set.parts & M8VoiceSecond && !(set.values.serial && uint32_t(said >> 32) == set.values.serial && uint32_t(said));
+        IOLockUnlock(lock);
+        return is;
+    }
+    void tell(surface8::SoundRing &r, bool crossed)
+    {
+        if (r.values && (r.told != __atomic_load_n(&version, __ATOMIC_ACQUIRE) || r.over != crossed)) { IOLockLock(lock); r.voice(version, set.parts, set.values, crossed); IOLockUnlock(lock); }
+        if (!r.client) return;
+        const uint32_t serial = M8_LOAD(&r.client->voiceSerial), why = __atomic_load_n(&r.client->voiceWhy, __ATOMIC_ACQUIRE);
+        if (serial == __atomic_load_n(&r.client->voiceSerial, __ATOMIC_RELAXED)) __atomic_store_n(&answer, uint64_t(serial) << 32 | why, __ATOMIC_RELAXED);
+    }
+} speech;
+int voiceParts(struct sysctl_oid *oid, void *, int, struct sysctl_req *req)
+{
+    int v = 0;
+    speech.with([&] { v = int(speech.set.parts); return false; });
+    const int err = sysctl_handle_int(oid, &v, 0, req);
+    if (err || !req->newptr) return err;
+    if (v < 0 || v > M8VoiceAll) return EINVAL;
+    speech.with([&] { speech.set.parts = uint32_t(v); return true; });
+    return 0;
+}
+int voiceValues(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    constexpr unsigned room = surface8::SoundVoice::room + 128;
+    char *line = static_cast<char *>(IOMallocZero(room));
+    if (!line) return ENOMEM;
+    int err = 0;
+    if (req->newptr) {
+        if (!req->newlen || req->newlen >= surface8::SoundVoice::room) err = EINVAL;
+        else if (!(err = SYSCTL_IN(req, line, req->newlen)) && speech.take(line, false)) err = EINVAL;
+        bzero(line, room);
+    }
+    speech.with([&] {
+        const uint64_t said = __atomic_load_n(&speech.answer, __ATOMIC_RELAXED);
+        const int n = snprintf(line, room, "v=1 serial=%u taken=%u why=%u refused=%u file=%u second=%u set=", speech.set.values.serial, unsigned(said >> 32), unsigned(said), speech.refused, unsigned(speech.file),
+                               unsigned(__atomic_load_n(&speech.second, __ATOMIC_RELAXED)));
+        if (speech.set.values.serial) (void)speech.set.line(line + n, room - unsigned(n), snprintf);
+        return false;
+    });
+    if (!err) err = SYSCTL_OUT(req, line, strnlen(line, room - 1) + 1);
+    IOFree(line, room);
+    return err;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_voice, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, voiceParts, "I", "Surface: 1 measured values, 2 limiter in bands, 4 rounding with dither, 8 second harmonics; 0 the old sound");
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_voice_values, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, voiceValues, "A", "Surface: the values of the speakers' sound (SoundVoice.h)");
 template<class T, class... A> T *make(A &&...a) { void *p = IOMallocZero(sizeof(T)); return p ? new (p) T{static_cast<A &&>(a)...} : nullptr; }
 } // namespace
 
@@ -175,6 +260,7 @@ public:
         ring.status = static_cast<M8AudioStatus *>(pages[M8StatusPage]->getBytesNoCopy());
         ring.client = static_cast<const M8AudioClient *>(pages[M8ClientPage]->getBytesNoCopy());
         ring.samples = static_cast<int16_t *>(pages[M8Samples]->getBytesNoCopy());
+        if (side == M8Playback) ring.values = reinterpret_cast<M8VoiceValues *>(static_cast<uint8_t *>(pages[M8StatusPage]->getBytesNoCopy()) + M8VoiceAt);
         ring.status->magic = M8_AUDIO_MAGIC; ring.status->version = M8_AUDIO_ABI; ring.status->direction = side; ring.status->rate = M8_RATE;
         ring.status->channels = M8_CHANNELS; ring.status->period = M8_PERIOD; ring.status->capacity = M8_CAPACITY;
         return true;
@@ -256,6 +342,7 @@ bool SurfaceAudio::pull(void *self, int16_t *to)
 {
     auto &a = *static_cast<SurfaceAudio *>(self);
     auto *r = a.rings[M8Playback];
+    if (r) speech.tell(*r, a.upsideDown);
     if (!r || !r->pull(to)) return false;
     if (a.upsideDown) Engine::swap(to);
     return true;
@@ -396,11 +483,12 @@ void SurfaceAudio::change(unsigned side)
         uint64_t length, last;
         nanoseconds_to_absolutetime(uint64_t(M8_BEAT) * 1000000000 / M8_RATE, &length);
         ++starts[side];
+        if (side == M8Playback) engine->codec.second = speech.seconds();
         rc = engine->on(Engine::Side(side));
         // Until the amplifiers are on: from then on what the system gives is heard, and none of it waits longer than it has to.
         for (unsigned i = 0; !rc && side == M8Playback && !engine->output && i < 300; ++i) { rc = engine->step(); IOSleep(1); }
         // Its beat goes on from the last piece that came back, not from now: until 27.3-1.1.24 the first beat of the speakers came 60 ms too early.
-        if (!rc) { const auto &p = engine->paths[side]; nanoseconds_to_absolutetime(p.last * 1000, &last); ring->begin(side, last, length, p.done - (p.in - p.out)); rings[side] = ring; }
+        if (!rc) { const auto &p = engine->paths[side]; nanoseconds_to_absolutetime(p.last * 1000, &last); ring->begin(side, last, length, p.done - (p.in - p.out)); if (side == M8Playback) speech.tell(*ring, upsideDown); rings[side] = ring; }
         else (void)engine->off(Engine::Side(side));
     } else {
         if (rings[side]) rings[side]->end(0);
@@ -450,6 +538,9 @@ void SurfaceAudio::loop()
         if (ear && host && host->listening && (eye->readings || eye->tries > 6)) moves(now);
         if (now - looked > 200000) {
             looked = now;
+            // Should the chip not let go of it, again and again; should it not take it, once.
+            if (const bool second = speech.seconds(); !rc && (second != engine->codec.second || (!second && engine->codec.corrects))) (void)engine->codec.correct(second);
+            __atomic_store_n(&speech.second, uint32_t(engine->codec.corrects), __ATOMIC_RELAXED);
             upsideDown = surface6::numberResource("SurfaceRotation") == 180;
             if (p->dsp.look() & Dsp::Fatal) {
                 char text[120];
@@ -537,10 +628,14 @@ void SurfaceAudio::run()
     if (why) return;
     if (getPMRootDomain()) (void)registerPrioritySleepWakeInterest(&SurfaceAudio::ending, this, nullptr);
     sensors();
+    if (!(speech.lock = IOLockAlloc())) return;
+    speech.start();
     ready = true;
     setProperty(M8_AUDIO_DIRECTIONS, 3ULL, 32);
     __atomic_store_n(&paced, p, __ATOMIC_RELEASE);
     sysctl_register_oid(&sysctl__debug_surface_audio_pace);
+    sysctl_register_oid(&sysctl__debug_surface_voice);
+    sysctl_register_oid(&sysctl__debug_surface_voice_values);
     registerService();
     loop();
     finish();

@@ -90,7 +90,7 @@ M 编号只用于路线图、里程碑、Git 历史与标签，以及测试记�
 - 风扇由 SAM 自己按机身温度控制，约 40 °C 开始转，约 39 °C 停。`platform/sam/Sam.h` 里的 `Fan` 读取转速，并在每次开机时把性能档位设成“平衡”。管理员可以用 `sysctl debug.surface_fan` 看转速或换档位。我们从不要求最低转速，低负载时风扇可以停转。
 - 开机时间也来自 SAM。内核每次都从一个固定日期开始计时，`Sam.h` 里的 `Calendar` 在开机约五秒时读一次 SAM 的时钟（UTC，关机时也走）并设好系统时间。只读不写；已经由网络或用户设过的时间不会改。
 - `diagnostics/power_report.py` 翻译供电芯片的日志。
-- `drivers/audio/` 是声音：`SurfaceAudio.cpp` 是内核驱动，`AdspStart.h`、`AdspLink.h` 启动音频处理器并与它通信，`SoundEngine.h` 是播放和录音，`Codec.cpp` 是功放和麦克风，`hal/` 是系统的音频插件。
+- `drivers/audio/` 是声音：`SurfaceAudio.cpp` 是内核驱动，`AdspStart.h`、`AdspLink.h` 启动音频处理器并与它通信，`SoundEngine.h` 是播放和录音，`Codec.cpp` 是功放和麦克风，`hal/` 是系统的音频插件：`Loudness.h` 提升音量并限幅，`Voice.h` 有均衡器、三个频段各自的限幅器，以及带抖动的舍入。有了数值它才工作：由 root 给出（`debug.surface_voice_values`，格式和限制见 `SoundVoice.h`），或者开机时从 `/private/var/db/surface-2076/voice.txt` 读取。`debug.surface_voice=0` 随时回到原来的声音。`userspace/soundcheck/` 负责得出这些数值：`SoundCheck.m` 用机内麦克风测量扬声器，`fit.py` 在 Mac 上算出均衡并核对，`sound.sh` 让人在新旧两种声音之间挑选，`voice.sh` 负责设置、保留和取消。
 - `drivers/sensors/` 通过音频处理器读传感器。`SensorHost.h` 和 `SensorFiles.h` 提供它要的配置文件，`pack.py` 打包这些文件，`SensorStream.h` 负责找到一个传感器并要数据：
   - `LightSensor.h` 是环境光和颜色。
   - `MotionSensors.h` 是加速度计、陀螺仪、磁力计、重力和朝向。加速度计一直低速运行；其他几个开机时各试一次并把结果写进日志，之后只在有程序读取时才打开。

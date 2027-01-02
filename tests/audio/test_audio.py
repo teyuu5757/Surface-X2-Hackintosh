@@ -48,14 +48,48 @@ class Audio(unittest.TestCase):
             done = subprocess.run([tool], capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stdout.splitlines()[-1:]), (0, ["PASS"]), done.stderr[-2000:])
 
-    def test_clock(self):
-        """The time that the plug-in tells, to a sound service that has 24 MHz written into it."""
+    def test_voice(self):
         with tempfile.TemporaryDirectory() as tmp:
             tool = Path(tmp) / "test"
-            subprocess.run(["clang", "-O1", *FLAGS, "-Wno-unused-function", Path(__file__).with_name("test_clock.c"), "-framework", "CoreAudio", "-framework", "CoreFoundation", "-framework", "IOKit",
+            subprocess.run(["clang", "-O1", *FLAGS, Path(__file__).with_name("test_voice.c"), "-o", tool], check=True)
+            done = subprocess.run([tool], capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout.splitlines()[-1:]), (0, ["PASS"]), done.stdout + done.stderr[-2000:])
+        # Without values it is the old sound; whatever works, a limiter comes before the 16 bits; and measured values never work without the bands.
+        driver, plugin, voice = ((ROOT / "drivers/audio" / name).read_text() for name in ("SurfaceAudio.cpp", "hal/SurfaceAudioPlugIn.c", "hal/Voice.h"))
+        self.assertIn("return gWhy ? 0 : gValues.serial ? parts : parts & ~(unsigned)M8VoiceBends;", plugin)
+        self.assertIn("r.voice(version, set.parts, set.values, crossed)", driver)
+        self.assertLess(plugin.index("voice_run(&gVoice"), plugin.index("voice_round(&gVoice"))
+        self.assertLess(voice.index("section_run(&v->high, x + 1e-20)"), voice.index("section_run(&v->bend[k], x)"))
+        self.assertLess(voice.index("guard_run(&v->band[0], v->at, low, v->ceiling[0])"), voice.index("guard_run(&v->all, v->at, x, LOUD_CEILING)"))
+
+    def test_values(self):
+        """The line of numbers on its way through the kernel."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "test"
+            subprocess.run(["clang++", "-std=c++20", "-O1", *FLAGS, Path(__file__).with_name("sound_voice.cpp"), "-o", tool], check=True)
+            done = subprocess.run([tool], capture_output=True, text=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout), (0, "PASS\n"), done.stderr[-2000:])
+        # The correction of second harmonics: as Linux has it, back to what it was, and never a reason to stop.
+        codec = (ROOT / "drivers/audio/Codec.cpp").read_text()
+        self.assertIn("a + 0x30, 0x3f, 0x11) && change(output, Page::WSA, a + 4, 4, 4)", codec)
+        self.assertIn("a + 4, 4, 0) && change(output, Page::WSA, a + 0x30, 0x3f, 0)", codec)
+        self.assertIn("if (second) (void)correct(true);", codec)
+
+    def plugin(self, name):
+        with tempfile.TemporaryDirectory() as tmp:
+            tool = Path(tmp) / "test"
+            subprocess.run(["clang", "-O1", *FLAGS, "-Wno-unused-function", Path(__file__).with_name(name), "-framework", "CoreAudio", "-framework", "CoreFoundation", "-framework", "IOKit",
                             "-o", tool], check=True)
             done = subprocess.run([tool], capture_output=True, text=True, timeout=60)
             self.assertEqual((done.returncode, done.stdout.splitlines()[-1:]), (0, ["PASS"]), done.stdout + done.stderr[-2000:])
+
+    def test_old_sound(self):
+        """Without values, with refused ones and with the switch off: the old sound to the last bit."""
+        self.plugin("test_plugin.c")
+
+    def test_clock(self):
+        """The time that the plug-in tells, to a sound service that has 24 MHz written into it."""
+        self.plugin("test_clock.c")
         # The beat goes on from the last piece, with those counted that were played before anybody was heard.
         driver = (ROOT / "drivers/audio/SurfaceAudio.cpp").read_text()
         self.assertIn("ring->begin(side, last, length, p.done - (p.in - p.out))", driver)

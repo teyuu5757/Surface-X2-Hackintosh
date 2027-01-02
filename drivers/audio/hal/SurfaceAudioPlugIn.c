@@ -24,6 +24,7 @@
 #include <time.h>
 #include "../AudioAbi.h"
 #include "Loudness.h"
+#include "Voice.h"
 
 enum {
     kPlugIn = kAudioObjectPlugInObject,
@@ -56,7 +57,12 @@ typedef struct {
 static Device gDevices[2];
 static _Atomic(UInt32) gDirections;
 static atomic_bool gReady;
-static Loudness gLoudness;      /* touched by the thread that plays, and before it starts */
+static Loudness gLoudness;      /* these two: touched by the thread that plays, and before it starts */
+static Voice gVoice;
+static M8VoiceValues gValues;   /* what the driver says, as a whole */
+static unsigned gWhy;           /* 0, or why it is not taken */
+static unsigned gParts;         /* what works now */
+static bool gOther;             /* something else is wanted: the sound is on its way down */
 static bool available(AudioObjectID deviceID) {
     return deviceID == kSpeakers ? (gDirections & (1u << M8Playback)) != 0 :
            deviceID == kMicrophones && (gDirections & (1u << M8Capture)) != 0;
@@ -560,6 +566,52 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o, p
     }
 }
 
+/* ---- The speakers' sound (Voice.h) --------------------------------------- */
+
+/* What works, and with which values, if the driver has said something new. True: it has. */
+static bool voiceNews(Device *dev, bool first) {
+    const M8VoiceValues *from = (const M8VoiceValues *)(const void *)((const uint8_t *)dev->status + M8VoiceAt);
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint32_t turn = M8_LOAD(&from->turn);
+        if (!first && turn == gValues.turn) return false;
+        if (turn & 1u) continue;
+        M8VoiceValues now;
+        memcpy(&now, from, sizeof(now));
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (turn != __atomic_load_n(&from->turn, __ATOMIC_RELAXED)) continue;
+        now.turn = turn;
+        gValues = now;
+        gWhy = now.serial ? voice_refuse(&now) : VoiceFine;
+        __atomic_store_n(&dev->client->voiceWhy, gWhy, __ATOMIC_RELEASE);
+        M8_STORE(&dev->client->voiceSerial, now.serial);
+        return true;
+    }
+    return false;                       /* just being written: with the next piece, and until then all stays as it is */
+}
+/* What is to work. Values that are refused switch all of it off, and without values there are none. */
+static unsigned voiceWanted(void) {
+    const unsigned parts = gValues.parts & M8VoiceAll;
+    return gWhy ? 0 : gValues.serial ? parts : parts & ~(unsigned)M8VoiceBends;
+}
+static void voiceTurn(void) {
+    gParts = voiceWanted();
+    gOther = false;
+    loudness_reset(&gLoudness);
+    voice_turn(&gVoice, gParts & (M8VoiceBends | M8VoiceBands), gValues.serial && !gWhy ? &gValues : NULL);
+}
+/* The speakers' sound, in place. */
+static void voicePlay(Device *dev, Float32 *pcm, UInt32 frames) {
+    static const unsigned chain = M8VoiceBends | M8VoiceBands;
+    if (voiceNews(dev, false)) {
+        const unsigned wanted = voiceWanted();
+        /* Rounding alone changes nothing that could be heard as a cut. */
+        if (!((wanted | gParts) & chain)) gParts = wanted; else gOther = true;
+    }
+    const Float32 volume = gMuted ? 0.0f : gGain;
+    if (gVoice.parts) voice_run(&gVoice, pcm, frames, volume); else loudness_run(&gLoudness, pcm, frames, volume);
+    if (!gOther) voice_fade(&gVoice, pcm, frames); else if (voice_leave(&gVoice, pcm, frames)) voiceTurn();
+}
+
 /* ---- IO lifecycle & realtime mix/capture -------------------------------- */
 
 /* For one that begins, or has ended: the table of those that are to be told of two beats. Without a place in it one waits for the next beat. */
@@ -589,7 +641,11 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
             r = kAudioHardwareNotRunningError;
         } else {
             dev->primed = false;
-            if (o == kSpeakers) loudness_reset(&gLoudness);
+            if (o == kSpeakers) {
+                (void)voiceNews(dev, true);
+                voiceTurn();
+                gVoice.fade = kFade;
+            }
             dev->seed++;
         }
     } else if (dev->users == UINT32_MAX || M8_LOAD(&dev->status->fault)) {
@@ -706,13 +762,17 @@ static OSStatus copyFrames(Device *dev, bool capture, Float32 *pcm, UInt32 frame
     }
     const uint32_t available = capture ? (uint32_t)waiting : M8_CAPACITY - (uint32_t)waiting;
     const uint32_t count = frames < available ? frames : available;
-    if (!capture) loudness_run(&gLoudness, pcm, count, gMuted ? 0.0f : gGain);
+    const bool rounds = !capture && gParts & M8VoiceRound;
+    if (!capture) voicePlay(dev, pcm, count);
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t slot = (uint32_t)(dev->cursor + i) & (M8_CAPACITY - 1u);
         int16_t *pair = dev->samples + slot * M8_CHANNELS;
         if (capture) {
             pcm[2u*i]     = (Float32)pair[0] / 32768.0f;
             pcm[2u*i + 1] = (Float32)pair[1] / 32768.0f;
+        } else if (rounds) {
+            pair[0] = voice_round(&gVoice, pcm[2u*i]);
+            pair[1] = voice_round(&gVoice, pcm[2u*i + 1]);
         } else {
             pair[0] = floatToS16(pcm[2u*i]);
             pair[1] = floatToS16(pcm[2u*i + 1]);
