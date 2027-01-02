@@ -64,7 +64,8 @@ class Measurement(unittest.TestCase):
         whole = first.read_text()
         silent = re.sub(r"^(band right \S+) .*$", r"\1 -150.0 -150.0 -3.0", whole, flags=re.M)
         weak = re.sub(r"^(band left \S+) (\S+) (\S+) (\S+)$", lambda m: f"{m[1]} {float(m[2]) - 12:.2f} {float(m[3]) - 12:.2f} {m[4]}", whole, flags=re.M)
-        for text in (whole.replace("both 0, right 0", "both 480, right 480"), silent, weak, whole[:2000], "NOT DONE: the sound is off\n"):
+        cut = whole[:whole.index("TONES")] + "check done\n"
+        for text in (cut, whole.replace("both 0, right 0", "both 480, right 480"), silent, weak, whole[:2000], "NOT DONE: the sound is off\n"):
             self.assertNotIn(text, (whole, ""))
             first.write_text(text)
             self.assertNotEqual(self.run_(sys.executable, "-I", HERE / "fit.py", first).returncode, 0)
@@ -77,7 +78,7 @@ class Measurement(unittest.TestCase):
             rows = []
             for _ in range(rnd.randrange(4)):
                 kind = rnd.randrange(1, 5)
-                rows += [rnd.randrange(1, 4), kind, rnd.choice([1000, 1500, 2500, 3000, 20000, 90000]), rnd.choice([500, 707, 1000, 1900]), 0 if kind == 4 else rnd.randrange(-900, 601)]
+                rows += [rnd.randrange(1, 4), kind, rnd.choice([1000, 1500, 2500, 3000, 20000, 90000]), rnd.choice([500, 707, 1000, 1400]), 0 if kind == 4 else rnd.randrange(-900, 601)]
             numbers = [1, rnd.choice([1, 1, -1]), 0, rnd.choice([0, -200]), 500, 800, 700, len(rows) // 5] + rows
             if rnd.random() < 0.1:
                 numbers[rnd.randrange(8)] += 2000

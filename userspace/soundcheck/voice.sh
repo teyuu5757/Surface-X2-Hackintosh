@@ -14,13 +14,15 @@ taken() { sysctl -n debug.surface_voice_values | grep -q 'serial=\([1-9][0-9]*\)
 parts() { sudo -n sysctl debug.surface_voice="$1" >/dev/null || { echo "REFUSED"; exit 1; }; }
 case $1 in
 set)
-    trap 'sudo -n sysctl debug.surface_voice=0 >/dev/null; echo "broken off, the old sound is on"; exit 1' INT TERM HUP     # not looked at yet
+    trap 'sudo -n sysctl debug.surface_voice=0 >/dev/null; echo "broken off"; show; exit 1' INT TERM HUP     # not looked at yet
     sudo -n sysctl debug.surface_voice_values="$(tr -d '\n' < values.txt)" >/dev/null 2>&1 || { echo "REFUSED by the driver, the sound is as it was"; show; exit 1; }
     ./zeros & sleep 1; echo "while it plays: $(sysctl -n debug.surface_voice_values | sed 's/ set=.*//')"; wait
     taken || { parts 0; echo "REFUSED by the sound plug-in, the old sound is back"; show; exit 1; }
     echo "taken"; show;;
 old) parts 0; show;;
-new) parts "$(sed -n 's/^1 \([0-9]*\) .*/\1/p' values.txt)"; show;;
+new)
+    now=$(sysctl -n debug.surface_voice_values); taken && [ "$(echo "${now#*set=}" | cut -d' ' -f3-)" = "$(tr -d '\n' < values.txt | cut -d' ' -f3-)" ] || { echo "the driver has other values than values.txt: set.sh first"; exit 1; }
+    parts "$(sed -n 's/^1 \([0-9]*\) .*/\1/p' values.txt)"; show;;
 show) show;;
 keep)
     all=$(sysctl -n debug.surface_voice_values); line=${all#* set=}      # looked at and kept: the same

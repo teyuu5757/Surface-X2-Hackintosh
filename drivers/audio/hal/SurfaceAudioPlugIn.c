@@ -61,7 +61,8 @@ static Loudness gLoudness;      /* these two: touched by the thread that plays, 
 static Voice gVoice;
 static M8VoiceValues gValues;   /* what the driver says, as a whole */
 static unsigned gWhy;           /* 0, or why it is not taken */
-static unsigned gParts;         /* what works now */
+static unsigned gParts;         /* what works now, */
+static M8VoiceValues gUsed;     /* and with which values */
 static bool gOther;             /* something else is wanted: the sound is on its way down */
 static bool available(AudioObjectID deviceID) {
     return deviceID == kSpeakers ? (gDirections & (1u << M8Playback)) != 0 :
@@ -595,21 +596,31 @@ static unsigned voiceWanted(void) {
 }
 static void voiceTurn(void) {
     gParts = voiceWanted();
+    gUsed = gValues;
     gOther = false;
     loudness_reset(&gLoudness);
     voice_turn(&gVoice, gParts & (M8VoiceBends | M8VoiceBands), gValues.serial && !gWhy ? &gValues : NULL);
 }
-/* The speakers' sound, in place. */
-static void voicePlay(Device *dev, Float32 *pcm, UInt32 frames) {
-    static const unsigned chain = M8VoiceBends | M8VoiceBands;
-    if (voiceNews(dev, false)) {
-        const unsigned wanted = voiceWanted();
-        /* Rounding alone changes nothing that could be heard as a cut. */
-        if (!((wanted | gParts) & chain)) gParts = wanted; else gOther = true;
-    }
+static void voiceRun(Float32 *pcm, UInt32 frames) {
     const Float32 volume = gMuted ? 0.0f : gGain;
     if (gVoice.parts) voice_run(&gVoice, pcm, frames, volume); else loudness_run(&gLoudness, pcm, frames, volume);
-    if (!gOther) voice_fade(&gVoice, pcm, frames); else if (voice_leave(&gVoice, pcm, frames)) voiceTurn();
+}
+/* The speakers' sound, in place. Only what changes the filters or the limiters is a change; the rest goes on without a break. */
+static void voicePlay(Device *dev, Float32 *pcm, UInt32 frames) {
+    if (voiceNews(dev, false)) {
+        const unsigned wanted = voiceWanted(), chain = wanted & (M8VoiceBends | M8VoiceBands);
+        gOther = chain != gVoice.parts || (chain && memcmp(gValues.way, gUsed.way, sizeof(gUsed) - offsetof(M8VoiceValues, way)));
+        if (!gOther) gParts = wanted;
+    }
+    UInt32 done = 0;
+    if (gOther) {
+        done = gVoice.fade < frames ? gVoice.fade : frames;
+        voiceRun(pcm, done);
+        voice_leave(&gVoice, pcm, done);
+        if (!gVoice.fade) voiceTurn();
+    }
+    voiceRun(pcm + 2u * done, frames - done);
+    voice_fade(&gVoice, pcm + 2u * done, frames - done);
 }
 
 /* ---- IO lifecycle & realtime mix/capture -------------------------------- */
@@ -642,6 +653,9 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
         } else {
             dev->primed = false;
             if (o == kSpeakers) {
+                memset(&gValues, 0, sizeof(gValues));
+                gValues.turn = 1;               /* no finished piece has an odd number: should it just be written now, the next look takes it */
+                gWhy = VoiceFine;
                 (void)voiceNews(dev, true);
                 voiceTurn();
                 gVoice.fade = kFade;

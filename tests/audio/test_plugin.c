@@ -31,6 +31,7 @@ static void begins(void)
     memset(status, 0, sizeof(*status)); memset(&client, 0, sizeof(client));
     status->running = 1;
     d->status = status; d->client = &client; d->samples = ring; d->cursor = 0; d->users = 1;
+    memset(&gValues, 0, sizeof(gValues)); gValues.turn = 1; gWhy = VoiceFine;
     (void)voiceNews(d, true); voiceTurn(); gVoice.fade = kFade;             /* as in StartIO */
 }
 static void plays(unsigned from, unsigned to)
@@ -74,6 +75,26 @@ int main(void)
     /* The switch: back to the old sound, which is the very same again once what it remembers has gone. */
     give(good, 5, 0); plays(41, Pieces); assert(!gVoice.parts);
     for (unsigned i = 2 * Piece * 150; i < 2 * Piece * Pieces; ++i) assert(abs(heard[i] - old[i]) <= 1);
+    /* Every size of a piece: a change takes 20 ms and not a whole piece, and saying the same again, rounding, or the chip's part is none. */
+    for (unsigned piece = 1; piece <= 4096; piece = piece * 3 + 1) {
+        static float pcm[2 * 4096];
+        unsigned quiet = 0, longest = 0;
+        give(good, 6, 0); begins(); gDevices[M8Playback].cursor = 0;
+        for (unsigned at = 0, n = 0; at < 48000; at += piece, ++n) {
+            if (at < 24000 && at + piece >= 24000) give(good, 6, M8VoiceBands);
+            if (at > 30000) give(good, 6 + n % 2, M8VoiceBands | (n % 3 ? M8VoiceRound : M8VoiceSecond));
+            for (unsigned i = 0; i < piece; ++i) pcm[2 * i] = pcm[2 * i + 1] = 0.1f;
+            for (unsigned i = 0; i < piece; ++i) pcm[2 * i] = pcm[2 * i + 1] = (float)(0.1 * sin(2 * M_PI * 1000 * (at + i) / 48000));
+            voicePlay(&gDevices[M8Playback], pcm, piece);
+            for (unsigned i = 0; i < piece; ++i) { if (fabsf(pcm[2 * i]) < 0.02f) ++quiet; else quiet = 0; if (at + i > 4000 && quiet > longest) longest = quiet; }
+        }
+        assert(longest < 2 * kAhead + 300);         /* what the two limiters hold back, and the fades around it */
+    }
+    /* A page that is just being written when somebody begins: nothing of the sound before is left, and it is read with the next piece. */
+    give(good, 8, M8VoiceAll); begins(); assert(gVoice.parts == 3);
+    memset(values, 0, sizeof(*values)); values->turn = 3; begins(); assert(!gVoice.parts && !gParts);
+    *values = good; values->serial = 9; values->parts = M8VoiceAll; values->turn = 4; plays(0, 2); assert(gVoice.parts == 3 && client.voiceSerial == 9);
+    memset(values, 0, sizeof(*values));
     /* Rounding alone goes without a break. */
     give(none, 0, M8VoiceRound); begins(); plays(0, Pieces); for (unsigned i = 0; i < 2 * Piece * Pieces; ++i) assert(abs(heard[i] - old[i]) <= 2);
     /* Never beyond the ceiling, in all of it. */

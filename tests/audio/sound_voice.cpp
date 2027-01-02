@@ -19,13 +19,13 @@ int main(int argc, char **argv)
     assert(!v.take((good + "\n").c_str()) && v.values.serial == 2);
     // Each number beyond its limit, and then nothing has changed.
     const struct { unsigned at; const char *to; } bad[] = {{1, "2"}, {2, "16"}, {2, "-1"}, {3, "0"}, {3, "2"}, {4, "-2"}, {5, "1"}, {6, "-601"}, {7, "501"}, {7, "99"}, {8, "945"}, {9, "199"}, {10, "17"}, {10, "-1"}, {11, "0"}, {11, "4"},
-                                                             {12, "0"}, {12, "5"}, {13, "999"}, {13, "160001"}, {14, "299"}, {14, "4001"}, {15, "1"}, {20, "601"}, {20, "-1201"}, {5, "x"}, {5, ""}, {5, "1.5"}, {5, "0x1"}, {13, "99999999"}};
+                                                             {12, "0"}, {12, "5"}, {13, "999"}, {13, "160001"}, {14, "299"}, {14, "2001"}, {15, "1"}, {20, "601"}, {20, "-1201"}, {5, "x"}, {5, ""}, {5, "1.5"}, {5, "0x1"}, {13, "99999999"}};
     for (const auto &b : bad) {
         std::string text; unsigned n = 0;
         for (size_t at = 0; at <= good.size();) { const size_t end = good.find(' ', at) == std::string::npos ? good.size() : good.find(' ', at); if (n++) text += " "; text += n == b.at ? std::string(b.to) : good.substr(at, end - at); at = end + 1; }
         assert(v.take(text.c_str()) && v.values.serial == 2 && line(v) == good);
     }
-    for (const char *t : {"", " ", "1", "1 7", "2 7 1 1 0 0 500 800 700 0", "1 7 1 1 0 0 500 800 700 1", "1 7 1 1 0 0 500 800 700 0 0", "1 7 1 1 0 0 500 800 700 0;", "1 7 1 1 0 0 500 800 700 1 3 2 30000 2100 100", "1 7 1 1 0 0 500 800 700 1 3 2 1400 1000 100"})
+    for (const char *t : {"", " ", "1", "1 7", "2 7 1 1 0 0 500 800 700 0", "1 7 1 1 0 0 500 800 700 1", "1 7 1 1 0 0 500 800 700 0 0", "1 7 1 1 0 0 500 800 700 0;", "1 7 1 1 0 0 500 800 700 1 3 4 30000 1501 0", "1 7 1 1 0 0 500 800 700 9 1 2 9000 900 -9 1 2 9000 900 -9 1 2 9000 900 -9 1 2 9000 900 -9 1 2 9000 900 -9 1 2 9000 900 -9 1 2 9000 900 -9 1 2 9000 900 -9 1 2 9000 900 -9", "1 7 1 1 0 0 500 800 700 1 3 2 1400 1000 100"})
         assert(v.take(t) && line(v) == good);
     assert(!v.take("1 0 1 1 0 0 500 800 700 0") && !v.parts && v.values.serial == 3);
     // Nonsense of every kind.
@@ -38,7 +38,7 @@ int main(int argc, char **argv)
     }
     // All sixteen sections fit into the room for the line.
     std::string many = "1 15 -1 -1 -600 -600 500 944 944 16";
-    for (unsigned i = 0; i < 16; ++i) many += " 3 2 160000 4000 -1200";
+    for (unsigned i = 0; i < 16; ++i) many += (i < 8 ? " 1 2 160000 2000 -1200" : " 2 2 160000 2000 -1200");
     assert(!v.take(many.c_str()) && line(v) == many && many.size() + 1 < SoundVoice::room);
     // The number of a set is never 0, which means none.
     v.values.serial = ~0u; assert(!v.take(good.c_str()) && v.values.serial == 1);
