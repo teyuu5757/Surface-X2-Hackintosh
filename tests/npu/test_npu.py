@@ -134,7 +134,7 @@ class Npu(unittest.TestCase):
         # Nobody else names one of them.
         users = [p for folder in ("drivers", "platform") for p in (ROOT / folder).rglob("*") if p.suffix in (".h", ".cpp") and re.search(r'"(?:cx|mxc|mmcx)\.lvl"', code(p.relative_to(ROOT)))]
         # The GPU's processor has a voice of its own: its driver only tells it the levels.
-        self.assertEqual(sorted(p.name for p in users), ["GpuProtocol.h", "NpuStart.h", "RailVotes.h", "VideoPower.h"])
+        self.assertEqual(sorted(p.name for p in users), ["GpuProtocol.h", "NpuStart.h", "RailVotes.h", "SupplyStep.h", "VideoPower.h"])
         self.assertNotIn("powerVote", code("drivers/gpu/GpuProtocol.h"))
 
     def test_engine_order(self):

@@ -117,6 +117,7 @@ template<class Board> struct Trial {
     int plugged(unsigned i, bool tell = true)
     {
         if (!powered(port[i].usb30Gdscr)) return -1;
+        if (b.rests(i)) return 0;       // it stands and would say just that; it is not read, for its supply may be low (drivers/usb/UsbSupply.h). take() waits until it is back
         const auto usb = i ? Board::Usb1 : Board::Usb0;
         const uint32_t first = b.get(usb, 0), count = b.get(usb, 4) >> 24;
         if (first == UINT32_MAX || (first & 255) < 0x20 || !count || count > 8) return -1;

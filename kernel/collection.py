@@ -54,6 +54,7 @@ UPSTREAM = "third_party/snapdragon-hackintosh/stage1-kc/"
 PARTS = {
     "SurfaceAudio": [UPSTREAM + "native-display/" + name + ".c" for name in ("QcomMdt", "QcomSmem", "QcomSmp2p", "QcomGlink", "QcomRpmh", "QcomQrtr", "X1EFastRpcCore")]
                     + [UPSTREAM + "native-audio/X1EGpr.c", "drivers/audio/SurfaceReach.c", "drivers/audio/Codec.cpp"],
+    "SurfacePlatform": [UPSTREAM + "native-display/QcomRpmh.c"],
     "SurfaceCPU": [UPSTREAM + "native-display/QcomRpmh.c"],
     "SurfaceCamera": [UPSTREAM + "native-display/QcomRpmh.c", "drivers/touch/i2c-hid/geni-i2c.c"],
     "SurfaceNpu": [UPSTREAM + "native-display/" + name + ".c" for name in ("QcomMdt", "QcomSmem", "QcomSmp2p", "QcomGlink", "QcomRpmh")] + ["drivers/npu/Wishes.c", UPSTREAM + "native-cdsp/X1ECdspCore.c"],

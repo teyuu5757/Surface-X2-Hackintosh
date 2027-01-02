@@ -24,6 +24,7 @@ template<class Board, class Fill> bool powerVote(Board &b, const uint32_t *addre
         b.set(Board::Rsc, offset, b.get(Board::Rsc, offset) | 1u << box);       // that it is done can be seen only if it may interrupt
         for (unsigned i = 0; i < n; ++i) b.set(Board::Rsc, offset + w[i].offset, w[i].value);
         for (unsigned i = 0; i < 2000 && !(done = b.get(Board::Rsc, offset + l.irq_status) >> box & 1); ++i) b.pause(50);
+        done = done || b.get(Board::Rsc, offset + l.irq_status) >> box & 1;      // the last pause may have brought it
         const unsigned m = qcom_rpmh_finish(&l, box, w, 24);
         for (unsigned i = 0; i < m; ++i) b.set(Board::Rsc, offset + w[i].offset, w[i].value);
         b.set(Board::Rsc, offset, b.get(Board::Rsc, offset) & ~(1u << box));

@@ -141,6 +141,9 @@ public:
     IOUSBHostDevice *opaque299_226219(unsigned, unsigned short, unsigned) override;
 #endif
     uint32_t XHCI_DESIRED_POWER() override { return 3; }
+#if M5_PORT == 3
+    IOReturn setPowerState(unsigned long, IOService *) override;        // UsbRestDriver.h
+#endif
     uint64_t XHCI_READ64(void *base, uint32_t offset) override
     {
         auto *r = static_cast<volatile uint32_t *>(base) + offset / 4;
@@ -186,18 +189,32 @@ static bool startsFromDisk()
 }
 #endif
 #if M5_PORT == 3
-// GCC's page of the port, only read.
-static bool powered(bool second)
+// GCC's page of the port, only read. Two words of it; all ones if it cannot be.
+static void readGcc(bool second, unsigned one, unsigned two, unsigned &a, unsigned &b)
 {
     const uint64_t page = second ? 0x1e2000 : 0x13f000;
-    const unsigned gdsc = second ? 0x10 : 0x1c, clock = second ? 0x24 : 0x30;
+    a = b = ~0u;
     auto *m = IOMemoryDescriptor::withPhysicalAddress(page, 4096, kIODirectionIn);
     auto *map = m ? m->createMappingInTask(kernel_task, 0, kIOMapAnywhere | kIOMapInhibitCache | kIOMapReadOnly) : nullptr;
     OSSafeReleaseNULL(m);
-    if (!map) return false;
+    if (!map) return;
     auto *gcc = reinterpret_cast<const volatile uint32_t *>(map->getVirtualAddress());
-    const unsigned power = gcc[gdsc / 4], main = gcc[clock / 4];
+    a = gcc[one / 4];
+    b = gcc[two / 4];
     map->release();
+}
+// Where the controller's main clock comes from and by what it is divided (gcc-glymur.c: gcc_usb30_prim/sec_master_clk_src, the word behind the command): bits 8 to 10, 0 for the
+// crystal's 19.2 MHz; bits 0 to 4, twice the divider less one.
+static unsigned mainClock(bool second)
+{
+    unsigned command, source;
+    readGcc(second, second ? 0x3c : 0x4c, second ? 0x40 : 0x50, command, source);
+    return source;
+}
+static bool powered(bool second)
+{
+    unsigned power, main;
+    readGcc(second, second ? 0x10 : 0x1c, second ? 0x24 : 0x30, power, main);
     IOLog("Surface M5 URS%u gdsc=%x clock=%x on=%u\n", second, power, main, m5_powered(power, main));
     return m5_powered(power, main);
 }
@@ -560,6 +577,11 @@ static uint64_t uptimeNs()
 #endif
 #if M5_PORT == 3
 #include "UsbRestDriver.h"
+IOReturn SurfaceXHCI::setPowerState(unsigned long to, IOService *device)
+{
+    if (to > UsbRestPort::Rest::suspended) UsbRestDriver::starts(this);
+    return AppleUSBXHCI::setPowerState(to, device);
+}
 #endif
 void SurfaceHost::service(void *object, wait_result_t)
 {
@@ -833,7 +855,8 @@ extern "C" kern_return_t surface_host_start(kmod_info_t *, void *)
 #if M5_PORT == 3
     sysctl_register_oid(&sysctl__debug_surface_m5_urs1);
     UsbRestDriver::guard = IOLockAlloc();
-    if (UsbRestDriver::guard) sysctl_register_oid(&sysctl__debug_surface_usb_rest);
+    UsbRestDriver::rail = IOLockAlloc();
+    if (UsbRestDriver::guard && UsbRestDriver::rail) sysctl_register_oid(&sysctl__debug_surface_usb_rest);
 #endif
     return KERN_SUCCESS;
 }
