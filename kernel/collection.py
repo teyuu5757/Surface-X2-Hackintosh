@@ -192,7 +192,7 @@ def inputs(port, aes_probe=False, aes_compat=False, *, display=False, desktop=Fa
         add("platform/acpi", "SamAcpi.h TabletAcpi.h")
         add("platform/handoff", "ProbeRecord.h ProbePath.h ProbeFile.h ProbeEfi.h ProbeKernel.h ExactWindow.h WifiRam.h WifiReserve.h WifiHandoff.h PowerOff.h")
         add("platform/sam", "SurfaceSAM.cpp Sam.h Cover.h Uart.h UartKernel.h")
-        add("drivers/battery", "ChargeLimit.h SmcKeys.h AppleSmcABI.h SurfaceSMC.h")
+        add("drivers/battery", "ChargeLimit.h ChargeDesk.h SmcKeys.h AppleSmcABI.h SurfaceSMC.h")
         add("drivers/cover", "CoverDevice.h CoverMail.h")
         add("platform/smmu", "WifiStage2.h")
         add("boot", "SamBoot.h patches/surface-sam/0001-sam-evidence.patch")

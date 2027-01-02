@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// 27.3-1.1.12. What was last said between the driver and the video unit's firmware, for the journal when that has stopped. It has done so three times since December, out of some
+// 27.3-1.1.13. What was last said between the driver and the video unit's firmware, for the journal when that has stopped. It has done so three times since December, out of some
 // 2200 films that were opened, each time beside a running one and between the new film's START and its first answer, with an access to address 0x10 of its own (0x5000003).
 // No content: when, for which film, which message. With the lock. Who includes this has snprintf().
 #pragma once

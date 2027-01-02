@@ -31,6 +31,7 @@ struct Limit {
     enum Way : unsigned { Own, User, None };
     enum : unsigned { Strange = 100 };                          // ERROR: an answer of another form
     static constexpr unsigned least = 50, most = 80, below = 5, every = 300000;       // EVERY: milliseconds between two looks at what has not been changed by us
+    static constexpr unsigned silences = 5, looks = 8, between = 50;    // so often it may be silent at first; so often it is asked whether it has done it, so many milliseconds apart
     unsigned state = Unasked, error = 0, status = 0, ways = 0, way = 0, before = 0, percent = 0;
     unsigned missed = 0, sent = 0, at = 0, size = 0;
     uint8_t raw[16]{};                                          // the last answer as it came
@@ -40,10 +41,12 @@ struct Limit {
     static constexpr unsigned aim(Wish w) { return w.percent == 100 ? 0 : w.percent; }
     unsigned now() const { return state == Known && way == User ? percent : 0; }         // the limit that holds, 0: none
     bool agrees(Wish w) const { return state == Known && takes(w.percent) && aim(w) == now(); }
+    // Neither yes nor no: the SAM has not said anything yet, or may be told as soon as its first answer is on the disk.
+    bool undecided(Wish w, bool may, bool kept) const { return state == Unasked || (state == Known && may && !kept && !off && w.any && takes(w.percent) && !agrees(w)); }
     // On the charger, near the limit or above it, and not charged: that is why.
     bool holds(bool external, bool charging, unsigned pct) const { return external && !charging && now() && pct + below >= now(); }
 
-    // IO: ask(bytes, room, got) and set(percent, status), 0 or an error. By the thread that talks to the SAM, each round. MAY: something may be sent, and KEPT. True: there is news.
+    // IO: ask(bytes, room, got) and set(percent, status), 0 or an error; pause(ms). By the thread that talks to the SAM, each round. MAY: something may be sent, and KEPT. True: there is news.
     template<class IO> bool step(IO &io, Wish wish, bool may, bool kept, unsigned ms)
     {
         if (state == Without) return false;
@@ -55,21 +58,25 @@ struct Limit {
         if (old && !takes(old)) return news;
         ++sent;
         const unsigned why = io.set(aim(wish), status);
-        if (!again(io, ms) || !agrees(wish)) {
+        if (!comes(io, ms, aim(wish))) {
             const unsigned said = status;
             off = true;
             (void)io.set(old, status);
-            (void)again(io, ms);
+            (void)comes(io, ms, old);
             status = said;
         }
         if (why) error = why;                                   // also if it was done: then the answer alone is missing
         return true;
     }
 private:
-    // After something has been sent, until there is an answer.
-    template<class IO> bool again(IO &io, unsigned ms)
+    // After something has been sent, until the SAM says that it is so. Whether it says so at once is not known, and powerd does not ask a second time.
+    template<class IO> bool comes(IO &io, unsigned ms, unsigned to)
     {
-        for (unsigned i = 0; i < 3; ++i) { (void)look(io, ms); if (!error) return true; }
+        for (unsigned i = 0; i < looks; ++i) {
+            if (i) io.pause(between);
+            (void)look(io, ms);
+            if (!error && now() == to) return true;
+        }
         return false;
     }
     static bool known(const uint8_t (&b)[16], unsigned n)
@@ -87,8 +94,8 @@ private:
         if (got) { size = got; for (unsigned i = 0; i < sizeof(raw); ++i) raw[i] = b[i]; }
         if (!error && !known(b, got)) error = Strange;
         if (error) {
-            // At first it is asked twice. Later what is known stays so.
-            if (state == Unasked && ++missed < 2) return false;
+            // At first it may be silent for some time, or answer once in another way. Later what is known stays so.
+            if (state == Unasked && ++missed < (error == Strange ? 2 : silences)) return false;
             if (state == Unasked) state = Without;
             return state != was;
         }
