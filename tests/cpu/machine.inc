@@ -147,7 +147,14 @@ struct Machine {
 static Machine hw;
 static void (*passes)(unsigned us);      // the wallpaper (wallpaper.inc) in place of an even load
 static void IODelay(unsigned n) { passes ? passes(n) : hw.pass(n); }
-static void IOSleep(unsigned n) { passes ? passes(n * 1000) : hw.pass(uint64_t(n) * 1000); }
+static int onCore = 3;              // the driver's thread is there
+// A core that does not take the first call after the first level was set, and does it so many microseconds later, or never (~0). Until then it still has the address.
+static struct Late { int core = -1; unsigned after = 0; void (*f)(void *) = nullptr; void *p = nullptr; uint64_t at = 0; bool over = false; } late;
+static void IOSleep(unsigned n)
+{
+    passes ? passes(n * 1000) : hw.pass(uint64_t(n) * 1000);
+    if (late.f && hw.us >= late.at) { const auto f = late.f; late.f = nullptr; onCore = late.core; f(late.p); onCore = 3; }
+}
 struct IOLock { bool held; } static theLocks[8];
 static unsigned lockCount;
 static IOLock *IOLockAlloc() { return &theLocks[lockCount++ % 8]; }
@@ -165,7 +172,6 @@ struct sched_perfcontrol_callbacks { unsigned long version; sched_perfcontrol_cs
 static sched_perfcontrol_callbacks heard;
 static unsigned registered;
 static void sched_perfcontrol_register_callbacks(sched_perfcontrol_callbacks *c, unsigned long size) { assert(!size && (!c || (c->version == 5 && c->csw))); heard = c ? *c : sched_perfcontrol_callbacks{}; hw.listens = c; registered += c != nullptr; }
-static int onCore = 3;              // the driver's thread is there
 static void thread_wakeup(void *) {}
 static uint64_t mach_absolute_time() { return hw.us * 192 / 10; }
 static bool PE_parse_boot_argn(const char *, void *, unsigned) { return false; }

@@ -127,6 +127,8 @@ static kern_return_t cpu_xcall(int n, void (*f)(void *), void *p)
     assert(n >= 0 && n < 12 && n != 3 && f && p);       // without a parameter the kernel stops (cpu_xcall_internal()); and the core that asks is not called
     if (hw.what == Machine::DeadCore && n == 9 && hw.rings) return KERN_SUCCESS;     // it never does it
     if (n < 6 && hw.mute) { --hw.mute; return KERN_FAILURE; }
+    assert(!late.f || n != late.core);                  // it would answer both at once, with the clock from before
+    if (n == late.core && hw.sets && !late.over) { late.over = true; late.f = f; late.p = p; late.at = late.after == ~0u ? ~0ull : hw.us + late.after; return KERN_SUCCESS; }
     onCore = n;
     hw.us += hw.listens;
     f(p);
@@ -345,6 +347,13 @@ int main(int argc, char **argv)
     run(M::Lowered, nullptr, 80, [] { assert(hw.raises == 1 && SAYS("cpuraised n=0 why=0 status=0 was=0 now=18") && SAYS("cpu state=6") && SAYS("cputrial n=0 place=18 want=3417 back=18 slow=34")); });
     // The kernel's account is not what it was taken for; a core that does not answer.
     run(M::Garbage, nullptr, 80, [] { assert(SAYS("cpu state=5 step=3 why=19") && SAYS("cpuaccount core=") && !surface6::Told::on && surface6::Told::turns == 2 && hw.level[0] == 16 && hw.level[1] == 13); });
+    // 27.3-1.1.17. A core that says nothing for 100 ms while the first levels are tried: its group gets the level of the start back and is left alone, the other one is governed. What it says later counts for
+    // nothing, and it is not asked again before.
+    late = {4, 300000};
+    run(M::Good, nullptr, 130, [] { assert(SAYS("cpuruns first=0 second=1 nofast=0 why=20") && hw.mhz(0) == 3072 && !late.f && !SAYS("cpu state=5") && SAYS("cpuclock round=4")); });
+    late = {4, ~0u};
+    run(M::Good, nullptr, 130, [] { assert(SAYS("cpuruns first=0 second=1 nofast=0 why=20") && hw.mhz(0) == 3072 && hw.mhz(6) >= 3400 && late.f && SAYS("cpu state=5 step=4 why=20")); });      // and a minute later it is over, as before
+    late = {};
     run(M::DeadCore, nullptr, 80, [] { assert(SAYS("cpu state=5 step=1 why=20") && hw.trail == "ask end" && !hw.sets); });
     // On the battery with much to do: the highest levels, as on the mains.
     run(M::OnBattery, nullptr, 80, [] { assert(SAYS("supply=1") && hw.level[0] == 18 && hw.level[1] == 17 && surface6::mostNeed == 4032); });
