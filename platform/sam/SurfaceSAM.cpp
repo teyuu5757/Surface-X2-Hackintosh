@@ -400,6 +400,9 @@ private:
     bool ready;                         // the battery is looked after in a sleep
     bool closing, sooner;               // the battery is empty, and the system has been asked to shut down; it cannot
     uint64_t diskHold;                  // SleepHold.h
+    uint64_t seenTicks, seenUs;         // both clocks and the looks at the last round; UNWATCHED: the system has slept, and nobody has looked at the battery
+    unsigned seenLooks;
+    bool unwatched;
     bool diskUsed;
     unsigned proofs, naps;              // tries of the look while awake; how many sleeps have been told of
     charge::SleepLook sleeper;          // of the processor that asks while all the others stand still
@@ -416,7 +419,7 @@ OSDefineMetaClassAndStructors(SurfaceSAM, IOService)
 
 // sysctl debug.surface_sam_pace (PaceSwitch.h): 2 with the serial engine's interrupt.
 static SurfaceSAM *paced;
-static uint64_t counter() { uint64_t v; __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(v)); return v; }          // goes on in a sleep, unlike the system's time
+static uint64_t counter() { uint64_t v; __asm__ volatile("isb\n mrs %0, cntpct_el0" : "=r"(v)); return v; }          // goes on in a sleep, unlike the system's time
 static uint64_t frequency() { uint64_t v; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(v)); return v; }
 
 // The battery with two questions at the most, and without a thread's sleep (StillRegisters). WHOLE: also with a charger, for which its being there says enough otherwise. Only when the driver's thread has nothing
@@ -597,9 +600,12 @@ __attribute__((noinline)) void SurfaceSAM::watchSleep(const sam::Sample *v)
     if (!shared) return;
     bool proven = __atomic_load_n(&shared->nap, __ATOMIC_RELAXED) != nullptr;
     if (v && !proven) {
+        // The clock of the look has to go, too. In 27.3-1.1.21 and 1.1.22 it stood still, and no look was ever due.
+        const uint64_t from = counter();
         const auto r = ask(true);
-        proven = r.read && r.external == v->external && r.percent <= v->percent + 1 && v->percent <= r.percent + 1;
-        if (++proofs <= 3) platform.line("Surface M64 napproof n=%u read=%u external=%u pct=%u was=%u at=%u\n", proofs, unsigned(r.read), unsigned(r.external), r.percent, v->percent, surface6::uptimeMs());
+        const uint64_t us = (counter() - from) * 1000000 / frequency();
+        proven = r.read && r.external == v->external && r.percent <= v->percent + 1 && v->percent <= r.percent + 1 && us >= 100 && us < 1000000;
+        if (++proofs <= 3) platform.line("Surface M64 napproof n=%u read=%u external=%u pct=%u was=%u us=%u at=%u\n", proofs, unsigned(r.read), unsigned(r.external), r.percent, v->percent, unsigned(us), surface6::uptimeMs());
         if (proven) __atomic_store_n(&shared->nap, &SurfaceSAM::nap, __ATOMIC_RELEASE);
     }
     if (const bool used = surface6::SleepHold::diskInUse(); used != diskUsed) {
@@ -609,7 +615,17 @@ __attribute__((noinline)) void SurfaceSAM::watchSleep(const sam::Sample *v)
             platform.line("Surface M64 napdisk used=%u at=%u\n", unsigned(used), surface6::uptimeMs());
         }
     }
-    const bool may = v && proven && !closing && __atomic_load_n(&x1e_sleep_woken_fn, __ATOMIC_RELAXED);
+    // And a sleep in which nobody has looked was the last one of this start. How long it was: the processors' clock goes on in it, the system's does not.
+    const uint64_t ticks = counter(), us = surface6::uptimeUs();
+    const int64_t slept = seenTicks ? int64_t((ticks - seenTicks) / frequency()) - int64_t((us - seenUs) / 1000000) : 0;
+    if (slept > 3 * int(charge::SleepLook::firstS) + 4 && sleeper.looks == seenLooks && !unwatched) {
+        unwatched = true;
+        platform.line("Surface M64 napunwatched seconds=%u sleeps=%u looks=%u at=%u\n", unsigned(slept), sleeper.sleeps, sleeper.looks, surface6::uptimeMs());
+    }
+    seenTicks = ticks;
+    seenUs = us;
+    seenLooks = sleeper.looks;
+    const bool may = v && proven && !unwatched && !closing && __atomic_load_n(&x1e_sleep_woken_fn, __ATOMIC_RELAXED);
     if (may != ready && surface6::SleepHold::set(__atomic_load_n(&shared->batteryHold, __ATOMIC_ACQUIRE), !may)) {
         __atomic_store_n(&ready, may, __ATOMIC_RELAXED);
         platform.line("Surface M64 napready ready=%u answers=%u at=%u\n", unsigned(may), unsigned(v != nullptr), surface6::uptimeMs());
