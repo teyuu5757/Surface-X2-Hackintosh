@@ -147,6 +147,8 @@ struct Machine {
 static Machine hw;
 static void (*passes)(unsigned us);      // the wallpaper (wallpaper.inc) in place of an even load
 static void IODelay(unsigned n) { passes ? passes(n) : hw.pass(n); }
+static void *IOMallocData(size_t n) { return malloc(n); }
+static void IOFreeData(void *p, size_t) { free(p); }
 static int onCore = 3;              // the driver's thread is there
 // A core that does not take the first call after the first level was set, and does it so many microseconds later, or never (~0). Until then it still has the address.
 static struct Late { int core = -1; unsigned after = 0; void (*f)(void *) = nullptr; void *p = nullptr; uint64_t at = 0; bool over = false; } late;
@@ -310,7 +312,9 @@ enum processor_reason_t : unsigned { REASON_NONE, REASON_CLPC_USER = 7 };
 // The last but two of what it is given is who serves it, and nobody asks here: floor() in machine_main.inc does.
 struct sysctl_oid;
 struct sysctl_req { const int *newptr; int got; };
-#define SYSCTL_OUT(r, p, n) ((r)->got = *(p), 0)
+static std::string sysctlSaid;       // the last text
+static int SYSCTL_OUT(sysctl_req *r, const int *p, size_t) { r->got = *p; return 0; }
+static int SYSCTL_OUT(sysctl_req *, const char *p, size_t n) { assert(n == strlen(p) + 1); sysctlSaid = p; return 0; }
 #define SYSCTL_IN(r, p, n) (*(p) = *(r)->newptr, 0)
 #define SYSCTL_OID_MANUAL(parent, number, name, ...) static int sysctl__debug_##name
 static void sysctl_register_oid(int *) {}

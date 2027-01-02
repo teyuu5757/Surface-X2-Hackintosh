@@ -28,8 +28,11 @@
 namespace surface6 {
 template<class Io> struct IdleClock {
     static constexpr unsigned groups = 2, each = 6, cores = groups * each;
-    // THE LIMIT: so long a group must have rested the last time, in microseconds. What one change costs is measured by build/surface-m7/team-b-quiet/step.sh.
-    static constexpr unsigned restUs = 2000;
+    // THE LIMIT: so long a group must have rested the last time, in microseconds. What one change costs is measured by build/surface-m7/team-b-quiet/step.sh. debug.surface_idle_rest sets another one until the
+    // next start, to see what comes of it.
+    static constexpr unsigned restUs = 2000, restLeast = 200, restMost = 20000;
+    // How long the groups rested, for the sysctl: up to so many microseconds, and the last beyond it.
+    static constexpr unsigned bins = 7, upTo[bins - 1] = {100, 250, 500, 1000, 2000, 4000};
     enum Why : unsigned { Fine, Unheard };          // UNHEARD: a group had work and nobody had said so
 
     struct Group {
@@ -38,30 +41,38 @@ template<class Io> struct IdleClock {
         unsigned target = 0, lowest = 0, written = 0;   // names of levels: what the driver wants, where it falls to, what the power processor was told last
         bool may = false;                           // it may fall: set by the driver
         uint64_t from = 0, last = 0, low = 0;       // since when it has no work; how long the last such time was; how long it stood at the lowest, added up
+        uint64_t longest = 0;                       // the longest time without work since the beginning
         unsigned falls = 0, backs = 0, repaired = 0;
+        uint64_t seen = 0;                          // LAST at the look before
+        unsigned lasts[bins] = {};                  // what LAST was at the looks, each time once: a sample, for the call itself has no time for it
     } group[groups];
     Io io{};
     // Written by the core itself alone, also at a new beginning, for a late call may just be reading it; each in a line of the cache of its own. SAID: what it has said last, the ROUND and whether it
     // has no work. A word of an earlier round is none.
-    struct alignas(64) Core { unsigned said = 0, inside = 0; } core[cores];
+    // RESTS, WORKS: how often it has said that it has no work, and that it has some.
+    struct alignas(64) Core { unsigned said = 0, inside = 0, rests = 0, works = 0; } core[cores];
     alignas(64) unsigned open = 0;
     unsigned round = 0;                             // two more at each beginning
     uint64_t base = 0;
-    uint64_t rest = 0;                              // RESTUS in the clock's ticks
+    uint64_t rest = 0;                              // the limit in the clock's ticks
+    unsigned ms = 1;                                // those in a millisecond
     unsigned why = Fine;
 
     // Before the first call comes, and nobody is inside. Who works is not known: all do, until they say that they are idle.
     void begin(unsigned ticksInMs, uint64_t now)
     {
-        rest = uint64_t(ticksInMs) * restUs / 1000;
+        ms = ticksInMs;
+        limit(restUs);
         base = now;
         io.between(0);
-        for (auto &g : group) { __atomic_store_n(&g.working, (1u << each) - 1, __ATOMIC_RELAXED); g.from = g.last = 0; }
+        for (auto &g : group) { __atomic_store_n(&g.working, (1u << each) - 1, __ATOMIC_RELAXED); g.from = g.last = g.longest = g.seen = 0; }
         io.between(0);
         __atomic_store_n(&round, round + 2, __ATOMIC_RELEASE);
         io.between(0);
         __atomic_store_n(&open, 1u, __ATOMIC_SEQ_CST);
     }
+    void limit(unsigned us) { __atomic_store_n(&rest, uint64_t(ms) * us / 1000, __ATOMIC_RELAXED); }
+    unsigned us(uint64_t ticks) const { const uint64_t n = ticks * 1000 / ms; return n < ~0u ? unsigned(n) : ~0u; }
     void end() { __atomic_store_n(&open, 0u, __ATOMIC_SEQ_CST); }
     // After END, and when the scheduler has been told that nobody listens.
     bool empty() const
@@ -79,7 +90,12 @@ template<class Io> struct IdleClock {
         io.between(0);
         __atomic_store_n(&c.inside, 1u, __ATOMIC_SEQ_CST);
         io.between(1);
-        if (__atomic_load_n(&open, __ATOMIC_SEQ_CST) && now > base) { __atomic_store_n(&c.said, word, __ATOMIC_RELAXED); step(cpu, none, now); }
+        if (__atomic_load_n(&open, __ATOMIC_SEQ_CST) && now > base) {
+            __atomic_store_n(&c.said, word, __ATOMIC_RELAXED);
+            unsigned &often = none ? c.rests : c.works;
+            __atomic_store_n(&often, often + 1, __ATOMIC_RELAXED);
+            step(cpu, none, now);
+        }
         __atomic_store_n(&c.inside, 0u, __ATOMIC_RELEASE);
     }
     // By the driver, with interrupts off. Another level: written now, or when there is work again if the group has fallen.
@@ -110,13 +126,19 @@ template<class Io> struct IdleClock {
         lock(g);
         const unsigned works = __atomic_load_n(&g.working, __ATOMIC_SEQ_CST);
         bool right = true;
+        if (g.last != g.seen) {
+            g.seen = g.last;
+            unsigned i = 0;
+            while (i + 1 < bins && us(g.last) > upTo[i]) ++i;
+            ++g.lasts[i];
+        }
         if (g.written != g.target) {
             if (works) { ++g.repaired; put(g, g.target); }
             // Idle since before the last look, and a core has worked in between.
             else if (busy >= 25 && g.from && now > g.from && now - g.from > window + window / 4) { right = false; why = Unheard; g.may = false; put(g, g.target); }
         }
         // Idle for long enough by now, though the time before was short.
-        else if (!works && g.may && g.target != g.lowest && g.from && now > g.from && now - g.from >= rest) { ++g.falls; put(g, g.lowest); }
+        else if (!works && g.may && g.target != g.lowest && g.from && now > g.from && now - g.from >= __atomic_load_n(&rest, __ATOMIC_RELAXED)) { ++g.falls; put(g, g.lowest); }
         unlock(g);
         return right;
     }
@@ -133,11 +155,11 @@ private:
         const unsigned works = __atomic_load_n(&g.working, __ATOMIC_SEQ_CST);
         io.between(4);
         if (works) {
-            if (g.from) { g.last = now > g.from ? now - g.from : 0; g.from = 0; }
+            if (g.from) { g.last = now > g.from ? now - g.from : 0; g.from = 0; if (g.last > g.longest) g.longest = g.last; }
             if (g.written != g.target) { g.low += g.last; ++g.backs; put(g, g.target); }
         } else {
             if (!g.from) g.from = now ? now : 1;
-            if (g.may && g.last >= rest && g.written != g.lowest && g.target != g.lowest) { ++g.falls; put(g, g.lowest); }
+            if (g.may && g.last >= __atomic_load_n(&rest, __ATOMIC_RELAXED) && g.written != g.lowest && g.target != g.lowest) { ++g.falls; put(g, g.lowest); }
         }
         unlock(g);
     }

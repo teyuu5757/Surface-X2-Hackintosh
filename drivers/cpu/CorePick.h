@@ -69,6 +69,19 @@ static int idleSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
     __atomic_store_n(&idleWanted, wanted, __ATOMIC_RELAXED);
     return 0;
 }
+// "sysctl debug.surface_idle_rest": how long a group must have rested the last time, in microseconds (IdleClock.h, THE LIMIT). For measuring; a start takes IdleClock::restUs again.
+static int idleRest = 2000;
+static int restSwitch(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    const int now = __atomic_load_n(&idleRest, __ATOMIC_RELAXED);
+    int wanted = 0, err = SYSCTL_OUT(req, &now, sizeof(now));
+    if (err || !req->newptr) return err;
+    if ((err = SYSCTL_IN(req, &wanted, sizeof(wanted)))) return err;
+    if (wanted < 200 || wanted > 20000) return EINVAL;
+    __atomic_store_n(&idleRest, wanted, __ATOMIC_RELAXED);
+    return 0;
+}
+SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_idle_rest, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, restSwitch, "I", "Surface: how long cores must have been without work before their clock falls the next time, in us");
 SYSCTL_OID_MANUAL(_debug, OID_AUTO, surface_idle_clock, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, idleSwitch, "I", "Surface: cores without work have the lowest clock (0, 1)");
 // "sysctl debug.surface_clock_first": the way without a message for the first group too (FastChannel::first), a step at a time, each only after the one before has gone well: 1 reads the word at three
 // levels that are set by message; 2 writes the level that is set; 3 writes another one and the first again, and then it is used until the next start. 0: by message again.
@@ -94,7 +107,7 @@ struct CorePick {
     static constexpr uint64_t slower = 0x03f, faster = 0xfc0;       // one set of twelve for the scheduler, numbered by groups (SurfaceCPU::run checks it)
     int now = 0;
     enum Rests : unsigned { Nobody, Slower, Faster } resting = Nobody;
-    void begin() { sysctl_register_oid(&sysctl__debug_surface_quiet); sysctl_register_oid(&sysctl__debug_surface_idle_clock); sysctl_register_oid(&sysctl__debug_surface_clock_first); sysctl_register_oid(&sysctl__debug_surface_cores); sysctl_register_oid(&sysctl__debug_surface_floor); sysctl_register_oid(&sysctl__debug_surface_floor_patience); sysctl_register_oid(&sysctl__debug_surface_clock_start); }
+    void begin() { sysctl_register_oid(&sysctl__debug_surface_quiet); sysctl_register_oid(&sysctl__debug_surface_idle_clock); sysctl_register_oid(&sysctl__debug_surface_idle_rest); sysctl_register_oid(&sysctl__debug_surface_clock_first); sysctl_register_oid(&sysctl__debug_surface_cores); sysctl_register_oid(&sysctl__debug_surface_floor); sysctl_register_oid(&sysctl__debug_surface_floor_patience); sysctl_register_oid(&sysctl__debug_surface_clock_start); }
     // CAN: the clock of the faster group is governed. Now and then.
     void follow(bool can)
     {

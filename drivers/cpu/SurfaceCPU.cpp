@@ -126,6 +126,7 @@ private:
     static void changed(perfcontrol_event event, uint32_t cpu, uint64_t now, uint32_t flags, struct perfcontrol_thread_data *off, struct perfcontrol_thread_data *on, struct perfcontrol_cpu_counters *,
                         uint64_t *);
     static bool idles(unsigned cpu);
+    bool askCore(unsigned i);
     void listen(bool to);
     void fall(unsigned (&busy)[clusters]);
     void firstStep(unsigned to);
@@ -156,6 +157,8 @@ private:
     surface6::Window second{};              // the second cluster's mailbox
     surface6::FastChannel channel{}, firstChannel{};
     surface6::IdleClock<Bells> drop{};
+    unsigned rested, restedBefore;       // a bit for each core that has worked less than a hundredth of the time at the last regular look, and at the one before
+    unsigned asked;                      // how often one of them was asked again, for it counted as one with work
     bool listening, cached;              // CACHED: the share of the system cache is ours to look after
     unsigned asleep;                     // the system is going to sleep
     unsigned firstWhy;                   // why the first group's way was given up, 0: not
@@ -514,6 +517,7 @@ bool SurfaceCPU::load(unsigned (&busy)[clusters], unsigned (&together)[clusters]
     const uint64_t now = mach_absolute_time(), wall = now - a.looked;
     const bool first = !a.looked;
     bool right = true;
+    unsigned none = 0;
     for (unsigned n = 0; n < clusters; ++n) busy[n] = together[n] = 0;
     for (unsigned i = 0; i < count; ++i) {
         uint64_t total = 0;
@@ -534,7 +538,9 @@ bool SurfaceCPU::load(unsigned (&busy)[clusters], unsigned (&together)[clusters]
         unsigned &most = busy[i * clusters / cores];
         if (share > most) most = share;
         together[i * clusters / cores] += share;
+        none |= unsigned(!share) << i;
     }
+    if (&a == &regular) { restedBefore = rested; rested = none; }
     a.window = wall;
     a.looked = now;
     return right;
@@ -709,6 +715,16 @@ void SurfaceCPU::changed(perfcontrol_event event, uint32_t cpu, uint64_t now, ui
     told->drop.changed(cpu, event == IDLE, now);
 }
 
+// A core that has no thread says so, if it has not. False: it does not take the question now.
+bool SurfaceCPU::askCore(unsigned i)
+{
+    const Still still;
+    return unsigned(ml_get_cpu_number_local()) == i || cpu_xcall(int(i), [](void *self) {
+        const auto here = unsigned(ml_get_cpu_number_local());
+        if (idles(here)) static_cast<SurfaceCPU *>(self)->drop.changed(here, true, mach_absolute_time());
+    }, this) == KERN_SUCCESS;
+}
+
 // From the driver's own thread. When this returns after the end, no core writes from CHANGED any more, also not one that comes late, and each group has the level that the driver wants.
 void SurfaceCPU::listen(bool to)
 {
@@ -722,16 +738,7 @@ void SurfaceCPU::listen(bool to)
         sched_perfcontrol_register_callbacks(&calls, 0);
         // Every core counts as at work until it has said that it is idle, and one without any thread would not say it for long. So each is asked once, and answers for itself. This thread's own core does
         // it when this thread sleeps.
-        for (unsigned i = 0; i < count; ++i) for (unsigned tries = 0; tries < 5; ++tries) {
-            const bool on = ml_set_interrupts_enabled(false);
-            const bool taken = unsigned(ml_get_cpu_number_local()) == i || cpu_xcall(int(i), [](void *self) {
-                const auto here = unsigned(ml_get_cpu_number_local());
-                if (idles(here)) static_cast<SurfaceCPU *>(self)->drop.changed(here, true, mach_absolute_time());
-            }, this) == KERN_SUCCESS;
-            ml_set_interrupts_enabled(on);
-            if (taken) break;
-            IOSleep(1);                     // it has not taken the last one yet
-        }
+        for (unsigned i = 0; i < count; ++i) for (unsigned tries = 0; tries < 5 && !askCore(i); ++tries) IOSleep(1);     // it has not taken the last one yet
     } else {
         drop.end();
         sched_perfcontrol_register_callbacks(nullptr, 0);
@@ -749,6 +756,10 @@ void SurfaceCPU::fall(unsigned (&busy)[clusters])
     const bool may = __atomic_load_n(&idleWanted, __ATOMIC_RELAXED) && governor[0].mode == surface6::Shared::Balanced && !__atomic_load_n(&asleep, __ATOMIC_ACQUIRE) && !drop.why && direct[1] && governed[1];
     listen(may);
     if (!listening) return;
+    drop.limit(unsigned(__atomic_load_n(&idleRest, __ATOMIC_RELAXED)));
+    // A core without work for two looks that counts as one with work keeps the clock of its group up for as long as no thread comes to it.
+    const unsigned working = __atomic_load_n(&drop.group[0].working, __ATOMIC_RELAXED) | __atomic_load_n(&drop.group[1].working, __ATOMIC_RELAXED) << cores / clusters;
+    for (unsigned odd = rested & restedBefore & working; odd; odd &= odd - 1) { ++asked; (void)askCore(unsigned(__builtin_ctz(odd))); }
     bool right = true;
     for (unsigned n = 0; n < clusters; ++n) {
         if (!direct[n] || !governed[n]) continue;
@@ -762,16 +773,30 @@ void SurfaceCPU::fall(unsigned (&busy)[clusters])
 
 int SurfaceCPU::seen(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
-    char text[320];
+    constexpr size_t room = 1400;
     const auto *c = told;
-    if (!c) snprintf(text, sizeof(text), "on=0 first=%d", firstDone);
+    auto *const text = static_cast<char *>(IOMallocData(room));
+    if (!text) return ENOMEM;
+    size_t at = 0;
+    const auto say = [&](const char *format, auto... v) { const int n = snprintf(text + at, room - at, format, v...); if (n > 0) at += size_t(n) < room - at ? size_t(n) : room - at - 1; };
+    if (!c) say("on=0 first=%d rest=%d", firstDone, idleRest);
     else {
-        const auto &a = c->drop.group[0], &b = c->drop.group[1];
-        const unsigned long long ms = c->timer / 1000;
-        snprintf(text, sizeof(text), "on=%u why=%u first=%d firstwhy=%u falls0=%u backs0=%u low0=%llu repaired0=%u falls1=%u backs1=%u low1=%llu repaired1=%u", c->listening, c->drop.why, firstDone, c->firstWhy,
-                 a.falls, a.backs, a.low / ms, a.repaired, b.falls, b.backs, b.low / ms, b.repaired);
+        const auto &d = c->drop;
+        say("on=%u why=%u first=%d firstwhy=%u rest=%d asked=%u", c->listening, d.why, firstDone, c->firstWhy, idleRest, c->asked);
+        // WORKING: the cores that count as such, a bit each. TARGET, LOWEST, WRITTEN: names of levels. LAST, LONGEST: microseconds that no core of the group had work. LASTS: how many of those were up to 100,
+        // 250, 500, 1000, 2000, 4000 us and more, by a sample at each of the driver's looks.
+        for (unsigned n = 0; n < clusters; ++n) {
+            const auto &g = d.group[n];
+            say(" falls%u=%u backs%u=%u low%u=%llu repaired%u=%u", n, g.falls, n, g.backs, n, (unsigned long long)(g.low / d.ms), n, g.repaired);
+            say(" working%u=%x target%u=%u lowest%u=%u written%u=%u last%u=%u longest%u=%u", n, g.working, n, g.target, n, g.lowest, n, g.written, n, d.us(g.last), n, d.us(g.longest));
+            for (unsigned i = 0; i < d.bins; ++i) say(i ? ",%u" : " lasts%u=%u", i ? g.lasts[i] : n, g.lasts[i]);
+        }
+        // How often each core has said that it has no work, and that it has some.
+        for (unsigned i = 0; i < cores; ++i) say("%s%u:%u", i ? "," : " cores=", d.core[i].rests, d.core[i].works);
     }
-    return SYSCTL_OUT(req, text, strlen(text) + 1);
+    const int err = SYSCTL_OUT(req, text, at + 1);
+    IOFreeData(text, room);
+    return err;
 }
 
 // 27.3-1.1.14. The first group's own two words, each step behind the one before (firstSwitch). Everything else is set by message meanwhile, and the level that was set comes back.
