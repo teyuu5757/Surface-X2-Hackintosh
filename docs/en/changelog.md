@@ -8,6 +8,23 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.11 (2027-01-02)
+
+**The second part of a more economical Balanced mode: the processors' clock goes up and down with what is needed, and with very little to do only half of the cores work (the switch is 0 after a start, to be measured first).**
+
+- **The clock follows what the pictures really need.** Until now a group of cores had at least 3072 or 3436 MHz whenever there were pictures, and kept a higher clock for 300 ms once it had it; the lower floor for the battery had no effect, because it hung on another limit that is switched off. Now a group gets the clock that finishes the pictures' work in half of the time, 2200 MHz at the least, and goes down as soon as three looks in a row (24 ms) need less.
+- **With very little to do, half of the cores get no work.** `debug.surface_quiet` at 1: the six slower cores rest and the six faster ones work; at 2: with still less to do it is the other way round, and only the six slower ones work; at 0: as before.
+- **A burst brings everything back at once.** A program that starts, a core that stays busy, six crowded cores, much disk traffic, and a finger or pointer that moves all call the cores back and raise the clock immediately.
+- **The low floor on the battery no longer switches itself off.** Until now it was off for 30 seconds whenever a core had worked without a pause four times within 2 seconds.
+- Power on the model, good for comparing only [host]:
+
+| | 0 | 1 | 2 |
+|---|---|---|---|
+| Moving wallpaper | 1.89 W | 1.08 W | 0.60 W |
+| A new picture at every refresh | 2.59 W | 1.95 W | 1.00 W |
+
+- On the model programs start no slower and no more pictures are late; a calculation that begins during a film starts 2 to 3 ms later, once [host].
+
 ## 27.3-1.1.10 (2027-01-02)
 
 **The first part of a more economical Balanced mode: the internal disk rests deeply after one second, on the charger too, and the GPU can keep its highest clock for when something needs it (that switch is off in this version, to be measured first).**
@@ -19,6 +36,8 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - **The rest of a USB socket: why it did not halt.** On the way to state 2 macOS's driver switches off seven of eight event rings and leaves the controller running; it halts it only when the whole system sleeps (read in macOS 27.3's driver). Now we halt it and start it again. The switch `debug.surface_usb_rest` stays off.
 - **The touch controller's rest in the dark comes on by itself once it has been tried.** Only a finger can show whether a tap on the dark display is still heard. With `debug.surface_touch_rest` at 1, two taps on the dark display that are heard are noted on the disk, and from then on it rests by itself after every start; if it ever goes wrong, it rests no more. Until it has been tried, nothing is different.
 - The core is unchanged [host].
+- **On the Surface** [measured]: on the charger, in the first 150 seconds or so, the disk rested lightly for 39.9 seconds and deeply for 31.9; films open as fast as without the rest (4 runs). How many watts it saves has not been measured. The health check found no crash.
+- **The video unit's firmware stopped once** [measured]: while the health check opened many films one after another, the firmware reported an exception of its own; both streams were lost and 10 pictures were bad, and the driver started it again about a second later. 13 more runs of the same check were clean. It is the only such case in the journals kept from 1.1.x, and the cause is not known.
 
 ## 27.3-1.1.9 (2027-01-02)
 
