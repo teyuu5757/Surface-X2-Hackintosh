@@ -8,6 +8,23 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.24 (2027-01-03)
+
+**Repaired: the machine really looks at the battery while it is asleep. Until now that never worked.**
+
+- **The cause** [confirmed in the compiled code]: Apple's assembler takes everything after a semicolon for a comment, so the instruction that reads the clock was never compiled. Once asleep, the machine always believed that it was not yet time to look at the battery.
+- **What changed** [tests on the host]:
+  - The line is right now in both drivers that had it, the battery's and the buttons'. In the buttons' driver the mistake was there since 0.9.42.
+  - At every start the clock has to be seen going before sleep is allowed.
+  - If the machine has slept for more than 10 seconds and nobody has looked at the battery, the journal says `napunwatched`, and it does not sleep again in that start.
+  - A new test refuses this way of writing it.
+- **On the Surface** [measured]:
+  - The proof at the start passed: one look at the battery took 3.3 ms, so the clock goes, and sleep is allowed.
+  - Plugging something into a USB port that has rested, not tried in 1.1.23, has now been tried three times, in both ports: the port wakes in 5 ms, and the adapter and the keyboard behind it are set up. In one of the three the port had rested for 134 seconds.
+  - The health check found no error and no crash.
+- **Not tried yet**: sleeping on the Surface with this repair. On the charger first, then on battery.
+- **A correction**: it was written here that the picture stands still for about 10 seconds after a kernel crash, before the machine restarts. The kernel has the same mistake: later than 11 seconds after the start, a crash restarts the machine at once [confirmed in the compiled code]. So "there was no pause of 10 seconds" does not show that there was no crash. The kernel has not been changed this time.
+
 ## 27.3-1.1.23 (2027-01-03)
 
 **Repaired: once a USB port had rested, a device plugged in later was not recognised any more.**
