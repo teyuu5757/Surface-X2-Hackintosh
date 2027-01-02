@@ -8,6 +8,29 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.25 (2027-01-03)
+
+**Repaired: the microphones no longer lose sound, and playing begins without a gap.**
+
+- **The cause** [measured, and compared with the code of macOS 27.2's sound service]: the sound service of macOS 27.3 has 24 MHz written into it as the beat of the system's clock; this machine's beats with 19.2 MHz. Our sound plug-in used to call its clock stable. So the service began with its own wrong figure and started again each time that the two did not fit.
+  - Microphones: a new beginning every 1.2 seconds, and about 18 % of the sound was lost.
+  - Playing: in the first second of each sound, about 62 ms without any sound data.
+- **What changed** [tests on the host]:
+  - The plug-in does not call its clock stable any more, and tells whoever begins of two beats, one after the other. The service reckons the right rate from them. The plug-in's version is 1.2.
+  - The driver's first beat came about 60 ms too early. Now it is counted from the last piece that has really been done.
+- **Measured on the Surface** [one start, a test without sound, eight cases]:
+
+| | 1.1.24 | 1.1.25 |
+|---|---|---|
+| Frames a second from the microphones (48000 is right) | about 39700 | 47634 to 47962 |
+| Longest gap while playing | about 62 ms | 11 ms |
+| Overloads that the sound service noted | some | 0 |
+
+- **Also in it, not tried yet**: taking the power from the whole GPU once the display has gone dark now follows Linux's order [tests on the host]. Until now it failed at its first step, for the register that it waited for never changes on this machine. The GPU came back by itself after the failure.
+- **A known problem**: Apple's AVFAudio has the 24 MHz written into it as well. Programs that convert times with its `AVAudioTime` are wrong by a fifth, and we cannot change that.
+- **Not changed**: the way the speakers sound. The equaliser comes with 27.3-1.2.0.
+- **The health check** [measured]: no error and no crash.
+
 ## 27.3-1.1.24 (2027-01-03)
 
 **Repaired: the machine really looks at the battery while it is asleep. Until now that never worked.**
