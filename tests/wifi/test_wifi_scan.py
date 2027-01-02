@@ -254,20 +254,41 @@ int main(void)
             subprocess.run(["clang++", "-std=c++17", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", ROOT / "tests/wifi/watch.cpp",
                             "-o", Path(tmp) / "watch"], check=True)
             print(subprocess.run([Path(tmp) / "watch"], check=True, timeout=20, capture_output=True, text=True).stdout, end="")
-        air = (ROOT / "drivers/wifi/X1EApple80211.cpp").read_text()
-        power = air[air.index("        case kPower: {"):air.index("        case kScanReq:")]
-        self.assertLess(power.index("stands = on && gPower && st.state >= NW_STA_AUTH"), power.index("gPower = on;"))
-        self.assertIn("if (!stands) nw_wifi_power(on);", power)
         driver = (ROOT / "drivers/wifi/X1EWifi.cpp").read_text()
-        sleep = driver[driver.index("static IOReturn radioSleeps("):driver.index("static void radioLook(")]
-        # The worker is asked when the radio has been told, and answers behind the step that has done it.
-        self.assertLess(sleep.index("x1e_a80211_sleep()"), sleep.index("unsigned(NapAsked)"))
-        loop = driver[driver.index("const uint64_t stepBegan = nowNs();"):]
-        self.assertLess(loop.index("napAsked = __atomic_load_n(&gNapAsk"), loop.index("nw_wifi_step()"))
-        self.assertLess(loop.index("nw_wifi_step()"), loop.index("radioBeat(napAsked"))
+        # Whoever was connected or about to be is waited for behind a sleep.
+        self.assertIn("const bool had = gNap.before >= NW_STA_AUTH;", driver)
+        self.assertIn("if (had) gWatch.expect(now);", driver)
         # No name and no address gets into the journal by way of the component's words.
         self.assertEqual(re.findall(r"gVoice\.line\(\"Surface M61 radioword[^;]*;", driver), ['gVoice.line("Surface M61 radioword level=%u at=%u %s\\n", w.level, w.at, w.text);'])
         self.assertIn("surface6::RadioWord::take(line, text)", driver)
+
+    def test_a_sleep_in_every_order(self):
+        """The radio goes off and comes back, whoever is late and whoever is first: the real switch of the component and of the driver (nap.cpp)."""
+        component = ROOT / "build/ath12k/src/src"
+        if not (component / "nw_mainline.c").is_file():
+            self.skipTest("the Wi-Fi component is not here")
+        main, control = (component / "nw_mainline.c").read_text(), (component / "nw_cfg80211_control.c").read_text()
+        air, driver = ((ROOT / "drivers/wifi" / name).read_text() for name in ("X1EApple80211.cpp", "X1EWifi.cpp"))
+        def body(text, head):
+            self.assertEqual(text.count("\n" + head), 1, head)
+            return head + text.split("\n" + head, 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+        step = main[main.index("  bool power_pending, power_enabled; unsigned power_revision;"):main.index("  struct net_device *scan_dev = nw_cfg80211_primary();")]
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "component.inc").write_text(body(control, "int nw_cfg80211_set_power(int enabled) {") + body(main, "static void clear_connection(unsigned state) {")
+                .replace("status.state = state;", "status.state = decltype(status.state)(state);") + body(main, "void nw_wifi_power(int enabled) {") + "static void component_step() {\n" + step + "}\n")
+            ours = body(air, "void power_to(bool on)\n{") + body(air, 'extern "C" int x1e_a80211_sleep(void)\n{') + body(air, 'extern "C" bool x1e_a80211_back(void)\n{')
+            (Path(tmp) / "driver.inc").write_text(ours)
+            subprocess.run(["clang++", "-std=c++17", "-O1", "-DSURFACE_2076", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable", "-Wno-unused-but-set-variable", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=all", "-I", tmp, "-I", component.parent / "include", ROOT / "tests/wifi/nap.cpp", "-o", Path(tmp) / "nap"], check=True)
+            print(subprocess.run([Path(tmp) / "nap"], check=True, timeout=60, capture_output=True, text=True).stdout, end="")
+        # And X1EWifi.cpp does what nap.cpp does in its place.
+        sleep = driver[driver.index("static IOReturn radioSleeps("):driver.index("static void radioLook(")]
+        self.assertLess(sleep.index("x1e_a80211_sleep()"), sleep.index("gNapSteps.asked()"))
+        self.assertIn("if (gNapSteps.woke()) napBack();", sleep)
+        self.assertIn("if (gNapSteps.stepped(seen)) napBack();", driver)
+        loop = driver[driver.index("const uint64_t stepBegan = nowNs();"):]
+        self.assertLess(loop.index("napSeen = gNapSteps.state();"), loop.index("nw_wifi_step()"))
+        self.assertLess(loop.index("nw_wifi_step()"), loop.index("radioBeat(napSeen"))
 
     def test_summary(self):
         lines = ["tablet board=100ff pci=46b3804 fabric=ff", "revision build=15",
