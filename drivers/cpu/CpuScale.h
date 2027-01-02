@@ -36,6 +36,9 @@ struct CpuGovernor {
     unsigned wish = 0, since = 0;   // the highest wish of the time before a step down
     unsigned cap = 0;           // by the temperature
     unsigned boot = 0;          // the place that the firmware has chosen
+    unsigned sureAt = 0, sureCount = 0, tired = 0;      // the highest level given to a doubt: since when, how often; until when the lower floor does not count, 0: it does
+    bool brief = false;         // a program's start has it at the highest level: that is over soon
+    bool doubt = false;         // there may be more work than a burst: next() wants it looked at once more
     unsigned floor = 0;         // 27.3-1.1.7, debug.surface_floor: the lowest clock with frames, in MHz; 0: lively()
 
     void table(unsigned n, const unsigned *khz, unsigned now)
@@ -109,9 +112,19 @@ struct CpuGovernor {
     // gets that works without a rest (quick(), TOGETHER below) is not lower for it. Only in the balanced mode: the others have floors of their own.
     unsigned held(const PowerLimit &p) const
     {
-        const unsigned usual = lively(p), lower = floor && mode == Shared::Balanced ? least(floor) : usual;
+        const unsigned usual = lively(p), lower = floor && !tired && mode == Shared::Balanced ? least(floor) : usual;
         return lower < usual ? lower : usual;
     }
+    // 27.3-1.1.8. With that lower clock the signs of work are looked at twice. A moving wallpaper has a burst of work 30 times a second: for one window some cores together have as much as one that never
+    // rests, and one of them may work for 3 ms without a rest. Each of it held the usual clock for 300 ms, so on the lit lock screen the second group never went lower, whatever the floor was (measured,
+    // 27.3-1.1.7). Now such a sign is a doubt, and the cluster is looked at once more, PATIENCE later: the burst is over then, and who still works gets the highest level at once, which makes up for the wait.
+    // Where that comes again and again, MANY times within WHILEMS, the bursts are longer than that, or one program after the other is started: then for RESTMS it is as without a lower floor.
+    static constexpr unsigned briefMs = 50;     // a small program is there after 15
+    static constexpr unsigned many = 4, whileMs = 2000, restMs = 30000;
+    static constexpr unsigned againMs = 2, surely = 90, turns = 75;     // how long is looked; percent: one core that never rests; some that take turns
+    bool patient(const PowerLimit &p, bool frames) const { return frames && !resting && held(p) < lively(p); }
+    // In microseconds, MS of them at the usual clock: a burst takes longer at a lower one.
+    unsigned patience(unsigned ms, const PowerLimit &p) const { return ms * 1000 * mhz[lively(p)] / mhz[at]; }
     // 27.3-0.10.16. Somebody works after a pause: at once as much as frames get, for as long as anything is held. What it really needs is seen at the next look.
     unsigned quick(const PowerLimit &p, unsigned nowMs)
     {
@@ -121,6 +134,27 @@ struct CpuGovernor {
         wish = 0;
         since = nowMs;
         return want;
+    }
+    // The second look: BUSY and TOGETHER since the first.
+    unsigned sure(unsigned busy, unsigned together, const PowerLimit &p, unsigned nowMs)
+    {
+        const unsigned most = this->most(p);
+        if (resting || (busy < surely && together < turns) || most <= at) return at;
+        wish = 0;
+        since = nowMs;
+        if (!sureCount || nowMs - sureAt > whileMs) { sureAt = nowMs; sureCount = 0; }
+        if (++sureCount >= many) { tired = nowMs + restMs; if (!tired) tired = 1; sureCount = 0; }
+        return most;
+    }
+    // A program is being started: all that is allowed.
+    unsigned program(const PowerLimit &p, unsigned nowMs)
+    {
+        const unsigned most = this->most(p);
+        if (resting || most <= at) return at;
+        wish = 0;
+        since = nowMs;
+        brief = true;
+        return most;
     }
     bool slow(const PowerLimit &p) const { return !resting && at < (rules[mode].sudden ? count - 1 : lively(p)) && at < most(p); }
     // BUSY: percent of the time that the busiest core of the cluster has worked
@@ -140,16 +174,20 @@ struct CpuGovernor {
         const unsigned lively = this->lively(power);
         if (resting) { wish = 0; since = nowMs; return 0; }
         unsigned want = busy >= r.full ? count - 1 : least(mhz[at] * busy / r.part);
+        if (tired && int(nowMs - tired) >= 0) tired = 0;
+        doubt = false;
         if (together > busy + busy / 4) {
-            const unsigned turns = together >= 75 ? lively : least(mhz[at] * together / 60);
+            doubt = together >= CpuGovernor::turns && patient(power, frames) && at < most;
+            const unsigned turns = together < CpuGovernor::turns ? least(mhz[at] * together / 60) : doubt ? held(power) : lively;
             if (want < turns) want = turns < lively ? turns : lively;
         }
         const unsigned lowest = frames ? held(power) : least(r.idle ? r.idle : idle);
         if (want < lowest) want = lowest;
         if (want > most) want = most;
-        if (want >= at || at > most) { wish = 0; since = nowMs; return want; }
+        if (want >= at || at > most) { wish = 0; since = nowMs; brief = false; return want; }
         if (want > wish) wish = want;
-        if (nowMs - since < (frames ? r.holdShown : r.hold)) return at;
+        if (nowMs - since < (brief ? briefMs : frames ? r.holdShown : r.hold)) return at;
+        brief = false;
         want = wish;
         wish = 0;
         since = nowMs;

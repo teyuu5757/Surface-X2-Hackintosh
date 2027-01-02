@@ -97,6 +97,7 @@ private:
     bool fast(unsigned n);
     void remember();
     bool load(unsigned (&busy)[clusters], unsigned (&together)[clusters]);
+    void lookAgain(unsigned which, unsigned (&busy)[clusters], unsigned (&together)[clusters]);
     unsigned govern();
     void turn(unsigned mode, bool again = false);
     void clearUnused();
@@ -111,6 +112,8 @@ private:
     static constexpr uint32_t coresOf(unsigned n) { return ((1u << cores / clusters) - 1) << n * (cores / clusters); }     // the cores of a cluster
     IOLock *bed;
     unsigned quicks;            // how often a core has asked for a higher clock
+    unsigned programs;          // how often the start of one gave it the highest level
+    unsigned doubts, sures;     // with a lower floor: how often a cluster was looked at once more, and how often that gave it the highest level
     void tell(unsigned state, unsigned why);
     void domain(unsigned n);
     surface6::PlatformClient log{};
@@ -492,9 +495,9 @@ void SurfaceCPU::record(unsigned n)
 {
     moves();
     log.line("Surface M61 memclock n=%u cache=%u memory=%u sets=%u fails=%u\n", n, memory.vote.at[0] + 1, memory.vote.at[1] + 1, memory.sets, memory.fails);
-    log.line("Surface M61 cpugov n=%u at=%u sets=%u fails=%u slowest=%u frames=%u drain=%u supply=%u steps=%u percent=%u quick=%u\n",
+    log.line("Surface M61 cpugov n=%u at=%u sets=%u fails=%u slowest=%u frames=%u drain=%u supply=%u steps=%u percent=%u quick=%u doubts=%u sures=%u programs=%u\n",
              n, surface6::uptimeMs(), sets, fails, slowest, shownFrames, shared ? surface6::Shared::read(shared->drain) : 0,
-             power.supply, power.steps, shared ? surface6::Shared::read(shared->percent) : 0, quicks);
+             power.supply, power.steps, shared ? surface6::Shared::read(shared->percent) : 0, quicks, doubts, sures, programs);
     for (unsigned c = 0; c < clusters; ++c) {
         auto &t = tally[c];
         const auto &g = governor[c];
@@ -542,6 +545,31 @@ void SurfaceCPU::turn(unsigned mode, bool again)
     log.line("Surface M61 cpumode at=%u now=%u rests=%u first=%u second=%u fails=%u\n", now, mode, rests, governor[0].mhz[governor[0].at], governor[1].mhz[governor[1].at], fails - before);
 }
 
+// 27.3-1.1.8. Each bit of WHICH is a cluster that may have more work than a burst (CpuGovernor::patient). The next look counts from here.
+void SurfaceCPU::lookAgain(unsigned which, unsigned (&busy)[clusters], unsigned (&together)[clusters])
+{
+    unsigned us = 0;
+    const unsigned ms = unsigned(__atomic_load_n(&patienceWanted, __ATOMIC_RELAXED));
+    for (unsigned n = 0; n < clusters; ++n) if (which >> n & 1) { const unsigned hers = governor[n].patience(ms, power); if (hers > us) us = hers; }
+    // What is left of the burst is not looked at, or its end would count as more.
+    IOSleep((us + 500) / 1000);
+    (void)load(busy, together);
+    IOSleep(surface6::CpuGovernor::againMs);
+    (void)load(busy, together);
+    ++doubts;
+    for (unsigned n = 0; n < clusters; ++n) {
+        auto &g = governor[n];
+        const unsigned want = which >> n & 1 ? g.sure(busy[n], together[n], power, surface6::uptimeMs()) : g.at;
+        if (want == g.at) continue;
+        ++sures;
+        if (set(n, want)) { ++fails; continue; }        // the next look finds out whether that is the end
+        ++sets;
+        g.at = want;
+        moved(n);
+        memory.follow(g.mhz[want], surface6::uptimeMs());
+    }
+}
+
 unsigned SurfaceCPU::govern()
 {
     using surface6::uptimeMs;
@@ -549,14 +577,22 @@ unsigned SurfaceCPU::govern()
     unsigned busy[clusters], together[clusters], strange = 0, inRow = 0, last = begin, told = begin, warmth = 0, clocked = begin, clocks = 0;
     (void)load(busy, together);
     bed = IOLockAlloc();
-    for (bool eager = false;;) {
+    for (bool eager = false, shown = false;;) {
         const bool rest = frames.last == 0 || uptimeMs() - frames.last > 1000;
         watch();
         const uint32_t asked = nap(!eager && rest && tally[0].samples && busy[0] < 20 && busy[1] < 20 ? 20 : 8);
         eager = false;
+        // A program is being started (kernel/patches/surface-desktop/0044): the group where work goes first gets its highest level at once.
+        unsigned doubts = 0;
+        const unsigned first = governed[1] ? 1 : 0;
+        const bool starts = asked >> 31 && governed[first] && (governor[first].patient(power, shown) || __atomic_load_n(&startsWanted, __ATOMIC_RELAXED) == 1);
         for (unsigned n = 0; n < clusters; ++n) {
             auto &g = governor[n];
-            const unsigned want = governed[n] && asked & coresOf(n) ? g.quick(power, uptimeMs()) : g.at;
+            const bool asks = governed[n] && asked & coresOf(n);
+            const bool program = starts && n == first;
+            if (!program && asks && g.patient(power, shown)) { doubts |= 1u << n; continue; }
+            const unsigned want = program ? g.program(power, uptimeMs()) : asks ? g.quick(power, uptimeMs()) : g.at;
+            programs += program;
             if (want == g.at) continue;
             eager = true;
             if (set(n, want)) { ++fails; continue; }        // the look below finds out whether that is the end
@@ -568,6 +604,7 @@ unsigned SurfaceCPU::govern()
         }
         // The next look counts from here: with the rest before it even a core that never stops would seem half busy, and stay below its highest level.
         if (eager) { (void)load(busy, together); continue; }
+        if (doubts) { lookAgain(doubts, busy, together); continue; }
         if (__atomic_exchange_n(&slept, 0u, __ATOMIC_ACQUIRE)) {
             cache.woken(log);
             log.line("Surface M61 cpucachewake why=%u size=%x state=%x lost=%u\n", cache.why, cache.size, cache.state, cache.lost);
@@ -583,6 +620,7 @@ unsigned SurfaceCPU::govern()
         shownFrames = shared ? surface6::Shared::read(shared->frames) : 0;
         const bool shows = frames.look(shownFrames, now), works = disk.look(shared ? surface6::Shared::read(shared->disk) : 0, now);
         const bool moving = shows || works;
+        shown = shows;
         power.look(shared);
         unsigned need = 0;
         for (unsigned n = 0; n < clusters; ++n) { const unsigned works = governor[n].mhz[governor[n].at] * busy[n] / 100; if (works > need) need = works; }
@@ -605,6 +643,7 @@ unsigned SurfaceCPU::govern()
             const unsigned is = g.mhz[g.at];
             t.ms[is < 1500 ? 0 : is < 2500 ? 1 : is < 3450 ? 2 : 3] += passed;
             const unsigned want = g.next(busy[n], together[n], moving, power, now);
+            if (g.doubt && governed[n]) doubts |= 1u << n;
             if (want == g.at || !governed[n]) continue;
             if (const unsigned why = set(n, want)) {
                 ++fails;
@@ -616,6 +655,7 @@ unsigned SurfaceCPU::govern()
                 moved(n);
             }
         }
+        if (doubts) lookAgain(doubts, busy, together);
         if (now - begin >= 60000) remember();
         if (now - told >= (seldom() ? 300000u : records < 90 ? 10000u : 60000u)) {
             told = now;
