@@ -915,6 +915,7 @@ void halt(bool powered)
 }
 
 void rests(bool on) {if(g)g->rings.rests(on);}
+void naps(uint32_t us) {if(g)g->rings.nap(us);}
 
 uint32_t revive(bool blame,Report &report,Given &given)
 {
