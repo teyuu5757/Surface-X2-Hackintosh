@@ -1131,7 +1131,7 @@ static void desktop() {
                 // The next frame is the GPU's; nobody waits, and it is on the way to picture 1.
                 picture.assign(panelBytes,9);
                 assert(shows() && turnip::askedCount==1 && turnip::asked[0]==1 && view.scan==1 && !posted && output[0]==7 && b.nativePending());
-                // 27.3-1.1.6 (GpuEase.h): one that takes longer than it may calls the service's thread, once, while it is still being made; and its end is noted.
+                // 27.3-1.1.7 (GpuEase.h): one that takes longer than it may calls the service's thread, once, while it is still being made; and its end is noted.
                 turnip::hurried=0;t.pictures.told(572000,8352,7000,true);turnip::worked.busyUs=7000;
                 assert(b.turnNative() && !posted && !turnip::hurried);
                 turnip::worked.busyUs=7001;

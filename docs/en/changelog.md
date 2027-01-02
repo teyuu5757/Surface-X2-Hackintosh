@@ -8,6 +8,12 @@ A version is `<macOS version>-<our port's version>`, for example `27.3-0.0.1`.
 - The second part is ours. Every version that goes to the Surface gets a new number, also if it turns out not to work.
 - The newest version is on top. Each entry says what changed, what was measured on the Surface, and what is not known. Something checked on a Mac alone is marked as such.
 
+## 27.3-1.1.7 (2027-01-02)
+
+**For light pictures the GPU can use a lower clock, behind a switch for now.**
+
+- **With a film or a moving wallpaper the GPU can lower its clock by itself.** Until now it ran at its highest, 1350 MHz, as soon as it was busy for 15 % of the time. The new rule looks at how much of a refresh the slowest picture of the last 6 to 8 seconds took: while pictures come steadily and no program uses the GPU, the clock goes down step by step; a picture that takes too long, or a program's job, brings the highest back at once. The switch is `debug.surface_gpu_ease`; it is off after every start and does nothing in the performance mode.
+
 ## 27.3-1.1.6 (2027-01-02)
 
 **The GPU's completion interrupt is no longer given up by mistake, programs no longer hang after the video unit has failed, and the Wi-Fi card really hears that it may rest.**

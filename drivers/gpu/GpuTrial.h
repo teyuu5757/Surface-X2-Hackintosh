@@ -581,7 +581,7 @@ template<class IO, class Pool> struct Trial {
     static constexpr unsigned longKept=32;
     struct Long {unsigned at,us;char who[88];} longs[longKept]{};
     unsigned longCount=0, longSince=0;
-    Pictures pictures{};            // 27.3-1.1.6 (GpuEase.h)
+    Pictures pictures{};            // 27.3-1.1.7 (GpuEase.h)
     // A row of the frequency table. Of the service's thread.
     unsigned otherVote(unsigned level) {
         if (!level || level>votes.levels) return 1;

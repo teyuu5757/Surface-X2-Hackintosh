@@ -654,7 +654,7 @@ struct Device {
                     Broker::read(v[Stats::Votes]),Broker::read(v[Stats::VoteFails]),tunedBusy/1000,
                     v[Stats::LevelMs],v[Stats::LevelMs+1],v[Stats::LevelMs+2],v[Stats::LevelMs+3],v[Stats::LevelMs+4],
                     v[Stats::LevelMs+5],v[Stats::LevelMs+6],v[Stats::LevelMs+7],v[Stats::LevelMs+8],ladder.busyMs,ladder.fullMs,t.gated,turnip::lifts(),governor.mode);
-                // 27.3-1.1.6: how much of a refresh each picture took of the GPU, under 25, 40, 55, 70, 85, 100 and 120 percent and more: at the rule's row, and at a lower one (GpuEase.h).
+                // 27.3-1.1.7: how much of a refresh each picture took of the GPU, under 25, 40, 55, 70, 85, 100 and 120 percent and more: at the rule's row, and at a lower one (GpuEase.h).
                 {
                     const auto &r=t.pictures.in[0],&e=t.pictures.in[1];
                     journal.line("M7 turnip ease wish=%u why=%u row=%u beat=%u need=%u wait=%u downs=%u alarms=%u steps=%u ms=%u ruled=%u,%u,%u,%u,%u,%u,%u,%u eased=%u,%u,%u,%u,%u,%u,%u,%u\n",

@@ -410,7 +410,7 @@ int main() {
     line();
     // As the Surface's volume has it: the version before has proven 1350 MHz under a full load, and this one goes on from there.
     disk={{Driver::before,"a+p9t0c9"}};
-    // 27.3-1.1.6, debug.surface_gpu_ease (GpuEase.h). A film: pictures of 2.8 ms at 1350 MHz, 100 a second. Off: the highest row, as ever. On: lower, and the display's thread hears of the limit. The
+    // 27.3-1.1.7, debug.surface_gpu_ease (GpuEase.h). A film: pictures of 2.8 ms at 1350 MHz, 100 a second. Off: the highest row, as ever. On: lower, and the display's thread hears of the limit. The
     // alarm of that thread, a program's job and the performance mode bring the highest row back with the very look that they wake.
     {
         const auto disks=disk;

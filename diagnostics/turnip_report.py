@@ -74,7 +74,7 @@ def journal(data):
             found["left"] = {key: int(value, 16 if key in ("at", "from", "to", "level") else 10) for key, value in fields.items()} | words
         elif rest.startswith("desk "):
             found["desk"].append({key: int(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
-        elif rest.startswith("ease "):        # since 27.3-1.1.6: what each picture took of a refresh, and the lower clock for films (GpuEase.h)
+        elif rest.startswith("ease "):        # since 27.3-1.1.7: what each picture took of a refresh, and the lower clock for films (GpuEase.h)
             found["ease"].append({key: [int(n) for n in value.split(",")] if key in ("ruled", "eased") else int(value) for key, value in (part.split("=", 1) for part in rest[5:].split())})
         elif rest.startswith("other "):       # since 27.3-1.1.4: pictures of another size than the panel's
             found["other"].append({key: int(value, 10 if key in ("centred", "scaled", "refused") else 16) for key, value in (part.split("=", 1) for part in rest[6:].split())})
