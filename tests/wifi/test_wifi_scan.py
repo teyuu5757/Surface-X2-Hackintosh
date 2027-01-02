@@ -199,7 +199,7 @@ int main(void)
             subprocess.run([Path(tmp) / "sleep"], check=True, timeout=15)
         # Nobody is asleep after a start, and only the dark display lets the radio sleep.
         driver = (ROOT / "drivers/wifi/X1EWifi.cpp").read_text()
-        self.assertIn("static int gRestWish = 0, gRestLevel, gRestHand = 0;", driver)
+        self.assertIn("static int gRestWish = 2, gRestLevel;", driver)
         self.assertIn("static int gDarkWish = 1;", driver)
 
     def test_radio_rests_in_the_dark(self):

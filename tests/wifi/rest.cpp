@@ -9,7 +9,7 @@
 using surface6::RadioRest;
 struct Plant {
     RadioRest r;
-    bool on = true, dark = false;
+    bool on = true, dark = false, also = false;         // ALSO: beside a lit display, too
     unsigned litAt = 0, packets = 0, now = 5000, changes = 0, rested = 0;
     double part = 0;
     // MS milliseconds with RATE packets a second, looked at every STEP.
@@ -20,7 +20,7 @@ struct Plant {
             part += rate * step / 1000;
             packets += unsigned(part);
             part -= unsigned(part);
-            const bool was = r.rests, is = r.look(on, dark, litAt, packets, now);
+            const bool was = r.rests, is = r.look(on, dark, litAt, packets, now, also);
             changes += was != is;
             rested += is ? step : 0;
         }
@@ -44,6 +44,26 @@ int main()
         assert(a.run(11250) && a.r.times == 2);
         a.dark = false;                     // whoever forgets to say that it comes on
         assert(!a.run(250) && a.r.lights == 2);
+    }
+    // Beside a lit display: after three seconds without much, awake with the next second that has more, and again three seconds after the light has come on.
+    {
+        Plant a;
+        a.also = true;
+        assert(!a.run(3000) && a.run(1250) && a.r.times == 1);
+        assert(!a.run(1250, 300) && !a.run(60000, 300) && !a.run(2000) && a.run(2500) && a.r.traffics == 1);
+        a.dark = true;
+        assert(a.run(60000) && a.changes == 3);
+        a.light();
+        a.dark = false;
+        assert(!a.run(250) && a.r.lights == 1 && !a.run(2500) && a.run(2000));
+        a.on = false;
+        assert(!a.run(250) && !a.run(60000));
+    }
+    // A connection has to stand for half a minute, and each new one again; also when the milliseconds go round.
+    for (unsigned from : {5000u, ~0u - 10000, 0u}) {
+        RadioRest r;
+        assert(!r.stands(false, from) && !r.stands(true, from) && !r.stands(true, from + 29000) && r.stands(true, from + 30001) && r.stands(true, from + 600000) && r.stands(true, from + 3000000000u));
+        assert(!r.stands(false, from + 600250) && !r.stands(true, from + 600500) && !r.stands(true, from + 629000) && r.stands(true, from + 630600));
     }
     // A download, a file over ssh, somebody who types: awake within a second and a quarter, for as long as it goes on and ten seconds more.
     for (const double rate : {2700., 300., 21.}) {
