@@ -86,11 +86,13 @@ class JournalTests(unittest.TestCase):
             (root / "sys/vnode.h").write_text('} // extern "C"\n#include "mock.h"\nextern "C" {\n')
             (root / "mock.h").write_text(VNODE)
             (root / "sys/mount.h").write_text("#pragma once\n")
-            subprocess.run(["clang++", "-std=c++17", "-O1", "-g", "-Wall", "-Wextra", "-fsanitize=address,undefined",
-                            "-fno-sanitize-recover=all", "-include", str(root / "mock.h"), "-I", str(root),
-                            str(HERE / "journal.cpp"), "-o", str(root / "journal")], check=True)
-            out = subprocess.run([str(root / "journal")], check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout
-            self.assertIn("PASS", out)
+            # Without the graphics driver's part, and with it.
+            for flags in ([], ["-DSURFACE_M7"]):
+                subprocess.run(["clang++", "-std=c++17", "-O1", "-g", "-Wall", "-Wextra", "-fsanitize=address,undefined", *flags,
+                                "-fno-sanitize-recover=all", "-include", str(root / "mock.h"), "-I", str(root),
+                                str(HERE / "journal.cpp"), "-o", str(root / "journal")], check=True)
+                out = subprocess.run([str(root / "journal")], check=True, stdout=subprocess.PIPE, text=True, timeout=60).stdout
+                self.assertIn("PASS", out)
 
 
 class Thin(unittest.TestCase):

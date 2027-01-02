@@ -156,6 +156,7 @@ struct Model : GpuModel {
         if(!gate.may(reg,false))return ~0u;
         CHECK(!asleep || !m7::OffGate::graphics(reg));
         if(guards && reg==A8XX_GMUAO_AHB_FENCE_STATUS)return dropped;       // of the last write only
+        if(guards && (reg==A8XX_GMUCX_RPMH_POWER_STATE || reg==A8XX_GMUCX_GFX_PWR_CLK_STATUS))return asleep?3:0;
         return rd(reg);
     }
     void put(uint32_t reg,uint32_t value,bool)
@@ -441,7 +442,9 @@ turnip::Setup setupOf(Model &m,turnip::Privilege privilege,const std::vector<uin
             if(m->asleep) {++m->refusals;return 0;}
             m->gate.vote(true);
             return 2;};
-        s.bus.woke=[](void *c,uint32_t us,uint32_t rested) {Model *m=Model::self(c);++m->woken;CHECK(us<1000000 && rested<1000000000);};
+        s.bus.woke=[](void *c,uint32_t us,uint32_t rested,uint32_t left,uint32_t lit) {
+            Model *m=Model::self(c);++m->woken;CHECK(us<1000000 && rested<1000000000 && left<=us+1 && lit<=us+1 && left+1>=us && lit+1>=us);      // here all of it comes at once, with the word
+        };
         s.bus.done=[](void *c) {Model *m=Model::self(c);m->gate.vote(false);m->nap();};
     }
     s.id0=m.walks?id0:id0&~(1u<<14);s.id1=id1;s.id2=id2;s.contexts=contexts;s.bank=0;s.asid=1;

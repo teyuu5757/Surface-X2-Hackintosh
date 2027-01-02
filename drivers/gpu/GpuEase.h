@@ -36,6 +36,10 @@ struct Pictures {
     One ones[ring]={};
     uint32_t count=0, from=0, last=0;   // FROM: how long the GPU had worked in all when the last one ended; LAST: when that was
     uint32_t alarm=0;                   // for the service's thread, which takes it
+    // For a GPU that switches itself off between two jobs (GpuOff.h). TIGHT: when a picture ended last that took more than TIGHTFROM percent of a refresh while they came at every step, or 0: then each time that
+    // it has to wake counts, and it is better left on (offSteady). RESTS: 1, the service's thread wants to be woken for the first of them.
+    static constexpr unsigned tightFrom=70;
+    uint32_t tight=0, rests=0;
     uint32_t in[Kinds][bins]={};        // how much of a refresh the GPU worked for them
     uint32_t ends[Kinds][bins]={};      // how long before the panel's next step they ended, in eighths of a refresh
     // From the service's thread: the clock and the one before it, how long the GPU had worked when it changed; the row; a refresh; the kind; the longest of late, in WORK; whether they come less often than at
@@ -53,7 +57,7 @@ struct Pictures {
         return uint32_t(all/whole);
     }
     // BUSY: how long the GPU has worked in all. LEFT: to the panel's next step, 0 if nobody knows. True: the service's thread is to be woken, for after the slow pictures of a film they come one at each
-    // step now: something moves.
+    // step now: something moves. Or for the first tight one.
     bool ended(uint32_t busy,uint32_t now,uint32_t left) {
         const uint32_t us=busy-from,mine=us<=0x3fffff ? work(busy):0,beat=read(this->beat),kind=read(this->kind),at=read(turned)-from;
         const uint32_t since=now-last;
@@ -68,7 +72,13 @@ struct Pictures {
         if (left) {n=left*bins/beat;__atomic_add_fetch(&ends[kind][n<bins ? n:bins-1],1u,__ATOMIC_RELAXED);}
         ones[count%ring]={now-us,us,mine,left ? (now+left ? now+left:1):0,at && at<us ? 0:read(row)};
         __atomic_store_n(&count,count+1,__ATOMIC_RELEASE);
-        return (kind==Low || kind==LowShared) && read(sparse) && since*2<beat*3 && !__atomic_exchange_n(&alarm,1u,__ATOMIC_ACQ_REL);
+        const bool each=since*2<beat*3;
+        bool wake=false;
+        if (each && uint64_t(us)*100>=uint64_t(beat)*tightFrom) {
+            store(tight,now ? now:1);
+            wake=read(rests) && __atomic_exchange_n(&rests,0u,__ATOMIC_ACQ_REL);
+        }
+        return ((kind==Low || kind==LowShared) && read(sparse) && each && !__atomic_exchange_n(&alarm,1u,__ATOMIC_ACQ_REL)) || wake;
     }
     // The one that is being made is more than any of late: a fifth more than the longest, and more than a clock in the menu bar takes. True: the service's thread is to be woken; once until it has been there.
     bool overdue(uint32_t busy) {

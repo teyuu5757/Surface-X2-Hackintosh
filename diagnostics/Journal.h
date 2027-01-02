@@ -284,17 +284,22 @@ struct Journal {
     // The file is full: the one after it. Nothing is written here; the next append() makes it, or empties it.
     __attribute__((noinline)) bool next()
     {
-        static constexpr char first[] = "/surface-devices-", later[] = "/surface-later-";
-        constexpr unsigned a = sizeof(first) - 1, b = sizeof(later) - 1;
+        // The graphics driver's since 27.3-1.1.19. Its later files have a name of their own, for the same reason.
+#ifdef SURFACE_M7
+        const char *const first = gpuTrial ? "/surface-gpu-" : "/surface-devices-", *const later = gpuTrial ? "/surface-gpuon-" : "/surface-later-";
+#else
+        const char *const first = "/surface-devices-", *const later = "/surface-later-";
+#endif
+        const unsigned a = unsigned(strlen(first)), b = unsigned(strlen(later));
         unsigned n = 0, at = 0;
         while (n < sizeof(path) && path[n]) ++n;
         if (!fileID || n < 8 || n >= sizeof(path)) return false;
         if (!turn) {
             while (at + a < n && memcmp(path + at, first, a)) ++at;
-            if (at + a >= n || memcmp(path + n - 4, ".log", 4)) return false;
+            if (at + a >= n || memcmp(path + n - 4, ".log", 4) || n + b + 3 > sizeof(path) + a) return false;
+            memmove(path + at + b, path + at + a, n - 4 - at - a);      // first: the new name may be the longer one
             memcpy(path + at, later, b);
-            memmove(path + at + b, path + at + a, n - 4 - at - a);
-            n -= a - b;                                         // as long as it was: "devices" has two letters more, and -a has two
+            n = n + b - a;                                      // "devices" has two letters more and -a has two; "gpuon" two more than "gpu", and PATH has room for that
             memcpy(path + n - 4, "-a.log", 7);
         } else path[n - 5] = path[n - 5] == 'a' ? 'b' : 'a';
         ++turn;

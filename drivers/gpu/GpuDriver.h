@@ -39,7 +39,9 @@ inline unsigned mostWish=9;
 inline unsigned easeWish=100;
 // debug.surface_gpu_off (GpuOff.h): the GPU may switch itself off when it has had nothing to do for so many microseconds, 100 to 20000; 1: the rehearsal, in which it stays on; 2: while the display is dark it
 // is taken down as a whole; 0: it never does.
-inline unsigned offWished=0;
+inline unsigned offWished=OffState::usual;
+inline unsigned offHand=0;              // somebody has written it
+inline int offSteadyWished=1;           // debug.surface_gpu_off_steady
 struct Wired {
     IOBufferMemoryDescriptor *md=nullptr;
     uint8_t *data=nullptr;
@@ -510,8 +512,23 @@ struct Device {
         if (broker && broker->trace.data) broker->trace.data->stats.v[Stats::Level]=governor.level;
     }
     // debug.surface_gpu_off, GpuOff.h: what was asked for. NOW: what is in force. It begins only when nothing else is being tried with the GPU, for a start that ends then would be laid at the other's door.
-    unsigned offWish(unsigned now) const {
+    static bool offBySelf() {return !__atomic_load_n(&offHand,__ATOMIC_RELAXED);}
+    // What the GMU is told when it starts for the first time: what is wished for, unless this version has ended the machine with it. The volume is there (prepareClock).
+    unsigned offFirstTold() const {
         const unsigned wish=__atomic_load_n(&offWished,__ATOMIC_ACQUIRE);
+        char word[surface6::DataNote::size+1]={};
+        return wish<OffState::least || (!surface6::DataNote::read(offFile,word) && word[0]=='?') ? 0:wish;
+    }
+    void offJudged(const OffState &s) {
+        journal.line("M7 turnip off rehearsal %s: compares=%u unequal=%u refused=%u at=%x gates=%u,%u,%u at=%u\n",s.self==OffState::Clean ? "clean":"not clean, it stays on",s.compares,s.unequal,
+            OffGate::read(guard.refused),OffGate::read(guard.refusedAt),OffGate::read(guard.passed[0]),OffGate::read(guard.passed[1]),OffGate::read(guard.passed[2]),surface6::uptimeMs());
+        journal.flush();
+    }
+    static bool offSteadies() {return __atomic_load_n(&offSteadyWished,__ATOMIC_RELAXED);}
+    unsigned offWish(unsigned now) const {
+        unsigned wish=__atomic_load_n(&offWished,__ATOMIC_ACQUIRE);
+        // Each wake costs a quarter of a millisecond, and who has chosen the performance mode does not want to pay it.
+        if (wish>=OffState::least && surface6::Shared::mode(__atomic_load_n(&surface6::shared,__ATOMIC_ACQUIRE))==surface6::Shared::Performance) wish=0;
         return now || !offWaits() ? wish:now;
     }
     // As OffNote::say has it. On the first start of a version the interrupt is on trial for some four minutes (LineTrial.h).
@@ -554,11 +571,15 @@ struct Device {
         // The desktop leaves first at a shutdown, while there is a volume for the word; at the GPU's own end there may be none any more.
         if (s.us>=OffState::slumber && offMark==(seated ? '+':'?')) (void)offNote(seated ? '?':'+',s.us);
         const unsigned at=surface6::uptimeMs(),what=s.state<<24|s.why<<16|s.us;
-        if (what==offSaid && (!s.us || at-offSaidAt<60000)) return;
+        if (what==offSaid && (!s.us || at-offSaidAt<(later() ? 600000u:60000u))) return;
         offSaid=what;offSaidAt=at;
         char text[OffNote::room];
         OffNote::print(text);
         journal.line("M7 turnip off %s at=%u\n",text,at);
+        OffNote::printWakes(text,sizeof text);
+        journal.line("M7 turnip wakes %s at=%u\n",text,at);
+        OffNote::printStarts(text,sizeof text);
+        journal.line("M7 turnip starts %s at=%u\n",text,at);
     }
     // rc29: the display may start after the GPU.
     CursorLayer *cursor() {
@@ -658,6 +679,8 @@ struct Device {
         return ends();
     }
     static void pause(unsigned ms) {IOSleep(ms);}
+    static void restDark(unsigned ms) {IOSleep(ms);}        // with the GMU in reset and GX without power
+    bool later() const {return journal.turn;}
     // 27.3-0.0.21: the display is lit and shows pictures by itself. It gives that up when it goes dark, or when a flip fails
     // (resetDisplay); lit again, its hardware is looked at anew, as at the first light. Not without an end where it keeps failing.
     // LOST: how often in a row without the display having been dark in between; that is somebody's wish, every time that the machine sleeps.
@@ -784,6 +807,13 @@ struct Device {
         journal.line("M7 revive n=%u why=%u step=%u us=%u at=%u powered=%u busy=%x rptr=%u wptr=%u fault=%x irq=%x late=%x votes=%x reset=%x rail=%x asleep=%x awake=%x "
             "sub=%u skipped=%u again=%u core=%u status=%x detail=%x read=%x\n",t.revivals,r.why,r.step,r.us,surface6::uptimeMs(),r.powered,r.busy,r.read,r.written,
             r.fault,r.irq,r.late,r.votes,r.reset,r.rail,r.asleep,r.awake,t.sub,r.given.skipped,r.given.again,c.step,c.status,c.detail,c.value);
+        // Into the system's log as well: this one may be full, or the disk may not take it, and behind the last one of them there is no desktop any more.
+        if (r.step!=r.Done) {
+            char text[200];
+            snprintf(text,sizeof(text),"start failed: try %u of %u, why=%u step=%u stage=%u sub=%u reg=%x raw=%x core=%u code=%x at=%u",r.tries,T::starts,r.why,r.step,t.stage,t.sub,t.reg,t.raw,c.step,c.status,surface6::uptimeMs());
+            journal.line("M7 revive %s\n",text);
+            IOLog("Surface GPU: %s\n",text);
+        }
         journal.flush();
         return journal.kept();
     }
@@ -1069,6 +1099,8 @@ struct Device {
         // prepareClock() has waited for the volume. From here on what the journal says is on the disk before the next step begins.
         // ROUTE: how the CP is started (GpuTrial.h, route).
         journal.hard=true;
+        // Until 27.3-1.1.18 it ended with its first file, and nobody learned why a GPU was lost after that.
+        journal.rolls=true;
         trial.route=prepareRings() ? 3:2;
         journal.line("M7 other wanted=%u\n",trial.route);
         journal.flush();

@@ -30,6 +30,7 @@ struct Model {
         gpu[0x3c00]=7;gpu[0x3c01]=0;gpu[0x3c02]=0;smmu[0x10004]=0x21;
     }
     bool back=false;            // on the way back, which goes without the journal
+    bool redone=false;          // after a recovery, what has been done in this start
     unsigned place=0;           // the last register of the cache that the journal was told of
     bool next(const char *what,unsigned number) {
         const bool table=!strcmp(what,"the cache's");
@@ -81,10 +82,10 @@ struct Model {
         if (!lockedTable) tables[offset]=value;
     }
     unsigned rd(unsigned reg) {assert(announced && mayRead && reg>=0x3c00 && reg<=0x3c02);++reads;return gpu[reg];}
-    void wr(unsigned reg,unsigned value) {assert(announced && (reg==0x3c01 || reg==0x3c02));++writes;gpu[reg]=value;}
+    void wr(unsigned reg,unsigned value) {assert((announced || redone) && (reg==0x3c01 || reg==0x3c02));++writes;gpu[reg]=value;}
     // The switch reads ACTLR once more before it says what it will write: a step has read it in this start.
     unsigned mmu(unsigned at) {assert(at==0x10004);++reads;return smmu[at];}
-    void mmu(unsigned at,unsigned value) {assert(announced && at==0x10004);++writes;if (!lockedSmmu) smmu[at]=value;}
+    void mmu(unsigned at,unsigned value) {assert((announced || redone) && at==0x10004);++writes;if (!lockedSmmu) smmu[at]=value;}
 };
 using Far=m7::FarMemory<Model>;
 
@@ -222,6 +223,12 @@ int main() {
         f.revived();
         assert(ask(m,f,1,1,look) && f.prefetch()==1 && m.smmu[0x10004]==0x323);
         assert(ask(m,f,0,0,look) && f.prefetch()==0 && !f.cache() && m.smmu[0x10004]==0x21);
+        // When the journal takes nothing any more, what has been done in this start is done again all the same. Until 27.3-1.1.18 the GPU was without its share from then on.
+        assert(ask(m,f,2,1,look) && f.cache()==2 && f.prefetch()==1);
+        m.gpu[0x3c01]=m.gpu[0x3c02]=0;m.smmu[0x10004]=0x21;
+        m.full=m.told;m.redone=true;
+        f.revived();
+        assert(ask(m,f,2,1,look) && f.cache()==2 && !f.why && f.numbered && f.prefetch()==1 && m.gpu[0x3c01]==0x02492500 && m.smmu[0x10004]==0x323);
     }
     puts("the system cache and the prefetch, step by step: ok");
 }
