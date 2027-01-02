@@ -168,7 +168,7 @@ private:
     bool cached;                         // CACHED: the share of the system cache is ours to look after
     unsigned asleep;                     // the system is going to sleep
     unsigned firstWhy;                   // why the first group's way was given up, 0: not
-    static inline SurfaceCPU *told;      // who heardFor of the changes
+    static inline SurfaceCPU *told;      // who hears of the changes
     unsigned silent;                     // a bit for each core that has been asked for its clock and has not answered yet
     bool lost[clusters];                 // the last message about the level has failed, and it may be another one than governor[].at: the next look sets it, whatever it is
     bool direct[clusters], governed[clusters], known, noFast, again;      // AGAIN: the last start broke off in a step, for the first time
