@@ -960,6 +960,8 @@ template<class IO, class Pool> struct Trial {
     static constexpr unsigned napLeast=2000000, napMost=64000000;
     unsigned napNeed=napLeast, napQuiet=0, napBusy=0;
     bool offNights=true;
+    DrainState napDrain{};
+    unsigned napKeep=0;                             // who held GX when it did not go: 1 an interrupt's handler, 2 a change of rings, 4 a thread's vote
     bool napLook() {
         // 27.3-1.1.20: also where it goes off between two pictures. There GX rests in the dark already, as long as nobody has a job; this takes the GMU down as well, and with it what it asks for.
         const bool between=off.us>=OffState::least && offProved && offNights && !offDue && io.offDarks();
@@ -986,8 +988,15 @@ template<class IO, class Pool> struct Trial {
         revival.why=Revival::Switch;
         turnip::halt(true);
         const bool soft=napSleep();
-        // Where it went wrong is gone once the GMU starts anew: the reason and the last step of a shutdown.
-        if (!soft) off.napWhy=drain.why|(oob ? 0:1u<<8);
+        // Where it went wrong is gone once the GMU starts anew: the reason and the last step of a shutdown, and all the rest of it for the journal, which hears of it when it may be written again.
+        napDrain=drain;
+        napKeep=0;
+        if (!soft) {
+            off.napWhy=drain.why|(oob ? 0:1u<<8);
+            napKeep=(io.rd(0x1f7e4)&1)|(io.rd(0x1f7e5)&1)<<1|(io.rd(0x1f992)>>31)<<2;
+            // It has not let go of GX. Held again, the GPU's own side of the bus is halted as well before its power goes.
+            if (drain.why==GmuIdle) (void)offWake();
+        }
         // If the GMU did not do it, it is done as in a recovery, and not tried again. Once GX has been let go (oob) it may be off at any moment, and nothing of it is touched any more.
         bool good=turnipDark(oob && !(io.rd(0x1f7e8)&3),true);
         if (good) {
@@ -1008,7 +1017,13 @@ template<class IO, class Pool> struct Trial {
         } else off.napWhy|=revival.step<<12;
         io.silent(false);
         const bool refused=io.guard.read(io.guard.refused);
-        if (!good || !soft) io.offNight(off,good);
+        if (!good || !soft) io.offNight(off,good,napKeep,revival.late);
+        if (!soft) {
+            const DrainState now=drain;
+            drain=napDrain;
+            (void)io.recordDrain(*this,8);          // a full journal is no fault of the GPU's
+            drain=now;
+        }
         // The GMU would not go to sleep, and is there again: then not once more in this start. What it does between two pictures has nothing to do with that.
         if (between && good && !refused) offNights=offNights && soft;
         else if (!good || !soft || refused) offFail(refused ? OffState::NoVote:OffState::NoAnswer);
@@ -1019,16 +1034,35 @@ template<class IO, class Pool> struct Trial {
         io.turnipFar(domain.cb+Gfx*page,true);
         return true;
     }
-    // shutdown() as far as the GMU's sleep, in which it has taken the power of GX and its votes back.
+    // As far as the GMU's sleep, in which it has taken the power of GX and its votes back. 27.3-1.1.23: in the order of Linux (a6xx_gmu_shutdown, read as a specification), which neither halts the CP nor touches GX.
+    // Until then it was the way of shutdown(), whose first step waits until the CP's switch (0x815) reads 3: on the Surface it reads 1 for ever (each of 66 recoveries, and the first rest in the dark ended there).
+    // Early versions of this driver ended in this way: nine times the GMU slept (r6 to r18), and three times the bus's answer of an earlier halt was still there and was waited for in vain (r19 to r21), which Linux
+    // does not do (measured). None of them had told the GMU to rest between pictures, so that part is Linux's word alone.
+    // No ring has a job, nobody can hand one in (turnip::doze), and GX is the GMU's from the first line on.
     bool napSleep() {
         drain={};
         drain.start=io.ticks();
-        const bool drained=finishRing() && faultFree() && drainBus() && faultFree();
-        if (!drained) return false;
+        drain.path=3;
+        if (!faultFree()) return false;
         oob=false;
         io.wr(0x1f994,1u<<31);
         drain.afterDrop=io.rd(0x3c46);
-        return drain.afterDrop!=~0u && waitIdle() && faultFree() && idleBus() && faultFree() && sleepGmu() && collapsed() && stoppedBus() && faultFree();
+        return waitIdle(offTold>=OffState::least) && faultFree() && idleBus() && haltCx() && faultFree() && sleepGmu() && collapsed() && stoppedBus() && faultFree();
+    }
+    // No client of the GPU's side asks the memory for anything, and nothing is under way.
+    bool haltCx() {
+        drain.request=io.rd(0x3c45);
+        drain.initialAck=io.rd(0x3c46);
+        io.wr(0x3c45,1);
+        if (!pollStop(0x3c46,1,1,drain.client)) drain.error(ClientAck);
+        else {
+            io.wr(0x3c45,2);
+            if (!pollStop(0x3c46,2,2,drain.arbiter)) drain.error(ArbiterAck);
+            else drain.cxLatch=3;
+        }
+        io.wr(0x3c45,0);
+        drain.clear=io.rd(0x3c46);
+        return !drain.why;
     }
     // What offWatch() does when GX has been off, while it is on for certain. A register that differs here changes by itself, and would be taken for one that was lost.
     static constexpr unsigned offChecks=17;
@@ -1513,6 +1547,8 @@ template<class IO, class Pool> struct Trial {
         return false;
     }
     // The core has let go of its rings, or never had them: what the CP was at is not known here. It is halted, and the bus with it.
+    // On the Surface 0x815 reads 1 behind the 3 (66 recoveries and the three endings in the kept journals that have tried it), so this fails there, and the end is the one of a recovery. That has always worked, and stays; napSleep() does
+    // without it.
     bool finishRing() {
         if (!engine) return true;
         cpStopped=false;
@@ -1601,15 +1637,15 @@ template<class IO, class Pool> struct Trial {
         return ((drain.power&1) && !io.rd(0x3c45) && io.rd(0x3c46)==drain.postAck)
             || drain.error(BusRelease);
     }
-    bool waitIdle() {
-        // From OOB release onwards use CX/GMU registers only. The trial
-        // does not enable IFPC. Accept IFPC only with GX already off.
+    bool waitIdle(bool rests=false) {
+        // From OOB release onwards use CX/GMU registers only. Accept IFPC only with GX already off. RESTS: the GMU has been told to do that, and then only that is idle, as in Linux: a moment after the release it
+        // is still on its way, and must not be asked to sleep in the middle of it.
         bool idle=false;
         for (unsigned i=0;i<10000;i++) {
             drain.idle=io.rd(0x1f7e9);
             drain.power=io.rd(0x1f7e8);
             if (drain.idle==~0u || drain.power==~0u) break;
-            if (!drain.idle || (drain.idle==3 && (drain.power&1))) {idle=true;break;}
+            if ((!drain.idle && !rests) || (drain.idle==3 && (drain.power&(rests ? 3:1)))) {idle=true;break;}
             io.delay(10);
         }
         if (!idle) return drain.error(GmuIdle);
