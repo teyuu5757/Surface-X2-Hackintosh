@@ -152,6 +152,7 @@ enum Fault {Good,
             GxTimeout,GxReadFault,GxReqHeld,GxAckHeld,GxClearFault,GxBusy,CxNoLatch,CxTaken,Reacquired,LatePartial,PostFault,Last};
 enum ClockMode {Echo,SurfaceR1,NoCOn,ExistingPll,SurfaceR2,SurfaceR4,AlreadyNormal,SlowStop,Ifpc,AckAfterDrop,RearmAck,Primed,IdleHigh,Modes};
 namespace turnip {static void ended();static unsigned halts;}
+namespace turnip {static bool calls_;}          // a job has called for the clock: that comes before everything else (round)
 namespace turnip {static unsigned dozing;}      // 1: doze() has said yes; 2: the GMU has been told to sleep; until the GPU is back
 struct Pool {
     static constexpr uint64_t base=0x910000000ull;
@@ -391,6 +392,7 @@ struct Bus {
     template<class T> void turnipTune(T &t) {
         assert(turnip::running() && cooled<0 && !pool.released);
         ++tunes;
+        turnip::calls_=false;
         if (!vote) return;
         const unsigned kept=t.acks;
         voting=true;
@@ -790,6 +792,7 @@ static bool wish, shy;
 bool doze() {if (shy) return false;dozing=1;wish=false;return true;}
 bool quiet(uint32_t ms) {assert(ms==20);if (wish) return false;rest(ms);return !wish;}
 bool lifted() {return false;}
+bool calling() {return calls_;}
 static uint64_t faultAt;
 static unsigned match[2], bank[2];
 void rest(uint32_t ms) {::Bus::here->pause(ms);}
@@ -816,7 +819,7 @@ uint32_t start(const Setup &s,Report &r) {
     on=true;
     return 0;
 }
-bool round() {return on && !halts && (!failAt || ++rounds<failAt);}
+bool round() {assert(!calls_);return on && !halts && (!failAt || ++rounds<failAt);}
 Hang hang() {return why;}
 // A second time it changes nothing, as in SurfaceTurnip.cpp: the GMU is started once more when it did not come back (GpuTrial.h, offTurn).
 void halt(bool powered) {assert(on);if (halts) return;halts=1;poweredThen=powered;given.bus.silence ? (void)0:assert(false);}
@@ -1157,6 +1160,7 @@ static void offs() {
         bool worked=false;
         bus.display=[&] {
             const unsigned n=bus.pauses;
+            if (n%50==7) turnip::calls_=true;
             if (n==10) {assert(!bus.notes.size() && !bus.turns);bus.offWished=practice ? O::rehearse:300;began=bus.us;}
             if (how==Busy && n>=10 && n<300) turnip::rounds=1;      // something is always under way
             if (how==Busy && n==299) {assert(!bus.turns);turnip::rounds=0;}

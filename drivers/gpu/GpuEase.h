@@ -242,6 +242,12 @@ private:
 };
 // What "sysctl debug.surface_gpu_pictures" shows (SurfaceGPU.cpp): a copy from the service's last look, for the driver's own may go.
 struct PictureNote {
+    // Of the jobs that lifted the clock: how many; how long after the job was handed in the service's thread was at it, and until the GPU's firmware had answered, in microseconds, in all and at the most.
+    static inline uint32_t lifted,seen,seenMost,set,setMost;
+    static void lift(uint32_t at,uint32_t done) {
+        const auto add=[](uint32_t &sum,uint32_t &most,uint32_t us) {Pictures::store(sum,Pictures::read(sum)+us);if (Pictures::read(most)<us) Pictures::store(most,us);};
+        Pictures::store(lifted,Pictures::read(lifted)+1);add(seen,seenMost,at);add(set,setMost,done);
+    }
     static inline uint32_t why,row,base,beat,hold,calls,lifts,raised,lowered,streams,low,votes,vote,voteMost,in[Pictures::Kinds][Pictures::bins],ends[Pictures::Kinds][Pictures::bins];
     // ROW: that is set; SETS: how often one was; US, LONGEST: how long the GPU's firmware took to answer, the last time and at the most.
     static void say(const Ease &e,const Pictures &p,uint32_t level,uint32_t sets,uint32_t us,uint32_t longest) {

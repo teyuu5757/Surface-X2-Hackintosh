@@ -180,11 +180,11 @@ SYSCTL_OID_MANUAL(_debug,OID_AUTO,surface_gpu_offstate,CTLTYPE_STRING|CTLFLAG_RD
 // debug.surface_gpu_pictures, to read only, since the start (GpuEase.h): how many pictures took how much of a refresh of the GPU, each up to the percentage in SIZES and the last beyond it, at the highest
 // clock that is allowed, at a lower one, and both while programs have the GPU work, too; ENDS: how long before the panel's next step they ended, in eighths of a refresh, in the same order. ROW: the one that
 // is set; BASE: the one for the pictures, or 0; HOLD: how long the highest stays after a sign of need, in ms; CALLS, LIFTS: how often it was asked for, by pictures and work, and by a program's job after a
-// rest; RAISED, LOWERED: how often BASE changed; LOWMS: how long pictures had less than the highest; VOTES, VOTE, VOTEMOST: how often the clock was set, and how many microseconds that took.
+// rest; LIFTED: of these the ones that changed it, SEEN and SET how long after the job the driver was at it and had its firmware's answer; RAISED, LOWERED: how often BASE changed; LOWMS: how long pictures had less than the highest; VOTES, VOTE, VOTEMOST: how often the clock was set, and how many microseconds that took.
 static int pictures(struct sysctl_oid *,void *,int,struct sysctl_req *req)
 {
     using m7::Pictures;using m7::PictureNote;
-    constexpr size_t room=1100;
+    constexpr size_t room=1200;
     auto *const text=static_cast<char *>(IOMallocData(room));
     if (!text) return ENOMEM;
     const auto v=[](const uint32_t &n) {return Pictures::read(n);};
@@ -194,6 +194,7 @@ static int pictures(struct sysctl_oid *,void *,int,struct sysctl_req *req)
     static const char *const names[2][Pictures::Kinds]={{" full="," low="," fullshared="," lowshared="},{" endsfull="," endslow="," endsfullshared="," endslowshared="}};
     for (unsigned w=0;w<2;w++) for (unsigned k=0;k<Pictures::Kinds;k++) for (unsigned i=0;i<Pictures::bins;i++)
         n+=snprintf(text+n,room-size_t(n),"%s%u",i ? ",":names[w][k],v((w ? PictureNote::ends:PictureNote::in)[k][i]));
+    n+=snprintf(text+n,room-size_t(n)," lifted=%u seen=%u seenmost=%u set=%u setmost=%u",v(PictureNote::lifted),v(PictureNote::seen),v(PictureNote::seenMost),v(PictureNote::set),v(PictureNote::setMost));
     const int err=SYSCTL_OUT(req,text,size_t(n)+1);
     IOFreeData(text,room);
     return err;

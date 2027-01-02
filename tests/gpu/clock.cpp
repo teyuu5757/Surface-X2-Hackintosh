@@ -31,6 +31,8 @@ static uint32_t lifted_;
 Wakes wakes() {return {3,120,55};}
 bool lifted() {const bool was=wish;wish=false;return was;}
 uint32_t lifts() {return lifted_;}
+static uint32_t since;
+uint32_t sinceLift() {return since+=40;}
 // Since when no program has given the GPU a job.
 static uint32_t idleFor=~0u;
 uint32_t alone() {return idleFor;}
@@ -443,7 +445,10 @@ int main() {
         s.pictures.alarm=1;turnip::wish=true;film(1);assert(s.level==9 && s.d.ease.calls==1 && s.pictures.kind==Pictures::Full && s.pictures.before==572000);
         film(40);assert(s.level==9);film(70);assert(s.level==3);
         // A program's job after a rest is counted by the core; who wakes this thread for a picture is not one.
-        ++turnip::lifted_;turnip::idleFor=0;turnip::wish=true;film(1);assert(s.level==9 && s.d.ease.lifts==1 && s.d.ease.calls==1 && s.pictures.kind==Pictures::FullShared);
+        ++turnip::lifted_;turnip::idleFor=0;turnip::wish=true;const uint32_t had=PictureNote::lifted;
+        turnip::since=PictureNote::seen=PictureNote::set=PictureNote::seenMost=PictureNote::setMost=0;film(1);
+        assert(PictureNote::lifted==had+1 && PictureNote::seenMost==40 && PictureNote::setMost==80 && PictureNote::set==PictureNote::seen+40);
+        assert(s.level==9 && s.d.ease.lifts==1 && s.d.ease.calls==1 && s.pictures.kind==Pictures::FullShared);
         film(110);assert(s.level==3 && s.pictures.kind==Pictures::LowShared);turnip::idleFor=~0u;
         // The saver has its 572 MHz and performance its highest as before, and neither asks.
         surface6::Shared all{};all.external=1;surface6::shared=&all;

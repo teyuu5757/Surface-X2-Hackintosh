@@ -1137,6 +1137,8 @@ template<class IO, class Pool> struct Trial {
         serving=true;
         for (;;otherRounds++) {
             if (io.leaving()) {otherEnd=1;break;}
+            // A job that came after a rest runs at the low clock until this is done, so it comes before everything else.
+            if (turnip::calling()) io.turnipTune(*this);
             if (!turnip::round()) {
                 if (turnipRevive(turnip::hang())) {io.turnipFar(domain.cb+Gfx*page,true);continue;}
                 turnip::stop();

@@ -70,5 +70,7 @@ template<class Io> struct Doze {
     void call() {store(wish,1);Io::wake(&wish);}
     /* First the wait, then the look: who calls between the two ends it. */
     void rest(uint32_t ms) {Io::arm(&wish,ms);if(read(wish))Io::disarm();else Io::sleep();}
+    /* Whether somebody has called, and nobody has taken note of it yet. */
+    bool calling() const {return read(wish);}
     bool called() {Io::between();return __atomic_exchange_n(&wish,0u,__ATOMIC_SEQ_CST);}
 };

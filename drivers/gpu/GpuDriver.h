@@ -453,6 +453,7 @@ struct Device {
         const unsigned programs=turnip::lifts(),most=governor.cap<top() ? governor.cap:top();
         s.over=!tuned || wall>=Governor::window;
         s.rouse=!s.over && goes && (s.wish ? ease.rouses(worked,wall,governor.level<most):governor.roused(worked,top()));
+        const unsigned called=woken ? turnip::sinceLift():0;
         s.lift=woken && goes && (s.wish ? programs!=lifted && governor.level<most:governor.lifts(top()));
         lifted=programs;
         s.alarm=__atomic_exchange_n(&p.alarm,0u,__ATOMIC_ACQ_REL) && goes && s.wish;
@@ -474,6 +475,7 @@ struct Device {
         if (want && want!=governor.level && !tuneFailed) {
             const unsigned begin=ticks(),code=t.otherVote(want);
             voteUs=ticks()-begin;
+            if (s.lift && !code) PictureNote::lift(called,turnip::sinceLift());
             if (voteMost<voteUs) voteMost=voteUs;
             voted(b->trace.data->stats.v,code,want);
         }
