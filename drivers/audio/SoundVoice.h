@@ -10,7 +10,7 @@
 //   LOW..   what each band may have of full scale, in thousandths: 100 to 500, and 200 to 944
 //   SIDES   1 left, 2 right, 3 both.  KIND 1 low shelf, 2 peak, 3 high shelf, 4 high-pass.  HZ tenths of a hertz, 1000 to 160000.  Q thousandths, 300 to 4000.  DB hundredths, -1200 to 600
 //
-// Out of these limits, or not exactly this, and nothing of it is taken. A lift needs a Q of 2 or less and 150 Hz or more here; what all sections do together (6 dB at the most, and nothing below 150 Hz)
+// Out of these limits, or not exactly this, and nothing of it is taken. A lift needs a Q of 2 or less and 150 Hz or more here, a high-pass one of 1.5 or less; what all sections do together (6 dB at the most, and nothing below 150 Hz)
 // can only be reckoned with fractions, which the kernel does not do: the plug-in does, refuses it as a whole again, and says so. The same limits are in hal/Voice.h and in userspace/soundcheck/fit.py.
 #pragma once
 #include "AudioAbi.h"
@@ -52,7 +52,7 @@ struct SoundVoice {
             s.hz10 = next(1000, 160000);
             s.q1000 = next(300, 4000);
             s.db100 = s.kind == M8VoiceHighPass ? next(0, 0) : next(-1200, 600);
-            if (s.db100 > 0 && (s.q1000 > 2000 || s.hz10 < 1500)) good = false;
+            if ((s.db100 > 0 && (s.q1000 > 2000 || s.hz10 < 1500)) || (s.kind == M8VoiceHighPass && s.q1000 > 1500)) good = false;
         }
         while (*text == ' ' || *text == '\n') ++text;
         if (good && *text) { good = false; ++at; }
@@ -63,10 +63,10 @@ struct SoundVoice {
         return 0;
     }
     // The line again. PRINT: snprintf.
-    template<class Print> int line(char *to, unsigned size, uint32_t now, Print print) const
+    template<class Print> int line(char *to, unsigned size, Print print) const
     {
         const auto &v = values;
-        int n = print(to, size, "1 %u %d %d %d %d %d %d %d %d", now, v.way[0], v.way[1], v.trim100[0], v.trim100[1], v.ceiling1000[0], v.ceiling1000[1], v.ceiling1000[2], v.sections);
+        int n = print(to, size, "1 %u %d %d %d %d %d %d %d %d", parts, v.way[0], v.way[1], v.trim100[0], v.trim100[1], v.ceiling1000[0], v.ceiling1000[1], v.ceiling1000[2], v.sections);
         for (int32_t i = 0; i < v.sections && n > 0 && unsigned(n) < size; ++i) {
             const auto &s = v.section[i];
             n += print(to + n, size - unsigned(n), " %d %d %d %d %d", s.sides, s.kind, s.hz10, s.q1000, s.db100);

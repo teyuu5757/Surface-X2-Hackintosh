@@ -27,7 +27,7 @@ import sys
 
 LOWSHELF, PEAK, HIGHSHELF, HIGHPASS = 1, 2, 3, 4
 CEILINGS = (500, 800, 700)
-GRID = [20 * 2 ** (k / 24) for k in range(240)]
+GRID = [20 * 2 ** (k / 48) for k in range(491)] + [24000, 150]
 
 
 def coefficients(kind, hz, q, db):
@@ -73,14 +73,16 @@ def refuse(numbers):
     for sides, kind, hz, q, db in sections:
         if not 1 <= sides <= 3 or not 1 <= kind <= 4 or not 1000 <= hz <= 160000 or not 300 <= q <= 4000 or not -1200 <= db <= 600:
             return 1
-        if (kind == HIGHPASS and db) or (db > 0 and (q > 2000 or hz < 1500)):
+        if (kind == HIGHPASS and (db or q > 1500)) or (db > 0 and (q > 2000 or hz < 1500)):
             return 1
-    both = [response([(k, h / 10, q / 1000, g / 100) for sides, k, h, q, g in sections if sides & side], FINE) for side in (1, 2)]
-    for hz, left, right in zip(GRID, *both):
+    places = GRID + [s[2] / 10 for s in sections]
+    fine = FINE + turns(places[len(GRID):])
+    both = [response([(k, h / 10, q / 1000, g / 100) for sides, k, h, q, g in sections if sides & side], fine) for side in (1, 2)]
+    for hz, left, right in zip(places, *both):
         most = max(left, right)
-        if most >= 6.05:
+        if most >= 10 * math.log10(3.9820):
             return 2
-        if hz < 150 and most >= 0.1:
+        if hz <= 150 and most >= 10 * math.log10(1.0024):
             return 3
     return 0
 
@@ -102,6 +104,9 @@ def read(path):
     for m in re.finditer(r"^\s*(\d+)\s+(left |right)\s+-24\s+(-?[\d.]+)\s+(<?)(-?[\d.]+)\s+(<?)(-?[\d.]+)", text, re.M):
         if int(m[1]) < 400 and any(not sign and float(v) > -20 for sign, v in ((m[4], m[5]), (m[6], m[7]))):
             dirty.append(int(m[1]))
+    first = re.search(r"first sound after frames: left (\d+) (\d+)\s+right (\d+) (\d+)", text)
+    if first and abs(sum(int(x) for x in first.groups()[:2]) - sum(int(x) for x in first.groups()[2:])) > 120:
+        sys.exit(f"{path}: the two sides do not begin together, frames were lost between them: measure again")
     return bands, polarity[3] if polarity else "NOT CLEAR", [float(x) for x in impulse.groups()] if impulse else [1] * 4, lost, max(dirty, default=0), tones
 
 
@@ -145,13 +150,13 @@ def loudness(hz, heard, made):
     return 10 * math.log10(sum(10 ** ((h + m + ear(f) - 3 * max(0, math.log2(f / 2000))) / 10) for f, h, m in zip(hz, heard, made)))
 
 
-def fit(hz, want, weight, seed):
-    """A high-pass, five peaks and a shelf for the top, by many small random steps that are kept when they are better. The same measurement gives the same values."""
+def fit(hz, want, weight, seed, clean=0):
+    """A high-pass, five peaks and a shelf for the top, by many small random steps that are kept when they are better. The same measurement gives the same values. CLEAN: nothing up to there is lifted."""
     grid, rnd = turns(hz), random.Random(seed)
     importance = [0 if f < 105 else 0.25 if f < 150 else (1.5 if f < 600 else 1 if f < 6000 else 0.6) * (0.3 + w) for f, w in zip(hz, weight)]      # below 150 Hz: lose little
-    low = [(i, 0.02 if f < 150 else 5.9) for i, f in enumerate(GRID) if i % 3 == 0 or 100 < f < 420]
+    low = [(i, -0.01 if f <= max(150, clean * 1.1) else 5.95) for i, f in enumerate(GRID) if i % 6 == 0 or 100 < f < 420 or i > 489]
     coarse = [FINE[i] for i, _ in low]
-    limits = [(100, 300), (0.5, 1.4)] + [(150, 9000), (0.4, 2), (-10, 6)] * 5 + [(4000, 9000), (0.5, 0.9), (-8, 0)]
+    limits = [(100, max(300, clean * 1.3)), (0.5, 1.4)] + [(150, 9000), (0.4, 2), (-10, 6)] * 5 + [(4000, 9000), (0.5, 0.9), (-8, 0)]
     best = [150, 0.8, 260, 0.9, 3, 420, 1, 1, 1000, 1, -0.5, 2200, 1, -0.5, 3800, 1, -0.5, 6000, 0.7, -0.5]
 
     def sections(x):
@@ -179,8 +184,18 @@ def fit(hz, want, weight, seed):
 
 def work_out(path, parts, out=sys.stdout):
     bands, verdict, impulse, lost, dirty, _ = read(path)
+    if len(lost) != 4:
+        sys.exit("the measurement does not say whether frames were lost: it has to be the whole one")
     if any(abs(n) > 2 for n in lost):
         sys.exit(f"frames were lost in the measurement ({lost}): measure again")
+    # What no equaliser may cover up.
+    for name, rows in bands.items():
+        heard = [r[3] >= 10 for r in rows if 300 <= r[0] <= 6000]
+        if sum(heard) < 0.8 * len(heard):
+            sys.exit(f"the {name} side is hardly heard above the noise ({sum(heard)} of {len(heard)} places): no values. Louder, or a quieter room; or this side does not play")
+    loud = [sum(r[1] + r[2] for r in rows if 300 <= r[0] <= 4000) / sum(2 for r in rows if 300 <= r[0] <= 4000) for rows in bands.values()]
+    if abs(loud[0] - loud[1]) > 8:
+        sys.exit(f"the {'right' if loud[0] > loud[1] else 'left'} side is {abs(loud[0] - loud[1]):.0f} dB quieter than the other: that is a fault and no matter for an equaliser. No values")
     middle = [10 ** (v / 10) for side in bands.values() for r in side if 500 <= r[0] <= 2000 for v in r[1:3]]
     zero = 10 * math.log10(sum(middle) / len(middle))
     sides = [wish(bands[s], zero, dirty) for s in ("left", "right")]
@@ -191,15 +206,15 @@ def work_out(path, parts, out=sys.stdout):
     weight = [(a + b) / 2 for a, b in zip(sides[0][3], sides[1][3])]
     wants = [mean, mean] if apart < 1.5 else [[max(m - 2, min(m + 2, w)) for m, w in zip(mean, side[2])] for side in sides]
     for again in range(2):
-        found = [fit(hz, wants[0], weight, 1)]
-        found.append(found[0] if apart < 1.5 else fit(hz, wants[1], weight, 1))
+        found = [fit(hz, wants[0], weight, 1, dirty)]
+        found.append(found[0] if apart < 1.5 else fit(hz, wants[1], weight, 1, dirty))
         # Quieter than the old one, and room left below 6 dB: a little more of everything from 220 Hz on.
         quiet = -sum(loudness(hz, s[1], response(x, turns(hz))) - loudness(hz, s[1], [0] * len(hz)) for s, x in zip(sides, found)) / 2
-        up = min(quiet, 5.8 - max(max(w) for w in wants))
+        up = min(quiet, 5.8 - max(max(w) for w in wants)) if not dirty else 0
         if again or up < 0.3:
             break
         wants = [[w + up * min(1, max(0, math.log2(f / 150) / math.log2(220 / 150))) for f, w in zip(hz, want)] for want in wants]
-    for less in range(40):
+    for less in range(60):
         rows = []
         for who, sections in ((3, found[0]),) if found[0] is found[1] else ((1, found[0]), (2, found[1])):
             for kind, h, q, db in sections:
@@ -218,7 +233,7 @@ def work_out(path, parts, out=sys.stdout):
         if turned:
             way[0 if impulse[0] + impulse[1] < 0 < impulse[2] + impulse[3] else 1] = -1
         numbers = way + [round(t * 100) for t in trim] + list(CEILINGS) + [len(rows) // 5] + rows
-        why = refuse(numbers)
+        why = refuse(numbers) or (dirty and max(m[i] for m in made for i, f in enumerate(hz) if f <= dirty * 1.05) > 0.3 and "a lift where it is distorted")
         if not why:
             break
     else:
@@ -241,7 +256,7 @@ def check(first, second, values, out=sys.stdout):
     numbers = [int(x) for x in open(values).read().split()][2:]
     if refuse(numbers):
         sys.exit(f"these values are refused ({refuse(numbers)})")
-    rows, good, apart = numbers[8:], True, []
+    rows, apart = numbers[8:], ([], [])
     print("    Hz   left: is should   right: is should", file=out)
     hz = [r[0] for r in a[0]["left"]]
     lines = {f: [] for f in hz}
@@ -252,15 +267,16 @@ def check(first, second, values, out=sys.stdout):
             is_ = 10 * math.log10((10 ** (y[1] / 10) + 10 ** (y[2] / 10)) / (10 ** (x[1] / 10) + 10 ** (x[2] / 10)))
             lines[x[0]].append((is_, s))
             if min(x[3], y[3]) >= 12:
-                apart.append(is_ - s)
+                apart[side - 1].append(is_ - s)
     for i, f in enumerate(hz):
         if i % 2 == 0:
             (p, q), (r, s) = lines[f]
             print(f"{f:6.0f}   {p:8.1f} {q:6.1f}   {r:9.1f} {s:6.1f}", file=out)
-    off = math.sqrt(sum(x * x for x in apart) / len(apart)) if apart else 99
-    good = off < 1 and len(apart) > 30
+    off = [math.sqrt(sum(x * x for x in d) / len(d)) if d else 99 for d in apart]
+    good = all(o < 1 and len(d) >= 20 for o, d in zip(off, apart))
     alike = b[1] == "THE TWO MOVE ALIKE"
-    print(f"off by {off:.2f} dB (mean square, {len(apart)} places with enough sound): " + ("THE EQUALISER DOES WHAT IT SHOULD" if good else "IT DOES NOT DO WHAT IT SHOULD"), file=out)
+    print(f"off by {off[0]:.2f} dB left and {off[1]:.2f} right (mean square, {len(apart[0])} and {len(apart[1])} places with enough sound): "
+          + ("THE EQUALISER DOES WHAT IT SHOULD" if good else "IT DOES NOT DO WHAT IT SHOULD"), file=out)
     print(f"polarity now: {b[1]}", file=out)
     print("second harmonics, before and now (<: in the noise): " + ", ".join(f"{hz} Hz {side} {a[5][hz, side][0]}{a[5][hz, side][1]:.0f} {s}{v:.0f} dB" for (hz, side), (s, v) in b[5].items() if (hz, side) in a[5]), file=out)
     return good and alike

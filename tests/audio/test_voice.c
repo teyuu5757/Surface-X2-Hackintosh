@@ -2,9 +2,10 @@
  * Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
  * Voice.h: the bands add up to what came in, nothing goes beyond the ceiling, a drum leaves the voice alone, quiet tones survive the 16 bits, a switch is not heard; what values are refused, and
  * the low tones against the old way at every place of the slider.
- *   test_voice refuse N N ...      the values as 10 + 5 * sections numbers in the order of M8VoiceValues, without turn and serial: prints what voice_refuse says */
+ *   test_voice refuse N N ...      the values in the order of M8VoiceValues from WAY on: prints what voice_refuse says */
 #include "../../drivers/audio/hal/Voice.h"
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -29,11 +30,11 @@ static double chain(float volume, unsigned parts, const M8VoiceValues *of)
     assert(top <= LOUD_CEILING);
     return top;
 }
-/* About the most that may be lifted: 5.4 to 6 dB from 226 to 450 Hz, and a high-pass that takes the foot of it below 150 Hz away. */
+/* About the most that may be lifted: 5 to 6 dB from 215 to 550 Hz, and a high-pass that takes the foot of it below 150 Hz away. */
 static M8VoiceValues lifted(void)
 {
     M8VoiceValues of = {.serial = 1, .way = {1, 1}, .ceiling1000 = {500, 800, 700}, .sections = 3,
-                        .section = {{3, M8VoiceHighPass, 1683, 771, 0}, {3, M8VoicePeak, 2357, 713, 500}, {3, M8VoicePeak, 5751, 728, 314}}};
+                        .section = {{3, M8VoiceHighPass, 1852, 678, 0}, {3, M8VoicePeak, 2084, 781, 599}, {3, M8VoicePeak, 8000, 367, 391}}};
     assert(!voice_refuse(&of));
     return of;
 }
@@ -54,7 +55,7 @@ static void values(void)
     assert(!voice_refuse(&x));
     /* What goes through: nothing changes, to a hundredth of a dB; and each kind does what it says. */
     static const struct { M8VoiceSection s; double hz[3], db[3]; } does[4] = {
-        {{3, M8VoicePeak, 30000, 1000, 600}, {3000, 200, 17000}, {6, 0, 0}}, {{3, M8VoiceLowShelf, 5000, 707, -800}, {500, 60, 9000}, {-4, -8, 0}},
+        {{3, M8VoicePeak, 80000, 1000, 600}, {8000, 200, 900}, {6, 0, 0}}, {{3, M8VoiceLowShelf, 5000, 707, -800}, {500, 60, 9000}, {-4, -8, 0}},
         {{3, M8VoiceHighShelf, 40000, 707, -900}, {4000, 300, 18000}, {-4.5, 0, -9}}, {{3, M8VoiceHighPass, 2000, 707, 0}, {200, 100, 3000}, {-3, -12.3, 0}}};
     for (unsigned k = 0; k < 4; ++k) for (unsigned i = 0; i < 3; ++i) {
         x = none; x.sections = 1; x.section[0] = does[k].s;
@@ -72,13 +73,14 @@ static void values(void)
     tone(1000, 0.003); chain(1, M8VoiceBands, &x);
     for (unsigned i = 0; i < N; ++i) assert(pcm[2 * i] == pcm[2 * i + 1]);
     /* Refused as a whole. */
-    #define NO(why, change) do { x = none; change; if (voice_refuse(&x) != (why)) { printf("line %d: %u\n", __LINE__, voice_refuse(&x)); abort(); } } while (0)
+    #define NO(why, ...) do { x = none; __VA_ARGS__; if (voice_refuse(&x) != (why)) { printf("line %d: %u\n", __LINE__, voice_refuse(&x)); abort(); } } while (0)
     #define ONE(...) x.sections = 1; x.section[0] = (M8VoiceSection){__VA_ARGS__}
     NO(VoiceNumber, x.way[0] = 0); NO(VoiceNumber, x.way[1] = 2); NO(VoiceNumber, x.trim100[0] = 1); NO(VoiceNumber, x.ceiling1000[0] = 501); NO(VoiceNumber, x.ceiling1000[2] = 945);
     NO(VoiceNumber, x.sections = 17); NO(VoiceNumber, x.sections = -1); NO(VoiceNumber, ONE(4, 2, 10000, 1000, 0)); NO(VoiceNumber, ONE(3, 5, 10000, 1000, 0)); NO(VoiceNumber, ONE(3, 2, 10000, 1000, 601));
     NO(VoiceNumber, ONE(3, 2, 10000, 2100, 100)); NO(VoiceNumber, ONE(3, 2, 1400, 1000, 100)); NO(VoiceNumber, ONE(3, 4, 10000, 1000, 100)); NO(VoiceNumber, ONE(3, 2, 999, 1000, -100));
-    NO(VoiceLow, ONE(3, 2, 2500, 1000, 400)); NO(VoiceLow, ONE(1, 1, 3000, 707, 300));
-    NO(VoiceLift, x.sections = 2; x.section[0] = x.section[1] = ((M8VoiceSection){1, 2, 30000, 1000, 400})); NO(VoiceLift, ONE(3, 4, 30000, 4000, 0));
+    NO(VoiceNumber, ONE(3, 4, 30000, 1501, 0)); NO(VoiceLift, for (unsigned k = 0; k < 16; ++k) x.section[k] = k < 11 ? (M8VoiceSection){3, 3, 160000, 300, 600} : (M8VoiceSection){3, 2, 160000, 400, -1200}; x.sections = 16);
+    NO(VoiceLow, ONE(3, 4, 1700, 1500, 0)); NO(VoiceLow, ONE(3, 4, 1800, 1500, 0)); NO(VoiceLow, ONE(3, 2, 2500, 1000, 400)); NO(VoiceLow, ONE(1, 1, 3000, 707, 300));
+    NO(VoiceLift, x.sections = 2; x.section[0] = x.section[1] = ((M8VoiceSection){1, 2, 90000, 1000, 400})); NO(VoiceLift, x.sections = 2; x.section[0] = x.section[1] = ((M8VoiceSection){3, 2, 155658, 2000, 305}));
 }
 /* What the cone has to move: the signal without what lies above 300 Hz, two octaves below the middle of what these speakers play (inferred, nobody has measured their resonance). */
 static double travel(const float *x)
@@ -148,7 +150,9 @@ int main(int argc, char **argv)
 {
     if (argc > 11 && !strcmp(argv[1], "refuse")) {
         M8VoiceValues of = {0};
-        for (int i = 2; i < argc; ++i) (&of.way[0])[i - 2] = atoi(argv[i]);
+        int32_t n[8 + 5 * (M8VoiceSections + 1)] = {0};
+        for (int i = 2; i < argc && i - 2 < (int)(sizeof(n) / 4); ++i) n[i - 2] = atoi(argv[i]);
+        memcpy(of.way, n, sizeof(of) - offsetof(M8VoiceValues, way));
         printf("%u\n", voice_refuse(&of));
         return 0;
     }
@@ -193,21 +197,32 @@ int main(int argc, char **argv)
     const double heard = amplitude(pcm, 20000, 70000, 1000) * 32767;
     printf("a tone of half a step: %.2f of a step is left\n", heard);
     assert(heard > 0.45 && heard < 0.55);
-    for (unsigned i = 0; i < 1000; ++i) assert(voice_round(&v, 0) == 0 && voice_round(&v, 1.5f) == 32767 && voice_round(&v, -1.5f) == -32768 && voice_round(&v, NAN) == 0);
+    for (unsigned i = 0; i < 1000; ++i) assert(voice_round(&v, 0) == 0 && voice_round(&v, 1.5f) == kTop && voice_round(&v, -1.5f) == -kTop && voice_round(&v, LOUD_CEILING) <= LOUD_CEILING * 32767 && voice_round(&v, NAN) == 0);
     double sum = 0;
     for (unsigned i = 0; i < 200000; ++i) { const int d = voice_round(&v, 0.25f); assert(abs(d - 8192) < 3); sum += d; }
     assert(fabs(sum / 200000 - 0.25 * 32767) < 0.02);
-    /* Switched to and fro while a tone plays: it comes up from nothing each time, without a jump beyond the tone's own step. */
+    /* Switched to and fro while a tone plays: down, over, and up again, and nowhere a step larger than the tone's own. */
     tone(500, 0.2);
-    voice_reset(&v, NULL); loudness_reset(&l); v.fade = kFade;
+    voice_turn(&v, 0, NULL); loudness_reset(&l); v.fade = kFade;
     float last = 0, worst = 0;
     for (unsigned at = 0; at < N; at += 480) {
-        if (voice_turn(&v, at / 9600 % 2 ? M8VoiceBands : 0, NULL, false)) { loudness_reset(&l); last = 0; }
         if (v.parts) voice_run(&v, pcm + 2 * at, 480, 1); else loudness_run(&l, pcm + 2 * at, 480, 1);
-        voice_fade(&v, pcm + 2 * at, 480);
+        if (at / 9600 % 2 == (v.parts != 0)) voice_fade(&v, pcm + 2 * at, 480);
+        else if (voice_leave(&v, pcm + 2 * at, 480)) { voice_turn(&v, v.parts ? 0 : M8VoiceBands, NULL); loudness_reset(&l); }
         for (unsigned i = at; i < at + 480; ++i) { if (fabsf(pcm[2 * i] - last) > worst) worst = fabsf(pcm[2 * i] - last); last = pcm[2 * i]; }
     }
     assert(worst < 0.2 * LOUD_LIFT * 2 * M_PI * 500 / 48000 * 1.1);
+    /* After a day of sound, where 2^32 frames have gone by, it is the very same as at the beginning. */
+    for (unsigned way = 0; way < 2; ++way) {
+        for (unsigned again = 0; again < 2; ++again) {
+            float *to = again ? other : pcm;
+            for (unsigned i = 0; i < N; ++i) to[2 * i] = to[2 * i + 1] = i > 1920 ? (float)(0.9 * sin(2 * M_PI * 200 * i / 48000)) : 0;
+            voice_turn(&v, M8VoiceBands, NULL); loudness_reset(&l);
+            if (again) v.at = l.at = (1ull << 32) - 2000;
+            if (way) voice_run(&v, to, 9000, 1); else loudness_run(&l, to, 9000, 1);
+        }
+        assert(!memcmp(pcm, other, 9000 * 8));
+    }
     values();
     lows();
     const M8VoiceValues most = lifted();

@@ -23,7 +23,7 @@ def main():
     factory = str(uuid.uuid5(uuid.NAMESPACE_DNS, identifier)).upper()
     info.update(CFBundleExecutable="SurfaceAudio", CFBundleName="SurfaceAudio",
                 CFBundleIdentifier=identifier, CFPlugInFactories={factory: "SurfaceAudio_Create"},
-                CFPlugInTypes={plugin_type: [factory]}, CFBundleVersion="4", CFBundleShortVersionString="1.3",
+                CFPlugInTypes={plugin_type: [factory]}, CFBundleVersion="5", CFBundleShortVersionString="1.4",
                 # The plug-in's process may open nothing else of the kernel.
                 AudioServerPlugIn_IOKitUserClients=["SurfaceAudioClient"])
     out = args.output.resolve()

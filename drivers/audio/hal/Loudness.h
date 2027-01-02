@@ -21,10 +21,11 @@ typedef struct {
     float volume;                               /* follows the wanted one within some milliseconds */
     float late[kAhead][2];                      /* the frames that wait */
     float low[kAhead];                          /* candidates for the smallest gain in the window, rising */
-    uint32_t lowAt[kAhead], first, count;
+    uint64_t lowAt[kAhead];
+    uint32_t first, count;
     float held, past[kAhead];                   /* the gain with its slow return, and its last values */
     double sum;
-    uint32_t at;                                /* frames so far */
+    uint64_t at;                                /* frames so far. 64 bits: kAhead does not go into 2^32, and a day of sound has more */
 } Loudness;
 
 static inline void loudness_reset(Loudness *l)
@@ -44,7 +45,7 @@ static inline void loudness_reset(Loudness *l)
 static inline void loudness_run(Loudness *l, float *pcm, uint32_t frames, float volume)
 {
     for (uint32_t i = 0; i < frames; ++i, ++l->at) {
-        const uint32_t slot = l->at % kAhead;
+        const uint32_t slot = (uint32_t)(l->at % kAhead);
         float peak = 0, now[2];
         l->volume += (volume - l->volume) * 0.004f;
         for (unsigned s = 0; s < 2; ++s) {

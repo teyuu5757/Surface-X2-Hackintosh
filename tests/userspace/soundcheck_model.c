@@ -15,7 +15,7 @@ int main(int argc, char **argv)
     static Voice voice;
     for (int i = 1; i < argc; ++i) {
         reversed |= !strcmp(argv[i], "reversed"); gone |= !strcmp(argv[i], "lost"); brief |= !strcmp(argv[i], "short");
-        if (!strcmp(argv[i], "values")) { voiced = true; for (int k = 0; ++i < argc; ++k) (&of.way[0])[k] = atoi(argv[i]); }
+        if (!strcmp(argv[i], "values")) { voiced = true; int32_t n[8 + 5 * M8VoiceSections] = {0}; for (int k = 0; ++i < argc && k < (int)(sizeof(n) / 4); ++k) n[k] = atoi(argv[i]); memcpy(of.way, n, sizeof(n)); }
     }
     if (voiced && voice_refuse(&of)) { printf("refused %u\n", voice_refuse(&of)); return 1; }
     static Plan p; static Loudness l;

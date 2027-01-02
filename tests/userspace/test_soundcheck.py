@@ -5,6 +5,7 @@ import importlib.util
 import os
 from pathlib import Path
 import random
+import re
 import shutil
 import stat
 import subprocess
@@ -60,7 +61,11 @@ class Measurement(unittest.TestCase):
         second.write_text(self.run_(self.at / "model", "short", "reversed").stdout)
         self.assertEqual(self.run_(sys.executable, "-I", HERE / "fit.py", "--check", first, second, values).returncode, 1)
         # A measurement that lost something, or is no whole one, gives no values.
-        for text in (first.read_text().replace("both 0, right 0", "both 480, right 480"), first.read_text()[:2000], "NOT DONE: the sound is off\n"):
+        whole = first.read_text()
+        silent = re.sub(r"^(band right \S+) .*$", r"\1 -150.0 -150.0 -3.0", whole, flags=re.M)
+        weak = re.sub(r"^(band left \S+) (\S+) (\S+) (\S+)$", lambda m: f"{m[1]} {float(m[2]) - 12:.2f} {float(m[3]) - 12:.2f} {m[4]}", whole, flags=re.M)
+        for text in (whole.replace("both 0, right 0", "both 480, right 480"), silent, weak, whole[:2000], "NOT DONE: the sound is off\n"):
+            self.assertNotIn(text, (whole, ""))
             first.write_text(text)
             self.assertNotEqual(self.run_(sys.executable, "-I", HERE / "fit.py", first).returncode, 0)
 

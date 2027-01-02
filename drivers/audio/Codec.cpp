@@ -363,15 +363,21 @@ bool Codec::correct(bool on) {
     second = on;
     if (!output.owned) return true;
     const auto kept = diag;
-    bool ok = true;
-    for (unsigned i = 0; i < 2; ++i) {
-        const uint16_t a = path(i);
-        ok &= on ? change(output, Page::WSA, a + 0x30, 0x3f, 0x11) && change(output, Page::WSA, a + 4, 4, 4)
-                 : change(output, Page::WSA, a + 4, 4, 0) && change(output, Page::WSA, a + 0x30, 0x3f, 0);
-    }
-    if (!ok && on) for (unsigned i = 0; i < 2; ++i) { (void)change(output, Page::WSA, path(i) + 4, 4, 0); (void)change(output, Page::WSA, path(i) + 0x30, 0x3f, 0); }
+    const auto turn = [&](bool to) {
+        bool ok = true;
+        for (unsigned i = 0; i < 2; ++i) {
+            const uint16_t a = path(i);
+            ok &= to ? change(output, Page::WSA, a + 0x30, 0x3f, 0x11) && change(output, Page::WSA, a + 4, 4, 4)
+                     : change(output, Page::WSA, a + 4, 4, 0) && change(output, Page::WSA, a + 0x30, 0x3f, 0);
+        }
+        return ok;
+    };
+    const bool ok = turn(on);
+    bool off = !on && ok;
+    // Both sides or none. What cannot be taken back is said to be there still, and the sound's thread tries again.
+    for (unsigned i = 0; i < 3 && !off && !(on && ok); ++i) off = turn(false);
+    corrects = !off;
     diag = kept;            // not taking it is no fault of the sound
-    corrects = ok && on;
     return ok;
 }
 
@@ -623,6 +629,7 @@ int Codec::release(bool capture) {
                 !unvote(CodecSupply::L15B_1800, vote15)) return retain();
         }
         if (!relinquish(p, capture ? CodecLease::Microphone : CodecLease::Speaker)) return retain();
+        if (!capture) corrects = false;
     }
     if (!input.owned && !output.owned && common.owned) {
         common.prepared = false;

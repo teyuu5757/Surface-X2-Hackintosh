@@ -29,8 +29,9 @@ enum { M8VoiceAt = 1024, M8VoiceSections = 16 };
 enum { M8VoiceLowShelf = 1, M8VoicePeak = 2, M8VoiceHighShelf = 3, M8VoiceHighPass = 4 };
 typedef struct { int32_t sides, kind, hz10, q1000, db100; } M8VoiceSection;
 typedef struct {
-    uint32_t turn;             /* odd while the rest is written */
-    uint32_t serial;           /* another one for each set; 0: there is none */
+    uint32_t turn;             /* odd while the rest is written, and another one after each change: what works and with which values belongs together */
+    uint32_t serial;           /* another one for each set of values; 0: there is none */
+    uint32_t parts;            /* what works, a mask of the four above */
     int32_t way[2], trim100[2], ceiling1000[3], sections;
     M8VoiceSection section[M8VoiceSections];
 } M8VoiceValues;
@@ -45,7 +46,7 @@ typedef struct {
     int32_t fault;
     uint32_t generation;
     /* The hardware had done BEATFRAMES, a multiple of M8_BEAT, at BEATTIME (mach_absolute_time). BEATTURN is odd while they are written. */
-    uint32_t beatTurn, voice;  /* VOICE: which parts of hal/Voice.h work, a mask of the four below; it may change at any time */
+    uint32_t beatTurn, reserved;
     uint64_t beatFrames, beatTime;
 } M8AudioStatus;
 

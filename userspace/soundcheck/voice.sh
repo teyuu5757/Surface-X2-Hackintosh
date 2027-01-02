@@ -14,18 +14,20 @@ taken() { sysctl -n debug.surface_voice_values | grep -q 'serial=\([1-9][0-9]*\)
 parts() { sudo -n sysctl debug.surface_voice="$1" >/dev/null || { echo "REFUSED"; exit 1; }; }
 case $1 in
 set)
+    trap 'sudo -n sysctl debug.surface_voice=0 >/dev/null; echo "broken off, the old sound is on"; exit 1' INT TERM HUP     # not looked at yet
     sudo -n sysctl debug.surface_voice_values="$(tr -d '\n' < values.txt)" >/dev/null 2>&1 || { echo "REFUSED by the driver, the sound is as it was"; show; exit 1; }
-    ./zeros; taken || { parts 0; echo "REFUSED by the sound plug-in, the old sound is back"; show; exit 1; }
+    ./zeros & sleep 1; echo "while it plays: $(sysctl -n debug.surface_voice_values | sed 's/ set=.*//')"; wait
+    taken || { parts 0; echo "REFUSED by the sound plug-in, the old sound is back"; show; exit 1; }
     echo "taken"; show;;
 old) parts 0; show;;
 new) parts "$(sed -n 's/^1 \([0-9]*\) .*/\1/p' values.txt)"; show;;
 show) show;;
 keep)
-    taken || { echo "NOT KEPT: the sound plug-in has not taken these values"; show; exit 1; }
-    line=$(sysctl -n debug.surface_voice_values | sed 's/.* set=//')
+    all=$(sysctl -n debug.surface_voice_values); line=${all#* set=}      # looked at and kept: the same
+    echo "$all" | grep -q 'serial=\([1-9][0-9]*\) taken=\1 why=0 ' || { echo "NOT KEPT: the sound plug-in has not taken these values"; show; exit 1; }
     case $line in "1 "[1-9]*) ;; *) echo "NOT KEPT: the old sound is on"; exit 1;; esac
     printf '%s\n' "$line" | sudo -n sh -c "umask 022; cat > $file.new && chown root:wheel $file.new && chmod 644 $file.new && mv $file.new $file && sync" || { echo "NOT KEPT"; exit 1; }
     show;;
-forget) sudo -n rm -f $file; parts 0; show;;
+forget) parts 0; sudo -n rm -f $file; [ ! -e $file ] || { echo "THE FILE IS STILL THERE"; show; exit 1; }; show;;
 *) echo "voice.sh set|old|new|show|keep|forget"; exit 2;;
 esac

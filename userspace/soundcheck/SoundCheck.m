@@ -133,7 +133,7 @@ int main(int argc, char **argv)
         const uint64_t begun = mach_absolute_time();
         uint32_t at[2] = {0}, had[2] = {0}; double since[2] = {0}, s = 0;
         for (; !why && atomic_load(&gTaken) < gRoom; ) {
-            nap(0.05);
+            nap(0.01);
             s = seconds(mach_absolute_time() - begun);
             had[0] = atomic_load(&gPlayed); had[1] = atomic_load(&gTaken);
             for (int i = 0; i < 2; ++i) if (had[i] != at[i]) { at[i] = had[i]; since[i] = s; }

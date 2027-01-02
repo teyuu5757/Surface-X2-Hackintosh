@@ -9,7 +9,7 @@
 #include <cstring>
 #include <string>
 using surface8::SoundVoice;
-static std::string line(const SoundVoice &v) { char to[SoundVoice::room]; v.line(to, sizeof(to), v.parts, snprintf); return to; }
+static std::string line(const SoundVoice &v) { char to[SoundVoice::room]; v.line(to, sizeof(to), snprintf); return to; }
 int main(int argc, char **argv)
 {
     SoundVoice v;
@@ -44,13 +44,18 @@ int main(int argc, char **argv)
     v.values.serial = ~0u; assert(!v.take(good.c_str()) && v.values.serial == 1);
     // To the plug-in: whole, and only when there is another set; the parts at any time. A beginning leaves them alone.
     alignas(8) static uint8_t page[16384]; static M8AudioClient client; static int16_t samples[2 * M8_CAPACITY];
-    static_assert(sizeof(M8AudioStatus) <= M8VoiceAt && sizeof(M8VoiceValues) == 40 + 20 * M8VoiceSections && sizeof(M8AudioClient) == 24);
+    static_assert(sizeof(M8AudioStatus) <= M8VoiceAt && sizeof(M8VoiceValues) == 44 + 20 * M8VoiceSections && sizeof(M8AudioClient) == 24);
     surface8::SoundRing r; r.status = reinterpret_cast<M8AudioStatus *>(page); r.values = reinterpret_cast<M8VoiceValues *>(page + M8VoiceAt); r.client = &client; r.samples = samples;
     r.begin(M8Playback, 0, 1000);
-    r.voice(7, v.values);
-    assert(r.status->voice == 7 && !(r.values->turn & 1) && r.values->turn && r.values->serial == 1 && !memcmp(r.values->way, v.values.way, sizeof(v.values) - 8));
+    r.voice(5, 7, v.values, false);
+    assert(r.values->parts == 7 && !(r.values->turn & 1) && r.values->turn && r.values->serial == 1 && !memcmp(r.values->way, v.values.way, sizeof(v.values) - 12));
     const uint32_t turn = r.values->turn;
-    r.voice(0, v.values); assert(!r.status->voice && r.values->turn == turn);
-    r.begin(M8Playback, 0, 1000); assert(r.values->serial == 1 && !r.status->voice);
+    r.voice(5, 7, v.values, false); assert(r.values->turn == turn);
+    r.voice(6, 0, v.values, false); assert(!r.values->parts && r.values->turn == turn + 2);
+    // The picture on its head: what belongs to the left speaker goes with the samples of the right side.
+    r.voice(6, 0, v.values, true);
+    assert(r.values->way[0] == -1 && r.values->way[1] == 1 && r.values->trim100[0] == -120 && !r.values->trim100[1] && r.values->section[0].sides == 3 && r.values->section[1].sides == 2);
+    // Another beginning has a page that knows nothing.
+    r.begin(M8Playback, 0, 1000); memset(r.values, 0, sizeof(*r.values)); r.voice(6, 0, v.values, false); assert(r.values->serial == 1 && r.values->way[0] == 1);
     printf("PASS\n");
 }

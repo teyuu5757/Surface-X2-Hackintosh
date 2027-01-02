@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2027 teyuu5757 and the Surface X2 Hackintosh contributors
-// 27.3-1.2.0. Plays zeros on the Surface's speakers for a second, so that the sound plug-in looks at the values that it has been given. Nothing is heard and no microphone is touched.
+// 27.3-1.2.0. Plays zeros on the Surface's speakers for two seconds, so that the sound plug-in looks at the values that it has been given. Nothing is heard and no microphone is touched.
 #include <CoreAudio/CoreAudio.h>
 #include <stdio.h>
 #include <string.h>
@@ -18,7 +18,7 @@ int main(void)
     AudioObjectID d = 0; UInt32 n = sizeof(d); AudioDeviceIOProcID p;
     if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, sizeof(uid), &uid, &n, &d) || !d) { printf("the Surface's own speakers are not there\n"); return 1; }
     if (AudioDeviceCreateIOProcID(d, io, NULL, &p) || AudioDeviceStart(d, p)) { printf("the speakers do not start\n"); return 1; }
-    sleep(1);
+    usleep(1800000);
     AudioDeviceStop(d, p); AudioDeviceDestroyIOProcID(d, p);
     return 0;
 }

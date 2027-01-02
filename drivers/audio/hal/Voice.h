@@ -52,10 +52,13 @@ static inline void section_set(Section *s, unsigned sides, enum SectionKind kind
     for (unsigned i = 0; i < 2; ++i) if (sides >> i & 1) { s->b0[i] = b0 / a0; s->b1[i] = b1 / a0; s->b2[i] = b2 / a0; s->a1[i] = a1 / a0; s->a2[i] = a2 / a0; }
 }
 
-/* The gain that keeps everything of the next kAhead frames under a ceiling: the smallest needed in the window, averaged over the same window (Loudness.h). */
+/* The gain that keeps everything of the next kAhead frames under a ceiling: the smallest needed in the window, averaged over the same window (Loudness.h). The window has one frame more than the delay,
+ * so that a peak is still in it when it goes out. */
+enum { kWindow = kAhead + 1 };
 typedef struct {
-    float low[kAhead], past[kAhead], held, back;
-    uint32_t lowAt[kAhead], first, count;
+    float low[kWindow], past[kAhead], held, back;
+    uint64_t lowAt[kWindow];
+    uint32_t first, count;
     double sum;
     Pair late[kAhead];
 } Guard;
@@ -65,14 +68,14 @@ static inline void guard_reset(Guard *g, float back)
     g->held = 1; g->sum = kAhead; g->back = back;
     for (unsigned i = 0; i < kAhead; ++i) g->past[i] = 1;
 }
-static inline Pair guard_run(Guard *g, uint32_t at, Pair in, double ceiling)
+static inline Pair guard_run(Guard *g, uint64_t at, Pair in, double ceiling)
 {
-    const uint32_t slot = at % kAhead;
+    const uint32_t slot = (uint32_t)(at % kAhead);
     const double l = fabs(in[0]), r = fabs(in[1]), peak = l > r ? l : r;
     const float need = peak > ceiling ? (float)(ceiling / peak) : 1;
-    if (g->count && at - g->lowAt[g->first] >= kAhead) { g->first = (g->first + 1) % kAhead; --g->count; }
-    while (g->count && g->low[(g->first + g->count - 1) % kAhead] >= need) --g->count;
-    const uint32_t end = (g->first + g->count++) % kAhead;
+    if (g->count && at - g->lowAt[g->first] >= kWindow) { g->first = (g->first + 1) % kWindow; --g->count; }
+    while (g->count && g->low[(g->first + g->count - 1) % kWindow] >= need) --g->count;
+    const uint32_t end = (g->first + g->count++) % kWindow;
     g->low[end] = need; g->lowAt[end] = at;
     const float smallest = g->low[g->first], back = g->held + (1 - g->held) * g->back;
     g->held = smallest < back ? smallest : back;
@@ -96,9 +99,10 @@ typedef struct {
     Guard band[kBands], all;
     Pair side;                          /* polarity and trim */
     double volume, ceiling[kBands];
-    uint32_t at, noise;
-    unsigned parts;                     /* that work now */
-    uint32_t fade;                      /* frames since they have changed */
+    uint64_t at;
+    uint32_t noise;
+    unsigned parts;                     /* that work now: M8VoiceBends and M8VoiceBands */
+    uint32_t fade;                      /* how far it has come up, kFade: whole */
 } Voice;
 enum { kFade = 480 };
 
@@ -110,7 +114,7 @@ static inline void voice_section(Section *s, const M8VoiceSection *of)
     section_set(s, (unsigned)of->sides, kinds[of->kind], of->hz10 / 10.0, of->q1000 / 1000.0, of->db100 / 100.0);
 }
 /* 0, or why these values are not taken: 1 a number out of its limits, 2 more than 6 dB somewhere, 3 a lift below 150 Hz. */
-enum { VoiceFine, VoiceNumber, VoiceLift, VoiceLow };
+enum { VoiceFine, VoiceNumber, VoiceLift, VoiceLow, kPlaces = 491 };
 static inline unsigned voice_refuse(const M8VoiceValues *of)
 {
     const int32_t *c = of->ceiling1000;
@@ -120,12 +124,13 @@ static inline unsigned voice_refuse(const M8VoiceValues *of)
     for (int32_t i = 0; i < of->sections; ++i) {
         const M8VoiceSection *x = &of->section[i];
         if (x->sides < 1 || x->sides > 3 || x->kind < M8VoiceLowShelf || x->kind > M8VoiceHighPass || x->hz10 < 1000 || x->hz10 > 160000 || x->q1000 < 300 || x->q1000 > 4000 || x->db100 < -1200 ||
-            x->db100 > 600 || (x->kind == M8VoiceHighPass && x->db100) || (x->db100 > 0 && (x->q1000 > 2000 || x->hz10 < 1500))) return VoiceNumber;
+            x->db100 > 600 || (x->kind == M8VoiceHighPass && (x->db100 || x->q1000 > 1500)) || (x->db100 > 0 && (x->q1000 > 2000 || x->hz10 < 1500))) return VoiceNumber;
         voice_section(&s[i], x);
     }
-    /* What they do together, 24 times in each octave from 20 Hz to 20 kHz. */
-    for (unsigned k = 0; k < 240; ++k) {
-        const double hz = 20 * pow(2, k / 24.0), c1 = cos(2 * 3.14159265358979 * hz / 48000), c2 = 2 * c1 * c1 - 1;
+    /* What they do together: 48 times in each octave from 20 Hz on, at 24 kHz, where the top shelves are highest, at 150 Hz itself, and in the middle of each section. */
+    for (int32_t k = 0; k < kPlaces + 2 + of->sections; ++k) {
+        const double hz = k < kPlaces ? 20 * pow(2, k / 48.0) : k == kPlaces ? 24000 : k == kPlaces + 1 ? 150 : of->section[k - kPlaces - 2].hz10 / 10.0;
+        const double c1 = cos(2 * 3.14159265358979 * hz / 48000), c2 = 2 * c1 * c1 - 1;
         Pair power = {1, 1};
         for (int32_t i = 0; i < of->sections; ++i) {
             const Section *x = &s[i];
@@ -133,8 +138,8 @@ static inline unsigned voice_refuse(const M8VoiceValues *of)
                      (1 + x->a1 * x->a1 + x->a2 * x->a2 + 2 * c1 * (x->a1 + x->a1 * x->a2) + 2 * c2 * x->a2);
         }
         const double most = power[0] > power[1] ? power[0] : power[1];
-        if (!(most < 4.0272)) return VoiceLift;                 /* 6.05 dB */
-        if (hz < 150 && !(most < 1.0233)) return VoiceLow;      /* 0.1 dB */
+        if (!(most < 3.9820)) return VoiceLift;                 /* 6.001 dB: a peak of just 6 is fine */
+        if (hz <= 150 && !(most < 1.0024)) return VoiceLow;     /* 0.01 dB */
     }
     return VoiceFine;
 }
@@ -175,6 +180,7 @@ static inline void voice_run(Voice *v, float *pcm, uint32_t frames, float volume
         for (unsigned s = 0; s < 2; ++s) pcm[2 * i + s] = (float)(x[s] > LOUD_CEILING ? LOUD_CEILING : x[s] < -LOUD_CEILING ? -LOUD_CEILING : x[s]);
     }
 }
+enum { kTop = (int)(LOUD_CEILING * 32767) };            /* the random parts do not go beyond the ceiling either */
 /* To 16 bits. Cut off, as until now, everything between -1 and 1 becomes 0 and what is quiet is distorted. Rounded after two random parts of a step have been added it is only a hiss of -93 dB. What
  * is silent stays silent. */
 static inline int16_t voice_round(Voice *v, float in)
@@ -184,15 +190,18 @@ static inline int16_t voice_round(Voice *v, float in)
     r ^= r << 13; r ^= r >> 17; r ^= r << 5;
     v->noise = r;
     const float y = floorf(in * 32767 + 0.5f + ((float)(r & 0xffff) - (float)(r >> 16)) / 65536);
-    return (int16_t)(y > 32767 ? 32767 : y < -32768 ? -32768 : y);
+    return (int16_t)(y > kTop ? kTop : y < -kTop ? -kTop : y);
 }
-/* A change begins with silence in the new way, and comes up within 10 ms. AGAIN: other values. */
-static inline bool voice_turn(Voice *v, unsigned parts, const M8VoiceValues *of, bool again)
+/* A change goes through silence: the old way goes down within 10 ms (voice_leave, which says when it is there), then the new one begins (voice_turn) and comes up as quickly (voice_fade). */
+static inline void voice_turn(Voice *v, unsigned parts, const M8VoiceValues *of)
 {
-    if (v->parts == parts && !again) return false;
     voice_reset(v, of);
     v->parts = parts;
-    return true;
+}
+static inline bool voice_leave(Voice *v, float *pcm, uint32_t frames)
+{
+    for (uint32_t i = 0; i < frames; ++i) { if (v->fade) --v->fade; const float g = (float)v->fade / kFade; pcm[2 * i] *= g; pcm[2 * i + 1] *= g; }
+    return !v->fade;
 }
 static inline void voice_fade(Voice *v, float *pcm, uint32_t frames)
 {

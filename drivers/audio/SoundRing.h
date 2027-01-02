@@ -26,25 +26,31 @@ struct SoundRing {
         *status = {};
         status->magic = M8_AUDIO_MAGIC; status->version = M8_AUDIO_ABI; status->direction = direction; status->rate = M8_RATE;
         status->channels = M8_CHANNELS; status->period = M8_PERIOD; status->capacity = M8_CAPACITY; status->generation = generation;
-        at = now; length = nominal = ticks * 256; beats = 0; before = done; hand = 2; primed = false;
+        at = now; length = nominal = ticks * 256; beats = 0; before = done; hand = 2; primed = false; told = 0;
         status->beatTime = now;
         M8_STORE(&status->running, 1u);
     }
-    // What of the speakers' sound works, and with which values, should they be others than it has.
-    void voice(uint32_t parts, const M8VoiceValues &now)
+    // What of the speakers' sound works, and with which values: whole, in one piece. VERSION: of both, never 0. CROSSED: the left samples go to the right speaker and the other way round
+    // (SurfaceAudio::pull), so what was worked out for a speaker has to go to the other side as well.
+    uint32_t told = 0;
+    bool over = false;
+    void voice(uint32_t version, uint32_t parts, const M8VoiceValues &now, bool crossed)
     {
-        if (values && values->serial != now.serial) {
-            const uint32_t turn = values->turn | 1;
-            __atomic_store_n(&values->turn, turn, __ATOMIC_RELAXED);
-            __atomic_thread_fence(__ATOMIC_SEQ_CST);
-            for (unsigned i = 0; i < 2; ++i) { values->way[i] = now.way[i]; values->trim100[i] = now.trim100[i]; }
-            for (unsigned i = 0; i < 3; ++i) values->ceiling1000[i] = now.ceiling1000[i];
-            values->sections = now.sections;
-            for (unsigned i = 0; i < M8VoiceSections; ++i) values->section[i] = now.section[i];
-            __atomic_store_n(&values->serial, now.serial, __ATOMIC_RELAXED);
-            M8_STORE(&values->turn, turn + 1);
+        if (!values || (told == version && over == crossed)) return;
+        const uint32_t turn = values->turn | 1;
+        __atomic_store_n(&values->turn, turn, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        values->serial = now.serial;
+        values->parts = parts;
+        for (unsigned i = 0; i < 2; ++i) { values->way[i] = now.way[i ^ crossed]; values->trim100[i] = now.trim100[i ^ crossed]; }
+        for (unsigned i = 0; i < 3; ++i) values->ceiling1000[i] = now.ceiling1000[i];
+        values->sections = now.sections;
+        for (unsigned i = 0; i < M8VoiceSections; ++i) {
+            values->section[i] = now.section[i];
+            if (const int32_t s = now.section[i].sides; crossed && (s == 1 || s == 2)) values->section[i].sides = 3 - s;
         }
-        if (status->voice != parts) M8_STORE(&status->voice, parts);
+        M8_STORE(&values->turn, turn + 1);
+        told = version; over = crossed;
     }
     void end(int why) { if (status) { status->fault = why; M8_STORE(&status->running, 0u); } }
     bool pull(int16_t *to)
